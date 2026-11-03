@@ -69,8 +69,10 @@ void  pl_poly_engine_set_carrier_level_db(PL_PolyEngine* eng, float db);
  * Entspricht der tatsaechlichen Gruppenlaufzeit (siehe Latenz-Audit/L1). */
 int   pl_poly_engine_get_latency(const PL_PolyEngine* eng);
 
-/* Note-Events (sample-genau: Aufruf zwischen zwei process()-Segmenten). */
-void  pl_poly_engine_note_on(PL_PolyEngine* eng, int note, int velocity);
+/* Note-Events (sample-genau: Aufruf zwischen zwei process()-Segmenten).
+ * pl_poly_engine_note_on liefert die belegte Stimme (>=0) oder -1; der
+ * Rueckgabewert erlaubt dem Swap-Layer, den Noten-Spiegel zu pflegen. */
+int   pl_poly_engine_note_on(PL_PolyEngine* eng, int note, int velocity);
 void  pl_poly_engine_note_off(PL_PolyEngine* eng, int note);
 void  pl_poly_engine_all_notes_off(PL_PolyEngine* eng);
 

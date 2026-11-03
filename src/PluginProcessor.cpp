@@ -214,7 +214,7 @@ PluginProcessor::PluginProcessor()
     midiOut   = pl_midi_out_create();
     midiDelay = pl_midi_delay_create(2048);
     resolver  = pl_factor_resolver_create();
-    polyEngine = pl_poly_engine_create();
+    polySwap  = pl_poly_swap_create();
 
     parameters.addParameterListener("pitchSemitones", this);
     parameters.addParameterListener("fftSize", this);
@@ -271,8 +271,8 @@ PluginProcessor::~PluginProcessor()
     pl_midi_out_destroy(&midiOut);
     pl_midi_delay_destroy(&midiDelay);
     pl_factor_resolver_destroy(&resolver);
-    if (polyEngine != nullptr)
-        pl_poly_engine_destroy(&polyEngine);
+    if (polySwap != nullptr)
+        pl_poly_swap_destroy(&polySwap);
 
     pitch_shifter_destroy(&hPS);
     hPS = nullptr;
@@ -323,33 +323,38 @@ void PluginProcessor::parameterChanged(const juce::String& parameterID, float ne
             pitchSourceMode.store(src);
             pl_factor_resolver_setSource(resolver, src);
             applyPitchSourceTarget();
+            /* Teil A: Poly-Pfad nur im Modus MIDI_POLY aktiv. Beim Einschalten
+               wird die (ggf. veraltete) Poly-Engine auf die Ziel-Konfiguration
+               gebracht (sonst nur Latenz-Spiegel, kein Engine-Aufbau). */
+            if (polySwap != nullptr)
+                pl_poly_swap_set_enabled(polySwap, src == 2);
         }
         else if (parameterID == "pitchReference") {
             pl_factor_resolver_setReference(resolver, (int)(newValue + 0.5f));
-            if (polyEngine != nullptr)
-                pl_poly_engine_set_reference(polyEngine, (int)(newValue + 0.5f));
+            if (polySwap != nullptr)
+                pl_poly_swap_set_reference(polySwap, (int)(newValue + 0.5f));
             applyPitchSourceTarget();
         }
     }
 
-    /* P6: Poly-Parameter (nur atomare/plain Setter, kein Locking). */
-    if (polyEngine != nullptr) {
+    /* P6/Teil A: Poly-Parameter (nur atomare/plain Setter, kein Locking). */
+    if (polySwap != nullptr) {
         if (parameterID == "maxVoices")
-            pl_poly_engine_set_max_voices(polyEngine, (int)(newValue + 0.5f));
+            pl_poly_swap_set_max_voices(polySwap, (int)(newValue + 0.5f));
         else if (parameterID == "voiceMix")
-            pl_poly_engine_set_mix_mode(polyEngine, (int)(newValue + 0.5f));
+            pl_poly_swap_set_mix_mode(polySwap, (int)(newValue + 0.5f));
         else if (parameterID == "dryWet")
-            pl_poly_engine_set_dry_wet(polyEngine, newValue * 0.01f);
+            pl_poly_swap_set_dry_wet(polySwap, newValue * 0.01f);
         else if (parameterID == "spread")
-            pl_poly_engine_set_spread(polyEngine, newValue * 0.01f);
+            pl_poly_swap_set_spread(polySwap, newValue * 0.01f);
         else if (parameterID == "carrierLevel")
-            pl_poly_engine_set_carrier_level_db(polyEngine, newValue);
+            pl_poly_swap_set_carrier_level_db(polySwap, newValue);
         else if (parameterID == "a4")
-            pl_poly_engine_set_a4(polyEngine, newValue);
+            pl_poly_swap_set_a4(polySwap, newValue);
         else if (parameterID == "glideMs")
-            pl_poly_engine_set_glide_ms(polyEngine, newValue);
+            pl_poly_swap_set_glide_ms(polySwap, newValue);
         else if (parameterID == "pitchSemitones")
-            pl_poly_engine_set_pitch_offset_semitones(polyEngine, newValue);
+            pl_poly_swap_set_pitch_offset_semitones(polySwap, newValue);
     }
 
     if (hPS == nullptr)
@@ -370,11 +375,15 @@ void PluginProcessor::parameterChanged(const juce::String& parameterID, float ne
         const int idx = (int)(newValue + 0.5f) + 2;
         pitch_shifter_setFFTSizeOption(hPS,
             (PITCH_SHIFTER_FFTSIZE_OPTIONS)juce::jlimit(2, 5, idx));
+        /* Teil A: Poly-Engine mit derselben FFT-Groesse neu aufbauen. */
+        requestPolyReconfigure();
     }
     else if (parameterID == "oversampling") {
         const int idx = (int)(newValue + 0.5f) + 2;
         pitch_shifter_setOSampOption(hPS,
             (PITCH_SHIFTER_OSAMP_OPTIONS)juce::jlimit(2, 3, idx));
+        /* Teil A: Poly-Engine mit demselben Oversampling neu aufbauen. */
+        requestPolyReconfigure();
     }
     else if (parameterID == "glideMs") {
         /* Glide = Zeitkonstante der bestehenden Engine-Glaettung. */
@@ -400,6 +409,34 @@ void PluginProcessor::applyPitchSourceTarget()
             pl_factor_apply_semitones_offset(
                 pl_factor_resolver_getTargetFactor(resolver), semis));
     }
+}
+
+int PluginProcessor::currentFftSize() const
+{
+    static const int kOpts[4] = { 1024, 2048, 4096, 8192 };
+    int idx = 2; /* Default 4096 */
+    if (auto* p = parameters.getRawParameterValue("fftSize"))
+        idx = juce::jlimit(0, 3, (int)(p->load() + 0.5f));
+    return kOpts[idx];
+}
+
+int PluginProcessor::currentOsamp() const
+{
+    int idx = 0; /* Default 4 */
+    if (auto* p = parameters.getRawParameterValue("oversampling"))
+        idx = juce::jlimit(0, 1, (int)(p->load() + 0.5f));
+    return (idx == 0) ? 4 : 8;
+}
+
+void PluginProcessor::requestPolyReconfigure()
+{
+    if (polySwap == nullptr)
+        return;
+    /* Baut bei Bedarf eine neue Instanz im Message-Thread und meldet die neue
+       Latenz (FRAME + FFT) sofort. Der eigentliche Austausch erfolgt atomar
+       im Audio-Thread mit Crossfade. */
+    pl_poly_swap_reconfigure(polySwap, currentFftSize(), currentOsamp());
+    syncLatencyToHost();
 }
 
 void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
@@ -473,28 +510,32 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
         applyPitchSourceTarget();
     }
 
-    /* P6: Poly-Engine vorbereiten (alle Engines werden hier vorallokiert). */
-    if (polyEngine != nullptr) {
+    /* P6/Teil A: Poly-Engine (Swap-Layer) vorbereiten. Beide Instanzen werden
+       hier im Message-Thread vollallokiert; die aktive Engine erhaelt die
+       aktuelle FFT-/Oversampling-Konfiguration aus den Parametern. */
+    if (polySwap != nullptr) {
         polyChannels = tunedChannels;
-        pl_poly_engine_prepare(polyEngine, sampleRate, polyChannels, samplesPerBlock);
-        if (auto* p = parameters.getRawParameterValue("maxVoices"))
-            pl_poly_engine_set_max_voices(polyEngine, (int)(p->load() + 0.5f));
+        pl_poly_swap_prepare(polySwap, sampleRate, polyChannels, samplesPerBlock,
+                             currentFftSize(), currentOsamp(),
+                             (int)(parameters.getRawParameterValue("maxVoices")->load() + 0.5f));
         if (auto* p = parameters.getRawParameterValue("voiceMix"))
-            pl_poly_engine_set_mix_mode(polyEngine, (int)(p->load() + 0.5f));
+            pl_poly_swap_set_mix_mode(polySwap, (int)(p->load() + 0.5f));
         if (auto* p = parameters.getRawParameterValue("dryWet"))
-            pl_poly_engine_set_dry_wet(polyEngine, p->load() * 0.01f);
+            pl_poly_swap_set_dry_wet(polySwap, p->load() * 0.01f);
         if (auto* p = parameters.getRawParameterValue("spread"))
-            pl_poly_engine_set_spread(polyEngine, p->load() * 0.01f);
+            pl_poly_swap_set_spread(polySwap, p->load() * 0.01f);
         if (auto* p = parameters.getRawParameterValue("carrierLevel"))
-            pl_poly_engine_set_carrier_level_db(polyEngine, p->load());
+            pl_poly_swap_set_carrier_level_db(polySwap, p->load());
         if (auto* p = parameters.getRawParameterValue("pitchReference"))
-            pl_poly_engine_set_reference(polyEngine, (int)(p->load() + 0.5f));
+            pl_poly_swap_set_reference(polySwap, (int)(p->load() + 0.5f));
         if (auto* p = parameters.getRawParameterValue("a4"))
-            pl_poly_engine_set_a4(polyEngine, p->load());
+            pl_poly_swap_set_a4(polySwap, p->load());
         if (auto* p = parameters.getRawParameterValue("glideMs"))
-            pl_poly_engine_set_glide_ms(polyEngine, p->load());
+            pl_poly_swap_set_glide_ms(polySwap, p->load());
         if (auto* p = parameters.getRawParameterValue("pitchSemitones"))
-            pl_poly_engine_set_pitch_offset_semitones(polyEngine, p->load());
+            pl_poly_swap_set_pitch_offset_semitones(polySwap, p->load());
+        /* Nur im Poly-Modus wird bei FFT-/OS-Wechsel wirklich neu gebaut. */
+        pl_poly_swap_set_enabled(polySwap, isPolyMode());
         polyPrepared = true;
     }
 
@@ -694,10 +735,10 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     }
 
     /* P6: erkannte Eingangs-f0 an die Poly-Engine geben (Steuerpfad). */
-    if (polyEngine != nullptr)
-        pl_poly_engine_set_detected_f0(polyEngine, lastDetF0, lastDetVoiced);
+    if (polySwap != nullptr)
+        pl_poly_swap_set_detected_f0(polySwap, lastDetF0, lastDetVoiced);
 
-    const bool polyMode = isPolyMode() && polyEngine != nullptr && polyPrepared;
+    const bool polyMode = isPolyMode() && polySwap != nullptr && polyPrepared;
 
     /* ---- P5: MIDI-In (monophon), sample-genau ---------------------------- */
     const bool midiMono = (!polyMode && resolver != nullptr
@@ -815,7 +856,7 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                    upmixt Kanal 0 (kein separates Stereo-Signal vorhanden). */
                 if (monoInput && effCh > 1)
                     segIn[1] = nullptr;
-                pl_poly_engine_process(polyEngine,
+                pl_poly_swap_process(polySwap,
                     (const float* const*)segIn, segOut, effCh, len);
             };
 
@@ -826,11 +867,11 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                     pos = off;
                 }
                 if (pev[e].type == 1)
-                    pl_poly_engine_note_on(polyEngine, pev[e].note, pev[e].vel);
+                    pl_poly_swap_note_on(polySwap, pev[e].note, pev[e].vel);
                 else if (pev[e].type == 2)
-                    pl_poly_engine_note_off(polyEngine, pev[e].note);
+                    pl_poly_swap_note_off(polySwap, pev[e].note);
                 else
-                    pl_poly_engine_all_notes_off(polyEngine);
+                    pl_poly_swap_all_notes_off(polySwap);
             }
             if (pos < nSamples)
                 processSeg(nSamples - pos);
@@ -896,10 +937,10 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         uiPlayedNote.store(midiMono ? pl_factor_resolver_getActiveNote(resolver) : -1);
     if (polyMode) {
         uiEffectiveFactor.store(1.0f);
-        uiActiveVoices.store(pl_poly_engine_active_voices(polyEngine));
+        uiActiveVoices.store(pl_poly_swap_active_voices(polySwap));
         for (int v = 0; v < PL_MAX_VOICES; ++v) {
-            uiVoiceNote[v].store(pl_poly_engine_voice_note(polyEngine, v));
-            uiVoiceState[v].store(pl_poly_engine_voice_state(polyEngine, v));
+            uiVoiceNote[v].store(pl_poly_swap_voice_note(polySwap, v));
+            uiVoiceState[v].store(pl_poly_swap_voice_state(polySwap, v));
         }
         uiPlayedNote.store(-1);
     } else {
@@ -977,26 +1018,30 @@ void PluginProcessor::pushParametersToEngine()
         pitch_shifter_setOSampOption(hPS,
             (PITCH_SHIFTER_OSAMP_OPTIONS)juce::jlimit(2, 3, c->getIndex() + 2));
 
-    /* P6: Poly-Parameter aus den Parametern spiegeln (nach State-Restore). */
-    if (polyEngine != nullptr) {
+    /* P6/Teil A: Poly-Parameter aus den Parametern spiegeln (nach State-Restore).
+       Anschliessend Ziel-Konfiguration anwenden (State kann FFT/OS geaendert
+       haben) und den Poly-Pfad passend zum Modus aktivieren. */
+    if (polySwap != nullptr) {
         if (auto* p = parameters.getRawParameterValue("maxVoices"))
-            pl_poly_engine_set_max_voices(polyEngine, (int)(p->load() + 0.5f));
+            pl_poly_swap_set_max_voices(polySwap, (int)(p->load() + 0.5f));
         if (auto* p = parameters.getRawParameterValue("voiceMix"))
-            pl_poly_engine_set_mix_mode(polyEngine, (int)(p->load() + 0.5f));
+            pl_poly_swap_set_mix_mode(polySwap, (int)(p->load() + 0.5f));
         if (auto* p = parameters.getRawParameterValue("dryWet"))
-            pl_poly_engine_set_dry_wet(polyEngine, p->load() * 0.01f);
+            pl_poly_swap_set_dry_wet(polySwap, p->load() * 0.01f);
         if (auto* p = parameters.getRawParameterValue("spread"))
-            pl_poly_engine_set_spread(polyEngine, p->load() * 0.01f);
+            pl_poly_swap_set_spread(polySwap, p->load() * 0.01f);
         if (auto* p = parameters.getRawParameterValue("carrierLevel"))
-            pl_poly_engine_set_carrier_level_db(polyEngine, p->load());
+            pl_poly_swap_set_carrier_level_db(polySwap, p->load());
         if (auto* p = parameters.getRawParameterValue("pitchReference"))
-            pl_poly_engine_set_reference(polyEngine, (int)(p->load() + 0.5f));
+            pl_poly_swap_set_reference(polySwap, (int)(p->load() + 0.5f));
         if (auto* p = parameters.getRawParameterValue("a4"))
-            pl_poly_engine_set_a4(polyEngine, p->load());
+            pl_poly_swap_set_a4(polySwap, p->load());
         if (auto* p = parameters.getRawParameterValue("glideMs"))
-            pl_poly_engine_set_glide_ms(polyEngine, p->load());
+            pl_poly_swap_set_glide_ms(polySwap, p->load());
         if (auto* p = parameters.getRawParameterValue("pitchSemitones"))
-            pl_poly_engine_set_pitch_offset_semitones(polyEngine, p->load());
+            pl_poly_swap_set_pitch_offset_semitones(polySwap, p->load());
+        pl_poly_swap_set_enabled(polySwap, isPolyMode());
+        requestPolyReconfigure();
     }
 
     /* P5: Resolver-Konfiguration aus den Parametern spiegeln und den
@@ -1038,10 +1083,11 @@ int PluginProcessor::syncLatencyToHost()
         return getLatencySamples();
 
     /* Latenz des jeweils aktiven Pfads = TATSAECHLICHE Gruppenlaufzeit
-       (FRAME + FFT): Poly = 128+4096 = 4224, Mono = Codec-Latenz (pro
-       angefragter FFT-Konfiguration). Damit kompensiert der Host exakt. */
-    const int latency = (isPolyMode() && polyEngine != nullptr)
-        ? pl_poly_engine_get_latency(polyEngine)
+       (FRAME + FFT): Poly = FRAME + gewaehlte FFT (Teil A, sofort gemeldet),
+       Mono = Codec-Latenz (pro angefragter FFT-Konfiguration). Damit
+       kompensiert der Host exakt. */
+    const int latency = (isPolyMode() && polySwap != nullptr)
+        ? pl_poly_swap_get_latency(polySwap)
         : pitch_shifter_getProcessingDelay(hPS);
     uiLatency.store(latency);
     if (latency != getLatencySamples()) {
@@ -1057,6 +1103,12 @@ void PluginProcessor::timerCallback()
         return;
 
     pitch_shifter_initCodec(hPS);
+
+    /* Teil A: ausgemusterte Poly-Instanz freigeben und aufgeschobene
+       Rekonfiguration ausfuehren (alles im Message-Thread, nie im Audio-Pfad). */
+    if (polySwap != nullptr)
+        pl_poly_swap_collect_garbage(polySwap);
+
     const int lat = syncLatencyToHost();
 
     /* MIDI-Latenzausgleich an die gemeldete Latenz nachziehen (nur bei

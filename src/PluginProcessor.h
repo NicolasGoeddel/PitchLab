@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "dsp/pitch_shifter_codec.h"
-#include "dsp/pl_poly_engine.h"
+#include "dsp/pl_poly_swap.h"
 #include "analysis/pl_pitch_detect.h"
 #include "analysis/pl_reference_track.h"
 #include "midi/pl_midi_out.h"
@@ -84,11 +84,19 @@ private:
     /* P5: Uebernimmt bei Modus-/Referenzwechsel den passenden Ziel-Faktor. */
     void applyPitchSourceTarget();
 
+    /* Teil A: aktuelle FFT-/Oversampling-Zielkonfiguration aus den Parametern
+       lesen (Choice-Indizes -> Samples/Faktor). Reine Message-Thread-Helfer. */
+    int  currentFftSize()  const;
+    int  currentOsamp()    const;
+    /* Re-Init der Poly-Engine anfordern (nur Message-Thread, allokiert). */
+    void requestPolyReconfigure();
+
     void* hPS = nullptr;           /* pitch_shifter-Handle (Codec) */
     int tunedChannels = 1;         /* zuletzt konfigurierte Kanalzahl */
 
-    /* P6: Poly-Engine (Voice-Pool). Aktiv nur im Modus MIDI_POLY. */
-    PL_PolyEngine* polyEngine = nullptr;
+    /* P6/Teil A: Poly-Engine ueber den Swap-Layer (zwei Instanzen, atomarer
+       Austausch bei FFT-/Oversampling-Wechsel). Aktiv nur im Modus MIDI_POLY. */
+    PL_PolySwap* polySwap = nullptr;
     int   polyChannels = 1;
     bool  polyPrepared = false;
     float lastDetF0 = 0.0f;

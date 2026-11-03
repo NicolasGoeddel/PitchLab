@@ -44,6 +44,7 @@ add_library(pl_dsp STATIC
     src/dsp/pl_fft.c
     src/dsp/pl_voice_pool.c
     src/dsp/pl_poly_engine.c
+    src/dsp/pl_poly_swap.c
     third_party/kissfft/kiss_fft.c
     third_party/kissfft/kiss_fftr.c
     third_party/md_malloc/md_malloc.c

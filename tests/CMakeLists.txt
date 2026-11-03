@@ -189,6 +189,17 @@ target_compile_options(pl_semitones_test PRIVATE -Wall -Wextra)
 add_test(NAME semitones COMMAND pl_semitones_test)
 
 # ---------------------------------------------------------------------------
+# Teil A: Poly-Re-Init an FFT-/Oversampling-Parameter (Q1-Q5) ueber den
+# Swap-Layer (pl_poly_swap): Latenz je FFT-Groesse, klickfreier Austausch,
+# Noten-Erhalt, mehrfaches Umschalten.
+# ---------------------------------------------------------------------------
+add_executable(pl_poly_reinit_test poly_reinit_test.c)
+
+target_link_libraries(pl_poly_reinit_test PRIVATE pl_dsp m)
+target_compile_options(pl_poly_reinit_test PRIVATE -Wall -Wextra)
+add_test(NAME poly_reinit COMMAND pl_poly_reinit_test)
+
+# ---------------------------------------------------------------------------
 # Dual-Input / Reference-Semantik (R1-R8): zweiter Detektor, Referenz-Tracker,
 # Faktor-/Hold-/Oktavschutz und Migration der alten pitchReference-Werte.
 # ---------------------------------------------------------------------------

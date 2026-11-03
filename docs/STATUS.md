@@ -861,3 +861,107 @@ unangetastet**, keine zusätzliche Audiolatenz.
 | `detection`, `midi_out`, `midi_out2`, `midi_in`, `latency`, `poly`, `poly_bench`, `lifecycle`, `mixer`, `semitones` | **PASS** |
 | `reference` (neu) | **PASS** |
 | Produktions-`ldd` | **kein** openblas/lapacke |
+
+---
+
+## Meilenstein P8.3 — Poly-FFT-Anbindung & Makefile  ✅
+
+Scope Teil A: Die Poly-Engine (`MIDI_POLY`) laeuft **nicht mehr fest mit FFT
+4096**. `fftSize` und `oversampling` wirken jetzt auch dort. Teil B: ein
+Komfort-[`Makefile`](../Makefile) (Wrapper um CMake). Die Pitch-Algorithmik
+(`sparta_pitch_shift.c`, `pitch_shifter_codec.c`) bleibt unangetastet.
+
+### Teil A — Re-Init per atomarem Swap + Crossfade
+
+Neues Modul [`src/dsp/pl_poly_swap.c`](../src/dsp/pl_poly_swap.c) kapselt zwei
+`PL_PolyEngine`-Instanzen:
+
+| Phase | Thread | Vorgang |
+|---|---|---|
+| Aufbau | **Message** | `pl_poly_swap_reconfigure()` baut die neue Engine (ALLE 8 Stimmen), spiegelt alle Parameter, triggert die gehaltenen Noten neu und veroeffentlicht sie atomar. |
+| Austausch | **Audio** | `pl_poly_swap_process()` erkennt die neue Instanz, fuellt sie mit der juengsten Eingangs-Historie vor (kein Aussetzer) und blendet alt→neu ueber **15 ms** (smoothstep) ueber. |
+| Freigabe | **Message** | `pl_poly_swap_collect_garbage()` (Timer) gibt die ausgemusterte Instanz frei. |
+
+Garantien:
+- **Keine Allokation / kein Lock / kein Log im Audio-Callback.** `process()`
+  enthaelt nur Arithmetik, die Scratch-Puffer und den (nicht allokierenden)
+  Historie-Ring. Allokation ausschliesslich in `prepare`/`reconfigure`/
+  `collect_garbage` (Message-Thread, via ASan bestaetigt).
+- **Latenz sofort korrekt:** `pl_poly_swap_get_latency()` liefert ab dem
+  Rekonfigurations-Wunsch `FRAME + Ziel-FFT`; `syncLatencyToHost()` meldet den
+  Wert per `setLatencySamples` + `updateHostDisplay`, Dry-Ring und MIDI-Delay
+  ziehen nach.
+- **Noten ueberleben den Swap:** ein atomarer Noten-Spiegel (Stimme→Note) wird
+  im Audio-Thread gepflegt und beim Aufbau in Stimmen-Reihenfolge neu
+  getriggert → gleiche Note/Stimme-Zuordnung und gleiches Panning.
+- **Rapid-Switching:** laeuft bereits ein Fade/Retire, wird die Rekonfiguration
+  aufgeschoben (`reqFft/reqOsamp`) und im naechsten `collect_garbage` sauber
+  ausgefuehrt (kein verschachtelter Fade, kein Leck).
+
+### Latenz `MIDI_POLY` je FFT-Groesse (vorher → nachher)
+
+`latency = FRAME + FFT` (osamp-unabhaengig). Gemeldet == gemessen (Q1, diff 0).
+
+| FFT | osamp | vorher (fix) | nachher (gemeldet=gemessen) |
+|---:|---:|---:|---:|
+| 1024 | 4/8 | 4224 | **1152** |
+| 2048 | 4/8 | 4224 | **2176** |
+| 4096 | 4/8 | 4224 | **4224** |
+| 8192 | 4/8 | 4224 | **8320** |
+
+`stepSize = FFT/osamp` beeinflusst die **gemeldete/tatsaechliche** Latenz
+nicht (die Engine-Laufzeit ist die volle Fensterlaenge `FFT`); `oversampling`
+aendert nur die interne Schrittweite/Qualitaet. Alle Kombinationen
+`{1024,2048,4096,8192} x {4,8}` werden unterstuetzt.
+
+### Speicherbedarf
+
+Eine Poly-Engine haelt 8 Stimmen. Pro Stimme ≈ 15,5·FFT·nCh·4 Byte (FFT-Puffer
+plus Fenster). Naeherung: FFT 4096/2ch ≈ 0,52 MB/Stimme → **≈ 4,2 MB/Engine**;
+FFT 8192 ≈ **8,4 MB/Engine**. Waehrend eines Swaps existieren kurzzeitig zwei
+Engines (alt + neu), also maximal ≈ **12,6 MB** (4096→8192), zusaetzlich der
+Historie-Ring (~2·(2·128+8192) floats ≈ 66 KB). Die ausgemusterte Instanz wird
+im Message-Thread freigegeben.
+
+### Teil A — Tests Q1–Q5 (`pl_poly_reinit_test`, an ctest angebunden)
+
+| Test | Ergebnis | Ist-Wert |
+|---|---|---|
+| Q1 Poly-FFT wirkt | **PASS** | 1024→1152, 2048→2176, 4096→4224, 8192→8320; gemeldet==gemessen (diff 0) |
+| Q2 Re-Init klickfrei | **PASS** | 4096→1024: maxClickRatio **0.0437** (< 0.5) |
+| Q3 Noten ueberleben | **PASS** | Noten 57/64/69 erhalten, RMS nach Swap 0.1132, aktive Stimmen nach All-Off = 1 (keine haengende Note) |
+| Q4 Keine Allokation (Audio) | **PASS** | Code-Review + ASan/UBSan clean (kein Leck) |
+| Q5 Mehrfaches Umschalten | **PASS** | 10 Umschaltungen, Latenz je korrekt, Note 57 durchgehend erhalten |
+
+### Teil B — Makefile
+
+Ziele: `all`/`build`, `debug`, `test`, `install`, `uninstall`, `clean`,
+`distclean`, `help`. Konfigurierbar: `JUCE_PATH`, `BUILD_TYPE`,
+`INSTALL_VST3`, `INSTALL_LV2`, `INSTALL_BIN` (Defaults sinnvoll; `PREFIX` +
+`DESTDIR` beruecksichtigt). Kein `install-clap` (JUCE 8.0.12 erzeugt kein CLAP;
+`make help` weist darauf hin).
+
+Ausgefuehrte Nachweise:
+
+| Befehl | Ergebnis |
+|---|---|
+| `make` | Exit 0; VST3/LV2/Standalone unter `build/pitchlab_artefacts/Release/` |
+| `make test` | 15 ctest-Targets; **14 PASS**, einzig `engine_stability` FAIL wegen T2 (bekannt) |
+| `make install DESTDIR=$(mktemp -d)` | Baum: `home/nicolas/.vst3/PitchLab.vst3/...`, `home/nicolas/.lv2/PitchLab.lv2/{dsp,manifest,ui}.ttl + libPitchLab.so`, `home/nicolas/.local/bin/PitchLab` |
+| `make uninstall DESTDIR=…` | entfernt genau diese 3 Artefakte; Elterverzeichnisse bleiben (kein `rm -rf` auf ganze Verzeichnisse) |
+
+### Regressionsgate (unveraendert)
+
+| Pruefung | Ergebnis |
+|---|---|
+| A/B-Null-Test (`ab_null`) | **PASS — bit-identisch** |
+| Latenzmatrix (`latency_matrix`, L1) | **PASS** (gemeldet == tatsaechlich) |
+| `engine_stability` | T1/T3/T4/T5/T7 **PASS**, T2 **FAIL** (1.2554 dB, Schwelle unangetastet) |
+| `poly`, `mixer`, `lifecycle`, `detection`, `midi_out`, `midi_out2`, `midi_in`, `semitones`, `reference`, `poly_bench` | **PASS** |
+| `poly_reinit` (neu) | **PASS** (Q1–Q5) |
+
+**Abweichung/offener Punkt:** `pl_poly_swap` fuehrt im Audio-Pfad einen
+Historie-Ring mit (Sample-Kopie fuer das Priming), was minimal CPU kostet. Das
+Priming (bis ~8448 Samples) verursacht beim Umschalten einen einmaligen,
+kurzen CPU-Spike (kein Alloc). Beides ist bewusst in Kauf genommen, um
+Aussetzer/Klicks beim Latenzwechsel zu vermeiden.

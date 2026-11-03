@@ -172,10 +172,12 @@ Kombinationen). Die Engine-Laufzeit ist die volle Fensterlänge `FFT`; der
 128-Sample-Frame-Adapter kommt hinzu. **Die Latenz ist unabhängig vom
 Oversampling.**
 
-> **Hinweis:** Die geringste Latenz hat der Codec-Pfad (`FREE` / `MIDI_MONO`)
-> mit kleiner FFT — z. B. **FFT 1024 → 1152 Samples**. Im Modus `MIDI_POLY`
-> läuft die Poly-Engine fest mit FFT 4096 (→ 4224); der `fftSize`-Parameter
-> wirkt dort nicht.
+> **Hinweis:** Seit P8.3 wirkt der `FFT Size`-Parameter **auch im Modus
+> `MIDI_POLY`**: die Poly-Engine wird bei Änderung von `fftSize`/`oversampling`
+> im Message-Thread vollständig neu aufgebaut (alle 8 Stimmen), im Audio-Thread
+> atomar getauscht und ~15 ms überblendet (klickfrei, gehaltene Noten bleiben
+> erhalten). Die gemeldete Latenz folgt danach `FRAME + FFT` — z. B.
+> `MIDI_POLY` + FFT 1024 → **1152 Samples** statt 4224.
 
 Die Latenz ist unabhängig von der Stimmenzahl (alle Stimmen erhalten denselben
 128-Sample-Frame → sample-genau synchron, identische Latenz). Sie wird bei
@@ -195,8 +197,8 @@ Dry/Wet phasenrichtig bleibt.
    Begründung: [`docs/RELEASE.md`](docs/RELEASE.md) §3.
 2. **4224 Samples Latenz (88 ms @ 48 kHz) im Default (FFT 4096)** —
    prinzipbedingt durch die FFT-Phasen-Vocoder-Struktur (eine Fensterlänge +
-   Frame-Adapter). Kleine FFT (z. B. 1024) senkt sie auf 1152 Samples; im
-   `MIDI_POLY`-Modus ist die Engine fest auf FFT 4096.
+   Frame-Adapter). Kleine FFT (z. B. 1024) senkt sie auf 1152 Samples. Seit
+   P8.3 wirkt `FFT Size` **auch im `MIDI_POLY`-Modus** (Re-Init + Crossfade).
 3. **Default 4 Stimmen** — CPU-sicher. Bis 8 Stimmen möglich; bei 96 kHz und
    8 Stereo-Stimmen steigt die Last deutlich (Messwerte in `docs/STATUS.md`).
 4. **MIDI-Out ist bei Effekt-Plugins host-abhängig.** Carla/Reaper/Bitwig
@@ -217,9 +219,31 @@ unter `../SDKs/JUCE` (Standard) bzw. über `-DJUCE_PATH=...`. **Kein SAF, kein
 OpenBLAS und kein LAPACKE** — die FFT stammt aus der vendorten KissFFT-Kopie
 (`third_party/kissfft/`) über `src/dsp/pl_fft.c`.
 
+### Komfort: Makefile
+
+Ein [`Makefile`](Makefile) bündelt die üblichen Schritte (Wrapper um CMake,
+kein Ersatz dafür):
+
 ```sh
 cd pitchlab
-# Produktion
+make                 # Release-Build (VST3, LV2, Standalone) -> build/
+make debug           # Debug-Build -> build-debug/
+make test            # Build mit PL_BUILD_TESTS=ON + ctest
+make install         # nach $(DESTDIR)$PREFIX/{.vst3,.lv2,.local/bin}
+make uninstall        # entfernt genau diese Artefakte
+make clean           # baut build/, build-debug/, build-test/ ab
+make help            # Übersicht + CLAP-Hinweis
+```
+
+`make install` berücksichtigt `HOME`/`PREFIX` sowie `DESTDIR` (z. B.
+`make install DESTDIR=$(mktemp -d)`), `JUCE_PATH`, `BUILD_TYPE` und
+`INSTALL_VST3`/`INSTALL_LV2`/`INSTALL_BIN` sind oben im Makefile
+konfigurierbar. **CLAP wird nicht erzeugt** (JUCE 8.0.12 kann es nicht); ein
+`install-clap` gibt es daher bewusst nicht.
+
+Äquivalent ohne Makefile:
+
+```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 

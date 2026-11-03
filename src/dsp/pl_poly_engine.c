@@ -391,12 +391,13 @@ void pl_poly_engine_set_fft_size(PL_PolyEngine* eng, int fftSize, int osamp)
 /*                              Note-Events                                  */
 /* ------------------------------------------------------------------------- */
 
-void pl_poly_engine_note_on(PL_PolyEngine* eng, int note, int velocity)
+int pl_poly_engine_note_on(PL_PolyEngine* eng, int note, int velocity)
 {
     (void)velocity;
-    if (eng == NULL)
-        return;
-    pl_voice_pool_note_on(eng->pool, note, note_factor(eng, note));
+    if (eng == NULL || eng->pool == NULL)
+        return -1;
+    /* Stimmen-Index zurueckgeben (fuer den Noten-Spiegel im Swap-Layer). */
+    return pl_voice_pool_note_on(eng->pool, note, note_factor(eng, note));
 }
 
 void pl_poly_engine_note_off(PL_PolyEngine* eng, int note)
