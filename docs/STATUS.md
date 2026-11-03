@@ -631,3 +631,54 @@ Dateiliste: [`../dist/SHA256SUMS`](../dist/SHA256SUMS).
 pluginval); T2-Freigabe (bleibt dokumentierte Einschränkung, sofern kein
 hörbares HF-Rauschen); endgültiger Projektname; optional Umzug ins eigene Repo
 und Tag `v1.0.0`. Details: [`RELEASE.md`](RELEASE.md) §8.
+
+---
+
+## Meilenstein P8 — Mixer-Bugfixes & Carrier-Level  ✅
+
+Scope: Mixer-/Routing-Layer (`pl_poly_engine`, `pl_voice_pool`,
+`PluginProcessor`). Die Pitch-Shift-Algorithmik bleibt unangetastet.
+
+### Behobene Bugs
+
+1. **Dry-Pfad (Loop/Stille):** Der Dry-Ring wurde bei In-Place-Verarbeitung
+   (`in == out`) mit dem *Ausgang* statt mit dem *Eingang* beschrieben →
+   Feedback-Loop (bzw. bei `dryWet=0` dauerhaft Stille). Fix: Roh-Eingang vor
+   dem Output-Write sichern und in den Ring schreiben.
+2. **Carrier-Level:** neuer Parameter `carrierLevel` (−60…+12 dB, autom.),
+   skaliert nur Stimme 0 nach der Voice-Mix-Normalisierung.
+3. **Spread/Mono:** Mono-Eingang wird auf beide Kanäle geführt (Engine-Upmix
+   bei `in[ch] == NULL`); der Plugin-Poly-Pfad erkennt einen stillen/fehlenden
+   `input_2` als Mono. Dadurch speist Spread beide Ausgänge; bei `spread=0`
+   sind beide Kanäle bit-identisch.
+
+### Latenz-Audit-Befund
+
+Gemeldete Latenz = **3200** (`128 + 4096 − 4096/4`), tatsächliche
+Gruppenlaufzeit von Codec- **und** Poly-Pfad = **4224** (`128 + 4096`,
+Impulsantwort). Die Formel unterschlägt `stepSize`. Der Dry-Ring ist auf die
+tatsächlichen **4224** dimensioniert (Dry/Wet phasenrichtig); die gemeldeten
+3200 bleiben unverändert (Regressionsgate, `poly_test` P6). Die Korrektur der
+Meldeformel bleibt als **Latenz-Audit offen**.
+
+### Tests X1–X6 (`pl_mixer_test`, an ctest angebunden)
+
+| Test | Ergebnis | Messwert |
+|---|---|---|
+| X1 Dry-only | **PASS** | lagDry = lagWet = 4224 (phasenrichtig), Pegeldiff −0.002 dB; gemeldet 3200 |
+| X2 Kein Loop | **PASS** | maxRun = 0, worstLag<50 = 0.0008, RMS −9.0 dBFS |
+| X3 Dry/Wet 50/50 | **PASS** | Pegeldiff −0.001 dB, Peak 0.5000 |
+| X4 Carrier-Level | **PASS** | Carrier-Drop 116.4 dB, Harmonien +0.00 dB |
+| X5 Spread mono | **PASS** | spread=0 bit-identisch; 50 %: L/R −16.7/−19.5 dB, corr 0.962; 100 %: corr 0.822 |
+| X6 Spread/Stimme | **PASS** | Pan L/R v1/v2/v3 = ∞/1.00/0.00, Carrier 0.71/0.71 |
+
+### Regressionsgate
+
+| Prüfung | Ergebnis |
+|---|---|
+| A/B-Null-Test | **PASS — bit-identisch** |
+| `poly` (P1–P6, inkl. P6-Latenz 3200) | **PASS** |
+| `latency` (Codec 3200) | **PASS** |
+| `detection`, `midi_out`, `midi_in`, `lifecycle`, `semitones`, `poly_bench` | **PASS** |
+| `engine_stability` | T1/T3/T4/T5/T7 **PASS**, T2 **FAIL** (1.2554 dB, unverändert) |
+| VST3-Parameter | 17 gesamt, 0 MIDI-CC |

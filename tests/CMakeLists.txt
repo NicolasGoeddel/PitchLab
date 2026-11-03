@@ -151,6 +151,16 @@ target_compile_options(pl_lifecycle_test PRIVATE -Wall -Wextra)
 add_test(NAME lifecycle COMMAND pl_lifecycle_test)
 
 # ---------------------------------------------------------------------------
+# Mixer-/Routing-Tests X1-X6 (Dry latenzkompensiert, kein Loop, Carrier-Level,
+# Spread auf beide Ausgaenge, pro-Stimme-Panning).
+# ---------------------------------------------------------------------------
+add_executable(pl_mixer_test mixer_test.c)
+
+target_link_libraries(pl_mixer_test PRIVATE pl_dsp m)
+target_compile_options(pl_mixer_test PRIVATE -Wall -Wextra)
+add_test(NAME mixer COMMAND pl_mixer_test)
+
+# ---------------------------------------------------------------------------
 # Halbton-Umrechnung pitchSemitones -> Engine-Faktor (J1-J4).
 # ---------------------------------------------------------------------------
 add_executable(pl_semitones_test semitones_test.c)

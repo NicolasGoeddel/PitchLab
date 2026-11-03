@@ -41,6 +41,7 @@ struct PL_PolyEngine {
     int    detVoiced;
     float  glideMs;
     float  pitchOffsetSemis; /* globaler Halbton-Offset (Carrier + Harmonien) */
+    float  carrierGain;      /* linearer Pegel der Stimme 0 (carrierLevel) */
 
     /* Auto-AGC (300 ms) */
     float  agcGain;
@@ -66,9 +67,22 @@ struct PL_PolyEngine {
 /*                                Helfer                                     */
 /* ------------------------------------------------------------------------- */
 
+/* Gemeldete Latenz (Host-Metadaten): 128 + FFT - FFT/osamp = 3200. Bleibt als
+ * Regressions-/Meldewert unveraendert (siehe poly_test P6, latency_test). */
 static int poly_latency(void)
 {
     return PL_POLY_FRAME_SIZE + PL_POLY_FFT_SIZE - (PL_POLY_FFT_SIZE / PL_POLY_OSAMP);
+}
+
+/* Tatsaechliche Gruppenlaufzeit des Wet-Pfads. Der FFT-Phasen-Vocoder
+ * verzoegert um die volle Fensterlaenge (FFT) zusaetzlich zum 128er-FIFO des
+ * Poly-Rahmens -> 128 + 4096 = 4224 (per Impulsantwort verifiziert; Codec-
+ * Pfad identisch). Die gemeldeten 3200 unterschlagen stepSize (bekannter
+ * Latenz-Audit-Punkt). Fuer eine phasenrichtige Dry/Wet-Mischung ist die
+ * TATSAECHLICHE Laufzeit massgeblich -> Dry-Ring hierauf dimensionieren. */
+static int poly_actual_latency(void)
+{
+    return PL_POLY_FRAME_SIZE + PL_POLY_FFT_SIZE;
 }
 
 /* Note -> Pitch-Faktor gemaess pitchReference (Spezifikation G.2). */
@@ -161,6 +175,7 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->detVoiced = 0;
     eng->glideMs = 80.0f;
     eng->pitchOffsetSemis = 0.0f;
+    eng->carrierGain = 1.0f;   /* 0 dB */
     eng->agcGain = 1.0f;
     eng->limThresh = powf(10.0f, PL_LIMIT_DB / 20.0f);
     for (ch = 0; ch < PL_MAX_CHANNELS; ch++)
@@ -197,8 +212,11 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     eng->sampleRate = (sampleRate > 0.0) ? sampleRate : 48000.0;
     eng->nChannels = nChannels;
 
-    /* Dry-Verzoegerung auf die gemeldete Latenz auslegen (Ausrichtung). */
-    eng->dryLen = poly_latency();
+    /* Dry-Verzoegerung auf die TATSAECHLICHE Wet-Gruppenlaufzeit auslegen,
+       damit Dry und Wet bei Mischverhaeltnissen phasenrichtig stehen. Der Ring
+       wird hier (Message-Thread) vorallokiert bzw. bei Latenzaenderung neu
+       dimensioniert. */
+    eng->dryLen = poly_actual_latency();
     for (ch = 0; ch < PL_MAX_CHANNELS; ch++) {
         if (eng->dryBuf[ch] != NULL)
             free(eng->dryBuf[ch]);
@@ -317,6 +335,18 @@ void pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semiton
     eng->pitchOffsetSemis = semitones;
 }
 
+void pl_poly_engine_set_carrier_level_db(PL_PolyEngine* eng, float db)
+{
+    if (eng == NULL)
+        return;
+    if (!isfinite(db))
+        db = 0.0f;
+    if (db < -60.0f) db = -60.0f;
+    if (db >  12.0f) db =  12.0f;
+    /* -60 dB (bzw. kleiner) = stumm. 0 dB => Faktor 1.0 (unveraendert). */
+    eng->carrierGain = (db <= -60.0f) ? 0.0f : powf(10.0f, db / 20.0f);
+}
+
 int pl_poly_engine_get_latency(const PL_PolyEngine* eng)
 {
     (void)eng;
@@ -389,33 +419,49 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
         float wet[PL_MAX_CHANNELS];
         float inSq = 0.0f, wetSq = 0.0f;
 
-        /* Input in den gemeinsamen FIFO laden. */
-        for (ch = 0; ch < nCh; ch++)
-            eng->inFIFO[ch][eng->fifoIdx] = in[ch][s];
+        /* Input in den gemeinsamen FIFO laden. Fehlt ein Eingangskanal
+           (in[ch] == NULL, z.B. Mono-Quelle mit nur belegtem input_1), wird
+           Kanal 0 dupliziert -> beide Ausgaenge werden gespeist, danach
+           greift das Panning pro Stimme. */
+        for (ch = 0; ch < nCh; ch++) {
+            const float* src = (in[ch] != NULL) ? in[ch] : in[0];
+            eng->inFIFO[ch][eng->fifoIdx] = src[s];
+        }
 
         /* Envelope aller Stimmen um ein Sample fortschreiten. */
         pl_voice_pool_tick(eng->pool);
 
-        /* Rohsumme aller Stimmen (inkl. Dekorrelation + Pan). */
+        /* Rohsumme aller Stimmen (inkl. Dekorrelation + Pan). Der Carrier
+           (Stimme 0) wird mit carrierGain skaliert; die Harmonien bleiben
+           unberuehrt. carrierLevel wirkt als eigener Stimmpegel, NICHT als
+           Teil der 1/N-Normierung. */
         for (ch = 0; ch < nCh; ch++)
             wet[ch] = 0.0f;
 
         for (v = 0; v < nV; v++) {
             PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
+            float vg;
             if (vo == NULL)
                 continue;
+            vg = (v == 0) ? eng->carrierGain : 1.0f;
+            if (vg == 0.0f)
+                continue;   /* stummer Carrier: kein Beitrag */
             for (ch = 0; ch < nCh; ch++)
-                wet[ch] += pl_voice_pool_voice_sample(eng->pool, v, ch,
-                                                      vo->outFIFO[ch][eng->fifoIdx]);
+                wet[ch] += vg * pl_voice_pool_voice_sample(eng->pool, v, ch,
+                                                           vo->outFIFO[ch][eng->fifoIdx]);
         }
 
-        /* Gain-Normalisierung (Modus-abhaengig, mit stetigem gsum). */
+        /* Gain-Normalisierung (Modus-abhaengig, mit stetigem gsum). Die
+           1/N-Normierung zaehlt den Carrier als Stimme mit, damit das
+           Absenken des Carrier-Levels die Harmonien nicht lauter macht. */
         {
             float gsum = pl_voice_pool_gain_sum(eng->pool);
             float norm;
 
-            for (ch = 0; ch < nCh; ch++)
-                inSq += in[ch][s] * in[ch][s];
+            for (ch = 0; ch < nCh; ch++) {
+                const float* src = (in[ch] != NULL) ? in[ch] : in[0];
+                inSq += src[s] * src[s];
+            }
             if (nCh > 0) inSq /= (float)nCh;
             for (ch = 0; ch < nCh; ch++)
                 wetSq += wet[ch] * wet[ch];
@@ -446,6 +492,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
 
         /* Dry/Wet + Limiter + Ausgabe. */
         for (ch = 0; ch < nCh; ch++) {
+            const float* src = (in[ch] != NULL) ? in[ch] : in[0];
+            float dryIn = src[s];   /* Roh-Eingang VOR Output-Write sichern */
             float dry = 0.0f, x, a, gNeed;
 
             if (eng->dryBuf[ch] != NULL && eng->dryLen > 0)
@@ -470,15 +518,17 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             if (out[ch] != NULL)
                 out[ch][s] = x;
 
-            /* Input in die Dry-Verzoegerung schreiben. */
+            /* Den ECHTEN Eingang in den Dry-Ring schreiben (NICHT den
+               Ausgang!). Bei In-Place-Verarbeitung (in == out) wuerde sonst
+               der Ausgang zurueckgeschrieben -> Feedback/Loop bzw. Stille. */
             if (eng->dryBuf[ch] != NULL && eng->dryLen > 0)
-                eng->dryBuf[ch][eng->dryPos] = in[ch][s];
+                eng->dryBuf[ch][eng->dryPos] = dryIn;
         }
-        /* Kanaele ohne Ausgabe im Dry-Ring trotzdem fortschreiben, damit die
-           Verzoegerung kohaerent bleibt (z.B. nCh<nChannels). */
+        /* Kanaele ohne Ausgabe im Dry-Ring mit dem Mono-/Eingangssignal
+           fortschreiben, damit die Verzoegerung kohaerent bleibt. */
         for (ch = nCh; ch < eng->nChannels && ch < PL_MAX_CHANNELS; ch++) {
-            if (eng->dryBuf[ch] != NULL && eng->dryLen > 0)
-                eng->dryBuf[ch][eng->dryPos] = 0.0f;
+            if (eng->dryBuf[ch] != NULL && eng->dryLen > 0 && in[0] != NULL)
+                eng->dryBuf[ch][eng->dryPos] = in[0][s];
         }
 
         /* Dry-Ring pro Sample fortschreiten (kohaerente Latenzausrichtung). */
@@ -548,6 +598,15 @@ float pl_poly_engine_voice_gain(const PL_PolyEngine* eng, int v)
         return 0.0f;
     vo = pl_voice_pool_get_voice((PL_VoicePool*)eng->pool, v);
     return (vo != NULL) ? vo->gain : 0.0f;
+}
+
+float pl_poly_engine_voice_pan(const PL_PolyEngine* eng, int v, int ch)
+{
+    PL_Voice* vo;
+    if (eng == NULL || ch < 0 || ch >= PL_MAX_CHANNELS)
+        return 0.0f;
+    vo = pl_voice_pool_get_voice((PL_VoicePool*)eng->pool, v);
+    return (vo != NULL) ? vo->panGain[ch] : 0.0f;
 }
 
 float pl_poly_engine_last_wet_rms(const PL_PolyEngine* eng)

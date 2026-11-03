@@ -53,6 +53,11 @@ void  pl_poly_engine_set_glide_ms(PL_PolyEngine* eng, float ms);
  * 2^(semitones/12) gebildet und auf 0.25..4.0 begrenzt. */
 void  pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semitones);
 
+/* Carrier-Level (Stimme 0) in dB: -60..+12; -60 dB gilt als stumm (-inf).
+ * Wirkt NACH der Voice-Mix-Normalisierung als eigener Stimmpegel und skaliert
+ * ausschliesslich den Carrier; die Harmonien bleiben unberuehrt. */
+void  pl_poly_engine_set_carrier_level_db(PL_PolyEngine* eng, float db);
+
 /* Latenz in Samples (128 + FFT - FFT/osamp) = 3200 bei Default. */
 int   pl_poly_engine_get_latency(const PL_PolyEngine* eng);
 
@@ -72,6 +77,8 @@ int   pl_poly_engine_active_voices(const PL_PolyEngine* eng);
 int   pl_poly_engine_voice_note(const PL_PolyEngine* eng, int v);
 int   pl_poly_engine_voice_state(const PL_PolyEngine* eng, int v);
 float pl_poly_engine_voice_gain(const PL_PolyEngine* eng, int v);
+/* Pan-Gain einer Stimme auf Kanal ch (0..1); Nachweis pro-Stimme-Panning. */
+float pl_poly_engine_voice_pan(const PL_PolyEngine* eng, int v, int ch);
 float pl_poly_engine_last_wet_rms(const PL_PolyEngine* eng);
 
 #ifdef __cplusplus

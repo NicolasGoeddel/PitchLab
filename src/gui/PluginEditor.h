@@ -32,7 +32,8 @@ private:
     juce::Label bendLabel, detectLabel, midiMonitorLabel;
     juce::Label sourceLabel, referenceLabel, glideLabel, playedLabel;
     juce::Label maxVoicesLabel, voiceMixLabel, dryWetLabel, spreadLabel, voiceListLabel;
-    juce::Slider pitchSlider, glideSlider, dryWetSlider, spreadSlider;
+    juce::Label carrierLevelLabel;
+    juce::Slider pitchSlider, glideSlider, dryWetSlider, spreadSlider, carrierLevelSlider;
     juce::ComboBox fftBox, osampBox, bendBox, sourceBox, referenceBox;
     juce::ComboBox maxVoicesBox, voiceMixBox;
     juce::ToggleButton midiToggle;
@@ -55,6 +56,7 @@ private:
     std::unique_ptr<ComboAttachment>  voiceMixAttachment;
     std::unique_ptr<SliderAttachment> dryWetAttachment;
     std::unique_ptr<SliderAttachment> spreadAttachment;
+    std::unique_ptr<SliderAttachment> carrierLevelAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginEditor)
 };

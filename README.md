@@ -44,6 +44,7 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 | Pitch Reference | `pitchReference` | ABSOLUTE / RELATIVE_INPUT / FIXED_A4 | ABSOLUTE | nein |
 | Max Voices | `maxVoices` | 1 … 8 | **4** | nein |
 | Voice Mix | `voiceMix` | SUM_1_OVER_N / SUM_1_OVER_SQRT_N / AUTO_AGC | SUM_1_OVER_N | nein |
+| Carrier Level | `carrierLevel` | −60.0 … +12.0 dB (−60 = stumm/−inf) | 0.0 dB | ja |
 
 ## Bedienhinweise
 
@@ -64,7 +65,16 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
   begrenzt die gleichzeitigen Stimmen (Carrier + Harmonien). `Voice Mix`
   bestimmt die Pegelnormierung; `AUTO_AGC` hält den Pegel konstant,
   `SUM_1_OVER_N` ist kohärent pegelneutral. `Spread` regelt die Stereo-
-  Dekorrelation.
+  Dekorrelation; bei `spread > 0` führen **beide** Ausgänge Signal, auch wenn
+  nur `input_1` belegt ist (Mono-Eingang wird auf beide Kanäle geführt, danach
+  greift das Panning pro Stimme). Bei `spread = 0` sind beide Ausgänge
+  bit-identisch.
+- **`Carrier Level`:** eigener Pegel (−60 … +12 dB) für **Stimme 0 (Carrier)**
+  im Wet-Mix; die Harmonien bleiben unberührt. Wirkt **nach** der Voice-Mix-
+  Normalisierung. −60 dB = stumm (−inf).
+- **`Dry/Wet`:** der Dry-Anteil läuft latenzkompensiert (phasenrichtig zum Wet)
+  über einen Ringpuffer; bei `0 %` liegt ausschließlich das verzögerte
+  Original an (kein Loop).
 - **`MIDI Out`:** gibt die **erkannte Eingangstonhöhe** als Note + Bend aus
   (nicht die gespielte Note). Eingehendes MIDI wird konsumiert und **nicht**
   durchgeschleift (keine MIDI-Rückkopplungsschleife).
@@ -156,6 +166,9 @@ Enthalten (alle an `ctest` angebunden):
 - `pl_poly_bench` – CPU-Benchmark (kein Pass/Fail).
 - `pl_lifecycle_test` – P7-QA: create/destroy, prepare/reset mehrfach,
   `maxVoices`-/Modus-Wechsel, MIDI-Delay-Remap (Basis für ASan/TSan).
+- `pl_mixer_test` – X1–X6: Dry latenzkompensiert (kein Loop, Pegel),
+  Dry/Wet-Mischung, Carrier-Level, Spread auf beide Ausgänge, pro-Stimme-
+  Panning.
 
 ### Sanitizer-Läufe
 

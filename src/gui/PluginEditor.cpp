@@ -118,6 +118,12 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     spreadSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 22);
     addAndMakeVisible(spreadSlider);
 
+    carrierLevelLabel.setText("Carrier Level (dB)", juce::dontSendNotification);
+    addAndMakeVisible(carrierLevelLabel);
+    carrierLevelSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+    carrierLevelSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 22);
+    addAndMakeVisible(carrierLevelSlider);
+
     voiceListLabel.setText("Voices: -", juce::dontSendNotification);
     voiceListLabel.setFont(juce::FontOptions(12.0f, juce::Font::plain));
     addAndMakeVisible(voiceListLabel);
@@ -148,8 +154,9 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     voiceMixAttachment  = std::make_unique<ComboAttachment>(processorRef.parameters, "voiceMix", voiceMixBox);
     dryWetAttachment    = std::make_unique<SliderAttachment>(processorRef.parameters, "dryWet", dryWetSlider);
     spreadAttachment    = std::make_unique<SliderAttachment>(processorRef.parameters, "spread", spreadSlider);
+    carrierLevelAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "carrierLevel", carrierLevelSlider);
 
-    setSize(460, 560);
+    setSize(460, 600);
     startTimer(33);   /* ~30 Hz, gedrosseltes UI-Update */
 }
 
@@ -306,6 +313,11 @@ void PluginEditor::resized()
     auto row12 = area.removeFromTop(30);
     spreadLabel.setBounds(row12.removeFromLeft(120));
     spreadSlider.setBounds(row12);
+
+    area.removeFromTop(6);
+    auto rowCarrier = area.removeFromTop(30);
+    carrierLevelLabel.setBounds(rowCarrier.removeFromLeft(120));
+    carrierLevelSlider.setBounds(rowCarrier);
 
     area.removeFromTop(10);
     voiceListLabel.setBounds(area.removeFromTop(24));

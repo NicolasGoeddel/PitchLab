@@ -58,11 +58,15 @@ BEFORE (build-p7-prod, CC-Emulation aktiv)
 AFTER  (nach JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0)
   Parameter total : 16
   davon MIDI CC    : 0
+
+NACH Carrier-Level-Ergaenzung (Mixer-Task)
+  Parameter total : 17
+  davon MIDI CC    : 0
 ```
 
-Die 16 verbleibenden Parameter sind die **15 echten Plugin-Parameter** aus
-`createParameterLayout()` plus der von JUCE/VST3 automatisch ergänzte
-Bypass-Parameter.
+Die verbleibenden Parameter sind die **echten Plugin-Parameter** aus
+`createParameterLayout()` (nach dem Mixer-Task 16: 15 bisherige +
+`carrierLevel`) plus der von JUCE/VST3 automatisch ergänzte Bypass-Parameter.
 
 ## 4. Pitch-Parameter als Halbtöne (`pitchSemitones`)
 
@@ -119,3 +123,48 @@ plug:pitchSemitones
 	lv2:minimum -24 ;
 	lv2:maximum 24 .
 ```
+
+## 5. Carrier-Level (`carrierLevel`) und Dry/Wet-Mixer
+
+### Parameter `carrierLevel`
+
+| Eigenschaft | Wert |
+|---|---|
+| ID | `carrierLevel` |
+| Anzeigename | `Carrier Level` |
+| Bereich | −60.0 … +12.0 dB |
+| Schrittweite | 0.1 dB |
+| Default | 0.0 dB |
+| Automatisierbar | **ja** |
+| String-Format | `-6.0 dB` (bei −60 dB: `-inf dB`) |
+| LV2 | `units:unit units:decibel`, `lv2:default 0`, `lv2:minimum -60`, `lv2:maximum 12` |
+
+**Wirkung:** skaliert **ausschließlich Stimme 0 (Carrier)** im Wet-Mix; die
+Harmoniestimmen bleiben unberührt. Bei −60 dB gilt der Carrier als stumm
+(−inf, linearer Faktor 0).
+
+**Wechselwirkung mit der Voice-Mix-Normalisierung:** `carrierLevel` wirkt
+**nach** der 1/N-Normierung als eigener Stimmpegel — nicht als Teil der
+1/N-Normierung. Der Carrier zählt in der 1/N-Summe weiter als eine aktive
+Stimme mit; dadurch macht das Absenken des Carriers die Harmonien **nicht**
+lauter (X4: Harmonien ±0,5 dB). Eine Division durch null ist ausgeschlossen,
+weil `gsum` auf ≥ 1 begrenzt ist (auch wenn der Carrier allein stumm ist).
+
+**Umsetzung:** `pl_poly_engine_set_carrier_level_db()` setzt einen linearen
+Faktor (`0 dB → 1.0`, `−60 dB → 0.0`), der in der Stimmen-Summe nur auf
+`v == 0` angewandt wird.
+
+### Dry-Pfad / Latenzkompensation
+
+Der Dry-Zweig läuft über einen Ringpuffer im Poly-Engine. Er wird mit dem
+**echten Eingangssample** beschrieben (nicht mit dem Ausgang — sonst
+Feedback/Loop bei In-Place-Verarbeitung) und um die **tatsächliche
+Wet-Gruppenlaufzeit** verzögert, damit Dry und Wet phasenrichtig stehen.
+
+> **Hinweis Latenz-Audit:** Die *gemeldete* Latenz (`getProcessingDelay` bzw.
+> `pl_poly_engine_get_latency`) ist **3200** (128 + 4096 − 4096/4). Die
+> *tatsächliche* Gruppenlaufzeit von Codec- und Poly-Pfad beträgt jedoch
+> **4224** (= 128 + 4096): Die Formel unterschlägt `stepSize` (= FFT/osamp).
+> Der Dry-Ring ist daher auf die tatsächlichen **4224** dimensioniert (X1/X3);
+> die gemeldeten 3200 bleiben als Regressions-/Meldewert unverändert
+> (Latenz-Audit bleibt offen).

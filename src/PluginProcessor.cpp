@@ -153,6 +153,21 @@ namespace
             juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f),
             35.0f));
 
+        /* Carrier-Level: skaliert NUR Stimme 0 im Wet-Mix (-60..+12 dB).
+           -60 dB gilt als stumm (-inf). Wirkt nach der Voice-Mix-Normierung
+           als eigener Stimmpegel. Automatisierbar. */
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ "carrierLevel", 1 },
+            "Carrier Level",
+            juce::NormalisableRange<float>(-60.0f, 12.0f, 0.1f),
+            0.0f,
+            juce::AudioParameterFloatAttributes()
+                .withStringFromValueFunction([](float v, int) {
+                    if (v <= -60.0f)
+                        return juce::String("-inf dB");
+                    return juce::String(v, 1) + " dB";
+                })));
+
         return { params.begin(), params.end() };
     }
 }
@@ -186,6 +201,7 @@ PluginProcessor::PluginProcessor()
     parameters.addParameterListener("voiceMix", this);
     parameters.addParameterListener("dryWet", this);
     parameters.addParameterListener("spread", this);
+    parameters.addParameterListener("carrierLevel", this);
 
     for (int v = 0; v < PL_MAX_VOICES; ++v) {
         uiVoiceNote[v].store(-1);
@@ -213,6 +229,7 @@ PluginProcessor::~PluginProcessor()
     parameters.removeParameterListener("voiceMix", this);
     parameters.removeParameterListener("dryWet", this);
     parameters.removeParameterListener("spread", this);
+    parameters.removeParameterListener("carrierLevel", this);
 
     pl_pitch_detect_destroy(&detector);
     pl_midi_out_destroy(&midiOut);
@@ -278,6 +295,8 @@ void PluginProcessor::parameterChanged(const juce::String& parameterID, float ne
             pl_poly_engine_set_dry_wet(polyEngine, newValue * 0.01f);
         else if (parameterID == "spread")
             pl_poly_engine_set_spread(polyEngine, newValue * 0.01f);
+        else if (parameterID == "carrierLevel")
+            pl_poly_engine_set_carrier_level_db(polyEngine, newValue);
         else if (parameterID == "a4")
             pl_poly_engine_set_a4(polyEngine, newValue);
         else if (parameterID == "glideMs")
@@ -400,6 +419,8 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
             pl_poly_engine_set_dry_wet(polyEngine, p->load() * 0.01f);
         if (auto* p = parameters.getRawParameterValue("spread"))
             pl_poly_engine_set_spread(polyEngine, p->load() * 0.01f);
+        if (auto* p = parameters.getRawParameterValue("carrierLevel"))
+            pl_poly_engine_set_carrier_level_db(polyEngine, p->load());
         if (auto* p = parameters.getRawParameterValue("pitchReference"))
             pl_poly_engine_set_reference(polyEngine, (int)(p->load() + 0.5f));
         if (auto* p = parameters.getRawParameterValue("a4"))
@@ -619,10 +640,29 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
 
         {
             float* const* data = buffer.getArrayOfWritePointers();
-            const int effCh = juce::jmin(nCh, polyChannels);
+            /* Ausgangsbreite (Stereo), unabhaengig davon, wie viele Eingaenge
+               tatsaechlich belegt sind -> Spread speist beide Ausgaenge. */
+            const int effCh = juce::jmin(totalOut, polyChannels);
             float* segIn[2]  = { nullptr, nullptr };
             float* segOut[2] = { nullptr, nullptr };
             int pos = 0;
+
+            /* Mono-Erkennung: nur ein Eingangskanal vorhanden ODER Kanal 1 im
+               Block still (nur input_1 belegt) -> als Mono behandeln. Die
+               Engine dupliziert dann Kanal 0 auf beide Ausgaenge, danach
+               greift das Panning pro Stimme. */
+            bool monoInput = (nIn <= 1);
+            if (!monoInput && totalOut > 1) {
+                const float* c1 = buffer.getReadPointer(1);
+                float peak = 0.0f;
+                for (int i = 0; i < nSamples; ++i) {
+                    const float a = (c1[i] < 0.0f) ? -c1[i] : c1[i];
+                    if (a > peak)
+                        peak = a;
+                }
+                if (peak < 1e-9f)
+                    monoInput = true;
+            }
 
             auto processSeg = [&](int len) {
                 if (len <= 0)
@@ -631,6 +671,10 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                     segIn[ch]  = data[ch] + pos;
                     segOut[ch] = data[ch] + pos;
                 }
+                /* Bei Mono-Eingang Kanal 1 als NULL uebergeben -> Engine
+                   upmixt Kanal 0 (kein separates Stereo-Signal vorhanden). */
+                if (monoInput && effCh > 1)
+                    segIn[1] = nullptr;
                 pl_poly_engine_process(polyEngine,
                     (const float* const*)segIn, segOut, effCh, len);
             };
@@ -779,6 +823,8 @@ void PluginProcessor::pushParametersToEngine()
             pl_poly_engine_set_dry_wet(polyEngine, p->load() * 0.01f);
         if (auto* p = parameters.getRawParameterValue("spread"))
             pl_poly_engine_set_spread(polyEngine, p->load() * 0.01f);
+        if (auto* p = parameters.getRawParameterValue("carrierLevel"))
+            pl_poly_engine_set_carrier_level_db(polyEngine, p->load());
         if (auto* p = parameters.getRawParameterValue("pitchReference"))
             pl_poly_engine_set_reference(polyEngine, (int)(p->load() + 0.5f));
         if (auto* p = parameters.getRawParameterValue("a4"))
