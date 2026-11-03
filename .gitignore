@@ -15,7 +15,10 @@ cmake_install.cmake
 install_manifest.txt
 Testing/
 CTestTestfile.cmake
+# Von CMake generierte Makefiles liegen in build*/ (oben ignoriert).
+# Das versionierte Komfort-Makefile im Projektwurzelverzeichnis bleibt erhalten.
 Makefile
+!Makefile
 *.ninja
 .ninja_*
 compile_commands.json

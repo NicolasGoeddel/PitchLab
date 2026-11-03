@@ -1,0 +1,152 @@
+# PitchLab - Komfort-Wrapper um CMake (KEIN Ersatz fuer das CMakeLists.txt).
+#
+# Unterstuetzte Ziele:
+#   make / make build   Release-Build (VST3, LV2, Standalone) nach build/
+#   make debug          Debug-Build nach build-debug/
+#   make test           Build mit PL_BUILD_TESTS=ON + ctest
+#   make install        VST3 -> $(DESTDIR)$(INSTALL_VST3), LV2 -> .., Standalone -> ..
+#   make uninstall      entfernt genau die zuvor installierten Artefakte
+#   make clean          entfernt die Build-Verzeichnisse dieses Makefiles
+#   make distclean      wie clean (keine weiteren generierten Dateien vorhanden)
+#   make help           diese Uebersicht
+#
+# Kein CLAP: JUCE 8.0.12 erzeugt kein CLAP-Format; `install-clap` gibt es bewusst
+# nicht. Siehe `make help` fuer den Hinweis.
+
+SHELL := /bin/sh
+.DEFAULT_GOAL := all
+
+# --------------------------------------------------------------------------
+# Konfigurierbare Variablen (oben anpassbar)
+# --------------------------------------------------------------------------
+CMAKE          ?= cmake
+CTEST          ?= ctest
+BUILD_TYPE     ?= Release
+BUILD_DIR      ?= build
+DEBUG_DIR      ?= build-debug
+TEST_DIR       ?= build-test
+# JUCE-Pfad (Default: bereits vorhandenes SPARTA-SDK neben pitchlab/).
+JUCE_PATH      ?= $(CURDIR)/../SDKs/JUCE
+
+# Installationsziele. PREFIX (Default HOME) bestimmt die Basis; HOME- und
+# PREFIX-Overrides sowie direkte INSTALL_*-Overrides werden beruecksichtigt.
+PREFIX       ?= $(HOME)
+INSTALL_VST3 ?= $(PREFIX)/.vst3
+INSTALL_LV2  ?= $(PREFIX)/.lv2
+INSTALL_BIN  ?= $(PREFIX)/.local/bin
+# DESTDIR wird install/uninstall vorangestellt (z. B. fuer Paketbau/Tests).
+DESTDIR      ?=
+
+# --------------------------------------------------------------------------
+# Abgeleitete Artefakt-Pfade (JUCE-Layout)
+# --------------------------------------------------------------------------
+ARTEFACT_DIR := $(BUILD_DIR)/pitchlab_artefacts/$(BUILD_TYPE)
+VST3_ART     := $(ARTEFACT_DIR)/VST3/PitchLab.vst3
+LV2_ART      := $(ARTEFACT_DIR)/LV2/PitchLab.lv2
+BIN_ART      := $(ARTEFACT_DIR)/Standalone/PitchLab
+
+CMAKE_CONFIGURE = $(CMAKE) -S "$(CURDIR)" -B "$(BUILD_DIR)" \
+                  -DCMAKE_BUILD_TYPE="$(BUILD_TYPE)" -DJUCE_PATH="$(JUCE_PATH)"
+
+# --------------------------------------------------------------------------
+# Standard-/Build-Ziele
+# --------------------------------------------------------------------------
+.PHONY: all build debug test install uninstall clean distclean help \
+        _build_generic _check_artefacts
+
+all: build
+
+build:
+	@echo ">> Release-Build (BUILD_TYPE=$(BUILD_TYPE), BUILD_DIR=$(BUILD_DIR))"
+	$(CMAKE_CONFIGURE)
+	$(CMAKE) --build "$(BUILD_DIR)" --parallel
+	@$(MAKE) --no-print-directory _check_artefacts \
+		BUILD_DIR="$(BUILD_DIR)" BUILD_TYPE="$(BUILD_TYPE)"
+
+# Debug-Build (eigenes Verzeichnis) ueber rekursiven Aufruf mit Overrides.
+debug:
+	@echo ">> Debug-Build (BUILD_TYPE=Debug, BUILD_DIR=$(DEBUG_DIR))"
+	@$(MAKE) --no-print-directory build \
+		BUILD_DIR="$(DEBUG_DIR)" BUILD_TYPE=Debug
+
+# Test-Build + vollstaendiger ctest-Lauf.
+test:
+	@echo ">> Test-Build + ctest (TEST_DIR=$(TEST_DIR))"
+	$(CMAKE) -S "$(CURDIR)" -B "$(TEST_DIR)" \
+		-DCMAKE_BUILD_TYPE="$(BUILD_TYPE)" -DJUCE_PATH="$(JUCE_PATH)" \
+		-DPL_BUILD_TESTS=ON
+	$(CMAKE) --build "$(TEST_DIR)" --parallel
+	$(CTEST) --test-dir "$(TEST_DIR)" --output-on-failure
+
+# Prueft die drei Plugin-Artefakte und meldet klar, was fehlt.
+_check_artefacts:
+	@ok=1; \
+	if [ ! -e "$(VST3_ART)" ]; then echo "FEHLER: VST3-Artefakt fehlt: $(VST3_ART)"; ok=0; fi; \
+	if [ ! -e "$(LV2_ART)" ];  then echo "FEHLER: LV2-Artefakt fehlt:  $(LV2_ART)";  ok=0; fi; \
+	if [ ! -e "$(BIN_ART)" ];  then echo "FEHLER: Standalone fehlt:     $(BIN_ART)";  ok=0; fi; \
+	if [ "$$ok" -eq 0 ]; then \
+		echo "Hint: Zuerst 'make' (Release) bzw. 'make debug' bauen."; \
+		exit 1; \
+	fi; \
+	echo ">> Artefakte vorhanden: VST3, LV2, Standalone"
+
+# --------------------------------------------------------------------------
+# Installation / Deinstallation (genau die kopierten Artefakte)
+# --------------------------------------------------------------------------
+install: build
+	@echo ">> Installiere nach DESTDIR='$(DESTDIR)' (PREFIX=$(PREFIX))"
+	@mkdir -p "$(DESTDIR)$(INSTALL_VST3)" "$(DESTDIR)$(INSTALL_LV2)" "$(DESTDIR)$(INSTALL_BIN)"
+	@rm -rf "$(DESTDIR)$(INSTALL_VST3)/PitchLab.vst3" "$(DESTDIR)$(INSTALL_LV2)/PitchLab.lv2"
+	@cp -a "$(VST3_ART)" "$(DESTDIR)$(INSTALL_VST3)/"
+	@cp -a "$(LV2_ART)"  "$(DESTDIR)$(INSTALL_LV2)/"
+	@cp -a "$(BIN_ART)"  "$(DESTDIR)$(INSTALL_BIN)/PitchLab"
+	@echo ">> Installiert:"
+	@echo "   $(DESTDIR)$(INSTALL_VST3)/PitchLab.vst3"
+	@echo "   $(DESTDIR)$(INSTALL_LV2)/PitchLab.lv2"
+	@echo "   $(DESTDIR)$(INSTALL_BIN)/PitchLab"
+
+uninstall:
+	@echo ">> Entferne installierte Artefakte aus DESTDIR='$(DESTDIR)'"
+	@for p in \
+		"$(DESTDIR)$(INSTALL_VST3)/PitchLab.vst3" \
+		"$(DESTDIR)$(INSTALL_LV2)/PitchLab.lv2" \
+		"$(DESTDIR)$(INSTALL_BIN)/PitchLab"; do \
+		if [ -e "$$p" ]; then rm -rf "$$p"; echo "   entfernt: $$p"; \
+		else echo "   nicht vorhanden: $$p"; fi; \
+	done
+
+# --------------------------------------------------------------------------
+# Aufraeumen
+# --------------------------------------------------------------------------
+clean:
+	@echo ">> Entferne Build-Verzeichnisse: $(BUILD_DIR) $(DEBUG_DIR) $(TEST_DIR)"
+	@rm -rf "$(BUILD_DIR)" "$(DEBUG_DIR)" "$(TEST_DIR)"
+
+distclean: clean
+	@echo ">> distclean: Build-Verzeichnisse entfernt (keine weiteren Artefakte)."
+
+# --------------------------------------------------------------------------
+# Hilfe
+# --------------------------------------------------------------------------
+help:
+	@echo "PitchLab Makefile - Ziele:"
+	@echo "  make / make build   Release-Build (VST3, LV2, Standalone) -> $(BUILD_DIR)/"
+	@echo "  make debug          Debug-Build -> $(DEBUG_DIR)/"
+	@echo "  make test           Build mit PL_BUILD_TESTS=ON + ctest"
+	@echo "  make install        VST3/LV2/Standalone nach \$$(DESTDIR)\$$(INSTALL_*)"
+	@echo "  make uninstall      entfernt genau diese Artefakte"
+	@echo "  make clean          Build-Verzeichnisse entfernen"
+	@echo "  make distclean      wie clean"
+	@echo "  make help           diese Uebersicht"
+	@echo ""
+	@echo "Variablen (Override, z. B. 'make JUCE_PATH=/pfad/zu/JUCE'):"
+	@echo "  JUCE_PATH     = $(JUCE_PATH)"
+	@echo "  BUILD_TYPE    = $(BUILD_TYPE)"
+	@echo "  PREFIX        = $(PREFIX)"
+	@echo "  INSTALL_VST3  = $(INSTALL_VST3)"
+	@echo "  INSTALL_LV2   = $(INSTALL_LV2)"
+	@echo "  INSTALL_BIN   = $(INSTALL_BIN)"
+	@echo "  DESTDIR       = $(DESTDIR)"
+	@echo ""
+	@echo "Hinweis: CLAP wird aktuell NICHT erzeugt (JUCE 8.0.12 kann kein CLAP)."
+	@echo "         Es gibt daher bewusst kein 'install-clap'."
