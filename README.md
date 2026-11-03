@@ -43,7 +43,7 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 | Velocity Floor | `velocityFloor` | −90.0 … −12.0 dBFS | **−48.0 dBFS** | ja |
 | Velocity Ceiling | `velocityCeiling` | −30.0 … 0.0 dBFS | **−6.0 dBFS** | ja |
 | Pitch Source | `pitchSource` | FREE / MIDI_MONO / MIDI_POLY | FREE | nein |
-| Pitch Reference | `pitchReference` | ABSOLUTE / RELATIVE_INPUT / FIXED_A4 | ABSOLUTE | nein |
+| Pitch Reference | `pitchReference` | Snap to Note / Follow Input / Follow Reference / Fixed A4 | Snap to Note | nein |
 | Max Voices | `maxVoices` | 1 … 8 | **4** | nein |
 | Voice Mix | `voiceMix` | SUM_1_OVER_N / SUM_1_OVER_SQRT_N / AUTO_AGC | SUM_1_OVER_N | nein |
 | Carrier Level | `carrierLevel` | −60.0 … +12.0 dB (−60 = stumm/−inf) | 0.0 dB | ja |
@@ -58,11 +58,20 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
   In den MIDI-Modi (`MIDI_MONO`/`MIDI_POLY`) wirkt derselbe Regler als
   globaler Transpose-Offset zusätzlich zur gespielten Note.
 - **`MIDI_MONO`:** Keyboard/Sequencer → MIDI-In von PitchLab. Die gespielte
-  Note bestimmt die Ziel-Tonhöhe. `Pitch Reference` legt die Bezugsgröße fest:
-  - `ABSOLUTE`: Faktor = `2^((note+bend-69)/12)` (relativ zu A4).
-  - `RELATIVE_INPUT`: Faktor = `2^((note+bend - noteOf(f0))/12)`; ohne gültige
-    Detection wird der letzte gültige Faktor **gehalten** (kein Sprung auf 1.0).
-  - `FIXED_A4`: Faktor = `(440/A4) * 2^((note+bend-69)/12)`.
+  Note bestimmt die Ziel-Tonhöhe. `Pitch Reference` legt die Bezugsgröße fest
+  (vier selbsterklärende Optionen, Details und Zahlenbeispiele im Abschnitt
+  [Dual-Input & Reference-Semantik](#dual-input--reference-semantik)):
+  - `Snap to Note` (früher `ABSOLUTE`): Hard-Tune auf die Note,
+    Faktor = `f_note / f0(input_1)`. Ohne Detection Rückfall auf den
+    A4-Bezug.
+  - `Follow Input` (früher `RELATIVE_INPUT`): Intervall relativ zum
+    **Notenraster** von `input_1`, Faktor =
+    `2^((note+bend - round(noteOf(f0)))/12)` → Eingangs-Intonation bleibt.
+  - `Follow Reference` (neu): Faktor = `f0(input_2) / f0(input_1)`; folgt der
+    Referenzmelodie inkl. Vibrato/Glissando. Eine gehaltene MIDI-Note hat
+    Vorrang; ohne je gültige Referenz Rückfall auf `Follow Input`.
+  - `Fixed A4` (früher `FIXED_A4`): Faktor =
+    `(440/A4) * 2^((note+bend-69)/12)` gegen eine feste A4-Referenz.
 - **`MIDI_POLY`:** Akkorde harmonisieren dasselbe Eingangssignal. `Max Voices`
   begrenzt die gleichzeitigen Stimmen (Carrier + Harmonien). `Voice Mix`
   bestimmt die Pegelnormierung; `AUTO_AGC` hält den Pegel konstant,
@@ -96,6 +105,50 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 - **`FFT Size` / `Oversampling`** lösen einen Re-Init aus (nur im
   Message-Thread, klickfrei per Crossfade) und sind daher **nicht**
   automatisierbar.
+
+## Dual-Input & Reference-Semantik
+
+Das Plugin bleibt **mono intern**, hat aber zwei Audio-Eingänge:
+
+- `input_1` = **Hauptsignal** (wird harmonisiert / pitch-korrigiert).
+- `input_2` = **optionales Referenzsignal**. Ist es nicht belegt, verhält sich
+  alles exakt wie bisher (Eigenanalyse von `input_1`).
+
+Beide Eingänge werden als **monophon** angenommen. Priorität der
+Tonhöhenbestimmung: **1. MIDI-Noten** (falls anliegend) → **2. `input_2`-
+Referenz** (falls belegt und voiced) → **3. Eigenanalyse von `input_1`**.
+
+Die Belegt-Erkennung nutzt ein gleitendes RMS-Fenster von **100 ms** mit
+Hysterese (−70 dBFS ein, −73 dBFS aus) und flackert nicht. Der
+Referenz-Faktor ist `f0(input_2) / f0(input_1)`; er wird geglättet
+(1-Pol, τ 10 ms auf `log2`), bei Verlust **gehalten** (kein Sprung auf 1.0)
+und auf 0.25–4.0 begrenzt. Verhältnisse nahe 1/2, 2/1 oder 3/2 sind
+musikalisch normal und werden **nicht** korrigiert. Der zweite Detektor ist
+ein reiner Analyse-Parallelpfad und erhöht die **Audiolatenz nicht**.
+
+### Zahlenbeispiele je Modus (Eingang 220 Hz, Note A4)
+
+| Modus | Eingang `input_1` | Bezug | Faktor | Ergebnis |
+|---|---|---|---|---|
+| `Snap to Note` | 220 Hz, MIDI A4 | Note A4 (69) | 440 / 220 = 2.0 | **440 Hz** (exakt, Intonation verworfen) |
+| `Follow Input` | 220 Hz + 30 cents, MIDI A4 | nächstes Raster = A3 | 2^((69−57)/12) = 2.0 | **440 Hz + 30 cents** (Intonation bleibt) |
+| `Follow Reference` | 330 Hz, `input_2` = 220 Hz | `f0(input_2)/f0(input_1)` | 220 / 330 = 0.667 | **220 Hz** (folgt Referenz inkl. Vibrato/Glissando) |
+| `Fixed A4` | 432 Hz, MIDI A4, `A4` = 432 Hz | feste A4-Referenz | 440 / 432 = 1.0185 | **440 Hz** (kalibriert) |
+
+**Warum war der Unterschied vorher unsichtbar?** Bei einem sauber gestimmten
+Eingangssignal (exakt auf dem Notenraster) liefern alle Varianten dieselbe
+Note. Der Unterschied liegt ausschließlich in der **Feinstimmung** (Cents)
+und in der **Bezugsquelle** — die Tabelle macht beides explizit.
+
+**Migration alter States:** Früher hießen die Optionen `ABSOLUTE`,
+`RELATIVE_INPUT` und `FIXED_A4`. Beim Laden alter Presets werden sie
+automatisch abgebildet: `ABSOLUTE → Snap to Note`, `RELATIVE_INPUT →
+Follow Input`, `FIXED_A4 → Fixed A4` (Erkennung über den
+`ReferenceSchema`-Marker im State). Siehe
+[`docs/PARAMETERS.md`](docs/PARAMETERS.md).
+
+> **Hinweis `MIDI_POLY`:** Dort gibt es keinen per-Stimme-Audioreferenzpfad;
+> `Follow Reference` fällt dokumentiert auf `Follow Input` zurück.
 
 ## Latenz
 
@@ -208,6 +261,10 @@ Enthalten (alle an `ctest` angebunden):
 - `pl_mixer_test` – X1–X6: Dry latenzkompensiert (kein Loop, Pegel),
   Dry/Wet-Mischung, Carrier-Level, Spread auf beide Ausgänge, pro-Stimme-
   Panning.
+- `pl_reference_test` – R1–R8: Dual-Input-Referenz (Belegt-Erkennung,
+  Faktor `f0_ref/f0_main`, Hold/Oktavschutz), Vibrato-Transparenz,
+  MIDI-Priorität, Semantik `Snap to Note` vs. `Follow Input` und
+  State-Migration der alten `pitchReference`-Werte.
 
 ### Sanitizer-Läufe
 

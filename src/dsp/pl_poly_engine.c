@@ -107,16 +107,22 @@ static float note_factor(const PL_PolyEngine* eng, int note)
         return 1.0f;
 
     switch (eng->refMode) {
-        case PL_POLY_REF_ABSOLUTE: {
+        case PL_POLY_REF_SNAP_TO_NOTE: {
+            /* Hard-Tune: Ziel-Note exakt treffen (Intonation wird verworfen). */
             double refF = (eng->detVoiced && eng->detF0 > 0.0f)
                           ? (double)eng->detF0 : (double)eng->a4;
             double fn = 440.0 * exp2(((double)note - 69.0) / 12.0);
             f = fn / refF;
             break;
         }
-        case PL_POLY_REF_RELATIVE_INPUT: {
+        case PL_POLY_REF_FOLLOW_REFERENCE:
+        case PL_POLY_REF_FOLLOW_INPUT: {
+            /* Intervall relativ zum NAECHSTEN Notenraster -> Intonation bleibt.
+             * FOLLOW_REFERENCE hat im Poly-Betrieb keinen per-Stimme-
+             * Audioreferenzpfad und faellt dokumentiert hierher zurueck. */
             if (eng->detVoiced && eng->detF0 > 0.0f) {
-                double refNote = 69.0 + 12.0 * log2((double)eng->detF0 / 440.0);
+                double refNote = 69.0
+                    + floor(12.0 * log2((double)eng->detF0 / 440.0) + 0.5);
                 f = exp2(((double)note - refNote) / 12.0);
             } else {
                 f = 1.0; /* ohne Detection: neutral (kein Sprung ins Leere) */
@@ -184,7 +190,7 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->mixMode = PL_MIX_SUM_1_OVER_N;
     eng->dryWet = 1.0f;
     eng->spread = 0.0f;
-    eng->refMode = PL_POLY_REF_RELATIVE_INPUT;
+    eng->refMode = PL_POLY_REF_FOLLOW_INPUT;
     eng->a4 = 440.0f;
     eng->detF0 = 0.0f;
     eng->detVoiced = 0;

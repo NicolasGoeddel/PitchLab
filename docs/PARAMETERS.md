@@ -224,3 +224,58 @@ wohldefiniert bleibt.
   Bypass ausgelöst. Sie läuft im Audio-Thread **ohne Allokation** und speist die
   Events direkt ein (nicht über den Delay-Ring).
 - MIDI-Konvention: **Note-On mit Velocity 0 gilt als Note-Off**.
+
+---
+
+## 7. `pitchReference` — neue Semantik & Migration (Dual-Input)
+
+`pitchReference` hat vier selbsterklärende Optionen. Die **Choice-Indizes**
+sind zugleich die internen Enum-Werte:
+
+| Index | Name | Formel | Ergebnis |
+|---:|---|---|---|
+| 0 | `Snap to Note` | `f_note / f0(input_1)` (ohne f0: `f_note / A4`) | Hard-Tune, Intonation verworfen |
+| 1 | `Follow Input` | `2^((note+bend − round(noteOf(f0)))/12)` | Intervall relativ zum Notenraster; Intonation bleibt |
+| 2 | `Follow Reference` | `f0(input_2) / f0(input_1)` | folgt der Referenzmelodie inkl. Vibrato/Glissando |
+| 3 | `Fixed A4` | `(440/A4) · 2^((note+bend−69)/12)` | absolut gegen feste A4-Referenz |
+
+**Priorität:** 1. MIDI-Noten → 2. `input_2`-Referenz → 3. Eigenanalyse
+`input_1`. Bei `Follow Reference` gilt: ohne gehaltene MIDI-Note wird der
+Referenzfaktor verwendet; eine gehaltene MIDI-Note hat Vorrang (dann wie
+`Follow Input`). Ohne je gültige Referenz erfolgt der dokumentierte Rückfall
+auf `Follow Input`; im `MIDI_POLY`-Modus ebenfalls (kein per-Stimme-
+Referenzpfad).
+
+**Belegt-Erkennung `input_2`:** gleitendes RMS-Fenster 100 ms, Hysterese
+−70 dBFS (ein) / −73 dBFS (aus), allokationsfrei. **Faktor:** 1-Pol-Glättung
+auf `log2` mit τ = 10 ms, Plausibilität 55–1200 Hz, Clamp 0.25–4.0. Bei
+Verlust wird der letzte gültige Faktor **gehalten**; Verhältnisse nahe
+1/2, 2/1, 3/2 bleiben unangetastet, nur Ausreißer (< 1/4 oder > 4) gelten als
+Detektionsfehler.
+
+### Migration alter States
+
+Alte Presets speicherten die 3er-Liste (`ABSOLUTE`, `RELATIVE_INPUT`,
+`FIXED_A4`). Beim Laden prüft `setStateInformation()` den Marker
+`ReferenceSchema`; fehlt er, werden die Indizes abgebildet:
+
+| Alt | Neu |
+|---|---|
+| `ABSOLUTE` (0) | `Snap to Note` (0) |
+| `RELATIVE_INPUT` (1) | `Follow Input` (1) |
+| `FIXED_A4` (2) | `Fixed A4` (3) |
+
+Die Abbildung liegt als reine C-Funktion `pl_reference_migrate_legacy()`
+in [`src/midi/pl_factor_resolver.c`](../src/midi/pl_factor_resolver.c) und ist
+über R8 ([`tests/reference_test.c`](../tests/reference_test.c)) abgesichert.
+
+### Betroffene Dateien
+
+| Datei | Änderung |
+|---|---|
+| `src/analysis/pl_reference_track.h/.c` | neu: Belegt-Erkennung + Referenzfaktor |
+| `src/midi/pl_factor_resolver.h/.c` | neue Enum-Werte, Follow-Reference, Migration |
+| `src/PluginProcessor.h/.cpp` | zweiter Detektor, Referenz-Tracker, State-Schema |
+| `src/gui/PluginEditor.cpp` | Reference-Auswahl (vier Namen) |
+| `src/dsp/pl_poly_engine.h/.c` | neue Referenz-Indizes, Follow-Reference-Rückfall |
+| `tests/reference_test.c` | R1–R8 |

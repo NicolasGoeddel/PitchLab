@@ -29,12 +29,39 @@ typedef enum {
     PL_SRC_MIDI_MONO = 1   /* gespielte Note bestimmt den Faktor */
 } PL_PitchSource;
 
-/* pitchReference */
+/* pitchReference (neue, selbsterklaerende Semantik).
+ *
+ * Die Zahlenwerte entsprechen den Choice-Indizes der Parameterliste:
+ *   0 Snap to Note     : Hard-Tune auf die gespielte MIDI-Note (Intonation weg)
+ *   1 Follow Input     : Intervall relativ zum naechsten Notenraster von
+ *                        input_1 -> Eingangs-Intonation bleibt erhalten
+ *   2 Follow Reference : Faktor = f0(input_2) / f0(input_1) (nur ohne MIDI-Note;
+ *                        eine gehaltene MIDI-Note hat Vorrang)
+ *   3 Fixed A4         : absolut gegen eine feste A4-Referenz
+ *
+ * Migration alter States: frueher 0 = ABSOLUTE, 1 = RELATIVE_INPUT,
+ * 2 = FIXED_A4. Siehe pl_reference_migrate_legacy(). */
 typedef enum {
-    PL_REF_ABSOLUTE       = 0, /* Note absolut, relativ zu A4 (Default mono) */
-    PL_REF_RELATIVE_INPUT = 1, /* Intervall relativ zur erkannten Eingangs-f0 */
-    PL_REF_FIXED_A4       = 2  /* Note relativ zur einstellbaren A4-Referenz */
+    PL_REF_SNAP_TO_NOTE     = 0,
+    PL_REF_FOLLOW_INPUT     = 1,
+    PL_REF_FOLLOW_REFERENCE = 2,
+    PL_REF_FIXED_A4         = 3
 } PL_PitchReference;
+
+/* Legacy-Indizes der alten State-Schemata (nur fuer die Migration). */
+#define PL_REF_LEGACY_ABSOLUTE       ( 0 )
+#define PL_REF_LEGACY_RELATIVE_INPUT ( 1 )
+#define PL_REF_LEGACY_FIXED_A4       ( 2 )
+
+/* Bildet einen alten pitchReference-Index auf die neue Semantik ab:
+ *   0 (ABSOLUTE)       -> PL_REF_SNAP_TO_NOTE
+ *   1 (RELATIVE_INPUT) -> PL_REF_FOLLOW_INPUT
+ *   2 (FIXED_A4)       -> PL_REF_FIXED_A4
+ * Unbekannte Werte werden auf PL_REF_SNAP_TO_NOTE abgebildet. */
+int pl_reference_migrate_legacy(int legacyIndex);
+
+/* Lesbarer Name (Diagnose/Doku): "Snap to Note", ... */
+const char* pl_reference_name(int reference);
 
 /* Event-Typen fuer die interne Weiterverarbeitung. */
 typedef enum {
@@ -76,9 +103,18 @@ float pl_semitones_to_factor(float semitones);
 float pl_factor_apply_semitones_offset(float factor, float semitones);
 
 /* Aktualisiert die erkannte Eingangs-f0 (aus pl_pitch_detect).
- * voiced = 1 nur bei gueltiger, gegateter Detection. Bei RELATIVE_INPUT ohne
- * gueltige f0 wird der letzte gueltige Faktor gehalten (kein Sprung auf 1.0). */
+ * voiced = 1 nur bei gueltiger, gegateter Detection. Ohne gueltige f0 wird
+ * bei Follow Input / Snap to Note der letzte gueltige Faktor gehalten
+ * (kein Sprung auf 1.0). */
 void pl_factor_resolver_setDetectedF0(PL_FactorResolver* r, float f0, int voiced);
+
+/* Meldet den Referenz-Faktor f0(input_2)/f0(input_1) aus pl_reference_track.
+ * everValid = 1, sobald seit dem letzten Reset mindestens einmal eine gueltige
+ * Referenz vorlag. Bei FOLLOW_REFERENCE ohne MIDI-Note wird dieser Faktor
+ * verwendet (Hold inklusive); ohne je gueltige Referenz erfolgt der
+ * dokumentierte Rueckfall auf Follow Input. */
+void pl_factor_resolver_setReferenceFactor(PL_FactorResolver* r,
+                                           float factor, int everValid);
 
 /* Wendet ein einzelnes MIDI-Event an und aktualisiert den Ziel-Faktor. */
 void pl_factor_resolver_handleEvent(PL_FactorResolver* r, const PL_MidiInEvent* ev);

@@ -84,7 +84,7 @@ static void test_j4(void)
     char detail[240];
 
     pl_factor_resolver_setSource(r, PL_SRC_MIDI_MONO);
-    pl_factor_resolver_setReference(r, PL_REF_ABSOLUTE);
+    pl_factor_resolver_setReference(r, PL_REF_SNAP_TO_NOTE);
     pl_factor_resolver_reset(r);
 
     e.sampleOffset = 0; e.channel = 1; e.velocity = 100; e.value = 0;

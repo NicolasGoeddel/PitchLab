@@ -152,7 +152,7 @@ static PL_PolyEngine* make_engine(double sr, int nch, int maxVoices, int mix)
     pl_poly_engine_prepare(e, sr, nch, 128);
     pl_poly_engine_set_max_voices(e, maxVoices);
     pl_poly_engine_set_mix_mode(e, mix);
-    pl_poly_engine_set_reference(e, PL_POLY_REF_RELATIVE_INPUT);
+    pl_poly_engine_set_reference(e, PL_POLY_REF_FOLLOW_INPUT);
     pl_poly_engine_set_a4(e, 440.0f);
     pl_poly_engine_set_detected_f0(e, 220.0f, 1);
     return e;

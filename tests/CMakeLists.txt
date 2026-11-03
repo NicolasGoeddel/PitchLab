@@ -189,6 +189,16 @@ target_compile_options(pl_semitones_test PRIVATE -Wall -Wextra)
 add_test(NAME semitones COMMAND pl_semitones_test)
 
 # ---------------------------------------------------------------------------
+# Dual-Input / Reference-Semantik (R1-R8): zweiter Detektor, Referenz-Tracker,
+# Faktor-/Hold-/Oktavschutz und Migration der alten pitchReference-Werte.
+# ---------------------------------------------------------------------------
+add_executable(pl_reference_test reference_test.c)
+
+target_link_libraries(pl_reference_test PRIVATE pl_analysis pl_dsp m)
+target_compile_options(pl_reference_test PRIVATE -Wall -Wextra)
+add_test(NAME reference COMMAND pl_reference_test)
+
+# ---------------------------------------------------------------------------
 # VST3-Parameter-Probe (Nachweis: keine 2048 MIDI-CC-Parameter mehr).
 # Kein ctest-Eintrag, da ein gebautes VST3-Artefakt uebergeben werden muss:
 #   pl_vst3_param_probe <pfad/zu/PitchLab.vst3>

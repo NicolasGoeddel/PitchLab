@@ -17,6 +17,7 @@
 #include "dsp/pitch_shifter_codec.h"
 #include "dsp/pl_poly_engine.h"
 #include "analysis/pl_pitch_detect.h"
+#include "analysis/pl_reference_track.h"
 #include "midi/pl_midi_out.h"
 #include "midi/pl_midi_delay.h"
 #include "midi/pl_factor_resolver.h"
@@ -99,11 +100,17 @@ private:
     PL_MidiOut*       midiOut = nullptr;
     PL_MidiDelay*     midiDelay = nullptr;
 
+    /* Dual-Input: zweiter, unabhaengiger Detektor fuer input_2 (Referenz).
+       Reiner Analyse-Parallelpfad, erhoeht die Audiolatenz nicht. */
+    PL_PitchDetector*  refDetector = nullptr;
+    PL_ReferenceTrack* refTrack = nullptr;
+
     /* P5: MIDI-In / Ziel-Faktor-Aufloesung (monophon). */
     PL_FactorResolver* resolver = nullptr;
     std::atomic<int> pitchSourceMode { 0 };   /* PL_PitchSource */
 
-    std::vector<float> monoScratch; /* vorallokiert in prepareToPlay */
+    std::vector<float> monoScratch; /* input_1 / Mono-Summe, vorallokiert */
+    std::vector<float> refScratch;  /* input_2 (Referenz), vorallokiert */
     long long absSample = 0;        /* absoluter Host-Sample-Zaehler */
 
     /* Panik-Ausloeser: Flankenerkennung von Transport-Stop und Bypass.

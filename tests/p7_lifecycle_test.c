@@ -111,7 +111,7 @@ static void test_poly_cycles(void)
 
         if (!e) { ok = 0; continue; }
         pl_poly_engine_prepare(e, (double)SR, 2, BLK);
-        pl_poly_engine_set_reference(e, PL_POLY_REF_ABSOLUTE);
+        pl_poly_engine_set_reference(e, PL_POLY_REF_SNAP_TO_NOTE);
         pl_poly_engine_set_a4(e, 440.0f);
 
         /* Mehrfaches Prepare/Reset (entspricht prepareToPlay/releaseResources). */

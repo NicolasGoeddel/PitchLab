@@ -5,12 +5,17 @@
  * Siehe pl_factor_resolver.h.
  *
  * Semantik (Kurzform):
- *   FREE           : Ziel = freeFactor (pitch-Regler), Detection irrelevant.
- *   MIDI_MONO/ABS  : Ziel = 2^((note+bend - 69)/12)   (relativ zu A4)
- *   MIDI_MONO/FIX  : Ziel = (440/a4) * 2^((note+bend - 69)/12)
- *   MIDI_MONO/REL  : Ziel = 2^((note+bend - noteOf(f0))/12)
- *   ohne gueltige f0 (REL): letzten gueltigen Faktor halten (kein 1.0-Sprung)
- *   keine Note gehalten    : definierter Neutralwert 1.0 (Glide glaettet)
+ *   FREE              : Ziel = freeFactor (pitch-Regler), Detection irrelevant.
+ *   MIDI_MONO/SNAP    : Ziel = f_note / f0(input_1)  (Hard-Tune, Intonation weg)
+ *   MIDI_MONO/FOLLOW  : Ziel = 2^((note+bend - round(noteOf(f0)))/12)
+ *                       (Intervall relativ zum Notenraster -> Intonation bleibt)
+ *   MIDI_MONO/FIXED   : Ziel = (440/a4) * 2^((note+bend - 69)/12)
+ *   FOLLOW_REFERENCE  : ohne MIDI-Note Ziel = gehaltener Referenzfaktor
+ *                       f0(input_2)/f0(input_1); mit MIDI-Note hat die Note
+ *                       Vorrang (wie FOLLOW_INPUT). Ohne je gueltige Referenz
+ *                       Rueckfall auf FOLLOW_INPUT.
+ *   ohne gueltige f0  : letzten gueltigen Faktor halten (kein 1.0-Sprung)
+ *   keine Note        : definierter Neutralwert 1.0 (Glide glaettet)
  */
 
 #include "pl_factor_resolver.h"
@@ -38,6 +43,9 @@ struct PL_FactorResolver {
 
     float f0;           /* erkannte Eingangs-f0 (Hz) */
     int   f0Valid;      /* 1 = gueltig */
+
+    float refFactor;    /* gehaltener Referenzfaktor f0_ref/f0_main */
+    int   refIndicated; /* 1 = seit reset mind. einmal gueltige Referenz */
 
     float target;       /* aufgeloester Ziel-Faktor (geclampt) */
 };
@@ -89,6 +97,13 @@ static double pl_fr_bendSemis(const PL_FactorResolver* r)
     return ((double)r->bend14 - 8192.0) / 8192.0 * (double)r->bendRange;
 }
 
+/* Kontinuierlicher Notenwert (MIDI + Cents) einer f0. */
+static double pl_fr_noteOf(const PL_FactorResolver* r, float f0)
+{
+    const double a4 = (r->a4 > 1.0f) ? (double)r->a4 : 440.0;
+    return 69.0 + 12.0 * (log((double)f0 / a4) / log(2.0));
+}
+
 /* Berechnet den Ziel-Faktor aus dem aktuellen Zustand neu. */
 static void pl_fr_resolve(PL_FactorResolver* r)
 {
@@ -96,6 +111,31 @@ static void pl_fr_resolve(PL_FactorResolver* r)
 
     if (r->source == PL_SRC_FREE) {
         r->target = pl_fr_clamp(r->freeFactor);
+        return;
+    }
+
+    /* ---- Follow Reference: Audio-Referenz, aber MIDI-Noten haben Vorrang --- */
+    if (r->reference == PL_REF_FOLLOW_REFERENCE) {
+        if (r->noteCount == 0) {
+            if (r->refIndicated) {
+                /* Referenzfaktor gilt auch bei kurzem Verlust (Hold). */
+                r->target = pl_fr_clamp(r->refFactor);
+                return;
+            }
+            /* Keine Note UND nie eine Referenz: neutral (Eigenanalyse/Bypass). */
+            r->target = 1.0f;
+            return;
+        }
+        /* MIDI-Note anliegend -> MIDI gewinnt (Intervall wie Follow Input). */
+        if (!r->f0Valid || !(r->f0 > 0.0f)) {
+            return; /* Hold */
+        }
+        {
+            const double eff = (double)pl_fr_activeNote(r) + pl_fr_bendSemis(r);
+            const double refNote = floor(pl_fr_noteOf(r, r->f0) + 0.5);
+            t = (float)pow(2.0, (eff - refNote) / 12.0);
+        }
+        r->target = pl_fr_clamp(t);
         return;
     }
 
@@ -109,21 +149,29 @@ static void pl_fr_resolve(PL_FactorResolver* r)
     {
         const double eff = (double)pl_fr_activeNote(r) + pl_fr_bendSemis(r);
 
-        if (r->reference == PL_REF_ABSOLUTE) {
-            t = (float)pow(2.0, (eff - 69.0) / 12.0);
+        if (r->reference == PL_REF_SNAP_TO_NOTE) {
+            /* Hard-Tune: Ziel-Note exakt treffen -> Intonation wird verworfen.
+             * Ohne gueltige Eingangs-f0 Rueckfall auf den A4-Bezug (entspricht
+             * dem alten ABSOLUTE-Verhalten, damit alte States/Noten ohne
+             * Detection weiter funktionieren). */
+            const double a4 = (r->a4 > 1.0f) ? (double)r->a4 : 440.0;
+            const double fNote = a4 * pow(2.0, (eff - 69.0) / 12.0);
+            const double fInput = (r->f0Valid && r->f0 > 0.0f) ? (double)r->f0 : a4;
+            t = (float)(fNote / fInput);
         }
         else if (r->reference == PL_REF_FIXED_A4) {
             const double a4 = (r->a4 > 1.0f) ? (double)r->a4 : 440.0;
             t = (float)((440.0 / a4) * pow(2.0, (eff - 69.0) / 12.0));
         }
-        else { /* PL_REF_RELATIVE_INPUT */
+        else { /* PL_REF_FOLLOW_INPUT (und Rueckfall von FOLLOW_REFERENCE) */
             if (!r->f0Valid || !(r->f0 > 0.0f)) {
                 /* Hold: letzten gueltigen Faktor stehen lassen (kein Sprung). */
                 return;
             }
             {
-                const double a4 = (r->a4 > 1.0f) ? (double)r->a4 : 440.0;
-                const double refNote = 69.0 + 12.0 * (log((double)r->f0 / a4) / log(2.0));
+                /* Bezug auf das NAECHSTE Notenraster (ganzzahlig), damit die
+                 * Feinstimmung des Eingangs erhalten bleibt (R7). */
+                const double refNote = floor(pl_fr_noteOf(r, r->f0) + 0.5);
                 t = (float)pow(2.0, (eff - refNote) / 12.0);
             }
         }
@@ -143,7 +191,7 @@ PL_FactorResolver* pl_factor_resolver_create(void)
         return NULL;
 
     r->source = PL_SRC_FREE;
-    r->reference = PL_REF_ABSOLUTE;
+    r->reference = PL_REF_SNAP_TO_NOTE;
     r->a4 = 440.0f;
     r->bendRange = 2;
     r->freeFactor = 1.0f;
@@ -168,6 +216,8 @@ void pl_factor_resolver_reset(PL_FactorResolver* r)
     r->noteCount = 0;
     r->f0 = 0.0f;
     r->f0Valid = 0;
+    r->refFactor = 1.0f;
+    r->refIndicated = 0;
     r->target = 1.0f;
     pl_fr_resolve(r);
 }
@@ -188,8 +238,8 @@ void pl_factor_resolver_setReference(PL_FactorResolver* r, int reference)
 {
     if (r == NULL)
         return;
-    if (reference < PL_REF_ABSOLUTE || reference > PL_REF_FIXED_A4)
-        reference = PL_REF_ABSOLUTE;
+    if (reference < PL_REF_SNAP_TO_NOTE || reference > PL_REF_FIXED_A4)
+        reference = PL_REF_SNAP_TO_NOTE;
     r->reference = reference;
     pl_fr_resolve(r);
 }
@@ -249,6 +299,39 @@ void pl_factor_resolver_setDetectedF0(PL_FactorResolver* r, float f0, int voiced
     r->f0Valid = (voiced && isfinite(f0) && f0 > 0.0f) ? 1 : 0;
     r->f0 = (r->f0Valid) ? f0 : 0.0f;
     pl_fr_resolve(r);
+}
+
+void pl_factor_resolver_setReferenceFactor(PL_FactorResolver* r,
+                                           float factor, int everValid)
+{
+    if (r == NULL)
+        return;
+    if (isfinite(factor) && factor > 0.0f)
+        r->refFactor = pl_fr_clamp(factor);
+    if (everValid)
+        r->refIndicated = 1;
+    pl_fr_resolve(r);
+}
+
+int pl_reference_migrate_legacy(int legacyIndex)
+{
+    switch (legacyIndex) {
+        case PL_REF_LEGACY_ABSOLUTE:       return PL_REF_SNAP_TO_NOTE;
+        case PL_REF_LEGACY_RELATIVE_INPUT: return PL_REF_FOLLOW_INPUT;
+        case PL_REF_LEGACY_FIXED_A4:       return PL_REF_FIXED_A4;
+        default:                           return PL_REF_SNAP_TO_NOTE;
+    }
+}
+
+const char* pl_reference_name(int reference)
+{
+    switch (reference) {
+        case PL_REF_SNAP_TO_NOTE:     return "Snap to Note";
+        case PL_REF_FOLLOW_INPUT:     return "Follow Input";
+        case PL_REF_FOLLOW_REFERENCE: return "Follow Reference";
+        case PL_REF_FIXED_A4:         return "Fixed A4";
+        default:                      return "Snap to Note";
+    }
 }
 
 /* ------------------------------------------------------------------ */

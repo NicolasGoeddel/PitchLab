@@ -7,6 +7,11 @@
 
 namespace
 {
+    /* Schema-Marker fuer die Reference-Semantik. States OHNE diesen Marker
+       stammen aus der alten 3er-Liste (ABSOLUTE/RELATIVE_INPUT/FIXED_A4) und
+       werden in setStateInformation() migriert. */
+    constexpr int PL_REFERENCE_SCHEMA = 2;
+
     /* Parameter laut Spezifikation Abschnitt H (nur die fuer P1-P4
        vorgesehenen). Bestehende Parameter bleiben unveraendert. */
     /* Liest den globalen Halbton-Offset (Parameter pitchSemitones) thread-safe. */
@@ -112,7 +117,8 @@ namespace
         params.push_back(std::make_unique<juce::AudioParameterChoice>(
             juce::ParameterID{ "pitchReference", 1 },
             "Pitch Reference",
-            juce::StringArray{ "ABSOLUTE", "RELATIVE_INPUT", "FIXED_A4" },
+            juce::StringArray{ "Snap to Note", "Follow Input",
+                               "Follow Reference", "Fixed A4" },
             0,
             juce::AudioParameterChoiceAttributes().withAutomatable(false)));
 
@@ -202,7 +208,9 @@ PluginProcessor::PluginProcessor()
 {
     pitch_shifter_create(&hPS);
 
-    detector  = pl_pitch_detect_create();
+    detector    = pl_pitch_detect_create();
+    refDetector = pl_pitch_detect_create();
+    refTrack    = pl_reference_track_create();
     midiOut   = pl_midi_out_create();
     midiDelay = pl_midi_delay_create(2048);
     resolver  = pl_factor_resolver_create();
@@ -258,6 +266,8 @@ PluginProcessor::~PluginProcessor()
     parameters.removeParameterListener("velocityCeiling", this);
 
     pl_pitch_detect_destroy(&detector);
+    pl_pitch_detect_destroy(&refDetector);
+    pl_reference_track_destroy(&refTrack);
     pl_midi_out_destroy(&midiOut);
     pl_midi_delay_destroy(&midiDelay);
     pl_factor_resolver_destroy(&resolver);
@@ -408,8 +418,17 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     /* Detection/MIDI vorbereiten (Allokation ausschliesslich hier). */
     if (detector != nullptr)
         pl_pitch_detect_prepare(detector, sampleRate);
+
+    /* Dual-Input: zweiter Detektor + Referenz-Tracker fuer input_2. */
+    if (refDetector != nullptr)
+        pl_pitch_detect_prepare(refDetector, sampleRate);
+    if (refTrack != nullptr)
+        pl_reference_track_prepare(refTrack, sampleRate);
+
     if (monoScratch.size() < (size_t)juce::jmax(samplesPerBlock, 1024))
         monoScratch.assign((size_t)juce::jmax(samplesPerBlock, 1024), 0.0f);
+    if (refScratch.size() < (size_t)juce::jmax(samplesPerBlock, 1024))
+        refScratch.assign((size_t)juce::jmax(samplesPerBlock, 1024), 0.0f);
 
     if (midiOut != nullptr) {
         /* Panik vor Neuinitialisierung: der naechste processBlock sendet ein
@@ -567,22 +586,67 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     const int nIn  = juce::jmin(totalIn, buffer.getNumChannels());
     const int nOut = juce::jmin(totalOut, buffer.getNumChannels());
 
-    /* ---- P3: Detection auf dem EINGANG (vor dem Vocoder) ------------------ */
-    if (detector != nullptr && !monoScratch.empty()) {
+    /* ---- P3 / Dual-Input: Detection input_1, Referenz auf input_2 --------- */
+    if (detector != nullptr && !monoScratch.empty() && !refScratch.empty()) {
         const int procN = juce::jmin(nSamples, (int)monoScratch.size());
-        const int nUse  = juce::jmax(1, nIn);
+        const int refN  = juce::jmin(nSamples, (int)refScratch.size());
+        const float* c1 = (nIn > 1) ? buffer.getReadPointer(1) : nullptr;
 
-        for (int i = 0; i < procN; ++i) {
-            float sum = 0.0f;
-            for (int ch = 0; ch < nUse; ++ch)
-                sum += buffer.getReadPointer(ch)[i];
-            monoScratch[(size_t)i] = sum / (float)nUse;
+        /* Belegt-Erkennung input_2 zuerst (Hysterese, allokationsfrei). */
+        const int refActive = (refTrack != nullptr)
+            ? pl_reference_track_update_activity(refTrack, c1, procN) : 0;
+
+        /* Hauptsignal: bei aktiver Referenz ausschliesslich input_1 (Kanal 0);
+           sonst wie bisher die Mono-Summe -> bit-gleiches Verhalten ohne
+           Referenz (Eigenanalyse von input_1). */
+        if (refActive) {
+            const float* c0 = buffer.getReadPointer(0);
+            for (int i = 0; i < procN; ++i)
+                monoScratch[(size_t)i] = c0[i];
+        } else {
+            const int nUse = juce::jmax(1, nIn);
+            for (int i = 0; i < procN; ++i) {
+                float sum = 0.0f;
+                for (int ch = 0; ch < nUse; ++ch)
+                    sum += buffer.getReadPointer(ch)[i];
+                monoScratch[(size_t)i] = sum / (float)nUse;
+            }
         }
 
         PL_PitchResult res;
         int framePos = procN;
         const int produced = pl_pitch_detect_process(detector, monoScratch.data(),
                                                      procN, &res, &framePos);
+
+        /* Zweiter, unabhaengiger Detektor fuer input_2 (Analyse-Parallelpfad). */
+        if (refDetector != nullptr) {
+            if (c1 != nullptr) {
+                for (int i = 0; i < refN; ++i)
+                    refScratch[(size_t)i] = c1[i];
+            } else {
+                for (int i = 0; i < refN; ++i)
+                    refScratch[(size_t)i] = 0.0f;
+            }
+            pl_pitch_detect_process(refDetector, refScratch.data(), refN,
+                                    nullptr, nullptr);
+        }
+
+        /* Referenzfaktor f0(input_2)/f0(input_1) aktualisieren (Hold/Oktavschutz
+           liegt im Tracker). */
+        if (refTrack != nullptr) {
+            const PL_PitchResult* mres = pl_pitch_detect_last(detector);
+            const PL_PitchResult* rres = (refDetector != nullptr)
+                ? pl_pitch_detect_last(refDetector) : nullptr;
+            pl_reference_track_set_f0(refTrack,
+                (mres != nullptr) ? mres->f0Fast : 0.0f,
+                (mres != nullptr) ? mres->voiced : 0,
+                (rres != nullptr) ? rres->f0Fast : 0.0f,
+                (rres != nullptr) ? rres->voiced : 0);
+            if (resolver != nullptr)
+                pl_factor_resolver_setReferenceFactor(resolver,
+                    pl_reference_track_get_factor(refTrack),
+                    pl_reference_track_factor_ever_valid(refTrack));
+        }
 
         if (produced) {
             uiF0.store(res.f0);
@@ -1019,6 +1083,7 @@ void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     xml->setTagName("PITCHLABSETTINGS");
     xml->setAttribute("VersionCode", JucePlugin_VersionCode);
+    xml->setAttribute("ReferenceSchema", PL_REFERENCE_SCHEMA);
 
     copyXmlToBinary(*xml, destData);
 }
@@ -1028,6 +1093,22 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
     std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, sizeInBytes));
     if (xml == nullptr || !xml->hasTagName("PITCHLABSETTINGS"))
         return;
+
+    /* Migration alter States: fehlt der ReferenceSchema-Marker, stammt der
+       State aus der alten 3er Liste. 2 (FIXED_A4) -> 3 (Fixed A4); 0/1 bleiben
+       auf 0/1 (Snap to Note / Follow Input). Die PARAM-Knoten speichern den
+       unnormalisierten Choice-Index als "value". */
+    if (xml->getIntAttribute("ReferenceSchema", 0) < PL_REFERENCE_SCHEMA) {
+        for (auto* child : xml->getChildIterator()) {
+            if (child->hasTagName("PARAM")
+                && child->getStringAttribute("id") == "pitchReference") {
+                const int legacy = (int)(child->getDoubleAttribute("value", 0.0) + 0.5);
+                const int migrated = pl_reference_migrate_legacy(legacy);
+                child->setAttribute("value", (double)migrated);
+            }
+        }
+        xml->setAttribute("ReferenceSchema", PL_REFERENCE_SCHEMA);
+    }
 
     parameters.replaceState(juce::ValueTree::fromXml(*xml));
 

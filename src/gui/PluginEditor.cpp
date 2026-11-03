@@ -77,7 +77,8 @@ PluginEditor::PluginEditor(PluginProcessor& p)
 
     referenceLabel.setText("Reference", juce::dontSendNotification);
     addAndMakeVisible(referenceLabel);
-    referenceBox.addItemList(juce::StringArray{ "ABSOLUTE", "RELATIVE_INPUT", "FIXED_A4" }, 1);
+    referenceBox.addItemList(juce::StringArray{ "Snap to Note", "Follow Input",
+                                                "Follow Reference", "Fixed A4" }, 1);
     addAndMakeVisible(referenceBox);
 
     glideLabel.setText("Glide (ms)", juce::dontSendNotification);

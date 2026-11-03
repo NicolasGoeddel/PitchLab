@@ -801,3 +801,63 @@ angetastet); korrigiert wurde die **Meldung** (und damit PDC/Dry-Ring).
 | `poly_test.c` P6 (reported & onset) | 3200 | 4224 | dito (+ onset==reported) |
 | `mixer_test.c` `LAT` (X1/X6) | 3200 | 4224 | gemeldet == tatsächlich |
 | `p7_lifecycle_test.c` (Poly-Latenz) | 3200 | 4224 | dito |
+
+---
+
+## Meilenstein P8.2 — Dual-Input & Reference-Semantik  ✅
+
+Scope: optionales Referenzsignal auf `input_2` (zweiter Analyse-Detektor) und
+Klarstellung der `pitchReference`-Optionen. **Pitch-Shift-Algorithmik
+unangetastet**, keine zusätzliche Audiolatenz.
+
+### Teil A — Referenz-Eingang
+
+- **Zweiter Detektor:** `PL_PitchDetector` für `input_2`, in `prepareToPlay`
+  vorallokiert; alleiniger Betrieb im Audio-Callback ohne Allokation.
+- **Belegt-Erkennung:** gleitendes RMS-Fenster **100 ms**; Ein-Schwelle
+  **−70 dBFS**, Aus-Schwelle **−73 dBFS** (3 dB Hysterese). Umschalten erst
+  nach vollem Fenster → kein Flackern.
+- **Faktor:** `f0_ref / f0_main`; 1-Pol-Glättung auf `log2` (τ = **10 ms**),
+  Plausibilität 55–1200 Hz, Clamp **0.25–4.0**. Verhältnisse nahe 1/2, 2/1,
+  3/2 werden nicht korrigiert; nur Ausreißer (< 1/4 oder > 4) gelten als
+  Detektionsfehler.
+- **Verlust:** letzter gültiger Faktor wird **gehalten**; der nächste gültige
+  Wert läuft über die bestehende Engine-Glide (20–300 ms). Kein 1.0-Sprung.
+- **OHNE `input_2`:** exakt bisheriges Verhalten (Mono-Summe aller Eingänge).
+
+### Teil B — Reference-Semantik
+
+| Index | Name | Formel |
+|---:|---|---|
+| 0 | `Snap to Note` | `f_note / f0(input_1)` (ohne f0: `f_note / A4`) |
+| 1 | `Follow Input` | `2^((note+bend − round(noteOf(f0)))/12)` |
+| 2 | `Follow Reference` | `f0(input_2)/f0(input_1)`; MIDI-Note hat Vorrang |
+| 3 | `Fixed A4` | `(440/A4)·2^((note+bend−69)/12)` |
+
+**Migration:** `ABSOLUTE→Snap to Note`, `RELATIVE_INPUT→Follow Input`,
+`FIXED_A4→Fixed A4`, erkannt am `ReferenceSchema`-Marker
+(`pl_reference_migrate_legacy()`).
+
+### Tests R1–R8 (Ist-Werte, 48 kHz, `pl_reference_test`)
+
+| Test | Ergebnis | Messwert |
+|---|---|---|
+| R1 Referenz folgt | **PASS** | factor 0.6667; Ausgang 220.00 Hz; Fehler −0.02 cents |
+| R2 Fallback ohne Referenz | **PASS** | refValid=0, ever=0; Fallback = Follow Input = 2.0000 |
+| R3 MIDI-Priorität | **PASS** | MIDI-Note 69 + Ref 0.5 → 1.3348 (nicht 0.5) |
+| R4 Vibrato-Transparenz | **PASS** | Modulationstiefe 80.11 cents (≥ 40), kein Snap |
+| R5 Referenzverlust | **PASS** | Hold, max&#124;Δf&#124;=0.00182, max&#124;Δlog2&#124;/Block=0.00091 |
+| R6 Belegt-Erkennung | **PASS** | 100 ms Stille inaktiv; 5 s stabil; Hysterese hält aktiv |
+| R7 Semantik | **PASS** | Snap 440.00 Hz, Follow 447.69 Hz (= +30 cents) |
+| R8 State-Migration | **PASS** | ABSOLUTE→0, RELATIVE_INPUT→1, FIXED_A4→3 |
+
+### Regressionsgate (unverändert)
+
+| Prüfung | Ergebnis |
+|---|---|
+| A/B-Null-Test (`ab_null`) | **PASS — bit-identisch** |
+| Latenzmatrix (`latency_matrix`, L1) | **PASS** (gemeldet == tatsächlich) |
+| `engine_stability` | T1/T3/T4/T5/T7 **PASS**, T2 **FAIL** (1.2554 dB, Schwelle unangetastet) |
+| `detection`, `midi_out`, `midi_out2`, `midi_in`, `latency`, `poly`, `poly_bench`, `lifecycle`, `mixer`, `semitones` | **PASS** |
+| `reference` (neu) | **PASS** |
+| Produktions-`ldd` | **kein** openblas/lapacke |

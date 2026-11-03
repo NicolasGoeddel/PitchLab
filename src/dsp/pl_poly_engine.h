@@ -24,10 +24,13 @@ typedef enum {
     PL_MIX_AUTO_AGC          = 2  /* langsamer AGC (300 ms) auf Eingangs-RMS */
 } PL_VoiceMix;
 
-/* pitchReference (identisch zu pl_factor_resolver). */
-#define PL_POLY_REF_ABSOLUTE       ( 0 )
-#define PL_POLY_REF_RELATIVE_INPUT ( 1 )
-#define PL_POLY_REF_FIXED_A4       ( 2 )
+/* pitchReference (identisch zu pl_factor_resolver / Choice-Indizes).
+ * Im Poly-Betrieb gibt es keinen per-Stimme-Audioreferenzpfad; FOLLOW_REFERENCE
+ * faellt dokumentiert auf FOLLOW_INPUT zurueck. */
+#define PL_POLY_REF_SNAP_TO_NOTE     ( 0 )
+#define PL_POLY_REF_FOLLOW_INPUT     ( 1 )
+#define PL_POLY_REF_FOLLOW_REFERENCE ( 2 )
+#define PL_POLY_REF_FIXED_A4         ( 3 )
 
 typedef struct PL_PolyEngine PL_PolyEngine;
 

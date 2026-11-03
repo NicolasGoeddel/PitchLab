@@ -68,6 +68,7 @@ set_source_files_properties(
 # ---------------------------------------------------------------------------
 add_library(pl_analysis STATIC
     src/analysis/pl_pitch_detect.c
+    src/analysis/pl_reference_track.c
     src/midi/pl_midi_out.c
     src/midi/pl_midi_delay.c
     src/midi/pl_factor_resolver.c
@@ -84,6 +85,7 @@ target_link_libraries(pl_analysis PUBLIC m)
 
 set_source_files_properties(
     src/analysis/pl_pitch_detect.c
+    src/analysis/pl_reference_track.c
     src/midi/pl_midi_out.c
     src/midi/pl_midi_delay.c
     src/midi/pl_factor_resolver.c

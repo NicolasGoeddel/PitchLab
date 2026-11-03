@@ -42,7 +42,7 @@ static double bench(double sr, int nch, int voices, double seconds)
 
     pl_poly_engine_prepare(e, sr, nch, 128);
     pl_poly_engine_set_max_voices(e, voices);
-    pl_poly_engine_set_reference(e, PL_POLY_REF_RELATIVE_INPUT);
+    pl_poly_engine_set_reference(e, PL_POLY_REF_FOLLOW_INPUT);
     pl_poly_engine_set_detected_f0(e, 220.0f, 1);
     for (v = 0; v < voices - 1 && v < 7; v++)
         pl_poly_engine_note_on(e, harm[v], 100);
