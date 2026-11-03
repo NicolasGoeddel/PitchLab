@@ -1,32 +1,63 @@
-# PitchLab — Release-Vorbereitung (P7)
+# PitchLab — Release-Vorbereitung (P8)
 
 **Datum:** 2026-11-03
-**Aktuelle Version:** **0.9.0** (Release Candidate)
+**Aktuelle Version:** **0.10.0** (Release Candidate)
 **Zielversion:** 1.0.0 — **erst nach vollständiger Abnahme** (siehe Checkliste)
 **Referenz:** [`../docs/standalone_pitch_plugin_spec.md`](../../docs/standalone_pitch_plugin_spec.md) (Phase 7)
 
-> **Wichtig:** Diese Version ist **bewusst 0.9.0, nicht 1.0.0**. Über 1.0.0
+> **Wichtig:** Diese Version ist **bewusst 0.10.0, nicht 1.0.0**. Über 1.0.0
 > entscheidet der Hörtest des Nutzers sowie das Bestehen der unten stehenden
 > Abnahmekriterien. Die Versionsnummer wird an genau einer Stelle gepflegt
-> (`project(... VERSION ...)` in [`CMakeLists.txt`](../CMakeLists.txt:8)); sie
+> (`project(... VERSION ...)` in [`CMakeLists.txt`](../CMakeLists.txt:9)); sie
 > erscheint automatisch in `moduleinfo.json`, im LV2-`doap:revision`, in
 > `JucePlugin_VersionString` und damit in der UI-Versionszeile.
 
+## Breaking-ish changes gegenüber 0.9.0
+
+Diese Version ist funktional deutlich umfangreicher als 0.9.0 und in Details
+**nicht abwärtskompatibel**. Für Nutzer mit bestehenden Projekten/Presets ist
+Folgendes relevant:
+
+1. **`pitch` → `pitchSemitones` mit anderer Skalierung.** Der frühere
+   Faktor-basierte Parameter (0.25 … 4.0) heißt jetzt `pitchSemitones` und wird
+   in **Halbtönen** (−24 … +24) geführt. Alte Automationskurven müssen neu
+   gesetzt werden.
+2. **`pitchReference` mit neuen Optionsnamen (inkl. State-Migration).** Die
+   Optionen heißen jetzt `Snap to Note`, `Follow Input`, `Follow Reference` und
+   `Fixed A4` (früher `ABSOLUTE`, `RELATIVE_INPUT`, `FIXED_A4`). Beim Laden
+   alter States werden sie über den `ReferenceSchema`-Marker automatisch
+   abgebildet (siehe [`docs/PARAMETERS.md`](PARAMETERS.md)).
+3. **Neue Optionen/Parameter:** `Follow Reference` (zweiter Analysepfad über
+   `input_2`), `maxVoices`, `voiceMix`, `carrierLevel`. Bestehende Presets
+   laden mit sinnvollen Defaults.
+4. **Latenzmeldung korrigiert (PDC).** Die gemeldete Latenz folgt jetzt der
+   tatsächlichen Gruppenlaufzeit `FRAME + FFT` (Default 4224 statt der früher
+   zu niedrig gemeldeten 3200 Samples). **Host-Projekte werden dadurch neu
+   kompensiert** — beim ersten Laden in einem alten Projekt kann sich die
+   Ausrichtung zeitlich verschieben.
+5. **Poly-Re-Init:** `FFT Size`/`Oversampling` wirken jetzt auch im Modus
+   `MIDI_POLY` (vollständiger Re-Init + Crossfade). Die Poly-Latenz folgt damit
+   ebenfalls `FRAME + FFT`.
+
 ---
 
-## 1. Release-Artefakte (Build 0.9.0, Produktion)
+## 1. Release-Artefakte (Build 0.10.0, Produktion)
 
 Build:
 ```sh
-cmake -S pitchlab -B pitchlab/build-p7-prod -DCMAKE_BUILD_TYPE=Release -DPL_BUILD_TESTS=OFF
-cmake --build pitchlab/build-p7-prod --parallel
+cd pitchlab
+make            # Release (VST3, LV2, Standalone) -> build/pitchlab_artefacts/Release/
+
+# aequivalent ohne Makefile:
+cmake -S pitchlab -B pitchlab/build -DCMAKE_BUILD_TYPE=Release -DPL_BUILD_TESTS=OFF
+cmake --build pitchlab/build --parallel
 ```
 
-| Format | Pfad (relativ zu `pitchlab/build-p7-prod/pitchlab_artefacts/Release/`) | Größe (Byte) | SHA-256 |
+| Format | Pfad (relativ zu `pitchlab/build/pitchlab_artefacts/Release/`) | Größe (Byte) | SHA-256 |
 |---|---|---:|---|
-| VST3 | `VST3/PitchLab.vst3/Contents/x86_64-linux/PitchLab.so` | 6 155 208 | `f4ecffc4ddb50b1381c78b475f31934c0c85c3e87de9d28a7f3a8bcd3091e19d` |
-| LV2 | `LV2/PitchLab.lv2/libPitchLab.so` | 5 450 752 | `313031adf1e56cd09ebe15ddb784476612644cd55120df5ec06fe4f0e6ccd3eb` |
-| Standalone | `Standalone/PitchLab` | 6 928 888 | `cb2806ade15ac30cc4271245cc84bc237c13d72f9e43cbda7edeae8db4352a29` |
+| VST3 | `VST3/PitchLab.vst3/Contents/x86_64-linux/PitchLab.so` | siehe `dist/SHA256SUMS` | siehe `dist/SHA256SUMS` |
+| LV2 | `LV2/PitchLab.lv2/libPitchLab.so` | siehe `dist/SHA256SUMS` | siehe `dist/SHA256SUMS` |
+| Standalone | `Standalone/PitchLab` | siehe `dist/SHA256SUMS` | siehe `dist/SHA256SUMS` |
 
 Die Dateiliste mit Summen liegt zusätzlich als
 [`../dist/SHA256SUMS`](../dist/SHA256SUMS). **Nur die Summenliste** ist im Git;
@@ -49,7 +80,7 @@ verknüpft.
       Status jetzt: **nicht ausgeführt** (`pluginval` im System nicht
       installiert — keine Installation vorgenommen, siehe §4).
 - [ ] **Carla-Smoke-Test bestanden** (§5): VST3 und LV2 laden, Editor öffnet,
-      Latenz 3200 gemeldet, MIDI-Out-Port vorhanden und patchbar.
+      Latenz 4224 gemeldet (FRAME+FFT), MIDI-Out-Port vorhanden und patchbar.
 - [ ] **Hörtest des Nutzers bestanden** (Subjektiv): Harmonisierung klingt
       musikalisch, keine störenden Artefakte, kein Clipping, Dry/Wet sinnvoll.
 - [ ] **Lizenz-/Attributionsprüfung abgeschlossen** (§6): `THIRD_PARTY.md` deckt
@@ -112,13 +143,13 @@ Installation vorgenommen. Der Nutzer kann den Test selbst ausführen:
 **VST3:**
 ```sh
 pluginval --strictness-level 10 --validate \
-  pitchlab/build-p7-prod/pitchlab_artefacts/Release/VST3/PitchLab.vst3
+  pitchlab/build/pitchlab_artefacts/Release/VST3/PitchLab.vst3
 ```
 
 **LV2:**
 ```sh
 pluginval --strictness-level 10 --validate \
-  pitchlab/build-p7-prod/pitchlab_artefacts/Release/LV2/PitchLab.lv2
+  pitchlab/build/pitchlab_artefacts/Release/LV2/PitchLab.lv2
 ```
 
 **Headless/CI-Variante** (ohne GUI-Tests):
@@ -142,7 +173,7 @@ gebunden; Carla lädt den Plugin-Host mit Default-Engine). Ergebnisse:
 **VST3:**
 ```sh
 cd pitchlab
-carla-single vst3 build-p7-prod/pitchlab_artefacts/Release/VST3/PitchLab.vst3
+carla-single vst3 build/pitchlab_artefacts/Release/VST3/PitchLab.vst3
 ```
 Beobachtung:
 ```
@@ -156,16 +187,16 @@ sauberer Exit (0).
 **LV2:**
 ```sh
 cd pitchlab
-LV2_PATH="$PWD/build-p7-prod/pitchlab_artefacts/Release/LV2" \
+LV2_PATH="$PWD/build/pitchlab_artefacts/Release/LV2" \
   carla-single lv2 "https://zoo.org/plugins/pitchlab"
 ```
 Beobachtung:
 ```
 [carla] Will use LV2 X11 UI for 'PitchLab'
 [carla] ... will start from default state
-[carla] latency changed to 3200 samples
+[carla] latency changed to 4224 samples
 ```
-→ Plugin **geladen**, **LV2-X11-UI** instanziiert, **Latenz 3200 Samples** an
+→ Plugin **geladen**, **LV2-X11-UI** instanziiert, **Latenz 4224 Samples** an
 den Host gemeldet, sauberer Exit (0).
 
 **Manueller Ablauf für den vollständigen Audio-/MIDI-Test** (durch den Nutzer,
@@ -179,7 +210,7 @@ mit laufender JACK-/PipeWire-Session, z. B. via `carla` GUI oder `pw-jack`):
    dem **MIDI-In** eines Ziel-Synth-Instruments verbinden (kein Auto-Connect).
 5. Erwartete Beobachtungen:
    - `FREE`: `Pitch`-Regler verschiebt die Tonhöhe; Ausgabe klingt stabil,
-     Latenz wird als **3200 Samples / 66,7 ms** gemeldet.
+     Latenz wird als **4224 Samples / 88,0 ms** gemeldet (FFT 4096, Default).
    - `MIDI_MONO`: gespielte Note (z. B. über Keyboard/Sequencer → MIDI-In von
      PitchLab) bestimmt die Ziel-Tonhöhe; kein Klick bei Notenwechsel.
    - `MIDI_POLY`: gehaltene Akkorde harmonisieren dasselbe Eingangssignal;

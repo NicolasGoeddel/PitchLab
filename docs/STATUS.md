@@ -617,7 +617,34 @@ Dateiliste: [`../dist/SHA256SUMS`](../dist/SHA256SUMS).
 
 ---
 
-## Gesamtübersicht P0–P7
+## Meilenstein P8 — Version 0.10.0 (Parameter-Semantik, Poly-Re-Init, PDC)
+
+Version auf **0.10.0** gesetzt (1.0.0 erst nach Hörtest + Abnahme). Die
+Änderungen seit 0.9.0 sind funktional umfangreich und in Details **nicht
+abwärtskompatibel** (siehe „Breaking-ish changes“ in
+[`RELEASE.md`](RELEASE.md)):
+
+- `pitch` → `pitchSemitones` (Halbton-Skalierung statt Faktor 0.25…4.0).
+- `pitchReference` mit neuen Optionsnamen (`Snap to Note`, `Follow Input`,
+  `Follow Reference`, `Fixed A4`); State-Migration über `ReferenceSchema`.
+- Neue Parameter/Optionen: `Follow Reference`, `maxVoices`, `voiceMix`,
+  `carrierLevel`.
+- Latenzmeldung korrigiert: **FRAME + FFT** (Default 4224 statt 3200), Host
+  kompensiert neu (PDC).
+- Poly-Re-Init: `FFT Size`/`Oversampling` wirken jetzt auch im `MIDI_POLY`
+  (atomarer Swap + Crossfade, Noten-Erhalt); Poly-Latenz folgt `FRAME + FFT`.
+- Komfort-[`Makefile`](../Makefile) für Build/Test/Install.
+
+### Version & Artefakte (0.10.0)
+
+Version konsistent: `CMakeLists.txt` (`project VERSION 0.10.0`),
+`moduleinfo.json` (0.10.0), LV2 `doap:revision` (0.10.0), UI-Versionszeile
+(`JucePlugin_VersionString` → „Ver 0.10.0“). Konkrete Größen und SHA-256 der
+Artefakte stehen in [`../dist/SHA256SUMS`](../dist/SHA256SUMS).
+
+---
+
+## Gesamtübersicht P0–P8
 
 | Meilenstein | Inhalt | Status | Nachweis |
 |---|---|---|---|
@@ -629,6 +656,7 @@ Dateiliste: [`../dist/SHA256SUMS`](../dist/SHA256SUMS).
 | P5 | MIDI-In monophon | ✅ | I1–I7 |
 | P6 | Polyphonie / Harmonisierung | ✅ | P1–P6, CPU-Bench |
 | P7 | QA, Doku, Release-Vorbereitung (0.9.0) | ✅ | ctest 8/9, ASan/UBSan/TSan clean, Carla-Smoke, `ldd`, RELEASE.md |
+| P8 | Parameter-Semantik, Poly-Re-Init, PDC-Korrektur, Makefile (0.10.0) | ✅ | ctest, `dist/SHA256SUMS`, RELEASE.md |
 
 **Für 1.0.0 offen:** Hörtest des Nutzers; pluginval Level 10 (System ohne
 pluginval); T2-Freigabe (bleibt dokumentierte Einschränkung, sofern kein
