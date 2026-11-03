@@ -168,6 +168,28 @@ namespace
                     return juce::String(v, 1) + " dB";
                 })));
 
+        /* Velocity-Kennlinie aus dem Pegel (RMS ~50 ms -> dBFS -> MIDI 1..127).
+           Beide automatisierbar. Intern wird ceiling <= floor sortiert. */
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ "velocityFloor", 1 },
+            "Velocity Floor",
+            juce::NormalisableRange<float>(-90.0f, -12.0f, 0.1f),
+            -48.0f,
+            juce::AudioParameterFloatAttributes()
+                .withStringFromValueFunction([](float v, int) {
+                    return juce::String(v, 1) + " dBFS";
+                })));
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ "velocityCeiling", 1 },
+            "Velocity Ceiling",
+            juce::NormalisableRange<float>(-30.0f, 0.0f, 0.1f),
+            -6.0f,
+            juce::AudioParameterFloatAttributes()
+                .withStringFromValueFunction([](float v, int) {
+                    return juce::String(v, 1) + " dBFS";
+                })));
+
         return { params.begin(), params.end() };
     }
 }
@@ -202,6 +224,8 @@ PluginProcessor::PluginProcessor()
     parameters.addParameterListener("dryWet", this);
     parameters.addParameterListener("spread", this);
     parameters.addParameterListener("carrierLevel", this);
+    parameters.addParameterListener("velocityFloor", this);
+    parameters.addParameterListener("velocityCeiling", this);
 
     for (int v = 0; v < PL_MAX_VOICES; ++v) {
         uiVoiceNote[v].store(-1);
@@ -230,6 +254,8 @@ PluginProcessor::~PluginProcessor()
     parameters.removeParameterListener("dryWet", this);
     parameters.removeParameterListener("spread", this);
     parameters.removeParameterListener("carrierLevel", this);
+    parameters.removeParameterListener("velocityFloor", this);
+    parameters.removeParameterListener("velocityCeiling", this);
 
     pl_pitch_detect_destroy(&detector);
     pl_midi_out_destroy(&midiOut);
@@ -261,6 +287,17 @@ void PluginProcessor::parameterChanged(const juce::String& parameterID, float ne
             pl_midi_out_setGate(midiOut, newValue);
         else if (parameterID == "bendRange")
             pl_midi_out_setBendRange(midiOut, (int)(newValue + 0.5f));
+        else if (parameterID == "velocityFloor")
+            pl_midi_out_setVelocityFloorDb(midiOut, newValue);
+        else if (parameterID == "velocityCeiling")
+            pl_midi_out_setVelocityCeilingDb(midiOut, newValue);
+
+        /* Panik bei Ereignissen, die Noten haengen lassen koennten:
+           FFT-/Oversampling-Wechsel (Re-Init, Latenzaenderung) und
+           Modus-Wechsel. Wird im Audio-Thread ausgewertet (atomarer Flag). */
+        if (parameterID == "fftSize" || parameterID == "oversampling"
+            || parameterID == "pitchSource")
+            pl_midi_out_request_panic(midiOut);
     }
 
     /* P5: Resolver-Zustand spiegeln (nur plain/atomare Werte). */
@@ -375,6 +412,9 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
         monoScratch.assign((size_t)juce::jmax(samplesPerBlock, 1024), 0.0f);
 
     if (midiOut != nullptr) {
+        /* Panik vor Neuinitialisierung: der naechste processBlock sendet ein
+           All-Notes-Off + Bend-Reset (direkt, nicht ueber den Delay-Ring). */
+        pl_midi_out_request_panic(midiOut);
         pl_midi_out_reset(midiOut);
         if (auto* p = parameters.getRawParameterValue("a4"))
             pl_midi_out_setA4(midiOut, p->load());
@@ -382,9 +422,16 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
             pl_midi_out_setGate(midiOut, p->load());
         if (auto* p = parameters.getRawParameterValue("bendRange"))
             pl_midi_out_setBendRange(midiOut, (int)(p->load() + 0.5f));
+        if (auto* p = parameters.getRawParameterValue("velocityFloor"))
+            pl_midi_out_setVelocityFloorDb(midiOut, p->load());
+        if (auto* p = parameters.getRawParameterValue("velocityCeiling"))
+            pl_midi_out_setVelocityCeilingDb(midiOut, p->load());
     }
     if (midiDelay != nullptr)
-        pl_midi_delay_reset(midiDelay);
+        pl_midi_delay_clear(midiDelay);
+
+    wasPlaying = 0;
+    wasBypassed = 0;
 
     /* P5: Resolver konfigurieren und Glide an die Engine geben. */
     if (resolver != nullptr) {
@@ -452,6 +499,14 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 
 void PluginProcessor::releaseResources()
 {
+    /* Panik: Noten duerfen nach dem Freigeben nicht haengen bleiben. Da hier
+       kein MidiBuffer zur Verfuegung steht, wird die Anforderung atomar
+       gesetzt; der naechste processBlock (falls noch einer kommt) sendet
+       All-Notes-Off + Bend-Reset. Zusaetzlich wird der Latenz-Ring geleert. */
+    if (midiOut != nullptr)
+        pl_midi_out_request_panic(midiOut);
+    if (midiDelay != nullptr)
+        pl_midi_delay_clear(midiDelay);
 }
 
 bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
@@ -480,6 +535,27 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     if (hPS == nullptr) {
         buffer.clear();
         return;
+    }
+
+    /* ---- Panik-Ausloeser: anstehende Anforderung + Flanken von
+       Transport-Stop und Bypass. Nur im Audio-Thread, ohne Allokation. ----- */
+    bool doPanic = false;
+    if (midiOut != nullptr)
+        doPanic = pl_midi_out_take_panic(midiOut) != 0;
+
+    if (auto* ph = getPlayHead()) {
+        if (auto pos = ph->getPosition()) {
+            const int playing = pos->getIsPlaying() ? 1 : 0;
+            if (wasPlaying && !playing)
+                doPanic = true;          /* Transport-Stop -> Noten beenden */
+            wasPlaying = playing;
+        }
+    }
+    if (auto* bp = getBypassParameter()) {
+        const int bypassed = (bp->getValue() > 0.5f) ? 1 : 0;
+        if (bypassed && !wasBypassed)
+            doPanic = true;              /* Bypass aktiv -> Noten beenden */
+        wasBypassed = bypassed;
     }
 
     const int nCh = juce::jlimit(1, 2, totalIn);
@@ -525,7 +601,7 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                                                 res.voiced ? 1 : 0);
 
             /* ---- P4: MIDI-Erzeugung pro Analyse-Hop --------------------- */
-            if (midiOut != nullptr) {
+            if (midiOut != nullptr && !doPanic) {
                 const bool enabled =
                     parameters.getRawParameterValue("midiOutEnabled")->load() > 0.5f;
 
@@ -767,31 +843,55 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     }
 
     /* ---- P4: Latenz-kompensierte MIDI-Events in den Host-Puffer ---------- */
+    /* Wandelt ein PL_MidiEvent in eine juce::MidiMessage und haengt sie ein.
+       Note-On mit Velocity 0 gilt als Note-Off (MIDI-Konvention). */
+    auto addPlEvent = [&](const PL_MidiEvent& e, int offset) {
+        const int etype = pl_midi_event_effective_type(&e);
+        juce::MidiMessage msg;
+        switch (etype) {
+            case PL_MIDI_NOTE_ON:
+                msg = juce::MidiMessage::noteOn(e.channel, e.note,
+                                                (juce::uint8)e.velocity);
+                break;
+            case PL_MIDI_NOTE_OFF:
+                msg = juce::MidiMessage::noteOff(e.channel, e.note);
+                break;
+            case PL_MIDI_PITCH_BEND:
+                msg = juce::MidiMessage::pitchWheel(e.channel, e.bend14);
+                break;
+            case PL_MIDI_ALL_NOTES_OFF:
+                msg = juce::MidiMessage::allNotesOff(e.channel);
+                break;
+            case PL_MIDI_ALL_SOUND_OFF:
+                msg = juce::MidiMessage::allSoundOff(e.channel);
+                break;
+            default:
+                return;
+        }
+        midi.addEvent(msg, juce::jlimit(0, juce::jmax(0, nSamples - 1), offset));
+    };
+
+    /* Panik ZUERST und direkt (Offset 0), nicht ueber den Delay-Ring:
+       All-Notes-Off + All-Sound-Off + Bend-Reset wirken sofort. Der Ring wird
+       anschliessend von ausstehenden Note-Ons befreit (Note-Offs bleiben). */
+    if (doPanic && midiOut != nullptr) {
+        PL_MidiEvent pev[8];
+        const int np = pl_midi_out_panic(midiOut, pev, 8);
+        if (midiDelay != nullptr)
+            pl_midi_delay_reset(midiDelay);
+        for (int k = 0; k < np; ++k)
+            addPlEvent(pev[k], 0);
+        uiMidiNote.store(-1);
+        uiBend14.store(8192);
+    }
+
     if (midiDelay != nullptr) {
         PL_MidiEvent outEvs[64];
         int offsets[64];
         const int nEv = pl_midi_delay_pop(midiDelay, absSample, nSamples,
                                           outEvs, offsets, 64);
-        for (int k = 0; k < nEv; ++k) {
-            juce::MidiMessage msg;
-            switch (outEvs[k].type) {
-                case PL_MIDI_NOTE_ON:
-                    msg = juce::MidiMessage::noteOn(outEvs[k].channel,
-                                                    outEvs[k].note,
-                                                    (juce::uint8)outEvs[k].velocity);
-                    break;
-                case PL_MIDI_NOTE_OFF:
-                    msg = juce::MidiMessage::noteOff(outEvs[k].channel, outEvs[k].note);
-                    break;
-                case PL_MIDI_PITCH_BEND:
-                    msg = juce::MidiMessage::pitchWheel(outEvs[k].channel,
-                                                        outEvs[k].bend14);
-                    break;
-                default:
-                    continue;
-            }
-            midi.addEvent(msg, juce::jlimit(0, juce::jmax(0, nSamples - 1), offsets[k]));
-        }
+        for (int k = 0; k < nEv; ++k)
+            addPlEvent(outEvs[k], offsets[k]);
     }
 
     absSample += nSamples;
@@ -857,6 +957,14 @@ void PluginProcessor::pushParametersToEngine()
         applyPitchSourceTarget();
     }
 
+    /* Velocity-Kennlinie aus den Parametern spiegeln (nach State-Restore). */
+    if (midiOut != nullptr) {
+        if (auto* p = parameters.getRawParameterValue("velocityFloor"))
+            pl_midi_out_setVelocityFloorDb(midiOut, p->load());
+        if (auto* p = parameters.getRawParameterValue("velocityCeiling"))
+            pl_midi_out_setVelocityCeilingDb(midiOut, p->load());
+    }
+
     pitch_shifter_refreshParams(hPS);
 }
 
@@ -889,8 +997,13 @@ void PluginProcessor::timerCallback()
     /* MIDI-Latenzausgleich an die gemeldete Latenz nachziehen (nur bei
        Aenderung; die Neuplanung ausstehender Events erfolgt im Audio-Thread). */
     if (midiDelay != nullptr) {
-        if (lat != pl_midi_delay_get_delay(midiDelay))
+        if (lat != pl_midi_delay_get_delay(midiDelay)) {
             pl_midi_delay_set_delay(midiDelay, lat);
+            /* Latenzaenderung (FFT-/Oversampling-Wechsel): Panik, damit keine
+               Note haengen bleibt. Wird im Audio-Thread ausgewertet. */
+            if (midiOut != nullptr)
+                pl_midi_out_request_panic(midiOut);
+        }
     }
 }
 
@@ -916,6 +1029,10 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
         return;
 
     parameters.replaceState(juce::ValueTree::fromXml(*xml));
+
+    /* Preset-/State-Laden: Noten koennen haengen bleiben -> Panik anfordern. */
+    if (midiOut != nullptr)
+        pl_midi_out_request_panic(midiOut);
 
     pushParametersToEngine();
 }

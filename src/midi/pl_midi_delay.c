@@ -5,6 +5,14 @@
  * schreibt nur atomare Zielwerte; die Neuberechnung der Zielzeitpunkte
  * erfolgt beim naechsten pop(). Damit: kein Locking, keine Allokation im
  * Audio-Pfad, keine verlorenen/duplizierten Events bei Latenzaenderung.
+ *
+ * Note-Off-Garantie im Ring:
+ *  - Bei Ueberlauf wird das aelteste NOTE_ON verworfen (die Note wird nie
+ *    gestartet -> kein haengender Ton) und, wenn direkt danach sein NOTE_OFF
+ *    liegt, dieses gleich mit entfernt. Note-Offs eines bereits gestarteten
+ *    Tons werden nie verworfen.
+ *  - reset() verwirft Note-Ons/Bends, bewahrt aber gepufferte Note-Offs und
+ *    stellt sie als sofort faellig zu.
  */
 
 #include "pl_midi_delay.h"
@@ -74,12 +82,36 @@ void pl_midi_delay_destroy(PL_MidiDelay** md)
     *md = NULL;
 }
 
-void pl_midi_delay_reset(PL_MidiDelay* md)
+void pl_midi_delay_clear(PL_MidiDelay* md)
 {
     if (md == NULL)
         return;
     md->head = 0;
     md->count = 0;
+}
+
+void pl_midi_delay_reset(PL_MidiDelay* md)
+{
+    int k, w;
+
+    if (md == NULL)
+        return;
+
+    /* Gepufferte Note-Offs NICHT verwerfen: nur Note-Ons/Bends fallen weg,
+       Note-Offs bleiben (sofort faellig). Kompaktierung in-place, keine
+       Allokation -> audio-thread-sicher. */
+    w = 0;
+    for (k = 0; k < md->count; k++) {
+        int src = (md->head + k) % md->cap;
+        if (md->entries[src].ev.type == PL_MIDI_NOTE_OFF) {
+            int dst = (md->head + w) % md->cap;
+            if (dst != src)
+                md->entries[dst] = md->entries[src];
+            md->entries[dst].deliverSample = -1;   /* sofort */
+            w++;
+        }
+    }
+    md->count = w;
 }
 
 void pl_midi_delay_set_delay(PL_MidiDelay* md, int delaySamples)
@@ -122,6 +154,18 @@ static void pl_midi_delay_apply_pending(PL_MidiDelay* md)
     PL_ATOMIC_STORE(&md->delaySet, 0);
 }
 
+/* Entfernt den Eintrag an Position pos (0..count-1) durch Nachruecken. */
+static void pl_delay_remove_at(PL_MidiDelay* md, int pos)
+{
+    int k;
+    for (k = pos; k < md->count - 1; k++) {
+        int src = (md->head + k + 1) % md->cap;
+        int dst = (md->head + k) % md->cap;
+        md->entries[dst] = md->entries[src];
+    }
+    md->count--;
+}
+
 int pl_midi_delay_push(PL_MidiDelay* md,
                        long long emitSample,
                        const PL_MidiEvent* ev)
@@ -135,8 +179,36 @@ int pl_midi_delay_push(PL_MidiDelay* md,
        dem aktuellen Delay geplant wird. */
     pl_midi_delay_apply_pending(md);
 
-    if (md->count >= md->cap)
-        return 0;   /* voll: Event verwerfen statt zu allokieren */
+    if (md->count >= md->cap) {
+        /* Ueberlauf: Platz schaffen, ohne einen Note-Off zu verlieren.
+           Aeltestes NOTE_ON suchen und verwerfen -> die zugehoerige Note wird
+           nie gestartet (kein haengender Ton). Liegt direkt dahinter das
+           passende NOTE_OFF, wird es gleich mit entfernt (kein Waisen-Off). */
+        int k;
+        int victim = -1;
+        for (k = 0; k < md->count; k++) {
+            int i = (md->head + k) % md->cap;
+            if (md->entries[i].ev.type == PL_MIDI_NOTE_ON) {
+                victim = k;
+                break;
+            }
+        }
+        if (victim < 0)
+            return 0;   /* kein Note-On zum Verwerfen (pathologisch) */
+        {
+            int victimIdx = (md->head + victim) % md->cap;
+            int victimNote = md->entries[victimIdx].ev.note;
+            pl_delay_remove_at(md, victim);
+            /* Passendes Note-Off (jetzt an derselben Position) mitnehmen. */
+            if (victim < md->count) {
+                int nextIdx = (md->head + victim) % md->cap;
+                if (md->entries[nextIdx].ev.type == PL_MIDI_NOTE_OFF
+                    && md->entries[nextIdx].ev.note == victimNote) {
+                    pl_delay_remove_at(md, victim);
+                }
+            }
+        }
+    }
 
     idx = (md->head + md->count) % md->cap;
     md->entries[idx].emitSample = emitSample;

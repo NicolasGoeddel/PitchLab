@@ -26,7 +26,14 @@ typedef struct PL_MidiDelay PL_MidiDelay;
 /* capacity = max. gleichzeitig ausstehende Events (Vorallokation). */
 PL_MidiDelay* pl_midi_delay_create(int capacity);
 void pl_midi_delay_destroy(PL_MidiDelay** md);
+
+/* Verwirft Note-Ons/Bends, bewahrt aber gepufferte Note-Offs (werden als
+ * sofort faellig zugestellt). Audio-thread-sicher, keine Allokation. */
 void pl_midi_delay_reset(PL_MidiDelay* md);
+
+/* Leert den Ring vollstaendig (fuer Panik/frischen Start, wo ein
+ * All-Notes-Off die offenen Noten bereits beendet hat). */
+void pl_midi_delay_clear(PL_MidiDelay* md);
 
 /* Ziel-Verzoegerung in Samples. Thread-safe; wirkt beim naechsten pop(). */
 void pl_midi_delay_set_delay(PL_MidiDelay* md, int delaySamples);

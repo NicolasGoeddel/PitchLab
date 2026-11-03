@@ -2,6 +2,13 @@
  * PitchLab - MIDI-Out Zustandsmaschine (Meilenstein P4), Implementierung.
  *
  * Reine C-Logik, keine Allokation/kein Logging. Siehe pl_midi_out.h.
+ *
+ * Note-Off-Garantie: Es gibt genau eine aktive Note (activeNote >= 0). Jeder
+ * Pfad, der ein Note-On emittiert, setzt activeNote nur dann, wenn das
+ * Note-On tatsaechlich geschrieben wurde. Ein Wechsel (Legato) emittiert
+ * zuerst das Note-Off der alten Note. Hangover und Panik beenden sie
+ * spaetestens nach PL_HANGOVER_SEC bzw. sofort. Damit kann kein Note-On
+ * "offen" bleiben.
  */
 
 #include "pl_midi_out.h"
@@ -10,13 +17,35 @@
 #include <string.h>
 #include <math.h>
 
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__STDC_NO_ATOMICS__)
+# include <stdatomic.h>
+# define PL_ATOMIC_INT _Atomic int
+# define PL_ATOMIC_STORE(p, v)   atomic_store((p), (v))
+# define PL_ATOMIC_EXCHANGE(p, v) atomic_exchange((p), (v))
+#else
+# define PL_ATOMIC_INT int
+# define PL_ATOMIC_STORE(p, v)   (*(p) = (v))
+# define PL_ATOMIC_EXCHANGE(p, v) ((*(p)) ? ((*(p)) = 0, 1) : 0)
+#endif
+
 #define PL_BEND_CENTER        ( 8192 )
 #define PL_BEND_MAX           ( 16383 )
 #define PL_BEND_DEADBAND      ( 8 )     /* Suppression unter der Hoerschwelle */
 #define PL_NOTE_CONFIRM_FRAMES ( 3 )    /* ~16 ms Bestaetigung                */
 #define PL_NOTE_HYST_CENTS    ( 40.0 )  /* Hysterese zum Notenzentrum         */
 #define PL_HANGOVER_SEC       ( 0.150 ) /* 150 ms -> Note-Off + Bend-Reset    */
-#define PL_VELOCITY_DEFAULT   ( 100 )
+
+/* Velocity-Kennlinie. Defaults laut Spezifikation. */
+#define PL_VEL_FLOOR_DB_DEF   ( -48.0f )
+#define PL_VEL_CEIL_DB_DEF    ( -6.0f )
+#define PL_VEL_FLOOR_MIN      ( -90.0f )
+#define PL_VEL_FLOOR_MAX      ( -12.0f )
+#define PL_VEL_CEIL_MIN       ( -30.0f )
+#define PL_VEL_CEIL_MAX       ( 0.0f )
+/* 3 dB Hysterese (Schmitt-Trigger) vor dem Note-On-Entscheid: Oeffnen am
+ * Floor, Schliessen 3 dB darunter -> kein Flackern/Notenausloesen durch
+ * leises Rauschen am Floor. */
+#define PL_VEL_HYST_DB        ( 3.0f )
 
 struct PL_MidiOut {
     float a4;
@@ -24,11 +53,17 @@ struct PL_MidiOut {
     int   channel;     /* 1..16 */
     float gate;
 
+    float velocityFloorDb;
+    float velocityCeilingDb;
+
     int   activeNote;  /* -1 = keine */
     int   lastBend14;
     int   candNote;
     int   candCount;
     float unvoicedTime;
+    int   levelGateOpen;   /* Schmitt-Trigger-Zustand um den Floor */
+
+    PL_ATOMIC_INT panicRequested;
 };
 
 PL_MidiOut* pl_midi_out_create(void)
@@ -41,6 +76,9 @@ PL_MidiOut* pl_midi_out_create(void)
     mo->bendRange = 2;
     mo->channel = 1;
     mo->gate = 0.7f;
+    mo->velocityFloorDb = PL_VEL_FLOOR_DB_DEF;
+    mo->velocityCeilingDb = PL_VEL_CEIL_DB_DEF;
+    PL_ATOMIC_STORE(&mo->panicRequested, 0);
     pl_midi_out_reset(mo);
     return mo;
 }
@@ -62,6 +100,7 @@ void pl_midi_out_reset(PL_MidiOut* mo)
     mo->candNote = -1;
     mo->candCount = 0;
     mo->unvoicedTime = 0.0f;
+    mo->levelGateOpen = 0;
 }
 
 void pl_midi_out_setA4(PL_MidiOut* mo, float a4Hz)
@@ -100,6 +139,84 @@ void pl_midi_out_setGate(PL_MidiOut* mo, float gate)
     mo->gate = gate < 0.0f ? 0.0f : (gate > 1.0f ? 1.0f : gate);
 }
 
+void pl_midi_out_setVelocityFloorDb(PL_MidiOut* mo, float db)
+{
+    if (mo == NULL)
+        return;
+    if (!isfinite(db))
+        db = PL_VEL_FLOOR_DB_DEF;
+    if (db < PL_VEL_FLOOR_MIN) db = PL_VEL_FLOOR_MIN;
+    if (db > PL_VEL_FLOOR_MAX) db = PL_VEL_FLOOR_MAX;
+    mo->velocityFloorDb = db;
+}
+
+void pl_midi_out_setVelocityCeilingDb(PL_MidiOut* mo, float db)
+{
+    if (mo == NULL)
+        return;
+    if (!isfinite(db))
+        db = PL_VEL_CEIL_DB_DEF;
+    if (db < PL_VEL_CEIL_MIN) db = PL_VEL_CEIL_MIN;
+    if (db > PL_VEL_CEIL_MAX) db = PL_VEL_CEIL_MAX;
+    mo->velocityCeilingDb = db;
+}
+
+/* Effektive Grenzen: ceiling nie <= floor (intern sortiert). */
+static void pl_vel_bounds(const PL_MidiOut* mo, float* floorDb, float* ceilDb)
+{
+    float f = mo->velocityFloorDb;
+    float c = mo->velocityCeilingDb;
+    if (c <= f)
+        c = f + 0.1f;
+    *floorDb = f;
+    *ceilDb = c;
+}
+
+static float pl_rms_to_db(float rms)
+{
+    if (!(rms > 0.0f))
+        return -200.0f;
+    return 20.0f * (float)log10((double)rms);
+}
+
+int pl_midi_out_velocity_from_rms(const PL_MidiOut* mo, float rms)
+{
+    float floorDb, ceilDb, db, t;
+    int v;
+
+    if (mo == NULL)
+        return 0;
+
+    pl_vel_bounds(mo, &floorDb, &ceilDb);
+    db = pl_rms_to_db(rms);
+
+    if (db < floorDb)
+        return 0;               /* unter dem Floor: kein Note-On */
+    if (db >= ceilDb)
+        return 127;             /* ueber dem Ceiling: maximal */
+
+    /* dB-lineare Abbildung: Warum dB und nicht linear?
+     * Das Hoerempfinden ist naeherungsweise logarithmisch (dB). Eine
+     * dB-lineare Kennlinie bildet leise/laute Anschlaege gleichmaessig auf
+     * die 1..127-Stufen ab; eine lineare Amplitudenkennlinie wuerde leise
+     * Signale staucht (fast alle im unteren Bereich). */
+    t = (db - floorDb) / (ceilDb - floorDb);   /* 0..1 */
+    v = 1 + (int)floorf(t * 126.0f + 0.5f);
+    if (v < 1)   v = 1;
+    if (v > 127) v = 127;
+    return v;
+}
+
+int pl_midi_event_effective_type(const PL_MidiEvent* ev)
+{
+    if (ev == NULL)
+        return 0;
+    /* MIDI-Konvention: Note-On mit Velocity 0 gilt als Note-Off. */
+    if (ev->type == PL_MIDI_NOTE_ON && ev->velocity == 0)
+        return PL_MIDI_NOTE_OFF;
+    return ev->type;
+}
+
 int pl_midi_out_getActiveNote(const PL_MidiOut* mo)
 {
     return (mo == NULL) ? -1 : mo->activeNote;
@@ -110,28 +227,37 @@ int pl_midi_out_getBend14(const PL_MidiOut* mo)
     return (mo == NULL) ? PL_BEND_CENTER : mo->lastBend14;
 }
 
-static void pl_emit_note_on(PL_MidiOut* mo, int note, PL_MidiEvent* out, int* n, int maxOut)
+/* Schreibt ein Note-On. Gibt 1 bei Erfolg (geschrieben) zurueck. Velocity
+ * wird auf 1..127 geklemmt; die Zustandsmaschine setzt activeNote nur bei
+ * Erfolg (Invariante: kein Note-On ohne Buchfuehrung). */
+static int pl_emit_note_on(PL_MidiOut* mo, int note, int vel,
+                           PL_MidiEvent* out, int* n, int maxOut)
 {
-    if (*n < maxOut) {
-        out[*n].type = PL_MIDI_NOTE_ON;
-        out[*n].channel = mo->channel;
-        out[*n].note = note;
-        out[*n].velocity = PL_VELOCITY_DEFAULT;
-        out[*n].bend14 = 0;
-        (*n)++;
-    }
+    if (*n >= maxOut)
+        return 0;
+    if (vel < 1)   vel = 1;
+    if (vel > 127) vel = 127;
+    out[*n].type = PL_MIDI_NOTE_ON;
+    out[*n].channel = mo->channel;
+    out[*n].note = note;
+    out[*n].velocity = vel;
+    out[*n].bend14 = 0;
+    (*n)++;
+    return 1;
 }
 
-static void pl_emit_note_off(PL_MidiOut* mo, int note, PL_MidiEvent* out, int* n, int maxOut)
+static int pl_emit_note_off(PL_MidiOut* mo, int note,
+                            PL_MidiEvent* out, int* n, int maxOut)
 {
-    if (*n < maxOut) {
-        out[*n].type = PL_MIDI_NOTE_OFF;
-        out[*n].channel = mo->channel;
-        out[*n].note = note;
-        out[*n].velocity = 0;
-        out[*n].bend14 = 0;
-        (*n)++;
-    }
+    if (*n >= maxOut)
+        return 0;
+    out[*n].type = PL_MIDI_NOTE_OFF;
+    out[*n].channel = mo->channel;
+    out[*n].note = note;
+    out[*n].velocity = 0;
+    out[*n].bend14 = 0;
+    (*n)++;
+    return 1;
 }
 
 static void pl_emit_bend(PL_MidiOut* mo, int bend14, PL_MidiEvent* out, int* n, int maxOut)
@@ -147,6 +273,14 @@ static void pl_emit_bend(PL_MidiOut* mo, int bend14, PL_MidiEvent* out, int* n, 
     mo->lastBend14 = bend14;
 }
 
+/* Velocity fuer das aktuelle Analyse-Ergebnis. r->rms ist das RMS des
+ * Analysefensters (~50 ms) des (monophonen) Analysesignals. */
+static int pl_velocity_for(const PL_MidiOut* mo, const PL_PitchResult* r)
+{
+    int v = pl_midi_out_velocity_from_rms(mo, r->rms);
+    return (v < 1) ? 1 : v;
+}
+
 int pl_midi_out_process(PL_MidiOut* mo,
                         const PL_PitchResult* r,
                         float dtSec,
@@ -155,7 +289,9 @@ int pl_midi_out_process(PL_MidiOut* mo,
 {
     int n = 0;
     int voiced;
+    int noteOnAllowed;
     int note;
+    float floorDb, ceilDb, levelDb;
 
     if (mo == NULL || r == NULL || out == NULL || maxOut <= 0)
         return 0;
@@ -163,7 +299,21 @@ int pl_midi_out_process(PL_MidiOut* mo,
     if (!(dtSec > 0.0f) || !isfinite(dtSec))
         dtSec = 0.00533f;
 
+    pl_vel_bounds(mo, &floorDb, &ceilDb);
+    levelDb = pl_rms_to_db(r->rms);
+
+    /* Schwellwert-Hysterese (3 dB) um den Floor: verhindert, dass leises
+     * Rauschen am Floor Noten ausloest bzw. flackert. */
+    if (!mo->levelGateOpen) {
+        if (levelDb >= floorDb)
+            mo->levelGateOpen = 1;
+    } else {
+        if (levelDb < floorDb - PL_VEL_HYST_DB)
+            mo->levelGateOpen = 0;
+    }
+
     voiced = (r->voiced != 0) && (r->midiNote >= 0) && (r->confidence >= mo->gate);
+    noteOnAllowed = voiced && mo->levelGateOpen;
     note = r->midiNote;
 
     if (voiced)
@@ -172,8 +322,9 @@ int pl_midi_out_process(PL_MidiOut* mo,
         mo->unvoicedTime += dtSec;
 
     if (mo->activeNote < 0) {
-        /* Noch keine Note aktiv: Note-On erst nach 3 bestaetigenden Frames. */
-        if (voiced) {
+        /* Noch keine Note aktiv: Note-On erst nach 3 bestaetigenden Frames
+           und nur, wenn der Pegel-Gate offen ist. */
+        if (noteOnAllowed) {
             if (note == mo->candNote) {
                 mo->candCount++;
             } else {
@@ -181,10 +332,12 @@ int pl_midi_out_process(PL_MidiOut* mo,
                 mo->candCount = 1;
             }
             if (mo->candCount >= PL_NOTE_CONFIRM_FRAMES) {
-                pl_emit_note_on(mo, note, out, &n, maxOut);
-                mo->activeNote = note;
-                mo->candCount = 0;
-                mo->lastBend14 = PL_BEND_CENTER;
+                if (pl_emit_note_on(mo, note, pl_velocity_for(mo, r),
+                                    out, &n, maxOut)) {
+                    mo->activeNote = note;
+                    mo->candCount = 0;
+                    mo->lastBend14 = PL_BEND_CENTER;
+                }
             }
         }
     } else {
@@ -207,11 +360,21 @@ int pl_midi_out_process(PL_MidiOut* mo,
 
                 if (mo->candCount >= PL_NOTE_CONFIRM_FRAMES
                     && fabs(centsNew) < PL_NOTE_HYST_CENTS) {
-                    /* Legato: Note-On ohne vorheriges Note-Off (kein Retrigger). */
-                    pl_emit_note_on(mo, note, out, &n, maxOut);
-                    mo->activeNote = note;
-                    mo->candCount = 0;
-                    mo->lastBend14 = PL_BEND_CENTER;
+                    /* Legato: ALTES Note-Off ZUERST, dann neues Note-On.
+                       Genau ein Note-Off pro Note-On (kein haengender Ton).
+                       Platz fuer Off + On reservieren. */
+                    if (n + 2 <= maxOut) {
+                        pl_emit_note_off(mo, mo->activeNote, out, &n, maxOut);
+                        if (pl_emit_note_on(mo, note, pl_velocity_for(mo, r),
+                                            out, &n, maxOut)) {
+                            mo->activeNote = note;
+                            mo->candCount = 0;
+                            mo->lastBend14 = PL_BEND_CENTER;
+                        } else {
+                            /* Note-On nicht geschrieben: alte Note ist beendet. */
+                            mo->activeNote = -1;
+                        }
+                    }
                 }
             } else {
                 mo->candNote = note;
@@ -250,4 +413,65 @@ int pl_midi_out_process(PL_MidiOut* mo,
     }
 
     return n;
+}
+
+int pl_midi_out_panic(PL_MidiOut* mo, PL_MidiEvent* out, int maxOut)
+{
+    int n = 0;
+
+    if (mo != NULL) {
+        /* Zustand immer loeschen, auch ohne Ausgabepuffer. */
+        mo->activeNote = -1;
+        mo->candNote = -1;
+        mo->candCount = 0;
+        mo->unvoicedTime = 0.0f;
+        mo->levelGateOpen = 0;
+    }
+
+    if (mo == NULL || out == NULL || maxOut <= 0)
+        return 0;
+
+    /* All-Notes-Off (beendet alle klingenden Noten). */
+    if (n < maxOut) {
+        out[n].type = PL_MIDI_ALL_NOTES_OFF;
+        out[n].channel = mo->channel;
+        out[n].note = 0;
+        out[n].velocity = 0;
+        out[n].bend14 = 0;
+        n++;
+    }
+    /* All-Sound-Off (belt & braces: beendet auch gehaltene/ausklingende Töne). */
+    if (n < maxOut) {
+        out[n].type = PL_MIDI_ALL_SOUND_OFF;
+        out[n].channel = mo->channel;
+        out[n].note = 0;
+        out[n].velocity = 0;
+        out[n].bend14 = 0;
+        n++;
+    }
+    /* Pitch-Bend-Reset auf Mitte. */
+    if (n < maxOut) {
+        out[n].type = PL_MIDI_PITCH_BEND;
+        out[n].channel = mo->channel;
+        out[n].note = 0;
+        out[n].velocity = 0;
+        out[n].bend14 = PL_BEND_CENTER;
+        n++;
+    }
+    mo->lastBend14 = PL_BEND_CENTER;
+    return n;
+}
+
+void pl_midi_out_request_panic(PL_MidiOut* mo)
+{
+    if (mo == NULL)
+        return;
+    PL_ATOMIC_STORE(&mo->panicRequested, 1);
+}
+
+int pl_midi_out_take_panic(PL_MidiOut* mo)
+{
+    if (mo == NULL)
+        return 0;
+    return PL_ATOMIC_EXCHANGE(&mo->panicRequested, 0);
 }

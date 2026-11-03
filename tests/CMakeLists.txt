@@ -104,6 +104,13 @@ target_link_libraries(pl_midi_test PRIVATE pl_analysis m)
 target_compile_options(pl_midi_test PRIVATE -Wall -Wextra)
 add_test(NAME midi_out COMMAND pl_midi_test)
 
+# Note-Off-Garantie + Velocity (N1-N7).
+add_executable(pl_midi_out_test2 midi_out_test2.c)
+
+target_link_libraries(pl_midi_out_test2 PRIVATE pl_analysis m)
+target_compile_options(pl_midi_out_test2 PRIVATE -Wall -Wextra)
+add_test(NAME midi_out2 COMMAND pl_midi_out_test2)
+
 # ---------------------------------------------------------------------------
 # P5: MIDI-In monophon (I1-I7) gegen pl_analysis + Engine (pl_dsp) fuer
 # Glide-/Smoothing-Nachweise.

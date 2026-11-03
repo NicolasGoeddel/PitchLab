@@ -40,6 +40,8 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 | CMNDF Threshold | `pitchThreshold` | 0.05 … 0.5 | 0.15 | nein |
 | MIDI Out | `midiOutEnabled` | an/aus | **an** | ja |
 | Bend Range | `bendRange` | 1 … 24 Halbtöne | 2 | nein |
+| Velocity Floor | `velocityFloor` | −90.0 … −12.0 dBFS | **−48.0 dBFS** | ja |
+| Velocity Ceiling | `velocityCeiling` | −30.0 … 0.0 dBFS | **−6.0 dBFS** | ja |
 | Pitch Source | `pitchSource` | FREE / MIDI_MONO / MIDI_POLY | FREE | nein |
 | Pitch Reference | `pitchReference` | ABSOLUTE / RELATIVE_INPUT / FIXED_A4 | ABSOLUTE | nein |
 | Max Voices | `maxVoices` | 1 … 8 | **4** | nein |
@@ -78,6 +80,17 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 - **`MIDI Out`:** gibt die **erkannte Eingangstonhöhe** als Note + Bend aus
   (nicht die gespielte Note). Eingehendes MIDI wird konsumiert und **nicht**
   durchgeschleift (keine MIDI-Rückkopplungsschleife).
+- **`Velocity Floor` / `Velocity Ceiling`:** Die Anschlagstärke (Velocity 1…127)
+  folgt dem Pegel des Analysesignals: RMS über ~50 ms → dBFS → **dB-linear**
+  zwischen Floor und Ceiling. Unter dem Floor wird kein Note-On ausgegeben,
+  über dem Ceiling gilt 127 (Default −48 dBFS → 1, −6 dBFS → 127). Eine
+  3-dB-Hysterese verhindert Notenauslösung durch leises Rauschen. Die Velocity
+  wird nur beim Note-On gesetzt und nicht nachgeführt.
+- **Note-Off-Garantie / Panik:** Jedes Note-On erhält genau ein Note-Off
+  (Legato-Wechsel oder 150-ms-Hangover). Bei `prepareToPlay`,
+  `releaseResources`, Transport-Stop, FFT-/Oversampling-Wechsel, Modus-Wechsel,
+  Preset-Laden und Bypass sendet das Plugin ein **All-Notes-Off +
+  All-Sound-Off + Pitch-Bend-Reset (8192)**, damit keine Töne hängen bleiben.
 - **`Bend Range`** muss zur Bend-Range des Empfangs-Instruments passen
   (Default 2 = ±1 Halbton).
 - **`FFT Size` / `Oversampling`** lösen einen Re-Init aus (nur im
@@ -160,6 +173,9 @@ Enthalten (alle an `ctest` angebunden):
   PitchLab mit `pl_fft_*`); Kriterium bit-identisch. Nur hier wird SAF gebaut.
 - `pl_detection_test` – D1–D5.
 - `pl_midi_test` – M1–M4 + Latenz-Ring-Selbsttest.
+- `pl_midi_out_test2` – N1–N7: Note-Off-Bilanz, Delay-Überlast,
+  Latenzänderung, Panik (All-Notes-Off + Bend 8192), Velocity-Kurve/-Stabilität,
+  Note-On mit Velocity 0 als Note-Off.
 - `pl_midi_in_test` – I1–I7.
 - `pl_latency_test` – Regressionsgate 3200 Samples.
 - `pl_poly_test` – P1–P6 (Polyphonie).

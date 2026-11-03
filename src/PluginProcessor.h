@@ -106,6 +106,11 @@ private:
     std::vector<float> monoScratch; /* vorallokiert in prepareToPlay */
     long long absSample = 0;        /* absoluter Host-Sample-Zaehler */
 
+    /* Panik-Ausloeser: Flankenerkennung von Transport-Stop und Bypass.
+       Nur im Audio-Thread beruehrt (keine Locks/Allokation). */
+    int wasPlaying = 0;
+    int wasBypassed = 0;
+
     std::atomic<float> uiF0 { 0.0f };
     std::atomic<float> uiConfidence { 0.0f };
     std::atomic<int>   uiDetectedNote { -1 };

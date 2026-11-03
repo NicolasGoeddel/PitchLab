@@ -168,3 +168,59 @@ Wet-Gruppenlaufzeit** verzögert, damit Dry und Wet phasenrichtig stehen.
 > Der Dry-Ring ist daher auf die tatsächlichen **4224** dimensioniert (X1/X3);
 > die gemeldeten 3200 bleiben als Regressions-/Meldewert unverändert
 > (Latenz-Audit bleibt offen).
+
+---
+
+## 6. Velocity-Kennlinie (`velocityFloor` / `velocityCeiling`)
+
+Der MIDI-Out bezieht die Anschlagstärke jetzt aus dem Pegel des Analysesignals
+statt aus einem festen Default (früher konstant 100).
+
+| Parameter | ID | Bereich | Default | Automatisierbar | Format |
+|---|---|---|---|---|---|
+| Velocity Floor | `velocityFloor` | −90.0 … −12.0 dBFS | **−48.0 dBFS** | ja | `-48.0 dBFS` |
+| Velocity Ceiling | `velocityCeiling` | −30.0 … 0.0 dBFS | **−6.0 dBFS** | ja | `-6.0 dBFS` |
+
+**Kennlinie** (`pl_midi_out_velocity_from_rms`):
+
+1. RMS über ~50 ms des (monophonen) Analysesignals → `dBFS = 20·log10(rms)`.
+2. `dBFS < floor` → **kein Note-On** (Velocity 0).
+3. `dBFS ≥ ceiling` → **Velocity 127**.
+4. dazwischen **dB-linear**: `vel = 1 + round((dBFS − floor)/(ceiling − floor) · 126)`.
+
+Beispiele bei Default (−48 / −6 dBFS):
+
+| Eingang | −60 dBFS | −48 dBFS | −24 dBFS | −6 dBFS | 0 dBFS |
+|---|---|---|---|---|---|
+| Velocity | kein Note-On | 1 | 73 | 127 | 127 |
+
+**Warum RMS statt Peak?** RMS mittelt Transienten über ~50 ms und ist damit
+stabil gegen einzelne Ausreißer; Peak würde bei jedem Anschlag kurzfristig
+ausschlagen und die Velocity flackern lassen.
+
+**Warum dB-linear (nicht linear)?** Das Hörempfinden ist näherungsweise
+logarithmisch. Eine dB-lineare Abbildung nutzt die 1…127-Stufen im gesamten
+Dynamikbereich gleichmäßig aus; eine lineare Amplitudenabbildung würde leise
+Signale in die unteren Stufen stauchen.
+
+**Hysterese:** Ein 3-dB-Schmitt-Trigger um den Floor (öffnet am Floor, schließt
+3 dB darunter) verhindert, dass leises Rauschen Noten auslöst bzw. flackert.
+
+**Wichtig:** Die Velocity wird **ausschließlich beim Note-On** gesetzt und
+danach **nicht** nachgeführt (sonst Tremolo-Artefakt). `ceiling ≤ floor` wird
+intern sortiert (`ceiling = floor + 0.1 dB`), sodass die Abbildung stets
+wohldefiniert bleibt.
+
+### Note-Off-Garantie & Panik
+
+- Interne Invariante: **Jedes emittierte Note-On erhält genau ein Note-Off**
+  (beim Legato-Wechsel sofort, sonst spätestens nach dem 150-ms-Hangover).
+- Der Latenz-Ring verwirft bei Überlauf nur das älteste **Note-On** (Note
+  startet nie → kein hängender Ton); **Note-Offs gehen nicht verloren**.
+- `reset()` des Rings bewahrt gepufferte Note-Offs (stellt sie sofort zu).
+- **Panik** (All-Notes-Off + All-Sound-Off + Pitch-Bend 8192) wird bei
+  `prepareToPlay`, `releaseResources`, Transport-Stop, FFT-/Oversampling-Wechsel
+  (Latenzänderung), Modus-Wechsel (`pitchSource`), Preset-/State-Laden und
+  Bypass ausgelöst. Sie läuft im Audio-Thread **ohne Allokation** und speist die
+  Events direkt ein (nicht über den Delay-Ring).
+- MIDI-Konvention: **Note-On mit Velocity 0 gilt als Note-Off**.
