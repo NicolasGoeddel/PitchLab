@@ -63,3 +63,59 @@ AFTER  (nach JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0)
 Die 16 verbleibenden Parameter sind die **15 echten Plugin-Parameter** aus
 `createParameterLayout()` plus der von JUCE/VST3 automatisch ergänzte
 Bypass-Parameter.
+
+## 4. Pitch-Parameter als Halbtöne (`pitchSemitones`)
+
+Der frühere Faktor-Parameter `pitch` (0.25 … 4.0) heißt jetzt
+**`pitchSemitones`**:
+
+| Eigenschaft | Wert |
+|---|---|
+| Bereich | −24.0 … +24.0 Halbtöne |
+| Schrittweite | 0.01 |
+| Default | 0.0 (neutral) |
+| Automatisierbar | ja (Engine-Glättung 80 ms) |
+| String-Format | `+7.00 st` / `-12.00 st` (`juce::AudioParameterFloat`-Textformatierung) |
+
+Intern wird daraus der Engine-Faktor `2^(semitones/12)` gebildet und auf
+0.25 … 4.0 begrenzt (das entspricht exakt ±24 Halbtönen):
+
+- **FREE:** Faktor = `pl_semitones_to_factor(pitchSemitones)`.
+- **MIDI_MONO:** Basis-Faktor aus der gespielten Note, danach globaler Offset
+  `pl_factor_apply_semitones_offset(base, pitchSemitones)`.
+- **MIDI_POLY:** Carrier (Stimme 0) und alle Harmonien erhalten denselben
+  Halbton-Offset (`pl_poly_engine_set_pitch_offset_semitones`).
+
+Die Engine-API (`sparta_pitchShift_*`) bleibt unverändert faktor-basiert.
+
+### Weitere String-Formate (Host-Anzeige)
+
+| Parameter | Format |
+|---|---|
+| `glideMs` | `20.0 ms` |
+| `a4` | `440.0 Hz` |
+| `bendRange` | `2 st` |
+
+### Betroffene Dateien
+
+| Datei | Änderung |
+|---|---|
+| `src/PluginProcessor.cpp` | Parameterdefinition/Umbennennung, String-Formate, Halbton-Umrechnung in FREE/MIDI_MONO, Poly-Offset |
+| `src/dsp/pl_poly_engine.h/.c` | `pl_poly_engine_set_pitch_offset_semitones`, Carrier-/Notenfaktor mit Offset |
+| `src/midi/pl_factor_resolver.h/.c` | `pl_semitones_to_factor`, `pl_factor_apply_semitones_offset` |
+| `src/gui/PluginEditor.cpp` | Label „Pitch (semitones)“, Slider-Anzeige mit Vorzeichen/zwei Dezimalstellen |
+| `tests/semitones_test.c` | J1–J4: 12→2.0, −12→0.5, 0→1.0, Clamp bei ±24, MIDI-Kombi |
+| `scripts/patch_lv2_units.py` + `CMakeLists.txt` | LV2-`dsp.ttl`: `units:unit units:semitone12TET` |
+
+### LV2-`dsp.ttl`
+
+```
+plug:pitchSemitones
+	a lv2:Parameter ;
+	rdfs:label "Pitch (semitones)" ;
+	rdfs:range atom:Float ;
+	units:unit units:semitone12TET ;
+	lv2:default 0 ;
+	lv2:minimum -24 ;
+	lv2:maximum 24 .
+```

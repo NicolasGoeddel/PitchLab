@@ -67,6 +67,14 @@ void pl_factor_resolver_setA4(PL_FactorResolver* r, float a4Hz);
 void pl_factor_resolver_setBendRange(PL_FactorResolver* r, int semitones);
 void pl_factor_resolver_setFreeFactor(PL_FactorResolver* r, float factor);
 
+/* Halbton -> Engine-Faktor: 2^(semitones/12), begrenzt auf 0.25..4.0
+ * (= exakt -24..+24 Halbtoene). Reines C, ohne JUCE/SAF. */
+float pl_semitones_to_factor(float semitones);
+
+/* Wendet einen globalen Halbton-Offset auf einen bestehenden Faktor an:
+ * factor * 2^(semitones/12), begrenzt auf 0.25..4.0. */
+float pl_factor_apply_semitones_offset(float factor, float semitones);
+
 /* Aktualisiert die erkannte Eingangs-f0 (aus pl_pitch_detect).
  * voiced = 1 nur bei gueltiger, gegateter Detection. Bei RELATIVE_INPUT ohne
  * gueltige f0 wird der letzte gueltige Faktor gehalten (kein Sprung auf 1.0). */

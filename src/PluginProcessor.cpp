@@ -9,15 +9,38 @@ namespace
 {
     /* Parameter laut Spezifikation Abschnitt H (nur die fuer P1-P4
        vorgesehenen). Bestehende Parameter bleiben unveraendert. */
+    /* Liest den globalen Halbton-Offset (Parameter pitchSemitones) thread-safe. */
+    float readPitchSemitones(const juce::AudioProcessorValueTreeState& state)
+    {
+        if (auto* p = state.getRawParameterValue("pitchSemitones"))
+            return p->load();
+        return 0.0f;
+    }
+
+    /* Formatierung "+7.00 st" / "-12.00 st" (Host-Anzeige). */
+    juce::String formatSemitones(float v, int)
+    {
+        juce::String s;
+        if (v > 0.0f)
+            s << "+";
+        s << juce::String(v, 2) << " st";
+        return s;
+    }
+
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     {
         std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
 
+        /* Pitch als Halbtoene (-24..+24, Schritt 0.01, Default 0).
+           Intern wird 2^(semitones/12) gebildet (0.25..4.0). */
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID{ "pitch", 1 },
-            "Pitch",
-            juce::NormalisableRange<float>(0.25f, 4.0f, 0.001f),
-            1.0f));
+            juce::ParameterID{ "pitchSemitones", 1 },
+            "Pitch (semitones)",
+            juce::NormalisableRange<float>(-24.0f, 24.0f, 0.01f),
+            0.0f,
+            juce::AudioParameterFloatAttributes()
+                .withLabel("st")
+                .withStringFromValueFunction(formatSemitones)));
 
         params.push_back(std::make_unique<juce::AudioParameterChoice>(
             juce::ParameterID{ "fftSize", 1 },
@@ -39,7 +62,11 @@ namespace
             "A4 Reference",
             juce::NormalisableRange<float>(400.0f, 480.0f, 0.1f),
             440.0f,
-            juce::AudioParameterFloatAttributes().withAutomatable(false)));
+            juce::AudioParameterFloatAttributes()
+                .withAutomatable(false)
+                .withStringFromValueFunction([](float v, int) {
+                    return juce::String(v, 1) + " Hz";
+                })));
 
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID{ "confidenceGate", 1 },
@@ -65,7 +92,11 @@ namespace
             juce::ParameterID{ "bendRange", 1 },
             "Bend Range",
             1, 24, 2,
-            juce::AudioParameterIntAttributes().withAutomatable(false)));
+            juce::AudioParameterIntAttributes()
+                .withAutomatable(false)
+                .withStringFromValueFunction([](int v, int) {
+                    return juce::String(v) + " st";
+                })));
 
         /* P5: MIDI-In monophon. pitchSource/pitchReference nicht
            automatisierbar (Moduswechsel wuerde Re-Init/Crossfade ausloesen);
@@ -89,7 +120,11 @@ namespace
             juce::ParameterID{ "glideMs", 1 },
             "Glide",
             juce::NormalisableRange<float>(20.0f, 300.0f, 1.0f),
-            80.0f));
+            80.0f,
+            juce::AudioParameterFloatAttributes()
+                .withStringFromValueFunction([](float v, int) {
+                    return juce::String(v, 1) + " ms";
+                })));
 
         /* P6: Polyphonie. maxVoices 1..8 (Default 4), nicht automatisierbar;
            voiceMix (3 Modi, nicht autom.); dryWet und spread automatisierbar. */
@@ -136,7 +171,7 @@ PluginProcessor::PluginProcessor()
     resolver  = pl_factor_resolver_create();
     polyEngine = pl_poly_engine_create();
 
-    parameters.addParameterListener("pitch", this);
+    parameters.addParameterListener("pitchSemitones", this);
     parameters.addParameterListener("fftSize", this);
     parameters.addParameterListener("oversampling", this);
     parameters.addParameterListener("a4", this);
@@ -163,7 +198,7 @@ PluginProcessor::PluginProcessor()
 PluginProcessor::~PluginProcessor()
 {
     stopTimer();
-    parameters.removeParameterListener("pitch", this);
+    parameters.removeParameterListener("pitchSemitones", this);
     parameters.removeParameterListener("fftSize", this);
     parameters.removeParameterListener("oversampling", this);
     parameters.removeParameterListener("a4", this);
@@ -217,8 +252,8 @@ void PluginProcessor::parameterChanged(const juce::String& parameterID, float ne
             pl_factor_resolver_setA4(resolver, newValue);
         else if (parameterID == "bendRange")
             pl_factor_resolver_setBendRange(resolver, (int)(newValue + 0.5f));
-        else if (parameterID == "pitch")
-            pl_factor_resolver_setFreeFactor(resolver, newValue);
+        else if (parameterID == "pitchSemitones")
+            pl_factor_resolver_setFreeFactor(resolver, pl_semitones_to_factor(newValue));
         else if (parameterID == "pitchSource") {
             const int src = (int)(newValue + 0.5f);
             pitchSourceMode.store(src);
@@ -247,16 +282,23 @@ void PluginProcessor::parameterChanged(const juce::String& parameterID, float ne
             pl_poly_engine_set_a4(polyEngine, newValue);
         else if (parameterID == "glideMs")
             pl_poly_engine_set_glide_ms(polyEngine, newValue);
+        else if (parameterID == "pitchSemitones")
+            pl_poly_engine_set_pitch_offset_semitones(polyEngine, newValue);
     }
 
     if (hPS == nullptr)
         return;
 
-    if (parameterID == "pitch") {
+    if (parameterID == "pitchSemitones") {
         /* Im FREE-Modus wirkt der Regler direkt; im MIDI_MONO-Modus
-           bestimmt die gespielte Note den Faktor. */
+           bestimmt die gespielte Note die Basis, der Halbton-Regler
+           addiert sich als globaler Offset dazu. */
         if (pitchSourceMode.load() == PL_SRC_FREE)
-            pitch_shifter_setPitchShiftFactor(hPS, newValue);
+            pitch_shifter_setPitchShiftFactor(hPS, pl_semitones_to_factor(newValue));
+        else
+            pitch_shifter_setPitchShiftFactor(hPS,
+                pl_factor_apply_semitones_offset(
+                    pl_factor_resolver_getTargetFactor(resolver), newValue));
     }
     else if (parameterID == "fftSize") {
         const int idx = (int)(newValue + 0.5f) + 2;
@@ -283,14 +325,14 @@ void PluginProcessor::applyPitchSourceTarget()
     if (isPolyMode())
         return;
 
+    const float semis = readPitchSemitones(parameters);
+
     if (pitchSourceMode.load() == PL_SRC_FREE) {
-        float f = 1.0f;
-        if (auto* p = parameters.getRawParameterValue("pitch"))
-            f = p->load();
-        pitch_shifter_setPitchShiftFactor(hPS, f);
+        pitch_shifter_setPitchShiftFactor(hPS, pl_semitones_to_factor(semis));
     } else {
         pitch_shifter_setPitchShiftFactor(hPS,
-            pl_factor_resolver_getTargetFactor(resolver));
+            pl_factor_apply_semitones_offset(
+                pl_factor_resolver_getTargetFactor(resolver), semis));
     }
 }
 
@@ -332,8 +374,8 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
             pl_factor_resolver_setA4(resolver, p->load());
         if (auto* p = parameters.getRawParameterValue("bendRange"))
             pl_factor_resolver_setBendRange(resolver, (int)(p->load() + 0.5f));
-        if (auto* p = parameters.getRawParameterValue("pitch"))
-            pl_factor_resolver_setFreeFactor(resolver, p->load());
+        if (auto* p = parameters.getRawParameterValue("pitchSemitones"))
+            pl_factor_resolver_setFreeFactor(resolver, pl_semitones_to_factor(p->load()));
         if (auto* p = parameters.getRawParameterValue("pitchSource")) {
             const int src = (int)(p->load() + 0.5f);
             pitchSourceMode.store(src);
@@ -364,6 +406,8 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
             pl_poly_engine_set_a4(polyEngine, p->load());
         if (auto* p = parameters.getRawParameterValue("glideMs"))
             pl_poly_engine_set_glide_ms(polyEngine, p->load());
+        if (auto* p = parameters.getRawParameterValue("pitchSemitones"))
+            pl_poly_engine_set_pitch_offset_semitones(polyEngine, p->load());
         polyPrepared = true;
     }
 
@@ -539,9 +583,12 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
             inEvents[nInEvents++] = ev;
         }
 
-        /* Ziel-Faktor gemaess aktuellem Resolver-Zustand setzen. */
+        /* Ziel-Faktor gemaess aktuellem Resolver-Zustand setzen
+           (zuzueglich globalem Halbton-Offset pitchSemitones). */
         pitch_shifter_setPitchShiftFactor(hPS,
-            pl_factor_resolver_getTargetFactor(resolver));
+            pl_factor_apply_semitones_offset(
+                pl_factor_resolver_getTargetFactor(resolver),
+                readPitchSemitones(parameters)));
     }
 
     if (polyMode) {
@@ -637,7 +684,9 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 }
                 pl_factor_resolver_handleEvent(resolver, &inEvents[e]);
                 pitch_shifter_setPitchShiftFactor(hPS,
-                    pl_factor_resolver_getTargetFactor(resolver));
+                    pl_factor_apply_semitones_offset(
+                        pl_factor_resolver_getTargetFactor(resolver),
+                        readPitchSemitones(parameters)));
             }
 
             if (pos < nSamples) {
@@ -709,8 +758,8 @@ void PluginProcessor::pushParametersToEngine()
     if (hPS == nullptr)
         return;
 
-    if (auto* p = dynamic_cast<juce::AudioParameterFloat*>(parameters.getParameter("pitch")))
-        pitch_shifter_setPitchShiftFactor(hPS, p->get());
+    if (auto* p = dynamic_cast<juce::AudioParameterFloat*>(parameters.getParameter("pitchSemitones")))
+        pitch_shifter_setPitchShiftFactor(hPS, pl_semitones_to_factor(p->get()));
 
     if (auto* c = dynamic_cast<juce::AudioParameterChoice*>(parameters.getParameter("fftSize")))
         pitch_shifter_setFFTSizeOption(hPS,
@@ -736,14 +785,16 @@ void PluginProcessor::pushParametersToEngine()
             pl_poly_engine_set_a4(polyEngine, p->load());
         if (auto* p = parameters.getRawParameterValue("glideMs"))
             pl_poly_engine_set_glide_ms(polyEngine, p->load());
+        if (auto* p = parameters.getRawParameterValue("pitchSemitones"))
+            pl_poly_engine_set_pitch_offset_semitones(polyEngine, p->load());
     }
 
     /* P5: Resolver-Konfiguration aus den Parametern spiegeln und den
        passenden Ziel-Faktor setzen. Wichtig nach State-Restore, damit der
        FREE-Faktor den MIDI_MONO-Zustand nicht ueberschreibt. */
     if (resolver != nullptr) {
-        if (auto* p = parameters.getRawParameterValue("pitch"))
-            pl_factor_resolver_setFreeFactor(resolver, p->load());
+        if (auto* p = parameters.getRawParameterValue("pitchSemitones"))
+            pl_factor_resolver_setFreeFactor(resolver, pl_semitones_to_factor(p->load()));
         if (auto* p = parameters.getRawParameterValue("pitchSource")) {
             const int src = (int)(p->load() + 0.5f);
             pitchSourceMode.store(src);

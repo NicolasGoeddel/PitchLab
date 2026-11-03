@@ -112,6 +112,22 @@ juce_add_plugin(pitchlab
     VST3_CATEGORIES             Fx
 )
 
+# ---------------------------------------------------------------------------
+# LV2: Pitch-Parameter als Halbton-Parameter deklarieren. Der JUCE-LV2-Wrapper
+# schreibt fuer Parameterobjekte keine units:unit; dieser Post-Build-Schritt
+# ergaenzt `units:unit units:semitone12TET` fuer plug:pitchSemitones
+# (idempotent). Wertebereich -24..+24 stammt direkt aus dem Parameter.
+# ---------------------------------------------------------------------------
+find_program(PL_PYTHON3 NAMES python3 python)
+if(PL_PYTHON3 AND TARGET pitchlab_LV2)
+    add_custom_command(TARGET pitchlab_LV2 POST_BUILD
+        COMMAND "${PL_PYTHON3}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/patch_lv2_units.py"
+                "$<TARGET_FILE_DIR:pitchlab_LV2>/dsp.ttl"
+        COMMENT "LV2 dsp.ttl: pitchSemitones als units:semitone12TET deklarieren"
+        VERBATIM)
+endif()
+
 juce_generate_juce_header(pitchlab)
 
 target_sources(pitchlab

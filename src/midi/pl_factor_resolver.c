@@ -222,6 +222,26 @@ void pl_factor_resolver_setFreeFactor(PL_FactorResolver* r, float factor)
     pl_fr_resolve(r);
 }
 
+float pl_semitones_to_factor(float semitones)
+{
+    double f;
+    if (!isfinite(semitones))
+        return 1.0f;
+    f = pow(2.0, (double)semitones / 12.0);
+    return pl_fr_clamp((float)f);
+}
+
+float pl_factor_apply_semitones_offset(float factor, float semitones)
+{
+    double f;
+    if (!isfinite(factor) || factor <= 0.0f)
+        factor = 1.0f;
+    if (!isfinite(semitones))
+        return pl_fr_clamp(factor);
+    f = (double)factor * pow(2.0, (double)semitones / 12.0);
+    return pl_fr_clamp((float)f);
+}
+
 void pl_factor_resolver_setDetectedF0(PL_FactorResolver* r, float f0, int voiced)
 {
     if (r == NULL)

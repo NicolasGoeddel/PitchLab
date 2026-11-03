@@ -25,7 +25,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     titleLabel.setFont(juce::FontOptions(18.0f, juce::Font::bold));
     addAndMakeVisible(titleLabel);
 
-    pitchLabel.setText("Pitch (factor)", juce::dontSendNotification);
+    pitchLabel.setText("Pitch (semitones)", juce::dontSendNotification);
     addAndMakeVisible(pitchLabel);
 
     fftLabel.setText("FFT Size", juce::dontSendNotification);
@@ -122,7 +122,21 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     voiceListLabel.setFont(juce::FontOptions(12.0f, juce::Font::plain));
     addAndMakeVisible(voiceListLabel);
 
-    pitchAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "pitch", pitchSlider);
+    pitchAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "pitchSemitones", pitchSlider);
+
+    /* Anzeige mit Vorzeichen und zwei Dezimalstellen ("+7.00 st"). */
+    pitchSlider.textFromValueFunction = [](double v) {
+        juce::String s;
+        if (v > 0.0)
+            s << "+";
+        s << juce::String(v, 2) << " st";
+        return s;
+    };
+    pitchSlider.valueFromTextFunction = [](const juce::String& t) {
+        return t.getDoubleValue();
+    };
+    pitchSlider.setNumDecimalPlacesToDisplay(2);
+    pitchSlider.updateText();
     fftAttachment   = std::make_unique<ComboAttachment>(processorRef.parameters, "fftSize", fftBox);
     osampAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "oversampling", osampBox);
     bendAttachment  = std::make_unique<ComboAttachment>(processorRef.parameters, "bendRange", bendBox);

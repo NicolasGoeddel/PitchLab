@@ -40,6 +40,7 @@ struct PL_PolyEngine {
     float  detF0;
     int    detVoiced;
     float  glideMs;
+    float  pitchOffsetSemis; /* globaler Halbton-Offset (Carrier + Harmonien) */
 
     /* Auto-AGC (300 ms) */
     float  agcGain;
@@ -102,6 +103,25 @@ static float note_factor(const PL_PolyEngine* eng, int note)
             break;
     }
 
+    /* Globaler Halbton-Offset (pitchSemitones): addiert sich zu jeder Note. */
+    if (isfinite(eng->pitchOffsetSemis) && eng->pitchOffsetSemis != 0.0f)
+        f *= exp2((double)eng->pitchOffsetSemis / 12.0);
+
+    if (!isfinite(f) || f <= 0.0)
+        f = 1.0;
+    if (f < SPARTA_PITCH_SHIFT_MIN_FACTOR)
+        f = SPARTA_PITCH_SHIFT_MIN_FACTOR;
+    if (f > SPARTA_PITCH_SHIFT_MAX_FACTOR)
+        f = SPARTA_PITCH_SHIFT_MAX_FACTOR;
+    return (float)f;
+}
+
+/* Carrier-Faktor (Stimme 0) aus dem globalen Offset. */
+static float offset_factor(const PL_PolyEngine* eng)
+{
+    double f = 1.0;
+    if (eng != NULL && isfinite(eng->pitchOffsetSemis))
+        f = exp2((double)eng->pitchOffsetSemis / 12.0);
     if (!isfinite(f) || f <= 0.0)
         f = 1.0;
     if (f < SPARTA_PITCH_SHIFT_MIN_FACTOR)
@@ -140,6 +160,7 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->detF0 = 0.0f;
     eng->detVoiced = 0;
     eng->glideMs = 80.0f;
+    eng->pitchOffsetSemis = 0.0f;
     eng->agcGain = 1.0f;
     eng->limThresh = powf(10.0f, PL_LIMIT_DB / 20.0f);
     for (ch = 0; ch < PL_MAX_CHANNELS; ch++)
@@ -285,6 +306,17 @@ void pl_poly_engine_set_glide_ms(PL_PolyEngine* eng, float ms)
     pl_voice_pool_set_glide_ms(eng->pool, ms);
 }
 
+void pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semitones)
+{
+    if (eng == NULL)
+        return;
+    if (!isfinite(semitones))
+        semitones = 0.0f;
+    if (semitones < -24.0f) semitones = -24.0f;
+    if (semitones >  24.0f) semitones =  24.0f;
+    eng->pitchOffsetSemis = semitones;
+}
+
 int pl_poly_engine_get_latency(const PL_PolyEngine* eng)
 {
     (void)eng;
@@ -334,6 +366,13 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
     if (nCh > PL_MAX_CHANNELS) nCh = PL_MAX_CHANNELS;
     nV = pl_voice_pool_get_max_voices(eng->pool);
     if (nV > PL_MAX_VOICES) nV = PL_MAX_VOICES;
+
+    /* Carrier (Stimme 0) folgt dem globalen Halbton-Offset pitchSemitones. */
+    {
+        PL_Voice* carrier = pl_voice_pool_get_voice(eng->pool, 0);
+        if (carrier != NULL)
+            carrier->factor = offset_factor(eng);
+    }
 
     /* Faktoren der klingenden Stimmen nachziehen (RELATIVE_INPUT-Tracking). */
     for (v = 1; v < nV; v++) {

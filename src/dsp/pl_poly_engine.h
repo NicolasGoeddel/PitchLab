@@ -48,6 +48,11 @@ void  pl_poly_engine_set_a4(PL_PolyEngine* eng, float a4Hz);
 void  pl_poly_engine_set_detected_f0(PL_PolyEngine* eng, float f0, int voiced);
 void  pl_poly_engine_set_glide_ms(PL_PolyEngine* eng, float ms);
 
+/* Globaler Halbton-Offset (Parameter pitchSemitones). Addiert sich sowohl
+ * auf den Carrier (Stimme 0) als auch auf alle Harmonien; intern wird
+ * 2^(semitones/12) gebildet und auf 0.25..4.0 begrenzt. */
+void  pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semitones);
+
 /* Latenz in Samples (128 + FFT - FFT/osamp) = 3200 bei Default. */
 int   pl_poly_engine_get_latency(const PL_PolyEngine* eng);
 

@@ -29,7 +29,7 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 
 | Anzeigename | ID | Bereich | Default | Automatisierbar |
 |---|---|---|---|---|
-| Pitch | `pitch` | 0.25 … 4.0 | 1.0 | ja (engine-seitig geglättet 80 ms) |
+| Pitch | `pitchSemitones` | −24.0 … +24.0 Halbtöne | 0.0 | ja (engine-seitig geglättet 80 ms) |
 | Dry/Wet | `dryWet` | 0 … 100 % | 100 % | ja |
 | Spread | `spread` | 0 … 100 % | 35 % | ja |
 | Glide | `glideMs` | 20 … 300 ms | 80 | ja |
@@ -47,9 +47,13 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 
 ## Bedienhinweise
 
-- **`FREE`:** `Pitch` als Faktor (0.5 = eine Oktave tiefer, 2.0 = eine Oktave
-  höher). Bei extremen Faktoren (nahe 0.25 / 4.0) nehmen Phasor-Artefakte
-  hörbar zu (ca. ab ±12 Halbtönen).
+- **`FREE`:** `Pitch (semitones)` in Halbtönen (−24 … +24; 0 = neutral,
+  +12 = eine Oktave höher, −12 = eine Oktave tiefer). Der Host zeigt den Wert
+  als `+7.00 st` / `-12.00 st`. Intern wird der Faktor `2^(semitones/12)`
+  gebildet und auf 0.25 … 4.0 begrenzt (entspricht exakt ±24 Halbtönen).
+  Bei extremen Werten nehmen Phasor-Artefakte hörbar zu.
+  In den MIDI-Modi (`MIDI_MONO`/`MIDI_POLY`) wirkt derselbe Regler als
+  globaler Transpose-Offset zusätzlich zur gespielten Note.
 - **`MIDI_MONO`:** Keyboard/Sequencer → MIDI-In von PitchLab. Die gespielte
   Note bestimmt die Ziel-Tonhöhe. `Pitch Reference` legt die Bezugsgröße fest:
   - `ABSOLUTE`: Faktor = `2^((note+bend-69)/12)` (relativ zu A4).

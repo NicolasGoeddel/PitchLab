@@ -151,6 +151,15 @@ target_compile_options(pl_lifecycle_test PRIVATE -Wall -Wextra)
 add_test(NAME lifecycle COMMAND pl_lifecycle_test)
 
 # ---------------------------------------------------------------------------
+# Halbton-Umrechnung pitchSemitones -> Engine-Faktor (J1-J4).
+# ---------------------------------------------------------------------------
+add_executable(pl_semitones_test semitones_test.c)
+
+target_link_libraries(pl_semitones_test PRIVATE pl_analysis m)
+target_compile_options(pl_semitones_test PRIVATE -Wall -Wextra)
+add_test(NAME semitones COMMAND pl_semitones_test)
+
+# ---------------------------------------------------------------------------
 # VST3-Parameter-Probe (Nachweis: keine 2048 MIDI-CC-Parameter mehr).
 # Kein ctest-Eintrag, da ein gebautes VST3-Artefakt uebergeben werden muss:
 #   pl_vst3_param_probe <pfad/zu/PitchLab.vst3>
