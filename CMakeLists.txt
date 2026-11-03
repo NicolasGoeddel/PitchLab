@@ -134,6 +134,11 @@ PUBLIC
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     JucePlugin_AAXDisableDefaultSettingsChunks=1
+    # MIDI-Learn ist nicht gewuenscht: JUCE erzeugt im VST3-Wrapper sonst
+    # 16*128 = 2048 zusaetzliche "MIDI CC <ch>|<cc>"-Parameter
+    # (initialiseMidiControllerMappings()). Abschalten -> nur echte
+    # Plugin-Parameter bleiben uebrig (siehe docs/PARAMETERS.md).
+    JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0
 )
 
 target_link_libraries(pitchlab

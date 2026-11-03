@@ -149,3 +149,27 @@ add_executable(pl_lifecycle_test p7_lifecycle_test.c)
 target_link_libraries(pl_lifecycle_test PRIVATE pl_dsp pl_analysis m)
 target_compile_options(pl_lifecycle_test PRIVATE -Wall -Wextra)
 add_test(NAME lifecycle COMMAND pl_lifecycle_test)
+
+# ---------------------------------------------------------------------------
+# VST3-Parameter-Probe (Nachweis: keine 2048 MIDI-CC-Parameter mehr).
+# Kein ctest-Eintrag, da ein gebautes VST3-Artefakt uebergeben werden muss:
+#   pl_vst3_param_probe <pfad/zu/PitchLab.vst3>
+# ---------------------------------------------------------------------------
+juce_add_console_app(pl_vst3_param_probe PRODUCT_NAME "pl_vst3_param_probe")
+
+target_sources(pl_vst3_param_probe PRIVATE vst3_param_probe.cpp)
+
+target_compile_definitions(pl_vst3_param_probe
+PRIVATE
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_LV2=0
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+)
+
+target_link_libraries(pl_vst3_param_probe
+PRIVATE
+    juce::juce_audio_processors
+    juce::juce_audio_utils
+    juce::juce_recommended_config_flags
+)
