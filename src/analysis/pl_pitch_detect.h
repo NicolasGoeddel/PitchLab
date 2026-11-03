@@ -9,12 +9,17 @@
  *
  * Verfahren (Spezifikation Abschnitt E):
  *   - Anti-Alias-FIR (64 Taps, Cutoff 5 kHz), Dezimation auf ~12 kHz
- *   - Analysefenster N' = 512 (42,7 ms @12 kHz), Hop 64 (5,3 ms)
- *   - Suchbereich tau in [fs'/1200, fs'/55]  -> 55..1200 Hz
+ *   - Zweipfad-Detektion auf demselben Signal:
+ *       kurzer Pfad N' = 512 (42,7 ms @12 kHz), Skip 64 (5,3 ms), 55..1200 Hz;
+ *       langer Pfad N' = 1024 (85,3 ms @12 kHz), 25..1200 Hz, nur ausgewertet
+ *       wenn kurz unvoiced ist oder f0 < 100 Hz liefert.
  *   - CMNDF-Schwelle 0,15, Konfidenz = 1 - d'(tau0), Gate 0,7
  *   - Median-5 auf log2(f0) + 1-Pol-Glaettung (tau = 25 ms, bei grossen
  *     Spruengen adaptiv schneller), Oktav-Kontinuitaetspruefung
  *   - Bend-Pfad: 1-Pol (tau = 15 ms) auf dem ungeglaetteten f0
+ *
+ * Der kurze Pfad bleibt fuer Reaktion und f0 > 100 Hz massgeblich; der lange
+ * Pfad ergaenzt tiefe Toene (bis 25 Hz), ohne die Reaktionszeit zu erhoehen.
  */
 
 #ifndef PL_PITCH_DETECT_H_INCLUDED

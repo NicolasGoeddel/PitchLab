@@ -1315,3 +1315,53 @@ Monopfad ruft sie beim **Note-On** auf; Note-Off/Legato/Offset laufen weiter
 
 **Offene Punkte (NICHT Teil dieser Runde):** `fixedReferenceNote` fehlt in der
 UI; die Detektion unter A1 ist unverändert.
+
+---
+
+## Meilenstein — UI-Parameter-Vollständigkeit & Tiefe-Töne-Detektion  ✅
+
+Behebt die beiden zuvor offenen Punkte (UI-Lücke und Detektion < A1).
+
+### Problem 1 — alle Parameter in der UI
+
+- Der Editor bindet jetzt **alle 19** registrierten Parameter an Controls,
+  gruppiert in die Abschnitte **Pitch / Voices / MIDI / Detection**; Fenster
+  vergrößert auf 500×860. Vorher fehlten `a4`, `fixedReferenceNote`,
+  `confidenceGate`, `pitchThreshold`, `velocityFloor`, `velocityCeiling`.
+- `fixedReferenceNote` ist eine **ComboBox mit Notennamen** 0…127
+  („C-1 (0)“ … „G9 (127)“), Index == MIDI-Note, Default **A4 (69)**; Anzeige
+  als Name mit Nummer (z. B. `C3 (48)`), nicht als 0..1-Zahl.
+- U1 (`tests/ui_param_coverage.py`, an ctest) vergleicht registrierte
+  Parameter gegen Editor-Bindungen → **keine Lücke**.
+- U2 (`reference_note_test.c`): ComboBox-Auswahl `C3 (48)` → Faktor 1.0 für
+  Note 48; `A4 (69)` → Faktor 1.0 für Note 69.
+
+### Problem 2 — Zweipfad-Detektion für tiefe Töne
+
+- Kurzer Pfad N'=512 (~43 ms) unverändert für Reaktion / f0 > 100 Hz.
+- Langer Pfad N'=1024 (~85 ms) nur bei unvoiced oder f0 < 100 Hz; Suchbereich
+  **25–1200 Hz**. Puffer in `prepare` vorallokiert (keine Allokation im Audio-
+  Callback). Auswahl: kurze Latenz bevorzugt, Oktav-/Mehrfach-Frame-Konsistenz
+  wie bisher. **Audiolatenz unverändert**, A/B-Null-Test bit-identisch.
+- Gemessene Genauigkeit (V1, Sinus): 30/40/55/80 Hz jeweils **±0,000 cents**
+  (alle Frames voiced).
+- V2 Konvergenz 110→40 Hz: **117,5 ms** (≤ 150 ms).
+- V5 Vocal-Fry-Näherung (45 Hz + 25 Hz-AM, 60 % Tiefe): **100 % voiced**,
+  0 Oktavsprünge. Einschränkung: volle ~100-%-AM (Pegel bricht auf null) wird
+  nicht durchgehend erkannt.
+- CPU (Offline-Render, `detection_bench`): kurzer Pfad ~16,8 ms/Audio-Sekunde;
+  kurz+lang ~76,6 ms/Audio-Sekunde (Zusatz ~60 ms/s, ~+3,6 Prozentpunkte RT);
+  keine Zusatzlast für f0 > 100 Hz.
+
+### Regressionsgate (unverändert)
+
+| Prüfung | Ergebnis |
+|---|---|
+| A/B-Null-Test (`ab_null`) | **PASS — bit-identisch** |
+| Latenzmatrix (`latency_matrix`) | **PASS** |
+| `engine_stability` | T1/T3/T4/T5/T7 **PASS**, T2 **FAIL** (1,2554 dB, Schwelle unangetastet) |
+| D1–D5 (`detection`) | **PASS** (D3 82,8 ms) |
+| A1–A5 (`attack`) | **PASS** |
+| V1/V2/V5 (`deep_pitch`) | **PASS** |
+| U1 (`ui_param_coverage`), U2 (`reference_note`) | **PASS** |
+| ctest gesamt | **21/22 PASS**, einzig `engine_stability` (T2, bekannt) |

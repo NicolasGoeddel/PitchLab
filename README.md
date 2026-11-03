@@ -19,8 +19,16 @@ einstellbare Fixed-Referenznote)
     (Carrier-Stimme, direkt/ohne Kaltstart-Rampe).
   - **`MIDI_POLY`** – alle gehaltenen Noten harmonisieren dasselbe
     Eingangssignal (Voice-Pool bis 8 Stimmen, Default 4).
-- **Pitch Detection** (YIN/CMNDF am Eingang, 12 kHz, 55–1200 Hz) parallel zum
-  Audio-Pfad → **0 Samples** zusätzliche Audiolatenz.
+- **Pitch Detection** (YIN/CMNDF am Eingang, 12 kHz, **25–1200 Hz**) parallel
+  zum Audio-Pfad → **0 Samples** zusätzliche Audiolatenz. **Zweipfad:** ein
+  kurzes Fenster (N'=512, ~43 ms) liefert Reaktion und Tonhöhen > 100 Hz; ein
+  langes Fenster (N'=1024, ~85 ms, bis 25 Hz) wird nur für tiefe/unklare
+  Frames zusätzlich ausgewertet. Dadurch verbessert sich die Erkennung tiefer
+  Töne, **ohne** die Reaktionszeit normaler Tonhöhen zu verschlechtern.
+  **Vocal Fry** (25–80 Hz, oft irregulär/knarrend) ist grundsätzlich
+  schwieriger: bei starker, sehr tiefer Amplitudenmodulation (bis nahe null)
+  kann die Erkennung aussetzen; bei 60 % AM-Tiefe und 25 Hz Modulation werden
+  im Test durchgehend voiced-Frames erreicht (Details: `docs/PARAMETERS.md`).
 - **MIDI-Out** mit Nearest-Note + 14-Bit-Pitch-Bend, Hysterese,
   Latenzausgleich.
 - **Harmonisierung** mit deterministischer Dekorrelation, Gain-Management
@@ -314,6 +322,12 @@ Enthalten (alle an `ctest` angebunden):
 - `pl_ab_null_test` – A/B-Null-Test (SPARTA-Original mit `saf_fft_*` vs.
   PitchLab mit `pl_fft_*`); Kriterium bit-identisch. Nur hier wird SAF gebaut.
 - `pl_detection_test` – D1–D5.
+- `pl_deep_pitch_test` – V1/V2/V5: tiefe Töne (30/40/55/80 Hz ±10 cents),
+  Konvergenz 110→40 Hz ≤ 150 ms, Vocal-Fry-Näherung (45 Hz + 25 Hz AM ≥ 70 %
+  voiced, keine Oktavsprünge).
+- `pl_detection_bench` – CPU-Benchmark der Zweipfad-Detektion (kein Pass/Fail).
+- `ui_param_coverage` – U1: Quelltext-Abgleich registrierte Parameter gegen
+  Editor-Controls (keine Lücke zulässig).
 - `pl_midi_test` – M1–M4 + Latenz-Ring-Selbsttest.
 - `pl_midi_out_test2` – N1–N7: Note-Off-Bilanz, Delay-Überlast,
   Latenzänderung, Panik (All-Notes-Off + Bend 8192), Velocity-Kurve/-Stabilität,

@@ -372,7 +372,7 @@ sind zugleich die internen Enum-Werte:
 ### Attack-Verhalten (unvoiced → voiced)
 
 - **Kein Faktor aus ungültiger/unplausibler f0:** Fehlt `voiced`, liegt die
-  Konfidenz unter dem Gate oder die Frequenz außerhalb 55–1200 Hz, wird der
+  Konfidenz unter dem Gate oder die Frequenz außerhalb 25–1200 Hz, wird der
   **letzte gültige Faktor gehalten** (kein A4-Rückfall, kein Clamp-Faktor).
   Damit entsteht nie ein Faktor, der nur aus einem Clamping (0,25) resultiert.
 - **Sofortiger Snap beim Attack:** Der erste gültige Faktor nach einer
@@ -437,3 +437,93 @@ in [`src/midi/pl_factor_resolver.c`](../src/midi/pl_factor_resolver.c) und ist
 | `src/gui/PluginEditor.cpp` | Reference-Auswahl (vier Namen) |
 | `src/dsp/pl_poly_engine.h/.c` | neue Referenz-Indizes, Follow-Reference-Rückfall |
 | `tests/reference_test.c` | R1–R8 |
+
+---
+
+## 8. Tiefe-Töne-Detektion (Zweipfad) — Frequenzbereich & Grenzen
+
+### Suchbereich
+
+Der Hauptdetektor (`pl_pitch_detect.c`) wertet **25–1200 Hz** aus. Der Bereich
+wird über **zwei parallele Analysepfade** auf demselben dezimierten
+(12 kHz) Signal abgedeckt:
+
+| Pfad | Fenster N' | Dauer @12 kHz | Suchbereich | Ausgewertet |
+|---|---|---|---|---|
+| kurz | 512 | ~42,7 ms | 55–1200 Hz | immer (Reaktion, f0 > 100 Hz) |
+| lang | 1024 | ~85,3 ms | 25–1200 Hz | nur wenn kurz unvoiced ist oder f0 < 100 Hz liefert |
+
+- **Kein global größeres Fenster:** Der kurze Pfad bleibt für normale Tonhöhen
+  und die Attack-Reaktion maßgeblich. Ein einzelnes langes Fenster hätte die
+  Reaktionszeit verdoppelt (D3, Attack A1–A4).
+- **Auswahl-/Konsistenzlogik:** Bei kurzer, plausibler f0 ≥ 100 Hz gewinnt
+  immer der kurze Pfad (kurze Latenz). Andernfalls wird das lange Ergebnis
+  verwendet, sofern es das Konfidenz-Gate und die 25–1200-Hz-Plausibilität
+  erfüllt. Oktav-/Ausreißer werden von der bestehenden Mehrfach-Frame-
+  Konsistenz (Median-5 + Oktav-Kontinuität, 3-Frame-Bestätigung) abgefangen.
+- **Audiolatenz:** unverändert (reiner Analyse-Parallelpfad, 0 zusätzliche
+  Samples; A/B-Null-Test bit-identisch).
+- **Analysepuffer** werden ausschließlich in `pl_pitch_detect_prepare()`
+  vorallokiert (keine Allokation/kein Locking/kein Logging im Audio-Callback).
+
+### Vocal Fry — ehrliche Einordnung
+
+Vocal Fry liegt typisch bei **25–80 Hz** und ist häufig **irregulär/knarrend**
+(unregelmäßige Perioden, starke, teils bis auf null gehende
+Amplitudenmodulation). Die Erkennung ist dort grundsätzlich schwieriger als
+bei stabilen Tönen:
+
+- **Bereich:** zuverlässig bis ~25 Hz hinunter (bei ausreichender Periodizität).
+- **Einschränkung:** Bei sehr tiefer, sehr tiefer Amplitudenmodulation
+  (nahe 100 %, d. h. Pegel bricht jeden Zyklus fast auf null ein) bricht die
+  Periodizität im Analysefenster so weit ein, dass Frames als unvoiced gelten.
+- **Gemessene Näherung (V5):** 45-Hz-Träger mit 25-Hz-AM und **60 % Tiefe**
+  (Hüllkurve 0.4…1.0) → **100 %** voiced-Frames, keine Oktavsprünge.
+- Die oben genannte 55-Hz-Grenze in der Referenz-/Dual-Input-Plausibilität
+  (`pl_reference_track.h`) bleibt bewusst unverändert (separater `input_2`-Pfad).
+
+### Gemessene CPU-Last des zweiten Pfads
+
+Methode: Offline-Render-Zeit pro Audio-Sekunde (`tests/detection_bench.c`,
+20 s Audio je Messung, Release-Build):
+
+| Signal | ms / Audio-Sekunde | Realtime-Anteil |
+|---|---:|---:|
+| 440 Hz (nur kurzer Pfad) | ~16,8 ms | ~1,7 % |
+| 30 Hz (kurz + lang) | ~76,6 ms | ~7,7 % |
+| Rauschen (beide Pfade) | ~78,1 ms | ~7,8 % |
+
+Die Zusatzlast des langen Pfads beträgt damit **~60 ms pro Audio-Sekunde**
+(ca. +3,6 Prozentpunkte CPU), und zwar **nur** wenn tiefe/unklare Frames
+auftreten (tiefe Töne oder unvoiced Material). Für normale Tonhöhen > 100 Hz
+entsteht **keine** Zusatzlast.
+
+### U1 — Parameter → UI-Control (Vollständigkeit)
+
+Alle 19 registrierten Parameter sind im Editor gebunden (Abschnitte „Pitch",
+„Voices", „MIDI", „Detection"); `tests/ui_param_coverage.py` prüft dies.
+
+| Parameter | UI-Control |
+|---|---|
+| `pitchSemitones` | Slider |
+| `fftSize` | ComboBox |
+| `oversampling` | ComboBox |
+| `a4` | Slider *(vorher fehlend)* |
+| `fixedReferenceNote` | ComboBox mit Notennamen 0…127 *(vorher fehlend)* |
+| `confidenceGate` | Slider *(vorher fehlend)* |
+| `pitchThreshold` | Slider *(vorher fehlend)* |
+| `midiOutEnabled` | ToggleButton |
+| `bendRange` | ComboBox |
+| `pitchSource` | ComboBox |
+| `pitchReference` | ComboBox |
+| `glideMs` | Slider |
+| `maxVoices` | ComboBox |
+| `voiceMix` | ComboBox |
+| `dryWet` | Slider |
+| `spread` | Slider |
+| `carrierLevel` | Slider |
+| `velocityFloor` | Slider *(vorher fehlend)* |
+| `velocityCeiling` | Slider *(vorher fehlend)* |
+
+`fixedReferenceNote` erscheint als Notenname mit Nummer (z. B. `C3 (48)`),
+Default `A4 (69)`; der ComboBox-Index entspricht direkt der MIDI-Note (0…127).

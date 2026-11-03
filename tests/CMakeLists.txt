@@ -238,13 +238,39 @@ target_compile_options(pl_regression_test PRIVATE -Wall -Wextra)
 add_test(NAME regression COMMAND pl_regression_test)
 
 # ---------------------------------------------------------------------------
-# Problem 3: Fixed-Referenznote (C1-C2).
+# Problem 3 + U2: Fixed-Referenznote (C1-C2) und ComboBox-Auswahl (U2).
 # ---------------------------------------------------------------------------
 add_executable(pl_reference_note_test reference_note_test.c)
 
 target_link_libraries(pl_reference_note_test PRIVATE pl_analysis m)
 target_compile_options(pl_reference_note_test PRIVATE -Wall -Wextra)
 add_test(NAME reference_note COMMAND pl_reference_note_test)
+
+# ---------------------------------------------------------------------------
+# Tiefe-Toene-Detektion V1/V2/V5 (Zweipfad: kurzes + langes Fenster).
+# ---------------------------------------------------------------------------
+add_executable(pl_deep_pitch_test deep_pitch_test.c)
+
+target_link_libraries(pl_deep_pitch_test PRIVATE pl_analysis m)
+target_compile_options(pl_deep_pitch_test PRIVATE -Wall -Wextra)
+add_test(NAME deep_pitch COMMAND pl_deep_pitch_test)
+
+# CPU-Benchmark der Zweipfad-Detektion (kein Pass/Fail, gibt Messwerte aus).
+add_executable(pl_detection_bench detection_bench.c)
+
+target_link_libraries(pl_detection_bench PRIVATE pl_analysis m)
+target_compile_options(pl_detection_bench PRIVATE -Wall -Wextra)
+add_test(NAME detection_bench COMMAND pl_detection_bench)
+
+# ---------------------------------------------------------------------------
+# U1: UI-Parameterabgleich (registrierte Parameter vs. Editor-Controls).
+# Reiner Quelltext-Abgleich, kein Build-Artefakt noetig.
+# ---------------------------------------------------------------------------
+if(PL_PYTHON3)
+    add_test(NAME ui_param_coverage
+        COMMAND "${PL_PYTHON3}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/ui_param_coverage.py")
+endif()
 
 # ---------------------------------------------------------------------------
 # VST3-Parameter-Probe (Nachweis: keine 2048 MIDI-CC-Parameter mehr).

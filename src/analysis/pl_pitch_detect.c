@@ -1,10 +1,19 @@
 /*
- * PitchLab - Pitch Detection (Meilenstein P3), Implementierung.
+ * PitchLab - Pitch Detection (Meilenstein P3 + Tiefe-Toene-Pfad), Impl.
  *
  * Siehe pl_pitch_detect.h fuer das Verfahren. Keine Allokation im
  * Audio-Pfad: alle Puffer werden in pl_pitch_detect_prepare() angelegt.
  * Denormal-/NaN-Schutz: alle Eingangswerte und Zwischensummen werden
  * geprueft, bevor sie in die Glaettung gelangen.
+ *
+ * Zweipfad-Detektion (Tiefe-Toene-Erweiterung):
+ *   - kurzer Pfad N'=512 (~43 ms @12 kHz) fuer Reaktion und f0 > 100 Hz,
+ *   - langer Pfad N'=1024 (~85 ms @12 kHz) nur ausgewertet, wenn der kurze
+ *     Pfad unvoiced ist oder eine f0 < 100 Hz liefert (dort reicht das kurze
+ *     Fenster physikalisch nicht fuer 2 Perioden).
+ *   Der Suchbereich des langen Pfads reicht bis 25 Hz hinunter. Der kurze
+ *   Pfad bleibt unveraendert (55..1200 Hz), damit Reaktionszeit und
+ *   bestehende Tests (D1-D5) identisch bleiben.
  */
 
 #include "pl_pitch_detect.h"
@@ -18,10 +27,13 @@
 #endif
 
 #define PL_FIR_TAPS            ( 64 )
-#define PL_ANALYSIS_WIN        ( 512 )  /* N' = 512 (42,7 ms @12 kHz) */
+#define PL_ANALYSIS_WIN        ( 512 )  /* kurzer Pfad N'=512 (42,7 ms @12 kHz) */
+#define PL_ANALYSIS_WIN_LONG   ( 1024 ) /* langer Pfad N'=1024 (85,3 ms @12 kHz) */
 #define PL_ANALYSIS_HOP        ( 64 )   /* 5,3 ms @12 kHz             */
-#define PL_F_MIN_HZ            ( 55.0 )
+#define PL_F_MIN_HZ            ( 25.0 ) /* untere Grenze (langer Pfad) */
+#define PL_F_SHORT_MIN_HZ      ( 55.0 ) /* untere Grenze kurzer Pfad  */
 #define PL_F_MAX_HZ            ( 1200.0 )
+#define PL_LOW_SPLIT_HZ        ( 100.0 )/* unterhalb -> langer Pfad    */
 #define PL_TAU_SMOOTH_SEC      ( 0.025 ) /* 1-Pol Glaettung (Noten/Pitch) */
 #define PL_TAU_FAST_SEC        ( 0.008 ) /* adaptiv bei grossen Spruengen */
 #define PL_TAU_BEND_SEC        ( 0.015 ) /* Bend-Pfad (Vibrato erhalten)   */
@@ -38,11 +50,14 @@ struct PL_PitchDetector {
     float  rmsGate;
 
     /* Geometrie */
-    int    win;
+    int    win;            /* kurzes Analysefenster */
+    int    winLong;        /* langes Analysefenster */
     int    hop;
-    int    tauMin;
+    int    tauMin;         /* kurzer Pfad */
     int    tauMax;
-    int    bufLen;
+    int    tauMinLong;     /* langer Pfad */
+    int    tauMaxLong;
+    int    bufLen;         /* Ring-/Arbeitspuffer (langer Pfad) */
 
     /* Anti-Alias-FIR */
     float  firCoef[PL_FIR_TAPS];
@@ -57,8 +72,8 @@ struct PL_PitchDetector {
 
     /* Arbeitspuffer fuer einen Analyseframe */
     float*  work;          /* bufLen Samples, linear */
-    double* diff;          /* tauMax+1 */
-    double* cmndf;         /* tauMax+1 */
+    double* diff;          /* tauMaxLong+1 */
+    double* cmndf;         /* tauMaxLong+1 */
 
     /* Glaettung */
     double smLog;          /* 1-Pol Zustand (Noten-/Pitch-Pfad) */
@@ -170,10 +185,13 @@ PL_PitchDetector* pl_pitch_detect_create(void)
     d->threshold = 0.15f;
     d->rmsGate   = 0.0005f;   /* ~ -66 dBFS */
     d->win       = PL_ANALYSIS_WIN;
+    d->winLong   = PL_ANALYSIS_WIN_LONG;
     d->hop       = PL_ANALYSIS_HOP;
     d->tauMin    = 10;
     d->tauMax    = 219;
-    d->bufLen    = PL_ANALYSIS_WIN + d->tauMax + 2;
+    d->tauMinLong = 10;
+    d->tauMaxLong = 480;
+    d->bufLen    = PL_ANALYSIS_WIN_LONG + d->tauMaxLong + 2;
 
     pl_pitch_detect_reset(d);
     return d;
@@ -211,13 +229,26 @@ void pl_pitch_detect_prepare(PL_PitchDetector* d, double sampleRate)
     fsDec = sampleRate / (double)d2;
     d->fsDec = fsDec;
 
+    d->win     = PL_ANALYSIS_WIN;
+    d->winLong = PL_ANALYSIS_WIN_LONG;
+    d->hop     = PL_ANALYSIS_HOP;
+
+    /* Kurzer Pfad: 55..1200 Hz (unveraendert). */
     d->tauMin = (int)floor(fsDec / PL_F_MAX_HZ);
     if (d->tauMin < 2)
         d->tauMin = 2;
-    d->tauMax = (int)ceil(fsDec / PL_F_MIN_HZ);
+    d->tauMax = (int)ceil(fsDec / PL_F_SHORT_MIN_HZ);
     if (d->tauMax <= d->tauMin)
         d->tauMax = d->tauMin + 1;
-    d->bufLen = d->win + d->tauMax + 2;
+
+    /* Langer Pfad: 25..1200 Hz. */
+    d->tauMinLong = d->tauMin;
+    d->tauMaxLong = (int)ceil(fsDec / PL_F_MIN_HZ);
+    if (d->tauMaxLong <= d->tauMinLong)
+        d->tauMaxLong = d->tauMinLong + 1;
+
+    /* Ring muss das lange Fenster + groessten tau aufnehmen. */
+    d->bufLen = d->winLong + d->tauMaxLong + 2;
 
     /* Puffer (neu) allokieren - ausschliesslich hier, nie im Audio-Pfad. */
     free(d->ring);
@@ -226,8 +257,8 @@ void pl_pitch_detect_prepare(PL_PitchDetector* d, double sampleRate)
     free(d->cmndf);
     d->ring  = (float*)calloc((size_t)d->bufLen, sizeof(float));
     d->work  = (float*)calloc((size_t)d->bufLen, sizeof(float));
-    d->diff  = (double*)calloc((size_t)(d->tauMax + 3), sizeof(double));
-    d->cmndf = (double*)calloc((size_t)(d->tauMax + 3), sizeof(double));
+    d->diff  = (double*)calloc((size_t)(d->tauMaxLong + 3), sizeof(double));
+    d->cmndf = (double*)calloc((size_t)(d->tauMaxLong + 3), sizeof(double));
 
     {
         double cutoff = 5000.0;
@@ -311,15 +342,14 @@ void pl_pitch_detect_setRmsGate(PL_PitchDetector* d, float rmsGate)
 }
 
 /* -------------------------------------------------------------------------- */
-/* Analyse eines Frames (YIN/CMNDF)                                           */
+/* Rohe YIN/CMNDF-Analyse eines Fensters (ohne Glaettung/Zustand)             */
 /* -------------------------------------------------------------------------- */
-
-static void pl_analyse_frame(PL_PitchDetector* d)
+/* w[0..W-1] ist das Referenzfenster; w[W-1+tauMax] muss gueltig sein.        */
+static void pl_analyse_window(PL_PitchDetector* d,
+                              const float* w, int W,
+                              int tauMin, int tauMax,
+                              double* outF0, double* outConf, double* outRms)
 {
-    const int W = d->win;
-    const int tauMin = d->tauMin;
-    const int tauMax = d->tauMax;
-    long long start = d->decCount - (long long)d->bufLen;
     int i, tau;
     double running = 0.0;
     double bestVal;
@@ -328,21 +358,10 @@ static void pl_analyse_frame(PL_PitchDetector* d)
     double confidence;
     double rms = 0.0;
     double f0raw = 0.0;
-    int    voiced;
-
-    /* Ring linearisieren: work[0] = aeltestes, work[bufLen-1] = neuestes. */
-    for (i = 0; i < d->bufLen; i++) {
-        int idx = (int)((start + (long long)i) % (long long)d->bufLen);
-        float v = d->ring[idx];
-        /* Denormal-Flush. */
-        if (fabsf(v) < 1e-20f)
-            v = 0.0f;
-        d->work[i] = v;
-    }
 
     /* RMS ueber das Referenzfenster (VAD). */
     for (i = 0; i < W; i++)
-        rms += (double)d->work[i] * (double)d->work[i];
+        rms += (double)w[i] * (double)w[i];
     rms = sqrt(rms / (double)W);
 
     /* Differenzfunktion d(tau). */
@@ -350,7 +369,7 @@ static void pl_analyse_frame(PL_PitchDetector* d)
     for (tau = 1; tau <= tauMax; tau++) {
         double sum = 0.0;
         for (i = 0; i < W; i++) {
-            double delta = (double)d->work[i] - (double)d->work[i + tau];
+            double delta = (double)w[i] - (double)w[i + tau];
             sum += delta * delta;
         }
         d->diff[tau] = sum;
@@ -413,16 +432,89 @@ static void pl_analyse_frame(PL_PitchDetector* d)
     if (tauRef > 0.0 && isfinite(tauRef))
         f0raw = d->fsDec / tauRef;
 
-    voiced = (confidence >= (double)d->gate)
-          && (rms >= (double)d->rmsGate)
-          && isfinite(f0raw) && (f0raw >= PL_F_MIN_HZ * 0.9)
-          && (f0raw <= PL_F_MAX_HZ * 1.1);
+    *outF0 = f0raw;
+    *outConf = confidence;
+    *outRms = rms;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Analyse eines Frames: kurzer Pfad, bei Bedarf langer Pfad, dann Glaettung   */
+/* -------------------------------------------------------------------------- */
+
+static void pl_analyse_frame(PL_PitchDetector* d)
+{
+    const int sLen = d->win + d->tauMax + 2;  /* alte kurze Puffergroesse */
+    long long start = d->decCount - (long long)d->bufLen;
+    int i;
+    double f0S = 0.0, cS = 0.0, rS = 0.0;
+    double f0L = 0.0, cL = 0.0, rL = 0.0;
+    int shortOK, longOK = 0, haveLong = 0;
+    double cand = 0.0, confidence, rms;
+    int voiced;
+    const float* ws;
+
+    /* Ring linearisieren: work[0] = aeltestes, work[bufLen-1] = neuestes. */
+    for (i = 0; i < d->bufLen; i++) {
+        int idx = (int)((start + (long long)i) % (long long)d->bufLen);
+        float v = d->ring[idx];
+        /* Denormal-Flush. */
+        if (fabsf(v) < 1e-20f)
+            v = 0.0f;
+        d->work[i] = v;
+    }
+
+    /* Kurzer Pfad nutzt die letzten sLen Samples (= exakt das alte Fenster). */
+    ws = d->work + (d->bufLen - sLen);
+    pl_analyse_window(d, ws, d->win, d->tauMin, d->tauMax, &f0S, &cS, &rS);
+
+    shortOK = (cS >= (double)d->gate)
+           && (rS >= (double)d->rmsGate)
+           && isfinite(f0S)
+           && (f0S >= PL_F_SHORT_MIN_HZ * 0.9)
+           && (f0S <= PL_F_MAX_HZ * 1.1);
+
+    /* Langer Pfad nur, wenn kurz unvoiced ist oder f0 < 100 Hz liefert. */
+    if (!(shortOK && f0S >= PL_LOW_SPLIT_HZ)) {
+        pl_analyse_window(d, d->work, d->winLong,
+                          d->tauMinLong, d->tauMaxLong, &f0L, &cL, &rL);
+        haveLong = 1;
+    }
+
+    longOK = haveLong
+          && (cL >= (double)d->gate)
+          && (rL >= (double)d->rmsGate)
+          && isfinite(f0L)
+          && (f0L >= PL_F_MIN_HZ * 0.9)
+          && (f0L <= PL_F_MAX_HZ * 1.1);
+
+    /* Auswahl: Prioritaet kurze Latenz (kurzer Pfad), langer Pfad nur fuer
+       tiefe/unklare Faelle. Mehrfach-Konsistenz uebernimmt die bestehende
+       Oktav-/Glaettungsstufe weiter unten. */
+    if (shortOK && f0S >= PL_LOW_SPLIT_HZ) {
+        cand = f0S;
+        confidence = cS;
+        rms = rS;
+        voiced = 1;
+    } else if (longOK) {
+        cand = f0L;
+        confidence = cL;
+        rms = rL;
+        voiced = 1;
+    } else if (shortOK) {
+        cand = f0S;
+        confidence = cS;
+        rms = rS;
+        voiced = 1;
+    } else {
+        confidence = cS;
+        rms = rS;
+        voiced = 0;
+    }
 
     d->last.confidence = (float)confidence;
     d->last.rms = (float)rms;
 
     if (voiced) {
-        double cand = f0raw;
         double dt = (double)d->hop / d->fsDec;
         double alpha, alphaFast;
         double medianLog;
