@@ -1,6 +1,7 @@
-# PitchLab — Status P0–P7
+# PitchLab — Status P0–P8
 
 **Datum:** 2026-11-03
+**Aktuelle Version:** **0.10.1** (Release Candidate; Details siehe unten „Release 0.10.1“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Spezifikation:** `../docs/standalone_pitch_plugin_spec.md`
@@ -1069,3 +1070,31 @@ Block in `refresh_pans()`. Mono-Ausgang: keine Wirkung.
 ein echtes Stereo-Eingangssignal wird audio-seitig nicht mehr pro Kanal
 verarbeitet (Kanal 1 ist Referenz). Das entspricht der Spezifikation
 („mono intern“) und der input_2-Garantie.
+
+---
+
+## Release 0.10.1 — Start-Snap, Pan nach Tonhöhe, Mono-Garantie  ✅
+
+Version auf **0.10.1** gesetzt (1.0.0 erst nach Hörtest + Abnahme). Dieser
+Release fasst die drei Verhaltenskorrekturen aus P8.4 zusammen und ändert
+**keine** Signalverarbeitung, keine Parameter, kein Verhalten über die bereits
+in P8.4 implementierten Korrekturen hinaus. Changelog und Details:
+[`RELEASE.md`](RELEASE.md) → „Änderungen 0.10.1“.
+
+### Die drei Verhaltensänderungen (Kurzfassung)
+
+1. **Start-Snap statt Glide beim Stimmenstart:** eine frische Note steht sofort
+   auf ihrer Ziel-Tonhöhe; nur die 85-ms-Amplitudenblende blendet ein.
+2. **`glideMs` jetzt 0–300 ms** (`0` = aus; vorher ≥ 20 ms).
+3. **Panning nach Tonhöhe (nicht nach Stimmen-ID):** tiefster Ton links,
+   höchster Ton rechts, linear in Halbtönen, Pan-Glättung ~100 ms.
+
+Zusätzlich dokumentiert: **Mono-Intern-Garantie** — nur `input_1` wird
+verarbeitet, `input_2` ist nie im Ausgang, `spread = 0` → L/R bit-identisch.
+
+### Version & Artefakte (0.10.1)
+
+Version konsistent: `CMakeLists.txt` (`project VERSION 0.10.1`),
+`moduleinfo.json` (0.10.1), LV2 `doap:revision` (0.10.1), UI-Versionszeile
+(`JucePlugin_VersionString` → „Ver 0.10.1“). Konkrete Größen und SHA-256 der
+Artefakte stehen in [`../dist/SHA256SUMS`](../dist/SHA256SUMS).

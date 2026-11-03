@@ -5,7 +5,7 @@ Pitch-Shift-Engine (FFT-Phasen-Vocoder, Bernsee/SMB-Vorlage) als schlankes
 1–2-Kanal-Plugin bereitstellt. Es ist der Regressions- und Ausgangspunkt für
 die spätere Standalone-Version (siehe `../docs/standalone_pitch_plugin_spec.md`).
 
-**Version:** 0.10.0 (Release Candidate — über 1.0.0 entscheidet der Hörtest des
+**Version:** 0.10.1 (Release Candidate — über 1.0.0 entscheidet der Hörtest des
 Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 **Stand:** P0–P8 (Parameter-Semantik, Poly-Re-Init, PDC-Korrektur abgeschlossen)
 
@@ -125,6 +125,15 @@ Das Plugin ist **mono-intern**, hat aber zwei Audio-Eingänge:
   `input_1` still), ist der **Ausgang still** (kein Durchreichen). Ist
   `input_2` nicht belegt, verhält sich alles wie bisher (Eigenanalyse von
   `input_1`).
+
+> **Wichtiger Hinweis — Mono-Intern (bewusste Verhaltensänderung):**
+> Die Poly-Engine ist **mono-intern**. Nur `input_1` wird verarbeitet,
+> `input_2` ist **ausschließlich Steuersignal**. Ein echtes Stereosignal auf
+> `input_1`/`input_2` wird **nicht** als Stereopaar verarbeitet; bei
+> `spread = 0` sind beide Ausgänge **bit-identisch**. Diese Einschränkung ist
+> eine **bewusste Verhaltensänderung gegenüber früheren Versionen** (vor P8.4
+> wurden beide Eingänge audio-seitig auf die Kanäle verteilt) und entspricht
+> der Spezifikation „mono intern“.
 
 Beide Eingänge werden als **monophon** angenommen. Priorität der
 Tonhöhenbestimmung: **1. MIDI-Noten** (falls anliegend) → **2. `input_2`-

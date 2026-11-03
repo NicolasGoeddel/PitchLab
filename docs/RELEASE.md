@@ -1,16 +1,41 @@
 # PitchLab — Release-Vorbereitung (P8)
 
 **Datum:** 2026-11-03
-**Aktuelle Version:** **0.10.0** (Release Candidate)
+**Aktuelle Version:** **0.10.1** (Release Candidate)
 **Zielversion:** 1.0.0 — **erst nach vollständiger Abnahme** (siehe Checkliste)
 **Referenz:** [`../docs/standalone_pitch_plugin_spec.md`](../../docs/standalone_pitch_plugin_spec.md) (Phase 7)
 
-> **Wichtig:** Diese Version ist **bewusst 0.10.0, nicht 1.0.0**. Über 1.0.0
+> **Wichtig:** Diese Version ist **bewusst 0.10.1, nicht 1.0.0**. Über 1.0.0
 > entscheidet der Hörtest des Nutzers sowie das Bestehen der unten stehenden
 > Abnahmekriterien. Die Versionsnummer wird an genau einer Stelle gepflegt
 > (`project(... VERSION ...)` in [`CMakeLists.txt`](../CMakeLists.txt:9)); sie
 > erscheint automatisch in `moduleinfo.json`, im LV2-`doap:revision`, in
 > `JucePlugin_VersionString` und damit in der UI-Versionszeile.
+
+## Änderungen 0.10.1
+
+Diese Version enthält drei **Verhaltenskorrekturen** gegenüber 0.10.0. Sie
+betreffen ausschließlich Voice-/Mixer-/Pan-Layer (`pl_voice_pool`,
+`pl_poly_engine`, `PluginProcessor`); die Pitch-Shift-Algorithmik
+(`sparta_pitch_shift.c`, `pitch_shifter_codec.c`) bleibt unangetastet.
+
+1. **Start-Snap statt Glide beim Stimmenstart.** Eine frische Note auf einer
+   frei gewordenen Stimme steht **sofort** auf ihrer Ziel-Tonhöhe (Engine-Snap
+   via `sparta_pitchShift_resetFactor()`); nur die 85-ms-Amplitudenblende
+   blendet ein. Glide wirkt weiterhin bei Legato-Wechsel, Voice-Stealing,
+   Referenz-/Detektions-Nachführung und `pitchSemitones`-Offset-Änderungen.
+2. **`glideMs` jetzt 0–300 ms** (vorher ≥ 20 ms). `0` = aus (durchgehend
+   sofortiger Sprung).
+3. **Panning nach Tonhöhe.** Im `MIDI_POLY`-Modus verteilt `Spread` die
+   Stimmen nach Tonhöhe: tiefster Ton links, höchster Ton rechts, linear in
+   Halbtönen. Die Pan-Positionen werden mit **~100 ms** geglättet, damit ein
+   hinzukommender/wegfallender Ton die übrigen Stimmen nicht verschiebt.
+4. **Mono-Intern-Garantie.** Die Poly-Engine verarbeitet audio-seitig
+   ausschließlich `input_1`; `input_2` ist **reines Steuersignal** und kann
+   **nie** im Ausgang erscheinen. Ist nur `input_2` belegt (und `input_1`
+   still), ist der Ausgang **still**. Bei `spread = 0` sind linke und rechte
+   Ausgabe **bit-identisch**. Ein echtes Stereosignal auf `input_1`/`input_2`
+   wird **nicht** als Stereopaar verarbeitet.
 
 ## Breaking-ish changes gegenüber 0.9.0
 
@@ -41,7 +66,7 @@ Folgendes relevant:
 
 ---
 
-## 1. Release-Artefakte (Build 0.10.0, Produktion)
+## 1. Release-Artefakte (Build 0.10.1, Produktion)
 
 Build:
 ```sh

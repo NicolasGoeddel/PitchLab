@@ -1,8 +1,8 @@
-# PitchLab 0.10.0 — Release-Artefakte (SHA-256)
+# PitchLab 0.10.1 — Release-Artefakte (SHA-256)
 # Basis: pitchlab/build/pitchlab_artefacts/Release/
 # Erzeugt: 2026-11-03, GCC 16.2.1, CMake 4.4.4, JUCE 8.0.12, Release-Build
 # Nur die Summenliste ist im Git; die Binaries selbst werden nicht eingecheckt.
 # Prüfen:  cd pitchlab/build/pitchlab_artefacts/Release && sha256sum -c ../../../dist/SHA256SUMS
-2993b4a1330784a2da6597065193652fc89abd37f0591490a949df149dbd45f5  VST3/PitchLab.vst3/Contents/x86_64-linux/PitchLab.so
-b99fb0acd028eb5151fcc9f1a8e47aaea2d3913f51912aa737425d17db267291  LV2/PitchLab.lv2/libPitchLab.so
-1806448d6a7a9b5ffafab1ea57c02aef48bac1aef515e7ec0c168a25f98a42db  Standalone/PitchLab
+f18fd88cab8fab56a401e80d6dbaa5bb5ef46d4b20b16ebd10a39007abf76099  VST3/PitchLab.vst3/Contents/x86_64-linux/PitchLab.so
+9262a8b774bd72c5b5204677c35b31ee445cd462b74530abeacb29683092be74  LV2/PitchLab.lv2/libPitchLab.so
+728cb9f78b20f8ab4bf90aa979183ff1e1464199d49c0ad31fc5bf2141b5e255  Standalone/PitchLab
