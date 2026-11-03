@@ -1,16 +1,52 @@
 # PitchLab — Release-Vorbereitung (P8)
 
 **Datum:** 2026-11-03
-**Aktuelle Version:** **0.10.2** (Release Candidate)
+**Aktuelle Version:** **0.11.0** (Release Candidate)
 **Zielversion:** 1.0.0 — **erst nach vollständiger Abnahme** (siehe Checkliste)
 **Referenz:** [`../docs/standalone_pitch_plugin_spec.md`](../../docs/standalone_pitch_plugin_spec.md) (Phase 7)
 
-> **Wichtig:** Diese Version ist **bewusst 0.10.2, nicht 1.0.0**. Über 1.0.0
+> **Wichtig:** Diese Version ist **bewusst 0.11.0, nicht 1.0.0**. Über 1.0.0
 > entscheidet der Hörtest des Nutzers sowie das Bestehen der unten stehenden
 > Abnahmekriterien. Die Versionsnummer wird an genau einer Stelle gepflegt
 > (`project(... VERSION ...)` in [`CMakeLists.txt`](../CMakeLists.txt:9)); sie
 > erscheint automatisch in `moduleinfo.json`, im LV2-`doap:revision`, in
 > `JucePlugin_VersionString` und damit in der UI-Versionszeile.
+
+## Änderungen 0.11.0
+
+Minor-Bump (0.10.2 → 0.11.0): Die Änderungen erweitern Funktionsumfang und
+Bedienung (neue Parameter in der UI, erweiterter Frequenzbereich,
+Pitch-Wheel-Unterstützung), ohne die Pitch-Shift-Algorithmik
+([`sparta_pitch_shift.c`](../src/dsp/sparta_pitch_shift.c)) zu verändern. Der
+A/B-Null-Test bleibt bit-identisch.
+
+1. **Carrier-Level wirkt jetzt in allen Modi.** Der `carrierLevel`-Regler
+   skaliert in `FREE`, `MIDI_MONO` und `MIDI_POLY` den Carrier. Vorher wurde er
+   ausschließlich im Poly-Pfad ([`pl_poly_engine_process()`](../src/dsp/pl_poly_engine.c))
+   angewandt; im Mono-/FREE-Pfad hatte er keine Wirkung. 0 dB bleibt
+   bit-identisch; −60 dB = stumm (−inf); +12 dB ≈ 3.981.
+2. **`MIDI_MONO`: Note-On setzt den Ziel-Faktor sofort (Snap)** statt zu
+   gleiten — gleiches Verhalten wie `MIDI_POLY`. Der Snap läuft über die neue
+   Codec-API `pitch_shifter_resetPitchShiftFactor()`
+   ([`pitch_shifter_codec.c`](../src/dsp/pitch_shifter_codec.c)); Note-Off,
+   Legato-Wechsel und Offset-Änderungen laufen weiter über `glideMs`.
+3. **Pitch-Wheel aus MIDI-In wird angewandt.** Bend-Events (14 Bit) wirken in
+   `MIDI_MONO` und `MIDI_POLY`;
+   `offsetSemis = (bend14 − 8192)/8192 · bendRange`, geglättet mit **10 ms**
+   (unabhängig von `glideMs`). In `FREE` wirkungslos; `bendRange = 0` = kein
+   Effekt. Note + Offset werden beim Note-On gemeinsam gesnappt
+   ([`pl_bend.c`](../src/midi/pl_bend.c)).
+4. **Alle 19 Parameter sind jetzt im Editor gebunden.** Vorher fehlten `a4`,
+   `fixedReferenceNote`, `confidenceGate`, `pitchThreshold`, `velocityFloor`,
+   `velocityCeiling`. `fixedReferenceNote` ist eine **Noten-ComboBox**
+   (`C-1 (0)` … `G9 (127)`, Anzeige z. B. `C3 (48)`, Default `A4 (69)`).
+   U1 (`ui_param_coverage`) prüft registrierte Parameter gegen Editor-Bindungen.
+5. **Detektion bis 25 Hz (Vocal Fry) über Zweipfad-Auswertung**, ohne
+   Verschlechterung der Reaktionszeit. Der kurze Pfad (N'=512, ~43 ms) liefert
+   weiterhin Reaktion und f0 > 100 Hz; der lange Pfad (N'=1024, ~85 ms) wird
+   nur für tiefe/unklare Frames zusätzlich ausgewertet. **Dokumentierte
+   Einschränkung:** bei sehr stark amplitudenmoduliertem Material (Pegel bricht
+   nahezu auf null) kann die Erkennung aussetzen.
 
 ## Änderungen 0.10.2
 
@@ -92,7 +128,7 @@ Folgendes relevant:
 
 ---
 
-## 1. Release-Artefakte (Build 0.10.2, Produktion)
+## 1. Release-Artefakte (Build 0.11.0, Produktion)
 
 Build:
 ```sh

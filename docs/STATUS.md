@@ -1,7 +1,7 @@
 # PitchLab — Status P0–P8
 
 **Datum:** 2026-11-03
-**Aktuelle Version:** **0.10.2** (Release Candidate; Details siehe unten „Release 0.10.2“)
+**Aktuelle Version:** **0.11.0** (Release Candidate; Details siehe unten „Release 0.11.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Spezifikation:** `../docs/standalone_pitch_plugin_spec.md`
@@ -1365,3 +1365,35 @@ Behebt die beiden zuvor offenen Punkte (UI-Lücke und Detektion < A1).
 | V1/V2/V5 (`deep_pitch`) | **PASS** |
 | U1 (`ui_param_coverage`), U2 (`reference_note`) | **PASS** |
 | ctest gesamt | **21/22 PASS**, einzig `engine_stability` (T2, bekannt) |
+
+---
+
+## Release 0.11.0 — Carrier-Level alle Modi, Mono-Snap, Pitch-Wheel, UI vollständig, Detektion bis 25 Hz  ✅
+
+Version auf **0.11.0** gesetzt (Minor-Bump; 1.0.0 erst nach Hörtest + Abnahme).
+Dieser Release fasst die fünf Verhaltens-/Funktionsänderungen der letzten Runde
+zusammen. Die Pitch-Shift-Algorithmik
+([`sparta_pitch_shift.c`](../src/dsp/sparta_pitch_shift.c)) bleibt unangetastet;
+der A/B-Null-Test bleibt bit-identisch. Changelog und Details:
+[`RELEASE.md`](RELEASE.md) → „Änderungen 0.11.0“.
+
+### Die fünf Änderungen (Kurzfassung)
+
+1. **Carrier-Level in allen Modi:** `carrierLevel` wirkt jetzt in `FREE`,
+   `MIDI_MONO` und `MIDI_POLY` (vorher nur im Poly-Pfad). 0 dB = bit-identisch.
+2. **Mono-Note-On-Snap:** Note-On in `MIDI_MONO` setzt den Ziel-Faktor sofort
+   (Snap, wie `MIDI_POLY`) statt zu gleiten.
+3. **Pitch-Wheel aus MIDI-In:** 14-Bit-Bend, skaliert über `bendRange`,
+   **10 ms** Glättung, wirkungslos in `FREE`.
+4. **Alle 19 Parameter im Editor gebunden;** `fixedReferenceNote` als
+   Noten-ComboBox (Anzeige z. B. `C3 (48)`, Default `A4 (69)`).
+5. **Detektion bis 25 Hz** (Vocal Fry) über Zweipfad-Auswertung, ohne
+   Verschlechterung der Reaktionszeit; dokumentierte Einschränkung bei sehr
+   stark amplitudenmoduliertem Material.
+
+### Version & Artefakte (0.11.0)
+
+Version konsistent: `CMakeLists.txt` (`project VERSION 0.11.0`),
+`moduleinfo.json` (0.11.0), LV2 `doap:revision` (0.11.0), UI-Versionszeile
+(`JucePlugin_VersionString` → „Ver 0.11.0“). Konkrete Größen und SHA-256 der
+Artefakte stehen in [`../dist/SHA256SUMS`](../dist/SHA256SUMS).
