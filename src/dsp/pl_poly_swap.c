@@ -44,6 +44,7 @@ struct PL_PolySwap {
     float  spread;
     int    refMode;
     float  a4;
+    int    fixedReferenceNote;
     float  glideMs;
     float  pitchOffsetSemis;
     float  carrierLevelDb;
@@ -104,6 +105,7 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     pl_poly_engine_set_spread(e, s->spread);
     pl_poly_engine_set_reference(e, s->refMode);
     pl_poly_engine_set_a4(e, s->a4);
+    pl_poly_engine_set_fixed_reference_note(e, s->fixedReferenceNote);
     pl_poly_engine_set_glide_ms(e, s->glideMs);
     pl_poly_engine_set_pitch_offset_semitones(e, s->pitchOffsetSemis);
     pl_poly_engine_set_carrier_level_db(e, s->carrierLevelDb);
@@ -228,6 +230,7 @@ PL_PolySwap* pl_poly_swap_create(void)
     s->spread        = 0.35f;
     s->refMode       = PL_POLY_REF_FOLLOW_INPUT;
     s->a4            = 440.0f;
+    s->fixedReferenceNote = 69;
     s->glideMs       = 80.0f;
     s->pitchOffsetSemis = 0.0f;
     s->carrierLevelDb   = 0.0f;
@@ -418,6 +421,20 @@ void pl_poly_swap_set_a4(PL_PolySwap* s, float a4Hz)
     if (s == NULL) return;
     s->a4 = a4Hz;
     if (s->active != NULL) pl_poly_engine_set_a4(s->active, a4Hz);
+}
+
+void pl_poly_swap_set_fixed_reference_note(PL_PolySwap* s, int note)
+{
+    PL_PolyEngine* pend;
+    if (s == NULL) return;
+    if (note < 0)   note = 0;
+    if (note > 127) note = 127;
+    s->fixedReferenceNote = note;
+    if (s->active != NULL)
+        pl_poly_engine_set_fixed_reference_note(s->active, note);
+    pend = atomic_load_explicit(&s->pending, memory_order_relaxed);
+    if (pend != NULL)
+        pl_poly_engine_set_fixed_reference_note(pend, note);
 }
 
 void pl_poly_swap_set_detected_f0(PL_PolySwap* s, float f0, int voiced)

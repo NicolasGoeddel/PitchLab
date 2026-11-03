@@ -57,6 +57,8 @@ void pl_poly_swap_set_dry_wet(PL_PolySwap* s, float wet01);
 void pl_poly_swap_set_spread(PL_PolySwap* s, float spread01);
 void pl_poly_swap_set_reference(PL_PolySwap* s, int refMode);
 void pl_poly_swap_set_a4(PL_PolySwap* s, float a4Hz);
+/* Fixed-Modus: Referenz-Note (0..127, Default 69 = A4). */
+void pl_poly_swap_set_fixed_reference_note(PL_PolySwap* s, int note);
 void pl_poly_swap_set_detected_f0(PL_PolySwap* s, float f0, int voiced);
 void pl_poly_swap_set_glide_ms(PL_PolySwap* s, float ms);
 void pl_poly_swap_set_pitch_offset_semitones(PL_PolySwap* s, float semitones);

@@ -7,7 +7,8 @@ die spätere Standalone-Version (siehe `../docs/standalone_pitch_plugin_spec.md`
 
 **Version:** 0.10.1 (Release Candidate — über 1.0.0 entscheidet der Hörtest des
 Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
-**Stand:** P0–P8 (Parameter-Semantik, Poly-Re-Init, PDC-Korrektur abgeschlossen)
+**Stand:** P0–P8 + Verhaltenskorrekturen (Attack-Snap, Stummschaltung,
+einstellbare Fixed-Referenznote)
 
 ## Funktionsumfang
 
@@ -36,6 +37,7 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 | FFT Size | `fftSize` | 1024 / 2048 / 4096 / 8192 | 4096 | nein (Re-Init) |
 | Oversampling | `oversampling` | 4 / 8 | 4 | nein (Re-Init) |
 | A4 Reference | `a4` | 400 … 480 Hz | 440 | nein |
+| Fixed Reference Note | `fixedReferenceNote` | 0 … 127 (Note + Name, z. B. `A4 (69)`) | 69 (A4) | nein |
 | Confidence Gate | `confidenceGate` | 0 … 1 | 0.7 | nein |
 | CMNDF Threshold | `pitchThreshold` | 0.05 … 0.5 | 0.15 | nein |
 | MIDI Out | `midiOutEnabled` | an/aus | **an** | ja |
@@ -62,8 +64,10 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
   (vier selbsterklärende Optionen, Details und Zahlenbeispiele im Abschnitt
   [Dual-Input & Reference-Semantik](#dual-input--reference-semantik)):
   - `Snap to Note` (früher `ABSOLUTE`): Hard-Tune auf die Note,
-    Faktor = `f_note / f0(input_1)`. Ohne Detection Rückfall auf den
-    A4-Bezug.
+    Faktor = `f_note / f0(input_1)`. **Ohne gültige/plausible Detection wird
+    der letzte gültige Faktor gehalten** (kein Rückfall auf A4, kein
+    Clamp-Faktor); beim Attack (unvoiced → voiced) wird der erste gültige
+    Faktor sofort gesetzt (Snap), nicht hochgeglitten.
   - `Follow Input` (früher `RELATIVE_INPUT`): Intervall relativ zum
     **Notenraster** von `input_1`, Faktor =
     `2^((note+bend - round(noteOf(f0)))/12)` → Eingangs-Intonation bleibt.
@@ -71,7 +75,10 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
     Referenzmelodie inkl. Vibrato/Glissando. Eine gehaltene MIDI-Note hat
     Vorrang; ohne je gültige Referenz Rückfall auf `Follow Input`.
   - `Fixed A4` (früher `FIXED_A4`): Faktor =
-    `(440/A4) * 2^((note+bend-69)/12)` gegen eine feste A4-Referenz.
+    `(440/a4) * 2^((note+bend-fixedReferenceNote)/12)` gegen eine feste
+    Referenznote. `fixedReferenceNote` ist einstellbar (Default 69 = A4);
+    mit dem Default ist das Verhalten identisch zum bisherigen `Fixed A4`.
+    `a4` bleibt für abweichende Stimmungen (z. B. 432 Hz).
 - **`MIDI_POLY`:** Akkorde harmonisieren dasselbe Eingangssignal. `Max Voices`
   begrenzt die gleichzeitigen Stimmen (Carrier + Harmonien). `Voice Mix`
   bestimmt die Pegelnormierung; `AUTO_AGC` hält den Pegel konstant,
@@ -94,6 +101,12 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 - **`Dry/Wet`:** der Dry-Anteil läuft latenzkompensiert (phasenrichtig zum Wet)
   über einen Ringpuffer; bei `0 %` liegt ausschließlich das verzögerte
   Original an (kein Loop).
+- **Stummschaltung (`MIDI_MONO` / `MIDI_POLY`):** Ohne gehaltene Note ist der
+  Ausgang **stumm** (Fade-out/in je ~10 ms, klickfrei). Das **Sustain-Pedal
+  (CC64)** wird berücksichtigt: bei gehaltenem Pedal bleibt der Ton, auch wenn
+  die Tasten losgelassen werden. `FREE` bleibt unverändert immer hörbar. Die
+  Stummschaltung ist eine reine Amplituden-Multiplikation und ändert die
+  **Latenz nicht**.
 - **`MIDI Out`:** gibt die **erkannte Eingangstonhöhe** als Note + Bend aus
   (nicht die gespielte Note). Eingehendes MIDI wird konsumiert und **nicht**
   durchgeschleift (keine MIDI-Rückkopplungsschleife).

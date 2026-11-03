@@ -62,6 +62,10 @@ AFTER  (nach JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0)
 NACH Carrier-Level-Ergaenzung (Mixer-Task)
   Parameter total : 17
   davon MIDI CC    : 0
+
+NACH fixedReferenceNote (Attack-/Referenz-Task)
+  Parameter total : 18   (17 + fixedReferenceNote; exkl. Bypass)
+  davon MIDI CC    : 0
 ```
 
 Die verbleibenden Parameter sind die **echten Plugin-Parameter** aus
@@ -297,10 +301,38 @@ sind zugleich die internen Enum-Werte:
 
 | Index | Name | Formel | Ergebnis |
 |---:|---|---|---|
-| 0 | `Snap to Note` | `f_note / f0(input_1)` (ohne f0: `f_note / A4`) | Hard-Tune, Intonation verworfen |
+| 0 | `Snap to Note` | `f_note / f0(input_1)`; ohne gültige f0: **Hold** (letzter gültiger Faktor) | Hard-Tune, Intonation verworfen |
 | 1 | `Follow Input` | `2^((note+bend − round(noteOf(f0)))/12)` | Intervall relativ zum Notenraster; Intonation bleibt |
 | 2 | `Follow Reference` | `f0(input_2) / f0(input_1)` | folgt der Referenzmelodie inkl. Vibrato/Glissando |
-| 3 | `Fixed A4` | `(440/A4) · 2^((note+bend−69)/12)` | absolut gegen feste A4-Referenz |
+| 3 | `Fixed A4` | `(440/a4) · 2^((note+bend−fixedReferenceNote)/12)` | absolut gegen feste Referenznote (Default A4) |
+
+### Attack-Verhalten (unvoiced → voiced)
+
+- **Kein Faktor aus ungültiger/unplausibler f0:** Fehlt `voiced`, liegt die
+  Konfidenz unter dem Gate oder die Frequenz außerhalb 55–1200 Hz, wird der
+  **letzte gültige Faktor gehalten** (kein A4-Rückfall, kein Clamp-Faktor).
+  Damit entsteht nie ein Faktor, der nur aus einem Clamping (0,25) resultiert.
+- **Sofortiger Snap beim Attack:** Der erste gültige Faktor nach einer
+  unvoiced-Phase wird **sofort** gesetzt (Engine-`resetFactor`), nicht über
+  `glideMs` hochgeglitten. Danach greift die Glättung normal.
+- **Oktav-/Ausreißerschutz:** Ein Sprung von mehr als ~11 Halbtönen (≈ Oktave)
+  gegenüber dem zuletzt gültigen Wert wird erst nach **3 bestätigenden Frames**
+  übernommen. Ein einzelner fehlerhafter Frame (Attack/Oktavfehler) ändert den
+  Faktor nicht.
+- **Fast-Attack im Detektor:** Beim ersten voiced-Frame nach einer
+  unvoiced-Phase werden Median-5-Fenster und Oktav-Kontinuitätsprüfung
+  zurückgesetzt; der Wert wird ohne 25-ms-Glättung übernommen.
+- **Glättungskaskade (Gesamt):** Detektor (Median-5 + 1-Pol 25 ms, am Attack
+  umgangen) → FactorResolver (keine Glättung, nur Plausibilität) →
+  Engine-1-Pol (`glideMs`, Default 80 ms, am Attack per Snap umgangen). Der
+  Resolver glättet **nicht** zusätzlich; es gibt keine doppelte Glättung.
+
+### `fixedReferenceNote` vs. `pitchSemitones`
+
+| Parameter | Wirkung |
+|---|---|
+| `pitchSemitones` | **globaler Offset** auf alle Stimmen (inkl. Carrier), immer aktiv; in `FREE` der direkte Regler, in den MIDI-Modi zusätzlich zur Note. |
+| `fixedReferenceNote` | **nur im Modus `Fixed A4`**; definiert den Bezugspunkt der Formel `(440/a4)·2^((note+bend−fixedReferenceNote)/12)`. Default 69 = A4 → identisch zum bisherigen Verhalten. Nicht automatisierbar, Anzeige z. B. `A4 (69)` / `C3 (48)`. |
 
 **Priorität:** 1. MIDI-Noten → 2. `input_2`-Referenz → 3. Eigenanalyse
 `input_1`. Bei `Follow Reference` gilt: ohne gehaltene MIDI-Note wird der

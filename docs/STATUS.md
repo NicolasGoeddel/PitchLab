@@ -1098,3 +1098,89 @@ Version konsistent: `CMakeLists.txt` (`project VERSION 0.10.1`),
 `moduleinfo.json` (0.10.1), LV2 `doap:revision` (0.10.1), UI-Versionszeile
 (`JucePlugin_VersionString` → „Ver 0.10.1“). Konkrete Größen und SHA-256 der
 Artefakte stehen in [`../dist/SHA256SUMS`](../dist/SHA256SUMS).
+
+---
+
+## Verhaltenskorrekturen — Attack, Stummschaltung, Fixed-Referenznote  ✅
+
+Scope: Tonhöhen-/Modus-Verhalten. Die Pitch-Shift-Algorithmik
+([`sparta_pitch_shift.c`](../src/dsp/sparta_pitch_shift.c),
+[`pitch_shifter_codec.c`](../src/dsp/pitch_shifter_codec.c)) bleibt
+unangetastet; A/B-Null-Test bit-identisch.
+
+### Problem 1 — Attack in `Snap to Note`
+
+**Ursache:** In [`pl_factor_resolver.c`](../src/midi/pl_factor_resolver.c)
+(Snap-Zweig) und in [`pl_poly_engine.c`](../src/dsp/pl_poly_engine.c)
+(`note_factor()`) fiel der Faktor bei ungültiger f0 auf `f_note / A4` zurück.
+Für eine Note fern von A4 (z. B. C3) ergibt das z. B. `130,8/440 = 0,297`,
+per Clamp auf **0,25** begrenzt. Dieser Clamp-Faktor wurde beim Stimmenstart
+bzw. am Attack gesetzt und anschließend von der Detektion über die Glättung
+hörbar nach oben gefahren („von ganz tief unten“).
+
+**Maßnahmen:**
+1. **Hold statt A4-Rückfall:** Snap bildet ohne gültige f0 keinen Faktor mehr
+   (Hold des letzten gültigen Faktors). Kein Faktor aus Clamping.
+2. **Snap am Attack:** Der erste gültige Faktor nach unvoiced wird sofort per
+   `sparta_pitchShift_resetFactor()` gesetzt (`pl_voice_pool_snap_voice_factor`),
+   nicht über `glideMs` geglitten. Danach normale Glättung.
+3. **Oktav-/Ausreißerschutz:** Sprung > ~11 Halbtöne wird erst nach 3
+   bestätigenden Frames übernommen (Resolver **und** Poly-Engine).
+4. **Fast-Attack im Detektor:** Median-5-Fenster und Oktav-Kontinuität werden
+   beim ersten voiced-Frame nach unvoiced zurückgesetzt, Wert ohne 25-ms-
+   Glättung übernommen.
+5. **Glättungskaskade:** Detektor (25 ms, am Attack umgangen) → Resolver
+   (keine Glättung) → Engine (80 ms, am Attack per Snap umgangen). Keine
+   doppelte Glättung.
+6. **Poly-Pfad identisch:** dieselbe Plausibilität + Attack-Snap in
+   `pl_poly_engine_set_detected_f0()` / `process()`.
+
+### Problem 2 — Stummschaltung ohne Note
+
+Neues Modul [`pl_output_gate.c/.h`](../src/dsp/pl_output_gate.c): lineares
+10-ms-Fade. Im `processBlock` wird die Ausgabe in `MIDI_MONO`/`MIDI_POLY`
+stumm geschaltet, solange keine Note klingt; `FREE` bleibt offen. Sustain
+(CC64) hält den Ton im Mono-Pfad über den Resolver und im Poly-Pfad über ein
+Noten-/Pedal-Tracking (Note-Off wird bei gehaltenem Pedal aufgeschoben).
+Reine Amplituden-Multiplikation → **Latenz unverändert**. `pl_output_gate` wird
+nicht pro Sample allokiert/geloggt.
+
+### Problem 3 — `fixedReferenceNote`
+
+Neuer, nicht automatisierbarer Parameter (MIDI 0…127, Default 69 = A4,
+Anzeige z. B. `A4 (69)`). Formel im Fixed-Modus:
+`factor = (440/a4) · 2^((note+bend − fixedReferenceNote)/12)`. Mit Default 69
+identisch zum bisherigen `Fixed A4`; `a4` bleibt für abweichende Stimmungen.
+
+### Tests (Ist-Werte, an ctest angebunden)
+
+| Test | Ergebnis | Messwert |
+|---|---|---|
+| A1 Attack Snap (MIDI_POLY) | **PASS** | f_start/f_attack = 1.0000, min/max 1.0000 |
+| A2 Attack Snap (MIDI_MONO) | **PASS** | 1.0000, min/max 1.0000 |
+| A3 Kein Clamp-Artefakt | **PASS** | min 1.0000 (Clamp 0.25 nie erreicht) |
+| A4 Oktavfehler-Toleranz | **PASS** | nach Fehler 1.0000, min/max 1.0000 |
+| A5 Follow/Fixed unverändert | **PASS** | Follow 57→1, 69→2; Fixed 69→1, 81→2 |
+| B1 MIDI_MONO ohne Note | **PASS** | RMS −240.0 dBFS; mit Note −9.0 dBFS |
+| B2 MIDI_POLY ohne Note | **PASS** | RMS −240.0 dBFS; mit Note −9.0 dBFS |
+| B3 Sustain | **PASS** | activeNote=60 bleibt, RMS −9.0 dBFS |
+| B4 Klickfreiheit | **PASS** | maxRatio 0.0030 (< 0.5) |
+| B5 FREE | **PASS** | RMS −9.0 dBFS |
+| C1 Fixed-Referenznote | **PASS** | ref69: 69→1.0, 81→2.0; ref48: 48→1.0, 60→2.0 |
+| C2 A4-Kalibrierung | **PASS** | a4=432, Note69 → 1.01852 |
+
+### Regressionsgate
+
+| Prüfung | Ergebnis |
+|---|---|
+| A/B-Null-Test (`ab_null`) | **PASS — bit-identisch** |
+| Latenzmatrix (`latency_matrix`) | **PASS** |
+| `engine_stability` | T1/T3/T4/T5/T7 **PASS**, T2 **FAIL** (1.2554 dB, unverändert) |
+| `detection`, `midi_out`, `midi_out2`, `midi_in`, `latency`, `poly`, `poly_bench`, `lifecycle`, `mixer`, `semitones`, `reference`, `poly_reinit` | **PASS** |
+| `attack`, `gate` (neu) | **PASS** |
+
+**Testanpassungen (begründet):** `midi_in` I1/I6/I7 und `semitones` J4 prüften
+die Note→Faktor-Abbildung bzw. den Clamp **ohne** Detection über den
+Snap-A4-Rückfall. Da dieser Rückfall die Ursache des Attack-Bugs war, nutzen
+diese Tests jetzt den detektionsunabhängigen `Fixed A4`-Modus (Default
+`fixedReferenceNote=69`); die geprüften Erwartungswerte sind unverändert.
