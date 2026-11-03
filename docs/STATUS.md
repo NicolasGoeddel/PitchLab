@@ -993,3 +993,79 @@ Historie-Ring mit (Sample-Kopie fuer das Priming), was minimal CPU kostet. Das
 Priming (bis ~8448 Samples) verursacht beim Umschalten einen einmaligen,
 kurzen CPU-Spike (kein Alloc). Beides ist bewusst in Kauf genommen, um
 Aussetzer/Klicks beim Latenzwechsel zu vermeiden.
+
+---
+
+## Meilenstein P8.4 — Glide-Start, Dual-Input-Symmetrie, Pan nach Tonhöhe  ✅
+
+Scope: Voice-/Mixer-/Pan-Layer (`pl_voice_pool`, `pl_poly_engine`,
+`PluginProcessor`). Die Pitch-Shift-Algorithmik (`sparta_pitch_shift.c`,
+`pitch_shifter_codec.c`) bleibt unangetastet.
+
+### Problem 1 — Glide beim Stimmenstart
+
+**Ursache:** Der Poly-Start einer frischen Stimme setzte zwar
+`vo->factor`, aber die Engine-Glättung (`logFactorCur`) startete beim letzten
+gültigen Faktor der (zuvor benutzten) Engine. Dadurch glitt jeder neue Ton vom
+alten Faktor auf den Zielwert (hörbar in Akkorden). `glideMs` war zudem auf
+≥ 20 ms begrenzt.
+
+**Fix:** In [`pl_voice_pool_note_on()`](../src/dsp/pl_voice_pool.c) (Zweig
+„freie Stimme“) wird der Ziel-Faktor per `sparta_pitchShift_resetFactor()`
+**sofort** gesetzt (Snap). Die 85-ms-Warmup-**Amplituden**blende bleibt. Glide
+wirkt weiter bei Legato/Steal/Referenz-Nachführung/`pitchSemitones`-Offset.
+`glideMs`-Bereich auf **0 … 300 ms** erweitert (`0` = aus).
+
+### Problem 2 — Symmetrie & input_2 unhörbar
+
+- Poly-Engine lädt audio-seitig **nur `input_1`** (`inFIFO[ch] = in[0]`).
+- Codec-Pfad speist nur `data[0]` in alle Codec-Kanäle.
+- Hauptdetektor nutzt nur `input_1`.
+- Ergebnis: `spread=0` → L und R **bit-identisch**; `input_2` nie im Ausgang;
+  nur `input_2` belegt → Ausgang **still**.
+
+### Problem 3 — Panning nach Tonhöhe
+
+Position aus `s = 12·log2(factor)`, `pos = 2·(s−smin)/(smax−smin) − 1`,
+`pos·spread`, Equal-Power. Carrier zählt mit (außer stumm). Glättung
+**τ ≈ 100 ms** sampleweise im Pool (`PL_PAN_SMOOTH_MS`), Zielberechnung pro
+Block in `refresh_pans()`. Mono-Ausgang: keine Wirkung.
+
+### Tests G1–G4 / S1–S6 (`pl_mixer_test`, an ctest angebunden)
+
+| Test | Ergebnis | Ist-Wert |
+|---|---|---|
+| G1 Start sofort (glide=0) | **PASS** | f=2.00000, 0.00 cents nach 10 ms |
+| G2 Glide 80 ms (Offset-Wechsel) | **PASS** | T63 = 80.0 ms (Soll 80 ±30 %), monoton |
+| G3 Akkord-Staccato (8×3, glide=0) | **PASS** | maxCents 0.00, Klick-Ratio 0.0984 (< 0.5) |
+| G4 Glide Legato (Codec) | **PASS** | T63 = 75.0 ms, monoton, Klick 0.206 |
+| S1 Ausgangssymmetrie | **PASS** | L/R bit-identisch |
+| S2 Referenz unhörbar | **PASS** | 220 Hz um **−123.7 dB** unterdrückt |
+| S3 Nur Referenz → still | **PASS** | RMS −240.0 dBFS |
+| S4 Spread 100 (3 Töne) | **PASS** | tief R/L −133.1 dB, hoch L/R −135.0 dB, Mitte 0.61/0.79 |
+| S5 Spread 50 | **PASS** | pos100=1.000, pos50=0.500 (Verhältnis 0.500) |
+| S6 Pan-Glättung | **PASS** | start −1.00 → end 0.15, maxBlockStep 0.0268, Klick 0.075 |
+
+### Regressionsgate
+
+| Prüfung | Ergebnis |
+|---|---|
+| A/B-Null-Test (`ab_null`) | **PASS — bit-identisch** |
+| Latenzmatrix (`latency_matrix`) | **PASS** (gemeldet == gemessen) |
+| `engine_stability` | T1/T3/T4/T5/T7 **PASS**, T2 **FAIL** (1.2554 dB, Schwelle unangetastet) |
+| `poly`, `mixer`, `lifecycle`, `detection`, `midi_out`, `midi_out2`, `midi_in`, `latency`, `semitones`, `reference`, `poly_bench`, `poly_reinit` | **PASS** |
+
+**Testanpassungen (begründet):**
+- `poly` P6 misst die Latenz jetzt über den **Impulsantwort-Peak** statt des
+  „ersten 1 %-Ausschlags“. Die Start-Snap setzt den Faktor ≠ 1 sofort; dadurch
+  entsteht ein legitimes Vocoder-Pre-Ringing, das die alte 1-%-Methode als
+  frühen „Onset“ fehldeutete. Der Peak liegt unverändert auf **4224**.
+- `mixer` X6 prüft jetzt die **Halbton-Verteilung** (der mittlere Ton eines
+  Dur-Dreiklangs liegt leicht rechts der Mitte, nicht exakt mittig).
+- Limiter hart auf `±limThresh` begrenzt (Float-Rundung von `gNeed` konnte
+  minimal über −0.3 dBFS laufen).
+
+**Abweichung/offener Punkt:** Die Poly-Engine ist bewusst **mono-intern**;
+ein echtes Stereo-Eingangssignal wird audio-seitig nicht mehr pro Kanal
+verarbeitet (Kanal 1 ist Referenz). Das entspricht der Spezifikation
+(„mono intern“) und der input_2-Garantie.

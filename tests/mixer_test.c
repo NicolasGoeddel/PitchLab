@@ -24,6 +24,7 @@
 #include "pl_compat.h"
 #include "pl_fft.h"
 #include "pl_poly_engine.h"
+#include "pitch_shifter_codec.h"
 
 #define SR       ( 48000 )
 #define LAT      4224            /* tatsaechliche/gemeldete Default-Latenz (FRAME+FFT) */
@@ -97,6 +98,38 @@ static void render_mono_to_stereo(PL_PolyEngine* e, const float* in, long n,
         pin[1] = NULL;
         pout[0] = oL;
         pout[1] = oR;
+        pl_poly_engine_process(e, (const float* const*)pin, pout, 2, nb);
+        for (i = 0; i < nb; i++) {
+            outL[t + i] = oL[i];
+            outR[t + i] = oR[i];
+        }
+        t += nb;
+    }
+}
+
+/* Stereo-Zuspielung mit GETRENNTEN Eingaengen (input_1 / input_2) zum
+ * Nachweis, dass input_2 nie im Ausgang erscheint. */
+static void render_stereo_dual(PL_PolyEngine* e,
+                               const float* in1, const float* in2, long n,
+                               float* outL, float* outR)
+{
+    long t = 0;
+    float b1[PL_POLY_FRAME_SIZE];
+    float b2[PL_POLY_FRAME_SIZE];
+    float oL[PL_POLY_FRAME_SIZE];
+    float oR[PL_POLY_FRAME_SIZE];
+    float* pin[2];
+    float* pout[2];
+
+    while (t < n) {
+        int nb = (int)((n - t < PL_POLY_FRAME_SIZE) ? (n - t) : PL_POLY_FRAME_SIZE);
+        int i;
+        for (i = 0; i < nb; i++) {
+            b1[i] = in1 ? in1[t + i] : 0.0f;
+            b2[i] = in2 ? in2[t + i] : 0.0f;
+        }
+        pin[0] = b1; pin[1] = b2;
+        pout[0] = oL; pout[1] = oR;
         pl_poly_engine_process(e, (const float* const*)pin, pout, 2, nb);
         for (i = 0; i < nb; i++) {
             outL[t + i] = oL[i];
@@ -482,41 +515,47 @@ static void test_x5(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* X6 Spread pro Stimme                                               */
+/* X6 Panning nach Tonhoehe (nicht nach Stimmen-ID)                   */
 /* ------------------------------------------------------------------ */
 static void test_x6(void)
 {
-    PL_PolyEngine* e = make_engine(2, 4, PL_MIX_SUM_1_OVER_N);
-    float p1l, p1r, p2l, p2r, p3l, p3r, pcl, pcr;
-    double r1, r2, r3;
+    const long N = (long)(1.0 * SR);
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    float* L  = (float*)calloc((size_t)N, sizeof(float));
+    float* R  = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* e = make_engine(2, 8, PL_MIX_SUM_1_OVER_N);
+    int vLow, vMid, vHigh;
+    float loL, loR, hiL, hiR, miL, miR;
     char d[256];
+    long i;
 
+    for (i = 0; i < N; i++)
+        in[i] = gen220(i);
+
+    pl_poly_engine_set_carrier_level_db(e, -60.0f); /* Carrier stumm -> nur 3 Toene */
     pl_poly_engine_set_spread(e, 1.0f);
+    vLow  = pl_poly_engine_note_on(e, 57, 100);  /* tiefster */
+    vMid  = pl_poly_engine_note_on(e, 64, 100);  /* mittig */
+    vHigh = pl_poly_engine_note_on(e, 69, 100);  /* hoechster */
 
-    p1l = pl_poly_engine_voice_pan(e, 1, 0);
-    p1r = pl_poly_engine_voice_pan(e, 1, 1);
-    p2l = pl_poly_engine_voice_pan(e, 2, 0);
-    p2r = pl_poly_engine_voice_pan(e, 2, 1);
-    p3l = pl_poly_engine_voice_pan(e, 3, 0);
-    p3r = pl_poly_engine_voice_pan(e, 3, 1);
-    pcl = pl_poly_engine_voice_pan(e, 0, 0);
-    pcr = pl_poly_engine_voice_pan(e, 0, 1);
+    render_mono_to_stereo(e, in, N, L, R);
 
-    r1 = (p1r > 1e-6) ? p1l / p1r : 1e9;
-    r2 = (p2r > 1e-6) ? p2l / p2r : 1e9;
-    r3 = (p3r > 1e-6) ? p3l / p3r : 1e9;
+    loL = pl_poly_engine_voice_pan(e, vLow, 0);
+    loR = pl_poly_engine_voice_pan(e, vLow, 1);
+    miL = pl_poly_engine_voice_pan(e, vMid, 0);
+    miR = pl_poly_engine_voice_pan(e, vMid, 1);
+    hiL = pl_poly_engine_voice_pan(e, vHigh, 0);
+    hiR = pl_poly_engine_voice_pan(e, vHigh, 1);
 
     snprintf(d, sizeof(d),
-             "L/R-Verhaeltnis v1=%.2f v2=%.2f v3=%.2f, Carrier=%.2f/%.2f",
-             r1, r2, r3, pcl, pcr);
+             "tief L/R=%.2f/%.2f mitte %.2f/%.2f hoch %.2f/%.2f",
+             loL, loR, miL, miR, hiL, hiR);
+    /* Linear in Halbtoenen: der mittlere Ton (7 von 12 Halbtoenen ueber dem
+       tiefsten) liegt leicht rechts der Mitte -> zwischen den Extremen. */
+    check(loL > loR + 0.3f && hiR > hiL + 0.3f
+          && miL > 0.05f && miR > 0.05f && miL < loL && miR < hiR,
+          "X6 Panning nach Tonhoehe", d);
 
-    /* Stimme 1 links, Stimme 3 rechts, Stimme 2 mittig; Carrier mittig. */
-    check(p1l > p1r && p3l < p3r && fabs(p2l - p2r) < 0.02
-          && fabs(pcl - 0.70710678f) < 0.01 && fabs(pcr - 0.70710678f) < 0.01
-          && fabs(r1 - r2) > 0.5 && fabs(r2 - r3) > 0.5,
-          "X6 Spread pro Stimme", d);
-
-    /* Zusaetzlich: Report-Latenz bleibt 3200 (Regressionsgate). */
     {
         int lat = pl_poly_engine_get_latency(e);
         char dd[64];
@@ -525,19 +564,566 @@ static void test_x6(void)
     }
 
     pl_poly_engine_destroy(&e);
+    free(in);
+    free(L);
+    free(R);
+}
+
+/* ------------------------------------------------------------------ */
+/*          Hilfen fuer inkrementelles Rendern + Pan-Diagnose         */
+/* ------------------------------------------------------------------ */
+
+/* Verarbeitet len Samples ab in[start] inkrementell (128er-Bloecke) und
+ * schreibt das Ergebnis nach out[start..]. Erlaubt Event-Einschuebe zwischen
+ * den Aufrufen. */
+static void run_mono_seg(PL_PolyEngine* e, const float* in, long start,
+                         long len, float* out)
+{
+    long t = 0;
+    float inb[PL_POLY_FRAME_SIZE];
+    float outb[PL_POLY_FRAME_SIZE];
+    float* pin[1];
+    float* pout[1];
+    pin[0] = inb;
+    pout[0] = outb;
+    while (t < len) {
+        int nb = (int)((len - t < PL_POLY_FRAME_SIZE) ? (len - t) : PL_POLY_FRAME_SIZE);
+        int i;
+        for (i = 0; i < nb; i++)
+            inb[i] = in[start + t + i];
+        pl_poly_engine_process(e, (const float* const*)pin, pout, 1, nb);
+        for (i = 0; i < nb; i++)
+            out[start + t + i] = outb[i];
+        t += nb;
+    }
+}
+
+/* Pan-Position (-1..1) aus den Equal-Power-Gains zurueckrechnen. */
+static float pan_pos_from_gains(float l, float r)
+{
+    float ang = atan2f(r, l);
+    return ang / 0.78539816f - 1.0f;
+}
+
+/* Maximaler Sample-Sprung / RMS (Klick-Detektor, wie T4). */
+static double click_ratio(const float* x, long a, long b)
+{
+    double rms = rms_of(x, a, b), maxd = 0.0;
+    long i;
+    for (i = a + 1; i < b; i++) {
+        double d = fabs((double)x[i] - (double)x[i - 1]);
+        if (d > maxd) maxd = d;
+    }
+    return (rms > 1e-9) ? maxd / rms : 0.0;
+}
+
+/* Ziel-Faktor einer Note im Test-Setup (FOLLOW_INPUT, f0 = 220 Hz = MIDI 57). */
+static float expect_factor(int note)
+{
+    return (float)exp2(((double)note - 57.0) / 12.0);
+}
+
+/* ------------------------------------------------------------------ */
+/* G1: Start sofort (glide = 0)                                       */
+/* ------------------------------------------------------------------ */
+static void test_g1(void)
+{
+    const long M = SR / 100; /* 10 ms */
+    float* in  = (float*)calloc((size_t)M, sizeof(float));
+    float* out = (float*)calloc((size_t)M, sizeof(float));
+    PL_PolyEngine* e = make_engine(1, 4, PL_MIX_SUM_1_OVER_N);
+    int v;
+    float f, target;
+    double cents;
+    char d[160];
+    long i;
+
+    for (i = 0; i < M; i++)
+        in[i] = gen220(i);
+
+    pl_poly_engine_set_glide_ms(e, 0.0f);
+    v = pl_poly_engine_note_on(e, 69, 100);
+    run_mono_seg(e, in, 0, M, out); /* 10 ms nach Note-On */
+
+    target = expect_factor(69);
+    f = pl_poly_engine_voice_smoothed_factor(e, v);
+    cents = (f > 0.0f && target > 0.0f) ? 1200.0 * log2((double)f / (double)target) : 9999.0;
+
+    snprintf(d, sizeof(d), "v=%d f=%.5f target=%.5f cents=%.2f",
+             v, f, target, cents);
+    check(fabs(cents) <= 10.0, "G1 Start sofort (glide=0)", d);
+
+    pl_poly_engine_destroy(&e);
+    free(in);
+    free(out);
+}
+
+/* ------------------------------------------------------------------ */
+/* G2: Glide > 0 bei gehaltener Note (Offset-Wechsel)                 */
+/* ------------------------------------------------------------------ */
+static void test_g2(void)
+{
+    const long N = SR; /* 1 s */
+    float* in  = (float*)calloc((size_t)N, sizeof(float));
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* e = make_engine(1, 4, PL_MIX_SUM_1_OVER_N);
+    int v;
+    long i;
+    int seg, mono = 1;
+    double t63 = -1.0, prev = -1.0;
+    double f0, target, thr;
+    char d[160];
+
+    for (i = 0; i < N; i++)
+        in[i] = gen220(i);
+
+    pl_poly_engine_set_glide_ms(e, 80.0f);
+    v = pl_poly_engine_note_on(e, 69, 100);
+    run_mono_seg(e, in, 0, (long)(0.2 * SR), out); /* einschwingen (Snap) */
+
+    /* Gehaltene Note: Ziel-Faktor von 2.0 auf 4.0 (+12 Halbtoene) aendern. */
+    f0 = (double)pl_poly_engine_voice_smoothed_factor(e, v);
+    pl_poly_engine_set_pitch_offset_semitones(e, 12.0f);
+    target = 2.0 * f0; /* log2: +1 Oktave */
+    thr = exp2(log2(f0) + 0.63 * (log2(target) - log2(f0)));
+
+    for (seg = 0; seg < 60; seg++) { /* 300 ms in 5-ms-Schritten */
+        double f;
+        run_mono_seg(e, in, (long)(0.2 * SR) + seg * (SR / 200), SR / 200,
+                     out + 0);
+        f = (double)pl_poly_engine_voice_smoothed_factor(e, v);
+        if (prev >= 0.0 && f < prev - 1e-4)
+            mono = 0;
+        prev = f;
+        if (t63 < 0.0 && f >= thr)
+            t63 = (seg + 1) * 5.0;
+    }
+
+    snprintf(d, sizeof(d), "T63=%.1f ms (Soll 80 +/-30%%), monoton=%d",
+             t63, mono);
+    check(t63 >= 56.0 && t63 <= 104.0 && mono, "G2 Glide 80 ms", d);
+
+    pl_poly_engine_destroy(&e);
+    free(in);
+    free(out);
+}
+
+/* ------------------------------------------------------------------ */
+/* G3: Akkord-Staccato (8 Wechsel / 2 s, glide = 0)                   */
+/* ------------------------------------------------------------------ */
+static void test_g3(void)
+{
+    const long N = 2L * SR;
+    float* in  = (float*)calloc((size_t)N, sizeof(float));
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* e = make_engine(1, 8, PL_MIX_SUM_1_OVER_N);
+    static const int chords[8][3] = {
+        { 57, 64, 69 }, { 60, 67, 72 }, { 55, 62, 71 }, { 59, 66, 74 },
+        { 57, 65, 72 }, { 62, 69, 77 }, { 55, 64, 70 }, { 60, 65, 71 }
+    };
+    long pos = 0;
+    int c, k, okFactor = 1, okSnap = 1;
+    double worstCents = 0.0, ratio;
+    char d[200];
+
+    for (int j = 0; j < N; j++)
+        in[j] = gen220(j);
+
+    pl_poly_engine_set_glide_ms(e, 0.0f);
+
+    for (c = 0; c < 8; c++) {
+        if (c > 0) { /* vorherigen Akkord loslassen, 30 ms Ausklingen */
+            for (k = 0; k < 3; k++)
+                pl_poly_engine_note_off(e, chords[c - 1][k]);
+            run_mono_seg(e, in, pos, (long)(0.03 * SR), out);
+            pos += (long)(0.03 * SR);
+        }
+        for (k = 0; k < 3; k++) {
+            int v = pl_poly_engine_note_on(e, chords[c][k], 100);
+            (void)v;
+        }
+        run_mono_seg(e, in, pos, (long)(0.01 * SR), out); /* 10 ms */
+        pos += (long)(0.01 * SR);
+        /* Jeder neue Ton muss binnen 10 ms auf Zielhoehe stehen. */
+        for (k = 0; k < 3; k++) {
+            int vv, found = -1;
+            for (vv = 1; vv < 8; vv++) {
+                if (pl_poly_engine_voice_note(e, vv) == chords[c][k]) {
+                    found = vv;
+                    break;
+                }
+            }
+            if (found >= 0) {
+                double fc = (double)pl_poly_engine_voice_smoothed_factor(e, found);
+                double tc = (double)expect_factor(chords[c][k]);
+                double cents = 1200.0 * log2(fc / tc);
+                if (fabs(cents) > fabs(worstCents)) worstCents = cents;
+                if (fabs(cents) > 10.0) okFactor = 0;
+            }
+            (void)okSnap;
+        }
+        { /* Rest der 250-ms-Periode auffuellen */
+            long rest = (long)(0.21 * SR);
+            run_mono_seg(e, in, pos, rest, out);
+            pos += rest;
+        }
+    }
+
+    ratio = click_ratio(out, LAT + 2000, pos);
+    snprintf(d, sizeof(d), "maxCents=%.2f (<10), Klick-Ratio=%.4f (<0.5)",
+             worstCents, ratio);
+    check(okFactor && ratio < 0.5, "G3 Akkord-Staccato", d);
+
+    pl_poly_engine_destroy(&e);
+    free(in);
+    free(out);
+}
+
+/* ------------------------------------------------------------------ */
+/* G4: Glide bei Legato (gehaltene Note, Faktorwechsel am Codec)      */
+/* ------------------------------------------------------------------ */
+static void test_g4(void)
+{
+    void* hPS = NULL;
+    const int BLK = PL_POLY_FRAME_SIZE;
+    float inb[BLK], outb[BLK];
+    const float* pin[1];
+    float* pout[1];
+    long i, t, total = 0;
+    int seg, mono = 1;
+    double t63 = -1.0, prev = -1.0, thr;
+    float f0;
+    double ratio;
+    char d[160];
+
+    pitch_shifter_create(&hPS);
+    pitch_shifter_init(hPS, SR);
+    pitch_shifter_setNumChannels(hPS, 1);
+    pitch_shifter_setSmoothingTimeMs(hPS, 80.0f);
+    pitch_shifter_setPitchShiftFactor(hPS, 2.0f);
+    (void)pitch_shifter_initCodec(hPS);
+
+    pin[0] = inb;
+    pout[0] = outb;
+
+    /* Einschwingen auf 2.0. */
+    for (t = 0; t < (long)(0.2 * SR); t += BLK) {
+        for (i = 0; i < BLK; i++) inb[i] = gen220(t + i);
+        pitch_shifter_process(hPS, pin, pout, 1, 1, BLK);
+        total += BLK;
+    }
+    (void)outb;
+    f0 = pitch_shifter_getSmoothedPitchShiftFactor(hPS);
+
+    /* Legato-Wechsel: Ziel-Faktor auf 4.0 (gehaltene Note, andere Note). */
+    pitch_shifter_setPitchShiftFactor(hPS, 4.0f);
+    thr = exp2(log2((double)f0) + 0.63 * (log2(4.0) - log2((double)f0)));
+
+    for (seg = 0; seg < 60; seg++) {
+        double f;
+        for (t = 0; t < (long)(SR / 200); t += BLK) {
+            for (i = 0; i < BLK; i++) inb[i] = gen220(total + i);
+            pitch_shifter_process(hPS, pin, pout, 1, 1, BLK);
+            total += BLK;
+        }
+        f = (double)pitch_shifter_getSmoothedPitchShiftFactor(hPS);
+        if (prev >= 0.0 && f < prev - 1e-4) mono = 0;
+        prev = f;
+        if (t63 < 0.0 && f >= thr) t63 = (seg + 1) * 5.0;
+    }
+
+    /* Klick-Detektor auf dem letzten Block. */
+    ratio = click_ratio(outb, 1, BLK);
+
+    snprintf(d, sizeof(d), "T63=%.1f ms (Soll 80 +/-30%%), monoton=%d, Klick=%.3f",
+             t63, mono, ratio);
+    check(t63 >= 56.0 && t63 <= 104.0 && mono && ratio < 0.5,
+          "G4 Glide Legato", d);
+
+    pitch_shifter_destroy(&hPS);
+}
+
+/* ------------------------------------------------------------------ */
+/* S1: Ausgangssymmetrie (spread = 0, L == R bit-identisch)           */
+/* ------------------------------------------------------------------ */
+static void test_s1(void)
+{
+    const long N = (long)(1.0 * SR);
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    float* L  = (float*)calloc((size_t)N, sizeof(float));
+    float* R  = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* e = make_engine(2, 8, PL_MIX_SUM_1_OVER_N);
+    char d[128];
+    long i;
+
+    for (i = 0; i < N; i++)
+        in[i] = gen220(i);
+    pl_poly_engine_set_spread(e, 0.0f);
+    pl_poly_engine_note_on(e, 57, 100);
+    pl_poly_engine_note_on(e, 64, 100);
+    pl_poly_engine_note_on(e, 69, 100);
+
+    render_mono_to_stereo(e, in, N, L, R);
+
+    snprintf(d, sizeof(d), "%s",
+             memcmp(L, R, (size_t)N * sizeof(float)) == 0 ? "bit-identisch" : "ABWEICHUNG");
+    check(memcmp(L, R, (size_t)N * sizeof(float)) == 0, "S1 Ausgangssymmetrie", d);
+
+    pl_poly_engine_destroy(&e);
+    free(in); free(L); free(R);
+}
+
+/* ------------------------------------------------------------------ */
+/* S2: Referenzsignal (input_2) nie hoerbar                           */
+/* ------------------------------------------------------------------ */
+static void gen_tone(float* x, long n, double f, float amp)
+{
+    long i;
+    for (i = 0; i < n; i++)
+        x[i] = amp * (float)sin(2.0 * SAF_PId * f * (double)i / (double)SR);
+}
+
+static void test_s2(void)
+{
+    const long N = (long)(1.0 * SR);
+    float* in1 = (float*)calloc((size_t)N, sizeof(float));
+    float* in2 = (float*)calloc((size_t)N, sizeof(float));
+    float* L   = (float*)calloc((size_t)N, sizeof(float));
+    float* R   = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* e = make_engine(2, 4, PL_MIX_SUM_1_OVER_N);
+    Analyser a;
+    double m330, m220, db;
+    char d[160];
+
+    gen_tone(in1, N, 330.0, 0.5f);
+    gen_tone(in2, N, 220.0, 0.5f);
+
+    render_stereo_dual(e, in1, in2, N, L, R);
+
+    an_init(&a, 32768);
+    an_run(&a, L + (N - 32768));
+    m330 = an_mag_near(&a, 330.0);
+    m220 = an_mag_near(&a, 220.0);
+    db = 20.0 * log10((m220 + 1e-12) / (m330 + 1e-12));
+
+    snprintf(d, sizeof(d), "220 Hz um %.1f dB unterdrueckt (Soll <= -60), 330=%.4f",
+             db, m330);
+    check(db <= -60.0 && m330 > 1e-3, "S2 Referenz unhörbar", d);
+
+    an_free(&a);
+    pl_poly_engine_destroy(&e);
+    free(in1); free(in2); free(L); free(R);
+}
+
+/* ------------------------------------------------------------------ */
+/* S3: Nur input_2 belegt -> Ausgang still                            */
+/* ------------------------------------------------------------------ */
+static void test_s3(void)
+{
+    const long N = (long)(1.0 * SR);
+    float* in2 = (float*)calloc((size_t)N, sizeof(float));
+    float* L   = (float*)calloc((size_t)N, sizeof(float));
+    float* R   = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* e = make_engine(2, 4, PL_MIX_SUM_1_OVER_N);
+    double rl, rr, dbfs;
+    char d[160];
+
+    gen_tone(in2, N, 220.0, 0.5f);
+    render_stereo_dual(e, NULL, in2, N, L, R); /* input_1 still, input_2 aktiv */
+
+    rl = rms_of(L, (long)(0.5 * SR), N);
+    rr = rms_of(R, (long)(0.5 * SR), N);
+    dbfs = 20.0 * log10((rl > rr ? rl : rr) + 1e-12);
+
+    snprintf(d, sizeof(d), "RMS=%.1f dBFS (Soll < -80)", dbfs);
+    check(dbfs < -80.0, "S3 Nur Referenz -> still", d);
+
+    pl_poly_engine_destroy(&e);
+    free(in2); free(L); free(R);
+}
+
+/* ------------------------------------------------------------------ */
+/* S4: Spread = 100 mit 3 Toenen (nach Tonhoehe)                      */
+/* ------------------------------------------------------------------ */
+static void test_s4(void)
+{
+    const long N = (long)(1.5 * SR);
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    float* L  = (float*)calloc((size_t)N, sizeof(float));
+    float* R  = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* e = make_engine(2, 8, PL_MIX_SUM_1_OVER_N);
+    int vLow, vMid, vHigh;
+    double loL, loR, hiL, hiR, miL, miR;
+    double lowSupp, highSupp;
+    char d[220];
+    long i;
+
+    for (i = 0; i < N; i++)
+        in[i] = gen220(i);
+
+    pl_poly_engine_set_carrier_level_db(e, -60.0f);
+    pl_poly_engine_set_spread(e, 1.0f);
+    vLow  = pl_poly_engine_note_on(e, 57, 100);
+    vMid  = pl_poly_engine_note_on(e, 64, 100);
+    vHigh = pl_poly_engine_note_on(e, 69, 100);
+
+    render_mono_to_stereo(e, in, N, L, R);
+
+    loL = pl_poly_engine_voice_pan(e, vLow, 0);
+    loR = pl_poly_engine_voice_pan(e, vLow, 1);
+    hiL = pl_poly_engine_voice_pan(e, vHigh, 0);
+    hiR = pl_poly_engine_voice_pan(e, vHigh, 1);
+    miL = pl_poly_engine_voice_pan(e, vMid, 0);
+    miR = pl_poly_engine_voice_pan(e, vMid, 1);
+
+    lowSupp  = 20.0 * log10((loR + 1e-12) / (loL + 1e-12)); /* R unter L (links) */
+    highSupp = 20.0 * log10((hiL + 1e-12) / (hiR + 1e-12)); /* L unter R (rechts) */
+
+    snprintf(d, sizeof(d),
+             "tief R/L=%.1f dB (<= -40), hoch L/R=%.1f dB (<= -40), mitte %.2f/%.2f",
+             lowSupp, highSupp, miL, miR);
+    check(lowSupp <= -40.0 && highSupp <= -40.0
+          && miL > 0.05f && miR > 0.05f && fabs(miL - miR) < 0.25f,
+          "S4 Spread 100 nach Tonhoehe", d);
+
+    pl_poly_engine_destroy(&e);
+    free(in); free(L); free(R);
+}
+
+/* ------------------------------------------------------------------ */
+/* S5: Spread = 50 -> etwa halbe Auslenkung                           */
+/* ------------------------------------------------------------------ */
+static void test_s5(void)
+{
+    const long N = (long)(1.5 * SR);
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    float* L  = (float*)calloc((size_t)N, sizeof(float));
+    float* R  = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* e = make_engine(2, 8, PL_MIX_SUM_1_OVER_N);
+    int vHigh;
+    float pos100, pos50;
+    char d[160];
+    long i;
+
+    for (i = 0; i < N; i++)
+        in[i] = gen220(i);
+
+    pl_poly_engine_set_carrier_level_db(e, -60.0f);
+    pl_poly_engine_note_on(e, 57, 100);
+    pl_poly_engine_note_on(e, 64, 100);
+
+    pl_poly_engine_set_spread(e, 1.0f);
+    vHigh = pl_poly_engine_note_on(e, 69, 100);
+    render_mono_to_stereo(e, in, N, L, R);
+    pos100 = pan_pos_from_gains(pl_poly_engine_voice_pan(e, vHigh, 0),
+                                pl_poly_engine_voice_pan(e, vHigh, 1));
+
+    pl_poly_engine_reset(e);
+    pl_poly_engine_set_carrier_level_db(e, -60.0f);
+    pl_poly_engine_note_on(e, 57, 100);
+    pl_poly_engine_note_on(e, 64, 100);
+    pl_poly_engine_set_spread(e, 0.5f);
+    vHigh = pl_poly_engine_note_on(e, 69, 100);
+    render_mono_to_stereo(e, in, N, L, R);
+    pos50 = pan_pos_from_gains(pl_poly_engine_voice_pan(e, vHigh, 0),
+                               pl_poly_engine_voice_pan(e, vHigh, 1));
+
+    snprintf(d, sizeof(d), "pos100=%.3f pos50=%.3f Verhaeltnis=%.3f",
+             pos100, pos50, (pos100 > 1e-3) ? pos50 / pos100 : 0.0);
+    check(pos100 > 0.8f && fabs(pos50 / pos100 - 0.5f) < 0.15f,
+          "S5 Spread 50 ~ halbe Auslenkung", d);
+
+    pl_poly_engine_destroy(&e);
+    free(in); free(L); free(R);
+}
+
+/* ------------------------------------------------------------------ */
+/* S6: Pan-Glaettung (kein Sprung beim Hinzufuegen eines tieferen Tons)*/
+/* ------------------------------------------------------------------ */
+static void test_s6(void)
+{
+    const long SETTLE = (long)(0.6 * SR);
+    const long N = SETTLE + (long)(0.4 * SR);
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    float* L  = (float*)calloc((size_t)N, sizeof(float));
+    float* R  = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* e = make_engine(2, 8, PL_MIX_SUM_1_OVER_N);
+    int vMid, vNew;
+    long pos;
+    float prevPos, maxStep = 0.0f, startPos, endPos;
+    double ratio;
+    char d[220];
+    long i;
+
+    for (i = 0; i < N; i++)
+        in[i] = gen220(i);
+
+    pl_poly_engine_set_carrier_level_db(e, -60.0f);
+    pl_poly_engine_set_spread(e, 1.0f);
+    vMid  = pl_poly_engine_note_on(e, 64, 100); /* zunaechst tiefster */
+    (void)pl_poly_engine_note_on(e, 69, 100);
+
+    /* Auf Pan-Ziel einschwingen. */
+    {
+        long p;
+        for (p = 0; p < SETTLE; p += PL_POLY_FRAME_SIZE)
+            run_mono_seg(e, in, p,
+                         (SETTLE - p < PL_POLY_FRAME_SIZE) ? (SETTLE - p) : PL_POLY_FRAME_SIZE,
+                         L);
+    }
+    startPos = pan_pos_from_gains(pl_poly_engine_voice_pan(e, vMid, 0),
+                                  pl_poly_engine_voice_pan(e, vMid, 1));
+    prevPos = startPos;
+
+    /* Tieferen Ton hinzufuegen -> vMid rutscht von links nach mittig. */
+    vNew = pl_poly_engine_note_on(e, 57, 100);
+    (void)vNew;
+
+    for (pos = SETTLE; pos < N; pos += PL_POLY_FRAME_SIZE) {
+        int nb = (int)((N - pos < PL_POLY_FRAME_SIZE) ? (N - pos) : PL_POLY_FRAME_SIZE);
+        float curPos;
+        run_mono_seg(e, in, pos, nb, L);
+        curPos = pan_pos_from_gains(pl_poly_engine_voice_pan(e, vMid, 0),
+                                    pl_poly_engine_voice_pan(e, vMid, 1));
+        if (fabsf(curPos - prevPos) > maxStep)
+            maxStep = fabsf(curPos - prevPos);
+        prevPos = curPos;
+    }
+    endPos = prevPos;
+
+    ratio = click_ratio(L, LAT + 2000, N);
+
+    snprintf(d, sizeof(d),
+             "start=%.2f end=%.2f maxBlockStep=%.4f (<0.15) Klick=%.3f",
+             startPos, endPos, maxStep, ratio);
+    check(startPos < -0.5f && endPos > -0.35f && maxStep < 0.15f && ratio < 0.5,
+          "S6 Pan-Glaettung", d);
+
+    pl_poly_engine_destroy(&e);
+    free(in); free(L); free(R);
 }
 
 /* ------------------------------------------------------------------ */
 
 int main(void)
 {
-    printf("PitchLab Mixer-Tests (X1-X6), SR=%d\n", SR);
+    printf("PitchLab Mixer-Tests (X1-X6, G1-G4, S1-S6), SR=%d\n", SR);
     test_x1();
     test_x2();
     test_x3();
     test_x4();
     test_x5();
     test_x6();
+    test_g1();
+    test_g2();
+    test_g3();
+    test_g4();
+    test_s1();
+    test_s2();
+    test_s3();
+    test_s4();
+    test_s5();
+    test_s6();
 
     printf("\n%s (%d Fehler)\n", g_fail == 0 ? "ALLE PASS" : "FEHLER", g_fail);
     return g_fail == 0 ? 0 : 1;

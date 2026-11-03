@@ -89,6 +89,8 @@ int   pl_poly_engine_voice_state(const PL_PolyEngine* eng, int v);
 float pl_poly_engine_voice_gain(const PL_PolyEngine* eng, int v);
 /* Pan-Gain einer Stimme auf Kanal ch (0..1); Nachweis pro-Stimme-Panning. */
 float pl_poly_engine_voice_pan(const PL_PolyEngine* eng, int v, int ch);
+/* Aktuell geglaetteter Pitch-Faktor einer Stimme (Diagnose/Glide-Nachweis). */
+float pl_poly_engine_voice_smoothed_factor(const PL_PolyEngine* eng, int v);
 float pl_poly_engine_last_wet_rms(const PL_PolyEngine* eng);
 
 #ifdef __cplusplus

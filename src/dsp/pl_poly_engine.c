@@ -164,6 +164,71 @@ static float offset_factor(const PL_PolyEngine* eng)
     return (float)f;
 }
 
+/* Halbton-Lage einer Stimme (12*log2(faktor)). Da alle Stimmen dasselbe
+ * Eingangssignal pitch-shiften, ist der Faktor ein direktes Mass fuer die
+ * Tonhoehe -> Verteilung in Halbtoenen (musikalisch gleichmaessig), nicht in
+ * Hz. */
+static float voice_semitones(float factor)
+{
+    if (!isfinite(factor) || factor <= 0.0f)
+        return 0.0f;
+    return 12.0f * (float)log2((double)factor);
+}
+
+/* Berechnet die pan-POSITIONEN nach Tonhoehe (nicht nach Stimmen-ID) und
+ * reicht sie als Ziele an den Pool weiter (der Pool glaettet ~100 ms).
+ *
+ *  - spread=0: alle mittig.
+ *  - spread=1: tiefster klingender Ton -> ganz links, hoechster -> ganz
+ *    rechts, dazwischen linear in Halbtoenen.
+ *  - nur eine klingende Stimme: mittig.
+ *  - Carrier ist keine Ausnahme (er zaehlt anhand seines Faktors mit).
+ *  - Mono-Ausgang: keine Wirkung (Pool haelt Gains 1.0). */
+static void refresh_pans(PL_PolyEngine* eng, int nV)
+{
+    float semi[PL_MAX_VOICES];
+    int   idx[PL_MAX_VOICES];
+    int   count = 0, haveMinMax = 0, v, i;
+    float smin = 0.0f, smax = 0.0f;
+
+    if (eng->nChannels < 2)
+        return; /* Mono: Spread ohne Wirkung */
+
+    for (v = 0; v < nV && v < PL_MAX_VOICES; v++) {
+        PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
+        int sounding;
+        float s;
+
+        if (vo == NULL)
+            continue;
+
+        if (v == 0)
+            sounding = (eng->carrierGain > 1e-6f);      /* stummer Carrier zaehlt nicht */
+        else
+            sounding = (vo->state != PL_VOICE_IDLE && vo->gain > 1e-4f);
+
+        if (!sounding) {
+            pl_voice_pool_set_pan_position(eng->pool, v, 0.0f);
+            continue;
+        }
+
+        s = voice_semitones(vo->factor);
+        semi[count] = s;
+        idx[count]  = v;
+        count++;
+        if (!haveMinMax) { smin = smax = s; haveMinMax = 1; }
+        else { if (s < smin) smin = s; if (s > smax) smax = s; }
+    }
+
+    for (i = 0; i < count; i++) {
+        float pos = 0.0f;
+        if (count > 1 && (smax - smin) > 1e-4f)
+            pos = 2.0f * (semi[i] - smin) / (smax - smin) - 1.0f; /* -1..1 */
+        pos *= eng->spread;
+        pl_voice_pool_set_pan_position(eng->pool, idx[i], pos);
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /*                              Lifecycle                                    */
 /* ------------------------------------------------------------------------- */
@@ -450,16 +515,24 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             vo->pendingFactor = note_factor(eng, vo->pendingNote);
     }
 
+    /* Pan-Positionen pro Block nach Tonhoehe neu verteilen (der Pool glaettet
+       sie sampleweise ~100 ms, damit bestehende Stimmen nicht springen). */
+    refresh_pans(eng, nV);
+
     for (s = 0; s < nSamples; s++) {
         float wet[PL_MAX_CHANNELS];
         float inSq = 0.0f, wetSq = 0.0f;
 
-        /* Input in den gemeinsamen FIFO laden. Fehlt ein Eingangskanal
-           (in[ch] == NULL, z.B. Mono-Quelle mit nur belegtem input_1), wird
-           Kanal 0 dupliziert -> beide Ausgaenge werden gespeist, danach
-           greift das Panning pro Stimme. */
+        /* Input in den gemeinsamen FIFO laden. Das Plugin ist MONO-INTERN:
+           audio-seitig wird AUSSCHLIESSLICH input_1 (Kanal 0) verarbeitet und
+           auf alle internen Kanaele dupliziert. Damit kann das Referenzsignal
+           auf input_2 (Kanal 1) NIE in den Ausgang gelangen (es ist reines
+           Steuersignal). Beide Ausgaenge werden gespeist und sind bei
+           spread=0 bit-identisch. */
         for (ch = 0; ch < nCh; ch++) {
-            const float* src = (in[ch] != NULL) ? in[ch] : in[0];
+            const float* src = (in[0] != NULL) ? in[0] : in[ch];
+            if (src == NULL)
+                continue;
             eng->inFIFO[ch][eng->fifoIdx] = src[s];
         }
 
@@ -494,8 +567,9 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             float norm;
 
             for (ch = 0; ch < nCh; ch++) {
-                const float* src = (in[ch] != NULL) ? in[ch] : in[0];
-                inSq += src[s] * src[s];
+                const float* src = (in[0] != NULL) ? in[0] : in[ch];
+                if (src != NULL)
+                    inSq += src[s] * src[s];
             }
             if (nCh > 0) inSq /= (float)nCh;
             for (ch = 0; ch < nCh; ch++)
@@ -527,8 +601,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
 
         /* Dry/Wet + Limiter + Ausgabe. */
         for (ch = 0; ch < nCh; ch++) {
-            const float* src = (in[ch] != NULL) ? in[ch] : in[0];
-            float dryIn = src[s];   /* Roh-Eingang VOR Output-Write sichern */
+            const float* src = (in[0] != NULL) ? in[0] : in[ch];
+            float dryIn = (src != NULL) ? src[s] : 0.0f; /* Roh-Eingang VOR Output-Write */
             float dry = 0.0f, x, a, gNeed;
 
             if (eng->dryBuf[ch] != NULL && eng->dryLen > 0)
@@ -547,6 +621,10 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 eng->limGain[ch] += (1.0f - eng->limGain[ch]) * eng->limRelCoef;
 
             x *= eng->limGain[ch];
+            /* Garantierte Grenze: Float-Rundung von gNeed kann minimal ueber
+               die Schwelle laufen -> hart begrenzen (|out| <= -0.3 dBFS). */
+            if (x >  eng->limThresh) x =  eng->limThresh;
+            if (x < -eng->limThresh) x = -eng->limThresh;
             if (!isfinite(x) || fabsf(x) < 1e-30f)
                 x = 0.0f;
 
@@ -642,6 +720,13 @@ float pl_poly_engine_voice_pan(const PL_PolyEngine* eng, int v, int ch)
         return 0.0f;
     vo = pl_voice_pool_get_voice((PL_VoicePool*)eng->pool, v);
     return (vo != NULL) ? vo->panGain[ch] : 0.0f;
+}
+
+float pl_poly_engine_voice_smoothed_factor(const PL_PolyEngine* eng, int v)
+{
+    if (eng == NULL)
+        return 1.0f;
+    return pl_voice_pool_get_smoothed_factor(eng->pool, v);
 }
 
 float pl_poly_engine_last_wet_rms(const PL_PolyEngine* eng)

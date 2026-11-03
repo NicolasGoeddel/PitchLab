@@ -46,6 +46,10 @@ extern "C" {
 /** Steal-/Release-Blende: 20 ms. */
 #define PL_STEAL_MS          ( 20.0f )
 
+/** Zeitkonstante der Pan-Positions-Glaettung: ~100 ms (kein Springen beim
+ *  Hinzukommen/Wegfallen eines Tons). */
+#define PL_PAN_SMOOTH_MS     ( 100.0f )
+
 /** Max. Kanaele (mono/stereo). */
 #ifndef PL_MAX_CHANNELS
 # define PL_MAX_CHANNELS     ( 2 )
@@ -76,7 +80,8 @@ typedef struct {
     float  apCoef;
     float  apX1[PL_MAX_CHANNELS];
     float  apY1[PL_MAX_CHANNELS];
-    float  panGain[PL_MAX_CHANNELS];        /* Stereo-Spread (konstant 1.0 bei mono) */
+    float  panGain[PL_MAX_CHANNELS];        /* geglaetteter Equal-Power-Pan (1.0 bei mono) */
+    float  panTargetGain[PL_MAX_CHANNELS];  /* Ziel-Pan (aus Tonhoehe) vor der Glaettung */
 } PL_Voice;
 
 typedef struct PL_VoicePool PL_VoicePool;
@@ -102,8 +107,19 @@ int  pl_voice_pool_get_max_voices(const PL_VoicePool* pool);
 /* Glide-Zeit (ms) an die Engine-Smoothing weiterreichen (Nicht-Audio-Pfad). */
 void pl_voice_pool_set_glide_ms(PL_VoicePool* pool, float ms);
 
-/* Stereo-Spread 0..1 (0 = alle mittig). Deterministisch, nur Pan-Gains. */
+/* Stereo-Spread 0..1 (0 = alle mittig). Deterministisch, nur Pan-Gains.
+ * Der Spread-Wert wird gespeichert; die eigentliche Positionsberechnung
+ * (nach Tonhoehe) erfolgt in der Poly-Engine pro Block. */
 void pl_voice_pool_set_spread(PL_VoicePool* pool, float spread01);
+
+/* Setzt die ZIEL-Pan-Position einer Stimme (-1 = links .. +1 = rechts).
+ * Die Engine berechnet die Position aus der Tonhoehe; der Pool glaettet sie
+ * per `tick` (~100 ms) und leitet die Equal-Power-Gains ab. */
+void pl_voice_pool_set_pan_position(PL_VoicePool* pool, int voice, float pos);
+
+/* Liefert den aktuell geglaetteten Faktor der Engine einer Stimme (Diagnose/
+ * Test: Nachweis, dass der Start sofort auf dem Zielwert steht). */
+float pl_voice_pool_get_smoothed_factor(const PL_VoicePool* pool, int voice);
 
 /* Note-On: Allokation nach (identische Note) -> frei -> quietest -> oldest.
  * Carrier (0) wird nie gestohlen. Rueckgabe: Stimmen-Index oder -1. */

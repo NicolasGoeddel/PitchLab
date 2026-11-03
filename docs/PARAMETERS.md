@@ -96,7 +96,7 @@ Die Engine-API (`sparta_pitchShift_*`) bleibt unverändert faktor-basiert.
 
 | Parameter | Format |
 |---|---|
-| `glideMs` | `20.0 ms` |
+| `glideMs` | `0.0 ms` / `80.0 ms` |
 | `a4` | `440.0 Hz` |
 | `bendRange` | `2 st` |
 
@@ -123,6 +123,25 @@ plug:pitchSemitones
 	lv2:minimum -24 ;
 	lv2:maximum 24 .
 ```
+
+## 4a. Glide: „Start sofort / Wechsel geglättet“
+
+`glideMs` reicht jetzt von **0 … 300 ms** (`0` = Glide aus). Die Glättung
+wirkt **nicht** beim Start einer Stimme, sondern nur bei Wechseln:
+
+| Fall | Verhalten |
+|---|---|
+| **Start einer frischen Stimme** (frei gewordene Stimme im Poly-Pool) | Faktor wird **sofort** per Engine-Snap (`sparta_pitchShift_resetFactor`) gesetzt. Die 85-ms-Warmup-**Amplituden**blende bleibt (klickfrei), beeinflusst aber die Tonhöhe **nicht**. |
+| **Legato-Wechsel** auf einer gehaltenen Stimme | Glide über `glideMs` |
+| **Stimmen-Steal** (neue Note übernimmt klingende Stimme) | Glide über `glideMs` |
+| **Referenz-/Detektions-Nachführung** | Glide über `glideMs` |
+| **`pitchSemitones`-Offset** während gehaltener Töne | Glide über `glideMs` |
+| `glideMs = 0` | durchgehend **keine** Glättung — sofortiger Sprung (auch Legato/Steal) |
+
+**Umsetzung:** In [`pl_voice_pool_note_on()`](../src/dsp/pl_voice_pool.c)
+wird nur im Zweig „freie Stimme“ `sparta_pitchShift_resetFactor()` aufgerufen;
+die Zweige „gleiche Note“ (Faktor-Update), „Steal“ und der Offset-/Referenz-
+Nachzug laufen unverändert über die Engine-Glättung.
 
 ## 5. Carrier-Level (`carrierLevel`) und Dry/Wet-Mixer
 
@@ -168,6 +187,50 @@ Wet-Gruppenlaufzeit** verzögert, damit Dry und Wet phasenrichtig stehen.
 > Der Dry-Ring ist daher auf die tatsächlichen **4224** dimensioniert (X1/X3);
 > die gemeldeten 3200 bleiben als Regressions-/Meldewert unverändert
 > (Latenz-Audit bleibt offen).
+
+---
+
+## 5a. Spread/Panning und Dual-Input
+
+### Panning nach Tonhöhe (`spread`)
+
+Die Pan-Position richtet sich nach der **Tonhöhe** der Stimme (nicht nach der
+Stimmen-ID). Maßgeblich ist der Halbton-Abstand
+`s = 12 · log2(factor)`; da alle Stimmen dasselbe Eingangssignal shiften, ist
+`s` ein direktes, musikalisches (gleichmäßiges) Tonhöhenmaß.
+
+- **`spread = 0 %`:** alle Stimmen mittig (`0.7071 / 0.7071`), L und R
+  **bit-identisch**.
+- **`spread = 100 %`:** tiefster klingender Ton ganz **links**, höchster ganz
+  **rechts**, dazwischen **linear in Halbtönen**:
+  `pos = 2·(s − s_min)/(s_max − s_min) − 1`, dann `pos·spread`,
+  Equal-Power: `L = cos((pos+1)·π/4)`, `R = sin((pos+1)·π/4)`.
+- **Zwischenwerte** skalieren die Auslenkung proportional.
+- **Nur eine klingende Stimme:** mittig (keine Spreizung).
+- **Carrier ist keine Ausnahme:** als tiefster Ton geht er nach links (ein
+  stummer Carrier über `carrierLevel = −60 dB` zählt nicht mit).
+- **Glättung** der Pan-Gains mit **τ ≈ 100 ms**: Beim Hinzukommen/Wegfallen
+  eines Tons springen die übrigen Stimmen nicht (der Akkord „wandert“ nicht).
+- **Mono-Ausgang (1 Kanal):** `spread` ohne Wirkung.
+- **Berechnung** pro Block in
+  [`refresh_pans()`](../src/dsp/pl_poly_engine.c); die Glättung läuft
+  sampleweise in [`pl_voice_pool_tick()`](../src/dsp/pl_voice_pool.c).
+
+### `input_2` ist ausschließlich Steuersignal
+
+Das Plugin ist **mono-intern**. Audio-seitig wird **nur `input_1` (Kanal 0)**
+verarbeitet und auf beide Ausgänge dupliziert. `input_2` (Kanal 1) dient
+ausschließlich der Referenz-Tonhöhenanalyse und kann **nie** im Ausgang
+erscheinen:
+
+- Poly-Pfad: [`pl_poly_engine_process()`](../src/dsp/pl_poly_engine.c) lädt
+  `inFIFO[ch] = in[0]` für alle internen Kanäle.
+- Codec-Pfad (FREE/MIDI_MONO): [`PluginProcessor.cpp`](../src/PluginProcessor.cpp)
+  speist nur `data[0]` als Eingang in alle Codec-Kanäle.
+- Der Hauptdetektor verarbeitet ebenfalls **nur `input_1`**.
+
+**Nur `input_2` belegt:** Da `input_1` still ist, ist der **Ausgang still**
+(kein Durchreichen, kein Rauschen).
 
 ---
 

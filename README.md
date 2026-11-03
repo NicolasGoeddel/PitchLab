@@ -32,7 +32,7 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 | Pitch | `pitchSemitones` | −24.0 … +24.0 Halbtöne | 0.0 | ja (engine-seitig geglättet 80 ms) |
 | Dry/Wet | `dryWet` | 0 … 100 % | 100 % | ja |
 | Spread | `spread` | 0 … 100 % | 35 % | ja |
-| Glide | `glideMs` | 20 … 300 ms | 80 | ja |
+| Glide | `glideMs` | 0 … 300 ms (0 = aus) | 80 | ja |
 | FFT Size | `fftSize` | 1024 / 2048 / 4096 / 8192 | 4096 | nein (Re-Init) |
 | Oversampling | `oversampling` | 4 / 8 | 4 | nein (Re-Init) |
 | A4 Reference | `a4` | 400 … 480 Hz | 440 | nein |
@@ -75,11 +75,19 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 - **`MIDI_POLY`:** Akkorde harmonisieren dasselbe Eingangssignal. `Max Voices`
   begrenzt die gleichzeitigen Stimmen (Carrier + Harmonien). `Voice Mix`
   bestimmt die Pegelnormierung; `AUTO_AGC` hält den Pegel konstant,
-  `SUM_1_OVER_N` ist kohärent pegelneutral. `Spread` regelt die Stereo-
-  Dekorrelation; bei `spread > 0` führen **beide** Ausgänge Signal, auch wenn
-  nur `input_1` belegt ist (Mono-Eingang wird auf beide Kanäle geführt, danach
-  greift das Panning pro Stimme). Bei `spread = 0` sind beide Ausgänge
-  bit-identisch.
+  `SUM_1_OVER_N` ist kohärent pegelneutral. `Spread` verteilt die Stimmen
+  **nach Tonhöhe** (nicht nach Stimmen-ID): `0 %` = alle mittig (L/R
+  bit-identisch), `100 %` = tiefster Ton ganz links, höchster ganz rechts,
+  linear in **Halbtönen**; die Pan-Positionen werden mit ~100 ms geglättet,
+  damit ein hinzukommender/wegfallender Ton die anderen Stimmen nicht
+  verschiebt. Bei Mono-Ausgang hat `Spread` keine Wirkung. Bei `spread > 0`
+  führen **beide** Ausgänge Signal, auch wenn nur `input_1` belegt ist.
+- **`Glide`:** `0 … 300 ms`, `0` = aus. **Start = sofort:** eine frische Note
+  auf einer frei gewordenen Stimme steht sofort auf ihrer Tonhöhe (Engine-Snap);
+  nur die 85-ms-Amplitudenblende blendet ein. **Wechsel = Glide:** Legato-
+  Wechsel, Voice-Stealing, Referenz-/Detektions-Nachführung und Änderungen des
+  `pitchSemitones`-Offsets während gehaltener Töne werden über `glideMs`
+  geglättet. Bei `glideMs = 0` gilt durchgehend sofortiger Sprung.
 - **`Carrier Level`:** eigener Pegel (−60 … +12 dB) für **Stimme 0 (Carrier)**
   im Wet-Mix; die Harmonien bleiben unberührt. Wirkt **nach** der Voice-Mix-
   Normalisierung. −60 dB = stumm (−inf).
@@ -108,11 +116,15 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 
 ## Dual-Input & Reference-Semantik
 
-Das Plugin bleibt **mono intern**, hat aber zwei Audio-Eingänge:
+Das Plugin ist **mono-intern**, hat aber zwei Audio-Eingänge:
 
-- `input_1` = **Hauptsignal** (wird harmonisiert / pitch-korrigiert).
-- `input_2` = **optionales Referenzsignal**. Ist es nicht belegt, verhält sich
-  alles exakt wie bisher (Eigenanalyse von `input_1`).
+- `input_1` = **Hauptsignal** (wird harmonisiert / pitch-korrigiert) — das
+  **einzige** audio-seitig verarbeitete Signal.
+- `input_2` = **optionales Referenzsignal**, **ausschließlich Steuersignal**.
+  Es kann **nie** im Ausgang erscheinen; ist nur `input_2` belegt (und
+  `input_1` still), ist der **Ausgang still** (kein Durchreichen). Ist
+  `input_2` nicht belegt, verhält sich alles wie bisher (Eigenanalyse von
+  `input_1`).
 
 Beide Eingänge werden als **monophon** angenommen. Priorität der
 Tonhöhenbestimmung: **1. MIDI-Noten** (falls anliegend) → **2. `input_2`-

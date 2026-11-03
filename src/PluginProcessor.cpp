@@ -125,7 +125,9 @@ namespace
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID{ "glideMs", 1 },
             "Glide",
-            juce::NormalisableRange<float>(20.0f, 300.0f, 1.0f),
+            /* 0 = Glide aus (sofortiger Sprung); Start neuer Stimmen ist
+               ohnehin immer sofort (Snap), siehe pl_voice_pool_note_on. */
+            juce::NormalisableRange<float>(0.0f, 300.0f, 1.0f),
             80.0f,
             juce::AudioParameterFloatAttributes()
                 .withStringFromValueFunction([](float v, int) {
@@ -637,22 +639,15 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         const int refActive = (refTrack != nullptr)
             ? pl_reference_track_update_activity(refTrack, c1, procN) : 0;
 
-        /* Hauptsignal: bei aktiver Referenz ausschliesslich input_1 (Kanal 0);
-           sonst wie bisher die Mono-Summe -> bit-gleiches Verhalten ohne
-           Referenz (Eigenanalyse von input_1). */
-        if (refActive) {
+        /* Hauptsignal: IMMER ausschliesslich input_1 (Kanal 0). input_2 ist
+           reines Steuersignal (Referenz) und darf weder in die Detection noch
+           (siehe Audio-Pfad) in den Ausgang gelangen. */
+        {
             const float* c0 = buffer.getReadPointer(0);
             for (int i = 0; i < procN; ++i)
                 monoScratch[(size_t)i] = c0[i];
-        } else {
-            const int nUse = juce::jmax(1, nIn);
-            for (int i = 0; i < procN; ++i) {
-                float sum = 0.0f;
-                for (int ch = 0; ch < nUse; ++ch)
-                    sum += buffer.getReadPointer(ch)[i];
-                monoScratch[(size_t)i] = sum / (float)nUse;
-            }
         }
+        (void)refActive;
 
         PL_PitchResult res;
         int framePos = procN;
@@ -828,22 +823,13 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
             float* segOut[2] = { nullptr, nullptr };
             int pos = 0;
 
-            /* Mono-Erkennung: nur ein Eingangskanal vorhanden ODER Kanal 1 im
-               Block still (nur input_1 belegt) -> als Mono behandeln. Die
-               Engine dupliziert dann Kanal 0 auf beide Ausgaenge, danach
-               greift das Panning pro Stimme. */
-            bool monoInput = (nIn <= 1);
-            if (!monoInput && totalOut > 1) {
-                const float* c1 = buffer.getReadPointer(1);
-                float peak = 0.0f;
-                for (int i = 0; i < nSamples; ++i) {
-                    const float a = (c1[i] < 0.0f) ? -c1[i] : c1[i];
-                    if (a > peak)
-                        peak = a;
-                }
-                if (peak < 1e-9f)
-                    monoInput = true;
-            }
+            /* Das Plugin ist MONO-INTERN: audio-seitig wird ausschliesslich
+               input_1 (Kanal 0) verarbeitet. input_2 (Kanal 1) ist reines
+               Steuersignal und darf NIE in den Ausgang gelangen (auch nicht,
+               wenn nur input_2 belegt ist -> Ausgang still). Die Engine
+               dupliziert Kanal 0 auf beide Ausgaenge; bei spread=0 sind beide
+               bit-identisch, bei spread>0 greift das Panning pro Stimme. */
+            const bool monoInput = true;
 
             auto processSeg = [&](int len) {
                 if (len <= 0)
@@ -889,22 +875,33 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
            Modus wird der Block an den Event-Offsets aufgeteilt. */
         float* const* data = buffer.getArrayOfWritePointers();
 
+        /* MONO-INTERN: nur input_1 (Kanal 0) wird verarbeitet und auf ALLE
+           Ausgangskanaele geschrieben (Eingangs-Duplikation). input_2 wird
+           nie verarbeitet -> nie hoerbar; bei nur belegtem input_2 ist der
+           Ausgang still. Beide Ausgaenge sind (bei gleichem Signal) identisch. */
+        const int nSeg = juce::jmax(nIn, nOut);
+        float* segIn[2]  = { nullptr, nullptr };
+        float* segOut[2] = { nullptr, nullptr };
+
+        auto runSeg = [&](int pos, int len) {
+            if (len <= 0 || data[0] == nullptr)
+                return;
+            for (int ch = 0; ch < nSeg; ++ch) {
+                segIn[ch]  = data[0] + pos;   /* nur input_1 */
+                segOut[ch] = data[ch] + pos;
+            }
+            pitch_shifter_process(hPS,
+                (const float* const*)segIn, segOut, nSeg, nOut, len);
+        };
+
         if (midiMono && nInEvents > 0) {
-            const int nSeg = juce::jmax(nIn, nOut);
-            float* segIn[2]  = { nullptr, nullptr };
-            float* segOut[2] = { nullptr, nullptr };
             int pos = 0;
 
             for (int e = 0; e < nInEvents; ++e) {
                 const int off = juce::jlimit(0, juce::jmax(0, nSamples - 1),
                                              inEvents[e].sampleOffset);
                 if (off > pos) {
-                    for (int ch = 0; ch < nSeg; ++ch) {
-                        segIn[ch]  = data[ch] + pos;
-                        segOut[ch] = data[ch] + pos;
-                    }
-                    pitch_shifter_process(hPS,
-                        (const float* const*)segIn, segOut, nIn, nOut, off - pos);
+                    runSeg(pos, off - pos);
                     pos = off;
                 }
                 pl_factor_resolver_handleEvent(resolver, &inEvents[e]);
@@ -914,16 +911,10 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                         readPitchSemitones(parameters)));
             }
 
-            if (pos < nSamples) {
-                for (int ch = 0; ch < nSeg; ++ch) {
-                    segIn[ch]  = data[ch] + pos;
-                    segOut[ch] = data[ch] + pos;
-                }
-                pitch_shifter_process(hPS,
-                    (const float* const*)segIn, segOut, nIn, nOut, nSamples - pos);
-            }
+            if (pos < nSamples)
+                runSeg(pos, nSamples - pos);
         } else {
-            pitch_shifter_process(hPS, data, data, nIn, nOut, nSamples);
+            runSeg(0, nSamples);
         }
     }
 

@@ -438,16 +438,18 @@ static void test_p5(void)
 /* ------------------------------------------------------------------ */
 static long first_onset(const float* x, long n)
 {
-    long i;
+    /* Gruppenlaufzeit = Lage des Impulsantwort-PEAKS. Ein "erster Ausschlag"
+       ist nicht belastbar: bei Pitch-Faktor != 1 erzeugt der Phasen-Vocoder
+       ein legitimes Pre-Ringing (die Start-Snap setzt den Faktor sofort),
+       das frueher erst durch das Glide-von-1.0 verdeckt war. Der Peak liegt
+       unabhaengig davon exakt auf der tatsaechlichen Latenz. */
+    long i, best = -1;
     double pk = 0.0;
-    for (i = 0; i < n; i++)
-        if (fabs((double)x[i]) > pk) pk = fabs((double)x[i]);
-    /* Relativer Schwellwert (-40 dBFS zum Peak): robuster als ein absoluter
-       Wert, da FFT/OLA-Energie den ersten Nulldurchgang exakt nicht definiert. */
-    for (i = 0; i < n; i++)
-        if (fabs((double)x[i]) > 0.01 * pk)
-            return i;
-    return -1;
+    for (i = 0; i < n; i++) {
+        double a = fabs((double)x[i]);
+        if (a > pk) { pk = a; best = i; }
+    }
+    return best;
 }
 
 static float impulse(void* ctx, long t)

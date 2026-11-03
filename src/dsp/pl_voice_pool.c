@@ -23,6 +23,7 @@ struct PL_VoicePool {
     int    osamp;                  /* Engine-Oversampling (Default 4) */
     float  glideMs;
     float  spread;
+    float  panCoef;                /* 1-Pol-Koeffizient der Pan-Glaettung */
     unsigned long long orderCounter;
     PL_Voice voices[PL_MAX_VOICES];
 };
@@ -41,31 +42,34 @@ static float ap_coef_for(int voice)
     return 0.22f + 0.06f * (float)(voice - 1);
 }
 
-/* Stereo-Pan-Gains aus Spread und Stimmen-ID. Carrier mittig. */
-static void recalc_pan(PL_VoicePool* pool)
+/* Equal-Power-Pan-Gains einer Position pos in [-1,1] (nur stereo). */
+static void pan_gains_from_pos(const PL_VoicePool* pool, float pos,
+                               float out[PL_MAX_CHANNELS])
 {
-    int v;
-    const int denom = (pool->maxVoices > 2) ? (pool->maxVoices - 2) : 1;
+    int ch;
+    if (pool->nChannels < 2) {
+        for (ch = 0; ch < PL_MAX_CHANNELS; ch++)
+            out[ch] = 1.0f;
+        return;
+    }
+    if (pos < -1.0f) pos = -1.0f;
+    if (pos >  1.0f) pos =  1.0f;
+    {
+        const float ang = (pos + 1.0f) * 0.78539816f; /* (pos+1)*pi/4 */
+        out[0] = cosf(ang);
+        out[1] = sinf(ang);
+    }
+}
 
+/* Setzt alle Stimmen mittig (Ausgangszustand). */
+static void pan_center_all(PL_VoicePool* pool)
+{
+    int v, ch;
     for (v = 0; v < PL_MAX_VOICES; v++) {
         PL_Voice* vo = &pool->voices[v];
-        int ch;
-        if (pool->nChannels < 2) {
-            for (ch = 0; ch < PL_MAX_CHANNELS; ch++)
-                vo->panGain[ch] = 1.0f;
-            continue;
-        }
-        if (v == 0) {
-            /* Carrier zentriert, Equal-Power */
-            vo->panGain[0] = 0.70710678f;
-            vo->panGain[1] = 0.70710678f;
-        } else {
-            float pos = (float)(v - 1) / (float)denom * 2.0f - 1.0f; /* -1..1 */
-            float ang;
-            pos *= pool->spread;
-            ang = (pos + 1.0f) * 0.78539816f; /* (pos+1)*pi/4 */
-            vo->panGain[0] = cosf(ang);
-            vo->panGain[1] = sinf(ang);
+        for (ch = 0; ch < PL_MAX_CHANNELS; ch++) {
+            vo->panGain[ch]       = (pool->nChannels < 2) ? 1.0f : 0.70710678f;
+            vo->panTargetGain[ch] = (pool->nChannels < 2) ? 1.0f : 0.70710678f;
         }
     }
 }
@@ -89,6 +93,7 @@ PL_VoicePool* pl_voice_pool_create(void)
     pool->osamp      = PL_POLY_OSAMP;
     pool->glideMs    = 80.0f;
     pool->spread     = 0.0f;
+    pool->panCoef    = 0.0f;
     pool->orderCounter = 0;
 
     for (v = 0; v < PL_MAX_VOICES; v++) {
@@ -103,7 +108,7 @@ PL_VoicePool* pl_voice_pool_create(void)
         vo->startOrder = 0;
         vo->apCoef = ap_coef_for(v);
     }
-    recalc_pan(pool);
+    pan_center_all(pool);
     return pool;
 }
 
@@ -133,6 +138,10 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
     pool->sampleRate = (sampleRate > 0.0) ? sampleRate : 48000.0;
     pool->nChannels  = nChannels;
 
+    /* Zeitkonstante der Pan-Glaettung (~100 ms) als 1-Pol-Koeffizient pro Sample. */
+    pool->panCoef = (float)(1.0 - exp(-1.0 /
+                    ((double)PL_PAN_SMOOTH_MS * 0.001 * pool->sampleRate)));
+
     for (v = 0; v < PL_MAX_VOICES; v++) {
         PL_Voice* vo = &pool->voices[v];
 
@@ -160,7 +169,7 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
     }
 
     pl_voice_pool_reset(pool);
-    recalc_pan(pool);
+    pan_center_all(pool);
 }
 
 void pl_voice_pool_set_engine_config(PL_VoicePool* pool, int fftSize, int osamp)
@@ -200,6 +209,7 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
     pool->voices[0].gain = 1.0f;
     pool->voices[0].state = PL_VOICE_ACTIVE;
     pool->orderCounter = 0;
+    pan_center_all(pool);
 }
 
 void pl_voice_pool_set_max_voices(PL_VoicePool* pool, int maxVoices)
@@ -209,7 +219,8 @@ void pl_voice_pool_set_max_voices(PL_VoicePool* pool, int maxVoices)
     if (maxVoices < 1) maxVoices = 1;
     if (maxVoices > PL_MAX_VOICES) maxVoices = PL_MAX_VOICES;
     pool->maxVoices = maxVoices;
-    recalc_pan(pool);
+    /* Pan-Positionen werden nach Tonhoehe in der Poly-Engine berechnet;
+       hier ist kein Neuverteilen noetig. */
 }
 
 int pl_voice_pool_get_max_voices(const PL_VoicePool* pool)
@@ -238,7 +249,27 @@ void pl_voice_pool_set_spread(PL_VoicePool* pool, float spread01)
     if (spread01 < 0.0f) spread01 = 0.0f;
     if (spread01 > 1.0f) spread01 = 1.0f;
     pool->spread = spread01;
-    recalc_pan(pool);
+    /* Positionsberechnung erfolgt in der Poly-Engine pro Block (nach Tonhoehe). */
+}
+
+void pl_voice_pool_set_pan_position(PL_VoicePool* pool, int voice, float pos)
+{
+    float g[PL_MAX_CHANNELS];
+    int ch;
+    if (pool == NULL || voice < 0 || voice >= PL_MAX_VOICES)
+        return;
+    pan_gains_from_pos(pool, pos, g);
+    for (ch = 0; ch < PL_MAX_CHANNELS; ch++)
+        pool->voices[voice].panTargetGain[ch] = g[ch];
+}
+
+float pl_voice_pool_get_smoothed_factor(const PL_VoicePool* pool, int voice)
+{
+    if (pool == NULL || voice < 0 || voice >= PL_MAX_VOICES)
+        return 1.0f;
+    if (pool->voices[voice].engine == NULL)
+        return 1.0f;
+    return sparta_pitchShift_getSmoothedFactor(pool->voices[voice].engine);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -287,6 +318,12 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
         memset(vo->apX1, 0, sizeof(vo->apX1));
         memset(vo->apY1, 0, sizeof(vo->apY1));
         vo->startOrder = ++pool->orderCounter;
+        /* Start = sofort: Faktor-Snap, damit die Engine NICHT vom zuletzt
+           gueltigen Faktor auf den Zielwert gleitet. Nur die Amplitude
+           (85-ms-Warmup) blendet ein, die Tonhoehe steht sofort. Wechsel
+           (Legato/Steal/Offset) laufen weiterhin ueber die Engine-Glaettung. */
+        if (vo->engine != NULL)
+            sparta_pitchShift_resetFactor(vo->engine, factor);
         return freeV;
     }
 
@@ -367,9 +404,23 @@ void pl_voice_pool_set_voice_factor(PL_VoicePool* pool, int voice, float factor)
 
 void pl_voice_pool_tick(PL_VoicePool* pool)
 {
-    int v;
+    int v, ch;
     if (pool == NULL)
         return;
+
+    /* Pan-Positionen per 1-Pol (~100 ms) glaetten -> kein Springen der anderen
+       Stimmen, wenn eine Stimme hinzukommt oder wegfaellt. */
+    for (v = 0; v < PL_MAX_VOICES; v++) {
+        PL_Voice* vo = &pool->voices[v];
+        if (pool->nChannels < 2) {
+            for (ch = 0; ch < PL_MAX_CHANNELS; ch++)
+                vo->panGain[ch] = 1.0f;
+        } else {
+            for (ch = 0; ch < PL_MAX_CHANNELS; ch++)
+                vo->panGain[ch] += pool->panCoef
+                                  * (vo->panTargetGain[ch] - vo->panGain[ch]);
+        }
+    }
 
     /* Carrier bleibt immer voll aktiv. */
     pool->voices[0].gain = 1.0f;
