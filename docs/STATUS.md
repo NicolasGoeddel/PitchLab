@@ -1,7 +1,7 @@
 # PitchLab — Status P0–P8
 
 **Datum:** 2026-11-03
-**Aktuelle Version:** **0.10.1** (Release Candidate; Details siehe unten „Release 0.10.1“)
+**Aktuelle Version:** **0.10.2** (Release Candidate; Details siehe unten „Release 0.10.2“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Spezifikation:** `../docs/standalone_pitch_plugin_spec.md`
@@ -1184,3 +1184,32 @@ die Note→Faktor-Abbildung bzw. den Clamp **ohne** Detection über den
 Snap-A4-Rückfall. Da dieser Rückfall die Ursache des Attack-Bugs war, nutzen
 diese Tests jetzt den detektionsunabhängigen `Fixed A4`-Modus (Default
 `fixedReferenceNote=69`); die geprüften Erwartungswerte sind unverändert.
+
+---
+
+## Release 0.10.2 — Attack-Snap, Stummschaltung, Fixed-Referenznote  ✅
+
+Version auf **0.10.2** gesetzt (1.0.0 erst nach Hörtest + Abnahme). Dieser
+Release ist ein reiner Versions-/Doku-/Artefakt-Release nach den drei
+Verhaltenskorrekturen der vorherigen Runde; Signalverarbeitung, Parameter und
+Verhalten werden gegenüber 0.10.1 **nicht** verändert. Changelog und Details:
+[`RELEASE.md`](RELEASE.md) → „Änderungen 0.10.2“.
+
+### Die drei Korrekturen (Kurzfassung)
+
+1. **Attack-Snap:** `Snap to Note` hält bei ungültiger f0 den letzten gültigen
+   Faktor (kein A4-Ersatz, kein Clamp-Artefakt beim Attack); der
+   Attack-Übergang erfolgt ohne Glättung, Oktavschutz über 3 Frames,
+   Detektor-Fast-Attack.
+2. **Stummschaltung:** ohne gehaltene Note in `MIDI_MONO`/`MIDI_POLY` stumm
+   (10-ms-Fade, Sustain berücksichtigt); `FREE` unverändert, Latenz
+   unverändert.
+3. **`fixedReferenceNote`:** neuer Parameter (0–127, Default 69 = A4, Anzeige
+   „A4 (69)“); `Fixed A4`-Formel nutzt die Referenznote.
+
+### Version & Artefakte (0.10.2)
+
+Version konsistent: `CMakeLists.txt` (`project VERSION 0.10.2`),
+`moduleinfo.json` (0.10.2), LV2 `doap:revision` (0.10.2), UI-Versionszeile
+(`JucePlugin_VersionString` → „Ver 0.10.2“). Konkrete Größen und SHA-256 der
+Artefakte stehen in [`../dist/SHA256SUMS`](../dist/SHA256SUMS).

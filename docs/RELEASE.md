@@ -1,16 +1,42 @@
 # PitchLab — Release-Vorbereitung (P8)
 
 **Datum:** 2026-11-03
-**Aktuelle Version:** **0.10.1** (Release Candidate)
+**Aktuelle Version:** **0.10.2** (Release Candidate)
 **Zielversion:** 1.0.0 — **erst nach vollständiger Abnahme** (siehe Checkliste)
 **Referenz:** [`../docs/standalone_pitch_plugin_spec.md`](../../docs/standalone_pitch_plugin_spec.md) (Phase 7)
 
-> **Wichtig:** Diese Version ist **bewusst 0.10.1, nicht 1.0.0**. Über 1.0.0
+> **Wichtig:** Diese Version ist **bewusst 0.10.2, nicht 1.0.0**. Über 1.0.0
 > entscheidet der Hörtest des Nutzers sowie das Bestehen der unten stehenden
 > Abnahmekriterien. Die Versionsnummer wird an genau einer Stelle gepflegt
 > (`project(... VERSION ...)` in [`CMakeLists.txt`](../CMakeLists.txt:9)); sie
 > erscheint automatisch in `moduleinfo.json`, im LV2-`doap:revision`, in
 > `JucePlugin_VersionString` und damit in der UI-Versionszeile.
+
+## Änderungen 0.10.2
+
+Diese Version fasst die drei **Verhaltenskorrekturen** der letzten Runde
+zusammen (Attack-Snap, Stummschaltung, Fixed-Referenznote). Sie ändert die
+Pitch-Shift-Algorithmik ([`sparta_pitch_shift.c`](../src/dsp/sparta_pitch_shift.c),
+[`pitch_shifter_codec.c`](../src/dsp/pitch_shifter_codec.c)) **nicht**; der
+A/B-Null-Test bleibt bit-identisch.
+
+1. **Snap to Note hält bei ungültiger f0 den letzten gültigen Faktor.** Kein
+   Rückfall auf A4, kein Clamp-Artefakt beim Attack (der frühere
+   `f_note / A4`-Clamp auf 0.25 entfällt). Der Attack-Übergang erfolgt **ohne
+   Glättung** (erster gültiger Faktor wird sofort per Engine-Snap gesetzt);
+   ein Sprung > ~11 Halbtöne wird erst nach **3 bestätigenden Frames**
+   übernommen (Oktav-/Ausreißerschutz); der Detektor hat einen
+   **Fast-Attack** (Median-/Oktav-Kontinuität und 25-ms-Glättung werden beim
+   ersten voiced-Frame nach unvoiced umgangen).
+2. **Stummschaltung ohne gehaltene Note** in `MIDI_MONO`/`MIDI_POLY`: ohne
+   klingende Note ist der Ausgang stumm (klickfreier 10-ms-Fade); das
+   **Sustain-Pedal (CC64)** wird berücksichtigt. `FREE` bleibt immer hörbar;
+   reine Amplituden-Multiplikation, **Latenz unverändert**.
+3. **Neuer Parameter `fixedReferenceNote`** (MIDI 0–127, Default `69` = A4,
+   Anzeige z. B. `A4 (69)`). Formel im `Fixed A4`-Modus:
+   `factor = (440/a4) · 2^((note+bend − fixedReferenceNote)/12)`. Mit Default
+   69 identisch zum bisherigen Verhalten; `a4` bleibt für abweichende
+   Stimmungen.
 
 ## Änderungen 0.10.1
 
@@ -66,7 +92,7 @@ Folgendes relevant:
 
 ---
 
-## 1. Release-Artefakte (Build 0.10.1, Produktion)
+## 1. Release-Artefakte (Build 0.10.2, Produktion)
 
 Build:
 ```sh
