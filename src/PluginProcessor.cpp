@@ -4,6 +4,7 @@
 
 #include "PluginProcessor.h"
 #include "gui/PluginEditor.h"
+#include "dsp/pl_carrier_gain.h"
 
 namespace
 {
@@ -1035,8 +1036,21 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
             gateOpen = (resolver != nullptr)
                 && (pl_factor_resolver_getActiveNote(resolver) >= 0);
         pl_output_gate_set_open(outGate, gateOpen);
+
+        /* Regressions-Fix R1: Im Monopfad (FREE/MIDI_MONO) IST der Ausgang der
+           Carrier; hier wird `carrierLevel` als Ausgangsverstaerkung angewandt.
+           Im Poly-Pfad skaliert bereits die Engine ausschliesslich Stimme 0,
+           daher dort 1.0 (keine Doppelanwendung). */
+        float carrierGain = 1.0f;
+        if (!polyMode) {
+            float carrierDb = 0.0f;
+            if (auto* p = parameters.getRawParameterValue("carrierLevel"))
+                carrierDb = p->load();
+            carrierGain = pl_carrier_gain_db_to_linear(carrierDb);
+        }
+
         for (int s = 0; s < nSamples; ++s) {
-            const float g = pl_output_gate_next(outGate);
+            const float g = pl_output_gate_next(outGate) * carrierGain;
             for (int ch = 0; ch < totalOut; ++ch)
                 buffer.getWritePointer(ch)[s] *= g;
         }

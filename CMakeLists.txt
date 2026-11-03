@@ -46,6 +46,7 @@ add_library(pl_dsp STATIC
     src/dsp/pl_poly_engine.c
     src/dsp/pl_poly_swap.c
     src/dsp/pl_output_gate.c
+    src/dsp/pl_carrier_gain.c
     third_party/kissfft/kiss_fft.c
     third_party/kissfft/kiss_fftr.c
     third_party/md_malloc/md_malloc.c
