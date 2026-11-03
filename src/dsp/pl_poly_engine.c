@@ -20,6 +20,10 @@
 #define PL_LIMIT_DB        ( -0.3f )
 #define PL_SQRT2           ( 1.41421356f )
 
+/* Oktav-/Ausreisser-Schutz der Detection (identisch zum FactorResolver). */
+#define PL_POLY_OCTAVE_JUMP_SEMIS   ( 11.0f )
+#define PL_POLY_JUMP_CONFIRM_FRAMES ( 3 )
+
 struct PL_PolyEngine {
     PL_VoicePool* pool;
     double sampleRate;
@@ -42,8 +46,13 @@ struct PL_PolyEngine {
     float  spread;
     int    refMode;
     float  a4;
+    int    fixedReferenceNote; /* Fixed-Modus: Referenz-Note (Default 69) */
     float  detF0;
     int    detVoiced;
+    float  heldDetF0;          /* zuletzt akzeptierte plausible f0 */
+    int    heldDetValid;
+    int    detOctPend;         /* Bestaetigungszaehler Oktavsprung */
+    int    attackSnap;         /* 1 = naechster Block: Faktor sofort setzen */
     float  glideMs;
     float  pitchOffsetSemis; /* globaler Halbton-Offset (Carrier + Harmonien) */
     float  carrierGain;      /* linearer Pegel der Stimme 0 (carrierLevel) */
@@ -108,11 +117,17 @@ static float note_factor(const PL_PolyEngine* eng, int note)
 
     switch (eng->refMode) {
         case PL_POLY_REF_SNAP_TO_NOTE: {
-            /* Hard-Tune: Ziel-Note exakt treffen (Intonation wird verworfen). */
-            double refF = (eng->detVoiced && eng->detF0 > 0.0f)
-                          ? (double)eng->detF0 : (double)eng->a4;
-            double fn = 440.0 * exp2(((double)note - 69.0) / 12.0);
-            f = fn / refF;
+            /* Hard-Tune: Ziel-Note exakt treffen (Intonation wird verworfen).
+             * Ohne gueltige/plausible f0 wird KEIN Faktor aus dem A4-Bezug
+             * (bzw. einem Clamp) gebildet -> neutral 1.0. Der Attack bleibt
+             * damit auf der gehaltenen Tonhoehe statt "von ganz tief unten"
+             * zu starten. */
+            if (eng->detVoiced && eng->detF0 > 0.0f) {
+                double fn = 440.0 * exp2(((double)note - 69.0) / 12.0);
+                f = fn / (double)eng->detF0;
+            } else {
+                f = 1.0; /* Hold/neutral: keine ungueltige f0, kein Clamp */
+            }
             break;
         }
         case PL_POLY_REF_FOLLOW_REFERENCE:
@@ -131,8 +146,10 @@ static float note_factor(const PL_PolyEngine* eng, int note)
         }
         case PL_POLY_REF_FIXED_A4:
         default:
+            /* Referenz-Note einstellbar (Default 69 = A4 -> bisheriges
+             * Verhalten). Unabhaengig von der Detection. */
             f = (440.0 / (double)(eng->a4 > 0.0f ? eng->a4 : 440.0f))
-                * exp2(((double)note - 69.0) / 12.0);
+                * exp2(((double)note - (double)eng->fixedReferenceNote) / 12.0);
             break;
     }
 
@@ -257,8 +274,13 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->spread = 0.0f;
     eng->refMode = PL_POLY_REF_FOLLOW_INPUT;
     eng->a4 = 440.0f;
+    eng->fixedReferenceNote = 69;   /* A4 */
     eng->detF0 = 0.0f;
     eng->detVoiced = 0;
+    eng->heldDetF0 = 0.0f;
+    eng->heldDetValid = 0;
+    eng->detOctPend = 0;
+    eng->attackSnap = 0;
     eng->glideMs = 80.0f;
     eng->pitchOffsetSemis = 0.0f;
     eng->carrierGain = 1.0f;   /* 0 dB */
@@ -333,6 +355,8 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     memset(eng->inFIFO, 0, sizeof(eng->inFIFO));
     memset(eng->voiceFrame, 0, sizeof(eng->voiceFrame));
     eng->fifoIdx = 0;
+    /* Der Detection-Zustand (f0/voiced) bleibt ueber einen Reset erhalten:
+       Reset ist ein Audio-Neustart, kein neuer Analyse-Bezug. */
     eng->agcGain = 1.0f;
     eng->inRmsSlow = 0.0f;
     eng->wetRmsSlow = 0.0f;
@@ -396,12 +420,51 @@ void pl_poly_engine_set_a4(PL_PolyEngine* eng, float a4Hz)
         eng->a4 = a4Hz;
 }
 
+void pl_poly_engine_set_fixed_reference_note(PL_PolyEngine* eng, int note)
+{
+    if (eng == NULL)
+        return;
+    if (note < 0)   note = 0;
+    if (note > 127) note = 127;
+    eng->fixedReferenceNote = note;
+}
+
 void pl_poly_engine_set_detected_f0(PL_PolyEngine* eng, float f0, int voiced)
 {
     if (eng == NULL)
         return;
+
+    /* Unvoiced / ungueltig: letzten Zustand halten (kein Clamp-Faktor). */
+    if (!voiced || !isfinite(f0) || f0 <= 0.0f) {
+        eng->detVoiced = 0;
+        eng->detF0 = 0.0f;
+        eng->detOctPend = 0;
+        return;
+    }
+
+    /* Oktav-/Ausreisser-Schutz: Sprung > ~1 Oktave erst nach mehreren
+     * Frames uebernehmen. Ein einzelner Falsch-Frame aendert den Faktor so
+     * nicht (A4-Kriterium). */
+    if (eng->heldDetValid && eng->heldDetF0 > 0.0f) {
+        double semis = 12.0 * log2((double)f0 / (double)eng->heldDetF0);
+        if (fabs(semis) > (double)PL_POLY_OCTAVE_JUMP_SEMIS) {
+            eng->detOctPend++;
+            if (eng->detOctPend < PL_POLY_JUMP_CONFIRM_FRAMES) {
+                return; /* verwerfen, bisherige f0 bleibt aktiv */
+            }
+        }
+    }
+
+    /* Uebergang unvoiced -> voiced (Attack): naechster Block setzt die
+     * Faktoren sofort (Snap), nicht ueber die Glide. */
+    if (!eng->detVoiced)
+        eng->attackSnap = 1;
+
+    eng->heldDetF0 = f0;
+    eng->heldDetValid = 1;
+    eng->detOctPend = 0;
     eng->detF0 = f0;
-    eng->detVoiced = voiced ? 1 : 0;
+    eng->detVoiced = 1;
 }
 
 void pl_poly_engine_set_glide_ms(PL_PolyEngine* eng, float ms)
@@ -504,15 +567,32 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             carrier->factor = offset_factor(eng);
     }
 
-    /* Faktoren der klingenden Stimmen nachziehen (RELATIVE_INPUT-Tracking). */
-    for (v = 1; v < nV; v++) {
-        PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
-        if (vo == NULL)
-            continue;
-        if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING)
-            pl_voice_pool_set_voice_factor(eng->pool, v, note_factor(eng, vo->note));
-        else if (vo->state == PL_VOICE_STEALING && vo->pendingNote >= 0)
-            vo->pendingFactor = note_factor(eng, vo->pendingNote);
+    /* Faktoren der klingenden Stimmen nachziehen (Tracking). Ohne gueltige
+     * Detection wird der Faktor GEHALTEN (kein Neuberechnen aus A4/Clamp).
+     * Im Fixed-Modus (detektionsunabhaengig) immer aktualisieren. */
+    {
+        const int detOk = eng->detVoiced
+            || (eng->refMode == PL_POLY_REF_FIXED_A4);
+        for (v = 1; v < nV; v++) {
+            PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
+            if (vo == NULL)
+                continue;
+            if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING) {
+                if (eng->attackSnap) {
+                    /* Attack (unvoiced -> voiced): Faktor SOFORT setzen (Snap),
+                       damit die Glide nicht von unten hochfaehrt. */
+                    pl_voice_pool_snap_voice_factor(eng->pool, v,
+                                                    note_factor(eng, vo->note));
+                } else if (detOk) {
+                    pl_voice_pool_set_voice_factor(eng->pool, v,
+                                                   note_factor(eng, vo->note));
+                }
+            } else if (vo->state == PL_VOICE_STEALING && vo->pendingNote >= 0) {
+                vo->pendingFactor = note_factor(eng, vo->pendingNote);
+            }
+        }
+        if (eng->attackSnap)
+            eng->attackSnap = 0;
     }
 
     /* Pan-Positionen pro Block nach Tonhoehe neu verteilen (der Pool glaettet

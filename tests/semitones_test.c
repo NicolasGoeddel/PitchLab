@@ -83,8 +83,11 @@ static void test_j4(void)
     float f69, f57, off69, off57, offNeg;
     char detail[240];
 
+    /* Fixed-Modus (detektionsunabhaengig) statt Snap ohne f0: die
+     * Snap-Semantik bildet ohne gueltige f0 keinen Faktor mehr aus A4
+     * (Hold), daher prueft dieser Test die Halbton-Umrechnung im Fixed-Modus. */
     pl_factor_resolver_setSource(r, PL_SRC_MIDI_MONO);
-    pl_factor_resolver_setReference(r, PL_REF_SNAP_TO_NOTE);
+    pl_factor_resolver_setReference(r, PL_REF_FIXED_A4);
     pl_factor_resolver_reset(r);
 
     e.sampleOffset = 0; e.channel = 1; e.velocity = 100; e.value = 0;

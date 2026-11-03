@@ -64,7 +64,9 @@ static PL_FactorResolver* make_resolver(int source, int ref, float a4)
 /* ------------------------------------------------------------------ */
 static void test_i1(void)
 {
-    PL_FactorResolver* r = make_resolver(PL_SRC_MIDI_MONO, PL_REF_SNAP_TO_NOTE, 440.0f);
+    /* Detektionsunabhaengige Note->Faktor-Abbildung im Fixed-Modus
+       (Snap ohne gueltige f0 haelt jetzt den Faktor, siehe Attack-Fix). */
+    PL_FactorResolver* r = make_resolver(PL_SRC_MIDI_MONO, PL_REF_FIXED_A4, 440.0f);
     PL_MidiInEvent e;
     float f69, f81, f57;
     char detail[200];
@@ -305,7 +307,10 @@ static void test_i5(void)
 /* ------------------------------------------------------------------ */
 static void test_i6(void)
 {
-    PL_FactorResolver* r = make_resolver(PL_SRC_MIDI_MONO, PL_REF_SNAP_TO_NOTE, 440.0f);
+    /* Angepasst an die neue Snap-Semantik (kein A4-Fallback mehr): die
+     * Clamp-Grenzen 4.0/0.25 werden hier detektionsunabhaengig ueber den
+     * Fixed-Modus geprueft (mit Default fixedReferenceNote=69). */
+    PL_FactorResolver* r = make_resolver(PL_SRC_MIDI_MONO, PL_REF_FIXED_A4, 440.0f);
     PL_MidiInEvent e;
     float hi, lo;
     void* hPS = NULL;
@@ -343,7 +348,7 @@ static void test_i6(void)
 /* ------------------------------------------------------------------ */
 static void test_i7(void)
 {
-    PL_FactorResolver* r = make_resolver(PL_SRC_MIDI_MONO, PL_REF_SNAP_TO_NOTE, 440.0f);
+    PL_FactorResolver* r = make_resolver(PL_SRC_MIDI_MONO, PL_REF_FIXED_A4, 440.0f);
     PL_MidiInEvent ev[2];
     float traj[128];
     float cur;

@@ -26,6 +26,12 @@
 
 #define PL_FR_MAX_HELD ( 16 )
 
+/* Plausibilitaet: ein Sprung von mehr als ~einer Oktave (11 Halbtoene)
+ * gegenueber der zuletzt akzeptierten f0 gilt erst nach mehreren Frames als
+ * echt (Attack-/Oktavfehler-Schutz). */
+#define PL_FR_OCTAVE_JUMP_SEMIS    ( 11.0f )
+#define PL_FR_JUMP_CONFIRM_FRAMES  ( 3 )
+
 struct PL_FactorResolver {
     int   source;       /* PL_PitchSource */
     int   reference;    /* PL_PitchReference */
@@ -43,6 +49,13 @@ struct PL_FactorResolver {
 
     float f0;           /* erkannte Eingangs-f0 (Hz) */
     int   f0Valid;      /* 1 = gueltig */
+
+    /* Zuletzt akzeptierte (plausible) f0 als Bezug fuer den Oktavschutz. */
+    float heldF0;
+    int   heldF0Valid;
+    int   octPend;      /* Bestaetigungszaehler eines grossen Sprungs */
+
+    int   fixedReferenceNote; /* P3: Referenz-Note des Fixed-Modus (Default 69) */
 
     float refFactor;    /* gehaltener Referenzfaktor f0_ref/f0_main */
     int   refIndicated; /* 1 = seit reset mind. einmal gueltige Referenz */
@@ -151,17 +164,25 @@ static void pl_fr_resolve(PL_FactorResolver* r)
 
         if (r->reference == PL_REF_SNAP_TO_NOTE) {
             /* Hard-Tune: Ziel-Note exakt treffen -> Intonation wird verworfen.
-             * Ohne gueltige Eingangs-f0 Rueckfall auf den A4-Bezug (entspricht
-             * dem alten ABSOLUTE-Verhalten, damit alte States/Noten ohne
-             * Detection weiter funktionieren). */
-            const double a4 = (r->a4 > 1.0f) ? (double)r->a4 : 440.0;
-            const double fNote = a4 * pow(2.0, (eff - 69.0) / 12.0);
-            const double fInput = (r->f0Valid && r->f0 > 0.0f) ? (double)r->f0 : a4;
-            t = (float)(fNote / fInput);
+             * WICHTIG: Ohne gueltige/plausible Eingangs-f0 wird NICHTS neu
+             * berechnet (Hold) - der zuletzt gueltige Faktor bleibt stehen.
+             * So entsteht nie ein Faktor, der nur aus einem Clamping resultiert
+             * (Ursache des "von ganz tief unten"-Attacks). */
+            if (!r->f0Valid || !(r->f0 > 0.0f)) {
+                return; /* Hold */
+            }
+            {
+                const double a4 = (r->a4 > 1.0f) ? (double)r->a4 : 440.0;
+                const double fNote = a4 * pow(2.0, (eff - 69.0) / 12.0);
+                t = (float)(fNote / (double)r->f0);
+            }
         }
         else if (r->reference == PL_REF_FIXED_A4) {
+            /* Referenz-Note einstellbar (Default 69 = A4 -> bisheriges
+             * Verhalten). Wirkt unabhaengig von der Detection. */
             const double a4 = (r->a4 > 1.0f) ? (double)r->a4 : 440.0;
-            t = (float)((440.0 / a4) * pow(2.0, (eff - 69.0) / 12.0));
+            t = (float)((440.0 / a4)
+                * pow(2.0, (eff - (double)r->fixedReferenceNote) / 12.0));
         }
         else { /* PL_REF_FOLLOW_INPUT (und Rueckfall von FOLLOW_REFERENCE) */
             if (!r->f0Valid || !(r->f0 > 0.0f)) {
@@ -195,6 +216,7 @@ PL_FactorResolver* pl_factor_resolver_create(void)
     r->a4 = 440.0f;
     r->bendRange = 2;
     r->freeFactor = 1.0f;
+    r->fixedReferenceNote = 69;   /* A4 */
     pl_factor_resolver_reset(r);
     return r;
 }
@@ -216,6 +238,9 @@ void pl_factor_resolver_reset(PL_FactorResolver* r)
     r->noteCount = 0;
     r->f0 = 0.0f;
     r->f0Valid = 0;
+    r->heldF0 = 0.0f;
+    r->heldF0Valid = 0;
+    r->octPend = 0;
     r->refFactor = 1.0f;
     r->refIndicated = 0;
     r->target = 1.0f;
@@ -272,6 +297,16 @@ void pl_factor_resolver_setFreeFactor(PL_FactorResolver* r, float factor)
     pl_fr_resolve(r);
 }
 
+void pl_factor_resolver_setFixedReferenceNote(PL_FactorResolver* r, int note)
+{
+    if (r == NULL)
+        return;
+    if (note < 0)   note = 0;
+    if (note > 127) note = 127;
+    r->fixedReferenceNote = note;
+    pl_fr_resolve(r);
+}
+
 float pl_semitones_to_factor(float semitones)
 {
     double f;
@@ -296,8 +331,43 @@ void pl_factor_resolver_setDetectedF0(PL_FactorResolver* r, float f0, int voiced
 {
     if (r == NULL)
         return;
-    r->f0Valid = (voiced && isfinite(f0) && f0 > 0.0f) ? 1 : 0;
-    r->f0 = (r->f0Valid) ? f0 : 0.0f;
+
+    /* Unvoiced / ungueltig: Detection verwerfen, letzten Zustand halten.
+     * heldF0/heldF0Valid bleiben als Bezug fuer den Oktavschutz erhalten. */
+    if (!voiced || !isfinite(f0) || f0 <= 0.0f) {
+        r->f0Valid = 0;
+        r->f0 = 0.0f;
+        r->octPend = 0;
+        pl_fr_resolve(r);   /* Snap/Follow halten den letzten gueltigen Faktor */
+        return;
+    }
+
+    /* Plausibilitaet gegen Oktav-/Ausreisser-Spruenge: ein Sprung von mehr
+     * als ~einer Oktave wird erst nach mehreren bestaetigenden Frames
+     * uebernommen. Ein einzelner Falsch-Frame (Attack) veraendert damit den
+     * Faktor nicht. */
+    if (r->heldF0Valid && r->heldF0 > 0.0f) {
+        double semis = 12.0 * log((double)f0 / (double)r->heldF0) / log(2.0);
+        if (fabs(semis) > (double)PL_FR_OCTAVE_JUMP_SEMIS) {
+            int sameDir;
+            if (r->octPend > 0)
+                sameDir = (semis > 0.0) == (f0 > r->heldF0);
+            else
+                sameDir = 1;
+            r->octPend = sameDir ? (r->octPend + 1) : 1;
+            if (r->octPend < PL_FR_JUMP_CONFIRM_FRAMES) {
+                /* Verwerfen: bisherige (plausible) f0 bleibt aktiv. */
+                pl_fr_resolve(r);
+                return;
+            }
+        }
+    }
+
+    r->heldF0 = f0;
+    r->heldF0Valid = 1;
+    r->octPend = 0;
+    r->f0 = f0;
+    r->f0Valid = 1;
     pl_fr_resolve(r);
 }
 

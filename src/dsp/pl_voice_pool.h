@@ -134,6 +134,11 @@ void pl_voice_pool_all_off(PL_VoicePool* pool);
 /* Ziel-Faktor einer klingenden Note nachziehen (fuer RELATIVE_INPUT). */
 void pl_voice_pool_set_voice_factor(PL_VoicePool* pool, int voice, float factor);
 
+/* Ziel-Faktor SOFORT setzen (Snap, ohne Glide). Wird beim Attack
+ * (unvoiced -> voiced) benutzt, damit die Stimme nicht vom alten Faktor
+ * hochgleitet. Amplitude/Warmup bleibt unberuehrt. */
+void pl_voice_pool_snap_voice_factor(PL_VoicePool* pool, int voice, float factor);
+
 /* Zugriff fuer den Poly-Engine-Prozessor. */
 PL_Voice* pl_voice_pool_get_voice(PL_VoicePool* pool, int voice);
 int       pl_voice_pool_get_nvoice(const PL_VoicePool* pool);

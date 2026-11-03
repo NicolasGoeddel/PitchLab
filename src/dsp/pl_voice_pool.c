@@ -398,6 +398,25 @@ void pl_voice_pool_set_voice_factor(PL_VoicePool* pool, int voice, float factor)
     }
 }
 
+void pl_voice_pool_snap_voice_factor(PL_VoicePool* pool, int voice, float factor)
+{
+    PL_Voice* vo;
+    if (pool == NULL || voice <= 0 || voice >= pool->maxVoices)
+        return;
+    vo = &pool->voices[voice];
+    if (vo->state == PL_VOICE_STEALING) {
+        vo->pendingFactor = factor;
+        return;
+    }
+    if (vo->state != PL_VOICE_ACTIVE && vo->state != PL_VOICE_RELEASING)
+        return;
+    vo->factor = factor;
+    /* Sofortiger Faktor-Snap in der Engine (kein Glide). Nur die
+       Amplituden-Warmup-Blende bleibt aktiv -> klickfrei. */
+    if (vo->engine != NULL)
+        sparta_pitchShift_resetFactor(vo->engine, factor);
+}
+
 /* ------------------------------------------------------------------------- */
 /*                           Sample-Pfad                                     */
 /* ------------------------------------------------------------------------- */

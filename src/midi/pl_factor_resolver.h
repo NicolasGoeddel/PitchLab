@@ -94,6 +94,11 @@ void pl_factor_resolver_setA4(PL_FactorResolver* r, float a4Hz);
 void pl_factor_resolver_setBendRange(PL_FactorResolver* r, int semitones);
 void pl_factor_resolver_setFreeFactor(PL_FactorResolver* r, float factor);
 
+/* Referenz-Note des Fixed-Modus (MIDI-Note 0..127, Default 69 = A4).
+ * Wirkt NUR im Modus Fixed A4: factor = (440/a4) * 2^((note+bend-ref)/12).
+ * Mit Default 69 identisch zum bisherigen "Fixed A4". */
+void pl_factor_resolver_setFixedReferenceNote(PL_FactorResolver* r, int note);
+
 /* Halbton -> Engine-Faktor: 2^(semitones/12), begrenzt auf 0.25..4.0
  * (= exakt -24..+24 Halbtoene). Reines C, ohne JUCE/SAF. */
 float pl_semitones_to_factor(float semitones);

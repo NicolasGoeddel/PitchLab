@@ -71,6 +71,7 @@ struct PL_PitchDetector {
     int    medCount;
 
     int    octPending;
+    int    prevVoiced;     /* Voiced-Zustand des VORHERIGEN Analyse-Frames */
 
     PL_PitchResult last;
 };
@@ -262,6 +263,7 @@ void pl_pitch_detect_reset(PL_PitchDetector* d)
     d->medPos = 0;
     d->medCount = 0;
     d->octPending = 0;
+    d->prevVoiced = 0;
     memset(d->medHist, 0, sizeof(d->medHist));
 
     memset(&d->last, 0, sizeof(d->last));
@@ -424,6 +426,19 @@ static void pl_analyse_frame(PL_PitchDetector* d)
         double dt = (double)d->hop / d->fsDec;
         double alpha, alphaFast;
         double medianLog;
+        /* Fast-Attack: erster stimmhafter Frame nach einer unvoiced-Phase.
+         * Median- und Oktav-Historie werden zurueckgesetzt und der Wert ohne
+         * Kontinuitaets-/Glaettungsverzoegerung uebernommen. Damit steht die
+         * Tonhoehe am Attack sofort und wird nicht durch alte Frames
+         * verwaessert. */
+        const int rising = !d->prevVoiced;
+
+        if (rising) {
+            d->octPending = 0;
+            d->medPos = 0;
+            d->medCount = 0;
+            d->stableValid = 0;
+        }
 
         /* Oktav-Kontinuitaetspruefung: bei einem Sprung von ~1 Oktave wird
            der kontinuitaetsnahe Kandidat verwendet, sofern der Sprung nicht
@@ -502,6 +517,9 @@ static void pl_analyse_frame(PL_PitchDetector* d)
         d->last.cents = 0.0f;
         /* Glaettungszustand bleibt erhalten (fuer Kontinuitaet nach Pause). */
     }
+
+    /* Voiced-Zustand fuer die Fast-Attack-Erkennung im naechsten Frame. */
+    d->prevVoiced = voiced;
 }
 
 /* -------------------------------------------------------------------------- */
