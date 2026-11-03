@@ -1,0 +1,470 @@
+/*
+ * PitchLab - Voice-Pool (Meilenstein P6, Polyphonie/Harmonisierung)
+ *
+ * Reines C. Die Engine-Algorithmik (sparta_pitch_shift.c) bleibt unangetastet;
+ * hier liegt ausschliesslich die Stimmen-/Pool-Ebene darueber.
+ *
+ * Keine Allokation, kein Locking, kein Logging im Sample-Pfad. Allokation
+ * findet ausschliesslich in `pl_voice_pool_prepare` (Nicht-Audio-Thread) statt.
+ */
+
+#include "pl_voice_pool.h"
+#include "sparta_pitch_shift.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+struct PL_VoicePool {
+    double sampleRate;
+    int    nChannels;
+    int    maxVoices;              /* 1..PL_MAX_VOICES (inkl. Carrier) */
+    float  glideMs;
+    float  spread;
+    unsigned long long orderCounter;
+    PL_Voice voices[PL_MAX_VOICES];
+};
+
+/* ------------------------------------------------------------------------- */
+/*                        Deterministische Dekorrelation                       */
+/* ------------------------------------------------------------------------- */
+
+/* Fester Allpass-Koeffizient aus der Stimmen-ID (KEIN Zufall -> T7/P5
+ * Determinismus bleibt erhalten). Carrier (0) bleibt ungefiltert. */
+static float ap_coef_for(int voice)
+{
+    if (voice <= 0)
+        return 0.0f;
+    /* 0.22 .. 0.66, monoton mit der ID, immer < 1 (stabil) */
+    return 0.22f + 0.06f * (float)(voice - 1);
+}
+
+/* Stereo-Pan-Gains aus Spread und Stimmen-ID. Carrier mittig. */
+static void recalc_pan(PL_VoicePool* pool)
+{
+    int v;
+    const int denom = (pool->maxVoices > 2) ? (pool->maxVoices - 2) : 1;
+
+    for (v = 0; v < PL_MAX_VOICES; v++) {
+        PL_Voice* vo = &pool->voices[v];
+        int ch;
+        if (pool->nChannels < 2) {
+            for (ch = 0; ch < PL_MAX_CHANNELS; ch++)
+                vo->panGain[ch] = 1.0f;
+            continue;
+        }
+        if (v == 0) {
+            /* Carrier zentriert, Equal-Power */
+            vo->panGain[0] = 0.70710678f;
+            vo->panGain[1] = 0.70710678f;
+        } else {
+            float pos = (float)(v - 1) / (float)denom * 2.0f - 1.0f; /* -1..1 */
+            float ang;
+            pos *= pool->spread;
+            ang = (pos + 1.0f) * 0.78539816f; /* (pos+1)*pi/4 */
+            vo->panGain[0] = cosf(ang);
+            vo->panGain[1] = sinf(ang);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/*                             Lifecycle                                     */
+/* ------------------------------------------------------------------------- */
+
+PL_VoicePool* pl_voice_pool_create(void)
+{
+    PL_VoicePool* pool = (PL_VoicePool*)calloc(1, sizeof(PL_VoicePool));
+    int v;
+
+    if (pool == NULL)
+        return NULL;
+
+    pool->sampleRate = 48000.0;
+    pool->nChannels  = 1;
+    pool->maxVoices  = 4;
+    pool->glideMs    = 80.0f;
+    pool->spread     = 0.0f;
+    pool->orderCounter = 0;
+
+    for (v = 0; v < PL_MAX_VOICES; v++) {
+        PL_Voice* vo = &pool->voices[v];
+        vo->engine = NULL;
+        vo->note = -1;
+        vo->pendingNote = -1;
+        vo->factor = 1.0f;
+        vo->pendingFactor = 1.0f;
+        vo->state = PL_VOICE_IDLE;
+        vo->gain = 0.0f;
+        vo->startOrder = 0;
+        vo->apCoef = ap_coef_for(v);
+    }
+    recalc_pan(pool);
+    return pool;
+}
+
+void pl_voice_pool_destroy(PL_VoicePool** pool)
+{
+    int v;
+    if (pool == NULL || *pool == NULL)
+        return;
+    for (v = 0; v < PL_MAX_VOICES; v++) {
+        if ((*pool)->voices[v].engine != NULL)
+            sparta_pitchShift_destroy(&(*pool)->voices[v].engine);
+    }
+    free(*pool);
+    *pool = NULL;
+}
+
+/* Baut alle Engines (vor)neu. Nur in prepare / Nicht-Audio-Thread. */
+void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
+{
+    int v;
+    if (pool == NULL)
+        return;
+
+    if (nChannels < 1) nChannels = 1;
+    if (nChannels > PL_MAX_CHANNELS) nChannels = PL_MAX_CHANNELS;
+
+    pool->sampleRate = (sampleRate > 0.0) ? sampleRate : 48000.0;
+    pool->nChannels  = nChannels;
+
+    for (v = 0; v < PL_MAX_VOICES; v++) {
+        PL_Voice* vo = &pool->voices[v];
+
+        /* Vorhandene Engine immer zuerst freigeben (Konfig kann sich aendern). */
+        if (vo->engine != NULL) {
+            sparta_pitchShift_destroy(&vo->engine);
+            vo->engine = NULL;
+        }
+
+        sparta_pitchShift_create(&vo->engine, nChannels,
+                                 PL_POLY_FFT_SIZE, PL_POLY_OSAMP,
+                                 (float)pool->sampleRate);
+        if (vo->engine != NULL) {
+            sparta_pitchShift_setSmoothingTimeSec(vo->engine,
+                                                  (double)pool->glideMs * 0.001);
+            sparta_pitchShift_setBinAxisInterpolation(vo->engine, 1);
+            sparta_pitchShift_resetFactor(vo->engine, 1.0f);
+        }
+
+        vo->attackInc  = 1.0f / (float)(PL_WARMUP_MS * 0.001 * pool->sampleRate);
+        vo->releaseInc = 1.0f / (float)(PL_STEAL_MS  * 0.001 * pool->sampleRate);
+        memset(vo->outFIFO, 0, sizeof(vo->outFIFO));
+        memset(vo->apX1, 0, sizeof(vo->apX1));
+        memset(vo->apY1, 0, sizeof(vo->apY1));
+    }
+
+    pl_voice_pool_reset(pool);
+    recalc_pan(pool);
+}
+
+void pl_voice_pool_reset(PL_VoicePool* pool)
+{
+    int v;
+    if (pool == NULL)
+        return;
+    for (v = 0; v < PL_MAX_VOICES; v++) {
+        PL_Voice* vo = &pool->voices[v];
+        vo->note = -1;
+        vo->pendingNote = -1;
+        vo->factor = 1.0f;
+        vo->pendingFactor = 1.0f;
+        vo->gain = 0.0f;
+        vo->state = PL_VOICE_IDLE;
+        memset(vo->apX1, 0, sizeof(vo->apX1));
+        memset(vo->apY1, 0, sizeof(vo->apY1));
+        memset(vo->outFIFO, 0, sizeof(vo->outFIFO));
+        if (vo->engine != NULL)
+            sparta_pitchShift_resetFactor(vo->engine, 1.0f);
+    }
+    /* Carrier ist immer aktiv. */
+    pool->voices[0].note = -1;
+    pool->voices[0].factor = 1.0f;
+    pool->voices[0].gain = 1.0f;
+    pool->voices[0].state = PL_VOICE_ACTIVE;
+    pool->orderCounter = 0;
+}
+
+void pl_voice_pool_set_max_voices(PL_VoicePool* pool, int maxVoices)
+{
+    if (pool == NULL)
+        return;
+    if (maxVoices < 1) maxVoices = 1;
+    if (maxVoices > PL_MAX_VOICES) maxVoices = PL_MAX_VOICES;
+    pool->maxVoices = maxVoices;
+    recalc_pan(pool);
+}
+
+int pl_voice_pool_get_max_voices(const PL_VoicePool* pool)
+{
+    return (pool != NULL) ? pool->maxVoices : 1;
+}
+
+void pl_voice_pool_set_glide_ms(PL_VoicePool* pool, float ms)
+{
+    int v;
+    if (pool == NULL)
+        return;
+    if (ms < 0.0f) ms = 0.0f;
+    pool->glideMs = ms;
+    for (v = 0; v < PL_MAX_VOICES; v++) {
+        if (pool->voices[v].engine != NULL)
+            sparta_pitchShift_setSmoothingTimeSec(pool->voices[v].engine,
+                                                  (double)ms * 0.001);
+    }
+}
+
+void pl_voice_pool_set_spread(PL_VoicePool* pool, float spread01)
+{
+    if (pool == NULL)
+        return;
+    if (spread01 < 0.0f) spread01 = 0.0f;
+    if (spread01 > 1.0f) spread01 = 1.0f;
+    pool->spread = spread01;
+    recalc_pan(pool);
+}
+
+/* ------------------------------------------------------------------------- */
+/*                          Stimmen-Allokation                               */
+/* ------------------------------------------------------------------------- */
+
+int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
+{
+    int v, freeV = -1, stealV = -1;
+    unsigned long long bestOrder = 0;
+    float bestGain = 0.0f;
+
+    if (pool == NULL)
+        return -1;
+
+    /* (a) gleiche Note bereits vorhanden -> wiederverwenden (kein Reset). */
+    for (v = 1; v < pool->maxVoices; v++) {
+        PL_Voice* vo = &pool->voices[v];
+        if ((vo->state == PL_VOICE_ACTIVE && vo->note == note)
+            || (vo->state == PL_VOICE_STEALING && vo->pendingNote == note)) {
+            if (vo->state == PL_VOICE_STEALING) {
+                vo->pendingFactor = factor;
+            } else {
+                vo->factor = factor;
+            }
+            return v;
+        }
+    }
+
+    /* (b) freie Stimme (erste, FIFO-Reihenfolge). */
+    for (v = 1; v < pool->maxVoices; v++) {
+        if (pool->voices[v].state == PL_VOICE_IDLE) {
+            freeV = v;
+            break;
+        }
+    }
+
+    if (freeV >= 0) {
+        PL_Voice* vo = &pool->voices[freeV];
+        vo->note = note;
+        vo->pendingNote = -1;
+        vo->factor = factor;
+        vo->pendingFactor = factor;
+        vo->state = PL_VOICE_ACTIVE;
+        vo->gain = 0.0f;                       /* Attack-Blende startet bei 0 */
+        memset(vo->apX1, 0, sizeof(vo->apX1));
+        memset(vo->apY1, 0, sizeof(vo->apY1));
+        vo->startOrder = ++pool->orderCounter;
+        return freeV;
+    }
+
+    /* (c) keine freie Stimme: quietest-first, bei Gleichstand oldest-first.
+     *     Carrier (0) ist ausgeschlossen. */
+    for (v = 1; v < pool->maxVoices; v++) {
+        PL_Voice* vo = &pool->voices[v];
+        if (stealV < 0
+            || vo->gain < bestGain - 1e-6f
+            || (fabsf(vo->gain - bestGain) <= 1e-6f && vo->startOrder < bestOrder)) {
+            stealV = v;
+            bestGain = vo->gain;
+            bestOrder = vo->startOrder;
+        }
+    }
+
+    if (stealV < 0)
+        return -1; /* Kann nur passieren, wenn maxVoices==1 (nur Carrier). */
+
+    {
+        PL_Voice* vo = &pool->voices[stealV];
+        vo->pendingNote = note;
+        vo->pendingFactor = factor;
+        vo->state = PL_VOICE_STEALING;         /* 20-ms-Fade-out, dann Uebernahme */
+        vo->startOrder = ++pool->orderCounter; /* gilt als "neu" fuer weitere Steals */
+    }
+    return stealV;
+}
+
+void pl_voice_pool_note_off(PL_VoicePool* pool, int note)
+{
+    int v;
+    if (pool == NULL)
+        return;
+    for (v = 1; v < pool->maxVoices; v++) {
+        PL_Voice* vo = &pool->voices[v];
+        if (vo->state == PL_VOICE_ACTIVE && vo->note == note) {
+            vo->state = PL_VOICE_RELEASING;
+            return;
+        }
+        /* Steht die Note noch in der Steal-Warteschlange, wird sie verworfen. */
+        if (vo->state == PL_VOICE_STEALING && vo->pendingNote == note) {
+            vo->pendingNote = -1;
+            return;
+        }
+    }
+}
+
+void pl_voice_pool_all_off(PL_VoicePool* pool)
+{
+    int v;
+    if (pool == NULL)
+        return;
+    for (v = 1; v < pool->maxVoices; v++) {
+        PL_Voice* vo = &pool->voices[v];
+        vo->pendingNote = -1;
+        if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_STEALING)
+            vo->state = PL_VOICE_RELEASING;
+    }
+}
+
+void pl_voice_pool_set_voice_factor(PL_VoicePool* pool, int voice, float factor)
+{
+    if (pool == NULL || voice <= 0 || voice >= pool->maxVoices)
+        return;
+    {
+        PL_Voice* vo = &pool->voices[voice];
+        if (vo->state == PL_VOICE_STEALING)
+            vo->pendingFactor = factor;
+        else if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING)
+            vo->factor = factor;
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/*                           Sample-Pfad                                     */
+/* ------------------------------------------------------------------------- */
+
+void pl_voice_pool_tick(PL_VoicePool* pool)
+{
+    int v;
+    if (pool == NULL)
+        return;
+
+    /* Carrier bleibt immer voll aktiv. */
+    pool->voices[0].gain = 1.0f;
+    pool->voices[0].state = PL_VOICE_ACTIVE;
+
+    for (v = 1; v < pool->maxVoices; v++) {
+        PL_Voice* vo = &pool->voices[v];
+        switch (vo->state) {
+            case PL_VOICE_ACTIVE:
+                if (vo->gain < 1.0f) {
+                    vo->gain += vo->attackInc;
+                    if (vo->gain > 1.0f)
+                        vo->gain = 1.0f;
+                }
+                break;
+            case PL_VOICE_RELEASING:
+                vo->gain -= vo->releaseInc;
+                if (vo->gain <= 0.0f) {
+                    vo->gain = 0.0f;
+                    vo->note = -1;
+                    vo->pendingNote = -1;
+                    vo->state = PL_VOICE_IDLE;
+                }
+                break;
+            case PL_VOICE_STEALING:
+                vo->gain -= vo->releaseInc;
+                if (vo->gain <= 0.0f) {
+                    vo->gain = 0.0f;
+                    if (vo->pendingNote >= 0) {
+                        vo->note = vo->pendingNote;
+                        vo->factor = vo->pendingFactor;
+                        vo->pendingNote = -1;
+                        vo->state = PL_VOICE_ACTIVE; /* Warmup startet bei 0 */
+                        memset(vo->apX1, 0, sizeof(vo->apX1));
+                        memset(vo->apY1, 0, sizeof(vo->apY1));
+                    } else {
+                        vo->note = -1;
+                        vo->state = PL_VOICE_IDLE;
+                    }
+                }
+                break;
+            default:
+                vo->gain = 0.0f;
+                break;
+        }
+    }
+}
+
+float pl_voice_pool_voice_sample(PL_VoicePool* pool, int voice, int ch, float raw)
+{
+    PL_Voice* vo;
+    float y;
+
+    if (pool == NULL || voice < 0 || voice >= PL_MAX_VOICES)
+        return 0.0f;
+    if (ch < 0 || ch >= PL_MAX_CHANNELS)
+        return 0.0f;
+
+    vo = &pool->voices[voice];
+    if (vo->gain <= 0.0f)
+        return 0.0f;
+
+    /* 1. Ordnung Allpass: y[n] = a*x[n] + x[n-1] - a*y[n-1]
+       (reine Phasendrehung, kein Latenzversatz -> P6-Impuls-Einsatz bleibt
+       deckungsgleich). Carrier (apCoef==0) laeuft ungefiltert. */
+    if (vo->apCoef != 0.0f) {
+        float x1 = vo->apX1[ch];
+        float y1 = vo->apY1[ch];
+        y = vo->apCoef * raw + x1 - vo->apCoef * y1;
+        vo->apX1[ch] = raw;
+        vo->apY1[ch] = y;
+    } else {
+        y = raw;
+    }
+
+    if (!isfinite(y))
+        y = 0.0f;
+
+    return y * vo->gain * vo->panGain[ch];
+}
+
+float pl_voice_pool_gain_sum(const PL_VoicePool* pool)
+{
+    int v;
+    float s = 0.0f;
+    if (pool == NULL)
+        return 1.0f;
+    for (v = 0; v < pool->maxVoices; v++)
+        s += pool->voices[v].gain;   /* Carrier traegt 1.0 bei */
+    return (s > 1.0f) ? s : 1.0f;
+}
+
+int pl_voice_pool_active_count(const PL_VoicePool* pool)
+{
+    int v, c = 0;
+    if (pool == NULL)
+        return 0;
+    for (v = 0; v < pool->maxVoices; v++)
+        if (pool->voices[v].state != PL_VOICE_IDLE)
+            c++;
+    return c;
+}
+
+PL_Voice* pl_voice_pool_get_voice(PL_VoicePool* pool, int voice)
+{
+    if (pool == NULL || voice < 0 || voice >= PL_MAX_VOICES)
+        return NULL;
+    return &pool->voices[voice];
+}
+
+int pl_voice_pool_get_nvoice(const PL_VoicePool* pool)
+{
+    return (pool != NULL) ? pool->maxVoices : 0;
+}

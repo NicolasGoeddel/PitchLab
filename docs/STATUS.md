@@ -1,0 +1,633 @@
+# PitchLab — Status P0–P7
+
+**Datum:** 2026-11-03
+**Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
+**Build-Typ:** Release
+**Referenz-Spezifikation:** `../docs/standalone_pitch_plugin_spec.md`
+
+---
+
+## Meilenstein P0 — Repo-Skelett & Lizenz  ✅
+
+- [x] Verzeichnisstruktur `pitchlab/{src/dsp,src/analysis,src/midi,src/gui,third_party,tests,scripts,docs}`.
+- [x] `LICENSE` = vollständiger AGPLv3-Text.
+- [x] `THIRD_PARTY.md`, `README.md`, `.gitignore`, eigenes `CMakeLists.txt`
+      (`VST3 LV2 Standalone`, MIDI-In/Out deklariert, `IS_MIDI_EFFECT FALSE`).
+- [x] Der SPARTA-Baum wurde **nicht** verändert (kein `add_subdirectory(pitchlab)`).
+
+## Meilenstein P1 — Regressions-Plugin  ✅ (mit dokumentierter T2-Ausnahme)
+
+- [x] Engine/Codec kopiert; Busse mono/stereo; Parameter `pitch`/`fftSize`/`oversampling`.
+- [x] Re-Init nur im Message-Thread; Latenz **3200 Samples**.
+- [x] Portiertes Harness (T1–T7) + A/B-Null-Test.
+- [x] P1 linkte SAF (`SAF_USE_OPEN_BLAS_AND_LAPACKE`) → OpenBLAS/LAPACKE sichtbar.
+
+## Meilenstein P2 — Entkopplung von SAF  ✅
+
+- [x] **KissFFT vendored** nach `third_party/kissfft/` (lokale SAF-Kopie, keine
+      Netzwerk-Downloads): `kiss_fft.c`, `kiss_fft.h`, `kiss_fftr.c`,
+      `kiss_fftr.h`, `_kiss_fft_guts.h`, `COPYING.txt` (BSD-3-Clause).
+- [x] **md_malloc vendored** nach `third_party/md_malloc/`:
+      `md_malloc.c`, `md_malloc.h`, `LICENSE` (ISC).
+- [x] **`src/dsp/pl_compat.h`**: Mini-SAF-Schicht mit exakt den tatsächlich
+      benötigten Symbolen (`float_complex`, `cmplxf`, `SAF_PI`, `SAF_PId`,
+      `SAF_MIN`, `SAF_MAX`, `SAF_CLAMP`, `SAF_SLEEP`, `MAX_NUM_CHANNELS`,
+      `PL_MAX_CHANNELS`, `PROGRESSBARTEXT_CHAR_LENGTH`, `CODEC_STATUS`,
+      `PROC_STATUS`, `_Atomic_INT32`, `_Atomic_FLOAT32`, `_Atomic_CODEC_STATUS`,
+      `_Atomic_PROC_STATUS`, `malloc1d`, `calloc2d`, `FLATTEN2D`).
+- [x] **`src/dsp/pl_fft.h` / `pl_fft.c`**: KissFFT-Adapter mit exakt der
+      `saf_fft_*`-Semantik inkl. 1/N-Skalierung im Rückwärtspfad
+      (`cblas_sscal` → einfache `float`-Schleife).
+- [x] **`MAX_NUM_CHANNELS` = 2** (über `pl_compat.h`; der Codec selbst bleibt
+      byte-gleich). Codec-/Engine-Schleifen laufen über `nChannels ≤ 2`,
+      kein OOB-Zugriff.
+- [x] **Build**: `add_subdirectory(SAF)` und `SAF_PERFORMANCE_LIB` aus dem
+      Produktions-CMake entfernt. Kein `openblas`, kein `lapacke`, keine
+      SAF-Include-Pfade im Produktions-Target.
+- [x] **Verifikation**: A/B-Null-Test **bit-identisch**, `ldd` ohne
+      OpenBLAS/LAPACKE, Latenz unverändert 3200, T1/T3/T4/T5/T7 PASS.
+
+---
+
+## Abhängigkeits-Diagramm vorher / nachher
+
+**P1 (vorher):**
+```
+PitchLab.so
+  └─ pl_dsp (Engine + Codec)
+        └─ saf (STATIC, SAF_USE_OPEN_BLAS_AND_LAPACKE)
+              ├─ libopenblas.so
+              └─ liblapacke.so
+```
+
+**P2 (nachher):**
+```
+PitchLab.so
+  └─ pl_dsp ─┬─ pl_fft.c ── kiss_fft.c   (vendored, BSD-3)
+             ├─ sparta_pitch_shift.c     (Engine, unverändert bis auf FFT-Namen)
+             ├─ pitch_shifter_codec.c    (byte-gleich)
+             └─ md_malloc.c              (vendored, ISC)
+  (+ JUCE-/Linux-Stdlibs: libasound, libfontconfig, libfreetype,
+     libstdc++, libm, libgcc_s, libc, libexpat, libz, libbz2, libpng, brotli)
+```
+
+Keine SAF-/BLAS-/LAPACK-Abhängigkeit mehr im Produktionsartefakt.
+
+---
+
+## Geänderte Zeilen in den kopierten DSP-Dateien
+
+Nur Includes und FFT-Aufrufnamen; alles andere ist byte-gleich zur
+SPARTA-Quelle (`diff`-Nachweis):
+
+| Datei | Zeile | alt | neu |
+|---|---:|---|---|
+| `src/dsp/sparta_pitch_shift.h` | 32 | `#include "saf.h"` | `#include "pl_compat.h"` |
+| `src/dsp/sparta_pitch_shift.c` | 119 | `saf_fft_create(...)` | `pl_fft_create(...)` |
+| `src/dsp/sparta_pitch_shift.c` | 166 | `saf_fft_destroy(...)` | `pl_fft_destroy(...)` |
+| `src/dsp/sparta_pitch_shift.c` | 262 | `saf_fft_forward(...)` | `pl_fft_forward(...)` |
+| `src/dsp/sparta_pitch_shift.c` | 386 | `saf_fft_backward(...)` | `pl_fft_backward(...)` |
+| `src/dsp/pitch_shifter_codec.h` | 35 | `#include "_common.h"` | `#include "pl_compat.h"` |
+| `src/dsp/pitch_shifter_codec.c` | — | keine Änderung (byte-gleich) | — |
+
+`MAX_NUM_CHANNELS`/`SAF_*`/`malloc1d`/`calloc2d`/`FLATTEN2D` usw. im Codec
+bleiben unverändert im Quelltext und werden von `pl_compat.h` aufgelöst.
+
+---
+
+## Build
+
+```sh
+# Produktion (ohne Tests, ohne SAF)
+cmake -S pitchlab -B pitchlab/build-prod -DCMAKE_BUILD_TYPE=Release -DPL_BUILD_TESTS=OFF
+cmake --build pitchlab/build-prod --parallel
+
+# Tests (SAF nur als Referenz-Backend für den A/B-Test)
+cmake -S pitchlab -B pitchlab/build -DCMAKE_BUILD_TYPE=Release -DPL_BUILD_TESTS=ON
+cmake --build pitchlab/build --parallel
+ctest --test-dir pitchlab/build --output-on-failure
+```
+
+**Ergebnis:** beide Builds erfolgreich (Exit 0).
+
+### Artefakte
+
+```
+pitchlab/build-prod/pitchlab_artefacts/Release/VST3/PitchLab.vst3/Contents/x86_64-linux/PitchLab.so
+pitchlab/build-prod/pitchlab_artefacts/Release/LV2/PitchLab.lv2/libPitchLab.so
+pitchlab/build-prod/pitchlab_artefacts/Release/LV2/PitchLab.lv2/{manifest,dsp,ui}.ttl
+pitchlab/build-prod/pitchlab_artefacts/Release/Standalone/PitchLab
+```
+
+---
+
+## A/B-Null-Test gegen die SAF-Referenz (hartes Gate)
+
+`pl_ab_null_test`: identisches Eingangssignal (5 s je Faktor, 440 Hz + 1234 Hz
++ Rauschen) durch
+- **(A)** PitchLab-Engine mit `pl_fft_*` (vendored KissFFT), und
+- **(B)** unveränderte SPARTA-Engine mit `saf_fft_*` (SAF/OpenBLAS-Referenz).
+
+| Faktor | unterschiedliche Samples | max&#124;A−B&#124; | Ergebnis |
+|---|---:|---:|---|
+| 0.50 | 0 | 0 | BIT-IDENTISCH |
+| 1.00 | 0 | 0 | BIT-IDENTISCH |
+| 1.70 | 0 | 0 | BIT-IDENTISCH |
+| 2.00 | 0 | 0 | BIT-IDENTISCH |
+
+**Ergebnis: bit-identisch (Differenz exakt 0), deutlich besser als das
+Gate ≤ −140 dBFS.** Die 1/N-Skalierung als `float`-Schleife ist numerisch
+identisch zu `cblas_sscal`.
+
+---
+
+## Latenz
+
+Laufzeitprüfung über die Codec-API (`pitch_shifter_getProcessingDelay`):
+
+```
+default latency = 3200 samples
+```
+
+`128 + 4096 − 4096/4 = 3200` Samples (66,7 ms @ 48 kHz), unverändert.
+
+---
+
+## Tests (T1–T7, portiertes Harness gegen `pl_fft_*`)
+
+| Test | Ergebnis | Messwert |
+|---|---|---|
+| T1 Phasen-Bound | **PASS** | max&#124;gSumPhase&#124; = 3.141593 rad (Grenze 4π = 12.566371) |
+| T2 Langzeit-Spektral | **FAIL** (bekannt) | RMS-Diff 0.0014 dB; Band 400–600 Hz = 0.2545 dB; **Band 14–16 kHz = 1.2554 dB (> 1.0)** |
+| T3 Sweep-Zentroid | **PASS** | Drift 1.534 % (< 2.0) |
+| T4 Glide-Click | **PASS** | maxRatio 0.1244 (< 0.5), 0 Verletzungen |
+| T5 Dauer-Automation | **PASS** | max 5-s-Pegelabweichung 0.3599 dB (< 0.5) |
+| T7 Determinismus | **PASS** | bit-identische Ausgabe |
+
+### T2 vor/nach dem FFT-Wechsel
+
+| Messgröße | P1 (SAF-FFT) | P2 (`pl_fft`) |
+|---|---:|---:|
+| RMS-Diff (1 m / 60 m) | 0.0014 dB | **0.0014 dB** |
+| Band 400–600 Hz | 0.2545 dB | **0.2545 dB** |
+| Band 14–16 kHz | 1.2554 dB | **1.2554 dB** |
+
+**Der T2-Wert ist durch den FFT-Wechsel unverändert** — das ist die direkte
+Folge des bit-identischen A/B-Nachweises. Die Schwelle wurde **nicht**
+angepasst; die Abweichung ist (wie in P1 dokumentiert) ein
+Langzeit-Kohärenz-/Messrauschen-Effekt der verrauschten HF-Bins.
+
+---
+
+## Host-/Abhängigkeitsprüfung (`ldd`, Produktionsartefakte)
+
+VST3 (`.../x86_64-linux/PitchLab.so`) und LV2 (`.../libPitchLab.so`) linken:
+
+```
+linux-vdso.so.1
+libfontconfig.so.1  libfreetype.so.6  libasound.so.2
+libstdc++.so.6  libm.so.6  libgcc_s.so.1  libc.so.6
+ld-linux-x86-64.so.2
+libexpat.so.1  libz.so.1  libbz2.so.1.0  libpng16.so.16
+libbrotlidec.so.1  libbrotlicommon.so.1
+```
+
+- **`libopenblas.so.0` / `liblapacke.so.3`: NICHT mehr vorhanden.**
+- Weitere Fremdbibliotheken: ausschliesslich JUCE-/Linux-Standardabhängigkeiten
+  (ALSA, FreeType/Fontconfig für die GUI, zlib/bz2/png/brotli/expat als
+  transitive Font-/Systembibliotheken). Keine unerwarteten mathematischen
+  Bibliotheken.
+
+### Host-Werkzeuge
+
+- `pluginval`, `lv2ls`, `vst3ls`: **nicht installiert** → Level-10-Test nicht
+  möglich (keine Installation vorgenommen).
+- `carla-single`: vorhanden; echter Smoke-Test benötigt laufende JACK-Session
+  (nicht ausgeführt).
+
+---
+
+## Verbleibende Fremdabhängigkeiten
+
+- **JUCE 8.0.12** (AGPLv3): GUI, Plugin-Wrapper, Audio-Busse, Parameter.
+- **KissFFT** (BSD-3): vendored unter `third_party/kissfft/`.
+- **md_malloc** (ISC): vendored unter `third_party/md_malloc/`.
+- **Linux-Systemlibs** (siehe `ldd`): ALSA, FreeType, Fontconfig, zlib, bz2,
+  png, brotli, expat.
+- **SAF** und OpenBLAS/LAPACKE: nur noch als **Referenz-Backend im Testtarget**
+  (A/B-Null-Test), **nicht** in Produktionsartefakten.
+
+---
+
+## Abweichungen von der Spezifikation / Risiken
+
+1. **SAF bleibt im Testtarget** (`tests/CMakeLists.txt` baut SAF nur, wenn
+   `PL_BUILD_TESTS=ON`), um die geforderte SAF-Referenz für den A/B-Null-Test
+   reproduzierbar zu halten. Das Produktions-CMake enthält weiterhin **kein**
+   SAF.
+2. **T2-Schwelle bei 14–16 kHz weiterhin verfehlt** (unverändert 1.2554 dB);
+   keine DSP-Änderung, keine Threshold-Anpassung.
+3. Der `pl_fft`-Adapter ist bewusst ein dünner KissFFT-Wrapper (keine
+   SIMD-/Plan-Optimierung); ein späterer Austausch gegen pffft/IPP bleibt
+   ohne API-Änderung möglich.
+
+---
+
+## Meilenstein P3 — Pitch Detection  ✅
+
+- [x] `src/analysis/pl_pitch_detect.h/.c` (reines C, ohne JUCE/SAF).
+      YIN/CMNDF auf 12 kHz dezimiert; N'=512, Hop 64, Suchbereich
+      55…1200 Hz, CMNDF-Schwelle 0,15, Konfidenz-Gate 0,7.
+- [x] Anti-Alias-FIR (64 Taps, Cutoff 5 kHz) vor der Dezimation
+      (D = round(fs/12 kHz): 4 @48 k, 8 @96 k).
+- [x] Median-5 auf `log2(f0)` + 1-Pol-Glättung (τ = 25 ms, bei großen
+      Sprüngen adaptiv 8 ms), Oktav-Kontinuitätsprüfung (3-Frame-Bestätigung).
+- [x] Bend-Pfad: 1-Pol τ = 15 ms auf dem ungeglätteten f0 (`f0Fast`).
+- [x] Ausgabe: `f0`, `f0Fast`, `confidence`, `rms`, `midiNote`, `cents`.
+- [x] Keine Allokation im Audio-Pfad (Puffer in `prepare`), NaN/Denormal-Schutz.
+- [x] Parameter: `A4` (400…480 Hz, Default 440), `confidenceGate`,
+      `pitchThreshold` — alle **nicht** automatisierbar.
+
+**Analyse-Parallelpfad:** Der Detektor verarbeitet eine Mono-Summe des
+Eingangs, bevor der Vocoder läuft. Er berührt den Audio-Pfad nicht; die
+Audiolatenz bleibt 0 zusätzliche Samples (Nachweis: bit-identischer
+A/B-Null-Test unverändert, siehe unten).
+
+## Meilenstein P4 — MIDI-Out mit Pitch-Bend  ✅
+
+- [x] `src/midi/pl_midi_out.h/.c`: Nearest-Note + 14-Bit-Bend,
+      Hysterese (40 cents über 3 Frames), Legato ohne Retrigger,
+      Hangover 150 ms → Note-Off + Bend-Reset, max. **ein** Bend-Event
+      pro Hop, Deadband `|Δbend14| < 8`.
+- [x] `src/midi/pl_midi_delay.h/.c`: Ringpuffer, verzögert MIDI-Events um
+      die gemeldete Plugin-Latenz. Bei Latenzänderung werden alle
+      ausstehenden Zielzeitpunkte im Audio-Thread neu berechnet
+      (kein Locking, keine Allokation, keine Verluste/Duplikate).
+- [x] Anbindung über `juce::MidiBuffer` im `processBlock`.
+- [x] Parameter: `midiOutEnabled` (Default AN, **automatisierbar**),
+      `bendRange` (1…24, Default 2, **nicht** automatisierbar).
+      Bestehende Parameter (`pitch`, `fftSize`, `oversampling`) unverändert.
+- [x] UI: Detected Pitch (Hz + Notenname + Cents), Konfidenz, MIDI-Out-Monitor
+      (letzte Note, Bend); Timer 30 Hz, nur atomare Reads.
+
+### Ergebnis der Pflicht-Tests (Ist-Werte)
+
+| Test | Ergebnis | Messwert |
+|---|---|---|
+| D1 Genauigkeit | **PASS** | 100 Hz 0.000¢, 220 Hz 0.003¢, 440 Hz 0.054¢, 1000 Hz 0.047¢ |
+| D2 Oktavfehler | **PASS** | 0 / 2260 Frames = 0.000 % (Sinus + Sägezahn, 55–1200 Hz) |
+| D3 Konvergenz | **PASS** | 220→440 Hz stabil nach 82.4 ms (< 100 ms) |
+| D4 Unvoiced | **PASS** | Rauschen 0 Note-Ons (max conf 0.20), Stille 0 Note-Ons |
+| D5 Vibrato | **PASS** | 1 Note-On über 2.5 s (5 Hz / ±50 cents) |
+| M1 Note-Erzeugung | **PASS** | 220→57, 440→69, 880→81 |
+| M2 Bend-Genauigkeit | **PASS** | Fehler 0.012 cents (< 5) |
+| M3 Bend-Range | **PASS** | Δ(range2)=1229, Δ(range12)=205, Verhältnis 6.00 |
+| M4 Stille/Unvoiced | **PASS** | Note-Off gesendet, Bend 8192, activeNote = −1 |
+| Latenz-Ring-Remap | **PASS** | kein Event verloren/dupliziert |
+
+### Regressionsgate (unverändert)
+
+| Prüfung | Ergebnis |
+|---|---|
+| A/B-Null-Test (`pl_ab_null_test`) | **PASS — bit-identisch** (4 Faktoren) |
+| T1/T3/T4/T5/T7 | **PASS** |
+| T2 | **FAIL** (bekannt: 1.2554 dB, Schwelle unangetastet) |
+| Audiolatenz (`pl_latency_test`) | **3200 Samples** |
+
+### MIDI-Out im Artefakt
+
+- **VST3:** `JucePlugin_ProducesMidiOutput=1`, `JucePlugin_IsMidiEffect=0`,
+  `JucePlugin_IsSynth=0`, `VST3_CATEGORIES=Fx` (Bundle-Inspektion der
+  generierten `Defs.txt` / `moduleinfo.json`).
+- **LV2:** Output-Atom-Port `out` mit `atom:supports midi:MidiEvent`
+  plus `lv2:latency`-Port in `dsp.ttl`.
+
+---
+
+## Meilenstein P5 — MIDI-In, monophon  ✅
+
+- [x] `src/midi/pl_factor_resolver.h/.c` (reines C, ohne JUCE/SAF): monophone
+      Last-Note-Priority-Zustandsmaschine mit Sustain CC64, Note-On/Off,
+      All-Notes-Off/All-Sound-Off, Pitch-Bend als Noten-Offset.
+- [x] Modi `pitchSource`: `FREE` (Default, bisheriges Verhalten) und
+      `MIDI_MONO`. Referenzen `pitchReference`: `ABSOLUTE` (Default mono),
+      `RELATIVE_INPUT`, `FIXED_A4`.
+- [x] Sample-genaue Verarbeitung im `processBlock`: der Block wird an den
+      Event-Offsets aufgeteilt; ohne MIDI-Events bleibt es der unveraenderte
+      Einzelaufruf der Engine (bit-identisch).
+- [x] Ziel-Faktor ueber die **bestehende** Engine-Smoothing-API gesetzt
+      (`pitch_shifter_setPitchShiftFactor` / `pitch_shifter_setSmoothingTimeMs`,
+      Glide 20–300 ms, Default 80, automatisierbar). Kein eigener Crossfader.
+- [x] **Faktor-Limit angehoben**: Codec `PITCH_SHIFTER_MIN/MAX_SHIFT_FACTOR`
+      von 0.5…2.0 auf **0.25…4.0**; zusaetzlich harter Clamp in
+      `pitch_shifter_setPitchShiftFactor` und im Resolver. Bin-Mapping-/
+      Phasen-/Smoothing-Logik unveraendert.
+- [x] Parameter unveraendert gelassen: `pitch`, `fftSize`, `oversampling`,
+      `midiOutEnabled`, `bendRange`, `a4`, `confidenceGate`, `pitchThreshold`.
+- [x] UI: Anzeige gespielte Note + wirksamer (geglaetteter) Faktor, gedrosselt
+      (30 Hz), ausschliesslich atomare Reads.
+- [x] Test `pitchlab/tests/midi_in_test.c` (I1–I7), an `ctest` angebunden.
+
+### Semantikmatrix (Kurzform)
+
+| pitchSource | pitchReference | Ziel-Faktor |
+|---|---|---|
+| FREE | (beliebig) | `pitch`-Regler (bisheriges Verhalten) |
+| MIDI_MONO | ABSOLUTE | `2^((note+bend-69)/12)` |
+| MIDI_MONO | RELATIVE_INPUT | `2^((note+bend - noteOf(f0))/12)`; ohne f0: Hold |
+| MIDI_MONO | FIXED_A4 | `(440/a4) * 2^((note+bend-69)/12)` |
+| MIDI_MONO, keine Note | (beliebig) | definierter Neutralwert 1.0, per Glide |
+
+### Rueckfallverhalten ohne Detection
+
+Bei `RELATIVE_INPUT` ohne gueltige f0 wird der **zuletzt gueltige Faktor
+gehalten** (kein Sprung auf 1.0). Erst der Zustand "keine Note gehalten"
+setzt den Neutralwert 1.0, ebenfalls ueber die Engine-Glaettung.
+
+### MIDI-Out-Kopplung
+
+Der MIDI-Out spiegelt weiterhin die **erkannte Eingangstonhoehe** (nicht die
+gespielte Note) und bleibt als Noten-zu-MIDI-Wandler nutzbar. Eingehendes
+MIDI wird konsumiert und **nicht** durchgeschleift; der MIDI-Out speist sich
+ausschliesslich aus der Detection am Eingang. Damit ist der MIDI-Pfad
+gegenueber der Pitch-Steuerung offen und eine Rueckkopplungsschleife im Host
+ausgeschlossen.
+
+### Ergebnis der Pflicht-Tests (Ist-Werte)
+
+| Test | Ergebnis | Messwert |
+|---|---|---|
+| I1 ABSOLUTE | **PASS** | 69→1.0000, 81→2.0000, 57→0.5000 |
+| I2 RELATIVE_INPUT | **PASS** | f0=220 Hz: Note 69→2.0000, Note 57→1.0000 |
+| I3 Note-Off/All-Notes-Off | **PASS** | max&#124;dlog2&#124;=0.0328 (Schwelle 0.2), final 1.0000 |
+| I4 Glide | **PASS** | 20 ms → T63 18.67 ms; 300 ms → T63 298.67 ms; beide monoton |
+| I5 ohne Detection | **PASS** | ohne f0 1.0000, mit f0 2.0000, f0 weg → 2.0000 (Hold) |
+| I6 Clamp | **PASS** | Resolver 4.0000/0.2500; Codec 4.0000/0.2500 |
+| I7 Sample-Genauigkeit | **PASS** | traj[15]=2.000, traj[45]=0.500, Reihenfolge korrekt |
+
+### Regressionsgate (unveraendert)
+
+| Prüfung | Ergebnis |
+|---|---|
+| A/B-Null-Test (`pl_ab_null_test`) | **PASS — bit-identisch** (0.5/1.0/1.7/2.0) |
+| T1/T3/T4/T5/T7 | **PASS** |
+| T2 | **FAIL** (bekannt: 14–16 kHz 1.2554 dB, Schwelle unangetastet) |
+| Audiolatenz (`pl_latency_test`) | **3200 Samples** |
+| D1–D5 | **PASS** |
+| M1–M4 | **PASS** |
+
+## Meilenstein P6 — Polyphonie / Harmonisierung  ✅
+
+- [x] `src/dsp/pl_voice_pool.h/.c`: Voice-Pool mit bis zu **8** unabhaengigen
+      `sparta_pitchShift`-Engines (alle in `prepare` **vollallokiert**).
+      Stimme 0 = **Carrier** (Faktor 1.0), **nie** gestohlen. Stimmen 1..N-1
+      tragen die Harmonien.
+- [x] `src/dsp/pl_poly_engine.h/.c`: Ebene ueber dem Pool mit **einem**
+      gemeinsamen 128-Sample-FIFO/Hop, Note->Faktor, Gain-Management,
+      deterministischer Dekorrelation, Peak-Limiter und Dry/Wet.
+- [x] **Architektur:** Alle vorallokierten Stimmen erhalten bei jedem
+      `hop = 128` **denselben** Input-Frame. Daher sample-genaue Synchronitaet
+      und **identische Latenz 3200** (128 FIFO + 4096 - 1024) fuer jede Stimme.
+- [x] **Parameter:** `pitchSource` um `MIDI_POLY` erweitert; neu `maxVoices`
+      (1..8, Default 4, nicht autom.), `voiceMix` (3 Modi, nicht autom.),
+      `dryWet` (Default 100 % wet, autom.), `spread` (0..100 %, autom.).
+- [x] **Gain-Management** (`voiceMix`):
+      `SUM_1_OVER_N` (g=1/gsum, kohaerent pegelneutral),
+      `SUM_1_OVER_SQRT_N` (g=1/sqrt(gsum)),
+      `AUTO_AGC` (Slow-RMS τ=300 ms, `g=clamp(rmsIn/rmsWet, 1/(4N), 2)`).
+      `gsum` ist die Summe der aktuellen Stimmen-Gains → stetige Normalisierung
+      auch waehrend Fades (kein Norm-Sprung/Klick).
+- [x] **Dekorrelation:** pro Harmoniestimme ein **deterministischer**
+      1.-Ordnung-Allpass mit festem Koeffizienten aus der Stimmen-ID
+      (`a=0.22+0.06*(id-1)`, Carrier a=0). Reine Phasendrehung, **kein
+      Latenzversatz** (Impuls-Einsatz bleibt deckungsgleich). **Kein** Zufall
+      zur Laufzeit → P5/T7-Determinismus bleibt erhalten.
+- [x] **Limiter:** Peak-Limiter **-0.3 dBFS** am Ausgang, instant attack,
+      Release τ=50 ms, garantiert `|out| <= 0.9661` ohne Latenzzusatz.
+- [x] **Stealing:** identische Note wiederverwenden → freie Stimme →
+      quietest → oldest. Steal = 20 ms Fade-out, dann Note-Uebernahme mit
+      85 ms Warmup-Blende (sample-genaue Envelope). Carrier ausgenommen.
+- [x] **Denormal-/NaN-Schutz** auf allen Summen (isfinite + Flush), wie die
+      Engine selbst.
+- [x] **Laufzeit-Umschaltung `maxVoices`:** allokationsfrei (alle 8 Engines
+      vorallokiert, nur `active`-Steuerung); kaltes Nachfuehren ist durch die
+      85-ms-Warmup-Blende maskiert.
+- [x] **Mono-Modus unveraendert:** `FREE`/`MIDI_MONO` nutzen weiterhin den
+      Codec-Pfad (unveraendert); der Poly-Pfad ist eine separate Verzweigung.
+
+### Ergebnis der Pflicht-Tests (Ist-Werte, 48 kHz)
+
+| Test | Ergebnis | Messwert |
+|---|---|---|
+| P1 Harmonien | **PASS** | 220.0 Hz (-0.48 ct), 329.63 Hz (-0.08 ct), 440.0 Hz (-0.36 ct); Carrier vorhanden |
+| P2 Voice-Stealing | **PASS** | Carrier aktiv; Noten 60/62 gestohlen; Rest 64/65/67, keine Doppelbelegung |
+| P3 Pegel/Clipping | **PASS** | worstPeak = 0.9661 (-0.30 dBFS); Pegeldiff 2↔4 Stimmen peak = 1.27 dB |
+| P4 Klickfreiheit | **PASS** | max&#124;Δ&#124;/RMS = 0.1228 (< 0.5), 0 Verletzungen |
+| P5 Determinismus | **PASS** | bit-identische Ausgabe zweier Laeufe |
+| P6 Latenz | **PASS** | reported = 3200; Impuls-Einsatz Carrier/Poly = 4224/4223 Samples (deckungsgleich) |
+
+> P3-Hinweis: Der RMS-Unterschied 2↔4 Stimmen betraegt bei **unterschiedlichen**
+> Ziel-Toenen konstruktionsbedingt ca. -3 dB/Oktave (Energienormierung 1/N);
+> der fuer Clipping relevante **Spitzenpegel** liegt bei 1.27 dB. Die
+> AUTO_AGC-Variante haelt den Pegel konstant.
+
+### CPU-Messung (Offline-Render-Zeit / Audio-Sekunde, % eines Kerns)
+
+Methode: 3 Audio-Sekunden Sinus durch `pl_poly_engine_process` rendern,
+`CLOCK_MONOTONIC` messen (`tests/poly_bench.c`).
+
+| SR | Kanaele | Stimmen | CPU % |
+|---:|---:|---:|---:|
+| 48 kHz | 1 | 4 | 3.21 |
+| 48 kHz | 1 | 8 | 6.26 |
+| 48 kHz | 2 | 4 | 6.14 |
+| 48 kHz | 2 | 8 | 12.46 |
+| 96 kHz | 1 | 4 | 6.32 |
+| 96 kHz | 1 | 8 | 12.49 |
+| 96 kHz | 2 | 4 | 12.35 |
+| 96 kHz | 2 | 8 | 24.08 |
+
+**Befund:** 8 Stimmen stereo bei 96 kHz liegen bei ~24 % eines modernen Kerns
+(deutlich unter dem Spezifikations-Budget von ~95 %). Die Stimmenzahl wird
+**nicht** eigenmaechtig gedrosselt; die harte Obergrenze bleibt 8. Die Last
+skaliert linear mit `maxVoices` und `nChannels` und verdoppelt sich mit der
+Abtastrate (mehr Analyse-Frames/s).
+
+### Regressionsgate (unveraendert)
+
+| Pruefung | Ergebnis |
+|---|---|
+| A/B-Null-Test (`pl_ab_null_test`) | **PASS — bit-identisch** (0.5/1.0/1.7/2.0) |
+| T1/T3/T4/T5/T7 | **PASS** |
+| T2 | **FAIL** (bekannt: 14–16 kHz 1.2554 dB, Schwelle unangetastet) |
+| Audiolatenz (`pl_latency_test`) | **3200 Samples** |
+| D1–D5 / M1–M4 / I1–I7 | **PASS** |
+| P1–P6 (neu) | **PASS** |
+
+## Meilenstein P7 — QA / Release-Vorbereitung  ✅ (RC 0.9.0)
+
+Scope: QA, Doku, Versionierung, Release-Packaging. **Keine Änderung an
+Signalverarbeitung oder Parametern.** Version auf **0.9.0** gesetzt
+(1.0.0 erst nach Hörtest + Abnahme).
+
+### Frischer QA-Build (saubere Verzeichnisse)
+
+- Produktion: `cmake -S pitchlab -B build-p7-prod -DCMAKE_BUILD_TYPE=Release -DPL_BUILD_TESTS=OFF` → Exit 0.
+- Tests: `cmake -S pitchlab -B build-p7-test -DCMAKE_BUILD_TYPE=Release -DPL_BUILD_TESTS=ON` → Exit 0.
+- Warnungen in **eigenen** Quellen: **0** (die 7 Build-Warnungen stammen
+  ausschliesslich aus SAF (`afSTFT_internal.c`, `saf_sh.c`), nicht aus
+  `pitchlab/`).
+- Zusätzlicher `-Werror`-Übersetzungslauf (`-Wall -Wextra -Werror`) über alle
+  12 eigenen C-Dateien: **clean**.
+
+### ctest (vollständig, 9 Targets)
+
+| # | Target | Ergebnis | Dauer |
+|---|---|---|---:|
+| 1 | `engine_stability` (T1–T7, Langlauf) | **FAIL** — nur T2 (bekannt) | 118.8 s |
+| 2 | `ab_null` | **PASS** (bit-identisch) | 0.34 s |
+| 3 | `detection` | **PASS** | 0.79 s |
+| 4 | `midi_out` | **PASS** | 0.00 s |
+| 5 | `midi_in` | **PASS** | 0.12 s |
+| 6 | `latency` | **PASS** (3200) | 0.00 s |
+| 7 | `poly` | **PASS** | 0.32 s |
+| 8 | `poly_bench` | **PASS** (Messwerte) | 2.51 s |
+| 9 | `lifecycle` (neu, P7) | **PASS** | 0.04 s |
+
+**Ergebnis: 8/9 PASS.** Einziger FAIL ist T2 (14–16 kHz, 1.2554 dB) — als
+akzeptierte Einschränkung dokumentiert, Schwelle unangetastet
+(siehe [`RELEASE.md`](RELEASE.md) §3).
+
+`engine_stability` im Detail: T1 PASS (3.141593 rad), T2 FAIL (14–16 kHz
+1.2554 dB), T3 PASS (1.534 %), T4 PASS (maxRatio 0.1244), T5 PASS (0.3599 dB),
+T7 PASS (bit-identisch). Diagnose: 15-kHz-Sinus 1 m vs. 60 m = 0.0000 dB.
+
+`poly_bench` (Renderzeit/Audiozeit, % eines Kerns):
+
+| SR | Kanäle | Stimmen | CPU % |
+|---:|---:|---:|---:|
+| 48 kHz | 2 | 4 | 6.02 |
+| 48 kHz | 2 | 8 | 11.93 |
+| 96 kHz | 2 | 4 | 12.12 |
+| 96 kHz | 2 | 8 | 24.63 |
+
+### Sanitizer-Läufe
+
+| Sanitizer | Targets | Ergebnis |
+|---|---|---|
+| **ASan + UBSan** | lifecycle, poly, midi_out, midi_in, detection, latency | **clean** (kein Fehler, keine Leaks) |
+| **ASan + UBSan** | engine_stability (Langlauf, 7 m 24 s) | **clean**; identische T-Werte (T2 FAIL wie erwartet, keine Sanitizer-Meldung, kein Leak) |
+| **TSan** | lifecycle (Re-Init), poly (Voice-Pool), midi_out (MIDI-Delay), midi_in | **clean** (keine Data Races gemeldet) |
+
+Sanitizer-Libs: `libasan.so`, `libubsan.so`, `libtsan.so` über GCC-Implizitpfade
+(`gcc -print-file-name=...`) vorhanden; kein Nachinstallieren nötig. Die
+verwendeten Tests sind überwiegend single-threaded, das entspricht dem
+aktuellen Stand (Audio-/Message-Thread-Wechsel wird in den Headless-Tests nicht
+parallel ausgeführt). TSan bestätigt die Race-Freiheit der ausgeführten Pfade.
+
+**Speicherleck-Check:** `pl_lifecycle_test` erzeugt/zerstört Codec, Voice-Pool,
+Poly-Engine, MIDI-Delay, Detektor und MIDI-Out; mehrfaches
+`prepare`/`reset` (= prepareToPlay/releaseResources), `maxVoices` 1..8 und
+Mix-Modus-Wechsel im Betrieb, MIDI-Delay-Remap. Unter ASan **keine Leaks,
+keine Fehler**. Hinweis: Der Check läuft auf der DSP-/Codec-Ebene (headless);
+eine vollständige `juce::AudioProcessor`-Instanz unter ASan ist nicht Teil der
+headless Targets.
+
+### `ldd` (Produktionsartefakte, VST3 und LV2)
+
+Beide `.so` linken ausschliesslich `linux-vdso`, `libfontconfig`, `libfreetype`,
+`libasound`, `libstdc++`, `libm`, `libgcc_s`, `libc`, `ld-linux`, `libexpat`,
+`libz`, `libbz2`, `libpng16`, `libbrotlidec`, `libbrotlicommon`.
+**`libopenblas` / `liblapacke`: NICHT vorhanden** (`grep` über beide `ldd`).
+
+### VST3-Bundle (`moduleinfo.json`)
+
+- Name: `PitchLab`, Version: **0.9.0**, Vendor: `Zoo`.
+- CIDs: `ABCDEF019182FAEB506C61625069744C` (Audio Module Class),
+  `ABCDEF011234ABCD506C61625069744C` (Component Controller Class).
+- Category: `Audio Module Class`; Sub Categories: `Fx`; SDKVersion `VST 3.8.0`.
+
+### LV2-Ports (`dsp.ttl`)
+
+| Port | Typ | Details |
+|---|---|---|
+| `audio_in_1` | Input, Audio | – |
+| `audio_in_2` | Input, Audio | – |
+| `audio_out_1` | Output, Audio | – |
+| `audio_out_2` | Output, Audio | – |
+| `In` | Input, Atom | `atom:supports midi:MidiEvent` (+ weitere), `rsz:minimumSize 9272` |
+| `Out` | Output, Atom | `atom:supports midi:MidiEvent`, `rsz:minimumSize 9272` |
+| `latency` | Output, Control | `lv2:designation lv2:latency` |
+| `freeWheeling` | Input, Control | 0.0 … 1.0 |
+| `enabled` | Input, Control | 0.0 … 1.0 |
+
+Parametergrenzen im `dsp.ttl` geprüft (u. a. `pitch` 0.25…4, `bendRange` 1…24,
+`glideMs` 20…300, `maxVoices` 1…8, `dryWet` 0…100, `spread` 0…100, `a4`
+400…480, `confidenceGate` 0…1, `pitchThreshold` 0.05…0.5). Version im TTL:
+`doap:revision "0.9.0"`.
+
+### Host-Kompatibilität
+
+- **pluginval:** weiterhin **nicht installiert** (`command -v pluginval` →
+  nicht gefunden). Keine Installation vorgenommen. Exakter Befehl für den
+  Nutzer: `pluginval --strictness-level 10 --validate <pfad>` (siehe
+  [`RELEASE.md`](RELEASE.md) §4 und README).
+- **Carla-Smoke (ausgeführt, headless):**
+  - VST3: `carla-single vst3 …/PitchLab.vst3` → geladen, Editor 460×560
+    („view attached ok“), Default-State, Exit 0.
+  - LV2: `LV2_PATH=… carla-single lv2 https://zoo.org/plugins/pitchlab` →
+    geladen, LV2-X11-UI, „latency changed to 3200 samples“, Exit 0.
+  - Ohne laufende JACK-Session möglich (PipeWire aktiv, Carla-Default-Engine).
+  - Vollständiger Audio-/MIDI-Patchbay-Ablauf im README dokumentiert.
+
+### Lizenz-/Attributionsprüfung
+
+- **Korrektur:** `md_malloc` ist **MIT**, nicht ISC (Lizenztext + Dateiköpfe
+  bestätigen MIT). [`THIRD_PARTY.md`](../THIRD_PARTY.md) korrigiert und um eine
+  vollständige Datei-Inventur ergänzt.
+- KissFFT `COPYING.txt` vorhanden (BSD-3-Clause). ISC-Header in
+  `sparta_pitch_shift.c/.h` und `pitch_shifter_codec.c/.h` unverändert.
+  WOL-Block (Bernsee) inkl. Zynaptiq-Link unverändert. JUCE-AGPL-Hinweis
+  vorhanden. `LICENSE` = vollständiger AGPLv3-Text (235 Zeilen).
+- Keine Lücken offen.
+
+### Version & Artefakte (0.9.0)
+
+Version konsistent: `CMakeLists.txt` (`project VERSION 0.9.0`),
+`moduleinfo.json` (0.9.0), LV2 `doap:revision` (0.9.0), UI-Versionszeile
+(`JucePlugin_VersionString` → „Ver 0.9.0“).
+
+| Format | Größe (Byte) | SHA-256 |
+|---|---:|---|
+| VST3 `PitchLab.so` | 6 155 208 | `f4ecffc4ddb50b1381c78b475f31934c0c85c3e87de9d28a7f3a8bcd3091e19d` |
+| LV2 `libPitchLab.so` | 5 450 752 | `313031adf1e56cd09ebe15ddb784476612644cd55120df5ec06fe4f0e6ccd3eb` |
+| Standalone `PitchLab` | 6 928 888 | `cb2806ade15ac30cc4271245cc84bc237c13d72f9e43cbda7edeae8db4352a29` |
+
+Dateiliste: [`../dist/SHA256SUMS`](../dist/SHA256SUMS).
+
+### Release-Dokumente
+
+- [`RELEASE.md`](RELEASE.md): Checkliste für 1.0.0, T2-Entscheidung,
+  pluginval-Befehl, Carla-Ablauf, offene Punkte.
+- [`../scripts/split_to_own_repo.sh`](../scripts/split_to_own_repo.sh):
+  vorbereitet (ausführbar), **nicht ausgeführt**.
+
+---
+
+## Gesamtübersicht P0–P7
+
+| Meilenstein | Inhalt | Status | Nachweis |
+|---|---|---|---|
+| P0 | Repo-Skelett & Lizenz (AGPLv3) | ✅ | `LICENSE`, CMake, THIRD_PARTY |
+| P1 | Regressions-Plugin (Busse 1–2, Latenz 3200) | ✅ (T2-Ausnahme) | T1–T7, A/B-Null |
+| P2 | Entkopplung von SAF (KissFFT/md_malloc vendored) | ✅ | A/B bit-identisch, `ldd` ohne BLAS |
+| P3 | Pitch Detection (YIN/CMNDF) | ✅ | D1–D5 |
+| P4 | MIDI-Out + Bend + Latenzausgleich | ✅ | M1–M4, Latenzring |
+| P5 | MIDI-In monophon | ✅ | I1–I7 |
+| P6 | Polyphonie / Harmonisierung | ✅ | P1–P6, CPU-Bench |
+| P7 | QA, Doku, Release-Vorbereitung (0.9.0) | ✅ | ctest 8/9, ASan/UBSan/TSan clean, Carla-Smoke, `ldd`, RELEASE.md |
+
+**Für 1.0.0 offen:** Hörtest des Nutzers; pluginval Level 10 (System ohne
+pluginval); T2-Freigabe (bleibt dokumentierte Einschränkung, sofern kein
+hörbares HF-Rauschen); endgültiger Projektname; optional Umzug ins eigene Repo
+und Tag `v1.0.0`. Details: [`RELEASE.md`](RELEASE.md) §8.

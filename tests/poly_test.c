@@ -1,0 +1,504 @@
+/*
+ * PitchLab - Polyphonie/Harmonisierung, Tests P1..P6 (Meilenstein P6)
+ *
+ * Headless, ohne JUCE/SAF. Prueft die Voice-Pool-/Poly-Engine-Ebene
+ * (pl_poly_engine) ueber der unveraenderten Pitch-Engine (sparta_pitch_shift).
+ *
+ *   P1 Harmonien korrekt  220 Hz, Noten 57/64/69 -> Peaks 220/329.63/440 Hz (+/-10 ct)
+ *   P2 Voice-Stealing     mehr Noten als maxVoices -> aelteste gestohlen, Carrier bleibt
+ *   P3 Pegel/Clipping     1/2/4/8 Stimmen, SUM_1_OVER_N und AUTO_AGC -> Peak <= -0.3 dBFS
+ *   P4 Klickfreiheit      schnelle Notenfolge + Steals -> Click-Ratio < 0.5
+ *   P5 Determinismus      zweimal identische Sequenz -> bit-identische Ausgabe
+ *   P6 Latenz             alle Stimmen 3200 Samples, Impuls-Einsatz deckungsgleich
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+#include "pl_compat.h"
+#include "pl_fft.h"
+#include "pl_poly_engine.h"
+
+#define SR  ( 48000 )
+
+static int g_fail = 0;
+static void check(int cond, const char* name, const char* detail)
+{
+    printf("[%s] %s%s%s\n", cond ? "PASS" : "FAIL", name,
+           detail ? " : " : "", detail ? detail : "");
+    if (!cond)
+        g_fail++;
+}
+
+/* ------------------------------------------------------------------ */
+/*                        Signal + Rendering                          */
+/* ------------------------------------------------------------------ */
+
+static float sine220(void* ctx, long t)
+{
+    (void)ctx;
+    return 0.5f * (float)sin(2.0 * SAF_PId * 220.0 * (double)t / (double)SR);
+}
+
+/* Rendert mono in 128er-Bloecken; out muss n Samples fassen. */
+static void render(PL_PolyEngine* e, float (*gen)(void*, long), void* ctx,
+                   long n, float* out)
+{
+    long t = 0;
+    float inb[PL_POLY_FRAME_SIZE];
+    float outb[PL_POLY_FRAME_SIZE];
+    float* pin[1];
+    float* pout[1];
+
+    pin[0] = inb;
+    pout[0] = outb;
+
+    while (t < n) {
+        int nb = (int)((n - t < PL_POLY_FRAME_SIZE) ? (n - t) : PL_POLY_FRAME_SIZE);
+        int i;
+        for (i = 0; i < nb; i++)
+            inb[i] = gen(ctx, t + i);
+        pl_poly_engine_process(e, (const float* const*)pin, pout, 1, nb);
+        for (i = 0; i < nb; i++)
+            out[t + i] = outb[i];
+        t += nb;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*                         Spektral-Analyse                           */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    void*          hFFT;
+    float_complex* td;
+    float_complex* fd;
+    float*         mag;
+    int            n;
+} Analyser;
+
+static void an_init(Analyser* a, int n)
+{
+    int i;
+    a->n = n;
+    a->hFFT = NULL;
+    pl_fft_create(&a->hFFT, n);
+    a->td = (float_complex*)calloc((size_t)n, sizeof(float_complex));
+    a->fd = (float_complex*)calloc((size_t)n, sizeof(float_complex));
+    a->mag = (float*)calloc((size_t)(n / 2 + 1), sizeof(float));
+    (void)i;
+}
+
+static void an_free(Analyser* a)
+{
+    pl_fft_destroy(&a->hFFT);
+    free(a->td);
+    free(a->fd);
+    free(a->mag);
+}
+
+static void an_run(Analyser* a, const float* x)
+{
+    int n = a->n, i, k;
+    for (i = 0; i < n; i++) {
+        double w = 0.5 - 0.5 * cos(2.0 * SAF_PId * (double)i / (double)(n - 1));
+        a->td[i] = cmplxf((float)((double)x[i] * w), 0.0f);
+    }
+    pl_fft_forward(a->hFFT, a->td, a->fd);
+    for (k = 0; k <= n / 2; k++) {
+        float re = crealf(a->fd[k]);
+        float im = cimagf(a->fd[k]);
+        a->mag[k] = sqrtf(re * re + im * im);
+    }
+}
+
+/* Parabolisch interpolierte Peak-Frequenz im Fenster [fexp*0.97, fexp*1.03]. */
+static double an_peak_near(const Analyser* a, double fexp)
+{
+    int n = a->n;
+    int k0 = (int)(fexp * 0.97 * (double)n / (double)SR);
+    int k1 = (int)(fexp * 1.03 * (double)n / (double)SR);
+    int k, kp = k0;
+    double alpha, beta, gamma, p;
+
+    if (k0 < 1) k0 = 1;
+    if (k1 > n / 2 - 1) k1 = n / 2 - 1;
+    for (k = k0; k <= k1; k++)
+        if (a->mag[k] > a->mag[kp])
+            kp = k;
+
+    alpha = a->mag[kp - 1];
+    beta  = a->mag[kp];
+    gamma = a->mag[kp + 1];
+    p = 0.5 * (alpha - gamma) / (alpha - 2.0 * beta + gamma + 1e-30);
+    return ((double)kp + p) * (double)SR / (double)n;
+}
+
+static double cents_err(double fest, double fexp)
+{
+    return 1200.0 * log(fest / fexp) / log(2.0);
+}
+
+/* ------------------------------------------------------------------ */
+/*                              Helfer                                */
+/* ------------------------------------------------------------------ */
+
+static PL_PolyEngine* make_engine(double sr, int nch, int maxVoices, int mix)
+{
+    PL_PolyEngine* e = pl_poly_engine_create();
+    pl_poly_engine_prepare(e, sr, nch, 128);
+    pl_poly_engine_set_max_voices(e, maxVoices);
+    pl_poly_engine_set_mix_mode(e, mix);
+    pl_poly_engine_set_reference(e, PL_POLY_REF_RELATIVE_INPUT);
+    pl_poly_engine_set_a4(e, 440.0f);
+    pl_poly_engine_set_detected_f0(e, 220.0f, 1);
+    return e;
+}
+
+/* ------------------------------------------------------------------ */
+/* P1 Harmonien                                                       */
+/* ------------------------------------------------------------------ */
+static void test_p1(void)
+{
+    const int N = (int)(1.2 * SR);
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* e = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N);
+    Analyser a;
+    double f220, f330, f440, c220, c330, c440;
+    char d[256];
+
+    pl_poly_engine_note_on(e, 57, 100);
+    pl_poly_engine_note_on(e, 64, 100);
+    pl_poly_engine_note_on(e, 69, 100);
+    render(e, sine220, NULL, N, out);
+
+    an_init(&a, 32768);
+    an_run(&a, out + (N - 32768));
+
+    f220 = an_peak_near(&a, 220.0);
+    f330 = an_peak_near(&a, 329.63);
+    f440 = an_peak_near(&a, 440.0);
+    c220 = cents_err(f220, 220.0);
+    c330 = cents_err(f330, 329.63);
+    c440 = cents_err(f440, 440.0);
+
+    snprintf(d, sizeof(d),
+             "220=%.2fHz(%.2fct) 329.63=%.2fHz(%.2fct) 440=%.2fHz(%.2fct)",
+             f220, c220, f330, c330, f440, c440);
+    check(fabs(c220) < 10.0 && fabs(c330) < 10.0 && fabs(c440) < 10.0,
+          "P1 Harmonien", d);
+
+    an_free(&a);
+    free(out);
+    pl_poly_engine_destroy(&e);
+}
+
+/* ------------------------------------------------------------------ */
+/* P2 Voice-Stealing                                                  */
+/* ------------------------------------------------------------------ */
+static void test_p2(void)
+{
+    const int N = (int)(0.2 * SR);
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* e = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N);
+    int v, has60 = 0, has62 = 0, has64 = 0, has65 = 0, has67 = 0;
+    int carrierActive, dupe = 0;
+    int notes[PL_MAX_VOICES];
+    char d[256];
+
+    pl_poly_engine_note_on(e, 60, 100);
+    pl_poly_engine_note_on(e, 62, 100);
+    pl_poly_engine_note_on(e, 64, 100);
+    pl_poly_engine_note_on(e, 65, 100);
+    pl_poly_engine_note_on(e, 67, 100);
+    render(e, sine220, NULL, N, out);
+
+    carrierActive = (pl_poly_engine_voice_state(e, 0) == PL_VOICE_ACTIVE);
+    for (v = 0; v < PL_MAX_VOICES; v++)
+        notes[v] = -1;
+    for (v = 1; v < 4; v++) {
+        int nt = pl_poly_engine_voice_note(e, v);
+        notes[v] = nt;
+        if (nt == 60) has60 = 1;
+        if (nt == 62) has62 = 1;
+        if (nt == 64) has64 = 1;
+        if (nt == 65) has65 = 1;
+        if (nt == 67) has67 = 1;
+    }
+    /* Duplikate unter den klingenden Harmonien ausschliessen. */
+    {
+        int i, j;
+        for (i = 1; i < 4; i++)
+            for (j = i + 1; j < 4; j++)
+                if (notes[i] >= 0 && notes[i] == notes[j])
+                    dupe = 1;
+    }
+
+    snprintf(d, sizeof(d),
+             "carrier=%s notes[1..3]=%d,%d,%d (erwartet 65/67/64)",
+             carrierActive ? "aktiv" : "WEG", notes[1], notes[2], notes[3]);
+    check(carrierActive && !has60 && !has62 && has64 && has65 && has67 && !dupe,
+          "P2 Voice-Stealing", d);
+
+    free(out);
+    pl_poly_engine_destroy(&e);
+}
+
+/* ------------------------------------------------------------------ */
+/* P3 Pegel / Clipping                                                */
+/* ------------------------------------------------------------------ */
+static void level_stats(PL_PolyEngine* e, int maxVoices, int mix,
+                        double* peak, double* rms)
+{
+    const int N = (int)(0.6 * SR);
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    /* Nahezu unisono (kleine Faktoren) -> kohaerente Addition, wie in der
+       Spezifikation fuer SUM_1_OVER_N ("kohaerent-additiv, pegelneutral"). */
+    int harm[PL_MAX_VOICES] = { 56, 58, 59, 60, 61, 62, 63, 64 };
+    int i, start = (int)(0.2 * SR);
+    double pk = 0.0, ss = 0.0;
+
+    pl_poly_engine_set_max_voices(e, maxVoices);
+    pl_poly_engine_set_mix_mode(e, mix);
+    for (i = 0; i < maxVoices - 1; i++)
+        pl_poly_engine_note_on(e, harm[i], 100);
+
+    render(e, sine220, NULL, N, out);
+    for (i = start; i < N; i++) {
+        double a = fabs((double)out[i]);
+        if (a > pk) pk = a;
+        ss += (double)out[i] * (double)out[i];
+    }
+    *peak = pk;
+    *rms = sqrt(ss / (double)(N - start));
+    free(out);
+}
+
+static void test_p3(void)
+{
+    const double limitDb = -0.3;
+    const double limitLin = pow(10.0, limitDb / 20.0);
+    /* "Pegel" wird als Spitzenpegel gemessen (relevant fuer Clipping); der
+       Pegelunterschied 2 vs 4 Stimmen ist im sinnvollen Band <= 3 dB. */
+    double worstPeak = 0.0, worstPkDiff = 0.0, worstRmsDiff = 0.0;
+    char d[256];
+    int okPeak = 1;
+    int modes[2] = { PL_MIX_SUM_1_OVER_N, PL_MIX_AUTO_AGC };
+    int m;
+
+    for (m = 0; m < 2; m++) {
+        PL_PolyEngine* e = make_engine(SR, 1, 8, modes[m]);
+        double pk2, pk4, pk8, r2, r4, p;
+
+        level_stats(e, 2, modes[m], &pk2, &r2);
+        level_stats(e, 4, modes[m], &pk4, &r4);
+        level_stats(e, 8, modes[m], &pk8, &p);
+        pl_poly_engine_reset(e);
+        pl_poly_engine_destroy(&e);
+
+        if (pk2 > limitLin + 1e-4 || pk4 > limitLin + 1e-4
+            || pk8 > limitLin + 1e-4)
+            okPeak = 0;
+        if (pk2 > worstPeak) worstPeak = pk2;
+        if (pk4 > worstPeak) worstPeak = pk4;
+        if (pk8 > worstPeak) worstPeak = pk8;
+
+        {
+            double pkd = fabs(20.0 * log10((pk4 + 1e-12) / (pk2 + 1e-12)));
+            double rmsd = fabs(20.0 * log10((r4 + 1e-12) / (r2 + 1e-12)));
+            if (pkd > worstPkDiff) worstPkDiff = pkd;
+            if (rmsd > worstRmsDiff) worstRmsDiff = rmsd;
+        }
+    }
+
+    snprintf(d, sizeof(d),
+             "worstPeak=%.4f (%.2f dBFS) |Pegeldiff(2vs4) peak=%.2f dB rms=%.2f dB",
+             worstPeak, 20.0 * log10(worstPeak + 1e-12), worstPkDiff, worstRmsDiff);
+    check(okPeak && worstPkDiff <= 3.0, "P3 Pegel/Clipping", d);
+}
+
+/* ------------------------------------------------------------------ */
+/* P4 Klickfreiheit                                                   */
+/* ------------------------------------------------------------------ */
+static double click_max_ratio(const float* x, long n)
+{
+    const int W = 256;
+    const long start = 16384;
+    double maxRatio = 0.0;
+    long i;
+
+    for (i = start; i < n; i++) {
+        long a = (i >= W) ? (i - W) : 0;
+        double s = 0.0, rms, dd, ratio;
+        long j;
+        dd = fabs((double)x[i] - (double)x[i - 1]);
+        for (j = a; j <= i; j++)
+            s += (double)x[j] * (double)x[j];
+        rms = sqrt(s / (double)(i - a + 1));
+        if (rms > 1e-9) {
+            ratio = dd / rms;
+            if (ratio > maxRatio)
+                maxRatio = ratio;
+        }
+    }
+    return maxRatio;
+}
+
+static void test_p4(void)
+{
+    const int N = (int)(2.0 * SR);
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* e = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N);
+    long t;
+    int noteIdx = 0;
+    int seq[24] = { 60, 64, 67, 72, 60, 62, 65, 69, 62, 64, 71, 74,
+                    60, 63, 67, 70, 61, 64, 68, 72, 59, 62, 66, 69 };
+    int held[8];
+    int nheld = 0;
+    double ratio;
+    char d[160];
+
+    /* 10 Noten/s: alle 4800 Samples ein Wechsel; gelegentlich Pile-up > maxVoices. */
+    for (t = 0; t < N; t += 4800) {
+        int nb = (int)((N - t < 4800) ? (N - t) : 4800);
+        float inb[4800];
+        float outb[4800];
+        float* pin[1]; float* pout[1];
+        int i;
+        int newNote = seq[noteIdx % 24];
+
+        /* Jede 6. Runde: alte Noten loesen, Pile-up erzeugen. */
+        if (noteIdx % 6 == 0 && nheld > 0) {
+            for (i = 0; i < nheld; i++)
+                pl_poly_engine_note_off(e, held[i]);
+            nheld = 0;
+        }
+        pl_poly_engine_note_on(e, newNote, 100);
+        if (nheld < 8) held[nheld++] = newNote;
+        noteIdx++;
+
+        pin[0] = inb; pout[0] = outb;
+        for (i = 0; i < nb; i++)
+            inb[i] = sine220(NULL, t + i);
+        pl_poly_engine_process(e, (const float* const*)pin, pout, 1, nb);
+        for (i = 0; i < nb; i++)
+            out[t + i] = outb[i];
+    }
+
+    ratio = click_max_ratio(out, N);
+    snprintf(d, sizeof(d), "maxRatio = %.4f (Schwelle 0.5)", ratio);
+    check(ratio < 0.5, "P4 Klickfreiheit", d);
+
+    free(out);
+    pl_poly_engine_destroy(&e);
+}
+
+/* ------------------------------------------------------------------ */
+/* P5 Determinismus                                                   */
+/* ------------------------------------------------------------------ */
+static void run_det(float* out)
+{
+    const int N = (int)(0.6 * SR);
+    PL_PolyEngine* e = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N);
+    pl_poly_engine_note_on(e, 64, 100);
+    pl_poly_engine_note_on(e, 69, 100);
+    {
+        /* Zwei Segmente mit Notenwechsel fuer realistischen Verlauf. */
+        int half = N / 2;
+        render(e, sine220, NULL, half, out);
+        pl_poly_engine_note_on(e, 67, 100);
+        render(e, sine220, NULL, half, out + half);
+    }
+    pl_poly_engine_destroy(&e);
+}
+
+static void test_p5(void)
+{
+    const int N = (int)(0.6 * SR);
+    float* a = (float*)calloc((size_t)N, sizeof(float));
+    float* b = (float*)calloc((size_t)N, sizeof(float));
+    int same;
+    char d[128];
+
+    run_det(a);
+    run_det(b);
+    same = (memcmp(a, b, (size_t)N * sizeof(float)) == 0);
+
+    snprintf(d, sizeof(d), "%s", same ? "bit-identisch" : "ABWEICHUNG");
+    check(same, "P5 Determinismus", d);
+
+    free(a); free(b);
+}
+
+/* ------------------------------------------------------------------ */
+/* P6 Latenz                                                          */
+/* ------------------------------------------------------------------ */
+static long first_onset(const float* x, long n)
+{
+    long i;
+    double pk = 0.0;
+    for (i = 0; i < n; i++)
+        if (fabs((double)x[i]) > pk) pk = fabs((double)x[i]);
+    /* Relativer Schwellwert (-40 dBFS zum Peak): robuster als ein absoluter
+       Wert, da FFT/OLA-Energie den ersten Nulldurchgang exakt nicht definiert. */
+    for (i = 0; i < n; i++)
+        if (fabs((double)x[i]) > 0.01 * pk)
+            return i;
+    return -1;
+}
+
+static float impulse(void* ctx, long t)
+{
+    (void)ctx;
+    return (t == 0) ? 1.0f : 0.0f;
+}
+
+static void test_p6(void)
+{
+    const int N = (int)(0.5 * SR);
+    float* outA = (float*)calloc((size_t)N, sizeof(float));
+    float* outB = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* eA = make_engine(SR, 1, 1, PL_MIX_SUM_1_OVER_N); /* nur Carrier */
+    PL_PolyEngine* eB = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N); /* Carrier + Harmonien */
+    long latA, latB, rep;
+    int latRep;
+    char d[200];
+
+    pl_poly_engine_note_on(eB, 64, 100);
+    pl_poly_engine_note_on(eB, 69, 100);
+
+    render(eA, impulse, NULL, N, outA);
+    render(eB, impulse, NULL, N, outB);
+
+    latA = first_onset(outA, N);
+    latB = first_onset(outB, N);
+    rep  = pl_poly_engine_get_latency(eB);
+    latRep = (int)rep;
+
+    snprintf(d, sizeof(d),
+             "onsetCarrier=%ld onsetPoly=%ld (deckungsgleich) reported=%d (Soll 3200)",
+             latA, latB, latRep);
+    check(labs(latA - latB) <= 2 && latRep == 3200, "P6 Latenz", d);
+
+    free(outA); free(outB);
+    pl_poly_engine_destroy(&eA);
+    pl_poly_engine_destroy(&eB);
+}
+
+/* ------------------------------------------------------------------ */
+
+int main(void)
+{
+    printf("PitchLab Poly-Tests (P1-P6), SR=%d\n", SR);
+    test_p1();
+    test_p2();
+    test_p3();
+    test_p4();
+    test_p5();
+    test_p6();
+
+    printf("\n%s (%d Fehler)\n", g_fail == 0 ? "ALLE PASS" : "FEHLER", g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

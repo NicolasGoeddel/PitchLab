@@ -1,0 +1,59 @@
+# ---------------------------------------------------------------------------
+# PitchLab - eigene .gitignore (eigenstaendiges Repo)
+# Build-Verzeichnisse, Objekt-/Binary-Dateien und Editor-/Tool-Artefakte
+# werden NICHT versioniert. dist/SHA256SUMS wird bewusst eingecheckt
+# (nur Summen, keine Binaries).
+# ---------------------------------------------------------------------------
+
+# CMake-/Build-Ausgaben (build/, build-prod/, build-test/, build-p7-* ...)
+build*/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+CMakeUserPresets.json
+cmake_install.cmake
+install_manifest.txt
+Testing/
+CTestTestfile.cmake
+Makefile
+*.ninja
+.ninja_*
+compile_commands.json
+
+# Objekt-/Bibliotheks-/Binary-Dateien
+*.o
+*.obj
+*.a
+*.lib
+*.lo
+*.la
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+*.app
+*.vst3/
+*.lv2/
+*.dSYM/
+
+# Editor-/Tool-Artefakte
+.vscode/
+.vs/
+.idea/
+.cache/
+.clangd/
+.clang-format
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+compile_commands.json
+carla-*.log
+*.log
+
+# dist: nur die Versions-Summen sind versioniert, keine Binaries.
+dist/*
+!dist/SHA256SUMS

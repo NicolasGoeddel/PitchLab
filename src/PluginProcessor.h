@@ -1,0 +1,128 @@
+/*
+ * PitchLab - eigenstaendiges Pitch-Shift-Plugin (P1 + P2 + P3 + P4).
+ *
+ * Analyse-Parallelpfad (P3) und MIDI-Out (P4) sind additiv: die
+ * Audio-Verarbeitung (Engine/Codec) bleibt unveraendert, die Audiolatenz
+ * bleibt 3200 Samples. Detection/MIDI erzeugen keinen Einfluss auf den
+ * Audio-Ausgang (nur Steuerpfad).
+ */
+
+#ifndef PITCHLAB_PLUGINPROCESSOR_H_INCLUDED
+#define PITCHLAB_PLUGINPROCESSOR_H_INCLUDED
+
+#include <JuceHeader.h>
+#include <atomic>
+#include <vector>
+
+#include "dsp/pitch_shifter_codec.h"
+#include "dsp/pl_poly_engine.h"
+#include "analysis/pl_pitch_detect.h"
+#include "midi/pl_midi_out.h"
+#include "midi/pl_midi_delay.h"
+#include "midi/pl_factor_resolver.h"
+
+class PluginProcessor : public juce::AudioProcessor,
+                        private juce::AudioProcessorValueTreeState::Listener,
+                        private juce::Timer
+{
+public:
+    PluginProcessor();
+    ~PluginProcessor() override;
+
+    /* AudioProcessor */
+    void prepareToPlay(double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override;
+    bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
+    void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return true; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram(int) override {}
+    const juce::String getProgramName(int) override { return {}; }
+    void changeProgramName(int, const juce::String&) override {}
+
+    void getStateInformation(juce::MemoryBlock& destData) override;
+    void setStateInformation(const void* data, int sizeInBytes) override;
+
+    juce::AudioProcessorValueTreeState parameters;
+
+    /* Thread-sichere UI-Abfragen (nur atomare Reads, kein Locking). */
+    float getDetectedF0()       const { return uiF0.load(); }
+    float getConfidence()       const { return uiConfidence.load(); }
+    int   getDetectedNote()     const { return uiDetectedNote.load(); }
+    float getDetectedCents()    const { return uiCents.load(); }
+    int   getDetectedVoiced()   const { return uiVoiced.load(); }
+    int   getMidiActiveNote()   const { return uiMidiNote.load(); }
+    int   getMidiBend14()       const { return uiBend14.load(); }
+    int   getReportedLatency()  const { return uiLatency.load(); }
+    /* P5: gespielte Note (-1 = keine) und aktuell wirksamer (geglaetteter) Faktor. */
+    int   getPlayedNote()       const { return uiPlayedNote.load(); }
+    float getEffectiveFactor()  const { return uiEffectiveFactor.load(); }
+
+    /* P6: Poly-Stimmen-Anzeige (nur atomare Reads). */
+    int   getActiveVoices()     const { return uiActiveVoices.load(); }
+    int   getVoiceNote(int v)   const { return uiVoiceNote[v].load(); }
+    int   getVoiceState(int v)  const { return uiVoiceState[v].load(); }
+    int   getVoiceMax()         const { return PL_MAX_VOICES; }
+
+private:
+    void parameterChanged(const juce::String& parameterID, float newValue) override;
+    void pushParametersToEngine();
+    int  syncLatencyToHost();
+    void timerCallback() override;
+
+    /* P5: Uebernimmt bei Modus-/Referenzwechsel den passenden Ziel-Faktor. */
+    void applyPitchSourceTarget();
+
+    void* hPS = nullptr;           /* pitch_shifter-Handle (Codec) */
+    int tunedChannels = 1;         /* zuletzt konfigurierte Kanalzahl */
+
+    /* P6: Poly-Engine (Voice-Pool). Aktiv nur im Modus MIDI_POLY. */
+    PL_PolyEngine* polyEngine = nullptr;
+    int   polyChannels = 1;
+    bool  polyPrepared = false;
+    float lastDetF0 = 0.0f;
+    int   lastDetVoiced = 0;
+    bool  isPolyMode() const { return pitchSourceMode.load() == 2; }
+
+    /* P3/P4 Analyse-/MIDI-Pfad */
+    PL_PitchDetector* detector = nullptr;
+    PL_MidiOut*       midiOut = nullptr;
+    PL_MidiDelay*     midiDelay = nullptr;
+
+    /* P5: MIDI-In / Ziel-Faktor-Aufloesung (monophon). */
+    PL_FactorResolver* resolver = nullptr;
+    std::atomic<int> pitchSourceMode { 0 };   /* PL_PitchSource */
+
+    std::vector<float> monoScratch; /* vorallokiert in prepareToPlay */
+    long long absSample = 0;        /* absoluter Host-Sample-Zaehler */
+
+    std::atomic<float> uiF0 { 0.0f };
+    std::atomic<float> uiConfidence { 0.0f };
+    std::atomic<int>   uiDetectedNote { -1 };
+    std::atomic<float> uiCents { 0.0f };
+    std::atomic<int>   uiVoiced { 0 };
+    std::atomic<int>   uiMidiNote { -1 };
+    std::atomic<int>   uiBend14 { 8192 };
+    std::atomic<int>   uiLatency { 0 };
+    std::atomic<int>   uiPlayedNote { -1 };
+    std::atomic<float> uiEffectiveFactor { 1.0f };
+
+    /* P6: Voice-Anzeige (nur atomare Reads im UI-Thread). */
+    std::atomic<int> uiActiveVoices { 0 };
+    std::atomic<int> uiVoiceNote[PL_MAX_VOICES];
+    std::atomic<int> uiVoiceState[PL_MAX_VOICES];
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginProcessor)
+};
+
+#endif /* PITCHLAB_PLUGINPROCESSOR_H_INCLUDED */

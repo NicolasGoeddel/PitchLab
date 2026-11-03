@@ -1,0 +1,76 @@
+/*
+ * PitchLab - Poly-Engine (Meilenstein P6, Polyphonie/Harmonisierung)
+ *
+ * Ebene ueber dem Voice-Pool: gemeinsamer 128-Sample-FIFO/Hop, Note->Faktor,
+ * Gain-Management (voiceMix), deterministische Dekorrelation, Peak-Limiter
+ * (-0.3 dBFS) und Dry/Wet.
+ *
+ * Reines C, ohne JUCE/SAF. Keine Allokation/Locks/Logs im Audio-Pfad.
+ */
+
+#ifndef PL_POLY_ENGINE_H_INCLUDED
+#define PL_POLY_ENGINE_H_INCLUDED
+
+#include "pl_voice_pool.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Mischmodi (Parameter voiceMix). */
+typedef enum {
+    PL_MIX_SUM_1_OVER_N      = 0, /* kohaerent-additiv, pegelneutral (Default) */
+    PL_MIX_SUM_1_OVER_SQRT_N = 1, /* 1/sqrt(N), lauter */
+    PL_MIX_AUTO_AGC          = 2  /* langsamer AGC (300 ms) auf Eingangs-RMS */
+} PL_VoiceMix;
+
+/* pitchReference (identisch zu pl_factor_resolver). */
+#define PL_POLY_REF_ABSOLUTE       ( 0 )
+#define PL_POLY_REF_RELATIVE_INPUT ( 1 )
+#define PL_POLY_REF_FIXED_A4       ( 2 )
+
+typedef struct PL_PolyEngine PL_PolyEngine;
+
+PL_PolyEngine* pl_poly_engine_create(void);
+void           pl_poly_engine_destroy(PL_PolyEngine** eng);
+
+/* (Re-)Konfiguration ausschliesslich im Nicht-Audio-Thread (Allokation). */
+void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
+                            int nChannels, int maxBlock);
+void pl_poly_engine_reset(PL_PolyEngine* eng);
+
+void  pl_poly_engine_set_max_voices(PL_PolyEngine* eng, int maxVoices);
+void  pl_poly_engine_set_mix_mode(PL_PolyEngine* eng, int mode);
+void  pl_poly_engine_set_dry_wet(PL_PolyEngine* eng, float wet01);
+void  pl_poly_engine_set_spread(PL_PolyEngine* eng, float spread01);
+void  pl_poly_engine_set_reference(PL_PolyEngine* eng, int refMode);
+void  pl_poly_engine_set_a4(PL_PolyEngine* eng, float a4Hz);
+void  pl_poly_engine_set_detected_f0(PL_PolyEngine* eng, float f0, int voiced);
+void  pl_poly_engine_set_glide_ms(PL_PolyEngine* eng, float ms);
+
+/* Latenz in Samples (128 + FFT - FFT/osamp) = 3200 bei Default. */
+int   pl_poly_engine_get_latency(const PL_PolyEngine* eng);
+
+/* Note-Events (sample-genau: Aufruf zwischen zwei process()-Segmenten). */
+void  pl_poly_engine_note_on(PL_PolyEngine* eng, int note, int velocity);
+void  pl_poly_engine_note_off(PL_PolyEngine* eng, int note);
+void  pl_poly_engine_all_notes_off(PL_PolyEngine* eng);
+
+/* Verarbeitet ein Segment. in/out: nCh x nSamples (FLAT, kanalweise). */
+void  pl_poly_engine_process(PL_PolyEngine* eng,
+                             const float* const* in,
+                             float* const* out,
+                             int nCh, int nSamples);
+
+/* UI/Diagnose (nur atomare/plain Reads). */
+int   pl_poly_engine_active_voices(const PL_PolyEngine* eng);
+int   pl_poly_engine_voice_note(const PL_PolyEngine* eng, int v);
+int   pl_poly_engine_voice_state(const PL_PolyEngine* eng, int v);
+float pl_poly_engine_voice_gain(const PL_PolyEngine* eng, int v);
+float pl_poly_engine_last_wet_rms(const PL_PolyEngine* eng);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PL_POLY_ENGINE_H_INCLUDED */

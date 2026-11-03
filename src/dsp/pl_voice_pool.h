@@ -1,0 +1,136 @@
+/*
+ * PitchLab - Voice-Pool (Meilenstein P6, Polyphonie/Harmonisierung)
+ *
+ * Verwaltet bis zu PL_MAX_VOICES unabhaengige Pitch-Shift-Engines
+ * (sparta_pitchShift). Alle Engines werden in `prepare` vollstaendig
+ * vorallokiert. Im Audio-Pfad wird NICHT allokiert, gelockt oder geloggt.
+ *
+ * Architektur (Spezifikation D.2/D.3):
+ *  - Ein gemeinsamer 128-Sample-FIFO/Hop speist ALLE Stimmen mit demselben
+ *    Frame -> sample-genaue Synchronitaet und identische Latenz (3200).
+ *  - Stimme 0 ist der Carrier (unveraenderte Basis, Faktor 1.0). Sie wird
+ *    NIE gestohlen und ist immer aktiv.
+ *  - Stimmen 1..maxVoices-1 tragen die Harmonien (MIDI-Noten).
+ *
+ * Kaltstart/Stealing: Neue Stimmen werden mit einer 85-ms-Warmup-Blende
+ * eingeblendet, gestohlene Stimmen mit einer 20-ms-Fade-out-Blende
+ * ausgeblendet, danach uebernimmt die neue Note. Das geschieht per
+ * Sample-Envelope und ist damit klickfrei.
+ *
+ * Reines C, ohne JUCE/SAF.
+ */
+
+#ifndef PL_VOICE_POOL_H_INCLUDED
+#define PL_VOICE_POOL_H_INCLUDED
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** Harte Obergrenze der Stimmen (inkl. Carrier), Spezifikation D.5/G.4. */
+#define PL_MAX_VOICES        ( 8 )
+
+/** Gemeinsame Frame-/Hop-Groesse (128 Samples), wie der Codec. */
+#define PL_POLY_FRAME_SIZE   ( 128 )
+
+/** FFT-Groesse der Poly-Engines (Default-Konfiguration, Latenz 3200). */
+#define PL_POLY_FFT_SIZE     ( 4096 )
+
+/** Oversampling der Poly-Engines. */
+#define PL_POLY_OSAMP        ( 4 )
+
+/** Warmup-Blende neuer Stimmen: 85 ms. */
+#define PL_WARMUP_MS         ( 85.0f )
+
+/** Steal-/Release-Blende: 20 ms. */
+#define PL_STEAL_MS          ( 20.0f )
+
+/** Max. Kanaele (mono/stereo). */
+#ifndef PL_MAX_CHANNELS
+# define PL_MAX_CHANNELS     ( 2 )
+#endif
+
+/** Stimmen-Zustand. */
+typedef enum {
+    PL_VOICE_IDLE      = 0,  /* geparkt, kein Signal */
+    PL_VOICE_ACTIVE    = 1,  /* klingt (Attack/Sustain) */
+    PL_VOICE_RELEASING = 2,  /* Note-Off, fadet aus */
+    PL_VOICE_STEALING  = 3   /* wird gestohlen, fadet aus, dann neue Note */
+} PL_VoiceState;
+
+/** Eine Stimme. */
+typedef struct {
+    void*  engine;                          /* sparta_pitchShift-Handle */
+    float  outFIFO[PL_MAX_CHANNELS][PL_POLY_FRAME_SIZE];
+    int    note;                            /* klingende Note (-1 = leer) */
+    int    pendingNote;                     /* Note nach Steal-Fade (-1 = keine) */
+    float  factor;                          /* aktuell angewandter Ziel-Faktor */
+    float  pendingFactor;                   /* Faktor fuer pendingNote */
+    int    state;                           /* PL_VoiceState */
+    float  gain;                            /* aktueller Mix-Gain 0..1 */
+    float  attackInc;                       /* Gain-Inkrement pro Sample */
+    float  releaseInc;                      /* Gain-Dekrement pro Sample */
+    unsigned long long startOrder;          /* fuer Oldest-Steal */
+    /* deterministische Dekorrelation: 1. Ordnung Allpass (kein Latenzversatz) */
+    float  apCoef;
+    float  apX1[PL_MAX_CHANNELS];
+    float  apY1[PL_MAX_CHANNELS];
+    float  panGain[PL_MAX_CHANNELS];        /* Stereo-Spread (konstant 1.0 bei mono) */
+} PL_Voice;
+
+typedef struct PL_VoicePool PL_VoicePool;
+
+PL_VoicePool* pl_voice_pool_create(void);
+void          pl_voice_pool_destroy(PL_VoicePool** pool);
+
+/* (Re-)Konfiguration, ausschliesslich im Nicht-Audio-Thread aufrufen.
+ * Allokiert alle Engines vorab. */
+void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels);
+
+/* Setzt alle Stimmen zurueck (Gains 0, Faktoren 1.0). Kein Alloc. */
+void pl_voice_pool_reset(PL_VoicePool* pool);
+
+/* Max. Stimmen inkl. Carrier (1..8). Nur active-Flag, keine Alloc. */
+void pl_voice_pool_set_max_voices(PL_VoicePool* pool, int maxVoices);
+int  pl_voice_pool_get_max_voices(const PL_VoicePool* pool);
+
+/* Glide-Zeit (ms) an die Engine-Smoothing weiterreichen (Nicht-Audio-Pfad). */
+void pl_voice_pool_set_glide_ms(PL_VoicePool* pool, float ms);
+
+/* Stereo-Spread 0..1 (0 = alle mittig). Deterministisch, nur Pan-Gains. */
+void pl_voice_pool_set_spread(PL_VoicePool* pool, float spread01);
+
+/* Note-On: Allokation nach (identische Note) -> frei -> quietest -> oldest.
+ * Carrier (0) wird nie gestohlen. Rueckgabe: Stimmen-Index oder -1. */
+int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor);
+
+/* Note-Off: zugehoerige Stimme in die Release-Blende. */
+void pl_voice_pool_note_off(PL_VoicePool* pool, int note);
+
+/* Alle Noten aus (Carrier bleibt aktiv). */
+void pl_voice_pool_all_off(PL_VoicePool* pool);
+
+/* Ziel-Faktor einer klingenden Note nachziehen (fuer RELATIVE_INPUT). */
+void pl_voice_pool_set_voice_factor(PL_VoicePool* pool, int voice, float factor);
+
+/* Zugriff fuer den Poly-Engine-Prozessor. */
+PL_Voice* pl_voice_pool_get_voice(PL_VoicePool* pool, int voice);
+int       pl_voice_pool_get_nvoice(const PL_VoicePool* pool);
+
+/* Envelope aller Stimmen um EIN Sample fortschreiben (im Sample-Loop). */
+void pl_voice_pool_tick(PL_VoicePool* pool);
+
+/* Ein Ausgangssample einer Stimme: Allpass-Dekorrelation + Gain + Pan. */
+float pl_voice_pool_voice_sample(PL_VoicePool* pool, int voice, int ch, float raw);
+
+/* Anzahl aktuell klingender Stimmen (inkl. Carrier) fuer die Normalisierung. */
+float pl_voice_pool_gain_sum(const PL_VoicePool* pool);
+
+/* Anzahl aktiver Stimmen (Zustand != IDLE) fuer UI/Diagnose. */
+int pl_voice_pool_active_count(const PL_VoicePool* pool);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PL_VOICE_POOL_H_INCLUDED */

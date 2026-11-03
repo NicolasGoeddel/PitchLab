@@ -1,0 +1,75 @@
+/*
+ * PitchLab - Pitch Detection (Meilenstein P3)
+ *
+ * Reiner Analyse-Parallelpfad: YIN/CMNDF auf 12-kHz-dezimiertem Signal.
+ * Diese Datei ist absichtlich in C gehalten (die uebrige DSP-Ebene ist C)
+ * und haengt NICHT von JUCE oder SAF ab. Es wird im Audio-Pfad weder
+ * allokiert noch geloggt; alle Puffer werden in pl_pitch_detect_prepare()
+ * vorallokiert.
+ *
+ * Verfahren (Spezifikation Abschnitt E):
+ *   - Anti-Alias-FIR (64 Taps, Cutoff 5 kHz), Dezimation auf ~12 kHz
+ *   - Analysefenster N' = 512 (42,7 ms @12 kHz), Hop 64 (5,3 ms)
+ *   - Suchbereich tau in [fs'/1200, fs'/55]  -> 55..1200 Hz
+ *   - CMNDF-Schwelle 0,15, Konfidenz = 1 - d'(tau0), Gate 0,7
+ *   - Median-5 auf log2(f0) + 1-Pol-Glaettung (tau = 25 ms, bei grossen
+ *     Spruengen adaptiv schneller), Oktav-Kontinuitaetspruefung
+ *   - Bend-Pfad: 1-Pol (tau = 15 ms) auf dem ungeglaetteten f0
+ */
+
+#ifndef PL_PITCH_DETECT_H_INCLUDED
+#define PL_PITCH_DETECT_H_INCLUDED
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Ergebnis einer Analyse. */
+typedef struct {
+    float f0;          /* geglaettete f0 in Hz (0 = unvoiced) */
+    float f0Fast;      /* schnell geglaettete f0 (Bend-Pfad), Hz, 0 = unvoiced */
+    float confidence;  /* 0..1 = 1 - d'(tau0) */
+    float rms;         /* RMS des Analysefensters (VAD) */
+    int   voiced;      /* 1 = validierte Tonhoehe, 0 = unvoiced */
+    int   midiNote;    /* 0..127 oder -1 (unvoiced/VAD) */
+    float cents;       /* -50..+50 relativ zur naechsten Note */
+} PL_PitchResult;
+
+typedef struct PL_PitchDetector PL_PitchDetector;
+
+/* Lifecycle (Allokation nur hier / in prepare). */
+PL_PitchDetector* pl_pitch_detect_create(void);
+void pl_pitch_detect_destroy(PL_PitchDetector** d);
+
+/* Konfiguration + Vorallokation. Aufruf NICHT im Audio-Thread. */
+void pl_pitch_detect_prepare(PL_PitchDetector* d, double sampleRate);
+void pl_pitch_detect_reset(PL_PitchDetector* d);
+
+/* Parameter (nicht automatisierbar). Jederzeit thread-safe. */
+void pl_pitch_detect_setA4(PL_PitchDetector* d, float a4Hz);
+void pl_pitch_detect_setConfidenceGate(PL_PitchDetector* d, float gate);   /* 0..1 */
+void pl_pitch_detect_setThreshold(PL_PitchDetector* d, float threshold);   /* CMNDF */
+void pl_pitch_detect_setRmsGate(PL_PitchDetector* d, float rmsGate);       /* linear */
+
+/* Analyse. Verarbeitet nSamples Mono-Samples (Host-Rate). Gibt 1 zurueck,
+ * wenn mindestens ein Analyseframe abgeschlossen wurde; dann ist *result
+ * gefuellt und *framePos enthaelt den Host-Sample-Index des letzten Frames
+ * innerhalb des Blocks [0..nSamples-1]. Gibt 0 zurueck, wenn kein Frame
+ * fertig wurde (result/framePos bleiben dann unveraendert). */
+int pl_pitch_detect_process(PL_PitchDetector* d,
+                            const float* mono,
+                            int nSamples,
+                            PL_PitchResult* result,
+                            int* framePos);
+
+/* Letztes Ergebnis (auch ohne neuen Frame lesbar). */
+const PL_PitchResult* pl_pitch_detect_last(const PL_PitchDetector* d);
+
+/* Hop-Dauer in Sekunden (= Hop / fs'), fuer die MIDI-Ratenbegrenzung. */
+float pl_pitch_detect_get_hop_seconds(const PL_PitchDetector* d);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PL_PITCH_DETECT_H_INCLUDED */

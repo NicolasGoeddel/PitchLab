@@ -1,0 +1,91 @@
+/*
+ * PitchLab - MIDI-In / FactorResolver (Meilenstein P5, monophon)
+ *
+ * Leitet aus eingehenden MIDI-Events einen monophonen Ziel-Pitch-Faktor ab.
+ * Reines C ohne JUCE/SAF. Es wird weder allokiert noch geloggt; der gesamte
+ * Zustand liegt im Handle. Der Ziel-Faktor wird NICHT hier geglaettet -
+ * die Glaettung uebernimmt die bestehende Engine-Smoothing-API
+ * (pitch_shifter_setPitchShiftFactor / pitch_shifter_setSmoothingTimeMs).
+ *
+ * Hinweis zur Sample-Genauigkeit: Diese Datei verarbeitet einzelne Events
+ * mit ihrem Offset. Die Block-Aufteilung und das Setzen des Faktor-Ziels an
+ * der richtigen Sample-Position erfolgt im PluginProcessor (processBlock).
+ */
+
+#ifndef PL_FACTOR_RESOLVER_H_INCLUDED
+#define PL_FACTOR_RESOLVER_H_INCLUDED
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Faktor-Grenzen (identisch zu Codec/Engine, Spezifikation G.2). */
+#define PL_FACTOR_MIN ( 0.25f )
+#define PL_FACTOR_MAX ( 4.0f )
+
+/* pitchSource */
+typedef enum {
+    PL_SRC_FREE      = 0,  /* nur der pitch-Regler wirkt (Default) */
+    PL_SRC_MIDI_MONO = 1   /* gespielte Note bestimmt den Faktor */
+} PL_PitchSource;
+
+/* pitchReference */
+typedef enum {
+    PL_REF_ABSOLUTE       = 0, /* Note absolut, relativ zu A4 (Default mono) */
+    PL_REF_RELATIVE_INPUT = 1, /* Intervall relativ zur erkannten Eingangs-f0 */
+    PL_REF_FIXED_A4       = 2  /* Note relativ zur einstellbaren A4-Referenz */
+} PL_PitchReference;
+
+/* Event-Typen fuer die interne Weiterverarbeitung. */
+typedef enum {
+    PL_MIDIIN_NOTE_ON       = 1,
+    PL_MIDIIN_NOTE_OFF      = 2,
+    PL_MIDIIN_ALL_NOTES_OFF = 3,
+    PL_MIDIIN_PITCH_BEND    = 4,
+    PL_MIDIIN_SUSTAIN       = 5   /* CC64: value >= 64 = an */
+} PL_MidiInType;
+
+typedef struct {
+    int sampleOffset;  /* Offset im Host-Block [0..nSamples-1] */
+    int type;          /* PL_MidiInType */
+    int channel;       /* 1..16 (monophon: alle Kanaele zusammengefuehrt) */
+    int note;          /* 0..127 bei Note-On/Off */
+    int velocity;      /* Note-On */
+    int value;         /* Pitch-Bend 0..16383 bzw. CC-Wert 0..127 */
+} PL_MidiInEvent;
+
+typedef struct PL_FactorResolver PL_FactorResolver;
+
+PL_FactorResolver* pl_factor_resolver_create(void);
+void pl_factor_resolver_destroy(PL_FactorResolver** r);
+void pl_factor_resolver_reset(PL_FactorResolver* r);
+
+/* Konfiguration (thread-safe, nur atomar/plain Werte). */
+void pl_factor_resolver_setSource(PL_FactorResolver* r, int source);
+void pl_factor_resolver_setReference(PL_FactorResolver* r, int reference);
+void pl_factor_resolver_setA4(PL_FactorResolver* r, float a4Hz);
+void pl_factor_resolver_setBendRange(PL_FactorResolver* r, int semitones);
+void pl_factor_resolver_setFreeFactor(PL_FactorResolver* r, float factor);
+
+/* Aktualisiert die erkannte Eingangs-f0 (aus pl_pitch_detect).
+ * voiced = 1 nur bei gueltiger, gegateter Detection. Bei RELATIVE_INPUT ohne
+ * gueltige f0 wird der letzte gueltige Faktor gehalten (kein Sprung auf 1.0). */
+void pl_factor_resolver_setDetectedF0(PL_FactorResolver* r, float f0, int voiced);
+
+/* Wendet ein einzelnes MIDI-Event an und aktualisiert den Ziel-Faktor. */
+void pl_factor_resolver_handleEvent(PL_FactorResolver* r, const PL_MidiInEvent* ev);
+
+/* Aktueller Ziel-Faktor (nach Clamp auf 0.25..4.0). */
+float pl_factor_resolver_getTargetFactor(const PL_FactorResolver* r);
+
+/* UI/Diagnose: aktuell gespielte Note (-1 = keine). */
+int pl_factor_resolver_getActiveNote(const PL_FactorResolver* r);
+
+/* UI/Diagnose: aktiver Modus. */
+int pl_factor_resolver_getSource(const PL_FactorResolver* r);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PL_FACTOR_RESOLVER_H_INCLUDED */

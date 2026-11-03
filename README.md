@@ -1,0 +1,275 @@
+# PitchLab
+
+Eigenständiges JUCE-Audio-Plugin, das die im SPARTA-Projekt entwickelte
+Pitch-Shift-Engine (FFT-Phasen-Vocoder, Bernsee/SMB-Vorlage) als schlankes
+1–2-Kanal-Plugin bereitstellt. Es ist der Regressions- und Ausgangspunkt für
+die spätere Standalone-Version (siehe `../docs/standalone_pitch_plugin_spec.md`).
+
+**Version:** 0.9.0 (Release Candidate — über 1.0.0 entscheidet der Hörtest des
+Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
+**Stand:** P0–P7 (QA/Release-Vorbereitung abgeschlossen)
+
+## Funktionsumfang
+
+- **Mono/Stereo** (Bus-Layout 1–2 Kanäle, keine 64-Kanal-Variante).
+- **Drei Betriebsmodi** (`Pitch Source`):
+  - **`FREE`** – nur der `Pitch`-Regler wirkt (klassischer Pitch-Shifter).
+  - **`MIDI_MONO`** – die gespielte Note bestimmt monophon die Ziel-Tonhöhe
+    (Carrier-Stimme, direkt/ohne Kaltstart-Rampe).
+  - **`MIDI_POLY`** – alle gehaltenen Noten harmonisieren dasselbe
+    Eingangssignal (Voice-Pool bis 8 Stimmen, Default 4).
+- **Pitch Detection** (YIN/CMNDF am Eingang, 12 kHz, 55–1200 Hz) parallel zum
+  Audio-Pfad → **0 Samples** zusätzliche Audiolatenz.
+- **MIDI-Out** mit Nearest-Note + 14-Bit-Pitch-Bend, Hysterese,
+  Latenzausgleich.
+- **Harmonisierung** mit deterministischer Dekorrelation, Gain-Management
+  (1/N, 1/√N, Auto-AGC), Peak-Limiter (−0,3 dBFS) und Dry/Wet.
+
+## Parameter
+
+| Anzeigename | ID | Bereich | Default | Automatisierbar |
+|---|---|---|---|---|
+| Pitch | `pitch` | 0.25 … 4.0 | 1.0 | ja (engine-seitig geglättet 80 ms) |
+| Dry/Wet | `dryWet` | 0 … 100 % | 100 % | ja |
+| Spread | `spread` | 0 … 100 % | 35 % | ja |
+| Glide | `glideMs` | 20 … 300 ms | 80 | ja |
+| FFT Size | `fftSize` | 1024 / 2048 / 4096 / 8192 | 4096 | nein (Re-Init) |
+| Oversampling | `oversampling` | 4 / 8 | 4 | nein (Re-Init) |
+| A4 Reference | `a4` | 400 … 480 Hz | 440 | nein |
+| Confidence Gate | `confidenceGate` | 0 … 1 | 0.7 | nein |
+| CMNDF Threshold | `pitchThreshold` | 0.05 … 0.5 | 0.15 | nein |
+| MIDI Out | `midiOutEnabled` | an/aus | **an** | ja |
+| Bend Range | `bendRange` | 1 … 24 Halbtöne | 2 | nein |
+| Pitch Source | `pitchSource` | FREE / MIDI_MONO / MIDI_POLY | FREE | nein |
+| Pitch Reference | `pitchReference` | ABSOLUTE / RELATIVE_INPUT / FIXED_A4 | ABSOLUTE | nein |
+| Max Voices | `maxVoices` | 1 … 8 | **4** | nein |
+| Voice Mix | `voiceMix` | SUM_1_OVER_N / SUM_1_OVER_SQRT_N / AUTO_AGC | SUM_1_OVER_N | nein |
+
+## Bedienhinweise
+
+- **`FREE`:** `Pitch` als Faktor (0.5 = eine Oktave tiefer, 2.0 = eine Oktave
+  höher). Bei extremen Faktoren (nahe 0.25 / 4.0) nehmen Phasor-Artefakte
+  hörbar zu (ca. ab ±12 Halbtönen).
+- **`MIDI_MONO`:** Keyboard/Sequencer → MIDI-In von PitchLab. Die gespielte
+  Note bestimmt die Ziel-Tonhöhe. `Pitch Reference` legt die Bezugsgröße fest:
+  - `ABSOLUTE`: Faktor = `2^((note+bend-69)/12)` (relativ zu A4).
+  - `RELATIVE_INPUT`: Faktor = `2^((note+bend - noteOf(f0))/12)`; ohne gültige
+    Detection wird der letzte gültige Faktor **gehalten** (kein Sprung auf 1.0).
+  - `FIXED_A4`: Faktor = `(440/A4) * 2^((note+bend-69)/12)`.
+- **`MIDI_POLY`:** Akkorde harmonisieren dasselbe Eingangssignal. `Max Voices`
+  begrenzt die gleichzeitigen Stimmen (Carrier + Harmonien). `Voice Mix`
+  bestimmt die Pegelnormierung; `AUTO_AGC` hält den Pegel konstant,
+  `SUM_1_OVER_N` ist kohärent pegelneutral. `Spread` regelt die Stereo-
+  Dekorrelation.
+- **`MIDI Out`:** gibt die **erkannte Eingangstonhöhe** als Note + Bend aus
+  (nicht die gespielte Note). Eingehendes MIDI wird konsumiert und **nicht**
+  durchgeschleift (keine MIDI-Rückkopplungsschleife).
+- **`Bend Range`** muss zur Bend-Range des Empfangs-Instruments passen
+  (Default 2 = ±1 Halbton).
+- **`FFT Size` / `Oversampling`** lösen einen Re-Init aus (nur im
+  Message-Thread, klickfrei per Crossfade) und sind daher **nicht**
+  automatisierbar.
+
+## Latenz
+
+Im Default (Frame 128, FFT 4096, Oversampling 4) meldet das Plugin
+**3200 Samples** Latenz:
+
+```
+latency = 128 + 4096 - 4096/4 = 3200 Samples  (66.7 ms @ 48 kHz)
+```
+
+Die Latenz ist unabhängig von der Stimmenzahl (alle Stimmen erhalten denselben
+128-Sample-Frame → sample-genau synchron, identische Latenz). Sie wird bei
+FFT-/Oversampling-Wechsel im Message-Thread neu berechnet und per
+`setLatencySamples` + `updateHostDisplay` an den Host gemeldet. Der MIDI-Ausgang
+wird intern um diese Latenz verzögert (Latenzausgleich), damit nachfolgende
+Instrumente synchron klingen.
+
+## Bekannte Einschränkungen
+
+1. **T2-Befund (14–16 kHz Rauschband) — akzeptierte Einschränkung.** Der
+   Langzeit-Spektraltest meldet im Band 14–16 kHz **1.2554 dB** (Schwelle
+   1.0 dB). Ein deterministischer 15-kHz-Sinus zeigt **0.0000 dB**; der Effekt
+   ist Messrauschen der verrauschten HF-Bins über die 60-min-Mittelung, keine
+   hörbare Verzerrung. Die Schwelle wurde **nicht** angepasst. Details und
+   Begründung: [`docs/RELEASE.md`](docs/RELEASE.md) §3.
+2. **3200 Samples Latenz (66,7 ms @ 48 kHz)** — prinzipbedingt durch die
+   FFT-Phasen-Vocoder-Struktur. Der Default-Klang (FFT 4096) hat diese Latenz.
+3. **Default 4 Stimmen** — CPU-sicher. Bis 8 Stimmen möglich; bei 96 kHz und
+   8 Stereo-Stimmen steigt die Last deutlich (Messwerte in `docs/STATUS.md`).
+4. **MIDI-Out ist bei Effekt-Plugins host-abhängig.** Carla/Reaper/Bitwig
+   routen zuverlässig; Ardour teils eingeschränkt. Der MIDI-Out-Port muss im
+   Patchbay **manuell** verbunden werden.
+5. **Kein CLAP, kein VST2** in v1 (Carla lädt VST3/LV2).
+
+## Formate
+
+`VST3`, `LV2` und `Standalone`. `COPY_PLUGIN_AFTER_BUILD` ist bewusst `FALSE`,
+damit Builds nicht ungefragt nach `~/.vst3` installieren; Carla und Tests laden
+direkt aus dem Build-Ordner.
+
+## Build
+
+Voraussetzung: CMake >= 3.22, ein C/C++17-Compiler sowie die JUCE-Quellen
+unter `../SDKs/JUCE` (Standard) bzw. über `-DJUCE_PATH=...`. **Kein SAF, kein
+OpenBLAS und kein LAPACKE** — die FFT stammt aus der vendorten KissFFT-Kopie
+(`third_party/kissfft/`) über `src/dsp/pl_fft.c`.
+
+```sh
+cd pitchlab
+# Produktion
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+
+# Tests (SAF nur als Referenz-Backend für den A/B-Null-Test)
+cmake -S . -B build-test -DCMAKE_BUILD_TYPE=Release -DPL_BUILD_TESTS=ON
+cmake --build build-test --parallel
+ctest --test-dir build-test --output-on-failure
+```
+
+Die Artefakte liegen unter `build/pitchlab_artefacts/Release/`
+(`VST3/`, `LV2/`, `Standalone/`).
+
+Seit P2 ist das Produktions-Target vollständig von SAF entkoppelt
+(`pl_compat.h` + `pl_fft.c` + vendored KissFFT/`md_malloc`). SAF wird nur noch
+im Testtarget als **Referenz-Backend** für den A/B-Null-Test gebaut und
+gelangt nicht in die Plugin-Artefakte.
+
+## Tests
+
+Enthalten (alle an `ctest` angebunden):
+
+- `pl_engine_stability_test` – portiertes SPARTA-Harness (T1–T7) gegen
+  `pl_fft_*`. T2 bleibt bekannt bei 1.2554 dB (akzeptierte Einschränkung).
+- `pl_ab_null_test` – A/B-Null-Test (SPARTA-Original mit `saf_fft_*` vs.
+  PitchLab mit `pl_fft_*`); Kriterium bit-identisch. Nur hier wird SAF gebaut.
+- `pl_detection_test` – D1–D5.
+- `pl_midi_test` – M1–M4 + Latenz-Ring-Selbsttest.
+- `pl_midi_in_test` – I1–I7.
+- `pl_latency_test` – Regressionsgate 3200 Samples.
+- `pl_poly_test` – P1–P6 (Polyphonie).
+- `pl_poly_bench` – CPU-Benchmark (kein Pass/Fail).
+- `pl_lifecycle_test` – P7-QA: create/destroy, prepare/reset mehrfach,
+  `maxVoices`-/Modus-Wechsel, MIDI-Delay-Remap (Basis für ASan/TSan).
+
+### Sanitizer-Läufe
+
+Die eigenen C-DSP- und Test-Targets lassen sich mit ASan/UBSan bzw. TSan bauen:
+
+```sh
+cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DPL_BUILD_TESTS=ON \
+  -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1" \
+  -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+cmake --build build-asan --target pl_lifecycle_test pl_poly_test pl_midi_test \
+  pl_midi_in_test pl_detection_test pl_latency_test --parallel
+
+cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug -DPL_BUILD_TESTS=ON \
+  -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -g -O1" \
+  -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
+cmake --build build-tsan --target pl_lifecycle_test pl_poly_test \
+  pl_midi_test pl_midi_in_test --parallel
+```
+
+Ergebnisse der P7-Läufe: siehe [`docs/STATUS.md`](docs/STATUS.md).
+
+## Host-Kompatibilität
+
+### pluginval
+
+`pluginval` ist in der Entwicklungs-Umgebung **nicht installiert** (keine
+Installation vorgenommen). Der Nutzer kann Level 10 selbst ausführen:
+
+```sh
+pluginval --strictness-level 10 --validate \
+  pitchlab/build/pitchlab_artefacts/Release/VST3/PitchLab.vst3
+
+pluginval --strictness-level 10 --validate \
+  pitchlab/build/pitchlab_artefacts/Release/LV2/PitchLab.lv2
+```
+
+Headless/CI: zusätzlich `--skip-gui-tests`. Details:
+[`docs/RELEASE.md`](docs/RELEASE.md) §4.
+
+### Carla-Routing (VST3 und LV2)
+
+Der Smoke-Test in P7 bestätigt: beide Formate **laden** in `carla-single`
+(headless, ohne laufende JACK-Session). VST3: Editor 460×560. LV2: X11-UI
+instanziiert, **Latenz 3200 Samples** gemeldet.
+
+```sh
+# VST3
+carla-single vst3 path/to/PitchLab.vst3
+# LV2 (URI)
+LV2_PATH="$PWD/path/to/Release/LV2" carla-single lv2 "https://zoo.org/plugins/pitchlab"
+```
+
+Für den vollständigen Audio-/MIDI-Test mit laufender JACK-/PipeWire-Session
+(z. B. Carla-GUI):
+
+1. `PitchLab` als VST3/LV2 ins Rack laden.
+2. **Audio:** Quelle → `Audio In`; `Audio Out` → Systemausgang.
+3. **MIDI-Out:** im **Patchbay** den **MIDI-Out-Port** von PitchLab **manuell**
+   mit dem **MIDI-In** des Ziel-Synth-Instruments verbinden (kein Auto-Connect).
+4. **Erwartung:** `FREE` verschiebt die Tonhöhe; `MIDI_MONO`/`MIDI_POLY`
+   reagieren auf gespielte Noten; der Ziel-Synth spielt die erkannte
+   Eingangstonhöhe synchron zum Audio (Latenzausgleich). `Bend Range` an das
+   Zielinstrument anpassen.
+5. Der LV2-Manifest deklariert Audio-I/O, MIDI-In/Out-Atomports und
+   `lv2:latency` (Tabelle in [`docs/STATUS.md`](docs/STATUS.md)).
+
+## Umzug in ein eigenes Repo
+
+Das Plugin ist als autarker Ordner angelegt (eigene `CMakeLists.txt`, eigenes
+`LICENSE`, **kein** `add_subdirectory` im SPARTA-Root). Der Umzug ist
+**vorbereitet, aber nicht ausgeführt**:
+
+- Skript: [`scripts/split_to_own_repo.sh`](scripts/split_to_own_repo.sh)
+  (ausführbar, mit erklärendem Header). Es führt `git subtree split --prefix=pitchlab
+  -b pitchlab-standalone` aus, legt das Remote an, pusht und beschreibt die
+  Nacharbeiten. **Nicht selbst ausführen** im Rahmen der QA.
+- Manuelle Schritte (Kurzfassung):
+  1. `git subtree split --prefix=pitchlab -b pitchlab-standalone`
+  2. Neues Remote anlegen und `git push <remote> pitchlab-standalone:main`
+  3. **JUCE als Git-Submodul** statt `../SDKs/JUCE`:
+     `git submodule add https://github.com/juce-framework/JUCE third_party/JUCE`
+     und auf Tag `8.0.12` auschecken.
+  4. `.gitmodules` prüfen/ergänzen.
+  5. `JUCE_PATH`-Default in [`CMakeLists.txt`](CMakeLists.txt:25) von
+     `../SDKs/JUCE` auf `third_party/JUCE` umstellen.
+  6. SAF für den A/B-Null-Test entweder ebenfalls als Submodul einbinden oder
+     den A/B-Test im eigenständigen Repo deaktivieren (Produktion braucht
+     kein SAF).
+
+### Endgültiger Projektname
+
+Der Endname ist **noch offen** (Platzhalter `PitchLab`). Er wird **an genau
+einer Stelle** geändert: `PL_PLUGIN_NAME` in
+[`CMakeLists.txt`](CMakeLists.txt:20). Der Name berührt folgende Stellen:
+
+| Stelle | Ort | Anmerkung |
+|---|---|---|
+| Produktname | `PRODUCT_NAME` / `PLUGIN_NAME` (aus `PL_PLUGIN_NAME`) | Artefaktnamen, Fenstertitel (`JucePlugin_Name`) |
+| Bundle-ID | `BUNDLE_ID org.zoo.pitchlab` | separat in [`CMakeLists.txt`](CMakeLists.txt:96) |
+| Plugin-Code (4 Zeichen) | `PLUGIN_CODE PitL` | separat, [`CMakeLists.txt`](CMakeLists.txt:105) |
+| Hersteller-Code | `PLUGIN_MANUFACTURER_CODE Plab` | separat, [`CMakeLists.txt`](CMakeLists.txt:104) |
+| LV2-URI | `LV2URI` | separat, [`CMakeLists.txt`](CMakeLists.txt:109) |
+| Fenstertitel | `JucePlugin_Name` | folgt automatisch aus dem Produktnamen |
+| README | diese Datei | Titel, Beispiele |
+| CMake-Projektname | `project(pitchlab ...)` | optional |
+
+> Hinweis: Für einen sauberen Carla-Cache nach Umbenennung `PLUGIN_CODE` und
+> `LV2URI` ändern (eindeutige IDs), damit Carla das Plugin neu scannt.
+
+## Lizenz
+
+**AGPLv3** (vollständiger Text in [`LICENSE`](LICENSE)). Begründung: JUCE
+8.0.12 ist ausschließlich unter AGPLv3 oder kommerziell lizenziert (siehe
+`../SDKs/JUCE/LICENSE.md`). Die übrigen Komponenten (SPARTA GPLv3 (Repo),
+DSP-Engine/Codec ISC, SAF ISC, KissFFT BSD-3, Bernsee-Vorlage WOL, md_malloc
+MIT) sind mit AGPLv3 kompatibel. Details und Datei-Inventur:
+[`THIRD_PARTY.md`](THIRD_PARTY.md).
+
+Da JUCE unter AGPLv3 steht, muss bei Weitergabe von Binaries der vollständige
+Corresponding Source verfügbar gemacht werden. Die Version wird in der
+UI-Versionszeile (`Ver <JucePlugin_VersionString>`) angezeigt.

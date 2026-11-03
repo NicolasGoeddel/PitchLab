@@ -1,0 +1,151 @@
+# Headless-Tests fuer PitchLab (P1 + P2).
+#
+# Aktivierung ueber die Top-Level-Option:
+#   cmake -S . -B build -DPL_BUILD_TESTS=ON
+#   cmake --build build --parallel
+#   ctest --test-dir build --output-on-failure
+#
+# WICHTIG (P2): Die Produktions-Targets linken KEIN SAF mehr. SAF wird hier
+# ausschliesslich als *Referenz-Backend* fuer den A/B-Null-Test gebaut
+# (altes saf_fft_* vs. neues pl_fft_*). Damit bleibt die Referenz
+# reproduzierbar, ohne dass OpenBLAS/LAPACKE in die Plugin-Artefakte gelangen.
+
+# ---------------------------------------------------------------------------
+# SAF nur fuer das Test-Referenz-Target (NICHT im Produktions-Build).
+# ---------------------------------------------------------------------------
+set(PL_SAF_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../SDKs/Spatial_Audio_Framework")
+set(SAF_PERFORMANCE_LIB "SAF_USE_OPEN_BLAS_AND_LAPACKE" CACHE STRING "" FORCE)
+set(SAF_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(SAF_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(SAF_ENABLE_SOFA_READER_MODULE OFF CACHE BOOL "" FORCE)
+add_subdirectory("${PL_SAF_DIR}" "${CMAKE_BINARY_DIR}/Spatial_Audio_Framework")
+
+# Unveraenderte SPARTA-Originalquelle fuer den A/B-Null-Test.
+set(PL_SPARTA_DSP_DIR
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../audio_plugins/_SPARTA_pitchShifter_/src/dsp")
+
+# Referenz-Engine: exakt die SPARTA-Quelle (nutzt das alte saf_fft_*),
+# aber mit umbenannten Symbolen, damit sie im selben Testbinary neben der
+# PitchLab-Kopie (pl_fft_*) koexistieren kann.
+add_library(pl_dsp_ref STATIC
+    "${PL_SPARTA_DSP_DIR}/sparta_pitch_shift.c"
+)
+
+target_include_directories(pl_dsp_ref
+PRIVATE
+    "${PL_SPARTA_DSP_DIR}"
+)
+
+target_link_libraries(pl_dsp_ref PRIVATE saf)
+
+target_compile_options(pl_dsp_ref PRIVATE -Wall -Wextra)
+
+target_compile_definitions(pl_dsp_ref
+PRIVATE
+    sparta_pitchShift_create=ref_sparta_pitchShift_create
+    sparta_pitchShift_destroy=ref_sparta_pitchShift_destroy
+    sparta_pitchShift_apply=ref_sparta_pitchShift_apply
+    sparta_pitchShift_setSmoothingTimeSec=ref_sparta_pitchShift_setSmoothingTimeSec
+    sparta_pitchShift_setBinAxisInterpolation=ref_sparta_pitchShift_setBinAxisInterpolation
+    sparta_pitchShift_setOutputTrimDb=ref_sparta_pitchShift_setOutputTrimDb
+    sparta_pitchShift_resetFactor=ref_sparta_pitchShift_resetFactor
+    sparta_pitchShift_getSmoothedFactor=ref_sparta_pitchShift_getSmoothedFactor
+    sparta_pitchShift_debug_maxAbsSumPhase=ref_sparta_pitchShift_debug_maxAbsSumPhase
+)
+
+# Portiertes SPARTA-Stabilitaets-Harness (T1-T7) gegen das neue pl_fft_*.
+add_executable(pl_engine_stability_test
+    engine_stability_test.c
+)
+
+target_link_libraries(pl_engine_stability_test
+PRIVATE
+    pl_dsp
+    m
+)
+
+target_compile_options(pl_engine_stability_test PRIVATE -Wall -Wextra)
+
+add_test(NAME engine_stability COMMAND pl_engine_stability_test)
+
+# A/B-Null-Test: SPARTA-Original-Engine (saf_fft_*) vs. PitchLab-Engine
+# (pl_fft_*). Das ist der harte FFT-Austausch-Gate (<= -140 dBFS).
+add_executable(pl_ab_null_test
+    ab_null_test.c
+)
+
+target_link_libraries(pl_ab_null_test
+PRIVATE
+    pl_dsp
+    pl_dsp_ref
+    saf
+    m
+)
+
+target_compile_options(pl_ab_null_test PRIVATE -Wall -Wextra)
+
+add_test(NAME ab_null COMMAND pl_ab_null_test)
+
+# ---------------------------------------------------------------------------
+# P3: Detection-Tests D1-D5 (gegen pl_analysis, ohne JUCE/SAF).
+# ---------------------------------------------------------------------------
+add_executable(pl_detection_test detection_test.c)
+
+target_link_libraries(pl_detection_test PRIVATE pl_analysis m)
+target_compile_options(pl_detection_test PRIVATE -Wall -Wextra)
+add_test(NAME detection COMMAND pl_detection_test)
+
+# ---------------------------------------------------------------------------
+# P4: MIDI-Out-Tests M1-M4 + Latenz-Ring (gegen pl_analysis).
+# ---------------------------------------------------------------------------
+add_executable(pl_midi_test midi_test.c)
+
+target_link_libraries(pl_midi_test PRIVATE pl_analysis m)
+target_compile_options(pl_midi_test PRIVATE -Wall -Wextra)
+add_test(NAME midi_out COMMAND pl_midi_test)
+
+# ---------------------------------------------------------------------------
+# P5: MIDI-In monophon (I1-I7) gegen pl_analysis + Engine (pl_dsp) fuer
+# Glide-/Smoothing-Nachweise.
+# ---------------------------------------------------------------------------
+add_executable(pl_midi_in_test midi_in_test.c)
+
+target_link_libraries(pl_midi_in_test PRIVATE pl_analysis pl_dsp m)
+target_compile_options(pl_midi_in_test PRIVATE -Wall -Wextra)
+add_test(NAME midi_in COMMAND pl_midi_in_test)
+
+# ---------------------------------------------------------------------------
+# Regressionsgate: Audiolatenz bleibt 3200 (Analyse-/MIDI-Pfad additiv).
+# ---------------------------------------------------------------------------
+add_executable(pl_latency_test latency_test.c)
+
+target_link_libraries(pl_latency_test PRIVATE pl_dsp m)
+target_compile_options(pl_latency_test PRIVATE -Wall -Wextra)
+add_test(NAME latency COMMAND pl_latency_test)
+
+# ---------------------------------------------------------------------------
+# P6: Polyphonie/Harmonisierung (P1-P6) gegen pl_dsp (Engine + Voice-Pool).
+# ---------------------------------------------------------------------------
+add_executable(pl_poly_test poly_test.c)
+
+target_link_libraries(pl_poly_test PRIVATE pl_dsp m)
+target_compile_options(pl_poly_test PRIVATE -Wall -Wextra)
+add_test(NAME poly COMMAND pl_poly_test)
+
+# CPU-Benchmark (kein Pass/Fail; gibt Messwerte aus).
+add_executable(pl_poly_bench poly_bench.c)
+
+target_link_libraries(pl_poly_bench PRIVATE pl_dsp m)
+target_compile_options(pl_poly_bench PRIVATE -Wall -Wextra)
+add_test(NAME poly_bench COMMAND pl_poly_bench)
+
+# ---------------------------------------------------------------------------
+# P7: QA-Lifecycle-/Leak-Treiber fuer die Sanitizer-Laeufe (ASan/UBSan/TSan)
+# und den Speicherleck-Check (create/destroy, prepare/reset mehrfach,
+# maxVoices-/Modus-Wechsel im Betrieb, MIDI-Delay-Remap).
+# ---------------------------------------------------------------------------
+add_executable(pl_lifecycle_test p7_lifecycle_test.c)
+
+target_link_libraries(pl_lifecycle_test PRIVATE pl_dsp pl_analysis m)
+target_compile_options(pl_lifecycle_test PRIVATE -Wall -Wextra)
+add_test(NAME lifecycle COMMAND pl_lifecycle_test)

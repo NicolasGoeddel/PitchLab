@@ -1,0 +1,829 @@
+/*
+ * PitchLab - eigenstaendiges Pitch-Shift-Plugin (P1 + P2 + P3 + P4).
+ */
+
+#include "PluginProcessor.h"
+#include "gui/PluginEditor.h"
+
+namespace
+{
+    /* Parameter laut Spezifikation Abschnitt H (nur die fuer P1-P4
+       vorgesehenen). Bestehende Parameter bleiben unveraendert. */
+    juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
+    {
+        std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ "pitch", 1 },
+            "Pitch",
+            juce::NormalisableRange<float>(0.25f, 4.0f, 0.001f),
+            1.0f));
+
+        params.push_back(std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID{ "fftSize", 1 },
+            "FFT Size",
+            juce::StringArray{ "1024", "2048", "4096", "8192" },
+            2,
+            juce::AudioParameterChoiceAttributes().withAutomatable(false)));
+
+        params.push_back(std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID{ "oversampling", 1 },
+            "Oversampling",
+            juce::StringArray{ "4", "8" },
+            0,
+            juce::AudioParameterChoiceAttributes().withAutomatable(false)));
+
+        /* P3: Detection-Parameter (nicht automatisierbar). */
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ "a4", 1 },
+            "A4 Reference",
+            juce::NormalisableRange<float>(400.0f, 480.0f, 0.1f),
+            440.0f,
+            juce::AudioParameterFloatAttributes().withAutomatable(false)));
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ "confidenceGate", 1 },
+            "Confidence Gate",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f),
+            0.7f,
+            juce::AudioParameterFloatAttributes().withAutomatable(false)));
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ "pitchThreshold", 1 },
+            "CMNDF Threshold",
+            juce::NormalisableRange<float>(0.05f, 0.5f, 0.001f),
+            0.15f,
+            juce::AudioParameterFloatAttributes().withAutomatable(false)));
+
+        /* P4: MIDI-Out (midiOutEnabled automatisierbar, bendRange nicht). */
+        params.push_back(std::make_unique<juce::AudioParameterBool>(
+            juce::ParameterID{ "midiOutEnabled", 1 },
+            "MIDI Out",
+            true));
+
+        params.push_back(std::make_unique<juce::AudioParameterInt>(
+            juce::ParameterID{ "bendRange", 1 },
+            "Bend Range",
+            1, 24, 2,
+            juce::AudioParameterIntAttributes().withAutomatable(false)));
+
+        /* P5: MIDI-In monophon. pitchSource/pitchReference nicht
+           automatisierbar (Moduswechsel wuerde Re-Init/Crossfade ausloesen);
+           glideMs ist automatisierbar. FREE bleibt Default, damit bestehende
+           Sessions unveraendert klingen. */
+        params.push_back(std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID{ "pitchSource", 1 },
+            "Pitch Source",
+            juce::StringArray{ "FREE", "MIDI_MONO", "MIDI_POLY" },
+            0,
+            juce::AudioParameterChoiceAttributes().withAutomatable(false)));
+
+        params.push_back(std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID{ "pitchReference", 1 },
+            "Pitch Reference",
+            juce::StringArray{ "ABSOLUTE", "RELATIVE_INPUT", "FIXED_A4" },
+            0,
+            juce::AudioParameterChoiceAttributes().withAutomatable(false)));
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ "glideMs", 1 },
+            "Glide",
+            juce::NormalisableRange<float>(20.0f, 300.0f, 1.0f),
+            80.0f));
+
+        /* P6: Polyphonie. maxVoices 1..8 (Default 4), nicht automatisierbar;
+           voiceMix (3 Modi, nicht autom.); dryWet und spread automatisierbar. */
+        params.push_back(std::make_unique<juce::AudioParameterInt>(
+            juce::ParameterID{ "maxVoices", 1 },
+            "Max Voices",
+            1, PL_MAX_VOICES, 4,
+            juce::AudioParameterIntAttributes().withAutomatable(false)));
+
+        params.push_back(std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID{ "voiceMix", 1 },
+            "Voice Mix",
+            juce::StringArray{ "SUM_1_OVER_N", "SUM_1_OVER_SQRT_N", "AUTO_AGC" },
+            0,
+            juce::AudioParameterChoiceAttributes().withAutomatable(false)));
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ "dryWet", 1 },
+            "Dry/Wet",
+            juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f),
+            100.0f));
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ "spread", 1 },
+            "Spread",
+            juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f),
+            35.0f));
+
+        return { params.begin(), params.end() };
+    }
+}
+
+PluginProcessor::PluginProcessor()
+    : AudioProcessor(BusesProperties()
+                        .withInput("Input", juce::AudioChannelSet::stereo(), true)
+                        .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+      parameters(*this, nullptr, "PITCHLAB_SETTINGS", createParameterLayout())
+{
+    pitch_shifter_create(&hPS);
+
+    detector  = pl_pitch_detect_create();
+    midiOut   = pl_midi_out_create();
+    midiDelay = pl_midi_delay_create(2048);
+    resolver  = pl_factor_resolver_create();
+    polyEngine = pl_poly_engine_create();
+
+    parameters.addParameterListener("pitch", this);
+    parameters.addParameterListener("fftSize", this);
+    parameters.addParameterListener("oversampling", this);
+    parameters.addParameterListener("a4", this);
+    parameters.addParameterListener("confidenceGate", this);
+    parameters.addParameterListener("pitchThreshold", this);
+    parameters.addParameterListener("midiOutEnabled", this);
+    parameters.addParameterListener("bendRange", this);
+    parameters.addParameterListener("pitchSource", this);
+    parameters.addParameterListener("pitchReference", this);
+    parameters.addParameterListener("glideMs", this);
+    parameters.addParameterListener("maxVoices", this);
+    parameters.addParameterListener("voiceMix", this);
+    parameters.addParameterListener("dryWet", this);
+    parameters.addParameterListener("spread", this);
+
+    for (int v = 0; v < PL_MAX_VOICES; ++v) {
+        uiVoiceNote[v].store(-1);
+        uiVoiceState[v].store(PL_VOICE_IDLE);
+    }
+
+    startTimer(50);
+}
+
+PluginProcessor::~PluginProcessor()
+{
+    stopTimer();
+    parameters.removeParameterListener("pitch", this);
+    parameters.removeParameterListener("fftSize", this);
+    parameters.removeParameterListener("oversampling", this);
+    parameters.removeParameterListener("a4", this);
+    parameters.removeParameterListener("confidenceGate", this);
+    parameters.removeParameterListener("pitchThreshold", this);
+    parameters.removeParameterListener("midiOutEnabled", this);
+    parameters.removeParameterListener("bendRange", this);
+    parameters.removeParameterListener("pitchSource", this);
+    parameters.removeParameterListener("pitchReference", this);
+    parameters.removeParameterListener("glideMs", this);
+    parameters.removeParameterListener("maxVoices", this);
+    parameters.removeParameterListener("voiceMix", this);
+    parameters.removeParameterListener("dryWet", this);
+    parameters.removeParameterListener("spread", this);
+
+    pl_pitch_detect_destroy(&detector);
+    pl_midi_out_destroy(&midiOut);
+    pl_midi_delay_destroy(&midiDelay);
+    pl_factor_resolver_destroy(&resolver);
+    if (polyEngine != nullptr)
+        pl_poly_engine_destroy(&polyEngine);
+
+    pitch_shifter_destroy(&hPS);
+    hPS = nullptr;
+}
+
+void PluginProcessor::parameterChanged(const juce::String& parameterID, float newValue)
+{
+    /* Audio-Thread-sicher: die Setter speichern nur atomare Zielwerte. */
+    if (detector != nullptr) {
+        if (parameterID == "a4")
+            pl_pitch_detect_setA4(detector, newValue);
+        else if (parameterID == "confidenceGate")
+            pl_pitch_detect_setConfidenceGate(detector, newValue);
+        else if (parameterID == "pitchThreshold")
+            pl_pitch_detect_setThreshold(detector, newValue);
+    }
+
+    if (midiOut != nullptr) {
+        if (parameterID == "a4")
+            pl_midi_out_setA4(midiOut, newValue);
+        else if (parameterID == "confidenceGate")
+            pl_midi_out_setGate(midiOut, newValue);
+        else if (parameterID == "bendRange")
+            pl_midi_out_setBendRange(midiOut, (int)(newValue + 0.5f));
+    }
+
+    /* P5: Resolver-Zustand spiegeln (nur plain/atomare Werte). */
+    if (resolver != nullptr) {
+        if (parameterID == "a4")
+            pl_factor_resolver_setA4(resolver, newValue);
+        else if (parameterID == "bendRange")
+            pl_factor_resolver_setBendRange(resolver, (int)(newValue + 0.5f));
+        else if (parameterID == "pitch")
+            pl_factor_resolver_setFreeFactor(resolver, newValue);
+        else if (parameterID == "pitchSource") {
+            const int src = (int)(newValue + 0.5f);
+            pitchSourceMode.store(src);
+            pl_factor_resolver_setSource(resolver, src);
+            applyPitchSourceTarget();
+        }
+        else if (parameterID == "pitchReference") {
+            pl_factor_resolver_setReference(resolver, (int)(newValue + 0.5f));
+            if (polyEngine != nullptr)
+                pl_poly_engine_set_reference(polyEngine, (int)(newValue + 0.5f));
+            applyPitchSourceTarget();
+        }
+    }
+
+    /* P6: Poly-Parameter (nur atomare/plain Setter, kein Locking). */
+    if (polyEngine != nullptr) {
+        if (parameterID == "maxVoices")
+            pl_poly_engine_set_max_voices(polyEngine, (int)(newValue + 0.5f));
+        else if (parameterID == "voiceMix")
+            pl_poly_engine_set_mix_mode(polyEngine, (int)(newValue + 0.5f));
+        else if (parameterID == "dryWet")
+            pl_poly_engine_set_dry_wet(polyEngine, newValue * 0.01f);
+        else if (parameterID == "spread")
+            pl_poly_engine_set_spread(polyEngine, newValue * 0.01f);
+        else if (parameterID == "a4")
+            pl_poly_engine_set_a4(polyEngine, newValue);
+        else if (parameterID == "glideMs")
+            pl_poly_engine_set_glide_ms(polyEngine, newValue);
+    }
+
+    if (hPS == nullptr)
+        return;
+
+    if (parameterID == "pitch") {
+        /* Im FREE-Modus wirkt der Regler direkt; im MIDI_MONO-Modus
+           bestimmt die gespielte Note den Faktor. */
+        if (pitchSourceMode.load() == PL_SRC_FREE)
+            pitch_shifter_setPitchShiftFactor(hPS, newValue);
+    }
+    else if (parameterID == "fftSize") {
+        const int idx = (int)(newValue + 0.5f) + 2;
+        pitch_shifter_setFFTSizeOption(hPS,
+            (PITCH_SHIFTER_FFTSIZE_OPTIONS)juce::jlimit(2, 5, idx));
+    }
+    else if (parameterID == "oversampling") {
+        const int idx = (int)(newValue + 0.5f) + 2;
+        pitch_shifter_setOSampOption(hPS,
+            (PITCH_SHIFTER_OSAMP_OPTIONS)juce::jlimit(2, 3, idx));
+    }
+    else if (parameterID == "glideMs") {
+        /* Glide = Zeitkonstante der bestehenden Engine-Glaettung. */
+        pitch_shifter_setSmoothingTimeMs(hPS, newValue);
+    }
+}
+
+void PluginProcessor::applyPitchSourceTarget()
+{
+    if (hPS == nullptr || resolver == nullptr)
+        return;
+
+    /* Im Poly-Modus steuert die Poly-Engine; die Codec-Engine bleibt unberuehrt. */
+    if (isPolyMode())
+        return;
+
+    if (pitchSourceMode.load() == PL_SRC_FREE) {
+        float f = 1.0f;
+        if (auto* p = parameters.getRawParameterValue("pitch"))
+            f = p->load();
+        pitch_shifter_setPitchShiftFactor(hPS, f);
+    } else {
+        pitch_shifter_setPitchShiftFactor(hPS,
+            pl_factor_resolver_getTargetFactor(resolver));
+    }
+}
+
+void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
+{
+    if (hPS == nullptr)
+        return;
+
+    tunedChannels = juce::jlimit(1, 2, getTotalNumInputChannels());
+
+    pitch_shifter_init(hPS, (int)(sampleRate + 0.5));
+    pitch_shifter_setNumChannels(hPS, tunedChannels);
+
+    pushParametersToEngine();
+    pitch_shifter_initCodec(hPS);
+
+    /* Detection/MIDI vorbereiten (Allokation ausschliesslich hier). */
+    if (detector != nullptr)
+        pl_pitch_detect_prepare(detector, sampleRate);
+    if (monoScratch.size() < (size_t)juce::jmax(samplesPerBlock, 1024))
+        monoScratch.assign((size_t)juce::jmax(samplesPerBlock, 1024), 0.0f);
+
+    if (midiOut != nullptr) {
+        pl_midi_out_reset(midiOut);
+        if (auto* p = parameters.getRawParameterValue("a4"))
+            pl_midi_out_setA4(midiOut, p->load());
+        if (auto* p = parameters.getRawParameterValue("confidenceGate"))
+            pl_midi_out_setGate(midiOut, p->load());
+        if (auto* p = parameters.getRawParameterValue("bendRange"))
+            pl_midi_out_setBendRange(midiOut, (int)(p->load() + 0.5f));
+    }
+    if (midiDelay != nullptr)
+        pl_midi_delay_reset(midiDelay);
+
+    /* P5: Resolver konfigurieren und Glide an die Engine geben. */
+    if (resolver != nullptr) {
+        pl_factor_resolver_reset(resolver);
+        if (auto* p = parameters.getRawParameterValue("a4"))
+            pl_factor_resolver_setA4(resolver, p->load());
+        if (auto* p = parameters.getRawParameterValue("bendRange"))
+            pl_factor_resolver_setBendRange(resolver, (int)(p->load() + 0.5f));
+        if (auto* p = parameters.getRawParameterValue("pitch"))
+            pl_factor_resolver_setFreeFactor(resolver, p->load());
+        if (auto* p = parameters.getRawParameterValue("pitchSource")) {
+            const int src = (int)(p->load() + 0.5f);
+            pitchSourceMode.store(src);
+            pl_factor_resolver_setSource(resolver, src);
+        }
+        if (auto* p = parameters.getRawParameterValue("pitchReference"))
+            pl_factor_resolver_setReference(resolver, (int)(p->load() + 0.5f));
+        if (auto* p = parameters.getRawParameterValue("glideMs"))
+            pitch_shifter_setSmoothingTimeMs(hPS, p->load());
+        applyPitchSourceTarget();
+    }
+
+    /* P6: Poly-Engine vorbereiten (alle Engines werden hier vorallokiert). */
+    if (polyEngine != nullptr) {
+        polyChannels = tunedChannels;
+        pl_poly_engine_prepare(polyEngine, sampleRate, polyChannels, samplesPerBlock);
+        if (auto* p = parameters.getRawParameterValue("maxVoices"))
+            pl_poly_engine_set_max_voices(polyEngine, (int)(p->load() + 0.5f));
+        if (auto* p = parameters.getRawParameterValue("voiceMix"))
+            pl_poly_engine_set_mix_mode(polyEngine, (int)(p->load() + 0.5f));
+        if (auto* p = parameters.getRawParameterValue("dryWet"))
+            pl_poly_engine_set_dry_wet(polyEngine, p->load() * 0.01f);
+        if (auto* p = parameters.getRawParameterValue("spread"))
+            pl_poly_engine_set_spread(polyEngine, p->load() * 0.01f);
+        if (auto* p = parameters.getRawParameterValue("pitchReference"))
+            pl_poly_engine_set_reference(polyEngine, (int)(p->load() + 0.5f));
+        if (auto* p = parameters.getRawParameterValue("a4"))
+            pl_poly_engine_set_a4(polyEngine, p->load());
+        if (auto* p = parameters.getRawParameterValue("glideMs"))
+            pl_poly_engine_set_glide_ms(polyEngine, p->load());
+        polyPrepared = true;
+    }
+
+    absSample = 0;
+    uiMidiNote.store(-1);
+    uiBend14.store(8192);
+    uiPlayedNote.store(-1);
+    uiEffectiveFactor.store(1.0f);
+    uiActiveVoices.store(0);
+    for (int v = 0; v < PL_MAX_VOICES; ++v) {
+        uiVoiceNote[v].store(-1);
+        uiVoiceState[v].store(PL_VOICE_IDLE);
+    }
+
+    {
+        const int lat = syncLatencyToHost();
+        if (midiDelay != nullptr)
+            pl_midi_delay_set_delay(midiDelay, lat);
+    }
+}
+
+void PluginProcessor::releaseResources()
+{
+}
+
+bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
+{
+    const auto& in  = layouts.getMainInputChannelSet();
+    const auto& out = layouts.getMainOutputChannelSet();
+
+    if (in != out)
+        return false;
+
+    return in == juce::AudioChannelSet::mono()
+        || in == juce::AudioChannelSet::stereo();
+}
+
+void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    const int nSamples = buffer.getNumSamples();
+    const int totalIn  = getTotalNumInputChannels();
+    const int totalOut = getTotalNumOutputChannels();
+
+    for (int ch = totalIn; ch < totalOut; ++ch)
+        buffer.clear(ch, 0, nSamples);
+
+    if (hPS == nullptr) {
+        buffer.clear();
+        return;
+    }
+
+    const int nCh = juce::jlimit(1, 2, totalIn);
+    if (nCh != tunedChannels) {
+        tunedChannels = nCh;
+        pitch_shifter_setNumChannels(hPS, tunedChannels);
+    }
+
+    const int nIn  = juce::jmin(totalIn, buffer.getNumChannels());
+    const int nOut = juce::jmin(totalOut, buffer.getNumChannels());
+
+    /* ---- P3: Detection auf dem EINGANG (vor dem Vocoder) ------------------ */
+    if (detector != nullptr && !monoScratch.empty()) {
+        const int procN = juce::jmin(nSamples, (int)monoScratch.size());
+        const int nUse  = juce::jmax(1, nIn);
+
+        for (int i = 0; i < procN; ++i) {
+            float sum = 0.0f;
+            for (int ch = 0; ch < nUse; ++ch)
+                sum += buffer.getReadPointer(ch)[i];
+            monoScratch[(size_t)i] = sum / (float)nUse;
+        }
+
+        PL_PitchResult res;
+        int framePos = procN;
+        const int produced = pl_pitch_detect_process(detector, monoScratch.data(),
+                                                     procN, &res, &framePos);
+
+        if (produced) {
+            uiF0.store(res.f0);
+            uiConfidence.store(res.confidence);
+            uiDetectedNote.store(res.midiNote);
+            uiCents.store(res.cents);
+            uiVoiced.store(res.voiced);
+
+            /* P6: letzte gueltige Detection merken (fuer Poly-Referenz). */
+            lastDetF0 = res.f0;
+            lastDetVoiced = res.voiced ? 1 : 0;
+
+            /* P5: erkannte Eingangs-f0 fuer RELATIVE_INPUT bereitstellen. */
+            if (resolver != nullptr)
+                pl_factor_resolver_setDetectedF0(resolver, res.f0,
+                                                res.voiced ? 1 : 0);
+
+            /* ---- P4: MIDI-Erzeugung pro Analyse-Hop --------------------- */
+            if (midiOut != nullptr) {
+                const bool enabled =
+                    parameters.getRawParameterValue("midiOutEnabled")->load() > 0.5f;
+
+                PL_PitchResult mio = res;
+                if (!enabled) {
+                    /* Beim Abschalten laeuft die Hangover-Logik weiter und
+                       beendet eine evtl. aktive Note (kein haengender Ton). */
+                    mio.voiced = 0;
+                    mio.midiNote = -1;
+                }
+
+                PL_MidiEvent evs[8];
+                const float hopDt = pl_pitch_detect_get_hop_seconds(detector);
+                const int cnt = pl_midi_out_process(midiOut, &mio, hopDt, evs, 8);
+
+                if (midiDelay != nullptr) {
+                    const long long emitSample = absSample + framePos;
+                    for (int k = 0; k < cnt; ++k)
+                        pl_midi_delay_push(midiDelay, emitSample, &evs[k]);
+                }
+
+                uiMidiNote.store(pl_midi_out_getActiveNote(midiOut));
+                uiBend14.store(pl_midi_out_getBend14(midiOut));
+            }
+        }
+    }
+
+    /* P6: erkannte Eingangs-f0 an die Poly-Engine geben (Steuerpfad). */
+    if (polyEngine != nullptr)
+        pl_poly_engine_set_detected_f0(polyEngine, lastDetF0, lastDetVoiced);
+
+    const bool polyMode = isPolyMode() && polyEngine != nullptr && polyPrepared;
+
+    /* ---- P5: MIDI-In (monophon), sample-genau ---------------------------- */
+    const bool midiMono = (!polyMode && resolver != nullptr
+                           && pitchSourceMode.load() == PL_SRC_MIDI_MONO);
+    PL_MidiInEvent inEvents[64];
+    int nInEvents = 0;
+
+    if (!polyMode && midiMono) {
+        const int lastOff = juce::jmax(0, nSamples - 1);
+        for (const auto meta : midi) {
+            const auto msg = meta.getMessage();
+            PL_MidiInEvent ev;
+
+            if (nInEvents >= 64)
+                break;
+
+            ev.sampleOffset = juce::jlimit(0, lastOff, meta.samplePosition);
+            ev.channel = msg.getChannel();
+            ev.note = 0;
+            ev.velocity = 0;
+            ev.value = 0;
+
+            if (msg.isNoteOn()) {
+                ev.type = PL_MIDIIN_NOTE_ON;
+                ev.note = msg.getNoteNumber();
+                ev.velocity = msg.getVelocity();
+            } else if (msg.isNoteOff()) {
+                ev.type = PL_MIDIIN_NOTE_OFF;
+                ev.note = msg.getNoteNumber();
+            } else if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
+                ev.type = PL_MIDIIN_ALL_NOTES_OFF;
+            } else if (msg.isPitchWheel()) {
+                ev.type = PL_MIDIIN_PITCH_BEND;
+                ev.value = msg.getPitchWheelValue();
+            } else if (msg.isSustainPedalOn()) {
+                ev.type = PL_MIDIIN_SUSTAIN;
+                ev.value = 127;
+            } else if (msg.isSustainPedalOff()) {
+                ev.type = PL_MIDIIN_SUSTAIN;
+                ev.value = 0;
+            } else {
+                continue;
+            }
+            inEvents[nInEvents++] = ev;
+        }
+
+        /* Ziel-Faktor gemaess aktuellem Resolver-Zustand setzen. */
+        pitch_shifter_setPitchShiftFactor(hPS,
+            pl_factor_resolver_getTargetFactor(resolver));
+    }
+
+    if (polyMode) {
+        /* ---- P6: Polyphonie, sample-genau an Event-Offsets aufgeteilt ---- */
+        struct PolyEv { int off; int type; int note; int vel; };
+        PolyEv pev[64];
+        int npev = 0;
+        const int lastOff = juce::jmax(0, nSamples - 1);
+
+        for (const auto meta : midi) {
+            const auto msg = meta.getMessage();
+            if (npev >= 64)
+                break;
+            if (msg.isNoteOn()) {
+                pev[npev].off = juce::jlimit(0, lastOff, meta.samplePosition);
+                pev[npev].type = 1; pev[npev].note = msg.getNoteNumber();
+                pev[npev].vel = msg.getVelocity(); ++npev;
+            } else if (msg.isNoteOff()) {
+                pev[npev].off = juce::jlimit(0, lastOff, meta.samplePosition);
+                pev[npev].type = 2; pev[npev].note = msg.getNoteNumber();
+                pev[npev].vel = 0; ++npev;
+            } else if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
+                pev[npev].off = juce::jlimit(0, lastOff, meta.samplePosition);
+                pev[npev].type = 3; pev[npev].note = -1;
+                pev[npev].vel = 0; ++npev;
+            }
+        }
+
+        {
+            float* const* data = buffer.getArrayOfWritePointers();
+            const int effCh = juce::jmin(nCh, polyChannels);
+            float* segIn[2]  = { nullptr, nullptr };
+            float* segOut[2] = { nullptr, nullptr };
+            int pos = 0;
+
+            auto processSeg = [&](int len) {
+                if (len <= 0)
+                    return;
+                for (int ch = 0; ch < effCh; ++ch) {
+                    segIn[ch]  = data[ch] + pos;
+                    segOut[ch] = data[ch] + pos;
+                }
+                pl_poly_engine_process(polyEngine,
+                    (const float* const*)segIn, segOut, effCh, len);
+            };
+
+            for (int e = 0; e < npev; ++e) {
+                const int off = pev[e].off;
+                if (off > pos) {
+                    processSeg(off - pos);
+                    pos = off;
+                }
+                if (pev[e].type == 1)
+                    pl_poly_engine_note_on(polyEngine, pev[e].note, pev[e].vel);
+                else if (pev[e].type == 2)
+                    pl_poly_engine_note_off(polyEngine, pev[e].note);
+                else
+                    pl_poly_engine_all_notes_off(polyEngine);
+            }
+            if (pos < nSamples)
+                processSeg(nSamples - pos);
+
+            /* Nicht von der Engine bediente Kanaele leeren. */
+            for (int ch = effCh; ch < totalOut; ++ch)
+                buffer.clear(ch, 0, nSamples);
+        }
+    }
+    else
+    {
+        /* ---- Audio-Pfad (Mono, unveraendert) ----------------------------
+           Ohne MIDI-Events bleibt es der unveraenderte Einzelaufruf
+           (bit-identisch zu P2). Nur bei aktiven Noten-Events im MIDI_MONO-
+           Modus wird der Block an den Event-Offsets aufgeteilt. */
+        float* const* data = buffer.getArrayOfWritePointers();
+
+        if (midiMono && nInEvents > 0) {
+            const int nSeg = juce::jmax(nIn, nOut);
+            float* segIn[2]  = { nullptr, nullptr };
+            float* segOut[2] = { nullptr, nullptr };
+            int pos = 0;
+
+            for (int e = 0; e < nInEvents; ++e) {
+                const int off = juce::jlimit(0, juce::jmax(0, nSamples - 1),
+                                             inEvents[e].sampleOffset);
+                if (off > pos) {
+                    for (int ch = 0; ch < nSeg; ++ch) {
+                        segIn[ch]  = data[ch] + pos;
+                        segOut[ch] = data[ch] + pos;
+                    }
+                    pitch_shifter_process(hPS,
+                        (const float* const*)segIn, segOut, nIn, nOut, off - pos);
+                    pos = off;
+                }
+                pl_factor_resolver_handleEvent(resolver, &inEvents[e]);
+                pitch_shifter_setPitchShiftFactor(hPS,
+                    pl_factor_resolver_getTargetFactor(resolver));
+            }
+
+            if (pos < nSamples) {
+                for (int ch = 0; ch < nSeg; ++ch) {
+                    segIn[ch]  = data[ch] + pos;
+                    segOut[ch] = data[ch] + pos;
+                }
+                pitch_shifter_process(hPS,
+                    (const float* const*)segIn, segOut, nIn, nOut, nSamples - pos);
+            }
+        } else {
+            pitch_shifter_process(hPS, data, data, nIn, nOut, nSamples);
+        }
+    }
+
+    /* Eingehendes MIDI wird konsumiert und NICHT durchgeschleift: das
+       verhindert eine MIDI-Rueckkopplungsschleife im Host (der MIDI-Out
+       speist sich ausschliesslich aus der Eingangs-Detection). */
+    midi.clear();
+
+    /* P5/P6: UI-Anzeige. */
+    if (resolver != nullptr)
+        uiPlayedNote.store(midiMono ? pl_factor_resolver_getActiveNote(resolver) : -1);
+    if (polyMode) {
+        uiEffectiveFactor.store(1.0f);
+        uiActiveVoices.store(pl_poly_engine_active_voices(polyEngine));
+        for (int v = 0; v < PL_MAX_VOICES; ++v) {
+            uiVoiceNote[v].store(pl_poly_engine_voice_note(polyEngine, v));
+            uiVoiceState[v].store(pl_poly_engine_voice_state(polyEngine, v));
+        }
+        uiPlayedNote.store(-1);
+    } else {
+        uiEffectiveFactor.store(pitch_shifter_getSmoothedPitchShiftFactor(hPS));
+    }
+
+    /* ---- P4: Latenz-kompensierte MIDI-Events in den Host-Puffer ---------- */
+    if (midiDelay != nullptr) {
+        PL_MidiEvent outEvs[64];
+        int offsets[64];
+        const int nEv = pl_midi_delay_pop(midiDelay, absSample, nSamples,
+                                          outEvs, offsets, 64);
+        for (int k = 0; k < nEv; ++k) {
+            juce::MidiMessage msg;
+            switch (outEvs[k].type) {
+                case PL_MIDI_NOTE_ON:
+                    msg = juce::MidiMessage::noteOn(outEvs[k].channel,
+                                                    outEvs[k].note,
+                                                    (juce::uint8)outEvs[k].velocity);
+                    break;
+                case PL_MIDI_NOTE_OFF:
+                    msg = juce::MidiMessage::noteOff(outEvs[k].channel, outEvs[k].note);
+                    break;
+                case PL_MIDI_PITCH_BEND:
+                    msg = juce::MidiMessage::pitchWheel(outEvs[k].channel,
+                                                        outEvs[k].bend14);
+                    break;
+                default:
+                    continue;
+            }
+            midi.addEvent(msg, juce::jlimit(0, juce::jmax(0, nSamples - 1), offsets[k]));
+        }
+    }
+
+    absSample += nSamples;
+}
+
+void PluginProcessor::pushParametersToEngine()
+{
+    if (hPS == nullptr)
+        return;
+
+    if (auto* p = dynamic_cast<juce::AudioParameterFloat*>(parameters.getParameter("pitch")))
+        pitch_shifter_setPitchShiftFactor(hPS, p->get());
+
+    if (auto* c = dynamic_cast<juce::AudioParameterChoice*>(parameters.getParameter("fftSize")))
+        pitch_shifter_setFFTSizeOption(hPS,
+            (PITCH_SHIFTER_FFTSIZE_OPTIONS)juce::jlimit(2, 5, c->getIndex() + 2));
+
+    if (auto* c = dynamic_cast<juce::AudioParameterChoice*>(parameters.getParameter("oversampling")))
+        pitch_shifter_setOSampOption(hPS,
+            (PITCH_SHIFTER_OSAMP_OPTIONS)juce::jlimit(2, 3, c->getIndex() + 2));
+
+    /* P6: Poly-Parameter aus den Parametern spiegeln (nach State-Restore). */
+    if (polyEngine != nullptr) {
+        if (auto* p = parameters.getRawParameterValue("maxVoices"))
+            pl_poly_engine_set_max_voices(polyEngine, (int)(p->load() + 0.5f));
+        if (auto* p = parameters.getRawParameterValue("voiceMix"))
+            pl_poly_engine_set_mix_mode(polyEngine, (int)(p->load() + 0.5f));
+        if (auto* p = parameters.getRawParameterValue("dryWet"))
+            pl_poly_engine_set_dry_wet(polyEngine, p->load() * 0.01f);
+        if (auto* p = parameters.getRawParameterValue("spread"))
+            pl_poly_engine_set_spread(polyEngine, p->load() * 0.01f);
+        if (auto* p = parameters.getRawParameterValue("pitchReference"))
+            pl_poly_engine_set_reference(polyEngine, (int)(p->load() + 0.5f));
+        if (auto* p = parameters.getRawParameterValue("a4"))
+            pl_poly_engine_set_a4(polyEngine, p->load());
+        if (auto* p = parameters.getRawParameterValue("glideMs"))
+            pl_poly_engine_set_glide_ms(polyEngine, p->load());
+    }
+
+    /* P5: Resolver-Konfiguration aus den Parametern spiegeln und den
+       passenden Ziel-Faktor setzen. Wichtig nach State-Restore, damit der
+       FREE-Faktor den MIDI_MONO-Zustand nicht ueberschreibt. */
+    if (resolver != nullptr) {
+        if (auto* p = parameters.getRawParameterValue("pitch"))
+            pl_factor_resolver_setFreeFactor(resolver, p->load());
+        if (auto* p = parameters.getRawParameterValue("pitchSource")) {
+            const int src = (int)(p->load() + 0.5f);
+            pitchSourceMode.store(src);
+            pl_factor_resolver_setSource(resolver, src);
+        }
+        if (auto* p = parameters.getRawParameterValue("pitchReference"))
+            pl_factor_resolver_setReference(resolver, (int)(p->load() + 0.5f));
+        if (auto* p = parameters.getRawParameterValue("a4"))
+            pl_factor_resolver_setA4(resolver, p->load());
+        if (auto* p = parameters.getRawParameterValue("bendRange"))
+            pl_factor_resolver_setBendRange(resolver, (int)(p->load() + 0.5f));
+        if (auto* p = parameters.getRawParameterValue("glideMs"))
+            pitch_shifter_setSmoothingTimeMs(hPS, p->load());
+        applyPitchSourceTarget();
+    }
+
+    pitch_shifter_refreshParams(hPS);
+}
+
+int PluginProcessor::syncLatencyToHost()
+{
+    if (hPS == nullptr)
+        return getLatencySamples();
+
+    /* Latenz des jeweils aktiven Pfads: Poly = 3200 (128+4096-1024),
+       Mono = Codec-Latenz. Beide sind bei Default identisch. */
+    const int latency = (isPolyMode() && polyEngine != nullptr)
+        ? pl_poly_engine_get_latency(polyEngine)
+        : pitch_shifter_getProcessingDelay(hPS);
+    uiLatency.store(latency);
+    if (latency != getLatencySamples()) {
+        setLatencySamples(latency);
+        updateHostDisplay(juce::AudioProcessor::ChangeDetails().withLatencyChanged(true));
+    }
+    return latency;
+}
+
+void PluginProcessor::timerCallback()
+{
+    if (hPS == nullptr)
+        return;
+
+    pitch_shifter_initCodec(hPS);
+    const int lat = syncLatencyToHost();
+
+    /* MIDI-Latenzausgleich an die gemeldete Latenz nachziehen (nur bei
+       Aenderung; die Neuplanung ausstehender Events erfolgt im Audio-Thread). */
+    if (midiDelay != nullptr) {
+        if (lat != pl_midi_delay_get_delay(midiDelay))
+            pl_midi_delay_set_delay(midiDelay, lat);
+    }
+}
+
+juce::AudioProcessorEditor* PluginProcessor::createEditor()
+{
+    return new PluginEditor(*this);
+}
+
+void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
+{
+    auto state = parameters.copyState();
+    std::unique_ptr<juce::XmlElement> xml(state.createXml());
+    xml->setTagName("PITCHLABSETTINGS");
+    xml->setAttribute("VersionCode", JucePlugin_VersionCode);
+
+    copyXmlToBinary(*xml, destData);
+}
+
+void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
+{
+    std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, sizeInBytes));
+    if (xml == nullptr || !xml->hasTagName("PITCHLABSETTINGS"))
+        return;
+
+    parameters.replaceState(juce::ValueTree::fromXml(*xml));
+
+    pushParametersToEngine();
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new PluginProcessor();
+}

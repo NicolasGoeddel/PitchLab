@@ -1,0 +1,241 @@
+# PitchLab — Release-Vorbereitung (P7)
+
+**Datum:** 2026-11-03
+**Aktuelle Version:** **0.9.0** (Release Candidate)
+**Zielversion:** 1.0.0 — **erst nach vollständiger Abnahme** (siehe Checkliste)
+**Referenz:** [`../docs/standalone_pitch_plugin_spec.md`](../../docs/standalone_pitch_plugin_spec.md) (Phase 7)
+
+> **Wichtig:** Diese Version ist **bewusst 0.9.0, nicht 1.0.0**. Über 1.0.0
+> entscheidet der Hörtest des Nutzers sowie das Bestehen der unten stehenden
+> Abnahmekriterien. Die Versionsnummer wird an genau einer Stelle gepflegt
+> (`project(... VERSION ...)` in [`CMakeLists.txt`](../CMakeLists.txt:8)); sie
+> erscheint automatisch in `moduleinfo.json`, im LV2-`doap:revision`, in
+> `JucePlugin_VersionString` und damit in der UI-Versionszeile.
+
+---
+
+## 1. Release-Artefakte (Build 0.9.0, Produktion)
+
+Build:
+```sh
+cmake -S pitchlab -B pitchlab/build-p7-prod -DCMAKE_BUILD_TYPE=Release -DPL_BUILD_TESTS=OFF
+cmake --build pitchlab/build-p7-prod --parallel
+```
+
+| Format | Pfad (relativ zu `pitchlab/build-p7-prod/pitchlab_artefacts/Release/`) | Größe (Byte) | SHA-256 |
+|---|---|---:|---|
+| VST3 | `VST3/PitchLab.vst3/Contents/x86_64-linux/PitchLab.so` | 6 155 208 | `f4ecffc4ddb50b1381c78b475f31934c0c85c3e87de9d28a7f3a8bcd3091e19d` |
+| LV2 | `LV2/PitchLab.lv2/libPitchLab.so` | 5 450 752 | `313031adf1e56cd09ebe15ddb784476612644cd55120df5ec06fe4f0e6ccd3eb` |
+| Standalone | `Standalone/PitchLab` | 6 928 888 | `cb2806ade15ac30cc4271245cc84bc237c13d72f9e43cbda7edeae8db4352a29` |
+
+Die Dateiliste mit Summen liegt zusätzlich als
+[`../dist/SHA256SUMS`](../dist/SHA256SUMS). **Nur die Summenliste** ist im Git;
+die Binaries selbst werden nicht eingecheckt (siehe `.gitignore`).
+
+Vollständigeres Bundle (VST3): `VST3/PitchLab.vst3/` inkl.
+`Contents/Resources/moduleinfo.json`; LV2-Bundle: `LV2/PitchLab.lv2/` inkl.
+`manifest.ttl`, `dsp.ttl`, `ui.ttl`.
+
+---
+
+## 2. Abnahmekriterien für 1.0.0 (Checkliste)
+
+Alle Punkte müssen erfüllt sein. Jeder Punkt ist mit dem konkreten Nachweis
+verknüpft.
+
+- [ ] **Alle Tests grün** (`ctest`), inklusive der **T2-Entscheidung** (§3).
+      Aktuell: 8/9 PASS, `engine_stability` FAIL **ausschließlich** wegen T2.
+- [ ] **pluginval Level 10 bestanden** (VST3 **und** LV2). Befehl siehe §4.
+      Status jetzt: **nicht ausgeführt** (`pluginval` im System nicht
+      installiert — keine Installation vorgenommen, siehe §4).
+- [ ] **Carla-Smoke-Test bestanden** (§5): VST3 und LV2 laden, Editor öffnet,
+      Latenz 3200 gemeldet, MIDI-Out-Port vorhanden und patchbar.
+- [ ] **Hörtest des Nutzers bestanden** (Subjektiv): Harmonisierung klingt
+      musikalisch, keine störenden Artefakte, kein Clipping, Dry/Wet sinnvoll.
+- [ ] **Lizenz-/Attributionsprüfung abgeschlossen** (§6): `THIRD_PARTY.md` deckt
+      jede vendorte Datei ab, alle Lizenzen korrekt, `LICENSE` = vollständiger
+      AGPLv3-Text, im README referenziert.
+- [ ] **Keine offenen, blockierenden Bugs** aus der QA (P7).
+- [ ] Version auf `1.0.0` erhöht **und** das Artefakt neu gebaut
+      (Hashes in `dist/SHA256SUMS` aktualisiert).
+
+---
+
+## 3. Umgang mit dem T2-Befund (Entscheidung: akzeptierte Einschränkung)
+
+**Befund (unverändert seit P1, durch den FFT-Wechsel in P2 bit-identisch
+bestätigt):**
+
+| Messgröße (T2, Langzeit-Spektral, 64 × 16384 gemittelt) | Wert | Schwelle | Status |
+|---|---:|---:|---|
+| RMS-Diff (1 min vs. 60 min) | 0.0014 dB | < 0.25 dB | PASS |
+| Band 400–600 Hz | 0.2545 dB | < 1.0 dB | PASS |
+| Band **14–16 kHz** | **1.2554 dB** | < 1.0 dB | **FAIL** |
+
+**Diagnose (aus `engine_stability_test`, unverändert):**
+- Kurzzeit (1 min vs. 2 min): 14–16 kHz = 0.0247 dB.
+- Reiner 15-kHz-Sinus (1 min vs. 60 min): Band-Diff = **0.0000 dB**.
+
+**Entscheidung:** Der T2-Befund wird als **akzeptierte Einschränkung**
+dokumentiert. Begründung:
+
+1. Die Abweichung tritt **ausschließlich** in der Langzeit-Mittelung eines
+   **verrauschten** 14–16-kHz-Bands auf (der Test misst die Differenz zweier
+   über 60 Minuten gemittelter, stochastisch belegter HF-Bins).
+2. Ein deterministischer 15-kHz-Sinus zeigt **0.0000 dB** Drift — der Effekt
+   ist also **kein** spektrales Verzerrungs-/Klangfehler des Vocoders, sondern
+   Messrauschen der verrauschten HF-Bins über die extrem lange Mittelung.
+3. Alle **hörbaren** Bänder liegen deutlich innerhalb der Schwelle
+   (400–600 Hz: 0.2545 dB; RMS 0.0014 dB).
+4. Der Wert ist **bit-identisch** zum SAF-Referenz-Backend (A/B-Null-Test,
+   Differenz exakt 0) — es gibt also keine Regression gegenüber dem
+   Ausgangsstand.
+
+**Konsequenz:** Die T2-Schwelle wird **nicht** stillschweigend verändert. Für
+1.0.0 gilt T2 als **bekannte, dokumentierte Einschränkung**. Der Test bleibt
+mit der Original-Schwelle (1.0 dB) im `ctest`-Lauf erhalten und meldet FAIL —
+das ist erwartet und **kein** Release-Blocker, solange diese Entscheidung in
+`RELEASE.md` und `STATUS.md` explizit steht (was hiermit geschieht).
+
+> Sollte der Nutzer im Hörtest ein hörbares HF-Rauschen empfinden, wird der
+> Befund zu einer **offenen Aufgabe für 1.0.0** umqualifiziert (dann Analyse
+> der HF-Bin-Kohärenz vor dem Tag). Bis dahin gilt: akzeptierte Einschränkung.
+
+---
+
+## 4. pluginval (Host-Validierung, Level 10)
+
+`pluginval` ist in dieser Umgebung **nicht installiert** (in P1–P6 und erneut in
+P7 verifiziert: `command -v pluginval` → nicht gefunden). Es wurde **keine**
+Installation vorgenommen. Der Nutzer kann den Test selbst ausführen:
+
+**VST3:**
+```sh
+pluginval --strictness-level 10 --validate \
+  pitchlab/build-p7-prod/pitchlab_artefacts/Release/VST3/PitchLab.vst3
+```
+
+**LV2:**
+```sh
+pluginval --strictness-level 10 --validate \
+  pitchlab/build-p7-prod/pitchlab_artefacts/Release/LV2/PitchLab.lv2
+```
+
+**Headless/CI-Variante** (ohne GUI-Tests):
+```sh
+pluginval --strictness-level 10 --skip-gui-tests --validate <pfad>
+```
+
+Erwartung: `PASS`. Bekannte, dokumentierte Besonderheit: `pluginval` prüft
+MIDI-Out bei Effekt-Plugins je nach Version unterschiedlich streng; ein
+Fehlschlag nur im MIDI-Out-Teil ist gegen die Carla-Ergebnisse (§5)
+abzuwägen und zu dokumentieren.
+
+---
+
+## 5. Carla-Smoke-Test (ausgeführt, headless)
+
+`carla-single` (`/usr/bin/carla-single`) ist vorhanden. Ein Start **ohne**
+laufende JACK-Session war möglich (PipeWire läuft, aber keine JACK-Session
+gebunden; Carla lädt den Plugin-Host mit Default-Engine). Ergebnisse:
+
+**VST3:**
+```sh
+cd pitchlab
+carla-single vst3 build-p7-prod/pitchlab_artefacts/Release/VST3/PitchLab.vst3
+```
+Beobachtung:
+```
+[carla] v3ResizeView 460 560
+[carla] view attached ok, size 460 560
+[carla] ... will start from default state
+```
+→ Plugin **geladen**, Editor **erzeugt** (460×560), Default-State gesetzt,
+sauberer Exit (0).
+
+**LV2:**
+```sh
+cd pitchlab
+LV2_PATH="$PWD/build-p7-prod/pitchlab_artefacts/Release/LV2" \
+  carla-single lv2 "https://zoo.org/plugins/pitchlab"
+```
+Beobachtung:
+```
+[carla] Will use LV2 X11 UI for 'PitchLab'
+[carla] ... will start from default state
+[carla] latency changed to 3200 samples
+```
+→ Plugin **geladen**, **LV2-X11-UI** instanziiert, **Latenz 3200 Samples** an
+den Host gemeldet, sauberer Exit (0).
+
+**Manueller Ablauf für den vollständigen Audio-/MIDI-Test** (durch den Nutzer,
+mit laufender JACK-/PipeWire-Session, z. B. via `carla` GUI oder `pw-jack`):
+
+1. Carla (GUI) starten, eine JACK-/PipeWire-Session muss aktiv sein.
+2. `PitchLab` als **VST3** oder **LV2** in das Rack laden (aus dem Build-Ordner).
+3. Audio: eine Klangquelle (Mikrofon/Instrument/Player) → **Audio In** von
+   PitchLab; **Audio Out** → Systemausgang/Lautsprecher.
+4. MIDI-Out: im **Patchbay** den **MIDI-Out-Port** von PitchLab **manuell** mit
+   dem **MIDI-In** eines Ziel-Synth-Instruments verbinden (kein Auto-Connect).
+5. Erwartete Beobachtungen:
+   - `FREE`: `Pitch`-Regler verschiebt die Tonhöhe; Ausgabe klingt stabil,
+     Latenz wird als **3200 Samples / 66,7 ms** gemeldet.
+   - `MIDI_MONO`: gespielte Note (z. B. über Keyboard/Sequencer → MIDI-In von
+     PitchLab) bestimmt die Ziel-Tonhöhe; kein Klick bei Notenwechsel.
+   - `MIDI_POLY`: gehaltene Akkorde harmonisieren dasselbe Eingangssignal;
+     Voice-Liste zeigt aktive Stimmen; keine Clipping-Artefakte.
+   - `MIDI Out` (Default an): der Ziel-Synth spielt die **erkannte
+     Eingangstonhöhe** synchron zum Audio (durch den internen
+     Latenzausgleich). `Bend Range` muss zur Bend-Range des Zielinstruments
+     passen (Default 2 = ±1 Halbton).
+6. `Bypass`/Entladen: keine Crashes, keine hängenden MIDI-Noten.
+
+---
+
+## 6. Lizenz-/Attributionsprüfung (P7, abgeschlossen)
+
+- [x] Jede vendorte Datei ist in [`THIRD_PARTY.md`](../THIRD_PARTY.md) gelistet
+      (KissFFT inkl. `COPYING.txt`, md_malloc inkl. `LICENSE`, DSP-Engine/Codec).
+- [x] Alle Lizenzangaben geprüft. **Korrektur:** `md_malloc` ist **MIT**
+      (nicht ISC wie früher dokumentiert); Lizenztext und Dateiköpfe bestätigen
+      MIT. `THIRD_PARTY.md` wurde entsprechend korrigiert.
+- [x] KissFFT: `COPYING.txt` **vorhanden**, SPDX `BSD-3-Clause`.
+- [x] ISC-Header in `sparta_pitch_shift.c/.h` (2019) und
+      `pitch_shifter_codec.c/.h` (2020) unverändert vorhanden.
+- [x] WOL-Block (Bernsee 1999–2015) inkl. Zynaptiq-Link in
+      `sparta_pitch_shift.c` unverändert vorhanden.
+- [x] JUCE-AGPL-Hinweis vorhanden (`THIRD_PARTY.md` §4, README, `LICENSE`).
+- [x] [`LICENSE`](../LICENSE) ist der **vollständige AGPLv3-Text** (235 Zeilen,
+      Header „GNU AFFERO GENERAL PUBLIC LICENSE Version 3“).
+- [x] AGPLv3-Referenz im README und in der UI-Versionszeile
+      (`Ver <JucePlugin_VersionString>`) vorhanden.
+
+**Offene Punkte:** keine inhaltlichen Lücken. Hinweis: Ein About-Dialog mit
+Lizenz-Kurztext existiert nicht (nur README + Versionszeile); für 1.0.0
+optional ergänzbar, aber nicht zwingend (README genügt der AGPL-Pflicht zur
+Quell-/Lizenzangabe bei Weitergabe zusammen mit dem Source-Baum).
+
+---
+
+## 7. Umzug in ein eigenes Repo (vorbereitet, nicht ausgeführt)
+
+Das Skript [`../scripts/split_to_own_repo.sh`](../scripts/split_to_own_repo.sh)
+bereitet den `git subtree split` in ein eigenständiges Repo vor. Es wird in
+dieser Task **nicht ausgeführt**. Einzelheiten und die manuellen Nacharbeiten
+(JUCE als Git-Submodul, `JUCE_PATH`-Default, `.gitmodules`) stehen im README
+im Abschnitt „Umzug in ein eigenes Repo“.
+
+---
+
+## 8. Was für 1.0.0 offen bleibt
+
+1. **Hörtest des Nutzers** (subjektive Abnahme der Harmonisierung).
+2. **pluginval Level 10** auf einem System mit installiertem `pluginval`
+   (Befehl siehe §4) — in dieser Umgebung nicht möglich.
+3. **T2 freigeben oder umqualifizieren** (§3): bleibt dokumentierte
+   Einschränkung, sofern der Hörtest kein HF-Rauschen zeigt.
+4. **Endgültiger Projektname** (Platzhalter `PitchLab`); eine Änderung an
+   genau einer Stelle (`PL_PLUGIN_NAME` in `CMakeLists.txt`) plus die im
+   README genannten abgeleiteten Stellen.
+5. **Optional:** About-Dialog mit Lizenz-/Attributions-Kurztext.
+6. **Optional:** Umzug in ein eigenes Repo (§7) und Tag `v1.0.0`.
