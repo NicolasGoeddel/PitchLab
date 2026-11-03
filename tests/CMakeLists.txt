@@ -131,6 +131,18 @@ target_compile_options(pl_latency_test PRIVATE -Wall -Wextra)
 add_test(NAME latency COMMAND pl_latency_test)
 
 # ---------------------------------------------------------------------------
+# Latenz-Audit (L1): systematische Impulsantwort-Messung ueber die volle
+# Matrix (FFT x Oversampling x Modus x Kanaele) und Abgleich gegen die
+# gemeldete Latenz. Misst zusaetzlich die unveraenderte Original-Engine
+# (pl_dsp_ref) hinter einem 128er-Frame-Wrapper.
+# ---------------------------------------------------------------------------
+add_executable(pl_latency_matrix_test latency_matrix_test.c)
+
+target_link_libraries(pl_latency_matrix_test PRIVATE pl_dsp pl_analysis pl_dsp_ref saf m)
+target_compile_options(pl_latency_matrix_test PRIVATE -Wall -Wextra)
+add_test(NAME latency_matrix COMMAND pl_latency_matrix_test)
+
+# ---------------------------------------------------------------------------
 # P6: Polyphonie/Harmonisierung (P1-P6) gegen pl_dsp (Engine + Voice-Pool).
 # ---------------------------------------------------------------------------
 add_executable(pl_poly_test poly_test.c)

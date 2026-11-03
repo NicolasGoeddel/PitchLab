@@ -973,8 +973,9 @@ int PluginProcessor::syncLatencyToHost()
     if (hPS == nullptr)
         return getLatencySamples();
 
-    /* Latenz des jeweils aktiven Pfads: Poly = 3200 (128+4096-1024),
-       Mono = Codec-Latenz. Beide sind bei Default identisch. */
+    /* Latenz des jeweils aktiven Pfads = TATSAECHLICHE Gruppenlaufzeit
+       (FRAME + FFT): Poly = 128+4096 = 4224, Mono = Codec-Latenz (pro
+       angefragter FFT-Konfiguration). Damit kompensiert der Host exakt. */
     const int latency = (isPolyMode() && polyEngine != nullptr)
         ? pl_poly_engine_get_latency(polyEngine)
         : pitch_shifter_getProcessingDelay(hPS);

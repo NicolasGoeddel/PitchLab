@@ -99,19 +99,38 @@ Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 
 ## Latenz
 
-Im Default (Frame 128, FFT 4096, Oversampling 4) meldet das Plugin
-**3200 Samples** Latenz:
+Die gemeldete Latenz entspricht der **tatsächlichen Gruppenlaufzeit**:
 
 ```
-latency = 128 + 4096 - 4096/4 = 3200 Samples  (66.7 ms @ 48 kHz)
+latency = FRAME_SIZE + FFT          (osamp-unabhängig)
+Default (128, 4096, osamp=4): 128 + 4096 = 4224 Samples  (88 ms @ 48 kHz)
 ```
+
+| FFT | Oversampling | Latenz (Samples) | @ 48 kHz |
+|---:|---:|---:|---:|
+| 1024 | 4 / 8 | 1152 | 24,0 ms |
+| 2048 | 4 / 8 | 2176 | 45,3 ms |
+| 4096 | 4 / 8 | 4224 | 88,0 ms |
+| 8192 | 4 / 8 | 8320 | 173,3 ms |
+
+Die tatsächliche Laufzeit wurde per Impulsantwort verifiziert
+(`tests/latency_matrix_test.c`, L1: gemeldet == tatsächlich für alle
+Kombinationen). Die Engine-Laufzeit ist die volle Fensterlänge `FFT`; der
+128-Sample-Frame-Adapter kommt hinzu. **Die Latenz ist unabhängig vom
+Oversampling.**
+
+> **Hinweis:** Die geringste Latenz hat der Codec-Pfad (`FREE` / `MIDI_MONO`)
+> mit kleiner FFT — z. B. **FFT 1024 → 1152 Samples**. Im Modus `MIDI_POLY`
+> läuft die Poly-Engine fest mit FFT 4096 (→ 4224); der `fftSize`-Parameter
+> wirkt dort nicht.
 
 Die Latenz ist unabhängig von der Stimmenzahl (alle Stimmen erhalten denselben
 128-Sample-Frame → sample-genau synchron, identische Latenz). Sie wird bei
 FFT-/Oversampling-Wechsel im Message-Thread neu berechnet und per
 `setLatencySamples` + `updateHostDisplay` an den Host gemeldet. Der MIDI-Ausgang
-wird intern um diese Latenz verzögert (Latenzausgleich), damit nachfolgende
-Instrumente synchron klingen.
+und der Dry-Pfad des Mixers werden intern um exakt diese Latenz verzögert
+(PDC/Latenzausgleich), damit nachfolgende Instrumente synchron klingen und
+Dry/Wet phasenrichtig bleibt.
 
 ## Bekannte Einschränkungen
 
@@ -121,8 +140,10 @@ Instrumente synchron klingen.
    ist Messrauschen der verrauschten HF-Bins über die 60-min-Mittelung, keine
    hörbare Verzerrung. Die Schwelle wurde **nicht** angepasst. Details und
    Begründung: [`docs/RELEASE.md`](docs/RELEASE.md) §3.
-2. **3200 Samples Latenz (66,7 ms @ 48 kHz)** — prinzipbedingt durch die
-   FFT-Phasen-Vocoder-Struktur. Der Default-Klang (FFT 4096) hat diese Latenz.
+2. **4224 Samples Latenz (88 ms @ 48 kHz) im Default (FFT 4096)** —
+   prinzipbedingt durch die FFT-Phasen-Vocoder-Struktur (eine Fensterlänge +
+   Frame-Adapter). Kleine FFT (z. B. 1024) senkt sie auf 1152 Samples; im
+   `MIDI_POLY`-Modus ist die Engine fest auf FFT 4096.
 3. **Default 4 Stimmen** — CPU-sicher. Bis 8 Stimmen möglich; bei 96 kHz und
    8 Stereo-Stimmen steigt die Last deutlich (Messwerte in `docs/STATUS.md`).
 4. **MIDI-Out ist bei Effekt-Plugins host-abhängig.** Carla/Reaper/Bitwig
@@ -177,7 +198,9 @@ Enthalten (alle an `ctest` angebunden):
   Latenzänderung, Panik (All-Notes-Off + Bend 8192), Velocity-Kurve/-Stabilität,
   Note-On mit Velocity 0 als Note-Off.
 - `pl_midi_in_test` – I1–I7.
-- `pl_latency_test` – Regressionsgate 3200 Samples.
+- `pl_latency_test` – Regressionsgate 4224 Samples (FRAME+FFT).
+- `pl_latency_matrix_test` – L1–L3: Latenzmatrix (gemeldet==tatsächlich),
+  PDC-Dry/Wet-Konsistenz, Re-Init.
 - `pl_poly_test` – P1–P6 (Polyphonie).
 - `pl_poly_bench` – CPU-Benchmark (kein Pass/Fail).
 - `pl_lifecycle_test` – P7-QA: create/destroy, prepare/reset mehrfach,
@@ -228,7 +251,7 @@ Headless/CI: zusätzlich `--skip-gui-tests`. Details:
 
 Der Smoke-Test in P7 bestätigt: beide Formate **laden** in `carla-single`
 (headless, ohne laufende JACK-Session). VST3: Editor 460×560. LV2: X11-UI
-instanziiert, **Latenz 3200 Samples** gemeldet.
+instanziiert, **Latenz 4224 Samples** gemeldet.
 
 ```sh
 # VST3

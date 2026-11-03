@@ -907,7 +907,7 @@ int pitch_shifter_getNCHrequired(void* const hPS)
 int pitch_shifter_getProcessingDelay(void* const hPS)
 {
     pitch_shifter_data *pData = (pitch_shifter_data*)(hPS);
-    int fftSize, osamp, stepsize;
+    int fftSize;
 
     if (pData == NULL)
         return 0;
@@ -916,8 +916,22 @@ int pitch_shifter_getProcessingDelay(void* const hPS)
        aktiven Engine), damit die gemeldete Latenz nach einem FFT-/Osamp-
        Optionswechsel bereits korrekt ist (RC-6). */
     fftSize = pitch_shifter_fftSizeFromOption((PITCH_SHIFTER_FFTSIZE_OPTIONS)pData->fftsize_option);
-    osamp = pitch_shifter_osampFromOption((PITCH_SHIFTER_OSAMP_OPTIONS)pData->osamp_option);
-    stepsize = fftSize / osamp;
 
-    return PITCH_SHIFTER_FRAME_SIZE + fftSize - stepsize;
+    /* KORREKTE GRUPPENLAUFZEIT = FRAME_SIZE + FFT (osamp-unabhaengig).
+     *
+     * Herleitung aus dem Code:
+     *  - Der 128er-Frame-FIFO dieses Wrappers liest outFIFO, BEVOR der Block
+     *    verarbeitet wird -> er verzoegert um genau einen Block (FRAME_SIZE).
+     *  - Die Engine (sparta_pitch_shift.c) liest ihren Ausgang an
+     *    gOutFIFO[gRover - inFifoLatency] und gibt pro Frame stepSize Samples
+     *    aus; inFifoLatency = FFT - stepSize. Die Netto-Laufzeit der Engine ist
+     *    inFifoLatency + stepSize = FFT (volle Fensterlaenge, per Impulsantwort
+     *    verifiziert: FFT 1024/2048/4096/8192 -> 1152/2176/4224/8320).
+     *  - Summe: FRAME_SIZE + FFT.
+     *
+     * Die frueher verwendete Formel "FRAME + FFT - FFT/osamp" unterschlug
+     * stepSize (= FFT/osamp) und meldete damit zu wenig; der Host kompensierte
+     * entsprechend zu wenig (PDC verschoben). Nachgewiesen in
+     * tests/latency_matrix_test.c (L1). */
+    return PITCH_SHIFTER_FRAME_SIZE + fftSize;
 }

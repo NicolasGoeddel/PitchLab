@@ -19,6 +19,8 @@ struct PL_VoicePool {
     double sampleRate;
     int    nChannels;
     int    maxVoices;              /* 1..PL_MAX_VOICES (inkl. Carrier) */
+    int    fftSize;                /* Engine-FFT der Stimmen (Default 4096) */
+    int    osamp;                  /* Engine-Oversampling (Default 4) */
     float  glideMs;
     float  spread;
     unsigned long long orderCounter;
@@ -83,6 +85,8 @@ PL_VoicePool* pl_voice_pool_create(void)
     pool->sampleRate = 48000.0;
     pool->nChannels  = 1;
     pool->maxVoices  = 4;
+    pool->fftSize    = PL_POLY_FFT_SIZE;
+    pool->osamp      = PL_POLY_OSAMP;
     pool->glideMs    = 80.0f;
     pool->spread     = 0.0f;
     pool->orderCounter = 0;
@@ -139,7 +143,7 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
         }
 
         sparta_pitchShift_create(&vo->engine, nChannels,
-                                 PL_POLY_FFT_SIZE, PL_POLY_OSAMP,
+                                 pool->fftSize, pool->osamp,
                                  (float)pool->sampleRate);
         if (vo->engine != NULL) {
             sparta_pitchShift_setSmoothingTimeSec(vo->engine,
@@ -157,6 +161,18 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
 
     pl_voice_pool_reset(pool);
     recalc_pan(pool);
+}
+
+void pl_voice_pool_set_engine_config(PL_VoicePool* pool, int fftSize, int osamp)
+{
+    if (pool == NULL)
+        return;
+    if (fftSize < 512)   fftSize = 512;
+    if (fftSize > 16384) fftSize = 16384;
+    if (osamp < 2)       osamp = 2;
+    if (osamp > 32)      osamp = 32;
+    pool->fftSize = fftSize;
+    pool->osamp   = osamp;
 }
 
 void pl_voice_pool_reset(PL_VoicePool* pool)

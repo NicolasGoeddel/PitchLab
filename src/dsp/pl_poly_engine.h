@@ -39,6 +39,10 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
                             int nChannels, int maxBlock);
 void pl_poly_engine_reset(PL_PolyEngine* eng);
 
+/* FFT-Groesse/Oversampling der Stimmen-Engines (Nicht-Audio-Thread, wirksam
+ * beim naechsten prepare). Default PL_POLY_FFT_SIZE/PL_POLY_OSAMP. */
+void pl_poly_engine_set_fft_size(PL_PolyEngine* eng, int fftSize, int osamp);
+
 void  pl_poly_engine_set_max_voices(PL_PolyEngine* eng, int maxVoices);
 void  pl_poly_engine_set_mix_mode(PL_PolyEngine* eng, int mode);
 void  pl_poly_engine_set_dry_wet(PL_PolyEngine* eng, float wet01);
@@ -58,7 +62,8 @@ void  pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semito
  * ausschliesslich den Carrier; die Harmonien bleiben unberuehrt. */
 void  pl_poly_engine_set_carrier_level_db(PL_PolyEngine* eng, float db);
 
-/* Latenz in Samples (128 + FFT - FFT/osamp) = 3200 bei Default. */
+/* Latenz in Samples = FRAME + FFT (osamp-unabhaengig); Default 128+4096 = 4224.
+ * Entspricht der tatsaechlichen Gruppenlaufzeit (siehe Latenz-Audit/L1). */
 int   pl_poly_engine_get_latency(const PL_PolyEngine* eng);
 
 /* Note-Events (sample-genau: Aufruf zwischen zwei process()-Segmenten). */

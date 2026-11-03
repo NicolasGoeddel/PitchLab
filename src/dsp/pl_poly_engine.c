@@ -26,6 +26,11 @@ struct PL_PolyEngine {
     int    nChannels;
     int    prepared;
 
+    /* Engine-Konfiguration (FFT/Oversampling) der Stimmen. Default 4096/4;
+     * im Produktionsbetrieb fest, fuer Tests/Re-Init konfigurierbar. */
+    int    fftSize;
+    int    osamp;
+
     /* gemeinsamer Input-FIFO/Hop */
     float  inFIFO[PL_MAX_CHANNELS][PL_POLY_FRAME_SIZE];
     int    fifoIdx;
@@ -67,22 +72,30 @@ struct PL_PolyEngine {
 /*                                Helfer                                     */
 /* ------------------------------------------------------------------------- */
 
-/* Gemeldete Latenz (Host-Metadaten): 128 + FFT - FFT/osamp = 3200. Bleibt als
- * Regressions-/Meldewert unveraendert (siehe poly_test P6, latency_test). */
-static int poly_latency(void)
+/* KORREKTE GRUPPENLAUFZEIT des Wet-Pfads = FRAME + FFT (osamp-unabhaengig).
+ *
+ * Herleitung: Der 128er-Poly-FIFO/Hop gibt einen Block erst aus, nachdem er
+ * ihn gesammelt und an sparta_pitchShift_apply() uebergeben hat -> +FRAME_SIZE.
+ * Die Engine selbst hat die Netto-Laufzeit inFifoLatency + stepSize = FFT
+ * (volle Fensterlaenge; per Impulsantwort verifiziert). Summe = FRAME + FFT.
+ * Fuer Default 128 + 4096 = 4224.
+ *
+ * Hinweis: Die Poly-Engine laeuft mit FESTER FFT (PL_POLY_FFT_SIZE=4096); der
+ * fftSize-Parameter wirkt hier nicht. Der fruehere Meldewert 3200 unterschlug
+ * stepSize (= FFT/osamp) und war um 1024 zu klein (siehe
+ * tests/latency_matrix_test.c, L1). */
+static int poly_latency(const PL_PolyEngine* eng)
 {
-    return PL_POLY_FRAME_SIZE + PL_POLY_FFT_SIZE - (PL_POLY_FFT_SIZE / PL_POLY_OSAMP);
+    int fft = (eng != NULL && eng->fftSize > 0) ? eng->fftSize : PL_POLY_FFT_SIZE;
+    return PL_POLY_FRAME_SIZE + fft;
 }
 
-/* Tatsaechliche Gruppenlaufzeit des Wet-Pfads. Der FFT-Phasen-Vocoder
- * verzoegert um die volle Fensterlaenge (FFT) zusaetzlich zum 128er-FIFO des
- * Poly-Rahmens -> 128 + 4096 = 4224 (per Impulsantwort verifiziert; Codec-
- * Pfad identisch). Die gemeldeten 3200 unterschlagen stepSize (bekannter
- * Latenz-Audit-Punkt). Fuer eine phasenrichtige Dry/Wet-Mischung ist die
- * TATSAECHLICHE Laufzeit massgeblich -> Dry-Ring hierauf dimensionieren. */
-static int poly_actual_latency(void)
+/* Fuer die Dry-Ring-Dimensionierung identisch zur gemeldeten Latenz: eine
+ * phasenrichtige Dry/Wet-Mischung erfordert, dass der Dry-Pfad exakt die
+ * tatsaechliche Wet-Gruppenlaufzeit verzoegert (kein Kammfilter). */
+static int poly_actual_latency(const PL_PolyEngine* eng)
 {
-    return PL_POLY_FRAME_SIZE + PL_POLY_FFT_SIZE;
+    return poly_latency(eng);
 }
 
 /* Note -> Pitch-Faktor gemaess pitchReference (Spezifikation G.2). */
@@ -166,6 +179,8 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->sampleRate = 48000.0;
     eng->nChannels = 1;
     eng->prepared = 0;
+    eng->fftSize = PL_POLY_FFT_SIZE;
+    eng->osamp = PL_POLY_OSAMP;
     eng->mixMode = PL_MIX_SUM_1_OVER_N;
     eng->dryWet = 1.0f;
     eng->spread = 0.0f;
@@ -212,11 +227,11 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     eng->sampleRate = (sampleRate > 0.0) ? sampleRate : 48000.0;
     eng->nChannels = nChannels;
 
-    /* Dry-Verzoegerung auf die TATSAECHLICHE Wet-Gruppenlaufzeit auslegen,
-       damit Dry und Wet bei Mischverhaeltnissen phasenrichtig stehen. Der Ring
-       wird hier (Message-Thread) vorallokiert bzw. bei Latenzaenderung neu
-       dimensioniert. */
-    eng->dryLen = poly_actual_latency();
+    /* Dry-Verzoegerung auf die TATSAECHLICHE Wet-Gruppenlaufzeit (= gemeldete
+       Latenz) auslegen, damit Dry und Wet bei Mischverhaeltnissen phasenrichtig
+       stehen (kein Kammfilter). Der Ring wird hier (Message-Thread)
+       vorallokiert bzw. bei Latenzaenderung neu dimensioniert. */
+    eng->dryLen = poly_actual_latency(eng);
     for (ch = 0; ch < PL_MAX_CHANNELS; ch++) {
         if (eng->dryBuf[ch] != NULL)
             free(eng->dryBuf[ch]);
@@ -227,7 +242,9 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     eng->agcCoef = (float)(1.0 - exp(-1.0 / (0.300 * eng->sampleRate)));
     eng->limRelCoef = (float)(1.0 - exp(-1.0 / (0.050 * eng->sampleRate)));
 
-    /* Engines vorallokieren (Nicht-Audio-Thread). */
+    /* Engines vorallokieren (Nicht-Audio-Thread). Konfiguration vor dem
+       Aufbau an den Pool weiterreichen. */
+    pl_voice_pool_set_engine_config(eng->pool, eng->fftSize, eng->osamp);
     pl_voice_pool_prepare(eng->pool, eng->sampleRate, nChannels);
     pl_voice_pool_set_spread(eng->pool, eng->spread);
     pl_voice_pool_set_glide_ms(eng->pool, eng->glideMs);
@@ -349,8 +366,19 @@ void pl_poly_engine_set_carrier_level_db(PL_PolyEngine* eng, float db)
 
 int pl_poly_engine_get_latency(const PL_PolyEngine* eng)
 {
-    (void)eng;
-    return poly_latency();
+    return poly_latency(eng);
+}
+
+void pl_poly_engine_set_fft_size(PL_PolyEngine* eng, int fftSize, int osamp)
+{
+    if (eng == NULL)
+        return;
+    if (fftSize < 512)   fftSize = 512;
+    if (fftSize > 16384) fftSize = 16384;
+    if (osamp < 2)       osamp = 2;
+    if (osamp > 32)      osamp = 32;
+    eng->fftSize = fftSize;
+    eng->osamp = osamp;
 }
 
 /* ------------------------------------------------------------------------- */

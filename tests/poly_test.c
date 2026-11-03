@@ -9,7 +9,8 @@
  *   P3 Pegel/Clipping     1/2/4/8 Stimmen, SUM_1_OVER_N und AUTO_AGC -> Peak <= -0.3 dBFS
  *   P4 Klickfreiheit      schnelle Notenfolge + Steals -> Click-Ratio < 0.5
  *   P5 Determinismus      zweimal identische Sequenz -> bit-identische Ausgabe
- *   P6 Latenz             alle Stimmen 3200 Samples, Impuls-Einsatz deckungsgleich
+ *   P6 Latenz             alle Stimmen 4224 Samples (FRAME+FFT), Impuls-Einsatz
+ *                         deckungsgleich; gemeldet == tatsaechlich
  */
 
 #include <stdio.h>
@@ -478,9 +479,11 @@ static void test_p6(void)
     latRep = (int)rep;
 
     snprintf(d, sizeof(d),
-             "onsetCarrier=%ld onsetPoly=%ld (deckungsgleich) reported=%d (Soll 3200)",
+             "onsetCarrier=%ld onsetPoly=%ld (deckungsgleich) reported=%d (Soll 4224)",
              latA, latB, latRep);
-    check(labs(latA - latB) <= 2 && latRep == 3200, "P6 Latenz", d);
+    /* Latenz-Audit: gemeldet 3200 -> 4224 (= FRAME 128 + FFT 4096, korrekt). */
+    check(labs(latA - latB) <= 2 && latRep == 4224 && latA == 4224,
+          "P6 Latenz", d);
 
     free(outA); free(outB);
     pl_poly_engine_destroy(&eA);

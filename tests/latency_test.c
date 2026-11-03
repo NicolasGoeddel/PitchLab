@@ -1,9 +1,13 @@
 /*
- * PitchLab - Latenz-Nachweis (Meilenstein P3/P4 Regressionsgate)
+ * PitchLab - Latenz-Nachweis (Regressionsgate, korrigiert im Latenz-Audit)
  *
- * Stellt sicher, dass der Analyse-/MIDI-Parallelpfad die Audiolatenz NICHT
- * veraendert: Default (Frame 128, FFT 4096, Oversampling 4) muss exakt
- * 3200 Samples betragen (128 + 4096 - 4096/4).
+ * Default (Frame 128, FFT 4096, Oversampling 4): tatsaechliche Gruppenlaufzeit
+ * = FRAME + FFT = 128 + 4096 = 4224 Samples (osamp-unabhaengig).
+ *
+ * KORREKTUR alt -> neu: 3200 -> 4224. Die alte Formel "128 + 4096 - 4096/4"
+ * unterschlug stepSize (= FFT/osamp) und meldete 1024 Samples zu wenig; der
+ * Host kompensierte entsprechend zu wenig (PDC verschoben). Siehe
+ * tests/latency_matrix_test.c (L1) fuer die Messung.
  */
 
 #include <stdio.h>
@@ -26,10 +30,10 @@ int main(void)
 
     pitch_shifter_destroy(&h);
 
-    if (latency != 3200) {
-        printf("[FAIL] erwartet 3200, erhalten %d\n", latency);
+    if (latency != 4224) {
+        printf("[FAIL] erwartet 4224 (FRAME+FFT), erhalten %d\n", latency);
         return 1;
     }
-    printf("[PASS] Latency 3200 unveraendert\n");
+    printf("[PASS] Latency 4224 (FRAME+FFT) korrekt\n");
     return 0;
 }

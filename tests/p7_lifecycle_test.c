@@ -148,8 +148,8 @@ static void test_poly_cycles(void)
             }
         }
 
-        /* Latenz muss der Spezifikation entsprechen (Default 3200). */
-        if (pl_poly_engine_get_latency(e) != 3200) ok = 0;
+        /* Latenz = tatsaechliche Gruppenlaufzeit (FRAME+FFT, Default 4224). */
+        if (pl_poly_engine_get_latency(e) != 4224) ok = 0;
 
         pl_poly_engine_destroy(&e);
         if (e != NULL) ok = 0;

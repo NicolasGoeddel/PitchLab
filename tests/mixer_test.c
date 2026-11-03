@@ -26,7 +26,7 @@
 #include "pl_poly_engine.h"
 
 #define SR       ( 48000 )
-#define LAT      3200            /* gemeldete Default-Latenz */
+#define LAT      4224            /* tatsaechliche/gemeldete Default-Latenz (FRAME+FFT) */
 
 static int g_fail = 0;
 static void check(int cond, const char* name, const char* detail)
@@ -244,8 +244,8 @@ static void test_x1(void)
     reported = pl_poly_engine_get_latency(e);
 
     /* Dry muss exakt die tatsaechliche Wet-Laufzeit treffen, damit Dry/Wet
-       phasenrichtig stehen. (Gemeldete Metadaten-Latenz = 3200 weicht um
-       stepSize von der tatsaechlichen Gruppenlaufzeit ab -> Latenz-Audit.) */
+       phasenrichtig stehen. Nach dem Latenz-Audit ist die gemeldete Latenz
+       gleich der tatsaechlichen Gruppenlaufzeit (FRAME+FFT = 4224). */
     snprintf(d, sizeof(d),
              "lagDry=%d lagWet=%d Pegeldiff=%.3f dB (gemeldet=%d)",
              lagDry, lagWet, db, reported);

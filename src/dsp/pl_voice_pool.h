@@ -7,7 +7,8 @@
  *
  * Architektur (Spezifikation D.2/D.3):
  *  - Ein gemeinsamer 128-Sample-FIFO/Hop speist ALLE Stimmen mit demselben
- *    Frame -> sample-genaue Synchronitaet und identische Latenz (3200).
+ *    Frame -> sample-genaue Synchronitaet und identische Latenz
+ *    (FRAME + FFT = 128 + 4096 = 4224; siehe Latenz-Audit/L1).
  *  - Stimme 0 ist der Carrier (unveraenderte Basis, Faktor 1.0). Sie wird
  *    NIE gestohlen und ist immer aktiv.
  *  - Stimmen 1..maxVoices-1 tragen die Harmonien (MIDI-Noten).
@@ -33,7 +34,7 @@ extern "C" {
 /** Gemeinsame Frame-/Hop-Groesse (128 Samples), wie der Codec. */
 #define PL_POLY_FRAME_SIZE   ( 128 )
 
-/** FFT-Groesse der Poly-Engines (Default-Konfiguration, Latenz 3200). */
+/** FFT-Groesse der Poly-Engines (Default-Konfiguration; Latenz 128+4096=4224). */
 #define PL_POLY_FFT_SIZE     ( 4096 )
 
 /** Oversampling der Poly-Engines. */
@@ -86,6 +87,10 @@ void          pl_voice_pool_destroy(PL_VoicePool** pool);
 /* (Re-)Konfiguration, ausschliesslich im Nicht-Audio-Thread aufrufen.
  * Allokiert alle Engines vorab. */
 void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels);
+
+/* Stellt FFT-Groesse/Oversampling der Stimmen-Engines ein (Nicht-Audio-Thread,
+ * vor dem naechsten prepare wirksam). Default: PL_POLY_FFT_SIZE/PL_POLY_OSAMP. */
+void pl_voice_pool_set_engine_config(PL_VoicePool* pool, int fftSize, int osamp);
 
 /* Setzt alle Stimmen zurueck (Gains 0, Faktoren 1.0). Kein Alloc. */
 void pl_voice_pool_reset(PL_VoicePool* pool);

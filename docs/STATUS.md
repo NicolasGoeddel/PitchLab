@@ -146,10 +146,13 @@ identisch zu `cblas_sscal`.
 Laufzeitprüfung über die Codec-API (`pitch_shifter_getProcessingDelay`):
 
 ```
-default latency = 3200 samples
+default latency = 4224 samples   (korrigiert im Latenz-Audit P8.1)
 ```
 
-`128 + 4096 − 4096/4 = 3200` Samples (66,7 ms @ 48 kHz), unverändert.
+Korrekte Formel: `FRAME_SIZE + FFT = 128 + 4096 = 4224` Samples
+(88 ms @ 48 kHz), **osamp-unabhängig**. Die frühere Formel
+`128 + 4096 − 4096/4 = 3200` unterschlug `stepSize` und meldete zu wenig
+(siehe „Meilenstein P8.1 — Latenz-Audit“).
 
 ---
 
@@ -424,7 +427,7 @@ ausgeschlossen.
 | P3 Pegel/Clipping | **PASS** | worstPeak = 0.9661 (-0.30 dBFS); Pegeldiff 2↔4 Stimmen peak = 1.27 dB |
 | P4 Klickfreiheit | **PASS** | max&#124;Δ&#124;/RMS = 0.1228 (< 0.5), 0 Verletzungen |
 | P5 Determinismus | **PASS** | bit-identische Ausgabe zweier Laeufe |
-| P6 Latenz | **PASS** | reported = 3200; Impuls-Einsatz Carrier/Poly = 4224/4223 Samples (deckungsgleich) |
+| P6 Latenz | **PASS** | reported = tatsächlich = 4224; Impuls-Einsatz Carrier/Poly deckungsgleich |
 
 > P3-Hinweis: Der RMS-Unterschied 2↔4 Stimmen betraegt bei **unterschiedlichen**
 > Ziel-Toenen konstruktionsbedingt ca. -3 dB/Oktave (Energienormierung 1/N);
@@ -652,20 +655,19 @@ Scope: Mixer-/Routing-Layer (`pl_poly_engine`, `pl_voice_pool`,
    `input_2` als Mono. Dadurch speist Spread beide Ausgänge; bei `spread=0`
    sind beide Kanäle bit-identisch.
 
-### Latenz-Audit-Befund
+### Latenz-Audit-Befund (in P8.1 behoben)
 
-Gemeldete Latenz = **3200** (`128 + 4096 − 4096/4`), tatsächliche
-Gruppenlaufzeit von Codec- **und** Poly-Pfad = **4224** (`128 + 4096`,
-Impulsantwort). Die Formel unterschlägt `stepSize`. Der Dry-Ring ist auf die
-tatsächlichen **4224** dimensioniert (Dry/Wet phasenrichtig); die gemeldeten
-3200 bleiben unverändert (Regressionsgate, `poly_test` P6). Die Korrektur der
-Meldeformel bleibt als **Latenz-Audit offen**.
+Ursprünglich gemeldet: **3200** (`128 + 4096 − 4096/4`), tatsächliche
+Gruppenlaufzeit von Codec- **und** Poly-Pfad: **4224** (`128 + 4096`,
+Impulsantwort). Die alte Formel unterschlug `stepSize` → PDC um 1024 zu klein.
+**Behoben in P8.1** (korrekte Meldeformel `FRAME + FFT`, Dry-Ring und MIDI-
+Delay auf demselben Wert). Details siehe „Meilenstein P8.1 — Latenz-Audit“.
 
 ### Tests X1–X6 (`pl_mixer_test`, an ctest angebunden)
 
 | Test | Ergebnis | Messwert |
 |---|---|---|
-| X1 Dry-only | **PASS** | lagDry = lagWet = 4224 (phasenrichtig), Pegeldiff −0.002 dB; gemeldet 3200 |
+| X1 Dry-only | **PASS** | lagDry = lagWet = 4224 (phasenrichtig), Pegeldiff −0.002 dB; gemeldet 4224 |
 | X2 Kein Loop | **PASS** | maxRun = 0, worstLag<50 = 0.0008, RMS −9.0 dBFS |
 | X3 Dry/Wet 50/50 | **PASS** | Pegeldiff −0.001 dB, Peak 0.5000 |
 | X4 Carrier-Level | **PASS** | Carrier-Drop 116.4 dB, Harmonien +0.00 dB |
@@ -677,8 +679,125 @@ Meldeformel bleibt als **Latenz-Audit offen**.
 | Prüfung | Ergebnis |
 |---|---|
 | A/B-Null-Test | **PASS — bit-identisch** |
-| `poly` (P1–P6, inkl. P6-Latenz 3200) | **PASS** |
-| `latency` (Codec 3200) | **PASS** |
+| `poly` (P1–P6, inkl. P6-Latenz 4224) | **PASS** |
+| `latency` (Codec 4224) | **PASS** |
 | `detection`, `midi_out`, `midi_in`, `lifecycle`, `semitones`, `poly_bench` | **PASS** |
 | `engine_stability` | T1/T3/T4/T5/T7 **PASS**, T2 **FAIL** (1.2554 dB, unverändert) |
 | VST3-Parameter | 17 gesamt, 0 MIDI-CC |
+
+---
+
+## Meilenstein P8.1 — Latenz-Audit (PDC-Korrektur)  ✅
+
+Scope: NUR Latenz-Meldung/PDC/Dry-Ring/MIDI-Delay. Die Pitch-Algorithmik
+(Phasenlogik, Bin-Mapping, Smoothing, COLA) bleibt unangetastet.
+
+### Hergeleitete Formel
+
+```
+Latenz(FFT, osamp) = FRAME_SIZE + FFT        // osamp-unabhängig
+Default (128, 4096, osamp=4): 128 + 4096 = 4224 Samples (88 ms @ 48 kHz)
+```
+
+Herleitung aus dem Code:
+- **Frame-Wrapper** (Codec-FIFO bzw. Poly-FIFO/Hop): liest den Ausgang, BEVOR
+  der Block verarbeitet wird → genau ein Block Verzögerung (`FRAME_SIZE`).
+- **Engine** (`sparta_pitch_shift.c`): liest `gOutFIFO[gRover − inFifoLatency]`,
+  `inFifoLatency = FFT − stepSize`, `stepSize = FFT/osamp`. Netto-Laufzeit der
+  Engine = `inFifoLatency + stepSize = FFT` (eine volle Fensterlänge).
+- Summe: `FRAME_SIZE + FFT`.
+
+**Warum die alte Formel falsch war:** `128 + FFT − FFT/osamp` = `FRAME +
+inFifoLatency`. Sie zählt `stepSize` nicht mit (die Engine braucht aber
+`inFifoLatency + stepSize = FFT`), meldet also um `stepSize = FFT/osamp` zu
+wenig. Der Host kompensierte entsprechend zu wenig → alle Spuren um `stepSize`
+Samples verschoben (PDC kaputt).
+
+### Gemessen (Impulsantwort, `tests/latency_matrix_test.c`)
+
+| FFT | os | gemeldet alt | tatsächlich | gemeldet neu |
+|---:|---:|---:|---:|---:|
+| 1024 | 4 | 896  | 1152 | 1152 |
+| 1024 | 8 | 1024 | 1152 | 1152 |
+| 2048 | 4 | 1664 | 2176 | 2176 |
+| 2048 | 8 | 1920 | 2176 | 2176 |
+| 4096 | 4 | 3200 | 4224 | 4224 |
+| 4096 | 8 | 3712 | 4224 | 4224 |
+| 8192 | 4 | 6272 | 8320 | 8320 |
+| 8192 | 8 | 7296 | 8320 | 8320 |
+
+(mono == stereo; MIDI_POLY: Engine fest 4096 → immer 4224; siehe unten.)
+Nach der Korrektur gilt `gemeldet == tatsächlich` für ALLE Kombinationen (L1).
+
+### Original-SPARTA-Plugin (Vergleich)
+
+Die unveränderte Original-Engine (`_SPARTA_pitchShifter_`) wurde hinter einem
+exakt nachgebauten 128er-Frame-Wrapper gemessen: **gleiche tatsächliche
+Latenz** wie PitchLab (`128 + FFT`), aber dieselbe **zu kleine Meldung**
+(`128 + FFT − FFT/osamp`). Beispiel FFT 1024/osamp 4: Original gemeldet 896,
+tatsächlich 1152. PitchLab war also **nicht** schlechter als das Original —
+die Meldung war es. Der Original-Bug ist identisch (aus SAF übernommen).
+
+### Latenz je Konfiguration (vorher → nachher, „gemeldet“)
+
+| FFT | os | vorher | nachher |
+|---:|---:|---:|---:|
+| 1024 | 4 | 896  | 1152 |
+| 2048 | 4 | 1664 | 2176 |
+| 4096 | 4 | 3200 | 4224 |
+| 8192 | 4 | 6272 | 8320 |
+
+Die **tatsächliche** Laufzeit ist unverändert (die Algorithmik wurde nicht
+angetastet); korrigiert wurde die **Meldung** (und damit PDC/Dry-Ring).
+
+### Doppelte Puffer / Latenzreduktion
+
+- Im **aktiven Signalpfad** gibt es KEINE doppelten 128er-Puffer: Codec-Pfad
+  (FREE/MIDI_MONO) und Poly-Pfad (MIDI_POLY) sind **alternativ**, nicht
+  hintereinander. Der Codec-128 und der Poly-128 sind nie gleichzeitig aktiv.
+- Die 128-Sample-Frameblockung der Poly-Engine lässt sich **nicht** ohne
+  Änderung der Ausgabe verkleinern (z. B. 64): Eine kleinere Frameblockung
+  verschiebt den Ausgang um die Differenz nach vorne — das ist per Definition
+  **nicht bit-identisch** (und im Audit explizit als „früheres Ausgeben“
+  ausgeschlossen). → dokumentiert und **verworfen**.
+- **Theoretisches Minimum:** `FFT` (eine volle Fensterlänge; die OLA kann vor
+  dem vollständigen Fenster nicht summiert ausgegeben werden). Der zusätzliche
+  `FRAME_SIZE = 128` ist der Host-Frame-Adapter (blockgrößenunabhängiger
+  Betrieb, sample-synchrone Mehrstimmigkeit). Er ist bei großer FFT (8192)
+  ~1,5 %, bei kleiner FFT (1024) ~12,5 % Overhead.
+- **Hinweis für den Live-Betrieb:** Die geringste Latenz hat der
+  Codec-Pfad (FREE / MIDI_MONO) mit kleiner FFT — z. B. FFT 1024/osamp 4 →
+  1152 Samples. Im **MIDI_POLY**-Modus läuft die Engine fest mit FFT 4096
+  (→ 4224 Samples); der `fftSize`-Parameter wirkt dort nicht. Das erklärt die
+  Nutzerbeobachtung „FFT 1024 im Poly-Betrieb höher als Original“.
+
+### Tests L1–L3 (Ist-Werte)
+
+| Test | Ergebnis | Messwert |
+|---|---|---|
+| L1 Latenzmatrix (gemeldet==tatsächlich) | **PASS** | alle 48 Zeilen diff = 0 |
+| L2 PDC Dry/Wet 50/50 (FFT 2048 & 4096) | **PASS** | Pegel +0.001 / −0.000 dB, lagDry==lagWet==gemeldet |
+| L3 Codec-Re-Init (Latenz sofort) | **PASS** | 4096→4224, 1024→1152, 8192→8320 |
+| L3 Poly-Re-Init Dry-Ring | **PASS** | 4096→lag 4224, 2048→lag 2176 |
+| L3 MIDI-Remap nach Latenzwechsel | **PASS** | NOTE_ON@2176, NOTE_OFF geliefert |
+
+### Regressionsgate (nach Korrektur)
+
+| Prüfung | Ergebnis |
+|---|---|
+| A/B-Null-Test | **PASS — bit-identisch** |
+| `engine_stability` | T1/T3/T4/T5/T7 **PASS**, T2 **FAIL** (1.2554 dB, Schwelle unangetastet) |
+| `latency` | **PASS** (4224) |
+| `latency_matrix` (neu, L1–L3) | **PASS** |
+| `poly` (P6) | **PASS** (reported 4224, onset 4224) |
+| `mixer` (X1–X6) | **PASS** (LAT 4224) |
+| `lifecycle`, `detection`, `midi_out`, `midi_out2`, `midi_in`, `semitones`, `poly_bench` | **PASS** |
+
+### Geänderte Latenz-Erwartungen (alt → neu je Test)
+
+| Test | alt | neu | Begründung |
+|---|---:|---:|---|
+| `latency_test.c` | 3200 | 4224 | korrekte Formel FRAME+FFT |
+| `poly_test.c` P6 (reported & onset) | 3200 | 4224 | dito (+ onset==reported) |
+| `mixer_test.c` `LAT` (X1/X6) | 3200 | 4224 | gemeldet == tatsächlich |
+| `p7_lifecycle_test.c` (Poly-Latenz) | 3200 | 4224 | dito |
