@@ -210,6 +210,33 @@ target_compile_options(pl_reference_test PRIVATE -Wall -Wextra)
 add_test(NAME reference COMMAND pl_reference_test)
 
 # ---------------------------------------------------------------------------
+# Problem 1 + Problem 3: Attack-Snap (A1-A5) und Fixed-Referenznote (C1-C2).
+# ---------------------------------------------------------------------------
+add_executable(pl_attack_test attack_test.c)
+
+target_link_libraries(pl_attack_test PRIVATE pl_analysis pl_dsp m)
+target_compile_options(pl_attack_test PRIVATE -Wall -Wextra)
+add_test(NAME attack COMMAND pl_attack_test)
+
+# ---------------------------------------------------------------------------
+# Problem 2: Stummschaltung ohne gehaltene MIDI-Note (B1-B5).
+# ---------------------------------------------------------------------------
+add_executable(pl_gate_test gate_test.c)
+
+target_link_libraries(pl_gate_test PRIVATE pl_dsp pl_analysis m)
+target_compile_options(pl_gate_test PRIVATE -Wall -Wextra)
+add_test(NAME gate COMMAND pl_gate_test)
+
+# ---------------------------------------------------------------------------
+# Problem 3: Fixed-Referenznote (C1-C2).
+# ---------------------------------------------------------------------------
+add_executable(pl_reference_note_test reference_note_test.c)
+
+target_link_libraries(pl_reference_note_test PRIVATE pl_analysis m)
+target_compile_options(pl_reference_note_test PRIVATE -Wall -Wextra)
+add_test(NAME reference_note COMMAND pl_reference_note_test)
+
+# ---------------------------------------------------------------------------
 # VST3-Parameter-Probe (Nachweis: keine 2048 MIDI-CC-Parameter mehr).
 # Kein ctest-Eintrag, da ein gebautes VST3-Artefakt uebergeben werden muss:
 #   pl_vst3_param_probe <pfad/zu/PitchLab.vst3>

@@ -32,6 +32,19 @@ namespace
         return s;
     }
 
+    /* Notenname + Nummer fuer die Fixed-Referenznote, z. B. "A4 (69)". */
+    juce::String formatNoteName(int note)
+    {
+        static const char* kNames[12] = {
+            "C", "C#", "D", "D#", "E", "F",
+            "F#", "G", "G#", "A", "A#", "B"
+        };
+        const int n = juce::jlimit(0, 127, note);
+        const int octave = n / 12 - 1;   /* MIDI 69 = A4, 48 = C3 */
+        return juce::String(kNames[n % 12]) + juce::String(octave)
+             + " (" + juce::String(n) + ")";
+    }
+
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     {
         std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
@@ -71,6 +84,19 @@ namespace
                 .withAutomatable(false)
                 .withStringFromValueFunction([](float v, int) {
                     return juce::String(v, 1) + " Hz";
+                })));
+
+        /* Problem 3: Referenz-Note des Fixed-Modus (MIDI 0..127, Default 69 =
+           A4). Nicht automatisierbar; Anzeige mit Notenname UND Nummer.
+           Wirkt nur im Modus "Fixed A4" und laesst pitchSemitones unberuehrt. */
+        params.push_back(std::make_unique<juce::AudioParameterInt>(
+            juce::ParameterID{ "fixedReferenceNote", 1 },
+            "Fixed Reference Note",
+            0, 127, 69,
+            juce::AudioParameterIntAttributes()
+                .withAutomatable(false)
+                .withStringFromValueFunction([](int v, int) {
+                    return formatNoteName(v);
                 })));
 
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
@@ -217,6 +243,7 @@ PluginProcessor::PluginProcessor()
     midiDelay = pl_midi_delay_create(2048);
     resolver  = pl_factor_resolver_create();
     polySwap  = pl_poly_swap_create();
+    outGate   = pl_output_gate_create();
 
     parameters.addParameterListener("pitchSemitones", this);
     parameters.addParameterListener("fftSize", this);
@@ -224,6 +251,7 @@ PluginProcessor::PluginProcessor()
     parameters.addParameterListener("a4", this);
     parameters.addParameterListener("confidenceGate", this);
     parameters.addParameterListener("pitchThreshold", this);
+    parameters.addParameterListener("fixedReferenceNote", this);
     parameters.addParameterListener("midiOutEnabled", this);
     parameters.addParameterListener("bendRange", this);
     parameters.addParameterListener("pitchSource", this);
@@ -254,6 +282,7 @@ PluginProcessor::~PluginProcessor()
     parameters.removeParameterListener("a4", this);
     parameters.removeParameterListener("confidenceGate", this);
     parameters.removeParameterListener("pitchThreshold", this);
+    parameters.removeParameterListener("fixedReferenceNote", this);
     parameters.removeParameterListener("midiOutEnabled", this);
     parameters.removeParameterListener("bendRange", this);
     parameters.removeParameterListener("pitchSource", this);
@@ -275,6 +304,8 @@ PluginProcessor::~PluginProcessor()
     pl_factor_resolver_destroy(&resolver);
     if (polySwap != nullptr)
         pl_poly_swap_destroy(&polySwap);
+    if (outGate != nullptr)
+        pl_output_gate_destroy(&outGate);
 
     pitch_shifter_destroy(&hPS);
     hPS = nullptr;
@@ -318,6 +349,8 @@ void PluginProcessor::parameterChanged(const juce::String& parameterID, float ne
             pl_factor_resolver_setA4(resolver, newValue);
         else if (parameterID == "bendRange")
             pl_factor_resolver_setBendRange(resolver, (int)(newValue + 0.5f));
+        else if (parameterID == "fixedReferenceNote")
+            pl_factor_resolver_setFixedReferenceNote(resolver, (int)(newValue + 0.5f));
         else if (parameterID == "pitchSemitones")
             pl_factor_resolver_setFreeFactor(resolver, pl_semitones_to_factor(newValue));
         else if (parameterID == "pitchSource") {
@@ -353,6 +386,8 @@ void PluginProcessor::parameterChanged(const juce::String& parameterID, float ne
             pl_poly_swap_set_carrier_level_db(polySwap, newValue);
         else if (parameterID == "a4")
             pl_poly_swap_set_a4(polySwap, newValue);
+        else if (parameterID == "fixedReferenceNote")
+            pl_poly_swap_set_fixed_reference_note(polySwap, (int)(newValue + 0.5f));
         else if (parameterID == "glideMs")
             pl_poly_swap_set_glide_ms(polySwap, newValue);
         else if (parameterID == "pitchSemitones")
@@ -491,6 +526,19 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     wasPlaying = 0;
     wasBypassed = 0;
 
+    /* Problem 2: Output-Gate + Noten-Tracking initialisieren. FREE startet
+       offen (bit-identisch); die MIDI-Modi starten stumm bis zur ersten Note. */
+    if (outGate != nullptr) {
+        pl_output_gate_prepare(outGate, sampleRate);
+        pl_output_gate_reset(outGate, pitchSourceMode.load() == PL_SRC_FREE);
+    }
+    for (int n = 0; n < 128; ++n) {
+        polyKeyDown[n]   = 0;
+        polySustained[n] = 0;
+    }
+    polySounding = 0;
+    polySustainDown = 0;
+
     /* P5: Resolver konfigurieren und Glide an die Engine geben. */
     if (resolver != nullptr) {
         pl_factor_resolver_reset(resolver);
@@ -507,6 +555,8 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
         }
         if (auto* p = parameters.getRawParameterValue("pitchReference"))
             pl_factor_resolver_setReference(resolver, (int)(p->load() + 0.5f));
+        if (auto* p = parameters.getRawParameterValue("fixedReferenceNote"))
+            pl_factor_resolver_setFixedReferenceNote(resolver, (int)(p->load() + 0.5f));
         if (auto* p = parameters.getRawParameterValue("glideMs"))
             pitch_shifter_setSmoothingTimeMs(hPS, p->load());
         applyPitchSourceTarget();
@@ -532,6 +582,8 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
             pl_poly_swap_set_reference(polySwap, (int)(p->load() + 0.5f));
         if (auto* p = parameters.getRawParameterValue("a4"))
             pl_poly_swap_set_a4(polySwap, p->load());
+        if (auto* p = parameters.getRawParameterValue("fixedReferenceNote"))
+            pl_poly_swap_set_fixed_reference_note(polySwap, (int)(p->load() + 0.5f));
         if (auto* p = parameters.getRawParameterValue("glideMs"))
             pl_poly_swap_set_glide_ms(polySwap, p->load());
         if (auto* p = parameters.getRawParameterValue("pitchSemitones"))
@@ -811,6 +863,10 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 pev[npev].off = juce::jlimit(0, lastOff, meta.samplePosition);
                 pev[npev].type = 3; pev[npev].note = -1;
                 pev[npev].vel = 0; ++npev;
+            } else if (msg.isSustainPedalOn() || msg.isSustainPedalOff()) {
+                pev[npev].off = juce::jlimit(0, lastOff, meta.samplePosition);
+                pev[npev].type = 4; pev[npev].note = -1;
+                pev[npev].vel = msg.isSustainPedalOn() ? 127 : 0; ++npev;
             }
         }
 
@@ -852,12 +908,58 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                     processSeg(off - pos);
                     pos = off;
                 }
-                if (pev[e].type == 1)
-                    pl_poly_swap_note_on(polySwap, pev[e].note, pev[e].vel);
-                else if (pev[e].type == 2)
-                    pl_poly_swap_note_off(polySwap, pev[e].note);
-                else
+                if (pev[e].type == 1) {
+                    const int n = pev[e].note;
+                    if (n >= 0 && n < 128 && !polyKeyDown[n]) {
+                        polyKeyDown[n] = 1;
+                        if (polySustained[n])
+                            polySustained[n] = 0;  /* bereits klingend, kein +1 */
+                        else
+                            polySounding++;
+                    }
+                    pl_poly_swap_note_on(polySwap, n, pev[e].vel);
+                } else if (pev[e].type == 2) {
+                    const int n = pev[e].note;
+                    if (n >= 0 && n < 128) {
+                        if (polySustainDown) {
+                            /* Pedal gehalten: Note bleibt klingend. */
+                            if (polyKeyDown[n]) {
+                                polyKeyDown[n] = 0;
+                                polySustained[n] = 1;
+                            }
+                        } else {
+                            if (polyKeyDown[n]) {
+                                polyKeyDown[n] = 0;
+                                polySounding--;
+                            } else if (polySustained[n]) {
+                                polySustained[n] = 0;
+                                polySounding--;
+                            }
+                            pl_poly_swap_note_off(polySwap, n);
+                        }
+                    }
+                } else if (pev[e].type == 4) {
+                    const int on = (pev[e].vel >= 64) ? 1 : 0;
+                    if (polySustainDown && !on) {
+                        /* Pedal geloest: gehaltene Noten jetzt freigeben. */
+                        for (int n = 0; n < 128; ++n) {
+                            if (polySustained[n]) {
+                                polySustained[n] = 0;
+                                if (polySounding > 0)
+                                    polySounding--;
+                                pl_poly_swap_note_off(polySwap, n);
+                            }
+                        }
+                    }
+                    polySustainDown = on;
+                } else {
                     pl_poly_swap_all_notes_off(polySwap);
+                    for (int n = 0; n < 128; ++n) {
+                        polyKeyDown[n] = 0;
+                        polySustained[n] = 0;
+                    }
+                    polySounding = 0;
+                }
             }
             if (pos < nSamples)
                 processSeg(nSamples - pos);
@@ -915,6 +1017,28 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 runSeg(pos, nSamples - pos);
         } else {
             runSeg(0, nSamples);
+        }
+    }
+
+    /* ---- Problem 2: Stummschaltung ohne gehaltene MIDI-Note --------------
+       FREE bleibt immer hoerbar. In MIDI_MONO/MIDI_POLY wird die Ausgabe
+       stumm geschaltet, solange keine Note klingt (inkl. Sustain-Pedal).
+       Multiplikation mit einem linearen 10-ms-Fade (klickfrei, ohne
+       Aenderung der Latenz). */
+    if (outGate != nullptr) {
+        int gateOpen;
+        if (pitchSourceMode.load() == PL_SRC_FREE)
+            gateOpen = 1;
+        else if (polyMode)
+            gateOpen = (polySounding > 0);
+        else
+            gateOpen = (resolver != nullptr)
+                && (pl_factor_resolver_getActiveNote(resolver) >= 0);
+        pl_output_gate_set_open(outGate, gateOpen);
+        for (int s = 0; s < nSamples; ++s) {
+            const float g = pl_output_gate_next(outGate);
+            for (int ch = 0; ch < totalOut; ++ch)
+                buffer.getWritePointer(ch)[s] *= g;
         }
     }
 
@@ -1027,6 +1151,8 @@ void PluginProcessor::pushParametersToEngine()
             pl_poly_swap_set_reference(polySwap, (int)(p->load() + 0.5f));
         if (auto* p = parameters.getRawParameterValue("a4"))
             pl_poly_swap_set_a4(polySwap, p->load());
+        if (auto* p = parameters.getRawParameterValue("fixedReferenceNote"))
+            pl_poly_swap_set_fixed_reference_note(polySwap, (int)(p->load() + 0.5f));
         if (auto* p = parameters.getRawParameterValue("glideMs"))
             pl_poly_swap_set_glide_ms(polySwap, p->load());
         if (auto* p = parameters.getRawParameterValue("pitchSemitones"))
