@@ -104,10 +104,17 @@ static int pl_fr_find(const PL_FactorResolver* r, int note)
 
 static double pl_fr_bendSemis(const PL_FactorResolver* r)
 {
-    /* Bend wirkt als Offset auf die gespielte Note (Halbtoene). */
-    if (r->bendRange <= 0)
-        return 0.0;
-    return ((double)r->bend14 - 8192.0) / 8192.0 * (double)r->bendRange;
+    /* Der Pitch-Bend wird NICHT mehr hier in den Faktor eingerechnet.
+     *
+     * Grund (Feature 3): Der Bend braucht eine eigene, schnelle Glaettung
+     * (5..15 ms), getrennt von der 80-ms-Glide der Engine/des Resolvers.
+     * Er wird deshalb im PluginProcessor ueber PL_Bend geglaettet und als
+     * zusaetzlicher Halbton-Offset auf den Noten-Faktor addiert. Wuerde der
+     * Resolver ihn zusaetzlich einrechnen, ergaebe sich eine doppelte
+     * Anwendung. `bendRange`/`bend14` bleiben nur zur Information erhalten.
+     */
+    (void)r;
+    return 0.0;
 }
 
 /* Kontinuierlicher Notenwert (MIDI + Cents) einer f0. */

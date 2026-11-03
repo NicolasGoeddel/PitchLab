@@ -70,6 +70,11 @@ void pl_poly_swap_note_on(PL_PolySwap* s, int note, int velocity);
 void pl_poly_swap_note_off(PL_PolySwap* s, int note);
 void pl_poly_swap_all_notes_off(PL_PolySwap* s);
 
+/* Setzt die Faktoren aller klingenden Stimmen sofort auf das aktuelle Ziel
+ * (Snap). Wird fuer den schnellen Pitch-Bend genutzt (siehe
+ * pl_poly_engine_snap_factors). */
+void pl_poly_swap_snap_factors(PL_PolySwap* s);
+
 /* Gemeldete Latenz = FRAME + Ziel-FFT (osamp-unabhaengig). Wird bereits beim
  * Rekonfigurations-Wunsch auf den Zielwert gesetzt. */
 int  pl_poly_swap_get_latency(const PL_PolySwap* s);

@@ -79,6 +79,13 @@ int   pl_poly_engine_note_on(PL_PolyEngine* eng, int note, int velocity);
 void  pl_poly_engine_note_off(PL_PolyEngine* eng, int note);
 void  pl_poly_engine_all_notes_off(PL_PolyEngine* eng);
 
+/* Setzt die Faktoren ALLER klingenden Stimmen (Carrier + Harmonien) sofort auf
+ * das aktuelle Ziel (Snap, keine Glide). Wird fuer den schnellen Pitch-Bend
+ * benutzt: der Bend-Offset ist bereits im PL_Bend (~10 ms) geglaettet, der Snap
+ * verhindert eine zusaetzliche 80-ms-Engine-Glide. Der Note-/Offset-Glide
+ * bleibt fuer Aenderungen ohne aktiven Bend erhalten. */
+void  pl_poly_engine_snap_factors(PL_PolyEngine* eng);
+
 /* Verarbeitet ein Segment. in/out: nCh x nSamples (FLAT, kanalweise). */
 void  pl_poly_engine_process(PL_PolyEngine* eng,
                              const float* const* in,

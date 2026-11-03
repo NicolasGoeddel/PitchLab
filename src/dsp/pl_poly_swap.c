@@ -512,6 +512,14 @@ void pl_poly_swap_all_notes_off(PL_PolySwap* s)
         atomic_store_explicit(&s->voiceNote[v], -1, memory_order_relaxed);
 }
 
+void pl_poly_swap_snap_factors(PL_PolySwap* s)
+{
+    if (s == NULL)
+        return;
+    if (s->active != NULL)
+        pl_poly_engine_snap_factors(s->active);
+}
+
 /* ------------------------------------------------------------------------- */
 /*                              Latenz / Swap                                */
 /* ------------------------------------------------------------------------- */

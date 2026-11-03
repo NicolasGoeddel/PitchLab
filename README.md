@@ -94,10 +94,20 @@ einstellbare Fixed-Referenznote)
   nur die 85-ms-Amplitudenblende blendet ein. **Wechsel = Glide:** Legato-
   Wechsel, Voice-Stealing, Referenz-/Detektions-Nachführung und Änderungen des
   `pitchSemitones`-Offsets während gehaltener Töne werden über `glideMs`
-  geglättet. Bei `glideMs = 0` gilt durchgehend sofortiger Sprung.
-- **`Carrier Level`:** eigener Pegel (−60 … +12 dB) für **Stimme 0 (Carrier)**
-  im Wet-Mix; die Harmonien bleiben unberührt. Wirkt **nach** der Voice-Mix-
-  Normalisierung. −60 dB = stumm (−inf).
+  geglättet. Bei `glideMs = 0` gilt durchgehend sofortiger Sprung. Im
+  `MIDI_MONO`-Pfad setzt ein **Note-On** den Ziel-Faktor ebenfalls sofort
+  (Snap) — kein Glide von der detektierten zur gespielten Tonhöhe.
+- **`Carrier Level`:** Pegel des Carriers (−60 … +12 dB). Im `MIDI_POLY`
+  skaliert er **Stimme 0** innerhalb des Wet-Mix (Harmonien unberührt, wirkt
+  nach der 1/N-Normalisierung). In `FREE`/`MIDI_MONO` ist der Ausgang selbst der
+  Carrier; dort wirkt der Regler als Ausgangsverstärkung. −60 dB = stumm (−inf).
+- **`Pitch-Bend` (MIDI-In):** Bend-Events (14 Bit) wirken in `MIDI_MONO` und
+  `MIDI_POLY` auf die Tonhöhe; Skalierung über `bendRange`
+  (`offsetHalbtöne = (bend14 − 8192)/8192 · bendRange`). Der Offset wird mit
+  **10 ms** geglättet (unabhängig von `glideMs`), addiert sich zu Note und
+  `pitchSemitones`; beim Note-On werden Note + Offset gemeinsam gesnappt. In
+  `FREE` ohne Wirkung. `bendRange = 0` = kein Effekt. Note-Off/All-Notes-Off
+  setzt den Bend auf die Mitte zurück.
 - **`Dry/Wet`:** der Dry-Anteil läuft latenzkompensiert (phasenrichtig zum Wet)
   über einen Ringpuffer; bei `0 %` liegt ausschließlich das verzögerte
   Original an (kein Loop).

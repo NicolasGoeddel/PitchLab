@@ -228,6 +228,16 @@ target_compile_options(pl_gate_test PRIVATE -Wall -Wextra)
 add_test(NAME gate COMMAND pl_gate_test)
 
 # ---------------------------------------------------------------------------
+# Regressionstests R1-R6: Carrier-Level (alle Modi), Mono-/Poly-Note-On-Snap,
+# Pitch-Bend-Skalierung/-Glaettung/-Reset, Bend wirkungslos in FREE.
+# ---------------------------------------------------------------------------
+add_executable(pl_regression_test regression_test.c)
+
+target_link_libraries(pl_regression_test PRIVATE pl_dsp pl_analysis m)
+target_compile_options(pl_regression_test PRIVATE -Wall -Wextra)
+add_test(NAME regression COMMAND pl_regression_test)
+
+# ---------------------------------------------------------------------------
 # Problem 3: Fixed-Referenznote (C1-C2).
 # ---------------------------------------------------------------------------
 add_executable(pl_reference_note_test reference_note_test.c)

@@ -246,6 +246,9 @@ PluginProcessor::PluginProcessor()
     polySwap  = pl_poly_swap_create();
     outGate   = pl_output_gate_create();
 
+    /* Feature 3: Bend-Glaettung initialisieren (echte Rate folgt in prepare). */
+    pl_bend_init(&bend, 48000.0);
+
     parameters.addParameterListener("pitchSemitones", this);
     parameters.addParameterListener("fftSize", this);
     parameters.addParameterListener("oversampling", this);
@@ -348,8 +351,11 @@ void PluginProcessor::parameterChanged(const juce::String& parameterID, float ne
     if (resolver != nullptr) {
         if (parameterID == "a4")
             pl_factor_resolver_setA4(resolver, newValue);
-        else if (parameterID == "bendRange")
+        else if (parameterID == "bendRange") {
             pl_factor_resolver_setBendRange(resolver, (int)(newValue + 0.5f));
+            /* Bend-Glaettung nutzt denselben Bereich (Halbtoene). */
+            pl_bend_set_range(&bend, (int)(newValue + 0.5f));
+        }
         else if (parameterID == "fixedReferenceNote")
             pl_factor_resolver_setFixedReferenceNote(resolver, (int)(newValue + 0.5f));
         else if (parameterID == "pitchSemitones")
@@ -562,6 +568,11 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
             pitch_shifter_setSmoothingTimeMs(hPS, p->load());
         applyPitchSourceTarget();
     }
+
+    /* Feature 3: Bend-Glaettung mit der realen Samplerate und dem Bereich. */
+    pl_bend_init(&bend, sampleRate);
+    if (auto* p = parameters.getRawParameterValue("bendRange"))
+        pl_bend_set_range(&bend, (int)(p->load() + 0.5f));
 
     /* P6/Teil A: Poly-Engine (Swap-Layer) vorbereiten. Beide Instanzen werden
        hier im Message-Thread vollallokiert; die aktive Engine erhaelt die
@@ -846,6 +857,7 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         struct PolyEv { int off; int type; int note; int vel; };
         PolyEv pev[64];
         int npev = 0;
+        int polyBend14 = -1;   /* letzter Pitch-Wheel-Wert im Block (-1 = keiner) */
         const int lastOff = juce::jmax(0, nSamples - 1);
 
         for (const auto meta : midi) {
@@ -868,7 +880,25 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 pev[npev].off = juce::jlimit(0, lastOff, meta.samplePosition);
                 pev[npev].type = 4; pev[npev].note = -1;
                 pev[npev].vel = msg.isSustainPedalOn() ? 127 : 0; ++npev;
+            } else if (msg.isPitchWheel()) {
+                /* Feature 3: Pitch-Bend wirkt in MIDI_POLY auf alle Stimmen. */
+                polyBend14 = msg.getPitchWheelValue();
             }
+        }
+
+        /* Feature 3: Bend-Offset (~10 ms geglaettet) auf den globalen
+           Halbton-Offset addieren. Note + Offset werden beim Note-On gemeinsam
+           gesnappt; ein aktiver Bend erzwingt einen Snap der klingenden
+           Stimmen, damit die 80-ms-Glide den Bend nicht verlangsamt. */
+        if (polyBend14 >= 0)
+            pl_bend_set_bend14(&bend, polyBend14);
+        pl_bend_advance(&bend, nSamples);
+        {
+            const float semis = readPitchSemitones(parameters)
+                              + pl_bend_get_semis(&bend);
+            pl_poly_swap_set_pitch_offset_semitones(polySwap, semis);
+            if (pl_bend_is_active(&bend))
+                pl_poly_swap_snap_factors(polySwap);
         }
 
         {
@@ -955,6 +985,9 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                     polySustainDown = on;
                 } else {
                     pl_poly_swap_all_notes_off(polySwap);
+                    /* Feature 3: All-Notes-Off setzt den Bend auf die Mitte
+                       zurueck (weiches Auslaufen ueber die Bend-Glaettung). */
+                    pl_bend_reset(&bend);
                     for (int n = 0; n < 128; ++n) {
                         polyKeyDown[n] = 0;
                         polySustained[n] = 0;
@@ -1223,8 +1256,10 @@ void PluginProcessor::pushParametersToEngine()
             pl_factor_resolver_setReference(resolver, (int)(p->load() + 0.5f));
         if (auto* p = parameters.getRawParameterValue("a4"))
             pl_factor_resolver_setA4(resolver, p->load());
-        if (auto* p = parameters.getRawParameterValue("bendRange"))
+        if (auto* p = parameters.getRawParameterValue("bendRange")) {
             pl_factor_resolver_setBendRange(resolver, (int)(p->load() + 0.5f));
+            pl_bend_set_range(&bend, (int)(p->load() + 0.5f));
+        }
         if (auto* p = parameters.getRawParameterValue("glideMs"))
             pitch_shifter_setSmoothingTimeMs(hPS, p->load());
         applyPitchSourceTarget();

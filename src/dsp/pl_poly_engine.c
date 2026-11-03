@@ -540,6 +540,35 @@ void pl_poly_engine_all_notes_off(PL_PolyEngine* eng)
         pl_voice_pool_all_off(eng->pool);
 }
 
+void pl_poly_engine_snap_factors(PL_PolyEngine* eng)
+{
+    int nV, v;
+
+    if (eng == NULL || eng->pool == NULL)
+        return;
+
+    nV = pl_voice_pool_get_max_voices(eng->pool);
+    if (nV > PL_MAX_VOICES) nV = PL_MAX_VOICES;
+
+    /* Carrier (Stimme 0) folgt dem globalen Offset (pitchSemitones + Bend). */
+    {
+        PL_Voice* carrier = pl_voice_pool_get_voice(eng->pool, 0);
+        if (carrier != NULL)
+            carrier->factor = offset_factor(eng);
+        pl_voice_pool_snap_voice_factor(eng->pool, 0, offset_factor(eng));
+    }
+
+    for (v = 1; v < nV; v++) {
+        PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
+        if (vo == NULL)
+            continue;
+        if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING)
+            pl_voice_pool_snap_voice_factor(eng->pool, v, note_factor(eng, vo->note));
+        else if (vo->state == PL_VOICE_STEALING && vo->pendingNote >= 0)
+            vo->pendingFactor = note_factor(eng, vo->pendingNote);
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /*                              Verarbeitung                                 */
 /* ------------------------------------------------------------------------- */

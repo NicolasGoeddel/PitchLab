@@ -162,20 +162,35 @@ Nachzug laufen unverändert über die Engine-Glättung.
 | String-Format | `-6.0 dB` (bei −60 dB: `-inf dB`) |
 | LV2 | `units:unit units:decibel`, `lv2:default 0`, `lv2:minimum -60`, `lv2:maximum 12` |
 
-**Wirkung:** skaliert **ausschließlich Stimme 0 (Carrier)** im Wet-Mix; die
-Harmoniestimmen bleiben unberührt. Bei −60 dB gilt der Carrier als stumm
-(−inf, linearer Faktor 0).
+**Wirkung:** skaliert den Carrier in **allen drei Modi**:
 
-**Wechselwirkung mit der Voice-Mix-Normalisierung:** `carrierLevel` wirkt
-**nach** der 1/N-Normierung als eigener Stimmpegel — nicht als Teil der
+| Modus | Wirkung von `carrierLevel` |
+|---|---|
+| `MIDI_POLY` | skaliert **nur Stimme 0 (Carrier)** im Wet-Mix; die Harmonien bleiben unberührt. |
+| `FREE` / `MIDI_MONO` | In diesen (Codec-)Pfaden gibt es keinen separaten Carrier — der Ausgang **ist** der Carrier. `carrierLevel` wirkt hier als **Ausgangsverstärkung**. |
+
+Bei −60 dB gilt der Carrier als stumm (−inf, linearer Faktor 0).
+
+**Wechselwirkung mit der Voice-Mix-Normalisierung (Poly):** `carrierLevel`
+wirkt **nach** der 1/N-Normierung als eigener Stimmpegel — nicht als Teil der
 1/N-Normierung. Der Carrier zählt in der 1/N-Summe weiter als eine aktive
 Stimme mit; dadurch macht das Absenken des Carriers die Harmonien **nicht**
-lauter (X4: Harmonien ±0,5 dB). Eine Division durch null ist ausgeschlossen,
+lauter (R1/X4: Harmonien ±0,5 dB). Eine Division durch null ist ausgeschlossen,
 weil `gsum` auf ≥ 1 begrenzt ist (auch wenn der Carrier allein stumm ist).
 
-**Umsetzung:** `pl_poly_engine_set_carrier_level_db()` setzt einen linearen
-Faktor (`0 dB → 1.0`, `−60 dB → 0.0`), der in der Stimmen-Summe nur auf
-`v == 0` angewandt wird.
+**Umsetzung:**
+- Poly: `pl_poly_engine_set_carrier_level_db()` setzt einen linearen Faktor
+  (`0 dB → 1.0`, `−60 dB → 0.0`), der in der Stimmen-Summe nur auf `v == 0`
+  angewandt wird.
+- FREE/MIDI_MONO: [`pl_carrier_gain_db_to_linear()`](../src/dsp/pl_carrier_gain.c)
+  bildet denselben linearen Faktor; der PluginProcessor multipliziert den
+  Ausgang damit (im gemeinsamen Gate-Loop, `1.0` = bit-identisch).
+
+> **Regressions-Hinweis:** Vor dieser Korrektur war `carrierLevel`
+> ausschließlich im Poly-Pfad angewandt. In `FREE` (Default) und `MIDI_MONO`
+> hatte der Regler daher **keine Wirkung**, weil der Codec-Pfad den Parameter
+> nie sah. Der DSP-Test X4 (nur Poly) war deshalb weiterhin grün und konnte
+> die Lücke nicht zeigen. Abgesichert durch R1 (alle drei Modi).
 
 ### Dry-Pfad / Latenzkompensation
 
@@ -235,6 +250,54 @@ erscheinen:
 
 **Nur `input_2` belegt:** Da `input_1` still ist, ist der **Ausgang still**
 (kein Durchreichen, kein Rauschen).
+
+---
+
+## 5b. Pitch-Bend (Pitch-Wheel) aus MIDI-In
+
+Pitch-Bend-Events vom MIDI-Eingang (14 Bit, 0…16383, Mitte 8192) wirken auf
+den Ziel-Faktor in **`MIDI_MONO` und `MIDI_POLY`**. In **`FREE` sind sie
+wirkungslos** (der FREE-Faktor hängt nur an `pitchSemitones`).
+
+**Formel (Skalierung über `bendRange`, 1…24 Halbtöne):**
+
+```
+offsetHalbtöne = (bend14 − 8192) / 8192 · bendRange
+```
+
+Der Offset **addiert** sich zum Noten-Offset und zum globalen
+`pitchSemitones`-Offset.
+
+**Glättung:** Der Bend-Offset läuft durch einen eigenen 1-Pol-Tiefpass mit
+**τ = 10 ms** ([`pl_bend.c`](../src/midi/pl_bend.c), Bereich 5–15 ms), **nicht**
+über die 80-ms-`glideMs`-Zeit. Dadurch bleibt Vibrato (schnelle Bend-Folgen)
+transparent und der Verlauf ist stufenlos. Der Bend-Offset **blockiert den
+Note-Snap nicht**: beim Note-On werden Note + Offset gemeinsam gesnappt
+(im Monopfad per `pitch_shifter_resetPitchShiftFactor`, im Poly-Pfad über die
+freie Stimme bzw. `pl_poly_swap_snap_factors`).
+
+**Sonderfälle:**
+
+| Fall | Verhalten |
+|---|---|
+| `bendRange = 0` | kein Effekt, Offset immer 0 (keine Division). |
+| Note-Off / All-Notes-Off | Bend-Ziel zurück auf die Mitte (8192) → Offset läuft weich auf 0. |
+| Kanal | Bend folgt dem Notenkanal (monophon zusammengeführt, Poly: alle Stimmen). |
+
+**Umsetzung:** Der FactorResolver rechnet den Bend **nicht** mehr in den
+Noten-Faktor ein (sonst doppelte Anwendung); der Bend läuft ausschließlich
+über `PL_Bend` und wird im `processBlock` als Halbton-Offset addiert. Für den
+Poly-Pfad wird der Offset über `pl_poly_swap_set_pitch_offset_semitones`
+gesetzt; bei aktivem Bend werden die klingenden Stimmen gesnappt, damit die
+80-ms-Glide den Bend nicht verlangsamt.
+
+### Mono-Note-On-Snap (Bugfix)
+
+Im `MIDI_MONO`-Pfad setzt ein **Note-On** den Ziel-Faktor jetzt **sofort**
+(Engine-Snap über `pitch_shifter_resetPitchShiftFactor`) — wie im
+`MIDI_POLY`-Pfad. Vorher glitt der Ton von der detektierten zur gespielten
+Tonhöhe (hörbar bei langem gesungenem Ton). Note-Off, Legato-Release und
+Offset-Änderungen laufen weiterhin über `glideMs`.
 
 ---
 

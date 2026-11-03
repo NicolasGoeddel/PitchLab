@@ -401,7 +401,9 @@ void pl_voice_pool_set_voice_factor(PL_VoicePool* pool, int voice, float factor)
 void pl_voice_pool_snap_voice_factor(PL_VoicePool* pool, int voice, float factor)
 {
     PL_Voice* vo;
-    if (pool == NULL || voice <= 0 || voice >= pool->maxVoices)
+    /* voice 0 (Carrier) ist erlaubt: Bend-/Offset-Snap betrifft auch den
+       Carrier (er ist immer PL_VOICE_ACTIVE). */
+    if (pool == NULL || voice < 0 || voice >= pool->maxVoices)
         return;
     vo = &pool->voices[voice];
     if (vo->state == PL_VOICE_STEALING) {

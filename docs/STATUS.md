@@ -1213,3 +1213,105 @@ Version konsistent: `CMakeLists.txt` (`project VERSION 0.10.2`),
 `moduleinfo.json` (0.10.2), LV2 `doap:revision` (0.10.2), UI-Versionszeile
 (`JucePlugin_VersionString` → „Ver 0.10.2“). Konkrete Größen und SHA-256 der
 Artefakte stehen in [`../dist/SHA256SUMS`](../dist/SHA256SUMS).
+
+---
+
+## Runde — Carrier-Regression, Mono-Note-On-Snap, Pitch-Wheel  ✅
+
+Scope: Carrier-Level in allen Modi, Mono-Snap, Pitch-Bend aus MIDI-In.
+Die Vocoder-Algorithmik ([`sparta_pitch_shift.c`](../src/dsp/sparta_pitch_shift.c))
+bleibt unangetastet; [`pitch_shifter_codec.c`](../src/dsp/pitch_shifter_codec.c)
+erhielt nur einen dünnen Faktor-Snap-Durchreicher.
+
+### Regression 1 — `carrierLevel` ohne Wirkung (Ursache)
+
+**Gemessener Ist-Zustand:** Der DSP-Test `mixer` X4 (nur Poly-Engine) ist
+weiterhin **PASS** (Carrier-Drop 113,1 dB). Die Regression liegt also **nicht**
+in der Poly-Engine.
+
+**Präzise Ursache:** `carrierLevel` wurde ausschließlich im Poly-Voice-Mix
+([`pl_poly_engine_process()`](../src/dsp/pl_poly_engine.c), Summe über
+`v == 0`) angewandt. Die Pfade `FREE` (Default) und `MIDI_MONO` laufen über den
+Codec ([`pitch_shifter_process()`](../src/dsp/pitch_shifter_codec.c)) und sahen
+den Parameter **nie** — dort gibt es keinen separaten Carrier, der Ausgang
+**ist** der Carrier. Ergebnis: In FREE/MIDI_MONO hatte der Regler keine
+Wirkung; X4 (nur Poly) blieb grün und maskierte die Lücke.
+
+**Verdachtshypothesen — Prüfung:**
+
+1. *Snap/Hold/Attack überschreibt den Carrier-Faktor?* **Nein.** `attackSnap`
+   betrifft nur Stimmen `v >= 1`; der Carrier-Faktor wird jeden Block aus
+   `offset_factor()` (pitchSemitones) gesetzt und nie stummgeschaltet.
+2. *Output-Gate blendet den Carrier weg?* **Nein.** In `FREE` ist das Gate
+   immer offen; in `MIDI_MONO`/`MIDI_POLY` schaltet es bei gehaltener Note auf
+   (bzw. `polySounding > 0`) und mutet einen **klingenden** Carrier nicht.
+3. *`carrierLevel` wird per Parameter-Index statt `parameterID` gepusht?*
+   **Nein.** Alle Listener/`getRawParameterValue`-Zugriffe sind
+   ID-basiert; im Code gibt es **keine** Index-basierte Parameterverwendung
+   (`grep` leer). Das Hinzufügen von `fixedReferenceNote`/`velocity*` hat die
+   Anbindung nicht verschoben.
+
+**Fix:** [`pl_carrier_gain.c/.h`](../src/dsp/pl_carrier_gain.c) (dB → linear;
+−60 dB = 0, 0 dB = 1.0, +12 dB ≈ 3.981). Im Monopfad als
+Ausgangsverstärkung im Gate-Loop angewandt (0 dB = bit-identisch), im
+Poly-Pfad weiterhin in der Engine (keine Doppelanwendung).
+
+### Bug 2 — Mono-Note-On glitt statt zu springen
+
+**Ursache:** Der Monopfad setzte den Ziel-Faktor über
+`pitch_shifter_setPitchShiftFactor()` (nur Zielwert → 80-ms-Engine-Glide). Der
+Poly-Pfad snappt eine freie Stimme dagegen sofort
+([`pl_voice_pool_note_on()`](../src/dsp/pl_voice_pool.c)).
+
+**Fix:** Neue Codec-API `pitch_shifter_resetPitchShiftFactor()` als dünner
+Durchreicher auf `sparta_pitchShift_resetFactor()` (audio-thread-tauglich:
+`try_lock`, bei belegter Sperre ausstehender Snap im nächsten Frame). Der
+Monopfad ruft sie beim **Note-On** auf; Note-Off/Legato/Offset laufen weiter
+über `glideMs`. Der Poly-Pfad ist unberührt.
+
+### Feature 3 — Pitch-Wheel aus MIDI-In
+
+- `PL_Bend` ([`pl_bend.c/.h`](../src/midi/pl_bend.c)): `offsetSemis =
+  (bend14 − 8192)/8192 · bendRange`, 1-Pol-**τ = 10 ms** (5–15 ms), getrennt
+  von der 80-ms-Glide. `bendRange = 0` = kein Effekt. Note-Off/All-Notes-Off
+  setzt die Mitte → weicher Auslauf auf 0.
+- Der FactorResolver rechnet den Bend **nicht** mehr ein (sonst doppelt);
+  Bend wird im `processBlock` als Halbton-Offset addiert.
+- `MIDI_MONO`: Note-On-Snap bzw. aktiver Bend → `resetPitchShiftFactor`.
+- `MIDI_POLY`: Offset via `pl_poly_swap_set_pitch_offset_semitones`; bei
+  aktivem Bend `pl_poly_swap_snap_factors()` (neue dünne API auf
+  `pl_voice_pool_snap_voice_factor`), damit die 80-ms-Glide den Bend nicht
+  verlangsamt. Note + Offset werden gemeinsam gesnappt.
+- `FREE`: wirkungslos (Bend wird dort nicht angewandt).
+
+### Tests R1–R6 (`pl_regression_test`, an ctest angebunden)
+
+| Test | Ergebnis | Ist-Wert |
+|---|---|---|
+| R1 FREE/MIDI_MONO neutral | **PASS** | 0 dB bit-identisch (Faktor exakt 1.0) |
+| R1 FREE/MIDI_MONO −60 dB | **PASS** | Absenkung 231,0 dB (≥ 55) |
+| R1 FREE/MIDI_MONO +12 dB | **PASS** | Anhebung +12,0 dB |
+| R1 MIDI_POLY −60/+12 dB | **PASS** | Drop 113,1 dB; Boost +12,0 dB |
+| R1 MIDI_POLY Harmonien | **PASS** | +0,00 dB (≤ 0,5) |
+| R2 Mono-Note-On-Snap | **PASS** | f=1,0000 nach 10 ms (±2 %); Gegenprobe set→Glide f=2,0 |
+| R3 Poly-Note-On-Snap | **PASS** | f=2,0000 = Ziel (±2 %) |
+| R4 Bend-Skalierung | **PASS** | range2=1,9997 st, range12=11,9983 st, range0=0 |
+| R4 Bend→Faktor | **PASS** | f(2)=1,1224, f(12)=1,9998 |
+| R5a Glaettung | **PASS** | max|Δsemis|/1ms=1,033, monoton, end=11,995 |
+| R5b Bend-Reset | **PASS** | 0,00000 nach Reset |
+| R5c Audio klickfrei | **PASS** | Click-Ratio 0,060 (< 0,5) |
+| R6 FREE wirkungslos | **PASS** | FREE-Faktor unverändert 1,49831 trotz Bend |
+
+### Regressionsgate
+
+| Prüfung | Ergebnis |
+|---|---|
+| A/B-Null-Test (`ab_null`) | **PASS — bit-identisch** |
+| Latenzmatrix (`latency_matrix`) | **PASS** (gemeldet == gemessen) |
+| `engine_stability` | T1/T3/T4/T5/T7 **PASS**, T2 **FAIL** (1,2554 dB, Schwelle unangetastet) |
+| `detection`, `midi_out`, `midi_out2`, `midi_in`, `latency`, `poly`, `poly_bench`, `lifecycle`, `mixer`, `semitones`, `poly_reinit`, `reference`, `attack`, `gate`, `reference_note` | **PASS** |
+| `regression` (neu) | **PASS** (R1–R6) |
+| ctest gesamt | **18/19 PASS**, einzig `engine_stability` (T2, bekannt) |
+
+**Offene Punkte (NICHT Teil dieser Runde):** `fixedReferenceNote` fehlt in der
+UI; die Detektion unter A1 ist unverändert.
