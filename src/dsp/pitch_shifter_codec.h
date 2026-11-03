@@ -186,6 +186,20 @@ void pitch_shifter_refreshParams(void* const hPS);
  */
 void pitch_shifter_setPitchShiftFactor(void* const hPS, float newValue);
 
+/**
+ * Setzt Ziel-Faktor UND Glaettungszustand sprungfrei (Snap, keine Glide).
+ *
+ * Duenner Durchreicher auf die bestehende Engine-API
+ * `sparta_pitchShift_resetFactor()`. Wird im Monopfad beim Note-On benutzt,
+ * damit ein neuer Ton sofort auf seiner Zieltonhoehe steht (wie im Polypfad).
+ * Die Vocoder-Algorithmik selbst bleibt unangetastet.
+ *
+ * @note Audio-thread-tauglich: nutzt try_lock; kann die Sperre kurzfristig
+ *       belegt sein, wird der Reset ohne Blockieren auf den naechsten
+ *       Audio-Frame verschoben.
+ */
+void pitch_shifter_resetPitchShiftFactor(void* const hPS, float newValue);
+
 /** Sets the number channels to pitch shift */
 void pitch_shifter_setNumChannels(void* const hPS, int newValue);
 

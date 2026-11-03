@@ -997,6 +997,16 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 (const float* const*)segIn, segOut, nSeg, nOut, len);
         };
 
+        /* Kombinierter Ziel-Faktor im Monopfad: Noten-Faktor aus dem Resolver
+           (ohne Bend) + globaler Halbton-Offset pitchSemitones + geglaetteter
+           Bend-Offset. */
+        auto monoFactor = [&]() {
+            const float semis = readPitchSemitones(parameters)
+                              + pl_bend_get_semis(&bend);
+            return pl_factor_apply_semitones_offset(
+                       pl_factor_resolver_getTargetFactor(resolver), semis);
+        };
+
         if (midiMono && nInEvents > 0) {
             int pos = 0;
 
@@ -1004,19 +1014,42 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 const int off = juce::jlimit(0, juce::jmax(0, nSamples - 1),
                                              inEvents[e].sampleOffset);
                 if (off > pos) {
+                    /* Bend waehrend des Segments fortschreiben. */
+                    pl_bend_advance(&bend, off - pos);
                     runSeg(pos, off - pos);
                     pos = off;
                 }
+                const int etype = inEvents[e].type;
                 pl_factor_resolver_handleEvent(resolver, &inEvents[e]);
-                pitch_shifter_setPitchShiftFactor(hPS,
-                    pl_factor_apply_semitones_offset(
-                        pl_factor_resolver_getTargetFactor(resolver),
-                        readPitchSemitones(parameters)));
+                if (etype == PL_MIDIIN_PITCH_BEND)
+                    pl_bend_set_bend14(&bend, inEvents[e].value);
+                else if (etype == PL_MIDIIN_NOTE_OFF
+                         || etype == PL_MIDIIN_ALL_NOTES_OFF)
+                    pl_bend_reset(&bend);   /* Feature 3: Bend-Offset -> 0 */
+
+                /* Note-On = sofortiger Snap (wie MIDI_POLY). Ein aktiver Bend
+                   wird ebenfalls gesnappt, weil PL_Bend ihn bereits mit 10 ms
+                   glaettet (keine zusaetzliche 80-ms-Glide). Sonst Glide. */
+                if (etype == PL_MIDIIN_NOTE_ON || pl_bend_is_active(&bend))
+                    pitch_shifter_resetPitchShiftFactor(hPS, monoFactor());
+                else
+                    pitch_shifter_setPitchShiftFactor(hPS, monoFactor());
             }
 
-            if (pos < nSamples)
+            if (pos < nSamples) {
+                pl_bend_advance(&bend, nSamples - pos);
+                if (pl_bend_is_active(&bend))
+                    pitch_shifter_resetPitchShiftFactor(hPS, monoFactor());
                 runSeg(pos, nSamples - pos);
+            }
         } else {
+            if (midiMono) {
+                /* Auch ohne Events muss ein laufender Bend weitergeglaettet
+                   werden (z. B. gehaltene Note + Bend). */
+                pl_bend_advance(&bend, nSamples);
+                if (pl_bend_is_active(&bend))
+                    pitch_shifter_resetPitchShiftFactor(hPS, monoFactor());
+            }
             runSeg(0, nSamples);
         }
     }

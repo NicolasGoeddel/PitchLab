@@ -75,6 +75,7 @@ add_library(pl_analysis STATIC
     src/midi/pl_midi_out.c
     src/midi/pl_midi_delay.c
     src/midi/pl_factor_resolver.c
+    src/midi/pl_bend.c
 )
 
 target_include_directories(pl_analysis

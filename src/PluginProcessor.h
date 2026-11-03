@@ -22,6 +22,7 @@
 #include "midi/pl_midi_out.h"
 #include "midi/pl_midi_delay.h"
 #include "midi/pl_factor_resolver.h"
+#include "midi/pl_bend.h"
 
 class PluginProcessor : public juce::AudioProcessor,
                         private juce::AudioProcessorValueTreeState::Listener,
@@ -117,6 +118,11 @@ private:
     /* P5: MIDI-In / Ziel-Faktor-Aufloesung (monophon). */
     PL_FactorResolver* resolver = nullptr;
     std::atomic<int> pitchSourceMode { 0 };   /* PL_PitchSource */
+
+    /* Feature 3: Pitch-Bend-Offset mit eigener, schneller Glaettung
+       (5..15 ms, getrennt von der 80-ms-Glide). Gilt in MIDI_MONO und
+       MIDI_POLY; in FREE ohne Wirkung. */
+    PL_Bend bend {};
 
     /* Problem 2: Stummschaltung ohne gehaltene MIDI-Note (Fade 10 ms).
        FREE bleibt immer offen; bei MIDI_MONO/POLY haengt "offen" davon ab,

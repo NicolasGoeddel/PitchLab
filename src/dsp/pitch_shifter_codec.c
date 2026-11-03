@@ -145,6 +145,8 @@ typedef struct _pitch_shifter
     _Atomic_INT32 reinitRequested;  /**< 1: Re-Init angefordert (atomar, nie blockierend) */
     _Atomic_FLOAT32 factorTarget;   /**< Ziel-Pitch-Faktor (1: neutral) */
     _Atomic_FLOAT32 factorSmoothed; /**< zuletzt von der Engine angewandter Faktor (GUI) */
+    _Atomic_INT32 factorResetReq;   /**< 1: Faktor-Snap auf factorResetVal ausstehend */
+    _Atomic_FLOAT32 factorResetVal; /**< Ziel-Faktor des ausstehenden Snaps */
     _Atomic_FLOAT32 smoothingTauMs; /**< Glättungszeit in ms; 0 = aus */
     _Atomic_INT32 binAxisInterp;    /**< 1: Faktor ueber die Bin-Achse interpolieren */
     _Atomic_FLOAT32 outputTrimDb;   /**< Ausgangstrimm in dB */
@@ -367,6 +369,8 @@ void pitch_shifter_create
     pData->pending_nChannels = pData->active_nChannels = 1;
     pData->factorTarget = 1.0f;
     pData->factorSmoothed = 1.0f;
+    pData->factorResetReq = 0;
+    pData->factorResetVal = 1.0f;
     pData->smoothingTauMs = PITCH_SHIFTER_DEFAULT_SMOOTHING_MS;
     pData->binAxisInterp = 1;
     pData->outputTrimDb = 0.0f;
@@ -651,6 +655,14 @@ void pitch_shifter_process
                    aendern). */
                 const int engCh = nChannels;
 
+                /* Ausstehender Faktor-Snap (Note-On): jetzt, unter der Sperre,
+                   sprungfrei auf die Engine setzen (keine Glide). */
+                if ((int)pData->factorResetReq) {
+                    sparta_pitchShift_resetFactor(pData->hSmb,
+                                                  (float)pData->factorResetVal);
+                    pData->factorResetReq = 0;
+                }
+
                 /* load input */
                 for (ch = 0; ch < engCh; ch++)
                     memcpy(pData->inputFrame[ch], pData->inFIFO[ch],
@@ -724,6 +736,40 @@ void pitch_shifter_setPitchShiftFactor(void* const hPS, float newValue)
     if (f > PITCH_SHIFTER_MAX_SHIFT_FACTOR)
         f = PITCH_SHIFTER_MAX_SHIFT_FACTOR;
     pData->factorTarget = f;
+}
+
+void pitch_shifter_resetPitchShiftFactor(void* const hPS, float newValue)
+{
+    pitch_shifter_data *pData = (pitch_shifter_data*)(hPS);
+    float f;
+
+    if (pData == NULL)
+        return;
+
+    /* Wie setPitchShiftFactor begrenzen; zusaetzlich den Glaettungszustand der
+       Engine sprungfrei setzen (Snap). */
+    f = newValue;
+    if (!isfinite(f) || f <= 0.0f)
+        f = 1.0f;
+    if (f < PITCH_SHIFTER_MIN_SHIFT_FACTOR)
+        f = PITCH_SHIFTER_MIN_SHIFT_FACTOR;
+    if (f > PITCH_SHIFTER_MAX_SHIFT_FACTOR)
+        f = PITCH_SHIFTER_MAX_SHIFT_FACTOR;
+
+    pData->factorTarget = f;
+
+    /* Audio-Pfad: niemals blockieren. Ist die Sperre belegt, wird der Snap auf
+       den naechsten Audio-Frame verschoben (siehe pitch_shifter_process). */
+    if (pitch_shifter_trylock(pData)) {
+        if (pData->hSmb != NULL)
+            sparta_pitchShift_resetFactor(pData->hSmb, f);
+        pData->factorResetReq = 0;
+        pitch_shifter_unlock(pData);
+    }
+    else {
+        pData->factorResetVal = f;
+        pData->factorResetReq = 1;
+    }
 }
 
 void pitch_shifter_setNumChannels(void* const hPS, int newValue)
