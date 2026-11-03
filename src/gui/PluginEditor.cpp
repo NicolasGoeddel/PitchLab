@@ -1,5 +1,5 @@
 /*
- * PitchLab - minimaler Editor (P1 + P3 + P4).
+ * PitchLab - Editor (P1 + P3 + P4 + Parameter-Vollstaendigkeit).
  */
 
 #include "PluginEditor.h"
@@ -16,6 +16,18 @@ namespace
         const int octave = note / 12 - 1;
         return juce::String(names[note % 12]) + juce::String(octave);
     }
+
+    /* Format wie in PluginProcessor::formatNoteName: "C3 (48)". */
+    juce::String noteNameWithNumber(int note)
+    {
+        return noteName(note) + " (" + juce::String(note) + ")";
+    }
+
+    void configureHorizontalSlider(juce::Slider& s, int textBoxWidth)
+    {
+        s.setSliderStyle(juce::Slider::LinearHorizontal);
+        s.setTextBoxStyle(juce::Slider::TextBoxRight, false, textBoxWidth, 22);
+    }
 }
 
 PluginEditor::PluginEditor(PluginProcessor& p)
@@ -25,73 +37,47 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     titleLabel.setFont(juce::FontOptions(18.0f, juce::Font::bold));
     addAndMakeVisible(titleLabel);
 
+    auto styleSection = [this](juce::Label& l, const juce::String& text) {
+        l.setText(text, juce::dontSendNotification);
+        l.setFont(juce::FontOptions(13.0f, juce::Font::bold));
+        l.setColour(juce::Label::textColourId, juce::Colours::orange);
+        addAndMakeVisible(l);
+    };
+    styleSection(pitchSection, "Pitch");
+    styleSection(voicesSection, "Voices");
+    styleSection(midiSection, "MIDI");
+    styleSection(detectionSection, "Detection");
+
+    /* ---- Pitch ---- */
     pitchLabel.setText("Pitch (semitones)", juce::dontSendNotification);
     addAndMakeVisible(pitchLabel);
+    configureHorizontalSlider(pitchSlider, 80);
+    /* Anzeige mit Vorzeichen und zwei Dezimalstellen ("+7.00 st"). */
+    pitchSlider.textFromValueFunction = [](double v) {
+        juce::String s;
+        if (v > 0.0)
+            s << "+";
+        s << juce::String(v, 2) << " st";
+        return s;
+    };
+    pitchSlider.valueFromTextFunction = [](const juce::String& t) {
+        return t.getDoubleValue();
+    };
+    pitchSlider.setNumDecimalPlacesToDisplay(2);
+    pitchSlider.updateText();
+    addAndMakeVisible(pitchSlider);
 
     fftLabel.setText("FFT Size", juce::dontSendNotification);
     addAndMakeVisible(fftLabel);
-
-    osampLabel.setText("Oversampling", juce::dontSendNotification);
-    addAndMakeVisible(osampLabel);
-
-    bendLabel.setText("Bend Range", juce::dontSendNotification);
-    addAndMakeVisible(bendLabel);
-
-    midiToggleLabel.setText("MIDI Out", juce::dontSendNotification);
-    addAndMakeVisible(midiToggleLabel);
-
-    detectLabel.setText("Detected: -", juce::dontSendNotification);
-    detectLabel.setFont(juce::FontOptions(13.0f, juce::Font::plain));
-    addAndMakeVisible(detectLabel);
-
-    midiMonitorLabel.setText("MIDI: -", juce::dontSendNotification);
-    midiMonitorLabel.setFont(juce::FontOptions(13.0f, juce::Font::plain));
-    addAndMakeVisible(midiMonitorLabel);
-
-    pitchSlider.setSliderStyle(juce::Slider::LinearHorizontal);
-    pitchSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 80, 22);
-    addAndMakeVisible(pitchSlider);
-
     fftBox.addItemList(juce::StringArray{ "1024", "2048", "4096", "8192" }, 1);
     addAndMakeVisible(fftBox);
 
+    osampLabel.setText("Oversampling", juce::dontSendNotification);
+    addAndMakeVisible(osampLabel);
     osampBox.addItemList(juce::StringArray{ "4", "8" }, 1);
     addAndMakeVisible(osampBox);
 
-    /* Bend-Range 1..24 Halbtoene (Default 2). */
-    {
-        juce::StringArray items;
-        for (int i = 1; i <= 24; ++i)
-            items.add(juce::String(i));
-        bendBox.addItemList(items, 1);
-    }
-    addAndMakeVisible(bendBox);
-
-    addAndMakeVisible(midiToggle);
-
-    /* P5: MIDI-In-Steuerung + Glide. */
-    sourceLabel.setText("Pitch Source", juce::dontSendNotification);
-    addAndMakeVisible(sourceLabel);
-    sourceBox.addItemList(juce::StringArray{ "FREE", "MIDI_MONO", "MIDI_POLY" }, 1);
-    addAndMakeVisible(sourceBox);
-
-    referenceLabel.setText("Reference", juce::dontSendNotification);
-    addAndMakeVisible(referenceLabel);
-    referenceBox.addItemList(juce::StringArray{ "Snap to Note", "Follow Input",
-                                                "Follow Reference", "Fixed A4" }, 1);
-    addAndMakeVisible(referenceBox);
-
-    glideLabel.setText("Glide (ms)", juce::dontSendNotification);
-    addAndMakeVisible(glideLabel);
-    glideSlider.setSliderStyle(juce::Slider::LinearHorizontal);
-    glideSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 22);
-    addAndMakeVisible(glideSlider);
-
-    playedLabel.setText("Played: -   Factor: 1.000", juce::dontSendNotification);
-    playedLabel.setFont(juce::FontOptions(13.0f, juce::Font::plain));
-    addAndMakeVisible(playedLabel);
-
-    /* P6: Polyphonie-Steuerung + Voice-Anzeige. */
+    /* ---- Voices ---- */
     maxVoicesLabel.setText("Max Voices", juce::dontSendNotification);
     addAndMakeVisible(maxVoicesLabel);
     {
@@ -109,55 +95,128 @@ PluginEditor::PluginEditor(PluginProcessor& p)
 
     dryWetLabel.setText("Dry/Wet (%)", juce::dontSendNotification);
     addAndMakeVisible(dryWetLabel);
-    dryWetSlider.setSliderStyle(juce::Slider::LinearHorizontal);
-    dryWetSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 22);
+    configureHorizontalSlider(dryWetSlider, 70);
     addAndMakeVisible(dryWetSlider);
 
     spreadLabel.setText("Spread (%)", juce::dontSendNotification);
     addAndMakeVisible(spreadLabel);
-    spreadSlider.setSliderStyle(juce::Slider::LinearHorizontal);
-    spreadSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 22);
+    configureHorizontalSlider(spreadSlider, 70);
     addAndMakeVisible(spreadSlider);
 
     carrierLevelLabel.setText("Carrier Level (dB)", juce::dontSendNotification);
     addAndMakeVisible(carrierLevelLabel);
-    carrierLevelSlider.setSliderStyle(juce::Slider::LinearHorizontal);
-    carrierLevelSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 22);
+    configureHorizontalSlider(carrierLevelSlider, 70);
     addAndMakeVisible(carrierLevelSlider);
+
+    /* ---- MIDI ---- */
+    midiToggleLabel.setText("MIDI Out", juce::dontSendNotification);
+    addAndMakeVisible(midiToggleLabel);
+    addAndMakeVisible(midiToggle);
+
+    bendLabel.setText("Bend Range", juce::dontSendNotification);
+    addAndMakeVisible(bendLabel);
+    {
+        juce::StringArray items;
+        for (int i = 1; i <= 24; ++i)
+            items.add(juce::String(i));
+        bendBox.addItemList(items, 1);
+    }
+    addAndMakeVisible(bendBox);
+
+    sourceLabel.setText("Pitch Source", juce::dontSendNotification);
+    addAndMakeVisible(sourceLabel);
+    sourceBox.addItemList(juce::StringArray{ "FREE", "MIDI_MONO", "MIDI_POLY" }, 1);
+    addAndMakeVisible(sourceBox);
+
+    referenceLabel.setText("Reference", juce::dontSendNotification);
+    addAndMakeVisible(referenceLabel);
+    referenceBox.addItemList(juce::StringArray{ "Snap to Note", "Follow Input",
+                                                "Follow Reference", "Fixed A4" }, 1);
+    addAndMakeVisible(referenceBox);
+
+    /* fixedReferenceNote: ComboBox mit Notennamen 0..127 ("C-1 (0)".."G9 (127)").
+       Index == MIDI-Note, damit AudioParameterInt 0..127 direkt abgebildet
+       wird. Default A4 (69) setzt das Attachment automatisch. */
+    fixedNoteLabel.setText("Fixed Ref. Note", juce::dontSendNotification);
+    addAndMakeVisible(fixedNoteLabel);
+    {
+        juce::StringArray items;
+        for (int n = 0; n <= 127; ++n)
+            items.add(noteNameWithNumber(n));
+        fixedNoteBox.addItemList(items, 1);
+    }
+    addAndMakeVisible(fixedNoteBox);
+
+    glideLabel.setText("Glide (ms)", juce::dontSendNotification);
+    addAndMakeVisible(glideLabel);
+    configureHorizontalSlider(glideSlider, 70);
+    addAndMakeVisible(glideSlider);
+
+    velocityFloorLabel.setText("Velocity Floor", juce::dontSendNotification);
+    addAndMakeVisible(velocityFloorLabel);
+    configureHorizontalSlider(velocityFloorSlider, 80);
+    addAndMakeVisible(velocityFloorSlider);
+
+    velocityCeilingLabel.setText("Velocity Ceiling", juce::dontSendNotification);
+    addAndMakeVisible(velocityCeilingLabel);
+    configureHorizontalSlider(velocityCeilingSlider, 80);
+    addAndMakeVisible(velocityCeilingSlider);
+
+    /* ---- Detection ---- */
+    a4Label.setText("A4 Reference (Hz)", juce::dontSendNotification);
+    addAndMakeVisible(a4Label);
+    configureHorizontalSlider(a4Slider, 80);
+    addAndMakeVisible(a4Slider);
+
+    confidenceGateLabel.setText("Confidence Gate", juce::dontSendNotification);
+    addAndMakeVisible(confidenceGateLabel);
+    configureHorizontalSlider(confidenceGateSlider, 80);
+    addAndMakeVisible(confidenceGateSlider);
+
+    pitchThresholdLabel.setText("CMNDF Threshold", juce::dontSendNotification);
+    addAndMakeVisible(pitchThresholdLabel);
+    configureHorizontalSlider(pitchThresholdSlider, 80);
+    addAndMakeVisible(pitchThresholdSlider);
+
+    /* ---- Monitoring ---- */
+    detectLabel.setText("Detected: -", juce::dontSendNotification);
+    detectLabel.setFont(juce::FontOptions(13.0f, juce::Font::plain));
+    addAndMakeVisible(detectLabel);
+
+    midiMonitorLabel.setText("MIDI: -", juce::dontSendNotification);
+    midiMonitorLabel.setFont(juce::FontOptions(13.0f, juce::Font::plain));
+    addAndMakeVisible(midiMonitorLabel);
+
+    playedLabel.setText("Played: -   Factor: 1.000", juce::dontSendNotification);
+    playedLabel.setFont(juce::FontOptions(13.0f, juce::Font::plain));
+    addAndMakeVisible(playedLabel);
 
     voiceListLabel.setText("Voices: -", juce::dontSendNotification);
     voiceListLabel.setFont(juce::FontOptions(12.0f, juce::Font::plain));
     addAndMakeVisible(voiceListLabel);
 
+    /* ---- Attachments (alle 19 registrierten Parameter) ---- */
     pitchAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "pitchSemitones", pitchSlider);
-
-    /* Anzeige mit Vorzeichen und zwei Dezimalstellen ("+7.00 st"). */
-    pitchSlider.textFromValueFunction = [](double v) {
-        juce::String s;
-        if (v > 0.0)
-            s << "+";
-        s << juce::String(v, 2) << " st";
-        return s;
-    };
-    pitchSlider.valueFromTextFunction = [](const juce::String& t) {
-        return t.getDoubleValue();
-    };
-    pitchSlider.setNumDecimalPlacesToDisplay(2);
-    pitchSlider.updateText();
     fftAttachment   = std::make_unique<ComboAttachment>(processorRef.parameters, "fftSize", fftBox);
     osampAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "oversampling", osampBox);
-    bendAttachment  = std::make_unique<ComboAttachment>(processorRef.parameters, "bendRange", bendBox);
-    midiAttachment  = std::make_unique<ButtonAttachment>(processorRef.parameters, "midiOutEnabled", midiToggle);
-    sourceAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "pitchSource", sourceBox);
-    referenceAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "pitchReference", referenceBox);
-    glideAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "glideMs", glideSlider);
     maxVoicesAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "maxVoices", maxVoicesBox);
     voiceMixAttachment  = std::make_unique<ComboAttachment>(processorRef.parameters, "voiceMix", voiceMixBox);
     dryWetAttachment    = std::make_unique<SliderAttachment>(processorRef.parameters, "dryWet", dryWetSlider);
     spreadAttachment    = std::make_unique<SliderAttachment>(processorRef.parameters, "spread", spreadSlider);
     carrierLevelAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "carrierLevel", carrierLevelSlider);
+    midiAttachment  = std::make_unique<ButtonAttachment>(processorRef.parameters, "midiOutEnabled", midiToggle);
+    bendAttachment  = std::make_unique<ComboAttachment>(processorRef.parameters, "bendRange", bendBox);
+    sourceAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "pitchSource", sourceBox);
+    referenceAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "pitchReference", referenceBox);
+    fixedNoteAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "fixedReferenceNote", fixedNoteBox);
+    glideAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "glideMs", glideSlider);
+    velocityFloorAttachment   = std::make_unique<SliderAttachment>(processorRef.parameters, "velocityFloor", velocityFloorSlider);
+    velocityCeilingAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "velocityCeiling", velocityCeilingSlider);
+    a4Attachment = std::make_unique<SliderAttachment>(processorRef.parameters, "a4", a4Slider);
+    confidenceGateAttachment  = std::make_unique<SliderAttachment>(processorRef.parameters, "confidenceGate", confidenceGateSlider);
+    pitchThresholdAttachment  = std::make_unique<SliderAttachment>(processorRef.parameters, "pitchThreshold", pitchThresholdSlider);
 
-    setSize(460, 600);
+    setSize(500, 860);
     startTimer(33);   /* ~30 Hz, gedrosseltes UI-Update */
 }
 
@@ -252,80 +311,69 @@ void PluginEditor::paint(juce::Graphics& g)
 void PluginEditor::resized()
 {
     auto area = getLocalBounds().reduced(12);
+    const int labelW = 140;
+    const int gap = 4;
+
+    auto sectionHeader = [&area, this](juce::Label& l) {
+        area.removeFromTop(gap);
+        l.setBounds(area.removeFromTop(20));
+    };
+    auto sliderRow = [&area, labelW](juce::Label& lab, juce::Slider& s) {
+        auto row = area.removeFromTop(26);
+        lab.setBounds(row.removeFromLeft(labelW));
+        s.setBounds(row);
+        area.removeFromTop(gap);
+    };
+    auto comboRow = [&area, labelW](juce::Label& lab, juce::ComboBox& b, int w) {
+        auto row = area.removeFromTop(26);
+        lab.setBounds(row.removeFromLeft(labelW));
+        b.setBounds(row.removeFromLeft(w));
+        area.removeFromTop(gap);
+    };
 
     titleLabel.setBounds(area.removeFromTop(26));
-    area.removeFromTop(6);
+    area.removeFromTop(2);
 
-    auto row1 = area.removeFromTop(30);
-    pitchLabel.setBounds(row1.removeFromLeft(120));
-    pitchSlider.setBounds(row1);
+    /* Pitch */
+    sectionHeader(pitchSection);
+    sliderRow(pitchLabel, pitchSlider);
+    comboRow(fftLabel, fftBox, 120);
+    comboRow(osampLabel, osampBox, 120);
 
-    area.removeFromTop(6);
-    auto row2 = area.removeFromTop(26);
-    fftLabel.setBounds(row2.removeFromLeft(120));
-    fftBox.setBounds(row2.removeFromLeft(120));
+    /* Voices */
+    sectionHeader(voicesSection);
+    comboRow(maxVoicesLabel, maxVoicesBox, 80);
+    comboRow(voiceMixLabel, voiceMixBox, 170);
+    sliderRow(dryWetLabel, dryWetSlider);
+    sliderRow(spreadLabel, spreadSlider);
+    sliderRow(carrierLevelLabel, carrierLevelSlider);
 
-    area.removeFromTop(6);
-    auto row3 = area.removeFromTop(26);
-    osampLabel.setBounds(row3.removeFromLeft(120));
-    osampBox.setBounds(row3.removeFromLeft(120));
+    /* MIDI */
+    sectionHeader(midiSection);
+    {
+        auto row = area.removeFromTop(26);
+        midiToggleLabel.setBounds(row.removeFromLeft(labelW));
+        midiToggle.setBounds(row.removeFromLeft(60));
+        area.removeFromTop(gap);
+    }
+    comboRow(bendLabel, bendBox, 80);
+    comboRow(sourceLabel, sourceBox, 150);
+    comboRow(referenceLabel, referenceBox, 170);
+    comboRow(fixedNoteLabel, fixedNoteBox, 170);
+    sliderRow(glideLabel, glideSlider);
+    sliderRow(velocityFloorLabel, velocityFloorSlider);
+    sliderRow(velocityCeilingLabel, velocityCeilingSlider);
 
-    area.removeFromTop(6);
-    auto row4 = area.removeFromTop(26);
-    bendLabel.setBounds(row4.removeFromLeft(120));
-    bendBox.setBounds(row4.removeFromLeft(120));
+    /* Detection */
+    sectionHeader(detectionSection);
+    sliderRow(a4Label, a4Slider);
+    sliderRow(confidenceGateLabel, confidenceGateSlider);
+    sliderRow(pitchThresholdLabel, pitchThresholdSlider);
 
-    area.removeFromTop(6);
-    auto row5 = area.removeFromTop(26);
-    midiToggleLabel.setBounds(row5.removeFromLeft(120));
-    midiToggle.setBounds(row5.removeFromLeft(60));
-
-    area.removeFromTop(6);
-    auto row6 = area.removeFromTop(26);
-    sourceLabel.setBounds(row6.removeFromLeft(120));
-    sourceBox.setBounds(row6.removeFromLeft(140));
-
-    area.removeFromTop(6);
-    auto row7 = area.removeFromTop(26);
-    referenceLabel.setBounds(row7.removeFromLeft(120));
-    referenceBox.setBounds(row7.removeFromLeft(160));
-
-    area.removeFromTop(6);
-    auto row8 = area.removeFromTop(30);
-    glideLabel.setBounds(row8.removeFromLeft(120));
-    glideSlider.setBounds(row8);
-
-    area.removeFromTop(6);
-    auto row9 = area.removeFromTop(26);
-    maxVoicesLabel.setBounds(row9.removeFromLeft(120));
-    maxVoicesBox.setBounds(row9.removeFromLeft(80));
-
-    area.removeFromTop(6);
-    auto row10 = area.removeFromTop(26);
-    voiceMixLabel.setBounds(row10.removeFromLeft(120));
-    voiceMixBox.setBounds(row10.removeFromLeft(160));
-
-    area.removeFromTop(6);
-    auto row11 = area.removeFromTop(30);
-    dryWetLabel.setBounds(row11.removeFromLeft(120));
-    dryWetSlider.setBounds(row11);
-
-    area.removeFromTop(6);
-    auto row12 = area.removeFromTop(30);
-    spreadLabel.setBounds(row12.removeFromLeft(120));
-    spreadSlider.setBounds(row12);
-
-    area.removeFromTop(6);
-    auto rowCarrier = area.removeFromTop(30);
-    carrierLevelLabel.setBounds(rowCarrier.removeFromLeft(120));
-    carrierLevelSlider.setBounds(rowCarrier);
-
-    area.removeFromTop(10);
+    /* Monitoring */
+    area.removeFromTop(gap);
     voiceListLabel.setBounds(area.removeFromTop(24));
-    area.removeFromTop(4);
     playedLabel.setBounds(area.removeFromTop(24));
-    area.removeFromTop(4);
     detectLabel.setBounds(area.removeFromTop(24));
-    area.removeFromTop(4);
     midiMonitorLabel.setBounds(area.removeFromTop(24));
 }
