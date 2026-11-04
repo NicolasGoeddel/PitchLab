@@ -46,6 +46,9 @@ private:
     /* Monitoring. */
     juce::Label detectLabel, midiMonitorLabel, playedLabel, voiceListLabel;
 
+    /* Dual-Input-Diagnose: zwei feste Monospace-Zeilen (In 1 / Ref). */
+    juce::Label in1DiagLabel, refDiagLabel;
+
     juce::Slider pitchSlider, dryWetSlider, spreadSlider, carrierLevelSlider;
     juce::Slider glideSlider, velocityFloorSlider, velocityCeilingSlider;
     juce::Slider a4Slider, confidenceGateSlider, pitchThresholdSlider;

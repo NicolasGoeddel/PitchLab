@@ -1397,3 +1397,75 @@ Version konsistent: `CMakeLists.txt` (`project VERSION 0.11.0`),
 `moduleinfo.json` (0.11.0), LV2 `doap:revision` (0.11.0), UI-Versionszeile
 (`JucePlugin_VersionString` → „Ver 0.11.0“). Konkrete Größen und SHA-256 der
 Artefakte stehen in [`../dist/SHA256SUMS`](../dist/SHA256SUMS).
+
+---
+
+## Quellmodus `REFERENCE` (Input 2) — implementiert  ✅
+
+Scope: neuer vierter Quellmodus `REFERENCE` (UI „Input 2“), Erweiterung des
+Referenzdetektors, UI-Diagnose, State-Migration. Die Vocoder-Algorithmik
+([`src/dsp/sparta_pitch_shift.c`](../src/dsp/sparta_pitch_shift.c),
+[`src/dsp/pitch_shifter_codec.c`](../src/dsp/pitch_shifter_codec.c)) bleibt
+unangetastet; A/B-Null-Test bit-identisch.
+
+### Quellmodi (`pitchSource`)
+
+| Index | UI | Tonhöhenquelle | Ohne Quelle |
+|---:|---|---|---|
+| 0 | `FREE` | `pitchSemitones` | — |
+| 1 | `Input 2` (`REFERENCE`) | `f0(input_2)/f0(input_1)` | Faktor 1.0 (+ Offset), Ausgang hörbar |
+| 2 | `MIDI_MONO` | MIDI-Note | stumm (Gate) |
+| 3 | `MIDI_POLY` | MIDI-Noten | stumm (Gate) |
+
+`pitchReference` enthält nur noch `Snap to Note` / `Follow Input` / `Fixed A4`
+(Indizes 0/1/2) und ist in `FREE`/`REFERENCE` ausgegraut. „Follow Reference“
+ist entfallen und wird bei der Migration zu `pitchSource = REFERENCE`.
+
+### Referenzdetektor
+
+Derselbe `PL_PitchDetector` wie der Hauptdetektor (Wiederverwendung statt
+Duplizierung): **25–1200 Hz**, Zweipfad (N'=512 für Reaktion, N'=1024 für tiefe
+Töne). Die Plausibilitätsgrenze in `pl_reference_track.h` wurde von 55 auf
+**25 Hz** gesenkt. Audiolatenz unverändert; CPU-Zusatz entspricht einem zweiten
+Detektor (~17,0 ms/Audio-Sekunde bei f0 > 100 Hz, ~78,4 ms bei tiefen/unklaren
+Frames; `detection_bench`).
+
+### Tests X1–X8 (`pl_reference_mode_test`, Ist-Werte)
+
+| Test | Ergebnis | Messwert |
+|---|---|---|
+| X1 Modus wirkt | **PASS** | 220/110 → Faktor 0,5000, Ausgang 109,95 Hz (−0,71 ct) |
+| X2 Kein Stummschalten | **PASS** | RMS −10,1 dBFS ohne MIDI-Note |
+| X3 Verlustverhalten | **PASS** | Hold, max&#124;Δlog2&#124;/Block 0,00098, valid=0 |
+| X4 Nie eine Referenz | **PASS** | Faktor 1,0000, RMS −9,0 dBFS |
+| X5 Bass-Bereich | **PASS** | 41,2 Hz (det +0,0 ct, out +9,5 ct), 55,0 Hz (−0,0/−0,7), 82,4 Hz (−0,0/+0,0) |
+| X6 MIDI ignoriert | **PASS** | REFERENCE + Note 81 → Faktor 0,5000 |
+| X7 State-Migration | **PASS** | Schema2 1/2 → src=1 ref=0; 1/1 → 2/1; 2/3 → 3/2; Schema0 2/2 → 3/2 |
+| X8 UI-Zustand | **PASS** | applicable FREE/REFERENCE/MONO/POLY = 0/0/1/1 |
+
+`reference` R1–R8 auf den neuen Modus umgestellt (R2 Neutralwert 1.0 statt
+Follow-Input-Rückfall, R3 MIDI-ignoriert, R8 Fixed A4 = Index 2); alle **PASS**.
+
+### Pitch-Wheel-Prüfung (Punkt D)
+
+**Kein Bug reproduzierbar.** `tests/bend_repro_test.c` bildet die Kette
+Resolver → `PL_Bend` → Offset → Engine nach: `MIDI_MONO` 220 → 439,9 Hz
+(−0,2 ct), `MIDI_POLY` (Carrier) 220 → 440,0 Hz (−0,1 ct). Die Beobachtung
+„keine Wirkung“ erklärt sich durch `FREE` (Bend absichtlich wirkungslos) bzw.
+fehlende gehaltene Note (Gate schließt). Keine Codeänderung nötig; der offene
+Punkt in `SIGNAL_PATHS.md` wurde korrigiert.
+
+### Regressionsgate
+
+| Prüfung | Ergebnis |
+|---|---|
+| A/B-Null-Test (`ab_null`) | **PASS — bit-identisch** |
+| Latenzmatrix (`latency_matrix`) | **PASS** |
+| `reference`, `reference_mode`, `bend_repro` | **PASS** |
+| `detection`, `midi_out`, `midi_out2`, `midi_in`, `latency`, `poly`, `mixer`, `semitones`, `poly_reinit`, `attack`, `gate`, `regression`, `reference_note`, `deep_pitch`, `poly_bench`, `detection_bench`, `lifecycle`, `ui_param_coverage` | **PASS** |
+| `engine_stability` | T1/T3/T4/T5/T7 **PASS**, T2 **FAIL** (1,2554 dB, Schwelle unangetastet) |
+
+**Testanpassungen (begründet):** `reference` R2/R3 prüfen jetzt die
+REFERENCE-Semantik (Faktor 1.0 ohne Referenz, MIDI ignoriert); R8 erwartet
+`Fixed A4` auf Index 2. Die inhaltlichen Erwartungswerte der übrigen R-Tests
+bleiben unverändert.

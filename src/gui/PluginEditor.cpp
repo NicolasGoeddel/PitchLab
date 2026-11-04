@@ -125,13 +125,17 @@ PluginEditor::PluginEditor(PluginProcessor& p)
 
     sourceLabel.setText("Pitch Source", juce::dontSendNotification);
     addAndMakeVisible(sourceLabel);
-    sourceBox.addItemList(juce::StringArray{ "FREE", "MIDI_MONO", "MIDI_POLY" }, 1);
+    /* Reihenfolge == Choice-Indizes: 0 FREE, 1 Input 2 (REFERENCE),
+       2 MIDI_MONO, 3 MIDI_POLY. */
+    sourceBox.addItemList(juce::StringArray{ "FREE", "Input 2",
+                                             "MIDI_MONO", "MIDI_POLY" }, 1);
     addAndMakeVisible(sourceBox);
 
     referenceLabel.setText("Reference", juce::dontSendNotification);
     addAndMakeVisible(referenceLabel);
+    /* "Follow Reference" entfaellt (eigener pitchSource-Modus "Input 2"). */
     referenceBox.addItemList(juce::StringArray{ "Snap to Note", "Follow Input",
-                                                "Follow Reference", "Fixed A4" }, 1);
+                                                "Fixed A4" }, 1);
     addAndMakeVisible(referenceBox);
 
     /* fixedReferenceNote: ComboBox mit Notennamen 0..127 ("C-1 (0)".."G9 (127)").
@@ -195,6 +199,16 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     voiceListLabel.setFont(juce::FontOptions(12.0f, juce::Font::plain));
     addAndMakeVisible(voiceListLabel);
 
+    /* Dual-Input-Diagnose: zwei feste Monospace-Zeilen. */
+    auto monoFont = juce::FontOptions(
+        juce::Font::getDefaultMonospacedFontName(), 13.0f, juce::Font::plain);
+    in1DiagLabel.setText("In 1: --", juce::dontSendNotification);
+    in1DiagLabel.setFont(monoFont);
+    addAndMakeVisible(in1DiagLabel);
+    refDiagLabel.setText("Ref: -- (no input)", juce::dontSendNotification);
+    refDiagLabel.setFont(monoFont);
+    addAndMakeVisible(refDiagLabel);
+
     /* ---- Attachments (alle 19 registrierten Parameter) ---- */
     pitchAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "pitchSemitones", pitchSlider);
     fftAttachment   = std::make_unique<ComboAttachment>(processorRef.parameters, "fftSize", fftBox);
@@ -216,7 +230,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     confidenceGateAttachment  = std::make_unique<SliderAttachment>(processorRef.parameters, "confidenceGate", confidenceGateSlider);
     pitchThresholdAttachment  = std::make_unique<SliderAttachment>(processorRef.parameters, "pitchThreshold", pitchThresholdSlider);
 
-    setSize(500, 860);
+    setSize(500, 900);
     startTimer(33);   /* ~30 Hz, gedrosseltes UI-Update */
 }
 
@@ -294,6 +308,50 @@ void PluginEditor::timerCallback()
         }
         if (voiceListLabel.getText() != vl)
             voiceListLabel.setText(vl, juce::dontSendNotification);
+    }
+
+    /* pitchReference ist in FREE und REFERENCE wirkungslos -> ausgrauen. */
+    {
+        int srcIdx = 0;
+        if (auto* sp = processorRef.parameters.getRawParameterValue("pitchSource"))
+            srcIdx = (int)(sp->load() + 0.5f);
+        const bool applicable = pl_pitch_reference_applicable(srcIdx) != 0;
+        if (referenceBox.isEnabled() != applicable) {
+            referenceBox.setEnabled(applicable);
+            referenceLabel.setEnabled(applicable);
+        }
+    }
+
+    /* Dual-Input-Diagnose: zwei feste Zeilen (Monospace, kein Wandern). */
+    {
+        juce::String in1;
+        if (voiced && note >= 0)
+            in1 << "In 1: " << noteName(note) << "  "
+                << juce::String(f0, 1) << " Hz  voiced";
+        else
+            in1 << "In 1: --  unvoiced";
+        if (in1DiagLabel.getText() != in1)
+            in1DiagLabel.setText(in1, juce::dontSendNotification);
+
+        const int   rAct   = processorRef.getRefActive();
+        const int   rVoiced= processorRef.getRefVoiced();
+        const int   rValid = processorRef.getRefValid();
+        const int   rNote  = processorRef.getRefNote();
+        const float rF0    = processorRef.getRefF0();
+        const juce::String dash = juce::String::fromUTF8(" \xe2\x80\x94 ");
+
+        juce::String rf;
+        if (!rAct) {
+            rf << "Ref: -- (no input)";
+        } else if (rVoiced && rNote >= 0) {
+            rf << "Ref: " << juce::String(rF0, 1) << " Hz ("
+               << noteName(rNote) << ")"
+               << dash << (rValid ? "active" : "hold");
+        } else {
+            rf << "Ref: -- belegt" << dash << (rValid ? "active" : "hold");
+        }
+        if (refDiagLabel.getText() != rf)
+            refDiagLabel.setText(rf, juce::dontSendNotification);
     }
 }
 
@@ -376,4 +434,7 @@ void PluginEditor::resized()
     playedLabel.setBounds(area.removeFromTop(24));
     detectLabel.setBounds(area.removeFromTop(24));
     midiMonitorLabel.setBounds(area.removeFromTop(24));
+    area.removeFromTop(gap);
+    in1DiagLabel.setBounds(area.removeFromTop(22));
+    refDiagLabel.setBounds(area.removeFromTop(22));
 }

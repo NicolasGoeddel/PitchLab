@@ -167,7 +167,7 @@ Nachzug laufen unverändert über die Engine-Glättung.
 | Modus | Wirkung von `carrierLevel` |
 |---|---|
 | `MIDI_POLY` | skaliert **nur Stimme 0 (Carrier)** im Wet-Mix; die Harmonien bleiben unberührt. |
-| `FREE` / `MIDI_MONO` | In diesen (Codec-)Pfaden gibt es keinen separaten Carrier — der Ausgang **ist** der Carrier. `carrierLevel` wirkt hier als **Ausgangsverstärkung**. |
+| `FREE` / `REFERENCE` / `MIDI_MONO` | In diesen (Codec-)Pfaden gibt es keinen separaten Carrier — der Ausgang **ist** der Carrier. `carrierLevel` wirkt hier als **Ausgangsverstärkung**. |
 
 Bei −60 dB gilt der Carrier als stumm (−inf, linearer Faktor 0).
 
@@ -359,15 +359,30 @@ wohldefiniert bleibt.
 
 ## 7. `pitchReference` — neue Semantik & Migration (Dual-Input)
 
-`pitchReference` hat vier selbsterklärende Optionen. Die **Choice-Indizes**
+`pitchReference` hat **drei** selbsterklärende Optionen. Die **Choice-Indizes**
 sind zugleich die internen Enum-Werte:
 
 | Index | Name | Formel | Ergebnis |
 |---:|---|---|---|
 | 0 | `Snap to Note` | `f_note / f0(input_1)`; ohne gültige f0: **Hold** (letzter gültiger Faktor) | Hard-Tune, Intonation verworfen |
 | 1 | `Follow Input` | `2^((note+bend − round(noteOf(f0)))/12)` | Intervall relativ zum Notenraster; Intonation bleibt |
-| 2 | `Follow Reference` | `f0(input_2) / f0(input_1)` | folgt der Referenzmelodie inkl. Vibrato/Glissando |
-| 3 | `Fixed A4` | `(440/a4) · 2^((note+bend−fixedReferenceNote)/12)` | absolut gegen feste Referenznote (Default A4) |
+| 2 | `Fixed A4` | `(440/a4) · 2^((note+bend−fixedReferenceNote)/12)` | absolut gegen feste Referenznote (Default A4) |
+
+`pitchReference` ist **nur in `MIDI_MONO`/`MIDI_POLY` wirksam** und wird in
+`FREE` und `REFERENCE` (Input 2) in der UI ausgegraut. Die Audio-Referenz ist
+kein `pitchReference`-Wert mehr, sondern ein eigener **`pitchSource`-Modus**
+`REFERENCE` (UI „Input 2“):
+
+| `pitchSource` | Ziel-Faktor | Ohne Quelle |
+|---|---|---|
+| `FREE` (0) | `2^(pitchSemitones/12)` | — |
+| `REFERENCE` (1) | `f0(input_2)/f0(input_1)` (+ `pitchSemitones`-Offset) | 1.0; Ausgang hörbar |
+| `MIDI_MONO` (2) | siehe `pitchReference`-Tabelle | stumm (Gate) |
+| `MIDI_POLY` (3) | Note → Faktor je Stimme | stumm (Gate) |
+
+In `REFERENCE` werden anliegende MIDI-Noten **ignoriert**; der erste gültige
+Referenzwert nach einem Moduswechsel wird **gesnappt**, danach greift die
+Glättung (τ 10 ms auf `log2` im Tracker, danach die Engine-Glide).
 
 ### Attack-Verhalten (unvoiced → voiced)
 
@@ -397,46 +412,52 @@ sind zugleich die internen Enum-Werte:
 | `pitchSemitones` | **globaler Offset** auf alle Stimmen (inkl. Carrier), immer aktiv; in `FREE` der direkte Regler, in den MIDI-Modi zusätzlich zur Note. |
 | `fixedReferenceNote` | **nur im Modus `Fixed A4`**; definiert den Bezugspunkt der Formel `(440/a4)·2^((note+bend−fixedReferenceNote)/12)`. Default 69 = A4 → identisch zum bisherigen Verhalten. Nicht automatisierbar, Anzeige z. B. `A4 (69)` / `C3 (48)`. |
 
-**Priorität:** 1. MIDI-Noten → 2. `input_2`-Referenz → 3. Eigenanalyse
-`input_1`. Bei `Follow Reference` gilt: ohne gehaltene MIDI-Note wird der
-Referenzfaktor verwendet; eine gehaltene MIDI-Note hat Vorrang (dann wie
-`Follow Input`). Ohne je gültige Referenz erfolgt der dokumentierte Rückfall
-auf `Follow Input`; im `MIDI_POLY`-Modus ebenfalls (kein per-Stimme-
-Referenzpfad).
+**Priorität:** Die Tonhöhenquelle wird **explizit über `pitchSource`
+gewählt**. In `REFERENCE` hat die Audio-Referenz Vorrang, MIDI wird ignoriert.
+In `MIDI_MONO`/`MIDI_POLY` bestimmen ausschließlich MIDI-Noten (mit
+`pitchReference`) den Faktor. Ohne je gültige Referenz in `REFERENCE` gilt
+Faktor 1.0; bei Verlust wird der letzte gültige Faktor gehalten. Im
+`MIDI_POLY`-Modus gibt es keinen per-Stimme-Audioreferenzpfad.
 
 **Belegt-Erkennung `input_2`:** gleitendes RMS-Fenster 100 ms, Hysterese
 −70 dBFS (ein) / −73 dBFS (aus), allokationsfrei. **Faktor:** 1-Pol-Glättung
-auf `log2` mit τ = 10 ms, Plausibilität 55–1200 Hz, Clamp 0.25–4.0. Bei
-Verlust wird der letzte gültige Faktor **gehalten**; Verhältnisse nahe
-1/2, 2/1, 3/2 bleiben unangetastet, nur Ausreißer (< 1/4 oder > 4) gelten als
-Detektionsfehler.
+auf `log2` mit τ = 10 ms, Plausibilität **25–1200 Hz** (identisch zum
+Hauptdetektor, Zweipfad), Clamp 0.25–4.0. Bei Verlust wird der letzte gültige
+Faktor **gehalten**; Verhältnisse nahe 1/2, 2/1, 3/2 bleiben unangetastet,
+nur Ausreißer (< 1/4 oder > 4) gelten als Detektionsfehler.
 
 ### Migration alter States
 
-Alte Presets speicherten die 3er-Liste (`ABSOLUTE`, `RELATIVE_INPUT`,
-`FIXED_A4`). Beim Laden prüft `setStateInformation()` den Marker
-`ReferenceSchema`; fehlt er, werden die Indizes abgebildet:
+`setStateInformation()` wertet den Marker `ReferenceSchema` aus und ruft die
+reine C-Funktion `pl_migrate_legacy_state()` auf. Zuordnung:
 
-| Alt | Neu |
+| Alt (Schema < 3) | Neu |
 |---|---|
-| `ABSOLUTE` (0) | `Snap to Note` (0) |
-| `RELATIVE_INPUT` (1) | `Follow Input` (1) |
-| `FIXED_A4` (2) | `Fixed A4` (3) |
+| `pitchSource` 0 `FREE` | `FREE` (0) |
+| `pitchSource` 1 `MIDI_MONO` | `MIDI_MONO` (2) |
+| `pitchSource` 2 `MIDI_POLY` | `MIDI_POLY` (3) |
+| `pitchReference` `ABSOLUTE` (0) | `Snap to Note` (0) |
+| `pitchReference` `RELATIVE_INPUT` (1) | `Follow Input` (1) |
+| `pitchReference` `Follow Reference` (2, Schema 2) | **`pitchSource = REFERENCE` (1)**, `pitchReference` = 0 |
+| `pitchReference` `FIXED_A4` (2 alt / 3 Schema 2) | `Fixed A4` (2) |
 
-Die Abbildung liegt als reine C-Funktion `pl_reference_migrate_legacy()`
-in [`src/midi/pl_factor_resolver.c`](../src/midi/pl_factor_resolver.c) und ist
-über R8 ([`tests/reference_test.c`](../tests/reference_test.c)) abgesichert.
+Ein `Follow Reference` in beliebigem alten `pitchSource` wird damit zu
+`pitchSource = Input 2`; alle anderen Kombinationen behalten ihre inhaltliche
+Bedeutung. Abgesichert über X7
+([`tests/reference_mode_test.c`](../tests/reference_mode_test.c)) und R8
+([`tests/reference_test.c`](../tests/reference_test.c)).
 
 ### Betroffene Dateien
 
 | Datei | Änderung |
 |---|---|
-| `src/analysis/pl_reference_track.h/.c` | neu: Belegt-Erkennung + Referenzfaktor |
-| `src/midi/pl_factor_resolver.h/.c` | neue Enum-Werte, Follow-Reference, Migration |
-| `src/PluginProcessor.h/.cpp` | zweiter Detektor, Referenz-Tracker, State-Schema |
-| `src/gui/PluginEditor.cpp` | Reference-Auswahl (vier Namen) |
-| `src/dsp/pl_poly_engine.h/.c` | neue Referenz-Indizes, Follow-Reference-Rückfall |
-| `tests/reference_test.c` | R1–R8 |
+| `src/analysis/pl_reference_track.h/.c` | Belegt-Erkennung + Referenzfaktor, Plausibilität 25–1200 Hz |
+| `src/midi/pl_factor_resolver.h/.c` | Quellmodus `REFERENCE`, reduzierte `pitchReference`-Liste, Migration |
+| `src/PluginProcessor.h/.cpp` | vierter Quellmodus, Start-Snap, Reflex-Diagnose, State-Schema 3 |
+| `src/gui/PluginEditor.cpp` | vier Quellmodi, drei Referenzen, Ausgrauen + Diagnosezeilen |
+| `src/dsp/pl_poly_engine.h/.c` | Referenz-Indizes an neue 3er-Liste angepasst |
+| `tests/reference_test.c` | R1–R8 auf den neuen Modus umgestellt |
+| `tests/reference_mode_test.c` | X1–X8 (neu) |
 
 ---
 
@@ -479,8 +500,13 @@ bei stabilen Tönen:
   Periodizität im Analysefenster so weit ein, dass Frames als unvoiced gelten.
 - **Gemessene Näherung (V5):** 45-Hz-Träger mit 25-Hz-AM und **60 % Tiefe**
   (Hüllkurve 0.4…1.0) → **100 %** voiced-Frames, keine Oktavsprünge.
-- Die oben genannte 55-Hz-Grenze in der Referenz-/Dual-Input-Plausibilität
-  (`pl_reference_track.h`) bleibt bewusst unverändert (separater `input_2`-Pfad).
+- Der Referenzdetektor (`input_2`) nutzt **denselben** `PL_PitchDetector` wie
+  der Hauptdetektor, also ebenfalls 25–1200 Hz mit Zweipfad-Logik. Die frühere
+  Plausibilitätsgrenze von 55 Hz in `pl_reference_track.h` ist auf **25 Hz**
+  abgesenkt (Bass E1 = 41,2 Hz wird damit erkannt). Die Audiolatenz bleibt
+  unverändert; die zusätzliche CPU-Last entspricht einem zweiten Detektor
+  (~17 ms/Audio-Sekunde für f0 > 100 Hz, bis ~78 ms bei tiefen/unklaren Frames,
+  siehe `detection_bench`).
 
 ### Gemessene CPU-Last des zweiten Pfads
 

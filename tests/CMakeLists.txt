@@ -210,6 +210,16 @@ target_compile_options(pl_reference_test PRIVATE -Wall -Wextra)
 add_test(NAME reference COMMAND pl_reference_test)
 
 # ---------------------------------------------------------------------------
+# Quellmodus REFERENCE (Input 2) X1-X8: Faktor f0_2/f0_1, kein Stummschalten,
+# Verlust-Hold, Bass-Bereich, MIDI ignoriert, State-Migration, UI-Zustand.
+# ---------------------------------------------------------------------------
+add_executable(pl_reference_mode_test reference_mode_test.c)
+
+target_link_libraries(pl_reference_mode_test PRIVATE pl_analysis pl_dsp m)
+target_compile_options(pl_reference_mode_test PRIVATE -Wall -Wextra)
+add_test(NAME reference_mode COMMAND pl_reference_mode_test)
+
+# ---------------------------------------------------------------------------
 # Problem 1 + Problem 3: Attack-Snap (A1-A5) und Fixed-Referenznote (C1-C2).
 # ---------------------------------------------------------------------------
 add_executable(pl_attack_test attack_test.c)
@@ -245,6 +255,16 @@ add_executable(pl_reference_note_test reference_note_test.c)
 target_link_libraries(pl_reference_note_test PRIVATE pl_analysis m)
 target_compile_options(pl_reference_note_test PRIVATE -Wall -Wextra)
 add_test(NAME reference_note COMMAND pl_reference_note_test)
+
+# ---------------------------------------------------------------------------
+# Pitch-Wheel-Reproduktion (Dokumentations-Punkt D): Resolver + PL_Bend ->
+# Engine, Mono-Codec (M1) und Poly-Carrier (P1).
+# ---------------------------------------------------------------------------
+add_executable(pl_bend_repro_test bend_repro_test.c)
+
+target_link_libraries(pl_bend_repro_test PRIVATE pl_dsp pl_analysis m)
+target_compile_options(pl_bend_repro_test PRIVATE -Wall -Wextra)
+add_test(NAME bend_repro COMMAND pl_bend_repro_test)
 
 # ---------------------------------------------------------------------------
 # Tiefe-Toene-Detektion V1/V2/V5 (Zweipfad: kurzes + langes Fenster).
