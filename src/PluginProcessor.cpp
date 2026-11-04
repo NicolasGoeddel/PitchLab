@@ -8,10 +8,14 @@
 
 namespace
 {
-    /* Schema-Marker fuer die Reference-Semantik. States OHNE diesen Marker
-       stammen aus der alten 3er-Liste (ABSOLUTE/RELATIVE_INPUT/FIXED_A4) und
-       werden in setStateInformation() migriert. */
-    constexpr int PL_REFERENCE_SCHEMA = 2;
+    /* Schema-Marker fuer die Reference-Semantik / Quellmodi.
+       - States mit Schema < 2: altes 3er-Referenzschema (ABSOLUTE/RELATIVE_INPUT/
+         FIXED_A4), pitchSource 0/1/2.
+       - Schema 2: 4er-Referenzliste inkl. "Follow Reference", pitchSource 0/1/2.
+       - Schema 3 (aktuell): "Follow Reference" ist durch pitchSource=REFERENCE
+         ersetzt; pitchSource 0/1/2/3, pitchReference nur noch 0/1/2.
+       Alle aelteren States werden in setStateInformation() migriert. */
+    constexpr int PL_REFERENCE_SCHEMA = 3;
 
     /* Parameter laut Spezifikation Abschnitt H (nur die fuer P1-P4
        vorgesehenen). Bestehende Parameter bleiben unveraendert. */
@@ -137,15 +141,14 @@ namespace
         params.push_back(std::make_unique<juce::AudioParameterChoice>(
             juce::ParameterID{ "pitchSource", 1 },
             "Pitch Source",
-            juce::StringArray{ "FREE", "MIDI_MONO", "MIDI_POLY" },
+            juce::StringArray{ "FREE", "Input 2", "MIDI_MONO", "MIDI_POLY" },
             0,
             juce::AudioParameterChoiceAttributes().withAutomatable(false)));
 
         params.push_back(std::make_unique<juce::AudioParameterChoice>(
             juce::ParameterID{ "pitchReference", 1 },
             "Pitch Reference",
-            juce::StringArray{ "Snap to Note", "Follow Input",
-                               "Follow Reference", "Fixed A4" },
+            juce::StringArray{ "Snap to Note", "Follow Input", "Fixed A4" },
             0,
             juce::AudioParameterChoiceAttributes().withAutomatable(false)));
 
@@ -326,6 +329,15 @@ void PluginProcessor::parameterChanged(const juce::String& parameterID, float ne
         else if (parameterID == "pitchThreshold")
             pl_pitch_detect_setThreshold(detector, newValue);
     }
+    /* Referenzdetektor identisch konfigurieren (gleiche Detection-Semantik). */
+    if (refDetector != nullptr) {
+        if (parameterID == "a4")
+            pl_pitch_detect_setA4(refDetector, newValue);
+        else if (parameterID == "confidenceGate")
+            pl_pitch_detect_setConfidenceGate(refDetector, newValue);
+        else if (parameterID == "pitchThreshold")
+            pl_pitch_detect_setThreshold(refDetector, newValue);
+    }
 
     if (midiOut != nullptr) {
         if (parameterID == "a4")
@@ -364,12 +376,15 @@ void PluginProcessor::parameterChanged(const juce::String& parameterID, float ne
             const int src = (int)(newValue + 0.5f);
             pitchSourceMode.store(src);
             pl_factor_resolver_setSource(resolver, src);
+            /* Start-Snap: beim Wechsel nach REFERENCE wird der erste gueltige
+               Referenzfaktor ohne Glättung gesetzt (analog Attack-Snap). */
+            refSnapPending.store(src == PL_SRC_REFERENCE ? 1 : 0);
             applyPitchSourceTarget();
             /* Teil A: Poly-Pfad nur im Modus MIDI_POLY aktiv. Beim Einschalten
                wird die (ggf. veraltete) Poly-Engine auf die Ziel-Konfiguration
                gebracht (sonst nur Latenz-Spiegel, kein Engine-Aufbau). */
             if (polySwap != nullptr)
-                pl_poly_swap_set_enabled(polySwap, src == 2);
+                pl_poly_swap_set_enabled(polySwap, src == PL_SRC_MIDI_POLY);
         }
         else if (parameterID == "pitchReference") {
             pl_factor_resolver_setReference(resolver, (int)(newValue + 0.5f));
@@ -559,9 +574,20 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
             const int src = (int)(p->load() + 0.5f);
             pitchSourceMode.store(src);
             pl_factor_resolver_setSource(resolver, src);
+            /* Start-Snap nach (Neu-)Start im REFERENCE-Modus. */
+            refSnapPending.store(src == PL_SRC_REFERENCE ? 1 : 0);
         }
         if (auto* p = parameters.getRawParameterValue("pitchReference"))
             pl_factor_resolver_setReference(resolver, (int)(p->load() + 0.5f));
+        /* Referenzdetektor mit denselben Detection-Parametern konfigurieren. */
+        if (refDetector != nullptr) {
+            if (auto* q = parameters.getRawParameterValue("a4"))
+                pl_pitch_detect_setA4(refDetector, q->load());
+            if (auto* q = parameters.getRawParameterValue("confidenceGate"))
+                pl_pitch_detect_setConfidenceGate(refDetector, q->load());
+            if (auto* q = parameters.getRawParameterValue("pitchThreshold"))
+                pl_pitch_detect_setThreshold(refDetector, q->load());
+        }
         if (auto* p = parameters.getRawParameterValue("fixedReferenceNote"))
             pl_factor_resolver_setFixedReferenceNote(resolver, (int)(p->load() + 0.5f));
         if (auto* p = parameters.getRawParameterValue("glideMs"))
@@ -746,6 +772,22 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 pl_factor_resolver_setReferenceFactor(resolver,
                     pl_reference_track_get_factor(refTrack),
                     pl_reference_track_factor_ever_valid(refTrack));
+
+            /* Diagnose (nur atomare Stores): Belegt-Status, f0, Faktor-Status. */
+            uiRefActive.store(refActive);
+            uiRefValid.store(pl_reference_track_factor_valid(refTrack));
+            uiRefEver.store(pl_reference_track_factor_ever_valid(refTrack));
+            if (rres != nullptr) {
+                uiRefF0.store(rres->f0);
+                uiRefNote.store(rres->midiNote);
+                uiRefCents.store(rres->cents);
+                uiRefVoiced.store(rres->voiced);
+            } else {
+                uiRefF0.store(0.0f);
+                uiRefNote.store(-1);
+                uiRefCents.store(0.0f);
+                uiRefVoiced.store(0);
+            }
         }
 
         if (produced) {
@@ -802,6 +844,10 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     /* ---- P5: MIDI-In (monophon), sample-genau ---------------------------- */
     const bool midiMono = (!polyMode && resolver != nullptr
                            && pitchSourceMode.load() == PL_SRC_MIDI_MONO);
+    /* REFERENCE: reine Audio-Referenz; MIDI-Noten werden ignoriert und der
+       Ausgang bleibt hoerbar (Gate offen). */
+    const bool refMode = (!polyMode && resolver != nullptr
+                          && pitchSourceMode.load() == PL_SRC_REFERENCE);
     PL_MidiInEvent inEvents[64];
     int nInEvents = 0;
 
@@ -1083,6 +1129,20 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 if (pl_bend_is_active(&bend))
                     pitch_shifter_resetPitchShiftFactor(hPS, monoFactor());
             }
+
+            /* REFERENCE: faktor pro Block aus der Audio-Referenz nachfuehren.
+               Der erste gueltige Wert nach einem Wechsel wird gesnappt
+               (Start-Snap), danach laeuft die normale Engine-Glättung. */
+            if (refMode) {
+                const float f = monoFactor();
+                if (refSnapPending.load() != 0
+                    && pl_reference_track_factor_valid(refTrack)) {
+                    pitch_shifter_resetPitchShiftFactor(hPS, f);
+                    refSnapPending.store(0);
+                } else {
+                    pitch_shifter_setPitchShiftFactor(hPS, f);
+                }
+            }
             runSeg(0, nSamples);
         }
     }
@@ -1094,8 +1154,9 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
        Aenderung der Latenz). */
     if (outGate != nullptr) {
         int gateOpen;
-        if (pitchSourceMode.load() == PL_SRC_FREE)
-            gateOpen = 1;
+        if (pitchSourceMode.load() == PL_SRC_FREE
+            || pitchSourceMode.load() == PL_SRC_REFERENCE)
+            gateOpen = 1;   /* FREE und REFERENCE bleiben immer hoerbar */
         else if (polyMode)
             gateOpen = (polySounding > 0);
         else
@@ -1251,6 +1312,7 @@ void PluginProcessor::pushParametersToEngine()
             const int src = (int)(p->load() + 0.5f);
             pitchSourceMode.store(src);
             pl_factor_resolver_setSource(resolver, src);
+            refSnapPending.store(src == PL_SRC_REFERENCE ? 1 : 0);
         }
         if (auto* p = parameters.getRawParameterValue("pitchReference"))
             pl_factor_resolver_setReference(resolver, (int)(p->load() + 0.5f));
@@ -1345,17 +1407,45 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
     if (xml == nullptr || !xml->hasTagName("PITCHLABSETTINGS"))
         return;
 
-    /* Migration alter States: fehlt der ReferenceSchema-Marker, stammt der
-       State aus der alten 3er Liste. 2 (FIXED_A4) -> 3 (Fixed A4); 0/1 bleiben
-       auf 0/1 (Snap to Note / Follow Input). Die PARAM-Knoten speichern den
-       unnormalisierten Choice-Index als "value". */
+    /* Migration alter States. Die PARAM-Knoten speichern den unnormalisierten
+       Choice-Index als "value". Aenderungen gegenueber dem alten Schema:
+         - pitchSource: 0 FREE, 1 MIDI_MONO, 2 MIDI_POLY -> 0 FREE, 1 REFERENCE,
+           2 MIDI_MONO, 3 MIDI_POLY (REFERENCE ist neu auf Index 1).
+         - pitchReference: 4er-Liste -> 3er-Liste; "Follow Reference" entfaellt,
+           "Fixed A4" wandert von 3 auf 2.
+         - Ein gespeichertes "Follow Reference" (in beliebigem pitchSource)
+           wird zu pitchSource = REFERENCE. */
     if (xml->getIntAttribute("ReferenceSchema", 0) < PL_REFERENCE_SCHEMA) {
+        const int legacySchema = xml->getIntAttribute("ReferenceSchema", 0);
+        int oldSrc = 0, oldRef = 0;
+        bool haveSrc = false, haveRef = false;
+
+        /* Alte Werte zuerst lesen (nicht waehrend des Schreibens). */
         for (auto* child : xml->getChildIterator()) {
-            if (child->hasTagName("PARAM")
-                && child->getStringAttribute("id") == "pitchReference") {
-                const int legacy = (int)(child->getDoubleAttribute("value", 0.0) + 0.5);
-                const int migrated = pl_reference_migrate_legacy(legacy);
-                child->setAttribute("value", (double)migrated);
+            if (!child->hasTagName("PARAM"))
+                continue;
+            const auto id = child->getStringAttribute("id");
+            if (id == "pitchSource") {
+                oldSrc = (int)(child->getDoubleAttribute("value", 0.0) + 0.5);
+                haveSrc = true;
+            } else if (id == "pitchReference") {
+                oldRef = (int)(child->getDoubleAttribute("value", 0.0) + 0.5);
+                haveRef = true;
+            }
+        }
+
+        if (haveSrc || haveRef) {
+            int newSrc = oldSrc, newRef = oldRef;
+            pl_migrate_legacy_state(legacySchema, oldSrc, oldRef,
+                                    &newSrc, &newRef);
+            for (auto* child : xml->getChildIterator()) {
+                if (!child->hasTagName("PARAM"))
+                    continue;
+                const auto id = child->getStringAttribute("id");
+                if (id == "pitchSource")
+                    child->setAttribute("value", (double)newSrc);
+                else if (id == "pitchReference")
+                    child->setAttribute("value", (double)newRef);
             }
         }
         xml->setAttribute("ReferenceSchema", PL_REFERENCE_SCHEMA);

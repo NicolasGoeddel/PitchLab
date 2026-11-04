@@ -130,11 +130,11 @@ static float note_factor(const PL_PolyEngine* eng, int note)
             }
             break;
         }
-        case PL_POLY_REF_FOLLOW_REFERENCE:
         case PL_POLY_REF_FOLLOW_INPUT: {
             /* Intervall relativ zum NAECHSTEN Notenraster -> Intonation bleibt.
-             * FOLLOW_REFERENCE hat im Poly-Betrieb keinen per-Stimme-
-             * Audioreferenzpfad und faellt dokumentiert hierher zurueck. */
+             * Die Audio-Referenz laeuft ueber den eigenen Modus REFERENCE
+             * (Mono-Codec-Pfad); MIDI_POLY kennt keinen per-Stimme-
+             * Audioreferenzpfad. */
             if (eng->detVoiced && eng->detF0 > 0.0f) {
                 double refNote = 69.0
                     + floor(12.0 * log2((double)eng->detF0 / 440.0) + 0.5);

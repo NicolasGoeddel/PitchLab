@@ -26,11 +26,10 @@ typedef enum {
 
 /* pitchReference (identisch zu pl_factor_resolver / Choice-Indizes).
  * Im Poly-Betrieb gibt es keinen per-Stimme-Audioreferenzpfad; FOLLOW_REFERENCE
- * faellt dokumentiert auf FOLLOW_INPUT zurueck. */
-#define PL_POLY_REF_SNAP_TO_NOTE     ( 0 )
-#define PL_POLY_REF_FOLLOW_INPUT     ( 1 )
-#define PL_POLY_REF_FOLLOW_REFERENCE ( 2 )
-#define PL_POLY_REF_FIXED_A4         ( 3 )
+ * deckt der eigene Quellmodus REFERENCE ab (kein per-Stimme-Audiopfad). */
+#define PL_POLY_REF_SNAP_TO_NOTE ( 0 )
+#define PL_POLY_REF_FOLLOW_INPUT ( 1 )
+#define PL_POLY_REF_FIXED_A4     ( 2 )
 
 typedef struct PL_PolyEngine PL_PolyEngine;
 

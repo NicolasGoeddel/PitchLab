@@ -23,42 +23,70 @@ extern "C" {
 #define PL_FACTOR_MIN ( 0.25f )
 #define PL_FACTOR_MAX ( 4.0f )
 
-/* pitchSource */
+/* pitchSource
+ *
+ * Die Zahlenwerte entsprechen den Choice-Indizes der Parameterliste:
+ *   0 FREE      : nur der pitchSemitones-Regler wirkt (Default)
+ *   1 REFERENCE : Ziel-Faktor = f0(input_2)/f0(input_1), kein MIDI noetig;
+ *                 der Ausgang bleibt hoerbar (input_1 wird verarbeitet)
+ *   2 MIDI_MONO : gespielte Note bestimmt den Faktor (monophon)
+ *   3 MIDI_POLY : Harmonisierung bis 8 Stimmen
+ *
+ * Hinweis: REFERENCE liegt bewusst auf Index 1 (UI-Reihenfolge
+ * FREE / Input 2 / MIDI_MONO / MIDI_POLY). Alte States werden in
+ * setStateInformation() per pl_migrate_legacy_state() umgeschrieben. */
 typedef enum {
-    PL_SRC_FREE      = 0,  /* nur der pitch-Regler wirkt (Default) */
-    PL_SRC_MIDI_MONO = 1   /* gespielte Note bestimmt den Faktor */
+    PL_SRC_FREE      = 0,
+    PL_SRC_REFERENCE = 1,
+    PL_SRC_MIDI_MONO = 2,
+    PL_SRC_MIDI_POLY = 3
 } PL_PitchSource;
 
 /* pitchReference (neue, selbsterklaerende Semantik).
  *
  * Die Zahlenwerte entsprechen den Choice-Indizes der Parameterliste:
- *   0 Snap to Note     : Hard-Tune auf die gespielte MIDI-Note (Intonation weg)
- *   1 Follow Input     : Intervall relativ zum naechsten Notenraster von
- *                        input_1 -> Eingangs-Intonation bleibt erhalten
- *   2 Follow Reference : Faktor = f0(input_2) / f0(input_1) (nur ohne MIDI-Note;
- *                        eine gehaltene MIDI-Note hat Vorrang)
- *   3 Fixed A4         : absolut gegen eine feste A4-Referenz
+ *   0 Snap to Note : Hard-Tune auf die gespielte MIDI-Note (Intonation weg)
+ *   1 Follow Input : Intervall relativ zum naechsten Notenraster von
+ *                    input_1 -> Eingangs-Intonation bleibt erhalten
+ *   2 Fixed A4     : absolut gegen eine feste A4-Referenz
  *
- * Migration alter States: frueher 0 = ABSOLUTE, 1 = RELATIVE_INPUT,
- * 2 = FIXED_A4. Siehe pl_reference_migrate_legacy(). */
+ * "Follow Reference" ist entfallen: die Audio-Referenz ist jetzt ein eigener
+ * pitchSource-Modus (REFERENCE), weil sie keine MIDI-Note benoetigt.
+ *
+ * Migration alter States: siehe pl_migrate_legacy_state(). */
 typedef enum {
-    PL_REF_SNAP_TO_NOTE     = 0,
-    PL_REF_FOLLOW_INPUT     = 1,
-    PL_REF_FOLLOW_REFERENCE = 2,
-    PL_REF_FIXED_A4         = 3
+    PL_REF_SNAP_TO_NOTE = 0,
+    PL_REF_FOLLOW_INPUT = 1,
+    PL_REF_FIXED_A4     = 2
 } PL_PitchReference;
 
 /* Legacy-Indizes der alten State-Schemata (nur fuer die Migration). */
-#define PL_REF_LEGACY_ABSOLUTE       ( 0 )
-#define PL_REF_LEGACY_RELATIVE_INPUT ( 1 )
-#define PL_REF_LEGACY_FIXED_A4       ( 2 )
+#define PL_REF_LEGACY_ABSOLUTE        ( 0 )
+#define PL_REF_LEGACY_RELATIVE_INPUT  ( 1 )
+#define PL_REF_LEGACY_FIXED_A4        ( 2 )   /* altes 3er-Schema */
+#define PL_REF_LEGACY_FOLLOW_REFERENCE ( 2 )  /* Follow Reference im Schema 2 */
 
-/* Bildet einen alten pitchReference-Index auf die neue Semantik ab:
+/* Bildet einen alten pitchReference-Index (3er-Schema) auf die neue
+ * Referenz-Semantik ab:
  *   0 (ABSOLUTE)       -> PL_REF_SNAP_TO_NOTE
  *   1 (RELATIVE_INPUT) -> PL_REF_FOLLOW_INPUT
  *   2 (FIXED_A4)       -> PL_REF_FIXED_A4
  * Unbekannte Werte werden auf PL_REF_SNAP_TO_NOTE abgebildet. */
 int pl_reference_migrate_legacy(int legacyIndex);
+
+/* Migriert einen gespeicherten (pitchSource, pitchReference)-Zustand auf die
+ * neue Semantik. legacySchema < 2 = altes 3er-Referenzschema, >= 2 = Schema
+ * mit "Follow Reference" (Choice-Index 2). Ein gespeicherter Wert
+ * pitchReference = Follow Reference (in beliebigem pitchSource) wird zu
+ * pitchSource = REFERENCE; alle anderen Kombinationen behalten ihre
+ * inhaltliche Bedeutung (nur die Indizes werden umnummeriert). */
+void pl_migrate_legacy_state(int legacySchema,
+                             int oldSource, int oldReference,
+                             int* newSource, int* newReference);
+
+/* 1 = pitchReference ist in diesem pitchSource wirksam, 0 = wirkungslos
+ * (FREE und REFERENCE). Die UI graut den Regler entsprechend aus. */
+int pl_pitch_reference_applicable(int source);
 
 /* Lesbarer Name (Diagnose/Doku): "Snap to Note", ... */
 const char* pl_reference_name(int reference);
@@ -115,9 +143,8 @@ void pl_factor_resolver_setDetectedF0(PL_FactorResolver* r, float f0, int voiced
 
 /* Meldet den Referenz-Faktor f0(input_2)/f0(input_1) aus pl_reference_track.
  * everValid = 1, sobald seit dem letzten Reset mindestens einmal eine gueltige
- * Referenz vorlag. Bei FOLLOW_REFERENCE ohne MIDI-Note wird dieser Faktor
- * verwendet (Hold inklusive); ohne je gueltige Referenz erfolgt der
- * dokumentierte Rueckfall auf Follow Input. */
+ * Referenz vorlag. Im Modus REFERENCE wird dieser Faktor verwendet (Hold
+ * inklusive); ohne je gueltige Referenz gilt der Neutralwert 1.0. */
 void pl_factor_resolver_setReferenceFactor(PL_FactorResolver* r,
                                            float factor, int everValid);
 

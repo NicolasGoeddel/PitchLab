@@ -6,13 +6,13 @@
  * bestehende Engine (pl_dsp) zur Ausgangsfrequenz-Messung.
  *
  *   R1 Referenz folgt      input_1=330 Hz, input_2=220 Hz -> Ausgang 220 Hz
- *   R2 Fallback ohne Ref   input_2 still -> Eigenanalyse input_1 (wie zuvor)
- *   R3 MIDI-Prioritaet     MIDI-Note + input_2 -> MIDI gewinnt
+ *   R2 Fallback ohne Ref   REFERENCE, input_2 still -> Neutralwert 1.0
+ *   R3 MIDI ignoriert      REFERENCE + MIDI-Note -> Audio-Referenz gewinnt
  *   R4 Vibrato-Transparenz input_2 5 Hz/+/-50 cents -> Tiefe >= 40 cents
  *   R5 Referenzverlust     input_2 wird stumm -> Faktor halten, kein Sprung
  *   R6 Belegt-Erkennung    100 ms Fenster + Hysterese, kein Flackern (5 s)
  *   R7 Semantik            Snap to Note vs. Follow Input bei +30 cents
- *   R8 State-Migration     ABSOLUTE/RELATIVE_INPUT/FIXED_A4 -> neue Namen
+ *   R8 State-Migration     ABSOLUTE/RELATIVE_INPUT/FIXED_A4 -> neue Indizes
  */
 
 #include <stdio.h>
@@ -221,51 +221,41 @@ static void test_r1(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* R2 - Fallback ohne Referenz                                        */
+/* R2 - Fallback ohne Referenz (REFERENCE, Neutralwert 1.0)           */
 /* ------------------------------------------------------------------ */
 static void test_r2(void)
 {
     Rig g;
-    PL_FactorResolver* rRef;
-    PL_FactorResolver* rIn;
+    PL_FactorResolver* r;
     PL_MidiInEvent e;
-    float fRef, fIn;
+    float f;
     char detail[240];
 
     /* input_2 durchgehend still. */
     rig_init(&g);
     run_rig_const(&g, 220.0, 0.0, 1.0);
 
-    /* Fallback: FOLLOW_REFERENCE ohne je gueltige Referenz -> Follow Input. */
-    rRef = pl_factor_resolver_create();
-    pl_factor_resolver_setSource(rRef, PL_SRC_MIDI_MONO);
-    pl_factor_resolver_setReference(rRef, PL_REF_FOLLOW_REFERENCE);
-    pl_factor_resolver_setDetectedF0(rRef, 220.0f, 1);
+    /* Neuer Modus REFERENCE: ohne je gueltige Referenz Neutralwert 1.0
+       (kein Rueckfall auf eine MIDI-Note; MIDI wird ignoriert). */
+    r = pl_factor_resolver_create();
+    pl_factor_resolver_setSource(r, PL_SRC_REFERENCE);
+    pl_factor_resolver_setDetectedF0(r, 220.0f, 1);
     e.sampleOffset = 0; e.channel = 1; e.velocity = 100; e.value = 0;
     e.type = PL_MIDIIN_NOTE_ON; e.note = 69;
-    pl_factor_resolver_handleEvent(rRef, &e);
-    fRef = pl_factor_resolver_getTargetFactor(rRef);
-
-    rIn = pl_factor_resolver_create();
-    pl_factor_resolver_setSource(rIn, PL_SRC_MIDI_MONO);
-    pl_factor_resolver_setReference(rIn, PL_REF_FOLLOW_INPUT);
-    pl_factor_resolver_setDetectedF0(rIn, 220.0f, 1);
-    pl_factor_resolver_handleEvent(rIn, &e);
-    fIn = pl_factor_resolver_getTargetFactor(rIn);
+    pl_factor_resolver_handleEvent(r, &e);   /* muss ignoriert werden */
+    f = pl_factor_resolver_getTargetFactor(r);
 
     snprintf(detail, sizeof(detail),
-             "refValid=%d ever=%d; FOLLOW_REFERENCE-Fallback=%.4f, Follow Input=%.4f (Soll 2.0000)",
+             "refValid=%d ever=%d; REFERENCE ohne Referenz -> Faktor %.4f (Soll 1.0000)",
              pl_reference_track_factor_valid(g.track),
              pl_reference_track_factor_ever_valid(g.track),
-             (double)fRef, (double)fIn);
+             (double)f);
     check(pl_reference_track_factor_valid(g.track) == 0
           && pl_reference_track_factor_ever_valid(g.track) == 0
-          && fabs((double)fRef - (double)fIn) < 1e-5
-          && fabs((double)fIn - 2.0) < 1e-4,
-          "R2 Fallback ohne Referenz (Eigenanalyse)", detail);
+          && fabs((double)f - 1.0) < 1e-4,
+          "R2 Fallback ohne Referenz (Neutralwert 1.0)", detail);
 
-    pl_factor_resolver_destroy(&rRef);
-    pl_factor_resolver_destroy(&rIn);
+    pl_factor_resolver_destroy(&r);
     rig_free(&g);
 }
 
@@ -274,32 +264,39 @@ static void test_r2(void)
 /* ------------------------------------------------------------------ */
 static void test_r3(void)
 {
-    PL_FactorResolver* r = pl_factor_resolver_create();
+    PL_FactorResolver* rRef = pl_factor_resolver_create();
+    PL_FactorResolver* rMono = pl_factor_resolver_create();
     PL_MidiInEvent e;
-    float f;
+    float fRef, fMono;
     double expected;
-    char detail[240];
-
-    pl_factor_resolver_setSource(r, PL_SRC_MIDI_MONO);
-    pl_factor_resolver_setReference(r, PL_REF_FOLLOW_REFERENCE);
-    pl_factor_resolver_setDetectedF0(r, 330.0f, 1);
-    /* Referenz "belegt" mit Faktor 0.5 -> darf NICHT verwendet werden. */
-    pl_factor_resolver_setReferenceFactor(r, 0.5f, 1);
+    char detail[260];
 
     e.sampleOffset = 0; e.channel = 1; e.velocity = 100; e.value = 0;
     e.type = PL_MIDIIN_NOTE_ON; e.note = 69;
-    pl_factor_resolver_handleEvent(r, &e);
 
-    f = pl_factor_resolver_getTargetFactor(r);
+    /* REFERENCE: gespielte MIDI-Note wird ignoriert -> Audio-Referenz 0.5. */
+    pl_factor_resolver_setSource(rRef, PL_SRC_REFERENCE);
+    pl_factor_resolver_setReferenceFactor(rRef, 0.5f, 1);
+    pl_factor_resolver_handleEvent(rRef, &e);
+    fRef = pl_factor_resolver_getTargetFactor(rRef);
+
+    /* Gegenprobe MIDI_MONO/Follow Input: MIDI bestimmt den Faktor. */
+    pl_factor_resolver_setSource(rMono, PL_SRC_MIDI_MONO);
+    pl_factor_resolver_setReference(rMono, PL_REF_FOLLOW_INPUT);
+    pl_factor_resolver_setDetectedF0(rMono, 330.0f, 1);
+    pl_factor_resolver_handleEvent(rMono, &e);
+    fMono = pl_factor_resolver_getTargetFactor(rMono);
     expected = pow(2.0, (69.0 - 64.0) / 12.0);   /* 330 Hz -> Note 64 */
 
     snprintf(detail, sizeof(detail),
-             "MIDI-Note 69 + Referenz 0.5 -> Faktor=%.4f (Soll %.4f, NICHT 0.5)",
-             (double)f, expected);
-    check(fabs((double)f - expected) < 1e-3 && fabs((double)f - 0.5) > 0.1,
-          "R3 MIDI-Prioritaet", detail);
+             "REFERENCE+Note69 -> %.4f (Soll 0.5, MIDI ignoriert); MIDI_MONO/Follow -> %.4f (Soll %.4f)",
+             (double)fRef, (double)fMono, expected);
+    check(fabs((double)fRef - 0.5) < 1e-3
+          && fabs((double)fMono - expected) < 1e-3,
+          "R3 MIDI in REFERENCE ignoriert (Dokumentation)", detail);
 
-    pl_factor_resolver_destroy(&r);
+    pl_factor_resolver_destroy(&rRef);
+    pl_factor_resolver_destroy(&rMono);
 }
 
 /* ------------------------------------------------------------------ */
@@ -553,13 +550,15 @@ static void test_r8(void)
     int m2 = pl_reference_migrate_legacy(PL_REF_LEGACY_FIXED_A4);
     char detail[260];
 
+    /* "Fixed A4" liegt in der neuen 3er-Liste auf Index 2. */
     snprintf(detail, sizeof(detail),
-             "ABSOLUTE->%s(0), RELATIVE_INPUT->%s(1), FIXED_A4->%s(3)",
-             pl_reference_name(m0), pl_reference_name(m1), pl_reference_name(m2));
+             "ABSOLUTE->%s(%d), RELATIVE_INPUT->%s(%d), FIXED_A4->%s(%d)",
+             pl_reference_name(m0), m0, pl_reference_name(m1), m1,
+             pl_reference_name(m2), m2);
     check(m0 == PL_REF_SNAP_TO_NOTE
           && m1 == PL_REF_FOLLOW_INPUT
           && m2 == PL_REF_FIXED_A4,
-          "R8 State-Migration", detail);
+          "R8 State-Migration (Fixed A4 -> Index 2)", detail);
 }
 
 int main(void)

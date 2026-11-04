@@ -6,14 +6,14 @@
  *
  * Semantik (Kurzform):
  *   FREE              : Ziel = freeFactor (pitch-Regler), Detection irrelevant.
+ *   REFERENCE         : Ziel = f0(input_2)/f0(input_1) (Audio-Referenz). Kein
+ *                       MIDI noetig; anliegende Noten werden IGNORIERT. Ohne
+ *                       je gueltige Referenz Neutralwert 1.0, bei Verlust
+ *                       letzten gueltigen Faktor halten.
  *   MIDI_MONO/SNAP    : Ziel = f_note / f0(input_1)  (Hard-Tune, Intonation weg)
  *   MIDI_MONO/FOLLOW  : Ziel = 2^((note+bend - round(noteOf(f0)))/12)
  *                       (Intervall relativ zum Notenraster -> Intonation bleibt)
  *   MIDI_MONO/FIXED   : Ziel = (440/a4) * 2^((note+bend - 69)/12)
- *   FOLLOW_REFERENCE  : ohne MIDI-Note Ziel = gehaltener Referenzfaktor
- *                       f0(input_2)/f0(input_1); mit MIDI-Note hat die Note
- *                       Vorrang (wie FOLLOW_INPUT). Ohne je gueltige Referenz
- *                       Rueckfall auf FOLLOW_INPUT.
  *   ohne gueltige f0  : letzten gueltigen Faktor halten (kein 1.0-Sprung)
  *   keine Note        : definierter Neutralwert 1.0 (Glide glaettet)
  */
@@ -134,28 +134,12 @@ static void pl_fr_resolve(PL_FactorResolver* r)
         return;
     }
 
-    /* ---- Follow Reference: Audio-Referenz, aber MIDI-Noten haben Vorrang --- */
-    if (r->reference == PL_REF_FOLLOW_REFERENCE) {
-        if (r->noteCount == 0) {
-            if (r->refIndicated) {
-                /* Referenzfaktor gilt auch bei kurzem Verlust (Hold). */
-                r->target = pl_fr_clamp(r->refFactor);
-                return;
-            }
-            /* Keine Note UND nie eine Referenz: neutral (Eigenanalyse/Bypass). */
-            r->target = 1.0f;
-            return;
-        }
-        /* MIDI-Note anliegend -> MIDI gewinnt (Intervall wie Follow Input). */
-        if (!r->f0Valid || !(r->f0 > 0.0f)) {
-            return; /* Hold */
-        }
-        {
-            const double eff = (double)pl_fr_activeNote(r) + pl_fr_bendSemis(r);
-            const double refNote = floor(pl_fr_noteOf(r, r->f0) + 0.5);
-            t = (float)pow(2.0, (eff - refNote) / 12.0);
-        }
-        r->target = pl_fr_clamp(t);
+    /* ---- REFERENCE: reine Audio-Referenz, MIDI wird ignoriert ----------- */
+    if (r->source == PL_SRC_REFERENCE) {
+        /* War nie eine gueltige Referenz vorhanden -> Neutralwert 1.0 (plus
+         * spaeteren pitchSemitones-Offset im Processor). Bei kurzem Verlust
+         * haelt der Tracker den letzten Faktor (refIndicated bleibt 1). */
+        r->target = r->refIndicated ? pl_fr_clamp(r->refFactor) : 1.0f;
         return;
     }
 
@@ -191,7 +175,7 @@ static void pl_fr_resolve(PL_FactorResolver* r)
             t = (float)((440.0 / a4)
                 * pow(2.0, (eff - (double)r->fixedReferenceNote) / 12.0));
         }
-        else { /* PL_REF_FOLLOW_INPUT (und Rueckfall von FOLLOW_REFERENCE) */
+        else { /* PL_REF_FOLLOW_INPUT */
             if (!r->f0Valid || !(r->f0 > 0.0f)) {
                 /* Hold: letzten gueltigen Faktor stehen lassen (kein Sprung). */
                 return;
@@ -262,7 +246,17 @@ void pl_factor_resolver_setSource(PL_FactorResolver* r, int source)
 {
     if (r == NULL)
         return;
-    r->source = (source == PL_SRC_MIDI_MONO) ? PL_SRC_MIDI_MONO : PL_SRC_FREE;
+    switch (source) {
+        case PL_SRC_FREE:
+        case PL_SRC_REFERENCE:
+        case PL_SRC_MIDI_MONO:
+        case PL_SRC_MIDI_POLY:
+            r->source = source;
+            break;
+        default:
+            r->source = PL_SRC_FREE;
+            break;
+    }
     pl_fr_resolve(r);
 }
 
@@ -400,14 +394,62 @@ int pl_reference_migrate_legacy(int legacyIndex)
     }
 }
 
+void pl_migrate_legacy_state(int legacySchema,
+                             int oldSource, int oldReference,
+                             int* newSource, int* newReference)
+{
+    int src = PL_SRC_FREE;
+    int ref = PL_REF_SNAP_TO_NOTE;
+
+    /* pitchSource: alt 0 FREE, 1 MIDI_MONO, 2 MIDI_POLY.
+     * Neu:      0 FREE, 1 REFERENCE, 2 MIDI_MONO, 3 MIDI_POLY. */
+    switch (oldSource) {
+        case 0:  src = PL_SRC_FREE;      break;
+        case 1:  src = PL_SRC_MIDI_MONO; break;
+        case 2:  src = PL_SRC_MIDI_POLY; break;
+        default: src = PL_SRC_FREE;      break;
+    }
+
+    if (legacySchema >= 2) {
+        /* Schema 2: 0 Snap, 1 Follow Input, 2 Follow Reference, 3 Fixed A4. */
+        switch (oldReference) {
+            case 0: ref = PL_REF_SNAP_TO_NOTE; break;
+            case 1: ref = PL_REF_FOLLOW_INPUT; break;
+            case 2: /* Follow Reference -> eigener Quellmodus REFERENCE */
+                ref = PL_REF_SNAP_TO_NOTE;
+                src = PL_SRC_REFERENCE;
+                break;
+            case 3: ref = PL_REF_FIXED_A4; break;
+            default: ref = PL_REF_SNAP_TO_NOTE; break;
+        }
+    } else {
+        /* Altes 3er-Schema: 0 ABSOLUTE, 1 RELATIVE_INPUT, 2 FIXED_A4. */
+        switch (oldReference) {
+            case PL_REF_LEGACY_ABSOLUTE:       ref = PL_REF_SNAP_TO_NOTE; break;
+            case PL_REF_LEGACY_RELATIVE_INPUT: ref = PL_REF_FOLLOW_INPUT; break;
+            case PL_REF_LEGACY_FIXED_A4:       ref = PL_REF_FIXED_A4;     break;
+            default:                           ref = PL_REF_SNAP_TO_NOTE; break;
+        }
+    }
+
+    if (newSource != NULL)    *newSource = src;
+    if (newReference != NULL) *newReference = ref;
+}
+
+int pl_pitch_reference_applicable(int source)
+{
+    /* pitchReference beschreibt die Interpretation einer MIDI-Note; in FREE
+     * und REFERENCE (reine Audio-Referenz) ist er wirkungslos. */
+    return (source == PL_SRC_MIDI_MONO || source == PL_SRC_MIDI_POLY) ? 1 : 0;
+}
+
 const char* pl_reference_name(int reference)
 {
     switch (reference) {
-        case PL_REF_SNAP_TO_NOTE:     return "Snap to Note";
-        case PL_REF_FOLLOW_INPUT:     return "Follow Input";
-        case PL_REF_FOLLOW_REFERENCE: return "Follow Reference";
-        case PL_REF_FIXED_A4:         return "Fixed A4";
-        default:                      return "Snap to Note";
+        case PL_REF_SNAP_TO_NOTE: return "Snap to Note";
+        case PL_REF_FOLLOW_INPUT: return "Follow Input";
+        case PL_REF_FIXED_A4:     return "Fixed A4";
+        default:                  return "Snap to Note";
     }
 }
 

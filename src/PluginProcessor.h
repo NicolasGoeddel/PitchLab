@@ -71,6 +71,15 @@ public:
     int   getPlayedNote()       const { return uiPlayedNote.load(); }
     float getEffectiveFactor()  const { return uiEffectiveFactor.load(); }
 
+    /* Dual-Input-Diagnose (nur atomare Reads): input_2 (Ref) und Modusstatus. */
+    float getRefF0()      const { return uiRefF0.load(); }
+    int   getRefNote()    const { return uiRefNote.load(); }
+    float getRefCents()   const { return uiRefCents.load(); }
+    int   getRefActive()  const { return uiRefActive.load(); }   /* belegt */
+    int   getRefVoiced()  const { return uiRefVoiced.load(); }   /* f0 gueltig */
+    int   getRefValid()   const { return uiRefValid.load(); }    /* Faktor aktiv */
+    int   getRefEver()    const { return uiRefEver.load(); }
+
     /* P6: Poly-Stimmen-Anzeige (nur atomare Reads). */
     int   getActiveVoices()     const { return uiActiveVoices.load(); }
     int   getVoiceNote(int v)   const { return uiVoiceNote[v].load(); }
@@ -103,7 +112,12 @@ private:
     bool  polyPrepared = false;
     float lastDetF0 = 0.0f;
     int   lastDetVoiced = 0;
-    bool  isPolyMode() const { return pitchSourceMode.load() == 2; }
+    bool  isPolyMode() const { return pitchSourceMode.load() == PL_SRC_MIDI_POLY; }
+
+    /* Start-Snap im REFERENCE-Modus: beim ersten gueltigen Referenzwert nach
+       einem Moduswechsel wird der Faktor ohne Glättung gesetzt (analog
+       Attack-Snap). Atomar, damit kein Locking im Audio-Pfad noetig ist. */
+    std::atomic<int> refSnapPending { 0 };
 
     /* P3/P4 Analyse-/MIDI-Pfad */
     PL_PitchDetector* detector = nullptr;
@@ -152,6 +166,15 @@ private:
     std::atomic<int>   uiLatency { 0 };
     std::atomic<int>   uiPlayedNote { -1 };
     std::atomic<float> uiEffectiveFactor { 1.0f };
+
+    /* Dual-Input-Diagnose (Ref-Zeile im Editor). */
+    std::atomic<float> uiRefF0 { 0.0f };
+    std::atomic<int>   uiRefNote { -1 };
+    std::atomic<float> uiRefCents { 0.0f };
+    std::atomic<int>   uiRefActive { 0 };
+    std::atomic<int>   uiRefVoiced { 0 };
+    std::atomic<int>   uiRefValid { 0 };
+    std::atomic<int>   uiRefEver { 0 };
 
     /* P6: Voice-Anzeige (nur atomare Reads im UI-Thread). */
     std::atomic<int> uiActiveVoices { 0 };
