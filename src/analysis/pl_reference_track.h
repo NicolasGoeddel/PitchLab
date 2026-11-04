@@ -26,8 +26,11 @@
 extern "C" {
 #endif
 
-/* Suchbereich/Plausibilitaet der f0-Werte (identisch zum Detektor). */
-#define PL_REF_F_MIN_HZ   ( 55.0f )
+/* Suchbereich/Plausibilitaet der f0-Werte (identisch zum Hauptdetektor:
+ * 25..1200 Hz, Zweipfad). Der frueher hier benutzte 55-Hz-Bereich verhinderte
+ * die Bassreferenz (E1 = 41,2 Hz); der Detektor selbst liefert seit dem
+ * Zweipfad bereits bis 25 Hz. */
+#define PL_REF_F_MIN_HZ   ( 25.0f )
 #define PL_REF_F_MAX_HZ   ( 1200.0f )
 
 /* Grenzen des Referenz-Faktors (identisch zu Codec/Engine). */
