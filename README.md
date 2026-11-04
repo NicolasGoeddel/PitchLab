@@ -5,11 +5,12 @@ Pitch-Shift-Engine (FFT-Phasen-Vocoder, Bernsee/SMB-Vorlage) als schlankes
 1–2-Kanal-Plugin bereitstellt. Es ist der Regressions- und Ausgangspunkt für
 die spätere Standalone-Version (siehe `../docs/standalone_pitch_plugin_spec.md`).
 
-**Version:** 0.11.0 (Release Candidate — über 1.0.0 entscheidet der Hörtest des
+**Version:** 0.12.0 (Release Candidate — über 1.0.0 entscheidet der Hörtest des
 Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 **Stand:** P0–P8 + Verhaltenskorrekturen (Attack-Snap, Stummschaltung,
 einstellbare Fixed-Referenznote) + Carrier-Level in allen Modi, Mono-Snap,
-Pitch-Wheel, vollständige UI-Parametrisierung, Detektion bis 25 Hz
+Pitch-Wheel, vollständige UI-Parametrisierung, Detektion bis 25 Hz,
+Quellmodus `Input 2` (`REFERENCE`) mit Referenzdetektor 25–1200 Hz
 
 ## Funktionsumfang
 

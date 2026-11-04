@@ -3,9 +3,9 @@ cmake_minimum_required(VERSION 3.22)
 # Eigenstaendiges Projekt. Bewusst NICHT in den SPARTA-Baum eingebunden
 # (kein add_subdirectory in ../CMakeLists.txt), damit der SPARTA-Build
 # unveraendert bleibt.
-# P8: Release-Version 0.11.0. 1.0.0 erst nach bestandenem Hoertest und
+# P8: Release-Version 0.12.0. 1.0.0 erst nach bestandenem Hoertest und
 # vollstaendiger Release-Checkliste (siehe docs/RELEASE.md).
-project(pitchlab VERSION 0.11.0 LANGUAGES C CXX)
+project(pitchlab VERSION 0.12.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)

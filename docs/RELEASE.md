@@ -1,16 +1,59 @@
 # PitchLab — Release-Vorbereitung (P8)
 
-**Datum:** 2026-11-03
-**Aktuelle Version:** **0.11.0** (Release Candidate)
+**Datum:** 2026-11-04
+**Aktuelle Version:** **0.12.0** (Release Candidate)
 **Zielversion:** 1.0.0 — **erst nach vollständiger Abnahme** (siehe Checkliste)
 **Referenz:** [`../docs/standalone_pitch_plugin_spec.md`](../../docs/standalone_pitch_plugin_spec.md) (Phase 7)
 
-> **Wichtig:** Diese Version ist **bewusst 0.11.0, nicht 1.0.0**. Über 1.0.0
+> **Wichtig:** Diese Version ist **bewusst 0.12.0, nicht 1.0.0**. Über 1.0.0
 > entscheidet der Hörtest des Nutzers sowie das Bestehen der unten stehenden
 > Abnahmekriterien. Die Versionsnummer wird an genau einer Stelle gepflegt
-> (`project(... VERSION ...)` in [`CMakeLists.txt`](../CMakeLists.txt:9)); sie
+> (`project(... VERSION ...)` in [`CMakeLists.txt`](../CMakeLists.txt:8)); sie
 > erscheint automatisch in `moduleinfo.json`, im LV2-`doap:revision`, in
 > `JucePlugin_VersionString` und damit in der UI-Versionszeile.
+
+## Änderungen 0.12.0
+
+Minor-Bump (0.11.0 → 0.12.0): Einführung des neuen Quellmodus **`REFERENCE`**
+(UI „Input 2"). Die Pitch-Shift-Algorithmik
+([`sparta_pitch_shift.c`](../src/dsp/sparta_pitch_shift.c),
+[`pitch_shifter_codec.c`](../src/dsp/pitch_shifter_codec.c)) bleibt
+**unangetastet**; der A/B-Null-Test bleibt bit-identisch und die **Audiolatenz
+ist unverändert** (Default 4224 Samples).
+
+1. **Neuer Quellmodus `Input 2` (`REFERENCE`).** Die Tonhöhe von `input_2`
+   (z. B. Bass) bestimmt den Faktor für `input_1` (z. B. Mikrofon/Gesang):
+   `Faktor = f0(input_2) / f0(input_1)`. Es ist **keine MIDI-Note nötig**, und
+   der Ausgang bleibt **hörbar** (kein Gate). Geht eine vorhandene Referenz
+   verloren, **hält** das Plugin den letzten gültigen Faktor (kein Sprung auf
+   1.0). Anliegende **MIDI-Noten werden in diesem Modus ignoriert**.
+2. **State-Migration.** Alte States mit `Follow Reference` laden künftig als
+   `pitchSource = REFERENCE` (in jedem vorherigen `pitchSource`). Die
+   `ReferenceSchema`-Migration bildet die alten Optionsnamen weiterhin ab
+   (`ABSOLUTE → Snap to Note`, `RELATIVE_INPUT → Follow Input`,
+   `FIXED_A4 → Fixed A4`).
+3. **Referenzdetektor 25–1200 Hz** (Bassbereich inkl. **E1 = 41 Hz**) mit
+   **Zweipfad-Logik** (kurzes Fenster N'=512 für Reaktion/Tonhöhen > 100 Hz,
+   langes Fenster N'=1024 für tiefe/unklare Frames). Die Plausibilitätsgrenze
+   wurde von 55 auf **25 Hz** gesenkt. Die **Audiolatenz bleibt unverändert**
+   (paralleler Analysepfad, 0 zusätzliche Samples).
+4. **UI:** vier Quellmodi (`FREE` / `Input 2` / `MIDI_MONO` / `MIDI_POLY`);
+   `pitchReference` wird bei `FREE`/`Input 2` **deaktiviert** (ausgegraut).
+   Neue Diagnosezeilen **`In 1:`** und **`Ref:`** zeigen die detektierten
+   Tonhöhen von `input_1` bzw. `input_2`.
+5. **Pitch-Wheel:** Die Prüfung ergab **keinen reproduzierbaren Fehler**. Die
+   Nachbildung der Kette Resolver → `PL_Bend` → Offset → Engine liefert
+   `MIDI_MONO` **439,9 Hz** (Tests) bzw. `MIDI_POLY` **440,0 Hz** (P1). Die
+   Beobachtung „keine Wirkung" erklärt sich durch `FREE` (Bend absichtlich
+   wirkungslos) bzw. fehlende gehaltene Note (Gate schließt). Keine
+   Codeänderung nötig — als **geprüft** dokumentiert.
+6. **Breaking-ish:** Die `pitchSource`-Indizes haben sich **verschoben** —
+   `FREE` = 0, **`REFERENCE` = 1**, `MIDI_MONO` = 2, `MIDI_POLY` = 3 (vorher
+   `MIDI_MONO`/`MIDI_POLY` = 1/2). `pitchReference` hat nur noch **drei** Werte
+   (`Snap to Note` 0, `Follow Input` 1, `Fixed A4` 2); die Option
+   `Follow Reference` ist entfallen (siehe State-Migration). Bestehende
+   Presets/Automationen, die `pitchSource`-Indizes fest verdrahtet haben,
+   müssen angepasst werden.
 
 ## Änderungen 0.11.0
 
@@ -128,7 +171,7 @@ Folgendes relevant:
 
 ---
 
-## 1. Release-Artefakte (Build 0.11.0, Produktion)
+## 1. Release-Artefakte (Build 0.12.0, Produktion)
 
 Build:
 ```sh

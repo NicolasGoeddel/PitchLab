@@ -1,7 +1,7 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-11-03
-**Aktuelle Version:** **0.11.0** (Release Candidate; Details siehe unten „Release 0.11.0“)
+**Datum:** 2026-11-04
+**Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Spezifikation:** `../docs/standalone_pitch_plugin_spec.md`
@@ -1469,3 +1469,35 @@ Punkt in `SIGNAL_PATHS.md` wurde korrigiert.
 REFERENCE-Semantik (Faktor 1.0 ohne Referenz, MIDI ignoriert); R8 erwartet
 `Fixed A4` auf Index 2. Die inhaltlichen Erwartungswerte der übrigen R-Tests
 bleiben unverändert.
+
+---
+
+## Release 0.12.0 — Quellmodus `REFERENCE` (Input 2)  ✅
+
+Version auf **0.12.0** gesetzt (Minor-Bump; 1.0.0 erst nach Hörtest + Abnahme).
+Dieser Release führt den neuen Quellmodus **`Input 2` (`REFERENCE`)** ein und
+erweitert den Referenzdetektor auf **25–1200 Hz**. Die Pitch-Shift-Algorithmik
+([`sparta_pitch_shift.c`](../src/dsp/sparta_pitch_shift.c)) bleibt unangetastet;
+der A/B-Null-Test bleibt bit-identisch, die Audiolatenz unverändert. Changelog
+und Details: [`RELEASE.md`](RELEASE.md) → „Änderungen 0.12.0“.
+
+### Kurzfassung
+
+1. **`REFERENCE`-Modus:** Tonhöhe folgt `input_2`, keine MIDI-Note nötig,
+   Ausgang bleibt hörbar; Referenzverlust hält den letzten Faktor; MIDI wird
+   ignoriert.
+2. **State-Migration:** alte States mit `Follow Reference` → `pitchSource = REFERENCE`.
+3. **Referenzdetektor 25–1200 Hz** (Bass, z. B. E1 = 41 Hz) mit Zweipfad-Logik;
+   Audiolatenz unverändert.
+4. **UI:** vier Quellmodi, `pitchReference` bei `FREE`/`Input 2` deaktiviert,
+   neue Diagnosezeilen `In 1:` und `Ref:`.
+5. **Pitch-Wheel:** geprüft, kein reproduzierbarer Fehler (M1 439,9 Hz / P1 440,0 Hz).
+6. **Breaking-ish:** `pitchSource`-Indizes verschoben (FREE 0, REFERENCE 1,
+   MIDI_MONO 2, MIDI_POLY 3); `pitchReference` nur noch 3 Werte.
+
+### Version & Artefakte (0.12.0)
+
+Version konsistent: `CMakeLists.txt` (`project VERSION 0.12.0`),
+`moduleinfo.json` (0.12.0), LV2 `doap:revision` (0.12.0), UI-Versionszeile
+(`JucePlugin_VersionString` → „Ver 0.12.0“). Konkrete Größen und SHA-256 der
+Artefakte stehen in [`../dist/SHA256SUMS`](../dist/SHA256SUMS).
