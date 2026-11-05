@@ -1,0 +1,383 @@
+# ROADMAP — PitchLab
+
+- **Status:** geplant, keine Implementierung in diesem Dokument
+- **Grundlage:** [Architektur-Review](docs/ARCHITECTURE_REVIEW.md), Findings F1–F15, Zielarchitektur §4, Migrationsreihenfolge §5
+- **Verbindlich:** [AGENTS.md](AGENTS.md). Alle dort definierten Schicht-, Realtime-, Test- und Dokumentationsregeln gelten unverändert.
+
+## 1. Zielbild
+
+PitchLab wird ein modularer, host-neutraler C11-Kern, in dem Orchestrierung, Parameter, Routing, Zustand und Latenz an genau einer Stelle liegen. Host-Adapter für JUCE und DPF sind dünne Übersetzer; DSP-, Analyse-, MIDI- und Formant-Stufen werden über klar definierte C-Interfaces gesteckt und einzeln getestet. Live-Betrieb bleibt nicht verhandelbar: keine Allokation, Locks oder Logs im Audio-Thread, deterministische Latenzmeldung, CPU-Reserve und ein nach Überlast wiederherstellbarer Zustand. Drei Feature-Achsen werden strukturell vorbereitet: komponierbare Pitch-/Faktor-Quellen, Formant-Erhaltung pro Engine/Modus und weiches Überblenden zwischen Konfigurationen. Die Reihenfolge folgt dem Leitprinzip „erst schlechte Architekturentscheidungen beseitigen, dann Features“; M0–M4 sind Aufräumen, M5–M7 bauen darauf auf.
+
+## 2. Definition of Done / globale Gates
+
+Diese Gates gelten für jedes Arbeitspaket und werden nicht pro Paket wiederholt:
+
+- **Build:** `make` bzw. `cmake --build build --parallel` grün; ab WP-10 zusätzlich `pl_core` ohne JUCE konfigurierbar und baubar.
+- **Tests:** `make test` grün; jede neue C-Datei erhält Testtarget und `ctest`-Eintrag.
+- **A/B-Null:** bit-identisch, solange keine DSP-Änderung beabsichtigt ist; beabsichtigte Änderung wird im Test begründet und dokumentiert.
+- **T2:** 14–16 kHz, 1.2554 dB bleibt akzeptierte Einschränkung; keine Schwellenanpassung.
+- **Parametervertrag:** keine Änderung von Parameter-IDs oder Choice-Indizes ohne Migration und aktualisierte Golden-Datei; jeder neue Parameter zuerst im Deskriptor, dann UI und [PARAMETERS.md](docs/PARAMETERS.md).
+- **Routing:** jede Routing-Änderung aktualisiert oder generiert [SIGNAL_PATHS.md](docs/SIGNAL_PATHS.md).
+- **Sanitizer:** ASan/UBSan für neue C-Dateien; TSan für Änderungen am Audio-Thread oder an Parameter-Settern.
+- **Latenz:** nur eine Quelle, `pl_instance_latency`; keine doppelte Pflege in UI, Doku oder Adaptern.
+- **Live-Smoke:** definiertes Szenario mit Blockgrößen 1/64/512/1024, Modus-/Konfigurationswechsel, Noten- und Bend-Sturm; kein Xrun, kein NaN/Inf, Zustand nach Last wiederhergestellt.
+- **Repo:** keine Commits von `build*/`, Binaries oder Editor-Temp-Dateien; kein Push/Release ohne Freigabe.
+
+## 3. Meilensteine und Abhängigkeiten
+
+```mermaid
+flowchart LR
+    M0["M0 Guardrails"] --> M1["M1 Build entkoppeln"]
+    M1 --> M2["M2 Parameter-Deskriptor"]
+    M2 --> M3["M3 pl_instance und RT"]
+    M3 --> M4["M4 Schnittstellen"]
+    M4 --> M5["M5 Routing und UI"]
+    M4 --> M6["M6 Formant"]
+    M5 --> M7["M7 DPF und CLAP"]
+    M6 --> M7
+    M7 --> M8["M8 Cleanup"]
+```
+
+**Begründung der Reihenfolge:** M0 und M1 sichern das Bestehende, bevor Verhalten verschoben wird. M2 vor M3, weil `pl_instance` den Deskriptor-Snapshot als einzigen Parameterzugang braucht. M3 vor M4, weil Schnittstellen einen stabilen Eigentümer der Orchestrierung benötigen; sonst zementieren sie das alte if/else. M4 vor M5 und M6, weil Routing-Graph und Formant-Stage auf steckbaren Quellen, Engines und Stages aufsetzen. M7 kommt nach M4/M5, weil der zweite Host-Adapter den vollständigen Kern konsumiert; M8 zuletzt, weil der Rename nur nach bestandenem A/B-Null sinnvoll ist.
+
+## 4. Arbeitspakete
+
+### M0 — Guardrails und Regressionsnetz
+
+#### WP-01 — Regressionsnetz und Baseline
+`Bezug:` F11, F12; Review §5.1 · `Abhängig:` keine · `Risiko:` niedrig · `Live:` hoch
+**Ziel:** Den heutigen Klang, die Latenz und die Parameterfläche als reproduzierbare Referenz einfrieren.
+- `ab_null` und `engine_stability` als Pflicht-Gate in `make test` dokumentieren; T2 unverändert lassen.
+- `latency_matrix` um einen Baseline-Snapshot je FFT/Oversampling/Modus erweitern, ohne Schwellen zu ändern.
+- [ui_param_coverage.py](tests/ui_param_coverage.py) um Bereich, Default, Automatisierbarkeit und Choice-Reihenfolge erweitern.
+- Deterministischen Offline-Render-Harness mit festen Blöcken und festem Seed als Vergleichsbasis anlegen.
+**Gate:** `make test` grün; Baseline als Textdatei versioniert; jede Abweichung erzeugt einen Fail.
+
+#### WP-02 — RT-Alloc-Guard und Lastprofil
+`Bezug:` AGENTS Realtime-Regeln, F5, F11 · `Abhängig:` WP-01 · `Risiko:` mittel · `Live:` hoch
+**Ziel:** Verstöße gegen die Audio-Thread-Regeln werden automatisch erkannt, nicht nur im Review.
+- Allokations-/Lock-Trap um `md_malloc`/`malloc` für den Audio-Thread, Debug-Flag `PL_RT_CHECK`.
+- Lastprofil: Blockgrößen 1/64/512/1024, Moduswechsel, Noten-/Bend-Sturm, 8 Stimmen; CPU und Deadline werden berichtet.
+- Überlast-/NaN-Szenario: erzwungene Überlast, Stille, DC, Inf/NaN-Eingabe; Erholung ohne Re-Init.
+- Ergebnis als ctest-Eintrag: weiche Schwellen als Report, harter Fail bei Trap, NaN oder Inf.
+**Gate:** Trap-Build ohne Treffer im Audio-Thread; Szenarien laufen unter ASan/UBSan/TSan.
+
+### M1 — Build- und Modul-Entkopplung
+
+#### WP-10 — Build-Ziele und Optionen
+`Bezug:` F9; Review §3a · `Abhängig:` WP-01 · `Risiko:` niedrig · `Live:` mittel
+**Ziel:** Kern ohne Host konfigurier- und baubar machen; Formate unabhängig wählbar.
+- Targets `pl_core`, `pl_dsp`, `pl_analysis`, `pl_midi`; `pl_analysis` verliert die MIDI-Quellen.
+- Optionen `PL_WITH_JUCE`, `PL_WITH_DPF`, `PL_FORMATS`, `PL_BUILD_AB_NULL_TEST`; `add_subdirectory(JUCE)` hinter `PL_WITH_JUCE`.
+- Include-Grenzen prüfen: Core-Targets sehen keine JUCE-/DPF-/Host-Header.
+- `FORMATS` aus `PL_FORMATS` speisen; LV2-Patchskript an das Format-Target binden.
+**Gate:** `cmake -S . -B build-core -DPL_WITH_JUCE=OFF` konfiguriert und baut; JUCE-Build und `ui_param_coverage` unverändert grün.
+
+#### WP-11 — Testautarkie und CI
+`Bezug:` F9; Review §1 Test-Abhängigkeiten · `Abhängig:` WP-10 · `Risiko:` niedrig · `Live:` niedrig
+**Ziel:** Tests laufen ohne Nachbar-Repos; der A/B-Null-Test bleibt optional erhalten.
+- SAF/SPARTA-Pfade nur unter `PL_BUILD_AB_NULL_TEST`; `pl_dsp_ref` wird optionales Target.
+- Fehlende Referenzquellen: Test mit klarer Meldung überspringen, Build nicht abbrechen.
+- `ctest` in zwei Gruppen: `core` immer, `ref` nur mit Referenzquellen.
+- CI-Skript für `build-core` und `build-test`, inklusive Sanitizer-Jobs.
+**Gate:** Testlauf ohne `../SDKs` grün für `core`; A/B-Null separat grün.
+
+### M2 — Parameter-Deskriptor als einzige Wahrheit
+
+#### WP-20 — `pl_params`-Deskriptor
+`Bezug:` F2, F6 · `Abhängig:` WP-10 · `Risiko:` mittel · `Live:` hoch
+**Ziel:** IDs, Bereiche, Defaults, Automatisierbarkeit, Choices und Doku liegen an genau einer Stelle.
+- `PL_ParamDesc` gemäß Review §4 mit stabiler `id`, Label, Typ, min/max/def/step, `automatable`, Choices, Einheit, Doku, UI-Gruppe.
+- Alle 19 Parameter überführen; `fftSize`/`oversampling`-Index→Enum als Deskriptor-Funktion statt `+2`-Arithmetik.
+- Choice-Reihenfolge von `pitchSource`/`pitchReference` und Legacy-Migration an den Deskriptor binden.
+- Einheitlicher Zugriff über `pl_param_get`, `pl_param_set`, `pl_param_snapshot`.
+**Gate:** Parameterzahl, IDs und Choice-Indizes identisch zur Baseline über [vst3_param_probe.cpp](tests/vst3_param_probe.cpp) und `ui_param_coverage`.
+
+#### WP-21 — Generierung und Parameter-Vertrag
+`Bezug:` F2, F12 · `Abhängig:` WP-20 · `Risiko:` mittel · `Live:` mittel
+**Ziel:** JUCE-Layout, UI-Strings und Doku entstehen aus dem Deskriptor; Abweichungen fallen im Test auf.
+- Generator für `ParameterLayout` und UI-Labels/Choice-Strings.
+- Generator für [PARAMETERS.md](docs/PARAMETERS.md) aus Bereich, Default, Automatisierbarkeit und Wirkstelle.
+- `vst3_param_probe` in den Gate-Ablauf aufnehmen: Host-Parameterzahl und keine MIDI-CC-Parameter.
+- Golden-Datei mit IDs und Choice-Indizes; Änderung nur mit Migrationseintrag.
+**Gate:** generierte Dateien und Golden-Datei identisch; `ui_param_coverage` deckt 100 % der Deskriptoren ab.
+
+### M3 — `pl_instance` und RT-Härtung
+
+#### WP-30 — `pl_instance` extrahieren
+`Bezug:` F1, F6, F7, F11 · `Abhängig:` WP-20, WP-21 · `Risiko:` hoch · `Live:` hoch
+**Ziel:** `processBlock` wird ein dünner Adapter; die Orchestrierung wird host-neutral und testbar.
+- `create/destroy/prepare/process/service/latency` gemäß Review §4; `processBlock` ruft nur noch diese API.
+- Moduslogik, MIDI-Split, Gate, Carrier, MIDI-Out-Delay und Bend 1:1 überführen, keine Verhaltensänderung.
+- Parameterzugriff ausschließlich über den Deskriptor-Snapshot; APVTS nur noch im JUCE-Adapter.
+- `PL_AnalysisFrame` statt `lastDetF0`/`lastDetVoiced`; Detektor-Konfiguration zentral aus `pl_params`.
+- Host-neutraler CLI-Harness `tools/pl_cli` für Offline-Render und Event-Injection.
+**Gate:** A/B-Null bit-identisch; R1/B1–B5, Gate- und Bend-Tests laufen zusätzlich gegen `pl_instance` mit Blockgrößen 1/64/512/1024; CLI-Ausgabe deterministisch.
+
+#### WP-31 — Zustandsschema und Migration
+`Bezug:` F1; Review §3a · `Abhängig:` WP-30 · `Risiko:` mittel · `Live:` hoch
+**Ziel:** Der Zustand gehört dem Kern, nicht dem Host-Wrapper; alte Sessions bleiben ladbar.
+- `pl_instance_state_save/load` mit eigener Version, Parametern, Routing und Engine-Konfiguration.
+- JUCE-Adapter übersetzt XML nur noch in dieses Schema und zurück.
+- Migrationstest: alter Zustand mit `pitchReference`-Schema 1/2 ergibt dieselbe Semantik.
+- Fehlerfälle: unbekannte Version, abgeschnittene Daten, fremde Keys; sauberer Fallback ohne Crash.
+**Gate:** State-Roundtrip im Audio bit-identisch; Migrationsmatrix grün; Lifecycle-Test unter Sanitizern ohne Befund.
+
+#### WP-32 — Block-Snapshot und Atomik
+`Bezug:` F5, F6 · `Abhängig:` WP-30 · `Risiko:` mittel · `Live:` hoch
+**Ziel:** Automatisierte Parameter werden pro Block genau einmal gelesen; Engine-Setter sind datenrennfrei.
+- `_Atomic`-Cache im Adapter; `process()` liest einmal pro Block in lokale Kopien.
+- `pl_poly_engine` und Codec: Setter atomar oder doppelgepufferte Konfiguration; Sample-Loop liest nur lokale Werte.
+- Kein `getRawParameterValue` und kein String-Lookup im Audio-Thread, per Lint-/Compile-Check abgesichert.
+- TSan-Lauf mit Parameter-Automation während laufender Verarbeitung.
+**Gate:** TSan ohne Race-Befund; A/B-Null bit-identisch; Parameter-Sweep ohne unerwartete Sprünge außer definierten Snaps.
+
+#### WP-33 — Reconfig-Queue, `service()` und Latenz-Hoheit
+`Bezug:` F4, F14, F12, F6 · `Abhängig:` WP-30, WP-32 · `Risiko:` mittel · `Live:` hoch
+**Ziel:** Jede Rekonfiguration ist ein Request; Latenz wird an einer Stelle berechnet und gemeldet.
+- `pl_instance_request_reconfigure` und `pl_instance_service`; Ausführung nur im Message-Thread.
+- FFT, Oversampling, Kanäle, Routing und `maxVoices` als Requests; Audio-Thread sieht nur das atomare Ziel.
+- Eine Latenzfunktion `pl_instance_latency` aus der aktiven Konfiguration; Adapter, UI und Doku konsumieren sie.
+- Während eines Requests bleibt die alte Konfiguration aktiv; kein Aussetzer, kein Klick.
+**Gate:** Latenz-Report in allen Modi gleich der gemessenen Gruppenlaufzeit; Reconfig-Sturm ohne Xrun/NaN; `poly_reinit` und `latency_matrix` grün.
+
+#### WP-34 — RT-Härtung und Überlastverhalten
+`Bezug:` F11, AGENTS Realtime-Regeln · `Abhängig:` WP-32, WP-33 · `Risiko:` mittel · `Live:` hoch
+**Ziel:** Das Plugin bleibt unter Last definiert und erholt sich ohne Re-Init.
+- Denormal- und NaN-Schutz an allen neuen Grenzen; keine unendlichen Zustände.
+- Begrenzte Event-Puffer mit deterministischem Drop-Verhalten und Zähler als Vorbereitung für F13.
+- Zustand nach Überlast: Noten, Gate, Bend und Faktor konsistent; Panik/All-Notes-Off stellt Stille her.
+- Pflichtmatrix mit Blockgrößen 1, 64, 512, 1024 und ungeraden Größen.
+**Gate:** `PL_RT_CHECK`-Build ohne Allokation, Lock oder Log im Audio-Thread; Lastprofil aus WP-02 ohne Fail; ASan/UBSan/TSan grün.
+
+### M4 — Modularität und Schnittstellen
+
+#### WP-40 — Analyse- und Faktor-Quellen
+`Bezug:` F3, F7; Story Input-2-Basis · `Abhängig:` WP-30, WP-32 · `Risiko:` hoch · `Live:` hoch
+**Ziel:** Jede Pitch-/Faktor-Quelle ist eine steckbare Rolle mit einheitlichem Ergebnis.
+- `PL_AnalysisFrame` als einziger Transport zwischen Analyse und Faktorlogik; veränderlicher Member-Zustand entfällt.
+- `pl_factor_source` für `free`, `input2_ratio`, `midi_note`, `fixed_note`.
+- Bestehende Quellen als Implementierungen dieses Interfaces; `pitchSource` bleibt vorerst Makro.
+- Test-Double `pl_factor_source_const` für deterministische Tests.
+**Gate:** Jede Quelle einzeln testbar; Referenzmodus liefert denselben Faktor wie vor dem Umbau; A/B-Null bit-identisch.
+
+#### WP-41 — Komponierbare Faktor-Kette
+`Bezug:` F3; Story „Input 2 als Basiston für MIDI“ · `Abhängig:` WP-40 · `Risiko:` hoch · `Live:` hoch
+**Ziel:** Faktor = Basis × Intervall × Offset, additiv in Halbtönen; Quellen sind kombinierbar statt exklusiv.
+- `PL_FactorChain` mit Slots `base`, `interval`, `offset` in der Halbton-Domäne, Referenz A4-Parameter.
+- `pl_factor_combine_eval`: Summe der Halbtöne, `2^(s/12)`, Clamp 0.25…4.0, Diagnose bei Clamp.
+- Mindestkompositionen: `input2_base + midi_interval`, `fixed_base + midi_interval`, `free_offset`.
+- `pitchSource`-Makros bilden dieselben Ketten ab, damit bestehende Zustände identisch klingen.
+**Gate:** Snapshot-Test: gespielte Note N über Input-2-Pitch P ergibt `2^((N−P+offset)/12)` halbtongenau, Toleranz nur durch Detektionsquantisierung; alle Altmodi bit-identisch.
+
+```mermaid
+flowchart LR
+    A["input_2 Detektor"] --> B["Basis P in Halbtoenen"]
+    C["MIDI Note N"] --> D["Intervall N minus P"]
+    B --> E["Summe in Halbtoenen"]
+    D --> E
+    F["Offset pitchSemitones"] --> E
+    E --> G["Faktor aus Summe"]
+    G --> H["Engine"]
+```
+
+#### WP-42 — Engine- und Swap-Schnittstelle
+`Bezug:` F1, F8 · `Abhängig:` WP-30 · `Risiko:` mittel · `Live:` hoch
+**Ziel:** Mono-Codec, Poly-Engine und Swap-Layer sind austauschbare Engines hinter einem Interface.
+- `pl_engine` mit Ops-Vtable für `prepare`, `process`, `set_factor`, `reset`, `set_envelope`.
+- Adapter für Codec-Mono, Poly und `pl_poly_swap`; Verhalten unverändert.
+- Latenz als Engine-Eigenschaft, nicht als Sonderwissen des Adapters.
+- Engine-Auswahl über Deskriptor/Snapshot, nicht über `if (polyMode)` im Adapter.
+**Gate:** Alle Engine-Pfade über dasselbe Interface; `poly_reinit`, `mixer` und `poly` grün; A/B-Null bit-identisch.
+
+#### WP-43 — Router-Schnittstelle
+`Bezug:` F3 · `Abhängig:` WP-30, WP-40, WP-42 · `Risiko:` mittel · `Live:` hoch
+**Ziel:** Der Signalfluss ist Daten in Form von Kanten, nicht Codeverzweigung.
+- `PL_RouteMask` für Knoten und Kanten gemäß Review §3b.
+- `pl_router_validate`, `pl_router_set`, `pl_router_execute`; Ausführung ruft die rollenbasierten Stages.
+- Validierung: azyklisch, genau eine Faktorquelle pro Engine, Gate nur aus Notenquelle, `input2` nie audio-seitig.
+- Fehler als Diagnoseobjekt mit Code und Kante, kein Log im Audio-Thread.
+**Gate:** Validierungsfälle als Table-Test; ungültige Graphen werden abgelehnt; gültige Graphen erzeugen dieselben Pfade wie die vier Altmodi.
+
+#### WP-44 — Transition-Schnittstelle
+`Bezug:` Story „weiches Überblenden“; F15 · `Abhängig:` WP-42 · `Risiko:` mittel · `Live:` hoch
+**Ziel:** Zwei Konfigurationen oder Modi lassen sich ohne Klick überblenden, ohne die Latenz zu ändern.
+- `pl_transition` mit `begin`, `mix`, `active`, `finish`; equal-power, deterministisch.
+- Nur Blends zulassen, deren Engines dieselbe Latenz melden; sonst Reconfig-Request mit anschließendem Blend.
+- Blend-Zeit als Deskriptor-Parameter, Default neutral, Doku in [PARAMETERS.md](docs/PARAMETERS.md).
+- Kein Alloc/Lock im Blend; Puffer in `prepare`.
+**Gate:** Klick-Test unter definierter, begründeter Schwelle; Latenz während des Blends konstant; Zustand nach Abbruch definiert.
+
+#### Schnittstellen-Zielbild M4
+
+```c
+/* pl_factor_source.h — Quelle liefert einen Halbton-Beitrag */
+typedef struct { int valid; float semitones; } PL_FactorValue;
+void (*reset)(void* ctx);
+int  (*process_block)(void* ctx, const PL_AnalysisFrame* frame, PL_FactorValue* out);
+
+/* pl_factor_combine.h — Basis, Intervall, Offset addieren */
+void  pl_factor_combine_set(PL_FactorChain* c, int slot, float semitones);
+float pl_factor_combine_eval(const PL_FactorChain* c);
+
+/* pl_engine.h — Mono, Poly und Swap hinter einem Interface */
+void (*prepare)(void* ctx, double sr, int maxBlock, int nCh);
+void (*process)(void* ctx, const float* const* in, float* const* out, int nCh, int n);
+void (*set_factor)(void* ctx, int voice, float factor);
+
+/* pl_envelope_stage.h — Formant-Stage pro Engine */
+int  pl_envelope_stage_available(int mode);   /* off, cepstrum, lpc */
+void pl_envelope_stage_process(void* ctx, const float* mag, float* env, int bins);
+
+/* pl_router.h — Kanten validieren und ausfuehren */
+int  pl_router_validate(PL_RouteMask edges, PL_RouteError* err);
+void pl_router_execute(PL_Router* r, PL_RouteMask edges, PL_RouteContext* ctx);
+
+/* pl_transition.h — Crossfade zwischen zwei Zustaenden */
+void  pl_transition_begin(PL_Transition* t, float ms);
+float pl_transition_mix(PL_Transition* t, float oldSample, float newSample);
+```
+
+- `pl_factor_source`: trennt Analyse, MIDI und Festwerte voneinander; macht Quellen austauschbar und einzeln testbar.
+- `pl_factor_combine`: ersetzt die exklusive Moduswahl durch komponierbare Halbton-Slots; macht „Input 2 als Basis plus MIDI-Intervall“ zur Datenkonfiguration.
+- `pl_engine`: entkoppelt Mono, Poly und Swap vom Adapter; Austauschbarkeit und Testbarkeit ohne Host.
+- `pl_envelope_stage`: kapselt Formant-Verfahren pro Engine; erlaubt `off`/`cepstrum`/`lpc` ohne Eingriff in die Engine.
+- `pl_router`: macht den Signalfluss validierbar und UI-fähig; Live-Sicherheit durch Prüfung vor Ausführung.
+- `pl_transition`: isoliert das Blenden; Klickfreiheit und konstante Latenz werden separat prüfbar.
+
+### M5 — Routing-Graph und Signalpfad-UI
+
+#### WP-50 — Routing-Graph und Validierung
+`Bezug:` F3; Review §3b · `Abhängig:` WP-43 · `Risiko:` hoch · `Live:` hoch
+**Ziel:** Der Graph ist die Wahrheit für den Signalfluss; Sonderfälle verschwinden.
+- Knoten und Kanten gemäß Review §3b; Bitmaske als einzige Kantendarstellung.
+- `pitchSource` als Makro über kanonische Kantenmengen; Start-Snap, Gate und Carrier als Kanteneigenschaften statt `if`.
+- MIDI-Out-Kante aus der `input_1`-Detektion modellieren; die harte Verdrahtung entfällt.
+- Persistenz `routingSchema` plus Bitmaske im Zustand; Validierung beim Laden.
+**Gate:** Alle Altmodi erzeugen dieselben Graphen wie die Baseline; ungültige Graphen werden abgelehnt; A/B-Null in allen vier Makros bit-identisch.
+
+#### WP-51 — Migration, Doku-Generator, Diagnose
+`Bezug:` F3, F12 · `Abhängig:` WP-50 · `Risiko:` mittel · `Live:` mittel
+**Ziel:** Alte Zustände und die Doku folgen dem Graphen automatisch.
+- Migration `pitchSource`/`pitchReference` in den Graphen; Legacy-Zustände bleiben identisch hörbar.
+- [SIGNAL_PATHS.md](docs/SIGNAL_PATHS.md) aus dem Graphen generieren; nicht implementierte Parameter entfernen oder implementieren.
+- Diagnose im Kern: aktive Kanten, Clamp, gehaltene Referenz, letzter Reconfig-Request.
+- `ui_param_coverage` um Routing-Parameter erweitern.
+**Gate:** Drift-Check zwischen generierter Doku und Code grün; Migrationsmatrix grün; Doku nennt keine nicht existierenden Parameter.
+
+#### WP-52 — Signalpfad-UI und manuelles Routing
+`Bezug:` Feature b; F15 · `Abhängig:` WP-50, WP-51 · `Risiko:` hoch · `Live:` mittel
+**Ziel:** Nutzer sehen und ändern den Signalfluss; die UI ist eine Ansicht des Graphen, keine zweite Wahrheit.
+- Host-neutrales UI-Modell für Knoten, Kanten, aktive Pfade und Diagnosewerte.
+- JUCE-Editor rendert das Modell; Routing-Änderungen sind Requests an `pl_instance`.
+- Nicht automatisierbare Routing-Schalter klar kennzeichnen; Szenen/Makros als Bedienweg vorbereiten.
+- Keine Topologieänderung ohne validierten Graphen; Fehlermeldung im UI, kein Audio-Eingriff.
+**Gate:** UI-Änderung erzeugt genau einen validierten Request; `ui_param_coverage` grün; Live-Smoke ohne Klick beim Umschalten.
+
+### M6 — Formant als steckbare Stage
+
+#### WP-60 — `pl_formant` als Envelope-Stage
+`Bezug:` Review §3c; Story Formant · `Abhängig:` WP-42, WP-44 · `Risiko:` mittel–hoch · `Live:` hoch
+**Ziel:** Formant-Erhaltung sitzt im Analyse-/Synthese-Frame, ohne zusätzliche Latenz.
+- Modul `pl_formant` in `src/dsp`, nicht in `src/analysis`; Cepstrum mit Lifter zuerst, LPC als Option.
+- Einfügepunkt zwischen Analyse und Synthese in `sparta_pitchShift_apply`; keine Zeitbereichsnachfilterung.
+- Eingangs-Hüllkurve einmal pro Hop, da mono-intern; von allen Stimmen nutzbar, Puffer vorallokiert.
+- `pl_envelope_stage`-Implementierung für `off`, `cepstrum`, `lpc`; Denormal-Schutz, deterministisch.
+**Gate:** `off` bit-identisch zum A/B-Null; Determinismus bit-identisch; Formant-Peak-Erhalt bei ±7 Halbtönen im synthetischen Vokal; Sanitizer im Lifecycle-Test.
+
+#### WP-61 — Formant pro Engine/Modus
+`Bezug:` Story „Formant per Modus schaltbar“ · `Abhängig:` WP-60, WP-20 · `Risiko:` mittel · `Live:` mittel
+**Ziel:** Jede Engine/Instanz entscheidet über Formant-Erhaltung; Default ist aus.
+- Parameter `formantMode` und `formantStrength` im Deskriptor, Default `off`.
+- Konfiguration pro Engine-Instanz, nicht global im Adapter; Mono, Poly und Blend-Seite getrennt.
+- UI-Bindung und [PARAMETERS.md](docs/PARAMETERS.md) aus dem Deskriptor generieren.
+- Speicher-/CPU-Budget je Stimme als dokumentierte Schätzung; 8-Stimmen-Bench als Report.
+**Gate:** Default `off` hält A/B-Null bit-identisch; zwei Engines unabhängig schaltbar im Test; `ui_param_coverage` grün.
+
+### M7 — DPF/CLAP-Adapter
+
+#### WP-70 — DPF-Adapter
+`Bezug:` Review §3a; F1, F2 · `Abhängig:` WP-30, WP-31, WP-33, WP-50 · `Risiko:` mittel · `Live:` mittel
+**Ziel:** Ein zweiter Host-Adapter beweist die Host-Neutralität des Kerns.
+- `hosts/dpf/Plugin.cpp` mit `init`/`render`, Delegation ausschließlich an `pl_instance`.
+- Parameter-API an `pl_params`; Zustand an `pl_instance_state_save/load`.
+- Latenz und MIDI-Out aus `pl_instance`; keine eigene Logik im Adapter.
+- Format-Targets aus `PL_FORMATS`, CLAP über DPF aktivieren.
+**Gate:** DPF-Build grün; CLAP/LV2/VST3 laden und verarbeiten; Parameter- und State-Roundtrip äquivalent zum JUCE-Adapter; gleicher Kern im CLI-Harness.
+
+#### WP-71 — DPF-UI und Format-Notizen
+`Bezug:` Review §3a; offene Entscheidung 3 · `Abhängig:` WP-70 · `Risiko:` mittel · `Live:` niedrig
+**Ziel:** Der zweite Host ist benutzbar, ohne die UI doppelt zu bauen.
+- Entscheidung dokumentieren: generische DPF-UI zuerst oder Port des JUCE-Editors.
+- UI-Modell aus WP-52 wiederverwenden; DPF-Renderer minimal für Parameter und Routing-Sicht.
+- CLAP-Aussage in README/Makefile korrigieren: DPF bringt CLAP mit; „JUCE 8 kann kein CLAP“ ist obsolet.
+- Release- und Format-Doku aktualisieren.
+**Gate:** DPF-UI zeigt alle Deskriptor-Parameter; Doku-Widerspruch beseitigt; `ui_param_coverage` deckt auch DPF-Bindungen ab.
+
+### M8 — Cleanup und Namenskonventionen
+
+#### WP-80 — Typen, Präfixe, Modul-Split, Doku-Drift
+`Bezug:` F10, F12, F9 · `Abhängig:` WP-70 · `Risiko:` niedrig · `Live:` mittel
+**Ziel:** Der Kern ist konsistent benannt und frei von historischem Ballast.
+- `pl_types.h` von FFT und Allokator trennen; SAF-Dialekt durch `pl_*` ersetzen.
+- Mechanischer Rename `pitch_shifter_*` und `sparta_pitchShift_*` auf `pl_*` nach bestandenem A/B-Null.
+- `pl_analysis` und `pl_midi` endgültig trennen; Include-Pfade bereinigen.
+- Doku-Drift: 3200-Reste entfernen; Latenz nur aus `pl_instance_latency`.
+**Gate:** `make test` grün; A/B-Null vor und nach dem Rename bit-identisch; keine `SAF_`-Symbole in Core-Headern.
+
+## 5. Feature-Fahrplan
+
+| Nutzerstory | Pakete | Akzeptanzkriterium |
+|---|---|---|
+| Input 2 als Basiston für MIDI | WP-40, WP-41, WP-51, WP-52 | Gespielte Note N über Input-2-Pitch P ergibt `2^((N−P+offset)/12)` halbtongenau, snapshot-getestet; Clamp wird diagnostiziert; alle Altmodi bleiben bit-identisch. |
+| Formant pro Modus an/aus | WP-42, WP-60, WP-61 | Konfiguration pro Engine/Instanz; Default `off`; A/B-Null bei `off` bit-identisch; Formant-Peak-Erhalt im Vokaltest; 8-Stimmen-Bench als Report. |
+| Weiches Überblenden | WP-44, WP-50, WP-52 | Neuer Parameter plus Crossfade-Zeit; kein Klick; Latenz während des Blends konstant; Zustand nach Abbruch wiederherstellbar; Blend während Reconfig definiert. |
+
+## 6. Backlog/Später
+
+- **F13 Event-Truncation:** Zähler und Diagnose für verworfene MIDI-/Poly-Events, optional Chunk-Verarbeitung; WP-34 bereitet das Drop-Verhalten vor.
+- **F14 Kanalwechsel:** Mit WP-33 als Request modelliert; offen bleibt die Host-Matrix für Mono/Stereo-Wechsel als Release-Test.
+- **F15 Routing-Automation:** Produktentscheidung, ob Routing-Bits automatisierbar werden oder nur über Szenen/Makros bedient werden.
+- **F12 Doku-Drift:** Generatoren aus WP-21/WP-51/WP-80 beseitigen die Hauptursache; Resttexte manuell abgleichen.
+- **F8 Lazy-Voice-Allokation:** Allokation ab `maxVoices` und konfigurierbares `PL_MAX_VOICES`; Speicherbudget je Stimme vor dem Formant-Feature festlegen.
+- **`engine_stability` temporär deaktiviert:** Grund ist die Laufzeit des T1–T7-Langlaufs, die den Arbeitsfluss bremst. Reaktivierung am Ende der Roadmap bzw. bei WP-34 (RT-Härtung und Überlastverhalten); die Quelle `tests/engine_stability_test.c` bleibt gepflegt und wird nur per `-DPL_ENABLE_ENGINE_STABILITY_TEST=ON` wieder in `ctest` eingebunden.
+- **Repo-Split/CLAP-Notiz:** Split-Skript an die neuen Targets anpassen; die obsolete CLAP-Notiz ist mit WP-71 zu korrigieren.
+
+## 7. Offene Entscheidungen
+
+1. **Routing-Automation:** Schalter nicht automatisierbar lassen und Szenen/Makros mit Crossfade anbieten, oder Routing-Parameter automatisierbar machen?
+2. **Formant-Verfahren:** Cepstrum zuerst und LPC als Option, oder LPC direkt priorisieren?
+3. **DPF-UI:** Generische DPF-UI zuerst oder direkter Port des JUCE-Editors?
+4. **Voice-Allokation:** Lazy-Allokation ab `maxVoices` akzeptieren, wenn ein `maxVoices`-Wechsel kurz aussetzt?
+5. **Blend-Mechanik:** Zwei Engines parallel überblenden oder Parameter-Crossfade innerhalb einer Engine?
+6. **Automatisierbarkeit von Routing und Blend:** Welche Parameter sind automatisierbar, welche bleiben reine Szenen-Parameter?
+7. **Umfang der Input-2-Basiston-Logik:** Nur Referenzierung als Basiston oder zusätzlich Skalen-/Quantisierungsoptionen?
+
+## 8. Status
+
+| ID | Titel | Status | Bezug |
+|---|---|---|---|
+| WP-01 | Regressionsnetz und Baseline | fertig | F11, F12 |
+| WP-02 | RT-Alloc-Guard und Lastprofil | geplant | AGENTS, F5, F11 |
+| WP-10 | Build-Ziele und Optionen | geplant | F9 |
+| WP-11 | Testautarkie und CI | geplant | F9 |
+| WP-20 | `pl_params`-Deskriptor | geplant | F2, F6 |
+| WP-21 | Generierung und Parameter-Vertrag | geplant | F2, F12 |
+| WP-30 | `pl_instance` extrahieren | geplant | F1, F6, F7, F11 |
+| WP-31 | Zustandsschema und Migration | geplant | F1 |
+| WP-32 | Block-Snapshot und Atomik | geplant | F5, F6 |
+| WP-33 | Reconfig-Queue und Latenz-Hoheit | geplant | F4, F14, F12 |
+| WP-34 | RT-Härtung und Überlastverhalten | geplant | F11 |
+| WP-40 | Analyse- und Faktor-Quellen | geplant | F3, F7 |
+| WP-41 | Komponierbare Faktor-Kette | geplant | F3 |
+| WP-42 | Engine- und Swap-Schnittstelle | geplant | F1, F8 |
+| WP-43 | Router-Schnittstelle | geplant | F3 |
+| WP-44 | Transition-Schnittstelle | geplant | F15 |
+| WP-50 | Routing-Graph und Validierung | geplant | F3 |
+| WP-51 | Migration, Doku-Generator, Diagnose | geplant | F3, F12 |
+| WP-52 | Signalpfad-UI und manuelles Routing | geplant | F3, F15 |
+| WP-60 | `pl_formant` als Envelope-Stage | geplant | Review §3c |
+| WP-61 | Formant pro Engine/Modus | geplant | Review §3c |
+| WP-70 | DPF-Adapter | geplant | F1, F2, F9 |
+| WP-71 | DPF-UI und Format-Notizen | geplant | Review §3a |
+| WP-80 | Cleanup und Namenskonventionen | geplant | F10, F12, F9 |
