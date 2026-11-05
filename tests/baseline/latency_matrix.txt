@@ -1,0 +1,41 @@
+# PitchLab Latenz-Baseline (Golden) - gemeldete Latenz in Samples
+# Formatversion: 1
+# Erzeugt von tests/latency_matrix_test.c, SR=48000, Frame=128.
+# Regenerieren (explizit): PL_UPDATE_BASELINES=1 ./pl_latency_matrix_test
+# Format: eine Zeile je Fall: fft=<n> ovs=<n> mode=<NAME> latency=<samples>
+#
+# Nicht enthalten: die Kanalvariante (mono/stereo). Grund: die
+# gemeldete Latenz ist kanalunabhaengig (identisch fuer 1 und 2
+# Kanaele); eine Kanal-Dimension waere nur eine Duplizierung.
+#
+# Hinweis MIDI_POLY: fft/ovs wirken im Poly-Pfad nicht auf die
+# gemeldete Latenz (Engine fest 4096/4); die Zeilen sind daher
+# identisch, bleiben aber aufgenommen, weil der Test diese
+# Kombinationen ausweist.
+#
+# Quelle der Werte: pitch_shifter_getProcessingDelay (FREE/MIDI_MONO)
+# bzw. pl_poly_engine_get_latency (MIDI_POLY) - exakt wie im Test.
+fft=1024 ovs=4 mode=FREE latency=1152
+fft=1024 ovs=4 mode=MIDI_MONO latency=1152
+fft=1024 ovs=4 mode=MIDI_POLY latency=4224
+fft=1024 ovs=8 mode=FREE latency=1152
+fft=1024 ovs=8 mode=MIDI_MONO latency=1152
+fft=1024 ovs=8 mode=MIDI_POLY latency=4224
+fft=2048 ovs=4 mode=FREE latency=2176
+fft=2048 ovs=4 mode=MIDI_MONO latency=2176
+fft=2048 ovs=4 mode=MIDI_POLY latency=4224
+fft=2048 ovs=8 mode=FREE latency=2176
+fft=2048 ovs=8 mode=MIDI_MONO latency=2176
+fft=2048 ovs=8 mode=MIDI_POLY latency=4224
+fft=4096 ovs=4 mode=FREE latency=4224
+fft=4096 ovs=4 mode=MIDI_MONO latency=4224
+fft=4096 ovs=4 mode=MIDI_POLY latency=4224
+fft=4096 ovs=8 mode=FREE latency=4224
+fft=4096 ovs=8 mode=MIDI_MONO latency=4224
+fft=4096 ovs=8 mode=MIDI_POLY latency=4224
+fft=8192 ovs=4 mode=FREE latency=8320
+fft=8192 ovs=4 mode=MIDI_MONO latency=8320
+fft=8192 ovs=4 mode=MIDI_POLY latency=4224
+fft=8192 ovs=8 mode=FREE latency=8320
+fft=8192 ovs=8 mode=MIDI_MONO latency=8320
+fft=8192 ovs=8 mode=MIDI_POLY latency=4224

@@ -35,6 +35,26 @@
 #define FRAME         ( 128 )    /* Codec-/Poly-Frameblock */
 #define MEAS_BLOCK    ( 64 )     /* Host-Block fuer die Messung */
 
+/* Anzahl der Matrix-Achsen (ohne Kanal; siehe Dateikopf der Golden-Datei). */
+#define N_FFT_OPTS    ( 4 )
+#define N_OVS_OPTS    ( 2 )
+#define N_MODES       ( 3 )
+#define N_CASES       ( N_FFT_OPTS * N_OVS_OPTS * N_MODES )
+
+/* Version der Golden-Datei. Bei Format-/Semantikaenderung erhoehen. */
+#define PL_BASELINE_FORMAT_VERSION ( 1 )
+
+/* Pfad der Golden-Datei; im CMake-Build absolut vorgegeben. Der Fallback
+ * dient nur einem manuellen Compile ausserhalb von CMake. */
+#ifndef PL_LATENCY_BASELINE
+#define PL_LATENCY_BASELINE "tests/baseline/latency_matrix.txt"
+#endif
+
+static const int         k_ffts[N_FFT_OPTS]   = { 1024, 2048, 4096, 8192 };
+static const int         k_osamps[N_OVS_OPTS] = { 4, 8 };
+static const char* const k_modenames[N_MODES] = { "FREE", "MIDI_MONO",
+                                                  "MIDI_POLY" };
+
 static int g_fail = 0;
 static void check(int cond, const char* name, const char* detail);
 
@@ -452,31 +472,214 @@ static void check(int cond, const char* name, const char* detail)
         g_fail++;
 }
 
+/* ------------------------------------------------------------------ */
+/*         Golden-Baseline der gemeldeten Latenz (WP-01)              */
+/* ------------------------------------------------------------------ */
+
+static int case_index(int fi, int oi, int mi)
+{
+    return (fi * N_OVS_OPTS + oi) * N_MODES + mi;
+}
+
+static int mode_index(const char* name)
+{
+    int i;
+    for (i = 0; i < N_MODES; i++)
+        if (strcmp(name, k_modenames[i]) == 0)
+            return i;
+    return -1;
+}
+
+/* Datei kann per Umgebungsvariable ueberschrieben werden (z. B. fuer einen
+ * Vergleichslauf in ein temporaeres Verzeichnis). */
+static const char* baseline_path(void)
+{
+    const char* env = getenv("PL_LATENCY_BASELINE");
+    return (env != NULL && env[0] != '\0') ? env : PL_LATENCY_BASELINE;
+}
+
+/* Schreibt die Golden-Datei. Nur ueber PL_UPDATE_BASELINES=1 aufrufen. */
+static int write_baseline(const char* path, const int* reported)
+{
+    FILE* f = fopen(path, "w");
+    int fi, oi, mi;
+    int ok;
+
+    if (f == NULL) {
+        printf("[FAIL] L1-Baseline: kann nicht schreiben: %s\n", path);
+        return 1;
+    }
+
+    fprintf(f, "# PitchLab Latenz-Baseline (Golden) - gemeldete Latenz in Samples\n");
+    fprintf(f, "# Formatversion: %d\n", PL_BASELINE_FORMAT_VERSION);
+    fprintf(f, "# Erzeugt von tests/latency_matrix_test.c, SR=%d, Frame=%d.\n",
+            SR, FRAME);
+    fprintf(f, "# Regenerieren (explizit): PL_UPDATE_BASELINES=1 ./pl_latency_matrix_test\n");
+    fprintf(f, "# Format: eine Zeile je Fall: fft=<n> ovs=<n> mode=<NAME> latency=<samples>\n");
+    fprintf(f, "#\n");
+    fprintf(f, "# Nicht enthalten: die Kanalvariante (mono/stereo). Grund: die\n");
+    fprintf(f, "# gemeldete Latenz ist kanalunabhaengig (identisch fuer 1 und 2\n");
+    fprintf(f, "# Kanaele); eine Kanal-Dimension waere nur eine Duplizierung.\n");
+    fprintf(f, "#\n");
+    fprintf(f, "# Hinweis MIDI_POLY: fft/ovs wirken im Poly-Pfad nicht auf die\n");
+    fprintf(f, "# gemeldete Latenz (Engine fest 4096/4); die Zeilen sind daher\n");
+    fprintf(f, "# identisch, bleiben aber aufgenommen, weil der Test diese\n");
+    fprintf(f, "# Kombinationen ausweist.\n");
+    fprintf(f, "#\n");
+    fprintf(f, "# Quelle der Werte: pitch_shifter_getProcessingDelay (FREE/MIDI_MONO)\n");
+    fprintf(f, "# bzw. pl_poly_engine_get_latency (MIDI_POLY) - exakt wie im Test.\n");
+
+    for (fi = 0; fi < N_FFT_OPTS; fi++)
+        for (oi = 0; oi < N_OVS_OPTS; oi++)
+            for (mi = 0; mi < N_MODES; mi++)
+                fprintf(f, "fft=%d ovs=%d mode=%s latency=%d\n",
+                        k_ffts[fi], k_osamps[oi], k_modenames[mi],
+                        reported[case_index(fi, oi, mi)]);
+
+    ok = (fclose(f) == 0);
+    printf("[INFO] L1-Baseline neu geschrieben: %s (%d Faelle)\n",
+           path, N_CASES);
+    return ok ? 0 : 1;
+}
+
+typedef struct {
+    int fft;
+    int ovs;
+    int mode;
+    int latency;
+    int used;
+} BaselineEntry;
+
+/* Liest die Golden-Datei. Rueckgabe: Anzahl Eintraege oder -1 bei Fehler. */
+static int load_baseline(const char* path, BaselineEntry* entries, int max)
+{
+    FILE* f = fopen(path, "r");
+    char line[256];
+    int n = 0;
+
+    if (f == NULL)
+        return -1;
+
+    while (fgets(line, sizeof(line), f) != NULL) {
+        int fft, ovs, lat;
+        char mode[32];
+
+        if (line[0] == '#' || line[0] == '\n' || line[0] == '\r')
+            continue;
+        if (sscanf(line, "fft=%d ovs=%d mode=%31s latency=%d",
+                   &fft, &ovs, mode, &lat) == 4) {
+            if (n < max) {
+                entries[n].fft = fft;
+                entries[n].ovs = ovs;
+                entries[n].mode = mode_index(mode);
+                entries[n].latency = lat;
+                entries[n].used = 0;
+                n++;
+            }
+        }
+    }
+    fclose(f);
+    return n;
+}
+
+/* Vergleicht die im Lauf ermittelten Werte mit der Golden-Datei. */
+static void verify_baseline(const char* path, const int* reported)
+{
+    BaselineEntry exp[N_CASES];
+    const int n = load_baseline(path, exp, N_CASES);
+    int fails = 0;
+    int i, j;
+
+    if (n < 0) {
+        char det[256];
+        snprintf(det, sizeof(det),
+                 "Golden-Datei nicht lesbar: %s (Regenerieren mit "
+                 "PL_UPDATE_BASELINES=1)", path);
+        check(0, "L1-Baseline vorhanden", det);
+        return;
+    }
+
+    for (i = 0; i < N_CASES; i++) {
+        const int fi = i / (N_OVS_OPTS * N_MODES);
+        const int rem = i % (N_OVS_OPTS * N_MODES);
+        const int oi = rem / N_MODES;
+        const int mi = rem % N_MODES;
+        char label[96];
+        int found = -1;
+
+        snprintf(label, sizeof(label), "fft=%d ovs=%d mode=%s",
+                 k_ffts[fi], k_osamps[oi], k_modenames[mi]);
+
+        for (j = 0; j < n; j++) {
+            if (!exp[j].used && exp[j].fft == k_ffts[fi]
+                && exp[j].ovs == k_osamps[oi] && exp[j].mode == mi) {
+                found = j;
+                break;
+            }
+        }
+
+        if (found < 0) {
+            char det[192];
+            snprintf(det, sizeof(det),
+                     "Fall %s fehlt in %s", label, path);
+            check(0, "L1-Baseline Latenz", det);
+            fails++;
+        } else {
+            exp[found].used = 1;
+            if (exp[found].latency != reported[i]) {
+                char det[192];
+                snprintf(det, sizeof(det),
+                         "Fall %s: erwartet %d, gefunden %d",
+                         label, exp[found].latency, reported[i]);
+                check(0, "L1-Baseline Latenz", det);
+                fails++;
+            }
+        }
+    }
+
+    for (j = 0; j < n; j++) {
+        if (!exp[j].used) {
+            char det[192];
+            snprintf(det, sizeof(det),
+                     "Baseline-Eintrag fft=%d ovs=%d mode=%s hat keinen Testfall",
+                     exp[j].fft, exp[j].ovs,
+                     (exp[j].mode >= 0) ? k_modenames[exp[j].mode] : "?");
+            check(0, "L1-Baseline Latenz", det);
+            fails++;
+        }
+    }
+
+    if (fails == 0)
+        check(1, "L1-Baseline Latenz", "alle Faelle wie Golden");
+}
+
 int main(void)
 {
-    static const int ffts[]   = { 1024, 2048, 4096, 8192 };
-    static const int osamps[] = { 4, 8 };
-    static const int modes[3] = { 0, 1, 2 }; /* FREE, MIDI_MONO, MIDI_POLY */
-    static const char* modenames[3] = { "FREE", "MIDI_MONO", "MIDI_POLY" };
     int fi, oi, mi, ch;
     int l1_fail = 0;
+    /* Gemeldete Latenz je Fall (Golden-Referenz), einmal pro (fft,ovs,mode). */
+    int reported_cases[N_CASES];
+    int i;
+
+    for (i = 0; i < N_CASES; i++)
+        reported_cases[i] = -1;
 
     printf("PitchLab Latenz-Matrix (L1), SR=%d, Frame=%d\n", SR, FRAME);
     printf("%-9s %-3s %-5s %-4s | %10s %10s %8s | %s\n",
            "FFT", "os", "mode", "ch", "reported", "actual", "diff", "centroid");
     printf("------------------------------------------------------------------------------------\n");
 
-    for (fi = 0; fi < 4; fi++) {
-        for (oi = 0; oi < 2; oi++) {
-            for (mi = 0; mi < 3; mi++) {
+    for (fi = 0; fi < N_FFT_OPTS; fi++) {
+        for (oi = 0; oi < N_OVS_OPTS; oi++) {
+            for (mi = 0; mi < N_MODES; mi++) {
                 for (ch = 1; ch <= 2; ch++) {
-                    int fft = ffts[fi];
-                    int osamp = osamps[oi];
+                    int fft = k_ffts[fi];
+                    int osamp = k_osamps[oi];
                     long actual;
                     int reported;
                     char label[96];
 
-                    if (modes[mi] == 2) {
+                    if (mi == 2) {
                         /* Poly-Engine: FFT/Oversampling sind fest (4096/4).
                          * Die Matrix-Zeile wird trotzdem fuer jede FFT-Option
                          * ausgewiesen, weil der fftSize-Parameter im Poly-Pfad
@@ -491,9 +694,11 @@ int main(void)
                         free(aL);
                         snprintf(label, sizeof(label),
                                  "%-9d %-3d %-9s %-2d | %10d %10ld %8ld | %8.1f",
-                                 fft, osamp, modenames[mi], ch, reported, actual,
+                                 fft, osamp, k_modenames[mi], ch, reported, actual,
                                  (long)reported - actual, centroid);
                         printf("%s\n", label);
+                        if (ch == 1)
+                            reported_cases[case_index(fi, oi, mi)] = reported;
                         if (reported != actual) l1_fail++;
                     } else {
                         const float* oL;
@@ -507,9 +712,11 @@ int main(void)
                         free(aL); free(aR);
                         snprintf(label, sizeof(label),
                                  "%-9d %-3d %-9s %-2d | %10d %10ld %8ld | %8.1f",
-                                 fft, osamp, modenames[mi], ch, reported, actual,
+                                 fft, osamp, k_modenames[mi], ch, reported, actual,
                                  (long)reported - actual, centroid);
                         printf("%s\n", label);
+                        if (ch == 1)
+                            reported_cases[case_index(fi, oi, mi)] = reported;
                         if (reported != actual) l1_fail++;
                     }
                 }
@@ -519,13 +726,28 @@ int main(void)
 
     printf("------------------------------------------------------------------------------------\n");
 
+    /* Golden-Vergleich der gemeldeten Latenz (Ergaenzung, kein Ersatz der
+       bestehenden L1-Assertion). Regenerierung nur explizit ueber
+       PL_UPDATE_BASELINES=1; im ctest-Lauf ist die Variable nicht gesetzt. */
+    {
+        const char* path = baseline_path();
+        const char* upd = getenv("PL_UPDATE_BASELINES");
+        if (upd != NULL && strcmp(upd, "1") == 0) {
+            if (write_baseline(path, reported_cases) != 0)
+                check(0, "L1-Baseline Regenerierung",
+                      "Datei konnte nicht geschrieben werden");
+        } else {
+            verify_baseline(path, reported_cases);
+        }
+    }
+
     /* Original-SPARTA-Engine: gemeldet (Original-Formel) vs. tatsaechlich. */
     printf("\nOriginal-SPARTA-Engine (gemeldet = %d+FFT-FFT/osamp, tatsaechlich gemessen):\n", FRAME);
     printf("%-9s %-3s | %10s %10s %8s\n", "FFT", "os", "reported", "actual", "diff");
-    for (fi = 0; fi < 4; fi++) {
-        for (oi = 0; oi < 2; oi++) {
-            int fft = ffts[fi];
-            int osamp = osamps[oi];
+    for (fi = 0; fi < N_FFT_OPTS; fi++) {
+        for (oi = 0; oi < N_OVS_OPTS; oi++) {
+            int fft = k_ffts[fi];
+            int osamp = k_osamps[oi];
             int rep = FRAME + fft - fft / osamp;
             long act = ref_onset(fft, osamp, 1);
             printf("%-9d %-3d | %10d %10ld %8ld\n",

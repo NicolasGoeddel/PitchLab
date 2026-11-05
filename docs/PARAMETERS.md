@@ -199,13 +199,14 @@ Der Dry-Zweig läuft über einen Ringpuffer im Poly-Engine. Er wird mit dem
 Feedback/Loop bei In-Place-Verarbeitung) und um die **tatsächliche
 Wet-Gruppenlaufzeit** verzögert, damit Dry und Wet phasenrichtig stehen.
 
-> **Hinweis Latenz-Audit:** Die *gemeldete* Latenz (`getProcessingDelay` bzw.
-> `pl_poly_engine_get_latency`) ist **3200** (128 + 4096 − 4096/4). Die
-> *tatsächliche* Gruppenlaufzeit von Codec- und Poly-Pfad beträgt jedoch
-> **4224** (= 128 + 4096): Die Formel unterschlägt `stepSize` (= FFT/osamp).
-> Der Dry-Ring ist daher auf die tatsächlichen **4224** dimensioniert (X1/X3);
-> die gemeldeten 3200 bleiben als Regressions-/Meldewert unverändert
-> (Latenz-Audit bleibt offen).
+> **Hinweis Latenz (Stand WP-01):** Die *gemeldete* Latenz
+> (`pitch_shifter_getProcessingDelay` bzw. `pl_poly_engine_get_latency`) ist
+> die *tatsächliche* Gruppenlaufzeit **FRAME + FFT** (osamp-unabhängig):
+> 1024 → 1152, 2048 → 2176, 4096 → 4224, 8192 → 8320. Die frühere Formel
+> „FRAME + FFT − FFT/osamp“ (Default 3200) unterschlug `stepSize` und ist
+> ersetzt. Der Dry-Ring ist auf dieselbe Laufzeit dimensioniert (X1/X3).
+> Golden-Referenz:
+> [`tests/baseline/latency_matrix.txt`](../tests/baseline/latency_matrix.txt).
 
 ---
 
@@ -553,3 +554,46 @@ Alle 19 registrierten Parameter sind im Editor gebunden (Abschnitte „Pitch",
 
 `fixedReferenceNote` erscheint als Notenname mit Nummer (z. B. `C3 (48)`),
 Default `A4 (69)`; der ComboBox-Index entspricht direkt der MIDI-Note (0…127).
+
+---
+
+## 9. Parameter-Referenz (maschinenlesbar, Code-Wahrheit)
+
+Diese Tabelle ist die verbindliche, maschinenlesbare Beschreibung der in
+`createParameterLayout()` registrierten Parameter. Bis WP-20 (zentraler
+`pl_params`-Deskriptor) ist **der Code die Wahrheit**; diese Tabelle wird
+daraus abgeleitet und darf ihm nicht widersprechen.
+`tests/ui_param_coverage.py` prüft Bereich, Schrittweite, Default,
+Automatisierbarkeit und Choice-Reihenfolge gegen Code **und** Editor und meldet
+jede Abweichung mit Datei, Parameter-ID, Feld und erwartetem/gefundenem Wert.
+
+Spalten: `Bereich` als `min … max`, `Schritt` als Zahl, `-` = nicht zutreffend.
+`Default` ist bei `choice` der Name des Eintrags, bei `bool` `true`/`false`.
+`Automatisierbar` bezieht sich auf `withAutomatable(false)` im Code.
+`Choices` listet die Reihenfolge der Choice-Strings (identisch zu den
+UI-Strings aus `PluginEditor.cpp`). Der Bypass-Parameter wird von JUCE/VST3
+automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
+
+<!-- PL_PARAM_TABLE_BEGIN -->
+| ID | Typ | Bereich | Schritt | Default | Automatisierbar | Choices |
+|---|---|---|---|---|---|---|
+| `pitchSemitones` | float | -24.0 … 24.0 | 0.01 | 0.0 | ja | - |
+| `fftSize` | choice | - | - | 4096 | nein | 1024, 2048, 4096, 8192 |
+| `oversampling` | choice | - | - | 4 | nein | 4, 8 |
+| `a4` | float | 400.0 … 480.0 | 0.1 | 440.0 | nein | - |
+| `fixedReferenceNote` | int | 0 … 127 | 1 | 69 | nein | - |
+| `confidenceGate` | float | 0.0 … 1.0 | 0.01 | 0.7 | nein | - |
+| `pitchThreshold` | float | 0.05 … 0.5 | 0.001 | 0.15 | nein | - |
+| `midiOutEnabled` | bool | - | - | true | ja | - |
+| `bendRange` | int | 1 … 24 | 1 | 2 | nein | - |
+| `pitchSource` | choice | - | - | FREE | nein | FREE, Input 2, MIDI_MONO, MIDI_POLY |
+| `pitchReference` | choice | - | - | Snap to Note | nein | Snap to Note, Follow Input, Fixed A4 |
+| `glideMs` | float | 0.0 … 300.0 | 1.0 | 80.0 | ja | - |
+| `maxVoices` | int | 1 … 8 | 1 | 4 | nein | - |
+| `voiceMix` | choice | - | - | SUM_1_OVER_N | nein | SUM_1_OVER_N, SUM_1_OVER_SQRT_N, AUTO_AGC |
+| `dryWet` | float | 0.0 … 100.0 | 0.1 | 100.0 | ja | - |
+| `spread` | float | 0.0 … 100.0 | 0.1 | 35.0 | ja | - |
+| `carrierLevel` | float | -60.0 … 12.0 | 0.1 | 0.0 | ja | - |
+| `velocityFloor` | float | -90.0 … -12.0 | 0.1 | -48.0 | ja | - |
+| `velocityCeiling` | float | -30.0 … 0.0 | 0.1 | -6.0 | ja | - |
+<!-- PL_PARAM_TABLE_END -->

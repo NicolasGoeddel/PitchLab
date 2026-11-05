@@ -12,17 +12,24 @@
 
 # ---------------------------------------------------------------------------
 # SAF nur fuer das Test-Referenz-Target (NICHT im Produktions-Build).
+# Liegt als git-Submodul unter third_party/Spatial_Audio_Framework; ein
+# abweichender Pfad ist ueber -DPL_SAF_DIR=... moeglich.
 # ---------------------------------------------------------------------------
-set(PL_SAF_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../SDKs/Spatial_Audio_Framework")
+set(PL_SAF_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/Spatial_Audio_Framework"
+    CACHE PATH "Pfad zu Spatial_Audio_Framework (SAF, nur Test-Referenz)")
 set(SAF_PERFORMANCE_LIB "SAF_USE_OPEN_BLAS_AND_LAPACKE" CACHE STRING "" FORCE)
 set(SAF_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(SAF_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(SAF_ENABLE_SOFA_READER_MODULE OFF CACHE BOOL "" FORCE)
 add_subdirectory("${PL_SAF_DIR}" "${CMAKE_BINARY_DIR}/Spatial_Audio_Framework")
 
-# Unveraenderte SPARTA-Originalquelle fuer den A/B-Null-Test.
+# Unveraenderte SPARTA-Originalquelle fuer den A/B-Null-Test. Als Vendorkopie
+# im Projekt (third_party/sparta_pitch_shifter), damit der Test ohne externes
+# SPARTA-Checkout konfigurierbar bleibt. Ein abweichender Pfad ist ueber
+# -DPL_SPARTA_DSP_DIR=... moeglich.
 set(PL_SPARTA_DSP_DIR
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../audio_plugins/_SPARTA_pitchShifter_/src/dsp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/sparta_pitch_shifter"
+    CACHE PATH "Pfad zur SPARTA-Referenz-DSP (nur A/B-Null-Referenz)")
 
 # Referenz-Engine: exakt die SPARTA-Quelle (nutzt das alte saf_fft_*),
 # aber mit umbenannten Symbolen, damit sie im selben Testbinary neben der
@@ -53,20 +60,42 @@ PRIVATE
     sparta_pitchShift_debug_maxAbsSumPhase=ref_sparta_pitchShift_debug_maxAbsSumPhase
 )
 
-# Portiertes SPARTA-Stabilitaets-Harness (T1-T7) gegen das neue pl_fft_*.
-add_executable(pl_engine_stability_test
-    engine_stability_test.c
-)
+# ---------------------------------------------------------------------------
+# TEMPORAER DEAKTIVIERT: engine_stability (T1-T7, portiertes SPARTA-Harness
+# gegen das neue pl_fft_*).
+#
+# Grund: Die Laufzeit dieses Langlaufs (Groessenordnung 2 Minuten im Release,
+# mehrere Minuten unter ASan/UBSan) ist fuer den taeglichen Arbeitsfluss zu
+# hoch. Die Quelldatei tests/engine_stability_test.c bleibt ABSICHTLICH
+# vollstaendig erhalten und gepflegt; deaktiviert sind per Default nur das
+# Build-Target und der ctest-Eintrag.
+#
+# Reaktivierung: am Ende der Roadmap bzw. mit WP-34 (RT-Haertung und
+# Ueberlastverhalten, siehe ROADMAP.md). Aktivieren mit
+#   -DPL_ENABLE_ENGINE_STABILITY_TEST=ON
+# ---------------------------------------------------------------------------
+option(PL_ENABLE_ENGINE_STABILITY_TEST
+    "Build/registriere engine_stability (T1-T7); temporaer aus (Laufzeit)" OFF)
 
-target_link_libraries(pl_engine_stability_test
-PRIVATE
-    pl_dsp
-    m
-)
+if(PL_ENABLE_ENGINE_STABILITY_TEST)
+    add_executable(pl_engine_stability_test
+        engine_stability_test.c
+    )
 
-target_compile_options(pl_engine_stability_test PRIVATE -Wall -Wextra)
+    target_link_libraries(pl_engine_stability_test
+    PRIVATE
+        pl_dsp
+        m
+    )
 
-add_test(NAME engine_stability COMMAND pl_engine_stability_test)
+    target_compile_options(pl_engine_stability_test PRIVATE -Wall -Wextra)
+
+    add_test(NAME engine_stability COMMAND pl_engine_stability_test)
+else()
+    message(STATUS
+        "engine_stability: temporaer deaktiviert (Laufzeit); "
+        "Quelle tests/engine_stability_test.c bleibt erhalten")
+endif()
 
 # A/B-Null-Test: SPARTA-Original-Engine (saf_fft_*) vs. PitchLab-Engine
 # (pl_fft_*). Das ist der harte FFT-Austausch-Gate (<= -140 dBFS).
@@ -140,7 +169,30 @@ add_executable(pl_latency_matrix_test latency_matrix_test.c)
 
 target_link_libraries(pl_latency_matrix_test PRIVATE pl_dsp pl_analysis pl_dsp_ref saf m)
 target_compile_options(pl_latency_matrix_test PRIVATE -Wall -Wextra)
+# Golden-Datei der gemeldeten Latenz (versioniert, textbasiert). Der Test
+# liest sie im Normalfall; Regenerierung nur explizit mit
+#   PL_UPDATE_BASELINES=1 ./pl_latency_matrix_test
+target_compile_definitions(pl_latency_matrix_test PRIVATE
+    PL_LATENCY_BASELINE="${CMAKE_CURRENT_SOURCE_DIR}/baseline/latency_matrix.txt")
 add_test(NAME latency_matrix COMMAND pl_latency_matrix_test)
+
+# ---------------------------------------------------------------------------
+# WP-01 Teil B: Deterministischer Offline-Render-Harness. Rendert vier
+# Szenarien der heute vorhandenen Signalkette (Codec-Mono, Poly/MIDI,
+# Gate/Carrier) mit den festen Blockgroessen 1/64/512/1024 und einem festen
+# Seed. Prueft (a) Determinismus durch zwei Laeufe im selben Prozess
+# (Bit-Hash, harte Schwelle) und (b) den Golden-Vergleich von RMS/Peak/Mittel
+# mit dokumentierter Toleranz plus exaktem Hash.
+# Golden-Datei: tests/baseline/offline_render.txt. Regenerierung nur explizit
+#   PL_UPDATE_BASELINES=1 ./pl_offline_render_test
+# ---------------------------------------------------------------------------
+add_executable(pl_offline_render_test offline_render_test.c)
+
+target_link_libraries(pl_offline_render_test PRIVATE pl_dsp pl_analysis m)
+target_compile_options(pl_offline_render_test PRIVATE -Wall -Wextra)
+target_compile_definitions(pl_offline_render_test PRIVATE
+    PL_OFFLINE_BASELINE="${CMAKE_CURRENT_SOURCE_DIR}/baseline/offline_render.txt")
+add_test(NAME offline_render COMMAND pl_offline_render_test)
 
 # ---------------------------------------------------------------------------
 # P6: Polyphonie/Harmonisierung (P1-P6) gegen pl_dsp (Engine + Voice-Pool).

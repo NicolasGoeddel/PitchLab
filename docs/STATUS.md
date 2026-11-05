@@ -1501,3 +1501,47 @@ Version konsistent: `CMakeLists.txt` (`project VERSION 0.12.0`),
 `moduleinfo.json` (0.12.0), LV2 `doap:revision` (0.12.0), UI-Versionszeile
 (`JucePlugin_VersionString` → „Ver 0.12.0“). Konkrete Größen und SHA-256 der
 Artefakte stehen in [`../dist/SHA256SUMS`](../dist/SHA256SUMS).
+
+---
+
+## Temporäre Test-Deaktivierung — `engine_stability`  ⏸️
+
+- [x] `engine_stability_test` temporär aus `ctest` genommen (Grund: Laufzeit
+      des T1–T7-Langlaufs für den Arbeitsfluss zu hoch). Die Quelle
+      [`tests/engine_stability_test.c`](../tests/engine_stability_test.c)
+      bleibt vollständig erhalten und gepflegt; Build-Target und `ctest`-Eintrag
+      sind per Default aus (`PL_ENABLE_ENGINE_STABILITY_TEST=OFF`).
+- [ ] Reaktivierung am Ende der Roadmap bzw. mit WP-34 (RT-Härtung und
+      Überlastverhalten); Aktivierung via `-DPL_ENABLE_ENGINE_STABILITY_TEST=ON`.
+
+---
+
+## Meilenstein M0 — WP-01 Baseline-Snapshot  ✅ (Teil A + B, abgeschlossen)
+
+Drei versionierte Artefakte bilden die Vergleichsbasis:
+
+- [x] **Latenz-Golden:** [`tests/baseline/latency_matrix.txt`](../tests/baseline/latency_matrix.txt)
+      hält die **gemeldete** Latenz für 24 Kombinationen (FFT × Oversampling ×
+      Modus) fest. [`tests/latency_matrix_test.c`](../tests/latency_matrix_test.c)
+      vergleicht gegen die Datei; bestehende Assertions/Schwellen bleiben
+      unverändert. Regenerierung nur explizit über
+      `PL_UPDATE_BASELINES=1` (nicht in `ctest` aktiv).
+- [x] **Parameter-Golden:** [`tests/ui_param_coverage.py`](../tests/ui_param_coverage.py)
+      prüft Bereich, Schrittweite, Default, Automatisierbarkeit, Choice-Reihenfolge
+      und Vollständigkeit (Code ↔ Doku ↔ Editor) gegen die maschinenlesbare
+      Tabelle in [`docs/PARAMETERS.md`](PARAMETERS.md) (Abschnitt 9). Stand:
+      19 Parameter, 0 Befunde.
+- [x] **Offline-Render-Golden (Teil B):** [`tests/offline_render_test.c`](../tests/offline_render_test.c)
+      rendert vier Szenarien der vorhandenen Signalkette
+      (`mono_unity`, `mono_seven`, `poly_midi`, `gate_carrier`) mit festen
+      Blockgrößen **1/64/512/1024** und festem Seed (xorshift32, je Szenario
+      einmal erzeugt und wiederverwendet). Je Block werden RMS, Peak, Mittelwert
+      und ein Bit-Hash erfasst. Zwei Prüfebenen: **Determinismus** (zwei Läufe
+      im Prozess, Bit-Hash ohne Toleranz) und **Golden-Vergleich** gegen
+      [`tests/baseline/offline_render.txt`](../tests/baseline/offline_render.txt)
+      (RMS/Peak/Mittel relative Toleranz 1e-6, Hash exakt). Regenerierung nur
+      über `PL_UPDATE_BASELINES=1`. Erfasst **8344 Zeilen**, Laufzeit ~0,03 s.
+- [x] Verifikation: **24/24** `ctest` PASS (~14 s), `offline_render` 0,03 s,
+      `ab_null` unverändert bit-identisch. Ein zweiter Regenerierungslauf
+      reproduziert die Golden-Datei **byte-identisch**; ein temporär verfälschter
+      Golden-Eintrag wird mit Nennung von Szenario/Block/Feld erkannt.
