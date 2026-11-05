@@ -9,12 +9,12 @@ unverändert.
 
 | Komponente | Lizenz | Copyright-Inhaber | Quelle | Was übernommen / verwendet |
 |---|---|---|---|---|
-| JUCE 8.0.12 | **AGPLv3 oder kommerziell** | Raw Material Software Limited / JUCE | `../SDKs/JUCE` (SPARTA-Baum), `LICENSE.md` | GUI, Plugin-Wrapper, Audio-Busse, Parameter. JUCE 8 bietet **kein** GPLv3-Angebot; daher ist das Gesamtprojekt AGPLv3. |
-| Spatial Audio Framework (`saf_utility_pitch`) Original | **ISC** | Leo McCormack | `../SDKs/Spatial_Audio_Framework/framework/modules/saf_utilities/saf_utility_pitch.c` | Vorlage für die Pitch-Shift-Engine. Die im Projekt verwendete Fassung ist die gehärtete SPARTA-Kopie. |
+| JUCE 8.0.12 | **AGPLv3 oder kommerziell** | Raw Material Software Limited / JUCE | `third_party/JUCE` (git-Submodul, gepinnt auf 8.0.12), `LICENSE.md` | GUI, Plugin-Wrapper, Audio-Busse, Parameter. JUCE 8 bietet **kein** GPLv3-Angebot; daher ist das Gesamtprojekt AGPLv3. |
+| Spatial Audio Framework (`saf_utility_pitch`) Original | **ISC** | Leo McCormack | `third_party/Spatial_Audio_Framework` (git-Submodul), `framework/modules/saf_utilities/saf_utility_pitch.c` | Vorlage für die Pitch-Shift-Engine. Die im Projekt verwendete Fassung ist die gehärtete SPARTA-Kopie. SAF wird nur als Test-Referenz-Backend gebaut. |
 | Bernsee / SMB Pitch-Shifting-Vorlage | **WOL** (Wide Open License) | Stephan M. Bernsee (1999–2015) | http://blogs.zynaptiq.com/bernsee/pitch-shifting-using-the-ft/ | Algorithmische Vorlage (`sparta_pitch_shift.c`). Der vollständige WOL-Block inkl. Zynaptiq-Link steht unverändert im Dateikopf. WOL verlangt Copyright *und* Lizenz in allen Quellkopien. |
 | KissFFT | **BSD-3-Clause** | Mark Borgerding, KissFFT contributors | Kopiert aus `../SDKs/Spatial_Audio_Framework/framework/resources/kissFFT/` nach `third_party/kissfft/` (inkl. `COPYING.txt`) | FFT-Backend. Seit P2 **vendored** (`kiss_fft.c/.h`, `kiss_fftr.c/.h`, `_kiss_fft_guts.h`, `COPYING.txt`) und über den lokalen Adapter `src/dsp/pl_fft.c` eingebunden. Kein SAF-Link mehr. |
 | md_malloc | **MIT** (siehe Hinweis unten) | Leo McCormack | Kopiert aus `../SDKs/Spatial_Audio_Framework/framework/resources/md_malloc/` nach `third_party/md_malloc/` (inkl. `LICENSE`) | `malloc1d`/`calloc2d`/`FLATTEN2D` für die Engine/den Codec. Seit P2 **vendored**; kein SAF-Link mehr. |
-| SPARTA-Repository (Herkunftsprojekt) | **GPLv3** (Repo insgesamt) | Leo McCormack / SPARTA | `../audio_plugins/_SPARTA_pitchShifter_/src/dsp/` | Die beiden übernommenen DSP-Dateien tragen im Dateikopf **ISC** (siehe §2). Das Repo als Ganzes ist GPLv3; für die Kopien gilt der jeweilige Dateikopf. Es wurden keine weiteren SPARTA-GPL-Dateien (`PluginProcessorBase`, `ParameterManager`, `SPARTALookAndFeel`) übernommen. |
+| SPARTA-Repository (Herkunftsprojekt) | **GPLv3** (Repo insgesamt) | Leo McCormack / SPARTA | `third_party/sparta_pitch_shifter/` (Vendorkopie der Test-Referenz) | Die beiden übernommenen DSP-Dateien tragen im Dateikopf **ISC** (siehe §2). Das Repo als Ganzes ist GPLv3; für die Kopien gilt der jeweilige Dateikopf. Es wurden keine weiteren SPARTA-GPL-Dateien (`PluginProcessorBase`, `ParameterManager`, `SPARTALookAndFeel`) übernommen. |
 
 ## 2. Vollständige Datei-Inventur der vendorten Quellen
 
@@ -33,6 +33,7 @@ Abgleich mit den tatsächlich im Repo liegenden Dateien (P7-Prüfung,
 | `third_party/md_malloc/md_malloc.h` | MIT | dito | vorhanden |
 | `third_party/md_malloc/LICENSE` | MIT-Text | — | **vorhanden** (`MIT License`, Copyright 2019 Leo McCormack) |
 | `src/dsp/sparta_pitch_shift.c/.h` | **ISC** (Leo McCormack, 2019) **+ WOL** (Bernsee) | Dateikopf | vollständige ISC- und WOL-Blöcke inkl. Zynaptiq-Link unverändert |
+| `third_party/sparta_pitch_shifter/sparta_pitch_shift.c/.h` | **ISC** (Leo McCormack, 2019) **+ WOL** (Bernsee) | Dateikopf | byte-gleiche Vendorkopie der SPARTA-Originalquelle für den A/B-Null-Test (`ab_null`); keine Änderungen |
 | `src/dsp/pitch_shifter_codec.c/.h` | **ISC** (Leo McCormack, 2020) | Dateikopf | vollständiger ISC-Block unverändert |
 | `src/dsp/pl_compat.h` | ISC-Ableitung | Dateikopf/Herkunft SAF-Header (ISC) | Definitionen 1:1 aus SAF (ISC) übernommen |
 | `src/dsp/pl_fft.c/.h` | Projekt-Code (AGPLv3) | — | dünner KissFFT-Adapter, kein Fremdcode |
@@ -56,13 +57,17 @@ kompatibel (MIT ist permissiv), es ändert sich nichts an der Weitergabe.
   `PL_BUILD_TESTS=ON`) als Referenz-Backend für den A/B-Null-Test
   (`saf_fft_*` vs. `pl_fft_*`) gebaut. Es gelangt nicht in die
   Produktionsartefakte.
-- Das SAF-Submodul bleibt unverändert; es wird nichts in
-  `SDKs/Spatial_Audio_Framework/` geschrieben.
+- SAF liegt als git-Submodul unter `third_party/Spatial_Audio_Framework` und
+  wird mit `git submodule update --init --recursive` geholt. Das Submodul
+  bleibt unverändert.
+- Die SPARTA-Referenzquelle für den A/B-Null-Test liegt als byte-gleiche
+  Vendorkopie unter `third_party/sparta_pitch_shifter/`, damit der Test-Build
+  ohne externes SPARTA-Checkout konfigurierbar ist.
 
 ## 4. JUCE-AGPL-Hinweis
 
 JUCE 8.0.12 wird ausschließlich unter **AGPLv3 oder kommerziell** angeboten
-(siehe `../SDKs/JUCE/LICENSE.md`). Das Gesamtprojekt ist daher AGPLv3
+(siehe `third_party/JUCE/LICENSE.md`). Das Gesamtprojekt ist daher AGPLv3
 (vollständiger Text in [`LICENSE`](LICENSE)). Bei Weitergabe von Binaries muss
 der vollständige Corresponding Source verfügbar gemacht werden. Die
 AGPLv3-Referenz ist im README und in `docs/RELEASE.md` dokumentiert.

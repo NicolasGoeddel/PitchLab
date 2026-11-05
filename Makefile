@@ -25,8 +25,8 @@ BUILD_TYPE     ?= Release
 BUILD_DIR      ?= build
 DEBUG_DIR      ?= build-debug
 TEST_DIR       ?= build-test
-# JUCE-Pfad (Default: bereits vorhandenes SPARTA-SDK neben pitchlab/).
-JUCE_PATH      ?= $(CURDIR)/../SDKs/JUCE
+# JUCE-Pfad (Default: eingebundenes git-Submodul unter third_party/JUCE).
+JUCE_PATH      ?= $(CURDIR)/third_party/JUCE
 
 # Installationsziele. PREFIX (Default HOME) bestimmt die Basis; HOME- und
 # PREFIX-Overrides sowie direkte INSTALL_*-Overrides werden beruecksichtigt.

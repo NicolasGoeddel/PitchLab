@@ -293,8 +293,10 @@ direkt aus dem Build-Ordner.
 
 ## Build
 
-Voraussetzung: CMake >= 3.22, ein C/C++17-Compiler sowie die JUCE-Quellen
-unter `../SDKs/JUCE` (Standard) bzw. über `-DJUCE_PATH=...`. **Kein SAF, kein
+Voraussetzung: CMake >= 3.22, ein C/C++17-Compiler sowie die JUCE-Quellen.
+JUCE liegt als git-Submodul unter `third_party/JUCE` (gepinnt auf 8.0.12),
+abrufbar mit `git submodule update --init --recursive`; ein abweichender Pfad
+ist über `-DJUCE_PATH=...` möglich. **Kein SAF, kein
 OpenBLAS und kein LAPACKE** — die FFT stammt aus der vendorten KissFFT-Kopie
 (`third_party/kissfft/`) über `src/dsp/pl_fft.c`.
 
@@ -346,6 +348,9 @@ Enthalten (alle an `ctest` angebunden):
 
 - `pl_engine_stability_test` – portiertes SPARTA-Harness (T1–T7) gegen
   `pl_fft_*`. T2 bleibt bekannt bei 1.2554 dB (akzeptierte Einschränkung).
+  **Temporär nicht in `ctest`** (Laufzeit); die Quelle bleibt gepflegt und
+  wird mit `-DPL_ENABLE_ENGINE_STABILITY_TEST=ON` wieder eingebunden
+  (Reaktivierung am Ende der Roadmap bzw. mit WP-34).
 - `pl_ab_null_test` – A/B-Null-Test (SPARTA-Original mit `saf_fft_*` vs.
   PitchLab mit `pl_fft_*`); Kriterium bit-identisch. Nur hier wird SAF gebaut.
 - `pl_detection_test` – D1–D5.
@@ -450,18 +455,18 @@ Das Plugin ist als autarker Ordner angelegt (eigene `CMakeLists.txt`, eigenes
   (ausführbar, mit erklärendem Header). Es führt `git subtree split --prefix=pitchlab
   -b pitchlab-standalone` aus, legt das Remote an, pusht und beschreibt die
   Nacharbeiten. **Nicht selbst ausführen** im Rahmen der QA.
-- Manuelle Schritte (Kurzfassung):
+- Bereits erledigt (vor dem Split):
+  - **JUCE als Git-Submodul** unter `third_party/JUCE`, gepinnt auf `8.0.12`;
+    `JUCE_PATH`-Default in [`CMakeLists.txt`](CMakeLists.txt:25) zeigt dorthin.
+  - **SAF als Git-Submodul** unter `third_party/Spatial_Audio_Framework` (nur
+    Test-Referenz für den A/B-Null-Test).
+  - **SPARTA-Referenz-DSP** als byte-gleiche Vendorkopie unter
+    `third_party/sparta_pitch_shifter/`.
+- Verbleibende manuelle Schritte (Kurzfassung):
   1. `git subtree split --prefix=pitchlab -b pitchlab-standalone`
   2. Neues Remote anlegen und `git push <remote> pitchlab-standalone:main`
-  3. **JUCE als Git-Submodul** statt `../SDKs/JUCE`:
-     `git submodule add https://github.com/juce-framework/JUCE third_party/JUCE`
-     und auf Tag `8.0.12` auschecken.
-  4. `.gitmodules` prüfen/ergänzen.
-  5. `JUCE_PATH`-Default in [`CMakeLists.txt`](CMakeLists.txt:25) von
-     `../SDKs/JUCE` auf `third_party/JUCE` umstellen.
-  6. SAF für den A/B-Null-Test entweder ebenfalls als Submodul einbinden oder
-     den A/B-Test im eigenständigen Repo deaktivieren (Produktion braucht
-     kein SAF).
+  3. `.gitmodules` prüfen/ergänzen; Submodule per
+     `git submodule update --init --recursive` holen.
 
 ### Endgültiger Projektname
 

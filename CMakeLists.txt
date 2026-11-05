@@ -21,10 +21,10 @@ endif()
 # Zentraler Plugin-/Produktname: eine Umbenennung ist damit eine Zeile.
 set(PL_PLUGIN_NAME "PitchLab" CACHE STRING "Plugin- und Produktname")
 
-# JUCE-Pfad. Default zeigt auf das bereits vorhandene SPARTA-SDK.
-# Hinweis: Beim Umzug in ein eigenes Repo auf ein Submodul/FetchContent
-# innerhalb von pitchlab/ umstellen, damit der Ordner autark bleibt.
-set(JUCE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../SDKs/JUCE" CACHE PATH "Pfad zu JUCE")
+# JUCE-Pfad. Default ist das eingebundene git-Submodul unter third_party/JUCE
+# (gepinnt auf 8.0.12), damit das Projekt ohne externe SDK-Pfade konfigurierbar
+# ist. Ein abweichender Pfad kann ueber -DJUCE_PATH=... gesetzt werden.
+set(JUCE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/JUCE" CACHE PATH "Pfad zu JUCE")
 
 # ---------------------------------------------------------------------------
 # P2: SAF vollstaendig entkoppelt. Kein add_subdirectory SAF, kein
