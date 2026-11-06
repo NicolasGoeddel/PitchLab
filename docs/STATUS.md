@@ -50,6 +50,82 @@
 
 ---
 
+## Meilenstein M0 — WP-02 RT-Alloc-Guard und Lastprofil  ✅️
+
+**Datum:** 2026-11-06 · **Status:** ✅️ (alle Gates erfüllt)
+
+### Artefakte
+- `tests/support/pl_rt_guard.h` / `pl_rt_guard.c` — C11-Trap, allokationsfrei,
+  pro Thread (`_Thread_local`), Ring-/Tabellenspeicher + atomarer Zähler.
+- `tests/rt_guard_test.c` — Selbsttest (ctest `rt_guard`).
+- `tests/load_profile_test.c` — Lastprofil (ctest `load_profile`).
+- `tests/CMakeLists.txt` — `PL_RT_CHECK` (Default `ON` in diesem Scope),
+  Targets `rt_guard`/`load_profile`.
+- `README.md` — Sanitizer-Abschnitt um `PL_RT_CHECK`/`load_profile` ergänzt.
+
+### Trap-Mechanismus (welcher greift)
+- **GNU ld `--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free`**
+  (Linux/ELF). CMake setzt `-DPL_RT_GUARD_USE_WRAP=1`. Alle Referenzen aus den
+  gelinkten Objekten (u. a. `md_malloc.c`, `pl_fft.c`, KissFFT) werden auf die
+  `__wrap_*`-Funktionen umgebogen; außerhalb einer Region wird an `__real_*`
+  delegiert.
+- **Plattform-Annahme:** Linker mit `--wrap` (GNU ld/gold/lld). Ist der
+  Mechanismus nicht aktiv (`PL_RT_CHECK=OFF`), meldet
+  `pl_rt_guard_mechanism_available()==0`; `rt_guard` endet mit
+  `SKIP` (kein stilles „nichts geprüft“).
+- **Grenzen:** interne libc-Allokationen (printf/strdup) werden nicht erfasst;
+  nur der Thread mit `pl_rt_guard_enter` wird geprüft. Kein globales
+  pthread-Mutex-Wrapping (keine Mutexe im heutigen Audio-Pfad); stattdessen
+  expliziter Hook `pl_rt_guard_note_lock()`.
+- **Selbsttest:** alle Fälle PASS — (a) malloc/calloc/realloc/free innerhalb
+  erkannt, (b) außerhalb nicht gemeldet, (c) Zähler/Reset, (d) keine
+  Selbstallokation des Guards, Lock-Hook, Verschachtelung.
+- **Gegentest der Prüfschärfe:** temporär eine echte Allokation
+  (`pitch_shifter_create/destroy`) in die geschützte Region von `mono_worker`
+  eingebaut → `load_profile` **FAIL** mit `phase=mono block=1 kind=calloc/malloc/free`;
+  nach Entfernen wieder grün.
+
+### Lastprofil (Release, 48 kHz, FFT 1024/osamp 4; Werte = Report, keine Schwelle)
+
+| Szenario | Block | Blöcke | Mittel µs | p99 µs | Max µs | Budget µs | Deadline-Überschreitungen |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| mono | 1 | 8192 | 0,18 | 0,05 | 50,96 | 20,83 | 32 |
+| mono | 64 | 128 | 9,16 | 35,64 | 40,81 | 1333,33 | 0 |
+| mono | 512 | 16 | 87,80 | 98,30 | 106,52 | 10666,67 | 0 |
+| mono | 1024 | 8 | 155,89 | 173,19 | 184,27 | 21333,33 | 0 |
+| config_switch (FFT 1024→2048, osamp 4→8, ch 1→2) | 128 | 48 | 48,06 | 197,31 | 222,93 | 2666,67 | 0 |
+| note_bend_storm | 128 | 64 | 157,31 | 375,25 | 392,36 | 2666,67 | 0 |
+| note_bend_storm | 64 | 64 | 84,75 | 373,45 | 406,54 | 1333,33 | 0 |
+| overload/silence/DC/inf-nan | 128 | 48 | 352,86 | 4031,19 | 4037,70 | 2666,67 | 4 |
+
+- `load_profile` Laufzeit: **0,04 s** (< 10 s); Gesamt-`ctest`: **13,19 s**
+  (< 35 s), **26/26 PASS**.
+- `ab_null` bit-identisch PASS; `offline_render` und `latency_matrix` unverändert
+  grün.
+- **SKIP: wartet auf WP-30** — adapter-seitige Moduswechsel
+  (FREE/MIDI/REFERENCE) und die Reconfig-Queue sowie der
+  `pl_instance`-Latenz-/`service`-Pfad im Audio-Thread; `pl_instance` existiert
+  noch nicht. Die Simulation deckt nur die vorhandenen C-Module ab.
+- Der „Audio-Thread“ ist ein **eigener pthread**, der die Verarbeitung
+  blockweise treibt (kein echter Host-Thread).
+
+### Überlast / NaN / Inf / DC
+- Stille, DC (0,5) und ±Inf/NaN-Eingaben: **Ausgabe in allen Phasen finit**
+  (DSP sättigt nicht-finite Magnituden/Phasen intern auf 0).
+- Künstliche Zusatzlast (4 ms pro Block in der Inf/NaN-Phase) erzeugt
+  Deadline-Überschreitungen (Report), **kein** harter Fehler.
+- **Erholung ohne Re-Init** nachgewiesen: RMS der letzten 1024 Ausgabe-Samples
+  = **0,2828** (Normal-Signal, gleicher Handle).
+
+### Sanitizer
+- **ASan/UBSan** (build-asan, `PL_RT_CHECK=OFF`): `rt_guard` SKIP,
+  `load_profile` ALLE PASS, **keine Befunde**, keine Leaks.
+- **TSan** (build-tsan, `PL_RT_CHECK=OFF`): `load_profile` ALLE PASS, **keine
+  Race-Befunde**. (Die neuen Targets berühren keinen JUCE-/Host-Code; TSan
+  scheitert hier nicht an JUCE.)
+
+---
+
 ## Abhängigkeits-Diagramm vorher / nachher
 
 **P1 (vorher):**

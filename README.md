@@ -400,6 +400,13 @@ cmake --build build-tsan --target pl_lifecycle_test pl_poly_test \
 
 Ergebnisse der P7-Läufe: siehe [`docs/STATUS.md`](docs/STATUS.md).
 
+WP-02 (RT-Alloc-Guard/Lastprofil): `-DPL_RT_CHECK=OFF` baut `rt_guard` und
+`load_profile` **ohne** Allokations-Trap (für Sanitizer-Läufe mit eigener
+Instrumentierung); Default ist `ON` (GNU ld `--wrap` auf Linux/ELF).
+`load_profile` berichtet Blockzeiten (Mittel/p99/Max, Deadline-
+Überschreitungen) für Blockgrößen 1/64/512/1024, Konfigurationswechsel,
+Noten-/Bend-Sturm und Überlast/NaN – Zeitwerte sind reiner Report.
+
 ## Host-Kompatibilität
 
 ### pluginval

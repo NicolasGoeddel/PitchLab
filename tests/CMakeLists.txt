@@ -367,3 +367,56 @@ PRIVATE
     juce::juce_audio_utils
     juce::juce_recommended_config_flags
 )
+
+# ---------------------------------------------------------------------------
+# WP-02: RT-Alloc-/Lock-Trap und Lastprofil.
+#
+# PL_RT_CHECK (Default ON, nur in diesem Test-Scope definiert) setzt fuer die
+# beiden neuen Targets die GNU-ld-Wrap-Flags
+#   -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free
+# und definiert PL_RT_GUARD_USE_WRAP=1. PL_RT_CHECK=OFF baut dieselben Targets
+# OHNE Trap (z. B. fuer ASan/TSan-Laeufe mit eigener Instrumentierung); dann
+# meldet der Guard sich als inaktiv (pl_rt_guard_mechanism_available()==0) und
+# der Selbsttest endet mit SKIP.
+#
+# Mechanismus/Plattform-Annahme (Linux/ELF, Linker mit --wrap) und Grenzen
+# stehen im Dateikopf von tests/support/pl_rt_guard.h.
+# ---------------------------------------------------------------------------
+option(PL_RT_CHECK
+   "RT-Guard: GNU ld --wrap fuer malloc/calloc/realloc/free (Linux/ELF)" ON)
+
+set(PL_RT_GUARD_SRC "${CMAKE_CURRENT_SOURCE_DIR}/support/pl_rt_guard.c")
+
+function(pl_add_rt_guard target)
+   target_sources(${target} PRIVATE "${PL_RT_GUARD_SRC}")
+   target_include_directories(${target}
+       PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/support")
+   target_compile_options(${target} PRIVATE -Wall -Wextra)
+   if(PL_RT_CHECK)
+       target_compile_definitions(${target} PRIVATE PL_RT_GUARD_USE_WRAP=1)
+       target_link_options(${target} PRIVATE
+           "LINKER:--wrap=malloc"
+           "LINKER:--wrap=calloc"
+           "LINKER:--wrap=realloc"
+           "LINKER:--wrap=free")
+   else()
+       message(STATUS
+           "${target}: RT-Guard ohne Trap gebaut (PL_RT_CHECK=OFF)")
+   endif()
+endfunction()
+
+# Selbsttest der Trap: Allokation innerhalb erkannt, ausserhalb nicht,
+# Zaehler/Reset, Lock-Hook, und der Guard selbst allokiert in der Region nicht.
+add_executable(pl_rt_guard_test rt_guard_test.c)
+target_link_libraries(pl_rt_guard_test PRIVATE m)
+pl_add_rt_guard(pl_rt_guard_test)
+add_test(NAME rt_guard COMMAND pl_rt_guard_test)
+
+# Lastprofil: Blockgroessenmatrix, Konfigurationswechsel, Noten-/Bend-Sturm,
+# Ueberlast/NaN/Inf. Der simulierte Audio-Thread ist ein eigener pthread.
+find_package(Threads REQUIRED)
+add_executable(pl_load_profile_test load_profile_test.c)
+target_link_libraries(pl_load_profile_test
+   PRIVATE pl_dsp pl_analysis m Threads::Threads)
+pl_add_rt_guard(pl_load_profile_test)
+add_test(NAME load_profile COMMAND pl_load_profile_test)

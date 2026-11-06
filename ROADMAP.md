@@ -54,7 +54,7 @@ flowchart LR
 - Deterministischen Offline-Render-Harness mit festen Blöcken und festem Seed als Vergleichsbasis anlegen.
 **Gate:** `make test` grün; Baseline als Textdatei versioniert; jede Abweichung erzeugt einen Fail.
 
-#### WP-02 — RT-Alloc-Guard und Lastprofil
+#### WP-02 — RT-Alloc-Guard und Lastprofil ✅️
 `Bezug:` AGENTS Realtime-Regeln, F5, F11 · `Abhängig:` WP-01 · `Risiko:` mittel · `Live:` hoch
 **Ziel:** Verstöße gegen die Audio-Thread-Regeln werden automatisch erkannt, nicht nur im Review.
 - Allokations-/Lock-Trap um `md_malloc`/`malloc` für den Audio-Thread, Debug-Flag `PL_RT_CHECK`.
@@ -361,7 +361,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | ID | Titel | Status | Bezug |
 |---|---|---|---|
 | WP-01 | Regressionsnetz und Baseline | ✅️ | F11, F12 |
-| WP-02 | RT-Alloc-Guard und Lastprofil | ⬜ | AGENTS, F5, F11 |
+| WP-02 | RT-Alloc-Guard und Lastprofil | ✅️ | AGENTS, F5, F11 |
 | WP-10 | Build-Ziele und Optionen | ⬜ | F9 |
 | WP-11 | Testautarkie und CI | ⬜ | F9 |
 | WP-20 | `pl_params`-Deskriptor | ⬜ | F2, F6 |
