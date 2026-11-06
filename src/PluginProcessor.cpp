@@ -5,6 +5,7 @@
 #include "PluginProcessor.h"
 #include "gui/PluginEditor.h"
 #include "dsp/pl_carrier_gain.h"
+#include "core/pl_params.h"
 
 namespace
 {
@@ -50,183 +51,99 @@ namespace
              + " (" + juce::String(n) + ")";
     }
 
+    /* Bildet die bisherigen Host-String-Formate auf die JUCE-Attribute ab.
+       Reine Anzeige; Werte/Ranges/Defaults kommen aus dem Deskriptor. */
+    juce::AudioParameterFloatAttributes makeFloatAttributes(const PL_ParamDesc& d)
+    {
+        auto attrs = juce::AudioParameterFloatAttributes()
+                         .withAutomatable(d.automatable != 0);
+        const juce::String id(d.id);
+        if (id == "pitchSemitones")
+            attrs = attrs.withLabel("st").withStringFromValueFunction(formatSemitones);
+        else if (id == "a4")
+            attrs = attrs.withStringFromValueFunction([](float v, int) {
+                return juce::String(v, 1) + " Hz"; });
+        else if (id == "glideMs")
+            attrs = attrs.withStringFromValueFunction([](float v, int) {
+                return juce::String(v, 1) + " ms"; });
+        else if (id == "carrierLevel")
+            attrs = attrs.withStringFromValueFunction([](float v, int) {
+                if (v <= -60.0f)
+                    return juce::String("-inf dB");
+                return juce::String(v, 1) + " dB"; });
+        else if (id == "velocityFloor" || id == "velocityCeiling")
+            attrs = attrs.withStringFromValueFunction([](float v, int) {
+                return juce::String(v, 1) + " dBFS"; });
+        return attrs;
+    }
+
+    juce::AudioParameterIntAttributes makeIntAttributes(const PL_ParamDesc& d)
+    {
+        auto attrs = juce::AudioParameterIntAttributes()
+                         .withAutomatable(d.automatable != 0);
+        const juce::String id(d.id);
+        if (id == "fixedReferenceNote")
+            attrs = attrs.withStringFromValueFunction([](int v, int) {
+                return formatNoteName(v); });
+        else if (id == "bendRange")
+            attrs = attrs.withStringFromValueFunction([](int v, int) {
+                return juce::String(v) + " st"; });
+        return attrs;
+    }
+
+    /* WP-20: Layout entsteht aus dem Parameter-Deskriptor (eine Wahrheit).
+       Reihenfolge, IDs, Labels, Ranges, Steps, Defaults und Choice-Reihenfolgen
+       sind exakt wie die frueher handgeschriebene Definition. */
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     {
         std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
 
-        /* Pitch als Halbtoene (-24..+24, Schritt 0.01, Default 0).
-           Intern wird 2^(semitones/12) gebildet (0.25..4.0). */
-        params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID{ "pitchSemitones", 1 },
-            "Pitch (semitones)",
-            juce::NormalisableRange<float>(-24.0f, 24.0f, 0.01f),
-            0.0f,
-            juce::AudioParameterFloatAttributes()
-                .withLabel("st")
-                .withStringFromValueFunction(formatSemitones)));
+        const int count = pl_params_count();
+        for (int i = 0; i < count; ++i)
+        {
+            const PL_ParamDesc* d = pl_params_at(i);
+            if (d == nullptr)
+                continue;
+            const juce::ParameterID pid{ d->id, 1 };
 
-        params.push_back(std::make_unique<juce::AudioParameterChoice>(
-            juce::ParameterID{ "fftSize", 1 },
-            "FFT Size",
-            juce::StringArray{ "1024", "2048", "4096", "8192" },
-            2,
-            juce::AudioParameterChoiceAttributes().withAutomatable(false)));
+            switch (d->type)
+            {
+                case PL_PARAM_FLOAT:
+                    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+                        pid, d->label,
+                        juce::NormalisableRange<float>(
+                            (float) d->min, (float) d->max, (float) d->step),
+                        (float) d->def,
+                        makeFloatAttributes(*d)));
+                    break;
 
-        params.push_back(std::make_unique<juce::AudioParameterChoice>(
-            juce::ParameterID{ "oversampling", 1 },
-            "Oversampling",
-            juce::StringArray{ "4", "8" },
-            0,
-            juce::AudioParameterChoiceAttributes().withAutomatable(false)));
+                case PL_PARAM_INT:
+                    params.push_back(std::make_unique<juce::AudioParameterInt>(
+                        pid, d->label,
+                        (int) d->min, (int) d->max, (int) d->def,
+                        makeIntAttributes(*d)));
+                    break;
 
-        /* P3: Detection-Parameter (nicht automatisierbar). */
-        params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID{ "a4", 1 },
-            "A4 Reference",
-            juce::NormalisableRange<float>(400.0f, 480.0f, 0.1f),
-            440.0f,
-            juce::AudioParameterFloatAttributes()
-                .withAutomatable(false)
-                .withStringFromValueFunction([](float v, int) {
-                    return juce::String(v, 1) + " Hz";
-                })));
+                case PL_PARAM_CHOICE:
+                {
+                    juce::StringArray choices;
+                    for (int c = 0; c < d->nChoices; ++c)
+                        choices.add(d->choices[c]);
+                    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+                        pid, d->label, choices, (int) d->def,
+                        juce::AudioParameterChoiceAttributes()
+                            .withAutomatable(d->automatable != 0)));
+                    break;
+                }
 
-        /* Problem 3: Referenz-Note des Fixed-Modus (MIDI 0..127, Default 69 =
-           A4). Nicht automatisierbar; Anzeige mit Notenname UND Nummer.
-           Wirkt nur im Modus "Fixed A4" und laesst pitchSemitones unberuehrt. */
-        params.push_back(std::make_unique<juce::AudioParameterInt>(
-            juce::ParameterID{ "fixedReferenceNote", 1 },
-            "Fixed Reference Note",
-            0, 127, 69,
-            juce::AudioParameterIntAttributes()
-                .withAutomatable(false)
-                .withStringFromValueFunction([](int v, int) {
-                    return formatNoteName(v);
-                })));
-
-        params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID{ "confidenceGate", 1 },
-            "Confidence Gate",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f),
-            0.7f,
-            juce::AudioParameterFloatAttributes().withAutomatable(false)));
-
-        params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID{ "pitchThreshold", 1 },
-            "CMNDF Threshold",
-            juce::NormalisableRange<float>(0.05f, 0.5f, 0.001f),
-            0.15f,
-            juce::AudioParameterFloatAttributes().withAutomatable(false)));
-
-        /* P4: MIDI-Out (midiOutEnabled automatisierbar, bendRange nicht). */
-        params.push_back(std::make_unique<juce::AudioParameterBool>(
-            juce::ParameterID{ "midiOutEnabled", 1 },
-            "MIDI Out",
-            true));
-
-        params.push_back(std::make_unique<juce::AudioParameterInt>(
-            juce::ParameterID{ "bendRange", 1 },
-            "Bend Range",
-            1, 24, 2,
-            juce::AudioParameterIntAttributes()
-                .withAutomatable(false)
-                .withStringFromValueFunction([](int v, int) {
-                    return juce::String(v) + " st";
-                })));
-
-        /* P5: MIDI-In monophon. pitchSource/pitchReference nicht
-           automatisierbar (Moduswechsel wuerde Re-Init/Crossfade ausloesen);
-           glideMs ist automatisierbar. FREE bleibt Default, damit bestehende
-           Sessions unveraendert klingen. */
-        params.push_back(std::make_unique<juce::AudioParameterChoice>(
-            juce::ParameterID{ "pitchSource", 1 },
-            "Pitch Source",
-            juce::StringArray{ "FREE", "Input 2", "MIDI_MONO", "MIDI_POLY" },
-            0,
-            juce::AudioParameterChoiceAttributes().withAutomatable(false)));
-
-        params.push_back(std::make_unique<juce::AudioParameterChoice>(
-            juce::ParameterID{ "pitchReference", 1 },
-            "Pitch Reference",
-            juce::StringArray{ "Snap to Note", "Follow Input", "Fixed A4" },
-            0,
-            juce::AudioParameterChoiceAttributes().withAutomatable(false)));
-
-        params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID{ "glideMs", 1 },
-            "Glide",
-            /* 0 = Glide aus (sofortiger Sprung); Start neuer Stimmen ist
-               ohnehin immer sofort (Snap), siehe pl_voice_pool_note_on. */
-            juce::NormalisableRange<float>(0.0f, 300.0f, 1.0f),
-            80.0f,
-            juce::AudioParameterFloatAttributes()
-                .withStringFromValueFunction([](float v, int) {
-                    return juce::String(v, 1) + " ms";
-                })));
-
-        /* P6: Polyphonie. maxVoices 1..8 (Default 4), nicht automatisierbar;
-           voiceMix (3 Modi, nicht autom.); dryWet und spread automatisierbar. */
-        params.push_back(std::make_unique<juce::AudioParameterInt>(
-            juce::ParameterID{ "maxVoices", 1 },
-            "Max Voices",
-            1, PL_MAX_VOICES, 4,
-            juce::AudioParameterIntAttributes().withAutomatable(false)));
-
-        params.push_back(std::make_unique<juce::AudioParameterChoice>(
-            juce::ParameterID{ "voiceMix", 1 },
-            "Voice Mix",
-            juce::StringArray{ "SUM_1_OVER_N", "SUM_1_OVER_SQRT_N", "AUTO_AGC" },
-            0,
-            juce::AudioParameterChoiceAttributes().withAutomatable(false)));
-
-        params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID{ "dryWet", 1 },
-            "Dry/Wet",
-            juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f),
-            100.0f));
-
-        params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID{ "spread", 1 },
-            "Spread",
-            juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f),
-            35.0f));
-
-        /* Carrier-Level: skaliert NUR Stimme 0 im Wet-Mix (-60..+12 dB).
-           -60 dB gilt als stumm (-inf). Wirkt nach der Voice-Mix-Normierung
-           als eigener Stimmpegel. Automatisierbar. */
-        params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID{ "carrierLevel", 1 },
-            "Carrier Level",
-            juce::NormalisableRange<float>(-60.0f, 12.0f, 0.1f),
-            0.0f,
-            juce::AudioParameterFloatAttributes()
-                .withStringFromValueFunction([](float v, int) {
-                    if (v <= -60.0f)
-                        return juce::String("-inf dB");
-                    return juce::String(v, 1) + " dB";
-                })));
-
-        /* Velocity-Kennlinie aus dem Pegel (RMS ~50 ms -> dBFS -> MIDI 1..127).
-           Beide automatisierbar. Intern wird ceiling <= floor sortiert. */
-        params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID{ "velocityFloor", 1 },
-            "Velocity Floor",
-            juce::NormalisableRange<float>(-90.0f, -12.0f, 0.1f),
-            -48.0f,
-            juce::AudioParameterFloatAttributes()
-                .withStringFromValueFunction([](float v, int) {
-                    return juce::String(v, 1) + " dBFS";
-                })));
-
-        params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID{ "velocityCeiling", 1 },
-            "Velocity Ceiling",
-            juce::NormalisableRange<float>(-30.0f, 0.0f, 0.1f),
-            -6.0f,
-            juce::AudioParameterFloatAttributes()
-                .withStringFromValueFunction([](float v, int) {
-                    return juce::String(v, 1) + " dBFS";
-                })));
+                case PL_PARAM_BOOL:
+                    params.push_back(std::make_unique<juce::AudioParameterBool>(
+                        pid, d->label, d->def != 0.0,
+                        juce::AudioParameterBoolAttributes()
+                            .withAutomatable(d->automatable != 0)));
+                    break;
+            }
+        }
 
         return { params.begin(), params.end() };
     }
@@ -431,16 +348,16 @@ void PluginProcessor::parameterChanged(const juce::String& parameterID, float ne
                     pl_factor_resolver_getTargetFactor(resolver), newValue));
     }
     else if (parameterID == "fftSize") {
-        const int idx = (int)(newValue + 0.5f) + 2;
+        const int idx = (int)(newValue + 0.5f);
         pitch_shifter_setFFTSizeOption(hPS,
-            (PITCH_SHIFTER_FFTSIZE_OPTIONS)juce::jlimit(2, 5, idx));
+            (PITCH_SHIFTER_FFTSIZE_OPTIONS)pl_params_fft_option_from_index(idx));
         /* Teil A: Poly-Engine mit derselben FFT-Groesse neu aufbauen. */
         requestPolyReconfigure();
     }
     else if (parameterID == "oversampling") {
-        const int idx = (int)(newValue + 0.5f) + 2;
+        const int idx = (int)(newValue + 0.5f);
         pitch_shifter_setOSampOption(hPS,
-            (PITCH_SHIFTER_OSAMP_OPTIONS)juce::jlimit(2, 3, idx));
+            (PITCH_SHIFTER_OSAMP_OPTIONS)pl_params_oversampling_option_from_index(idx));
         /* Teil A: Poly-Engine mit demselben Oversampling neu aufbauen. */
         requestPolyReconfigure();
     }
@@ -472,11 +389,10 @@ void PluginProcessor::applyPitchSourceTarget()
 
 int PluginProcessor::currentFftSize() const
 {
-    static const int kOpts[4] = { 1024, 2048, 4096, 8192 };
     int idx = 2; /* Default 4096 */
     if (auto* p = parameters.getRawParameterValue("fftSize"))
         idx = juce::jlimit(0, 3, (int)(p->load() + 0.5f));
-    return kOpts[idx];
+    return pl_params_fft_size_from_index(idx);
 }
 
 int PluginProcessor::currentOsamp() const
@@ -484,7 +400,7 @@ int PluginProcessor::currentOsamp() const
     int idx = 0; /* Default 4 */
     if (auto* p = parameters.getRawParameterValue("oversampling"))
         idx = juce::jlimit(0, 1, (int)(p->load() + 0.5f));
-    return (idx == 0) ? 4 : 8;
+    return pl_params_oversampling_from_index(idx);
 }
 
 void PluginProcessor::requestPolyReconfigure()
@@ -1268,11 +1184,13 @@ void PluginProcessor::pushParametersToEngine()
 
     if (auto* c = dynamic_cast<juce::AudioParameterChoice*>(parameters.getParameter("fftSize")))
         pitch_shifter_setFFTSizeOption(hPS,
-            (PITCH_SHIFTER_FFTSIZE_OPTIONS)juce::jlimit(2, 5, c->getIndex() + 2));
+            (PITCH_SHIFTER_FFTSIZE_OPTIONS)
+                pl_params_fft_option_from_index(c->getIndex()));
 
     if (auto* c = dynamic_cast<juce::AudioParameterChoice*>(parameters.getParameter("oversampling")))
         pitch_shifter_setOSampOption(hPS,
-            (PITCH_SHIFTER_OSAMP_OPTIONS)juce::jlimit(2, 3, c->getIndex() + 2));
+            (PITCH_SHIFTER_OSAMP_OPTIONS)
+                pl_params_oversampling_option_from_index(c->getIndex()));
 
     /* P6/Teil A: Poly-Parameter aus den Parametern spiegeln (nach State-Restore).
        Anschliessend Ziel-Konfiguration anwenden (State kann FFT/OS geaendert

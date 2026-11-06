@@ -56,7 +56,7 @@ Hinweis: `make`/`make debug` benötigen die drei Plugin-Artefakte
 (VST3/LV2/Standalone) und prüfen deren Vorhandensein.
 
 ## Schichtregeln
-- src/dsp, src/analysis, src/midi (später core/*): NUR C11. Keine Includes aus
+- src/core, src/dsp, src/analysis, src/midi: NUR C11. Keine Includes aus
   JUCE, DPF, Host-SDKs. Keine C++-Features, keine Exceptions, kein RTTI.
 - Öffentliche Symbole mit Präfix `pl_`; neue Dateien `pl_<modul>.{c,h}`.
 - Host-spezifischer Code ausschließlich unter hosts/juce und hosts/dpf.

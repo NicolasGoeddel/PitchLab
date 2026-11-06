@@ -85,7 +85,7 @@ flowchart LR
 
 ### M2 — Parameter-Deskriptor als einzige Wahrheit
 
-#### WP-20 — `pl_params`-Deskriptor
+#### WP-20 — `pl_params`-Deskriptor 🚧
 `Bezug:` F2, F6 · `Abhängig:` WP-10 · `Risiko:` mittel · `Live:` hoch
 **Ziel:** IDs, Bereiche, Defaults, Automatisierbarkeit, Choices und Doku liegen an genau einer Stelle.
 - `PL_ParamDesc` gemäß Review §4 mit stabiler `id`, Label, Typ, min/max/def/step, `automatable`, Choices, Einheit, Doku, UI-Gruppe.
@@ -365,7 +365,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-02 | RT-Alloc-Guard und Lastprofil | ✅️ | AGENTS, F5, F11 |
 | WP-10 | Build-Ziele und Optionen | ✅️ | F9 |
 | WP-11 | Testautarkie und CI | ✅️ | F9 |
-| WP-20 | `pl_params`-Deskriptor | ⬜ | F2, F6 |
+| WP-20 | `pl_params`-Deskriptor | 🚧 | F2, F6 |
 | WP-21 | Generierung und Parameter-Vertrag | ⬜ | F2, F12 |
 | WP-30 | `pl_instance` extrahieren | ⬜ | F1, F6, F7, F11 |
 | WP-31 | Zustandsschema und Migration | ⬜ | F1 |

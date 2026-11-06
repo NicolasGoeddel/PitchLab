@@ -1779,3 +1779,41 @@ Testquellen sind in WP-11 nicht im Änderungs-Scope.
 - [`AGENTS.md`](../AGENTS.md): Build-Abschnitt um „Testgruppen (WP-11)“ und
   „CI (WP-11)“ ergänzt.
 - [`ROADMAP.md`](../ROADMAP.md): WP-11 Status `✅️` (Überschrift und Status-Tabelle).
+
+---
+
+## Meilenstein M2 — WP-20 `pl_params`-Deskriptor (Teil A)  🚧
+
+**Datum:** 2026-11-06 · **Status:** 🚧 (Teil A steht, Teil B folgt)
+
+### Stand
+- Neues C11-Modul [`src/core/pl_params.{h,c}`](../src/core/pl_params.h): statische
+  Tabelle `kParams` als **einzige Wahrheit** für alle **19** Parameter
+  (ID, Label, Typ, min/max/def/step, `automatable`, Choices, Einheit, Doku, UI-Gruppe).
+- API: `pl_params_count`, `pl_params_at`, `pl_params_find`, `pl_params_index_of`,
+  `pl_params_choice_value` sowie `pl_params_fft_size_from_index`,
+  `pl_params_fft_option_from_index`, `pl_params_oversampling_from_index`,
+  `pl_params_oversampling_option_from_index`.
+- [`createParameterLayout()`](../src/PluginProcessor.cpp) erzeugt das JUCE-Layout
+  durch Iteration über den Deskriptor; die beiden `fftSize`/`oversampling`-
+  Umrechnungen nutzen die Deskriptor-Funktionen (Werte identisch, per Test belegt).
+- Neues Target `pl_params` und Einbindung in `pl_core`; `src/core` im
+  `core_include_hygiene`-Check.
+- Neuer Test `params_descriptor` (ctest, Label `core`); `ui_param_coverage`
+  parst jetzt `kParams` statt der alten handgeschriebenen Layout-Blöcke.
+
+### Verifikation
+- `make test`: **28/28 PASS** (~14 s), `ab_null` **bit-identisch**,
+  `latency_matrix`/`offline_render` gegen **unveränderte** Golden-Dateien grün.
+- `ctest --test-dir build-core -L core`: **28/28 PASS** (Deskriptor baut ohne JUCE).
+- `scripts/ci.sh --fast`: **Exit 0**.
+- `vst3_param_probe`: **20 Parameter total** (19 + Bypass), **0 MIDI CC**.
+- Prüfschärfe: temporär vertauschte `pitchSource`-Choice-Reihenfolge →
+  `params_descriptor` und `ui_param_coverage` **FAIL**; temporär verfälschter
+  Doku-Wert (`velocityFloor` Default) → `ui_param_coverage` **FAIL**; jeweils
+  zurückgesetzt, danach wieder grün.
+
+### Offen (Teil B, WP-20 bleibt 🚧)
+- Zusammenführung der drei Anwendungspfade (`parameterChanged`, `prepareToPlay`,
+  `pushParametersToEngine`) auf einen Deskriptor-Pfad. Danach WP-21
+  (Generierung von UI-Strings/Doku) und Gate-Abschluss.

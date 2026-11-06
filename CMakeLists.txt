@@ -153,12 +153,29 @@ set_source_files_properties(
 )
 
 # ---------------------------------------------------------------------------
-# pl_core: Aggregat-Target (INTERFACE) ueber die drei Kern-Bibliotheken.
-# Vorerst nur ein Buendel; pl_instance/pl_params/pl_routing entstehen erst
-# mit WP-30/WP-20 und werden hier NICHT vorweggenommen.
+# WP-20: Parameter-Deskriptor als eigenstaendige C-Bibliothek (ohne JUCE).
+# Reines C11, statische Tabelle als einzige Parameter-Wahrheit.
+# ---------------------------------------------------------------------------
+add_library(pl_params STATIC
+    src/core/pl_params.c
+)
+
+target_include_directories(pl_params
+PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core
+)
+
+set_source_files_properties(
+    src/core/pl_params.c
+    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+)
+
+# ---------------------------------------------------------------------------
+# pl_core: Aggregat-Target (INTERFACE) ueber die Kern-Bibliotheken.
+# pl_instance/pl_routing entstehen erst mit WP-30.
 # ---------------------------------------------------------------------------
 add_library(pl_core INTERFACE)
-target_link_libraries(pl_core INTERFACE pl_dsp pl_analysis pl_midi)
+target_link_libraries(pl_core INTERFACE pl_dsp pl_analysis pl_midi pl_params)
 
 # ---------------------------------------------------------------------------
 # Plugin (nur mit JUCE und mindestens einem Format)

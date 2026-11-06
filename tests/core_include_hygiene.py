@@ -19,6 +19,7 @@ import sys
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CORE_DIRS = [
+    os.path.join(REPO_ROOT, "src", "core"),
     os.path.join(REPO_ROOT, "src", "dsp"),
     os.path.join(REPO_ROOT, "src", "analysis"),
     os.path.join(REPO_ROOT, "src", "midi"),

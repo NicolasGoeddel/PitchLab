@@ -403,6 +403,17 @@ if(PL_PYTHON3)
 endif()
 
 # ---------------------------------------------------------------------------
+# WP-20: Parameter-Deskriptor (19 Parameter, IDs, Ranges, Defaults,
+# Automatisierbarkeit, Choice-Reihenfolgen, fftSize/oversampling-Abbildung).
+# Reines C, ohne JUCE. Standardlabel "core" (siehe Label-Zuweisung unten).
+# ---------------------------------------------------------------------------
+add_executable(pl_params_test params_test.c)
+
+target_link_libraries(pl_params_test PRIVATE pl_params pl_dsp m)
+target_compile_options(pl_params_test PRIVATE -Wall -Wextra)
+add_test(NAME params_descriptor COMMAND pl_params_test)
+
+# ---------------------------------------------------------------------------
 # VST3-Parameter-Probe (Nachweis: keine 2048 MIDI-CC-Parameter mehr).
 # Nur mit JUCE. Kein ctest-Eintrag, da ein gebautes VST3-Artefakt uebergeben
 # werden muss:

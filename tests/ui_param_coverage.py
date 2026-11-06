@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""PitchLab - Parameterabgleich (Code vs. Doku vs. Editor).
+"""PitchLab - Parameterabgleich (Deskriptor vs. Doku vs. Editor).
 
-Prueft fuer jeden in ``createParameterLayout()`` registrierten Parameter:
+Quelle der Parameter-Wahrheit ist seit WP-20 der Deskriptor in
+``src/core/pl_params.c`` (statische Tabelle ``kParams``); ``createParameterLayout()``
+erzeugt das JUCE-Layout daraus. Geprueft wird fuer jeden Deskriptor-Eintrag:
 
 * Bereich, Schrittweite und Default gegen die maschinenlesbare Tabelle in
   ``docs/PARAMETERS.md`` (Abschnitt "Parameter-Referenz"),
@@ -22,22 +24,22 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, ".."))
 SRC = os.path.join(ROOT, "src")
 
-PROCESSOR = os.path.join(SRC, "PluginProcessor.cpp")
+PARAMS_C = os.path.join(SRC, "core", "pl_params.c")
 EDITOR = os.path.join(SRC, "gui", "PluginEditor.cpp")
 DOCS = os.path.join(ROOT, "docs", "PARAMETERS.md")
-VOICE_POOL_HEADER = os.path.join(SRC, "dsp", "pl_voice_pool.h")
 
 MARK_BEGIN = "<!-- PL_PARAM_TABLE_BEGIN -->"
 MARK_END = "<!-- PL_PARAM_TABLE_END -->"
 
-TYPE_NAMES = {
-    "AudioParameterFloat": "float",
-    "AudioParameterInt": "int",
-    "AudioParameterChoice": "choice",
-    "AudioParameterBool": "bool",
+TYPE_TOKEN = {
+    "PL_PARAM_FLOAT": "float",
+    "PL_PARAM_INT": "int",
+    "PL_PARAM_CHOICE": "choice",
+    "PL_PARAM_BOOL": "bool",
 }
 
-ID_RE = re.compile(r'juce::ParameterID\s*\{\s*"([^"]+)"')
+CHAR_ARRAY_RE = re.compile(
+    r"static\s+const\s+char\s*\*\s*const\s+(\w+)\s*\[\s*\]\s*=\s*\{([^}]*)\}")
 
 
 def read(path):
@@ -140,91 +142,80 @@ def _parse_number(expr):
     return None
 
 
-def _resolve_int(expr, macros):
-    value = _parse_number(expr)
-    if value is not None:
-        return int(round(value))
-    expr = expr.strip()
-    if expr in macros:
-        return macros[expr]
-    return None
+def _extract_array_body(text, name):
+    """Liefert den Inhalt von ``<name>[] = { ... }`` (ohne die Klammern)."""
+    m = re.search(r"\b%s\s*\[\s*\]\s*=\s*\{" % re.escape(name), text)
+    if m is None:
+        return None
+    open_idx = text.find("{", m.start())
+    close_idx = find_matching(text, open_idx, "{", "}")
+    if close_idx < 0:
+        return None
+    return text[open_idx + 1:close_idx]
 
 
-def _macros(header_text):
+def parse_choice_arrays(text):
+    """Sammelt alle ``static const char* const NAME[] = { "..." };``."""
     out = {}
-    for name, val in re.findall(
-            r"#define\s+(\w+)\s+\(\s*([0-9]+)\s*\)", header_text):
-        out[name] = int(val)
+    for name, body in CHAR_ARRAY_RE.findall(text):
+        out[name] = re.findall(r'"([^"]*)"', body)
     return out
 
 
-def _extract_blocks(text, type_name):
-    needle = "std::make_unique<juce::%s>" % type_name
-    out = []
-    idx = 0
-    while True:
-        pos = text.find(needle, idx)
-        if pos < 0:
-            break
-        open_idx = text.find("(", pos)
-        close_idx = find_matching(text, open_idx)
-        if close_idx < 0:
-            break
-        out.append((pos, text[open_idx + 1:close_idx]))
-        idx = close_idx + 1
-    return out
-
-
-def parse_code_params(text, macros):
+def _iter_struct_entries(body):
+    body = _strip_comments(body)
     entries = []
-    for type_name, short in TYPE_NAMES.items():
-        entries.extend((pos, short, inner)
-                       for pos, inner in _extract_blocks(text, type_name))
-    entries.sort(key=lambda e: e[0])
+    i = 0
+    while True:
+        start = body.find("{", i)
+        if start < 0:
+            break
+        end = find_matching(body, start, "{", "}")
+        if end < 0:
+            break
+        entries.append(body[start + 1:end])
+        i = end + 1
+    return entries
 
+
+def parse_code_params(text, choice_arrays):
+    """Liest die kanonische Deskriptor-Tabelle ``kParams`` aus pl_params.c."""
+    body = _extract_array_body(text, "kParams")
     params = []
-    for _pos, short, inner in entries:
-        inner = _strip_comments(inner)
-        idm = ID_RE.search(inner)
+    if body is None:
+        return params
+    for entry in _iter_struct_entries(body):
+        fields = split_top_level(entry)
+        if len(fields) < 10:
+            continue
+        idm = re.findall(r'"([^"]*)"', fields[0])
         if not idm:
             continue
+        pid = idm[0]
+        type_short = TYPE_TOKEN.get(fields[2].strip(), fields[2].strip())
+        auto_raw = fields[7].strip()
         param = {
-            "id": idm.group(1),
-            "type": short,
-            "automatable": "withAutomatable(false)" not in inner,
-            "min": None,
-            "max": None,
-            "step": None,
+            "id": pid,
+            "type": type_short,
+            "automatable": auto_raw not in ("0", "false", "PL_FALSE"),
+            "min": _parse_number(fields[3]),
+            "max": _parse_number(fields[4]),
+            "step": _parse_number(fields[6]),
             "default": None,
             "choices": None,
             "default_index": None,
         }
-        args = split_top_level(inner)
-        try:
-            if short == "float":
-                rm = re.search(
-                    r"NormalisableRange<float>\s*\(\s*([^,]+),\s*([^,]+),"
-                    r"\s*([^)]+)\)", inner)
-                if rm:
-                    param["min"] = _parse_number(rm.group(1))
-                    param["max"] = _parse_number(rm.group(2))
-                    param["step"] = _parse_number(rm.group(3))
-                param["default"] = _parse_number(args[3])
-            elif short == "int":
-                param["min"] = _resolve_int(args[2], macros)
-                param["max"] = _resolve_int(args[3], macros)
-                param["step"] = 1.0
-                param["default"] = _resolve_int(args[4], macros)
-            elif short == "bool":
-                param["default"] = args[2].strip() == "true"
-            elif short == "choice":
-                choice_expr = args[2]
-                param["choices"] = re.findall(r'"([^"]*)"', choice_expr)
-                idx = _parse_number(args[3])
-                param["default_index"] = (
-                    int(round(idx)) if idx is not None else None)
-        except IndexError:
-            pass
+        if type_short == "choice":
+            sym = fields[8].strip()
+            param["choices"] = choice_arrays.get(sym, [])
+            idx = _parse_number(fields[5])
+            param["default_index"] = (
+                int(round(idx)) if idx is not None else None)
+        elif type_short == "bool":
+            dv = _parse_number(fields[5])
+            param["default"] = (dv is not None and round(dv) == 1)
+        else:
+            param["default"] = _parse_number(fields[5])
         params.append(param)
     return params
 
@@ -318,16 +309,15 @@ def _fmt_choices(items):
 
 def main():
     try:
-        proc_text = read(PROCESSOR)
+        params_text = read(PARAMS_C)
         ed_text = read(EDITOR)
         doc_text = read(DOCS)
-        header_text = read(VOICE_POOL_HEADER)
     except OSError as e:
         print("FEHLER: %s" % e)
         return 2
 
-    macros = _macros(header_text)
-    code_params = parse_code_params(proc_text, macros)
+    choice_arrays = parse_choice_arrays(params_text)
+    code_params = parse_code_params(params_text, choice_arrays)
     bindings, editor_items = parse_editor(ed_text)
     doc_rows = parse_doc_table(doc_text)
 

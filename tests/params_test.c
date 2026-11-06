@@ -1,0 +1,215 @@
+/*
+ * PitchLab - Test fuer den Parameter-Deskriptor (WP-20, Teil A).
+ *
+ * Reines C. Prueft:
+ *  - Anzahl = 19 und feste Reihenfolge der IDs,
+ *  - Eindeutigkeit der IDs und rundlaufendes pl_params_find/index_of,
+ *  - plausible Ranges/Defaults/Steps (min <= def <= max),
+ *  - Choice-Indizes 0..n-1 und die Choice-Strings,
+ *  - automatable-Flags gegen die bisherige withAutomatable(false)-Nutzung,
+ *  - dass die vereinheitlichte fftSize/oversampling-Abbildung fuer alle
+ *    Choice-Indizes exakt dieselben Werte liefert wie beide alten Varianten.
+ */
+#include "pl_params.h"
+#include "pl_voice_pool.h"   /* PL_MAX_VOICES */
+
+#include <stdio.h>
+#include <string.h>
+
+static int g_failures = 0;
+
+#define CHECK(cond)                                                        \
+    do {                                                                   \
+        if (!(cond)) {                                                     \
+            printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);       \
+            ++g_failures;                                                  \
+        }                                                                  \
+    } while (0)
+
+static const char* const kExpectedIds[] = {
+    "pitchSemitones", "fftSize", "oversampling", "a4", "fixedReferenceNote",
+    "confidenceGate", "pitchThreshold", "midiOutEnabled", "bendRange",
+    "pitchSource", "pitchReference", "glideMs", "maxVoices", "voiceMix",
+    "dryWet", "spread", "carrierLevel", "velocityFloor", "velocityCeiling"
+};
+
+static int is_automatable(const char* id)
+{
+    return strcmp(id, "pitchSemitones") == 0
+        || strcmp(id, "midiOutEnabled") == 0
+        || strcmp(id, "glideMs") == 0
+        || strcmp(id, "dryWet") == 0
+        || strcmp(id, "spread") == 0
+        || strcmp(id, "carrierLevel") == 0
+        || strcmp(id, "velocityFloor") == 0
+        || strcmp(id, "velocityCeiling") == 0;
+}
+
+static int strings_equal(const char* const* a, int na,
+                         const char* const* b, int nb)
+{
+    int i;
+    if (na != nb)
+        return 0;
+    for (i = 0; i < na; ++i) {
+        if (strcmp(a[i], b[i]) != 0)
+            return 0;
+    }
+    return 1;
+}
+
+int main(void)
+{
+    static const char* const fftChoices[] =
+        { "1024", "2048", "4096", "8192" };
+    static const char* const osampChoices[] = { "4", "8" };
+    static const char* const sourceChoices[] =
+        { "FREE", "Input 2", "MIDI_MONO", "MIDI_POLY" };
+    static const char* const refChoices[] =
+        { "Snap to Note", "Follow Input", "Fixed A4" };
+    static const char* const mixChoices[] =
+        { "SUM_1_OVER_N", "SUM_1_OVER_SQRT_N", "AUTO_AGC" };
+
+    const int expectedCount = (int)(sizeof(kExpectedIds) / sizeof(kExpectedIds[0]));
+    int i, j;
+
+    printf("params_descriptor: Start\n");
+
+    /* --- Anzahl und Reihenfolge --------------------------------------- */
+    CHECK(expectedCount == 19);
+    CHECK(pl_params_count() == 19);
+    CHECK(pl_params_count() == expectedCount);
+
+    for (i = 0; i < expectedCount; ++i) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        CHECK(d != NULL);
+        if (d == NULL)
+            continue;
+        CHECK(strcmp(d->id, kExpectedIds[i]) == 0);
+        CHECK(d->label != NULL && d->label[0] != '\0');
+        CHECK(d->unit != NULL);
+        CHECK(d->doc != NULL);
+        CHECK(d->uiGroup != NULL);
+
+        /* find / index_of Rundlauf */
+        CHECK(pl_params_find(d->id) == d);
+        CHECK(pl_params_index_of(d->id) == i);
+    }
+
+    /* out-of-range */
+    CHECK(pl_params_at(-1) == NULL);
+    CHECK(pl_params_at(pl_params_count()) == NULL);
+    CHECK(pl_params_find("gibtsNicht") == NULL);
+    CHECK(pl_params_index_of("gibtsNicht") == -1);
+    CHECK(pl_params_find(NULL) == NULL);
+
+    /* --- Eindeutigkeit der IDs ---------------------------------------- */
+    for (i = 0; i < pl_params_count(); ++i) {
+        for (j = i + 1; j < pl_params_count(); ++j)
+            CHECK(strcmp(pl_params_at(i)->id, pl_params_at(j)->id) != 0);
+    }
+
+    /* --- Ranges/Defaults/Steps + Automatisierbarkeit ------------------ */
+    for (i = 0; i < pl_params_count(); ++i) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        CHECK(d->automatable == (is_automatable(d->id) ? 1 : 0));
+
+        if (d->type == PL_PARAM_CHOICE) {
+            CHECK(d->nChoices > 0);
+            CHECK(d->choices != NULL);
+            CHECK(d->def >= 0.0 && d->def <= (double)(d->nChoices - 1));
+            CHECK(d->min == 0.0);
+            CHECK(d->max == (double)(d->nChoices - 1));
+        } else if (d->type == PL_PARAM_BOOL) {
+            CHECK(d->def == 0.0 || d->def == 1.0);
+            CHECK(d->nChoices == 0 && d->choices == NULL);
+        } else {
+            CHECK(d->min <= d->def);
+            CHECK(d->def <= d->max);
+            CHECK(d->step > 0.0);
+        }
+    }
+
+    /* --- Choice-Strings (Reihenfolge) --------------------------------- */
+    {
+        const PL_ParamDesc* d = pl_params_find("fftSize");
+        CHECK(d && d->type == PL_PARAM_CHOICE);
+        CHECK(d && strings_equal(d->choices, d->nChoices, fftChoices, 4));
+        CHECK(d && d->def == 2.0);   /* Default 4096 */
+
+        d = pl_params_find("oversampling");
+        CHECK(d && d->type == PL_PARAM_CHOICE);
+        CHECK(d && strings_equal(d->choices, d->nChoices, osampChoices, 2));
+        CHECK(d && d->def == 0.0);   /* Default 4 */
+
+        d = pl_params_find("pitchSource");
+        CHECK(d && strings_equal(d->choices, d->nChoices, sourceChoices, 4));
+        CHECK(d && d->def == 0.0);
+
+        d = pl_params_find("pitchReference");
+        CHECK(d && strings_equal(d->choices, d->nChoices, refChoices, 3));
+        CHECK(d && d->def == 0.0);
+
+        d = pl_params_find("voiceMix");
+        CHECK(d && strings_equal(d->choices, d->nChoices, mixChoices, 3));
+        CHECK(d && d->def == 0.0);
+    }
+
+    /* --- maxVoices an PL_MAX_VOICES gebunden -------------------------- */
+    {
+        const PL_ParamDesc* d = pl_params_find("maxVoices");
+        CHECK(d && d->type == PL_PARAM_INT);
+        CHECK(d && (int)d->max == PL_MAX_VOICES);
+        CHECK(d && (int)d->min == 1);
+    }
+
+    /* --- fftSize: neue Abbildung == beide alten Varianten ------------- */
+    {
+        static const int kOpts[4] = { 1024, 2048, 4096, 8192 };
+        const PL_ParamDesc* d = pl_params_find("fftSize");
+        for (i = 0; i < 4; ++i) {
+            /* Alt A (parameterChanged/pushParameters): (int)(i+0.5)+2,
+               jlimit(2,5). */
+            int oldA = (int)((double)i + 0.5) + 2;
+            if (oldA < 2) oldA = 2;
+            if (oldA > 5) oldA = 5;
+            /* Alt B (currentFftSize): kOpts[i]. */
+            int oldB = kOpts[i];
+
+            CHECK(pl_params_fft_option_from_index(i) == oldA);
+            CHECK(pl_params_fft_size_from_index(i) == oldB);
+            CHECK(pl_params_choice_value(d, i) == oldB);
+        }
+    }
+
+    /* --- oversampling: neue Abbildung == beide alten Varianten --------- */
+    {
+        const PL_ParamDesc* d = pl_params_find("oversampling");
+        for (i = 0; i < 2; ++i) {
+            int oldA = (int)((double)i + 0.5) + 2;  /* 2, 3 */
+            if (oldA < 2) oldA = 2;
+            if (oldA > 3) oldA = 3;
+            int oldB = (i == 0) ? 4 : 8;
+
+            CHECK(pl_params_oversampling_option_from_index(i) == oldA);
+            CHECK(pl_params_oversampling_from_index(i) == oldB);
+            CHECK(pl_params_choice_value(d, i) == oldB);
+        }
+    }
+
+    /* --- Nicht-FFT-Choice: choice_value = (geklemmter) Index ----------- */
+    {
+        const PL_ParamDesc* d = pl_params_find("pitchSource");
+        for (i = 0; i < 4; ++i)
+            CHECK(pl_params_choice_value(d, i) == i);
+        CHECK(pl_params_choice_value(NULL, 0) == -1);
+    }
+
+    if (g_failures == 0) {
+        printf("params_descriptor: PASS (%d Parameter)\n", pl_params_count());
+        return 0;
+    }
+
+    printf("params_descriptor: FAIL (%d Befund(e))\n", g_failures);
+    return 1;
+}
