@@ -343,6 +343,7 @@ float pl_transition_mix(PL_Transition* t, float oldSample, float newSample);
 - **F8 Lazy-Voice-Allokation:** Allokation ab `maxVoices` und konfigurierbares `PL_MAX_VOICES`; Speicherbudget je Stimme vor dem Formant-Feature festlegen.
 - **`engine_stability` temporär deaktiviert:** Grund ist die Laufzeit des T1–T7-Langlaufs, die den Arbeitsfluss bremst. Reaktivierung am Ende der Roadmap bzw. bei WP-34 (RT-Härtung und Überlastverhalten); die Quelle `tests/engine_stability_test.c` bleibt gepflegt und wird nur per `-DPL_ENABLE_ENGINE_STABILITY_TEST=ON` wieder in `ctest` eingebunden.
 - **Repo-Split/CLAP-Notiz:** Split-Skript an die neuen Targets anpassen; die obsolete CLAP-Notiz ist mit WP-71 zu korrigieren.
+- **Sanitizer-Leak im Testcode:** `tests/latency_matrix_test.c` (um Zeile 202, `poly_onset`) gibt 16 Allokationen / ca. 1,31 MB nicht frei; LeakSanitizer meldet das, sobald der Test mit `PL_BUILD_AB_NULL_TEST=ON` unter ASan läuft. Deshalb sind die Sanitizer-Schritte in `scripts/ci.sh` derzeit auf `-DPL_BUILD_AB_NULL_TEST=OFF` beschränkt. Behebung: Puffer im Test freigeben, dann Referenztests wieder in die Sanitizer-Läufe aufnehmen.
 
 ## 7. Offene Entscheidungen
 
