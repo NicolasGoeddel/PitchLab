@@ -1,0 +1,22 @@
+# PitchLab Parameter-Vertrag (params_contract), Formatversion 1
+# Reihenfolge und IDs sind Vertrag; Aenderung nur mit Migration.
+# Spalten: id<TAB>typ<TAB>min<TAB>max<TAB>default<TAB>step<TAB>automatable<TAB>ziel<TAB>choices
+pitchSemitones	float	-24	24	0	0.01	1	ENGINE	-
+fftSize	choice	0	3	2	1	0	CODEC	1024, 2048, 4096, 8192
+oversampling	choice	0	1	0	1	0	CODEC	4, 8
+a4	float	400	480	440	0.1	0	DETECTOR	-
+fixedReferenceNote	int	0	127	69	1	0	FACTOR_RESOLVER	-
+confidenceGate	float	0	1	0.7	0.01	0	DETECTOR	-
+pitchThreshold	float	0.05	0.5	0.15	0.001	0	DETECTOR	-
+midiOutEnabled	bool	0	1	1	1	1	MIDI_OUT	-
+bendRange	int	1	24	2	1	0	FACTOR_RESOLVER	-
+pitchSource	choice	0	3	0	1	0	FACTOR_RESOLVER	FREE, Input 2, MIDI_MONO, MIDI_POLY
+pitchReference	choice	0	2	0	1	0	FACTOR_RESOLVER	Snap to Note, Follow Input, Fixed A4
+glideMs	float	0	300	80	1	1	ENGINE	-
+maxVoices	int	1	8	4	1	0	POLY_ENGINE	-
+voiceMix	choice	0	2	0	1	0	POLY_ENGINE	SUM_1_OVER_N, SUM_1_OVER_SQRT_N, AUTO_AGC
+dryWet	float	0	100	100	0.1	1	POLY_ENGINE	-
+spread	float	0	100	35	0.1	1	POLY_ENGINE	-
+carrierLevel	float	-60	12	0	0.1	1	CARRIER	-
+velocityFloor	float	-90	-12	-48	0.1	1	MIDI_OUT	-
+velocityCeiling	float	-30	0	-6	0.1	1	MIDI_OUT	-

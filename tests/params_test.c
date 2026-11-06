@@ -221,6 +221,59 @@ int main(void)
         CHECK(pl_params_choice_value(NULL, 0) == -1);
     }
 
+    /* --- WP-21: Label-API --------------------------------------------- */
+    for (i = 0; i < pl_params_count(); ++i) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        const char* label = pl_params_label((PL_ParamId)i);
+
+        CHECK(label != NULL);
+        CHECK(label != NULL && strcmp(label, d->label) == 0);
+        CHECK(label != NULL && label[0] != '\0');
+    }
+    CHECK(pl_params_label(PL_PARAM_COUNT) == NULL);
+    CHECK(pl_params_label((PL_ParamId)(-1)) == NULL);
+
+    /* --- WP-21: Choice-Label-API (Enum + ID-String) ------------------- */
+    for (i = 0; i < pl_params_count(); ++i) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        int k;
+
+        if (d->type == PL_PARAM_CHOICE) {
+            CHECK(d->nChoices > 0);
+            for (k = 0; k < d->nChoices; ++k) {
+                const char* byEnum = pl_params_choice_label((PL_ParamId)i, k);
+                const char* byId = pl_params_choice_label_by_id(d->id, k);
+
+                CHECK(byEnum != NULL);
+                CHECK(byEnum != NULL && byEnum[0] != '\0');
+                CHECK(byEnum != NULL && strcmp(byEnum, d->choices[k]) == 0);
+                /* by_id liefert dasselbe wie per Enum. */
+                CHECK(byEnum != NULL && byId != NULL
+                      && strcmp(byEnum, byId) == 0);
+            }
+            /* Index ausserhalb 0..n-1 -> NULL (beide Varianten). */
+            CHECK(pl_params_choice_label((PL_ParamId)i, -1) == NULL);
+            CHECK(pl_params_choice_label((PL_ParamId)i, d->nChoices) == NULL);
+            CHECK(pl_params_choice_label_by_id(d->id, -1) == NULL);
+            CHECK(pl_params_choice_label_by_id(d->id, d->nChoices) == NULL);
+        } else {
+            /* Nicht-Choice-Parameter haben keine Choice-Strings. */
+            CHECK(pl_params_choice_label((PL_ParamId)i, 0) == NULL);
+            CHECK(pl_params_choice_label_by_id(d->id, 0) == NULL);
+        }
+    }
+    CHECK(pl_params_choice_label(PL_PARAM_COUNT, 0) == NULL);
+    CHECK(pl_params_choice_label_by_id("gibtsNicht", 0) == NULL);
+    CHECK(pl_params_choice_label_by_id(NULL, 0) == NULL);
+
+    /* Konkrete Strings (Reihenfolge = Choice-Index, unveraendert). */
+    CHECK(strcmp(pl_params_choice_label(PL_PARAM_PITCH_SOURCE, 1), "Input 2") == 0);
+    CHECK(strcmp(pl_params_choice_label(PL_PARAM_PITCH_REFERENCE, 2), "Fixed A4") == 0);
+    CHECK(strcmp(pl_params_choice_label(PL_PARAM_VOICE_MIX, 1), "SUM_1_OVER_SQRT_N") == 0);
+    CHECK(strcmp(pl_params_choice_label(PL_PARAM_FFT_SIZE, 3), "8192") == 0);
+    CHECK(strcmp(pl_params_choice_label(PL_PARAM_OVERSAMPLING, 1), "8") == 0);
+    CHECK(strcmp(pl_params_choice_label_by_id("pitchSource", 1), "Input 2") == 0);
+
     if (g_failures == 0) {
         printf("params_descriptor: PASS (%d Parameter)\n", pl_params_count());
         return 0;

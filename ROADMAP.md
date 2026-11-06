@@ -96,14 +96,14 @@ flowchart LR
 - Einheitlicher Anwendungspfad im Adapter (`applyParameter` mit `LIVE`/`RESYNC`) und Zielzuordnung je Parameter (`PL_ParamTarget`); die Snapshot-API (`pl_param_get`/`pl_param_set`/`pl_param_snapshot`) ist nach WP-32 verschoben, weil sie ohne Block-Snapshot keinen Sinn ergibt.
 **Gate:** Parameterzahl, IDs und Choice-Indizes identisch zur Baseline über [vst3_param_probe.cpp](tests/vst3_param_probe.cpp) und `ui_param_coverage` — erfüllt; Snapshot-API liegt in WP-32, die Bindungs-Generierung in WP-21.
 
-#### WP-21 — Generierung und Parameter-Vertrag
+#### WP-21 — Generierung und Parameter-Vertrag ✅️
 `Bezug:` F2, F12 · `Abhängig:` WP-20 · `Risiko:` mittel · `Live:` mittel
 **Ziel:** JUCE-Layout, UI-Strings und Doku entstehen aus dem Deskriptor; Abweichungen fallen im Test auf.
-- Generator für `ParameterLayout` und UI-Labels/Choice-Strings.
-- Generator für [PARAMETERS.md](docs/PARAMETERS.md) aus Bereich, Default, Automatisierbarkeit und Wirkstelle.
-- `vst3_param_probe` in den Gate-Ablauf aufnehmen: Host-Parameterzahl und keine MIDI-CC-Parameter.
-- Golden-Datei mit IDs und Choice-Indizes; Änderung nur mit Migrationseintrag.
-**Gate:** generierte Dateien und Golden-Datei identisch; `ui_param_coverage` deckt 100 % der Deskriptoren ab.
+- Label-/Choice-API im Deskriptor: `pl_params_label`, `pl_params_choice_label`, `pl_params_choice_label_by_id`; der Editor bezieht die Choice-Strings aus dem Deskriptor (Anzeige zeichengleich). ✅️
+- Generator für [PARAMETERS.md](docs/PARAMETERS.md) aus Bereich, Default, Automatisierbarkeit und Ziel (`scripts/gen_parameters_doc.py`, markierter Abschnitt `BEGIN/END GENERATED`). ✅️
+- `vst3_param_probe` als ctest-Eintrag (`core`): erwartet 20 Host-Parameter (19 + Bypass) und 0 MIDI-CC-Parameter, SKIP bei fehlendem Artefakt. ✅️
+- Golden-Datei `tests/baseline/params_golden.txt` mit IDs, Typen, Bereichen, Defaults, Steps, `automatable`, Ziel und Choice-Listen in Tabellenreihenfolge; `params_contract` und `parameters_doc_up_to_date` (ctest) erzwingen die Gleichheit. ✅️
+**Gate:** generierte Doku und Golden-Datei identisch zum Deskriptor (beide Tests); `ui_param_coverage` prüft weiterhin 19/19 Parameter ohne Befund. — erfüllt.
 
 ### M3 — `pl_instance` und RT-Härtung
 
@@ -369,7 +369,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-10 | Build-Ziele und Optionen | ✅️ | F9 |
 | WP-11 | Testautarkie und CI | ✅️ | F9 |
 | WP-20 | `pl_params`-Deskriptor | ✅️ | F2, F6 |
-| WP-21 | Generierung und Parameter-Vertrag | ⬜ | F2, F12 |
+| WP-21 | Generierung und Parameter-Vertrag | ✅️ | F2, F12 |
 | WP-30 | `pl_instance` extrahieren | ⬜ | F1, F6, F7, F11 |
 | WP-31 | Zustandsschema und Migration | ⬜ | F1 |
 | WP-32 | Block-Snapshot und Atomik | ⬜ | F5, F6 |

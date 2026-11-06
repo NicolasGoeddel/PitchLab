@@ -1899,8 +1899,62 @@ und die Generierung folgen mit WP-21/WP-32)
   `params_descriptor` **FAIL** (Zeile prüft `target != UNKNOWN`); zurückgesetzt.
 
 ### Offen (WP-20 bleibt 🚧)
-- `pl_param_get`/`pl_param_set`/`pl_param_snapshot` (Snapshot/Atomik = WP-32)
-  und die Generierung von UI-Strings/Doku (WP-21). Ein host-neutraler
+- `pl_param_get`/`pl_param_set`/`pl_param_snapshot` (Snapshot/Atomik = WP-32).
+  Die Generierung von UI-Strings/Doku ist mit WP-21 erledigt (siehe unten).
+  Ein host-neutraler
   **Ausleseweg** der Zielmodule existiert noch nicht (Lücke für WP-30
   `pl_instance`); die Verhaltensäquivalenz ist daher über `ab_null`, `offline_
   render` und `latency_matrix` belegt, nicht per Modul-Auslese.
+
+---
+
+## Meilenstein M2 — WP-21 Generierung und Parameter-Vertrag  ✅️
+
+**Datum:** 2026-11-06 · **Status:** ✅️ (Gate erfüllt; keine Verhaltensänderung am Audio)
+
+### Stand
+- **Label-/Choice-API** in [`src/core/pl_params.h`](../src/core/pl_params.h):
+  `pl_params_label(id)`, `pl_params_choice_label(id, index)` (NULL bei
+  ungültigem Index) und `pl_params_choice_label_by_id(id_string, index)`.
+- [`src/gui/PluginEditor.cpp`](../src/gui/PluginEditor.cpp) bezieht die
+  Choice-Listen für `fftSize`, `oversampling`, `voiceMix`, `pitchSource` und
+  `pitchReference` über den lokalen Helfer `descriptorChoiceItems()` aus dem
+  Deskriptor. Die angezeigten Strings sind zeichengleich zu vorher.
+- **Golden-Vertrag** [`tests/baseline/params_golden.txt`](../tests/baseline/params_golden.txt):
+  Formatversion 1, Kopfzeile „Reihenfolge und IDs sind Vertrag; Änderung nur
+  mit Migration“, danach 19 Zeilen mit
+  `id<TAB>typ<TAB>min<TAB>max<TAB>default<TAB>step<TAB>automatable<TAB>ziel<TAB>choices`.
+  Regenerierung über `PL_UPDATE_BASELINES=1 ./pl_params_contract_test`.
+- Neuer C-Test [`tests/params_contract_test.c`](../tests/params_contract_test.c)
+  (ctest `params_contract`, Label `core`): vergleicht Zeile für Zeile und nennt
+  bei Abweichung Parameter, Feld sowie erwartet/gefunden.
+- Neuer Generator [`scripts/gen_parameters_doc.py`](../scripts/gen_parameters_doc.py):
+  nutzt das Parsing aus [`tests/ui_param_coverage.py`](../tests/ui_param_coverage.py)
+  (gemeinsam geladen, keine externe Abhängigkeit), ersetzt **nur** den mit
+  `<!-- BEGIN GENERATED -->`/`<!-- END GENERATED -->` markierten Abschnitt in
+  [`docs/PARAMETERS.md`](../docs/PARAMETERS.md) und ist deterministisch.
+  Neuer ctest-Eintrag `parameters_doc_up_to_date` (`core`, `--check`).
+- `vst3_param_probe` ist jetzt ctest-Eintrag (`core`), gegated über
+  `PL_WITH_JUCE` und vorhandenes VST3-Target; Erwartung 20 Host-Parameter und
+  0 MIDI-CC-Parameter; fehlt das Artefakt, endet der Test sichtbar mit `SKIP`.
+- `tests/params_test.c` prüft die Label-/Choice-API (jeder Choice-Index
+  nicht-leer, Index außerhalb ⇒ NULL, `by_id` == Enum-Variante).
+
+### Verifikation
+- `make`, `make debug`: **OK** (VST3/LV2/Standalone).
+- `make test`: **31/31 PASS** (28 bisher + `params_contract` +
+  `parameters_doc_up_to_date` + `vst3_param_probe`).
+- `ctest --test-dir build-core -L core`: **30/30 PASS** (ohne JUCE-Probe).
+- `scripts/ci.sh --fast`: **Exit 0** (15 s).
+- `ab_null`: **bit-identisch** (`max|A−B| = 0` bei Faktor 0,50/1,00/1,70/2,00);
+  `latency_matrix`/`offline_render` unverändert grün;
+  `git status -- tests/baseline/` zeigt nur die **neue** `params_golden.txt`.
+- `vst3_param_probe`: **Parameter total = 20** (19 + Bypass),
+  **davon MIDI CC = 0** — lief, kein SKIP.
+- `PL_UPDATE_BASELINES=1` reproduziert `params_golden.txt` **byte-identisch**
+  (identischer SHA-256).
+- Prüfschärfe: (a) `pitchSource`-Choice-Reihenfolge temporär getauscht ⇒
+  `params_contract` **FAIL** (Feld `choices`, Index 9) und
+  `parameters_doc_up_to_date` **FAIL** (Zeile 593); (b) Doku-Zeile `a4`
+  temporär verfälscht (401.0) ⇒ `parameters_doc_up_to_date` **FAIL**; jeweils
+  zurückgesetzt, danach grün.

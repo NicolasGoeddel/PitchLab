@@ -187,6 +187,34 @@ PL_ParamTarget pl_params_target(PL_ParamId id)
     return kTargets[(int)id];
 }
 
+/* --- Label-/Choice-API (WP-21) -------------------------------------------- */
+
+const char* pl_params_label(PL_ParamId id)
+{
+    if ((int)id < 0 || (int)id >= PL_PARAM_COUNT)
+        return NULL;
+    return kParams[(int)id].label;
+}
+
+const char* pl_params_choice_label(PL_ParamId id, int index)
+{
+    const PL_ParamDesc* desc;
+    if ((int)id < 0 || (int)id >= PL_PARAM_COUNT)
+        return NULL;
+    desc = &kParams[(int)id];
+    if (desc->choices == NULL || index < 0 || index >= desc->nChoices)
+        return NULL;
+    return desc->choices[index];
+}
+
+const char* pl_params_choice_label_by_id(const char* id, int index)
+{
+    const PL_ParamDesc* desc = pl_params_find(id);
+    if (desc == NULL)
+        return NULL;
+    return pl_params_choice_label((PL_ParamId)(desc - kParams), index);
+}
+
 /* --- Choice-Index -> Wert (eine Wahrheit) --------------------------------- */
 
 int pl_params_fft_size_from_index(int choiceIndex)

@@ -574,26 +574,30 @@ Spalten: `Bereich` als `min … max`, `Schritt` als Zahl, `-` = nicht zutreffend
 UI-Strings aus `PluginEditor.cpp`). Der Bypass-Parameter wird von JUCE/VST3
 automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 
-<!-- PL_PARAM_TABLE_BEGIN -->
-| ID | Typ | Bereich | Schritt | Default | Automatisierbar | Choices |
-|---|---|---|---|---|---|---|
-| `pitchSemitones` | float | -24.0 … 24.0 | 0.01 | 0.0 | ja | - |
-| `fftSize` | choice | - | - | 4096 | nein | 1024, 2048, 4096, 8192 |
-| `oversampling` | choice | - | - | 4 | nein | 4, 8 |
-| `a4` | float | 400.0 … 480.0 | 0.1 | 440.0 | nein | - |
-| `fixedReferenceNote` | int | 0 … 127 | 1 | 69 | nein | - |
-| `confidenceGate` | float | 0.0 … 1.0 | 0.01 | 0.7 | nein | - |
-| `pitchThreshold` | float | 0.05 … 0.5 | 0.001 | 0.15 | nein | - |
-| `midiOutEnabled` | bool | - | - | true | ja | - |
-| `bendRange` | int | 1 … 24 | 1 | 2 | nein | - |
-| `pitchSource` | choice | - | - | FREE | nein | FREE, Input 2, MIDI_MONO, MIDI_POLY |
-| `pitchReference` | choice | - | - | Snap to Note | nein | Snap to Note, Follow Input, Fixed A4 |
-| `glideMs` | float | 0.0 … 300.0 | 1.0 | 80.0 | ja | - |
-| `maxVoices` | int | 1 … 8 | 1 | 4 | nein | - |
-| `voiceMix` | choice | - | - | SUM_1_OVER_N | nein | SUM_1_OVER_N, SUM_1_OVER_SQRT_N, AUTO_AGC |
-| `dryWet` | float | 0.0 … 100.0 | 0.1 | 100.0 | ja | - |
-| `spread` | float | 0.0 … 100.0 | 0.1 | 35.0 | ja | - |
-| `carrierLevel` | float | -60.0 … 12.0 | 0.1 | 0.0 | ja | - |
-| `velocityFloor` | float | -90.0 … -12.0 | 0.1 | -48.0 | ja | - |
-| `velocityCeiling` | float | -30.0 … 0.0 | 0.1 | -6.0 | ja | - |
-<!-- PL_PARAM_TABLE_END -->
+<!-- BEGIN GENERATED -->
+<!-- Erzeugt von scripts/gen_parameters_doc.py (Formatversion 1) - NICHT von Hand bearbeiten. -->
+<!-- Reihenfolge und IDs sind Vertrag; Aenderung nur mit Migration. -->
+<!-- Default: bei choice der Name, bei bool true/false, sonst Zahl. -->
+
+| ID | Typ | Bereich | Schritt | Default | Automatisierbar | Choices | Ziel |
+|---|---|---|---|---|---|---|---|
+| `pitchSemitones` | float | -24.0 … 24.0 | 0.01 | 0.0 | ja | - | ENGINE |
+| `fftSize` | choice | - | - | 4096 | nein | 1024, 2048, 4096, 8192 | CODEC |
+| `oversampling` | choice | - | - | 4 | nein | 4, 8 | CODEC |
+| `a4` | float | 400.0 … 480.0 | 0.1 | 440.0 | nein | - | DETECTOR |
+| `fixedReferenceNote` | int | 0 … 127 | 1 | 69 | nein | - | FACTOR_RESOLVER |
+| `confidenceGate` | float | 0.0 … 1.0 | 0.01 | 0.7 | nein | - | DETECTOR |
+| `pitchThreshold` | float | 0.05 … 0.5 | 0.001 | 0.15 | nein | - | DETECTOR |
+| `midiOutEnabled` | bool | - | - | true | ja | - | MIDI_OUT |
+| `bendRange` | int | 1 … 24 | 1 | 2 | nein | - | FACTOR_RESOLVER |
+| `pitchSource` | choice | - | - | FREE | nein | FREE, Input 2, MIDI_MONO, MIDI_POLY | FACTOR_RESOLVER |
+| `pitchReference` | choice | - | - | Snap to Note | nein | Snap to Note, Follow Input, Fixed A4 | FACTOR_RESOLVER |
+| `glideMs` | float | 0.0 … 300.0 | 1.0 | 80.0 | ja | - | ENGINE |
+| `maxVoices` | int | 1 … 8 | 1 | 4 | nein | - | POLY_ENGINE |
+| `voiceMix` | choice | - | - | SUM_1_OVER_N | nein | SUM_1_OVER_N, SUM_1_OVER_SQRT_N, AUTO_AGC | POLY_ENGINE |
+| `dryWet` | float | 0.0 … 100.0 | 0.1 | 100.0 | ja | - | POLY_ENGINE |
+| `spread` | float | 0.0 … 100.0 | 0.1 | 35.0 | ja | - | POLY_ENGINE |
+| `carrierLevel` | float | -60.0 … 12.0 | 0.1 | 0.0 | ja | - | CARRIER |
+| `velocityFloor` | float | -90.0 … -12.0 | 0.1 | -48.0 | ja | - | MIDI_OUT |
+| `velocityCeiling` | float | -30.0 … 0.0 | 0.1 | -6.0 | ja | - | MIDI_OUT |
+<!-- END GENERATED -->

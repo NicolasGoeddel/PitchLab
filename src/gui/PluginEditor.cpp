@@ -4,9 +4,30 @@
 
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
+#include "pl_params.h"   /* WP-21: Choice-Strings aus dem Deskriptor */
 
 namespace
 {
+    /*
+     * Choice-Strings eines Parameters aus dem Deskriptor (einzige Wahrheit).
+     * Die Reihenfolge ist exakt die Choice-Index-Reihenfolge: Anzeige und
+     * Index-Abbildung koennen nicht auseinanderlaufen.
+     */
+    juce::StringArray descriptorChoiceItems(const char* paramId)
+    {
+        juce::StringArray items;
+
+        for (int i = 0; ; ++i)
+        {
+            const char* text = pl_params_choice_label_by_id(paramId, i);
+            if (text == nullptr)
+                break;
+            items.add(juce::String::fromUTF8(text));
+        }
+
+        return items;
+    }
+
     juce::String noteName(int note)
     {
         static const char* names[12] = { "C", "C#", "D", "D#", "E", "F",
@@ -69,12 +90,12 @@ PluginEditor::PluginEditor(PluginProcessor& p)
 
     fftLabel.setText("FFT Size", juce::dontSendNotification);
     addAndMakeVisible(fftLabel);
-    fftBox.addItemList(juce::StringArray{ "1024", "2048", "4096", "8192" }, 1);
+    fftBox.addItemList(descriptorChoiceItems("fftSize"), 1);
     addAndMakeVisible(fftBox);
 
     osampLabel.setText("Oversampling", juce::dontSendNotification);
     addAndMakeVisible(osampLabel);
-    osampBox.addItemList(juce::StringArray{ "4", "8" }, 1);
+    osampBox.addItemList(descriptorChoiceItems("oversampling"), 1);
     addAndMakeVisible(osampBox);
 
     /* ---- Voices ---- */
@@ -90,7 +111,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
 
     voiceMixLabel.setText("Voice Mix", juce::dontSendNotification);
     addAndMakeVisible(voiceMixLabel);
-    voiceMixBox.addItemList(juce::StringArray{ "SUM_1_OVER_N", "SUM_1_OVER_SQRT_N", "AUTO_AGC" }, 1);
+    voiceMixBox.addItemList(descriptorChoiceItems("voiceMix"), 1);
     addAndMakeVisible(voiceMixBox);
 
     dryWetLabel.setText("Dry/Wet (%)", juce::dontSendNotification);
@@ -126,16 +147,15 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     sourceLabel.setText("Pitch Source", juce::dontSendNotification);
     addAndMakeVisible(sourceLabel);
     /* Reihenfolge == Choice-Indizes: 0 FREE, 1 Input 2 (REFERENCE),
-       2 MIDI_MONO, 3 MIDI_POLY. */
-    sourceBox.addItemList(juce::StringArray{ "FREE", "Input 2",
-                                             "MIDI_MONO", "MIDI_POLY" }, 1);
+       2 MIDI_MONO, 3 MIDI_POLY - aus dem Deskriptor. */
+    sourceBox.addItemList(descriptorChoiceItems("pitchSource"), 1);
     addAndMakeVisible(sourceBox);
 
     referenceLabel.setText("Reference", juce::dontSendNotification);
     addAndMakeVisible(referenceLabel);
-    /* "Follow Reference" entfaellt (eigener pitchSource-Modus "Input 2"). */
-    referenceBox.addItemList(juce::StringArray{ "Snap to Note", "Follow Input",
-                                                "Fixed A4" }, 1);
+    /* "Follow Reference" entfaellt (eigener pitchSource-Modus "Input 2");
+       die Reihenfolge kommt aus dem Deskriptor. */
+    referenceBox.addItemList(descriptorChoiceItems("pitchReference"), 1);
     addAndMakeVisible(referenceBox);
 
     /* fixedReferenceNote: ComboBox mit Notennamen 0..127 ("C-1 (0)".."G9 (127)").

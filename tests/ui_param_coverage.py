@@ -28,8 +28,11 @@ PARAMS_C = os.path.join(SRC, "core", "pl_params.c")
 EDITOR = os.path.join(SRC, "gui", "PluginEditor.cpp")
 DOCS = os.path.join(ROOT, "docs", "PARAMETERS.md")
 
-MARK_BEGIN = "<!-- PL_PARAM_TABLE_BEGIN -->"
-MARK_END = "<!-- PL_PARAM_TABLE_END -->"
+# Marker des generierten Abschnitts in docs/PARAMETERS.md. Der Abschnitt wird
+# von scripts/gen_parameters_doc.py erzeugt (WP-21); diese Marker sind auch
+# dort die einzige Schnittstelle (gemeinsam genutztes Parsing/Format).
+MARK_BEGIN = "<!-- BEGIN GENERATED -->"
+MARK_END = "<!-- END GENERATED -->"
 
 TYPE_TOKEN = {
     "PL_PARAM_FLOAT": "float",
@@ -221,7 +224,13 @@ def parse_code_params(text, choice_arrays):
 
 
 def parse_editor(text):
-    """Liefert (Bindungen id->control, Item-Listen control->[...])."""
+    """Liefert (Bindungen id->control, Item-Listen control->[...],
+    Deskriptor-Listen control->parameter-id).
+
+    ``descriptor_items`` erfasst Controls, deren Eintraege direkt aus dem
+    Deskriptor stammen (``addItemList(descriptorChoiceItems("id"), 1)``, WP-21).
+    Deren Choice-Reihenfolge ist per Konstruktion identisch zur Code-Wahrheit.
+    """
     bindings = {}
     pat = re.compile(
         r'std::make_unique<\s*(\w+)\s*>\s*\(\s*processorRef\.parameters\s*,'
@@ -234,7 +243,14 @@ def parse_editor(text):
         r"\b(\w+)\s*\.addItemList\s*\(\s*juce::StringArray\s*\{([^}]*)\}")
     for ctl_var, body in ipat.findall(text):
         items[ctl_var] = re.findall(r'"([^"]*)"', body)
-    return bindings, items
+
+    descriptor_items = {}
+    dpat = re.compile(
+        r'\b(\w+)\s*\.addItemList\s*\(\s*descriptorChoiceItems\s*\(\s*'
+        r'"([^"]+)"\s*\)')
+    for ctl_var, pid in dpat.findall(text):
+        descriptor_items[ctl_var] = pid
+    return bindings, items, descriptor_items
 
 
 def parse_doc_table(doc_text):
@@ -318,7 +334,7 @@ def main():
 
     choice_arrays = parse_choice_arrays(params_text)
     code_params = parse_code_params(params_text, choice_arrays)
-    bindings, editor_items = parse_editor(ed_text)
+    bindings, editor_items, descriptor_items = parse_editor(ed_text)
     doc_rows = parse_doc_table(doc_text)
 
     findings = []
@@ -482,21 +498,29 @@ def main():
                     "gebunden" % pid)
             else:
                 ctl_var = binding[1]
-                ed_choices = editor_items.get(ctl_var)
-                if ed_choices is None:
-                    findings.append(
-                        "%s: Choice-Reihenfolge nicht pruefbar - fuer UI-Control "
-                        "'%s' keine statische addItemList-Reihenfolge gefunden "
-                        "(dynamisch aufgebaut?)" % (pid, ctl_var))
-                else:
-                    idx = _first_diff(p["choices"], ed_choices)
-                    if idx >= 0:
+                if ctl_var in descriptor_items:
+                    # Die Liste stammt direkt aus dem Deskriptor (WP-21).
+                    if descriptor_items[ctl_var] != pid:
                         findings.append(
-                            "%s: Choice-Reihenfolge Code vs. Editor weicht am "
-                            "Index %d ab (Code='%s', Editor='%s')"
-                            % (pid, idx,
-                               p["choices"][idx] if idx < len(p["choices"]) else "<fehlt>",
-                               ed_choices[idx] if idx < len(ed_choices) else "<fehlt>"))
+                            "%s: Editor-Liste fuer UI-Control '%s' stammt aus "
+                            "dem Deskriptor-Parameter '%s' statt '%s'"
+                            % (pid, ctl_var, descriptor_items[ctl_var], pid))
+                else:
+                    ed_choices = editor_items.get(ctl_var)
+                    if ed_choices is None:
+                        findings.append(
+                            "%s: Choice-Reihenfolge nicht pruefbar - fuer UI-Control "
+                            "'%s' keine statische addItemList-Reihenfolge gefunden "
+                            "(dynamisch aufgebaut?)" % (pid, ctl_var))
+                    else:
+                        idx = _first_diff(p["choices"], ed_choices)
+                        if idx >= 0:
+                            findings.append(
+                                "%s: Choice-Reihenfolge Code vs. Editor weicht am "
+                                "Index %d ab (Code='%s', Editor='%s')"
+                                % (pid, idx,
+                                   p["choices"][idx] if idx < len(p["choices"]) else "<fehlt>",
+                                   ed_choices[idx] if idx < len(ed_choices) else "<fehlt>"))
 
     # --- UI-Bindung (U1) --------------------------------------------------
     for p in code_params:

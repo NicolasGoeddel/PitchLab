@@ -123,6 +123,23 @@ PL_ParamId pl_params_id_at(int index);
 PL_ParamTarget pl_params_target(PL_ParamId id);
 
 /*
+ * Label-/Choice-API (WP-21).
+ *
+ * Damit Editor, Host-Adapter und Doku-Strings aus dem Deskriptor beziehen
+ * koennen, statt sie zu duplizieren.
+ *
+ *  - pl_params_label(id)            : Anzeigename oder NULL bei ungueltiger ID.
+ *  - pl_params_choice_label(id, i)  : Choice-String am Index i oder NULL bei
+ *                                     ungueltiger ID oder Index ausserhalb
+ *                                     0 .. nChoices-1 (auch fuer Nicht-Choice).
+ *  - pl_params_choice_label_by_id() : wie pl_params_choice_label, aber per
+ *                                     ID-String (der Editor kennt Strings).
+ */
+const char* pl_params_label(PL_ParamId id);
+const char* pl_params_choice_label(PL_ParamId id, int index);
+const char* pl_params_choice_label_by_id(const char* id, int index);
+
+/*
  * Vereinheitlichte Choice-Index -> Wert-Abbildung (statt verstreuter
  * "+2"-Arithmetik).
  *

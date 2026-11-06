@@ -414,6 +414,31 @@ target_compile_options(pl_params_test PRIVATE -Wall -Wextra)
 add_test(NAME params_descriptor COMMAND pl_params_test)
 
 # ---------------------------------------------------------------------------
+# WP-21: Parameter-Vertrag. Die Golden-Datei wird aus dem Deskriptor erzeugt
+# und byte-identisch verglichen (IDs, Typen, Bereiche, Defaults, Steps,
+# Automatisierbarkeit, Ziel, Choice-Listen in Tabellenreihenfolge).
+# Regenerierung nur explizit: PL_UPDATE_BASELINES=1 ./pl_params_contract_test
+# ---------------------------------------------------------------------------
+add_executable(pl_params_contract_test params_contract_test.c)
+
+target_link_libraries(pl_params_contract_test PRIVATE pl_params m)
+target_compile_options(pl_params_contract_test PRIVATE -Wall -Wextra)
+target_compile_definitions(pl_params_contract_test PRIVATE
+    PL_PARAMS_GOLDEN="${CMAKE_CURRENT_SOURCE_DIR}/baseline/params_golden.txt")
+add_test(NAME params_contract COMMAND pl_params_contract_test)
+
+# ---------------------------------------------------------------------------
+# WP-21: Doku-Drift-Check. Der Generator erzeugt den markierten Abschnitt in
+# docs/PARAMETERS.md aus dem Deskriptor; bei Abweichung Fail mit Hinweis.
+# ---------------------------------------------------------------------------
+if(PL_PYTHON3)
+    add_test(NAME parameters_doc_up_to_date
+        COMMAND "${PL_PYTHON3}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/gen_parameters_doc.py"
+                --check)
+endif()
+
+# ---------------------------------------------------------------------------
 # VST3-Parameter-Probe (Nachweis: keine 2048 MIDI-CC-Parameter mehr).
 # Nur mit JUCE. Kein ctest-Eintrag, da ein gebautes VST3-Artefakt uebergeben
 # werden muss:
@@ -438,6 +463,29 @@ if(PL_WITH_JUCE)
         juce::juce_audio_utils
         juce::juce_recommended_config_flags
     )
+
+    # -----------------------------------------------------------------------
+    # WP-21: Probe als Gate-Eintrag. Erwartet 20 Host-Parameter (19 Deskriptor-
+    # Parameter + automatischer Bypass) und 0 MIDI-CC-Parameter.
+    # Ist das VST3-Artefakt (noch) nicht vorhanden oder die Umgebung headless
+    # nicht lauffaehig, endet der Test mit SKIP statt hart fehlzuschlagen.
+    # -----------------------------------------------------------------------
+    if("VST3" IN_LIST PL_FORMATS AND TARGET pitchlab_VST3)
+        set(PL_VST3_ARTIFACT
+            "${CMAKE_BINARY_DIR}/pitchlab_artefacts/$<CONFIG>/VST3/${PL_PLUGIN_NAME}.vst3")
+
+        add_test(NAME vst3_param_probe
+            COMMAND /bin/sh -c
+                "if [ ! -e \"$1\" ]; then echo \"SKIP: VST3-Artefakt fehlt: $1\"; exit 0; fi; exec \"$2\" \"$1\""
+                sh "${PL_VST3_ARTIFACT}" "$<TARGET_FILE:pl_vst3_param_probe>")
+        set_tests_properties(vst3_param_probe PROPERTIES
+            SKIP_REGULAR_EXPRESSION "SKIP:"
+            PASS_REGULAR_EXPRESSION "Parameter total : 20"
+            FAIL_REGULAR_EXPRESSION "davon MIDI CC    : [1-9][0-9]*")
+    else()
+        pl_add_skipped_test(vst3_param_probe
+            "kein VST3-Format/Target in diesem Build")
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
