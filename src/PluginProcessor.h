@@ -23,6 +23,14 @@
 #include "midi/pl_midi_delay.h"
 #include "midi/pl_factor_resolver.h"
 #include "midi/pl_bend.h"
+#include "core/pl_params.h"
+
+/* WP-20 Teil B: Anwendungsmodus des einheitlichen Parameterpfads. */
+enum class PL_ParamApplyMode
+{
+    LIVE,   /* aus parameterChanged, inkl. Reconfigure-/Panik-Seiteneffekte */
+    RESYNC  /* aus prepareToPlay/pushParametersToEngine, ohne Reconfigure */
+};
 
 class PluginProcessor : public juce::AudioProcessor,
                         private juce::AudioProcessorValueTreeState::Listener,
@@ -91,6 +99,14 @@ private:
     void pushParametersToEngine();
     int  syncLatencyToHost();
     void timerCallback() override;
+
+    /* WP-20 Teil B: einheitlicher Anwendungspfad. `applyParameter` enthaelt die
+       Vereinigung aller Modul-Setter; `mode` steuert nur die Seiteneffekte
+       (LIVE: Reconfigure/Panik, RESYNC: reine Werte-Spiegelung). */
+    void applyParameter(PL_ParamId id, float value, PL_ParamApplyMode mode);
+    void applyAllParameters(PL_ParamApplyMode mode);
+    void applyParameterFromParams(PL_ParamId id, PL_ParamApplyMode mode);
+    float parameterValue(PL_ParamId id) const;
 
     /* P5: Uebernimmt bei Modus-/Referenzwechsel den passenden Ziel-Faktor. */
     void applyPitchSourceTarget();

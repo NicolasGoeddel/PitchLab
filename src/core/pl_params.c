@@ -25,66 +25,116 @@ static const char* const kVoiceMixChoices[] =
 /*
  * Kanonische Parametertabelle.
  * Reihenfolge = Registrierungsreihenfolge in createParameterLayout().
+ * Die Designated Initializers binden jede Zeile fest an ihre PL_ParamId;
+ * Index und Enum-Wert koennen dadurch nicht auseinanderlaufen. Die Reihenfolge
+ * ist der Vertrag fuer State-Mapping und Host-Adapter (nie umsortieren).
  * Bei PL_PARAM_CHOICE/BOOL ist `def` der Index (Choice) bzw. 0/1 (Bool).
  */
 static const PL_ParamDesc kParams[] = {
+    [PL_PARAM_PITCH_SEMITONES] =
     { "pitchSemitones", "Pitch (semitones)", PL_PARAM_FLOAT,
       -24.0, 24.0, 0.0, 0.01, 1, NULL, 0,
       "st", "Pitch als Halbtoene; intern 2^(st/12).", "Pitch" },
+    [PL_PARAM_FFT_SIZE] =
     { "fftSize", "FFT Size", PL_PARAM_CHOICE,
       0.0, 3.0, 2.0, 1.0, 0, kFftSizeChoices, 4,
       "", "FFT-Groesse (1024..8192), re-init im Message-Thread.", "Engine" },
+    [PL_PARAM_OVERSAMPLING] =
     { "oversampling", "Oversampling", PL_PARAM_CHOICE,
       0.0, 1.0, 0.0, 1.0, 0, kOversamplingChoices, 2,
       "", "Oversampling-Faktor 4 oder 8.", "Engine" },
+    [PL_PARAM_A4] =
     { "a4", "A4 Reference", PL_PARAM_FLOAT,
       400.0, 480.0, 440.0, 0.1, 0, NULL, 0,
       "Hz", "Kammerton fuer die Detektion.", "Detection" },
+    [PL_PARAM_FIXED_REFERENCE_NOTE] =
     { "fixedReferenceNote", "Fixed Reference Note", PL_PARAM_INT,
       0.0, 127.0, 69.0, 1.0, 0, NULL, 0,
       "", "Referenznote des Fixed-A4-Modus (MIDI).", "Detection" },
+    [PL_PARAM_CONFIDENCE_GATE] =
     { "confidenceGate", "Confidence Gate", PL_PARAM_FLOAT,
       0.0, 1.0, 0.7, 0.01, 0, NULL, 0,
       "", "Konfidenz-Schwelle der Detektion.", "Detection" },
+    [PL_PARAM_PITCH_THRESHOLD] =
     { "pitchThreshold", "CMNDF Threshold", PL_PARAM_FLOAT,
       0.05, 0.5, 0.15, 0.001, 0, NULL, 0,
       "", "CMNDF-Schwelle der Tonhoehenerkennung.", "Detection" },
+    [PL_PARAM_MIDI_OUT_ENABLED] =
     { "midiOutEnabled", "MIDI Out", PL_PARAM_BOOL,
       0.0, 1.0, 1.0, 1.0, 1, NULL, 0,
       "", "MIDI-Out aktiv.", "MIDI" },
+    [PL_PARAM_BEND_RANGE] =
     { "bendRange", "Bend Range", PL_PARAM_INT,
       1.0, 24.0, 2.0, 1.0, 0, NULL, 0,
       "st", "Pitch-Bend-Bereich in Halbtoenen.", "MIDI" },
+    [PL_PARAM_PITCH_SOURCE] =
     { "pitchSource", "Pitch Source", PL_PARAM_CHOICE,
       0.0, 3.0, 0.0, 1.0, 0, kPitchSourceChoices, 4,
       "", "Quellmodus FREE/Input 2/MIDI_MONO/MIDI_POLY.", "Pitch" },
+    [PL_PARAM_PITCH_REFERENCE] =
     { "pitchReference", "Pitch Reference", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kPitchReferenceChoices, 3,
       "", "Referenzsemantik in MIDI-Modi.", "Pitch" },
+    [PL_PARAM_GLIDE_MS] =
     { "glideMs", "Glide", PL_PARAM_FLOAT,
       0.0, 300.0, 80.0, 1.0, 1, NULL, 0,
       "ms", "Glide-Zeitkonstante (0 = aus).", "Pitch" },
+    [PL_PARAM_MAX_VOICES] =
     { "maxVoices", "Max Voices", PL_PARAM_INT,
       1.0, 8.0, 4.0, 1.0, 0, NULL, 0,
       "", "Maximale Stimmenzahl (1..PL_MAX_VOICES).", "Poly" },
+    [PL_PARAM_VOICE_MIX] =
     { "voiceMix", "Voice Mix", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kVoiceMixChoices, 3,
       "", "Voice-Mix-Normierung.", "Poly" },
+    [PL_PARAM_DRY_WET] =
     { "dryWet", "Dry/Wet", PL_PARAM_FLOAT,
       0.0, 100.0, 100.0, 0.1, 1, NULL, 0,
       "%", "Dry/Wet-Mischung.", "Mix" },
+    [PL_PARAM_SPREAD] =
     { "spread", "Spread", PL_PARAM_FLOAT,
       0.0, 100.0, 35.0, 0.1, 1, NULL, 0,
       "%", "Panning-Spreizung nach Tonhoehe.", "Mix" },
+    [PL_PARAM_CARRIER_LEVEL] =
     { "carrierLevel", "Carrier Level", PL_PARAM_FLOAT,
       -60.0, 12.0, 0.0, 0.1, 1, NULL, 0,
       "dB", "Carrier-/Ausgangspegel (-60 = -inf).", "Mix" },
+    [PL_PARAM_VELOCITY_FLOOR] =
     { "velocityFloor", "Velocity Floor", PL_PARAM_FLOAT,
       -90.0, -12.0, -48.0, 0.1, 1, NULL, 0,
       "dBFS", "Untere Schwelle der Velocity-Kennlinie.", "Velocity" },
+    [PL_PARAM_VELOCITY_CEILING] =
     { "velocityCeiling", "Velocity Ceiling", PL_PARAM_FLOAT,
       -30.0, 0.0, -6.0, 0.1, 1, NULL, 0,
       "dBFS", "Obere Schwelle der Velocity-Kennlinie.", "Velocity" }
+};
+
+/* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
+   schlaegt der Build fehl (statt still zu verrutschen). */
+_Static_assert(PL_PARAM_COUNT == (int)(sizeof(kParams) / sizeof(kParams[0])),
+               "PL_ParamId und kParams muessen dieselbe Anzahl haben");
+
+/* Primaeres Zielmodul je PL_ParamId (Index = Enum-Wert). */
+static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
+    [PL_PARAM_PITCH_SEMITONES]      = PL_TARGET_ENGINE,
+    [PL_PARAM_FFT_SIZE]             = PL_TARGET_CODEC,
+    [PL_PARAM_OVERSAMPLING]         = PL_TARGET_CODEC,
+    [PL_PARAM_A4]                   = PL_TARGET_DETECTOR,
+    [PL_PARAM_FIXED_REFERENCE_NOTE] = PL_TARGET_FACTOR_RESOLVER,
+    [PL_PARAM_CONFIDENCE_GATE]      = PL_TARGET_DETECTOR,
+    [PL_PARAM_PITCH_THRESHOLD]      = PL_TARGET_DETECTOR,
+    [PL_PARAM_MIDI_OUT_ENABLED]     = PL_TARGET_MIDI_OUT,
+    [PL_PARAM_BEND_RANGE]           = PL_TARGET_FACTOR_RESOLVER,
+    [PL_PARAM_PITCH_SOURCE]         = PL_TARGET_FACTOR_RESOLVER,
+    [PL_PARAM_PITCH_REFERENCE]      = PL_TARGET_FACTOR_RESOLVER,
+    [PL_PARAM_GLIDE_MS]             = PL_TARGET_ENGINE,
+    [PL_PARAM_MAX_VOICES]           = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_VOICE_MIX]            = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_DRY_WET]              = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_SPREAD]               = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_CARRIER_LEVEL]        = PL_TARGET_CARRIER,
+    [PL_PARAM_VELOCITY_FLOOR]       = PL_TARGET_MIDI_OUT,
+    [PL_PARAM_VELOCITY_CEILING]     = PL_TARGET_MIDI_OUT
 };
 
 int pl_params_count(void)
@@ -121,6 +171,20 @@ int pl_params_index_of(const char* id)
             return i;
     }
     return -1;
+}
+
+PL_ParamId pl_params_id_at(int index)
+{
+    if (index < 0 || index >= pl_params_count())
+        return PL_PARAM_COUNT;
+    return (PL_ParamId)index;
+}
+
+PL_ParamTarget pl_params_target(PL_ParamId id)
+{
+    if ((int)id < 0 || (int)id >= PL_PARAM_COUNT)
+        return PL_TARGET_UNKNOWN;
+    return kTargets[(int)id];
 }
 
 /* --- Choice-Index -> Wert (eine Wahrheit) --------------------------------- */

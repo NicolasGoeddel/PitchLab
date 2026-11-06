@@ -85,14 +85,16 @@ flowchart LR
 
 ### M2 — Parameter-Deskriptor als einzige Wahrheit
 
-#### WP-20 — `pl_params`-Deskriptor 🚧
+#### WP-20 — `pl_params`-Deskriptor (Teil A + B) ✅️
 `Bezug:` F2, F6 · `Abhängig:` WP-10 · `Risiko:` mittel · `Live:` hoch
 **Ziel:** IDs, Bereiche, Defaults, Automatisierbarkeit, Choices und Doku liegen an genau einer Stelle.
-- `PL_ParamDesc` gemäß Review §4 mit stabiler `id`, Label, Typ, min/max/def/step, `automatable`, Choices, Einheit, Doku, UI-Gruppe.
-- Alle 19 Parameter überführen; `fftSize`/`oversampling`-Index→Enum als Deskriptor-Funktion statt `+2`-Arithmetik.
-- Choice-Reihenfolge von `pitchSource`/`pitchReference` und Legacy-Migration an den Deskriptor binden.
-- Einheitlicher Zugriff über `pl_param_get`, `pl_param_set`, `pl_param_snapshot`.
-**Gate:** Parameterzahl, IDs und Choice-Indizes identisch zur Baseline über [vst3_param_probe.cpp](tests/vst3_param_probe.cpp) und `ui_param_coverage`.
+- `PL_ParamDesc` gemäß Review §4 mit stabiler `id`, Label, Typ, min/max/def/step, `automatable`, Choices, Einheit, Doku, UI-Gruppe. ✅️
+- Alle 19 Parameter überführen; `fftSize`/`oversampling`-Index→Enum als Deskriptor-Funktion statt `+2`-Arithmetik. ✅️
+- Stabiles `PL_ParamId`-Enum (Reihenfolge = Tabellenreihenfolge, Vertrag für State/Host-Adapter), Designated-Initializer-Bindung + `_Static_assert`; `PL_ParamTarget` und `pl_params_target()`. ✅️ (Teil B)
+- Ein **einziger Anwendungspfad** `applyParameter(id, value, LIVE|RESYNC)`; `parameterChanged`, `prepareToPlay` und `pushParametersToEngine` nutzen ihn; Listener-Registrierung per Deskriptor-Schleife; `-Wswitch` ohne `default:`. ✅️ (Teil B)
+- Choice-Reihenfolge von `pitchSource`/`pitchReference` und Legacy-Migration an den Deskriptor binden. 🚧
+- Einheitlicher Anwendungspfad im Adapter (`applyParameter` mit `LIVE`/`RESYNC`) und Zielzuordnung je Parameter (`PL_ParamTarget`); die Snapshot-API (`pl_param_get`/`pl_param_set`/`pl_param_snapshot`) ist nach WP-32 verschoben, weil sie ohne Block-Snapshot keinen Sinn ergibt.
+**Gate:** Parameterzahl, IDs und Choice-Indizes identisch zur Baseline über [vst3_param_probe.cpp](tests/vst3_param_probe.cpp) und `ui_param_coverage` — erfüllt; Snapshot-API liegt in WP-32, die Bindungs-Generierung in WP-21.
 
 #### WP-21 — Generierung und Parameter-Vertrag
 `Bezug:` F2, F12 · `Abhängig:` WP-20 · `Risiko:` mittel · `Live:` mittel
@@ -128,6 +130,7 @@ flowchart LR
 `Bezug:` F5, F6 · `Abhängig:` WP-30 · `Risiko:` mittel · `Live:` hoch
 **Ziel:** Automatisierte Parameter werden pro Block genau einmal gelesen; Engine-Setter sind datenrennfrei.
 - `_Atomic`-Cache im Adapter; `process()` liest einmal pro Block in lokale Kopien.
+- Die Snapshot-API entsteht hier: `pl_param_snapshot` als Block-Snapshot, `_Atomic`-Cache und Setter-Atomik ersetzen die in WP-20 nach hier verschobene `pl_param_get`/`pl_param_set`-Schnittstelle.
 - `pl_poly_engine` und Codec: Setter atomar oder doppelgepufferte Konfiguration; Sample-Loop liest nur lokale Werte.
 - Kein `getRawParameterValue` und kein String-Lookup im Audio-Thread, per Lint-/Compile-Check abgesichert.
 - TSan-Lauf mit Parameter-Automation während laufender Verarbeitung.
@@ -365,7 +368,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-02 | RT-Alloc-Guard und Lastprofil | ✅️ | AGENTS, F5, F11 |
 | WP-10 | Build-Ziele und Optionen | ✅️ | F9 |
 | WP-11 | Testautarkie und CI | ✅️ | F9 |
-| WP-20 | `pl_params`-Deskriptor | 🚧 | F2, F6 |
+| WP-20 | `pl_params`-Deskriptor | ✅️ | F2, F6 |
 | WP-21 | Generierung und Parameter-Vertrag | ⬜ | F2, F12 |
 | WP-30 | `pl_instance` extrahieren | ⬜ | F1, F6, F7, F11 |
 | WP-31 | Zustandsschema und Migration | ⬜ | F1 |

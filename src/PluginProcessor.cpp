@@ -169,25 +169,11 @@ PluginProcessor::PluginProcessor()
     /* Feature 3: Bend-Glaettung initialisieren (echte Rate folgt in prepare). */
     pl_bend_init(&bend, 48000.0);
 
-    parameters.addParameterListener("pitchSemitones", this);
-    parameters.addParameterListener("fftSize", this);
-    parameters.addParameterListener("oversampling", this);
-    parameters.addParameterListener("a4", this);
-    parameters.addParameterListener("confidenceGate", this);
-    parameters.addParameterListener("pitchThreshold", this);
-    parameters.addParameterListener("fixedReferenceNote", this);
-    parameters.addParameterListener("midiOutEnabled", this);
-    parameters.addParameterListener("bendRange", this);
-    parameters.addParameterListener("pitchSource", this);
-    parameters.addParameterListener("pitchReference", this);
-    parameters.addParameterListener("glideMs", this);
-    parameters.addParameterListener("maxVoices", this);
-    parameters.addParameterListener("voiceMix", this);
-    parameters.addParameterListener("dryWet", this);
-    parameters.addParameterListener("spread", this);
-    parameters.addParameterListener("carrierLevel", this);
-    parameters.addParameterListener("velocityFloor", this);
-    parameters.addParameterListener("velocityCeiling", this);
+    /* WP-20 Teil B: Listener aus dem Deskriptor registrieren - eine
+       vergessene Registrierung ist damit ausgeschlossen. */
+    for (int i = 0; i < pl_params_count(); ++i)
+        if (const PL_ParamDesc* d = pl_params_at(i))
+            parameters.addParameterListener(d->id, this);
 
     for (int v = 0; v < PL_MAX_VOICES; ++v) {
         uiVoiceNote[v].store(-1);
@@ -200,25 +186,10 @@ PluginProcessor::PluginProcessor()
 PluginProcessor::~PluginProcessor()
 {
     stopTimer();
-    parameters.removeParameterListener("pitchSemitones", this);
-    parameters.removeParameterListener("fftSize", this);
-    parameters.removeParameterListener("oversampling", this);
-    parameters.removeParameterListener("a4", this);
-    parameters.removeParameterListener("confidenceGate", this);
-    parameters.removeParameterListener("pitchThreshold", this);
-    parameters.removeParameterListener("fixedReferenceNote", this);
-    parameters.removeParameterListener("midiOutEnabled", this);
-    parameters.removeParameterListener("bendRange", this);
-    parameters.removeParameterListener("pitchSource", this);
-    parameters.removeParameterListener("pitchReference", this);
-    parameters.removeParameterListener("glideMs", this);
-    parameters.removeParameterListener("maxVoices", this);
-    parameters.removeParameterListener("voiceMix", this);
-    parameters.removeParameterListener("dryWet", this);
-    parameters.removeParameterListener("spread", this);
-    parameters.removeParameterListener("carrierLevel", this);
-    parameters.removeParameterListener("velocityFloor", this);
-    parameters.removeParameterListener("velocityCeiling", this);
+    /* Kehrseite der Deskriptor-Schleife im Konstruktor. */
+    for (int i = 0; i < pl_params_count(); ++i)
+        if (const PL_ParamDesc* d = pl_params_at(i))
+            parameters.removeParameterListener(d->id, this);
 
     pl_pitch_detect_destroy(&detector);
     pl_pitch_detect_destroy(&refDetector);
@@ -235,136 +206,216 @@ PluginProcessor::~PluginProcessor()
     hPS = nullptr;
 }
 
+/* Aktueller Parameterwert (roh, thread-sicherer Atom-Read; Fallback = Default).
+   Reiner Helfer fuer die Resync-Pfade. */
+float PluginProcessor::parameterValue(PL_ParamId id) const
+{
+    const PL_ParamDesc* d = pl_params_at((int)id);
+    if (d == nullptr)
+        return 0.0f;
+    if (auto* p = parameters.getRawParameterValue(d->id))
+        return p->load();
+    return (float)d->def;
+}
+
+/* WP-20 Teil B: EINZIGER Anwendungspfad. Enthaelt die Vereinigung der
+   frueheren Logik aus parameterChanged/pushParametersToEngine; `mode` steuert
+   ausschliesslich die Seiteneffekte, nie den Zielwert.
+
+   Der switch hat bewusst KEIN `default:`; ein nicht behandelter Parameter
+   loest mit -Wswitch eine Compiler-Warnung aus. PL_PARAM_COUNT ist als
+   Sentinel-Fall enthalten, damit nur echte Parameterfälle zaehlen. */
+void PluginProcessor::applyParameter(PL_ParamId id, float value, PL_ParamApplyMode mode)
+{
+    const bool live = (mode == PL_ParamApplyMode::LIVE);
+
+    switch (id)
+    {
+    case PL_PARAM_PITCH_SEMITONES:
+    {
+        const float semis = value;
+        if (resolver != nullptr)
+            pl_factor_resolver_setFreeFactor(resolver, pl_semitones_to_factor(semis));
+        if (polySwap != nullptr)
+            pl_poly_swap_set_pitch_offset_semitones(polySwap, semis);
+        if (hPS != nullptr) {
+            /* FREE: Regler direkt; MIDI-Modi: gespielte Note als Basis, Regler
+               als globaler Offset. */
+            if (pitchSourceMode.load() == PL_SRC_FREE)
+                pitch_shifter_setPitchShiftFactor(hPS, pl_semitones_to_factor(semis));
+            else {
+                const float base = (resolver != nullptr)
+                    ? pl_factor_resolver_getTargetFactor(resolver) : 1.0f;
+                pitch_shifter_setPitchShiftFactor(hPS,
+                    pl_factor_apply_semitones_offset(base, semis));
+            }
+        }
+        break;
+    }
+
+    case PL_PARAM_FFT_SIZE:
+        if (hPS != nullptr)
+            pitch_shifter_setFFTSizeOption(hPS,
+                (PITCH_SHIFTER_FFTSIZE_OPTIONS)
+                    pl_params_fft_option_from_index((int)(value + 0.5f)));
+        if (live) {
+            /* Teil A: Poly-Engine mit derselben FFT-Groesse neu aufbauen. */
+            requestPolyReconfigure();
+            if (midiOut != nullptr)
+                pl_midi_out_request_panic(midiOut);
+        }
+        break;
+
+    case PL_PARAM_OVERSAMPLING:
+        if (hPS != nullptr)
+            pitch_shifter_setOSampOption(hPS,
+                (PITCH_SHIFTER_OSAMP_OPTIONS)
+                    pl_params_oversampling_option_from_index((int)(value + 0.5f)));
+        if (live) {
+            requestPolyReconfigure();
+            if (midiOut != nullptr)
+                pl_midi_out_request_panic(midiOut);
+        }
+        break;
+
+    case PL_PARAM_A4:
+        if (detector != nullptr)    pl_pitch_detect_setA4(detector, value);
+        if (refDetector != nullptr) pl_pitch_detect_setA4(refDetector, value);
+        if (midiOut != nullptr)     pl_midi_out_setA4(midiOut, value);
+        if (resolver != nullptr)    pl_factor_resolver_setA4(resolver, value);
+        if (polySwap != nullptr)    pl_poly_swap_set_a4(polySwap, value);
+        break;
+
+    case PL_PARAM_FIXED_REFERENCE_NOTE:
+        if (resolver != nullptr)
+            pl_factor_resolver_setFixedReferenceNote(resolver, (int)(value + 0.5f));
+        if (polySwap != nullptr)
+            pl_poly_swap_set_fixed_reference_note(polySwap, (int)(value + 0.5f));
+        break;
+
+    case PL_PARAM_CONFIDENCE_GATE:
+        if (detector != nullptr)    pl_pitch_detect_setConfidenceGate(detector, value);
+        if (refDetector != nullptr) pl_pitch_detect_setConfidenceGate(refDetector, value);
+        if (midiOut != nullptr)     pl_midi_out_setGate(midiOut, value);
+        break;
+
+    case PL_PARAM_PITCH_THRESHOLD:
+        if (detector != nullptr)    pl_pitch_detect_setThreshold(detector, value);
+        if (refDetector != nullptr) pl_pitch_detect_setThreshold(refDetector, value);
+        break;
+
+    case PL_PARAM_MIDI_OUT_ENABLED:
+        /* Wird direkt im Audio-Thread aus dem Parameter gelesen (processBlock);
+           es gibt keinen zu spiegelnden Zielwert. */
+        break;
+
+    case PL_PARAM_BEND_RANGE:
+    {
+        const int range = (int)(value + 0.5f);
+        if (midiOut != nullptr)  pl_midi_out_setBendRange(midiOut, range);
+        if (resolver != nullptr) pl_factor_resolver_setBendRange(resolver, range);
+        /* Bend-Glaettung nutzt denselben Bereich (Halbtoene). */
+        pl_bend_set_range(&bend, range);
+        break;
+    }
+
+    case PL_PARAM_PITCH_SOURCE:
+    {
+        const int src = (int)(value + 0.5f);
+        pitchSourceMode.store(src);
+        if (resolver != nullptr)
+            pl_factor_resolver_setSource(resolver, src);
+        /* Start-Snap: beim Wechsel nach REFERENCE wird der erste gueltige
+           Referenzfaktor ohne Glaettung gesetzt (analog Attack-Snap). */
+        refSnapPending.store(src == PL_SRC_REFERENCE ? 1 : 0);
+        /* Teil A: Poly-Pfad nur im Modus MIDI_POLY aktiv. Beim Einschalten
+           wird die (ggf. veraltete) Poly-Engine auf die Zielkonfiguration
+           gebracht (sonst nur Latenz-Spiegel, kein Engine-Aufbau). */
+        if (polySwap != nullptr)
+            pl_poly_swap_set_enabled(polySwap, src == PL_SRC_MIDI_POLY);
+        applyPitchSourceTarget();
+        /* Panik bei Modus-Wechsel (kann Noten haengen lassen) - nur LIVE. */
+        if (live && midiOut != nullptr)
+            pl_midi_out_request_panic(midiOut);
+        break;
+    }
+
+    case PL_PARAM_PITCH_REFERENCE:
+    {
+        const int ref = (int)(value + 0.5f);
+        if (resolver != nullptr) pl_factor_resolver_setReference(resolver, ref);
+        if (polySwap != nullptr) pl_poly_swap_set_reference(polySwap, ref);
+        applyPitchSourceTarget();
+        break;
+    }
+
+    case PL_PARAM_GLIDE_MS:
+        /* Glide = Zeitkonstante der bestehenden Engine-Glaettung. */
+        if (hPS != nullptr)      pitch_shifter_setSmoothingTimeMs(hPS, value);
+        if (polySwap != nullptr) pl_poly_swap_set_glide_ms(polySwap, value);
+        break;
+
+    case PL_PARAM_MAX_VOICES:
+        if (polySwap != nullptr)
+            pl_poly_swap_set_max_voices(polySwap, (int)(value + 0.5f));
+        break;
+
+    case PL_PARAM_VOICE_MIX:
+        if (polySwap != nullptr)
+            pl_poly_swap_set_mix_mode(polySwap, (int)(value + 0.5f));
+        break;
+
+    case PL_PARAM_DRY_WET:
+        if (polySwap != nullptr)
+            pl_poly_swap_set_dry_wet(polySwap, value * 0.01f);
+        break;
+
+    case PL_PARAM_SPREAD:
+        if (polySwap != nullptr)
+            pl_poly_swap_set_spread(polySwap, value * 0.01f);
+        break;
+
+    case PL_PARAM_CARRIER_LEVEL:
+        if (polySwap != nullptr)
+            pl_poly_swap_set_carrier_level_db(polySwap, value);
+        break;
+
+    case PL_PARAM_VELOCITY_FLOOR:
+        if (midiOut != nullptr)
+            pl_midi_out_setVelocityFloorDb(midiOut, value);
+        break;
+
+    case PL_PARAM_VELOCITY_CEILING:
+        if (midiOut != nullptr)
+            pl_midi_out_setVelocityCeilingDb(midiOut, value);
+        break;
+
+    case PL_PARAM_COUNT:
+        /* Sentinel: kein echter Parameter (haelt -Wswitch fuer echte Faelle
+           scharf, siehe Kommentar oben). */
+        break;
+    }
+}
+
+void PluginProcessor::applyParameterFromParams(PL_ParamId id, PL_ParamApplyMode mode)
+{
+    applyParameter(id, parameterValue(id), mode);
+}
+
+void PluginProcessor::applyAllParameters(PL_ParamApplyMode mode)
+{
+    const int count = pl_params_count();
+    for (int i = 0; i < count; ++i)
+        applyParameterFromParams((PL_ParamId)i, mode);
+}
+
 void PluginProcessor::parameterChanged(const juce::String& parameterID, float newValue)
 {
-    /* Audio-Thread-sicher: die Setter speichern nur atomare Zielwerte. */
-    if (detector != nullptr) {
-        if (parameterID == "a4")
-            pl_pitch_detect_setA4(detector, newValue);
-        else if (parameterID == "confidenceGate")
-            pl_pitch_detect_setConfidenceGate(detector, newValue);
-        else if (parameterID == "pitchThreshold")
-            pl_pitch_detect_setThreshold(detector, newValue);
-    }
-    /* Referenzdetektor identisch konfigurieren (gleiche Detection-Semantik). */
-    if (refDetector != nullptr) {
-        if (parameterID == "a4")
-            pl_pitch_detect_setA4(refDetector, newValue);
-        else if (parameterID == "confidenceGate")
-            pl_pitch_detect_setConfidenceGate(refDetector, newValue);
-        else if (parameterID == "pitchThreshold")
-            pl_pitch_detect_setThreshold(refDetector, newValue);
-    }
-
-    if (midiOut != nullptr) {
-        if (parameterID == "a4")
-            pl_midi_out_setA4(midiOut, newValue);
-        else if (parameterID == "confidenceGate")
-            pl_midi_out_setGate(midiOut, newValue);
-        else if (parameterID == "bendRange")
-            pl_midi_out_setBendRange(midiOut, (int)(newValue + 0.5f));
-        else if (parameterID == "velocityFloor")
-            pl_midi_out_setVelocityFloorDb(midiOut, newValue);
-        else if (parameterID == "velocityCeiling")
-            pl_midi_out_setVelocityCeilingDb(midiOut, newValue);
-
-        /* Panik bei Ereignissen, die Noten haengen lassen koennten:
-           FFT-/Oversampling-Wechsel (Re-Init, Latenzaenderung) und
-           Modus-Wechsel. Wird im Audio-Thread ausgewertet (atomarer Flag). */
-        if (parameterID == "fftSize" || parameterID == "oversampling"
-            || parameterID == "pitchSource")
-            pl_midi_out_request_panic(midiOut);
-    }
-
-    /* P5: Resolver-Zustand spiegeln (nur plain/atomare Werte). */
-    if (resolver != nullptr) {
-        if (parameterID == "a4")
-            pl_factor_resolver_setA4(resolver, newValue);
-        else if (parameterID == "bendRange") {
-            pl_factor_resolver_setBendRange(resolver, (int)(newValue + 0.5f));
-            /* Bend-Glaettung nutzt denselben Bereich (Halbtoene). */
-            pl_bend_set_range(&bend, (int)(newValue + 0.5f));
-        }
-        else if (parameterID == "fixedReferenceNote")
-            pl_factor_resolver_setFixedReferenceNote(resolver, (int)(newValue + 0.5f));
-        else if (parameterID == "pitchSemitones")
-            pl_factor_resolver_setFreeFactor(resolver, pl_semitones_to_factor(newValue));
-        else if (parameterID == "pitchSource") {
-            const int src = (int)(newValue + 0.5f);
-            pitchSourceMode.store(src);
-            pl_factor_resolver_setSource(resolver, src);
-            /* Start-Snap: beim Wechsel nach REFERENCE wird der erste gueltige
-               Referenzfaktor ohne Glättung gesetzt (analog Attack-Snap). */
-            refSnapPending.store(src == PL_SRC_REFERENCE ? 1 : 0);
-            applyPitchSourceTarget();
-            /* Teil A: Poly-Pfad nur im Modus MIDI_POLY aktiv. Beim Einschalten
-               wird die (ggf. veraltete) Poly-Engine auf die Ziel-Konfiguration
-               gebracht (sonst nur Latenz-Spiegel, kein Engine-Aufbau). */
-            if (polySwap != nullptr)
-                pl_poly_swap_set_enabled(polySwap, src == PL_SRC_MIDI_POLY);
-        }
-        else if (parameterID == "pitchReference") {
-            pl_factor_resolver_setReference(resolver, (int)(newValue + 0.5f));
-            if (polySwap != nullptr)
-                pl_poly_swap_set_reference(polySwap, (int)(newValue + 0.5f));
-            applyPitchSourceTarget();
-        }
-    }
-
-    /* P6/Teil A: Poly-Parameter (nur atomare/plain Setter, kein Locking). */
-    if (polySwap != nullptr) {
-        if (parameterID == "maxVoices")
-            pl_poly_swap_set_max_voices(polySwap, (int)(newValue + 0.5f));
-        else if (parameterID == "voiceMix")
-            pl_poly_swap_set_mix_mode(polySwap, (int)(newValue + 0.5f));
-        else if (parameterID == "dryWet")
-            pl_poly_swap_set_dry_wet(polySwap, newValue * 0.01f);
-        else if (parameterID == "spread")
-            pl_poly_swap_set_spread(polySwap, newValue * 0.01f);
-        else if (parameterID == "carrierLevel")
-            pl_poly_swap_set_carrier_level_db(polySwap, newValue);
-        else if (parameterID == "a4")
-            pl_poly_swap_set_a4(polySwap, newValue);
-        else if (parameterID == "fixedReferenceNote")
-            pl_poly_swap_set_fixed_reference_note(polySwap, (int)(newValue + 0.5f));
-        else if (parameterID == "glideMs")
-            pl_poly_swap_set_glide_ms(polySwap, newValue);
-        else if (parameterID == "pitchSemitones")
-            pl_poly_swap_set_pitch_offset_semitones(polySwap, newValue);
-    }
-
-    if (hPS == nullptr)
+    /* Unbekannte IDs sauber ignorieren (keine Exception, kein Log in RT-Naehe). */
+    const int index = pl_params_index_of(parameterID.toRawUTF8());
+    if (index < 0)
         return;
-
-    if (parameterID == "pitchSemitones") {
-        /* Im FREE-Modus wirkt der Regler direkt; im MIDI_MONO-Modus
-           bestimmt die gespielte Note die Basis, der Halbton-Regler
-           addiert sich als globaler Offset dazu. */
-        if (pitchSourceMode.load() == PL_SRC_FREE)
-            pitch_shifter_setPitchShiftFactor(hPS, pl_semitones_to_factor(newValue));
-        else
-            pitch_shifter_setPitchShiftFactor(hPS,
-                pl_factor_apply_semitones_offset(
-                    pl_factor_resolver_getTargetFactor(resolver), newValue));
-    }
-    else if (parameterID == "fftSize") {
-        const int idx = (int)(newValue + 0.5f);
-        pitch_shifter_setFFTSizeOption(hPS,
-            (PITCH_SHIFTER_FFTSIZE_OPTIONS)pl_params_fft_option_from_index(idx));
-        /* Teil A: Poly-Engine mit derselben FFT-Groesse neu aufbauen. */
-        requestPolyReconfigure();
-    }
-    else if (parameterID == "oversampling") {
-        const int idx = (int)(newValue + 0.5f);
-        pitch_shifter_setOSampOption(hPS,
-            (PITCH_SHIFTER_OSAMP_OPTIONS)pl_params_oversampling_option_from_index(idx));
-        /* Teil A: Poly-Engine mit demselben Oversampling neu aufbauen. */
-        requestPolyReconfigure();
-    }
-    else if (parameterID == "glideMs") {
-        /* Glide = Zeitkonstante der bestehenden Engine-Glaettung. */
-        pitch_shifter_setSmoothingTimeMs(hPS, newValue);
-    }
+    applyParameter((PL_ParamId)index, newValue, PL_ParamApplyMode::LIVE);
 }
 
 void PluginProcessor::applyPitchSourceTarget()
@@ -424,7 +475,16 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     pitch_shifter_init(hPS, (int)(sampleRate + 0.5));
     pitch_shifter_setNumChannels(hPS, tunedChannels);
 
-    pushParametersToEngine();
+    /* WP-20 Teil B - erster Durchlauf (Konfiguration VOR der Engine-Allokation):
+       FFT/Oversampling muessen am Codec gesetzt sein, bevor initCodec() laeuft;
+       pitchSourceMode muss vor dem Gate-Reset bekannt sein (Start offen/stumm).
+       pitchSemitones/glide spiegeln wie bisher den Faktor vor initCodec. */
+    applyParameterFromParams(PL_PARAM_FFT_SIZE,       PL_ParamApplyMode::RESYNC);
+    applyParameterFromParams(PL_PARAM_OVERSAMPLING,   PL_ParamApplyMode::RESYNC);
+    applyParameterFromParams(PL_PARAM_PITCH_SOURCE,   PL_ParamApplyMode::RESYNC);
+    applyParameterFromParams(PL_PARAM_PITCH_SEMITONES, PL_ParamApplyMode::RESYNC);
+    applyParameterFromParams(PL_PARAM_GLIDE_MS,       PL_ParamApplyMode::RESYNC);
+
     pitch_shifter_initCodec(hPS);
 
     /* Detection/MIDI vorbereiten (Allokation ausschliesslich hier). */
@@ -444,19 +504,10 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 
     if (midiOut != nullptr) {
         /* Panik vor Neuinitialisierung: der naechste processBlock sendet ein
-           All-Notes-Off + Bend-Reset (direkt, nicht ueber den Delay-Ring). */
+           All-Notes-Off + Bend-Reset (direkt, nicht ueber den Delay-Ring). Die
+           Werte selbst setzt der zweite Parameter-Durchlauf weiter unten. */
         pl_midi_out_request_panic(midiOut);
         pl_midi_out_reset(midiOut);
-        if (auto* p = parameters.getRawParameterValue("a4"))
-            pl_midi_out_setA4(midiOut, p->load());
-        if (auto* p = parameters.getRawParameterValue("confidenceGate"))
-            pl_midi_out_setGate(midiOut, p->load());
-        if (auto* p = parameters.getRawParameterValue("bendRange"))
-            pl_midi_out_setBendRange(midiOut, (int)(p->load() + 0.5f));
-        if (auto* p = parameters.getRawParameterValue("velocityFloor"))
-            pl_midi_out_setVelocityFloorDb(midiOut, p->load());
-        if (auto* p = parameters.getRawParameterValue("velocityCeiling"))
-            pl_midi_out_setVelocityCeilingDb(midiOut, p->load());
     }
     if (midiDelay != nullptr)
         pl_midi_delay_clear(midiDelay);
@@ -477,75 +528,33 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     polySounding = 0;
     polySustainDown = 0;
 
-    /* P5: Resolver konfigurieren und Glide an die Engine geben. */
-    if (resolver != nullptr) {
+    /* Resolver-Zustand zuruecksetzen und Bend mit der realen Rate initialisieren
+       - VOR dem zweiten Durchlauf, damit BEND_RANGE nicht von der Init
+       ueberschrieben wird. */
+    if (resolver != nullptr)
         pl_factor_resolver_reset(resolver);
-        if (auto* p = parameters.getRawParameterValue("a4"))
-            pl_factor_resolver_setA4(resolver, p->load());
-        if (auto* p = parameters.getRawParameterValue("bendRange"))
-            pl_factor_resolver_setBendRange(resolver, (int)(p->load() + 0.5f));
-        if (auto* p = parameters.getRawParameterValue("pitchSemitones"))
-            pl_factor_resolver_setFreeFactor(resolver, pl_semitones_to_factor(p->load()));
-        if (auto* p = parameters.getRawParameterValue("pitchSource")) {
-            const int src = (int)(p->load() + 0.5f);
-            pitchSourceMode.store(src);
-            pl_factor_resolver_setSource(resolver, src);
-            /* Start-Snap nach (Neu-)Start im REFERENCE-Modus. */
-            refSnapPending.store(src == PL_SRC_REFERENCE ? 1 : 0);
-        }
-        if (auto* p = parameters.getRawParameterValue("pitchReference"))
-            pl_factor_resolver_setReference(resolver, (int)(p->load() + 0.5f));
-        /* Referenzdetektor mit denselben Detection-Parametern konfigurieren. */
-        if (refDetector != nullptr) {
-            if (auto* q = parameters.getRawParameterValue("a4"))
-                pl_pitch_detect_setA4(refDetector, q->load());
-            if (auto* q = parameters.getRawParameterValue("confidenceGate"))
-                pl_pitch_detect_setConfidenceGate(refDetector, q->load());
-            if (auto* q = parameters.getRawParameterValue("pitchThreshold"))
-                pl_pitch_detect_setThreshold(refDetector, q->load());
-        }
-        if (auto* p = parameters.getRawParameterValue("fixedReferenceNote"))
-            pl_factor_resolver_setFixedReferenceNote(resolver, (int)(p->load() + 0.5f));
-        if (auto* p = parameters.getRawParameterValue("glideMs"))
-            pitch_shifter_setSmoothingTimeMs(hPS, p->load());
-        applyPitchSourceTarget();
-    }
-
-    /* Feature 3: Bend-Glaettung mit der realen Samplerate und dem Bereich. */
     pl_bend_init(&bend, sampleRate);
-    if (auto* p = parameters.getRawParameterValue("bendRange"))
-        pl_bend_set_range(&bend, (int)(p->load() + 0.5f));
+
+    /* WP-20 Teil B - zweiter Durchlauf: alle Live-Werte aus dem Deskriptor
+       spiegeln (Resolver, Detektoren, MIDI-Out, Poly, Bend, ...). Idempotent. */
+    applyAllParameters(PL_ParamApplyMode::RESYNC);
 
     /* P6/Teil A: Poly-Engine (Swap-Layer) vorbereiten. Beide Instanzen werden
        hier im Message-Thread vollallokiert; die aktive Engine erhaelt die
-       aktuelle FFT-/Oversampling-Konfiguration aus den Parametern. */
+       aktuelle FFT-/Oversampling-Konfiguration aus den Parametern. Die
+       Stimmenzahl (maxVoices) wird direkt aus dem Parameter an prepare gereicht. */
     if (polySwap != nullptr) {
         polyChannels = tunedChannels;
         pl_poly_swap_prepare(polySwap, sampleRate, polyChannels, samplesPerBlock,
                              currentFftSize(), currentOsamp(),
                              (int)(parameters.getRawParameterValue("maxVoices")->load() + 0.5f));
-        if (auto* p = parameters.getRawParameterValue("voiceMix"))
-            pl_poly_swap_set_mix_mode(polySwap, (int)(p->load() + 0.5f));
-        if (auto* p = parameters.getRawParameterValue("dryWet"))
-            pl_poly_swap_set_dry_wet(polySwap, p->load() * 0.01f);
-        if (auto* p = parameters.getRawParameterValue("spread"))
-            pl_poly_swap_set_spread(polySwap, p->load() * 0.01f);
-        if (auto* p = parameters.getRawParameterValue("carrierLevel"))
-            pl_poly_swap_set_carrier_level_db(polySwap, p->load());
-        if (auto* p = parameters.getRawParameterValue("pitchReference"))
-            pl_poly_swap_set_reference(polySwap, (int)(p->load() + 0.5f));
-        if (auto* p = parameters.getRawParameterValue("a4"))
-            pl_poly_swap_set_a4(polySwap, p->load());
-        if (auto* p = parameters.getRawParameterValue("fixedReferenceNote"))
-            pl_poly_swap_set_fixed_reference_note(polySwap, (int)(p->load() + 0.5f));
-        if (auto* p = parameters.getRawParameterValue("glideMs"))
-            pl_poly_swap_set_glide_ms(polySwap, p->load());
-        if (auto* p = parameters.getRawParameterValue("pitchSemitones"))
-            pl_poly_swap_set_pitch_offset_semitones(polySwap, p->load());
-        /* Nur im Poly-Modus wird bei FFT-/OS-Wechsel wirklich neu gebaut. */
-        pl_poly_swap_set_enabled(polySwap, isPolyMode());
         polyPrepared = true;
     }
+
+    /* pl_poly_swap_prepare() setzt die Engine-Setter zurueck -> Live-Werte erneut
+       anwenden (idempotent), damit Poly-Mix und Ziel-Faktor stimmen. */
+    applyAllParameters(PL_ParamApplyMode::RESYNC);
+    pitch_shifter_refreshParams(hPS);
 
     absSample = 0;
     uiMidiNote.store(-1);
@@ -1179,79 +1188,16 @@ void PluginProcessor::pushParametersToEngine()
     if (hPS == nullptr)
         return;
 
-    if (auto* p = dynamic_cast<juce::AudioParameterFloat*>(parameters.getParameter("pitchSemitones")))
-        pitch_shifter_setPitchShiftFactor(hPS, pl_semitones_to_factor(p->get()));
+    /* WP-20 Teil B: alle Werte aus dem Deskriptor spiegeln (ohne Reconfigure).
+       Deckt die frueheren Einzel-Setter fuer Engine, Poly, Resolver, MIDI-Out
+       und Velocity in einem Durchlauf ab. */
+    applyAllParameters(PL_ParamApplyMode::RESYNC);
 
-    if (auto* c = dynamic_cast<juce::AudioParameterChoice*>(parameters.getParameter("fftSize")))
-        pitch_shifter_setFFTSizeOption(hPS,
-            (PITCH_SHIFTER_FFTSIZE_OPTIONS)
-                pl_params_fft_option_from_index(c->getIndex()));
-
-    if (auto* c = dynamic_cast<juce::AudioParameterChoice*>(parameters.getParameter("oversampling")))
-        pitch_shifter_setOSampOption(hPS,
-            (PITCH_SHIFTER_OSAMP_OPTIONS)
-                pl_params_oversampling_option_from_index(c->getIndex()));
-
-    /* P6/Teil A: Poly-Parameter aus den Parametern spiegeln (nach State-Restore).
-       Anschliessend Ziel-Konfiguration anwenden (State kann FFT/OS geaendert
-       haben) und den Poly-Pfad passend zum Modus aktivieren. */
-    if (polySwap != nullptr) {
-        if (auto* p = parameters.getRawParameterValue("maxVoices"))
-            pl_poly_swap_set_max_voices(polySwap, (int)(p->load() + 0.5f));
-        if (auto* p = parameters.getRawParameterValue("voiceMix"))
-            pl_poly_swap_set_mix_mode(polySwap, (int)(p->load() + 0.5f));
-        if (auto* p = parameters.getRawParameterValue("dryWet"))
-            pl_poly_swap_set_dry_wet(polySwap, p->load() * 0.01f);
-        if (auto* p = parameters.getRawParameterValue("spread"))
-            pl_poly_swap_set_spread(polySwap, p->load() * 0.01f);
-        if (auto* p = parameters.getRawParameterValue("carrierLevel"))
-            pl_poly_swap_set_carrier_level_db(polySwap, p->load());
-        if (auto* p = parameters.getRawParameterValue("pitchReference"))
-            pl_poly_swap_set_reference(polySwap, (int)(p->load() + 0.5f));
-        if (auto* p = parameters.getRawParameterValue("a4"))
-            pl_poly_swap_set_a4(polySwap, p->load());
-        if (auto* p = parameters.getRawParameterValue("fixedReferenceNote"))
-            pl_poly_swap_set_fixed_reference_note(polySwap, (int)(p->load() + 0.5f));
-        if (auto* p = parameters.getRawParameterValue("glideMs"))
-            pl_poly_swap_set_glide_ms(polySwap, p->load());
-        if (auto* p = parameters.getRawParameterValue("pitchSemitones"))
-            pl_poly_swap_set_pitch_offset_semitones(polySwap, p->load());
-        pl_poly_swap_set_enabled(polySwap, isPolyMode());
+    /* Poly-Engine nach State-Restore einmalig auf die Zielkonfiguration bringen
+       (State kann FFT/Oversampling geaendert haben). Kein Reconfigure pro
+       Parameter - das ist der LIVE-Pfad in applyParameter(). */
+    if (polySwap != nullptr)
         requestPolyReconfigure();
-    }
-
-    /* P5: Resolver-Konfiguration aus den Parametern spiegeln und den
-       passenden Ziel-Faktor setzen. Wichtig nach State-Restore, damit der
-       FREE-Faktor den MIDI_MONO-Zustand nicht ueberschreibt. */
-    if (resolver != nullptr) {
-        if (auto* p = parameters.getRawParameterValue("pitchSemitones"))
-            pl_factor_resolver_setFreeFactor(resolver, pl_semitones_to_factor(p->load()));
-        if (auto* p = parameters.getRawParameterValue("pitchSource")) {
-            const int src = (int)(p->load() + 0.5f);
-            pitchSourceMode.store(src);
-            pl_factor_resolver_setSource(resolver, src);
-            refSnapPending.store(src == PL_SRC_REFERENCE ? 1 : 0);
-        }
-        if (auto* p = parameters.getRawParameterValue("pitchReference"))
-            pl_factor_resolver_setReference(resolver, (int)(p->load() + 0.5f));
-        if (auto* p = parameters.getRawParameterValue("a4"))
-            pl_factor_resolver_setA4(resolver, p->load());
-        if (auto* p = parameters.getRawParameterValue("bendRange")) {
-            pl_factor_resolver_setBendRange(resolver, (int)(p->load() + 0.5f));
-            pl_bend_set_range(&bend, (int)(p->load() + 0.5f));
-        }
-        if (auto* p = parameters.getRawParameterValue("glideMs"))
-            pitch_shifter_setSmoothingTimeMs(hPS, p->load());
-        applyPitchSourceTarget();
-    }
-
-    /* Velocity-Kennlinie aus den Parametern spiegeln (nach State-Restore). */
-    if (midiOut != nullptr) {
-        if (auto* p = parameters.getRawParameterValue("velocityFloor"))
-            pl_midi_out_setVelocityFloorDb(midiOut, p->load());
-        if (auto* p = parameters.getRawParameterValue("velocityCeiling"))
-            pl_midi_out_setVelocityCeilingDb(midiOut, p->load());
-    }
 
     pitch_shifter_refreshParams(hPS);
 }

@@ -1782,9 +1782,10 @@ Testquellen sind in WP-11 nicht im Änderungs-Scope.
 
 ---
 
-## Meilenstein M2 — WP-20 `pl_params`-Deskriptor (Teil A)  🚧
+## Meilenstein M2 — WP-20 `pl_params`-Deskriptor (Teil A + B)  🚧
 
-**Datum:** 2026-11-06 · **Status:** 🚧 (Teil A steht, Teil B folgt)
+**Datum:** 2026-11-06 · **Status:** 🚧 (Teil A + B stehen; `pl_param_get/set/snapshot`
+und die Generierung folgen mit WP-21/WP-32)
 
 ### Stand
 - Neues C11-Modul [`src/core/pl_params.{h,c}`](../src/core/pl_params.h): statische
@@ -1813,7 +1814,93 @@ Testquellen sind in WP-11 nicht im Änderungs-Scope.
   Doku-Wert (`velocityFloor` Default) → `ui_param_coverage` **FAIL**; jeweils
   zurückgesetzt, danach wieder grün.
 
-### Offen (Teil B, WP-20 bleibt 🚧)
-- Zusammenführung der drei Anwendungspfade (`parameterChanged`, `prepareToPlay`,
-  `pushParametersToEngine`) auf einen Deskriptor-Pfad. Danach WP-21
-  (Generierung von UI-Strings/Doku) und Gate-Abschluss.
+## Meilenstein M2 — WP-20 `pl_params`-Deskriptor (Teil B)  🚧
+
+**Datum:** 2026-11-06 · **Status:** 🚧 (Teil B steht; Snapshot/Generierung folgen)
+
+### Stand
+- Neues stabiles Enum `PL_ParamId` (19 IDs + `PL_PARAM_COUNT`) in
+  [`src/core/pl_params.h`](../src/core/pl_params.h). Reihenfolge = Tabellen-
+  reihenfolge und **Vertrag** für State/Host-Adapter (nie umsortieren, nur
+  anhängen). Die Tabelle `kParams` in [`src/core/pl_params.c`](../src/core/pl_params.c)
+  ist über **Designated Initializers** an das Enum gebunden;
+  `_Static_assert(PL_PARAM_COUNT == sizeof(kParams)/sizeof(kParams[0]))` belegt
+  die Deckung beim Build.
+- Neues Enum `PL_ParamTarget` (`ENGINE`, `POLY_ENGINE`, `DETECTOR`, `CODEC`,
+  `REFERENCE_TRACK`, `FACTOR_RESOLVER`, `GATE`, `CARRIER`, `MIDI_OUT`,
+  `UI_ONLY`, `UNKNOWN`) plus `pl_params_target(PL_ParamId)` und
+  `pl_params_id_at(int)`.
+- **Ein einziger Anwendungspfad**: `PluginProcessor::applyParameter(id, value,
+  PL_ParamApplyMode)` enthält die Vereinigung der früheren Logik aus
+  `parameterChanged`, `prepareToPlay` und `pushParametersToEngine`. `LIVE`
+  (aus `parameterChanged`) behält die bisherigen Seiteneffekte
+  (`requestPolyReconfigure`, MIDI-Panik); `RESYNC` (aus `prepareToPlay`/
+  `pushParametersToEngine`) spiegelt nur Werte ohne Reconfigure.
+- `parameterChanged` → `pl_params_index_of(id)` → `applyParameter(..., LIVE)`;
+  unbekannte IDs werden still ignoriert. `prepareToPlay` und
+  `pushParametersToEngine` iterieren über den Deskriptor.
+- Die 19 Einzel-Listener in Ctor/Dtor sind durch eine Deskriptor-Schleife
+  ersetzt.
+- `applyParameter`-`switch` **ohne `default:`** (mit `case PL_PARAM_COUNT` als
+  Sentinel); `-Wswitch` ist per
+  `set_source_files_properties(src/PluginProcessor.cpp ...)` nur für diese TU
+  aktiv, sodass ein fehlender Parameter als Warnung sichtbar wird.
+
+### Fehlerkorrekturen (Verhalten, kein reines Refactoring)
+- `fixedReferenceNote` wurde von `pushParametersToEngine` nicht an den
+  Faktor-Resolver gespiegelt → veralteter Resolver nach Preset-Laden; RESYNC
+  setzt jetzt Resolver und Poly.
+- `a4`, `confidenceGate`, `pitchThreshold` fehlten je nach Pfad in
+  Hauptdetektor bzw. MIDI-Out-Gate → RESYNC setzt alle Ziele.
+- `pitchSemitones` setzte im Resync zunächst unbedingt den FREE-Faktor; die
+  Reihenfolge ist jetzt Konfiguration → Basis → modusabhängige Korrektur.
+
+### Vergleich der drei Altpfade (vor dem Umbau erhoben)
+- `pitchSemitones`: LIVE setzt den Faktor **modusabhängig** auf `hPS`; push setzte
+  zunächst unbedingt den FREE-Faktor und korrigierte ihn erst über
+  `applyPitchSourceTarget()`. → vereinheitlicht auf modusabhängig (Endzustand
+  gleich).
+- `fixedReferenceNote`: `prepareToPlay` setzte den **Resolver**, `pushParameters
+  ToEngine` **nicht** (nur Poly) — nach `setStateInformation` blieb der
+  Resolver-Wert also veraltet. → RESYNC setzt jetzt beide.
+- `confidenceGate`/`a4`: `pushParametersToEngine` setzte weder Detektor noch
+  MIDI-Out-Gate; `prepareToPlay` setzte nur den Referenzdetektor, nicht den
+  Hauptdetektor. → RESYNC setzt alle Ziele.
+- `pitchThreshold`: push setzte nichts; prepare nur den Referenzdetektor. →
+  RESYNC setzt beide Detektoren.
+- `fftSize`/`oversampling`: LIVE triggert `requestPolyReconfigure` je Parameter;
+  push triggert es einmal am Blockende. → LIVE behält Reconfigure je Parameter,
+  RESYNC ohne; `pushParametersToEngine` behält den einmaligen Reconfigure.
+- `midiOutEnabled`: wird in keinem Altpfad gespiegelt, sondern direkt in
+  `processBlock` gelesen → Ziel `MIDI_OUT`, `applyParameter` ist bewusst No-op.
+
+### Aufrufreihenfolge in `prepareToPlay`
+- Erster RESYNC-Durchlauf **vor** `pitch_shifter_initCodec()`/Engine-Allokation:
+  `fftSize`, `oversampling`, `pitchSource` (Modus für den Gate-Reset),
+  `pitchSemitones`, `glideMs` — exakt die früheren „Konfiguration zuerst“-Werte.
+- Danach Detection-/Scratch-/MIDI-Vorbereitung, `resolver`-Reset und
+  `pl_bend_init` (vor `BEND_RANGE`), anschließend **zweiter vollständiger
+  RESYNC-Durchlauf**.
+- Nach `pl_poly_swap_prepare(...)` (nimmt `maxVoices` direkt aus dem Parameter)
+  ein **dritter RESYNC-Durchlauf**, weil `prepare` die Engine-Setter zurücksetzt.
+
+### Verifikation
+- `make` (VST3/LV2/Standalone) und `make debug`: **OK**.
+- `make test`: **28/28 PASS** (~14,8 s); `ab_null` **bit-identisch**
+  (`max|A−B| = 0` bei Faktor 0,50/1,00/1,70/2,00).
+- `offline_render`: 8344 Zeilen **bit-identisch** zur Golden-Datei;
+  `latency_matrix`: alle L1/L2/L3 **PASS**; `git status -- tests/baseline/` leer.
+- `ctest --test-dir build-core -L core`: **28/28 PASS**;
+  `scripts/ci.sh --fast`: **Exit 0** (16 s).
+- Prüfschärfe `-Wswitch`: temporär `case PL_PARAM_VELOCITY_CEILING` entfernt →
+  `warning: Aufzählungswert »PL_PARAM_VELOCITY_CEILING« wird nicht von switch
+  behandelt [-Wswitch]`; zurückgesetzt, danach warnungsfrei.
+- Gegentest Zielzuordnung: `spread` temporär auf `PL_TARGET_UNKNOWN` →
+  `params_descriptor` **FAIL** (Zeile prüft `target != UNKNOWN`); zurückgesetzt.
+
+### Offen (WP-20 bleibt 🚧)
+- `pl_param_get`/`pl_param_set`/`pl_param_snapshot` (Snapshot/Atomik = WP-32)
+  und die Generierung von UI-Strings/Doku (WP-21). Ein host-neutraler
+  **Ausleseweg** der Zielmodule existiert noch nicht (Lücke für WP-30
+  `pl_instance`); die Verhaltensäquivalenz ist daher über `ab_null`, `offline_
+  render` und `latency_matrix` belegt, nicht per Modul-Auslese.

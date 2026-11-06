@@ -227,6 +227,12 @@ if(PL_WITH_JUCE AND PL_FORMATS)
         src/gui/PluginEditor.cpp
     )
 
+    # WP-20 Teil B: applyParameter() schaltet bewusst ohne `default:` ueber
+    # PL_ParamId. -Wswitch nur fuer diese TU (nicht die JUCE-Module), damit ein
+    # nicht behandelter Parameter als Warnung sichtbar wird.
+    set_source_files_properties(src/PluginProcessor.cpp
+        PROPERTIES COMPILE_OPTIONS "-Wswitch")
+
     target_include_directories(pitchlab
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src

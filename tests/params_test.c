@@ -96,6 +96,22 @@ int main(void)
         CHECK(pl_params_index_of(d->id) == i);
     }
 
+    /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
+    CHECK((int)PL_PARAM_COUNT == 19);
+    CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
+    CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
+    for (i = 0; i < pl_params_count(); ++i) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        /* Enum-Reihenfolge deckungsgleich zur Tabellenreihenfolge. */
+        CHECK((int)pl_params_id_at(i) == i);
+        CHECK(strcmp(pl_params_at((int)pl_params_id_at(i))->id, d->id) == 0);
+        /* Jeder Parameter hat ein Ziel != UNKNOWN. */
+        CHECK(pl_params_target((PL_ParamId)i) != PL_TARGET_UNKNOWN);
+    }
+    /* Gueltigkeitsgrenzen des Ziel-Lookups. */
+    CHECK(pl_params_target(PL_PARAM_COUNT) == PL_TARGET_UNKNOWN);
+    CHECK(pl_params_target((PL_ParamId)(-1)) == PL_TARGET_UNKNOWN);
+
     /* out-of-range */
     CHECK(pl_params_at(-1) == NULL);
     CHECK(pl_params_at(pl_params_count()) == NULL);

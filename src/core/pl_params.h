@@ -23,6 +23,57 @@ typedef enum {
 } PL_ParamType;
 
 /*
+ * Stabile Parameter-IDs (WP-20 Teil B).
+ *
+ * ACHTUNG: Die Reihenfolge entspricht exakt der Tabellenreihenfolge in
+ * pl_params.c und ist der Vertrag fuer State-Mapping und Host-Adapter.
+ * Diese Reihenfolge NIEMALS aendern oder umsortieren. Neue Parameter
+ * ausschliesslich am Ende (vor PL_PARAM_COUNT) anhaengen und in der Tabelle
+ * per Designated Initializer an dieselbe Stelle binden.
+ */
+typedef enum {
+    PL_PARAM_PITCH_SEMITONES = 0,
+    PL_PARAM_FFT_SIZE,
+    PL_PARAM_OVERSAMPLING,
+    PL_PARAM_A4,
+    PL_PARAM_FIXED_REFERENCE_NOTE,
+    PL_PARAM_CONFIDENCE_GATE,
+    PL_PARAM_PITCH_THRESHOLD,
+    PL_PARAM_MIDI_OUT_ENABLED,
+    PL_PARAM_BEND_RANGE,
+    PL_PARAM_PITCH_SOURCE,
+    PL_PARAM_PITCH_REFERENCE,
+    PL_PARAM_GLIDE_MS,
+    PL_PARAM_MAX_VOICES,
+    PL_PARAM_VOICE_MIX,
+    PL_PARAM_DRY_WET,
+    PL_PARAM_SPREAD,
+    PL_PARAM_CARRIER_LEVEL,
+    PL_PARAM_VELOCITY_FLOOR,
+    PL_PARAM_VELOCITY_CEILING,
+    PL_PARAM_COUNT
+} PL_ParamId;
+
+/*
+ * Primaeres Zielmodul eines Parameters. Viele Parameter wirken in mehrere
+ * Module; hier steht jeweils das fuehrende Ziel (fuer Routing-/Doku-Zwecke).
+ * PL_TARGET_UNKNOWN ist der Fehlerwert fuer ungueltige IDs.
+ */
+typedef enum {
+    PL_TARGET_UNKNOWN = 0,
+    PL_TARGET_ENGINE,          /* Codec-/Pitch-Engine (hPS) */
+    PL_TARGET_POLY_ENGINE,     /* Poly-Swap-Engine */
+    PL_TARGET_DETECTOR,        /* Tonhoehen-Analyse (Haupt-/Referenzdetektor) */
+    PL_TARGET_CODEC,           /* Codec-Konfiguration (FFT/Oversampling) */
+    PL_TARGET_REFERENCE_TRACK, /* input_2-Referenz-Tracker */
+    PL_TARGET_FACTOR_RESOLVER, /* MIDI-/Faktor-Aufloesung */
+    PL_TARGET_GATE,            /* Output-Gate */
+    PL_TARGET_CARRIER,         /* Carrier-/Ausgangspegel */
+    PL_TARGET_MIDI_OUT,        /* MIDI-Out */
+    PL_TARGET_UI_ONLY          /* nur Anzeige, kein DSP-Ziel */
+} PL_ParamTarget;
+
+/*
  * PL_ParamDesc
  *  - id          : stabile Parameter-ID (JUCE ParameterID, exakt wie bisher).
  *  - label       : Anzeigename (JUCE AudioParameter*-Name).
@@ -64,6 +115,12 @@ const PL_ParamDesc* pl_params_find(const char* id);
 
 /* Index zur ID oder -1. */
 int pl_params_index_of(const char* id);
+
+/* Enum-ID zu einem Tabellenindex (PL_PARAM_COUNT bei ungueltigem Index). */
+PL_ParamId pl_params_id_at(int index);
+
+/* Primaeres Zielmodul des Parameters (PL_TARGET_UNKNOWN bei ungueltiger ID). */
+PL_ParamTarget pl_params_target(PL_ParamId id);
 
 /*
  * Vereinheitlichte Choice-Index -> Wert-Abbildung (statt verstreuter
