@@ -64,6 +64,9 @@ Hinweis: `make`/`make debug` benötigen die drei Plugin-Artefakte
 - docs/STATUS.md: Meilenstein/Fortschritt.
 - docs/PARAMETERS.md: Bereich, Default, Automatisierbarkeit, Wirkstelle.
 - docs/SIGNAL_PATHS.md: Routing/Modus-Diagramm.
+- ROADMAP.md: Status pflegen — `✅️` fertig, `🚧` in Arbeit, `⬜` geplant; ein
+  Arbeitspaket ist erst abgeschlossen, wenn sein Gate erfüllt und der Status in
+  der Status-Tabelle und in der Überschrift gesetzt ist.
 - Keine Latenzangabe doppelt pflegen; Referenz ist die gemeldete Latenz.
 
 ## Verboten

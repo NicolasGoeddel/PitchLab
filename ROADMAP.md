@@ -22,6 +22,7 @@ Diese Gates gelten für jedes Arbeitspaket und werden nicht pro Paket wiederholt
 - **Latenz:** nur eine Quelle, `pl_instance_latency`; keine doppelte Pflege in UI, Doku oder Adaptern.
 - **Live-Smoke:** definiertes Szenario mit Blockgrößen 1/64/512/1024, Modus-/Konfigurationswechsel, Noten- und Bend-Sturm; kein Xrun, kein NaN/Inf, Zustand nach Last wiederhergestellt.
 - **Repo:** keine Commits von `build*/`, Binaries oder Editor-Temp-Dateien; kein Push/Release ohne Freigabe.
+- **Roadmap-Status:** nach Abschluss eines Pakets wird es in der Status-Tabelle (§8) und in der Überschrift auf `✅️` gesetzt; begonnene Pakete auf `🚧`. Ein Paket gilt erst als fertig, wenn sein Gate erfüllt und der Status gesetzt ist.
 
 ## 3. Meilensteine und Abhängigkeiten
 
@@ -44,7 +45,7 @@ flowchart LR
 
 ### M0 — Guardrails und Regressionsnetz
 
-#### WP-01 — Regressionsnetz und Baseline
+#### WP-01 — Regressionsnetz und Baseline ✅️
 `Bezug:` F11, F12; Review §5.1 · `Abhängig:` keine · `Risiko:` niedrig · `Live:` hoch
 **Ziel:** Den heutigen Klang, die Latenz und die Parameterfläche als reproduzierbare Referenz einfrieren.
 - `ab_null` und `engine_stability` als Pflicht-Gate in `make test` dokumentieren; T2 unverändert lassen.
@@ -355,29 +356,31 @@ float pl_transition_mix(PL_Transition* t, float oldSample, float newSample);
 
 ## 8. Status
 
+Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `🚧` = in Arbeit, `⬜` = geplant.
+
 | ID | Titel | Status | Bezug |
 |---|---|---|---|
-| WP-01 | Regressionsnetz und Baseline | fertig | F11, F12 |
-| WP-02 | RT-Alloc-Guard und Lastprofil | geplant | AGENTS, F5, F11 |
-| WP-10 | Build-Ziele und Optionen | geplant | F9 |
-| WP-11 | Testautarkie und CI | geplant | F9 |
-| WP-20 | `pl_params`-Deskriptor | geplant | F2, F6 |
-| WP-21 | Generierung und Parameter-Vertrag | geplant | F2, F12 |
-| WP-30 | `pl_instance` extrahieren | geplant | F1, F6, F7, F11 |
-| WP-31 | Zustandsschema und Migration | geplant | F1 |
-| WP-32 | Block-Snapshot und Atomik | geplant | F5, F6 |
-| WP-33 | Reconfig-Queue und Latenz-Hoheit | geplant | F4, F14, F12 |
-| WP-34 | RT-Härtung und Überlastverhalten | geplant | F11 |
-| WP-40 | Analyse- und Faktor-Quellen | geplant | F3, F7 |
-| WP-41 | Komponierbare Faktor-Kette | geplant | F3 |
-| WP-42 | Engine- und Swap-Schnittstelle | geplant | F1, F8 |
-| WP-43 | Router-Schnittstelle | geplant | F3 |
-| WP-44 | Transition-Schnittstelle | geplant | F15 |
-| WP-50 | Routing-Graph und Validierung | geplant | F3 |
-| WP-51 | Migration, Doku-Generator, Diagnose | geplant | F3, F12 |
-| WP-52 | Signalpfad-UI und manuelles Routing | geplant | F3, F15 |
-| WP-60 | `pl_formant` als Envelope-Stage | geplant | Review §3c |
-| WP-61 | Formant pro Engine/Modus | geplant | Review §3c |
-| WP-70 | DPF-Adapter | geplant | F1, F2, F9 |
-| WP-71 | DPF-UI und Format-Notizen | geplant | Review §3a |
-| WP-80 | Cleanup und Namenskonventionen | geplant | F10, F12, F9 |
+| WP-01 | Regressionsnetz und Baseline | ✅️ | F11, F12 |
+| WP-02 | RT-Alloc-Guard und Lastprofil | ⬜ | AGENTS, F5, F11 |
+| WP-10 | Build-Ziele und Optionen | ⬜ | F9 |
+| WP-11 | Testautarkie und CI | ⬜ | F9 |
+| WP-20 | `pl_params`-Deskriptor | ⬜ | F2, F6 |
+| WP-21 | Generierung und Parameter-Vertrag | ⬜ | F2, F12 |
+| WP-30 | `pl_instance` extrahieren | ⬜ | F1, F6, F7, F11 |
+| WP-31 | Zustandsschema und Migration | ⬜ | F1 |
+| WP-32 | Block-Snapshot und Atomik | ⬜ | F5, F6 |
+| WP-33 | Reconfig-Queue und Latenz-Hoheit | ⬜ | F4, F14, F12 |
+| WP-34 | RT-Härtung und Überlastverhalten | ⬜ | F11 |
+| WP-40 | Analyse- und Faktor-Quellen | ⬜ | F3, F7 |
+| WP-41 | Komponierbare Faktor-Kette | ⬜ | F3 |
+| WP-42 | Engine- und Swap-Schnittstelle | ⬜ | F1, F8 |
+| WP-43 | Router-Schnittstelle | ⬜ | F3 |
+| WP-44 | Transition-Schnittstelle | ⬜ | F15 |
+| WP-50 | Routing-Graph und Validierung | ⬜ | F3 |
+| WP-51 | Migration, Doku-Generator, Diagnose | ⬜ | F3, F12 |
+| WP-52 | Signalpfad-UI und manuelles Routing | ⬜ | F3, F15 |
+| WP-60 | `pl_formant` als Envelope-Stage | ⬜ | Review §3c |
+| WP-61 | Formant pro Engine/Modus | ⬜ | Review §3c |
+| WP-70 | DPF-Adapter | ⬜ | F1, F2, F9 |
+| WP-71 | DPF-UI und Format-Notizen | ⬜ | Review §3a |
+| WP-80 | Cleanup und Namenskonventionen | ⬜ | F10, F12, F9 |
