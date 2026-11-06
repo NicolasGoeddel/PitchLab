@@ -52,11 +52,12 @@ CMAKE_CONFIGURE = $(CMAKE) -S "$(CURDIR)" -B "$(BUILD_DIR)" \
 # Standard-/Build-Ziele
 # --------------------------------------------------------------------------
 .PHONY: all build debug test install uninstall clean distclean help \
-        _build_generic _check_artefacts
+        _build_generic _check_artefacts _check_build_dir
 
 all: build
 
-build:
+build: DIR := $(BUILD_DIR)
+build: _check_build_dir
 	@echo ">> Release-Build (BUILD_TYPE=$(BUILD_TYPE), BUILD_DIR=$(BUILD_DIR))"
 	$(CMAKE_CONFIGURE)
 	$(CMAKE) --build "$(BUILD_DIR)" --parallel
@@ -70,13 +71,31 @@ debug:
 		BUILD_DIR="$(DEBUG_DIR)" BUILD_TYPE=Debug
 
 # Test-Build + vollstaendiger ctest-Lauf.
-test:
+test: DIR := $(TEST_DIR)
+test: _check_build_dir
 	@echo ">> Test-Build + ctest (TEST_DIR=$(TEST_DIR))"
 	$(CMAKE) -S "$(CURDIR)" -B "$(TEST_DIR)" \
 		-DCMAKE_BUILD_TYPE="$(BUILD_TYPE)" -DJUCE_PATH="$(JUCE_PATH)" \
 		-DPL_BUILD_TESTS=ON
 	$(CMAKE) --build "$(TEST_DIR)" --parallel
 	$(CTEST) --test-dir "$(TEST_DIR)" --output-on-failure
+
+# Schutz gegen einen CMake-Cache aus einem anderen Quellbaum (z. B. nach
+# Umbenennen/Verschieben/Kopieren des Repos). CMake bricht in diesem Fall mit
+# einer wenig hilfreichen Meldung ab; hier wird die Ursache vorab konkret
+# benannt. DIR setzt das aufrufende Ziel (build -> BUILD_DIR, test -> TEST_DIR).
+_check_build_dir:
+	@if [ -f "$(DIR)/CMakeCache.txt" ]; then \
+		home=$$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$(DIR)/CMakeCache.txt"); \
+		if [ -n "$$home" ] && [ "$$home" != "$(CURDIR)" ]; then \
+			echo "FEHLER: $(DIR)/ enthaelt einen CMake-Cache aus einem anderen Quellbaum."; \
+			echo "   Cache-Quellbaum:   $$home"; \
+			echo "   Aktueller Baum:    $(CURDIR)"; \
+			echo "   JUCE_PATH (Cache): $$(sed -n 's/^JUCE_PATH:PATH=//p' "$(DIR)/CMakeCache.txt")"; \
+			echo "Hint: Cache verwerfen, z. B. 'make clean' oder 'rm -rf $(DIR)'."; \
+			exit 1; \
+		fi; \
+	fi
 
 # Prueft die drei Plugin-Artefakte und meldet klar, was fehlt.
 _check_artefacts:
