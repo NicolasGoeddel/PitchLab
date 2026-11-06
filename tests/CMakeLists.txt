@@ -9,6 +9,22 @@
 # ausschliesslich als *Referenz-Backend* fuer den A/B-Null-Test gebaut
 # (altes saf_fft_* vs. neues pl_fft_*). Damit bleibt die Referenz
 # reproduzierbar, ohne dass OpenBLAS/LAPACKE in die Plugin-Artefakte gelangen.
+#
+# WP-10: Die Kern-Module sind getrennt (pl_dsp / pl_analysis / pl_midi, gebuendelt
+# in pl_core). Tests, die MIDI-Header nutzen, linken pl_midi (das oeffentlich
+# gegen pl_analysis linkt und so Header + Quellen bereitstellt).
+# Referenz-Builds (SAF, pl_dsp_ref) sind ueber PL_BUILD_AB_NULL_TEST gated.
+
+# ---------------------------------------------------------------------------
+# Sichtbares SKIP fuer Tests, deren Referenzquellen/Targets fehlen.
+# Der Test wird in ctest registriert, endet mit Exitcode 0 und markiert sich
+# ueber SKIP_REGULAR_EXPRESSION als "Skipped" (nicht stilles Fehlen, kein Fail).
+# ---------------------------------------------------------------------------
+function(pl_add_skipped_test name reason)
+    add_test(NAME ${name}
+        COMMAND "${CMAKE_COMMAND}" -E echo "SKIP: ${reason}")
+    set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
+endfunction()
 
 # ---------------------------------------------------------------------------
 # SAF nur fuer das Test-Referenz-Target (NICHT im Produktions-Build).
@@ -17,11 +33,6 @@
 # ---------------------------------------------------------------------------
 set(PL_SAF_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/Spatial_Audio_Framework"
     CACHE PATH "Pfad zu Spatial_Audio_Framework (SAF, nur Test-Referenz)")
-set(SAF_PERFORMANCE_LIB "SAF_USE_OPEN_BLAS_AND_LAPACKE" CACHE STRING "" FORCE)
-set(SAF_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(SAF_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(SAF_ENABLE_SOFA_READER_MODULE OFF CACHE BOOL "" FORCE)
-add_subdirectory("${PL_SAF_DIR}" "${CMAKE_BINARY_DIR}/Spatial_Audio_Framework")
 
 # Unveraenderte SPARTA-Originalquelle fuer den A/B-Null-Test. Als Vendorkopie
 # im Projekt (third_party/sparta_pitch_shifter), damit der Test ohne externes
@@ -31,34 +42,59 @@ set(PL_SPARTA_DSP_DIR
     "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/sparta_pitch_shifter"
     CACHE PATH "Pfad zur SPARTA-Referenz-DSP (nur A/B-Null-Referenz)")
 
-# Referenz-Engine: exakt die SPARTA-Quelle (nutzt das alte saf_fft_*),
-# aber mit umbenannten Symbolen, damit sie im selben Testbinary neben der
-# PitchLab-Kopie (pl_fft_*) koexistieren kann.
-add_library(pl_dsp_ref STATIC
-    "${PL_SPARTA_DSP_DIR}/sparta_pitch_shift.c"
-)
+# Referenz-Builds nur, wenn gewuenscht UND die Quellen vorhanden sind.
+set(PL_HAVE_AB_NULL_REF FALSE)
+if(PL_BUILD_AB_NULL_TEST)
+    if(EXISTS "${PL_SAF_DIR}/CMakeLists.txt"
+       AND EXISTS "${PL_SPARTA_DSP_DIR}/sparta_pitch_shift.c")
+        set(PL_HAVE_AB_NULL_REF TRUE)
+    else()
+        message(STATUS
+            "A/B-Null-Referenzquellen fehlen (SAF oder SPARTA-Vendorkopie): "
+            "ab_null/latency_matrix werden sichtbar uebersprungen.")
+    endif()
+else()
+    message(STATUS
+        "PL_BUILD_AB_NULL_TEST=OFF: Referenz-Builds (SAF/pl_dsp_ref) entfallen; "
+        "ab_null/latency_matrix werden sichtbar uebersprungen.")
+endif()
 
-target_include_directories(pl_dsp_ref
-PRIVATE
-    "${PL_SPARTA_DSP_DIR}"
-)
+if(PL_HAVE_AB_NULL_REF)
+    set(SAF_PERFORMANCE_LIB "SAF_USE_OPEN_BLAS_AND_LAPACKE" CACHE STRING "" FORCE)
+    set(SAF_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(SAF_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(SAF_ENABLE_SOFA_READER_MODULE OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${PL_SAF_DIR}" "${CMAKE_BINARY_DIR}/Spatial_Audio_Framework")
 
-target_link_libraries(pl_dsp_ref PRIVATE saf)
+    # Referenz-Engine: exakt die SPARTA-Quelle (nutzt das alte saf_fft_*),
+    # aber mit umbenannten Symbolen, damit sie im selben Testbinary neben der
+    # PitchLab-Kopie (pl_fft_*) koexistieren kann.
+    add_library(pl_dsp_ref STATIC
+        "${PL_SPARTA_DSP_DIR}/sparta_pitch_shift.c"
+    )
 
-target_compile_options(pl_dsp_ref PRIVATE -Wall -Wextra)
+    target_include_directories(pl_dsp_ref
+    PRIVATE
+        "${PL_SPARTA_DSP_DIR}"
+    )
 
-target_compile_definitions(pl_dsp_ref
-PRIVATE
-    sparta_pitchShift_create=ref_sparta_pitchShift_create
-    sparta_pitchShift_destroy=ref_sparta_pitchShift_destroy
-    sparta_pitchShift_apply=ref_sparta_pitchShift_apply
-    sparta_pitchShift_setSmoothingTimeSec=ref_sparta_pitchShift_setSmoothingTimeSec
-    sparta_pitchShift_setBinAxisInterpolation=ref_sparta_pitchShift_setBinAxisInterpolation
-    sparta_pitchShift_setOutputTrimDb=ref_sparta_pitchShift_setOutputTrimDb
-    sparta_pitchShift_resetFactor=ref_sparta_pitchShift_resetFactor
-    sparta_pitchShift_getSmoothedFactor=ref_sparta_pitchShift_getSmoothedFactor
-    sparta_pitchShift_debug_maxAbsSumPhase=ref_sparta_pitchShift_debug_maxAbsSumPhase
-)
+    target_link_libraries(pl_dsp_ref PRIVATE saf)
+
+    target_compile_options(pl_dsp_ref PRIVATE -Wall -Wextra)
+
+    target_compile_definitions(pl_dsp_ref
+    PRIVATE
+        sparta_pitchShift_create=ref_sparta_pitchShift_create
+        sparta_pitchShift_destroy=ref_sparta_pitchShift_destroy
+        sparta_pitchShift_apply=ref_sparta_pitchShift_apply
+        sparta_pitchShift_setSmoothingTimeSec=ref_sparta_pitchShift_setSmoothingTimeSec
+        sparta_pitchShift_setBinAxisInterpolation=ref_sparta_pitchShift_setBinAxisInterpolation
+        sparta_pitchShift_setOutputTrimDb=ref_sparta_pitchShift_setOutputTrimDb
+        sparta_pitchShift_resetFactor=ref_sparta_pitchShift_resetFactor
+        sparta_pitchShift_getSmoothedFactor=ref_sparta_pitchShift_getSmoothedFactor
+        sparta_pitchShift_debug_maxAbsSumPhase=ref_sparta_pitchShift_debug_maxAbsSumPhase
+    )
+endif()
 
 # ---------------------------------------------------------------------------
 # TEMPORAER DEAKTIVIERT: engine_stability (T1-T7, portiertes SPARTA-Harness
@@ -99,54 +135,59 @@ endif()
 
 # A/B-Null-Test: SPARTA-Original-Engine (saf_fft_*) vs. PitchLab-Engine
 # (pl_fft_*). Das ist der harte FFT-Austausch-Gate (<= -140 dBFS).
-add_executable(pl_ab_null_test
-    ab_null_test.c
-)
+if(PL_HAVE_AB_NULL_REF)
+    add_executable(pl_ab_null_test
+        ab_null_test.c
+    )
 
-target_link_libraries(pl_ab_null_test
-PRIVATE
-    pl_dsp
-    pl_dsp_ref
-    saf
-    m
-)
+    target_link_libraries(pl_ab_null_test
+    PRIVATE
+        pl_dsp
+        pl_dsp_ref
+        saf
+        m
+    )
 
-target_compile_options(pl_ab_null_test PRIVATE -Wall -Wextra)
+    target_compile_options(pl_ab_null_test PRIVATE -Wall -Wextra)
 
-add_test(NAME ab_null COMMAND pl_ab_null_test)
+    add_test(NAME ab_null COMMAND pl_ab_null_test)
+else()
+    pl_add_skipped_test(ab_null
+        "Referenzquellen fehlen (PL_BUILD_AB_NULL_TEST=OFF oder SAF/SPARTA nicht vorhanden)")
+endif()
 
 # ---------------------------------------------------------------------------
 # P3: Detection-Tests D1-D5 (gegen pl_analysis, ohne JUCE/SAF).
 # ---------------------------------------------------------------------------
 add_executable(pl_detection_test detection_test.c)
 
-target_link_libraries(pl_detection_test PRIVATE pl_analysis m)
+target_link_libraries(pl_detection_test PRIVATE pl_midi m)
 target_compile_options(pl_detection_test PRIVATE -Wall -Wextra)
 add_test(NAME detection COMMAND pl_detection_test)
 
 # ---------------------------------------------------------------------------
-# P4: MIDI-Out-Tests M1-M4 + Latenz-Ring (gegen pl_analysis).
+# P4: MIDI-Out-Tests M1-M4 + Latenz-Ring (gegen pl_midi).
 # ---------------------------------------------------------------------------
 add_executable(pl_midi_test midi_test.c)
 
-target_link_libraries(pl_midi_test PRIVATE pl_analysis m)
+target_link_libraries(pl_midi_test PRIVATE pl_midi m)
 target_compile_options(pl_midi_test PRIVATE -Wall -Wextra)
 add_test(NAME midi_out COMMAND pl_midi_test)
 
 # Note-Off-Garantie + Velocity (N1-N7).
 add_executable(pl_midi_out_test2 midi_out_test2.c)
 
-target_link_libraries(pl_midi_out_test2 PRIVATE pl_analysis m)
+target_link_libraries(pl_midi_out_test2 PRIVATE pl_midi m)
 target_compile_options(pl_midi_out_test2 PRIVATE -Wall -Wextra)
 add_test(NAME midi_out2 COMMAND pl_midi_out_test2)
 
 # ---------------------------------------------------------------------------
-# P5: MIDI-In monophon (I1-I7) gegen pl_analysis + Engine (pl_dsp) fuer
+# P5: MIDI-In monophon (I1-I7) gegen pl_midi + Engine (pl_dsp) fuer
 # Glide-/Smoothing-Nachweise.
 # ---------------------------------------------------------------------------
 add_executable(pl_midi_in_test midi_in_test.c)
 
-target_link_libraries(pl_midi_in_test PRIVATE pl_analysis pl_dsp m)
+target_link_libraries(pl_midi_in_test PRIVATE pl_midi pl_dsp m)
 target_compile_options(pl_midi_in_test PRIVATE -Wall -Wextra)
 add_test(NAME midi_in COMMAND pl_midi_in_test)
 
@@ -163,18 +204,23 @@ add_test(NAME latency COMMAND pl_latency_test)
 # Latenz-Audit (L1): systematische Impulsantwort-Messung ueber die volle
 # Matrix (FFT x Oversampling x Modus x Kanaele) und Abgleich gegen die
 # gemeldete Latenz. Misst zusaetzlich die unveraenderte Original-Engine
-# (pl_dsp_ref) hinter einem 128er-Frame-Wrapper.
+# (pl_dsp_ref) hinter einem 128er-Frame-Wrapper -> benoetigt die Referenz-Builds.
 # ---------------------------------------------------------------------------
-add_executable(pl_latency_matrix_test latency_matrix_test.c)
+if(PL_HAVE_AB_NULL_REF)
+    add_executable(pl_latency_matrix_test latency_matrix_test.c)
 
-target_link_libraries(pl_latency_matrix_test PRIVATE pl_dsp pl_analysis pl_dsp_ref saf m)
-target_compile_options(pl_latency_matrix_test PRIVATE -Wall -Wextra)
-# Golden-Datei der gemeldeten Latenz (versioniert, textbasiert). Der Test
-# liest sie im Normalfall; Regenerierung nur explizit mit
-#   PL_UPDATE_BASELINES=1 ./pl_latency_matrix_test
-target_compile_definitions(pl_latency_matrix_test PRIVATE
-    PL_LATENCY_BASELINE="${CMAKE_CURRENT_SOURCE_DIR}/baseline/latency_matrix.txt")
-add_test(NAME latency_matrix COMMAND pl_latency_matrix_test)
+    target_link_libraries(pl_latency_matrix_test PRIVATE pl_dsp pl_midi pl_dsp_ref saf m)
+    target_compile_options(pl_latency_matrix_test PRIVATE -Wall -Wextra)
+    # Golden-Datei der gemeldeten Latenz (versioniert, textbasiert). Der Test
+    # liest sie im Normalfall; Regenerierung nur explizit mit
+    #   PL_UPDATE_BASELINES=1 ./pl_latency_matrix_test
+    target_compile_definitions(pl_latency_matrix_test PRIVATE
+        PL_LATENCY_BASELINE="${CMAKE_CURRENT_SOURCE_DIR}/baseline/latency_matrix.txt")
+    add_test(NAME latency_matrix COMMAND pl_latency_matrix_test)
+else()
+    pl_add_skipped_test(latency_matrix
+        "Referenzquellen fehlen (PL_BUILD_AB_NULL_TEST=OFF oder SAF/SPARTA nicht vorhanden)")
+endif()
 
 # ---------------------------------------------------------------------------
 # WP-01 Teil B: Deterministischer Offline-Render-Harness. Rendert vier
@@ -188,7 +234,7 @@ add_test(NAME latency_matrix COMMAND pl_latency_matrix_test)
 # ---------------------------------------------------------------------------
 add_executable(pl_offline_render_test offline_render_test.c)
 
-target_link_libraries(pl_offline_render_test PRIVATE pl_dsp pl_analysis m)
+target_link_libraries(pl_offline_render_test PRIVATE pl_dsp pl_midi m)
 target_compile_options(pl_offline_render_test PRIVATE -Wall -Wextra)
 target_compile_definitions(pl_offline_render_test PRIVATE
     PL_OFFLINE_BASELINE="${CMAKE_CURRENT_SOURCE_DIR}/baseline/offline_render.txt")
@@ -217,7 +263,7 @@ add_test(NAME poly_bench COMMAND pl_poly_bench)
 # ---------------------------------------------------------------------------
 add_executable(pl_lifecycle_test p7_lifecycle_test.c)
 
-target_link_libraries(pl_lifecycle_test PRIVATE pl_dsp pl_analysis m)
+target_link_libraries(pl_lifecycle_test PRIVATE pl_dsp pl_midi m)
 target_compile_options(pl_lifecycle_test PRIVATE -Wall -Wextra)
 add_test(NAME lifecycle COMMAND pl_lifecycle_test)
 
@@ -236,7 +282,7 @@ add_test(NAME mixer COMMAND pl_mixer_test)
 # ---------------------------------------------------------------------------
 add_executable(pl_semitones_test semitones_test.c)
 
-target_link_libraries(pl_semitones_test PRIVATE pl_analysis m)
+target_link_libraries(pl_semitones_test PRIVATE pl_midi m)
 target_compile_options(pl_semitones_test PRIVATE -Wall -Wextra)
 add_test(NAME semitones COMMAND pl_semitones_test)
 
@@ -257,7 +303,7 @@ add_test(NAME poly_reinit COMMAND pl_poly_reinit_test)
 # ---------------------------------------------------------------------------
 add_executable(pl_reference_test reference_test.c)
 
-target_link_libraries(pl_reference_test PRIVATE pl_analysis pl_dsp m)
+target_link_libraries(pl_reference_test PRIVATE pl_midi pl_dsp m)
 target_compile_options(pl_reference_test PRIVATE -Wall -Wextra)
 add_test(NAME reference COMMAND pl_reference_test)
 
@@ -267,7 +313,7 @@ add_test(NAME reference COMMAND pl_reference_test)
 # ---------------------------------------------------------------------------
 add_executable(pl_reference_mode_test reference_mode_test.c)
 
-target_link_libraries(pl_reference_mode_test PRIVATE pl_analysis pl_dsp m)
+target_link_libraries(pl_reference_mode_test PRIVATE pl_midi pl_dsp m)
 target_compile_options(pl_reference_mode_test PRIVATE -Wall -Wextra)
 add_test(NAME reference_mode COMMAND pl_reference_mode_test)
 
@@ -276,7 +322,7 @@ add_test(NAME reference_mode COMMAND pl_reference_mode_test)
 # ---------------------------------------------------------------------------
 add_executable(pl_attack_test attack_test.c)
 
-target_link_libraries(pl_attack_test PRIVATE pl_analysis pl_dsp m)
+target_link_libraries(pl_attack_test PRIVATE pl_midi pl_dsp m)
 target_compile_options(pl_attack_test PRIVATE -Wall -Wextra)
 add_test(NAME attack COMMAND pl_attack_test)
 
@@ -285,7 +331,7 @@ add_test(NAME attack COMMAND pl_attack_test)
 # ---------------------------------------------------------------------------
 add_executable(pl_gate_test gate_test.c)
 
-target_link_libraries(pl_gate_test PRIVATE pl_dsp pl_analysis m)
+target_link_libraries(pl_gate_test PRIVATE pl_dsp pl_midi m)
 target_compile_options(pl_gate_test PRIVATE -Wall -Wextra)
 add_test(NAME gate COMMAND pl_gate_test)
 
@@ -295,7 +341,7 @@ add_test(NAME gate COMMAND pl_gate_test)
 # ---------------------------------------------------------------------------
 add_executable(pl_regression_test regression_test.c)
 
-target_link_libraries(pl_regression_test PRIVATE pl_dsp pl_analysis m)
+target_link_libraries(pl_regression_test PRIVATE pl_dsp pl_midi m)
 target_compile_options(pl_regression_test PRIVATE -Wall -Wextra)
 add_test(NAME regression COMMAND pl_regression_test)
 
@@ -304,7 +350,7 @@ add_test(NAME regression COMMAND pl_regression_test)
 # ---------------------------------------------------------------------------
 add_executable(pl_reference_note_test reference_note_test.c)
 
-target_link_libraries(pl_reference_note_test PRIVATE pl_analysis m)
+target_link_libraries(pl_reference_note_test PRIVATE pl_midi m)
 target_compile_options(pl_reference_note_test PRIVATE -Wall -Wextra)
 add_test(NAME reference_note COMMAND pl_reference_note_test)
 
@@ -314,7 +360,7 @@ add_test(NAME reference_note COMMAND pl_reference_note_test)
 # ---------------------------------------------------------------------------
 add_executable(pl_bend_repro_test bend_repro_test.c)
 
-target_link_libraries(pl_bend_repro_test PRIVATE pl_dsp pl_analysis m)
+target_link_libraries(pl_bend_repro_test PRIVATE pl_dsp pl_midi m)
 target_compile_options(pl_bend_repro_test PRIVATE -Wall -Wextra)
 add_test(NAME bend_repro COMMAND pl_bend_repro_test)
 
@@ -345,28 +391,43 @@ if(PL_PYTHON3)
 endif()
 
 # ---------------------------------------------------------------------------
+# WP-10: Include-Grenzen der Core-Module mechanisch pruefen. Der Check
+# verifiziert, dass src/dsp, src/analysis und src/midi keine JUCE-/DPF-
+# /Host-SDK-Includes enthalten und nur .c/.h sind (keine C++-Konstrukte).
+# Laeuft unabhaengig von PL_WITH_JUCE.
+# ---------------------------------------------------------------------------
+if(PL_PYTHON3)
+    add_test(NAME core_include_hygiene
+        COMMAND "${PL_PYTHON3}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/core_include_hygiene.py")
+endif()
+
+# ---------------------------------------------------------------------------
 # VST3-Parameter-Probe (Nachweis: keine 2048 MIDI-CC-Parameter mehr).
-# Kein ctest-Eintrag, da ein gebautes VST3-Artefakt uebergeben werden muss:
+# Nur mit JUCE. Kein ctest-Eintrag, da ein gebautes VST3-Artefakt uebergeben
+# werden muss:
 #   pl_vst3_param_probe <pfad/zu/PitchLab.vst3>
 # ---------------------------------------------------------------------------
-juce_add_console_app(pl_vst3_param_probe PRODUCT_NAME "pl_vst3_param_probe")
+if(PL_WITH_JUCE)
+    juce_add_console_app(pl_vst3_param_probe PRODUCT_NAME "pl_vst3_param_probe")
 
-target_sources(pl_vst3_param_probe PRIVATE vst3_param_probe.cpp)
+    target_sources(pl_vst3_param_probe PRIVATE vst3_param_probe.cpp)
 
-target_compile_definitions(pl_vst3_param_probe
-PRIVATE
-    JUCE_PLUGINHOST_VST3=1
-    JUCE_PLUGINHOST_LV2=0
-    JUCE_WEB_BROWSER=0
-    JUCE_USE_CURL=0
-)
+    target_compile_definitions(pl_vst3_param_probe
+    PRIVATE
+        JUCE_PLUGINHOST_VST3=1
+        JUCE_PLUGINHOST_LV2=0
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+    )
 
-target_link_libraries(pl_vst3_param_probe
-PRIVATE
-    juce::juce_audio_processors
-    juce::juce_audio_utils
-    juce::juce_recommended_config_flags
-)
+    target_link_libraries(pl_vst3_param_probe
+    PRIVATE
+        juce::juce_audio_processors
+        juce::juce_audio_utils
+        juce::juce_recommended_config_flags
+    )
+endif()
 
 # ---------------------------------------------------------------------------
 # WP-02: RT-Alloc-/Lock-Trap und Lastprofil.
@@ -417,6 +478,6 @@ add_test(NAME rt_guard COMMAND pl_rt_guard_test)
 find_package(Threads REQUIRED)
 add_executable(pl_load_profile_test load_profile_test.c)
 target_link_libraries(pl_load_profile_test
-   PRIVATE pl_dsp pl_analysis m Threads::Threads)
+   PRIVATE pl_dsp pl_midi m Threads::Threads)
 pl_add_rt_guard(pl_load_profile_test)
 add_test(NAME load_profile COMMAND pl_load_profile_test)

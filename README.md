@@ -342,6 +342,32 @@ Seit P2 ist das Produktions-Target vollständig von SAF entkoppelt
 im Testtarget als **Referenz-Backend** für den A/B-Null-Test gebaut und
 gelangt nicht in die Plugin-Artefakte.
 
+### Build-Optionen (WP-10)
+
+| Option | Default | Wirkung |
+|---|---|---|
+| `PL_WITH_JUCE` | `ON` | Schaltet `add_subdirectory(JUCE)` und alle JUCE-Targets (Plugin, Editor, `vst3_param_probe`). Bei `OFF` bauen nur der C-Kern (`pl_core`/`pl_dsp`/`pl_analysis`/`pl_midi`) und die C-Tests — ohne JUCE-Quellen. |
+| `PL_FORMATS` | `VST3;LV2;Standalone` | Speist `FORMATS` von `juce_add_plugin`. Leere Liste ⇒ kein Plugin-Target, der Kern baut weiter. Der LV2-Patchschritt läuft nur, wenn `LV2` enthalten ist. |
+| `PL_BUILD_AB_NULL_TEST` | `ON` | Gated die Referenz-Builds (SAF-Vendorkopie, `pl_dsp_ref`). Bei `OFF` bauen `ab_null`/`latency_matrix` nicht und skippen in `ctest` sichtbar (Exitcode 0). |
+| `PL_WITH_DPF` | `OFF` | DPF-Adapter folgt mit WP-70. Bei `ON` nur eine Warnung; kein DPF-Target, Konfiguration erfolgreich. |
+
+```sh
+# Kern ohne Host (keine JUCE-Quellen nötig)
+cmake -S . -B build-core -DPL_WITH_JUCE=OFF -DPL_BUILD_TESTS=ON
+cmake --build build-core --parallel
+ctest --test-dir build-core --output-on-failure
+
+# nur VST3, ohne LV2-Patchschritt
+cmake -S . -B build-vst3 -DPL_FORMATS=VST3
+
+# ohne Referenzquellen (ab_null/latency_matrix skippen sichtbar)
+cmake -S . -B build-core -DPL_WITH_JUCE=OFF -DPL_BUILD_TESTS=ON -DPL_BUILD_AB_NULL_TEST=OFF
+```
+
+Der Include-Grenzen-Check `core_include_hygiene` (ctest) prüft mechanisch, dass
+`src/dsp`, `src/analysis` und `src/midi` frei von JUCE-/DPF-/Host-SDK-Includes
+sind und nur aus `.c`/`.h` bestehen. Er läuft auch mit `PL_WITH_JUCE=OFF`.
+
 ## Tests
 
 Enthalten (alle an `ctest` angebunden):

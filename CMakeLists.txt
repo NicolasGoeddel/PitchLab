@@ -21,17 +21,55 @@ endif()
 # Zentraler Plugin-/Produktname: eine Umbenennung ist damit eine Zeile.
 set(PL_PLUGIN_NAME "PitchLab" CACHE STRING "Plugin- und Produktname")
 
+# ---------------------------------------------------------------------------
+# WP-10: Build-Optionen. Der C-Kern ist host-unabhaengig konfigurierbar und
+# baubar; JUCE und die Plugin-Formate sind unabhaengig waehlbar.
+# ---------------------------------------------------------------------------
+
+# PL_WITH_JUCE: schaltet add_subdirectory(JUCE), das Plugin-Target, den Editor
+# und vst3_param_probe. Bei OFF sind pl_core und die C-Tests ohne JUCE-Quellen
+# konfigurierbar und baubar.
+option(PL_WITH_JUCE "JUCE-Adapter, Editor und Plugin-Targets bauen" ON)
+
+# PL_WITH_DPF: Platzhalter. Der DPF-Adapter existiert noch nicht (folgt mit
+# WP-70); die Option ist ehrlich und bricht die Konfiguration NICHT ab.
+option(PL_WITH_DPF "DPF-Adapter bauen (Adapter folgt mit WP-70)" OFF)
+
+# PL_BUILD_AB_NULL_TEST: gated die Referenz-Builds (SAF-Vendorkopie,
+# SPARTA-Referenz-DSP pl_dsp_ref) fuer den A/B-Null-Test. Bei OFF laeuft die
+# Testsuite ohne Referenzquellen; die betroffenen Tests skippen sichtbar.
+option(PL_BUILD_AB_NULL_TEST "Referenz-Builds (SAF/SPARTA) fuer den A/B-Null-Test bauen" ON)
+
+# PL_FORMATS: speist FORMATS von juce_add_plugin. Leere Liste => kein
+# Plugin-Target, der Kern baut weiterhin.
+set(PL_FORMATS "VST3;LV2;Standalone" CACHE STRING
+    "Plugin-Formate (juce_add_plugin FORMATS); leer = kein Plugin-Target")
+
+if(PL_WITH_DPF)
+    message(WARNING
+        "PL_WITH_DPF=ON: Der DPF-Adapter ist noch nicht implementiert "
+        "(folgt mit WP-70). Es wird kein DPF-Target gebaut; die Konfiguration "
+        "laeuft dennoch erfolgreich durch.")
+endif()
+
 # JUCE-Pfad. Default ist das eingebundene git-Submodul unter third_party/JUCE
 # (gepinnt auf 8.0.12), damit das Projekt ohne externe SDK-Pfade konfigurierbar
 # ist. Ein abweichender Pfad kann ueber -DJUCE_PATH=... gesetzt werden.
 set(JUCE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/JUCE" CACHE PATH "Pfad zu JUCE")
+
+# Python3 wird fuer den LV2-Post-Build-Schritt und fuer die Quelltext-Tests
+# (ui_param_coverage, core_include_hygiene) benoetigt. Unabhaengig von JUCE
+# ermitteln, damit die Kern-Tests auch mit PL_WITH_JUCE=OFF laufen.
+find_program(PL_PYTHON3 NAMES python3 python)
 
 # ---------------------------------------------------------------------------
 # P2: SAF vollstaendig entkoppelt. Kein add_subdirectory SAF, kein
 # SAF_PERFORMANCE_LIB, kein openblas/lapacke. Die FFT kommt aus der
 # vendorten KissFFT-Kopie ueber den lokalen Adapter pl_fft.c.
 # ---------------------------------------------------------------------------
-add_subdirectory("${JUCE_PATH}" "${CMAKE_BINARY_DIR}/JUCE")
+if(PL_WITH_JUCE)
+    add_subdirectory("${JUCE_PATH}" "${CMAKE_BINARY_DIR}/JUCE")
+endif()
 
 # ---------------------------------------------------------------------------
 # DSP-Kern als reine C-Bibliothek (ohne JUCE, ohne GUI).
@@ -66,23 +104,18 @@ set_source_files_properties(
 )
 
 # ---------------------------------------------------------------------------
-# P3/P4: Analyse- und MIDI-Module als eigenstaendige C-Bibliothek (ohne JUCE).
-# Reiner Analyse-/Steuerpfad: greift NICHT in den Audio-Pfad ein.
+# P3: Analyse-Module als eigenstaendige C-Bibliothek (ohne JUCE).
+# Reiner Analysepfad: greift NICHT in den Audio-Pfad ein.
+# Hinweis: pl_analysis enthaelt seit WP-10 KEINE MIDI-Quellen mehr.
 # ---------------------------------------------------------------------------
 add_library(pl_analysis STATIC
     src/analysis/pl_pitch_detect.c
     src/analysis/pl_reference_track.c
-    src/midi/pl_midi_out.c
-    src/midi/pl_midi_delay.c
-    src/midi/pl_factor_resolver.c
-    src/midi/pl_bend.c
 )
 
 target_include_directories(pl_analysis
 PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/analysis
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/midi
 )
 
 target_link_libraries(pl_analysis PUBLIC m)
@@ -90,6 +123,29 @@ target_link_libraries(pl_analysis PUBLIC m)
 set_source_files_properties(
     src/analysis/pl_pitch_detect.c
     src/analysis/pl_reference_track.c
+    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+)
+
+# ---------------------------------------------------------------------------
+# P4/P5: MIDI-Module als eigene C-Bibliothek (ohne JUCE).
+# pl_midi_out.h inkludiert pl_pitch_detect.h, daher oeffentlich gegen
+# pl_analysis linken (Header aus src/analysis werden von pl_midi gebraucht).
+# ---------------------------------------------------------------------------
+add_library(pl_midi STATIC
+    src/midi/pl_midi_out.c
+    src/midi/pl_midi_delay.c
+    src/midi/pl_factor_resolver.c
+    src/midi/pl_bend.c
+)
+
+target_include_directories(pl_midi
+PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/midi
+)
+
+target_link_libraries(pl_midi PUBLIC pl_analysis)
+
+set_source_files_properties(
     src/midi/pl_midi_out.c
     src/midi/pl_midi_delay.c
     src/midi/pl_factor_resolver.c
@@ -97,82 +153,94 @@ set_source_files_properties(
 )
 
 # ---------------------------------------------------------------------------
-# Plugin
+# pl_core: Aggregat-Target (INTERFACE) ueber die drei Kern-Bibliotheken.
+# Vorerst nur ein Buendel; pl_instance/pl_params/pl_routing entstehen erst
+# mit WP-30/WP-20 und werden hier NICHT vorweggenommen.
 # ---------------------------------------------------------------------------
-juce_add_plugin(pitchlab
-    VERSION                     ${PROJECT_VERSION}
-    BUNDLE_ID                   org.zoo.pitchlab
-    COMPANY_NAME                "Zoo"
-    IS_SYNTH                    FALSE
-    NEEDS_MIDI_INPUT            TRUE
-    NEEDS_MIDI_OUTPUT           TRUE
-    IS_MIDI_EFFECT              FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
-    COPY_PLUGIN_AFTER_BUILD     FALSE
-    PLUGIN_MANUFACTURER_CODE    Plab
-    PLUGIN_CODE                 PitL
-    FORMATS                     VST3 LV2 Standalone
-    PRODUCT_NAME                "${PL_PLUGIN_NAME}"
-    PLUGIN_NAME                 "${PL_PLUGIN_NAME}"
-    LV2URI                      "https://zoo.org/plugins/pitchlab"
-    VST3_CATEGORIES             Fx
-)
+add_library(pl_core INTERFACE)
+target_link_libraries(pl_core INTERFACE pl_dsp pl_analysis pl_midi)
 
 # ---------------------------------------------------------------------------
-# LV2: Einheiten deklarieren. Der JUCE-LV2-Wrapper schreibt fuer Parameter-
-# objekte keine units:unit; dieser Post-Build-Schritt ergaenzt idempotent
-# `units:unit units:semitone12TET` fuer plug:pitchSemitones und
-# `units:unit units:decibel` fuer plug:carrierLevel. Wertebereiche stammen
-# direkt aus den Parametern.
+# Plugin (nur mit JUCE und mindestens einem Format)
 # ---------------------------------------------------------------------------
-find_program(PL_PYTHON3 NAMES python3 python)
-if(PL_PYTHON3 AND TARGET pitchlab_LV2)
-    add_custom_command(TARGET pitchlab_LV2 POST_BUILD
-        COMMAND "${PL_PYTHON3}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/patch_lv2_units.py"
-                "$<TARGET_FILE_DIR:pitchlab_LV2>/dsp.ttl"
-        COMMENT "LV2 dsp.ttl: units:unit fuer pitchSemitones/carrierLevel deklarieren"
-        VERBATIM)
+if(PL_WITH_JUCE AND PL_FORMATS)
+    juce_add_plugin(pitchlab
+        VERSION                     ${PROJECT_VERSION}
+        BUNDLE_ID                   org.zoo.pitchlab
+        COMPANY_NAME                "Zoo"
+        IS_SYNTH                    FALSE
+        NEEDS_MIDI_INPUT            TRUE
+        NEEDS_MIDI_OUTPUT           TRUE
+        IS_MIDI_EFFECT              FALSE
+        EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+        COPY_PLUGIN_AFTER_BUILD     FALSE
+        PLUGIN_MANUFACTURER_CODE    Plab
+        PLUGIN_CODE                 PitL
+        FORMATS                     ${PL_FORMATS}
+        PRODUCT_NAME                "${PL_PLUGIN_NAME}"
+        PLUGIN_NAME                 "${PL_PLUGIN_NAME}"
+        LV2URI                      "https://zoo.org/plugins/pitchlab"
+        VST3_CATEGORIES             Fx
+    )
+
+    # -----------------------------------------------------------------------
+    # LV2: Einheiten deklarieren. Der JUCE-LV2-Wrapper schreibt fuer Parameter-
+    # objekte keine units:unit; dieser Post-Build-Schritt ergaenzt idempotent
+    # `units:unit units:semitone12TET` fuer plug:pitchSemitones und
+    # `units:unit units:decibel` fuer plug:carrierLevel. Wertebereiche stammen
+    # direkt aus den Parametern. Der Schritt laeuft nur, wenn LV2 tatsaechlich
+    # in PL_FORMATS enthalten ist (und das Target existiert).
+    # -----------------------------------------------------------------------
+    if(PL_PYTHON3 AND "LV2" IN_LIST PL_FORMATS AND TARGET pitchlab_LV2)
+        add_custom_command(TARGET pitchlab_LV2 POST_BUILD
+            COMMAND "${PL_PYTHON3}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/scripts/patch_lv2_units.py"
+                    "$<TARGET_FILE_DIR:pitchlab_LV2>/dsp.ttl"
+            COMMENT "LV2 dsp.ttl: units:unit fuer pitchSemitones/carrierLevel deklarieren"
+            VERBATIM)
+    endif()
+
+    juce_generate_juce_header(pitchlab)
+
+    target_sources(pitchlab
+    PRIVATE
+        src/PluginProcessor.h
+        src/PluginProcessor.cpp
+        src/gui/PluginEditor.h
+        src/gui/PluginEditor.cpp
+    )
+
+    target_include_directories(pitchlab
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/gui
+    )
+
+    target_compile_definitions(pitchlab
+    PUBLIC
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_VST3_CAN_REPLACE_VST2=0
+        JucePlugin_AAXDisableDefaultSettingsChunks=1
+        # MIDI-Learn ist nicht gewuenscht: JUCE erzeugt im VST3-Wrapper sonst
+        # 16*128 = 2048 zusaetzliche "MIDI CC <ch>|<cc>"-Parameter
+        # (initialiseMidiControllerMappings()). Abschalten -> nur echte
+        # Plugin-Parameter bleiben uebrig (siehe docs/PARAMETERS.md).
+        JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0
+    )
+
+    target_link_libraries(pitchlab
+    PRIVATE
+        pl_core
+        juce::juce_audio_plugin_client
+        juce::juce_audio_utils
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+    )
+elseif(PL_WITH_JUCE AND NOT PL_FORMATS)
+    message(STATUS
+        "PL_FORMATS ist leer: kein Plugin-Target; der C-Kern (pl_core) baut weiterhin.")
 endif()
-
-juce_generate_juce_header(pitchlab)
-
-target_sources(pitchlab
-PRIVATE
-    src/PluginProcessor.h
-    src/PluginProcessor.cpp
-    src/gui/PluginEditor.h
-    src/gui/PluginEditor.cpp
-)
-
-target_include_directories(pitchlab
-PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/gui
-)
-
-target_compile_definitions(pitchlab
-PUBLIC
-    JUCE_WEB_BROWSER=0
-    JUCE_USE_CURL=0
-    JUCE_VST3_CAN_REPLACE_VST2=0
-    JucePlugin_AAXDisableDefaultSettingsChunks=1
-    # MIDI-Learn ist nicht gewuenscht: JUCE erzeugt im VST3-Wrapper sonst
-    # 16*128 = 2048 zusaetzliche "MIDI CC <ch>|<cc>"-Parameter
-    # (initialiseMidiControllerMappings()). Abschalten -> nur echte
-    # Plugin-Parameter bleiben uebrig (siehe docs/PARAMETERS.md).
-    JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0
-)
-
-target_link_libraries(pitchlab
-PRIVATE
-    pl_dsp
-    pl_analysis
-    juce::juce_audio_plugin_client
-    juce::juce_audio_utils
-    juce::juce_recommended_config_flags
-    juce::juce_recommended_lto_flags
-)
 
 # ---------------------------------------------------------------------------
 # Headless-Tests (Standard AUS). Enthaelt das portierte SPARTA-Harness und

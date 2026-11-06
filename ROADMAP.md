@@ -65,7 +65,7 @@ flowchart LR
 
 ### M1 — Build- und Modul-Entkopplung
 
-#### WP-10 — Build-Ziele und Optionen
+#### WP-10 — Build-Ziele und Optionen ✅️
 `Bezug:` F9; Review §3a · `Abhängig:` WP-01 · `Risiko:` niedrig · `Live:` mittel
 **Ziel:** Kern ohne Host konfigurier- und baubar machen; Formate unabhängig wählbar.
 - Targets `pl_core`, `pl_dsp`, `pl_analysis`, `pl_midi`; `pl_analysis` verliert die MIDI-Quellen.
@@ -362,7 +362,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 |---|---|---|---|
 | WP-01 | Regressionsnetz und Baseline | ✅️ | F11, F12 |
 | WP-02 | RT-Alloc-Guard und Lastprofil | ✅️ | AGENTS, F5, F11 |
-| WP-10 | Build-Ziele und Optionen | ⬜ | F9 |
+| WP-10 | Build-Ziele und Optionen | ✅️ | F9 |
 | WP-11 | Testautarkie und CI | ⬜ | F9 |
 | WP-20 | `pl_params`-Deskriptor | ⬜ | F2, F6 |
 | WP-21 | Generierung und Parameter-Vertrag | ⬜ | F2, F12 |

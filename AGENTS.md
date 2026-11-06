@@ -25,10 +25,26 @@ git-Submodul unter `third_party/JUCE` (gepinnt auf 8.0.12) und wird mit
                   TSan:       `-DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -g -O1"`
                               `-DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"`
                   (jeweils zusätzlich `-DPL_BUILD_TESTS=ON`, Debug-Build)
-- [ZIELZUSTAND, noch nicht implementiert] Core ohne Host:
-                  cmake -S . -B build-core -DPL_WITH_JUCE=OFF
-                  (Die Option `PL_WITH_JUCE` existiert derzeit NICHT. Aktuell
-                   steht `add_subdirectory(JUCE)` unbedingt vor den Core-Libraries.)
+- Core ohne Host (WP-10): cmake -S . -B build-core -DPL_WITH_JUCE=OFF
+                  cmake --build build-core --parallel
+                  (Default `PL_WITH_JUCE=ON`. Bei `OFF` entfallen
+                   `add_subdirectory(JUCE)`, Plugin/Editor/`vst3_param_probe`;
+                   `pl_core` und die C-Tests bauen ohne JUCE-Quellen.)
+
+### Optionen (WP-10)
+- `PL_WITH_JUCE` (Default `ON`): schaltet `add_subdirectory(JUCE)` und alle
+  JUCE-Targets (Plugin, Editor, `vst3_param_probe`). Bei `OFF` bauen nur
+  `pl_core`/`pl_dsp`/`pl_analysis`/`pl_midi` und die C-Tests.
+- `PL_FORMATS` (Default `VST3;LV2;Standalone`): speist `FORMATS` von
+  `juce_add_plugin`. Leere Liste ⇒ kein Plugin-Target, der Kern baut weiter.
+  Der LV2-Patchschritt (`scripts/patch_lv2_units.py`) läuft nur bei `LV2`
+  in den Formaten.
+- `PL_BUILD_AB_NULL_TEST` (Default `ON`): gated die Referenz-Builds
+  (SAF-Vendorkopie, `pl_dsp_ref`). Bei `OFF` bauen `ab_null` und
+  `latency_matrix` nicht und skippen in `ctest` sichtbar (Exitcode 0).
+- `PL_WITH_DPF` (Default `OFF`): **Adapter folgt mit WP-70.** Bei `ON` erscheint
+  eine `message(WARNING ...)`; es wird kein DPF-Target gebaut, die Konfiguration
+  läuft dennoch erfolgreich durch.
 
 Hinweis: `make`/`make debug` benötigen die drei Plugin-Artefakte
 (VST3/LV2/Standalone) und prüfen deren Vorhandensein.

@@ -1621,3 +1621,74 @@ Drei versionierte Artefakte bilden die Vergleichsbasis:
       `ab_null` unverändert bit-identisch. Ein zweiter Regenerierungslauf
       reproduziert die Golden-Datei **byte-identisch**; ein temporär verfälschter
       Golden-Eintrag wird mit Nennung von Szenario/Block/Feld erkannt.
+
+---
+
+## Meilenstein M1 — WP-10 Build-Ziele und Optionen  ✅️
+
+**Datum:** 2026-11-06 · **Status:** ✅️ (alle Gates erfüllt)
+
+Ziel: den C-Kern host-unabhängig konfigurier- und baubar machen und die
+Formate unabhängig wählbar machen — ohne die bestehende Plugin-Ausgabe zu
+verändern. **Keine** Änderung an `src/**`, DSP, Parametern oder Schwellen.
+
+### Target-Aufteilung (vorher → nachher)
+
+| Target | vorher | nachher |
+|---|---|---|
+| `pl_dsp` | `src/dsp/*` + KissFFT + `md_malloc` | unverändert |
+| `pl_analysis` | `src/analysis/*` **+** `src/midi/*` | nur `src/analysis/*` |
+| `pl_midi` | (in `pl_analysis` enthalten) | neu: `src/midi/*`, PUBLIC gegen `pl_analysis` (`pl_midi_out.h` inkludiert `pl_pitch_detect.h`) |
+| `pl_core` | – | neu: INTERFACE-Aggregat über `pl_dsp`/`pl_analysis`/`pl_midi` (reines Bündel; `pl_instance`/`pl_params`/`pl_routing` folgen mit WP-30/WP-20) |
+
+Include-Pfade je Target bewusst gesetzt: `pl_analysis` PUBLIC `src/analysis`,
+`pl_midi` PUBLIC `src/midi` und `pl_analysis` (PUBLIC), `pl_dsp` PUBLIC
+`src/dsp` + vendored `kissfft`/`md_malloc`. Das Plugin linkt `pl_core`.
+
+### Optionen
+
+| Option | Default | Ergebnis |
+|---|---|---|
+| `PL_WITH_JUCE` | `ON` | `OFF`: kein `add_subdirectory(JUCE)`, kein Plugin/Editor/`vst3_param_probe`; `pl_core` + C-Tests bauen ohne JUCE-Quellen. |
+| `PL_FORMATS` | `VST3;LV2;Standalone` | speist `FORMATS`; `PL_FORMATS=VST3` ⇒ nur VST3-Target, kein LV2-Target/Patchschritt. Leer ⇒ kein Plugin. |
+| `PL_BUILD_AB_NULL_TEST` | `ON` | `OFF`: SAF/`pl_dsp_ref` entfallen; `ab_null`/`latency_matrix` **skippen sichtbar** (`SKIP_...`, Exitcode 0). |
+| `PL_WITH_DPF` | `OFF` | `ON`: nur `message(WARNING ...)`, kein DPF-Target (Adapter folgt mit WP-70), Konfiguration erfolgreich. |
+
+**Skip-Variante (begründet):** Statt die Testnamen stillschweigend zu entfernen,
+registriert `tests/CMakeLists.txt` die betroffenen Tests als sichtbare Skips
+(`pl_add_skipped_test` + `SKIP_REGULAR_EXPRESSION "SKIP:"`). Vorteil: `ctest`
+zeigt die Zahl der übersprungenen Tests explizit an, ein fehlender
+Referenz-Check wird nicht als „grün ohne Prüfung“ verdeckt, und es entsteht
+kein hartes Fehlschlagen.
+
+### Include-Grenzen (mechanisch)
+
+Neuer ctest-Eintrag `core_include_hygiene`
+([`tests/core_include_hygiene.py`](../tests/core_include_hygiene.py)) prüft
+`src/dsp`, `src/analysis`, `src/midi` auf: nur `.c`/`.h` und keine Includes auf
+`juce`/`JuceHeader`/`Distrho`/`DPF` (case-insensitiv). Ausgabe nennt Datei und
+Zeile, Exitcode 1 bei Befund. Läuft unabhängig von `PL_WITH_JUCE`.
+
+### Verifikation (Ist-Werte)
+
+| Prüfung | Ergebnis |
+|---|---|
+| `build-core -DPL_WITH_JUCE=OFF -DPL_BUILD_TESTS=ON` | Konfiguration + Build Exit 0 |
+| JUCE-Targets in `build-core` (`--target help \| grep -i juce`) | **leer** (kein JUCE) |
+| `ctest` in `build-core` | **27/27 PASS**, ~14,2 s |
+| `make` (Release) | Exit 0, VST3/LV2/Standalone vorhanden, LV2-Patchschritt lief |
+| `make debug` | Exit 0, drei Artefakte vorhanden |
+| `make test` | **27/27 PASS**, ~14,35 s (26 bisherige + `core_include_hygiene`) |
+| `ab_null` | **bit-identisch** (4 Faktoren, max&#124;A−B&#124;=0) |
+| `latency_matrix` / `offline_render` | Golden unverändert PASS |
+| `PL_FORMATS=VST3` | nur `pitchlab_VST3`; kein `pitchlab_LV2`, kein Patchschritt; kein LV2-Artefakt |
+| `PL_BUILD_AB_NULL_TEST=OFF` | SAF nicht gebaut; `ab_null`+`latency_matrix` „Skipped“ (Exitcode 0), Rest grün |
+| `PL_WITH_DPF=ON` | `CMake Warning` (Adapter folgt mit WP-70), Konfiguration Exit 0 |
+| Hygiene-Gegentest | temporäres `#include <juce_core/juce_core.h>` in `src/dsp` ⇒ **FAIL** mit `src/dsp/...:1`; nach Entfernen **OK**, exit 0 |
+
+### Doku
+
+- [`AGENTS.md`](../AGENTS.md): Build-Optionen real dokumentiert (`PL_WITH_JUCE`,
+  `PL_FORMATS`, `PL_BUILD_AB_NULL_TEST`, `PL_WITH_DPF` – letztere „folgt mit WP-70“).
+- [`README.md`](../README.md): neue Tabelle „Build-Optionen (WP-10)“.
+- [`ROADMAP.md`](../ROADMAP.md): WP-10 Status `✅️`.
