@@ -1,0 +1,249 @@
+#!/bin/sh
+# ---------------------------------------------------------------------------
+# PitchLab CI-Skript (WP-11: Testautarkie und CI).
+#
+# POSIX sh, keine Bashismen, keine Netzwerkzugriffe, keine Paketinstallation.
+# Es werden ausschliesslich eigene Build-Verzeichnisse verwendet
+# (build-ci-core, build-ci-test, build-ci-asan, build-ci-tsan); bestehende
+# Verzeichnisse wie build/ oder build-test/ werden weder gelesen noch geloescht.
+#
+# Schritte:
+#   1) build-ci-core : -DPL_WITH_JUCE=OFF -DPL_BUILD_TESTS=ON
+#                      + ctest -L core      (Testgruppe "core", ohne JUCE)
+#   2) build-ci-test : -DPL_WITH_JUCE=ON  -DPL_BUILD_TESTS=ON
+#                      + ctest -L core, und falls die A/B-Null-Referenzquellen
+#                        (SAF + SPARTA-Vendorkopie) vorhanden sind, ctest -L ref
+#   3) Sanitizer (core-only, ohne JUCE, damit die Laufzeit vertretbar bleibt):
+#      build-ci-asan : ASan/UBSan + ctest -L core
+#      build-ci-tsan : TSan      + ctest -L core
+#
+# Exitcode 0 nur, wenn alle geplanten Schritte erfolgreich waren, sonst 1.
+# ---------------------------------------------------------------------------
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+
+CMAKE_BIN=${CMAKE:-cmake}
+CTEST_BIN=${CTEST:-ctest}
+
+CORE_DIR="$ROOT/build-ci-core"
+TEST_DIR="$ROOT/build-ci-test"
+ASAN_DIR="$ROOT/build-ci-asan"
+TSAN_DIR="$ROOT/build-ci-tsan"
+
+JOBS=""
+FAST=0
+NO_SANITIZERS=0
+
+usage() {
+    cat <<'EOF'
+PitchLab CI-Skript - baut und testet core-/Referenz-/Sanitizer-Laeufe.
+
+Aufruf:
+  scripts/ci.sh [Optionen]
+
+Optionen:
+  --fast            Nur Schritt 1 ausfuehren (build-core + ctest -L core).
+                    Ueberspringt Schritt 2 (voller Test-Build mit JUCE) und
+                    Schritt 3 (Sanitizer).
+  --no-sanitizers   Schritt 3 (ASan/UBSan und TSan) ueberspringen; Schritt 1
+                    und 2 laufen normal.
+  --jobs N          Parallele Build-Jobs fuer "cmake --build --parallel".
+                    Ohne Angabe nutzt CMake die native Parallelitaet.
+  -h, --help        Diese Hilfe anzeigen und beenden.
+
+Schritte:
+  1  build-ci-core  (-DPL_WITH_JUCE=OFF -DPL_BUILD_TESTS=ON) + ctest -L core
+  2  build-ci-test  (-DPL_WITH_JUCE=ON  -DPL_BUILD_TESTS=ON) + ctest -L core
+                    optional ctest -L ref (nur mit Referenzquellen)
+  3  build-ci-asan (ASan/UBSan) und build-ci-tsan (TSan), jeweils ctest -L core
+
+Umgebungsvariablen:
+  CMAKE, CTEST      Pfade/Programmnamen fuer cmake und ctest (Default: cmake/ctest)
+
+Exitcode:
+  0  alle geplanten Schritte gruen
+  1  ein Schritt fehlgeschlagen (Name und Exitcode werden gemeldet)
+  2  ungueltige Aufrufoptionen
+EOF
+}
+
+die_usage() {
+    printf 'FEHLER: %s\n' "$1" >&2
+    printf "Mit 'scripts/ci.sh --help' die Optionen anzeigen.\n" >&2
+    exit 2
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --fast)          FAST=1 ;;
+        --no-sanitizers) NO_SANITIZERS=1 ;;
+        --jobs)
+            [ "$#" -ge 2 ] || die_usage "--jobs erwartet einen Zahlenwert"
+            JOBS=$2
+            shift
+            ;;
+        --jobs=*)
+            JOBS=${1#*=}
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            die_usage "unbekannte Option: $1"
+            ;;
+    esac
+    shift
+done
+
+if [ -n "$JOBS" ]; then
+    case "$JOBS" in
+        *[!0-9]*|'') die_usage "--jobs erwartet eine positive Ganzzahl" ;;
+        0)           die_usage "--jobs 0 ist ungueltig" ;;
+    esac
+fi
+
+command -v "$CMAKE_BIN" >/dev/null 2>&1 || {
+    printf 'FEHLER: cmake nicht gefunden (%s).\n' "$CMAKE_BIN" >&2
+    exit 1
+}
+command -v "$CTEST_BIN" >/dev/null 2>&1 || {
+    printf 'FEHLER: ctest nicht gefunden (%s).\n' "$CTEST_BIN" >&2
+    exit 1
+}
+
+# Leer = CMake-native Parallelitaet; unquoted Expansion ist hier beabsichtigt.
+PARALLEL_JOBS=$JOBS
+
+now() { date +%s; }
+
+# Sind die A/B-Null-Referenzquellen vorhanden (SAF + SPARTA-Vendorkopie)?
+have_ref_sources() {
+    [ -f "$ROOT/third_party/Spatial_Audio_Framework/CMakeLists.txt" ] &&
+        [ -f "$ROOT/third_party/sparta_pitch_shifter/sparta_pitch_shift.c" ]
+}
+
+TOTAL_START=$(now)
+REPORT=""
+CURRENT_STEP=""
+STEP_START=0
+
+# Meldet einen fehlgeschlagenen Schritt inklusive Name und Exitcode.
+# Wird ueber den EXIT-Trap aufgerufen; ein Schrittfehler wird durch `set -e`
+# sofort zum Shell-Abbruch und damit hierher propagiert.
+on_exit() {
+    _rc=$?
+    trap - EXIT
+    if [ "$_rc" -eq 0 ]; then
+        return 0
+    fi
+    _end=$(now)
+    printf '\n!! FEHLER: Schritt "%s" fehlgeschlagen (Exitcode %s, %ss).\n' \
+        "$CURRENT_STEP" "$_rc" "$(( _end - STEP_START ))" >&2
+    printf '\n=== ERGEBNIS: FEHLGESCHLAGEN ===\n' >&2
+    printf 'Schritt: %s | Exitcode: %s | Gesamtdauer: %ss\n' \
+        "$CURRENT_STEP" "$_rc" "$(( _end - TOTAL_START ))" >&2
+    if [ -n "$REPORT" ]; then
+        printf 'Abgeschlossene Schritte:\n%s' "$REPORT" >&2
+    fi
+    exit 1
+}
+trap 'on_exit' EXIT
+
+# Fuehrt eine Schrittfunktion direkt aus (kein Bedingungskontext, damit
+# errexit greift) und meldet Dauer bei Erfolg.
+run_step() {
+    CURRENT_STEP=$1
+    shift
+    STEP_START=$(now)
+    printf '\n=== %s ===\n' "$CURRENT_STEP"
+    "$@"
+    _dur=$(( $(now) - STEP_START ))
+    printf '>> %s OK (%ss)\n' "$CURRENT_STEP" "$_dur"
+    REPORT="${REPORT}  - ${CURRENT_STEP}: ${_dur}s
+"
+    CURRENT_STEP=""
+}
+
+step_core() {
+    "$CMAKE_BIN" -S "$ROOT" -B "$CORE_DIR" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DPL_WITH_JUCE=OFF \
+        -DPL_BUILD_TESTS=ON
+    "$CMAKE_BIN" --build "$CORE_DIR" --parallel ${PARALLEL_JOBS}
+    "$CTEST_BIN" --test-dir "$CORE_DIR" -L core --output-on-failure
+}
+
+step_full() {
+    "$CMAKE_BIN" -S "$ROOT" -B "$TEST_DIR" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DPL_WITH_JUCE=ON \
+        -DPL_BUILD_TESTS=ON
+    "$CMAKE_BIN" --build "$TEST_DIR" --parallel ${PARALLEL_JOBS}
+    "$CTEST_BIN" --test-dir "$TEST_DIR" -L core --output-on-failure
+    if have_ref_sources; then
+        "$CTEST_BIN" --test-dir "$TEST_DIR" -L ref --output-on-failure
+    else
+        printf 'Hinweis: A/B-Null-Referenzquellen fehlen; ctest -L ref wird uebersprungen.\n'
+    fi
+}
+
+# PL_RT_CHECK=OFF: die Allokations-Trap (GNU ld --wrap) wird fuer die
+# Sanitizer-Laeufe abgeschaltet, weil ASan/TSan bereits eigene
+# malloc-Interposition mitbringen (siehe README, Abschnitt "Sanitizer-Laeufe").
+#
+# PL_BUILD_AB_NULL_TEST=OFF: die Sanitizer-Jobs sind bewusst core-only. Die
+# Referenztests (ab_null, latency_matrix) laufen dann sichtbar als SKIP
+# (Exitcode 0). Grund: latency_matrix_test.c enthaelt einen vorbestehenden
+# Leak im Testcode (poly_onset, tests/latency_matrix_test.c:202), der unter
+# LeakSanitizer zum Fail fuehrt; Testquellen sind in WP-11 nicht im Scope.
+step_asan() {
+    "$CMAKE_BIN" -S "$ROOT" -B "$ASAN_DIR" \
+        -DCMAKE_BUILD_TYPE=Debug \
+        -DPL_WITH_JUCE=OFF \
+        -DPL_BUILD_TESTS=ON \
+        -DPL_BUILD_AB_NULL_TEST=OFF \
+        -DPL_RT_CHECK=OFF \
+        -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1" \
+        -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+    "$CMAKE_BIN" --build "$ASAN_DIR" --parallel ${PARALLEL_JOBS}
+    "$CTEST_BIN" --test-dir "$ASAN_DIR" -L core --output-on-failure
+}
+
+step_tsan() {
+    "$CMAKE_BIN" -S "$ROOT" -B "$TSAN_DIR" \
+        -DCMAKE_BUILD_TYPE=Debug \
+        -DPL_WITH_JUCE=OFF \
+        -DPL_BUILD_TESTS=ON \
+        -DPL_BUILD_AB_NULL_TEST=OFF \
+        -DPL_RT_CHECK=OFF \
+        -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -g -O1" \
+        -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
+    "$CMAKE_BIN" --build "$TSAN_DIR" --parallel ${PARALLEL_JOBS}
+    "$CTEST_BIN" --test-dir "$TSAN_DIR" -L core --output-on-failure
+}
+
+printf 'PitchLab CI: root=%s\n' "$ROOT"
+printf '  cmake=%s  ctest=%s  jobs=%s  fast=%s  sanitizers=%s\n' \
+    "$CMAKE_BIN" "$CTEST_BIN" "${JOBS:-native}" "$FAST" "$NO_SANITIZERS"
+
+run_step "Schritt 1: build-core (PL_WITH_JUCE=OFF) + ctest -L core" step_core
+
+if [ "$FAST" -eq 0 ]; then
+    run_step "Schritt 2: build-test (PL_WITH_JUCE=ON) + ctest -L core/ref" step_full
+else
+    printf '\n(--fast) Schritt 2 und 3 werden uebersprungen.\n'
+fi
+
+if [ "$FAST" -eq 0 ] && [ "$NO_SANITIZERS" -eq 0 ]; then
+    run_step "Schritt 3a: ASan/UBSan (core-only) + ctest -L core" step_asan
+    run_step "Schritt 3b: TSan (core-only) + ctest -L core" step_tsan
+elif [ "$NO_SANITIZERS" -eq 1 ]; then
+    printf '\n(--no-sanitizers) Schritt 3 wird uebersprungen.\n'
+fi
+
+printf '\n=== ERGEBNIS: ERFOLGREICH ===\n'
+printf 'Gesamtdauer: %ss\n' "$(( $(now) - TOTAL_START ))"
+printf 'Schritte:\n%s' "$REPORT"

@@ -481,3 +481,31 @@ target_link_libraries(pl_load_profile_test
    PRIVATE pl_dsp pl_midi m Threads::Threads)
 pl_add_rt_guard(pl_load_profile_test)
 add_test(NAME load_profile COMMAND pl_load_profile_test)
+
+# ---------------------------------------------------------------------------
+# WP-11: ctest-Gruppen (Labels).
+#
+#   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-
+#          Vendorkopie) laufen. Standardlabel fuer JEDEN registrierten Test,
+#          auch fuer die sichtbaren SKIP-Platzhalter (dann Exitcode 0).
+#   ref  : zusaetzlich fuer die Tests, die die A/B-Null-Referenzquellen
+#          brauchen: ab_null und latency_matrix. Sie tragen beide Labels, damit
+#          ein Lauf mit Referenzquellen sie unter "core" mit prueft.
+#
+#   ctest -L core  laeuft immer (auch mit PL_WITH_JUCE=OFF, ohne Referenzquellen).
+#   ctest -L ref   sinnvoll nur, wenn die Referenzquellen vorhanden sind
+#                  (PL_BUILD_AB_NULL_TEST=ON und SAF/SPARTA vorhanden).
+#
+# Die Zuordnung ist dynamisch (ueber die tatsaechlich registrierten Tests),
+# damit PL_WITH_JUCE, PL_PYTHON3 und PL_ENABLE_ENGINE_STABILITY_TEST keine
+# Label-Waisen hinterlassen. engine_stability erhaelt bei Aktivierung "core".
+# ---------------------------------------------------------------------------
+get_property(PL_CTEST_TESTS DIRECTORY PROPERTY TESTS)
+if(PL_CTEST_TESTS)
+    set_tests_properties(${PL_CTEST_TESTS} PROPERTIES LABELS "core")
+endif()
+foreach(_pl_ref_test IN ITEMS ab_null latency_matrix)
+    if(_pl_ref_test IN_LIST PL_CTEST_TESTS)
+        set_tests_properties(${_pl_ref_test} PROPERTIES LABELS "core;ref")
+    endif()
+endforeach()

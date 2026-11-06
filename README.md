@@ -406,6 +406,36 @@ Enthalten (alle an `ctest` angebunden):
   MIDI-Priorität, Semantik `Snap to Note` vs. `Follow Input` und
   State-Migration der alten `pitchReference`-Werte.
 
+### CI / Testgruppen
+
+Die ctest-Einträge tragen Labels (auch mit `PL_WITH_JUCE=OFF`):
+
+| Label | Inhalt | Aufruf |
+|---|---|---|
+| `core` | alle Tests, die ohne Referenzquellen laufen (27 Tests, inkl. der sichtbaren SKIP-Platzhalter) | `ctest --test-dir build-test -L core --output-on-failure` |
+| `ref` | zusätzlich die Tests, die SAF/`pl_dsp_ref` brauchen: `ab_null`, `latency_matrix` (tragen beide Labels) | `ctest --test-dir build-test -L ref --output-on-failure` |
+
+`ctest -L core` läuft immer; `ctest -L ref` ist nur mit Referenzquellen
+(`PL_BUILD_AB_NULL_TEST=ON` und vorhandene SAF-/SPARTA-Vendorkopie) sinnvoll,
+sonst melden sich beide Tests sichtbar als „Skipped“.
+
+Das CI-Skript [`scripts/ci.sh`](scripts/ci.sh) (POSIX `sh`, keine
+Netzwerkzugriffe, eigene Verzeichnisse `build-ci-*`) bündelt die Läufe:
+
+```sh
+scripts/ci.sh                 # Schritt 1-3 (core, voll, ASan/UBSan, TSan)
+scripts/ci.sh --fast          # nur Schritt 1: build-core + ctest -L core
+scripts/ci.sh --no-sanitizers # Schritt 1-2, ohne ASan/TSan
+scripts/ci.sh --jobs 8        # parallele Build-Jobs
+scripts/ci.sh --help          # Optionen im Detail
+```
+
+Schritt 1 baut `build-ci-core` (`PL_WITH_JUCE=OFF`), Schritt 2 `build-ci-test`
+(`PL_WITH_JUCE=ON`, zusätzlich `ctest -L ref` falls Referenzquellen vorhanden),
+Schritt 3 die core-only Sanitizer-Builds `build-ci-asan`/`build-ci-tsan`. Jeder
+Schritt wird mit Banner und Dauer gemeldet; bei Exitcode ≠ 0 nennt das Skript
+den Schritt und endet mit Exitcode 1.
+
 ### Sanitizer-Läufe
 
 Die eigenen C-DSP- und Test-Targets lassen sich mit ASan/UBSan bzw. TSan bauen:

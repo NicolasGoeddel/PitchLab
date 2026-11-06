@@ -74,7 +74,7 @@ flowchart LR
 - `FORMATS` aus `PL_FORMATS` speisen; LV2-Patchskript an das Format-Target binden.
 **Gate:** `cmake -S . -B build-core -DPL_WITH_JUCE=OFF` konfiguriert und baut; JUCE-Build und `ui_param_coverage` unverändert grün.
 
-#### WP-11 — Testautarkie und CI
+#### WP-11 — Testautarkie und CI ✅️
 `Bezug:` F9; Review §1 Test-Abhängigkeiten · `Abhängig:` WP-10 · `Risiko:` niedrig · `Live:` niedrig
 **Ziel:** Tests laufen ohne Nachbar-Repos; der A/B-Null-Test bleibt optional erhalten.
 - SAF/SPARTA-Pfade nur unter `PL_BUILD_AB_NULL_TEST`; `pl_dsp_ref` wird optionales Target.
@@ -363,7 +363,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-01 | Regressionsnetz und Baseline | ✅️ | F11, F12 |
 | WP-02 | RT-Alloc-Guard und Lastprofil | ✅️ | AGENTS, F5, F11 |
 | WP-10 | Build-Ziele und Optionen | ✅️ | F9 |
-| WP-11 | Testautarkie und CI | ⬜ | F9 |
+| WP-11 | Testautarkie und CI | ✅️ | F9 |
 | WP-20 | `pl_params`-Deskriptor | ⬜ | F2, F6 |
 | WP-21 | Generierung und Parameter-Vertrag | ⬜ | F2, F12 |
 | WP-30 | `pl_instance` extrahieren | ⬜ | F1, F6, F7, F11 |

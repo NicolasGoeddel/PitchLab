@@ -30,6 +30,12 @@ git-Submodul unter `third_party/JUCE` (gepinnt auf 8.0.12) und wird mit
                   (Default `PL_WITH_JUCE=ON`. Bei `OFF` entfallen
                    `add_subdirectory(JUCE)`, Plugin/Editor/`vst3_param_probe`;
                    `pl_core` und die C-Tests bauen ohne JUCE-Quellen.)
+- Testgruppen (WP-11): ctest --test-dir build-test -L core   (alle Tests ohne
+                  Referenzquellen; laeuft immer), -L ref       (ab_null und
+                  latency_matrix; nur mit SAF/`pl_dsp_ref` sinnvoll).
+- CI (WP-11):     ./scripts/ci.sh [--fast] [--no-sanitizers] [--jobs N]
+                  (build-ci-core/-test/-asan/-tsan; Banner + Dauer je Schritt,
+                   Exitcode 1 mit Schrittname bei Fehlschlag)
 
 ### Optionen (WP-10)
 - `PL_WITH_JUCE` (Default `ON`): schaltet `add_subdirectory(JUCE)` und alle

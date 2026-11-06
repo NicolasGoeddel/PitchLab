@@ -1692,3 +1692,90 @@ Zeile, Exitcode 1 bei Befund. Läuft unabhängig von `PL_WITH_JUCE`.
   `PL_FORMATS`, `PL_BUILD_AB_NULL_TEST`, `PL_WITH_DPF` – letztere „folgt mit WP-70“).
 - [`README.md`](../README.md): neue Tabelle „Build-Optionen (WP-10)“.
 - [`ROADMAP.md`](../ROADMAP.md): WP-10 Status `✅️`.
+
+---
+
+## Meilenstein M1 — WP-11 Testautarkie und CI  ✅️
+
+**Datum:** 2026-11-06 · **Status:** ✅️ (alle Gates erfüllt)
+
+### Vorprüfung: was WP-10 bereits geliefert hatte
+
+Kein Neuaufbau bereits vorhandener Teile. Ausgangslage vor WP-11:
+
+- Referenzquellen (SAF/`pl_dsp_ref`/SPARTA-Vendorkopie) liegen ausschließlich
+  unter `PL_BUILD_AB_NULL_TEST`; `pl_dsp_ref` ist ein optionales Target.
+- Fehlende Referenzquellen brechen den Build nicht ab: `ab_null` und
+  `latency_matrix` werden als **sichtbare Skips** registriert
+  (`pl_add_skipped_test`, `SKIP_REGULAR_EXPRESSION "SKIP:"`, Exitcode 0).
+- **Lücken:** (a) `ctest --print-labels` meldete **„No Labels Exist“** – es gab
+  keine Gruppen `core`/`ref`; (b) es existierte **kein CI-Skript und keine
+  CI-Konfiguration** (kein `.github/`, kein `.gitlab-ci.yml`, `scripts/` nur
+  mit `patch_lv2_units.py`/`split_to_own_repo.sh`).
+
+### 1) ctest-Gruppen (Labels)
+
+[`tests/CMakeLists.txt`](../tests/CMakeLists.txt): dynamische Zuordnung am
+Dateiende (über das Verzeichnis-Property `TESTS`) – jeder registrierte Test
+erhält `core`, die beiden Referenztests zusätzlich `ref` (`core;ref`):
+
+| Test | Labels |
+|---|---|
+| `ab_null` | `core;ref` |
+| `latency_matrix` | `core;ref` |
+| alle übrigen 25 Tests | `core` |
+
+Ergebnis: `ctest -N -L core` = **27**, `ctest -N -L ref` = **2**. Die Zuordnung
+läuft unabhängig von `PL_WITH_JUCE`; bei aktiviertem
+`PL_ENABLE_ENGINE_STABILITY_TEST` erhält `engine_stability` automatisch `core`
+(keine Label-Waisen bei `PL_PYTHON3`- oder JUCE-abhängigen Tests).
+
+### 2) CI-Skript
+
+Neu: [`scripts/ci.sh`](../scripts/ci.sh) (ausführbar, POSIX `sh`, `set -eu`,
+keine Bashismen, keine Netzwerkzugriffe, kein Löschen fremder Build-Verzeichnisse).
+
+| Schritt | Verzeichnis | Konfiguration | Testlauf |
+|---|---|---|---|
+| 1 | `build-ci-core` | `-DPL_WITH_JUCE=OFF -DPL_BUILD_TESTS=ON` | `ctest -L core` |
+| 2 | `build-ci-test` | `-DPL_WITH_JUCE=ON -DPL_BUILD_TESTS=ON` | `ctest -L core`, mit Referenzquellen zusätzlich `ctest -L ref` |
+| 3a | `build-ci-asan` | `-DPL_WITH_JUCE=OFF -DPL_BUILD_AB_NULL_TEST=OFF -DPL_RT_CHECK=OFF` + ASan/UBSan-Flags | `ctest -L core` |
+| 3b | `build-ci-tsan` | wie 3a mit TSan-Flags | `ctest -L core` |
+
+Schalter: `--fast` (nur Schritt 1), `--no-sanitizers` (ohne 3), `--jobs N`,
+`--help`. Jeder Schritt druckt Banner und Dauer; bei Exitcode ≠ 0 meldet ein
+EXIT-Trap Schrittname und Exitcode und das Skript endet mit Exitcode 1.
+Alle Verzeichnisse sind durch `build*/` in `.gitignore` abgedeckt.
+
+Begründungen: `PL_RT_CHECK=OFF` in den Sanitizer-Läufen, weil ASan/TSan eigene
+malloc-Interposition mitbringen (siehe README „Sanitizer-Läufe“).
+`PL_BUILD_AB_NULL_TEST=OFF` hält die Sanitizer-Jobs strikt core-only: die
+Referenztests skippen dann sichtbar. Anlass: `tests/latency_matrix_test.c`
+enthält im Testcode einen vorbestehenden Leak (`poly_onset`, Zeile 202,
+16 Allokationen/1310720 Byte), den LeakSanitizer erwartungsgemäß meldet;
+Testquellen sind in WP-11 nicht im Änderungs-Scope.
+
+### 3) Verifikation (Ist-Werte)
+
+| Prüfung | Ergebnis |
+|---|---|
+| `ctest -N -L core` / `-L ref` (build-test) | **27** / **2** Tests |
+| `ctest -L core` (build-test) | **27/27 PASS**, 13,76 s (`core`-Zeitsumme 13,75 s) |
+| `ctest -L ref` (build-test) | **2/2 PASS**, 0,91 s |
+| `scripts/ci.sh --fast` | **Exit 0**, Schritt 1 (build-core + `ctest -L core`) 14 s |
+| `scripts/ci.sh` vollständig | **Exit 0**; Schritt 1 14 s, Schritt 2 15 s (kalt 158 s), 3a ASan/UBSan 52 s, 3b TSan 115 s, **Gesamt 196 s** |
+| ASan/UBSan `ctest -L core` | 27 Tests grün, `ab_null`/`latency_matrix` sichtbar „Skipped“ |
+| TSan `ctest -L core` | 27 Tests grün, `ab_null`/`latency_matrix` sichtbar „Skipped“ |
+| Fehlerpropagierung A (cmake bricht ab, Exit 3) | Skript-Exit **1**, Meldung nennt Schritt 1 samt Exitcode 3 |
+| Fehlerpropagierung B (`CTEST=/bin/false`) | Skript-Exit **1**, Meldung nennt Schritt 1 samt Exitcode 1 |
+| Fehlerpropagierung C (unbekannte Option) | Exit **2** mit Hinweis auf `--help` |
+| POSIX-`sh`-Test | `/bin/sh scripts/ci.sh --help` grün (Hilfe vollständig); `shellcheck` ist auf dem System **nicht installiert** |
+| `make` | Exit 0, VST3/LV2/Standalone vorhanden |
+| `make test` | **27/27 PASS**, 13,52 s; `ab_null` PASS (bit-identisch) |
+
+### Doku
+
+- [`README.md`](../README.md): neuer Abschnitt „CI / Testgruppen“.
+- [`AGENTS.md`](../AGENTS.md): Build-Abschnitt um „Testgruppen (WP-11)“ und
+  „CI (WP-11)“ ergänzt.
+- [`ROADMAP.md`](../ROADMAP.md): WP-11 Status `✅️` (Überschrift und Status-Tabelle).
