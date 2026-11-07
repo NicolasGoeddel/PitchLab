@@ -1,13 +1,13 @@
 # PitchLab — Signalpfade und Parameter-Wirkstellen
 
+**Stand nach WP-27; dieses Dokument ist _nicht_ generiert und muss bei
+Routing-Änderungen manuell gepflegt werden (Generierung ist WP-51).**
+
 **Zweck:** Dieses Dokument zeigt auf einen Blick, welches Signal wohin fließt
 und **wo** die einzelnen Einstellungen wirken — getrennt nach Betriebsmodus.
-
-**Stand:** Der Modus `REFERENCE` (UI „Input 2“) ist **implementiert**:
-eigener Quellmodus, `Follow Reference` entfällt, Referenzdetektor 25–1200 Hz
-mit Zweipfad, Start-Snap und Diagnosezeilen im Editor. Die Intervall-Offset-
-Regler (`refOctaveOffset`/`refSemitoneOffset`) sind **nicht** implementiert
-(Transposition erfolgt über `pitchSemitones`).
+Seit WP-26 läuft in **allen vier Modi** dieselbe Mischstufe `PL_Mix`
+(`out = dry·(1−w) + wet·gate·w`): der **Wet-Zweig** wird gegated, der
+**Dry-Zweig** ist latenzkompensiert und wird **nie gemutet**.
 
 ---
 
@@ -20,14 +20,16 @@ Regler (`refOctaveOffset`/`refSemitoneOffset`) sind **nicht** implementiert
 | `input_1` | Hauptsignal (Kanal 0) — **einzige audio-seitig verarbeitete Quelle** |
 | `input_2` | Referenzsignal (Kanal 1) — **ausschließlich Steuersignal** |
 | `f0_1` / `f0_2` | erkannte Grundfrequenz von `input_1` / `input_2` |
-| Gate | Output-Stummschaltung (reine Amplituden-Multiplikation, keine Latenzänderung) |
+| `PL_Mix` | Dry/Wet-Mischung; **Wet-Gate** (10 ms Fade), Dry aus einem mono-Ring um `pl_latency_samples(fft)` verzögert |
+| Gate | wirkt **nur auf den Wet-Zweig**: FREE offen, `Input 2` = voiced, `MIDI_MONO`/`MIDI_POLY` = Note gehalten |
+| Limiter | Peak-Limiter **−0,3 dBFS** am Ausgang (in `PL_Mix`) |
 
 ---
 
 ## 1. Gesamtübersicht — gemeinsame Teile
 
-Diese Stufen sind in **allen** Modi vorhanden. Die Modus-Diagramme unten zeigen
-nur noch, welche Wege aktiv sind.
+Diese Stufen sind in **allen** Modi vorhanden. Welcher Engine-Zweig aktiv ist,
+zeigen die Modus-Diagramme unten.
 
 ```mermaid
 flowchart LR
@@ -50,8 +52,9 @@ flowchart LR
     end
 
     subgraph AUD["Audio-Pfad"]
-        ENG["Pitch-Engine<br/>FFT Phasen-Vocoder<br/>Faktor 0.25 bis 4.0"]
-        GATE["Output-Gate<br/>Stummschaltung"]
+        CODEC["Codec mono<br/>FFT Phasen-Vocoder<br/>Faktor 0.25 bis 4.0"]
+        MIX["PL_Mix<br/>Wet-Gate + Dry-Ring<br/>Dry ungegated<br/>latenzkompensiert"]
+        LIM["Limiter -0.3 dBFS"]
     end
 
     subgraph OUT["Ausgaenge"]
@@ -63,17 +66,19 @@ flowchart LR
         PS["pitchSource"]
         PR["pitchReference"]
         PST["pitchSemitones"]
-        OFS["refOctaveOffset<br/>refSemitoneOffset"]
+        FRN["fixedReferenceNote"]
         GL["glideMs"]
         BR["bendRange"]
         VM["voiceMix"]
         DW["dryWet"]
         SP["spread"]
+        FS["fftSize / oversampling"]
     end
 
     I1 --> D1
     I2 --> D2
-    I1 --> ENG
+    I1 --> CODEC
+    I1 --> POLY
     D1 --> RES
     D1 --> POLY
     D2 --> RT
@@ -81,33 +86,51 @@ flowchart LR
     MI --> BEND
     BEND --> RES
     MI --> POLY
-    RES --> ENG
-    POLY --> ENG
-    ENG --> GATE --> O
+    RES --> CODEC
+    POLY --> CODEC
+    CODEC --> MIX
+    MIX --> LIM --> O
     D1 --> MO
 
     PS -.-> RES
     PR -.-> RES
-    PST -.-> ENG
-    OFS -.-> RT
-    GL -.-> ENG
+    PST -.-> CODEC
+    PST -.-> POLY
+    FRN -.-> RES
+    GL -.-> CODEC
     BR -.-> BEND
     VM -.-> POLY
-    DW -.-> POLY
+    DW -.-> MIX
     SP -.-> POLY
+    FS -.-> CODEC
 ```
 
 **Feste Regeln (gelten überall):**
 
 - `input_2` ist **nie** hörbar. Ist nur `input_2` belegt und `input_1` still,
-  ist der **Ausgang still**.
+  ist der **Wet-Anteil still**; der Dry-Zweig führt dann ebenfalls nur das
+  (stille) `input_1`-Signal.
 - Der MIDI-Out speist sich **ausschließlich aus der Detection von `input_1`**.
   Eingehendes MIDI wird konsumiert und **nicht** durchgeschleift; ein
   eingehendes Pitch-Wheel erreicht den MIDI-Out **nicht**.
 - Der Analysepfad erhöht die Audiolatenz **nicht**; gemeldet wird
-  `FRAME_SIZE + FFT` (Default 128 + 4096 = 4224 Samples).
+  `pl_latency_samples(fft) = FRAME_SIZE + FFT` (`PL_LATENCY_FRAME = 128`).
 - Der Faktor wird hart auf **0.25 … 4.0** begrenzt. Wird geclampt, zeigt die
   Diagnose ein **Warndreieck**.
+
+### Latenz (eine Quelle: `pl_latency_samples(fft)`)
+
+| FFT | gemeldet = tatsächlich (Samples) |
+|---:|---:|
+| 1024 | 1152 |
+| 2048 | 2176 |
+| 4096 | 4224 |
+| 8192 | 8320 |
+
+Die Formel ist oversampling- und kanalunabhängig und gilt für **alle** Modi,
+inklusive `MIDI_POLY` (die Poly-Engine folgt der User-`fftSize`). Der Dry-Zweig
+in `PL_Mix` ist um genau diesen Wert verzögert (PDC), damit Dry und Wet
+phasenrichtig stehen.
 
 ---
 
@@ -118,32 +141,32 @@ flowchart LR
 | `pitchSource` | alle | Pfadwahl | `FREE`, `REFERENCE` (Input 2), `MIDI_MONO`, `MIDI_POLY` |
 | `pitchReference` | `MIDI_MONO`, `MIDI_POLY` | Resolver / Stimmen-Faktor | Bezug der Noten-Faktorisierung: `Snap to Note`, `Follow Input`, `Fixed A4`; bei `FREE`/`REFERENCE` deaktiviert |
 | `pitchSemitones` | alle | Ziel-Faktor | globaler Halbton-Offset; in `FREE` direkter Regler, sonst zusätzlich |
-| `refOctaveOffset` | — | — | **nicht implementiert** (Transposition über `pitchSemitones`) |
-| `refSemitoneOffset` | — | — | **nicht implementiert** (Transposition über `pitchSemitones`) |
 | `fixedReferenceNote` | nur `Fixed A4` | Resolver / Stimmen-Faktor | Bezugsnote der festen Referenz, Default A4 |
 | `a4` | Detection, `Fixed A4` | Detektor / Bezug | Kammerton |
-| `confidenceGate`, `pitchThreshold` | Detection | Detektor | Voiced-Gate und CMNDF-Schwelle |
+| `confidenceGate`, `pitchThreshold` | Detection | Detektor | Voiced-Gate und CMNDF-Schwelle (steuert u. a. `voiced` für das Gate in `Input 2`) |
 | `glideMs` | alle | Engine-Smoothing | Glättung bei Wechseln; Start/Attack wird gesnappt |
 | `bendRange` | `MIDI_MONO`, `MIDI_POLY` | `PL_Bend` | Halbton-Umfang des Pitch-Wheels |
-| `maxVoices`, `voiceMix` | `MIDI_POLY` | Poly-Engine | Stimmenzahl und Pegelnormierung |
-| `dryWet` | `MIDI_POLY` | Poly-Engine | Wet/Dry-Mischung, Dry latenzkompensiert |
-| `spread` | `MIDI_POLY` | Poly-Engine | Panning nach Tonhöhe |
+| `maxVoices` | `MIDI_POLY` | Poly-Engine | **Anzahl klingender Noten 1..8** (keine Carrier-Stimme mehr) |
+| `voiceMix`, `spread` | `MIDI_POLY` | Poly-Engine | Pegelnormierung und Panning nach Tonhöhe |
+| `dryWet` | alle | `PL_Mix` | 0 = nur Dry, 100 = nur Wet; Dry wird **nie** gemutet |
 | `midiOutEnabled`, `velocityFloor`, `velocityCeiling` | MIDI-Out | `pl_midi_out` | Note/Bend-Ausgabe und Velocity-Kennlinie |
-| `fftSize`, `oversampling` | alle | Engine-Re-Init | Latenz und Klangauflösung |
+| `fftSize`, `oversampling` | alle (auch `MIDI_POLY`) | Engine-Re-Init | Latenz und Klangauflösung |
 
 ---
 
 ## 3. Modus `FREE`
 
-Nur der `pitchSemitones`-Regler bestimmt die Tonhöhe. Detection/MIDI sind
-Steuer-Nebenpfade (MIDI-Out), das Gate ist **immer offen**.
+Nur der `pitchSemitones`-Regler bestimmt die Tonhöhe. Das Gate ist **immer
+offen**; `dryWet` mischt Dry und Wet ohne Stummschaltung.
 
 ```mermaid
 flowchart LR
     I1["input_1"] --> D["Hauptdetektor"]
-    I1 --> E["Pitch-Engine"]
+    I1 --> E["Codec mono"]
     PST["pitchSemitones<br/>2 hoch s durch 12"] --> E
-    E --> G["Gate immer offen"] --> O["Audio Out"]
+    E --> M["PL_Mix<br/>Gate offen<br/>Dry latenzkompensiert"]
+    DW["dryWet"] -.-> M
+    M --> L["Limiter -0.3 dBFS"] --> O["Audio Out"]
     D --> MO["MIDI-Out"]
     PR["pitchReference<br/>wirkungslos"] -.-> E
     MI["MIDI-In<br/>nur MIDI-Out-Quelle"] -.-> MO
@@ -153,13 +176,14 @@ flowchart LR
 
 ## 4. Modus `MIDI_MONO`
 
-Die gespielte Note bestimmt monophon den Ziel-Faktor. Ohne gehaltene Note ist
-der Ausgang **stumm** (Sustain CC64 wird berücksichtigt).
+Die gespielte Note bestimmt monophon den Ziel-Faktor. Das **Wet-Gate** ist nur
+offen, solange eine Note gehalten wird (Sustain CC64 wird berücksichtigt); der
+**Dry-Zweig bleibt ungegated**.
 
 ```mermaid
 flowchart LR
     I1["input_1"] --> D["Hauptdetektor<br/>f0_1"]
-    I1 --> E["Pitch-Engine"]
+    I1 --> E["Codec mono"]
     D --> R["FactorResolver<br/>Snap, Follow Input, Fixed A4"]
     MI["MIDI-In<br/>Note, Sustain, AllNotesOff"] --> R
     PB["Pitch-Wheel"] --> B["PL_Bend<br/>bendRange"]
@@ -167,9 +191,9 @@ flowchart LR
     PR["pitchReference"] -.-> R
     PST["pitchSemitones"] --> E
     R --> E
-    E --> G{"Note klingt?"}
-    G -- ja --> O["Audio Out"]
-    G -- nein --> S["stumm<br/>10 ms Fade"]
+    E --> M{"PL_Mix<br/>Gate = Note gehalten?"}
+    DW["dryWet"] -.-> M
+    M -- "Wet gated, Dry immer da" --> O["Audio Out<br/>Limiter -0.3 dBFS"]
     D --> MO["MIDI-Out<br/>nur input_1, ohne Bend"]
 ```
 
@@ -178,8 +202,9 @@ flowchart LR
 ## 5. Modus `MIDI_POLY`
 
 Alle gehaltenen Noten harmonisieren dasselbe Signal aus `input_1`. Es gibt
-keine Carrier-Stimme mehr; nur gespielte Noten klingen. Ohne klingende Note
-ist der Ausgang **stumm**.
+**keine Carrier-Stimme** mehr; nur gespielte Noten klingen. Das Wet-Gate ist
+offen, solange mindestens eine Note klingt/gehalten wird. Die Poly-Engine folgt
+der User-`fftSize`/`oversampling`.
 
 ```mermaid
 flowchart LR
@@ -192,25 +217,25 @@ flowchart LR
     PR["pitchReference<br/>Snap, Follow Input, Fixed A4"] -.-> PE
     PST["pitchSemitones"] -.-> PE
     VM["voiceMix"] -.-> PE
-    DW["dryWet"] -.-> PE
     SP["spread"] -.-> PE
-    PE --> G{"Stimme klingt?"}
-    G -- ja --> O["Audio Out"]
-    G -- nein --> S["stumm<br/>10 ms Fade"]
+    FS["fftSize / oversampling<br/>User-FFT"] -.-> PE
+    PE --> M{"PL_Mix<br/>Gate = Stimme klingt?"}
+    DW["dryWet"] -.-> M
+    M -- "Wet gated, Dry immer da" --> O["Audio Out<br/>Limiter -0.3 dBFS"]
     D --> MO["MIDI-Out<br/>nur input_1, ohne Bend"]
 ```
 
 > **Hinweis:** In `MIDI_POLY` gibt es keinen per-Stimme-Audioreferenzpfad.
-> `Follow Reference` wird dort nicht mehr angeboten; die verbleibenden
-> Referenzen beziehen sich auf `input_1`.
+> `Follow Reference` wird dort nicht angeboten; die verbleibenden Referenzen
+> beziehen sich auf `input_1`.
 
 ---
 
-## 6. Modus `REFERENCE` — implementiert (UI „Input 2“)
+## 6. Modus `REFERENCE` — UI „Input 2“
 
 Ziel: Bass auf `input_2`, Mikrofon auf `input_1`. Die Stimme folgt der
-Basslinie; optional um Oktaven/Halbtöne transponiert, damit sie nicht in den
-Bassbereich heruntergepitched wird.
+Basslinie. Das **Wet-Gate** folgt dem `voiced`-Status der Referenz; der
+**Dry-Zweig bleibt ungegated** und hörbar (sofern `dryWet < 100`).
 
 **Ziel-Faktor:**
 
@@ -218,9 +243,8 @@ Bassbereich heruntergepitched wird.
 Faktor = (f0_2 / f0_1) * 2^(pitchSemitones/12)
 ```
 
-> `refOctaveOffset`/`refSemitoneOffset` sind **nicht** implementiert. Für eine
-> Transposition der Referenz dient der globale `pitchSemitones`-Offset (der
-> das Ergebnis bei Bedarf aus dem Bassbereich hebt).
+Eine Transposition der Referenz erfolgt ausschließlich über den globalen
+`pitchSemitones`-Offset.
 
 Beispiel: Stimme E3 (164,8 Hz), Bass E1 (41,2 Hz), Offset +2 Oktaven →
 `(41,2 / 164,8) * 4 = 1.0` → Ausgang bleibt **E3**.
@@ -228,7 +252,7 @@ Beispiel: Stimme E3 (164,8 Hz), Bass E1 (41,2 Hz), Offset +2 Oktaven →
 **Verhalten:**
 
 - Kein MIDI nötig; anliegende MIDI-Noten werden **ignoriert**.
-- Ausgang bleibt **hörbar** (kein Stummschalten), verarbeitet wird `input_1`.
+- Verarbeitet wird `input_1`; der Dry-Anteil bleibt immer hörbar.
 - Nie eine gültige Referenz → Faktor `1.0` (bzw. nur `pitchSemitones`).
 - Referenz vorhanden und geht verloren → **letzten gültigen Faktor halten**.
 - Erster gültiger Referenzwert bzw. Moduswechsel → **Start-Snap** ohne
@@ -241,12 +265,14 @@ flowchart LR
     D2 --> RT["Referenz-Tracker<br/>Belegt, Hold, Glaettung, Start-Snap"]
     I1["input_1<br/>Stimme"] --> D1["Hauptdetektor<br/>f0_1"]
     D1 --> RT
-    I1 --> E["Pitch-Engine"]
+    I1 --> E["Codec mono"]
     RT --> F["Referenzfaktor<br/>f0_2 durch f0_1"]
     PST["pitchSemitones"] -.-> E
     F --> E
     MI["MIDI-In<br/>ignoriert"] -.-> F
-    E --> G["Gate immer offen"] --> O["Audio Out"]
+    E --> M["PL_Mix<br/>Gate = voiced<br/>Dry immer da, latenzkompensiert"]
+    DW["dryWet"] -.-> M
+    M --> L["Limiter -0.3 dBFS"] --> O["Audio Out"]
     D1 --> MO["MIDI-Out<br/>nur input_1"]
     RT --> DIAG["Diagnose<br/>Ref Hz, Note, active"]
 ```
@@ -272,11 +298,11 @@ flowchart LR
 > (−0,1 cents). Zusätzlich bestätigen `regression` R4/R5 die Skalierung,
 > Glättung und Klickfreiheit. Das beobachtete „keine Wirkung“ erklärt sich
 > durch `FREE` (dort ist Bend absichtlich wirkungslos) bzw. fehlende
-> gehaltene Note (Gate schließt in den MIDI-Modi).
+> gehaltene Note (Gate schließt den Wet-Zweig in den MIDI-Modi).
 
 ---
 
-## 8. Diagnose in der UI (implementiert)
+## 8. Diagnose in der UI
 
 Zwei feste, tabellarische Zeilen mit Monospace-Schrift, damit der Text nicht
 wandert. Die erste Zeile zeigt `input_1` (Hauptsignal), die zweite `input_2`

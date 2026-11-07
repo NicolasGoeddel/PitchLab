@@ -13,9 +13,10 @@
 #   2) build-ci-test : -DPL_WITH_JUCE=ON  -DPL_BUILD_TESTS=ON
 #                      + ctest -L core, und falls die A/B-Null-Referenzquellen
 #                        (SAF + SPARTA-Vendorkopie) vorhanden sind, ctest -L ref
-#   3) Sanitizer (core-only, ohne JUCE, damit die Laufzeit vertretbar bleibt):
-#      build-ci-asan : ASan/UBSan + ctest -L core
-#      build-ci-tsan : TSan      + ctest -L core
+#   3) Sanitizer (ohne JUCE, damit die Laufzeit vertretbar bleibt) — MIT
+#      Referenzquellen (PL_BUILD_AB_NULL_TEST bleibt auf Default ON):
+#      build-ci-asan : ASan/UBSan + ctest -L core (und -L ref, falls vorhanden)
+#      build-ci-tsan : TSan      + ctest -L core (und -L ref, falls vorhanden)
 #
 # Exitcode 0 nur, wenn alle geplanten Schritte erfolgreich waren, sonst 1.
 # ---------------------------------------------------------------------------
@@ -58,6 +59,7 @@ Schritte:
   2  build-ci-test  (-DPL_WITH_JUCE=ON  -DPL_BUILD_TESTS=ON) + ctest -L core
                     optional ctest -L ref (nur mit Referenzquellen)
   3  build-ci-asan (ASan/UBSan) und build-ci-tsan (TSan), jeweils ctest -L core
+     und (bei vorhandenen Referenzquellen) ctest -L ref
 
 Umgebungsvariablen:
   CMAKE, CTEST      Pfade/Programmnamen fuer cmake und ctest (Default: cmake/ctest)
@@ -194,22 +196,27 @@ step_full() {
 # Sanitizer-Laeufe abgeschaltet, weil ASan/TSan bereits eigene
 # malloc-Interposition mitbringen (siehe README, Abschnitt "Sanitizer-Laeufe").
 #
-# PL_BUILD_AB_NULL_TEST=OFF: die Sanitizer-Jobs sind bewusst core-only. Die
-# Referenztests (ab_null, latency_matrix) laufen dann sichtbar als SKIP
-# (Exitcode 0). Grund: latency_matrix_test.c enthaelt einen vorbestehenden
-# Leak im Testcode (poly_onset, tests/latency_matrix_test.c:202), der unter
-# LeakSanitizer zum Fail fuehrt; Testquellen sind in WP-11 nicht im Scope.
+# Die Sanitizer laufen MIT Referenzquellen: der fruehere Leak im Testcode
+# (tests/latency_matrix_test.c, poly_onset) wurde in S4/WP-25 behoben, daher
+# werden ab_null/latency_matrix wieder unter ASan/UBSan und TSan geprueft.
+# PL_BUILD_AB_NULL_TEST bleibt auf dem Default (ON); ctest -L ref laeuft nur,
+# wenn die Referenzquellen (SAF + SPARTA-Vendorkopie) vorhanden sind.
 step_asan() {
     "$CMAKE_BIN" -S "$ROOT" -B "$ASAN_DIR" \
         -DCMAKE_BUILD_TYPE=Debug \
         -DPL_WITH_JUCE=OFF \
         -DPL_BUILD_TESTS=ON \
-        -DPL_BUILD_AB_NULL_TEST=OFF \
+        -DPL_BUILD_AB_NULL_TEST=ON \
         -DPL_RT_CHECK=OFF \
         -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1" \
         -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
     "$CMAKE_BIN" --build "$ASAN_DIR" --parallel ${PARALLEL_JOBS}
     "$CTEST_BIN" --test-dir "$ASAN_DIR" -L core --output-on-failure
+    if have_ref_sources; then
+        "$CTEST_BIN" --test-dir "$ASAN_DIR" -L ref --output-on-failure
+    else
+        printf 'Hinweis: A/B-Null-Referenzquellen fehlen; ctest -L ref wird uebersprungen.\n'
+    fi
 }
 
 step_tsan() {
@@ -217,12 +224,17 @@ step_tsan() {
         -DCMAKE_BUILD_TYPE=Debug \
         -DPL_WITH_JUCE=OFF \
         -DPL_BUILD_TESTS=ON \
-        -DPL_BUILD_AB_NULL_TEST=OFF \
+        -DPL_BUILD_AB_NULL_TEST=ON \
         -DPL_RT_CHECK=OFF \
         -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -g -O1" \
         -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
     "$CMAKE_BIN" --build "$TSAN_DIR" --parallel ${PARALLEL_JOBS}
     "$CTEST_BIN" --test-dir "$TSAN_DIR" -L core --output-on-failure
+    if have_ref_sources; then
+        "$CTEST_BIN" --test-dir "$TSAN_DIR" -L ref --output-on-failure
+    else
+        printf 'Hinweis: A/B-Null-Referenzquellen fehlen; ctest -L ref wird uebersprungen.\n'
+    fi
 }
 
 printf 'PitchLab CI: root=%s\n' "$ROOT"
@@ -238,8 +250,8 @@ else
 fi
 
 if [ "$FAST" -eq 0 ] && [ "$NO_SANITIZERS" -eq 0 ]; then
-    run_step "Schritt 3a: ASan/UBSan (core-only) + ctest -L core" step_asan
-    run_step "Schritt 3b: TSan (core-only) + ctest -L core" step_tsan
+    run_step "Schritt 3a: ASan/UBSan + ctest -L core/ref" step_asan
+    run_step "Schritt 3b: TSan + ctest -L core/ref" step_tsan
 elif [ "$NO_SANITIZERS" -eq 1 ]; then
     printf '\n(--no-sanitizers) Schritt 3 wird uebersprungen.\n'
 fi

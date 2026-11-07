@@ -106,7 +106,7 @@ flowchart LR
 - Golden-Datei `tests/baseline/params_golden.txt` mit IDs, Typen, Bereichen, Defaults, Steps, `automatable`, Ziel und Choice-Listen in Tabellenreihenfolge; `params_contract` und `parameters_doc_up_to_date` (ctest) erzwingen die Gleichheit. ✅️
 **Gate:** generierte Doku und Golden-Datei identisch zum Deskriptor (beide Tests); `ui_param_coverage` prüft weiterhin 19/19 Parameter ohne Befund. — erfüllt.
 
-### M2.5 — Signalpfad-Korrekturen
+### M2.5 — Signalpfad-Korrekturen ✅️
 
 Reihenfolge: **S1 → S2 → S3 → S4 → S5 → S6** (S2 und S3 parallelisierbar).
 
@@ -156,13 +156,13 @@ erlaubt (keine Migration nötig).
 - **User-`fftSize`/`oversampling`** werden an die Poly-Engine durchgereicht (statt der festen `PL_POLY_FFT_SIZE`/`PL_POLY_OSAMP`); damit meldet Poly bei gleicher FFT/Oversampling dieselbe Latenz wie Mono.
 **Gate:** `dryWet` wirkt in allen vier Modi; Dry 1:1 mit Latenzausgleich (nie gemutet); Poly-Latenz folgt der User-FFT (== Mono bei gleicher FFT); beabsichtigte A/B-Null-Abweichungen dokumentiert. — **erfüllt** (`latency_matrix` Poly == Mono; `offline_render` Version 3; `ab_null` bit-identisch).
 
-#### WP-27 — Doku- und CI-Abschluss (S6)
+#### WP-27 — Doku- und CI-Abschluss (S6) ✅️
 `Bezug:` AGENTS Dokumentationspflicht · `Abhängig:` WP-23 bis WP-26 · `Risiko:` niedrig · `Live:` niedrig
 **Ziel:** Doku, Probe und CI spiegeln den korrigierten Signalpfad.
-- `docs/PARAMETERS.md`, `docs/SIGNAL_PATHS.md`, `docs/STATUS.md` aktualisieren.
-- `vst3_param_probe` auf 19 Host-Parameter (18 + Bypass) anpassen.
-- `scripts/ci.sh`-Vollauf.
-**Gate:** Doku-Generatoren und `ui_param_coverage` grün; `ci.sh` (Vollauf) grün; A/B-Null-Status dokumentiert.
+- `docs/PARAMETERS.md`, `docs/SIGNAL_PATHS.md`, `docs/STATUS.md` aktualisieren. ✅️
+- `vst3_param_probe` auf 19 Host-Parameter (18 + Bypass) anpassen. ✅️ (18 Deskriptor-Parameter + Bypass)
+- `scripts/ci.sh`-Vollauf; Sanitizer wieder mit Referenzquellen (`-L core` und `-L ref`). ✅️
+**Gate:** Doku-Generatoren und `ui_param_coverage` grün; `ci.sh` (Vollauf) grün; A/B-Null-Status dokumentiert. — **erfüllt**.
 
 ### M3 — `pl_instance` und RT-Härtung
 
@@ -405,7 +405,6 @@ float pl_transition_mix(PL_Transition* t, float oldSample, float newSample);
 - **F8 Lazy-Voice-Allokation:** Allokation ab `maxVoices` und konfigurierbares `PL_MAX_VOICES`; Speicherbudget je Stimme vor dem Formant-Feature festlegen.
 - **`engine_stability` temporär deaktiviert:** Grund ist die Laufzeit des T1–T7-Langlaufs, die den Arbeitsfluss bremst. Reaktivierung am Ende der Roadmap bzw. bei WP-34 (RT-Härtung und Überlastverhalten); die Quelle `tests/engine_stability_test.c` bleibt gepflegt und wird nur per `-DPL_ENABLE_ENGINE_STABILITY_TEST=ON` wieder in `ctest` eingebunden.
 - **Repo-Split/CLAP-Notiz:** Split-Skript an die neuen Targets anpassen; die obsolete CLAP-Notiz ist mit WP-71 zu korrigieren.
-- **Sanitizer-Leak im Testcode:** `tests/latency_matrix_test.c` (um Zeile 202, `poly_onset`) gibt 16 Allokationen / ca. 1,31 MB nicht frei; LeakSanitizer meldet das, sobald der Test mit `PL_BUILD_AB_NULL_TEST=ON` unter ASan läuft. Deshalb sind die Sanitizer-Schritte in `scripts/ci.sh` derzeit auf `-DPL_BUILD_AB_NULL_TEST=OFF` beschränkt. Behebung: Puffer im Test freigeben, dann Referenztests wieder in die Sanitizer-Läufe aufnehmen.
 
 ## 7. Offene Entscheidungen
 
@@ -434,7 +433,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-24 | `pl_mix`-Modul | ✅️ | F6, F15 |
 | WP-25 | Entfall `carrierLevel` und Carrier-Voice | ✅️ | F6 |
 | WP-26 | Verdrahtung `pl_mix` | ✅️ | F6, F4 |
-| WP-27 | Doku- und CI-Abschluss | ⬜ | AGENTS |
+| WP-27 | Doku- und CI-Abschluss | ✅️ | AGENTS |
 | WP-30 | `pl_instance` extrahieren | ⬜ | F1, F6, F7, F11 |
 | WP-31 | Zustandsschema und Migration | ⬜ | F1 |
 | WP-32 | Block-Snapshot und Atomik | ⬜ | F5, F6 |

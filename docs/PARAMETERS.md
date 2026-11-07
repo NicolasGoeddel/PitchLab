@@ -148,19 +148,32 @@ wird nur im Zweig „freie Stimme“ `sparta_pitchShift_resetFactor()` aufgerufe
 die Zweige „gleiche Note“ (Faktor-Update), „Steal“ und der Offset-/Referenz-
 Nachzug laufen unverändert über die Engine-Glättung.
 
-## 5. Dry/Wet-Mixer
+## 5. Dry/Wet-Mixer (`PL_Mix`)
 
 > **Historischer Hinweis (WP-25):** Der frühere Parameter `carrierLevel` und
-> die Carrier-Stimme (Stimme 0) wurden vollständig entfernt. In `MIDI_POLY`
-> klingt nur noch, was per MIDI gespielt wird; ohne Note ist der Ausgang
-> still. Das trockene Original-Signal kommt künftig über `dryWet`
-> (S5/WP-26) und wird nie gemutet. Die mitgelieferte `pl_carrier_gain.*`
-> sowie `pl_poly_engine_set_carrier_level_db()` existieren nicht mehr.
+> die Carrier-Stimme (Stimme 0) wurden vollständig entfernt. Es gibt keine
+> Sonderstimme mehr; `maxVoices` ist die **Anzahl klingender Noten 1..8**.
+> `pl_carrier_gain.*` sowie `pl_poly_engine_set_carrier_level_db()` existieren
+> nicht mehr.
+
+Seit WP-26 läuft in **allen vier Modi** dieselbe Mischstufe `PL_Mix`
+(`out = dry·(1−w) + wet·gate·w`).
+
+- **`dryWet`:** `0 %` = nur Dry (Original), `100 %` = nur Wet
+  (pitch-verschoben), Zwischenwerte mischen linear; geglättet mit τ = 20 ms.
+  Der Wert wirkt in `FREE`, `REFERENCE`, `MIDI_MONO` und `MIDI_POLY`.
+- **Dry wird nie gemutet:** Der Dry-Zweig ist vom Gate unabhängig und kommt
+  1:1 (latenzausgeglichen) auf beiden Kanälen durch. Auch ohne gehaltene Note
+  bleibt bei `dryWet < 100` das trockene Original hörbar.
+- **Gate nur auf Wet:** `FREE` = offen, `REFERENCE` = `voiced`,
+  `MIDI_MONO`/`MIDI_POLY` = Note gehalten (inkl. Sustain). Das Gate ist ein
+  10-ms-Fade und ändert die Latenz nicht.
+- **Limiter:** Peak-Limiter −0,3 dBFS am Ausgang (in `PL_Mix`).
 
 ### Dry-Pfad / Latenzkompensation
 
-Der Dry-Zweig läuft über einen Ringpuffer im Poly-Engine. Er wird mit dem
-**echten Eingangssample** beschrieben (nicht mit dem Ausgang — sonst
+Der Dry-Zweig läuft über einen Ringpuffer in `PL_Mix` (für alle Modi). Er wird
+mit dem **echten Eingangssample** beschrieben (nicht mit dem Ausgang — sonst
 Feedback/Loop bei In-Place-Verarbeitung) und um die **tatsächliche
 Wet-Gruppenlaufzeit** verzögert, damit Dry und Wet phasenrichtig stehen.
 
@@ -492,7 +505,7 @@ entsteht **keine** Zusatzlast.
 
 ### U1 — Parameter → UI-Control (Vollständigkeit)
 
-Alle 19 registrierten Parameter sind im Editor gebunden (Abschnitte „Pitch",
+Alle 18 registrierten Parameter sind im Editor gebunden (Abschnitte „Pitch",
 „Voices", „MIDI", „Detection"); `tests/ui_param_coverage.py` prüft dies.
 
 | Parameter | UI-Control |

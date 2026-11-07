@@ -2367,3 +2367,75 @@ bei zweimaliger Regenerierung).
 - **WP-26 (Verdrahtung `pl_mix`): ✅️** — `dryWet` wirkt in allen vier Modi,
   Dry 1:1 mit Latenzausgleich und nie gemutet, Festpreis-Wet-Gate aus dem
   Notenzustand; Poly-Latenz folgt der User-FFT.
+
+---
+
+## Meilenstein M2.5 abgeschlossen — Signalpfad-Korrekturen (WP-22 bis WP-27)  ✅️
+
+**Datum:** 2026-11-07 · **Status:** ✅️ (alle sechs Pakete S1–S6 abgeschlossen)
+
+Mit WP-27 ist **M2.5 vollständig**. Das Original wird nie gemutet, kommt
+latenzausgeglichen 1:1 durch, und alle vier Modi nutzen dieselbe Mischstufe
+`PL_Mix`. Die Latenz kommt aus genau einer Quelle (`pl_latency_samples(fft)`).
+
+### Die sechs Pakete
+
+| Paket | Inhalt | Status |
+|---|---|---|
+| S1 / WP-22 | In-Place-Fix: `raw`-Snapshot pro Sample vor dem ersten Output-Write; getrennte Puffer im Poly-Zweig; Test X7 | ✅️ |
+| S2 / WP-23 | Latenz-Hoheit: `pl_latency.{h,c}` als einzige Formel `PL_LATENCY_FRAME + fft`, eine Meldestelle (`syncLatencyToHost`) | ✅️ |
+| S3 / WP-24 | `pl_mix`-Modul: Dry-Ring, `dryWet` (τ 20 ms), Wet-Gate (10 ms), Limiter −0,3 dBFS; eigenes Testtarget `mix` (M1–M7) | ✅️ |
+| S4 / WP-25 | `carrierLevel` und Carrier-Voice entfernt; `PL_PARAM_COUNT` = 18; `maxVoices` = klingende Noten 1..8; `pl_carrier_gain` gelöscht | ✅️ |
+| S5 / WP-26 | `pl_mix` in allen Modi verdrahtet (Mono-Pfad + Poly-Engine); Poly folgt User-`fftSize`/`oversampling`; Referenzdateien `latency_matrix` v2, `offline_render` v3 | ✅️ |
+| S6 / WP-27 | Doku/CI-Abschluss: `SIGNAL_PATHS.md` manuell aktualisiert (Mermaid je Modus), `PARAMETERS.md`-Fließtext, README, Sanitizer wieder mit Referenzquellen | ✅️ |
+
+### Verhaltensänderungen (bewusst, nicht kaschiert)
+
+- **Carrier weg:** keine Carrier-Stimme und kein `carrierLevel` mehr. Es klingt
+  nur, was per MIDI gespielt wird; `maxVoices` = Anzahl klingender Noten 1..8.
+  Eine einzelne Note ist dadurch ~6 dB lauter (Carrier fällt aus der 1/N-Summe);
+  **nicht** kompensiert.
+- **Dry ungemutet:** Der Dry-Zweig ist vom Gate unabhängig, kommt
+  latenzausgeglichen 1:1 auf beiden Kanälen durch und wird nie stummgeschaltet.
+- **Dry/Wet in allen Modi:** `dryWet` (0 = nur Dry, 100 = nur Wet) wirkt in
+  `FREE`, `REFERENCE`, `MIDI_MONO` und `MIDI_POLY`; das Gate liegt nur auf dem
+  Wet-Zweig (FREE offen, `REFERENCE` = voiced, MIDI = Note gehalten inkl.
+  Sustain).
+- **Poly folgt User-FFT:** `fftSize`/`oversampling` wirken jetzt auch in
+  `MIDI_POLY`; die Poly-Latenz entspricht bei gleicher FFT der Mono-Latenz.
+
+### Neue Latenzwerte (eine Quelle: `pl_latency_samples(fft) = 128 + fft`)
+
+| FFT | gemeldet = tatsächlich (Samples) |
+|---:|---:|
+| 1024 | 1152 |
+| 2048 | 2176 |
+| 4096 | 4224 |
+| 8192 | 8320 |
+
+`reported == actual` für alle 48 Matrix-Zeilen (diff 0), auch in `MIDI_POLY`.
+
+### Speicherschätzung je FFT (8 Stimmen pro Engine; Lazy-Allokation = F8/Backlog)
+
+Näherung ≈ 15,5·FFT·nCh·4 Byte/Stimme, 8 Stimmen ⇒ pro Engine (Dezimal-MB).
+Während eines Swaps existieren kurzzeitig zwei Engines.
+
+| FFT | Engine mono (nCh=1) | Engine stereo (nCh=2) | Swap-Peak stereo (2 Engines) |
+|---:|---:|---:|---:|
+| 1024 | ≈ 0,51 MB | ≈ 1,02 MB | ≈ 2,03 MB |
+| 2048 | ≈ 1,02 MB | ≈ 2,03 MB | ≈ 4,06 MB |
+| 4096 | ≈ 2,03 MB | ≈ 4,06 MB | ≈ 8,13 MB |
+| 8192 | ≈ 4,06 MB | ≈ 8,13 MB | ≈ 16,25 MB |
+
+Zusätzlich der Swap-Historie-Ring (stereo ≈ 66 KiB).
+
+### Abschluss-Verifikation
+
+- `make test`: **33/33 ctest PASS**; `ab_null` **bit-identisch**
+  (`max|A−B| = 0` bei Faktor 0,50/1,00/1,70/2,00).
+- `latency_matrix` (v2) und `offline_render` (v3) gegen die committeten
+  Versionen grün; `params_contract` 18.
+- `python3 scripts/gen_parameters_doc.py --check`, `ui_param_coverage` und
+  `parameters_doc_up_to_date` grün.
+- `scripts/ci.sh` **vollständig** (inkl. ASan/UBSan und TSan **mit**
+  Referenzquellen, `ctest -L core` und `-L ref`) grün.

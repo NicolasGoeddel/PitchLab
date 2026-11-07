@@ -8,9 +8,10 @@ die spätere Standalone-Version (siehe `../docs/standalone_pitch_plugin_spec.md`
 **Version:** 0.12.0 (Release Candidate — über 1.0.0 entscheidet der Hörtest des
 Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 **Stand:** P0–P8 + Verhaltenskorrekturen (Attack-Snap, Stummschaltung,
-einstellbare Fixed-Referenznote) + Carrier-Level in allen Modi, Mono-Snap,
-Pitch-Wheel, vollständige UI-Parametrisierung, Detektion bis 25 Hz,
-Quellmodus `Input 2` (`REFERENCE`) mit Referenzdetektor 25–1200 Hz
+einstellbare Fixed-Referenznote), Dry/Wet in allen Modi (`PL_Mix`, Gate nur auf
+Wet, Dry nie gemutet), Mono-Snap, Pitch-Wheel, vollständige
+UI-Parametrisierung, Detektion bis 25 Hz, Quellmodus `Input 2` (`REFERENCE`)
+mit Referenzdetektor 25–1200 Hz
 
 ## Funktionsumfang
 
@@ -22,7 +23,7 @@ Quellmodus `Input 2` (`REFERENCE`) mit Referenzdetektor 25–1200 Hz
     `Faktor = f0(input_2) / f0(input_1)`. **Keine MIDI-Note nötig**, der
     Ausgang bleibt hörbar (kein Gate). Anliegende MIDI-Noten werden ignoriert.
   - **`MIDI_MONO`** – die gespielte Note bestimmt monophon die Ziel-Tonhöhe
-    (Carrier-Stimme, direkt/ohne Kaltstart-Rampe).
+     (direkt/ohne Kaltstart-Rampe).
   - **`MIDI_POLY`** – alle gehaltenen Noten harmonisieren dasselbe
     Eingangssignal (Voice-Pool bis 8 Stimmen, Default 4).
 - **Pitch Detection** (YIN/CMNDF am Eingang, 12 kHz, **25–1200 Hz**) parallel
@@ -60,9 +61,8 @@ Quellmodus `Input 2` (`REFERENCE`) mit Referenzdetektor 25–1200 Hz
 | Velocity Ceiling | `velocityCeiling` | −30.0 … 0.0 dBFS | **−6.0 dBFS** | ja |
 | Pitch Source | `pitchSource` | FREE / Input 2 (REFERENCE) / MIDI_MONO / MIDI_POLY | FREE | nein |
 | Pitch Reference | `pitchReference` | Snap to Note / Follow Input / Fixed A4 (nur in MIDI_MONO/MIDI_POLY; bei FREE/Input 2 ausgegraut) | Snap to Note | nein |
-| Max Voices | `maxVoices` | 1 … 8 | **4** | nein |
+| Max Voices | `maxVoices` | Anzahl klingender Noten 1 … 8 | **4** | nein |
 | Voice Mix | `voiceMix` | SUM_1_OVER_N / SUM_1_OVER_SQRT_N / AUTO_AGC | SUM_1_OVER_N | nein |
-| Carrier Level | `carrierLevel` | −60.0 … +12.0 dB (−60 = stumm/−inf) | 0.0 dB | ja |
 
 ## Bedienhinweise
 
@@ -100,7 +100,7 @@ Quellmodus `Input 2` (`REFERENCE`) mit Referenzdetektor 25–1200 Hz
     mit dem Default ist das Verhalten identisch zum bisherigen `Fixed A4`.
     `a4` bleibt für abweichende Stimmungen (z. B. 432 Hz).
 - **`MIDI_POLY`:** Akkorde harmonisieren dasselbe Eingangssignal. `Max Voices`
-  begrenzt die gleichzeitigen Stimmen (Carrier + Harmonien). `Voice Mix`
+ ist die **Anzahl klingender Noten 1..8** (keine Carrier-Stimme). `Voice Mix`
   bestimmt die Pegelnormierung; `AUTO_AGC` hält den Pegel konstant,
   `SUM_1_OVER_N` ist kohärent pegelneutral. `Spread` verteilt die Stimmen
   **nach Tonhöhe** (nicht nach Stimmen-ID): `0 %` = alle mittig (L/R
@@ -117,11 +117,12 @@ Quellmodus `Input 2` (`REFERENCE`) mit Referenzdetektor 25–1200 Hz
   geglättet. Bei `glideMs = 0` gilt durchgehend sofortiger Sprung. Im
   `MIDI_MONO`-Pfad setzt ein **Note-On** den Ziel-Faktor ebenfalls sofort
   (Snap) — kein Glide von der detektierten zur gespielten Tonhöhe.
-- **`Carrier Level`:** Pegel des Carriers (−60 … +12 dB). Im `MIDI_POLY`
-  skaliert er **Stimme 0** innerhalb des Wet-Mix (Harmonien unberührt, wirkt
-  nach der 1/N-Normalisierung). In `FREE`/`Input 2`/`MIDI_MONO` ist der Ausgang
-  selbst der Carrier; dort wirkt der Regler als Ausgangsverstärkung.
-  −60 dB = stumm (−inf).
+- **`Dry/Wet`:** `0 %` = nur Dry (Original), `100 %` = nur Wet
+  (pitch-verschoben); der Wert wirkt in **allen vier Modi**. Die Mischung läuft
+  über `PL_Mix`; das Gate liegt **nur auf dem Wet-Zweig** (FREE offen,
+  `Input 2` = voiced, `MIDI_MONO`/`MIDI_POLY` = Note gehalten inkl. Sustain).
+  Der Dry-Anteil wird **nie gemutet** und läuft latenzkompensiert
+  (phasenrichtig zum Wet); der Ausgang endet in einem Limiter bei −0,3 dBFS.
 - **`Pitch-Bend` (MIDI-In):** Bend-Events (14 Bit) wirken in `MIDI_MONO` und
   `MIDI_POLY` auf die Tonhöhe; Skalierung über `bendRange`
   (`offsetHalbtöne = (bend14 − 8192)/8192 · bendRange`). Der Offset wird mit
@@ -129,11 +130,9 @@ Quellmodus `Input 2` (`REFERENCE`) mit Referenzdetektor 25–1200 Hz
   `pitchSemitones`; beim Note-On werden Note + Offset gemeinsam gesnappt. In
   `FREE` ohne Wirkung. `bendRange = 0` = kein Effekt. Note-Off/All-Notes-Off
   setzt den Bend auf die Mitte zurück.
-- **`Dry/Wet`:** der Dry-Anteil läuft latenzkompensiert (phasenrichtig zum Wet)
-  über einen Ringpuffer; bei `0 %` liegt ausschließlich das verzögerte
-  Original an (kein Loop).
 - **Stummschaltung (`MIDI_MONO` / `MIDI_POLY`):** Ohne gehaltene Note ist der
-  Ausgang **stumm** (Fade-out/in je ~10 ms, klickfrei). Das **Sustain-Pedal
+  **Wet-Anteil stumm** (Gate-Fade ~10 ms, klickfrei); der Dry-Anteil bleibt
+  hörbar. Das **Sustain-Pedal
   (CC64)** wird berücksichtigt: bei gehaltenem Pedal bleibt der Ton, auch wenn
   die Tasten losgelassen werden. `FREE` bleibt unverändert immer hörbar. Die
   Stummschaltung ist eine reine Amplituden-Multiplikation und ändert die
@@ -156,7 +155,9 @@ Quellmodus `Input 2` (`REFERENCE`) mit Referenzdetektor 25–1200 Hz
   (Default 2 = ±1 Halbton).
 - **`FFT Size` / `Oversampling`** lösen einen Re-Init aus (nur im
   Message-Thread, klickfrei per Crossfade) und sind daher **nicht**
-  automatisierbar.
+  automatisierbar. Beide wirken in **allen Modi**, auch in `MIDI_POLY` (die
+  Poly-Engine folgt der User-FFT); die gemeldete Latenz ist danach in allen
+  Modi gleich.
 
 ## Dual-Input & Reference-Semantik
 
@@ -399,8 +400,7 @@ Enthalten (alle an `ctest` angebunden):
 - `pl_lifecycle_test` – P7-QA: create/destroy, prepare/reset mehrfach,
   `maxVoices`-/Modus-Wechsel, MIDI-Delay-Remap (Basis für ASan/TSan).
 - `pl_mixer_test` – X1–X6: Dry latenzkompensiert (kein Loop, Pegel),
-  Dry/Wet-Mischung, Carrier-Level, Spread auf beide Ausgänge, pro-Stimme-
-  Panning.
+  Dry/Wet-Mischung, Spread auf beide Ausgänge, pro-Stimme-Panning.
 - `pl_reference_test` – R1–R8: Dual-Input-Referenz (Belegt-Erkennung,
   Faktor `f0_ref/f0_main`, Hold/Oktavschutz), Vibrato-Transparenz,
   MIDI-Priorität, Semantik `Snap to Note` vs. `Follow Input` und
