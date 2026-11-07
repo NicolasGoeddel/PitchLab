@@ -298,6 +298,17 @@ target_compile_options(pl_poly_reinit_test PRIVATE -Wall -Wextra)
 add_test(NAME poly_reinit COMMAND pl_poly_reinit_test)
 
 # ---------------------------------------------------------------------------
+# WP-28: Mess-Harness fuer die Rekonfigurations-Last (Callback-Zeit Mittel/
+# p99/Max fuer Block 64/128/256 im 4096<->1024-Zyklus mit 8 Noten). Weiche
+# Report-Schwellen; harter Fail nur bei strukturellem Priming-Verstoss.
+# ---------------------------------------------------------------------------
+add_executable(pl_reconfigure_load_test reconfigure_load_test.c)
+
+target_link_libraries(pl_reconfigure_load_test PRIVATE pl_dsp m)
+target_compile_options(pl_reconfigure_load_test PRIVATE -Wall -Wextra)
+add_test(NAME reconfigure_load COMMAND pl_reconfigure_load_test)
+
+# ---------------------------------------------------------------------------
 # Dual-Input / Reference-Semantik (R1-R8): zweiter Detektor, Referenz-Tracker,
 # Faktor-/Hold-/Oktavschutz und Migration der alten pitchReference-Werte.
 # ---------------------------------------------------------------------------
@@ -540,6 +551,11 @@ target_link_libraries(pl_load_profile_test
    PRIVATE pl_dsp pl_midi m Threads::Threads)
 pl_add_rt_guard(pl_load_profile_test)
 add_test(NAME load_profile COMMAND pl_load_profile_test)
+
+# WP-28: RT-Guard fuer poly_reinit (Parameter-Set WAEHREND der Verarbeitung).
+# Die Guard-Quelle/Includes werden hier nachtraeglich ergaenzt, weil die
+# Hilfsfunktion erst weiter unten definiert ist.
+pl_add_rt_guard(pl_poly_reinit_test)
 
 # ---------------------------------------------------------------------------
 # WP-24 (S3): pl_mix-Modul (Dry/Wet, Dry-Ring, Wet-Gate, Limiter).

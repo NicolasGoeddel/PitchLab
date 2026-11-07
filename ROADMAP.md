@@ -164,6 +164,33 @@ erlaubt (keine Migration nötig).
 - `scripts/ci.sh`-Vollauf; Sanitizer wieder mit Referenzquellen (`-L core` und `-L ref`). ✅️
 **Gate:** Doku-Generatoren und `ui_param_coverage` grün; `ci.sh` (Vollauf) grün; A/B-Null-Status dokumentiert. — **erfüllt**.
 
+#### WP-28 — Reconfigure-Zustand: verlustfrei und selbstheilend ✅️
+`Bezug:` F6, AGENTS Realtime-Regeln · `Abhängig:` WP-26 · `Risiko:` mittel · `Live:` hoch
+**Ziel:** `fftSize`/`oversampling`-Änderungen werden deterministisch und ohne
+Auseinanderlaufen von Wunsch, gebauter und gemeldeter Konfiguration übernommen.
+- **Teil 1 (Deterministik, erledigt):** `pl_poly_swap` hält einen atomaren
+  Wunsch-Zustand (`desiredFft`, `desiredOsamp`, monoton `desiredSeq`).
+  `reconfigure()` schreibt nur den Wunsch; der Service (`collect_garbage`) baut
+  in einer Schleife bis „Soll == Ist“ und markiert Erfolg über `builtSeq`.
+  Latenz/aktive FFT werden erst nach erfolgreichem Build umgestellt; ein
+  fehlgeschlagener Build bleibt als Wunsch für den nächsten Versuch bestehen
+  (kein „gemeldet ≠ aktiv“). Mehrfachwünsche koalescieren, der letzte gewinnt.
+  Getter `desired_fft`/`desired_osamp`/`pending`/`active_osamp` für die UI.
+  Tests D1–D5 in `tests/poly_reinit_test.c`. ✅️
+- **Teil 2 (erledigt):** Echtzeitlast des FFT-Wechsels beseitigt.
+  Budgetiertes Priming (≤ maxBlock Samples pro Callback, Crossfade erst bei
+  `primeRemaining == 0`), Latenz/`activeFft` erst bei Aktivierung,
+  Build/`collect_garbage`/`syncLatencyToHost`/Dry-Tap nur im Message-Thread
+  (Timer 15 ms), Mono-Codec nur außerhalb des Poly-Modus re-initialisiert.
+  Tests R1–R5 + RT-Guard (Parameter-Set während Verarbeitung) in
+  `poly_reinit`/`mono_chain`; Mess-Harness `reconfigure_load`. Der frühere
+  Priming-Ausreißer (bis 12,9 ms) ist weg; bei 64er-Blöcken bleibt die
+  Grundlast eines 128er-Hops mit 8 Stimmen/4096-FFT über Budget (Engine-Kosten,
+  nicht Rekonfiguration) — dokumentiert. ✅️
+**Gate (Paket):** Teil 1 grün (`make test`, `ctest -L core`, ASan/UBSan,
+`ab_null` bit-identisch); Teil 2 strukturell nachgewiesen (R1–R5, RT-Guard) und
+Mess-Harness ohne Priming-Ausreißer. — **erfüllt ⇒ ✅️**.
+
 ### M3 — `pl_instance` und RT-Härtung
 
 #### WP-30 — `pl_instance` extrahieren
@@ -434,6 +461,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-25 | Entfall `carrierLevel` und Carrier-Voice | ✅️ | F6 |
 | WP-26 | Verdrahtung `pl_mix` | ✅️ | F6, F4 |
 | WP-27 | Doku- und CI-Abschluss | ✅️ | AGENTS |
+| WP-28 | Reconfigure-Zustand (Deterministik + RT-Last) | ✅️ | F6, AGENTS |
 | WP-30 | `pl_instance` extrahieren | ⬜ | F1, F6, F7, F11 |
 | WP-31 | Zustandsschema und Migration | ⬜ | F1 |
 | WP-32 | Block-Snapshot und Atomik | ⬜ | F5, F6 |

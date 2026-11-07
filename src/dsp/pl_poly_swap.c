@@ -23,9 +23,12 @@
 /* Crossfade-Laenge: 15 ms (Vorgabe ~10-20 ms). */
 #define PL_SWAP_FADE_MS      ( 15.0f )
 
-/* Historie-Puffer: muss die groesste moegliche Latenz + ein Frame fassen.
- * Maximale neue Latenz = 2*FRAME + 8192 (Priming-Bedarf). */
-#define PL_SWAP_HIST_LEN     ( 2 * PL_POLY_FRAME_SIZE + 8192 )
+/* Historie-Puffer: muss den groessten Priming-Bedarf (FRAME + max. FFT) plus
+ * einen kompletten Verarbeitungsblock fassen, damit ein ueber mehrere
+ * Callbacks verteiltes Priming ohne Verlust des aeltesten benoetigten Samples
+ * moeglich ist. Bei verteiltem Priming laeuft die Historie waehrend des
+ * Primings weiter; daher zusaetzlich maxBlock Reserve. */
+#define PL_SWAP_HIST_LEN     ( PL_POLY_FRAME_SIZE + 16384 + PL_POLY_FRAME_SIZE )
 
 struct PL_PolySwap {
     double sampleRate;
@@ -35,10 +38,10 @@ struct PL_PolySwap {
     int    enabled;
 
     /* Konfigurations-Spiegel (Quelle fuer den Aufbau neuer Engines). */
-    int    fftSize;         /* zuletzt gebaute/aktive FFT der aktiven Engine */
-    int    osamp;
-    int    targetFft;       /* gewuenschte/gemeldete FFT (Latenz sofort) */
-    int    targetOsamp;
+    int    fftSize;         /* zuletzt akzeptierte/gebaute FFT (Message-Thread) */
+    int    osamp;           /* zuletzt akzeptiertes/gebautes Oversampling */
+    int    targetFft;       /* zuletzt gebaute FFT (Build-Spiegel, intern) */
+    int    targetOsamp;     /* zuletzt gebautes Oversampling (Build-Spiegel) */
     int    maxVoices;
     int    mixMode;
     float  dryWet;
@@ -58,12 +61,48 @@ struct PL_PolySwap {
     int    fadeLen;
     int    fadeSamples;
 
+    /* Budgetiertes Priming (Audio-Thread): die aus dem pending-Slot entnommene
+     * neue Engine wird ueber mehrere Callbacks hinweg mit der juengsten
+     * Eingangs-Historie vorgefuellt (hoechstens maxBlock Samples je Callback).
+     * Die alte Engine bleibt dabei allein hoerbar; der Fade startet erst bei
+     * primeRemaining == 0. */
+    PL_PolyEngine* priming;
+    int    primeNeed;       /* Gesamtbedarf des laufenden Primings */
+    int    primeRemaining;  /* noch zu primerende Samples */
+    int    primeFed;        /* bereits geprimte Samples */
+    long long primeBaseAbs; /* absolute Historie-Index des ersten Samples */
+    int    primingFft;      /* FFT der Engine im Priming (fuer Aktivierung) */
+    int    primingOsamp;    /* Oversampling der Engine im Priming */
+    long long histAbs;      /* Anzahl je in die Historie geschriebener Samples */
+    int    lastPrimeChunk;  /* diagnostisch: Samples im letzten process()-Call */
+
     /* Message -> Audio: neue Instanz.  Audio -> Message: ausgemusterte Instanz. */
     _Atomic(PL_PolyEngine*) pending;
     _Atomic(PL_PolyEngine*) retired;
     _Atomic int fadingFlag;
-    _Atomic int reqFft;         /* aufgeschobene Rekonfiguration (0 = keine) */
-    _Atomic int reqOsamp;
+
+    /* Gemeldete/aktivierte Konfiguration: wird AUSSCHLIESSLICH bei der
+     * Aktivierung (Swap im Audio-Thread) fortgeschrieben, nie beim Build.
+     * pendingFft/pendingOsamp werden vom Service beim Build gesetzt und beim
+     * Aktivieren uebernommen. */
+    _Atomic int activeFft;
+    _Atomic int activeOsamp;
+    _Atomic int pendingFft;
+    _Atomic int pendingOsamp;
+
+    /* Wunsch-Zustand (thread-sicher) vs. gebauter Zustand (Message-Thread).
+     * desiredSeq waechst monoton; pending == (desiredSeq != builtSeq).
+     * reconfigure() schreibt ausschliesslich diese Felder; der Service baut,
+     * bis Soll == Ist. Der Vergleich ist reine Gleichheit (kein Ueberlauf-
+     * Problem), damit "pending" nie dauerhaft haengen bleibt. */
+    _Atomic int      desiredFft;
+    _Atomic int      desiredOsamp;
+    _Atomic unsigned desiredSeq;
+    _Atomic unsigned builtSeq;
+
+    /* Test-/Diagnose (nur Message-Thread). */
+    int      testFailBuilds;   /* >0: naechste Builds zwangsweise fehlschlagen */
+    unsigned buildCount;       /* Anzahl tatsaechlich gestarteter Builds */
 
     /* Noten-Spiegel (Audio schreibt, Message liest beim Neu-Trigger). */
     _Atomic int voiceNote[PL_MAX_VOICES];
@@ -116,9 +155,17 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
  * die Zuordnung Note<->Stimme (und damit das Panning) erhalten bleibt. */
 static PL_PolyEngine* build_engine(PL_PolySwap* s, int fft, int osamp)
 {
-    PL_PolyEngine* e = pl_poly_engine_create();
+    PL_PolyEngine* e;
     int v;
 
+    /* Test-Hook: erzwungener Fehlschlag (Verifikation des Fehlerpfads). */
+    if (s->testFailBuilds > 0) {
+        s->testFailBuilds--;
+        return NULL;
+    }
+
+    s->buildCount++;
+    e = pl_poly_engine_create();
     if (e == NULL)
         return NULL;
 
@@ -163,45 +210,93 @@ static void hist_push(PL_PolySwap* s, const float* const* in, int nCh, int n)
             s->histPos = 0;
         if (s->histCount < PL_SWAP_HIST_LEN)
             s->histCount++;
+        s->histAbs++;
     }
 }
 
-/* Neue Engine mit der juengsten Eingangs-Historie vorfuellen, damit ihre
- * Pipeline gefuellt ist und beim Fade keine Stille entsteht (kein Aussetzer).
- * Muss im Audio-Thread laufen (keine Allokation); nutzt die Scratch-Puffer. */
-static void prime_engine(PL_PolySwap* s, PL_PolyEngine* e)
+/* Sample mit absolutem Historie-Index `absIdx` (0 = erstes je gepushtes
+ * Sample). Liefert 0.0f, wenn der Index nicht (mehr) in der Historie liegt. */
+static float hist_get_abs(const PL_PolySwap* s, int ch, long long absIdx)
 {
-    int need = PL_POLY_FRAME_SIZE + s->targetFft + PL_POLY_FRAME_SIZE;
-    int fed = 0;
-    int ch;
+    long long back = (s->histAbs - 1) - absIdx;
+    if (back < 0 || back >= (long long)s->histCount)
+        return 0.0f;
+    return hist_get(s, ch, (int)back);
+}
 
+/* Priming-Bedarf fuer eine Engine mit FFT `fft`.
+ *
+ * Fachlich notwendig ist genau die Gruppenlaufzeit der neuen Engine
+ * (FRAME + fft): Nach dem Einspeisen dieser Anzahl Samples liefert die Engine
+ * ab dem naechsten Sample ein gueltiges Ausgangssample (die Impulsantwort
+ * onsetet bei FRAME+fft, siehe Q1/Latenzmatrix). Das frueher zusaetzlich
+ * geprimte zweite FRAME war nicht erforderlich; der Fade startet erst nach
+ * vollstaendigem Priming. A/B-Null, Latenzmatrix und Offline-Goldens sind
+ * davon nicht beruehrt (sie nutzen pl_poly_swap nicht). */
+static int prime_need_for_fft(int fft)
+{
+    if (fft < 0) fft = 0;
+    return PL_POLY_FRAME_SIZE + fft;
+}
+
+/* Startet das budgetierte Priming fuer die aus `pending` entnommene Engine.
+ * Der erste zu primerende Historie-Index wird EINMAL festgehalten; waehrend
+ * des Primings weiterlaufende Historie staende sonst nicht mehr zur Verfuegung. */
+static void begin_priming(PL_PolySwap* s, PL_PolyEngine* engine,
+                          int fft, int osamp)
+{
+    int need = prime_need_for_fft(fft);
     if (need > s->histCount)
-        need = s->histCount;
-    if (need <= 0)
+        need = s->histCount;            /* nicht mehr verfuegbar -> kuerzen */
+    if (need < 0)
+        need = 0;
+
+    s->priming        = engine;
+    s->primingFft     = fft;
+    s->primingOsamp   = osamp;
+    s->primeNeed      = need;
+    s->primeFed       = 0;
+    s->primeRemaining = need;
+    s->primeBaseAbs   = s->histAbs - need;
+    s->lastPrimeChunk = 0;
+}
+
+/* Ein Priming-Haeppchen (Muss im Audio-Thread laufen, keine Allokation).
+ * Fuehrt hoechstens `budget` (= maxBlock) Samples chronologisch in die neue
+ * Engine ein; die Ausgabe wird verworfen. Die alte Engine bleibt aktiv. */
+static void prime_step(PL_PolySwap* s, int budget)
+{
+    int n, k, ch;
+
+    if (s->priming == NULL || s->primeRemaining <= 0)
         return;
 
-    while (fed < need) {
-        int n = need - fed;
-        int k;
+    n = s->primeRemaining;
+    if (n > budget)
+        n = budget;
+    if (n > s->maxBlock)               /* Scratch-Groesse nicht ueberschreiten */
+        n = s->maxBlock;
+    if (n <= 0)
+        return;
+
+    for (k = 0; k < n; k++) {
+        long long absIdx = s->primeBaseAbs + s->primeFed + k;
+        for (ch = 0; ch < s->nChannels; ch++)
+            s->scratchB[ch][k] = hist_get_abs(s, ch, absIdx);
+    }
+    {
         const float* inPtr[PL_MAX_CHANNELS];
         float* outPtr[PL_MAX_CHANNELS];
-
-        if (n > s->maxBlock)
-            n = s->maxBlock;
-
-        /* Chronologisch (aeltestes -> juengstes) in scratchB sammeln. */
-        for (k = 0; k < n; k++) {
-            int back = need - 1 - (fed + k);
-            for (ch = 0; ch < s->nChannels; ch++)
-                s->scratchB[ch][k] = hist_get(s, ch, back);
-        }
         for (ch = 0; ch < s->nChannels; ch++) {
             inPtr[ch]  = s->scratchB[ch];
             outPtr[ch] = s->scratchA[ch];   /* Ausgabe verwerfen */
         }
-        pl_poly_engine_process(e, inPtr, outPtr, s->nChannels, n);
-        fed += n;
+        pl_poly_engine_process(s->priming, inPtr, outPtr, s->nChannels, n);
     }
+
+    s->primeFed       += n;
+    s->primeRemaining -= n;
+    s->lastPrimeChunk  = n;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -238,8 +333,25 @@ PL_PolySwap* pl_poly_swap_create(void)
     atomic_init(&s->pending, NULL);
     atomic_init(&s->retired, NULL);
     atomic_init(&s->fadingFlag, 0);
-    atomic_init(&s->reqFft, 0);
-    atomic_init(&s->reqOsamp, 0);
+    atomic_init(&s->desiredFft, s->targetFft);
+    atomic_init(&s->desiredOsamp, s->targetOsamp);
+    atomic_init(&s->desiredSeq, 0u);
+    atomic_init(&s->builtSeq, 0u);
+    atomic_init(&s->activeFft, s->targetFft);
+    atomic_init(&s->activeOsamp, s->targetOsamp);
+    atomic_init(&s->pendingFft, s->targetFft);
+    atomic_init(&s->pendingOsamp, s->targetOsamp);
+    s->priming = NULL;
+    s->primeNeed = 0;
+    s->primeRemaining = 0;
+    s->primeFed = 0;
+    s->primeBaseAbs = 0;
+    s->primingFft = s->targetFft;
+    s->primingOsamp = s->targetOsamp;
+    s->histAbs = 0;
+    s->lastPrimeChunk = 0;
+    s->testFailBuilds = 0;
+    s->buildCount = 0;
     for (v = 0; v < PL_MAX_VOICES; v++)
         atomic_init(&s->voiceNote[v], -1);
 
@@ -261,6 +373,8 @@ void pl_poly_swap_destroy(PL_PolySwap** sp)
         pl_poly_engine_destroy(&s->active);
     if (s->fading != NULL)
         pl_poly_engine_destroy(&s->fading);
+    if (s->priming != NULL)
+        pl_poly_engine_destroy(&s->priming);
     p = atomic_load(&s->pending);
     if (p != NULL)
         pl_poly_engine_destroy(&p);
@@ -309,12 +423,20 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
     }
     s->histPos = 0;
     s->histCount = 0;
+    s->histAbs = 0;
+    s->lastPrimeChunk = 0;
 
     /* Alte Instanzen sicher freigeben (prepare = voller Neustart). */
     if (s->active != NULL)
         pl_poly_engine_destroy(&s->active);
     if (s->fading != NULL)
         pl_poly_engine_destroy(&s->fading);
+    if (s->priming != NULL)
+        pl_poly_engine_destroy(&s->priming);
+    s->priming = NULL;
+    s->primeRemaining = 0;
+    s->primeNeed = 0;
+    s->primeFed = 0;
     {
         PL_PolyEngine* p = atomic_exchange(&s->pending, NULL);
         if (p != NULL) pl_poly_engine_destroy(&p);
@@ -324,8 +446,6 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
     s->fading = NULL;
     s->fadePos = 0;
     atomic_store(&s->fadingFlag, 0);
-    atomic_store(&s->reqFft, 0);
-    atomic_store(&s->reqOsamp, 0);
 
     /* Noten-Spiegel leeren, BEVOR die Engine gebaut wird. */
     for (v = 0; v < PL_MAX_VOICES; v++)
@@ -335,6 +455,18 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
     s->targetOsamp = clamp_osamp(osamp);
     s->fftSize     = s->targetFft;
     s->osamp       = s->targetOsamp;
+
+    /* Wunsch == gebauter Zustand: kein offener Reconfigure-Wunsch. */
+    atomic_store(&s->desiredFft, s->fftSize);
+    atomic_store(&s->desiredOsamp, s->osamp);
+    atomic_store(&s->desiredSeq, 0u);
+    atomic_store(&s->builtSeq, 0u);
+
+    /* Initiale Engine ist sofort aktiv -> gemeldete Konfiguration = Startkonfig. */
+    atomic_store(&s->activeFft, s->fftSize);
+    atomic_store(&s->activeOsamp, s->osamp);
+    atomic_store(&s->pendingFft, s->fftSize);
+    atomic_store(&s->pendingOsamp, s->osamp);
 
     s->active = build_engine(s, s->fftSize, s->osamp);
     s->prepared = (s->active != NULL);
@@ -351,6 +483,8 @@ void pl_poly_swap_reset(PL_PolySwap* s)
     s->fadePos = 0;
     s->histPos = 0;
     s->histCount = 0;
+    s->histAbs = 0;
+    s->lastPrimeChunk = 0;
     if (s->hist[0] != NULL) {
         int ch;
         for (ch = 0; ch < PL_MAX_CHANNELS; ch++)
@@ -366,11 +500,8 @@ void pl_poly_swap_set_enabled(PL_PolySwap* s, int enabled)
     if (s->enabled == on)
         return;
     s->enabled = on;
-    if (on && s->prepared
-        && (s->fftSize != s->targetFft || s->osamp != s->targetOsamp)) {
-        /* Beim Einschalten sofort auf die Ziel-Konfiguration bringen. */
-        pl_poly_swap_reconfigure(s, s->targetFft, s->targetOsamp);
-    }
+    /* Beim Einschalten wird ein bereits hinterlegter Wunsch vom naechsten
+     * Service (collect_garbage) abgearbeitet; hier wird nichts gebaut. */
 }
 
 /* ------------------------------------------------------------------------- */
@@ -517,13 +648,38 @@ void pl_poly_swap_snap_factors(PL_PolySwap* s)
 
 int pl_poly_swap_get_latency(const PL_PolySwap* s)
 {
-    int fft = (s != NULL && s->targetFft > 0) ? s->targetFft : PL_POLY_FFT_SIZE;
+    PL_PolySwap* m = (PL_PolySwap*)s;
+    int fft;
+    if (m == NULL)
+        return pl_latency_samples(PL_POLY_FFT_SIZE);
+    fft = atomic_load_explicit(&m->activeFft, memory_order_acquire);
+    if (fft <= 0)
+        fft = PL_POLY_FFT_SIZE;
     return pl_latency_samples(fft);
 }
 
 int pl_poly_swap_active_fft(const PL_PolySwap* s)
 {
-    return (s != NULL) ? s->fftSize : 0;
+    PL_PolySwap* m = (PL_PolySwap*)s;
+    return (m != NULL)
+        ? atomic_load_explicit(&m->activeFft, memory_order_acquire) : 0;
+}
+
+int pl_poly_swap_active_osamp(const PL_PolySwap* s)
+{
+    PL_PolySwap* m = (PL_PolySwap*)s;
+    return (m != NULL)
+        ? atomic_load_explicit(&m->activeOsamp, memory_order_acquire) : 0;
+}
+
+int pl_poly_swap_last_prime_samples(const PL_PolySwap* s)
+{
+    return (s != NULL) ? s->lastPrimeChunk : 0;
+}
+
+int pl_poly_swap_prime_remaining(const PL_PolySwap* s)
+{
+    return (s != NULL) ? s->primeRemaining : 0;
 }
 
 int pl_poly_swap_is_fading(const PL_PolySwap* s)
@@ -531,38 +687,120 @@ int pl_poly_swap_is_fading(const PL_PolySwap* s)
     return (s != NULL) ? atomic_load(&((PL_PolySwap*)s)->fadingFlag) : 0;
 }
 
-void pl_poly_swap_reconfigure(PL_PolySwap* s, int fftSize, int osamp)
+int pl_poly_swap_desired_fft(const PL_PolySwap* s)
 {
-    fftSize = clamp_fft(fftSize);
-    osamp   = clamp_osamp(osamp);
+    return (s != NULL)
+        ? atomic_load_explicit(&((PL_PolySwap*)s)->desiredFft, memory_order_relaxed)
+        : 0;
+}
+
+int pl_poly_swap_desired_osamp(const PL_PolySwap* s)
+{
+    return (s != NULL)
+        ? atomic_load_explicit(&((PL_PolySwap*)s)->desiredOsamp, memory_order_relaxed)
+        : 0;
+}
+
+int pl_poly_swap_pending(const PL_PolySwap* s)
+{
+    PL_PolySwap* m = (PL_PolySwap*)s;
+    unsigned want, done;
+    if (m == NULL)
+        return 0;
+    want = atomic_load_explicit(&m->desiredSeq, memory_order_acquire);
+    done = atomic_load_explicit(&m->builtSeq, memory_order_relaxed);
+    /* Reine Gleichheit -> auch nach einem Seq-Ueberlauf korrekt (kein
+     * "pending forever"). */
+    return (want != done) ? 1 : 0;
+}
+
+void pl_poly_swap_test_fail_builds(PL_PolySwap* s, int count)
+{
     if (s == NULL)
         return;
+    s->testFailBuilds = (count > 0) ? count : 0;
+}
 
-    /* Latenz sofort auf die Ziel-Konfiguration melden. */
-    s->targetFft   = fftSize;
-    s->targetOsamp = osamp;
+unsigned pl_poly_swap_build_count(const PL_PolySwap* s)
+{
+    return (s != NULL) ? s->buildCount : 0u;
+}
 
-    if (!s->prepared || !s->enabled)
+void pl_poly_swap_reconfigure(PL_PolySwap* s, int fftSize, int osamp)
+{
+    if (s == NULL)
         return;
-    if (fftSize == s->fftSize && osamp == s->osamp)
+    fftSize = clamp_fft(fftSize);
+    osamp   = clamp_osamp(osamp);
+
+    /* Unveraenderter Wunsch: nichts tun (kein redundanter Build, entspricht dem
+     * frueheren Early-Return bei gleicher Konfiguration). */
+    if (atomic_load_explicit(&s->desiredFft, memory_order_relaxed) == fftSize
+        && atomic_load_explicit(&s->desiredOsamp, memory_order_relaxed) == osamp)
         return;
 
-    if (atomic_load(&s->fadingFlag)
-        || atomic_load_explicit(&s->pending, memory_order_relaxed) != NULL
-        || atomic_load_explicit(&s->retired, memory_order_relaxed) != NULL) {
-        /* Fade/Retire/Anfrage laeuft -> aufschieben. */
-        atomic_store(&s->reqFft, fftSize);
-        atomic_store(&s->reqOsamp, osamp);
-        return;
-    }
+    /* Ausschliesslich den Wunsch hinterlegen. Kein Build, keine Entscheidung
+     * anhand von s->fftSize. Die Reihenfolge (erst Werte, dann Seq mit Release)
+     * stellt sicher, dass der Service mit dem neuen Seq auch die neuen Werte
+     * sieht. Mehrere Aufrufe in kurzer Folge koalescieren; der zuletzt
+     * gesetzte Wert gewinnt. */
+    atomic_store_explicit(&s->desiredFft, fftSize, memory_order_relaxed);
+    atomic_store_explicit(&s->desiredOsamp, osamp, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
+}
 
-    {
-        PL_PolyEngine* ne = build_engine(s, fftSize, osamp);
-        if (ne != NULL) {
-            s->fftSize = fftSize;
-            s->osamp   = osamp;
-            atomic_store_explicit(&s->pending, ne, memory_order_release);
+/* Message-Thread-Service: baut in einer Schleife, bis Soll == Ist. Hoechstens
+ * EIN Build pro Aufruf (nur ein pending-Slot); verbleibende Wuensche werden beim
+ * naechsten Service abgearbeitet. Bei Fehlschlag bleibt der Wunsch bestehen
+ * (builtSeq unveraendert, targetFft/Latenz unveraendert) und der naechste
+ * Service-Versuch wiederholt ihn. Zwischenstaende werden uebersprungen, der
+ * jeweils aktuelle Wunsch wird verwendet. */
+static void run_build_service(PL_PolySwap* s)
+{
+    for (;;) {
+        unsigned seq;
+        int fft, os;
+        PL_PolyEngine* ne;
+
+        if (!s->prepared || !s->enabled)
+            return;
+        if (atomic_load(&s->fadingFlag))
+            return;
+        if (atomic_load_explicit(&s->pending, memory_order_relaxed) != NULL)
+            return;
+        if (atomic_load_explicit(&s->retired, memory_order_relaxed) != NULL)
+            return;
+
+        seq = atomic_load_explicit(&s->desiredSeq, memory_order_acquire);
+        if (seq == atomic_load_explicit(&s->builtSeq, memory_order_relaxed))
+            return;                          /* Soll == Ist */
+
+        fft = atomic_load_explicit(&s->desiredFft, memory_order_relaxed);
+        os  = atomic_load_explicit(&s->desiredOsamp, memory_order_relaxed);
+
+        /* Ein Build pro Service, auch wenn die (koalescierten) Wuensche wieder
+         * auf die bereits gebaute Konfiguration zurueckfuehren (D2: genau ein
+         * Build). Steady-State ohne neuen Wunsch kommt hier gar nicht an, weil
+         * reconfigure() unveraenderte Wuensche dedupliziert. */
+        ne = build_engine(s, fft, os);
+        if (ne == NULL) {
+            /* Fehler: Wunsch + gemeldete Latenz bleiben unveraendert; der
+             * naechste Service versucht es erneut. */
+            return;
         }
+
+        /* Build-Spiegel fortschreiben. Die GEMELDETE (aktive) Konfiguration
+         * bleibt unveraendert, bis die neue Engine im Audio-Thread aktiviert
+         * wird (nach vollstaendigem Priming). */
+        s->fftSize     = fft;
+        s->osamp       = os;
+        s->targetFft   = fft;
+        s->targetOsamp = os;
+        atomic_store_explicit(&s->pendingFft, fft, memory_order_relaxed);
+        atomic_store_explicit(&s->pendingOsamp, os, memory_order_relaxed);
+        atomic_store_explicit(&s->builtSeq, seq, memory_order_relaxed);
+        atomic_store_explicit(&s->pending, ne, memory_order_release);
+        return;                              /* ein Build pro Service */
     }
 }
 
@@ -578,25 +816,8 @@ void pl_poly_swap_collect_garbage(PL_PolySwap* s)
     if (r != NULL)
         pl_poly_engine_destroy(&r);
 
-    /* Aufgeschobene Rekonfiguration ausfuehren, sobald alles frei ist. */
-    if (s->prepared && s->enabled
-        && !atomic_load(&s->fadingFlag)
-        && atomic_load_explicit(&s->pending, memory_order_relaxed) == NULL
-        && atomic_load_explicit(&s->retired, memory_order_relaxed) == NULL) {
-        int rf = atomic_load(&s->reqFft);
-        int ro = atomic_load(&s->reqOsamp);
-        if (rf > 0) {
-            atomic_store(&s->reqFft, 0);
-            if (rf != s->fftSize || ro != s->osamp) {
-                PL_PolyEngine* ne = build_engine(s, rf, ro);
-                if (ne != NULL) {
-                    s->fftSize = rf;
-                    s->osamp   = ro;
-                    atomic_store_explicit(&s->pending, ne, memory_order_release);
-                }
-            }
-        }
-    }
+    /* Offene Wuensche bis Soll == Ist abarbeiten. */
+    run_build_service(s);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -614,18 +835,46 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
     if (nCh < 1) nCh = 1;
     if (nCh > PL_MAX_CHANNELS) nCh = PL_MAX_CHANNELS;
 
-    /* (1) Neue Engine uebernehmen, wenn kein Fade laeuft. */
+    s->lastPrimeChunk = 0;
+
+    /* (1) Priming/Aktivierung nur, wenn kein Fade laeuft.
+     *     - Priming wird ueber mehrere Callbacks verteilt (max. maxBlock
+     *       Samples je Callback); die alte Engine bleibt bis zum Ende allein
+     *       hoerbar.
+     *     - Aktivierung (active_fft + gemeldete Latenz) und Crossfade-Start
+     *       erfolgen ERST, wenn primeRemaining == 0 ist. */
     if (s->fading == NULL) {
-        PL_PolyEngine* pend = atomic_load_explicit(&s->pending, memory_order_acquire);
-        if (pend != NULL) {
-            atomic_store_explicit(&s->pending, NULL, memory_order_relaxed);
-            /* Pipeline vorfuellen -> kein Aussetzer beim Ueberblenden. */
-            prime_engine(s, pend);
-            s->fading  = s->active;
-            s->fadeLen = s->fadeSamples;
-            s->fadePos = 0;
-            atomic_store_explicit(&s->fadingFlag, 1, memory_order_release);
-            s->active  = pend;
+        /* (1a) Neue Instanz aus pending uebernehmen und Priming beginnen. */
+        if (s->priming == NULL) {
+            PL_PolyEngine* pend =
+                atomic_load_explicit(&s->pending, memory_order_acquire);
+            if (pend != NULL) {
+                int pf = atomic_load_explicit(&s->pendingFft, memory_order_relaxed);
+                int po = atomic_load_explicit(&s->pendingOsamp, memory_order_relaxed);
+                atomic_store_explicit(&s->pending, NULL, memory_order_relaxed);
+                begin_priming(s, pend, pf, po);
+            }
+        }
+        /* (1b) Genau ein budgetiertes Haeppchen je Callback: hoechstens
+         * maxBlock UND hoechstens die tatsaechliche Callback-Laenge, damit der
+         * Nachweis "pro Callback <= block" auch bei kleinen Host-Bloecken gilt
+         * (prepare klemmt maxBlock intern auf mindestens FRAME). */
+        if (s->priming != NULL) {
+            int budget = (nSamples < s->maxBlock) ? nSamples : s->maxBlock;
+            prime_step(s, budget);
+            if (s->primeRemaining <= 0) {
+                /* Priming fertig -> aktivieren und Crossfade starten. */
+                atomic_store_explicit(&s->activeFft, s->primingFft,
+                                      memory_order_release);
+                atomic_store_explicit(&s->activeOsamp, s->primingOsamp,
+                                      memory_order_release);
+                s->fading  = s->active;
+                s->fadeLen = s->fadeSamples;
+                s->fadePos = 0;
+                atomic_store_explicit(&s->fadingFlag, 1, memory_order_release);
+                s->active  = s->priming;
+                s->priming = NULL;
+            }
         }
     }
 

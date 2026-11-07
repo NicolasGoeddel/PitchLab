@@ -7,9 +7,13 @@
  *   Message-Thread : pl_poly_swap_reconfigure() baut die neue Engine
  *                    (ALLE Stimmen) vollstaendig auf, uebernimmt den
  *                    Noten-Zustand und veroeffentlicht sie atomar.
- *   Audio-Thread   : pl_poly_swap_process() erkennt die neue Instanz, fuellt
- *                    sie mit der juengsten Eingangs-Historie vor (kein
- *                    Aussetzer) und blendet alt->neu ueber ~15 ms ueber.
+ *   Audio-Thread   : pl_poly_swap_process() fuellt die neue Instanz budgetiert
+ *                    (hoechstens maxBlock Samples pro Callback) aus der
+ *                    juengsten Eingangs-Historie vor (kein Aussetzer). Erst
+ *                    wenn das Priming vollstaendig ist, wird alt->neu ueber
+ *                    ~15 ms geblendet. Bis dahin bleibt die alte Engine allein
+ *                    hoerbar; die Aktivierung (und damit die gemeldete Latenz)
+ *                    erfolgt erst zu diesem Zeitpunkt.
  *   Message-Thread : pl_poly_swap_collect_garbage() gibt die ausgemusterte
  *                    Instanz frei (NIE im Audio-Callback).
  *
@@ -17,8 +21,10 @@
  *  - Keine Allokation, kein Locking, kein Logging im Audio-Pfad.
  *  - Noten ueberleben den Swap (Neu-Trigger in Stimmen-Reihenfolge ->
  *    gleiche Stimme/Note-Zuordnung, gleiches Panning).
- *  - Latenz wird SOFORT auf die Ziel-Konfiguration gemeldet
- *    (FRAME + FFT, osamp-unabhaengig).
+ *  - Rekonfiguration ist ein verlustfreier, selbstheilender Wunsch-Zustand:
+ *    reconfigure() setzt nur desiredFft/desiredOsamp/desiredSeq++; gebaut wird
+ *    im Service bis "Soll == Ist". Latenz (FRAME + FFT, osamp-unabhaengig) wird
+ *    erst nach erfolgreichem Build auf den neuen Wert gemeldet.
  *
  * Reines C, ohne JUCE/SAF.
  */
@@ -74,24 +80,48 @@ void pl_poly_swap_all_notes_off(PL_PolySwap* s);
  * pl_poly_engine_snap_factors). */
 void pl_poly_swap_snap_factors(PL_PolySwap* s);
 
-/* Gemeldete Latenz = FRAME + Ziel-FFT (osamp-unabhaengig). Wird bereits beim
- * Rekonfigurations-Wunsch auf den Zielwert gesetzt. */
+/* Gemeldete Latenz = FRAME + AKTIVIERTE FFT (osamp-unabhaengig). Sie wird
+ * erst gesetzt, wenn die neue Engine wirklich aktiv wird (Swap im Audio-Pfad),
+ * niemals schon beim Wunsch oder beim Build. So sind "gemeldet" und "aktiv"
+ * jederzeit konsistent; waehrend Priming/Fade gilt weiterhin die alte Latenz. */
 int  pl_poly_swap_get_latency(const PL_PolySwap* s);
-/* Aktive (bereits getauschte) FFT-Groesse, fuer Diagnose/Test. */
+/* Aktive (aktivierte) FFT-Groesse bzw. Oversampling, fuer Diagnose/Test.
+ * Wechselt erst mit der Aktivierung der neuen Engine (nach dem Priming). */
 int  pl_poly_swap_active_fft(const PL_PolySwap* s);
+int  pl_poly_swap_active_osamp(const PL_PolySwap* s);
 int  pl_poly_swap_is_fading(const PL_PolySwap* s);
+
+/* Diagnose des budgetierten Primings: Anzahl der im LETZTEN process()-Aufruf
+ * tatsaechlich in die neue Engine geprimten Samples (<= maxBlock) und wie viele
+ * Samples des aktuellen Priming-Bedarfs noch ausstehen (0 = Priming fertig). */
+int  pl_poly_swap_last_prime_samples(const PL_PolySwap* s);
+int  pl_poly_swap_prime_remaining(const PL_PolySwap* s);
+
+/* Zustands-Getter (thread-sicher): Wunsch-Konfiguration und ob ein Wunsch noch
+ * nicht erfuellt ist (desiredSeq != builtSeq). Fuer die spaetere UI-Anzeige. */
+int  pl_poly_swap_desired_fft(const PL_PolySwap* s);
+int  pl_poly_swap_desired_osamp(const PL_PolySwap* s);
+int  pl_poly_swap_pending(const PL_PolySwap* s);
+
+/* Test-/Diagnose-Hilfen (nur Message-Thread): erzwungene Build-Fehlschlaege und
+ * Zaehler der tatsaechlich gestarteten Builds (Koalescing-Nachweis). */
+void     pl_poly_swap_test_fail_builds(PL_PolySwap* s, int count);
+unsigned pl_poly_swap_build_count(const PL_PolySwap* s);
 
 /* Audio-Thread: Verarbeitung mit Crossfade beim anstehenden Swap. */
 void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
                           float* const* out, int nCh, int nSamples);
 
-/* Message-Thread: Re-Init anfordern. Baut die neue Engine sofort, wenn kein
- * Fade/Retire laeuft, sonst wird die Anfrage aufgeschoben (collect_garbage
- * fuehrt sie aus, sobald frei). Setzt die gemeldete Latenz sofort. */
+/* Message-Thread: Re-Init nur als WUNSCH hinterlegen (thread-sicher, atomar:
+ * desiredFft/desiredOsamp/desiredSeq++). Es wird NICHTS gebaut und NICHTS
+ * anhand von s->fftSize entschieden. Mehrere Wuensche in kurzer Folge
+ * koalescieren; der zuletzt gewuenschte Wert gewinnt. */
 void pl_poly_swap_reconfigure(PL_PolySwap* s, int fftSize, int osamp);
 
 /* Message-Thread (regelmaessig, z. B. Timer): ausgemusterte Instanz freigeben
- * und aufgeschobene Rekonfiguration ausfuehren. */
+ * und den Wunsch-Zustand bis "Soll == Ist" abarbeiten (Loop-Build, hoechstens
+ * ein Build pro Service; bei Fehlschlag bleibt der Wunsch fuer den naechsten
+ * Versuch bestehen). Setzt Latenz/aktive FFT erst nach erfolgreichem Build. */
 void pl_poly_swap_collect_garbage(PL_PolySwap* s);
 
 /* UI/Diagnose (nur lesend). */

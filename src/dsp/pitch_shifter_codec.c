@@ -976,3 +976,21 @@ int pitch_shifter_getProcessingDelay(void* const hPS)
        kanalunabhaengig). Keine zweite Formel hier. */
     return pl_latency_samples(fftSize);
 }
+
+int pitch_shifter_getActiveFFTSize(void* const hPS)
+{
+    pitch_shifter_data *pData = (pitch_shifter_data*)(hPS);
+    int fft = 0;
+
+    if (pData == NULL)
+        return 0;
+
+    /* Lesen unter Lock: der Audio-Thread schreibt fftFrameSize beim Swap
+       (performSwap) ebenfalls unter Lock. Nicht-Audio-Pfad -> blockierend. */
+    pitch_shifter_lock(pData);
+    if (pData->hSmb != NULL)
+        fft = pData->fftFrameSize;
+    pitch_shifter_unlock(pData);
+
+    return fft;
+}

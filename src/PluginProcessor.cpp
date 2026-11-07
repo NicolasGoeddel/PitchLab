@@ -174,7 +174,12 @@ PluginProcessor::PluginProcessor()
         uiVoiceState[v].store(PL_VOICE_IDLE);
     }
 
-    startTimer(50);
+    /* WP-28: alle allokierenden/latenzmelde­nden Vorgaenge (Poly-Build,
+     * Latenz-Neuberechnung, syncLatencyToHost, Codec-Re-Init, Dry-Tap-Umstellung)
+     * laufen ausschliesslich hier im Message-Thread. 15 ms statt 50 ms, damit
+     * ein Parameter-Wunsch zuegig greift (unter der Wahrnehmbarkeit von
+     * Bedien-Latenz, aber deutlich oefter als die alten 50 ms). */
+    startTimer(15);
 }
 
 PluginProcessor::~PluginProcessor()
@@ -451,18 +456,14 @@ void PluginProcessor::requestPolyReconfigure()
 {
     if (polySwap == nullptr)
         return;
-    /* Baut bei Bedarf eine neue Instanz im Message-Thread und meldet die neue
-       Latenz (FRAME + FFT) sofort. Der eigentliche Austausch erfolgt atomar
-       im Audio-Thread mit Crossfade. */
+    /* WP-28: setzt AUSSCHLIESSLICH den Wunsch-Zustand (Atomics). Es wird
+       nichts gebaut, keine Latenz gesetzt und nichts an den Host gemeldet.
+       Dieser Pfad ist damit auch dann RT-sicher, wenn der Host den
+       APVTS-Listener aus process() aufruft (VST3-Wrapper). Build,
+       collect_garbage, Latenz-Neuberechnung, syncLatencyToHost und die
+       Mono-Dry-Tap-Umstellung laufen ausschliesslich im Timer
+       (timerCallback, Message-Thread). */
     pl_poly_swap_reconfigure(polySwap, currentFftSize(), currentOsamp());
-
-    /* S5a/WP-26: Mono-Dry-Tap bei FFT-Wechsel nachziehen. NUR hier im
-       Message-Thread (Reconfigure-Pfad); der Audio-Thread blendet den Tap
-       weich um. Oversampling aendert die Latenz nicht -> kein Fade. */
-    if (monoMix != nullptr)
-        pl_mix_set_latency(monoMix, pl_latency_samples(currentFftSize()));
-
-    syncLatencyToHost();
 }
 
 void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
@@ -486,6 +487,10 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     applyParameterFromParams(PL_PARAM_GLIDE_MS,       PL_ParamApplyMode::RESYNC);
 
     pitch_shifter_initCodec(hPS);
+
+    /* Aktive Codec-FFT merken (Basis fuer die latenzrichtige Dry-Tap-Umstellung
+       im Timer; verhindert eine unnoetige Tap-Anfrage direkt nach dem Start). */
+    monoCodecActiveFft = pitch_shifter_getActiveFFTSize(hPS);
 
     /* Detection/MIDI vorbereiten (Allokation ausschliesslich hier). */
     if (detector != nullptr)
@@ -1236,15 +1241,22 @@ int PluginProcessor::syncLatencyToHost()
     if (hPS == nullptr)
         return getLatencySamples();
 
-    /* Latenz des jeweils aktiven Pfads. Beide Quellen beziehen ihre Formel aus
-       pl_latency_samples() (PL_LATENCY_FRAME + FFT, osamp-/kanalunabhaengig):
-       Poly = pl_poly_swap_get_latency (Ziel-FFT), Mono =
-       pitch_shifter_getProcessingDelay (angefragte FFT). Genau diese Stelle
-       meldet die Latenz an den Host (einzige setLatencySamples-Stelle) und
-       speist pl_midi_delay. Damit kompensiert der Host exakt. */
-    const int latency = (isPolyMode() && polySwap != nullptr)
-        ? pl_poly_swap_get_latency(polySwap)
-        : pitch_shifter_getProcessingDelay(hPS);
+    /* Latenz des jeweils AKTIVEN Pfads. Beide Quellen beziehen ihre Formel aus
+       pl_latency_samples() (PL_LATENCY_FRAME + FFT):
+         Poly = pl_poly_swap_get_latency() -> aktivierte (nicht gewuenschte) FFT;
+         Mono = pl_latency_samples(aktive Codec-FFT) -> erst nach dem Swap.
+       Genau diese Stelle meldet die Latenz an den Host (einzige
+       setLatencySamples-Stelle) und speist pl_midi_delay. Damit kompensiert der
+       Host exakt und die Meldung folgt der tatsaechlichen Aktivierung. */
+    int latency;
+    if (isPolyMode() && polySwap != nullptr) {
+        latency = pl_poly_swap_get_latency(polySwap);
+    } else {
+        const int activeFft = pitch_shifter_getActiveFFTSize(hPS);
+        latency = (activeFft > 0)
+            ? pl_latency_samples(activeFft)
+            : pitch_shifter_getProcessingDelay(hPS);
+    }
     uiLatency.store(latency);
     if (latency != getLatencySamples()) {
         setLatencySamples(latency);
@@ -1258,12 +1270,29 @@ void PluginProcessor::timerCallback()
     if (hPS == nullptr)
         return;
 
-    pitch_shifter_initCodec(hPS);
+    /* Codec-Re-Init nur im NICHT-Poly-Modus: im Poly-Betrieb ist der Codec
+       unbenutzt; ein Re-Init dort waere unnoetige Message-Thread-Last und
+       wuerde bei jedem FFT-Parameter einen unbenutzten Build ausloesen. */
+    if (!isPolyMode())
+        pitch_shifter_initCodec(hPS);
 
-    /* Teil A: ausgemusterte Poly-Instanz freigeben und aufgeschobene
-       Rekonfiguration ausfuehren (alles im Message-Thread, nie im Audio-Pfad). */
+    /* Poly: ausgemusterte Instanz freigeben und aufgeschobenen Build
+       ausfuehren (alles Message-Thread, nie im Audio-Pfad). Der Build und die
+       Latenz-Aktivierung selbst erfolgen im Audio-Thread (Priming-Ende). */
     if (polySwap != nullptr)
         pl_poly_swap_collect_garbage(polySwap);
+
+    /* Mono-Dry-Tap ERST nach dem tatsaechlichen Codec-Swap nachziehen: die
+       aktive Codec-FFT wechselt im Audio-Pfad am Ende des Codec-Crossfades;
+       erst dann darf die Dry-Latenz folgen (sonst Kammfilter Dry<->Wet). */
+    if (!isPolyMode()) {
+        const int activeFft = pitch_shifter_getActiveFFTSize(hPS);
+        if (activeFft > 0 && activeFft != monoCodecActiveFft) {
+            monoCodecActiveFft = activeFft;
+            if (monoMix != nullptr)
+                pl_mix_set_latency(monoMix, pl_latency_samples(activeFft));
+        }
+    }
 
     const int lat = syncLatencyToHost();
 

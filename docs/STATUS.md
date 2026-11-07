@@ -2214,10 +2214,13 @@ MIDI_MONO/POLY = Note gehalten inkl. Sustain).
   `pl_mix_set_dry_wet(monoMix, value*0.01)`; der Fall läuft für LIVE **und**
   RESYNC (beide über `applyParameter`/`applyAllParameters`), daher ohne
   separaten Duplikat-Pfad.
-- **Latenz:** Bei FFT-Wechsel `pl_mix_set_latency(monoMix,
-  pl_latency_samples(currentFftSize()))` — **nur** im Reconfigure-Pfad
-  (`requestPolyReconfigure`, Message-Thread). Der Audio-Thread blendet den Tap
-  weich um.
+- **Latenz (WP-28):** Der Dry-Tap wird **erst nach dem tatsächlichen
+  Codec-Swap** nachgezogen: der Timer liest die aktive Codec-FFT
+  (`pitch_shifter_getActiveFFTSize`), und nur bei Änderung folgt
+  `pl_mix_set_latency(monoMix, pl_latency_samples(aktiveFft))` im
+  Message-Thread. Der Audio-Thread blendet den Tap weich um. Vorher (bis WP-27)
+  geschah das schon beim Wunsch — das erzeugte bis zu 50 ms Kammfilter zwischen
+  Dry und Wet.
 - **Audio-Block (Mono-Zweig), pro Segment:** `gateOpen =
   pl_mix_gate_target(pitchSourceMode.load(), lastDetVoiced, noteHeld)`; Codec
   verarbeitet wie bisher in-place in den Ausgang (= Wet-Scratch); dann pro
@@ -2439,3 +2442,170 @@ Zusätzlich der Swap-Historie-Ring (stereo ≈ 66 KiB).
   `parameters_doc_up_to_date` grün.
 - `scripts/ci.sh` **vollständig** (inkl. ASan/UBSan und TSan **mit**
   Referenzquellen, `ctest -L core` und `-L ref`) grün.
+
+---
+
+## WP-28 — Reconfigure-Zustand + RT-Last: verlustfrei und selbstheilend ✅️
+
+**Datum:** 2026-11-07 · **Status:** Teil 1 (Deterministik) ✅️ · Teil 2 (RT-Last/Underruns) ✅️
+
+### Problem (belegt)
+`pl_poly_swap_reconfigure()` verglich gegen `s->fftSize` (die **gebaute**, nicht
+die **gewünschte** Konfiguration). Bei `4096 → 1024 → 2048 → 1024` führte der
+letzte Aufruf zum Early-Return, während `reqFft = 2048` liegen blieb: gemessen
+`target = 1024, aktiv = 2048` — dauerhaft, ohne Selbstheilung. Der aufgeschobene
+Request wurde zudem ohne Prüfung gegen den aktuellen Wunsch ausgeführt, und ein
+fehlgeschlagener Build wurde nie wiederholt.
+
+### Neue Zustandslogik
+| Feld | Typ | Bedeutung |
+|---|---|---|
+| `desiredFft` / `desiredOsamp` | `_Atomic int` | Wunsch (thread-sicher) |
+| `desiredSeq` | `_Atomic unsigned` | monoton wachsender Wunsch-Zähler |
+| `builtSeq` | `_Atomic unsigned` | zuletzt erfolgreich erfüllter Wunsch |
+| `fftSize` / `osamp` / `targetFft` / `targetOsamp` | `int` | gebaute/aktive + gemeldete Konfiguration |
+
+`pending == (desiredSeq != builtSeq)` (reine Gleichheit ⇒ kein Überlauf-Problem).
+
+- `reconfigure()` schreibt **nur** den Wunsch (`desiredFft/desiredOsamp`,
+  `desiredSeq++`); kein Build, keine Entscheidung anhand `s->fftSize`.
+  Unveränderte Wünsche werden dedupliziert.
+- `collect_garbage()` (Message-Service) fährt den Wunsch ab: Loop bis
+  „Soll == Ist“, **ein** Build pro Service; nach Erfolg `builtSeq = seq` und
+  `pending`-Engine veröffentlicht. **Die gemeldete/aktive Konfiguration
+  (`activeFft`/`activeOsamp` + Latenz) wird erst im Audio-Thread bei der
+  Aktivierung gesetzt — nicht beim Build** (Teil 2). `pendingFft`/`pendingOsamp`
+  transportieren die Zielwerte zum Aktivierungszeitpunkt.
+- **Fehlerpfad:** `build_engine()` liefert `NULL` ⇒ `builtSeq`, `targetFft`,
+  Latenz und aktive FFT bleiben unverändert; der nächste Service wiederholt.
+- **Koalescing:** mehrere Wünsche vor dem Service ⇒ genau ein Build mit dem
+  zuletzt gesetzten Wert; Zwischenstände werden übersprungen.
+- Getter: `pl_poly_swap_desired_fft/-osamp`, `pl_poly_swap_pending`,
+  `pl_poly_swap_active_osamp`. Test-Hooks: `pl_poly_swap_test_fail_builds`,
+  `pl_poly_swap_build_count`.
+
+### A→B→A-Situation (4096 → 1024 → 2048 → 1024)
+| | target (gemeldet) | aktiv | Latenz |
+|---|---:|---:|---:|
+| vorher | 1024 | 2048 | 1152 (≠ aktiv) |
+| nachher | 1024 | 1024 | 1152 |
+
+### Tests (D1–D5, `poly_reinit`, Label `core`)
+- **D1** Letzter Wert gewinnt: `4096→1024→2048→1024` ⇒ aktiv 1024, desired 1024,
+  Latenz 1152, genau 1 Build, `pending==0`.
+- **D2** Koalescing: `4096→1024→2048→4096` ohne Service ⇒ genau 1 Build, aktiv 4096.
+- **D3** Build-Fehler: erzwungener Fehlschlag ⇒ `pending==1`, Latenz bleibt 2176,
+  aktiv bleibt 2048; Retry (Hook aus) ⇒ `pending==0`, Latenz 1152, aktiv 1024.
+- **D4** Sequenz-Robustheit: 20000 Wechsel ⇒ kein „pending forever“, aktiv/desired 512.
+- **D5** Oversampling `4→8→4` über die aktive Engine: `active_osamp` 8 → 4.
+
+### Prüfschärfe
+Temporär den alten Fehlerpfad (Early-Return gegen `s->fftSize` + Sofort-Build)
+rekonstruiert ⇒ **D1 (aktiv 2048 / Latenz 2176), D2 (2 Builds), D3, D5 FAIL**;
+zurückgesetzt ⇒ alle PASS.
+
+### Verifikation
+- `make`, `make debug`, `make test`: grün, **33/33** ctest (≈15 s), `poly_reinit` 0,6 s.
+- `ab_null`: **bit-identisch** (0 unterschiedliche Samples, `max|A−B| = 0` bei
+  0,50/1,00/1,70/2,00).
+- `latency_matrix`, `offline_render`, `params_contract` unverändert grün (keine
+  Regenerierung; keine Referenzdatei geändert).
+- `ctest -L core`, `scripts/ci.sh --fast`: grün.
+- ASan/UBSan für `poly_reinit` und `poly`: ohne Befund.
+
+## WP-28 Teil 2 — RT-Last: Buffer Underruns beseitigt ✅️
+
+**Datum:** 2026-11-07 · **Status:** ✅️
+
+### A) Audio-Thread von Build/Host-Meldung befreit
+- `requestPolyReconfigure()` setzt **nur** noch den Wunsch
+  (`pl_poly_swap_reconfigure` → Atomics) und ist damit auch RT-sicher, wenn der
+  VST3-Wrapper `parameterChanged` aus `process()` aufruft. Kein
+  `pl_mix_set_latency`, kein `syncLatencyToHost`, kein `updateHostDisplay`,
+  kein Builder in diesem Pfad.
+- Build, `pl_poly_swap_collect_garbage`, Latenz-Neuberechnung,
+  `syncLatencyToHost` (einzige `setLatencySamples`/`updateHostDisplay`-Stelle)
+  und die Mono-Dry-Tap-Umstellung laufen ausschließlich im `timerCallback`
+  (Message-Thread). Timer von 50 ms auf **15 ms** gesenkt: der Wunsch greift
+  zügig, ohne die Allokationsarbeit in den Audio-Pfad zu ziehen.
+- Aufrufkette (Message-Thread): `timerCallback` → `pl_poly_swap_collect_garbage`
+  → `run_build_service` → `build_engine`. Nur dort allokiert es.
+- Aufrufkette (Audio-Thread, RT-sicher): `processBlock` → `pl_poly_swap_process`
+  → (Priming/`pl_poly_engine_process`) sowie `parameterChanged` →
+  `applyParameter` → `requestPolyReconfigure` → `pl_poly_swap_reconfigure`
+  (Atomics). RT-Guard-Lauf mit Parameter-Set **während** der Verarbeitung:
+  0 Verstöße.
+
+### B) Budgetiertes Priming
+- `prime_step()` führt höchstens `min(maxBlock, Callback-Länge)` Samples pro
+  Callback in die neue Engine ein; Rest in `primeRemaining`. Zustandsfelder:
+  `priming`, `primeNeed`, `primeRemaining`, `primeFed`, `primeBaseAbs`,
+  `primingFft/Osamp`, `histAbs`.
+- `need = PL_POLY_FRAME_SIZE + fft` (statt `2·FRAME + fft`): genau die
+  Gruppenlaufzeit der neuen Engine; ab dem nächsten Sample ist die Ausgabe
+  gültig. A/B-Null/Offline-Goldens nutzen `pl_poly_swap` nicht und bleiben
+  unverändert.
+- Die Historie wächst auf `FRAME + 16384 + FRAME` (Priming über mehrere
+  Callbacks ohne Verlust).
+- **Crossfade startet erst bei `primeRemaining == 0`**; bis dahin bleibt die
+  alte Engine allein hörbar. Erst dann werden `activeFft/activeOsamp` und die
+  gemeldete Latenz gesetzt.
+- Diagnose-Getter: `pl_poly_swap_last_prime_samples()`,
+  `pl_poly_swap_prime_remaining()`.
+
+### C) Latenz erst bei Aktivierung + latenzrichtige Kreuzblende
+- `pl_poly_swap_get_latency()`/`active_fft()` lesen `activeFft` (atomar), das
+  ausschließlich bei der Aktivierung im Audio-Thread fortgeschrieben wird.
+- Der Swap blendet die **fertig gemischten Engine-Ausgaben** (jede Engine mit
+  ihrer eigenen `PL_Mix`, also Dry **und** Wet mit jeweils eigener Latenz) —
+  nicht nur den Wet-Anteil. Nachgewiesen in R3 (Dry-Impuls jeder Engine onsetet
+  exakt bei `FRAME+fft`).
+- Der Mono-Dry-Tap wird erst nach dem tatsächlichen Codec-Swap umgestellt
+  (aktive FFT via `pitch_shifter_getActiveFFTSize`), nicht mehr beim Wunsch.
+
+### D) Mono-Pfad deterministisch
+- Codec-Re-Init im Timer (15 ms) nur im Nicht-Poly-Modus; im Poly-Betrieb
+  entfällt der unbenutzte, unnötige Build.
+- `pitch_shifter_getActiveFFTSize()` (unter Lock) liefert die aktive Codec-FFT;
+  R5 bestätigt nach `4096→1024`: `codecLatency == pl_latency_samples(1024) ==
+  1152` und Dry == Eingang, um 1152 verzögert.
+
+### Tests (Label `core`)
+- **R1** Priming-Budget (8 Noten, maxBlock 64/128/256, 4096↔1024): pro
+  Callback ≤ maxBlock, Summe == `need` (1152 bzw. 4224), alte Engine während
+  des Primings aktiv, danach `active_fft == Ziel`. 6/6 PASS.
+- **R2** Latenz ändert sich erst mit `active_fft`: während Priming 4224, nach
+  Aktivierung 1152.
+- **R3** Crossfade-Latenzkohärenz: Dry-Onset 4096→4224, 1024→1152 (diff ≤ 1).
+- **R4** Kein Build im Callback: `build_count` über 400 Callbacks konstant;
+  Build nur im Service.
+- **R5** Mono: `codecLatency == pl_latency_samples(fft)`, Dry == Eingang.
+- **RT** Parameter-Set während der Verarbeitung: 0 Allokationsverstöße
+  (GNU ld `--wrap`).
+
+### Messung (Harness `reconfigure_load`, 8 Noten, Zyklus 4096↔1024)
+Callback-Zeit inkl. Priming/Fade; Steady-State als Referenz (2 Läufe):
+
+| Block | Budget | steady max | Zyklus mean | Zyklus p99 | Zyklus max |
+|---:|---:|---:|---:|---:|---:|
+| 64 | 1333 µs | ~1675–1762 µs | ~117–124 µs | ~1412–1567 µs | ~1831–2262 µs |
+| 128 | 2667 µs | ~1604–1701 µs | ~226–238 µs | ~1679–1841 µs | ~1920–2031 µs |
+| 256 | 5333 µs | ~1425–1685 µs | ~446–461 µs | ~1727–1859 µs | ~1948–1971 µs |
+
+Vorher (Priming am Stück) waren es bis **12935 µs** (243–968 % Budget). Der
+Priming-Ausreißer ist weg: die Zyklus-Maxima liegen jetzt nahe der
+Steady-State-Grundlast. Bei Block 64 überschreitet bereits die **Grundlast**
+eines 128er-Hops mit 8 Stimmen/4096-FFT das Budget (~1,4–1,8 ms) — das ist
+Engine-Kosten, nicht Rekonfiguration, und wird hier nicht beschönigt.
+
+### Prüfschärfe
+Priming temporär wieder am Stück ⇒ **R1 FAIL** (block=64, chunk 128 > 64);
+zurückgesetzt ⇒ alle PASS.
+
+### Verifikation
+- `make`, `make debug`, `make test`: grün, **34/34** ctest (≈16 s).
+- `ab_null` bit-identisch; `latency_matrix`, `offline_render`, `params_contract`
+  unverändert (keine Regenerierung).
+- `ctest -L core` (34/34), `scripts/ci.sh --fast` grün.
+- ASan/UBSan für `poly_reinit`, `poly`, `mixer`, `mix`, `mono_chain`,
+  `reconfigure_load`: ohne Befund, keine Leaks.

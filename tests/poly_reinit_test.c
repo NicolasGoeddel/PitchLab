@@ -22,6 +22,8 @@
 #include <math.h>
 
 #include "pl_poly_swap.h"
+#include "pl_latency.h"
+#include "pl_rt_guard.h"
 
 #define SR    ( 48000 )
 #define FRAME ( PL_POLY_FRAME_SIZE )
@@ -197,6 +199,7 @@ static void test_q2(void)
     /* Erste Haelfte rendern (stabil), dann umschalten. */
     swap_render(s, gen_sine, warm, out);
     pl_poly_swap_reconfigure(s, 1024, 4);
+    pl_poly_swap_collect_garbage(s);       /* Build im Message-Thread */
     swap_render(s, gen_sine, after, out + warm);
 
     cr = click_ratio(out, settle, total, 256);
@@ -233,6 +236,7 @@ static void test_q3(void)
 
     swap_render(s, gen_sine, warm, out);
     pl_poly_swap_reconfigure(s, 1024, 4);
+    pl_poly_swap_collect_garbage(s);       /* Build im Message-Thread */
     swap_render(s, gen_sine, after, out + warm);
 
     /* Alle drei Noten muessen auf der (neuen) aktiven Instanz vorhanden sein. */
@@ -324,6 +328,7 @@ static void test_q5(void)
         int v, has57 = 0;
 
         pl_poly_swap_reconfigure(s, fft, 4);
+        pl_poly_swap_collect_garbage(s);   /* Build im Message-Thread */
         /* Fade + Priming sicher abschliessen. */
         swap_render(s, gen_sine, chunk, out);
         /* Timer-Ersatz: ausgemusterte Instanz freigeben (ASan: kein Leck). */
@@ -382,6 +387,7 @@ static void test_q6(void)
         int v, has57 = 0;
 
         pl_poly_swap_reconfigure(s, fft, 4);
+        pl_poly_swap_collect_garbage(s);   /* Build im Message-Thread */
         /* Fade + Priming sicher abschliessen. */
         swap_render(s, gen_sine, chunk, out);
         /* Timer-Ersatz: ausgemusterte Instanz freigeben (ASan: kein Leck). */
@@ -410,6 +416,551 @@ static void test_q6(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* D1-D5: Deterministiksemantik der Rekonfiguration (Wunsch-Zustand) */
+/* ------------------------------------------------------------------ */
+
+/* Ein Message-Service-Tick + genug Audio, damit ein gebauter pending-Engine
+ * wirklich getauscht und der Fade abgeschlossen wird. Wiederholt den Service,
+ * solange noch ein Wunsch offen ist (Soll != Ist). */
+static void service_swap(PL_PolySwap* s, long n, float* out)
+{
+    int guard = 0;
+    pl_poly_swap_collect_garbage(s);
+    swap_render(s, gen_sine, n, out);
+    pl_poly_swap_collect_garbage(s);
+    while (pl_poly_swap_pending(s) && guard++ < 32) {
+        pl_poly_swap_collect_garbage(s);
+        swap_render(s, gen_sine, n, out);
+    }
+}
+
+/* D1: Letzter Wert gewinnt. 4096 -> 1024 -> 2048 -> 1024 in schneller Folge. */
+static void test_d1(void)
+{
+    PL_PolySwap* s = pl_poly_swap_create();
+    long n = (long)(0.2 * SR);
+    float* out = (float*)calloc((size_t)n, sizeof(float));
+    int expLat = pl_latency_samples(1024);
+    unsigned b0;
+    char det[240];
+
+    printf("\n-- D1 Letzter Wert gewinnt --\n");
+
+    pl_poly_swap_prepare(s, SR, 1, (int)BLOCK, 4096, 4, 4);
+    setup_musical(s, 4);
+    pl_poly_swap_set_enabled(s, 1);
+    pl_poly_swap_note_on(s, 57, 100);
+    swap_render(s, gen_sine, n, out);          /* Historie fuellen */
+    b0 = pl_poly_swap_build_count(s);
+
+    pl_poly_swap_reconfigure(s, 1024, 4);
+    pl_poly_swap_reconfigure(s, 2048, 4);
+    pl_poly_swap_reconfigure(s, 1024, 4);
+    service_swap(s, n, out);
+
+    snprintf(det, sizeof(det),
+             "active=%d desired=%d latency=%d (exp %d) builds=%u pending=%d",
+             pl_poly_swap_active_fft(s), pl_poly_swap_desired_fft(s),
+             pl_poly_swap_get_latency(s), expLat,
+             pl_poly_swap_build_count(s) - b0, pl_poly_swap_pending(s));
+
+    check(pl_poly_swap_active_fft(s) == 1024
+          && pl_poly_swap_desired_fft(s) == 1024
+          && pl_poly_swap_get_latency(s) == expLat
+          && pl_poly_swap_pending(s) == 0
+          && (pl_poly_swap_build_count(s) - b0) == 1u,
+          "D1 letzter Wert gewinnt", det);
+
+    free(out);
+    pl_poly_swap_destroy(&s);
+}
+
+/* D2: Koalescing ohne Verlust. 4096 -> 1024 -> 2048 -> 4096 ohne Service
+ * dazwischen => genau ein Build, aktiv 4096. */
+static void test_d2(void)
+{
+    PL_PolySwap* s = pl_poly_swap_create();
+    long n = (long)(0.2 * SR);
+    float* out = (float*)calloc((size_t)n, sizeof(float));
+    unsigned b0, built;
+    char det[220];
+
+    printf("\n-- D2 Koalescing --\n");
+
+    pl_poly_swap_prepare(s, SR, 1, (int)BLOCK, 4096, 4, 4);
+    setup_musical(s, 4);
+    pl_poly_swap_set_enabled(s, 1);
+    pl_poly_swap_note_on(s, 57, 100);
+    swap_render(s, gen_sine, n, out);
+    b0 = pl_poly_swap_build_count(s);
+
+    pl_poly_swap_reconfigure(s, 1024, 4);
+    pl_poly_swap_reconfigure(s, 2048, 4);
+    pl_poly_swap_reconfigure(s, 4096, 4);
+    service_swap(s, n, out);
+
+    built = pl_poly_swap_build_count(s) - b0;
+    snprintf(det, sizeof(det),
+             "builds=%u (erwartet 1), active=%d, desired=%d, pending=%d",
+             built, pl_poly_swap_active_fft(s),
+             pl_poly_swap_desired_fft(s), pl_poly_swap_pending(s));
+
+    check(built == 1u
+          && pl_poly_swap_active_fft(s) == 4096
+          && pl_poly_swap_desired_fft(s) == 4096
+          && pl_poly_swap_pending(s) == 0,
+          "D2 Koalescing genau ein Build", det);
+
+    free(out);
+    pl_poly_swap_destroy(&s);
+}
+
+/* D3: Build-Fehler. Erzwungener Fehlschlag => pending bleibt true, Latenz
+ * bleibt alt; ein weiterer Service-Versuch (Hook aus) baut erfolgreich. */
+static void test_d3(void)
+{
+    PL_PolySwap* s = pl_poly_swap_create();
+    long n = (long)(0.2 * SR);
+    float* out = (float*)calloc((size_t)n, sizeof(float));
+    int oldLat = pl_latency_samples(2048);
+    char det[260];
+
+    printf("\n-- D3 Build-Fehler --\n");
+
+    pl_poly_swap_prepare(s, SR, 1, (int)BLOCK, 2048, 4, 4);
+    setup_musical(s, 4);
+    pl_poly_swap_set_enabled(s, 1);
+    pl_poly_swap_note_on(s, 57, 100);
+    swap_render(s, gen_sine, n, out);
+
+    pl_poly_swap_reconfigure(s, 1024, 4);
+    pl_poly_swap_test_fail_builds(s, 1);       /* naechster Build scheitert */
+    pl_poly_swap_collect_garbage(s);
+
+    {
+        int failPending = pl_poly_swap_pending(s);
+        int failLat     = pl_poly_swap_get_latency(s);
+        int failActive  = pl_poly_swap_active_fft(s);
+
+        /* Hook ist nun aus: Service wiederholt den Build erfolgreich. */
+        service_swap(s, n, out);
+
+        snprintf(det, sizeof(det),
+                 "nach Fehler: pending=%d lat=%d(alt %d) active=%d | "
+                 "nach Retry: pending=%d lat=%d(exp %d) active=%d",
+                 failPending, failLat, oldLat, failActive,
+                 pl_poly_swap_pending(s), pl_poly_swap_get_latency(s),
+                 pl_latency_samples(1024), pl_poly_swap_active_fft(s));
+
+        check(failPending == 1
+              && failLat == oldLat
+              && failActive == 2048
+              && pl_poly_swap_pending(s) == 0
+              && pl_poly_swap_get_latency(s) == pl_latency_samples(1024)
+              && pl_poly_swap_active_fft(s) == 1024,
+              "D3 Build-Fehler + Retry", det);
+    }
+
+    free(out);
+    pl_poly_swap_destroy(&s);
+}
+
+/* D4: Sequenz-Robustheit. Sehr viele Wechsel duerfen nicht zu
+ * "pending forever" fuehren; der letzte Wunsch wird erfuellt. */
+static void test_d4(void)
+{
+    PL_PolySwap* s = pl_poly_swap_create();
+    long n = (long)(0.2 * SR);
+    float* out = (float*)calloc((size_t)n, sizeof(float));
+    int i;
+    char det[220];
+
+    printf("\n-- D4 Sequenz-Robustheit --\n");
+
+    pl_poly_swap_prepare(s, SR, 1, (int)BLOCK, 2048, 4, 4);
+    setup_musical(s, 4);
+    pl_poly_swap_set_enabled(s, 1);
+    pl_poly_swap_note_on(s, 57, 100);
+    swap_render(s, gen_sine, n, out);
+
+    /* 20000 Wechsel; letzter Wert 512. */
+    for (i = 0; i < 20000; i++)
+        pl_poly_swap_reconfigure(s, ((i & 1) ? 512 : 16384), 4);
+
+    service_swap(s, n, out);
+
+    snprintf(det, sizeof(det),
+             "nach 20000 Wechseln: active=%d desired=%d pending=%d",
+             pl_poly_swap_active_fft(s), pl_poly_swap_desired_fft(s),
+             pl_poly_swap_pending(s));
+
+    check(pl_poly_swap_pending(s) == 0
+          && pl_poly_swap_active_fft(s) == 512
+          && pl_poly_swap_desired_fft(s) == 512,
+          "D4 Sequenz-Robustheit", det);
+
+    free(out);
+    pl_poly_swap_destroy(&s);
+}
+
+/* D5: Oversampling 4 -> 8 -> 4, geprueft ueber die aktive (gebaute) Engine. */
+static void test_d5(void)
+{
+    PL_PolySwap* s = pl_poly_swap_create();
+    long n = (long)(0.2 * SR);
+    float* out = (float*)calloc((size_t)n, sizeof(float));
+    int os8, os4;
+    char det[240];
+
+    printf("\n-- D5 Oversampling 4->8->4 --\n");
+
+    pl_poly_swap_prepare(s, SR, 1, (int)BLOCK, 1024, 4, 4);
+    setup_musical(s, 4);
+    pl_poly_swap_set_enabled(s, 1);
+    pl_poly_swap_note_on(s, 57, 100);
+    swap_render(s, gen_sine, n, out);
+
+    /* 4 -> 8 */
+    pl_poly_swap_reconfigure(s, 1024, 8);
+    service_swap(s, n, out);
+    os8 = pl_poly_swap_active_osamp(s);
+
+    /* 8 -> 4 in schneller Folge (koalesciert), letzter Wert 4. */
+    pl_poly_swap_reconfigure(s, 1024, 4);
+    pl_poly_swap_reconfigure(s, 1024, 8);
+    pl_poly_swap_reconfigure(s, 1024, 4);
+    service_swap(s, n, out);
+    os4 = pl_poly_swap_active_osamp(s);
+
+    snprintf(det, sizeof(det),
+             "active_osamp nach 8=%d (erwartet 8), nach 4=%d (erwartet 4), "
+             "desired_osamp=%d pending=%d",
+             os8, os4, pl_poly_swap_desired_osamp(s), pl_poly_swap_pending(s));
+
+    check(os8 == 8 && os4 == 4
+          && pl_poly_swap_desired_osamp(s) == 4
+          && pl_poly_swap_pending(s) == 0,
+          "D5 Oversampling 4->8->4", det);
+
+    free(out);
+    pl_poly_swap_destroy(&s);
+}
+
+/* ------------------------------------------------------------------ */
+/* R1-R4: WP-28 (Priming-Budget, Aktivierung, Crossfade-Kohaerenz,   */
+/*        kein Build im Callback)                                    */
+/* ------------------------------------------------------------------ */
+
+/* Ein einzelner Callback mit genau `block` Samples (deterministisch Sinus). */
+static void render_one_block(PL_PolySwap* s, int block, float* phase,
+                             float* outb, const float** pin, float** pout)
+{
+    float inb[512];
+    int i;
+    for (i = 0; i < block; i++)
+        inb[i] = gen_sine((long)(*phase) + i);
+    *phase += (float)block;
+    pin[0]  = inb;
+    pout[0] = outb;
+    pl_poly_swap_process(s, (const float* const*)pin, pout, 1, block);
+}
+
+/* R1: Pro Callback nie mehr als maxBlock geprimte Samples; Summe == Bedarf;
+ * waehrend des Primings bleibt die alte Engine aktiv. */
+static void test_r1(void)
+{
+    static const int blocks[3] = { 64, 128, 256 };
+    static const int pairs[2][2] = { { 4096, 1024 }, { 1024, 4096 } };
+    int bi, pi;
+    char det[240];
+    int allOk = 1;
+
+    printf("\n-- R1 Priming-Budget --\n");
+
+    for (bi = 0; bi < 3; bi++) {
+        const int block = blocks[bi];
+        for (pi = 0; pi < 2; pi++) {
+            const int fromFft = pairs[pi][0];
+            const int toFft   = pairs[pi][1];
+            const int need    = FRAME + toFft;
+            PL_PolySwap* s = pl_poly_swap_create();
+            float phase = 0.0f;
+            float outb[512];
+            const float* pin[1];
+            float* pout[1];
+            long warm = (long)(0.3 * SR);
+            long sum = 0;
+            int okChunk = 1, okActive = 1, finished = 0, guard = 0;
+            int n;
+
+            pl_poly_swap_prepare(s, SR, 1, block, fromFft, 4, 8);
+            setup_musical(s, 8);
+            pl_poly_swap_set_enabled(s, 1);
+            for (n = 0; n < 8; n++)
+                pl_poly_swap_note_on(s, 57 + n, 100);
+
+            /* Warmlauf: Historie fuellen, solange die alte Engine aktiv ist. */
+            while (phase < (float)warm)
+                render_one_block(s, block, &phase, outb, pin, pout);
+
+            pl_poly_swap_reconfigure(s, toFft, 4);
+            pl_poly_swap_collect_garbage(s);
+
+            while (!finished && guard++ < 4000) {
+                int chunk, rem;
+                render_one_block(s, block, &phase, outb, pin, pout);
+                chunk = pl_poly_swap_last_prime_samples(s);
+                rem   = pl_poly_swap_prime_remaining(s);
+                if (chunk > block) okChunk = 0;
+                sum += chunk;
+                if (rem > 0 && pl_poly_swap_active_fft(s) != fromFft)
+                    okActive = 0;
+                if (rem == 0)
+                    finished = 1;
+            }
+
+            {
+                int ok = okChunk && okActive && finished
+                      && (sum == (long)need)
+                      && (pl_poly_swap_active_fft(s) == toFft);
+                snprintf(det, sizeof(det),
+                         "block=%d %d->%d: sum=%ld need=%d maxChunk<=%d "
+                         "altAktiv=%d active=%d",
+                         block, fromFft, toFft, sum, need, block,
+                         okActive, pl_poly_swap_active_fft(s));
+                check(ok, "R1 Priming-Budget", det);
+                if (!ok)
+                    allOk = 0;
+            }
+
+            pl_poly_swap_destroy(&s);
+        }
+    }
+    (void)allOk;
+}
+
+/* R2: Die gemeldete Latenz wechselt erst, wenn active_fft wechselt. */
+static void test_r2(void)
+{
+    PL_PolySwap* s = pl_poly_swap_create();
+    const int block = 128;
+    const int oldLat = pl_latency_samples(4096);
+    const int newLat = pl_latency_samples(1024);
+    float phase = 0.0f;
+    float outb[512];
+    const float* pin[1];
+    float* pout[1];
+    int okOld = 1, okNew = 0, finished = 0, guard = 0;
+    char det[240];
+
+    printf("\n-- R2 Aktivierungszeitpunkt --\n");
+
+    pl_poly_swap_prepare(s, SR, 1, block, 4096, 4, 8);
+    setup_musical(s, 8);
+    pl_poly_swap_set_enabled(s, 1);
+    pl_poly_swap_note_on(s, 57, 100);
+    while (phase < (float)(long)(0.2 * SR))
+        render_one_block(s, block, &phase, outb, pin, pout);
+
+    pl_poly_swap_reconfigure(s, 1024, 4);
+    pl_poly_swap_collect_garbage(s);
+
+    while (!finished && guard++ < 4000) {
+        int rem, lat, act;
+        render_one_block(s, block, &phase, outb, pin, pout);
+        rem = pl_poly_swap_prime_remaining(s);
+        lat = pl_poly_swap_get_latency(s);
+        act = pl_poly_swap_active_fft(s);
+        if (rem > 0) {
+            /* Noch alt: Latenz == alt und active_fft == alt. */
+            if (lat != oldLat || act != 4096)
+                okOld = 0;
+        } else {
+            okNew = (act == 1024 && lat == newLat);
+            finished = 1;
+        }
+    }
+
+    snprintf(det, sizeof(det),
+             "waehrend Priming alt=%d (erwartet %d), nach Aktivierung "
+             "lat=%d (erwartet %d), active=%d",
+             okOld ? oldLat : -1, oldLat,
+             pl_poly_swap_get_latency(s), newLat,
+             pl_poly_swap_active_fft(s));
+    check(okOld && okNew, "R2 Latenz folgt Aktivierung", det);
+
+    pl_poly_swap_destroy(&s);
+}
+
+/* R3: Crossfade-Latenzkohaerenz. Jede Engine mischt ihren Dry-Anteil mit
+ * IHRER Latenz. Nachweis: bei dryWet=0 onsetet die Ausgangsimpulsantwort
+ * beider Engines exakt bei FRAME+fft (Abweichung <= 1 Sample). Damit ist der
+ * Dry-/Wet-Anteil derselben Engine derselben Latenz zugeordnet; der Swap
+ * blendet diese fertig gemischten Ausgaben (nicht nur Wet). */
+static long engine_dry_onset(int fft)
+{
+    const long total = (long)fft * 3 + 8192;
+    PL_PolyEngine* e = pl_poly_engine_create();
+    float* out = (float*)calloc((size_t)total, sizeof(float));
+    long t = 0, onset;
+    float inb[128], outb[128];
+    const float* pin[1];
+    float* pout[1];
+
+    if (e == NULL || out == NULL) {
+        free(out);
+        pl_poly_engine_destroy(&e);
+        return -1;
+    }
+
+    pl_poly_engine_set_fft_size(e, fft, 4);
+    pl_poly_engine_set_dry_wet(e, 0.0f);      /* reine Dry-Messung */
+    pl_poly_engine_prepare(e, SR, 1, (int)128);
+    pl_poly_engine_set_reference(e, PL_POLY_REF_FOLLOW_INPUT);
+    pl_poly_engine_set_detected_f0(e, 220.0f, 1);
+    pl_poly_engine_set_max_voices(e, 1);
+    pl_poly_engine_note_on(e, 57, 100);
+    pin[0]  = inb;
+    pout[0] = outb;
+
+    while (t < total) {
+        int nb = (int)((total - t < 128) ? (total - t) : 128);
+        int i;
+        for (i = 0; i < nb; i++)
+            inb[i] = (t + i == 0) ? 1.0f : 0.0f;
+        pl_poly_engine_process(e, (const float* const*)pin, pout, 1, nb);
+        for (i = 0; i < nb; i++)
+            out[t + i] = outb[i];
+        t += nb;
+    }
+
+    onset = first_onset(out, total);
+    free(out);
+    pl_poly_engine_destroy(&e);
+    return onset;
+}
+
+static void test_r3(void)
+{
+    const int ffts[2] = { 4096, 1024 };
+    int k, ok = 1;
+    long onset[2];
+    char det[240];
+
+    printf("\n-- R3 Crossfade-Latenzkohaerenz --\n");
+
+    for (k = 0; k < 2; k++) {
+        onset[k] = engine_dry_onset(ffts[k]);
+        if (onset[k] < 0 || labs(onset[k] - (FRAME + ffts[k])) > 1)
+            ok = 0;
+    }
+
+    snprintf(det, sizeof(det),
+             "4096: onset=%ld (exp %d), 1024: onset=%ld (exp %d), diff<=1",
+             onset[0], FRAME + 4096, onset[1], FRAME + 1024);
+    check(ok, "R3 Dry/Wet je Engine-Latenz", det);
+}
+
+/* R4: Waehrend der Verarbeitung findet KEIN Build statt; der Build erfolgt
+ * ausschliesslich im Service-Aufruf (collect_garbage). */
+static void test_r4(void)
+{
+    PL_PolySwap* s = pl_poly_swap_create();
+    const int block = 128;
+    float phase = 0.0f;
+    float outb[512];
+    const float* pin[1];
+    float* pout[1];
+    unsigned b0, bAfterRender, bAfterService;
+    int i;
+    char det[240];
+
+    printf("\n-- R4 Kein Build im Callback --\n");
+
+    pl_poly_swap_prepare(s, SR, 1, block, 4096, 4, 8);
+    setup_musical(s, 8);
+    pl_poly_swap_set_enabled(s, 1);
+    pl_poly_swap_note_on(s, 57, 100);
+    while (phase < (float)(long)(0.2 * SR))
+        render_one_block(s, block, &phase, outb, pin, pout);
+
+    pl_poly_swap_reconfigure(s, 1024, 4);
+    pl_poly_swap_collect_garbage(s);   /* Build im Service (Message-Thread) */
+    b0 = pl_poly_swap_build_count(s);
+
+    /* Genug Verarbeitung fuer Priming + Fade + Steady-State. */
+    for (i = 0; i < 400; i++)
+        render_one_block(s, block, &phase, outb, pin, pout);
+    bAfterRender = pl_poly_swap_build_count(s);
+
+    /* Soll == Ist -> der Service baut nichts mehr. */
+    pl_poly_swap_collect_garbage(s);
+    bAfterService = pl_poly_swap_build_count(s);
+
+    snprintf(det, sizeof(det),
+             "builds vor=%u, nach 400 Callbacks=%u, nach Service=%u "
+             "(erwartet unveraendert)",
+             b0, bAfterRender, bAfterService);
+    check(bAfterRender == b0 && bAfterService == b0,
+          "R4 Build nur im Service", det);
+
+    pl_poly_swap_destroy(&s);
+}
+
+/* RT: Parameter-Set WAEHREND der Verarbeitung (wie der VST3-Wrapper, der den
+ * APVTS-Listener aus process() aufruft). reconfigure() und process() laufen in
+ * der geschuetzten Region: beide duerfen NICHT allokieren. Der Build
+ * (collect_garbage) laeuft bewusst AUSSERHALB der Region (Message-Thread). */
+static void test_rt_param_set(void)
+{
+    PL_PolySwap* s = pl_poly_swap_create();
+    const int block = 128;
+    float phase = 0.0f;
+    float outb[512];
+    const float* pin[1];
+    float* pout[1];
+    int i, viol;
+
+    if (!pl_rt_guard_mechanism_available()) {
+        printf("\n[INFO] RT-Param-Set: Guard inaktiv (PL_RT_CHECK=OFF) - "
+               "uebersprungen\n");
+        pl_poly_swap_destroy(&s);
+        return;
+    }
+
+    printf("\n-- RT Parameter-Set waehrend der Verarbeitung --\n");
+
+    pl_poly_swap_prepare(s, SR, 1, block, 4096, 4, 4);
+    setup_musical(s, 4);
+    pl_poly_swap_set_enabled(s, 1);
+    pl_poly_swap_note_on(s, 57, 100);
+
+    pl_rt_guard_reset();
+    for (i = 0; i < 300; i++) {
+        pl_rt_guard_enter("audio+param_set");
+        render_one_block(s, block, &phase, outb, pin, pout);
+        /* Parameter-Set mitten in der Verarbeitung (nur Atomwunsch). */
+        pl_poly_swap_reconfigure(s, (i & 1) ? 1024 : 4096, 4);
+        render_one_block(s, block, &phase, outb, pin, pout);
+        pl_rt_guard_exit();
+        /* Build/Freigabe im Message-Thread (darf allokieren). */
+        pl_poly_swap_collect_garbage(s);
+    }
+    viol = pl_rt_guard_violation_count();
+
+    {
+        char det[200];
+        snprintf(det, sizeof(det),
+                 "%d Verstoss/Verstoesse waehrend process()+reconfigure() "
+                 "(Mechanismus=%s)",
+                 viol, pl_rt_guard_mechanism_name());
+        check(viol == 0, "RT Parameter-Set waehrend Verarbeitung", det);
+    }
+
+    pl_poly_swap_destroy(&s);
+}
+
+/* ------------------------------------------------------------------ */
 /*                              main                                  */
 /* ------------------------------------------------------------------ */
 
@@ -423,6 +974,16 @@ int main(void)
     test_q4();
     test_q5();
     test_q6();
+    test_d1();
+    test_d2();
+    test_d3();
+    test_d4();
+    test_d5();
+    test_r1();
+    test_r2();
+    test_r3();
+    test_r4();
+    test_rt_param_set();
 
     printf("\n%s (%d Fehler)\n", (g_fail == 0) ? "ALLE PASS" : "FEHLER", g_fail);
     return (g_fail == 0) ? 0 : 1;

@@ -163,6 +163,10 @@ private:
        wird nie gemutet. S5b: der Poly-Pfad mischt in der Poly-Engine ueber
        ihre eigene PL_Mix-Instanz (kein gemeinsamer Gate-Block mehr). */
     PL_Mix* monoMix = nullptr;
+    /* Zuletzt auf den Mono-Dry-Tap angewandte, AKTIVE Codec-FFT. Der Dry-Tap
+       wird erst nach dem tatsaechlichen Codec-Swap (Message-Thread) auf die
+       neue Latenz gezogen - nie vorher. */
+    int monoCodecActiveFft = 0;
     int polySustained[128] = {};  /* durch CC64 gehalten */
     int polySounding = 0;         /* Anzahl klingender Tasten/Pedalnoten */
     int polySustainDown = 0;      /* CC64 >= 64 */

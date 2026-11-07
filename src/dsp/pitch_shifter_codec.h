@@ -299,6 +299,14 @@ int pitch_shifter_getNCHrequired(void* const hPS);
  */
 int pitch_shifter_getProcessingDelay(void* const hPS);
 
+/**
+ * Returns the FFT size of the AKTIVEN (bereits umgeschalteten) Engine.
+ * Wechselt erst mit `pitch_shifter_performSwap()` im Audio-Pfad, nicht schon
+ * beim Build der pending-Engine. Fuer die latenzrichtige Dry-Tap-Umstellung
+ * des Aufrufers (Message-Thread). 0, wenn noch keine Engine aktiv ist.
+ */
+int pitch_shifter_getActiveFFTSize(void* const hPS);
+
 
 #ifdef __cplusplus
 } /* extern "C" { */

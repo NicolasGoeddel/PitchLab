@@ -639,6 +639,88 @@ static int test_rt_guard(int lat)
 }
 
 /* ------------------------------------------------------------------ */
+/* R5: Mono-Pfad nach Codec-Swap deterministisch                     */
+/* ------------------------------------------------------------------ */
+/* Nach 4096 -> 1024: die AKTIVE Codec-FFT ist 1024, die gemeldete
+ * Codec-Latenz == pl_latency_samples(1024). Der Dry-Tap (frische PL_Mix mit
+ * dieser Latenz, dryWet=0) gibt den Eingang exakt latenzverzoegert aus. */
+static int test_r5(void)
+{
+    static float in[PL_T_N];
+    static float out0[PL_T_N];
+    static float out1[PL_T_N];
+    void* h = make_codec(1.0f);           /* 4096 aktiv */
+    PL_Mix* m;
+    int activeOld, activeNew, expected;
+    int pos, i, onset = -1;
+    int okLat, okDry, okActive;
+    char buf[240];
+
+    if (h == NULL)
+        return report("R5", 0, "Codec-Erzeugung fehlgeschlagen");
+
+    activeOld = pitch_shifter_getActiveFFTSize(h);
+    m = make_mix(pl_latency_samples(PL_T_FFT));
+    if (m == NULL) {
+        pitch_shifter_destroy(&h);
+        return report("R5", 0, "Mix-Erzeugung fehlgeschlagen");
+    }
+
+    /* Umschalten 4096 -> 1024 im Message-Thread, dann Codec-Fade abspielen. */
+    pitch_shifter_setFFTSizeOption(h, PITCH_SHIFTER_FFTSIZE_1024);
+    pitch_shifter_initCodec(h);
+    memset(in, 0, sizeof(in));
+    memset(out0, 0, sizeof(out0));
+    memset(out1, 0, sizeof(out1));
+    for (pos = 0; pos < PL_T_BLOCK * 32; pos += PL_T_BLOCK) {
+        int len = PL_T_BLOCK;
+        run_chain_block(h, m, in + pos, out0 + pos, out1 + pos, len, 1);
+    }
+    activeNew = pitch_shifter_getActiveFFTSize(h);
+    expected  = pl_latency_samples(activeNew);
+
+    okActive = (activeOld == 4096 && activeNew == 1024);
+    okLat    = (pitch_shifter_getProcessingDelay(h) == expected);
+
+    /* Dry-Tap mit der NEUEN Latenz: Impuls == Eingang, um expected verzoegert. */
+    pl_mix_destroy(&m);
+    m = make_mix(expected);
+    if (m == NULL) {
+        pitch_shifter_destroy(&h);
+        return report("R5", 0, "Mix-Erzeugung (neu) fehlgeschlagen");
+    }
+    pl_mix_set_dry_wet(m, 0.0f);
+    pl_mix_reset(m);
+
+    memset(in, 0, sizeof(in));
+    in[0] = 0.5f;                 /* unter Limiter-Ceiling -> lineare Dry-Probe */
+    memset(out0, 0, sizeof(out0));
+    memset(out1, 0, sizeof(out1));
+    for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK) {
+        int len = PL_T_BLOCK;
+        if (len > PL_T_N - pos)
+            len = PL_T_N - pos;
+        run_chain_block(h, m, in + pos, out0 + pos, out1 + pos, len, 1);
+    }
+    for (i = 0; i < expected; i++)
+        if (fabs((double)out0[i]) > 0.001)
+            onset = i;                    /* darf nicht vor expected liegen */
+    if (onset < 0)
+        onset = expected;                 /* kein Vorlaeufer -> korrekt */
+
+    okDry = (onset >= expected)
+            && (fabs((double)out0[expected] - 0.5) <= 1e-3);
+
+    snprintf(buf, sizeof(buf),
+             "alt=%d neu=%d codecLat=%d == %d, Dry-onset=%d (Ziel %d) Dry==1=%d",
+             activeOld, activeNew, pitch_shifter_getProcessingDelay(h),
+             expected, onset, expected, okDry);
+    pl_mix_destroy(&m);
+    pitch_shifter_destroy(&h);
+    return report("R5", okActive && okLat && okDry, buf);
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(void)
 {
@@ -655,6 +737,7 @@ int main(void)
     failures += test_t4();
     failures += test_t5(lat);
     failures += test_t6();
+    failures += test_r5();
     failures += test_rt_guard(lat);
 
     if (failures == 0)
