@@ -42,8 +42,12 @@
 #define N_MODES       ( 3 )
 #define N_CASES       ( N_FFT_OPTS * N_OVS_OPTS * N_MODES )
 
-/* Version der Golden-Datei. Bei Format-/Semantikaenderung erhoehen. */
-#define PL_BASELINE_FORMAT_VERSION ( 1 )
+/* Version der Golden-Datei. Bei Format-/Semantikaenderung erhoehen.
+ *
+ * Version 2 (WP-26/S5b): der Poly-Pfad folgt jetzt der User-FFT (vorher fest
+ * 4096). Die MIDI_POLY-Zeilen sind daher nicht mehr konstant 4224, sondern
+ * 128 + Matrix-FFT. */
+#define PL_BASELINE_FORMAT_VERSION ( 2 )
 
 /* Pfad der Golden-Datei; im CMake-Build absolut vorgegeben. Der Fallback
  * dient nur einem manuellen Compile ausserhalb von CMake. */
@@ -195,14 +199,16 @@ static int codec_reported(int fft, int osamp, int nCh)
 /*                     Poly-Pfad (MIDI_POLY)                          */
 /* ------------------------------------------------------------------ */
 
-/* Misst den Poly-Pfad. Die EFFEKTIVE FFT der Engine wird explizit gesetzt
- * (PL_POLY_FFT_SIZE/PL_POLY_OSAMP) und die gemeldete Latenz daraus gelesen -
- * nicht geraten. outFft/outReported liefern beides an den Aufrufer. */
-static long poly_onset(int nCh, const float** outL, long* outN, float** allocL,
+/* Misst den Poly-Pfad mit der Matrix-FFT/Oversampling (WP-26/S5b). Die Engine
+ * laeuft mit genau dieser Konfiguration; die gemeldete Latenz folgt daraus
+ * (pl_latency_samples(fft)) - nicht geraten. outFft/outReported liefern beides
+ * an den Aufrufer. */
+static long poly_onset(int fft, int osamp, int nCh, const float** outL,
+                       long* outN, float** allocL,
                        int* outFft, int* outReported)
 {
     PL_PolyEngine* e = pl_poly_engine_create();
-    long total = (long)PL_POLY_FFT_SIZE * 3 + 8192;
+    long total = (long)fft * 3 + 8192;
     float* L = (float*)calloc((size_t)total, sizeof(float));
     float* R = (float*)calloc((size_t)total, sizeof(float));
     float in0[MEAS_BLOCK], in1[MEAS_BLOCK];
@@ -210,15 +216,15 @@ static long poly_onset(int nCh, const float** outL, long* outN, float** allocL,
     long t = 0;
     long onset;
 
-    /* Effektive Poly-Konfiguration explizit benennen und setzen. */
-    pl_poly_engine_set_fft_size(e, PL_POLY_FFT_SIZE, PL_POLY_OSAMP);
+    /* Effektive Poly-Konfiguration = Matrix-FFT/Oversampling. */
+    pl_poly_engine_set_fft_size(e, fft, osamp);
     pl_poly_engine_prepare(e, SR, nCh, 512);
     pl_poly_engine_set_dry_wet(e, 1.0f);       /* wet-only */
     pl_poly_engine_set_max_voices(e, 1);       /* eine Note, deterministisch */
     /* Ohne Carrier-Stimme muss eine Note klingen, damit ein Impuls den
        Wet-Pfad durchlaeuft. Kein Detektor -> Faktor 1.0 -> Einsatz = Latenz. */
     pl_poly_engine_note_on(e, 57, 100);
-    *outFft      = PL_POLY_FFT_SIZE;
+    *outFft      = fft;
     *outReported = pl_poly_engine_get_latency(e);
 
     while (t < total) {
@@ -537,10 +543,10 @@ static int write_baseline(const char* path, const int* reported)
     fprintf(f, "# gemeldete Latenz ist kanalunabhaengig (identisch fuer 1 und 2\n");
     fprintf(f, "# Kanaele); eine Kanal-Dimension waere nur eine Duplizierung.\n");
     fprintf(f, "#\n");
-    fprintf(f, "# Hinweis MIDI_POLY: fft/ovs wirken im Poly-Pfad nicht auf die\n");
-    fprintf(f, "# gemeldete Latenz (Engine fest 4096/4); die Zeilen sind daher\n");
-    fprintf(f, "# identisch, bleiben aber aufgenommen, weil der Test diese\n");
-    fprintf(f, "# Kombinationen ausweist.\n");
+    fprintf(f, "# Hinweis MIDI_POLY: seit WP-26/S5b folgt der Poly-Pfad der\n");
+    fprintf(f, "# User-FFT/Oversampling; die gemeldete Latenz ist daher\n");
+    fprintf(f, "# 128 + Matrix-FFT und stimmt bei gleicher FFT/Oversampling mit\n");
+    fprintf(f, "# FREE/MIDI_MONO ueberein.\n");
     fprintf(f, "#\n");
     fprintf(f, "# Quelle der Werte: pitch_shifter_getProcessingDelay (FREE/MIDI_MONO)\n");
     fprintf(f, "# bzw. pl_poly_engine_get_latency (MIDI_POLY) - exakt wie im Test.\n");
@@ -697,22 +703,18 @@ int main(void)
                     char label[96];
 
                     if (mi == 2) {
-                        /* Poly-Engine: effektive FFT wird aus der tatsaechlich
-                         * konfigurierten Engine gelesen (PL_POLY_FFT_SIZE).
-                         * Die Matrix-Zeile wird fuer jede FFT-Option
-                         * ausgewiesen, obwohl die Engine aktuell fest mit
-                         * PL_POLY_FFT_SIZE laeuft (Anbindung der User-FFT:
-                         * WP-26). Die gemeldete Latenz MUSS daher aus der
-                         * effektiven Poly-FFT folgen, nicht aus dem
-                         * Matrix-fft. */
+                        /* Poly-Engine laeuft mit der Matrix-FFT/Oversampling
+                         * (WP-26/S5b). Die gemeldete Latenz folgt damit aus
+                         * pl_latency_samples(fft) - identisch zur Mono-Meldung
+                         * bei gleicher FFT/Oversampling. */
                         const float* tmpL;
                         long n;
                         float* aL;
                         double centroid;
                         int polyFft = 0;
                         int polyReported = 0;
-                        actual = poly_onset(ch, &tmpL, &n, &aL, &polyFft,
-                                            &polyReported);
+                        actual = poly_onset(fft, osamp, ch, &tmpL, &n, &aL,
+                                            &polyFft, &polyReported);
                         reported = polyReported;
                         centroid = energy_centroid(tmpL, n);
                         free(aL);

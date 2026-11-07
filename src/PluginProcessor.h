@@ -17,7 +17,8 @@
 
 #include "dsp/pitch_shifter_codec.h"
 #include "dsp/pl_poly_swap.h"
-#include "dsp/pl_output_gate.h"
+#include "dsp/pl_mix.h"
+#include "dsp/pl_latency.h"
 #include "analysis/pl_pitch_detect.h"
 #include "analysis/pl_reference_track.h"
 #include "midi/pl_midi_out.h"
@@ -155,11 +156,13 @@ private:
        MIDI_POLY; in FREE ohne Wirkung. */
     PL_Bend bend {};
 
-    /* Problem 2: Stummschaltung ohne gehaltene MIDI-Note (Fade 10 ms).
-       FREE bleibt immer offen; bei MIDI_MONO/POLY haengt "offen" davon ab,
-       ob eine Note klingt (inkl. Sustain-Pedal). */
-    PL_OutputGate* outGate = nullptr;
     int polyKeyDown[128]   = {};  /* Taste physisch gedrueckt */
+
+    /* WP-26: Dry/Wet-Mischung fuer den MONO-Pfad (FREE, REFERENCE,
+       MIDI_MONO). Latenzausgeglichener Dry-Anteil + Wet-Gate; das Original
+       wird nie gemutet. S5b: der Poly-Pfad mischt in der Poly-Engine ueber
+       ihre eigene PL_Mix-Instanz (kein gemeinsamer Gate-Block mehr). */
+    PL_Mix* monoMix = nullptr;
     int polySustained[128] = {};  /* durch CC64 gehalten */
     int polySounding = 0;         /* Anzahl klingender Tasten/Pedalnoten */
     int polySustainDown = 0;      /* CC64 >= 64 */

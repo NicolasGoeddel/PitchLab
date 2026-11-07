@@ -74,12 +74,17 @@
 /* Version der Golden-Datei. Bei Format-/Semantikaenderung erhoehen.
  *
  * Version 2 (WP-25): Die Carrier-Stimme und der Parameter `carrierLevel`
- * wurden entfernt. Damit entfaellt die Carrier-Pegel-Huellkurve im Szenario
- * (vormals `gate_carrier`, jetzt `gate_only`) und die Poly-Normalisierung
- * zaehlt nur noch klingende Noten. Die betroffenen Szenarien (poly_midi,
- * gate_only) liefern bewusst neue Werte; mono_unity/mono_seven bleiben
- * unveraendert. */
-#define PL_BASELINE_FORMAT_VERSION ( 2 )
+ * wurden entfernt.
+ *
+ * Version 3 (WP-26/S5b): Das Szenario `gate_only` (nur Output-Gate-Huellkurve)
+ * entfaellt und wird durch `mix_drywet` ersetzt: die ECHTE Kette aus
+ * Poly-Engine + interner PL_Mix-Instanz mit Dry/Wet-Wechseln (0 -> 100 ->
+ * 50 %) und Noten-Events. Damit laufen Dry-Ring, Wet-Gate und Limiter aus
+ * pl_mix durch den Golden-Vergleich. `poly_midi` behaelt seine Events, wird
+ * aber ebenfalls ueber PL_Mix gemischt (Gate aus dem Notenzustand). Die
+ * betroffenen Szenarien (poly_midi, mix_drywet) liefern bewusst neue Werte;
+ * mono_unity/mono_seven bleiben unveraendert. */
+#define PL_BASELINE_FORMAT_VERSION ( 3 )
 
 /* Pfad der Golden-Datei. Im CMake-Build absolut vorgegeben; der Fallback
  * dient nur einem manuellen Compile ausserhalb von CMake. */
@@ -107,7 +112,8 @@ enum {
     EV_NOTE_ON = 1,
     EV_NOTE_OFF,
     EV_BEND,
-    EV_GATE
+    EV_GATE,
+    EV_DRYWET
 };
 
 typedef struct {
@@ -137,13 +143,16 @@ static const Ev k_ev_poly[] = {
     { 2047, EV_NOTE_OFF, 72,   0 }
 };
 
-/* Gate: Stille (Gate zu), Note-Uebergang (Gate auf), erneute Stille und
- * Wieder-Einsatz. Nur die Output-Gate-Huellkurve laeuft. */
-static const Ev k_ev_gate[] = {
-    {    0, EV_GATE,          0, 0 },
-    {  256, EV_GATE,          1, 0 },
-    { 1024, EV_GATE,          0, 0 },
-    { 1280, EV_GATE,          1, 0 }
+/* Dry/Wet: echte Kette (Poly-Engine + PL_Mix). dryWet 0 -> 100 -> 50 %,
+ * waehrend Noten kommen und gehen. DryWet-Werte sind Prozent (0..100). */
+static const Ev k_ev_mix[] = {
+    {    0, EV_DRYWET,    0,   0 },   /* dryWet   0 % (nur Dry) */
+    {    0, EV_NOTE_ON,  69, 100 },
+    {  512, EV_DRYWET,  100,   0 },   /* dryWet 100 % (nur Wet) */
+    { 1024, EV_NOTE_ON,  72, 100 },
+    { 1280, EV_DRYWET,   50,   0 },   /* dryWet  50 % */
+    { 1792, EV_NOTE_OFF, 69,   0 },
+    { 2047, EV_NOTE_OFF, 72,   0 }
 };
 
 static const Scenario k_scenarios[] = {
@@ -151,8 +160,8 @@ static const Scenario k_scenarios[] = {
     { "mono_seven",   PL_RENDER_SEED_BASE + 1u, 220.0, NULL,       0 },
     { "poly_midi",    PL_RENDER_SEED_BASE + 2u, 220.0, k_ev_poly,
       (int)(sizeof(k_ev_poly) / sizeof(k_ev_poly[0])) },
-    { "gate_only",    PL_RENDER_SEED_BASE + 3u, 220.0, k_ev_gate,
-      (int)(sizeof(k_ev_gate) / sizeof(k_ev_gate[0])) }
+    { "mix_drywet",   PL_RENDER_SEED_BASE + 3u, 220.0, k_ev_mix,
+      (int)(sizeof(k_ev_mix) / sizeof(k_ev_mix[0])) }
 };
 
 #define PL_RENDER_NSCEN ( (int)(sizeof(k_scenarios) / sizeof(k_scenarios[0])) )
@@ -247,25 +256,30 @@ static int render_init(RenderState* st, int scenario)
         return render_init_codec(st, factor, 1);
     }
 
-    if (scenario == 2) {
+    /* scenario == 2 (poly_midi) und scenario == 3 (mix_drywet): Poly-Engine mit
+     * interner PL_Mix-Instanz (Dry/Wet/Gate/Limiter). */
+    {
         PL_PolyEngine* e = pl_poly_engine_create();
         if (e == NULL)
             return 0;
         pl_poly_engine_set_fft_size(e, PL_RENDER_FFT, PL_RENDER_OSAMP);
         pl_poly_engine_prepare(e, (double)PL_RENDER_SR, 1, 1024);
         pl_poly_engine_set_max_voices(e, 4);
-        pl_poly_engine_set_dry_wet(e, 1.0f);
         pl_poly_engine_set_reference(e, PL_POLY_REF_FOLLOW_INPUT);
         pl_poly_engine_set_a4(e, 440.0f);
         pl_poly_engine_set_detected_f0(e, 220.0f, 1);
         st->poly = e;
-        pl_bend_init(&st->bend, (double)PL_RENDER_SR);
-        pl_bend_set_range(&st->bend, 2);
+        if (scenario == 2) {
+            pl_poly_engine_set_dry_wet(e, 1.0f);
+            pl_bend_init(&st->bend, (double)PL_RENDER_SR);
+            pl_bend_set_range(&st->bend, 2);
+        } else {
+            /* mix_drywet startet trocken; Reset snappt die Wet-Glaettung. */
+            pl_poly_engine_set_dry_wet(e, 0.0f);
+            pl_poly_engine_reset(e);
+        }
         return 1;
     }
-
-    /* scenario == 3: Gate ueber den Mono-Codec. Gate startet zu. */
-    return render_init_codec(st, 1.0f, 0);
 }
 
 static void render_free(RenderState* st)
@@ -296,6 +310,11 @@ static void render_event(RenderState* st, const Ev* ev)
             if (st->gate != NULL)
                 pl_output_gate_set_open(st->gate, ev->a);
             break;
+        case EV_DRYWET:
+            if (st->poly != NULL)
+                pl_poly_engine_set_dry_wet(st->poly,
+                                           (float)ev->a / 100.0f);
+            break;
         default:
             break;
     }
@@ -310,21 +329,18 @@ static void render_process(RenderState* st, const float* in, float* out, int n)
     pin[0] = in;
     pout[0] = out;
 
-    if (st->scenario == 2) {
-        pl_bend_advance(&st->bend, n);
-        pl_poly_engine_set_pitch_offset_semitones(st->poly,
-                                                  pl_bend_get_semis(&st->bend));
+    if (st->poly != NULL) {
+        if (st->scenario == 2) {
+            pl_bend_advance(&st->bend, n);
+            pl_poly_engine_set_pitch_offset_semitones(st->poly,
+                                                      pl_bend_get_semis(&st->bend));
+        }
+        /* Poly-Engine mischt Dry/Wet/Gate/Limiter ueber ihre PL_Mix-Instanz. */
         pl_poly_engine_process(st->poly, (const float* const*)pin, pout, 1, n);
         return;
     }
 
     pitch_shifter_process(st->codec, pin, pout, 1, 1, n);
-
-    if (st->scenario == 3) {
-        int i;
-        for (i = 0; i < n; i++)
-            out[i] *= pl_output_gate_next(st->gate);
-    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -474,8 +490,8 @@ static int render_write_baseline(const char* path,
     fprintf(f, "# Szenarien:\n");
     fprintf(f, "#   mono_unity   - Mono/FREE, Faktor 1.0 (Codec-Basispfad)\n");
     fprintf(f, "#   mono_seven   - Mono/FREE, +7 Halbtoene (2^(7/12))\n");
-    fprintf(f, "#   poly_midi    - Poly/MIDI, Noten- und Bend-Events\n");
-    fprintf(f, "#   gate_only    - Gate mit Stille-/Note-Uebergaengen (kein Carrier)\n");
+    fprintf(f, "#   poly_midi    - Poly/MIDI, Noten- und Bend-Events (ueber PL_Mix)\n");
+    fprintf(f, "#   mix_drywet   - Poly-Engine + PL_Mix, dryWet 0/100/50 mit Noten\n");
     fprintf(f, "#\n");
     fprintf(f, "# Bloecke: 1/64/512/1024. Die ersten Samples liegen wegen der\n");
     fprintf(f, "# Latenz (FRAME+FFT=1152) noch im Einschwingen; N=2048 haelt die\n");

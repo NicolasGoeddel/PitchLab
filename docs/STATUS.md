@@ -2001,9 +2001,10 @@ und die Generierung folgen mit WP-21/WP-32)
 
 ---
 
-## Meilenstein M2.5 — Latenz-Hoheit (WP-23 / S2)  🚧
+## Meilenstein M2.5 — Latenz-Hoheit (WP-23 / S2)  ✅️
 
-**Datum:** 2026-11-07 · **Status:** 🚧 (Formel und Meldestelle vereinheitlicht; „Poly == Mono bei gleicher User-FFT“ erst mit WP-26)
+**Datum:** 2026-11-07 · **Status:** ✅️ (Formel und Meldestelle vereinheitlicht;
+„Poly == Mono bei gleicher User-FFT“ mit WP-26/S5b erfüllt)
 
 ### S2-Ergebnis (WP-23 Latenz-Hoheit)
 - **Neue zentrale Quelle** [`src/dsp/pl_latency.{h,c}`](../src/dsp/pl_latency.h):
@@ -2191,3 +2192,178 @@ Zuordnung in `params_contract_test.c`. `docs/`: historische Hinweise
 (PARAMETERS/SIGNAL_PATHS) und die zeitpunktbezogenen Dokumente
 `ARCHITECTURE_REVIEW.md`, `RELEASE.md`, `standalone_pitch_plugin_spec.md`
 (Review-/Release-/Spezifikationsstand vor WP-25). Kein aktiver Code-Rest.
+
+## Meilenstein M2.5 — `pl_mix`-Verdrahtung Mono-Pfad (WP-26 / S5a)  🚧
+
+**Datum:** 2026-11-07 · **Status:** 🚧 (S5a erledigt: FREE/REFERENCE/MIDI_MONO;
+MIDI_POLY folgt in S5b)
+
+### S5a-Ergebnis (WP-26 Teil)
+`pl_mix` ist im **Mono-Pfad** verdrahtet; der Poly-Pfad bleibt unverändert
+(S5b). Gesetzte Semantik: `dryWet` 0 = nur Dry, 100 = nur Wet; das Original
+wird nie gemutet und kommt latenzausgeglichen 1:1 auf beiden Kanälen; das Gate
+betrifft nur den Wet-Anteil (FREE immer offen, REFERENCE = voiced,
+MIDI_MONO/POLY = Note gehalten inkl. Sustain).
+
+- **Instanz:** `PL_Mix* monoMix` in
+  [`PluginProcessor`](../src/PluginProcessor.h) (Member, `pl_mix_create` im
+  Konstruktor, `pl_mix_destroy` im Destruktor). `pl_mix_prepare(...,
+  pl_latency_samples(currentFftSize()))` in `prepareToPlay`; nach dem finalen
+  RESYNC einmal `pl_mix_reset()` (kein Start-Glide).
+- **dryWet:** In `applyParameter(PL_PARAM_DRY_WET, ...)` zusätzlich
+  `pl_mix_set_dry_wet(monoMix, value*0.01)`; der Fall läuft für LIVE **und**
+  RESYNC (beide über `applyParameter`/`applyAllParameters`), daher ohne
+  separaten Duplikat-Pfad.
+- **Latenz:** Bei FFT-Wechsel `pl_mix_set_latency(monoMix,
+  pl_latency_samples(currentFftSize()))` — **nur** im Reconfigure-Pfad
+  (`requestPolyReconfigure`, Message-Thread). Der Audio-Thread blendet den Tap
+  weich um.
+- **Audio-Block (Mono-Zweig), pro Segment:** `gateOpen =
+  pl_mix_gate_target(pitchSourceMode.load(), lastDetVoiced, noteHeld)`; Codec
+  verarbeitet wie bisher in-place in den Ausgang (= Wet-Scratch); dann pro
+  Sample `pl_mix_tick(gateOpen)`, `pl_mix_push(dry aus monoScratch)`,
+  `out[ch] = pl_mix_mix_ch(ch, wet)`. **Dry-Quelle ist `input_1` vor dem Codec**
+  (die vorallokierte `monoScratch`-Kopie), nicht der Codec-Ausgang.
+- **Alter Gate-Block:** Der gemeinsame `PL_OutputGate`-Block nach dem Codec
+  wirkt nur noch im **Poly-Zweig** (`if (polyMode && outGate != nullptr)`).
+
+### Bewusster Zwischenzustand MIDI_POLY
+In **MIDI_POLY** läuft bis S5b weiterhin der alte Gate-/Mischpfad: der
+**Dry-Anteil ist dort noch gegated**, und `dryWet` wirkt erst nach dem
+Poly-Umbau. Das ist gewollt und in ROADMAP (WP-26) dokumentiert.
+
+### Neuer Test `mono_chain` (ohne JUCE)
+[`tests/mono_chain_test.c`](../tests/mono_chain_test.c) baut die Mono-Kette
+(Codec + `PL_Mix`, in-place auf Kanal 0, Dry aus separater Kopie) nach.
+FFT 4096 ⇒ Latenz 4224. Messwerte (Release und ASan/UBSan identisch):
+
+| Fall | Ergebnis |
+|---|---|
+| T0 Kettenlatenz | `pl_latency_samples(4096)=4224` == Codec-Delay **4224** |
+| T1 `dryWet=0`, 4 Quellmodi | Dry == Eingang (verzögert), beide Kanäle gleich, maxErr **0.000e+00** (≤1e-6) — **Dry nie gemutet** |
+| T2 `dryWet=1`, Gate offen | Ausgang == Codec-Wet (Referenzlauf), maxErr **0.000e+00**, WetRMS 0.1702 |
+| T3 `dryWet=0.5`, Gate zu | == 0,5 × Dry, maxErr **0.000e+00**, RMS 0.1447 (>0) |
+| T4 `dryWet` 0→1→0 | maxDelta 4.807e-03, RMS 1.267e-01, ratio **0.0379** (<0.5, klickfrei) |
+| T5 In-Place `in[0]==out[0]` | Dry == Eingang, maxErr **0.000e+00** |
+| T6 `pl_mix_gate_target` | 8 Fälle / 4 Quellmodi, 0 Abweichungen |
+| RT-Guard | 0 Verstöße im Audio-Pfad (GNU ld `--wrap`, Mechanismus aktiv) |
+
+ctest-Eintrag `mono_chain` (Label `core`) in
+[`tests/CMakeLists.txt`](../tests/CMakeLists.txt).
+
+### Verifikation
+- `make`, `make debug`: OK (VST3/LV2/Standalone).
+- `make test`: **32/32 ctest PASS** (~14 s), inkl. neuem `mono_chain`.
+- `ab_null`: **bit-identisch** (Faktor 0.5/1.0/1.7/2.0, max|A−B|=0).
+- `latency_matrix`: **unverändert** (Baseline grün; Mono 4224 bei Default-FFT).
+- `offline_render`: **keine Regenerierung**; `mono_unity`/`mono_seven` bestehen
+  unverändert (reine Codec-Szenarien ohne Prozessor-Gate).
+- `params_contract`: **18** Parameter; `ui_param_coverage`/Doku-Generator grün.
+- `ctest -L core` und `scripts/ci.sh --fast --no-sanitizers`: grün.
+- RT-Guard: `rt_guard` und `load_profile` grün; im `mono_chain`-Durchlauf
+  **0 Allokationen** im Audio-Pfad (Trap aktiv, nicht nur behauptet).
+- ASan/UBSan (Debug, `PL_RT_CHECK=OFF`) für `mono_chain`: **clean**.
+- Keine Referenzdatei geändert (`git status -- tests/baseline/` leer).
+
+## Meilenstein M2.5 — `pl_mix`-Verdrahtung Poly-Pfad (WP-26 / S5b)  ✅️
+
+**Datum:** 2026-11-07 · **Status:** ✅️ (WP-26 abgeschlossen; FREE, REFERENCE,
+MIDI_MONO und MIDI_POLY nutzen nun dieselbe Mischung)
+
+### S5b-Ergebnis (WP-26 Teil B)
+- **`PL_Mix` in der Poly-Engine:** [`src/dsp/pl_poly_engine.c`](../src/dsp/pl_poly_engine.c)
+  hält jetzt eine `PL_Mix*`-Instanz. Die frühere engine-eigene Dry/Wet-Mischung,
+  der Dry-Ring und der Peak-Limiter sind entfernt; der Sample-Loop ruft
+  `pl_mix_push(raw[0])` → `pl_mix_tick(gateOpen)` → `pl_mix_mix_ch(ch, wet)`
+  auf. `pl_poly_engine_set_dry_wet()` bleibt als API und delegiert an
+  `pl_mix_set_dry_wet()`. Dry-Quelle ist der **Rohwert-Snapshot aus S1**
+  (`raw[0]`, nicht der Ausgang), die Latenz kommt aus `pl_latency_samples(fft)`.
+- **Wet-Gate aus dem Notenzustand:** `gateOpen = (pl_voice_pool_active_count >
+  0)`. Das Gate ist offen, solange eine Stimme klingt/gehalten wird (ACTIVE/
+  RELEASING/STEALING), sonst zu; es wirkt nur auf den Wet-Anteil. Keine neue
+  öffentliche API nötig. Der Prozessor wendet **keinen** zusätzlichen Gate-Block
+  mehr auf den Poly-Ausgang an (der alte `PL_OutputGate`-Pfad ist entfernt).
+- **FFT/Oversampling aus den Parametern:** Der Reconfigure-Pfad
+  (`applyParameter` → `requestPolyReconfigure` → `pl_poly_swap_reconfigure` →
+  `build_engine` → `pl_poly_engine_set_fft_size`/`pl_voice_pool_set_engine_config`)
+  verwendet `currentFftSize()`/`currentOsamp()`. `PL_POLY_FFT_SIZE`/`PL_POLY_OSAMP`
+  sind nur noch Fallback für nicht initialisierte Zustände. Allokation nur im
+  Message-Thread; der Audio-Thread sieht nur Priming + Crossfade.
+- **Latenz:** Die Poly-`PL_Mix` erhält `pl_latency_samples(aktive FFT)` über
+  `pl_mix_prepare`/`pl_mix_set_latency`. Damit meldet Poly bei gleicher
+  FFT/Oversampling dieselbe Latenz wie Mono.
+- **Prozessor:** Der gemeinsame Gate-/Ausgangsblock im Poly-Zweig ist entfernt;
+  `dryWet` wird zentral in `applyParameter` an `monoMix` **und** Poly-Swap/Engine
+  verteilt. Kein `getRawParameterValue` im Audio-Thread.
+
+### Speicherschätzung je FFT (8 Stimmen pro Engine; Lazy-Allokation = F8/Backlog)
+Näherung aus P8.3: ≈ 15,5·FFT·nCh·4 Byte/Stimme; 8 Stimmen ⇒ pro Engine
+(Dezimal-MB). Während eines Swaps existieren kurzzeitig zwei Engines.
+
+| FFT | Engine mono (nCh=1) | Engine stereo (nCh=2) | Swap-Peak stereo (2 Engines) |
+|---:|---:|---:|---:|
+| 1024 | ≈ 0,51 MB | ≈ 1,02 MB | ≈ 2,03 MB |
+| 2048 | ≈ 1,02 MB | ≈ 2,03 MB | ≈ 4,06 MB |
+| 4096 | ≈ 2,03 MB | ≈ 4,06 MB | ≈ 8,13 MB |
+| 8192 | ≈ 4,06 MB | ≈ 8,13 MB | ≈ 16,25 MB |
+
+Zusätzlich der Historie-Ring (`PL_SWAP_HIST_LEN = 2·128 + 8192` Floats je Kanal,
+stereo ≈ 66 KiB). `pl_poly_swap_collect_garbage` gibt die ausgemusterte Engine
+zuverlässig frei (Q6, ASan ohne Leck). Die Allokationsstrategie bleibt in
+diesem Schritt unverändert (Lazy-Allokation ist F8/Backlog).
+
+### Tests (verbindlich, Ist-Werte)
+| Test | Ergebnis | Messwert |
+|---|---|---|
+| P-Poly-Dry | **PASS** | dryWet=0, keine Note: maxErr **0.000e+00**, L/R-Diff **0.000e+00**, lat 4224 (Dry nie gemutet) |
+| P-Poly-Wet A | **PASS** | dryWet=1, Note gehalten: RMS **0.3533** (>0.01) |
+| P-Poly-Wet B | **PASS** | dryWet=0.5, keine Note: out == 0.5·Dry, maxErr **0.000e+00**, Wet 0 |
+| P-FFT | **PASS** | Wet 1024 vs 8192 (aligned): diffRMS **0.0582** (>1e-3); rep **1152/8320** == pl_latency_samples |
+| P-OSAMP | **PASS** | FFT 4096, osamp 4 vs 8: diffRMS **0.03169 → „wirkt“**; Latenz gleich; finit |
+| G1 Modusgleichheit | **PASS** | latency_matrix: Poly == Mono je FFT (1152/2176/4224/8320) |
+| In-Place (X7) | **PASS** | lagL=**4224**, lagR=**4224**, rmsDiff **0**, finit |
+| Voice-Pool-Lebensdauer (Q6) | **PASS** | 6× 8192↔1024 + collect_garbage: FFT/Latenz korrekt, Note 57 erhalten, ASan ohne Leck |
+
+### `latency_matrix` — neue Werte (MIDI_POLY folgt jetzt der User-FFT)
+| FFT | osamp | FREE | MIDI_MONO | MIDI_POLY (vorher → nachher) |
+|---:|---:|---:|---:|---:|
+| 1024 | 4/8 | 1152 | 1152 | 4224 → **1152** |
+| 2048 | 4/8 | 2176 | 2176 | 4224 → **2176** |
+| 4096 | 4/8 | 4224 | 4224 | 4224 → **4224** |
+| 8192 | 4/8 | 8320 | 8320 | 4224 → **8320** |
+
+`reported == actual == pl_latency_samples(fft)` für alle 48 Matrix-Zeilen
+(diff 0); Poly-Centroid liegt durch den Dekorrelations-Allpass ~+1 Sample über
+dem Einsatz. Golden-Datei auf Formatversion **2** neu erzeugt (byte-identisch
+bei zweimaliger Regenerierung).
+
+### `offline_render` — Umfang des Golden-Diffs (Formatversion 3)
+- Szenario `gate_only` (nur Output-Gate-Hüllkurve) → **`mix_drywet`**: echte
+  Kette Poly-Engine + interne `PL_Mix`, Event-Satz mit `dryWet` 0 → 100 → 50 %
+  und Noten. Nur die betroffenen Szenarien ändern sich:
+  - `mono_unity`, `mono_seven`: **unverändert** (reine Codec-Pfade),
+  - `poly_midi`: neue Werte (jetzt über `PL_Mix` gemischt),
+  - `mix_drywet` (vormals `gate_only`): neue Werte.
+- 8344 Zeilen; zwei Regenerierungsläufe **byte-identisch**; Golden-Vergleich PASS.
+
+### Verifikation (verbindlich)
+- `make` (Release) und `make debug`: **OK** (VST3, LV2, Standalone).
+- `make test`: **32/32 ctest PASS** (~15,3 s); `ctest -L core`: **32/32 PASS**;
+  `scripts/ci.sh --fast`: **Exit 0** (16 s).
+- `ab_null`: **bit-identisch** (`max|A−B| = 0` bei Faktor 0,50/1,00/1,70/2,00).
+- `latency_matrix`: alle L1/L2/L3 **PASS**; neue Werte s. o.
+- `params_contract` **18**; `ui_param_coverage`, `parameters_doc_up_to_date` grün;
+  `vst3_param_probe`: **Parameter total 19**, **davon MIDI CC 0** (unverändert).
+- RT-Guard (`rt_guard`, `load_profile`, `mix`, `mono_chain`): **grün**.
+- ASan/UBSan (Debug, `PL_RT_CHECK=OFF`) für `poly`, `poly_reinit`, `mixer`,
+  `mix`, `mono_chain`, `offline_render`: **clean** (keine Leck-/UB-Meldung).
+- **Prüfschärfe:** Gate temporär auch auf den Dry-Zweig angewandt ⇒
+  **P-Poly-Dry FAIL** (maxErr **0.5**), P-Poly-Wet B ebenfalls FAIL; nach dem
+  Zurücksetzen wieder **ALLE PASS**.
+
+### Statusentscheidung
+- **WP-23 (Latenz-Hoheit): ✅️** — Poly == Mono bei gleicher FFT/Oversampling
+  (Latenzmatrix diff 0), eine Formel (`pl_latency_samples`), eine Meldestelle.
+- **WP-26 (Verdrahtung `pl_mix`): ✅️** — `dryWet` wirkt in allen vier Modi,
+  Dry 1:1 mit Latenzausgleich und nie gemutet, Festpreis-Wet-Gate aus dem
+  Notenzustand; Poly-Latenz folgt der User-FFT.

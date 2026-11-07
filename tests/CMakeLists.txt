@@ -551,6 +551,15 @@ pl_add_rt_guard(pl_mix_test)
 add_test(NAME mix COMMAND pl_mix_test)
 
 # ---------------------------------------------------------------------------
+# WP-26 (S5a): Mono-Kette (Codec + PL_Mix) ohne JUCE. Prueft Dry nie gemutet,
+# Dry/Wet, Gate je Quellmodus, Klickfreiheit, In-Place und RT-Guard.
+# ---------------------------------------------------------------------------
+add_executable(pl_mono_chain_test mono_chain_test.c)
+target_link_libraries(pl_mono_chain_test PRIVATE pl_dsp m)
+pl_add_rt_guard(pl_mono_chain_test)
+add_test(NAME mono_chain COMMAND pl_mono_chain_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-

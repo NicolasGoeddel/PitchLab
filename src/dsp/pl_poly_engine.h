@@ -2,8 +2,11 @@
  * PitchLab - Poly-Engine (Meilenstein P6, Polyphonie/Harmonisierung)
  *
  * Ebene ueber dem Voice-Pool: gemeinsamer 128-Sample-FIFO/Hop, Note->Faktor,
- * Gain-Management (voiceMix), deterministische Dekorrelation, Peak-Limiter
- * (-0.3 dBFS) und Dry/Wet.
+ * Gain-Management (voiceMix) und deterministische Dekorrelation. Die
+ * Dry/Wet-Mischung inkl. Dry-Ring, Wet-Gate und Peak-Limiter liegt seit
+ * WP-26/S5b in einer internen PL_Mix-Instanz; das Wet-Gate wird aus dem
+ * Notenzustand des Voice-Pools abgeleitet (offen, solange eine Note klingt /
+ * gehalten wird). Der Dry-Anteil wird nie gemutet.
  *
  * Reines C, ohne JUCE/SAF. Keine Allokation/Locks/Logs im Audio-Pfad.
  */

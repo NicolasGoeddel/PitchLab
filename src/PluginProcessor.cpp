@@ -158,7 +158,7 @@ PluginProcessor::PluginProcessor()
     midiDelay = pl_midi_delay_create(2048);
     resolver  = pl_factor_resolver_create();
     polySwap  = pl_poly_swap_create();
-    outGate   = pl_output_gate_create();
+    monoMix   = pl_mix_create();
 
     /* Feature 3: Bend-Glaettung initialisieren (echte Rate folgt in prepare). */
     pl_bend_init(&bend, 48000.0);
@@ -193,8 +193,8 @@ PluginProcessor::~PluginProcessor()
     pl_factor_resolver_destroy(&resolver);
     if (polySwap != nullptr)
         pl_poly_swap_destroy(&polySwap);
-    if (outGate != nullptr)
-        pl_output_gate_destroy(&outGate);
+    if (monoMix != nullptr)
+        pl_mix_destroy(&monoMix);
 
     pitch_shifter_destroy(&hPS);
     hPS = nullptr;
@@ -362,6 +362,10 @@ void PluginProcessor::applyParameter(PL_ParamId id, float value, PL_ParamApplyMo
     case PL_PARAM_DRY_WET:
         if (polySwap != nullptr)
             pl_poly_swap_set_dry_wet(polySwap, value * 0.01f);
+        /* S5a/WP-26: auch den Mono-Pfad mischen. Gilt fuer LIVE und RESYNC
+           (beide laufen ueber applyParameter); thread-safe, nur atomares Ziel. */
+        if (monoMix != nullptr)
+            pl_mix_set_dry_wet(monoMix, value * 0.01f);
         break;
 
     case PL_PARAM_SPREAD:
@@ -451,6 +455,13 @@ void PluginProcessor::requestPolyReconfigure()
        Latenz (FRAME + FFT) sofort. Der eigentliche Austausch erfolgt atomar
        im Audio-Thread mit Crossfade. */
     pl_poly_swap_reconfigure(polySwap, currentFftSize(), currentOsamp());
+
+    /* S5a/WP-26: Mono-Dry-Tap bei FFT-Wechsel nachziehen. NUR hier im
+       Message-Thread (Reconfigure-Pfad); der Audio-Thread blendet den Tap
+       weich um. Oversampling aendert die Latenz nicht -> kein Fade. */
+    if (monoMix != nullptr)
+        pl_mix_set_latency(monoMix, pl_latency_samples(currentFftSize()));
+
     syncLatencyToHost();
 }
 
@@ -491,6 +502,13 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     if (refScratch.size() < (size_t)juce::jmax(samplesPerBlock, 1024))
         refScratch.assign((size_t)juce::jmax(samplesPerBlock, 1024), 0.0f);
 
+    /* S5a/WP-26: Mono-Mix (Dry-Ring/Wet-Gate/Limiter). Latenz kommt aus der
+       zentralen Quelle pl_latency_samples(currentFftSize()) = FRAME + FFT. */
+    if (monoMix != nullptr)
+        pl_mix_prepare(monoMix, sampleRate, tunedChannels,
+                       juce::jmax(samplesPerBlock, 1024),
+                       pl_latency_samples(currentFftSize()));
+
     if (midiOut != nullptr) {
         /* Panik vor Neuinitialisierung: der naechste processBlock sendet ein
            All-Notes-Off + Bend-Reset (direkt, nicht ueber den Delay-Ring). Die
@@ -504,12 +522,8 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     wasPlaying = 0;
     wasBypassed = 0;
 
-    /* Problem 2: Output-Gate + Noten-Tracking initialisieren. FREE startet
-       offen (bit-identisch); die MIDI-Modi starten stumm bis zur ersten Note. */
-    if (outGate != nullptr) {
-        pl_output_gate_prepare(outGate, sampleRate);
-        pl_output_gate_reset(outGate, pitchSourceMode.load() == PL_SRC_FREE);
-    }
+    /* Noten-Tracking initialisieren. Die Stummschaltung liegt jetzt in pl_mix
+       (Mono-Pfad) bzw. in der Poly-Engine (Wet-Gate); FREE ist immer offen. */
     for (int n = 0; n < 128; ++n) {
         polyKeyDown[n]   = 0;
         polySustained[n] = 0;
@@ -544,6 +558,12 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
        anwenden (idempotent), damit Poly-Mix und Ziel-Faktor stimmen. */
     applyAllParameters(PL_ParamApplyMode::RESYNC);
     pitch_shifter_refreshParams(hPS);
+
+    /* Mono-Mix nach dem Setzen von dryWet einmal zuruecksetzen: klemmt den
+       geglaetteten Wet-Koeffizienten auf den Zielwert (kein Start-Glide) und
+       leert den Dry-Ring. */
+    if (monoMix != nullptr)
+        pl_mix_reset(monoMix);
 
     absSample = 0;
     uiMidiNote.store(-1);
@@ -993,6 +1013,19 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         float* segIn[2]  = { nullptr, nullptr };
         float* segOut[2] = { nullptr, nullptr };
 
+        /* S5a/WP-26: Wet-Gate-Ziel aus dem Block-Snapshot. FREE immer offen,
+           REFERENCE = voiced (Detektion von input_1), MIDI_MONO = gehaltene
+           Note (inkl. Sustain, siehe Resolver). Kein String-Lookup. */
+        auto monoGate = [&]() -> int {
+            const int src = pitchSourceMode.load();
+            int noteHeld = 0;
+            if (src == PL_SRC_MIDI_MONO)
+                noteHeld = (resolver != nullptr
+                            && pl_factor_resolver_getActiveNote(resolver) >= 0)
+                               ? 1 : 0;
+            return pl_mix_gate_target(src, lastDetVoiced, noteHeld);
+        };
+
         auto runSeg = [&](int pos, int len) {
             if (len <= 0 || data[0] == nullptr)
                 return;
@@ -1000,8 +1033,28 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 segIn[ch]  = data[0] + pos;   /* nur input_1 */
                 segOut[ch] = data[ch] + pos;
             }
+            /* Codec verarbeitet wie bisher (in-place auf Kanal 0) in den
+               Ausgang = Wet-Scratch. */
             pitch_shifter_process(hPS,
                 (const float* const*)segIn, segOut, nSeg, nOut, len);
+
+            /* Danach Dry/Wet-Mischung pro Sample. Dry-Quelle ist das
+               EINGANGSSIGNAL aus monoScratch (Kopie von input_1 VOR dem Codec),
+               nicht der Codec-Ausgang. Das Gate wirkt ausschliesslich auf den
+               Wet-Anteil; der Dry-Anteil kommt latenzausgeglichen 1:1 durch. */
+            if (monoMix != nullptr
+                && (int)monoScratch.size() >= pos + len) {
+                const int gateOpen = monoGate();
+                const float* dry = monoScratch.data();
+                for (int i = 0; i < len; ++i) {
+                    const int s = pos + i;
+                    pl_mix_tick(monoMix, gateOpen);
+                    pl_mix_push(monoMix, dry[s]);   /* Dry VOR der Ausgabe */
+                    for (int ch = 0; ch < totalOut; ++ch)
+                        if (data[ch] != nullptr)
+                            data[ch][s] = pl_mix_mix_ch(monoMix, ch, data[ch][s]);
+                }
+            }
         };
 
         /* Kombinierter Ziel-Faktor im Monopfad: Noten-Faktor aus dem Resolver
@@ -1075,29 +1128,14 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         }
     }
 
-    /* ---- Problem 2: Stummschaltung ohne gehaltene MIDI-Note --------------
-       FREE bleibt immer hoerbar. In MIDI_MONO/MIDI_POLY wird die Ausgabe
-       stumm geschaltet, solange keine Note klingt (inkl. Sustain-Pedal).
-       Multiplikation mit einem linearen 10-ms-Fade (klickfrei, ohne
-       Aenderung der Latenz). */
-    if (outGate != nullptr) {
-        int gateOpen;
-        if (pitchSourceMode.load() == PL_SRC_FREE
-            || pitchSourceMode.load() == PL_SRC_REFERENCE)
-            gateOpen = 1;   /* FREE und REFERENCE bleiben immer hoerbar */
-        else if (polyMode)
-            gateOpen = (polySounding > 0);
-        else
-            gateOpen = (resolver != nullptr)
-                && (pl_factor_resolver_getActiveNote(resolver) >= 0);
-        pl_output_gate_set_open(outGate, gateOpen);
-
-        for (int s = 0; s < nSamples; ++s) {
-            const float g = pl_output_gate_next(outGate);
-            for (int ch = 0; ch < totalOut; ++ch)
-                buffer.getWritePointer(ch)[s] *= g;
-        }
-    }
+    /* ---- S5b/WP-26: kein gemeinsamer Gate-/Ausgangsblock mehr -----------
+       Die Mischung liegt jetzt in allen vier Modi in pl_mix: im Mono-Pfad im
+       Prozessor (Codec + pl_mix), im Poly-Pfad direkt in der Poly-Engine
+       (pl_poly_engine_process -> PL_Mix). Das Wet-Gate wird dort aus dem
+       Notenzustand des Voice-Pools abgeleitet (offen, solange eine Note
+       klingt/gehalten wird); der Dry-Anteil wird nie gemutet. Ein zusaetzlicher
+       Gate-Block auf den Poly-Ausgang wuerde das Ergebnis doppelt daempfen und
+       ist daher entfernt. */
 
     /* Eingehendes MIDI wird konsumiert und NICHT durchgeschleift: das
        verhindert eine MIDI-Rueckkopplungsschleife im Host (der MIDI-Out

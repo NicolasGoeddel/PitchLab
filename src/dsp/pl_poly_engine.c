@@ -12,6 +12,7 @@
 #include "pl_poly_engine.h"
 #include "sparta_pitch_shift.h"
 #include "pl_latency.h"
+#include "pl_mix.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -63,15 +64,11 @@ struct PL_PolyEngine {
     float  wetRmsSlow;
     float  agcCoef;
 
-    /* Peak-Limiter (instant attack, ~50 ms release) */
-    float  limThresh;
-    float  limGain[PL_MAX_CHANNELS];
-    float  limRelCoef;
-
-    /* Dry-Verzoegerung (auf Plugin-Latenz ausgerichtet) */
-    float* dryBuf[PL_MAX_CHANNELS];
-    int    dryLen;
-    int    dryPos;
+    /* Dry/Wet-Mischung, Dry-Ring, Wet-Gate und Limiter (WP-26/S5b): eine
+     * PL_Mix-Instanz ersetzt die frueher hier eingebaute Mischung und den
+     * Peak-Limiter. Sie wird ausschliesslich im Sample-Pfad verwendet (keine
+     * Allokation im Audio-Thread; Allokation nur in create/prepare). */
+    PL_Mix* mix;
 
     /* Diagnose */
     float  lastWetRms;
@@ -91,14 +88,6 @@ static int poly_latency(const PL_PolyEngine* eng)
 {
     int fft = (eng != NULL && eng->fftSize > 0) ? eng->fftSize : PL_POLY_FFT_SIZE;
     return pl_latency_samples(fft);
-}
-
-/* Fuer die Dry-Ring-Dimensionierung identisch zur gemeldeten Latenz: eine
- * phasenrichtige Dry/Wet-Mischung erfordert, dass der Dry-Pfad exakt die
- * tatsaechliche Wet-Gruppenlaufzeit verzoegert (kein Kammfilter). */
-static int poly_actual_latency(const PL_PolyEngine* eng)
-{
-    return poly_latency(eng);
 }
 
 /* Note -> Pitch-Faktor gemaess pitchReference (Spezifikation G.2). */
@@ -229,7 +218,6 @@ static void refresh_pans(PL_PolyEngine* eng, int nV)
 PL_PolyEngine* pl_poly_engine_create(void)
 {
     PL_PolyEngine* eng = (PL_PolyEngine*)calloc(1, sizeof(PL_PolyEngine));
-    int ch;
 
     if (eng == NULL)
         return NULL;
@@ -240,9 +228,19 @@ PL_PolyEngine* pl_poly_engine_create(void)
         return NULL;
     }
 
+    eng->mix = pl_mix_create();
+    if (eng->mix == NULL) {
+        pl_voice_pool_destroy(&eng->pool);
+        free(eng);
+        return NULL;
+    }
+
     eng->sampleRate = 48000.0;
     eng->nChannels = 1;
     eng->prepared = 0;
+    /* Nur Fallback fuer den nicht initialisierten Zustand: der Produktivpfad
+     * setzt FFT/Oversampling ueber pl_poly_engine_set_fft_size() aus den
+     * Parametern (WP-26/S5b); PL_POLY_FFT_SIZE/OSAMP sind kein fester Wert. */
     eng->fftSize = PL_POLY_FFT_SIZE;
     eng->osamp = PL_POLY_OSAMP;
     eng->mixMode = PL_MIX_SUM_1_OVER_N;
@@ -260,23 +258,20 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->glideMs = 80.0f;
     eng->pitchOffsetSemis = 0.0f;
     eng->agcGain = 1.0f;
-    eng->limThresh = powf(10.0f, PL_LIMIT_DB / 20.0f);
-    for (ch = 0; ch < PL_MAX_CHANNELS; ch++)
-        eng->limGain[ch] = 1.0f;
+    /* Default wie bisher: 100 % Wet. PL_Mix startet intern bei 0 %; der
+     * Engine-Default setzt das Ziel (Snap erfolgt beim ersten reset). */
+    pl_mix_set_dry_wet(eng->mix, 1.0f);
     return eng;
 }
 
 void pl_poly_engine_destroy(PL_PolyEngine** eng)
 {
-    int ch;
     if (eng == NULL || *eng == NULL)
         return;
     if ((*eng)->pool != NULL)
         pl_voice_pool_destroy(&(*eng)->pool);
-    for (ch = 0; ch < PL_MAX_CHANNELS; ch++) {
-        if ((*eng)->dryBuf[ch] != NULL)
-            free((*eng)->dryBuf[ch]);
-    }
+    if ((*eng)->mix != NULL)
+        pl_mix_destroy(&(*eng)->mix);
     free(*eng);
     *eng = NULL;
 }
@@ -284,9 +279,6 @@ void pl_poly_engine_destroy(PL_PolyEngine** eng)
 void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
                             int nChannels, int maxBlock)
 {
-    int ch;
-    (void)maxBlock;
-
     if (eng == NULL)
         return;
 
@@ -295,20 +287,18 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     eng->sampleRate = (sampleRate > 0.0) ? sampleRate : 48000.0;
     eng->nChannels = nChannels;
 
-    /* Dry-Verzoegerung auf die TATSAECHLICHE Wet-Gruppenlaufzeit (= gemeldete
-       Latenz) auslegen, damit Dry und Wet bei Mischverhaeltnissen phasenrichtig
-       stehen (kein Kammfilter). Der Ring wird hier (Message-Thread)
-       vorallokiert bzw. bei Latenzaenderung neu dimensioniert. */
-    eng->dryLen = poly_actual_latency(eng);
-    for (ch = 0; ch < PL_MAX_CHANNELS; ch++) {
-        if (eng->dryBuf[ch] != NULL)
-            free(eng->dryBuf[ch]);
-        eng->dryBuf[ch] = (float*)calloc((size_t)eng->dryLen, sizeof(float));
-    }
-
-    /* AGC- und Limiter-Koeffizienten */
+    /* AGC-Koeffizient (300 ms). */
     eng->agcCoef = (float)(1.0 - exp(-1.0 / (0.300 * eng->sampleRate)));
-    eng->limRelCoef = (float)(1.0 - exp(-1.0 / (0.050 * eng->sampleRate)));
+
+    /* Dry/Wet-Mischung (Dry-Ring, Wet-Gate, Limiter) auf die TATSAECHLICHE
+       Wet-Gruppenlaufzeit (= gemeldete Latenz der konfigurierten FFT) auslegen.
+       Die Latenz kommt ausschliesslich aus pl_latency_samples(); Allokation
+       findet nur hier (Message-Thread) statt. */
+    if (eng->mix != NULL)
+        pl_mix_prepare(eng->mix, eng->sampleRate, nChannels, maxBlock,
+                       poly_latency(eng));
+    if (eng->mix != NULL)
+        pl_mix_set_dry_wet(eng->mix, eng->dryWet);
 
     /* Engines vorallokieren (Nicht-Audio-Thread). Konfiguration vor dem
        Aufbau an den Pool weiterreichen. */
@@ -323,7 +313,6 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
 
 void pl_poly_engine_reset(PL_PolyEngine* eng)
 {
-    int ch;
     if (eng == NULL)
         return;
     pl_voice_pool_reset(eng->pool);
@@ -335,13 +324,10 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     eng->agcGain = 1.0f;
     eng->inRmsSlow = 0.0f;
     eng->wetRmsSlow = 0.0f;
-    for (ch = 0; ch < PL_MAX_CHANNELS; ch++)
-        eng->limGain[ch] = 1.0f;
-    eng->dryPos = 0;
-    for (ch = 0; ch < PL_MAX_CHANNELS; ch++) {
-        if (eng->dryBuf[ch] != NULL)
-            memset(eng->dryBuf[ch], 0, (size_t)eng->dryLen * sizeof(float));
-    }
+    /* PL_Mix: Ring/Gate/Limiter zuruecksetzen; die Wet-Glaettung springt dabei
+       auf das aktuelle dryWet-Ziel (kein Start-Glide). */
+    if (eng->mix != NULL)
+        pl_mix_reset(eng->mix);
     eng->lastWetRms = 0.0f;
 }
 
@@ -371,6 +357,10 @@ void pl_poly_engine_set_dry_wet(PL_PolyEngine* eng, float wet01)
     if (wet01 < 0.0f) wet01 = 0.0f;
     if (wet01 > 1.0f) wet01 = 1.0f;
     eng->dryWet = wet01;
+    /* Zentrale Mischung (WP-26/S5b): die Engine-eigene Mischung entfaellt,
+     * PL_Mix uebernimmt Dry/Wet (thread-safe, nur atomares Ziel). */
+    if (eng->mix != NULL)
+        pl_mix_set_dry_wet(eng->mix, wet01);
 }
 
 void pl_poly_engine_set_spread(PL_PolyEngine* eng, float spread01)
@@ -476,6 +466,10 @@ void pl_poly_engine_set_fft_size(PL_PolyEngine* eng, int fftSize, int osamp)
     if (osamp > 32)      osamp = 32;
     eng->fftSize = fftSize;
     eng->osamp = osamp;
+    /* Dry-Tap an die neue (gemeldete) Latenz nachziehen; wirksam beim
+     * naechsten prepare bzw. per pl_mix_set_latency-Request. */
+    if (eng->mix != NULL)
+        pl_mix_set_latency(eng->mix, poly_latency(eng));
 }
 
 /* ------------------------------------------------------------------------- */
@@ -538,7 +532,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
     int s, ch, v;
     int nV;
 
-    if (eng == NULL || eng->pool == NULL || !eng->prepared)
+    if (eng == NULL || eng->pool == NULL || eng->mix == NULL || !eng->prepared)
         return;
 
     if (nCh < 1) nCh = 1;
@@ -669,56 +663,21 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 wet[ch] *= norm;
         }
 
-        /* Dry/Wet + Limiter + Ausgabe. */
-        for (ch = 0; ch < nCh; ch++) {
-            /* Roh-Eingang aus dem Snapshot (VOR jedem Output-Write gesichert). */
-            float dryIn = (inValid & (1u << ch)) ? raw[ch] : 0.0f;
-            float dry = 0.0f, x, a, gNeed;
+        /* Dry/Wet-Mischung, Wet-Gate und Limiter ueber PL_Mix (WP-26/S5b).
+           Dry-Quelle ist der ROHWERT-Snapshot von input_1 (nicht der Ausgang),
+           das Gate haengt ausschliesslich vom Notenzustand ab (offen, solange
+           eine Stimme klingt bzw. gehalten wird). Dry wird nie gemutet; es
+           kommt latenzausgeglichen 1:1 auf beiden Kanaelen durch. */
+        {
+            float dryMono = (inValid & 1u) ? raw[0] : 0.0f;
+            int gateOpen = (pl_voice_pool_active_count(eng->pool) > 0) ? 1 : 0;
 
-            if (eng->dryBuf[ch] != NULL && eng->dryLen > 0)
-                dry = eng->dryBuf[ch][eng->dryPos];
-
-            x = dry * (1.0f - eng->dryWet) + wet[ch] * eng->dryWet;
-
-            if (!isfinite(x))
-                x = 0.0f;
-
-            a = fabsf(x);
-            gNeed = (a > eng->limThresh) ? (eng->limThresh / a) : 1.0f;
-            if (gNeed < eng->limGain[ch])
-                eng->limGain[ch] = gNeed;                        /* instant attack */
-            else
-                eng->limGain[ch] += (1.0f - eng->limGain[ch]) * eng->limRelCoef;
-
-            x *= eng->limGain[ch];
-            /* Garantierte Grenze: Float-Rundung von gNeed kann minimal ueber
-               die Schwelle laufen -> hart begrenzen (|out| <= -0.3 dBFS). */
-            if (x >  eng->limThresh) x =  eng->limThresh;
-            if (x < -eng->limThresh) x = -eng->limThresh;
-            if (!isfinite(x) || fabsf(x) < 1e-30f)
-                x = 0.0f;
-
-            if (out[ch] != NULL)
-                out[ch][s] = x;
-
-            /* Den ECHTEN Eingang in den Dry-Ring schreiben (NICHT den
-               Ausgang!). Bei In-Place-Verarbeitung (in == out) wuerde sonst
-               der Ausgang zurueckgeschrieben -> Feedback/Loop bzw. Stille. */
-            if (eng->dryBuf[ch] != NULL && eng->dryLen > 0)
-                eng->dryBuf[ch][eng->dryPos] = dryIn;
-        }
-        /* Kanaele ohne Ausgabe im Dry-Ring mit dem Mono-/Eingangssignal
-           fortschreiben, damit die Verzoegerung kohaerent bleibt. */
-        for (ch = nCh; ch < eng->nChannels && ch < PL_MAX_CHANNELS; ch++) {
-            if (eng->dryBuf[ch] != NULL && eng->dryLen > 0 && (inValid & 1u))
-                eng->dryBuf[ch][eng->dryPos] = raw[0];
-        }
-
-        /* Dry-Ring pro Sample fortschreiten (kohaerente Latenzausrichtung). */
-        if (eng->dryLen > 0) {
-            eng->dryPos++;
-            if (eng->dryPos >= eng->dryLen)
-                eng->dryPos = 0;
+            pl_mix_push(eng->mix, dryMono);   /* Dry VOR der Ausgabe */
+            pl_mix_tick(eng->mix, gateOpen);
+            for (ch = 0; ch < nCh; ch++) {
+                if (out[ch] != NULL)
+                    out[ch][s] = pl_mix_mix_ch(eng->mix, ch, wet[ch]);
+            }
         }
 
         /* Wet-RMS fuer UI/Diagnose mitschreiben. */

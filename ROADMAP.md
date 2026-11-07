@@ -124,13 +124,13 @@ erlaubt (keine Migration nötig).
 - Test X7 (`mixer`): In-Place-Stereo-Dry mit `in[0]==out[0]`, `in[1]==NULL`, separatem `out[1]`.
 **Gate:** Dry-Lag links = rechts = gemeldete Latenz (4224) — nicht 8448; In-Place-Test grün; `ab_null` bit-identisch. — erfüllt.
 
-#### WP-23 — Latenz-Hoheit (S2) 🚧
+#### WP-23 — Latenz-Hoheit (S2) ✅️
 `Bezug:` F4, F14, F12 · `Abhängig:` WP-22 · `Risiko:` mittel · `Live:` hoch
 **Ziel:** Es gibt genau eine Latenzquelle und eine Meldestelle.
 - `pl_latency.{h,c}` mit `L(fft) = 128 + fft` als einzige Formel. ✅️
 - Adapter, UI, Engine und Doku konsumieren nur diese eine gemeldete Latenz. ✅️ (Codec-, Poly-Engine- und Poly-Swap-Pfad sowie `syncLatencyToHost` als einzige `setLatencySamples`-Stelle)
-- Poly und Mono melden bei gleicher FFT/Oversampling dieselbe Latenz. 🚧 — die Poly-Engine meldet zwar korrekt aus ihrer **konfigurierten** FFT, verwendet im Produktivpfad aber weiterhin `PL_POLY_FFT_SIZE`; die Anbindung der User-`fftSize`/`oversampling` an die Poly-Engine ist **WP-26**.
-**Gate:** Gemeldete Latenz == gemessene Gruppenlaufzeit in allen vier Modi; `latency_matrix` grün; keine doppelte Latenzpflege. — **teilweise erfüllt:** Formel-Einzigkeit, Matrix und Meldestelle erfüllt; „Poly == Mono bei gleicher FFT“ ist erst nach WP-26 vollständig erfüllbar (deshalb 🚧).
+- Poly und Mono melden bei gleicher FFT/Oversampling dieselbe Latenz. ✅️ (mit WP-26/S5b: die Poly-Engine läuft mit der User-`fftSize`/`oversampling`)
+**Gate:** Gemeldete Latenz == gemessene Gruppenlaufzeit in allen vier Modi; `latency_matrix` grün; keine doppelte Latenzpflege. — **erfüllt** (latency_matrix: Poly == Mono je FFT, diff 0).
 
 #### WP-24 — `pl_mix`-Modul (S3) ✅️
 `Bezug:` F6, F15 · `Abhängig:` WP-22 · `Risiko:` mittel · `Live:` hoch
@@ -148,14 +148,13 @@ erlaubt (keine Migration nötig).
 - Golden-Datei und UI-Bindung migrieren.
 **Gate:** Keine `carrierLevel`-Referenzen mehr; Parameterzahl 18 über `vst3_param_probe`; `params_golden` aktualisiert und grün.
 
-#### WP-26 — Verdrahtung `pl_mix` (S5)
+#### WP-26 — Verdrahtung `pl_mix` (S5) ✅️
 `Bezug:` F6, F4 · `Abhängig:` WP-23, WP-24, WP-25 · `Risiko:` hoch · `Live:` hoch
 **Ziel:** Die korrigierte Mischung wirkt in allen vier Modi.
-- `PL_Mix` in Poly-Engine und Mono-Pfad einsetzen; Gate-Ziel je Modus festlegen.
-- `fftSize`/`oversampling` im Poly-Pfad wirksam machen.
-- Dry am Gate vorbei führen (Original wird nie gemutet).
-- **Aus WP-23 übertragen:** Die User-`fftSize`/`oversampling` tatsächlich an die Poly-Engine durchreichen (statt der festen Default-Konfiguration `PL_POLY_FFT_SIZE`/`PL_POLY_OSAMP`). Erst dann meldet Poly bei gleicher FFT/Oversampling dieselbe Latenz wie Mono und das WP-23-Gate ist vollständig erfüllt. Die Latenzformel selbst liegt bereits zentral in `pl_latency_samples()` und wird beim Umbau nur konsumiert.
-**Gate:** `dryWet` wirkt in allen vier Modi; Dry 1:1 mit Latenzausgleich; Poly-Latenz folgt der User-FFT (== Mono bei gleicher FFT); beabsichtigte A/B-Null-Abweichungen dokumentiert.
+- **S5a (erledigt):** `PL_Mix` im **Mono-Pfad** (FREE, REFERENCE, MIDI_MONO) verdrahtet. Dry-Quelle ist `input_1` vor dem Codec (`monoScratch`), Latenz aus `pl_latency_samples(currentFftSize())`; `dryWet` an `pl_mix_set_dry_wet()` (LIVE und RESYNC), Latenz bei FFT-Wechsel über `pl_mix_set_latency()` nur im Reconfigure-Pfad.
+- **S5b (erledigt):** `PL_Mix` in der **Poly-Engine** (Dry-Ring, Wet-Gate, Limiter); Dry-Quelle ist der Rohwert-Snapshot aus S1, Latenz `pl_latency_samples(aktive FFT)`. Wet-Gate aus dem Notenzustand des Voice-Pools. Der alte gemeinsame Gate-/Ausgangsblock ist entfernt; `dryWet` wird zentral in `applyParameter` an `monoMix` und Poly-Engine verteilt.
+- **User-`fftSize`/`oversampling`** werden an die Poly-Engine durchgereicht (statt der festen `PL_POLY_FFT_SIZE`/`PL_POLY_OSAMP`); damit meldet Poly bei gleicher FFT/Oversampling dieselbe Latenz wie Mono.
+**Gate:** `dryWet` wirkt in allen vier Modi; Dry 1:1 mit Latenzausgleich (nie gemutet); Poly-Latenz folgt der User-FFT (== Mono bei gleicher FFT); beabsichtigte A/B-Null-Abweichungen dokumentiert. — **erfüllt** (`latency_matrix` Poly == Mono; `offline_render` Version 3; `ab_null` bit-identisch).
 
 #### WP-27 — Doku- und CI-Abschluss (S6)
 `Bezug:` AGENTS Dokumentationspflicht · `Abhängig:` WP-23 bis WP-26 · `Risiko:` niedrig · `Live:` niedrig
@@ -431,10 +430,10 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-20 | `pl_params`-Deskriptor | ✅️ | F2, F6 |
 | WP-21 | Generierung und Parameter-Vertrag | ✅️ | F2, F12 |
 | WP-22 | In-Place-Fix | ✅️ | F6 |
-| WP-23 | Latenz-Hoheit | 🚧 | F4, F14, F12 |
+| WP-23 | Latenz-Hoheit | ✅️ | F4, F14, F12 |
 | WP-24 | `pl_mix`-Modul | ✅️ | F6, F15 |
 | WP-25 | Entfall `carrierLevel` und Carrier-Voice | ✅️ | F6 |
-| WP-26 | Verdrahtung `pl_mix` | ⬜ | F6, F4 |
+| WP-26 | Verdrahtung `pl_mix` | ✅️ | F6, F4 |
 | WP-27 | Doku- und CI-Abschluss | ⬜ | AGENTS |
 | WP-30 | `pl_instance` extrahieren | ⬜ | F1, F6, F7, F11 |
 | WP-31 | Zustandsschema und Migration | ⬜ | F1 |

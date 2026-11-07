@@ -21,6 +21,7 @@
 #include "pl_compat.h"
 #include "pl_fft.h"
 #include "pl_poly_engine.h"
+#include "pl_latency.h"
 
 #define SR  ( 48000 )
 
@@ -587,10 +588,229 @@ static void test_p8(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* P-Poly-Dry / P-Poly-Wet / P-FFT / P-OSAMP (WP-26/S5b)              */
+/* ------------------------------------------------------------------ */
+
+/* Stereo-Ausgabe mit Mono-Quelle (in[1] == NULL -> Engine-Upmix). */
+static void render_stereo_mono_in(PL_PolyEngine* e, float (*gen)(void*, long),
+                                  void* ctx, long n, float* L, float* R)
+{
+    long t = 0;
+    float inb[PL_POLY_FRAME_SIZE];
+    float oL[PL_POLY_FRAME_SIZE];
+    float oR[PL_POLY_FRAME_SIZE];
+    const float* pin[2];
+    float* pout[2];
+    while (t < n) {
+        int nb = (int)((n - t < PL_POLY_FRAME_SIZE) ? (n - t) : PL_POLY_FRAME_SIZE);
+        int i;
+        for (i = 0; i < nb; i++) inb[i] = gen(ctx, t + i);
+        pin[0] = inb; pin[1] = NULL;
+        pout[0] = oL; pout[1] = oR;
+        pl_poly_engine_process(e, (const float* const*)pin, pout, 2, nb);
+        for (i = 0; i < nb; i++) { L[t + i] = oL[i]; R[t + i] = oR[i]; }
+        t += nb;
+    }
+}
+
+/* P-Poly-Dry: dryWet=0, keine Note -> Ausgang == Eingang (latenzverzoegert),
+ * beide Kanaele identisch. Dry wird nie gemutet. */
+static void test_p_poly_dry(void)
+{
+    const int N = (int)(0.5 * SR);
+    float* L = (float*)calloc((size_t)N, sizeof(float));
+    float* R = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* e = make_engine(SR, 2, 4, PL_MIX_SUM_1_OVER_N);
+    int lat = pl_poly_engine_get_latency(e);
+    int i;
+    double err = 0.0, errLR = 0.0;
+    char d[200];
+
+    pl_poly_engine_set_dry_wet(e, 0.0f);
+    pl_poly_engine_reset(e);           /* Wet-Glaettung snappt auf 0 */
+    render_stereo_mono_in(e, sine220, NULL, N, L, R);
+
+    for (i = lat; i < N; i++) {
+        double want = (double)sine220(NULL, i - lat);
+        double e0 = fabs((double)L[i] - want);
+        double e1 = fabs((double)R[i] - want);
+        double e2 = fabs((double)L[i] - (double)R[i]);
+        if (e0 > err) err = e0;
+        if (e1 > err) err = e1;
+        if (e2 > errLR) errLR = e2;
+    }
+    snprintf(d, sizeof(d),
+             "dryWet=0: maxErr=%.3e (<=1e-6), L/R-Diff=%.3e, lat=%d",
+             err, errLR, lat);
+    check(err <= 1e-6 && errLR <= 1e-9, "P-Poly-Dry", d);
+
+    free(L); free(R);
+    pl_poly_engine_destroy(&e);
+}
+
+/* P-Poly-Wet: A) dryWet=1 + gehaltene Note -> hoerbar; B) dryWet=0.5 ohne
+ * Note -> Wet exakt 0, Dry-Anteil (0.5 x Eingang) weiterhin vorhanden. */
+static void test_p_poly_wet(void)
+{
+    const int N = (int)(0.6 * SR);
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    char d[200];
+    int i;
+
+    {
+        PL_PolyEngine* e = make_engine(SR, 1, 1, PL_MIX_SUM_1_OVER_N);
+        int lat = pl_poly_engine_get_latency(e);
+        double ss = 0.0;
+        int cnt = 0;
+        pl_poly_engine_set_dry_wet(e, 1.0f);
+        pl_poly_engine_reset(e);
+        pl_poly_engine_note_on(e, 57, 100);
+        render(e, sine220, NULL, N, out);
+        for (i = lat + 4000; i < N; i++) { ss += (double)out[i] * out[i]; cnt++; }
+        {
+            double rms = (cnt > 0) ? sqrt(ss / (double)cnt) : 0.0;
+            snprintf(d, sizeof(d), "dryWet=1, Note gehalten: RMS=%.4f (>0.01)", rms);
+            check(rms > 0.01, "P-Poly-Wet A (Note hoerbar)", d);
+        }
+        pl_poly_engine_destroy(&e);
+    }
+
+    {
+        PL_PolyEngine* e = make_engine(SR, 1, 1, PL_MIX_SUM_1_OVER_N);
+        int lat = pl_poly_engine_get_latency(e);
+        double err = 0.0;
+        pl_poly_engine_set_dry_wet(e, 0.5f);
+        pl_poly_engine_reset(e);
+        render(e, sine220, NULL, N, out);   /* keine Note */
+        for (i = lat; i < N; i++) {
+            double want = 0.5 * (double)sine220(NULL, i - lat);
+            double ee = fabs((double)out[i] - want);
+            if (ee > err) err = ee;
+        }
+        snprintf(d, sizeof(d),
+                 "dryWet=0.5, keine Note: out==0.5*Dry, maxErr=%.3e (<=1e-6), Wet=0",
+                 err);
+        check(err <= 1e-6, "P-Poly-Wet B (kein Wet, Dry bleibt)", d);
+        pl_poly_engine_destroy(&e);
+    }
+    free(out);
+}
+
+/* Engine mit expliziter FFT/Oversampling (VOR prepare gesetzt). */
+static PL_PolyEngine* make_engine_fft(int fft, int osamp, int maxVoices)
+{
+    PL_PolyEngine* e = pl_poly_engine_create();
+    pl_poly_engine_set_fft_size(e, fft, osamp);
+    pl_poly_engine_prepare(e, SR, 1, 128);
+    pl_poly_engine_set_max_voices(e, maxVoices);
+    pl_poly_engine_set_mix_mode(e, PL_MIX_SUM_1_OVER_N);
+    pl_poly_engine_set_reference(e, PL_POLY_REF_FIXED_A4);
+    pl_poly_engine_set_a4(e, 440.0f);
+    pl_poly_engine_set_dry_wet(e, 1.0f);
+    return e;
+}
+
+/* Rendert eine gehaltene Note mit pitchSemitones-Offset (+7) wet-only. */
+static void render_wet_note(PL_PolyEngine* e, long n, float* out)
+{
+    pl_poly_engine_set_pitch_offset_semitones(e, 7.0f);
+    pl_poly_engine_reset(e);
+    pl_poly_engine_note_on(e, 60, 100);
+    render(e, sine220, NULL, n, out);
+}
+
+/* P-FFT: bei pitchSemitones != 0 unterscheidet sich die Wet-Ausgabe zwischen
+ * FFT 1024 und 8192; die gemeldete Latenz folgt pl_latency_samples(fft). */
+static void test_p_fft(void)
+{
+    const int fftA = 1024, fftB = 8192;
+    const int latA = pl_latency_samples(fftA);
+    const int latB = pl_latency_samples(fftB);
+    long N = (long)latB + (long)SR;   /* 1 s nach dem spaetesten Einsatz */
+    float* outA = (float*)calloc((size_t)N, sizeof(float));
+    float* outB = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* eA = make_engine_fft(fftA, 4, 1);
+    PL_PolyEngine* eB = make_engine_fft(fftB, 4, 1);
+    long k, K = (long)SR;
+    double ss = 0.0, diff = 0.0;
+    int repA, repB;
+    char d[240];
+
+    render_wet_note(eA, N, outA);
+    render_wet_note(eB, N, outB);
+    repA = pl_poly_engine_get_latency(eA);
+    repB = pl_poly_engine_get_latency(eB);
+
+    for (k = 0; k < K; k++) {
+        double a = (double)outA[latA + k];
+        double b = (double)outB[latB + k];
+        ss += a * a;
+        diff += (a - b) * (a - b);
+    }
+    {
+        double diffRms = sqrt(diff / (double)K);
+        double refRms = sqrt(ss / (double)K);
+        snprintf(d, sizeof(d),
+                 "Wet 1024 vs 8192: RMS=%.4f diffRMS=%.4f (>1e-3), rep=%d/%d soll=%d/%d",
+                 refRms, diffRms, repA, repB,
+                 pl_latency_samples(fftA), pl_latency_samples(fftB));
+        check(repA == pl_latency_samples(fftA)
+              && repB == pl_latency_samples(fftB)
+              && diffRms > 1e-3,
+              "P-FFT (Wet unterscheidet sich, Latenz folgt FFT)", d);
+    }
+
+    free(outA); free(outB);
+    pl_poly_engine_destroy(&eA);
+    pl_poly_engine_destroy(&eB);
+}
+
+/* P-OSAMP: Oversampling 4 vs 8 (FFT 4096). Der gemessene Unterschied wird
+ * ausgewiesen ("wirkt") oder als Befund ("identisch") benannt - nicht
+ * stillschweigend als wirksam behauptet. Latenz ist osamp-unabhaengig. */
+static void test_p_osamp(void)
+{
+    const int fft = 4096;
+    long N = (long)pl_latency_samples(fft) + (long)SR;
+    float* outA = (float*)calloc((size_t)N, sizeof(float));
+    float* outB = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* eA = make_engine_fft(fft, 4, 1);
+    PL_PolyEngine* eB = make_engine_fft(fft, 8, 1);
+    long k, K = (long)SR;
+    double diff = 0.0;
+    int finite = 1;
+    char d[240];
+
+    render_wet_note(eA, N, outA);
+    render_wet_note(eB, N, outB);
+
+    for (k = 0; k < K; k++) {
+        double a = (double)outA[k];
+        double b = (double)outB[k];
+        if (!isfinite(a) || !isfinite(b)) finite = 0;
+        diff += (a - b) * (a - b);
+    }
+    {
+        double diffRms = sqrt(diff / (double)K);
+        int latSame = (pl_poly_engine_get_latency(eA)
+                       == pl_poly_engine_get_latency(eB));
+        snprintf(d, sizeof(d),
+                 "osamp 4 vs 8 (FFT 4096): diffRMS=%.5f -> %s, lat_gleich=%d, finit=%d",
+                 diffRms, (diffRms > 1e-6) ? "wirkt" : "BEFUND: identisch",
+                 latSame, finite);
+        check(finite && latSame, "P-OSAMP (Befund ausgewiesen)", d);
+    }
+
+    free(outA); free(outB);
+    pl_poly_engine_destroy(&eA);
+    pl_poly_engine_destroy(&eB);
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(void)
 {
-    printf("PitchLab Poly-Tests (P1-P8), SR=%d\n", SR);
+    printf("PitchLab Poly-Tests (P1-P8 + WP-26/S5b), SR=%d\n", SR);
     test_p1();
     test_p2();
     test_p3();
@@ -599,6 +819,10 @@ int main(void)
     test_p6();
     test_p7();
     test_p8();
+    test_p_poly_dry();
+    test_p_poly_wet();
+    test_p_fft();
+    test_p_osamp();
 
     printf("\n%s (%d Fehler)\n", g_fail == 0 ? "ALLE PASS" : "FEHLER", g_fail);
     return g_fail == 0 ? 0 : 1;

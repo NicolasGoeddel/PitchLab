@@ -351,6 +351,65 @@ static void test_q5(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Q6: Voice-Pool-Lebensdauer (Reconfigure + collect_garbage)         */
+/* ------------------------------------------------------------------ */
+/* Reconfigure 8192 -> 1024 -> 8192 mehrfach. Nach jedem Fade gibt
+ * collect_garbage die ausgemusterte Engine frei (kein Leck; ASan-Leak-Check
+ * im Sanitizer-Lauf). Latenz/aktive FFT folgen der Ziel-Konfiguration, die
+ * gehaltene Note ueberlebt jeden Swap. */
+static void test_q6(void)
+{
+    static const int seq[6] = { 8192, 1024, 8192, 1024, 8192, 1024 };
+    PL_PolySwap* s = pl_poly_swap_create();
+    long chunk = (long)(0.3 * SR);
+    float* out = (float*)calloc((size_t)chunk, sizeof(float));
+    int k, ok = 1, noteOk = 1;
+    char det[240];
+
+    printf("\n-- Q6 Voice-Pool-Lebensdauer --\n");
+
+    pl_poly_swap_prepare(s, SR, 1, (int)BLOCK, 8192, 4, 4);
+    setup_musical(s, 4);
+    pl_poly_swap_set_enabled(s, 1);
+    pl_poly_swap_note_on(s, 57, 100);
+    pl_poly_swap_note_on(s, 64, 100);
+
+    /* Vorlauf: Historie fuellen. */
+    swap_render(s, gen_sine, chunk, out);
+
+    for (k = 0; k < 6; k++) {
+        int fft = seq[k];
+        int v, has57 = 0;
+
+        pl_poly_swap_reconfigure(s, fft, 4);
+        /* Fade + Priming sicher abschliessen. */
+        swap_render(s, gen_sine, chunk, out);
+        /* Timer-Ersatz: ausgemusterte Instanz freigeben (ASan: kein Leck). */
+        pl_poly_swap_collect_garbage(s);
+
+        if (pl_poly_swap_active_fft(s) != fft)
+            ok = 0;
+        if (pl_poly_swap_get_latency(s) != FRAME + fft)
+            ok = 0;
+
+        for (v = 0; v < PL_MAX_VOICES; v++)
+            if (pl_poly_swap_voice_note(s, v) == 57)
+                has57 = 1;
+        if (!has57)
+            noteOk = 0;
+    }
+
+    snprintf(det, sizeof(det),
+             "6 Umschaltungen 8192<->1024: FFT/Latenz je korrekt=%d, "
+             "Note 57 erhalten=%d, collect_garbage nach jedem Swap",
+             ok, noteOk);
+    check(ok && noteOk, "Q6 Voice-Pool-Lebensdauer", det);
+
+    free(out);
+    pl_poly_swap_destroy(&s);
+}
+
+/* ------------------------------------------------------------------ */
 /*                              main                                  */
 /* ------------------------------------------------------------------ */
 
@@ -363,6 +422,7 @@ int main(void)
     test_q3();
     test_q4();
     test_q5();
+    test_q6();
 
     printf("\n%s (%d Fehler)\n", (g_fail == 0) ? "ALLE PASS" : "FEHLER", g_fail);
     return (g_fail == 0) ? 0 : 1;
