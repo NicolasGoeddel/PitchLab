@@ -132,7 +132,7 @@ erlaubt (keine Migration nötig).
 - Poly und Mono melden bei gleicher FFT/Oversampling dieselbe Latenz. 🚧 — die Poly-Engine meldet zwar korrekt aus ihrer **konfigurierten** FFT, verwendet im Produktivpfad aber weiterhin `PL_POLY_FFT_SIZE`; die Anbindung der User-`fftSize`/`oversampling` an die Poly-Engine ist **WP-26**.
 **Gate:** Gemeldete Latenz == gemessene Gruppenlaufzeit in allen vier Modi; `latency_matrix` grün; keine doppelte Latenzpflege. — **teilweise erfüllt:** Formel-Einzigkeit, Matrix und Meldestelle erfüllt; „Poly == Mono bei gleicher FFT“ ist erst nach WP-26 vollständig erfüllbar (deshalb 🚧).
 
-#### WP-24 — `pl_mix`-Modul (S3)
+#### WP-24 — `pl_mix`-Modul (S3) ✅️
 `Bezug:` F6, F15 · `Abhängig:` WP-22 · `Risiko:` mittel · `Live:` hoch
 **Ziel:** Dry/Wet-Mischung, Dry-Ring, Wet-Gate und Limiter als eigenes, testbares Modul.
 - Dry-Ring, `dryWet` mit 20-ms-Glättung, Wet-Gate und Limiter in `pl_mix`.
@@ -432,7 +432,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-21 | Generierung und Parameter-Vertrag | ✅️ | F2, F12 |
 | WP-22 | In-Place-Fix | ✅️ | F6 |
 | WP-23 | Latenz-Hoheit | 🚧 | F4, F14, F12 |
-| WP-24 | `pl_mix`-Modul | ⬜ | F6, F15 |
+| WP-24 | `pl_mix`-Modul | ✅️ | F6, F15 |
 | WP-25 | Entfall `carrierLevel` und Carrier-Voice | ⬜ | F6 |
 | WP-26 | Verdrahtung `pl_mix` | ⬜ | F6, F4 |
 | WP-27 | Doku- und CI-Abschluss | ⬜ | AGENTS |

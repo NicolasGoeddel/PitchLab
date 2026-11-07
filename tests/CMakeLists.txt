@@ -542,6 +542,15 @@ pl_add_rt_guard(pl_load_profile_test)
 add_test(NAME load_profile COMMAND pl_load_profile_test)
 
 # ---------------------------------------------------------------------------
+# WP-24 (S3): pl_mix-Modul (Dry/Wet, Dry-Ring, Wet-Gate, Limiter).
+# Tests M1-M7 + RT-Guard-Durchlauf. Noch KEINE Verdrahtung im Adapter.
+# ---------------------------------------------------------------------------
+add_executable(pl_mix_test mix_test.c)
+target_link_libraries(pl_mix_test PRIVATE pl_dsp m)
+pl_add_rt_guard(pl_mix_test)
+add_test(NAME mix COMMAND pl_mix_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-

@@ -2054,3 +2054,66 @@ im Produktivpfad wird jedoch weiterhin die feste Default-Konfiguration
 „Poly und Mono melden bei gleicher FFT/Oversampling dieselbe Latenz“ noch nicht
 vollständig erfüllbar. Die Anbindung der User-`fftSize`/`oversampling` an die
 Poly-Engine ist ausdrücklich **WP-26**; deshalb bleibt WP-23 auf 🚧.
+
+---
+
+## Meilenstein M2.5 — pl_mix-Modul (WP-24 / S3)  ✅️
+
+**Datum:** 2026-11-07 · **Status:** ✅️ (Modul + eigene Testsuite; **noch nicht verdrahtet**)
+
+### S3-Ergebnis (WP-24 pl_mix)
+- **Neues Modul** [`src/dsp/pl_mix.{h,c}`](../src/dsp/pl_mix.h): reines C11,
+  host-neutral. Konstanten `PL_MIX_MAX_LATENCY = 16512` (= `PL_LATENCY_FRAME` +
+  16384), `PL_MIX_DW_TAU_MS = 20.0`, `PL_MIX_GATE_FADE_MS = 10.0`,
+  `PL_MIX_LIMIT_DB = -0.3`.
+  API: `create/destroy`, `prepare`, `set_latency`, `set_dry_wet`, `reset`,
+  `tick`, `push`, `mix_ch`, `process_block`, `gate_target`.
+- **Ein mono Dry-Ring** (Länge `PL_MIX_MAX_LATENCY`) für beide Kanäle erzwingt
+  identische Kanäle; Allokation nur in `create`/`prepare`.
+- **Tap-Wechsel** per `set_latency` (nur Tap verschoben, kein Realloc): Wechsel
+  mit **15-ms-smoothstep** zwischen alter und neuer Tap-Position; alte
+  Ring-Inhalte bleiben gültig.
+- **Mischung** `out = dry*(1-w) + wet*gate*w` mit 1-Pol-geglättetem `w`
+  (τ = 20 ms, Snap bei `prepare`/`reset`).
+- **Gate nur Wet**: 10-ms-linearer Fade, gesteuert über `gateOpen`; Dry bleibt
+  unberührt (nie gemutet).
+- **Limiter** wie in der Poly-Engine: instant attack, ~50 ms release, Ceiling
+  −0,3 dBFS (linear ≈ 0,96605), plus Hard-Clamp ±1,0; Denormal-/NaN-Schutz an
+  allen Zuständen (keine unendlichen Zustände).
+- `pl_mix_gate_target()` nutzt die Quell-Konstanten aus
+  [`src/midi/pl_factor_resolver.h`](../src/midi/pl_factor_resolver.h):
+  FREE → 1, REFERENCE → `voiced`, MIDI_MONO/MIDI_POLY → `noteHeld`.
+- **Tests** [`tests/mix_test.c`](../tests/mix_test.c): M1–M7 + RT-Guard-Lauf;
+  neues ctest-Target `mix` mit Label `core`.
+- **Build**: `src/dsp/pl_mix.c` in `pl_dsp` ([`CMakeLists.txt`](../CMakeLists.txt));
+  Test-Target in [`tests/CMakeLists.txt`](../tests/CMakeLists.txt).
+
+### Messwerte (Release, 48 kHz, 2 Kanäle, Seed 0x1BADB002)
+- **M1** Dry == Eingang (latenzverzoegert), beide Kanäle gleich, 4 Quellen ×
+  Blöcke 1/64/512/1024: `maxErr = 0.0`.
+- **M2a** dryWet=0, Gate zu: `maxErr = 0.0`; **M2b** dryWet=1, Gate zu:
+  `peak nach Fade = 0.0`; **M2c** dryWet=0,5, Gate zu: `maxErr = 0.0`.
+- **M3** In-Place (`io[0] == dryMono`, `io[1]` separat): `maxErr = 0.0`
+  (kein 2×-Latenz-Versatz, beide Kanäle identisch).
+- **M4** dryWet 0→1→0: `maxDelta = 2,082e-4`, `rms = 3,545e-1`,
+  `ratio = 0,0006` (< 0,5).
+- **M5** Gate-Toggle alle 256 Samples: `maxDelta = 1,042e-3`, `rms = 3,746e-1`,
+  `ratio = 0,0028` (< 0,5).
+- **M6** Wet×10 + NaN/Inf/1e30: `peak = 0,9660509` (≤ 0,96605+1e-6), alle
+  Ausgänge finit.
+- **M7** Tap 2176→4224→2176: `err = 0,0` an allen drei Taps, `ratio = 0,0194`.
+- **RT-Guard**: 0 Allokationen/Verstöße im Audio-Pfad (Mechanismus
+  `--wrap=malloc,calloc,realloc,free`).
+
+### Verifikation
+- `make test`: **32/32 ctest PASS** (~14,9 s; vorher 31 + `mix`);
+  `ctest -L core`: **32/32 PASS**; `scripts/ci.sh --fast`: **Exit 0** (15 s).
+- `ab_null`: **bit-identisch** (`max|A−B| = 0` bei Faktor 0,50/1,00/1,70/2,00).
+- `git status -- tests/baseline/` **leer** — alle drei Referenzdateien unverändert.
+- ASan/UBSan (Debug, `PL_RT_CHECK=OFF`) für `pl_mix_test`: **clean**, alle
+  Fälle PASS.
+- Prüfschärfe: Gate testweise auch auf Dry ⇒ **M2a/M2c FAIL**; Glättung
+  testweise entfernt ⇒ **M4 FAIL** (ratio 0,5547); danach zurückgesetzt und
+  wieder grün.
+- **Keine Verdrahtung**: kein `pl_mix_*`-Aufruf in `PluginProcessor.cpp`,
+  `pl_poly_engine.c` oder `pl_poly_swap.c`.

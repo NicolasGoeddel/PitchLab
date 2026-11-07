@@ -1,0 +1,764 @@
+/*
+ * PitchLab - Tests fuer das pl_mix-Modul (WP-24, S3)
+ *
+ * Faelle M1-M7 laut Arbeitspaket, alle mit 48 kHz, 2 Kanaelen und den
+ * Blockgroessen 1/64/512/1024 (sofern sinnvoll). Das Eingangssignal ist
+ * deterministisch (xorshift32 mit demselben Basis-Seed wie
+ * tests/offline_render_test.c: 0x1BADB002).
+ *
+ *   M1  Dry == Eingang (verzoegert um die Latenz), beide Kanaele gleich,
+ *       fuer alle vier pitchSource-Werte (ueber pl_mix_gate_target), dryWet=0.
+ *   M2  Dry wird nie gemutet: gateOpen=0; dryWet=0 -> Dry == Eingang;
+ *       dryWet=1 -> Wet nach dem 10-ms-Fade still; dryWet=0.5 -> Dry bleibt.
+ *   M3  Stereo/In-Place: io[0] == Dry-Zeiger, io[1] separat -> Kanaele gleich,
+ *       kein 2x-Latenz-Versatz.
+ *   M4  dryWet-Automatisierung (0->1->0) klickfrei (max. Sample-Differenz
+ *       relativ zur RMS < 0.5; begruendet im Kopf von test_m4).
+ *   M5  Gate-Klickfreiheit bei schnellem Oeffnen/Schliessen (gleiche Methodik).
+ *   M6  Limiter: uebersteuertes Wet (Faktor 10) -> max|out| <= 0.96605+1e-6,
+ *       zusaetzlich NaN/Inf/1e30-Injektion -> keine unendlichen Zustaende.
+ *   M7  Tap-Wechsel 2176 -> 4224 -> 2176: Dry nach dem 15-ms-Uebergang exakt
+ *       am neuen Tap, kein Sprung ueber der Klick-Schwelle.
+ *
+ * Zusaetzlich laeuft ein vollstaendiger Blockdurchlauf innerhalb von
+ * pl_rt_guard_enter/exit: im Audio-Pfad darf NICHT allokiert werden.
+ *
+ * Messmethodik Klickfreiheit: ratio = max_i |out[i]-out[i-1]| / rms(out).
+ * Eine Schwelle von 0.5 ist grosszuegig: ein echter Koeffizienten-Sprung
+ * (z. B. dryWet 0->1 ohne Glaettung) erzeugt einen Einzel-Sample-Sprung in
+ * Hoehe der Differenz Dry/Wet (hier 0.2) auf einem RMS von ~0.4, also
+ * ratio ~0.5; mit Glaettung bleibt ratio deutlich darunter (gemessen << 0.1).
+ */
+
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+#include <stdint.h>
+
+#include "pl_mix.h"
+#include "pl_rt_guard.h"
+#include "../src/midi/pl_factor_resolver.h"
+
+#define PL_T_SR        ( 48000 )
+#define PL_T_LAT       ( 2176 )   /* 128 + 2048 */
+#define PL_T_LAT2      ( 4224 )   /* 128 + 4096 */
+#define PL_T_SEED      ( 0x1BADB002u )
+#define PL_T_PI        ( 3.14159265358979323846 )
+
+#define PL_T_N         ( 4096 )
+
+/* ------------------------------------------------------------------ */
+/*                        Determinismus-Signal                        */
+/* ------------------------------------------------------------------ */
+
+static uint32_t g_rng;
+
+static void rng_seed(uint32_t s)
+{
+    g_rng = (s != 0u) ? s : 1u;
+}
+
+static uint32_t rng_next(void)
+{
+    uint32_t x = g_rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    g_rng = x;
+    return x;
+}
+
+static float rng_float(void)
+{
+    /* -1 .. +1 (24 Bit) */
+    return ((float)(rng_next() >> 8) / 8388608.0f) - 1.0f;
+}
+
+static void fill_noise(float* dst, int n, uint32_t seed, float amp)
+{
+    int i;
+    rng_seed(seed);
+    for (i = 0; i < n; i++)
+        dst[i] = amp * rng_float();
+}
+
+static void fill_sine(float* dst, int n, float freq, float amp)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        dst[i] = amp * (float)sin(2.0 * PL_T_PI * (double)freq * (double)i
+                                  / (double)PL_T_SR);
+}
+
+static void fill_const(float* dst, int n, float v)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        dst[i] = v;
+}
+
+/* ------------------------------------------------------------------ */
+/*                          Kleine Helfer                             */
+/* ------------------------------------------------------------------ */
+
+static PL_Mix* make_mix(int latency)
+{
+    PL_Mix* m = pl_mix_create();
+    if (m == NULL)
+        return NULL;
+    pl_mix_prepare(m, (double)PL_T_SR, 2, 1024, latency);
+    return m;
+}
+
+/* Rendert blockweise; io0/io1 sind die beiden Kanalpuffer. */
+static void render(PL_Mix* m, const float* dry, float* io0, float* io1,
+                   int n, int block, int gateOpen)
+{
+    int pos = 0;
+    if (block < 1)
+        block = 1;
+    while (pos < n) {
+        float* io[2];
+        int len = block;
+        if (len > n - pos)
+            len = n - pos;
+        io[0] = io0 + pos;
+        io[1] = io1 + pos;
+        pl_mix_process_block(m, dry + pos, io, 2, len, gateOpen);
+        pos += len;
+    }
+}
+
+/* Klick-Metrik ueber [from,to): max. Sample-Differenz / RMS. */
+static double click_ratio(const float* out, int from, int to,
+                          double* maxDeltaOut, double* rmsOut)
+{
+    double sumSq = 0.0;
+    double maxDelta = 0.0;
+    int i;
+    int cnt = 0;
+
+    for (i = from; i < to; i++) {
+        sumSq += (double)out[i] * (double)out[i];
+        cnt++;
+        if (i > from) {
+            double d = fabs((double)out[i] - (double)out[i - 1]);
+            if (d > maxDelta)
+                maxDelta = d;
+        }
+    }
+    if (cnt < 2)
+        return 0.0;
+    if (maxDeltaOut != NULL)
+        *maxDeltaOut = maxDelta;
+    if (rmsOut != NULL)
+        *rmsOut = sqrt(sumSq / (double)cnt);
+    {
+        double rms = sqrt(sumSq / (double)cnt);
+        return (rms > 1e-12) ? (maxDelta / rms) : 0.0;
+    }
+}
+
+static int report(const char* name, int ok, const char* detail)
+{
+    printf("  [%s] %-4s %s\n", ok ? "PASS" : "FAIL", name, detail);
+    return ok ? 0 : 1;
+}
+
+/* ------------------------------------------------------------------ */
+/*                                 M1                                 */
+/* ------------------------------------------------------------------ */
+
+/* Dry == Eingang (latenzverzoegert), beide Kanaele gleich, alle pitchSource. */
+static int test_m1(void)
+{
+    static float in[PL_T_N];
+    static float ref[PL_T_N];
+    static float out0[PL_T_N];
+    static float out1[PL_T_N];
+    static const int blocks[4] = { 1, 64, 512, 1024 };
+    static const int sources[4] = {
+        PL_SRC_FREE, PL_SRC_REFERENCE, PL_SRC_MIDI_MONO, PL_SRC_MIDI_POLY
+    };
+    double worst = 0.0;
+    int failures = 0;
+    int si;
+    int bi;
+
+    for (si = 0; si < 4; si++) {
+        fill_noise(in, PL_T_N, PL_T_SEED ^ (uint32_t)(si * 0x9E3779B9u), 0.5f);
+        memcpy(ref, in, sizeof(in));
+
+        for (bi = 0; bi < 4; bi++) {
+            PL_Mix* m = make_mix(PL_T_LAT);
+            int gate;
+            int i;
+            double err = 0.0;
+            int ok;
+
+            if (m == NULL)
+                return 1;
+
+            memset(out0, 0, sizeof(out0));
+            memset(out1, 0, sizeof(out1));
+
+            pl_mix_set_dry_wet(m, 0.0f);
+            pl_mix_reset(m);
+
+            gate = pl_mix_gate_target(sources[si], 1, 1);
+            render(m, in, out0, out1, PL_T_N, blocks[bi], gate);
+
+            for (i = PL_T_LAT; i < PL_T_N; i++) {
+                double e0 = fabs((double)out0[i] - (double)ref[i - PL_T_LAT]);
+                double e1 = fabs((double)out1[i] - (double)ref[i - PL_T_LAT]);
+                double e2 = fabs((double)out0[i] - (double)out1[i]);
+                if (e0 > err) err = e0;
+                if (e1 > err) err = e1;
+                if (e2 > err) err = e2;
+            }
+            if (err > worst)
+                worst = err;
+
+            ok = (err <= 1e-6);
+            if (!ok) {
+                char buf[128];
+                snprintf(buf, sizeof(buf),
+                         "src=%d block=%d maxErr=%.3e (>1e-6)",
+                         sources[si], blocks[bi], err);
+                failures += report("M1", 0, buf);
+            }
+            pl_mix_destroy(&m);
+        }
+    }
+    if (failures == 0) {
+        char buf[128];
+        snprintf(buf, sizeof(buf),
+                 "Dry==Eingang, beide Kanaele, 4 Quellen x 4 Bloecke, maxErr=%.3e",
+                 worst);
+        failures += report("M1", 1, buf);
+    }
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
+/*                                 M2                                 */
+/* ------------------------------------------------------------------ */
+
+/* Dry wird nie gemutet (gateOpen = 0). */
+static int test_m2(void)
+{
+    static float in[PL_T_N];
+    static float ref[PL_T_N];
+    static float drybuf[PL_T_N];
+    static float out0[PL_T_N];
+    static float out1[PL_T_N];
+    int failures = 0;
+
+    fill_noise(in, PL_T_N, PL_T_SEED ^ 0xA5A5u, 0.5f);
+    memcpy(ref, in, sizeof(in));
+
+    /* a) dryWet=0, Gate zu -> Dry == Eingang (verzoegert). */
+    {
+        PL_Mix* m = make_mix(PL_T_LAT);
+        int i;
+        double err = 0.0;
+        if (m == NULL) return 1;
+        memcpy(drybuf, in, sizeof(drybuf));
+        memset(out0, 0, sizeof(out0));
+        memset(out1, 0, sizeof(out1));
+        pl_mix_set_dry_wet(m, 0.0f);
+        pl_mix_reset(m);
+        render(m, drybuf, out0, out1, PL_T_N, 64, 0);
+        for (i = PL_T_LAT; i < PL_T_N; i++) {
+            double e = fabs((double)out0[i] - (double)ref[i - PL_T_LAT]);
+            if (e > err) err = e;
+        }
+        {
+            char buf[128];
+            int ok = (err <= 1e-6);
+            snprintf(buf, sizeof(buf),
+                     "dryWet=0, gate=0: maxErr gegen Eingang=%.3e", err);
+            failures += report("M2a", ok, buf);
+        }
+        pl_mix_destroy(&m);
+    }
+
+    /* b) dryWet=1, Gate zu -> Wet nach dem 10-ms-Fade still. */
+    {
+        PL_Mix* m = make_mix(PL_T_LAT);
+        int i;
+        double peak = 0.0;
+        if (m == NULL) return 1;
+        memcpy(drybuf, in, sizeof(drybuf));
+        memcpy(out0, in, sizeof(out0));
+        memcpy(out1, in, sizeof(out1));
+        pl_mix_set_dry_wet(m, 1.0f);
+        pl_mix_reset(m);
+        render(m, drybuf, out0, out1, PL_T_N, 64, 0);
+        for (i = PL_T_LAT + 1000; i < PL_T_N; i++) {
+            double a = fabs((double)out0[i]);
+            if (a > peak) peak = a;
+        }
+        {
+            char buf[128];
+            int ok = (peak <= 1e-6);
+            snprintf(buf, sizeof(buf),
+                     "dryWet=1, gate=0: peak nach Fade=%.3e (still)", peak);
+            failures += report("M2b", ok, buf);
+        }
+        pl_mix_destroy(&m);
+    }
+
+    /* c) dryWet=0.5, Gate zu -> Dry bleibt zur Haelfte hoerbar. */
+    {
+        PL_Mix* m = make_mix(PL_T_LAT);
+        int i;
+        double err = 0.0;
+        if (m == NULL) return 1;
+        memcpy(drybuf, in, sizeof(drybuf));
+        memset(out0, 0, sizeof(out0));
+        memset(out1, 0, sizeof(out1));
+        pl_mix_set_dry_wet(m, 0.5f);
+        pl_mix_reset(m);
+        render(m, drybuf, out0, out1, PL_T_N, 64, 0);
+        for (i = PL_T_LAT; i < PL_T_N; i++) {
+            double e = fabs((double)out0[i]
+                            - 0.5 * (double)ref[i - PL_T_LAT]);
+            if (e > err) err = e;
+        }
+        {
+            char buf[128];
+            int ok = (err <= 1e-6) && (err < 0.5 * 0.5);
+            snprintf(buf, sizeof(buf),
+                     "dryWet=0.5, gate=0: maxErr gegen 0.5*Dry=%.3e", err);
+            failures += report("M2c", ok, buf);
+        }
+        pl_mix_destroy(&m);
+    }
+
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
+/*                                 M3                                 */
+/* ------------------------------------------------------------------ */
+
+/* In-Place: io[0] == Dry-Zeiger, io[1] separat. */
+static int test_m3(void)
+{
+    static float in[PL_T_N];
+    static float ref[PL_T_N];
+    static float out1[PL_T_N];
+    int failures = 0;
+    int i;
+    double err = 0.0;
+
+    fill_noise(in, PL_T_N, PL_T_SEED ^ 0x3333u, 0.5f);
+    memcpy(ref, in, sizeof(ref));
+    memset(out1, 0, sizeof(out1));
+
+    {
+        PL_Mix* m = make_mix(PL_T_LAT);
+        int pos = 0;
+        const int block = 64;
+        if (m == NULL) return 1;
+        pl_mix_set_dry_wet(m, 0.0f);
+        pl_mix_reset(m);
+
+        /* in wird In-Place-Ausgang (io[0] == in); dryMono zeigt ebenfalls auf in. */
+        while (pos < PL_T_N) {
+            float* io[2];
+            int len = block;
+            if (len > PL_T_N - pos)
+                len = PL_T_N - pos;
+            io[0] = in + pos;
+            io[1] = out1 + pos;
+            pl_mix_process_block(m, in + pos, io, 2, len, 1);
+            pos += len;
+        }
+        pl_mix_destroy(&m);
+    }
+
+    for (i = PL_T_LAT; i < PL_T_N; i++) {
+        double want = (double)ref[i - PL_T_LAT];
+        double e0 = fabs((double)in[i] - want);
+        double e1 = fabs((double)out1[i] - want);
+        double e2 = fabs((double)in[i] - (double)out1[i]);
+        if (e0 > err) err = e0;
+        if (e1 > err) err = e1;
+        if (e2 > err) err = e2;
+    }
+    {
+        char buf[128];
+        int ok = (err <= 1e-6);
+        snprintf(buf, sizeof(buf),
+                 "in-place io[0]==dry, out1 separat: maxErr=%.3e (kein 2x-Latenz)", err);
+        failures += report("M3", ok, buf);
+    }
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
+/*                                 M4                                 */
+/* ------------------------------------------------------------------ */
+
+/* dryWet-Automatisierung 0->1->0. Konstante Signale (Dry=0.3, Wet=0.5),
+ * damit die gemessene Differenz ausschliesslich aus der Koeffizienten-
+ * Glaettung stammt (nicht aus der Signalform). */
+static int test_m4(void)
+{
+    static float drybuf[8192];
+    static float wetbuf[8192];
+    static float out0[8192];
+    static float out1[8192];
+    double maxDelta = 0.0;
+    double rms = 0.0;
+    double ratio;
+    int failures = 0;
+    int pos;
+    int block = 64;
+    const int N = 8192;
+    PL_Mix* m = make_mix(0);
+
+    if (m == NULL) return 1;
+
+    fill_const(drybuf, N, 0.3f);
+    fill_const(wetbuf, N, 0.5f);
+    memcpy(out0, wetbuf, sizeof(out0));
+    memcpy(out1, wetbuf, sizeof(out1));
+
+    pl_mix_set_dry_wet(m, 0.0f);
+    pl_mix_reset(m);
+
+    for (pos = 0; pos < N; pos += block) {
+        float* io[2];
+        int len = block;
+        int gate = 1;
+        if (len > N - pos)
+            len = N - pos;
+
+        /* 0 -> 1 -> 0 in Blockabschnitten. */
+        if (pos == 2048)
+            pl_mix_set_dry_wet(m, 1.0f);
+        else if (pos == 4096)
+            pl_mix_set_dry_wet(m, 0.0f);
+
+        io[0] = out0 + pos;
+        io[1] = out1 + pos;
+        pl_mix_process_block(m, drybuf + pos, io, 2, len, gate);
+    }
+
+    pl_mix_destroy(&m);
+
+    ratio = click_ratio(out0, 1, N, &maxDelta, &rms);
+    {
+        char buf[160];
+        int ok = (ratio < 0.5);
+        snprintf(buf, sizeof(buf),
+                 "0->1->0: maxDelta=%.3e rms=%.3e ratio=%.4f (<0.5)",
+                 maxDelta, rms, ratio);
+        failures += report("M4", ok, buf);
+    }
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
+/*                                 M5                                 */
+/* ------------------------------------------------------------------ */
+
+/* Schnelles Oeffnen/Schliessen des Wet-Gates (alle 256 Samples). Wet konstant
+ * 0.5, dryWet=1 -> die einzige Aenderung ist der Gate-Fade. */
+static int test_m5(void)
+{
+    static float drybuf[8192];
+    static float wetbuf[8192];
+    static float out0[8192];
+    static float out1[8192];
+    double maxDelta = 0.0;
+    double rms = 0.0;
+    double ratio;
+    int failures = 0;
+    int pos;
+    int block = 64;
+    const int N = 8192;
+    PL_Mix* m = make_mix(0);
+
+    if (m == NULL) return 1;
+
+    fill_const(drybuf, N, 0.0f);
+    fill_const(wetbuf, N, 0.5f);
+    memcpy(out0, wetbuf, sizeof(out0));
+    memcpy(out1, wetbuf, sizeof(out1));
+
+    pl_mix_set_dry_wet(m, 1.0f);
+    pl_mix_reset(m);
+
+    for (pos = 0; pos < N; pos += block) {
+        float* io[2];
+        int len = block;
+        int gate;
+        if (len > N - pos)
+            len = N - pos;
+
+        /* Gate alle 256 Samples umschalten. */
+        gate = ((pos / 256) & 1) ? 1 : 0;
+
+        io[0] = out0 + pos;
+        io[1] = out1 + pos;
+        pl_mix_process_block(m, drybuf + pos, io, 2, len, gate);
+    }
+
+    pl_mix_destroy(&m);
+
+    ratio = click_ratio(out0, 1, N, &maxDelta, &rms);
+    {
+        char buf[160];
+        int ok = (ratio < 0.5);
+        snprintf(buf, sizeof(buf),
+                 "Gate-Toggle 256: maxDelta=%.3e rms=%.3e ratio=%.4f (<0.5)",
+                 maxDelta, rms, ratio);
+        failures += report("M5", ok, buf);
+    }
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
+/*                                 M6                                 */
+/* ------------------------------------------------------------------ */
+
+/* Limiter: Wet mit Faktor 10 (plus NaN/Inf/1e30-Injektion). */
+static int test_m6(void)
+{
+    static float in[2048];
+    static float wetbuf[2048];
+    static float out0[2048];
+    static float out1[2048];
+    double peak = 0.0;
+    int failures = 0;
+    int finite = 1;
+    int i;
+    const double ceiling = 0.96605;
+    PL_Mix* m = make_mix(0);
+
+    if (m == NULL) return 1;
+
+    fill_noise(in, 2048, PL_T_SEED ^ 0x7777u, 0.5f);
+    for (i = 0; i < 2048; i++)
+        wetbuf[i] = 10.0f * in[i];
+
+    /* Unendliche/Nicht-Zahlen und extreme Werte einspeisen. */
+    wetbuf[100] = (float)INFINITY;
+    wetbuf[101] = (float)NAN;
+    wetbuf[102] = 1.0e30f;
+    wetbuf[103] = -1.0e30f;
+
+    memcpy(out0, wetbuf, sizeof(out0));
+    memcpy(out1, wetbuf, sizeof(out1));
+
+    pl_mix_set_dry_wet(m, 1.0f);
+    pl_mix_reset(m);
+    render(m, in, out0, out1, 2048, 64, 1);
+    pl_mix_destroy(&m);
+
+    for (i = 0; i < 2048; i++) {
+        double a = fabs((double)out0[i]);
+        if (!isfinite(out0[i]))
+            finite = 0;
+        if (a > peak)
+            peak = a;
+    }
+    {
+        char buf[160];
+        int ok = finite && (peak <= ceiling + 1e-6);
+        snprintf(buf, sizeof(buf),
+                 "Faktor 10 + NaN/Inf/1e30: peak=%.7f (<=%.5f+1e-6), finite=%d",
+                 peak, ceiling, finite);
+        failures += report("M6", ok, buf);
+    }
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
+/*                                 M7                                 */
+/* ------------------------------------------------------------------ */
+
+/* Tap-Wechsel 2176 -> 4224 -> 2176 mit smoothstep-Crossfade. Slow sine als
+ * Signal, damit die Klick-Metrik aussagekraeftig bleibt. */
+static int test_m7(void)
+{
+    static float in[12288];
+    static float out0[12288];
+    static float out1[12288];
+    const int N1 = 4096;
+    const int N2 = 4096;
+    const int N3 = 4096;
+    const int N = N1 + N2 + N3;
+    const int fadeLen = (int)(0.015 * (double)PL_T_SR + 0.5); /* 720 */
+    double err1 = 0.0;
+    double err2 = 0.0;
+    double err3 = 0.0;
+    double maxDelta = 0.0;
+    double rms = 0.0;
+    double ratio;
+    int failures = 0;
+    int i;
+    PL_Mix* m;
+
+    fill_sine(in, N, 100.0f, 0.5f);
+    memset(out0, 0, sizeof(out0));
+    memset(out1, 0, sizeof(out1));
+
+    m = make_mix(PL_T_LAT);
+    if (m == NULL) return 1;
+    pl_mix_set_dry_wet(m, 0.0f);
+    pl_mix_reset(m);
+
+    /* Phase 1: Latenz 2176. */
+    render(m, in, out0, out1, N1, 64, 1);
+
+    /* Phase 2: Wechsel auf 4224. */
+    pl_mix_set_latency(m, PL_T_LAT2);
+    {
+        int pos = N1;
+        while (pos < N1 + N2) {
+            float* io[2];
+            int len = 64;
+            if (len > N1 + N2 - pos)
+                len = N1 + N2 - pos;
+            io[0] = out0 + pos;
+            io[1] = out1 + pos;
+            pl_mix_process_block(m, in + pos, io, 2, len, 1);
+            pos += len;
+        }
+    }
+
+    /* Phase 3: zurueck auf 2176. */
+    pl_mix_set_latency(m, PL_T_LAT);
+    {
+        int pos = N1 + N2;
+        while (pos < N) {
+            float* io[2];
+            int len = 64;
+            if (len > N - pos)
+                len = N - pos;
+            io[0] = out0 + pos;
+            io[1] = out1 + pos;
+            pl_mix_process_block(m, in + pos, io, 2, len, 1);
+            pos += len;
+        }
+    }
+
+    pl_mix_destroy(&m);
+
+    for (i = PL_T_LAT; i < N1; i++) {
+        double e = fabs((double)out0[i] - (double)in[i - PL_T_LAT]);
+        if (e > err1) err1 = e;
+    }
+    for (i = N1 + fadeLen + 80; i < N1 + N2; i++) {
+        double e = fabs((double)out0[i] - (double)in[i - PL_T_LAT2]);
+        if (e > err2) err2 = e;
+    }
+    for (i = N1 + N2 + fadeLen + 80; i < N; i++) {
+        double e = fabs((double)out0[i] - (double)in[i - PL_T_LAT]);
+        if (e > err3) err3 = e;
+    }
+
+    ratio = click_ratio(out0, PL_T_LAT + 100, N, &maxDelta, &rms);
+
+    {
+        char buf[200];
+        int ok = (err1 <= 1e-6) && (err2 <= 1e-6) && (err3 <= 1e-6)
+                 && (ratio < 0.5);
+        snprintf(buf, sizeof(buf),
+                 "Tap 2176->4224->2176: err(2176)=%.2e err(4224)=%.2e "
+                 "err(zurueck)=%.2e ratio=%.4f (<0.5)",
+                 err1, err2, err3, ratio);
+        failures += report("M7", ok, buf);
+    }
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
+/*                          RT-Guard-Durchlauf                        */
+/* ------------------------------------------------------------------ */
+
+/* Vollstaendige Verarbeitung innerhalb einer geschuetzten Region: keine
+ * Allokation im Audio-Pfad. */
+static int test_rt_guard(void)
+{
+    static float in[PL_T_N];
+    static float out0[PL_T_N];
+    static float out1[PL_T_N];
+    int violations;
+    int failures = 0;
+    int mech;
+    PL_Mix* m;
+
+    fill_noise(in, PL_T_N, PL_T_SEED ^ 0x1F1Fu, 0.5f);
+    memcpy(out0, in, sizeof(out0));
+    memcpy(out1, in, sizeof(out1));
+
+    m = make_mix(PL_T_LAT);
+    if (m == NULL) return 1;
+    pl_mix_set_dry_wet(m, 0.5f);
+    pl_mix_reset(m);
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("pl_mix process_block");
+    {
+        int pos = 0;
+        const int block = 64;
+        while (pos < PL_T_N) {
+            float* io[2];
+            int len = block;
+            if (len > PL_T_N - pos)
+                len = PL_T_N - pos;
+            io[0] = out0 + pos;
+            io[1] = out1 + pos;
+            pl_mix_process_block(m, in + pos, io, 2, len, 1);
+            pos += len;
+        }
+    }
+    pl_rt_guard_exit();
+
+    violations = pl_rt_guard_violation_count();
+    mech = pl_rt_guard_mechanism_available();
+
+    pl_mix_destroy(&m);
+
+    {
+        char buf[200];
+        int ok = (violations == 0);
+        snprintf(buf, sizeof(buf),
+                 "Audio-Pfad: %d Verstoss/Verstoesse, Mechanismus=%s (%d)",
+                 violations, pl_rt_guard_mechanism_name(), mech);
+        failures += report("RT", ok, buf);
+    }
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
+
+int main(void)
+{
+    int failures = 0;
+
+    printf("pl_mix-Tests (WP-24): SR=%d Hz, 2 Kanaele, Seed=0x%08X\n",
+           PL_T_SR, (unsigned)PL_T_SEED);
+
+    failures += test_m1();
+    failures += test_m2();
+    failures += test_m3();
+    failures += test_m4();
+    failures += test_m5();
+    failures += test_m6();
+    failures += test_m7();
+    failures += test_rt_guard();
+
+    if (failures == 0)
+        printf("pl_mix: ALLE Tests PASS\n");
+    else
+        printf("pl_mix: %d Test(s) FAIL\n", failures);
+
+    return (failures == 0) ? 0 : 1;
+}

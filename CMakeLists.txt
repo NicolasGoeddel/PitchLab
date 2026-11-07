@@ -80,6 +80,7 @@ add_library(pl_dsp STATIC
     src/dsp/sparta_pitch_shift.c
     src/dsp/pitch_shifter_codec.c
     src/dsp/pl_latency.c
+    src/dsp/pl_mix.c
     src/dsp/pl_fft.c
     src/dsp/pl_voice_pool.c
     src/dsp/pl_poly_engine.c
