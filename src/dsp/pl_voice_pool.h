@@ -8,7 +8,7 @@
  * Architektur (Spezifikation D.2/D.3):
  *  - Ein gemeinsamer 128-Sample-FIFO/Hop speist ALLE Stimmen mit demselben
  *    Frame -> sample-genaue Synchronitaet und identische Latenz
- *    (FRAME + FFT = 128 + 4096 = 4224; siehe Latenz-Audit/L1).
+ *    (Quelle: pl_latency_samples(); siehe pl_latency.h).
  *  - Stimme 0 ist der Carrier (unveraenderte Basis, Faktor 1.0). Sie wird
  *    NIE gestohlen und ist immer aktiv.
  *  - Stimmen 1..maxVoices-1 tragen die Harmonien (MIDI-Noten).
@@ -34,7 +34,8 @@ extern "C" {
 /** Gemeinsame Frame-/Hop-Groesse (128 Samples), wie der Codec. */
 #define PL_POLY_FRAME_SIZE   ( 128 )
 
-/** FFT-Groesse der Poly-Engines (Default-Konfiguration; Latenz 128+4096=4224). */
+/** FFT-Groesse der Poly-Engines (Default-Konfiguration; Latenz ueber
+ *  pl_latency_samples(), siehe pl_latency.h). */
 #define PL_POLY_FFT_SIZE     ( 4096 )
 
 /** Oversampling der Poly-Engines. */

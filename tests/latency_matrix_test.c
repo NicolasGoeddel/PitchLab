@@ -30,6 +30,7 @@
 #include "pitch_shifter_codec.h"
 #include "pl_poly_engine.h"
 #include "pl_midi_delay.h"
+#include "pl_latency.h"
 
 #define SR            ( 48000 )
 #define FRAME         ( 128 )    /* Codec-/Poly-Frameblock */
@@ -194,7 +195,11 @@ static int codec_reported(int fft, int osamp, int nCh)
 /*                     Poly-Pfad (MIDI_POLY)                          */
 /* ------------------------------------------------------------------ */
 
-static long poly_onset(int nCh, const float** outL, long* outN, float** allocL)
+/* Misst den Poly-Pfad. Die EFFEKTIVE FFT der Engine wird explizit gesetzt
+ * (PL_POLY_FFT_SIZE/PL_POLY_OSAMP) und die gemeldete Latenz daraus gelesen -
+ * nicht geraten. outFft/outReported liefern beides an den Aufrufer. */
+static long poly_onset(int nCh, const float** outL, long* outN, float** allocL,
+                       int* outFft, int* outReported)
 {
     PL_PolyEngine* e = pl_poly_engine_create();
     long total = (long)PL_POLY_FFT_SIZE * 3 + 8192;
@@ -205,9 +210,13 @@ static long poly_onset(int nCh, const float** outL, long* outN, float** allocL)
     long t = 0;
     long onset;
 
+    /* Effektive Poly-Konfiguration explizit benennen und setzen. */
+    pl_poly_engine_set_fft_size(e, PL_POLY_FFT_SIZE, PL_POLY_OSAMP);
     pl_poly_engine_prepare(e, SR, nCh, 512);
     pl_poly_engine_set_dry_wet(e, 1.0f);       /* wet-only */
     pl_poly_engine_set_max_voices(e, 1);       /* nur Carrier, deterministisch */
+    *outFft      = PL_POLY_FFT_SIZE;
+    *outReported = pl_poly_engine_get_latency(e);
 
     while (t < total) {
         int nb = (int)((total - t < MEAS_BLOCK) ? (total - t) : MEAS_BLOCK);
@@ -657,6 +666,7 @@ int main(void)
 {
     int fi, oi, mi, ch;
     int l1_fail = 0;
+    int l1_formula_fail = 0;
     /* Gemeldete Latenz je Fall (Golden-Referenz), einmal pro (fft,ovs,mode). */
     int reported_cases[N_CASES];
     int i;
@@ -680,16 +690,23 @@ int main(void)
                     char label[96];
 
                     if (mi == 2) {
-                        /* Poly-Engine: FFT/Oversampling sind fest (4096/4).
-                         * Die Matrix-Zeile wird trotzdem fuer jede FFT-Option
-                         * ausgewiesen, weil der fftSize-Parameter im Poly-Pfad
-                         * NICHT wirkt (Befund). */
+                        /* Poly-Engine: effektive FFT wird aus der tatsaechlich
+                         * konfigurierten Engine gelesen (PL_POLY_FFT_SIZE).
+                         * Die Matrix-Zeile wird fuer jede FFT-Option
+                         * ausgewiesen, obwohl die Engine aktuell fest mit
+                         * PL_POLY_FFT_SIZE laeuft (Anbindung der User-FFT:
+                         * WP-26). Die gemeldete Latenz MUSS daher aus der
+                         * effektiven Poly-FFT folgen, nicht aus dem
+                         * Matrix-fft. */
                         const float* tmpL;
                         long n;
                         float* aL;
                         double centroid;
-                        actual = poly_onset(ch, &tmpL, &n, &aL);
-                        reported = pl_poly_engine_get_latency(NULL);
+                        int polyFft = 0;
+                        int polyReported = 0;
+                        actual = poly_onset(ch, &tmpL, &n, &aL, &polyFft,
+                                            &polyReported);
+                        reported = polyReported;
                         centroid = energy_centroid(tmpL, n);
                         free(aL);
                         snprintf(label, sizeof(label),
@@ -700,6 +717,10 @@ int main(void)
                         if (ch == 1)
                             reported_cases[case_index(fi, oi, mi)] = reported;
                         if (reported != actual) l1_fail++;
+                        /* Poly-Meldung == zentrale Formel fuer die effektive
+                         * Poly-FFT (kein fixer Zahlenwert). */
+                        if (reported != pl_latency_samples(polyFft))
+                            l1_formula_fail++;
                     } else {
                         const float* oL;
                         const float* oR;
@@ -718,6 +739,9 @@ int main(void)
                         if (ch == 1)
                             reported_cases[case_index(fi, oi, mi)] = reported;
                         if (reported != actual) l1_fail++;
+                        /* Mono-Meldung == zentrale Formel fuer diese FFT. */
+                        if (reported != pl_latency_samples(fft))
+                            l1_formula_fail++;
                     }
                 }
             }
@@ -758,6 +782,11 @@ int main(void)
     check(l1_fail == 0, "L1 gemeldet == tatsaechlich (alle Kombinationen)",
           l1_fail == 0 ? "alle Zeilen deckungsgleich"
                        : "mindestens eine Zeile weicht ab");
+    check(l1_formula_fail == 0,
+          "L1 gemeldet == pl_latency_samples(FFT) (Mono+Poly)",
+          l1_formula_fail == 0
+              ? "Mono gegen Matrix-FFT, Poly gegen effektive Poly-FFT"
+              : "mindestens eine Meldung folgt nicht der zentralen Formel");
 
     /* L2: PDC-Konsistenz (Dry/Wet 50/50) fuer zwei FFT-Groessen. */
     test_l2();

@@ -11,6 +11,7 @@
 
 #include "pl_poly_engine.h"
 #include "sparta_pitch_shift.h"
+#include "pl_latency.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -81,22 +82,16 @@ struct PL_PolyEngine {
 /*                                Helfer                                     */
 /* ------------------------------------------------------------------------- */
 
-/* KORREKTE GRUPPENLAUFZEIT des Wet-Pfads = FRAME + FFT (osamp-unabhaengig).
+/* Gemeldete Gruppenlaufzeit des Wet-Pfads.
  *
- * Herleitung: Der 128er-Poly-FIFO/Hop gibt einen Block erst aus, nachdem er
- * ihn gesammelt und an sparta_pitchShift_apply() uebergeben hat -> +FRAME_SIZE.
- * Die Engine selbst hat die Netto-Laufzeit inFifoLatency + stepSize = FFT
- * (volle Fensterlaenge; per Impulsantwort verifiziert). Summe = FRAME + FFT.
- * Fuer Default 128 + 4096 = 4224.
- *
- * Hinweis: Die Poly-Engine laeuft mit FESTER FFT (PL_POLY_FFT_SIZE=4096); der
- * fftSize-Parameter wirkt hier nicht. Der fruehere Meldewert 3200 unterschlug
- * stepSize (= FFT/osamp) und war um 1024 zu klein (siehe
- * tests/latency_matrix_test.c, L1). */
+ * Quelle der Formel ist ausschliesslich pl_latency_samples() (PL_LATENCY_FRAME
+ * + FFT, osamp- und kanalunabhaengig). Die Engine bezieht die FFT aus ihrer
+ * TATSAECHLICH konfigurierten Groesse (eng->fftSize, Default PL_POLY_FFT_SIZE);
+ * eine Konstante steht hier nicht mehr. */
 static int poly_latency(const PL_PolyEngine* eng)
 {
     int fft = (eng != NULL && eng->fftSize > 0) ? eng->fftSize : PL_POLY_FFT_SIZE;
-    return PL_POLY_FRAME_SIZE + fft;
+    return pl_latency_samples(fft);
 }
 
 /* Fuer die Dry-Ring-Dimensionierung identisch zur gemeldeten Latenz: eine

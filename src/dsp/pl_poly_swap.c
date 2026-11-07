@@ -13,6 +13,7 @@
  */
 
 #include "pl_poly_swap.h"
+#include "pl_latency.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -527,7 +528,7 @@ void pl_poly_swap_snap_factors(PL_PolySwap* s)
 int pl_poly_swap_get_latency(const PL_PolySwap* s)
 {
     int fft = (s != NULL && s->targetFft > 0) ? s->targetFft : PL_POLY_FFT_SIZE;
-    return PL_POLY_FRAME_SIZE + fft;
+    return pl_latency_samples(fft);
 }
 
 int pl_poly_swap_active_fft(const PL_PolySwap* s)

@@ -1998,3 +1998,59 @@ und die Generierung folgen mit WP-21/WP-32)
 - `ctest --test-dir build-test -L core`: **31/31 PASS**;
   `scripts/ci.sh --fast`: **Exit 0** (15 s); `rt_guard`/`load_profile` grün.
 - `make`, `make debug`: **OK** (VST3, LV2, Standalone).
+
+---
+
+## Meilenstein M2.5 — Latenz-Hoheit (WP-23 / S2)  🚧
+
+**Datum:** 2026-11-07 · **Status:** 🚧 (Formel und Meldestelle vereinheitlicht; „Poly == Mono bei gleicher User-FFT“ erst mit WP-26)
+
+### S2-Ergebnis (WP-23 Latenz-Hoheit)
+- **Neue zentrale Quelle** [`src/dsp/pl_latency.{h,c}`](../src/dsp/pl_latency.h):
+  `PL_LATENCY_FRAME = 128`, `pl_latency_samples(fft) = 128 + fft`.
+  Reines C11, keine Allokation; Kommentarblock begründet FIFO/Frame + FFT und
+  hält fest, dass Oversampling und Kanalzahl keinen Einfluss haben und die
+  Formel für alle Modi gilt.
+- **Umgestellte Fundstellen** (jeweils ohne lokale Formel, nur noch
+  `pl_latency_samples()`):
+  - [`src/dsp/pitch_shifter_codec.c`](../src/dsp/pitch_shifter_codec.c)
+    `pitch_shifter_getProcessingDelay`: `PITCH_SHIFTER_FRAME_SIZE + fftSize`
+    → `pl_latency_samples(fftSize)` (Wert unverändert: 1152/2176/4224/8320).
+    `_Static_assert` bindet `PITCH_SHIFTER_FRAME_SIZE` an `PL_LATENCY_FRAME`.
+  - [`src/dsp/pl_poly_engine.c`](../src/dsp/pl_poly_engine.c) `poly_latency`:
+    `PL_POLY_FRAME_SIZE + fft` → `pl_latency_samples(fft)`; die FFT stammt aus
+    der tatsächlich konfigurierten Engine (`eng->fftSize`), nicht aus einer
+    Konstante.
+  - [`src/dsp/pl_poly_swap.c`](../src/dsp/pl_poly_swap.c)
+    `pl_poly_swap_get_latency`: `PL_POLY_FRAME_SIZE + targetFft`
+    → `pl_latency_samples(targetFft)`.
+  - [`src/PluginProcessor.cpp`](../src/PluginProcessor.cpp) `syncLatencyToHost`:
+    bleibt die **einzige** `setLatencySamples`-Stelle und konsumiert nur die
+    beiden obigen Getter; derselbe Wert speist `pl_midi_delay`.
+- `pl_latency.c` in `pl_dsp` ergänzt ([`CMakeLists.txt`](../CMakeLists.txt)).
+- [`tests/latency_matrix_test.c`](../tests/latency_matrix_test.c): prüft je
+  FFT-Größe `reported == pl_latency_samples(fft)` in `FREE`/`MIDI_MONO` und für
+  den Poly-Pfad `reported == pl_latency_samples(<effektive Poly-FFT>)`; die
+  effektive Poly-FFT (`PL_POLY_FFT_SIZE`) wird explizit gesetzt und aus der
+  Engine gelesen. Neues Gate: „L1 gemeldet == pl_latency_samples(FFT)
+  (Mono+Poly)“, Gruppen-/ctest-Label `ref` unverändert.
+
+### Verifikation
+- `make test`: **31/31 ctest PASS** (14,1 s); `ctest -L core`: **31/31 PASS**.
+- `latency_matrix`: **unverändert** — Mono 1152/2176/4224/8320, Poly 4224;
+  `git status -- tests/baseline/` **leer**.
+- `ab_null`: **bit-identisch** (`max|A−B| = 0` bei Faktor 0,50/1,00/1,70/2,00).
+- `offline_render`, `params_contract`: **unverändert grün**.
+- `scripts/ci.sh --fast`: **Exit 0** (16 s).
+- `make`, `make debug`: **OK** (VST3, LV2, Standalone).
+- Einzigkeit per `grep`: `setLatencySamples` genau eine Aufrufstelle in
+  `PluginProcessor.cpp`; `128 +` und `4224` in `src/` **keine Treffer** außer
+  der zentralen Formel in `pl_latency.c`.
+
+### Rest / Übergabe an WP-26
+Die Poly-Engine meldet ihre Latenz korrekt aus ihrer **konfigurierten** FFT;
+im Produktivpfad wird jedoch weiterhin die feste Default-Konfiguration
+(`PL_POLY_FFT_SIZE`/`PL_POLY_OSAMP`) verwendet. Damit ist die WP-23-Gate-Zeile
+„Poly und Mono melden bei gleicher FFT/Oversampling dieselbe Latenz“ noch nicht
+vollständig erfüllbar. Die Anbindung der User-`fftSize`/`oversampling` an die
+Poly-Engine ist ausdrücklich **WP-26**; deshalb bleibt WP-23 auf 🚧.

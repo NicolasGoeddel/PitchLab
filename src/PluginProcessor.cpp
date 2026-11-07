@@ -1221,10 +1221,12 @@ int PluginProcessor::syncLatencyToHost()
     if (hPS == nullptr)
         return getLatencySamples();
 
-    /* Latenz des jeweils aktiven Pfads = TATSAECHLICHE Gruppenlaufzeit
-       (FRAME + FFT): Poly = FRAME + gewaehlte FFT (Teil A, sofort gemeldet),
-       Mono = Codec-Latenz (pro angefragter FFT-Konfiguration). Damit
-       kompensiert der Host exakt. */
+    /* Latenz des jeweils aktiven Pfads. Beide Quellen beziehen ihre Formel aus
+       pl_latency_samples() (PL_LATENCY_FRAME + FFT, osamp-/kanalunabhaengig):
+       Poly = pl_poly_swap_get_latency (Ziel-FFT), Mono =
+       pitch_shifter_getProcessingDelay (angefragte FFT). Genau diese Stelle
+       meldet die Latenz an den Host (einzige setLatencySamples-Stelle) und
+       speist pl_midi_delay. Damit kompensiert der Host exakt. */
     const int latency = (isPolyMode() && polySwap != nullptr)
         ? pl_poly_swap_get_latency(polySwap)
         : pitch_shifter_getProcessingDelay(hPS);

@@ -58,6 +58,7 @@
 
 #include "pitch_shifter_codec.h"
 #include "sparta_pitch_shift.h"
+#include "pl_latency.h"
 
 /* ========================================================================== */
 /*                            Internal Parameters                             */
@@ -69,6 +70,13 @@
 # else /* Otherwise, the default framesize for this example is: */
 #  define PITCH_SHIFTER_FRAME_SIZE ( 128 )         /**< Framesize, in time-domain samples */
 # endif
+#endif
+
+/* Der Codec-Frame ist der feste Latenzanteil PL_LATENCY_FRAME. Weicht er
+ * (ueber FRAME_SIZE) ab, ist die zentrale Latenzformel falsch -> Build-Fehler. */
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
+_Static_assert(PITCH_SHIFTER_FRAME_SIZE == PL_LATENCY_FRAME,
+               "Codec-Frame muss PL_LATENCY_FRAME entsprechen");
 #endif
 
 /** Laenge des Re-Init-Crossfades, in Samples (ca. 10,7 ms bei 48 kHz) */
@@ -963,21 +971,8 @@ int pitch_shifter_getProcessingDelay(void* const hPS)
        Optionswechsel bereits korrekt ist (RC-6). */
     fftSize = pitch_shifter_fftSizeFromOption((PITCH_SHIFTER_FFTSIZE_OPTIONS)pData->fftsize_option);
 
-    /* KORREKTE GRUPPENLAUFZEIT = FRAME_SIZE + FFT (osamp-unabhaengig).
-     *
-     * Herleitung aus dem Code:
-     *  - Der 128er-Frame-FIFO dieses Wrappers liest outFIFO, BEVOR der Block
-     *    verarbeitet wird -> er verzoegert um genau einen Block (FRAME_SIZE).
-     *  - Die Engine (sparta_pitch_shift.c) liest ihren Ausgang an
-     *    gOutFIFO[gRover - inFifoLatency] und gibt pro Frame stepSize Samples
-     *    aus; inFifoLatency = FFT - stepSize. Die Netto-Laufzeit der Engine ist
-     *    inFifoLatency + stepSize = FFT (volle Fensterlaenge, per Impulsantwort
-     *    verifiziert: FFT 1024/2048/4096/8192 -> 1152/2176/4224/8320).
-     *  - Summe: FRAME_SIZE + FFT.
-     *
-     * Die frueher verwendete Formel "FRAME + FFT - FFT/osamp" unterschlug
-     * stepSize (= FFT/osamp) und meldete damit zu wenig; der Host kompensierte
-     * entsprechend zu wenig (PDC verschoben). Nachgewiesen in
-     * tests/latency_matrix_test.c (L1). */
-    return PITCH_SHIFTER_FRAME_SIZE + fftSize;
+    /* Gemeldete Latenz ausschliesslich ueber die zentrale Quelle
+       (pl_latency_samples = PL_LATENCY_FRAME + FFT, osamp- und
+       kanalunabhaengig). Keine zweite Formel hier. */
+    return pl_latency_samples(fftSize);
 }

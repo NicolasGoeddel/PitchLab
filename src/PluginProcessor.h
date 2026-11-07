@@ -2,9 +2,10 @@
  * PitchLab - eigenstaendiges Pitch-Shift-Plugin (P1 + P2 + P3 + P4).
  *
  * Analyse-Parallelpfad (P3) und MIDI-Out (P4) sind additiv: die
- * Audio-Verarbeitung (Engine/Codec) bleibt unveraendert, die Audiolatenz
- * bleibt 3200 Samples. Detection/MIDI erzeugen keinen Einfluss auf den
- * Audio-Ausgang (nur Steuerpfad).
+ * Audio-Verarbeitung (Engine/Codec) bleibt unveraendert; die gemeldete
+ * Audiolatenz stammt aus der zentralen Quelle pl_latency_samples().
+ * Detection/MIDI erzeugen keinen Einfluss auf den Audio-Ausgang
+ * (nur Steuerpfad).
  */
 
 #ifndef PITCHLAB_PLUGINPROCESSOR_H_INCLUDED

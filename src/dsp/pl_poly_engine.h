@@ -67,8 +67,8 @@ void  pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semito
  * ausschliesslich den Carrier; die Harmonien bleiben unberuehrt. */
 void  pl_poly_engine_set_carrier_level_db(PL_PolyEngine* eng, float db);
 
-/* Latenz in Samples = FRAME + FFT (osamp-unabhaengig); Default 128+4096 = 4224.
- * Entspricht der tatsaechlichen Gruppenlaufzeit (siehe Latenz-Audit/L1). */
+/* Gemeldete Latenz in Samples aus der zentralen Quelle pl_latency_samples()
+ * (PL_LATENCY_FRAME + konfigurierte FFT, osamp- und kanalunabhaengig). */
 int   pl_poly_engine_get_latency(const PL_PolyEngine* eng);
 
 /* Note-Events (sample-genau: Aufruf zwischen zwei process()-Segmenten).
