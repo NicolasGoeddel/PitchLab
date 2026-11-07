@@ -2,7 +2,7 @@
  * PitchLab - Parameter-Deskriptor (WP-20).
  *
  * Reines C11 (siehe Schichtregel). Eine statische Tabelle ist die einzige
- * Wahrheit fuer alle 19 Parameter. Reihenfolge, IDs, Labels, Bereiche,
+ * Wahrheit fuer alle 18 Parameter. Reihenfolge, IDs, Labels, Bereiche,
  * Defaults, Schrittweiten, Automatisierbarkeit und Choice-Reihenfolgen sind
  * exakt wie in der bisherigen createParameterLayout() bzw. den Editor-Strings.
  */
@@ -95,10 +95,6 @@ static const PL_ParamDesc kParams[] = {
     { "spread", "Spread", PL_PARAM_FLOAT,
       0.0, 100.0, 35.0, 0.1, 1, NULL, 0,
       "%", "Panning-Spreizung nach Tonhoehe.", "Mix" },
-    [PL_PARAM_CARRIER_LEVEL] =
-    { "carrierLevel", "Carrier Level", PL_PARAM_FLOAT,
-      -60.0, 12.0, 0.0, 0.1, 1, NULL, 0,
-      "dB", "Carrier-/Ausgangspegel (-60 = -inf).", "Mix" },
     [PL_PARAM_VELOCITY_FLOOR] =
     { "velocityFloor", "Velocity Floor", PL_PARAM_FLOAT,
       -90.0, -12.0, -48.0, 0.1, 1, NULL, 0,
@@ -132,7 +128,6 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_VOICE_MIX]            = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_DRY_WET]              = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_SPREAD]               = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_CARRIER_LEVEL]        = PL_TARGET_CARRIER,
     [PL_PARAM_VELOCITY_FLOOR]       = PL_TARGET_MIDI_OUT,
     [PL_PARAM_VELOCITY_CEILING]     = PL_TARGET_MIDI_OUT
 };

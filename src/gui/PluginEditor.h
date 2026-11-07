@@ -37,7 +37,6 @@ private:
     juce::Label titleLabel;
     juce::Label pitchLabel, fftLabel, osampLabel;
     juce::Label maxVoicesLabel, voiceMixLabel, dryWetLabel, spreadLabel;
-    juce::Label carrierLevelLabel;
     juce::Label midiToggleLabel, bendLabel, sourceLabel, referenceLabel;
     juce::Label fixedNoteLabel, glideLabel;
     juce::Label velocityFloorLabel, velocityCeilingLabel;
@@ -49,7 +48,7 @@ private:
     /* Dual-Input-Diagnose: zwei feste Monospace-Zeilen (In 1 / Ref). */
     juce::Label in1DiagLabel, refDiagLabel;
 
-    juce::Slider pitchSlider, dryWetSlider, spreadSlider, carrierLevelSlider;
+    juce::Slider pitchSlider, dryWetSlider, spreadSlider;
     juce::Slider glideSlider, velocityFloorSlider, velocityCeilingSlider;
     juce::Slider a4Slider, confidenceGateSlider, pitchThresholdSlider;
 
@@ -69,7 +68,6 @@ private:
     std::unique_ptr<ComboAttachment>  voiceMixAttachment;
     std::unique_ptr<SliderAttachment> dryWetAttachment;
     std::unique_ptr<SliderAttachment> spreadAttachment;
-    std::unique_ptr<SliderAttachment> carrierLevelAttachment;
     std::unique_ptr<ButtonAttachment> midiAttachment;
     std::unique_ptr<ComboAttachment>  bendAttachment;
     std::unique_ptr<ComboAttachment>  sourceAttachment;

@@ -2,7 +2,7 @@
  * PitchLab - Test fuer den Parameter-Deskriptor (WP-20, Teil A).
  *
  * Reines C. Prueft:
- *  - Anzahl = 19 und feste Reihenfolge der IDs,
+ *  - Anzahl = 18 und feste Reihenfolge der IDs,
  *  - Eindeutigkeit der IDs und rundlaufendes pl_params_find/index_of,
  *  - plausible Ranges/Defaults/Steps (min <= def <= max),
  *  - Choice-Indizes 0..n-1 und die Choice-Strings,
@@ -30,7 +30,7 @@ static const char* const kExpectedIds[] = {
     "pitchSemitones", "fftSize", "oversampling", "a4", "fixedReferenceNote",
     "confidenceGate", "pitchThreshold", "midiOutEnabled", "bendRange",
     "pitchSource", "pitchReference", "glideMs", "maxVoices", "voiceMix",
-    "dryWet", "spread", "carrierLevel", "velocityFloor", "velocityCeiling"
+    "dryWet", "spread", "velocityFloor", "velocityCeiling"
 };
 
 static int is_automatable(const char* id)
@@ -40,7 +40,6 @@ static int is_automatable(const char* id)
         || strcmp(id, "glideMs") == 0
         || strcmp(id, "dryWet") == 0
         || strcmp(id, "spread") == 0
-        || strcmp(id, "carrierLevel") == 0
         || strcmp(id, "velocityFloor") == 0
         || strcmp(id, "velocityCeiling") == 0;
 }
@@ -76,8 +75,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 19);
-    CHECK(pl_params_count() == 19);
+    CHECK(expectedCount == 18);
+    CHECK(pl_params_count() == 18);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -97,7 +96,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 19);
+    CHECK((int)PL_PARAM_COUNT == 18);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {

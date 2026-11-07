@@ -140,7 +140,7 @@ erlaubt (keine Migration nötig).
 - Noch **keine** Verdrahtung im Adapter.
 **Gate:** M1–M7 grün; `ab_null` und alle Referenzdateien unverändert, solange nicht verdrahtet.
 
-#### WP-25 — Entfall `carrierLevel` und Carrier-Voice (S4)
+#### WP-25 — Entfall `carrierLevel` und Carrier-Voice (S4) ✅️
 `Bezug:` F6, AGENTS Parametervertrag · `Abhängig:` WP-22 · `Risiko:` mittel · `Live:` mittel
 **Ziel:** Die Sonderrolle von Stimme 0 (Carrier) und der Parameter `carrierLevel` entfallen.
 - Voice-Pool ab Index 0; `maxVoices` = Noten 1..8.
@@ -433,7 +433,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-22 | In-Place-Fix | ✅️ | F6 |
 | WP-23 | Latenz-Hoheit | 🚧 | F4, F14, F12 |
 | WP-24 | `pl_mix`-Modul | ✅️ | F6, F15 |
-| WP-25 | Entfall `carrierLevel` und Carrier-Voice | ⬜ | F6 |
+| WP-25 | Entfall `carrierLevel` und Carrier-Voice | ✅️ | F6 |
 | WP-26 | Verdrahtung `pl_mix` | ⬜ | F6, F4 |
 | WP-27 | Doku- und CI-Abschluss | ⬜ | AGENTS |
 | WP-30 | `pl_instance` extrahieren | ⬜ | F1, F6, F7, F11 |

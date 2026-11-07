@@ -225,7 +225,7 @@ endif()
 # ---------------------------------------------------------------------------
 # WP-01 Teil B: Deterministischer Offline-Render-Harness. Rendert vier
 # Szenarien der heute vorhandenen Signalkette (Codec-Mono, Poly/MIDI,
-# Gate/Carrier) mit den festen Blockgroessen 1/64/512/1024 und einem festen
+# Gate) mit den festen Blockgroessen 1/64/512/1024 und einem festen
 # Seed. Prueft (a) Determinismus durch zwei Laeufe im selben Prozess
 # (Bit-Hash, harte Schwelle) und (b) den Golden-Vergleich von RMS/Peak/Mittel
 # mit dokumentierter Toleranz plus exaktem Hash.
@@ -268,7 +268,7 @@ target_compile_options(pl_lifecycle_test PRIVATE -Wall -Wextra)
 add_test(NAME lifecycle COMMAND pl_lifecycle_test)
 
 # ---------------------------------------------------------------------------
-# Mixer-/Routing-Tests X1-X6 (Dry latenzkompensiert, kein Loop, Carrier-Level,
+# Mixer-/Routing-Tests X1-X3, X5-X7 (Dry latenzkompensiert, kein Loop,
 # Spread auf beide Ausgaenge, pro-Stimme-Panning).
 # ---------------------------------------------------------------------------
 add_executable(pl_mixer_test mixer_test.c)
@@ -336,8 +336,8 @@ target_compile_options(pl_gate_test PRIVATE -Wall -Wextra)
 add_test(NAME gate COMMAND pl_gate_test)
 
 # ---------------------------------------------------------------------------
-# Regressionstests R1-R6: Carrier-Level (alle Modi), Mono-/Poly-Note-On-Snap,
-# Pitch-Bend-Skalierung/-Glaettung/-Reset, Bend wirkungslos in FREE.
+# Regressionstests R2-R6: Mono-/Poly-Note-On-Snap, Pitch-Bend-Skalierung/
+# -Glaettung/-Reset, Bend wirkungslos in FREE.
 # ---------------------------------------------------------------------------
 add_executable(pl_regression_test regression_test.c)
 
@@ -356,7 +356,7 @@ add_test(NAME reference_note COMMAND pl_reference_note_test)
 
 # ---------------------------------------------------------------------------
 # Pitch-Wheel-Reproduktion (Dokumentations-Punkt D): Resolver + PL_Bend ->
-# Engine, Mono-Codec (M1) und Poly-Carrier (P1).
+# Engine, Mono-Codec (M1) und Poly-Note (P1).
 # ---------------------------------------------------------------------------
 add_executable(pl_bend_repro_test bend_repro_test.c)
 
@@ -465,8 +465,8 @@ if(PL_WITH_JUCE)
     )
 
     # -----------------------------------------------------------------------
-    # WP-21: Probe als Gate-Eintrag. Erwartet 20 Host-Parameter (19 Deskriptor-
-    # Parameter + automatischer Bypass) und 0 MIDI-CC-Parameter.
+    # WP-21/WP-25: Probe als Gate-Eintrag. Erwartet 19 Host-Parameter (18
+    # Deskriptor-Parameter + automatischer Bypass) und 0 MIDI-CC-Parameter.
     # Ist das VST3-Artefakt (noch) nicht vorhanden oder die Umgebung headless
     # nicht lauffaehig, endet der Test mit SKIP statt hart fehlzuschlagen.
     # -----------------------------------------------------------------------
@@ -480,7 +480,7 @@ if(PL_WITH_JUCE)
                 sh "${PL_VST3_ARTIFACT}" "$<TARGET_FILE:pl_vst3_param_probe>")
         set_tests_properties(vst3_param_probe PROPERTIES
             SKIP_REGULAR_EXPRESSION "SKIP:"
-            PASS_REGULAR_EXPRESSION "Parameter total : 20"
+            PASS_REGULAR_EXPRESSION "Parameter total : 19"
             FAIL_REGULAR_EXPRESSION "davon MIDI CC    : [1-9][0-9]*")
     else()
         pl_add_skipped_test(vst3_param_probe

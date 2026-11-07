@@ -48,7 +48,6 @@ struct PL_PolySwap {
     int    fixedReferenceNote;
     float  glideMs;
     float  pitchOffsetSemis;
-    float  carrierLevelDb;
     float  detF0;           /* vom Audio-Thread geschrieben, beim Build gelesen */
     int    detVoiced;
 
@@ -109,7 +108,6 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     pl_poly_engine_set_fixed_reference_note(e, s->fixedReferenceNote);
     pl_poly_engine_set_glide_ms(e, s->glideMs);
     pl_poly_engine_set_pitch_offset_semitones(e, s->pitchOffsetSemis);
-    pl_poly_engine_set_carrier_level_db(e, s->carrierLevelDb);
     pl_poly_engine_set_detected_f0(e, s->detF0, s->detVoiced);
 }
 
@@ -128,7 +126,7 @@ static PL_PolyEngine* build_engine(PL_PolySwap* s, int fft, int osamp)
     pl_poly_engine_prepare(e, s->sampleRate, s->nChannels, s->maxBlock);
     apply_params(s, e);          /* vor dem Noten-Trigger (Faktoren korrekt) */
 
-    for (v = 1; v < s->maxVoices && v < PL_MAX_VOICES; v++) {
+    for (v = 0; v < s->maxVoices && v < PL_MAX_VOICES; v++) {
         int note = atomic_load_explicit(&s->voiceNote[v], memory_order_relaxed);
         if (note >= 0)
             pl_poly_engine_note_on(e, note, 100);
@@ -234,7 +232,6 @@ PL_PolySwap* pl_poly_swap_create(void)
     s->fixedReferenceNote = 69;
     s->glideMs       = 80.0f;
     s->pitchOffsetSemis = 0.0f;
-    s->carrierLevelDb   = 0.0f;
     s->detF0         = 0.0f;
     s->detVoiced     = 0;
 
@@ -465,13 +462,6 @@ void pl_poly_swap_set_pitch_offset_semitones(PL_PolySwap* s, float semitones)
     s->pitchOffsetSemis = semitones;
     if (s->active != NULL)
         pl_poly_engine_set_pitch_offset_semitones(s->active, semitones);
-}
-
-void pl_poly_swap_set_carrier_level_db(PL_PolySwap* s, float db)
-{
-    if (s == NULL) return;
-    s->carrierLevelDb = db;
-    if (s->active != NULL) pl_poly_engine_set_carrier_level_db(s->active, db);
 }
 
 /* ------------------------------------------------------------------------- */

@@ -124,11 +124,6 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     configureHorizontalSlider(spreadSlider, 70);
     addAndMakeVisible(spreadSlider);
 
-    carrierLevelLabel.setText("Carrier Level (dB)", juce::dontSendNotification);
-    addAndMakeVisible(carrierLevelLabel);
-    configureHorizontalSlider(carrierLevelSlider, 70);
-    addAndMakeVisible(carrierLevelSlider);
-
     /* ---- MIDI ---- */
     midiToggleLabel.setText("MIDI Out", juce::dontSendNotification);
     addAndMakeVisible(midiToggleLabel);
@@ -237,7 +232,6 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     voiceMixAttachment  = std::make_unique<ComboAttachment>(processorRef.parameters, "voiceMix", voiceMixBox);
     dryWetAttachment    = std::make_unique<SliderAttachment>(processorRef.parameters, "dryWet", dryWetSlider);
     spreadAttachment    = std::make_unique<SliderAttachment>(processorRef.parameters, "spread", spreadSlider);
-    carrierLevelAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "carrierLevel", carrierLevelSlider);
     midiAttachment  = std::make_unique<ButtonAttachment>(processorRef.parameters, "midiOutEnabled", midiToggle);
     bendAttachment  = std::make_unique<ComboAttachment>(processorRef.parameters, "bendRange", bendBox);
     sourceAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "pitchSource", sourceBox);
@@ -317,9 +311,7 @@ void PluginEditor::timerCallback()
                 continue;
             const int nt = processorRef.getVoiceNote(v);
             vl << "  [" << v << "]";
-            if (v == 0)
-                vl << "Carrier";
-            else if (nt >= 0)
+            if (nt >= 0)
                 vl << noteName(nt);
             else
                 vl << "-";
@@ -424,7 +416,6 @@ void PluginEditor::resized()
     comboRow(voiceMixLabel, voiceMixBox, 170);
     sliderRow(dryWetLabel, dryWetSlider);
     sliderRow(spreadLabel, spreadSlider);
-    sliderRow(carrierLevelLabel, carrierLevelSlider);
 
     /* MIDI */
     sectionHeader(midiSection);

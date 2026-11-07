@@ -17,6 +17,5 @@ maxVoices	int	1	8	4	1	0	POLY_ENGINE	-
 voiceMix	choice	0	2	0	1	0	POLY_ENGINE	SUM_1_OVER_N, SUM_1_OVER_SQRT_N, AUTO_AGC
 dryWet	float	0	100	100	0.1	1	POLY_ENGINE	-
 spread	float	0	100	35	0.1	1	POLY_ENGINE	-
-carrierLevel	float	-60	12	0	0.1	1	CARRIER	-
 velocityFloor	float	-90	-12	-48	0.1	1	MIDI_OUT	-
 velocityCeiling	float	-30	0	-6	0.1	1	MIDI_OUT	-

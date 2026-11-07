@@ -69,8 +69,9 @@ NACH fixedReferenceNote (Attack-/Referenz-Task)
 ```
 
 Die verbleibenden Parameter sind die **echten Plugin-Parameter** aus
-`createParameterLayout()` (nach dem Mixer-Task 16: 15 bisherige +
-`carrierLevel`) plus der von JUCE/VST3 automatisch ergänzte Bypass-Parameter.
+`createParameterLayout()` (aktuell **18** Deskriptor-Parameter; der frühere
+`carrierLevel` wurde mit WP-25 entfernt) plus der von JUCE/VST3 automatisch
+ergänzte Bypass-Parameter.
 
 ## 4. Pitch-Parameter als Halbtöne (`pitchSemitones`)
 
@@ -91,8 +92,8 @@ Intern wird daraus der Engine-Faktor `2^(semitones/12)` gebildet und auf
 - **FREE:** Faktor = `pl_semitones_to_factor(pitchSemitones)`.
 - **MIDI_MONO:** Basis-Faktor aus der gespielten Note, danach globaler Offset
   `pl_factor_apply_semitones_offset(base, pitchSemitones)`.
-- **MIDI_POLY:** Carrier (Stimme 0) und alle Harmonien erhalten denselben
-  Halbton-Offset (`pl_poly_engine_set_pitch_offset_semitones`).
+- **MIDI_POLY:** alle klingenden Noten erhalten denselben Halbton-Offset
+  (`pl_poly_engine_set_pitch_offset_semitones`).
 
 Die Engine-API (`sparta_pitchShift_*`) bleibt unverändert faktor-basiert.
 
@@ -109,7 +110,7 @@ Die Engine-API (`sparta_pitchShift_*`) bleibt unverändert faktor-basiert.
 | Datei | Änderung |
 |---|---|
 | `src/PluginProcessor.cpp` | Parameterdefinition/Umbennennung, String-Formate, Halbton-Umrechnung in FREE/MIDI_MONO, Poly-Offset |
-| `src/dsp/pl_poly_engine.h/.c` | `pl_poly_engine_set_pitch_offset_semitones`, Carrier-/Notenfaktor mit Offset |
+| `src/dsp/pl_poly_engine.h/.c` | `pl_poly_engine_set_pitch_offset_semitones`, Notenfaktor mit Offset |
 | `src/midi/pl_factor_resolver.h/.c` | `pl_semitones_to_factor`, `pl_factor_apply_semitones_offset` |
 | `src/gui/PluginEditor.cpp` | Label „Pitch (semitones)“, Slider-Anzeige mit Vorzeichen/zwei Dezimalstellen |
 | `tests/semitones_test.c` | J1–J4: 12→2.0, −12→0.5, 0→1.0, Clamp bei ±24, MIDI-Kombi |
@@ -147,50 +148,14 @@ wird nur im Zweig „freie Stimme“ `sparta_pitchShift_resetFactor()` aufgerufe
 die Zweige „gleiche Note“ (Faktor-Update), „Steal“ und der Offset-/Referenz-
 Nachzug laufen unverändert über die Engine-Glättung.
 
-## 5. Carrier-Level (`carrierLevel`) und Dry/Wet-Mixer
+## 5. Dry/Wet-Mixer
 
-### Parameter `carrierLevel`
-
-| Eigenschaft | Wert |
-|---|---|
-| ID | `carrierLevel` |
-| Anzeigename | `Carrier Level` |
-| Bereich | −60.0 … +12.0 dB |
-| Schrittweite | 0.1 dB |
-| Default | 0.0 dB |
-| Automatisierbar | **ja** |
-| String-Format | `-6.0 dB` (bei −60 dB: `-inf dB`) |
-| LV2 | `units:unit units:decibel`, `lv2:default 0`, `lv2:minimum -60`, `lv2:maximum 12` |
-
-**Wirkung:** skaliert den Carrier in **allen drei Modi**:
-
-| Modus | Wirkung von `carrierLevel` |
-|---|---|
-| `MIDI_POLY` | skaliert **nur Stimme 0 (Carrier)** im Wet-Mix; die Harmonien bleiben unberührt. |
-| `FREE` / `REFERENCE` / `MIDI_MONO` | In diesen (Codec-)Pfaden gibt es keinen separaten Carrier — der Ausgang **ist** der Carrier. `carrierLevel` wirkt hier als **Ausgangsverstärkung**. |
-
-Bei −60 dB gilt der Carrier als stumm (−inf, linearer Faktor 0).
-
-**Wechselwirkung mit der Voice-Mix-Normalisierung (Poly):** `carrierLevel`
-wirkt **nach** der 1/N-Normierung als eigener Stimmpegel — nicht als Teil der
-1/N-Normierung. Der Carrier zählt in der 1/N-Summe weiter als eine aktive
-Stimme mit; dadurch macht das Absenken des Carriers die Harmonien **nicht**
-lauter (R1/X4: Harmonien ±0,5 dB). Eine Division durch null ist ausgeschlossen,
-weil `gsum` auf ≥ 1 begrenzt ist (auch wenn der Carrier allein stumm ist).
-
-**Umsetzung:**
-- Poly: `pl_poly_engine_set_carrier_level_db()` setzt einen linearen Faktor
-  (`0 dB → 1.0`, `−60 dB → 0.0`), der in der Stimmen-Summe nur auf `v == 0`
-  angewandt wird.
-- FREE/MIDI_MONO: [`pl_carrier_gain_db_to_linear()`](../src/dsp/pl_carrier_gain.c)
-  bildet denselben linearen Faktor; der PluginProcessor multipliziert den
-  Ausgang damit (im gemeinsamen Gate-Loop, `1.0` = bit-identisch).
-
-> **Regressions-Hinweis:** Vor dieser Korrektur war `carrierLevel`
-> ausschließlich im Poly-Pfad angewandt. In `FREE` (Default) und `MIDI_MONO`
-> hatte der Regler daher **keine Wirkung**, weil der Codec-Pfad den Parameter
-> nie sah. Der DSP-Test X4 (nur Poly) war deshalb weiterhin grün und konnte
-> die Lücke nicht zeigen. Abgesichert durch R1 (alle drei Modi).
+> **Historischer Hinweis (WP-25):** Der frühere Parameter `carrierLevel` und
+> die Carrier-Stimme (Stimme 0) wurden vollständig entfernt. In `MIDI_POLY`
+> klingt nur noch, was per MIDI gespielt wird; ohne Note ist der Ausgang
+> still. Das trockene Original-Signal kommt künftig über `dryWet`
+> (S5/WP-26) und wird nie gemutet. Die mitgelieferte `pl_carrier_gain.*`
+> sowie `pl_poly_engine_set_carrier_level_db()` existieren nicht mehr.
 
 ### Dry-Pfad / Latenzkompensation
 
@@ -227,8 +192,8 @@ Stimmen-ID). Maßgeblich ist der Halbton-Abstand
   Equal-Power: `L = cos((pos+1)·π/4)`, `R = sin((pos+1)·π/4)`.
 - **Zwischenwerte** skalieren die Auslenkung proportional.
 - **Nur eine klingende Stimme:** mittig (keine Spreizung).
-- **Carrier ist keine Ausnahme:** als tiefster Ton geht er nach links (ein
-  stummer Carrier über `carrierLevel = −60 dB` zählt nicht mit).
+- **Alle Stimmen sind gleichberechtigte Noten:** es gibt keinen
+  Carrier-Sonderfall mehr (Carrier mit WP-25 entfernt).
 - **Glättung** der Pan-Gains mit **τ ≈ 100 ms**: Beim Hinzukommen/Wegfallen
   eines Tons springen die übrigen Stimmen nicht (der Akkord „wandert“ nicht).
 - **Mono-Ausgang (1 Kanal):** `spread` ohne Wirkung.
@@ -410,7 +375,7 @@ Glättung (τ 10 ms auf `log2` im Tracker, danach die Engine-Glide).
 
 | Parameter | Wirkung |
 |---|---|
-| `pitchSemitones` | **globaler Offset** auf alle Stimmen (inkl. Carrier), immer aktiv; in `FREE` der direkte Regler, in den MIDI-Modi zusätzlich zur Note. |
+| `pitchSemitones` | **globaler Offset** auf alle klingenden Noten, immer aktiv; in `FREE` der direkte Regler, in den MIDI-Modi zusätzlich zur Note. |
 | `fixedReferenceNote` | **nur im Modus `Fixed A4`**; definiert den Bezugspunkt der Formel `(440/a4)·2^((note+bend−fixedReferenceNote)/12)`. Default 69 = A4 → identisch zum bisherigen Verhalten. Nicht automatisierbar, Anzeige z. B. `A4 (69)` / `C3 (48)`. |
 
 **Priorität:** Die Tonhöhenquelle wird **explizit über `pitchSource`
@@ -548,7 +513,6 @@ Alle 19 registrierten Parameter sind im Editor gebunden (Abschnitte „Pitch",
 | `voiceMix` | ComboBox |
 | `dryWet` | Slider |
 | `spread` | Slider |
-| `carrierLevel` | Slider |
 | `velocityFloor` | Slider *(vorher fehlend)* |
 | `velocityCeiling` | Slider *(vorher fehlend)* |
 
@@ -597,7 +561,6 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `voiceMix` | choice | - | - | SUM_1_OVER_N | nein | SUM_1_OVER_N, SUM_1_OVER_SQRT_N, AUTO_AGC | POLY_ENGINE |
 | `dryWet` | float | 0.0 … 100.0 | 0.1 | 100.0 | ja | - | POLY_ENGINE |
 | `spread` | float | 0.0 … 100.0 | 0.1 | 35.0 | ja | - | POLY_ENGINE |
-| `carrierLevel` | float | -60.0 … 12.0 | 0.1 | 0.0 | ja | - | CARRIER |
 | `velocityFloor` | float | -90.0 … -12.0 | 0.1 | -48.0 | ja | - | MIDI_OUT |
 | `velocityCeiling` | float | -30.0 … 0.0 | 0.1 | -6.0 | ja | - | MIDI_OUT |
 <!-- END GENERATED -->

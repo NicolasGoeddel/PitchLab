@@ -55,8 +55,7 @@ struct PL_PolyEngine {
     int    detOctPend;         /* Bestaetigungszaehler Oktavsprung */
     int    attackSnap;         /* 1 = naechster Block: Faktor sofort setzen */
     float  glideMs;
-    float  pitchOffsetSemis; /* globaler Halbton-Offset (Carrier + Harmonien) */
-    float  carrierGain;      /* linearer Pegel der Stimme 0 (carrierLevel) */
+    float  pitchOffsetSemis; /* globaler Halbton-Offset (alle Noten) */
 
     /* Auto-AGC (300 ms) */
     float  agcGain;
@@ -161,21 +160,6 @@ static float note_factor(const PL_PolyEngine* eng, int note)
     return (float)f;
 }
 
-/* Carrier-Faktor (Stimme 0) aus dem globalen Offset. */
-static float offset_factor(const PL_PolyEngine* eng)
-{
-    double f = 1.0;
-    if (eng != NULL && isfinite(eng->pitchOffsetSemis))
-        f = exp2((double)eng->pitchOffsetSemis / 12.0);
-    if (!isfinite(f) || f <= 0.0)
-        f = 1.0;
-    if (f < SPARTA_PITCH_SHIFT_MIN_FACTOR)
-        f = SPARTA_PITCH_SHIFT_MIN_FACTOR;
-    if (f > SPARTA_PITCH_SHIFT_MAX_FACTOR)
-        f = SPARTA_PITCH_SHIFT_MAX_FACTOR;
-    return (float)f;
-}
-
 /* Halbton-Lage einer Stimme (12*log2(faktor)). Da alle Stimmen dasselbe
  * Eingangssignal pitch-shiften, ist der Faktor ein direktes Mass fuer die
  * Tonhoehe -> Verteilung in Halbtoenen (musikalisch gleichmaessig), nicht in
@@ -194,7 +178,7 @@ static float voice_semitones(float factor)
  *  - spread=1: tiefster klingender Ton -> ganz links, hoechster -> ganz
  *    rechts, dazwischen linear in Halbtoenen.
  *  - nur eine klingende Stimme: mittig.
- *  - Carrier ist keine Ausnahme (er zaehlt anhand seines Faktors mit).
+ *  - Alle Stimmen sind gleichberechtigte Noten (kein Carrier-Sonderfall).
  *  - Mono-Ausgang: keine Wirkung (Pool haelt Gains 1.0). */
 static void refresh_pans(PL_PolyEngine* eng, int nV)
 {
@@ -214,10 +198,7 @@ static void refresh_pans(PL_PolyEngine* eng, int nV)
         if (vo == NULL)
             continue;
 
-        if (v == 0)
-            sounding = (eng->carrierGain > 1e-6f);      /* stummer Carrier zaehlt nicht */
-        else
-            sounding = (vo->state != PL_VOICE_IDLE && vo->gain > 1e-4f);
+        sounding = (vo->state != PL_VOICE_IDLE && vo->gain > 1e-4f);
 
         if (!sounding) {
             pl_voice_pool_set_pan_position(eng->pool, v, 0.0f);
@@ -278,7 +259,6 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->attackSnap = 0;
     eng->glideMs = 80.0f;
     eng->pitchOffsetSemis = 0.0f;
-    eng->carrierGain = 1.0f;   /* 0 dB */
     eng->agcGain = 1.0f;
     eng->limThresh = powf(10.0f, PL_LIMIT_DB / 20.0f);
     for (ch = 0; ch < PL_MAX_CHANNELS; ch++)
@@ -481,18 +461,6 @@ void pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semiton
     eng->pitchOffsetSemis = semitones;
 }
 
-void pl_poly_engine_set_carrier_level_db(PL_PolyEngine* eng, float db)
-{
-    if (eng == NULL)
-        return;
-    if (!isfinite(db))
-        db = 0.0f;
-    if (db < -60.0f) db = -60.0f;
-    if (db >  12.0f) db =  12.0f;
-    /* -60 dB (bzw. kleiner) = stumm. 0 dB => Faktor 1.0 (unveraendert). */
-    eng->carrierGain = (db <= -60.0f) ? 0.0f : powf(10.0f, db / 20.0f);
-}
-
 int pl_poly_engine_get_latency(const PL_PolyEngine* eng)
 {
     return poly_latency(eng);
@@ -545,15 +513,9 @@ void pl_poly_engine_snap_factors(PL_PolyEngine* eng)
     nV = pl_voice_pool_get_max_voices(eng->pool);
     if (nV > PL_MAX_VOICES) nV = PL_MAX_VOICES;
 
-    /* Carrier (Stimme 0) folgt dem globalen Offset (pitchSemitones + Bend). */
-    {
-        PL_Voice* carrier = pl_voice_pool_get_voice(eng->pool, 0);
-        if (carrier != NULL)
-            carrier->factor = offset_factor(eng);
-        pl_voice_pool_snap_voice_factor(eng->pool, 0, offset_factor(eng));
-    }
-
-    for (v = 1; v < nV; v++) {
+    /* Alle klingenden Noten folgen sofort dem aktuellen Ziel (inkl.
+     * pitchSemitones/Bend-Offset, der in note_factor() eingeht). */
+    for (v = 0; v < nV; v++) {
         PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
         if (vo == NULL)
             continue;
@@ -584,20 +546,13 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
     nV = pl_voice_pool_get_max_voices(eng->pool);
     if (nV > PL_MAX_VOICES) nV = PL_MAX_VOICES;
 
-    /* Carrier (Stimme 0) folgt dem globalen Halbton-Offset pitchSemitones. */
-    {
-        PL_Voice* carrier = pl_voice_pool_get_voice(eng->pool, 0);
-        if (carrier != NULL)
-            carrier->factor = offset_factor(eng);
-    }
-
-    /* Faktoren der klingenden Stimmen nachziehen (Tracking). Ohne gueltige
+    /* Faktoren der klingenden Noten nachziehen (Tracking). Ohne gueltige
      * Detection wird der Faktor GEHALTEN (kein Neuberechnen aus A4/Clamp).
      * Im Fixed-Modus (detektionsunabhaengig) immer aktualisieren. */
     {
         const int detOk = eng->detVoiced
             || (eng->refMode == PL_POLY_REF_FIXED_A4);
-        for (v = 1; v < nV; v++) {
+        for (v = 0; v < nV; v++) {
             PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
             if (vo == NULL)
                 continue;
@@ -659,29 +614,25 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
         /* Envelope aller Stimmen um ein Sample fortschreiten. */
         pl_voice_pool_tick(eng->pool);
 
-        /* Rohsumme aller Stimmen (inkl. Dekorrelation + Pan). Der Carrier
-           (Stimme 0) wird mit carrierGain skaliert; die Harmonien bleiben
-           unberuehrt. carrierLevel wirkt als eigener Stimmpegel, NICHT als
-           Teil der 1/N-Normierung. */
+        /* Rohsumme aller klingenden Noten (inkl. Dekorrelation + Pan).
+           Es gibt keine Carrier-Stimme mehr; jede Stimme ist eine Note. */
         for (ch = 0; ch < nCh; ch++)
             wet[ch] = 0.0f;
 
         for (v = 0; v < nV; v++) {
             PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
-            float vg;
             if (vo == NULL)
                 continue;
-            vg = (v == 0) ? eng->carrierGain : 1.0f;
-            if (vg == 0.0f)
-                continue;   /* stummer Carrier: kein Beitrag */
             for (ch = 0; ch < nCh; ch++)
-                wet[ch] += vg * pl_voice_pool_voice_sample(eng->pool, v, ch,
-                                                           vo->outFIFO[ch][eng->fifoIdx]);
+                wet[ch] += pl_voice_pool_voice_sample(eng->pool, v, ch,
+                                                      vo->outFIFO[ch][eng->fifoIdx]);
         }
 
-        /* Gain-Normalisierung (Modus-abhaengig, mit stetigem gsum). Die
-           1/N-Normierung zaehlt den Carrier als Stimme mit, damit das
-           Absenken des Carrier-Levels die Harmonien nicht lauter macht. */
+        /* Gain-Normalisierung (Modus-abhaengig, mit stetigem gsum).
+           BEWUSSTE FOLGE der Carrier-Entfernung: gsum zaehlt nur noch die
+           klingenden Noten. Eine einzelne Note wird dadurch ~6 dB lauter als
+           frueher (der /2 durch den stets aktiven Carrier entfaellt). Das ist
+           gewollt und wird NICHT per Threshold/Makeup kaschiert. */
         {
             float gsum = pl_voice_pool_gain_sum(eng->pool);
             float norm;

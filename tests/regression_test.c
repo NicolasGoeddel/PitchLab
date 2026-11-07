@@ -1,10 +1,7 @@
 /*
- * PitchLab - Regressionstests R1..R6 (Carrier-Level, Mono-Note-On-Snap,
+ * PitchLab - Regressionstests R2..R6 (Mono-Note-On-Snap, Poly-Snap,
  * Pitch-Bend). Headless, ohne JUCE/SAF.
  *
- *   R1 Carrier-Level in FREE / MIDI_MONO / MIDI_POLY
- *      (-60 dB -> >=55 dB Absenkung, 0 dB neutral, +12 dB Anhebung;
- *       im Poly-Pfad bleiben die Harmonien unveraendert +/-0,5 dB)
  *   R2 Mono-Note-On-Snap: wirksamer Faktor binnen 10 ms am Ziel (+/-2 %),
  *      auch bei wiederholtem Note-On; Gegenprobe: setPitchShiftFactor gleitet.
  *   R3 Poly-Note-On-Snap unveraendert (Regression zu G1).
@@ -23,7 +20,6 @@
 #include "pl_poly_engine.h"
 #include "pitch_shifter_codec.h"
 #include "sparta_pitch_shift.h"
-#include "pl_carrier_gain.h"
 #include "pl_bend.h"
 #include "pl_factor_resolver.h"
 
@@ -57,75 +53,6 @@ static float gen_tone(long t, double f, float amp)
     return amp * (float)sin(2.0 * PL_PI_D * f * (double)t / (double)SR);
 }
 
-/* ------------------------------------------------------------------ */
-/*                     Spektral-Analyse (fuer R1 Poly)                */
-/* ------------------------------------------------------------------ */
-typedef struct {
-    void*          hFFT;
-    float_complex* td;
-    float_complex* fd;
-    float*         mag;
-    int            n;
-} Analyser;
-
-static void an_init(Analyser* a, int n)
-{
-    a->n = n;
-    a->hFFT = NULL;
-    pl_fft_create(&a->hFFT, n);
-    a->td  = (float_complex*)calloc((size_t)n, sizeof(float_complex));
-    a->fd  = (float_complex*)calloc((size_t)n, sizeof(float_complex));
-    a->mag = (float*)calloc((size_t)(n / 2 + 1), sizeof(float));
-}
-
-static void an_free(Analyser* a)
-{
-    pl_fft_destroy(&a->hFFT);
-    free(a->td); free(a->fd); free(a->mag);
-}
-
-static void an_run(Analyser* a, const float* x)
-{
-    int n = a->n, i, k;
-    for (i = 0; i < n; i++) {
-        double w = 0.5 - 0.5 * cos(2.0 * PL_PI_D * (double)i / (double)(n - 1));
-        a->td[i] = cmplxf((float)((double)x[i] * w), 0.0f);
-    }
-    pl_fft_forward(a->hFFT, a->td, a->fd);
-    for (k = 0; k <= n / 2; k++) {
-        float re = crealf(a->fd[k]), im = cimagf(a->fd[k]);
-        a->mag[k] = sqrtf(re * re + im * im);
-    }
-}
-
-static double an_mag_near(const Analyser* a, double f)
-{
-    int kc = (int)(f * (double)a->n / (double)SR + 0.5);
-    int k, k0 = kc - 2, k1 = kc + 2;
-    double m = 0.0;
-    if (k0 < 1) k0 = 1;
-    if (k1 > a->n / 2 - 1) k1 = a->n / 2 - 1;
-    for (k = k0; k <= k1; k++)
-        if (a->mag[k] > m) m = a->mag[k];
-    return m;
-}
-
-static void render_poly_mono(PL_PolyEngine* e, const float* in, long n, float* out)
-{
-    long t = 0;
-    float inb[PL_POLY_FRAME_SIZE], outb[PL_POLY_FRAME_SIZE];
-    float* pin[1]; float* pout[1];
-    pin[0] = inb; pout[0] = outb;
-    while (t < n) {
-        int nb = (int)((n - t < PL_POLY_FRAME_SIZE) ? (n - t) : PL_POLY_FRAME_SIZE);
-        int i;
-        for (i = 0; i < nb; i++) inb[i] = in[t + i];
-        pl_poly_engine_process(e, (const float* const*)pin, pout, 1, nb);
-        for (i = 0; i < nb; i++) out[t + i] = outb[i];
-        t += nb;
-    }
-}
-
 static PL_PolyEngine* make_poly(int maxVoices)
 {
     PL_PolyEngine* e = pl_poly_engine_create();
@@ -135,156 +62,6 @@ static PL_PolyEngine* make_poly(int maxVoices)
     pl_poly_engine_set_a4(e, 440.0f);
     pl_poly_engine_set_detected_f0(e, 220.0f, 1);
     return e;
-}
-
-/* ------------------------------------------------------------------ */
-/* R1a: Mono-Pfad (FREE/MIDI_MONO) - Carrier = Ausgang                */
-/* ------------------------------------------------------------------ */
-static void test_r1_mono(void)
-{
-    const int BLK = 1024;
-    const long N = 16384;
-    float* in  = (float*)calloc((size_t)N, sizeof(float));
-    float* out = (float*)calloc((size_t)N, sizeof(float));
-    void* hPS = NULL;
-    long i;
-    double r0, rNeg, rPos;
-
-    for (i = 0; i < N; i++) in[i] = gen_tone(i, 220.0, 0.5f);
-
-    pitch_shifter_create(&hPS);
-    pitch_shifter_init(hPS, SR);
-    pitch_shifter_setNumChannels(hPS, 1);
-    pitch_shifter_setPitchShiftFactor(hPS, 1.0f);
-    (void)pitch_shifter_initCodec(hPS);
-
-    /* Codec rendern (Faktor 1.0 = Original). */
-    {
-        const float* pin[1]; float* pout[1];
-        for (i = 0; i + BLK <= N; i += BLK) {
-            pin[0] = in + i; pout[0] = out + i;
-            pitch_shifter_process(hPS, pin, pout, 1, 1, BLK);
-        }
-    }
-    pitch_shifter_destroy(&hPS);
-
-    /* Ab hier ist `out` der "Carrier" des Monopfads. Pegel je carrierLevel. */
-    r0 = rms_of(out, 8000, N);
-
-    /* Neutral 0 dB: bit-identisch (Faktor exakt 1.0). */
-    {
-        float* tmp = (float*)malloc((size_t)N * sizeof(float));
-        float* arr[1];
-        memcpy(tmp, out, (size_t)N * sizeof(float));
-        arr[0] = tmp;
-        pl_apply_carrier_gain(arr, 1, (int)N, pl_carrier_gain_db_to_linear(0.0f));
-        check(memcmp(tmp, out, (size_t)N * sizeof(float)) == 0,
-              "R1 FREE/MIDI_MONO neutral (0 dB) bit-identisch", "carrierLevel=0 dB");
-        free(tmp);
-    }
-
-    /* -60 dB: stumm (>= 55 dB Absenkung). */
-    {
-        float* tmp = (float*)malloc((size_t)N * sizeof(float));
-        float* arr[1];
-        memcpy(tmp, out, (size_t)N * sizeof(float));
-        arr[0] = tmp;
-        pl_apply_carrier_gain(arr, 1, (int)N, pl_carrier_gain_db_to_linear(-60.0f));
-        rNeg = rms_of(tmp, 8000, N);
-        {
-            char d[180];
-            snprintf(d, sizeof(d), "Absenkung=%.1f dB (>=55)", db_of(r0) - db_of(rNeg));
-            check((db_of(r0) - db_of(rNeg)) >= 55.0,
-                  "R1 FREE/MIDI_MONO -60 dB", d);
-        }
-        free(tmp);
-    }
-
-    /* +12 dB: Anhebung. */
-    {
-        float* tmp = (float*)malloc((size_t)N * sizeof(float));
-        float* arr[1];
-        memcpy(tmp, out, (size_t)N * sizeof(float));
-        arr[0] = tmp;
-        pl_apply_carrier_gain(arr, 1, (int)N, pl_carrier_gain_db_to_linear(12.0f));
-        rPos = rms_of(tmp, 8000, N);
-        {
-            char d[180];
-            snprintf(d, sizeof(d), "Anhebung=%+.1f dB (Soll +12 +/-0.5)",
-                     db_of(rPos) - db_of(r0));
-            check(fabs((db_of(rPos) - db_of(r0)) - 12.0) <= 0.5,
-                  "R1 FREE/MIDI_MONO +12 dB", d);
-        }
-        free(tmp);
-    }
-
-    free(in); free(out);
-}
-
-/* ------------------------------------------------------------------ */
-/* R1b: Poly-Pfad - Carrier skaliert, Harmonien unveraendert          */
-/* ------------------------------------------------------------------ */
-static void test_r1_poly(void)
-{
-    const long N = (long)(1.2 * SR);
-    float* in  = (float*)calloc((size_t)N, sizeof(float));
-    float* o0  = (float*)calloc((size_t)N, sizeof(float));
-    float* om  = (float*)calloc((size_t)N, sizeof(float));
-    float* op  = (float*)calloc((size_t)N, sizeof(float));
-    PL_PolyEngine* e0 = make_poly(2);
-    PL_PolyEngine* em = make_poly(2);
-    PL_PolyEngine* ep = make_poly(2);
-    Analyser a0, am, ap;
-    long i;
-    char d[220];
-
-    /* Kleine Amplitude, damit der Peak-Limiter (-0.3 dBFS) die +12-dB-
-       Anhebung nicht begrenzt. */
-    for (i = 0; i < N; i++) in[i] = gen_tone(i, 220.0, 0.05f);
-
-    /* Carrier (220 Hz) + Harmonie Note 69 -> 440 Hz (FOLLOW_INPUT). */
-    pl_poly_engine_note_on(e0, 69, 100);
-    pl_poly_engine_note_on(em, 69, 100);
-    pl_poly_engine_note_on(ep, 69, 100);
-    pl_poly_engine_set_carrier_level_db(e0, 0.0f);
-    pl_poly_engine_set_carrier_level_db(em, -60.0f);
-    pl_poly_engine_set_carrier_level_db(ep, 12.0f);
-
-    render_poly_mono(e0, in, N, o0);
-    render_poly_mono(em, in, N, om);
-    render_poly_mono(ep, in, N, op);
-
-    an_init(&a0, 32768); an_init(&am, 32768); an_init(&ap, 32768);
-    an_run(&a0, o0 + (N - 32768));
-    an_run(&am, om + (N - 32768));
-    an_run(&ap, op + (N - 32768));
-
-    {
-        double c0 = an_mag_near(&a0, 220.0);
-        double cm = an_mag_near(&am, 220.0);
-        double cp = an_mag_near(&ap, 220.0);
-        double drop = 20.0 * log10((c0 + 1e-12) / (cm + 1e-12));
-        double boost = 20.0 * log10((cp + 1e-12) / (c0 + 1e-12));
-        snprintf(d, sizeof(d), "Poly: -60 dB Drop=%.1f (>=55), +12 dB Boost=%+.1f (Soll +12)",
-                 drop, boost);
-        check(drop >= 55.0 && fabs(boost - 12.0) <= 0.6,
-              "R1 MIDI_POLY -60/+12 dB", d);
-    }
-
-    /* Harmonien (440 Hz) bei -60 dB Carrier unveraendert. */
-    {
-        double h0 = an_mag_near(&a0, 440.0);
-        double hm = an_mag_near(&am, 440.0);
-        double chg = 20.0 * log10((hm + 1e-12) / (h0 + 1e-12));
-        snprintf(d, sizeof(d), "Harmonie-Aenderung=%+.2f dB (Soll <=0.5)", chg);
-        check(fabs(chg) <= 0.5, "R1 MIDI_POLY Harmonien unveraendert", d);
-    }
-
-    an_free(&a0); an_free(&am); an_free(&ap);
-    pl_poly_engine_destroy(&e0);
-    pl_poly_engine_destroy(&em);
-    pl_poly_engine_destroy(&ep);
-    free(in); free(o0); free(om); free(op);
 }
 
 /* ------------------------------------------------------------------ */
@@ -531,9 +308,7 @@ static void test_r6(void)
 
 int main(void)
 {
-    printf("PitchLab Regressionstests R1-R6, SR=%d\n", SR);
-    test_r1_mono();
-    test_r1_poly();
+    printf("PitchLab Regressionstests R2-R6, SR=%d\n", SR);
     test_r2();
     test_r3();
     test_r4();

@@ -9,9 +9,10 @@
  *  - Ein gemeinsamer 128-Sample-FIFO/Hop speist ALLE Stimmen mit demselben
  *    Frame -> sample-genaue Synchronitaet und identische Latenz
  *    (Quelle: pl_latency_samples(); siehe pl_latency.h).
- *  - Stimme 0 ist der Carrier (unveraenderte Basis, Faktor 1.0). Sie wird
- *    NIE gestohlen und ist immer aktiv.
- *  - Stimmen 1..maxVoices-1 tragen die Harmonien (MIDI-Noten).
+ *  - Es gibt KEINE Carrier-Stimme mehr: jede Stimme traegt eine gespielte
+ *    MIDI-Note. Ohne Note ist der Pool still.
+ *  - maxVoices ist die Anzahl klingender Noten (1..PL_MAX_VOICES); die
+ *    belegten Indizes sind 0..maxVoices-1.
  *
  * Kaltstart/Stealing: Neue Stimmen werden mit einer 85-ms-Warmup-Blende
  * eingeblendet, gestohlene Stimmen mit einer 20-ms-Fade-out-Blende
@@ -28,7 +29,7 @@
 extern "C" {
 #endif
 
-/** Harte Obergrenze der Stimmen (inkl. Carrier), Spezifikation D.5/G.4. */
+/** Harte Obergrenze der Stimmen (Anzahl klingender Noten), Spez. D.5/G.4. */
 #define PL_MAX_VOICES        ( 8 )
 
 /** Gemeinsame Frame-/Hop-Groesse (128 Samples), wie der Codec. */
@@ -101,7 +102,7 @@ void pl_voice_pool_set_engine_config(PL_VoicePool* pool, int fftSize, int osamp)
 /* Setzt alle Stimmen zurueck (Gains 0, Faktoren 1.0). Kein Alloc. */
 void pl_voice_pool_reset(PL_VoicePool* pool);
 
-/* Max. Stimmen inkl. Carrier (1..8). Nur active-Flag, keine Alloc. */
+/* Maximale Anzahl gleichzeitig klingender Noten 1..8. Keine Alloc. */
 void pl_voice_pool_set_max_voices(PL_VoicePool* pool, int maxVoices);
 int  pl_voice_pool_get_max_voices(const PL_VoicePool* pool);
 
@@ -123,13 +124,13 @@ void pl_voice_pool_set_pan_position(PL_VoicePool* pool, int voice, float pos);
 float pl_voice_pool_get_smoothed_factor(const PL_VoicePool* pool, int voice);
 
 /* Note-On: Allokation nach (identische Note) -> frei -> quietest -> oldest.
- * Carrier (0) wird nie gestohlen. Rueckgabe: Stimmen-Index oder -1. */
+ * Rueckgabe: Stimmen-Index oder -1. */
 int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor);
 
 /* Note-Off: zugehoerige Stimme in die Release-Blende. */
 void pl_voice_pool_note_off(PL_VoicePool* pool, int note);
 
-/* Alle Noten aus (Carrier bleibt aktiv). */
+/* Alle Noten aus (Pool wird still). */
 void pl_voice_pool_all_off(PL_VoicePool* pool);
 
 /* Ziel-Faktor einer klingenden Note nachziehen (fuer RELATIVE_INPUT). */
@@ -150,7 +151,7 @@ void pl_voice_pool_tick(PL_VoicePool* pool);
 /* Ein Ausgangssample einer Stimme: Allpass-Dekorrelation + Gain + Pan. */
 float pl_voice_pool_voice_sample(PL_VoicePool* pool, int voice, int ch, float raw);
 
-/* Anzahl aktuell klingender Stimmen (inkl. Carrier) fuer die Normalisierung. */
+/* Summe der Mix-Gains der klingenden Noten (fuer die Normalisierung). */
 float pl_voice_pool_gain_sum(const PL_VoicePool* pool);
 
 /* Anzahl aktiver Stimmen (Zustand != IDLE) fuer UI/Diagnose. */

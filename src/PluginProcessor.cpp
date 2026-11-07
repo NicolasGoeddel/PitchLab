@@ -4,7 +4,6 @@
 
 #include "PluginProcessor.h"
 #include "gui/PluginEditor.h"
-#include "dsp/pl_carrier_gain.h"
 #include "core/pl_params.h"
 
 namespace
@@ -66,11 +65,6 @@ namespace
         else if (id == "glideMs")
             attrs = attrs.withStringFromValueFunction([](float v, int) {
                 return juce::String(v, 1) + " ms"; });
-        else if (id == "carrierLevel")
-            attrs = attrs.withStringFromValueFunction([](float v, int) {
-                if (v <= -60.0f)
-                    return juce::String("-inf dB");
-                return juce::String(v, 1) + " dB"; });
         else if (id == "velocityFloor" || id == "velocityCeiling")
             attrs = attrs.withStringFromValueFunction([](float v, int) {
                 return juce::String(v, 1) + " dBFS"; });
@@ -373,11 +367,6 @@ void PluginProcessor::applyParameter(PL_ParamId id, float value, PL_ParamApplyMo
     case PL_PARAM_SPREAD:
         if (polySwap != nullptr)
             pl_poly_swap_set_spread(polySwap, value * 0.01f);
-        break;
-
-    case PL_PARAM_CARRIER_LEVEL:
-        if (polySwap != nullptr)
-            pl_poly_swap_set_carrier_level_db(polySwap, value);
         break;
 
     case PL_PARAM_VELOCITY_FLOOR:
@@ -1103,20 +1092,8 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 && (pl_factor_resolver_getActiveNote(resolver) >= 0);
         pl_output_gate_set_open(outGate, gateOpen);
 
-        /* Regressions-Fix R1: Im Monopfad (FREE/MIDI_MONO) IST der Ausgang der
-           Carrier; hier wird `carrierLevel` als Ausgangsverstaerkung angewandt.
-           Im Poly-Pfad skaliert bereits die Engine ausschliesslich Stimme 0,
-           daher dort 1.0 (keine Doppelanwendung). */
-        float carrierGain = 1.0f;
-        if (!polyMode) {
-            float carrierDb = 0.0f;
-            if (auto* p = parameters.getRawParameterValue("carrierLevel"))
-                carrierDb = p->load();
-            carrierGain = pl_carrier_gain_db_to_linear(carrierDb);
-        }
-
         for (int s = 0; s < nSamples; ++s) {
-            const float g = pl_output_gate_next(outGate) * carrierGain;
+            const float g = pl_output_gate_next(outGate);
             for (int ch = 0; ch < totalOut; ++ch)
                 buffer.getWritePointer(ch)[s] *= g;
         }

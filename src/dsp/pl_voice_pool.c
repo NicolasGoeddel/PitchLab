@@ -18,7 +18,7 @@
 struct PL_VoicePool {
     double sampleRate;
     int    nChannels;
-    int    maxVoices;              /* 1..PL_MAX_VOICES (inkl. Carrier) */
+    int    maxVoices;              /* 1..PL_MAX_VOICES (Anzahl klingender Noten) */
     int    fftSize;                /* Engine-FFT der Stimmen (Default 4096) */
     int    osamp;                  /* Engine-Oversampling (Default 4) */
     float  glideMs;
@@ -33,13 +33,16 @@ struct PL_VoicePool {
 /* ------------------------------------------------------------------------- */
 
 /* Fester Allpass-Koeffizient aus der Stimmen-ID (KEIN Zufall -> T7/P5
- * Determinismus bleibt erhalten). Carrier (0) bleibt ungefiltert. */
+ * Determinismus bleibt erhalten). Es gibt keine Carrier-Stimme mehr; jede
+ * Stimme ist eine gespielte Note. Koeffizienten fuer 0..PL_MAX_VOICES-1:
+ * Stimme 0 = 0.22 (entspricht der frueheren ersten Harmoniestimme), monoton
+ * +0.06, immer < 1 (stabil). */
 static float ap_coef_for(int voice)
 {
-    if (voice <= 0)
+    if (voice < 0)
         return 0.0f;
-    /* 0.22 .. 0.66, monoton mit der ID, immer < 1 (stabil) */
-    return 0.22f + 0.06f * (float)(voice - 1);
+    /* 0.22 .. 0.64, monoton mit der ID, immer < 1 (stabil) */
+    return 0.22f + 0.06f * (float)voice;
 }
 
 /* Equal-Power-Pan-Gains einer Position pos in [-1,1] (nur stereo). */
@@ -203,11 +206,7 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         if (vo->engine != NULL)
             sparta_pitchShift_resetFactor(vo->engine, 1.0f);
     }
-    /* Carrier ist immer aktiv. */
-    pool->voices[0].note = -1;
-    pool->voices[0].factor = 1.0f;
-    pool->voices[0].gain = 1.0f;
-    pool->voices[0].state = PL_VOICE_ACTIVE;
+    /* Keine Carrier-Stimme mehr: alle Stimmen starten IDLE. */
     pool->orderCounter = 0;
     pan_center_all(pool);
 }
@@ -286,7 +285,7 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
         return -1;
 
     /* (a) gleiche Note bereits vorhanden -> wiederverwenden (kein Reset). */
-    for (v = 1; v < pool->maxVoices; v++) {
+    for (v = 0; v < pool->maxVoices; v++) {
         PL_Voice* vo = &pool->voices[v];
         if ((vo->state == PL_VOICE_ACTIVE && vo->note == note)
             || (vo->state == PL_VOICE_STEALING && vo->pendingNote == note)) {
@@ -300,7 +299,7 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
     }
 
     /* (b) freie Stimme (erste, FIFO-Reihenfolge). */
-    for (v = 1; v < pool->maxVoices; v++) {
+    for (v = 0; v < pool->maxVoices; v++) {
         if (pool->voices[v].state == PL_VOICE_IDLE) {
             freeV = v;
             break;
@@ -327,9 +326,8 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
         return freeV;
     }
 
-    /* (c) keine freie Stimme: quietest-first, bei Gleichstand oldest-first.
-     *     Carrier (0) ist ausgeschlossen. */
-    for (v = 1; v < pool->maxVoices; v++) {
+    /* (c) keine freie Stimme: quietest-first, bei Gleichstand oldest-first. */
+    for (v = 0; v < pool->maxVoices; v++) {
         PL_Voice* vo = &pool->voices[v];
         if (stealV < 0
             || vo->gain < bestGain - 1e-6f
@@ -341,7 +339,7 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
     }
 
     if (stealV < 0)
-        return -1; /* Kann nur passieren, wenn maxVoices==1 (nur Carrier). */
+        return -1; /* Unerreichbar: maxVoices >= 1 garantiert mind. eine Stimme. */
 
     {
         PL_Voice* vo = &pool->voices[stealV];
@@ -358,7 +356,7 @@ void pl_voice_pool_note_off(PL_VoicePool* pool, int note)
     int v;
     if (pool == NULL)
         return;
-    for (v = 1; v < pool->maxVoices; v++) {
+    for (v = 0; v < pool->maxVoices; v++) {
         PL_Voice* vo = &pool->voices[v];
         if (vo->state == PL_VOICE_ACTIVE && vo->note == note) {
             vo->state = PL_VOICE_RELEASING;
@@ -377,7 +375,7 @@ void pl_voice_pool_all_off(PL_VoicePool* pool)
     int v;
     if (pool == NULL)
         return;
-    for (v = 1; v < pool->maxVoices; v++) {
+    for (v = 0; v < pool->maxVoices; v++) {
         PL_Voice* vo = &pool->voices[v];
         vo->pendingNote = -1;
         if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_STEALING)
@@ -387,7 +385,7 @@ void pl_voice_pool_all_off(PL_VoicePool* pool)
 
 void pl_voice_pool_set_voice_factor(PL_VoicePool* pool, int voice, float factor)
 {
-    if (pool == NULL || voice <= 0 || voice >= pool->maxVoices)
+    if (pool == NULL || voice < 0 || voice >= pool->maxVoices)
         return;
     {
         PL_Voice* vo = &pool->voices[voice];
@@ -401,8 +399,6 @@ void pl_voice_pool_set_voice_factor(PL_VoicePool* pool, int voice, float factor)
 void pl_voice_pool_snap_voice_factor(PL_VoicePool* pool, int voice, float factor)
 {
     PL_Voice* vo;
-    /* voice 0 (Carrier) ist erlaubt: Bend-/Offset-Snap betrifft auch den
-       Carrier (er ist immer PL_VOICE_ACTIVE). */
     if (pool == NULL || voice < 0 || voice >= pool->maxVoices)
         return;
     vo = &pool->voices[voice];
@@ -443,11 +439,7 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
         }
     }
 
-    /* Carrier bleibt immer voll aktiv. */
-    pool->voices[0].gain = 1.0f;
-    pool->voices[0].state = PL_VOICE_ACTIVE;
-
-    for (v = 1; v < pool->maxVoices; v++) {
+    for (v = 0; v < pool->maxVoices; v++) {
         PL_Voice* vo = &pool->voices[v];
         switch (vo->state) {
             case PL_VOICE_ACTIVE:
@@ -506,7 +498,7 @@ float pl_voice_pool_voice_sample(PL_VoicePool* pool, int voice, int ch, float ra
 
     /* 1. Ordnung Allpass: y[n] = a*x[n] + x[n-1] - a*y[n-1]
        (reine Phasendrehung, kein Latenzversatz -> P6-Impuls-Einsatz bleibt
-       deckungsgleich). Carrier (apCoef==0) laeuft ungefiltert. */
+       deckungsgleich). apCoef==0 (nur fuer ungueltige voice) laeuft ungefiltert. */
     if (vo->apCoef != 0.0f) {
         float x1 = vo->apX1[ch];
         float y1 = vo->apY1[ch];
@@ -530,7 +522,7 @@ float pl_voice_pool_gain_sum(const PL_VoicePool* pool)
     if (pool == NULL)
         return 1.0f;
     for (v = 0; v < pool->maxVoices; v++)
-        s += pool->voices[v].gain;   /* Carrier traegt 1.0 bei */
+        s += pool->voices[v].gain;   /* Summe der klingenden Noten */
     return (s > 1.0f) ? s : 1.0f;
 }
 

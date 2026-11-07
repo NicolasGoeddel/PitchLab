@@ -2117,3 +2117,77 @@ Poly-Engine ist ausdrücklich **WP-26**; deshalb bleibt WP-23 auf 🚧.
   wieder grün.
 - **Keine Verdrahtung**: kein `pl_mix_*`-Aufruf in `PluginProcessor.cpp`,
   `pl_poly_engine.c` oder `pl_poly_swap.c`.
+
+## Meilenstein M2.5 — Entfall `carrierLevel` und Carrier-Voice (WP-25 / S4)  ✅️
+
+**Datum:** 2026-11-07 · **Status:** ✅️ (Parameter und Carrier-Stimme entfernt;
+`pl_mix`-Verdrahtung bleibt WP-26)
+
+### S4-Ergebnis (WP-25)
+- **Parameter `carrierLevel` entfernt:** `PL_PARAM_CARRIER_LEVEL` aus
+  [`src/core/pl_params.h`](../src/core/pl_params.h) gelöscht, `PL_PARAM_COUNT`
+  = **18**. Die relative Reihenfolge der übrigen 18 IDs ist unverändert
+  (`velocityFloor`/`velocityCeiling` rücken auf 16/17). `PL_TARGET_CARRIER`
+  bleibt als **reservierter** Enum-Wert (nicht host-sichtbar).
+  Tabellenzeile, Target-Eintrag und Formatter/Switch-Zweig im Adapter sowie
+  Editor-Control/-Bindung entfernt. `-Wswitch` ohne `default:` bleibt scharf.
+- **Carrier-Voice entfernt:** Alle Voice-Pool-Schleifen (Note-On/Off/All-Off/
+  Steal/Tick/`gain_sum`/`set_voice_factor`/`snap`/Pan) laufen ab Index 0.
+  `maxVoices` bedeutet ab jetzt **Anzahl klingender Noten 1..8**, Indexbereich
+  `0..maxVoices-1`; Vorallokation bleibt bei 8 Engines. `pl_carrier_gain.{c,h}`
+  gelöscht und aus `CMakeLists.txt` ausgetragen.
+- **Dekorrelation:** `ap_coef_for(v) = 0.22 + 0.06·v` für `v = 0..7`
+  (Stimme 0 = 0.22, entspricht der früheren ersten Harmoniestimme).
+- **`pl_poly_engine`:** `carrierGain`, `offset_factor()`-Sonderrolle und die
+  Carrier-Skalierung im Wet-Sum entfernt; `snap_factors`/`refresh_pans` ab 0.
+- **`pl_poly_swap`:** `carrierLevelDb` und `pl_poly_swap_set_carrier_level_db()`
+  entfernt; Noten-Spiegel ab Index 0 (Neu-Trigger beim Swap ab 0).
+
+### Normierungsänderung (bewusst, nicht kaschiert)
+`gsum` zählt nur noch die klingenden Noten. **Eine einzelne Note wird dadurch
+~6 dB lauter** als früher, weil der stets aktive Carrier (Beitrag 1.0) aus der
+`1/N`-Summe entfällt. Das ist die unmittelbare Folge der Nutzerentscheidung,
+kein Fehler; es wird **nicht** per Threshold/Makeup kompensiert (im Code
+kommentiert in [`pl_poly_engine_process()`](../src/dsp/pl_poly_engine.c)).
+Für das später über `dryWet` geführte Original ist das ohne Belang (S5/WP-26).
+
+### Referenz-/Test-Anpassung
+- `tests/baseline/params_golden.txt`: mit `PL_UPDATE_BASELINES=1` neu erzeugt,
+  jetzt **18** Datenzeilen; es fehlt genau die Zeile `carrierLevel` (übrige
+  17 Zeilen byte-identisch).
+- `tests/baseline/offline_render.txt`: **Formatversion 2** (Carrier-Semantik
+  entfällt). `mono_unity` und `mono_seven` **bit-identisch**; `poly_midi`
+  geändert (Carrier trug zum Wet-Sum und zur 1/N-Normierung bei);
+  `gate_carrier` → `gate_only` (Carrier-Pegelhüllkurve entfällt, reine
+  Gate-Kurve; echte `pl_mix`-Kette folgt als `mix_drywet` in S5).
+- Tests: `X4` (Carrier-Pegel) und Regression `R1a/R1b` entfernt; verbleibende
+  Tests auf „klingende Note“ statt Carrier umgestellt; neue `P7`
+  (`maxVoices`=8 Noten, 9. stiehlt älteste) und `P8` (Poly ohne Noten exakt
+  still) in [`tests/poly_test.c`](../tests/poly_test.c).
+
+### Verifikation
+- `make`, `make debug`, `make test`: **32/32 ctest PASS** (~14,0 s).
+- `ab_null`: **bit-identisch** (unberührt, nur `sparta_pitch_shift.c` vs. SAF).
+- `latency_matrix`: Werte **unverändert** (Poly 4224 bei Default-FFT; Baseline
+  nicht angefasst). Die Test-Harness spielt nun eine Note (57) statt Carrier.
+- `offline_render`: Version 2, reproduzierbar (`PL_UPDATE_BASELINES=1` zweimal
+  ⇒ byte-identisch).
+- `params_contract` 18; `ui_param_coverage` 18/18 ohne Befund;
+  `parameters_doc_up_to_date` grün.
+- `vst3_param_probe`: 19 Host-Parameter (18 + Bypass), 0 MIDI-CC.
+- `ctest -L core`, `scripts/ci.sh --fast`: grün (Exit 0, ~14 s).
+- ASan/UBSan (Debug, `PL_WITH_JUCE=OFF`) für `params_descriptor`,
+  `params_contract`, `poly`, `mixer`, `regression`, `offline_render`,
+  `latency_matrix`: **clean** (die von `latency_matrix` gemeldete Harness-Leak
+  wurde behoben: ungenutzter `R`-Puffer in `poly_onset` freigegeben).
+- Prüfschärfe: Auswahlreihenfolge `pitchSource` testweise vertauscht ⇒
+  `params_contract` **FAIL** (Feld `choices`); zurückgesetzt und wieder grün.
+
+### `carrier`-Reste-Suche
+`src/`: nur noch erläuternde Kommentare („keine Carrier-Stimme mehr“) und der
+reservierte `PL_TARGET_CARRIER`-Enum-Wert. `tests/`: nur Kommentare/Testlabels,
+die das Fehlen der Carrier-Stimme erklären, sowie die `PL_TARGET_CARRIER`-
+Zuordnung in `params_contract_test.c`. `docs/`: historische Hinweise
+(PARAMETERS/SIGNAL_PATHS) und die zeitpunktbezogenen Dokumente
+`ARCHITECTURE_REVIEW.md`, `RELEASE.md`, `standalone_pitch_plugin_spec.md`
+(Review-/Release-/Spezifikationsstand vor WP-25). Kein aktiver Code-Rest.

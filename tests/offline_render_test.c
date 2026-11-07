@@ -4,7 +4,7 @@
  * Zweck: Eine reproduzierbare Vergleichsbasis fuer die heute vorhandene
  * Signalkette schaffen, OHNE den noch nicht existierenden pl_instance-Kern
  * (WP-30). Der Harness setzt deshalb direkt auf den vorhandenen C-Modulen auf
- * (Codec-Engine, Poly-Engine/Voice-Pool, Output-Gate, Carrier-Gain, Bend) -
+ * (Codec-Engine, Poly-Engine/Voice-Pool, Output-Gate, Bend) -
  * analog zu tests/ab_null_test.c und tests/regression_test.c.
  *
  * Deterministische Eingabe:
@@ -22,8 +22,9 @@
  *   poly_midi    - Poly/MIDI mit Noten- und Bend-Events ueber mehrere Bloecke
  *                  (Offsets 0, 512, 1024, 1536, 1792, 2047): Voice-Pool,
  *                  Note->Faktor, Bend-Glaettung und Peak-Limiter.
- *   gate_carrier - Gate/Carrier aktiv mit Stille- und Note-Uebergaengen:
- *                  Output-Gate-Fade und Carrier-Level-Huellkurven.
+ *   gate_only    - Gate aktiv mit Stille- und Note-Uebergaengen:
+ *                  nur Output-Gate-Fade (die echte pl_mix-Dry/Wet-Kette
+ *                  kommt erst in S5/WP-26 als mix_drywet).
  *
  * Laufzeitbudget: Signal-Laenge N = 2048 Samples (~42,7 ms @ 48 kHz) und
  * FFT = 1024/osamp = 4. Damit liegen die ersten 1152 Samples (Latenz
@@ -54,7 +55,6 @@
 #include "pl_poly_engine.h"
 #include "pl_bend.h"
 #include "pl_output_gate.h"
-#include "pl_carrier_gain.h"
 
 /* ------------------------------------------------------------------ */
 /*                      Feste Parameter des Harness                    */
@@ -71,8 +71,15 @@
  * "zufaellig" beeinflusst. */
 #define PL_RENDER_SEED_BASE ( 0x1BADB002u )
 
-/* Version der Golden-Datei. Bei Format-/Semantikaenderung erhoehen. */
-#define PL_BASELINE_FORMAT_VERSION ( 1 )
+/* Version der Golden-Datei. Bei Format-/Semantikaenderung erhoehen.
+ *
+ * Version 2 (WP-25): Die Carrier-Stimme und der Parameter `carrierLevel`
+ * wurden entfernt. Damit entfaellt die Carrier-Pegel-Huellkurve im Szenario
+ * (vormals `gate_carrier`, jetzt `gate_only`) und die Poly-Normalisierung
+ * zaehlt nur noch klingende Noten. Die betroffenen Szenarien (poly_midi,
+ * gate_only) liefern bewusst neue Werte; mono_unity/mono_seven bleiben
+ * unveraendert. */
+#define PL_BASELINE_FORMAT_VERSION ( 2 )
 
 /* Pfad der Golden-Datei. Im CMake-Build absolut vorgegeben; der Fallback
  * dient nur einem manuellen Compile ausserhalb von CMake. */
@@ -100,8 +107,7 @@ enum {
     EV_NOTE_ON = 1,
     EV_NOTE_OFF,
     EV_BEND,
-    EV_GATE,
-    EV_CARRIER_DB10
+    EV_GATE
 };
 
 typedef struct {
@@ -131,15 +137,13 @@ static const Ev k_ev_poly[] = {
     { 2047, EV_NOTE_OFF, 72,   0 }
 };
 
-/* Gate/Carrier: Stille (Gate zu), Note-Uebergang (Gate auf), erneute Stille
- * und Wieder-Einsatz; zusaetzlich ein Carrier-Level-Wechsel auf -6 dB, damit
- * beide Huellkurvenpfade mitlaufen. */
+/* Gate: Stille (Gate zu), Note-Uebergang (Gate auf), erneute Stille und
+ * Wieder-Einsatz. Nur die Output-Gate-Huellkurve laeuft. */
 static const Ev k_ev_gate[] = {
     {    0, EV_GATE,          0, 0 },
     {  256, EV_GATE,          1, 0 },
     { 1024, EV_GATE,          0, 0 },
-    { 1280, EV_GATE,          1, 0 },
-    { 1536, EV_CARRIER_DB10, -60, 0 }   /* -6,0 dB */
+    { 1280, EV_GATE,          1, 0 }
 };
 
 static const Scenario k_scenarios[] = {
@@ -147,7 +151,7 @@ static const Scenario k_scenarios[] = {
     { "mono_seven",   PL_RENDER_SEED_BASE + 1u, 220.0, NULL,       0 },
     { "poly_midi",    PL_RENDER_SEED_BASE + 2u, 220.0, k_ev_poly,
       (int)(sizeof(k_ev_poly) / sizeof(k_ev_poly[0])) },
-    { "gate_carrier", PL_RENDER_SEED_BASE + 3u, 220.0, k_ev_gate,
+    { "gate_only",    PL_RENDER_SEED_BASE + 3u, 220.0, k_ev_gate,
       (int)(sizeof(k_ev_gate) / sizeof(k_ev_gate[0])) }
 };
 
@@ -203,7 +207,6 @@ typedef struct {
     PL_PolyEngine*   poly;
     PL_Bend          bend;
     PL_OutputGate*   gate;
-    float            carrierGain;
 } RenderState;
 
 /* Mono-Codec konfigurieren (FREE-Pfad, Faktor wie angegeben). */
@@ -229,7 +232,6 @@ static int render_init_codec(RenderState* st, float factor, int startOpen)
         return 0;
     pl_output_gate_prepare(st->gate, (double)PL_RENDER_SR);
     pl_output_gate_reset(st->gate, startOpen);
-    st->carrierGain = 1.0f;
     return 1;
 }
 
@@ -256,14 +258,13 @@ static int render_init(RenderState* st, int scenario)
         pl_poly_engine_set_reference(e, PL_POLY_REF_FOLLOW_INPUT);
         pl_poly_engine_set_a4(e, 440.0f);
         pl_poly_engine_set_detected_f0(e, 220.0f, 1);
-        pl_poly_engine_set_carrier_level_db(e, 0.0f);
         st->poly = e;
         pl_bend_init(&st->bend, (double)PL_RENDER_SR);
         pl_bend_set_range(&st->bend, 2);
         return 1;
     }
 
-    /* scenario == 3: Gate/Carrier ueber den Mono-Codec. Gate startet zu. */
+    /* scenario == 3: Gate ueber den Mono-Codec. Gate startet zu. */
     return render_init_codec(st, 1.0f, 0);
 }
 
@@ -295,9 +296,6 @@ static void render_event(RenderState* st, const Ev* ev)
             if (st->gate != NULL)
                 pl_output_gate_set_open(st->gate, ev->a);
             break;
-        case EV_CARRIER_DB10:
-            st->carrierGain = pl_carrier_gain_db_to_linear((float)ev->a / 10.0f);
-            break;
         default:
             break;
     }
@@ -325,7 +323,7 @@ static void render_process(RenderState* st, const float* in, float* out, int n)
     if (st->scenario == 3) {
         int i;
         for (i = 0; i < n; i++)
-            out[i] *= pl_output_gate_next(st->gate) * st->carrierGain;
+            out[i] *= pl_output_gate_next(st->gate);
     }
 }
 
@@ -477,7 +475,7 @@ static int render_write_baseline(const char* path,
     fprintf(f, "#   mono_unity   - Mono/FREE, Faktor 1.0 (Codec-Basispfad)\n");
     fprintf(f, "#   mono_seven   - Mono/FREE, +7 Halbtoene (2^(7/12))\n");
     fprintf(f, "#   poly_midi    - Poly/MIDI, Noten- und Bend-Events\n");
-    fprintf(f, "#   gate_carrier - Gate/Carrier mit Stille-/Note-Uebergaengen\n");
+    fprintf(f, "#   gate_only    - Gate mit Stille-/Note-Uebergaengen (kein Carrier)\n");
     fprintf(f, "#\n");
     fprintf(f, "# Bloecke: 1/64/512/1024. Die ersten Samples liegen wegen der\n");
     fprintf(f, "# Latenz (FRAME+FFT=1152) noch im Einschwingen; N=2048 haelt die\n");

@@ -46,13 +46,12 @@ flowchart LR
         MI["MIDI-In<br/>Noten, Sustain, Bend"]
         BEND["PL_Bend<br/>10 ms Glaettung"]
         RES["FactorResolver<br/>Ziel-Faktor mono"]
-        POLY["Poly-Engine<br/>bis 8 Stimmen<br/>Stimme 0 Carrier"]
+        POLY["Poly-Engine<br/>bis 8 Stimmen<br/>Noten 0..maxVoices-1"]
     end
 
     subgraph AUD["Audio-Pfad"]
         ENG["Pitch-Engine<br/>FFT Phasen-Vocoder<br/>Faktor 0.25 bis 4.0"]
         GATE["Output-Gate<br/>Stummschaltung"]
-        CAR["carrierLevel<br/>Ausgangsverstaerkung mono"]
     end
 
     subgraph OUT["Ausgaenge"]
@@ -84,7 +83,7 @@ flowchart LR
     MI --> POLY
     RES --> ENG
     POLY --> ENG
-    ENG --> GATE --> CAR --> O
+    ENG --> GATE --> O
     D1 --> MO
 
     PS -.-> RES
@@ -129,8 +128,6 @@ flowchart LR
 | `maxVoices`, `voiceMix` | `MIDI_POLY` | Poly-Engine | Stimmenzahl und Pegelnormierung |
 | `dryWet` | `MIDI_POLY` | Poly-Engine | Wet/Dry-Mischung, Dry latenzkompensiert |
 | `spread` | `MIDI_POLY` | Poly-Engine | Panning nach Tonhöhe |
-| `carrierLevel` | `FREE`, `MIDI_MONO`, `REFERENCE` | Ausgang | Ausgangsverstärkung (Mono-Pfad) |
-| `carrierLevel` | `MIDI_POLY` | Poly-Engine | skaliert **nur** Stimme 0 |
 | `midiOutEnabled`, `velocityFloor`, `velocityCeiling` | MIDI-Out | `pl_midi_out` | Note/Bend-Ausgabe und Velocity-Kennlinie |
 | `fftSize`, `oversampling` | alle | Engine-Re-Init | Latenz und Klangauflösung |
 
@@ -180,13 +177,14 @@ flowchart LR
 
 ## 5. Modus `MIDI_POLY`
 
-Alle gehaltenen Noten harmonisieren dasselbe Signal aus `input_1`. Stimme 0 ist
-der Carrier. Ohne klingende Stimme ist der Ausgang **stumm**.
+Alle gehaltenen Noten harmonisieren dasselbe Signal aus `input_1`. Es gibt
+keine Carrier-Stimme mehr; nur gespielte Noten klingen. Ohne klingende Note
+ist der Ausgang **stumm**.
 
 ```mermaid
 flowchart LR
     I1["input_1"] --> D["Hauptdetektor<br/>f0_1"]
-    I1 --> PE["Poly-Engine<br/>bis 8 Stimmen<br/>Stimme 0 Carrier"]
+    I1 --> PE["Poly-Engine<br/>bis 8 Stimmen<br/>Noten 0..maxVoices-1"]
     D --> PE
     MI["MIDI-In<br/>Noten, Sustain"] --> PE
     PB["Pitch-Wheel"] --> B["PL_Bend"]
@@ -196,7 +194,6 @@ flowchart LR
     VM["voiceMix"] -.-> PE
     DW["dryWet"] -.-> PE
     SP["spread"] -.-> PE
-    CL["carrierLevel<br/>nur Stimme 0"] -.-> PE
     PE --> G{"Stimme klingt?"}
     G -- ja --> O["Audio Out"]
     G -- nein --> S["stumm<br/>10 ms Fade"]
@@ -271,7 +268,7 @@ flowchart LR
 > Halbton-Offset → Engine` wurde in
 > [`tests/bend_repro_test.c`](../tests/bend_repro_test.c) nachgebaut:
 > `MIDI_MONO` (Note 69, Bend 12 st) verschiebt 220 Hz → **439,9 Hz**
-> (−0,2 cents), `MIDI_POLY` (Offset +12 st, Carrier) 220 Hz → **440,0 Hz**
+> (−0,2 cents), `MIDI_POLY` (Offset +12 st, Note) 220 Hz → **440,0 Hz**
 > (−0,1 cents). Zusätzlich bestätigen `regression` R4/R5 die Skalierung,
 > Glättung und Klickfreiheit. Das beobachtete „keine Wirkung“ erklärt sich
 > durch `FREE` (dort ist Bend absichtlich wirkungslos) bzw. fehlende

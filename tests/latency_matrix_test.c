@@ -214,7 +214,10 @@ static long poly_onset(int nCh, const float** outL, long* outN, float** allocL,
     pl_poly_engine_set_fft_size(e, PL_POLY_FFT_SIZE, PL_POLY_OSAMP);
     pl_poly_engine_prepare(e, SR, nCh, 512);
     pl_poly_engine_set_dry_wet(e, 1.0f);       /* wet-only */
-    pl_poly_engine_set_max_voices(e, 1);       /* nur Carrier, deterministisch */
+    pl_poly_engine_set_max_voices(e, 1);       /* eine Note, deterministisch */
+    /* Ohne Carrier-Stimme muss eine Note klingen, damit ein Impuls den
+       Wet-Pfad durchlaeuft. Kein Detektor -> Faktor 1.0 -> Einsatz = Latenz. */
+    pl_poly_engine_note_on(e, 57, 100);
     *outFft      = PL_POLY_FFT_SIZE;
     *outReported = pl_poly_engine_get_latency(e);
 
@@ -242,6 +245,8 @@ static long poly_onset(int nCh, const float** outL, long* outN, float** allocL,
     onset = first_onset(L, total);
     pl_poly_engine_destroy(&e);
 
+    /* R wird nicht zurueckgegeben und hier freigegeben (kein Leak unter ASan). */
+    free(R);
     *outL = L; *outN = total; *allocL = L;
     return onset;
 }
@@ -355,6 +360,7 @@ static void test_l2(void)
         reported = pl_poly_engine_get_latency(e);
 
         pl_poly_engine_set_dry_wet(e, 1.0f);
+        pl_poly_engine_note_on(e, 57, 100);   /* Note fuellt den Wet-Pfad */
         poly_render(e, gen_imp, 4L * fft, out);
         lagWet = first_onset(out, 4L * fft);
 
@@ -370,6 +376,7 @@ static void test_l2(void)
         pl_poly_engine_prepare(e, SR, 1, 512);
         pl_poly_engine_set_max_voices(e, 1);
         pl_poly_engine_set_dry_wet(e, 0.5f);
+        pl_poly_engine_note_on(e, 57, 100);   /* klingende Note -> Wet aktiv */
         poly_render(e, gen_sine, N, out);
         ri = 0.3 / sqrt(2.0);
         ro = rms_range(out, (long)reported + 8000, N);

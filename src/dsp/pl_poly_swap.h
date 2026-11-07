@@ -62,7 +62,6 @@ void pl_poly_swap_set_fixed_reference_note(PL_PolySwap* s, int note);
 void pl_poly_swap_set_detected_f0(PL_PolySwap* s, float f0, int voiced);
 void pl_poly_swap_set_glide_ms(PL_PolySwap* s, float ms);
 void pl_poly_swap_set_pitch_offset_semitones(PL_PolySwap* s, float semitones);
-void pl_poly_swap_set_carrier_level_db(PL_PolySwap* s, float db);
 
 /* Note-Events (Audio-Thread, sample-genau). Pflegen zusaetzlich den
  * Noten-Spiegel fuer den Erhalt ueber einen Swap hinweg. */

@@ -86,7 +86,6 @@ add_library(pl_dsp STATIC
     src/dsp/pl_poly_engine.c
     src/dsp/pl_poly_swap.c
     src/dsp/pl_output_gate.c
-    src/dsp/pl_carrier_gain.c
     third_party/kissfft/kiss_fft.c
     third_party/kissfft/kiss_fftr.c
     third_party/md_malloc/md_malloc.c
@@ -205,10 +204,11 @@ if(PL_WITH_JUCE AND PL_FORMATS)
     # -----------------------------------------------------------------------
     # LV2: Einheiten deklarieren. Der JUCE-LV2-Wrapper schreibt fuer Parameter-
     # objekte keine units:unit; dieser Post-Build-Schritt ergaenzt idempotent
-    # `units:unit units:semitone12TET` fuer plug:pitchSemitones und
-    # `units:unit units:decibel` fuer plug:carrierLevel. Wertebereiche stammen
-    # direkt aus den Parametern. Der Schritt laeuft nur, wenn LV2 tatsaechlich
-    # in PL_FORMATS enthalten ist (und das Target existiert).
+    # `units:unit units:semitone12TET` fuer plug:pitchSemitones. (carrierLevel
+    # wurde mit WP-25 entfernt; der Patch ist fuer nicht vorhandene Parameter
+    # ein No-op.) Wertebereiche stammen direkt aus den Parametern. Der Schritt
+    # laeuft nur, wenn LV2 tatsaechlich in PL_FORMATS enthalten ist (und das
+    # Target existiert).
     # -----------------------------------------------------------------------
     if(PL_PYTHON3 AND "LV2" IN_LIST PL_FORMATS AND TARGET pitchlab_LV2)
         add_custom_command(TARGET pitchlab_LV2 POST_BUILD

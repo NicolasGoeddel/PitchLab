@@ -152,8 +152,9 @@ static void test_q1(void)
         char name[72], det[160];
 
         pl_poly_swap_prepare(s, SR, 1, (int)BLOCK, fft, 4, 1);
-        setup_musical(s, 1);          /* nur Carrier, deterministisch */
+        setup_musical(s, 1);          /* eine Note, deterministisch */
         pl_poly_swap_set_enabled(s, 1);
+        pl_poly_swap_note_on(s, 57, 100);  /* A3 -> Faktor 1.0, Impuls = Latenz */
 
         reported = pl_poly_swap_get_latency(s);
         swap_render(s, gen_impulse, total, out);
@@ -247,11 +248,11 @@ static void test_q3(void)
     r = rms_range(out, warm + (long)(0.15 * SR), total);
     rmsOk = (r > 0.01);
 
-    /* Keine haengende Note: nach All-Notes-Off bleibt nur der Carrier. */
+    /* Keine haengende Note: nach All-Notes-Off ist der Pool still (0 aktiv). */
     pl_poly_swap_all_notes_off(s);
     swap_render(s, gen_sine, (long)(0.3 * SR), out);   /* Ausklingen */
     count = pl_poly_swap_active_voices(s);
-    noHang = (count == 1);
+    noHang = (count == 0);
 
     snprintf(det, sizeof(det),
              "Noten 57/64/69 erhalten=%d, RMS nach Swap=%.4f, aktive Stimmen nach All-Off=%d",

@@ -8,7 +8,7 @@
  *
  *   M1 MIDI_MONO: Note 69 (Fixed A4) + Bend-Vollausschlag (range 12)
  *      -> Ausgangsfrequenz verdoppelt (220 Hz -> 440 Hz).
- *   P1 MIDI_POLY: globaler Offset 12 Halbtoene (Bend) am Carrier
+ *   P1 MIDI_POLY: globaler Offset 12 Halbtoene (Bend) an der Note
  *      -> Ausgangsfrequenz verdoppelt (220 Hz -> 440 Hz).
  */
 
@@ -152,7 +152,7 @@ static void test_mono(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* P1 - MIDI_POLY: globaler Offset (Bend) am Carrier                  */
+/* P1 - MIDI_POLY: globaler Offset (Bend) an der Note                 */
 /* ------------------------------------------------------------------ */
 static void test_poly(void)
 {
@@ -170,10 +170,11 @@ static void test_poly(void)
         in[i] = (float)(0.5 * sin(ph));
     }
 
-    pl_poly_engine_set_max_voices(eng, 1);       /* nur Carrier */
+    pl_poly_engine_set_max_voices(eng, 1);       /* eine Note */
     pl_poly_engine_set_dry_wet(eng, 1.0f);
     pl_poly_engine_set_spread(eng, 0.0f);
     pl_poly_engine_prepare(eng, (double)SR, 1, BLK);
+    pl_poly_engine_note_on(eng, 57, 100);        /* A3 = 220 Hz -> Faktor 1.0 */
 
     for (blk = 0; blk < N / BLK; blk++) {
         const float* pin[1];
@@ -197,7 +198,7 @@ static void test_poly(void)
     {
         char d[240];
         snprintf(d, sizeof(d),
-                 "Carrier %.1f -> %.1f Hz bei Offset +12 st (Soll 440, Fehler %.1f ct)",
+                 "Note %.1f -> %.1f Hz bei Offset +12 st (Soll 440, Fehler %.1f ct)",
                  freqBefore, freqAfter, err);
         check(fabs(err) < 20.0, "P1 MIDI_POLY Pitch-Wheel hoerbar", d);
     }

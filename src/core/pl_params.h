@@ -48,7 +48,6 @@ typedef enum {
     PL_PARAM_VOICE_MIX,
     PL_PARAM_DRY_WET,
     PL_PARAM_SPREAD,
-    PL_PARAM_CARRIER_LEVEL,
     PL_PARAM_VELOCITY_FLOOR,
     PL_PARAM_VELOCITY_CEILING,
     PL_PARAM_COUNT
@@ -68,7 +67,7 @@ typedef enum {
     PL_TARGET_REFERENCE_TRACK, /* input_2-Referenz-Tracker */
     PL_TARGET_FACTOR_RESOLVER, /* MIDI-/Faktor-Aufloesung */
     PL_TARGET_GATE,            /* Output-Gate */
-    PL_TARGET_CARRIER,         /* Carrier-/Ausgangspegel */
+    PL_TARGET_CARRIER,         /* reserviert, aktuell unbenutzt (frueher Carrier-Level) */
     PL_TARGET_MIDI_OUT,        /* MIDI-Out */
     PL_TARGET_UI_ONLY          /* nur Anzeige, kein DSP-Ziel */
 } PL_ParamTarget;

@@ -57,15 +57,10 @@ void  pl_poly_engine_set_fixed_reference_note(PL_PolyEngine* eng, int note);
 void  pl_poly_engine_set_detected_f0(PL_PolyEngine* eng, float f0, int voiced);
 void  pl_poly_engine_set_glide_ms(PL_PolyEngine* eng, float ms);
 
-/* Globaler Halbton-Offset (Parameter pitchSemitones). Addiert sich sowohl
- * auf den Carrier (Stimme 0) als auch auf alle Harmonien; intern wird
- * 2^(semitones/12) gebildet und auf 0.25..4.0 begrenzt. */
+/* Globaler Halbton-Offset (Parameter pitchSemitones). Addiert sich auf alle
+ * klingenden Noten; intern wird 2^(semitones/12) gebildet und auf 0.25..4.0
+ * begrenzt. */
 void  pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semitones);
-
-/* Carrier-Level (Stimme 0) in dB: -60..+12; -60 dB gilt als stumm (-inf).
- * Wirkt NACH der Voice-Mix-Normalisierung als eigener Stimmpegel und skaliert
- * ausschliesslich den Carrier; die Harmonien bleiben unberuehrt. */
-void  pl_poly_engine_set_carrier_level_db(PL_PolyEngine* eng, float db);
 
 /* Gemeldete Latenz in Samples aus der zentralen Quelle pl_latency_samples()
  * (PL_LATENCY_FRAME + konfigurierte FFT, osamp- und kanalunabhaengig). */
@@ -78,8 +73,8 @@ int   pl_poly_engine_note_on(PL_PolyEngine* eng, int note, int velocity);
 void  pl_poly_engine_note_off(PL_PolyEngine* eng, int note);
 void  pl_poly_engine_all_notes_off(PL_PolyEngine* eng);
 
-/* Setzt die Faktoren ALLER klingenden Stimmen (Carrier + Harmonien) sofort auf
- * das aktuelle Ziel (Snap, keine Glide). Wird fuer den schnellen Pitch-Bend
+/* Setzt die Faktoren ALLER klingenden Noten sofort auf das aktuelle Ziel
+ * (Snap, keine Glide). Wird fuer den schnellen Pitch-Bend
  * benutzt: der Bend-Offset ist bereits im PL_Bend (~10 ms) geglaettet, der Snap
  * verhindert eine zusaetzliche 80-ms-Engine-Glide. Der Note-/Offset-Glide
  * bleibt fuer Aenderungen ohne aktiven Bend erhalten. */

@@ -5,8 +5,8 @@
  * (pl_poly_engine) ueber der unveraenderten Pitch-Engine (sparta_pitch_shift).
  *
  *   P1 Harmonien korrekt  220 Hz, Noten 57/64/69 -> Peaks 220/329.63/440 Hz (+/-10 ct)
- *   P2 Voice-Stealing     mehr Noten als maxVoices -> aelteste gestohlen, Carrier bleibt
- *   P3 Pegel/Clipping     1/2/4/8 Stimmen, SUM_1_OVER_N und AUTO_AGC -> Peak <= -0.3 dBFS
+ *   P2 Voice-Stealing     mehr Noten als maxVoices -> aelteste gestohlen (kein Carrier)
+ *   P3 Pegel/Clipping     1/2/4/8 Noten, SUM_1_OVER_N und AUTO_AGC -> Peak <= -0.3 dBFS
  *   P4 Klickfreiheit      schnelle Notenfolge + Steals -> Click-Ratio < 0.5
  *   P5 Determinismus      zweimal identische Sequenz -> bit-identische Ausgabe
  *   P6 Latenz             alle Stimmen 4224 Samples (FRAME+FFT), Impuls-Einsatz
@@ -205,10 +205,12 @@ static void test_p2(void)
     float* out = (float*)calloc((size_t)N, sizeof(float));
     PL_PolyEngine* e = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N);
     int v, has60 = 0, has62 = 0, has64 = 0, has65 = 0, has67 = 0;
-    int carrierActive, dupe = 0;
+    int dupe = 0;
     int notes[PL_MAX_VOICES];
     char d[256];
 
+    /* maxVoices=4 -> vier gleichzeitig klingende Noten (Index 0..3). Die
+       fuenfte Note stiehlt die aelteste (60). */
     pl_poly_engine_note_on(e, 60, 100);
     pl_poly_engine_note_on(e, 62, 100);
     pl_poly_engine_note_on(e, 64, 100);
@@ -216,10 +218,9 @@ static void test_p2(void)
     pl_poly_engine_note_on(e, 67, 100);
     render(e, sine220, NULL, N, out);
 
-    carrierActive = (pl_poly_engine_voice_state(e, 0) == PL_VOICE_ACTIVE);
     for (v = 0; v < PL_MAX_VOICES; v++)
         notes[v] = -1;
-    for (v = 1; v < 4; v++) {
+    for (v = 0; v < 4; v++) {
         int nt = pl_poly_engine_voice_note(e, v);
         notes[v] = nt;
         if (nt == 60) has60 = 1;
@@ -228,19 +229,19 @@ static void test_p2(void)
         if (nt == 65) has65 = 1;
         if (nt == 67) has67 = 1;
     }
-    /* Duplikate unter den klingenden Harmonien ausschliessen. */
+    /* Duplikate unter den klingenden Noten ausschliessen. */
     {
         int i, j;
-        for (i = 1; i < 4; i++)
+        for (i = 0; i < 4; i++)
             for (j = i + 1; j < 4; j++)
                 if (notes[i] >= 0 && notes[i] == notes[j])
                     dupe = 1;
     }
 
     snprintf(d, sizeof(d),
-             "carrier=%s notes[1..3]=%d,%d,%d (erwartet 65/67/64)",
-             carrierActive ? "aktiv" : "WEG", notes[1], notes[2], notes[3]);
-    check(carrierActive && !has60 && !has62 && has64 && has65 && has67 && !dupe,
+             "notes[0..3]=%d,%d,%d,%d (erwartet 62/64/65/67)",
+             notes[0], notes[1], notes[2], notes[3]);
+    check(!has60 && has62 && has64 && has65 && has67 && !dupe,
           "P2 Voice-Stealing", d);
 
     free(out);
@@ -263,7 +264,7 @@ static void level_stats(PL_PolyEngine* e, int maxVoices, int mix,
 
     pl_poly_engine_set_max_voices(e, maxVoices);
     pl_poly_engine_set_mix_mode(e, mix);
-    for (i = 0; i < maxVoices - 1; i++)
+    for (i = 0; i < maxVoices; i++)
         pl_poly_engine_note_on(e, harm[i], 100);
 
     render(e, sine220, NULL, N, out);
@@ -463,12 +464,13 @@ static void test_p6(void)
     const int N = (int)(0.5 * SR);
     float* outA = (float*)calloc((size_t)N, sizeof(float));
     float* outB = (float*)calloc((size_t)N, sizeof(float));
-    PL_PolyEngine* eA = make_engine(SR, 1, 1, PL_MIX_SUM_1_OVER_N); /* nur Carrier */
-    PL_PolyEngine* eB = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N); /* Carrier + Harmonien */
+    PL_PolyEngine* eA = make_engine(SR, 1, 1, PL_MIX_SUM_1_OVER_N); /* eine Note */
+    PL_PolyEngine* eB = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N); /* mehrere Noten */
     long latA, latB, rep;
     int latRep;
     char d[200];
 
+    pl_poly_engine_note_on(eA, 57, 100);
     pl_poly_engine_note_on(eB, 64, 100);
     pl_poly_engine_note_on(eB, 69, 100);
 
@@ -481,11 +483,13 @@ static void test_p6(void)
     latRep = (int)rep;
 
     snprintf(d, sizeof(d),
-             "onsetCarrier=%ld onsetPoly=%ld (deckungsgleich) reported=%d (Soll 4224)",
+             "onsetOneNote=%ld onsetPoly=%ld (deckungsgleich) reported=%d (Soll 4224)",
              latA, latB, latRep);
-    /* Latenz-Audit: gemeldet 3200 -> 4224 (= FRAME 128 + FFT 4096, korrekt). */
-    check(labs(latA - latB) <= 2 && latRep == 4224 && latA == 4224,
-          "P6 Latenz", d);
+    /* Latenz-Audit: gemeldet 4224 (= FRAME 128 + FFT 4096). Der Impuls-PEAK
+       liegt durch den Dekorrelations-Allpass (a=0.22, Stimme 0) genau ein
+       Sample hinter dem Einsatz -> onset = 4225 ist erwartet. */
+    check(labs(latA - latB) <= 2 && latRep == 4224
+          && labs(latA - 4224) <= 1, "P6 Latenz", d);
 
     free(outA); free(outB);
     pl_poly_engine_destroy(&eA);
@@ -493,16 +497,108 @@ static void test_p6(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* P7: maxVoices = Anzahl klingender Noten (8 klingen, 9. stiehlt)    */
+/* ------------------------------------------------------------------ */
+static void test_p7(void)
+{
+    const int N = (int)(0.2 * SR);
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* e = make_engine(SR, 1, 8, PL_MIX_SUM_1_OVER_N);
+    int i, v, allPresent = 1, distinct = 1, afterOk;
+    int seen[8];
+    char d[256];
+
+    /* 8 Noten (60..67) -> alle klingen in den Indizes 0..7. */
+    for (i = 0; i < 8; i++)
+        pl_poly_engine_note_on(e, 60 + i, 100);
+    render(e, sine220, NULL, N, out);
+
+    for (v = 0; v < 8; v++)
+        seen[v] = pl_poly_engine_voice_note(e, v);
+    for (v = 0; v < 8; v++) {
+        if (seen[v] < 60 || seen[v] > 67)
+            allPresent = 0;
+    }
+    for (i = 0; i < 8; i++) {
+        int j;
+        for (j = i + 1; j < 8; j++)
+            if (seen[i] == seen[j])
+                distinct = 0;
+    }
+
+    snprintf(d, sizeof(d),
+             "8 Noten aktiv=%d, belegt=%d,%d,%d,%d,%d,%d,%d,%d",
+             pl_poly_engine_active_voices(e),
+             seen[0], seen[1], seen[2], seen[3],
+             seen[4], seen[5], seen[6], seen[7]);
+    check(allPresent && distinct && pl_poly_engine_active_voices(e) == 8,
+          "P7 maxVoices=8 Noten", d);
+
+    /* 9. Note stiehlt die aelteste (60). */
+    pl_poly_engine_note_on(e, 68, 100);
+    render(e, sine220, NULL, N, out);
+
+    {
+        int has60 = 0, has68 = 0;
+        for (v = 0; v < 8; v++) {
+            int nt = pl_poly_engine_voice_note(e, v);
+            if (nt == 60) has60 = 1;
+            if (nt == 68) has68 = 1;
+        }
+        afterOk = (!has60 && has68
+                   && pl_poly_engine_active_voices(e) == 8);
+        snprintf(d, sizeof(d),
+                 "9. Note 68: 60 gestohlen=%d, 68 klingt=%d, aktiv=%d",
+                 has60 ? 0 : 1, has68, pl_poly_engine_active_voices(e));
+        check(afterOk, "P7 9. Note stiehlt aelteste", d);
+    }
+
+    free(out);
+    pl_poly_engine_destroy(&e);
+}
+
+/* ------------------------------------------------------------------ */
+/* P8: Poly ohne Noten -> Wet exakt still (kein Carrier-Rest)         */
+/* ------------------------------------------------------------------ */
+static void test_p8(void)
+{
+    const int N = (int)(0.2 * SR);
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* e = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N);
+    int i, silent = 1;
+    double wrms;
+    char d[160];
+
+    render(e, sine220, NULL, N, out);
+    for (i = 0; i < N; i++) {
+        if (out[i] != 0.0f) {
+            silent = 0;
+            break;
+        }
+    }
+    wrms = (double)pl_poly_engine_last_wet_rms(e);
+
+    /* last_wet_rms() liefert sqrt(lastWetRms + 1e-12); bei exakt 0 also 1e-6. */
+    snprintf(d, sizeof(d), "alle Samples 0=%d, Wet-RMS=%.3e", silent, wrms);
+    check(silent && wrms <= 1.5e-6, "P8 Poly ohne Noten still", d);
+
+    free(out);
+    pl_poly_engine_destroy(&e);
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(void)
 {
-    printf("PitchLab Poly-Tests (P1-P6), SR=%d\n", SR);
+    printf("PitchLab Poly-Tests (P1-P8), SR=%d\n", SR);
     test_p1();
     test_p2();
     test_p3();
     test_p4();
     test_p5();
     test_p6();
+    test_p7();
+    test_p8();
 
     printf("\n%s (%d Fehler)\n", g_fail == 0 ? "ALLE PASS" : "FEHLER", g_fail);
     return g_fail == 0 ? 0 : 1;
