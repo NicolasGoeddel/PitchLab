@@ -30,7 +30,8 @@ Diese Gates gelten für jedes Arbeitspaket und werden nicht pro Paket wiederholt
 flowchart LR
     M0["M0 Guardrails"] --> M1["M1 Build entkoppeln"]
     M1 --> M2["M2 Parameter-Deskriptor"]
-    M2 --> M3["M3 pl_instance und RT"]
+    M2 --> M25["M2.5 Signalpfad-Korrekturen"]
+    M25 --> M3["M3 pl_instance und RT"]
     M3 --> M4["M4 Schnittstellen"]
     M4 --> M5["M5 Routing und UI"]
     M4 --> M6["M6 Formant"]
@@ -104,6 +105,64 @@ flowchart LR
 - `vst3_param_probe` als ctest-Eintrag (`core`): erwartet 20 Host-Parameter (19 + Bypass) und 0 MIDI-CC-Parameter, SKIP bei fehlendem Artefakt. ✅️
 - Golden-Datei `tests/baseline/params_golden.txt` mit IDs, Typen, Bereichen, Defaults, Steps, `automatable`, Ziel und Choice-Listen in Tabellenreihenfolge; `params_contract` und `parameters_doc_up_to_date` (ctest) erzwingen die Gleichheit. ✅️
 **Gate:** generierte Doku und Golden-Datei identisch zum Deskriptor (beide Tests); `ui_param_coverage` prüft weiterhin 19/19 Parameter ohne Befund. — erfüllt.
+
+### M2.5 — Signalpfad-Korrekturen
+
+Reihenfolge: **S1 → S2 → S3 → S4 → S5 → S6** (S2 und S3 parallelisierbar).
+
+**Getroffene Entscheidungen:** Das Original wird **nie gemutet** und kommt 1:1
+mit Latenzausgleich durch. `dryWet` wirkt in **allen vier Modi**. `fftSize`/
+`oversampling` müssen auch in `MIDI_POLY` wirken. Die Latenz kommt aus **einer
+Quelle**. Das Entfernen von Parametern (`carrierLevel`) ist in der Alpha-Phase
+erlaubt (keine Migration nötig).
+
+#### WP-22 — In-Place-Fix (S1) ✅️
+`Bezug:` F6, AGENTS Realtime-Regeln · `Abhängig:` WP-21 · `Risiko:` niedrig · `Live:` hoch
+**Ziel:** Das Dry-Signal ist in beiden Kanälen korrekt, auch wenn der Host in-place übergibt.
+- Engine sichert pro Sample die Rohwerte aller Kanäle lokal (`raw`-Snapshot), bevor der erste Output-Write erfolgt; FIFO, Detektion, Dry-Ring und Kanal-Auffüllung lesen nur noch den Snapshot.
+- Host-Wrapper übergibt im Poly-Zweig getrennte Puffer (`segIn` aus der vorallokierten `monoScratch`-Kopie, `segOut` aus den Ausgangskanälen); Kanal 1 bleibt `NULL`.
+- Test X7 (`mixer`): In-Place-Stereo-Dry mit `in[0]==out[0]`, `in[1]==NULL`, separatem `out[1]`.
+**Gate:** Dry-Lag links = rechts = gemeldete Latenz (4224) — nicht 8448; In-Place-Test grün; `ab_null` bit-identisch. — erfüllt.
+
+#### WP-23 — Latenz-Hoheit (S2)
+`Bezug:` F4, F14, F12 · `Abhängig:` WP-22 · `Risiko:` mittel · `Live:` hoch
+**Ziel:** Es gibt genau eine Latenzquelle und eine Meldestelle.
+- `pl_latency.{h,c}` mit `L(fft) = 128 + fft` als einzige Formel.
+- Adapter, UI, Engine und Doku konsumieren nur diese eine gemeldete Latenz.
+- Poly und Mono melden bei gleicher FFT/Oversampling dieselbe Latenz.
+**Gate:** Gemeldete Latenz == gemessene Gruppenlaufzeit in allen vier Modi; `latency_matrix` grün; keine doppelte Latenzpflege.
+
+#### WP-24 — `pl_mix`-Modul (S3)
+`Bezug:` F6, F15 · `Abhängig:` WP-22 · `Risiko:` mittel · `Live:` hoch
+**Ziel:** Dry/Wet-Mischung, Dry-Ring, Wet-Gate und Limiter als eigenes, testbares Modul.
+- Dry-Ring, `dryWet` mit 20-ms-Glättung, Wet-Gate und Limiter in `pl_mix`.
+- Tests M1–M7 für Ring, Glättung, Gate, Limiter, Latenzausrichtung und Randfälle.
+- Noch **keine** Verdrahtung im Adapter.
+**Gate:** M1–M7 grün; `ab_null` und alle Referenzdateien unverändert, solange nicht verdrahtet.
+
+#### WP-25 — Entfall `carrierLevel` und Carrier-Voice (S4)
+`Bezug:` F6, AGENTS Parametervertrag · `Abhängig:` WP-22 · `Risiko:` mittel · `Live:` mittel
+**Ziel:** Die Sonderrolle von Stimme 0 (Carrier) und der Parameter `carrierLevel` entfallen.
+- Voice-Pool ab Index 0; `maxVoices` = Noten 1..8.
+- `pl_carrier_gain` löschen; `PL_PARAM_CARRIER_LEVEL` entfernen; `PL_PARAM_COUNT` = 18; `PL_TARGET_CARRIER` reserviert.
+- Golden-Datei und UI-Bindung migrieren.
+**Gate:** Keine `carrierLevel`-Referenzen mehr; Parameterzahl 18 über `vst3_param_probe`; `params_golden` aktualisiert und grün.
+
+#### WP-26 — Verdrahtung `pl_mix` (S5)
+`Bezug:` F6, F4 · `Abhängig:` WP-23, WP-24, WP-25 · `Risiko:` hoch · `Live:` hoch
+**Ziel:** Die korrigierte Mischung wirkt in allen vier Modi.
+- `PL_Mix` in Poly-Engine und Mono-Pfad einsetzen; Gate-Ziel je Modus festlegen.
+- `fftSize`/`oversampling` im Poly-Pfad wirksam machen.
+- Dry am Gate vorbei führen (Original wird nie gemutet).
+**Gate:** `dryWet` wirkt in allen vier Modi; Dry 1:1 mit Latenzausgleich; beabsichtigte A/B-Null-Abweichungen dokumentiert.
+
+#### WP-27 — Doku- und CI-Abschluss (S6)
+`Bezug:` AGENTS Dokumentationspflicht · `Abhängig:` WP-23 bis WP-26 · `Risiko:` niedrig · `Live:` niedrig
+**Ziel:** Doku, Probe und CI spiegeln den korrigierten Signalpfad.
+- `docs/PARAMETERS.md`, `docs/SIGNAL_PATHS.md`, `docs/STATUS.md` aktualisieren.
+- `vst3_param_probe` auf 19 Host-Parameter (18 + Bypass) anpassen.
+- `scripts/ci.sh`-Vollauf.
+**Gate:** Doku-Generatoren und `ui_param_coverage` grün; `ci.sh` (Vollauf) grün; A/B-Null-Status dokumentiert.
 
 ### M3 — `pl_instance` und RT-Härtung
 
@@ -370,6 +429,12 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-11 | Testautarkie und CI | ✅️ | F9 |
 | WP-20 | `pl_params`-Deskriptor | ✅️ | F2, F6 |
 | WP-21 | Generierung und Parameter-Vertrag | ✅️ | F2, F12 |
+| WP-22 | In-Place-Fix | ✅️ | F6 |
+| WP-23 | Latenz-Hoheit | ⬜ | F4, F14, F12 |
+| WP-24 | `pl_mix`-Modul | ⬜ | F6, F15 |
+| WP-25 | Entfall `carrierLevel` und Carrier-Voice | ⬜ | F6 |
+| WP-26 | Verdrahtung `pl_mix` | ⬜ | F6, F4 |
+| WP-27 | Doku- und CI-Abschluss | ⬜ | AGENTS |
 | WP-30 | `pl_instance` extrahieren | ⬜ | F1, F6, F7, F11 |
 | WP-31 | Zustandsschema und Migration | ⬜ | F1 |
 | WP-32 | Block-Snapshot und Atomik | ⬜ | F5, F6 |

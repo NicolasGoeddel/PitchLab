@@ -630,19 +630,35 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
 
     for (s = 0; s < nSamples; s++) {
         float wet[PL_MAX_CHANNELS];
+        float raw[PL_MAX_CHANNELS];
+        unsigned inValid = 0u;
         float inSq = 0.0f, wetSq = 0.0f;
 
-        /* Input in den gemeinsamen FIFO laden. Das Plugin ist MONO-INTERN:
-           audio-seitig wird AUSSCHLIESSLICH input_1 (Kanal 0) verarbeitet und
-           auf alle internen Kanaele dupliziert. Damit kann das Referenzsignal
-           auf input_2 (Kanal 1) NIE in den Ausgang gelangen (es ist reines
-           Steuersignal). Beide Ausgaenge werden gespeist und sind bei
-           spread=0 bit-identisch. */
+        /* In-place-Snapshot (WICHTIG): Der Host-Wrapper darf in[ch] == out[ch]
+           uebergeben (in-place). Sobald unten out[ch][s] geschrieben wird, ist
+           in[ch][s] unbrauchbar (Kanal 1 wuerde dann den bereits
+           ueberschriebenen Ausgang von Kanal 0 lesen). Deshalb werden die
+           Rohwerte ALLER Kanaele VOR dem ersten Output-Write lokal gesichert
+           und danach ausschliesslich aus diesem Snapshot gespeist: Input-FIFO,
+           Quadratsumme/Detektion, Dry-Push in den Dry-Ring und
+           Kanal-Auffuellung. Das Plugin ist MONO-INTERN: liegt kein eigener
+           Eingang fuer einen Kanal vor, wird aus in[0] (input_1)
+           dupliziert; input_2 bleibt reines Steuersignal. Keine Allokation,
+           kein API- oder Verhaltensunterschied bei getrennten Puffern. */
         for (ch = 0; ch < nCh; ch++) {
             const float* src = (in[0] != NULL) ? in[0] : in[ch];
-            if (src == NULL)
-                continue;
-            eng->inFIFO[ch][eng->fifoIdx] = src[s];
+            if (src != NULL) {
+                raw[ch] = src[s];
+                inValid |= (1u << ch);
+            } else {
+                raw[ch] = 0.0f;
+            }
+        }
+
+        /* Input aus dem Snapshot in den gemeinsamen FIFO laden. */
+        for (ch = 0; ch < nCh; ch++) {
+            if (inValid & (1u << ch))
+                eng->inFIFO[ch][eng->fifoIdx] = raw[ch];
         }
 
         /* Envelope aller Stimmen um ein Sample fortschreiten. */
@@ -676,9 +692,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             float norm;
 
             for (ch = 0; ch < nCh; ch++) {
-                const float* src = (in[0] != NULL) ? in[0] : in[ch];
-                if (src != NULL)
-                    inSq += src[s] * src[s];
+                if (inValid & (1u << ch))
+                    inSq += raw[ch] * raw[ch];
             }
             if (nCh > 0) inSq /= (float)nCh;
             for (ch = 0; ch < nCh; ch++)
@@ -710,8 +725,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
 
         /* Dry/Wet + Limiter + Ausgabe. */
         for (ch = 0; ch < nCh; ch++) {
-            const float* src = (in[0] != NULL) ? in[0] : in[ch];
-            float dryIn = (src != NULL) ? src[s] : 0.0f; /* Roh-Eingang VOR Output-Write */
+            /* Roh-Eingang aus dem Snapshot (VOR jedem Output-Write gesichert). */
+            float dryIn = (inValid & (1u << ch)) ? raw[ch] : 0.0f;
             float dry = 0.0f, x, a, gNeed;
 
             if (eng->dryBuf[ch] != NULL && eng->dryLen > 0)
@@ -749,8 +764,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
         /* Kanaele ohne Ausgabe im Dry-Ring mit dem Mono-/Eingangssignal
            fortschreiben, damit die Verzoegerung kohaerent bleibt. */
         for (ch = nCh; ch < eng->nChannels && ch < PL_MAX_CHANNELS; ch++) {
-            if (eng->dryBuf[ch] != NULL && eng->dryLen > 0 && in[0] != NULL)
-                eng->dryBuf[ch][eng->dryPos] = in[0][s];
+            if (eng->dryBuf[ch] != NULL && eng->dryLen > 0 && (inValid & 1u))
+                eng->dryBuf[ch][eng->dryPos] = raw[0];
         }
 
         /* Dry-Ring pro Sample fortschreiten (kohaerente Latenzausrichtung). */

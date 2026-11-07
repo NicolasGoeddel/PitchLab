@@ -14,6 +14,9 @@
  *   X5 Spread mono     Mono-Eingang: spread=0 -> beide Ausgaenge bit-identisch;
  *                      spread>0 -> beide Ausgaenge mit Signal, Kanaele verschieden
  *   X6 Spread/Stimme   pro-Stimme-Panning nachweisbar (Pan-Gain je Stimme)
+ *   X7 In-Place-Stereo-Dry  in[0] == out[0], in[1] == NULL: BEIDE Ausgaenge
+ *                      tragen das Dry-Signal exakt um die gemeldete Latenz
+ *                      verzoegert (nicht 2x), Kanaele bit-identisch
  */
 
 #include <stdio.h>
@@ -236,6 +239,30 @@ static int best_lag(const float* in, const float* out, long n, int lo, int hi)
             sum += (double)out[i] * (double)in[i - lag];
         if (fabs(sum) > best) {
             best = fabs(sum);
+            bestLag = lag;
+        }
+    }
+    return bestLag;
+}
+
+/* Normalisierte Kreuzkorrelation (robust gegen unterschiedlich viele
+ * Summanden je Lag). Peak liegt eindeutig auf der echten Verzoegerung. */
+static int best_lag_norm(const float* in, const float* out, long n, int lo, int hi)
+{
+    int lag, bestLag = lo;
+    double best = -1.0;
+    for (lag = lo; lag <= hi; lag++) {
+        double sab = 0.0, saa = 0.0, sbb = 0.0, c;
+        long i;
+        for (i = lag + 2000; i < n - 2000; i++) {
+            double a = (double)out[i], b = (double)in[i - lag];
+            sab += a * b;
+            saa += a * a;
+            sbb += b * b;
+        }
+        c = sab / (sqrt(saa * sbb) + 1e-30);
+        if (fabs(c) > best) {
+            best = fabs(c);
             bestLag = lag;
         }
     }
@@ -567,6 +594,72 @@ static void test_x6(void)
     free(in);
     free(L);
     free(R);
+}
+
+/* ------------------------------------------------------------------ */
+/* X7 In-Place-Stereo-Dry                                             */
+/* ------------------------------------------------------------------ */
+/* Zweck: Der Host-Wrapper uebergibt im Poly-Zweig in-place
+* (in[0] == out[0]) und in[1] == NULL. Die Engine muss den Roh-Eingang
+* ALLER Kanaele VOR dem ersten Output-Write sichern. Sonst liest Kanal 1
+* den bereits ueberschriebenen Ausgang von Kanal 0 und das rechte
+* Dry-Signal ist um eine zweite Latenz (8448 statt 4224) versetzt.
+* Erwartung: beide Kanaele exakt um die gemeldete Latenz, identisch. */
+static void test_x7(void)
+{
+   const long N = 2L * SR;
+   const int BLK = 512;                 /* Blockgroesse wie im Host */
+   float* in  = (float*)calloc((size_t)N, sizeof(float));
+   float* io0 = (float*)calloc((size_t)N, sizeof(float)); /* in[0] == out[0] */
+   float* r   = (float*)calloc((size_t)N, sizeof(float)); /* out[1] separat */
+   float* diff = (float*)calloc((size_t)N, sizeof(float));
+   PL_PolyEngine* e = make_engine(2, 1, PL_MIX_SUM_1_OVER_N);
+   long i, t;
+   int lag0, lag1, reported, finite = 1;
+   double drms;
+   char d[256];
+
+   for (i = 0; i < N; i++)
+       in[i] = genmulti(i);
+   memcpy(io0, in, (size_t)N * sizeof(float));
+
+   pl_poly_engine_set_dry_wet(e, 0.0f);
+
+   for (t = 0; t < N; t += BLK) {
+       int nb = (int)((N - t < BLK) ? (N - t) : BLK);
+       float* pin[2];
+       float* pout[2];
+       pin[0]  = io0 + t;               /* derselbe Puffer ... */
+       pin[1]  = NULL;                  /* ... und Kanal 1 als Mono-Upmix */
+       pout[0] = io0 + t;               /* in-place */
+       pout[1] = r + t;                 /* separater rechter Puffer */
+       pl_poly_engine_process(e, (const float* const*)pin, pout, 2, nb);
+   }
+
+   reported = pl_poly_engine_get_latency(e);
+   lag0 = best_lag_norm(in, io0, N, reported - 500, reported + 500);
+   /* Weiter Bereich, damit der alte Fehler (zweite Latenz = 8448) sichtbar
+      wird statt in einen Nebenpeak am Rand zu fallen. */
+   lag1 = best_lag_norm(in, r,   N, reported - 500, 2 * reported + 500);
+
+   for (i = 0; i < N; i++) {
+       diff[i] = io0[i] - r[i];
+       if (!isfinite(io0[i]) || !isfinite(r[i]))
+           finite = 0;
+   }
+   drms = rms_of(diff, reported + 8000, N);
+
+   snprintf(d, sizeof(d),
+            "lagL=%d lagR=%d (Soll %d) rmsDiff=%.3g finit=%d",
+            lag0, lag1, reported, drms, finite);
+   check(lag0 == reported && lag1 == reported && drms < 1e-6 && finite,
+         "X7 In-Place-Stereo-Dry", d);
+
+   pl_poly_engine_destroy(&e);
+   free(in);
+   free(io0);
+   free(r);
+   free(diff);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1107,13 +1200,14 @@ static void test_s6(void)
 
 int main(void)
 {
-    printf("PitchLab Mixer-Tests (X1-X6, G1-G4, S1-S6), SR=%d\n", SR);
+    printf("PitchLab Mixer-Tests (X1-X7, G1-G4, S1-S6), SR=%d\n", SR);
     test_x1();
     test_x2();
     test_x3();
     test_x4();
     test_x5();
     test_x6();
+    test_x7();
     test_g1();
     test_g2();
     test_g3();

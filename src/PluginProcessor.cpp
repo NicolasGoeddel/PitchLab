@@ -889,11 +889,25 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                bit-identisch, bei spread>0 greift das Panning pro Stimme. */
             const bool monoInput = true;
 
+            /* In-Place vermeiden: Wuerde in[0] == out[0] uebergeben, schriebe
+               die Engine Kanal 0, bevor der Dry-Anteil von Kanal 1 gelesen
+               ist. Die bereits vorallokierte monoScratch-Kopie von input_1
+               dient als GETRENNTER Lesezeiger; segOut zeigt weiterhin auf die
+               Ausgangskanaele. Keine Allokation, keine Aenderung an
+               Segmentierung oder Event-Offsets. */
+            const bool splitIn = ((int)monoScratch.size() >= nSamples);
+            if (splitIn) {
+                for (int i = 0; i < nSamples; ++i)
+                    monoScratch[(size_t)i] = data[0][i];
+            }
+
             auto processSeg = [&](int len) {
                 if (len <= 0)
                     return;
                 for (int ch = 0; ch < effCh; ++ch) {
-                    segIn[ch]  = data[ch] + pos;
+                    segIn[ch]  = (splitIn && ch == 0)
+                                     ? monoScratch.data() + pos
+                                     : data[ch] + pos;
                     segOut[ch] = data[ch] + pos;
                 }
                 /* Bei Mono-Eingang Kanal 1 als NULL uebergeben -> Engine

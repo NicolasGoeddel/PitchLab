@@ -1958,3 +1958,43 @@ und die Generierung folgen mit WP-21/WP-32)
   `parameters_doc_up_to_date` **FAIL** (Zeile 593); (b) Doku-Zeile `a4`
   temporär verfälscht (401.0) ⇒ `parameters_doc_up_to_date` **FAIL**; jeweils
   zurückgesetzt, danach grün.
+
+---
+
+## Meilenstein M2.5 — Signalpfad-Korrekturen gestartet (WP-22 / S1)  ✅️
+
+**Datum:** 2026-11-07 · **Status:** ✅️ (S1 abgeschlossen; S2–S6 geplant)
+
+### Getroffene Entscheidungen
+- Das Original wird **nie gemutet** und kommt 1:1 mit Latenzausgleich durch.
+- `dryWet` wirkt in allen vier Modi; `fftSize`/`oversampling` wirken auch in `MIDI_POLY`.
+- Die Latenz kommt aus genau einer Quelle.
+- Parameter-Löschung (`carrierLevel`) ist in der Alpha-Phase erlaubt.
+- Reihenfolge: S1 → S2 → S3 → S4 → S5 → S6 (S2 und S3 parallelisierbar).
+
+### S1-Ergebnis (WP-22 In-Place-Fix)
+- [`src/dsp/pl_poly_engine.c`](../src/dsp/pl_poly_engine.c): pro Sample wird ein
+  lokaler `raw[PL_MAX_CHANNELS]`-Snapshot **vor** dem ersten Output-Write
+  gefüllt; Input-FIFO, Quadratsumme/Detektion, Dry-Push in den Dry-Ring und
+  Kanal-Auffüllung lesen ausschließlich diesen Snapshot. Notwendig, weil der
+  Host-Wrapper in-place (`in[ch] == out[ch]`) übergibt und sonst Kanal 1 den
+  bereits überschriebenen Ausgang von Kanal 0 läse.
+- [`src/PluginProcessor.cpp`](../src/PluginProcessor.cpp): Der Poly-Zweig speist
+  `segIn` aus der vorallokierten `monoScratch`-Kopie von input_1 und `segOut`
+  aus den Ausgangskanälen, sodass `in != out` gilt; Kanal 1 bleibt `NULL`
+  (Engine dupliziert). Keine Allokation, keine Änderung an Segmentierung oder
+  Event-Offsets.
+- [`tests/mixer_test.c`](../tests/mixer_test.c): neuer Fall X7
+  „In-Place-Stereo-Dry“ (`in[0] == out[0]`, `in[1] = NULL`, separater `out[1]`,
+  Block 512).
+
+### Verifikation
+- **Rot vor Fix:** X7 **FAIL**, `lagL=4224`, `lagR=8448`, `rmsDiff=0.405`.
+- **Grün nach Fix:** X7 **PASS**, `lagL=4224`, `lagR=4224`, `rmsDiff=0`.
+- `make test`: **31/31 ctest PASS** (14,4 s); `mixer` intern **19/19** Checks.
+- `ab_null`: **bit-identisch** (`max|A−B| = 0` bei Faktor 0,50/1,00/1,70/2,00).
+- `latency_matrix`, `offline_render`, `params_golden`: **unverändert**;
+  `git status -- tests/baseline/` leer.
+- `ctest --test-dir build-test -L core`: **31/31 PASS**;
+  `scripts/ci.sh --fast`: **Exit 0** (15 s); `rt_guard`/`load_profile` grün.
+- `make`, `make debug`: **OK** (VST3, LV2, Standalone).
