@@ -212,6 +212,16 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
                         getTotalNumInputChannels(), getTotalNumOutputChannels(),
                         &block);
 
+    /* WP-30.2: APVTS-Zeiger je Parameter genau einmal cachen. Reihenfolge
+       entspricht dem Deskriptor; im Audio-Thread wird nur noch load() benutzt. */
+    for (int i = 0; i < pl_params_count(); ++i)
+    {
+        const PL_ParamDesc* d = pl_params_at(i);
+        paramCache[i] = (d != nullptr) ? parameters.getRawParameterValue(d->id)
+                                       : nullptr;
+    }
+    blockGeneration = 0;
+
     wasPlaying = 0;
     wasBypassed = 0;
 
@@ -273,9 +283,25 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         wasBypassed = bypassed;
     }
 
-    /* Block-Snapshot (Uebergangsbruecke WP-30.1: der Kern liest die Werte
-       atomar an denselben Stellen wie zuvor die APVTS-Rohwerte). */
-    const PL_ParamBlock block = currentParamBlock();
+    /* WP-30.2: Block-Snapshot aus dem gecachten Atomik-Array - ein load() je
+       Parameter, kein getRawParameterValue/String-Lookup/pl_params_index_of.
+       generation++ markiert jeden neuen Block. Der Kern liest den Snapshot
+       als alleinigen Parameter-Pfad. */
+    PL_ParamBlock block {};
+    const int nParams = pl_params_count();
+    for (int i = 0; i < nParams; ++i)
+    {
+        if (paramCache[i] != nullptr)
+        {
+            block.value[i] = paramCache[i]->load(std::memory_order_relaxed);
+        }
+        else
+        {
+            const PL_ParamDesc* d = pl_params_at(i);
+            block.value[i] = (d != nullptr) ? (float) d->def : 0.0f;
+        }
+    }
+    block.generation = ++blockGeneration;
     pl_instance_begin_block(instance, &block);
 
     /* ---- MIDI-In: juce::MidiMessage -> PL_MidiInEvent --------------------- */

@@ -104,10 +104,20 @@ private:
     int  syncLatencyToHost();
     void timerCallback() override;
 
-    /* Vollstaendiger Parameter-Snapshot aus dem APVTS (Audio-/Message-Thread). */
+    /* Vollstaendiger Parameter-Snapshot aus dem APVTS (nur Message-Thread:
+     * prepareToPlay/resync). Verwendet getRawParameterValue - daher NICHT im
+     * processBlock benutzen. */
     PL_ParamBlock currentParamBlock() const;
 
     PL_Instance* instance = nullptr;
+
+    /* WP-30.2: je PL_ParamId gecachter APVTS-Zeiger (Reihenfolge = Deskriptor).
+     * In prepareToPlay gefuellt; im Audio-Thread nur noch load() je Parameter -
+     * kein getRawParameterValue, kein String-Lookup, kein pl_params_index_of. */
+    std::atomic<float>* paramCache[PL_PARAM_COUNT] = {};
+
+    /* Blockzaehler fuer PL_ParamBlock.generation (nur Audio-Thread). */
+    unsigned blockGeneration = 0;
 
     /* Panik-Ausloeser: Flankenerkennung von Transport-Stop und Bypass.
        Nur im Audio-Thread beruehrt (keine Locks/Allokation). */

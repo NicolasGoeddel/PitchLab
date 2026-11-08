@@ -67,9 +67,11 @@ struct PL_Instance {
     _Atomic int refSnapPending;
     _Atomic int pitchSourceMode;
 
-    /* Uebergangsbruecke (WP-30.1): Live-Parameterwerte, gespeist aus
-     * set_param und begin_block; process() liest sie an denselben Stellen
-     * wie zuvor die APVTS-Rohwerte. */
+    /* WP-30.2: `param[]` ist nur noch das Ziel der Modul-Setter
+     * (apply_parameter) und die Quelle fuer Diagnose/State - KEIN Lesepfad
+     * in process() mehr. `block` ist der alleinige Parameter-Snapshot im
+     * Audio-Thread: begin_block kopiert ihn vollstaendig (Werte + generation),
+     * process() liest ausschliesslich hier (bget). */
     _Atomic float param[PL_PARAM_COUNT];
     PL_ParamBlock block;
 
@@ -118,6 +120,18 @@ static float pget(PL_Instance* s, PL_ParamId id)
 static void pset(PL_Instance* s, PL_ParamId id, float v)
 {
     atomic_store_explicit(&s->param[id], v, memory_order_relaxed);
+}
+
+/* WP-30.2: Lesepfad im Audio-Thread - ausschliesslich der Block-Snapshot,
+ * den begin_block() auf demselben Thread kopiert hat. Kein Atomik-Zugriff. */
+static float bget(const PL_Instance* s, PL_ParamId id)
+{
+    return s->block.value[id];
+}
+
+static float block_semitones(const PL_Instance* s)
+{
+    return bget(s, PL_PARAM_PITCH_SEMITONES);
 }
 
 static int is_poly_mode(PL_Instance* s)
@@ -625,8 +639,11 @@ void pl_instance_set_param(PL_Instance* s, PL_ParamId id, double value)
 {
     if (s == NULL || (int)id < 0 || (int)id >= PL_PARAM_COUNT)
         return;
+    /* WP-30.2: Setter schreibt NUR den Atomik-Spiegel (Ziel der Modul-Setter)
+     * und den Modulzustand - NICHT den Block. Den Block besitzt allein
+     * begin_block() im Audio-Thread; so gibt es keinen konkurrierenden
+     * Schreiber auf dem blocklokalen Lesepfad. */
     pset(s, id, (float)value);
-    s->block.value[id] = (float)value;
     apply_parameter(s, id, (float)value, PL_MODE_LIVE);
 }
 
@@ -642,11 +659,13 @@ void pl_instance_resync(PL_Instance* s, const PL_ParamBlock* values)
 
 void pl_instance_begin_block(PL_Instance* s, const PL_ParamBlock* values)
 {
-    int i;
     if (s == NULL || values == NULL)
         return;
-    for (i = 0; i < PL_PARAM_COUNT; ++i)
-        pset(s, (PL_ParamId)i, values->value[i]);
+    /* WP-30.2: vollstaendigen Snapshot (Werte + generation) uebernehmen.
+     * Dies ist der EINZIGE Schreiber des Blockzustands im Audio-Thread und
+     * zugleich der alleinige Parameter-Lesepfad von process(). Der Atomik-
+     * Spiegel `param[]` wird hier bewusst NICHT mehr gespiegelt - er ist nur
+     * noch Ziel der Modul-Setter (apply_parameter). */
     s->block = *values;
 }
 
@@ -671,8 +690,8 @@ void pl_instance_request_panic(PL_Instance* s)
 
 static int mono_gate_value(PL_Instance* s)
 {
-    const int src = atomic_load_explicit(&s->pitchSourceMode,
-                                         memory_order_relaxed);
+    /* WP-30.2: Quellmodus fuer das Gate kommt aus dem Block-Snapshot. */
+    const int src = (int)(bget(s, PL_PARAM_PITCH_SOURCE) + 0.5f);
     int noteHeld = 0;
     if (src == PL_SRC_MIDI_MONO)
         noteHeld = (s->resolver != NULL
@@ -683,7 +702,8 @@ static int mono_gate_value(PL_Instance* s)
 
 static float mono_factor_value(PL_Instance* s)
 {
-    const float semis = read_pitch_semitones(s) + pl_bend_get_semis(&s->bend);
+    /* WP-30.2: Semitones blocklokal. */
+    const float semis = block_semitones(s) + pl_bend_get_semis(&s->bend);
     return pl_factor_apply_semitones_offset(
                pl_factor_resolver_getTargetFactor(s->resolver), semis);
 }
@@ -744,6 +764,7 @@ int pl_instance_process(PL_Instance* s,
     int polyMode;
     int midiMono;
     int refMode;
+    int srcBlock;
     int nEv = 0;
     PL_MidiInEvent evs[PL_INSTANCE_MAX_IN_EVENTS];
 
@@ -751,6 +772,16 @@ int pl_instance_process(PL_Instance* s,
         *nOutEvents = 0;
     if (s == NULL || s->hPS == NULL || out == NULL || in == NULL)
         return 0;
+
+    /* WP-30.2: Alle blocklokalen Entscheidungswerte ausschliesslich aus dem
+     * von begin_block() kopierten Snapshot:
+     *   pitchSource     -> Modus-Dispatch (Poly/Mono/Reference) + Gate
+     *   pitchSemitones  -> FREE-/Mono-/Poly-Faktor (weiter unten)
+     *   midiOutEnabled  -> MIDI-Out-Gate (weiter unten)
+     *   dryWet          -> Mischziel, blocklokal vorrangig (Mix/Swap) */
+    srcBlock = (int)(bget(s, PL_PARAM_PITCH_SOURCE) + 0.5f);
+    if (s->monoMix != NULL)
+        pl_mix_set_dry_wet(s->monoMix, bget(s, PL_PARAM_DRY_WET) * 0.01f);
 
     /* ---- Panik-Ausloeser: anstehende Anforderung (Adapter meldet
        Transport-/Bypass-Flanken ueber request_panic). ---- */
@@ -851,7 +882,7 @@ int pl_instance_process(PL_Instance* s,
 
             if (s->midiOut != NULL && !doPanic) {
                 const int enabled =
-                    pget(s, PL_PARAM_MIDI_OUT_ENABLED) > 0.5f;
+                    bget(s, PL_PARAM_MIDI_OUT_ENABLED) > 0.5f;
                 PL_PitchResult mio = res;
                 PL_MidiEvent mevs[8];
                 int cnt;
@@ -881,14 +912,16 @@ int pl_instance_process(PL_Instance* s,
         pl_poly_swap_set_detected_f0(s->polySwap, s->lastDetF0,
                                      s->lastDetVoiced);
 
-    polyMode = is_poly_mode(s) && s->polySwap != NULL && s->polyPrepared;
+    /* WP-30.2: Modus-Dispatch ausschliesslich aus dem Block-Snapshot. Der
+     * konfigurationszeitliche Atomik-Spiegel pitchSourceMode bleibt nur fuer
+     * Latenz/Service/Diagnose (Message-Thread) relevant. */
+    polyMode = (srcBlock == PL_SRC_MIDI_POLY)
+               && s->polySwap != NULL && s->polyPrepared;
 
     midiMono = (!polyMode && s->resolver != NULL
-                && atomic_load_explicit(&s->pitchSourceMode,
-                                        memory_order_relaxed) == PL_SRC_MIDI_MONO);
+                && srcBlock == PL_SRC_MIDI_MONO);
     refMode = (!polyMode && s->resolver != NULL
-               && atomic_load_explicit(&s->pitchSourceMode,
-                                       memory_order_relaxed) == PL_SRC_REFERENCE);
+               && srcBlock == PL_SRC_REFERENCE);
 
     if (!polyMode && midiMono) {
         const int lastOff = pl_max(0, nSamples - 1);
@@ -905,7 +938,7 @@ int pl_instance_process(PL_Instance* s,
         pitch_shifter_setPitchShiftFactor(s->hPS,
             pl_factor_apply_semitones_offset(
                 pl_factor_resolver_getTargetFactor(s->resolver),
-                read_pitch_semitones(s)));
+                block_semitones(s)));
     }
 
     if (polyMode) {
@@ -915,6 +948,11 @@ int pl_instance_process(PL_Instance* s,
         int polyBend14 = -1;
         const int lastOff = pl_max(0, nSamples - 1);
         int k;
+
+        /* WP-30.2: Dry/Wet blocklokal vorrangig an die Poly-Mischung. */
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_dry_wet(s->polySwap,
+                                     bget(s, PL_PARAM_DRY_WET) * 0.01f);
 
         for (k = 0; k < nInEvents; ++k) {
             const PL_MidiInEvent* e = &inEvents[k];
@@ -943,7 +981,7 @@ int pl_instance_process(PL_Instance* s,
             pl_bend_set_bend14(&s->bend, polyBend14);
         pl_bend_advance(&s->bend, nSamples);
         {
-            const float semis = read_pitch_semitones(s)
+            const float semis = block_semitones(s)
                               + pl_bend_get_semis(&s->bend);
             pl_poly_swap_set_pitch_offset_semitones(s->polySwap, semis);
             if (pl_bend_is_active(&s->bend))
@@ -1117,6 +1155,12 @@ int pl_instance_process(PL_Instance* s,
                 } else {
                     pitch_shifter_setPitchShiftFactor(s->hPS, f);
                 }
+            }
+            if (!midiMono && !refMode) {
+                /* WP-30.2: FREE-Faktor blocklokal aus dem Snapshot - der
+                 * Blockwert hat Vorrang vor einem spaeteren Setter. */
+                pitch_shifter_setPitchShiftFactor(s->hPS,
+                    pl_semitones_to_factor(block_semitones(s)));
             }
             run_mono_seg(s, in0, out, 0, nSamples, nSeg, nOut);
         }

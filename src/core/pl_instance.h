@@ -15,10 +15,30 @@
  *   service                : genau EIN Control-Thread
  *   latency/get_ui/state_get : beliebig, atomar
  *
- * WP-30.1 ist eine 1:1-Portierung: kein Verhaltensunterschied. Die
- * Uebergangsbruecke (atomare Parameterwerte, gespeist aus set_param und
- * begin_block) haelt den Live-Lesepfad von process() zunaechst unveraendert;
- * der alleinige Snapshot-Lesepfad folgt mit WP-30.2.
+ * WP-30.2: PL_ParamBlock ist der alleinige Parameter-Lesepfad im
+ * Audio-Thread. begin_block() kopiert den vollstaendigen Block (Werte +
+ * generation); process() liest ausschliesslich daraus. Die atomare
+ * param[]-Bruecke bleibt nur noch als Ziel der Modul-Setter und fuer
+ * Diagnose/State - sie ist KEIN Lesepfad mehr.
+ *
+ * Aufteilung (verbindlich):
+ *   PRO BLOCK aus dem Snapshot gelesen (blocklokal):
+ *     - pitchSource     : Modus-Dispatch (Poly/Mono/Reference) und Gate
+ *     - pitchSemitones  : FREE-/Mono-/Poly-Pitch-Faktor
+ *     - midiOutEnabled  : MIDI-Out-Gate
+ *     - dryWet          : Mischziel (Mix/Swap), blocklokal vorrangig
+ *     - fftSize/oversampling : NUR configuration-time (Request/Diagnose),
+ *                         nie pro Sample.
+ *   CONFIGURATION-TIME (Modulzustand ueber die Setter, nicht pro process()
+ *   gelesen): bendRange, glideMs, maxVoices, voiceMix, spread,
+ *   velocityFloor/Ceiling, a4, fixedReferenceNote, confidenceGate,
+ *   pitchThreshold, pitchReference. Diese sind eng an Engine-/Detektor-Aufbau
+ *   gekoppelt und werden auf dem Message-Thread angewendet.
+ *
+ * Konfliktregel: Setter setzen Modulzustand sofort (Message-Thread),
+ * Blockwerte gelten fuer den naechsten process(). Bei Konflikt gilt der
+ * Blockwert fuer blocklokale Entscheidungen (Modus-Dispatch, Gate,
+ * Dry/Wet-Anwendung), der Modulzustand fuer eng gekoppelte Engine-Parameter.
  */
 #ifndef PL_INSTANCE_H_INCLUDED
 #define PL_INSTANCE_H_INCLUDED
@@ -94,7 +114,11 @@ void pl_instance_set_param(PL_Instance* inst, PL_ParamId id, double value);
  * Poly-Engine auf die Zielkonfiguration bringen. */
 void pl_instance_resync(PL_Instance* inst, const PL_ParamBlock* values);
 
-/* Block-Snapshot speichern (Audio-Thread, allokationsfrei). */
+/* Block-Snapshot speichern (Audio-Thread, allokationsfrei): kopiert den
+ * vollstaendigen PL_ParamBlock (Werte + generation) in den internen
+ * Blockzustand. Dies ist der einzige Schreiber des Blockzustands; process()
+ * liest alle blocklokalen Parameter ausschliesslich hier. Die Atomik-Bruecke
+ * param[] wird hier bewusst NICHT gespiegelt (nur noch Setter-Ziel). */
 void pl_instance_begin_block(PL_Instance* inst, const PL_ParamBlock* values);
 
 /* Audio-Pfad. Rueckgabe 0. outEvents wird bis maxOutEvents gefuellt;

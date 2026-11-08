@@ -2681,3 +2681,75 @@ Ersten RESYNC-Durchlauf temporär **nach** `initCodec` verschoben ⇒ **EQ FAIL*
   `-DPL_WITH_JUCE=OFF` baut.
 - ASan/UBSan für `instance` und `lifecycle`: ohne Befund, keine Leaks;
   RT-Guard für `instance` aktiv und 0 Verstöße.
+
+---
+
+## Meilenstein M3 — `PL_ParamBlock` als alleiniger Lesepfad (WP-30.2 von 4)  🚧
+
+**Datum:** 2026-11-08 · **Status:** 🚧 (30.2 von 4; kein Verhaltensunterschied an
+den Goldens, keine Baseline-Regenerierung)
+
+### Kern (`src/core/pl_instance.c`/`.h`)
+- `pl_instance_begin_block()` kopiert den **vollständigen** `PL_ParamBlock`
+  (Werte + `generation`) in den internen Blockzustand. Es ist der **einzige
+  Schreiber** des Blocks; die `_Atomic param[]`-Brücke wird hier nicht mehr
+  gespiegelt.
+- `pl_instance_set_param()` schreibt nur noch den Atomik-Spiegel
+  (Setter-Ziel) und den Modulzustand — **nicht** den Block.
+- `process()` liest alle blocklokalen Entscheidungswerte ausschließlich über
+  `bget()` aus dem Snapshot:
+  - `pitchSource` → Modus-Dispatch (Poly/Mono/Reference) und Gate,
+  - `pitchSemitones` → FREE-/Mono-/Poly-Pitch-Faktor,
+  - `midiOutEnabled` → MIDI-Out-Gate,
+  - `dryWet` → Mischziel (`pl_mix_set_dry_wet` bzw. `pl_poly_swap_set_dry_wet`).
+- `fftSize`/`oversampling` bleiben configuration-time (Request/Diagnose), nie
+  pro Sample. Ebenso configuration-time (Modulzustand über Setter, nicht pro
+  `process()` gelesen): `bendRange`, `glideMs`, `maxVoices`, `voiceMix`,
+  `spread`, `velocityFloor/Ceiling`, `a4`, `fixedReferenceNote`,
+  `confidenceGate`, `pitchThreshold`, `pitchReference` — begründet: eng an
+  Engine-/Detektor-Aufbau gekoppelt, Anwendung im Message-Thread.
+- **Konfliktregel** (im Header dokumentiert): Setter setzen Modulzustand sofort
+  (Message-Thread), Blockwerte gelten für den nächsten `process()`; bei
+  Konflikt gilt der Blockwert für blocklokale Entscheidungen
+  (Modus-Dispatch, Gate, Dry/Wet-Anwendung), der Modulzustand für eng
+  gekoppelte Engine-Parameter.
+
+### Adapter (`src/PluginProcessor.cpp`/`.h`)
+- `std::atomic<float>* paramCache[PL_PARAM_COUNT]` in `prepareToPlay` einmalig
+  aus dem Deskriptor befüllt; `blockGeneration` zählt Blöcke.
+- `processBlock`: ein `load()` je Parameter, `PL_ParamBlock` füllen
+  (`generation++`), `pl_instance_begin_block`, `pl_instance_process`. Kein
+  `getRawParameterValue`/`pl_params_index_of`/`pl_params_find` im Block
+  (grep-Nachweis: Treffer nur in `currentParamBlock`, `parameterChanged` und
+  `prepareToPlay`; `processBlock` = Zeilen 253–397 ohne Treffer).
+- `parameterChanged` unverändert schlank (String → `PL_ParamId` →
+  `pl_instance_set_param`).
+
+### Tests (`instance`)
+- **I2** Blockgranularität `pitchSemitones`: prefix_gleich=1 (Blöcke <4
+  identisch zu Run A), suffix_verschieden=1 (ab Block 4 +7 → anders),
+  setter_ignoriert=1 (Setter +7 bei Blockwert 0 ändert Run A nicht).
+- **I3** `dryWet` blocklokal: Setter 0 + Block 100 == wetRef; Setter 100 +
+  Block 0 == dryRef; wet != dry (Blockwert hat Vorrang).
+- **I4** `pitchSource` im Block = `MIDI_POLY` (vorher FREE, ohne `set_param`)
+  → Poly-Pfad aktiv, `activeVoices=1`.
+- **I5** Automations-Sweep 64 Blöcke (rampenförmig −12…+12):
+  finit1=1 finit2=1 deterministisch=1, Hash `78374874d47fe053`.
+- **I6** (in I12) zusätzlich block-only Poly-Pfad ohne `set_param`:
+  0 Verstöße, Allok-/Lock-Guard aktiv.
+- I13-Bit-Hash unverändert `74f0840537c692ce`, EQ unverändert
+  `fd73bf190c243ff3` (bit-identisch zu WP-30.1).
+
+### Prüfschärfe
+`dryWet` und FREE-Faktor temporär am Block vorbei gelesen (Atomik/Setter) ⇒
+**I2 FAIL** (`suffix_verschieden=0 setter_ignoriert=0`) und **I3 FAIL**
+(`setter0+block100==wet=0 setter100+block0==dry=0`); zurückgesetzt ⇒ alle PASS.
+
+### Verifikation
+- `make`, `make debug`, `make test`: grün, **35/35** ctest (Testzeit 16,46 s;
+  `make test` real 1m50s inkl. Rebuild).
+- `ab_null`, `latency_matrix`, `offline_render`, `params_contract` unverändert
+  (`git status -- tests/baseline/` leer).
+- `ctest -L core` 35/35, `scripts/ci.sh --fast` grün (17 s), `build-core` mit
+  `-DPL_WITH_JUCE=OFF` baut.
+- ASan/UBSan für `instance`: ohne Befund, keine Leaks; RT-Guard 0 Verstöße.

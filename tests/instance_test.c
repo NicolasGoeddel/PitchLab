@@ -6,6 +6,11 @@
  *   I9   Aliasing: in[0]==out[0] vs. getrennte Puffer -> bit-identisch.
  *   I11  Panik: request_panic() -> naechster process liefert All-Notes-Off,
  *        All-Sound-Off und Bend-Reset (8192) bei Offset 0.
+ *   I2   Blockgranularitaet pitchSemitones (Setter ueberstimmt Block NICHT).
+ *   I3   dryWet blocklokal: Blockwert hat Vorrang vor dem Setter.
+ *   I4   Modus-Dispatch aus dem Block (MIDI_POLY ohne set_param).
+ *   I5   Automations-Sweep 64 Bloecke: finit + deterministisch.
+ *   I6   (in I12) block-only Poly-Pfad ohne Allok/Lock.
  *   I12  RT-Guard: begin_block/process/set_param allokations-/lockfrei.
  *   I13  Blockgroessen 1/64/512/1024: gleiche Szene -> bit-identischer Hash.
  *   EQ   Aequivalent: pl_instance vs. heutige direkte Modulkette (Codec+Mix)
@@ -151,6 +156,31 @@ static void run_poly(PL_Instance* s, const PL_ParamBlock* b,
         pl_instance_process(s, (const float* const*)in, out, 2, 2, len,
                             evs, nev, oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
     }
+}
+
+/* Verarbeitet genau einen Block (FREE/mono, keine MIDI-Events). */
+static void proc_one(PL_Instance* s, const PL_ParamBlock* b,
+                     const float* in0, const float* in1,
+                     float* out0, float* out1, int len)
+{
+    const float* in[2];
+    float* out[2];
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    int no = 0;
+    in[0] = in0; in[1] = in1;
+    out[0] = out0; out[1] = out1;
+    pl_instance_begin_block(s, b);
+    pl_instance_process(s, (const float* const*)in, out, 2, 2, len,
+                        NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+}
+
+static int all_finite(const float* a, int n)
+{
+    int i;
+    for (i = 0; i < n; ++i)
+        if (!isfinite(a[i]))
+            return 0;
+    return 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -351,6 +381,40 @@ static int test_i12(void)
         pl_instance_process(s, (const float* const*)cin, out, 2, 2, len,
                             NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
     }
+
+    /* I6: block-only Poly-Pfad (KEIN set_param) muss ebenfalls allok-/lockfrei
+       sein - belegt, dass der neue Snapshot-Lesepfad nichts allokiert sperrt. */
+    {
+        int k;
+        for (k = 0; k < 8; ++k) {
+            PL_ParamBlock bb;
+            const float* cin[2];
+            float* out[2];
+            PL_MidiInEvent evs[2];
+            PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+            int nev = 0, no = 0;
+            block_defaults(&bb);
+            bb.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_MIDI_POLY;
+            bb.value[PL_PARAM_PITCH_SEMITONES] = (float)(k - 4);
+            if (k == 0) {
+                memset(&evs[nev], 0, sizeof(evs[nev]));
+                evs[nev].sampleOffset = 0;
+                evs[nev].type = PL_MIDIIN_NOTE_ON;
+                evs[nev].channel = 1;
+                evs[nev].note = 60;
+                evs[nev].velocity = 100;
+                ++nev;
+            }
+            cin[0] = in0 + k * PL_T_BLOCK;
+            cin[1] = in1 + k * PL_T_BLOCK;
+            out[0] = in0 + k * PL_T_BLOCK;
+            out[1] = in1 + k * PL_T_BLOCK;
+            pl_instance_begin_block(s, &bb);
+            pl_instance_process(s, (const float* const*)cin, out, 2, 2,
+                                PL_T_BLOCK, evs, nev, oev,
+                                PL_INSTANCE_MAX_OUT_EVENTS, &no);
+        }
+    }
     pl_rt_guard_exit();
 
     violations = pl_rt_guard_violation_count();
@@ -360,8 +424,8 @@ static int test_i12(void)
     {
         char buf[200];
         snprintf(buf, sizeof(buf),
-                 "begin_block/process/set_param: %d Verstoss/Verstoesse, "
-                 "Mechanismus=%s (%d)",
+                 "I12/I6 begin_block/process(+set_param, +block-only Poly): "
+                 "%d Verstoss/Verstoesse, Mechanismus=%s (%d)",
                  violations, pl_rt_guard_mechanism_name(), mech);
         return report("I12", violations == 0, buf);
     }
@@ -515,12 +579,281 @@ static int test_equiv(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/*                                 I2                                 */
+/*   Blockgranularitaet von pitchSemitones: Aenderung wirkt ab dem     */
+/*   naechsten Block; gleicher Blockwert -> identische, neuer -> andere*/
+/*   Ausgabe; ein Setter-Wert darf den Blockwert NICHT ueberstimmen.    */
+/* ------------------------------------------------------------------ */
+
+#define PL_I2_K ( 4 )
+
+static int test_i2(void)
+{
+    static float in0[PL_T_N], in1[PL_T_N];
+    static float a0[PL_T_N], a1[PL_T_N];
+    static float b0[PL_T_N], b1[PL_T_N];
+    static float c0[PL_T_N], c1[PL_T_N];
+    PL_ParamBlock base;
+    const int prefix = PL_I2_K * PL_T_BLOCK;
+    int pos;
+    int prefixSame, suffixDiff, setterIgnored;
+    char buf[220];
+
+    fill_noise(in0, PL_T_N, PL_T_SEED ^ 0x2101u, 0.5f);
+    fill_noise(in1, PL_T_N, PL_T_SEED ^ 0x2102u, 0.3f);
+    block_defaults(&base);
+    base.value[PL_PARAM_PITCH_SEMITONES] = 0.0f;
+
+    /* Run A: alle Bloecke semis 0, kein Setter. */
+    {
+        PL_Instance* s = pl_instance_create();
+        pl_instance_prepare(s, PL_T_SR, PL_T_BLOCK, 2, 2, &base);
+        for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK)
+            proc_one(s, &base, in0 + pos, in1 + pos, a0 + pos, a1 + pos,
+                     PL_T_BLOCK);
+        pl_instance_destroy(&s);
+    }
+
+    /* Run B: blocklokale Aenderung ab Block K auf +7 (kein Setter). */
+    {
+        PL_Instance* s = pl_instance_create();
+        PL_ParamBlock bb;
+        int bi = 0;
+        pl_instance_prepare(s, PL_T_SR, PL_T_BLOCK, 2, 2, &base);
+        for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK, ++bi) {
+            bb = base;
+            if (bi >= PL_I2_K)
+                bb.value[PL_PARAM_PITCH_SEMITONES] = 7.0f;
+            proc_one(s, &bb, in0 + pos, in1 + pos, b0 + pos, b1 + pos,
+                     PL_T_BLOCK);
+        }
+        pl_instance_destroy(&s);
+    }
+
+    /* Run C: Setter +7, Blockwert bleibt 0 -> Setter darf im process nichts
+       bewirken (Blockwert vorrangig). */
+    {
+        PL_Instance* s = pl_instance_create();
+        pl_instance_prepare(s, PL_T_SR, PL_T_BLOCK, 2, 2, &base);
+        pl_instance_set_param(s, PL_PARAM_PITCH_SEMITONES, 7.0);
+        for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK)
+            proc_one(s, &base, in0 + pos, in1 + pos, c0 + pos, c1 + pos,
+                     PL_T_BLOCK);
+        pl_instance_destroy(&s);
+    }
+
+    prefixSame = (memcmp(a0, b0, (size_t)prefix * sizeof(float)) == 0)
+              && (memcmp(a1, b1, (size_t)prefix * sizeof(float)) == 0);
+    suffixDiff = (memcmp(a0 + prefix, b0 + prefix,
+                         (size_t)(PL_T_N - prefix) * sizeof(float)) != 0);
+    setterIgnored = (memcmp(a0, c0, sizeof(a0)) == 0)
+                 && (memcmp(a1, c1, sizeof(a1)) == 0);
+
+    snprintf(buf, sizeof(buf),
+             "Blockgranularitaet: prefix_gleich=%d suffix_verschieden=%d "
+             "setter_ignoriert=%d",
+             prefixSame, suffixDiff, setterIgnored);
+    return report("I2", prefixSame && suffixDiff && setterIgnored, buf);
+}
+
+/* ------------------------------------------------------------------ */
+/*                                 I3                                 */
+/*   dryWet blocklokal: der Blockwert hat Vorrang vor dem Setter.       */
+/* ------------------------------------------------------------------ */
+
+static int test_i3(void)
+{
+    static float in0[PL_T_N], in1[PL_T_N];
+    static float wet0[PL_T_N], wet1[PL_T_N];
+    static float dry0[PL_T_N], dry1[PL_T_N];
+    static float a0[PL_T_N], a1[PL_T_N];
+    static float b0[PL_T_N], b1[PL_T_N];
+    PL_ParamBlock wb, db;
+    int pos, ok;
+    int aWet, bDry, wetNeqDry;
+    char buf[220];
+
+    fill_noise(in0, PL_T_N, PL_T_SEED ^ 0x3101u, 0.5f);
+    fill_noise(in1, PL_T_N, PL_T_SEED ^ 0x3102u, 0.3f);
+    block_defaults(&wb); wb.value[PL_PARAM_DRY_WET] = 100.0f;
+    block_defaults(&db); db.value[PL_PARAM_DRY_WET] = 0.0f;
+
+    /* wetRef: Block immer 100. */
+    {
+        PL_Instance* s = pl_instance_create();
+        pl_instance_prepare(s, PL_T_SR, PL_T_BLOCK, 2, 2, &wb);
+        for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK)
+            proc_one(s, &wb, in0 + pos, in1 + pos, wet0 + pos, wet1 + pos,
+                     PL_T_BLOCK);
+        pl_instance_destroy(&s);
+    }
+    /* dryRef: Block immer 0. */
+    {
+        PL_Instance* s = pl_instance_create();
+        pl_instance_prepare(s, PL_T_SR, PL_T_BLOCK, 2, 2, &db);
+        for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK)
+            proc_one(s, &db, in0 + pos, in1 + pos, dry0 + pos, dry1 + pos,
+                     PL_T_BLOCK);
+        pl_instance_destroy(&s);
+    }
+    /* A: Setter 0 (dry), Block 100 -> Block gewinnt -> == wetRef. */
+    {
+        PL_Instance* s = pl_instance_create();
+        pl_instance_prepare(s, PL_T_SR, PL_T_BLOCK, 2, 2, &wb);
+        pl_instance_set_param(s, PL_PARAM_DRY_WET, 0.0);
+        for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK)
+            proc_one(s, &wb, in0 + pos, in1 + pos, a0 + pos, a1 + pos,
+                     PL_T_BLOCK);
+        pl_instance_destroy(&s);
+    }
+    /* B: Setter 100 (wet), Block 0 -> Block gewinnt -> == dryRef. */
+    {
+        PL_Instance* s = pl_instance_create();
+        pl_instance_prepare(s, PL_T_SR, PL_T_BLOCK, 2, 2, &db);
+        pl_instance_set_param(s, PL_PARAM_DRY_WET, 100.0);
+        for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK)
+            proc_one(s, &db, in0 + pos, in1 + pos, b0 + pos, b1 + pos,
+                     PL_T_BLOCK);
+        pl_instance_destroy(&s);
+    }
+
+    aWet = (memcmp(a0, wet0, sizeof(a0)) == 0)
+        && (memcmp(a1, wet1, sizeof(a1)) == 0);
+    bDry = (memcmp(b0, dry0, sizeof(b0)) == 0)
+        && (memcmp(b1, dry1, sizeof(b1)) == 0);
+    wetNeqDry = (memcmp(wet0, dry0, sizeof(wet0)) != 0);
+    ok = aWet && bDry && wetNeqDry;
+
+    snprintf(buf, sizeof(buf),
+             "dryWet blocklokal: setter0+block100==wet=%d "
+             "setter100+block0==dry=%d wet!=dry=%d",
+             aWet, bDry, wetNeqDry);
+    return report("I3", ok, buf);
+}
+
+/* ------------------------------------------------------------------ */
+/*                                 I4                                 */
+/*   Modus-Dispatch aus dem Block: pitchSource = MIDI_POLY aktiviert    */
+/*   den Poly-Pfad, ohne dass set_param gerufen wurde.                  */
+/* ------------------------------------------------------------------ */
+
+static int test_i4(void)
+{
+    static float in0[PL_T_N], in1[PL_T_N], o0[PL_T_N], o1[PL_T_N];
+    PL_ParamBlock b;
+    PL_Instance* s;
+    PL_UiState ui;
+    int pos, active = 0;
+
+    fill_noise(in0, PL_T_N, PL_T_SEED ^ 0x4101u, 0.5f);
+    fill_noise(in1, PL_T_N, PL_T_SEED ^ 0x4102u, 0.3f);
+    block_defaults(&b);   /* pitchSource = FREE */
+
+    s = pl_instance_create();
+    pl_instance_prepare(s, PL_T_SR, PL_T_BLOCK, 2, 2, &b);   /* FREE */
+
+    for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK) {
+        PL_ParamBlock bb = b;
+        const float* in[2];
+        float* out[2];
+        PL_MidiInEvent evs[1];
+        int nev = 0;
+        PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+        int no = 0;
+
+        bb.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_MIDI_POLY;
+        if (pos == 0) {
+            memset(&evs[0], 0, sizeof(evs[0]));
+            evs[0].sampleOffset = 0;
+            evs[0].type = PL_MIDIIN_NOTE_ON;
+            evs[0].channel = 1;
+            evs[0].note = 60;
+            evs[0].velocity = 100;
+            nev = 1;
+        }
+        in[0] = in0 + pos; in[1] = in1 + pos;
+        out[0] = o0 + pos; out[1] = o1 + pos;
+        pl_instance_begin_block(s, &bb);
+        pl_instance_process(s, (const float* const*)in, out, 2, 2, PL_T_BLOCK,
+                            evs, nev, oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+    }
+    pl_instance_get_ui(s, &ui);
+    if (ui.activeVoices > 0)
+        active = 1;
+    pl_instance_destroy(&s);
+
+    {
+        char buf[220];
+        snprintf(buf, sizeof(buf),
+                 "Block-src=MIDI_POLY ohne set_param: Poly-Pfad aktiv=%d "
+                 "(activeVoices=%d)", active, ui.activeVoices);
+        return report("I4", active, buf);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*                                 I5                                 */
+/*   Automations-Sweep: 64 Bloecke mit rampenfoermigem pitchSemitones   */
+/*   aus dem Block -> keine NaN/Inf, deterministischer Hash.            */
+/* ------------------------------------------------------------------ */
+
+#define PL_I5_BLOCKS ( 64 )
+#define PL_I5_N      ( PL_I5_BLOCKS * PL_T_BLOCK )
+
+static int sweep_run(float* o0, float* o1)
+{
+    static float in0[PL_I5_N], in1[PL_I5_N];
+    PL_ParamBlock b;
+    PL_Instance* s;
+    int bi;
+
+    fill_noise(in0, PL_I5_N, PL_T_SEED ^ 0x5101u, 0.5f);
+    fill_noise(in1, PL_I5_N, PL_T_SEED ^ 0x5102u, 0.3f);
+    block_defaults(&b);
+    s = pl_instance_create();
+    pl_instance_prepare(s, PL_T_SR, PL_T_BLOCK, 2, 2, &b);
+    for (bi = 0; bi < PL_I5_BLOCKS; ++bi) {
+        PL_ParamBlock bb = b;
+        bb.value[PL_PARAM_PITCH_SEMITONES] =
+            -12.0f + 24.0f * (float)bi / (float)(PL_I5_BLOCKS - 1);
+        proc_one(s, &bb, in0 + bi * PL_T_BLOCK, in1 + bi * PL_T_BLOCK,
+                 o0 + bi * PL_T_BLOCK, o1 + bi * PL_T_BLOCK, PL_T_BLOCK);
+    }
+    pl_instance_destroy(&s);
+    return all_finite(o0, PL_I5_N) && all_finite(o1, PL_I5_N);
+}
+
+static int test_i5(void)
+{
+    static float r1a[PL_I5_N], r1b[PL_I5_N];
+    static float r2a[PL_I5_N], r2b[PL_I5_N];
+    int ok1, ok2, same;
+    char buf[240];
+
+    ok1 = sweep_run(r1a, r1b);
+    ok2 = sweep_run(r2a, r2b);
+    same = (memcmp(r1a, r2a, sizeof(r1a)) == 0)
+        && (memcmp(r1b, r2b, sizeof(r1b)) == 0);
+
+    snprintf(buf, sizeof(buf),
+             "Automations-Sweep %d Bloecke: finit1=%d finit2=%d det=%d "
+             "hash=%016llx",
+             PL_I5_BLOCKS, ok1, ok2, same,
+             (unsigned long long)hash_floats(r1a, PL_I5_N));
+    return report("I5", ok1 && ok2 && same, buf);
+}
+
 int main(void)
 {
-    printf("instance_test (WP-30.1): SR=%d Hz, N=%d, block=%d, Seed=0x%08X\n",
+    printf("instance_test (WP-30.2): SR=%d Hz, N=%d, block=%d, Seed=0x%08X\n",
            PL_T_SR, PL_T_N, PL_T_BLOCK, (unsigned)PL_T_SEED);
 
     g_failures += test_i1();
+    g_failures += test_i2();
+    g_failures += test_i3();
+    g_failures += test_i4();
+    g_failures += test_i5();
     g_failures += test_i9();
     g_failures += test_i11();
     g_failures += test_i12();
