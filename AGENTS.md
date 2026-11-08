@@ -4,6 +4,17 @@
 JUCE- und (geplant) DPF-basiertes Echtzeit-Pitch-Shift-Plugin.
 Kern-DSP ist reines C11 ohne Host-Abhängigkeit.
 
+## Auftragsklärung (verbindlich)
+- Auf eine **Frage** wird nur geantwortet. Keine Umsetzung, kein Sub-Task, kein Tool-Aufruf, der Dateien ändert.
+- Umsetzung (Code, Tests, Doku-Änderungen, Commits, Refactorings, Sub-Tasks an andere Modi)
+  startet **ausschließlich** nach ausdrücklicher Freigabe des Nutzers.
+- Vor jedem Start einer Implementierung ist zu **fragen**, ob sie begonnen werden soll —
+  auch dann, wenn der nächste Schritt offensichtlich erscheint.
+- Vorschlagen ist erlaubt und erwünscht (Empfehlung, Alternativen, Aufwand, Risiko).
+  Ausführen ist es nicht.
+- Bei mehrdeutigen Anfragen: erst rückfragen, dann handeln.
+- Ein „Ja“/„mach das“/„weiter“ bezieht sich nur auf den **genannten** Umfang, nicht auf Folgepakete.
+
 ## Build
 Voraussetzung: CMake >= 3.22, C/C++17-Compiler, JUCE-Quellen. JUCE liegt als
 git-Submodul unter `third_party/JUCE` (gepinnt auf 8.0.12) und wird mit
