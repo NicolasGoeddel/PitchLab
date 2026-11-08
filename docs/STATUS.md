@@ -2899,3 +2899,123 @@ ungenutzten Rückgabewert mehr (`void`).
   neue `instance_render.txt`).
 - `tools/pl_cli` bewusst zurückgestellt (Backlog §6): WAV-/Roh-Float-I/O plus
   Event-Injection hätten den Schritt gesprengt.
+
+---
+
+## Meilenstein M3 — WP-31 Zustandsschema im Kern  🚧
+
+**Datum:** 2026-11-08 · **Status:** 🚧 (Kernformat, Adapter und Tests S1–S7
+erfüllt; offener Punkt: der Legacy-**XML**-Migrationsweg ist JUCE-gebunden und
+nur im Host manuell prüfbar, siehe unten)
+
+### A) Zustandsformat im Kern
+
+Neue C11-API in [`src/core/pl_instance.h`](../src/core/pl_instance.h) /
+[`.c`](../src/core/pl_instance.c), host-neutral ohne JUCE:
+
+```c
+typedef enum {
+    PL_STATE_OK = 0,
+    PL_STATE_ERR_CAPACITY,    /* Zielpuffer zu klein */
+    PL_STATE_ERR_MAGIC,       /* kein PitchLab-Zustand */
+    PL_STATE_ERR_VERSION,     /* unbekannte Version */
+    PL_STATE_ERR_TRUNCATED,   /* Daten enden mitten in einem Record */
+    PL_STATE_ERR_CORRUPT      /* Record-Laenge/Struktur unplausibel */
+} PL_StateResult;
+
+size_t pl_instance_state_save(const PL_Instance* inst, void* dst, size_t cap);
+PL_StateResult pl_instance_state_load(PL_Instance* inst, const void* src, size_t n);
+unsigned pl_instance_state_version(void);   /* = 1 */
+```
+
+**Layout (binär, little-endian, deterministisch; Gesamtlänge 102 Byte):**
+
+| Bereich | Inhalt |
+|---|---|
+| Header (12 B) | `"PLST"` · u16 Version (=1) · u16 `PL_PARAM_COUNT` (=18) · u32 Gesamtlänge |
+| Record `PARAMS` (Typ 1) | 4 B Kopf + **18 float** in `PL_ParamId`-Reihenfolge (72 B) |
+| Record `ENGINE` (Typ 2) | 4 B Kopf + u16 `fftSize`-Index, u16 `oversampling`-Index, u16 `pitchSource` (6 B) |
+| Record `ROUTING` (Typ 3) | 4 B Kopf + leerer Payload (Version 1 reserviert, im Parser überspringbar) |
+
+**Kompatibilitätsregeln:**
+- Unbekannte Record-Typen werden übersprungen (kein Fehler) → vorwärtskompatibel.
+- Unbekannte **Version** ⇒ `PL_STATE_ERR_VERSION`.
+- Abgeschnittene Daten (Header/Record mitten im Puffer, `total > n`) ⇒
+  `PL_STATE_ERR_TRUNCATED`.
+- Unplausible Längen/Struktur (`total < n`, PARAMS-Länge ≠ 72, ENGINE < 6,
+  fehlende PARAMS, Index außerhalb des Bereichs) ⇒ `PL_STATE_ERR_CORRUPT`.
+- `save` schreibt nur bei ausreichender Kapazität; sonst Rückgabe **0** und
+  **kein** Teil-Schreiben. Zweimaliges `save` ist byte-identisch.
+- `load` **validiert vollständig**, bevor die Instanz geändert wird. Nach
+  Erfolg: `pl_instance_resync` (Parameter spiegeln + Reconfigure-Wunsch setzen)
+  und `pl_instance_request_panic` (atomar) — ohne Audio-Thread-Arbeit.
+- Es werden **nur** audiorelevante Werte gespeichert; Pending-/Build-/Fade-
+  Zustand ist **nicht** Teil des Formats.
+
+### B) Adapter ([`src/PluginProcessor.cpp`](../src/PluginProcessor.cpp))
+
+- `getStateInformation`: zusätzlich zum bisherigen APVTS-Baum ein Kindknoten
+  `<PITCHLAB_STATE version="1" encoding="base64">…</PITCHLAB_STATE>` mit dem
+  Kern-Blob (`pl_instance_state_save`, 102 B). Die APVTS-Spiegelung bleibt
+  vorerst erhalten (Kommentar im Code: entfällt mit WP-70).
+- `setStateInformation`: **zuerst** `pl_instance_state_load` auf den
+  dekodierten Blob. Bei Erfolg werden die APVTS-Werte aus
+  `pl_instance_state_get` gespiegelt und `pl_instance_resync` aufgerufen; Panik
+  und Reconfigure hat der Kern beim Laden bereits angefordert (nicht doppelt).
+  Bei fehlendem/unbrauchbarem Blob läuft die **bestehende Legacy-Migration
+  unverändert** (Schema 1/2 → 3, `pitchReference`). Da `load` vor jeder
+  Änderung validiert, führt ein Fehler zu **keinem** halb geladenen Zustand.
+- Latenz bleibt an der einen vorhandenen Meldestelle (`syncLatencyToHost`).
+
+### C) Tests — neuer `tests/state_test.c` (ctest `state`, Label `core`)
+
+| Test | Ergebnis | Ist-Wert |
+|---|---|---|
+| S1 Roundtrip im Audio | **PASS** | `hashA=3c32f96e389a2048` == `hashB=3c32f96e389a2048` (Glide 300 ms, configuration-time, nach `load` restauriert) |
+| S2 Parameter wiederhergestellt | **PASS** | alle 18 Werte bit-identisch; fft=1, os=1, pitchSource=2 |
+| S3 Version | **PASS** | manipulierte Version → `VERSION`; B unverändert |
+| S4 Truncation/Corrupt | **PASS** | n=8/n=50/n−1 → `TRUNCATED`; PARAMS-Länge 4 → `CORRUPT`; B unverändert |
+| S5 Unbekannter Record | **PASS** | Typ `0xBEEF` übersprungen, Load `OK`, Parameter korrekt |
+| S6 Determinismus | **PASS** | `save` zweimal byte-identisch; gleiche Werte in anderer Instanz → gleiche Bytes; zu kleiner Puffer → 0, nichts geschrieben |
+| S7 Magic | **PASS** | fremder Puffer → `MAGIC` |
+
+### Legacy-Migration — Status (ehrlich)
+
+Der **Kern**-Migrationsalgorithmus `pl_migrate_legacy_state()`
+(Schema 1/2 → 3, `pitchReference`) ist bereits durch die Referenztests
+`reference` (R8) und `reference_mode` (X7) abgedeckt. Der **XML-Wrapper** in
+`setStateInformation` (Parsen der `<PARAM>`-Kinder über `juce::XmlElement`) ist
+JUCE-gebunden und **ohne JUCE nicht headless testbar**. Der Code wurde deshalb
+**unverändert** gelassen; die Lücke wird hier ausdrücklich als **„nur im Host
+manuell prüfbar“** festgehalten und **nicht** als automatisiert getestet
+dargestellt.
+
+### Prüfschärfe
+
+`pl_instance_state_load` temporär **vor** der Validierung anwenden lassen
+(vorzeitiges `resync`) ⇒ **S3b FAIL** („B unveraendert“) und **S4e FAIL**
+(„B nach Fehlern unveraendert“); nach dem Zurücksetzen wieder **ALLE PASS**.
+
+### Verifikation
+
+- `make`, `make debug`: Exit 0 (VST3, LV2, Standalone vorhanden).
+- `make test`: **37/37 ctest PASS** (Testzeit 17,04 s; 36 bisher + `state`).
+- `ctest -L core` (build-test): **37/37 PASS**. `build-core`
+  (`-DPL_WITH_JUCE=OFF`): **36/36 PASS**. `scripts/ci.sh --fast`: **Exit 0**
+  (18 s).
+- `ab_null` bit-identisch; `latency_matrix`, `offline_render`,
+  `params_contract`, `instance_render` unverändert;
+  `git status -- tests/baseline/` **leer** (keine Referenzdatei geändert).
+- ASan/UBSan (Debug, `PL_WITH_JUCE=OFF`, `PL_RT_CHECK=OFF`) für `state` und
+  `instance`: **ohne Befund, keine Leaks**.
+- Hinweis: In `build-core`/`ci --fast` bleiben `ab_null`/`latency_matrix`
+  sichtbar „Skipped“; im Referenz-Build (build-test) laufen sie mit und sind
+  grün.
+
+### Statusentscheidung
+
+**WP-31 = 🚧.** Erfüllt: Kernformat + API, Adapter-BLOB mit Legacy-Fallback,
+Tests S1–S7, Sanitizer ohne Befund, keine Referenzdatei geändert. Offen für
+`✅️`: die automatische Prüfung des **Legacy-XML**-Migrationspfads ist ohne
+JUCE/Host nicht möglich und bleibt als manuell im Host zu prüfende Lücke
+dokumentiert.

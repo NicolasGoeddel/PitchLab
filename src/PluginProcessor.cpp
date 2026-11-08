@@ -418,6 +418,23 @@ void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
     xml->setAttribute("VersionCode", JucePlugin_VersionCode);
     xml->setAttribute("ReferenceSchema", PL_REFERENCE_SCHEMA);
 
+    /* WP-31: Der Kern-Zustand wird als eigener Blob in den XML-Baum gelegt.
+       Die Spiegelung der APVTS-Werte bleibt vorerst erhalten, damit die
+       JUCE-Parameter und aeltere Sessions weiter funktionieren; sie entfaellt,
+       sobald WP-70 den zweiten Host-Adapter bringt. */
+    if (instance != nullptr) {
+        unsigned char blob[256];
+        const size_t blobSize =
+            pl_instance_state_save(instance, blob, sizeof(blob));
+        if (blobSize > 0) {
+            auto* node = xml->createNewChildElement("PITCHLAB_STATE");
+            node->setAttribute("version", (int) pl_instance_state_version());
+            node->setAttribute("encoding", "base64");
+            node->addTextElement(
+                juce::Base64::toBase64(blob, blobSize));
+        }
+    }
+
     copyXmlToBinary(*xml, destData);
 }
 
@@ -426,6 +443,40 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
     std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, sizeInBytes));
     if (xml == nullptr || !xml->hasTagName("PITCHLABSETTINGS"))
         return;
+
+    /* WP-31: zuerst den Kern-Blob versuchen. pl_instance_state_load validiert
+       vollstaendig VOR jeder Aenderung; schlaegt es fehl, bleibt der Zustand
+       unberuehrt und die bestehende Legacy-Migration laeuft unveraendert. */
+    if (instance != nullptr) {
+        const juce::XmlElement* node = xml->getChildByName("PITCHLAB_STATE");
+        if (node != nullptr) {
+            juce::MemoryOutputStream decoded;
+            if (juce::Base64::convertFromBase64(decoded, node->getAllSubText())
+                && decoded.getDataSize() > 0
+                && pl_instance_state_load(instance, decoded.getData(),
+                                          decoded.getDataSize()) == PL_STATE_OK) {
+                /* APVTS-Werte aus dem geladenen Kern-Zustand spiegeln, dann
+                   den Kern erneut angleichen. Panik/Reconfigure hat der Kern
+                   beim Laden bereits angefordert (nicht doppelt). */
+                PL_InstanceState st {};
+                if (pl_instance_state_get(instance, &st) == 0) {
+                    for (int i = 0; i < pl_params_count(); ++i) {
+                        const PL_ParamDesc* d = pl_params_at(i);
+                        if (d == nullptr)
+                            continue;
+                        if (auto* p = parameters.getParameter(d->id)) {
+                            const auto& range = p->getNormalisableRange();
+                            p->setValueNotifyingHost(
+                                range.convertTo0to1(st.param[i]));
+                        }
+                    }
+                }
+                const PL_ParamBlock block = currentParamBlock();
+                pl_instance_resync(instance, &block);
+                return;
+            }
+        }
+    }
 
     /* Migration alter States: pitchSource/pitchReference werden ueber
        pl_migrate_legacy_state() auf das aktuelle Schema 3 gehoben. */

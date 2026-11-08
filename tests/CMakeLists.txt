@@ -603,6 +603,17 @@ target_compile_definitions(pl_instance_render_test PRIVATE
 add_test(NAME instance_render COMMAND pl_instance_render_test)
 
 # ---------------------------------------------------------------------------
+# WP-31: Zustandsschema im Kern (pl_instance_state_save/load). Roundtrip im
+# Audio bit-identisch, Parameter/Choice-Indizes wiederhergestellt, Version/
+# Truncation/Corrupt/Magic-Fehler ohne Teil-Load, unbekannte Records
+# uebersprungen, Determinismus. Label core (siehe unten).
+# ---------------------------------------------------------------------------
+add_executable(pl_state_test state_test.c)
+target_link_libraries(pl_state_test PRIVATE pl_instance m)
+target_compile_options(pl_state_test PRIVATE -Wall -Wextra)
+add_test(NAME state COMMAND pl_state_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-

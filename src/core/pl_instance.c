@@ -20,6 +20,7 @@
 #include "pl_bend.h"
 
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1360,4 +1361,215 @@ int pl_instance_state_get(const PL_Instance* s, PL_InstanceState* out)
     out->polyBuildCount = (s->polySwap != NULL)
         ? (int)pl_poly_swap_build_count(s->polySwap) : 0;
     return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/*              Zustandsschema (WP-31, host-neutral)                  */
+/* ------------------------------------------------------------------ */
+
+#define PL_STATE_VERSION    ( 1u )
+#define PL_STATE_HEADER     ( 12u )
+#define PL_REC_PARAMS       ( 1u )
+#define PL_REC_ENGINE       ( 2u )
+#define PL_REC_ROUTING      ( 3u )
+#define PL_ENGINE_PAYLOAD   ( 6u )
+
+/* Little-endian Serialisierung (host-unabhaengig, deterministisch). */
+static void st_wr_u16(unsigned char* p, unsigned v)
+{
+    p[0] = (unsigned char)(v & 0xFFu);
+    p[1] = (unsigned char)((v >> 8) & 0xFFu);
+}
+
+static void st_wr_u32(unsigned char* p, uint32_t v)
+{
+    p[0] = (unsigned char)(v & 0xFFu);
+    p[1] = (unsigned char)((v >> 8) & 0xFFu);
+    p[2] = (unsigned char)((v >> 16) & 0xFFu);
+    p[3] = (unsigned char)((v >> 24) & 0xFFu);
+}
+
+static unsigned st_rd_u16(const unsigned char* p)
+{
+    return (unsigned)p[0] | ((unsigned)p[1] << 8);
+}
+
+static uint32_t st_rd_u32(const unsigned char* p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8)
+         | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void st_wr_f32(unsigned char* p, float f)
+{
+    uint32_t bits;
+    memcpy(&bits, &f, sizeof(bits));
+    st_wr_u32(p, bits);
+}
+
+static float st_rd_f32(const unsigned char* p)
+{
+    const uint32_t bits = st_rd_u32(p);
+    float f;
+    memcpy(&f, &bits, sizeof(f));
+    return f;
+}
+
+unsigned pl_instance_state_version(void)
+{
+    return PL_STATE_VERSION;
+}
+
+size_t pl_instance_state_save(const PL_Instance* inst, void* dst, size_t cap)
+{
+    unsigned char* p = (unsigned char*)dst;
+    const size_t paramsRec = 4u + (size_t)PL_PARAM_COUNT * 4u;
+    const size_t engineRec = 4u + PL_ENGINE_PAYLOAD;
+    const size_t routingRec = 4u;
+    const size_t total = (size_t)PL_STATE_HEADER + paramsRec + engineRec
+                       + routingRec;
+    size_t pos;
+    int i;
+
+    if (inst == NULL || dst == NULL)
+        return 0;
+    if (cap < total)
+        return 0;
+
+    p[0] = 'P'; p[1] = 'L'; p[2] = 'S'; p[3] = 'T';
+    st_wr_u16(p + 4, PL_STATE_VERSION);
+    st_wr_u16(p + 6, (unsigned)PL_PARAM_COUNT);
+    st_wr_u32(p + 8, (uint32_t)total);
+
+    pos = PL_STATE_HEADER;
+
+    /* PARAMS: alle 18 Werte in PL_ParamId-Reihenfolge. */
+    st_wr_u16(p + pos, PL_REC_PARAMS);
+    st_wr_u16(p + pos + 2, (unsigned)(PL_PARAM_COUNT * 4));
+    pos += 4;
+    for (i = 0; i < PL_PARAM_COUNT; ++i) {
+        const float v = atomic_load_explicit(&inst->param[i],
+                                             memory_order_relaxed);
+        st_wr_f32(p + pos, v);
+        pos += 4;
+    }
+
+    /* ENGINE: Choice-Indizes fftSize/oversampling + pitchSource. */
+    st_wr_u16(p + pos, PL_REC_ENGINE);
+    st_wr_u16(p + pos + 2, PL_ENGINE_PAYLOAD);
+    pos += 4;
+    {
+        const int fftIdx = pl_clamp((int)(atomic_load_explicit(
+            &inst->param[PL_PARAM_FFT_SIZE], memory_order_relaxed) + 0.5f),
+            0, 3);
+        const int osIdx = pl_clamp((int)(atomic_load_explicit(
+            &inst->param[PL_PARAM_OVERSAMPLING], memory_order_relaxed) + 0.5f),
+            0, 1);
+        const int src = pl_clamp((int)(atomic_load_explicit(
+            &inst->param[PL_PARAM_PITCH_SOURCE], memory_order_relaxed) + 0.5f),
+            0, 3);
+        st_wr_u16(p + pos,     (unsigned)fftIdx);
+        st_wr_u16(p + pos + 2, (unsigned)osIdx);
+        st_wr_u16(p + pos + 4, (unsigned)src);
+        pos += PL_ENGINE_PAYLOAD;
+    }
+
+    /* ROUTING: reserviert, Version 1 leer, aber vorhanden. */
+    st_wr_u16(p + pos, PL_REC_ROUTING);
+    st_wr_u16(p + pos + 2, 0u);
+    pos += 4;
+
+    return pos; /* == total */
+}
+
+PL_StateResult pl_instance_state_load(PL_Instance* inst,
+                                      const void* src, size_t n)
+{
+    const unsigned char* p = (const unsigned char*)src;
+    float vals[PL_PARAM_COUNT];
+    PL_ParamBlock block;
+    size_t pos;
+    uint32_t total;
+    unsigned ver, paramCount;
+    int haveParams = 0, haveEngine = 0;
+    unsigned engFft = 0, engOs = 0, engSrc = 0;
+    int i;
+
+    if (inst == NULL || src == NULL)
+        return PL_STATE_ERR_MAGIC;
+
+    if (n < 4u)
+        return PL_STATE_ERR_TRUNCATED;
+    if (!(p[0] == 'P' && p[1] == 'L' && p[2] == 'S' && p[3] == 'T'))
+        return PL_STATE_ERR_MAGIC;
+
+    if (n < PL_STATE_HEADER)
+        return PL_STATE_ERR_TRUNCATED;
+
+    ver = st_rd_u16(p + 4);
+    if (ver != PL_STATE_VERSION)
+        return PL_STATE_ERR_VERSION;
+
+    paramCount = st_rd_u16(p + 6);
+    if (paramCount != (unsigned)PL_PARAM_COUNT)
+        return PL_STATE_ERR_CORRUPT;
+
+    total = st_rd_u32(p + 8);
+    if (total < PL_STATE_HEADER)
+        return PL_STATE_ERR_CORRUPT;
+    if (total > n)
+        return PL_STATE_ERR_TRUNCATED;
+    if (total < n)
+        return PL_STATE_ERR_CORRUPT;
+
+    pos = PL_STATE_HEADER;
+    while (pos < total) {
+        unsigned type, len;
+
+        if (pos + 4u > total)
+            return PL_STATE_ERR_TRUNCATED;
+
+        type = st_rd_u16(p + pos);
+        len  = st_rd_u16(p + pos + 2);
+        if ((size_t)len > total - pos - 4u)
+            return PL_STATE_ERR_TRUNCATED;
+
+        if (type == PL_REC_PARAMS) {
+            if (len != (unsigned)(PL_PARAM_COUNT * 4))
+                return PL_STATE_ERR_CORRUPT;
+            for (i = 0; i < PL_PARAM_COUNT; ++i)
+                vals[i] = st_rd_f32(p + pos + 4u + (size_t)i * 4u);
+            haveParams = 1;
+        } else if (type == PL_REC_ENGINE) {
+            if (len < PL_ENGINE_PAYLOAD)
+                return PL_STATE_ERR_CORRUPT;
+            engFft = st_rd_u16(p + pos + 4u);
+            engOs  = st_rd_u16(p + pos + 6u);
+            engSrc = st_rd_u16(p + pos + 8u);
+            haveEngine = 1;
+        }
+        /* ROUTING und unbekannte Typen: ueberspringen (vorwaertskompatibel). */
+
+        pos += 4u + (size_t)len;
+    }
+
+    if (!haveParams)
+        return PL_STATE_ERR_CORRUPT;
+
+    for (i = 0; i < PL_PARAM_COUNT; ++i)
+        block.value[i] = vals[i];
+    block.generation = 0;
+
+    if (haveEngine) {
+        if (engFft > 3u || engOs > 1u || engSrc > 3u)
+            return PL_STATE_ERR_CORRUPT;
+        block.value[PL_PARAM_FFT_SIZE]     = (float)engFft;
+        block.value[PL_PARAM_OVERSAMPLING] = (float)engOs;
+        block.value[PL_PARAM_PITCH_SOURCE] = (float)engSrc;
+    }
+
+    /* Ab hier ist der Zustand vollstaendig validiert: anwenden. */
+    pl_instance_resync(inst, &block);
+    pl_instance_request_panic(inst);
+    return PL_STATE_OK;
 }

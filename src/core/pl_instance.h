@@ -46,6 +46,8 @@
 #ifndef PL_INSTANCE_H_INCLUDED
 #define PL_INSTANCE_H_INCLUDED
 
+#include <stddef.h>
+
 #include "pl_params.h"
 #include "pl_midi_out.h"
 #include "pl_factor_resolver.h"
@@ -165,6 +167,59 @@ int  pl_instance_latency(const PL_Instance* inst);
 /* UI-/Diagnose-Auslese (atomar). */
 void pl_instance_get_ui(const PL_Instance* inst, PL_UiState* out);
 int  pl_instance_state_get(const PL_Instance* inst, PL_InstanceState* out);
+
+/* ------------------------------------------------------------------ */
+/*              Zustandsschema (WP-31, host-neutral)                  */
+/* ------------------------------------------------------------------ */
+/*
+ * Binaeres, deterministisches Preset-/Session-Format. Der Zustand gehoert dem
+ * Kern; der JUCE-Adapter uebersetzt nur noch. Little-endian.
+ *
+ * Layout:
+ *   Header (12 Byte):
+ *     0  "PLST"                     Magic
+ *     4  u16  Formatversion         = 1
+ *     6  u16  Parameteranzahl       = PL_PARAM_COUNT
+ *     8  u32  Gesamtlaenge          = header + alle Records
+ *   Danach TLV-Records (type u16, length u16, Payload):
+ *     1 PARAMS   : PL_PARAM_COUNT * float in PL_ParamId-Reihenfolge
+ *     2 ENGINE   : u16 fftSize-Index, u16 oversampling-Index, u16 pitchSource
+ *     3 ROUTING  : reserviert (Version 1: length 0, im Parser ueberspringbar)
+ *
+ * Kompatibilitaetsregeln:
+ *  - Unbekannte Record-Typen werden uebersprungen (kein Fehler).
+ *  - Unbekannte Formatversion => PL_STATE_ERR_VERSION.
+ *  - Abgeschnittene Daten => PL_STATE_ERR_TRUNCATED.
+ *  - Unplausible Laengen/Struktur => PL_STATE_ERR_CORRUPT.
+ *  - PARAMS muss vorhanden sein; ENGINE ist optional (ueberschreibt dann die
+ *    Choice-Indizes aus PARAMS).
+ *
+ * Es werden NUR audiorelevante Werte gespeichert. Laufzeit-/Pending-Zustand
+ * (z. B. reconfigurePending, Build-/Fade-Zaehler) ist NICHT Teil des Formats.
+ */
+typedef enum {
+    PL_STATE_OK = 0,
+    PL_STATE_ERR_CAPACITY,    /* Zielpuffer zu klein */
+    PL_STATE_ERR_MAGIC,       /* kein PitchLab-Zustand */
+    PL_STATE_ERR_VERSION,     /* unbekannte Version */
+    PL_STATE_ERR_TRUNCATED,   /* Daten enden mitten in einem Record */
+    PL_STATE_ERR_CORRUPT      /* Record-Laenge/Struktur unplausibel */
+} PL_StateResult;
+
+/* Schreibt den aktuellen Zustand in dst. Reicht cap nicht, wird NICHTS
+ * geschrieben und 0 zurueckgegeben. Sonst die geschriebene Groesse (Bytes).
+ * Zwei Aufrufe mit identischem Zustand liefern byte-identische Ausgabe. */
+size_t pl_instance_state_save(const PL_Instance* inst, void* dst, size_t cap);
+
+/* Validiert VOLLSTAENDIG, bevor der Instanzzustand geaendert wird. Bei Erfolg:
+ * Parameter spiegeln (resync-Semantik), Reconfigure-Wunsch setzen und eine
+ * Panik anfordern - alles Message-Thread-/allokationsfrei, ohne Audio-Arbeit.
+ * Bei Fehler bleibt die Instanz unveraendert. */
+PL_StateResult pl_instance_state_load(PL_Instance* inst,
+                                      const void* src, size_t n);
+
+/* Formatversion des Zustandsschemas (aktuell 1). */
+unsigned pl_instance_state_version(void);
 
 #ifdef __cplusplus
 }
