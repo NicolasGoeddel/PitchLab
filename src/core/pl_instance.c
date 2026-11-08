@@ -1,0 +1,1267 @@
+/*
+ * PitchLab - host-neutrales Instanz-Modul (WP-30.1)
+ *
+ * 1:1-Portierung der Orchestrierung aus PluginProcessor.cpp. Reihenfolge und
+ * Semantik bleiben unveraendert; der JUCE-Adapter wird zum Uebersetzer.
+ *
+ * Reines C11. Keine Allokation/Locks/Logs in process()/begin_block()/set_param().
+ */
+#include "pl_instance.h"
+
+#include "pitch_shifter_codec.h"
+#include "pl_poly_swap.h"
+#include "pl_mix.h"
+#include "pl_latency.h"
+#include "pl_pitch_detect.h"
+#include "pl_reference_track.h"
+#include "pl_midi_out.h"
+#include "pl_midi_delay.h"
+#include "pl_factor_resolver.h"
+#include "pl_bend.h"
+
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Interner Anwendungsmodus (WP-20 Teil B). */
+#define PL_MODE_LIVE   0
+#define PL_MODE_RESYNC 1
+
+struct PL_Instance {
+    int    prepared;
+    double sampleRate;
+    int    maxBlock;
+    int    tunedChannels;
+    int    nIn, nOut;
+
+    /* DSP-Module */
+    void*             hPS;
+    PL_PolySwap*      polySwap;
+    int               polyChannels;
+    int               polyPrepared;
+    float             lastDetF0;
+    int               lastDetVoiced;
+
+    PL_PitchDetector* detector;
+    PL_MidiOut*       midiOut;
+    PL_MidiDelay*     midiDelay;
+    PL_PitchDetector* refDetector;
+    PL_ReferenceTrack* refTrack;
+    PL_FactorResolver* resolver;
+    PL_Mix*           monoMix;
+    PL_Bend           bend;
+
+    int  polyKeyDown[128];
+    int  polySustained[128];
+    int  polySounding;
+    int  polySustainDown;
+    int  monoCodecActiveFft;
+
+    float* monoScratch;
+    int    monoScratchCap;
+    float* refScratch;
+    int    refScratchCap;
+
+    long long absSample;
+
+    _Atomic int refSnapPending;
+    _Atomic int pitchSourceMode;
+
+    /* Uebergangsbruecke (WP-30.1): Live-Parameterwerte, gespeist aus
+     * set_param und begin_block; process() liest sie an denselben Stellen
+     * wie zuvor die APVTS-Rohwerte. */
+    _Atomic float param[PL_PARAM_COUNT];
+    PL_ParamBlock block;
+
+    /* UI-Atome */
+    _Atomic float uiF0;
+    _Atomic float uiConfidence;
+    _Atomic float uiCents;
+    _Atomic float uiEffectiveFactor;
+    _Atomic int   uiDetectedNote;
+    _Atomic int   uiVoiced;
+    _Atomic int   uiMidiNote;
+    _Atomic int   uiBend14;
+    _Atomic int   uiLatency;
+    _Atomic int   uiPlayedNote;
+    _Atomic float uiRefF0;
+    _Atomic float uiRefCents;
+    _Atomic int   uiRefNote;
+    _Atomic int   uiRefActive;
+    _Atomic int   uiRefVoiced;
+    _Atomic int   uiRefValid;
+    _Atomic int   uiRefEver;
+    _Atomic int   uiActiveVoices;
+    _Atomic int   uiVoiceNote[PL_MAX_VOICES];
+    _Atomic int   uiVoiceState[PL_MAX_VOICES];
+};
+
+/* ------------------------------------------------------------------ */
+/*                       Kleine Helfer (C11)                          */
+/* ------------------------------------------------------------------ */
+
+static int pl_min(int a, int b) { return (a < b) ? a : b; }
+static int pl_max(int a, int b) { return (a > b) ? a : b; }
+static int pl_clamp(int v, int lo, int hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+/* (halboffener) Ganzzahl-Read eines Parameters. */
+static float pget(PL_Instance* s, PL_ParamId id)
+{
+    return atomic_load_explicit(&s->param[id], memory_order_relaxed);
+}
+
+static void pset(PL_Instance* s, PL_ParamId id, float v)
+{
+    atomic_store_explicit(&s->param[id], v, memory_order_relaxed);
+}
+
+static int is_poly_mode(PL_Instance* s)
+{
+    return atomic_load_explicit(&s->pitchSourceMode, memory_order_relaxed)
+           == PL_SRC_MIDI_POLY;
+}
+
+static float read_pitch_semitones(PL_Instance* s)
+{
+    return pget(s, PL_PARAM_PITCH_SEMITONES);
+}
+
+static int current_fft_size(PL_Instance* s)
+{
+    int idx = (int)(pget(s, PL_PARAM_FFT_SIZE) + 0.5f);
+    idx = pl_clamp(idx, 0, 3);
+    return pl_params_fft_size_from_index(idx);
+}
+
+static int current_osamp(PL_Instance* s)
+{
+    int idx = (int)(pget(s, PL_PARAM_OVERSAMPLING) + 0.5f);
+    idx = pl_clamp(idx, 0, 1);
+    return pl_params_oversampling_from_index(idx);
+}
+
+static void request_poly_reconfigure_internal(PL_Instance* s)
+{
+    if (s->polySwap == NULL)
+        return;
+    pl_poly_swap_reconfigure(s->polySwap, current_fft_size(s), current_osamp(s));
+}
+
+/* Latenz des aktiven Pfads berechnen und atomar speichern. */
+static int compute_latency(PL_Instance* s)
+{
+    int latency;
+    if (s->hPS == NULL)
+        return atomic_load_explicit(&s->uiLatency, memory_order_relaxed);
+
+    if (is_poly_mode(s) && s->polySwap != NULL) {
+        latency = pl_poly_swap_get_latency(s->polySwap);
+    } else {
+        const int activeFft = pitch_shifter_getActiveFFTSize(s->hPS);
+        latency = (activeFft > 0)
+            ? pl_latency_samples(activeFft)
+            : pitch_shifter_getProcessingDelay(s->hPS);
+    }
+    atomic_store_explicit(&s->uiLatency, latency, memory_order_relaxed);
+    return latency;
+}
+
+/* ------------------------------------------------------------------ */
+/*                 Parameter-Anwendung (WP-20 Teil B)                 */
+/* ------------------------------------------------------------------ */
+
+static void apply_pitch_source_target(PL_Instance* s)
+{
+    if (s->hPS == NULL || s->resolver == NULL)
+        return;
+    if (is_poly_mode(s))
+        return;
+
+    {
+        const float semis = read_pitch_semitones(s);
+        if (atomic_load_explicit(&s->pitchSourceMode, memory_order_relaxed)
+                == PL_SRC_FREE) {
+            pitch_shifter_setPitchShiftFactor(s->hPS,
+                pl_semitones_to_factor(semis));
+        } else {
+            pitch_shifter_setPitchShiftFactor(s->hPS,
+                pl_factor_apply_semitones_offset(
+                    pl_factor_resolver_getTargetFactor(s->resolver), semis));
+        }
+    }
+}
+
+static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode)
+{
+    const int live = (mode == PL_MODE_LIVE);
+
+    switch (id) {
+    case PL_PARAM_PITCH_SEMITONES:
+    {
+        const float semis = value;
+        if (s->resolver != NULL)
+            pl_factor_resolver_setFreeFactor(s->resolver,
+                                             pl_semitones_to_factor(semis));
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_pitch_offset_semitones(s->polySwap, semis);
+        if (s->hPS != NULL) {
+            if (atomic_load_explicit(&s->pitchSourceMode, memory_order_relaxed)
+                    == PL_SRC_FREE) {
+                pitch_shifter_setPitchShiftFactor(s->hPS,
+                    pl_semitones_to_factor(semis));
+            } else {
+                const float base = (s->resolver != NULL)
+                    ? pl_factor_resolver_getTargetFactor(s->resolver) : 1.0f;
+                pitch_shifter_setPitchShiftFactor(s->hPS,
+                    pl_factor_apply_semitones_offset(base, semis));
+            }
+        }
+        break;
+    }
+
+    case PL_PARAM_FFT_SIZE:
+        if (s->hPS != NULL)
+            pitch_shifter_setFFTSizeOption(s->hPS,
+                (PITCH_SHIFTER_FFTSIZE_OPTIONS)
+                    pl_params_fft_option_from_index((int)(value + 0.5f)));
+        if (live) {
+            request_poly_reconfigure_internal(s);
+            if (s->midiOut != NULL)
+                pl_midi_out_request_panic(s->midiOut);
+        }
+        break;
+
+    case PL_PARAM_OVERSAMPLING:
+        if (s->hPS != NULL)
+            pitch_shifter_setOSampOption(s->hPS,
+                (PITCH_SHIFTER_OSAMP_OPTIONS)
+                    pl_params_oversampling_option_from_index((int)(value + 0.5f)));
+        if (live) {
+            request_poly_reconfigure_internal(s);
+            if (s->midiOut != NULL)
+                pl_midi_out_request_panic(s->midiOut);
+        }
+        break;
+
+    case PL_PARAM_A4:
+        if (s->detector != NULL)    pl_pitch_detect_setA4(s->detector, value);
+        if (s->refDetector != NULL) pl_pitch_detect_setA4(s->refDetector, value);
+        if (s->midiOut != NULL)     pl_midi_out_setA4(s->midiOut, value);
+        if (s->resolver != NULL)    pl_factor_resolver_setA4(s->resolver, value);
+        if (s->polySwap != NULL)    pl_poly_swap_set_a4(s->polySwap, value);
+        break;
+
+    case PL_PARAM_FIXED_REFERENCE_NOTE:
+        if (s->resolver != NULL)
+            pl_factor_resolver_setFixedReferenceNote(s->resolver,
+                                                     (int)(value + 0.5f));
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_fixed_reference_note(s->polySwap,
+                                                  (int)(value + 0.5f));
+        break;
+
+    case PL_PARAM_CONFIDENCE_GATE:
+        if (s->detector != NULL)
+            pl_pitch_detect_setConfidenceGate(s->detector, value);
+        if (s->refDetector != NULL)
+            pl_pitch_detect_setConfidenceGate(s->refDetector, value);
+        if (s->midiOut != NULL)
+            pl_midi_out_setGate(s->midiOut, value);
+        break;
+
+    case PL_PARAM_PITCH_THRESHOLD:
+        if (s->detector != NULL)    pl_pitch_detect_setThreshold(s->detector, value);
+        if (s->refDetector != NULL) pl_pitch_detect_setThreshold(s->refDetector, value);
+        break;
+
+    case PL_PARAM_MIDI_OUT_ENABLED:
+        /* Wird direkt im Audio-Thread aus dem Parameter gelesen (process);
+         * es gibt keinen zu spiegelnden Zielwert. */
+        break;
+
+    case PL_PARAM_BEND_RANGE:
+    {
+        const int range = (int)(value + 0.5f);
+        if (s->midiOut != NULL)  pl_midi_out_setBendRange(s->midiOut, range);
+        if (s->resolver != NULL) pl_factor_resolver_setBendRange(s->resolver, range);
+        pl_bend_set_range(&s->bend, range);
+        break;
+    }
+
+    case PL_PARAM_PITCH_SOURCE:
+    {
+        const int src = (int)(value + 0.5f);
+        atomic_store_explicit(&s->pitchSourceMode, src, memory_order_relaxed);
+        if (s->resolver != NULL)
+            pl_factor_resolver_setSource(s->resolver, src);
+        atomic_store_explicit(&s->refSnapPending,
+                              src == PL_SRC_REFERENCE ? 1 : 0,
+                              memory_order_relaxed);
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_enabled(s->polySwap, src == PL_SRC_MIDI_POLY);
+        apply_pitch_source_target(s);
+        if (live && s->midiOut != NULL)
+            pl_midi_out_request_panic(s->midiOut);
+        break;
+    }
+
+    case PL_PARAM_PITCH_REFERENCE:
+    {
+        const int ref = (int)(value + 0.5f);
+        if (s->resolver != NULL) pl_factor_resolver_setReference(s->resolver, ref);
+        if (s->polySwap != NULL) pl_poly_swap_set_reference(s->polySwap, ref);
+        apply_pitch_source_target(s);
+        break;
+    }
+
+    case PL_PARAM_GLIDE_MS:
+        if (s->hPS != NULL)      pitch_shifter_setSmoothingTimeMs(s->hPS, value);
+        if (s->polySwap != NULL) pl_poly_swap_set_glide_ms(s->polySwap, value);
+        break;
+
+    case PL_PARAM_MAX_VOICES:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_max_voices(s->polySwap, (int)(value + 0.5f));
+        break;
+
+    case PL_PARAM_VOICE_MIX:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_mix_mode(s->polySwap, (int)(value + 0.5f));
+        break;
+
+    case PL_PARAM_DRY_WET:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_dry_wet(s->polySwap, value * 0.01f);
+        if (s->monoMix != NULL)
+            pl_mix_set_dry_wet(s->monoMix, value * 0.01f);
+        break;
+
+    case PL_PARAM_SPREAD:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_spread(s->polySwap, value * 0.01f);
+        break;
+
+    case PL_PARAM_VELOCITY_FLOOR:
+        if (s->midiOut != NULL)
+            pl_midi_out_setVelocityFloorDb(s->midiOut, value);
+        break;
+
+    case PL_PARAM_VELOCITY_CEILING:
+        if (s->midiOut != NULL)
+            pl_midi_out_setVelocityCeilingDb(s->midiOut, value);
+        break;
+
+    case PL_PARAM_COUNT:
+        break;
+    }
+}
+
+static void apply_parameter_from_params(PL_Instance* s, PL_ParamId id, int mode)
+{
+    apply_parameter(s, id, pget(s, id), mode);
+}
+
+static void apply_all_parameters(PL_Instance* s, int mode)
+{
+    int i;
+    const int count = pl_params_count();
+    for (i = 0; i < count; ++i)
+        apply_parameter_from_params(s, (PL_ParamId)i, mode);
+}
+
+/* ------------------------------------------------------------------ */
+/*                              Lifecycle                             */
+/* ------------------------------------------------------------------ */
+
+PL_Instance* pl_instance_create(void)
+{
+    PL_Instance* s = (PL_Instance*)calloc(1, sizeof(PL_Instance));
+    int i;
+    if (s == NULL)
+        return NULL;
+
+    pitch_shifter_create(&s->hPS);
+    s->detector    = pl_pitch_detect_create();
+    s->refDetector = pl_pitch_detect_create();
+    s->refTrack    = pl_reference_track_create();
+    s->midiOut     = pl_midi_out_create();
+    s->midiDelay   = pl_midi_delay_create(2048);
+    s->resolver    = pl_factor_resolver_create();
+    s->polySwap    = pl_poly_swap_create();
+    s->monoMix     = pl_mix_create();
+
+    pl_bend_init(&s->bend, 48000.0);
+
+    atomic_init(&s->refSnapPending, 0);
+    atomic_init(&s->pitchSourceMode, 0);
+
+    for (i = 0; i < PL_PARAM_COUNT; ++i) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        const float v = (d != NULL) ? (float)d->def : 0.0f;
+        atomic_init(&s->param[i], v);
+        s->block.value[i] = v;
+    }
+    s->block.generation = 0;
+
+    atomic_init(&s->uiF0, 0.0f);
+    atomic_init(&s->uiConfidence, 0.0f);
+    atomic_init(&s->uiCents, 0.0f);
+    atomic_init(&s->uiEffectiveFactor, 1.0f);
+    atomic_init(&s->uiDetectedNote, -1);
+    atomic_init(&s->uiVoiced, 0);
+    atomic_init(&s->uiMidiNote, -1);
+    atomic_init(&s->uiBend14, 8192);
+    atomic_init(&s->uiLatency, 0);
+    atomic_init(&s->uiPlayedNote, -1);
+    atomic_init(&s->uiRefF0, 0.0f);
+    atomic_init(&s->uiRefCents, 0.0f);
+    atomic_init(&s->uiRefNote, -1);
+    atomic_init(&s->uiRefActive, 0);
+    atomic_init(&s->uiRefVoiced, 0);
+    atomic_init(&s->uiRefValid, 0);
+    atomic_init(&s->uiRefEver, 0);
+    atomic_init(&s->uiActiveVoices, 0);
+    for (i = 0; i < PL_MAX_VOICES; ++i) {
+        atomic_init(&s->uiVoiceNote[i], -1);
+        atomic_init(&s->uiVoiceState[i], PL_VOICE_IDLE);
+    }
+
+    return s;
+}
+
+void pl_instance_destroy(PL_Instance** inst)
+{
+    PL_Instance* s;
+    if (inst == NULL || *inst == NULL)
+        return;
+    s = *inst;
+
+    pl_pitch_detect_destroy(&s->detector);
+    pl_pitch_detect_destroy(&s->refDetector);
+    pl_reference_track_destroy(&s->refTrack);
+    pl_midi_out_destroy(&s->midiOut);
+    pl_midi_delay_destroy(&s->midiDelay);
+    pl_factor_resolver_destroy(&s->resolver);
+    if (s->polySwap != NULL)
+        pl_poly_swap_destroy(&s->polySwap);
+    if (s->monoMix != NULL)
+        pl_mix_destroy(&s->monoMix);
+
+    pitch_shifter_destroy(&s->hPS);
+    free(s->monoScratch);
+    free(s->refScratch);
+    free(s);
+
+    *inst = NULL;
+}
+
+/* Scratch-Puffer vorallokieren (nur prepare). */
+static int ensure_scratch(float** buf, int* cap, int n)
+{
+    if (*cap >= n)
+        return 0;
+    {
+        float* p = (float*)realloc(*buf, (size_t)n * sizeof(float));
+        if (p == NULL)
+            return -1;
+        memset(p, 0, (size_t)n * sizeof(float));
+        *buf = p;
+        *cap = n;
+    }
+    return 0;
+}
+
+/* Initialen Block (oder Deskriptor-Defaults) in die Bruecke spiegeln. */
+static void store_initial(PL_Instance* s, const PL_ParamBlock* initial)
+{
+    int i;
+    if (initial != NULL) {
+        for (i = 0; i < PL_PARAM_COUNT; ++i) {
+            pset(s, (PL_ParamId)i, initial->value[i]);
+            s->block.value[i] = initial->value[i];
+        }
+        s->block.generation = initial->generation;
+    } else {
+        for (i = 0; i < PL_PARAM_COUNT; ++i) {
+            const PL_ParamDesc* d = pl_params_at(i);
+            const float v = (d != NULL) ? (float)d->def : 0.0f;
+            pset(s, (PL_ParamId)i, v);
+            s->block.value[i] = v;
+        }
+    }
+}
+
+int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
+                        int nIn, int nOut, const PL_ParamBlock* initial)
+{
+    if (s == NULL || s->hPS == NULL)
+        return -1;
+
+    s->sampleRate = sampleRate;
+    s->maxBlock   = maxBlock;
+    s->nIn        = nIn;
+    s->nOut       = nOut;
+    s->tunedChannels = pl_clamp(nIn, 1, 2);
+
+    pitch_shifter_init(s->hPS, (int)(sampleRate + 0.5));
+    pitch_shifter_setNumChannels(s->hPS, s->tunedChannels);
+
+    /* 1. RESYNC-Durchlauf: Konfiguration VOR der Engine-Allokation. */
+    store_initial(s, initial);
+    apply_parameter_from_params(s, PL_PARAM_FFT_SIZE,        PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_OVERSAMPLING,    PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_PITCH_SOURCE,    PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_PITCH_SEMITONES, PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_GLIDE_MS,        PL_MODE_RESYNC);
+
+    pitch_shifter_initCodec(s->hPS);
+    s->monoCodecActiveFft = pitch_shifter_getActiveFFTSize(s->hPS);
+
+    if (s->detector != NULL)
+        pl_pitch_detect_prepare(s->detector, sampleRate);
+    if (s->refDetector != NULL)
+        pl_pitch_detect_prepare(s->refDetector, sampleRate);
+    if (s->refTrack != NULL)
+        pl_reference_track_prepare(s->refTrack, sampleRate);
+
+    if (ensure_scratch(&s->monoScratch, &s->monoScratchCap,
+                       pl_max(maxBlock, 1024)) != 0
+        || ensure_scratch(&s->refScratch, &s->refScratchCap,
+                          pl_max(maxBlock, 1024)) != 0) {
+        return -1;
+    }
+
+    if (s->monoMix != NULL)
+        pl_mix_prepare(s->monoMix, sampleRate, s->tunedChannels,
+                       pl_max(maxBlock, 1024),
+                       pl_latency_samples(current_fft_size(s)));
+
+    if (s->midiOut != NULL) {
+        pl_midi_out_request_panic(s->midiOut);
+        pl_midi_out_reset(s->midiOut);
+    }
+    if (s->midiDelay != NULL)
+        pl_midi_delay_clear(s->midiDelay);
+
+    {
+        int n;
+        for (n = 0; n < 128; ++n) {
+            s->polyKeyDown[n]   = 0;
+            s->polySustained[n] = 0;
+        }
+    }
+    s->polySounding = 0;
+    s->polySustainDown = 0;
+
+    {
+        if (s->resolver != NULL)
+            pl_factor_resolver_reset(s->resolver);
+        pl_bend_init(&s->bend, sampleRate);
+
+        /* 2. RESYNC-Durchlauf: alle Live-Werte spiegeln. */
+        apply_all_parameters(s, PL_MODE_RESYNC);
+
+        if (s->polySwap != NULL) {
+            s->polyChannels = s->tunedChannels;
+            pl_poly_swap_prepare(s->polySwap, sampleRate, s->polyChannels,
+                                 maxBlock, current_fft_size(s), current_osamp(s),
+                                 (int)(pget(s, PL_PARAM_MAX_VOICES) + 0.5f));
+            s->polyPrepared = 1;
+        }
+
+        /* 3. RESYNC-Durchlauf: poly_prepare setzt Engine-Setter zurueck. */
+        apply_all_parameters(s, PL_MODE_RESYNC);
+        pitch_shifter_refreshParams(s->hPS);
+
+        if (s->monoMix != NULL)
+            pl_mix_reset(s->monoMix);
+    }
+
+    s->absSample = 0;
+    atomic_store_explicit(&s->uiMidiNote, -1, memory_order_relaxed);
+    atomic_store_explicit(&s->uiBend14, 8192, memory_order_relaxed);
+    atomic_store_explicit(&s->uiPlayedNote, -1, memory_order_relaxed);
+    atomic_store_explicit(&s->uiEffectiveFactor, 1.0f, memory_order_relaxed);
+    atomic_store_explicit(&s->uiActiveVoices, 0, memory_order_relaxed);
+    {
+        int v;
+        for (v = 0; v < PL_MAX_VOICES; ++v) {
+            atomic_store_explicit(&s->uiVoiceNote[v], -1, memory_order_relaxed);
+            atomic_store_explicit(&s->uiVoiceState[v], PL_VOICE_IDLE,
+                                  memory_order_relaxed);
+        }
+    }
+
+    {
+        const int lat = compute_latency(s);
+        if (s->midiDelay != NULL)
+            pl_midi_delay_set_delay(s->midiDelay, lat);
+    }
+
+    s->prepared = 1;
+    return 0;
+}
+
+void pl_instance_release(PL_Instance* s)
+{
+    if (s == NULL)
+        return;
+    if (s->midiOut != NULL)
+        pl_midi_out_request_panic(s->midiOut);
+    if (s->midiDelay != NULL)
+        pl_midi_delay_clear(s->midiDelay);
+}
+
+/* ------------------------------------------------------------------ */
+/*                        Parameter-Eingang                           */
+/* ------------------------------------------------------------------ */
+
+void pl_instance_set_param(PL_Instance* s, PL_ParamId id, double value)
+{
+    if (s == NULL || (int)id < 0 || (int)id >= PL_PARAM_COUNT)
+        return;
+    pset(s, id, (float)value);
+    s->block.value[id] = (float)value;
+    apply_parameter(s, id, (float)value, PL_MODE_LIVE);
+}
+
+void pl_instance_resync(PL_Instance* s, const PL_ParamBlock* values)
+{
+    if (s == NULL || s->hPS == NULL)
+        return;
+    store_initial(s, values);
+    apply_all_parameters(s, PL_MODE_RESYNC);
+    request_poly_reconfigure_internal(s);
+    pitch_shifter_refreshParams(s->hPS);
+}
+
+void pl_instance_begin_block(PL_Instance* s, const PL_ParamBlock* values)
+{
+    int i;
+    if (s == NULL || values == NULL)
+        return;
+    for (i = 0; i < PL_PARAM_COUNT; ++i)
+        pset(s, (PL_ParamId)i, values->value[i]);
+    s->block = *values;
+}
+
+void pl_instance_request_reconfigure(PL_Instance* s, int fftSize, int osamp)
+{
+    if (s == NULL || s->polySwap == NULL)
+        return;
+    pl_poly_swap_reconfigure(s->polySwap, fftSize, osamp);
+}
+
+void pl_instance_request_panic(PL_Instance* s)
+{
+    if (s == NULL)
+        return;
+    if (s->midiOut != NULL)
+        pl_midi_out_request_panic(s->midiOut);
+}
+
+/* ------------------------------------------------------------------ */
+/*                            Audio-Pfad                              */
+/* ------------------------------------------------------------------ */
+
+static int mono_gate_value(PL_Instance* s)
+{
+    const int src = atomic_load_explicit(&s->pitchSourceMode,
+                                         memory_order_relaxed);
+    int noteHeld = 0;
+    if (src == PL_SRC_MIDI_MONO)
+        noteHeld = (s->resolver != NULL
+                    && pl_factor_resolver_getActiveNote(s->resolver) >= 0)
+                   ? 1 : 0;
+    return pl_mix_gate_target(src, s->lastDetVoiced, noteHeld);
+}
+
+static float mono_factor_value(PL_Instance* s)
+{
+    const float semis = read_pitch_semitones(s) + pl_bend_get_semis(&s->bend);
+    return pl_factor_apply_semitones_offset(
+               pl_factor_resolver_getTargetFactor(s->resolver), semis);
+}
+
+static void run_mono_seg(PL_Instance* s, const float* in0, float* const* out,
+                         int pos, int len, int nSeg, int nOut)
+{
+    const float* segIn[2];
+    float* segOut[2];
+    int ch, i;
+
+    if (len <= 0 || in0 == NULL || out == NULL || out[0] == NULL)
+        return;
+    for (ch = 0; ch < nSeg && ch < 2; ++ch) {
+        segIn[ch]  = in0 + pos;
+        segOut[ch] = out[ch] + pos;
+    }
+
+    pitch_shifter_process(s->hPS, (const float* const*)segIn, segOut,
+                          nSeg, nOut, len);
+
+    if (s->monoMix != NULL && s->monoScratchCap >= pos + len) {
+        const int gateOpen = mono_gate_value(s);
+        const float* dry = s->monoScratch;
+        for (i = 0; i < len; ++i) {
+            const int sp = pos + i;
+            int c;
+            pl_mix_tick(s->monoMix, gateOpen);
+            pl_mix_push(s->monoMix, dry[sp]);
+            for (c = 0; c < nOut; ++c)
+                if (out[c] != NULL)
+                    out[c][sp] = pl_mix_mix_ch(s->monoMix, c, out[c][sp]);
+        }
+    }
+}
+
+static void add_out_event(PL_MidiOutEvent* arr, int max, int* count,
+                          int nSamples, int offset, const PL_MidiEvent* e)
+{
+    if (arr == NULL || count == NULL || e == NULL)
+        return;
+    if (*count >= max)
+        return;
+    arr[*count].sampleOffset = pl_clamp(offset, 0, pl_max(0, nSamples - 1));
+    arr[*count].event = *e;
+    (*count)++;
+}
+
+int pl_instance_process(PL_Instance* s,
+                        const float* const* in, float* const* out,
+                        int nIn, int nOut, int nSamples,
+                        const PL_MidiInEvent* inEvents, int nInEvents,
+                        PL_MidiOutEvent* outEvents, int maxOutEvents,
+                        int* nOutEvents)
+{
+    int doPanic;
+    int nCh;
+    int polyMode;
+    int midiMono;
+    int refMode;
+    int nEv = 0;
+    PL_MidiInEvent evs[PL_INSTANCE_MAX_IN_EVENTS];
+
+    if (nOutEvents != NULL)
+        *nOutEvents = 0;
+    if (s == NULL || s->hPS == NULL || out == NULL || in == NULL)
+        return 0;
+
+    /* ---- Panik-Ausloeser: anstehende Anforderung (Adapter meldet
+       Transport-/Bypass-Flanken ueber request_panic). ---- */
+    doPanic = (s->midiOut != NULL)
+              ? (pl_midi_out_take_panic(s->midiOut) != 0) : 0;
+
+    nCh = pl_clamp(nIn, 1, 2);
+    if (nCh != s->tunedChannels) {
+        s->tunedChannels = nCh;
+        pitch_shifter_setNumChannels(s->hPS, s->tunedChannels);
+    }
+
+    /* ---- P3 / Dual-Input: Detection input_1, Referenz auf input_2 ---- */
+    if (s->detector != NULL && s->monoScratch != NULL
+        && s->refScratch != NULL && in[0] != NULL) {
+        const int procN = pl_min(nSamples, s->monoScratchCap);
+        const int refN  = pl_min(nSamples, s->refScratchCap);
+        const float* c1 = (nIn > 1) ? in[1] : NULL;
+        int refActive;
+        PL_PitchResult res;
+        int framePos = procN;
+        int produced;
+        int i;
+
+        refActive = (s->refTrack != NULL)
+            ? pl_reference_track_update_activity(s->refTrack, c1, procN) : 0;
+
+        {
+            const float* c0 = in[0];
+            for (i = 0; i < procN; ++i)
+                s->monoScratch[i] = c0[i];
+        }
+        (void)refActive;
+
+        produced = pl_pitch_detect_process(s->detector, s->monoScratch,
+                                            procN, &res, &framePos);
+
+        if (s->refDetector != NULL) {
+            if (c1 != NULL) {
+                for (i = 0; i < refN; ++i)
+                    s->refScratch[i] = c1[i];
+            } else {
+                for (i = 0; i < refN; ++i)
+                    s->refScratch[i] = 0.0f;
+            }
+            pl_pitch_detect_process(s->refDetector, s->refScratch, refN,
+                                    NULL, NULL);
+        }
+
+        if (s->refTrack != NULL) {
+            const PL_PitchResult* mres = pl_pitch_detect_last(s->detector);
+            const PL_PitchResult* rres = (s->refDetector != NULL)
+                ? pl_pitch_detect_last(s->refDetector) : NULL;
+            pl_reference_track_set_f0(s->refTrack,
+                (mres != NULL) ? mres->f0Fast : 0.0f,
+                (mres != NULL) ? mres->voiced : 0,
+                (rres != NULL) ? rres->f0Fast : 0.0f,
+                (rres != NULL) ? rres->voiced : 0);
+            if (s->resolver != NULL)
+                pl_factor_resolver_setReferenceFactor(s->resolver,
+                    pl_reference_track_get_factor(s->refTrack),
+                    pl_reference_track_factor_ever_valid(s->refTrack));
+
+            atomic_store_explicit(&s->uiRefActive, refActive,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&s->uiRefValid,
+                pl_reference_track_factor_valid(s->refTrack),
+                memory_order_relaxed);
+            atomic_store_explicit(&s->uiRefEver,
+                pl_reference_track_factor_ever_valid(s->refTrack),
+                memory_order_relaxed);
+            if (rres != NULL) {
+                atomic_store_explicit(&s->uiRefF0, rres->f0, memory_order_relaxed);
+                atomic_store_explicit(&s->uiRefNote, rres->midiNote, memory_order_relaxed);
+                atomic_store_explicit(&s->uiRefCents, rres->cents, memory_order_relaxed);
+                atomic_store_explicit(&s->uiRefVoiced, rres->voiced, memory_order_relaxed);
+            } else {
+                atomic_store_explicit(&s->uiRefF0, 0.0f, memory_order_relaxed);
+                atomic_store_explicit(&s->uiRefNote, -1, memory_order_relaxed);
+                atomic_store_explicit(&s->uiRefCents, 0.0f, memory_order_relaxed);
+                atomic_store_explicit(&s->uiRefVoiced, 0, memory_order_relaxed);
+            }
+        }
+
+        if (produced) {
+            atomic_store_explicit(&s->uiF0, res.f0, memory_order_relaxed);
+            atomic_store_explicit(&s->uiConfidence, res.confidence, memory_order_relaxed);
+            atomic_store_explicit(&s->uiDetectedNote, res.midiNote, memory_order_relaxed);
+            atomic_store_explicit(&s->uiCents, res.cents, memory_order_relaxed);
+            atomic_store_explicit(&s->uiVoiced, res.voiced, memory_order_relaxed);
+
+            s->lastDetF0 = res.f0;
+            s->lastDetVoiced = res.voiced ? 1 : 0;
+
+            if (s->resolver != NULL)
+                pl_factor_resolver_setDetectedF0(s->resolver, res.f0,
+                                                 res.voiced ? 1 : 0);
+
+            if (s->midiOut != NULL && !doPanic) {
+                const int enabled =
+                    pget(s, PL_PARAM_MIDI_OUT_ENABLED) > 0.5f;
+                PL_PitchResult mio = res;
+                PL_MidiEvent mevs[8];
+                int cnt;
+
+                if (!enabled) {
+                    mio.voiced = 0;
+                    mio.midiNote = -1;
+                }
+                cnt = pl_midi_out_process(s->midiOut, &mio,
+                        pl_pitch_detect_get_hop_seconds(s->detector), mevs, 8);
+
+                if (s->midiDelay != NULL) {
+                    const long long emitSample = s->absSample + framePos;
+                    int k;
+                    for (k = 0; k < cnt; ++k)
+                        pl_midi_delay_push(s->midiDelay, emitSample, &mevs[k]);
+                }
+                atomic_store_explicit(&s->uiMidiNote,
+                    pl_midi_out_getActiveNote(s->midiOut), memory_order_relaxed);
+                atomic_store_explicit(&s->uiBend14,
+                    pl_midi_out_getBend14(s->midiOut), memory_order_relaxed);
+            }
+        }
+    }
+
+    if (s->polySwap != NULL)
+        pl_poly_swap_set_detected_f0(s->polySwap, s->lastDetF0,
+                                     s->lastDetVoiced);
+
+    polyMode = is_poly_mode(s) && s->polySwap != NULL && s->polyPrepared;
+
+    midiMono = (!polyMode && s->resolver != NULL
+                && atomic_load_explicit(&s->pitchSourceMode,
+                                        memory_order_relaxed) == PL_SRC_MIDI_MONO);
+    refMode = (!polyMode && s->resolver != NULL
+               && atomic_load_explicit(&s->pitchSourceMode,
+                                       memory_order_relaxed) == PL_SRC_REFERENCE);
+
+    if (!polyMode && midiMono) {
+        const int lastOff = pl_max(0, nSamples - 1);
+        int k;
+        for (k = 0; k < nInEvents; ++k) {
+            PL_MidiInEvent ev;
+            if (nEv >= PL_INSTANCE_MAX_IN_EVENTS)
+                break;
+            ev = inEvents[k];
+            ev.sampleOffset = pl_clamp(ev.sampleOffset, 0, lastOff);
+            evs[nEv++] = ev;
+        }
+
+        pitch_shifter_setPitchShiftFactor(s->hPS,
+            pl_factor_apply_semitones_offset(
+                pl_factor_resolver_getTargetFactor(s->resolver),
+                read_pitch_semitones(s)));
+    }
+
+    if (polyMode) {
+        struct PolyEv { int off; int type; int note; int vel; };
+        struct PolyEv pev[PL_INSTANCE_MAX_IN_EVENTS];
+        int npev = 0;
+        int polyBend14 = -1;
+        const int lastOff = pl_max(0, nSamples - 1);
+        int k;
+
+        for (k = 0; k < nInEvents; ++k) {
+            const PL_MidiInEvent* e = &inEvents[k];
+            int off = pl_clamp(e->sampleOffset, 0, lastOff);
+            if (npev >= PL_INSTANCE_MAX_IN_EVENTS)
+                break;
+            if (e->type == PL_MIDIIN_NOTE_ON) {
+                pev[npev].off = off; pev[npev].type = 1;
+                pev[npev].note = e->note; pev[npev].vel = e->velocity; ++npev;
+            } else if (e->type == PL_MIDIIN_NOTE_OFF) {
+                pev[npev].off = off; pev[npev].type = 2;
+                pev[npev].note = e->note; pev[npev].vel = 0; ++npev;
+            } else if (e->type == PL_MIDIIN_ALL_NOTES_OFF) {
+                pev[npev].off = off; pev[npev].type = 3;
+                pev[npev].note = -1; pev[npev].vel = 0; ++npev;
+            } else if (e->type == PL_MIDIIN_SUSTAIN) {
+                pev[npev].off = off; pev[npev].type = 4;
+                pev[npev].note = -1;
+                pev[npev].vel = (e->value >= 64) ? 127 : 0; ++npev;
+            } else if (e->type == PL_MIDIIN_PITCH_BEND) {
+                polyBend14 = e->value;
+            }
+        }
+
+        if (polyBend14 >= 0)
+            pl_bend_set_bend14(&s->bend, polyBend14);
+        pl_bend_advance(&s->bend, nSamples);
+        {
+            const float semis = read_pitch_semitones(s)
+                              + pl_bend_get_semis(&s->bend);
+            pl_poly_swap_set_pitch_offset_semitones(s->polySwap, semis);
+            if (pl_bend_is_active(&s->bend))
+                pl_poly_swap_snap_factors(s->polySwap);
+        }
+
+        {
+            const int effCh = pl_min(nOut, s->polyChannels);
+            const float* segIn[2]  = { NULL, NULL };
+            float* segOut[2] = { NULL, NULL };
+            int pos = 0;
+            const int splitIn = (s->monoScratchCap >= nSamples);
+            int e;
+
+            if (splitIn && s->monoScratch != NULL) {
+                int i;
+                for (i = 0; i < nSamples; ++i)
+                    s->monoScratch[i] = in[0][i];
+            }
+
+            for (e = 0; e < npev; ++e) {
+                const int off = pev[e].off;
+                int len, ch;
+
+                if (off > pos) {
+                    len = off - pos;
+                    for (ch = 0; ch < effCh; ++ch) {
+                        segIn[ch]  = (splitIn && ch == 0)
+                                         ? (s->monoScratch + pos)
+                                         : ((ch == 0) ? in[0] + pos
+                                                      : out[ch] + pos);
+                        segOut[ch] = out[ch] + pos;
+                    }
+                    if (effCh > 1)
+                        segIn[1] = NULL;
+                    pl_poly_swap_process(s->polySwap,
+                        (const float* const*)segIn, segOut, effCh, len);
+                    pos = off;
+                }
+                if (pev[e].type == 1) {
+                    const int n = pev[e].note;
+                    if (n >= 0 && n < 128 && !s->polyKeyDown[n]) {
+                        s->polyKeyDown[n] = 1;
+                        if (s->polySustained[n])
+                            s->polySustained[n] = 0;
+                        else
+                            s->polySounding++;
+                    }
+                    pl_poly_swap_note_on(s->polySwap, n, pev[e].vel);
+                } else if (pev[e].type == 2) {
+                    const int n = pev[e].note;
+                    if (n >= 0 && n < 128) {
+                        if (s->polySustainDown) {
+                            if (s->polyKeyDown[n]) {
+                                s->polyKeyDown[n] = 0;
+                                s->polySustained[n] = 1;
+                            }
+                        } else {
+                            if (s->polyKeyDown[n]) {
+                                s->polyKeyDown[n] = 0;
+                                s->polySounding--;
+                            } else if (s->polySustained[n]) {
+                                s->polySustained[n] = 0;
+                                s->polySounding--;
+                            }
+                            pl_poly_swap_note_off(s->polySwap, n);
+                        }
+                    }
+                } else if (pev[e].type == 4) {
+                    const int on = (pev[e].vel >= 64) ? 1 : 0;
+                    if (s->polySustainDown && !on) {
+                        int n;
+                        for (n = 0; n < 128; ++n) {
+                            if (s->polySustained[n]) {
+                                s->polySustained[n] = 0;
+                                if (s->polySounding > 0)
+                                    s->polySounding--;
+                                pl_poly_swap_note_off(s->polySwap, n);
+                            }
+                        }
+                    }
+                    s->polySustainDown = on;
+                } else {
+                    int n;
+                    pl_poly_swap_all_notes_off(s->polySwap);
+                    pl_bend_reset(&s->bend);
+                    for (n = 0; n < 128; ++n) {
+                        s->polyKeyDown[n] = 0;
+                        s->polySustained[n] = 0;
+                    }
+                    s->polySounding = 0;
+                }
+            }
+            if (pos < nSamples) {
+                int len = nSamples - pos;
+                int ch;
+                for (ch = 0; ch < effCh; ++ch) {
+                    segIn[ch]  = (splitIn && ch == 0)
+                                     ? (s->monoScratch + pos)
+                                     : ((ch == 0) ? in[0] + pos
+                                                  : out[ch] + pos);
+                    segOut[ch] = out[ch] + pos;
+                }
+                if (effCh > 1)
+                    segIn[1] = NULL;
+                pl_poly_swap_process(s->polySwap,
+                    (const float* const*)segIn, segOut, effCh, len);
+            }
+
+            {
+                int ch;
+                for (ch = effCh; ch < nOut; ++ch)
+                    if (out[ch] != NULL)
+                        memset(out[ch], 0, (size_t)nSamples * sizeof(float));
+            }
+        }
+    } else {
+        const int nSeg0 = pl_max(nIn, nOut);
+        const int nSeg = pl_min(nSeg0, 2);
+        const float* in0 = in[0];
+        int pos;
+        int i;
+
+        if (midiMono && nEv > 0) {
+            pos = 0;
+            for (i = 0; i < nEv; ++i) {
+                const int off = pl_clamp(evs[i].sampleOffset, 0,
+                                         pl_max(0, nSamples - 1));
+                const int etype = evs[i].type;
+                if (off > pos) {
+                    pl_bend_advance(&s->bend, off - pos);
+                    run_mono_seg(s, in0, out, pos, off - pos, nSeg, nOut);
+                    pos = off;
+                }
+                pl_factor_resolver_handleEvent(s->resolver, &evs[i]);
+                if (etype == PL_MIDIIN_PITCH_BEND)
+                    pl_bend_set_bend14(&s->bend, evs[i].value);
+                else if (etype == PL_MIDIIN_NOTE_OFF
+                         || etype == PL_MIDIIN_ALL_NOTES_OFF)
+                    pl_bend_reset(&s->bend);
+
+                if (etype == PL_MIDIIN_NOTE_ON || pl_bend_is_active(&s->bend))
+                    pitch_shifter_resetPitchShiftFactor(s->hPS,
+                                                        mono_factor_value(s));
+                else
+                    pitch_shifter_setPitchShiftFactor(s->hPS,
+                                                      mono_factor_value(s));
+            }
+            if (pos < nSamples) {
+                pl_bend_advance(&s->bend, nSamples - pos);
+                if (pl_bend_is_active(&s->bend))
+                    pitch_shifter_resetPitchShiftFactor(s->hPS,
+                                                        mono_factor_value(s));
+                run_mono_seg(s, in0, out, pos, nSamples - pos, nSeg, nOut);
+            }
+        } else {
+            if (midiMono) {
+                pl_bend_advance(&s->bend, nSamples);
+                if (pl_bend_is_active(&s->bend))
+                    pitch_shifter_resetPitchShiftFactor(s->hPS,
+                                                        mono_factor_value(s));
+            }
+            if (refMode) {
+                const float f = mono_factor_value(s);
+                if (atomic_load_explicit(&s->refSnapPending,
+                                         memory_order_relaxed) != 0
+                    && pl_reference_track_factor_valid(s->refTrack)) {
+                    pitch_shifter_resetPitchShiftFactor(s->hPS, f);
+                    atomic_store_explicit(&s->refSnapPending, 0,
+                                          memory_order_relaxed);
+                } else {
+                    pitch_shifter_setPitchShiftFactor(s->hPS, f);
+                }
+            }
+            run_mono_seg(s, in0, out, 0, nSamples, nSeg, nOut);
+        }
+    }
+
+    /* ---- P4: Latenz-kompensierte MIDI-Events in den Ausgang ---- */
+    if (doPanic && s->midiOut != NULL) {
+        PL_MidiEvent pev[8];
+        const int np = pl_midi_out_panic(s->midiOut, pev, 8);
+        int k;
+        if (s->midiDelay != NULL)
+            pl_midi_delay_reset(s->midiDelay);
+        for (k = 0; k < np; ++k)
+            add_out_event(outEvents, maxOutEvents, nOutEvents,
+                          nSamples, 0, &pev[k]);
+        atomic_store_explicit(&s->uiMidiNote, -1, memory_order_relaxed);
+        atomic_store_explicit(&s->uiBend14, 8192, memory_order_relaxed);
+    }
+
+    if (s->midiDelay != NULL) {
+        PL_MidiEvent outEvs[64];
+        int offsets[64];
+        const int nDel = pl_midi_delay_pop(s->midiDelay, s->absSample,
+                                           nSamples, outEvs, offsets, 64);
+        int k;
+        for (k = 0; k < nDel; ++k)
+            add_out_event(outEvents, maxOutEvents, nOutEvents,
+                          nSamples, offsets[k], &outEvs[k]);
+    }
+
+    s->absSample += nSamples;
+
+    /* ---- P5/P6: UI-Anzeige ---- */
+    if (s->resolver != NULL)
+        atomic_store_explicit(&s->uiPlayedNote,
+            midiMono ? pl_factor_resolver_getActiveNote(s->resolver) : -1,
+            memory_order_relaxed);
+    if (polyMode) {
+        int v;
+        atomic_store_explicit(&s->uiEffectiveFactor, 1.0f, memory_order_relaxed);
+        atomic_store_explicit(&s->uiActiveVoices,
+            pl_poly_swap_active_voices(s->polySwap), memory_order_relaxed);
+        for (v = 0; v < PL_MAX_VOICES; ++v) {
+            atomic_store_explicit(&s->uiVoiceNote[v],
+                pl_poly_swap_voice_note(s->polySwap, v), memory_order_relaxed);
+            atomic_store_explicit(&s->uiVoiceState[v],
+                pl_poly_swap_voice_state(s->polySwap, v), memory_order_relaxed);
+        }
+        atomic_store_explicit(&s->uiPlayedNote, -1, memory_order_relaxed);
+    } else {
+        atomic_store_explicit(&s->uiEffectiveFactor,
+            pitch_shifter_getSmoothedPitchShiftFactor(s->hPS),
+            memory_order_relaxed);
+    }
+
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/*                        Service und Auslese                          */
+/* ------------------------------------------------------------------ */
+
+void pl_instance_service(PL_Instance* s)
+{
+    int lat;
+    if (s == NULL || s->hPS == NULL)
+        return;
+
+    if (!is_poly_mode(s))
+        pitch_shifter_initCodec(s->hPS);
+
+    if (s->polySwap != NULL)
+        pl_poly_swap_collect_garbage(s->polySwap);
+
+    if (!is_poly_mode(s)) {
+        const int activeFft = pitch_shifter_getActiveFFTSize(s->hPS);
+        if (activeFft > 0 && activeFft != s->monoCodecActiveFft) {
+            s->monoCodecActiveFft = activeFft;
+            if (s->monoMix != NULL)
+                pl_mix_set_latency(s->monoMix, pl_latency_samples(activeFft));
+        }
+    }
+
+    lat = compute_latency(s);
+
+    if (s->midiDelay != NULL) {
+        if (lat != pl_midi_delay_get_delay(s->midiDelay)) {
+            pl_midi_delay_set_delay(s->midiDelay, lat);
+            if (s->midiOut != NULL)
+                pl_midi_out_request_panic(s->midiOut);
+        }
+    }
+}
+
+int pl_instance_latency(const PL_Instance* s)
+{
+    if (s == NULL)
+        return 0;
+    return atomic_load_explicit(&s->uiLatency, memory_order_relaxed);
+}
+
+void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
+{
+    int v;
+    if (s == NULL || out == NULL)
+        return;
+
+    out->f0              = atomic_load_explicit(&s->uiF0, memory_order_relaxed);
+    out->confidence      = atomic_load_explicit(&s->uiConfidence, memory_order_relaxed);
+    out->cents           = atomic_load_explicit(&s->uiCents, memory_order_relaxed);
+    out->note            = atomic_load_explicit(&s->uiDetectedNote, memory_order_relaxed);
+    out->voiced          = atomic_load_explicit(&s->uiVoiced, memory_order_relaxed);
+    out->refF0           = atomic_load_explicit(&s->uiRefF0, memory_order_relaxed);
+    out->refCents        = atomic_load_explicit(&s->uiRefCents, memory_order_relaxed);
+    out->refNote         = atomic_load_explicit(&s->uiRefNote, memory_order_relaxed);
+    out->refActive       = atomic_load_explicit(&s->uiRefActive, memory_order_relaxed);
+    out->refVoiced       = atomic_load_explicit(&s->uiRefVoiced, memory_order_relaxed);
+    out->refValid        = atomic_load_explicit(&s->uiRefValid, memory_order_relaxed);
+    out->refEver         = atomic_load_explicit(&s->uiRefEver, memory_order_relaxed);
+    out->midiNote        = atomic_load_explicit(&s->uiMidiNote, memory_order_relaxed);
+    out->bend14          = atomic_load_explicit(&s->uiBend14, memory_order_relaxed);
+    out->playedNote      = atomic_load_explicit(&s->uiPlayedNote, memory_order_relaxed);
+    out->effectiveFactor = atomic_load_explicit(&s->uiEffectiveFactor, memory_order_relaxed);
+    out->activeVoices    = atomic_load_explicit(&s->uiActiveVoices, memory_order_relaxed);
+    for (v = 0; v < PL_MAX_VOICES; ++v) {
+        out->voiceNote[v]  = atomic_load_explicit(&s->uiVoiceNote[v], memory_order_relaxed);
+        out->voiceState[v] = atomic_load_explicit(&s->uiVoiceState[v], memory_order_relaxed);
+    }
+}
+
+int pl_instance_state_get(const PL_Instance* s, PL_InstanceState* out)
+{
+    int i;
+    if (s == NULL || out == NULL)
+        return -1;
+
+    for (i = 0; i < PL_PARAM_COUNT; ++i)
+        out->param[i] = atomic_load_explicit(&s->param[i], memory_order_relaxed);
+    out->source = atomic_load_explicit(&s->pitchSourceMode, memory_order_relaxed);
+    out->activeFft = (s->hPS != NULL) ? pitch_shifter_getActiveFFTSize(s->hPS) : 0;
+    out->activeOsamp = (s->hPS != NULL)
+        ? (int)pitch_shifter_getOSampOption(s->hPS) : 0;
+    out->latencySamples = atomic_load_explicit(&s->uiLatency, memory_order_relaxed);
+    out->reconfigurePending = (s->polySwap != NULL)
+        ? pl_poly_swap_pending(s->polySwap) : 0;
+    out->polyPrepared = s->polyPrepared;
+    return 0;
+}

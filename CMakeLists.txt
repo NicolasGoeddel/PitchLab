@@ -172,11 +172,27 @@ set_source_files_properties(
 )
 
 # ---------------------------------------------------------------------------
+# WP-30.1: Host-neutrale Instanz (Orchestrierung aus PluginProcessor.cpp).
+# Reines C11; bindet Parameter, DSP, Analyse und MIDI zusammen. Der JUCE-
+# Adapter wird zum Uebersetzer.
+# ---------------------------------------------------------------------------
+add_library(pl_instance STATIC
+    src/core/pl_instance.c
+)
+
+target_link_libraries(pl_instance PUBLIC pl_dsp pl_analysis pl_midi pl_params)
+
+set_source_files_properties(
+    src/core/pl_instance.c
+    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+)
+
+# ---------------------------------------------------------------------------
 # pl_core: Aggregat-Target (INTERFACE) ueber die Kern-Bibliotheken.
-# pl_instance/pl_routing entstehen erst mit WP-30.
+# pl_routing entsteht erst mit WP-43.
 # ---------------------------------------------------------------------------
 add_library(pl_core INTERFACE)
-target_link_libraries(pl_core INTERFACE pl_dsp pl_analysis pl_midi pl_params)
+target_link_libraries(pl_core INTERFACE pl_dsp pl_analysis pl_midi pl_params pl_instance)
 
 # ---------------------------------------------------------------------------
 # Plugin (nur mit JUCE und mindestens einem Format)

@@ -1,5 +1,12 @@
 /*
  * PitchLab - eigenstaendiges Pitch-Shift-Plugin (P1 + P2 + P3 + P4).
+ *
+ * Seit WP-30.1 ist dies ein duenner JUCE-Uebersetzer. Die Orchestrierung liegt
+ * host-neutral in src/core/pl_instance.c; hier verbleiben nur:
+ *   - der APVTS-/Parameter-Deskriptor-Aufbau,
+ *   - das Uebersetzen von Host-Buffer und juce::MidiMessage,
+ *   - Transport-/Bypass-Flanken als Panik-Anforderung,
+ *   - die EINZIGE setLatencySamples-Stelle.
  */
 
 #include "PluginProcessor.h"
@@ -16,16 +23,6 @@ namespace
          ersetzt; pitchSource 0/1/2/3, pitchReference nur noch 0/1/2.
        Alle aelteren States werden in setStateInformation() migriert. */
     constexpr int PL_REFERENCE_SCHEMA = 3;
-
-    /* Parameter laut Spezifikation Abschnitt H (nur die fuer P1-P4
-       vorgesehenen). Bestehende Parameter bleiben unveraendert. */
-    /* Liest den globalen Halbton-Offset (Parameter pitchSemitones) thread-safe. */
-    float readPitchSemitones(const juce::AudioProcessorValueTreeState& state)
-    {
-        if (auto* p = state.getRawParameterValue("pitchSemitones"))
-            return p->load();
-        return 0.0f;
-    }
 
     /* Formatierung "+7.00 st" / "-12.00 st" (Host-Anzeige). */
     juce::String formatSemitones(float v, int)
@@ -149,30 +146,14 @@ PluginProcessor::PluginProcessor()
                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       parameters(*this, nullptr, "PITCHLAB_SETTINGS", createParameterLayout())
 {
-    pitch_shifter_create(&hPS);
-
-    detector    = pl_pitch_detect_create();
-    refDetector = pl_pitch_detect_create();
-    refTrack    = pl_reference_track_create();
-    midiOut   = pl_midi_out_create();
-    midiDelay = pl_midi_delay_create(2048);
-    resolver  = pl_factor_resolver_create();
-    polySwap  = pl_poly_swap_create();
-    monoMix   = pl_mix_create();
-
-    /* Feature 3: Bend-Glaettung initialisieren (echte Rate folgt in prepare). */
-    pl_bend_init(&bend, 48000.0);
+    /* Host-neutraler Kern: Module, Swap-Layer, Detektoren, MIDI und Mix. */
+    instance = pl_instance_create();
 
     /* WP-20 Teil B: Listener aus dem Deskriptor registrieren - eine
        vergessene Registrierung ist damit ausgeschlossen. */
     for (int i = 0; i < pl_params_count(); ++i)
         if (const PL_ParamDesc* d = pl_params_at(i))
             parameters.addParameterListener(d->id, this);
-
-    for (int v = 0; v < PL_MAX_VOICES; ++v) {
-        uiVoiceNote[v].store(-1);
-        uiVoiceState[v].store(PL_VOICE_IDLE);
-    }
 
     /* WP-28: alle allokierenden/latenzmelde­nden Vorgaenge (Poly-Build,
      * Latenz-Neuberechnung, syncLatencyToHost, Codec-Re-Init, Dry-Tap-Umstellung)
@@ -190,221 +171,25 @@ PluginProcessor::~PluginProcessor()
         if (const PL_ParamDesc* d = pl_params_at(i))
             parameters.removeParameterListener(d->id, this);
 
-    pl_pitch_detect_destroy(&detector);
-    pl_pitch_detect_destroy(&refDetector);
-    pl_reference_track_destroy(&refTrack);
-    pl_midi_out_destroy(&midiOut);
-    pl_midi_delay_destroy(&midiDelay);
-    pl_factor_resolver_destroy(&resolver);
-    if (polySwap != nullptr)
-        pl_poly_swap_destroy(&polySwap);
-    if (monoMix != nullptr)
-        pl_mix_destroy(&monoMix);
-
-    pitch_shifter_destroy(&hPS);
-    hPS = nullptr;
+    pl_instance_destroy(&instance);
 }
 
-/* Aktueller Parameterwert (roh, thread-sicherer Atom-Read; Fallback = Default).
-   Reiner Helfer fuer die Resync-Pfade. */
-float PluginProcessor::parameterValue(PL_ParamId id) const
+PL_ParamBlock PluginProcessor::currentParamBlock() const
 {
-    const PL_ParamDesc* d = pl_params_at((int)id);
-    if (d == nullptr)
-        return 0.0f;
-    if (auto* p = parameters.getRawParameterValue(d->id))
-        return p->load();
-    return (float)d->def;
-}
-
-/* WP-20 Teil B: EINZIGER Anwendungspfad. Enthaelt die Vereinigung der
-   frueheren Logik aus parameterChanged/pushParametersToEngine; `mode` steuert
-   ausschliesslich die Seiteneffekte, nie den Zielwert.
-
-   Der switch hat bewusst KEIN `default:`; ein nicht behandelter Parameter
-   loest mit -Wswitch eine Compiler-Warnung aus. PL_PARAM_COUNT ist als
-   Sentinel-Fall enthalten, damit nur echte Parameterfälle zaehlen. */
-void PluginProcessor::applyParameter(PL_ParamId id, float value, PL_ParamApplyMode mode)
-{
-    const bool live = (mode == PL_ParamApplyMode::LIVE);
-
-    switch (id)
-    {
-    case PL_PARAM_PITCH_SEMITONES:
-    {
-        const float semis = value;
-        if (resolver != nullptr)
-            pl_factor_resolver_setFreeFactor(resolver, pl_semitones_to_factor(semis));
-        if (polySwap != nullptr)
-            pl_poly_swap_set_pitch_offset_semitones(polySwap, semis);
-        if (hPS != nullptr) {
-            /* FREE: Regler direkt; MIDI-Modi: gespielte Note als Basis, Regler
-               als globaler Offset. */
-            if (pitchSourceMode.load() == PL_SRC_FREE)
-                pitch_shifter_setPitchShiftFactor(hPS, pl_semitones_to_factor(semis));
-            else {
-                const float base = (resolver != nullptr)
-                    ? pl_factor_resolver_getTargetFactor(resolver) : 1.0f;
-                pitch_shifter_setPitchShiftFactor(hPS,
-                    pl_factor_apply_semitones_offset(base, semis));
-            }
-        }
-        break;
-    }
-
-    case PL_PARAM_FFT_SIZE:
-        if (hPS != nullptr)
-            pitch_shifter_setFFTSizeOption(hPS,
-                (PITCH_SHIFTER_FFTSIZE_OPTIONS)
-                    pl_params_fft_option_from_index((int)(value + 0.5f)));
-        if (live) {
-            /* Teil A: Poly-Engine mit derselben FFT-Groesse neu aufbauen. */
-            requestPolyReconfigure();
-            if (midiOut != nullptr)
-                pl_midi_out_request_panic(midiOut);
-        }
-        break;
-
-    case PL_PARAM_OVERSAMPLING:
-        if (hPS != nullptr)
-            pitch_shifter_setOSampOption(hPS,
-                (PITCH_SHIFTER_OSAMP_OPTIONS)
-                    pl_params_oversampling_option_from_index((int)(value + 0.5f)));
-        if (live) {
-            requestPolyReconfigure();
-            if (midiOut != nullptr)
-                pl_midi_out_request_panic(midiOut);
-        }
-        break;
-
-    case PL_PARAM_A4:
-        if (detector != nullptr)    pl_pitch_detect_setA4(detector, value);
-        if (refDetector != nullptr) pl_pitch_detect_setA4(refDetector, value);
-        if (midiOut != nullptr)     pl_midi_out_setA4(midiOut, value);
-        if (resolver != nullptr)    pl_factor_resolver_setA4(resolver, value);
-        if (polySwap != nullptr)    pl_poly_swap_set_a4(polySwap, value);
-        break;
-
-    case PL_PARAM_FIXED_REFERENCE_NOTE:
-        if (resolver != nullptr)
-            pl_factor_resolver_setFixedReferenceNote(resolver, (int)(value + 0.5f));
-        if (polySwap != nullptr)
-            pl_poly_swap_set_fixed_reference_note(polySwap, (int)(value + 0.5f));
-        break;
-
-    case PL_PARAM_CONFIDENCE_GATE:
-        if (detector != nullptr)    pl_pitch_detect_setConfidenceGate(detector, value);
-        if (refDetector != nullptr) pl_pitch_detect_setConfidenceGate(refDetector, value);
-        if (midiOut != nullptr)     pl_midi_out_setGate(midiOut, value);
-        break;
-
-    case PL_PARAM_PITCH_THRESHOLD:
-        if (detector != nullptr)    pl_pitch_detect_setThreshold(detector, value);
-        if (refDetector != nullptr) pl_pitch_detect_setThreshold(refDetector, value);
-        break;
-
-    case PL_PARAM_MIDI_OUT_ENABLED:
-        /* Wird direkt im Audio-Thread aus dem Parameter gelesen (processBlock);
-           es gibt keinen zu spiegelnden Zielwert. */
-        break;
-
-    case PL_PARAM_BEND_RANGE:
-    {
-        const int range = (int)(value + 0.5f);
-        if (midiOut != nullptr)  pl_midi_out_setBendRange(midiOut, range);
-        if (resolver != nullptr) pl_factor_resolver_setBendRange(resolver, range);
-        /* Bend-Glaettung nutzt denselben Bereich (Halbtoene). */
-        pl_bend_set_range(&bend, range);
-        break;
-    }
-
-    case PL_PARAM_PITCH_SOURCE:
-    {
-        const int src = (int)(value + 0.5f);
-        pitchSourceMode.store(src);
-        if (resolver != nullptr)
-            pl_factor_resolver_setSource(resolver, src);
-        /* Start-Snap: beim Wechsel nach REFERENCE wird der erste gueltige
-           Referenzfaktor ohne Glaettung gesetzt (analog Attack-Snap). */
-        refSnapPending.store(src == PL_SRC_REFERENCE ? 1 : 0);
-        /* Teil A: Poly-Pfad nur im Modus MIDI_POLY aktiv. Beim Einschalten
-           wird die (ggf. veraltete) Poly-Engine auf die Zielkonfiguration
-           gebracht (sonst nur Latenz-Spiegel, kein Engine-Aufbau). */
-        if (polySwap != nullptr)
-            pl_poly_swap_set_enabled(polySwap, src == PL_SRC_MIDI_POLY);
-        applyPitchSourceTarget();
-        /* Panik bei Modus-Wechsel (kann Noten haengen lassen) - nur LIVE. */
-        if (live && midiOut != nullptr)
-            pl_midi_out_request_panic(midiOut);
-        break;
-    }
-
-    case PL_PARAM_PITCH_REFERENCE:
-    {
-        const int ref = (int)(value + 0.5f);
-        if (resolver != nullptr) pl_factor_resolver_setReference(resolver, ref);
-        if (polySwap != nullptr) pl_poly_swap_set_reference(polySwap, ref);
-        applyPitchSourceTarget();
-        break;
-    }
-
-    case PL_PARAM_GLIDE_MS:
-        /* Glide = Zeitkonstante der bestehenden Engine-Glaettung. */
-        if (hPS != nullptr)      pitch_shifter_setSmoothingTimeMs(hPS, value);
-        if (polySwap != nullptr) pl_poly_swap_set_glide_ms(polySwap, value);
-        break;
-
-    case PL_PARAM_MAX_VOICES:
-        if (polySwap != nullptr)
-            pl_poly_swap_set_max_voices(polySwap, (int)(value + 0.5f));
-        break;
-
-    case PL_PARAM_VOICE_MIX:
-        if (polySwap != nullptr)
-            pl_poly_swap_set_mix_mode(polySwap, (int)(value + 0.5f));
-        break;
-
-    case PL_PARAM_DRY_WET:
-        if (polySwap != nullptr)
-            pl_poly_swap_set_dry_wet(polySwap, value * 0.01f);
-        /* S5a/WP-26: auch den Mono-Pfad mischen. Gilt fuer LIVE und RESYNC
-           (beide laufen ueber applyParameter); thread-safe, nur atomares Ziel. */
-        if (monoMix != nullptr)
-            pl_mix_set_dry_wet(monoMix, value * 0.01f);
-        break;
-
-    case PL_PARAM_SPREAD:
-        if (polySwap != nullptr)
-            pl_poly_swap_set_spread(polySwap, value * 0.01f);
-        break;
-
-    case PL_PARAM_VELOCITY_FLOOR:
-        if (midiOut != nullptr)
-            pl_midi_out_setVelocityFloorDb(midiOut, value);
-        break;
-
-    case PL_PARAM_VELOCITY_CEILING:
-        if (midiOut != nullptr)
-            pl_midi_out_setVelocityCeilingDb(midiOut, value);
-        break;
-
-    case PL_PARAM_COUNT:
-        /* Sentinel: kein echter Parameter (haelt -Wswitch fuer echte Faelle
-           scharf, siehe Kommentar oben). */
-        break;
-    }
-}
-
-void PluginProcessor::applyParameterFromParams(PL_ParamId id, PL_ParamApplyMode mode)
-{
-    applyParameter(id, parameterValue(id), mode);
-}
-
-void PluginProcessor::applyAllParameters(PL_ParamApplyMode mode)
-{
+    PL_ParamBlock block {};
     const int count = pl_params_count();
     for (int i = 0; i < count; ++i)
-        applyParameterFromParams((PL_ParamId)i, mode);
+    {
+        const PL_ParamDesc* d = pl_params_at(i);
+        if (d == nullptr)
+            continue;
+        float v = (float) d->def;
+        if (auto* p = parameters.getRawParameterValue(d->id))
+            v = p->load();
+        block.value[i] = v;
+    }
+    block.generation = 0;
+    return block;
 }
 
 void PluginProcessor::parameterChanged(const juce::String& parameterID, float newValue)
@@ -413,191 +198,34 @@ void PluginProcessor::parameterChanged(const juce::String& parameterID, float ne
     const int index = pl_params_index_of(parameterID.toRawUTF8());
     if (index < 0)
         return;
-    applyParameter((PL_ParamId)index, newValue, PL_ParamApplyMode::LIVE);
-}
-
-void PluginProcessor::applyPitchSourceTarget()
-{
-    if (hPS == nullptr || resolver == nullptr)
-        return;
-
-    /* Im Poly-Modus steuert die Poly-Engine; die Codec-Engine bleibt unberuehrt. */
-    if (isPolyMode())
-        return;
-
-    const float semis = readPitchSemitones(parameters);
-
-    if (pitchSourceMode.load() == PL_SRC_FREE) {
-        pitch_shifter_setPitchShiftFactor(hPS, pl_semitones_to_factor(semis));
-    } else {
-        pitch_shifter_setPitchShiftFactor(hPS,
-            pl_factor_apply_semitones_offset(
-                pl_factor_resolver_getTargetFactor(resolver), semis));
-    }
-}
-
-int PluginProcessor::currentFftSize() const
-{
-    int idx = 2; /* Default 4096 */
-    if (auto* p = parameters.getRawParameterValue("fftSize"))
-        idx = juce::jlimit(0, 3, (int)(p->load() + 0.5f));
-    return pl_params_fft_size_from_index(idx);
-}
-
-int PluginProcessor::currentOsamp() const
-{
-    int idx = 0; /* Default 4 */
-    if (auto* p = parameters.getRawParameterValue("oversampling"))
-        idx = juce::jlimit(0, 1, (int)(p->load() + 0.5f));
-    return pl_params_oversampling_from_index(idx);
-}
-
-void PluginProcessor::requestPolyReconfigure()
-{
-    if (polySwap == nullptr)
-        return;
-    /* WP-28: setzt AUSSCHLIESSLICH den Wunsch-Zustand (Atomics). Es wird
-       nichts gebaut, keine Latenz gesetzt und nichts an den Host gemeldet.
-       Dieser Pfad ist damit auch dann RT-sicher, wenn der Host den
-       APVTS-Listener aus process() aufruft (VST3-Wrapper). Build,
-       collect_garbage, Latenz-Neuberechnung, syncLatencyToHost und die
-       Mono-Dry-Tap-Umstellung laufen ausschliesslich im Timer
-       (timerCallback, Message-Thread). */
-    pl_poly_swap_reconfigure(polySwap, currentFftSize(), currentOsamp());
+    if (instance != nullptr)
+        pl_instance_set_param(instance, (PL_ParamId) index, (double) newValue);
 }
 
 void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
-    if (hPS == nullptr)
+    if (instance == nullptr)
         return;
 
-    tunedChannels = juce::jlimit(1, 2, getTotalNumInputChannels());
-
-    pitch_shifter_init(hPS, (int)(sampleRate + 0.5));
-    pitch_shifter_setNumChannels(hPS, tunedChannels);
-
-    /* WP-20 Teil B - erster Durchlauf (Konfiguration VOR der Engine-Allokation):
-       FFT/Oversampling muessen am Codec gesetzt sein, bevor initCodec() laeuft;
-       pitchSourceMode muss vor dem Gate-Reset bekannt sein (Start offen/stumm).
-       pitchSemitones/glide spiegeln wie bisher den Faktor vor initCodec. */
-    applyParameterFromParams(PL_PARAM_FFT_SIZE,       PL_ParamApplyMode::RESYNC);
-    applyParameterFromParams(PL_PARAM_OVERSAMPLING,   PL_ParamApplyMode::RESYNC);
-    applyParameterFromParams(PL_PARAM_PITCH_SOURCE,   PL_ParamApplyMode::RESYNC);
-    applyParameterFromParams(PL_PARAM_PITCH_SEMITONES, PL_ParamApplyMode::RESYNC);
-    applyParameterFromParams(PL_PARAM_GLIDE_MS,       PL_ParamApplyMode::RESYNC);
-
-    pitch_shifter_initCodec(hPS);
-
-    /* Aktive Codec-FFT merken (Basis fuer die latenzrichtige Dry-Tap-Umstellung
-       im Timer; verhindert eine unnoetige Tap-Anfrage direkt nach dem Start). */
-    monoCodecActiveFft = pitch_shifter_getActiveFFTSize(hPS);
-
-    /* Detection/MIDI vorbereiten (Allokation ausschliesslich hier). */
-    if (detector != nullptr)
-        pl_pitch_detect_prepare(detector, sampleRate);
-
-    /* Dual-Input: zweiter Detektor + Referenz-Tracker fuer input_2. */
-    if (refDetector != nullptr)
-        pl_pitch_detect_prepare(refDetector, sampleRate);
-    if (refTrack != nullptr)
-        pl_reference_track_prepare(refTrack, sampleRate);
-
-    if (monoScratch.size() < (size_t)juce::jmax(samplesPerBlock, 1024))
-        monoScratch.assign((size_t)juce::jmax(samplesPerBlock, 1024), 0.0f);
-    if (refScratch.size() < (size_t)juce::jmax(samplesPerBlock, 1024))
-        refScratch.assign((size_t)juce::jmax(samplesPerBlock, 1024), 0.0f);
-
-    /* S5a/WP-26: Mono-Mix (Dry-Ring/Wet-Gate/Limiter). Latenz kommt aus der
-       zentralen Quelle pl_latency_samples(currentFftSize()) = FRAME + FFT. */
-    if (monoMix != nullptr)
-        pl_mix_prepare(monoMix, sampleRate, tunedChannels,
-                       juce::jmax(samplesPerBlock, 1024),
-                       pl_latency_samples(currentFftSize()));
-
-    if (midiOut != nullptr) {
-        /* Panik vor Neuinitialisierung: der naechste processBlock sendet ein
-           All-Notes-Off + Bend-Reset (direkt, nicht ueber den Delay-Ring). Die
-           Werte selbst setzt der zweite Parameter-Durchlauf weiter unten. */
-        pl_midi_out_request_panic(midiOut);
-        pl_midi_out_reset(midiOut);
-    }
-    if (midiDelay != nullptr)
-        pl_midi_delay_clear(midiDelay);
+    const PL_ParamBlock block = currentParamBlock();
+    pl_instance_prepare(instance, sampleRate, samplesPerBlock,
+                        getTotalNumInputChannels(), getTotalNumOutputChannels(),
+                        &block);
 
     wasPlaying = 0;
     wasBypassed = 0;
 
-    /* Noten-Tracking initialisieren. Die Stummschaltung liegt jetzt in pl_mix
-       (Mono-Pfad) bzw. in der Poly-Engine (Wet-Gate); FREE ist immer offen. */
-    for (int n = 0; n < 128; ++n) {
-        polyKeyDown[n]   = 0;
-        polySustained[n] = 0;
-    }
-    polySounding = 0;
-    polySustainDown = 0;
-
-    /* Resolver-Zustand zuruecksetzen und Bend mit der realen Rate initialisieren
-       - VOR dem zweiten Durchlauf, damit BEND_RANGE nicht von der Init
-       ueberschrieben wird. */
-    if (resolver != nullptr)
-        pl_factor_resolver_reset(resolver);
-    pl_bend_init(&bend, sampleRate);
-
-    /* WP-20 Teil B - zweiter Durchlauf: alle Live-Werte aus dem Deskriptor
-       spiegeln (Resolver, Detektoren, MIDI-Out, Poly, Bend, ...). Idempotent. */
-    applyAllParameters(PL_ParamApplyMode::RESYNC);
-
-    /* P6/Teil A: Poly-Engine (Swap-Layer) vorbereiten. Beide Instanzen werden
-       hier im Message-Thread vollallokiert; die aktive Engine erhaelt die
-       aktuelle FFT-/Oversampling-Konfiguration aus den Parametern. Die
-       Stimmenzahl (maxVoices) wird direkt aus dem Parameter an prepare gereicht. */
-    if (polySwap != nullptr) {
-        polyChannels = tunedChannels;
-        pl_poly_swap_prepare(polySwap, sampleRate, polyChannels, samplesPerBlock,
-                             currentFftSize(), currentOsamp(),
-                             (int)(parameters.getRawParameterValue("maxVoices")->load() + 0.5f));
-        polyPrepared = true;
-    }
-
-    /* pl_poly_swap_prepare() setzt die Engine-Setter zurueck -> Live-Werte erneut
-       anwenden (idempotent), damit Poly-Mix und Ziel-Faktor stimmen. */
-    applyAllParameters(PL_ParamApplyMode::RESYNC);
-    pitch_shifter_refreshParams(hPS);
-
-    /* Mono-Mix nach dem Setzen von dryWet einmal zuruecksetzen: klemmt den
-       geglaetteten Wet-Koeffizienten auf den Zielwert (kein Start-Glide) und
-       leert den Dry-Ring. */
-    if (monoMix != nullptr)
-        pl_mix_reset(monoMix);
-
-    absSample = 0;
-    uiMidiNote.store(-1);
-    uiBend14.store(8192);
-    uiPlayedNote.store(-1);
-    uiEffectiveFactor.store(1.0f);
-    uiActiveVoices.store(0);
-    for (int v = 0; v < PL_MAX_VOICES; ++v) {
-        uiVoiceNote[v].store(-1);
-        uiVoiceState[v].store(PL_VOICE_IDLE);
-    }
-
-    {
-        const int lat = syncLatencyToHost();
-        if (midiDelay != nullptr)
-            pl_midi_delay_set_delay(midiDelay, lat);
-    }
+    syncLatencyToHost();
 }
 
 void PluginProcessor::releaseResources()
 {
-    /* Panik: Noten duerfen nach dem Freigeben nicht haengen bleiben. Da hier
-       kein MidiBuffer zur Verfuegung steht, wird die Anforderung atomar
-       gesetzt; der naechste processBlock (falls noch einer kommt) sendet
-       All-Notes-Off + Bend-Reset. Zusaetzlich wird der Latenz-Ring geleert. */
-    if (midiOut != nullptr)
-        pl_midi_out_request_panic(midiOut);
-    if (midiDelay != nullptr)
-        pl_midi_delay_clear(midiDelay);
+    /* Panik: Noten duerfen nach dem Freigeben nicht haengen bleiben. Der Kern
+       setzt die Anforderung atomar; der naechste processBlock (falls noch einer
+       kommt) sendet All-Notes-Off + Bend-Reset. Zusaetzlich wird der Latenz-Ring
+       geleert. */
+    if (instance != nullptr)
+        pl_instance_release(instance);
 }
 
 bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
@@ -623,555 +251,104 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     for (int ch = totalIn; ch < totalOut; ++ch)
         buffer.clear(ch, 0, nSamples);
 
-    if (hPS == nullptr) {
+    if (instance == nullptr) {
         buffer.clear();
         return;
     }
 
-    /* ---- Panik-Ausloeser: anstehende Anforderung + Flanken von
-       Transport-Stop und Bypass. Nur im Audio-Thread, ohne Allokation. ----- */
-    bool doPanic = false;
-    if (midiOut != nullptr)
-        doPanic = pl_midi_out_take_panic(midiOut) != 0;
-
+    /* ---- Panik-Ausloeser: Flanken von Transport-Stop und Bypass. Der Kern
+       konsumiert die Anforderung im naechsten process() beim Blockanfang. ---- */
     if (auto* ph = getPlayHead()) {
         if (auto pos = ph->getPosition()) {
             const int playing = pos->getIsPlaying() ? 1 : 0;
             if (wasPlaying && !playing)
-                doPanic = true;          /* Transport-Stop -> Noten beenden */
+                pl_instance_request_panic(instance);
             wasPlaying = playing;
         }
     }
     if (auto* bp = getBypassParameter()) {
         const int bypassed = (bp->getValue() > 0.5f) ? 1 : 0;
         if (bypassed && !wasBypassed)
-            doPanic = true;              /* Bypass aktiv -> Noten beenden */
+            pl_instance_request_panic(instance);
         wasBypassed = bypassed;
     }
 
-    const int nCh = juce::jlimit(1, 2, totalIn);
-    if (nCh != tunedChannels) {
-        tunedChannels = nCh;
-        pitch_shifter_setNumChannels(hPS, tunedChannels);
+    /* Block-Snapshot (Uebergangsbruecke WP-30.1: der Kern liest die Werte
+       atomar an denselben Stellen wie zuvor die APVTS-Rohwerte). */
+    const PL_ParamBlock block = currentParamBlock();
+    pl_instance_begin_block(instance, &block);
+
+    /* ---- MIDI-In: juce::MidiMessage -> PL_MidiInEvent --------------------- */
+    PL_MidiInEvent inEvents[PL_INSTANCE_MAX_IN_EVENTS];
+    int nInEvents = 0;
+    const int lastOff = juce::jmax(0, nSamples - 1);
+
+    for (const auto meta : midi) {
+        if (nInEvents >= PL_INSTANCE_MAX_IN_EVENTS)
+            break;
+        const auto msg = meta.getMessage();
+        PL_MidiInEvent ev;
+        ev.sampleOffset = juce::jlimit(0, lastOff, meta.samplePosition);
+        ev.channel = msg.getChannel();
+        ev.note = 0;
+        ev.velocity = 0;
+        ev.value = 0;
+
+        if (msg.isNoteOn()) {
+            ev.type = PL_MIDIIN_NOTE_ON;
+            ev.note = msg.getNoteNumber();
+            ev.velocity = msg.getVelocity();
+        } else if (msg.isNoteOff()) {
+            ev.type = PL_MIDIIN_NOTE_OFF;
+            ev.note = msg.getNoteNumber();
+        } else if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
+            ev.type = PL_MIDIIN_ALL_NOTES_OFF;
+        } else if (msg.isPitchWheel()) {
+            ev.type = PL_MIDIIN_PITCH_BEND;
+            ev.value = msg.getPitchWheelValue();
+        } else if (msg.isSustainPedalOn()) {
+            ev.type = PL_MIDIIN_SUSTAIN;
+            ev.value = 127;
+        } else if (msg.isSustainPedalOff()) {
+            ev.type = PL_MIDIIN_SUSTAIN;
+            ev.value = 0;
+        } else {
+            continue;
+        }
+        inEvents[nInEvents++] = ev;
     }
 
     const int nIn  = juce::jmin(totalIn, buffer.getNumChannels());
     const int nOut = juce::jmin(totalOut, buffer.getNumChannels());
 
-    /* ---- P3 / Dual-Input: Detection input_1, Referenz auf input_2 --------- */
-    if (detector != nullptr && !monoScratch.empty() && !refScratch.empty()) {
-        const int procN = juce::jmin(nSamples, (int)monoScratch.size());
-        const int refN  = juce::jmin(nSamples, (int)refScratch.size());
-        const float* c1 = (nIn > 1) ? buffer.getReadPointer(1) : nullptr;
+    PL_MidiOutEvent outEvents[PL_INSTANCE_MAX_OUT_EVENTS];
+    int nOutEvents = 0;
 
-        /* Belegt-Erkennung input_2 zuerst (Hysterese, allokationsfrei). */
-        const int refActive = (refTrack != nullptr)
-            ? pl_reference_track_update_activity(refTrack, c1, procN) : 0;
-
-        /* Hauptsignal: IMMER ausschliesslich input_1 (Kanal 0). input_2 ist
-           reines Steuersignal (Referenz) und darf weder in die Detection noch
-           (siehe Audio-Pfad) in den Ausgang gelangen. */
-        {
-            const float* c0 = buffer.getReadPointer(0);
-            for (int i = 0; i < procN; ++i)
-                monoScratch[(size_t)i] = c0[i];
-        }
-        (void)refActive;
-
-        PL_PitchResult res;
-        int framePos = procN;
-        const int produced = pl_pitch_detect_process(detector, monoScratch.data(),
-                                                     procN, &res, &framePos);
-
-        /* Zweiter, unabhaengiger Detektor fuer input_2 (Analyse-Parallelpfad). */
-        if (refDetector != nullptr) {
-            if (c1 != nullptr) {
-                for (int i = 0; i < refN; ++i)
-                    refScratch[(size_t)i] = c1[i];
-            } else {
-                for (int i = 0; i < refN; ++i)
-                    refScratch[(size_t)i] = 0.0f;
-            }
-            pl_pitch_detect_process(refDetector, refScratch.data(), refN,
-                                    nullptr, nullptr);
-        }
-
-        /* Referenzfaktor f0(input_2)/f0(input_1) aktualisieren (Hold/Oktavschutz
-           liegt im Tracker). */
-        if (refTrack != nullptr) {
-            const PL_PitchResult* mres = pl_pitch_detect_last(detector);
-            const PL_PitchResult* rres = (refDetector != nullptr)
-                ? pl_pitch_detect_last(refDetector) : nullptr;
-            pl_reference_track_set_f0(refTrack,
-                (mres != nullptr) ? mres->f0Fast : 0.0f,
-                (mres != nullptr) ? mres->voiced : 0,
-                (rres != nullptr) ? rres->f0Fast : 0.0f,
-                (rres != nullptr) ? rres->voiced : 0);
-            if (resolver != nullptr)
-                pl_factor_resolver_setReferenceFactor(resolver,
-                    pl_reference_track_get_factor(refTrack),
-                    pl_reference_track_factor_ever_valid(refTrack));
-
-            /* Diagnose (nur atomare Stores): Belegt-Status, f0, Faktor-Status. */
-            uiRefActive.store(refActive);
-            uiRefValid.store(pl_reference_track_factor_valid(refTrack));
-            uiRefEver.store(pl_reference_track_factor_ever_valid(refTrack));
-            if (rres != nullptr) {
-                uiRefF0.store(rres->f0);
-                uiRefNote.store(rres->midiNote);
-                uiRefCents.store(rres->cents);
-                uiRefVoiced.store(rres->voiced);
-            } else {
-                uiRefF0.store(0.0f);
-                uiRefNote.store(-1);
-                uiRefCents.store(0.0f);
-                uiRefVoiced.store(0);
-            }
-        }
-
-        if (produced) {
-            uiF0.store(res.f0);
-            uiConfidence.store(res.confidence);
-            uiDetectedNote.store(res.midiNote);
-            uiCents.store(res.cents);
-            uiVoiced.store(res.voiced);
-
-            /* P6: letzte gueltige Detection merken (fuer Poly-Referenz). */
-            lastDetF0 = res.f0;
-            lastDetVoiced = res.voiced ? 1 : 0;
-
-            /* P5: erkannte Eingangs-f0 fuer RELATIVE_INPUT bereitstellen. */
-            if (resolver != nullptr)
-                pl_factor_resolver_setDetectedF0(resolver, res.f0,
-                                                res.voiced ? 1 : 0);
-
-            /* ---- P4: MIDI-Erzeugung pro Analyse-Hop --------------------- */
-            if (midiOut != nullptr && !doPanic) {
-                const bool enabled =
-                    parameters.getRawParameterValue("midiOutEnabled")->load() > 0.5f;
-
-                PL_PitchResult mio = res;
-                if (!enabled) {
-                    /* Beim Abschalten laeuft die Hangover-Logik weiter und
-                       beendet eine evtl. aktive Note (kein haengender Ton). */
-                    mio.voiced = 0;
-                    mio.midiNote = -1;
-                }
-
-                PL_MidiEvent evs[8];
-                const float hopDt = pl_pitch_detect_get_hop_seconds(detector);
-                const int cnt = pl_midi_out_process(midiOut, &mio, hopDt, evs, 8);
-
-                if (midiDelay != nullptr) {
-                    const long long emitSample = absSample + framePos;
-                    for (int k = 0; k < cnt; ++k)
-                        pl_midi_delay_push(midiDelay, emitSample, &evs[k]);
-                }
-
-                uiMidiNote.store(pl_midi_out_getActiveNote(midiOut));
-                uiBend14.store(pl_midi_out_getBend14(midiOut));
-            }
-        }
-    }
-
-    /* P6: erkannte Eingangs-f0 an die Poly-Engine geben (Steuerpfad). */
-    if (polySwap != nullptr)
-        pl_poly_swap_set_detected_f0(polySwap, lastDetF0, lastDetVoiced);
-
-    const bool polyMode = isPolyMode() && polySwap != nullptr && polyPrepared;
-
-    /* ---- P5: MIDI-In (monophon), sample-genau ---------------------------- */
-    const bool midiMono = (!polyMode && resolver != nullptr
-                           && pitchSourceMode.load() == PL_SRC_MIDI_MONO);
-    /* REFERENCE: reine Audio-Referenz; MIDI-Noten werden ignoriert und der
-       Ausgang bleibt hoerbar (Gate offen). */
-    const bool refMode = (!polyMode && resolver != nullptr
-                          && pitchSourceMode.load() == PL_SRC_REFERENCE);
-    PL_MidiInEvent inEvents[64];
-    int nInEvents = 0;
-
-    if (!polyMode && midiMono) {
-        const int lastOff = juce::jmax(0, nSamples - 1);
-        for (const auto meta : midi) {
-            const auto msg = meta.getMessage();
-            PL_MidiInEvent ev;
-
-            if (nInEvents >= 64)
-                break;
-
-            ev.sampleOffset = juce::jlimit(0, lastOff, meta.samplePosition);
-            ev.channel = msg.getChannel();
-            ev.note = 0;
-            ev.velocity = 0;
-            ev.value = 0;
-
-            if (msg.isNoteOn()) {
-                ev.type = PL_MIDIIN_NOTE_ON;
-                ev.note = msg.getNoteNumber();
-                ev.velocity = msg.getVelocity();
-            } else if (msg.isNoteOff()) {
-                ev.type = PL_MIDIIN_NOTE_OFF;
-                ev.note = msg.getNoteNumber();
-            } else if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
-                ev.type = PL_MIDIIN_ALL_NOTES_OFF;
-            } else if (msg.isPitchWheel()) {
-                ev.type = PL_MIDIIN_PITCH_BEND;
-                ev.value = msg.getPitchWheelValue();
-            } else if (msg.isSustainPedalOn()) {
-                ev.type = PL_MIDIIN_SUSTAIN;
-                ev.value = 127;
-            } else if (msg.isSustainPedalOff()) {
-                ev.type = PL_MIDIIN_SUSTAIN;
-                ev.value = 0;
-            } else {
-                continue;
-            }
-            inEvents[nInEvents++] = ev;
-        }
-
-        /* Ziel-Faktor gemaess aktuellem Resolver-Zustand setzen
-           (zuzueglich globalem Halbton-Offset pitchSemitones). */
-        pitch_shifter_setPitchShiftFactor(hPS,
-            pl_factor_apply_semitones_offset(
-                pl_factor_resolver_getTargetFactor(resolver),
-                readPitchSemitones(parameters)));
-    }
-
-    if (polyMode) {
-        /* ---- P6: Polyphonie, sample-genau an Event-Offsets aufgeteilt ---- */
-        struct PolyEv { int off; int type; int note; int vel; };
-        PolyEv pev[64];
-        int npev = 0;
-        int polyBend14 = -1;   /* letzter Pitch-Wheel-Wert im Block (-1 = keiner) */
-        const int lastOff = juce::jmax(0, nSamples - 1);
-
-        for (const auto meta : midi) {
-            const auto msg = meta.getMessage();
-            if (npev >= 64)
-                break;
-            if (msg.isNoteOn()) {
-                pev[npev].off = juce::jlimit(0, lastOff, meta.samplePosition);
-                pev[npev].type = 1; pev[npev].note = msg.getNoteNumber();
-                pev[npev].vel = msg.getVelocity(); ++npev;
-            } else if (msg.isNoteOff()) {
-                pev[npev].off = juce::jlimit(0, lastOff, meta.samplePosition);
-                pev[npev].type = 2; pev[npev].note = msg.getNoteNumber();
-                pev[npev].vel = 0; ++npev;
-            } else if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
-                pev[npev].off = juce::jlimit(0, lastOff, meta.samplePosition);
-                pev[npev].type = 3; pev[npev].note = -1;
-                pev[npev].vel = 0; ++npev;
-            } else if (msg.isSustainPedalOn() || msg.isSustainPedalOff()) {
-                pev[npev].off = juce::jlimit(0, lastOff, meta.samplePosition);
-                pev[npev].type = 4; pev[npev].note = -1;
-                pev[npev].vel = msg.isSustainPedalOn() ? 127 : 0; ++npev;
-            } else if (msg.isPitchWheel()) {
-                /* Feature 3: Pitch-Bend wirkt in MIDI_POLY auf alle Stimmen. */
-                polyBend14 = msg.getPitchWheelValue();
-            }
-        }
-
-        /* Feature 3: Bend-Offset (~10 ms geglaettet) auf den globalen
-           Halbton-Offset addieren. Note + Offset werden beim Note-On gemeinsam
-           gesnappt; ein aktiver Bend erzwingt einen Snap der klingenden
-           Stimmen, damit die 80-ms-Glide den Bend nicht verlangsamt. */
-        if (polyBend14 >= 0)
-            pl_bend_set_bend14(&bend, polyBend14);
-        pl_bend_advance(&bend, nSamples);
-        {
-            const float semis = readPitchSemitones(parameters)
-                              + pl_bend_get_semis(&bend);
-            pl_poly_swap_set_pitch_offset_semitones(polySwap, semis);
-            if (pl_bend_is_active(&bend))
-                pl_poly_swap_snap_factors(polySwap);
-        }
-
-        {
-            float* const* data = buffer.getArrayOfWritePointers();
-            /* Ausgangsbreite (Stereo), unabhaengig davon, wie viele Eingaenge
-               tatsaechlich belegt sind -> Spread speist beide Ausgaenge. */
-            const int effCh = juce::jmin(totalOut, polyChannels);
-            float* segIn[2]  = { nullptr, nullptr };
-            float* segOut[2] = { nullptr, nullptr };
-            int pos = 0;
-
-            /* Das Plugin ist MONO-INTERN: audio-seitig wird ausschliesslich
-               input_1 (Kanal 0) verarbeitet. input_2 (Kanal 1) ist reines
-               Steuersignal und darf NIE in den Ausgang gelangen (auch nicht,
-               wenn nur input_2 belegt ist -> Ausgang still). Die Engine
-               dupliziert Kanal 0 auf beide Ausgaenge; bei spread=0 sind beide
-               bit-identisch, bei spread>0 greift das Panning pro Stimme. */
-            const bool monoInput = true;
-
-            /* In-Place vermeiden: Wuerde in[0] == out[0] uebergeben, schriebe
-               die Engine Kanal 0, bevor der Dry-Anteil von Kanal 1 gelesen
-               ist. Die bereits vorallokierte monoScratch-Kopie von input_1
-               dient als GETRENNTER Lesezeiger; segOut zeigt weiterhin auf die
-               Ausgangskanaele. Keine Allokation, keine Aenderung an
-               Segmentierung oder Event-Offsets. */
-            const bool splitIn = ((int)monoScratch.size() >= nSamples);
-            if (splitIn) {
-                for (int i = 0; i < nSamples; ++i)
-                    monoScratch[(size_t)i] = data[0][i];
-            }
-
-            auto processSeg = [&](int len) {
-                if (len <= 0)
-                    return;
-                for (int ch = 0; ch < effCh; ++ch) {
-                    segIn[ch]  = (splitIn && ch == 0)
-                                     ? monoScratch.data() + pos
-                                     : data[ch] + pos;
-                    segOut[ch] = data[ch] + pos;
-                }
-                /* Bei Mono-Eingang Kanal 1 als NULL uebergeben -> Engine
-                   upmixt Kanal 0 (kein separates Stereo-Signal vorhanden). */
-                if (monoInput && effCh > 1)
-                    segIn[1] = nullptr;
-                pl_poly_swap_process(polySwap,
-                    (const float* const*)segIn, segOut, effCh, len);
-            };
-
-            for (int e = 0; e < npev; ++e) {
-                const int off = pev[e].off;
-                if (off > pos) {
-                    processSeg(off - pos);
-                    pos = off;
-                }
-                if (pev[e].type == 1) {
-                    const int n = pev[e].note;
-                    if (n >= 0 && n < 128 && !polyKeyDown[n]) {
-                        polyKeyDown[n] = 1;
-                        if (polySustained[n])
-                            polySustained[n] = 0;  /* bereits klingend, kein +1 */
-                        else
-                            polySounding++;
-                    }
-                    pl_poly_swap_note_on(polySwap, n, pev[e].vel);
-                } else if (pev[e].type == 2) {
-                    const int n = pev[e].note;
-                    if (n >= 0 && n < 128) {
-                        if (polySustainDown) {
-                            /* Pedal gehalten: Note bleibt klingend. */
-                            if (polyKeyDown[n]) {
-                                polyKeyDown[n] = 0;
-                                polySustained[n] = 1;
-                            }
-                        } else {
-                            if (polyKeyDown[n]) {
-                                polyKeyDown[n] = 0;
-                                polySounding--;
-                            } else if (polySustained[n]) {
-                                polySustained[n] = 0;
-                                polySounding--;
-                            }
-                            pl_poly_swap_note_off(polySwap, n);
-                        }
-                    }
-                } else if (pev[e].type == 4) {
-                    const int on = (pev[e].vel >= 64) ? 1 : 0;
-                    if (polySustainDown && !on) {
-                        /* Pedal geloest: gehaltene Noten jetzt freigeben. */
-                        for (int n = 0; n < 128; ++n) {
-                            if (polySustained[n]) {
-                                polySustained[n] = 0;
-                                if (polySounding > 0)
-                                    polySounding--;
-                                pl_poly_swap_note_off(polySwap, n);
-                            }
-                        }
-                    }
-                    polySustainDown = on;
-                } else {
-                    pl_poly_swap_all_notes_off(polySwap);
-                    /* Feature 3: All-Notes-Off setzt den Bend auf die Mitte
-                       zurueck (weiches Auslaufen ueber die Bend-Glaettung). */
-                    pl_bend_reset(&bend);
-                    for (int n = 0; n < 128; ++n) {
-                        polyKeyDown[n] = 0;
-                        polySustained[n] = 0;
-                    }
-                    polySounding = 0;
-                }
-            }
-            if (pos < nSamples)
-                processSeg(nSamples - pos);
-
-            /* Nicht von der Engine bediente Kanaele leeren. */
-            for (int ch = effCh; ch < totalOut; ++ch)
-                buffer.clear(ch, 0, nSamples);
-        }
-    }
-    else
-    {
-        /* ---- Audio-Pfad (Mono, unveraendert) ----------------------------
-           Ohne MIDI-Events bleibt es der unveraenderte Einzelaufruf
-           (bit-identisch zu P2). Nur bei aktiven Noten-Events im MIDI_MONO-
-           Modus wird der Block an den Event-Offsets aufgeteilt. */
-        float* const* data = buffer.getArrayOfWritePointers();
-
-        /* MONO-INTERN: nur input_1 (Kanal 0) wird verarbeitet und auf ALLE
-           Ausgangskanaele geschrieben (Eingangs-Duplikation). input_2 wird
-           nie verarbeitet -> nie hoerbar; bei nur belegtem input_2 ist der
-           Ausgang still. Beide Ausgaenge sind (bei gleichem Signal) identisch. */
-        const int nSeg = juce::jmax(nIn, nOut);
-        float* segIn[2]  = { nullptr, nullptr };
-        float* segOut[2] = { nullptr, nullptr };
-
-        /* S5a/WP-26: Wet-Gate-Ziel aus dem Block-Snapshot. FREE immer offen,
-           REFERENCE = voiced (Detektion von input_1), MIDI_MONO = gehaltene
-           Note (inkl. Sustain, siehe Resolver). Kein String-Lookup. */
-        auto monoGate = [&]() -> int {
-            const int src = pitchSourceMode.load();
-            int noteHeld = 0;
-            if (src == PL_SRC_MIDI_MONO)
-                noteHeld = (resolver != nullptr
-                            && pl_factor_resolver_getActiveNote(resolver) >= 0)
-                               ? 1 : 0;
-            return pl_mix_gate_target(src, lastDetVoiced, noteHeld);
-        };
-
-        auto runSeg = [&](int pos, int len) {
-            if (len <= 0 || data[0] == nullptr)
-                return;
-            for (int ch = 0; ch < nSeg; ++ch) {
-                segIn[ch]  = data[0] + pos;   /* nur input_1 */
-                segOut[ch] = data[ch] + pos;
-            }
-            /* Codec verarbeitet wie bisher (in-place auf Kanal 0) in den
-               Ausgang = Wet-Scratch. */
-            pitch_shifter_process(hPS,
-                (const float* const*)segIn, segOut, nSeg, nOut, len);
-
-            /* Danach Dry/Wet-Mischung pro Sample. Dry-Quelle ist das
-               EINGANGSSIGNAL aus monoScratch (Kopie von input_1 VOR dem Codec),
-               nicht der Codec-Ausgang. Das Gate wirkt ausschliesslich auf den
-               Wet-Anteil; der Dry-Anteil kommt latenzausgeglichen 1:1 durch. */
-            if (monoMix != nullptr
-                && (int)monoScratch.size() >= pos + len) {
-                const int gateOpen = monoGate();
-                const float* dry = monoScratch.data();
-                for (int i = 0; i < len; ++i) {
-                    const int s = pos + i;
-                    pl_mix_tick(monoMix, gateOpen);
-                    pl_mix_push(monoMix, dry[s]);   /* Dry VOR der Ausgabe */
-                    for (int ch = 0; ch < totalOut; ++ch)
-                        if (data[ch] != nullptr)
-                            data[ch][s] = pl_mix_mix_ch(monoMix, ch, data[ch][s]);
-                }
-            }
-        };
-
-        /* Kombinierter Ziel-Faktor im Monopfad: Noten-Faktor aus dem Resolver
-           (ohne Bend) + globaler Halbton-Offset pitchSemitones + geglaetteter
-           Bend-Offset. */
-        auto monoFactor = [&]() {
-            const float semis = readPitchSemitones(parameters)
-                              + pl_bend_get_semis(&bend);
-            return pl_factor_apply_semitones_offset(
-                       pl_factor_resolver_getTargetFactor(resolver), semis);
-        };
-
-        if (midiMono && nInEvents > 0) {
-            int pos = 0;
-
-            for (int e = 0; e < nInEvents; ++e) {
-                const int off = juce::jlimit(0, juce::jmax(0, nSamples - 1),
-                                             inEvents[e].sampleOffset);
-                if (off > pos) {
-                    /* Bend waehrend des Segments fortschreiben. */
-                    pl_bend_advance(&bend, off - pos);
-                    runSeg(pos, off - pos);
-                    pos = off;
-                }
-                const int etype = inEvents[e].type;
-                pl_factor_resolver_handleEvent(resolver, &inEvents[e]);
-                if (etype == PL_MIDIIN_PITCH_BEND)
-                    pl_bend_set_bend14(&bend, inEvents[e].value);
-                else if (etype == PL_MIDIIN_NOTE_OFF
-                         || etype == PL_MIDIIN_ALL_NOTES_OFF)
-                    pl_bend_reset(&bend);   /* Feature 3: Bend-Offset -> 0 */
-
-                /* Note-On = sofortiger Snap (wie MIDI_POLY). Ein aktiver Bend
-                   wird ebenfalls gesnappt, weil PL_Bend ihn bereits mit 10 ms
-                   glaettet (keine zusaetzliche 80-ms-Glide). Sonst Glide. */
-                if (etype == PL_MIDIIN_NOTE_ON || pl_bend_is_active(&bend))
-                    pitch_shifter_resetPitchShiftFactor(hPS, monoFactor());
-                else
-                    pitch_shifter_setPitchShiftFactor(hPS, monoFactor());
-            }
-
-            if (pos < nSamples) {
-                pl_bend_advance(&bend, nSamples - pos);
-                if (pl_bend_is_active(&bend))
-                    pitch_shifter_resetPitchShiftFactor(hPS, monoFactor());
-                runSeg(pos, nSamples - pos);
-            }
-        } else {
-            if (midiMono) {
-                /* Auch ohne Events muss ein laufender Bend weitergeglaettet
-                   werden (z. B. gehaltene Note + Bend). */
-                pl_bend_advance(&bend, nSamples);
-                if (pl_bend_is_active(&bend))
-                    pitch_shifter_resetPitchShiftFactor(hPS, monoFactor());
-            }
-
-            /* REFERENCE: faktor pro Block aus der Audio-Referenz nachfuehren.
-               Der erste gueltige Wert nach einem Wechsel wird gesnappt
-               (Start-Snap), danach laeuft die normale Engine-Glättung. */
-            if (refMode) {
-                const float f = monoFactor();
-                if (refSnapPending.load() != 0
-                    && pl_reference_track_factor_valid(refTrack)) {
-                    pitch_shifter_resetPitchShiftFactor(hPS, f);
-                    refSnapPending.store(0);
-                } else {
-                    pitch_shifter_setPitchShiftFactor(hPS, f);
-                }
-            }
-            runSeg(0, nSamples);
-        }
-    }
-
-    /* ---- S5b/WP-26: kein gemeinsamer Gate-/Ausgangsblock mehr -----------
-       Die Mischung liegt jetzt in allen vier Modi in pl_mix: im Mono-Pfad im
-       Prozessor (Codec + pl_mix), im Poly-Pfad direkt in der Poly-Engine
-       (pl_poly_engine_process -> PL_Mix). Das Wet-Gate wird dort aus dem
-       Notenzustand des Voice-Pools abgeleitet (offen, solange eine Note
-       klingt/gehalten wird); der Dry-Anteil wird nie gemutet. Ein zusaetzlicher
-       Gate-Block auf den Poly-Ausgang wuerde das Ergebnis doppelt daempfen und
-       ist daher entfernt. */
+    pl_instance_process(instance,
+                        buffer.getArrayOfReadPointers(),
+                        buffer.getArrayOfWritePointers(),
+                        nIn, nOut, nSamples,
+                        inEvents, nInEvents,
+                        outEvents, PL_INSTANCE_MAX_OUT_EVENTS, &nOutEvents);
 
     /* Eingehendes MIDI wird konsumiert und NICHT durchgeschleift: das
        verhindert eine MIDI-Rueckkopplungsschleife im Host (der MIDI-Out
        speist sich ausschliesslich aus der Eingangs-Detection). */
     midi.clear();
 
-    /* P5/P6: UI-Anzeige. */
-    if (resolver != nullptr)
-        uiPlayedNote.store(midiMono ? pl_factor_resolver_getActiveNote(resolver) : -1);
-    if (polyMode) {
-        uiEffectiveFactor.store(1.0f);
-        uiActiveVoices.store(pl_poly_swap_active_voices(polySwap));
-        for (int v = 0; v < PL_MAX_VOICES; ++v) {
-            uiVoiceNote[v].store(pl_poly_swap_voice_note(polySwap, v));
-            uiVoiceState[v].store(pl_poly_swap_voice_state(polySwap, v));
-        }
-        uiPlayedNote.store(-1);
-    } else {
-        uiEffectiveFactor.store(pitch_shifter_getSmoothedPitchShiftFactor(hPS));
-    }
-
-    /* ---- P4: Latenz-kompensierte MIDI-Events in den Host-Puffer ---------- */
-    /* Wandelt ein PL_MidiEvent in eine juce::MidiMessage und haengt sie ein.
-       Note-On mit Velocity 0 gilt als Note-Off (MIDI-Konvention). */
-    auto addPlEvent = [&](const PL_MidiEvent& e, int offset) {
-        const int etype = pl_midi_event_effective_type(&e);
+    /* ---- PL_MidiOutEvent -> juce::MidiMessage ---------------------------- */
+    for (int k = 0; k < nOutEvents; ++k) {
+        const PL_MidiEvent& e = outEvents[k].event;
+        /* MIDI-Konvention: Note-On mit Velocity 0 gilt als Note-Off. Reine
+           Abbildung im Adapter, damit hier keine Modulaufrufe verbleiben. */
+        int etype = e.type;
+        if (etype == PL_MIDI_NOTE_ON && e.velocity == 0)
+            etype = PL_MIDI_NOTE_OFF;
         juce::MidiMessage msg;
         switch (etype) {
             case PL_MIDI_NOTE_ON:
                 msg = juce::MidiMessage::noteOn(e.channel, e.note,
-                                                (juce::uint8)e.velocity);
+                                                (juce::uint8) e.velocity);
                 break;
             case PL_MIDI_NOTE_OFF:
                 msg = juce::MidiMessage::noteOff(e.channel, e.note);
@@ -1186,78 +363,32 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 msg = juce::MidiMessage::allSoundOff(e.channel);
                 break;
             default:
-                return;
+                continue;
         }
-        midi.addEvent(msg, juce::jlimit(0, juce::jmax(0, nSamples - 1), offset));
-    };
-
-    /* Panik ZUERST und direkt (Offset 0), nicht ueber den Delay-Ring:
-       All-Notes-Off + All-Sound-Off + Bend-Reset wirken sofort. Der Ring wird
-       anschliessend von ausstehenden Note-Ons befreit (Note-Offs bleiben). */
-    if (doPanic && midiOut != nullptr) {
-        PL_MidiEvent pev[8];
-        const int np = pl_midi_out_panic(midiOut, pev, 8);
-        if (midiDelay != nullptr)
-            pl_midi_delay_reset(midiDelay);
-        for (int k = 0; k < np; ++k)
-            addPlEvent(pev[k], 0);
-        uiMidiNote.store(-1);
-        uiBend14.store(8192);
+        midi.addEvent(msg, juce::jlimit(0, juce::jmax(0, nSamples - 1),
+                                        outEvents[k].sampleOffset));
     }
-
-    if (midiDelay != nullptr) {
-        PL_MidiEvent outEvs[64];
-        int offsets[64];
-        const int nEv = pl_midi_delay_pop(midiDelay, absSample, nSamples,
-                                          outEvs, offsets, 64);
-        for (int k = 0; k < nEv; ++k)
-            addPlEvent(outEvs[k], offsets[k]);
-    }
-
-    absSample += nSamples;
 }
 
 void PluginProcessor::pushParametersToEngine()
 {
-    if (hPS == nullptr)
+    if (instance == nullptr)
         return;
 
-    /* WP-20 Teil B: alle Werte aus dem Deskriptor spiegeln (ohne Reconfigure).
-       Deckt die frueheren Einzel-Setter fuer Engine, Poly, Resolver, MIDI-Out
-       und Velocity in einem Durchlauf ab. */
-    applyAllParameters(PL_ParamApplyMode::RESYNC);
-
-    /* Poly-Engine nach State-Restore einmalig auf die Zielkonfiguration bringen
-       (State kann FFT/Oversampling geaendert haben). Kein Reconfigure pro
-       Parameter - das ist der LIVE-Pfad in applyParameter(). */
-    if (polySwap != nullptr)
-        requestPolyReconfigure();
-
-    pitch_shifter_refreshParams(hPS);
+    /* State-Restore: alle Werte spiegeln (RESYNC), Poly-Engine auf die
+       Zielkonfiguration bringen. */
+    const PL_ParamBlock block = currentParamBlock();
+    pl_instance_resync(instance, &block);
 }
 
 int PluginProcessor::syncLatencyToHost()
 {
-    if (hPS == nullptr)
+    if (instance == nullptr)
         return getLatencySamples();
 
-    /* Latenz des jeweils AKTIVEN Pfads. Beide Quellen beziehen ihre Formel aus
-       pl_latency_samples() (PL_LATENCY_FRAME + FFT):
-         Poly = pl_poly_swap_get_latency() -> aktivierte (nicht gewuenschte) FFT;
-         Mono = pl_latency_samples(aktive Codec-FFT) -> erst nach dem Swap.
-       Genau diese Stelle meldet die Latenz an den Host (einzige
-       setLatencySamples-Stelle) und speist pl_midi_delay. Damit kompensiert der
-       Host exakt und die Meldung folgt der tatsaechlichen Aktivierung. */
-    int latency;
-    if (isPolyMode() && polySwap != nullptr) {
-        latency = pl_poly_swap_get_latency(polySwap);
-    } else {
-        const int activeFft = pitch_shifter_getActiveFFTSize(hPS);
-        latency = (activeFft > 0)
-            ? pl_latency_samples(activeFft)
-            : pitch_shifter_getProcessingDelay(hPS);
-    }
-    uiLatency.store(latency);
+    /* Der Kern berechnet und speichert die Latenz; dies ist die EINZIGE
+       setLatencySamples-Stelle im gesamten Plugin. */
+    const int latency = pl_instance_latency(instance);
     if (latency != getLatencySamples()) {
         setLatencySamples(latency);
         updateHostDisplay(juce::AudioProcessor::ChangeDetails().withLatencyChanged(true));
@@ -1267,46 +398,15 @@ int PluginProcessor::syncLatencyToHost()
 
 void PluginProcessor::timerCallback()
 {
-    if (hPS == nullptr)
+    if (instance == nullptr)
         return;
 
-    /* Codec-Re-Init nur im NICHT-Poly-Modus: im Poly-Betrieb ist der Codec
-       unbenutzt; ein Re-Init dort waere unnoetige Message-Thread-Last und
-       wuerde bei jedem FFT-Parameter einen unbenutzten Build ausloesen. */
-    if (!isPolyMode())
-        pitch_shifter_initCodec(hPS);
+    /* Message-Thread: Codec-Re-Init, Poly-GC, Latenz-Neuberechnung und
+       MIDI-Delay-Abgleich laufen im Kern. */
+    pl_instance_service(instance);
 
-    /* Poly: ausgemusterte Instanz freigeben und aufgeschobenen Build
-       ausfuehren (alles Message-Thread, nie im Audio-Pfad). Der Build und die
-       Latenz-Aktivierung selbst erfolgen im Audio-Thread (Priming-Ende). */
-    if (polySwap != nullptr)
-        pl_poly_swap_collect_garbage(polySwap);
-
-    /* Mono-Dry-Tap ERST nach dem tatsaechlichen Codec-Swap nachziehen: die
-       aktive Codec-FFT wechselt im Audio-Pfad am Ende des Codec-Crossfades;
-       erst dann darf die Dry-Latenz folgen (sonst Kammfilter Dry<->Wet). */
-    if (!isPolyMode()) {
-        const int activeFft = pitch_shifter_getActiveFFTSize(hPS);
-        if (activeFft > 0 && activeFft != monoCodecActiveFft) {
-            monoCodecActiveFft = activeFft;
-            if (monoMix != nullptr)
-                pl_mix_set_latency(monoMix, pl_latency_samples(activeFft));
-        }
-    }
-
-    const int lat = syncLatencyToHost();
-
-    /* MIDI-Latenzausgleich an die gemeldete Latenz nachziehen (nur bei
-       Aenderung; die Neuplanung ausstehender Events erfolgt im Audio-Thread). */
-    if (midiDelay != nullptr) {
-        if (lat != pl_midi_delay_get_delay(midiDelay)) {
-            pl_midi_delay_set_delay(midiDelay, lat);
-            /* Latenzaenderung (FFT-/Oversampling-Wechsel): Panik, damit keine
-               Note haengen bleibt. Wird im Audio-Thread ausgewertet. */
-            if (midiOut != nullptr)
-                pl_midi_out_request_panic(midiOut);
-        }
-    }
+    /* Latenz an den Host melden (einzige Stelle). */
+    syncLatencyToHost();
 }
 
 juce::AudioProcessorEditor* PluginProcessor::createEditor()
@@ -1378,8 +478,8 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
     parameters.replaceState(juce::ValueTree::fromXml(*xml));
 
     /* Preset-/State-Laden: Noten koennen haengen bleiben -> Panik anfordern. */
-    if (midiOut != nullptr)
-        pl_midi_out_request_panic(midiOut);
+    if (instance != nullptr)
+        pl_instance_request_panic(instance);
 
     pushParametersToEngine();
 }

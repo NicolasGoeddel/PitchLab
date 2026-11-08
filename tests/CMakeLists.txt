@@ -576,6 +576,16 @@ pl_add_rt_guard(pl_mono_chain_test)
 add_test(NAME mono_chain COMMAND pl_mono_chain_test)
 
 # ---------------------------------------------------------------------------
+# WP-30.1: Host-neutrale Instanz (pl_instance). Lifecycle, Aliasing, Panik,
+# RT-Guard, Blockgroessen-Determinismus und Bit-Gleichheit gegen die heutige
+# direkte Modulkette. ctest `instance` (Label core).
+# ---------------------------------------------------------------------------
+add_executable(pl_instance_test instance_test.c)
+target_link_libraries(pl_instance_test PRIVATE pl_instance m)
+pl_add_rt_guard(pl_instance_test)
+add_test(NAME instance COMMAND pl_instance_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-

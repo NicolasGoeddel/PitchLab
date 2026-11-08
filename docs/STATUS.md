@@ -2609,3 +2609,75 @@ zurückgesetzt ⇒ alle PASS.
 - `ctest -L core` (34/34), `scripts/ci.sh --fast` grün.
 - ASan/UBSan für `poly_reinit`, `poly`, `mixer`, `mix`, `mono_chain`,
   `reconfigure_load`: ohne Befund, keine Leaks.
+
+---
+
+## Meilenstein M3 — `pl_instance` extrahieren (WP-30.1 von 4)  🚧
+
+**Datum:** 2026-11-08 · **Status:** 🚧 (30.1 von 4; reine Verschiebung, kein
+Verhaltensunterschied)
+
+### Artefakte
+- `src/core/pl_instance.h` / `src/core/pl_instance.c` — host-neutrales C11-Modul
+  mit der Orchestrierung aus `PluginProcessor.cpp` (Parameter-Anwendung,
+  Moduslogik, Detection/MIDI, Mono-/Poly-Audiopfad, Latenz, Service).
+- `tests/instance_test.c` — ctest `instance` (Label `core`).
+
+### In den Kern gewandert (1:1)
+- `applyParameter`, `applyParameterFromParams`, `applyAllParameters`,
+  `applyPitchSourceTarget`, `currentFftSize`/`currentOsamp`,
+  `requestPolyReconfigure`, `prepareToPlay`, `releaseResources`,
+  `processBlock` sowie `pushParametersToEngine`, `syncLatencyToHost` und
+  `timerCallback`.
+- **Drei RESYNC-Durchläufe in `pl_instance_prepare` unverändert in Reihenfolge
+  und Semantik**: (1) FFT/Oversampling/Quelle/Semitones/Glide **vor**
+  `initCodec`; (2) `applyAllParameters` **nach** der Codec-Init; (3)
+  `applyAllParameters` **nach** `pl_poly_swap_prepare`, danach
+  `refreshParams`.
+- **Übergangsbrücke (WP-30.1):** interne `_Atomic`-Parameterwerte, gespeist aus
+  `set_param` und `begin_block`; `process` liest `pitchSource`,
+  `pitchSemitones`, `midiOutEnabled`, FFT/Oversampling und `maxVoices` an
+  denselben Stellen wie zuvor. `PL_ParamBlock` wird bereits vollständig
+  befüllt und in `begin_block` gespeichert, ist aber noch **nicht** alleiniger
+  Lesepfad (das folgt mit WP-30.2).
+
+### Adapter
+- `PluginProcessor` hält statt der Modul-Member nur noch `PL_Instance* instance`.
+- `prepareToPlay` → `pl_instance_prepare`; `processBlock` → Übersetzer
+  (Buffer, `ScopedNoDenormals`, `juce::MidiMessage` ↔
+  `PL_MidiInEvent`/`PL_MidiOutEvent`, `begin_block`, `process`, `midi.clear()`);
+  `timerCallback` → `pl_instance_service` + Latenzreport; `releaseResources` →
+  `pl_instance_release`; `setStateInformation`-Resync → `pl_instance_resync`;
+  alle UI-Getter → `pl_instance_get_ui`.
+- Transport-Stop/Bypass-Flanken werden im Adapter erkannt und als
+  `pl_instance_request_panic` an den Kern gereicht.
+- Latenz: der Kern berechnet und speichert; der Adapter bleibt die **einzige**
+  `setLatencySamples`-Stelle.
+- `PluginProcessor.cpp`: **1390 → 490 Zeilen**. `grep` nach
+  `pitch_shifter_|pl_poly_swap_|pl_pitch_detect_|pl_reference_track_|
+  pl_factor_resolver_|pl_midi_|pl_mix_|pl_bend_` liefert **keine Treffer**.
+- `PL_WITH_JUCE=OFF` baut (`pl_instance` in `pl_core`); `core_include_hygiene`
+  erfasst `src/core/pl_instance.c` unverändert.
+
+### Tests (`instance`)
+- **I1** Lifecycle: create/prepare/release/prepare/destroy, mehrfaches Prepare.
+- **I9** Aliasing: `in[0]==out[0]` vs. getrennte Puffer bit-identisch (Mono+Poly).
+- **I11** Panik: 3 Events (All-Notes-Off, All-Sound-Off, Bend-Reset 8192) @0.
+- **I12** RT-Guard: `begin_block`/`process`/`set_param` 0 Verstöße.
+- **I13** Blockgrößen 1/64/512/1024: Bit-Hash `74f0840537c692ce` identisch.
+- **EQ** `pl_instance` vs. direkte Modulkette (FFT 1024): bit-identisch
+  (`fd73bf190c243ff3` beidseitig, Toleranz 0).
+
+### Prüfschärfe
+Ersten RESYNC-Durchlauf temporär **nach** `initCodec` verschoben ⇒ **EQ FAIL**
+(6cd80748… vs. fd73bf19…, Exitcode 1); zurückgesetzt ⇒ alle PASS.
+
+### Verifikation
+- `make`, `make debug`, `make test`: grün, **35/35** ctest (≈16 s).
+- `ab_null` bit-identisch (Faktor 0.5/1.0/1.7/2.0: 0 unterschiedliche Samples,
+  max|A-B|=0); `latency_matrix`, `offline_render`, `params_contract`
+  unverändert (`git status -- tests/baseline/` leer).
+- `ctest -L core` (35/35), `scripts/ci.sh --fast` grün, `build-core` mit
+  `-DPL_WITH_JUCE=OFF` baut.
+- ASan/UBSan für `instance` und `lifecycle`: ohne Befund, keine Leaks;
+  RT-Guard für `instance` aktiv und 0 Verstöße.
