@@ -71,10 +71,6 @@ public:
     int   getDetectedVoiced()  const { return uiSnapshot().voiced; }
     int   getMidiActiveNote()  const { return uiSnapshot().midiNote; }
     int   getMidiBend14()      const { return uiSnapshot().bend14; }
-    int   getReportedLatency() const
-    {
-        return (instance != nullptr) ? pl_instance_latency(instance) : 0;
-    }
     /* P5: gespielte Note (-1 = keine) und aktuell wirksamer (geglaetteter) Faktor. */
     int   getPlayedNote()      const { return uiSnapshot().playedNote; }
     float getEffectiveFactor() const { return uiSnapshot().effectiveFactor; }
@@ -82,11 +78,9 @@ public:
     /* Dual-Input-Diagnose (nur atomare Reads): input_2 (Ref) und Modusstatus. */
     float getRefF0()      const { return uiSnapshot().refF0; }
     int   getRefNote()    const { return uiSnapshot().refNote; }
-    float getRefCents()   const { return uiSnapshot().refCents; }
     int   getRefActive()  const { return uiSnapshot().refActive; }   /* belegt */
     int   getRefVoiced()  const { return uiSnapshot().refVoiced; }   /* f0 gueltig */
     int   getRefValid()   const { return uiSnapshot().refValid; }    /* Faktor aktiv */
-    int   getRefEver()    const { return uiSnapshot().refEver; }
 
     /* P6: Poly-Stimmen-Anzeige (nur atomare Reads). */
     int   getActiveVoices()     const { return uiSnapshot().activeVoices; }
@@ -104,8 +98,7 @@ public:
 
 private:
     void parameterChanged(const juce::String& parameterID, float newValue) override;
-    void pushParametersToEngine();
-    int  syncLatencyToHost();
+    void syncLatencyToHost();
     void timerCallback() override;
 
     /* Vollstaendiger Parameter-Snapshot aus dem APVTS (nur Message-Thread:

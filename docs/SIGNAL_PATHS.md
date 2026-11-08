@@ -1,6 +1,6 @@
 # PitchLab — Signalpfade und Parameter-Wirkstellen
 
-**Stand nach WP-27; dieses Dokument ist _nicht_ generiert und muss bei
+**Stand nach WP-30; dieses Dokument ist _nicht_ generiert und muss bei
 Routing-Änderungen manuell gepflegt werden (Generierung ist WP-51).**
 
 **Zweck:** Dieses Dokument zeigt auf einen Blick, welches Signal wohin fließt
@@ -8,6 +8,14 @@ und **wo** die einzelnen Einstellungen wirken — getrennt nach Betriebsmodus.
 Seit WP-26 läuft in **allen vier Modi** dieselbe Mischstufe `PL_Mix`
 (`out = dry·(1−w) + wet·gate·w`): der **Wet-Zweig** wird gegated, der
 **Dry-Zweig** ist latenzkompensiert und wird **nie gemutet**.
+
+Seit WP-30 ist die **Orchestrierung** (Modus-Dispatch, Gate-Ziel,
+Dry/Wet-Verteilung, Latenz, Reconfiguration) host-neutral in
+[`src/core/pl_instance.c`](../src/core/pl_instance.c) gebündelt; der
+JUCE-Adapter in [`src/PluginProcessor.cpp`](../src/PluginProcessor.cpp) übersetzt
+nur noch Host-Buffer, MIDI und den Parameterblock. Die folgenden Diagramme
+beschreiben **denselben Signalfluss** wie zuvor — nur die Zuständigkeit ist
+verschoben.
 
 ---
 

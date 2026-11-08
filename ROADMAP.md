@@ -193,11 +193,12 @@ Mess-Harness ohne Priming-Ausreißer. — **erfüllt ⇒ ✅️**.
 
 ### M3 — `pl_instance` und RT-Härtung
 
-#### WP-30 — `pl_instance` extrahieren  🚧 (30.3 von 4)
+#### WP-30 — `pl_instance` extrahieren  ✅️
 `Bezug:` F1, F6, F7, F11 · `Abhängig:` WP-20, WP-21 · `Risiko:` hoch · `Live:` hoch
 **Ziel:** `processBlock` wird ein dünner Adapter; die Orchestrierung wird host-neutral und testbar.
 `Stand:` 30.1 (reine Verschiebung), 30.2 (`PL_ParamBlock` als alleiniger
-Lesepfad im Audio-Thread) und 30.3 (Service-/Latenz-Hoheit) abgeschlossen.
+Lesepfad im Audio-Thread), 30.3 (Service-/Latenz-Hoheit) und 30.4 (Adapter auf
+482 Zeilen ausgedünnt, Doku-Abschluss) abgeschlossen.
 `pl_instance_service()` ist die einzige Stelle für Codec-Re-Init (nur außerhalb
 Poly), Poly-GC/Build (höchstens ein Build pro Aufruf), Dry-Tap-Update nach
 echtem Codec-Swap, Latenzberechnung, MIDI-Delay-Abgleich und Panik.
@@ -205,12 +206,11 @@ echtem Codec-Swap, Latenzberechnung, MIDI-Delay-Abgleich und Panik.
 (Mono: aktive Codec-FFT, Poly: aktive Swap-FFT); der Adapter ruft im
 `timerCallback` nur noch `service()` und meldet die Latenz. Der Kern rendert
 headless end-to-end (neue Instanz-Golden `instance_render`).
-Offen: 30.4 (CLI-Harness).
 - `create/destroy/prepare/process/service/latency` gemäß Review §4; `processBlock` ruft nur noch diese API.
 - Moduslogik, MIDI-Split, Gate, Carrier, MIDI-Out-Delay und Bend 1:1 überführen, keine Verhaltensänderung.
 - Parameterzugriff ausschließlich über den Deskriptor-Snapshot; APVTS nur noch im JUCE-Adapter.
 - `PL_AnalysisFrame` statt `lastDetF0`/`lastDetVoiced`; Detektor-Konfiguration zentral aus `pl_params`.
-- Host-neutraler CLI-Harness `tools/pl_cli` für Offline-Render und Event-Injection.
+- Host-neutraler CLI-Harness `tools/pl_cli` für Offline-Render und Event-Injection — **zurückgestellt** (siehe Backlog §6), um WP-30.3 nicht zu sprengen.
 **Gate:** A/B-Null bit-identisch; R1/B1–B5, Gate- und Bend-Tests laufen zusätzlich gegen `pl_instance` mit Blockgrößen 1/64/512/1024; CLI-Ausgabe deterministisch.
 
 #### WP-31 — Zustandsschema und Migration
@@ -435,6 +435,7 @@ float pl_transition_mix(PL_Transition* t, float oldSample, float newSample);
 
 ## 6. Backlog/Später
 
+- **`tools/pl_cli`:** host-neutraler Offline-/Event-Harness für `pl_instance` — WAV-/Roh-Float-I/O plus Event-Injection; im Zuge von WP-30.3 bewusst ausgelassen, um den Schritt nicht zu sprengen.
 - **F13 Event-Truncation:** Zähler und Diagnose für verworfene MIDI-/Poly-Events, optional Chunk-Verarbeitung; WP-34 bereitet das Drop-Verhalten vor.
 - **F14 Kanalwechsel:** Mit WP-33 als Request modelliert; offen bleibt die Host-Matrix für Mono/Stereo-Wechsel als Release-Test.
 - **F15 Routing-Automation:** Produktentscheidung, ob Routing-Bits automatisierbar werden oder nur über Szenen/Makros bedient werden.
@@ -472,7 +473,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-26 | Verdrahtung `pl_mix` | ✅️ | F6, F4 |
 | WP-27 | Doku- und CI-Abschluss | ✅️ | AGENTS |
 | WP-28 | Reconfigure-Zustand (Deterministik + RT-Last) | ✅️ | F6, AGENTS |
-| WP-30 | `pl_instance` extrahieren | 🚧 (30.3 von 4) | F1, F6, F7, F11 |
+| WP-30 | `pl_instance` extrahieren | ✅️ | F1, F6, F7, F11 |
 | WP-31 | Zustandsschema und Migration | ⬜ | F1 |
 | WP-32 | Block-Snapshot und Atomik | ⬜ | F5, F6 |
 | WP-33 | Reconfig-Queue und Latenz-Hoheit | ⬜ | F4, F14, F12 |

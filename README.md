@@ -5,6 +5,17 @@ Pitch-Shift-Engine (FFT-Phasen-Vocoder, Bernsee/SMB-Vorlage) als schlankes
 1–2-Kanal-Plugin bereitstellt. Es ist der Regressions- und Ausgangspunkt für
 die spätere Standalone-Version (siehe `../docs/standalone_pitch_plugin_spec.md`).
 
+## Schichtung
+
+Der klangliche Kern ist host-neutral und in reinem C11 gehalten
+(`src/dsp`, `src/analysis`, `src/midi`, `src/core/pl_params.c` und
+`src/core/pl_instance.c`); er lässt sich ohne JUCE bauen und testen
+(`-DPL_WITH_JUCE=OFF`). JUCE ist ausschließlich **Adapter**: `PluginProcessor`
+übersetzt Host-Buffer, MIDI und Parameterblöcke an die `pl_instance`-API, und
+der Editor rendert die UI. Die gesamte Orchestrierung (Modus-Dispatch,
+Gate-Ziel, Dry/Wet-Verteilung, Latenz, Reconfiguration) liegt in
+`src/core/pl_instance.c`.
+
 **Version:** 0.12.0 (Release Candidate — über 1.0.0 entscheidet der Hörtest des
 Nutzers; siehe [`docs/RELEASE.md`](docs/RELEASE.md))
 **Stand:** P0–P8 + Verhaltenskorrekturen (Attack-Snap, Stummschaltung,

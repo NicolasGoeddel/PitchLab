@@ -1,12 +1,8 @@
 /*
- * PitchLab - eigenstaendiges Pitch-Shift-Plugin (P1 + P2 + P3 + P4).
- *
- * Seit WP-30.1 ist dies ein duenner JUCE-Uebersetzer. Die Orchestrierung liegt
- * host-neutral in src/core/pl_instance.c; hier verbleiben nur:
- *   - der APVTS-/Parameter-Deskriptor-Aufbau,
- *   - das Uebersetzen von Host-Buffer und juce::MidiMessage,
- *   - Transport-/Bypass-Flanken als Panik-Anforderung,
- *   - die EINZIGE setLatencySamples-Stelle.
+ * PitchLab - duenner JUCE-Uebersetzer. Die Orchestrierung liegt host-neutral
+ * in src/core/pl_instance.c; hier verbleiben nur Parameter-Deskriptor-Aufbau,
+ * Buffer-/MIDI-Uebersetzung, Transport-/Bypass-Panik und die EINZIGE
+ * setLatencySamples-Stelle.
  */
 
 #include "PluginProcessor.h"
@@ -82,9 +78,7 @@ namespace
         return attrs;
     }
 
-    /* WP-20: Layout entsteht aus dem Parameter-Deskriptor (eine Wahrheit).
-       Reihenfolge, IDs, Labels, Ranges, Steps, Defaults und Choice-Reihenfolgen
-       sind exakt wie die frueher handgeschriebene Definition. */
+    /* Layout entsteht aus dem Parameter-Deskriptor (eine Wahrheit). */
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     {
         std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
@@ -149,17 +143,14 @@ PluginProcessor::PluginProcessor()
     /* Host-neutraler Kern: Module, Swap-Layer, Detektoren, MIDI und Mix. */
     instance = pl_instance_create();
 
-    /* WP-20 Teil B: Listener aus dem Deskriptor registrieren - eine
-       vergessene Registrierung ist damit ausgeschlossen. */
+    /* Listener aus dem Deskriptor registrieren - eine vergessene
+       Registrierung ist damit ausgeschlossen. */
     for (int i = 0; i < pl_params_count(); ++i)
         if (const PL_ParamDesc* d = pl_params_at(i))
             parameters.addParameterListener(d->id, this);
 
-    /* WP-28: alle allokierenden/latenzmelde­nden Vorgaenge (Poly-Build,
-     * Latenz-Neuberechnung, syncLatencyToHost, Codec-Re-Init, Dry-Tap-Umstellung)
-     * laufen ausschliesslich hier im Message-Thread. 15 ms statt 50 ms, damit
-     * ein Parameter-Wunsch zuegig greift (unter der Wahrnehmbarkeit von
-     * Bedien-Latenz, aber deutlich oefter als die alten 50 ms). */
+    /* Alle allokierenden/latenzmelde­nden Vorgaenge laufen ausschliesslich hier
+       im Message-Thread. 15 ms greift zuegig, ohne Bedien-Latenz zu erzeugen. */
     startTimer(15);
 }
 
@@ -212,13 +203,11 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
                         getTotalNumInputChannels(), getTotalNumOutputChannels(),
                         &block);
 
-    /* WP-30.2: APVTS-Zeiger je Parameter genau einmal cachen. Reihenfolge
-       entspricht dem Deskriptor; im Audio-Thread wird nur noch load() benutzt. */
+    /* APVTS-Zeiger je Parameter einmal cachen; im Audio-Thread nur load(). */
     for (int i = 0; i < pl_params_count(); ++i)
     {
         const PL_ParamDesc* d = pl_params_at(i);
-        paramCache[i] = (d != nullptr) ? parameters.getRawParameterValue(d->id)
-                                       : nullptr;
+        paramCache[i] = d ? parameters.getRawParameterValue(d->id) : nullptr;
     }
     blockGeneration = 0;
 
@@ -230,10 +219,8 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 
 void PluginProcessor::releaseResources()
 {
-    /* Panik: Noten duerfen nach dem Freigeben nicht haengen bleiben. Der Kern
-       setzt die Anforderung atomar; der naechste processBlock (falls noch einer
-       kommt) sendet All-Notes-Off + Bend-Reset. Zusaetzlich wird der Latenz-Ring
-       geleert. */
+    /* Panik: Noten duerfen nach dem Freigeben nicht haengen bleiben; der Kern
+       setzt die Anforderung atomar (All-Notes-Off + Bend-Reset). */
     if (instance != nullptr)
         pl_instance_release(instance);
 }
@@ -266,8 +253,7 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         return;
     }
 
-    /* ---- Panik-Ausloeser: Flanken von Transport-Stop und Bypass. Der Kern
-       konsumiert die Anforderung im naechsten process() beim Blockanfang. ---- */
+    /* Panik-Ausloeser: Flanken von Transport-Stop und Bypass. */
     if (auto* ph = getPlayHead()) {
         if (auto pos = ph->getPosition()) {
             const int playing = pos->getIsPlaying() ? 1 : 0;
@@ -283,18 +269,14 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         wasBypassed = bypassed;
     }
 
-    /* WP-30.2: Block-Snapshot aus dem gecachten Atomik-Array - ein load() je
-       Parameter, kein getRawParameterValue/String-Lookup/pl_params_index_of.
-       generation++ markiert jeden neuen Block. Der Kern liest den Snapshot
-       als alleinigen Parameter-Pfad. */
+    /* Block-Snapshot aus dem gecachten Atomik-Array - ein load() je Parameter,
+       kein String-Lookup im Audio-Thread; generation++ markiert den Block. */
     PL_ParamBlock block {};
     const int nParams = pl_params_count();
     for (int i = 0; i < nParams; ++i)
     {
         if (paramCache[i] != nullptr)
-        {
             block.value[i] = paramCache[i]->load(std::memory_order_relaxed);
-        }
         else
         {
             const PL_ParamDesc* d = pl_params_at(i);
@@ -396,21 +378,10 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     }
 }
 
-void PluginProcessor::pushParametersToEngine()
+void PluginProcessor::syncLatencyToHost()
 {
     if (instance == nullptr)
         return;
-
-    /* State-Restore: alle Werte spiegeln (RESYNC), Poly-Engine auf die
-       Zielkonfiguration bringen. */
-    const PL_ParamBlock block = currentParamBlock();
-    pl_instance_resync(instance, &block);
-}
-
-int PluginProcessor::syncLatencyToHost()
-{
-    if (instance == nullptr)
-        return getLatencySamples();
 
     /* Der Kern berechnet und speichert die Latenz; dies ist die EINZIGE
        setLatencySamples-Stelle im gesamten Plugin. */
@@ -419,7 +390,6 @@ int PluginProcessor::syncLatencyToHost()
         setLatencySamples(latency);
         updateHostDisplay(juce::AudioProcessor::ChangeDetails().withLatencyChanged(true));
     }
-    return latency;
 }
 
 void PluginProcessor::timerCallback()
@@ -427,11 +397,8 @@ void PluginProcessor::timerCallback()
     if (instance == nullptr)
         return;
 
-    /* WP-30.3: Der Kern besitzt saemtliche Reconfig-/Latenz-Hoheit. service()
-       erledigt im Message-Thread Codec-Re-Init (nur ausserhalb Poly), Poly-GC +
-       Build (hoechstens ein Build pro Aufruf), Dry-Tap-Update nach echtem
-       Codec-Swap, Latenzberechnung, MIDI-Delay-Abgleich und Panik. Der Adapter
-       ruft nur noch service() und meldet das Ergebnis an den Host. */
+    /* Der Kern besitzt Reconfig-/Latenz-Hoheit; service() erledigt Codec-Re-Init,
+       Poly-GC/Build, Dry-Tap, Latenz, MIDI-Delay und Panik im Message-Thread. */
     pl_instance_service(instance);
 
     /* Latenz an den Host melden (einzige setLatencySamples-Stelle). */
@@ -460,14 +427,8 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
     if (xml == nullptr || !xml->hasTagName("PITCHLABSETTINGS"))
         return;
 
-    /* Migration alter States. Die PARAM-Knoten speichern den unnormalisierten
-       Choice-Index als "value". Aenderungen gegenueber dem alten Schema:
-         - pitchSource: 0 FREE, 1 MIDI_MONO, 2 MIDI_POLY -> 0 FREE, 1 REFERENCE,
-           2 MIDI_MONO, 3 MIDI_POLY (REFERENCE ist neu auf Index 1).
-         - pitchReference: 4er-Liste -> 3er-Liste; "Follow Reference" entfaellt,
-           "Fixed A4" wandert von 3 auf 2.
-         - Ein gespeichertes "Follow Reference" (in beliebigem pitchSource)
-           wird zu pitchSource = REFERENCE. */
+    /* Migration alter States: pitchSource/pitchReference werden ueber
+       pl_migrate_legacy_state() auf das aktuelle Schema 3 gehoben. */
     if (xml->getIntAttribute("ReferenceSchema", 0) < PL_REFERENCE_SCHEMA) {
         const int legacySchema = xml->getIntAttribute("ReferenceSchema", 0);
         int oldSrc = 0, oldRef = 0;
@@ -506,11 +467,13 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
 
     parameters.replaceState(juce::ValueTree::fromXml(*xml));
 
-    /* Preset-/State-Laden: Noten koennen haengen bleiben -> Panik anfordern. */
-    if (instance != nullptr)
+    /* Preset-/State-Laden: Noten koennen haengen bleiben -> Panik anfordern,
+       danach alle Werte in den Kern spiegeln (RESYNC). */
+    if (instance != nullptr) {
         pl_instance_request_panic(instance);
-
-    pushParametersToEngine();
+        const PL_ParamBlock block = currentParamBlock();
+        pl_instance_resync(instance, &block);
+    }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

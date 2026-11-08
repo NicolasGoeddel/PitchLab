@@ -2839,3 +2839,63 @@ neue Instanz-Golden `instance_render`)
   keine Leaks; RT-Guard 0 Verstöße.
 - `tools/pl_cli` **nicht** gebaut: WAV/Event-Parsing plus eigener Host-Target
   hätten den Rahmen dieses Schritts gesprengt; kein halbfertiges Tool.
+
+---
+
+## Meilenstein M3 — WP-30 abgeschlossen: `pl_instance` extrahiert  ✅️
+
+**Datum:** 2026-11-08 · **Status:** ✅️ (30.1–30.4; `tools/pl_cli` zurückgestellt)
+
+WP-30 ist vollständig. Die gesamte Orchestrierung (Modus-Dispatch, Gate-Ziel,
+Dry/Wet-Verteilung, Latenz, Reconfiguration) liegt host-neutral in
+[`src/core/pl_instance.c`](../src/core/pl_instance.c); der JUCE-Adapter
+übersetzt nur noch Buffer, `juce::MidiMessage` und Parameterblöcke.
+
+### Die vier Teilschritte
+
+| Schritt | Inhalt | Status |
+|---|---|---|
+| 30.1 | Orchestrierung 1:1 nach `pl_instance` verschoben (`create/prepare/process/service/latency`), Adapter hält nur noch `PL_Instance*` | ✅️ |
+| 30.2 | `PL_ParamBlock` als alleiniger Parameter-Lesepfad im Audio-Thread; `paramCache`-Atomik, ein `load()` je Parameter | ✅️ |
+| 30.3 | `pl_instance_service()` besitzt Service-/Latenz-Hoheit; Headless-Instanz-Golden `instance_render` | ✅️ |
+| 30.4 | Adapter ausgedünnt (tote Getter, `pushParametersToEngine`, Altkommentare entfernt), Doku-Abschluss, voller CI-Lauf | ✅️ |
+
+### Adapter-Zeilen vorher/nachher
+
+| Stand | `PluginProcessor.cpp` |
+|---|---:|
+| vor WP-30 | 1390 |
+| nach WP-30.1–30.3 | 490 |
+| nach WP-30.4 (ausgedünnt) | **482** |
+
+In 30.4 entfernt: drei von niemandem mehr gelesene UI-Getter
+(`getReportedLatency`, `getRefCents`, `getRefEver`), der Wrapper
+`pushParametersToEngine()` (jetzt inline in `setStateInformation`) und
+historische WP-Implementierungskommentare. `syncLatencyToHost()` liefert keinen
+ungenutzten Rückgabewert mehr (`void`).
+
+### Service-Vertrag (unverändert gültig)
+
+- **Genau ein Control-Thread** ruft `pl_instance_service()` (der 15-ms-Timer im
+  Adapter). `service()` erledigt Codec-Re-Init (nur außerhalb Poly), Poly-GC/Build
+  (höchstens ein Build pro Aufruf), Dry-Tap-Update nach echtem Codec-Swap,
+  Latenzberechnung, MIDI-Delay-Abgleich und Panik.
+- **`service()` wird nie aus `process()`/`begin_block()` aufgerufen** (dort
+  keine Allokation, kein Lock, kein Log); `processBlock` ruft ausschließlich
+  `begin_block`/`process`.
+- `pl_instance_latency()` ist die **einzige** Latenzquelle; der Adapter hält die
+  **einzige** `setLatencySamples`/`updateHostDisplay`-Stelle.
+- `grep`-Nachweis im Adapter: keine direkten Aufrufe von `pitch_shifter_*`,
+  `pl_poly_swap_*`, `pl_pitch_detect_*`, `pl_reference_track_*`,
+  `pl_factor_resolver_*`, `pl_midi_*`, `pl_mix_*`, `pl_bend_*`, `pl_latency_*`.
+
+### Headless-Nachweis
+
+- [`tests/baseline/instance_render.txt`](../tests/baseline/instance_render.txt):
+  dieselben vier Szenarien wie `offline_render`, aber vollständig über
+  `pl_instance`; 8344 Zeilen, deterministisch (zwei Läufe byte-identisch).
+- `ab_null` bleibt bit-identisch; `latency_matrix`, `offline_render`,
+  `params_contract` unverändert (`git status -- tests/baseline/` zeigt nur die
+  neue `instance_render.txt`).
+- `tools/pl_cli` bewusst zurückgestellt (Backlog §6): WAV-/Roh-Float-I/O plus
+  Event-Injection hätten den Schritt gesprengt.
