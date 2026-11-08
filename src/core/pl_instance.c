@@ -134,7 +134,7 @@ static float block_semitones(const PL_Instance* s)
     return bget(s, PL_PARAM_PITCH_SEMITONES);
 }
 
-static int is_poly_mode(PL_Instance* s)
+static int is_poly_mode(const PL_Instance* s)
 {
     return atomic_load_explicit(&s->pitchSourceMode, memory_order_relaxed)
            == PL_SRC_MIDI_POLY;
@@ -166,21 +166,28 @@ static void request_poly_reconfigure_internal(PL_Instance* s)
     pl_poly_swap_reconfigure(s->polySwap, current_fft_size(s), current_osamp(s));
 }
 
-/* Latenz des aktiven Pfads berechnen und atomar speichern. */
-static int compute_latency(PL_Instance* s)
+/* Latenz der AKTIVEN Konfiguration (WP-30.3, einzige Latenzquelle).
+ * Mono: aktive Codec-FFT (nicht der Wunsch), Poly: aktive Swap-FFT. */
+static int latency_from_active(const PL_Instance* s)
 {
-    int latency;
-    if (s->hPS == NULL)
-        return atomic_load_explicit(&s->uiLatency, memory_order_relaxed);
+    if (s == NULL || s->hPS == NULL)
+        return 0;
 
-    if (is_poly_mode(s) && s->polySwap != NULL) {
-        latency = pl_poly_swap_get_latency(s->polySwap);
-    } else {
+    if (is_poly_mode(s) && s->polySwap != NULL)
+        return pl_poly_swap_get_latency(s->polySwap);
+
+    {
         const int activeFft = pitch_shifter_getActiveFFTSize(s->hPS);
-        latency = (activeFft > 0)
+        return (activeFft > 0)
             ? pl_latency_samples(activeFft)
             : pitch_shifter_getProcessingDelay(s->hPS);
     }
+}
+
+/* Latenz des aktiven Pfads berechnen und atomar zwischenspeichern. */
+static int compute_latency(PL_Instance* s)
+{
+    const int latency = latency_from_active(s);
     atomic_store_explicit(&s->uiLatency, latency, memory_order_relaxed);
     return latency;
 }
@@ -591,6 +598,12 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
         /* 3. RESYNC-Durchlauf: poly_prepare setzt Engine-Setter zurueck. */
         apply_all_parameters(s, PL_MODE_RESYNC);
         pitch_shifter_refreshParams(s->hPS);
+
+        /* Snap der Poly-Mischung: dryWet-Ziel und Gate sofort uebernehmen,
+         * damit der Startzustand exakt der Konfiguration entspricht (kein
+         * Einblenden eines alten Defaults). */
+        if (s->polySwap != NULL && s->polyPrepared)
+            pl_poly_swap_reset(s->polySwap);
 
         if (s->monoMix != NULL)
             pl_mix_reset(s->monoMix);
@@ -1229,12 +1242,20 @@ void pl_instance_service(PL_Instance* s)
     if (s == NULL || s->hPS == NULL)
         return;
 
+    /* 1. Codec-Re-Init NUR ausserhalb des Poly-Modus. initCodec baut genau
+     *    dann, wenn ein neuer Wunsch ansteht (sonst No-Op); aktiv wird die
+     *    neue Engine erst im Audio-Pfad (performSwap). */
     if (!is_poly_mode(s))
         pitch_shifter_initCodec(s->hPS);
 
+    /* 2. Poly-GC (destroy der ausgemusterten Instanz) + Build-Schleife.
+     *    collect_garbage baut hoechstens EINE neue Engine pro Aufruf. */
     if (s->polySwap != NULL)
         pl_poly_swap_collect_garbage(s->polySwap);
 
+    /* 3. Dry-Tap-Update NACH dem tatsaechlichen Codec-Swap: die AKTIVE FFT
+     *    hat gewechselt -> PL_Mix-Dry-Ring auf die neue Latenz umstellen
+     *    (geblendet, ohne Realloc). */
     if (!is_poly_mode(s)) {
         const int activeFft = pitch_shifter_getActiveFFTSize(s->hPS);
         if (activeFft > 0 && activeFft != s->monoCodecActiveFft) {
@@ -1244,6 +1265,9 @@ void pl_instance_service(PL_Instance* s)
         }
     }
 
+    /* 4./5. Latenz aus der AKTIVEN Konfiguration; MIDI-Delay angleichen und
+     *        bei Aenderung eine Panik anfordern (Noten duerfen nicht mit
+     *        alter Latenz haengen bleiben). */
     lat = compute_latency(s);
 
     if (s->midiDelay != NULL) {
@@ -1259,7 +1283,9 @@ int pl_instance_latency(const PL_Instance* s)
 {
     if (s == NULL)
         return 0;
-    return atomic_load_explicit(&s->uiLatency, memory_order_relaxed);
+    if (!s->prepared)
+        return atomic_load_explicit(&s->uiLatency, memory_order_relaxed);
+    return latency_from_active(s);
 }
 
 void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
@@ -1294,18 +1320,44 @@ void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
 int pl_instance_state_get(const PL_Instance* s, PL_InstanceState* out)
 {
     int i;
+    int activeFft = 0, activeOs = 0, wantFft = 0, wantOs = 0, pending = 0;
+
     if (s == NULL || out == NULL)
         return -1;
 
     for (i = 0; i < PL_PARAM_COUNT; ++i)
         out->param[i] = atomic_load_explicit(&s->param[i], memory_order_relaxed);
     out->source = atomic_load_explicit(&s->pitchSourceMode, memory_order_relaxed);
-    out->activeFft = (s->hPS != NULL) ? pitch_shifter_getActiveFFTSize(s->hPS) : 0;
-    out->activeOsamp = (s->hPS != NULL)
-        ? (int)pitch_shifter_getOSampOption(s->hPS) : 0;
+
+    if (s->prepared) {
+        if (is_poly_mode(s) && s->polySwap != NULL) {
+            /* AKTIVE Konfiguration ist die aktivierte Swap-Engine. */
+            activeFft = pl_poly_swap_active_fft(s->polySwap);
+            activeOs  = pl_poly_swap_active_osamp(s->polySwap);
+            wantFft   = pl_poly_swap_desired_fft(s->polySwap);
+            wantOs    = pl_poly_swap_desired_osamp(s->polySwap);
+            pending   = pl_poly_swap_pending(s->polySwap);
+        } else if (s->hPS != NULL) {
+            activeFft = pitch_shifter_getActiveFFTSize(s->hPS);
+            /* Option-Enum 1..5 -> tatsaechlicher Faktor 2/4/8/16/32. */
+            activeOs  = 1 << (int)pitch_shifter_getOSampOption(s->hPS);
+            wantFft   = current_fft_size((PL_Instance*)s);
+            wantOs    = current_osamp((PL_Instance*)s);
+            pending   = pitch_shifter_needsInit(s->hPS) ? 1 : 0;
+        }
+        /* Ein Wunsch gilt erst als erledigt, wenn er AKTIV ist: waehrend der
+         * Build zwar steht (desiredSeq == builtSeq), die neue Engine aber noch
+         * primt/faedet, bleibt reconfigurePending = 1. */
+        if (activeFft != wantFft || activeOs != wantOs)
+            pending = 1;
+    }
+
+    out->activeFft = activeFft;
+    out->activeOsamp = activeOs;
     out->latencySamples = atomic_load_explicit(&s->uiLatency, memory_order_relaxed);
-    out->reconfigurePending = (s->polySwap != NULL)
-        ? pl_poly_swap_pending(s->polySwap) : 0;
+    out->reconfigurePending = pending;
     out->polyPrepared = s->polyPrepared;
+    out->polyBuildCount = (s->polySwap != NULL)
+        ? (int)pl_poly_swap_build_count(s->polySwap) : 0;
     return 0;
 }

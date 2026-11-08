@@ -567,11 +567,13 @@ pl_add_rt_guard(pl_mix_test)
 add_test(NAME mix COMMAND pl_mix_test)
 
 # ---------------------------------------------------------------------------
-# WP-26 (S5a): Mono-Kette (Codec + PL_Mix) ohne JUCE. Prueft Dry nie gemutet,
-# Dry/Wet, Gate je Quellmodus, Klickfreiheit, In-Place und RT-Guard.
+# WP-26 (S5a) / WP-30.3: Mono-Kette jetzt UEBER pl_instance (begin_block +
+# process). Prueft Dry nie gemutet, Dry/Wet, Gate je Quellmodus, Klickfreiheit,
+# In-Place, RT-Guard und Instanz-Reconfig (R5). pl_dsp nur fuer den Codec-
+# Referenzlauf in T0/T2.
 # ---------------------------------------------------------------------------
 add_executable(pl_mono_chain_test mono_chain_test.c)
-target_link_libraries(pl_mono_chain_test PRIVATE pl_dsp m)
+target_link_libraries(pl_mono_chain_test PRIVATE pl_instance pl_dsp m)
 pl_add_rt_guard(pl_mono_chain_test)
 add_test(NAME mono_chain COMMAND pl_mono_chain_test)
 
@@ -584,6 +586,21 @@ add_executable(pl_instance_test instance_test.c)
 target_link_libraries(pl_instance_test PRIVATE pl_instance m)
 pl_add_rt_guard(pl_instance_test)
 add_test(NAME instance COMMAND pl_instance_test)
+
+# ---------------------------------------------------------------------------
+# WP-30.3: Instanz-Offline-Render. Dieselben vier Szenarien wie offline_render,
+# aber ueber pl_instance (begin_block + process). Feste Blockgroessen
+# 1/64/512/1024, fester Seed, je Block RMS/Peak/Mittelwert/Hash; Determinismus
+# (zwei Laeufe bit-identisch) + Golden-Vergleich.
+# Golden-Datei: tests/baseline/instance_render.txt. Regenerierung nur explizit:
+#   PL_UPDATE_BASELINES=1 ./pl_instance_render_test
+# ---------------------------------------------------------------------------
+add_executable(pl_instance_render_test instance_render_test.c)
+target_link_libraries(pl_instance_render_test PRIVATE pl_instance m)
+target_compile_options(pl_instance_render_test PRIVATE -Wall -Wextra)
+target_compile_definitions(pl_instance_render_test PRIVATE
+    PL_INSTANCE_BASELINE="${CMAKE_CURRENT_SOURCE_DIR}/baseline/instance_render.txt")
+add_test(NAME instance_render COMMAND pl_instance_render_test)
 
 # ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).

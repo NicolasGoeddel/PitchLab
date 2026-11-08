@@ -7,6 +7,10 @@
  *
  * Analyse-Parallelpfad (P3) und MIDI-Out (P4) bleiben additiv; die gemeldete
  * Audiolatenz stammt aus der zentralen Quelle pl_instance_latency().
+ *
+ * WP-30.3: Reconfig-/Latenz-Hoheit liegt vollstaendig in pl_instance_service()
+ * (GENAU EIN Control-Thread = dieser Timer). timerCallback ruft nur service()
+ * und syncLatencyToHost(); processBlock ruft NIEMALS service().
  */
 
 #ifndef PITCHLAB_PLUGINPROCESSOR_H_INCLUDED

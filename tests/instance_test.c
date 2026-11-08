@@ -11,6 +11,11 @@
  *   I4   Modus-Dispatch aus dem Block (MIDI_POLY ohne set_param).
  *   I5   Automations-Sweep 64 Bloecke: finit + deterministisch.
  *   I6   (in I12) block-only Poly-Pfad ohne Allok/Lock.
+ *   I6b  pl_instance_latency() == gemessene Gruppenlaufzeit (4 Quellmodi).
+ *   I7   Reconfigure-Determinismus: N Wuensche A->B->A->C, service bis fertig,
+ *        aktive FFT/osamp == letzter Wunsch, hoechstens ein Build je Service.
+ *   I8   Headless ohne Timer/Message-Loop: nur process()+service()-Schleife,
+ *        Reconfigure und Latenz greifen deterministisch (2 Laeufe identisch).
  *   I12  RT-Guard: begin_block/process/set_param allokations-/lockfrei.
  *   I13  Blockgroessen 1/64/512/1024: gleiche Szene -> bit-identischer Hash.
  *   EQ   Aequivalent: pl_instance vs. heutige direkte Modulkette (Codec+Mix)
@@ -844,9 +849,284 @@ static int test_i5(void)
     return report("I5", ok1 && ok2 && same, buf);
 }
 
+/* ------------------------------------------------------------------ */
+/*                                 I6b                                */
+/*   pl_instance_latency() == gemessene Gruppenlaufzeit in allen vier  */
+/*   Modi (Dry-Onset-Messung wie tests/mono_chain_test.c).             */
+/* ------------------------------------------------------------------ */
+
+/* Rendert einen Impuls bei Sample 0 (dryWet=0) und liefert den Onset-Index
+ * des ersten hoerbaren Ausgangssamples. */
+static int measure_dry_onset(PL_Instance* s, const PL_ParamBlock* b,
+                             int N, int block)
+{
+    static float in0[PL_T_N], in1[PL_T_N], o0[PL_T_N], o1[PL_T_N];
+    int pos, i, onset = -1;
+
+    memset(in0, 0, sizeof(in0));
+    memset(in1, 0, sizeof(in1));
+    memset(o0, 0, sizeof(o0));
+    memset(o1, 0, sizeof(o1));
+    in0[0] = 0.5f;               /* unter Limiter-Ceiling -> lineare Dry-Probe */
+
+    for (pos = 0; pos < N; pos += block) {
+        int len = (pos + block <= N) ? block : (N - pos);
+        const float* in[2];
+        float* out[2];
+        PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+        int no = 0;
+        in[0] = in0 + pos; in[1] = in1 + pos;
+        out[0] = o0 + pos; out[1] = o1 + pos;
+        pl_instance_begin_block(s, b);
+        pl_instance_process(s, (const float* const*)in, out, 2, 2, len,
+                            NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+    }
+
+    for (i = 0; i < N; i++)
+        if (fabs((double)o0[i]) > 1e-3 || fabs((double)o1[i]) > 1e-3) {
+            onset = i;
+            break;
+        }
+    return onset;
+}
+
+static int test_i6b(void)
+{
+    static const int sources[4] = {
+        PL_SRC_FREE, PL_SRC_REFERENCE, PL_SRC_MIDI_MONO, PL_SRC_MIDI_POLY
+    };
+    int si, bad = 0;
+    int expected = pl_latency_samples(4096);   /* Default-FFT = 4096 */
+
+    for (si = 0; si < 4; ++si) {
+        PL_ParamBlock b;
+        PL_Instance* s;
+        int measured, reported, ok, ok_pending = 1;
+
+        block_defaults(&b);
+        b.value[PL_PARAM_PITCH_SOURCE] = (float)sources[si];
+        b.value[PL_PARAM_DRY_WET] = 0.0f;      /* nur Dry -> reine Verzoegerung */
+        b.value[PL_PARAM_GLIDE_MS] = 0.0f;
+
+        s = pl_instance_create();
+        if (s == NULL)
+            return report("I6b", 0, "create() NULL");
+        pl_instance_prepare(s, PL_T_SR, PL_T_BLOCK, 2, 2, &b);
+
+        measured = measure_dry_onset(s, &b, PL_T_N, PL_T_BLOCK);
+        reported = pl_instance_latency(s);
+
+        /* Ein ANSTEHENDER Wunsch (FFT 1024) darf die gemeldete Latenz NICHT
+         * aendern, solange die AKTIVE Konfiguration (4096) laeuft. */
+        if (sources[si] == PL_SRC_FREE) {
+            int pend;
+            pl_instance_set_param(s, PL_PARAM_FFT_SIZE, 0.0);
+            pend = pl_instance_latency(s);
+            if (pend != expected)
+                ok_pending = 0;
+        }
+        pl_instance_destroy(&s);
+
+        ok = (measured == reported) && (reported == expected) && ok_pending;
+        if (!ok)
+            bad++;
+        {
+            char buf[220];
+            snprintf(buf, sizeof(buf),
+                     "src=%d: gemessen=%d == gemeldet=%d == pl_latency_samples"
+                     "(4096)=%d", sources[si], measured, reported, expected);
+            report("I6b", ok, buf);
+        }
+    }
+    return (bad == 0) ? 0 : 1;
+}
+
+/* ------------------------------------------------------------------ */
+/*                                 I7                                */
+/*   Reconfigure-Determinismus ueber die Instanz: N Wuensche, dann      */
+/*   process()+service()-Schleife bis reconfigurePending == 0.          */
+/* ------------------------------------------------------------------ */
+
+/* Ein Audio-Block + ein service()-Aufruf. Rueckgabe 1, wenn nichts mehr */
+/* aussteht (Wunsch AKTIV), sonst 0. maxBuildDelta verfolgt, dass pro     */
+/* service() hoechstens EIN Build startet.                               */
+static int pump_one(PL_Instance* s, const PL_ParamBlock* b, int block,
+                    int* maxBuildDelta)
+{
+    static float in0[1024], in1[1024];
+    PL_InstanceState st;
+    const float* in[2];
+    float* out[2];
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    int no = 0, before, after;
+
+    memset(in0, 0, sizeof(in0));
+    memset(in1, 0, sizeof(in1));
+    in[0] = in0; in[1] = in1;
+    out[0] = in0; out[1] = in1;
+
+    pl_instance_begin_block(s, b);
+    pl_instance_process(s, (const float* const*)in, out, 2, 2, block,
+                        NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+
+    pl_instance_state_get(s, &st);
+    before = st.polyBuildCount;
+    pl_instance_service(s);
+    pl_instance_state_get(s, &st);
+    after = st.polyBuildCount;
+    if (after - before > *maxBuildDelta)
+        *maxBuildDelta = after - before;
+
+    return (st.reconfigurePending == 0) ? 1 : 0;
+}
+
+static int pump_until_idle(PL_Instance* s, const PL_ParamBlock* b, int block,
+                           int* maxBuildDelta)
+{
+    int it;
+    for (it = 0; it < 6000; ++it)
+        if (pump_one(s, b, block, maxBuildDelta))
+            return 1;
+    return 0;
+}
+
+static int test_i7(void)
+{
+    /* Reihenfolge: A(4096,4 initial) -> B(8192,8) -> A(4096,4) -> C(1024,4). */
+    static const int wish[][2] = {
+        { 3, 1 },   /* 8192 / 8 */
+        { 2, 0 },   /* 4096 / 4 */
+        { 0, 0 }    /* 1024 / 4  (letzter Wunsch) */
+    };
+    const int nWish = (int)(sizeof(wish) / sizeof(wish[0]));
+    const int wantFft = 1024, wantOs = 4;
+    PL_ParamBlock b;
+    PL_Instance* s;
+    PL_InstanceState st;
+    int i, maxBuildDelta = 0, done, ok, lat;
+
+    block_defaults(&b);
+    b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_MIDI_POLY;
+    b.value[PL_PARAM_DRY_WET] = 0.0f;
+    b.value[PL_PARAM_FFT_SIZE] = 2.0f;      /* 4096 */
+    b.value[PL_PARAM_OVERSAMPLING] = 0.0f;  /* 4 */
+
+    s = pl_instance_create();
+    if (s == NULL)
+        return report("I7", 0, "create() NULL");
+    pl_instance_prepare(s, PL_T_SR, PL_T_BLOCK, 2, 2, &b);
+
+    for (i = 0; i < nWish; ++i) {
+        pl_instance_set_param(s, PL_PARAM_FFT_SIZE, (double)wish[i][0]);
+        pl_instance_set_param(s, PL_PARAM_OVERSAMPLING, (double)wish[i][1]);
+    }
+
+    done = pump_until_idle(s, &b, PL_T_BLOCK, &maxBuildDelta);
+    pl_instance_state_get(s, &st);
+    lat = pl_instance_latency(s);
+
+    ok = done
+      && (st.activeFft == wantFft)
+      && (st.activeOsamp == wantOs)
+      && (lat == pl_latency_samples(wantFft))
+      && (st.reconfigurePending == 0)
+      && (st.polyBuildCount >= 1)
+      && (maxBuildDelta <= 1);
+    pl_instance_destroy(&s);
+
+    {
+        char buf[260];
+        snprintf(buf, sizeof(buf),
+                 "A->B->A->C: done=%d aktiv=%d/%d (Ziel %d/%d) lat=%d==%d "
+                 "builds=%d maxBuild/Service=%d",
+                 done, st.activeFft, st.activeOsamp, wantFft, wantOs,
+                 lat, pl_latency_samples(wantFft), st.polyBuildCount,
+                 maxBuildDelta);
+        return report("I7", ok, buf);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*                                 I8                                */
+/*   Headless: kompletter Ablauf ohne Timer/Message-Loop - nur          */
+/*   process()+service()-Schleife; deterministisch in zwei Laeufen.    */
+/* ------------------------------------------------------------------ */
+
+static int headless_run(float* out0, float* out1, int n,
+                        int* activeFft, int* activeOs, int* lat)
+{
+    static float in0[PL_T_N], in1[PL_T_N];
+    PL_ParamBlock b;
+    PL_Instance* s;
+    PL_InstanceState st;
+    int maxDelta = 0, ok = 1, pos;
+
+    fill_noise(in0, n, PL_T_SEED ^ 0x8811u, 0.4f);
+    fill_noise(in1, n, PL_T_SEED ^ 0x8812u, 0.3f);
+
+    block_defaults(&b);
+    b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_MIDI_POLY;
+    b.value[PL_PARAM_DRY_WET] = 0.0f;
+    b.value[PL_PARAM_FFT_SIZE] = 2.0f;      /* 4096 */
+    b.value[PL_PARAM_OVERSAMPLING] = 0.0f;
+
+    s = pl_instance_create();
+    if (s == NULL)
+        return 0;
+    pl_instance_prepare(s, PL_T_SR, PL_T_BLOCK, 2, 2, &b);
+
+    /* Reconfigure deterministisch: 4096 -> 2048 -> 1024, je Wunsch warten. */
+    pl_instance_set_param(s, PL_PARAM_FFT_SIZE, 1.0);
+    ok = ok && pump_until_idle(s, &b, PL_T_BLOCK, &maxDelta);
+    pl_instance_set_param(s, PL_PARAM_FFT_SIZE, 0.0);
+    ok = ok && pump_until_idle(s, &b, PL_T_BLOCK, &maxDelta);
+
+    /* Deterministischer Render. */
+    for (pos = 0; pos < n; pos += PL_T_BLOCK) {
+        int len = (pos + PL_T_BLOCK <= n) ? PL_T_BLOCK : (n - pos);
+        const float* in[2];
+        float* out[2];
+        PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+        int no = 0;
+        in[0] = in0 + pos; in[1] = in1 + pos;
+        out[0] = out0 + pos; out[1] = out1 + pos;
+        pl_instance_begin_block(s, &b);
+        pl_instance_process(s, (const float* const*)in, out, 2, 2, len,
+                            NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+    }
+
+    pl_instance_state_get(s, &st);
+    *activeFft = st.activeFft;
+    *activeOs = st.activeOsamp;
+    *lat = pl_instance_latency(s);
+    pl_instance_destroy(&s);
+    return ok && (maxDelta <= 1);
+}
+
+static int test_i8(void)
+{
+    static float a0[PL_T_N], a1[PL_T_N];
+    static float b0[PL_T_N], b1[PL_T_N];
+    int af1 = 0, ao1 = 0, l1 = 0, af2 = 0, ao2 = 0, l2 = 0;
+    int ok1 = headless_run(a0, a1, PL_T_N, &af1, &ao1, &l1);
+    int ok2 = headless_run(b0, b1, PL_T_N, &af2, &ao2, &l2);
+    int same = (memcmp(a0, b0, sizeof(a0)) == 0)
+            && (memcmp(a1, b1, sizeof(a1)) == 0);
+    int ok = ok1 && ok2 && same
+          && (af1 == af2) && (ao1 == ao2) && (l1 == l2)
+          && (af1 == 1024) && (ao1 == 4) && (l1 == pl_latency_samples(1024));
+    {
+        char buf[240];
+        snprintf(buf, sizeof(buf),
+                 "headless: deterministisch=%d aktiv1=%d/%d lat1=%d, "
+                 "aktiv2=%d/%d lat2=%d", same, af1, ao1, l1, af2, ao2, l2);
+        return report("I8", ok, buf);
+    }
+}
+
 int main(void)
 {
-    printf("instance_test (WP-30.2): SR=%d Hz, N=%d, block=%d, Seed=0x%08X\n",
+    printf("instance_test (WP-30.3): SR=%d Hz, N=%d, block=%d, Seed=0x%08X\n",
            PL_T_SR, PL_T_N, PL_T_BLOCK, (unsigned)PL_T_SEED);
 
     g_failures += test_i1();
@@ -859,6 +1139,9 @@ int main(void)
     g_failures += test_i12();
     g_failures += test_i13();
     g_failures += test_equiv();
+    g_failures += test_i6b();
+    g_failures += test_i7();
+    g_failures += test_i8();
 
     if (g_failures == 0)
         printf("instance: ALLE Tests PASS\n");

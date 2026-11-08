@@ -1,31 +1,33 @@
 /*
- * PitchLab - Mono-Ketten-Test (S5a / WP-26)
+ * PitchLab - Mono-Ketten-Test (S5a / WP-26; Migration auf pl_instance WP-30.3)
  *
- * Baut die Mono-Kette des Prozessors OHNE JUCE nach: Codec + PL_Mix. Der
- * Aufbau entspricht dem neuen Mono-Zweig in PluginProcessor.cpp:
+ * Seit WP-30.3 rendert dieser Test die Mono-Kette NICHT mehr direkt ueber
+ * Codec + PL_Mix, sondern ausschliesslich ueber die host-neutrale Instanz:
  *
- *   1. Codec verarbeitet input_1 in-place in den Ausgang (= Wet-Scratch).
- *   2. Pro Sample: pl_mix_tick(gate), pl_mix_push(dry aus input_1 VOR dem
- *      Codec), dann out[ch] = pl_mix_mix_ch(ch, wet).
+ *     pl_instance_begin_block(&block)  ->  pl_instance_process(...)
  *
- * Dry-Quelle ist das EINGANGSSIGNAL (separate Kopie), nie der Codec-Ausgang.
- * Damit gelten die gesetzten Semantik-Regeln:
+ * Die Instanz kuemmert sich um Dry-Tap (latenzausgeglichen, nie gemutet),
+ * Wet-Gate je Quellmodus, Dry/Wet-Mischung und Limiter. Die Semantik der
+ * Assertions T0-T6 ist INHALTLICH UNVERAENDERT:
  *   - dryWet 0 = nur Dry, 100 = nur Wet; Original nie gemutet.
  *   - Gate wirkt nur auf Wet; Dry kommt latenzausgeglichen 1:1 durch.
  *   - FREE-Gate immer offen, REFERENCE = voiced, MIDI_MONO/POLY = Note gehalten.
  *
  * Testfaelle:
- *   T0  Kettenlatenz: pl_latency_samples(4096) == Codec-Delay.
+ *   T0  Kettenlatenz: pl_latency_samples(4096) == Codec-Delay == Instanz-Latenz.
  *   T1  dryWet=0, Gate je Quellmodus: Dry == Eingang (verzoegert um die
  *       Latenz), beide Kanaele identisch, Toleranz <= 1e-6 (Dry nie gemutet).
  *   T2  dryWet=1, Gate offen: Ausgang == Codec-Wet (Referenzlauf), kein
  *       Dry-Anteil (Toleranz <= 1e-6).
- *   T3  dryWet=0.5, Gate zu: Dry bleibt hoerbar (RMS > 0, == 0,5 x Eingang).
+ *   T3  dryWet=0.5, Gate zu (MIDI_MONO ohne Note): Dry bleibt hoerbar
+ *       (RMS > 0, == 0,5 x Eingang).
  *   T4  dryWet 0->1->0 (Faktor 2, damit Dry != Wet): klickfrei
  *       (max. Sample-Delta relativ zur RMS < 0.5, wie in tests/mix_test.c).
- *   T5  In-Place: Codec arbeitet auf in[0]==out[0]; Ergebnis bleibt korrekt.
+ *   T5  In-Place: in[0]==out[0]; Ergebnis bleibt korrekt.
  *   T6  pl_mix_gate_target: alle vier Quellmodi.
- *   RT  Vollstaendiger Ketten-Durchlauf im RT-Guard: keine Allokation.
+ *   R5  Instanz-Reconfig: FFT 1024 setzen, service() bis fertig, Dry-Onset
+ *       bei pl_latency_samples(1024). (Frueher: direkter Codec-Swap.)
+ *   RT  Vollstaendiger Instanz-Durchlauf im RT-Guard: keine Allokation.
  *
  * Determinismus: xorshift32 mit demselben Basis-Seed wie
  * tests/offline_render_test.c (0x1BADB002).
@@ -36,11 +38,12 @@
 #include <math.h>
 #include <stdint.h>
 
-#include "pitch_shifter_codec.h"
+#include "pl_instance.h"
+#include "pl_params.h"
 #include "pl_mix.h"
 #include "pl_latency.h"
+#include "pitch_shifter_codec.h"
 #include "pl_rt_guard.h"
-#include "../src/midi/pl_factor_resolver.h"
 
 #define PL_T_SR     ( 48000 )
 #define PL_T_FFT    ( 4096 )
@@ -101,7 +104,60 @@ static int report(const char* name, int ok, const char* detail)
     return ok ? 0 : 1;
 }
 
-/* Codec mit fester FFT/Oversampling/Kanalzahl erzeugen. */
+/* Deskriptor-Defaults in einen Block. */
+static void block_defaults(PL_ParamBlock* b)
+{
+    int i;
+    for (i = 0; i < PL_PARAM_COUNT; i++) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        b->value[i] = (d != NULL) ? (float)d->def : 0.0f;
+    }
+    b->generation = 0;
+}
+
+/* Mono-Block: FREE/Mono-Konfiguration, FFT 4096, osamp 4, Faktor aus `factor`. */
+static void block_mono(PL_ParamBlock* b, double factor, double dryWetPct,
+                       double glideMs, int src)
+{
+    block_defaults(b);
+    b->value[PL_PARAM_PITCH_SOURCE]   = (float)src;
+    b->value[PL_PARAM_FFT_SIZE]       = 2.0f;   /* Choice-Index 2 = 4096 */
+    b->value[PL_PARAM_OVERSAMPLING]   = 0.0f;   /* Choice-Index 0 = 4 */
+    b->value[PL_PARAM_DRY_WET]        = (float)dryWetPct;
+    b->value[PL_PARAM_GLIDE_MS]       = (float)glideMs;
+    b->value[PL_PARAM_PITCH_SEMITONES] =
+        (float)(12.0 * log((double)factor) / log(2.0));
+}
+
+static PL_Instance* make_instance(const PL_ParamBlock* b)
+{
+    PL_Instance* s = pl_instance_create();
+    if (s == NULL)
+        return NULL;
+    if (pl_instance_prepare(s, PL_T_SR, PL_T_BLOCK, 2, 2, b) != 0) {
+        pl_instance_destroy(&s);
+        return NULL;
+    }
+    return s;
+}
+
+/* Ein Block ueber die Instanz. In-Place: in[0]==out[0]. */
+static void chain_block(PL_Instance* s, const PL_ParamBlock* b,
+                        float* io0, float* io1, int len)
+{
+    const float* in[2];
+    float* out[2];
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    int no = 0;
+
+    in[0] = io0; in[1] = io0;
+    out[0] = io0; out[1] = io1;
+    pl_instance_begin_block(s, b);
+    pl_instance_process(s, (const float* const*)in, out, 2, 2, len,
+                        NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+}
+
+/* Referenzlauf nur ueber den Codec (kein Dry/Wet, kein Gate). */
 static void* make_codec(float factor)
 {
     void* h = NULL;
@@ -117,35 +173,6 @@ static void* make_codec(float factor)
     return h;
 }
 
-static PL_Mix* make_mix(int latency)
-{
-    PL_Mix* m = pl_mix_create();
-    if (m == NULL)
-        return NULL;
-    pl_mix_prepare(m, (double)PL_T_SR, 2, PL_T_BLOCK, latency);
-    return m;
-}
-
-/* Ein Block der Mono-Kette: Codec in-place auf io0 (Kanal 0), danach
- * Dry/Wet-Mischung mit Dry aus `dry` (separate Kopie von input_1). */
-static void run_chain_block(void* h, PL_Mix* m, const float* dry,
-                            float* io0, float* io1, int len, int gate)
-{
-    const float* in[2]  = { io0, io0 };   /* in-place: in[0] == out[0] */
-    float*       out[2] = { io0, io1 };
-    int i;
-
-    pitch_shifter_process(h, (const float* const*)in, out, 2, 2, len);
-
-    for (i = 0; i < len; i++) {
-        pl_mix_tick(m, gate);
-        pl_mix_push(m, dry[i]);            /* Dry VOR der Ausgabe */
-        io0[i] = pl_mix_mix_ch(m, 0, io0[i]);
-        io1[i] = pl_mix_mix_ch(m, 1, io1[i]);
-    }
-}
-
-/* Nur Codec (Referenzlauf fuer den Wet-Vergleich), gleiche Blockteilung. */
 static void run_codec_block(void* h, float* io0, float* io1, int len)
 {
     const float* in[2]  = { io0, io0 };
@@ -199,16 +226,28 @@ static double buffer_rms(const float* x, int from, int to)
 static int test_t0(int lat)
 {
     void* h = make_codec(1.0f);
-    int delay;
-    char buf[160];
-    int ok;
+    PL_ParamBlock b;
+    PL_Instance* s;
+    int delay, instLat, ok;
+    char buf[200];
+
     if (h == NULL)
-        return 1;
+        return report("T0", 0, "Codec-Erzeugung fehlgeschlagen");
 
     delay = pitch_shifter_getProcessingDelay(h);
-    ok = (delay == lat);
+    block_mono(&b, 1.0, 100.0, 80.0, PL_SRC_FREE);
+    s = make_instance(&b);
+    if (s == NULL) {
+        pitch_shifter_destroy(&h);
+        return report("T0", 0, "Instanz-Erzeugung fehlgeschlagen");
+    }
+    instLat = pl_instance_latency(s);
+
+    ok = (delay == lat) && (instLat == lat);
     snprintf(buf, sizeof(buf),
-             "pl_latency_samples(4096)=%d == Codec-Delay=%d", lat, delay);
+             "pl_latency_samples(4096)=%d == Codec-Delay=%d == Instanz=%d",
+             lat, delay, instLat);
+    pl_instance_destroy(&s);
     pitch_shifter_destroy(&h);
     return report("T0", ok, buf);
 }
@@ -221,7 +260,6 @@ static int test_t0(int lat)
 static int test_t1(int lat)
 {
     static float in[PL_T_N];
-    static float dry[PL_T_N];
     static float out0[PL_T_N];
     static float out1[PL_T_N];
     static const int sources[4] = {
@@ -232,39 +270,30 @@ static int test_t1(int lat)
     int si;
 
     for (si = 0; si < 4; si++) {
-        void* h;
-        PL_Mix* m;
-        int gate;
+        PL_ParamBlock b;
+        PL_Instance* s;
         int pos;
         double err = 0.0;
         int i;
-        char buf[160];
+        char buf[180];
         int ok;
 
         fill_noise(in, PL_T_N, PL_T_SEED ^ (uint32_t)(si * 0x9E3779B9u), 0.5f);
-        memcpy(dry, in, sizeof(dry));
         memcpy(out0, in, sizeof(out0));
         memcpy(out1, in, sizeof(out1));
 
-        h = make_codec(1.0f);
-        m = make_mix(lat);
-        if (h == NULL || m == NULL) {
-            if (h) pitch_shifter_destroy(&h);
-            if (m) pl_mix_destroy(&m);
+        block_mono(&b, 1.0, 0.0, 80.0, sources[si]);
+        s = make_instance(&b);
+        if (s == NULL)
             return 1;
-        }
-        pl_mix_set_dry_wet(m, 0.0f);
-        pl_mix_reset(m);
-
-        /* voiced=0, noteHeld=0 -> REFERENCE/MIDI-Gate zu; FREE bleibt offen. */
-        gate = pl_mix_gate_target(sources[si], 0, 0);
 
         for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK) {
             int len = PL_T_BLOCK;
             if (len > PL_T_N - pos)
                 len = PL_T_N - pos;
-            run_chain_block(h, m, dry + pos, out0 + pos, out1 + pos, len, gate);
+            chain_block(s, &b, out0 + pos, out1 + pos, len);
         }
+        pl_instance_destroy(&s);
 
         for (i = lat; i < PL_T_N; i++) {
             double want = (double)in[i - lat];
@@ -283,9 +312,6 @@ static int test_t1(int lat)
                  "dryWet=0 src=%d: Dry==Eingang (lat=%d), maxErr=%.3e",
                  sources[si], lat, err);
         failures += report("T1", ok, buf);
-
-        pitch_shifter_destroy(&h);
-        pl_mix_destroy(&m);
     }
     {
         char buf[160];
@@ -304,23 +330,21 @@ static int test_t1(int lat)
 static int test_t2(void)
 {
     static float in[PL_T_N];
-    static float dry[PL_T_N];
     static float ref0[PL_T_N];
     static float ref1[PL_T_N];
     static float out0[PL_T_N];
     static float out1[PL_T_N];
+    PL_ParamBlock b;
+    PL_Instance* s;
     void* hRef;
-    void* hMix;
-    PL_Mix* m;
     double err = 0.0;
-    double dryRms;
+    double wetRms;
     int pos;
     int i;
     char buf[200];
     int ok;
 
     fill_noise(in, PL_T_N, PL_T_SEED ^ 0x2C2Cu, 0.3f);
-    memcpy(dry, in, sizeof(dry));
     memcpy(ref0, in, sizeof(ref0));
     memcpy(ref1, in, sizeof(ref1));
     memcpy(out0, in, sizeof(out0));
@@ -338,36 +362,30 @@ static int test_t2(void)
     }
     pitch_shifter_destroy(&hRef);
 
-    /* Kettenlauf mit dryWet=1, Gate offen. */
-    hMix = make_codec(1.0f);
-    m = make_mix(pl_latency_samples(PL_T_FFT));
-    if (hMix == NULL || m == NULL) {
-        if (hMix) pitch_shifter_destroy(&hMix);
-        if (m) pl_mix_destroy(&m);
+    /* Instanzlauf mit dryWet=100, FREE (Gate offen). */
+    block_mono(&b, 1.0, 100.0, 80.0, PL_SRC_FREE);
+    s = make_instance(&b);
+    if (s == NULL)
         return 1;
-    }
-    pl_mix_set_dry_wet(m, 1.0f);
-    pl_mix_reset(m);
     for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK) {
         int len = PL_T_BLOCK;
         if (len > PL_T_N - pos)
             len = PL_T_N - pos;
-        run_chain_block(hMix, m, dry + pos, out0 + pos, out1 + pos, len, 1);
+        chain_block(s, &b, out0 + pos, out1 + pos, len);
     }
-    pitch_shifter_destroy(&hMix);
-    pl_mix_destroy(&m);
+    pl_instance_destroy(&s);
 
     for (i = 0; i < PL_T_N; i++) {
         double e = fabs((double)out0[i] - (double)ref0[i]);
         if (e > err) err = e;
     }
     /* Wet unterscheidet sich vom Dry (Signal ist nicht konstant). */
-    dryRms = buffer_rms(ref0, PL_T_N / 2, PL_T_N);
+    wetRms = buffer_rms(ref0, PL_T_N / 2, PL_T_N);
 
-    ok = (err <= 1e-6) && (dryRms > 0.05);
+    ok = (err <= 1e-6) && (wetRms > 0.05);
     snprintf(buf, sizeof(buf),
              "dryWet=1, Gate offen: Ausgang==Wet, maxErr=%.3e (<=1e-6), "
-             "WetRMS=%.4f", err, dryRms);
+             "WetRMS=%.4f", err, wetRms);
     return report("T2", ok, buf);
 }
 
@@ -375,15 +393,14 @@ static int test_t2(void)
 /*                                 T3                                 */
 /* ------------------------------------------------------------------ */
 
-/* dryWet=0.5, Gate zu: Dry bleibt hoerbar (== 0.5 x Eingang). */
+/* dryWet=0.5, Gate zu (MIDI_MONO ohne gehaltene Note): == 0.5 x Dry. */
 static int test_t3(int lat)
 {
     static float in[PL_T_N];
-    static float dry[PL_T_N];
     static float out0[PL_T_N];
     static float out1[PL_T_N];
-    void* h;
-    PL_Mix* m;
+    PL_ParamBlock b;
+    PL_Instance* s;
     double err = 0.0;
     double rms;
     int pos;
@@ -392,27 +409,21 @@ static int test_t3(int lat)
     int ok;
 
     fill_noise(in, PL_T_N, PL_T_SEED ^ 0x5E5Eu, 0.5f);
-    memcpy(dry, in, sizeof(dry));
     memcpy(out0, in, sizeof(out0));
     memcpy(out1, in, sizeof(out1));
 
-    h = make_codec(1.0f);
-    m = make_mix(lat);
-    if (h == NULL || m == NULL) {
-        if (h) pitch_shifter_destroy(&h);
-        if (m) pl_mix_destroy(&m);
+    /* MIDI_MONO ohne Note -> Gate zu; Dry bleibt voll hoerbar. */
+    block_mono(&b, 1.0, 50.0, 80.0, PL_SRC_MIDI_MONO);
+    s = make_instance(&b);
+    if (s == NULL)
         return 1;
-    }
-    pl_mix_set_dry_wet(m, 0.5f);
-    pl_mix_reset(m);
     for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK) {
         int len = PL_T_BLOCK;
         if (len > PL_T_N - pos)
             len = PL_T_N - pos;
-        run_chain_block(h, m, dry + pos, out0 + pos, out1 + pos, len, 0);
+        chain_block(s, &b, out0 + pos, out1 + pos, len);
     }
-    pitch_shifter_destroy(&h);
-    pl_mix_destroy(&m);
+    pl_instance_destroy(&s);
 
     for (i = lat; i < PL_T_N; i++) {
         double e = fabs((double)out0[i] - 0.5 * (double)in[i - lat]);
@@ -435,11 +446,10 @@ static int test_t3(int lat)
 static int test_t4(void)
 {
     static float in[PL_T_N];
-    static float dry[PL_T_N];
     static float out0[PL_T_N];
     static float out1[PL_T_N];
-    void* h;
-    PL_Mix* m;
+    PL_ParamBlock b;
+    PL_Instance* s;
     double maxDelta = 0.0;
     double rms = 0.0;
     double ratio;
@@ -448,32 +458,27 @@ static int test_t4(void)
     int ok;
 
     fill_sine(in, PL_T_N, 120.0f, 0.3f);
-    memcpy(dry, in, sizeof(dry));
     memcpy(out0, in, sizeof(out0));
     memcpy(out1, in, sizeof(out1));
 
-    h = make_codec(2.0f);   /* Wet eine Oktave hoeher -> deutlich != Dry */
-    m = make_mix(pl_latency_samples(PL_T_FFT));
-    if (h == NULL || m == NULL) {
-        if (h) pitch_shifter_destroy(&h);
-        if (m) pl_mix_destroy(&m);
+    /* Wet eine Oktave hoeher -> deutlich != Dry. */
+    block_mono(&b, 2.0, 0.0, 80.0, PL_SRC_FREE);
+    s = make_instance(&b);
+    if (s == NULL)
         return 1;
-    }
-    pl_mix_set_dry_wet(m, 0.0f);
-    pl_mix_reset(m);
 
     for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK) {
         int len = PL_T_BLOCK;
+        PL_ParamBlock bb = b;
         if (len > PL_T_N - pos)
             len = PL_T_N - pos;
         if (pos == 2048)
-            pl_mix_set_dry_wet(m, 1.0f);
+            bb.value[PL_PARAM_DRY_WET] = 100.0f;
         else if (pos == 4096)
-            pl_mix_set_dry_wet(m, 0.0f);
-        run_chain_block(h, m, dry + pos, out0 + pos, out1 + pos, len, 1);
+            bb.value[PL_PARAM_DRY_WET] = 0.0f;
+        chain_block(s, &bb, out0 + pos, out1 + pos, len);
     }
-    pitch_shifter_destroy(&h);
-    pl_mix_destroy(&m);
+    pl_instance_destroy(&s);
 
     ratio = click_ratio(out0, 1, PL_T_N, &maxDelta, &rms);
     ok = (ratio < 0.5);
@@ -487,15 +492,14 @@ static int test_t4(void)
 /*                                 T5                                 */
 /* ------------------------------------------------------------------ */
 
-/* In-Place: Codec lief auf in[0]==out[0]; dryWet=0-Ergebnis korrekt. */
+/* In-Place: in[0]==out[0]; dryWet=0-Ergebnis korrekt. */
 static int test_t5(int lat)
 {
     static float in[PL_T_N];
-    static float dry[PL_T_N];
     static float out0[PL_T_N];
     static float out1[PL_T_N];
-    void* h;
-    PL_Mix* m;
+    PL_ParamBlock b;
+    PL_Instance* s;
     double err = 0.0;
     int pos;
     int i;
@@ -503,30 +507,23 @@ static int test_t5(int lat)
     int ok;
 
     fill_noise(in, PL_T_N, PL_T_SEED ^ 0x9A9Au, 0.5f);
-    memcpy(dry, in, sizeof(dry));
-    /* out0 ist zugleich Codec-Eingang (in-place) und Ausgang. */
+    /* out0 ist zugleich Eingang (in-place) und Ausgang. */
     memcpy(out0, in, sizeof(out0));
     memcpy(out1, in, sizeof(out1));
 
-    h = make_codec(1.0f);
-    m = make_mix(lat);
-    if (h == NULL || m == NULL) {
-        if (h) pitch_shifter_destroy(&h);
-        if (m) pl_mix_destroy(&m);
+    block_mono(&b, 1.0, 0.0, 80.0, PL_SRC_FREE);
+    s = make_instance(&b);
+    if (s == NULL)
         return 1;
-    }
-    pl_mix_set_dry_wet(m, 0.0f);
-    pl_mix_reset(m);
     for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK) {
         int len = PL_T_BLOCK;
         if (len > PL_T_N - pos)
             len = PL_T_N - pos;
-        run_chain_block(h, m, dry + pos, out0 + pos, out1 + pos, len, 1);
+        chain_block(s, &b, out0 + pos, out1 + pos, len);
     }
-    pitch_shifter_destroy(&h);
-    pl_mix_destroy(&m);
+    pl_instance_destroy(&s);
 
-    /* Trotz in-place (in[0]==out[0]) ist Dry == Eingang (verzoegert). */
+    /* Trotz in-place ist Dry == Eingang (verzoegert). */
     for (i = lat; i < PL_T_N; i++) {
         double e = fabs((double)out0[i] - (double)in[i - lat]);
         if (e > err) err = e;
@@ -541,7 +538,7 @@ static int test_t5(int lat)
 /*                                 T6                                 */
 /* ------------------------------------------------------------------ */
 
-/* pl_mix_gate_target fuer alle vier Quellmodi. */
+/* pl_mix_gate_target fuer alle vier Quellmodi (reine Funktion, unveraendert). */
 static int test_t6(void)
 {
     int failures = 0;
@@ -579,59 +576,51 @@ static int test_t6(void)
 /*                          RT-Guard-Durchlauf                        */
 /* ------------------------------------------------------------------ */
 
-static int test_rt_guard(int lat)
+static int test_rt_guard(void)
 {
     static float in[PL_T_N];
-    static float dry[PL_T_N];
     static float out0[PL_T_N];
     static float out1[PL_T_N];
-    void* h;
-    PL_Mix* m;
+    PL_ParamBlock b;
+    PL_Instance* s;
     int violations;
     int mech;
     int pos;
     int failures = 0;
 
     fill_noise(in, PL_T_N, PL_T_SEED ^ 0x1F1Fu, 0.5f);
-    memcpy(dry, in, sizeof(dry));
     memcpy(out0, in, sizeof(out0));
     memcpy(out1, in, sizeof(out1));
 
-    h = make_codec(1.0f);
-    m = make_mix(lat);
-    if (h == NULL || m == NULL) {
-        if (h) pitch_shifter_destroy(&h);
-        if (m) pl_mix_destroy(&m);
+    block_mono(&b, 1.0, 50.0, 80.0, PL_SRC_FREE);
+    s = make_instance(&b);
+    if (s == NULL)
         return 1;
-    }
-    pl_mix_set_dry_wet(m, 0.5f);
-    pl_mix_reset(m);
 
-    /* Ein Warmlauf-Block ausserhalb der Region (Lambda-/Engine-interne
-     * Erstinitialisierung, falls ueberhaupt vorhanden). */
-    run_chain_block(h, m, dry, out0, out1, PL_T_BLOCK, 1);
+    /* Ein Warmlauf-Block ausserhalb der Region. */
+    chain_block(s, &b, out0, out1, PL_T_BLOCK);
 
     pl_rt_guard_reset();
-    pl_rt_guard_enter("mono chain process");
+    pl_rt_guard_enter("instance mono chain process");
     for (pos = PL_T_BLOCK; pos < PL_T_N; pos += PL_T_BLOCK) {
         int len = PL_T_BLOCK;
         if (len > PL_T_N - pos)
             len = PL_T_N - pos;
-        run_chain_block(h, m, dry + pos, out0 + pos, out1 + pos, len, 1);
+        chain_block(s, &b, out0 + pos, out1 + pos, len);
     }
     pl_rt_guard_exit();
 
     violations = pl_rt_guard_violation_count();
     mech = pl_rt_guard_mechanism_available();
 
-    pitch_shifter_destroy(&h);
-    pl_mix_destroy(&m);
+    pl_instance_destroy(&s);
 
     {
         char buf[200];
         int ok = (violations == 0);
         snprintf(buf, sizeof(buf),
-                 "Audio-Pfad: %d Verstoss/Verstoesse, Mechanismus=%s (%d)",
+                 "Audio-Pfad (Instanz): %d Verstoss/Verstoesse, "
+                 "Mechanismus=%s (%d)",
                  violations, pl_rt_guard_mechanism_name(), mech);
         failures += report("RT", ok, buf);
     }
@@ -639,68 +628,69 @@ static int test_rt_guard(int lat)
 }
 
 /* ------------------------------------------------------------------ */
-/* R5: Mono-Pfad nach Codec-Swap deterministisch                     */
+/* R5: Instanz-Reconfig (FFT 1024) deterministisch                   */
 /* ------------------------------------------------------------------ */
-/* Nach 4096 -> 1024: die AKTIVE Codec-FFT ist 1024, die gemeldete
- * Codec-Latenz == pl_latency_samples(1024). Der Dry-Tap (frische PL_Mix mit
- * dieser Latenz, dryWet=0) gibt den Eingang exakt latenzverzoegert aus. */
+/* Nach 4096 -> 1024: die AKTIVE Codec-FFT ist 1024 (state_get), die
+ * gemeldete Latenz == pl_latency_samples(1024). Der Dry-Tap (Instanz,
+ * dryWet=0) gibt den Eingang exakt latenzverzoegert aus. */
 static int test_r5(void)
 {
     static float in[PL_T_N];
     static float out0[PL_T_N];
     static float out1[PL_T_N];
-    void* h = make_codec(1.0f);           /* 4096 aktiv */
-    PL_Mix* m;
+    PL_ParamBlock b;
+    PL_Instance* s;
+    PL_InstanceState st;
     int activeOld, activeNew, expected;
-    int pos, i, onset = -1;
+    int pos, i, iter, onset = -1;
     int okLat, okDry, okActive;
-    char buf[240];
+    char buf[260];
 
-    if (h == NULL)
-        return report("R5", 0, "Codec-Erzeugung fehlgeschlagen");
+    block_mono(&b, 1.0, 0.0, 80.0, PL_SRC_FREE);
+    s = make_instance(&b);
+    if (s == NULL)
+        return report("R5", 0, "Instanz-Erzeugung fehlgeschlagen");
 
-    activeOld = pitch_shifter_getActiveFFTSize(h);
-    m = make_mix(pl_latency_samples(PL_T_FFT));
-    if (m == NULL) {
-        pitch_shifter_destroy(&h);
-        return report("R5", 0, "Mix-Erzeugung fehlgeschlagen");
+    pl_instance_state_get(s, &st);
+    activeOld = st.activeFft;
+
+    /* Umschalten 4096 -> 1024: Wunsch setzen, dann process()+service(), bis
+     * die neue Engine AKTIV ist (Priming/Fade im Audio-Pfad). */
+    pl_instance_set_param(s, PL_PARAM_FFT_SIZE, 0.0);   /* Index 0 = 1024 */
+    for (iter = 0; iter < 6000; ++iter) {
+        memset(in, 0, sizeof(in));
+        chain_block(s, &b, in, in, PL_T_BLOCK);
+        pl_instance_service(s);
+        pl_instance_state_get(s, &st);
+        if (!st.reconfigurePending && st.activeFft == 1024)
+            break;
     }
 
-    /* Umschalten 4096 -> 1024 im Message-Thread, dann Codec-Fade abspielen. */
-    pitch_shifter_setFFTSizeOption(h, PITCH_SHIFTER_FFTSIZE_1024);
-    pitch_shifter_initCodec(h);
-    memset(in, 0, sizeof(in));
-    memset(out0, 0, sizeof(out0));
-    memset(out1, 0, sizeof(out1));
-    for (pos = 0; pos < PL_T_BLOCK * 32; pos += PL_T_BLOCK) {
-        int len = PL_T_BLOCK;
-        run_chain_block(h, m, in + pos, out0 + pos, out1 + pos, len, 1);
-    }
-    activeNew = pitch_shifter_getActiveFFTSize(h);
+    activeNew = st.activeFft;
     expected  = pl_latency_samples(activeNew);
+    okActive  = (activeOld == 4096 && activeNew == 1024);
+    okLat     = (pl_instance_latency(s) == expected);
 
-    okActive = (activeOld == 4096 && activeNew == 1024);
-    okLat    = (pitch_shifter_getProcessingDelay(h) == expected);
-
-    /* Dry-Tap mit der NEUEN Latenz: Impuls == Eingang, um expected verzoegert. */
-    pl_mix_destroy(&m);
-    m = make_mix(expected);
-    if (m == NULL) {
-        pitch_shifter_destroy(&h);
-        return report("R5", 0, "Mix-Erzeugung (neu) fehlgeschlagen");
+    /* Dry-Tap-Crossfade (alt->neu) und Ring ausklingen lassen: reines
+     * Null-Signal ueber mehr als eine alte Fensterlaenge. */
+    {
+        int k;
+        for (k = 0; k < PL_T_N; k += PL_T_BLOCK) {
+            memset(in, 0, sizeof(in));
+            chain_block(s, &b, in, in, PL_T_BLOCK);
+        }
     }
-    pl_mix_set_dry_wet(m, 0.0f);
-    pl_mix_reset(m);
 
-    memset(in, 0, sizeof(in));
-    in[0] = 0.5f;                 /* unter Limiter-Ceiling -> lineare Dry-Probe */
+    /* Dry-Tap mit der NEUEN Latenz: Impuls == Eingang, um expected verzoegert.
+     * chain_block liest in-place aus io0 -> Impuls direkt in out0 setzen. */
     memset(out0, 0, sizeof(out0));
     memset(out1, 0, sizeof(out1));
+    out0[0] = 0.5f;               /* unter Limiter-Ceiling -> lineare Dry-Probe */
     for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK) {
         int len = PL_T_BLOCK;
         if (len > PL_T_N - pos)
             len = PL_T_N - pos;
-        run_chain_block(h, m, in + pos, out0 + pos, out1 + pos, len, 1);
+        chain_block(s, &b, out0 + pos, out1 + pos, len);
     }
     for (i = 0; i < expected; i++)
         if (fabs((double)out0[i]) > 0.001)
@@ -712,11 +702,10 @@ static int test_r5(void)
             && (fabs((double)out0[expected] - 0.5) <= 1e-3);
 
     snprintf(buf, sizeof(buf),
-             "alt=%d neu=%d codecLat=%d == %d, Dry-onset=%d (Ziel %d) Dry==1=%d",
-             activeOld, activeNew, pitch_shifter_getProcessingDelay(h),
-             expected, onset, expected, okDry);
-    pl_mix_destroy(&m);
-    pitch_shifter_destroy(&h);
+             "alt=%d neu=%d instLat=%d == %d, Dry-onset=%d (Ziel %d) Dry==1=%d",
+             activeOld, activeNew, pl_instance_latency(s), expected,
+             onset, expected, okDry);
+    pl_instance_destroy(&s);
     return report("R5", okActive && okLat && okDry, buf);
 }
 
@@ -727,8 +716,9 @@ int main(void)
     const int lat = pl_latency_samples(PL_T_FFT);
     int failures = 0;
 
-    printf("Mono-Ketten-Test (S5a/WP-26): SR=%d Hz, FFT=%d, Latenz=%d, "
-           "Seed=0x%08X\n", PL_T_SR, PL_T_FFT, lat, (unsigned)PL_T_SEED);
+    printf("Mono-Ketten-Test via pl_instance (WP-30.3): SR=%d Hz, FFT=%d, "
+           "Latenz=%d, Seed=0x%08X\n", PL_T_SR, PL_T_FFT, lat,
+           (unsigned)PL_T_SEED);
 
     failures += test_t0(lat);
     failures += test_t1(lat);
@@ -738,7 +728,7 @@ int main(void)
     failures += test_t5(lat);
     failures += test_t6();
     failures += test_r5();
-    failures += test_rt_guard(lat);
+    failures += test_rt_guard();
 
     if (failures == 0)
         printf("mono_chain: ALLE Tests PASS\n");

@@ -2753,3 +2753,89 @@ den Goldens, keine Baseline-Regenerierung)
 - `ctest -L core` 35/35, `scripts/ci.sh --fast` grün (17 s), `build-core` mit
   `-DPL_WITH_JUCE=OFF` baut.
 - ASan/UBSan für `instance`: ohne Befund, keine Leaks; RT-Guard 0 Verstöße.
+
+---
+
+## Meilenstein M3 — Service-/Latenz-Hoheit und Headless-Render (WP-30.3 von 4)  🚧
+
+**Datum:** 2026-11-08 · **Status:** 🚧 (30.3 von 4; bestehende Goldens unverändert,
+neue Instanz-Golden `instance_render`)
+
+### Kern (`src/core/pl_instance.c`/`.h`)
+- `pl_instance_service()` besitzt jetzt vollständig:
+  1. Codec-Re-Init nur außerhalb des Poly-Modus (baut höchstens eine Engine),
+  2. `pl_poly_swap_collect_garbage()` (GC + Build-Schleife, **höchstens ein
+     Build pro Aufruf**),
+  3. Dry-Tap-Update **nach** dem tatsächlichen Codec-Swap (`pl_mix_set_latency`
+     erst bei geänderter AKTIVER FFT),
+  4. Latenzberechnung aus der aktiven Konfiguration,
+  5. `pl_midi_delay_set_delay` + Panik bei Latenzänderung.
+- `latency_from_active()` ist die einzige Latenzquelle: Mono = aktive
+  Codec-FFT (`pitch_shifter_getActiveFFTSize`), Poly = aktive Swap-FFT
+  (`pl_poly_swap_get_latency`). `pl_instance_latency()` liefert diese Latenz
+  jederzeit (auch während eines anstehenden Wunsches) und ist damit die
+  Host-Meldequelle.
+- `pl_instance_state_get()` meldet `activeFft`/`activeOsamp` der **aktiven**
+  Konfiguration (Poly: Swap-FFT/Faktor, Mono: Codec). `activeOsamp` ist der
+  tatsächliche Faktor (4/8). `reconfigurePending` bleibt 1, solange der Build
+  zwar steht, die neue Engine aber noch primt/fädet (aktiv != Ziel).
+  Neu: `polyBuildCount` (Nachweis „ein Build pro `service()`“).
+- `prepare()` setzt den Poly-Mischzustand per `pl_poly_swap_reset()` auf die
+  Zielkonfiguration (kein Einblenden eines alten DryWet-Defaults).
+- Header-Doku: `service()` ist **genau ein** Control-Thread; Aufruf aus
+  `process()`/`begin_block()` verboten (Allokation/GC/Latenz).
+
+### Adapter (`src/PluginProcessor.cpp`/`.h`)
+- `timerCallback()` ruft nur noch `pl_instance_service()` und meldet danach
+  `pl_instance_latency()` über die einzige `setLatencySamples`-Stelle
+  (`syncLatencyToHost`). Reconfig-/Latenzlogik ist aus dem Adapter verschwunden;
+  `processBlock()` ruft niemals `service()`.
+
+### Tests
+- **I6b** (`instance`): `pl_instance_latency()` == gemessene Gruppenlaufzeit in
+  allen vier Modi: gemessen=4224 == gemeldet=4224 == `pl_latency_samples(4096)`.
+  Zusätzlich: ein anstehender FFT-1024-Wunsch ändert die gemeldete Latenz nicht
+  (weiter 4224, aktive 4096).
+- **I7** (`instance`): Wunschfolge A(4096/4)→B(8192/8)→A(4096/4)→C(1024/4),
+  dann `process()`+`service()` bis `reconfigurePending == 0`:
+  aktiv=1024/4 (Ziel 1024/4), lat=1152==`pl_latency_samples(1024)`,
+  builds=2, **maxBuild/Service=1**.
+- **I8** (`instance`): Headless ohne Timer/Message-Loop (nur
+  `process()`+`service()`-Schleife), 4096→2048→1024. Zwei Läufe
+  bit-identisch, aktiv=1024/4, lat=1152 in beiden.
+- **I12** (RT-Guard): `begin_block`/`process` weiterhin 0 Verstöße.
+- **mono_chain** rendert jetzt über `pl_instance_begin_block` +
+  `pl_instance_process`; Assertions T0–T6 inhaltlich unverändert:
+  T0 4224==4224==4224; T1 maxErr=0 in allen 4 Quellmodi; T2 maxErr=0
+  (WetRMS=0.1702); T3 maxErr=0 (RMS=0.1447); T4 ratio=0.0320; T5 maxErr=0;
+  T6 0 Abweichungen. R5 ist jetzt ein Instanz-Reconfig-Test (FFT 1024,
+  `service()` bis aktiv, Dry-Onset=1152==Ziel, Dry==1), RT 0 Verstöße.
+- **Neu `instance_render`** (Label `core`): dieselben vier Szenarien wie
+  `offline_render` (`mono_unity`, `mono_seven`, `poly_midi`, `mix_drywet`),
+  aber über `pl_instance`; Blockgrößen 1/64/512/1024, fester Seed,
+  RMS/Peak/Mittelwert/Hash je Block. Golden `tests/baseline/instance_render.txt`
+  mit **8344 Zeilen**; Determinismus (zwei Läufe) bit-identisch.
+  `offline_render` bleibt unverändert (DSP-Golden der direkten Modulkette).
+
+### Prüfschärfe
+- `service()` temporär zusätzlich aus `process()` ⇒ **I12 FAIL** (18 Verstöße),
+  **I13/EQ FAIL** (Hash `d9a256d0d5072706` statt `fd73bf190c243ff3`),
+  mono-chain **RT FAIL** (18 Verstöße); zurückgesetzt ⇒ alle PASS.
+- Latenz temporär aus dem Wunsch statt aus der aktiven Konfiguration ⇒
+  **I6b FAIL** (`src=0`); zurückgesetzt ⇒ PASS.
+- `reconfigurePending` temporär ohne Aktiv-Abgleich ⇒ **I7 FAIL**
+  (aktiv=4096/4, lat=4224 statt 1152); zurückgesetzt ⇒ PASS.
+
+### Verifikation
+- `make`, `make debug`, `make test`: grün, **36/36** ctest (Testzeit 16,73 s).
+- `ab_null`, `latency_matrix`, `offline_render`, `params_contract` unverändert;
+  `git status -- tests/baseline/` zeigt **nur** die neue `instance_render.txt`.
+- `instance_render` zweimal ausgeführt ⇒ byte-identisch
+  (sha256 `26bd0dd0cc4d846ad283129ecc21b47ba2a3d8d41586ee05dc8697c535fa67ef`);
+  `PL_UPDATE_BASELINES=1` reproduziert dieselbe Datei.
+- `ctest -L core` 36/36, `scripts/ci.sh --fast` grün (18 s, 35/35 im
+  CI-Core-Build ohne Referenz), `build-core` mit `-DPL_WITH_JUCE=OFF` baut.
+- ASan/UBSan für `instance`, `instance_render`, `mono_chain`: ohne Befund,
+  keine Leaks; RT-Guard 0 Verstöße.
+- `tools/pl_cli` **nicht** gebaut: WAV/Event-Parsing plus eigener Host-Target
+  hätten den Rahmen dieses Schritts gesprengt; kein halbfertiges Tool.

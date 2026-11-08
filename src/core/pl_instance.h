@@ -12,7 +12,10 @@
  *   create/destroy/prepare : Control-Thread
  *   set_param/resync/request_* : jeder Thread, allokationsfrei
  *   begin_block/process    : Audio-Thread, allokations-/lockfrei
- *   service                : genau EIN Control-Thread
+ *   service                : GENAU EIN Control-Thread (z. B. JUCE-Timer).
+ *                            NIEMALS aus process()/begin_block() aufrufen -
+ *                            hier laufen Allokation (Codec-/Poly-Build),
+ *                            GC (destroy) und Latenz-/Delay-Abgleich.
  *   latency/get_ui/state_get : beliebig, atomar
  *
  * WP-30.2: PL_ParamBlock ist der alleinige Parameter-Lesepfad im
@@ -90,11 +93,20 @@ typedef struct {
     int   voiceState[PL_MAX_VOICES];
 } PL_UiState;
 
-/* Diagnose-/Zustandsanzeige. */
+/* Diagnose-/Zustandsanzeige (atomar aus den internen Atomen gefuellt).
+ *
+ *  - activeFft/activeOsamp : AKTIVE Konfiguration (Mono: Codec-FFT,
+ *                            Poly: Swap-FFT). activeOsamp ist der tatsaechliche
+ *                            Ueberabtastfaktor (4/8), nicht der Choice-Index.
+ *  - latencySamples        : gemeldete Latenz der aktiven Konfiguration.
+ *  - reconfigurePending    : 1, solange ein Wunsch noch nicht AKTIV ist
+ *                            (pending-Build oder aktiv != Ziel).
+ *  - polyBuildCount        : Anzahl der tatsaechlich gestarteten Poly-Builds
+ *                            (Nachweis "hoechstens ein Build pro service()"). */
 typedef struct {
     float param[PL_PARAM_COUNT];
     int source, activeFft, activeOsamp, latencySamples;
-    int reconfigurePending, polyPrepared;
+    int reconfigurePending, polyPrepared, polyBuildCount;
 } PL_InstanceState;
 
 PL_Instance* pl_instance_create(void);
@@ -134,10 +146,20 @@ int  pl_instance_process(PL_Instance* inst,
 void pl_instance_request_reconfigure(PL_Instance* inst, int fftSize, int osamp);
 void pl_instance_request_panic(PL_Instance* inst);
 
-/* Control-Thread: Codec-Re-Init, Poly-GC, Latenz-Neuberechnung, Delay-Abgleich. */
+/* Control-Thread (GENAU EINER, siehe Thread-Vertrag): besitzt saemtliche
+ * Rekonfigurations- und Latenz-Hoheit:
+ *   1. Codec-Re-Init (nur ausserhalb des Poly-Modus; baut hoechstens eine
+ *      ausstehende Engine, faengt danach den Dry-Tap ein),
+ *   2. Poly-GC + Build-Schleife (hoechstens EIN Build pro Aufruf),
+ *   3. Dry-Tap-Update NACH dem tatsaechlichen Codec-Swap,
+ *   4. Latenzberechnung aus der AKTIVEN Konfiguration,
+ *   5. pl_midi_delay_set_delay und Panik bei Latenzaenderung.
+ * Der Adapter ruft ausschliesslich dies und meldet das Ergebnis an den Host. */
 void pl_instance_service(PL_Instance* inst);
 
-/* Gemeldete Latenz (atomar, beliebiger Thread). */
+/* Gemeldete Latenz (beliebiger Thread, atomar). Liefert jederzeit die zur
+ * AKTIVEN Konfiguration passende Latenz: Mono = aktive Codec-FFT,
+ * Poly = aktive Swap-FFT (pl_poly_swap_get_latency). Vor prepare() 0. */
 int  pl_instance_latency(const PL_Instance* inst);
 
 /* UI-/Diagnose-Auslese (atomar). */

@@ -427,11 +427,14 @@ void PluginProcessor::timerCallback()
     if (instance == nullptr)
         return;
 
-    /* Message-Thread: Codec-Re-Init, Poly-GC, Latenz-Neuberechnung und
-       MIDI-Delay-Abgleich laufen im Kern. */
+    /* WP-30.3: Der Kern besitzt saemtliche Reconfig-/Latenz-Hoheit. service()
+       erledigt im Message-Thread Codec-Re-Init (nur ausserhalb Poly), Poly-GC +
+       Build (hoechstens ein Build pro Aufruf), Dry-Tap-Update nach echtem
+       Codec-Swap, Latenzberechnung, MIDI-Delay-Abgleich und Panik. Der Adapter
+       ruft nur noch service() und meldet das Ergebnis an den Host. */
     pl_instance_service(instance);
 
-    /* Latenz an den Host melden (einzige Stelle). */
+    /* Latenz an den Host melden (einzige setLatencySamples-Stelle). */
     syncLatencyToHost();
 }
 

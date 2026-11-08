@@ -193,15 +193,19 @@ Mess-Harness ohne Priming-Ausreißer. — **erfüllt ⇒ ✅️**.
 
 ### M3 — `pl_instance` und RT-Härtung
 
-#### WP-30 — `pl_instance` extrahieren  🚧 (30.2 von 4)
+#### WP-30 — `pl_instance` extrahieren  🚧 (30.3 von 4)
 `Bezug:` F1, F6, F7, F11 · `Abhängig:` WP-20, WP-21 · `Risiko:` hoch · `Live:` hoch
 **Ziel:** `processBlock` wird ein dünner Adapter; die Orchestrierung wird host-neutral und testbar.
-`Stand:` 30.1 (reine Verschiebung) und 30.2 (`PL_ParamBlock` als alleiniger
-Lesepfad im Audio-Thread) abgeschlossen. `process()` liest blocklokale Werte
-(pitchSource/pitchSemitones/midiOutEnabled/dryWet) ausschließlich aus dem
-Snapshot; die `_Atomic param[]`-Brücke ist nur noch Setter-Ziel. Der Adapter
-cacht die APVTS-Zeiger je Parameter (ein `load()` je Block, kein String-Lookup).
-Offen: 30.3 (Reconfig-Queue/Latenz-Hoheit), 30.4 (CLI-Harness).
+`Stand:` 30.1 (reine Verschiebung), 30.2 (`PL_ParamBlock` als alleiniger
+Lesepfad im Audio-Thread) und 30.3 (Service-/Latenz-Hoheit) abgeschlossen.
+`pl_instance_service()` ist die einzige Stelle für Codec-Re-Init (nur außerhalb
+Poly), Poly-GC/Build (höchstens ein Build pro Aufruf), Dry-Tap-Update nach
+echtem Codec-Swap, Latenzberechnung, MIDI-Delay-Abgleich und Panik.
+`pl_instance_latency()` liefert jederzeit die Latenz der AKTIVEN Konfiguration
+(Mono: aktive Codec-FFT, Poly: aktive Swap-FFT); der Adapter ruft im
+`timerCallback` nur noch `service()` und meldet die Latenz. Der Kern rendert
+headless end-to-end (neue Instanz-Golden `instance_render`).
+Offen: 30.4 (CLI-Harness).
 - `create/destroy/prepare/process/service/latency` gemäß Review §4; `processBlock` ruft nur noch diese API.
 - Moduslogik, MIDI-Split, Gate, Carrier, MIDI-Out-Delay und Bend 1:1 überführen, keine Verhaltensänderung.
 - Parameterzugriff ausschließlich über den Deskriptor-Snapshot; APVTS nur noch im JUCE-Adapter.
@@ -468,7 +472,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-26 | Verdrahtung `pl_mix` | ✅️ | F6, F4 |
 | WP-27 | Doku- und CI-Abschluss | ✅️ | AGENTS |
 | WP-28 | Reconfigure-Zustand (Deterministik + RT-Last) | ✅️ | F6, AGENTS |
-| WP-30 | `pl_instance` extrahieren | 🚧 (30.2 von 4) | F1, F6, F7, F11 |
+| WP-30 | `pl_instance` extrahieren | 🚧 (30.3 von 4) | F1, F6, F7, F11 |
 | WP-31 | Zustandsschema und Migration | ⬜ | F1 |
 | WP-32 | Block-Snapshot und Atomik | ⬜ | F5, F6 |
 | WP-33 | Reconfig-Queue und Latenz-Hoheit | ⬜ | F4, F14, F12 |
