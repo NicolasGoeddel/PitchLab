@@ -158,6 +158,28 @@ set_source_files_properties(
 )
 
 # ---------------------------------------------------------------------------
+# WP-42: Gemeinsamer Engine-Vertrag (PL_Engine) ueber Codec/Poly/Swap.
+# Reines C11. Die Adapter sind nicht-besitzende Views; sie leiten 1:1 an die
+# Module weiter. pl_engine linkt pl_dsp (Codec/Poly/Swap) und pl_midi (Event-
+# Typ PL_MidiInEvent), damit die Adapter die Events anwenden koennen.
+# ---------------------------------------------------------------------------
+add_library(pl_engine STATIC
+    src/dsp/pl_engine.c
+)
+
+target_link_libraries(pl_engine PUBLIC pl_dsp pl_midi)
+
+target_include_directories(pl_engine
+PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/dsp
+)
+
+set_source_files_properties(
+    src/dsp/pl_engine.c
+    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+)
+
+# ---------------------------------------------------------------------------
 # WP-20: Parameter-Deskriptor als eigenstaendige C-Bibliothek (ohne JUCE).
 # Reines C11, statische Tabelle als einzige Parameter-Wahrheit.
 # ---------------------------------------------------------------------------
@@ -184,7 +206,7 @@ add_library(pl_instance STATIC
     src/core/pl_instance.c
 )
 
-target_link_libraries(pl_instance PUBLIC pl_dsp pl_analysis pl_midi pl_params)
+target_link_libraries(pl_instance PUBLIC pl_dsp pl_analysis pl_midi pl_params pl_engine)
 
 set_source_files_properties(
     src/core/pl_instance.c
@@ -196,7 +218,7 @@ set_source_files_properties(
 # pl_routing entsteht erst mit WP-43.
 # ---------------------------------------------------------------------------
 add_library(pl_core INTERFACE)
-target_link_libraries(pl_core INTERFACE pl_dsp pl_analysis pl_midi pl_params pl_instance)
+target_link_libraries(pl_core INTERFACE pl_dsp pl_analysis pl_midi pl_params pl_instance pl_engine)
 
 # ---------------------------------------------------------------------------
 # Plugin (nur mit JUCE und mindestens einem Format)

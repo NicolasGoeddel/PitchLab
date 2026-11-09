@@ -567,6 +567,20 @@ pl_add_rt_guard(pl_mix_test)
 add_test(NAME mix COMMAND pl_mix_test)
 
 # ---------------------------------------------------------------------------
+# WP-42: Gemeinsamer Engine-Vertrag (PL_Engine) + Adapter fuer Codec/Poly/Swap.
+#   E1 Faehigkeiten und Latenz je Adapter (gegen die Modul-Getter),
+#   E2 Bit-Gleichheit Modul-Direktaufruf vs. Adapter (Codec/Poly/Swap),
+#   E3 Attrappe laeuft ausschliesslich ueber den Vertrag (keine Sonderfaelle),
+#   E4 pl_engine_latency() == pl_latency_samples(aktive FFT) (Codec/Poly),
+#   E5 Adapter-Aufrufe ohne Allokation (RT-Guard). Label core (siehe unten).
+# ---------------------------------------------------------------------------
+add_executable(pl_engine_test engine_test.c)
+target_link_libraries(pl_engine_test PRIVATE pl_engine pl_dsp pl_midi m)
+target_compile_options(pl_engine_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_engine_test)
+add_test(NAME engine COMMAND pl_engine_test)
+
+# ---------------------------------------------------------------------------
 # WP-26 (S5a) / WP-30.3: Mono-Kette jetzt UEBER pl_instance (begin_block +
 # process). Prueft Dry nie gemutet, Dry/Wet, Gate je Quellmodus, Klickfreiheit,
 # In-Place, RT-Guard und Instanz-Reconfig (R5). pl_dsp nur fuer den Codec-

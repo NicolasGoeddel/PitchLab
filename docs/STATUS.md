@@ -3520,6 +3520,79 @@ Vorzeichen verdreht ⇒ K1/K2 **FAIL**; jeweils zurückgesetzt, wieder grün.
 
 ---
 
+## Meilenstein M4 — WP-42 Engine- und Swap-Schnittstelle  ✅️
+
+**Datum:** 2026-11-09 · **Status:** ✅️
+
+### A) Vertrag
+Neues Modul [`src/dsp/pl_engine.{h,c}`](../src/dsp/pl_engine.h) (reines C11,
+keine Host-Includes). Opaque `PL_Engine` mit `PL_EngineOps`-Vtable
+(`prepare`, `process`, `set_factor`, `reset`, `set_envelope`, `latency`,
+`destroy`) und deklarierten Fähigkeiten `PL_EngineCaps { supports_notes,
+needs_priming, has_internal_mix }`. Block-Kontext `PL_EngineBlock { in, out,
+nIn, nOut, nSamples, events, nEvents, factor, gateOpen }` statt
+Sonderparametern. Latenz ist Engine-Eigenschaft (`pl_engine_latency`).
+Bewusst **nicht** im Vertrag: FFT-/Kanal-/Stimmen-/Mix-Konfiguration,
+sample-genaue Event-Segmentierung, Notenspiegel, Diagnose — das bleibt
+Kern-Aufgabe (Block-Kontext statt Sonderwissen). Adapter sind
+nicht-besitzende Views; `pl_engine_destroy` gibt nur den Adapter frei.
+
+### B) Adapter (reine Weiterleitung, keine Logik)
+- **Codec** [`pl_engine_from_codec`](../src/dsp/pl_engine.c): `process` →
+  `pitch_shifter_process`, `set_factor` → `pitch_shifter_setPitchShiftFactor`,
+  `latency` → aktive FFT/`pitch_shifter_getProcessingDelay`. Caps `0/0/0`
+  (Mono-Dry/Wet macht der Kern via `pl_mix`).
+- **Poly** [`pl_engine_from_poly`](../src/dsp/pl_engine.c): `process` →
+  `pl_poly_engine_process` (Noten-Events → `note_on/off/all_notes_off`),
+  `latency` → `pl_poly_engine_get_latency`, `reset` → `pl_poly_engine_reset`.
+  Caps `1/0/1`, `set_factor` No-Op (notenbasiert).
+- **Swap** [`pl_engine_from_swap`](../src/dsp/pl_engine.c): `process` →
+  `pl_poly_swap_process`, `latency` → `pl_poly_swap_get_latency`, `reset` →
+  `pl_poly_swap_reset`. Caps `1/1/1` (`needs_priming=1`, der Swap primt).
+
+### C) Kern
+[`src/core/pl_instance.c`](../src/core/pl_instance.c): zwei Engine-Views
+(`codecEngine`, `swapEngine`) als **Daten**; `latency_from_active` bezieht die
+Latenz ausschließlich über `pl_engine_latency` (Modul-Getter bleiben für die
+Module). Die Blatt-Aufrufe `pitch_shifter_process` bzw.
+`pl_poly_swap_process` laufen jetzt über `engine_process(…, pl_engine_process)`.
+Bewusst **stehen geblieben**: die äußere `if (polyMode)`-Struktur samt
+sample-genauer Event-Segmentierung, `polyKeyDown`/Sustain/Bend-Zustand und
+`resetPitchShiftFactor` (Snap) — Kern-Semantik, nicht 1:1 ohne
+Verhaltensänderung in den Vertrag verschiebbar.
+
+### D) Tests — [`tests/engine_test.c`](../tests/engine_test.c)
+ctest `engine`, Label `core`; alle PASS:
+- **E1** Caps + Latenz je Adapter gegen Modul-Getter (Codec `0/0/0`,
+  Poly `1/0/1`, Swap `1/1/1`).
+- **E2** Bit-Gleichheit Modul-Direktaufruf vs. Adapter (FNV + memcmp):
+  Codec `71026f48609a4563`, Poly `148cecb17dcc2580`,
+  Swap `3b6fcad22c16873d` — jeweils identisch.
+- **E3** Durchreich-Attrappe nur über den Vertrag (prepare/process/latency/
+  caps/reset/envelope), 1:1-Ausgabe.
+- **E4** `pl_engine_latency` == `pl_latency_samples(aktive FFT)` (Codec 2176
+  @2048, Poly 2176 @2048).
+- **E5** Adapter-Aufrufe unter RT-Guard ohne Allokation.
+
+### E) Verifikation (Ist-Werte)
+- `make`, `make debug`: OK (VST3/LV2/Standalone).
+- `make test`: **44 registriert, 43 grün**, `param_race` SKIP,
+  `engine_stability` nicht enthalten.
+- `ab_null` bit-identisch; `latency_matrix`, `offline_render`,
+  `params_contract`, `instance_render` unverändert;
+  `git status -- tests/baseline/` leer.
+- `ctest -L core` (44), `build-core` ohne JUCE OK,
+  `scripts/ci.sh --fast` **ERFOLGREICH** (19 s).
+- ASan/UBSan (`build-asan`, Debug, `PL_RT_CHECK=OFF`, `PL_WITH_JUCE=OFF`):
+  `engine`, `instance`, `mono_chain`, `poly` je Exit 0, 0 Befunde.
+
+### F) Prüfschärfe
+Im Codec-Adapter `set_factor` temporär ignoriert ⇒ E2 Codec **FAIL**
+(`adapter=4d02cc0f737c2381` ≠ `direkt=71026f48609a4563`); zurückgesetzt,
+wieder grün.
+
+---
+
 ## Referenzdatei-Politik (gelockert am 2026-11-09)
 
 Die A/B-Null-/Referenzdatei-Bit-Identität ist ab dem **2026-11-09** bewusst

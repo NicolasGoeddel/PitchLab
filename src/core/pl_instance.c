@@ -10,6 +10,7 @@
 
 #include "pitch_shifter_codec.h"
 #include "pl_poly_swap.h"
+#include "pl_engine.h"
 #include "pl_mix.h"
 #include "pl_latency.h"
 #include "pl_pitch_detect.h"
@@ -75,6 +76,12 @@ struct PL_Instance {
     PL_PolySwap*      polySwap;
     int               polyChannels;
     int               polyPrepared;
+
+    /* WP-42: Engine-Auswahl als DATEN. Beide Adapter sind nicht-besitzende
+     * Views auf hPS bzw. polySwap; der aktive Pfad waehlt nur den Zeiger.
+     * Der Audio-Aufruf laeuft ausschliesslich ueber pl_engine_process(). */
+    PL_Engine*        codecEngine;
+    PL_Engine*        swapEngine;
 
     /* WP-40: expliziter Analyse-Transport je Block. Ersetzt die frueheren
      * Einzelfelder lastDetF0/lastDetVoiced und ist der einzige Kanal, aus dem
@@ -260,21 +267,18 @@ static void request_engine_from_params(PL_Instance* s)
 }
 
 /* Latenz der AKTIVEN Konfiguration (WP-30.3, einzige Latenzquelle).
- * Mono: aktive Codec-FFT (nicht der Wunsch), Poly: aktive Swap-FFT. */
+ * WP-42: ausschliesslich ueber den Engine-Vertrag; die Adapter reichen die
+ * modulspezifischen Getter 1:1 durch. Mono: aktive Codec-FFT, Poly: aktive
+ * Swap-FFT (beides identisch zum frueheren direkten Aufruf). */
 static int latency_from_active(const PL_Instance* s)
 {
-    if (s == NULL || s->hPS == NULL)
+    PL_Engine* e;
+    if (s == NULL)
         return 0;
-
-    if (active_is_poly(s) && s->polySwap != NULL)
-        return pl_poly_swap_get_latency(s->polySwap);
-
-    {
-        const int activeFft = pitch_shifter_getActiveFFTSize(s->hPS);
-        return (activeFft > 0)
-            ? pl_latency_samples(activeFft)
-            : pitch_shifter_getProcessingDelay(s->hPS);
-    }
+    e = active_is_poly(s) ? s->swapEngine : s->codecEngine;
+    if (e == NULL)
+        return 0;
+    return pl_engine_latency(e);
 }
 
 /* Latenz des aktiven Pfads berechnen und atomar zwischenspeichern. */
@@ -586,6 +590,11 @@ PL_Instance* pl_instance_create(void)
     s->polySwap    = pl_poly_swap_create();
     s->monoMix     = pl_mix_create();
 
+    /* WP-42: Engine-Views. Die Adapter halten nur Fremdzeiger und werden im
+     * destroy() freigegeben, BEVOR die Module selbst zerstoert werden. */
+    s->codecEngine = pl_engine_from_codec(s->hPS);
+    s->swapEngine  = pl_engine_from_swap(s->polySwap);
+
     pl_bend_init(&s->bend, 48000.0);
 
     atomic_init(&s->refSnapPending, 0);
@@ -667,6 +676,12 @@ void pl_instance_destroy(PL_Instance** inst)
         pl_poly_swap_destroy(&s->polySwap);
     if (s->monoMix != NULL)
         pl_mix_destroy(&s->monoMix);
+
+    /* WP-42: nur die Adapter freigeben (destroy der Module folgt darunter). */
+    if (s->codecEngine != NULL)
+        pl_engine_destroy(s->codecEngine);
+    if (s->swapEngine != NULL)
+        pl_engine_destroy(s->swapEngine);
 
     pitch_shifter_destroy(&s->hPS);
     free(s->monoScratch);
@@ -1051,6 +1066,28 @@ static float mono_factor_value(PL_Instance* s)
     return f;
 }
 
+/* WP-42: Audio-Aufruf ausschliesslich ueber den Engine-Vertrag. Der Adapter
+ * reicht 1:1 an das jeweilige Modul weiter - hier findet KEINE eigene Logik
+ * statt (kein Gate, kein Faktor, keine Segmentierung). `events` wird bewusst
+ * nicht gesetzt: die Event-Segmentierung bleibt Kern-Aufgabe. */
+static void engine_process(PL_Instance* s, PL_Engine* e,
+                           const float* const* in, float* const* out,
+                           int nIn, int nOut, int nSamples)
+{
+    PL_EngineBlock b;
+    (void)s;
+    b.in       = in;
+    b.out      = out;
+    b.nIn      = nIn;
+    b.nOut     = nOut;
+    b.nSamples = nSamples;
+    b.events   = NULL;
+    b.nEvents  = 0;
+    b.factor   = 1.0f;
+    b.gateOpen = 0;
+    pl_engine_process(e, &b);
+}
+
 static void run_mono_seg(PL_Instance* s, const float* in0, float* const* out,
                          int pos, int len, int nSeg, int nOut)
 {
@@ -1065,8 +1102,8 @@ static void run_mono_seg(PL_Instance* s, const float* in0, float* const* out,
         segOut[ch] = out[ch] + pos;
     }
 
-    pitch_shifter_process(s->hPS, (const float* const*)segIn, segOut,
-                          nSeg, nOut, len);
+    engine_process(s, s->codecEngine, (const float* const*)segIn, segOut,
+                   nSeg, nOut, len);
 
     if (s->monoMix != NULL && s->monoScratchCap >= pos + len) {
         const int gateOpen = mono_gate_value(s);
@@ -1423,8 +1460,8 @@ int pl_instance_process(PL_Instance* s,
                     }
                     if (effCh > 1)
                         segIn[1] = NULL;
-                    pl_poly_swap_process(s->polySwap,
-                        (const float* const*)segIn, segOut, effCh, len);
+                    engine_process(s, s->swapEngine,
+                        (const float* const*)segIn, segOut, effCh, effCh, len);
                     pos = off;
                 }
                 if (pev[e].type == 1) {
@@ -1493,8 +1530,8 @@ int pl_instance_process(PL_Instance* s,
                 }
                 if (effCh > 1)
                     segIn[1] = NULL;
-                pl_poly_swap_process(s->polySwap,
-                    (const float* const*)segIn, segOut, effCh, len);
+                engine_process(s, s->swapEngine,
+                    (const float* const*)segIn, segOut, effCh, effCh, len);
             }
 
             {

@@ -368,7 +368,7 @@ flowchart LR
     G --> H["Engine"]
 ```
 
-#### WP-42 — Engine- und Swap-Schnittstelle
+#### WP-42 — Engine- und Swap-Schnittstelle  ✅️
 `Bezug:` F1, F8 · `Abhängig:` WP-30 · `Risiko:` mittel · `Live:` hoch
 **Ziel:** Mono-Codec, Poly-Engine und Swap-Layer sind austauschbare Engines hinter einem Interface.
 - `pl_engine` mit Ops-Vtable für `prepare`, `process`, `set_factor`, `reset`, `set_envelope`.
@@ -376,6 +376,7 @@ flowchart LR
 - Latenz als Engine-Eigenschaft, nicht als Sonderwissen des Adapters.
 - Engine-Auswahl über Deskriptor/Snapshot, nicht über `if (polyMode)` im Adapter.
 **Gate:** Alle Engine-Pfade über dasselbe Interface; `poly_reinit`, `mixer` und `poly` grün; A/B-Null bit-identisch.
+**Status:** ✅️ — [`src/dsp/pl_engine.{h,c}`](src/dsp/pl_engine.h) mit `PL_Engine`/`PL_EngineOps`/`PL_EngineCaps`/`PL_EngineBlock`; drei nicht-besitzende Adapter (Codec/Poly/Swap) leiten 1:1 weiter; Latenz als Engine-Eigenschaft. Der Kern [`src/core/pl_instance.c`](src/core/pl_instance.c) wählt die Engine als Daten (Zeiger) und ruft über `pl_engine_process`; Latenz über `pl_engine_latency`. Die sample-genaue `if (polyMode)`-Struktur bleibt bewusst Kern-Semantik. Neuer Test [`tests/engine_test.c`](tests/engine_test.c) (ctest `engine`, E1–E5). Verhalten bit-identisch (`ab_null` und alle Referenzdateien unverändert). Kein Mono-Pfad-Umbau, keine neuen Stimmen/UI/Routing/Formant/SIMD (Backlog).
 
 #### WP-43 — Router-Schnittstelle
 `Bezug:` F3 · `Abhängig:` WP-30, WP-40, WP-42 · `Risiko:` mittel · `Live:` hoch
@@ -589,7 +590,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-34 | RT-Härtung und Überlastverhalten | ✅️ | F11 |
 | WP-40 | Analyse- und Faktor-Quellen | ✅️ | F3, F7 |
 | WP-41 | Komponierbare Faktor-Kette | ✅️ | F3 |
-| WP-42 | Engine- und Swap-Schnittstelle | ⬜ | F1, F8 |
+| WP-42 | Engine- und Swap-Schnittstelle | ✅️ | F1, F8 |
 | WP-43 | Router-Schnittstelle | ⬜ | F3 |
 | WP-44 | Transition-Schnittstelle | ⬜ | F15 |
 | WP-45 | Phase Locking gegen Phasenakkumulator-Drift | ⬜ | Review §3c / Drift-Befund |
