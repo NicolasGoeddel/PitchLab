@@ -3451,3 +3451,21 @@ ctest `factor_source`, Label `core`, 23 Prüfungen S1–S8, alle PASS:
 Temporär `pow(2,(eff−refNote)/12)` in `pl_factor_source_midi` auf `/11`
 geändert ⇒ `factor_source` **FAIL** (`S3.midi Follow … => 2.0`); zurückgesetzt,
 wieder grün.
+
+---
+
+## Referenzdatei-Politik (gelockert am 2026-11-09)
+
+Die A/B-Null-/Referenzdatei-Bit-Identität ist ab dem **2026-11-09** bewusst
+**Mittel zum Zweck, kein Ziel an sich**. Bei beabsichtigten DSP-Änderungen
+(inkl. SIMD, anderer FFT, anderer Datenlayouts) dürfen Referenzdateien neu
+erzeugt werden — unter zwei Bedingungen:
+
+1. **Begründung:** die Abweichung wird als unhörbar oder als bewusste
+   Verbesserung begründet.
+2. **Vorab-Information:** der Nutzer wird vor dem Commit ausdrücklich
+   informiert, welche Referenzdateien sich ändern und warum.
+
+Verbindlich festgehalten in [`AGENTS.md`](../AGENTS.md) (§ Tests). Die
+T2-Einschränkung (14–16 kHz, 1.2554 dB) bleibt davon unberührt und wird **nicht**
+angepasst.

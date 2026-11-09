@@ -330,7 +330,31 @@ R4 (4224 → 4224 → 1152), R5 (Klick 0,047 < 0,5; Dry-Onset 4224 == Latenz),
 - `pl_factor_combine_eval`: Summe der Halbtöne, `2^(s/12)`, Clamp 0.25…4.0, Diagnose bei Clamp.
 - Mindestkompositionen: `input2_base + midi_interval`, `fixed_base + midi_interval`, `free_offset`.
 - `pitchSource`-Makros bilden dieselben Ketten ab, damit bestehende Zustände identisch klingen.
-**Gate:** Snapshot-Test: gespielte Note N über Input-2-Pitch P ergibt `2^((N−P+offset)/12)` halbtongenau, Toleranz nur durch Detektionsquantisierung; alle Altmodi bit-identisch.
+
+**UI-/Semantik-Idee (Vorbereitung, noch nicht beschlossen):**
+- **Beiträge per Checkbox statt exklusiver Modus:** `Pitch (Semitones)`, `MIDI`, `Input 2`
+  lassen sich einzeln aktivieren; jede aktive Quelle liefert ihren Halbton-Beitrag, Summe geht
+  in die Engine. Zusätzlich: `Polyphon`-Checkbox (MIDI_MONO ↔ MIDI_POLY) und eine Modus-Auswahl
+  (`Snap to Note`, `Follow Input`, `Relative`).
+- **Pro Quelle genau ein Halbton-Parameter** (intern Semitones). Die Oberfläche zeigt ihn
+  kontextabhängig als **Root Note** (relative Modi) oder **Transpose** (absolute Modi) — es ist
+  derselbe Wert, nur andere Darstellung. Kein zweiter gekoppelter Parameter.
+- **Bedeutung von `a4` bleibt global:** Stimmanker für Frequenz↔Note, unabhängig von den
+  Root-Note-/Transpose-Werten je Quelle. Sprachlich in der UI klar trennen („Stimmung (A4)“).
+- **Input 2 ist eine eigene Stimme, keine MIDI-Referenz.** Bei aktivem `Snap to Note` erzeugt
+  Input 2 zusätzlich eine Stimme (drei gehaltene Tasten + Input 2 ⇒ vier Stimmen). Die Rolle
+  „Input 2 als Grundton für MIDI-Intervalle“ gehört ausschließlich in den `Relative`-Modus.
+- **Input 2 unvoiced ⇒ diese Stimme verstummt** (kein Halten des letzten Werts).
+- **MIDI_MONO ist eine beschränkte Form von MIDI_POLY** — Input 2 darf auch dort eine zweite
+  Stimme beisteuern; Stimmenzählung und Normalisierung (`SUM_1_OVER_N`, `AUTO_AGC`) ergeben sich
+  aus der Modularisierung und werden nicht als Sonderfall behandelt.
+- **Automatisierbarkeit:** Checkboxen und Modus sind Topologie, nicht Klangregler ⇒ nicht
+  automatisierbar; Live-Bedienung über Szenen/Makros (vgl. WP-44/WP-52).
+- **Abwärtskompatibilität ist hier kein Gate.** Das Plugin ist unveröffentlicht; Altmodi müssen
+  nur dort klanglich unverändert bleiben, wo es ohne Umweg geht. Abweichungen werden dokumentiert
+  statt erzwungen. `ab_null` als DSP-Referenztest bleibt davon unberührt.
+
+**Gate:** Snapshot-Test: gespielte Note N über Input-2-Pitch P ergibt `2^((N−P+offset)/12)` halbtongenau, Toleranz nur durch Detektionsquantisierung; Altmodi klingen unverändert, wo es ohne Zusatzaufwand möglich ist; beabsichtigte Abweichungen werden im Commit begründet und in [`docs/STATUS.md`](docs/STATUS.md) vermerkt. `ab_null` bleibt unverändert.
 
 ```mermaid
 flowchart LR
@@ -380,7 +404,7 @@ Nummerierung: WP-40 ist bereits an die Analyse- und Faktor-Quellen vergeben; WP-
 - **Verhalten bei Faktorwechsel definieren:** Phasenbezug beim Faktorwechsel neu verankern, ohne Sprung im Ausgang (kein Klick); Verankerung OLA-/Fenster-konform.
 - **CPU-/Speicherwirkung abschätzen** (Peak-Suche pro Hop, vorallokierte Peak-Listen, kein Alloc im Audio-Thread) und im Bench prüfen.
 - **Doku:** [`docs/SIGNAL_PATHS.md`](docs/SIGNAL_PATHS.md) bzw. [`docs/STATUS.md`](docs/STATUS.md) um den neuen Synthese-Schritt (Peak-Locking zwischen Analyse und OLA) ergänzen.
-**Gate:** Drift-Test: nach 20 Faktorwechseln und Rückkehr auf 1.0 bleibt die RMS-Abweichung gegenüber dem frischen Zustand unter 5 % (heute ~22 %: 0.210 → 0.164 in `eng_drift`), ohne dass ein Phasen-Reset nötig ist. Klick-Test beim Faktorwechsel (Methode wie [`tests/mix_test.c`](tests/mix_test.c)) unter definierter, begründeter Schwelle. **Beabsichtigte DSP-Änderung:** `ab_null` sowie die Referenzdateien (`offline_render`, `instance_render`) ändern sich bewusst — neu erzeugen und im Commit begründen; T2 (14–16 kHz, 1.2554 dB) **nicht** anfassen. Sanitizer (ASan/UBSan, ggf. TSan) und Determinismus wie üblich.
+**Gate:** Drift-Test: nach 20 Faktorwechseln und Rückkehr auf 1.0 bleibt die RMS-Abweichung gegenüber dem frischen Zustand unter 5 % (heute ~22 %: 0.210 → 0.164 in `eng_drift`), ohne dass ein Phasen-Reset nötig ist. Klick-Test beim Faktorwechsel (Methode wie [`tests/mix_test.c`](tests/mix_test.c)) unter definierter, begründeter Schwelle. **Beabsichtigte DSP-Änderung:** `ab_null` sowie die Referenzdateien (`offline_render`, `instance_render`) ändern sich bewusst — neu erzeugen und im Commit begründen; T2 (14–16 kHz, 1.2554 dB) **nicht** anfassen. Referenzänderungen werden nach der gelockerten Referenzdatei-Politik in [`AGENTS.md`](AGENTS.md) (§ Tests) behandelt: die Abweichung wird als unhörbar oder bewusst besser begründet, und der Nutzer wird vor dem Commit informiert, welche Referenzdateien sich ändern. Sanitizer (ASan/UBSan, ggf. TSan) und Determinismus wie üblich.
 
 #### Schnittstellen-Zielbild M4
 
@@ -446,6 +470,8 @@ float pl_transition_mix(PL_Transition* t, float oldSample, float newSample);
 - JUCE-Editor rendert das Modell; Routing-Änderungen sind Requests an `pl_instance`.
 - Nicht automatisierbare Routing-Schalter klar kennzeichnen; Szenen/Makros als Bedienweg vorbereiten.
 - Keine Topologieänderung ohne validierten Graphen; Fehlermeldung im UI, kein Audio-Eingriff.
+- Vorlage ist das Checkbox-/Modus-Modell aus WP-41: dort die Root-Note-/Transpose-Darstellung
+  und die modusabhängig wirkungslosen Optionen (ausgegraut) in dieser Ansicht umsetzen.
 **Gate:** UI-Änderung erzeugt genau einen validierten Request; `ui_param_coverage` grün; Live-Smoke ohne Klick beim Umschalten.
 
 ### M6 — Formant als steckbare Stage
@@ -508,6 +534,14 @@ float pl_transition_mix(PL_Transition* t, float oldSample, float newSample);
 | Weiches Überblenden | WP-44, WP-50, WP-52 | Neuer Parameter plus Crossfade-Zeit; kein Klick; Latenz während des Blends konstant; Zustand nach Abbruch wiederherstellbar; Blend während Reconfig definiert. |
 
 ## 6. Backlog/Später
+
+**Performance (Reihenfolge: erst messen, dann optimieren):**
+
+1. **DSP-Profil zuerst:** Ziel ist zu klären, wo die Rechenzeit hingeht — FFT-Butterflies, Bin-Mapping/Phasenakkumulation, Stimmen-Summe, Mischer. Gemessen wird mit den vorhandenen Pfaden (Mono-Codec vs. Poly-Engine, 1 Stimme vs. 8, FFT 1024…8192, Oversampling 4/8); Blockzeiten und Speicher werden je Konfiguration berichtet. Begründung: Das ist die Grundlage für alle folgenden Punkte — ohne diese Zahlen wird nicht optimiert. Wann/Wo: vor Punkt 2–4.
+2. **Stille Stimmen überspringen (Prime-on-Activate):** Ziel ist zu prüfen und zu messen, ob eine Engine ohne klingende Stimme die FFT trotzdem rechnet; wenn ja, Verarbeitung überspringen und beim Wiedereinsetzen sauber primen (kein Klick, kein Phasensprung), „still" sauber definieren (Release-Tail beachten). Begründung: spart CPU im Leerlauf ohne Klangänderung. Wann/Wo: nach Punkt 1; Bezug WP-42 (Engine-Schnittstelle), Priming-Mechanik aus WP-28 wiederverwenden.
+3. **Mono-Pfad entfernen (Vereinheitlichung):** Ziel ist, FREE, Input 2 und MIDI_MONO über die Poly-Engine mit `maxVoices = 1` zu führen und den Codec aus dem Produktivpfad zu nehmen (als Baustein für die Offline-Referenztests bleibt er); damit wird die Input-2-Stimme zum Normalfall. Begründung: ein Pfad statt zweier. Hinweis: der Klang kann sich in FREE ändern (Glide/Spread/Per-Voice-Glättung) — Referenzdateien dann bewusst neu erzeugen. Wann/Wo: nach Punkt 1, setzt WP-42/WP-43 voraus.
+4. **SIMD-Kandidaten:** Drei Stufen mit jeweils Profil-Nachweis vorher/nachher — KissFFT mit SIMD-Variante bauen (kleinster Eingriff), Layout auf Struct-of-Arrays für die heißen Schleifen prüfen (mittlerer Eingriff), alternative SIMD-freundliche FFT als Baustein-Austausch (größter Hebel). Begründung: größter Rechenhebel, aber nur nach gemessenem Bedarf. Leitplanken: **kein `-march=native`** (nicht verteilbar) und **kein `-ffast-math`** ohne bewusste Entscheidung (verändert Rundung und damit Referenzwerte). Wann/Wo: nach Punkt 1.
+5. **Lazy-Allokation (bestehender F8-Punkt):** Verweis hierher ergänzen, damit Speicher- und CPU-Optimierung nicht getrennt gedacht werden (siehe Bullet „F8 Lazy-Voice-Allokation" unten). Wann/Wo: zusammen mit Punkt 1–4 planen.
 
 - **`tools/pl_cli`:** host-neutraler Offline-/Event-Harness für `pl_instance` — WAV-/Roh-Float-I/O plus Event-Injection; im Zuge von WP-30.3 bewusst ausgelassen, um den Schritt nicht zu sprengen.
 - **F13 Event-Truncation:** Zähler und Diagnose für verworfene MIDI-/Poly-Events, optional Chunk-Verarbeitung; WP-34 bereitet das Drop-Verhalten vor.

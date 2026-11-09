@@ -98,8 +98,11 @@ Hinweis: `make`/`make debug` benötigen die drei Plugin-Artefakte
   nie im normalen `make test`/`ctest -L core`; Schwelle (T2) unverändert.
 - Jeder neue Parameter: Eintrag im Deskriptor, UI-Bindung, docs/PARAMETERS.md.
 - Jede Routing-Änderung: docs/SIGNAL_PATHS.md aktualisieren (oder generieren).
-- A/B-Null-Test muss bit-identisch bleiben, solange keine DSP-Änderung
-  beabsichtigt ist (dann Test anpassen und begründen).
+- A/B-Null-Test: Bit-Identität ist **Mittel zum Zweck, kein Ziel an sich**.
+  Bei beabsichtigten DSP-Änderungen (inkl. SIMD, anderer FFT, anderer
+  Datenlayouts) dürfen Referenzdateien neu erzeugt werden, sofern die Abweichung
+  begründet wird (unhörbar oder bewusst besser) und **der Nutzer vor dem Commit
+  ausdrücklich informiert wird**, welche Referenzdateien sich ändern.
 - T2 (14–16 kHz, 1.2554 dB) ist eine akzeptierte Einschränkung: Schwelle
   NICHT anpassen.
 
