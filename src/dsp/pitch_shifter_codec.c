@@ -994,3 +994,21 @@ int pitch_shifter_getActiveFFTSize(void* const hPS)
 
     return fft;
 }
+
+int pitch_shifter_getActiveNChannels(void* const hPS)
+{
+    pitch_shifter_data *pData = (pitch_shifter_data*)(hPS);
+    int nCh = 0;
+
+    if (pData == NULL)
+        return 0;
+
+    /* Lesen unter Lock: der Audio-Thread schreibt active_nChannels beim Swap
+       (performSwap) ebenfalls unter Lock. Nicht-Audio-Pfad -> blockierend. */
+    pitch_shifter_lock(pData);
+    if (pData->hSmb != NULL)
+        nCh = pData->active_nChannels;
+    pitch_shifter_unlock(pData);
+
+    return nCh;
+}

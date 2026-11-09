@@ -3197,3 +3197,104 @@ Zusätzlich neu sichtbar: `pl_midi_delay:delayCurrent`. Der Audit-Kern
   (`nan/inf=0`), Determinismus-Läufe bit-identisch (`detRun1 == detRun2`).
 - `ab_null` bit-identisch; alle vier Referenzdateien unverändert; `ci.sh --fast`
   grün.
+
+## Meilenstein M3 — WP-33 Reconfig-Anforderungen, `service()` und Latenz-Hoheit  ✅️
+
+**Datum:** 2026-11-09 · **Status:** ✅ (Gate erfüllt, siehe Verifikation)
+
+### A) Vereinheitlichte Anforderungen
+
+Vier Kategorien in [`src/core/pl_instance.c`](../src/core/pl_instance.c), je
+Kategorie **ein** Wunsch mit eigener Sequenz — „letzter Wunsch gewinnt“, kein
+FIFO-Aufstau:
+
+| Kategorie | Wert | Wunsch-API | Ausgeführt in |
+|---|---|---|---|
+| `ENGINE` | FFT- und Oversampling-Parameterindex | `pl_instance_request_engine` (Alias `request_reconfigure`) | `service()` → Codec-Optionen + `pl_poly_swap_reconfigure`; Build in `initCodec` |
+| `CHANNELS` | 1..2 | `pl_instance_request_channels` | `service()` → `pitch_shifter_setNumChannels` + Build |
+| `MAX_VOICES` | 1..8 | `pl_instance_request_max_voices` | `service()` → `pl_poly_swap_set_max_voices` |
+| `MODE` | `PL_PitchSource` | `pl_instance_request_mode` | `service()` → `pl_poly_swap_set_enabled` + Latch `activeMode` |
+
+Umsetzung:
+- `PL_RequestSlot { a, b, wishSeq, appliedSeq, activeA, activeB, applies }`;
+  `pending := wishSeq != appliedSeq`. Setter schreiben Wert + `wishSeq`
+  (Release) atomar und dedupliziert (derselbe Wunsch erzeugt keine neue
+  Sequenz); die Startwerte `a = b = -1` markieren „noch kein Wunsch“, damit
+  auch der erste Wunsch `(0,0)` (FFT 1024 + Osamp 4) angewendet wird.
+- `apply_requests()` ist die **einzige** Stelle, die anwendet/baut/GC macht und
+  den Dry-Tap/Latenz nachführt; aufgerufen aus `pl_instance_service()` sowie
+  aus `prepare()`/`resync()` (jeweils Control-Thread). Höchstens **eine**
+  Anwendung je Kategorie pro Aufruf.
+- **Kanalwechsel aus dem Audio-Thread entfernt:** `pl_instance_process` ruft
+  nur noch `pl_instance_request_channels(clamp(nIn,1,2))`. Die alte Kanalzahl
+  bleibt aktiv, bis `service()` baut und der Swap im Audio-Pfad aktiviert.
+  `tunedChannels` (Audio-Thread-Feld) ist entfallen, ersetzt durch
+  `layoutChannels` (nur `prepare`).
+- **maxVoices/Modus** laufen ebenfalls über die Anforderung; kein verstreutes
+  Setzen in `apply_parameter` mehr.
+- Neue Getter: `pl_instance_reconfigure_pending`,
+  `pl_instance_active_channels/_max_voices/_mode`,
+  `pl_instance_pending_engine/_channels/_max_voices/_mode`,
+  `pl_instance_request_stats` (`PL_RequestStats`),
+  `pl_instance_codec_needs_init`. UI bleibt unberührt (WP-52).
+
+### B) Latenz-Hoheit
+
+`pl_instance_latency()` liefert ausschließlich die Latenz der **aktiven**
+Konfiguration (Mono: `pitch_shifter_getActiveFFTSize`, Poly:
+`pl_poly_swap_get_latency`). Der Pfad wird über den im Service gelatchten
+`activeMode` gewählt (vorher: Wunsch-Modus). `compute_latency()` bleibt die
+einzige Rechenstelle im Kern; `PluginProcessor::syncLatencyToHost()` bleibt die
+einzige `setLatencySamples`-Meldestelle (Adapter unverändert).
+
+### C) Tests — neuer `tests/request_test.c` (ctest `request`, Label `core`)
+
+| Fall | Ist-Wert |
+|---|---|
+| R1 Reconfig-Sturm | 200 Wechsel über alle 5 Kategorien: aktiv == Wunsch (fft=3 os=0 ch=2 voices=6 mode=3), `pending=0`, NaN/Inf=0, Hash `fc20e42999566117` |
+| R2 Ein Umbau je Service | 120 Runden mit `service()`: max. **1** Anwendung je Kategorie und Service, NaN/Inf=0 |
+| R3 Kein Umbau im Audio-Thread | 64 Blöcke `process(nIn=2)` bei aktiv=1: RT-Guard **0** Verstöße, `codec_reinit=0`, `channelApplies` 1→1, `pending_channels=1`, aktiv 1→2 nach Service+Swap |
+| R4 Alte Konfiguration aktiv | Latenz 4224 (4096) → 4224 während `pending` → 1152 (1024); `pending_engine` nach Service = 1 |
+| R5 Kanalwechsel 1→2→1 | Stereo aktiv, Mono wieder aktiv, Klick 0,047 (< 0,5; max Δ 0,0144, RMS 0,3045), Dry-Onset **4224 == Latenz**, Kanäle identisch (< 1e-6) |
+| R6 Determinismus | zwei Läufe `fc20e42999566117` / `fc20e42999566117` |
+
+### D) Prüfschärfe
+
+Temporär `pitch_shifter_setNumChannels(...)` wieder direkt in
+`pl_instance_process` ⇒ **R3 FAIL** (`codec_reinit=64`) und **R5 FAIL**
+(Re-Init-Flag im Audio-Pfad). Nach dem Zurücksetzen beide PASS.
+
+### Verifikation (Ist-Werte)
+
+- `make`, `make debug`: **OK** (VST3, LV2, Standalone).
+- `make test`: **40 registriert**, **39 grün**, `param_race` SKIP (Standard) —
+  Testzeit 16,98 s; `request` 0,48 s.
+- `ctest -L core`: 40/40 (Label-Summe 16,97 s).
+- `build-core` (`PL_WITH_JUCE=OFF`): OK, `pl_request_test` baut mit.
+- `scripts/ci.sh --fast`: **ERFOLGREICH** (18 s).
+- `scripts/ci.sh` vollständig: **ERFOLGREICH** (371 s), inkl. ASan/UBSan (73 s)
+  und **TSan mit `PL_RACE_STRESS=1`** (172 s; `param_race` PASS, 13,0 s,
+  **0 data races**).
+- Referenzdateien: `git status -- tests/baseline/` **leer**; `ab_null`
+  bit-identisch; `latency_matrix`, `offline_render`, `params_contract`,
+  `instance_render` unverändert; `instance` (I6b/I7/I8/I12/EQ) unverändert grün.
+
+### Geänderte Dateien
+
+[`src/core/pl_instance.c`](../src/core/pl_instance.c),
+[`src/core/pl_instance.h`](../src/core/pl_instance.h),
+[`src/dsp/pitch_shifter_codec.c`](../src/dsp/pitch_shifter_codec.c) und
+[`.h`](../src/dsp/pitch_shifter_codec.h) (nur neuer Getter
+`pitch_shifter_getActiveNChannels`, keine DSP-Änderung),
+[`tests/request_test.c`](../tests/request_test.c) (neu),
+[`tests/CMakeLists.txt`](../tests/CMakeLists.txt), diese Datei und
+[`ROADMAP.md`](../ROADMAP.md). `PluginProcessor`, `src/midi/**`,
+`src/gui/**`, `src/analysis/**`, `Makefile`, `scripts/ci.sh` unverändert.
+
+### Grenzen (bewusst, dokumentiert)
+
+- Kanalwechsel betrifft den **Mono-Codec**; die Poly-Engine behält die
+  Kanalzahl aus `prepare` (`polyChannels`). Im Poly-Modus bleibt ein
+  Kanalwunsch latent (`pending_channels == 0`).
+- Wirkzeitpunkt ist der Service (Timer, ~15 ms) plus Codec-Swap/Poly-Fade;
+  das ist die dokumentierte Semantik von WP-33, kein Sample-genauer Pfad.

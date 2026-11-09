@@ -307,6 +307,18 @@ int pitch_shifter_getProcessingDelay(void* const hPS);
  */
 int pitch_shifter_getActiveFFTSize(void* const hPS);
 
+/**
+ * Returns die Kanalzahl der AKTIVEN (bereits umgeschalteten) Engine.
+ * Wechselt erst mit `pitch_shifter_performSwap()` im Audio-Pfad, nicht schon
+ * beim Build der pending-Engine. Bewusst NICHT `pitch_shifter_getNCHrequired()`
+ * (das ist der Wunsch `new_nChannels`): damit laesst sich "Umschaltung laeuft"
+ * von "schon aktiv" unterscheiden (WP-33).
+ *
+ * @note Nur fuer den Nicht-Audio-Pfad (Message-/UI-Thread); liest unter Lock.
+ * @return aktive Kanalzahl, 0 wenn noch keine Engine aktiv ist.
+ */
+int pitch_shifter_getActiveNChannels(void* const hPS);
+
 
 #ifdef __cplusplus
 } /* extern "C" { */

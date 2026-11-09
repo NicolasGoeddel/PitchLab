@@ -54,6 +54,36 @@
  *   Noten (Note-On/Off, Bend, Sustain), die Pitch-Detection und der
  *   Referenz-Tracker bleiben davon unberuehrt und laufen sample-genau im
  *   Audio-Thread. Kein Seqlock, kein Mutex im Rechenpfad.
+ *
+ * WP-33 (Reconfig-Anforderungen, "letzter Wunsch gewinnt"):
+ *   Jede STRUKTURAENDERUNG ist eine Anforderung (request_*), niemals eine
+ *   direkte Aenderung. Es gibt vier Kategorien:
+ *     ENGINE     : FFT-Groesse + Oversampling
+ *     CHANNELS   : Kanalzahl 1..PL_INSTANCE_MAX_CHANNELS
+ *     MAX_VOICES : Stimmenzahl der Poly-Engine
+ *     MODE       : Quellmodus (FREE/REFERENCE/MIDI_MONO/MIDI_POLY)
+ *   Je Kategorie existiert genau EIN Wunsch mit eigener Sequenz; mehrere
+ *   Anforderungen in kurzer Folge koalescieren, der ZULETZT gesetzte Wert
+ *   gewinnt (kein FIFO-Aufstau). pending := Wunsch != aktiv.
+ *
+ *   Setter (request_*, set_param) sind aus JEDEM Thread erlaubt: atomar,
+ *   allokationsfrei, ohne Lock, ohne Build.
+ *   Angewendet wird ausschliesslich in pl_instance_service() (GENAU EIN
+ *   Control-Thread) bzw. im Aufbau (prepare/resync) auf demselben Thread:
+ *   dort wird gebaut, umgebaut, aufgeraeumt (GC), die Latenz nachgefuehrt und
+ *   der Dry-Tap umgestellt - hoechstens EINE Anwendung je Kategorie pro
+ *   Aufruf. Der Audio-Thread baut NIE: er sieht entweder die alte oder die
+ *   vollstaendig aktivierte neue Konfiguration (kein halbfertiger Zustand).
+ *
+ *   Insbesondere meldet der Audio-Pfad eine geaenderte Kanalzahl nur noch als
+ *   Anforderung (pl_instance_request_channels); bis zur Aktivierung arbeitet
+ *   die Engine unveraendert mit der alten Kanalzahl (keine Allokation, max.
+ *   PL_INSTANCE_MAX_CHANNELS Kanaele).
+ *
+ *   Latenz-Hoheit: pl_instance_latency() liefert IMMER die Latenz der AKTIVEN
+ *   Konfiguration. Sie aendert sich erst, wenn die neue Konfiguration wirklich
+ *   aktiv wird (Codec-Swap bzw. Swap-Aktivierung der Poly-Engine), niemals
+ *   schon beim Wunsch oder beim Build.
  */
 #ifndef PL_INSTANCE_H_INCLUDED
 #define PL_INSTANCE_H_INCLUDED
@@ -113,8 +143,9 @@ typedef struct {
  *                            Poly: Swap-FFT). activeOsamp ist der tatsaechliche
  *                            Ueberabtastfaktor (4/8), nicht der Choice-Index.
  *  - latencySamples        : gemeldete Latenz der aktiven Konfiguration.
- *  - reconfigurePending    : 1, solange ein Wunsch noch nicht AKTIV ist
- *                            (pending-Build oder aktiv != Ziel).
+ *  - source                : AKTIVER Quellmodus (WP-33; nicht der Wunsch).
+ *  - reconfigurePending    : 1, solange irgendeine Kategorie noch nicht AKTIV
+ *                            ist (Wunsch offen oder aktiv != Ziel).
  *  - polyBuildCount        : Anzahl der tatsaechlich gestarteten Poly-Builds
  *                            (Nachweis "hoechstens ein Build pro service()"). */
 typedef struct {
@@ -122,6 +153,17 @@ typedef struct {
     int source, activeFft, activeOsamp, latencySamples;
     int reconfigurePending, polyPrepared, polyBuildCount;
 } PL_InstanceState;
+
+/* Zaehler fuer Diagnose/Tests (WP-33). Alle Werte sind monoton; ein Test
+ * bildet Deltas ueber einen service()-Aufruf und weist damit nach, dass je
+ * Kategorie hoechstens EINE Anwendung pro Service stattfindet. */
+typedef struct {
+    unsigned serviceRuns;
+    unsigned engineApplies;
+    unsigned channelApplies;
+    unsigned voiceApplies;
+    unsigned modeApplies;
+} PL_RequestStats;
 
 PL_Instance* pl_instance_create(void);
 void pl_instance_destroy(PL_Instance** inst);
@@ -156,8 +198,21 @@ int  pl_instance_process(PL_Instance* inst,
                          PL_MidiOutEvent* outEvents, int maxOutEvents,
                          int* nOutEvents);
 
-/* Reconfigure-/Panik-Wuensche (jeder Thread, allokationsfrei). */
+/* Reconfigure-/Panik-Wuensche (jeder Thread, allokationsfrei).
+ *
+ * Semantik je Kategorie (WP-33): der zuletzt gesetzte Wunsch gewinnt, keine
+ * Queue. Angewendet wird ausschliesslich in pl_instance_service(). */
+void pl_instance_request_engine(PL_Instance* inst, int fftSize, int osamp);
+/* Kompatibilitaets-Alias auf pl_instance_request_engine(). */
 void pl_instance_request_reconfigure(PL_Instance* inst, int fftSize, int osamp);
+/* Kanalzahl 1..PL_INSTANCE_MAX_CHANNELS; wird auf den gueltigen Bereich
+ * begrenzt. Aus process() nur als Anforderung aufrufen (kein Umbau dort). */
+void pl_instance_request_channels(PL_Instance* inst, int channels);
+/* Stimmenzahl 1..PL_MAX_VOICES der Poly-Engine. */
+void pl_instance_request_max_voices(PL_Instance* inst, int maxVoices);
+/* Quellmodus (PL_PitchSource); steuert Poly-Aktivierung und Latenz-Pfad. */
+void pl_instance_request_mode(PL_Instance* inst, int source);
+
 void pl_instance_request_panic(PL_Instance* inst);
 
 /* Control-Thread (GENAU EINER, siehe Thread-Vertrag): besitzt saemtliche
@@ -171,10 +226,39 @@ void pl_instance_request_panic(PL_Instance* inst);
  * Der Adapter ruft ausschliesslich dies und meldet das Ergebnis an den Host. */
 void pl_instance_service(PL_Instance* inst);
 
-/* Gemeldete Latenz (beliebiger Thread, atomar). Liefert jederzeit die zur
- * AKTIVEN Konfiguration passende Latenz: Mono = aktive Codec-FFT,
- * Poly = aktive Swap-FFT (pl_poly_swap_get_latency). Vor prepare() 0. */
+/* Gemeldete Latenz (beliebiger Thread). Liefert jederzeit die zur AKTIVEN
+ * Konfiguration passende Latenz: Mono = aktive Codec-FFT, Poly = aktive
+ * Swap-FFT (pl_poly_swap_get_latency). Vor prepare() 0. Ein anstehender
+ * Wunsch aendert den Wert NICHT; das ist die Latenz-Hoheit von WP-33. */
 int  pl_instance_latency(const PL_Instance* inst);
+
+/* ------------------------------------------------------------------ */
+/*        Reconfig-Zustand: Wunsch vs. aktiv je Kategorie (WP-33)     */
+/* ------------------------------------------------------------------ */
+
+/* 1, solange irgendeine Kategorie noch nicht aktiv ist. */
+int pl_instance_reconfigure_pending(const PL_Instance* inst);
+
+/* Kanalzahl der AKTIVEN Engine (Mono: Codec-Swap, Poly: Aufbau-Kanäle).
+ * 0 vor prepare(). */
+int pl_instance_active_channels(const PL_Instance* inst);
+int pl_instance_active_max_voices(const PL_Instance* inst);
+/* Aktiver Quellmodus (PL_PitchSource), erst nach Aktivierung im Service. */
+int pl_instance_active_mode(const PL_Instance* inst);
+
+/* 1, wenn die jeweilige Kategorie noch nicht aktiv ist (fuer "Umschaltung
+ * laeuft" in der UI; die UI selbst ist WP-52). */
+int pl_instance_pending_engine(const PL_Instance* inst);
+int pl_instance_pending_channels(const PL_Instance* inst);
+int pl_instance_pending_max_voices(const PL_Instance* inst);
+int pl_instance_pending_mode(const PL_Instance* inst);
+
+/* Diagnose: kumulative Anwendungszaehler je Kategorie (WP-33). */
+void pl_instance_request_stats(const PL_Instance* inst, PL_RequestStats* out);
+
+/* Diagnose: 1, wenn der Codec eine Re-Init angefordert hat. Muss waehrend und
+ * nach process() 0 sein - der Audio-Thread fordert nie einen Umbau an. */
+int  pl_instance_codec_needs_init(const PL_Instance* inst);
 
 /* UI-/Diagnose-Auslese (atomar). */
 void pl_instance_get_ui(const PL_Instance* inst, PL_UiState* out);

@@ -268,14 +268,38 @@ der TSan-Schritt in `scripts/ci.sh` ist damit Teil des Gates.
 **Gate:** TSan ohne Race-Befund (erfüllt: 0); A/B-Null bit-identisch (erfüllt);
 Parameter-Sweep ohne unerwartete Sprünge außer definierten Snaps (erfüllt).
 
-#### WP-33 — Reconfig-Queue, `service()` und Latenz-Hoheit
+#### WP-33 — Reconfig-Queue, `service()` und Latenz-Hoheit  ✅️
 `Bezug:` F4, F14, F12, F6 · `Abhängig:` WP-30, WP-32 · `Risiko:` mittel · `Live:` hoch
 **Ziel:** Jede Rekonfiguration ist ein Request; Latenz wird an einer Stelle berechnet und gemeldet.
 - `pl_instance_request_reconfigure` und `pl_instance_service`; Ausführung nur im Message-Thread.
 - FFT, Oversampling, Kanäle, Routing und `maxVoices` als Requests; Audio-Thread sieht nur das atomare Ziel.
 - Eine Latenzfunktion `pl_instance_latency` aus der aktiven Konfiguration; Adapter, UI und Doku konsumieren sie.
 - Während eines Requests bleibt die alte Konfiguration aktiv; kein Aussetzer, kein Klick.
+**Umsetzung (2026-11-09, ✅):** Vier Anforderungs-Kategorien `ENGINE` (FFT +
+Oversampling), `CHANNELS`, `MAX_VOICES`, `MODE` in
+[`src/core/pl_instance.c`](src/core/pl_instance.c), je Kategorie **ein** Wunsch
+mit eigener Sequenz (`wishSeq`/`appliedSeq`): „letzter Wunsch gewinnt“, kein
+FIFO. Setter (`request_engine`/`request_channels`/`request_max_voices`/
+`request_mode`, `set_param`) sind atomar und allokationsfrei; ausgeführt wird
+ausschließlich in `apply_requests()` aus `pl_instance_service()` (bzw.
+`prepare`/`resync` auf demselben Thread) — höchstens eine Anwendung je
+Kategorie und Aufruf. Der Kanalwechsel ist aus dem Audio-Pfad entfernt:
+`pl_instance_process` meldet nur noch `pl_instance_request_channels(nIn)`;
+bis zur Aktivierung arbeitet die Engine mit der alten Kanalzahl. Neue Getter
+`pl_instance_reconfigure_pending`, `active_channels/_max_voices/_mode`,
+`pending_engine/_channels/_max_voices/_mode`, `request_stats`,
+`codec_needs_init`. Latenz-Hoheit: `pl_instance_latency()` liest ausschließlich
+die aktive Konfiguration (Mono: `pitch_shifter_getActiveFFTSize`, Poly:
+`pl_poly_swap_get_latency`); der Latenz-Pfad wählt über den im Service
+gelatchten `activeMode`, nicht mehr über den Wunsch. Neuer Test
+[`tests/request_test.c`](tests/request_test.c) (ctest `request`, Label `core`,
+R1–R6). `PluginProcessor` bleibt reiner Durchreicher (keine Änderung nötig).
 **Gate:** Latenz-Report in allen Modi gleich der gemessenen Gruppenlaufzeit; Reconfig-Sturm ohne Xrun/NaN; `poly_reinit` und `latency_matrix` grün.
+Erfüllt: `instance` I6b (4 Quellmodi, gemessen == gemeldet == 4224),
+`latency_matrix` unverändert grün, R1 (200 Wechsel, pending 0, NaN/Inf 0),
+R4 (4224 → 4224 → 1152), R5 (Klick 0,047 < 0,5; Dry-Onset 4224 == Latenz),
+`poly_reinit` unverändert. Referenzdateien (`ab_null`, `offline_render`,
+`instance_render`, `params_contract`, `latency_matrix`) **unverändert**.
 
 #### WP-34 — RT-Härtung und Überlastverhalten
 `Bezug:` F11, AGENTS Realtime-Regeln · `Abhängig:` WP-32, WP-33 · `Risiko:` mittel · `Live:` hoch
@@ -524,7 +548,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-30 | `pl_instance` extrahieren | ✅️ | F1, F6, F7, F11 |
 | WP-31 | Zustandsschema und Migration | ✅️ | F1 |
 | WP-32 | Block-Snapshot und Atomik | ✅️ | F5, F6 |
-| WP-33 | Reconfig-Queue und Latenz-Hoheit | ⬜ | F4, F14, F12 |
+| WP-33 | Reconfig-Queue und Latenz-Hoheit | ✅️ | F4, F14, F12 |
 | WP-34 | RT-Härtung und Überlastverhalten | ⬜ | F11 |
 | WP-40 | Analyse- und Faktor-Quellen | ⬜ | F3, F7 |
 | WP-41 | Komponierbare Faktor-Kette | ⬜ | F3 |

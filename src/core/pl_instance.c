@@ -28,11 +28,38 @@
 #define PL_MODE_LIVE   0
 #define PL_MODE_RESYNC 1
 
+/* ------------------------------------------------------------------ */
+/*              Reconfig-Anforderungen (WP-33)                        */
+/* ------------------------------------------------------------------ */
+/*
+ * Je Kategorie genau EIN Wunsch ("letzter gewinnt"). Der Wunsch besteht aus
+ * Wert(en) + eigener Sequenz; `pending` ist Wunsch != aktiv. Geschrieben wird
+ * der Wunsch aus jedem Thread (atomar, allokationsfrei), ausgewertet und
+ * angewendet ausschliesslich im Control-Thread (apply_requests()).
+ */
+typedef enum {
+    PL_RQ_ENGINE = 0,     /* a = FFT-Parameterindex, b = Oversampling-Index */
+    PL_RQ_CHANNELS,       /* a = Kanalzahl 1..PL_INSTANCE_MAX_CHANNELS        */
+    PL_RQ_MAX_VOICES,     /* a = Stimmenzahl 1..PL_MAX_VOICES                 */
+    PL_RQ_MODE,           /* a = PL_PitchSource                               */
+    PL_RQ_COUNT
+} PL_RequestCat;
+
+typedef struct {
+    _Atomic int      a;          /* Wunsch Primaerwert                       */
+    _Atomic int      b;          /* Wunsch Sekundaerwert (nur ENGINE)        */
+    _Atomic unsigned wishSeq;    /* ++ je NEUEM Wunsch (Release-Store)       */
+    _Atomic unsigned appliedSeq; /* Sequenz, die der Service uebernommen hat */
+    _Atomic int      activeA;    /* aktiv geworden (nur Service schreibt)    */
+    _Atomic int      activeB;
+    _Atomic unsigned applies;    /* Anzahl tatsaechlicher Anwendungen        */
+} PL_RequestSlot;
+
 struct PL_Instance {
     int    prepared;
     double sampleRate;
     int    maxBlock;
-    int    tunedChannels;
+    int    layoutChannels;   /* Kanalzahl beim Aufbau (prepare); nur Control */
     int    nIn, nOut;
 
     /* DSP-Module */
@@ -66,7 +93,10 @@ struct PL_Instance {
     long long absSample;
 
     _Atomic int refSnapPending;
-    _Atomic int pitchSourceMode;
+
+    /* WP-33: Reconfig-Anforderungen je Kategorie (siehe PL_RequestSlot). */
+    PL_RequestSlot   req[PL_RQ_COUNT];
+    _Atomic unsigned serviceRuns;
 
     /* WP-30.2: `param[]` ist nur noch das Ziel der Modul-Setter
      * (apply_parameter) und die Quelle fuer Diagnose/State - KEIN Lesepfad
@@ -135,10 +165,36 @@ static float block_semitones(const PL_Instance* s)
     return bget(s, PL_PARAM_PITCH_SEMITONES);
 }
 
-static int is_poly_mode(const PL_Instance* s)
+/* Aktiver Quellmodus: wird ausschliesslich im Service gesetzt, sobald die
+ * Kategorie MODE tatsaechlich angewendet wurde (WP-33). Frueher kam dieser
+ * Wert direkt aus dem Setter (Wunsch) - die Latenz folgte damit bereits vor
+ * der Aktivierung. */
+static int active_is_poly(const PL_Instance* s)
 {
-    return atomic_load_explicit(&s->pitchSourceMode, memory_order_relaxed)
-           == PL_SRC_MIDI_POLY;
+    return atomic_load_explicit(&s->req[PL_RQ_MODE].activeA,
+                                memory_order_relaxed) == PL_SRC_MIDI_POLY;
+}
+
+/* 1, solange der Wunsch einer Kategorie noch nicht uebernommen ist. */
+static int req_pending(const PL_Instance* s, PL_RequestCat cat)
+{
+    const PL_RequestSlot* r = &s->req[cat];
+    return atomic_load_explicit(&r->wishSeq, memory_order_acquire)
+           != atomic_load_explicit(&r->appliedSeq, memory_order_relaxed);
+}
+
+/* Wunsch setzen: atomar, allokationsfrei, ohne Lock. Mehrfache gleiche
+ * Wuensche erzeugen KEINE neue Sequenz (kein Umbau-Churn, wenn der Audio-Pfad
+ * pro Block dieselbe Kanalzahl meldet). */
+static void req_set(PL_Instance* s, PL_RequestCat cat, int a, int b)
+{
+    PL_RequestSlot* r = &s->req[cat];
+    if (atomic_load_explicit(&r->a, memory_order_relaxed) == a
+        && atomic_load_explicit(&r->b, memory_order_relaxed) == b)
+        return;
+    atomic_store_explicit(&r->a, a, memory_order_relaxed);
+    atomic_store_explicit(&r->b, b, memory_order_relaxed);
+    atomic_fetch_add_explicit(&r->wishSeq, 1u, memory_order_release);
 }
 
 static int current_fft_size(PL_Instance* s)
@@ -155,11 +211,12 @@ static int current_osamp(PL_Instance* s)
     return pl_params_oversampling_from_index(idx);
 }
 
-static void request_poly_reconfigure_internal(PL_Instance* s)
+/* Engine-Wunsch (FFT-/Oversampling-Parameterindex) aus dem Parameter-Spiegel. */
+static void request_engine_from_params(PL_Instance* s)
 {
-    if (s->polySwap == NULL)
-        return;
-    pl_poly_swap_reconfigure(s->polySwap, current_fft_size(s), current_osamp(s));
+    req_set(s, PL_RQ_ENGINE,
+            pl_clamp((int)(pget(s, PL_PARAM_FFT_SIZE) + 0.5f), 0, 3),
+            pl_clamp((int)(pget(s, PL_PARAM_OVERSAMPLING) + 0.5f), 0, 1));
 }
 
 /* Latenz der AKTIVEN Konfiguration (WP-30.3, einzige Latenzquelle).
@@ -169,7 +226,7 @@ static int latency_from_active(const PL_Instance* s)
     if (s == NULL || s->hPS == NULL)
         return 0;
 
-    if (is_poly_mode(s) && s->polySwap != NULL)
+    if (active_is_poly(s) && s->polySwap != NULL)
         return pl_poly_swap_get_latency(s->polySwap);
 
     {
@@ -214,9 +271,7 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
         const float semis = value;
         if (s->polySwap != NULL)
             pl_poly_swap_set_pitch_offset_semitones(s->polySwap, semis);
-        if (s->hPS != NULL
-            && atomic_load_explicit(&s->pitchSourceMode, memory_order_relaxed)
-                   == PL_SRC_FREE) {
+        if (s->hPS != NULL && pl_instance_active_mode(s) == PL_SRC_FREE) {
             pitch_shifter_setPitchShiftFactor(s->hPS,
                 pl_semitones_to_factor(semis));
         }
@@ -224,27 +279,13 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     }
 
     case PL_PARAM_FFT_SIZE:
-        if (s->hPS != NULL)
-            pitch_shifter_setFFTSizeOption(s->hPS,
-                (PITCH_SHIFTER_FFTSIZE_OPTIONS)
-                    pl_params_fft_option_from_index((int)(value + 0.5f)));
-        if (live) {
-            request_poly_reconfigure_internal(s);
-            if (s->midiOut != NULL)
-                pl_midi_out_request_panic(s->midiOut);
-        }
-        break;
-
     case PL_PARAM_OVERSAMPLING:
-        if (s->hPS != NULL)
-            pitch_shifter_setOSampOption(s->hPS,
-                (PITCH_SHIFTER_OSAMP_OPTIONS)
-                    pl_params_oversampling_option_from_index((int)(value + 0.5f)));
-        if (live) {
-            request_poly_reconfigure_internal(s);
-            if (s->midiOut != NULL)
-                pl_midi_out_request_panic(s->midiOut);
-        }
+        /* WP-33: NUR Wunsch. Codec-Option + Poly-Reconfigure werden
+         * ausschliesslich in service() angewendet; der Panik-Wunsch bleibt
+         * hier, weil er kein Umbau ist. */
+        request_engine_from_params(s);
+        if (live && s->midiOut != NULL)
+            pl_midi_out_request_panic(s->midiOut);
         break;
 
     case PL_PARAM_A4:
@@ -293,13 +334,13 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     case PL_PARAM_PITCH_SOURCE:
     {
         const int src = (int)(value + 0.5f);
-        atomic_store_explicit(&s->pitchSourceMode, src, memory_order_relaxed);
         /* WP-32b: Der Resolver-Modus kommt blocklokal aus dem Snapshot. */
         atomic_store_explicit(&s->refSnapPending,
                               src == PL_SRC_REFERENCE ? 1 : 0,
                               memory_order_relaxed);
-        if (s->polySwap != NULL)
-            pl_poly_swap_set_enabled(s->polySwap, src == PL_SRC_MIDI_POLY);
+        /* WP-33: Modus-/Poly-Aktivierung nur als Wunsch; angewendet in
+         * service() (set_enabled + Latch des aktiven Modus). */
+        pl_instance_request_mode(s, src);
         if (live && s->midiOut != NULL)
             pl_midi_out_request_panic(s->midiOut);
         break;
@@ -319,8 +360,8 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
         break;
 
     case PL_PARAM_MAX_VOICES:
-        if (s->polySwap != NULL)
-            pl_poly_swap_set_max_voices(s->polySwap, (int)(value + 0.5f));
+        /* WP-33: Wunsch; angewendet ausschliesslich in service(). */
+        pl_instance_request_max_voices(s, (int)(value + 0.5f));
         break;
 
     case PL_PARAM_VOICE_MIX:
@@ -369,6 +410,112 @@ static void apply_all_parameters(PL_Instance* s, int mode)
 }
 
 /* ------------------------------------------------------------------ */
+/*        Anforderungen anwenden (NUR Control-Thread, WP-33)          */
+/* ------------------------------------------------------------------ */
+
+/* Wendet je Kategorie HOECHSTENS einen Wunsch an - und zwar den zuletzt
+ * gesetzten ("letzter gewinnt"). Aufrufer: pl_instance_service(), prepare()
+ * und resync(); alle laufen auf dem Control-Thread. Hier wird gebaut/umgebaut;
+ * der Audio-Thread ruft diese Funktion NIE auf.
+ * Rueckgabe: Anzahl tatsaechlich angewendeter Kategorien (0..PL_RQ_COUNT). */
+static int apply_requests(PL_Instance* s)
+{
+    int applied = 0;
+
+    /* 1. ENGINE (FFT/Oversampling): die Codec-Optionen sind selbst nur
+     *    Wuensche (reinitRequested); der teure Build folgt in initCodec(). */
+    {
+        PL_RequestSlot* r = &s->req[PL_RQ_ENGINE];
+        const unsigned seq =
+            atomic_load_explicit(&r->wishSeq, memory_order_acquire);
+        if (seq != atomic_load_explicit(&r->appliedSeq, memory_order_relaxed)) {
+            const int fftIdx =
+                pl_clamp(atomic_load_explicit(&r->a, memory_order_relaxed), 0, 3);
+            const int osIdx =
+                pl_clamp(atomic_load_explicit(&r->b, memory_order_relaxed), 0, 1);
+            if (s->hPS != NULL) {
+                pitch_shifter_setFFTSizeOption(s->hPS,
+                    (PITCH_SHIFTER_FFTSIZE_OPTIONS)
+                        pl_params_fft_option_from_index(fftIdx));
+                pitch_shifter_setOSampOption(s->hPS,
+                    (PITCH_SHIFTER_OSAMP_OPTIONS)
+                        pl_params_oversampling_option_from_index(osIdx));
+            }
+            if (s->polySwap != NULL) {
+                pl_poly_swap_reconfigure(s->polySwap,
+                    pl_params_fft_size_from_index(fftIdx),
+                    pl_params_oversampling_from_index(osIdx));
+            }
+            atomic_store_explicit(&r->activeA, fftIdx, memory_order_relaxed);
+            atomic_store_explicit(&r->activeB, osIdx, memory_order_relaxed);
+            atomic_store_explicit(&r->appliedSeq, seq, memory_order_relaxed);
+            atomic_fetch_add_explicit(&r->applies, 1u, memory_order_relaxed);
+            applied++;
+        }
+    }
+
+    /* 2. CHANNELS: setzt nur den Codec-Wunsch (new_nChannels + reinitRequested).
+     *    Aktiv wird die neue Kanalzahl erst mit dem Swap im Audio-Pfad; bis
+     *    dahin arbeitet die Engine unveraendert weiter. */
+    {
+        PL_RequestSlot* r = &s->req[PL_RQ_CHANNELS];
+        const unsigned seq =
+            atomic_load_explicit(&r->wishSeq, memory_order_acquire);
+        if (seq != atomic_load_explicit(&r->appliedSeq, memory_order_relaxed)) {
+            const int ch =
+                pl_clamp(atomic_load_explicit(&r->a, memory_order_relaxed),
+                         1, PL_INSTANCE_MAX_CHANNELS);
+            if (s->hPS != NULL)
+                pitch_shifter_setNumChannels(s->hPS, ch);
+            atomic_store_explicit(&r->activeA, ch, memory_order_relaxed);
+            atomic_store_explicit(&r->appliedSeq, seq, memory_order_relaxed);
+            atomic_fetch_add_explicit(&r->applies, 1u, memory_order_relaxed);
+            applied++;
+        }
+    }
+
+    /* 3. MAX_VOICES */
+    {
+        PL_RequestSlot* r = &s->req[PL_RQ_MAX_VOICES];
+        const unsigned seq =
+            atomic_load_explicit(&r->wishSeq, memory_order_acquire);
+        if (seq != atomic_load_explicit(&r->appliedSeq, memory_order_relaxed)) {
+            const int mv =
+                pl_clamp(atomic_load_explicit(&r->a, memory_order_relaxed),
+                         1, PL_MAX_VOICES);
+            if (s->polySwap != NULL)
+                pl_poly_swap_set_max_voices(s->polySwap, mv);
+            atomic_store_explicit(&r->activeA, mv, memory_order_relaxed);
+            atomic_store_explicit(&r->appliedSeq, seq, memory_order_relaxed);
+            atomic_fetch_add_explicit(&r->applies, 1u, memory_order_relaxed);
+            applied++;
+        }
+    }
+
+    /* 4. MODE: Poly-Aktivierung. Der AKTIVE Modus wird genau hier gesetzt und
+     *    ist die Grundlage der Latenz-Hoheit (active_is_poly). */
+    {
+        PL_RequestSlot* r = &s->req[PL_RQ_MODE];
+        const unsigned seq =
+            atomic_load_explicit(&r->wishSeq, memory_order_acquire);
+        if (seq != atomic_load_explicit(&r->appliedSeq, memory_order_relaxed)) {
+            const int src =
+                pl_clamp(atomic_load_explicit(&r->a, memory_order_relaxed),
+                         PL_SRC_FREE, PL_SRC_MIDI_POLY);
+            if (s->polySwap != NULL)
+                pl_poly_swap_set_enabled(s->polySwap,
+                                         src == PL_SRC_MIDI_POLY);
+            atomic_store_explicit(&r->activeA, src, memory_order_relaxed);
+            atomic_store_explicit(&r->appliedSeq, seq, memory_order_relaxed);
+            atomic_fetch_add_explicit(&r->applies, 1u, memory_order_relaxed);
+            applied++;
+        }
+    }
+
+    return applied;
+}
+
+/* ------------------------------------------------------------------ */
 /*                              Lifecycle                             */
 /* ------------------------------------------------------------------ */
 
@@ -392,7 +539,6 @@ PL_Instance* pl_instance_create(void)
     pl_bend_init(&s->bend, 48000.0);
 
     atomic_init(&s->refSnapPending, 0);
-    atomic_init(&s->pitchSourceMode, 0);
 
     for (i = 0; i < PL_PARAM_COUNT; ++i) {
         const PL_ParamDesc* d = pl_params_at(i);
@@ -424,6 +570,23 @@ PL_Instance* pl_instance_create(void)
         atomic_init(&s->uiVoiceNote[i], -1);
         atomic_init(&s->uiVoiceState[i], PL_VOICE_IDLE);
     }
+
+    /* WP-33: Reconfig-Anforderungen. Startzustand: kein Wunsch offen,
+     * aktiver Modus = FREE (Deskriptor-Default von pitchSource). */
+    for (i = 0; i < (int)PL_RQ_COUNT; ++i) {
+        /* -1 = noch kein gueltiger Wunsch. Wichtig fuer die Dedup-Logik in
+         * req_set(): der erste Wunsch (auch 0/0, z. B. FFT 1024 + Osamp 4)
+         * muss eine Sequenz erzeugen, sonst wuerde er nie angewendet. */
+        atomic_init(&s->req[i].a, -1);
+        atomic_init(&s->req[i].b, -1);
+        atomic_init(&s->req[i].wishSeq, 0u);
+        atomic_init(&s->req[i].appliedSeq, 0u);
+        atomic_init(&s->req[i].activeA, 0);
+        atomic_init(&s->req[i].activeB, 0);
+        atomic_init(&s->req[i].applies, 0u);
+    }
+    atomic_init(&s->req[PL_RQ_MODE].activeA, PL_SRC_FREE);
+    atomic_init(&s->serviceRuns, 0u);
 
     return s;
 }
@@ -500,10 +663,9 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     s->maxBlock   = maxBlock;
     s->nIn        = nIn;
     s->nOut       = nOut;
-    s->tunedChannels = pl_clamp(nIn, 1, 2);
+    s->layoutChannels = pl_clamp(nIn, 1, PL_INSTANCE_MAX_CHANNELS);
 
     pitch_shifter_init(s->hPS, (int)(sampleRate + 0.5));
-    pitch_shifter_setNumChannels(s->hPS, s->tunedChannels);
 
     /* 1. RESYNC-Durchlauf: Konfiguration VOR der Engine-Allokation. */
     store_initial(s, initial);
@@ -512,6 +674,12 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     apply_parameter_from_params(s, PL_PARAM_PITCH_SOURCE,    PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_PITCH_SEMITONES, PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_GLIDE_MS,        PL_MODE_RESYNC);
+
+    /* WP-33: Kanalzahl des Aufbaus als Anforderung hinterlegen und ALLE
+     * Wuensche auf dem Control-Thread anwenden - so landet die Kanalzahl im
+     * ersten Build und der Startzustand ist sofort aktiv (pending == 0). */
+    pl_instance_request_channels(s, s->layoutChannels);
+    apply_requests(s);
 
     pitch_shifter_initCodec(s->hPS);
     s->monoCodecActiveFft = pitch_shifter_getActiveFFTSize(s->hPS);
@@ -531,7 +699,7 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     }
 
     if (s->monoMix != NULL)
-        pl_mix_prepare(s->monoMix, sampleRate, s->tunedChannels,
+        pl_mix_prepare(s->monoMix, sampleRate, s->layoutChannels,
                        pl_max(maxBlock, 1024),
                        pl_latency_samples(current_fft_size(s)));
 
@@ -561,7 +729,7 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
         apply_all_parameters(s, PL_MODE_RESYNC);
 
         if (s->polySwap != NULL) {
-            s->polyChannels = s->tunedChannels;
+            s->polyChannels = s->layoutChannels;
             pl_poly_swap_prepare(s->polySwap, sampleRate, s->polyChannels,
                                  maxBlock, current_fft_size(s), current_osamp(s),
                                  (int)(pget(s, PL_PARAM_MAX_VOICES) + 0.5f));
@@ -570,6 +738,8 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
 
         /* 3. RESYNC-Durchlauf: poly_prepare setzt Engine-Setter zurueck. */
         apply_all_parameters(s, PL_MODE_RESYNC);
+        /* Wuensche (maxVoices/Modus) auf die vorbereitete Poly-Engine anwenden. */
+        apply_requests(s);
         pitch_shifter_refreshParams(s->hPS);
 
         /* Snap der Poly-Mischung: dryWet-Ziel und Gate sofort uebernehmen,
@@ -639,7 +809,9 @@ void pl_instance_resync(PL_Instance* s, const PL_ParamBlock* values)
         return;
     store_initial(s, values);
     apply_all_parameters(s, PL_MODE_RESYNC);
-    request_poly_reconfigure_internal(s);
+    /* WP-33: alle Wuensche sofort anwenden (Control-Thread), damit ein
+     * geladener Zustand nicht auf einen Timer-Service warten muss. */
+    apply_requests(s);
     pitch_shifter_refreshParams(s->hPS);
 }
 
@@ -655,11 +827,66 @@ void pl_instance_begin_block(PL_Instance* s, const PL_ParamBlock* values)
     s->block = *values;
 }
 
+/* FFT-Groesse -> Parameter-/Choice-Index (0..3). -1 = unbekannt. */
+static int fft_index_from_size(int fftSize)
+{
+    int i;
+    for (i = 0; i < 4; ++i)
+        if (pl_params_fft_size_from_index(i) == fftSize)
+            return i;
+    return -1;
+}
+
+/* Ueberabtastfaktor (4/8) -> Choice-Index (0..1). -1 = unbekannt. */
+static int osamp_index_from_value(int osamp)
+{
+    int i;
+    for (i = 0; i < 2; ++i)
+        if (pl_params_oversampling_from_index(i) == osamp)
+            return i;
+    return -1;
+}
+
+void pl_instance_request_engine(PL_Instance* s, int fftSize, int osamp)
+{
+    int fi, oi;
+    if (s == NULL)
+        return;
+    fi = fft_index_from_size(fftSize);
+    if (fi < 0)
+        return;                        /* unbekannte Groesse: Wunsch bleibt */
+    oi = osamp_index_from_value(osamp);
+    if (oi < 0)
+        oi = atomic_load_explicit(&s->req[PL_RQ_ENGINE].b, memory_order_relaxed);
+    req_set(s, PL_RQ_ENGINE, fi, oi);
+}
+
 void pl_instance_request_reconfigure(PL_Instance* s, int fftSize, int osamp)
 {
-    if (s == NULL || s->polySwap == NULL)
+    pl_instance_request_engine(s, fftSize, osamp);
+}
+
+void pl_instance_request_channels(PL_Instance* s, int channels)
+{
+    if (s == NULL)
         return;
-    pl_poly_swap_reconfigure(s->polySwap, fftSize, osamp);
+    req_set(s, PL_RQ_CHANNELS,
+            pl_clamp(channels, 1, PL_INSTANCE_MAX_CHANNELS), 0);
+}
+
+void pl_instance_request_max_voices(PL_Instance* s, int maxVoices)
+{
+    if (s == NULL)
+        return;
+    req_set(s, PL_RQ_MAX_VOICES, pl_clamp(maxVoices, 1, PL_MAX_VOICES), 0);
+}
+
+void pl_instance_request_mode(PL_Instance* s, int source)
+{
+    if (s == NULL)
+        return;
+    req_set(s, PL_RQ_MODE,
+            pl_clamp(source, PL_SRC_FREE, PL_SRC_MIDI_POLY), 0);
 }
 
 void pl_instance_request_panic(PL_Instance* s)
@@ -746,7 +973,6 @@ int pl_instance_process(PL_Instance* s,
                         int* nOutEvents)
 {
     int doPanic;
-    int nCh;
     int polyMode;
     int midiMono;
     int refMode;
@@ -788,11 +1014,11 @@ int pl_instance_process(PL_Instance* s,
     doPanic = (s->midiOut != NULL)
               ? (pl_midi_out_take_panic(s->midiOut) != 0) : 0;
 
-    nCh = pl_clamp(nIn, 1, 2);
-    if (nCh != s->tunedChannels) {
-        s->tunedChannels = nCh;
-        pitch_shifter_setNumChannels(s->hPS, s->tunedChannels);
-    }
+    /* WP-33: Der Audio-Thread FORDERT nur an (atomar, allokationsfrei) - er
+     * baut nicht und setzt keinen Codec-Zustand. Die Kanalzahl wird
+     * ausschliesslich in service() angewendet; bis dahin arbeitet die aktive
+     * Engine unveraendert mit der alten Kanalzahl weiter. */
+    pl_instance_request_channels(s, pl_clamp(nIn, 1, PL_INSTANCE_MAX_CHANNELS));
 
     /* ---- P3 / Dual-Input: Detection input_1, Referenz auf input_2 ---- */
     if (s->detector != NULL && s->monoScratch != NULL
@@ -913,7 +1139,7 @@ int pl_instance_process(PL_Instance* s,
                                      s->lastDetVoiced);
 
     /* WP-30.2: Modus-Dispatch ausschliesslich aus dem Block-Snapshot. Der
-     * konfigurationszeitliche Atomik-Spiegel pitchSourceMode bleibt nur fuer
+     * AKTIVE Modus (WP-33, pl_instance_active_mode) ist nur fuer
      * Latenz/Service/Diagnose (Message-Thread) relevant. */
     polyMode = (srcBlock == PL_SRC_MIDI_POLY)
                && s->polySwap != NULL && s->polyPrepared;
@@ -1229,10 +1455,16 @@ void pl_instance_service(PL_Instance* s)
     if (s == NULL || s->hPS == NULL)
         return;
 
+    /* 0. WP-33: vereinigte Anforderungen anwenden - je Kategorie hoechstens
+     *    EINE Anwendung pro Aufruf, "letzter Wunsch gewinnt". Dies ist die
+     *    EINZIGE Stelle, an der eine Strukturaenderung ausgefuehrt wird. */
+    apply_requests(s);
+    atomic_fetch_add_explicit(&s->serviceRuns, 1u, memory_order_relaxed);
+
     /* 1. Codec-Re-Init NUR ausserhalb des Poly-Modus. initCodec baut genau
      *    dann, wenn ein neuer Wunsch ansteht (sonst No-Op); aktiv wird die
      *    neue Engine erst im Audio-Pfad (performSwap). */
-    if (!is_poly_mode(s))
+    if (!active_is_poly(s))
         pitch_shifter_initCodec(s->hPS);
 
     /* 2. Poly-GC (destroy der ausgemusterten Instanz) + Build-Schleife.
@@ -1243,7 +1475,7 @@ void pl_instance_service(PL_Instance* s)
     /* 3. Dry-Tap-Update NACH dem tatsaechlichen Codec-Swap: die AKTIVE FFT
      *    hat gewechselt -> PL_Mix-Dry-Ring auf die neue Latenz umstellen
      *    (geblendet, ohne Realloc). */
-    if (!is_poly_mode(s)) {
+    if (!active_is_poly(s)) {
         const int activeFft = pitch_shifter_getActiveFFTSize(s->hPS);
         if (activeFft > 0 && activeFft != s->monoCodecActiveFft) {
             s->monoCodecActiveFft = activeFft;
@@ -1272,7 +1504,147 @@ int pl_instance_latency(const PL_Instance* s)
         return 0;
     if (!s->prepared)
         return atomic_load_explicit(&s->uiLatency, memory_order_relaxed);
+    /* Latenz-Hoheit (WP-33): ausschliesslich aus der AKTIVEN Konfiguration.
+     * Ein anstehender Wunsch aendert diesen Wert nicht. */
     return latency_from_active(s);
+}
+
+/* ------------------------------------------------------------------ */
+/*        Reconfig-Zustand und Diagnose (WP-33)                       */
+/* ------------------------------------------------------------------ */
+
+int pl_instance_codec_needs_init(const PL_Instance* s)
+{
+    if (s == NULL || s->hPS == NULL)
+        return 0;
+    return pitch_shifter_needsInit(s->hPS);
+}
+
+int pl_instance_active_channels(const PL_Instance* s)
+{
+    if (s == NULL || !s->prepared)
+        return 0;
+    if (active_is_poly(s) && s->polySwap != NULL)
+        return s->polyChannels;
+    if (s->hPS != NULL)
+        return pitch_shifter_getActiveNChannels(s->hPS);
+    return 0;
+}
+
+int pl_instance_active_max_voices(const PL_Instance* s)
+{
+    if (s == NULL)
+        return 0;
+    return atomic_load_explicit(&s->req[PL_RQ_MAX_VOICES].activeA,
+                                memory_order_relaxed);
+}
+
+int pl_instance_active_mode(const PL_Instance* s)
+{
+    if (s == NULL)
+        return PL_SRC_FREE;
+    return atomic_load_explicit(&s->req[PL_RQ_MODE].activeA,
+                                memory_order_relaxed);
+}
+
+int pl_instance_pending_engine(const PL_Instance* s)
+{
+    int wishFft;
+    if (s == NULL || !s->prepared)
+        return 0;
+    if (req_pending(s, PL_RQ_ENGINE))
+        return 1;
+
+    if (active_is_poly(s) && s->polySwap != NULL) {
+        if (pl_poly_swap_pending(s->polySwap))
+            return 1;
+        if (pl_poly_swap_active_fft(s->polySwap)
+                != pl_poly_swap_desired_fft(s->polySwap))
+            return 1;
+        if (pl_poly_swap_active_osamp(s->polySwap)
+                != pl_poly_swap_desired_osamp(s->polySwap))
+            return 1;
+        return 0;
+    }
+    if (s->hPS == NULL)
+        return 0;
+
+    wishFft = pl_params_fft_size_from_index(
+        pl_clamp(atomic_load_explicit(&s->req[PL_RQ_ENGINE].a,
+                                      memory_order_relaxed), 0, 3));
+    if (pitch_shifter_needsInit(s->hPS))
+        return 1;
+    if (pitch_shifter_getActiveFFTSize(s->hPS) != wishFft)
+        return 1;
+    return 0;
+}
+
+int pl_instance_pending_channels(const PL_Instance* s)
+{
+    int wish;
+    if (s == NULL || !s->prepared)
+        return 0;
+    if (active_is_poly(s))
+        return 0;   /* im Poly-Modus bleibt ein Kanalwunsch latent */
+    wish = atomic_load_explicit(&s->req[PL_RQ_CHANNELS].a, memory_order_relaxed);
+    if (wish < 1)
+        return 0;
+    return (wish != pl_instance_active_channels(s)) ? 1 : 0;
+}
+
+int pl_instance_pending_max_voices(const PL_Instance* s)
+{
+    int wish;
+    if (s == NULL || !s->prepared)
+        return 0;
+    if (req_pending(s, PL_RQ_MAX_VOICES))
+        return 1;
+    wish = atomic_load_explicit(&s->req[PL_RQ_MAX_VOICES].a,
+                                memory_order_relaxed);
+    return (wish >= 1 && wish != pl_instance_active_max_voices(s)) ? 1 : 0;
+}
+
+int pl_instance_pending_mode(const PL_Instance* s)
+{
+    int wish;
+    if (s == NULL || !s->prepared)
+        return 0;
+    if (req_pending(s, PL_RQ_MODE))
+        return 1;
+    wish = atomic_load_explicit(&s->req[PL_RQ_MODE].a, memory_order_relaxed);
+    if (wish < 0)
+        return 0;                       /* noch kein gueltiger Wunsch */
+    return (wish != pl_instance_active_mode(s)) ? 1 : 0;
+}
+
+int pl_instance_reconfigure_pending(const PL_Instance* s)
+{
+    if (s == NULL)
+        return 0;
+    if (pl_instance_pending_engine(s))      return 1;
+    if (pl_instance_pending_channels(s))    return 1;
+    if (pl_instance_pending_max_voices(s))  return 1;
+    if (pl_instance_pending_mode(s))        return 1;
+    return 0;
+}
+
+void pl_instance_request_stats(const PL_Instance* s, PL_RequestStats* out)
+{
+    if (out == NULL)
+        return;
+    memset(out, 0, sizeof(*out));
+    if (s == NULL)
+        return;
+    out->serviceRuns    = atomic_load_explicit(&s->serviceRuns,
+                                              memory_order_relaxed);
+    out->engineApplies  = atomic_load_explicit(&s->req[PL_RQ_ENGINE].applies,
+                                              memory_order_relaxed);
+    out->channelApplies = atomic_load_explicit(&s->req[PL_RQ_CHANNELS].applies,
+                                              memory_order_relaxed);
+    out->voiceApplies   = atomic_load_explicit(&s->req[PL_RQ_MAX_VOICES].applies,
+                                              memory_order_relaxed);
+    out->modeApplies    = atomic_load_explicit(&s->req[PL_RQ_MODE].applies,
+                                              memory_order_relaxed);
 }
 
 void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
@@ -1307,42 +1679,34 @@ void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
 int pl_instance_state_get(const PL_Instance* s, PL_InstanceState* out)
 {
     int i;
-    int activeFft = 0, activeOs = 0, wantFft = 0, wantOs = 0, pending = 0;
+    int activeFft = 0, activeOs = 0;
 
     if (s == NULL || out == NULL)
         return -1;
 
     for (i = 0; i < PL_PARAM_COUNT; ++i)
         out->param[i] = atomic_load_explicit(&s->param[i], memory_order_relaxed);
-    out->source = atomic_load_explicit(&s->pitchSourceMode, memory_order_relaxed);
+    /* WP-33: der AKTIVE Modus (nicht der Wunsch) - Grundlage der Latenz. */
+    out->source = pl_instance_active_mode(s);
 
     if (s->prepared) {
-        if (is_poly_mode(s) && s->polySwap != NULL) {
+        if (active_is_poly(s) && s->polySwap != NULL) {
             /* AKTIVE Konfiguration ist die aktivierte Swap-Engine. */
             activeFft = pl_poly_swap_active_fft(s->polySwap);
             activeOs  = pl_poly_swap_active_osamp(s->polySwap);
-            wantFft   = pl_poly_swap_desired_fft(s->polySwap);
-            wantOs    = pl_poly_swap_desired_osamp(s->polySwap);
-            pending   = pl_poly_swap_pending(s->polySwap);
         } else if (s->hPS != NULL) {
             activeFft = pitch_shifter_getActiveFFTSize(s->hPS);
             /* Option-Enum 1..5 -> tatsaechlicher Faktor 2/4/8/16/32. */
             activeOs  = 1 << (int)pitch_shifter_getOSampOption(s->hPS);
-            wantFft   = current_fft_size((PL_Instance*)s);
-            wantOs    = current_osamp((PL_Instance*)s);
-            pending   = pitch_shifter_needsInit(s->hPS) ? 1 : 0;
         }
-        /* Ein Wunsch gilt erst als erledigt, wenn er AKTIV ist: waehrend der
-         * Build zwar steht (desiredSeq == builtSeq), die neue Engine aber noch
-         * primt/faedet, bleibt reconfigurePending = 1. */
-        if (activeFft != wantFft || activeOs != wantOs)
-            pending = 1;
     }
 
     out->activeFft = activeFft;
     out->activeOsamp = activeOs;
     out->latencySamples = atomic_load_explicit(&s->uiLatency, memory_order_relaxed);
-    out->reconfigurePending = pending;
+    /* Ein Wunsch gilt erst als erledigt, wenn er AKTIV ist (Wunsch-Sequenz
+     * uebernommen UND aktiv != Ziel, z. B. waehrend Priming/Fade). */
+    out->reconfigurePending = pl_instance_reconfigure_pending(s);
     out->polyPrepared = s->polyPrepared;
     out->polyBuildCount = (s->polySwap != NULL)
         ? (int)pl_poly_swap_build_count(s->polySwap) : 0;
