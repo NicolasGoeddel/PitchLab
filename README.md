@@ -385,10 +385,16 @@ sind und nur aus `.c`/`.h` bestehen. Er läuft auch mit `PL_WITH_JUCE=OFF`.
 Enthalten (alle an `ctest` angebunden):
 
 - `pl_engine_stability_test` – portiertes SPARTA-Harness (T1–T7) gegen
-  `pl_fft_*`. T2 bleibt bekannt bei 1.2554 dB (akzeptierte Einschränkung).
-  **Temporär nicht in `ctest`** (Laufzeit); die Quelle bleibt gepflegt und
-  wird mit `-DPL_ENABLE_ENGINE_STABILITY_TEST=ON` wieder eingebunden
-  (Reaktivierung am Ende der Roadmap bzw. mit WP-34).
+  `pl_fft_*`. T2 bleibt bekannt bei 1.2554 dB (akzeptierte Einschränkung,
+  Schwelle unverändert). **Nicht in `make test`/`ctest -L core`** (Laufzeit,
+  Label `slow`); der Langlauf läuft ausschließlich **einmal am Ende** von
+  `scripts/ci.sh` (Schritt 4) und wird dort gezielt per
+  `ctest -R engine_stability` gestartet. Target hinter
+  `-DPL_ENABLE_ENGINE_STABILITY_TEST=ON` (Default `OFF`).
+- `pl_overload_test` – WP-34: Erholung nach Notensturm (Ausgabe exakt still),
+  deterministischer Event-Überlauf mit Verlustzähler, Extremwerte
+  (NaN/Inf/1e30/DC) mit Erholung ohne Re-Init und Pflicht-Blockmatrix
+  1/33/64/127/512/1024 (deterministischer Hash, kein RT-Verstoß).
 - `pl_ab_null_test` – A/B-Null-Test (SPARTA-Original mit `saf_fft_*` vs.
   PitchLab mit `pl_fft_*`); Kriterium bit-identisch. Nur hier wird SAF gebaut.
 - `pl_detection_test` – D1–D5.
@@ -423,8 +429,9 @@ Die ctest-Einträge tragen Labels (auch mit `PL_WITH_JUCE=OFF`):
 
 | Label | Inhalt | Aufruf |
 |---|---|---|
-| `core` | alle Tests, die ohne Referenzquellen laufen (27 Tests, inkl. der sichtbaren SKIP-Platzhalter) | `ctest --test-dir build-test -L core --output-on-failure` |
+| `core` | alle Tests, die ohne Referenzquellen laufen (41 registriert, inkl. der sichtbaren SKIP-Platzhalter) | `ctest --test-dir build-test -L core --output-on-failure` |
 | `ref` | zusätzlich die Tests, die SAF/`pl_dsp_ref` brauchen: `ab_null`, `latency_matrix` (tragen beide Labels) | `ctest --test-dir build-test -L ref --output-on-failure` |
+| `slow` | nur `engine_stability`; läuft ausschließlich im Slow-Build von `scripts/ci.sh` (Schritt 4), NIE in `make test`/`ctest -L core` | `ctest --test-dir build-ci-slow -R engine_stability` |
 
 `ctest -L core` läuft immer; `ctest -L ref` ist nur mit Referenzquellen
 (`PL_BUILD_AB_NULL_TEST=ON` und vorhandene SAF-/SPARTA-Vendorkopie) sinnvoll,
@@ -434,18 +441,24 @@ Das CI-Skript [`scripts/ci.sh`](scripts/ci.sh) (POSIX `sh`, keine
 Netzwerkzugriffe, eigene Verzeichnisse `build-ci-*`) bündelt die Läufe:
 
 ```sh
-scripts/ci.sh                 # Schritt 1-3 (core, voll, ASan/UBSan, TSan)
+scripts/ci.sh                 # Schritt 1-4 (core, voll, ASan/UBSan, TSan, engine_stability)
 scripts/ci.sh --fast          # nur Schritt 1: build-core + ctest -L core
-scripts/ci.sh --no-sanitizers # Schritt 1-2, ohne ASan/TSan
+scripts/ci.sh --no-sanitizers # Schritt 1-2 und 4, ohne ASan/TSan
 scripts/ci.sh --jobs 8        # parallele Build-Jobs
 scripts/ci.sh --help          # Optionen im Detail
 ```
 
 Schritt 1 baut `build-ci-core` (`PL_WITH_JUCE=OFF`), Schritt 2 `build-ci-test`
 (`PL_WITH_JUCE=ON`, zusätzlich `ctest -L ref` falls Referenzquellen vorhanden),
-Schritt 3 die core-only Sanitizer-Builds `build-ci-asan`/`build-ci-tsan`. Jeder
-Schritt wird mit Banner und Dauer gemeldet; bei Exitcode ≠ 0 nennt das Skript
-den Schritt und endet mit Exitcode 1.
+Schritt 3 die core-only Sanitizer-Builds `build-ci-asan`/`build-ci-tsan`.
+**Schritt 4** (`build-ci-slow`, `-DPL_ENABLE_ENGINE_STABILITY_TEST=ON`, ohne
+JUCE) baut **nur** `pl_engine_stability_test` und ruft `ctest -R engine_stability`
+— der einmalige, langsame Langlauf (T1–T7). Er läuft ausschließlich hier am
+Ende, nie in `make test`/`ctest -L core` (Label `slow`). Die dokumentierte
+T2-Einschränkung (14–16 kHz, 1,2554 dB) wird als akzeptiert gewertet; jede
+andere Abweichung lässt den Schritt scheitern. Jeder Schritt wird mit Banner und
+Dauer gemeldet; bei Exitcode ≠ 0 nennt das Skript den Schritt und endet mit
+Exitcode 1.
 
 ### Sanitizer-Läufe
 

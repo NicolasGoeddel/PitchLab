@@ -111,6 +111,10 @@ float   pl_mix_mix_ch(PL_Mix* m, int ch, float wet);
 void    pl_mix_process_block(PL_Mix* m, const float* dryMono,
                              float* const* io, int nCh, int n, int gateOpen);
 
+/* WP-34: Diagnose des zuletzt berechneten Dry-Anteils (nach Tap und
+ * Grenz-Saeuberung). Immer finit, solange die Saeuberung aktiv ist. */
+float   pl_mix_last_dry(const PL_Mix* m);
+
 /* Gate-Ziel je Quellmodus:
  *   FREE            -> 1 (immer offen)
  *   REFERENCE       -> voiced

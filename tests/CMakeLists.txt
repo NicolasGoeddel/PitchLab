@@ -713,6 +713,17 @@ add_test(NAME param_race
 set_tests_properties(param_race PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
 
 # ---------------------------------------------------------------------------
+# WP-34: Ueberlast/Erholung, Extremwerte (NaN/Inf/DC) und Pflicht-Blockmatrix
+# (1, 33, 64, 127, 512, 1024) ueber pl_instance. RT-Guard fuer jeden Block.
+# Label core (laufen im normalen Testlauf; schnell).
+# ---------------------------------------------------------------------------
+add_executable(pl_overload_test overload_test.c)
+target_link_libraries(pl_overload_test
+    PRIVATE pl_instance pl_dsp m)
+pl_add_rt_guard(pl_overload_test)
+add_test(NAME overload COMMAND pl_overload_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-
@@ -732,7 +743,17 @@ set_tests_properties(param_race PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
 # ---------------------------------------------------------------------------
 get_property(PL_CTEST_TESTS DIRECTORY PROPERTY TESTS)
 if(PL_CTEST_TESTS)
-    set_tests_properties(${PL_CTEST_TESTS} PROPERTIES LABELS "core")
+    foreach(_pl_test IN LISTS PL_CTEST_TESTS)
+        if(_pl_test STREQUAL "engine_stability")
+            # WP-34: NICHT "core"! Der Langlauf darf NIE in make test oder
+            # ctest -L core laufen; er wird ausschliesslich vom Slow-Build in
+            # scripts/ci.sh (letzter Schritt) per `ctest -R engine_stability`
+            # gezielt angestossen.
+            set_tests_properties(engine_stability PROPERTIES LABELS "slow")
+        else()
+            set_tests_properties(${_pl_test} PROPERTIES LABELS "core")
+        endif()
+    endforeach()
 endif()
 foreach(_pl_ref_test IN ITEMS ab_null latency_matrix)
     if(_pl_ref_test IN_LIST PL_CTEST_TESTS)

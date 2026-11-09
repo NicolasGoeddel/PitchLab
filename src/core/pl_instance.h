@@ -137,6 +137,20 @@ typedef struct {
     int   voiceState[PL_MAX_VOICES];
 } PL_UiState;
 
+/* WP-34: Kategorien verworfener Events (deterministischer Ueberlauf).
+ *
+ * Feste Event-Puffer im Audio-Thread (Eingang/Poly = PL_INSTANCE_MAX_IN_EVENTS,
+ * MIDI-Out = 8, MIDI-Delay-Ring) sind begrenzt. Wird mehr geliefert, verfaellt
+ * der Ueberschuss nach einer definierten Regel (siehe pl_instance_process()).
+ * Die Zaehler sind monoton und werden NIE im Audio-Thread geloggt; sie sind
+ * ueber pl_instance_state_get() / pl_instance_dropped_events() abrufbar. */
+typedef enum {
+    PL_EVENT_MIDI_IN = 0,   /* Eingangs-/Poly-Event-Puffer voll         */
+    PL_EVENT_MIDI_OUT,      /* MIDI-Out-Puffer voll                     */
+    PL_EVENT_DELAY,         /* MIDI-Delay-Ring voll / verdraengt        */
+    PL_EVENT_COUNT
+} PL_EventKind;
+
 /* Diagnose-/Zustandsanzeige (atomar aus den internen Atomen gefuellt).
  *
  *  - activeFft/activeOsamp : AKTIVE Konfiguration (Mono: Codec-FFT,
@@ -152,6 +166,8 @@ typedef struct {
     float param[PL_PARAM_COUNT];
     int source, activeFft, activeOsamp, latencySamples;
     int reconfigurePending, polyPrepared, polyBuildCount;
+    /* WP-34: kumulative Zaehler verworfener Events je Kategorie. */
+    unsigned long long droppedEvents[PL_EVENT_COUNT];
 } PL_InstanceState;
 
 /* Zaehler fuer Diagnose/Tests (WP-33). Alle Werte sind monoton; ein Test
@@ -263,6 +279,11 @@ int  pl_instance_codec_needs_init(const PL_Instance* inst);
 /* UI-/Diagnose-Auslese (atomar). */
 void pl_instance_get_ui(const PL_Instance* inst, PL_UiState* out);
 int  pl_instance_state_get(const PL_Instance* inst, PL_InstanceState* out);
+
+/* WP-34: Anzahl der bisher verworfenen Events einer Kategorie (monoton,
+ * allokationsfrei, aus jedem Thread lesbar). Unbekannte Kategorie -> 0. */
+unsigned long long pl_instance_dropped_events(const PL_Instance* inst,
+                                              PL_EventKind kind);
 
 /* ------------------------------------------------------------------ */
 /*              Zustandsschema (WP-31, host-neutral)                  */

@@ -25,6 +25,9 @@ git-Submodul unter `third_party/JUCE` (gepinnt auf 8.0.12) und wird mit
 - Debug:          make debug
 - Tests:          make test
                   (setzt `-DPL_BUILD_TESTS=ON`, Build-Verzeichnis `build-test`, ruft `ctest`)
+                  `engine_stability` ist NICHT enthalten (Label `slow`, Target hinter
+                  `PL_ENABLE_ENGINE_STABILITY_TEST` Default `OFF`); der Langlauf läuft
+                  ausschließlich einmal am Ende von `scripts/ci.sh` (Schritt 4).
 - Direkt:         cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
                   cmake --build build --parallel
 - Tests direkt:   cmake -S . -B build-test -DCMAKE_BUILD_TYPE=Release -DPL_BUILD_TESTS=ON
@@ -44,9 +47,14 @@ git-Submodul unter `third_party/JUCE` (gepinnt auf 8.0.12) und wird mit
 - Testgruppen (WP-11): ctest --test-dir build-test -L core   (alle Tests ohne
                   Referenzquellen; laeuft immer), -L ref       (ab_null und
                   latency_matrix; nur mit SAF/`pl_dsp_ref` sinnvoll).
-- CI (WP-11):     ./scripts/ci.sh [--fast] [--no-sanitizers] [--jobs N]
-                  (build-ci-core/-test/-asan/-tsan; Banner + Dauer je Schritt,
+- CI (WP-11/WP-34): ./scripts/ci.sh [--fast] [--no-sanitizers] [--jobs N]
+                  (build-ci-core/-test/-asan/-tsan/-slow; Banner + Dauer je Schritt,
                    Exitcode 1 mit Schrittname bei Fehlschlag)
+                  Schritt 4 (build-ci-slow) baut NUR `pl_engine_stability_test`
+                  (`-DPL_ENABLE_ENGINE_STABILITY_TEST=ON`, ohne JUCE) und ruft
+                  `ctest -R engine_stability`; `--fast` überspringt ihn.
+                  Die dokumentierte T2-Einschränkung (14–16 kHz, 1,2554 dB) gilt
+                  als akzeptiert; jede ANDERE Abweichung lässt den Schritt scheitern.
 
 ### Optionen (WP-10)
 - `PL_WITH_JUCE` (Default `ON`): schaltet `add_subdirectory(JUCE)` und alle
@@ -86,6 +94,8 @@ Hinweis: `make`/`make debug` benötigen die drei Plugin-Artefakte
 ## Tests (Pflicht)
 - Jede neue C-Datei bekommt ein Testtarget in tests/CMakeLists.txt und einen
   ctest-Eintrag.
+- `engine_stability` läuft nur am Ende von `scripts/ci.sh` (Label `slow`),
+  nie im normalen `make test`/`ctest -L core`; Schwelle (T2) unverändert.
 - Jeder neue Parameter: Eintrag im Deskriptor, UI-Bindung, docs/PARAMETERS.md.
 - Jede Routing-Änderung: docs/SIGNAL_PATHS.md aktualisieren (oder generieren).
 - A/B-Null-Test muss bit-identisch bleiben, solange keine DSP-Änderung

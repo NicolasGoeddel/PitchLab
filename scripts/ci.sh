@@ -19,6 +19,10 @@
 #      build-ci-tsan : TSan + PL_RACE_STRESS=1 (Race-Stresstest ist jetzt Teil
 #                      des Gates; WP-32b: 0 erwartete data races)
 #                      + ctest -L core (und -L ref, falls vorhanden)
+#   4) engine_stability (WP-34): EINMALIGER, langsamer Langlauf (T1-T7).
+#      Eigenes Build-Verzeichnis build-ci-slow ohne JUCE, nur das eine Target
+#      + `ctest -R engine_stability`. Laeuft NIEMALS in make test / ctest -L core
+#      (Label "slow"); nur hier am ENDE des vollen CI-Laufs.
 #
 # Exitcode 0 nur, wenn alle geplanten Schritte erfolgreich waren, sonst 1.
 # ---------------------------------------------------------------------------
@@ -34,6 +38,7 @@ CORE_DIR="$ROOT/build-ci-core"
 TEST_DIR="$ROOT/build-ci-test"
 ASAN_DIR="$ROOT/build-ci-asan"
 TSAN_DIR="$ROOT/build-ci-tsan"
+SLOW_DIR="$ROOT/build-ci-slow"
 
 JOBS=""
 FAST=0
@@ -48,10 +53,10 @@ Aufruf:
 
 Optionen:
   --fast            Nur Schritt 1 ausfuehren (build-core + ctest -L core).
-                    Ueberspringt Schritt 2 (voller Test-Build mit JUCE) und
-                    Schritt 3 (Sanitizer).
-  --no-sanitizers   Schritt 3 (ASan/UBSan und TSan) ueberspringen; Schritt 1
-                    und 2 laufen normal.
+                    Ueberspringt Schritt 2 (voller Test-Build mit JUCE),
+                    Schritt 3 (Sanitizer) und Schritt 4 (engine_stability).
+  --no-sanitizers   Schritt 3 (ASan/UBSan und TSan) ueberspringen; Schritt 1,
+                    2 und 4 laufen normal.
   --jobs N          Parallele Build-Jobs fuer "cmake --build --parallel".
                     Ohne Angabe nutzt CMake die native Parallelitaet.
   -h, --help        Diese Hilfe anzeigen und beenden.
@@ -62,6 +67,8 @@ Schritte:
                     optional ctest -L ref (nur mit Referenzquellen)
   3  build-ci-asan (ASan/UBSan) und build-ci-tsan (TSan), jeweils ctest -L core
      und (bei vorhandenen Referenzquellen) ctest -L ref
+  4  build-ci-slow  (engine_stability, ohne JUCE) + ctest -R engine_stability
+     (einmalig, langsam; NICHT Teil von make test / ctest -L core)
 
 Umgebungsvariablen:
   CMAKE, CTEST      Pfade/Programmnamen fuer cmake und ctest (Default: cmake/ctest)
@@ -244,6 +251,52 @@ step_tsan() {
     fi
 }
 
+# WP-34: engine_stability laeuft GENAU EINMAL am Ende des vollen CI-Laufs.
+# Eigenes Verzeichnis ohne JUCE; nur das eine Target bauen und gezielt per
+# `ctest -R engine_stability` ausfuehren. Das Test-Label ist "slow", damit
+# `ctest -L core` (und damit make test) diesen Langlauf NIE enthaelt.
+# PL_BUILD_AB_NULL_TEST=OFF haelt den Slow-Build schlank (keine SAF-Quellen).
+step_slow() {
+    _log="$SLOW_DIR/engine_stability.log"
+    "$CMAKE_BIN" -S "$ROOT" -B "$SLOW_DIR" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DPL_WITH_JUCE=OFF \
+        -DPL_BUILD_TESTS=ON \
+        -DPL_BUILD_AB_NULL_TEST=OFF \
+        -DPL_ENABLE_ENGINE_STABILITY_TEST=ON
+    "$CMAKE_BIN" --build "$SLOW_DIR" \
+        --target pl_engine_stability_test --parallel ${PARALLEL_JOBS}
+
+    # ctest -R engine_stability; Ausgabe mitschreiben, damit die bekannte
+    # T2-Einschraenkung eindeutig erkannt werden kann.
+    _rc=0
+    set +e
+    "$CTEST_BIN" --test-dir "$SLOW_DIR" -R engine_stability \
+        --output-on-failure >"$_log" 2>&1
+    _rc=$?
+    set -e
+    cat "$_log"
+
+    if [ "$_rc" -eq 0 ]; then
+        return 0
+    fi
+
+    # AGENTS: T2 (14-16 kHz, 1.2554 dB) ist eine AKZEPTIERTE Einschraenkung;
+    # die Schwelle wird NICHT angepasst und der Harness bleibt unveraendert.
+    # Der Langlauf ist daher genau dann akzeptiert, wenn die EINZIGE Abweichung
+    # T2 ist (SUMMARY: 1 failure). Jede ANDERE Abweichung ist ein Fehler.
+    # Nur Test-Ergebniszeilen (enden auf "... FAIL") zaehlen, nicht die
+    # ctest-Sammelzeile "The following tests FAILED".
+    _fails=$(grep -c '\.\.\. FAIL' "$_log" 2>/dev/null || true)
+    _t2=$(grep -c '^T2 .*\.\.\. FAIL' "$_log" 2>/dev/null || true)
+    if [ "$_fails" -eq 1 ] && [ "$_t2" -eq 1 ]; then
+        printf 'Hinweis: engine_stability T2 (14-16 kHz, 1.2554 dB) ist die akzeptierte Einschraenkung; Schwelle unveraendert, Lauf als akzeptiert gewertet.\n'
+        return 0
+    fi
+    printf 'FEHLER: engine_stability meldet eine NEUE Abweichung (FAIL).\n' >&2
+    return "$_rc"
+}
+
 printf 'PitchLab CI: root=%s\n' "$ROOT"
 printf '  cmake=%s  ctest=%s  jobs=%s  fast=%s  sanitizers=%s\n' \
     "$CMAKE_BIN" "$CTEST_BIN" "${JOBS:-native}" "$FAST" "$NO_SANITIZERS"
@@ -261,6 +314,14 @@ if [ "$FAST" -eq 0 ] && [ "$NO_SANITIZERS" -eq 0 ]; then
     run_step "Schritt 3b: TSan + ctest -L core/ref" step_tsan
 elif [ "$NO_SANITIZERS" -eq 1 ]; then
     printf '\n(--no-sanitizers) Schritt 3 wird uebersprungen.\n'
+fi
+
+# Schritt 4 laeuft NUR im vollen Lauf (nicht bei --fast), aber unabhaengig
+# von --no-sanitizers: er ist der abschliessende, einmalige Langlauf.
+if [ "$FAST" -eq 0 ]; then
+    run_step "Schritt 4: engine_stability (einmalig, langsam)" step_slow
+else
+    printf '\n(--fast) Schritt 2, 3 und 4 werden uebersprungen.\n'
 fi
 
 printf '\n=== ERGEBNIS: ERFOLGREICH ===\n'

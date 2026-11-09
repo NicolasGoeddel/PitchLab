@@ -27,12 +27,15 @@
 # define PL_ATOMIC_STORE(p, v)  atomic_store((p), (v))
 # define PL_ATOMIC_LOAD_RLX(p)     atomic_load_explicit((p), memory_order_relaxed)
 # define PL_ATOMIC_STORE_RLX(p, v) atomic_store_explicit((p), (v), memory_order_relaxed)
+# define PL_ATOMIC_FETCH_ADD_RLX(p, v) \
+    atomic_fetch_add_explicit((p), (v), memory_order_relaxed)
 #else
 # define PL_ATOMIC_INT int
 # define PL_ATOMIC_LOAD(p)      (*(p))
 # define PL_ATOMIC_STORE(p, v)  (*(p) = (v))
 # define PL_ATOMIC_LOAD_RLX(p)     (*(p))
 # define PL_ATOMIC_STORE_RLX(p, v) (*(p) = (v))
+# define PL_ATOMIC_FETCH_ADD_RLX(p, v) (*(p) += (v))
 #endif
 
 typedef struct {
@@ -48,6 +51,9 @@ struct PL_MidiDelay {
     PL_ATOMIC_INT delayCurrent;
     PL_ATOMIC_INT pendingDelay;
     PL_ATOMIC_INT delaySet;
+    /* WP-34: Anzahl verdraengter/verworfener Events (monoton, audio-thread-
+     * sicher gezaehlt, aus jedem Thread lesbar). */
+    PL_ATOMIC_INT droppedEvents;
     PL_DelayEntry* entries;
 };
 
@@ -74,7 +80,16 @@ PL_MidiDelay* pl_midi_delay_create(int capacity)
     PL_ATOMIC_STORE_RLX(&md->delayCurrent, 0);
     PL_ATOMIC_STORE(&md->pendingDelay, 0);
     PL_ATOMIC_STORE(&md->delaySet, 0);
+    PL_ATOMIC_STORE_RLX(&md->droppedEvents, 0);
     return md;
+}
+
+unsigned long long pl_midi_delay_dropped_events(const PL_MidiDelay* md)
+{
+    if (md == NULL)
+        return 0ull;
+    return (unsigned long long)PL_ATOMIC_LOAD_RLX(
+        (PL_ATOMIC_INT*)&md->droppedEvents);
 }
 
 void pl_midi_delay_destroy(PL_MidiDelay** md)
@@ -197,11 +212,16 @@ int pl_midi_delay_push(PL_MidiDelay* md,
                 break;
             }
         }
-        if (victim < 0)
-            return 0;   /* kein Note-On zum Verwerfen (pathologisch) */
+        if (victim < 0) {
+            /* Kein Note-On zum Verwerfen (pathologisch): das neue Event wird
+             * nicht aufgenommen -> als Verlust zaehlen. */
+            PL_ATOMIC_FETCH_ADD_RLX(&md->droppedEvents, 1);
+            return 0;
+        }
         {
             int victimIdx = (md->head + victim) % md->cap;
             int victimNote = md->entries[victimIdx].ev.note;
+            int removed = 1;
             pl_delay_remove_at(md, victim);
             /* Passendes Note-Off (jetzt an derselben Position) mitnehmen. */
             if (victim < md->count) {
@@ -209,8 +229,11 @@ int pl_midi_delay_push(PL_MidiDelay* md,
                 if (md->entries[nextIdx].ev.type == PL_MIDI_NOTE_OFF
                     && md->entries[nextIdx].ev.note == victimNote) {
                     pl_delay_remove_at(md, victim);
+                    removed++;
                 }
             }
+            /* WP-34: verworfene Events (Note-On + ggf. Note-Off) zaehlen. */
+            PL_ATOMIC_FETCH_ADD_RLX(&md->droppedEvents, removed);
         }
     }
 

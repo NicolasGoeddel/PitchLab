@@ -38,6 +38,19 @@
 #define PL_LIMIT_DB        ( -0.3f )
 #define PL_SQRT2           ( 1.41421356f )
 
+/* WP-34: Grenz-Saeuberung des Engine-Eingangs. NaN/Inf -> 0, Denormale
+ * (|v| < 1e-20, < -400 dBFS) -> 0. Damit gelangt kein nicht-endlicher Wert in
+ * FIFO/Stimmen-Engines; legitime Signale bleiben bit-genau unveraendert. */
+#define PL_POLY_DENORMAL_EPS ( 1.0e-20f )
+static float pl_poly_sanitize(float v)
+{
+    if (!isfinite(v))
+        return 0.0f;
+    if (fabsf(v) < PL_POLY_DENORMAL_EPS)
+        return 0.0f;
+    return v;
+}
+
 /* Oktav-/Ausreisser-Schutz der Detection (identisch zum FactorResolver). */
 #define PL_POLY_OCTAVE_JUMP_SEMIS   ( 11.0f )
 #define PL_POLY_JUMP_CONFIRM_FRAMES ( 3 )
@@ -611,7 +624,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
         for (ch = 0; ch < nCh; ch++) {
             const float* src = (in[0] != NULL) ? in[0] : in[ch];
             if (src != NULL) {
-                raw[ch] = src[s];
+                raw[ch] = pl_poly_sanitize(src[s]);
                 inValid |= (1u << ch);
             } else {
                 raw[ch] = 0.0f;

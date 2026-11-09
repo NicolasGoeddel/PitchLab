@@ -56,6 +56,9 @@ int pl_midi_delay_pop(PL_MidiDelay* md,
                       int* outOffsets,
                       int maxOut);
 
+/* WP-34: Anzahl der im Ring verdraengten/verworfenen Events (monoton). */
+unsigned long long pl_midi_delay_dropped_events(const PL_MidiDelay* md);
+
 #ifdef __cplusplus
 }
 #endif

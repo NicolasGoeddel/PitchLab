@@ -23,10 +23,17 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 /* Interner Anwendungsmodus (WP-20 Teil B). */
 #define PL_MODE_LIVE   0
 #define PL_MODE_RESYNC 1
+
+/* WP-34: Flush-Schwelle fuer Denormals an der Verarbeitungsgrenze. Werte
+ * darunter sind im Float-Bereich praktisch Null (unterhalb ~1e-20 = -400 dBFS)
+ * und wuerden sonst als Denormale die CPU verlangsamen. Non-finite Werte
+ * (NaN/Inf) werden zu 0 ersetzt. Das veraendert kein legitimes Signal. */
+#define PL_AUDIO_DENORMAL_EPS (1.0e-20f)
 
 /* ------------------------------------------------------------------ */
 /*              Reconfig-Anforderungen (WP-33)                        */
@@ -98,6 +105,10 @@ struct PL_Instance {
     PL_RequestSlot   req[PL_RQ_COUNT];
     _Atomic unsigned serviceRuns;
 
+    /* WP-34: Zaehler verworfener Events (nur Audio-Thread schreibt, jeder
+     * Thread darf lesen; atomar, allokationsfrei). */
+    _Atomic unsigned long long dropped[PL_EVENT_COUNT];
+
     /* WP-30.2: `param[]` ist nur noch das Ziel der Modul-Setter
      * (apply_parameter) und die Quelle fuer Diagnose/State - KEIN Lesepfad
      * in process() mehr. `block` ist der alleinige Parameter-Snapshot im
@@ -139,6 +150,17 @@ static int pl_clamp(int v, int lo, int hi)
 {
     if (v < lo) return lo;
     if (v > hi) return hi;
+    return v;
+}
+
+/* WP-34: NaN/Inf -> 0, Denormale -> 0. Legitime Signale bleiben unveraendert
+ * (nur Werte unterhalb ~-400 dBFS bzw. nicht-finiter Zustand werden geflusht). */
+static float pl_audio_sanitize(float v)
+{
+    if (!isfinite(v))
+        return 0.0f;
+    if (fabsf(v) < PL_AUDIO_DENORMAL_EPS)
+        return 0.0f;
     return v;
 }
 
@@ -588,6 +610,9 @@ PL_Instance* pl_instance_create(void)
     atomic_init(&s->req[PL_RQ_MODE].activeA, PL_SRC_FREE);
     atomic_init(&s->serviceRuns, 0u);
 
+    for (i = 0; i < (int)PL_EVENT_COUNT; ++i)
+        atomic_init(&s->dropped[i], 0ull);
+
     return s;
 }
 
@@ -917,8 +942,12 @@ static float mono_factor_value(PL_Instance* s)
 {
     /* WP-30.2: Semitones blocklokal. */
     const float semis = block_semitones(s) + pl_bend_get_semis(&s->bend);
-    return pl_factor_apply_semitones_offset(
-               pl_factor_resolver_getTargetFactor(s->resolver), semis);
+    float f = pl_factor_apply_semitones_offset(
+                  pl_factor_resolver_getTargetFactor(s->resolver), semis);
+    /* WP-34: Faktor-Grenze absichern (kein unendlicher/NaN-Faktor in die Engine). */
+    if (!isfinite(f) || f <= 0.0f)
+        f = 1.0f;
+    return f;
 }
 
 static void run_mono_seg(PL_Instance* s, const float* in0, float* const* out,
@@ -978,12 +1007,17 @@ int pl_instance_process(PL_Instance* s,
     int refMode;
     int srcBlock;
     int nEv = 0;
+    int nSel = 0;
+    int evDropped = 0;
     PL_MidiInEvent evs[PL_INSTANCE_MAX_IN_EVENTS];
+    PL_MidiInEvent sel[PL_INSTANCE_MAX_IN_EVENTS];
 
     if (nOutEvents != NULL)
         *nOutEvents = 0;
     if (s == NULL || s->hPS == NULL || out == NULL || in == NULL)
         return 0;
+    if (inEvents == NULL)
+        nInEvents = 0;
 
     /* WP-30.2: Alle blocklokalen Entscheidungswerte ausschliesslich aus dem
      * von begin_block() kopierten Snapshot:
@@ -1014,6 +1048,34 @@ int pl_instance_process(PL_Instance* s,
     doPanic = (s->midiOut != NULL)
               ? (pl_midi_out_take_panic(s->midiOut) != 0) : 0;
 
+    /* WP-34: Deterministische Event-Auswahl bei Ueberlauf des Eingangspuffers.
+     * Regulaer (nInEvents <= Kapazitaet) bleibt die Reihenfolge unveraendert -
+     * der Normalpfad ist damit unveraendert. Nur bei Ueberlauf greift eine
+     * definierte Prioritaet: Noten-/Panik-Events (Note-On/Off, All-Notes-Off,
+     * Sustain) VOR Bend-/CC-Events; innerhalb einer Klasse bleibt die
+     * Reihenfolge erhalten. Verworfene Events werden gezaehlt und loesen am
+     * Blockende eine Panik aus, damit keine Note haengen bleibt. */
+    if (nInEvents <= PL_INSTANCE_MAX_IN_EVENTS) {
+        int k;
+        for (k = 0; k < nInEvents; ++k)
+            sel[k] = inEvents[k];
+        nSel = nInEvents;
+    } else {
+        int k;
+        for (k = 0; k < nInEvents && nSel < PL_INSTANCE_MAX_IN_EVENTS; ++k)
+            if (inEvents[k].type != PL_MIDIIN_PITCH_BEND)
+                sel[nSel++] = inEvents[k];
+        for (k = 0; k < nInEvents && nSel < PL_INSTANCE_MAX_IN_EVENTS; ++k)
+            if (inEvents[k].type == PL_MIDIIN_PITCH_BEND)
+                sel[nSel++] = inEvents[k];
+        evDropped = nInEvents - nSel;
+        if (evDropped > 0) {
+            atomic_fetch_add_explicit(&s->dropped[PL_EVENT_MIDI_IN],
+                (unsigned long long)evDropped, memory_order_relaxed);
+            doPanic = 1;
+        }
+    }
+
     /* WP-33: Der Audio-Thread FORDERT nur an (atomar, allokationsfrei) - er
      * baut nicht und setzt keinen Codec-Zustand. Die Kanalzahl wird
      * ausschliesslich in service() angewendet; bis dahin arbeitet die aktive
@@ -1037,8 +1099,11 @@ int pl_instance_process(PL_Instance* s,
 
         {
             const float* c0 = in[0];
+            /* WP-34: Eingangs-Grenze absichern (NaN/Inf -> 0, Denormale -> 0).
+             * Der so bereinigte Puffer speist Detektion UND (im Mono-Pfad)
+             * den Dry-Anteil; kein legitimes Signal wird veraendert. */
             for (i = 0; i < procN; ++i)
-                s->monoScratch[i] = c0[i];
+                s->monoScratch[i] = pl_audio_sanitize(c0[i]);
         }
         (void)refActive;
 
@@ -1048,7 +1113,7 @@ int pl_instance_process(PL_Instance* s,
         if (s->refDetector != NULL) {
             if (c1 != NULL) {
                 for (i = 0; i < refN; ++i)
-                    s->refScratch[i] = c1[i];
+                    s->refScratch[i] = pl_audio_sanitize(c1[i]);
             } else {
                 for (i = 0; i < refN; ++i)
                     s->refScratch[i] = 0.0f;
@@ -1119,12 +1184,21 @@ int pl_instance_process(PL_Instance* s,
                 }
                 cnt = pl_midi_out_process(s->midiOut, &mio,
                         pl_pitch_detect_get_hop_seconds(s->detector), mevs, 8);
+                /* WP-34: MIDI-Out-Puffer (8) ist bei max. 3 Events/Hop nicht
+                 * erreichbar; ein Treffer wird dennoch als Verlust gezaehlt. */
+                if (cnt >= 8)
+                    atomic_fetch_add_explicit(&s->dropped[PL_EVENT_MIDI_OUT],
+                        1ull, memory_order_relaxed);
 
                 if (s->midiDelay != NULL) {
                     const long long emitSample = s->absSample + framePos;
                     int k;
                     for (k = 0; k < cnt; ++k)
-                        pl_midi_delay_push(s->midiDelay, emitSample, &mevs[k]);
+                        if (!pl_midi_delay_push(s->midiDelay, emitSample,
+                                                &mevs[k]))
+                            atomic_fetch_add_explicit(
+                                &s->dropped[PL_EVENT_DELAY],
+                                1ull, memory_order_relaxed);
                 }
                 atomic_store_explicit(&s->uiMidiNote,
                     pl_midi_out_getActiveNote(s->midiOut), memory_order_relaxed);
@@ -1152,11 +1226,9 @@ int pl_instance_process(PL_Instance* s,
     if (!polyMode && midiMono) {
         const int lastOff = pl_max(0, nSamples - 1);
         int k;
-        for (k = 0; k < nInEvents; ++k) {
-            PL_MidiInEvent ev;
-            if (nEv >= PL_INSTANCE_MAX_IN_EVENTS)
-                break;
-            ev = inEvents[k];
+        /* WP-34: bereits deterministisch ausgewaehlte Events (sel/nSel). */
+        for (k = 0; k < nSel && nEv < PL_INSTANCE_MAX_IN_EVENTS; ++k) {
+            PL_MidiInEvent ev = sel[k];
             ev.sampleOffset = pl_clamp(ev.sampleOffset, 0, lastOff);
             evs[nEv++] = ev;
         }
@@ -1180,11 +1252,9 @@ int pl_instance_process(PL_Instance* s,
             pl_poly_swap_set_dry_wet(s->polySwap,
                                      bget(s, PL_PARAM_DRY_WET) * 0.01f);
 
-        for (k = 0; k < nInEvents; ++k) {
-            const PL_MidiInEvent* e = &inEvents[k];
+        for (k = 0; k < nSel && npev < PL_INSTANCE_MAX_IN_EVENTS; ++k) {
+            const PL_MidiInEvent* e = &sel[k];
             int off = pl_clamp(e->sampleOffset, 0, lastOff);
-            if (npev >= PL_INSTANCE_MAX_IN_EVENTS)
-                break;
             if (e->type == PL_MIDIIN_NOTE_ON) {
                 pev[npev].off = off; pev[npev].type = 1;
                 pev[npev].note = e->note; pev[npev].vel = e->velocity; ++npev;
@@ -1404,6 +1474,22 @@ int pl_instance_process(PL_Instance* s,
                           nSamples, 0, &pev[k]);
         atomic_store_explicit(&s->uiMidiNote, -1, memory_order_relaxed);
         atomic_store_explicit(&s->uiBend14, 8192, memory_order_relaxed);
+    }
+
+    /* WP-34: Bei Event-Verlust (Eingangspuffer-Ueberlauf) zusaetzlich die
+     * Poly-Stimmen und den Bend hart zuruecksetzen. Die Panik oben beendet nur
+     * die MIDI-Out-Note; ohne diesen Schritt koennten im Poly-Modus Stimmen
+     * klingen, deren Note-On/Off verworfen wurde. */
+    if (evDropped > 0 && s->polySwap != NULL) {
+        int n;
+        pl_poly_swap_all_notes_off(s->polySwap);
+        pl_bend_reset(&s->bend);
+        for (n = 0; n < 128; ++n) {
+            s->polyKeyDown[n] = 0;
+            s->polySustained[n] = 0;
+        }
+        s->polySounding = 0;
+        s->polySustainDown = 0;
     }
 
     if (s->midiDelay != NULL) {
@@ -1710,7 +1796,24 @@ int pl_instance_state_get(const PL_Instance* s, PL_InstanceState* out)
     out->polyPrepared = s->polyPrepared;
     out->polyBuildCount = (s->polySwap != NULL)
         ? (int)pl_poly_swap_build_count(s->polySwap) : 0;
+    /* WP-34: kumulative Verlustzaehler je Event-Kategorie. */
+    for (i = 0; i < (int)PL_EVENT_COUNT; ++i)
+        out->droppedEvents[i] = pl_instance_dropped_events(s, (PL_EventKind)i);
     return 0;
+}
+
+unsigned long long pl_instance_dropped_events(const PL_Instance* s,
+                                              PL_EventKind kind)
+{
+    unsigned long long v;
+    if (s == NULL || (int)kind < 0 || (int)kind >= (int)PL_EVENT_COUNT)
+        return 0ull;
+    v = atomic_load_explicit(&s->dropped[kind], memory_order_relaxed);
+    /* WP-34: Die Delay-Kategorie summiert zusaetzlich die im Ring
+     * verdraengten Events (eigener Zaehler im Delay-Modul). */
+    if (kind == PL_EVENT_DELAY && s->midiDelay != NULL)
+        v += (unsigned long long)pl_midi_delay_dropped_events(s->midiDelay);
+    return v;
 }
 
 /* ------------------------------------------------------------------ */

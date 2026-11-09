@@ -1580,15 +1580,18 @@ Artefakte stehen in [`../dist/SHA256SUMS`](../dist/SHA256SUMS).
 
 ---
 
-## Temporäre Test-Deaktivierung — `engine_stability`  ⏸️
+## Temporäre Test-Deaktivierung — `engine_stability`  ✅️ (mit WP-34 reaktiviert)
 
-- [x] `engine_stability_test` temporär aus `ctest` genommen (Grund: Laufzeit
+- [x] `engine_stability_test` wurde temporär aus `ctest` genommen (Grund: Laufzeit
       des T1–T7-Langlaufs für den Arbeitsfluss zu hoch). Die Quelle
       [`tests/engine_stability_test.c`](../tests/engine_stability_test.c)
       bleibt vollständig erhalten und gepflegt; Build-Target und `ctest`-Eintrag
       sind per Default aus (`PL_ENABLE_ENGINE_STABILITY_TEST=OFF`).
-- [ ] Reaktivierung am Ende der Roadmap bzw. mit WP-34 (RT-Härtung und
-      Überlastverhalten); Aktivierung via `-DPL_ENABLE_ENGINE_STABILITY_TEST=ON`.
+- [x] **Mit WP-34 reaktiviert — aber ausschließlich als letzter Schritt von
+      [`scripts/ci.sh`](../scripts/ci.sh)** (`build-ci-slow`, Label `slow`,
+      `ctest -R engine_stability`). `make test`/`ctest -L core` enthalten ihn
+      **nicht**. T2 (14–16 kHz, 1,2554 dB) bleibt akzeptiert (Schwelle
+      unverändert); jede andere Abweichung lässt den CI-Schritt scheitern.
 
 ---
 
@@ -3298,3 +3301,83 @@ Temporär `pitch_shifter_setNumChannels(...)` wieder direkt in
   Kanalwunsch latent (`pending_channels == 0`).
 - Wirkzeitpunkt ist der Service (Timer, ~15 ms) plus Codec-Swap/Poly-Fade;
   das ist die dokumentierte Semantik von WP-33, kein Sample-genauer Pfad.
+
+---
+
+## Meilenstein M3 — WP-34 RT-Härtung und Überlastverhalten  ✅️
+
+**Datum:** 2026-11-09 · **Status:** ✅️ (Gate erfüllt; T2 unverändert akzeptiert)
+
+### A) `engine_stability` wieder aktiv — nur als Schluss-Schritt
+- Quelle [`tests/engine_stability_test.c`](../tests/engine_stability_test.c)
+  **unverändert**; Target bleibt hinter `PL_ENABLE_ENGINE_STABILITY_TEST`
+  (Default `OFF`).
+- [`scripts/ci.sh`](../scripts/ci.sh) hat jetzt **fünf** Schritte. Neuer
+  **Schritt 4** (`build-ci-slow`, `-DPL_WITH_JUCE=OFF -DPL_BUILD_TESTS=ON
+  -DPL_BUILD_AB_NULL_TEST=OFF -DPL_ENABLE_ENGINE_STABILITY_TEST=ON`) baut nur
+  `pl_engine_stability_test` und ruft `ctest -R engine_stability`; Banner
+  „Schritt 4: engine_stability (einmalig, langsam)“, Dauer separat. `--fast`
+  überspringt ihn.
+- Der Test trägt das Label **`slow`** (nicht `core`). Nachweis: `ctest -N` im
+  Standard-Testbuild zeigt **kein** `engine_stability`; im Slow-Build genau
+  eines; `ctest -L core` im Slow-Build enthält es **nicht**.
+- T2 (14–16 kHz, 1,2554 dB) gilt als **akzeptiert** (Schwelle NICHT
+  angepasst); `ci.sh` wertet genau diesen einen Fall als akzeptiert, jede
+  andere Abweichung als Fehler.
+
+### B) Deterministischer Event-Überlauf + Zähler
+- Grenzen: MIDI-Out (8), Eingang/Poly (`PL_INSTANCE_MAX_IN_EVENTS` = 64),
+  MIDI-Delay-Ring.
+- **Politik:** Regulär (`nInEvents <= 64`) bleibt die Reihenfolge unverändert
+  (Normalpfad bit-identisch). Nur bei Überlauf greift eine definierte
+  Priorität: **Noten-/Panik-Events (Note-On/Off, All-Notes-Off, Sustain) vor
+  Bend-/CC-Events**; innerhalb einer Klasse bleibt die Reihenfolge erhalten.
+  Bei Verlust wird am Blockende eine **Panik** ausgelöst (MIDI-Out-Panik +
+  Poly-All-Notes-Off + Bend-Reset) — so kann keine verwaiste Note klingen.
+  Begründung: „Paar mitziehen“ ist bei beliebig vielen verworfenen Noten nicht
+  lokal möglich; die Panik ist deterministisch und garantiert Stille.
+- Zähler: `pl_instance_dropped_events(PL_EventKind)` und zusätzlich in
+  `pl_instance_state_get(...)->droppedEvents[]`; Kategorien
+  `PL_EVENT_MIDI_IN`, `PL_EVENT_MIDI_OUT`, `PL_EVENT_DELAY`. Kein Log im
+  Audio-Thread (nur atomare Zähler).
+- MIDI-Delay zählt verdrängte Events intern (`pl_midi_delay_dropped_events`).
+
+### C) Werten-Gesundheit (NaN/Inf/Denormals)
+- Neue einheitliche, allokationsfreie Grenz-Säuberung (`isfinite` plus
+  Denormal-Flush unter ~1e-20 = −400 dBFS) an:
+  `PL_Mix` (Eingang/`pl_mix_push`, Dry-Ring-Auslese, Wet-Eingang,
+  Limiter-Ausgang), `pl_instance_process` (Eingang → Detektor/Dry,
+  Faktor-Grenze) und Poly-Engine-Eingang. Kein pauschales Clipping; legitime
+  Signale bleiben bit-genau.
+- Denormals: Codec/Engine flusht intern bereits (<1e-30) und nutzt kein
+  FTZ/DAZ; daher portable `isfinite`/Betrags-Schwelle statt FPU-Modus.
+
+### D/E) Tests — [`tests/overload_test.c`](../tests/overload_test.c) (ctest `overload`)
+- **O1** Notensturm (120 Note-On/Off in einem Block, >64; über 4 Blöcke) →
+  danach Panik: Ausgabe über 300 stille Blöcke **exakt 0** (RMS == 0),
+  `bend14 == 8192`, `pending == 0`, durchgehend finit.
+- **O2** Verlustzähler steigt (0 → 56 bei 120 Eingangs-Events im Block).
+- **O3** Extremwerte (Inf/NaN/1e30/DC): Ausgabe finit und |out| ≤ 1; Erholung
+  ohne Re-Init (RMS nach 60 Blöcken = 0,156). Direkter `pl_mix`-Nachweis:
+  NaN/Inf am Mix-Eingang gesäubert (`pl_mix_last_dry` finit).
+- **O4** Pflicht-Blockmatrix 1/33/64/127/512/1024, mit und ohne Events: je
+  Blockgröße zwei Läufe **bit-identisch** (deterministischer Hash), finit,
+  **0** RT-Verstöße (RT-Guard).
+
+### Prüfschärfe
+Temporär `mix_sanitize` neutralisiert (Identität) ⇒ `overload` **FAIL** mit
+`[FAIL] O3.mix NaN/Inf am Mix-Eingang gesaeubert`; nach Wiederherstellung grün.
+
+### Verifikation (Ist-Werte)
+- `make`, `make debug`, `make test`: **41 registriert, 40 grün**,
+  `param_race` SKIP (neu: `overload`; vorher 40/39). `engine_stability` **nicht**
+  in `make test`/`ctest -L core`.
+- `ab_null` bit-identisch; `latency_matrix`, `offline_render`,
+  `params_contract`, `instance_render` unverändert; `git status -- tests/baseline/`
+  leer.
+- `scripts/ci.sh` vollständig (5 Schritte), Gesamtdauer **453 s**:
+  Schritt 1 Core 18 s · Schritt 2 Test-Build 56 s · Schritt 3a ASan/UBSan 75 s ·
+  Schritt 3b TSan 178 s · Schritt 4 engine_stability 126 s (T2 als akzeptiert
+  gewertet). TSan mit `PL_RACE_STRESS=1`: `param_race` **0** data races.
+- CTest-Gegenprobe: Standard-Testbuild ohne `engine_stability`; Slow-Build
+  genau eines; `ctest -L core` (Slow-Build) ohne `engine_stability`.

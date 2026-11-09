@@ -1,0 +1,503 @@
+/*
+ * PitchLab - Ueberlast, Extremwerte und Pflicht-Blockmatrix (WP-34).
+ *
+ * Reines C11. Prueft:
+ *   O1  Erholung nach Ueberlast: Notensturm (hunderte Note-On/Off, teils
+ *       >64 Events/Block), danach All-Notes-Off/Panik. Erwartung: Ausgabe wird
+ *       EXAKT still (jedes Ausgangssample == 0.0f ueber N Bloecke), Bend auf
+ *       Mitte (8192), pending == 0, keine NaN/Inf.
+ *   O2  Deterministischer Event-Ueberlauf: >64 Eingangs-Events in einem Block
+ *       erzeugen einen nachweisbaren, monotonen Verlustzaehler
+ *       (pl_instance_dropped_events) und keine haengende Note.
+ *   O3  Extremwerte im Eingang (Inf, NaN, 1e30, DC) im Mono-Pfad: Ausgabe
+ *       endlich, danach Erholung ohne Re-Init (RMS wieder > 0). Zusaetzlich
+ *       direkter pl_mix-Nachweis: NaN am Mix-Eingang wird gesaeubert
+ *       (pl_mix_last_dry finit) - dieser Check ist die Pruefschaerfe-Sonde.
+ *   O4  Pflicht-Blockmatrix 1, 33, 64, 127, 512, 1024 ueber pl_instance, mit
+ *       und ohne Events: deterministischer Hash je Blockgroesse (zwei Laeufe
+ *       bit-identisch), keine NaN/Inf, kein RT-Verstoss (Alloc/free/Lock).
+ *
+ * Fester Seed; keine Wanduhr, keine Schwellen-Toleranz ausser finit/0.
+ */
+
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+#include "pl_instance.h"
+#include "pl_params.h"
+#include "pl_mix.h"
+#include "pl_factor_resolver.h"
+#include "pl_rt_guard.h"
+
+#define OT_SR        ( 48000 )
+#define OT_SEED      ( 0x1BADB002u )
+#define OT_MAXBUF    ( 2048 )
+
+static int g_failures = 0;
+
+static int report(const char* name, int ok, const char* detail)
+{
+    printf("  [%s] %-4s %s\n", ok ? "PASS" : "FAIL", name, detail);
+    if (!ok)
+        g_failures++;
+    return ok ? 0 : 1;
+}
+
+static uint32_t g_rng;
+static void rng_seed(uint32_t s) { g_rng = (s != 0u) ? s : 1u; }
+static uint32_t rng_next(void)
+{
+    uint32_t x = g_rng;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    g_rng = x;
+    return x;
+}
+static float rng_float(void)
+{
+    return ((float)(rng_next() >> 8) / 8388608.0f) - 1.0f;
+}
+
+static int all_finite(const float* a, int n)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        if (!isfinite(a[i]))
+            return 0;
+    return 1;
+}
+
+static int all_zero(const float* a, int n)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        if (a[i] != 0.0f)
+            return 0;
+    return 1;
+}
+
+static uint64_t hash_floats(const float* a, int n)
+{
+    uint64_t h = 1469598103934665603ull;
+    const unsigned char* p = (const unsigned char*)a;
+    int i;
+    for (i = 0; i < n * (int)sizeof(float); i++) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+/* Erzeugt einen Parameterblock aus den Deskriptor-Defaults. */
+static void default_params(PL_ParamBlock* pb)
+{
+    int i;
+    for (i = 0; i < PL_PARAM_COUNT; i++) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        pb->value[i] = (d != NULL) ? (float)d->def : 0.0f;
+    }
+    pb->generation = 1;
+}
+
+static PL_Instance* make_inst(int block, int source, int dryWetPct,
+                              PL_ParamBlock* pb)
+{
+    PL_Instance* inst = pl_instance_create();
+    if (inst == NULL)
+        return NULL;
+    if (pb != NULL) {
+        pb->value[PL_PARAM_PITCH_SOURCE] = (float)source;
+        pb->value[PL_PARAM_DRY_WET] = (float)dryWetPct;
+        pb->value[PL_PARAM_MAX_VOICES] = 8.0f;
+    }
+    if (pl_instance_prepare(inst, OT_SR, block, 1, 1, pb) != 0) {
+        pl_instance_destroy(&inst);
+        return NULL;
+    }
+    /* Wuensche (Modus/Stimmen) anwenden; zwei Service-Laeufe genuegen. */
+    pl_instance_service(inst);
+    pl_instance_service(inst);
+    return inst;
+}
+
+/* ------------------------------------------------------------------------- */
+/*                O1/O2: Notensturm, Verlustzaehler, Erholung                */
+/* ------------------------------------------------------------------------- */
+
+static void test_storm_recovery(void)
+{
+    PL_ParamBlock pb;
+    PL_Instance* inst;
+    const int block = 128;
+    float in[OT_MAXBUF];
+    float out[OT_MAXBUF];
+    const float* inp[1];
+    float* outp[1];
+    PL_MidiInEvent evs[200];
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    int nOut = 0;
+    int bi, i;
+    unsigned long long dropped0, dropped1;
+    int okSilence = 1, okFinite = 1, okBend = 1, okPending = 1;
+    PL_UiState ui;
+    PL_InstanceState st;
+
+    default_params(&pb);
+    inst = make_inst(block, PL_SRC_MIDI_POLY, 100, &pb);
+    if (inst == NULL) {
+        report("O1.setup", 0, "prepare fehlgeschlagen");
+        return;
+    }
+
+    memset(in, 0, sizeof(in));
+    inp[0] = in;
+    outp[0] = out;
+
+    dropped0 = pl_instance_dropped_events(inst, PL_EVENT_MIDI_IN);
+
+    /* Sturm: in EINEM Block 120 Note-On/Off-Events (>64) -> definierter
+     * Ueberlauf. Zusaetzlich ueber weitere Bloecke normale Noten. */
+    for (bi = 0; bi < 4; bi++) {
+        int n = 0;
+        if (bi == 0) {
+            for (i = 0; i < 60; i++) {
+                evs[n].sampleOffset = (i * 2) % block;
+                evs[n].type = PL_MIDIIN_NOTE_ON;
+                evs[n].channel = 1;
+                evs[n].note = 40 + (i % 40);
+                evs[n].velocity = 100;
+                evs[n].value = 0;
+                n++;
+                evs[n].sampleOffset = (i * 2 + 1) % block;
+                evs[n].type = PL_MIDIIN_NOTE_OFF;
+                evs[n].channel = 1;
+                evs[n].note = 40 + (i % 40);
+                evs[n].velocity = 0;
+                evs[n].value = 0;
+                n++;
+            }
+        } else {
+            for (i = 0; i < 8; i++) {
+                evs[n].sampleOffset = i;
+                evs[n].type = PL_MIDIIN_NOTE_ON;
+                evs[n].channel = 1;
+                evs[n].note = 30 + i;
+                evs[n].velocity = 90;
+                evs[n].value = 0;
+                n++;
+            }
+            evs[n].sampleOffset = block - 1;
+            evs[n].type = PL_MIDIIN_PITCH_BEND;
+            evs[n].channel = 1;
+            evs[n].note = 0;
+            evs[n].velocity = 0;
+            evs[n].value = 14000;
+            n++;
+        }
+        /* Block mit normalem Eingangssignal, damit Stimmen klingen. */
+        for (i = 0; i < block; i++)
+            in[i] = 0.3f * (float)sin(2.0 * 3.14159265358979 * 220.0
+                                      * (double)(bi * block + i) / (double)OT_SR);
+        pl_instance_begin_block(inst, &pb);
+        pl_instance_process(inst, inp, outp, 1, 1, block, evs, n,
+                            oev, PL_INSTANCE_MAX_OUT_EVENTS, &nOut);
+        if (!all_finite(out, block))
+            okFinite = 0;
+    }
+
+    dropped1 = pl_instance_dropped_events(inst, PL_EVENT_MIDI_IN);
+
+    /* Panik/All-Notes-Off anfordern und viele stille Bloecke rendern. */
+    pl_instance_request_panic(inst);
+    memset(in, 0, sizeof(in));
+    for (bi = 0; bi < 300; bi++) {
+        pl_instance_begin_block(inst, &pb);
+        pl_instance_process(inst, inp, outp, 1, 1, block, NULL, 0,
+                            oev, PL_INSTANCE_MAX_OUT_EVENTS, &nOut);
+        if (!all_finite(out, block))
+            okFinite = 0;
+        if (bi >= 200 && !all_zero(out, block))
+            okSilence = 0;
+    }
+
+    pl_instance_get_ui(inst, &ui);
+    pl_instance_state_get(inst, &st);
+    if (ui.bend14 != 8192)
+        okBend = 0;
+    if (st.reconfigurePending != 0)
+        okPending = 0;
+
+    {
+        char buf[256];
+        snprintf(buf, sizeof(buf),
+                 "Verlust MIDI_IN %llu -> %llu, still=%d, finit=%d",
+                 dropped0, dropped1, okSilence, okFinite);
+        report("O1.recover", okSilence && okFinite && okBend && okPending, buf);
+    }
+    {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "Verlustzaehler stieg: %llu > %llu",
+                 dropped1, dropped0);
+        report("O2.dropcount", dropped1 > dropped0, buf);
+    }
+
+    pl_instance_destroy(&inst);
+}
+
+/* ------------------------------------------------------------------------- */
+/*                O3: Extremwerte (Inf/NaN/1e30/DC) + Erholung               */
+/* ------------------------------------------------------------------------- */
+
+static void test_extremes(void)
+{
+    PL_ParamBlock pb;
+    PL_Instance* inst;
+    const int block = 128;
+    float in[OT_MAXBUF];
+    float out[OT_MAXBUF];
+    const float* inp[1];
+    float* outp[1];
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    int nOut = 0;
+    int bi, i;
+    int okFinite = 1, okBound = 1;
+    double rmsAfter = 0.0;
+    const float extreme[4] = { INFINITY, NAN, 1.0e30f, 0.5f };
+
+    default_params(&pb);
+    /* FREE, 50 % Dry/Wet: der Dry-Anteil (roher Eingang) traegt bei, damit die
+     * Mix-Eingangs-Saeuberung wirksam wird. */
+    inst = make_inst(block, PL_SRC_FREE, 50, &pb);
+    if (inst == NULL) {
+        report("O3.setup", 0, "prepare fehlgeschlagen");
+        return;
+    }
+    inp[0] = in;
+    outp[0] = out;
+
+    for (bi = 0; bi < 16; bi++) {
+        const float v = extreme[bi % 4];
+        for (i = 0; i < block; i++)
+            in[i] = v;
+        pl_instance_begin_block(inst, &pb);
+        pl_instance_process(inst, inp, outp, 1, 1, block, NULL, 0,
+                            oev, PL_INSTANCE_MAX_OUT_EVENTS, &nOut);
+        if (!all_finite(out, block))
+            okFinite = 0;
+        for (i = 0; i < block; i++)
+            if (fabsf(out[i]) > 1.0001f)
+                okBound = 0;
+    }
+
+    /* Erholung ohne Re-Init: normales Signal. Die gemeldete Latenz (4224) muss
+     * durchlaufen, daher genug Bloecke; RMS der letzten Blockausgabe muss > 0
+     * sein (Erholung ohne Re-Init). */
+    for (bi = 0; bi < 60; bi++) {
+        for (i = 0; i < block; i++) {
+            in[i] = 0.3f * (float)sin(2.0 * 3.14159265358979 * 330.0
+                                      * (double)(bi * block + i) / (double)OT_SR);
+        }
+        pl_instance_begin_block(inst, &pb);
+        pl_instance_process(inst, inp, outp, 1, 1, block, NULL, 0,
+                            oev, PL_INSTANCE_MAX_OUT_EVENTS, &nOut);
+        if (!all_finite(out, block))
+            okFinite = 0;
+        if (bi == 59) {
+            int k;
+            for (k = 0; k < block; k++)
+                rmsAfter += (double)out[k] * (double)out[k];
+            rmsAfter = sqrt(rmsAfter / (double)block);
+        }
+    }
+
+    {
+        char buf[192];
+        snprintf(buf, sizeof(buf),
+                 "finit=%d, |out|<=1=%d, RMS nach Erholung=%.6f",
+                 okFinite, okBound, rmsAfter);
+        report("O3.extremes", okFinite && okBound && rmsAfter > 1e-4, buf);
+    }
+
+    pl_instance_destroy(&inst);
+
+    /* Direkter pl_mix-Nachweis (Pruefschaerfe-Sonde): NaN/Inf am Mix-Eingang
+     * wird gesaeubert. pl_mix_last_dry ist der einzige Wert, der NICHT durch
+     * den (konstruktiv stets finiten) Limiter laeuft - ohne die Saeuberung
+     * waere er NaN. */
+    {
+        PL_Mix* m = pl_mix_create();
+        int ok;
+        if (m == NULL) {
+            report("O3.mix", 0, "create fehlgeschlagen");
+            return;
+        }
+        pl_mix_prepare(m, OT_SR, 1, 64, 0);
+        pl_mix_set_dry_wet(m, 0.5f);
+        pl_mix_push(m, NAN);
+        pl_mix_tick(m, 1);
+        ok = isfinite(pl_mix_last_dry(m));
+        pl_mix_push(m, INFINITY);
+        pl_mix_tick(m, 1);
+        ok = ok && isfinite(pl_mix_last_dry(m));
+        ok = ok && isfinite(pl_mix_mix_ch(m, 0, NAN));
+        report("O3.mix", ok, "NaN/Inf am Mix-Eingang gesaeubert");
+        pl_mix_destroy(&m);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/*                O4: Pflicht-Blockmatrix mit/ohne Events                    */
+/* ------------------------------------------------------------------------- */
+
+/* Rendert nSamples ueber die Instanz und liefert den Hash der Ausgabe.
+ * withEvents=1 injiziert deterministische Note-/Bend-Events (MIDI_MONO). */
+static int render_hash(int block, int withEvents, uint64_t* outHash)
+{
+    PL_ParamBlock pb;
+    PL_Instance* inst;
+    float in[OT_MAXBUF];
+    float out[OT_MAXBUF];
+    const float* inp[1];
+    float* outp[1];
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    int nOut = 0;
+    int nSamples = 4096;
+    int pos = 0, bi = 0;
+    uint64_t h = 1469598103934665603ull;
+    int finite = 1;
+    int src = withEvents ? PL_SRC_MIDI_MONO : PL_SRC_FREE;
+
+    default_params(&pb);
+    inst = make_inst(block, src, 50, &pb);
+    if (inst == NULL)
+        return 0;
+    inp[0] = in;
+    outp[0] = out;
+
+    rng_seed(OT_SEED ^ (uint32_t)block ^ (withEvents ? 0x5555u : 0xAAA0u));
+
+    while (pos < nSamples) {
+        int n = (nSamples - pos < block) ? (nSamples - pos) : block;
+        PL_MidiInEvent evs[3];
+        int nev = 0;
+        int i;
+
+        for (i = 0; i < n; i++)
+            in[i] = 0.4f * rng_float();
+
+        if (withEvents) {
+            if (bi % 16 == 0) {
+                evs[nev].sampleOffset = 0;
+                evs[nev].type = PL_MIDIIN_NOTE_ON;
+                evs[nev].channel = 1;
+                evs[nev].note = 48 + (bi / 16) % 12;
+                evs[nev].velocity = 100;
+                evs[nev].value = 0;
+                nev++;
+            } else if (bi % 16 == 8) {
+                evs[nev].sampleOffset = 0;
+                evs[nev].type = PL_MIDIIN_NOTE_OFF;
+                evs[nev].channel = 1;
+                evs[nev].note = 48 + (bi / 16) % 12;
+                evs[nev].velocity = 0;
+                evs[nev].value = 0;
+                nev++;
+            }
+            if (bi % 4 == 2) {
+                evs[nev].sampleOffset = n - 1;
+                evs[nev].type = PL_MIDIIN_PITCH_BEND;
+                evs[nev].channel = 1;
+                evs[nev].note = 0;
+                evs[nev].velocity = 0;
+                evs[nev].value = 8192 + (int)((bi * 137) % 4000) - 2000;
+                nev++;
+            }
+        }
+
+        pl_rt_guard_enter("overload block");
+        pl_instance_begin_block(inst, &pb);
+        pl_instance_process(inst, inp, outp, 1, 1, n,
+                            withEvents ? evs : NULL, nev,
+                            oev, PL_INSTANCE_MAX_OUT_EVENTS, &nOut);
+        pl_rt_guard_exit();
+
+        if (!all_finite(out, n))
+            finite = 0;
+        {
+            uint64_t bh = hash_floats(out, n);
+            h ^= bh;
+            h *= 1099511628211ull;
+        }
+        pos += n;
+        bi++;
+    }
+
+    pl_instance_destroy(&inst);
+    *outHash = h;
+    return finite;
+}
+
+static void test_block_matrix(void)
+{
+    static const int blocks[] = { 1, 33, 64, 127, 512, 1024 };
+    int nb = (int)(sizeof(blocks) / sizeof(blocks[0]));
+    int b, mode;
+    int allOk = 1;
+    char buf[256];
+
+    for (mode = 0; mode < 2; mode++) {
+        for (b = 0; b < nb; b++) {
+            uint64_t h1 = 0, h2 = 0;
+            int f1, f2;
+            pl_rt_guard_reset();
+            f1 = render_hash(blocks[b], mode, &h1);
+            f2 = render_hash(blocks[b], mode, &h2);
+            snprintf(buf, sizeof(buf),
+                     "%s block=%d hash=%016llx deterministisch=%d finit=%d",
+                     mode ? "events" : "noevts", blocks[b],
+                     (unsigned long long)h1, (h1 == h2), (f1 && f2));
+            if (!(f1 && f2 && h1 == h2)) {
+                allOk = 0;
+                report("O4.matrix", 0, buf);
+            } else {
+                printf("  [PASS] O4   %s\n", buf);
+            }
+        }
+    }
+
+    /* RT-Guard: letzter Lauf darf keine Allokation/Lock im Block melden. */
+    {
+        int mech = pl_rt_guard_mechanism_available();
+        int viol = pl_rt_guard_violation_count();
+        snprintf(buf, sizeof(buf),
+                 "RT-Verstoesse=%d (Mechanismus %s)", viol,
+                 mech ? "aktiv" : "inaktiv/SKIP");
+        report("O4.rtguard", mech ? (viol == 0) : 1, buf);
+        if (mech && viol != 0)
+            allOk = 0;
+    }
+
+    report("O4.matrix_all", allOk, "alle Blockgroessen deterministisch/finit");
+}
+
+/* ------------------------------------------------------------------------- */
+
+int main(void)
+{
+    printf("PitchLab Ueberlast-/Grenzwerttest (WP-34)\n");
+    printf("Blockmatrix 1/33/64/127/512/1024, Seed 0x%08X\n", OT_SEED);
+
+    test_storm_recovery();
+    test_extremes();
+    test_block_matrix();
+
+    printf("\n");
+    if (g_failures == 0) {
+        printf("ERGEBNIS: PASS (alle Ueberlast-/Grenzwertpruefungen gruen)\n");
+        return 0;
+    }
+    printf("ERGEBNIS: FAIL (%d Pruefungen fehlgeschlagen)\n", g_failures);
+    return 1;
+}

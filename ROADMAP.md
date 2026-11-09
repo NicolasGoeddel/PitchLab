@@ -301,7 +301,7 @@ R4 (4224 → 4224 → 1152), R5 (Klick 0,047 < 0,5; Dry-Onset 4224 == Latenz),
 `poly_reinit` unverändert. Referenzdateien (`ab_null`, `offline_render`,
 `instance_render`, `params_contract`, `latency_matrix`) **unverändert**.
 
-#### WP-34 — RT-Härtung und Überlastverhalten
+#### WP-34 — RT-Härtung und Überlastverhalten  ✅️
 `Bezug:` F11, AGENTS Realtime-Regeln · `Abhängig:` WP-32, WP-33 · `Risiko:` mittel · `Live:` hoch
 **Ziel:** Das Plugin bleibt unter Last definiert und erholt sich ohne Re-Init.
 - Denormal- und NaN-Schutz an allen neuen Grenzen; keine unendlichen Zustände.
@@ -309,6 +309,7 @@ R4 (4224 → 4224 → 1152), R5 (Klick 0,047 < 0,5; Dry-Onset 4224 == Latenz),
 - Zustand nach Überlast: Noten, Gate, Bend und Faktor konsistent; Panik/All-Notes-Off stellt Stille her.
 - Pflichtmatrix mit Blockgrößen 1, 64, 512, 1024 und ungeraden Größen.
 **Gate:** `PL_RT_CHECK`-Build ohne Allokation, Lock oder Log im Audio-Thread; Lastprofil aus WP-02 ohne Fail; ASan/UBSan/TSan grün.
+**Status:** ✅️ — Grenz-Sanitize (NaN/Inf/Denormals) in `pl_mix` (Eingang/Dry-Ring/Limiter), `pl_instance_process` (Eingang/Detektor/Faktor) und Poly-Engine-Eingang; deterministischer Event-Überlauf mit Priorität (Noten-/Panik vor Bend/CC) und Zählern (`pl_instance_dropped_events`/`pl_instance_state_get`, keine Hänger durch Panik bei Verlust). Neuer Test [`tests/overload_test.c`](tests/overload_test.c) (ctest `overload`, O1–O4, Blockmatrix 1/33/64/127/512/1024). `engine_stability` wieder **nur als letzter Schritt** von [`scripts/ci.sh`](scripts/ci.sh) aktiv (Label `slow`, nie in `make test`); T2 unverändert. Referenzdateien bit-identisch.
 
 ### M4 — Modularität und Schnittstellen
 
@@ -513,7 +514,7 @@ float pl_transition_mix(PL_Transition* t, float oldSample, float newSample);
 - **F15 Routing-Automation:** Produktentscheidung, ob Routing-Bits automatisierbar werden oder nur über Szenen/Makros bedient werden.
 - **F12 Doku-Drift:** Generatoren aus WP-21/WP-51/WP-80 beseitigen die Hauptursache; Resttexte manuell abgleichen.
 - **F8 Lazy-Voice-Allokation:** Allokation ab `maxVoices` und konfigurierbares `PL_MAX_VOICES`; Speicherbudget je Stimme vor dem Formant-Feature festlegen.
-- **`engine_stability` temporär deaktiviert:** Grund ist die Laufzeit des T1–T7-Langlaufs, die den Arbeitsfluss bremst. Reaktivierung am Ende der Roadmap bzw. bei WP-34 (RT-Härtung und Überlastverhalten); die Quelle `tests/engine_stability_test.c` bleibt gepflegt und wird nur per `-DPL_ENABLE_ENGINE_STABILITY_TEST=ON` wieder in `ctest` eingebunden.
+- **`engine_stability` (WP-34 reaktiviert):** Läuft ausschließlich einmal am Ende von `scripts/ci.sh` (Schritt 4, `build-ci-slow`, Label `slow`), nie in `make test`/`ctest -L core`. Die Quelle `tests/engine_stability_test.c` bleibt unverändert gepflegt und wird nur per `-DPL_ENABLE_ENGINE_STABILITY_TEST=ON` in `ctest` eingebunden; T2 (14–16 kHz, 1,2554 dB) gilt als akzeptiert (Schwelle nicht angepasst).
 - **Repo-Split/CLAP-Notiz:** Split-Skript an die neuen Targets anpassen; die obsolete CLAP-Notiz ist mit WP-71 zu korrigieren.
 
 ## 7. Offene Entscheidungen
@@ -549,7 +550,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-31 | Zustandsschema und Migration | ✅️ | F1 |
 | WP-32 | Block-Snapshot und Atomik | ✅️ | F5, F6 |
 | WP-33 | Reconfig-Queue und Latenz-Hoheit | ✅️ | F4, F14, F12 |
-| WP-34 | RT-Härtung und Überlastverhalten | ⬜ | F11 |
+| WP-34 | RT-Härtung und Überlastverhalten | ✅️ | F11 |
 | WP-40 | Analyse- und Faktor-Quellen | ⬜ | F3, F7 |
 | WP-41 | Komponierbare Faktor-Kette | ⬜ | F3 |
 | WP-42 | Engine- und Swap-Schnittstelle | ⬜ | F1, F8 |

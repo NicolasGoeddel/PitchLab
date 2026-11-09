@@ -95,6 +95,21 @@ static int mix_load_i(PL_MixAtomicInt* a)
 /* Flush-Schwelle fuer Denormals (unterhalb als 0 behandelt). */
 #define PL_MIX_DENORMAL_EPS      ( 1.0e-20f )
 
+/* WP-34: Einheitliche Grenz-Saeuberung dieser Mischstufe. NaN/Inf werden zu 0
+ * ersetzt, Denormale (|v| < 1e-20, d. h. < -400 dBFS) zu 0 geflusht. Das ist
+ * keine Klangbearbeitung: legitime Signale liegen weit darueber und bleiben
+ * bit-genau unveraendert; nur nicht-endarstellbare bzw. denormale Werte werden
+ * auf einen sicheren Neutralwert gebracht. Wird an Eingang (Dry), Dry-Ring und
+ * Limiter-Ausgang angewendet. */
+static float mix_sanitize(float v)
+{
+    if (!isfinite(v))
+        return 0.0f;
+    if (fabsf(v) < PL_MIX_DENORMAL_EPS)
+        return 0.0f;
+    return v;
+}
+
 /* Ausgangs-Hartklemme. Der Limiter begrenzt bereits auf das Ceiling; diese
  * Grenze ist die zusaetzliche Garantie gegen Rundung/Ausreisser. */
 #define PL_MIX_HARD_CLIP         ( 1.0f )
@@ -197,8 +212,7 @@ static float mix_read_dry(PL_Mix* m)
         dry = m->dryRing[mix_tap_index(m, m->latency)];
     }
 
-    if (!isfinite(dry))
-        dry = 0.0f;
+    dry = mix_sanitize(dry);
     return dry;
 }
 
@@ -375,8 +389,7 @@ void pl_mix_push(PL_Mix* m, float dryMono)
         }
     }
 
-    if (!isfinite(dryMono))
-        dryMono = 0.0f;
+    dryMono = mix_sanitize(dryMono);
 
     m->dryRing[m->writePos] = dryMono;
     m->writePos++;
@@ -435,8 +448,7 @@ float pl_mix_mix_ch(PL_Mix* m, int ch, float wet)
     if (ch < 0 || ch >= PL_MIX_MAX_CH)
         ch = 0;
 
-    if (!isfinite(wet))
-        wet = 0.0f;
+    wet = mix_sanitize(wet);
 
     dry = m->curDry;
     w   = m->wetCoef;
@@ -505,6 +517,17 @@ void pl_mix_process_block(PL_Mix* m, const float* dryMono,
             io[ch][i] = pl_mix_mix_ch(m, ch, wet);
         }
     }
+}
+
+/* WP-34: Diagnose des zuletzt berechneten Dry-Anteils (nach Tap/Sanitize).
+ * Dient dem Ueberlast-Test als Nachweis, dass die Eingangs-Saeuberung greift
+ * (der Limiter-Ausgang ist konstruktiv immer finit; der Dry-Wert ist es nur
+ * mit aktiver Grenz-Saeuberung). Keine Allokation, kein Lock. */
+float pl_mix_last_dry(const PL_Mix* m)
+{
+    if (m == NULL)
+        return 0.0f;
+    return m->curDry;
 }
 
 int pl_mix_gate_target(int pitchSource, int voiced, int noteHeld)
