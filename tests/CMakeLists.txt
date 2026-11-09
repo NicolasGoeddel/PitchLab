@@ -614,6 +614,64 @@ target_compile_options(pl_state_test PRIVATE -Wall -Wextra)
 add_test(NAME state COMMAND pl_state_test)
 
 # ---------------------------------------------------------------------------
+# WP-31 (JUCE-gebundener Teil): Host-Seite des Zustandsschemas.
+#
+# Prueft ohne Host und ohne Display den XML-Transport des PITCHLAB_STATE-Blobs,
+# den Legacy-Fallback (Schema 1/2 ohne Blob, u. a. pitchReference), die
+# Anwendung auf die APVTS-Werte und die Fehlerflanken im Adapter:
+#   H1 Roundtrip, H2 Legacy ohne Blob, H3 Schema-1/2-Migration,
+#   H4 korrupter Blob (kein Teil-Load), H5 fremder Knoten, H6 Blob-Vorrang.
+# Bindet PluginProcessor.cpp/PluginEditor.cpp direkt (wie vst3_param_probe).
+# Nur mit JUCE; ohne JUCE wird der Test SICHTBAR uebersprungen (SKIP:, Exit 0),
+# nicht still weggelassen.
+# ---------------------------------------------------------------------------
+if(PL_WITH_JUCE)
+    juce_add_console_app(pl_state_host_test PRODUCT_NAME "pl_state_host_test")
+
+    target_sources(pl_state_host_test
+    PRIVATE
+        state_host_test.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/PluginProcessor.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/gui/PluginEditor.cpp
+    )
+
+    target_include_directories(pl_state_host_test
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/gui
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/core
+    )
+
+    # JucePlugin_* wird sonst von juce_add_plugin erzeugt; hier manuell, weil
+    # PluginProcessor/Editor diese Makros direkt verwenden.
+    target_compile_definitions(pl_state_host_test
+    PRIVATE
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JucePlugin_Name="PitchLab"
+        JucePlugin_VersionString="0.12.0"
+        JucePlugin_VersionCode=0x000C00
+        PL_STATE_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
+    )
+
+    target_link_libraries(pl_state_host_test
+    PRIVATE
+        pl_core
+        juce::juce_audio_processors
+        juce::juce_audio_utils
+        juce::juce_recommended_config_flags
+    )
+
+    juce_generate_juce_header(pl_state_host_test)
+
+    add_test(NAME state_host COMMAND pl_state_host_test)
+    set_tests_properties(state_host PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
+else()
+    pl_add_skipped_test(state_host
+        "PL_WITH_JUCE=OFF (JUCE-gebundener Adapter-Test)")
+endif()
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-

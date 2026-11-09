@@ -2902,11 +2902,11 @@ ungenutzten Rückgabewert mehr (`void`).
 
 ---
 
-## Meilenstein M3 — WP-31 Zustandsschema im Kern  🚧
+## Meilenstein M3 — WP-31 Zustandsschema im Kern  ✅️
 
-**Datum:** 2026-11-08 · **Status:** 🚧 (Kernformat, Adapter und Tests S1–S7
-erfüllt; offener Punkt: der Legacy-**XML**-Migrationsweg ist JUCE-gebunden und
-nur im Host manuell prüfbar, siehe unten)
+**Datum:** 2026-11-08 · **Status:** ✅️ (Kernformat, Adapter, Tests S1–S7 UND
+der JUCE-gebundene XML-/Adapter-Weg automatisiert durch `state_host` H1–H6;
+alle Gates erfüllt)
 
 ### A) Zustandsformat im Kern
 
@@ -2979,43 +2979,83 @@ unsigned pl_instance_state_version(void);   /* = 1 */
 | S6 Determinismus | **PASS** | `save` zweimal byte-identisch; gleiche Werte in anderer Instanz → gleiche Bytes; zu kleiner Puffer → 0, nichts geschrieben |
 | S7 Magic | **PASS** | fremder Puffer → `MAGIC` |
 
-### Legacy-Migration — Status (ehrlich)
+### D) JUCE-Adapter-Test — `tests/state_host_test.cpp` (ctest `state_host`)
 
-Der **Kern**-Migrationsalgorithmus `pl_migrate_legacy_state()`
-(Schema 1/2 → 3, `pitchReference`) ist bereits durch die Referenztests
-`reference` (R8) und `reference_mode` (X7) abgedeckt. Der **XML-Wrapper** in
-`setStateInformation` (Parsen der `<PARAM>`-Kinder über `juce::XmlElement`) ist
-JUCE-gebunden und **ohne JUCE nicht headless testbar**. Der Code wurde deshalb
-**unverändert** gelassen; die Lücke wird hier ausdrücklich als **„nur im Host
-manuell prüfbar“** festgehalten und **nicht** als automatisiert getestet
-dargestellt.
+Der zuvor als „nur im Host manuell prüfbar“ offene JUCE-gebundene Teil des
+Zustandsladens ist jetzt **automatisiert** (ohne Host, ohne Display). Neues
+JUCE-Konsolentarget `pl_state_host_test` linkt `PluginProcessor.cpp` und
+`PluginEditor.cpp` direkt (wie `vst3_param_probe`); Initialisierung nur über
+`juce::ScopedJuceInitialiser_GUI` (MessageManager), kein Audio-Device, kein
+Editor, keine Audio-Blocks. Der `PluginProcessor` wird direkt instanziiert
+(kein `createPluginFilter`) und mit `prepareToPlay(48000, 512)` vorbereitet;
+Parameter werden über die APVTS gesetzt.
+
+| Test | Ergebnis | Inhalt |
+|---|---|---|
+| H1 Roundtrip | **PASS** | V1 setzen → `getStateInformation` → 2. Instanz `setStateInformation`; alle 18 APVTS-Werte gleich; `PITCHLAB_STATE` vorhanden, base64-dekodierbar, Magic/Version/ParamCount gültig |
+| H2 Legacy ohne Blob | **PASS** | `tests/data/legacy_apvts_schema3.xml` (APVTS-Baum, kein Blob): Laden gelingt, 18 Werte == Fixture |
+| H3 Schema 1 | **PASS** | `tests/data/legacy_schema1.xml`: `pitchSource 1(MIDI_MONO)→2`, `pitchReference 1(RELATIVE_INPUT)→1(Follow Input)`, Rest erhalten |
+| H3 Schema 2 | **PASS** | `tests/data/legacy_schema2.xml`: `pitchReference 2(Follow Reference)→ pitchSource 1(REFERENCE)`, `pitchReference→0(Snap)` |
+| H4a Version korrupt | **PASS** | Blob-Version manipuliert: Blob abgelehnt, **kein** Teil-Load, APVTS unverändert, kein Crash |
+| H4b abgeschnitten | **PASS** | Blob auf 60 Byte gekürzt: dito |
+| H5 fremder Knoten | **PASS** | zusätzlicher `<FUTURE_NODE>` wird ignoriert, Laden gelingt (vorwärtskompatibel) |
+| H6 Blob-Vorrang | **PASS** | widersprüchlicher APVTS-Baum + gültiger Blob → nach Laden gilt der Blob |
+
+**Fixture-Herkunft und -Format:** Die Fixtures unter `tests/data/` sind reines
+APVTS-XML im von JUCE geschriebenen Format (Wurzel `PITCHLABSETTINGS`, Kinder
+`<PARAM id="…" value="<denormalisierter Wert>"/>`). Sie sind **konstruiert**;
+für H3 aus der tatsächlichen Migrationslogik (`pl_migrate_legacy_state()` in
+`src/midi/pl_factor_resolver.c`) abgeleitet — es lagen **keine** echten
+historischen Presets vor. Das ist im Kopf von `state_host_test.cpp` und in den
+XML-Kommentaren ausdrücklich vermerkt („konstruiert aus Migrationslogik, kein
+Original-Preset“).
+
+**H4-Dokumentation:** Der Adapter lehnt den korrupten Blob ab und **fällt auf
+den Legacy-Pfad zurück** (er bricht das Laden nicht komplett ab). Mit
+Mirror == Defaults ist dieser Fallback beobachtbar: die APVTS-Werte bleiben
+unverändert, der Blob wird nicht teilweise angewandt.
+
+**Fehlerflanken-Fazit:** Kein Adapter-Bug gefunden; der bestehende Adapter
+(`setStateInformation`) verhält sich wie dokumentiert (Blob primär, vollständige
+Validierung vor Anwendung, Legacy-Fallback ohne Teil-Load).
 
 ### Prüfschärfe
 
-`pl_instance_state_load` temporär **vor** der Validierung anwenden lassen
-(vorzeitiges `resync`) ⇒ **S3b FAIL** („B unveraendert“) und **S4e FAIL**
-(„B nach Fehlern unveraendert“); nach dem Zurücksetzen wieder **ALLE PASS**.
+- **Kern (S3/S4):** `pl_instance_state_load` temporär **vor** der Validierung
+  anwenden lassen (vorzeitiges `resync`) ⇒ **S3b FAIL** („B unveraendert“) und
+  **S4e FAIL** („B nach Fehlern unveraendert“); zurückgesetzt wieder **ALLE
+  PASS**.
+- **H6 (Blob-Vorrang):** im Adapter den `return` im Blob-Erfolgszweig temporär
+  entfernt, sodass der Legacy-Baum **nach** dem Blob angewandt wird ⇒
+  **H6 FAIL** (`pitchSemitones A=7 B=-12`, u. a.); zurückgesetzt wieder grün.
+- **H4 (Vorab-Validierung):** in `pl_instance_state_load` die Version-Prüfung
+  temporär umgangen ⇒ der korrupte Blob wird angewandt, **H4a FAIL**
+  (Werte 7/1/… statt Defaults); zurückgesetzt wieder grün.
+- Beide Adapter-Perturbationen (`src/PluginProcessor.cpp`, `src/core/pl_instance.c`)
+  wurden vollständig zurückgesetzt (`git diff` für beide Dateien **leer**).
 
 ### Verifikation
 
-- `make`, `make debug`: Exit 0 (VST3, LV2, Standalone vorhanden).
-- `make test`: **37/37 ctest PASS** (Testzeit 17,04 s; 36 bisher + `state`).
-- `ctest -L core` (build-test): **37/37 PASS**. `build-core`
-  (`-DPL_WITH_JUCE=OFF`): **36/36 PASS**. `scripts/ci.sh --fast`: **Exit 0**
-  (18 s).
+- `make test`: **38/38 ctest PASS** (Testzeit 17,06 s; 37 bisher + `state_host`).
+- `ctest -L core` (build-test): **38/38 PASS**. `build-core`
+  (`-DPL_WITH_JUCE=OFF`): **37 Tests**, darunter `state_host` **sichtbar
+  „Skipped“** (Platzhalter-Variante über `pl_add_skipped_test`, kein stilles
+  Fehlen; Exit 0). `scripts/ci.sh --fast`: **Exit 0** (17 s, `state_host` dort
+  „Skipped“).
 - `ab_null` bit-identisch; `latency_matrix`, `offline_render`,
   `params_contract`, `instance_render` unverändert;
   `git status -- tests/baseline/` **leer** (keine Referenzdatei geändert).
 - ASan/UBSan (Debug, `PL_WITH_JUCE=OFF`, `PL_RT_CHECK=OFF`) für `state` und
-  `instance`: **ohne Befund, keine Leaks**.
-- Hinweis: In `build-core`/`ci --fast` bleiben `ab_null`/`latency_matrix`
-  sichtbar „Skipped“; im Referenz-Build (build-test) laufen sie mit und sind
-  grün.
+  `instance`: **ohne Befund, keine Leaks** (aus S1–S7, unverändert).
+- Hinweis: In `build-core`/`ci --fast` bleiben `ab_null`/`latency_matrix` und
+  `state_host` sichtbar „Skipped“; im Referenz-Build (build-test) laufen die
+  ersten beiden mit, `state_host` läuft dort echt mit und ist grün.
 
 ### Statusentscheidung
 
-**WP-31 = 🚧.** Erfüllt: Kernformat + API, Adapter-BLOB mit Legacy-Fallback,
-Tests S1–S7, Sanitizer ohne Befund, keine Referenzdatei geändert. Offen für
-`✅️`: die automatische Prüfung des **Legacy-XML**-Migrationspfads ist ohne
-JUCE/Host nicht möglich und bleibt als manuell im Host zu prüfende Lücke
-dokumentiert.
+**WP-31 = ✅️.** Erfüllt: Kernformat + API, Adapter-BLOB mit Legacy-Fallback,
+Tests S1–S7 UND die automatisierte JUCE-Adapter-Prüfung `state_host` H1–H6
+(XML-Transport, Legacy ohne Blob, Schema-1/2-Migration, korrupter Blob ohne
+Teil-Load, fremder Knoten, Blob-Vorrang), Prüfschärfe für H4/H6 nachgewiesen,
+keine Referenzdatei geändert. Ein Adapter-Bug wurde **nicht** gefunden; der
+bestehende Adapter verhält sich wie dokumentiert. Alle Gates erfüllt.

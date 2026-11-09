@@ -213,7 +213,7 @@ headless end-to-end (neue Instanz-Golden `instance_render`).
 - Host-neutraler CLI-Harness `tools/pl_cli` für Offline-Render und Event-Injection — **zurückgestellt** (siehe Backlog §6), um WP-30.3 nicht zu sprengen.
 **Gate:** A/B-Null bit-identisch; R1/B1–B5, Gate- und Bend-Tests laufen zusätzlich gegen `pl_instance` mit Blockgrößen 1/64/512/1024; CLI-Ausgabe deterministisch.
 
-#### WP-31 — Zustandsschema und Migration  🚧
+#### WP-31 — Zustandsschema und Migration  ✅️
 `Bezug:` F1; Review §3a · `Abhängig:` WP-30 · `Risiko:` mittel · `Live:` hoch
 **Ziel:** Der Zustand gehört dem Kern, nicht dem Host-Wrapper; alte Sessions bleiben ladbar.
 - `pl_instance_state_save/load` mit eigener Version, Parametern, Routing und Engine-Konfiguration.
@@ -474,7 +474,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-27 | Doku- und CI-Abschluss | ✅️ | AGENTS |
 | WP-28 | Reconfigure-Zustand (Deterministik + RT-Last) | ✅️ | F6, AGENTS |
 | WP-30 | `pl_instance` extrahieren | ✅️ | F1, F6, F7, F11 |
-| WP-31 | Zustandsschema und Migration | 🚧 | F1 |
+| WP-31 | Zustandsschema und Migration | ✅️ | F1 |
 | WP-32 | Block-Snapshot und Atomik | ⬜ | F5, F6 |
 | WP-33 | Reconfig-Queue und Latenz-Hoheit | ⬜ | F4, F14, F12 |
 | WP-34 | RT-Härtung und Überlastverhalten | ⬜ | F11 |

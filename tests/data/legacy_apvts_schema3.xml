@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  PitchLab Legacy-Fixture H2 (APVTS-Baum, Schema 3, OHNE PITCHLAB_STATE-Blob).
+
+  Format = das von juce::AudioProcessorValueTreeState erzeugte XML:
+    Wurzel  <PITCHLABSETTINGS>  (getStateInformation setzt diesen Tag)
+    Kind    <PARAM id="<paramID>" value="<denormalisierter Wert>"/>
+  "value" ist der tatsaechliche (denormalisierte) Parameterwert, exakt wie
+  JUCE ihn schreibt (Choice/Bool als Index, Float im Parameterbereich).
+
+  ReferenceSchema="3" => KEINE Migration; die Werte werden 1:1 geladen.
+  Diese Datei ist ein konstruiertes, realistisch geformtes Legacy-Schema,
+  kein Original-Preset.
+-->
+<PITCHLABSETTINGS VersionCode="3072" ReferenceSchema="3">
+  <PARAM id="pitchSemitones"       value="5"/>
+  <PARAM id="fftSize"              value="1"/>
+  <PARAM id="oversampling"         value="1"/>
+  <PARAM id="a4"                   value="432"/>
+  <PARAM id="fixedReferenceNote"   value="60"/>
+  <PARAM id="confidenceGate"       value="0.6"/>
+  <PARAM id="pitchThreshold"       value="0.2"/>
+  <PARAM id="midiOutEnabled"       value="0"/>
+  <PARAM id="bendRange"            value="5"/>
+  <PARAM id="pitchSource"          value="2"/>
+  <PARAM id="pitchReference"       value="1"/>
+  <PARAM id="glideMs"              value="120"/>
+  <PARAM id="maxVoices"            value="7"/>
+  <PARAM id="voiceMix"             value="2"/>
+  <PARAM id="dryWet"               value="55"/>
+  <PARAM id="spread"               value="40"/>
+  <PARAM id="velocityFloor"        value="-40"/>
+  <PARAM id="velocityCeiling"      value="-4"/>
+</PITCHLABSETTINGS>
