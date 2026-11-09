@@ -3593,6 +3593,73 @@ wieder grün.
 
 ---
 
+## Meilenstein M4 — WP-43 Router-Schnittstelle  ✅️
+
+**Status:** ✅️ — Der Signalfluss ist Daten (Knoten/Kanten-Maske), nicht mehr
+nur Codeverzweigung. Die vier Altmodi laufen bit-identisch weiter.
+
+### A) Modell — [`src/core/pl_router.h`](../src/core/pl_router.h)
+`PL_Node` (11 Knoten), `PL_Edge` (11 benannte Kanten + reservierte Rückkante
+`RESOLVER→REF_TRACK` für die Zyklus-Validierung), `PL_RouteMask` (uint64_t).
+Layout: Kanten-Bits `0..12`, Knoten-Bits `16..26`, Flag „Gate aus Noten“ Bit 63.
+`PL_RoutePlan` trägt `engine_used`, `det1/det2/reft_used`, `midiout_used`,
+`dry_in_mix`, `factor_slots`, `gate_from_notes`.
+
+### B) Validierung — `pl_router_validate`
+Reihenfolge: `ORPHAN` (Kante ohne beide Endknoten) → `INPUT2_AUDIO` (Input 2 nur
+`IN2_TO_DET2`) → `CYCLE` → `MULTI_FACTOR` (>1 Faktor-Eingang auf die Engine) →
+`GATE_NOT_NOTE` (Gate-Flag ohne MIDI-Notenquelle) → `NO_ENGINE` → `NO_OUT`.
+Fehlerobjekt aus **Code und Kante**; **kein Log**, keine Allokation.
+`pl_router_plan` ist deterministisch und allokationsfrei.
+
+### C) Altmodi → Masken
+- FREE: `INPUT1,DET1,ENGINE,MIX,OUT`; Dry-Zweig; Faktorslot FREE; Gate offen.
+- REFERENCE: zusätzlich `INPUT2,DET2,REF_TRACK,RESOLVER`; Faktorslot INPUT2; Gate voiced.
+- MIDI_MONO: `INPUT1,DET1,MIDI_IN,RESOLVER,ENGINE,MIX,OUT`; Faktorslot MIDI; Gate aus Noten.
+- MIDI_POLY: wie MIDI_MONO plus `MIDI_OUT`/`DET1_TO_MIDIOUT`.
+
+### D) Anbindung im Kern — [`src/core/pl_instance.c`](../src/core/pl_instance.c)
+Pro Block: `pl_router_legacy_mask(pitchSource)` → `pl_router_validate` →
+`pl_router_plan` → `blockPlan`. Daraus kommen „Engine benutzt“, Dry-Zweig und
+Gate-Herkunft (`gate_from_notes`); die physische Auswahl Codec vs. Swap bleibt
+bis WP-50/52 an den Modus gebunden. Ungültige Maske ⇒ FREE-Fallback (kein Log).
+Getter `pl_instance_route_mask()` / `pl_instance_route_plan()` für UI/Diagnose.
+
+### E) Tests — [`tests/router_test.c`](../tests/router_test.c) (ctest `router`)
+- **R1** 10 Fälle, je Code **und** Kante: 3 gültige Masken, Input2-Audio
+  (`INPUT2_AUDIO`/`IN2_TO_DET2`), zwei Faktorquellen (`MULTI_FACTOR`/
+  `MIDIIN_TO_RESOLVER`), Zyklus (`CYCLE`/`RESOLVER_TO_REFT`), Gate ohne Noten
+  (`GATE_NOT_NOTE`/`MIDIIN_TO_RESOLVER`), keine Engine (`NO_ENGINE`), kein Pfad
+  (`NO_OUT`), Kante ohne Knoten (`ORPHAN`/`ENGINE_TO_MIX`). Alle PASS.
+- **R2** alle vier Legacy-Masken gültig; Pläne: FREE `eng=1 d1=1 slots=FREE gate=0`,
+  REFERENCE zusätzlich `d2=1 reft=1 slots=INPUT2`, MIDI_MONO `slots=MIDI gate=1`,
+  MIDI_POLY zusätzlich `mo=1`. Alle PASS.
+- **R3** deterministische Szene je Modus durch `pl_instance`; Hashes **vorher =
+  nachher**: FREE `74deebd5` (Szene mit 50 % Dry-Anteil), REFERENCE `be326b5f`,
+  MIDI_MONO `551b8165`, MIDI_POLY `6e726bef`. Der FREE-Wert wurde zusätzlich mit
+  aufgehobener Plan-Guard (altes Verhalten) gegengeprüft: identisch.
+- **R4** gleiche Maske ⇒ byte-identischer Plan; `pl_router_plan` unter RT-Guard
+  ohne Allokation.
+
+### F) Verifikation (Ist-Werte)
+- `make`, `make debug`: OK (VST3/LV2/Standalone).
+- `make test`: **45 registriert, 44 grün**, `param_race` SKIP,
+  `engine_stability` nicht enthalten.
+- `ab_null` bit-identisch; `latency_matrix`, `offline_render`, `params_contract`,
+  `instance_render` unverändert; `git status -- tests/baseline/` leer.
+- `ctest -L core` (45), `build-core` ohne JUCE OK,
+  `scripts/ci.sh --fast` **ERFOLGREICH**.
+- ASan/UBSan (`build-asan`, Debug, `PL_RT_CHECK=OFF`, `PL_WITH_JUCE=OFF`):
+  `router`, `instance`, `mono_chain` je Exit 0, 0 Befunde.
+
+### G) Prüfschärfe
+- Validierung „Input 2 audio-seitig“ temporär deaktiviert ⇒ R1 **FAIL**
+  (`Input2 audio: code=0`), zurückgesetzt.
+- FREE-Maske temporär ohne Dry-Kante ⇒ R3 **FAIL**
+  (`vorher=74deebd5 nachher=4df9bf54`, zusätzlich R2 `dry=0`), zurückgesetzt.
+
+---
+
 ## Referenzdatei-Politik (gelockert am 2026-11-09)
 
 Die A/B-Null-/Referenzdatei-Bit-Identität ist ab dem **2026-11-09** bewusst

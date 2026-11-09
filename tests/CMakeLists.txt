@@ -581,6 +581,17 @@ pl_add_rt_guard(pl_engine_test)
 add_test(NAME engine COMMAND pl_engine_test)
 
 # ---------------------------------------------------------------------------
+# WP-43: Router-Schnittstelle. R1 Validierungs-Table (Code + Kante),
+# R2 Altmodi -> Plan, R3 Verhaltensgleichheit (Hashes vor/nach dem Umbau),
+# R4 Plan-Determinismus und Allokationsfreiheit (RT-Guard). Label core.
+# ---------------------------------------------------------------------------
+add_executable(pl_router_test router_test.c)
+target_link_libraries(pl_router_test PRIVATE pl_instance m)
+target_compile_options(pl_router_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_router_test)
+add_test(NAME router COMMAND pl_router_test)
+
+# ---------------------------------------------------------------------------
 # WP-26 (S5a) / WP-30.3: Mono-Kette jetzt UEBER pl_instance (begin_block +
 # process). Prueft Dry nie gemutet, Dry/Wet, Gate je Quellmodus, Klickfreiheit,
 # In-Place, RT-Guard und Instanz-Reconfig (R5). pl_dsp nur fuer den Codec-

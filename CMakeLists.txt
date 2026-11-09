@@ -204,12 +204,14 @@ set_source_files_properties(
 # ---------------------------------------------------------------------------
 add_library(pl_instance STATIC
     src/core/pl_instance.c
+    src/core/pl_router.c
 )
 
 target_link_libraries(pl_instance PUBLIC pl_dsp pl_analysis pl_midi pl_params pl_engine)
 
 set_source_files_properties(
     src/core/pl_instance.c
+    src/core/pl_router.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
 )
 

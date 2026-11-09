@@ -91,6 +91,7 @@
 #include <stddef.h>
 
 #include "pl_params.h"
+#include "pl_router.h"
 #include "pl_midi_out.h"
 #include "pl_factor_resolver.h"
 #include "pl_factor_source.h"
@@ -265,6 +266,20 @@ int pl_instance_active_channels(const PL_Instance* inst);
 int pl_instance_active_max_voices(const PL_Instance* inst);
 /* Aktiver Quellmodus (PL_PitchSource), erst nach Aktivierung im Service. */
 int pl_instance_active_mode(const PL_Instance* inst);
+
+/* ------------------------------------------------------------------ */
+/*        Routing-Maske und -Plan (WP-43, UI/Diagnose)                */
+/* ------------------------------------------------------------------ */
+/* Die Maske wird in WP-43 ausschliesslich aus dem aktiven pitchSource
+ * abgeleitet (pl_router_legacy_mask). Liefert der Modus eine ungueltige Maske
+ * (im Produktivpfad nicht moeglich), wird auf die FREE-Maske zurueckgefallen;
+ * der Getter zeigt dann genau diesen effektiven Zustand als Diagnose. Kein
+ * Log. Beide Getter sind allokationsfrei und aus jedem Thread lesbar. */
+PL_RouteMask pl_instance_route_mask(const PL_Instance* inst);
+/* Plan zur effektiven Maske; bei ungueltiger Maske der FREE-Plan, Rueckgabe
+ * des Fehlercodes (0 = OK). `out` wird immer geschrieben. */
+PL_RouteErrorCode pl_instance_route_plan(const PL_Instance* inst,
+                                         PL_RoutePlan* out);
 
 /* 1, wenn die jeweilige Kategorie noch nicht aktiv ist (fuer "Umschaltung
  * laeuft" in der UI; die UI selbst ist WP-52). */

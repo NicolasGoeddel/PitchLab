@@ -378,7 +378,7 @@ flowchart LR
 **Gate:** Alle Engine-Pfade über dasselbe Interface; `poly_reinit`, `mixer` und `poly` grün; A/B-Null bit-identisch.
 **Status:** ✅️ — [`src/dsp/pl_engine.{h,c}`](src/dsp/pl_engine.h) mit `PL_Engine`/`PL_EngineOps`/`PL_EngineCaps`/`PL_EngineBlock`; drei nicht-besitzende Adapter (Codec/Poly/Swap) leiten 1:1 weiter; Latenz als Engine-Eigenschaft. Der Kern [`src/core/pl_instance.c`](src/core/pl_instance.c) wählt die Engine als Daten (Zeiger) und ruft über `pl_engine_process`; Latenz über `pl_engine_latency`. Die sample-genaue `if (polyMode)`-Struktur bleibt bewusst Kern-Semantik. Neuer Test [`tests/engine_test.c`](tests/engine_test.c) (ctest `engine`, E1–E5). Verhalten bit-identisch (`ab_null` und alle Referenzdateien unverändert). Kein Mono-Pfad-Umbau, keine neuen Stimmen/UI/Routing/Formant/SIMD (Backlog).
 
-#### WP-43 — Router-Schnittstelle
+#### WP-43 — Router-Schnittstelle  ✅️
 `Bezug:` F3 · `Abhängig:` WP-30, WP-40, WP-42 · `Risiko:` mittel · `Live:` hoch
 **Ziel:** Der Signalfluss ist Daten in Form von Kanten, nicht Codeverzweigung.
 - `PL_RouteMask` für Knoten und Kanten gemäß Review §3b.
@@ -386,6 +386,7 @@ flowchart LR
 - Validierung: azyklisch, genau eine Faktorquelle pro Engine, Gate nur aus Notenquelle, `input2` nie audio-seitig.
 - Fehler als Diagnoseobjekt mit Code und Kante, kein Log im Audio-Thread.
 **Gate:** Validierungsfälle als Table-Test; ungültige Graphen werden abgelehnt; gültige Graphen erzeugen dieselben Pfade wie die vier Altmodi.
+**Status:** ✅️ — [`src/core/pl_router.{h,c}`](src/core/pl_router.h) mit `PL_Node`/`PL_Edge`/`PL_RouteMask` (Kanten-Bits 0..12, Knoten-Bits 16..26, Gate-Flag Bit 63), `pl_router_validate`, `pl_router_plan`, `pl_router_legacy_mask`; Fehlerobjekt aus Code **und** Kante, kein Log. Validierung: azyklisch, genau eine Faktorquelle, Gate nur aus Noten, `input2` nur Steuersignal, Kante setzt beide Knoten voraus, Pfad zum Ausgang. Der Kern [`src/core/pl_instance.c`](src/core/pl_instance.c) leitet pro Block `pl_router_legacy_mask(pitchSource)` → `validate` → `plan` ab (Fallback FREE) und bezieht Engine-/Dry-/Gate-Entscheidungen aus dem Plan; Getter `pl_instance_route_mask/plan`. Neuer Test [`tests/router_test.c`](tests/router_test.c) (ctest `router`, R1–R4). Bit-identisch: R3-Hashes `74deebd5`/`be326b5f`/`551b8165`/`6e726bef` (FREE/Szene mit Dry-Anteil/REFERENCE/MIDI_MONO/MIDI_POLY), alle Referenzdateien unverändert. Keine UI, kein Graph-Editor, keine Umverdrahtung der Stages (WP-50/52).
 
 #### WP-44 — Transition-Schnittstelle
 `Bezug:` Story „weiches Überblenden“; F15 · `Abhängig:` WP-42 · `Risiko:` mittel · `Live:` hoch
@@ -591,7 +592,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-40 | Analyse- und Faktor-Quellen | ✅️ | F3, F7 |
 | WP-41 | Komponierbare Faktor-Kette | ✅️ | F3 |
 | WP-42 | Engine- und Swap-Schnittstelle | ✅️ | F1, F8 |
-| WP-43 | Router-Schnittstelle | ⬜ | F3 |
+| WP-43 | Router-Schnittstelle | ✅️ | F3 |
 | WP-44 | Transition-Schnittstelle | ⬜ | F15 |
 | WP-45 | Phase Locking gegen Phasenakkumulator-Drift | ⬜ | Review §3c / Drift-Befund |
 | WP-50 | Routing-Graph und Validierung | ⬜ | F3 |

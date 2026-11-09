@@ -142,6 +142,13 @@ struct PL_Instance {
     _Atomic float param[PL_PARAM_COUNT];
     PL_ParamBlock block;
 
+    /* WP-43: Ausfuehrungsplan des aktuellen Blocks. Wird in process() aus dem
+     * blocklokalen pitchSource abgeleitet (Maske -> Validierung -> Plan) und
+     * ist die Datenquelle fuer Gate-/Dry-/Engine-Entscheidungen. Audio-Thread
+     * schreibt, nur Audio-Thread liest (keine UI-/Diagnose-Funktion greift
+     * hierauf zu - die Getter leiten den Plan frisch aus dem aktiven Modus ab). */
+    PL_RoutePlan blockPlan;
+
     /* UI-Atome */
     _Atomic float uiF0;
     _Atomic float uiConfidence;
@@ -1045,10 +1052,12 @@ static void update_factor_value(PL_Instance* s)
 
 static int mono_gate_value(PL_Instance* s)
 {
-    /* WP-30.2: Quellmodus fuer das Gate kommt aus dem Block-Snapshot. */
+    /* WP-30.2: Quellmodus fuer das Gate kommt aus dem Block-Snapshot.
+     * WP-43: OB das Gate aus Noten kommt, entscheidet der Plan
+     * (gate_from_notes), nicht mehr die Codeverzweigung ueber src. */
     const int src = (int)(bget(s, PL_PARAM_PITCH_SOURCE) + 0.5f);
     int noteHeld = 0;
-    if (src == PL_SRC_MIDI_MONO)
+    if (s->blockPlan.gate_from_notes)
         noteHeld = (s->resolver != NULL
                     && pl_factor_resolver_getActiveNote(s->resolver) >= 0)
                    ? 1 : 0;
@@ -1105,7 +1114,8 @@ static void run_mono_seg(PL_Instance* s, const float* in0, float* const* out,
     engine_process(s, s->codecEngine, (const float* const*)segIn, segOut,
                    nSeg, nOut, len);
 
-    if (s->monoMix != NULL && s->monoScratchCap >= pos + len) {
+    if (s->monoMix != NULL && s->blockPlan.dry_in_mix
+        && s->monoScratchCap >= pos + len) {
         const int gateOpen = mono_gate_value(s);
         const float* dry = s->monoScratch;
         for (i = 0; i < len; ++i) {
@@ -1166,6 +1176,19 @@ int pl_instance_process(PL_Instance* s,
     srcBlock = (int)(bget(s, PL_PARAM_PITCH_SOURCE) + 0.5f);
     if (s->monoMix != NULL)
         pl_mix_set_dry_wet(s->monoMix, bget(s, PL_PARAM_DRY_WET) * 0.01f);
+
+    /* WP-43: Signalfluss als Daten. Maske aus dem (blocklokalen) pitchSource,
+     * validieren, in den Block-Plan uebersetzen. Im Produktivpfad ist die
+     * Maske immer gueltig; andernfalls wird auf FREE zurueckgefallen, damit
+     * der Audio-Thread nie in einem undefinierten Zustand weiterlaeuft.
+     * Kein Log, keine Allokation. */
+    {
+        PL_RouteMask mask = pl_router_legacy_mask(srcBlock);
+        PL_RouteError rerr;
+        if (pl_router_validate(mask, &rerr) != PL_ROUTE_OK)
+            mask = pl_router_legacy_mask(PL_SRC_FREE);
+        (void)pl_router_plan(mask, &s->blockPlan);
+    }
 
     /* WP-40: Analyse-Transport und blocklokale Quellkonfiguration GENAU
      * EINMAL pro Block aus dem Block-Snapshot. Die Faktor-Quellen lesen diese
@@ -1362,12 +1385,15 @@ int pl_instance_process(PL_Instance* s,
     /* WP-30.2: Modus-Dispatch ausschliesslich aus dem Block-Snapshot. Der
      * AKTIVE Modus (WP-33, pl_instance_active_mode) ist nur fuer
      * Latenz/Service/Diagnose (Message-Thread) relevant. */
-    polyMode = (srcBlock == PL_SRC_MIDI_POLY)
+    /* WP-43: Die Entscheidung "laeuft eine Engine und auf welchem Pfad" kommt
+     * aus dem Plan (engine_used). Die physische Auswahl Codec vs. Swap bleibt
+     * bis WP-50/52 strukturell an den Modus gebunden. */
+    polyMode = s->blockPlan.engine_used && (srcBlock == PL_SRC_MIDI_POLY)
                && s->polySwap != NULL && s->polyPrepared;
 
-    midiMono = (!polyMode && s->resolver != NULL
+    midiMono = (!polyMode && s->blockPlan.engine_used && s->resolver != NULL
                 && srcBlock == PL_SRC_MIDI_MONO);
-    refMode = (!polyMode && s->resolver != NULL
+    refMode = (!polyMode && s->blockPlan.engine_used && s->resolver != NULL
                && srcBlock == PL_SRC_REFERENCE);
 
     if (!polyMode && midiMono) {
@@ -1782,6 +1808,31 @@ int pl_instance_active_mode(const PL_Instance* s)
         return PL_SRC_FREE;
     return atomic_load_explicit(&s->req[PL_RQ_MODE].activeA,
                                 memory_order_relaxed);
+}
+
+/* WP-43: effektive Maske eines Modus mit FREE-Fallback (kein Log). Im
+ * Produktivpfad immer gueltig; der Fallback macht einen ungueltigen Modus
+ * diagnostizierbar, statt den Kern in einen undefinierten Zustand zu bringen. */
+static PL_RouteMask effective_route_mask(int mode)
+{
+    PL_RouteMask m = pl_router_legacy_mask(mode);
+    PL_RouteError err;
+    if (pl_router_validate(m, &err) != PL_ROUTE_OK)
+        m = pl_router_legacy_mask(PL_SRC_FREE);
+    return m;
+}
+
+PL_RouteMask pl_instance_route_mask(const PL_Instance* s)
+{
+    return effective_route_mask(s != NULL ? pl_instance_active_mode(s)
+                                          : PL_SRC_FREE);
+}
+
+PL_RouteErrorCode pl_instance_route_plan(const PL_Instance* s,
+                                         PL_RoutePlan* out)
+{
+    const PL_RouteMask m = pl_instance_route_mask(s);
+    return pl_router_plan(m, out);
 }
 
 int pl_instance_pending_engine(const PL_Instance* s)
