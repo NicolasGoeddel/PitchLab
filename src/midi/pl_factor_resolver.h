@@ -10,6 +10,21 @@
  * Hinweis zur Sample-Genauigkeit: Diese Datei verarbeitet einzelne Events
  * mit ihrem Offset. Die Block-Aufteilung und das Setzen des Faktor-Ziels an
  * der richtigen Sample-Position erfolgt im PluginProcessor (processBlock).
+ *
+ * WP-32b (Option B, blockgranulare Konfiguration):
+ *   Die Resolver-KONFIGURATION (source, reference, a4, bendRange,
+ *   fixedReferenceNote, freeFactor) wird im Audio-Thread GENAU EINMAL pro
+ *   Block aus dem PL_ParamBlock aufgeloest (pl_factor_resolver_resolve_block).
+ *   Aenderungen an diesen Parametern wirken daher bis zu einen Block spaeter
+ *   (5,3 ms bei 256 Samples @ 48 kHz). Noten (Note-On/Off/Bend/Sustain) und
+ *   die Detektion (setDetectedF0) bleiben SAMPLE-GENAU: sie laufen weiterhin
+ *   ueber handleEvent()/setDetectedF0() direkt im Audio-Thread.
+ *
+ *   Die `pl_factor_resolver_set*()`-Setter sind NUR noch fuer den
+ *   einstraengigen Aufbau (Tests, prepare) gedacht. Der Audio-Thread der
+ *   Instanz ruft sie nicht mehr auf; dort wird ausschliesslich
+ *   resolve_block() verwendet. So schreibt kein Setter mehr in Felder, die
+ *   der Audio-Thread gleichzeitig liest.
  */
 
 #ifndef PL_FACTOR_RESOLVER_H_INCLUDED
@@ -115,12 +130,40 @@ PL_FactorResolver* pl_factor_resolver_create(void);
 void pl_factor_resolver_destroy(PL_FactorResolver** r);
 void pl_factor_resolver_reset(PL_FactorResolver* r);
 
-/* Konfiguration (thread-safe, nur atomar/plain Werte). */
+/* Konfiguration fuer den einstraengigen Aufbau (Tests/prepare).
+ *
+ * WICHTIG (WP-32b): Diese Setter loesen den Ziel-Faktor NICHT fuer den
+ * Audio-Betrieb auf. Im laufenden Plugin wird die Konfiguration
+ * ausschliesslich ueber pl_factor_resolver_resolve_block() (Audio-Thread,
+ * einmal pro Block) gesetzt. Die Setter bleiben fuer Unit-Tests und den
+ * Aufbau erhalten und duerfen nur dann benutzt werden, wenn kein
+ * Audio-Thread parallel laeuft. */
 void pl_factor_resolver_setSource(PL_FactorResolver* r, int source);
 void pl_factor_resolver_setReference(PL_FactorResolver* r, int reference);
 void pl_factor_resolver_setA4(PL_FactorResolver* r, float a4Hz);
 void pl_factor_resolver_setBendRange(PL_FactorResolver* r, int semitones);
 void pl_factor_resolver_setFreeFactor(PL_FactorResolver* r, float factor);
+
+/* WP-32b: loest die Resolver-Konfiguration fuer den laufenden Block auf.
+ *
+ * AUSSCHLIESSLICH vom Audio-Thread aufzurufen, GENAU EINMAL pro Block, mit
+ * den Werten aus dem PL_ParamBlock. Alle uebergebenen Werte werden wie in den
+ * Settern validiert/geklemmt und in den Audio-Thread-Zustand uebernommen;
+ * anschliessend wird der Ziel-Faktor aus diesem Zustand neu berechnet.
+ *
+ *   source             : PL_PitchSource
+ *   reference          : PL_PitchReference
+ *   a4Hz               : Referenztonhoehe (300..600 Hz, sonst 440)
+ *   bendRange          : Halbtoene fuer vollen Bend (1..24, informativ)
+ *   fixedReferenceNote : Referenz-Note Fix-Modus (0..127)
+ *   freeFactor         : FREE-Ziel (bereits semitones->Faktor umgerechnet)
+ *
+ * Wirkung der Konfigurationsaenderungen: spaetestens im naechsten Block.
+ * Noten-/Detektionszustand bleibt davon unberuehrt (sample-genau). */
+void pl_factor_resolver_resolve_block(PL_FactorResolver* r,
+                                      int source, int reference,
+                                      float a4Hz, int bendRange,
+                                      int fixedReferenceNote, float freeFactor);
 
 /* Referenz-Note des Fixed-Modus (MIDI-Note 0..127, Default 69 = A4).
  * Wirkt NUR im Modus Fixed A4: factor = (440/a4) * 2^((note+bend-ref)/12).

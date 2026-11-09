@@ -89,6 +89,11 @@ void sparta_pitchShift_apply(void* hSmb,
  * @param[in] hSmb   pitch shifter handle
  * @param[in] tauSec Zeitkonstante in Sekunden; <= 0 deaktiviert die Glaettung
  *                   (der Zielwert wird dann sofort uebernommen)
+ *
+ * @note WP-32b: Der Wert wird nur als atomarer Wunsch hinterlegt und vom
+ *       Audio-Thread am Blockanfang uebernommen (blockgranular). Die Wirkung
+ *       setzt damit spaetestens im naechsten Block ein; das `double` wird
+ *       nicht mehr zwischen Threads geteilt.
  */
 void sparta_pitchShift_setSmoothingTimeSec(void* hSmb, double tauSec);
 

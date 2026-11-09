@@ -16,7 +16,9 @@
 #   3) Sanitizer (ohne JUCE, damit die Laufzeit vertretbar bleibt) — MIT
 #      Referenzquellen (PL_BUILD_AB_NULL_TEST bleibt auf Default ON):
 #      build-ci-asan : ASan/UBSan + ctest -L core (und -L ref, falls vorhanden)
-#      build-ci-tsan : TSan      + ctest -L core (und -L ref, falls vorhanden)
+#      build-ci-tsan : TSan + PL_RACE_STRESS=1 (Race-Stresstest ist jetzt Teil
+#                      des Gates; WP-32b: 0 erwartete data races)
+#                      + ctest -L core (und -L ref, falls vorhanden)
 #
 # Exitcode 0 nur, wenn alle geplanten Schritte erfolgreich waren, sonst 1.
 # ---------------------------------------------------------------------------
@@ -220,6 +222,11 @@ step_asan() {
 }
 
 step_tsan() {
+    # Race-Stresstest ist jetzt Teil des Gates (WP-32b): param_race laeuft
+    # unter TSan scharf (0 erwartete data races). Ohne diese Variable wuerde
+    # der Test in den SKIP-Zweig laufen.
+    PL_RACE_STRESS=1
+    export PL_RACE_STRESS
     "$CMAKE_BIN" -S "$ROOT" -B "$TSAN_DIR" \
         -DCMAKE_BUILD_TYPE=Debug \
         -DPL_WITH_JUCE=OFF \

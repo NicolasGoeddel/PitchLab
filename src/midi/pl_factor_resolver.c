@@ -308,6 +308,51 @@ void pl_factor_resolver_setFixedReferenceNote(PL_FactorResolver* r, int note)
     pl_fr_resolve(r);
 }
 
+/* WP-32b: blockgranulare Aufloesung durch den Audio-Thread. Setzt die
+ * Konfigurationsfelder (validiert wie die Setter) und berechnet das Ziel aus
+ * dem aktuellen Noten-/Detektionszustand neu. Nur der Audio-Thread schreibt
+ * diese Felder im laufenden Betrieb -> keine data races mit den Settern. */
+void pl_factor_resolver_resolve_block(PL_FactorResolver* r,
+                                      int source, int reference,
+                                      float a4Hz, int bendRange,
+                                      int fixedReferenceNote, float freeFactor)
+{
+    if (r == NULL)
+        return;
+
+    switch (source) {
+        case PL_SRC_FREE:
+        case PL_SRC_REFERENCE:
+        case PL_SRC_MIDI_MONO:
+        case PL_SRC_MIDI_POLY:
+            r->source = source;
+            break;
+        default:
+            r->source = PL_SRC_FREE;
+            break;
+    }
+
+    if (reference < PL_REF_SNAP_TO_NOTE || reference > PL_REF_FIXED_A4)
+        reference = PL_REF_SNAP_TO_NOTE;
+    r->reference = reference;
+
+    if (!isfinite(a4Hz) || a4Hz < 300.0f || a4Hz > 600.0f)
+        a4Hz = 440.0f;
+    r->a4 = a4Hz;
+
+    if (bendRange < 1)  bendRange = 1;
+    if (bendRange > 24) bendRange = 24;
+    r->bendRange = bendRange;
+
+    if (fixedReferenceNote < 0)   fixedReferenceNote = 0;
+    if (fixedReferenceNote > 127) fixedReferenceNote = 127;
+    r->fixedReferenceNote = fixedReferenceNote;
+
+    r->freeFactor = freeFactor;
+
+    pl_fr_resolve(r);
+}
+
 float pl_semitones_to_factor(float semitones)
 {
     double f;

@@ -3059,3 +3059,141 @@ Tests S1–S7 UND die automatisierte JUCE-Adapter-Prüfung `state_host` H1–H6
 Teil-Load, fremder Knoten, Blob-Vorrang), Prüfschärfe für H4/H6 nachgewiesen,
 keine Referenzdatei geändert. Ein Adapter-Bug wurde **nicht** gefunden; der
 bestehende Adapter verhält sich wie dokumentiert. Alle Gates erfüllt.
+
+---
+
+## Meilenstein M3 — WP-32 Block-Snapshot und Atomik  ✅️
+
+**Datum:** 2026-11-09 · **Status:** ✅ (Teilschritte 32a „mechanische Atomik“,
+32b „blockgranularer Resolver + TSan-Gate“ und 32c „Race-Nachweis“ stehen.
+TSan mit `PL_RACE_STRESS=1`: **0 data races**; `scripts/ci.sh` fährt den
+Race-Stresstest jetzt im TSan-Schritt.)
+
+Das Audit hat die Schreibseite der Modul-Setter als **ungeschützt** belegt
+(~36 Felder; `PL_FactorResolver` als kritischste Stelle). 32c liefert den
+reproduzierbaren **Beweis** dafür, **keine** Reparatur.
+
+### 32c — Race-Nachweis
+- Neuer Test [`tests/param_race_test.c`](../tests/param_race_test.c), Target
+  `pl_param_race_test`, ctest `param_race`, Label `core`.
+- Aufbau: echter **Audio-Thread** (`pl_instance_begin_block`/`process`, 2000
+  Blöcke à 256 @ 48 kHz, Sinus 220 Hz + deterministisches Rauschen, alle 8
+  Blöcke Note-On/Off, NaN/Inf-Prüfung + FNV-1a-Hash) parallel zu einem echten
+  **Control-Thread** (`pl_instance_set_param`/`service`, 5000 Iterationen,
+  Wert-Sweep je Deskriptor-Bereich, alle 50 Iterationen `fftSize`/`oversampling`
+  toggeln, periodisch `pitchSource` FREE/MIDI_MONO/MIDI_POLY). Gemeinsamer
+  `_Atomic float live[PL_PARAM_COUNT]` ersetzt den Adapter-Cache.
+- Registrierung: **standardmäßig SKIP** (`SKIP: set PL_RACE_STRESS=1 (nur unter
+  TSan sinnvoll)`, Exit 0, `SKIP_REGULAR_EXPRESSION`), damit der normale
+  CI-Lauf grün bleibt. Scharf schalten mit `PL_RACE_STRESS=1`.
+- Nach 32a/32b wird der TSan-Schritt in `scripts/ci.sh` mit
+  `PL_RACE_STRESS=1` aktiviert — **in 32c nicht geändert**.
+- `PL_RT_CHECK=OFF`-Kompatibilität: der Test bindet keinen RT-Guard, der
+  TSan-Build nutzt weiterhin `PL_RT_CHECK=OFF`.
+
+### 32a — Mechanische Atomik (verhaltensneutral, 2026-11-09 ✅)
+Reine `_Atomic`-Umstellung der im Audit als Klasse 2 eingestuften Felder mit
+`memory_order_relaxed` **an den bestehenden Lese-/Schreibstellen** — kein
+Verschieben des Wirkzeitpunkts, kein Block-Snapshot, keine Signatur-/API-
+Änderung. Die öffentliche API bleibt unverändert; die Atomik liegt in den
+privat definierten Structs (`.c`) bzw. (nur `pl_bend.h`, ausschließlich aus C
+eingebunden) hinter portablen Makros. Betroffene Felder:
+
+- `pl_pitch_detect` (`a4`, `gate`, `threshold`) — Setter + alle Fadenlesungen
+  (u. a. `pl_analyse_window`-Schwelle, `pl_analyse_frame`-Gate, A4 in `midiF`).
+- `pl_midi_out` (`a4`, `bendRange`, `gate`, `velocityFloorDb`,
+  `velocityCeilingDb`) — Setter + `pl_vel_bounds`/`pl_midi_out_process`.
+- `pl_bend` (`bendRange`) — `bend_target_semis`, `set_range`, `advance`.
+- `pl_voice_pool` (`maxVoices`) — je Audio-Funktion **einmal** in eine lokale
+  Kopie geladen; alle Schleifengrenzen der Funktion nutzen diese Kopie.
+- `pl_poly_engine` (`mixMode`, `dryWet`, `refMode`, `pitchOffsetSemis`,
+  zusätzlich `spread`) — `spread` wird in `refresh_pans` pro Block gelesen
+  (im 32c-Audit fälschlich als „nicht im Audio-Pfad gelesen“ notiert), daher
+  im selben Schritt mechanisch mit umgestellt.
+- `pl_poly_swap` (Spiegel `dryWet`, `enabled`, `maxVoices`, `mixMode`,
+  `spread`, `refMode`, `a4`, `fixedReferenceNote`, `glideMs`,
+  `pitchOffsetSemis`, `detF0`, `detVoiced`) — `enabled` zusätzlich vom
+  Audio-Thread (`hist_push`) gelesen.
+- `pl_midi_delay` (`delayCurrent`).
+
+**Verifikation 32a:** `make`/`make debug`/`make test` 39 registriert, 38 grün,
+`param_race` SKIP; `state_host` grün; Baseline-Dateien unverändert; `ctest -L
+core`, `ci.sh --fast`, `build-core` (ohne JUCE) grün. TSan (`build-tsan`,
+`PL_RACE_STRESS=1`): **44 → 28–29 Reports** (stabiler Rest: `PL_FactorResolver`
+= 32b, `sparta_pitch_shift:smoothingTauSec` = 32b; gelegentlich ein
+Zeiger-Rennen auf `pl_poly_swap:s->active`, kein Parameterfeld). Prüfschärfe:
+`mixMode` temporär plain ⇒ TSan meldet es wieder (`pl_poly_engine_set_mix_mode`).
+
+### 32b — Blockgranularer Resolver + TSan-Gate (2026-11-09 ✅)
+Nutzerentscheidung **Option B**: Die `PL_FactorResolver`-Konfiguration wird
+einmal pro Block aus dem `PL_ParamBlock` aufgelöst statt in den Settern.
+
+- `pl_factor_resolver_resolve_block()` (neue API) validiert `source`,
+  `reference`, `a4`, `bendRange`, `fixedReferenceNote`, `freeFactor` und
+  berechnet das Ziel im Audio-Thread. Einziger Schreibpfad im laufenden
+  Betrieb; die `pl_factor_resolver_set*()`-Setter bleiben nur für
+  einsträngigen Aufbau/Tests.
+- `pl_instance_process()` ruft `resolve_block` einmal pro Block mit den
+  Blockwerten auf; `apply_parameter` ruft **keine** Resolver-Setter und liest
+  **kein** `getTargetFactor` mehr (Race-Quelle). Der FREE-Zielwert wird zur
+  Golden-Erhaltung weiterhin atomar gespiegelt (thread-sicher).
+- **Bewusste Semantik:** Änderungen an `a4`/`pitchSource`/`pitchReference`/
+  `fixedReferenceNote` wirken bis zu einen Block später (5,3 ms bei 256
+  Samples). Note-On/Off und Detection bleiben sample-genau. Kein Seqlock,
+  kein Mutex im Rechenpfad. Dokumentiert in `pl_instance.h`/`pl_factor_resolver.h`.
+- `sparta_pitch_shift:smoothingTauSec`: Der Setter hinterlegt nur einen
+  atomaren Wunsch (`smoothingTauPending`); `sparta_pitchShift_apply()` übernimmt
+  ihn am Blockanfang (`double` wird nicht mehr geteilt). Wirkung ≤ 1 Block.
+- `pl_poly_swap:active` ist ein atomarer Zeiger (Release-Store im Audio-Thread,
+  Acquire-Load bei allen Lesern). Lebensdauer/GC unverändert.
+- Zusätzlich TSan-sichtbar und in `pl_poly_swap` gelöst: die nicht-atomaren
+  Engine-Felder `a4`/`fixedReferenceNote` werden blockgranular aus den
+  atomaren Spiegeln am Blockanfang gesetzt (keine Engine-Writes mehr vom
+  Control-Thread).
+
+**TSan-Befund 32b:** `build-tsan` mit `PL_RACE_STRESS=1`: **28–29 → 0**
+data races; `param_race` PASS (finit, deterministisch). Prüfschärfe: einen
+Resolver-Setter (`setA4`) temporär wieder direkt auflösen lassen ⇒ TSan meldet
+`pl_factor_resolver_resolve_block`/`pl_fr_resolve` erneut (21 Warnings);
+zurückgesetzt. `scripts/ci.sh`-TSan-Schritt setzt jetzt `PL_RACE_STRESS=1`
+(Race-Stresstest ist Teil des Gates).
+
+**Nachweis der Blockgranularität:** Messung mit `pl_instance` (MIDI_MONO,
+FIXED_A4, Note 69): `f1(a4=440)=1.000000`, `f2(alter Block-Snapshot, a4 bereits
+per `set_param` gesetzt)=1.000000` (kein Effekt mitten im Block),
+`f3(neuer Block a4=480)=0.916667` (=440/480) → a4 wirkt spätestens im nächsten
+Block. Das ist die dokumentierte Semantik.
+
+### TSan-Befund (build-tsan, `-DPL_WITH_JUCE=OFF -DPL_BUILD_TESTS=ON -DPL_RT_CHECK=OFF`)
+**44 data races** gemeldet (TSan-Runtime-Exit 66; die Test-internen Prüfungen
+selbst PASS: finit, deterministisch). Top-Access je Report (Funktion @ Datei:Zeile,
+Feld), stets Audio-Thread (T1) gegen Control-Thread (T2):
+
+| Modul / Feld | Zugriffe (Datei:Zeile) | Reports |
+|---|---|---|
+| `pl_factor_resolver` `target` (`pl_fr_resolve`) | c:132/133/142/149/192 | 27 |
+| `pl_factor_resolver` `source`/`refFactor`/`refIndicated` (`setSource`/`setReferenceFactor`/`setFreeFactor`) | c:257/297/384 | 8 |
+| `pl_pitch_detect` `a4`/`threshold` (`setA4`/`setThreshold`) | c:314/332 | 4 |
+| `pl_poly_engine` `mixMode`/`dryWet`/`refMode`/`pitchOffsetSemis` | c:350/359/379/451 | 4 |
+| `pl_poly_swap` `dryWet` (Spiegel) + `apply_params`-Spiegel | c:143/149/150/530 | 5 |
+| `pl_midi_out` `gate`/`velocityFloorDb` | c:139/150 | 2 |
+| `pl_bend` `bendRange` (`pl_bend_advance`) | c:70 | 1 |
+| `pl_voice_pool` `maxVoices` (`set_max_voices`) | c:220 | 1 |
+| `pl_midi_delay` `delayCurrent` (`get_delay`) | c:129 | 1 |
+
+**Abweichungen zur Audit-Erwartung:** `sparta_pitch_shift` (`smoothingTauSec`)
+wurde **nicht** gemeldet; `pl_voice_pool` nur mit `maxVoices` (nicht `glideMs`);
+einige `pl_poly_engine`-Felder (`spread`, `a4`, `fixedReferenceNote`, `glideMs`)
+erscheinen nicht als eigener Report (nur `mixMode`/`dryWet`/`refMode`/
+`pitchOffsetSemis`), weil sie im laufenden Audio-Pfad nicht gelesen werden.
+Zusätzlich neu sichtbar: `pl_midi_delay:delayCurrent`. Der Audit-Kern
+(`PL_FactorResolver` ungeschützt, viele Setter-Schreibzugriffe) ist bestätigt.
+
+### Verifikation 32c
+- `make test` / ctest: **39 registriert**, **38 grün**, `param_race` **SKIP**
+  (im core-only `ci.sh --fast`: 38 registriert, 37 grün, `state_host`+`param_race`
+  SKIP).
+- `PL_RACE_STRESS=1 ctest -R param_race` (Release): PASS, finit
+  (`nan/inf=0`), Determinismus-Läufe bit-identisch (`detRun1 == detRun2`).
+- `ab_null` bit-identisch; alle vier Referenzdateien unverändert; `ci.sh --fast`
+  grün.

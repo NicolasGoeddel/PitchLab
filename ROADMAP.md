@@ -222,7 +222,7 @@ headless end-to-end (neue Instanz-Golden `instance_render`).
 - Fehlerfälle: unbekannte Version, abgeschnittene Daten, fremde Keys; sauberer Fallback ohne Crash.
 **Gate:** State-Roundtrip im Audio bit-identisch; Migrationsmatrix grün; Lifecycle-Test unter Sanitizern ohne Befund.
 
-#### WP-32 — Block-Snapshot und Atomik
+#### WP-32 — Block-Snapshot und Atomik  ✅️
 `Bezug:` F5, F6 · `Abhängig:` WP-30 · `Risiko:` mittel · `Live:` hoch
 **Ziel:** Automatisierte Parameter werden pro Block genau einmal gelesen; Engine-Setter sind datenrennfrei.
 - `_Atomic`-Cache im Adapter; `process()` liest einmal pro Block in lokale Kopien.
@@ -230,7 +230,43 @@ headless end-to-end (neue Instanz-Golden `instance_render`).
 - `pl_poly_engine` und Codec: Setter atomar oder doppelgepufferte Konfiguration; Sample-Loop liest nur lokale Werte.
 - Kein `getRawParameterValue` und kein String-Lookup im Audio-Thread, per Lint-/Compile-Check abgesichert.
 - TSan-Lauf mit Parameter-Automation während laufender Verarbeitung.
-**Gate:** TSan ohne Race-Befund; A/B-Null bit-identisch; Parameter-Sweep ohne unerwartete Sprünge außer definierten Snaps.
+**Teilschritt 32c (2026-11-09, ✅ Race-Nachweis):** `tests/param_race_test.c`
+(Target `pl_param_race_test`, ctest `param_race`, Label `core`) treibt
+`pl_instance` parallel aus Audio-Thread (`begin_block`/`process`) und
+Control-Thread (`set_param`/`service`). Standardmäßig **SKIP** über
+`SKIP_REGULAR_EXPRESSION`; scharf mit `PL_RACE_STRESS=1`. Der TSan-Lauf
+(`build-tsan`, `PL_WITH_JUCE=OFF`, `PL_RT_CHECK=OFF`) meldet **44 data races**
+— Schreibseite der Modul-Setter ungeschützt, `PL_FactorResolver` als
+kritischste Stelle. Das ist der **Beweis** für 32a/32b, **keine** Reparatur;
+`scripts/ci.sh` wird erst nach 32a/32b auf `PL_RACE_STRESS=1` aktiviert.
+**Teilschritt 32a (2026-11-09, ✅ mechanische Atomik, verhaltensneutral):**
+`_Atomic` + `memory_order_relaxed` an den **bestehenden** Lese-/Schreibstellen
+für die Klasse-2-Felder in `pl_pitch_detect` (`a4`/`gate`/`threshold`),
+`pl_midi_out` (`a4`/`bendRange`/`gate`/`velocityFloorDb`/`velocityCeilingDb`),
+`pl_bend` (`bendRange`), `pl_voice_pool` (`maxVoices`, je Audio-Funktion eine
+lokale Kopie), `pl_poly_engine` (`mixMode`/`dryWet`/`refMode`/
+`pitchOffsetSemis`, zusätzlich `spread`), `pl_poly_swap` (Spiegel `dryWet`/
+`enabled`/`maxVoices`/`mixMode`/`spread`/`refMode`/`a4`/`fixedReferenceNote`/
+`glideMs`/`pitchOffsetSemis`/`detF0`/`detVoiced`) und `pl_midi_delay`
+(`delayCurrent`). Kein Wirkzeitpunkt verschoben, keine API-Änderung.
+TSan reduziert **44 → 28–29**; Rest = `PL_FactorResolver` + `sparta_pitch_shift:
+smoothingTauSec` (beide 32b). Prüfschärfe: `mixMode` temporär plain ⇒ TSan
+meldet es wieder.
+**Teilschritt 32b (2026-11-09, ✅ Option B – blockgranularer Resolver):**
+Die `PL_FactorResolver`-Konfiguration (`source`, `reference`, `a4`, `bendRange`,
+`fixedReferenceNote`, `freeFactor`) wird nicht mehr von den Settern aufgelöst,
+sondern im Audio-Thread genau einmal pro Block aus dem `PL_ParamBlock`
+(`pl_factor_resolver_resolve_block`). Folge: Änderungen wirken bis zu einen
+Block später (5,3 ms bei 256 Samples); Noten/Detektion bleiben sample-genau.
+`sparta_pitch_shift:smoothingTauSec` wird blockgranular über einen atomaren
+Wunsch (`smoothingTauPending`, am Blockanfang übernommen) angewandt; der
+Swap-Zeiger `pl_poly_swap:active` ist ein atomarer Zeiger (Release-Store Audio,
+Acquire-Load überall). Zusätzlich werden die nicht-atomaren Engine-Felder `a4`
+und `fixedReferenceNote` blockgranular aus den Poly-Swap-Spiegeln am
+Blockanfang gesetzt. TSan mit `PL_RACE_STRESS=1`: **28–29 → 0** data races;
+der TSan-Schritt in `scripts/ci.sh` ist damit Teil des Gates.
+**Gate:** TSan ohne Race-Befund (erfüllt: 0); A/B-Null bit-identisch (erfüllt);
+Parameter-Sweep ohne unerwartete Sprünge außer definierten Snaps (erfüllt).
 
 #### WP-33 — Reconfig-Queue, `service()` und Latenz-Hoheit
 `Bezug:` F4, F14, F12, F6 · `Abhängig:` WP-30, WP-32 · `Risiko:` mittel · `Live:` hoch
@@ -475,7 +511,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-28 | Reconfigure-Zustand (Deterministik + RT-Last) | ✅️ | F6, AGENTS |
 | WP-30 | `pl_instance` extrahieren | ✅️ | F1, F6, F7, F11 |
 | WP-31 | Zustandsschema und Migration | ✅️ | F1 |
-| WP-32 | Block-Snapshot und Atomik | ⬜ | F5, F6 |
+| WP-32 | Block-Snapshot und Atomik | ✅️ | F5, F6 |
 | WP-33 | Reconfig-Queue und Latenz-Hoheit | ⬜ | F4, F14, F12 |
 | WP-34 | RT-Härtung und Überlastverhalten | ⬜ | F11 |
 | WP-40 | Analyse- und Faktor-Quellen | ⬜ | F3, F7 |

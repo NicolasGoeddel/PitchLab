@@ -19,13 +19,19 @@
 
 #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__STDC_NO_ATOMICS__)
 # include <stdatomic.h>
-# define PL_ATOMIC_INT _Atomic int
-# define PL_ATOMIC_STORE(p, v)   atomic_store((p), (v))
+# define PL_ATOMIC_INT            _Atomic int
+# define PL_ATOMIC_FLOAT          _Atomic float
+# define PL_ATOMIC_STORE(p, v)    atomic_store((p), (v))
 # define PL_ATOMIC_EXCHANGE(p, v) atomic_exchange((p), (v))
+# define PL_ATOMIC_LOAD_RLX(p)    atomic_load_explicit((p), memory_order_relaxed)
+# define PL_ATOMIC_STORE_RLX(p, v) atomic_store_explicit((p), (v), memory_order_relaxed)
 #else
 # define PL_ATOMIC_INT int
+# define PL_ATOMIC_FLOAT float
 # define PL_ATOMIC_STORE(p, v)   (*(p) = (v))
 # define PL_ATOMIC_EXCHANGE(p, v) ((*(p)) ? ((*(p)) = 0, 1) : 0)
+# define PL_ATOMIC_LOAD_RLX(p)    (*(p))
+# define PL_ATOMIC_STORE_RLX(p, v) (*(p) = (v))
 #endif
 
 #define PL_BEND_CENTER        ( 8192 )
@@ -48,13 +54,13 @@
 #define PL_VEL_HYST_DB        ( 3.0f )
 
 struct PL_MidiOut {
-    float a4;
-    int   bendRange;   /* 1..24 Halbtoene */
-    int   channel;     /* 1..16 */
-    float gate;
+    PL_ATOMIC_FLOAT a4;
+    PL_ATOMIC_INT   bendRange;   /* 1..24 Halbtoene */
+    int             channel;     /* 1..16 */
+    PL_ATOMIC_FLOAT gate;
 
-    float velocityFloorDb;
-    float velocityCeilingDb;
+    PL_ATOMIC_FLOAT velocityFloorDb;
+    PL_ATOMIC_FLOAT velocityCeilingDb;
 
     int   activeNote;  /* -1 = keine */
     int   lastBend14;
@@ -72,12 +78,12 @@ PL_MidiOut* pl_midi_out_create(void)
     if (mo == NULL)
         return NULL;
 
-    mo->a4 = 440.0f;
-    mo->bendRange = 2;
+    PL_ATOMIC_STORE_RLX(&mo->a4, 440.0f);
+    PL_ATOMIC_STORE_RLX(&mo->bendRange, 2);
     mo->channel = 1;
-    mo->gate = 0.7f;
-    mo->velocityFloorDb = PL_VEL_FLOOR_DB_DEF;
-    mo->velocityCeilingDb = PL_VEL_CEIL_DB_DEF;
+    PL_ATOMIC_STORE_RLX(&mo->gate, 0.7f);
+    PL_ATOMIC_STORE_RLX(&mo->velocityFloorDb, PL_VEL_FLOOR_DB_DEF);
+    PL_ATOMIC_STORE_RLX(&mo->velocityCeilingDb, PL_VEL_CEIL_DB_DEF);
     PL_ATOMIC_STORE(&mo->panicRequested, 0);
     pl_midi_out_reset(mo);
     return mo;
@@ -109,7 +115,7 @@ void pl_midi_out_setA4(PL_MidiOut* mo, float a4Hz)
         return;
     if (!isfinite(a4Hz) || a4Hz < 300.0f || a4Hz > 600.0f)
         a4Hz = 440.0f;
-    mo->a4 = a4Hz;
+    PL_ATOMIC_STORE_RLX(&mo->a4, a4Hz);
 }
 
 void pl_midi_out_setBendRange(PL_MidiOut* mo, int semitones)
@@ -118,7 +124,7 @@ void pl_midi_out_setBendRange(PL_MidiOut* mo, int semitones)
         return;
     if (semitones < 1)  semitones = 1;
     if (semitones > 24) semitones = 24;
-    mo->bendRange = semitones;
+    PL_ATOMIC_STORE_RLX(&mo->bendRange, semitones);
 }
 
 void pl_midi_out_setChannel(PL_MidiOut* mo, int channel)
@@ -136,7 +142,7 @@ void pl_midi_out_setGate(PL_MidiOut* mo, float gate)
         return;
     if (!isfinite(gate))
         gate = 0.7f;
-    mo->gate = gate < 0.0f ? 0.0f : (gate > 1.0f ? 1.0f : gate);
+    PL_ATOMIC_STORE_RLX(&mo->gate, gate < 0.0f ? 0.0f : (gate > 1.0f ? 1.0f : gate));
 }
 
 void pl_midi_out_setVelocityFloorDb(PL_MidiOut* mo, float db)
@@ -147,7 +153,7 @@ void pl_midi_out_setVelocityFloorDb(PL_MidiOut* mo, float db)
         db = PL_VEL_FLOOR_DB_DEF;
     if (db < PL_VEL_FLOOR_MIN) db = PL_VEL_FLOOR_MIN;
     if (db > PL_VEL_FLOOR_MAX) db = PL_VEL_FLOOR_MAX;
-    mo->velocityFloorDb = db;
+    PL_ATOMIC_STORE_RLX(&mo->velocityFloorDb, db);
 }
 
 void pl_midi_out_setVelocityCeilingDb(PL_MidiOut* mo, float db)
@@ -158,14 +164,14 @@ void pl_midi_out_setVelocityCeilingDb(PL_MidiOut* mo, float db)
         db = PL_VEL_CEIL_DB_DEF;
     if (db < PL_VEL_CEIL_MIN) db = PL_VEL_CEIL_MIN;
     if (db > PL_VEL_CEIL_MAX) db = PL_VEL_CEIL_MAX;
-    mo->velocityCeilingDb = db;
+    PL_ATOMIC_STORE_RLX(&mo->velocityCeilingDb, db);
 }
 
 /* Effektive Grenzen: ceiling nie <= floor (intern sortiert). */
 static void pl_vel_bounds(const PL_MidiOut* mo, float* floorDb, float* ceilDb)
 {
-    float f = mo->velocityFloorDb;
-    float c = mo->velocityCeilingDb;
+    float f = PL_ATOMIC_LOAD_RLX(&mo->velocityFloorDb);
+    float c = PL_ATOMIC_LOAD_RLX(&mo->velocityCeilingDb);
     if (c <= f)
         c = f + 0.1f;
     *floorDb = f;
@@ -312,7 +318,8 @@ int pl_midi_out_process(PL_MidiOut* mo,
             mo->levelGateOpen = 0;
     }
 
-    voiced = (r->voiced != 0) && (r->midiNote >= 0) && (r->confidence >= mo->gate);
+    voiced = (r->voiced != 0) && (r->midiNote >= 0)
+          && (r->confidence >= PL_ATOMIC_LOAD_RLX(&mo->gate));
     noteOnAllowed = voiced && mo->levelGateOpen;
     note = r->midiNote;
 
@@ -355,7 +362,9 @@ int pl_midi_out_process(PL_MidiOut* mo,
                 /* Hysterese: Notenwechsel nur, wenn die neue Note 3 Frames
                    bestaetigt ist UND die Tonhoehe klar (>= 40 cents vom Rand
                    weg, also < 40 cents vom Zentrum) in der neuen Note liegt. */
-                midiF = 69.0 + 12.0 * (log((double)r->f0Fast / (double)mo->a4) / log(2.0));
+                midiF = 69.0 + 12.0 * (log((double)r->f0Fast
+                                            / (double)PL_ATOMIC_LOAD_RLX(&mo->a4))
+                                       / log(2.0));
                 centsNew = 100.0 * (midiF - (double)note);
 
                 if (mo->candCount >= PL_NOTE_CONFIRM_FRAMES
@@ -396,10 +405,12 @@ int pl_midi_out_process(PL_MidiOut* mo,
 
     /* Bend aus dem ungeglaetteten f0 (f0Fast), max. ein Event pro Hop. */
     if (mo->activeNote >= 0 && voiced && r->f0Fast > 0.0f) {
-        double noteFreq = (double)mo->a4 * pow(2.0, ((double)mo->activeNote - 69.0) / 12.0);
+        double noteFreq = (double)PL_ATOMIC_LOAD_RLX(&mo->a4)
+                        * pow(2.0, ((double)mo->activeNote - 69.0) / 12.0);
         double cents = 1200.0 * (log((double)r->f0Fast / noteFreq) / log(2.0));
         double b = (double)PL_BEND_CENTER
-                 + cents / (100.0 * (double)mo->bendRange) * (double)PL_BEND_CENTER;
+                 + cents / (100.0 * (double)PL_ATOMIC_LOAD_RLX(&mo->bendRange))
+                   * (double)PL_BEND_CENTER;
         int bend14;
 
         if (!isfinite(b))

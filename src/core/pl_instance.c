@@ -141,11 +141,6 @@ static int is_poly_mode(const PL_Instance* s)
            == PL_SRC_MIDI_POLY;
 }
 
-static float read_pitch_semitones(PL_Instance* s)
-{
-    return pget(s, PL_PARAM_PITCH_SEMITONES);
-}
-
 static int current_fft_size(PL_Instance* s)
 {
     int idx = (int)(pget(s, PL_PARAM_FFT_SIZE) + 0.5f);
@@ -197,26 +192,11 @@ static int compute_latency(PL_Instance* s)
 /*                 Parameter-Anwendung (WP-20 Teil B)                 */
 /* ------------------------------------------------------------------ */
 
-static void apply_pitch_source_target(PL_Instance* s)
-{
-    if (s->hPS == NULL || s->resolver == NULL)
-        return;
-    if (is_poly_mode(s))
-        return;
-
-    {
-        const float semis = read_pitch_semitones(s);
-        if (atomic_load_explicit(&s->pitchSourceMode, memory_order_relaxed)
-                == PL_SRC_FREE) {
-            pitch_shifter_setPitchShiftFactor(s->hPS,
-                pl_semitones_to_factor(semis));
-        } else {
-            pitch_shifter_setPitchShiftFactor(s->hPS,
-                pl_factor_apply_semitones_offset(
-                    pl_factor_resolver_getTargetFactor(s->resolver), semis));
-        }
-    }
-}
+/* WP-32b: Die Resolver-Konfiguration wird NICHT mehr aus den Settern heraus
+ * aufgeloest. Im laufenden Betrieb loest der Audio-Thread sie einmal pro Block
+ * aus dem Block-Snapshot auf (pl_factor_resolver_resolve_block in process()).
+ * Die Modul-Setter (apply_parameter) spiegeln daher nur noch die
+ * nicht-aufloesenden Ziele (Detektor, MIDI-Out, Poly-Swap). */
 
 static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode)
 {
@@ -225,23 +205,20 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     switch (id) {
     case PL_PARAM_PITCH_SEMITONES:
     {
+        /* WP-32b: Im laufenden Betrieb wird der Mono-Faktor blocklokal in
+         * process() aus dem Snapshot gesetzt. Fuer den FREE-Modus bleibt die
+         * sofortige Zielwert-Spiegelung (atomar, thread-sicher) erhalten, damit
+         * ein zum Aufbau gesetzter Faktor bereits in initCodec/resetFactor
+         * wirksam ist (bit-identische Goldens). Der Resolver-Zielwert wird NICHT
+         * mehr hier gelesen (das war die Race-Quelle). */
         const float semis = value;
-        if (s->resolver != NULL)
-            pl_factor_resolver_setFreeFactor(s->resolver,
-                                             pl_semitones_to_factor(semis));
         if (s->polySwap != NULL)
             pl_poly_swap_set_pitch_offset_semitones(s->polySwap, semis);
-        if (s->hPS != NULL) {
-            if (atomic_load_explicit(&s->pitchSourceMode, memory_order_relaxed)
-                    == PL_SRC_FREE) {
-                pitch_shifter_setPitchShiftFactor(s->hPS,
-                    pl_semitones_to_factor(semis));
-            } else {
-                const float base = (s->resolver != NULL)
-                    ? pl_factor_resolver_getTargetFactor(s->resolver) : 1.0f;
-                pitch_shifter_setPitchShiftFactor(s->hPS,
-                    pl_factor_apply_semitones_offset(base, semis));
-            }
+        if (s->hPS != NULL
+            && atomic_load_explicit(&s->pitchSourceMode, memory_order_relaxed)
+                   == PL_SRC_FREE) {
+            pitch_shifter_setPitchShiftFactor(s->hPS,
+                pl_semitones_to_factor(semis));
         }
         break;
     }
@@ -274,14 +251,12 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
         if (s->detector != NULL)    pl_pitch_detect_setA4(s->detector, value);
         if (s->refDetector != NULL) pl_pitch_detect_setA4(s->refDetector, value);
         if (s->midiOut != NULL)     pl_midi_out_setA4(s->midiOut, value);
-        if (s->resolver != NULL)    pl_factor_resolver_setA4(s->resolver, value);
+        /* WP-32b: Resolver-a4 kommt blocklokal aus dem Snapshot. */
         if (s->polySwap != NULL)    pl_poly_swap_set_a4(s->polySwap, value);
         break;
 
     case PL_PARAM_FIXED_REFERENCE_NOTE:
-        if (s->resolver != NULL)
-            pl_factor_resolver_setFixedReferenceNote(s->resolver,
-                                                     (int)(value + 0.5f));
+        /* WP-32b: Resolver-Referenznote kommt blocklokal aus dem Snapshot. */
         if (s->polySwap != NULL)
             pl_poly_swap_set_fixed_reference_note(s->polySwap,
                                                   (int)(value + 0.5f));
@@ -310,7 +285,7 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     {
         const int range = (int)(value + 0.5f);
         if (s->midiOut != NULL)  pl_midi_out_setBendRange(s->midiOut, range);
-        if (s->resolver != NULL) pl_factor_resolver_setBendRange(s->resolver, range);
+        /* WP-32b: Resolver-bendRange kommt blocklokal aus dem Snapshot. */
         pl_bend_set_range(&s->bend, range);
         break;
     }
@@ -319,14 +294,12 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     {
         const int src = (int)(value + 0.5f);
         atomic_store_explicit(&s->pitchSourceMode, src, memory_order_relaxed);
-        if (s->resolver != NULL)
-            pl_factor_resolver_setSource(s->resolver, src);
+        /* WP-32b: Der Resolver-Modus kommt blocklokal aus dem Snapshot. */
         atomic_store_explicit(&s->refSnapPending,
                               src == PL_SRC_REFERENCE ? 1 : 0,
                               memory_order_relaxed);
         if (s->polySwap != NULL)
             pl_poly_swap_set_enabled(s->polySwap, src == PL_SRC_MIDI_POLY);
-        apply_pitch_source_target(s);
         if (live && s->midiOut != NULL)
             pl_midi_out_request_panic(s->midiOut);
         break;
@@ -335,9 +308,8 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     case PL_PARAM_PITCH_REFERENCE:
     {
         const int ref = (int)(value + 0.5f);
-        if (s->resolver != NULL) pl_factor_resolver_setReference(s->resolver, ref);
+        /* WP-32b: Resolver-Referenz kommt blocklokal aus dem Snapshot. */
         if (s->polySwap != NULL) pl_poly_swap_set_reference(s->polySwap, ref);
-        apply_pitch_source_target(s);
         break;
     }
 
@@ -796,6 +768,20 @@ int pl_instance_process(PL_Instance* s,
     srcBlock = (int)(bget(s, PL_PARAM_PITCH_SOURCE) + 0.5f);
     if (s->monoMix != NULL)
         pl_mix_set_dry_wet(s->monoMix, bget(s, PL_PARAM_DRY_WET) * 0.01f);
+
+    /* WP-32b (Option B): Resolver-Konfiguration GENAU EINMAL pro Block aus
+     * dem Block-Snapshot aufloesen. Das ist der einzige Schreibpfad der
+     * Resolver-Konfiguration im laufenden Betrieb; Aenderungen wirken
+     * spaetestens im naechsten Block. Noten/Detektion bleiben sample-genau. */
+    if (s->resolver != NULL) {
+        pl_factor_resolver_resolve_block(s->resolver,
+            srcBlock,
+            (int)(bget(s, PL_PARAM_PITCH_REFERENCE) + 0.5f),
+            bget(s, PL_PARAM_A4),
+            (int)(bget(s, PL_PARAM_BEND_RANGE) + 0.5f),
+            (int)(bget(s, PL_PARAM_FIXED_REFERENCE_NOTE) + 0.5f),
+            pl_semitones_to_factor(block_semitones(s)));
+    }
 
     /* ---- Panik-Ausloeser: anstehende Anforderung (Adapter meldet
        Transport-/Bypass-Flanken ueber request_panic). ---- */

@@ -28,9 +28,25 @@ extern "C" {
 /* MIDI-Bend-Mitte (kein Bend). */
 #define PL_BEND_CENTER_14   ( 8192 )
 
+/* Klasse-2-Atomik (WP-32a): `bendRange` wird vom Control-Thread gesetzt und
+ * im Audio-Thread (`pl_bend_advance`) gelesen. Dieser Header wird
+ * ausschliesslich aus C11-Uebersetzungseinheiten eingebunden; die Makros
+ * bleiben fuer den Fall ohne <stdatomic.h> verhaltensneutral (plain int).
+ * Relaxed genuegt (kein Ordnungsbedarf gegenueber anderen Feldern). */
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__STDC_NO_ATOMICS__)
+# include <stdatomic.h>
+# define PL_BEND_ATOMIC_INT   _Atomic int
+# define PL_BEND_LOAD_RLX(p)      atomic_load_explicit((p), memory_order_relaxed)
+# define PL_BEND_STORE_RLX(p, v)  atomic_store_explicit((p), (v), memory_order_relaxed)
+#else
+# define PL_BEND_ATOMIC_INT   int
+# define PL_BEND_LOAD_RLX(p)      (*(p))
+# define PL_BEND_STORE_RLX(p, v)  (*(p) = (v))
+#endif
+
 typedef struct {
     double sampleRate;
-    int    bendRange;   /* 0..24 Halbtoene */
+    PL_BEND_ATOMIC_INT bendRange;   /* 0..24 Halbtoene */
     int    target14;    /* Ziel-Bendwert 0..16383 */
     float  curSemis;    /* geglaetteter Halbton-Offset */
     float  coef;        /* 1-Pol-Koeffizient pro Sample */

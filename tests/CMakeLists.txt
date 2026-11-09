@@ -672,6 +672,34 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
+# WP-32c: Race-Nachweis. Treibt pl_instance mit einem echten Audio-Thread
+# (begin_block/process) und einem echten Control-Thread (set_param/service)
+# GLEICHZEITIG. Unter TSan meldet dieser Test die noch ungeschuetzten
+# Schreibzugriffe der Module (WP-32a/32b sind noch offen). Er ist deshalb
+# standardmaessig UEBERSPRUNGEN und laeuft nur mit PL_RACE_STRESS=1 (siehe
+# Dateikopf tests/param_race_test.c). Nach 32a/32b wird der TSan-Schritt in
+# scripts/ci.sh mit PL_RACE_STRESS=1 aktiviert - in DIESEM Schritt bewusst
+# NICHT geaendert.
+#
+# Kein RT-Guard: PL_RT_CHECK=OFF-Kompatibilitaet ist damit automatisch
+# gegeben (der TSan-Build nutzt PL_RT_CHECK=OFF). Das Target haengt weder an
+# den Wrap-Helfern noch an Referenzquellen.
+#
+# Sichtbares SKIP ueber SKIP_REGULAR_EXPRESSION; Exitcode 0. Kein stilles
+# Fehlen. Label core wird ueber die Sammelzuweisung unten gesetzt.
+# ---------------------------------------------------------------------------
+find_package(Threads REQUIRED)
+add_executable(pl_param_race_test param_race_test.c)
+target_link_libraries(pl_param_race_test PRIVATE pl_instance m Threads::Threads)
+target_compile_options(pl_param_race_test PRIVATE -Wall -Wextra)
+
+add_test(NAME param_race
+    COMMAND /bin/sh -c
+        "if [ \"$PL_RACE_STRESS\" != 1 ]; then echo \"SKIP: set PL_RACE_STRESS=1 (nur unter TSan sinnvoll)\"; exit 0; fi; exec \"$1\"" sh
+        "$<TARGET_FILE:pl_param_race_test>")
+set_tests_properties(param_race PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-

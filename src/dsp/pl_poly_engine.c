@@ -18,6 +18,22 @@
 #include <string.h>
 #include <math.h>
 
+/* Klasse-2-Atomik (WP-32a): Parameter, die vom Control-Thread gesetzt und im
+ * Audio-Thread gelesen werden. Relaxed genuegt. Das Mischmodus-Feld wird im
+ * Sample-Loop weiterhin an Ort und Stelle gelesen (kein Block-Snapshot). */
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__STDC_NO_ATOMICS__)
+# include <stdatomic.h>
+# define PL_ATOMIC_INT            _Atomic int
+# define PL_ATOMIC_FLOAT          _Atomic float
+# define PL_ATOMIC_LOAD_RLX(p)    atomic_load_explicit((p), memory_order_relaxed)
+# define PL_ATOMIC_STORE_RLX(p, v) atomic_store_explicit((p), (v), memory_order_relaxed)
+#else
+# define PL_ATOMIC_INT            int
+# define PL_ATOMIC_FLOAT          float
+# define PL_ATOMIC_LOAD_RLX(p)    (*(p))
+# define PL_ATOMIC_STORE_RLX(p, v) (*(p) = (v))
+#endif
+
 /* Limiter-Schwelle -0.3 dBFS (linear). */
 #define PL_LIMIT_DB        ( -0.3f )
 #define PL_SQRT2           ( 1.41421356f )
@@ -43,10 +59,10 @@ struct PL_PolyEngine {
     float  voiceFrame[PL_MAX_CHANNELS][PL_POLY_FRAME_SIZE]; /* Scratch pro Voice */
 
     /* Parameter */
-    int    mixMode;
-    float  dryWet;          /* 0..1 (1 = 100% wet) */
-    float  spread;
-    int    refMode;
+    PL_ATOMIC_INT   mixMode;
+    PL_ATOMIC_FLOAT dryWet;          /* 0..1 (1 = 100% wet) */
+    PL_ATOMIC_FLOAT spread;          /* pro Block in refresh_pans gelesen */
+    PL_ATOMIC_INT   refMode;
     float  a4;
     int    fixedReferenceNote; /* Fixed-Modus: Referenz-Note (Default 69) */
     float  detF0;
@@ -56,7 +72,7 @@ struct PL_PolyEngine {
     int    detOctPend;         /* Bestaetigungszaehler Oktavsprung */
     int    attackSnap;         /* 1 = naechster Block: Faktor sofort setzen */
     float  glideMs;
-    float  pitchOffsetSemis; /* globaler Halbton-Offset (alle Noten) */
+    PL_ATOMIC_FLOAT pitchOffsetSemis; /* globaler Halbton-Offset (alle Noten) */
 
     /* Auto-AGC (300 ms) */
     float  agcGain;
@@ -98,7 +114,7 @@ static float note_factor(const PL_PolyEngine* eng, int note)
     if (note < 0)
         return 1.0f;
 
-    switch (eng->refMode) {
+    switch (PL_ATOMIC_LOAD_RLX(&eng->refMode)) {
         case PL_POLY_REF_SNAP_TO_NOTE: {
             /* Hard-Tune: Ziel-Note exakt treffen (Intonation wird verworfen).
              * Ohne gueltige/plausible f0 wird KEIN Faktor aus dem A4-Bezug
@@ -137,8 +153,11 @@ static float note_factor(const PL_PolyEngine* eng, int note)
     }
 
     /* Globaler Halbton-Offset (pitchSemitones): addiert sich zu jeder Note. */
-    if (isfinite(eng->pitchOffsetSemis) && eng->pitchOffsetSemis != 0.0f)
-        f *= exp2((double)eng->pitchOffsetSemis / 12.0);
+    {
+        float off = PL_ATOMIC_LOAD_RLX(&eng->pitchOffsetSemis);
+        if (isfinite(off) && off != 0.0f)
+            f *= exp2((double)off / 12.0);
+    }
 
     if (!isfinite(f) || f <= 0.0)
         f = 1.0;
@@ -206,7 +225,7 @@ static void refresh_pans(PL_PolyEngine* eng, int nV)
         float pos = 0.0f;
         if (count > 1 && (smax - smin) > 1e-4f)
             pos = 2.0f * (semi[i] - smin) / (smax - smin) - 1.0f; /* -1..1 */
-        pos *= eng->spread;
+        pos *= PL_ATOMIC_LOAD_RLX(&eng->spread);
         pl_voice_pool_set_pan_position(eng->pool, idx[i], pos);
     }
 }
@@ -243,10 +262,10 @@ PL_PolyEngine* pl_poly_engine_create(void)
      * Parametern (WP-26/S5b); PL_POLY_FFT_SIZE/OSAMP sind kein fester Wert. */
     eng->fftSize = PL_POLY_FFT_SIZE;
     eng->osamp = PL_POLY_OSAMP;
-    eng->mixMode = PL_MIX_SUM_1_OVER_N;
-    eng->dryWet = 1.0f;
-    eng->spread = 0.0f;
-    eng->refMode = PL_POLY_REF_FOLLOW_INPUT;
+    PL_ATOMIC_STORE_RLX(&eng->mixMode, PL_MIX_SUM_1_OVER_N);
+    PL_ATOMIC_STORE_RLX(&eng->dryWet, 1.0f);
+    PL_ATOMIC_STORE_RLX(&eng->spread, 0.0f);
+    PL_ATOMIC_STORE_RLX(&eng->refMode, PL_POLY_REF_FOLLOW_INPUT);
     eng->a4 = 440.0f;
     eng->fixedReferenceNote = 69;   /* A4 */
     eng->detF0 = 0.0f;
@@ -256,7 +275,7 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->detOctPend = 0;
     eng->attackSnap = 0;
     eng->glideMs = 80.0f;
-    eng->pitchOffsetSemis = 0.0f;
+    PL_ATOMIC_STORE_RLX(&eng->pitchOffsetSemis, 0.0f);
     eng->agcGain = 1.0f;
     /* Default wie bisher: 100 % Wet. PL_Mix startet intern bei 0 %; der
      * Engine-Default setzt das Ziel (Snap erfolgt beim ersten reset). */
@@ -298,13 +317,13 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
         pl_mix_prepare(eng->mix, eng->sampleRate, nChannels, maxBlock,
                        poly_latency(eng));
     if (eng->mix != NULL)
-        pl_mix_set_dry_wet(eng->mix, eng->dryWet);
+        pl_mix_set_dry_wet(eng->mix, PL_ATOMIC_LOAD_RLX(&eng->dryWet));
 
     /* Engines vorallokieren (Nicht-Audio-Thread). Konfiguration vor dem
        Aufbau an den Pool weiterreichen. */
     pl_voice_pool_set_engine_config(eng->pool, eng->fftSize, eng->osamp);
     pl_voice_pool_prepare(eng->pool, eng->sampleRate, nChannels);
-    pl_voice_pool_set_spread(eng->pool, eng->spread);
+    pl_voice_pool_set_spread(eng->pool, PL_ATOMIC_LOAD_RLX(&eng->spread));
     pl_voice_pool_set_glide_ms(eng->pool, eng->glideMs);
 
     pl_poly_engine_reset(eng);
@@ -347,7 +366,7 @@ void pl_poly_engine_set_mix_mode(PL_PolyEngine* eng, int mode)
         return;
     if (mode < 0) mode = 0;
     if (mode > 2) mode = 2;
-    eng->mixMode = mode;
+    PL_ATOMIC_STORE_RLX(&eng->mixMode, mode);
 }
 
 void pl_poly_engine_set_dry_wet(PL_PolyEngine* eng, float wet01)
@@ -356,7 +375,7 @@ void pl_poly_engine_set_dry_wet(PL_PolyEngine* eng, float wet01)
         return;
     if (wet01 < 0.0f) wet01 = 0.0f;
     if (wet01 > 1.0f) wet01 = 1.0f;
-    eng->dryWet = wet01;
+    PL_ATOMIC_STORE_RLX(&eng->dryWet, wet01);
     /* Zentrale Mischung (WP-26/S5b): die Engine-eigene Mischung entfaellt,
      * PL_Mix uebernimmt Dry/Wet (thread-safe, nur atomares Ziel). */
     if (eng->mix != NULL)
@@ -369,14 +388,14 @@ void pl_poly_engine_set_spread(PL_PolyEngine* eng, float spread01)
         return;
     if (spread01 < 0.0f) spread01 = 0.0f;
     if (spread01 > 1.0f) spread01 = 1.0f;
-    eng->spread = spread01;
+    PL_ATOMIC_STORE_RLX(&eng->spread, spread01);
     pl_voice_pool_set_spread(eng->pool, spread01);
 }
 
 void pl_poly_engine_set_reference(PL_PolyEngine* eng, int refMode)
 {
     if (eng != NULL)
-        eng->refMode = refMode;
+        PL_ATOMIC_STORE_RLX(&eng->refMode, refMode);
 }
 
 void pl_poly_engine_set_a4(PL_PolyEngine* eng, float a4Hz)
@@ -448,7 +467,7 @@ void pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semiton
         semitones = 0.0f;
     if (semitones < -24.0f) semitones = -24.0f;
     if (semitones >  24.0f) semitones =  24.0f;
-    eng->pitchOffsetSemis = semitones;
+    PL_ATOMIC_STORE_RLX(&eng->pitchOffsetSemis, semitones);
 }
 
 int pl_poly_engine_get_latency(const PL_PolyEngine* eng)
@@ -545,7 +564,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
      * Im Fixed-Modus (detektionsunabhaengig) immer aktualisieren. */
     {
         const int detOk = eng->detVoiced
-            || (eng->refMode == PL_POLY_REF_FIXED_A4);
+            || (PL_ATOMIC_LOAD_RLX(&eng->refMode) == PL_POLY_REF_FIXED_A4);
         for (v = 0; v < nV; v++) {
             PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
             if (vo == NULL)
@@ -640,9 +659,9 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 wetSq += wet[ch] * wet[ch];
             if (nCh > 0) wetSq /= (float)nCh;
 
-            if (eng->mixMode == PL_MIX_SUM_1_OVER_N) {
+            if (PL_ATOMIC_LOAD_RLX(&eng->mixMode) == PL_MIX_SUM_1_OVER_N) {
                 norm = 1.0f / gsum;
-            } else if (eng->mixMode == PL_MIX_SUM_1_OVER_SQRT_N) {
+            } else if (PL_ATOMIC_LOAD_RLX(&eng->mixMode) == PL_MIX_SUM_1_OVER_SQRT_N) {
                 norm = 1.0f / sqrtf(gsum);
             } else {
                 /* AUTO_AGC: langsamer Pegelabgleich auf die Eingangs-RMS. */

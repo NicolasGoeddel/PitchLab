@@ -20,6 +20,17 @@
 #include <math.h>
 #include <stdatomic.h>
 
+/* Klasse-2-Atomik (WP-32a): Parameter-Spiegel, die der Control-Thread setzt
+ * und die der Build/Apply-Pfad liest; `enabled` zusaetzlich vom Audio-Thread
+ * (hist_push). Relaxed genuegt. */
+#define PL_POLY_LOAD_RLX(p)       atomic_load_explicit((p), memory_order_relaxed)
+#define PL_POLY_STORE_RLX(p, v)   atomic_store_explicit((p), (v), memory_order_relaxed)
+
+/* WP-32b: atomarer `active`-Engine-Zeiger. Audio-Thread veroeffentlicht mit
+ * Release, alle Leser (inkl. Control-Thread-Setter) laden mit Acquire. */
+#define PL_POLY_ACTIVE_LOAD(s)     atomic_load_explicit(&(s)->active, memory_order_acquire)
+#define PL_POLY_ACTIVE_STORE(s, v) atomic_store_explicit(&(s)->active, (v), memory_order_release)
+
 /* Crossfade-Laenge: 15 ms (Vorgabe ~10-20 ms). */
 #define PL_SWAP_FADE_MS      ( 15.0f )
 
@@ -35,27 +46,32 @@ struct PL_PolySwap {
     int    nChannels;
     int    maxBlock;
     int    prepared;
-    int    enabled;
+    _Atomic int enabled;
 
     /* Konfigurations-Spiegel (Quelle fuer den Aufbau neuer Engines). */
     int    fftSize;         /* zuletzt akzeptierte/gebaute FFT (Message-Thread) */
     int    osamp;           /* zuletzt akzeptiertes/gebautes Oversampling */
     int    targetFft;       /* zuletzt gebaute FFT (Build-Spiegel, intern) */
     int    targetOsamp;     /* zuletzt gebautes Oversampling (Build-Spiegel) */
-    int    maxVoices;
-    int    mixMode;
-    float  dryWet;
-    float  spread;
-    int    refMode;
-    float  a4;
-    int    fixedReferenceNote;
-    float  glideMs;
-    float  pitchOffsetSemis;
-    float  detF0;           /* vom Audio-Thread geschrieben, beim Build gelesen */
-    int    detVoiced;
+    _Atomic int    maxVoices;
+    _Atomic int    mixMode;
+    _Atomic float  dryWet;
+    _Atomic float  spread;
+    _Atomic int    refMode;
+    _Atomic float  a4;
+    _Atomic int    fixedReferenceNote;
+    _Atomic float  glideMs;
+    _Atomic float  pitchOffsetSemis;
+    _Atomic float  detF0;   /* vom Audio-Thread geschrieben, beim Build gelesen */
+    _Atomic int    detVoiced;
 
-    /* Audio-Thread besitzt diese Zeiger. */
-    PL_PolyEngine* active;
+    /* Audio-Thread besitzt diese Zeiger.
+     * WP-32b: `active` ist ein atomarer Zeiger (Release-Store im Audio-Thread,
+     * Acquire-Load ueberall), damit die Veroeffentlichung beim Swap kein
+     * struktureller data race gegen die Control-Thread-Setter/Diagnose ist.
+     * Lebensdauer/GC bleiben unveraendert (fading/priming sind audio-thread-
+     * eigen; das Freigeben macht weiterhin collect_garbage). */
+    _Atomic(PL_PolyEngine*) active;
     PL_PolyEngine* fading;
     int    fadePos;
     int    fadeLen;
@@ -138,16 +154,17 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
 {
     if (e == NULL)
         return;
-    pl_poly_engine_set_max_voices(e, s->maxVoices);
-    pl_poly_engine_set_mix_mode(e, s->mixMode);
-    pl_poly_engine_set_dry_wet(e, s->dryWet);
-    pl_poly_engine_set_spread(e, s->spread);
-    pl_poly_engine_set_reference(e, s->refMode);
-    pl_poly_engine_set_a4(e, s->a4);
-    pl_poly_engine_set_fixed_reference_note(e, s->fixedReferenceNote);
-    pl_poly_engine_set_glide_ms(e, s->glideMs);
-    pl_poly_engine_set_pitch_offset_semitones(e, s->pitchOffsetSemis);
-    pl_poly_engine_set_detected_f0(e, s->detF0, s->detVoiced);
+    pl_poly_engine_set_max_voices(e, PL_POLY_LOAD_RLX(&s->maxVoices));
+    pl_poly_engine_set_mix_mode(e, PL_POLY_LOAD_RLX(&s->mixMode));
+    pl_poly_engine_set_dry_wet(e, PL_POLY_LOAD_RLX(&s->dryWet));
+    pl_poly_engine_set_spread(e, PL_POLY_LOAD_RLX(&s->spread));
+    pl_poly_engine_set_reference(e, PL_POLY_LOAD_RLX(&s->refMode));
+    pl_poly_engine_set_a4(e, PL_POLY_LOAD_RLX(&s->a4));
+    pl_poly_engine_set_fixed_reference_note(e, PL_POLY_LOAD_RLX(&s->fixedReferenceNote));
+    pl_poly_engine_set_glide_ms(e, PL_POLY_LOAD_RLX(&s->glideMs));
+    pl_poly_engine_set_pitch_offset_semitones(e, PL_POLY_LOAD_RLX(&s->pitchOffsetSemis));
+    pl_poly_engine_set_detected_f0(e, PL_POLY_LOAD_RLX(&s->detF0),
+                                   PL_POLY_LOAD_RLX(&s->detVoiced));
 }
 
 /* Neue Engine vollstaendig bauen (Message-Thread, Allokation erlaubt).
@@ -173,10 +190,13 @@ static PL_PolyEngine* build_engine(PL_PolySwap* s, int fft, int osamp)
     pl_poly_engine_prepare(e, s->sampleRate, s->nChannels, s->maxBlock);
     apply_params(s, e);          /* vor dem Noten-Trigger (Faktoren korrekt) */
 
-    for (v = 0; v < s->maxVoices && v < PL_MAX_VOICES; v++) {
-        int note = atomic_load_explicit(&s->voiceNote[v], memory_order_relaxed);
-        if (note >= 0)
-            pl_poly_engine_note_on(e, note, 100);
+    {
+        int maxV = PL_POLY_LOAD_RLX(&s->maxVoices);
+        for (v = 0; v < maxV && v < PL_MAX_VOICES; v++) {
+            int note = atomic_load_explicit(&s->voiceNote[v], memory_order_relaxed);
+            if (note >= 0)
+                pl_poly_engine_note_on(e, note, 100);
+        }
     }
     return e;
 }
@@ -197,7 +217,7 @@ static float hist_get(const PL_PolySwap* s, int ch, int back)
 static void hist_push(PL_PolySwap* s, const float* const* in, int nCh, int n)
 {
     int i, ch;
-    if (!s->enabled || s->hist[0] == NULL)
+    if (!PL_POLY_LOAD_RLX(&s->enabled) || s->hist[0] == NULL)
         return;
     for (i = 0; i < n; i++) {
         for (ch = 0; ch < PL_MAX_CHANNELS; ch++) {
@@ -318,18 +338,19 @@ PL_PolySwap* pl_poly_swap_create(void)
     s->osamp         = PL_POLY_OSAMP;
     s->targetFft     = PL_POLY_FFT_SIZE;
     s->targetOsamp   = PL_POLY_OSAMP;
-    s->maxVoices     = 4;
-    s->mixMode       = PL_MIX_SUM_1_OVER_N;
-    s->dryWet        = 1.0f;
-    s->spread        = 0.35f;
-    s->refMode       = PL_POLY_REF_FOLLOW_INPUT;
-    s->a4            = 440.0f;
-    s->fixedReferenceNote = 69;
-    s->glideMs       = 80.0f;
-    s->pitchOffsetSemis = 0.0f;
-    s->detF0         = 0.0f;
-    s->detVoiced     = 0;
+    PL_POLY_STORE_RLX(&s->maxVoices, 4);
+    PL_POLY_STORE_RLX(&s->mixMode, PL_MIX_SUM_1_OVER_N);
+    PL_POLY_STORE_RLX(&s->dryWet, 1.0f);
+    PL_POLY_STORE_RLX(&s->spread, 0.35f);
+    PL_POLY_STORE_RLX(&s->refMode, PL_POLY_REF_FOLLOW_INPUT);
+    PL_POLY_STORE_RLX(&s->a4, 440.0f);
+    PL_POLY_STORE_RLX(&s->fixedReferenceNote, 69);
+    PL_POLY_STORE_RLX(&s->glideMs, 80.0f);
+    PL_POLY_STORE_RLX(&s->pitchOffsetSemis, 0.0f);
+    PL_POLY_STORE_RLX(&s->detF0, 0.0f);
+    PL_POLY_STORE_RLX(&s->detVoiced, 0);
 
+    atomic_init(&s->active, NULL);
     atomic_init(&s->pending, NULL);
     atomic_init(&s->retired, NULL);
     atomic_init(&s->fadingFlag, 0);
@@ -369,8 +390,11 @@ void pl_poly_swap_destroy(PL_PolySwap** sp)
         return;
     s = *sp;
 
-    if (s->active != NULL)
-        pl_poly_engine_destroy(&s->active);
+    {
+        PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+        if (a != NULL)
+            pl_poly_engine_destroy(&a);
+    }
     if (s->fading != NULL)
         pl_poly_engine_destroy(&s->fading);
     if (s->priming != NULL)
@@ -406,8 +430,8 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
     s->sampleRate = (sampleRate > 0.0) ? sampleRate : 48000.0;
     s->nChannels  = nChannels;
     s->maxBlock   = maxBlock;
-    s->maxVoices  = (maxVoices < 1) ? 1
-                  : (maxVoices > PL_MAX_VOICES) ? PL_MAX_VOICES : maxVoices;
+    PL_POLY_STORE_RLX(&s->maxVoices, (maxVoices < 1) ? 1
+                  : (maxVoices > PL_MAX_VOICES) ? PL_MAX_VOICES : maxVoices);
 
     s->fadeSamples = (int)(PL_SWAP_FADE_MS * 0.001f * (float)s->sampleRate + 0.5f);
     if (s->fadeSamples < 1) s->fadeSamples = 1;
@@ -427,8 +451,11 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
     s->lastPrimeChunk = 0;
 
     /* Alte Instanzen sicher freigeben (prepare = voller Neustart). */
-    if (s->active != NULL)
-        pl_poly_engine_destroy(&s->active);
+    {
+        PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+        if (a != NULL)
+            pl_poly_engine_destroy(&a);
+    }
     if (s->fading != NULL)
         pl_poly_engine_destroy(&s->fading);
     if (s->priming != NULL)
@@ -468,16 +495,22 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
     atomic_store(&s->pendingFft, s->fftSize);
     atomic_store(&s->pendingOsamp, s->osamp);
 
-    s->active = build_engine(s, s->fftSize, s->osamp);
-    s->prepared = (s->active != NULL);
+    {
+        PL_PolyEngine* na = build_engine(s, s->fftSize, s->osamp);
+        PL_POLY_ACTIVE_STORE(s, na);
+        s->prepared = (na != NULL);
+    }
 }
 
 void pl_poly_swap_reset(PL_PolySwap* s)
 {
     if (s == NULL)
         return;
-    if (s->active != NULL)
-        pl_poly_engine_reset(s->active);
+    {
+        PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+        if (a != NULL)
+            pl_poly_engine_reset(a);
+    }
     if (s->fading != NULL)
         pl_poly_engine_reset(s->fading);
     s->fadePos = 0;
@@ -497,9 +530,9 @@ void pl_poly_swap_set_enabled(PL_PolySwap* s, int enabled)
     int on = enabled ? 1 : 0;
     if (s == NULL)
         return;
-    if (s->enabled == on)
+    if (PL_POLY_LOAD_RLX(&s->enabled) == on)
         return;
-    s->enabled = on;
+    PL_POLY_STORE_RLX(&s->enabled, on);
     /* Beim Einschalten wird ein bereits hinterlegter Wunsch vom naechsten
      * Service (collect_garbage) abgearbeitet; hier wird nichts gebaut. */
 }
@@ -513,86 +546,93 @@ void pl_poly_swap_set_max_voices(PL_PolySwap* s, int maxVoices)
     if (s == NULL) return;
     if (maxVoices < 1) maxVoices = 1;
     if (maxVoices > PL_MAX_VOICES) maxVoices = PL_MAX_VOICES;
-    s->maxVoices = maxVoices;
-    if (s->active != NULL) pl_poly_engine_set_max_voices(s->active, maxVoices);
+    PL_POLY_STORE_RLX(&s->maxVoices, maxVoices);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_set_max_voices(a, maxVoices); }
 }
 
 void pl_poly_swap_set_mix_mode(PL_PolySwap* s, int mode)
 {
     if (s == NULL) return;
-    s->mixMode = mode;
-    if (s->active != NULL) pl_poly_engine_set_mix_mode(s->active, mode);
+    PL_POLY_STORE_RLX(&s->mixMode, mode);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_set_mix_mode(a, mode); }
 }
 
 void pl_poly_swap_set_dry_wet(PL_PolySwap* s, float wet01)
 {
     if (s == NULL) return;
-    s->dryWet = wet01;
-    if (s->active != NULL) pl_poly_engine_set_dry_wet(s->active, wet01);
+    PL_POLY_STORE_RLX(&s->dryWet, wet01);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_set_dry_wet(a, wet01); }
 }
 
 void pl_poly_swap_set_spread(PL_PolySwap* s, float spread01)
 {
     if (s == NULL) return;
-    s->spread = spread01;
-    if (s->active != NULL) pl_poly_engine_set_spread(s->active, spread01);
+    PL_POLY_STORE_RLX(&s->spread, spread01);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_set_spread(a, spread01); }
 }
 
 void pl_poly_swap_set_reference(PL_PolySwap* s, int refMode)
 {
     if (s == NULL) return;
-    s->refMode = refMode;
-    if (s->active != NULL) pl_poly_engine_set_reference(s->active, refMode);
+    PL_POLY_STORE_RLX(&s->refMode, refMode);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_set_reference(a, refMode); }
 }
 
 void pl_poly_swap_set_a4(PL_PolySwap* s, float a4Hz)
 {
     if (s == NULL) return;
-    s->a4 = a4Hz;
-    if (s->active != NULL) pl_poly_engine_set_a4(s->active, a4Hz);
+    /* WP-32b: nur den atomaren Spiegel setzen. Die aktive Engine wird am
+     * Blockanfang von pl_poly_swap_process() aus dem Spiegel versorgt
+     * (Audio-Thread besitzt die Engine-Writes -> kein data race). */
+    PL_POLY_STORE_RLX(&s->a4, a4Hz);
 }
 
 void pl_poly_swap_set_fixed_reference_note(PL_PolySwap* s, int note)
 {
-    PL_PolyEngine* pend;
     if (s == NULL) return;
     if (note < 0)   note = 0;
     if (note > 127) note = 127;
-    s->fixedReferenceNote = note;
-    if (s->active != NULL)
-        pl_poly_engine_set_fixed_reference_note(s->active, note);
-    pend = atomic_load_explicit(&s->pending, memory_order_relaxed);
-    if (pend != NULL)
-        pl_poly_engine_set_fixed_reference_note(pend, note);
+    /* WP-32b: nur Spiegel; die aktive Engine folgt am Blockanfang. */
+    PL_POLY_STORE_RLX(&s->fixedReferenceNote, note);
 }
 
 void pl_poly_swap_set_detected_f0(PL_PolySwap* s, float f0, int voiced)
 {
     PL_PolyEngine* pend;
     if (s == NULL) return;
-    s->detF0 = f0;
-    s->detVoiced = voiced ? 1 : 0;
-    if (s->active != NULL)
-        pl_poly_engine_set_detected_f0(s->active, f0, s->detVoiced);
+    PL_POLY_STORE_RLX(&s->detF0, f0);
+    PL_POLY_STORE_RLX(&s->detVoiced, voiced ? 1 : 0);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL)
+          pl_poly_engine_set_detected_f0(a, f0,
+                                         PL_POLY_LOAD_RLX(&s->detVoiced)); }
     /* Wartende Instanz mitziehen (fuer einen knapp folgenden Tausch). */
     pend = atomic_load_explicit(&s->pending, memory_order_relaxed);
     if (pend != NULL)
-        pl_poly_engine_set_detected_f0(pend, f0, s->detVoiced);
+        pl_poly_engine_set_detected_f0(pend, f0,
+                                       PL_POLY_LOAD_RLX(&s->detVoiced));
 }
 
 void pl_poly_swap_set_glide_ms(PL_PolySwap* s, float ms)
 {
     if (s == NULL) return;
-    s->glideMs = ms;
-    if (s->active != NULL) pl_poly_engine_set_glide_ms(s->active, ms);
+    PL_POLY_STORE_RLX(&s->glideMs, ms);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_set_glide_ms(a, ms); }
 }
 
 void pl_poly_swap_set_pitch_offset_semitones(PL_PolySwap* s, float semitones)
 {
     if (s == NULL) return;
-    s->pitchOffsetSemis = semitones;
-    if (s->active != NULL)
-        pl_poly_engine_set_pitch_offset_semitones(s->active, semitones);
+    PL_POLY_STORE_RLX(&s->pitchOffsetSemis, semitones);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL)
+          pl_poly_engine_set_pitch_offset_semitones(a, semitones); }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -604,8 +644,11 @@ void pl_poly_swap_note_on(PL_PolySwap* s, int note, int velocity)
     int v;
     if (s == NULL)
         return;
-    v = (s->active != NULL)
-        ? pl_poly_engine_note_on(s->active, note, velocity) : -1;
+    {
+        PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+        v = (a != NULL)
+            ? pl_poly_engine_note_on(a, note, velocity) : -1;
+    }
     if (v >= 0 && v < PL_MAX_VOICES)
         atomic_store_explicit(&s->voiceNote[v], note, memory_order_relaxed);
 }
@@ -615,8 +658,8 @@ void pl_poly_swap_note_off(PL_PolySwap* s, int note)
     int v;
     if (s == NULL)
         return;
-    if (s->active != NULL)
-        pl_poly_engine_note_off(s->active, note);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_note_off(a, note); }
     for (v = 0; v < PL_MAX_VOICES; v++) {
         if (atomic_load_explicit(&s->voiceNote[v], memory_order_relaxed) == note)
             atomic_store_explicit(&s->voiceNote[v], -1, memory_order_relaxed);
@@ -628,8 +671,8 @@ void pl_poly_swap_all_notes_off(PL_PolySwap* s)
     int v;
     if (s == NULL)
         return;
-    if (s->active != NULL)
-        pl_poly_engine_all_notes_off(s->active);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_all_notes_off(a); }
     for (v = 0; v < PL_MAX_VOICES; v++)
         atomic_store_explicit(&s->voiceNote[v], -1, memory_order_relaxed);
 }
@@ -638,8 +681,8 @@ void pl_poly_swap_snap_factors(PL_PolySwap* s)
 {
     if (s == NULL)
         return;
-    if (s->active != NULL)
-        pl_poly_engine_snap_factors(s->active);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_snap_factors(a); }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -762,7 +805,7 @@ static void run_build_service(PL_PolySwap* s)
         int fft, os;
         PL_PolyEngine* ne;
 
-        if (!s->prepared || !s->enabled)
+        if (!s->prepared || !PL_POLY_LOAD_RLX(&s->enabled))
             return;
         if (atomic_load(&s->fadingFlag))
             return;
@@ -829,13 +872,28 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
 {
     int pos, ch;
 
-    if (s == NULL || !s->prepared || s->active == NULL || nSamples <= 0)
+    if (s == NULL || !s->prepared || PL_POLY_ACTIVE_LOAD(s) == NULL
+        || nSamples <= 0)
         return;
 
     if (nCh < 1) nCh = 1;
     if (nCh > PL_MAX_CHANNELS) nCh = PL_MAX_CHANNELS;
 
     s->lastPrimeChunk = 0;
+
+    /* WP-32b: blockgranulare Anwendung der Parameter, deren Engine-Felder
+     * nicht atomar sind (a4, fixedReferenceNote). Der Control-Thread schreibt
+     * nur die atomaren Spiegel; hier (Audio-Thread) werden sie genau einmal
+     * pro Block auf die aktive Engine angewandt -> kein data race, Wirkung
+     * spaetestens im naechsten Block. */
+    {
+        PL_PolyEngine* act = PL_POLY_ACTIVE_LOAD(s);
+        if (act != NULL) {
+            pl_poly_engine_set_a4(act, PL_POLY_LOAD_RLX(&s->a4));
+            pl_poly_engine_set_fixed_reference_note(
+                act, PL_POLY_LOAD_RLX(&s->fixedReferenceNote));
+        }
+    }
 
     /* (1) Priming/Aktivierung nur, wenn kein Fade laeuft.
      *     - Priming wird ueber mehrere Callbacks verteilt (max. maxBlock
@@ -868,11 +926,12 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
                                       memory_order_release);
                 atomic_store_explicit(&s->activeOsamp, s->primingOsamp,
                                       memory_order_release);
-                s->fading  = s->active;
+                s->fading  = PL_POLY_ACTIVE_LOAD(s);
                 s->fadeLen = s->fadeSamples;
                 s->fadePos = 0;
                 atomic_store_explicit(&s->fadingFlag, 1, memory_order_release);
-                s->active  = s->priming;
+                /* WP-32b: neue Engine mit Release veroeffentlichen. */
+                PL_POLY_ACTIVE_STORE(s, s->priming);
                 s->priming = NULL;
             }
         }
@@ -883,7 +942,8 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
 
     /* (3) Verarbeitung. */
     if (s->fading == NULL) {
-        pl_poly_engine_process(s->active, in, out, nCh, nSamples);
+        PL_PolyEngine* act = PL_POLY_ACTIVE_LOAD(s);
+        pl_poly_engine_process(act, in, out, nCh, nSamples);
         return;
     }
 
@@ -905,7 +965,10 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
         }
         /* Beide Engines verarbeiten das Segment (in-place-sicher, da in die
            Scratch-Puffer geschrieben wird und `in` noch roh ist). */
-        pl_poly_engine_process(s->active, inSeg, aOut, nCh, n);
+        {
+            PL_PolyEngine* act = PL_POLY_ACTIVE_LOAD(s);
+            pl_poly_engine_process(act, inSeg, aOut, nCh, n);
+        }
         pl_poly_engine_process(s->fading, inSeg, bOut, nCh, n);
 
         for (i = 0; i < n; i++) {
@@ -937,7 +1000,11 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
                     remIn[ch]  = (in[ch] != NULL) ? in[ch] + pos : NULL;
                     remOut[ch] = (out[ch] != NULL) ? out[ch] + pos : NULL;
                 }
-                pl_poly_engine_process(s->active, remIn, remOut, nCh, nSamples - pos);
+                {
+                    PL_PolyEngine* act = PL_POLY_ACTIVE_LOAD(s);
+                    pl_poly_engine_process(act, remIn, remOut, nCh,
+                                           nSamples - pos);
+                }
             }
             return;
         }
@@ -950,24 +1017,36 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
 
 int pl_poly_swap_active_voices(const PL_PolySwap* s)
 {
-    return (s != NULL && s->active != NULL)
-        ? pl_poly_engine_active_voices(s->active) : 0;
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return 0;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    return (a != NULL) ? pl_poly_engine_active_voices(a) : 0;
 }
 
 int pl_poly_swap_voice_note(const PL_PolySwap* s, int v)
 {
-    return (s != NULL && s->active != NULL)
-        ? pl_poly_engine_voice_note(s->active, v) : -1;
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return -1;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    return (a != NULL) ? pl_poly_engine_voice_note(a, v) : -1;
 }
 
 int pl_poly_swap_voice_state(const PL_PolySwap* s, int v)
 {
-    return (s != NULL && s->active != NULL)
-        ? pl_poly_engine_voice_state(s->active, v) : PL_VOICE_IDLE;
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return PL_VOICE_IDLE;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    return (a != NULL) ? pl_poly_engine_voice_state(a, v) : PL_VOICE_IDLE;
 }
 
 float pl_poly_swap_last_wet_rms(const PL_PolySwap* s)
 {
-    return (s != NULL && s->active != NULL)
-        ? pl_poly_engine_last_wet_rms(s->active) : 0.0f;
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return 0.0f;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    return (a != NULL) ? pl_poly_engine_last_wet_rms(a) : 0.0f;
 }

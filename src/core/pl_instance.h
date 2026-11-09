@@ -42,6 +42,18 @@
  * Blockwerte gelten fuer den naechsten process(). Bei Konflikt gilt der
  * Blockwert fuer blocklokale Entscheidungen (Modus-Dispatch, Gate,
  * Dry/Wet-Anwendung), der Modulzustand fuer eng gekoppelte Engine-Parameter.
+ *
+ * WP-32b (Option B, blockgranulare Resolver-Konfiguration):
+ *   Die FaktorResolver-Konfiguration (pitchSource, pitchReference, a4,
+ *   fixedReferenceNote, freeFactor) wird im Audio-Thread GENAU EINMAL pro
+ *   Block aus dem Block-Snapshot aufgeloest
+ *   (pl_factor_resolver_resolve_block). Eine Parameteraenderung an diesen
+ *   Werten wirkt daher spaetestens im NAECHSTEN Block (5,3 ms bei 256
+ *   Samples @ 48 kHz), nicht mehr mitten im laufenden Block. Das ist die
+ *   bewusste, dokumentierte Semantik von WP-32b.
+ *   Noten (Note-On/Off, Bend, Sustain), die Pitch-Detection und der
+ *   Referenz-Tracker bleiben davon unberuehrt und laufen sample-genau im
+ *   Audio-Thread. Kein Seqlock, kein Mutex im Rechenpfad.
  */
 #ifndef PL_INSTANCE_H_INCLUDED
 #define PL_INSTANCE_H_INCLUDED

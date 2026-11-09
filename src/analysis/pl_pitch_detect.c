@@ -22,6 +22,21 @@
 #include <string.h>
 #include <math.h>
 
+/* Klasse-2-Atomik (WP-32a): Konfigurationsfelder, die vom Control-Thread
+ * gesetzt und im Audio-Thread gelesen werden. Relaxed genuegt (nur ein
+ * einzelner skalarer Wert je Zugriff; kein Ordnungsbedarf gegenueber anderen
+ * Feldern). Fallback ohne <stdatomic.h> bleibt verhaltensneutral. */
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__STDC_NO_ATOMICS__)
+# include <stdatomic.h>
+# define PL_ATOMIC_FLOAT           _Atomic float
+# define PL_ATOMIC_LOAD_RLX(p)     atomic_load_explicit((p), memory_order_relaxed)
+# define PL_ATOMIC_STORE_RLX(p, v) atomic_store_explicit((p), (v), memory_order_relaxed)
+#else
+# define PL_ATOMIC_FLOAT           float
+# define PL_ATOMIC_LOAD_RLX(p)     (*(p))
+# define PL_ATOMIC_STORE_RLX(p, v) (*(p) = (v))
+#endif
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -44,9 +59,9 @@ struct PL_PitchDetector {
     double fs;
     int    decim;          /* Dezimationsfaktor D */
     double fsDec;          /* fs / D */
-    float  a4;
-    float  gate;           /* Konfidenz-Gate */
-    float  threshold;      /* CMNDF-Schwelle */
+    PL_ATOMIC_FLOAT a4;
+    PL_ATOMIC_FLOAT gate;           /* Konfidenz-Gate */
+    PL_ATOMIC_FLOAT threshold;      /* CMNDF-Schwelle */
     float  rmsGate;
 
     /* Geometrie */
@@ -180,9 +195,9 @@ PL_PitchDetector* pl_pitch_detect_create(void)
     d->fs        = 48000.0;
     d->decim     = 4;
     d->fsDec     = 12000.0;
-    d->a4        = 440.0f;
-    d->gate      = 0.7f;
-    d->threshold = 0.15f;
+    PL_ATOMIC_STORE_RLX(&d->a4, 440.0f);
+    PL_ATOMIC_STORE_RLX(&d->gate, 0.7f);
+    PL_ATOMIC_STORE_RLX(&d->threshold, 0.15f);
     d->rmsGate   = 0.0005f;   /* ~ -66 dBFS */
     d->win       = PL_ANALYSIS_WIN;
     d->winLong   = PL_ANALYSIS_WIN_LONG;
@@ -311,7 +326,7 @@ void pl_pitch_detect_setA4(PL_PitchDetector* d, float a4Hz)
         return;
     if (!isfinite(a4Hz) || a4Hz < 300.0f || a4Hz > 600.0f)
         a4Hz = 440.0f;
-    d->a4 = a4Hz;
+    PL_ATOMIC_STORE_RLX(&d->a4, a4Hz);
 }
 
 void pl_pitch_detect_setConfidenceGate(PL_PitchDetector* d, float gate)
@@ -320,7 +335,7 @@ void pl_pitch_detect_setConfidenceGate(PL_PitchDetector* d, float gate)
         return;
     if (!isfinite(gate))
         gate = 0.7f;
-    d->gate = gate < 0.0f ? 0.0f : (gate > 1.0f ? 1.0f : gate);
+    PL_ATOMIC_STORE_RLX(&d->gate, gate < 0.0f ? 0.0f : (gate > 1.0f ? 1.0f : gate));
 }
 
 void pl_pitch_detect_setThreshold(PL_PitchDetector* d, float threshold)
@@ -329,7 +344,8 @@ void pl_pitch_detect_setThreshold(PL_PitchDetector* d, float threshold)
         return;
     if (!isfinite(threshold))
         threshold = 0.15f;
-    d->threshold = threshold < 0.01f ? 0.01f : (threshold > 1.0f ? 1.0f : threshold);
+    PL_ATOMIC_STORE_RLX(&d->threshold,
+                        threshold < 0.01f ? 0.01f : (threshold > 1.0f ? 1.0f : threshold));
 }
 
 void pl_pitch_detect_setRmsGate(PL_PitchDetector* d, float rmsGate)
@@ -385,7 +401,7 @@ static void pl_analyse_window(PL_PitchDetector* d,
 
     /* Erster lokales Minimum unterhalb der Schwelle suchen. */
     tau = tauMin;
-    while (tau <= tauMax && d->cmndf[tau] >= (double)d->threshold)
+    while (tau <= tauMax && d->cmndf[tau] >= (double)PL_ATOMIC_LOAD_RLX(&d->threshold))
         tau++;
 
     if (tau > tauMax) {
@@ -467,7 +483,7 @@ static void pl_analyse_frame(PL_PitchDetector* d)
     ws = d->work + (d->bufLen - sLen);
     pl_analyse_window(d, ws, d->win, d->tauMin, d->tauMax, &f0S, &cS, &rS);
 
-    shortOK = (cS >= (double)d->gate)
+    shortOK = (cS >= (double)PL_ATOMIC_LOAD_RLX(&d->gate))
            && (rS >= (double)d->rmsGate)
            && isfinite(f0S)
            && (f0S >= PL_F_SHORT_MIN_HZ * 0.9)
@@ -481,7 +497,7 @@ static void pl_analyse_frame(PL_PitchDetector* d)
     }
 
     longOK = haveLong
-          && (cL >= (double)d->gate)
+          && (cL >= (double)PL_ATOMIC_LOAD_RLX(&d->gate))
           && (rL >= (double)d->rmsGate)
           && isfinite(f0L)
           && (f0L >= PL_F_MIN_HZ * 0.9)
@@ -591,7 +607,8 @@ static void pl_analyse_frame(PL_PitchDetector* d)
 
         /* MIDI-Note + Cent-Offset aus der geglaetteten f0. */
         {
-            double midiF = 69.0 + 12.0 * pl_log2((double)d->last.f0 / (double)d->a4);
+            double midiF = 69.0 + 12.0 * pl_log2((double)d->last.f0
+                                                 / (double)PL_ATOMIC_LOAD_RLX(&d->a4));
             int note = (int)floor(midiF + 0.5);
             if (note >= 0 && note <= 127) {
                 d->last.midiNote = note;

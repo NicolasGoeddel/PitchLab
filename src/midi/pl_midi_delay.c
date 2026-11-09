@@ -25,10 +25,14 @@
 # define PL_ATOMIC_INT _Atomic int
 # define PL_ATOMIC_LOAD(p)      atomic_load(p)
 # define PL_ATOMIC_STORE(p, v)  atomic_store((p), (v))
+# define PL_ATOMIC_LOAD_RLX(p)     atomic_load_explicit((p), memory_order_relaxed)
+# define PL_ATOMIC_STORE_RLX(p, v) atomic_store_explicit((p), (v), memory_order_relaxed)
 #else
 # define PL_ATOMIC_INT int
 # define PL_ATOMIC_LOAD(p)      (*(p))
 # define PL_ATOMIC_STORE(p, v)  (*(p) = (v))
+# define PL_ATOMIC_LOAD_RLX(p)     (*(p))
+# define PL_ATOMIC_STORE_RLX(p, v) (*(p) = (v))
 #endif
 
 typedef struct {
@@ -41,7 +45,7 @@ struct PL_MidiDelay {
     int cap;
     int head;
     int count;
-    int delayCurrent;
+    PL_ATOMIC_INT delayCurrent;
     PL_ATOMIC_INT pendingDelay;
     PL_ATOMIC_INT delaySet;
     PL_DelayEntry* entries;
@@ -67,7 +71,7 @@ PL_MidiDelay* pl_midi_delay_create(int capacity)
     md->cap = capacity;
     md->head = 0;
     md->count = 0;
-    md->delayCurrent = 0;
+    PL_ATOMIC_STORE_RLX(&md->delayCurrent, 0);
     PL_ATOMIC_STORE(&md->pendingDelay, 0);
     PL_ATOMIC_STORE(&md->delaySet, 0);
     return md;
@@ -126,7 +130,7 @@ void pl_midi_delay_set_delay(PL_MidiDelay* md, int delaySamples)
 
 int pl_midi_delay_get_delay(const PL_MidiDelay* md)
 {
-    return (md == NULL) ? 0 : md->delayCurrent;
+    return (md == NULL) ? 0 : PL_ATOMIC_LOAD_RLX(&md->delayCurrent);
 }
 
 /* Latenzaenderung anwenden: alle ausstehenden Zielzeitpunkte neu berechnen.
@@ -150,7 +154,7 @@ static void pl_midi_delay_apply_pending(PL_MidiDelay* md)
         int idx = (md->head + k) % md->cap;
         md->entries[idx].deliverSample = md->entries[idx].emitSample + (long long)delay;
     }
-    md->delayCurrent = delay;
+    PL_ATOMIC_STORE_RLX(&md->delayCurrent, delay);
     PL_ATOMIC_STORE(&md->delaySet, 0);
 }
 
@@ -212,7 +216,8 @@ int pl_midi_delay_push(PL_MidiDelay* md,
 
     idx = (md->head + md->count) % md->cap;
     md->entries[idx].emitSample = emitSample;
-    md->entries[idx].deliverSample = emitSample + (long long)md->delayCurrent;
+    md->entries[idx].deliverSample = emitSample
+                                   + (long long)PL_ATOMIC_LOAD_RLX(&md->delayCurrent);
     md->entries[idx].ev = *ev;
     md->count++;
     return 1;

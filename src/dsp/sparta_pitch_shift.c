@@ -41,6 +41,23 @@
 
 #include "sparta_pitch_shift.h"
 
+/* WP-32b: Die Glaettungs-Zeitkonstante wird vom Control-Thread nur noch als
+ * ATOMARER Wunsch hinterlegt und vom Audio-Thread am Blockanfang uebernommen
+ * (blockgranular). So teilen sich beide Threads kein `double` mehr.
+ * `smoothingTauSec` selbst ist danach audio-thread-eigen. */
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__STDC_NO_ATOMICS__)
+# include <stdatomic.h>
+# define PL_SPARTA_ATOMIC_DOUBLE   _Atomic double
+# define PL_SPARTA_ATOMIC_INIT(p,v) atomic_init((p), (v))
+# define PL_SPARTA_LOAD_D(p)        atomic_load_explicit((p), memory_order_relaxed)
+# define PL_SPARTA_STORE_D(p,v)     atomic_store_explicit((p), (v), memory_order_relaxed)
+#else
+# define PL_SPARTA_ATOMIC_DOUBLE   double
+# define PL_SPARTA_ATOMIC_INIT(p,v) (*(p) = (v))
+# define PL_SPARTA_LOAD_D(p)        (*(p))
+# define PL_SPARTA_STORE_D(p,v)     (*(p) = (v))
+#endif
+
 /**
  * Main structure for the (plugin-lokalen) SMB pitch shifter
  */
@@ -57,7 +74,8 @@ typedef struct _sparta_pitchShift_data
     double factorPrevFrame;     /* Faktor des vorherigen Analyse-Frames */
     double frameFStart;         /* Faktor am Frame-Anfang (Bin 0) */
     double frameFEnd;           /* Faktor am Frame-Ende (Bin N/2) */
-    double smoothingTauSec;     /* Zeitkonstante; <= 0: kein Smoothing */
+    double smoothingTauSec;     /* Zeitkonstante; <= 0: kein Smoothing (Audio-Thread) */
+    PL_SPARTA_ATOMIC_DOUBLE smoothingTauPending; /* Wunsch (Control-Thread), am Blockanfang uebernommen */
     int binAxisInterp;          /* 1: Faktor linear ueber die Bin-Achse */
 
     /* internals */
@@ -112,6 +130,8 @@ void sparta_pitchShift_create
     h->frameFStart = 1.0;
     h->frameFEnd = 1.0;
     h->smoothingTauSec = SPARTA_PITCH_SHIFT_DEFAULT_TAU_SEC;
+    PL_SPARTA_ATOMIC_INIT(&h->smoothingTauPending,
+                          SPARTA_PITCH_SHIFT_DEFAULT_TAU_SEC);
     h->binAxisInterp = 1;
     h->outputGain = 1.0f;
 
@@ -198,6 +218,11 @@ void sparta_pitchShift_apply
     float freqPerBin, expct;
     int ch, i, k, fftFrameSize2;
     double fStart, fEnd;
+
+    /* WP-32b: blockgranulare Anwendung der Glaettungs-Zeitkonstante. Der
+     * Control-Thread schreibt nur `smoothingTauPending`; hier (Audio-Thread)
+     * wird der Wunsch genau einmal pro Block uebernommen. Wirkung <= 1 Block. */
+    h->smoothingTauSec = PL_SPARTA_LOAD_D(&h->smoothingTauPending);
 
     /* set up some handy variables */
     fftFrameSize2 = h->fftFrameSize / 2;
@@ -415,7 +440,10 @@ void sparta_pitchShift_setSmoothingTimeSec(void* hSmb, double tauSec)
 {
     sparta_pitchShift_data *h = (sparta_pitchShift_data*)(hSmb);
     if (h != NULL)
-        h->smoothingTauSec = (tauSec > 0.0) ? tauSec : 0.0;
+        /* WP-32b: nur den Wunsch atomar hinterlegen; die Anwendung erfolgt
+         * im Audio-Thread am Blockanfang (kein geteiltes `double`). */
+        PL_SPARTA_STORE_D(&h->smoothingTauPending,
+                          (tauSec > 0.0) ? tauSec : 0.0);
 }
 
 void sparta_pitchShift_setBinAxisInterpolation(void* hSmb, int enable)

@@ -15,10 +15,25 @@
 #include <string.h>
 #include <math.h>
 
+/* Klasse-2-Atomik (WP-32a): `maxVoices` wird vom Control-Thread gesetzt und
+ * im Audio-Thread als Schleifengrenze gelesen. Relaxed genuegt. Jede
+ * Audio-Funktion laedt den Wert EINMAL in eine lokale Kopie (konsistente
+ * Grenzen innerhalb der Funktion, Wirkzeitpunkt unveraendert). */
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__STDC_NO_ATOMICS__)
+# include <stdatomic.h>
+# define PL_ATOMIC_INT            _Atomic int
+# define PL_ATOMIC_LOAD_RLX(p)    atomic_load_explicit((p), memory_order_relaxed)
+# define PL_ATOMIC_STORE_RLX(p, v) atomic_store_explicit((p), (v), memory_order_relaxed)
+#else
+# define PL_ATOMIC_INT            int
+# define PL_ATOMIC_LOAD_RLX(p)    (*(p))
+# define PL_ATOMIC_STORE_RLX(p, v) (*(p) = (v))
+#endif
+
 struct PL_VoicePool {
     double sampleRate;
     int    nChannels;
-    int    maxVoices;              /* 1..PL_MAX_VOICES (Anzahl klingender Noten) */
+    PL_ATOMIC_INT maxVoices;       /* 1..PL_MAX_VOICES (Anzahl klingender Noten) */
     int    fftSize;                /* Engine-FFT der Stimmen (Default 4096) */
     int    osamp;                  /* Engine-Oversampling (Default 4) */
     float  glideMs;
@@ -91,7 +106,7 @@ PL_VoicePool* pl_voice_pool_create(void)
 
     pool->sampleRate = 48000.0;
     pool->nChannels  = 1;
-    pool->maxVoices  = 4;
+    PL_ATOMIC_STORE_RLX(&pool->maxVoices, 4);
     pool->fftSize    = PL_POLY_FFT_SIZE;
     pool->osamp      = PL_POLY_OSAMP;
     pool->glideMs    = 80.0f;
@@ -217,14 +232,14 @@ void pl_voice_pool_set_max_voices(PL_VoicePool* pool, int maxVoices)
         return;
     if (maxVoices < 1) maxVoices = 1;
     if (maxVoices > PL_MAX_VOICES) maxVoices = PL_MAX_VOICES;
-    pool->maxVoices = maxVoices;
+    PL_ATOMIC_STORE_RLX(&pool->maxVoices, maxVoices);
     /* Pan-Positionen werden nach Tonhoehe in der Poly-Engine berechnet;
        hier ist kein Neuverteilen noetig. */
 }
 
 int pl_voice_pool_get_max_voices(const PL_VoicePool* pool)
 {
-    return (pool != NULL) ? pool->maxVoices : 1;
+    return (pool != NULL) ? PL_ATOMIC_LOAD_RLX(&pool->maxVoices) : 1;
 }
 
 void pl_voice_pool_set_glide_ms(PL_VoicePool* pool, float ms)
@@ -280,12 +295,14 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
     int v, freeV = -1, stealV = -1;
     unsigned long long bestOrder = 0;
     float bestGain = 0.0f;
+    int maxV;
 
     if (pool == NULL)
         return -1;
+    maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
 
     /* (a) gleiche Note bereits vorhanden -> wiederverwenden (kein Reset). */
-    for (v = 0; v < pool->maxVoices; v++) {
+    for (v = 0; v < maxV; v++) {
         PL_Voice* vo = &pool->voices[v];
         if ((vo->state == PL_VOICE_ACTIVE && vo->note == note)
             || (vo->state == PL_VOICE_STEALING && vo->pendingNote == note)) {
@@ -299,7 +316,7 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
     }
 
     /* (b) freie Stimme (erste, FIFO-Reihenfolge). */
-    for (v = 0; v < pool->maxVoices; v++) {
+    for (v = 0; v < maxV; v++) {
         if (pool->voices[v].state == PL_VOICE_IDLE) {
             freeV = v;
             break;
@@ -327,7 +344,7 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
     }
 
     /* (c) keine freie Stimme: quietest-first, bei Gleichstand oldest-first. */
-    for (v = 0; v < pool->maxVoices; v++) {
+    for (v = 0; v < maxV; v++) {
         PL_Voice* vo = &pool->voices[v];
         if (stealV < 0
             || vo->gain < bestGain - 1e-6f
@@ -354,9 +371,11 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
 void pl_voice_pool_note_off(PL_VoicePool* pool, int note)
 {
     int v;
+    int maxV;
     if (pool == NULL)
         return;
-    for (v = 0; v < pool->maxVoices; v++) {
+    maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
+    for (v = 0; v < maxV; v++) {
         PL_Voice* vo = &pool->voices[v];
         if (vo->state == PL_VOICE_ACTIVE && vo->note == note) {
             vo->state = PL_VOICE_RELEASING;
@@ -373,9 +392,11 @@ void pl_voice_pool_note_off(PL_VoicePool* pool, int note)
 void pl_voice_pool_all_off(PL_VoicePool* pool)
 {
     int v;
+    int maxV;
     if (pool == NULL)
         return;
-    for (v = 0; v < pool->maxVoices; v++) {
+    maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
+    for (v = 0; v < maxV; v++) {
         PL_Voice* vo = &pool->voices[v];
         vo->pendingNote = -1;
         if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_STEALING)
@@ -385,7 +406,11 @@ void pl_voice_pool_all_off(PL_VoicePool* pool)
 
 void pl_voice_pool_set_voice_factor(PL_VoicePool* pool, int voice, float factor)
 {
-    if (pool == NULL || voice < 0 || voice >= pool->maxVoices)
+    int maxV;
+    if (pool == NULL)
+        return;
+    maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
+    if (voice < 0 || voice >= maxV)
         return;
     {
         PL_Voice* vo = &pool->voices[voice];
@@ -399,7 +424,11 @@ void pl_voice_pool_set_voice_factor(PL_VoicePool* pool, int voice, float factor)
 void pl_voice_pool_snap_voice_factor(PL_VoicePool* pool, int voice, float factor)
 {
     PL_Voice* vo;
-    if (pool == NULL || voice < 0 || voice >= pool->maxVoices)
+    int maxV;
+    if (pool == NULL)
+        return;
+    maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
+    if (voice < 0 || voice >= maxV)
         return;
     vo = &pool->voices[voice];
     if (vo->state == PL_VOICE_STEALING) {
@@ -422,8 +451,10 @@ void pl_voice_pool_snap_voice_factor(PL_VoicePool* pool, int voice, float factor
 void pl_voice_pool_tick(PL_VoicePool* pool)
 {
     int v, ch;
+    int maxV;
     if (pool == NULL)
         return;
+    maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
 
     /* Pan-Positionen per 1-Pol (~100 ms) glaetten -> kein Springen der anderen
        Stimmen, wenn eine Stimme hinzukommt oder wegfaellt. */
@@ -439,7 +470,7 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
         }
     }
 
-    for (v = 0; v < pool->maxVoices; v++) {
+    for (v = 0; v < maxV; v++) {
         PL_Voice* vo = &pool->voices[v];
         switch (vo->state) {
             case PL_VOICE_ACTIVE:
@@ -518,10 +549,12 @@ float pl_voice_pool_voice_sample(PL_VoicePool* pool, int voice, int ch, float ra
 float pl_voice_pool_gain_sum(const PL_VoicePool* pool)
 {
     int v;
+    int maxV;
     float s = 0.0f;
     if (pool == NULL)
         return 1.0f;
-    for (v = 0; v < pool->maxVoices; v++)
+    maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
+    for (v = 0; v < maxV; v++)
         s += pool->voices[v].gain;   /* Summe der klingenden Noten */
     return (s > 1.0f) ? s : 1.0f;
 }
@@ -529,9 +562,11 @@ float pl_voice_pool_gain_sum(const PL_VoicePool* pool)
 int pl_voice_pool_active_count(const PL_VoicePool* pool)
 {
     int v, c = 0;
+    int maxV;
     if (pool == NULL)
         return 0;
-    for (v = 0; v < pool->maxVoices; v++)
+    maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
+    for (v = 0; v < maxV; v++)
         if (pool->voices[v].state != PL_VOICE_IDLE)
             c++;
     return c;
@@ -546,5 +581,5 @@ PL_Voice* pl_voice_pool_get_voice(PL_VoicePool* pool, int voice)
 
 int pl_voice_pool_get_nvoice(const PL_VoicePool* pool)
 {
-    return (pool != NULL) ? pool->maxVoices : 0;
+    return (pool != NULL) ? PL_ATOMIC_LOAD_RLX(&pool->maxVoices) : 0;
 }
