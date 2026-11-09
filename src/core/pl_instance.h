@@ -93,6 +93,7 @@
 #include "pl_params.h"
 #include "pl_midi_out.h"
 #include "pl_factor_resolver.h"
+#include "pl_factor_source.h"
 #include "pl_voice_pool.h"
 
 #ifdef __cplusplus
@@ -117,11 +118,14 @@ typedef struct {
     PL_MidiEvent event;
 } PL_MidiOutEvent;
 
-/* Analyse-Ergebnis eines Blocks (WP-30.1 noch nicht als Lesepfad genutzt). */
-typedef struct {
-    float f0, f0Fast, confidence, rms, cents;
-    int voiced, midiNote, produced, framePos;
-} PL_AnalysisFrame;
+/* Analyse-Ergebnis eines Blocks.
+ *
+ * WP-40: PL_AnalysisFrame ist jetzt der EINZIGE Transport zwischen Analyse,
+ * Referenz-Tracking und Faktorlogik. Die Definition (inkl. der WP-40-
+ * Transportfelder refFactor/refEverValid/playedNote/reference/a4/
+ * fixedReferenceNote/blockIndex) liegt in pl_factor_source.h; hier wird sie
+ * ueber den Include bereitgestellt. Der frueher verstreute Member-Zustand
+ * (lastDetF0/lastDetVoiced) ist entfallen. */
 
 /* UI-Zustand (atomar aus den internen Atomics gefuellt). */
 typedef struct {

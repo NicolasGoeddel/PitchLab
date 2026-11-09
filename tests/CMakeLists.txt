@@ -588,6 +588,19 @@ pl_add_rt_guard(pl_instance_test)
 add_test(NAME instance COMMAND pl_instance_test)
 
 # ---------------------------------------------------------------------------
+# WP-40: Faktor-Quellen als steckbare Rollen. Jede Quelle isoliert gegen feste
+# PL_AnalysisFrame-Werte, Test-Double `const`, valid==0-Vertrag, Hashes der
+# deterministischen mono_seven-Szene (Stand vor dem Umbau aus
+# baseline/instance_render.txt) und RT-Guard ueber process. ctest `factor_source`
+# (Label core).
+# ---------------------------------------------------------------------------
+add_executable(pl_factor_source_test factor_source_test.c)
+target_link_libraries(pl_factor_source_test PRIVATE pl_instance pl_midi m)
+target_compile_options(pl_factor_source_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_factor_source_test)
+add_test(NAME factor_source COMMAND pl_factor_source_test)
+
+# ---------------------------------------------------------------------------
 # WP-33: Reconfig-Anforderungen (request_*), service() als EINZIGE
 # Ausfuehrungsstelle und Latenz-Hoheit aus der aktiven Konfiguration.
 # R1 Sturm, R2 ein Umbau je Service, R3 kein Umbau im Audio-Thread (RT-Guard),

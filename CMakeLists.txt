@@ -136,6 +136,7 @@ add_library(pl_midi STATIC
     src/midi/pl_midi_out.c
     src/midi/pl_midi_delay.c
     src/midi/pl_factor_resolver.c
+    src/midi/pl_factor_source.c
     src/midi/pl_bend.c
 )
 
@@ -150,6 +151,7 @@ set_source_files_properties(
     src/midi/pl_midi_out.c
     src/midi/pl_midi_delay.c
     src/midi/pl_factor_resolver.c
+    src/midi/pl_factor_source.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
 )
 

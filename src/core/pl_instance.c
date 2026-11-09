@@ -74,8 +74,20 @@ struct PL_Instance {
     PL_PolySwap*      polySwap;
     int               polyChannels;
     int               polyPrepared;
-    float             lastDetF0;
-    int               lastDetVoiced;
+
+    /* WP-40: expliziter Analyse-Transport je Block. Ersetzt die frueheren
+     * Einzelfelder lastDetF0/lastDetVoiced und ist der einzige Kanal, aus dem
+     * die Faktor-Quellen lesen. */
+    PL_AnalysisFrame  frame;
+    unsigned          blockCounter;
+
+    /* WP-40: genau eine aktive Quelle je Block (pitchSource-Schalter). */
+    PL_FactorSource*  srcFree;
+    PL_FactorSource*  srcInput2;
+    PL_FactorSource*  srcMidi;
+    PL_FactorSource*  srcFixed;
+    PL_FactorSource*  activeSource;
+    PL_FactorValue    activeValue;
 
     PL_PitchDetector* detector;
     PL_MidiOut*       midiOut;
@@ -271,9 +283,10 @@ static int compute_latency(PL_Instance* s)
 /*                 Parameter-Anwendung (WP-20 Teil B)                 */
 /* ------------------------------------------------------------------ */
 
-/* WP-32b: Die Resolver-Konfiguration wird NICHT mehr aus den Settern heraus
- * aufgeloest. Im laufenden Betrieb loest der Audio-Thread sie einmal pro Block
- * aus dem Block-Snapshot auf (pl_factor_resolver_resolve_block in process()).
+/* WP-32b/WP-40: Die Faktor-Konfiguration wird NICHT mehr aus den Settern
+ * heraus aufgeloest. Im laufenden Betrieb schreibt der Audio-Thread sie einmal
+ * pro Block in PL_AnalysisFrame; die aktive PL_FactorSource liest sie von dort
+ * (select_factor_source/update_factor_value in process()).
  * Die Modul-Setter (apply_parameter) spiegeln daher nur noch die
  * nicht-aufloesenden Ziele (Detektor, MIDI-Out, Poly-Swap). */
 
@@ -555,6 +568,14 @@ PL_Instance* pl_instance_create(void)
     s->midiOut     = pl_midi_out_create();
     s->midiDelay   = pl_midi_delay_create(2048);
     s->resolver    = pl_factor_resolver_create();
+    s->srcFree     = pl_factor_source_free();
+    s->srcInput2   = pl_factor_source_input2();
+    s->srcMidi     = pl_factor_source_midi();
+    s->srcFixed    = pl_factor_source_fixed();
+    s->activeSource = s->srcFree;
+    s->activeValue.valid = 1;
+    s->activeValue.semitones = 0.0f;
+    s->activeValue.factor = 1.0f;
     s->polySwap    = pl_poly_swap_create();
     s->monoMix     = pl_mix_create();
 
@@ -629,6 +650,11 @@ void pl_instance_destroy(PL_Instance** inst)
     pl_midi_out_destroy(&s->midiOut);
     pl_midi_delay_destroy(&s->midiDelay);
     pl_factor_resolver_destroy(&s->resolver);
+    pl_factor_source_destroy(&s->srcFree);
+    pl_factor_source_destroy(&s->srcInput2);
+    pl_factor_source_destroy(&s->srcMidi);
+    pl_factor_source_destroy(&s->srcFixed);
+    s->activeSource = NULL;
     if (s->polySwap != NULL)
         pl_poly_swap_destroy(&s->polySwap);
     if (s->monoMix != NULL)
@@ -748,6 +774,19 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     {
         if (s->resolver != NULL)
             pl_factor_resolver_reset(s->resolver);
+        /* WP-40: Analyse-Transport und Faktor-Quellen zuruecksetzen. */
+        memset(&s->frame, 0, sizeof(s->frame));
+        s->frame.midiNote = -1;
+        s->frame.playedNote = -1;
+        s->blockCounter = 0;
+        s->activeSource = s->srcFree;
+        s->activeValue.valid = 1;
+        s->activeValue.semitones = 0.0f;
+        s->activeValue.factor = 1.0f;
+        pl_factor_source_reset(s->srcFree);
+        pl_factor_source_reset(s->srcInput2);
+        pl_factor_source_reset(s->srcMidi);
+        pl_factor_source_reset(s->srcFixed);
         pl_bend_init(&s->bend, sampleRate);
 
         /* 2. RESYNC-Durchlauf: alle Live-Werte spiegeln. */
@@ -926,6 +965,38 @@ void pl_instance_request_panic(PL_Instance* s)
 /*                            Audio-Pfad                              */
 /* ------------------------------------------------------------------ */
 
+/* WP-40: aktive Quelle anhand des pitchSource-Schalters (und der
+ * Referenz-Semantik fuer Fixed A4). MIDI_POLY waehlt die MIDI-Quelle, damit
+ * der Detektions-/Oktavschutz-Zustand wie bisher warm bleibt; das Ergebnis
+ * geht im Poly-Pfad nicht in den Faktor ein. */
+static PL_FactorSource* select_factor_source(PL_Instance* s, int src)
+{
+    switch (src) {
+        case PL_SRC_REFERENCE: return s->srcInput2;
+        case PL_SRC_MIDI_POLY: return s->srcMidi;
+        case PL_SRC_MIDI_MONO:
+            return (s->frame.reference == PL_REF_FIXED_A4)
+                   ? s->srcFixed : s->srcMidi;
+        case PL_SRC_FREE:
+        default:               return s->srcFree;
+    }
+}
+
+/* WP-40: Frame mit der aktiven Note fuellen und die aktive Quelle aufrufen.
+ * `valid == 0` laesst den letzten Faktor stehen (kein Update). */
+static void update_factor_value(PL_Instance* s)
+{
+    PL_FactorValue v;
+    int ok;
+
+    s->frame.playedNote = (s->resolver != NULL)
+        ? pl_factor_resolver_getActiveNote(s->resolver) : -1;
+    ok = pl_factor_source_process_block(s->activeSource, &s->frame,
+                                        block_semitones(s), &v);
+    if (ok && v.valid)
+        s->activeValue = v;
+}
+
 static int mono_gate_value(PL_Instance* s)
 {
     /* WP-30.2: Quellmodus fuer das Gate kommt aus dem Block-Snapshot. */
@@ -935,15 +1006,14 @@ static int mono_gate_value(PL_Instance* s)
         noteHeld = (s->resolver != NULL
                     && pl_factor_resolver_getActiveNote(s->resolver) >= 0)
                    ? 1 : 0;
-    return pl_mix_gate_target(src, s->lastDetVoiced, noteHeld);
+    return pl_mix_gate_target(src, s->frame.voiced, noteHeld);
 }
 
 static float mono_factor_value(PL_Instance* s)
 {
-    /* WP-30.2: Semitones blocklokal. */
+    /* WP-30.2: Semitones blocklokal; WP-40: Faktor aus der aktiven Quelle. */
     const float semis = block_semitones(s) + pl_bend_get_semis(&s->bend);
-    float f = pl_factor_apply_semitones_offset(
-                  pl_factor_resolver_getTargetFactor(s->resolver), semis);
+    float f = pl_factor_apply_semitones_offset(s->activeValue.factor, semis);
     /* WP-34: Faktor-Grenze absichern (kein unendlicher/NaN-Faktor in die Engine). */
     if (!isfinite(f) || f <= 0.0f)
         f = 1.0f;
@@ -1029,19 +1099,17 @@ int pl_instance_process(PL_Instance* s,
     if (s->monoMix != NULL)
         pl_mix_set_dry_wet(s->monoMix, bget(s, PL_PARAM_DRY_WET) * 0.01f);
 
-    /* WP-32b (Option B): Resolver-Konfiguration GENAU EINMAL pro Block aus
-     * dem Block-Snapshot aufloesen. Das ist der einzige Schreibpfad der
-     * Resolver-Konfiguration im laufenden Betrieb; Aenderungen wirken
-     * spaetestens im naechsten Block. Noten/Detektion bleiben sample-genau. */
-    if (s->resolver != NULL) {
-        pl_factor_resolver_resolve_block(s->resolver,
-            srcBlock,
-            (int)(bget(s, PL_PARAM_PITCH_REFERENCE) + 0.5f),
-            bget(s, PL_PARAM_A4),
-            (int)(bget(s, PL_PARAM_BEND_RANGE) + 0.5f),
-            (int)(bget(s, PL_PARAM_FIXED_REFERENCE_NOTE) + 0.5f),
-            pl_semitones_to_factor(block_semitones(s)));
-    }
+    /* WP-40: Analyse-Transport und blocklokale Quellkonfiguration GENAU
+     * EINMAL pro Block aus dem Block-Snapshot. Die Faktor-Quellen lesen diese
+     * Werte ausschliesslich aus PL_AnalysisFrame; es gibt keinen zweiten
+     * Resolver-Konfigurationspfad mehr. Noten/Detektion bleiben sample-genau,
+     * weil update_factor_value() nach jedem Event erneut aufgerufen wird. */
+    s->frame.blockIndex = ++s->blockCounter;
+    s->frame.produced = 0;
+    s->frame.reference = (int)(bget(s, PL_PARAM_PITCH_REFERENCE) + 0.5f);
+    s->frame.a4 = bget(s, PL_PARAM_A4);
+    s->frame.fixedReferenceNote =
+        (int)(bget(s, PL_PARAM_FIXED_REFERENCE_NOTE) + 0.5f);
 
     /* ---- Panik-Ausloeser: anstehende Anforderung (Adapter meldet
        Transport-/Bypass-Flanken ueber request_panic). ---- */
@@ -1131,10 +1199,11 @@ int pl_instance_process(PL_Instance* s,
                 (mres != NULL) ? mres->voiced : 0,
                 (rres != NULL) ? rres->f0Fast : 0.0f,
                 (rres != NULL) ? rres->voiced : 0);
-            if (s->resolver != NULL)
-                pl_factor_resolver_setReferenceFactor(s->resolver,
-                    pl_reference_track_get_factor(s->refTrack),
-                    pl_reference_track_factor_ever_valid(s->refTrack));
+            /* WP-40: Referenz-Tracking-Ergebnis geht in den Frame, nicht
+             * mehr als versteckter Resolver-Zustand. */
+            s->frame.refFactor = pl_reference_track_get_factor(s->refTrack);
+            s->frame.refEverValid =
+                pl_reference_track_factor_ever_valid(s->refTrack);
 
             atomic_store_explicit(&s->uiRefActive, refActive,
                                   memory_order_relaxed);
@@ -1164,12 +1233,16 @@ int pl_instance_process(PL_Instance* s,
             atomic_store_explicit(&s->uiCents, res.cents, memory_order_relaxed);
             atomic_store_explicit(&s->uiVoiced, res.voiced, memory_order_relaxed);
 
-            s->lastDetF0 = res.f0;
-            s->lastDetVoiced = res.voiced ? 1 : 0;
-
-            if (s->resolver != NULL)
-                pl_factor_resolver_setDetectedF0(s->resolver, res.f0,
-                                                 res.voiced ? 1 : 0);
+            /* WP-40: Analyse-Ergebnis ausschliesslich in den Frame. */
+            s->frame.f0 = res.f0;
+            s->frame.f0Fast = res.f0Fast;
+            s->frame.confidence = res.confidence;
+            s->frame.rms = res.rms;
+            s->frame.cents = res.cents;
+            s->frame.voiced = res.voiced ? 1 : 0;
+            s->frame.midiNote = res.midiNote;
+            s->frame.framePos = framePos;
+            s->frame.produced = 1;
 
             if (s->midiOut != NULL && !doPanic) {
                 const int enabled =
@@ -1208,9 +1281,15 @@ int pl_instance_process(PL_Instance* s,
         }
     }
 
+    /* WP-40: aktive Quelle waehlen und den Blockfaktor aus dem Frame
+     * berechnen. Poly nutzt den Faktor nicht, haelt aber den Detektions-
+     * zustand der MIDI-Quelle warm (wie bisher der gemeinsame Resolver). */
+    s->activeSource = select_factor_source(s, srcBlock);
+    update_factor_value(s);
+
     if (s->polySwap != NULL)
-        pl_poly_swap_set_detected_f0(s->polySwap, s->lastDetF0,
-                                     s->lastDetVoiced);
+        pl_poly_swap_set_detected_f0(s->polySwap, s->frame.f0,
+                                     s->frame.voiced);
 
     /* WP-30.2: Modus-Dispatch ausschliesslich aus dem Block-Snapshot. Der
      * AKTIVE Modus (WP-33, pl_instance_active_mode) ist nur fuer
@@ -1235,7 +1314,7 @@ int pl_instance_process(PL_Instance* s,
 
         pitch_shifter_setPitchShiftFactor(s->hPS,
             pl_factor_apply_semitones_offset(
-                pl_factor_resolver_getTargetFactor(s->resolver),
+                s->activeValue.factor,
                 block_semitones(s)));
     }
 
@@ -1413,6 +1492,9 @@ int pl_instance_process(PL_Instance* s,
                     pos = off;
                 }
                 pl_factor_resolver_handleEvent(s->resolver, &evs[i]);
+                /* WP-40: Note-/Sustain-Zustand hat sich geaendert -> Faktor
+                 * aus der aktiven Quelle neu lesen (sample-genau wie zuvor). */
+                update_factor_value(s);
                 if (etype == PL_MIDIIN_PITCH_BEND)
                     pl_bend_set_bend14(&s->bend, evs[i].value);
                 else if (etype == PL_MIDIIN_NOTE_OFF
@@ -1454,9 +1536,10 @@ int pl_instance_process(PL_Instance* s,
             }
             if (!midiMono && !refMode) {
                 /* WP-30.2: FREE-Faktor blocklokal aus dem Snapshot - der
-                 * Blockwert hat Vorrang vor einem spaeteren Setter. */
+                 * Blockwert hat Vorrang vor einem spaeteren Setter.
+                 * WP-40: Wert kommt unveraendert aus der aktiven Quelle. */
                 pitch_shifter_setPitchShiftFactor(s->hPS,
-                    pl_semitones_to_factor(block_semitones(s)));
+                    s->activeValue.factor);
             }
             run_mono_seg(s, in0, out, 0, nSamples, nSeg, nOut);
         }

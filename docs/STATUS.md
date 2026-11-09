@@ -3381,3 +3381,73 @@ Temporär `mix_sanitize` neutralisiert (Identität) ⇒ `overload` **FAIL** mit
   gewertet). TSan mit `PL_RACE_STRESS=1`: `param_race` **0** data races.
 - CTest-Gegenprobe: Standard-Testbuild ohne `engine_stability`; Slow-Build
   genau eines; `ctest -L core` (Slow-Build) ohne `engine_stability`.
+
+## Meilenstein M4 — WP-40 Analyse- und Faktor-Quellen  ✅️
+
+**Datum:** 2026-11-09 · **Status:** ✅️
+
+### A) `PL_AnalysisFrame` als einziger Transport
+Der Frame lebt jetzt in [`src/midi/pl_factor_source.h`](../src/midi/pl_factor_source.h)
+und wird von [`src/core/pl_instance.h`](../src/core/pl_instance.h) bereitgestellt.
+`pl_instance_process()` füllt ihn pro Block (Detektion, Referenz-Tracking,
+aktive Note, blocklokal aufgelöste Konfiguration, monotoner `blockIndex`) und
+liest die Faktorlogik **nur** daraus. Die früheren Einzelfelder `lastDetF0` /
+`lastDetVoiced` sowie der Resolver-Zustand für Detektions-/Referenzwerte sind
+entfallen; `s->frame.f0/voiced` speist auch `pl_poly_swap_set_detected_f0`
+und das Gate.
+
+### B) Quelle-Schnittstelle
+`PL_FactorValue { int valid; float semitones; float factor; }` — `semitones`
+ist die Anzeige-/Testform, `factor` der bit-exakte Transferwert (bewusst keine
+2^(s/12)-Rundreise). `PL_FactorSourceOps { reset, process_block }`; die
+Quellen sind isoliert testbar.
+
+| Quelle | bildet exakt ab | Rechnung |
+|---|---|---|
+| `pl_factor_source_free` | FREE | `pl_semitones_to_factor(pitchSemitones)` |
+| `pl_factor_source_input2` | REFERENCE | `refIndicated ? clamp(refFactor) : 1.0`, Hold/Clamp wie Resolver |
+| `pl_factor_source_midi` | MIDI_MONO Snap/Follow | `fNote/f0` bzw. `2^(eff−round(noteOf(f0)))/12`, Oktavschutz/Hold |
+| `pl_factor_source_fixed` | MIDI_MONO + Fixed A4 | `(440/a4)·2^((note−fixedRefNote)/12)` |
+| `pl_factor_source_const` | Test-Double | immer derselbe Wert, `valid` steuerbar |
+
+`pitchSource` bleibt Schalter: `FREE→free`, `REFERENCE→input2`,
+`MIDI_MONO→(reference==Fixed A4 ? fixed : midi)`, `MIDI_POLY→midi` (nur
+Detektionszustand warmhalten). `valid == 0` läuft in den Aufrufer als „kein
+Faktor-Update“ (letzter Faktor bleibt), Gate-Logik unverändert.
+
+### C) Kern
+[`src/core/pl_instance.c`](../src/core/pl_instance.c): `select_factor_source()`
++ `update_factor_value()` rufen die aktive Quelle pro Block und nach jedem
+MIDI-Event (sample-genau) auf. `mono_factor_value()`, der MIDI-Mono-Setup und
+der FREE-Zweig lesen `s->activeValue.factor`; Glide, Gate, Dry/Wet und Latenz
+sind unverändert.
+
+### D) Tests — [`tests/factor_source_test.c`](../tests/factor_source_test.c)
+ctest `factor_source`, Label `core`, 23 Prüfungen S1–S8, alle PASS:
+- S1 free 9 Werte (negativ/groß, Clamp), Faktor bit-identisch.
+- S2 input2: nie gültig → 1.0, Ratio 2.0, Verlust-Hold, Clamp 0.25.
+- S3 midi: Snap 69@220 Hz→2.0, Note gelöst→1.0, unvoiced→Hold 2.0, Follow→2.0,
+  Oktavsprung erst nach 3 Frames.
+- S4 fixed: 1.0, Note 81→2.0, a4 432, a4 300/Ref 60/Note 72, keine Note→1.0.
+- S5 const: konstant, `valid=0` steuerbar. S6 `valid=0`-Vertrag (Faktor bleibt).
+- S7 Verhaltensgleichheit (mono_seven, Block 1024): `hash=2e53a93f/57e29991`
+  == Stand vor dem Umbau (aus `tests/baseline/instance_render.txt`).
+- S8 RT-Guard über `process`: 0 Verstöße.
+
+### E) Verifikation (Ist-Werte)
+- `make`, `make debug`: OK (VST3/LV2/Standalone).
+- `make test`: **42 registriert, 41 grün**, `param_race` SKIP,
+  `engine_stability` nicht enthalten.
+- Hash vorher == nachher: `instance` I13 `74f0840537c692ce`,
+  EQ `fd73bf190c243ff3`; `ab_null` bit-identisch; `latency_matrix`,
+  `offline_render`, `params_contract`, `instance_render` unverändert;
+  `git status -- tests/baseline/` leer.
+- `ctest -L core` (42 inkl. ref), `build-core` ohne JUCE OK,
+  `scripts/ci.sh --fast` **ERFOLGREICH** (18 s).
+- ASan/UBSan (`build-asan-wp40`, Debug, `PL_RT_CHECK=OFF`):
+  `factor_source`, `instance`, `mono_chain` je Exit 0, 0 Befunde, 0 Leaks.
+
+### F) Prüfschärfe
+Temporär `pow(2,(eff−refNote)/12)` in `pl_factor_source_midi` auf `/11`
+geändert ⇒ `factor_source` **FAIL** (`S3.midi Follow … => 2.0`); zurückgesetzt,
+wieder grün.
