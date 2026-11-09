@@ -17,6 +17,7 @@
 #include "pl_midi_out.h"
 #include "pl_midi_delay.h"
 #include "pl_factor_resolver.h"
+#include "pl_factor_chain.h"
 #include "pl_bend.h"
 
 #include <stdatomic.h>
@@ -88,6 +89,11 @@ struct PL_Instance {
     PL_FactorSource*  srcFixed;
     PL_FactorSource*  activeSource;
     PL_FactorValue    activeValue;
+
+    /* WP-41: komponierbare Faktor-Kette. Die bestehenden pitchSource-Modi
+     * werden als Ein-Slot-Ketten abgebildet; weitere Kompositionen sind
+     * vorbereitet, aber noch nicht per Parameter erreichbar. */
+    PL_FactorChain*   factorChain;
 
     PL_PitchDetector* detector;
     PL_MidiOut*       midiOut;
@@ -572,6 +578,7 @@ PL_Instance* pl_instance_create(void)
     s->srcInput2   = pl_factor_source_input2();
     s->srcMidi     = pl_factor_source_midi();
     s->srcFixed    = pl_factor_source_fixed();
+    s->factorChain = pl_factor_chain_create();
     s->activeSource = s->srcFree;
     s->activeValue.valid = 1;
     s->activeValue.semitones = 0.0f;
@@ -654,6 +661,7 @@ void pl_instance_destroy(PL_Instance** inst)
     pl_factor_source_destroy(&s->srcInput2);
     pl_factor_source_destroy(&s->srcMidi);
     pl_factor_source_destroy(&s->srcFixed);
+    pl_factor_chain_destroy(&s->factorChain);
     s->activeSource = NULL;
     if (s->polySwap != NULL)
         pl_poly_swap_destroy(&s->polySwap);
@@ -783,6 +791,7 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
         s->activeValue.valid = 1;
         s->activeValue.semitones = 0.0f;
         s->activeValue.factor = 1.0f;
+        pl_factor_chain_clear(s->factorChain);
         pl_factor_source_reset(s->srcFree);
         pl_factor_source_reset(s->srcInput2);
         pl_factor_source_reset(s->srcMidi);
@@ -982,19 +991,41 @@ static PL_FactorSource* select_factor_source(PL_Instance* s, int src)
     }
 }
 
-/* WP-40: Frame mit der aktiven Note fuellen und die aktive Quelle aufrufen.
- * `valid == 0` laesst den letzten Faktor stehen (kein Update). */
+/* WP-40/WP-41: Frame mit der aktiven Note fuellen und die aktive Quelle ueber
+ * die Faktor-Kette auswerten. `valid == 0` laesst den letzten Faktor stehen
+ * (kein Update).
+ *
+ * Die bestehenden pitchSource-Modi sind Ein-Slot-Ketten: genau ein aktiver
+ * OFFSET-Slot, dessen Quellen-Faktor unveraendert durchgereicht wird (siehe
+ * pl_factor_chain.h). FREE traegt seinen Halbton-Wert als Slot-Parameter, die
+ * uebrigen Quellen ignorieren ihn. Damit bleiben alle Altmodi bit-identisch. */
 static void update_factor_value(PL_Instance* s)
 {
-    PL_FactorValue v;
-    int ok;
+    PL_FactorSlot slot;
+    PL_FactorResult r;
 
     s->frame.playedNote = (s->resolver != NULL)
         ? pl_factor_resolver_getActiveNote(s->resolver) : -1;
-    ok = pl_factor_source_process_block(s->activeSource, &s->frame,
-                                        block_semitones(s), &v);
-    if (ok && v.valid)
-        s->activeValue = v;
+
+    if (s->factorChain == NULL || s->activeSource == NULL)
+        return;
+
+    slot.source    = s->activeSource;
+    slot.kind      = PL_SLOT_OFFSET;
+    slot.semitones = (s->activeSource == s->srcFree)
+                     ? block_semitones(s) : 0.0f;
+
+    pl_factor_chain_clear(s->factorChain);
+    if (pl_factor_chain_set_slot(s->factorChain, 0, &slot)
+        != PL_FACTOR_CHAIN_OK)
+        return;
+
+    r = pl_factor_chain_eval(s->factorChain, &s->frame);
+    if (r.valid) {
+        s->activeValue.valid     = 1;
+        s->activeValue.factor    = r.factor;
+        s->activeValue.semitones = r.semitones;
+    }
 }
 
 static int mono_gate_value(PL_Instance* s)

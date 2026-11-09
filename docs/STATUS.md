@@ -3454,6 +3454,72 @@ wieder grün.
 
 ---
 
+## Meilenstein M4 — WP-41 Komponierbare Faktor-Kette  ✅️
+
+**Datum:** 2026-11-09 · **Status:** ✅️
+
+### A) Ketten-API
+Neues Modul [`src/midi/pl_factor_chain.{h,c}`](../src/midi/pl_factor_chain.h)
+(reines C11, keine Host-Includes). `PL_FactorSlot { source, kind, semitones }`
+mit `PL_SlotKind { PL_SLOT_OFFSET, PL_SLOT_ABSOLUTE }`; `PL_FactorResult
+{ semitones, factor, valid, clamped }`. Rahmenfunktionen:
+`pl_factor_chain_create/destroy/clear`, `pl_factor_chain_set_slot`,
+`pl_factor_chain_active_count`, `pl_factor_chain_eval` sowie die freie
+`pl_factor_combine_eval(slots, n, frame, out)`. `create()` ist die einzige
+Allokationsstelle; `set_slot`/`eval`/`clear` sind allokations- und lockfrei.
+
+### B) Regeln
+- Höchstens **ein** aktiver `ABSOLUTE`-Slot; ein zweiter wird mit
+  `PL_FACTOR_CHAIN_ERR_MULTI_ABSOLUTE` abgelehnt (kein stilles Ignorieren).
+- `OFFSET`-Slots summieren ihre Halbtöne; ein `ABSOLUTE`-Slot liefert die
+  Referenz-/Grundnote P und geht als `−P` in die Summe ein, damit Offsets als
+  Intervalle wirken (Input-2-Basis P + MIDI-Note N ⇒ `N − P`).
+- Am Ende **einmal** `factor = 2^(semitones/12)`, geklemmt auf 0,25…4,0.
+  Wird geklemmt, ist `clamped == 1` (Diagnose statt stillem Begrenzen).
+- `source == NULL` trägt 0 bei. `valid == 0`, wenn keine beteiligte Quelle ein
+  Ergebnis liefert (z. B. unvoiced Basis ohne absolute Note); der Aufrufer hält
+  dann den letzten Faktor (kein Sprung).
+- Bit-Identität: genau ein aktiver `OFFSET`-Slot ⇒ der Quellen-Faktor wird
+  unverändert durchgereicht (keine 2^(s/12)-Rundreise).
+
+### C) Anbindung der Modi
+`pitchSource` bleibt Schalter und bildet die Altmodi als **Ein-Slot-Ketten** ab:
+FREE = `free`-Offset mit `pitchSemitones`, REFERENCE = `input2`,
+MIDI_MONO = `midi` bzw. `fixed` (Fixed A4), MIDI_POLY = `midi` (Detektionszustand
+warmhalten). Kein neuer Parameter, keine UI. Die Kompositionen
+`input2_base + midi_interval`, `fixed_base + midi_interval` und `free_offset`
+funktionieren auf Kettenebene, sind aber noch nicht per Parameter erreichbar.
+
+### D) Tests — [`tests/factor_chain_test.c`](../tests/factor_chain_test.c)
+ctest `factor_chain`, Label `core`, 16 Prüfungen K1–K7, alle PASS:
+- K1: zwei OFFSET-Slots (+3 / −5) ⇒ −2 Halbtöne, Faktor `2^(-2/12)`.
+- K2: input2-Basis P + midi-Intervall N (+ optionaler Offset) ⇒
+  `2^((N−P+offset)/12)`; 7 Fälle inkl. ±12 (Oktave), Vorzeichenwechsel,
+  negativer Basis und Offset.
+- K3: extreme Summen (+60 / −60) ⇒ `clamped == 1`, Faktor exakt 4,0 bzw. 0,25.
+- K4: zwei `ABSOLUTE`-Slots ⇒ `set_slot` und `combine_eval` lehnen ab, `valid == 0`.
+- K5: `source == NULL` trägt 0 bei (identisch zu 0-Halbton-Slot).
+- K6: unvoiced Basis ohne Ergebnis ⇒ `valid == 0`, Aufrufer hält den Faktor.
+- K7: zweimal gleiche Eingabe ⇒ identisches Ergebnis; RT-Guard 0 Verstöße.
+
+### E) Verifikation (Ist-Werte)
+- `make`, `make debug`: OK (VST3/LV2/Standalone).
+- `make test`: **43 registriert, 42 grün**, `param_race` SKIP,
+  `engine_stability` nicht enthalten.
+- `ab_null` bit-identisch; `latency_matrix`, `offline_render`,
+  `params_contract`, `instance_render` unverändert;
+  `git status -- tests/baseline/` leer.
+- `ctest -L core` (42), `build-core` ohne JUCE OK,
+  `scripts/ci.sh --fast` **ERFOLGREICH** (19 s).
+- ASan/UBSan (`build-asan-pl`, Debug, `PL_RT_CHECK=OFF`, `PL_WITH_JUCE=OFF`):
+  `factor_chain`, `factor_source`, `instance` je Exit 0, 0 Befunde.
+
+### F) Prüfschärfe
+Klemmung temporär entfernt ⇒ K3 **FAIL** (Faktor nicht 4,0/0,25); Summen-
+Vorzeichen verdreht ⇒ K1/K2 **FAIL**; jeweils zurückgesetzt, wieder grün.
+
+---
+
 ## Referenzdatei-Politik (gelockert am 2026-11-09)
 
 Die A/B-Null-/Referenzdatei-Bit-Identität ist ab dem **2026-11-09** bewusst

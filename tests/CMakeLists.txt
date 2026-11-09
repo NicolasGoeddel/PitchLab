@@ -601,6 +601,18 @@ pl_add_rt_guard(pl_factor_source_test)
 add_test(NAME factor_source COMMAND pl_factor_source_test)
 
 # ---------------------------------------------------------------------------
+# WP-41: Komponierbare Faktor-Kette (PL_FactorChain). K1 Summe, K2 absolute
+# Basis (input2 + midi-Intervall, Snapshot 2^((N-P+offset)/12)), K3
+# Clamp-Diagnose, K4 nur ein ABSOLUTE-Slot, K5 inaktive Slots, K6 valid==0,
+# K7 Determinismus + RT-Guard. ctest `factor_chain` (Label core).
+# ---------------------------------------------------------------------------
+add_executable(pl_factor_chain_test factor_chain_test.c)
+target_link_libraries(pl_factor_chain_test PRIVATE pl_midi m)
+target_compile_options(pl_factor_chain_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_factor_chain_test)
+add_test(NAME factor_chain COMMAND pl_factor_chain_test)
+
+# ---------------------------------------------------------------------------
 # WP-33: Reconfig-Anforderungen (request_*), service() als EINZIGE
 # Ausfuehrungsstelle und Latenz-Hoheit aus der aktiven Konfiguration.
 # R1 Sturm, R2 ein Umbau je Service, R3 kein Umbau im Audio-Thread (RT-Guard),

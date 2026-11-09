@@ -323,7 +323,7 @@ R4 (4224 → 4224 → 1152), R5 (Klick 0,047 < 0,5; Dry-Onset 4224 == Latenz),
 **Gate:** Jede Quelle einzeln testbar; Referenzmodus liefert denselben Faktor wie vor dem Umbau; A/B-Null bit-identisch.
 **Status:** ✅️ — Neues Modul [`src/midi/pl_factor_source.{h,c}`](src/midi/pl_factor_source.h) mit `PL_FactorValue`/`PL_FactorSourceOps` (reset, process_block) und den Quellen `free`, `input2`, `midi`, `fixed` plus Test-Double `const`. [`PL_AnalysisFrame`](src/midi/pl_factor_source.h:48) ist der einzige Transport (Detektion, Referenz-Tracking, aktive Note, blocklokale Konfiguration, blockIndex); `lastDetF0`/`lastDetVoiced` sind entfallen. Die Instanz wählt die aktive Quelle per `pitchSource` und liest den Faktor ausschließlich aus dem `process_block`-Ergebnis. Bit-Identität nachgewiesen: `ab_null`, alle Referenzdateien und die Hashes `74f0840537c692ce` (instance I13) / `fd73bf190c243ff3` (instanz==direkte Kette) unverändert; neue `mono_seven`-Szene `2e53a93f/57e29991`. Neuer Test [`tests/factor_source_test.c`](tests/factor_source_test.c) (ctest `factor_source`, S1–S8). Keine neuen Parameter, kein Routing (WP-41/43).
 
-#### WP-41 — Komponierbare Faktor-Kette
+#### WP-41 — Komponierbare Faktor-Kette  ✅️
 `Bezug:` F3; Story „Input 2 als Basiston für MIDI“ · `Abhängig:` WP-40 · `Risiko:` hoch · `Live:` hoch
 **Ziel:** Faktor = Basis × Intervall × Offset, additiv in Halbtönen; Quellen sind kombinierbar statt exklusiv.
 - `PL_FactorChain` mit Slots `base`, `interval`, `offset` in der Halbton-Domäne, Referenz A4-Parameter.
@@ -355,6 +355,7 @@ R4 (4224 → 4224 → 1152), R5 (Klick 0,047 < 0,5; Dry-Onset 4224 == Latenz),
   statt erzwungen. `ab_null` als DSP-Referenztest bleibt davon unberührt.
 
 **Gate:** Snapshot-Test: gespielte Note N über Input-2-Pitch P ergibt `2^((N−P+offset)/12)` halbtongenau, Toleranz nur durch Detektionsquantisierung; Altmodi klingen unverändert, wo es ohne Zusatzaufwand möglich ist; beabsichtigte Abweichungen werden im Commit begründet und in [`docs/STATUS.md`](docs/STATUS.md) vermerkt. `ab_null` bleibt unverändert.
+**Status:** ✅️ — Neues Modul [`src/midi/pl_factor_chain.{h,c}`](src/midi/pl_factor_chain.h) mit `PL_FactorSlot`/`PL_FactorResult`, `PL_SlotKind` (`OFFSET`/`ABSOLUTE`), hoechstens einem `ABSOLUTE`-Slot, Halbton-Summation, einmaliger `2^(s/12)`-Umrechnung mit Clamp 0,25…4,0 und `clamped`-Diagnose. Die bestehenden `pitchSource`-Modi sind als Ein-Slot-Ketten abgebildet und bleiben bit-identisch (`ab_null` und alle Referenzdateien unverändert). Neuer Test [`tests/factor_chain_test.c`](tests/factor_chain_test.c) (ctest `factor_chain`, K1–K7). Keine neuen Parameter/UI/Routing (UI folgt WP-51/52, Routing WP-43); Input-2-Zusatzstimme und Mono-Pfad-Umbau bleiben Backlog.
 
 ```mermaid
 flowchart LR
@@ -587,7 +588,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-33 | Reconfig-Queue und Latenz-Hoheit | ✅️ | F4, F14, F12 |
 | WP-34 | RT-Härtung und Überlastverhalten | ✅️ | F11 |
 | WP-40 | Analyse- und Faktor-Quellen | ✅️ | F3, F7 |
-| WP-41 | Komponierbare Faktor-Kette | ⬜ | F3 |
+| WP-41 | Komponierbare Faktor-Kette | ✅️ | F3 |
 | WP-42 | Engine- und Swap-Schnittstelle | ⬜ | F1, F8 |
 | WP-43 | Router-Schnittstelle | ⬜ | F3 |
 | WP-44 | Transition-Schnittstelle | ⬜ | F15 |
