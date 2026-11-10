@@ -236,7 +236,8 @@ void pl_instance_request_mode(PL_Instance* inst, int source);
 
 /* WP-45 (experimentell, NICHT Teil des Parameter-/State-Schemas):
  * Betriebsart des Phase-Lock/Abbildung der Synthese fuer Codec UND
- * Poly-Pfad: 0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege, 4 = Gebiet
+ * Poly-Pfad: 0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege, 4 = Gebiet,
+ * 5 = Gradient
  * (ausserhalb 0..4 wird begrenzt).
  *
  * Thread-Sicherheit wie die uebrigen Wuensche: der Aufruf setzt nur einen

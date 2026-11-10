@@ -71,7 +71,7 @@ extern "C" {
 #define SPARTA_PITCH_SHIFT_PEAK_REL_FLOOR ( 0.05f )
 
 /**
- * Betriebsarten der Identity-Phase-Locking-Fuehrung (WP-45), 0..3.
+ * Betriebsarten der Identity-Phase-Locking-Fuehrung (WP-45), 0..5.
  *
  *   AUS (0)    : bisheriges Rechenverhalten, bit-identisch zum Pfad ohne
  *                Kopplung. Diesen Zustand benutzt der A/B-Null-Test
@@ -108,18 +108,74 @@ extern "C" {
  *                aus dem naechstgelegenen belegten Bin gefuellt. Die Phase
  *                folgt wie bei VOLL der Spitze des eigenen Gebiets.
  *                Siehe pl_sparta_map_regions() in sparta_pitch_shift.c.
+ *   GRADIENT (5): wie VOLL (gleiche Spitzen, gleiche Gebiete, gleiches
+ *                fraktionales Mapping), aber die Phase wird NICHT als
+ *                "Spitzenphase + aktueller Abstand zur Spitze" gesetzt,
+ *                sondern von der Spitze nach aussen ueber die LOKALE
+ *                Phasendifferenz des Analysefensters fortgeschrieben:
+ *                    phi[k+1] = phi[k] + wrap(anaPhase[k+1]-anaPhase[k])
+ *                (analog nach links). Die Spitze selbst fuehrt ihre Phase
+ *                weiterhin frei ueber die Instantanfrequenz.
+ *
+ *                Vorueberlegung (bitte nicht wegkuerzen): Fuer gut
+ *                aufgeloeste, starke Baender ist beides mathematisch
+ *                dasselbe - die Summe der umwickelten Nachbardifferenzen
+ *                ergibt nach dem abschliessenden Wickeln denselben Winkel
+ *                wie "Spitzenphase + Abstand". Der Unterschied entsteht
+ *                erst dort, wo die Nachbarschaft UNZUVERLAESSIG ist: bei
+ *                sehr kleinen Betraegen (Rauschboden, Nebenkeulen), bei
+ *                einer lokalen Differenz nahe pi (Mehrdeutigkeit, welcher
+ *                Nachbar gemeint ist) und an Gebietsgrenzen. Genau dort
+ *                bricht GRADIENT die Kette ab; das betroffene Bin und alle
+ *                weiteren in dieser Richtung behalten ihren eigenstaendig
+ *                akkumulierten Verlauf (wie im Aus-Pfad). Damit werden
+ *                schwache oder mehrdeutige Baender nicht auf eine fremde
+ *                Spitzenphase gezwungen, waehrend starke Baender untereinander
+ *                gekoppelt bleiben.
+ *                Siehe pl_sparta_apply_gradient() in sparta_pitch_shift.c.
  */
-#define SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF    ( 0 )
-#define SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL   ( 1 )
-#define SPARTA_PITCH_SHIFT_PHASE_LOCK_NARROW ( 2 )
-#define SPARTA_PITCH_SHIFT_PHASE_LOCK_SLOW   ( 3 )
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF      ( 0 )
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL     ( 1 )
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_NARROW   ( 2 )
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_SLOW     ( 3 )
 
 /** GEBIET (4): Gebiete als Ganzes verschieben (WP-45, experimentell). */
-#define SPARTA_PITCH_SHIFT_PHASE_LOCK_REGION ( 4 )
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_REGION   ( 4 )
+
+/** GRADIENT (5): Phase ueber lokale Nachbardifferenz fortschreiben (WP-45). */
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_GRADIENT ( 5 )
 
 /** Hoechster gueltiger Modus (SATURATION-Grenze fuer Clamping). */
 #define SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX \
-    ( SPARTA_PITCH_SHIFT_PHASE_LOCK_REGION )
+    ( SPARTA_PITCH_SHIFT_PHASE_LOCK_GRADIENT )
+
+/**
+ * Relative Betragsschwelle an einer Kante der GRADIENT-Kette (Anteil am
+ * Frame-Maximum).
+ *
+ * Liegt eine der beiden am Kettenschritt beteiligten Analyse-Bins unter diesem
+ * Anteil, gilt die Kante als unzuverlaessig und die Kette bricht dort ab.
+ * Der Wert ist absichtlich identisch mit SPARTA_PITCH_SHIFT_PEAK_REL_FLOOR
+ * (0.05 = rund -26 dB): Dieselbe Grenze, die eine Hauptkeule von der ersten
+ * Hann-Nebenkeule trennt, trennt auch "noch tragfaehige Phase" von
+ * "Rauschboden". Eine separate Konstante macht die Abhaengigkeit sichtbar und
+ * erlaubt eine spaetere Neubewertung ohne Eingriff in die Spitzensuche.
+ */
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_GRADIENT_REL_FLOOR ( 0.05f )
+
+/**
+ * Groesste zulaessige lokale Phasendifferenz zwischen zwei Nachbarn der
+ * GRADIENT-Kette, in Radiant. pi/2 = 90 Grad.
+ *
+ * Begruendung: Die Nachbardifferenz wird nur innerhalb von [-pi, pi) eindeutig
+ * gewickelt. Je naeher sie an pi liegt, desto eher kann ein kleiner
+ * Frequenz- oder Rauschfehler die Windung in die falsche Richtung kippen; die
+ * Kette wuerde dann um 2*pi springen (hoerbar als Klick/Ausloeschung). Oberhalb
+ * von pi/2 ist der lokale Zusammenhang nicht mehr belastbar - dort ist der
+ * eigenstaendig akkumulierte Verlauf die sicherere Wahl. Der Wert ist bewusst
+ * konservativ und kann nach Gehoer nachgezogen werden.
+ */
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_GRADIENT_MAX_DELTA ( 0.5 * SAF_PId )
 
 /**
  * Relative Halteschwelle der TRAEGE-Hysterese (Anteil am Vorframe-Betrag der
@@ -221,7 +277,7 @@ void sparta_pitchShift_setPhaseLock(void* hSmb, int enable);
 /**
  * Setzt die Betriebsart des Identity Phase Locking (WP-45).
  *
- * Ist die Kopplung an (Modi 1..4), zaehlt nur noch die Spektralspitze eines
+ * Ist die Kopplung an (Modi 1..5), zaehlt nur noch die Spektralspitze eines
  * Gebiets ihre Phase eigenstaendig weiter; alle uebrigen Bins eines Gebiets
  * folgen der Spitzenphase zuzueglich ihres aktuellen (pro Frame frisch
  * gelesenen) Phasenabstands zur Spitze. VOLL koppelt das ganze Gebiet bis zur
@@ -232,12 +288,14 @@ void sparta_pitchShift_setPhaseLock(void* hSmb, int enable);
  * Bin-Achsen-Interpolation die Kopplung nicht wieder aufhebt.
  *
  * GEBIET (4) koppelt nicht nur die Phase, sondern verschiebt jedes Gebiet als
- * Ganzes (siehe die Modus-Beschreibung oben). Die vier bisherigen Modi
- * rechnen dabei unveraendert.
+ * Ganzes (siehe die Modus-Beschreibung oben). GRADIENT (5) behaelt Mapping und
+ * Gebiete von VOLL, schreibt die Phase aber ueber lokale Nachbardifferenzen
+ * fort und bricht an unzuverlaessigen Kanten ab. Die Modi 0..4 rechnen dabei
+ * unveraendert.
  *
  * @param[in] hSmb pitch shifter handle
- * @param[in] mode 0 = AUS, 1 = VOLL, 2 = SCHMAL, 3 = TRAEGE, 4 = GEBIET;
- *                 Werte ausserhalb werden auf 0..4 begrenzt
+ * @param[in] mode 0 = AUS, 1 = VOLL, 2 = SCHMAL, 3 = TRAEGE, 4 = GEBIET,
+ *                 5 = GRADIENT; Werte ausserhalb werden auf 0..5 begrenzt
  *
  * @note Die Umschaltung selbst aendert nur ein Flag; bei AUS laeuft exakt der
  *       bisherige Rechenpfad (bit-identisch). Kein Zustand wird dabei

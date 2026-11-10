@@ -77,7 +77,7 @@ typedef struct _sparta_pitchShift_data
     double smoothingTauSec;     /* Zeitkonstante; <= 0: kein Smoothing (Audio-Thread) */
     PL_SPARTA_ATOMIC_DOUBLE smoothingTauPending; /* Wunsch (Control-Thread), am Blockanfang uebernommen */
     int binAxisInterp;          /* 1: Faktor linear ueber die Bin-Achse */
-    int phaseLockMode;          /* WP-45: 0=Aus .. 3=Traege, 4=Gebiet */
+    int phaseLockMode;          /* WP-45: 0=Aus .. 4=Gebiet, 5=Gradient */
     int lastPeakCount;          /* Diagnose: Spitzen im letzten Frame (Kanal 0) */
 
     /* internals */
@@ -537,6 +537,139 @@ static void pl_sparta_map_regions(sparta_pitchShift_data* h, int ch, int n2,
     }
 }
 
+/* ------------------------------------------------------------------ */
+/*   WP-45 GRADIENT: Phase von der Spitze nach aussen fortschreiben    */
+/* ------------------------------------------------------------------ */
+
+/* Analyse-Bin zu einem Synthese-Bin, mit exakt derselben Naeherung wie die
+ * Synthese-Schleife (round(k/fk), geklemmt). Nur Lesezugriff auf den Faktor. */
+static int pl_sparta_src_bin(const sparta_pitchShift_data* h, int k, int n2,
+                             double fStart, double fEnd)
+{
+    double fk = pl_sparta_bin_factor(h, k, n2, fStart, fEnd);
+    int src = (int)round((double)k / fk);
+
+    if (src < 0)
+        src = 0;
+    if (src > n2)
+        src = n2;
+    return src;
+}
+
+/* GRADIENT (WP-45, Modus 5): schreibt die Phase von jeder Gebiets-Spitze
+ * nach aussen fort, statt sie als "Spitzenphase + Abstand zur Spitze" zu
+ * setzen.
+ *
+ * Warum das (nur) bei unzuverlaessigen Nachbarn anders ist: Fuer ein gut
+ * aufgeloestes, starkes Band ist "Spitzenphase + aktueller Abstand" identisch
+ * mit "Nachbardifferenzen von der Spitze nach aussen aufsummieren und am Ende
+ * wickeln" - die Summe der umwickelten Differenzen ergibt nach dem Wickeln
+ * denselben Winkel. Der Unterschied entsteht an Kanten, an denen die
+ * Nachbarschaft nicht mehr tragfaehig ist:
+ *   - Betrag einer Seite unter GRADIENT_REL_FLOOR * Frame-Maximum
+ *     (Rauschboden, Nebenkeule),
+ *   - |lokale Differenz| > GRADIENT_MAX_DELTA (pi/2): die Windung ist nicht
+ *     mehr eindeutig, ein Kettenwechsel koennte um 2*pi springen.
+ * Dort bricht die Kette ab; dieses Bin und alle weiteren in dieser Richtung
+ * behalten ihren in der ersten Synthese-Schleife eigenstaendig akkumulierten
+ * Verlauf. Ein Abbruch ist damit die sichere, deterministische Wahl.
+ *
+ * Die Spitze selbst wird NICHT ueberschrieben: sie behaelt ihren frei
+ * akkumulierten Wert (wie bei VOLL) und dient als Startpunkt beider
+ * Richtungen. Reiner Speicherzugriff auf vorallokierte Felder, keine
+ * Allokation, keine Sperre, kein Log. Deterministisch und NaN-sicher:
+ * unendliche/NaN-Werte brechen die Kette ebenfalls ab. */
+static void pl_sparta_apply_gradient(sparta_pitchShift_data* h, int ch,
+                                     int n2, double fStart, double fEnd)
+{
+    const int* leader = h->gAnaLeader[ch];
+    const float* magn = h->gAnaMagn[ch];
+    const float* anaPhase = h->gLastPhase[ch];
+    const float* synMagn = h->gSynMagn[ch];
+    double* sumPhase = h->gSumPhase[ch];
+    float maxMagn = 0.0f;
+    float floorMagn;
+    int k, peak;
+
+    /* Frame-Maximum fuer die relative Betragsschwelle. Reiner Lese-Scan. */
+    for (k = 0; k <= n2; k++) {
+        if (magn[k] > maxMagn)
+            maxMagn = magn[k];
+    }
+    floorMagn = maxMagn * SPARTA_PITCH_SHIFT_PHASE_LOCK_GRADIENT_REL_FLOOR;
+
+    for (peak = 0; peak <= n2; peak++) {
+        double fPeak;
+        int leadSyn, kPrev, prevSrc, src;
+
+        /* Nur echte Spitzen beginnen eine Kette; leader[peak] == peak gilt
+         * genau dann, wenn Bin `peak` selbst Spitze ist. */
+        if (leader[peak] != peak)
+            continue;
+
+        fPeak = pl_sparta_bin_factor(h, peak, n2, fStart, fEnd);
+        leadSyn = (int)round((double)peak * fPeak);
+        if (leadSyn < 0)
+            leadSyn = 0;
+        if (leadSyn > n2)
+            leadSyn = n2;
+        /* Ohne Energie am Ziel-Bin gibt es nichts zu fuehren. */
+        if (!(synMagn[leadSyn] > 1e-12f))
+            continue;
+
+        /* Rechts: von der Spitze zu hoeheren Bins. */
+        kPrev = leadSyn;
+        prevSrc = pl_sparta_src_bin(h, kPrev, n2, fStart, fEnd);
+        for (k = leadSyn + 1; k <= n2; k++) {
+            double diff, next;
+
+            src = pl_sparta_src_bin(h, k, n2, fStart, fEnd);
+            /* Gebietsgrenze: sobald eine der beiden Seiten nicht mehr zu
+             * dieser Spitze gehoert, endet die Kette. */
+            if (leader[src] != peak || leader[prevSrc] != peak)
+                break;
+            if (!(magn[src] >= floorMagn) || !(magn[prevSrc] >= floorMagn))
+                break;
+            diff = pl_sparta_wrap_phase((double)anaPhase[src]
+                                      - (double)anaPhase[prevSrc]);
+            if (!isfinite(diff)
+                || fabs(diff) > SPARTA_PITCH_SHIFT_PHASE_LOCK_GRADIENT_MAX_DELTA)
+                break;
+            next = pl_sparta_wrap_phase(sumPhase[kPrev] + diff);
+            if (!isfinite(next))
+                break;
+            sumPhase[k] = next;
+            kPrev = k;
+            prevSrc = src;
+        }
+
+        /* Links: von der Spitze zu kleineren Bins, gleiche Pruefungen und
+         * gleiche Fortschreibung (nur mit umgekehrter Laufrichtung). */
+        kPrev = leadSyn;
+        prevSrc = pl_sparta_src_bin(h, kPrev, n2, fStart, fEnd);
+        for (k = leadSyn - 1; k >= 0; k--) {
+            double diff, next;
+
+            src = pl_sparta_src_bin(h, k, n2, fStart, fEnd);
+            if (leader[src] != peak || leader[prevSrc] != peak)
+                break;
+            if (!(magn[src] >= floorMagn) || !(magn[prevSrc] >= floorMagn))
+                break;
+            diff = pl_sparta_wrap_phase((double)anaPhase[src]
+                                      - (double)anaPhase[prevSrc]);
+            if (!isfinite(diff)
+                || fabs(diff) > SPARTA_PITCH_SHIFT_PHASE_LOCK_GRADIENT_MAX_DELTA)
+                break;
+            next = pl_sparta_wrap_phase(sumPhase[kPrev] + diff);
+            if (!isfinite(next))
+                break;
+            sumPhase[k] = next;
+            kPrev = k;
+            prevSrc = src;
+        }
+    }
+}
+
 void sparta_pitchShift_apply
 (
     void* hSmb,
@@ -781,6 +914,14 @@ void sparta_pitchShift_apply
                     if (h->phaseLockMode != SPARTA_PITCH_SHIFT_PHASE_LOCK_REGION)
                         pl_sparta_assign_regions(h, ch, fftFrameSize2);
 
+                    /* GRADIENT (Modus 5): Phase von den Spitzen nach aussen
+                       ueberschreiben; die nicht erreichten Bins behalten den
+                       oben akkumulierten Verlauf. */
+                    if (h->phaseLockMode ==
+                            SPARTA_PITCH_SHIFT_PHASE_LOCK_GRADIENT)
+                        pl_sparta_apply_gradient(h, ch, fftFrameSize2,
+                                                 fStart, fEnd);
+
                     for (k = 0; k <= fftFrameSize2; k++) {
                         double fk, rel, locked;
                         int src, peakA, leaderSyn;
@@ -855,6 +996,12 @@ void sparta_pitchShift_apply
                         if (src > fftFrameSize2)
                             src = fftFrameSize2;
                         peakA = h->gAnaLeader[ch][src];
+
+                        /* GRADIENT (Modus 5): Die Phase steht bereits aus der
+                           Kette (inkl. Abbruch). Keine zweite Kopplung. */
+                        if (h->phaseLockMode ==
+                                SPARTA_PITCH_SHIFT_PHASE_LOCK_GRADIENT)
+                            peakA = -1;
 
                         /* SCHMAL (WP-45): nur Bins innerhalb der Hauptkeule
                            (Abstand <= Suchradius) werden gekoppelt. Bins

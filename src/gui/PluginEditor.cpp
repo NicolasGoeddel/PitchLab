@@ -129,7 +129,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
        Bewusst OHNE Parameter-Attachment: kein Preset-/State-Einfluss, keine
        Automatisierung, kein Eintrag im Deskriptor. Der Ist-Zustand kommt aus
        der Instanz (Standard Voll), damit UI und Synthese nie auseinanderlaufen.
-       Reihenfolge der Eintraege == Modus 0..4 (4 = Gebiet). */
+       Reihenfolge der Eintraege == Modus 0..5 (4 = Gebiet, 5 = Gradient). */
     phaseLockLabel.setText("Phase-Lock (exp.)", juce::dontSendNotification);
     addAndMakeVisible(phaseLockLabel);
     {
@@ -139,13 +139,15 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         items.add("Schmal");
         items.add("Traege");
         items.add("Gebiet");
+        items.add("Gradient");
         phaseLockBox.addItemList(items, 1);
     }
     phaseLockBox.setTooltip(
         "Experimentell: Phase-Lock und Abbildung der Synthese "
-        "(Aus / Voll / Schmal / Traege / Gebiet). Gebiet verschiebt ganze "
-        "Spektralgebiete statt einzelner Baender. Nicht in Presets "
-        "gespeichert, nicht automatisierbar.");
+        "(Aus / Voll / Schmal / Traege / Gebiet / Gradient). Gebiet verschiebt "
+        "ganze Spektralgebiete statt einzelner Baender; Gradient folgt den "
+        "Spitzen, bricht aber an schwachen oder mehrdeutigen Nachbarn ab. "
+        "Nicht in Presets gespeichert, nicht automatisierbar.");
     phaseLockBox.setSelectedItemIndex(processorRef.getPhaseLockMode(),
                                       juce::dontSendNotification);
     phaseLockBox.onChange = [this] {

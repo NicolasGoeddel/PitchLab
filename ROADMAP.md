@@ -423,10 +423,17 @@ Bearbeitungsreihenfolge: WP-45 wird **vor** den Schritten 2 bis 6 von WP-46 umge
 - **CPU-/Speicherwirkung abschätzen** (Peak-Suche pro Hop, vorallokierte Peak-Listen, kein Alloc im Audio-Thread) und im Bench prüfen.
 - **Doku:** [`docs/SIGNAL_PATHS.md`](docs/SIGNAL_PATHS.md) bzw. [`docs/STATUS.md`](docs/STATUS.md) um den neuen Synthese-Schritt (Peak-Locking zwischen Analyse und OLA) ergänzen.
 **Gate:** Drift-Test: nach 20 Faktorwechseln und Rückkehr auf 1.0 bleibt die RMS-Abweichung gegenüber dem frischen Zustand unter 5 % (heute ~22 %: 0.210 → 0.164 in `eng_drift`), ohne dass ein Phasen-Reset nötig ist. Klick-Test beim Faktorwechsel (Methode wie [`tests/mix_test.c`](tests/mix_test.c)) unter definierter, begründeter Schwelle. **Beabsichtigte DSP-Änderung:** `ab_null` sowie die Referenzdateien (`offline_render`, `instance_render`) ändern sich bewusst — neu erzeugen und im Commit begründen; T2 (14–16 kHz, 1.2554 dB) **nicht** anfassen. Referenzänderungen werden nach der gelockerten Referenzdatei-Politik in [`AGENTS.md`](AGENTS.md) (§ Tests) behandelt: die Abweichung wird als unhörbar oder bewusst besser begründet, und der Nutzer wird vor dem Commit informiert, welche Referenzdateien sich ändern. Sanitizer (ASan/UBSan, ggf. TSan) und Determinismus wie üblich.
-**Status:** 🚧 — Ursachenanalyse, Identity Phase Locking (Default **Voll**) und
-die experimentellen Stufen **Schmal**, **Träge** und **Gebiet** sind umgesetzt und
-vermessen (siehe [`docs/STATUS.md`](docs/STATUS.md), WP-45 Schritt 2). Die
-Entscheidung über den Produktivmodus steht nach dem Hörtest aus.
+**Status:** 🚧 — Ursachenanalyse, Identity Phase Locking (Default **Aus**) und
+die experimentellen Stufen **Voll**, **Schmal**, **Träge**, **Gebiet** und
+**Gradient** sind umgesetzt und vermessen (siehe
+[`docs/STATUS.md`](docs/STATUS.md), WP-45 Schritte 2/3). Die Entscheidung über
+den Produktivmodus steht nach dem Hörtest aus.
+**Gradient (Modus 5):** Phase wird von der Spitze über lokale
+Nachbardifferenzen fortgeschrieben und bricht an schwachen oder mehrdeutigen
+Kanten ab. Messung: kein Gewinn beim Wobble (AM-Spannweite 6,9–10,3 dB gegen
+4,4–4,6 dB bei Voll/Schmal), leichter Gewinn beim Störanteil im
+Halbtonraster (−1,9 % Sägezahn), Modulationstiefe dort aber höher. Modi 0–4
+bleiben bit-identisch (Nachweis gegen `HEAD`), Modus 5 ist deterministisch.
 **Zwischenstand und offene Punkte (Stand der Untersuchung):**
 - Hörurteil des Nutzers: *Aus* ist der schlechteste Modus; *Schmal* klingt am
   besten, aber nicht gut; bei FFT 8192 klingt *Schmal* „richtig gut", kostet

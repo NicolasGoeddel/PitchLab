@@ -236,16 +236,26 @@ static double rel_dev_pct(double got, double ref)
 }
 
 /* ------------------------------------------------------------------ */
-/*        WP-45: Betriebsarten und Tabellen-Helfer (4 Modi)            */
+/*        WP-45: Betriebsarten und Tabellen-Helfer (5 Spalten)         */
 /* ------------------------------------------------------------------ */
 
-/* Reihenfolge == Modus 0..3 der Engine. */
-#define PL_PC_MODES ( 4 )
+/* Spalten der Teile 3/4/5: Aus, Voll, Schmal, Traege, Gradient.
+ * Modus 4 (Gebiet) wird dort weiterhin NICHT gefahren, damit die bestehenden
+ * Spalten und Messreihen unveraendert vergleichbar bleiben; Teil 6 fuehrt ihn
+ * zusaetzlich. `g_pc_mode_index` bildet Spalte auf Engine-Modus ab. */
+#define PL_PC_MODES ( 5 )
 static const char* const g_pc_mode_name[PL_PC_MODES] = {
-    "Aus", "Voll", "Schmal", "Traege"
+    "Aus", "Voll", "Schmal", "Traege", "Gradient"
+};
+static const int g_pc_mode_index[PL_PC_MODES] = {
+    SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF,
+    SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL,
+    SPARTA_PITCH_SHIFT_PHASE_LOCK_NARROW,
+    SPARTA_PITCH_SHIFT_PHASE_LOCK_SLOW,
+    SPARTA_PITCH_SHIFT_PHASE_LOCK_GRADIENT
 };
 
-/* Zeile mit vier Modus-Spalten (per-Signal-Abschnitte, eingerueckt). */
+/* Zeile mit PL_PC_MODES Modus-Spalten (per-Signal-Abschnitte, eingerueckt). */
 static void pc_row(const char* label, const double* v, int prec, int width)
 {
     int i;
@@ -267,7 +277,7 @@ static void pc_head(const char* first)
     printf("\n");
 }
 
-/* Zeile mit vier Text-Spalten (z. B. Autokorrelations-Lage). */
+/* Zeile mit PL_PC_MODES Text-Spalten (z. B. Autokorrelations-Lage). */
 static void pc_row_str(const char* label, const char* const* v)
 {
     int i;
@@ -491,7 +501,8 @@ static void run_step_suite(pl_sig_fn sig, const char* label)
 /*            WP-45 Schritt 2: Schalter-Helfer und Nachweise          */
 /* ------------------------------------------------------------------ */
 
-/* Engine mit explizitem Phase-Lock-Modus (0 = Aus .. 3 = Traege). */
+/* Engine mit explizitem Engine-Phase-Lock-Modus
+ * (0 = Aus .. 4 = Gebiet, 5 = Gradient). */
 static void* make_engine_pc_mode(int mode)
 {
     void* h = make_engine();
@@ -562,6 +573,52 @@ static void verify_off_identity(pl_sig_fn sig, const char* label,
              db, refDb, ratio, refRatio);
     report("OFF-Ist-Werte",
            fabs(db - refDb) < 0.02 && fabs(ratio - refRatio) < 1e-3, detail);
+
+    free(a);
+    free(b);
+}
+
+/* Nachweis: Modus 5 (Gradient) rechnet deterministisch. Zwei frische Engines
+ * mit demselben Signal und demselben Faktorverlauf muessen byte-gleich sein.
+ * Zusaetzlich wird geprueft, dass der Phasenakkumulator endlich bleibt
+ * (NaN-Sicherheit der Kette). Keine Erwartung an die Messwerte selbst. */
+static void verify_gradient_determinism(pl_sig_fn sig, const char* label)
+{
+    const long n     = 3L * PL_SR;
+    const long atSw  = 1L * PL_SR;
+    float* a;
+    float* b;
+    void* h;
+    double maxAbs;
+    char detail[256];
+
+    printf("\n[GRADIENT] Determinismus und Endlichkeit (%s)\n", label);
+
+    a = (float*)malloc((size_t)n * sizeof(float));
+    b = (float*)malloc((size_t)n * sizeof(float));
+    if (a == NULL || b == NULL) {
+        printf("  Fehler: Puffer-Allokation fehlgeschlagen\n");
+        g_fail++;
+        free(a);
+        free(b);
+        return;
+    }
+
+    h = make_engine_pc_mode(SPARTA_PITCH_SHIFT_PHASE_LOCK_GRADIENT);
+    render_step(h, a, n, sig, atSw, 1.0f, PL_FACTOR_NOTE60);
+    maxAbs = sparta_pitchShift_debug_maxAbsSumPhase(h);
+    sparta_pitchShift_destroy(&h);
+
+    h = make_engine_pc_mode(SPARTA_PITCH_SHIFT_PHASE_LOCK_GRADIENT);
+    render_step(h, b, n, sig, atSw, 1.0f, PL_FACTOR_NOTE60);
+    sparta_pitchShift_destroy(&h);
+
+    report("GRADIENT-Determinismus", memcmp(a, b, (size_t)n * sizeof(float)) == 0,
+           "zwei Laeufe mit Gradient byte-gleich");
+    snprintf(detail, sizeof(detail),
+             "max|SumPhase|=%.6f (muss endlich und < pi sein)", maxAbs);
+    report("GRADIENT-Endlichkeit",
+           isfinite(maxAbs) && maxAbs <= PL_PI + 1e-9, detail);
 
     free(a);
     free(b);
@@ -1099,7 +1156,7 @@ static void rp_fmt_acf(char* buf, size_t sz, double lagMs, double h)
         snprintf(buf, sz, "%.2f ms / %.3f", lagMs, h);
 }
 
-/* Messung eines Signals: alle vier Phase-Lock-Modi (Index == Modus). */
+/* Messung eines Signals: alle Spalten aus g_pc_mode_index (inkl. Gradient). */
 static void rp_measure(const char* label, const PL_RPSig* cfg, long n, int wheel,
                        int doS1, int doS2, int doS3, int doS4)
 {
@@ -1154,7 +1211,7 @@ static void rp_measure(const char* label, const PL_RPSig* cfg, long n, int wheel
     }
 
     for (on = 0; on < PL_PC_MODES; on++) {
-        void* h = make_engine_pc_mode(on);
+        void* h = make_engine_pc_mode(g_pc_mode_index[on]);
 
         if (h == NULL) {
             int j;
@@ -1346,7 +1403,7 @@ static void rp_drift_run(const char* label, double factor, long n,
 
     printf("\n[S5] %s, %.2f s\n", label, (double)n / (double)PL_SR);
     for (on = 0; on < PL_PC_MODES; on++) {
-        void* h = make_engine_pc_mode(on);
+        void* h = make_engine_pc_mode(g_pc_mode_index[on]);
 
         if (h == NULL) {
             printf("  Fehler: Engine-Allokation fehlgeschlagen\n");
@@ -1382,7 +1439,7 @@ static void rp_drift_run(const char* label, double factor, long n,
     free(out);
 }
 
-/* Zusammenfassende Tabellen ueber alle Signale (Spalten = Modi 0..3). */
+/* Zusammenfassende Tabellen ueber alle Signale (Spalten = g_pc_mode_name). */
 static void rp_summary(void)
 {
     int i, q;
@@ -1477,7 +1534,7 @@ static void rp_suite(void)
     long n;
 
     printf("\n==============================================================\n");
-    printf("TEIL 3 (Messung): realistische Signale, vier Phase-Lock-Modi\n");
+    printf("TEIL 3 (Messung): realistische Signale, fuenf Phase-Lock-Modi\n");
     printf("Reine Ausgabe, keine Erwartungen - der Test bleibt gruen.\n");
     printf("Hinweis: nur 48 kHz; 44,1 kHz ist hier nicht abgedeckt.\n");
     printf("==============================================================\n");
@@ -1735,7 +1792,7 @@ typedef struct {
 static PL_T4Sum g_t4_sum[8];
 static int     g_t4_nsum = 0;
 
-/* Ein Fall: alle vier Phase-Lock-Modi (Index == Modus); nur Ausgabe. */
+/* Ein Fall: alle Spalten aus g_pc_mode_index (inkl. Gradient); nur Ausgabe. */
 static void t4_measure(const char* label, double ratio,
                        int trackInput, int withDrift)
 {
@@ -1777,7 +1834,7 @@ static void t4_measure(const char* label, double ratio,
     haveSpec = rp_spec_init(&spec, PL_FFT);
 
     for (on = 0; on < PL_PC_MODES; on++) {
-        void* h = make_engine_pc_mode(on);
+        void* h = make_engine_pc_mode(g_pc_mode_index[on]);
         const double f0 = ratio * (trackInput
                                    ? pow(2.0, -t4_cents(0, withDrift) / 1200.0)
                                    : 1.0);
@@ -2031,7 +2088,8 @@ static double f5_sharpness_run(const float* y, long n, double f0Out)
 static double f5_render_mode(const float* in, long n, float factor,
                              int mode, double f0Out)
 {
-    void* h = make_engine_pc_mode(mode);
+    /* `mode` ist hier die SPALTE aus g_pc_mode_name, nicht der Engine-Modus. */
+    void* h = make_engine_pc_mode(g_pc_mode_index[mode]);
     float* out;
     double s;
 
@@ -2157,6 +2215,19 @@ static void f5_f1(void)
                g_f1_factor[imin]);
     }
 
+    /* Gezielter Blick auf das Raster 1.70..2.00, das in frueheren Messungen
+     * die schlechtesten Werte lieferte. Reine Ausgabe je Modus-Spalte. */
+    printf("\n  Schaerfe im schlechten Raster 1.70..2.00 (dB)\n");
+    pc_head("Faktor");
+    for (i = 0; i < nf; i++) {
+        char flabel[32];
+
+        if (g_f1_factor[i] < 1.70 - 1e-9 || g_f1_factor[i] > 2.00 + 1e-9)
+            continue;
+        snprintf(flabel, sizeof(flabel), "%.4f", g_f1_factor[i]);
+        pc_row(flabel, g_f1_sharp[i], 2, 10);
+    }
+
     printf("\n  Die fuenf schlechtesten Faktoren je Modus (Schaerfe in dB)\n");
     for (m = 0; m < PL_PC_MODES; m++) {
         /* f5_worst erwartet einen zusammenhaengenden Vektor; die Werte eines
@@ -2234,7 +2305,7 @@ static void f5_f1(void)
                     pos = sizeof(list) - 1;
             }
         }
-        printf("    Alle vier gemeinsam : %d von 5", commonAll);
+        printf("    Alle Spalten gemeinsam: %d von 5", commonAll);
         if (commonAll)
             printf(" (%s)", list);
         printf("\n");
@@ -2325,7 +2396,7 @@ static void f5_suite(void)
     f5_f3();
 
     if (pl_rt_guard_mechanism_available())
-        printf("\n[RT] Engine-Pfad (F1+F2, vier Modi): %d Allokationen/Locks "
+        printf("\n[RT] Engine-Pfad (F1+F2, fuenf Modi): %d Allokationen/Locks "
                "in den geschuetzten Regionen\n",
                pl_rt_guard_violation_count());
     else
@@ -2368,13 +2439,15 @@ static void f5_suite(void)
 #define PL_F6_SKIP_SEC ( 0.15 )
 #define PL_F6_F0       ( 130.8 )                        /* C3 */
 #define PL_F6_HARM     ( 40 )
-#define PL_F6_MODES    ( 5 )
+#define PL_F6_MODES    ( 6 )
 #define PL_F6_REGION   ( 4 )
+#define PL_F6_GRADIENT ( 5 )
+#define PL_F6_SCHMAL   ( 2 )
 #define PL_F6_FULL     ( 1 )
 #define PL_F6_NPOINTS  ( 13 )                           /* Halbtoene 0..12 */
 
 static const char* const g_f6_mode_name[PL_F6_MODES] = {
-    "Aus", "Voll", "Schmal", "Traege", "Gebiet"
+    "Aus", "Voll", "Schmal", "Traege", "Gebiet", "Gradient"
 };
 
 /* Vokalaehnlicher Klang: Harmonische von C3, gewichtet mit 1/h und zwei
@@ -2500,7 +2573,7 @@ typedef struct {
     double levelDb;     /* M-P: RMS in dBFS (nur Diagnose, zeigt Pegelspruenge) */
 } PL_F6Meas;
 
-/* Alle vier Messgroessen eines gerenderten Signals. */
+/* Alle Messgroessen eines gerenderten Signals. */
 static int f6_measure(const float* y, long n, double f0Out, PL_F6Meas* out)
 {
     PL_RPSpec spec;
@@ -2584,7 +2657,8 @@ static int f6_point(const float* in, long n, float factor, int mode,
     return ok;
 }
 
-/* Tabelle: Zeilen = Halbton, Spalten = Modi, letzte Spalte Gebiet - Voll. */
+/* Tabelle: Zeilen = Halbton, Spalten = Modi, danach Gebiet-Voll und
+ * Gradient-Voll als Deltaspalten. */
 static void f6_table(const char* title, const double* v,
                      const double* factors, int prec)
 {
@@ -2594,39 +2668,57 @@ static void f6_table(const char* title, const double* v,
     printf("  %-3s %-9s", "Ht", "Faktor");
     for (m = 0; m < PL_F6_MODES; m++)
         printf(" %10s", g_f6_mode_name[m]);
-    printf(" %12s\n", "Gebiet-Voll");
+    printf(" %12s %12s\n", "Gebiet-Voll", "Grad-Voll");
     for (n0 = 0; n0 < PL_F6_NPOINTS; n0++) {
         printf("  %-3d %-9.4f", n0, factors[n0]);
         for (m = 0; m < PL_F6_MODES; m++)
             printf(" %10.*f", prec, v[n0 * PL_F6_MODES + m]);
-        printf(" %+12.*f\n", prec,
+        printf(" %+12.*f %+12.*f\n", prec,
                v[n0 * PL_F6_MODES + PL_F6_REGION]
+             - v[n0 * PL_F6_MODES + PL_F6_FULL],
+               prec,
+               v[n0 * PL_F6_MODES + PL_F6_GRADIENT]
              - v[n0 * PL_F6_MODES + PL_F6_FULL]);
     }
 }
 
-/* Zusammenfassung einer Messgroesse ueber die Halbtoene 1..12. */
+/* Zusammenfassung einer Messgroesse ueber die Halbtoene 1..12 fuer ein Paar
+ * (Vergleichsbasis `refMode`, Kandidat `cmpMode`, beide als Modus-Spalte). */
 static void f6_summary(const char* name, const double* v, int higherIsBetter,
-                       const char* unit)
+                       const char* unit, int refMode, int cmpMode,
+                       const char* refName, const char* cmpName)
 {
     int n0, better = 0, worse = 0;
-    double sumF = 0.0, sumR = 0.0;
+    double sumR = 0.0, sumC = 0.0;
 
     for (n0 = 1; n0 < PL_F6_NPOINTS; n0++) {
-        const double d = v[n0 * PL_F6_MODES + PL_F6_REGION]
-                       - v[n0 * PL_F6_MODES + PL_F6_FULL];
+        const double d = v[n0 * PL_F6_MODES + cmpMode]
+                       - v[n0 * PL_F6_MODES + refMode];
 
-        sumF += v[n0 * PL_F6_MODES + PL_F6_FULL];
-        sumR += v[n0 * PL_F6_MODES + PL_F6_REGION];
+        sumR += v[n0 * PL_F6_MODES + refMode];
+        sumC += v[n0 * PL_F6_MODES + cmpMode];
         if (higherIsBetter ? (d > 0.0) : (d < 0.0))
             better++;
         else if (d != 0.0)
             worse++;
     }
-    printf("  %-26s Voll %9.3f  Gebiet %9.3f  Delta %+8.3f %s  "
+    printf("  %-22s %-6s %9.3f  %-6s %9.3f  Delta %+8.3f %s  "
            "besser %2d / schlechter %2d von 12\n",
-           name, sumF / 12.0, sumR / 12.0, (sumR - sumF) / 12.0, unit,
-           better, worse);
+           name, refName, sumR / 12.0, cmpName, sumC / 12.0,
+           (sumC - sumR) / 12.0, unit, better, worse);
+}
+
+/* Drei Vergleiche je Messgroesse: Gebiet gegen Voll (bisherige Frage) sowie
+ * Gradient gegen Voll und gegen Schmal (neue Frage aus Modus 5). */
+static void f6_summary3(const char* name, const double* v, int higherIsBetter,
+                        const char* unit)
+{
+    f6_summary(name, v, higherIsBetter, unit,
+               PL_F6_FULL, PL_F6_REGION, "Voll", "Gebiet");
+    f6_summary(name, v, higherIsBetter, unit,
+               PL_F6_FULL, PL_F6_GRADIENT, "Voll", "Grad.");
+    f6_summary(name, v, higherIsBetter, unit,
+               PL_F6_SCHMAL, PL_F6_GRADIENT, "Schmal", "Grad.");
 }
 
 static void f6_run_signal(const char* label, const float* in, long n)
@@ -2681,12 +2773,13 @@ static void f6_run_signal(const char* label, const float* in, long n)
     f6_table("M-P Pegel (dBFS RMS) - nur Diagnose: zeigt Pegelspruenge",
              tLevel, factors, 2);
 
-    printf("\n  Mittel ueber die Halbtoene 1..12 (Gebiet gegen Voll)\n");
-    f6_summary("Harmonische Schaerfe", tSharp, 1, "dB");
-    f6_summary("Stoeranteil", tStray, 0, "%");
-    f6_summary("Modulationstiefe", tMod, 0, "dB");
-    f6_summary("Hoehenanteil", tHigh, 1, "%");
-    f6_summary("Pegel (nur Diagnose)", tLevel, 2, "dB");
+    printf("\n  Mittel ueber die Halbtoene 1..12 "
+           "(Gebiet gegen Voll, Gradient gegen Voll und Schmal)\n");
+    f6_summary3("Harmonische Schaerfe", tSharp, 1, "dB");
+    f6_summary3("Stoeranteil", tStray, 0, "%");
+    f6_summary3("Modulationstiefe", tMod, 0, "dB");
+    f6_summary3("Hoehenanteil", tHigh, 1, "%");
+    f6_summary3("Pegel (nur Diagnose)", tLevel, 2, "dB");
 }
 
 static void f6_suite(void)
@@ -2697,7 +2790,7 @@ static void f6_suite(void)
 
     printf("\n==============================================================\n");
     printf("TEIL 6 (Messung): Halbtonraster bei FFT 1024 / Oversampling 8\n");
-    printf("C3 %.1f Hz, fuenf Modi. Reine Ausgabe, keine Erwartungen -\n",
+    printf("C3 %.1f Hz, sechs Modi. Reine Ausgabe, keine Erwartungen -\n",
            PL_F6_F0);
     printf("der Test bleibt gruen.\n");
     printf("==============================================================\n");
@@ -2723,7 +2816,7 @@ static void f6_suite(void)
     free(saw);
 
     if (pl_rt_guard_mechanism_available())
-        printf("\n[RT] Engine-Pfad (Teil 6, fuenf Modi): %d Allokationen/Locks "
+        printf("\n[RT] Engine-Pfad (Teil 6, sechs Modi): %d Allokationen/Locks "
                "in den geschuetzten Regionen\n",
                pl_rt_guard_violation_count());
     else
@@ -2735,7 +2828,7 @@ static void t4_suite(void)
 {
     printf("\n==============================================================\n");
     printf("TEIL 4 (Messung): dauerhaft schwankender Faktor (Snap-to-Note)\n");
-    printf("C3 %.2f Hz, Wobble +-%.0f Cent bei %.0f Hz, vier Modi.\n",
+    printf("C3 %.2f Hz, Wobble +-%.0f Cent bei %.0f Hz, fuenf Modi.\n",
            PL_T4_F0_C3, PL_T4_WOBBLE_CENTS, PL_T4_WOBBLE_HZ);
     printf("Reine Ausgabe, keine Erwartungen - der Test bleibt gruen.\n");
     printf("==============================================================\n");
@@ -2773,12 +2866,14 @@ int main(void)
     run_m1(sig_sine, "Sinus 220 Hz", 0.19107, 0.19668, 0.21117);
     run_step_suite(sig_sine, "Sinus 220 Hz");
     verify_off_identity(sig_sine, "Sinus 220 Hz", -15.00, 0.0549);
+    verify_gradient_determinism(sig_sine, "Sinus 220 Hz");
     run_preview(sig_sine, "Sinus 220 Hz");
 
     /* Signal 2: zwei Toene 220 Hz + 330 Hz (realistischeres Teilton-Signal). */
     run_m1(sig_two, "zwei Toene 220+330 Hz", 0.15762, 0.15968, 0.17087);
     run_step_suite(sig_two, "zwei Toene 220+330 Hz");
     verify_off_identity(sig_two, "zwei Toene 220+330 Hz", -10.21, 0.0952);
+    verify_gradient_determinism(sig_two, "zwei Toene 220+330 Hz");
     run_preview(sig_two, "zwei Toene 220+330 Hz");
 
     /* Teil 3: realistische Signale, AUS gegen AN. Nur Ausgabe. */
@@ -2791,7 +2886,7 @@ int main(void)
     f5_suite();
 
     /* Teil 6: Halbtonraster 0..12 bei der Live-Einstellung (FFT 1024, osamp 8),
-       fuenf Modi inkl. Gebiet. */
+       sechs Modi inkl. Gebiet und Gradient. */
     f6_suite();
 
     printf("\nSUMMARY: %d Fehlschlag/Fehlschlaege (Messwerte siehe oben)\n", g_fail);

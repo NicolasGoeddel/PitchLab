@@ -3999,3 +3999,41 @@ angepasst.
   poly, mixer, reference_mode, phase_coherence, router, factor_source,
   instance_render), `ab_null` grün, `param_race` übersprungen.
 - **Keine Baseline regeneriert, keine Parameter-ID/Deskriptor-Änderung, kein Push.**
+
+---
+
+## WP-45 Schritt 3 — Gradient (Modus 5) und Vergleichsmessung (2026-11-10)
+
+- Neuer Modus **5 = Gradient** (Oberfläche: sechster Eintrag in
+  „Phase-Lock (exp.)"). Modi 0–4 unverändert; Default bleibt **Aus**, kein
+  Parameter-Deskriptor, keine Automatisierung, kein State-Einfluss.
+- Verfahren: Spitzen/Gebiete wie **Voll**, fraktionales Mapping wie **Voll**.
+  Die Spitze führt ihre Phase frei; nach außen wird die Phase über die lokale
+  Analyse-Phasendifferenz fortgeschrieben (`phi[k+1] = phi[k] + wrap(Δφ)`).
+  Kettenbruch an einer Kante, wenn ein Betrag unter 5 % des Frame-Maximums
+  liegt (dieselbe Grenze wie die Spitzensuche, ca. −26 dB) oder |Δφ| > π/2 ist
+  (Mehrdeutigkeit). Abgebrochene Bins behalten ihren eigenständig
+  akkumulierten Verlauf. Kein zusätzlicher Zustand, keine Allokation im
+  Audio-Pfad; RT-Guard F1+F2 und Teil 6: **0 Allokationen/Locks**.
+- Nachweise: Modi 0–4 über 12 Faktoren (0,50…2,00, inkl. Faktorwechsel) gegen
+  den Stand aus `HEAD` (`2ea6566`) byte-identisch (60 Renderdateien,
+  `cmp` + FNV-Hash). Modus 5: zwei Läufe byte-gleich (harter Test),
+  `max|SumPhase|` endlich (< π).
+- Messung Wobble (Teil 4, AM-Spannweite in dB): Gradient **6,87 / 10,27 /
+  9,27 / 8,61** gegen Voll **4,57 / 3,73 / 4,93 / 4,55** und Schmal
+  **4,44 / 3,69 / 4,99 / 4,68** — in allen vier Wobble-Fällen schlechter.
+  Auch die Teilton-Schärfe fällt (z. B. T4a-2 26,26 dB gegen 28,07/27,03).
+- Faktor-Raster (Teil 5/F1) und Halbtonraster (Teil 6, FFT 1024):
+  - schlechteste Gradient-Faktoren: 0,50 (28,99 dB), 0,60 und 1,70; 1,70 liegt
+    mit 30,78 dB praktisch gleichauf mit Voll 30,90 / Schmal 30,77.
+  - bei 1,90/2,00 ist Gradient **besser** (33,54/32,30 gegen 29,59/29,62),
+    bei 1,75/1,85 etwas schlechter.
+  - Teil 6 Mittel über Halbton 1–12, vokal: Schärfe **+0,32 dB** gegen Voll,
+    Störanteil **−0,11 %**, Modulationstiefe **+0,78 dB** (schlechter).
+    Sägezahn: Schärfe ±0 (gegen Voll), Störanteil **−1,90 %**, Modulationstiefe
+    **+0,43 dB** (schlechter). Pegel unverändert (±0,04 dB).
+- **Befund:** Gradient bringt beim schwankenden Faktor (Wobble) **keinen**
+  Gewinn; die freigegebenen Bänder laufen wie im Aus-Pfad und erzeugen mehr
+  Amplitudenmodulation. Gewinn nur beim Störanteil im Halbtonraster.
+- `make test`: 50/50 grün, `param_race` übersprungen, ~25 s.
+- **Keine Baseline regeneriert, keine Parameter-ID/Deskriptor-Änderung, kein Push.**
