@@ -62,8 +62,9 @@ void  pl_poly_engine_set_glide_ms(PL_PolyEngine* eng, float ms);
 
 /* Experimentelle Betriebsart (WP-45): Identity Phase Locking aller
  * Stimmen-Engines dieses Verbunds. modi 0 = Aus, 1 = Voll, 2 = Schmal,
- * 3 = Traege. Wird gespiegelt und in prepare() auf die vorallokierten Stimmen
- * angewendet. Nur Control-Thread (service()/prepare). */
+ * 3 = Traege, 4 = Gebiet. Wird gespiegelt und in prepare() auf die
+ * vorallokierten Stimmen angewendet. Nur Control-Thread
+ * (service()/prepare). */
 void  pl_poly_engine_set_phase_lock_mode(PL_PolyEngine* eng, int mode);
 
 /* Globaler Halbton-Offset (Parameter pitchSemitones). Addiert sich auf alle

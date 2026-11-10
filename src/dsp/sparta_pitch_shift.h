@@ -95,15 +95,31 @@ extern "C" {
  *                SPARTA_PITCH_SHIFT_PHASE_LOCK_HOLD_REL des Vorframe-Werts
  *                erreicht (Default 50 %). So springen die Gebietsgrenzen bei
  *                schwankendem Faktor nicht in jedem Fenster neu.
+ *   GEBIET (4) : aendert nicht nur die Phase, sondern die ABBILDUNG. Statt
+ *                jeden Analyse-Bin einzeln fraktional auf zwei Ziel-Bins zu
+ *                verteilen, wird jedes Gebiet als Ganzes um einen festen
+ *                Bin-Offset verschoben (dest = src + offset, Offset aus der
+ *                Gebiets-Spitze). Damit bleiben die inneren Abstaende eines
+ *                Gebiets erhalten; es entstehen keine Summen-/Differenz-
+ *                produkte aus mehrfach belegten Ziel-Bins. Kollisionen (zwei
+ *                Quellen auf einem Ziel-Bin, z. B. bei Faktor < 1) werden
+ *                nicht addiert, sondern der lautere Beitrag gewinnt. Loecher
+ *                zwischen zwei abgebildeten Gebieten (bei Faktor > 1) werden
+ *                aus dem naechstgelegenen belegten Bin gefuellt. Die Phase
+ *                folgt wie bei VOLL der Spitze des eigenen Gebiets.
+ *                Siehe pl_sparta_map_regions() in sparta_pitch_shift.c.
  */
 #define SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF    ( 0 )
 #define SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL   ( 1 )
 #define SPARTA_PITCH_SHIFT_PHASE_LOCK_NARROW ( 2 )
 #define SPARTA_PITCH_SHIFT_PHASE_LOCK_SLOW   ( 3 )
 
+/** GEBIET (4): Gebiete als Ganzes verschieben (WP-45, experimentell). */
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_REGION ( 4 )
+
 /** Hoechster gueltiger Modus (SATURATION-Grenze fuer Clamping). */
 #define SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX \
-    ( SPARTA_PITCH_SHIFT_PHASE_LOCK_SLOW )
+    ( SPARTA_PITCH_SHIFT_PHASE_LOCK_REGION )
 
 /**
  * Relative Halteschwelle der TRAEGE-Hysterese (Anteil am Vorframe-Betrag der
@@ -196,7 +212,7 @@ void sparta_pitchShift_setPhaseLock(void* hSmb, int enable);
 /**
  * Setzt die Betriebsart des Identity Phase Locking (WP-45).
  *
- * Ist die Kopplung an (Modi 1..3), zaehlt nur noch die Spektralspitze eines
+ * Ist die Kopplung an (Modi 1..4), zaehlt nur noch die Spektralspitze eines
  * Gebiets ihre Phase eigenstaendig weiter; alle uebrigen Bins eines Gebiets
  * folgen der Spitzenphase zuzueglich ihres aktuellen (pro Frame frisch
  * gelesenen) Phasenabstands zur Spitze. VOLL koppelt das ganze Gebiet bis zur
@@ -206,9 +222,13 @@ void sparta_pitchShift_setPhaseLock(void* hSmb, int enable);
  * Gebiets konstant auf den Spitzen-/Frame-Faktor gesetzt, damit die
  * Bin-Achsen-Interpolation die Kopplung nicht wieder aufhebt.
  *
+ * GEBIET (4) koppelt nicht nur die Phase, sondern verschiebt jedes Gebiet als
+ * Ganzes (siehe die Modus-Beschreibung oben). Die vier bisherigen Modi
+ * rechnen dabei unveraendert.
+ *
  * @param[in] hSmb pitch shifter handle
- * @param[in] mode 0 = AUS, 1 = VOLL, 2 = SCHMAL, 3 = TRAEGE; Werte ausserhalb
- *                 werden auf 0..3 begrenzt
+ * @param[in] mode 0 = AUS, 1 = VOLL, 2 = SCHMAL, 3 = TRAEGE, 4 = GEBIET;
+ *                 Werte ausserhalb werden auf 0..4 begrenzt
  *
  * @note Die Umschaltung selbst aendert nur ein Flag; bei AUS laeuft exakt der
  *       bisherige Rechenpfad (bit-identisch). Kein Zustand wird dabei

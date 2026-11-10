@@ -2332,6 +2332,404 @@ static void f5_suite(void)
         printf("\n[RT] Guard inaktiv (PL_RT_CHECK=OFF) - nichts geprueft\n");
 }
 
+/* ==================================================================== */
+/*  TEIL 6: Halbtonraster bei FFT 1024 / Oversampling 8 (Live-Einstellung) */
+/* ==================================================================== */
+/*
+ * Fragestellung: bringt die Gebiets-Abbildung (Modus 4) bei der vom Nutzer
+ * gefahrenen Einstellung (FFT 1024, Oversampling 8, 48 kHz) hoerbare Vorteile
+ * gegenueber Voll/Schmal/Traege? Gemessen wird je Halbton 0..12:
+ *
+ *   M-S  Harmonische Schaerfe (dB, Median) - Energie in den Teiltonen gegen
+ *        die Luecken (gleiche Definition wie TEIL 5, +-1 Bin). Hoeher = klarer.
+ *   M-T  Stoeranteil (%): Energie, die NICHT auf den erwarteten transponierten
+ *        Teiltonen liegt (Fenster +-1 Bin, m=1..40), relativ zur
+ *        Gesamtenergie. Das ist die Messgroesse fuer "Ringmodulator /
+ *        zwei Toene / Bitcruncher".
+ *   M-M  Modulationstiefe (dB): Spannweite der 10-ms-Fenster-RMS. Das ist die
+ *        Messgroesse fuer "schnelle Modulation".
+ *   M-H  Hoehenanteil (%): Energie oberhalb 4 kHz relativ zur Gesamtenergie.
+ *        Das ist die Messgroesse fuer "verliert Hoehen".
+ *
+ * Zwei Signale: vokalaehnlich (Saegezahn 130,8 Hz = C3, zwei Formantberge bei
+ * 700/1200 Hz) und reiner Saegezahn 130,8 Hz (1/h bis 5,2 kHz).
+ *
+ * Es wird NICHT geprueft: alle Werte werden gedruckt, der Test bleibt gruen.
+ * Laufzeit: 2 Signale x 13 Faktoren x 5 Modi x 0,40 s = 52 s Audio; die
+ * Auswertung nutzt dieselben FFT-Helfer wie TEIL 5 (Hop 256).
+ */
+
+#define PL_F6_SR       ( 48000 )
+#define PL_F6_FFT      ( 1024 )
+#define PL_F6_OSAMP    ( 8 )
+#define PL_F6_FRAME    ( PL_F6_FFT / PL_F6_OSAMP )      /* 128 = Hop */
+#define PL_F6_HOP      ( 256 )                          /* Analyse-Hop */
+#define PL_F6_LEN_SEC  ( 0.40 )
+#define PL_F6_SKIP_SEC ( 0.15 )
+#define PL_F6_F0       ( 130.8 )                        /* C3 */
+#define PL_F6_HARM     ( 40 )
+#define PL_F6_MODES    ( 5 )
+#define PL_F6_REGION   ( 4 )
+#define PL_F6_FULL     ( 1 )
+#define PL_F6_NPOINTS  ( 13 )                           /* Halbtoene 0..12 */
+
+static const char* const g_f6_mode_name[PL_F6_MODES] = {
+    "Aus", "Voll", "Schmal", "Traege", "Gebiet"
+};
+
+/* Vokalaehnlicher Klang: Harmonische von C3, gewichtet mit 1/h und zwei
+ * Formantbergen (700 Hz / 1200 Hz). Auf Spitzenwert 0.30 normiert. */
+static void f6_build_vocal(float* dst, long n)
+{
+    double phase = 0.0, peakAbs = 0.0;
+    long i;
+    int h;
+
+    for (i = 0; i < n; i++) {
+        double s = 0.0;
+
+        for (h = 1; h <= PL_F6_HARM; h++) {
+            const double f = (double)h * PL_F6_F0;
+            const double w = (1.0 / (double)h)
+                           * (rp_gauss(f, 700.0, 180.0)
+                            + 0.7 * rp_gauss(f, 1200.0, 220.0));
+
+            s += w * sin((double)h * phase);
+        }
+        dst[i] = (float)s;
+        phase += 2.0 * PL_PI * PL_F6_F0 / (double)PL_F6_SR;
+        if (phase > 2.0 * PL_PI)
+            phase -= 2.0 * PL_PI;
+        if (fabs(s) > peakAbs)
+            peakAbs = fabs(s);
+    }
+    if (peakAbs > 1e-12) {
+        for (i = 0; i < n; i++)
+            dst[i] = (float)((double)dst[i] * 0.30 / peakAbs);
+    }
+}
+
+/* Engine genau in der Live-Einstellung des Nutzers (FFT 1024, osamp 8). */
+static void* f6_make_engine(int mode)
+{
+    void* h = NULL;
+
+    sparta_pitchShift_create(&h, 1, PL_F6_FFT, PL_F6_OSAMP, (float)PL_F6_SR);
+    if (h == NULL)
+        return NULL;
+    sparta_pitchShift_setSmoothingTimeSec(h, SPARTA_PITCH_SHIFT_DEFAULT_TAU_SEC);
+    sparta_pitchShift_setBinAxisInterpolation(h, 1);
+    sparta_pitchShift_setPhaseLockMode(h, mode);
+    sparta_pitchShift_resetFactor(h, 1.0f);
+    return h;
+}
+
+/* Blockweiser Durchlauf mit blockgrossem Hop (128 = 1024/8). */
+static void f6_render(void* h, float* out, long n, const float* in, float factor)
+{
+    float inb[PL_F6_FRAME], outb[PL_F6_FRAME];
+    long t = 0;
+
+    while (t < n) {
+        const long remain = n - t;
+        const int m = (remain < PL_F6_FRAME) ? (int)remain : PL_F6_FRAME;
+        int i;
+
+        for (i = 0; i < m; i++)
+            inb[i] = in[t + i];
+        sparta_pitchShift_apply(h, factor, m, inb, outb);
+        for (i = 0; i < m; i++)
+            out[t + i] = outb[i];
+        t += m;
+    }
+}
+
+/* Stoeranteil eines Frames in %: Energie ausserhalb der +-1-Bin-Fenster um die
+ * erwarteten transponierten Teiltonen (m=1..PL_F6_HARM). */
+static double f6_frame_stray(const float* mag, int N, double f0Out)
+{
+    const double binHz = (double)PL_F6_SR / (double)N;
+    const int    n2    = N / 2;
+    double total = 0.0, inband = 0.0;
+    int m, k;
+
+    for (k = 1; k <= n2; k++)
+        total += (double)mag[k] * (double)mag[k];
+    if (total <= 1e-30)
+        return 0.0;
+
+    for (m = 1; m <= PL_F6_HARM; m++) {
+        const int c = (int)floor((double)m * f0Out / binHz + 0.5);
+
+        if (c > n2)
+            break;
+        for (k = c - 1; k <= c + 1; k++) {
+            if (k >= 1 && k <= n2)
+                inband += (double)mag[k] * (double)mag[k];
+        }
+    }
+    if (inband > total)
+        inband = total;   /* Fensterueberlappung nicht doppelt zaehlen */
+
+    return 100.0 * (total - inband) / total;
+}
+
+/* Hoehenanteil eines Frames in % (Energie oberhalb 4 kHz). */
+static double f6_frame_high(const float* mag, int N)
+{
+    const double binHz = (double)PL_F6_SR / (double)N;
+    const int    n2    = N / 2;
+    double total = 0.0, hi = 0.0;
+    int k;
+
+    for (k = 1; k <= n2; k++) {
+        const double p = (double)mag[k] * (double)mag[k];
+
+        total += p;
+        if ((double)k * binHz > 4000.0)
+            hi += p;
+    }
+    return (total > 1e-30) ? (100.0 * hi / total) : 0.0;
+}
+
+typedef struct {
+    double sharpDb;     /* M-S */
+    double strayPct;    /* M-T */
+    double modSpanDb;   /* M-M */
+    double highPct;     /* M-H */
+    double levelDb;     /* M-P: RMS in dBFS (nur Diagnose, zeigt Pegelspruenge) */
+} PL_F6Meas;
+
+/* Alle vier Messgroessen eines gerenderten Signals. */
+static int f6_measure(const float* y, long n, double f0Out, PL_F6Meas* out)
+{
+    PL_RPSpec spec;
+    double* vSharp;
+    double* vStray;
+    double* vHigh;
+    long t;
+    int nf = 0, cap;
+    double span, mod;
+
+    out->sharpDb = 0.0;
+    out->strayPct = 0.0;
+    out->modSpanDb = 0.0;
+    out->highPct = 0.0;
+    out->levelDb = 0.0;
+    if (!rp_spec_init(&spec, PL_F6_FFT))
+        return 0;
+
+    cap = (int)(n / PL_F6_HOP) + 1;
+    vSharp = (double*)malloc((size_t)cap * sizeof(double));
+    vStray = (double*)malloc((size_t)cap * sizeof(double));
+    vHigh  = (double*)malloc((size_t)cap * sizeof(double));
+    if (vSharp == NULL || vStray == NULL || vHigh == NULL) {
+        free(vSharp);
+        free(vStray);
+        free(vHigh);
+        rp_spec_free(&spec);
+        return 0;
+    }
+
+    for (t = (long)(PL_F6_SKIP_SEC * PL_F6_SR); t + PL_F6_FFT <= n; t += PL_F6_HOP) {
+        rp_spec_mag(&spec, y + t);
+        vSharp[nf] = f5_harm_sharpness(spec.mag, PL_F6_FFT, f0Out);
+        vStray[nf] = f6_frame_stray(spec.mag, PL_F6_FFT, f0Out);
+        vHigh[nf]  = f6_frame_high(spec.mag, PL_F6_FFT);
+        nf++;
+    }
+    if (nf > 0) {
+        out->sharpDb  = rp_median(vSharp, nf);
+        out->strayPct = rp_median(vStray, nf);
+        out->highPct  = rp_median(vHigh, nf);
+    }
+    t4_am_depth(y, n, (long)(PL_F6_SKIP_SEC * PL_F6_SR), &span, &mod);
+    out->modSpanDb = span;
+    {
+        const double r = rms_win(y, (long)(PL_F6_SKIP_SEC * PL_F6_SR), n);
+
+        out->levelDb = (r > 1e-12) ? 20.0 * log10(r) : -120.0;
+    }
+
+    free(vSharp);
+    free(vStray);
+    free(vHigh);
+    rp_spec_free(&spec);
+    return 1;
+}
+
+/* Ein Messpunkt: rendern (unter RT-Guard) und auswerten. */
+static int f6_point(const float* in, long n, float factor, int mode,
+                    PL_F6Meas* meas)
+{
+    void* h = f6_make_engine(mode);
+    float* out;
+    int ok;
+
+    if (h == NULL)
+        return 0;
+    out = (float*)malloc((size_t)n * sizeof(float));
+    if (out == NULL) {
+        sparta_pitchShift_destroy(&h);
+        return 0;
+    }
+    sparta_pitchShift_resetFactor(h, factor);
+    pl_rt_guard_enter("teil6-apply");
+    f6_render(h, out, n, in, factor);
+    pl_rt_guard_exit();
+
+    ok = f6_measure(out, n, PL_F6_F0 * (double)factor, meas);
+    free(out);
+    sparta_pitchShift_destroy(&h);
+    return ok;
+}
+
+/* Tabelle: Zeilen = Halbton, Spalten = Modi, letzte Spalte Gebiet - Voll. */
+static void f6_table(const char* title, const double* v,
+                     const double* factors, int prec)
+{
+    int n0, m;
+
+    printf("\n  %s\n", title);
+    printf("  %-3s %-9s", "Ht", "Faktor");
+    for (m = 0; m < PL_F6_MODES; m++)
+        printf(" %10s", g_f6_mode_name[m]);
+    printf(" %12s\n", "Gebiet-Voll");
+    for (n0 = 0; n0 < PL_F6_NPOINTS; n0++) {
+        printf("  %-3d %-9.4f", n0, factors[n0]);
+        for (m = 0; m < PL_F6_MODES; m++)
+            printf(" %10.*f", prec, v[n0 * PL_F6_MODES + m]);
+        printf(" %+12.*f\n", prec,
+               v[n0 * PL_F6_MODES + PL_F6_REGION]
+             - v[n0 * PL_F6_MODES + PL_F6_FULL]);
+    }
+}
+
+/* Zusammenfassung einer Messgroesse ueber die Halbtoene 1..12. */
+static void f6_summary(const char* name, const double* v, int higherIsBetter,
+                       const char* unit)
+{
+    int n0, better = 0, worse = 0;
+    double sumF = 0.0, sumR = 0.0;
+
+    for (n0 = 1; n0 < PL_F6_NPOINTS; n0++) {
+        const double d = v[n0 * PL_F6_MODES + PL_F6_REGION]
+                       - v[n0 * PL_F6_MODES + PL_F6_FULL];
+
+        sumF += v[n0 * PL_F6_MODES + PL_F6_FULL];
+        sumR += v[n0 * PL_F6_MODES + PL_F6_REGION];
+        if (higherIsBetter ? (d > 0.0) : (d < 0.0))
+            better++;
+        else if (d != 0.0)
+            worse++;
+    }
+    printf("  %-26s Voll %9.3f  Gebiet %9.3f  Delta %+8.3f %s  "
+           "besser %2d / schlechter %2d von 12\n",
+           name, sumF / 12.0, sumR / 12.0, (sumR - sumF) / 12.0, unit,
+           better, worse);
+}
+
+static void f6_run_signal(const char* label, const float* in, long n)
+{
+    PL_F6Meas meas[PL_F6_NPOINTS][PL_F6_MODES];
+    double factors[PL_F6_NPOINTS];
+    double tSharp[PL_F6_NPOINTS * PL_F6_MODES];
+    double tStray[PL_F6_NPOINTS * PL_F6_MODES];
+    double tMod[PL_F6_NPOINTS * PL_F6_MODES];
+    double tHigh[PL_F6_NPOINTS * PL_F6_MODES];
+    double tLevel[PL_F6_NPOINTS * PL_F6_MODES];
+    int n0, m, ok = 1;
+
+    printf("\n---- TEIL 6 / %s ----\n", label);
+    printf("  FFT %d, Oversampling %d, SR %d, Signal %.2f s, Auswertung ab "
+           "%.2f s\n", PL_F6_FFT, PL_F6_OSAMP, PL_F6_SR, PL_F6_LEN_SEC,
+           PL_F6_SKIP_SEC);
+
+    for (n0 = 0; n0 < PL_F6_NPOINTS; n0++) {
+        const float factor = (float)pow(2.0, (double)n0 / 12.0);
+
+        factors[n0] = (double)factor;
+        for (m = 0; m < PL_F6_MODES; m++) {
+            if (!f6_point(in, n, factor, m, &meas[n0][m])) {
+                ok = 0;
+                meas[n0][m].sharpDb = 0.0;
+                meas[n0][m].strayPct = 0.0;
+                meas[n0][m].modSpanDb = 0.0;
+                meas[n0][m].highPct = 0.0;
+                meas[n0][m].levelDb = -120.0;
+            }
+            tSharp[n0 * PL_F6_MODES + m] = meas[n0][m].sharpDb;
+            tStray[n0 * PL_F6_MODES + m] = meas[n0][m].strayPct;
+            tMod[n0 * PL_F6_MODES + m]   = meas[n0][m].modSpanDb;
+            tHigh[n0 * PL_F6_MODES + m]  = meas[n0][m].highPct;
+            tLevel[n0 * PL_F6_MODES + m] = meas[n0][m].levelDb;
+        }
+    }
+    if (!ok) {
+        printf("  Fehler: Engine/Puffer-Allokation fehlgeschlagen\n");
+        g_fail++;
+    }
+
+    f6_table("M-S Harmonische Schaerfe (dB, Median) - hoeher = klarer",
+             tSharp, factors, 2);
+    f6_table("M-T Stoeranteil (% der Energie ausserhalb der Teilton-Fenster)",
+             tStray, factors, 2);
+    f6_table("M-M Modulationstiefe (dB, Spannweite 10-ms-Fenster)",
+             tMod, factors, 2);
+    f6_table("M-H Hoehenanteil (% Energie oberhalb 4 kHz)",
+             tHigh, factors, 2);
+    f6_table("M-P Pegel (dBFS RMS) - nur Diagnose: zeigt Pegelspruenge",
+             tLevel, factors, 2);
+
+    printf("\n  Mittel ueber die Halbtoene 1..12 (Gebiet gegen Voll)\n");
+    f6_summary("Harmonische Schaerfe", tSharp, 1, "dB");
+    f6_summary("Stoeranteil", tStray, 0, "%");
+    f6_summary("Modulationstiefe", tMod, 0, "dB");
+    f6_summary("Hoehenanteil", tHigh, 1, "%");
+    f6_summary("Pegel (nur Diagnose)", tLevel, 2, "dB");
+}
+
+static void f6_suite(void)
+{
+    const long n = (long)(PL_F6_LEN_SEC * PL_F6_SR);
+    float* vocal;
+    float* saw;
+
+    printf("\n==============================================================\n");
+    printf("TEIL 6 (Messung): Halbtonraster bei FFT 1024 / Oversampling 8\n");
+    printf("C3 %.1f Hz, fuenf Modi. Reine Ausgabe, keine Erwartungen -\n",
+           PL_F6_F0);
+    printf("der Test bleibt gruen.\n");
+    printf("==============================================================\n");
+
+    pl_rt_guard_reset();
+
+    vocal = (float*)malloc((size_t)n * sizeof(float));
+    saw   = (float*)malloc((size_t)n * sizeof(float));
+    if (vocal == NULL || saw == NULL) {
+        printf("  Fehler: Puffer-Allokation fehlgeschlagen\n");
+        g_fail++;
+        free(vocal);
+        free(saw);
+        return;
+    }
+    f6_build_vocal(vocal, n);
+    f5_build_saw(saw, n, PL_F6_F0, PL_F6_HARM);
+
+    f6_run_signal("vokalaehnlich (Formanten 700/1200 Hz)", vocal, n);
+    f6_run_signal("reiner Saegezahn 130,8 Hz", saw, n);
+
+    free(vocal);
+    free(saw);
+
+    if (pl_rt_guard_mechanism_available())
+        printf("\n[RT] Engine-Pfad (Teil 6, fuenf Modi): %d Allokationen/Locks "
+               "in den geschuetzten Regionen\n",
+               pl_rt_guard_violation_count());
+    else
+        printf("\n[RT] Guard inaktiv (PL_RT_CHECK=OFF) - nichts geprueft\n");
+}
+
 /* Fuehrt Teil 4 aus. */
 static void t4_suite(void)
 {
@@ -2391,6 +2789,10 @@ int main(void)
 
     /* Teil 5: Faktor-Raster (F1), Bin-Lage (F2), Wobble je Modus (F3). */
     f5_suite();
+
+    /* Teil 6: Halbtonraster 0..12 bei der Live-Einstellung (FFT 1024, osamp 8),
+       fuenf Modi inkl. Gebiet. */
+    f6_suite();
 
     printf("\nSUMMARY: %d Fehlschlag/Fehlschlaege (Messwerte siehe oben)\n", g_fail);
     return g_fail ? 1 : 0;

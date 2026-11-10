@@ -63,7 +63,7 @@ private:
     juce::ToggleButton midiToggle;
 
     /* WP-45 (experimentell): Auswahl der Phase-Lock-Betriebsart
-       (Aus / Voll / Schmal / Traege). Absichtlich KEIN Parameter-Attachment:
+       (Aus / Voll / Schmal / Traege / Gebiet). Absichtlich KEIN Parameter-Attachment:
        kein Preset-/State-Einfluss, keine Automatisierung, keine Parameter-ID.
        Wird nach der Entscheidung wieder entfernt. */
     juce::ComboBox phaseLockBox;

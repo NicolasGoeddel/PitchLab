@@ -77,7 +77,7 @@ typedef struct _sparta_pitchShift_data
     double smoothingTauSec;     /* Zeitkonstante; <= 0: kein Smoothing (Audio-Thread) */
     PL_SPARTA_ATOMIC_DOUBLE smoothingTauPending; /* Wunsch (Control-Thread), am Blockanfang uebernommen */
     int binAxisInterp;          /* 1: Faktor linear ueber die Bin-Achse */
-    int phaseLockMode;          /* WP-45: 0=Aus, 1=Voll, 2=Schmal, 3=Traege */
+    int phaseLockMode;          /* WP-45: 0=Aus .. 3=Traege, 4=Gebiet */
     int lastPeakCount;          /* Diagnose: Spitzen im letzten Frame (Kanal 0) */
 
     /* internals */
@@ -96,6 +96,11 @@ typedef struct _sparta_pitchShift_data
     float** gSynMagn;
     double** gSynFreqW;         /* Gewichtssumme fuer energienormierte Frequenz */
     int** gAnaLeader;           /* Gebiets-Spitze je Analyse-Bin (WP-45) */
+    /* GEBIET (WP-45, Modus 4): je ZIEL-Bin der Quell-Bin (-1 = unbelegt) und
+       der Ziel-Bin der zugehoerigen Gebiets-Spitze. Beides vorallokiert, im
+       Audio-Pfad nur geschrieben; Kostprobe: 2 x (N/2+1) x int. */
+    int** gGebietSrc;
+    int** gGebietLeadSyn;
     /* TRAEGE-Hysterese (WP-45): Fuehrer und dessen Betrag im VORFRAME, je
        Kanal und Analyse-Bin. Vorallokiert in create(), im Audio-Pfad nur
        gelesen/geschrieben, keine Allokation. */
@@ -172,6 +177,18 @@ void sparta_pitchShift_create
     h->gSynFreqW = (double**)calloc2d(nCH, fftFrameSize, sizeof(double));
     /* Gebiets-Spitze je Analyse-Bin; vorallokiert, kein Alloc im Audio-Pfad */
     h->gAnaLeader = (int**)calloc2d(nCH, fftFrameSize / 2 + 1, sizeof(int));
+    /* GEBIET (Modus 4): Belegung der Ziel-Bins und Ziel-Bin der Spitze je
+       Ziel-Bin. Ebenfalls vorallokiert (2 x 4 Byte je Bin und Kanal,
+       bei FFT 1024 also rund 8 KiB fuer Stereo), damit die Abbildung im
+       Audio-Pfad ohne Allokation auskommt. -1 heisst "kein Quell-Bin". */
+    h->gGebietSrc = (int**)calloc2d(nCH, fftFrameSize / 2 + 1, sizeof(int));
+    h->gGebietLeadSyn = (int**)calloc2d(nCH, fftFrameSize / 2 + 1, sizeof(int));
+    for (i = 0; i < nCH; i++) {
+        for (p = 0; p <= fftFrameSize / 2; p++) {
+            h->gGebietSrc[i][p] = -1;
+            h->gGebietLeadSyn[i][p] = p;
+        }
+    }
     /* WP-45 TRAEGE: Fuehrer/ Betrag des Vorframes je Analyse-Bin, ebenfalls
        vorallokiert. calloc liefert 0; 0 ist ein gueltiger Bin-Index, deshalb
        wird der Fuehrer explizit auf -1 ("kein Fuehrer") gesetzt. */
@@ -220,6 +237,8 @@ void sparta_pitchShift_destroy
         free(h->gSynMagn);
         free(h->gSynFreqW);
         free(h->gAnaLeader);
+        free(h->gGebietSrc);
+        free(h->gGebietLeadSyn);
         free(h->gPrevLeader);
         free(h->gPrevLeadMagn);
         free(h);
@@ -365,6 +384,159 @@ static void pl_sparta_assign_regions(sparta_pitchShift_data* h, int ch, int n2)
     pl_sparta_store_leaders(h, ch, n2);
 }
 
+/* ------------------------------------------------------------------ */
+/*     WP-45 GEBIET: Gebiete als Ganzes verschieben (Modus 4)          */
+/* ------------------------------------------------------------------ */
+
+/* Faktor an einem Analyse-Bin; Formel und Clamps sind identisch zur
+ * bestehenden Mapping-Schleife. Nur gebuendelt, damit die Gebiets-Abbildung
+ * denselben Faktorbegriff benutzt wie das Band-fuer-Band-Mapping. Reiner
+ * Lesezugriff, keine Allokation. */
+static double pl_sparta_bin_factor(const sparta_pitchShift_data* h, int k,
+                                   int n2, double fStart, double fEnd)
+{
+    double fk;
+
+    if (h->binAxisInterp)
+        fk = fStart + (fEnd - fStart) * (double)k / (double)n2;
+    else
+        fk = fEnd;
+    if (!isfinite(fk) || fk < SPARTA_PITCH_SHIFT_MIN_FACTOR)
+        fk = SPARTA_PITCH_SHIFT_MIN_FACTOR;
+    if (fk > SPARTA_PITCH_SHIFT_MAX_FACTOR)
+        fk = SPARTA_PITCH_SHIFT_MAX_FACTOR;
+    return fk;
+}
+
+/* GEBIET (WP-45, Modus 4): verschiebt jedes Gebiet starr um einen festen
+ * Bin-Offset, statt jeden Quell-Bin einzeln fraktional auf zwei Ziel-Bins zu
+ * verteilen.
+ *
+ * Warum: Beim fraktionalen Band-fuer-Band-Mapping landen mehrere Quellen in
+ * einem Ziel-Bin; dort werden Betraege addiert und Frequenzen betragsgewichtet
+ * gemittelt. Daraus entstehen Summen- und Differenzprodukte (Seitenbaender,
+ * "Ringmodulator", "wie zwei Toene") und Ausloeschungen. Hier bleibt ein
+ * Gebiet in seiner inneren Struktur zusammen, und jedes Ziel-Bin hat
+ * hoechstens eine Quelle.
+ *
+ * Schritt 1 - Offset je Gebiet:
+ *   Zielposition der Spitze = round(peak * f_peak) und
+ *   offset = Zielposition - peak. ALLE Bins des Gebiets werden mit genau
+ *   diesem Offset abgebildet (dest = src + offset). Der Faktor wird also
+ *   einmal je Gebiet an der Spitze ausgewertet und nicht pro Bin, damit das
+ *   Gebiet nicht auseinandergezogen wird.
+ *
+ * Schritt 2 - Kollisionsregel (KEIN Addieren):
+ *   Landen zwei Quell-Bins im selben Ziel-Bin (bei Faktor < 1 ueberlappen
+ *   benachbarte Gebiete), gewinnt der Beitrag mit dem GROESSEREN Betrag; der
+ *   kleinere wird verworfen. Das ist die eigentliche Unterdrueckung der
+ *   Summen-/Differenzprodukte. Die Belegung merkt sich gGebietSrc[] (-1 =
+ *   frei), es wird also nicht ueber den Betrag 0 als Marker getaeuscht.
+ *
+ * Schritt 3 - Lueckenregel:
+ *   Bei Faktor > 1 waechst der Abstand zwischen zwei abgebildeten Gebieten;
+ *   die Bins dazwischen bleiben ohne Quelle und wuerden als Loch ein "duennes"
+ *   Klangbild ergeben. Jedes solche Bin wird aus dem NAECHSTGELEGENEN
+ *   belegten Bin gefuellt und uebernimmt dessen Betrag, Frequenz und
+ *   Gebiets-Spitze (Betrag/Frequenz werden also gehalten, nicht hochgerechnet).
+ *
+ * Ziel-Frequenz: die Frequenz des Quell-Bins, skaliert mit dem Faktor des
+ * Gebiets. Eine betragsgewichtete Mittelung ueber mehrere Quellen entfaellt,
+ * weil es keine Mehrfachbelegung mehr gibt.
+ *
+ * Puffer: gGebietSrc[ch][dest] (Quell-Bin, -1 = unbelegt) und
+ * gGebietLeadSyn[ch][dest] (Ziel-Bin der Gebiets-Spitze). Beide in create()
+ * vorallokiert, in destroy() freigegeben. Diese Funktion schreibt nur.
+ * Deterministisch, keine Allokation, keine Sperre, kein Log.
+ */
+static void pl_sparta_map_regions(sparta_pitchShift_data* h, int ch, int n2,
+                                  double fStart, double fEnd)
+{
+    int* srcOf = h->gGebietSrc[ch];
+    int* leadOf = h->gGebietLeadSyn[ch];
+    const int* leader = h->gAnaLeader[ch];
+    const float* magn = h->gAnaMagn[ch];
+    const float* freq = h->gAnaFreq[ch];
+    int k, dest;
+
+    for (dest = 0; dest <= n2; dest++) {
+        srcOf[dest] = -1;
+        leadOf[dest] = dest;
+    }
+
+    /* Schritt 1 + 2: Gebiete sind zusammenhaengende Bereiche mit gleicher
+     * Spitze (siehe pl_sparta_assign_regions), ein Vorwaertslauf genuegt. */
+    k = 0;
+    while (k <= n2) {
+        int peak = leader[k];
+        int lo, hi, offset, leadSyn, src;
+        double fPeak;
+
+        if (peak < 0) {
+            k++;
+            continue;
+        }
+        lo = k;
+        while (k + 1 <= n2 && leader[k + 1] == peak)
+            k++;
+        hi = k;
+        k++;
+
+        fPeak = pl_sparta_bin_factor(h, peak, n2, fStart, fEnd);
+        offset = (int)round((double)peak * fPeak) - peak;
+        leadSyn = peak + offset;
+        if (leadSyn < 0)
+            leadSyn = 0;
+        if (leadSyn > n2)
+            leadSyn = n2;
+
+        for (src = lo; src <= hi; src++) {
+            dest = src + offset;
+            if (dest < 0)
+                dest = 0;
+            if (dest > n2)
+                continue;
+            /* Kollisionsregel: groesserer Betrag gewinnt, kein Addieren. */
+            if (srcOf[dest] >= 0 && !(magn[src] > magn[srcOf[dest]]))
+                continue;
+            srcOf[dest] = src;
+            leadOf[dest] = leadSyn;
+            h->gSynMagn[ch][dest] = magn[src];
+            h->gSynFreq[ch][dest] = freq[src] * (float)fPeak;
+        }
+    }
+
+    /* Schritt 3: Lueckenregel. Alle Loecher ZWISCHEN zwei belegten Ziel-Bins
+     * werden aus dem naeheren Nachbarn gefuellt; vor dem ersten und nach dem
+     * letzten belegten Bin bleibt es bei "keine Quelle" (dort liegt auch im
+     * Eingang nichts). */
+    {
+        int prev = -1;
+
+        for (dest = 0; dest <= n2; dest++) {
+            int next, donor;
+
+            if (srcOf[dest] >= 0) {
+                prev = dest;
+                continue;
+            }
+            if (prev < 0)
+                continue;
+            next = dest + 1;
+            while (next <= n2 && srcOf[next] < 0)
+                next++;
+            if (next > n2)
+                break;
+
+            donor = ((dest - prev) <= (next - dest)) ? prev : next;
+            srcOf[dest] = srcOf[donor];
+            leadOf[dest] = leadOf[donor];
+            h->gSynMagn[ch][dest] = h->gSynMagn[ch][donor];
+            h->gSynFreq[ch][dest] = h->gSynFreq[ch][donor];
+        }
+    }
+}
+
 void sparta_pitchShift_apply
 (
     void* hSmb,
@@ -492,46 +664,57 @@ void sparta_pitchShift_apply
                 memset(h->gSynMagn[ch], 0, h->fftFrameSize * sizeof(float));
                 memset(h->gSynFreq[ch], 0, h->fftFrameSize * sizeof(float));
                 memset(h->gSynFreqW[ch], 0, h->fftFrameSize * sizeof(double));
-                for (k = 0; k <= fftFrameSize2; k++) {
-                    double fk, p;
-                    int i0, i1;
-                    double fr, m0, m1, fq;
-
-                    /* Faktor pro Bin: linear ueber die Bin-Achse interpoliert,
-                       damit auch bei langen Hops kein Stufensprung entsteht */
-                    if (h->binAxisInterp)
-                        fk = fStart + (fEnd - fStart) * (double)k / (double)fftFrameSize2;
-                    else
-                        fk = fEnd;
-                    if (!isfinite(fk) || fk < SPARTA_PITCH_SHIFT_MIN_FACTOR)
-                        fk = SPARTA_PITCH_SHIFT_MIN_FACTOR;
-                    if (fk > SPARTA_PITCH_SHIFT_MAX_FACTOR)
-                        fk = SPARTA_PITCH_SHIFT_MAX_FACTOR;
-
-                    /* fraktionales Mapping statt (int)-Trunkierung (RC-4) */
-                    p = (double)k * fk;
-                    i0 = (int)floor(p);
-                    if (i0 < 0)
-                        i0 = 0;
-                    if (i0 > fftFrameSize2)
-                        continue; /* ausserhalb des darstellbaren Spektrums */
-                    fr = p - (double)i0;
-                    i1 = (i0 < fftFrameSize2) ? (i0 + 1) : i0;
-
-                    m0 = (double)h->gAnaMagn[ch][k] * (1.0 - fr);
-                    m1 = (double)h->gAnaMagn[ch][k] * fr;
-                    fq = (double)h->gAnaFreq[ch][k] * fk;
-
-                    h->gSynMagn[ch][i0] += (float)m0;
-                    h->gSynFreqW[ch][i0] += m0 * fq;
-                    h->gSynMagn[ch][i1] += (float)m1;
-                    h->gSynFreqW[ch][i1] += m1 * fq;
+                if (h->phaseLockMode == SPARTA_PITCH_SHIFT_PHASE_LOCK_REGION) {
+                    /* GEBIET (Modus 4): Gebiete als Ganzes verschieben. Die
+                       Spitzen-/Gebietsbildung ist dieselbe wie fuer das
+                       Phase-Locking; sie wird hier ausgewertet, weil die
+                       Abbildung die Gebietsgrenzen selbst braucht. */
+                    pl_sparta_assign_regions(h, ch, fftFrameSize2);
+                    pl_sparta_map_regions(h, ch, fftFrameSize2, fStart, fEnd);
                 }
-                /* energienormierte, reihenfolgeunabhaengige Ziel-Frequenz */
-                for (k = 0; k <= fftFrameSize2; k++) {
-                    h->gSynFreq[ch][k] = (h->gSynMagn[ch][k] > 1e-12f)
-                        ? (float)(h->gSynFreqW[ch][k] / (double)h->gSynMagn[ch][k])
-                        : 0.0f;
+                else {
+                    /* Modi 0..3: unveraendertes fraktionales Bin-Mapping */
+                    for (k = 0; k <= fftFrameSize2; k++) {
+                        double fk, p;
+                        int i0, i1;
+                        double fr, m0, m1, fq;
+
+                        /* Faktor pro Bin: linear ueber die Bin-Achse interpoliert,
+                           damit auch bei langen Hops kein Stufensprung entsteht */
+                        if (h->binAxisInterp)
+                            fk = fStart + (fEnd - fStart) * (double)k / (double)fftFrameSize2;
+                        else
+                            fk = fEnd;
+                        if (!isfinite(fk) || fk < SPARTA_PITCH_SHIFT_MIN_FACTOR)
+                            fk = SPARTA_PITCH_SHIFT_MIN_FACTOR;
+                        if (fk > SPARTA_PITCH_SHIFT_MAX_FACTOR)
+                            fk = SPARTA_PITCH_SHIFT_MAX_FACTOR;
+
+                        /* fraktionales Mapping statt (int)-Trunkierung (RC-4) */
+                        p = (double)k * fk;
+                        i0 = (int)floor(p);
+                        if (i0 < 0)
+                            i0 = 0;
+                        if (i0 > fftFrameSize2)
+                            continue; /* ausserhalb des darstellbaren Spektrums */
+                        fr = p - (double)i0;
+                        i1 = (i0 < fftFrameSize2) ? (i0 + 1) : i0;
+
+                        m0 = (double)h->gAnaMagn[ch][k] * (1.0 - fr);
+                        m1 = (double)h->gAnaMagn[ch][k] * fr;
+                        fq = (double)h->gAnaFreq[ch][k] * fk;
+
+                        h->gSynMagn[ch][i0] += (float)m0;
+                        h->gSynFreqW[ch][i0] += m0 * fq;
+                        h->gSynMagn[ch][i1] += (float)m1;
+                        h->gSynFreqW[ch][i1] += m1 * fq;
+                    }
+                    /* energienormierte, reihenfolgeunabhaengige Ziel-Frequenz */
+                    for (k = 0; k <= fftFrameSize2; k++) {
+                        h->gSynFreq[ch][k] = (h->gSynMagn[ch][k] > 1e-12f)
+                            ? (float)(h->gSynFreqW[ch][k] / (double)h->gSynMagn[ch][k])
+                            : 0.0f;
+                    }
                 }
 
                 /* ***************** SYNTHESIS ******************* */
@@ -592,14 +775,60 @@ void sparta_pitchShift_apply
                         h->gSumPhase[ch][k] = acc;
                     }
 
-                    /* Spitzen und Gebiete im Analyse-Betragsspektrum bilden. */
-                    pl_sparta_assign_regions(h, ch, fftFrameSize2);
+                    /* Spitzen und Gebiete im Analyse-Betragsspektrum bilden.
+                       GEBIET hat das schon im Abbildungsschritt erledigt,
+                       weil dort die Gebietsgrenzen gebraucht werden. */
+                    if (h->phaseLockMode != SPARTA_PITCH_SHIFT_PHASE_LOCK_REGION)
+                        pl_sparta_assign_regions(h, ch, fftFrameSize2);
 
                     for (k = 0; k <= fftFrameSize2; k++) {
                         double fk, rel, locked;
                         int src, peakA, leaderSyn;
 
                         magn = h->gSynMagn[ch][k];
+
+                        /* GEBIET (Modus 4): Quelle und Gebiets-Spitze stehen
+                           aus der Abbildung fest; es wird nicht mehr naeherungs-
+                           weise zurueckgerechnet. Die Phase folgt wie bei VOLL
+                           der Spitze des eigenen Gebiets. Nur wenn das Ziel-Bin
+                           der Spitze auch wirklich den Spitzen-Bin traegt (kein
+                           Kollisions-Opfer), wird gekoppelt; sonst bleibt der
+                           eigenstaendig akkumulierte Wert. Diesen Pfad nutzen
+                           ausschliesslich Modi 0..3 nicht - der Code darunter
+                           bleibt fuer sie unveraendert. */
+                        if (h->phaseLockMode ==
+                                SPARTA_PITCH_SHIFT_PHASE_LOCK_REGION) {
+                            src = h->gGebietSrc[ch][k];
+                            if (src < 0) {
+                                h->gFFTworksp_fd[ch][k] = cmplxf(0.0f, 0.0f);
+                                continue;
+                            }
+                            peakA = h->gAnaLeader[ch][src];
+                            leaderSyn = h->gGebietLeadSyn[ch][k];
+                            if (leaderSyn < 0)
+                                leaderSyn = 0;
+                            if (leaderSyn > fftFrameSize2)
+                                leaderSyn = fftFrameSize2;
+
+                            phase = (float)h->gSumPhase[ch][k];
+                            if (leaderSyn != k && peakA >= 0 &&
+                                h->gGebietSrc[ch][leaderSyn] == peakA &&
+                                h->gSynMagn[ch][leaderSyn] > 1e-12f) {
+                                rel = pl_sparta_wrap_phase(
+                                        (double)h->gLastPhase[ch][src]
+                                      - (double)h->gLastPhase[ch][peakA]);
+                                locked = pl_sparta_wrap_phase(
+                                        h->gSumPhase[ch][leaderSyn] + rel);
+                                if (isfinite(locked)) {
+                                    phase = (float)locked;
+                                    h->gSumPhase[ch][k] = locked;
+                                }
+                            }
+
+                            h->gFFTworksp_fd[ch][k] = cmplxf(magn * cosf(phase),
+                                                            magn * sinf(phase));
+                            continue;
+                        }
 
                         /* Faktor an diesem Synthese-Bin, identisch zur
                            Mapping-Formel (inkl. Clamp). Innerhalb eines

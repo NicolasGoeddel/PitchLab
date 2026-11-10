@@ -482,7 +482,7 @@ static void apply_all_parameters(PL_Instance* s, int mode)
 /* WP-45: Phase-Lock-Modus auf BEIDE Synthespfade anwenden.
  * Reines Flag (keine Allokation, kein Umbau); Codec und Poly-Swap halten je
  * einen Spiegel, den spaeter gebaute Engines erben. Nur Control-Thread.
- * `mode`: 0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege. */
+ * `mode`: 0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege, 4 = Gebiet. */
 static void apply_phase_lock(PL_Instance* s, int mode)
 {
     if (mode < SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF)
@@ -1055,7 +1055,7 @@ void pl_instance_request_mode(PL_Instance* s, int source)
 
 /* WP-45 (experimentell): nur ein atomarer Wunsch; Anwendung in service().
  * Gilt fuer Codec und Poly-Swap (alle Modi). `mode`: 0 = Aus, 1 = Voll,
- * 2 = Schmal, 3 = Traege; ausserhalb 0..3 wird begrenzt. */
+ * 2 = Schmal, 3 = Traege, 4 = Gebiet; ausserhalb 0..4 wird begrenzt. */
 void pl_instance_set_phase_lock(PL_Instance* s, int mode)
 {
     if (s == NULL)

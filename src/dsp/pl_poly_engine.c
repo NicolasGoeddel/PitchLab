@@ -97,7 +97,7 @@ struct PL_PolyEngine {
     int    unvoicedRun;        /* aufeinanderfolgende unvoiced-Frames (Pause) */
     int    attackSnap;         /* 1 = naechster Block: Faktor sofort setzen */
     float  glideMs;
-    int    phaseLock;          /* WP-45-Modus 0=Aus..3=Traege (exp.) */
+    int    phaseLock;          /* WP-45-Modus 0=Aus..3=Traege, 4=Gebiet */
     PL_ATOMIC_FLOAT pitchOffsetSemis; /* globaler Halbton-Offset (alle Noten) */
 
     /* Auto-AGC (300 ms) */

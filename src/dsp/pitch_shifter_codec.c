@@ -157,7 +157,7 @@ typedef struct _pitch_shifter
     _Atomic_FLOAT32 factorResetVal; /**< Ziel-Faktor des ausstehenden Snaps */
     _Atomic_FLOAT32 smoothingTauMs; /**< Glättungszeit in ms; 0 = aus */
     _Atomic_INT32 binAxisInterp;    /**< 1: Faktor ueber die Bin-Achse interpolieren */
-    _Atomic_INT32 phaseLock;        /**< WP-45-Modus: 0=Aus..3=Traege (exp.) */
+    _Atomic_INT32 phaseLock;        /**< WP-45-Modus: 0=Aus..3=Traege, 4=Gebiet */
     _Atomic_FLOAT32 outputTrimDb;   /**< Ausgangstrimm in dB */
     _Atomic_PITCH_SHIFTER_FFTSIZE_OPTIONS fftsize_option; /**< angefragte FFT-Option */
     _Atomic_PITCH_SHIFTER_OSAMP_OPTIONS osamp_option;     /**< angefragte Osamp-Option */

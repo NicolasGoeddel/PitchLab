@@ -42,7 +42,7 @@ struct PL_VoicePool {
                                     * muss, bevor ihr Ausgang hoerbar wird. */
     float  glideMs;
     float  spread;
-    int    phaseLock;              /* WP-45-Modus 0=Aus..3=Traege (exp.) */
+    int    phaseLock;              /* WP-45-Modus 0=Aus..3=Traege, 4=Gebiet */
     float  panCoef;                /* 1-Pol-Koeffizient der Pan-Glaettung */
     float  primeFadeInc;           /* Gain-Rampe des Anticlick-Fades nach Priming */
     unsigned long long orderCounter;

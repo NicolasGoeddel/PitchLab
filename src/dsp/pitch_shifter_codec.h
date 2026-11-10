@@ -240,8 +240,9 @@ void pitch_shifter_setBinAxisInterpolation(void* const hPS, int enable);
  * Engine ihn beim Aufbau erbt. Aendert KEINE Algorithmik, nur den Modus.
  *
  * @param[in] hPS  pitch_shifter handle
- * @param[in] mode 0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege; ausserhalb 0..3
- *                 wird begrenzt (Default = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT)
+ * @param[in] mode 0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege, 4 = Gebiet;
+ *                 ausserhalb 0..4 wird begrenzt
+ *                 (Default = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT)
  *
  * @note Nur fuer den Nicht-Audio-Pfad gedacht (Control-/Message-Thread).
  */

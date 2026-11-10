@@ -62,7 +62,7 @@ struct PL_PolySwap {
     _Atomic float  a4;
     _Atomic int    fixedReferenceNote;
     _Atomic float  glideMs;
-    _Atomic int    phaseLock;   /* WP-45-Modus 0=Aus..3=Traege (exp.) */
+    _Atomic int    phaseLock;   /* WP-45-Modus 0=Aus..3=Traege, 4=Gebiet */
     _Atomic float  pitchOffsetSemis;
     _Atomic float  detF0;   /* vom Audio-Thread geschrieben, beim Build gelesen */
     _Atomic int    detVoiced;

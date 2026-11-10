@@ -235,9 +235,9 @@ void pl_instance_request_max_voices(PL_Instance* inst, int maxVoices);
 void pl_instance_request_mode(PL_Instance* inst, int source);
 
 /* WP-45 (experimentell, NICHT Teil des Parameter-/State-Schemas):
- * Betriebsart des Identity Phase Locking der Synthese fuer Codec UND
- * Poly-Pfad: 0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege (ausserhalb 0..3 wird
- * begrenzt).
+ * Betriebsart des Phase-Lock/Abbildung der Synthese fuer Codec UND
+ * Poly-Pfad: 0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege, 4 = Gebiet
+ * (ausserhalb 0..4 wird begrenzt).
  *
  * Thread-Sicherheit wie die uebrigen Wuensche: der Aufruf setzt nur einen
  * atomaren Wunsch (jeder Thread, allokationsfrei, kein Lock). Angewendet wird
