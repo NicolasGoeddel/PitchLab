@@ -31,10 +31,18 @@
 # define PL_ATOMIC_FLOAT           _Atomic float
 # define PL_ATOMIC_LOAD_RLX(p)     atomic_load_explicit((p), memory_order_relaxed)
 # define PL_ATOMIC_STORE_RLX(p, v) atomic_store_explicit((p), (v), memory_order_relaxed)
+# define PL_ATOMIC_ULL             _Atomic unsigned long long
+# define PL_ATOMIC_LOAD_ULL(p)     atomic_load_explicit((p), memory_order_relaxed)
+# define PL_ATOMIC_ADD_ULL(p, v)   atomic_fetch_add_explicit((p), (v), memory_order_relaxed)
+# define PL_ATOMIC_STORE_ULL(p, v) atomic_store_explicit((p), (v), memory_order_relaxed)
 #else
 # define PL_ATOMIC_FLOAT           float
 # define PL_ATOMIC_LOAD_RLX(p)     (*(p))
 # define PL_ATOMIC_STORE_RLX(p, v) (*(p) = (v))
+# define PL_ATOMIC_ULL             unsigned long long
+# define PL_ATOMIC_LOAD_ULL(p)     (*(p))
+# define PL_ATOMIC_ADD_ULL(p, v)   (*(p) += (v))
+# define PL_ATOMIC_STORE_ULL(p, v) (*(p) = (v))
 #endif
 
 #ifndef M_PI
@@ -102,6 +110,11 @@ struct PL_PitchDetector {
 
     int    octPending;
     int    prevVoiced;     /* Voiced-Zustand des VORHERIGEN Analyse-Frames */
+
+    /* Diagnose-Zaehler des Analysepfads (allokationsfrei, atomar). */
+    PL_ATOMIC_ULL framesTotal;
+    PL_ATOMIC_ULL framesSkippedSilence;
+    PL_ATOMIC_ULL framesExpensive;
 
     PL_PitchResult last;
 };
@@ -302,6 +315,8 @@ void pl_pitch_detect_reset(PL_PitchDetector* d)
     if (d->work != NULL)
         memset(d->work, 0, (size_t)d->bufLen * sizeof(float));
 
+    pl_pitch_detect_reset_stats(d);
+
     d->smLog = 0.0;
     d->fastLog = 0.0;
     d->stableF0 = 0.0;
@@ -468,6 +483,8 @@ static void pl_analyse_frame(PL_PitchDetector* d)
     double cand = 0.0, confidence, rms;
     int voiced;
     const float* ws;
+    double eShort = 0.0, eLong = 0.0;
+    double rmsShort, rmsLong;
 
     /* Ring linearisieren: work[0] = aeltestes, work[bufLen-1] = neuestes. */
     for (i = 0; i < d->bufLen; i++) {
@@ -481,6 +498,42 @@ static void pl_analyse_frame(PL_PitchDetector* d)
 
     /* Kurzer Pfad nutzt die letzten sLen Samples (= exakt das alte Fenster). */
     ws = d->work + (d->bufLen - sLen);
+
+    /* ---- Billige Stille-Vorpruefung (O(win + winLong)) -----------------
+     * Die teure Differenzfunktion (O(win * tauMax)) wird nur gebraucht, wenn
+     * ein Pfad ueberhaupt voiced werden kann. BEIDE Voiced-Bedingungen
+     * verlangen rms >= rmsGate; liegt also sowohl das kurze als auch das
+     * lange Analysefenster unter dem Gate, ist das Ergebnis zwingend
+     * unvoiced. In diesem Fall wird exakt der bisherige unvoiced-Zweig
+     * ausgefuehrt (f0 = 0, voiced = 0, midiNote = -1, rms = rms des kurzen
+     * Fensters, confidence = 0 - die CMNDF ist bei fehlendem Kandidaten
+     * konstant 1, also 1 - 1 = 0). Verhaltensneutral: kein Frame, der heute
+     * voiced waere, wird uebersprungen. */
+    for (i = 0; i < d->win; i++)
+        eShort += (double)ws[i] * (double)ws[i];
+    for (i = 0; i < d->winLong; i++)
+        eLong += (double)d->work[i] * (double)d->work[i];
+    rmsShort = sqrt(eShort / (double)d->win);
+    rmsLong  = sqrt(eLong / (double)d->winLong);
+
+    PL_ATOMIC_ADD_ULL(&d->framesTotal, 1ull);
+
+    if (rmsShort < (double)d->rmsGate && rmsLong < (double)d->rmsGate) {
+        PL_ATOMIC_ADD_ULL(&d->framesSkippedSilence, 1ull);
+        d->last.confidence = 0.0f;
+        d->last.rms        = (float)rmsShort;
+        d->last.f0         = 0.0f;
+        d->last.f0Fast     = 0.0f;
+        d->last.voiced     = 0;
+        d->last.midiNote   = -1;
+        d->last.cents      = 0.0f;
+        /* Glaettungszustand bleibt erhalten (wie im regulaeren unvoiced-Zweig). */
+        d->prevVoiced = 0;
+        return;
+    }
+
+    PL_ATOMIC_ADD_ULL(&d->framesExpensive, 1ull);
+
     pl_analyse_window(d, ws, d->win, d->tauMin, d->tauMax, &f0S, &cS, &rS);
 
     shortOK = (cS >= (double)PL_ATOMIC_LOAD_RLX(&d->gate))
@@ -699,4 +752,32 @@ float pl_pitch_detect_get_hop_seconds(const PL_PitchDetector* d)
     if (d == NULL || d->fsDec <= 0.0)
         return 0.00533f;
     return (float)((double)d->hop / d->fsDec);
+}
+
+void pl_pitch_detect_get_stats(const PL_PitchDetector* d, PL_PitchDetectStats* out)
+{
+    if (out == NULL)
+        return;
+    out->framesTotal          = 0ull;
+    out->framesSkippedSilence = 0ull;
+    out->framesExpensive      = 0ull;
+    if (d == NULL)
+        return;
+    /* Cast auf nicht-const: die Zaehler sind atomar und werden nur gelesen;
+     * die Atomik-Makros verlangen einen nicht-qualifizierten Zeiger. */
+    out->framesTotal = PL_ATOMIC_LOAD_ULL(
+        (PL_ATOMIC_ULL*)(void*)&d->framesTotal);
+    out->framesSkippedSilence = PL_ATOMIC_LOAD_ULL(
+        (PL_ATOMIC_ULL*)(void*)&d->framesSkippedSilence);
+    out->framesExpensive = PL_ATOMIC_LOAD_ULL(
+        (PL_ATOMIC_ULL*)(void*)&d->framesExpensive);
+}
+
+void pl_pitch_detect_reset_stats(PL_PitchDetector* d)
+{
+    if (d == NULL)
+        return;
+    PL_ATOMIC_STORE_ULL(&d->framesTotal, 0ull);
+    PL_ATOMIC_STORE_ULL(&d->framesSkippedSilence, 0ull);
+    PL_ATOMIC_STORE_ULL(&d->framesExpensive, 0ull);
 }

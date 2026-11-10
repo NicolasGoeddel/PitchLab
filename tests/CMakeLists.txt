@@ -257,6 +257,25 @@ target_compile_options(pl_poly_bench PRIVATE -Wall -Wextra)
 add_test(NAME poly_bench COMMAND pl_poly_bench)
 
 # ---------------------------------------------------------------------------
+# Idle-Skip / Prime-on-Activate der Poly-Stimmen (P1-P6): reine IDLE-Stimmen
+# werden uebersprungen, reaktivierte Stimmen budgetiert vorgeprimt.
+# ---------------------------------------------------------------------------
+add_executable(pl_poly_idle_test poly_idle_test.c)
+
+target_link_libraries(pl_poly_idle_test PRIVATE pl_dsp m)
+target_compile_options(pl_poly_idle_test PRIVATE -Wall -Wextra)
+add_test(NAME poly_idle COMMAND pl_poly_idle_test)
+
+# ---------------------------------------------------------------------------
+# Attack nach Pause: veralteter Pitch-Faktor (Oktav-Schutz vs. echten Neuanfang).
+# ---------------------------------------------------------------------------
+add_executable(pl_poly_attack_test poly_attack_test.c)
+
+target_link_libraries(pl_poly_attack_test PRIVATE pl_dsp m)
+target_compile_options(pl_poly_attack_test PRIVATE -Wall -Wextra)
+add_test(NAME poly_attack COMMAND pl_poly_attack_test)
+
+# ---------------------------------------------------------------------------
 # P7: QA-Lifecycle-/Leak-Treiber fuer die Sanitizer-Laeufe (ASan/UBSan/TSan)
 # und den Speicherleck-Check (create/destroy, prepare/reset mehrfach,
 # maxVoices-/Modus-Wechsel im Betrieb, MIDI-Delay-Remap).
@@ -772,6 +791,22 @@ target_link_libraries(pl_overload_test
     PRIVATE pl_instance pl_dsp m)
 pl_add_rt_guard(pl_overload_test)
 add_test(NAME overload COMMAND pl_overload_test)
+
+# ---------------------------------------------------------------------------
+# Performance/Leerlauf: deterministischer Nachweis der beiden
+# verhaltensneutralen Massnahmen (ohne Zeitmessung, ueber Zaehler):
+#   L1 Stille-Kurzschluss im Detektor (frames_skipped_silence == frames_total,
+#      frames_expensive == 0),
+#   L2 Signal oberhalb des Gates (kein Kurzschluss),
+#   L3 Router-Plan: Detektor 2 / Reference-Tracking nur in REFERENCE,
+#   L4 Verhaltensneutralitaet ueber pl_instance (endlich, keine Spruenge) plus
+#      RT-Guard ueber process(). ctest `analysis_load` (Label core).
+# ---------------------------------------------------------------------------
+add_executable(pl_analysis_load_test analysis_load_test.c)
+target_link_libraries(pl_analysis_load_test PRIVATE pl_instance m)
+target_compile_options(pl_analysis_load_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_analysis_load_test)
+add_test(NAME analysis_load COMMAND pl_analysis_load_test)
 
 # ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).

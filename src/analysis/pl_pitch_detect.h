@@ -73,6 +73,29 @@ const PL_PitchResult* pl_pitch_detect_last(const PL_PitchDetector* d);
 /* Hop-Dauer in Sekunden (= Hop / fs'), fuer die MIDI-Ratenbegrenzung. */
 float pl_pitch_detect_get_hop_seconds(const PL_PitchDetector* d);
 
+/* ---------------------------------------------------------------------- */
+/* Diagnose-Zaehler des Analysepfads (allokationsfrei, atomar).            */
+/* ---------------------------------------------------------------------- */
+/* Zaehlt die abgeschlossenen Analyseframes und wie viele davon per         */
+/* RMS-Kurzschluss vor der teuren Differenzfunktion als unvoiced verworfen  */
+/* wurden. Invariante: framesTotal == framesSkippedSilence + framesExpensive */
+/* (framesExpensive = Frames, fuer die pl_analyse_window() wirklich lief).   */
+/* Der Kurzschluss ist verhaltensneutral: er greift nur, wenn Kurz- UND      */
+/* Langfenster unter dem RMS-Gate liegen - dann sind beide Voiced-Bedingungen */
+/* (rms >= Gate) ohnehin falsch.                                            */
+typedef struct {
+    unsigned long long framesTotal;
+    unsigned long long framesSkippedSilence;
+    unsigned long long framesExpensive;
+} PL_PitchDetectStats;
+
+/* Liest die Zaehler (jeder Thread). `out` wird immer geschrieben. */
+void pl_pitch_detect_get_stats(const PL_PitchDetector* d, PL_PitchDetectStats* out);
+
+/* Setzt die Zaehler auf 0 (jeder Thread, allokationsfrei). Wird auch von
+ * pl_pitch_detect_reset()/prepare() ausgefuehrt. */
+void pl_pitch_detect_reset_stats(PL_PitchDetector* d);
+
 #ifdef __cplusplus
 }
 #endif

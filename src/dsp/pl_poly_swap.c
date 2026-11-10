@@ -1050,3 +1050,16 @@ float pl_poly_swap_last_wet_rms(const PL_PolySwap* s)
     a = PL_POLY_ACTIVE_LOAD(s);
     return (a != NULL) ? pl_poly_engine_last_wet_rms(a) : 0.0f;
 }
+
+void pl_poly_swap_get_counters(const PL_PolySwap* s, PL_PolyVoiceCounters* out)
+{
+    PL_PolyEngine* a;
+    if (out == NULL)
+        return;
+    memset(out, 0, sizeof(*out));
+    if (s == NULL)
+        return;
+    a = PL_POLY_ACTIVE_LOAD((PL_PolySwap*)s);
+    if (a != NULL)
+        pl_poly_engine_get_counters(a, out);
+}

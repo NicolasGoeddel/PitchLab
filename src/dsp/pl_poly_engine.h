@@ -100,6 +100,22 @@ float pl_poly_engine_voice_pan(const PL_PolyEngine* eng, int v, int ch);
 float pl_poly_engine_voice_smoothed_factor(const PL_PolyEngine* eng, int v);
 float pl_poly_engine_last_wet_rms(const PL_PolyEngine* eng);
 
+/* Allokationsfreie, atomare Stimmen-Laufzaehler (Diagnose/Tests).
+ *   voicesProcessed  : Stimme x Block, die tatsaechlich verarbeitet wurde.
+ *   voicesSkippedIdle: Stimme x Block, die als reine IDLE-Stimme uebersprungen
+ *                      wurde (kein Tick/Gain/Pan/FFT-Frame).
+ *   voicePrimeBlocks : Bloecke, in denen mindestens eine Stimme primte.
+ *   voiceFrames      : Anzahl tatsaechlich gerechneter FFT-Frames (apply). */
+typedef struct {
+    unsigned long long voicesProcessed;
+    unsigned long long voicesSkippedIdle;
+    unsigned long long voicePrimeBlocks;
+    unsigned long long voiceFrames;
+} PL_PolyVoiceCounters;
+
+void pl_poly_engine_get_counters(const PL_PolyEngine* eng,
+                                 PL_PolyVoiceCounters* out);
+
 #ifdef __cplusplus
 }
 #endif

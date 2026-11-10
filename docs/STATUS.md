@@ -3660,6 +3660,162 @@ Getter `pl_instance_route_mask()` / `pl_instance_route_plan()` für UI/Diagnose.
 
 ---
 
+## Performance — Leerlauf-CPU: Stille-Kurzschluss und Router-Plan  ✅️
+
+**Datum:** 2026-11-10 · **Status:** ✅️ (Maßnahmen 1 und 2; Maßnahme 3 offen)
+
+Ausgangspunkt war die abgeschlossene Leerlauf-CPU-Analyse (Harnesses unter
+`/tmp/pl_probe/`, keine Repo-Änderung). Belegte Befunde (48 kHz, Stereo,
+Block 256): Stille kostet **mehr** als Sinus, weil der lange YIN-Pfad genau
+dann lief, wenn der Frame unvoiced ist (also bei Stille); Detektor 2 und
+Reference-Tracking liefen in FREE/MIDI_MONO/MIDI_POLY unbedingt mit
+(`det2_runs = 375/s`), obwohl der Router-Plan `det2_used = 0`/`reft_used = 0`
+lieferte.
+
+### A) Stille-Kurzschluss im Detektor
+- Vor der teuren Differenzfunktion wird in [`pl_analyse_frame()`](../src/analysis/pl_pitch_detect.c)
+  eine **billige Energie-Vorprüfung** (O(W), Summe der Quadrate über Kurz- und
+  Langfenster) gegen dasselbe `rmsGate` gerechnet. Liegen **beide** Fenster
+  darunter, wird der Frame sofort als unvoiced behandelt, ohne
+  `pl_analyse_window()` aufzurufen.
+- **Verhaltensneutralität:** beide Voiced-Bedingungen verlangen `rms >= rmsGate`;
+  sind Kurz- **und** Langfenster darunter, kann heute kein Frame voiced werden.
+  Beim Überspringen wird exakt der bisherige unvoiced-Zweig ausgeführt
+  (f0 = 0, voiced = 0, midiNote = -1, rms = RMS des kurzen Fensters,
+  confidence = 0 — die CMNDF ist bei fehlendem Kandidaten konstant 1).
+  Der Glättungszustand bleibt wie bisher erhalten.
+- Kein neuer Parameter, keine Schwellenänderung.
+- Diagnose-Zähler (allokationsfrei, atomar) über
+  `pl_pitch_detect_get_stats()`: `framesTotal`,
+  `framesSkippedSilence`, `framesExpensive` (Invariante
+  `total == skipped + expensive`).
+
+### B) Router-Plan durchgesetzt
+- In [`pl_instance_process()`](../src/core/pl_instance.c) läuft der
+  Analyseblock jetzt nur noch für die Zweige, die der Plan nutzt:
+  Detektor 1 nur bei `blockPlan.det1_used`, Detektor 2 nur bei
+  `blockPlan.det2_used`, Reference-Tracking (`update_activity` + `set_f0`)
+  nur bei `blockPlan.reft_used`. In FREE/MIDI_MONO/MIDI_POLY entfallen
+  Detektor 2 und Reference-Tracking vollständig.
+- **Folge für die UI:** in Modi ohne Reference-Zweig sind `uiRefF0`,
+  `uiRefValid`, `uiRefEver` jetzt 0/0/0 (und `uiRefActive` = 0). Der Editor
+  behandelt das bereits korrekt: [`PluginEditor::timerCallback()`](../src/gui/PluginEditor.cpp)
+  zeigt bei `!refActive` „Ref: -- (no input)" an. Keine UI-Änderung nötig.
+- **Zustandsreste:** beim Wechsel in einen Zweig ohne Detektor 2 bzw. ohne
+  Reference-Tracking werden `pl_pitch_detect_reset(refDetector)` bzw.
+  `pl_reference_track_reset(refTrack)` einmalig ausgeführt (nur memsets,
+  allokations-/lockfrei). Ein späterer Moduswechsel sieht damit keinen alten
+  Zustand als „aktuell".
+- Diagnose-Zähler über `pl_instance_analysis_stats()`: `det2Runs`, `reftRuns`.
+
+### C) Tests (`analysis_load`, Label `core`, deterministisch ohne Zeitmessung)
+| Fall | Prüfung | Ist-Wert |
+|---|---|---|
+| L1 Stille | `total > 0`, `skipped == total`, `expensive == 0` | 177/177/0 |
+| L1b | Invariante `total == skipped + expensive` | OK |
+| L2 Sinus 220 Hz | `skipped == 0`, `expensive > 0` | 177/0/177 |
+| L3 FREE | `det2Runs == 0`, `reftRuns == 0` | 0/0 |
+| L3 MIDI_MONO | `det2Runs == 0`, `reftRuns == 0` | 0/0 |
+| L3 MIDI_POLY | `det2Runs == 0`, `reftRuns == 0` | 0/0 |
+| L3 REFERENCE | `det2Runs > 0`, `reftRuns > 0` | 200/200 |
+| L4 Verhaltensneutral | endlich, `peak <= 8`, `maxJump <= 4` (4 Modi × still/Sinus), RT-Guard | alle OK |
+
+### D) Nachmessung (`/tmp/pl_probe`, instrumentierte Kopie, Block 256, Stille)
+| Fall | vorher | nachher |
+|---|---|---|
+| FREE, Block 256, FFT 1024 | 841,5 µs (15,8 %) | **78,1 µs (1,5 %)** |
+| MIDI_POLY, Block 256, FFT 4096 | 1343,3 µs (25,2 %) | **595,8 µs (11,2 %)** |
+
+Erwartet war FREE ≈ 1,4 % und POLY ≈ 17,7 %. FREE trifft die Erwartung; POLY
+liegt mit 11,2 % **besser** als erwartet, weil der Stille-Kurzschluss dort
+zusätzlich den teuren Detektor-1-Pfad entfernt (Zählerprobe: `det1_pct`
+15,09 % → 0,24 %, `det2_pct` 7,53 % → 0,00 % in FREE; in REFERENCE bleiben
+`det2_runs = 375/s`).
+
+### E) Verifikation (Ist-Werte)
+- `make`, `make debug`: OK (VST3/LV2/Standalone).
+- `make test`: **46 registriert, 45 grün**, `param_race` SKIP,
+  `engine_stability` nicht enthalten.
+- `ab_null` bit-identisch; `latency_matrix`, `offline_render`, `params_contract`,
+  `instance_render` unverändert; `git status -- tests/baseline/` leer.
+- `ctest -L core` (45 in `build-core`, 46 in `build`), `build-core` ohne JUCE OK,
+  `scripts/ci.sh --fast` **ERFOLGREICH**.
+- ASan/UBSan (`build-asan-core`, Debug, `PL_RT_CHECK=OFF`, `PL_WITH_JUCE=OFF`):
+  `analysis_load`, `detection_test`, `instance` je Exit 0, 0 Befunde.
+- RT-Guard: `analysis_load` (Stille, alle vier Modi) 0 Verstöße.
+
+### F) Prüfschärfe
+- Kurzschluss temporär auf `0 && …` gesetzt ⇒ L1 **FAIL**
+  (`total=177 skipped=0 expensive=177`), zurückgesetzt.
+- `det2On` temporär unbedingt erzwungen ⇒ L3 **FAIL** in FREE/MIDI_MONO/
+  MIDI_POLY (`det2Runs=200`), zurückgesetzt.
+
+### G) Offen
+- Maßnahme 3 (Poly-Stimmen 10,5 pp / Swap-Layer-Fix) ist **nicht** Teil dieses
+  Schritts und bleibt im Roadmap-Backlog.
+
+---
+
+## 2026-11-10 — Stille Poly-Stimmen überspringen (Prime-on-Activate) + Attack-Fix
+
+### A) Umgesetzt
+- **Idle-Skip:** Reine IDLE-Stimmen ohne Note werden im Audio-Pfad vollständig
+  übersprungen — kein `tick`, kein Gain, keine Pan-Gleitungs-Aktualisierung, kein
+  FFT-Frame ([`pl_voice_pool.c`](../src/dsp/pl_voice_pool.c),
+  [`pl_poly_engine.c`](../src/dsp/pl_poly_engine.c)). Normalisierung
+  (`SUM_1_OVER_N`/`SUM_1_OVER_SQRT_N`/AGC) zählt unverändert die *klingenden*
+  Stimmen (`gain_sum`), unberührt.
+- **Prime-on-Activate:** Eine *reaktivierte* Stimme (seit dem letzten Reset
+  schon einmal gelaufen, `ranSinceReset`) wird mit `pl_latency_samples(fft)`
+  budgetiert vorgeprimt: Ausgang stumm, bis die Latenz durchlaufen ist (je ein
+  Frame pro Hop — nie am Stück), danach 10-ms-Anticlick-Fade. Eine *frische*
+  Stimme startet direkt ACTIVE über ihre natürliche Latenz (kein Sprung, altes
+  Verhalten). Der Allpass-Zustand läuft auch während des Primings weiter
+  (bit-kontinuierlich nach dem Fade).
+- **Attack-Fix (gemeldeter Bug):** Im MIDI_POLY blieb bei einem echten Neuanfang
+  nach einer Pause der alte Pitch-Faktor für 3 Analyse-Frames stehen (der
+  Oktav-Ausreißer-Schutz prüfte gegen die veraltete *Vor-Pausen*-Tonhöhe). Fix
+  in [`pl_poly_engine_set_detected_f0()`](../src/dsp/pl_poly_engine.c:429): nach
+  ≥ 4 unvoiced-Frames in Folge verfällt `heldDetF0`; der Oktav-Schutz innerhalb
+  von laufendem Gesang bleibt erhalten.
+- **Diagnose-Zähler** (allokationsfrei, atomar): `voicesProcessed`,
+  `voicesSkippedIdle`, `voicePrimeBlocks`, `voiceFrames` — über
+  `pl_poly_engine_get_counters` / `pl_poly_swap_get_counters` /
+  `pl_instance_analysis_stats` exportiert.
+
+### B) Tests
+- Neu: `poly_idle` (P1 Stille ⇔ processed==0 & skipped==200×maxVoices;
+  P2 eine Note; P3 Reaktivierung klickfrei & hörbar; P4 Release-Tail dann skip;
+  P5 Stealing; P6 Reconfigure) und `poly_attack` (A1 sofortiger Faktor nach
+  Pause; A2 Oktav-Schutz bei laufendem Gesang). Prüfschärfe belegt: A1 war vor
+  dem Fix rot (Faktor blieb 2.0), danach grün (1.0).
+
+### C) Verifikation (Ist-Werte)
+- `ctest -L core` (build-core, ohne JUCE): **47 registriert, 45 grün**, 2 SKIP
+  (`ab_null`, `latency_matrix` ohne SAF), `state_host`/`param_race` SKIP.
+  Davon `poly`, `poly_idle`, `poly_attack`, `mixer`, `instance`, `poly_reinit`
+  grün.
+- `build-core` ohne JUCE: OK.
+- **Referenzdateien bewusst neu erzeugt:** `tests/baseline/instance_render.txt`
+  und `tests/baseline/offline_render.txt`. Nur die Poly-Szenarien
+  (`poly_midi` 3130 Zeilen, `mix_drywet` 2086 Zeilen) ändern sich; die
+  Mono-Szenarien (`mono_unity`, `mono_seven`) bleiben **bit-identisch**
+  (per `git diff` verifiziert). Abweichung ~1e-5 RMS (unhörbar), Ursache: eine
+  Note, die bisher eine stets mitrechnende IDLE-Engine nutzte, fährt beim ersten
+  Einsatz jetzt kurz hoch.
+- **Nachmessung (Host, Block 256, Stereo, 48 kHz):** Idle ≈ 2,6 % eines Kerns
+  (vorher 28 %), mit Signal ≈ 10 %, mit 8 klingenden Noten ≈ 30 %. Die
+  96-kHz-/Block-128/512-Matrix aus `/tmp/pl_probe` liegt außerhalb des Repos und
+  wurde in diesem Schritt nicht neu erzeugt; die Host-Messung des Nutzers ist
+  die maßgebliche Nachmessung.
+
+### D) Offen
+- Die im Auftrag geforderte `/tmp/pl_probe`-Messmatrix (48/96 kHz, Block
+  128/256/512) ist als externes Werkzeug nicht Teil des Repos und wurde nicht
+  neu erzeugt.
+
+---
+
 ## Referenzdatei-Politik (gelockert am 2026-11-09)
 
 Die A/B-Null-/Referenzdatei-Bit-Identität ist ab dem **2026-11-09** bewusst

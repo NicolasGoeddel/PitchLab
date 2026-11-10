@@ -540,6 +540,36 @@ float pl_transition_mix(PL_Transition* t, float oldSample, float newSample);
 
 **Performance (Reihenfolge: erst messen, dann optimieren):**
 
+**Stand 2026-11-10 — Leerlauf-CPU der Analyse:** Die Analyse ist abgeschlossen
+und hat zwei verhaltensneutrale Maßnahmen belegt. **Maßnahme 1 ✅️ (Stille-
+Kurzschluss im Detektor:** Energie-Vorprüfung von Kurz- und Langfenster gegen
+das bestehende `rmsGate` *vor* der Differenzfunktion**) und Maßnahme 2 ✅️
+(Router-Plan im Analyseblock durchgesetzt:** Detektor 2 und Reference-Tracking
+laufen nur noch bei `det2_used`/`reft_used`, also in REFERENCE**) sind umgesetzt
+und mit dem deterministischen Test `analysis_load` (Label `core`) abgesichert;
+Details in `docs/STATUS.md`. Nachmessung (Block 256, Stille, % eines Kerns):
+FREE 15,8 % → 1,5 %, MIDI_POLY/FFT 4096 25,2 % → 11,2 %. **Offen bleibt
+Maßnahme 3** (Poly-Stimmen ≈ 10,5 pp inkl. Swap-Layer-Fix) — nicht Teil dieses
+Schritts.
+
+**Stand 2026-11-10 (Folgeschritt) — Stille Poly-Stimmen überspringen
+(Prime-on-Activate), Punkt 2 der Liste:** umgesetzt. Reine IDLE-Stimmen ohne
+Note werden im Audio-Pfad vollständig übersprungen (kein Tick, kein Gain, keine
+Pan-Aktualisierung, kein FFT-Frame). Eine *reaktivierte* Stimme (seit dem
+letzten Reset schon einmal gelaufen) wird über `FRAME + FFT` budgetiert
+vorgeprimt: Ausgang stumm, bis die Latenz durchlaufen ist (ein Frame pro Hop,
+nie am Stück), danach kurzer 10-ms-Anticlick-Fade. Eine *frische* Stimme (nie
+gelaufen, Engine im Null-Zustand) startet wie bisher über ihre natürliche
+Latenz (kein Priming, kein Sprung). Zusätzlich behoben: der Attack-Bug
+(gemerkte Detection-Tonhöhe verfällt nach ≥ 4 unvoiced-Frames; kein alter
+Pitch-Faktor mehr beim ersten Ton nach einer Pause). Abgesichert durch die neuen
+Tests `poly_idle` (P1–P6) und `poly_attack` (A1–A2). Nachmessung im Host
+(Block 256, Stereo, 48 kHz): Idle ≈ 2,6 % eines Kerns; mit Signal ≈ 10 %, mit
+8 klingenden Noten ≈ 30 %. Referenzdateien `instance_render`/`offline_render`
+bewusst neu erzeugt (nur Poly-Zeilen `poly_midi`/`mix_drywet`; Mono-Szenarien
+bit-identisch, Abweichung ~1e-5 RMS, unhörbar — Begründung in
+[`docs/STATUS.md`](docs/STATUS.md)).
+
 1. **DSP-Profil zuerst:** Ziel ist zu klären, wo die Rechenzeit hingeht — FFT-Butterflies, Bin-Mapping/Phasenakkumulation, Stimmen-Summe, Mischer. Gemessen wird mit den vorhandenen Pfaden (Mono-Codec vs. Poly-Engine, 1 Stimme vs. 8, FFT 1024…8192, Oversampling 4/8); Blockzeiten und Speicher werden je Konfiguration berichtet. Begründung: Das ist die Grundlage für alle folgenden Punkte — ohne diese Zahlen wird nicht optimiert. Wann/Wo: vor Punkt 2–4.
 2. **Stille Stimmen überspringen (Prime-on-Activate):** Ziel ist zu prüfen und zu messen, ob eine Engine ohne klingende Stimme die FFT trotzdem rechnet; wenn ja, Verarbeitung überspringen und beim Wiedereinsetzen sauber primen (kein Klick, kein Phasensprung), „still" sauber definieren (Release-Tail beachten). Begründung: spart CPU im Leerlauf ohne Klangänderung. Wann/Wo: nach Punkt 1; Bezug WP-42 (Engine-Schnittstelle), Priming-Mechanik aus WP-28 wiederverwenden.
 3. **Mono-Pfad entfernen (Vereinheitlichung):** Ziel ist, FREE, Input 2 und MIDI_MONO über die Poly-Engine mit `maxVoices = 1` zu führen und den Codec aus dem Produktivpfad zu nehmen (als Baustein für die Offline-Referenztests bleibt er); damit wird die Input-2-Stimme zum Normalfall. Begründung: ein Pfad statt zweier. Hinweis: der Klang kann sich in FREE ändern (Glide/Spread/Per-Voice-Glättung) — Referenzdateien dann bewusst neu erzeugen. Wann/Wo: nach Punkt 1, setzt WP-42/WP-43 voraus.

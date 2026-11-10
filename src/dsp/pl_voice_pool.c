@@ -10,6 +10,7 @@
 
 #include "pl_voice_pool.h"
 #include "sparta_pitch_shift.h"
+#include "pl_latency.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -36,9 +37,13 @@ struct PL_VoicePool {
     PL_ATOMIC_INT maxVoices;       /* 1..PL_MAX_VOICES (Anzahl klingender Noten) */
     int    fftSize;                /* Engine-FFT der Stimmen (Default 4096) */
     int    osamp;                  /* Engine-Oversampling (Default 4) */
+    int    primeSamples;           /* Grupppenlaufzeit (FRAME + FFT), die eine
+                                    * reaktivierte Stimme stumm durchlaufen
+                                    * muss, bevor ihr Ausgang hoerbar wird. */
     float  glideMs;
     float  spread;
     float  panCoef;                /* 1-Pol-Koeffizient der Pan-Glaettung */
+    float  primeFadeInc;           /* Gain-Rampe des Anticlick-Fades nach Priming */
     unsigned long long orderCounter;
     PL_Voice voices[PL_MAX_VOICES];
 };
@@ -122,6 +127,7 @@ PL_VoicePool* pl_voice_pool_create(void)
         vo->factor = 1.0f;
         vo->pendingFactor = 1.0f;
         vo->state = PL_VOICE_IDLE;
+        vo->primeRemaining = 0;
         vo->gain = 0.0f;
         vo->startOrder = 0;
         vo->apCoef = ap_coef_for(v);
@@ -156,6 +162,16 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
     pool->sampleRate = (sampleRate > 0.0) ? sampleRate : 48000.0;
     pool->nChannels  = nChannels;
 
+    /* Priming-Dauer = gemeldete Gruppenlaufzeit (FRAME + FFT). Eine
+     * reaktivierte Stimme bleibt so lange stumm, bis die Engine diese
+     * Latenz mit dem AKTUELLEN Eingang durchlaufen hat. */
+    pool->primeSamples = pl_latency_samples(pool->fftSize);
+    /* Kurzer Anticlick-Fade (10 ms) am Priming-Ende. */
+    pool->primeFadeInc = 1.0f /
+        (float)(PL_PRIME_FADE_MS * 0.001 * pool->sampleRate);
+    if (pool->primeFadeInc > 1.0f)
+        pool->primeFadeInc = 1.0f;
+
     /* Zeitkonstante der Pan-Glaettung (~100 ms) als 1-Pol-Koeffizient pro Sample. */
     pool->panCoef = (float)(1.0 - exp(-1.0 /
                     ((double)PL_PAN_SMOOTH_MS * 0.001 * pool->sampleRate)));
@@ -180,6 +196,7 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
         }
 
         vo->attackInc  = 1.0f / (float)(PL_WARMUP_MS * 0.001 * pool->sampleRate);
+        vo->gainInc    = vo->attackInc;
         vo->releaseInc = 1.0f / (float)(PL_STEAL_MS  * 0.001 * pool->sampleRate);
         memset(vo->outFIFO, 0, sizeof(vo->outFIFO));
         memset(vo->apX1, 0, sizeof(vo->apX1));
@@ -215,6 +232,9 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         vo->pendingFactor = 1.0f;
         vo->gain = 0.0f;
         vo->state = PL_VOICE_IDLE;
+        vo->primeRemaining = 0;
+        vo->ranSinceReset = 0;
+        vo->gainInc = 0.0f;
         memset(vo->apX1, 0, sizeof(vo->apX1));
         memset(vo->apY1, 0, sizeof(vo->apY1));
         memset(vo->outFIFO, 0, sizeof(vo->outFIFO));
@@ -329,7 +349,6 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
         vo->pendingNote = -1;
         vo->factor = factor;
         vo->pendingFactor = factor;
-        vo->state = PL_VOICE_ACTIVE;
         vo->gain = 0.0f;                       /* Attack-Blende startet bei 0 */
         memset(vo->apX1, 0, sizeof(vo->apX1));
         memset(vo->apY1, 0, sizeof(vo->apY1));
@@ -340,6 +359,23 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
            (Legato/Steal/Offset) laufen weiterhin ueber die Engine-Glaettung. */
         if (vo->engine != NULL)
             sparta_pitchShift_resetFactor(vo->engine, factor);
+        /* Prime-on-Activate: Nur eine STIMVE, die seit dem letzten Reset schon
+           einmal lief (ranSinceReset), hat veraltete interne Engine-Puffer.
+           Sie wird vorgeprimt: die Engine laeuft ab jetzt mit dem AKTUELLEN
+           Eingang, ihr Ausgang bleibt aber stumm, bis die Latenz
+           (FRAME + FFT) durchlaufen ist (primeRemaining, budgetiert ueber je
+           ein Frame pro Hop). Danach -> ACTIVE mit kurzem Anticlick-Fade.
+           Eine FRISCHE Stimme (nie gelaufen) startet direkt ACTIVE: ihre
+           Engine ist bereits im Null-Zustand, die natuerliche Latenz reicht
+           (identisch zum bisherigen Verhalten, kein Sprung). */
+        if (pool->primeSamples > 0 && vo->ranSinceReset) {
+            vo->state = PL_VOICE_PRIMING;
+            vo->primeRemaining = pool->primeSamples;
+        } else {
+            vo->state = PL_VOICE_ACTIVE;
+            vo->primeRemaining = 0;
+            vo->gainInc = vo->attackInc;   /* Kaltstart-/frische Blende */
+        }
         return freeV;
     }
 
@@ -377,7 +413,8 @@ void pl_voice_pool_note_off(PL_VoicePool* pool, int note)
     maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
     for (v = 0; v < maxV; v++) {
         PL_Voice* vo = &pool->voices[v];
-        if (vo->state == PL_VOICE_ACTIVE && vo->note == note) {
+        if ((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)
+            && vo->note == note) {
             vo->state = PL_VOICE_RELEASING;
             return;
         }
@@ -399,7 +436,8 @@ void pl_voice_pool_all_off(PL_VoicePool* pool)
     for (v = 0; v < maxV; v++) {
         PL_Voice* vo = &pool->voices[v];
         vo->pendingNote = -1;
-        if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_STEALING)
+        if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_STEALING
+            || vo->state == PL_VOICE_PRIMING)
             vo->state = PL_VOICE_RELEASING;
     }
 }
@@ -416,7 +454,8 @@ void pl_voice_pool_set_voice_factor(PL_VoicePool* pool, int voice, float factor)
         PL_Voice* vo = &pool->voices[voice];
         if (vo->state == PL_VOICE_STEALING)
             vo->pendingFactor = factor;
-        else if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING)
+        else if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING
+                 || vo->state == PL_VOICE_PRIMING)
             vo->factor = factor;
     }
 }
@@ -435,7 +474,8 @@ void pl_voice_pool_snap_voice_factor(PL_VoicePool* pool, int voice, float factor
         vo->pendingFactor = factor;
         return;
     }
-    if (vo->state != PL_VOICE_ACTIVE && vo->state != PL_VOICE_RELEASING)
+    if (vo->state != PL_VOICE_ACTIVE && vo->state != PL_VOICE_RELEASING
+        && vo->state != PL_VOICE_PRIMING)
         return;
     vo->factor = factor;
     /* Sofortiger Faktor-Snap in der Engine (kein Glide). Nur die
@@ -457,9 +497,13 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
     maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
 
     /* Pan-Positionen per 1-Pol (~100 ms) glaetten -> kein Springen der anderen
-       Stimmen, wenn eine Stimme hinzukommt oder wegfaellt. */
+       Stimmen, wenn eine Stimme hinzukommt oder wegfaellt. Reine IDLE-Stimmen
+       werden uebersprungen (kein Tick/Aktualisierung); ihr Gain ist 0, ihre
+       Pan-Ziele setzt refresh_pans beim Wiedereinsetzen neu. */
     for (v = 0; v < PL_MAX_VOICES; v++) {
         PL_Voice* vo = &pool->voices[v];
+        if (vo->state == PL_VOICE_IDLE)
+            continue;
         if (pool->nChannels < 2) {
             for (ch = 0; ch < PL_MAX_CHANNELS; ch++)
                 vo->panGain[ch] = 1.0f;
@@ -473,9 +517,25 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
     for (v = 0; v < maxV; v++) {
         PL_Voice* vo = &pool->voices[v];
         switch (vo->state) {
+            case PL_VOICE_PRIMING:
+                /* Waehrend des Primings bleibt der Ausgang stumm (gain = 0).
+                   Nach Durchlaufen der Latenz wird ACTIVE erreicht; der
+                   Uebergang von stumm auf Signal wird mit einem KURZEN
+                   Anticlick-Fade (10 ms) geglaettet (kein 0->Signal-Sprung,
+                   keine volle 85-ms-Kaltstart-Blende, keine hoerbare
+                   Zusatzansprache). */
+                if (vo->primeRemaining > 0)
+                    vo->primeRemaining--;
+                if (vo->primeRemaining <= 0) {
+                    vo->primeRemaining = 0;
+                    vo->state = PL_VOICE_ACTIVE;
+                    vo->gain = 0.0f;
+                    vo->gainInc = pool->primeFadeInc;
+                }
+                break;
             case PL_VOICE_ACTIVE:
                 if (vo->gain < 1.0f) {
-                    vo->gain += vo->attackInc;
+                    vo->gain += vo->gainInc;
                     if (vo->gain > 1.0f)
                         vo->gain = 1.0f;
                 }
@@ -498,6 +558,7 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                         vo->factor = vo->pendingFactor;
                         vo->pendingNote = -1;
                         vo->state = PL_VOICE_ACTIVE; /* Warmup startet bei 0 */
+                        vo->gainInc = vo->attackInc;  /* volle 85-ms-Blende */
                         memset(vo->apX1, 0, sizeof(vo->apX1));
                         memset(vo->apY1, 0, sizeof(vo->apY1));
                     } else {
@@ -524,12 +585,15 @@ float pl_voice_pool_voice_sample(PL_VoicePool* pool, int voice, int ch, float ra
         return 0.0f;
 
     vo = &pool->voices[voice];
-    if (vo->gain <= 0.0f)
+    if (vo->gain <= 0.0f && vo->state != PL_VOICE_PRIMING)
         return 0.0f;
 
     /* 1. Ordnung Allpass: y[n] = a*x[n] + x[n-1] - a*y[n-1]
        (reine Phasendrehung, kein Latenzversatz -> P6-Impuls-Einsatz bleibt
-       deckungsgleich). apCoef==0 (nur fuer ungueltige voice) laeuft ungefiltert. */
+       deckungsgleich). apCoef==0 (nur fuer ungueltige voice) laeuft ungefiltert.
+       Der Allpass-Zustand wird AUCH waehrend des Primings fortgeschrieben
+       (Ausgang wird danach verworfen), damit er nach dem Priming exakt dem
+       Dauerlauf entspricht. */
     if (vo->apCoef != 0.0f) {
         float x1 = vo->apX1[ch];
         float y1 = vo->apY1[ch];
@@ -542,6 +606,10 @@ float pl_voice_pool_voice_sample(PL_VoicePool* pool, int voice, int ch, float ra
 
     if (!isfinite(y))
         y = 0.0f;
+
+    /* Priming: Ausgang bleibt stumm, bis die Latenz durchlaufen ist. */
+    if (vo->state == PL_VOICE_PRIMING && vo->primeRemaining > 0)
+        return 0.0f;
 
     return y * vo->gain * vo->panGain[ch];
 }
@@ -570,6 +638,20 @@ int pl_voice_pool_active_count(const PL_VoicePool* pool)
         if (pool->voices[v].state != PL_VOICE_IDLE)
             c++;
     return c;
+}
+
+int pl_voice_pool_voice_needs_process(const PL_VoicePool* pool, int voice)
+{
+    if (pool == NULL || voice < 0 || voice >= PL_MAX_VOICES)
+        return 0;
+    return (pool->voices[voice].state != PL_VOICE_IDLE) ? 1 : 0;
+}
+
+int pl_voice_pool_voice_prime_remaining(const PL_VoicePool* pool, int voice)
+{
+    if (pool == NULL || voice < 0 || voice >= PL_MAX_VOICES)
+        return 0;
+    return pool->voices[voice].primeRemaining;
 }
 
 PL_Voice* pl_voice_pool_get_voice(PL_VoicePool* pool, int voice)

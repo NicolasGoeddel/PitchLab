@@ -149,6 +149,18 @@ struct PL_Instance {
      * hierauf zu - die Getter leiten den Plan frisch aus dem aktiven Modus ab). */
     PL_RoutePlan blockPlan;
 
+    /* Durchsetzung des Plans im Analyseblock: 1 = der jeweilige Zweig lief im
+     * VORHERIGEN Block. Beim Wechsel in einen Zweig ohne Detektor 2/Reference
+     * wird der zugehoerige Zustand einmalig zurueckgesetzt (kein "alter"
+     * Zustand, der spaeter als aktuell erscheint). */
+    int routeDet2Prev;
+    int routeReftPrev;
+
+    /* Diagnose-Zaehler des Analyseblocks (nur Audio-Thread schreibt; atomar,
+     * allokationsfrei, aus jedem Thread lesbar). */
+    _Atomic unsigned long long det2Runs;
+    _Atomic unsigned long long reftRuns;
+
     /* UI-Atome */
     _Atomic float uiF0;
     _Atomic float uiConfidence;
@@ -656,6 +668,11 @@ PL_Instance* pl_instance_create(void)
 
     for (i = 0; i < (int)PL_EVENT_COUNT; ++i)
         atomic_init(&s->dropped[i], 0ull);
+
+    s->routeDet2Prev = 0;
+    s->routeReftPrev = 0;
+    atomic_init(&s->det2Runs, 0ull);
+    atomic_init(&s->reftRuns, 0ull);
 
     return s;
 }
@@ -1241,20 +1258,41 @@ int pl_instance_process(PL_Instance* s,
      * Engine unveraendert mit der alten Kanalzahl weiter. */
     pl_instance_request_channels(s, pl_clamp(nIn, 1, PL_INSTANCE_MAX_CHANNELS));
 
-    /* ---- P3 / Dual-Input: Detection input_1, Referenz auf input_2 ---- */
+    /* ---- P3 / Dual-Input: Detection input_1, Referenz auf input_2 ----
+     * Router-Plan (WP-43) wird hier DURCHGESETZT: der Audio-Thread fuehrt nur
+     * die Analysezweige aus, die der Plan nutzt.
+     *   det1_used -> Detektor 1 (input_1)          (alle vier Altmodi: 1)
+     *   det2_used -> Detektor 2 (input_2)          (nur REFERENCE)
+     *   reft_used -> Reference-Tracking            (nur REFERENCE)
+     * In FREE/MIDI_MONO/MIDI_POLY laufen Detektor 2 und Reference-Tracking
+     * damit nicht mehr ungenutzt mit (Leerlauf-CPU). Die Altmodi bleiben
+     * bit-identisch, weil ihre Ergebnisse dort nie gelesen wurden. */
     if (s->detector != NULL && s->monoScratch != NULL
-        && s->refScratch != NULL && in[0] != NULL) {
+        && in[0] != NULL && s->blockPlan.det1_used) {
         const int procN = pl_min(nSamples, s->monoScratchCap);
-        const int refN  = pl_min(nSamples, s->refScratchCap);
+        const int det2On = (s->blockPlan.det2_used != 0)
+                           && s->refDetector != NULL && s->refScratch != NULL;
+        const int reftOn = (s->blockPlan.reft_used != 0) && s->refTrack != NULL;
         const float* c1 = (nIn > 1) ? in[1] : NULL;
-        int refActive;
+        int refActive = 0;
         PL_PitchResult res;
         int framePos = procN;
         int produced;
         int i;
 
-        refActive = (s->refTrack != NULL)
-            ? pl_reference_track_update_activity(s->refTrack, c1, procN) : 0;
+        /* Zustandsreste: sobald ein Zweig weggeschaltet wird, seinen Zustand
+         * einmalig verwerfen, damit ein spaeterer Moduswechsel nichts
+         * Veraltetes als "aktuell" anzeigt. Rein allokations-/lockfrei. */
+        if (!det2On && s->routeDet2Prev && s->refDetector != NULL)
+            pl_pitch_detect_reset(s->refDetector);
+        if (!reftOn && s->routeReftPrev && s->refTrack != NULL)
+            pl_reference_track_reset(s->refTrack);
+        s->routeDet2Prev = det2On;
+        s->routeReftPrev = reftOn;
+
+        if (reftOn)
+            refActive = pl_reference_track_update_activity(s->refTrack, c1,
+                                                          procN);
 
         {
             const float* c0 = in[0];
@@ -1264,12 +1302,12 @@ int pl_instance_process(PL_Instance* s,
             for (i = 0; i < procN; ++i)
                 s->monoScratch[i] = pl_audio_sanitize(c0[i]);
         }
-        (void)refActive;
 
         produced = pl_pitch_detect_process(s->detector, s->monoScratch,
                                             procN, &res, &framePos);
 
-        if (s->refDetector != NULL) {
+        if (det2On) {
+            const int refN = pl_min(nSamples, s->refScratchCap);
             if (c1 != NULL) {
                 for (i = 0; i < refN; ++i)
                     s->refScratch[i] = pl_audio_sanitize(c1[i]);
@@ -1279,11 +1317,12 @@ int pl_instance_process(PL_Instance* s,
             }
             pl_pitch_detect_process(s->refDetector, s->refScratch, refN,
                                     NULL, NULL);
+            atomic_fetch_add_explicit(&s->det2Runs, 1ull, memory_order_relaxed);
         }
 
-        if (s->refTrack != NULL) {
+        if (reftOn) {
             const PL_PitchResult* mres = pl_pitch_detect_last(s->detector);
-            const PL_PitchResult* rres = (s->refDetector != NULL)
+            const PL_PitchResult* rres = det2On
                 ? pl_pitch_detect_last(s->refDetector) : NULL;
             pl_reference_track_set_f0(s->refTrack,
                 (mres != NULL) ? mres->f0Fast : 0.0f,
@@ -1315,6 +1354,21 @@ int pl_instance_process(PL_Instance* s,
                 atomic_store_explicit(&s->uiRefCents, 0.0f, memory_order_relaxed);
                 atomic_store_explicit(&s->uiRefVoiced, 0, memory_order_relaxed);
             }
+            atomic_fetch_add_explicit(&s->reftRuns, 1ull, memory_order_relaxed);
+        } else {
+            /* Kein Reference-Zweig (FREE/MIDI_*): Frame-Transport und
+             * UI-Atome auf einen definierten Ruhezustand setzen. Folge:
+             * uiRefF0/uiRefValid/uiRefEver sind dort 0/0/0; die UI zeigt
+             * "Ref: -- (no input)". Kein Zweig liest diese Werte. */
+            s->frame.refFactor = 1.0f;
+            s->frame.refEverValid = 0;
+            atomic_store_explicit(&s->uiRefActive, 0, memory_order_relaxed);
+            atomic_store_explicit(&s->uiRefValid, 0, memory_order_relaxed);
+            atomic_store_explicit(&s->uiRefEver, 0, memory_order_relaxed);
+            atomic_store_explicit(&s->uiRefF0, 0.0f, memory_order_relaxed);
+            atomic_store_explicit(&s->uiRefNote, -1, memory_order_relaxed);
+            atomic_store_explicit(&s->uiRefCents, 0.0f, memory_order_relaxed);
+            atomic_store_explicit(&s->uiRefVoiced, 0, memory_order_relaxed);
         }
 
         if (produced) {
@@ -1933,6 +1987,26 @@ void pl_instance_request_stats(const PL_Instance* s, PL_RequestStats* out)
                                               memory_order_relaxed);
     out->modeApplies    = atomic_load_explicit(&s->req[PL_RQ_MODE].applies,
                                               memory_order_relaxed);
+}
+
+void pl_instance_analysis_stats(const PL_Instance* s,
+                                PL_InstanceAnalysisStats* out)
+{
+    if (out == NULL)
+        return;
+    memset(out, 0, sizeof(*out));
+    if (s == NULL)
+        return;
+    out->det2Runs = atomic_load_explicit(&s->det2Runs, memory_order_relaxed);
+    out->reftRuns = atomic_load_explicit(&s->reftRuns, memory_order_relaxed);
+    if (s->polySwap != NULL) {
+        PL_PolyVoiceCounters pc;
+        pl_poly_swap_get_counters(s->polySwap, &pc);
+        out->voicesProcessed   = pc.voicesProcessed;
+        out->voicesSkippedIdle = pc.voicesSkippedIdle;
+        out->voicePrimeBlocks  = pc.voicePrimeBlocks;
+        out->voiceFrames       = pc.voiceFrames;
+    }
 }
 
 void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)

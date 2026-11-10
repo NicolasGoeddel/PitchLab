@@ -45,6 +45,12 @@ extern "C" {
 /** Warmup-Blende neuer Stimmen: 85 ms. */
 #define PL_WARMUP_MS         ( 85.0f )
 
+/** Anticlick-Fade am Ende des Primings: 10 ms. Eine reaktivierte Stimme
+ *  blendet nach Durchlaufen der Latenz mit dieser kurzen Rampe ein, damit der
+ *  Uebergang von "stumm" auf "Signal" klickfrei ist (ohne die volle
+ *  85-ms-Kaltstart-Blende und ohne zusaetzliche hoerbare Ansprache). */
+#define PL_PRIME_FADE_MS     ( 10.0f )
+
 /** Steal-/Release-Blende: 20 ms. */
 #define PL_STEAL_MS          ( 20.0f )
 
@@ -59,10 +65,14 @@ extern "C" {
 
 /** Stimmen-Zustand. */
 typedef enum {
-    PL_VOICE_IDLE      = 0,  /* geparkt, kein Signal */
+    PL_VOICE_IDLE      = 0,  /* geparkt, kein Signal -> wird uebersprungen */
     PL_VOICE_ACTIVE    = 1,  /* klingt (Attack/Sustain) */
     PL_VOICE_RELEASING = 2,  /* Note-Off, fadet aus */
-    PL_VOICE_STEALING  = 3   /* wird gestohlen, fadet aus, dann neue Note */
+    PL_VOICE_STEALING  = 3,  /* wird gestohlen, fadet aus, dann neue Note */
+    PL_VOICE_PRIMING   = 4   /* gerade aktiviert: Engine laeuft mit dem
+                              * aktuellen Eingang, Ausgang bleibt stumm, bis
+                              * die Latenz (pl_latency_samples) durchgelaufen
+                              * ist. Danach -> ACTIVE. */
 } PL_VoiceState;
 
 /** Eine Stimme. */
@@ -74,7 +84,18 @@ typedef struct {
     float  factor;                          /* aktuell angewandter Ziel-Faktor */
     float  pendingFactor;                   /* Faktor fuer pendingNote */
     int    state;                           /* PL_VoiceState */
+    int    primeRemaining;                  /* Priming-Restsamples (0 = kein
+                                             * Priming; >0 = Ausgang stumm) */
+    int    ranSinceReset;                   /* 1, sobald die Engine seit dem
+                                             * letzten Reset einmal lief ->
+                                             * eine spaetere Reaktivierung
+                                             * braucht Priming. Eine frische
+                                             * (nie gelaufene) Stimme startet
+                                             * direkt ACTIVE (kein Priming). */
     float  gain;                            /* aktueller Mix-Gain 0..1 */
+    float  gainInc;                         /* aktuell benutzte Gain-Rampe
+                                             * (Kaltstart 85 ms bzw. kurzer
+                                             * Anticlick-Fade nach Priming) */
     float  attackInc;                       /* Gain-Inkrement pro Sample */
     float  releaseInc;                      /* Gain-Dekrement pro Sample */
     unsigned long long startOrder;          /* fuer Oldest-Steal */
@@ -156,6 +177,15 @@ float pl_voice_pool_gain_sum(const PL_VoicePool* pool);
 
 /* Anzahl aktiver Stimmen (Zustand != IDLE) fuer UI/Diagnose. */
 int pl_voice_pool_active_count(const PL_VoicePool* pool);
+
+/* 1, wenn die Stimme im aktuellen Zustand verarbeitet werden muss
+ * (jede Nicht-IDLE-Stimme inkl. PRIMING). Reine IDLE-Stimmen ohne Note
+ * liefern 0 -> sie werden im Audio-Pfad vollstaendig uebersprungen (kein
+ * Tick, kein Gain, keine Pan-Aktualisierung, kein FFT-Frame). */
+int pl_voice_pool_voice_needs_process(const PL_VoicePool* pool, int voice);
+
+/* Restliche Priming-Samples einer Stimme (0 = kein Priming aktiv). */
+int pl_voice_pool_voice_prime_remaining(const PL_VoicePool* pool, int voice);
 
 #ifdef __cplusplus
 }

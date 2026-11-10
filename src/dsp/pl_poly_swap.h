@@ -130,6 +130,10 @@ int   pl_poly_swap_voice_note(const PL_PolySwap* s, int v);
 int   pl_poly_swap_voice_state(const PL_PolySwap* s, int v);
 float pl_poly_swap_last_wet_rms(const PL_PolySwap* s);
 
+/* Stimmen-Laufzaehler der AKTIVEN Engine (allokationsfrei, atomar). */
+void  pl_poly_swap_get_counters(const PL_PolySwap* s,
+                                PL_PolyVoiceCounters* out);
+
 #ifdef __cplusplus
 }
 #endif

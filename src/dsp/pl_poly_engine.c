@@ -25,13 +25,17 @@
 # include <stdatomic.h>
 # define PL_ATOMIC_INT            _Atomic int
 # define PL_ATOMIC_FLOAT          _Atomic float
+# define PL_ATOMIC_ULL            _Atomic unsigned long long
 # define PL_ATOMIC_LOAD_RLX(p)    atomic_load_explicit((p), memory_order_relaxed)
 # define PL_ATOMIC_STORE_RLX(p, v) atomic_store_explicit((p), (v), memory_order_relaxed)
+# define PL_ATOMIC_ADD_RLX(p, v)  atomic_fetch_add_explicit((p), (v), memory_order_relaxed)
 #else
 # define PL_ATOMIC_INT            int
 # define PL_ATOMIC_FLOAT          float
+# define PL_ATOMIC_ULL            unsigned long long
 # define PL_ATOMIC_LOAD_RLX(p)    (*(p))
 # define PL_ATOMIC_STORE_RLX(p, v) (*(p) = (v))
+# define PL_ATOMIC_ADD_RLX(p, v)  ((*(p)) += (v))
 #endif
 
 /* Limiter-Schwelle -0.3 dBFS (linear). */
@@ -54,6 +58,13 @@ static float pl_poly_sanitize(float v)
 /* Oktav-/Ausreisser-Schutz der Detection (identisch zum FactorResolver). */
 #define PL_POLY_OCTAVE_JUMP_SEMIS   ( 11.0f )
 #define PL_POLY_JUMP_CONFIRM_FRAMES ( 3 )
+
+/* Nach so vielen aufeinanderfolgenden "unvoiced"-Frames gilt eine echte Pause:
+ * die gemerkte Tonhoehe (heldDetF0) verfaellt, damit der naechste Attack NICHT
+ * gegen eine veraltete Vor-Pausen-Tonhoehe geprueft wird (sonst blieb bei einem
+ * Oktavsprung der alte Pitch-Faktor fuer ~3 Frames stehen = hoerbarer Bug).
+ * Innerhalb von laufendem Gesang (kein unvoiced) bleibt der Schutz aktiv. */
+#define PL_POLY_UNVOICED_RESET_FRAMES ( 4 )
 
 struct PL_PolyEngine {
     PL_VoicePool* pool;
@@ -83,6 +94,7 @@ struct PL_PolyEngine {
     float  heldDetF0;          /* zuletzt akzeptierte plausible f0 */
     int    heldDetValid;
     int    detOctPend;         /* Bestaetigungszaehler Oktavsprung */
+    int    unvoicedRun;        /* aufeinanderfolgende unvoiced-Frames (Pause) */
     int    attackSnap;         /* 1 = naechster Block: Faktor sofort setzen */
     float  glideMs;
     PL_ATOMIC_FLOAT pitchOffsetSemis; /* globaler Halbton-Offset (alle Noten) */
@@ -101,6 +113,12 @@ struct PL_PolyEngine {
 
     /* Diagnose */
     float  lastWetRms;
+
+    /* Allokationsfreie Stimmen-Laufzaehler (WP: Idle-Skip/Priming), atomar. */
+    PL_ATOMIC_ULL ctrProcessed;
+    PL_ATOMIC_ULL ctrSkipped;
+    PL_ATOMIC_ULL ctrPrimeBlocks;
+    PL_ATOMIC_ULL ctrFrames;
 };
 
 /* ------------------------------------------------------------------------- */
@@ -286,9 +304,14 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->heldDetF0 = 0.0f;
     eng->heldDetValid = 0;
     eng->detOctPend = 0;
+    eng->unvoicedRun = 0;
     eng->attackSnap = 0;
     eng->glideMs = 80.0f;
     PL_ATOMIC_STORE_RLX(&eng->pitchOffsetSemis, 0.0f);
+    PL_ATOMIC_STORE_RLX(&eng->ctrProcessed, 0ull);
+    PL_ATOMIC_STORE_RLX(&eng->ctrSkipped, 0ull);
+    PL_ATOMIC_STORE_RLX(&eng->ctrPrimeBlocks, 0ull);
+    PL_ATOMIC_STORE_RLX(&eng->ctrFrames, 0ull);
     eng->agcGain = 1.0f;
     /* Default wie bisher: 100 % Wet. PL_Mix startet intern bei 0 %; der
      * Engine-Default setzt das Ziel (Snap erfolgt beim ersten reset). */
@@ -431,13 +454,24 @@ void pl_poly_engine_set_detected_f0(PL_PolyEngine* eng, float f0, int voiced)
     if (eng == NULL)
         return;
 
-    /* Unvoiced / ungueltig: letzten Zustand halten (kein Clamp-Faktor). */
+    /* Unvoiced / ungueltig: letzten Zustand halten (kein Clamp-Faktor).
+     * Nach einer echten Pause (genug unvoiced-Frames) verfaellt die gemerkte
+     * Tonhoehe, damit der naechste Attack nicht gegen eine veraltete
+     * Vor-Pausen-Tonhoehe geprueft wird (Fix: Attack-Bug bei Oktavsprung). */
     if (!voiced || !isfinite(f0) || f0 <= 0.0f) {
+        eng->unvoicedRun++;
+        if (eng->unvoicedRun >= PL_POLY_UNVOICED_RESET_FRAMES) {
+            eng->heldDetValid = 0;
+            eng->heldDetF0 = 0.0f;
+        }
         eng->detVoiced = 0;
         eng->detF0 = 0.0f;
         eng->detOctPend = 0;
         return;
     }
+
+    /* Voiced: laufende Pause ist beendet. */
+    eng->unvoicedRun = 0;
 
     /* Oktav-/Ausreisser-Schutz: Sprung > ~1 Oktave erst nach mehreren
      * Frames uebernehmen. Ein einzelner Falsch-Frame aendert den Faktor so
@@ -572,6 +606,27 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
     nV = pl_voice_pool_get_max_voices(eng->pool);
     if (nV > PL_MAX_VOICES) nV = PL_MAX_VOICES;
 
+    /* Zaehler pro Block (allokationsfrei, atomar): genau nV Entscheidungen
+     * "verarbeitet" vs. "uebersprungen (reine IDLE-Stimme ohne Note)". Bei
+     * Stille ohne Noten ergibt das voicesProcessed == 0 und
+     * voicesSkippedIdle == nV pro Block. voicePrimeBlocks zaehlt Bloecke, in
+     * denen mindestens eine Stimme primte. */
+    {
+        int primeAny = 0;
+        for (v = 0; v < nV; v++) {
+            PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
+            if (pl_voice_pool_voice_needs_process(eng->pool, v)) {
+                PL_ATOMIC_ADD_RLX(&eng->ctrProcessed, 1ull);
+                if (vo != NULL && vo->state == PL_VOICE_PRIMING)
+                    primeAny = 1;
+            } else {
+                PL_ATOMIC_ADD_RLX(&eng->ctrSkipped, 1ull);
+            }
+        }
+        if (primeAny)
+            PL_ATOMIC_ADD_RLX(&eng->ctrPrimeBlocks, 1ull);
+    }
+
     /* Faktoren der klingenden Noten nachziehen (Tracking). Ohne gueltige
      * Detection wird der Faktor GEHALTEN (kein Neuberechnen aus A4/Clamp).
      * Im Fixed-Modus (detektionsunabhaengig) immer aktualisieren. */
@@ -582,7 +637,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
             if (vo == NULL)
                 continue;
-            if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING) {
+            if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING
+                || vo->state == PL_VOICE_PRIMING) {
                 if (eng->attackSnap) {
                     /* Attack (unvoiced -> voiced): Faktor SOFORT setzen (Snap),
                        damit die Glide nicht von unten hochfaehrt. */
@@ -648,6 +704,10 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
         for (v = 0; v < nV; v++) {
             PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
             if (vo == NULL)
+                continue;
+            /* Reine IDLE-Stimmen werden vollstaendig uebersprungen: kein
+               Allpass-Update, kein Gain, keine Pan-Aktualisierung. */
+            if (!pl_voice_pool_voice_needs_process(eng->pool, v))
                 continue;
             for (ch = 0; ch < nCh; ch++)
                 wet[ch] += pl_voice_pool_voice_sample(eng->pool, v, ch,
@@ -726,6 +786,11 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
                 if (vo == NULL || vo->engine == NULL)
                     continue;
+                /* Reine IDLE-Stimmen rechnen KEINEN FFT-Frame (Hauptlast-
+                   Reduktion). Primende Stimmen rechnen weiter (sie primen
+                   sich ueber ein Frame pro Hop selbst vor). */
+                if (!pl_voice_pool_voice_needs_process(eng->pool, v))
+                    continue;
 
                 sparta_pitchShift_apply(vo->engine, vo->factor,
                                         PL_POLY_FRAME_SIZE,
@@ -733,6 +798,10 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                         (float*)eng->voiceFrame);
 
                 memcpy(vo->outFIFO, eng->voiceFrame, sizeof(vo->outFIFO));
+                /* Engine lief seit dem letzten Reset -> Spaetere Reaktivierung
+                 * dieser Stimme braucht Priming (veraltete Puffer). */
+                vo->ranSinceReset = 1;
+                PL_ATOMIC_ADD_RLX(&eng->ctrFrames, 1ull);
             }
         }
     }
@@ -793,4 +862,18 @@ float pl_poly_engine_voice_smoothed_factor(const PL_PolyEngine* eng, int v)
 float pl_poly_engine_last_wet_rms(const PL_PolyEngine* eng)
 {
     return (eng != NULL) ? sqrtf(eng->lastWetRms + 1e-12f) : 0.0f;
+}
+
+void pl_poly_engine_get_counters(const PL_PolyEngine* eng,
+                                 PL_PolyVoiceCounters* out)
+{
+    if (out == NULL)
+        return;
+    memset(out, 0, sizeof(*out));
+    if (eng == NULL)
+        return;
+    out->voicesProcessed   = PL_ATOMIC_LOAD_RLX(&eng->ctrProcessed);
+    out->voicesSkippedIdle = PL_ATOMIC_LOAD_RLX(&eng->ctrSkipped);
+    out->voicePrimeBlocks  = PL_ATOMIC_LOAD_RLX(&eng->ctrPrimeBlocks);
+    out->voiceFrames       = PL_ATOMIC_LOAD_RLX(&eng->ctrFrames);
 }

@@ -291,6 +291,27 @@ int pl_instance_pending_mode(const PL_Instance* inst);
 /* Diagnose: kumulative Anwendungszaehler je Kategorie (WP-33). */
 void pl_instance_request_stats(const PL_Instance* inst, PL_RequestStats* out);
 
+/* Diagnose: Laufzaehler des Analyseblocks (allokationsfrei, atomar, aus jedem
+ * Thread lesbar). Der Analyseblock setzt den Router-Plan durch:
+ *   det2Runs : Bloecke, in denen der zweite Detektor (input_2) tatsaechlich
+ *              lief  -> nur wenn blockPlan.det2_used (REFERENCE).
+ *   reftRuns : Bloecke mit ausgefuehrtem Reference-Tracking
+ *              -> nur wenn blockPlan.reft_used (REFERENCE).
+ * In FREE/MIDI_MONO/MIDI_POLY bleiben beide 0 (kein ungenutzter Analysepfad). */
+typedef struct {
+    unsigned long long det2Runs;
+    unsigned long long reftRuns;
+    /* Poly-Stimmen-Laufzaehler (Idle-Skip/Priming, WP: Stille-Optimierung).
+     * Nur im MIDI_POLY-Pfad sinnvoll; in anderen Modi 0. */
+    unsigned long long voicesProcessed;
+    unsigned long long voicesSkippedIdle;
+    unsigned long long voicePrimeBlocks;
+    unsigned long long voiceFrames;
+} PL_InstanceAnalysisStats;
+
+void pl_instance_analysis_stats(const PL_Instance* inst,
+                                PL_InstanceAnalysisStats* out);
+
 /* Diagnose: 1, wenn der Codec eine Re-Init angefordert hat. Muss waehrend und
  * nach process() 0 sein - der Audio-Thread fordert nie einen Umbau an. */
 int  pl_instance_codec_needs_init(const PL_Instance* inst);
