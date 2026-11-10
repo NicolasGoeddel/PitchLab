@@ -132,10 +132,19 @@ extern "C" {
 #define SPARTA_PITCH_SHIFT_PHASE_LOCK_HOLD_REL ( 0.5f )
 
 /**
- * Default-Betriebsart: VOLL (1), also das bisherige Produktivverhalten.
+ * Default-Betriebsart: AUS (0).
+ *
+ * Bewusst AUS, solange die Variantenwahl (Voll, Schmal, Traege, Gebiet,
+ * Gradient) nicht entschieden ist:
+ *  - Bei AUS rechnet die Engine bit-identisch zum Pfad ohne Kopplung, alle
+ *    Referenzdateien und Testerwartungen bleiben damit unveraendert gueltig.
+ *  - Der A/B-Null-Test gegen die unveraenderte SPARTA-Vendorkopie behaelt
+ *    seine Aufgabe als Netz fuer FFT/Bin-Mapping/COLA.
+ *  - Die Varianten sind eine reine Versuchsreihe (ROADMAP WP-45/WP-47) und
+ *    werden im Experimentierschalter der Oberflaeche gewaehlt.
  */
 #define SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT \
-    ( SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL )
+    ( SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF )
 
 /**
  * Creates an instance of the pitch shifter
