@@ -38,6 +38,7 @@ private:
     juce::Label pitchLabel, fftLabel, osampLabel;
     juce::Label maxVoicesLabel, voiceMixLabel, dryWetLabel, spreadLabel;
     juce::Label phaseLockLabel;
+    juce::Label formantLabel;
     juce::Label midiToggleLabel, bendLabel, sourceLabel, referenceLabel;
     juce::Label fixedNoteLabel, glideLabel;
     juce::Label velocityFloorLabel, velocityCeilingLabel;
@@ -67,6 +68,12 @@ private:
        kein Preset-/State-Einfluss, keine Automatisierung, keine Parameter-ID.
        Wird nach der Entscheidung wieder entfernt. */
     juce::ComboBox phaseLockBox;
+
+    /* WP-60 (experimentell): Betriebsart der Formant-Stufe
+       (aus / bewahren / entfernen). Ebenfalls OHNE Parameter-Attachment:
+       kein Preset-/State-Einfluss, keine Automatisierung, kein
+       Deskriptor-Eintrag. Der echte Parameter `formantMode` folgt mit WP-61. */
+    juce::ComboBox formantBox;
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ComboAttachment  = juce::AudioProcessorValueTreeState::ComboBoxAttachment;

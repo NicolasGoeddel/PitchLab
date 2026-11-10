@@ -112,6 +112,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 
 #include "sparta_pitch_shift.h"
 #include "pl_fft.h"
@@ -210,8 +211,36 @@ static void fo_build(float* dst, long n, const FO_Sig* cfg)
 /*                     Engine- und Render-Helfer                      */
 /* ------------------------------------------------------------------ */
 
+/* Betriebsarten der Formant-Stufe (WP-60) mit Beschriftung. */
+typedef struct {
+    int         mode;
+    const char* label;
+} FO_Mode;
+
+static const FO_Mode g_modes[3] = {
+    { SPARTA_PITCH_SHIFT_FORMANT_IGNORE,   "ignore  " },
+    { SPARTA_PITCH_SHIFT_FORMANT_PRESERVE, "preserve" },
+    { SPARTA_PITCH_SHIFT_FORMANT_REMOVE,   "remove  " }
+};
+
 /* Engine wie im Produktivpfad-Default: Phase Lock AUS (reiner Vocoder). */
-static void* make_engine(void)
+static void* make_engine_mode(int formantMode)
+{
+    void* h = NULL;
+
+    sparta_pitchShift_create(&h, 1, PL_FFT, PL_OSAMP, (float)PL_SR);
+    if (h == NULL)
+        return NULL;
+    sparta_pitchShift_setSmoothingTimeSec(h, SPARTA_PITCH_SHIFT_DEFAULT_TAU_SEC);
+    sparta_pitchShift_setBinAxisInterpolation(h, 1);
+    sparta_pitchShift_setFormantMode(h, formantMode);
+    sparta_pitchShift_resetFactor(h, 1.0f);
+    return h;
+}
+
+/* Referenz-Engine OHNE jeden Formant-Setter (so wie vor WP-60). Dient dem
+ * Nachweis, dass der Ignore-Pfad bit-identisch zum Altpfad ist. */
+static void* make_engine_legacy(void)
 {
     void* h = NULL;
 
@@ -473,9 +502,14 @@ static void fo_measure(const float* x, long n, const FO_Sig* cfg,
         m->valid = 0;
         return;
     }
-    limit = 2.2 * cfg->f2 * factor;          /* bis knapp ueber den zweiten Berg */
-    if (limit > cfg->fmax * factor)
-        limit = cfg->fmax * factor;
+    /* Das Messfenster darf NICHT vom erwarteten Ergebnis abhaengen: bei
+     * `ignore` wandert die Huellkurve mit dem Faktor mit, bei `preserve`
+     * bleibt sie an der Originalfrequenz stehen. Beide Lagen muessen im
+     * Fenster liegen, sonst wuerde der Test die preserve-Lage abschneiden und
+     * den Fehler kuenstlich gross machen. */
+    limit = 2.2 * cfg->f2 * ((factor > 1.0) ? factor : 1.0);
+    if (limit > cfg->fmax * ((factor > 1.0) ? factor : 1.0))
+        limit = cfg->fmax * ((factor > 1.0) ? factor : 1.0);
     if (limit > 0.45 * (double)PL_SR)
         limit = 0.45 * (double)PL_SR;
     nHarm = (int)floor(limit / f0out);
@@ -593,8 +627,34 @@ static double fo_cents(double got, double ref)
     return (got > 1.0 && ref > 1.0) ? (1200.0 * log2(got / ref)) : 0.0;
 }
 
-static void fo_run_case(const char* tag, const FO_Sig* cfg)
+/* ---- Akkumulatoren fuer die modusuebergreifenden Pruefungen (WP-60) ---- */
+
+typedef struct {
+    double sumAbsM2[7];   /* Summe |M2| ueber beide Berge je Faktor */
+    int    cntAbsM2[7];   /* Anzahl gueltiger Beitraege je Faktor */
+    double sumGapDb;      /* Summe |Berg1-dB - Berg2-dB| ueber alle Messungen */
+    int    cntGap;
+} FO_Agg;
+
+static FO_Agg g_agg[3];          /* je Betriebsart */
+static double g_audioSec[3];     /* summierte Audiozeit der 7 Faktor-Laeufe */
+static double g_renderSec[3];    /* summierte Renderzeit derselben Laeufe */
+static double g_dryGapSum;       /* Trockenabstand der Berge (Referenz) */
+static int    g_dryGapCnt;
+static int    g_bitIdentDone;    /* P1 nur einmal ausfuehren */
+
+static double fo_now(void)
 {
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + 1.0e-9 * (double)ts.tv_nsec;
+}
+
+static void fo_run_case(const char* tag, const FO_Sig* cfg, int mi)
+{
+    const int   mode = g_modes[mi].mode;
+    const char* modeName = g_modes[mi].label;
     const long n = (long)(FO_DUR_SEC * (double)PL_SR);
     float* in = NULL;
     float* out = NULL;
@@ -609,6 +669,7 @@ static void fo_run_case(const char* tag, const FO_Sig* cfg)
     printf("     Grundton %.2f Hz, Formanten %.0f / %.0f Hz (Breite %.0f Hz), "
            "Teiltonen bis %.0f Hz\n",
            cfg->f0, cfg->f1, cfg->f2, cfg->width, cfg->fmax);
+    printf("     Formant-Betriebsart: %s\n", modeName);
     printf("==============================================================\n");
 
     in   = (float*)malloc((size_t)n * sizeof(float));
@@ -623,10 +684,15 @@ static void fo_run_case(const char* tag, const FO_Sig* cfg)
         return;
     }
 
+    memset(&at_unit, 0, sizeof(at_unit));
     fo_build(in, n, cfg);
     fo_measure(in, n, cfg, 1.0, &dry);
     ref1 = dry.f1Hz;
     ref2 = dry.f2Hz;
+    if (dry.valid) {
+        g_dryGapSum += fabs(dry.f1Db - dry.f2Db);
+        g_dryGapCnt++;
+    }
 
     printf("  trocken (Soll-Lage der Huellkurve):\n");
     printf("    M1 Berg1 %7.1f Hz (%+5.1f dB)   Berg2 %7.1f Hz (%+5.1f dB)"
@@ -636,15 +702,16 @@ static void fo_run_case(const char* tag, const FO_Sig* cfg)
            "   M5 Schaerfe %5.2f dB\n",
            dry.centroidHz, dry.highPct, dry.levelDb, dry.sharpDb);
 
-    printf("\n    %-7s %4s %8s %7s %8s %7s %8s %8s %7s %7s %8s %7s\n",
+    printf("\n    %-7s %4s %8s %7s %8s %7s %8s %8s %7s %7s %8s %7s %7s\n",
            "Faktor", "HT", "M1a-Hz", "M1a-dB", "M1b-Hz", "M1b-dB",
-           "M2a-ct", "M2b-ct", "M3-Hz", "M4-%", "M4-dBFS", "M5-dB");
+           "M2a-ct", "M2b-ct", "M3-Hz", "M4-%", "M4-dBFS", "M5-dB", "ms/blk");
 
     pl_rt_guard_reset();
 
     for (j = 0; j < 7; j++) {
         const double f = pow(2.0, (double)g_semi[j] / 12.0);
-        void* h = make_engine();
+        void* h = make_engine_mode(mode);
+        double dt = 0.0;
 
         if (h == NULL) {
             printf("  Fehler: Engine-Allokation fehlgeschlagen\n");
@@ -654,18 +721,41 @@ static void fo_run_case(const char* tag, const FO_Sig* cfg)
         sparta_pitchShift_resetFactor(h, (float)f);
         /* RT-Nachweis: nur der Sample-Pfad liegt in der geschuetzten Region. */
         pl_rt_guard_enter("formant render");
-        fo_render(h, out, n, in, (float)f);
+        {
+            const double t0 = fo_now();
+
+            fo_render(h, out, n, in, (float)f);
+            dt = fo_now() - t0;
+        }
         pl_rt_guard_exit();
         sparta_pitchShift_destroy(&h);
+
+        g_renderSec[mi] += dt;
+        g_audioSec[mi]  += (double)n / (double)PL_SR;
 
         fo_measure(out, n, cfg, f, &wet);
 
         printf("    %-7.4f %+4d %8.1f %+7.1f %8.1f %+7.1f %+8.1f %+8.1f"
-               " %7.0f %7.3f %+8.2f %7.2f\n",
+               " %7.0f %7.3f %+8.2f %7.2f %7.3f\n",
                f, g_semi[j],
                wet.f1Hz, wet.f1Db, wet.f2Hz, wet.f2Db,
                fo_cents(wet.f1Hz, ref1), fo_cents(wet.f2Hz, ref2),
-               wet.centroidHz, wet.highPct, wet.levelDb, wet.sharpDb);
+               wet.centroidHz, wet.highPct, wet.levelDb, wet.sharpDb,
+               1000.0 * dt / ((double)n / (double)PL_FRAME));
+
+        /* Aggregat: nur gueltige Bergpaare zaehlen. Eine ungueltige Messung
+         * ist bei preserve ein Fehlschlag und bei remove ein erwartetes
+         * Ergebnis (die Berge sind ja weg) - sie darf das Mittel nicht
+         * kuenstlich auf 0 Cent druecken. */
+        if (wet.valid && wet.f1Hz > 1.0 && wet.f2Hz > 1.0) {
+            const double ca = fo_cents(wet.f1Hz, ref1);
+            const double cb = fo_cents(wet.f2Hz, ref2);
+
+            g_agg[mi].sumAbsM2[j] += fabs(ca) + fabs(cb);
+            g_agg[mi].cntAbsM2[j] += 2;
+            g_agg[mi].sumGapDb += fabs(wet.f1Db - wet.f2Db);
+            g_agg[mi].cntGap++;
+        }
 
         if (g_semi[j] == 0) {
             at_unit = wet;
@@ -673,48 +763,101 @@ static void fo_run_case(const char* tag, const FO_Sig* cfg)
         }
     }
 
-    /* --- H1: Faktor 1,0 laesst die Berglagen unveraendert --- */
-    if (haveUnit && ref1 > 1.0 && ref2 > 1.0) {
+    /* --- H1: Faktor 1,0 laesst die Berglagen unveraendert ---
+     * Gilt nur fuer ignore (Huellkurve wandert mit, bei Faktor 1 also
+     * unveraendert) und preserve (Huellkurve wird wiederhergestellt). Bei
+     * remove ist die Huellkurve absichtlich entfernt - dort gibt es keine
+     * "Soll-Lage" mehr, die Pruefung waere sinnlos. */
+    if (mode != SPARTA_PITCH_SHIFT_FORMANT_REMOVE
+        && haveUnit && ref1 > 1.0 && ref2 > 1.0) {
         const double d1 = fabs(at_unit.f1Hz / ref1 - 1.0) * 100.0;
         const double d2 = fabs(at_unit.f2Hz / ref2 - 1.0) * 100.0;
 
         snprintf(detail, sizeof(detail),
-                 "Berg1 %.1f Hz vs. %.1f Hz (%+.2f %%), Berg2 %.1f Hz vs. "
+                 "[%s] Berg1 %.1f Hz vs. %.1f Hz (%+.2f %%), Berg2 %.1f Hz vs. "
                  "%.1f Hz (%+.2f %%), Toleranz %.1f %%",
-                 at_unit.f1Hz, ref1, (at_unit.f1Hz / ref1 - 1.0) * 100.0,
+                 modeName, at_unit.f1Hz, ref1,
+                 (at_unit.f1Hz / ref1 - 1.0) * 100.0,
                  at_unit.f2Hz, ref2, (at_unit.f2Hz / ref2 - 1.0) * 100.0,
                  FO_TOL_PCT);
         report("M1-Faktor1.0", d1 < FO_TOL_PCT && d2 < FO_TOL_PCT, detail);
+    } else if (mode == SPARTA_PITCH_SHIFT_FORMANT_REMOVE) {
+        printf("  [INFO] M1-Faktor1.0 %s entfaellt fuer remove "
+               "(Huellkurve absichtlich entfernt)\n", modeName);
     } else {
         report("M1-Faktor1.0", 0,
                "kein Ausgangs-Bergpaar bei Faktor 1,0 messbar");
     }
 
+    /* --- P1 (einmal): ignore bit-identisch zum Pfad OHNE Formant-Setter --- */
+    if (mi == 0 && !g_bitIdentDone) {
+        const double f = pow(2.0, 3.0 / 12.0);
+        void* hi = make_engine_mode(SPARTA_PITCH_SHIFT_FORMANT_IGNORE);
+        void* hl = make_engine_legacy();
+        const int haveBoth = (hi != NULL && hl != NULL);
+        int same = 0;
+        long t, first = -1;
+        double maxd = 0.0;
+
+        g_bitIdentDone = 1;
+        if (haveBoth) {
+            sparta_pitchShift_resetFactor(hi, (float)f);
+            fo_render(hi, out2, n, in, (float)f);
+            sparta_pitchShift_resetFactor(hl, (float)f);
+            fo_render(hl, out, n, in, (float)f);
+            for (t = 0; t < n; t++) {
+                const double d = fabs((double)out[t] - (double)out2[t]);
+
+                if (d > 0.0) {
+                    if (first < 0)
+                        first = t;
+                    if (d > maxd)
+                        maxd = d;
+                }
+            }
+            same = (first < 0);
+            snprintf(detail, sizeof(detail),
+                     "Lauf mit setFormantMode(ignore) vs. Lauf ohne "
+                     "Formant-Setter (Faktor 2^(3/12)): erster Unterschied bei "
+                     "%ld, max |diff| %.3g", first, maxd);
+        } else {
+            snprintf(detail, sizeof(detail),
+                     "Engine-Allokation fehlgeschlagen");
+        }
+        if (hi != NULL)
+            sparta_pitchShift_destroy(&hi);
+        if (hl != NULL)
+            sparta_pitchShift_destroy(&hl);
+        report("P1 ignore bit-identisch", same, detail);
+    }
+
     /* --- H2: Determinismus (zwei frische Engines, gleicher Faktor) --- */
     {
         const double f = pow(2.0, 3.0 / 12.0);
-        void* h = make_engine();
+        void* h = make_engine_mode(mode);
 
         if (h != NULL) {
             sparta_pitchShift_resetFactor(h, (float)f);
             fo_render(h, out, n, in, (float)f);
             sparta_pitchShift_destroy(&h);
         }
-        h = make_engine();
+        h = make_engine_mode(mode);
         if (h != NULL) {
             sparta_pitchShift_resetFactor(h, (float)f);
             fo_render(h, out2, n, in, (float)f);
             sparta_pitchShift_destroy(&h);
         }
+        snprintf(detail, sizeof(detail),
+                 "[%s] zwei Laeufe bei Faktor 2^(3/12) byte-gleich", modeName);
         report("Determinismus",
-               memcmp(out, out2, (size_t)n * sizeof(float)) == 0,
-               "zwei Laeufe bei Faktor 2^(3/12) byte-gleich");
+               memcmp(out, out2, (size_t)n * sizeof(float)) == 0, detail);
     }
 
     /* --- H3: RT-Guard ueber alle sieben Laeufe dieses Falls --- */
     if (pl_rt_guard_mechanism_available()) {
         snprintf(detail, sizeof(detail),
-                 "%d Allokationen/Locks im Engine-Pfad (%s)",
+                 "[%s] %d Allokationen/Locks im Engine-Pfad (%s)",
+                 modeName,
                  pl_rt_guard_violation_count(),
                  pl_rt_guard_mechanism_name());
         report("RT-Guard", pl_rt_guard_violation_count() == 0, detail);
@@ -728,6 +871,111 @@ static void fo_run_case(const char* tag, const FO_Sig* cfg)
     free(out2);
 }
 
+/* ------------------------------------------------------------------ */
+/*                   Auswertung ueber alle Faelle/Modi                */
+/* ------------------------------------------------------------------ */
+
+static void fo_print_aggregates(void)
+{
+    int mi, j;
+
+    printf("\n==============================================================\n");
+    printf("AGGREGAT ueber alle drei Faelle: |M2| in Cent, Mittel ueber "
+           "beide Berge\n");
+    printf("  %-6s", "HT");
+    for (mi = 0; mi < 3; mi++)
+        printf(" %10s", g_modes[mi].label);
+    printf("\n");
+    for (j = 0; j < 7; j++) {
+        printf("  %+6d", g_semi[j]);
+        for (mi = 0; mi < 3; mi++) {
+            const FO_Agg* a = &g_agg[mi];
+
+            if (a->cntAbsM2[j] > 0)
+                printf(" %10.1f", a->sumAbsM2[j] / (double)a->cntAbsM2[j]);
+            else
+                printf(" %10s", "n.m.");
+        }
+        printf("\n");
+    }
+
+    printf("\nMittlerer Hoehenabstand der beiden Berge |dB1-dB2| "
+           "(gross = zwei getrennte Berge,\nklein = flache Huelle):\n");
+    for (mi = 0; mi < 3; mi++) {
+        const FO_Agg* a = &g_agg[mi];
+
+        printf("  %-9s %6.2f dB (%d Messungen)\n", g_modes[mi].label,
+               a->cntGap > 0 ? a->sumGapDb / (double)a->cntGap : -1.0,
+               a->cntGap);
+    }
+    if (g_dryGapCnt > 0)
+        printf("  %-9s %6.2f dB (%d Faelle, Referenz)\n", "trocken",
+               g_dryGapSum / (double)g_dryGapCnt, g_dryGapCnt);
+
+    printf("\nRechenzeit je Modus (Renderzeit / Echtzeit der 7 Faktor-Laeufe):\n");
+    for (mi = 0; mi < 3; mi++) {
+        printf("  %-9s Audio %6.2f s, Render %6.2f s, Faktor %5.3f\n",
+               g_modes[mi].label, g_audioSec[mi], g_renderSec[mi],
+               g_audioSec[mi] > 0.0 ? g_renderSec[mi] / g_audioSec[mi] : 0.0);
+    }
+}
+
+/* P2: Die Messlatte aus WP-60 Schritt 1. Grenzen in Cent je Halbton. */
+static void fo_check_preserve(void)
+{
+    /* Index entspricht g_semi[]: -12, -7, -3, 0, +3, +7, +12 */
+    static const double limit[7] = { 100.0, 150.0, 100.0, 100.0,
+                                     100.0, 150.0, 100.0 };
+    int j;
+
+    for (j = 0; j < 7; j++) {
+        const FO_Agg* a = &g_agg[1];      /* PRESERVE */
+        char detail[256];
+        double mean;
+
+        if (a->cntAbsM2[j] == 0) {
+            report("P2 preserve", 0, "keine gueltige Bergmessung");
+            continue;
+        }
+        mean = a->sumAbsM2[j] / (double)a->cntAbsM2[j];
+        snprintf(detail, sizeof(detail),
+                 "|M2| bei %+d HT: %6.1f ct (Grenze %3.0f ct, %d Messungen)",
+                 g_semi[j], mean, limit[j], a->cntAbsM2[j]);
+        report("P2 preserve", mean < limit[j], detail);
+    }
+}
+
+/* P3: Bei remove muessen die Formantberge nachweisbar verschwinden. Mass:
+ * der mittlere Hoehenabstand der beiden gemessenen Maxima ist deutlich
+ * kleiner als im Trockensignal - die Huelle ist flach statt zweibergig. */
+static void fo_check_remove(void)
+{
+    const FO_Agg* a = &g_agg[2];          /* REMOVE */
+    char detail[256];
+    double gap, dry;
+
+    if (a->cntGap == 0) {
+        report("P3 remove", 0, "keine gueltige Bergmessung");
+        return;
+    }
+    if (g_dryGapCnt == 0) {
+        report("P3 remove", 0, "kein Trocken-Referenzwert");
+        return;
+    }
+    gap = a->sumGapDb / (double)a->cntGap;
+    dry = g_dryGapSum / (double)g_dryGapCnt;
+
+    /* Die Huellkurve ist bei remove flach: der Hoehenunterschied zwischen den
+     * beiden verbliebenen Maxima ist hoechstens noch 60 % des Trockenwerts
+     * (deutliche Reduktion; ein flaches Spektrum hat immer irgendwo zwei
+     * zufaellige Maxima, ein vollstaendiges Verschwinden ist nicht messbar). */
+    snprintf(detail, sizeof(detail),
+             "Bergabstand remove %5.2f dB vs. trocken %5.2f dB "
+             "(Grenze: remove < 60 %% des Trockenwerts)",
+             gap, dry);
+    report("P3 remove", gap < 0.6 * dry, detail);
+}
+
 int main(void)
 {
     static const FO_Sig c1 = { "Vokal C3, Formanten 700 / 1200 Hz",
@@ -736,8 +984,9 @@ int main(void)
                                110.00, 700.0, 1200.0, 150.0, 5000.0, 0.30 };
     static const FO_Sig c3 = { "Vokal C3 dunkel, Formanten 400 / 2000 Hz",
                                130.81, 400.0, 2000.0, 150.0, 5000.0, 0.30 };
+    int mi;
 
-    printf("PitchLab WP-60 Schritt 1 - Formant-Messbasis (Ist-Zustand)\n");
+    printf("PitchLab WP-60 Schritt 2+3 - Formant-Stufe (ignore/preserve/remove)\n");
     printf("Engine direkt (sparta_pitch_shift), Phase Lock AUS, SR=%d, "
            "FFT=%d, osamp=%d, frame=%d, tau=%.3f s\n",
            PL_SR, PL_FFT, PL_OSAMP, PL_FRAME,
@@ -750,9 +999,15 @@ int main(void)
            "M3 Schwerpunkt,\n   M4 Hoehenanteil >4 kHz + Pegel, "
            "M5 Teilton-Schaerfe\n");
 
-    fo_run_case("C1", &c1);
-    fo_run_case("C2", &c2);
-    fo_run_case("C3", &c3);
+    for (mi = 0; mi < 3; mi++) {
+        fo_run_case("C1", &c1, mi);
+        fo_run_case("C2", &c2, mi);
+        fo_run_case("C3", &c3, mi);
+    }
+
+    fo_print_aggregates();
+    fo_check_preserve();
+    fo_check_remove();
 
     printf("\nSUMMARY: %d Fehlschlag/Fehlschlaege "
            "(Messwerte siehe Tabellen oben)\n", g_fail);

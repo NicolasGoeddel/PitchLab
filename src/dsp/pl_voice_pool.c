@@ -43,6 +43,7 @@ struct PL_VoicePool {
     float  glideMs;
     float  spread;
     int    phaseLock;              /* WP-45-Modus 0=Aus..3=Traege, 4=Gebiet */
+    int    formantMode;            /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     float  panCoef;                /* 1-Pol-Koeffizient der Pan-Glaettung */
     float  primeFadeInc;           /* Gain-Rampe des Anticlick-Fades nach Priming */
     unsigned long long orderCounter;
@@ -118,6 +119,7 @@ PL_VoicePool* pl_voice_pool_create(void)
     pool->glideMs    = 80.0f;
     pool->spread     = 0.0f;
     pool->phaseLock  = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
+    pool->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
     pool->panCoef    = 0.0f;
     pool->orderCounter = 0;
 
@@ -196,6 +198,8 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
             sparta_pitchShift_setBinAxisInterpolation(vo->engine, 1);
             /* WP-45: gespiegelten Phase-Lock-Modus beim Aufbau uebernehmen. */
             sparta_pitchShift_setPhaseLockMode(vo->engine, pool->phaseLock);
+            /* WP-60: gespiegelte Formant-Betriebsart ebenfalls vererben. */
+            sparta_pitchShift_setFormantMode(vo->engine, pool->formantMode);
             sparta_pitchShift_resetFactor(vo->engine, 1.0f);
         }
 
@@ -294,6 +298,24 @@ void pl_voice_pool_set_phase_lock_mode(PL_VoicePool* pool, int mode)
         if (pool->voices[v].engine != NULL)
             sparta_pitchShift_setPhaseLockMode(pool->voices[v].engine,
                                                pool->phaseLock);
+    }
+}
+
+void pl_voice_pool_set_formant_mode(PL_VoicePool* pool, int mode)
+{
+    int v;
+
+    if (pool == NULL)
+        return;
+    if (mode < SPARTA_PITCH_SHIFT_FORMANT_IGNORE)
+        mode = SPARTA_PITCH_SHIFT_FORMANT_IGNORE;
+    if (mode > SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX)
+        mode = SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX;
+    pool->formantMode = mode;
+    for (v = 0; v < PL_MAX_VOICES; v++) {
+        if (pool->voices[v].engine != NULL)
+            sparta_pitchShift_setFormantMode(pool->voices[v].engine,
+                                             pool->formantMode);
     }
 }
 

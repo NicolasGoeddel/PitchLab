@@ -53,6 +53,7 @@ typedef enum {
     PL_RQ_MAX_VOICES,     /* a = Stimmenzahl 1..PL_MAX_VOICES                 */
     PL_RQ_MODE,           /* a = PL_PitchSource                               */
     PL_RQ_PHASE_LOCK,     /* a = 0/1: Identity Phase Locking (WP-45, exp.)    */
+    PL_RQ_FORMANT,        /* a = 0..2: Formant-Stufe (WP-60, exp.)            */
     PL_RQ_COUNT
 } PL_RequestCat;
 
@@ -496,6 +497,23 @@ static void apply_phase_lock(PL_Instance* s, int mode)
         pl_poly_swap_set_phase_lock_mode(s->polySwap, mode);
 }
 
+/* WP-60: Formant-Betriebsart auf BEIDE Synthespfade anwenden. Reines Flag
+ * (keine Allokation, kein Umbau); Codec und Poly-Swap halten je einen Spiegel,
+ * den spaeter gebaute Engines erben. Nur Control-Thread.
+ * `mode`: 0 = Ignore, 1 = Preserve, 2 = Remove. */
+static void apply_formant(PL_Instance* s, int mode)
+{
+    if (mode < SPARTA_PITCH_SHIFT_FORMANT_IGNORE)
+        mode = SPARTA_PITCH_SHIFT_FORMANT_IGNORE;
+    if (mode > SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX)
+        mode = SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX;
+
+    if (s->hPS != NULL)
+        pitch_shifter_setFormantMode(s->hPS, mode);
+    if (s->polySwap != NULL)
+        pl_poly_swap_set_formant_mode(s->polySwap, mode);
+}
+
 /* Wendet je Kategorie HOECHSTENS einen Wunsch an - und zwar den zuletzt
  * gesetzten ("letzter gewinnt"). Aufrufer: pl_instance_service(), prepare()
  * und resync(); alle laufen auf dem Control-Thread. Hier wird gebaut/umgebaut;
@@ -614,6 +632,25 @@ static int apply_requests(PL_Instance* s)
         }
     }
 
+    /* 6. FORMANT (WP-60, experimentell): kein Umbau, nur ein Modus auf Codec
+     *    UND Poly-Swap (gleiches Muster wie PHASE_LOCK). */
+    {
+        PL_RequestSlot* r = &s->req[PL_RQ_FORMANT];
+        const unsigned seq =
+            atomic_load_explicit(&r->wishSeq, memory_order_acquire);
+        if (seq != atomic_load_explicit(&r->appliedSeq, memory_order_relaxed)) {
+            const int mode = pl_clamp(
+                atomic_load_explicit(&r->a, memory_order_relaxed),
+                SPARTA_PITCH_SHIFT_FORMANT_IGNORE,
+                SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX);
+            apply_formant(s, mode);
+            atomic_store_explicit(&r->activeA, mode, memory_order_relaxed);
+            atomic_store_explicit(&r->appliedSeq, seq, memory_order_relaxed);
+            atomic_fetch_add_explicit(&r->applies, 1u, memory_order_relaxed);
+            applied++;
+        }
+    }
+
     return applied;
 }
 
@@ -708,6 +745,11 @@ PL_Instance* pl_instance_create(void)
                 SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT);
     atomic_init(&s->req[PL_RQ_PHASE_LOCK].activeA,
                 SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT);
+    /* WP-60: Formant-Schalter startet auf dem Engine-Default (Ignore). */
+    atomic_init(&s->req[PL_RQ_FORMANT].a,
+                SPARTA_PITCH_SHIFT_FORMANT_DEFAULT);
+    atomic_init(&s->req[PL_RQ_FORMANT].activeA,
+                SPARTA_PITCH_SHIFT_FORMANT_DEFAULT);
     atomic_init(&s->serviceRuns, 0u);
 
     for (i = 0; i < (int)PL_EVENT_COUNT; ++i)
@@ -900,6 +942,9 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
          * Poly), auch wenn der Wunsch unveraendert (Default AN) ist. */
         apply_phase_lock(s, atomic_load_explicit(&s->req[PL_RQ_PHASE_LOCK].a,
                                                  memory_order_relaxed));
+        /* WP-60: Formant-Betriebsart auf die frisch gebauten Engines. */
+        apply_formant(s, atomic_load_explicit(&s->req[PL_RQ_FORMANT].a,
+                                              memory_order_relaxed));
         pitch_shifter_refreshParams(s->hPS);
 
         /* Snap der Poly-Mischung: dryWet-Ziel und Gate sofort uebernehmen,
@@ -976,6 +1021,9 @@ void pl_instance_resync(PL_Instance* s, const PL_ParamBlock* values)
      * Resync trotzdem auf die Engines durchziehen. */
     apply_phase_lock(s, atomic_load_explicit(&s->req[PL_RQ_PHASE_LOCK].a,
                                              memory_order_relaxed));
+    /* WP-60: Formant-Betriebsart ebenfalls (nicht Teil des States). */
+    apply_formant(s, atomic_load_explicit(&s->req[PL_RQ_FORMANT].a,
+                                          memory_order_relaxed));
     pitch_shifter_refreshParams(s->hPS);
 }
 
@@ -1074,6 +1122,28 @@ int pl_instance_get_phase_lock(const PL_Instance* s)
                              memory_order_relaxed),
         SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF,
         SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX);
+}
+
+/* WP-60 (experimentell): nur ein atomarer Wunsch; Anwendung in service().
+ * Gilt fuer Codec und Poly-Swap (alle Modi). */
+void pl_instance_set_formant_mode(PL_Instance* s, int mode)
+{
+    if (s == NULL)
+        return;
+    mode = pl_clamp(mode, SPARTA_PITCH_SHIFT_FORMANT_IGNORE,
+                    SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX);
+    req_set(s, PL_RQ_FORMANT, mode, 0);
+}
+
+int pl_instance_get_formant_mode(const PL_Instance* s)
+{
+    if (s == NULL)
+        return SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
+    return pl_clamp(
+        atomic_load_explicit(&s->req[PL_RQ_FORMANT].a,
+                             memory_order_relaxed),
+        SPARTA_PITCH_SHIFT_FORMANT_IGNORE,
+        SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX);
 }
 
 void pl_instance_request_panic(PL_Instance* s)

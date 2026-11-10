@@ -188,6 +188,47 @@ extern "C" {
 #define SPARTA_PITCH_SHIFT_PHASE_LOCK_HOLD_REL ( 0.5f )
 
 /**
+ * Betriebsarten der Formant-Stufe (WP-60), 0..2.
+ *
+ *   IGNORE (0)   : Die Formant-Stufe wird nicht aufgerufen. Die
+ *                  Spektralhuellkurve wandert mit dem Faktor mit (bisheriges
+ *                  Verhalten, bit-identisch zum Pfad ohne Stufe). Default.
+ *   PRESERVE (1) : Huellkurve einmal je Hop aus dem Analyse-Betragsschaetzen,
+ *                  Betrag begradigen, verschieben, Huellkurve an der
+ *                  Quellfrequenz wieder anwenden. Die Formantlagen bleiben
+ *                  stehen (kein "Micky-Maus"/"Monster"-Effekt).
+ *   REMOVE (2)   : wie PRESERVE, aber ohne Wiederanwendung; es bleibt das
+ *                  begradigte Grundsignal.
+ *
+ * Die Modusnummern sind identisch mit PL_FORMANT_* aus pl_formant.h; die
+ * Engine haelt bewusst nur diese kleinen Makros im oeffentlichen Header,
+ * damit Hosts den Header ohne die Modul-Interna einbinden koennen.
+ */
+#define SPARTA_PITCH_SHIFT_FORMANT_IGNORE   ( 0 )
+#define SPARTA_PITCH_SHIFT_FORMANT_PRESERVE ( 1 )
+#define SPARTA_PITCH_SHIFT_FORMANT_REMOVE   ( 2 )
+
+/** Hoechster gueltiger Formant-Modus (Clamping-Grenze). */
+#define SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX \
+    ( SPARTA_PITCH_SHIFT_FORMANT_REMOVE )
+
+/**
+ * Groesste Anhebung, die das Begradigen einem einzelnen Bin geben darf
+ * (linear, 10 = +20 dB gegenueber dem unbearbeiteten Betrag).
+ *
+ * Warum: An den Raendern des Spektrums und bei sehr schwachen Teiltonen ist
+ * die geschaetzte Huelle klein; "Betrag / Huelle" wuerde dort beliebig grosse
+ * Werte erzeugen und den Rausch- bzw. Grundtonbereich anheben (bei `remove`
+ * hoerbar als Buckel beim Grundton). Die Begrenzung laesst die Formant-
+ * begradigung im Nutzbereich unberuehrt und kappt nur diese Ausreisser.
+ */
+#define SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST ( 10.0f )
+
+/** Default der Formant-Stufe: IGNORE (kein Eingriff, kein Rechenaufwand). */
+#define SPARTA_PITCH_SHIFT_FORMANT_DEFAULT \
+    ( SPARTA_PITCH_SHIFT_FORMANT_IGNORE )
+
+/**
  * Default-Betriebsart: AUS (0).
  *
  * Bewusst AUS, solange die Variantenwahl (Voll, Schmal, Traege, Gebiet,
@@ -339,6 +380,33 @@ float sparta_pitchShift_getSmoothedFactor(void* hSmb);
  * @note Nur fuer Tests/Diagnose gedacht; wird NICHT im Audio-Pfad aufgerufen.
  */
 double sparta_pitchShift_debug_maxAbsSumPhase(void* hSmb);
+
+/**
+ * Setzt die Betriebsart der Formant-Stufe (WP-60).
+ *
+ * IGNORE laesst den Rechenpfad voellig unberuehrt: Die Stufe wird nicht
+ * aufgerufen, es entsteht keine zusaetzliche Rechenzeit, und das Ergebnis ist
+ * bit-identisch zum Pfad ohne Formant-Stufe. PRESERVE/REMOVE schaetzen je Hop
+ * und Kanal einmal die Spektralhuellkurve (zwei zusaetzliche FFTs), begradigen
+ * den Analyse-Betrag und (nur PRESERVE) wenden die urspruengliche Huellkurve
+ * an der FREQUENZ des jeweiligen Synthese-Bins wieder an - also an der
+ * absoluten Frequenz, an der der verschobene Teilton landet. Damit steht die
+ * Huellkurve im Ausgang an derselben Stelle wie im Eingang.
+ *
+ * @param[in] hSmb pitch shifter handle
+ * @param[in] mode 0 = IGNORE (Default), 1 = PRESERVE, 2 = REMOVE;
+ *                 Werte ausserhalb werden auf 0..2 begrenzt
+ *
+ * @note Nur ein Flag; es wird nichts allokiert oder freigegeben. Die
+ *       Huellkurven-Puffer sind bereits in create() angelegt. Nur vom
+ *       Control-Thread setzen (Umschaltung wirkt ab dem naechsten Hop).
+ */
+void sparta_pitchShift_setFormantMode(void* hSmb, int mode);
+
+/**
+ * Liefert die zuletzt gesetzte Formant-Betriebsart (0..2).
+ */
+int sparta_pitchShift_getFormantMode(void* hSmb);
 
 #ifdef __cplusplus
 } /* extern "C" */

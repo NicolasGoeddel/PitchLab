@@ -158,6 +158,7 @@ typedef struct _pitch_shifter
     _Atomic_FLOAT32 smoothingTauMs; /**< Glättungszeit in ms; 0 = aus */
     _Atomic_INT32 binAxisInterp;    /**< 1: Faktor ueber die Bin-Achse interpolieren */
     _Atomic_INT32 phaseLock;        /**< WP-45-Modus: 0=Aus..3=Traege, 4=Gebiet */
+    _Atomic_INT32 formantMode;      /**< WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     _Atomic_FLOAT32 outputTrimDb;   /**< Ausgangstrimm in dB */
     _Atomic_PITCH_SHIFTER_FFTSIZE_OPTIONS fftsize_option; /**< angefragte FFT-Option */
     _Atomic_PITCH_SHIFTER_OSAMP_OPTIONS osamp_option;     /**< angefragte Osamp-Option */
@@ -258,6 +259,7 @@ static void pitch_shifter_configureEngine(pitch_shifter_data* pData, void* hSmb)
     sparta_pitchShift_setSmoothingTimeSec(hSmb, (double)pData->smoothingTauMs * 0.001);
     sparta_pitchShift_setBinAxisInterpolation(hSmb, (int)pData->binAxisInterp);
     sparta_pitchShift_setPhaseLockMode(hSmb, (int)pData->phaseLock);
+    sparta_pitchShift_setFormantMode(hSmb, (int)pData->formantMode);
     sparta_pitchShift_setOutputTrimDb(hSmb, (float)pData->outputTrimDb);
 }
 
@@ -384,6 +386,7 @@ void pitch_shifter_create
     pData->smoothingTauMs = PITCH_SHIFTER_DEFAULT_SMOOTHING_MS;
     pData->binAxisInterp = 1;
     pData->phaseLock = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
+    pData->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
     pData->outputTrimDb = 0.0f;
     pData->osamp_option = PITCH_SHIFTER_OSAMP_4;
     pData->fftsize_option = PITCH_SHIFTER_FFTSIZE_4096;
@@ -850,6 +853,29 @@ void pitch_shifter_setBinAxisInterpolation(void* const hPS, int enable)
         sparta_pitchShift_setBinAxisInterpolation(pData->hSmb, (int)pData->binAxisInterp);
     if (pData->hSmbPending != NULL)
         sparta_pitchShift_setBinAxisInterpolation(pData->hSmbPending, (int)pData->binAxisInterp);
+    pitch_shifter_unlock(pData);
+}
+
+void pitch_shifter_setFormantMode(void* const hPS, int mode)
+{
+    pitch_shifter_data *pData = (pitch_shifter_data*)(hPS);
+    if (pData == NULL)
+        return;
+
+    if (mode < SPARTA_PITCH_SHIFT_FORMANT_IGNORE)
+        mode = SPARTA_PITCH_SHIFT_FORMANT_IGNORE;
+    if (mode > SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX)
+        mode = SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX;
+    pData->formantMode = mode;
+
+    /* Aktive und bereits gebaute (wartende) Engine sofort mitziehen; spaeter
+       gebaute Engines erben den Spiegel ueber pitch_shifter_configureEngine(). */
+    pitch_shifter_lock(pData);
+    if (pData->hSmb != NULL)
+        sparta_pitchShift_setFormantMode(pData->hSmb, (int)pData->formantMode);
+    if (pData->hSmbPending != NULL)
+        sparta_pitchShift_setFormantMode(pData->hSmbPending,
+                                         (int)pData->formantMode);
     pitch_shifter_unlock(pData);
 }
 

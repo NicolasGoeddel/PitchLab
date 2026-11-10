@@ -155,6 +155,30 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     };
     addAndMakeVisible(phaseLockBox);
 
+    /* WP-60 (experimentell): Formant-Stufe. Bewusst OHNE Parameter-Attachment:
+       kein Preset-/State-Einfluss, keine Automatisierung, kein
+       Deskriptor-Eintrag. Startzustand aus der Instanz (Default "aus"). */
+    formantLabel.setText("Formant (exp.)", juce::dontSendNotification);
+    addAndMakeVisible(formantLabel);
+    {
+        juce::StringArray items;
+        items.add("Formant: aus");
+        items.add("Formant: bewahren");
+        items.add("Formant: entfernen");
+        formantBox.addItemList(items, 1);
+    }
+    formantBox.setTooltip(
+        "Experimentell: Haelt die Formantlagen beim Verschieben an ihrer "
+        "Frequenz (bewahren) oder rechnet die Spektralhuellkurve heraus "
+        "(entfernen). Aus ist der bisherige Klang. Nicht in Presets "
+        "gespeichert, nicht automatisierbar.");
+    formantBox.setSelectedItemIndex(processorRef.getFormantMode(),
+                                    juce::dontSendNotification);
+    formantBox.onChange = [this] {
+        processorRef.setFormantMode(formantBox.getSelectedItemIndex());
+    };
+    addAndMakeVisible(formantBox);
+
     /* ---- MIDI ---- */
     midiToggleLabel.setText("MIDI Out", juce::dontSendNotification);
     addAndMakeVisible(midiToggleLabel);
@@ -467,6 +491,7 @@ void PluginEditor::resized()
     sliderRow(dryWetLabel, dryWetSlider);
     sliderRow(spreadLabel, spreadSlider);
     comboRow(phaseLockLabel, phaseLockBox, 120);
+    comboRow(formantLabel, formantBox, 170);
 
     /* MIDI */
     sectionHeader(midiSection);

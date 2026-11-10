@@ -63,6 +63,7 @@ struct PL_PolySwap {
     _Atomic int    fixedReferenceNote;
     _Atomic float  glideMs;
     _Atomic int    phaseLock;   /* WP-45-Modus 0=Aus..3=Traege, 4=Gebiet */
+    _Atomic int    formantMode; /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     _Atomic float  pitchOffsetSemis;
     _Atomic float  detF0;   /* vom Audio-Thread geschrieben, beim Build gelesen */
     _Atomic int    detVoiced;
@@ -166,6 +167,8 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     pl_poly_engine_set_glide_ms(e, PL_POLY_LOAD_RLX(&s->glideMs));
     /* WP-45: frisch gebaute Engine erbt den Phase-Lock-Modus. */
     pl_poly_engine_set_phase_lock_mode(e, PL_POLY_LOAD_RLX(&s->phaseLock));
+    /* WP-60: Formant-Betriebsart ebenfalls vererben. */
+    pl_poly_engine_set_formant_mode(e, PL_POLY_LOAD_RLX(&s->formantMode));
     pl_poly_engine_set_pitch_offset_semitones(e, PL_POLY_LOAD_RLX(&s->pitchOffsetSemis));
     pl_poly_engine_set_detected_f0(e, PL_POLY_LOAD_RLX(&s->detF0),
                                    PL_POLY_LOAD_RLX(&s->detVoiced));
@@ -351,6 +354,7 @@ PL_PolySwap* pl_poly_swap_create(void)
     PL_POLY_STORE_RLX(&s->fixedReferenceNote, 69);
     PL_POLY_STORE_RLX(&s->glideMs, 80.0f);
     PL_POLY_STORE_RLX(&s->phaseLock, SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT);
+    PL_POLY_STORE_RLX(&s->formantMode, SPARTA_PITCH_SHIFT_FORMANT_DEFAULT);
     PL_POLY_STORE_RLX(&s->pitchOffsetSemis, 0.0f);
     PL_POLY_STORE_RLX(&s->detF0, 0.0f);
     PL_POLY_STORE_RLX(&s->detVoiced, 0);
@@ -629,6 +633,19 @@ void pl_poly_swap_set_glide_ms(PL_PolySwap* s, float ms)
     PL_POLY_STORE_RLX(&s->glideMs, ms);
     { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
       if (a != NULL) pl_poly_engine_set_glide_ms(a, ms); }
+}
+
+void pl_poly_swap_set_formant_mode(PL_PolySwap* s, int mode)
+{
+    if (s == NULL)
+        return;
+    if (mode < SPARTA_PITCH_SHIFT_FORMANT_IGNORE)
+        mode = SPARTA_PITCH_SHIFT_FORMANT_IGNORE;
+    if (mode > SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX)
+        mode = SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX;
+    PL_POLY_STORE_RLX(&s->formantMode, mode);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_set_formant_mode(a, mode); }
 }
 
 void pl_poly_swap_set_phase_lock_mode(PL_PolySwap* s, int mode)

@@ -76,6 +76,12 @@ void pl_poly_swap_set_pitch_offset_semitones(PL_PolySwap* s, float semitones);
  * (service()/prepare); atomar, allokationsfrei. */
 void pl_poly_swap_set_phase_lock_mode(PL_PolySwap* s, int mode);
 
+/* Experimentelle Betriebsart der Formant-Stufe (WP-60): 0 = Ignore,
+ * 1 = Preserve, 2 = Remove. Setzt den Spiegel fuer kuenftige Builds UND die
+ * aktuell aktive Engine. Nur Control-Thread (service()/prepare); atomar,
+ * allokationsfrei. */
+void pl_poly_swap_set_formant_mode(PL_PolySwap* s, int mode);
+
 /* Note-Events (Audio-Thread, sample-genau). Pflegen zusaetzlich den
  * Noten-Spiegel fuer den Erhalt ueber einen Swap hinweg. */
 void pl_poly_swap_note_on(PL_PolySwap* s, int note, int velocity);

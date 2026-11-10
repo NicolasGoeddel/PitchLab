@@ -137,6 +137,12 @@ void pl_voice_pool_set_glide_ms(PL_VoicePool* pool, float ms);
  * (service()/prepare); keine Allokation, kein Lock im Audio-Pfad. */
 void pl_voice_pool_set_phase_lock_mode(PL_VoicePool* pool, int mode);
 
+/* Experimentelle Betriebsart der Formant-Stufe (WP-60): 0 = Ignore,
+ * 1 = Preserve, 2 = Remove (ausserhalb 0..2 wird begrenzt). Der Wert wird
+ * gespiegelt, damit jede spaeter in prepare() gebaute Engine ihn erbt.
+ * Nur Control-Thread (service()/prepare); keine Allokation im Audio-Pfad. */
+void pl_voice_pool_set_formant_mode(PL_VoicePool* pool, int mode);
+
 /* Stereo-Spread 0..1 (0 = alle mittig). Deterministisch, nur Pan-Gains.
  * Der Spread-Wert wird gespeichert; die eigentliche Positionsberechnung
  * (nach Tonhoehe) erfolgt in der Poly-Engine pro Block. */

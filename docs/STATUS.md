@@ -4094,3 +4094,34 @@ angepasst.
 - `make test`: **51/51 grün**, `param_race` übersprungen, ~25 s gesamt.
 - **Kein `src/**` geändert, keine Baseline regeneriert/`PL_UPDATE_BASELINES`,
   keine Parameter-ID/Deskriptor-Änderung, kein Push.**
+
+## WP-60 Schritt 2+3 — Formant-Stufe (Cepstrum) und Durchreichung (2026-11-10)
+
+- Neues Modul [`../src/dsp/pl_formant.c`](../src/dsp/pl_formant.c:1)
+  (Header [`../src/dsp/pl_formant.h`](../src/dsp/pl_formant.h:1)): reines C11,
+  keine Host-Abhängigkeit. Hüllkurve per reellem Cepstrum: Log-Betrag
+  (Boden −60 dB unter dem Framemaximum), Max-Filter ±6 Bins (füllt die
+  Teilton-Lücken, sonst mittelt der Lifter im Log-Bereich die Lücken ein),
+  Pre-Emphasis +6 dB/Okt (nimmt die 1/f-Neigung vorher heraus), Rück-FFT,
+  Lifter N/32 (128 Samples = 2,67 ms bei 4096/48 kHz, halbe Cosinus-Flanke),
+  Vorwärts-FFT, exp, Boden −60 dB relativ zur Hüllspitze. Deterministisch.
+- Engine ([`../src/dsp/sparta_pitch_shift.c`](../src/dsp/sparta_pitch_shift.c:1)):
+  Einfügepunkt zwischen Analyse und Band-Abbildung. `ignore` betritt den Block
+  nicht (bit-identisch, keine zusätzliche Rechenzeit); `preserve`/`remove`
+  begradigen den Analyse-Betrag (mit Bezugspegel und +20-dB-Boost-Grenze),
+  `preserve` wendet die Hüllkurve an der Frequenz des Synthese-Bins wieder an.
+  Keine Zeitbereichs-Nachfilterung, keine zusätzliche Latenz.
+- Durchreichung wie Phase-Lock (Instanz → Codec → Poly-Swap → Poly-Engine →
+  Voice-Pool → Stimme) plus experimenteller Editor-Umschalter „Formant (exp.)".
+  **Kein Deskriptor-Eintrag, keine Parameter-ID, kein State-Einfluss.**
+- **Abnahmekriterium NICHT erreicht.** M2-Mittel über beide Berge und alle drei
+  Fälle (Cent): ±3 = 107 (Grenze 100), ±12 = 223 (Grenze 100), −7 = 653 und
+  +7 = 224 (Grenze 150), −12 = 1794, −3 = 193. C2 (110 Hz) liegt durchweg unter
+  120 Cent, bei ±12 sogar bei 16/47 Cent; die Verfehlung stammt aus C1/C3 und
+  den negativen Faktoren. `ignore` bit-identisch (P1 grün), Determinismus
+  grün, `remove` reduziert den Bergabstand von 7,75 auf 3,90 dB. Rechenzeit:
+  ignore 0,8 %, preserve 1,3 %, remove 1,3 % der Echtzeit.
+- `make test`: **50/51 grün**, `param_race` übersprungen, `formant` rot
+  (die sieben P2-Prüfungen melden die Verfehlung der Messlatte), ~28 s.
+- **Keine Baseline regeneriert/`PL_UPDATE_BASELINES`, keine Parameter-ID/
+  Deskriptor-Änderung, kein Push.**

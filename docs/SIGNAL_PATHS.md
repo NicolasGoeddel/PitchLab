@@ -310,6 +310,37 @@ flowchart LR
 
 ---
 
+## 7a. Formant-Stufe (WP-60, experimentell)
+
+Die Formant-Stufe sitzt im Frequenzbereich **zwischen Analyse und Band-Abbildung**
+in `sparta_pitchShift_apply`:
+
+```
+Eingang -> Hann-Fenster -> FFT(N)
+        -> Analyse je Bin: Betrag |X|, Phase, wahre Frequenz
+        -> [WP-60] Huellkurve E[k] schaetzen (Cepstrum, nur wenn Modus != ignore)
+        -> [WP-60] |X| / E[k]  (Spektrum begradigen; nur preserve/remove)
+        -> Band-Abbildung (fraktional bzw. Gebiete) mit dem Faktor
+        -> [WP-60] bei preserve: Synthese-Betrag * E[k] (Huellkurve an der
+                   Frequenz des Synthese-Bins wieder anwenden)
+        -> Phase akkumulieren -> IFFT -> OLA
+```
+
+- **Keine zusaetzliche Latenz:** Die Stufe arbeitet ausschliesslich auf dem
+  Betragsspektrum des bereits vorhandenen Analysefensters; es kommt kein
+  Zeitbereichs-Block und kein Puffer im Signalweg hinzu. Die zwei zusaetzlichen
+  FFTs (Cepstrum hin und zurueck) laufen im selben Hop.
+- **Drei Betriebsarten:** `ignore` (Default) betritt den Block gar nicht →
+  bit-identisch zum Pfad ohne Stufe. `preserve` haelt die Huellkurve an ihrer
+  absoluten Frequenz. `remove` entfernt sie ohne Wiederanwendung.
+- **Durchreichung:** Instanz → Codec → Poly-Swap → Poly-Engine → Voice-Pool →
+  Engine je Stimme, gleiches Muster wie der Phase-Lock-Schalter. Der Wunsch ist
+  atomar; angewendet wird er im `service()`-Pfad (ein Ort, kein Lock im
+  Audio-Pfad).
+- **Oberflaeche:** experimenteller Umschalter „Formant (exp.)" im Editor
+  (aus / bewahren / entfernen), **ohne** Parameter-Attachment; der echte
+  Parameter `formantMode` folgt mit WP-61.
+
 ## 8. Diagnose in der UI
 
 Zwei feste, tabellarische Zeilen mit Monospace-Schrift, damit der Text nicht

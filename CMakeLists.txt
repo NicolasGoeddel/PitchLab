@@ -155,6 +155,7 @@ add_library(pl_dsp STATIC
     src/dsp/pl_latency.c
     src/dsp/pl_mix.c
     src/dsp/pl_fft.c
+    src/dsp/pl_formant.c
     src/dsp/pl_voice_pool.c
     src/dsp/pl_poly_engine.c
     src/dsp/pl_poly_swap.c
@@ -174,6 +175,7 @@ PUBLIC
 set_source_files_properties(
     src/dsp/sparta_pitch_shift.c
     src/dsp/pitch_shifter_codec.c
+    src/dsp/pl_formant.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
 )
 

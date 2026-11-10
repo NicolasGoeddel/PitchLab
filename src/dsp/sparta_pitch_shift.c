@@ -41,6 +41,10 @@
 
 #include "sparta_pitch_shift.h"
 
+/* WP-60: Formant-Stufe (Spektralhuellkurve per Cepstrum). Reines C11,
+ * allokiert ausschliesslich in create()/prepare(), im Audio-Pfad nur Rechnung. */
+#include "pl_formant.h"
+
 /* WP-32b: Die Glaettungs-Zeitkonstante wird vom Control-Thread nur noch als
  * ATOMARER Wunsch hinterlegt und vom Audio-Thread am Blockanfang uebernommen
  * (blockgranular). So teilen sich beide Threads kein `double` mehr.
@@ -79,6 +83,8 @@ typedef struct _sparta_pitchShift_data
     int binAxisInterp;          /* 1: Faktor linear ueber die Bin-Achse */
     int phaseLockMode;          /* WP-45: 0=Aus .. 4=Gebiet, 5=Gradient */
     int lastPeakCount;          /* Diagnose: Spitzen im letzten Frame (Kanal 0) */
+    int formantMode;            /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
+    PL_Formant* formant;        /* WP-60: Huellkurven-Schaetzer (vorallokiert) */
 
     /* internals */
     void* hFFT;
@@ -149,6 +155,13 @@ void sparta_pitchShift_create
     h->phaseLockMode = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
     h->lastPeakCount = 0;
     h->outputGain = 1.0f;
+
+    /* WP-60: Formant-Stufe einmal vorallokieren (Cepstrum braucht die volle
+     * Laenge N; die Engine selbst arbeitet mit N/2+1 Bins). Bei IGNORE wird
+     * sie nie aufgerufen. Ein Fehlschlag ist nicht fatal: die Stufe bleibt
+     * NULL und PRESERVE/REMOVE werden im Audio-Pfad still uebersprungen. */
+    h->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
+    h->formant = pl_formant_create(fftFrameSize, nCH);
 
     /* internals */
     pl_fft_create(&(h->hFFT), fftFrameSize);
@@ -221,6 +234,7 @@ void sparta_pitchShift_destroy
 {
     sparta_pitchShift_data *h = (sparta_pitchShift_data*)(*hSmb);
     if (h != NULL) {
+        pl_formant_destroy(&(h->formant));
         pl_fft_destroy(&(h->hFFT));
         free(h->window);
         free(h->gRover);
@@ -684,6 +698,13 @@ void sparta_pitchShift_apply
     float freqPerBin, expct;
     int ch, i, k, fftFrameSize2;
     double fStart, fEnd;
+    /* WP-60: geschaetzte Quell-Huellkurve des aktuellen Kanals (nur PRESERVE,
+     * sonst NULL). Wird im Synthese-Schritt an der FREQUENZ des jeweiligen
+     * Synthese-Bins ausgewertet; siehe Kommentar dort. fenvInv ist der
+     * Kehrwert des Huellkurven-Bezugspegels (macht die Begradigung
+     * rueckgaengig). */
+    const float* fenv;
+    float fenvInv;
 
     /* WP-32b: blockgranulare Anwendung der Glaettungs-Zeitkonstante. Der
      * Control-Thread schreibt nur `smoothingTauPending`; hier (Audio-Thread)
@@ -792,6 +813,67 @@ void sparta_pitchShift_apply
                     h->gAnaFreq[ch][k] = tmp;
                 }
 
+                /* ************** WP-60: FORMANT-STUFE *************
+                   Einmal je Hop und Kanal die Spektralhuellkurve schaetzen und
+                   den Analyse-Betrag begradigen. Das geschieht IN-PLACE in
+                   gAnaMagn, damit alle folgenden Stufen (Spitzensuche,
+                   Gebietsbildung, Band-Abbildung) einheitlich den begradigten
+                   Betrag sehen. Die geschaetzte Huelle selbst bleibt in der
+                   Formant-Stufe gespeichert und wird bei PRESERVE im
+                   Synthese-Schritt wieder angewandt.
+                   Bei IGNORE wird der Block vollstaendig uebersprungen: kein
+                   zusaetzlicher FFT, kein zusaetzlicher Rechenschritt. */
+                if (h->formantMode != SPARTA_PITCH_SHIFT_FORMANT_IGNORE
+                    && h->formant != NULL) {
+                    const float* env = NULL;
+                    /* Bezugspegel der Huelle: die Begradigung ergibt sonst
+                     * einen einheitenlosen Betrag und waere um den Faktor der
+                     * Huelle zu leise (bei `remove` rund -40 dB). Mit diesem
+                     * Faktor bleibt der Pegel; `preserve` macht ihn bei der
+                     * Wiederanwendung exakt rueckgaengig (Huelle / Bezug). */
+                    const float ref = pl_formant_envelope_scale(h->formant, ch);
+
+                    pl_formant_estimate(h->formant, ch, h->gAnaMagn[ch]);
+                    env = pl_formant_envelope(h->formant, ch);
+                    if (env != NULL) {
+                        for (k = 0; k <= fftFrameSize2; k++) {
+                            const float e = env[k];
+                            const float m = h->gAnaMagn[ch][k];
+                            float flat;
+
+                            /* Schutz gegen Division durch sehr kleine Werte:
+                               die Formant-Stufe liefert bereits einen Boden
+                               relativ zur Huellspitze (-60 dB). Zusaetzlich
+                               wird die Anhebung eines einzelnen Bins auf
+                               SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST begrenzt,
+                               damit Grundton- und Rauschbereich nicht
+                               hochgezogen werden. */
+                            flat = (e > PL_FORMANT_ENV_MIN) ? (m / e) : m;
+                            if (flat > m * SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST)
+                                flat = m * SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST;
+                            h->gAnaMagn[ch][k] = flat * ref;
+                        }
+                    }
+                }
+
+                /* WP-60 PRESERVE: Zeiger auf die geschaetzte Quell-Huellkurve.
+                 * Ausgewertet wird sie im Synthese-Schritt an der FREQUENZ des
+                 * jeweiligen Synthese-Bins (also an der absoluten Frequenz, an
+                 * der der verschobene Teilton landet), NICHT an seiner
+                 * Quellposition k/f. Nur so steht die Huellkurve im Ausgang an
+                 * derselben Frequenz wie im Eingang - das ist der Formant-
+                 * Erhalt. Bei IGNORE/REMOVE bleibt der Zeiger NULL und es wird
+                 * nichts multipliziert. */
+                fenv = NULL;
+                fenvInv = 1.0f;
+                if (h->formantMode == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE
+                    && h->formant != NULL) {
+                    const float ref = pl_formant_envelope_scale(h->formant, ch);
+
+                    fenv = pl_formant_envelope(h->formant, ch);
+                    fenvInv = (ref > 0.0f) ? (1.0f / ref) : 1.0f;
+                }
+
                 /* ***************** PROCESSING ******************* */
                 /* this does the actual pitch shifting */
                 memset(h->gSynMagn[ch], 0, h->fftFrameSize * sizeof(float));
@@ -859,6 +941,15 @@ void sparta_pitchShift_apply
 
                         /* get magnitude and true frequency from synthesis arrays */
                         magn = h->gSynMagn[ch][k];
+
+                        /* WP-60 PRESERVE: die urspruengliche Huellkurve an der
+                           Frequenz dieses Synthese-Bins wieder anwenden. Die
+                           Teiltonen sind bereits verschoben; die Huellkurve
+                           steht damit wieder dort, wo sie im Eingang stand.
+                           IGNORE und REMOVE betreten diesen Zweig nicht. */
+                        if (fenv != NULL)
+                            magn *= fenv[k] * fenvInv;
+
                         tmp = h->gSynFreq[ch][k];
 
                         /* subtract bin mid frequency */
@@ -966,6 +1057,12 @@ void sparta_pitchShift_apply
                                 }
                             }
 
+                            /* WP-60 PRESERVE: Huellkurve an der Frequenz des
+                               Ziel-Bins k wieder anwenden (nicht an der
+                               Quellposition src - siehe Kommentar oben). */
+                            if (fenv != NULL)
+                                magn *= fenv[k] * fenvInv;
+
                             h->gFFTworksp_fd[ch][k] = cmplxf(magn * cosf(phase),
                                                             magn * sinf(phase));
                             continue;
@@ -986,6 +1083,12 @@ void sparta_pitchShift_apply
                             fk = SPARTA_PITCH_SHIFT_MIN_FACTOR;
                         if (fk > SPARTA_PITCH_SHIFT_MAX_FACTOR)
                             fk = SPARTA_PITCH_SHIFT_MAX_FACTOR;
+
+                        /* WP-60 PRESERVE: urspruengliche Huellkurve an der
+                           Frequenz dieses Synthese-Bins wieder anwenden;
+                           IGNORE/REMOVE tun nichts. */
+                        if (fenv != NULL)
+                            magn *= fenv[k] * fenvInv;
 
                         /* Naeherungsweise Rueckabbildung Synthese-Bin -> Analyse-
                            Bin; nur fuer die Gebietszuordnung, das Mapping selbst
@@ -1156,6 +1259,29 @@ float sparta_pitchShift_getSmoothedFactor(void* hSmb)
 {
     sparta_pitchShift_data *h = (sparta_pitchShift_data*)(hSmb);
     return (h != NULL) ? (float)h->factorCur : 1.0f;
+}
+
+void sparta_pitchShift_setFormantMode(void* hSmb, int mode)
+{
+    sparta_pitchShift_data *h = (sparta_pitchShift_data*)(hSmb);
+    if (h == NULL)
+        return;
+    if (mode < SPARTA_PITCH_SHIFT_FORMANT_IGNORE)
+        mode = SPARTA_PITCH_SHIFT_FORMANT_IGNORE;
+    if (mode > SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX)
+        mode = SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX;
+    /* Reines Flag. Die Huellkurven-Puffer sind in create() vorallokiert; es
+     * wird weder allokiert noch gesperrt. IGNORE laesst den Rechenpfad
+     * vollstaendig unberuehrt (siehe sparta_pitchShift_apply). */
+    h->formantMode = mode;
+}
+
+int sparta_pitchShift_getFormantMode(void* hSmb)
+{
+    sparta_pitchShift_data *h = (sparta_pitchShift_data*)(hSmb);
+    if (h == NULL)
+        return SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
+    return h->formantMode;
 }
 
 double sparta_pitchShift_debug_maxAbsSumPhase(void* hSmb)

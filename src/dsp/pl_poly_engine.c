@@ -98,6 +98,7 @@ struct PL_PolyEngine {
     int    attackSnap;         /* 1 = naechster Block: Faktor sofort setzen */
     float  glideMs;
     int    phaseLock;          /* WP-45-Modus 0=Aus..3=Traege, 4=Gebiet */
+    int    formantMode;        /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     PL_ATOMIC_FLOAT pitchOffsetSemis; /* globaler Halbton-Offset (alle Noten) */
 
     /* Auto-AGC (300 ms) */
@@ -309,6 +310,7 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->attackSnap = 0;
     eng->glideMs = 80.0f;
     eng->phaseLock = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
+    eng->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
     PL_ATOMIC_STORE_RLX(&eng->pitchOffsetSemis, 0.0f);
     PL_ATOMIC_STORE_RLX(&eng->ctrProcessed, 0ull);
     PL_ATOMIC_STORE_RLX(&eng->ctrSkipped, 0ull);
@@ -365,6 +367,8 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     pl_voice_pool_set_glide_ms(eng->pool, eng->glideMs);
     /* WP-45: frisch gebaute Stimmen-Engines erben den Phase-Lock-Modus. */
     pl_voice_pool_set_phase_lock_mode(eng->pool, eng->phaseLock);
+    /* WP-60: Formant-Betriebsart ebenfalls vererben. */
+    pl_voice_pool_set_formant_mode(eng->pool, eng->formantMode);
 
     pl_poly_engine_reset(eng);
     eng->prepared = 1;
@@ -520,6 +524,18 @@ void pl_poly_engine_set_phase_lock_mode(PL_PolyEngine* eng, int mode)
         mode = SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX;
     eng->phaseLock = mode;
     pl_voice_pool_set_phase_lock_mode(eng->pool, eng->phaseLock);
+}
+
+void pl_poly_engine_set_formant_mode(PL_PolyEngine* eng, int mode)
+{
+    if (eng == NULL)
+        return;
+    if (mode < SPARTA_PITCH_SHIFT_FORMANT_IGNORE)
+        mode = SPARTA_PITCH_SHIFT_FORMANT_IGNORE;
+    if (mode > SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX)
+        mode = SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX;
+    eng->formantMode = mode;
+    pl_voice_pool_set_formant_mode(eng->pool, eng->formantMode);
 }
 
 void pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semitones)

@@ -67,6 +67,11 @@ void  pl_poly_engine_set_glide_ms(PL_PolyEngine* eng, float ms);
  * (service()/prepare). */
 void  pl_poly_engine_set_phase_lock_mode(PL_PolyEngine* eng, int mode);
 
+/* Experimentelle Betriebsart der Formant-Stufe (WP-60) aller Stimmen-Engines
+ * dieses Verbunds: 0 = Ignore, 1 = Preserve, 2 = Remove. Wird gespiegelt und
+ * in prepare() auf die vorallokierten Stimmen angewendet. Nur Control-Thread. */
+void  pl_poly_engine_set_formant_mode(PL_PolyEngine* eng, int mode);
+
 /* Globaler Halbton-Offset (Parameter pitchSemitones). Addiert sich auf alle
  * klingenden Noten; intern wird 2^(semitones/12) gebildet und auf 0.25..4.0
  * begrenzt. */

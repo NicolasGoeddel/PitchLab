@@ -249,6 +249,21 @@ void pitch_shifter_setBinAxisInterpolation(void* const hPS, int enable);
 void pitch_shifter_setPhaseLockMode(void* const hPS, int mode);
 
 /**
+ * Setzt die Betriebsart der Formant-Stufe (WP-60, experimentell).
+ *
+ * Reiner Durchreicher auf `sparta_pitchShift_setFormantMode()`; der Zustand
+ * wird zusaetzlich als Spiegel gehalten, damit eine spaeter gebaute (pending)
+ * Engine ihn beim Aufbau erbt. Aendert KEINE Algorithmik, nur den Modus.
+ *
+ * @param[in] hPS  pitch_shifter handle
+ * @param[in] mode 0 = Ignore (Default), 1 = Preserve, 2 = Remove;
+ *                 Werte ausserhalb werden begrenzt
+ *
+ * @note Nur fuer den Nicht-Audio-Pfad gedacht (Control-/Message-Thread).
+ */
+void pitch_shifter_setFormantMode(void* const hPS, int mode);
+
+/**
  * Setzt einen Ausgangstrimm in dB (Default 0 dB). Die COLA-Normalisierung
  * liefert bereits Einheitsverstaerkung; dieser Trimm ist rein optional.
  */

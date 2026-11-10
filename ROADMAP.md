@@ -715,7 +715,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-50 | Routing-Graph und Validierung | ⬜ | F3 |
 | WP-51 | Migration, Doku-Generator, Diagnose | ⬜ | F3, F12 |
 | WP-52 | Signalpfad-UI und manuelles Routing | ⬜ | F3, F15 |
-| WP-60 | `pl_formant` als Envelope-Stage | ⬜ | Review §3c |
+| WP-60 | `pl_formant` als Envelope-Stage | 🚧 | Review §3c |
 | WP-61 | Formant pro Engine/Modus | ⬜ | Review §3c |
 | WP-70 | DPF-Adapter | ⬜ | F1, F2, F9 |
 | WP-71 | DPF-UI und Format-Notizen | ⬜ | Review §3a |

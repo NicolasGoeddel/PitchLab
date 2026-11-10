@@ -250,6 +250,20 @@ void pl_instance_set_phase_lock(PL_Instance* inst, int mode);
 /* Liefert den zuletzt gesetzten Modus (atomar, jeder Thread). Default VOLL. */
 int  pl_instance_get_phase_lock(const PL_Instance* inst);
 
+/* WP-60 (experimentell, NICHT Teil des Parameter-/State-Schemas):
+ * Betriebsart der Formant-Stufe fuer Codec UND Poly-Pfad:
+ * 0 = Ignore (Default, bit-identisch), 1 = Preserve, 2 = Remove
+ * (ausserhalb 0..2 wird begrenzt).
+ *
+ * Thread-Sicherheit wie die uebrigen Wuensche: der Aufruf setzt nur einen
+ * atomaren Wunsch (jeder Thread, allokationsfrei, kein Lock). Angewendet wird
+ * er ausschliesslich im Control-Thread (service()/prepare/resync), ein Ort,
+ * keine Sperre im Audio-Pfad. Kein Preset-/State-Einfluss, keine
+ * Automatisierung, keine Parameter-ID. */
+void pl_instance_set_formant_mode(PL_Instance* inst, int mode);
+/* Liefert den zuletzt gesetzten Modus (atomar, jeder Thread). Default Ignore. */
+int  pl_instance_get_formant_mode(const PL_Instance* inst);
+
 void pl_instance_request_panic(PL_Instance* inst);
 
 /* Control-Thread (GENAU EINER, siehe Thread-Vertrag): besitzt saemtliche

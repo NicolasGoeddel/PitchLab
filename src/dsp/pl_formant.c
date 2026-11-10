@@ -1,0 +1,424 @@
+/*
+ * PitchLab - WP-60: Formant-Stufe (Spektralhuellkurve per Cepstrum)
+ *
+ * Siehe pl_formant.h fuer Verfahren und Begruendung der Konstanten.
+ *
+ * Reines C11. create()/prepare() allokieren; estimate()/envelope_at() sind
+ * allokations-, sperr- und logfrei und deterministisch.
+ */
+
+#include "pl_formant.h"
+
+#include "pl_fft.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Logarithmus-Grenzen: verhindern, dass exp() im Audio-Pfad ueberlaeuft.
+ * log(1e-12) bzw. log(1e12) - beide Werte sind mit den Konstanten aus dem
+ * Header konsistent und werden hier in Float ausgerechnet, nicht hart
+ * eingetragen (der Compiler faltet sie). */
+#define PL_FORMANT_LOG_MIN ( -27.631021115928547f )  /* log(1e-12) */
+#define PL_FORMANT_LOG_MAX (  27.631021115928547f )  /* log(1e12)  */
+
+struct PL_Formant {
+    int          fftSize;      /* volle Laenge N */
+    int          nChannels;
+    int          lifterLen;    /* effektive Lifter-Grenze in Samples */
+    int          mode;         /* PL_FORMANT_* */
+    void*        hFFT;         /* FFT-Plan fuer die Laenge N */
+
+    float_complex* spareA;     /* N Werte: hin (logBetrag) und zurueck (logHuelle) */
+    float_complex* spareB;     /* N Werte: Cepstrum */
+    float**        env;        /* je Kanal N/2+1 Werte, lineare Magnitude */
+    float          envScale[PL_MAX_CHANNELS]; /* Maximum der Huelle je Kanal */
+    float*         lifterW;    /* Gewichte 0..lifterLen (Cosinus-Flanke) */
+};
+
+/* ------------------------------------------------------------------ */
+/*                          Puffer-Verwaltung                         */
+/* ------------------------------------------------------------------ */
+
+/* Gibt alle Puffer frei (idempotent). Nur Nicht-Audio-Thread. */
+static void pl_formant_free_buffers(PL_Formant* f)
+{
+    int ch;
+
+    if (f == NULL)
+        return;
+    if (f->hFFT != NULL)
+        pl_fft_destroy(&f->hFFT);
+    free(f->spareA);
+    free(f->spareB);
+    free(f->lifterW);
+    f->spareA = NULL;
+    f->spareB = NULL;
+    f->lifterW = NULL;
+    if (f->env != NULL) {
+        for (ch = 0; ch < f->nChannels; ch++)
+            free(f->env[ch]);
+        free(f->env);
+        f->env = NULL;
+    }
+    f->nChannels = 0;
+    f->fftSize = 0;
+    f->lifterLen = 0;
+}
+
+/* Lifter-Gewicht fuer Quefrenz k (0..lifterLen). Rechteck bis zur halben
+ * Grenze, danach halbe Cosinus-Flanke auf 0. Grund: ein harter Abschnitt
+ * erzeugt im Spektrum Ripples (Gibbs), die als Welligkeit der Huelle
+ * sichtbar werden; die Flanke kostet ein paar Samples Aufloesung und
+ * liefert eine glatte Kurve. Deterministisch, keine Tabelle. */
+static float pl_formant_lifter_weight(int k, int lifterLen)
+{
+    const int   half = lifterLen / 2;
+    const float pi   = 3.14159265358979323846f;
+
+    if (k <= half)
+        return 1.0f;
+    if (k >= lifterLen)
+        return 0.0f;
+    /* 0.5 * (1 + cos(pi * (k-half) / (lifterLen-half))) */
+    return 0.5f + 0.5f * cosf(pi * (float)(k - half)
+                                  / (float)(lifterLen - half));
+}
+
+int pl_formant_prepare(PL_Formant* f, int fftSize, int channels)
+{
+    int ch, k, n2;
+
+    if (f == NULL)
+        return 0;
+    pl_formant_free_buffers(f);
+
+    if (fftSize < 8 || channels < 1 || channels > PL_MAX_CHANNELS)
+        return 0;
+
+    f->fftSize = fftSize;
+    f->nChannels = channels;
+    n2 = fftSize / 2;
+
+    f->lifterLen = fftSize / PL_FORMANT_LIFTER_DIVISOR;
+    if (f->lifterLen < PL_FORMANT_LIFTER_MIN)
+        f->lifterLen = PL_FORMANT_LIFTER_MIN;
+    if (f->lifterLen > fftSize / PL_FORMANT_LIFTER_MAX_DIV)
+        f->lifterLen = fftSize / PL_FORMANT_LIFTER_MAX_DIV;
+    if (f->lifterLen > n2)
+        f->lifterLen = n2;
+
+    if (!pl_fft_create(&f->hFFT, fftSize))
+        goto fail;
+
+    f->spareA = (float_complex*)malloc((size_t)fftSize
+                                       * sizeof(float_complex));
+    f->spareB = (float_complex*)malloc((size_t)fftSize
+                                       * sizeof(float_complex));
+    f->lifterW = (float*)malloc((size_t)(f->lifterLen + 1) * sizeof(float));
+    f->env = (float**)calloc((size_t)channels, sizeof(float*));
+    if (f->spareA == NULL || f->spareB == NULL || f->lifterW == NULL
+        || f->env == NULL)
+        goto fail;
+
+    for (ch = 0; ch < channels; ch++) {
+        f->env[ch] = (float*)malloc((size_t)(n2 + 1) * sizeof(float));
+        if (f->env[ch] == NULL)
+            goto fail;
+    }
+
+    for (k = 0; k <= f->lifterLen; k++)
+        f->lifterW[k] = pl_formant_lifter_weight(k, f->lifterLen);
+
+    pl_formant_reset(f);
+    return 1;
+
+fail:
+    pl_formant_free_buffers(f);
+    return 0;
+}
+
+PL_Formant* pl_formant_create(int fftSize, int channels)
+{
+    PL_Formant* f = (PL_Formant*)calloc(1, sizeof(PL_Formant));
+
+    if (f == NULL)
+        return NULL;
+    f->mode = PL_FORMANT_DEFAULT;
+    if (!pl_formant_prepare(f, fftSize, channels)) {
+        free(f);
+        return NULL;
+    }
+    f->mode = PL_FORMANT_DEFAULT;
+    return f;
+}
+
+void pl_formant_destroy(PL_Formant** f)
+{
+    if (f == NULL || *f == NULL)
+        return;
+    pl_formant_free_buffers(*f);
+    free(*f);
+    *f = NULL;
+}
+
+void pl_formant_reset(PL_Formant* f)
+{
+    int ch, k, n2;
+
+    if (f == NULL || f->env == NULL)
+        return;
+    n2 = f->fftSize / 2;
+    for (ch = 0; ch < f->nChannels; ch++) {
+        for (k = 0; k <= n2; k++)
+            f->env[ch][k] = 1.0f;
+        f->envScale[ch] = 1.0f;
+    }
+}
+
+void pl_formant_set_mode(PL_Formant* f, int mode)
+{
+    if (f == NULL)
+        return;
+    if (mode < PL_FORMANT_IGNORE)
+        mode = PL_FORMANT_IGNORE;
+    if (mode > PL_FORMANT_MODE_MAX)
+        mode = PL_FORMANT_MODE_MAX;
+    f->mode = mode;
+}
+
+int pl_formant_get_mode(const PL_Formant* f)
+{
+    return (f != NULL) ? f->mode : PL_FORMANT_DEFAULT;
+}
+
+int pl_formant_lifter_len(const PL_Formant* f)
+{
+    return (f != NULL) ? f->lifterLen : 0;
+}
+
+int pl_formant_fft_size(const PL_Formant* f)
+{
+    return (f != NULL) ? f->fftSize : 0;
+}
+
+int pl_formant_channels(const PL_Formant* f)
+{
+    return (f != NULL) ? f->nChannels : 0;
+}
+
+/* ------------------------------------------------------------------ */
+/*                        Huellkurven-Schaetzung                       */
+/* ------------------------------------------------------------------ */
+
+void pl_formant_estimate(PL_Formant* f, int ch, const float* mag)
+{
+    float_complex* a;
+    float_complex* b;
+    float* env;
+    float envMax, floorVal, logFloor, magMax;
+    int N, n2, k;
+
+    if (f == NULL || mag == NULL || f->env == NULL
+        || f->spareA == NULL || f->spareB == NULL)
+        return;
+    if (ch < 0 || ch >= f->nChannels)
+        return;
+
+    N   = f->fftSize;
+    n2  = N / 2;
+    a   = f->spareA;
+    b   = f->spareB;
+    env = f->env[ch];
+
+    /* Relativer Logarithmus-Boden (-80 dB unter dem Framemaximum). Siehe
+     * PL_FORMANT_LOG_FLOOR_REL: ohne ihn dominieren die extremen Kerben
+     * zwischen den Teiltonen das Cepstrum und verzerren die Huelle. */
+    magMax = 0.0f;
+    for (k = 0; k <= n2; k++) {
+        if (mag[k] > magMax)
+            magMax = mag[k];
+    }
+    logFloor = magMax * PL_FORMANT_LOG_FLOOR_REL;
+    if (!(logFloor > PL_FORMANT_ENV_MIN))
+        logFloor = PL_FORMANT_ENV_MIN;
+
+    /* 1a. SPITZEN-HUELLKURVE (Max-Filter ueber +-PL_FORMANT_PEAK_WIN Bins):
+     * Ein Teilton-Gemisch hat zwischen den Teiltonen Luecken von 60 dB und
+     * mehr. Der Cepstrum-Lifter mittelt im LOG-Bereich; dort dominieren die
+     * vielen leisen Zwischenbins und ziehen die geschaetzte Huelle nach unten
+     * (der Berg wandert nach unten und wird breit). Die Huelle soll aber die
+     * SPITZEN der Teiltonen verbinden, nicht die Luecken. Das Max-Filter
+     * ersetzt jeden Bin durch das Maximum seiner Nachbarschaft und fuellt
+     * damit genau diese Luecken. Die Breite +-6 Bins (rund 150 Hz bei
+     * 4096/48 kHz) entspricht dem Teiltonabstand der Teststimmen; die
+     * anschliessende Cepstrum-Glaettung ebnet die Treppen wieder ein.
+     * Reiner Lesezugriff auf mag, geschrieben wird env[ch] (dort steht noch
+     * nichts Gueltiges). */
+    {
+        const int W = PL_FORMANT_PEAK_WIN;
+
+        for (k = 0; k <= n2; k++) {
+            int j;
+            int lo = k - W;
+            int hi = k + W;
+            float mx = 0.0f;
+
+            if (lo < 0)
+                lo = 0;
+            if (hi > n2)
+                hi = n2;
+            for (j = lo; j <= hi; j++) {
+                if (mag[j] > mx)
+                    mx = mag[j];
+            }
+            env[k] = mx;
+        }
+    }
+
+    /* 1. Logarithmierter Betrag, als HERMITESCHES Spektrum aufgebaut:
+     *    a[N-k] = a[k] fuer k = 1..N/2-1 (reell und gerade). Damit ist die
+     *    Ruecktransformation ein reelles Cepstrum. */
+    for (k = 0; k <= n2; k++) {
+        float m = env[k];   /* Spitzen-Huellkurve aus Schritt 1a */
+        float l;
+
+        if (!(m > logFloor))
+            m = logFloor;
+        /* PRE-EMPHASIS (+6 dB/Oktave): Stimmsignale fallen mit rund 1/f ab.
+         * Diese Neigung als Teil der Huelle zu schaetzen zieht den Berg nach
+         * unten (der Lifter erfasst von der langsam verlaufenden 1/f-Kurve nur
+         * einen Teil). Deshalb wird die Neigung VOR dem Logarithmieren
+         * herausgerechnet (Multiplikation mit der Frequenz, hier dem
+         * Bin-Index) und nach der Schaetzung wieder angewandt (Division).
+         * Ergebnis: Das Cepstrum sieht eine flache, glockige Formantkontur,
+         * die Neigung selbst bleibt exakt erhalten statt geglaettet. */
+        if (k > 0)
+            m *= (float)k;
+        l = logf(m);
+        if (!(l > PL_FORMANT_LOG_MIN))
+            l = PL_FORMANT_LOG_MIN;
+        if (l > PL_FORMANT_LOG_MAX)
+            l = PL_FORMANT_LOG_MAX;
+        a[k] = cmplxf(l, 0.0f);
+        if (k > 0 && k < n2)
+            a[N - k] = cmplxf(l, 0.0f);
+    }
+
+    /* Bin 0 traegt keine Formantinformation, ist im Log-Spektrum aber ein
+     * riesiger Sprung: ein Audiosignal hat bei DC praktisch keine Energie
+     * (Wert nahe der Untergrenze), waehrend die Nachbarbins bereits Signal
+     * zeigen. Dieser Sprung hat breitbandige Cepstrum-Energie, die sich bis in
+     * die niedrigen Quefrenzen legt und die Huellkurve im Tieftonbereich
+     * anhebt - der geschaetzte Berg wandert dadurch nach unten. Bin 0 wird
+     * deshalb auf den Wert von Bin 1 gesetzt; dort gibt es nichts zu bewahren. */
+    if (n2 >= 1)
+        a[0] = a[1];
+
+    /* 2. Ruecktransformation der Laenge N -> Cepstrum (Adapter skaliert 1/N). */
+    pl_fft_backward(f->hFFT, a, b);
+
+    /* 3. Lifter: nur niedrige Quefrenzen behalten, mit weicher Flanke.
+     *    Symmetrisch fuer +/-q, sonst wird die Vorwaertstransformation
+     *    komplex und die Huelle wellig. */
+    for (k = 1; k <= f->lifterLen; k++) {
+        const float w = f->lifterW[k];
+
+        b[k]         = cmplxf(crealf(b[k]) * w, 0.0f);
+        b[N - k]     = cmplxf(crealf(b[N - k]) * w, 0.0f);
+    }
+    for (k = f->lifterLen + 1; k < N - f->lifterLen; k++)
+        b[k] = cmplxf(0.0f, 0.0f);
+
+    /* 4. Vorwaertstransformation -> logarithmierte Huelle je Bin. */
+    pl_fft_forward(f->hFFT, b, a);
+
+    /* 5. exp -> lineare Magnitude. Der Realteil traegt die Huelle (der
+     *    Imaginaerteil ist bei symmetrischem Cepstrum rund null); NaN/Inf
+     *    werden auf die Untergrenze gelegt, damit der Bin nie vergiftet. */
+    envMax = 0.0f;
+    for (k = 0; k <= n2; k++) {
+        float l = crealf(a[k]);
+        float e;
+
+        if (!isfinite(l))
+            l = PL_FORMANT_LOG_MIN;
+        if (l < PL_FORMANT_LOG_MIN)
+            l = PL_FORMANT_LOG_MIN;
+        if (l > PL_FORMANT_LOG_MAX)
+            l = PL_FORMANT_LOG_MAX;
+        e = expf(l);
+        /* Neigung zuruecknehmen (Gegenstueck zur Pre-Emphasis oben). */
+        if (k > 0)
+            e /= (float)k;
+        if (!(e > PL_FORMANT_ENV_MIN))
+            e = PL_FORMANT_ENV_MIN;
+        env[k] = e;
+        if (e > envMax)
+            envMax = e;
+    }
+    /* Bin 0 traegt den Gleichanteil und ist fuer die Formantlage ohne
+     * Bedeutung; er wird auf Bin 1 gesetzt, damit die Huelle am Rand stetig
+     * beginnt (kein Sprung bei der Interpolation). */
+    if (n2 >= 1)
+        env[0] = env[1];
+
+    /* 6. Boden relativ zur Huellspitze (-60 dB). Der Wert wird sowohl beim
+     *    Begradigen als auch beim Wiederanwenden benutzt; dadurch heben sich
+     *    Division und Multiplikation im Rauschboden wieder auf. */
+    floorVal = envMax * PL_FORMANT_ENV_FLOOR_REL;
+    if (!(floorVal > PL_FORMANT_ENV_MIN))
+        floorVal = PL_FORMANT_ENV_MIN;
+    for (k = 0; k <= n2; k++) {
+        if (!(env[k] > floorVal))
+            env[k] = floorVal;
+    }
+
+    /* Bezugspegel merken (Maximum der Huelle). Die Engine benutzt ihn, um die
+     * Begradigung (Betrag / Huelle) pegelneutral zu machen - siehe
+     * pl_formant_envelope_scale(). */
+    f->envScale[ch] = envMax;
+}
+
+const float* pl_formant_envelope(const PL_Formant* f, int ch)
+{
+    if (f == NULL || f->env == NULL || ch < 0 || ch >= f->nChannels)
+        return NULL;
+    return f->env[ch];
+}
+
+float pl_formant_envelope_scale(const PL_Formant* f, int ch)
+{
+    if (f == NULL || ch < 0 || ch >= f->nChannels)
+        return 1.0f;
+    if (!(f->envScale[ch] > 0.0f))
+        return 1.0f;
+    return f->envScale[ch];
+}
+
+float pl_formant_envelope_at(const PL_Formant* f, int ch, float binPos)
+{
+    const float* e;
+    int i0, n2;
+    float frac;
+
+    if (f == NULL || f->env == NULL || ch < 0 || ch >= f->nChannels)
+        return 1.0f;
+    e  = f->env[ch];
+    n2 = f->fftSize / 2;
+
+    if (!(binPos > 0.0f))
+        return e[0];
+    if (binPos >= (float)n2)
+        return e[n2];
+
+    i0 = (int)binPos;
+    if (i0 < 0)
+        i0 = 0;
+    if (i0 > n2)
+        i0 = n2;
+    frac = binPos - (float)i0;
+    if (!(frac > 0.0f))
+        return e[i0];
+    return e[i0] * (1.0f - frac) + e[i0 + 1] * frac;
+}
