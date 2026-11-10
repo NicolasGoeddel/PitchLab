@@ -125,20 +125,31 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     configureHorizontalSlider(spreadSlider, 70);
     addAndMakeVisible(spreadSlider);
 
-    /* WP-45 (experimentell): A/B-Schalter fuer das Identity Phase Locking.
+    /* WP-45 (experimentell): Auswahl der Phase-Lock-Betriebsart.
        Bewusst OHNE Parameter-Attachment: kein Preset-/State-Einfluss, keine
        Automatisierung, kein Eintrag im Deskriptor. Der Ist-Zustand kommt aus
-       der Instanz (Standard AN), damit UI und Synthese nie auseinanderlaufen. */
-    phaseLockToggle.setButtonText("Phase-Lock (exp.)");
-    phaseLockToggle.setTooltip(
-        "Experimentell: Identity Phase Locking der Synthese. "
-        "Nicht in Presets gespeichert.");
-    phaseLockToggle.setToggleState(processorRef.getPhaseLock(),
-                                   juce::dontSendNotification);
-    phaseLockToggle.onClick = [this] {
-        processorRef.setPhaseLock(phaseLockToggle.getToggleState());
+       der Instanz (Standard Voll), damit UI und Synthese nie auseinanderlaufen.
+       Reihenfolge der Eintraege == Modus 0..3. */
+    phaseLockLabel.setText("Phase-Lock (exp.)", juce::dontSendNotification);
+    addAndMakeVisible(phaseLockLabel);
+    {
+        juce::StringArray items;
+        items.add("Aus");
+        items.add("Voll");
+        items.add("Schmal");
+        items.add("Traege");
+        phaseLockBox.addItemList(items, 1);
+    }
+    phaseLockBox.setTooltip(
+        "Experimentell: Identity Phase Locking der Synthese "
+        "(Aus / Voll / Schmal / Traege). Nicht in Presets gespeichert, "
+        "nicht automatisierbar.");
+    phaseLockBox.setSelectedItemIndex(processorRef.getPhaseLockMode(),
+                                      juce::dontSendNotification);
+    phaseLockBox.onChange = [this] {
+        processorRef.setPhaseLockMode(phaseLockBox.getSelectedItemIndex());
     };
-    addAndMakeVisible(phaseLockToggle);
+    addAndMakeVisible(phaseLockBox);
 
     /* ---- MIDI ---- */
     midiToggleLabel.setText("MIDI Out", juce::dontSendNotification);
@@ -451,11 +462,7 @@ void PluginEditor::resized()
     comboRow(voiceMixLabel, voiceMixBox, 170);
     sliderRow(dryWetLabel, dryWetSlider);
     sliderRow(spreadLabel, spreadSlider);
-    {
-        auto row = area.removeFromTop(26);
-        phaseLockToggle.setBounds(row.removeFromLeft(200));
-        area.removeFromTop(gap);
-    }
+    comboRow(phaseLockLabel, phaseLockBox, 120);
 
     /* MIDI */
     sectionHeader(midiSection);

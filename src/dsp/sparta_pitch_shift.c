@@ -77,7 +77,7 @@ typedef struct _sparta_pitchShift_data
     double smoothingTauSec;     /* Zeitkonstante; <= 0: kein Smoothing (Audio-Thread) */
     PL_SPARTA_ATOMIC_DOUBLE smoothingTauPending; /* Wunsch (Control-Thread), am Blockanfang uebernommen */
     int binAxisInterp;          /* 1: Faktor linear ueber die Bin-Achse */
-    int phaseLock;              /* 1: Identity Phase Locking (WP-45), Default 0 */
+    int phaseLockMode;          /* WP-45: 0=Aus, 1=Voll, 2=Schmal, 3=Traege */
     int lastPeakCount;          /* Diagnose: Spitzen im letzten Frame (Kanal 0) */
 
     /* internals */
@@ -96,6 +96,11 @@ typedef struct _sparta_pitchShift_data
     float** gSynMagn;
     double** gSynFreqW;         /* Gewichtssumme fuer energienormierte Frequenz */
     int** gAnaLeader;           /* Gebiets-Spitze je Analyse-Bin (WP-45) */
+    /* TRAEGE-Hysterese (WP-45): Fuehrer und dessen Betrag im VORFRAME, je
+       Kanal und Analyse-Bin. Vorallokiert in create(), im Audio-Pfad nur
+       gelesen/geschrieben, keine Allokation. */
+    int** gPrevLeader;
+    float** gPrevLeadMagn;
     int* gRover;
     int stepSize, inFifoLatency;
 
@@ -136,7 +141,7 @@ void sparta_pitchShift_create
     PL_SPARTA_ATOMIC_INIT(&h->smoothingTauPending,
                           SPARTA_PITCH_SHIFT_DEFAULT_TAU_SEC);
     h->binAxisInterp = 1;
-    h->phaseLock = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
+    h->phaseLockMode = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
     h->lastPeakCount = 0;
     h->outputGain = 1.0f;
 
@@ -167,6 +172,15 @@ void sparta_pitchShift_create
     h->gSynFreqW = (double**)calloc2d(nCH, fftFrameSize, sizeof(double));
     /* Gebiets-Spitze je Analyse-Bin; vorallokiert, kein Alloc im Audio-Pfad */
     h->gAnaLeader = (int**)calloc2d(nCH, fftFrameSize / 2 + 1, sizeof(int));
+    /* WP-45 TRAEGE: Fuehrer/ Betrag des Vorframes je Analyse-Bin, ebenfalls
+       vorallokiert. calloc liefert 0; 0 ist ein gueltiger Bin-Index, deshalb
+       wird der Fuehrer explizit auf -1 ("kein Fuehrer") gesetzt. */
+    h->gPrevLeader = (int**)calloc2d(nCH, fftFrameSize / 2 + 1, sizeof(int));
+    h->gPrevLeadMagn = (float**)calloc2d(nCH, fftFrameSize / 2 + 1, sizeof(float));
+    for (i = 0; i < nCH; i++) {
+        for (p = 0; p <= fftFrameSize / 2; p++)
+            h->gPrevLeader[i][p] = -1;
+    }
 
     /* COLA-Normierung: Mittelwert von sum_j w^2(p + j*hop) ueber p = 0..hop-1.
        Ersetzt das hart verdrahtete 2/osamp (RC-5, behebt den -2.5 dB Fehler). */
@@ -206,6 +220,8 @@ void sparta_pitchShift_destroy
         free(h->gSynMagn);
         free(h->gSynFreqW);
         free(h->gAnaLeader);
+        free(h->gPrevLeader);
+        free(h->gPrevLeadMagn);
         free(h);
         h = NULL;
         *hSmb = NULL;
@@ -240,6 +256,49 @@ static int pl_sparta_is_peak(const float* m, int k, int n2, int radius, float fl
             return 0;
     }
     return 1;
+}
+
+/* TRAEGE-Modus (WP-45): uebernimmt den Fuehrer des Vorframes, solange dessen
+ * AKTUELLER Betrag mindestens HOLD_REL des Vorframe-Betrags erreicht. So
+ * ueberlebt eine Spitze kurze Einbrueche (Faktorschwankung, Beating) und die
+ * Gebietsgrenzen springen nicht in jedem Analysefenster. Reiner Speicher-
+ * zugriff auf vorallokierte Felder; deterministisch, keine Allokation. */
+static void pl_sparta_hold_leaders(sparta_pitchShift_data* h, int ch, int n2)
+{
+    int* leader = h->gAnaLeader[ch];
+    const int* prevLeader = h->gPrevLeader[ch];
+    const float* prevMagn = h->gPrevLeadMagn[ch];
+    const float* magn = h->gAnaMagn[ch];
+    int k;
+
+    for (k = 0; k <= n2; k++) {
+        const int pl = prevLeader[k];
+
+        if (pl < 0 || pl > n2)
+            continue;
+        if (!(prevMagn[k] > 0.0f))
+            continue;
+        if (magn[pl] >= SPARTA_PITCH_SHIFT_PHASE_LOCK_HOLD_REL * prevMagn[k])
+            leader[k] = pl;
+    }
+}
+
+/* Schreibt die in diesem Frame tatsaechlich benutzten Fuehrer samt ihres
+ * Betrags als Vorframe-Historie fort (Grundlage der TRAEGE-Hysterese und des
+ * nahtlosen Wechsels zwischen den Modi). Reiner Speicherzugriff. */
+static void pl_sparta_store_leaders(sparta_pitchShift_data* h, int ch, int n2)
+{
+    const int* leader = h->gAnaLeader[ch];
+    int* prevLeader = h->gPrevLeader[ch];
+    float* prevMagn = h->gPrevLeadMagn[ch];
+    int k;
+
+    for (k = 0; k <= n2; k++) {
+        const int pl = leader[k];
+
+        prevLeader[k] = pl;
+        prevMagn[k] = (pl >= 0 && pl <= n2) ? h->gAnaMagn[ch][pl] : 0.0f;
+    }
 }
 
 /* Fuellt h->gAnaLeader[ch][k] mit der Index-Nummer der Spitze, zu deren Gebiet
@@ -281,8 +340,10 @@ static void pl_sparta_assign_regions(sparta_pitchShift_data* h, int ch, int n2)
     }
     if (ch == 0)
         h->lastPeakCount = count;
-    if (count == 0)
+    if (count == 0) {
+        pl_sparta_store_leaders(h, ch, n2);
         return;
+    }
 
     /* Durchgang 2: naeher an der rechten Spitze? Dann umhaengen. Bins vor der
      * ersten Spitze (leader < 0) erhalten die naechste (erste) Spitze, sodass
@@ -297,6 +358,11 @@ static void pl_sparta_assign_regions(sparta_pitchShift_data* h, int ch, int n2)
             leader[k] = next;   /* Gleichstand: links gewinnt (strikt <) */
         }
     }
+
+    /* TRAEGE: alte Fuehrer halten, dann Historie fortschreiben. */
+    if (h->phaseLockMode == SPARTA_PITCH_SHIFT_PHASE_LOCK_SLOW)
+        pl_sparta_hold_leaders(h, ch, n2);
+    pl_sparta_store_leaders(h, ch, n2);
 }
 
 void sparta_pitchShift_apply
@@ -469,7 +535,7 @@ void sparta_pitchShift_apply
                 }
 
                 /* ***************** SYNTHESIS ******************* */
-                if (!h->phaseLock) {
+                if (h->phaseLockMode == SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF) {
                     /* Bisheriger Pfad, unveraendert: jeder Bin fuehrt seine
                        Phase eigenstaendig weiter (bit-identisch bei AUS). */
                     for (k = 0; k <= fftFrameSize2; k++) {
@@ -561,6 +627,21 @@ void sparta_pitchShift_apply
                             src = fftFrameSize2;
                         peakA = h->gAnaLeader[ch][src];
 
+                        /* SCHMAL (WP-45): nur Bins innerhalb der Hauptkeule
+                           (Abstand <= Suchradius) werden gekoppelt. Bins
+                           ausserhalb behalten ihren eigenstaendig
+                           akkumulierten Phasenverlauf. */
+                        if (h->phaseLockMode ==
+                                SPARTA_PITCH_SHIFT_PHASE_LOCK_NARROW) {
+                            int dist = src - peakA;
+
+                            if (dist < 0)
+                                dist = -dist;
+                            if (peakA >= 0 &&
+                                dist > SPARTA_PITCH_SHIFT_PEAK_SEARCH_BINS)
+                                peakA = -1;
+                        }
+
                         phase = (float)h->gSumPhase[ch][k];
                         if (peakA >= 0) {
                             leaderSyn = (int)round((double)peakA * fk);
@@ -641,11 +722,23 @@ void sparta_pitchShift_setBinAxisInterpolation(void* hSmb, int enable)
         h->binAxisInterp = enable ? 1 : 0;
 }
 
-void sparta_pitchShift_setPhaseLock(void* hSmb, int enable)
+void sparta_pitchShift_setPhaseLockMode(void* hSmb, int mode)
 {
     sparta_pitchShift_data *h = (sparta_pitchShift_data*)(hSmb);
-    if (h != NULL)
-        h->phaseLock = enable ? 1 : 0;
+    if (h == NULL)
+        return;
+    if (mode < SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF)
+        mode = SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF;
+    if (mode > SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX)
+        mode = SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX;
+    h->phaseLockMode = mode;
+}
+
+void sparta_pitchShift_setPhaseLock(void* hSmb, int enable)
+{
+    sparta_pitchShift_setPhaseLockMode(hSmb,
+        enable ? SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL
+               : SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF);
 }
 
 int sparta_pitchShift_debug_lastPeakCount(void* hSmb)

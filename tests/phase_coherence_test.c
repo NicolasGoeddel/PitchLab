@@ -78,6 +78,7 @@
 
 #include "sparta_pitch_shift.h"
 #include "pl_fft.h"     /* Teil 3: Spektralmessungen (S1/S6) */
+#include "pl_rt_guard.h" /* Teil 5: Nachweis allokationsfreier Engine-Pfad */
 
 #define PL_SR      ( 48000 )
 #define PL_FFT     ( 4096 )
@@ -232,6 +233,70 @@ static double click_ratio(const float* x, long from, long to)
 static double rel_dev_pct(double got, double ref)
 {
     return (ref > 1e-12) ? ((got - ref) / ref * 100.0) : 0.0;
+}
+
+/* ------------------------------------------------------------------ */
+/*        WP-45: Betriebsarten und Tabellen-Helfer (4 Modi)            */
+/* ------------------------------------------------------------------ */
+
+/* Reihenfolge == Modus 0..3 der Engine. */
+#define PL_PC_MODES ( 4 )
+static const char* const g_pc_mode_name[PL_PC_MODES] = {
+    "Aus", "Voll", "Schmal", "Traege"
+};
+
+/* Zeile mit vier Modus-Spalten (per-Signal-Abschnitte, eingerueckt). */
+static void pc_row(const char* label, const double* v, int prec, int width)
+{
+    int i;
+
+    printf("    %-28s", label);
+    for (i = 0; i < PL_PC_MODES; i++)
+        printf(" %*.*f", width, prec, v[i]);
+    printf("\n");
+}
+
+/* Kopfzeile passend zu pc_row(). */
+static void pc_head(const char* first)
+{
+    int i;
+
+    printf("    %-28s", first);
+    for (i = 0; i < PL_PC_MODES; i++)
+        printf(" %10s", g_pc_mode_name[i]);
+    printf("\n");
+}
+
+/* Zeile mit vier Text-Spalten (z. B. Autokorrelations-Lage). */
+static void pc_row_str(const char* label, const char* const* v)
+{
+    int i;
+
+    printf("    %-28s", label);
+    for (i = 0; i < PL_PC_MODES; i++)
+        printf(" %12s", v[i]);
+    printf("\n");
+}
+
+/* Zusammenfassungs-Variante mit breiterer erster Spalte. */
+static void pc_row_sum(const char* label, const double* v, int prec, int width)
+{
+    int i;
+
+    printf("  %-46s", label);
+    for (i = 0; i < PL_PC_MODES; i++)
+        printf(" %*.*f", width, prec, v[i]);
+    printf("\n");
+}
+
+static void pc_head_sum(const char* first)
+{
+    int i;
+
+    printf("  %-46s", first);
+    for (i = 0; i < PL_PC_MODES; i++)
+        printf(" %10s", g_pc_mode_name[i]);
+    printf("\n");
 }
 
 /* ------------------------------------------------------------------ */
@@ -426,13 +491,19 @@ static void run_step_suite(pl_sig_fn sig, const char* label)
 /*            WP-45 Schritt 2: Schalter-Helfer und Nachweise          */
 /* ------------------------------------------------------------------ */
 
-/* Engine mit explizitem Phase-Lock-Zustand (0 = aus, 1 = an). */
-static void* make_engine_pc(int on)
+/* Engine mit explizitem Phase-Lock-Modus (0 = Aus .. 3 = Traege). */
+static void* make_engine_pc_mode(int mode)
 {
     void* h = make_engine();
     if (h != NULL)
-        sparta_pitchShift_setPhaseLock(h, on);
+        sparta_pitchShift_setPhaseLockMode(h, mode);
     return h;
+}
+
+/* Kompatibilitaets-Helfer fuer die bestehenden AUS/AN-Aufrufe. */
+static void* make_engine_pc(int on)
+{
+    return make_engine_pc_mode(on);
 }
 
 /* Nachweis: mit AUS rechnet die Engine exakt wie in Schritt 1.
@@ -1006,13 +1077,13 @@ static double rp_db(double lin)
 typedef struct {
     const char* label;
     int    hasS1, hasS2, hasS3, hasS4;
-    double rmsDb[2];
-    double s1Db[2];
-    double s2MinDb[2], s2MaxDb[2], s2SpreadDb[2];
-    double s3Max[2];
-    double s4LagMs[2], s4Height[2];
-    double s4ShortLagMs[2], s4ShortHeight[2];
-    double centroid[2], highPct[2];
+    double rmsDb[PL_PC_MODES];
+    double s1Db[PL_PC_MODES];
+    double s2MinDb[PL_PC_MODES], s2MaxDb[PL_PC_MODES], s2SpreadDb[PL_PC_MODES];
+    double s3Max[PL_PC_MODES];
+    double s4LagMs[PL_PC_MODES], s4Height[PL_PC_MODES];
+    double s4ShortLagMs[PL_PC_MODES], s4ShortHeight[PL_PC_MODES];
+    double centroid[PL_PC_MODES], highPct[PL_PC_MODES];
 } PL_RPSum;
 
 static PL_RPSum g_rp_sum[8];
@@ -1028,14 +1099,14 @@ static void rp_fmt_acf(char* buf, size_t sz, double lagMs, double h)
         snprintf(buf, sz, "%.2f ms / %.3f", lagMs, h);
 }
 
-/* Messung eines Signals: AUS (Index 0) gegen AN (Index 1). */
+/* Messung eines Signals: alle vier Phase-Lock-Modi (Index == Modus). */
 static void rp_measure(const char* label, const PL_RPSig* cfg, long n, int wheel,
                        int doS1, int doS2, int doS3, int doS4)
 {
     PL_RPSum* sum = &g_rp_sum[g_rp_nsum];
     PL_RPSpec spec;
     float* in  = NULL;
-    float* out[2] = { NULL, NULL };
+    float* out[PL_PC_MODES];
     double dryRmsDb, dryCentroid = 0.0, dryHigh = 0.0;
     double dryLagMs = 0.0, dryHeight = 0.0;
     double dryShortLagMs = 0.0, dryShortHeight = 0.0;
@@ -1043,22 +1114,32 @@ static void rp_measure(const char* label, const PL_RPSig* cfg, long n, int wheel
     int on;
 
     memset(sum, 0, sizeof(*sum));
+    memset(out, 0, sizeof(out));
     sum->label = label;
     sum->hasS1 = doS1;
     sum->hasS2 = doS2;
     sum->hasS3 = doS3;
     sum->hasS4 = doS4;
 
-    in     = (float*)malloc((size_t)n * sizeof(float));
-    out[0] = (float*)malloc((size_t)n * sizeof(float));
-    out[1] = (float*)malloc((size_t)n * sizeof(float));
-    if (in == NULL || out[0] == NULL || out[1] == NULL) {
+    in = (float*)malloc((size_t)n * sizeof(float));
+    for (on = 0; on < PL_PC_MODES; on++)
+        out[on] = (float*)malloc((size_t)n * sizeof(float));
+    if (in == NULL) {
         printf("  Fehler: Puffer-Allokation fehlgeschlagen\n");
         g_fail++;
         free(in);
-        free(out[0]);
-        free(out[1]);
         return;
+    }
+    for (on = 0; on < PL_PC_MODES; on++) {
+        if (out[on] == NULL) {
+            int j;
+            printf("  Fehler: Puffer-Allokation fehlgeschlagen\n");
+            g_fail++;
+            free(in);
+            for (j = 0; j < PL_PC_MODES; j++)
+                free(out[j]);
+            return;
+        }
     }
 
     rp_build_saw(in, n, cfg);
@@ -1072,16 +1153,17 @@ static void rp_measure(const char* label, const PL_RPSig* cfg, long n, int wheel
         rp_s6_frame(spec.mag, PL_FFT, &dryCentroid, &dryHigh);
     }
 
-    for (on = 0; on < 2; on++) {
-        void* h = make_engine_pc(on);
+    for (on = 0; on < PL_PC_MODES; on++) {
+        void* h = make_engine_pc_mode(on);
 
         if (h == NULL) {
+            int j;
             printf("  Fehler: Engine-Allokation fehlgeschlagen\n");
             g_fail++;
             if (haveSpec) rp_spec_free(&spec);
             free(in);
-            free(out[0]);
-            free(out[1]);
+            for (j = 0; j < PL_PC_MODES; j++)
+                free(out[j]);
             return;
         }
         if (!wheel) {
@@ -1111,7 +1193,7 @@ static void rp_measure(const char* label, const PL_RPSig* cfg, long n, int wheel
         rp_acf_peak(in, from, len, 1, 5, &dryShortLagMs, &dryShortHeight);
     }
 
-    for (on = 0; on < 2; on++) {
+    for (on = 0; on < PL_PC_MODES; on++) {
         const float* y = out[on];
 
         sum->rmsDb[on] = rp_db(rms_win(y, (long)(PL_RP_ANALYSE_AB), n));
@@ -1193,52 +1275,49 @@ static void rp_measure(const char* label, const PL_RPSig* cfg, long n, int wheel
     if (haveSpec)
         rp_spec_free(&spec);
 
-    /* Ausgabe. */
-    printf("    %-32s %10s %10s %10s\n", "Messgroesse", "AUS", "AN", "AN-AUS");
-    printf("    %-32s %10.2f %10.2f %+10.2f\n", "Pegel RMS (dBFS)",
-           sum->rmsDb[0], sum->rmsDb[1], sum->rmsDb[1] - sum->rmsDb[0]);
-    if (doS1) {
-        printf("    %-32s %10.2f %10.2f %+10.2f\n", "S1 Harm. Schaerfe (dB)",
-               sum->s1Db[0], sum->s1Db[1], sum->s1Db[1] - sum->s1Db[0]);
-    }
+    /* Ausgabe: eine Spalte je Phase-Lock-Modus. */
+    pc_head("Messgroesse");
+    pc_row("Pegel RMS (dBFS)", sum->rmsDb, 2, 10);
+    if (doS1)
+        pc_row("S1 Harm. Schaerfe (dB)", sum->s1Db, 2, 10);
     if (doS2) {
-        printf("    %-32s %10.2f %10.2f %+10.2f\n", "S2 RMS min (dBFS)",
-               sum->s2MinDb[0], sum->s2MinDb[1],
-               sum->s2MinDb[1] - sum->s2MinDb[0]);
-        printf("    %-32s %10.2f %10.2f %+10.2f\n", "S2 RMS max (dBFS)",
-               sum->s2MaxDb[0], sum->s2MaxDb[1],
-               sum->s2MaxDb[1] - sum->s2MaxDb[0]);
-        printf("    %-32s %10.2f %10.2f %+10.2f\n", "S2 Spannweite (dB)",
-               sum->s2SpreadDb[0], sum->s2SpreadDb[1],
-               sum->s2SpreadDb[1] - sum->s2SpreadDb[0]);
+        pc_row("S2 RMS min (dBFS)", sum->s2MinDb, 2, 10);
+        pc_row("S2 RMS max (dBFS)", sum->s2MaxDb, 2, 10);
+        pc_row("S2 Spannweite (dB)", sum->s2SpreadDb, 2, 10);
     }
-    if (doS3) {
-        printf("    %-32s %10.4f %10.4f %+10.4f\n", "S3 Klick-Ratio (max)",
-               sum->s3Max[0], sum->s3Max[1], sum->s3Max[1] - sum->s3Max[0]);
-    }
+    if (doS3)
+        pc_row("S3 Klick-Ratio (max)", sum->s3Max, 4, 12);
     if (doS4) {
-        char a[32], b[32], c[32], d[32];
+        char sLong[PL_PC_MODES][32];
+        char sShort[PL_PC_MODES][32];
+        const char* pLong[PL_PC_MODES];
+        const char* pShort[PL_PC_MODES];
+        char a[32], b[32];
+        int q;
 
-        rp_fmt_acf(a, sizeof(a), sum->s4LagMs[0], sum->s4Height[0]);
-        rp_fmt_acf(b, sizeof(b), sum->s4LagMs[1], sum->s4Height[1]);
-        rp_fmt_acf(c, sizeof(c), sum->s4ShortLagMs[0], sum->s4ShortHeight[0]);
-        rp_fmt_acf(d, sizeof(d), sum->s4ShortLagMs[1], sum->s4ShortHeight[1]);
-        printf("    %-32s %13s %13s\n", "S4 Nebenmax 1-20 ms (ms/Hoehe)", a, b);
-        printf("    %-32s %13s %13s\n", "S4 Nebenmax 1-5 ms (ms/Hoehe)", c, d);
+        for (q = 0; q < PL_PC_MODES; q++) {
+            rp_fmt_acf(sLong[q], sizeof(sLong[q]),
+                       sum->s4LagMs[q], sum->s4Height[q]);
+            rp_fmt_acf(sShort[q], sizeof(sShort[q]),
+                       sum->s4ShortLagMs[q], sum->s4ShortHeight[q]);
+            pLong[q] = sLong[q];
+            pShort[q] = sShort[q];
+        }
+        pc_row_str("S4 Nebenmax 1-20 ms", pLong);
+        pc_row_str("S4 Nebenmax 1-5 ms", pShort);
         rp_fmt_acf(a, sizeof(a), dryLagMs, dryHeight);
         rp_fmt_acf(b, sizeof(b), dryShortLagMs, dryShortHeight);
         printf("      trocken: 1-20 ms %s | 1-5 ms %s\n", a, b);
     }
-    printf("    %-32s %10.1f %10.1f %+10.1f\n", "S6 Schwerpunkt (Hz)",
-           sum->centroid[0], sum->centroid[1],
-           sum->centroid[1] - sum->centroid[0]);
-    printf("    %-32s %10.3f %10.3f %+10.3f\n", "S6 Anteil > 5 kHz (%)",
-           sum->highPct[0], sum->highPct[1],
-           sum->highPct[1] - sum->highPct[0]);
+    pc_row("S6 Schwerpunkt (Hz)", sum->centroid, 1, 10);
+    pc_row("S6 Anteil > 5 kHz (%)", sum->highPct, 3, 12);
 
     free(in);
-    free(out[0]);
-    free(out[1]);
+    {
+        int q;
+        for (q = 0; q < PL_PC_MODES; q++)
+            free(out[q]);
+    }
     g_rp_nsum++;
 }
 
@@ -1266,8 +1345,8 @@ static void rp_drift_run(const char* label, double factor, long n,
     rp_build_saw(in, n, cfg);
 
     printf("\n[S5] %s, %.2f s\n", label, (double)n / (double)PL_SR);
-    for (on = 0; on < 2; on++) {
-        void* h = make_engine_pc(on);
+    for (on = 0; on < PL_PC_MODES; on++) {
+        void* h = make_engine_pc_mode(on);
 
         if (h == NULL) {
             printf("  Fehler: Engine-Allokation fehlgeschlagen\n");
@@ -1282,9 +1361,9 @@ static void rp_drift_run(const char* label, double factor, long n,
 
         first = rms_win(out, PL_SR / 2, PL_SR);            /* 0.5 .. 1.0 s */
         last  = rms_win(out, n - PL_SR / 2, n);            /* 19.5 .. 20.0 s */
-        printf("    %s: erstes Fenster %.5f, letztes Fenster %.5f, "
+        printf("    %-6s: erstes Fenster %.5f, letztes Fenster %.5f, "
                "Drift %+.2f %% (%+.2f dB)\n",
-               on ? "AN " : "AUS", first, last,
+               g_pc_mode_name[on], first, last,
                rel_dev_pct(last, first),
                20.0 * log10((last > 1e-12 ? last : 1e-12)
                             / (first > 1e-12 ? first : 1e-12)));
@@ -1303,96 +1382,91 @@ static void rp_drift_run(const char* label, double factor, long n,
     free(out);
 }
 
-/* Zusammenfassende Tabelle ueber alle Signale. */
+/* Zusammenfassende Tabellen ueber alle Signale (Spalten = Modi 0..3). */
 static void rp_summary(void)
 {
-    int i;
+    int i, q;
 
-    printf("\n--- Teil 3, Zusammenfassung AUS gegen AN "
-           "(Differenz = AN minus AUS) ---\n");
+    printf("\n--- Teil 3, Zusammenfassung je Phase-Lock-Modus "
+           "(Spalten = Aus/Voll/Schmal/Traege) ---\n");
 
-    printf("\n  Pegel\n");
-    printf("  %-46s %9s %9s %9s\n", "Signal", "AUS dBFS", "AN dBFS", "Diff dB");
-    for (i = 0; i < g_rp_nsum; i++) {
-        printf("  %-46s %9.2f %9.2f %+9.2f\n", g_rp_sum[i].label,
-               g_rp_sum[i].rmsDb[0], g_rp_sum[i].rmsDb[1],
-               g_rp_sum[i].rmsDb[1] - g_rp_sum[i].rmsDb[0]);
-    }
+    printf("\n  Pegel (dBFS)\n");
+    pc_head_sum("Signal");
+    for (i = 0; i < g_rp_nsum; i++)
+        pc_row_sum(g_rp_sum[i].label, g_rp_sum[i].rmsDb, 2, 10);
 
     printf("\n  S1 Harmonische Schaerfe (dB, Median)\n");
-    printf("  %-46s %9s %9s %9s\n", "Signal", "AUS", "AN", "Diff");
+    pc_head_sum("Signal");
     for (i = 0; i < g_rp_nsum; i++) {
         if (!g_rp_sum[i].hasS1)
             continue;
-        printf("  %-46s %9.2f %9.2f %+9.2f\n", g_rp_sum[i].label,
-               g_rp_sum[i].s1Db[0], g_rp_sum[i].s1Db[1],
-               g_rp_sum[i].s1Db[1] - g_rp_sum[i].s1Db[0]);
+        pc_row_sum(g_rp_sum[i].label, g_rp_sum[i].s1Db, 2, 10);
     }
 
     printf("\n  S2 Pegelstabilitaet, RMS-Spannweite in 20-ms-Fenstern (dB)\n");
-    printf("  %-46s %9s %9s %9s\n", "Signal", "AUS", "AN", "Diff");
+    pc_head_sum("Signal");
     for (i = 0; i < g_rp_nsum; i++) {
         if (!g_rp_sum[i].hasS2)
             continue;
-        printf("  %-46s %9.2f %9.2f %+9.2f\n", g_rp_sum[i].label,
-               g_rp_sum[i].s2SpreadDb[0], g_rp_sum[i].s2SpreadDb[1],
-               g_rp_sum[i].s2SpreadDb[1] - g_rp_sum[i].s2SpreadDb[0]);
+        pc_row_sum(g_rp_sum[i].label, g_rp_sum[i].s2SpreadDb, 2, 10);
     }
 
     printf("\n  S3 Klick-Ratio beim schnellen Pitch-Rad (Maximum)\n");
-    printf("  %-46s %9s %9s %9s\n", "Signal", "AUS", "AN", "Diff");
+    pc_head_sum("Signal");
     for (i = 0; i < g_rp_nsum; i++) {
         if (!g_rp_sum[i].hasS3)
             continue;
-        printf("  %-46s %9.4f %9.4f %+9.4f\n", g_rp_sum[i].label,
-               g_rp_sum[i].s3Max[0], g_rp_sum[i].s3Max[1],
-               g_rp_sum[i].s3Max[1] - g_rp_sum[i].s3Max[0]);
+        pc_row_sum(g_rp_sum[i].label, g_rp_sum[i].s3Max, 4, 12);
     }
 
     printf("\n  S4 Autokorrelation, staerkstes Nebenmaximum 1-20 ms "
            "(Lage ms / Hoehe)\n");
-    printf("  %-46s %17s %17s\n", "Signal", "AUS", "AN");
+    pc_head_sum("Signal");
     for (i = 0; i < g_rp_nsum; i++) {
-        char a[32], b[32];
+        char buf[48];
 
         if (!g_rp_sum[i].hasS4)
             continue;
-        rp_fmt_acf(a, sizeof(a),
-                   g_rp_sum[i].s4LagMs[0], g_rp_sum[i].s4Height[0]);
-        rp_fmt_acf(b, sizeof(b),
-                   g_rp_sum[i].s4LagMs[1], g_rp_sum[i].s4Height[1]);
-        printf("  %-46s %17s %17s\n", g_rp_sum[i].label, a, b);
+        printf("  %-46s", g_rp_sum[i].label);
+        for (q = 0; q < PL_PC_MODES; q++) {
+            rp_fmt_acf(buf, sizeof(buf),
+                       g_rp_sum[i].s4LagMs[q], g_rp_sum[i].s4Height[q]);
+            printf(" %17s", buf);
+        }
+        printf("\n");
     }
     printf("  Hinweis: 7.65 ms = 1 Periode, 15.29 ms = 2 Perioden bei 130.8 Hz.\n"
            "  Bei tonalen Signalen liegen die Nebenmaxima immer dort (~1.0);\n"
-           "  ein Lagewechsel AUS/AN ist dann ein Gleichstand, kein Delay.\n");
+           "  ein Lagewechsel zwischen Modi ist dann ein Gleichstand, kein Delay.\n");
 
     printf("\n  S4b Autokorrelation unterhalb der Grundperiode, 1-5 ms "
            "(Lage ms / Hoehe)\n");
-    printf("  %-46s %17s %17s\n", "Signal", "AUS", "AN");
+    pc_head_sum("Signal");
     for (i = 0; i < g_rp_nsum; i++) {
-        char a[32], b[32];
+        char buf[48];
 
         if (!g_rp_sum[i].hasS4)
             continue;
-        rp_fmt_acf(a, sizeof(a),
-                   g_rp_sum[i].s4ShortLagMs[0], g_rp_sum[i].s4ShortHeight[0]);
-        rp_fmt_acf(b, sizeof(b),
-                   g_rp_sum[i].s4ShortLagMs[1], g_rp_sum[i].s4ShortHeight[1]);
-        printf("  %-46s %17s %17s\n", g_rp_sum[i].label, a, b);
+        printf("  %-46s", g_rp_sum[i].label);
+        for (q = 0; q < PL_PC_MODES; q++) {
+            rp_fmt_acf(buf, sizeof(buf),
+                       g_rp_sum[i].s4ShortLagMs[q],
+                       g_rp_sum[i].s4ShortHeight[q]);
+            printf(" %17s", buf);
+        }
+        printf("\n");
     }
 
-    printf("\n  S6 Spektraler Schwerpunkt (Hz) / Anteil > 5 kHz (%%)\n");
-    printf("  %-46s %19s %19s\n", "Signal", "AUS", "AN");
-    for (i = 0; i < g_rp_nsum; i++) {
-        char a[40], b[40];
+    printf("\n  S6 Spektraler Schwerpunkt (Hz)\n");
+    pc_head_sum("Signal");
+    for (i = 0; i < g_rp_nsum; i++)
+        pc_row_sum(g_rp_sum[i].label, g_rp_sum[i].centroid, 1, 10);
 
-        snprintf(a, sizeof(a), "%.0f Hz / %.3f %%",
-                 g_rp_sum[i].centroid[0], g_rp_sum[i].highPct[0]);
-        snprintf(b, sizeof(b), "%.0f Hz / %.3f %%",
-                 g_rp_sum[i].centroid[1], g_rp_sum[i].highPct[1]);
-        printf("  %-46s %19s %19s\n", g_rp_sum[i].label, a, b);
-    }
+    printf("\n  S6 Anteil > 5 kHz (%%)\n");
+    pc_head_sum("Signal");
+    for (i = 0; i < g_rp_nsum; i++)
+        pc_row_sum(g_rp_sum[i].label, g_rp_sum[i].highPct, 3, 12);
+
     printf("\n");
 }
 
@@ -1403,7 +1477,7 @@ static void rp_suite(void)
     long n;
 
     printf("\n==============================================================\n");
-    printf("TEIL 3 (Messung): realistische Signale, AUS gegen AN\n");
+    printf("TEIL 3 (Messung): realistische Signale, vier Phase-Lock-Modi\n");
     printf("Reine Ausgabe, keine Erwartungen - der Test bleibt gruen.\n");
     printf("Hinweis: nur 48 kHz; 44,1 kHz ist hier nicht abgedeckt.\n");
     printf("==============================================================\n");
@@ -1651,17 +1725,17 @@ static double t4_click_max(const float* x, long n, long t0)
 
 typedef struct {
     const char* label;
-    double levelDb[2];
-    double amSpanDb[2], amMod[2];
-    double sharpDb[2];
-    double centroid[2];
-    double clickMax[2];
+    double levelDb[PL_PC_MODES];
+    double amSpanDb[PL_PC_MODES], amMod[PL_PC_MODES];
+    double sharpDb[PL_PC_MODES];
+    double centroid[PL_PC_MODES];
+    double clickMax[PL_PC_MODES];
 } PL_T4Sum;
 
 static PL_T4Sum g_t4_sum[8];
 static int     g_t4_nsum = 0;
 
-/* Ein Fall: AUS (Index 0) gegen AN (Index 1); nur Ausgabe. */
+/* Ein Fall: alle vier Phase-Lock-Modi (Index == Modus); nur Ausgabe. */
 static void t4_measure(const char* label, double ratio,
                        int trackInput, int withDrift)
 {
@@ -1670,41 +1744,52 @@ static void t4_measure(const char* label, double ratio,
     PL_T4Sum* sum = &g_t4_sum[g_t4_nsum];
     PL_RPSpec spec;
     float* in = NULL;
-    float* out[2] = { NULL, NULL };
+    float* out[PL_PC_MODES];
     int haveSpec = 0;
     int on;
 
     memset(sum, 0, sizeof(*sum));
+    memset(out, 0, sizeof(out));
     sum->label = label;
 
-    in     = (float*)malloc((size_t)n * sizeof(float));
-    out[0] = (float*)malloc((size_t)n * sizeof(float));
-    out[1] = (float*)malloc((size_t)n * sizeof(float));
-    if (in == NULL || out[0] == NULL || out[1] == NULL) {
+    in = (float*)malloc((size_t)n * sizeof(float));
+    for (on = 0; on < PL_PC_MODES; on++)
+        out[on] = (float*)malloc((size_t)n * sizeof(float));
+    if (in == NULL) {
         printf("  Fehler: Puffer-Allokation fehlgeschlagen\n");
         g_fail++;
         free(in);
-        free(out[0]);
-        free(out[1]);
         return;
+    }
+    for (on = 0; on < PL_PC_MODES; on++) {
+        if (out[on] == NULL) {
+            int j;
+            printf("  Fehler: Puffer-Allokation fehlgeschlagen\n");
+            g_fail++;
+            free(in);
+            for (j = 0; j < PL_PC_MODES; j++)
+                free(out[j]);
+            return;
+        }
     }
 
     t4_build_vocal(in, n, withDrift);
     haveSpec = rp_spec_init(&spec, PL_FFT);
 
-    for (on = 0; on < 2; on++) {
-        void* h = make_engine_pc(on);
+    for (on = 0; on < PL_PC_MODES; on++) {
+        void* h = make_engine_pc_mode(on);
         const double f0 = ratio * (trackInput
                                    ? pow(2.0, -t4_cents(0, withDrift) / 1200.0)
                                    : 1.0);
 
         if (h == NULL) {
+            int j;
             printf("  Fehler: Engine-Allokation fehlgeschlagen\n");
             g_fail++;
             if (haveSpec) rp_spec_free(&spec);
             free(in);
-            free(out[0]);
-            free(out[1]);
+            for (j = 0; j < PL_PC_MODES; j++)
+                free(out[j]);
             return;
         }
         sparta_pitchShift_resetFactor(h, (float)f0);
@@ -1712,7 +1797,7 @@ static void t4_measure(const char* label, double ratio,
         sparta_pitchShift_destroy(&h);
     }
 
-    for (on = 0; on < 2; on++) {
+    for (on = 0; on < PL_PC_MODES; on++) {
         const float* y = out[on];
         double* vSharp = NULL;
         double* vCent  = NULL;
@@ -1756,80 +1841,495 @@ static void t4_measure(const char* label, double ratio,
            ratio,
            trackInput ? "(Ziel/Eingang nachgefuehrt)" : "(konstant)",
            withDrift ? "mit Drift +-10 Cent/2 s" : "ohne Drift");
-    printf("    %-30s %10s %10s %10s\n", "Messgroesse", "AUS", "AN", "AN-AUS");
-    printf("    %-30s %10.2f %10.2f %+10.2f\n", "Pegel RMS (dBFS)",
-           sum->levelDb[0], sum->levelDb[1],
-           sum->levelDb[1] - sum->levelDb[0]);
-    printf("    %-30s %10.2f %10.2f %+10.2f\n", "AM Spannweite (dB)",
-           sum->amSpanDb[0], sum->amSpanDb[1],
-           sum->amSpanDb[1] - sum->amSpanDb[0]);
-    printf("    %-30s %10.3f %10.3f %+10.3f\n", "AM Modulationsgrad",
-           sum->amMod[0], sum->amMod[1],
-           sum->amMod[1] - sum->amMod[0]);
-    printf("    %-30s %10.2f %10.2f %+10.2f\n", "Harm. Schaerfe (dB)",
-           sum->sharpDb[0], sum->sharpDb[1],
-           sum->sharpDb[1] - sum->sharpDb[0]);
-    printf("    %-30s %10.1f %10.1f %+10.1f\n", "Schwerpunkt (Hz)",
-           sum->centroid[0], sum->centroid[1],
-           sum->centroid[1] - sum->centroid[0]);
-    printf("    %-30s %10.4f %10.4f %+10.4f\n", "Klick-Ratio (max)",
-           sum->clickMax[0], sum->clickMax[1],
-           sum->clickMax[1] - sum->clickMax[0]);
+    pc_head("Messgroesse");
+    pc_row("Pegel RMS (dBFS)", sum->levelDb, 2, 10);
+    pc_row("AM Spannweite (dB)", sum->amSpanDb, 2, 10);
+    pc_row("AM Modulationsgrad", sum->amMod, 3, 12);
+    pc_row("Harm. Schaerfe (dB)", sum->sharpDb, 2, 10);
+    pc_row("Schwerpunkt (Hz)", sum->centroid, 1, 10);
+    pc_row("Klick-Ratio (max)", sum->clickMax, 4, 12);
 
     g_t4_nsum++;
     free(in);
-    free(out[0]);
-    free(out[1]);
+    {
+        int q;
+        for (q = 0; q < PL_PC_MODES; q++)
+            free(out[q]);
+    }
 }
 
 static void t4_summary(void)
 {
     int i;
 
-    printf("\n--- Teil 4, Zusammenfassung (Differenz = AN minus AUS) ---\n");
+    printf("\n--- Teil 4, Zusammenfassung je Phase-Lock-Modus "
+           "(Spalten = Aus/Voll/Schmal/Traege) ---\n");
 
     printf("\n  AM-Tiefe, RMS-Spannweite in 10-ms-Fenstern (dB)\n");
-    printf("  %-48s %9s %9s %9s\n", "Fall", "AUS", "AN", "Diff");
+    pc_head_sum("Fall");
     for (i = 0; i < g_t4_nsum; i++)
-        printf("  %-48s %9.2f %9.2f %+9.2f\n", g_t4_sum[i].label,
-               g_t4_sum[i].amSpanDb[0], g_t4_sum[i].amSpanDb[1],
-               g_t4_sum[i].amSpanDb[1] - g_t4_sum[i].amSpanDb[0]);
+        pc_row_sum(g_t4_sum[i].label, g_t4_sum[i].amSpanDb, 2, 10);
 
     printf("\n  AM-Tiefe, Modulationsgrad (0 = konstant, 1 = voll ausgesteuert)\n");
-    printf("  %-48s %9s %9s %9s\n", "Fall", "AUS", "AN", "Diff");
+    pc_head_sum("Fall");
     for (i = 0; i < g_t4_nsum; i++)
-        printf("  %-48s %9.3f %9.3f %+9.3f\n", g_t4_sum[i].label,
-               g_t4_sum[i].amMod[0], g_t4_sum[i].amMod[1],
-               g_t4_sum[i].amMod[1] - g_t4_sum[i].amMod[0]);
+        pc_row_sum(g_t4_sum[i].label, g_t4_sum[i].amMod, 3, 12);
 
     printf("\n  Harmonische Schaerfe (dB, Median)\n");
-    printf("  %-48s %9s %9s %9s\n", "Fall", "AUS", "AN", "Diff");
+    pc_head_sum("Fall");
     for (i = 0; i < g_t4_nsum; i++)
-        printf("  %-48s %9.2f %9.2f %+9.2f\n", g_t4_sum[i].label,
-               g_t4_sum[i].sharpDb[0], g_t4_sum[i].sharpDb[1],
-               g_t4_sum[i].sharpDb[1] - g_t4_sum[i].sharpDb[0]);
+        pc_row_sum(g_t4_sum[i].label, g_t4_sum[i].sharpDb, 2, 10);
 
     printf("\n  Spektraler Schwerpunkt (Hz)\n");
-    printf("  %-48s %9s %9s %9s\n", "Fall", "AUS", "AN", "Diff");
+    pc_head_sum("Fall");
     for (i = 0; i < g_t4_nsum; i++)
-        printf("  %-48s %9.1f %9.1f %+9.1f\n", g_t4_sum[i].label,
-               g_t4_sum[i].centroid[0], g_t4_sum[i].centroid[1],
-               g_t4_sum[i].centroid[1] - g_t4_sum[i].centroid[0]);
+        pc_row_sum(g_t4_sum[i].label, g_t4_sum[i].centroid, 1, 10);
 
     printf("\n  Klick-Ratio (Maximum ueber den Lauf)\n");
-    printf("  %-48s %9s %9s %9s\n", "Fall", "AUS", "AN", "Diff");
+    pc_head_sum("Fall");
     for (i = 0; i < g_t4_nsum; i++)
-        printf("  %-48s %9.4f %9.4f %+9.4f\n", g_t4_sum[i].label,
-               g_t4_sum[i].clickMax[0], g_t4_sum[i].clickMax[1],
-               g_t4_sum[i].clickMax[1] - g_t4_sum[i].clickMax[0]);
+        pc_row_sum(g_t4_sum[i].label, g_t4_sum[i].clickMax, 4, 12);
 
     printf("\n  Pegel (dBFS)\n");
-    printf("  %-48s %9s %9s %9s\n", "Fall", "AUS", "AN", "Diff");
+    pc_head_sum("Fall");
     for (i = 0; i < g_t4_nsum; i++)
-        printf("  %-48s %9.2f %9.2f %+9.2f\n", g_t4_sum[i].label,
-               g_t4_sum[i].levelDb[0], g_t4_sum[i].levelDb[1],
-               g_t4_sum[i].levelDb[1] - g_t4_sum[i].levelDb[0]);
+        pc_row_sum(g_t4_sum[i].label, g_t4_sum[i].levelDb, 2, 10);
     printf("\n");
+}
+
+/* ==================================================================== */
+/*  TEIL 5: Faktor-Raster, Bin-Lage und Wobble je Modus (F1/F2/F3)      */
+/* ==================================================================== */
+/*
+ * Fragestellung des Nutzers: liegt die sinkende harmonische Schaerfe am
+ * Faktor selbst oder an der Lage der Obertöne relativ zu den FFT-Bins?
+ *
+ * F1 rastet den Faktor ueber 0.50..2.00 und misst je Modus. Aus den
+ *    schlechtesten Faktoren aller Modi laesst sich ablesen, ob dieselben
+ *    Faktoren auffallen (dann haengt es am Faktor) oder ob jeder Modus an
+ *    anderen Stellen einbricht (dann an der Lage der Teiltonen).
+ * F2 haelt den Faktor fest und legt die Harmonischen einmal exakt auf
+ *    Bin-Mitten und einmal exakt zwischen zwei Bins.
+ * F3 wiederholt die Wobble-Faelle aus Teil 4 (die Daten stehen in g_t4_sum).
+ *
+ * Laufzeit: pro Messpunkt 0,5 s Audio (statt 2 s), Auswertung ab 0,15 s
+ * (FIFO-/Glaettungs-Latenz ist bis dahin eingeschwungen). 38 Faktor-Punkte x
+ * 4 Modi = 76 s Audio; zusammen mit F2 bleibt der Test deutlich unter 30 s.
+ */
+
+#define PL_F5_LEN_SEC   ( 0.5 )
+#define PL_F5_SKIP_SEC  ( 0.15 )
+#define PL_F5_MAX_POINTS ( 48 )
+
+/* Bandbegrenzter Saegezahn (1/h), auf Spitzenwert 0.30 normiert. */
+static void f5_build_saw(float* dst, long n, double f0, int nHarm)
+{
+    double phase = 0.0, peakAbs = 0.0;
+    long i;
+    int h;
+
+    for (i = 0; i < n; i++) {
+        double s = 0.0;
+
+        for (h = 1; h <= nHarm; h++)
+            s += sin((double)h * phase) / (double)h;
+        dst[i] = (float)s;
+        phase += 2.0 * PL_PI * f0 / (double)PL_SR;
+        if (phase > 2.0 * PL_PI)
+            phase -= 2.0 * PL_PI;
+        if (fabs(s) > peakAbs)
+            peakAbs = fabs(s);
+    }
+    if (peakAbs > 1e-12) {
+        const double sc = 0.30 / peakAbs;
+
+        for (i = 0; i < n; i++)
+            dst[i] = (float)((double)dst[i] * sc);
+    }
+}
+
+/* Robuste harmonische Schaerfe fuer alle Grundfrequenzen: mittlere Leistung
+ * in +-1 Bin um die erwarteten Harmonischen (m=1..8) gegen die mittlere
+ * Leistung aller uebrigen Bins (Abstand > 1 Bin). Anders als die aelteren
+ * Varianten braucht sie keine Luecken zwischen den Harmonischen und ist
+ * deshalb auch bei Faktor 0.5 (55 Hz -> 4.7 Bins Abstand) definiert.
+ * Hoeher = klarer. */
+static double f5_harm_sharpness(const float* mag, int N, double f0Out)
+{
+    const double binHz = (double)PL_SR / (double)N;
+    const int    n2    = N / 2;
+    double peakSum = 0.0, gapSum = 0.0;
+    int nPeak = 0, nGap = 0;
+    int m, k;
+
+    for (m = 1; m <= 8; m++) {
+        int c = (int)floor((double)m * f0Out / binHz + 0.5);
+
+        for (k = c - 1; k <= c + 1; k++) {
+            if (k >= 1 && k <= n2) {
+                peakSum += (double)mag[k] * (double)mag[k];
+                nPeak++;
+            }
+        }
+    }
+    for (k = 1; k <= n2; k++) {
+        int isPeak = 0;
+
+        for (m = 1; m <= 8; m++) {
+            int c = (int)floor((double)m * f0Out / binHz + 0.5);
+
+            if (k >= c - 1 && k <= c + 1) {
+                isPeak = 1;
+                break;
+            }
+        }
+        if (!isPeak) {
+            gapSum += (double)mag[k] * (double)mag[k];
+            nGap++;
+        }
+    }
+    if (nPeak == 0 || nGap == 0)
+        return 0.0;
+    {
+        const double p = peakSum / (double)nPeak;
+        const double g = gapSum / (double)nGap;
+
+        if (p <= 0.0 || g <= 1e-30)
+            return 0.0;
+        return 10.0 * log10(p / g);
+    }
+}
+
+/* Median der Schaerfe ueber alle Frames ab PL_F5_SKIP_SEC. */
+static double f5_sharpness_run(const float* y, long n, double f0Out)
+{
+    PL_RPSpec spec;
+    double* v;
+    long t;
+    int nf = 0, cap;
+    double result = 0.0;
+
+    if (!rp_spec_init(&spec, PL_FFT))
+        return 0.0;
+    cap = (int)(n / PL_HOP) + 1;
+    v = (double*)malloc((size_t)cap * sizeof(double));
+    if (v != NULL) {
+        for (t = (long)(PL_F5_SKIP_SEC * PL_SR); t + PL_FFT <= n; t += PL_HOP) {
+            rp_spec_mag(&spec, y + t);
+            v[nf++] = f5_harm_sharpness(spec.mag, PL_FFT, f0Out);
+        }
+        if (nf > 0)
+            result = rp_median(v, nf);
+        free(v);
+    }
+    rp_spec_free(&spec);
+    return result;
+}
+
+/* Rendert `in` mit festem Faktor in einem Modus und liefert die Schaerfe
+ * bezogen auf die erwartete Ausgangs-Grundfrequenz f0Out. */
+static double f5_render_mode(const float* in, long n, float factor,
+                             int mode, double f0Out)
+{
+    void* h = make_engine_pc_mode(mode);
+    float* out;
+    double s;
+
+    if (h == NULL)
+        return 0.0;
+    out = (float*)malloc((size_t)n * sizeof(float));
+    if (out == NULL) {
+        sparta_pitchShift_destroy(&h);
+        return 0.0;
+    }
+    sparta_pitchShift_resetFactor(h, factor);
+    /* RT-Nachweis: Der eigentliche Sample-Pfad darf weder allokieren noch
+     * sperren. Spektralanalyse/Mittelung liegen ausserhalb der Region. */
+    pl_rt_guard_enter("sparta-apply");
+    render_buf_const(h, out, n, in, factor);
+    pl_rt_guard_exit();
+    s = f5_sharpness_run(out, n, f0Out);
+    free(out);
+    sparta_pitchShift_destroy(&h);
+    return s;
+}
+
+/* Indizes der `want` kleinsten Werte (aufsteigend), ohne Allokation. */
+static void f5_worst(const double* s, int npts, int* out, int want)
+{
+    int i, j, k;
+
+    for (k = 0; k < want; k++) {
+        int best = -1;
+
+        for (i = 0; i < npts; i++) {
+            int used = 0;
+
+            for (j = 0; j < k; j++)
+                if (out[j] == i)
+                    used = 1;
+            if (used)
+                continue;
+            if (best < 0 || s[i] < s[best])
+                best = i;
+        }
+        out[k] = best;
+    }
+}
+
+/* ------------------------------- F1 -------------------------------- */
+
+static double g_f1_factor[PL_F5_MAX_POINTS];
+static double g_f1_sharp[PL_F5_MAX_POINTS][PL_PC_MODES];
+static int    g_f1_n = 0;
+
+static void f5_f1(void)
+{
+    const long n = (long)(PL_F5_LEN_SEC * PL_SR);
+    static const double extra[] = {
+        1.0595, 1.1225, 1.2599, 1.3348, 1.4983, 1.8877, 2.0
+    };
+    int worst[PL_PC_MODES][5];
+    float* in;
+    int i, j, m, nf = 0;
+
+    printf("\n---- TEIL 5 / F1: Faktor-Scan "
+           "(Saegezahn 110 Hz, 12 Harmonische) ----\n");
+
+    /* Raster 0.50 .. 2.00 in 0.05-Schritten (31 Punkte). */
+    for (i = 0; i <= 30; i++)
+        g_f1_factor[nf++] = 0.50 + 0.05 * (double)i;
+    /* Musikalisch relevante Verhaeltnisse, ohne Doppelungen. */
+    for (i = 0; i < (int)(sizeof(extra) / sizeof(extra[0])); i++) {
+        int dup = 0;
+
+        for (j = 0; j < nf; j++)
+            if (fabs(g_f1_factor[j] - extra[i]) < 1e-6)
+                dup = 1;
+        if (!dup && nf < PL_F5_MAX_POINTS)
+            g_f1_factor[nf++] = extra[i];
+    }
+    g_f1_n = nf;
+
+    in = (float*)malloc((size_t)n * sizeof(float));
+    if (in == NULL) {
+        printf("  Fehler: Puffer-Allokation fehlgeschlagen\n");
+        g_fail++;
+        return;
+    }
+    f5_build_saw(in, n, PL_RP_F0, 12);
+
+    for (i = 0; i < nf; i++) {
+        for (m = 0; m < PL_PC_MODES; m++)
+            g_f1_sharp[i][m] = f5_render_mode(
+                in, n, (float)g_f1_factor[i], m,
+                PL_RP_F0 * g_f1_factor[i]);
+    }
+    free(in);
+
+    {
+        double fmin = g_f1_factor[0], fmax = g_f1_factor[0];
+
+        for (i = 1; i < nf; i++) {
+            if (g_f1_factor[i] < fmin) fmin = g_f1_factor[i];
+            if (g_f1_factor[i] > fmax) fmax = g_f1_factor[i];
+        }
+        printf("  Punkte: %d Faktoren (%.2f .. %.2f), Messdauer je Punkt "
+               "%.2f s\n", nf, fmin, fmax, PL_F5_LEN_SEC);
+    }
+
+    printf("\n  Kennzahlen der harmonischen Schaerfe (dB)\n");
+    printf("  %-8s %10s %10s %10s %14s\n",
+           "Modus", "Min", "Max", "Mittel", "schlechtester");
+    for (m = 0; m < PL_PC_MODES; m++) {
+        double mn = 1e9, mx = -1e9, sum = 0.0;
+        int imin = 0;
+
+        for (i = 0; i < nf; i++) {
+            const double v = g_f1_sharp[i][m];
+
+            sum += v;
+            if (v < mn) { mn = v; imin = i; }
+            if (v > mx) mx = v;
+        }
+        printf("  %-8s %10.2f %10.2f %10.2f %10.3f\n",
+               g_pc_mode_name[m], mn, mx, sum / (double)nf,
+               g_f1_factor[imin]);
+    }
+
+    printf("\n  Die fuenf schlechtesten Faktoren je Modus (Schaerfe in dB)\n");
+    for (m = 0; m < PL_PC_MODES; m++) {
+        /* f5_worst erwartet einen zusammenhaengenden Vektor; die Werte eines
+         * Modus liegen spaltenweise, deshalb lokal kopieren. */
+        double col[PL_F5_MAX_POINTS];
+
+        for (i = 0; i < nf; i++)
+            col[i] = g_f1_sharp[i][m];
+        f5_worst(col, nf, worst[m], 5);
+        printf("    %-7s:", g_pc_mode_name[m]);
+        for (j = 0; j < 5; j++) {
+            const int idx = worst[m][j];
+
+            printf("  %.4f (%.2f)", g_f1_factor[idx],
+                   g_f1_sharp[idx][m]);
+        }
+        printf("\n");
+    }
+
+    printf("\n  Uebereinstimmung der Top-5-Faktoren zwischen den Modi\n");
+    for (i = 0; i < PL_PC_MODES; i++) {
+        for (j = i + 1; j < PL_PC_MODES; j++) {
+            int a, b, common = 0;
+            char list[128];
+            size_t pos = 0;
+
+            list[0] = '\0';
+            for (a = 0; a < 5; a++) {
+                for (b = 0; b < 5; b++) {
+                    if (worst[i][a] == worst[j][b]) {
+                        common++;
+                        pos += (size_t)snprintf(list + pos, sizeof(list) - pos,
+                                                "%s%.4f", pos ? ", " : "",
+                                                g_f1_factor[worst[i][a]]);
+                        if (pos >= sizeof(list))
+                            pos = sizeof(list) - 1;
+                    }
+                }
+            }
+            printf("    %-7s / %-7s: %d von 5 gemeinsam",
+                   g_pc_mode_name[i], g_pc_mode_name[j], common);
+            if (common)
+                printf(" (%s)", list);
+            printf("\n");
+        }
+    }
+
+    {
+        char list[256];
+        size_t pos = 0;
+        int commonAll = 0;
+        int k, mm, jj;
+
+        list[0] = '\0';
+        for (k = 0; k < nf; k++) {
+            int inAll = 1;
+
+            for (mm = 0; mm < PL_PC_MODES; mm++) {
+                int found = 0;
+
+                for (jj = 0; jj < 5; jj++)
+                    if (worst[mm][jj] == k)
+                        found = 1;
+                if (!found) {
+                    inAll = 0;
+                    break;
+                }
+            }
+            if (inAll) {
+                commonAll++;
+                pos += (size_t)snprintf(list + pos, sizeof(list) - pos,
+                                        "%s%.4f", pos ? ", " : "",
+                                        g_f1_factor[k]);
+                if (pos >= sizeof(list))
+                    pos = sizeof(list) - 1;
+            }
+        }
+        printf("    Alle vier gemeinsam : %d von 5", commonAll);
+        if (commonAll)
+            printf(" (%s)", list);
+        printf("\n");
+    }
+}
+
+/* ------------------------------- F2 -------------------------------- */
+
+static void f5_f2(void)
+{
+    const double binHz = (double)PL_SR / (double)PL_FFT;
+    const double factor = 1.4983;
+    const double f0Center = 11.0 * binHz;    /* Harmonische auf Bin-Mitten */
+    const double f0Mid = 11.5 * binHz;       /* Harmonische zwischen Bins */
+    const long n = (long)(PL_F5_LEN_SEC * PL_SR);
+    double sharpCenter[PL_PC_MODES], sharpMid[PL_PC_MODES], diff[PL_PC_MODES];
+    float* in;
+    int m;
+
+    printf("\n---- TEIL 5 / F2: Lage der Obertöne relativ zu den FFT-Bins ----\n");
+    printf("  FFT %d, SR %d: Bin-Abstand %.5f Hz\n",
+           PL_FFT, PL_SR, binHz);
+    printf("  Grundton Bin-Mitte     : %.5f Hz (11.0 Bins)\n", f0Center);
+    printf("  Grundton Zwischenlage  : %.5f Hz (11.5 Bins)\n", f0Mid);
+    printf("  Faktor fest            : %.4f\n", factor);
+
+    in = (float*)malloc((size_t)n * sizeof(float));
+    if (in == NULL) {
+        printf("  Fehler: Puffer-Allokation fehlgeschlagen\n");
+        g_fail++;
+        return;
+    }
+
+    f5_build_saw(in, n, f0Center, 12);
+    for (m = 0; m < PL_PC_MODES; m++)
+        sharpCenter[m] = f5_render_mode(in, n, (float)factor, m,
+                                        f0Center * factor);
+
+    f5_build_saw(in, n, f0Mid, 12);
+    for (m = 0; m < PL_PC_MODES; m++)
+        sharpMid[m] = f5_render_mode(in, n, (float)factor, m,
+                                     f0Mid * factor);
+    free(in);
+
+    for (m = 0; m < PL_PC_MODES; m++)
+        diff[m] = sharpMid[m] - sharpCenter[m];
+
+    printf("\n  Harmonische Schaerfe (dB)\n");
+    printf("  %-8s %12s %14s %12s\n",
+           "Modus", "Bin-Mitte", "Bin-Zwischen", "Differenz");
+    for (m = 0; m < PL_PC_MODES; m++)
+        printf("  %-8s %12.2f %14.2f %+12.2f\n",
+               g_pc_mode_name[m], sharpCenter[m], sharpMid[m], diff[m]);
+    printf("  Lesart: grosse negative Differenz = Schaerfe bricht ein, wenn die\n"
+           "  Obertöne zwischen zwei Bins liegen; kleine Differenz = unabhaengig\n"
+           "  von der Bin-Lage.\n");
+}
+
+/* ------------------------------- F3 -------------------------------- */
+
+static void f5_f3(void)
+{
+    int i;
+
+    printf("\n---- TEIL 5 / F3: Wobble-Faelle aus Teil 4 je Modus ----\n");
+
+    printf("\n  Harmonische Schaerfe (dB, Median)\n");
+    pc_head_sum("Fall");
+    for (i = 0; i < g_t4_nsum; i++)
+        pc_row_sum(g_t4_sum[i].label, g_t4_sum[i].sharpDb, 2, 10);
+
+    printf("\n  AM-Spannweite in 10-ms-Fenstern (dB)\n");
+    pc_head_sum("Fall");
+    for (i = 0; i < g_t4_nsum; i++)
+        pc_row_sum(g_t4_sum[i].label, g_t4_sum[i].amSpanDb, 2, 10);
+}
+
+static void f5_suite(void)
+{
+    printf("\n==============================================================\n");
+    printf("TEIL 5 (Messung): Faktor-Raster, Bin-Lage, Wobble je Modus\n");
+    printf("Reine Ausgabe, keine Erwartungen - der Test bleibt gruen.\n");
+    printf("==============================================================\n");
+
+    pl_rt_guard_reset();
+    f5_f1();
+    f5_f2();
+    f5_f3();
+
+    if (pl_rt_guard_mechanism_available())
+        printf("\n[RT] Engine-Pfad (F1+F2, vier Modi): %d Allokationen/Locks "
+               "in den geschuetzten Regionen\n",
+               pl_rt_guard_violation_count());
+    else
+        printf("\n[RT] Guard inaktiv (PL_RT_CHECK=OFF) - nichts geprueft\n");
 }
 
 /* Fuehrt Teil 4 aus. */
@@ -1837,7 +2337,7 @@ static void t4_suite(void)
 {
     printf("\n==============================================================\n");
     printf("TEIL 4 (Messung): dauerhaft schwankender Faktor (Snap-to-Note)\n");
-    printf("C3 %.2f Hz, Wobble +-%.0f Cent bei %.0f Hz, AUS gegen AN.\n",
+    printf("C3 %.2f Hz, Wobble +-%.0f Cent bei %.0f Hz, vier Modi.\n",
            PL_T4_F0_C3, PL_T4_WOBBLE_CENTS, PL_T4_WOBBLE_HZ);
     printf("Reine Ausgabe, keine Erwartungen - der Test bleibt gruen.\n");
     printf("==============================================================\n");
@@ -1888,6 +2388,9 @@ int main(void)
 
     /* Teil 4: dauerhaft schwankender Faktor (Snap-to-Note). Nur Ausgabe. */
     t4_suite();
+
+    /* Teil 5: Faktor-Raster (F1), Bin-Lage (F2), Wobble je Modus (F3). */
+    f5_suite();
 
     printf("\nSUMMARY: %d Fehlschlag/Fehlschlaege (Messwerte siehe oben)\n", g_fail);
     return g_fail ? 1 : 0;

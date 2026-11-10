@@ -594,6 +594,8 @@ add_test(NAME mix COMMAND pl_mix_test)
 add_executable(pl_phase_coherence_test phase_coherence_test.c)
 target_link_libraries(pl_phase_coherence_test PRIVATE pl_dsp m)
 target_compile_options(pl_phase_coherence_test PRIVATE -Wall -Wextra)
+# WP-45 Teil 5: Allokationsnachweis fuer den Engine-Pfad aller vier Modi.
+pl_add_rt_guard(pl_phase_coherence_test)
 add_test(NAME phase_coherence COMMAND pl_phase_coherence_test)
 
 # ---------------------------------------------------------------------------

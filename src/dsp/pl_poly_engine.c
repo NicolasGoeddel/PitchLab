@@ -97,7 +97,7 @@ struct PL_PolyEngine {
     int    unvoicedRun;        /* aufeinanderfolgende unvoiced-Frames (Pause) */
     int    attackSnap;         /* 1 = naechster Block: Faktor sofort setzen */
     float  glideMs;
-    int    phaseLock;          /* 1: Identity Phase Locking (WP-45, exp.) */
+    int    phaseLock;          /* WP-45-Modus 0=Aus..3=Traege (exp.) */
     PL_ATOMIC_FLOAT pitchOffsetSemis; /* globaler Halbton-Offset (alle Noten) */
 
     /* Auto-AGC (300 ms) */
@@ -363,8 +363,8 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     pl_voice_pool_prepare(eng->pool, eng->sampleRate, nChannels);
     pl_voice_pool_set_spread(eng->pool, PL_ATOMIC_LOAD_RLX(&eng->spread));
     pl_voice_pool_set_glide_ms(eng->pool, eng->glideMs);
-    /* WP-45: frisch gebaute Stimmen-Engines erben den Phase-Lock-Zustand. */
-    pl_voice_pool_set_phase_lock(eng->pool, eng->phaseLock);
+    /* WP-45: frisch gebaute Stimmen-Engines erben den Phase-Lock-Modus. */
+    pl_voice_pool_set_phase_lock_mode(eng->pool, eng->phaseLock);
 
     pl_poly_engine_reset(eng);
     eng->prepared = 1;
@@ -510,12 +510,16 @@ void pl_poly_engine_set_glide_ms(PL_PolyEngine* eng, float ms)
     pl_voice_pool_set_glide_ms(eng->pool, ms);
 }
 
-void pl_poly_engine_set_phase_lock(PL_PolyEngine* eng, int enable)
+void pl_poly_engine_set_phase_lock_mode(PL_PolyEngine* eng, int mode)
 {
     if (eng == NULL)
         return;
-    eng->phaseLock = enable ? 1 : 0;
-    pl_voice_pool_set_phase_lock(eng->pool, eng->phaseLock);
+    if (mode < SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF)
+        mode = SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF;
+    if (mode > SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX)
+        mode = SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX;
+    eng->phaseLock = mode;
+    pl_voice_pool_set_phase_lock_mode(eng->pool, eng->phaseLock);
 }
 
 void pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semitones)

@@ -42,7 +42,7 @@ struct PL_VoicePool {
                                     * muss, bevor ihr Ausgang hoerbar wird. */
     float  glideMs;
     float  spread;
-    int    phaseLock;              /* 1: Identity Phase Locking (WP-45, exp.) */
+    int    phaseLock;              /* WP-45-Modus 0=Aus..3=Traege (exp.) */
     float  panCoef;                /* 1-Pol-Koeffizient der Pan-Glaettung */
     float  primeFadeInc;           /* Gain-Rampe des Anticlick-Fades nach Priming */
     unsigned long long orderCounter;
@@ -194,8 +194,8 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
             sparta_pitchShift_setSmoothingTimeSec(vo->engine,
                                                   (double)pool->glideMs * 0.001);
             sparta_pitchShift_setBinAxisInterpolation(vo->engine, 1);
-            /* WP-45: gespiegelten Phase-Lock-Wunsch beim Aufbau uebernehmen. */
-            sparta_pitchShift_setPhaseLock(vo->engine, pool->phaseLock);
+            /* WP-45: gespiegelten Phase-Lock-Modus beim Aufbau uebernehmen. */
+            sparta_pitchShift_setPhaseLockMode(vo->engine, pool->phaseLock);
             sparta_pitchShift_resetFactor(vo->engine, 1.0f);
         }
 
@@ -280,16 +280,20 @@ void pl_voice_pool_set_glide_ms(PL_VoicePool* pool, float ms)
     }
 }
 
-void pl_voice_pool_set_phase_lock(PL_VoicePool* pool, int enable)
+void pl_voice_pool_set_phase_lock_mode(PL_VoicePool* pool, int mode)
 {
     int v;
     if (pool == NULL)
         return;
-    pool->phaseLock = enable ? 1 : 0;
+    if (mode < SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF)
+        mode = SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF;
+    if (mode > SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX)
+        mode = SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX;
+    pool->phaseLock = mode;
     for (v = 0; v < PL_MAX_VOICES; v++) {
         if (pool->voices[v].engine != NULL)
-            sparta_pitchShift_setPhaseLock(pool->voices[v].engine,
-                                           pool->phaseLock);
+            sparta_pitchShift_setPhaseLockMode(pool->voices[v].engine,
+                                               pool->phaseLock);
     }
 }
 

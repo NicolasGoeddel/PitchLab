@@ -479,17 +479,21 @@ static void apply_all_parameters(PL_Instance* s, int mode)
 /*        Anforderungen anwenden (NUR Control-Thread, WP-33)          */
 /* ------------------------------------------------------------------ */
 
-/* WP-45: Phase-Lock-Schalter auf BEIDE Synthespfade anwenden.
+/* WP-45: Phase-Lock-Modus auf BEIDE Synthespfade anwenden.
  * Reines Flag (keine Allokation, kein Umbau); Codec und Poly-Swap halten je
- * einen Spiegel, den spaeter gebaute Engines erben. Nur Control-Thread. */
-static void apply_phase_lock(PL_Instance* s, int enable)
+ * einen Spiegel, den spaeter gebaute Engines erben. Nur Control-Thread.
+ * `mode`: 0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege. */
+static void apply_phase_lock(PL_Instance* s, int mode)
 {
-    const int on = enable ? 1 : 0;
+    if (mode < SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF)
+        mode = SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF;
+    if (mode > SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX)
+        mode = SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX;
 
     if (s->hPS != NULL)
-        pitch_shifter_setPhaseLock(s->hPS, on);
+        pitch_shifter_setPhaseLockMode(s->hPS, mode);
     if (s->polySwap != NULL)
-        pl_poly_swap_set_phase_lock(s->polySwap, on);
+        pl_poly_swap_set_phase_lock_mode(s->polySwap, mode);
 }
 
 /* Wendet je Kategorie HOECHSTENS einen Wunsch an - und zwar den zuletzt
@@ -591,17 +595,19 @@ static int apply_requests(PL_Instance* s)
         }
     }
 
-    /* 5. PHASE_LOCK (WP-45, experimentell): kein Umbau, nur ein Flag auf
+    /* 5. PHASE_LOCK (WP-45, experimentell): kein Umbau, nur ein Modus auf
      *    Codec UND Poly-Swap, damit der Schalter in allen Modi wirkt. */
     {
         PL_RequestSlot* r = &s->req[PL_RQ_PHASE_LOCK];
         const unsigned seq =
             atomic_load_explicit(&r->wishSeq, memory_order_acquire);
         if (seq != atomic_load_explicit(&r->appliedSeq, memory_order_relaxed)) {
-            const int on =
-                atomic_load_explicit(&r->a, memory_order_relaxed) ? 1 : 0;
-            apply_phase_lock(s, on);
-            atomic_store_explicit(&r->activeA, on, memory_order_relaxed);
+            const int mode = pl_clamp(
+                atomic_load_explicit(&r->a, memory_order_relaxed),
+                SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF,
+                SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX);
+            apply_phase_lock(s, mode);
+            atomic_store_explicit(&r->activeA, mode, memory_order_relaxed);
             atomic_store_explicit(&r->appliedSeq, seq, memory_order_relaxed);
             atomic_fetch_add_explicit(&r->applies, 1u, memory_order_relaxed);
             applied++;
@@ -1048,20 +1054,26 @@ void pl_instance_request_mode(PL_Instance* s, int source)
 }
 
 /* WP-45 (experimentell): nur ein atomarer Wunsch; Anwendung in service().
- * Gilt fuer Codec und Poly-Swap (alle Modi). */
-void pl_instance_set_phase_lock(PL_Instance* s, int enable)
+ * Gilt fuer Codec und Poly-Swap (alle Modi). `mode`: 0 = Aus, 1 = Voll,
+ * 2 = Schmal, 3 = Traege; ausserhalb 0..3 wird begrenzt. */
+void pl_instance_set_phase_lock(PL_Instance* s, int mode)
 {
     if (s == NULL)
         return;
-    req_set(s, PL_RQ_PHASE_LOCK, enable ? 1 : 0, 0);
+    mode = pl_clamp(mode, SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF,
+                    SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX);
+    req_set(s, PL_RQ_PHASE_LOCK, mode, 0);
 }
 
 int pl_instance_get_phase_lock(const PL_Instance* s)
 {
     if (s == NULL)
-        return 0;
-    return atomic_load_explicit(&s->req[PL_RQ_PHASE_LOCK].a,
-                                memory_order_relaxed) ? 1 : 0;
+        return SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF;
+    return pl_clamp(
+        atomic_load_explicit(&s->req[PL_RQ_PHASE_LOCK].a,
+                             memory_order_relaxed),
+        SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF,
+        SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX);
 }
 
 void pl_instance_request_panic(PL_Instance* s)

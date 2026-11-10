@@ -60,10 +60,11 @@ void  pl_poly_engine_set_fixed_reference_note(PL_PolyEngine* eng, int note);
 void  pl_poly_engine_set_detected_f0(PL_PolyEngine* eng, float f0, int voiced);
 void  pl_poly_engine_set_glide_ms(PL_PolyEngine* eng, float ms);
 
-/* Experimenteller A/B-Schalter (WP-45): Identity Phase Locking aller
- * Stimmen-Engines dieses Verbunds. Wird gespiegelt und in prepare() auf die
- * vorallokierten Stimmen angewendet. Nur Control-Thread (service()/prepare). */
-void  pl_poly_engine_set_phase_lock(PL_PolyEngine* eng, int enable);
+/* Experimentelle Betriebsart (WP-45): Identity Phase Locking aller
+ * Stimmen-Engines dieses Verbunds. modi 0 = Aus, 1 = Voll, 2 = Schmal,
+ * 3 = Traege. Wird gespiegelt und in prepare() auf die vorallokierten Stimmen
+ * angewendet. Nur Control-Thread (service()/prepare). */
+void  pl_poly_engine_set_phase_lock_mode(PL_PolyEngine* eng, int mode);
 
 /* Globaler Halbton-Offset (Parameter pitchSemitones). Addiert sich auf alle
  * klingenden Noten; intern wird 2^(semitones/12) gebildet und auf 0.25..4.0

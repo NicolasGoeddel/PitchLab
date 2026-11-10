@@ -3948,3 +3948,54 @@ angepasst.
   stabil (−0,00 dB) — der Einbruch hängt am Faktorwechsel, nicht am Messaufbau.
 - `make test`: 50 Einträge, 49 grün, `param_race` übersprungen, ~16,75 s.
 - **Kein DSP geändert, keine Baseline regeneriert, kein Push.**
+
+---
+
+## WP-45 Schritt 2 — vier experimentelle Betriebsarten und Faktor-/Lage-Messung (2026-11-10)
+
+- Branch `wp-45-phase-coherence`. Der bisherige A/B-Schalter ist jetzt ein
+  Modus 0..3: **Aus** (0, bit-identisch), **Voll** (1, bisheriges Gebiet bis
+  zur Spitzenmitte), **Schmal** (2, nur die Hauptkeule ≤ 2 Bins links/rechts
+  der Spitze), **Träge** (3, wie Voll, aber der Führer eines Bins bleibt,
+  solange sein Betrag ≥ 50 % des Vorframe-Werts ist). Default bleibt **Voll**;
+  `ab_null` bleibt bei Modus 0. Kein Parameter-Deskriptor, keine
+  Automatisierung, kein State-Einfluss.
+- Zustand der Träge-Hysterese: je Kanal und Analyse-Bin ein Führer-Index
+  (`int`) und dessen Vorframe-Betrag (`float`), zusammen 16 KiB pro Kanal,
+  vorallokiert in `create()`; bei 8 Stereo-Stimmen maximal ~256 KiB.
+  RT-Guard im Messpfad (F1+F2, vier Modi): **0 Allokationen/Locks**.
+- Neue Messung `phase_coherence` TEIL 5 (Laufzeit des gesamten Tests 6,5 s):
+  **F1** Faktor-Scan 0,50–2,00 (0,05-Raster + musikalische Verhältnisse,
+  37 Punkte) an einem 110-Hz-Sägezahn mit 12 Harmonischen; **F2** fester
+  Faktor 1,4983 mit Harmonischen auf Bin-Mitte vs. Bin-Zwischenlage;
+  **F3** die Wobble-Fälle aus Teil 4 je Modus.
+
+  | F1 (harm. Schärfe, dB) | Min | Max | Mittel | schlechtester Faktor |
+  |---|---|---|---|---|
+  | Aus | 30,43 | 36,22 | 33,84 | 1,700 |
+  | Voll | 29,59 | 37,54 | 33,64 | 1,900 |
+  | Schmal | 29,60 | 37,44 | 33,61 | 1,900 |
+  | Träge | 29,59 | 37,53 | 33,48 | 1,900 |
+
+  Schlechteste fünf Faktoren: Voll und Schmal **identisch** (1,90 / 2,00 /
+  1,80 / 1,70 / 1,8877), Träge teilt davon drei, Aus nur einen (1,70).
+
+  | F2 (dB) | Bin-Mitte | Bin-Zwischen | Differenz |
+  |---|---|---|---|
+  | Aus | 31,03 | 32,61 | +1,58 |
+  | Voll | 32,54 | 34,80 | +2,26 |
+  | Schmal | 32,54 | 34,67 | +2,13 |
+  | Träge | 32,54 | 34,80 | +2,26 |
+
+- **Befund:** Die schlechten Faktoren stimmen zwischen Voll und Schmal
+  vollständig überein und zwischen den sperrenden Modi weitgehend; sie liegen
+  im Bereich 1,8–2,0. Die Bin-Lage erklärt die Unterschiede **nicht** — die
+  Zwischenlage ist in allen Modi sogar ~2 dB schärfer als die Bin-Mitte.
+  Wobble: Aus hat die höchste Teilton-Schärfe, aber die größte
+  Amplitudenmodulation (8,9 dB); Träge hält die AM klein (4,1 dB) und bleibt
+  bei der Schärfe über Voll/Schmal (z. B. 31,02 statt 29,93/29,45 dB).
+  Empfehlung: zuerst **Träge** hören, für stabile Töne **Voll**.
+- `make test`: 50 Einträge, 8 bekannt fehlschlagend (unverändert: offline_render,
+  poly, mixer, reference_mode, phase_coherence, router, factor_source,
+  instance_render), `ab_null` grün, `param_race` übersprungen.
+- **Keine Baseline regeneriert, keine Parameter-ID/Deskriptor-Änderung, kein Push.**

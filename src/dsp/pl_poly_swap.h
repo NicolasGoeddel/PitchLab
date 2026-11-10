@@ -69,10 +69,11 @@ void pl_poly_swap_set_detected_f0(PL_PolySwap* s, float f0, int voiced);
 void pl_poly_swap_set_glide_ms(PL_PolySwap* s, float ms);
 void pl_poly_swap_set_pitch_offset_semitones(PL_PolySwap* s, float semitones);
 
-/* Experimenteller A/B-Schalter (WP-45): Identity Phase Locking der Synthese.
- * Setzt den Spiegel fuer kuenftige Builds UND die aktuell aktive Engine.
- * Nur Control-Thread (service()/prepare); atomar, allokationsfrei. */
-void pl_poly_swap_set_phase_lock(PL_PolySwap* s, int enable);
+/* Experimentelle Betriebsart (WP-45): Identity Phase Locking der Synthese.
+ * modi 0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege. Setzt den Spiegel fuer
+ * kuenftige Builds UND die aktuell aktive Engine. Nur Control-Thread
+ * (service()/prepare); atomar, allokationsfrei. */
+void pl_poly_swap_set_phase_lock_mode(PL_PolySwap* s, int mode);
 
 /* Note-Events (Audio-Thread, sample-genau). Pflegen zusaetzlich den
  * Noten-Spiegel fuer den Erhalt ueber einen Swap hinweg. */

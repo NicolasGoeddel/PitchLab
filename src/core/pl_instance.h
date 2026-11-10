@@ -235,7 +235,9 @@ void pl_instance_request_max_voices(PL_Instance* inst, int maxVoices);
 void pl_instance_request_mode(PL_Instance* inst, int source);
 
 /* WP-45 (experimentell, NICHT Teil des Parameter-/State-Schemas):
- * Identity Phase Locking der Synthese fuer Codec UND Poly-Pfad.
+ * Betriebsart des Identity Phase Locking der Synthese fuer Codec UND
+ * Poly-Pfad: 0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege (ausserhalb 0..3 wird
+ * begrenzt).
  *
  * Thread-Sicherheit wie die uebrigen Wuensche: der Aufruf setzt nur einen
  * atomaren Wunsch (jeder Thread, allokationsfrei, kein Lock). Angewendet wird
@@ -243,8 +245,8 @@ void pl_instance_request_mode(PL_Instance* inst, int source);
  * keine Sperre im Audio-Pfad. Kein Preset-/State-Einfluss, keine
  * Automatisierung, keine Parameter-ID; der Schalter wird nach der
  * A/B-Entscheidung wieder entfernt. */
-void pl_instance_set_phase_lock(PL_Instance* inst, int enable);
-/* Liefert den zuletzt gesetzten Wunsch (atomar, jeder Thread). Default AN. */
+void pl_instance_set_phase_lock(PL_Instance* inst, int mode);
+/* Liefert den zuletzt gesetzten Modus (atomar, jeder Thread). Default VOLL. */
 int  pl_instance_get_phase_lock(const PL_Instance* inst);
 
 void pl_instance_request_panic(PL_Instance* inst);

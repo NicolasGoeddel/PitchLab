@@ -71,18 +71,55 @@ extern "C" {
 #define SPARTA_PITCH_SHIFT_PEAK_REL_FLOOR ( 0.05f )
 
 /**
- * Default-Zustand der Identity-Phase-Locking-Fuehrung (WP-45): AN (1).
+ * Betriebsarten der Identity-Phase-Locking-Fuehrung (WP-45), 0..3.
  *
- * AN ist der Produktivzustand: beim Umstimmen bleibt der Pegel stehen, statt
- * phasenabhaengig einzubrechen (gemessen: -15 dB auf -3.4 dB je Einzelsprung;
- * Pegelverlust ueber 20 s Vibrato von -2.24 dB auf +0.02 dB).
- *
- * AUS (sparta_pitchShift_setPhaseLock(h, 0)) haelt das Rechenverhalten
- * bit-identisch zum bisherigen Pfad. Diesen Schalter benutzt der A/B-Null-Test
- * (tests/ab_null_test.c), damit der Bit-Vergleich gegen die unveraenderte
- * SPARTA-Vendorkopie seine Aufgabe als Netz fuer FFT/Bin-Mapping/COLA behaelt.
+ *   AUS (0)    : bisheriges Rechenverhalten, bit-identisch zum Pfad ohne
+ *                Kopplung. Diesen Zustand benutzt der A/B-Null-Test
+ *                (tests/ab_null_test.c), damit der Bit-Vergleich gegen die
+ *                unveraenderte SPARTA-Vendorkopie seine Aufgabe als Netz fuer
+ *                FFT/Bin-Mapping/COLA behaelt.
+ *   VOLL (1)   : Spitzen aus dem Analyse-Betragsspektrum, jedes Bin gehoert zum
+ *                Gebiet der naechsten Spitze (Grenze = Mitte zwischen zwei
+ *                Spitzen), alle Bins eines Gebiets folgen der Spitzenphase.
+ *                Das ist der bisherige Produktivzustand.
+ *   SCHMAL (2) : wie VOLL, aber nur Bins innerhalb der Hauptkeule einer Spitze
+ *                (Abstand <= SPARTA_PITCH_SHIFT_PEAK_SEARCH_BINS) werden
+ *                gekoppelt. Bins ausserhalb behalten ihren eigenstaendig
+ *                akkumulierten Phasenverlauf; damit bleiben Nebenkeulen und
+ *                Zwischenlagen unangetastet. Begruendung: Ein Hann-Fenster hat
+ *                rund 4 Bins breite Hauptkeulen; breitere Sperrgebiete zwingen
+ *                auch Bins ohne echten Teilton auf eine fremde Phase und
+ *                erzeugen bei wanderndem Faktor Amplitudenmodulation.
+ *   TRAEGE (3) : wie VOLL, aber mit Hysterese ueber die Zeit. Eine Spitze
+ *                bleibt Fuehrer eines Bins, solange ihr Betrag mindestens
+ *                SPARTA_PITCH_SHIFT_PHASE_LOCK_HOLD_REL des Vorframe-Werts
+ *                erreicht (Default 50 %). So springen die Gebietsgrenzen bei
+ *                schwankendem Faktor nicht in jedem Fenster neu.
  */
-#define SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT ( 1 )
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF    ( 0 )
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL   ( 1 )
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_NARROW ( 2 )
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_SLOW   ( 3 )
+
+/** Hoechster gueltiger Modus (SATURATION-Grenze fuer Clamping). */
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX \
+    ( SPARTA_PITCH_SHIFT_PHASE_LOCK_SLOW )
+
+/**
+ * Relative Halteschwelle der TRAEGE-Hysterese (Anteil am Vorframe-Betrag der
+ * Spitze). Faellt der Betrag einer bisherigen Fuehrungsspitze unter diesen
+ * Anteil, wird das Bin neu zugeordnet. 0.5 entspricht -6 dB: Ein echter
+ * Spektralpeak schwankt zwischen zwei 1024-Sample-Hops selten um mehr als
+ * 6 dB, ein verschwindender Teilton dagegen deutlich. Der Wert ist bewusst
+ * konservativ (haelt laenger) und kann nach Gehoer nachgezogen werden.
+ */
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_HOLD_REL ( 0.5f )
+
+/**
+ * Default-Betriebsart: VOLL (1), also das bisherige Produktivverhalten.
+ */
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT \
+    ( SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL )
 
 /**
  * Creates an instance of the pitch shifter
@@ -147,22 +184,37 @@ void sparta_pitchShift_setSmoothingTimeSec(void* hSmb, double tauSec);
 void sparta_pitchShift_setBinAxisInterpolation(void* hSmb, int enable);
 
 /**
- * Aktiviert/deaktiviert Identity Phase Locking (WP-45).
- *
- * Ist die Kopplung an, zaehlt nur noch die Spektralspitze eines Gebiets ihre
- * Phase eigenstaendig weiter; alle uebrigen Bins eines Gebiets folgen der
- * Spitzenphase zuzueglich ihres aktuellen (pro Frame frisch gelesenen)
- * Phasenabstands zur Spitze. Der Faktor wird innerhalb eines Gebiets konstant
- * auf den Spitzen-/Frame-Faktor gesetzt, damit die Bin-Achsen-Interpolation
- * die Kopplung nicht wieder aufhebt.
+ * Komfort-Setter fuer Identity Phase Locking (WP-45): 1 schaltet VOLL ein,
+ * 0 schaltet AUS. Bleibt fuer bestehende Aufrufer erhalten; intern ruft er
+ * sparta_pitchShift_setPhaseLockMode(hSmb, enable ? VOLL : AUS).
  *
  * @param[in] hSmb   pitch shifter handle
- * @param[in] enable 0: aus (Default), 1: an
- *
- * @note Die Umschaltung selbst aendert nur ein Flag; bei AUS laeuft exakt der
- *       bisherige Rechenpfad (bit-identisch).
+ * @param[in] enable 0: aus (bit-identisch zum alten Pfad), 1: VOLL
  */
 void sparta_pitchShift_setPhaseLock(void* hSmb, int enable);
+
+/**
+ * Setzt die Betriebsart des Identity Phase Locking (WP-45).
+ *
+ * Ist die Kopplung an (Modi 1..3), zaehlt nur noch die Spektralspitze eines
+ * Gebiets ihre Phase eigenstaendig weiter; alle uebrigen Bins eines Gebiets
+ * folgen der Spitzenphase zuzueglich ihres aktuellen (pro Frame frisch
+ * gelesenen) Phasenabstands zur Spitze. VOLL koppelt das ganze Gebiet bis zur
+ * Mitte zur naechsten Spitze, SCHMAL nur die Hauptkeule
+ * (SPARTA_PITCH_SHIFT_PEAK_SEARCH_BINS Bins links/rechts), TRAEGE zusaetzlich
+ * mit Hysterese ueber die Zeit. Der Faktor wird innerhalb eines gekoppelten
+ * Gebiets konstant auf den Spitzen-/Frame-Faktor gesetzt, damit die
+ * Bin-Achsen-Interpolation die Kopplung nicht wieder aufhebt.
+ *
+ * @param[in] hSmb pitch shifter handle
+ * @param[in] mode 0 = AUS, 1 = VOLL, 2 = SCHMAL, 3 = TRAEGE; Werte ausserhalb
+ *                 werden auf 0..3 begrenzt
+ *
+ * @note Die Umschaltung selbst aendert nur ein Flag; bei AUS laeuft exakt der
+ *       bisherige Rechenpfad (bit-identisch). Kein Zustand wird dabei
+ *       allokiert oder freigegeben.
+ */
+void sparta_pitchShift_setPhaseLockMode(void* hSmb, int mode);
 
 /**
  * Debug-Helfer: Anzahl der im zuletzt verarbeiteten Frame (Kanal 0)

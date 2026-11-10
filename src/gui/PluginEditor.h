@@ -37,6 +37,7 @@ private:
     juce::Label titleLabel;
     juce::Label pitchLabel, fftLabel, osampLabel;
     juce::Label maxVoicesLabel, voiceMixLabel, dryWetLabel, spreadLabel;
+    juce::Label phaseLockLabel;
     juce::Label midiToggleLabel, bendLabel, sourceLabel, referenceLabel;
     juce::Label fixedNoteLabel, glideLabel;
     juce::Label velocityFloorLabel, velocityCeilingLabel;
@@ -61,11 +62,11 @@ private:
 
     juce::ToggleButton midiToggle;
 
-    /* WP-45 (experimentell): A/B-Schalter fuer Identity Phase Locking.
-       Absichtlich KEIN Parameter-Attachment: kein Preset-/State-Einfluss,
-       keine Automatisierung, keine Parameter-ID. Wird nach der Entscheidung
-       wieder entfernt. */
-    juce::ToggleButton phaseLockToggle;
+    /* WP-45 (experimentell): Auswahl der Phase-Lock-Betriebsart
+       (Aus / Voll / Schmal / Traege). Absichtlich KEIN Parameter-Attachment:
+       kein Preset-/State-Einfluss, keine Automatisierung, keine Parameter-ID.
+       Wird nach der Entscheidung wieder entfernt. */
+    juce::ComboBox phaseLockBox;
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ComboAttachment  = juce::AudioProcessorValueTreeState::ComboBoxAttachment;

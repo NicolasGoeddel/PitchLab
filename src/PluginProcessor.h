@@ -76,19 +76,20 @@ public:
     float getEffectiveFactor() const { return uiSnapshot().effectiveFactor; }
 
     /* WP-45 (experimentell, NICHT im Parameter-Deskriptor):
-       A/B-Schalter fuer das Identity Phase Locking der Synthese.
+       Betriebsart des Identity Phase Locking der Synthese:
+       0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege.
        Kein Preset-/State-Einfluss, keine Automatisierung, keine Parameter-ID.
        Der Setter hinterlegt nur einen atomaren Wunsch; angewendet wird er im
        bestehenden Service-/Prepare-Pfad der Instanz. */
-    void setPhaseLock(bool enabled)
+    void setPhaseLockMode(int mode)
     {
         if (instance != nullptr)
-            pl_instance_set_phase_lock(instance, enabled ? 1 : 0);
+            pl_instance_set_phase_lock(instance, mode);
     }
-    bool getPhaseLock() const
+    int getPhaseLockMode() const
     {
-        return instance != nullptr
-               && pl_instance_get_phase_lock(instance) != 0;
+        return (instance != nullptr)
+               ? pl_instance_get_phase_lock(instance) : 1;
     }
 
     /* Dual-Input-Diagnose (nur atomare Reads): input_2 (Ref) und Modusstatus. */

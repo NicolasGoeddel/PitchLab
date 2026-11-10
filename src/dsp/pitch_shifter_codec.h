@@ -233,18 +233,19 @@ void pitch_shifter_setSmoothingTimeMs(void* const hPS, float ms);
 void pitch_shifter_setBinAxisInterpolation(void* const hPS, int enable);
 
 /**
- * Aktiviert/deaktiviert Identity Phase Locking (WP-45, experimentell).
+ * Setzt die Betriebsart des Identity Phase Locking (WP-45, experimentell).
  *
- * Reiner Durchreicher auf `sparta_pitchShift_setPhaseLock()`; der Zustand wird
- * zusaetzlich als Spiegel gehalten, damit eine spaeter gebaute (pending)
- * Engine ihn beim Aufbau erbt. Aendert KEINE Algorithmik, nur das Flag.
+ * Reiner Durchreicher auf `sparta_pitchShift_setPhaseLockMode()`; der Zustand
+ * wird zusaetzlich als Spiegel gehalten, damit eine spaeter gebaute (pending)
+ * Engine ihn beim Aufbau erbt. Aendert KEINE Algorithmik, nur den Modus.
  *
- * @param[in] hPS    pitch_shifter handle
- * @param[in] enable 0: aus, 1: an (Default = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT)
+ * @param[in] hPS  pitch_shifter handle
+ * @param[in] mode 0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege; ausserhalb 0..3
+ *                 wird begrenzt (Default = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT)
  *
  * @note Nur fuer den Nicht-Audio-Pfad gedacht (Control-/Message-Thread).
  */
-void pitch_shifter_setPhaseLock(void* const hPS, int enable);
+void pitch_shifter_setPhaseLockMode(void* const hPS, int mode);
 
 /**
  * Setzt einen Ausgangstrimm in dB (Default 0 dB). Die COLA-Normalisierung
