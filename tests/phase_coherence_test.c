@@ -30,6 +30,36 @@
  * (zwei Sinustoene 220 Hz + 330 Hz), damit man sieht, ob der Effekt dort
  * ebenfalls auftritt und wie stark.
  *
+ * TEIL 3 (Messteil, nur Ausgabe, KEINE harten Erwartungen): realistische
+ * Signale, jeweils AUS gegen AN. Der Nutzer hoert bei Sinus/Rauschen kaum
+ * einen Unterschied und beschreibt den Fehler als "leicht verwaschen" und
+ * "wie in einem kleinen Raum, ultra-kurzer Delay". Teil 3 versucht, diese
+ * Beobachtungen in Messgroessen zu fassen:
+ *
+ *   P1 Saegezahn 110 Hz, 8 Harmonische, konstant 1.1892
+ *   P2 Saegezahn 110 Hz mit Vibrato (5 Hz, +-30 Cent), konstant 1.1892
+ *   P3 Saegezahn 110 Hz mit schneller Pitch-Rad-Bewegung (1.0 -> 2.0 -> 1.0
+ *      in je 120 ms, 12 Zyklen = 2.88 s), wie beim manuellen Test
+ *   P4 Vokalaehnlicher Klang: Saegezahn 110 Hz mit zwei Formantbergen
+ *      (700 Hz und 1200 Hz, Glockenbreite 150 Hz), konstant 1.1892
+ *   P5 Saegezahn 110 Hz + weisses Rauschen, SNR 20 dB, konstant 1.1892
+ *
+ * Messgroessen (alle in Teil 3):
+ *   S1 Harmonische Schaerfe: Verhaeltnis der mittleren Leistung in den
+ *      Harmonischen-Peaks zur mittleren Leistung in den Luecken dazwischen,
+ *      Median ueber alle Frames (nur P1, konstanter Faktor). Hoeher = klarer.
+ *   S2 Pegelstabilität: RMS in 20-ms-Fenstern, Min/Max in dB und Spannweite.
+ *   S3 Klick-Ratio beim schnellen Pitch-Rad: Maximum ueber alle Wechsel.
+ *   S4 Autokorrelation 1-20 ms: Lage/Hoehe des staerksten Nebenmaximums
+ *      (Naeherung fuer "hoerbare Kopie / kurzer Delay").
+ *   S5 Langzeit-Drift (P2, 20 s): RMS im letzten gegen RMS im ersten Fenster.
+ *   S6 Spektraler Schwerpunkt und Anteil > 5 kHz (Hoehenverlust).
+ *      Hinweis: P1/P2/P4 haben im Eingang keine Energie > 5 kHz; dort ist
+ *      nur der Schwerpunkt aussagekraeftig.
+ *
+ * Laufzeit: rund 71 s Audio, in Release etwa 1-2 s (der bestehende Teil
+ * braucht ca. 1.9 s fuer ca. 120 s Audio). Keine Verkuerzung noetig.
+ *
  * IST-STAND-ERWARTUNGEN: Der Fehler existiert heute. Jede Pruefung traegt den
  * Kommentar "Ist-Stand vor WP-45". Nach der Umsetzung von WP-45 werden diese
  * Pruefungen in ihr Gegenteil gedreht (dann muss der Pegel nach dem Wechsel
@@ -43,8 +73,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <stdint.h>
 
 #include "sparta_pitch_shift.h"
+#include "pl_fft.h"     /* Teil 3: Spektralmessungen (S1/S6) */
 
 #define PL_SR      ( 48000 )
 #define PL_FFT     ( 4096 )
@@ -558,6 +590,870 @@ static void run_preview(pl_sig_fn sig, const char* label)
     printf("  M4 Pegel-Differenz (ohne Wechsel) = %+.2f dB\n", db);
 }
 
+/* ==================================================================== */
+/*    TEIL 3: realistische Signale, AUS gegen AN (nur Messausgabe)      */
+/* ==================================================================== */
+
+/*
+ * Warum ein eigener Abschnitt: Sinus und Rauschen sind fuer den
+ * Phasen-Vocoder "leichte" Signale. Der Nutzer hoert den Fehler an
+ * Saegezahn-/Stimmen-artigem Material mit vielen Teiltonen und bei schnellen
+ * Pitch-Bewegungen. Teil 3 erzeugt solche Signale vollstaendig in C (kein
+ * WAV, keine externe Datei) und misst fuenf Signale jeweils mit AUS und AN.
+ *
+ * Es wird NICHTS geprueft: alle Werte werden nur gedruckt, der Test bleibt
+ * gruen. Die Zahlen sind zum Bewerten gedacht.
+ */
+
+/* Grundfrequenz des Testmaterials. */
+#define PL_RP_F0          ( 110.0 )
+/* Ziel-Faktor wie im manuellen Test (Note 60, +3 Halbtoene). */
+#define PL_RP_FACTOR      ( (double)PL_FACTOR_NOTE60 )
+/* Analysebeginn: die erste halbe Sekunde ist Einschwingen (Latenz + Glaettung). */
+#define PL_RP_ANALYSE_AB  ( PL_SR / 2 )
+/* Pitch-Rad: 0.30 s Vorlauf bei 1.0, dann Rampen von je 120 ms. */
+#define PL_RP_WHEEL_LEAD  ( PL_SR * 30 / 100 )
+#define PL_RP_WHEEL_HALF  ( PL_SR * 12 / 100 )
+
+/* Beschreibung eines synthetischen Testsignals. */
+typedef struct {
+    int    nHarm;      /* Anzahl Harmonischer (1..nHarm) */
+    int    vibrato;    /* 1: 5 Hz, +-30 Cent */
+    int    formant;    /* 1: zwei Formantberge (700 Hz / 1200 Hz) */
+    double noiseDb;    /* > 0: weisses Rauschen mit diesem SNR (dB) ergaenzen */
+    double peak;       /* Ziel-Spitzenwert des Saegezahn-Anteils */
+} PL_RPSig;
+
+/* --------------------------- Rauschen ------------------------------ */
+
+static uint32_t g_rp_rng = 1u;
+
+static float rp_rng_float(void)
+{
+    uint32_t x = g_rp_rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    g_rp_rng = x;
+    return ((float)(x >> 8) / 8388608.0f) - 1.0f;
+}
+
+static double rp_gauss(double f, double c, double w)
+{
+    double d = (f - c) / w;
+    return exp(-0.5 * d * d);
+}
+
+/* ----------------------- Signal-Synthese --------------------------- */
+
+/* Baut einen bandbegrenzten Saegezahn (Harmonische 1/n, optional zwei
+ * Formantberge, optional Vibrato), normiert auf cfg->peak und ergaenzt
+ * optional Rauschen mit dem gewuenschten SNR.
+ *
+ * Das Vibrato wird als Phasen-Akkumulation gerechnet (Momentanfrequenz
+ * f0 * 2^(cents/1200) pro Sample), damit die Wellenform stetig bleibt. */
+static void rp_build_saw(float* dst, long n, const PL_RPSig* cfg)
+{
+    double phase = 0.0;
+    double peakAbs = 0.0;
+    double sumSq = 0.0;
+    long i;
+    int h;
+
+    for (i = 0; i < n; i++) {
+        double f = PL_RP_F0;
+        double s = 0.0;
+
+        if (cfg->vibrato) {
+            double cents = 30.0 * sin(2.0 * PL_PI * 5.0 * (double)i / (double)PL_SR);
+            f *= pow(2.0, cents / 1200.0);
+        }
+        for (h = 1; h <= cfg->nHarm; h++) {
+            double w = 1.0 / (double)h;
+            if (cfg->formant) {
+                w *= rp_gauss((double)h * PL_RP_F0, 700.0, 150.0)
+                   + rp_gauss((double)h * PL_RP_F0, 1200.0, 150.0);
+            }
+            s += w * sin((double)h * phase);
+        }
+        dst[i] = (float)s;
+        phase += 2.0 * PL_PI * f / (double)PL_SR;
+        if (phase > 2.0 * PL_PI)
+            phase -= 2.0 * PL_PI;
+        if (fabs(s) > peakAbs)
+            peakAbs = fabs(s);
+    }
+
+    if (peakAbs > 1e-12) {
+        double sc = cfg->peak / peakAbs;
+        for (i = 0; i < n; i++) {
+            dst[i] = (float)((double)dst[i] * sc);
+            sumSq += (double)dst[i] * (double)dst[i];
+        }
+    } else {
+        for (i = 0; i < n; i++)
+            sumSq += (double)dst[i] * (double)dst[i];
+    }
+
+    if (cfg->noiseDb > 0.0) {
+        double rms = sqrt(sumSq / (double)((n > 0) ? n : 1));
+        double sigma = rms / pow(10.0, cfg->noiseDb / 20.0);
+
+        g_rp_rng = 0x1BADB002u;   /* fester Seed: Messung reproduzierbar */
+        for (i = 0; i < n; i++)
+            dst[i] = (float)((double)dst[i] + sigma * (double)rp_rng_float());
+    }
+}
+
+/* ----------------------- Render-Helfer ----------------------------- */
+
+/* Blockweiser Durchlauf mit konstantem Faktor aus einem Puffer. */
+static void render_buf_const(void* h, float* out, long n, const float* in, float f)
+{
+    float inb[PL_FRAME], outb[PL_FRAME];
+    long t = 0;
+
+    while (t < n) {
+        long remain = n - t;
+        int m = (remain < PL_FRAME) ? (int)remain : PL_FRAME;
+        int i;
+
+        for (i = 0; i < m; i++)
+            inb[i] = in[t + i];
+        sparta_pitchShift_apply(h, f, m, inb, outb);
+        for (i = 0; i < m; i++)
+            out[t + i] = outb[i];
+        t += m;
+    }
+}
+
+/* Blockweiser Durchlauf wie das Pitch-Rad: Faktor faehrt linear im log2-Bereich
+ * von 1.0 nach 2.0 und zurueck, je Rampe 120 ms, Zyklen bis zum Pufferende. */
+static void render_pitchwheel(void* h, float* out, long n, const float* in)
+{
+    float inb[PL_FRAME], outb[PL_FRAME];
+    const long cycle = 2L * PL_RP_WHEEL_HALF;
+    long t = 0;
+
+    while (t < n) {
+        long remain = n - t;
+        int m = (remain < PL_FRAME) ? (int)remain : PL_FRAME;
+        int i;
+        float f = 1.0f;
+
+        if (t >= PL_RP_WHEEL_LEAD) {
+            long rel = (t - PL_RP_WHEEL_LEAD) % cycle;
+            double u = (rel < PL_RP_WHEEL_HALF)
+                     ? (double)rel / (double)PL_RP_WHEEL_HALF
+                     : 1.0 - (double)(rel - PL_RP_WHEEL_HALF)
+                                   / (double)PL_RP_WHEEL_HALF;
+            f = (float)pow(2.0, u);        /* 1.0 -> 2.0 -> 1.0 */
+        }
+        for (i = 0; i < m; i++)
+            inb[i] = in[t + i];
+        sparta_pitchShift_apply(h, f, m, inb, outb);
+        for (i = 0; i < m; i++)
+            out[t + i] = outb[i];
+        t += m;
+    }
+}
+
+/* ----------------------- Spektralanalyse --------------------------- */
+
+typedef struct {
+    int            N;
+    void*          h;
+    float_complex* td;
+    float_complex* fd;
+    float*         win;
+    float*         mag;
+} PL_RPSpec;
+
+static void rp_spec_free(PL_RPSpec* s)
+{
+    if (s->h != NULL)
+        pl_fft_destroy(&s->h);
+    free(s->td);
+    free(s->fd);
+    free(s->win);
+    free(s->mag);
+    memset(s, 0, sizeof(*s));
+}
+
+static int rp_spec_init(PL_RPSpec* s, int N)
+{
+    int i;
+
+    memset(s, 0, sizeof(*s));
+    s->N = N;
+    if (!pl_fft_create(&s->h, N))
+        return 0;
+    s->td  = (float_complex*)malloc((size_t)N * sizeof(float_complex));
+    s->fd  = (float_complex*)malloc((size_t)N * sizeof(float_complex));
+    s->win = (float*)malloc((size_t)N * sizeof(float));
+    s->mag = (float*)malloc((size_t)(N / 2 + 1) * sizeof(float));
+    if (s->td == NULL || s->fd == NULL || s->win == NULL || s->mag == NULL) {
+        rp_spec_free(s);
+        return 0;
+    }
+    for (i = 0; i < N; i++)
+        s->win[i] = 0.5f - 0.5f * (float)cos(2.0 * PL_PI * (double)i
+                                             / (double)(N - 1));
+    return 1;
+}
+
+/* Betragsspektrum eines Hann-gewichteten Frames. */
+static void rp_spec_mag(PL_RPSpec* s, const float* x)
+{
+    int i, k, n2 = s->N / 2;
+
+    for (i = 0; i < s->N; i++)
+        s->td[i] = cmplxf(x[i] * s->win[i], 0.0f);
+    pl_fft_forward(s->h, s->td, s->fd);
+    for (k = 0; k <= n2; k++) {
+        float re = crealf(s->fd[k]);
+        float im = cimagf(s->fd[k]);
+        s->mag[k] = sqrtf(re * re + im * im);
+    }
+}
+
+/* S1: mittlere Leistung in den Harmonischen-Peaks gegen die mittlere Leistung
+ * in den Luecken dazwischen, in dB. Hoeher = klarere Harmonische.
+ * Erwartete Harmonischen-Lage im Ausgang: m * f0 * Faktor. */
+static double rp_s1_frame(const float* mag, int N)
+{
+    const double f0    = PL_RP_F0 * PL_RP_FACTOR;
+    const double binHz = (double)PL_SR / (double)N;
+    const int    n2    = N / 2;
+    double peakSum = 0.0, gapSum = 0.0;
+    int nPeak = 0, nGap = 0;
+    int m, k;
+
+    for (m = 1; m <= 8; m++) {
+        int c  = (int)floor((double)m * f0 / binHz + 0.5);
+        int cn = (int)floor((double)(m + 1) * f0 / binHz + 0.5);
+
+        for (k = c - 3; k <= c + 3; k++) {
+            if (k >= 0 && k <= n2) {
+                peakSum += (double)mag[k] * (double)mag[k];
+                nPeak++;
+            }
+        }
+        if (m < 8) {
+            for (k = c + 4; k <= cn - 4; k++) {
+                if (k >= 0 && k <= n2) {
+                    gapSum += (double)mag[k] * (double)mag[k];
+                    nGap++;
+                }
+            }
+        }
+    }
+    if (nPeak == 0 || nGap == 0)
+        return 0.0;
+    {
+        double p = peakSum / (double)nPeak;
+        double g = gapSum / (double)nGap;
+
+        if (g <= 1e-30 || p <= 0.0)
+            return 0.0;
+        return 10.0 * log10(p / g);
+    }
+}
+
+/* S6: spektraler Schwerpunkt (Hz) und Anteil der Leistung oberhalb 5 kHz. */
+static void rp_s6_frame(const float* mag, int N, double* centroidHz, double* highPct)
+{
+    const int    n2    = N / 2;
+    const double binHz = (double)PL_SR / (double)N;
+    const int    kHigh = (int)ceil(5000.0 / binHz);
+    double num = 0.0, den = 0.0, hi = 0.0;
+    int k;
+
+    for (k = 1; k <= n2; k++) {
+        double p = (double)mag[k] * (double)mag[k];
+
+        num += p * (double)k * binHz;
+        den += p;
+        if (k >= kHigh)
+            hi += p;
+    }
+    *centroidHz = (den > 1e-30) ? (num / den) : 0.0;
+    *highPct    = (den > 1e-30) ? (100.0 * hi / den) : 0.0;
+}
+
+static double rp_median(double* v, int n)
+{
+    int i, j;
+
+    if (n <= 0)
+        return 0.0;
+    for (i = 1; i < n; i++) {
+        double key = v[i];
+
+        j = i - 1;
+        while (j >= 0 && v[j] > key) {
+            v[j + 1] = v[j];
+            j--;
+        }
+        v[j + 1] = key;
+    }
+    return (n & 1) ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
+
+/* S4: staerkstes Nebenmaximum der Autokorrelation im Bereich
+ * [lagMinMs, lagMaxMs]. Der Mittelwert des Fensters wird abgezogen (kein
+ * DC-Buckel), alle Verzoegerungen nutzen dieselbe Summenlaenge (vergleichbare
+ * Werte).
+ *
+ * Warum zwei Bereiche: Bei einem tonalen Signal liegt das staerkste
+ * Nebenmaximum immer bei einem Vielfachen der Periodendauer (bei 130.8 Hz
+ * also 7.6 ms, 15.3 ms, ...) und ist dort fast 1.0 - unabhaengig vom
+ * Verfahren. Ein "kleiner Raum"-Eindruck waere dagegen eine Kopie bei einer
+ * Verzoegerung, die NICHT zur Periode passt (1..5 ms, unterhalb der
+ * Grundperiode). Beide Bereiche werden deshalb getrennt gemeldet. */
+static void rp_acf_peak(const float* x, long from, long len,
+                        int lagMinMs, int lagMaxMs,
+                        double* lagMs, double* height)
+{
+    const int lagMin = PL_SR * lagMinMs / 1000;
+    const int lagMax = PL_SR * lagMaxMs / 1000;
+    const int ofs    = lagMin - 1;
+    const int cnt    = lagMax - lagMin + 3;
+    double* r;
+    double mean = 0.0, r0 = 0.0, best = -2.0;
+    int bestLag = 0;
+    long l, L;
+    int lag, i;
+
+    *lagMs  = 0.0;
+    *height = 0.0;
+    if (len < (long)lagMax * 2)
+        return;
+    L = len - (long)lagMax;
+
+    for (l = 0; l < len; l++)
+        mean += (double)x[from + l];
+    mean /= (double)len;
+
+    r = (double*)malloc((size_t)cnt * sizeof(double));
+    if (r == NULL)
+        return;
+
+    for (l = 0; l < L; l++) {
+        double a = (double)x[from + l] - mean;
+        r0 += a * a;
+    }
+    if (r0 <= 1e-30) {
+        free(r);
+        return;
+    }
+
+    for (i = 0; i < cnt; i++) {
+        double s = 0.0;
+
+        lag = ofs + i;
+        for (l = 0; l < L; l++) {
+            s += ((double)x[from + l] - mean)
+               * ((double)x[from + l + lag] - mean);
+        }
+        r[i] = s / r0;
+    }
+
+    for (i = 1; i < cnt - 1; i++) {
+        if (r[i] > r[i - 1] && r[i] >= r[i + 1] && r[i] > best) {
+            best = r[i];
+            bestLag = ofs + i;
+        }
+    }
+    free(r);
+
+    *lagMs  = (double)bestLag * 1000.0 / (double)PL_SR;
+    *height = best;
+}
+
+/* S2: RMS in 20-ms-Fenstern; Min/Max in dB und Spannweite in dB. */
+static void rp_rms_spread(const float* x, long n, long t0,
+                          double* minDb, double* maxDb, double* spreadDb)
+{
+    const long w = PL_SR / 50;   /* 20 ms */
+    double lo = 1e9, hi = -1e9;
+    long t;
+
+    for (t = t0; t + w <= n; t += w) {
+        double rms = rms_win(x, t, t + w);
+        double db  = (rms > 1e-9) ? 20.0 * log10(rms) : -180.0;
+
+        if (db < lo) lo = db;
+        if (db > hi) hi = db;
+    }
+    if (hi < lo) {
+        lo = 0.0;
+        hi = 0.0;
+    }
+    *minDb    = lo;
+    *maxDb    = hi;
+    *spreadDb = hi - lo;
+}
+
+static double rp_db(double lin)
+{
+    return (lin > 1e-9) ? 20.0 * log10(lin) : -180.0;
+}
+
+/* ----------------------- Ergebnis-Sammlung ------------------------- */
+
+typedef struct {
+    const char* label;
+    int    hasS1, hasS2, hasS3, hasS4;
+    double rmsDb[2];
+    double s1Db[2];
+    double s2MinDb[2], s2MaxDb[2], s2SpreadDb[2];
+    double s3Max[2];
+    double s4LagMs[2], s4Height[2];
+    double s4ShortLagMs[2], s4ShortHeight[2];
+    double centroid[2], highPct[2];
+} PL_RPSum;
+
+static PL_RPSum g_rp_sum[8];
+static int     g_rp_nsum = 0;
+
+/* Formatiert ein Autokorrelations-Nebenmaximum. Kleine/negative Werte sind
+ * kein Hinweis auf eine hoerbare Kopie und werden als "keins" gemeldet. */
+static void rp_fmt_acf(char* buf, size_t sz, double lagMs, double h)
+{
+    if (!(h > 0.10))
+        snprintf(buf, sz, "keins <0.10");
+    else
+        snprintf(buf, sz, "%.2f ms / %.3f", lagMs, h);
+}
+
+/* Messung eines Signals: AUS (Index 0) gegen AN (Index 1). */
+static void rp_measure(const char* label, const PL_RPSig* cfg, long n, int wheel,
+                       int doS1, int doS2, int doS3, int doS4)
+{
+    PL_RPSum* sum = &g_rp_sum[g_rp_nsum];
+    PL_RPSpec spec;
+    float* in  = NULL;
+    float* out[2] = { NULL, NULL };
+    double dryRmsDb, dryCentroid = 0.0, dryHigh = 0.0;
+    double dryLagMs = 0.0, dryHeight = 0.0;
+    double dryShortLagMs = 0.0, dryShortHeight = 0.0;
+    int haveSpec = 0;
+    int on;
+
+    memset(sum, 0, sizeof(*sum));
+    sum->label = label;
+    sum->hasS1 = doS1;
+    sum->hasS2 = doS2;
+    sum->hasS3 = doS3;
+    sum->hasS4 = doS4;
+
+    in     = (float*)malloc((size_t)n * sizeof(float));
+    out[0] = (float*)malloc((size_t)n * sizeof(float));
+    out[1] = (float*)malloc((size_t)n * sizeof(float));
+    if (in == NULL || out[0] == NULL || out[1] == NULL) {
+        printf("  Fehler: Puffer-Allokation fehlgeschlagen\n");
+        g_fail++;
+        free(in);
+        free(out[0]);
+        free(out[1]);
+        return;
+    }
+
+    rp_build_saw(in, n, cfg);
+    dryRmsDb = rp_db(rms_win(in, (long)(PL_RP_ANALYSE_AB), n));
+
+    haveSpec = rp_spec_init(&spec, PL_FFT);
+    if (haveSpec) {
+        long mid = (n - PL_FFT) / 2;
+
+        rp_spec_mag(&spec, in + mid);
+        rp_s6_frame(spec.mag, PL_FFT, &dryCentroid, &dryHigh);
+    }
+
+    for (on = 0; on < 2; on++) {
+        void* h = make_engine_pc(on);
+
+        if (h == NULL) {
+            printf("  Fehler: Engine-Allokation fehlgeschlagen\n");
+            g_fail++;
+            if (haveSpec) rp_spec_free(&spec);
+            free(in);
+            free(out[0]);
+            free(out[1]);
+            return;
+        }
+        if (!wheel) {
+            /* Konstanter Faktor: Glaettungszustand direkt auf den Zielwert,
+             * damit nicht die erste halbe Sekunde von 1.0 hochgleitet. */
+            sparta_pitchShift_resetFactor(h, (float)PL_RP_FACTOR);
+            render_buf_const(h, out[on], n, in, (float)PL_RP_FACTOR);
+        } else {
+            render_pitchwheel(h, out[on], n, in);
+        }
+        sparta_pitchShift_destroy(&h);
+    }
+
+    printf("\n[P] %s\n", label);
+    printf("    Dauer %.2f s | Eingang RMS %.2f dBFS | Eingang Schwerpunkt %.0f Hz"
+           " | Eingang >5 kHz %.3f %%\n",
+           (double)n / (double)PL_SR, dryRmsDb, dryCentroid, dryHigh);
+
+    if (doS4) {
+        long from = (wheel) ? (long)(0.62 * (double)PL_SR)
+                            : (n - 8192) / 2;
+        long len  = 8192;
+
+        if (from + len > n)
+            len = n - from;
+        rp_acf_peak(in, from, len, 1, 20, &dryLagMs, &dryHeight);
+        rp_acf_peak(in, from, len, 1, 5, &dryShortLagMs, &dryShortHeight);
+    }
+
+    for (on = 0; on < 2; on++) {
+        const float* y = out[on];
+
+        sum->rmsDb[on] = rp_db(rms_win(y, (long)(PL_RP_ANALYSE_AB), n));
+
+        if (doS2)
+            rp_rms_spread(y, n, (long)(PL_RP_ANALYSE_AB),
+                          &sum->s2MinDb[on], &sum->s2MaxDb[on],
+                          &sum->s2SpreadDb[on]);
+
+        if (doS3 && wheel) {
+            const long cycle = 2L * PL_RP_WHEEL_HALF;
+            double worst = 0.0;
+            long ev;
+
+            for (ev = PL_RP_WHEEL_LEAD; ev + cycle <= n; ev += PL_RP_WHEEL_HALF) {
+                long c = ev + PL_LAT;
+                double r;
+
+                if (c + 1024 >= n || c - 1024 < 0)
+                    continue;
+                r = click_ratio(y, c - 1024, c + 1024);
+                if (r > worst)
+                    worst = r;
+            }
+            sum->s3Max[on] = worst;
+        }
+
+        if (doS4) {
+            long from = (wheel) ? (long)(0.62 * (double)PL_SR)
+                                : (n - 8192) / 2;
+            long len  = 8192;
+
+            if (from + len > n)
+                len = n - from;
+            rp_acf_peak(y, from, len, 1, 20,
+                        &sum->s4LagMs[on], &sum->s4Height[on]);
+            rp_acf_peak(y, from, len, 1, 5,
+                        &sum->s4ShortLagMs[on], &sum->s4ShortHeight[on]);
+        }
+
+        if (haveSpec) {
+            double* vS1   = NULL;
+            double* vCent = NULL;
+            double* vHigh = NULL;
+            int nf = 0, cap;
+            long t;
+
+            cap = (int)((n - (long)(PL_RP_ANALYSE_AB)) / (long)PL_HOP) + 1;
+            if (cap < 1)
+                cap = 1;
+            vCent = (double*)malloc((size_t)cap * sizeof(double));
+            vHigh = (double*)malloc((size_t)cap * sizeof(double));
+            if (doS1)
+                vS1 = (double*)malloc((size_t)cap * sizeof(double));
+            if (vCent != NULL && vHigh != NULL && (!doS1 || vS1 != NULL)) {
+                for (t = (long)(PL_RP_ANALYSE_AB); t + PL_FFT <= n; t += PL_HOP) {
+                    double cent, high;
+
+                    rp_spec_mag(&spec, y + t);
+                    rp_s6_frame(spec.mag, PL_FFT, &cent, &high);
+                    vCent[nf] = cent;
+                    vHigh[nf] = high;
+                    if (doS1)
+                        vS1[nf] = rp_s1_frame(spec.mag, PL_FFT);
+                    nf++;
+                }
+                if (nf > 0) {
+                    sum->centroid[on] = rp_median(vCent, nf);
+                    sum->highPct[on]  = rp_median(vHigh, nf);
+                    if (doS1)
+                        sum->s1Db[on] = rp_median(vS1, nf);
+                }
+            }
+            free(vS1);
+            free(vCent);
+            free(vHigh);
+        }
+    }
+    if (haveSpec)
+        rp_spec_free(&spec);
+
+    /* Ausgabe. */
+    printf("    %-32s %10s %10s %10s\n", "Messgroesse", "AUS", "AN", "AN-AUS");
+    printf("    %-32s %10.2f %10.2f %+10.2f\n", "Pegel RMS (dBFS)",
+           sum->rmsDb[0], sum->rmsDb[1], sum->rmsDb[1] - sum->rmsDb[0]);
+    if (doS1) {
+        printf("    %-32s %10.2f %10.2f %+10.2f\n", "S1 Harm. Schaerfe (dB)",
+               sum->s1Db[0], sum->s1Db[1], sum->s1Db[1] - sum->s1Db[0]);
+    }
+    if (doS2) {
+        printf("    %-32s %10.2f %10.2f %+10.2f\n", "S2 RMS min (dBFS)",
+               sum->s2MinDb[0], sum->s2MinDb[1],
+               sum->s2MinDb[1] - sum->s2MinDb[0]);
+        printf("    %-32s %10.2f %10.2f %+10.2f\n", "S2 RMS max (dBFS)",
+               sum->s2MaxDb[0], sum->s2MaxDb[1],
+               sum->s2MaxDb[1] - sum->s2MaxDb[0]);
+        printf("    %-32s %10.2f %10.2f %+10.2f\n", "S2 Spannweite (dB)",
+               sum->s2SpreadDb[0], sum->s2SpreadDb[1],
+               sum->s2SpreadDb[1] - sum->s2SpreadDb[0]);
+    }
+    if (doS3) {
+        printf("    %-32s %10.4f %10.4f %+10.4f\n", "S3 Klick-Ratio (max)",
+               sum->s3Max[0], sum->s3Max[1], sum->s3Max[1] - sum->s3Max[0]);
+    }
+    if (doS4) {
+        char a[32], b[32], c[32], d[32];
+
+        rp_fmt_acf(a, sizeof(a), sum->s4LagMs[0], sum->s4Height[0]);
+        rp_fmt_acf(b, sizeof(b), sum->s4LagMs[1], sum->s4Height[1]);
+        rp_fmt_acf(c, sizeof(c), sum->s4ShortLagMs[0], sum->s4ShortHeight[0]);
+        rp_fmt_acf(d, sizeof(d), sum->s4ShortLagMs[1], sum->s4ShortHeight[1]);
+        printf("    %-32s %13s %13s\n", "S4 Nebenmax 1-20 ms (ms/Hoehe)", a, b);
+        printf("    %-32s %13s %13s\n", "S4 Nebenmax 1-5 ms (ms/Hoehe)", c, d);
+        rp_fmt_acf(a, sizeof(a), dryLagMs, dryHeight);
+        rp_fmt_acf(b, sizeof(b), dryShortLagMs, dryShortHeight);
+        printf("      trocken: 1-20 ms %s | 1-5 ms %s\n", a, b);
+    }
+    printf("    %-32s %10.1f %10.1f %+10.1f\n", "S6 Schwerpunkt (Hz)",
+           sum->centroid[0], sum->centroid[1],
+           sum->centroid[1] - sum->centroid[0]);
+    printf("    %-32s %10.3f %10.3f %+10.3f\n", "S6 Anteil > 5 kHz (%)",
+           sum->highPct[0], sum->highPct[1],
+           sum->highPct[1] - sum->highPct[0]);
+
+    free(in);
+    free(out[0]);
+    free(out[1]);
+    g_rp_nsum++;
+}
+
+/* S5: Langzeit-Drift des Vibrato-Signals (20 s), RMS im ersten gegen RMS im
+ * letzten 500-ms-Fenster, in Prozent. */
+static void rp_drift_vibrato(void)
+{
+    const long n = 20L * PL_SR;
+    PL_RPSig cfg;
+    float* in  = NULL;
+    float* out = NULL;
+    double first, last;
+    int on;
+
+    cfg.nHarm = 8;
+    cfg.vibrato = 1;
+    cfg.formant = 0;
+    cfg.noiseDb = 0.0;
+    cfg.peak = 0.30;
+
+    in  = (float*)malloc((size_t)n * sizeof(float));
+    out = (float*)malloc((size_t)n * sizeof(float));
+    if (in == NULL || out == NULL) {
+        printf("  Fehler: Puffer-Allokation fehlgeschlagen\n");
+        g_fail++;
+        free(in);
+        free(out);
+        return;
+    }
+    rp_build_saw(in, n, &cfg);
+
+    printf("\n[S5] Langzeit-Drift, Saegezahn mit Vibrato, konstant 1.1892, 20 s\n");
+    for (on = 0; on < 2; on++) {
+        void* h = make_engine_pc(on);
+
+        if (h == NULL) {
+            printf("  Fehler: Engine-Allokation fehlgeschlagen\n");
+            g_fail++;
+            free(in);
+            free(out);
+            return;
+        }
+        sparta_pitchShift_resetFactor(h, (float)PL_RP_FACTOR);
+        render_buf_const(h, out, n, in, (float)PL_RP_FACTOR);
+        sparta_pitchShift_destroy(&h);
+
+        first = rms_win(out, PL_SR / 2, PL_SR);            /* 0.5 .. 1.0 s */
+        last  = rms_win(out, n - PL_SR / 2, n);            /* 19.5 .. 20.0 s */
+        printf("    %s: erstes Fenster %.5f, letztes Fenster %.5f, "
+               "Drift %+.2f %% (%+.2f dB)\n",
+               on ? "AN " : "AUS", first, last,
+               rel_dev_pct(last, first),
+               20.0 * log10((last > 1e-12 ? last : 1e-12)
+                            / (first > 1e-12 ? first : 1e-12)));
+        /* Zeitprofil in 2-s-Fenstern: unterscheidet monotones Absinken von
+         * langsamem Schweben (Beating). */
+        {
+            long w;
+
+            printf("             RMS je 2-s-Fenster:");
+            for (w = 0; w + 2L * PL_SR <= n; w += 2L * PL_SR)
+                printf(" %.3f", rms_win(out, w, w + 2L * PL_SR));
+            printf("\n");
+        }
+    }
+    free(in);
+    free(out);
+}
+
+/* Zusammenfassende Tabelle ueber alle Signale. */
+static void rp_summary(void)
+{
+    int i;
+
+    printf("\n--- Teil 3, Zusammenfassung AUS gegen AN "
+           "(Differenz = AN minus AUS) ---\n");
+
+    printf("\n  Pegel\n");
+    printf("  %-46s %9s %9s %9s\n", "Signal", "AUS dBFS", "AN dBFS", "Diff dB");
+    for (i = 0; i < g_rp_nsum; i++) {
+        printf("  %-46s %9.2f %9.2f %+9.2f\n", g_rp_sum[i].label,
+               g_rp_sum[i].rmsDb[0], g_rp_sum[i].rmsDb[1],
+               g_rp_sum[i].rmsDb[1] - g_rp_sum[i].rmsDb[0]);
+    }
+
+    printf("\n  S1 Harmonische Schaerfe (dB, Median)\n");
+    printf("  %-46s %9s %9s %9s\n", "Signal", "AUS", "AN", "Diff");
+    for (i = 0; i < g_rp_nsum; i++) {
+        if (!g_rp_sum[i].hasS1)
+            continue;
+        printf("  %-46s %9.2f %9.2f %+9.2f\n", g_rp_sum[i].label,
+               g_rp_sum[i].s1Db[0], g_rp_sum[i].s1Db[1],
+               g_rp_sum[i].s1Db[1] - g_rp_sum[i].s1Db[0]);
+    }
+
+    printf("\n  S2 Pegelstabilitaet, RMS-Spannweite in 20-ms-Fenstern (dB)\n");
+    printf("  %-46s %9s %9s %9s\n", "Signal", "AUS", "AN", "Diff");
+    for (i = 0; i < g_rp_nsum; i++) {
+        if (!g_rp_sum[i].hasS2)
+            continue;
+        printf("  %-46s %9.2f %9.2f %+9.2f\n", g_rp_sum[i].label,
+               g_rp_sum[i].s2SpreadDb[0], g_rp_sum[i].s2SpreadDb[1],
+               g_rp_sum[i].s2SpreadDb[1] - g_rp_sum[i].s2SpreadDb[0]);
+    }
+
+    printf("\n  S3 Klick-Ratio beim schnellen Pitch-Rad (Maximum)\n");
+    printf("  %-46s %9s %9s %9s\n", "Signal", "AUS", "AN", "Diff");
+    for (i = 0; i < g_rp_nsum; i++) {
+        if (!g_rp_sum[i].hasS3)
+            continue;
+        printf("  %-46s %9.4f %9.4f %+9.4f\n", g_rp_sum[i].label,
+               g_rp_sum[i].s3Max[0], g_rp_sum[i].s3Max[1],
+               g_rp_sum[i].s3Max[1] - g_rp_sum[i].s3Max[0]);
+    }
+
+    printf("\n  S4 Autokorrelation, staerkstes Nebenmaximum 1-20 ms "
+           "(Lage ms / Hoehe)\n");
+    printf("  %-46s %17s %17s\n", "Signal", "AUS", "AN");
+    for (i = 0; i < g_rp_nsum; i++) {
+        char a[32], b[32];
+
+        if (!g_rp_sum[i].hasS4)
+            continue;
+        rp_fmt_acf(a, sizeof(a),
+                   g_rp_sum[i].s4LagMs[0], g_rp_sum[i].s4Height[0]);
+        rp_fmt_acf(b, sizeof(b),
+                   g_rp_sum[i].s4LagMs[1], g_rp_sum[i].s4Height[1]);
+        printf("  %-46s %17s %17s\n", g_rp_sum[i].label, a, b);
+    }
+    printf("  Hinweis: 7.65 ms = 1 Periode, 15.29 ms = 2 Perioden bei 130.8 Hz.\n"
+           "  Bei tonalen Signalen liegen die Nebenmaxima immer dort (~1.0);\n"
+           "  ein Lagewechsel AUS/AN ist dann ein Gleichstand, kein Delay.\n");
+
+    printf("\n  S4b Autokorrelation unterhalb der Grundperiode, 1-5 ms "
+           "(Lage ms / Hoehe)\n");
+    printf("  %-46s %17s %17s\n", "Signal", "AUS", "AN");
+    for (i = 0; i < g_rp_nsum; i++) {
+        char a[32], b[32];
+
+        if (!g_rp_sum[i].hasS4)
+            continue;
+        rp_fmt_acf(a, sizeof(a),
+                   g_rp_sum[i].s4ShortLagMs[0], g_rp_sum[i].s4ShortHeight[0]);
+        rp_fmt_acf(b, sizeof(b),
+                   g_rp_sum[i].s4ShortLagMs[1], g_rp_sum[i].s4ShortHeight[1]);
+        printf("  %-46s %17s %17s\n", g_rp_sum[i].label, a, b);
+    }
+
+    printf("\n  S6 Spektraler Schwerpunkt (Hz) / Anteil > 5 kHz (%%)\n");
+    printf("  %-46s %19s %19s\n", "Signal", "AUS", "AN");
+    for (i = 0; i < g_rp_nsum; i++) {
+        char a[40], b[40];
+
+        snprintf(a, sizeof(a), "%.0f Hz / %.3f %%",
+                 g_rp_sum[i].centroid[0], g_rp_sum[i].highPct[0]);
+        snprintf(b, sizeof(b), "%.0f Hz / %.3f %%",
+                 g_rp_sum[i].centroid[1], g_rp_sum[i].highPct[1]);
+        printf("  %-46s %19s %19s\n", g_rp_sum[i].label, a, b);
+    }
+    printf("\n");
+}
+
+/* Fuehrt alle Messungen von Teil 3 aus. */
+static void rp_suite(void)
+{
+    PL_RPSig cfg;
+    long n;
+
+    printf("\n==============================================================\n");
+    printf("TEIL 3 (Messung): realistische Signale, AUS gegen AN\n");
+    printf("Reine Ausgabe, keine Erwartungen - der Test bleibt gruen.\n");
+    printf("Hinweis: nur 48 kHz; 44,1 kHz ist hier nicht abgedeckt.\n");
+    printf("==============================================================\n");
+
+    g_rp_nsum = 0;
+
+    /* P1: Saegezahn 110 Hz, 8 Harmonische, konstanter Faktor -> S1. */
+    n = (long)(3.0 * PL_SR);
+    cfg.nHarm = 8; cfg.vibrato = 0; cfg.formant = 0;
+    cfg.noiseDb = 0.0; cfg.peak = 0.30;
+    rp_measure("P1 Saegezahn 110 Hz / 8 Harm / konstant", &cfg, n, 0,
+               1, 0, 0, 1);
+
+    /* P2: Saegezahn mit Vibrato (5 Hz, +-30 Cent) -> S2/S4. */
+    cfg.nHarm = 8; cfg.vibrato = 1; cfg.formant = 0;
+    cfg.noiseDb = 0.0; cfg.peak = 0.30;
+    rp_measure("P2 Saegezahn 110 Hz + Vibrato 5 Hz/30 Cent", &cfg, n, 0,
+               0, 1, 0, 1);
+
+    /* P3: schnelle Pitch-Rad-Bewegung 1.0 <-> 2.0, 12 Zyklen -> S3. */
+    n = (long)(3.5 * PL_SR);
+    cfg.nHarm = 8; cfg.vibrato = 0; cfg.formant = 0;
+    cfg.noiseDb = 0.0; cfg.peak = 0.30;
+    rp_measure("P3 Saegezahn + Pitch-Rad 1.0-2.0 (120 ms)", &cfg, n, 1,
+               0, 1, 1, 1);
+
+    /* P4: vokalaehnlich (Formanten 700 / 1200 Hz) -> S2/S4. */
+    n = (long)(3.0 * PL_SR);
+    cfg.nHarm = 16; cfg.vibrato = 0; cfg.formant = 1;
+    cfg.noiseDb = 0.0; cfg.peak = 0.30;
+    rp_measure("P4 Saegezahn + Formanten 700/1200 Hz", &cfg, n, 0,
+               0, 1, 0, 1);
+
+    /* P5: Saegezahn + weisses Rauschen, SNR 20 dB -> S2/S4/S6. */
+    n = (long)(3.0 * PL_SR);
+    cfg.nHarm = 8; cfg.vibrato = 0; cfg.formant = 0;
+    cfg.noiseDb = 20.0; cfg.peak = 0.30;
+    rp_measure("P5 Saegezahn + Rauschen (SNR 20 dB)", &cfg, n, 0,
+               0, 1, 0, 1);
+
+    /* S5: Langzeit-Drift am Vibrato-Signal. */
+    rp_drift_vibrato();
+
+    rp_summary();
+}
+
 int main(void)
 {
     printf("PitchLab WP-45 Schritt 1 - Phasenkohaerenz-Messtest\n");
@@ -578,6 +1474,9 @@ int main(void)
     run_step_suite(sig_two, "zwei Toene 220+330 Hz");
     verify_off_identity(sig_two, "zwei Toene 220+330 Hz", -10.21, 0.0952);
     run_preview(sig_two, "zwei Toene 220+330 Hz");
+
+    /* Teil 3: realistische Signale, AUS gegen AN. Nur Ausgabe. */
+    rp_suite();
 
     printf("\nSUMMARY: %d Fehlschlag/Fehlschlaege (Messwerte siehe oben)\n", g_fail);
     return g_fail ? 1 : 0;
