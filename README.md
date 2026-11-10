@@ -3,7 +3,7 @@
 Eigenständiges JUCE-Audio-Plugin, das die im SPARTA-Projekt entwickelte
 Pitch-Shift-Engine (FFT-Phasen-Vocoder, Bernsee/SMB-Vorlage) als schlankes
 1–2-Kanal-Plugin bereitstellt. Es ist der Regressions- und Ausgangspunkt für
-die spätere Standalone-Version (siehe `../docs/standalone_pitch_plugin_spec.md`).
+die spätere Standalone-Version.
 
 ## Schichtung
 

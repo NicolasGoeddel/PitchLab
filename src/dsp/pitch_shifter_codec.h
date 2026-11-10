@@ -23,7 +23,7 @@
  * `pitch_shifter_*` bleiben unveraendert, damit `PluginProcessor.*` und
  * `PluginEditor.*` ohne Anpassung weiterlaufen.
  *
- * Unterschiede zum SAF-Original (siehe docs/pitchShifter_fix_plan.md):
+ * Unterschiede zum SAF-Original (kein Reset/Re-Init, Glättung im log2-Bereich):
  *  - `pitch_shifter_setPitchShiftFactor()` setzt nur noch den Zielwert
  *    (`factorTarget`); es gibt keinen Reset und keine Re-Init mehr.
  *  - Neu: Glättung im log2-Bereich (`pitch_shifter_setSmoothingTimeMs`).

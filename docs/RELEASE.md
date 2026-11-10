@@ -3,7 +3,7 @@
 **Datum:** 2026-11-04
 **Aktuelle Version:** **0.12.0** (Release Candidate)
 **Zielversion:** 1.0.0 — **erst nach vollständiger Abnahme** (siehe Checkliste)
-**Referenz:** [`../docs/standalone_pitch_plugin_spec.md`](../../docs/standalone_pitch_plugin_spec.md) (Phase 7)
+**Referenz:** [`../ROADMAP.md`](../ROADMAP.md)
 
 > **Wichtig:** Diese Version ist **bewusst 0.12.0, nicht 1.0.0**. Über 1.0.0
 > entscheidet der Hörtest des Nutzers sowie das Bestehen der unten stehenden

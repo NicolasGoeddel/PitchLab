@@ -19,7 +19,7 @@
  * @brief Plugin-lokale FFT-Phasen-Vocoder Pitch-Shift-Engine
  *
  * Plugin-lokale Kopie von `saf_utility_pitch.c` (Bernsee/SMB) mit folgenden
- * Haertungen (siehe docs/pitchShifter_fix_plan.md):
+ * Haertungen (Phasenakkumulation, kein Reset, Bin-Mapping, COLA, Smoothing):
  *  - RC-1: Phasenakkumulation in `double` mit Wrap nach [-pi, pi)
  *  - RC-2: kein Zustands-Reset bei Faktor-Aenderungen (Reset-Block entfernt)
  *  - RC-4: fraktionales, energienormiertes Bin-Mapping
