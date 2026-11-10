@@ -4037,3 +4037,60 @@ angepasst.
   Amplitudenmodulation. Gewinn nur beim Störanteil im Halbtonraster.
 - `make test`: 50/50 grün, `param_race` übersprungen, ~25 s.
 - **Keine Baseline regeneriert, keine Parameter-ID/Deskriptor-Änderung, kein Push.**
+
+## WP-60 Schritt 1 — Messbasis für den Formant-Erhalt (2026-11-10)
+
+- Neuer Test [`../tests/formant_test.c`](../tests/formant_test.c:1) (ctest
+  `formant`, Label core, **0,60 s**). Reines C11, direkt gegen die Engine
+  (`sparta_pitch_shift`, Phase Lock **Aus**). **Kein DSP-Eingriff** — der Test
+  hält den Ist-Zustand fest und liefert die Kennzahl, die `preserve` später
+  gegen 0 fahren muss.
+- Signal (deterministisch in C erzeugt, keine Datei, kein Rauschen): Teiltöne bis
+  5 kHz, Amplitude je Teilton `(1/h) · (Glocke(F1) + Glocke(F2))`, Glockenbreite
+  150 Hz, auf Spitzenwert 0,30 normiert.
+  C1 = C3 (130,81 Hz) mit 700/1200 Hz, C2 = A2 (110 Hz) mit 700/1200 Hz,
+  C3 = C3 (130,81 Hz) mit 400/2000 Hz.
+- Messung: 4096er-Hann-Fenster bei 48 kHz (Bin 11,72 Hz), 8 Frames à 21,3 ms ab
+  0,6 s, **Leistungsmittel**. Berglage = lokales Maximum der Teilton-Hüllkurve
+  (Leistung in ±2 Bins je Teilton), **1/h-Neigung vorher herausgerechnet**
+  (`E' = E + 20·log10 m`, danach ist log(Glocke) exakt eine Parabel), Parabel
+  durch die drei Nachbarn. Die zwei stärksten Berge werden nach Frequenz
+  sortiert. M2 = `1200·log2(gemessen/Soll)` mit Soll = Lage im Trockensignal.
+- **Ist-Werte.** Formantlagen wandern mit dem Faktor; M2 wächst mit ihm:
+
+| Fall | Größe | −12 HT | −7 HT | −3 HT | 1,0 | +3 HT | +7 HT | +12 HT |
+|---|---|---|---|---|---|---|---|---|
+| C1 | Berg 1 (Hz) | 360 | 473 | 599 | **704** | 843 | 1004 | 1425 |
+| C1 | M2 Berg 1 (Cent) | −1159 | −686 | −278 | 0 | +312 | +615 | +1221 |
+| C1 | Berg 2 (Hz) | 598 | 833 | 1001 | **1193** | 1417 | 1823 | 2381 |
+| C1 | M2 Berg 2 (Cent) | −1194 | −622 | −303 | 0 | +298 | +735 | +1198 |
+| C2 | Berg 1 (Hz) | 350 | 476 | 583 | **703** | 821 | 1081 | 1406 |
+| C2 | M2 Berg 1 (Cent) | −1206 | −675 | −325 | 0 | +268 | +745 | +1200 |
+| C2 | Berg 2 (Hz) | 594 | 770 | 1013 | **1196** | 1409 | 1704 | 2368 |
+| C2 | M2 Berg 2 (Cent) | −1212 | −761 | −288 | 0 | +284 | +613 | +1183 |
+| C3 | Berg 1 (Hz) | 199 | 275 | 337 | **400** | 466 | 561 | 800 |
+| C3 | M2 Berg 1 (Cent) | −1210 | −647 | −295 | 0 | +264 | +584 | +1199 |
+| C3 | Berg 2 (Hz) | 998 | 1323 | 1679 | **2000** | 2391 | 2991 | 3998 |
+| C3 | M2 Berg 2 (Cent) | −1203 | −715 | −303 | 0 | +309 | +696 | +1199 |
+
+- Weitere Kennzahlen (Spannweite über alle sieben Faktoren, Median je Fall):
+  M3 Schwerpunkt 374…1579 Hz (wandert ebenfalls mit), M5 Teilton-Schärfe
+  19,4…29,7 dB (kein Einbruch), Pegel −19,1…−26,9 dBFS (leichte Absenkung bei
+  hohen Faktoren). M4 Anteil > 4 kHz ist bauartbedingt fast überall **0,000 %**
+  (die Quelle hat oberhalb der Formanten keine Energie) und nur bei C3/+12 mit
+  **0,988 %** messbar; M4 wirkt damit vor allem als Wächter „wurde es lauter
+  oder heller?".
+- **Befund:** Die Hüllkurve wandert im Ist-Zustand vollständig mit — bei ±12
+  Halbtönen rund ±1200 Cent, bei ±3 Halbtönen rund ±300 Cent. Die Messung
+  selbst stimmt: bei Faktor 1,0 liegen beide Berge **exakt** auf der Lage des
+  Trockensignals (0,00 % Abweichung, Toleranz im Test 3 %). C3 trifft mit
+  400,0 / 2000,0 Hz die Nominalformanten exakt und belegt damit die Methode.
+- Auflösungsgrenze der Methode: bei **±7 Halbtonen** liegen nur gut ein Teilton
+  je Glockenbreite, dort streuen die Berglagen um bis zu **±85 Cent**; bei ±3
+  und ±12 sind es unter 30 Cent. Für `preserve` ist M2 trotzdem brauchbar, weil
+  der zu behebende Fehler (300–1200 Cent) weit über dieser Streuung liegt.
+- Harte Prüfungen im Test: Faktor-1,0-Treue (3 %), Bit-Determinismus zweier
+  Läufe bei 2^(3/12), RT-Guard (0 Allokationen/Locks im Engine-Pfad).
+- `make test`: **51/51 grün**, `param_race` übersprungen, ~25 s gesamt.
+- **Kein `src/**` geändert, keine Baseline regeneriert/`PL_UPDATE_BASELINES`,
+  keine Parameter-ID/Deskriptor-Änderung, kein Push.**

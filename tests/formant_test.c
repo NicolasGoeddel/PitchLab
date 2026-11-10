@@ -1,0 +1,760 @@
+/*
+ * PitchLab - WP-60 Schritt 1: Messbasis fuer den Formant-Erhalt
+ *
+ * ZWECK: Dies ist ein MESS- und DOKUMENTATIONStest, KEIN DSP-Test. Er haelt
+ * den IST-Zustand des Pitch-Shifters fest, solange es noch keine
+ * Formant-Stufe gibt: die Spektralhuellkurve (Formantlage) wandert mit dem
+ * Pitch-Faktor mit - genau das, was WP-60 spaeter mit den Betriebsarten
+ * `preserve` (Huellkurve stehen lassen) und `remove` (Huellkurve herausrechnen)
+ * aendern soll. Der Test laeuft direkt gegen die Engine
+ * (sparta_pitch_shift.h), NICHT ueber pl_instance. Reines C11, keine
+ * JUCE-/SAF-Abhaengigkeit.
+ *
+ * ---------------------------------------------------------------------------
+ * SIGNAL
+ * ---------------------------------------------------------------------------
+ * Ein vokalaehnlicher Klang wird vollstaendig in C erzeugt (keine Datei, kein
+ * Rauschen, kein Zufall): ein Teilton-Gemisch bis 5 kHz, dessen Teilton-
+ * Amplituden aus ZWEI Glockenbergen (Gauss) folgen. Damit ist die Formantlage
+ * exakt bekannt und im Spektrum eindeutig messbar.
+ *
+ *   A = (1/h) * ( G(f_h, F1, B) + G(f_h, F2, B) )     mit
+ *   G(f,c,w) = exp(-0.5*((f-c)/w)^2)                   (Glockenform)
+ *
+ * Das 1/h entspricht dem Abfall eines Saegezahns; es kippt den Bergmittelpunkt
+ * um wenige Prozent nach unten (bei 700 Hz rund -5 %), weshalb der Test die
+ * SOLL-Lage nicht aus der Nominalzahl, sondern aus der MESSUNG des
+ * Trockensignals ableitet (siehe M2).
+ *
+ * Drei Faelle:
+ *   C1 Vokal C3 : f0 130,81 Hz, Formanten  700 / 1200 Hz, Breite 150 Hz
+ *   C2 Vokal A2 : f0 110,00 Hz, Formanten  700 / 1200 Hz, Breite 150 Hz
+ *   C3 Vokal C3 dunkel: f0 130,81 Hz, Formanten 400 / 2000 Hz, Breite 150 Hz
+ * (C1/C2 unterscheiden nur den Grundton - dort zeigt sich, ob die Messung an
+ * der Teilton-Dichte haengt; C3 hat einen anderen Vokalcharakter.)
+ *
+ * ---------------------------------------------------------------------------
+ * FAKTOREN
+ * ---------------------------------------------------------------------------
+ * 0, -3, -7, -12, +3, +7, +12 Halbtoene, also die Faktoren
+ * 1.0, 2^(+-3/12), 2^(+-7/12), 2^(+-12/12). Konstanter Faktor je Lauf,
+ * Glaettungszustand per resetFactor() auf den Zielwert gesetzt (kein Glide).
+ *
+ * ---------------------------------------------------------------------------
+ * MESSGROESSEN
+ * ---------------------------------------------------------------------------
+ * Analyse: 4096er-Hann-Fenster bei 48 kHz (Bin 11,72 Hz), 8 Frames ab 0,6 s
+ * im Hop 1024, LEISTUNGSMITTELUNG (die Quelle ist stationaer; die Mittelung
+ * daempft Frame-zu-Frame-Schwankungen des Vocoders).
+ *
+ *   M1 Formantlage: Position (Hz) und Hoehe (dB relativ zum Huellkurven-
+ *      Maximum) des ersten und zweiten Berges im AUSGANG. Methode:
+ *      a) Huellkurve E[m] = 10*log10( Summe der Leistung in +-2 Bins um den
+ *         Teilton m*f0_aus ). Die +-2 Bins fassen die Hann-Hauptkeule
+ *         (4 Bins breit), damit die Lage des Teiltons zwischen zwei Bins
+ *         (Scalloping, bis 1,4 dB) die Huellkurve nicht verrauscht.
+ *      b) NEIGUNG HERAUSRECHNEN: Die Quelle faellt mit 1/h ab, im Ausgang
+ *         ebenso (Amplitude am Teilton m ist proportional zu 1/m mal Glocke).
+ *         Deshalb wird E'[m] = E[m] + 20*log10(m) gebildet. Danach ist die
+ *         Huellkurve in dB eine reine Parabel - unabhaengig davon, wie weit
+ *         die Glocke verschoben wurde.
+ *      c) Kandidaten sind lokale Maxima von E'[m] (E'[m] > E'[m-1] und
+ *         E'[m] >= E'[m+1]) oberhalb von -25 dB zum Huellkurven-Maximum.
+ *      d) Verfeinerung durch Parabel durch die drei Punkte (m-1, m, m+1) auf
+ *         E':  delta = 0,5*(E'[m-1]-E'[m+1]) / (E'[m-1]-2E'[m]+E'[m+1]),
+ *         Lage = (m+delta)*f0_aus.
+ *         Weil log(Gauss) exakt eine Parabel und die Neigung herausgerechnet
+ *         ist, trifft die Interpolation die Bergmitte auch dann, wenn nur zwei
+ *         Teiltonen im Berg liegen (Faktor 0,5 und 0,67). Ohne die
+ *         Neigungskorrektur zog die 1/h-Schraege den Berg bei grober
+ *         Stichprobe um bis zu 8 % nach unten.
+ *         Hoehe: E an der Stelle (m+delta) ausgewertet, relativ zum Maximum
+ *         von E (also MIT Neigung, so wie man sie hoert).
+ *      e) Die zwei staerksten Kandidaten werden nach Frequenz sortiert und als
+ *         Berg 1 / Berg 2 gemeldet. Diese Zuordnung funktioniert in BEIDEN
+ *         Zustaenden (Huellkurve mitgewandert oder stehen geblieben), weil die
+ *         Huellkurve als Ganzes skaliert und damit immer zwei getrennte Berge
+ *         hat.
+ *
+ *   M2 Formantfehler: 1200 * log2( gemessene Lage / Soll-Lage ) in Cent.
+ *      Soll-Lage = am TROCKENSIGNAL gemessene Lage (Quell-Huellkurve), also
+ *      der Wert, den `preserve` halten soll. Ist-Stand: der Fehler waechst
+ *      mit dem Faktor (bei +12 Halbtoenen rund +1200 Cent).
+ *
+ *   M3 Spektraler Schwerpunkt in Hz (Leistungsmittel, alle Bins 1..N/2).
+ *
+ *   M4 Hoehenanteil (Leistungsanteil oberhalb 4 kHz in Prozent) und Pegel
+ *      (RMS in dBFS ueber das Analysefenster) - damit man sieht, ob eine
+ *      spaetere Aenderung nur lauter/leiser macht.
+ *
+ *   M5 Teilton-Schaerfe (dB): mittlere Leistung in den Teilton-Hauptkeulen
+ *      (+-1 Bin) gegen die mittlere Leistung in den Luecken (c+2 .. c_naechster
+ *      -2), Median ueber die 8 Frames, Teiltonzahl auf 24 bzw. 3 kHz begrenzt.
+ *      Hoeher = klarere Teiltonen. Aendert eine Formant-Stufe die Huellkurve,
+ *      muss dieser Wert im Rahmen bleiben (kein Verschmieren).
+ *
+ * ---------------------------------------------------------------------------
+ * HARTE PRUEFUNGEN (alles andere ist reine Ausgabe)
+ * ---------------------------------------------------------------------------
+ *   H1 Faktor 1,0 laesst die Berglagen unveraendert: gemessene Lage im
+ *      Ausgang gegen die Lage im Trockensignal, Toleranz 3 % (rund 50 Cent
+ *      bei 700 Hz). Damit ist belegt, dass die Messung selbst stimmt.
+ *   H2 Determinismus: zwei unabhaengige Laeufe (frische Engine, gleicher
+ *      Faktor 2^(3/12)) sind byte-gleich.
+ *   H3 RT-Guard: der Engine-Pfad allokiert/sperrt in der geschuetzten Region
+ *      nicht (wie in den uebrigen Engine-Tests).
+ *
+ * Laufzeit: 3 Faelle x (7 Faktoren + 1 Trockenlauf) x 2 s Audio = rund 48 s
+ * Audio, im Release deutlich unter 2 s. Keine Verkuerzung noetig.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+#include "sparta_pitch_shift.h"
+#include "pl_fft.h"
+#include "pl_rt_guard.h"
+
+#define PL_SR      ( 48000 )
+#define PL_FFT     ( 4096 )
+#define PL_OSAMP   ( 4 )
+#define PL_FRAME   ( 128 )
+#define PL_HOP     ( PL_FFT / PL_OSAMP )          /* 1024 */
+#define PL_PI      ( 3.14159265358979323846 )
+
+#define FO_DUR_SEC        ( 2.0 )   /* Laenge je Lauf */
+#define FO_SETTLE_SEC     ( 0.6 )   /* Analysesprung: Latenz/Glaettung durch */
+#define FO_NFRAMES        ( 8 )     /* gemittelte Frames */
+#define FO_MAX_HARM       ( 240 )   /* Sicherheitsgrenze der Huellkurve */
+#define FO_MAX_CAND       ( 32 )    /* Sicherheitsgrenze der Bergkandidaten */
+#define FO_PEAK_LIMIT_DB  ( 25.0 )  /* Kandidat muss so nah am Huellkurven-Max sein */
+#define FO_TOL_PCT        ( 3.0 )   /* Toleranz der Faktor-1,0-Pruefung */
+#define FO_HF_HZ          ( 4000.0 )/* Grenze fuer den Hoehenanteil (M4) */
+#define FO_SHARP_MAX_HARM ( 24 )    /* Teiltonzahl der Schaerfe (M5) */
+#define FO_SHARP_LIMIT_HZ ( 3000.0 )/* Obergrenze der Schaerfe (M5) */
+
+static int g_fail = 0;
+
+static void report(const char* name, int ok, const char* detail)
+{
+    printf("  [%s] %-4s %s\n", ok ? "PASS" : "FAIL", name, detail);
+    if (!ok)
+        g_fail++;
+}
+
+/* ------------------------------------------------------------------ */
+/*                        Signalgeneratoren                           */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    const char* name;   /* Beschriftung */
+    double f0;          /* Grundton in Hz */
+    double f1;          /* Formant 1 in Hz */
+    double f2;          /* Formant 2 in Hz */
+    double width;       /* Glockenbreite (Standardabweichung) in Hz */
+    double fmax;        /* hoechster Teilton in Hz */
+    double peak;        /* Ziel-Spitzenwert des Signals */
+} FO_Sig;
+
+static double fo_gauss(double f, double c, double w)
+{
+    const double d = (f - c) / w;
+
+    return exp(-0.5 * d * d);
+}
+
+/* Baut das vokalaehnliche Signal: Teilton m*f0 mit Amplitude
+ * (1/m) * (Glocke(F1) + Glocke(F2)), normiert auf cfg->peak. */
+static void fo_build(float* dst, long n, const FO_Sig* cfg)
+{
+    double phase = 0.0;
+    double peakAbs = 0.0;
+    int    nHarm;
+    long   i;
+    int    h;
+
+    nHarm = (int)floor(cfg->fmax / cfg->f0);
+    if (nHarm < 1)
+        nHarm = 1;
+
+    for (i = 0; i < n; i++) {
+        double s = 0.0;
+
+        for (h = 1; h <= nHarm; h++) {
+            const double fh = (double)h * cfg->f0;
+            double w = (fo_gauss(fh, cfg->f1, cfg->width)
+                        + fo_gauss(fh, cfg->f2, cfg->width)) / (double)h;
+
+            if (w > 1e-9)
+                s += w * sin((double)h * phase);
+        }
+        dst[i] = (float)s;
+        phase += 2.0 * PL_PI * cfg->f0 / (double)PL_SR;
+        if (phase > 2.0 * PL_PI)
+            phase -= 2.0 * PL_PI;
+        if (fabs(s) > peakAbs)
+            peakAbs = fabs(s);
+    }
+
+    if (peakAbs > 1e-12) {
+        const double sc = cfg->peak / peakAbs;
+
+        for (i = 0; i < n; i++)
+            dst[i] = (float)((double)dst[i] * sc);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*                     Engine- und Render-Helfer                      */
+/* ------------------------------------------------------------------ */
+
+/* Engine wie im Produktivpfad-Default: Phase Lock AUS (reiner Vocoder). */
+static void* make_engine(void)
+{
+    void* h = NULL;
+
+    sparta_pitchShift_create(&h, 1, PL_FFT, PL_OSAMP, (float)PL_SR);
+    if (h == NULL)
+        return NULL;
+    sparta_pitchShift_setSmoothingTimeSec(h, SPARTA_PITCH_SHIFT_DEFAULT_TAU_SEC);
+    sparta_pitchShift_setBinAxisInterpolation(h, 1);
+    sparta_pitchShift_resetFactor(h, 1.0f);
+    return h;
+}
+
+/* Blockweiser Durchlauf mit konstantem Faktor. */
+static void fo_render(void* h, float* out, long n, const float* in,
+                      float factor)
+{
+    float inb[PL_FRAME], outb[PL_FRAME];
+    long t = 0;
+
+    while (t < n) {
+        const long remain = n - t;
+        const int  m = (remain < PL_FRAME) ? (int)remain : PL_FRAME;
+        int i;
+
+        for (i = 0; i < m; i++)
+            inb[i] = in[t + i];
+        sparta_pitchShift_apply(h, factor, m, inb, outb);
+        for (i = 0; i < m; i++)
+            out[t + i] = outb[i];
+        t += m;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*                       Spektralanalyse                              */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    int             n;
+    void*           h;
+    float_complex*  td;
+    float_complex*  fd;
+    float*          win;
+    float*          mag;
+    double*         pw;    /* akkumulierte Leistung je Bin */
+} FO_Spec;
+
+static void fo_spec_free(FO_Spec* s)
+{
+    if (s->h != NULL)
+        pl_fft_destroy(&s->h);
+    free(s->td);
+    free(s->fd);
+    free(s->win);
+    free(s->mag);
+    free(s->pw);
+    memset(s, 0, sizeof(*s));
+}
+
+static int fo_spec_init(FO_Spec* s, int N)
+{
+    int i;
+
+    memset(s, 0, sizeof(*s));
+    s->n = N;
+    if (!pl_fft_create(&s->h, N))
+        return 0;
+    s->td  = (float_complex*)malloc((size_t)N * sizeof(float_complex));
+    s->fd  = (float_complex*)malloc((size_t)N * sizeof(float_complex));
+    s->win = (float*)malloc((size_t)N * sizeof(float));
+    s->mag = (float*)malloc((size_t)(N / 2 + 1) * sizeof(float));
+    s->pw  = (double*)calloc((size_t)(N / 2 + 1), sizeof(double));
+    if (s->td == NULL || s->fd == NULL || s->win == NULL
+        || s->mag == NULL || s->pw == NULL) {
+        fo_spec_free(s);
+        return 0;
+    }
+    for (i = 0; i < N; i++)
+        s->win[i] = 0.5f - 0.5f * (float)cos(2.0 * PL_PI * (double)i
+                                             / (double)(N - 1));
+    return 1;
+}
+
+/* Betragsspektrum eines Hann-gewichteten Frames. */
+static void fo_spec_mag(FO_Spec* s, const float* x)
+{
+    int i, k;
+    const int n2 = s->n / 2;
+
+    for (i = 0; i < s->n; i++)
+        s->td[i] = cmplxf(x[i] * s->win[i], 0.0f);
+    pl_fft_forward(s->h, s->td, s->fd);
+    for (k = 0; k <= n2; k++) {
+        const float re = crealf(s->fd[k]);
+        const float im = cimagf(s->fd[k]);
+
+        s->mag[k] = sqrtf(re * re + im * im);
+    }
+}
+
+static double fo_median(double* v, int n)
+{
+    int i, j;
+
+    if (n <= 0)
+        return 0.0;
+    for (i = 1; i < n; i++) {
+        const double key = v[i];
+
+        j = i - 1;
+        while (j >= 0 && v[j] > key) {
+            v[j + 1] = v[j];
+            j--;
+        }
+        v[j + 1] = key;
+    }
+    return (n & 1) ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
+
+/* M5: Teilton-Schaerfe eines Frames (Leistung in den Hauptkeulen gegen die
+ * Leistung in den Luecken dazwischen, in dB; hoeher = klarer).
+ *
+ * Hauptkeule: Bins c-1..c+1 um den Teilton c. Luecke: Bins c+2 bis
+ * (c_naechster - 2). Bei 65 Hz Teiltonabstand (Faktor 0,5, f0 = 110 Hz) sind
+ * das 4,7 Bins, es bleiben also noch 2 Luecken-Bins - die Messung ist damit
+ * auch bei tiefer Transposition definiert. */
+static double fo_sharpness(const float* mag, int N, const FO_Sig* cfg,
+                           double factor)
+{
+    const double binHz = (double)PL_SR / (double)N;
+    const int    n2    = N / 2;
+    const double f0out = cfg->f0 * factor;
+    double peakSum = 0.0, gapSum = 0.0;
+    int nPeak = 0, nGap = 0, m, k, nHarm;
+
+    if (!(f0out > 0.0))
+        return 0.0;
+    nHarm = (int)floor(FO_SHARP_LIMIT_HZ / f0out);
+    if (nHarm > FO_SHARP_MAX_HARM)
+        nHarm = FO_SHARP_MAX_HARM;
+    if (nHarm < 2)
+        return 0.0;
+
+    for (m = 1; m <= nHarm; m++) {
+        const int c  = (int)floor((double)m * f0out / binHz + 0.5);
+        const int cn = (int)floor((double)(m + 1) * f0out / binHz + 0.5);
+
+        for (k = c - 1; k <= c + 1; k++) {
+            if (k >= 1 && k <= n2) {
+                peakSum += (double)mag[k] * (double)mag[k];
+                nPeak++;
+            }
+        }
+        if (m < nHarm) {
+            for (k = c + 2; k <= cn - 2; k++) {
+                if (k >= 1 && k <= n2) {
+                    gapSum += (double)mag[k] * (double)mag[k];
+                    nGap++;
+                }
+            }
+        }
+    }
+    if (nPeak == 0 || nGap == 0)
+        return 0.0;
+    {
+        const double p = peakSum / (double)nPeak;
+        const double g = gapSum / (double)nGap;
+
+        if (p <= 0.0 || g <= 1e-30)
+            return 0.0;
+        return 10.0 * log10(p / g);
+    }
+}
+
+/* Ergebnis einer Messung. */
+typedef struct {
+    int    valid;
+    int    nCand;      /* Anzahl der Bergkandidaten (Diagnose) */
+    double f1Hz, f1Db; /* Berg 1 (tiefer) */
+    double f2Hz, f2Db; /* Berg 2 (hoeher) */
+    double centroidHz; /* M3 */
+    double highPct;    /* M4a: Leistungsanteil > 4 kHz */
+    double levelDb;    /* M4b: RMS in dBFS */
+    double sharpDb;    /* M5 */
+} FO_Meas;
+
+/* Misst `x` fuer eine Quelle mit Grundton cfg->f0, die mit `factor` verschoben
+ * wurde (factor = 1.0 fuer das Trockensignal selbst). */
+static void fo_measure(const float* x, long n, const FO_Sig* cfg,
+                       double factor, FO_Meas* m)
+{
+    FO_Spec sp;
+    const double binHz = (double)PL_SR / (double)PL_FFT;
+    const int    n2    = PL_FFT / 2;
+    const long   t0    = (long)(FO_SETTLE_SEC * (double)PL_SR);
+    double sharp[FO_NFRAMES];
+    double envDb[FO_MAX_HARM + 1], envTr[FO_MAX_HARM + 1];
+    double candF[FO_MAX_CAND], candDb[FO_MAX_CAND];
+    double envMax, envMaxTr, f0out, limit, num, den, hi, rmsSum = 0.0;
+    int    nf = 0, ncand = 0, nHarm, mm, i, best1 = -1, best2 = -1;
+    long   t, k;
+    int    kHigh;
+
+    memset(m, 0, sizeof(*m));
+    if (!fo_spec_init(&sp, PL_FFT)) {
+        printf("  Fehler: FFT-Initialisierung fehlgeschlagen\n");
+        g_fail++;
+        return;
+    }
+
+    /* --- Leistungsspektrum mitteln und je Frame die Schaerfe messen --- */
+    for (; nf < FO_NFRAMES; nf++) {
+        t = t0 + (long)nf * PL_HOP;
+        if (t + PL_FFT > n)
+            break;
+        fo_spec_mag(&sp, x + t);
+        for (k = 0; k <= n2; k++)
+            sp.pw[k] += (double)sp.mag[k] * (double)sp.mag[k];
+        sharp[nf] = fo_sharpness(sp.mag, PL_FFT, cfg, factor);
+    }
+    if (nf < 1) {
+        printf("  Fehler: kein Analysefenster im Puffer\n");
+        g_fail++;
+        fo_spec_free(&sp);
+        return;
+    }
+
+    /* --- M3/M4 aus dem gemittelten Leistungsspektrum --- */
+    num = den = hi = 0.0;
+    kHigh = (int)ceil(FO_HF_HZ / binHz);
+    for (k = 1; k <= n2; k++) {
+        const double p = sp.pw[k];
+
+        num += p * (double)k * binHz;
+        den += p;
+        if (k >= kHigh)
+            hi += p;
+    }
+    m->centroidHz = (den > 1e-30) ? (num / den) : 0.0;
+    m->highPct    = (den > 1e-30) ? (100.0 * hi / den) : 0.0;
+
+    for (t = t0; t < n; t++)
+        rmsSum += (double)x[t] * (double)x[t];
+    if (n > t0) {
+        const double rms = sqrt(rmsSum / (double)(n - t0));
+
+        m->levelDb = (rms > 1e-9) ? (20.0 * log10(rms)) : -180.0;
+    } else {
+        m->levelDb = -180.0;
+    }
+
+    /* --- M5 --- */
+    m->sharpDb = fo_median(sharp, nf);
+
+    /* --- M1: Huellkurve ueber die Teiltonen, dann Berge suchen --- */
+    f0out = cfg->f0 * factor;
+    if (!(f0out > 0.0)) {
+        fo_spec_free(&sp);
+        m->valid = 0;
+        return;
+    }
+    limit = 2.2 * cfg->f2 * factor;          /* bis knapp ueber den zweiten Berg */
+    if (limit > cfg->fmax * factor)
+        limit = cfg->fmax * factor;
+    if (limit > 0.45 * (double)PL_SR)
+        limit = 0.45 * (double)PL_SR;
+    nHarm = (int)floor(limit / f0out);
+    if (nHarm > FO_MAX_HARM)
+        nHarm = FO_MAX_HARM;
+    if (nHarm < 3) {
+        fo_spec_free(&sp);
+        m->valid = 0;
+        return;
+    }
+
+    /* envDb  : Huellkurve wie gehoert (mit 1/h-Neigung)
+     * envTr  : dieselbe Kurve OHNE Neigung; nur darauf wird die Parabel
+     *          gesucht, weil log(Gauss) dann exakt parabelfoermig ist. */
+    for (mm = 1; mm <= nHarm; mm++) {
+        const int c = (int)floor((double)mm * f0out / binHz + 0.5);
+        double p = 0.0;
+
+        for (k = c - 2; k <= c + 2; k++) {
+            if (k >= 1 && k <= n2)
+                p += sp.pw[k];
+        }
+        envDb[mm] = 10.0 * log10(p + 1e-30);
+        envTr[mm] = envDb[mm] + 20.0 * log10((double)mm);
+    }
+
+    envMax = -1e9;
+    for (mm = 1; mm <= nHarm; mm++) {
+        if (envDb[mm] > envMax)
+            envMax = envDb[mm];
+    }
+    envMaxTr = -1e9;
+    for (mm = 1; mm <= nHarm; mm++) {
+        if (envTr[mm] > envMaxTr)
+            envMaxTr = envTr[mm];
+    }
+
+    for (mm = 1; mm <= nHarm && ncand < FO_MAX_CAND; mm++) {
+        int isMax = 1;
+
+        if (mm > 1 && !(envTr[mm] > envTr[mm - 1]))
+            isMax = 0;
+        if (mm < nHarm && !(envTr[mm] >= envTr[mm + 1]))
+            isMax = 0;
+        if (!isMax)
+            continue;
+        if (envTr[mm] < envMaxTr - FO_PEAK_LIMIT_DB)
+            continue;
+
+        if (mm > 1 && mm < nHarm) {
+            const double a = envTr[mm - 1];
+            const double b = envTr[mm];
+            const double cc = envTr[mm + 1];
+            const double dnm = a - 2.0 * b + cc;
+            double delta = 0.0;
+            double fPeak;
+
+            if (fabs(dnm) > 1e-9)
+                delta = 0.5 * (a - cc) / dnm;
+            if (delta > 0.6)
+                delta = 0.6;
+            if (delta < -0.6)
+                delta = -0.6;
+            fPeak = ((double)mm + delta) * f0out;
+            candF[ncand]  = fPeak;
+            /* Hoehe wieder MIT Neigung: envTr-Peak minus 20*log10(m+delta) */
+            candDb[ncand] = (b - 0.25 * (a - cc) * delta)
+                          - 20.0 * log10((double)mm + delta);
+        } else {
+            candF[ncand]  = (double)mm * f0out;
+            candDb[ncand] = envDb[mm];
+        }
+        ncand++;
+    }
+
+    m->nCand = ncand;
+    for (i = 0; i < ncand; i++) {
+        if (best1 < 0 || candDb[i] > candDb[best1]) {
+            best2 = best1;
+            best1 = i;
+        } else if (best2 < 0 || candDb[i] > candDb[best2]) {
+            best2 = i;
+        }
+    }
+
+    if (best1 >= 0 && best2 >= 0) {
+        const int lo = (candF[best1] < candF[best2]) ? best1 : best2;
+        const int hiIdx = (lo == best1) ? best2 : best1;
+
+        m->f1Hz = candF[lo];
+        m->f1Db = candDb[lo] - envMax;
+        m->f2Hz = candF[hiIdx];
+        m->f2Db = candDb[hiIdx] - envMax;
+        m->valid = 1;
+    } else if (best1 >= 0) {
+        m->f1Hz = candF[best1];
+        m->f1Db = candDb[best1] - envMax;
+        m->f2Hz = 0.0;
+        m->f2Db = 0.0;
+        m->valid = 1;
+    }
+
+    fo_spec_free(&sp);
+}
+
+/* ------------------------------------------------------------------ */
+/*                        Ein Fall: Signal x Faktoren                  */
+/* ------------------------------------------------------------------ */
+
+/* Halbtonraster: 0, +-3, +-7, +-12. */
+static const int g_semi[7] = { -12, -7, -3, 0, 3, 7, 12 };
+
+static double fo_cents(double got, double ref)
+{
+    return (got > 1.0 && ref > 1.0) ? (1200.0 * log2(got / ref)) : 0.0;
+}
+
+static void fo_run_case(const char* tag, const FO_Sig* cfg)
+{
+    const long n = (long)(FO_DUR_SEC * (double)PL_SR);
+    float* in = NULL;
+    float* out = NULL;
+    float* out2 = NULL;
+    FO_Meas dry, wet, at_unit;
+    char detail[256];
+    double ref1, ref2;
+    int j, haveUnit = 0;
+
+    printf("\n==============================================================\n");
+    printf("[%s] %s\n", tag, cfg->name);
+    printf("     Grundton %.2f Hz, Formanten %.0f / %.0f Hz (Breite %.0f Hz), "
+           "Teiltonen bis %.0f Hz\n",
+           cfg->f0, cfg->f1, cfg->f2, cfg->width, cfg->fmax);
+    printf("==============================================================\n");
+
+    in   = (float*)malloc((size_t)n * sizeof(float));
+    out  = (float*)malloc((size_t)n * sizeof(float));
+    out2 = (float*)malloc((size_t)n * sizeof(float));
+    if (in == NULL || out == NULL || out2 == NULL) {
+        printf("  Fehler: Puffer-Allokation fehlgeschlagen\n");
+        g_fail++;
+        free(in);
+        free(out);
+        free(out2);
+        return;
+    }
+
+    fo_build(in, n, cfg);
+    fo_measure(in, n, cfg, 1.0, &dry);
+    ref1 = dry.f1Hz;
+    ref2 = dry.f2Hz;
+
+    printf("  trocken (Soll-Lage der Huellkurve):\n");
+    printf("    M1 Berg1 %7.1f Hz (%+5.1f dB)   Berg2 %7.1f Hz (%+5.1f dB)"
+           "   (%d Kandidaten)\n",
+           dry.f1Hz, dry.f1Db, dry.f2Hz, dry.f2Db, dry.nCand);
+    printf("    M3 Schwerpunkt %6.0f Hz   M4 >4 kHz %6.3f %% / Pegel %+6.2f dBFS"
+           "   M5 Schaerfe %5.2f dB\n",
+           dry.centroidHz, dry.highPct, dry.levelDb, dry.sharpDb);
+
+    printf("\n    %-7s %4s %8s %7s %8s %7s %8s %8s %7s %7s %8s %7s\n",
+           "Faktor", "HT", "M1a-Hz", "M1a-dB", "M1b-Hz", "M1b-dB",
+           "M2a-ct", "M2b-ct", "M3-Hz", "M4-%", "M4-dBFS", "M5-dB");
+
+    pl_rt_guard_reset();
+
+    for (j = 0; j < 7; j++) {
+        const double f = pow(2.0, (double)g_semi[j] / 12.0);
+        void* h = make_engine();
+
+        if (h == NULL) {
+            printf("  Fehler: Engine-Allokation fehlgeschlagen\n");
+            g_fail++;
+            break;
+        }
+        sparta_pitchShift_resetFactor(h, (float)f);
+        /* RT-Nachweis: nur der Sample-Pfad liegt in der geschuetzten Region. */
+        pl_rt_guard_enter("formant render");
+        fo_render(h, out, n, in, (float)f);
+        pl_rt_guard_exit();
+        sparta_pitchShift_destroy(&h);
+
+        fo_measure(out, n, cfg, f, &wet);
+
+        printf("    %-7.4f %+4d %8.1f %+7.1f %8.1f %+7.1f %+8.1f %+8.1f"
+               " %7.0f %7.3f %+8.2f %7.2f\n",
+               f, g_semi[j],
+               wet.f1Hz, wet.f1Db, wet.f2Hz, wet.f2Db,
+               fo_cents(wet.f1Hz, ref1), fo_cents(wet.f2Hz, ref2),
+               wet.centroidHz, wet.highPct, wet.levelDb, wet.sharpDb);
+
+        if (g_semi[j] == 0) {
+            at_unit = wet;
+            haveUnit = wet.valid;
+        }
+    }
+
+    /* --- H1: Faktor 1,0 laesst die Berglagen unveraendert --- */
+    if (haveUnit && ref1 > 1.0 && ref2 > 1.0) {
+        const double d1 = fabs(at_unit.f1Hz / ref1 - 1.0) * 100.0;
+        const double d2 = fabs(at_unit.f2Hz / ref2 - 1.0) * 100.0;
+
+        snprintf(detail, sizeof(detail),
+                 "Berg1 %.1f Hz vs. %.1f Hz (%+.2f %%), Berg2 %.1f Hz vs. "
+                 "%.1f Hz (%+.2f %%), Toleranz %.1f %%",
+                 at_unit.f1Hz, ref1, (at_unit.f1Hz / ref1 - 1.0) * 100.0,
+                 at_unit.f2Hz, ref2, (at_unit.f2Hz / ref2 - 1.0) * 100.0,
+                 FO_TOL_PCT);
+        report("M1-Faktor1.0", d1 < FO_TOL_PCT && d2 < FO_TOL_PCT, detail);
+    } else {
+        report("M1-Faktor1.0", 0,
+               "kein Ausgangs-Bergpaar bei Faktor 1,0 messbar");
+    }
+
+    /* --- H2: Determinismus (zwei frische Engines, gleicher Faktor) --- */
+    {
+        const double f = pow(2.0, 3.0 / 12.0);
+        void* h = make_engine();
+
+        if (h != NULL) {
+            sparta_pitchShift_resetFactor(h, (float)f);
+            fo_render(h, out, n, in, (float)f);
+            sparta_pitchShift_destroy(&h);
+        }
+        h = make_engine();
+        if (h != NULL) {
+            sparta_pitchShift_resetFactor(h, (float)f);
+            fo_render(h, out2, n, in, (float)f);
+            sparta_pitchShift_destroy(&h);
+        }
+        report("Determinismus",
+               memcmp(out, out2, (size_t)n * sizeof(float)) == 0,
+               "zwei Laeufe bei Faktor 2^(3/12) byte-gleich");
+    }
+
+    /* --- H3: RT-Guard ueber alle sieben Laeufe dieses Falls --- */
+    if (pl_rt_guard_mechanism_available()) {
+        snprintf(detail, sizeof(detail),
+                 "%d Allokationen/Locks im Engine-Pfad (%s)",
+                 pl_rt_guard_violation_count(),
+                 pl_rt_guard_mechanism_name());
+        report("RT-Guard", pl_rt_guard_violation_count() == 0, detail);
+    } else {
+        printf("  [SKIP] RT-Guard  inaktiv (PL_RT_CHECK=OFF, %s)\n",
+               pl_rt_guard_mechanism_name());
+    }
+
+    free(in);
+    free(out);
+    free(out2);
+}
+
+int main(void)
+{
+    static const FO_Sig c1 = { "Vokal C3, Formanten 700 / 1200 Hz",
+                               130.81, 700.0, 1200.0, 150.0, 5000.0, 0.30 };
+    static const FO_Sig c2 = { "Vokal A2, Formanten 700 / 1200 Hz",
+                               110.00, 700.0, 1200.0, 150.0, 5000.0, 0.30 };
+    static const FO_Sig c3 = { "Vokal C3 dunkel, Formanten 400 / 2000 Hz",
+                               130.81, 400.0, 2000.0, 150.0, 5000.0, 0.30 };
+
+    printf("PitchLab WP-60 Schritt 1 - Formant-Messbasis (Ist-Zustand)\n");
+    printf("Engine direkt (sparta_pitch_shift), Phase Lock AUS, SR=%d, "
+           "FFT=%d, osamp=%d, frame=%d, tau=%.3f s\n",
+           PL_SR, PL_FFT, PL_OSAMP, PL_FRAME,
+           (double)SPARTA_PITCH_SHIFT_DEFAULT_TAU_SEC);
+    printf("Analyse: %.1f s je Lauf, %d Frames a %.1f ms ab %.2f s, "
+           "Hann-Fenster, Leistungsmittel\n",
+           FO_DUR_SEC, FO_NFRAMES,
+           1000.0 * (double)PL_HOP / (double)PL_SR, FO_SETTLE_SEC);
+    printf("M1 Berglage/Hoehe, M2 Formantfehler (Cent gegen Trockenlage), "
+           "M3 Schwerpunkt,\n   M4 Hoehenanteil >4 kHz + Pegel, "
+           "M5 Teilton-Schaerfe\n");
+
+    fo_run_case("C1", &c1);
+    fo_run_case("C2", &c2);
+    fo_run_case("C3", &c3);
+
+    printf("\nSUMMARY: %d Fehlschlag/Fehlschlaege "
+           "(Messwerte siehe Tabellen oben)\n", g_fail);
+    return g_fail ? 1 : 0;
+}

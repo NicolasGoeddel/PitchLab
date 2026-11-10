@@ -599,6 +599,20 @@ pl_add_rt_guard(pl_phase_coherence_test)
 add_test(NAME phase_coherence COMMAND pl_phase_coherence_test)
 
 # ---------------------------------------------------------------------------
+# WP-60 Schritt 1: Messbasis fuer den Formant-Erhalt. KEIN DSP-Test: haelt den
+# Ist-Zustand fest (Huellkurve wandert mit dem Faktor mit) und liefert die
+# Kennzahl, die `preserve` spaeter gegen 0 fahren muss. Synthetischer Vokal aus
+# Teiltonen mit zwei Glockenbergen (kein WAV, kein Rauschen), drei Faelle x
+# sieben Faktoren. Direkt gegen die Engine (sparta_pitch_shift).
+# ctest `formant` (Label core, automatisch). RT-Guard ueber den Renderpfad.
+# ---------------------------------------------------------------------------
+add_executable(pl_formant_test formant_test.c)
+target_link_libraries(pl_formant_test PRIVATE pl_dsp m)
+target_compile_options(pl_formant_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_formant_test)
+add_test(NAME formant COMMAND pl_formant_test)
+
+# ---------------------------------------------------------------------------
 # WP-42: Gemeinsamer Engine-Vertrag (PL_Engine) + Adapter fuer Codec/Poly/Swap.
 #   E1 Faehigkeiten und Latenz je Adapter (gegen die Modul-Getter),
 #   E2 Bit-Gleichheit Modul-Direktaufruf vs. Adapter (Codec/Poly/Swap),
