@@ -389,6 +389,175 @@ static void run_step_suite(pl_sig_fn sig, const char* label)
     report("M4-Gegenprobe", fabs(db) < 1.0, detail);
 }
 
+/* ------------------------------------------------------------------ */
+/*            WP-45 Schritt 2: Schalter-Helfer und Nachweise          */
+/* ------------------------------------------------------------------ */
+
+/* Engine mit explizitem Phase-Lock-Zustand (0 = aus, 1 = an). */
+static void* make_engine_pc(int on)
+{
+    void* h = make_engine();
+    if (h != NULL)
+        sparta_pitchShift_setPhaseLock(h, on);
+    return h;
+}
+
+/* Nachweis: mit AUS rechnet die Engine exakt wie in Schritt 1.
+ * Zwei unabhaengige Laeufe mit frischen Engines muessen byte-gleich sein
+ * (Determinismus, kein versteckter Zustand), UND die Messwerte muessen den
+ * in Schritt 1 festgehaltenen Ist-Werten entsprechen (Verhalten unveraendert). */
+static void verify_off_identity(pl_sig_fn sig, const char* label,
+                                double refDb, double refRatio)
+{
+    const long n     = 3L * PL_SR;
+    const long atSw  = 1L * PL_SR;
+    const long preA  = PL_SR * 4 / 10;
+    const long preB  = PL_SR * 9 / 10;
+    const long postA = PL_SR * 20 / 10;
+    const long postB = PL_SR * 25 / 10;
+    float* a;
+    float* b;
+    void* h;
+    double rmsPre, rmsPost, db, ratio;
+    char detail[256];
+
+    printf("\n[OFF] Bit-Identitaet bei ausgeschaltetem Schalter (%s)\n", label);
+
+    a = (float*)malloc((size_t)n * sizeof(float));
+    b = (float*)malloc((size_t)n * sizeof(float));
+    if (a == NULL || b == NULL) {
+        printf("  Fehler: Puffer-Allokation fehlgeschlagen\n");
+        g_fail++;
+        free(a);
+        free(b);
+        return;
+    }
+
+    h = make_engine_pc(0);
+    render_step(h, a, n, sig, atSw, 1.0f, PL_FACTOR_NOTE60);
+    sparta_pitchShift_destroy(&h);
+
+    h = make_engine_pc(0);
+    render_step(h, b, n, sig, atSw, 1.0f, PL_FACTOR_NOTE60);
+    sparta_pitchShift_destroy(&h);
+
+    report("OFF-Determinismus", memcmp(a, b, (size_t)n * sizeof(float)) == 0,
+           "zwei Laeufe mit AUS byte-gleich");
+
+    rmsPre  = rms_win(a, preA, preB);
+    rmsPost = rms_win(a, postA, postB);
+    db = (rmsPre > 1e-12 && rmsPost > 1e-12)
+       ? 20.0 * log10(rmsPost / rmsPre) : -999.0;
+    {
+        long c = atSw + PL_LAT;
+        ratio = click_ratio(a, c - 1024, c + 1024);
+    }
+
+    snprintf(detail, sizeof(detail),
+             "db=%+.3f (Schritt 1: %+.2f), ratio=%.4f (Schritt 1: %.4f)",
+             db, refDb, ratio, refRatio);
+    report("OFF-Ist-Werte",
+           fabs(db - refDb) < 0.02 && fabs(ratio - refRatio) < 1e-3, detail);
+
+    free(a);
+    free(b);
+}
+
+/* Wirkungsvorschau: alle Messungen aus Schritt 1 mit EINGESCHALTETEM Schalter.
+ * Es wird NUR gedruckt, keine harte Erwartung (der Test bleibt gruen), damit
+ * man sofort sieht, wie viel das Verfahren bringt. */
+static void run_preview(pl_sig_fn sig, const char* label)
+{
+    const long n1 = 20L * PL_SR;
+    const long period = PL_SR / 10;
+    const long lastW = PL_SR / 2;
+    const long n2 = 3L * PL_SR;
+    const long atSw = 1L * PL_SR;
+    const long preA = PL_SR * 4 / 10, preB = PL_SR * 9 / 10;
+    const long postA = PL_SR * 20 / 10, postB = PL_SR * 25 / 10;
+    float* out;
+    void* h;
+    double rmsToggle, rmsConst, rmsReset, rmsPre, rmsPost, db, ratio;
+    int peaks;
+
+    printf("\n[VORSCHAU] Schalter AN (%s)\n", label);
+    out = (float*)malloc((size_t)n1 * sizeof(float));
+    if (out == NULL) {
+        printf("  Fehler: Puffer-Allokation fehlgeschlagen\n");
+        g_fail++;
+        return;
+    }
+
+    /* M1: Toggle 1.0 <-> 1.06, 20 s. */
+    h = make_engine_pc(1);
+    render_toggle(h, out, n1, sig, period, 1.0f, 1.06f);
+    rmsToggle = rms_win(out, n1 - lastW, n1);
+    sparta_pitchShift_resetFactor(h, 1.0f);
+    {
+        long nAfter = PL_SR;
+        float* after = (float*)malloc((size_t)nAfter * sizeof(float));
+        if (after != NULL) {
+            render_const(h, after, nAfter, sig, 1.0f);
+            rmsReset = rms_win(after, nAfter - lastW, nAfter);
+            free(after);
+        } else {
+            rmsReset = 0.0;
+        }
+    }
+    sparta_pitchShift_destroy(&h);
+
+    /* M1 konstanter Faktor, frischer Zustand. */
+    h = make_engine_pc(1);
+    render_const(h, out, n1, sig, 1.06f);
+    rmsConst = rms_win(out, n1 - lastW, n1);
+    sparta_pitchShift_destroy(&h);
+    free(out);
+
+    printf("  M1 RMS Toggle                  = %.5f\n", rmsToggle);
+    printf("  M1 RMS konstant 1.06           = %.5f\n", rmsConst);
+    printf("  M1 RMS nach resetFactor        = %.5f\n", rmsReset);
+    printf("  M1 Abweichung Toggle/konstant  = %+.2f %%\n",
+           rel_dev_pct(rmsToggle, rmsConst));
+
+    /* M2/M3: einzelner Wechsel + Klick. */
+    out = (float*)malloc((size_t)n2 * sizeof(float));
+    if (out == NULL) {
+        printf("  Fehler: Puffer-Allokation fehlgeschlagen\n");
+        g_fail++;
+        return;
+    }
+    h = make_engine_pc(1);
+    render_step(h, out, n2, sig, atSw, 1.0f, PL_FACTOR_NOTE60);
+    /* Spitzenzahl des zuletzt verarbeiteten Frames (Diagnose, nur bei AN). */
+    peaks = sparta_pitchShift_debug_lastPeakCount(h);
+    sparta_pitchShift_destroy(&h);
+
+    rmsPre  = rms_win(out, preA, preB);
+    rmsPost = rms_win(out, postA, postB);
+    db = (rmsPre > 1e-12 && rmsPost > 1e-12)
+       ? 20.0 * log10(rmsPost / rmsPre) : -999.0;
+    {
+        long c = atSw + PL_LAT;
+        ratio = click_ratio(out, c - 1024, c + 1024);
+    }
+    printf("  M2 RMS vor Wechsel             = %.5f\n", rmsPre);
+    printf("  M2 RMS nach Wechsel            = %.5f\n", rmsPost);
+    printf("  M2 Pegel-Differenz             = %+.2f dB\n", db);
+    printf("  M3 Klick-Ratio                 = %.4f\n", ratio);
+    printf("  M2 Spitzen im letzten Frame    = %d\n", peaks);
+
+    /* M4: Gegenprobe ohne Wechsel. */
+    h = make_engine_pc(1);
+    render_const(h, out, n2, sig, 1.0f);
+    sparta_pitchShift_destroy(&h);
+    rmsPre  = rms_win(out, preA, preB);
+    rmsPost = rms_win(out, postA, postB);
+    free(out);
+    db = (rmsPre > 1e-12 && rmsPost > 1e-12)
+       ? 20.0 * log10(rmsPost / rmsPre) : -999.0;
+    printf("  M4 Pegel-Differenz (ohne Wechsel) = %+.2f dB\n", db);
+}
+
 int main(void)
 {
     printf("PitchLab WP-45 Schritt 1 - Phasenkohaerenz-Messtest\n");
@@ -401,10 +570,14 @@ int main(void)
      * Referenzwerte = am Messtag gemessener Ist-Stand vor WP-45. */
     run_m1(sig_sine, "Sinus 220 Hz", 0.19107, 0.19668, 0.21117);
     run_step_suite(sig_sine, "Sinus 220 Hz");
+    verify_off_identity(sig_sine, "Sinus 220 Hz", -15.00, 0.0549);
+    run_preview(sig_sine, "Sinus 220 Hz");
 
     /* Signal 2: zwei Toene 220 Hz + 330 Hz (realistischeres Teilton-Signal). */
     run_m1(sig_two, "zwei Toene 220+330 Hz", 0.15762, 0.15968, 0.17087);
     run_step_suite(sig_two, "zwei Toene 220+330 Hz");
+    verify_off_identity(sig_two, "zwei Toene 220+330 Hz", -10.21, 0.0952);
+    run_preview(sig_two, "zwei Toene 220+330 Hz");
 
     printf("\nSUMMARY: %d Fehlschlag/Fehlschlaege (Messwerte siehe oben)\n", g_fail);
     return g_fail ? 1 : 0;

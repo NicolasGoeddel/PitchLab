@@ -45,6 +45,40 @@ extern "C" {
 #define SPARTA_PITCH_SHIFT_MAX_FACTOR ( 4.0 )
 
 /**
+ * Suchfenster der Spitzensuche im Betragsspektrum, in Bins (WP-45).
+ *
+ * Eine Spitze liegt vor, wenn ein Bin betragsgroesser ist als ALLE Bins in
+ * diesem Abstand links und rechts (also bei 2 neben den zwei unmittelbaren
+ * Nachbarn zusaetzlich die uebernaechsten). Grund fuer 2 statt 1: Ein
+ * Hann-Fenster hat eine Hauptkeule von rund 4 Bins Breite; ohne den zweiten
+ * Nachbarn wuerden Nebenkeulen-Buckel als eigene "Spitzen" gezaehlt und die
+ * Gebiete unnoetig zersplittern. Ein echter Spektralpeak dominiert auch
+ * seine uebernaechsten Nachbarn.
+ */
+#define SPARTA_PITCH_SHIFT_PEAK_SEARCH_BINS ( 2 )
+
+/**
+ * Relative Pegelschwelle der Spitzensuche (WP-45), Anteil am Frame-Maximum.
+ *
+ * Nur Bins innerhalb dieses linearen Anteils am groessten Betrag des Frames
+ * gelten als Spitzenkandidaten. 0.05 entspricht rund -26 dB: Die erste
+ * Hann-Nebenkeule liegt bei etwa -31.5 dB und damit unter der Schwelle, das
+ * Rausch-/Denormal-Feld ohnehin. So zaehlen nur echte Hauptkeulen als Spitzen,
+ * nicht jeder winzige Sidelobe-Buckel (sonst zerfiele ein reiner Sinus in
+ * hunderte "Gebiete"). Fuer Schritt 3 ist eine musikalisch motivierte Schwelle
+ * neu zu bewerten.
+ */
+#define SPARTA_PITCH_SHIFT_PEAK_REL_FLOOR ( 0.05f )
+
+/**
+ * Default-Zustand der Identity-Phase-Locking-Fuehrung (WP-45): AUS (0).
+ *
+ * AUS haelt das Rechenverhalten bit-identisch zum bisherigen Pfad; erst ein
+ * expliziter sparta_pitchShift_setPhaseLock(h, 1) aktiviert die Kopplung.
+ */
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT ( 0 )
+
+/**
  * Creates an instance of the pitch shifter
  *
  * @param[in] hSmb         (&) address of pitch shifter handle
@@ -105,6 +139,32 @@ void sparta_pitchShift_setSmoothingTimeSec(void* hSmb, double tauSec);
  * @param[in] enable 1: Interpolation an (Default), 0: aus
  */
 void sparta_pitchShift_setBinAxisInterpolation(void* hSmb, int enable);
+
+/**
+ * Aktiviert/deaktiviert Identity Phase Locking (WP-45).
+ *
+ * Ist die Kopplung an, zaehlt nur noch die Spektralspitze eines Gebiets ihre
+ * Phase eigenstaendig weiter; alle uebrigen Bins eines Gebiets folgen der
+ * Spitzenphase zuzueglich ihres aktuellen (pro Frame frisch gelesenen)
+ * Phasenabstands zur Spitze. Der Faktor wird innerhalb eines Gebiets konstant
+ * auf den Spitzen-/Frame-Faktor gesetzt, damit die Bin-Achsen-Interpolation
+ * die Kopplung nicht wieder aufhebt.
+ *
+ * @param[in] hSmb   pitch shifter handle
+ * @param[in] enable 0: aus (Default), 1: an
+ *
+ * @note Die Umschaltung selbst aendert nur ein Flag; bei AUS laeuft exakt der
+ *       bisherige Rechenpfad (bit-identisch).
+ */
+void sparta_pitchShift_setPhaseLock(void* hSmb, int enable);
+
+/**
+ * Debug-Helfer: Anzahl der im zuletzt verarbeiteten Frame (Kanal 0)
+ * gefundenen Spektralspitzen. Bei ausgeschaltetem Phase Lock immer 0.
+ *
+ * @note Nur fuer Tests/Diagnose; NICHT im Audio-Pfad aufrufen.
+ */
+int sparta_pitchShift_debug_lastPeakCount(void* hSmb);
 
 /**
  * Setzt einen Ausgangstrimm in dB (Default 0 dB).
