@@ -424,9 +424,57 @@ Bearbeitungsreihenfolge: WP-45 wird **vor** den Schritten 2 bis 6 von WP-46 umge
 - **Doku:** [`docs/SIGNAL_PATHS.md`](docs/SIGNAL_PATHS.md) bzw. [`docs/STATUS.md`](docs/STATUS.md) um den neuen Synthese-Schritt (Peak-Locking zwischen Analyse und OLA) ergänzen.
 **Gate:** Drift-Test: nach 20 Faktorwechseln und Rückkehr auf 1.0 bleibt die RMS-Abweichung gegenüber dem frischen Zustand unter 5 % (heute ~22 %: 0.210 → 0.164 in `eng_drift`), ohne dass ein Phasen-Reset nötig ist. Klick-Test beim Faktorwechsel (Methode wie [`tests/mix_test.c`](tests/mix_test.c)) unter definierter, begründeter Schwelle. **Beabsichtigte DSP-Änderung:** `ab_null` sowie die Referenzdateien (`offline_render`, `instance_render`) ändern sich bewusst — neu erzeugen und im Commit begründen; T2 (14–16 kHz, 1.2554 dB) **nicht** anfassen. Referenzänderungen werden nach der gelockerten Referenzdatei-Politik in [`AGENTS.md`](AGENTS.md) (§ Tests) behandelt: die Abweichung wird als unhörbar oder bewusst besser begründet, und der Nutzer wird vor dem Commit informiert, welche Referenzdateien sich ändern. Sanitizer (ASan/UBSan, ggf. TSan) und Determinismus wie üblich.
 **Status:** 🚧 — Ursachenanalyse, Identity Phase Locking (Default **Voll**) und
-die experimentellen Stufen **Schmal** und **Träge** sind umgesetzt und
+die experimentellen Stufen **Schmal**, **Träge** und **Gebiet** sind umgesetzt und
 vermessen (siehe [`docs/STATUS.md`](docs/STATUS.md), WP-45 Schritt 2). Die
 Entscheidung über den Produktivmodus steht nach dem Hörtest aus.
+**Zwischenstand und offene Punkte (Stand der Untersuchung):**
+- Hörurteil des Nutzers: *Aus* ist der schlechteste Modus; *Schmal* klingt am
+  besten, aber nicht gut; bei FFT 8192 klingt *Schmal* „richtig gut", kostet
+  aber 173 ms Latenz. Live-Anforderung: FFT 1024 mit Oversampling 8 (24 ms).
+- Gemessene Grenze: Bei FFT 1024 liegen die Bänder 47 Hz auseinander, ein
+  Halbton bei C3 aber nur bei 8 Hz. Die Auflösung ist der begrenzende Faktor,
+  nicht die Abbildung (der Modus *Gebiet* hält den Pegel, verliert aber bei
+  +1/+2 und fizzelt ab +9).
+- Offen: Der Testlauf auf dem Branch hat acht fehlschlagende Einträge
+  (`offline_render`, `instance_render`, `poly`, `mixer`, `reference_mode`,
+  `router`, `factor_source`, `phase_coherence`), weil sie noch die Erwartungen
+  von vor dem Einschalten tragen. Dieser Stand muss vor dem Weiterbau
+  abgesichert werden (Standardmodus festlegen, Erwartungen und
+  Referenzdateien mit dokumentiertem Delta nachziehen).
+
+#### WP-47 — Alternative Motoren: Bewertung ⬜
+`Bezug:` Nutzerideen aus der WP-45-Untersuchung · `Abhängig:` WP-42 · `Risiko:` hoch · `Live:` hoch
+**Ziel:** Die Motoralternativen vergleichend bewerten, **bevor** eine gebaut
+wird. Ergebnis ist eine Entscheidungsvorlage, keine Umsetzung.
+- Randbedingungen, gemessen in WP-45: Latenz `128 + FFT` (1024 → 24 ms,
+  2048 → 45 ms, 4096 → 88 ms, 8192 → 173 ms); bei 1024 beträgt der Bandabstand
+  47 Hz gegenüber 8 Hz pro Halbton bei C3 — die Frequenzauflösung ist die
+  Grenze, nicht die Abbildung.
+- Kandidaten (jeweils Aufwand/Risiko):
+  1. **Asynchrone Multi-Resolution** (Nutzeridee): mehrere FFTs mit
+     unterschiedlicher Länge laufen unabhängig; der Hochtonbereich mit kurzem
+     Fenster liefert sofort, der Bass mit langem Fenster zieht nach; die Bänder
+     werden hart getrennt summiert, damit keine Auslöschung entsteht, wenn sie
+     nicht exakt übereinanderpassen. Senkt die **wahrgenommene** Latenz, nicht
+     die Gesamtlatenz. M / mittel.
+  2. **Körnermotor (PSOLA)**: 8–15 ms bei C3, keine Vocoder-Phase; Formanten
+     wandern ohne Korrektur, Akkorde und Rauschen werden rau. M–L / mittel.
+  3. **Pitch-synchronous FFT**: Fenster an die Periodenlänge koppeln,
+     Auffüllen auf die nächste Zweierpotenz statt Resampling; braucht sichere
+     Tonhöhe. M–L / mittel.
+  4. **Phase-Gradient**: schwache Bänder behalten die Phasenbeziehung des
+     **Eingangssignals** statt der Spitze. M–L / mittel.
+  5. **Fast CQT**: gleichmäßige Auflösung über die Oktaven, teure
+     Rücktransformation. L / hoch.
+  6. **Additives Modell**: kein Fenstern, aber Transienten und „Grit"
+     verschwinden. L / hoch.
+- **Mehrere Engines nebeneinander („Lab"-Gedanke, Entscheidung des Nutzers):**
+  Die Engine-Schnittstelle aus WP-42 lässt mehrere Motoren zu. Sie werden nicht
+  gegeneinander ausgetauscht, sondern stehen zur Wahl; die Auswahl wird ein
+  späterer Parameter in der Nähe von WP-52, kein Umbau der bestehenden Engine.
+**Gate:** Bewertungstabelle je Kandidat mit gemessener Latenz, Rechenlast,
+Verhalten bei Sprache, Gesang und Akkord sowie Formant-Erhalt; dazu eine
+Empfehlung mit Begründung. **Keine Umsetzung ohne eigenen Beschluss.**
 
 #### Schnittstellen-Zielbild M4
 
@@ -499,13 +547,24 @@ float pl_transition_mix(PL_Transition* t, float oldSample, float newSample);
 ### M6 — Formant als steckbare Stage
 
 #### WP-60 — `pl_formant` als Envelope-Stage
-`Bezug:` Review §3c; Story Formant · `Abhängig:` WP-42, WP-44 · `Risiko:` mittel–hoch · `Live:` hoch
+`Bezug:` Review §3c; Story Formant · `Abhängig:` WP-42 · `Risiko:` mittel–hoch · `Live:` hoch
+Bearbeitungsreihenfolge: WP-60 wird **vor** WP-44 umgesetzt (Entscheidung des Nutzers) — die Formant-Erhaltung wirkt unmittelbar auf den Klangeindruck, das Überblenden nicht.
 **Ziel:** Formant-Erhaltung sitzt im Analyse-/Synthese-Frame, ohne zusätzliche Latenz.
 - Modul `pl_formant` in `src/dsp`, nicht in `src/analysis`; Cepstrum mit Lifter zuerst, LPC als Option.
 - Einfügepunkt zwischen Analyse und Synthese in `sparta_pitchShift_apply`; keine Zeitbereichsnachfilterung.
 - Eingangs-Hüllkurve einmal pro Hop, da mono-intern; von allen Stimmen nutzbar, Puffer vorallokiert.
-- `pl_envelope_stage`-Implementierung für `off`, `cepstrum`, `lpc`; Denormal-Schutz, deterministisch.
-**Gate:** `off` bit-identisch zum A/B-Null; Determinismus bit-identisch; Formant-Peak-Erhalt bei ±7 Halbtönen im synthetischen Vokal; Sanitizer im Lifecycle-Test.
+- `pl_envelope_stage`-Implementierung für die Schätzverfahren (`off`, `cepstrum`, `lpc`); Denormal-Schutz, deterministisch.
+- **Drei Betriebsarten, unabhängig vom Schätzverfahren (Entscheidung des Nutzers):**
+  1. `ignore` — Hüllkurve wird mitverschoben. Das ist das heutige Verhalten und der Default.
+  2. `preserve` — Quell-Hüllkurve einmal pro Hop schätzen, vor der Verschiebung
+     herausrechnen (Spektrum begradigen), verschieben, ursprüngliche Hüllkurve
+     wieder anwenden. Die Formantlagen bleiben dadurch erhalten.
+  3. `remove` — Hüllkurve herausrechnen und **nicht** wieder anwenden; es bleibt
+     das Grundsignal ohne Formantcharakter.
+  Die drei Betriebsarten müssen mit beiden Schätzverfahren (Cepstrum und LPC)
+  funktionieren; die Wahl des Schätzverfahrens ist eine zweite, getrennte
+  Einstellung.
+**Gate:** `ignore` bit-identisch zum A/B-Null; Determinismus bit-identisch; Formant-Peak-Erhalt bei ±7 Halbtönen im synthetischen Vokal für `preserve`; `remove` entfernt die Formantberge nachweisbar (Messung); Sanitizer im Lifecycle-Test.
 
 #### WP-61 — Formant pro Engine/Modus
 `Bezug:` Story „Formant per Modus schaltbar“ · `Abhängig:` WP-60, WP-20 · `Risiko:` mittel · `Live:` mittel
@@ -645,6 +704,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-44 | Transition-Schnittstelle | ⬜ | F15 |
 | WP-45 | Phase Locking gegen Phasenakkumulator-Drift | 🚧 | Review §3c / Drift-Befund |
 | WP-46 | Vereinheitlichung: Mono über die Poly-Engine | 🚧 | F3, F8 |
+| WP-47 | Alternative Motoren (Bewertung) | ⬜ | F8 |
 | WP-50 | Routing-Graph und Validierung | ⬜ | F3 |
 | WP-51 | Migration, Doku-Generator, Diagnose | ⬜ | F3, F12 |
 | WP-52 | Signalpfad-UI und manuelles Routing | ⬜ | F3, F15 |
