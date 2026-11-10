@@ -388,7 +388,7 @@ flowchart LR
 **Gate:** Validierungsfälle als Table-Test; ungültige Graphen werden abgelehnt; gültige Graphen erzeugen dieselben Pfade wie die vier Altmodi.
 **Status:** ✅️ — [`src/core/pl_router.{h,c}`](src/core/pl_router.h) mit `PL_Node`/`PL_Edge`/`PL_RouteMask` (Kanten-Bits 0..12, Knoten-Bits 16..26, Gate-Flag Bit 63), `pl_router_validate`, `pl_router_plan`, `pl_router_legacy_mask`; Fehlerobjekt aus Code **und** Kante, kein Log. Validierung: azyklisch, genau eine Faktorquelle, Gate nur aus Noten, `input2` nur Steuersignal, Kante setzt beide Knoten voraus, Pfad zum Ausgang. Der Kern [`src/core/pl_instance.c`](src/core/pl_instance.c) leitet pro Block `pl_router_legacy_mask(pitchSource)` → `validate` → `plan` ab (Fallback FREE) und bezieht Engine-/Dry-/Gate-Entscheidungen aus dem Plan; Getter `pl_instance_route_mask/plan`. Neuer Test [`tests/router_test.c`](tests/router_test.c) (ctest `router`, R1–R4). Bit-identisch: R3-Hashes `74deebd5`/`be326b5f`/`551b8165`/`6e726bef` (FREE/Szene mit Dry-Anteil/REFERENCE/MIDI_MONO/MIDI_POLY), alle Referenzdateien unverändert. Keine UI, kein Graph-Editor, keine Umverdrahtung der Stages (WP-50/52).
 
-#### WP-46 — Vereinheitlichung: Mono über die Poly-Engine ⬜
+#### WP-46 — Vereinheitlichung: Mono über die Poly-Engine 🚧
 `Bezug:` F3, F8, AGENTS Realtime-Regeln · `Abhängig:` WP-42, WP-43 · `Risiko:` hoch · `Live:` hoch
 Vorgezogen: WP-46 steht in der Lesereihenfolge absichtlich **vor** WP-44 und ist dessen Voraussetzung; die Nummerierung folgt hier nicht der Bearbeitungsreihenfolge.
 **Ziel:** FREE, REFERENCE (Input 2) und MIDI_MONO laufen über die Poly-Engine mit `maxVoices = 1`; ein Pfad statt zweier.
@@ -398,6 +398,7 @@ Vorgezogen: WP-46 steht in der Lesereihenfolge absichtlich **vor** WP-44 und ist
 - Ein Wechsel der Stimmenzahl oberhalb der neuen Grenze darf hart abschneiden; **keine** Ausblendung nötig (Entscheidung des Nutzers, Begründung: „maxVoices wird ohnehin auf Maximum gestellt und dort belassen“).
 - Klangänderung in FREE ist erlaubt und erwartbar (Allpass-Dekorrelation, Panning, Per-Voice-Glättung, Warmup); Referenzdateien werden bewusst neu erzeugt. Vor dem Commit wird der Nutzer informiert, welche Referenzdateien sich ändern und wie groß das Delta ist (AGENTS-Regel).
 **Gate:** `make test` grün; FREE- und MIDI_MONO-Klang gegen bisherige Aufnahmen geprüft und die Abweichung begründet; Latenz unverändert `128 + FFT` in allen Modi; Latenzmatrix bleibt gültig; eine Messung der Leerlauf- und Lastwerte mit genau einer Stimme liegt vor (bisher gibt es nur 4- und 8-Stimmen-Werte).
+**Fortschritt:** Schritt 1 (Messbasis) abgeschlossen — neuer Test `unified_mode` hält Latenz, Stimmenzahl, Gate-Zustand und Dry-Anteil aller vier Modi fest; `poly_bench` misst zusätzlich genau eine Stimme (48 kHz stereo: 1 Stimme 1,73 %, 4 Stimmen 4,68 %, 8 Stimmen 10,71 %). Schritte 2 bis 6 folgen **nach** WP-45, weil der Motortausch auf einem phasenstabilen Motor aufsetzen soll.
 
 #### WP-44 — Transition-Schnittstelle
 `Bezug:` Story „weiches Überblenden“; F15 · `Abhängig:` WP-42, WP-46 · `Risiko:` mittel · `Live:` hoch
@@ -410,10 +411,11 @@ Vorgezogen: WP-46 steht in der Lesereihenfolge absichtlich **vor** WP-44 und ist
 - **Nutzerentscheidung (im offenen Widerspruch zum Ziel oben):** FFT-Größe und Oversampling dürfen beim Umstellen knacksen; **kein** Smoothing, **keine** Überblendung für diese Wertänderungen — beide Parameter werden einmal passend eingestellt. Der Zieltext „ohne Klick überblenden“ bleibt bestehen, ist für FFT/Oversampling aber ausdrücklich eingeschränkt.
 **Gate:** Klick-Test unter definierter, begründeter Schwelle; Latenz während des Blends konstant; Zustand nach Abbruch definiert.
 
-#### WP-45 — Phase Locking gegen Drift des Phasenakkumulators
+#### WP-45 — Phase Locking gegen Drift des Phasenakkumulators 🚧
 `Bezug:` Review §3c; Drift-Befund: Phasenakkumulation `gSumPhase` ([`src/dsp/sparta_pitch_shift.c`](src/dsp/sparta_pitch_shift.c:398)) und Bin-Mapping über den Faktor ([`src/dsp/sparta_pitch_shift.c`](src/dsp/sparta_pitch_shift.c:350)-`368`); Messprogramme `/tmp/eng_drift.c`, `/tmp/eng_iso.c`, `/tmp/eng_reset.c` · `Abhängig:` WP-42 (Engine- und Swap-Schnittstelle) · `Risiko:` mittel–hoch (DSP-Numerik) · `Live:` hoch (Klangbild, Phasenkohärenz)
 **Ziel:** Die Phasenkohärenz bleibt über mehrere Pitch-Änderungen erhalten; Nachbar-Bins um Spektralpeaks werden gemeinsam phasen-gekoppelt, statt pro Bin unabhängig zu akkumulieren.
 Nummerierung: WP-40 ist bereits an die Analyse- und Faktor-Quellen vergeben; WP-45 ist das nächste freie Paket in M4, ohne dass bestehende Pakete umnummeriert werden.
+Bearbeitungsreihenfolge: WP-45 wird **vor** den Schritten 2 bis 6 von WP-46 umgesetzt, obwohl WP-46 in der Lesereihenfolge davor steht.
 - **Drift reproduzierbar machen:** Messung aus `/tmp/eng_drift.c` und `/tmp/eng_reset.c` als Test formulieren, die den kumulativen Phasen-/Kohärenzfehler über N Faktorwechsel quantifiziert (heute: `rms` fällt von 0.210 auf 0.125 nach 20 s Umschalten 1.0↔1.06 alle 100 ms, `hp/rms` steigt 0.463 → 0.645; Rückkehr auf Faktor 1.0 erholt nur auf ~0.164, `eng_drift`).
 - **Ursache im Code benennen:** In der Synthese akkumuliert jeder Bin seine Phase unabhängig (`gSumPhase[ch][k] += tmp`, [`src/dsp/sparta_pitch_shift.c`](src/dsp/sparta_pitch_shift.c:398)); beim Faktorwechsel verteilt `p = k·fk` die Bins neu ([`src/dsp/sparta_pitch_shift.c`](src/dsp/sparta_pitch_shift.c:350)-`368`), ohne Kopplung an Nachbarbins. Die Phasenbeziehung benachbarter Bins zerfällt; ein reiner Phasen-Reset stellt den Ausgang wieder her (`eng_reset`: 0.125 → 0.211), was die Diagnose bestätigt. Isoliert man Einzeleffekte, driften weder konstantes Mapping (Faktor 1.06) noch Spektralwechsel/Chirp bei Faktor 1.0 (`eng_iso`, A/B/C über 120 s stabil) — die Ursache sind wiederholte Faktorwechsel, nicht die statische Abbildung. Der Akkumulator selbst wächst wegen `double` + Wrap nach [-π, π) nicht unbeschränkt; „Drift“ meint hier den Verlust der Inter-Bin-Phasenkohärenz, nicht den Betrag von `gSumPhase`.
 - **Phase-Locking-Verfahren einführen:** Peak-Identifikation im Magnitudenspektrum (`gAnaMagn`), Nachbarbins an die Phase des Peaks binden (Identity Phase Locking); Parameter Peak-Suchfenster (z. B. ±2 Bins) und Lock-Breite (bis zur Mitte zum nächsten Peak) festlegen und im Code dokumentieren.
@@ -421,6 +423,7 @@ Nummerierung: WP-40 ist bereits an die Analyse- und Faktor-Quellen vergeben; WP-
 - **CPU-/Speicherwirkung abschätzen** (Peak-Suche pro Hop, vorallokierte Peak-Listen, kein Alloc im Audio-Thread) und im Bench prüfen.
 - **Doku:** [`docs/SIGNAL_PATHS.md`](docs/SIGNAL_PATHS.md) bzw. [`docs/STATUS.md`](docs/STATUS.md) um den neuen Synthese-Schritt (Peak-Locking zwischen Analyse und OLA) ergänzen.
 **Gate:** Drift-Test: nach 20 Faktorwechseln und Rückkehr auf 1.0 bleibt die RMS-Abweichung gegenüber dem frischen Zustand unter 5 % (heute ~22 %: 0.210 → 0.164 in `eng_drift`), ohne dass ein Phasen-Reset nötig ist. Klick-Test beim Faktorwechsel (Methode wie [`tests/mix_test.c`](tests/mix_test.c)) unter definierter, begründeter Schwelle. **Beabsichtigte DSP-Änderung:** `ab_null` sowie die Referenzdateien (`offline_render`, `instance_render`) ändern sich bewusst — neu erzeugen und im Commit begründen; T2 (14–16 kHz, 1.2554 dB) **nicht** anfassen. Referenzänderungen werden nach der gelockerten Referenzdatei-Politik in [`AGENTS.md`](AGENTS.md) (§ Tests) behandelt: die Abweichung wird als unhörbar oder bewusst besser begründet, und der Nutzer wird vor dem Commit informiert, welche Referenzdateien sich ändern. Sanitizer (ASan/UBSan, ggf. TSan) und Determinismus wie üblich.
+**Status:** 🚧 — bisher nur die Ursachenanalyse und der Plan abgeschlossen; die Umsetzung folgt.
 
 #### Schnittstellen-Zielbild M4
 
@@ -637,8 +640,8 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-42 | Engine- und Swap-Schnittstelle | ✅️ | F1, F8 |
 | WP-43 | Router-Schnittstelle | ✅️ | F3 |
 | WP-44 | Transition-Schnittstelle | ⬜ | F15 |
-| WP-45 | Phase Locking gegen Phasenakkumulator-Drift | ⬜ | Review §3c / Drift-Befund |
-| WP-46 | Vereinheitlichung: Mono über die Poly-Engine | ⬜ | F3, F8 |
+| WP-45 | Phase Locking gegen Phasenakkumulator-Drift | 🚧 | Review §3c / Drift-Befund |
+| WP-46 | Vereinheitlichung: Mono über die Poly-Engine | 🚧 | F3, F8 |
 | WP-50 | Routing-Graph und Validierung | ⬜ | F3 |
 | WP-51 | Migration, Doku-Generator, Diagnose | ⬜ | F3, F12 |
 | WP-52 | Signalpfad-UI und manuelles Routing | ⬜ | F3, F15 |
