@@ -52,7 +52,8 @@
  *   S3 Klick-Ratio beim schnellen Pitch-Rad: Maximum ueber alle Wechsel.
  *   S4 Autokorrelation 1-20 ms: Lage/Hoehe des staerksten Nebenmaximums
  *      (Naeherung fuer "hoerbare Kopie / kurzer Delay").
- *   S5 Langzeit-Drift (P2, 20 s): RMS im letzten gegen RMS im ersten Fenster.
+ *   S5 Langzeit-Drift (P2, 20 s): RMS im letzten gegen RMS im ersten Fenster,
+ *      zusaetzlich mit Faktor 1.0 als Kontrolle (ohne Transposition).
  *   S6 Spektraler Schwerpunkt und Anteil > 5 kHz (Hoehenverlust).
  *      Hinweis: P1/P2/P4 haben im Eingang keine Energie > 5 kHz; dort ist
  *      nur der Schwerpunkt aussagekraeftig.
@@ -1241,22 +1242,17 @@ static void rp_measure(const char* label, const PL_RPSig* cfg, long n, int wheel
     g_rp_nsum++;
 }
 
-/* S5: Langzeit-Drift des Vibrato-Signals (20 s), RMS im ersten gegen RMS im
- * letzten 500-ms-Fenster, in Prozent. */
-static void rp_drift_vibrato(void)
+/* S5: Langzeit-Drift eines 20-s-Laufs mit konstantem Faktor: RMS im ersten
+ * gegen RMS im letzten 500-ms-Fenster, in Prozent, plus 2-s-Zeitprofil.
+ * Wird zweimal aufgerufen (Faktor 1.1892 und Kontrolle Faktor 1.0), damit
+ * sichtbar wird, ob eine Drift am Verfahren oder an der Transposition haengt. */
+static void rp_drift_run(const char* label, double factor, long n,
+                         const PL_RPSig* cfg)
 {
-    const long n = 20L * PL_SR;
-    PL_RPSig cfg;
     float* in  = NULL;
     float* out = NULL;
     double first, last;
     int on;
-
-    cfg.nHarm = 8;
-    cfg.vibrato = 1;
-    cfg.formant = 0;
-    cfg.noiseDb = 0.0;
-    cfg.peak = 0.30;
 
     in  = (float*)malloc((size_t)n * sizeof(float));
     out = (float*)malloc((size_t)n * sizeof(float));
@@ -1267,9 +1263,9 @@ static void rp_drift_vibrato(void)
         free(out);
         return;
     }
-    rp_build_saw(in, n, &cfg);
+    rp_build_saw(in, n, cfg);
 
-    printf("\n[S5] Langzeit-Drift, Saegezahn mit Vibrato, konstant 1.1892, 20 s\n");
+    printf("\n[S5] %s, %.2f s\n", label, (double)n / (double)PL_SR);
     for (on = 0; on < 2; on++) {
         void* h = make_engine_pc(on);
 
@@ -1280,8 +1276,8 @@ static void rp_drift_vibrato(void)
             free(out);
             return;
         }
-        sparta_pitchShift_resetFactor(h, (float)PL_RP_FACTOR);
-        render_buf_const(h, out, n, in, (float)PL_RP_FACTOR);
+        sparta_pitchShift_resetFactor(h, (float)factor);
+        render_buf_const(h, out, n, in, (float)factor);
         sparta_pitchShift_destroy(&h);
 
         first = rms_win(out, PL_SR / 2, PL_SR);            /* 0.5 .. 1.0 s */
@@ -1448,8 +1444,15 @@ static void rp_suite(void)
     rp_measure("P5 Saegezahn + Rauschen (SNR 20 dB)", &cfg, n, 0,
                0, 1, 0, 1);
 
-    /* S5: Langzeit-Drift am Vibrato-Signal. */
-    rp_drift_vibrato();
+    /* S5: Langzeit-Drift am Vibrato-Signal (20 s) und Kontrolle ohne
+     * Transposition (Faktor 1.0) - zeigt, ob die Drift an der Bewegung oder
+     * am Verschieben haengt. */
+    cfg.nHarm = 8; cfg.vibrato = 1; cfg.formant = 0;
+    cfg.noiseDb = 0.0; cfg.peak = 0.30;
+    rp_drift_run("Vibrato-Saegezahn, Faktor 1.1892", PL_RP_FACTOR,
+                 20L * PL_SR, &cfg);
+    rp_drift_run("Kontrolle: Vibrato-Saegezahn, Faktor 1.0", 1.0,
+                 20L * PL_SR, &cfg);
 
     rp_summary();
 }
