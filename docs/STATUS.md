@@ -3885,3 +3885,43 @@ angepasst.
 - ROADMAP: FREE-Formulierung korrigiert — FREE hält die feste Referenznote
   („Fixed Ref. Note“, Faktor 1,0), nicht zwangsläufig A4; `a4` bestimmt nur die
   Zuordnung der gehaltenen Note zur Referenz und verstimmt FREE nicht.
+
+---
+
+## WP-45 Schritt 1 — Messtest für den Phasenkohärenz-Fehler (2026-11-10)
+
+- Branch `wp-45-phase-coherence`. **Nur ein Messtest angelegt, kein DSP
+  geändert.** Neuer Test `tests/phase_coherence_test.c` (ctest
+  `phase_coherence`, Label `core`, Laufzeit 0,79 s), direkt gegen die Engine
+  `sparta_pitch_shift` (nicht `pl_instance`). Der Test dokumentiert den
+  Ist-Stand und ist grün; nach der eigentlichen WP-45-Umsetzung werden die
+  Prüfungen bewusst in ihr Gegenteil gedreht (im Code vermerkt).
+- Aufbau: 48 kHz, FFT 4096, osamp 4, Frame 128, Glättung τ = 80 ms; zwei
+  Signale — reiner 220-Hz-Sinus und zwei Töne 220 Hz + 330 Hz.
+- Messungen (Ist-Stand vor WP-45):
+
+  | Messung | Sinus 220 Hz | zwei Töne 220+330 |
+  |---|---|---|
+  | M1 Toggle-RMS (letzte 500 ms) | 0,19107 | 0,15762 |
+  | M1 konstant 1,06 (frisch) | 0,19668 | 0,15968 |
+  | M1 nach `resetFactor` (1 s) | 0,21117 | 0,17087 |
+  | M1 Abweichung Toggle↔konstant | −2,85 % | −1,29 % |
+  | M2 RMS vor Wechsel | 0,21213 | 0,17678 |
+  | M2 RMS nach Wechsel | 0,03773 | 0,05458 |
+  | M2 Pegel-Differenz | **−15,00 dB** | **−10,21 dB** |
+  | M3 Klick-Ratio | 0,0549 | 0,0952 |
+  | M4 Gegenprobe (ohne Wechsel) | −0,00 dB | −0,00 dB |
+
+- **Befund:** Der Einzelwechsel (M2) reproduziert den Einbruch klar: nach
+  einem Faktorwechsel 1,0 → 1,1892 fällt der Pegel um 15 dB (Sinus) bzw.
+  10,2 dB (zwei Töne) und der `resetFactor` hebt ihn wieder an. Das deckt sich
+  mit dem zuvor gemessenen Mono-Pfad (~−11 dB). Das Dauer-Umschalten (M1) fällt
+  am **rohen Einzel-Engine** dagegen nur um ~3 % ab — die in der ROADMAP
+  genannten −40 % (0,21020 → 0,12539) ließen sich mit diesem Aufbau **nicht**
+  reproduzieren; sie stammen vermutlich aus dem Poly-Pfad (mehrere Stimmen).
+  Der Effekt ist beim realistischeren Zwei-Ton-Signal schwächer (M2 −10,2 dB
+  statt −15 dB), aber weiterhin deutlich vorhanden.
+- M4 bestätigt: bei konstantem Faktor 1,0 bleibt der Pegel über 3 s exakt
+  stabil (−0,00 dB) — der Einbruch hängt am Faktorwechsel, nicht am Messaufbau.
+- `make test`: 50 Einträge, 49 grün, `param_race` übersprungen, ~16,75 s.
+- **Kein DSP geändert, keine Baseline regeneriert, kein Push.**

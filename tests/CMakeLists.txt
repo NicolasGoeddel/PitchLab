@@ -586,6 +586,17 @@ pl_add_rt_guard(pl_mix_test)
 add_test(NAME mix COMMAND pl_mix_test)
 
 # ---------------------------------------------------------------------------
+# WP-45 Schritt 1: Messtest fuer den Phasenkohaerenz-Fehler. KEIN DSP-Test,
+# sondern macht den Ist-Stand reproduzierbar (Faktorwechsel daempft den
+# Phasen-Vocoder). Direkt gegen die Engine (sparta_pitch_shift), nicht ueber
+# pl_instance. ctest `phase_coherence` (Label core, automatisch).
+# ---------------------------------------------------------------------------
+add_executable(pl_phase_coherence_test phase_coherence_test.c)
+target_link_libraries(pl_phase_coherence_test PRIVATE pl_dsp m)
+target_compile_options(pl_phase_coherence_test PRIVATE -Wall -Wextra)
+add_test(NAME phase_coherence COMMAND pl_phase_coherence_test)
+
+# ---------------------------------------------------------------------------
 # WP-42: Gemeinsamer Engine-Vertrag (PL_Engine) + Adapter fuer Codec/Poly/Swap.
 #   E1 Faehigkeiten und Latenz je Adapter (gegen die Modul-Getter),
 #   E2 Bit-Gleichheit Modul-Direktaufruf vs. Adapter (Codec/Poly/Swap),
