@@ -52,6 +52,63 @@ if(PL_WITH_DPF)
         "laeuft dennoch erfolgreich durch.")
 endif()
 
+# ---------------------------------------------------------------------------
+# WP-45: Build-Informationen zur Konfigurationszeit erzeugen (Commit-Hash,
+# Dirty-Markierung, Zeitstempel, Version). Reine Anzeige; der C-Kern bindet den
+# Header NICHT ein (Schichtregeln: src/core, src/dsp, src/analysis, src/midi
+# bleiben host-unabhaengig). Fehlt git oder ist es kein Repo, laeuft die
+# Konfiguration mit Fallback "unknown"/0 weiter.
+# ---------------------------------------------------------------------------
+find_package(Git QUIET)
+set(PL_BUILD_GIT_HASH "unknown")
+set(PL_BUILD_GIT_DIRTY 0)
+if(GIT_FOUND)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" rev-parse --short HEAD
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE _pl_git_hash
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _pl_git_hash_rc
+        ERROR_QUIET)
+    if(_pl_git_hash_rc EQUAL 0 AND _pl_git_hash)
+        set(PL_BUILD_GIT_HASH "${_pl_git_hash}")
+    endif()
+
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" status --porcelain
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        OUTPUT_VARIABLE _pl_git_status
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _pl_git_status_rc
+        ERROR_QUIET)
+    if(_pl_git_status_rc EQUAL 0 AND _pl_git_status)
+        set(PL_BUILD_GIT_DIRTY 1)
+    endif()
+endif()
+
+string(TIMESTAMP PL_BUILD_TIMESTAMP "%Y-%m-%dT%H:%M:%SZ" UTC)
+set(PL_BUILD_VERSION "${PROJECT_VERSION}")
+
+set(PL_BUILDINFO_DIR "${CMAKE_BINARY_DIR}/generated")
+set(PL_BUILDINFO_HEADER "${PL_BUILDINFO_DIR}/pl_buildinfo.h")
+file(MAKE_DIRECTORY "${PL_BUILDINFO_DIR}")
+file(WRITE "${PL_BUILDINFO_HEADER}"
+"/* Automatisch von CMake zur Konfigurationszeit erzeugt. NICHT einchecken. */
+#ifndef PITCHLAB_PL_BUILDINFO_H_INCLUDED
+#define PITCHLAB_PL_BUILDINFO_H_INCLUDED
+#define PL_BUILD_VERSION   \"${PL_BUILD_VERSION}\"
+#define PL_BUILD_GIT_HASH  \"${PL_BUILD_GIT_HASH}\"
+#define PL_BUILD_GIT_DIRTY ${PL_BUILD_GIT_DIRTY}
+#define PL_BUILD_TIMESTAMP \"${PL_BUILD_TIMESTAMP}\"
+#endif /* PITCHLAB_PL_BUILDINFO_H_INCLUDED */
+")
+
+set(_pl_dirty_suffix "")
+if(PL_BUILD_GIT_DIRTY)
+    set(_pl_dirty_suffix " (dirty)")
+endif()
+message(STATUS "PitchLab build info: v${PL_BUILD_VERSION} ${PL_BUILD_GIT_HASH}${_pl_dirty_suffix} ${PL_BUILD_TIMESTAMP}")
+
 # JUCE-Pfad. Default ist das eingebundene git-Submodul unter third_party/JUCE
 # (gepinnt auf 8.0.12), damit das Projekt ohne externe SDK-Pfade konfigurierbar
 # ist. Ein abweichender Pfad kann ueber -DJUCE_PATH=... gesetzt werden.
@@ -283,6 +340,7 @@ if(PL_WITH_JUCE AND PL_FORMATS)
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/gui
+        ${PL_BUILDINFO_DIR}
     )
 
     target_compile_definitions(pitchlab

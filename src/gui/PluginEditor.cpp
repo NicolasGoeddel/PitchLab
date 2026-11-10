@@ -5,6 +5,7 @@
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include "pl_params.h"   /* WP-21: Choice-Strings aus dem Deskriptor */
+#include "pl_buildinfo.h" /* WP-45: Build-Info (generiert von CMake, nicht eingecheckt) */
 
 namespace
 {
@@ -244,6 +245,19 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     confidenceGateAttachment  = std::make_unique<SliderAttachment>(processorRef.parameters, "confidenceGate", confidenceGateSlider);
     pitchThresholdAttachment  = std::make_unique<SliderAttachment>(processorRef.parameters, "pitchThreshold", pitchThresholdSlider);
 
+    /* WP-45: Build-Info einmalig zusammensetzen (Message-Thread, keine
+       Allokation im Audio-Pfad). Format: vX.Y.Z · <hash> · <ISO-Zeit> [· dirty] */
+    {
+        const juce::String dot = juce::String::fromUTF8(" \xc2\xb7 ");
+        juce::String info;
+        info << "v" << PL_BUILD_VERSION << dot
+             << PL_BUILD_GIT_HASH << dot
+             << PL_BUILD_TIMESTAMP;
+        if (PL_BUILD_GIT_DIRTY)
+            info << dot << "dirty";
+        buildInfoText = info;
+    }
+
     setSize(500, 900);
     startTimer(33);   /* ~30 Hz, gedrosseltes UI-Update */
 }
@@ -371,9 +385,10 @@ void PluginEditor::paint(juce::Graphics& g)
 {
     g.fillAll(getLookAndFeel().findColour(juce::ResizableWindow::backgroundColourId));
 
-    g.setColour(juce::Colours::white);
+    /* WP-45: dezente Fusszeile mit Build-Info (Version · Hash · Zeitstempel). */
+    g.setColour(juce::Colours::white.withAlpha(0.55f));
     g.setFont(juce::FontOptions(11.0f, juce::Font::plain));
-    g.drawText(juce::String("Ver ") + JucePlugin_VersionString,
+    g.drawText(buildInfoText,
                12, getHeight() - 24, getWidth() - 24, 18,
                juce::Justification::centredLeft, true);
 }

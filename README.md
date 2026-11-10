@@ -349,6 +349,13 @@ ctest --test-dir build-test --output-on-failure
 Die Artefakte liegen unter `build/pitchlab_artefacts/Release/`
 (`VST3/`, `LV2/`, `Standalone/`).
 
+Zur Konfigurationszeit schreibt CMake automatisch eine Build-Info
+(`build*/generated/pl_buildinfo.h`, nicht eingecheckt) mit Version,
+Commit-Kurz-Hash, Zeitstempel (UTC) und Dirty-Markierung. Sie erscheint als
+dezente Fusszeile im Editor (`v0.12.0 · <hash> · <ISO-Zeit> · dirty`) und beim
+Konfigurieren als Zeile `-- PitchLab build info: …`. Fallback ohne git:
+Hash `unknown`, dirty `0`.
+
 Seit P2 ist das Produktions-Target vollständig von SAF entkoppelt
 (`pl_compat.h` + `pl_fft.c` + vendored KissFFT/`md_malloc`). SAF wird nur noch
 im Testtarget als **Referenz-Backend** für den A/B-Null-Test gebaut und

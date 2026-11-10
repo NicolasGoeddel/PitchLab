@@ -8,6 +8,29 @@
 
 ---
 
+## Build-Info (automatisch) — WP-45
+
+Bei jeder CMake-Konfiguration erzeugt der Build automatisch eine Build-Info
+(nicht eingecheckt, liegt unter `build*/generated/pl_buildinfo.h`, ausgeschlossen
+durch `build*/` in `.gitignore`). Sie enthält:
+
+- **Version** (`PL_BUILD_VERSION`) — aus `project(... VERSION ...)` in
+  [`../CMakeLists.txt`](../CMakeLists.txt:8).
+- **Commit-Kurz-Hash** (`PL_BUILD_GIT_HASH`) — aus `git rev-parse --short HEAD`.
+- **Dirty-Markierung** (`PL_BUILD_GIT_DIRTY`) — `1`, wenn `git status --porcelain`
+  uncommittete Änderungen zeigt, sonst `0`.
+- **Zeitstempel** (`PL_BUILD_TIMESTAMP`) — ISO-8601, UTC
+  (`YYYY-MM-DDTHH:MM:SSZ`).
+
+Lesen: dezent in der Editor-Fusszeile als
+`v0.12.0 · <hash> · <ISO-Zeit> · dirty` und beim Konfigurieren als Zeile
+`-- PitchLab build info: v0.12.0 <hash> (dirty) <ISO-Zeit>`. Fehlt git oder ist
+es kein Repo, laufen Konfiguration und Build mit Hash `unknown` und Dirty `0`
+weiter (kein Fehler). Der C-Kern (`src/core`, `src/dsp`, `src/analysis`,
+`src/midi`) bindet den Header nicht ein.
+
+---
+
 ## Meilenstein P0 — Repo-Skelett & Lizenz  ✅
 
 - [x] Verzeichnisstruktur `pitchlab/{src/dsp,src/analysis,src/midi,src/gui,third_party,tests,scripts,docs}`.

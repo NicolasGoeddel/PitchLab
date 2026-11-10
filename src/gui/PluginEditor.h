@@ -45,6 +45,10 @@ private:
     /* Monitoring. */
     juce::Label detectLabel, midiMonitorLabel, playedLabel, voiceListLabel;
 
+    /* WP-45: Build-Info (Version, Commit-Hash, Zeitstempel, dirty) fuer die
+       Fusszeile. Wird einmalig im Konstruktor (Message-Thread) gebaut. */
+    juce::String buildInfoText;
+
     /* Dual-Input-Diagnose: zwei feste Monospace-Zeilen (In 1 / Ref). */
     juce::Label in1DiagLabel, refDiagLabel;
 

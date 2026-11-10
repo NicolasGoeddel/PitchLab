@@ -733,6 +733,7 @@ if(PL_WITH_JUCE)
         ${CMAKE_CURRENT_SOURCE_DIR}/../src
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/gui
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/core
+        ${PL_BUILDINFO_DIR}   # WP-45: generierter pl_buildinfo.h fuer den Editor
     )
 
     # JucePlugin_* wird sonst von juce_add_plugin erzeugt; hier manuell, weil
