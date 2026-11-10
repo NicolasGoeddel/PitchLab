@@ -10,7 +10,9 @@
  *      dort keinen Poly-Pool gibt; MIDI_POLY = 1 nach genau einer Note-On),
  *   G  hoerbarer Wet-Anteil als Mass fuer das Wet-Gate (Stille / Signal /
  *      nach Note-Off),
- *   D  der Dry-Anteil ist bei Dry/Wet = 0 % nicht stumm.
+ *   D  der Dry-Anteil ist bei Dry/Wet = 0 % nicht stumm,
+ *   P  Pegel-Normalisierung von MIDI_MONO und MIDI_POLY (kein Teilen durch
+ *      die maximale Stimmenzahl).
  *
  * WICHTIG: Die Erwartungen unten beschreiben den GEMESSENEN Ist-Stand vor dem
  * Umbau. Nach den Schritten 2..6 von WP-46 (Mono ueber die Poly-Engine) wird
@@ -21,14 +23,50 @@
  * begin_block()/process(), damit die Messung den heutigen allokationsfreien
  * Audio-Pfad mitprueft.
  *
+ * ---------------------------------------------------------------------------
+ * MESSKORREKTUR (WP-46, Messpruefung): Die frueher hier dokumentierten Werte
+ * (MIDI_MONO 0.1377 / MIDI_POLY 0.0097, "Poly ~23 dB leiser") waren ein
+ * Messartefakt, kein Normierungsunterschied der Engines. Zwei Gruende:
+ *
+ *  1. Das Messfenster lag im letzten Viertel eines nur 341-ms-Puffers. Zu dem
+ *     Zeitpunkt war weder die 85-ms-Einblendung der Stimme noch die
+ *     Faktor-Konvergenz abgeschlossen (Warmup 85 ms + Gruppenlaufzeit 4224
+ *     Samples = 88 ms + Glide 80 ms; die Detektion meldet erst ab ~128 ms
+ *     "voiced").
+ *  2. Zusaetzlich begann die Note bei Sample 0, also GLEICHZEITIG mit dem
+ *     Eingangssignal. Die Stimme startet dann mit Faktor 1.0 und wird mitten
+ *     im klingenden Ton umgestimmt.
+ *
+ * Der zweite Punkt ist der eigentliche Stolperstein: Bei einem STATIONAEREN
+ * Ton haengt der Ausgangspegel des Phasen-Vocoders an der Phasenlage im
+ * Moment der Faktor-Aenderung und schwebt danach ueber Sekunden um bis zu
+ * 25 dB (gemessen an einem 220-Hz-Sinus: MIDI_POLY 0.19 bei Note-On nach
+ * eingeschwungener Detektion gegen 0.007 bei Note-On gleichzeitig mit dem
+ * Signal; bei faktor 1.0 gibt es diesen Effekt nicht). Ein einzelner
+ * stationaerer Sinus ist deshalb KEINE brauchbare Pegel-Sonde fuer den
+ * gestimmten Wet-Anteil.
+ *
+ * Diese Messung bildet die Hoerprobe nach:
+ *  - Eingang laeuft ab Sample 0, die Note beginnt bei UM_NOTE_ON (256 ms,
+ *    Detektion eingeschwungen), Puffer 2,048 s, Messfenster letztes Viertel
+ *    (1,536 s..2,048 s) - weit hinter Warmup, Latenz, Priming und Glide.
+ *  - voiceMix = SUM_1_OVER_N und maxVoices = 8 (Bedingungen der Hoerprobe).
+ *  - Fuer den Normierungs-Nachweis (P) laeuft zusaetzlich ein Ton auf der
+ *    gespielten Note (C4 = 261,6256 Hz bei Note 60). Dann ist der Zielfaktor
+ *    genau 1,0, der Vocoder arbeitet transparent, und der Pegel ist eine
+ *    stabile, von der Phasenlage unabhaengige Groesse.
+ *
  * GEMESSENER IST-STAND VOR WP-46 (48 kHz, Block 256, Default-FFT 4096):
  *   Latenz      : 4224 Samples = 128 + 4096 in ALLEN vier Modi.
  *   Stimmen     : FREE/REFERENCE/MIDI_MONO 0 (kein Poly-Pool), MIDI_POLY 1
  *                 nach einer Note-On, 0 bei Stille.
- *   Wet-Gate    : Signal hoerbar (RMS 0.3530 / 0.3530 / 0.1377 / 0.0097),
- *                 Stille und nach Note-Off ~0. Der Poly-Wet-Anteil ist heute
- *                 deutlich leiser als der Mono-Wet-Anteil (eigene Normierung).
- *   Dry 0 %     : RMS 0.3530 in allen Modi (Dry nie stumm).
+ *   Wet-Gate    : Signal hoerbar, Stille und nach Note-Off ~0.
+ *   Faktor 1,0  : FREE/REFERENCE/MONO 0.3536 (= Eingangspegel), MIDI_POLY
+ *                 0.2500 = 0.3536 * 1/sqrt(2) -> -3.01 dB (Equal-Power-Pan).
+ *                 Kein Teiler durch maxVoices.
+ *   Faktor ~1,19: MIDI_POLY ~0.19, MIDI_MONO ~0.01 (phasenlageabhaengig,
+ *                 siehe oben - kein Loudness-Mass).
+ *   Dry 0 %     : RMS 0.3536 in allen Modi (Dry nie stumm).
  */
 #include <stdio.h>
 #include <string.h>
@@ -42,19 +80,48 @@
 
 #define UM_SR      ( 48000 )
 #define UM_BLOCK   ( 256 )
-#define UM_N       ( 16384 )   /* 341 ms: Detektor sicher "voiced", Tail messbar */
-#define UM_MAX     ( 32768 )
+/* 2,048 s: lang genug, dass Einblendung (85 ms), Gruppenlaufzeit (88 ms),
+ * Priming und Faktor-Glide sicher abgeschlossen sind, bevor das Messfenster
+ * beginnt. */
+#define UM_N       ( 98304 )
+#define UM_MAX     ( 102400 )
 #define UM_PI      ( 3.14159265358979323846 )
 
+/* Note-On erst nach dem Einschwingen der Detektion (256 ms). Der erste
+ * "voiced"-Frame liegt bei diesem Testsignal bei ~128 ms; bei Note-On ab
+ * Sample 0 wuerde die Stimme mit Faktor 1.0 starten und mitten im Ton
+ * umgestimmt (siehe Kopfkommentar). */
+#define UM_NOTE_ON ( 12288 )
+
+/* Messfenster: letztes Viertel (1,536 s..2,048 s) = eingeschwungener Zustand. */
+#define UM_WIN_FROM ( (UM_N * 3) / 4 )
+
+/* Bedingungen wie in der Hoerprobe des Nutzers. */
+#define UM_MAX_VOICES  ( 8 )
+#define UM_VOICE_MIX   ( 0 )   /* 0 = SUM_1_OVER_N (Choice-Index, s. pl_params.c) */
+
+/* Testtoene. 220 Hz bei Note 60 ergibt Faktor 261,63/220 = 1,1892 (der
+ * gestimmte Fall). C4 = 261,6256 Hz bei Note 60 ergibt Faktor 1,0 (der
+ * neutrale Fall, stabile Pegel-Sonde). */
+#define UM_TONE_PITCHED ( 220.0 )
+#define UM_TONE_NEUTRAL ( 261.6255653005986 )
+
 /* Mess-Schwellen (nur Klassifikation "hoerbar/stumm", keine DSP-Schwelle).
- * Ist-Stand vor WP-46: der Wet-Anteil liegt bei ~0,3 RMS, Stille bei < 1e-4. */
+ * Ist-Stand vor WP-46: der Wet-Anteil liegt bei ~0,01..0,35 RMS, Stille
+ * bei < 1e-4. */
 #define UM_AUDIBLE ( 1.0e-3 )
 #define UM_SILENT  ( 1.0e-4 )
+
+/* Fenster fuer den Normierungs-Nachweis (P): Poly darf nur durch das
+ * Equal-Power-Pan leiser sein (theoretisch -3,01 dB), NICHT durch die
+ * Stimmenzahl. -6 dB .. 0 dB dokumentiert genau das. */
+#define UM_POLY_MIN_DB ( -6.0 )
+#define UM_POLY_MAX_DB ( 0.0 )
 
 static int g_failures = 0;
 static long g_guard_viol = 0;
 
-/* Puffer: je 32768 float (statisch, keine Allokation im Test-Pfad). */
+/* Puffer: je 102400 float (statisch, keine Allokation im Test-Pfad). */
 static float g_in0[UM_MAX], g_in1[UM_MAX];
 static float g_out0[UM_MAX], g_out1[UM_MAX];
 static PL_MidiInEvent g_evbuf[4];
@@ -112,11 +179,11 @@ static void ev_init(PL_MidiInEvent* e, int type, int note, int vel)
 }
 
 /* Rendert eine Szene und liefert den RMS des Ausgangs im Fenster
- * [rmsFrom, rmsTo). `sigIn0`/`sigIn1` = 1 -> Sinus auf Eingang 1/2 bis
- * `sigUntil`, sonst Stille. `noteOnAt`/`noteOffAt` sind absolute Sample-Indizes
- * (<0 = kein Event; fuer FREE/REFERENCE ohne Wirkung). */
+ * [rmsFrom, rmsTo). `sigIn0`/`sigIn1` = 1 -> Sinus (Frequenz `toneHz`) auf
+ * Eingang 1/2 bis `sigUntil`, sonst Stille. `noteOnAt`/`noteOffAt` sind
+ * absolute Sample-Indizes (<0 = kein Event; fuer FREE/REFERENCE ohne Wirkung). */
 static double render(PL_Instance* s, const PL_ParamBlock* b,
-                     int sigIn0, int sigIn1, int sigUntil,
+                     int sigIn0, int sigIn1, double toneHz, int sigUntil,
                      int noteOnAt, int noteOffAt,
                      int n, int rmsFrom, int rmsTo)
 {
@@ -126,11 +193,11 @@ static double render(PL_Instance* s, const PL_ParamBlock* b,
     int nEv = 0;
 
     if (sigIn0)
-        fill_sine(g_in0, n, sigUntil, 220.0, 0.5f);
+        fill_sine(g_in0, n, sigUntil, toneHz, 0.5f);
     else
         memset(g_in0, 0, (size_t)n * sizeof(float));
     if (sigIn1)
-        fill_sine(g_in1, n, sigUntil, 220.0, 0.5f);
+        fill_sine(g_in1, n, sigUntil, toneHz, 0.5f);
     else
         memset(g_in1, 0, (size_t)n * sizeof(float));
 
@@ -191,10 +258,11 @@ typedef struct {
     int         activeFft;
     int         voicesSig;   /* aktive Stimmen bei Signal/Note-On   */
     int         voicesSil;   /* aktive Stimmen bei Stille           */
-    double      rmsSig;      /* 100 % Wet, Signal                    */
+    double      rmsSig;      /* 100 % Wet, gestimmter Ton (220 Hz)   */
     double      rmsSil;      /* 100 % Wet, Stille                    */
     double      rmsOff;      /* 100 % Wet, nach Note-Off             */
     double      rmsDry;      /* 0 % Wet -> Dry muss hoerbar sein     */
+    double      rmsNorm;     /* 100 % Wet, Ton auf der Note (F=1,0)  */
 } ModeResult;
 
 static void setup(PL_Instance* s, const PL_ParamBlock* b)
@@ -203,18 +271,23 @@ static void setup(PL_Instance* s, const PL_ParamBlock* b)
     pl_instance_prepare(s, UM_SR, UM_BLOCK, 2, 2, b);
 }
 
-/* Misst alle vier Kennzahlen fuer genau einen Modus. Jede Szene beginnt mit
- * einer frischen prepare(), damit kein Gate-/Stimmen-Zustand ueberlaeuft. */
+/* Misst alle Kennzahlen fuer genau einen Modus. Jede Szene beginnt mit einer
+ * frischen prepare(), damit kein Gate-/Stimmen-Zustand ueberlaeuft. */
 static void run_mode(PL_Instance* s, ModeResult* r)
 {
     PL_ParamBlock b;
     PL_UiState ui;
     PL_InstanceState st;
-    const int tailFrom = (UM_N * 3) / 4;
+    const int noteOffAt = (UM_N * 3) / 8;
 
     block_defaults(&b);
     b.value[PL_PARAM_PITCH_SOURCE] = (float)r->src;
     b.value[PL_PARAM_DRY_WET]      = 100.0f;
+    /* Bedingungen der Hoerprobe: SUM_1_OVER_N (Choice-Index 0) und 8 Stimmen.
+     * Beide Werte sind bereits Default, werden hier aber EXPLIZIT gesetzt,
+     * damit die Messung nicht unbemerkt von Default-Aenderungen abhaengt. */
+    b.value[PL_PARAM_VOICE_MIX]    = (float)UM_VOICE_MIX;
+    b.value[PL_PARAM_MAX_VOICES]   = (float)UM_MAX_VOICES;
 
     /* L: Latenz und aktive FFT der frisch aktivierten Konfiguration. */
     setup(s, &b);
@@ -225,30 +298,68 @@ static void run_mode(PL_Instance* s, ModeResult* r)
 
     /* G/V: Stille. */
     setup(s, &b);
-    r->rmsSil = render(s, &b, 0, 0, 0, -1, -1, UM_N, tailFrom, UM_N);
+    r->rmsSil = render(s, &b, 0, 0, UM_TONE_PITCHED, 0, -1, -1,
+                       UM_N, UM_WIN_FROM, UM_N);
     memset(&ui, 0, sizeof(ui));
     pl_instance_get_ui(s, &ui);
     r->voicesSil = ui.activeVoices;
 
-    /* G/V: Signal. Note-On fuer die MIDI-Modi; in FREE/REFERENCE ohne Wirkung. */
+    /* G/V: Signal. Der Eingang laeuft ab Sample 0; die Note beginnt erst bei
+     * UM_NOTE_ON, wenn die Detektion eingeschwungen ist (siehe Kopf). Note-On
+     * fuer die MIDI-Modi; in FREE/REFERENCE ohne Wirkung. Der Wert dient dem
+     * Gate-Nachweis "Wet hoerbar", NICHT dem Lautheitsvergleich: bei einem
+     * stationaeren Ton haengt der Pegel an der Phasenlage (siehe Kopf). */
     setup(s, &b);
-    r->rmsSig = render(s, &b, 1, 1, UM_N, 0, -1, UM_N, tailFrom, UM_N);
+    r->rmsSig = render(s, &b, 1, 1, UM_TONE_PITCHED, UM_N, UM_NOTE_ON, -1,
+                       UM_N, UM_WIN_FROM, UM_N);
     memset(&ui, 0, sizeof(ui));
     pl_instance_get_ui(s, &ui);
     r->voicesSig = ui.activeVoices;
 
     /* G: nach Note-Off. Der Eingang wird bei 3/8 still, gemessen wird im
      * letzten Achtel - also sicher hinter "Signalende + gemeldete Latenz"
-     * (4224 Samples). So enthaelt das Fenster weder das ausklingende Signal
-     * noch den sehr leisen Fenster-Rest der Engine. */
+     * (4224 Samples) und hinter dem 20-ms-Release. So enthaelt das Fenster
+     * weder das ausklingende Signal noch den sehr leisen Fenster-Rest der
+     * Engine. */
     setup(s, &b);
-    r->rmsOff = render(s, &b, 1, 1, (UM_N * 3) / 8, 0, (UM_N * 3) / 8, UM_N,
-                       (UM_N * 7) / 8, UM_N);
+    r->rmsOff = render(s, &b, 1, 1, UM_TONE_PITCHED, noteOffAt,
+                       UM_NOTE_ON, noteOffAt, UM_N, (UM_N * 7) / 8, UM_N);
 
     /* D: Dry/Wet = 0 % -> Dry bleibt hoerbar. */
     b.value[PL_PARAM_DRY_WET] = 0.0f;
     setup(s, &b);
-    r->rmsDry = render(s, &b, 1, 1, UM_N, 0, -1, UM_N, tailFrom, UM_N);
+    r->rmsDry = render(s, &b, 1, 1, UM_TONE_PITCHED, UM_N, UM_NOTE_ON, -1,
+                       UM_N, UM_WIN_FROM, UM_N);
+    b.value[PL_PARAM_DRY_WET] = 100.0f;
+}
+
+/* P: Normalisierung. Ton genau auf der gespielten Note (C4 -> Faktor 1,0):
+ * der Vocoder ist transparent, der Pegel ist stabil und phasenunabhaengig.
+ * Ein Teilen durch maxVoices (8) waere hier -18 dB und sofort sichtbar.
+ *
+ * Bewusst eine FRISCHE Instanz: Die Engine startet damit schon auf Faktor
+ * 1,0. Auf einer gebrauchten Instanz wuerde der Faktor beim Note-On von dem
+ * der Vorszene (hier ~1,19) auf 1,0 wechseln; bei einem stationaeren Ton
+ * erzeugt dieser Wechsel allein eine phasenabhaengige Daempfung und wuerde
+ * den Normierungs-Nachweis verfaelschen (siehe Kopfkommentar). */
+static double run_norm(int src)
+{
+    PL_Instance* s = pl_instance_create();
+    PL_ParamBlock b;
+    double r;
+
+    if (s == NULL)
+        return 0.0;
+    block_defaults(&b);
+    b.value[PL_PARAM_PITCH_SOURCE] = (float)src;
+    b.value[PL_PARAM_DRY_WET]      = 100.0f;
+    b.value[PL_PARAM_VOICE_MIX]    = (float)UM_VOICE_MIX;
+    b.value[PL_PARAM_MAX_VOICES]   = (float)UM_MAX_VOICES;
+    setup(s, &b);
+    r = render(s, &b, 1, 1, UM_TONE_NEUTRAL, UM_N, UM_NOTE_ON, -1,
+               UM_N, UM_WIN_FROM, UM_N);
+    pl_instance_destroy(&s);
+    return r;
 }
 
 /* ------------------------------------------------------------------ */
@@ -268,8 +379,15 @@ int main(void)
 
     memset(res, 0, sizeof(res));
     printf("PitchLab WP-46 Schritt 1 - Modus-Messbasis (Ist-Stand VOR dem Umbau)\n");
-    printf("SR %d Hz, Block %d, N %d, Eingang Sinus 220 Hz / 0.5\n\n",
-           UM_SR, UM_BLOCK, UM_N);
+    printf("SR %d Hz, Block %d, N %d (%.3f s), Note-On bei %.1f ms, "
+           "Messfenster %.3f..%.3f s\n",
+           UM_SR, UM_BLOCK, UM_N, (double)UM_N / (double)UM_SR,
+           1000.0 * (double)UM_NOTE_ON / (double)UM_SR,
+           (double)UM_WIN_FROM / (double)UM_SR,
+           (double)UM_N / (double)UM_SR);
+    printf("Ton 1: %.1f Hz (Faktor ~1,19 fuer Note 60), Ton 2: %.1f Hz (Faktor 1,0); "
+           "voiceMix=SUM_1_OVER_N, maxVoices=%d\n\n",
+           UM_TONE_PITCHED, UM_TONE_NEUTRAL, UM_MAX_VOICES);
 
     for (i = 0; i < 4; ++i) {
         PL_Instance* s = pl_instance_create();
@@ -281,16 +399,17 @@ int main(void)
         res[i].name = names[i];
         run_mode(s, &res[i]);
         pl_instance_destroy(&s);
+        res[i].rmsNorm = run_norm(res[i].src);
     }
 
-    printf("%-11s %-8s %-7s %-8s %-8s %-8s %-8s %-6s %-6s\n",
-           "Modus", "Latenz", "FFT", "RMS_Sig", "RMS_Sil", "RMS_Off",
-           "RMS_Dry", "V_Sig", "V_Sil");
+    printf("%-11s %-8s %-7s %-8s %-8s %-8s %-8s %-8s %-6s %-6s\n",
+           "Modus", "Latenz", "FFT", "RMS_Sig", "RMS_Norm", "RMS_Sil",
+           "RMS_Off", "RMS_Dry", "V_Sig", "V_Sil");
     for (i = 0; i < 4; ++i) {
-        printf("%-11s %-8d %-7d %-8.4f %-8.5f %-8.5f %-8.4f %-6d %-6d\n",
+        printf("%-11s %-8d %-7d %-8.4f %-8.4f %-8.5f %-8.5f %-8.4f %-6d %-6d\n",
                res[i].name, res[i].latency, res[i].activeFft,
-               res[i].rmsSig, res[i].rmsSil, res[i].rmsOff, res[i].rmsDry,
-               res[i].voicesSig, res[i].voicesSil);
+               res[i].rmsSig, res[i].rmsNorm, res[i].rmsSil, res[i].rmsOff,
+               res[i].rmsDry, res[i].voicesSig, res[i].voicesSil);
     }
     printf("\n");
 
@@ -342,6 +461,22 @@ int main(void)
         snprintf(detail, sizeof(detail),
                  "Dry 0%%: RMS %.4f > %.4f", res[i].rmsDry, UM_AUDIBLE);
         report("D", res[i].name, res[i].rmsDry > UM_AUDIBLE, detail);
+    }
+
+    /* P: Pegel-Normalisierung MIDI_MONO vs. MIDI_POLY bei Faktor 1,0 (Ton auf
+     * der gespielten Note). Erwartet wird ausschliesslich das Equal-Power-Pan
+     * des Poly-Pfads (-3,01 dB). Ein Teiler durch maxVoices waere -18 dB. */
+    {
+        const double mono = res[2].rmsNorm;
+        const double poly = res[3].rmsNorm;
+        const double dDb = 20.0 * log10((poly + 1e-12) / (mono + 1e-12));
+        snprintf(detail, sizeof(detail),
+                 "Faktor 1,0: MIDI_POLY %.4f vs MIDI_MONO %.4f = %.2f dB "
+                 "(Equal-Power-Pan %.2f dB, Fenster %.0f..%.0f dB)",
+                 poly, mono, dDb, 20.0 * log10(0.7071067811865476),
+                 UM_POLY_MIN_DB, UM_POLY_MAX_DB);
+        report("P", "MONO/POLY",
+               dDb >= UM_POLY_MIN_DB && dDb <= UM_POLY_MAX_DB, detail);
     }
 
     /* RT-Guard: begin_block/process allokations- und lockfrei. */

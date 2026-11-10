@@ -3846,11 +3846,27 @@ angepasst.
   - **Latenz:** 4224 Samples = 128 + 4096, in allen vier Modi gleich.
   - **Aktive Stimmen:** FREE/REFERENCE/MIDI_MONO 0 (kein Poly-Pool);
     MIDI_POLY 1 nach einer Note-On, 0 bei Stille.
-  - **Wet-Gate** (hörbarer Wet-Anteil, RMS): Signal 0,3530 (FREE),
-    0,3530 (REFERENCE), 0,1377 (MIDI_MONO), 0,0097 (MIDI_POLY); Stille und
-    nach Note-Off ≈ 0. Der Poly-Wet-Anteil ist heute hörbar leiser als Mono.
-  - **Dry bei Dry/Wet = 0 %:** 0,3530 RMS in allen Modi, also nie stumm.
+  - **Wet-Gate** (hörbarer Wet-Anteil, RMS): Signal 0,3536 (FREE),
+    0,3536 (REFERENCE), 0,0113 (MIDI_MONO), 0,1915 (MIDI_POLY); Stille und
+    nach Note-Off ≈ 0.
+  - **Normalisierung bei Faktor 1,0** (Ton C4 auf Note 60, stabil und
+    phasenunabhängig): MIDI_MONO 0,3535, MIDI_POLY 0,2500 = −3,01 dB
+    (Equal-Power-Pan 1/√2). **Kein Teilen durch `maxVoices`.**
+  - **Dry bei Dry/Wet = 0 %:** 0,3536 RMS in allen Modi, also nie stumm.
   - RT-Guard über `begin_block`/`process`: 0 Verstöße.
+- **Korrektur der ersten Zahlen (Messprüfung 2026-11-10):** Die zuvor hier
+  genannten Werte 0,1377 / 0,0097 („Poly ~23 dB leiser“) waren ein
+  Messartefakt. Das alte Fenster (letztes Viertel eines 341-ms-Puffers) lag
+  in der Einblendung/Faktor-Konvergenz, und die Note begann gleichzeitig mit
+  dem Eingangssignal. Bei einem **stationären Ton** hängt der Ausgangspegel
+  des Phasen-Vocoders an der Phasenlage im Moment der Faktoränderung und
+  schwebt über Sekunden um bis zu 25 dB (gemessen: MIDI_POLY 0,19 mit
+  eingeschwungener Detektion vs. 0,007 beim Kaltstart; bei Faktor 1,0
+  verschwindet der Effekt). Die Hörprobe (MIDI_MONO/MIDI_POLY gleich laut,
+  `SUM_1_OVER_N`, `maxVoices` = 8) ist damit bestätigt. Der Test misst jetzt
+  2,048 s, setzt die Note erst nach eingeschwungener Detektion (256 ms), wertet
+  das letzte Viertel aus und prüft die Normalisierung zusätzlich bei
+  Faktor 1,0. Kein DSP geändert, keine Referenzdatei neu erzeugt.
 - `poly_bench` um eine **1-Stimmen-Messung** erweitert (genau eine Note).
   Werte dieses Laufs (CPU-Anteil eines Kerns, Renderzeit/Audiozeit; Timing
   hostabhängig, ohne Schwelle):
@@ -3863,7 +3879,8 @@ angepasst.
   | 96 kHz | 2 | 3,34 % | 9,69 % | 21,38 % |
 
   Das ist die Vergleichsbasis für die geplante Mono-über-Poly-Vereinheitlichung.
-- `make test`: 49 Einträge, 49 grün, `param_race` übersprungen, ~14,8 s.
+- `make test`: 49 Einträge, 49 grün, `param_race` übersprungen, ~16,0 s
+  (`unified_mode` 1,30 s durch den 2,048-s-Messlauf).
 - **Kein Verhalten geändert**, keine Referenzdatei neu erzeugt, kein Push.
 - ROADMAP: FREE-Formulierung korrigiert — FREE hält die feste Referenznote
   („Fixed Ref. Note“, Faktor 1,0), nicht zwangsläufig A4; `a4` bestimmt nur die
