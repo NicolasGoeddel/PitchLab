@@ -15,6 +15,18 @@ Kern-DSP ist reines C11 ohne Host-Abhängigkeit.
 - Bei mehrdeutigen Anfragen: erst rückfragen, dann handeln.
 - Ein „Ja“/„mach das“/„weiter“ bezieht sich nur auf den **genannten** Umfang, nicht auf Folgepakete.
 
+## Sub-Tasks und Berichtspflicht
+- Ein Sub-Task (anderer Modus) hat seinen eigenen Kontext. Der Orchestrator sieht
+  ausschließlich dessen Abschlussbericht, nicht den Dialog mit dem Nutzer.
+- Jeder Sub-Task muss im `result` ausdrücklich festhalten:
+  - welche Entscheidungen und Freigaben der Nutzer **im laufenden Dialog** getroffen hat,
+  - welche Referenzdateien geändert wurden, mit welcher Begründung und welchem Delta,
+  - welche Zusagen gemacht wurden (z. B. „wird in WP-X nachgeholt“),
+  - welche Punkte offen blieben.
+- Der Orchestrator darf fehlende Angaben nicht als „nicht geschehen“ auslegen, sondern
+  muss sie am Code bzw. am Arbeitsbaum prüfen und den Nutzer fragen, bevor er etwas
+  zurückdreht.
+
 ## Build
 Voraussetzung: CMake >= 3.22, C/C++17-Compiler, JUCE-Quellen. JUCE liegt als
 git-Submodul unter `third_party/JUCE` (gepinnt auf 8.0.12) und wird mit
