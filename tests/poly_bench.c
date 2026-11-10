@@ -2,7 +2,11 @@
  * PitchLab - CPU-Benchmark Polyphonie (Meilenstein P6)
  *
  * Misst die Offline-Render-Zeit pro Audio-Sekunde (=Anteil eines Kerns) fuer
- * 4 und 8 Stimmen, mono und stereo, bei 48 kHz und 96 kHz.
+ * 1, 4 und 8 Stimmen, mono und stereo, bei 48 kHz und 96 kHz.
+ *
+ * WP-46: Die 1-Stimmen-Messung ist die Vergleichsbasis fuer die geplante
+ * Vereinheitlichung (Mono ueber die Poly-Engine mit maxVoices = 1). Sie
+ * klingt mit genau einer Note.
  *
  * Methode: 3 Audio-Sekunden Sinus durch die Poly-Engine rendern, Wanduhr
  * messen (CLOCK_MONOTONIC). Ergebnis = Renderzeit / Audiosekunden * 100 %.
@@ -44,8 +48,13 @@ static double bench(double sr, int nch, int voices, double seconds)
     pl_poly_engine_set_max_voices(e, voices);
     pl_poly_engine_set_reference(e, PL_POLY_REF_FOLLOW_INPUT);
     pl_poly_engine_set_detected_f0(e, 220.0f, 1);
-    for (v = 0; v < voices - 1 && v < 7; v++)
-        pl_poly_engine_note_on(e, harm[v], 100);
+    /* 4/8 Stimmen: bisherige Szene (voices - 1 Noten). 1 Stimme: genau eine
+     * klingende Note (sonst waere es nur eine Leerlauf-Messung). */
+    {
+        const int nNotes = (voices > 1) ? (voices - 1) : 1;
+        for (v = 0; v < nNotes && v < 7; v++)
+            pl_poly_engine_note_on(e, harm[v], 100);
+    }
 
     pin[0] = inb; pin[1] = inb + PL_POLY_FRAME_SIZE;
     pout[0] = outb; pout[1] = outb + PL_POLY_FRAME_SIZE;
@@ -72,14 +81,14 @@ int main(void)
 {
     double srs[2] = { 48000.0, 96000.0 };
     int chs[2] = { 1, 2 };
-    int vcs[2] = { 4, 8 };
+    int vcs[3] = { 1, 4, 8 };
     int si, ci, vi;
 
     printf("PitchLab Poly-CPU (Renderzeit / Audiozeit [%% eines Kerns])\n");
     printf("%-8s %-7s %-7s %s\n", "SR", "Kanaele", "Stimmen", "CPU%");
     for (si = 0; si < 2; si++) {
         for (ci = 0; ci < 2; ci++) {
-            for (vi = 0; vi < 2; vi++) {
+            for (vi = 0; vi < 3; vi++) {
                 double pct = bench(srs[si], chs[ci], vcs[vi], 3.0);
                 printf("%-8.0f %-7d %-7d %.2f\n",
                        srs[si], chs[ci], vcs[vi], pct);

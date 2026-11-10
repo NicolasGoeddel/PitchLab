@@ -3831,3 +3831,40 @@ erzeugt werden — unter zwei Bedingungen:
 Verbindlich festgehalten in [`AGENTS.md`](../AGENTS.md) (§ Tests). Die
 T2-Einschränkung (14–16 kHz, 1.2554 dB) bleibt davon unberührt und wird **nicht**
 angepasst.
+
+---
+
+## WP-46 begonnen — Messbasis (2026-11-10)
+
+- Branch `wp-46-unified-engine` (Sicherheitsnetz, kein Push, kein
+  Remote-Tracking). **Schritt 1 (Messbasis, verhaltensneutral) abgeschlossen**;
+  die eigentliche Umstellung folgt in den Schritten 2–6.
+- Neuer Test `unified_mode` (ctest, Label `core`): hält den Ist-Stand **vor**
+  dem Umbau für FREE, REFERENCE, MIDI_MONO und MIDI_POLY fest und dient als
+  Regressionsschutz (wird nach dem Umbau bewusst angepasst).
+- Gemessen (48 kHz, Block 256, Default-FFT 4096):
+  - **Latenz:** 4224 Samples = 128 + 4096, in allen vier Modi gleich.
+  - **Aktive Stimmen:** FREE/REFERENCE/MIDI_MONO 0 (kein Poly-Pool);
+    MIDI_POLY 1 nach einer Note-On, 0 bei Stille.
+  - **Wet-Gate** (hörbarer Wet-Anteil, RMS): Signal 0,3530 (FREE),
+    0,3530 (REFERENCE), 0,1377 (MIDI_MONO), 0,0097 (MIDI_POLY); Stille und
+    nach Note-Off ≈ 0. Der Poly-Wet-Anteil ist heute hörbar leiser als Mono.
+  - **Dry bei Dry/Wet = 0 %:** 0,3530 RMS in allen Modi, also nie stumm.
+  - RT-Guard über `begin_block`/`process`: 0 Verstöße.
+- `poly_bench` um eine **1-Stimmen-Messung** erweitert (genau eine Note).
+  Werte dieses Laufs (CPU-Anteil eines Kerns, Renderzeit/Audiozeit; Timing
+  hostabhängig, ohne Schwelle):
+
+  | SR | Kanäle | 1 St. | 4 St. | 8 St. |
+  |----|--------|-------|-------|-------|
+  | 48 kHz | 1 | 0,93 % | 2,52 % | 5,60 % |
+  | 48 kHz | 2 | 1,73 % | 4,68 % | 10,71 % |
+  | 96 kHz | 1 | 1,83 % | 4,79 % | 10,77 % |
+  | 96 kHz | 2 | 3,34 % | 9,69 % | 21,38 % |
+
+  Das ist die Vergleichsbasis für die geplante Mono-über-Poly-Vereinheitlichung.
+- `make test`: 49 Einträge, 49 grün, `param_race` übersprungen, ~14,8 s.
+- **Kein Verhalten geändert**, keine Referenzdatei neu erzeugt, kein Push.
+- ROADMAP: FREE-Formulierung korrigiert — FREE hält die feste Referenznote
+  („Fixed Ref. Note“, Faktor 1,0), nicht zwangsläufig A4; `a4` bestimmt nur die
+  Zuordnung der gehaltenen Note zur Referenz und verstimmt FREE nicht.

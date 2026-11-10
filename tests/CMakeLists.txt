@@ -809,6 +809,19 @@ pl_add_rt_guard(pl_analysis_load_test)
 add_test(NAME analysis_load COMMAND pl_analysis_load_test)
 
 # ---------------------------------------------------------------------------
+# WP-46 Schritt 1: Messbasis fuer die Modus-Vereinheitlichung. Haelt den
+# Ist-Stand VOR dem Umbau fuer FREE/REFERENCE/MIDI_MONO/MIDI_POLY fest
+# (Latenz 128 + aktive FFT, aktive Stimmen, Wet-Gate bei Stille/Signal/nach
+# Note-Off, Dry bei Dry/Wet = 0 %). Regressionsschutz; wird nach dem Umbau
+# bewusst angepasst. ctest `unified_mode` (Label core).
+# ---------------------------------------------------------------------------
+add_executable(pl_unified_mode_test unified_mode_test.c)
+target_link_libraries(pl_unified_mode_test PRIVATE pl_instance m)
+target_compile_options(pl_unified_mode_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_unified_mode_test)
+add_test(NAME unified_mode COMMAND pl_unified_mode_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-
