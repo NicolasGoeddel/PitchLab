@@ -130,6 +130,12 @@ int  pl_voice_pool_get_max_voices(const PL_VoicePool* pool);
 /* Glide-Zeit (ms) an die Engine-Smoothing weiterreichen (Nicht-Audio-Pfad). */
 void pl_voice_pool_set_glide_ms(PL_VoicePool* pool, float ms);
 
+/* Experimenteller A/B-Schalter (WP-45): Identity Phase Locking aller
+ * vorallokierten Stimmen-Engines. Der Wert wird gespiegelt, damit jede
+ * spaeter in prepare() gebaute Engine ihn erbt. Nur Control-Thread
+ * (service()/prepare); keine Allokation, kein Lock im Audio-Pfad. */
+void pl_voice_pool_set_phase_lock(PL_VoicePool* pool, int enable);
+
 /* Stereo-Spread 0..1 (0 = alle mittig). Deterministisch, nur Pan-Gains.
  * Der Spread-Wert wird gespeichert; die eigentliche Positionsberechnung
  * (nach Tonhoehe) erfolgt in der Poly-Engine pro Block. */

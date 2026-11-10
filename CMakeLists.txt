@@ -92,16 +92,32 @@ set(PL_BUILD_VERSION "${PROJECT_VERSION}")
 set(PL_BUILDINFO_DIR "${CMAKE_BINARY_DIR}/generated")
 set(PL_BUILDINFO_HEADER "${PL_BUILDINFO_DIR}/pl_buildinfo.h")
 file(MAKE_DIRECTORY "${PL_BUILDINFO_DIR}")
-file(WRITE "${PL_BUILDINFO_HEADER}"
+
+# WICHTIG: Der Header darf KEINEN Zeitstempel enthalten und wird nur dann neu
+# geschrieben, wenn sich der Inhalt wirklich aendert. Sonst gilt fuer den
+# Compiler bei jeder Konfiguration "Datei geaendert" und ein blosses
+# `make` + `make install` baut den halben Baum neu.
+# Den Bauzeitpunkt liefert stattdessen __DATE__/__TIME__ im Editor
+# (Compile-Zeit der Datei), damit "nichts geaendert" auch "nichts neu gebaut"
+# bedeutet.
+set(_pl_buildinfo_content
 "/* Automatisch von CMake zur Konfigurationszeit erzeugt. NICHT einchecken. */
 #ifndef PITCHLAB_PL_BUILDINFO_H_INCLUDED
 #define PITCHLAB_PL_BUILDINFO_H_INCLUDED
 #define PL_BUILD_VERSION   \"${PL_BUILD_VERSION}\"
 #define PL_BUILD_GIT_HASH  \"${PL_BUILD_GIT_HASH}\"
 #define PL_BUILD_GIT_DIRTY ${PL_BUILD_GIT_DIRTY}
-#define PL_BUILD_TIMESTAMP \"${PL_BUILD_TIMESTAMP}\"
 #endif /* PITCHLAB_PL_BUILDINFO_H_INCLUDED */
 ")
+
+if(EXISTS "${PL_BUILDINFO_HEADER}")
+    file(READ "${PL_BUILDINFO_HEADER}" _pl_buildinfo_previous)
+else()
+    set(_pl_buildinfo_previous "")
+endif()
+if(NOT _pl_buildinfo_previous STREQUAL _pl_buildinfo_content)
+    file(WRITE "${PL_BUILDINFO_HEADER}" "${_pl_buildinfo_content}")
+endif()
 
 set(_pl_dirty_suffix "")
 if(PL_BUILD_GIT_DIRTY)

@@ -42,6 +42,7 @@ struct PL_VoicePool {
                                     * muss, bevor ihr Ausgang hoerbar wird. */
     float  glideMs;
     float  spread;
+    int    phaseLock;              /* 1: Identity Phase Locking (WP-45, exp.) */
     float  panCoef;                /* 1-Pol-Koeffizient der Pan-Glaettung */
     float  primeFadeInc;           /* Gain-Rampe des Anticlick-Fades nach Priming */
     unsigned long long orderCounter;
@@ -116,6 +117,7 @@ PL_VoicePool* pl_voice_pool_create(void)
     pool->osamp      = PL_POLY_OSAMP;
     pool->glideMs    = 80.0f;
     pool->spread     = 0.0f;
+    pool->phaseLock  = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
     pool->panCoef    = 0.0f;
     pool->orderCounter = 0;
 
@@ -192,6 +194,8 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
             sparta_pitchShift_setSmoothingTimeSec(vo->engine,
                                                   (double)pool->glideMs * 0.001);
             sparta_pitchShift_setBinAxisInterpolation(vo->engine, 1);
+            /* WP-45: gespiegelten Phase-Lock-Wunsch beim Aufbau uebernehmen. */
+            sparta_pitchShift_setPhaseLock(vo->engine, pool->phaseLock);
             sparta_pitchShift_resetFactor(vo->engine, 1.0f);
         }
 
@@ -273,6 +277,19 @@ void pl_voice_pool_set_glide_ms(PL_VoicePool* pool, float ms)
         if (pool->voices[v].engine != NULL)
             sparta_pitchShift_setSmoothingTimeSec(pool->voices[v].engine,
                                                   (double)ms * 0.001);
+    }
+}
+
+void pl_voice_pool_set_phase_lock(PL_VoicePool* pool, int enable)
+{
+    int v;
+    if (pool == NULL)
+        return;
+    pool->phaseLock = enable ? 1 : 0;
+    for (v = 0; v < PL_MAX_VOICES; v++) {
+        if (pool->voices[v].engine != NULL)
+            sparta_pitchShift_setPhaseLock(pool->voices[v].engine,
+                                           pool->phaseLock);
     }
 }
 

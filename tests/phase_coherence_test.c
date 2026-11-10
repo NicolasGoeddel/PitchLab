@@ -1457,6 +1457,411 @@ static void rp_suite(void)
     rp_summary();
 }
 
+/* ==================================================================== */
+/*  TEIL 4: dauerhaft schwankender Faktor (der vom Nutzer beschriebene   */
+/*          Snap-to-Note-Fall) - nur Messausgabe, keine Erwartungen      */
+/* ==================================================================== */
+/*
+ * Hintergrund: Im Snap-to-Note-Modus wird der Faktor aus "Zielnote geteilt
+ * durch erkannte Eingangstonhoehe" gebildet. Eine gehaltene Stimme steht nie
+ * exakt still: Wobble/Vibrato von +-30 Cent bei 5 Hz laesst den Faktor in
+ * JEDEM Analysefenster neu wandern. Das Identity Phase Locking bestimmt seine
+ * Spektralspitzen und Gebietsgrenzen pro Frame neu; bei permanentem
+ * Faktorschwanken springen diese Grenzen und erzeugen Amplitudenmodulation
+ * ("Kompressionsartefakte", "beigemischter Synthesizer").
+ *
+ * Aufbau: vokalaehnlicher C3-Saegezahn (16 Harmonische, Formanten 700/1200 Hz).
+ *   a) Wobble: Eingangstonhoehe +-30 Cent bei 5 Hz; Faktor wird kontinuierlich
+ *      als Ziel/Eingang nachgefuehrt. Zwei Ziele: F3 = 1.335 und "H3" laut
+ *      Vorgabe = 1.498 (1.498 entspricht im Cents-Raster eher G3; es zaehlt
+ *      der vorgegebene Faktor).
+ *   b) zusaetzlich langsames Abdriften um +-10 Cent ueber 2 s (instabile
+ *      Stimme).
+ *   c) Gegenprobe: identisches Signal, aber KONSTANTER Faktor (Fixed-A4-Fall).
+ *
+ * Messgroessen je Fall und Schalterstellung (AUS/AN):
+ *   AM-Tiefe     : RMS in 10-ms-Fenstern, Spannweite (dB) und Modulationsgrad.
+ *   Harm.Schaerfe: Teilton-Energie gegen Luecken (Median ueber Frames).
+ *   Schwerpunkt  : spektraler Schwerpunkt in Hz (Formant-/Synthesizer-Verdacht).
+ *   Klick-Ratio  : Maximum ueber den Lauf (2048-Sample-Fenster, Hop 1024).
+ *   Pegel        : RMS in dBFS.
+ * Es wird NICHTS geprueft; der Test bleibt gruen. Die Zahlen sind zum
+ * Bewerten gedacht.
+ */
+
+#define PL_T4_F0_C3        ( 130.81 )
+#define PL_T4_WOBBLE_CENTS ( 30.0 )
+#define PL_T4_WOBBLE_HZ    ( 5.0 )
+#define PL_T4_DRIFT_CENTS  ( 10.0 )
+#define PL_T4_DRIFT_HZ     ( 0.5 )   /* Periode 2 s */
+#define PL_T4_RATIO_F3     ( 1.335 )
+#define PL_T4_RATIO_H3     ( 1.498 )
+
+/* Momentane Stimmverstimmung in Cent (Wobble, optional langsamer Drift). */
+static double t4_cents(long i, int withDrift)
+{
+    double c = PL_T4_WOBBLE_CENTS
+             * sin(2.0 * PL_PI * PL_T4_WOBBLE_HZ * (double)i / (double)PL_SR);
+
+    if (withDrift)
+        c += PL_T4_DRIFT_CENTS
+           * sin(2.0 * PL_PI * PL_T4_DRIFT_HZ * (double)i / (double)PL_SR);
+    return c;
+}
+
+/* Vokalaehnliches C3-Signal; Grundton folgt der momentanen Verstimmung. */
+static void t4_build_vocal(float* dst, long n, int withDrift)
+{
+    double phase = 0.0, peakAbs = 0.0;
+    long i;
+    int h;
+
+    for (i = 0; i < n; i++) {
+        double f = PL_T4_F0_C3 * pow(2.0, t4_cents(i, withDrift) / 1200.0);
+        double s = 0.0;
+
+        for (h = 1; h <= 16; h++) {
+            double w = 1.0 / (double)h;
+
+            w *= rp_gauss((double)h * PL_T4_F0_C3, 700.0, 150.0)
+               + rp_gauss((double)h * PL_T4_F0_C3, 1200.0, 150.0);
+            s += w * sin((double)h * phase);
+        }
+        dst[i] = (float)s;
+        phase += 2.0 * PL_PI * f / (double)PL_SR;
+        if (phase > 2.0 * PL_PI)
+            phase -= 2.0 * PL_PI;
+        if (fabs(s) > peakAbs)
+            peakAbs = fabs(s);
+    }
+
+    if (peakAbs > 1e-12) {
+        const double sc = 0.30 / peakAbs;
+
+        for (i = 0; i < n; i++)
+            dst[i] = (float)((double)dst[i] * sc);
+    }
+}
+
+/* Blockweiser Durchlauf. trackInput=1: Faktor = ratio * 2^(-cents/1200),
+ * also Ziel/Eingangstonhoehe kontinuierlich nachgefuehrt; sonst konstant. */
+static void t4_render(void* h, float* out, long n, const float* in,
+                      double ratio, int trackInput, int withDrift)
+{
+    float inb[PL_FRAME], outb[PL_FRAME];
+    long t = 0;
+
+    while (t < n) {
+        long remain = n - t;
+        int m = (remain < PL_FRAME) ? (int)remain : PL_FRAME;
+        int i;
+        double f = ratio;
+
+        if (trackInput)
+            f *= pow(2.0, -t4_cents(t, withDrift) / 1200.0);
+        for (i = 0; i < m; i++)
+            inb[i] = in[t + i];
+        sparta_pitchShift_apply(h, (float)f, m, inb, outb);
+        for (i = 0; i < m; i++)
+            out[t + i] = outb[i];
+        t += m;
+    }
+}
+
+/* AM-Tiefe: RMS in 10-ms-Fenstern, Spannweite in dB und Modulationsgrad
+ * m = (max-min)/(max+min) der linearen Fenster-RMS-Werte. */
+static void t4_am_depth(const float* x, long n, long t0,
+                        double* spanDb, double* modDegree)
+{
+    const long w = PL_SR / 100;   /* 10 ms */
+    double lo = 1e9, hi = -1e9;
+    long t;
+
+    for (t = t0; t + w <= n; t += w) {
+        double r = rms_win(x, t, t + w);
+
+        if (r < lo) lo = r;
+        if (r > hi) hi = r;
+    }
+    if (hi < lo || hi <= 0.0) {
+        *spanDb = 0.0;
+        *modDegree = 0.0;
+        return;
+    }
+    *spanDb    = rp_db(hi) - rp_db(lo);
+    *modDegree = (hi + lo > 1e-12) ? (hi - lo) / (hi + lo) : 0.0;
+}
+
+/* Harmonische Schaerfe bei bekannter Ausgangs-Grundfrequenz f0Out
+ * (Teilton-Energie gegen Luecken, in dB; hoeher = klarer). */
+static double t4_harm_sharpness(const float* mag, int N, double f0Out)
+{
+    const double binHz = (double)PL_SR / (double)N;
+    const int    n2    = N / 2;
+    double peakSum = 0.0, gapSum = 0.0;
+    int nPeak = 0, nGap = 0;
+    int m, k;
+
+    for (m = 1; m <= 8; m++) {
+        int c  = (int)floor((double)m * f0Out / binHz + 0.5);
+        int cn = (int)floor((double)(m + 1) * f0Out / binHz + 0.5);
+
+        for (k = c - 3; k <= c + 3; k++) {
+            if (k >= 0 && k <= n2) {
+                peakSum += (double)mag[k] * (double)mag[k];
+                nPeak++;
+            }
+        }
+        if (m < 8) {
+            for (k = c + 4; k <= cn - 4; k++) {
+                if (k >= 0 && k <= n2) {
+                    gapSum += (double)mag[k] * (double)mag[k];
+                    nGap++;
+                }
+            }
+        }
+    }
+    if (nPeak == 0 || nGap == 0)
+        return 0.0;
+    {
+        const double p = peakSum / (double)nPeak;
+        const double g = gapSum / (double)nGap;
+
+        if (g <= 1e-30 || p <= 0.0)
+            return 0.0;
+        return 10.0 * log10(p / g);
+    }
+}
+
+/* Klick-Ratio als Maximum ueber den Lauf (2048-Sample-Fenster, Hop 1024). */
+static double t4_click_max(const float* x, long n, long t0)
+{
+    const long w = 2048, hop = 1024;
+    double worst = 0.0;
+    long t;
+
+    for (t = t0; t + w <= n; t += hop) {
+        double r = click_ratio(x, t, t + w);
+
+        if (r > worst)
+            worst = r;
+    }
+    return worst;
+}
+
+typedef struct {
+    const char* label;
+    double levelDb[2];
+    double amSpanDb[2], amMod[2];
+    double sharpDb[2];
+    double centroid[2];
+    double clickMax[2];
+} PL_T4Sum;
+
+static PL_T4Sum g_t4_sum[8];
+static int     g_t4_nsum = 0;
+
+/* Ein Fall: AUS (Index 0) gegen AN (Index 1); nur Ausgabe. */
+static void t4_measure(const char* label, double ratio,
+                       int trackInput, int withDrift)
+{
+    const long n  = 3L * PL_SR;
+    const long t0 = PL_SR / 2;   /* 0.5 s: Latenz/Glaettung eingeschwungen */
+    PL_T4Sum* sum = &g_t4_sum[g_t4_nsum];
+    PL_RPSpec spec;
+    float* in = NULL;
+    float* out[2] = { NULL, NULL };
+    int haveSpec = 0;
+    int on;
+
+    memset(sum, 0, sizeof(*sum));
+    sum->label = label;
+
+    in     = (float*)malloc((size_t)n * sizeof(float));
+    out[0] = (float*)malloc((size_t)n * sizeof(float));
+    out[1] = (float*)malloc((size_t)n * sizeof(float));
+    if (in == NULL || out[0] == NULL || out[1] == NULL) {
+        printf("  Fehler: Puffer-Allokation fehlgeschlagen\n");
+        g_fail++;
+        free(in);
+        free(out[0]);
+        free(out[1]);
+        return;
+    }
+
+    t4_build_vocal(in, n, withDrift);
+    haveSpec = rp_spec_init(&spec, PL_FFT);
+
+    for (on = 0; on < 2; on++) {
+        void* h = make_engine_pc(on);
+        const double f0 = ratio * (trackInput
+                                   ? pow(2.0, -t4_cents(0, withDrift) / 1200.0)
+                                   : 1.0);
+
+        if (h == NULL) {
+            printf("  Fehler: Engine-Allokation fehlgeschlagen\n");
+            g_fail++;
+            if (haveSpec) rp_spec_free(&spec);
+            free(in);
+            free(out[0]);
+            free(out[1]);
+            return;
+        }
+        sparta_pitchShift_resetFactor(h, (float)f0);
+        t4_render(h, out[on], n, in, ratio, trackInput, withDrift);
+        sparta_pitchShift_destroy(&h);
+    }
+
+    for (on = 0; on < 2; on++) {
+        const float* y = out[on];
+        double* vSharp = NULL;
+        double* vCent  = NULL;
+        int nf = 0, cap;
+
+        sum->levelDb[on]  = rp_db(rms_win(y, t0, n));
+        t4_am_depth(y, n, t0, &sum->amSpanDb[on], &sum->amMod[on]);
+        sum->clickMax[on] = t4_click_max(y, n, t0);
+
+        if (haveSpec) {
+            cap = (int)((n - t0) / (long)PL_HOP) + 1;
+            if (cap < 1)
+                cap = 1;
+            vSharp = (double*)malloc((size_t)cap * sizeof(double));
+            vCent  = (double*)malloc((size_t)cap * sizeof(double));
+            if (vSharp != NULL && vCent != NULL) {
+                double high;
+                long t;
+
+                for (t = t0; t + PL_FFT <= n; t += PL_HOP) {
+                    rp_spec_mag(&spec, y + t);
+                    vSharp[nf] = t4_harm_sharpness(spec.mag, PL_FFT,
+                                                   PL_T4_F0_C3 * ratio);
+                    rp_s6_frame(spec.mag, PL_FFT, &vCent[nf], &high);
+                    nf++;
+                }
+            }
+            if (nf > 0) {
+                sum->sharpDb[on]  = rp_median(vSharp, nf);
+                sum->centroid[on] = rp_median(vCent, nf);
+            }
+            free(vSharp);
+            free(vCent);
+        }
+    }
+    if (haveSpec)
+        rp_spec_free(&spec);
+
+    printf("\n[T4] %s\n", label);
+    printf("    Faktor %.3f %s | Eingang %s\n",
+           ratio,
+           trackInput ? "(Ziel/Eingang nachgefuehrt)" : "(konstant)",
+           withDrift ? "mit Drift +-10 Cent/2 s" : "ohne Drift");
+    printf("    %-30s %10s %10s %10s\n", "Messgroesse", "AUS", "AN", "AN-AUS");
+    printf("    %-30s %10.2f %10.2f %+10.2f\n", "Pegel RMS (dBFS)",
+           sum->levelDb[0], sum->levelDb[1],
+           sum->levelDb[1] - sum->levelDb[0]);
+    printf("    %-30s %10.2f %10.2f %+10.2f\n", "AM Spannweite (dB)",
+           sum->amSpanDb[0], sum->amSpanDb[1],
+           sum->amSpanDb[1] - sum->amSpanDb[0]);
+    printf("    %-30s %10.3f %10.3f %+10.3f\n", "AM Modulationsgrad",
+           sum->amMod[0], sum->amMod[1],
+           sum->amMod[1] - sum->amMod[0]);
+    printf("    %-30s %10.2f %10.2f %+10.2f\n", "Harm. Schaerfe (dB)",
+           sum->sharpDb[0], sum->sharpDb[1],
+           sum->sharpDb[1] - sum->sharpDb[0]);
+    printf("    %-30s %10.1f %10.1f %+10.1f\n", "Schwerpunkt (Hz)",
+           sum->centroid[0], sum->centroid[1],
+           sum->centroid[1] - sum->centroid[0]);
+    printf("    %-30s %10.4f %10.4f %+10.4f\n", "Klick-Ratio (max)",
+           sum->clickMax[0], sum->clickMax[1],
+           sum->clickMax[1] - sum->clickMax[0]);
+
+    g_t4_nsum++;
+    free(in);
+    free(out[0]);
+    free(out[1]);
+}
+
+static void t4_summary(void)
+{
+    int i;
+
+    printf("\n--- Teil 4, Zusammenfassung (Differenz = AN minus AUS) ---\n");
+
+    printf("\n  AM-Tiefe, RMS-Spannweite in 10-ms-Fenstern (dB)\n");
+    printf("  %-48s %9s %9s %9s\n", "Fall", "AUS", "AN", "Diff");
+    for (i = 0; i < g_t4_nsum; i++)
+        printf("  %-48s %9.2f %9.2f %+9.2f\n", g_t4_sum[i].label,
+               g_t4_sum[i].amSpanDb[0], g_t4_sum[i].amSpanDb[1],
+               g_t4_sum[i].amSpanDb[1] - g_t4_sum[i].amSpanDb[0]);
+
+    printf("\n  AM-Tiefe, Modulationsgrad (0 = konstant, 1 = voll ausgesteuert)\n");
+    printf("  %-48s %9s %9s %9s\n", "Fall", "AUS", "AN", "Diff");
+    for (i = 0; i < g_t4_nsum; i++)
+        printf("  %-48s %9.3f %9.3f %+9.3f\n", g_t4_sum[i].label,
+               g_t4_sum[i].amMod[0], g_t4_sum[i].amMod[1],
+               g_t4_sum[i].amMod[1] - g_t4_sum[i].amMod[0]);
+
+    printf("\n  Harmonische Schaerfe (dB, Median)\n");
+    printf("  %-48s %9s %9s %9s\n", "Fall", "AUS", "AN", "Diff");
+    for (i = 0; i < g_t4_nsum; i++)
+        printf("  %-48s %9.2f %9.2f %+9.2f\n", g_t4_sum[i].label,
+               g_t4_sum[i].sharpDb[0], g_t4_sum[i].sharpDb[1],
+               g_t4_sum[i].sharpDb[1] - g_t4_sum[i].sharpDb[0]);
+
+    printf("\n  Spektraler Schwerpunkt (Hz)\n");
+    printf("  %-48s %9s %9s %9s\n", "Fall", "AUS", "AN", "Diff");
+    for (i = 0; i < g_t4_nsum; i++)
+        printf("  %-48s %9.1f %9.1f %+9.1f\n", g_t4_sum[i].label,
+               g_t4_sum[i].centroid[0], g_t4_sum[i].centroid[1],
+               g_t4_sum[i].centroid[1] - g_t4_sum[i].centroid[0]);
+
+    printf("\n  Klick-Ratio (Maximum ueber den Lauf)\n");
+    printf("  %-48s %9s %9s %9s\n", "Fall", "AUS", "AN", "Diff");
+    for (i = 0; i < g_t4_nsum; i++)
+        printf("  %-48s %9.4f %9.4f %+9.4f\n", g_t4_sum[i].label,
+               g_t4_sum[i].clickMax[0], g_t4_sum[i].clickMax[1],
+               g_t4_sum[i].clickMax[1] - g_t4_sum[i].clickMax[0]);
+
+    printf("\n  Pegel (dBFS)\n");
+    printf("  %-48s %9s %9s %9s\n", "Fall", "AUS", "AN", "Diff");
+    for (i = 0; i < g_t4_nsum; i++)
+        printf("  %-48s %9.2f %9.2f %+9.2f\n", g_t4_sum[i].label,
+               g_t4_sum[i].levelDb[0], g_t4_sum[i].levelDb[1],
+               g_t4_sum[i].levelDb[1] - g_t4_sum[i].levelDb[0]);
+    printf("\n");
+}
+
+/* Fuehrt Teil 4 aus. */
+static void t4_suite(void)
+{
+    printf("\n==============================================================\n");
+    printf("TEIL 4 (Messung): dauerhaft schwankender Faktor (Snap-to-Note)\n");
+    printf("C3 %.2f Hz, Wobble +-%.0f Cent bei %.0f Hz, AUS gegen AN.\n",
+           PL_T4_F0_C3, PL_T4_WOBBLE_CENTS, PL_T4_WOBBLE_HZ);
+    printf("Reine Ausgabe, keine Erwartungen - der Test bleibt gruen.\n");
+    printf("==============================================================\n");
+
+    g_t4_nsum = 0;
+
+    /* a) Wobble, Faktor folgt der Eingangstonhoehe. */
+    t4_measure("T4a-1 Ziel F3 (1.335), Wobble", PL_T4_RATIO_F3, 1, 0);
+    t4_measure("T4a-2 Ziel H3 lt. Vorgabe (1.498), Wobble",
+               PL_T4_RATIO_H3, 1, 0);
+
+    /* b) zusaetzlich langsames Abdriften (instabile Stimme). */
+    t4_measure("T4b-1 Ziel F3, Wobble + Drift", PL_T4_RATIO_F3, 1, 1);
+    t4_measure("T4b-2 Ziel H3 lt. Vorgabe, Wobble + Drift",
+               PL_T4_RATIO_H3, 1, 1);
+
+    /* c) Gegenprobe: identisches Signal, konstanter Faktor (Fixed-A4-Fall). */
+    t4_measure("T4c-1 Ziel F3, konstanter Faktor", PL_T4_RATIO_F3, 0, 0);
+    t4_measure("T4c-2 Ziel H3 lt. Vorgabe, konstanter Faktor",
+               PL_T4_RATIO_H3, 0, 0);
+
+    t4_summary();
+}
+
 int main(void)
 {
     printf("PitchLab WP-45 Schritt 1 - Phasenkohaerenz-Messtest\n");
@@ -1480,6 +1885,9 @@ int main(void)
 
     /* Teil 3: realistische Signale, AUS gegen AN. Nur Ausgabe. */
     rp_suite();
+
+    /* Teil 4: dauerhaft schwankender Faktor (Snap-to-Note). Nur Ausgabe. */
+    t4_suite();
 
     printf("\nSUMMARY: %d Fehlschlag/Fehlschlaege (Messwerte siehe oben)\n", g_fail);
     return g_fail ? 1 : 0;

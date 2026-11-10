@@ -61,6 +61,12 @@ private:
 
     juce::ToggleButton midiToggle;
 
+    /* WP-45 (experimentell): A/B-Schalter fuer Identity Phase Locking.
+       Absichtlich KEIN Parameter-Attachment: kein Preset-/State-Einfluss,
+       keine Automatisierung, keine Parameter-ID. Wird nach der Entscheidung
+       wieder entfernt. */
+    juce::ToggleButton phaseLockToggle;
+
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ComboAttachment  = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;

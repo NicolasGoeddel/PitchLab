@@ -125,6 +125,21 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     configureHorizontalSlider(spreadSlider, 70);
     addAndMakeVisible(spreadSlider);
 
+    /* WP-45 (experimentell): A/B-Schalter fuer das Identity Phase Locking.
+       Bewusst OHNE Parameter-Attachment: kein Preset-/State-Einfluss, keine
+       Automatisierung, kein Eintrag im Deskriptor. Der Ist-Zustand kommt aus
+       der Instanz (Standard AN), damit UI und Synthese nie auseinanderlaufen. */
+    phaseLockToggle.setButtonText("Phase-Lock (exp.)");
+    phaseLockToggle.setTooltip(
+        "Experimentell: Identity Phase Locking der Synthese. "
+        "Nicht in Presets gespeichert.");
+    phaseLockToggle.setToggleState(processorRef.getPhaseLock(),
+                                   juce::dontSendNotification);
+    phaseLockToggle.onClick = [this] {
+        processorRef.setPhaseLock(phaseLockToggle.getToggleState());
+    };
+    addAndMakeVisible(phaseLockToggle);
+
     /* ---- MIDI ---- */
     midiToggleLabel.setText("MIDI Out", juce::dontSendNotification);
     addAndMakeVisible(midiToggleLabel);
@@ -246,13 +261,18 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     pitchThresholdAttachment  = std::make_unique<SliderAttachment>(processorRef.parameters, "pitchThreshold", pitchThresholdSlider);
 
     /* WP-45: Build-Info einmalig zusammensetzen (Message-Thread, keine
-       Allokation im Audio-Pfad). Format: vX.Y.Z · <hash> · <ISO-Zeit> [· dirty] */
+       Allokation im Audio-Pfad). Format: vX.Y.Z · <hash> · <Bauzeit> [· dirty]
+
+       Bauzeit kommt bewusst aus __DATE__/__TIME__ (Compile-Zeit dieser Datei)
+       und nicht aus einem CMake-generierten Header: ein Header mit Zeitstempel
+       aendert sich bei jeder Konfiguration und erzwingt dann einen kompletten
+       Neuaufbau (auch bei `make install` nach `make`). */
     {
         const juce::String dot = juce::String::fromUTF8(" \xc2\xb7 ");
         juce::String info;
         info << "v" << PL_BUILD_VERSION << dot
              << PL_BUILD_GIT_HASH << dot
-             << PL_BUILD_TIMESTAMP;
+             << __DATE__ << " " << __TIME__;
         if (PL_BUILD_GIT_DIRTY)
             info << dot << "dirty";
         buildInfoText = info;
@@ -431,6 +451,11 @@ void PluginEditor::resized()
     comboRow(voiceMixLabel, voiceMixBox, 170);
     sliderRow(dryWetLabel, dryWetSlider);
     sliderRow(spreadLabel, spreadSlider);
+    {
+        auto row = area.removeFromTop(26);
+        phaseLockToggle.setBounds(row.removeFromLeft(200));
+        area.removeFromTop(gap);
+    }
 
     /* MIDI */
     sectionHeader(midiSection);

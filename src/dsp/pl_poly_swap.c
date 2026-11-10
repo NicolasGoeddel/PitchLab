@@ -14,6 +14,7 @@
 
 #include "pl_poly_swap.h"
 #include "pl_latency.h"
+#include "sparta_pitch_shift.h"   /* WP-45: Phase-Lock-Default */
 
 #include <stdlib.h>
 #include <string.h>
@@ -61,6 +62,7 @@ struct PL_PolySwap {
     _Atomic float  a4;
     _Atomic int    fixedReferenceNote;
     _Atomic float  glideMs;
+    _Atomic int    phaseLock;   /* 1: Identity Phase Locking (WP-45, exp.) */
     _Atomic float  pitchOffsetSemis;
     _Atomic float  detF0;   /* vom Audio-Thread geschrieben, beim Build gelesen */
     _Atomic int    detVoiced;
@@ -162,6 +164,8 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     pl_poly_engine_set_a4(e, PL_POLY_LOAD_RLX(&s->a4));
     pl_poly_engine_set_fixed_reference_note(e, PL_POLY_LOAD_RLX(&s->fixedReferenceNote));
     pl_poly_engine_set_glide_ms(e, PL_POLY_LOAD_RLX(&s->glideMs));
+    /* WP-45: frisch gebaute Engine erbt den Phase-Lock-Zustand. */
+    pl_poly_engine_set_phase_lock(e, PL_POLY_LOAD_RLX(&s->phaseLock));
     pl_poly_engine_set_pitch_offset_semitones(e, PL_POLY_LOAD_RLX(&s->pitchOffsetSemis));
     pl_poly_engine_set_detected_f0(e, PL_POLY_LOAD_RLX(&s->detF0),
                                    PL_POLY_LOAD_RLX(&s->detVoiced));
@@ -346,6 +350,7 @@ PL_PolySwap* pl_poly_swap_create(void)
     PL_POLY_STORE_RLX(&s->a4, 440.0f);
     PL_POLY_STORE_RLX(&s->fixedReferenceNote, 69);
     PL_POLY_STORE_RLX(&s->glideMs, 80.0f);
+    PL_POLY_STORE_RLX(&s->phaseLock, SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT);
     PL_POLY_STORE_RLX(&s->pitchOffsetSemis, 0.0f);
     PL_POLY_STORE_RLX(&s->detF0, 0.0f);
     PL_POLY_STORE_RLX(&s->detVoiced, 0);
@@ -624,6 +629,15 @@ void pl_poly_swap_set_glide_ms(PL_PolySwap* s, float ms)
     PL_POLY_STORE_RLX(&s->glideMs, ms);
     { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
       if (a != NULL) pl_poly_engine_set_glide_ms(a, ms); }
+}
+
+void pl_poly_swap_set_phase_lock(PL_PolySwap* s, int enable)
+{
+    if (s == NULL) return;
+    enable = enable ? 1 : 0;
+    PL_POLY_STORE_RLX(&s->phaseLock, enable);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_set_phase_lock(a, enable); }
 }
 
 void pl_poly_swap_set_pitch_offset_semitones(PL_PolySwap* s, float semitones)

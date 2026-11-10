@@ -71,12 +71,18 @@ extern "C" {
 #define SPARTA_PITCH_SHIFT_PEAK_REL_FLOOR ( 0.05f )
 
 /**
- * Default-Zustand der Identity-Phase-Locking-Fuehrung (WP-45): AUS (0).
+ * Default-Zustand der Identity-Phase-Locking-Fuehrung (WP-45): AN (1).
  *
- * AUS haelt das Rechenverhalten bit-identisch zum bisherigen Pfad; erst ein
- * expliziter sparta_pitchShift_setPhaseLock(h, 1) aktiviert die Kopplung.
+ * AN ist der Produktivzustand: beim Umstimmen bleibt der Pegel stehen, statt
+ * phasenabhaengig einzubrechen (gemessen: -15 dB auf -3.4 dB je Einzelsprung;
+ * Pegelverlust ueber 20 s Vibrato von -2.24 dB auf +0.02 dB).
+ *
+ * AUS (sparta_pitchShift_setPhaseLock(h, 0)) haelt das Rechenverhalten
+ * bit-identisch zum bisherigen Pfad. Diesen Schalter benutzt der A/B-Null-Test
+ * (tests/ab_null_test.c), damit der Bit-Vergleich gegen die unveraenderte
+ * SPARTA-Vendorkopie seine Aufgabe als Netz fuer FFT/Bin-Mapping/COLA behaelt.
  */
-#define SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT ( 0 )
+#define SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT ( 1 )
 
 /**
  * Creates an instance of the pitch shifter

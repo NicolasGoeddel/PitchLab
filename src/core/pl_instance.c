@@ -20,6 +20,7 @@
 #include "pl_factor_resolver.h"
 #include "pl_factor_chain.h"
 #include "pl_bend.h"
+#include "sparta_pitch_shift.h"   /* WP-45: Phase-Lock-Default */
 
 #include <stdatomic.h>
 #include <stdint.h>
@@ -51,6 +52,7 @@ typedef enum {
     PL_RQ_CHANNELS,       /* a = Kanalzahl 1..PL_INSTANCE_MAX_CHANNELS        */
     PL_RQ_MAX_VOICES,     /* a = Stimmenzahl 1..PL_MAX_VOICES                 */
     PL_RQ_MODE,           /* a = PL_PitchSource                               */
+    PL_RQ_PHASE_LOCK,     /* a = 0/1: Identity Phase Locking (WP-45, exp.)    */
     PL_RQ_COUNT
 } PL_RequestCat;
 
@@ -477,6 +479,19 @@ static void apply_all_parameters(PL_Instance* s, int mode)
 /*        Anforderungen anwenden (NUR Control-Thread, WP-33)          */
 /* ------------------------------------------------------------------ */
 
+/* WP-45: Phase-Lock-Schalter auf BEIDE Synthespfade anwenden.
+ * Reines Flag (keine Allokation, kein Umbau); Codec und Poly-Swap halten je
+ * einen Spiegel, den spaeter gebaute Engines erben. Nur Control-Thread. */
+static void apply_phase_lock(PL_Instance* s, int enable)
+{
+    const int on = enable ? 1 : 0;
+
+    if (s->hPS != NULL)
+        pitch_shifter_setPhaseLock(s->hPS, on);
+    if (s->polySwap != NULL)
+        pl_poly_swap_set_phase_lock(s->polySwap, on);
+}
+
 /* Wendet je Kategorie HOECHSTENS einen Wunsch an - und zwar den zuletzt
  * gesetzten ("letzter gewinnt"). Aufrufer: pl_instance_service(), prepare()
  * und resync(); alle laufen auf dem Control-Thread. Hier wird gebaut/umgebaut;
@@ -576,6 +591,23 @@ static int apply_requests(PL_Instance* s)
         }
     }
 
+    /* 5. PHASE_LOCK (WP-45, experimentell): kein Umbau, nur ein Flag auf
+     *    Codec UND Poly-Swap, damit der Schalter in allen Modi wirkt. */
+    {
+        PL_RequestSlot* r = &s->req[PL_RQ_PHASE_LOCK];
+        const unsigned seq =
+            atomic_load_explicit(&r->wishSeq, memory_order_acquire);
+        if (seq != atomic_load_explicit(&r->appliedSeq, memory_order_relaxed)) {
+            const int on =
+                atomic_load_explicit(&r->a, memory_order_relaxed) ? 1 : 0;
+            apply_phase_lock(s, on);
+            atomic_store_explicit(&r->activeA, on, memory_order_relaxed);
+            atomic_store_explicit(&r->appliedSeq, seq, memory_order_relaxed);
+            atomic_fetch_add_explicit(&r->applies, 1u, memory_order_relaxed);
+            applied++;
+        }
+    }
+
     return applied;
 }
 
@@ -664,6 +696,12 @@ PL_Instance* pl_instance_create(void)
         atomic_init(&s->req[i].applies, 0u);
     }
     atomic_init(&s->req[PL_RQ_MODE].activeA, PL_SRC_FREE);
+    /* WP-45: Phase-Lock-Schalter startet auf dem Engine-Default (AN) und ist
+     * damit sofort "aktiv" (kein Scheinwunsch beim Aufbau). */
+    atomic_init(&s->req[PL_RQ_PHASE_LOCK].a,
+                SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT);
+    atomic_init(&s->req[PL_RQ_PHASE_LOCK].activeA,
+                SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT);
     atomic_init(&s->serviceRuns, 0u);
 
     for (i = 0; i < (int)PL_EVENT_COUNT; ++i)
@@ -852,6 +890,10 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
         apply_all_parameters(s, PL_MODE_RESYNC);
         /* Wuensche (maxVoices/Modus) auf die vorbereitete Poly-Engine anwenden. */
         apply_requests(s);
+        /* WP-45: Schalter auf die FRISCH gebauten Engines anwenden (Codec und
+         * Poly), auch wenn der Wunsch unveraendert (Default AN) ist. */
+        apply_phase_lock(s, atomic_load_explicit(&s->req[PL_RQ_PHASE_LOCK].a,
+                                                 memory_order_relaxed));
         pitch_shifter_refreshParams(s->hPS);
 
         /* Snap der Poly-Mischung: dryWet-Ziel und Gate sofort uebernehmen,
@@ -924,6 +966,10 @@ void pl_instance_resync(PL_Instance* s, const PL_ParamBlock* values)
     /* WP-33: alle Wuensche sofort anwenden (Control-Thread), damit ein
      * geladener Zustand nicht auf einen Timer-Service warten muss. */
     apply_requests(s);
+    /* WP-45: Phase-Lock-Zustand bleibt ausserhalb des States; nach einem
+     * Resync trotzdem auf die Engines durchziehen. */
+    apply_phase_lock(s, atomic_load_explicit(&s->req[PL_RQ_PHASE_LOCK].a,
+                                             memory_order_relaxed));
     pitch_shifter_refreshParams(s->hPS);
 }
 
@@ -999,6 +1045,23 @@ void pl_instance_request_mode(PL_Instance* s, int source)
         return;
     req_set(s, PL_RQ_MODE,
             pl_clamp(source, PL_SRC_FREE, PL_SRC_MIDI_POLY), 0);
+}
+
+/* WP-45 (experimentell): nur ein atomarer Wunsch; Anwendung in service().
+ * Gilt fuer Codec und Poly-Swap (alle Modi). */
+void pl_instance_set_phase_lock(PL_Instance* s, int enable)
+{
+    if (s == NULL)
+        return;
+    req_set(s, PL_RQ_PHASE_LOCK, enable ? 1 : 0, 0);
+}
+
+int pl_instance_get_phase_lock(const PL_Instance* s)
+{
+    if (s == NULL)
+        return 0;
+    return atomic_load_explicit(&s->req[PL_RQ_PHASE_LOCK].a,
+                                memory_order_relaxed) ? 1 : 0;
 }
 
 void pl_instance_request_panic(PL_Instance* s)

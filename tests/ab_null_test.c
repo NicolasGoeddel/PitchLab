@@ -90,9 +90,16 @@ static void run_case(float factor, long nSamples, double* maxDiff, long* diffCou
         return;
     }
 
-    /* Identische Konfiguration fuer beide Engines. */
+    /* Identische Konfiguration fuer beide Engines.
+     *
+     * WP-45: Das Identity Phase Locking ist im Produktivpfad standardmaessig
+     * AN. Die Referenz-Engine (unveraenderte SPARTA-Vendorkopie) kennt das
+     * Verfahren nicht. Fuer diesen Bit-Vergleich wird es deshalb ausdruecklich
+     * abgeschaltet: verglichen werden soll FFT/Bin-Mapping/COLA, nicht die
+     * neue Synthese. */
     sparta_pitchShift_setSmoothingTimeSec(hA, SPARTA_PITCH_SHIFT_DEFAULT_TAU_SEC);
     sparta_pitchShift_setBinAxisInterpolation(hA, 1);
+    sparta_pitchShift_setPhaseLock(hA, 0);
     sparta_pitchShift_resetFactor(hA, factor);
 
     ref_sparta_pitchShift_setSmoothingTimeSec(hB, SPARTA_PITCH_SHIFT_DEFAULT_TAU_SEC);
