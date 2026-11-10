@@ -27,6 +27,29 @@ Kern-DSP ist reines C11 ohne Host-Abhängigkeit.
   muss sie am Code bzw. am Arbeitsbaum prüfen und den Nutzer fragen, bevor er etwas
   zurückdreht.
 
+## Kommunikation
+- Antwort-Ebene zuerst: erst die Wirkung (was ändert sich beim Hören, Bedienen,
+  Messen), dann der Mechanismus. Datei-, Funktions- und Feldnamen sind Beleg,
+  nicht Erklärung.
+- Der Nutzer liest den Code nicht. Symbolnamen, Struct-Felder, Zeilennummern und
+  Aufzählungen von Funktionsinterna ersetzen keine Erklärung; sie dürfen einen
+  Satz stützen, nicht dessen Stelle einnehmen.
+- Fachbegriffe bei erster Verwendung in einem Halbsatz erklären oder durch eine
+  Alltagsanalogie ersetzen. Anglizismen nur mit kurzer Erläuterung (Beispiele:
+  seqlock, in-place, deterministic, Golden/Referenzdatei).
+- Länge: auf eine Frage zuerst höchstens fünf Sätze Kernantwort, danach
+  höchstens fünf Stichpunkte; Details nur auf Nachfrage. Keine Antwort, die
+  länger als die Frage ist, ohne Grund (Sicherheitsrisiko, Abweichung,
+  Entscheidung).
+- Jede inhaltliche Antwort endet mit einem Absatz „Was heißt das für dich?“ —
+  ein bis drei Zeilen mit der praktischen Konsequenz.
+- Empfehlungen statt Vollanalyse: Empfehlung, ein bis zwei Alternativen, Aufwand
+  (S/M/L), Risiko. Keine vollständige Inventur, wenn nur eine Entscheidung
+  gebraucht wird.
+- Bei Rückfragen: in einfacher Sprache fragen, nicht mit Code-Dump.
+- Die Regeln gelten auch für Sub-Tasks gegenüber dem Nutzer und für die
+  Zusammenfassung, die der Orchestrator weiterreicht.
+
 ## Build
 Voraussetzung: CMake >= 3.22, C/C++17-Compiler, JUCE-Quellen. JUCE liegt als
 git-Submodul unter `third_party/JUCE` (gepinnt auf 8.0.12) und wird mit

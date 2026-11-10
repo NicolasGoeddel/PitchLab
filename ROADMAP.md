@@ -388,13 +388,26 @@ flowchart LR
 **Gate:** Validierungsfälle als Table-Test; ungültige Graphen werden abgelehnt; gültige Graphen erzeugen dieselben Pfade wie die vier Altmodi.
 **Status:** ✅️ — [`src/core/pl_router.{h,c}`](src/core/pl_router.h) mit `PL_Node`/`PL_Edge`/`PL_RouteMask` (Kanten-Bits 0..12, Knoten-Bits 16..26, Gate-Flag Bit 63), `pl_router_validate`, `pl_router_plan`, `pl_router_legacy_mask`; Fehlerobjekt aus Code **und** Kante, kein Log. Validierung: azyklisch, genau eine Faktorquelle, Gate nur aus Noten, `input2` nur Steuersignal, Kante setzt beide Knoten voraus, Pfad zum Ausgang. Der Kern [`src/core/pl_instance.c`](src/core/pl_instance.c) leitet pro Block `pl_router_legacy_mask(pitchSource)` → `validate` → `plan` ab (Fallback FREE) und bezieht Engine-/Dry-/Gate-Entscheidungen aus dem Plan; Getter `pl_instance_route_mask/plan`. Neuer Test [`tests/router_test.c`](tests/router_test.c) (ctest `router`, R1–R4). Bit-identisch: R3-Hashes `74deebd5`/`be326b5f`/`551b8165`/`6e726bef` (FREE/Szene mit Dry-Anteil/REFERENCE/MIDI_MONO/MIDI_POLY), alle Referenzdateien unverändert. Keine UI, kein Graph-Editor, keine Umverdrahtung der Stages (WP-50/52).
 
+#### WP-46 — Vereinheitlichung: Mono über die Poly-Engine ⬜
+`Bezug:` F3, F8, AGENTS Realtime-Regeln · `Abhängig:` WP-42, WP-43 · `Risiko:` hoch · `Live:` hoch
+Vorgezogen: WP-46 steht in der Lesereihenfolge absichtlich **vor** WP-44 und ist dessen Voraussetzung; die Nummerierung folgt hier nicht der Bearbeitungsreihenfolge.
+**Ziel:** FREE, REFERENCE (Input 2) und MIDI_MONO laufen über die Poly-Engine mit `maxVoices = 1`; ein Pfad statt zweier.
+- FREE hält **fest die Referenznote A4** (Entscheidung des Nutzers): der Faktor kommt allein aus `pitchSemitones`, deterministisch und ohne Abhängigkeit von der Tonhöhenerkennung. Das ist ausdrücklich so gewollt und kein Provisorium.
+- Der Mono-Codec verschwindet aus dem Produktivpfad, bleibt aber als Baustein für die Offline-Referenztests (`ab_null`, `offline_render`) erhalten.
+- Die zwei getrennten Dry/Wet-Mischer werden zu **einem** gemeinsamen Mischer zusammengelegt, damit beim Moduswechsel auch der Dry-Anteil nahtlos bleibt (Entscheidung des Nutzers). Die technische Ausgestaltung ist Teil der Umsetzung.
+- Ein Wechsel der Stimmenzahl oberhalb der neuen Grenze darf hart abschneiden; **keine** Ausblendung nötig (Entscheidung des Nutzers, Begründung: „maxVoices wird ohnehin auf Maximum gestellt und dort belassen“).
+- Klangänderung in FREE ist erlaubt und erwartbar (Allpass-Dekorrelation, Panning, Per-Voice-Glättung, Warmup); Referenzdateien werden bewusst neu erzeugt. Vor dem Commit wird der Nutzer informiert, welche Referenzdateien sich ändern und wie groß das Delta ist (AGENTS-Regel).
+**Gate:** `make test` grün; FREE- und MIDI_MONO-Klang gegen bisherige Aufnahmen geprüft und die Abweichung begründet; Latenz unverändert `128 + FFT` in allen Modi; Latenzmatrix bleibt gültig; eine Messung der Leerlauf- und Lastwerte mit genau einer Stimme liegt vor (bisher gibt es nur 4- und 8-Stimmen-Werte).
+
 #### WP-44 — Transition-Schnittstelle
-`Bezug:` Story „weiches Überblenden“; F15 · `Abhängig:` WP-42 · `Risiko:` mittel · `Live:` hoch
+`Bezug:` Story „weiches Überblenden“; F15 · `Abhängig:` WP-42, WP-46 · `Risiko:` mittel · `Live:` hoch
 **Ziel:** Zwei Konfigurationen oder Modi lassen sich ohne Klick überblenden, ohne die Latenz zu ändern.
 - `pl_transition` mit `begin`, `mix`, `active`, `finish`; equal-power, deterministisch.
 - Nur Blends zulassen, deren Engines dieselbe Latenz melden; sonst Reconfig-Request mit anschließendem Blend.
 - Blend-Zeit als Deskriptor-Parameter, Default neutral, Doku in [PARAMETERS.md](docs/PARAMETERS.md).
 - Kein Alloc/Lock im Blend; Puffer in `prepare`.
+- **Geltungsbereich (voraussichtlich nur noch Modus-/Stimmenzahl-Wechsel, abschließend zu klären nach WP-46):** Die Bewertung von WP-44 erfolgt **nach** WP-46 und kann ganz entfallen, wenn die Vereinheitlichung den Motortausch beseitigt.
+- **Nutzerentscheidung (im offenen Widerspruch zum Ziel oben):** FFT-Größe und Oversampling dürfen beim Umstellen knacksen; **kein** Smoothing, **keine** Überblendung für diese Wertänderungen — beide Parameter werden einmal passend eingestellt. Der Zieltext „ohne Klick überblenden“ bleibt bestehen, ist für FFT/Oversampling aber ausdrücklich eingeschränkt.
 **Gate:** Klick-Test unter definierter, begründeter Schwelle; Latenz während des Blends konstant; Zustand nach Abbruch definiert.
 
 #### WP-45 — Phase Locking gegen Drift des Phasenakkumulators
@@ -572,7 +585,7 @@ bit-identisch, Abweichung ~1e-5 RMS, unhörbar — Begründung in
 
 1. **DSP-Profil zuerst:** Ziel ist zu klären, wo die Rechenzeit hingeht — FFT-Butterflies, Bin-Mapping/Phasenakkumulation, Stimmen-Summe, Mischer. Gemessen wird mit den vorhandenen Pfaden (Mono-Codec vs. Poly-Engine, 1 Stimme vs. 8, FFT 1024…8192, Oversampling 4/8); Blockzeiten und Speicher werden je Konfiguration berichtet. Begründung: Das ist die Grundlage für alle folgenden Punkte — ohne diese Zahlen wird nicht optimiert. Wann/Wo: vor Punkt 2–4.
 2. **Stille Stimmen überspringen (Prime-on-Activate):** Ziel ist zu prüfen und zu messen, ob eine Engine ohne klingende Stimme die FFT trotzdem rechnet; wenn ja, Verarbeitung überspringen und beim Wiedereinsetzen sauber primen (kein Klick, kein Phasensprung), „still" sauber definieren (Release-Tail beachten). Begründung: spart CPU im Leerlauf ohne Klangänderung. Wann/Wo: nach Punkt 1; Bezug WP-42 (Engine-Schnittstelle), Priming-Mechanik aus WP-28 wiederverwenden.
-3. **Mono-Pfad entfernen (Vereinheitlichung):** Ziel ist, FREE, Input 2 und MIDI_MONO über die Poly-Engine mit `maxVoices = 1` zu führen und den Codec aus dem Produktivpfad zu nehmen (als Baustein für die Offline-Referenztests bleibt er); damit wird die Input-2-Stimme zum Normalfall. Begründung: ein Pfad statt zweier. Hinweis: der Klang kann sich in FREE ändern (Glide/Spread/Per-Voice-Glättung) — Referenzdateien dann bewusst neu erzeugen. Wann/Wo: nach Punkt 1, setzt WP-42/WP-43 voraus.
+3. **Mono-Pfad entfernen (Vereinheitlichung) — ✅️ übernommen in WP-46:** Ziel ist, FREE, Input 2 und MIDI_MONO über die Poly-Engine mit `maxVoices = 1` zu führen und den Codec aus dem Produktivpfad zu nehmen (als Baustein für die Offline-Referenztests bleibt er); damit wird die Input-2-Stimme zum Normalfall. Begründung: ein Pfad statt zweier. Hinweis: der Klang kann sich in FREE ändern (Glide/Spread/Per-Voice-Glättung) — Referenzdateien dann bewusst neu erzeugen. Wann/Wo: nach Punkt 1, setzt WP-42/WP-43 voraus. (Als eigenes Arbeitspaket WP-46 vorgezogen, aus der Aufzählung überführt.)
 4. **SIMD-Kandidaten:** Drei Stufen mit jeweils Profil-Nachweis vorher/nachher — KissFFT mit SIMD-Variante bauen (kleinster Eingriff), Layout auf Struct-of-Arrays für die heißen Schleifen prüfen (mittlerer Eingriff), alternative SIMD-freundliche FFT als Baustein-Austausch (größter Hebel). Begründung: größter Rechenhebel, aber nur nach gemessenem Bedarf. Leitplanken: **kein `-march=native`** (nicht verteilbar) und **kein `-ffast-math`** ohne bewusste Entscheidung (verändert Rundung und damit Referenzwerte). Wann/Wo: nach Punkt 1.
 5. **Lazy-Allokation (bestehender F8-Punkt):** Verweis hierher ergänzen, damit Speicher- und CPU-Optimierung nicht getrennt gedacht werden (siehe Bullet „F8 Lazy-Voice-Allokation" unten). Wann/Wo: zusammen mit Punkt 1–4 planen.
 
@@ -625,6 +638,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-43 | Router-Schnittstelle | ✅️ | F3 |
 | WP-44 | Transition-Schnittstelle | ⬜ | F15 |
 | WP-45 | Phase Locking gegen Phasenakkumulator-Drift | ⬜ | Review §3c / Drift-Befund |
+| WP-46 | Vereinheitlichung: Mono über die Poly-Engine | ⬜ | F3, F8 |
 | WP-50 | Routing-Graph und Validierung | ⬜ | F3 |
 | WP-51 | Migration, Doku-Generator, Diagnose | ⬜ | F3, F12 |
 | WP-52 | Signalpfad-UI und manuelles Routing | ⬜ | F3, F15 |
