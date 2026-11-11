@@ -4287,7 +4287,9 @@ Samples bei Default-FFT 4096).
   auf 1,0); ohne je gültige Referenz ist er 1,0.
 - Snap: Beim ersten gültigen Referenzwert springt der Faktor sofort
   (gemessen −0,01 Cent zum Soll); der Moduseintritt nutzt `snap_factors`.
-- Gate folgt `voiced`: gemessene Öffnung und Schließung je 10,00 ms.
+- Gate folgt `voiced`: gemessene Öffnung und Schließung je 10,00 ms; bei
+  Rauschen auf input_1 bleibt der Wet-Anteil im eingeschwungenen Zustand
+  stumm (RMS 0,000000).
 - Faktor-Exaktheit (220 Hz gegen input_2): 110 Hz → 0,500001 (+0,00 ct),
   165 Hz → 0,750000 (+0,00 ct), 440 Hz → 2,000065 (+0,06 ct),
   55 Hz → 0,250000 (+0,00 ct).

@@ -168,6 +168,29 @@ static float g_in1[RP_MAX];
 static float g_out0[RP_MAX];
 static float g_out1[RP_MAX];
 
+static uint32_t g_rng = 0x2468ACE1u;
+
+static float rng_noise(void)
+{
+    uint32_t x = g_rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    g_rng = x;
+    return ((float)(x >> 8) / 8388608.0f) - 1.0f;
+}
+
+static double rms_range(const float* x, int from, int to)
+{
+    double s = 0.0;
+    int i;
+    if (to <= from)
+        return 0.0;
+    for (i = from; i < to; ++i)
+        s += (double)x[i] * (double)x[i];
+    return sqrt(s / (double)(to - from));
+}
+
 static void test_factor_exact(void)
 {
     /* Anteil input_2 relative zu input_1 = 220 Hz. */
@@ -367,6 +390,55 @@ static void test_gate_from_voiced(void)
 }
 
 /* ------------------------------------------------------------------ */
+/*        G2: untonaler Eingang schliesst das Gate                     */
+/* ------------------------------------------------------------------ */
+
+/* input_1 = Rauschen (Detektor meldet nicht "voiced"), input_2 = Ton.
+ * Der Effektanteil muss im eingeschwungenen Zustand praktisch stumm sein. */
+static void test_gate_noise(void)
+{
+    PL_ParamBlock b;
+    PL_Instance* s;
+    RP_Render r;
+    double rms;
+    int i;
+    int ok;
+
+    block_defaults(&b);
+    b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_REFERENCE;
+    b.value[PL_PARAM_DRY_WET]      = 100.0f;
+    b.value[PL_PARAM_A4]           = 440.0f;
+
+    g_rng = 0x2468ACE1u;
+    for (i = 0; i < RP_SNAP_N; ++i)
+        g_in0[i] = 0.5f * rng_noise();
+    fill_sine(g_in1, RP_SNAP_N, RP_SNAP_N, 220.0, 0.5f);
+    memset(g_out0, 0, (size_t)RP_SNAP_N * sizeof(float));
+    memset(g_out1, 0, (size_t)RP_SNAP_N * sizeof(float));
+
+    s = make_reference_instance(&b);
+    if (s == NULL) {
+        report("G2", 0, "create()/prepare() fehlgeschlagen");
+        return;
+    }
+    memset(&r, 0, sizeof(r));
+    render_reference(s, &b, g_in0, g_in1, g_out0, g_out1, RP_SNAP_N, &r);
+    pl_instance_destroy(&s);
+
+    /* Letztes Viertel: Detektion und Gate-Blende sind sicher eingeschwungen. */
+    rms = rms_range(g_out0, (RP_SNAP_N * 3) / 4, RP_SNAP_N);
+    ok = (rms < 1e-4) && (r.guardViolations == 0);
+
+    {
+        char detail[240];
+        snprintf(detail, sizeof(detail),
+                 "input_1 = Rauschen -> Wet-RMS %.6f (< 0.0001, Gate zu), "
+                 "RT-Verstoesse %d", rms, r.guardViolations);
+        report("G2", ok, detail);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /*        N: neutrale Bausteine sind byte-identisch                   */
 /* ------------------------------------------------------------------ */
 
@@ -490,6 +562,7 @@ int main(void)
     test_factor_exact();
     test_snap_and_hold();
     test_gate_from_voiced();
+    test_gate_noise();
 
     printf("reference_poly: %d Fehler\n", g_failures);
     return (g_failures == 0) ? 0 : 1;
