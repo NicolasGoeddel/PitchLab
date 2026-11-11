@@ -18,6 +18,11 @@
  *   F5  Pegel im EINGESCHWUNGENEN Zustand fuer Faktor 1,0 und zwei weitere
  *       Faktoren (tests/support/pl_level_probe.h: Fensterbeginn aus Latenz +
  *       PL_WARMUP_MS + Glide + Sicherheitsabstand, Fenster >= 100 ms).
+ *       NUR der Faktor-1,0-Wert ist eine Lautheitsaussage: bei Faktor != 1
+ *       haengt der Pegel eines stationaeren Sinus an der Phase im Moment der
+ *       Faktor-Aenderung und kann ueber Sekunden wandern (gemessen: -12
+ *       Halbtoene 0.233 bei 129..279 ms, 0.136 bei 1429..1579 ms; +7
+ *       Halbtoene 0.090 in beiden Fenstern). Diese Zahlen sind Diagnose.
  *   F6  FREE gegen MIDI_MONO bei Faktor 1,0 mit demselben Eingangssignal:
  *       erwartet wird ausschliesslich das Equal-Power-Pan des Poly-Pfads
  *       (1/sqrt(2) = -3,01 dB je Kanal). Ein groesserer Abstand waere ein
