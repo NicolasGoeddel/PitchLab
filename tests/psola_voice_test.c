@@ -58,6 +58,18 @@ static double rms_of(const float* x, int from, int to)
     return sqrt(s / (double)(to - from));
 }
 
+static unsigned g_rng = 0x1BADB002u;
+
+static float noise_sample(void)
+{
+    unsigned x = g_rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    g_rng = x;
+    return ((float)(x >> 8) / 8388608.0f) - 1.0f;
+}
+
 static int all_finite(const float* x, int n)
 {
     int i;
@@ -65,6 +77,18 @@ static int all_finite(const float* x, int n)
         if (!isfinite(x[i]))
             return 0;
     return 1;
+}
+
+static double peak_abs(const float* x, int from, int to)
+{
+    double p = 0.0;
+    int i;
+    for (i = from; i < to; ++i) {
+        const double a = fabs((double)x[i]);
+        if (a > p)
+            p = a;
+    }
+    return p;
 }
 
 static double click_ratio(const float* x, int from, int to)
@@ -290,6 +314,89 @@ int main(void)
         run_stream(in, o2, PV_N, (float)f_up, (float)per220, 0);
         report("S5", memcmp(o1, o2, (size_t)PV_N * sizeof(float)) == 0,
                "Zwei Laeufe byte-gleich");
+    }
+
+    /* ---- S7: Transient wird nicht dupliziert (WP-48b Teil 2) ---- */
+    {
+        float* bin = (float*)calloc((size_t)PV_N, sizeof(float));
+        float* bout = (float*)calloc((size_t)PV_N, sizeof(float));
+        const int at = PV_SR;                 /* 1 s */
+        const int p = (int)((double)PV_SR / 220.0);
+        const int D = pl_psola_nominal_latency((double)PV_SR);
+        double p1, p2;
+        int i;
+
+        if (bin == NULL || bout == NULL) {
+            report("S7", 0, "Puffer-Allokation fehlgeschlagen");
+        } else {
+            for (i = 0; i < (int)(0.010 * PV_SR); ++i)
+                bin[at + i] = (float)(0.5 * sin(2.0 * PV_PI * 220.0
+                                                * (double)i / (double)PV_SR));
+            run_stream(bin, bout, PV_N, (float)f_up, (float)per220, 0);
+            p1 = peak_abs(bout, at + D - p / 2, at + D + p / 2);
+            p2 = peak_abs(bout, at + 2 * D - p / 2, at + 2 * D + p / 2);
+            printf("  S7 Transient: Peak@D=%.4f, Peak@2D=%.4f (Duplikat)\n",
+                   p1, p2);
+            report("S7", p1 > 0.05 && p2 < 0.3 * p1,
+                   "Anschlag einmal hoerbar (kein 2D-Duplikat)");
+            free(bin);
+            free(bout);
+        }
+    }
+
+    /* ---- S8: Unvoiced/Zischlaut ohne Aussetzer ---- */
+    {
+        float* uin = (float*)malloc((size_t)PV_N * sizeof(float));
+        float* uout = (float*)malloc((size_t)PV_N * sizeof(float));
+        PL_PsolaVoice* v;
+        const double per = (double)PV_SR / 130.0;
+        const int D = pl_psola_nominal_latency((double)PV_SR);
+        const int seg = PV_SR / 2;          /* 0,5-s-Segmente */
+        int pos, i;
+        double rmsV, rmsU;
+
+        if (uin == NULL || uout == NULL) {
+            report("S8", 0, "Puffer-Allokation fehlgeschlagen");
+        } else {
+            for (i = 0; i < PV_N; ++i) {
+                const int which = i / seg;
+                if ((which % 2) == 0)
+                    uin[i] = (float)(0.5 * sin(2.0 * PV_PI * 130.0
+                                               * (double)i / (double)PV_SR));
+                else
+                    uin[i] = 0.3f * noise_sample();
+            }
+            memset(uout, 0, (size_t)PV_N * sizeof(float));
+
+            v = pl_psola_voice_create(1, (double)PV_SR, PV_BLOCK);
+            if (v == NULL) {
+                report("S8", 0, "Voice-Erzeugung fehlgeschlagen");
+            } else {
+                pl_psola_voice_set_factor(v, (float)f_up);
+                for (pos = 0; pos < PV_N; pos += PV_BLOCK) {
+                    const int len = (PV_N - pos < PV_BLOCK)
+                                        ? (PV_N - pos) : PV_BLOCK;
+                    const int which = pos / seg;
+                    const float* pin[1];
+                    float* pout[1];
+                    pin[0] = uin + pos; pout[0] = uout + pos;
+                    pl_psola_voice_set_period(v, ((which % 2) == 0)
+                                                 ? (float)per : 0.0f);
+                    pl_psola_voice_process(v, pin, pout, 1, len);
+                }
+                pl_psola_voice_destroy(&v);
+
+                rmsV = rms_of(uout, D, seg - 2048);
+                rmsU = rms_of(uout, D + seg, 2 * seg - 2048);
+                printf("  S8 Sprache: RMS voiced=%.4f, unvoiced=%.4f\n",
+                       rmsV, rmsU);
+                report("S8", all_finite(uout, PV_N)
+                             && rmsV > 0.05 && rmsU > 0.05,
+                       "voiced und Zischlaut kommen ohne Aussetzer durch");
+            }
+            free(uin);
+            free(uout);
+        }
     }
 
     /* ---- S6: RT-Guard ---- */

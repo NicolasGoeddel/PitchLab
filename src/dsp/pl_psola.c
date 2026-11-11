@@ -23,6 +23,16 @@
 #define PL_PSOLA_SANITIZE  ( 1.0e-20f )
 #define PL_PSOLA_FACTOR_TAU_MS ( 10.0 )
 #define PL_PSOLA_PERIOD_TAU_MS ( 20.0 )
+/* Transienten-Erkennung: schnelle Huellkurve (5 ms Abfall), langsame Huellkurve
+ * (100 ms), Refraktärzeit 30 ms, Ausloeser bei 2x langsamer Huelle und
+ * absoluter Schwelle 0,02. Waehrend der Haltezeit laeuft die Voice mit
+ * Faktor 1 (Durchreichen), damit ein Anschlag nicht durch Kornwiederholung
+ * dupliziert wird. */
+#define PL_PSOLA_TR_FAST_MS    ( 5.0 )
+#define PL_PSOLA_TR_SLOW_MS    ( 100.0 )
+#define PL_PSOLA_TR_HOLD_MS    ( 30.0 )
+#define PL_PSOLA_TR_RATIO      ( 2.0 )
+#define PL_PSOLA_TR_FLOOR      ( 0.02 )
 
 struct PL_PsolaVoice {
     double sampleRate;
@@ -52,6 +62,14 @@ struct PL_PsolaVoice {
     double factorCoef;
     double periodCoef;
     int    prepared;
+
+    /* WP-48b Teil 2: Transienten-Bypass. */
+    double envFast;
+    double envSlow;
+    double envFastDecay;
+    double envSlowCoef;
+    int    transientHold;
+    int    transientRefractory;
 };
 
 int pl_psola_nominal_latency(double sampleRate)
@@ -162,6 +180,12 @@ static int psola_alloc(PL_PsolaVoice* v, int nChannels, double sampleRate,
                                       * sampleRate));
     v->periodCoef = 1.0 - exp(-1.0 / (PL_PSOLA_PERIOD_TAU_MS * 0.001
                                       * sampleRate));
+    v->envFastDecay = exp(-1.0 / (PL_PSOLA_TR_FAST_MS * 0.001 * sampleRate));
+    v->envSlowCoef  = 1.0 - exp(-1.0 / (PL_PSOLA_TR_SLOW_MS * 0.001
+                                        * sampleRate));
+    v->transientRefractory = (int)(PL_PSOLA_TR_HOLD_MS * 0.001 * sampleRate);
+    if (v->transientRefractory < 1)
+        v->transientRefractory = 1;
     v->prepared = 1;
     pl_psola_voice_reset(v);
     return 0;
@@ -214,6 +238,9 @@ void pl_psola_voice_reset(PL_PsolaVoice* v)
     v->lastPeriod   = 0.0;
     v->factorTarget = 1.0;
     v->factorCur    = 1.0;
+    v->envFast      = 0.0;
+    v->envSlow      = 0.0;
+    v->transientHold = 0;
 }
 
 void pl_psola_voice_prepare(PL_PsolaVoice* v, double sampleRate,
@@ -334,8 +361,24 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
     if (nChannels < 1)
         nChannels = 1;
 
-    /* 1. Eingang einschreiben (gesaeubert). */
+    /* 1. Eingang einschreiben (gesaeubert) und Transienten-Huelle pflegen. */
     for (i = 0; i < nSamples; ++i) {
+        /* Transient = schneller Pegelanstieg gegen die langsame Huelle. Waehrend
+         * der Haltezeit laeuft die Voice mit Faktor 1; ein Anschlag wird so
+         * einmal durchgereicht statt durch Kornwiederholung dupliziert. */
+        {
+            const float raw0 = (in != NULL && in[0] != NULL) ? in[0][i] : 0.0f;
+            const double a = fabs((double)raw0);
+            v->envFast = (a > v->envFast)
+                             ? a : v->envFast * v->envFastDecay;
+            v->envSlow += (v->envFast - v->envSlow) * v->envSlowCoef;
+            if (v->transientHold > 0)
+                v->transientHold--;
+            else if (v->envFast > (double)PL_PSOLA_TR_FLOOR
+                     && v->envFast > (double)PL_PSOLA_TR_RATIO * v->envSlow)
+                v->transientHold = v->transientRefractory;
+        }
+
         for (ch = 0; ch < v->nChannels; ++ch) {
             const float* src = (in != NULL)
                 ? ((ch < nChannels && in[ch] != NULL) ? in[ch] : in[0])
@@ -372,10 +415,16 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
     needOut = v->readAbs + nSamples;
     for (;;) {
         int unvoiced = 0;
+        int bypass = (v->transientHold > 0);
         double p = psola_effective_period(v, &unvoiced);
-        double f = unvoiced ? 1.0 : v->factorCur;
+        double f = (unvoiced || bypass) ? 1.0 : v->factorCur;
         double ps;
         int k0, k1, k;
+
+        /* Transienten-Bypass: Inhalt auf die feste Nominal-Latenz legen, damit
+         * ein Anschlag nicht durch die Zeitdehnung verschoben wird. */
+        if (bypass)
+            v->synthPos = v->analysisPos + (double)v->targetDelay;
 
         if (f < (double)PL_PSOLA_MIN_FACTOR) f = (double)PL_PSOLA_MIN_FACTOR;
         if (f > (double)PL_PSOLA_MAX_FACTOR) f = (double)PL_PSOLA_MAX_FACTOR;
@@ -422,8 +471,9 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
         v->synthPos += ps;
         v->analysisPos += p;
 
-        /* Zeitdehnungs-Korrektur: Abstand Schreibzeiger <-> Analyse-Marke. */
-        if (!unvoiced) {
+        /* Zeitdehnungs-Korrektur: Abstand Schreibzeiger <-> Analyse-Marke.
+         * Bei einem Transienten NICHT wiederholen (sonst 2x hoerbar). */
+        if (!unvoiced && !bypass) {
             const double delay = (double)v->writeAbs - v->analysisPos;
             /* Enges Fenster: die tatsaechliche Latenz soll nahe am
              * Nominalwert bleiben (nicht bis 1,5 D anwachsen). */

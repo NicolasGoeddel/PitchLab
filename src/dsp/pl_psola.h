@@ -29,8 +29,12 @@
  *   - Monophones Material; Akkorde sind mehrdeutig.
  *   - Die Resampling-Variante verschiebt Formanten mit; Formant-Erhalt braucht
  *     die Stufe aus WP-60 oder eine andere Korn-Strategie.
- *   - Unvoiced ist in dieser Stufe ein einfaches Durchreichen; eine
- *     differenzierte Zischlaut-Behandlung ist WP-48b.
+ *   - Transienten: Ein kurzer Pegelanstieg schaltet die Voice fuer 30 ms auf
+ *     Faktor 1 und legt den Inhalt auf die Nominal-Latenz; der Anschlag wird
+ *     einmal durchgereicht, nicht durch Kornwiederholung dupliziert.
+ *   - Unvoiced bleibt ein Durchreichen mit Faktor 1 und der letzten Periode
+ *     (getestet ohne Aussetzer); eine differenzierte Zischlaut-Behandlung ist
+ *     ein spaeterer Feinschliff.
  *
  * Reines C11, keine Host-Abhaengigkeit. Allokation nur in create()/prepare().
  */

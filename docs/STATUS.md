@@ -4608,15 +4608,22 @@ Default bleibt Motor 0 (Vocoder), die 56 bestehenden Tests sind unverändert.
 | M4 zurück | Motor 0, Latenz wieder **4224**, Poly-Builds **2→3** |
 | M5 RT-Guard | **0** Allokationen/Locks |
 
-**Offen für WP-48b Teil 2 (deshalb bleibt WP-48 🚧):**
-- **Transienten:** Der Burst-Peak liegt durch die Grain-Wiederholung bei rund
-  **2·D (30 ms)**; der Scheduler muss Transienten erkennen und einmal
-  durchlassen, statt sie zu duplizieren.
-- Unvoiced/Zischlaute: aktuell reines Durchreichen; eine differenzierte
-  Behandlung (Rausch-/Konsonantenpfad) fehlt.
-- Formant-Erhalt: Die Resampling-Variante verschiebt Formanten; WP-60 bleibt
-  nötig.
+**WP-48b Teil 2 abgeschlossen (Transienten/Unvoiced):**
+- **Transienten-Bypass (30 ms):** Bei einem Anschlag läuft die Voice kurz mit
+  Faktor 1, und der Inhalt wird auf die Nominal-Latenz gelegt; es gibt keine
+  Kornwiederholung. `psola_voice` S7: Peak@D **0,4999**, Peak@2D **0,0000**
+  (kein Duplikat); S4-Burst **16,5 ms**.
+- **Unvoiced/Zischlaut:** `psola_voice` S8 mit 0,5-s-Wechseln voiced/Zischlaut:
+  RMS voiced **0,3535**, unvoiced **0,1478**, finit, kein Aussetzer.
+- Tonhöhe bleibt exakt (S1 −0,29 ct, S2 0,00 ct, S3 0,00 ct); Klick im Sinus
+  0,049/0,020.
+
+**Offen (deshalb bleibt WP-48 🚧):**
+- Formant-Erhalt bei +7 HT: Die Resampling-Variante verschiebt Formanten;
+  WP-60 bleibt nötig.
+- Akkord-/Sprach-Klangvergleich im Produktionsmotor und die spätere
+  Parameter-/UI-Auswahl.
 
 **Tests:** `make test` **57 registriert, 56 grün, `param_race` übersprungen**,
-Laufzeit **30,11 s** (`psola_motor` 0,06 s). Keine Baseline regeneriert, T2
+Laufzeit **30,20 s** (`psola_motor` 0,06 s). Keine Baseline regeneriert, T2
 unangetastet, kein Push.

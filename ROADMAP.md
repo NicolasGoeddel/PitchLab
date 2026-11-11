@@ -594,9 +594,13 @@ eigenen Latenz und tauscht klickfrei; die gemeldete Latenz folgt der AKTIVEN
 Engine. Neuer ctest `psola_motor`: Default Vocoder **4224** Samples; PSOLA aktiv
 **738 = 15,4 ms** (≤ 20 ms), Ausgang RMS **0,2500**, Klick **0,041**; zurueck
 auf Vocoder wieder **4224**; RT-Guard 0; Poly-Builds **1→2→3** (ein Build je
-Wechsel). **Noch offen (WP-48b Teil 2):** Transientenbehandlung (der Burst-Peak
-liegt durch die Grain-Wiederholung bei rund 2·D), Unvoiced-/Zischlaut-
-Feinschliff, Formant-Erhalt via WP-60. Status bleibt **🚧**, nicht ✅.
+Wechsel). **WP-48b Teil 2 abgeschlossen:** Transienten-Bypass (30 ms) mit fester
+Nominal-Latenz statt Kornwiederholung; Unvoiced-/Zischlaut-Pfad getestet.
+`psola_voice` S7: Peak@D **0,4999**, Peak@2D **0,0000** (kein Duplikat);
+S4-Burst **16,5 ms**; S8 voiced **0,3535**, unvoiced **0,1478** ohne Aussetzer.
+**Noch offen:** Formant-Erhalt bei +7 HT (Resampling verschiebt mit; WP-60),
+Akkord-/Sprach-Klangvergleich im Produktionsmotor und die spätere
+Parameter-/UI-Auswahl. Status bleibt **🚧**, nicht ✅.
 
 #### WP-49 — Ein-Stimmen-Spielverhalten: Übernahme und Notenstapel 🚧
 `Bezug:` Nutzerbefund „bei MIDI_MONO springt der Ton langsamer an als bei MIDI_POLY, schnelle Linien klingen leiser“; F3, F8 · `Abhängig:` WP-46 (MIDI_MONO läuft über den Poly-Motor mit wirksamer Grenze 1) · `Risiko:` mittel (Spielgefühl, Notenverwaltung) · `Live:` hoch (Ansprache, Pegel, Legato)
