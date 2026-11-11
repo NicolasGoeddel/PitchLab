@@ -23,6 +23,16 @@
  *   2. Golden-Vergleich: Pegel mit relativer Toleranz, Hash exakt.
  *
  * Regenerierung: PL_UPDATE_BASELINES=1 ./pl_instance_render_test
+ *
+ * MESSFENSTER-HINWEIS (WP-46 Messpruefung): Die Fenster sind hier
+ * szenariofix (2048 Samples). Bei den FREE-Szenarien (mono_unity/mono_seven)
+ * liegt das Fenster komplett in der 85-ms-Einblendung des Poly-Motors; ein
+ * niedriger RMS-Wert in diesem Test ist deshalb KEINE Aussage ueber den
+ * eingeschwungenen Pegel (rund 8-9 dB "Verlust" sind ein Messartefakt der
+ * Fensterlage, kein Pegelsprung). Fuer Pegelaussagen die eingeschwungene
+ * Messung aus tests/support/pl_level_probe.h benutzen (siehe free_mode/
+ * unified_mode). Die Golden-Werte bleiben unveraendert: dieser Test sichert
+ * Reproduzierbarkeit und Bit-Identitaet, nicht Loudness.
  */
 
 #include <stdio.h>

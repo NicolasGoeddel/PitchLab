@@ -555,6 +555,22 @@ function(pl_add_rt_guard target)
    endif()
 endfunction()
 
+# ---------------------------------------------------------------------------
+# WP-46 Messpruefung: wiederverwendbare Pegelmessung im eingeschwungenen
+# Zustand (tests/support/pl_level_probe.{h,c}). Reine Testhilfe: bestimmt das
+# Auswertefenster aus gemeldeter Latenz, Poly-Einblendung (PL_WARMUP_MS),
+# Faktor-Glide und Sicherheitsabstand, statt eine Fensterlaenge zu raten.
+# Keine eigenen Targets/ctest-Eintraege; die Quelle wird den Targets
+# zugeschlagen, die sie benutzen.
+# ---------------------------------------------------------------------------
+set(PL_LEVEL_PROBE_SRC "${CMAKE_CURRENT_SOURCE_DIR}/support/pl_level_probe.c")
+
+function(pl_add_level_probe target)
+    target_sources(${target} PRIVATE "${PL_LEVEL_PROBE_SRC}")
+    target_include_directories(${target}
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/support")
+endfunction()
+
 # Selbsttest der Trap: Allokation innerhalb erkannt, ausserhalb nicht,
 # Zaehler/Reset, Lock-Hook, und der Guard selbst allokiert in der Region nicht.
 add_executable(pl_rt_guard_test rt_guard_test.c)
@@ -852,6 +868,7 @@ add_executable(pl_unified_mode_test unified_mode_test.c)
 target_link_libraries(pl_unified_mode_test PRIVATE pl_instance m)
 target_compile_options(pl_unified_mode_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_unified_mode_test)
+pl_add_level_probe(pl_unified_mode_test)
 add_test(NAME unified_mode COMMAND pl_unified_mode_test)
 
 # ---------------------------------------------------------------------------
@@ -863,6 +880,7 @@ add_executable(pl_free_mode_test free_mode_test.c)
 target_link_libraries(pl_free_mode_test PRIVATE pl_instance m)
 target_compile_options(pl_free_mode_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_free_mode_test)
+pl_add_level_probe(pl_free_mode_test)
 add_test(NAME free_mode COMMAND pl_free_mode_test)
 
 # ---------------------------------------------------------------------------

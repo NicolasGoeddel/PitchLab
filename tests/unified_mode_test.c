@@ -56,21 +56,35 @@
  *    genau 1,0, der Vocoder arbeitet transparent, und der Pegel ist eine
  *    stabile, von der Phasenlage unabhaengige Groesse.
  *
- * GEMESSENER IST-STAND NACH WP-46 SCHRITT 3 (48 kHz, Block 256, Default-FFT
- * 4096). FREE laeuft jetzt ueber den Poly-Motor und haelt dauerhaft eine
- * Referenznote; die uebrigen drei Modi sind unveraendert:
+ * GEMESSENER IST-STAND NACH WP-46 SCHRITT 3, EINGESCHWUNGEN GEMESSEN
+ * (48 kHz, Block 256, Default-FFT 4096). FREE laeuft jetzt ueber den
+ * Poly-Motor und haelt dauerhaft eine Referenznote; die uebrigen drei Modi
+ * sind unveraendert. Die Pegel kommen aus tests/support/pl_level_probe.h:
+ * Fensterbeginn = Note-On + gemeldete Latenz + PL_WARMUP_MS (85 ms) +
+ * 4x Glide (80 ms) + 20 ms Sicherheitsabstand, Fensterlaenge 150 ms. Das ist
+ * bei diesem Puffer 36912..44112 Samples (769..919 ms), also weit hinter
+ * Einblendung, Priming und Faktor-Glide:
  *   Latenz      : 4224 Samples = 128 + 4096 in ALLEN vier Modi.
  *   Stimmen     : FREE 1 (Dauer-Haltenote, auch bei Stille), REFERENCE/
  *                 MIDI_MONO 0 (kein Poly-Pool), MIDI_POLY 1 nach einer
  *                 Note-On, 0 bei Stille.
  *   Wet-Gate    : Signal hoerbar, Stille und nach Note-Off ~0.
- *   Faktor 1,0  : REFERENCE/MIDI_MONO 0.3536 (= Eingangspegel). FREE und
- *                 MIDI_POLY 0.2500 = 0.3536 * 1/sqrt(2) -> -3.01 dB
- *                 (Equal-Power-Pan des Poly-Pfads). Kein Teiler durch
- *                 maxVoices.
- *   Faktor ~1,19: MIDI_POLY ~0.19, MIDI_MONO ~0.01 (phasenlageabhaengig,
- *                 siehe oben - kein Loudness-Mass); FREE ebenfalls ~0.19.
+ *   Faktor 1,0  : REFERENCE/MIDI_MONO 0.3542 (Peak 0.5000), FREE und
+ *                 MIDI_POLY 0.2505 (Peak 0.3536, Stereo-RMS 0.3536) =
+ *                 0.3542 * 1/sqrt(2) -> -3.01 dB (Equal-Power-Pan des
+ *                 Poly-Pfads). Kein Teiler durch maxVoices.
+ *   Faktor ~1,19: MIDI_POLY 0.1920, MIDI_MONO 0.0135 (phasenlageabhaengig,
+ *                 siehe oben - kein Loudness-Mass); FREE folgt dem
+ *                 Poly-Pfad.
  *   Dry 0 %     : RMS 0.3536 in allen Modi (Dry nie stumm).
+ *
+ * HINWEIS ZUR MESSKORREKTUR: Dieses Fenster lag schon vorher (1,536..2,048 s)
+ * hinter der Einblendung; die Zahlen aendern sich durch die praezisere
+ * Fensterbestimmung nur im Bereich von 0,02 dB (0.3536 -> 0.3542,
+ * 0.2500 -> 0.2505). Die wirklich irrefuehrenden Pegel standen in
+ * tests/instance_render_test.c: dort sind die Fenster 2048 Samples lang und
+ * liegen bei den FREE-Szenarien komplett in der 85-ms-Einblendung; die
+ * Golden-Werte dort bleiben unveraendert (siehe Kommentar in jener Datei).
  */
 #include <stdio.h>
 #include <string.h>
@@ -81,6 +95,8 @@
 #include "pl_params.h"
 #include "pl_latency.h"
 #include "pl_rt_guard.h"
+#include "pl_voice_pool.h"   /* PL_WARMUP_MS (Einblendung des Poly-Motors) */
+#include "pl_level_probe.h"  /* Pegelmessung im eingeschwungenen Zustand */
 
 #define UM_SR      ( 48000 )
 #define UM_BLOCK   ( 256 )
@@ -182,14 +198,35 @@ static void ev_init(PL_MidiInEvent* e, int type, int note, int vel)
     e->velocity = vel;
 }
 
+/* Fenster fuer die eingeschwungene Messung: Beginn aus gemeldeter Latenz +
+ * PL_WARMUP_MS + 4x Glide + Sicherheitsabstand (20 ms), Laenge 150 ms. */
+static void steady_window(PL_LevelWindowSpec* w, const PL_ParamBlock* b,
+                          int latency, int onsetSample)
+{
+    memset(w, 0, sizeof(*w));
+    w->sampleRate     = UM_SR;
+    w->latencySamples = latency;
+    w->warmupMs       = PL_WARMUP_MS;
+    w->glideMs        = b->value[PL_PARAM_GLIDE_MS];
+    w->guardMs        = 20.0f;
+    w->windowMs       = 150;
+    w->onsetSample    = onsetSample;
+}
+
 /* Rendert eine Szene und liefert den RMS des Ausgangs im Fenster
  * [rmsFrom, rmsTo). `sigIn0`/`sigIn1` = 1 -> Sinus (Frequenz `toneHz`) auf
  * Eingang 1/2 bis `sigUntil`, sonst Stille. `noteOnAt`/`noteOffAt` sind
- * absolute Sample-Indizes (<0 = kein Event; fuer FREE/REFERENCE ohne Wirkung). */
+ * absolute Sample-Indizes (<0 = kein Event; fuer FREE/REFERENCE ohne Wirkung).
+ *
+ * Ist `steady` != NULL, wird zusaetzlich der Pegel im EINGESCHWUNGENEN
+ * Zustand gemessen (pl_level_measure_channels) und deren RMS zurueckgegeben;
+ * [rmsFrom, rmsTo) dient dann nur noch als Fallback fuer die uebrigen
+ * Kennzahlen (Stille, Note-Off, Dry). */
 static double render(PL_Instance* s, const PL_ParamBlock* b,
                      int sigIn0, int sigIn1, double toneHz, int sigUntil,
                      int noteOnAt, int noteOffAt,
-                     int n, int rmsFrom, int rmsTo)
+                     int n, int rmsFrom, int rmsTo,
+                     PL_LevelResult* steady)
 {
     int nev = 0;
     int pos;
@@ -248,6 +285,18 @@ static double render(PL_Instance* s, const PL_ParamBlock* b,
     }
     g_guard_viol += pl_rt_guard_violation_count();
 
+    if (steady != NULL) {
+        const float* chans[2];
+        PL_LevelWindowSpec w;
+
+        chans[0] = g_out0;
+        chans[1] = g_out1;
+        steady_window(&w, b, pl_instance_latency(s),
+                      (noteOnAt > 0) ? noteOnAt : 0);
+        pl_level_measure_channels(chans, 2, n, &w, steady);
+        return steady->rms;
+    }
+
     return rms_of(g_out0, rmsFrom, rmsTo);
 }
 
@@ -262,11 +311,19 @@ typedef struct {
     int         activeFft;
     int         voicesSig;   /* aktive Stimmen bei Signal/Note-On   */
     int         voicesSil;   /* aktive Stimmen bei Stille           */
+    /* Pegel im EINGESCHWUNGENEN Zustand (pl_level_probe): Fenster aus
+     * Latenz + PL_WARMUP_MS + 4x Glide + Sicherheitsabstand, >= 100 ms. */
     double      rmsSig;      /* 100 % Wet, gestimmter Ton (220 Hz)   */
-    double      rmsSil;      /* 100 % Wet, Stille                    */
+    double      peakSig;
+    double      rmsStereoSig;
+    int         winSigFrom;
+    int         winSigTo;
+    double      rmsSil;      /* 100 % Wet, Stille (kurzes Fenster)   */
     double      rmsOff;      /* 100 % Wet, nach Note-Off             */
     double      rmsDry;      /* 0 % Wet -> Dry muss hoerbar sein     */
     double      rmsNorm;     /* 100 % Wet, Ton auf der Note (F=1,0)  */
+    double      peakNorm;
+    double      rmsStereoNorm;
 } ModeResult;
 
 static void setup(PL_Instance* s, const PL_ParamBlock* b)
@@ -300,22 +357,33 @@ static void run_mode(PL_Instance* s, ModeResult* r)
     pl_instance_state_get(s, &st);
     r->activeFft = st.activeFft;
 
-    /* G/V: Stille. */
+    /* G/V: Stille. (Kurzes Fenster am Pufferende; kein Pegel im
+     * eingeschwungenen Zustand, sondern ein Stille-Nachweis.) */
     setup(s, &b);
     r->rmsSil = render(s, &b, 0, 0, UM_TONE_PITCHED, 0, -1, -1,
-                       UM_N, UM_WIN_FROM, UM_N);
+                       UM_N, UM_WIN_FROM, UM_N, NULL);
     memset(&ui, 0, sizeof(ui));
     pl_instance_get_ui(s, &ui);
     r->voicesSil = ui.activeVoices;
 
     /* G/V: Signal. Der Eingang laeuft ab Sample 0; die Note beginnt erst bei
      * UM_NOTE_ON, wenn die Detektion eingeschwungen ist (siehe Kopf). Note-On
-     * fuer die MIDI-Modi; in FREE/REFERENCE ohne Wirkung. Der Wert dient dem
-     * Gate-Nachweis "Wet hoerbar", NICHT dem Lautheitsvergleich: bei einem
-     * stationaeren Ton haengt der Pegel an der Phasenlage (siehe Kopf). */
-    setup(s, &b);
-    r->rmsSig = render(s, &b, 1, 1, UM_TONE_PITCHED, UM_N, UM_NOTE_ON, -1,
-                       UM_N, UM_WIN_FROM, UM_N);
+     * fuer die MIDI-Modi; in FREE/REFERENCE ohne Wirkung.
+     *
+     * Der Pegel wird JETZT im eingeschwungenen Zustand gemessen (Beginn aus
+     * Latenz + PL_WARMUP_MS + 4x Glide + 20 ms, Fenster 150 ms). Das fruehere
+     * Fenster (1,536..2,048 s) lag ebenfalls hinter der Einblendung; die
+     * Zahlen aendern sich daher nur um ~0,02 dB (siehe Kopfkommentar). */
+    {
+        PL_LevelResult lv;
+        setup(s, &b);
+        r->rmsSig    = render(s, &b, 1, 1, UM_TONE_PITCHED, UM_N, UM_NOTE_ON,
+                              -1, UM_N, UM_WIN_FROM, UM_N, &lv);
+        r->peakSig      = lv.peak;
+        r->rmsStereoSig = lv.rmsStereo;
+        r->winSigFrom   = lv.windowStart;
+        r->winSigTo     = lv.windowEnd;
+    }
     memset(&ui, 0, sizeof(ui));
     pl_instance_get_ui(s, &ui);
     r->voicesSig = ui.activeVoices;
@@ -327,13 +395,14 @@ static void run_mode(PL_Instance* s, ModeResult* r)
      * Engine. */
     setup(s, &b);
     r->rmsOff = render(s, &b, 1, 1, UM_TONE_PITCHED, noteOffAt,
-                       UM_NOTE_ON, noteOffAt, UM_N, (UM_N * 7) / 8, UM_N);
+                       UM_NOTE_ON, noteOffAt, UM_N, (UM_N * 7) / 8, UM_N,
+                       NULL);
 
     /* D: Dry/Wet = 0 % -> Dry bleibt hoerbar. */
     b.value[PL_PARAM_DRY_WET] = 0.0f;
     setup(s, &b);
     r->rmsDry = render(s, &b, 1, 1, UM_TONE_PITCHED, UM_N, UM_NOTE_ON, -1,
-                       UM_N, UM_WIN_FROM, UM_N);
+                       UM_N, UM_WIN_FROM, UM_N, NULL);
     b.value[PL_PARAM_DRY_WET] = 100.0f;
 }
 
@@ -346,24 +415,25 @@ static void run_mode(PL_Instance* s, ModeResult* r)
  * der Vorszene (hier ~1,19) auf 1,0 wechseln; bei einem stationaeren Ton
  * erzeugt dieser Wechsel allein eine phasenabhaengige Daempfung und wuerde
  * den Normierungs-Nachweis verfaelschen (siehe Kopfkommentar). */
-static double run_norm(int src)
+static void run_norm(ModeResult* r)
 {
     PL_Instance* s = pl_instance_create();
     PL_ParamBlock b;
-    double r;
+    PL_LevelResult lv;
 
     if (s == NULL)
-        return 0.0;
+        return;
     block_defaults(&b);
-    b.value[PL_PARAM_PITCH_SOURCE] = (float)src;
+    b.value[PL_PARAM_PITCH_SOURCE] = (float)r->src;
     b.value[PL_PARAM_DRY_WET]      = 100.0f;
     b.value[PL_PARAM_VOICE_MIX]    = (float)UM_VOICE_MIX;
     b.value[PL_PARAM_MAX_VOICES]   = (float)UM_MAX_VOICES;
     setup(s, &b);
-    r = render(s, &b, 1, 1, UM_TONE_NEUTRAL, UM_N, UM_NOTE_ON, -1,
-               UM_N, UM_WIN_FROM, UM_N);
+    r->rmsNorm = render(s, &b, 1, 1, UM_TONE_NEUTRAL, UM_N, UM_NOTE_ON, -1,
+                        UM_N, UM_WIN_FROM, UM_N, &lv);
+    r->peakNorm      = lv.peak;
+    r->rmsStereoNorm = lv.rmsStereo;
     pl_instance_destroy(&s);
-    return r;
 }
 
 /* ------------------------------------------------------------------ */
@@ -382,16 +452,17 @@ int main(void)
     int expectedLatency;
 
     memset(res, 0, sizeof(res));
-    printf("PitchLab WP-46 Schritt 1 - Modus-Messbasis (Ist-Stand VOR dem Umbau)\n");
-    printf("SR %d Hz, Block %d, N %d (%.3f s), Note-On bei %.1f ms, "
-           "Messfenster %.3f..%.3f s\n",
+    printf("PitchLab WP-46 - Modus-Messbasis (Stand nach WP-46 Schritt 3, "
+           "eingeschwungen gemessen)\n");
+    printf("SR %d Hz, Block %d, N %d (%.3f s), Note-On bei %.1f ms\n",
            UM_SR, UM_BLOCK, UM_N, (double)UM_N / (double)UM_SR,
-           1000.0 * (double)UM_NOTE_ON / (double)UM_SR,
-           (double)UM_WIN_FROM / (double)UM_SR,
-           (double)UM_N / (double)UM_SR);
+           1000.0 * (double)UM_NOTE_ON / (double)UM_SR);
     printf("Ton 1: %.1f Hz (Faktor ~1,19 fuer Note 60), Ton 2: %.1f Hz (Faktor 1,0); "
-           "voiceMix=SUM_1_OVER_N, maxVoices=%d\n\n",
+           "voiceMix=SUM_1_OVER_N, maxVoices=%d\n",
            UM_TONE_PITCHED, UM_TONE_NEUTRAL, UM_MAX_VOICES);
+    printf("Pegel im eingeschwungenen Zustand: Fenster = Latenz + PL_WARMUP_MS "
+           "(%.0f ms) + 4x Glide + 20 ms, Laenge 150 ms\n\n",
+           (double)PL_WARMUP_MS);
 
     for (i = 0; i < 4; ++i) {
         PL_Instance* s = pl_instance_create();
@@ -403,19 +474,25 @@ int main(void)
         res[i].name = names[i];
         run_mode(s, &res[i]);
         pl_instance_destroy(&s);
-        res[i].rmsNorm = run_norm(res[i].src);
+        run_norm(&res[i]);
     }
 
-    printf("%-11s %-8s %-7s %-8s %-8s %-8s %-8s %-8s %-6s %-6s\n",
-           "Modus", "Latenz", "FFT", "RMS_Sig", "RMS_Norm", "RMS_Sil",
-           "RMS_Off", "RMS_Dry", "V_Sig", "V_Sil");
+    printf("%-11s %-7s %-5s %-8s %-8s %-8s %-8s %-8s %-8s %-8s %-6s %-6s\n",
+           "Modus", "Latenz", "FFT", "RMS_Sig", "Peak_Sig", "RMS_Norm",
+           "Peak_Norm", "RMS_Sil", "RMS_Off", "RMS_Dry", "V_Sig", "V_Sil");
     for (i = 0; i < 4; ++i) {
-        printf("%-11s %-8d %-7d %-8.4f %-8.4f %-8.5f %-8.5f %-8.4f %-6d %-6d\n",
+        printf("%-11s %-7d %-5d %-8.4f %-8.4f %-8.4f %-8.4f %-8.5f %-8.5f "
+               "%-8.4f %-6d %-6d\n",
                res[i].name, res[i].latency, res[i].activeFft,
-               res[i].rmsSig, res[i].rmsNorm, res[i].rmsSil, res[i].rmsOff,
+               res[i].rmsSig, res[i].peakSig, res[i].rmsNorm,
+               res[i].peakNorm, res[i].rmsSil, res[i].rmsOff,
                res[i].rmsDry, res[i].voicesSig, res[i].voicesSil);
     }
-    printf("\n");
+    printf("Eingeschwungenes Fenster (Modus 0, L2 zeigt Gleichheit): "
+           "%d..%d Samples = %.1f..%.1f ms\n\n",
+           res[0].winSigFrom, res[0].winSigTo,
+           1000.0 * (double)res[0].winSigFrom / (double)UM_SR,
+           1000.0 * (double)res[0].winSigTo / (double)UM_SR);
 
     /* L1: Latenz == 128 + aktive FFT, in jedem Modus. */
     for (i = 0; i < 4; ++i) {

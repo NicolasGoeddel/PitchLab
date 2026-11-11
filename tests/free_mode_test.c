@@ -15,6 +15,13 @@
  *       haengenden Stimmen (genau eine aktive Stimme).
  *   F4  RT-Guard: begin_block()/process() ueber den FREE-Pfad (inklusive
  *       Panik/All-Notes-Off) allokieren und locken nicht.
+ *   F5  Pegel im EINGESCHWUNGENEN Zustand fuer Faktor 1,0 und zwei weitere
+ *       Faktoren (tests/support/pl_level_probe.h: Fensterbeginn aus Latenz +
+ *       PL_WARMUP_MS + Glide + Sicherheitsabstand, Fenster >= 100 ms).
+ *   F6  FREE gegen MIDI_MONO bei Faktor 1,0 mit demselben Eingangssignal:
+ *       erwartet wird ausschliesslich das Equal-Power-Pan des Poly-Pfads
+ *       (1/sqrt(2) = -3,01 dB je Kanal). Ein groesserer Abstand waere ein
+ *       echter Pegelsprung und wird berichtet, nicht korrigiert.
  *
  * Reines C11, kein JUCE. ctest `free_mode` (Label core).
  */
@@ -27,6 +34,8 @@
 #include "pl_params.h"
 #include "pl_latency.h"
 #include "pl_rt_guard.h"
+#include "pl_voice_pool.h"   /* PL_WARMUP_MS (Einblendung des Poly-Motors) */
+#include "pl_level_probe.h"  /* Pegelmessung im eingeschwungenen Zustand */
 
 #define FM_SR        ( 48000 )
 #define FM_BLOCK     ( 256 )
@@ -35,6 +44,16 @@
 #define FM_FIXED_REF ( 69 )       /* A4 als feste Referenznote */
 #define FM_PI        ( 3.14159265358979323846 )
 #define FM_N         ( 32768 )
+
+/* Pegelmessung im eingeschwungenen Zustand: 1,0 s Puffer reichen fuer
+ * Vorlauf (Latenz + Einblendung + Sicherheitsabstand) und ein 150-ms-Fenster
+ * deutlich hinter der Einblendung. */
+#define FM_LEVEL_N      ( 48000 )
+#define FM_LEVEL_BLOCK  ( 256 )
+#define FM_LEVEL_TONE   ( 440.0 )  /* A4: entspricht der festen Referenznote 69 */
+#define FM_LEVEL_AMP    ( 0.5f )
+#define FM_LEVEL_WIN_MS ( 150 )
+#define FM_LEVEL_GUARD  ( 20.0f )
 
 static int g_failures = 0;
 
@@ -153,6 +172,107 @@ static void test_factor_and_latency(void)
 }
 
 /* ------------------------------------------------------------------ */
+/*   F5/F6: Pegel im eingeschwungenen Zustand (WP-46 Messpruefung)     */
+/* ------------------------------------------------------------------ */
+
+/* MIDI_MONO-Block mit denselben Engine-Einstellungen wie der FREE-Block
+ * (gleiche FFT/Oversampling/Glide/Dry-Wet), damit der Pegelvergleich nur den
+ * Pfad misst (Mono-Codec gegen Poly-Motor). */
+static void mono_block(PL_ParamBlock* b)
+{
+    block_defaults(b);
+    b->value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_MIDI_MONO;
+    b->value[PL_PARAM_FFT_SIZE]     = (float)FM_FFT_IDX;
+    b->value[PL_PARAM_OVERSAMPLING] = 0.0f;      /* 4 */
+    b->value[PL_PARAM_GLIDE_MS]     = 0.0f;      /* kein Glide */
+    b->value[PL_PARAM_DRY_WET]      = 100.0f;
+    b->value[PL_PARAM_A4]           = 440.0f;
+}
+
+/* Ein Messdurchlauf ueber pl_level_render(): Stereo, 440-Hz-Sinus, Note 69.
+ * FREE hat kein Note-On (Dauer-Haltenote ab Sample 0), MIDI_MONO beginnt die
+ * Note bei Sample 0. Der Fensterbeginn kommt aus der gemeldeten Latenz +
+ * PL_WARMUP_MS + Glide + Sicherheitsabstand; er wird NICHT geraten. */
+static int probe_level(const PL_ParamBlock* b, int useNoteOn,
+                       PL_LevelResult* out)
+{
+    PL_LevelRenderSpec spec;
+
+    memset(&spec, 0, sizeof(spec));
+    spec.sampleRate   = FM_SR;
+    spec.blockSize    = FM_LEVEL_BLOCK;
+    spec.totalSamples = FM_LEVEL_N;
+    spec.nChannels    = 2;              /* Stereo: Panning wird sichtbar */
+    spec.toneHz       = FM_LEVEL_TONE;
+    spec.amplitude    = FM_LEVEL_AMP;
+    spec.signalUntil  = -1;
+    spec.noteOnAt     = useNoteOn ? 0 : -1;
+    spec.noteOffAt    = -1;
+    spec.note         = FM_FIXED_REF;
+    spec.window.sampleRate  = FM_SR;
+    spec.window.warmupMs    = PL_WARMUP_MS;
+    spec.window.glideMs     = b->value[PL_PARAM_GLIDE_MS];
+    spec.window.guardMs     = FM_LEVEL_GUARD;
+    spec.window.windowMs    = FM_LEVEL_WIN_MS;
+    spec.window.onsetSample = 0;
+
+    return pl_level_render(b, &spec, out);
+}
+
+static void test_steady_level(void)
+{
+    static const float semis[] = { 0.0f, 7.0f, -12.0f };
+    PL_LevelResult lv[3];
+    PL_LevelResult mono;
+    PL_ParamBlock b;
+    const double panDb = 20.0 * log10(1.0 / sqrt(2.0));
+    char buf[300];
+    int i;
+
+    for (i = 0; i < 3; i++) {
+        free_block(&b, 440.0f, semis[i]);
+        if (probe_level(&b, 0, &lv[i]) != 0) {
+            report("F5", 0, "pl_level_render() fehlgeschlagen");
+            return;
+        }
+        snprintf(buf, sizeof(buf),
+                 "Faktor %.4f: RMS %.4f, Peak %.4f, Stereo-RMS %.4f, "
+                 "Fenster %d..%d (%.0f..%.0f ms)",
+                 pow(2.0, (double)semis[i] / 12.0),
+                 lv[i].rms, lv[i].peak, lv[i].rmsStereo,
+                 lv[i].windowStart, lv[i].windowEnd,
+                 1000.0 * (double)lv[i].windowStart / (double)FM_SR,
+                 1000.0 * (double)lv[i].windowEnd / (double)FM_SR);
+        report("F5", lv[i].windowEnd > lv[i].windowStart
+                         && lv[i].rms > 1.0e-3, buf);
+    }
+
+    /* F6: FREE gegen MIDI_MONO bei Faktor 1,0, gleicher Eingang (440 Hz,
+     * 0,5). Erwartet wird nur das Equal-Power-Pan (1/sqrt(2) je Kanal). */
+    mono_block(&b);
+    if (probe_level(&b, 1, &mono) != 0) {
+        report("F6", 0, "pl_level_render() (MIDI_MONO) fehlgeschlagen");
+        return;
+    }
+
+    {
+        const double dDb = 20.0 * log10((lv[0].rms + 1e-12)
+                                        / (mono.rms + 1e-12));
+        const double dStereo = 20.0 * log10((lv[0].rmsStereo + 1e-12)
+                                            / (mono.rmsStereo + 1e-12));
+        snprintf(buf, sizeof(buf),
+                 "Faktor 1,0: FREE RMS %.4f (Peak %.4f) vs MIDI_MONO "
+                 "%.4f (Peak %.4f) = %.2f dB; Panning 1/sqrt(2) = %.2f dB, "
+                 "Rest %.2f dB",
+                 lv[0].rms, lv[0].peak, mono.rms, mono.peak, dDb, panDb,
+                 dDb - panDb);
+        report("F6", dDb >= -6.0 && dDb <= 0.0, buf);
+        printf("       Stereo-RMS: FREE %.4f, MIDI_MONO %.4f (%+.2f dB)\n",
+               lv[0].rmsStereo, mono.rmsStereo, dStereo);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /*        F3/F4: Panik-Sicherheit und RT-Guard im FREE-Pfad            */
 /* ------------------------------------------------------------------ */
 
@@ -250,6 +370,7 @@ int main(void)
     printf("SR %d Hz, Block %d, FFT %d, feste Referenznote MIDI %d\n\n",
            FM_SR, FM_BLOCK, FM_FFT, FM_FIXED_REF);
     test_factor_and_latency();
+    test_steady_level();
     test_panic_and_rt();
     printf("\n%s (%d Fehler)\n",
            (g_failures == 0) ? "ALLE PASS" : "FEHLER", g_failures);

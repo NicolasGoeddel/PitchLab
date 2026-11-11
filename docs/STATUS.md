@@ -4184,3 +4184,28 @@ Branch `wp-46-unified-engine`. **Erste hörbare Änderung: FREE klingt jetzt
 - **Offen für Schritt 4:** Ein Kanalzahl-Umbau im laufenden Poly-Pfad bleibt
   latent (Kanalwünsche wirken weiterhin auf den Codec); MIDI_MONO und
   REFERENCE sind noch nicht umgestellt.
+
+## WP-46 Messprüfung — Pegel im eingeschwungenen Zustand (2026-11-11)
+
+Reine Messarbeit, **kein DSP geändert, keine Referenzdatei regeneriert**.
+
+- **Neue Hilfsdatei** `tests/support/pl_level_probe.{h,c}`: bestimmt den
+  Beginn des Auswertefensters aus gemeldeter Latenz + `PL_WARMUP_MS` (85 ms) +
+  4× Glide + 20 ms Sicherheitsabstand und wertet danach 150 ms aus (RMS, Peak,
+  Stereo-RMS, tatsächliche Fenstergrenze in Samples). Zwei Wege: fertigen
+  Puffer auswerten oder den Durchlauf über die Instanz selbst rendern.
+- **Antwort auf die Kernfrage:** FREE ist gegenüber MIDI_MONO bei Faktor 1,0
+  im eingeschwungenen Zustand **exakt −3,01 dB je Kanal** leiser
+  (RMS 0,2500 gegen 0,3535; Peak 0,3536 gegen 0,5002). Das ist vollständig
+  das Equal-Power-Pan des Poly-Pfads (1/√2); der Rest ist 0,00 dB. Es bleibt
+  **kein echter Pegelunterschied**.
+- **Die 8–9 dB aus `instance_render` sind ein Messartefakt:** dort sind die
+  Fenster 2048 Samples lang und liegen bei `mono_unity`/`mono_seven` komplett
+  in der 85-ms-Einblendung. Die Golden-Werte bleiben unverändert; der
+  Dateikopf von `tests/instance_render_test.c` hält das jetzt fest.
+- **`unified_mode`** misst die Pegel nun eingeschwungen (Fenster
+  36 912..44 112 Samples = 769..919 ms). Die Zahlen ändern sich nur um
+  ~0,02 dB (0,3536 → 0,3542; 0,2500 → 0,2505): dieses Fenster lag schon vorher
+  hinter der Einblendung. Der Faktor-1,19-Fall bleibt phasenlageabhängig
+  (MIDI_MONO 0,0135, MIDI_POLY 0,1920) und ist weiterhin kein Loudness-Maß.
+- `make test`: **52/52 grün**, `param_race` übersprungen, ~27,5 s.
