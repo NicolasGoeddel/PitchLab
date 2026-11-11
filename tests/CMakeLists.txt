@@ -911,6 +911,22 @@ pl_add_level_probe(pl_mono_play_test)
 add_test(NAME mono_play COMMAND pl_mono_play_test)
 
 # ---------------------------------------------------------------------------
+# WP-47 (schlank): Bewertung PSOLA gegen den bestehenden Vocoder. Reine
+# Testhilfe (tests/support/pl_psola_proto.*); KEIN Produktivpfad, keine
+# Engine-Integration, kein Parameter. Latenz, Tonhoehe, Rechenlast, Klick,
+# Formant-/Schwerpunktverschiebung, Sprache und Dreiklang.
+# ctest `psola_eval` (Label core).
+# ---------------------------------------------------------------------------
+set(PL_PSOLA_PROTO_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/support/pl_psola_proto.c")
+add_executable(pl_psola_eval_test psola_eval_test.c "${PL_PSOLA_PROTO_SRC}")
+target_link_libraries(pl_psola_eval_test PRIVATE pl_dsp pl_analysis m)
+target_compile_options(pl_psola_eval_test PRIVATE -Wall -Wextra)
+target_include_directories(pl_psola_eval_test
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/support")
+add_test(NAME psola_eval COMMAND pl_psola_eval_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-

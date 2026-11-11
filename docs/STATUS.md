@@ -4495,3 +4495,51 @@ T2 unangetastet, kein Push.
 
 **Tests:** `make test` **54 registriert, 53 grün, `param_race` übersprungen**,
 Laufzeit **28,27 s**.
+
+## WP-47 (schlank) — PSOLA gegen den Ist-Vocoder (2026-11-11)
+
+**Nutzerentscheidung:** Nur PSOLA wird gegen den heutigen Vocoder bewertet;
+die übrigen fünf WP-47-Kandidaten bleiben bewusst unbewertet. Reine Bewertung,
+**kein Produktivpfad, keine Engine-Integration, kein Parameter**.
+
+**Messbasis:** neuer ctest `psola_eval` (Label `core`) mit dem Testprototyp
+[`tests/support/pl_psola_proto.h`](tests/support/pl_psola_proto.h:1) /
+[`tests/support/pl_psola_proto.c`](tests/support/pl_psola_proto.c:1):
+zwei Perioden Kornlänge, Hann, 50 % Überlappung, Resampling auf die
+Zielperiode, Periodenmarken aus dem vorhandenen YIN/CMNDF-Detektor. Der
+Vocoder läuft mit FFT 1024/Osamp 4. 48 kHz, 2-s-Szenen.
+
+| Kandidat | Latenz | Tonhöhe (Sinus 220 → 261,6 Hz) | Rechenlast | Klick Sinus | Formant (Zentroid Ausgang/Trocken) |
+|---|---:|---:|---:|---:|---:|
+| Vocoder (Ist) | 24,0 ms | −0,29 ct | 127× Echtzeit | 0,050 | 1,489 |
+| PSOLA (2 Perioden, Resampling) | 9,1 ms (Sinus) / 15,4 ms (C3 130 Hz) / 36,3 ms (Dreiklang) | −0,29 ct | 673× Echtzeit | 0,053 | 1,490 |
+
+- **Tonhöhe:** PSOLA trifft den Sinus genauso exakt wie der Vocoder
+  (−0,29 ct); auf dem Vokal bei +7 Halbtönen −0,15 ct (Vocoder +5,17 ct).
+- **Latenz:** 9,1 ms bei 220 Hz, **15,4 ms bei C3 (130 Hz)** — unter dem
+  WP-48-Ziel von 20 ms. Beim Dreiklang steigt sie durch die mehrdeutige
+  Periodenschätzung auf 36,3 ms (dokumentierte Grenze).
+- **Rechenlast:** PSOLA ist im Prototyp rund 5× schneller als der Vocoder
+  (673× vs. 127× Echtzeit, Wanduhr, nur Orientierung).
+- **Klick:** Sinus 0,053 (Vocoder 0,050) — sauber. Vokal 0,777 (Vocoder
+  0,588), Sprache 1,424 (Vocoder 2,456): der raue PSOLA-Ausgang und die
+  Zischlaute sind noch nicht gate-tauglich; das ist WP-48-Arbeit.
+- **Formant:** Beide Motoren verschieben den Schwerpunkt mit dem Faktor
+  (≈1,49). Die Resampling-Variante liefert **keinen** Formant-Erhalt;
+  WP-60 (oder die Korn-Strategie „gleiche Länge“) bleibt nötig.
+- **Akkord:** finit, kein NaN, Klick 0,097; die Periodenmarke ist mehrdeutig —
+  das ist die in WP-48 ausdrücklich zu dokumentierende Grenze.
+
+**Harte Prüfungen:** P1 (PSOLA-Tonhöhe ≤ 5 ct), P2 (Latenz C3 ≤ 20 ms),
+P3 (Klick Sinus < 0,5, finit), P4 (Determinismus byte-gleich), P5
+(Vocoder-Latenz == `pl_latency_samples(1024)`) — alle grün.
+
+**Empfehlung:** PSOLA ist für monophone, tieftonige Harmonizer-Signale
+vielversprechend (Latenz, Tonhöhe, Rechenlast). Vor dem Serieneinsatz braucht
+es eine bessere Unvoiced-/Kornbehandlung (Sprache, Klick) und für den
+Vokalklang die Formantstufe. **WP-48 als wählbarer Motor umsetzen**, mit der
+Grenze Akkord/polyphones Material und WP-60 für den Formant-Erhalt.
+
+**Tests:** `make test` **55 registriert, 54 grün, `param_race` übersprungen**,
+Laufzeit **28,89 s** (`psola_eval` 0,68 s). Keine Baseline regeneriert, T2
+unangetastet, kein Push.

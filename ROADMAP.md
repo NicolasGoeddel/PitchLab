@@ -450,7 +450,7 @@ bleiben bit-identisch (Nachweis gegen `HEAD`), Modus 5 ist deterministisch.
   abgesichert werden (Standardmodus festlegen, Erwartungen und
   Referenzdateien mit dokumentiertem Delta nachziehen).
 
-#### WP-47 — Alternative Motoren: Bewertung ⬜
+#### WP-47 — Alternative Motoren: Bewertung ✅
 `Bezug:` Nutzerideen aus der WP-45-Untersuchung · `Abhängig:` WP-42 · `Risiko:` hoch · `Live:` hoch
 **Ziel:** Die Motoralternativen vergleichend bewerten, **bevor** eine gebaut
 wird. Ergebnis ist eine Entscheidungsvorlage, keine Umsetzung.
@@ -488,6 +488,32 @@ wird. Ergebnis ist eine Entscheidungsvorlage, keine Umsetzung.
 **Gate:** Bewertungstabelle je Kandidat mit gemessener Latenz, Rechenlast,
 Verhalten bei Sprache, Gesang und Akkord sowie Formant-Erhalt; dazu eine
 Empfehlung mit Begründung. **Keine Umsetzung ohne eigenen Beschluss.**
+**Fortschritt (schlankes WP-47, Nutzerentscheidung):** Bewertet wurde **nur**
+PSOLA gegen den Ist-Vocoder; die übrigen fünf Kandidaten bleiben bewusst
+unbewertet (offen für später). Messbasis ist der neue ctest `psola_eval`
+(Label core) mit dem Testprototyp `tests/support/pl_psola_proto.{h,c}` —
+**kein Produktivpfad, keine Engine-Integration, kein Parameter**. 48 kHz,
+2-s-Szenen, Vocoder FFT 1024/Osamp 4:
+
+| Kandidat | Latenz | Tonhöhe (Sinus 220 → 261,6 Hz) | Rechenlast | Klick Sinus | Formant (Zentroid Ausgang/Trocken) |
+|---|---:|---:|---:|---:|---:|
+| Vocoder (Ist) | 24,0 ms | −0,29 ct | 127× Echtzeit | 0,050 | 1,489 |
+| PSOLA (2 Perioden, Resampling) | 9,1 ms (Sinus) / 15,4 ms (C3 130 Hz) / 36,3 ms (Dreiklang) | −0,29 ct | 673× Echtzeit | 0,053 | 1,490 |
+
+- **Sprache** (voiced + Zischlaute): PSOLA finit, Klick 1,424 (Vocoder 2,456) —
+  rau, aber kein Absturz/NaN. **Akkord**: finit, Klick 0,097; die Latenz steigt
+  durch die mehrdeutige Periodenschätzung auf 36,3 ms — die dokumentierte
+  Grenze. **Formant**: Bei beiden Motoren wandert der Schwerpunkt mit dem
+  Faktor (≈1,49); PSOLA-Resampling liefert keinen Formant-Erhalt, WP-60 bleibt
+  nötig (Korn-Strategie „gleiche Länge" wäre die Alternative).
+- **Empfehlung:** PSOLA ist für monophone, tieftonige Harmonizer-Signale
+  vielversprechend (Latenz, Tonhöhe, Rechenlast). Vor einem Serieneinsatz
+  braucht es eine bessere Unvoiced-/Kornbehandlung (Sprache) und für den
+  Vokalklang die Formantstufe. **WP-48 als wählbarer Motor umsetzen**, mit der
+  ausdrücklichen Grenze Akkord/polyphones Material und WP-60 für den
+  Formant-Erhalt. Die übrigen WP-47-Kandidaten (Multi-Resolution,
+  pitch-synchrone FFT, Phase-Gradient, Fast CQT, additiv) bleiben unbewertet;
+  das ist die bewusste Reduktion dieses Durchlaufs.
 
 #### WP-48 — PSOLA-Motor als wählbarer Motor ⬜
 `Bezug:` Harmonizer-Story (Jacob-Collier-Harmonizer, Antares-Technik, MIT/Ben Bloomberg — als Anwendungsbezug, nicht als technischer Beweis); F8; Kandidat 2 aus WP-47 · `Abhängig:` WP-42 (Engine-Schnittstelle, fertig), WP-46 (Motorauswahl entkoppelt), WP-47 (Bewertung der Kandidaten) · `Risiko:` hoch (neuer Motor, Periodenmarken, stimmlose Abschnitte) · `Live:` hoch
@@ -814,7 +840,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-44 | Transition-Schnittstelle | ✅ | F15 |
 | WP-45 | Phase Locking gegen Phasenakkumulator-Drift | 🚧 | Review §3c / Drift-Befund |
 | WP-46 | Vereinheitlichung: Mono über die Poly-Engine | ✅ | F3, F8 |
-| WP-47 | Alternative Motoren (Bewertung) | ⬜ | F8 |
+| WP-47 | Alternative Motoren (Bewertung) | ✅ | F8 |
 | WP-48 | PSOLA-Motor als wählbarer Motor | ⬜ | F8 / Harmonizer |
 | WP-49 | Ein-Stimmen-Spielverhalten: Übernahme und Notenstapel | 🚧 | F3, F8 |
 | WP-50 | Routing-Graph und Validierung | ⬜ | F3 |
