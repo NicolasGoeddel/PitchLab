@@ -4623,9 +4623,46 @@ Default bleibt Motor 0 (Vocoder), die 56 bestehenden Tests sind unverändert.
 **Offen (deshalb bleibt WP-48 🚧):**
 - Formant-Erhalt bei +7 HT: Die Resampling-Variante verschiebt Formanten;
   WP-60 bleibt nötig.
-- Akkord-/Sprach-Klangvergleich im Produktionsmotor und die spätere
-  Parameter-/UI-Auswahl.
+- Akkord-/Sprach-Klangvergleich im Produktionsmotor.
 
 **Tests:** `make test` **57 registriert, 56 grün, `param_race` übersprungen**,
-Laufzeit **29,92 s** (`psola_motor` 0,06 s). Keine Baseline regeneriert, T2
-unangetastet, kein Push.
+Laufzeit **29,92 s** (`psola_motor` 0,06 s). T2 unangetastet, kein Push.
+
+## WP-48b Teil 3 — Motor als Parameter und UI-Auswahl (2026-11-11)
+
+Der Motor ist jetzt im Host hörbar: neuer Parameter **`engineMotor`**
+(Choice `Phase Vocoder` / `PSOLA`, Default `Phase Vocoder`, **nicht**
+automatisierbar) mit Auswahlfeld im Editor unter „Voices“.
+
+- **Deskriptor zuerst:** Eintrag am **Ende** der Tabelle, neues Enum
+  `PL_PARAM_ENGINE_MOTOR`; bestehende IDs und Choice-Indizes unverändert.
+- **Kern:** `apply_parameter` setzt nur einen Wunsch
+  (`pl_instance_set_motor`); gebaut und überblendet wird in `service()`.
+  `pl_instance_prepare` übernimmt einen gesetzten Startwert schon in den
+  **ersten** Build, damit ein geladenes Preset ohne Nachbau startet.
+- **UI:** ComboBox + `ComboBoxAttachment`; Choice-Strings kommen aus dem
+  Deskriptor, Höhe 900 → 930 px.
+- **Zustand:** Ältere Kern-Blobs (18 Parameter) werden vom strikten Parser
+  abgelehnt; der Adapter fällt dann wie bisher auf den APVTS-/Legacy-Pfad
+  zurück, die 18 alten Werte bleiben erhalten, `engineMotor` startet auf dem
+  Default (Vocoder). Kein Migrationscode nötig, kein Parameter umbenannt.
+
+**Messung (`psola_motor`, 48 kHz, Block 256, FFT 4096)**
+
+| Prüfung | Ergebnis |
+|---|---|
+| M6a `engineMotor=1` | PSOLA aktiv, Latenz **738** (2 Perioden) |
+| M6b `engineMotor=0` | Vocoder aktiv, Latenz **4224** = 128 + FFT |
+| M7 Startwert 1 im Initialblock | Motor 1 sofort aktiv, **genau 1** Poly-Build, Latenz **738** |
+
+**Testanpassungen (bewusst, begründet)**
+- `params_golden.txt`: genau **eine** Zeile ergänzt (`engineMotor`), keine
+  bestehende Zeile verändert.
+- `params_descriptor`: Anzahl 18 → **19**, ID-Liste und Choice-Strings erweitert.
+- `state_host`: Blob-Größe wird jetzt aus `PL_PARAM_COUNT` berechnet
+  (102 → 106), statt hart 102 zu prüfen.
+- `vst3_param_probe`: erwartete Gesamtzahl **20** = 19 Deskriptor-Parameter +
+  Wrapper-Bypass (vorher 19).
+
+**Tests:** `make test` **57 registriert, 100 % grün** (`param_race`
+übersprungen), Laufzeit **32,29 s**. T2 unangetastet, kein Push.

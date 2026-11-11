@@ -50,6 +50,10 @@ typedef enum {
     PL_PARAM_SPREAD,
     PL_PARAM_VELOCITY_FLOOR,
     PL_PARAM_VELOCITY_CEILING,
+    /* WP-48b: Klangmotor der Poly-Engine (0 = Phase Vocoder, 1 = PSOLA).
+     * Neu am Ende angehaengt; die bestehenden IDs und Choice-Indizes bleiben
+     * unveraendert. */
+    PL_PARAM_ENGINE_MOTOR,
     PL_PARAM_COUNT
 } PL_ParamId;
 

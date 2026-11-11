@@ -599,9 +599,18 @@ Nominal-Latenz statt Kornwiederholung; Unvoiced-/Zischlaut-Pfad getestet.
 `psola_voice` S7: Peak@D **0,4999**, Peak@2D **0,0000** (kein Duplikat);
 S4-Burst **16,5 ms**; S8 voiced **0,3535**, unvoiced **0,1478** ohne Aussetzer;
 S9 Akkord finit (RMS **0,1788**, Klick **1,635** — erwartete Grenze).
+**WP-48b Teil 3 abgeschlossen (hörbar im Host):** Der Motor ist jetzt ein echter
+Parameter `engineMotor` (Choice 0 = `Phase Vocoder`, 1 = `PSOLA`, nicht
+automatisierbar, Default Vocoder) mit Auswahlfeld im Editor unter „Voices“.
+Der Parameterweg ist Ende-zu-Ende getestet: `psola_motor` **M6a/M6b** schalten
+über `pl_instance_set_param` um und zurück (Latenz **738** ↔ **4224**);
+**M7** belegt, dass ein gesetzter Startwert schon im ersten Build landet
+(genau **1** Build, Latenz **738**). Golden `params_golden.txt` um genau eine
+Zeile ergänzt; `params_descriptor` erwartet **19** Parameter; `state_host`
+berechnet die Blob-Groesse jetzt aus `PL_PARAM_COUNT`; `vst3_param_probe`
+erwartet **20** (19 Parameter + Wrapper-Bypass).
 **Noch offen:** Formant-Erhalt bei +7 HT (Resampling verschiebt mit; WP-60),
-Akkord-/Sprach-Klangvergleich im Produktionsmotor und die spätere
-Parameter-/UI-Auswahl. Status bleibt **🚧**, nicht ✅.
+Akkord-/Sprach-Klangvergleich im Produktionsmotor. Status bleibt **🚧**, nicht ✅.
 
 #### WP-49 — Ein-Stimmen-Spielverhalten: Übernahme und Notenstapel 🚧
 `Bezug:` Nutzerbefund „bei MIDI_MONO springt der Ton langsamer an als bei MIDI_POLY, schnelle Linien klingen leiser“; F3, F8 · `Abhängig:` WP-46 (MIDI_MONO läuft über den Poly-Motor mit wirksamer Grenze 1) · `Risiko:` mittel (Spielgefühl, Notenverwaltung) · `Live:` hoch (Ansprache, Pegel, Legato)

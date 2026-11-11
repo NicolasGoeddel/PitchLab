@@ -63,7 +63,7 @@ flowchart LR
         POLY["Poly-Engine<br/>bis 8 Stimmen<br/>Noten 0..maxVoices-1"]
     end
 
-    subgraph AUD["Audio-Pfad (ein Motor)"]
+    subgraph AUD["Audio-Pfad (ein Motor, waehlbar: Vocoder oder PSOLA)"]
         MIX["PL_Mix der Poly-Engine<br/>Wet-Gate + Dry-Ring<br/>Dry ungegated<br/>latenzkompensiert"]
         LIM["Limiter -0.3 dBFS"]
     end
@@ -84,6 +84,7 @@ flowchart LR
         DW["dryWet"]
         SP["spread"]
         FS["fftSize / oversampling"]
+        EM["engineMotor (WP-48b)<br/>0 Vocoder, 1 PSOLA"]
     end
 
     I1 --> D1
@@ -109,6 +110,7 @@ flowchart LR
     DW -.-> MIX
     SP -.-> POLY
     FS -.-> POLY
+    EM -.-> POLY
 ```
 
 **Feste Regeln (gelten überall):**
@@ -119,8 +121,11 @@ flowchart LR
 - Der MIDI-Out speist sich **ausschließlich aus der Detection von `input_1`**.
   Eingehendes MIDI wird konsumiert und **nicht** durchgeschleift; ein
   eingehendes Pitch-Wheel erreicht den MIDI-Out **nicht**.
-- Der Analysepfad erhöht die Audiolatenz **nicht**; gemeldet wird
-  `pl_latency_samples(fft) = FRAME_SIZE + FFT` (`PL_LATENCY_FRAME = 128`).
+- Der Analysepfad erhöht die Audiolatenz **nicht**; gemeldet wird beim
+  Vocoder-Motor `pl_latency_samples(fft) = FRAME_SIZE + FFT`
+  (`PL_LATENCY_FRAME = 128`). Im PSOLA-Motor ist die gemeldete Latenz
+  `2 · round(sampleRate / 130)` (bei 48 kHz 738 Samples ≈ 15,4 ms) und folgt
+  nach einem Motorwechsel erst, wenn der Swap aktiv ist.
 - Der Faktor wird hart auf **0.25 … 4.0** begrenzt. Wird geclampt, zeigt die
   Diagnose ein **Warndreieck**.
 

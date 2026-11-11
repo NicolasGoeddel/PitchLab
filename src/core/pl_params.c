@@ -21,6 +21,9 @@ static const char* const kPitchReferenceChoices[] =
     { "Snap to Note", "Follow Input", "Fixed A4" };
 static const char* const kVoiceMixChoices[] =
     { "SUM_1_OVER_N", "SUM_1_OVER_SQRT_N", "AUTO_AGC" };
+/* WP-48b: Reihenfolge = Motor-Enum (0 = Vocoder, 1 = PSOLA). */
+static const char* const kEngineMotorChoices[] =
+    { "Phase Vocoder", "PSOLA" };
 
 /*
  * Kanonische Parametertabelle.
@@ -102,7 +105,11 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_VELOCITY_CEILING] =
     { "velocityCeiling", "Velocity Ceiling", PL_PARAM_FLOAT,
       -30.0, 0.0, -6.0, 0.1, 1, NULL, 0,
-      "dBFS", "Obere Schwelle der Velocity-Kennlinie.", "Velocity" }
+      "dBFS", "Obere Schwelle der Velocity-Kennlinie.", "Velocity" },
+    [PL_PARAM_ENGINE_MOTOR] =
+    { "engineMotor", "Engine Motor", PL_PARAM_CHOICE,
+      0.0, 1.0, 0.0, 1.0, 0, kEngineMotorChoices, 2,
+      "", "Klangmotor der Poly-Engine: Phase Vocoder (bisher) oder PSOLA.", "Engine" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -129,7 +136,8 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_DRY_WET]              = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_SPREAD]               = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_VELOCITY_FLOOR]       = PL_TARGET_MIDI_OUT,
-    [PL_PARAM_VELOCITY_CEILING]     = PL_TARGET_MIDI_OUT
+    [PL_PARAM_VELOCITY_CEILING]     = PL_TARGET_MIDI_OUT,
+    [PL_PARAM_ENGINE_MOTOR]         = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

@@ -567,6 +567,13 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
             pl_midi_out_setVelocityCeilingDb(s->midiOut, value);
         break;
 
+    case PL_PARAM_ENGINE_MOTOR:
+        /* WP-48b: Der Motorwechsel ist ein Swap-Reconfigure. Wie bei FFT/
+         * Oversampling ist das hier nur der Wunsch; gebaut und ueberblendet
+         * wird ausschliesslich in service() (Control-Thread). */
+        pl_instance_set_motor(s, (int)(value + 0.5f));
+        break;
+
     case PL_PARAM_COUNT:
         break;
     }
@@ -1008,6 +1015,9 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     apply_parameter_from_params(s, PL_PARAM_PITCH_SOURCE,    PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_PITCH_SEMITONES, PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_GLIDE_MS,        PL_MODE_RESYNC);
+    /* WP-48b: Motorwunsch vor dem ersten Build hinterlegen, damit die
+     * Start-Engine bereits mit dem gewaehlten Motor gebaut wird. */
+    apply_parameter_from_params(s, PL_PARAM_ENGINE_MOTOR,    PL_MODE_RESYNC);
 
     /* WP-33: Kanalzahl des Aufbaus als Anforderung hinterlegen und ALLE
      * Wuensche auf dem Control-Thread anwenden - so landet die Kanalzahl im
@@ -1292,9 +1302,10 @@ int pl_instance_get_formant_mode(const PL_Instance* s)
         SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX);
 }
 
-/* WP-48b (experimentell): 0 = Vocoder (Default), 1 = PSOLA. Nur ein atomarer
- * Wunsch; angewendet im Control-Thread als Swap-Reconfigure. Kein Parameter,
- * kein State-/Preset-Einfluss. */
+/* WP-48b: 0 = Vocoder (Default), 1 = PSOLA. Nur ein atomarer Wunsch;
+ * angewendet im Control-Thread als Swap-Reconfigure. Gespeist wird er aus dem
+ * Parameter `engineMotor` (Choice 0/1); der direkte Aufruf bleibt fuer Tests
+ * und spaetere Adapter erhalten. */
 void pl_instance_set_motor(PL_Instance* s, int motor)
 {
     if (s == NULL)

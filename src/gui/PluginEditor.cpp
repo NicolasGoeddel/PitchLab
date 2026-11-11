@@ -115,6 +115,21 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     voiceMixBox.addItemList(descriptorChoiceItems("voiceMix"), 1);
     addAndMakeVisible(voiceMixBox);
 
+    /* WP-48b: Klangmotor der Poly-Engine. Choice-Reihenfolge == Motor 0/1
+       (Phase Vocoder, PSOLA) und kommt aus dem Deskriptor. Beim Umschalten
+       baut der Kern die Engine im Hintergrund neu, blendet ueber und meldet
+       die neue Latenz an den Host. */
+    motorLabel.setText("Engine Motor", juce::dontSendNotification);
+    addAndMakeVisible(motorLabel);
+    motorBox.addItemList(descriptorChoiceItems("engineMotor"), 1);
+    motorBox.setTooltip(
+        "Klangmotor: Phase Vocoder ist der bisherige Klang mit 128 + FFT "
+        "Samples Verzoegerung. PSOLA setzt Koerner auf die Pitch-Periode und "
+        "kommt mit zwei Perioden aus (bei 48 kHz ca. 15 ms). Der Wechsel "
+        "laeuft im Hintergrund mit Ueberblendung; die Latenzmeldung folgt dem "
+        "neuen Motor.");
+    addAndMakeVisible(motorBox);
+
     dryWetLabel.setText("Dry/Wet (%)", juce::dontSendNotification);
     addAndMakeVisible(dryWetLabel);
     configureHorizontalSlider(dryWetSlider, 70);
@@ -279,12 +294,13 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     refDiagLabel.setFont(monoFont);
     addAndMakeVisible(refDiagLabel);
 
-    /* ---- Attachments (alle 19 registrierten Parameter) ---- */
+    /* ---- Attachments (alle registrierten Parameter) ---- */
     pitchAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "pitchSemitones", pitchSlider);
     fftAttachment   = std::make_unique<ComboAttachment>(processorRef.parameters, "fftSize", fftBox);
     osampAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "oversampling", osampBox);
     maxVoicesAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "maxVoices", maxVoicesBox);
     voiceMixAttachment  = std::make_unique<ComboAttachment>(processorRef.parameters, "voiceMix", voiceMixBox);
+    motorAttachment     = std::make_unique<ComboAttachment>(processorRef.parameters, "engineMotor", motorBox);
     dryWetAttachment    = std::make_unique<SliderAttachment>(processorRef.parameters, "dryWet", dryWetSlider);
     spreadAttachment    = std::make_unique<SliderAttachment>(processorRef.parameters, "spread", spreadSlider);
     midiAttachment  = std::make_unique<ButtonAttachment>(processorRef.parameters, "midiOutEnabled", midiToggle);
@@ -317,7 +333,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         buildInfoText = info;
     }
 
-    setSize(500, 900);
+    setSize(500, 930);
     startTimer(33);   /* ~30 Hz, gedrosseltes UI-Update */
 }
 
@@ -488,6 +504,7 @@ void PluginEditor::resized()
     sectionHeader(voicesSection);
     comboRow(maxVoicesLabel, maxVoicesBox, 80);
     comboRow(voiceMixLabel, voiceMixBox, 170);
+    comboRow(motorLabel, motorBox, 150);
     sliderRow(dryWetLabel, dryWetSlider);
     sliderRow(spreadLabel, spreadSlider);
     comboRow(phaseLockLabel, phaseLockBox, 120);

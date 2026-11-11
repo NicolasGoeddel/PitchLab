@@ -19,3 +19,4 @@ dryWet	float	0	100	100	0.1	1	POLY_ENGINE	-
 spread	float	0	100	35	0.1	1	POLY_ENGINE	-
 velocityFloor	float	-90	-12	-48	0.1	1	MIDI_OUT	-
 velocityCeiling	float	-30	0	-6	0.1	1	MIDI_OUT	-
+engineMotor	choice	0	1	0	1	0	POLY_ENGINE	Phase Vocoder, PSOLA

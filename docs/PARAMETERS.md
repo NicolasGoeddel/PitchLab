@@ -505,7 +505,7 @@ entsteht **keine** Zusatzlast.
 
 ### U1 — Parameter → UI-Control (Vollständigkeit)
 
-Alle 18 registrierten Parameter sind im Editor gebunden (Abschnitte „Pitch",
+Alle 19 registrierten Parameter sind im Editor gebunden (Abschnitte „Pitch",
 „Voices", „MIDI", „Detection"); `tests/ui_param_coverage.py` prüft dies.
 
 | Parameter | UI-Control |
@@ -528,9 +528,36 @@ Alle 18 registrierten Parameter sind im Editor gebunden (Abschnitte „Pitch",
 | `spread` | Slider |
 | `velocityFloor` | Slider *(vorher fehlend)* |
 | `velocityCeiling` | Slider *(vorher fehlend)* |
+| `engineMotor` | ComboBox (WP-48b) |
 
 `fixedReferenceNote` erscheint als Notenname mit Nummer (z. B. `C3 (48)`),
 Default `A4 (69)`; der ComboBox-Index entspricht direkt der MIDI-Note (0…127).
+
+---
+
+## 8a. `engineMotor` — Klangmotor der Poly-Engine (WP-48b)
+
+Bis WP-46 gab es genau einen Weg, Tonhöhe zu verschieben: den Phasen-Vocoder.
+`engineMotor` stellt einen zweiten Motor daneben und macht ihn wählbar.
+
+| Wahl | Index | Was du hörst | Gemeldete Latenz (48 kHz, FFT 4096) |
+|---|---|---|---|
+| `Phase Vocoder` | 0 (Default) | bisheriger Klang, weich, formantstabil | 4224 Samples ≈ 88 ms |
+| `PSOLA` | 1 | körnige Synthese auf der Pitch-Periode, kürzere Verzögerung, empfindlicher bei großen Intervallen und Akkorden | 2 Perioden ≈ 738 Samples ≈ 15,4 ms |
+
+Wirkmechanismus: Der Parameter ist ein **Wunsch**. Der Control-Thread baut die
+neue Engine, füllt ihre Historie (Priming), blendet über einen kurzen Crossfade
+um und meldet erst dann die neue Latenz an den Host. Im Audiopfad passiert
+dabei keine Allokation, kein Lock und kein String-Lookup.
+
+Grenzen (Stand WP-48b):
+
+- Nicht automatisierbar (`automatable = 0`), weil jeder Wechsel einen
+  Engine-Build mit Priming auslöst.
+- Formant-Erhalt bei großen Aufwärtsintervallen ist noch offen (WP-60 hängt
+  bisher nur am Vocoder-Pfad).
+- Akkorde und Sprache sind im PSOLA-Motor hörbar, aber noch nicht
+  „release-reif“ abgestimmt; die Messungen stehen in `docs/STATUS.md`.
 
 ---
 
@@ -576,4 +603,5 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `spread` | float | 0.0 … 100.0 | 0.1 | 35.0 | ja | - | POLY_ENGINE |
 | `velocityFloor` | float | -90.0 … -12.0 | 0.1 | -48.0 | ja | - | MIDI_OUT |
 | `velocityCeiling` | float | -30.0 … 0.0 | 0.1 | -6.0 | ja | - | MIDI_OUT |
+| `engineMotor` | choice | - | - | Phase Vocoder | nein | Phase Vocoder, PSOLA | POLY_ENGINE |
 <!-- END GENERATED -->

@@ -1,7 +1,7 @@
 /*
  * PitchLab - WP-48b (Teil 1): Motor-Schalter und Latenz/PDC
  *
- * Prueft den experimentellen Motorschalter ueber die host-neutrale Instanz:
+ * Prueft den Motorschalter ueber die host-neutrale Instanz:
  *   M1 Default ist der Vocoder; die gemeldete Latenz ist 128 + FFT (4224).
  *   M2 Umschalten auf PSOLA (Motor 1) ueber set_motor + service/process:
  *      die neue Engine wird gebaut, geprimt und klickfrei getauscht; die
@@ -10,8 +10,11 @@
  *      Klick (max|delta|/RMS < 0,5).
  *   M4 Zurueck auf den Vocoder: Latenz wieder 4224, Ausgang finit.
  *   M5 RT-Guard: process()/begin_block() allokieren/sperren nicht.
+ *   M6 Parameterweg: pl_instance_set_param(engineMotor) schaltet um (1 -> 0).
+ *   M7 Startwert: mit engineMotor = 1 im Initialblock startet die Instanz
+ *      direkt im PSOLA-Motor (genau ein Build, Latenz 738).
  *
- * Reines C11, keine Host-Abhaengigkeit. Kein Parameter, kein State.
+ * Reines C11, keine Host-Abhaengigkeit.
  */
 
 #include <stdio.h>
@@ -212,6 +215,50 @@ int main(void)
 
     report("M5", pl_rt_guard_violation_count() == 0,
            "process(): 0 Allokationen/Locks in der geschuetzten Region");
+
+    /* M6: derselbe Weg, den der Host-Adapter geht - der Parameter
+     * `engineMotor` (Choice 0/1) ueber pl_instance_set_param. */
+    pl_instance_set_param(s, PL_PARAM_ENGINE_MOTOR, 1.0);
+    ok = pump_to_motor(s, &b, in, out, 1, 4000);
+    report("M6a", ok
+                  && pl_instance_get_motor(s) == 1
+                  && pl_instance_latency(s) == pl_psola_nominal_latency(
+                         (double)PM_SR),
+           "engineMotor=1 -> PSOLA aktiv, Latenz 2 Perioden");
+    pl_instance_set_param(s, PL_PARAM_ENGINE_MOTOR, 0.0);
+    ok = pump_to_motor(s, &b, in, out, 0, 4000);
+    report("M6b", ok
+                  && pl_instance_get_motor(s) == 0
+                  && pl_instance_latency(s) == PM_VOC_LAT,
+           "engineMotor=0 -> Vocoder aktiv, Latenz 128 + FFT");
+
+    /* M7: gespeicherter/gesetzter Startwert muss schon im ersten Build
+     * landen (Preset laden mit PSOLA): genau ein Build, keine Nacharbeit. */
+    {
+        PL_Instance* s2;
+        PL_ParamBlock b2;
+        PL_InstanceState stStart;
+
+        block_defaults(&b2);
+        b2.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_FREE;
+        b2.value[PL_PARAM_ENGINE_MOTOR] = 1.0f;
+
+        s2 = pl_instance_create();
+        ok = (s2 != NULL)
+             && (pl_instance_prepare(s2, PM_SR, PM_BLOCK, 2, 2, &b2) == 0);
+        if (ok) {
+            pl_instance_state_get(s2, &stStart);
+            report("M7", pl_instance_get_motor(s2) == 1
+                         && pl_instance_latency(s2)
+                                == pl_psola_nominal_latency((double)PM_SR)
+                         && stStart.polyBuildCount == 1,
+                   "Start im PSOLA-Motor, ein Build, Latenz 738");
+        } else {
+            report("M7", 0, "Instanz/Prepare fehlgeschlagen");
+        }
+        if (s2 != NULL)
+            pl_instance_destroy(&s2);
+    }
 
     printf("\n  Poly-Builds: %d -> %d -> %d (Motorwechsel = Reconfigure)\n",
            st0.polyBuildCount, st1.polyBuildCount, st2.polyBuildCount);

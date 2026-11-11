@@ -37,6 +37,7 @@ private:
     juce::Label titleLabel;
     juce::Label pitchLabel, fftLabel, osampLabel;
     juce::Label maxVoicesLabel, voiceMixLabel, dryWetLabel, spreadLabel;
+    juce::Label motorLabel;
     juce::Label phaseLockLabel;
     juce::Label formantLabel;
     juce::Label midiToggleLabel, bendLabel, sourceLabel, referenceLabel;
@@ -60,6 +61,7 @@ private:
 
     juce::ComboBox fftBox, osampBox, maxVoicesBox, voiceMixBox;
     juce::ComboBox bendBox, sourceBox, referenceBox, fixedNoteBox;
+    juce::ComboBox motorBox;
 
     juce::ToggleButton midiToggle;
 
@@ -84,6 +86,7 @@ private:
     std::unique_ptr<ComboAttachment>  osampAttachment;
     std::unique_ptr<ComboAttachment>  maxVoicesAttachment;
     std::unique_ptr<ComboAttachment>  voiceMixAttachment;
+    std::unique_ptr<ComboAttachment>  motorAttachment;
     std::unique_ptr<SliderAttachment> dryWetAttachment;
     std::unique_ptr<SliderAttachment> spreadAttachment;
     std::unique_ptr<ButtonAttachment> midiAttachment;

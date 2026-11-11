@@ -2,7 +2,7 @@
  * PitchLab - Test fuer den Parameter-Deskriptor (WP-20, Teil A).
  *
  * Reines C. Prueft:
- *  - Anzahl = 18 und feste Reihenfolge der IDs,
+ *  - Anzahl = 19 und feste Reihenfolge der IDs,
  *  - Eindeutigkeit der IDs und rundlaufendes pl_params_find/index_of,
  *  - plausible Ranges/Defaults/Steps (min <= def <= max),
  *  - Choice-Indizes 0..n-1 und die Choice-Strings,
@@ -30,7 +30,8 @@ static const char* const kExpectedIds[] = {
     "pitchSemitones", "fftSize", "oversampling", "a4", "fixedReferenceNote",
     "confidenceGate", "pitchThreshold", "midiOutEnabled", "bendRange",
     "pitchSource", "pitchReference", "glideMs", "maxVoices", "voiceMix",
-    "dryWet", "spread", "velocityFloor", "velocityCeiling"
+    "dryWet", "spread", "velocityFloor", "velocityCeiling",
+    "engineMotor"   /* WP-48b, bewusst am Ende */
 };
 
 static int is_automatable(const char* id)
@@ -68,6 +69,8 @@ int main(void)
         { "Snap to Note", "Follow Input", "Fixed A4" };
     static const char* const mixChoices[] =
         { "SUM_1_OVER_N", "SUM_1_OVER_SQRT_N", "AUTO_AGC" };
+    static const char* const motorChoices[] =
+        { "Phase Vocoder", "PSOLA" };
 
     const int expectedCount = (int)(sizeof(kExpectedIds) / sizeof(kExpectedIds[0]));
     int i, j;
@@ -75,8 +78,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 18);
-    CHECK(pl_params_count() == 18);
+    CHECK(expectedCount == 19);
+    CHECK(pl_params_count() == 19);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -96,7 +99,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 18);
+    CHECK((int)PL_PARAM_COUNT == 19);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {
@@ -168,6 +171,14 @@ int main(void)
         d = pl_params_find("voiceMix");
         CHECK(d && strings_equal(d->choices, d->nChoices, mixChoices, 3));
         CHECK(d && d->def == 0.0);
+
+        /* WP-48b: Motor-Choice; Default 0 = Phase Vocoder. */
+        d = pl_params_find("engineMotor");
+        CHECK(d && d->type == PL_PARAM_CHOICE);
+        CHECK(d && strings_equal(d->choices, d->nChoices, motorChoices, 2));
+        CHECK(d && d->def == 0.0);
+        CHECK(d && d->automatable == 0);
+        CHECK(pl_params_index_of("engineMotor") == PL_PARAM_ENGINE_MOTOR);
     }
 
     /* --- maxVoices an PL_MAX_VOICES gebunden -------------------------- */

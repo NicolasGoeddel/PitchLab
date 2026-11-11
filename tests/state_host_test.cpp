@@ -27,7 +27,7 @@
  *
  * Testfaelle:
  *   H1  Neues Format, Roundtrip: setzen -> getState -> 2. Instanz setState.
- *       Alle 18 APVTS-Werte gleich; PITCHLAB_STATE vorhanden und dekodierbar.
+ *       Alle APVTS-Werte gleich; PITCHLAB_STATE vorhanden und dekodierbar.
  *   H2  Legacy ohne Blob (Schema 3): Laden gelingt, Werte == Fixture.
  *   H3  Legacy-Migration (Schema 1 und 2): migrierte Werte == dokumentierte
  *       Semantik.
@@ -52,7 +52,11 @@ namespace
 {
     constexpr double kSampleRate = 48000.0;
     constexpr int    kBlockSize  = 512;
-    constexpr size_t kBlobSize   = 102;   /* Header 12 + PARAMS 76 + ENGINE 10 + ROUTING 4 */
+    /* Header 12 + PARAMS (4 + 4*PL_PARAM_COUNT) + ENGINE 10 + ROUTING 4.
+       Aus PL_PARAM_COUNT berechnet, damit ein neuer Parameter hier nicht
+       still eine falsche Groesse prueft. */
+    constexpr size_t kBlobSize   = 12u + (4u + 4u * PL_PARAM_COUNT)
+                                 + 10u + 4u;
 
     int g_fail = 0;
 
@@ -275,7 +279,8 @@ namespace
         juce::String err;
         const bool roundtrip = compareProcessors (a, b, err);
         report ("H1e", roundtrip,
-                roundtrip ? juce::String ("alle 18 APVTS-Werte gleich")
+                roundtrip ? "alle " + juce::String (PL_PARAM_COUNT)
+                                + " APVTS-Werte gleich"
                           : err);
     }
 
