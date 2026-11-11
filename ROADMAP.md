@@ -597,7 +597,8 @@ auf Vocoder wieder **4224**; RT-Guard 0; Poly-Builds **1→2→3** (ein Build je
 Wechsel). **WP-48b Teil 2 abgeschlossen:** Transienten-Bypass (30 ms) mit fester
 Nominal-Latenz statt Kornwiederholung; Unvoiced-/Zischlaut-Pfad getestet.
 `psola_voice` S7: Peak@D **0,4999**, Peak@2D **0,0000** (kein Duplikat);
-S4-Burst **16,5 ms**; S8 voiced **0,3535**, unvoiced **0,1478** ohne Aussetzer.
+S4-Burst **16,5 ms**; S8 voiced **0,3535**, unvoiced **0,1478** ohne Aussetzer;
+S9 Akkord finit (RMS **0,1788**, Klick **1,635** — erwartete Grenze).
 **Noch offen:** Formant-Erhalt bei +7 HT (Resampling verschiebt mit; WP-60),
 Akkord-/Sprach-Klangvergleich im Produktionsmotor und die spätere
 Parameter-/UI-Auswahl. Status bleibt **🚧**, nicht ✅.

@@ -4617,6 +4617,8 @@ Default bleibt Motor 0 (Vocoder), die 56 bestehenden Tests sind unverändert.
   RMS voiced **0,3535**, unvoiced **0,1478**, finit, kein Aussetzer.
 - Tonhöhe bleibt exakt (S1 −0,29 ct, S2 0,00 ct, S3 0,00 ct); Klick im Sinus
   0,049/0,020.
+- **Akkord (S9):** finit und hörbar (RMS **0,1788**), Klick **1,635** — die
+  erwartete Grenze bei mehrdeutiger Periodenmarke (kein Absturz, kein NaN).
 
 **Offen (deshalb bleibt WP-48 🚧):**
 - Formant-Erhalt bei +7 HT: Die Resampling-Variante verschiebt Formanten;
@@ -4625,5 +4627,5 @@ Default bleibt Motor 0 (Vocoder), die 56 bestehenden Tests sind unverändert.
   Parameter-/UI-Auswahl.
 
 **Tests:** `make test` **57 registriert, 56 grün, `param_race` übersprungen**,
-Laufzeit **30,20 s** (`psola_motor` 0,06 s). Keine Baseline regeneriert, T2
+Laufzeit **29,92 s** (`psola_motor` 0,06 s). Keine Baseline regeneriert, T2
 unangetastet, kein Push.

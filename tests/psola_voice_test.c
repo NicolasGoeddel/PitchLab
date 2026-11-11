@@ -399,6 +399,52 @@ int main(void)
         }
     }
 
+    /* ---- S9: Akkord (erwartete Grenze, kein Absturz/NaN) ---- */
+    {
+        float* cin = (float*)calloc((size_t)PV_N, sizeof(float));
+        float* cout = (float*)calloc((size_t)PV_N, sizeof(float));
+        PL_PsolaVoice* v;
+        int pos, i;
+
+        if (cin == NULL || cout == NULL) {
+            report("S9", 0, "Puffer-Allokation fehlgeschlagen");
+        } else {
+            for (i = 0; i < PV_N; ++i) {
+                cin[i] = (float)(0.15 * sin(2.0 * PV_PI * 220.0
+                                            * (double)i / (double)PV_SR)
+                               + 0.15 * sin(2.0 * PV_PI * 277.183
+                                            * (double)i / (double)PV_SR)
+                               + 0.15 * sin(2.0 * PV_PI * 329.628
+                                            * (double)i / (double)PV_SR));
+            }
+            v = pl_psola_voice_create(1, (double)PV_SR, PV_BLOCK);
+            if (v == NULL) {
+                report("S9", 0, "Voice-Erzeugung fehlgeschlagen");
+            } else {
+                pl_psola_voice_set_factor(v, (float)f_up);
+                for (pos = 0; pos < PV_N; pos += PV_BLOCK) {
+                    const int len = (PV_N - pos < PV_BLOCK)
+                                        ? (PV_N - pos) : PV_BLOCK;
+                    const float* pin[1]; float* pout[1];
+                    pin[0] = cin + pos; pout[0] = cout + pos;
+                    pl_psola_voice_set_period(v, (float)per220);
+                    pl_psola_voice_process(v, pin, pout, 1, len);
+                }
+                pl_psola_voice_destroy(&v);
+                printf("  S9 Akkord: RMS=%.4f, Klick=%.3f (Periodenmarke "
+                       "mehrdeutig)\n",
+                       rms_of(cout, PV_SR / 2, PV_N),
+                       click_ratio(cout, PV_SR / 2, PV_N));
+                report("S9", all_finite(cout, PV_N)
+                             && rms_of(cout, PV_SR / 2, PV_N) > 0.05,
+                       "Akkord finit und hoerbar; keine Perioden-Eindeutigkeit "
+                       "erwartet");
+            }
+            free(cin);
+            free(cout);
+        }
+    }
+
     /* ---- S6: RT-Guard ---- */
     report("S6", g_rt_viol == 0,
            "process(): 0 Allokationen/Locks in der geschuetzten Region");
