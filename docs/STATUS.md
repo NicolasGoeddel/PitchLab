@@ -4465,3 +4465,33 @@ Build `fda1fd9`):
 (`PL_Mix` in der Poly-Engine), kein Mono-Codec im Produktivpfad; der Codec
 bleibt als Offline-/Referenzbaustein erhalten. Keine Baseline regeneriert, T2
 unangetastet, kein Push.
+
+## WP-44 — Abschluss: Transition durch WP-46 abgedeckt (2026-11-11)
+
+WP-44 ist **abgeschlossen (✅)**, ohne einen neuen `pl_transition`-Blend und
+ohne neuen Deskriptor-Parameter. Begründung: WP-46 hat den Motortausch
+beseitigt; der verbleibende Moduswechsel läuft über die vorhandene 10-ms-
+Gate-Blende plus Glide. Ein zusätzlicher Crossfade wäre eine zweite
+Überblendlogik auf einem bereits geglätteten Pfad.
+
+**Nachweis (`unified_mode` T, alle 12 geordneten Moduspaare)**
+- Klick-Metrik wie `tests/mix_test.c`: `max|out[i]-out[i-1]| / RMS(vor dem
+  Wechsel)`; Schwelle **< 0,5**.
+- Schlechtester Wert: **0,461** (FREE→MIDI_POLY und REFERENCE→MIDI_POLY) —
+  getrieben vom neuen Notenonset nach der Engine-Latenz, nicht vom Mischer.
+  Alle übrigen Paare: FREE→REFERENCE 0,041; FREE/REFERENCE→MIDI_MONO 0,043;
+  MIDI_MONO/MIDI_POLY→FREE/REFERENCE 0,051; MIDI_MONO↔MIDI_POLY 0,049.
+- Latenz vor/nach jedem Wechsel **4224 = 4224**; `polyBuildCount` **1/1**
+  (kein Neubau); Ausgang finit; RT-Guard **0** Verstöße.
+- Testprotokoll: Signal ab Sample 0, Note-On für MIDI-Quellen bei 256 ms (wie
+  `run_mode`), Wechsel bei 1,536 s, Nachlauf 512 ms, Default-FFT 4096,
+  `dryWet = 100 %`. Für Ziele im MIDI-Pfad aus FREE/REFERENCE wird am Wechsel
+  ein Note-On gesetzt (sonst gäbe es keine klingende Zielstimme).
+
+**Geändert:** nur [`tests/unified_mode_test.c`](tests/unified_mode_test.c:1)
+(Fall T), [`ROADMAP.md`](ROADMAP.md:403) (Status ✅ + Fortschritt) und diese
+Datei. Kein DSP-/Parameter-/Deskriptor-Eingriff, keine Baseline regeneriert,
+T2 unangetastet, kein Push.
+
+**Tests:** `make test` **54 registriert, 53 grün, `param_race` übersprungen**,
+Laufzeit **28,27 s**.

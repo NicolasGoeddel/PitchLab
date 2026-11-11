@@ -648,6 +648,167 @@ static void test_no_motor_swap(void)
 }
 
 /* ------------------------------------------------------------------ */
+/*   T: WP-44 Transition — Moduswechsel ohne Klick und ohne Neubau    */
+/* ------------------------------------------------------------------ */
+/* WP-44 verlangt einen Klick-Nachweis unter definierter Schwelle und
+ * konstante Latenz. Nach WP-46 gibt es keinen Motortausch mehr; geprueft wird
+ * deshalb der vorhandene Wechsel (10-ms-Gate-Blende + Glide), nicht ein neuer
+ * Crossfade. Alle geordneten Moduspaare (12) laufen auf einer frischen
+ * Instanz: Vorlauf 1,536 s mit klingender Quelle, Wechsel, Nachlauf 512 ms.
+ * Klick-Metrik wie tests/mix_test.c: max|out[i]-out[i-1]| / RMS(vor dem
+ * Wechsel) < 0.5. Zusaetzlich: Latenz und Poly-Build-Zaehler unveraendert,
+ * Ausgang finit, RT-Guard sauber. */
+static void test_transition(void)
+{
+    static const int   srcs[4]  = { PL_SRC_FREE, PL_SRC_REFERENCE,
+                                    PL_SRC_MIDI_MONO, PL_SRC_MIDI_POLY };
+    static const char* names[4] = { "FREE", "REFERENCE",
+                                    "MIDI_MONO", "MIDI_POLY" };
+    const int block      = UM_BLOCK;
+    const int preBlocks  = 288;             /* 73 728 Samples = 1,536 s */
+    const int postBlocks = 96;              /* 24 576 Samples = 0,512 s */
+    const int total      = (preBlocks + postBlocks) * block;
+    const int switchPos  = preBlocks * block;
+    double worst = 0.0;
+    int worstA = -1, worstB = -1;
+    int failures = 0;
+    int a, b;
+
+    for (a = 0; a < 4; ++a) {
+        for (b = 0; b < 4; ++b) {
+            PL_Instance* s;
+            PL_ParamBlock pb;
+            PL_InstanceState st0, st1;
+            int lat0, lat1;
+            double rmsBefore, maxDelta = 0.0, ratio;
+            int finite = 1, i;
+            const int midiFrom = (srcs[a] == PL_SRC_MIDI_MONO
+                                  || srcs[a] == PL_SRC_MIDI_POLY);
+            const int midiTo   = (srcs[b] == PL_SRC_MIDI_MONO
+                                  || srcs[b] == PL_SRC_MIDI_POLY);
+
+            if (a == b)
+                continue;
+
+            block_defaults(&pb);
+            pb.value[PL_PARAM_PITCH_SOURCE] = (float)srcs[a];
+            pb.value[PL_PARAM_DRY_WET]      = 100.0f;
+            pb.value[PL_PARAM_GLIDE_MS]     = 80.0f;
+
+            s = pl_instance_create();
+            if (s == NULL) {
+                report("T", "TRANS", 0, "create() NULL");
+                return;
+            }
+            setup(s, &pb);
+            lat0 = pl_instance_latency(s);
+            pl_instance_state_get(s, &st0);
+
+            fill_sine(g_in0, total, total, UM_TONE_PITCHED, 0.5f);
+            fill_sine(g_in1, total, total, UM_TONE_PITCHED, 0.5f);
+            memset(g_out0, 0, (size_t)total * sizeof(float));
+            memset(g_out1, 0, (size_t)total * sizeof(float));
+
+            pl_rt_guard_reset();
+            for (i = 0; i < preBlocks + postBlocks; ++i) {
+                const int pos = i * block;
+                const float* in[2];
+                float* out[2];
+                PL_MidiInEvent ev;
+                PL_MidiInEvent* evp = NULL;
+                PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+                int nev = 0, no = 0;
+
+                if (i == preBlocks) {
+                    /* Control-Pfad: Wunsch setzen und anwenden, danach den
+                     * Block-Snapshot auf den Zielmodus stellen. */
+                    pl_instance_set_param(s, PL_PARAM_PITCH_SOURCE,
+                                          (double)srcs[b]);
+                    pl_instance_service(s);
+                    pb.value[PL_PARAM_PITCH_SOURCE] = (float)srcs[b];
+                }
+                if (midiFrom && UM_NOTE_ON >= pos
+                    && UM_NOTE_ON < pos + block) {
+                    /* Signal laeuft ab 0; Note erst nach dem Einschwingen der
+                     * Detektion (wie in run_mode), damit die Quelle sicher
+                     * eingeschwungen ist, bevor gewechselt wird. */
+                    ev_init(&ev, PL_MIDIIN_NOTE_ON, 60, 100);
+                    ev.sampleOffset = UM_NOTE_ON - pos;
+                    evp = &ev; nev = 1;
+                } else if (i == preBlocks && midiTo && !midiFrom) {
+                    /* Quelle FREE/REFERENCE hat keine Note im Poly-Pool;
+                     * damit der Zielmodus klingt, Note-On am Wechsel. */
+                    ev_init(&ev, PL_MIDIIN_NOTE_ON, 60, 100);
+                    ev.sampleOffset = 0;
+                    evp = &ev; nev = 1;
+                }
+
+                in[0] = g_in0 + pos; in[1] = g_in1 + pos;
+                out[0] = g_out0 + pos; out[1] = g_out1 + pos;
+                pl_rt_guard_enter("wp44 transition");
+                pl_instance_begin_block(s, &pb);
+                pl_instance_process(s, (const float* const*)in, out, 2, 2,
+                                    block, evp, nev, oev,
+                                    PL_INSTANCE_MAX_OUT_EVENTS, &no);
+                pl_rt_guard_exit();
+            }
+            g_guard_viol += pl_rt_guard_violation_count();
+
+            pl_instance_state_get(s, &st1);
+            lat1 = pl_instance_latency(s);
+
+            for (i = 0; i < total; ++i)
+                if (!isfinite(g_out0[i]) || !isfinite(g_out1[i])) {
+                    finite = 0;
+                    break;
+                }
+
+            rmsBefore = rms_of(g_out0, switchPos - 2048, switchPos);
+            for (i = switchPos - 256; i < total; ++i) {
+                const double d = fabs((double)g_out0[i]
+                                      - (double)g_out0[i - 1]);
+                if (d > maxDelta)
+                    maxDelta = d;
+            }
+            ratio = (rmsBefore > 1e-12) ? (maxDelta / rmsBefore) : 0.0;
+
+            if (ratio > worst) {
+                worst = ratio;
+                worstA = a;
+                worstB = b;
+            }
+
+            {
+                const int ok = finite
+                    && (lat0 == lat1)
+                    && (st0.polyBuildCount == st1.polyBuildCount)
+                    && (ratio < 0.5);
+                char buf[300];
+                snprintf(buf, sizeof(buf),
+                         "%s->%s: ratio=%.3f (<0.5), Latenz %d/%d, "
+                         "Poly-Builds %d/%d, finit=%d",
+                         names[a], names[b], ratio, lat0, lat1,
+                         st0.polyBuildCount, st1.polyBuildCount, finite);
+                failures += report("T", "TRANS", ok, buf);
+            }
+            pl_instance_destroy(&s);
+        }
+    }
+
+    {
+        char buf[240];
+        snprintf(buf, sizeof(buf),
+                 "12 Moduspaare: schlechtester Klick-Ratio %.3f (%s->%s), "
+                 "RT-Verstoesse gesamt %ld",
+                 worst,
+                 (worstA >= 0) ? names[worstA] : "-",
+                 (worstB >= 0) ? names[worstB] : "-",
+                 g_guard_viol);
+        report("T", "ALLE", failures == 0 && g_guard_viol == 0, buf);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /*                              main                                  */
 /* ------------------------------------------------------------------ */
 
@@ -784,6 +945,8 @@ int main(void)
     /* M/W: Ein-Stimmen-Nachweis und Wechsel ohne Motortausch. */
     test_mono_single_voice();
     test_no_motor_swap();
+    /* T: WP-44 Transition ueber alle geordneten Moduspaare. */
+    test_transition();
 
     /* RT-Guard: begin_block/process allokations- und lockfrei. */
     snprintf(detail, sizeof(detail), "Verstoesse insgesamt: %ld", g_guard_viol);
