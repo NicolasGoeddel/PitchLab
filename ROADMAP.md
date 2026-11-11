@@ -465,7 +465,12 @@ wird. Ergebnis ist eine Entscheidungsvorlage, keine Umsetzung.
      nicht exakt übereinanderpassen. Senkt die **wahrgenommene** Latenz, nicht
      die Gesamtlatenz. M / mittel.
   2. **Körnermotor (PSOLA)**: 8–15 ms bei C3, keine Vocoder-Phase; Formanten
-     wandern ohne Korrektur, Akkorde und Rauschen werden rau. M–L / mittel.
+     wandern ohne Korrektur, Akkorde und Rauschen werden rau. Werden Körner
+     gleicher Länge in neuen Abständen gesetzt, bleibt die Hüllkurve stehen;
+     wird auf die neue Periode resampled, kommt der Formant-Erhalt über die
+     Formant-Stufe aus WP-60 (nicht gratis). M–L / mittel.
+     Dieser Kandidat wird als eigenes Paket **WP-48** konkretisiert (Zielbild,
+     Gate und die bewusste Grenze bei polyphonem Material stehen dort).
   3. **Pitch-synchronous FFT**: Fenster an die Periodenlänge koppeln,
      Auffüllen auf die nächste Zweierpotenz statt Resampling; braucht sichere
      Tonhöhe. M–L / mittel.
@@ -482,6 +487,73 @@ wird. Ergebnis ist eine Entscheidungsvorlage, keine Umsetzung.
 **Gate:** Bewertungstabelle je Kandidat mit gemessener Latenz, Rechenlast,
 Verhalten bei Sprache, Gesang und Akkord sowie Formant-Erhalt; dazu eine
 Empfehlung mit Begründung. **Keine Umsetzung ohne eigenen Beschluss.**
+
+#### WP-48 — PSOLA-Motor als wählbarer Motor ⬜
+`Bezug:` Harmonizer-Story (Jacob-Collier-Harmonizer, Antares-Technik, MIT/Ben Bloomberg — als Anwendungsbezug, nicht als technischer Beweis); F8; Kandidat 2 aus WP-47 · `Abhängig:` WP-42 (Engine-Schnittstelle, fertig), WP-46 (Motorauswahl entkoppelt), WP-47 (Bewertung der Kandidaten) · `Risiko:` hoch (neuer Motor, Periodenmarken, stimmlose Abschnitte) · `Live:` hoch
+**Ziel:** Ein zeitbereichsbasierter Pitch-Shift-Motor hinter der bestehenden
+Engine-Schnittstelle ([`src/dsp/pl_engine.h`](src/dsp/pl_engine.h:1)); PSOLA
+steht für „Pitch Synchronous Overlap and Add“ — Körner werden im Tonhöhenraster
+geschnitten und überlappend wieder zusammengesetzt, ohne Spektralanalyse. Er ist
+**wählbar, nicht Ersatz**. Hauptanwendungsfall ist der Harmonizer-Betrieb: eine
+gesungene Note, mehrere per MIDI gespielte Zieltonhöhen gleichzeitig, sehr
+geringe Latenz.
+- **Periodenmarken** aus der vorhandenen Grundfrequenz-Erkennung
+  ([`src/analysis/pl_pitch_detect.h`](src/analysis/pl_pitch_detect.h:1),
+  YIN/CMNDF, 25–1200 Hz, Zweipfad); Kornlänge eine bis zwei Perioden (bei C3 rund
+  8–15 ms), Hann-Korn, rund 50 % Überlappung, deterministisch ohne Zufall.
+- **Kein FFT im Signalweg:** die Latenz ist Grain-Länge plus Blockrahmen und
+  damit deutlich unter dem Vocoder, der heute über
+  [`src/dsp/pl_latency.h`](src/dsp/pl_latency.h:1) `128 + FFT` meldet (1024 →
+  24 ms, 2048 → 45 ms, 8192 → 173 ms).
+- **Der Formanterhalt hängt von der Korn-Strategie ab und ist nicht
+  bauartbedingt:**
+  - Werden Körner **gleicher Länge** in neuen Abständen gesetzt, bleibt die
+    Spektralhülle stehen — die Formanten bleiben, dafür ändert sich die Dauer
+    bzw. es braucht eine Zeitdehnung.
+  - Werden die Körner auf die neue Periode **skaliert** (Resampling),
+    verschieben sich die Formanten mit, wie beim Phase Vocoder.
+  - Für den **Harmonizer-Betrieb** (Latenz **und** korrekte Vokalfarbe) ist der
+    Resampling-Weg nötig; dort wird der Formant-Erhalt **nicht** gratis
+    geliefert, sondern braucht die Formant-Stufe aus WP-60
+    ([`src/dsp/pl_formant.h`](src/dsp/pl_formant.h:1),
+    `ignore`/`preserve`/`remove`) oder ein eigenes Verfahren im Korn.
+- **Harmonizer-Betrieb:** der Poly-Pfad berechnet je Stimme bereits einen
+  Faktor; PSOLA setzt ihn in Kornversatz und Resampling um. Damit entsteht
+  „mehrere Zieltonhöhen aus einer Note“ ohne zweite Enginestruktur.
+- **Implementierung als weiterer Adapter** hinter `PL_EngineOps` mit
+  `supports_notes = 1`; die Kennzeichen `needs_priming` und `has_internal_mix`
+  werden für diesen Motor festgelegt und dokumentiert. Kein Eingriff in die
+  `pl_instance`-Struktur ([`src/core/pl_instance.c`](src/core/pl_instance.c:1)),
+  keine zweite Verdrahtung neben Codec, Poly und Swap.
+- **Ehrliche Grenze, ausdrücklich dokumentieren:** PSOLA ist für **monophonen**
+  Input gedacht. Bei Akkorden und bei polyphonem Material bricht die
+  Periodenmarkierung; dort bleibt der Vocoder die richtige Wahl. Ebenso braucht
+  es eine Behandlung **stimmloser Abschnitte** (Zischlaute, Konsonanten): ohne
+  Periodenmarken muss auf ein Rausch- oder Überblendverhalten ausgewichen werden,
+  sonst entstehen Aussetzer.
+- **Umschaltung als Parameter** erst nach WP-46 (Motorauswahl entkoppelt) und
+  nach der Bewertung in WP-47; in diesem Paket zunächst als experimenteller
+  Schalter wie bei Phase-Lock und Formant.
+**Gate:**
+- Latenz bei C3 gemessen und belegt, Ziel ≤ 20 ms (Vocoder mit FFT 1024 liegt
+  bei 24 ms, mit 2048 bei 45 ms).
+- Tonhöhengenauigkeit ≤ 5 Cent im gehaltenen Ton.
+- Formanterhalt bei +7 Halbtönen besser als der Vocoder, gemessen mit den
+  Kennzahlen aus [`tests/formant_test.c`](tests/formant_test.c:1)
+  (Formantfehler in Cent). Das ist eine **Anforderung an die gewählte
+  Korn-Strategie**, nicht eine Eigenschaft der Bauart: Bei Resampling ist der
+  Erhalt erst über die Formant-Stufe (WP-60) oder ein Korn-eigenes Verfahren
+  erreicht.
+- Sprache mit Zischlauten und Konsonanten ohne Aussetzer und ohne Klicker
+  (Klick-Metrik wie [`tests/mix_test.c`](tests/mix_test.c:1)).
+- Determinismus bit-identisch über zwei Läufe; RT-Guard 0 Allokationen/Locks;
+  kein `malloc` im Audio-Pfad.
+- Klangvergleich PSOLA gegen Vocoder dokumentiert, mit der Angabe, für welches
+  Material welcher Motor geeignet ist.
+- Ein Akkord-Fall ist als **erwartete Grenze** dokumentiert und getestet
+  (Verhalten definiert, kein Absturz, kein NaN).
+**Hinweis:** Das Paket ist geplant, nicht zugesagt: Status bleibt `⬜`, und die
+Umsetzung beginnt erst nach eigenem Beschluss sowie nach WP-46 und WP-47.
 
 #### Schnittstellen-Zielbild M4
 
@@ -620,6 +692,7 @@ Bearbeitungsreihenfolge: WP-60 wird **vor** WP-44 umgesetzt (Entscheidung des Nu
 | Input 2 als Basiston für MIDI | WP-40, WP-41, WP-51, WP-52 | Gespielte Note N über Input-2-Pitch P ergibt `2^((N−P+offset)/12)` halbtongenau, snapshot-getestet; Clamp wird diagnostiziert; alle Altmodi bleiben bit-identisch. |
 | Formant pro Modus an/aus | WP-42, WP-60, WP-61 | Konfiguration pro Engine/Instanz; Default `off`; A/B-Null bei `off` bit-identisch; Formant-Peak-Erhalt im Vokaltest; 8-Stimmen-Bench als Report. |
 | Weiches Überblenden | WP-44, WP-50, WP-52 | Neuer Parameter plus Crossfade-Zeit; kein Klick; Latenz während des Blends konstant; Zustand nach Abbruch wiederherstellbar; Blend während Reconfig definiert. |
+| Harmonizer-Betrieb | WP-48 | Mehrere Zieltonhöhen gleichzeitig aus einer gesungenen Note, Latenz ≤ 20 ms bei C3, Formanterhalt besser als Vocoder; bei polyphonem Material bleibt der Vocoder die dokumentierte Wahl. |
 
 ## 6. Backlog/Später
 
@@ -712,6 +785,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-45 | Phase Locking gegen Phasenakkumulator-Drift | 🚧 | Review §3c / Drift-Befund |
 | WP-46 | Vereinheitlichung: Mono über die Poly-Engine | 🚧 | F3, F8 |
 | WP-47 | Alternative Motoren (Bewertung) | ⬜ | F8 |
+| WP-48 | PSOLA-Motor als wählbarer Motor | ⬜ | F8 / Harmonizer |
 | WP-50 | Routing-Graph und Validierung | ⬜ | F3 |
 | WP-51 | Migration, Doku-Generator, Diagnose | ⬜ | F3, F12 |
 | WP-52 | Signalpfad-UI und manuelles Routing | ⬜ | F3, F15 |
