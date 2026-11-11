@@ -149,6 +149,8 @@ PL_VoicePool* pl_voice_pool_create(void)
         vo->pendingNote = -1;
         vo->factor = 1.0f;
         vo->pendingFactor = 1.0f;
+        vo->factorOverride = 1.0f;
+        vo->factorOverrideValid = 0;   /* WP-46 S5: Default neutral */
         vo->state = PL_VOICE_IDLE;
         vo->primeRemaining = 0;
         vo->gain = 0.0f;
@@ -257,6 +259,8 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         vo->pendingNote = -1;
         vo->factor = 1.0f;
         vo->pendingFactor = 1.0f;
+        vo->factorOverride = 1.0f;
+        vo->factorOverrideValid = 0;
         vo->gain = 0.0f;
         vo->state = PL_VOICE_IDLE;
         vo->primeRemaining = 0;
@@ -641,6 +645,38 @@ void pl_voice_pool_all_off(PL_VoicePool* pool)
             || vo->state == PL_VOICE_PRIMING)
             vo->state = PL_VOICE_RELEASING;
     }
+}
+
+/* WP-46 Schritt 5: externer Faktor-Override. Neutrale Loeschung setzt
+ * valid = 0 und einen harmlosen Wert; das Feld wird dann nicht gelesen. */
+void pl_voice_pool_set_factor_override(PL_VoicePool* pool, int voice,
+                                       float factor, int valid)
+{
+    PL_Voice* vo;
+    if (pool == NULL || voice < 0 || voice >= PL_MAX_VOICES)
+        return;
+    vo = &pool->voices[voice];
+    if (!valid || !isfinite(factor) || factor <= 0.0f) {
+        vo->factorOverride = 1.0f;
+        vo->factorOverrideValid = 0;
+        return;
+    }
+    vo->factorOverride = factor;
+    vo->factorOverrideValid = 1;
+}
+
+int pl_voice_pool_get_factor_override_valid(const PL_VoicePool* pool, int voice)
+{
+    if (pool == NULL || voice < 0 || voice >= PL_MAX_VOICES)
+        return 0;
+    return pool->voices[voice].factorOverrideValid;
+}
+
+float pl_voice_pool_get_factor_override(const PL_VoicePool* pool, int voice)
+{
+    if (pool == NULL || voice < 0 || voice >= PL_MAX_VOICES)
+        return 1.0f;
+    return pool->voices[voice].factorOverride;
 }
 
 void pl_voice_pool_set_voice_factor(PL_VoicePool* pool, int voice, float factor)

@@ -399,14 +399,15 @@ static int test_r3(void)
     PL_Instance* s;
     PL_RequestStats before, after;
     PL_InstanceState st0, st1;
-    int i, ok = 1, reinitWhileAudio = 0, it;
+    int i, ok = 1, it;
     int pendingBeforeService, activeBeforeService, activeAfter;
 
     block_defaults(&b);
-    /* Stand nach WP-46 Schritt 4: FREE und MIDI_MONO laufen ueber den
-     * Poly-Motor. Die Kanal-Umbau-Mechanik des Mono-Codec wird hier deshalb
-     * ueber REFERENCE geprueft (bis Schritt 5 der einzige Modus auf dem
-     * Codec-Pfad). Damit bleibt der Codec weiterhin unter Test. */
+    /* Stand nach WP-46 Schritt 5: Auch REFERENCE laeuft ueber den Poly-Motor;
+     * es gibt keinen Modus mehr auf dem Mono-Codec. Damit ist ein Kanalwunsch
+     * im laufenden Betrieb LATENT (pending_channels == 0, aktive Kanalzahl
+     * unveraendert). Geprueft wird hier, dass der Audio-Thread trotzdem nichts
+     * umbaut (kein Poly-Build, keine Anwendung, RT-frei). */
     b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_REFERENCE;
     fill_noise(in0, REQ_N, REQ_SEED ^ 0x21u, 0.5f);
     fill_noise(in1, REQ_N, REQ_SEED ^ 0x22u, 0.3f);
@@ -432,8 +433,6 @@ static int test_r3(void)
         pl_rt_guard_enter("R3 process nIn=2");
         render_one(s, &b, in0, in1, o0, o1, REQ_BLOCK, 2);
         pl_rt_guard_exit();
-        if (pl_instance_codec_needs_init(s))
-            reinitWhileAudio++;
     }
     pl_instance_request_stats(s, &after);
     pl_instance_state_get(s, &st1);
@@ -465,14 +464,12 @@ static int test_r3(void)
         ok = 0;
     if (st1.polyBuildCount != st0.polyBuildCount)
         ok = 0;
-    if (reinitWhileAudio != 0)
-        ok = 0;                          /* kein Codec-Reinit aus process() */
-    if (pendingBeforeService != 1)
-        ok = 0;
+    if (pendingBeforeService != 0)
+        ok = 0;                          /* im Poly-Modus bleibt der Wunsch latent */
     if (activeBeforeService != 1)
-        ok = 0;                          /* alte Kanalzahl bleibt aktiv */
-    if (activeAfter != 2)
-        ok = 0;
+        ok = 0;                          /* aktive Kanalzahl unveraendert */
+    if (activeAfter != 1)
+        ok = 0;                          /* auch nach service() kein Umbau */
 
     if (pl_rt_guard_mechanism_available()
         && pl_rt_guard_violation_count() != 0)
@@ -481,11 +478,12 @@ static int test_r3(void)
     {
         char buf[300];
         snprintf(buf, sizeof(buf),
-                 "process(nIn=2) bei aktiv=1: RT-Verstoesse=%d (Mechanismus=%d), "
-                 "codec_reinit=%d, channelApplies %u->%u, pending=%d, "
-                 "aktiv %d->%d",
+                 "process(nIn=2) bei aktiv=1 (Poly): RT-Verstoesse=%d "
+                 "(Mechanismus=%d), Poly-Builds %d->%d, channelApplies %u->%u, "
+                 "Kanalwunsch latent=%d, aktiv %d->%d",
                  pl_rt_guard_violation_count(),
-                 pl_rt_guard_mechanism_available(), reinitWhileAudio,
+                 pl_rt_guard_mechanism_available(),
+                 st0.polyBuildCount, st1.polyBuildCount,
                  before.channelApplies, after.channelApplies,
                  pendingBeforeService, activeBeforeService, activeAfter);
         report("R3", ok, buf);
@@ -597,15 +595,17 @@ static int test_r5(void)
     static float in0[REQ_N], in1[REQ_N], o0[REQ_N], o1[REQ_N];
     PL_ParamBlock b;
     PL_Instance* s;
-    int pos, ok = 1, sawStereo = 0, sawMonoAgain = 0;
+    int pos, ok = 1, latentPending = 1, activeStayed = 1;
     double ratio, maxDelta, rms;
     long nanBefore = g_naninf;
     int onset, lat;
 
     block_defaults(&b);
-    /* Stand nach WP-46 Schritt 4: Der Kanal-Umbau wird ueber den Codec-Pfad
-     * (REFERENCE) geprueft, weil FREE und MIDI_MONO jetzt den Poly-Motor
-     * nutzen. So bleibt der Codec (inkl. Dry-Latenz) unter Test. */
+    /* Stand nach WP-46 Schritt 5: REFERENCE laeuft (wie alle Modi) ueber den
+     * Poly-Motor; der Mono-Codec ist aus dem Instanzpfad verschwunden. Ein
+     * Kanalwunsch waehrend der Verarbeitung bleibt dort LATENT
+     * (pending_channels == 0, aktive Kanalzahl unveraendert). Dry bleibt
+     * trotzdem latenzausgeglichen und klickfrei. */
     b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_REFERENCE;
     b.value[PL_PARAM_DRY_WET] = 0.0f;       /* pure Dry -> reine Verzoegerung */
     b.value[PL_PARAM_GLIDE_MS] = 0.0f;
@@ -637,34 +637,17 @@ static int test_r5(void)
         render_one(s, &b, in0 + pos, in1 + pos, o0 + pos, o1 + pos,
                    REQ_BLOCK, nIn);
 
-        /* Pruefschaerfe: der Audio-Pfad darf NICHTS am Codec umstellen -
-         * weder ein Re-Init-Flag setzen noch die aktive Kanalzahl aendern. */
-        if (pos == 16 * REQ_BLOCK) {
-            if (pl_instance_codec_needs_init(s))
-                ok = 0;
-            if (pl_instance_pending_channels(s) != 1)
-                ok = 0;
-        }
+        if (pos == 16 * REQ_BLOCK
+            && pl_instance_pending_channels(s) != 0)
+            latentPending = 0;
 
         pl_instance_service(s);
 
-        if (pos >= 24 * REQ_BLOCK && pos < 40 * REQ_BLOCK) {
-            int i;
-            if (pl_instance_active_channels(s) == 2)
-                sawStereo = 1;
-            /* Beide Kanaele tragen das (mono gespeiste) Dry-Signal. */
-            for (i = pos; i < pos + REQ_BLOCK; ++i) {
-                if (fabs((double)o0[i] - (double)o1[i]) > 1e-6) {
-                    ok = 0;
-                    break;
-                }
-            }
-        }
+        if (pl_instance_active_channels(s) != 1)
+            activeStayed = 0;
     }
 
-    if (pl_instance_active_channels(s) == 1)
-        sawMonoAgain = 1;
-    if (!sawMonoAgain)
+    if (!latentPending || !activeStayed)
         ok = 0;
 
     ratio = click_ratio(o0, 1, REQ_N, &maxDelta, &rms);
@@ -673,25 +656,21 @@ static int test_r5(void)
     if (g_naninf != nanBefore)
         ok = 0;
 
-    /* Impuls-Szene in einer frischen Instanz: 1 -> 2, Onset == Latenz.
-     * Die Aktivierung wird mit STILLE gepumpt, damit der Dry-Ring keine
-     * Restinhalte aus der Vorszene enthaelt. */
+    /* Impuls-Szene in einer frischen Instanz: Dry-Onset == gemeldete Latenz.
+     * Der Kanalwunsch (1 -> 2) bleibt auch hier latent; der Dry-Ring laeuft
+     * bereits mit der aufgebauten Kanalzahl. */
     lat = -1;
     onset = -1;
     {
         static float zin0[REQ_BLOCK], zin1[REQ_BLOCK];
-        static float zo0[REQ_BLOCK], zo1[REQ_BLOCK];
         PL_Instance* si = pl_instance_create();
         memset(zin0, 0, sizeof(zin0));
         memset(zin1, 0, sizeof(zin1));
         if (si != NULL) {
             if (pl_instance_prepare(si, REQ_SR, REQ_BLOCK, 1, 2, &b) == 0) {
-                int it;
                 pl_instance_request_channels(si, 2);
-                for (it = 0; it < 2000 && pl_instance_pending_channels(si); ++it) {
-                    render_one(si, &b, zin0, zin1, zo0, zo1, REQ_BLOCK, 2);
-                    pl_instance_service(si);
-                }
+                if (pl_instance_pending_channels(si) != 0)
+                    ok = 0;
                 lat = pl_instance_latency(si);
                 onset = measure_dry_onset(si, &b, 2, 8192, REQ_BLOCK);
                 if (onset != lat)
@@ -704,10 +683,10 @@ static int test_r5(void)
     {
         char buf[300];
         snprintf(buf, sizeof(buf),
-                 "1->2->1: stereo_aktiv=%d mono_wieder_aktiv=%d "
-                 "click=%.3f (max=%.4f rms=%.4f, erlaubt <0.5), "
-                 "dry_onset=%d==latency=%d, naninf=%ld",
-                 sawStereo, sawMonoAgain, ratio, maxDelta, rms, onset, lat,
+                 "Kanalwunsch 1->2->1 im Poly-Modus latent: pending=%d, "
+                 "aktiv bleibt %d, click=%.3f (max=%.4f rms=%.4f, erlaubt "
+                 "<0.5), dry_onset=%d==latency=%d, naninf=%ld",
+                 latentPending, activeStayed, ratio, maxDelta, rms, onset, lat,
                  g_naninf - nanBefore);
         report("R5", ok, buf);
     }

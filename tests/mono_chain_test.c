@@ -17,8 +17,9 @@
  *   T0  Kettenlatenz: pl_latency_samples(4096) == Codec-Delay == Instanz-Latenz.
  *   T1  dryWet=0, Gate je Quellmodus: Dry == Eingang (verzoegert um die
  *       Latenz), beide Kanaele identisch, Toleranz <= 1e-6 (Dry nie gemutet).
- *   T2  dryWet=1, Gate offen: Ausgang == Codec-Wet (Referenzlauf), kein
- *       Dry-Anteil (Toleranz <= 1e-6).
+ *   T2  dryWet=1, Gate offen: Ausgang == Wet der Poly-Engine (Referenzlauf),
+ *       kein Dry-Anteil (Toleranz <= 1e-6). Seit WP-46 Schritt 5 ist die
+ *       Poly-Engine der Pfad von REFERENCE (kein Modus mehr auf dem Codec).
  *   T3  dryWet=0.5, Gate zu (MIDI_MONO ohne Note): Dry bleibt hoerbar
  *       (RMS > 0, == 0,5 x Eingang).
  *   T4  dryWet 0->1->0 (Faktor 2, damit Dry != Wet): klickfrei
@@ -42,6 +43,7 @@
 #include "pl_params.h"
 #include "pl_mix.h"
 #include "pl_latency.h"
+#include "pl_poly_engine.h"
 #include "pitch_shifter_codec.h"
 #include "pl_rt_guard.h"
 
@@ -171,13 +173,6 @@ static void* make_codec(float factor)
     pitch_shifter_setPitchShiftFactor(h, factor);
     pitch_shifter_initCodec(h);
     return h;
-}
-
-static void run_codec_block(void* h, float* io0, float* io1, int len)
-{
-    const float* in[2]  = { io0, io0 };
-    float*       out[2] = { io0, io1 };
-    pitch_shifter_process(h, (const float* const*)in, out, 2, 2, len);
 }
 
 /* max. Sample-Differenz / RMS (Klick-Metrik wie tests/mix_test.c). */
@@ -330,7 +325,24 @@ static int test_t1(int lat)
  * nach dem ersten "voiced"-Block plus 10-ms-Gate-Blende. */
 #define PL_T2_N ( 16384 )
 
-/* dryWet=1, Gate offen: Ausgang == Codec-Wet (Referenzlauf). */
+/* Referenzlauf fuer T2: direkt die Poly-Engine mit gehaltener Stimme, Faktor
+ * 1,0 und offenem Gate. Das ist seit WP-46 Schritt 5 der Pfad, den REFERENCE
+ * tatsaechlich benutzt (kein Modus mehr auf dem Mono-Codec). */
+static PL_PolyEngine* make_poly_ref(void)
+{
+    PL_PolyEngine* e = pl_poly_engine_create();
+    if (e == NULL)
+        return NULL;
+    pl_poly_engine_set_fft_size(e, PL_T_FFT, 4);
+    pl_poly_engine_prepare(e, PL_T_SR, 2, PL_T_BLOCK);
+    pl_poly_engine_set_dry_wet(e, 1.0f);
+    pl_poly_engine_set_gate_override(e, PL_POLY_GATE_FORCE_OPEN);
+    pl_poly_engine_set_voice_ceiling(e, 1);
+    pl_poly_engine_hold_note(e, 69);   /* Faktor 1,0 ohne Detection */
+    return e;
+}
+
+/* dryWet=1, Gate offen: Ausgang == Wet der Poly-Engine (Referenzlauf). */
 static int test_t2(int lat)
 {
     static float in[PL_T2_N];
@@ -340,7 +352,7 @@ static int test_t2(int lat)
     static float out1[PL_T2_N];
     PL_ParamBlock b;
     PL_Instance* s;
-    void* hRef;
+    PL_PolyEngine* eRef;
     double err = 0.0;
     double wetRms;
     int pos;
@@ -358,24 +370,31 @@ static int test_t2(int lat)
     memcpy(out0, in, sizeof(out0));
     memcpy(out1, in, sizeof(out1));
 
-    /* Referenzlauf: nur Codec (gleiche Blockteilung -> deterministisch). */
-    hRef = make_codec(1.0f);
-    if (hRef == NULL)
+    /* Referenzlauf: Poly-Engine mit demselben Signal und derselben
+     * Blockteilung (deterministisch). */
+    eRef = make_poly_ref();
+    if (eRef == NULL)
         return 1;
     for (pos = 0; pos < PL_T2_N; pos += PL_T_BLOCK) {
+        const float* pin[2];
+        float* pout[2];
         int len = PL_T_BLOCK;
         if (len > PL_T2_N - pos)
             len = PL_T2_N - pos;
-        run_codec_block(hRef, ref0 + pos, ref1 + pos, len);
+        pin[0] = in + pos;
+        pin[1] = in + pos;
+        pout[0] = ref0 + pos;
+        pout[1] = ref1 + pos;
+        pl_poly_engine_process(eRef, (const float* const*)pin, pout, 2, len);
     }
-    pitch_shifter_destroy(&hRef);
+    pl_poly_engine_destroy(&eRef);
 
-    /* Instanzlauf mit dryWet=100 ueber den CODEC-Pfad.
-     * Stand nach WP-46 Schritt 4: FREE und MIDI_MONO laufen ueber den
-     * Poly-Motor und sind damit kein Codec-Vergleich mehr. REFERENCE ist bis
-     * Schritt 5 der einzige Modus auf dem Mono-Codec; mit demselben Signal auf
-     * input_1 und input_2 ist der Referenz-Faktor exakt 1.0 (identisch zum
-     * Codec-Referenzlauf). */
+    /* Instanzlauf mit dryWet=100 ueber den POLY-Pfad.
+     * Stand nach WP-46 Schritt 5 laeuft REFERENCE als EINE gehaltene
+     * Poly-Stimme mit Faktor-Override; mit demselben Signal auf input_1 und
+     * input_2 ist der Referenz-Faktor exakt 1.0. Verglichen wird ab dem Ende
+     * der Gate-Blende, weil der Referenzlauf das Gate von Anfang an offen
+     * haelt, die Instanz es erst bei "voiced" oeffnet. */
     block_mono(&b, 1.0, 100.0, 80.0, PL_SRC_REFERENCE);
     s = make_instance(&b);
     if (s == NULL)

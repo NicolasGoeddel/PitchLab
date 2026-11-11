@@ -103,9 +103,25 @@ void  pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semito
 #define PL_POLY_GATE_NEUTRAL      ( 0 )
 #define PL_POLY_GATE_FORCE_OPEN   ( 1 )
 #define PL_POLY_GATE_FORCE_CLOSED ( 2 )
+/* WP-46 Schritt 5: Gate folgt dem Analyse-Flag "Eingangssignal ist tonal"
+ * (voiced). REFERENCE nutzt das: bei untonalem Eingang schliesst das Tor, bei
+ * tonalem oeffnet es - mit derselben 10-ms-Blende wie oben. Default bleibt
+ * PL_POLY_GATE_NEUTRAL (aus den Stimmen ableiten), also bit-identisch. */
+#define PL_POLY_GATE_FROM_VOICED  ( 3 )
 
 void  pl_poly_engine_set_gate_override(PL_PolyEngine* eng, int wish);
 int   pl_poly_engine_get_gate_override(const PL_PolyEngine* eng);
+
+/* --- Externer Faktor-Override einer Stimme (WP-46 Schritt 5) --------------
+ * valid != 0: die Engine setzt diese Stimme auf factor (plus globalen
+ * Halbton-Offset) statt den Faktor aus der Note zu berechnen. REFERENCE
+ * schreibt so den bereits berechneten Referenzfaktor direkt in die Stimme;
+ * a4/Referenznote bleiben wirkungslos.
+ * valid == 0 (Default): neutral, bisheriges Verhalten (Notenmathematik).
+ * Keine Allokation, kein Lock. Der Wert liegt in der Stimme (Voice-Pool), der
+ * Swap-Layer spiegelt ihn fuer neue Engines. */
+void  pl_poly_engine_set_voice_factor_override(PL_PolyEngine* eng, int voice,
+                                               float factor, int valid);
 
 /* --- Wirksame Stimmenbegrenzung (WP-46 Schritt 2) -------------------------
  * maxVoices bleibt der gewuenschte Parameterwert. Zusaetzlich laesst sich eine

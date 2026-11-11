@@ -884,6 +884,18 @@ pl_add_level_probe(pl_free_mode_test)
 add_test(NAME free_mode COMMAND pl_free_mode_test)
 
 # ---------------------------------------------------------------------------
+# WP-46 Schritt 5: REFERENCE ueber den Poly-Motor. Nachweis der neutralen
+# Bit-Identitaet von Faktor-Override und Gate-aus-voiced, Faktor-Exaktheit in
+# Cent, Gate-Blende, Snap/Hold sowie RT-Freiheit des Instanzpfads.
+# ctest `reference_poly` (Label core).
+# ---------------------------------------------------------------------------
+add_executable(pl_reference_poly_test reference_poly_test.c)
+target_link_libraries(pl_reference_poly_test PRIVATE pl_instance m)
+target_compile_options(pl_reference_poly_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_reference_poly_test)
+add_test(NAME reference_poly COMMAND pl_reference_poly_test)
+
+# ---------------------------------------------------------------------------
 # WP-49: Ein-Stimmen-Spielverhalten fuer MIDI_MONO. Stimmen-Uebernahme statt
 # neuer Stimme (kein 20-ms-Steal, kein 85-ms-Einschwingen), Notenstapel mit
 # Last-Note-Priority (letzter Ton gewinnt, Note-Off faellt auf den darunter

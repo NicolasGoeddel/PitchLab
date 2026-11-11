@@ -4258,6 +4258,57 @@ unverändert.
 - **Offen für Schritt 5:** REFERENCE über den Poly-Motor; dabei ist der
   per-Stimme-Audioreferenzpfad (`f0_2/f0_1`) der zusätzliche Baustein, der
   heute nur im Mono-Resolver existiert.
+## WP-46 Schritt 5 — REFERENCE über den Poly-Motor (2026-11-11)
+
+REFERENCE läuft jetzt als **eine dauerhaft gehaltene Poly-Stimme**; damit ist
+**kein Modus mehr auf dem Mono-Codec**. Kein neuer Parameter, keine Deskriptor-,
+UI- oder `docs/PARAMETERS.md`-Änderung. Latenz unverändert `128 + FFT` (4224
+Samples bei Default-FFT 4096).
+
+**Zwei verhaltensneutrale Bausteine**
+- **Faktor-Override je Stimme** (`factorOverride` + `factorOverrideValid` im
+  Voice-Pool): Die Poly-Engine setzt die Stimme auf den vorgegebenen Faktor
+  (plus globalen Halbton-Offset), statt ihn aus der Note zu berechnen. Default
+  `valid = 0` → bisherige Notenmathematik. Durchreichung Voice-Pool →
+  Poly-Engine → Swap-Spiegel; neue Engines erben den Spiegel, der Audio-Thread
+  wendet ihn einmal pro Block an (kein Alloc, kein Lock).
+- **Gate aus `voiced`** (`PL_POLY_GATE_FROM_VOICED`): Das Wet-Gate folgt dem
+  Analyse-Flag „tonaler Eingang"; Öffnen/Schließen nutzen die vorhandene
+  10-ms-Blende. Default bleibt neutral (Ableitung aus den Stimmen).
+- **Bit-Identität:** Lauf ohne Setter gegen Lauf mit ausdrücklich neutralen
+  Werten ist byte-gleich (Test `reference_poly`, N: 30 720 Samples, Hash
+  `36ed47d0` für beide Läufe).
+
+**REFERENCE**
+- Hält eine Dauer-Stimme (Note 69 als Träger; der Notenwert geht nicht in den
+  Faktor ein), schreibt `frame.refFactor` direkt als Override. `a4` und
+  Referenznote bleiben damit wirkungslos.
+- Bei Referenzverlust bleibt der letzte gültige Faktor stehen (kein Rückfall
+  auf 1,0); ohne je gültige Referenz ist er 1,0.
+- Snap: Beim ersten gültigen Referenzwert springt der Faktor sofort
+  (gemessen −0,01 Cent zum Soll); der Moduseintritt nutzt `snap_factors`.
+- Gate folgt `voiced`: gemessene Öffnung und Schließung je 10,00 ms.
+- Faktor-Exaktheit (220 Hz gegen input_2): 110 Hz → 0,500001 (+0,00 ct),
+  165 Hz → 0,750000 (+0,00 ct), 440 Hz → 2,000065 (+0,06 ct),
+  55 Hz → 0,250000 (+0,00 ct).
+- Pegel im eingeschwungenen Zustand (Faktor 1,0): **0,2505** statt 0,3542
+  (Codec) = **−3,01 dB**, das bekannte Equal-Power-Pan des Poly-Pfads; kein
+  zusätzlicher Verlust, kein Teiler durch `maxVoices`.
+
+**Tests**
+- `router`: nur die REFERENCE-Prüfsumme ändert sich (`be326b5f → d7be51d1`);
+  FREE, MIDI_MONO, MIDI_POLY bit-identisch.
+- `unified_mode`: REFERENCE-Ist-Werte neu erhoben (Stimmen 1/1, Pegel wie
+  FREE); Kommentar auf „Stand nach WP-46 Schritt 5".
+- `reference_mode`: X1–X8 unverändert grün; X5 (Bass 41,2/55/82,4 Hz) ohne
+  Verschlechterung.
+- `mono_chain` T2: Referenzlauf ist jetzt die direkte Poly-Engine (maxErr 0,0);
+  `request` R3/R5 prüfen den im Poly-Modus **latenten** Kanalwunsch.
+- Neu: `reference_poly` (N/F/S/G + RT-Guard).
+- `make test`: **54/54 grün** (53 ausgeführt, `param_race` übersprungen),
+  ~30,1 s. Keine Baseline regeneriert (`instance_render`, `offline_render`,
+  `latency_matrix`, `params_golden` unverändert), T2-Schwelle unangetastet.
+
 ## WP-49 — Ein-Stimmen-Spielverhalten: Übernahme und Notenstapel (2026-11-11)
 
 Auslöser war ein Nutzerbefund: MIDI_MONO springt deutlich langsamer an als

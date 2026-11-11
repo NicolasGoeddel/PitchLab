@@ -83,6 +83,14 @@ typedef struct {
     int    pendingNote;                     /* Note nach Steal-Fade (-1 = keine) */
     float  factor;                          /* aktuell angewandter Ziel-Faktor */
     float  pendingFactor;                   /* Faktor fuer pendingNote */
+    /* WP-46 Schritt 5: externer Faktor-Override. Ist valid != 0, verwendet
+     * die Poly-Engine diesen Wert (plus globalen Halbton-Offset) statt der
+     * Notenmathematik - REFERENCE schreibt so den Referenzfaktor direkt in
+     * die Stimme. Default valid == 0 -> bisheriges Verhalten (neutral).
+     * Reine Datenfelder: keine Allokation, kein Lock, kein zusaetzlicher
+     * Zustand im Sample-Pfad. */
+    float  factorOverride;
+    int    factorOverrideValid;
     int    state;                           /* PL_VoiceState */
     int    primeRemaining;                  /* Priming-Restsamples (0 = kein
                                              * Priming; >0 = Ausgang stumm) */
@@ -214,6 +222,21 @@ void pl_voice_pool_note_off(PL_VoicePool* pool, int note);
 
 /* Alle Noten aus (Pool wird still). */
 void pl_voice_pool_all_off(PL_VoicePool* pool);
+
+/* Externer Faktor-Override einer Stimme (WP-46 Schritt 5, REFERENCE).
+ *
+ * valid != 0: die Poly-Engine setzt die Stimme auf factor (plus globalen
+ * Halbton-Offset) statt sie aus der Note zu berechnen.
+ * valid == 0: neutral, bisheriges Verhalten (Default).
+ *
+ * Schreibt ausschliesslich zwei Felder der Stimme; kein Alloc, kein Lock.
+ * Aufruf im Audio-Pfad ist zulaessig (der Swap-Layer wendet den Spiegel
+ * ohnehin einmal pro Block im Audio-Thread an). */
+void  pl_voice_pool_set_factor_override(PL_VoicePool* pool, int voice,
+                                        float factor, int valid);
+int   pl_voice_pool_get_factor_override_valid(const PL_VoicePool* pool,
+                                              int voice);
+float pl_voice_pool_get_factor_override(const PL_VoicePool* pool, int voice);
 
 /* Ziel-Faktor einer klingenden Note nachziehen (fuer RELATIVE_INPUT). */
 void pl_voice_pool_set_voice_factor(PL_VoicePool* pool, int voice, float factor);

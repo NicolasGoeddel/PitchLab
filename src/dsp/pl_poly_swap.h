@@ -88,6 +88,17 @@ void pl_poly_swap_set_formant_mode(PL_PolySwap* s, int mode);
 void pl_poly_swap_set_gate_override(PL_PolySwap* s, int wish);
 void pl_poly_swap_set_voice_ceiling(PL_PolySwap* s, int ceiling);
 
+/* Externer Faktor-Override je Stimme (WP-46 Schritt 5, REFERENCE).
+ * valid != 0: die Stimme folgt factor (plus globalem Halbton-Offset) statt
+ * der Notenmathematik; valid == 0 ist neutral (Default). Der Wert wird als
+ * atomarer Spiegel gefuehrt und vom Audio-Thread zu Beginn jedes Blocks auf
+ * die aktive Engine angewandt; ein Reconfigure-Build erbt ihn ebenfalls.
+ * Kein Lock, keine Allokation. Aufruf aus dem Audio-Thread ist vorgesehen
+ * (REFERENCE setzt ihn blockweise); der Control-Thread darf ihn zum
+ * Zuruecksetzen ebenfalls setzen (nur Spiegel). */
+void pl_poly_swap_set_voice_factor_override(PL_PolySwap* s, int voice,
+                                            float factor, int valid);
+
 /* Note-Events (Audio-Thread, sample-genau). Pflegen zusaetzlich den
  * Noten-Spiegel fuer den Erhalt ueber einen Swap hinweg. */
 void pl_poly_swap_note_on(PL_PolySwap* s, int note, int velocity);

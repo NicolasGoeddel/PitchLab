@@ -143,6 +143,25 @@ static int poly_latency(const PL_PolyEngine* eng)
     return pl_latency_samples(fft);
 }
 
+/* Globaler Halbton-Offset (pitchSemitones) und Faktor-Grenzen. Diese Logik
+ * stand frueher direkt am Ende von note_factor(); sie ist unveraendert
+ * herausgezogen, damit der externe Override (WP-46 Schritt 5) exakt dieselbe
+ * Offset-/Clamp-Behandlung bekommt. */
+static float poly_apply_offset_and_clamp(const PL_PolyEngine* eng, double f)
+{
+    float off = PL_ATOMIC_LOAD_RLX(&eng->pitchOffsetSemis);
+    if (isfinite(off) && off != 0.0f)
+        f *= exp2((double)off / 12.0);
+
+    if (!isfinite(f) || f <= 0.0)
+        f = 1.0;
+    if (f < SPARTA_PITCH_SHIFT_MIN_FACTOR)
+        f = SPARTA_PITCH_SHIFT_MIN_FACTOR;
+    if (f > SPARTA_PITCH_SHIFT_MAX_FACTOR)
+        f = SPARTA_PITCH_SHIFT_MAX_FACTOR;
+    return (float)f;
+}
+
 /* Note -> Pitch-Faktor gemaess pitchReference (Spezifikation G.2). */
 static float note_factor(const PL_PolyEngine* eng, int note)
 {
@@ -168,9 +187,9 @@ static float note_factor(const PL_PolyEngine* eng, int note)
         }
         case PL_POLY_REF_FOLLOW_INPUT: {
             /* Intervall relativ zum NAECHSTEN Notenraster -> Intonation bleibt.
-             * Die Audio-Referenz laeuft ueber den eigenen Modus REFERENCE
-             * (Mono-Codec-Pfad); MIDI_POLY kennt keinen per-Stimme-
-             * Audioreferenzpfad. */
+             * Die Audio-Referenz laeuft ueber den eigenen Modus REFERENCE, der
+             * dort per Faktor-Override an dieser Notenmathematik vorbei geht;
+             * MIDI_POLY kennt keinen per-Stimme-Audioreferenzpfad. */
             if (eng->detVoiced && eng->detF0 > 0.0f) {
                 double refNote = 69.0
                     + floor(12.0 * log2((double)eng->detF0 / 440.0) + 0.5);
@@ -189,20 +208,23 @@ static float note_factor(const PL_PolyEngine* eng, int note)
             break;
     }
 
-    /* Globaler Halbton-Offset (pitchSemitones): addiert sich zu jeder Note. */
-    {
-        float off = PL_ATOMIC_LOAD_RLX(&eng->pitchOffsetSemis);
-        if (isfinite(off) && off != 0.0f)
-            f *= exp2((double)off / 12.0);
-    }
+    return poly_apply_offset_and_clamp(eng, f);
+}
 
-    if (!isfinite(f) || f <= 0.0)
-        f = 1.0;
-    if (f < SPARTA_PITCH_SHIFT_MIN_FACTOR)
-        f = SPARTA_PITCH_SHIFT_MIN_FACTOR;
-    if (f > SPARTA_PITCH_SHIFT_MAX_FACTOR)
-        f = SPARTA_PITCH_SHIFT_MAX_FACTOR;
-    return (float)f;
+/* Ziel-Faktor einer Stimme: externer Override (REFERENCE) oder
+ * Notenmathematik. Ohne gueltigen Override ist das Ergebnis bit-identisch zu
+ * note_factor(); der Override-Zweig benutzt dieselbe Offset-/Clamp-Logik. */
+static float voice_target_factor_note(const PL_PolyEngine* eng,
+                                      const PL_Voice* vo, int note)
+{
+    if (vo != NULL && vo->factorOverrideValid)
+        return poly_apply_offset_and_clamp(eng, (double)vo->factorOverride);
+    return note_factor(eng, note);
+}
+
+static float voice_target_factor(const PL_PolyEngine* eng, const PL_Voice* vo)
+{
+    return voice_target_factor_note(eng, vo, (vo != NULL) ? vo->note : -1);
 }
 
 /* Halbton-Lage einer Stimme (12*log2(faktor)). Da alle Stimmen dasselbe
@@ -565,7 +587,8 @@ void pl_poly_engine_set_gate_override(PL_PolyEngine* eng, int wish)
 {
     if (eng == NULL)
         return;
-    if (wish != PL_POLY_GATE_FORCE_OPEN && wish != PL_POLY_GATE_FORCE_CLOSED)
+    if (wish != PL_POLY_GATE_FORCE_OPEN && wish != PL_POLY_GATE_FORCE_CLOSED
+        && wish != PL_POLY_GATE_FROM_VOICED)
         wish = PL_POLY_GATE_NEUTRAL;
     PL_ATOMIC_STORE_RLX(&eng->gateOverride, wish);
 }
@@ -574,6 +597,14 @@ int pl_poly_engine_get_gate_override(const PL_PolyEngine* eng)
 {
     return (eng != NULL) ? PL_ATOMIC_LOAD_RLX(&eng->gateOverride)
                          : PL_POLY_GATE_NEUTRAL;
+}
+
+void pl_poly_engine_set_voice_factor_override(PL_PolyEngine* eng, int voice,
+                                              float factor, int valid)
+{
+    if (eng == NULL || eng->pool == NULL)
+        return;
+    pl_voice_pool_set_factor_override(eng->pool, voice, factor, valid);
 }
 
 void pl_poly_engine_set_voice_ceiling(PL_PolyEngine* eng, int ceiling)
@@ -677,9 +708,11 @@ void pl_poly_engine_snap_factors(PL_PolyEngine* eng)
         if (vo == NULL)
             continue;
         if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING)
-            pl_voice_pool_snap_voice_factor(eng->pool, v, note_factor(eng, vo->note));
+            pl_voice_pool_snap_voice_factor(eng->pool, v,
+                                            voice_target_factor(eng, vo));
         else if (vo->state == PL_VOICE_STEALING && vo->pendingNote >= 0)
-            vo->pendingFactor = note_factor(eng, vo->pendingNote);
+            vo->pendingFactor = voice_target_factor_note(eng, vo,
+                                                         vo->pendingNote);
     }
 }
 
@@ -742,17 +775,21 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 continue;
             if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING
                 || vo->state == PL_VOICE_PRIMING) {
+                const float tgt = voice_target_factor(eng, vo);
                 if (eng->attackSnap) {
                     /* Attack (unvoiced -> voiced): Faktor SOFORT setzen (Snap),
                        damit die Glide nicht von unten hochfaehrt. */
-                    pl_voice_pool_snap_voice_factor(eng->pool, v,
-                                                    note_factor(eng, vo->note));
-                } else if (detOk) {
-                    pl_voice_pool_set_voice_factor(eng->pool, v,
-                                                   note_factor(eng, vo->note));
+                    pl_voice_pool_snap_voice_factor(eng->pool, v, tgt);
+                } else if (vo->factorOverrideValid || detOk) {
+                    /* Ein gueltiger externer Override wird unabhaengig von der
+                     * Detection nachgezogen (REFERENCE haelt selbst den letzten
+                     * Wert); ohne Override gilt unveraendert die alte Bedingung
+                     * detOk -> bit-identisches Neutralverhalten. */
+                    pl_voice_pool_set_voice_factor(eng->pool, v, tgt);
                 }
             } else if (vo->state == PL_VOICE_STEALING && vo->pendingNote >= 0) {
-                vo->pendingFactor = note_factor(eng, vo->pendingNote);
+                vo->pendingFactor = voice_target_factor_note(eng, vo,
+                                                             vo->pendingNote);
             }
         }
         if (eng->attackSnap)
@@ -875,6 +912,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 gateOpen = 1;
             else if (gateWish == PL_POLY_GATE_FORCE_CLOSED)
                 gateOpen = 0;
+            else if (gateWish == PL_POLY_GATE_FROM_VOICED)
+                gateOpen = (eng->detVoiced != 0) ? 1 : 0;
             else
                 gateOpen = (pl_voice_pool_active_count(eng->pool) > 0) ? 1 : 0;
 

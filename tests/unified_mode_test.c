@@ -56,28 +56,33 @@
  *    genau 1,0, der Vocoder arbeitet transparent, und der Pegel ist eine
  *    stabile, von der Phasenlage unabhaengige Groesse.
  *
- * GEMESSENER IST-STAND NACH WP-46 SCHRITT 4, EINGESCHWUNGEN GEMESSEN
- * (48 kHz, Block 256, Default-FFT 4096). FREE und MIDI_MONO laufen jetzt
- * ueber den Poly-Motor; MIDI_MONO mit genau EINER wirksamen Stimme.
- * REFERENCE bleibt auf dem Mono-Codec, MIDI_POLY ist unveraendert. Die Pegel
- * kommen aus tests/support/pl_level_probe.h: Fensterbeginn = Note-On +
- * gemeldete Latenz + PL_WARMUP_MS (85 ms) + 4x Glide (80 ms) + 20 ms
- * Sicherheitsabstand, Fensterlaenge 150 ms. Das ist bei diesem Puffer
- * 36912..44112 Samples (769..919 ms), also weit hinter Einblendung, Priming
- * und Faktor-Glide:
+ * GEMESSENER IST-STAND NACH WP-46 SCHRITT 5, EINGESCHWUNGEN GEMESSEN
+ * (48 kHz, Block 256, Default-FFT 4096). FREE, REFERENCE und MIDI_MONO laufen
+ * jetzt ueber den Poly-Motor (je EINE wirksame Stimme); REFERENCE traegt eine
+ * Dauer-Haltenote, deren Faktor per Override direkt aus der Audio-Referenz
+ * kommt, und sein Gate folgt "voiced". Damit ist kein Modus mehr auf dem
+ * Mono-Codec; MIDI_POLY ist unveraendert. Die Pegel kommen aus
+ * tests/support/pl_level_probe.h: Fensterbeginn = Note-On + gemeldete Latenz +
+ * PL_WARMUP_MS (85 ms) + 4x Glide (80 ms) + 20 ms Sicherheitsabstand,
+ * Fensterlaenge 150 ms. Das ist bei diesem Puffer 36912..44112 Samples
+ * (769..919 ms), also weit hinter Einblendung, Priming und Faktor-Glide:
  *   Latenz      : 4224 Samples = 128 + 4096 in ALLEN vier Modi.
- *   Stimmen     : FREE 1 (Dauer-Haltenote, auch bei Stille), MIDI_MONO und
- *                 MIDI_POLY 1 nach einer Note-On (MIDI_MONO hart auf 1
- *                 begrenzt), REFERENCE 0 (kein Poly-Pool). Bei Stille:
- *                 FREE 1, alle uebrigen 0.
- *   Wet-Gate    : Signal hoerbar, Stille und nach Note-Off ~0.
- *   Faktor 1,0  : REFERENCE 0.3542 (Peak 0.5000, Codec-Pfad). FREE,
- *                 MIDI_MONO und MIDI_POLY 0.2505 (Peak 0.3536) =
- *                 0.3542 * 1/sqrt(2) -> -3.01 dB (Equal-Power-Pan des
- *                 Poly-Pfads). MIDI_MONO und MIDI_POLY sind jetzt gleich
- *                 laut (0,00 dB Differenz). Kein Teiler durch maxVoices.
- *   Faktor ~1,19: FREE/MIDI_MONO/MIDI_POLY 0.1920 (phasenlageabhaengig,
- *                 siehe oben - kein Loudness-Mass).
+ *   Stimmen     : FREE und REFERENCE 1 (Dauer-Haltenote, auch bei Stille),
+ *                 MIDI_MONO und MIDI_POLY 1 nach einer Note-On (MIDI_MONO hart
+ *                 auf 1 begrenzt). Bei Stille: FREE und REFERENCE 1, die
+ *                 uebrigen 0.
+ *   Wet-Gate    : Signal hoerbar, Stille und nach Note-Off ~0 (REFERENCE
+ *                 schliesst jetzt ueber "voiced", nicht mehr ueber den Codec).
+ *   Faktor 1,0  : alle vier Modi 0.2505 (Peak 0.3536) = 0.3542 * 1/sqrt(2)
+ *                 -> -3.01 dB gegenueber dem frueheren Codec-Pfad
+ *                 (Equal-Power-Pan des Poly-Pfads). REFERENCE verliert damit
+ *                 gegenueber Schritt 4 genau diese 3.01 dB; kein Teiler durch
+ *                 maxVoices.
+ *   Faktor ~1,19: MIDI_MONO und MIDI_POLY 0.1920 (phasenlageabhaengig, siehe
+ *                 oben - kein Loudness-Mass). FREE und REFERENCE bleiben in
+ *                 dieser Szene bei Faktor 1,0 (0.2500), weil FREE ohne
+ *                 pitchSemitones und REFERENCE mit gleichem Signal auf beiden
+ *                 Eingaengen laeuft.
  *   Dry 0 %     : RMS 0.3536 in allen Modi (Dry nie stumm).
  *
  * HINWEIS ZUR MESSKORREKTUR: Dieses Fenster lag schon vorher (1,536..2,048 s)
@@ -658,7 +663,7 @@ int main(void)
     int expectedLatency;
 
     memset(res, 0, sizeof(res));
-    printf("PitchLab WP-46 - Modus-Messbasis (Stand nach WP-46 Schritt 4, "
+    printf("PitchLab WP-46 - Modus-Messbasis (Stand nach WP-46 Schritt 5, "
            "eingeschwungen gemessen)\n");
     printf("SR %d Hz, Block %d, N %d (%.3f s), Note-On bei %.1f ms\n",
            UM_SR, UM_BLOCK, UM_N, (double)UM_N / (double)UM_SR,
@@ -717,18 +722,19 @@ int main(void)
              res[1].latency, res[2].latency, res[3].latency);
     latOk &= (report("L2", "ALLE", latOk == 1, detail) == 0);
 
-    /* V: Stimmenzahl. Stand nach WP-46 Schritt 4:
-     *   FREE -> eine Dauer-Haltenote, deshalb 1 bei Signal UND bei Stille.
+    /* V: Stimmenzahl. Stand nach WP-46 Schritt 5:
+     *   FREE und REFERENCE -> je eine Dauer-Haltenote, deshalb 1 bei Signal
+     *                UND bei Stille (REFERENCE: Gate bleibt bei Stille zu).
      *   MIDI_MONO -> Poly-Pfad mit wirksamer Grenze 1: nach Note-On 1,
      *                bei Stille 0.
-     *   MIDI_POLY -> nach genau einer Note-On 1, bei Stille 0.
-     *   REFERENCE -> kein Poly-Pool, uiActiveVoices bleibt 0. */
+     *   MIDI_POLY -> nach genau einer Note-On 1, bei Stille 0. */
     for (i = 0; i < 4; ++i) {
         const int isPoly = (res[i].src == PL_SRC_MIDI_POLY);
         const int isMono = (res[i].src == PL_SRC_MIDI_MONO);
         const int isFree = (res[i].src == PL_SRC_FREE);
-        const int expSig = (isPoly || isFree || isMono) ? 1 : 0;
-        const int expSil = isFree ? 1 : 0;
+        const int isRef  = (res[i].src == PL_SRC_REFERENCE);
+        const int expSig = (isPoly || isFree || isMono || isRef) ? 1 : 0;
+        const int expSil = (isFree || isRef) ? 1 : 0;
         snprintf(detail, sizeof(detail),
                  "nach Note-On %d (erwartet %d), Stille %d (erwartet %d)",
                  res[i].voicesSig, expSig, res[i].voicesSil, expSil);

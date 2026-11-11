@@ -69,6 +69,10 @@ struct PL_PolySwap {
      * Spiegel, damit jede neu gebaute Engine sie erbt. */
     _Atomic int    gateOverride;
     _Atomic int    voiceCeiling;
+    /* WP-46 Schritt 5: externer Faktor-Override je Stimme (Spiegel fuer die
+     * aktive Engine und fuer jeden Reconfigure-Build). Default: ungueltig. */
+    _Atomic int    ovrValid[PL_MAX_VOICES];
+    _Atomic float  ovrFactor[PL_MAX_VOICES];
     _Atomic float  detF0;   /* vom Audio-Thread geschrieben, beim Build gelesen */
     _Atomic int    detVoiced;
 
@@ -177,6 +181,14 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     /* WP-46 Schritt 2/3: Gate-Wunsch und Stimmen-Obergrenze vererben. */
     pl_poly_engine_set_gate_override(e, PL_POLY_LOAD_RLX(&s->gateOverride));
     pl_poly_engine_set_voice_ceiling(e, PL_POLY_LOAD_RLX(&s->voiceCeiling));
+    /* WP-46 Schritt 5: externe Faktor-Overrides erben (REFERENCE). */
+    {
+        int v;
+        for (v = 0; v < PL_MAX_VOICES; v++)
+            pl_poly_engine_set_voice_factor_override(e, v,
+                PL_POLY_LOAD_RLX(&s->ovrFactor[v]),
+                PL_POLY_LOAD_RLX(&s->ovrValid[v]));
+    }
     pl_poly_engine_set_detected_f0(e, PL_POLY_LOAD_RLX(&s->detF0),
                                    PL_POLY_LOAD_RLX(&s->detVoiced));
 }
@@ -391,8 +403,12 @@ PL_PolySwap* pl_poly_swap_create(void)
     s->lastPrimeChunk = 0;
     s->testFailBuilds = 0;
     s->buildCount = 0;
-    for (v = 0; v < PL_MAX_VOICES; v++)
+    for (v = 0; v < PL_MAX_VOICES; v++) {
         atomic_init(&s->voiceNote[v], -1);
+        /* WP-46 Schritt 5: Override startet neutral (ungueltig). */
+        atomic_init(&s->ovrValid[v], 0);
+        atomic_init(&s->ovrFactor[v], 1.0f);
+    }
 
     return s;
 }
@@ -492,9 +508,13 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
     s->fadePos = 0;
     atomic_store(&s->fadingFlag, 0);
 
-    /* Noten-Spiegel leeren, BEVOR die Engine gebaut wird. */
-    for (v = 0; v < PL_MAX_VOICES; v++)
+    /* Noten-Spiegel leeren, BEVOR die Engine gebaut wird. Der Faktor-Override
+     * startet ebenfalls neutral; REFERENCE setzt ihn im ersten Audioblock. */
+    for (v = 0; v < PL_MAX_VOICES; v++) {
         atomic_store(&s->voiceNote[v], -1);
+        PL_POLY_STORE_RLX(&s->ovrValid[v], 0);
+        PL_POLY_STORE_RLX(&s->ovrFactor[v], 1.0f);
+    }
 
     s->targetFft   = clamp_fft(fftSize);
     s->targetOsamp = clamp_osamp(osamp);
@@ -681,7 +701,8 @@ void pl_poly_swap_set_pitch_offset_semitones(PL_PolySwap* s, float semitones)
 void pl_poly_swap_set_gate_override(PL_PolySwap* s, int wish)
 {
     if (s == NULL) return;
-    if (wish != PL_POLY_GATE_FORCE_OPEN && wish != PL_POLY_GATE_FORCE_CLOSED)
+    if (wish != PL_POLY_GATE_FORCE_OPEN && wish != PL_POLY_GATE_FORCE_CLOSED
+        && wish != PL_POLY_GATE_FROM_VOICED)
         wish = PL_POLY_GATE_NEUTRAL;
     PL_POLY_STORE_RLX(&s->gateOverride, wish);
     { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
@@ -696,6 +717,22 @@ void pl_poly_swap_set_voice_ceiling(PL_PolySwap* s, int ceiling)
     PL_POLY_STORE_RLX(&s->voiceCeiling, ceiling);
     { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
       if (a != NULL) pl_poly_engine_set_voice_ceiling(a, ceiling); }
+}
+
+/* WP-46 Schritt 5: nur der atomare Spiegel. Die aktive Engine wird zu Beginn
+ * von pl_poly_swap_process() im Audio-Thread versorgt (kein Schreibzugriff
+ * aus dem Control-Thread auf Engine-Felder). */
+void pl_poly_swap_set_voice_factor_override(PL_PolySwap* s, int voice,
+                                            float factor, int valid)
+{
+    if (s == NULL || voice < 0 || voice >= PL_MAX_VOICES)
+        return;
+    if (!valid || !isfinite(factor) || factor <= 0.0f) {
+        valid  = 0;
+        factor = 1.0f;
+    }
+    PL_POLY_STORE_RLX(&s->ovrFactor[voice], factor);
+    PL_POLY_STORE_RLX(&s->ovrValid[voice], valid);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -788,8 +825,19 @@ void pl_poly_swap_snap_factors(PL_PolySwap* s)
 {
     if (s == NULL)
         return;
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_snap_factors(a); }
+    {
+        PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+        if (a != NULL) {
+            int v;
+            /* Der Snap muss den aktuellen Override-Spiegel sehen; die
+             * Block-Anwendung in process() laeuft erst spaeter (WP-46 S5). */
+            for (v = 0; v < PL_MAX_VOICES; v++)
+                pl_poly_engine_set_voice_factor_override(a, v,
+                    PL_POLY_LOAD_RLX(&s->ovrFactor[v]),
+                    PL_POLY_LOAD_RLX(&s->ovrValid[v]));
+            pl_poly_engine_snap_factors(a);
+        }
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -996,9 +1044,17 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
     {
         PL_PolyEngine* act = PL_POLY_ACTIVE_LOAD(s);
         if (act != NULL) {
+            int v;
             pl_poly_engine_set_a4(act, PL_POLY_LOAD_RLX(&s->a4));
             pl_poly_engine_set_fixed_reference_note(
                 act, PL_POLY_LOAD_RLX(&s->fixedReferenceNote));
+            /* WP-46 S5: externen Faktor-Override einmal pro Block auf die
+             * aktive Engine anwenden (auch eine gerade aktivierte neue
+             * Engine erbt so den aktuellen Spiegel im selben Block). */
+            for (v = 0; v < PL_MAX_VOICES; v++)
+                pl_poly_engine_set_voice_factor_override(act, v,
+                    PL_POLY_LOAD_RLX(&s->ovrFactor[v]),
+                    PL_POLY_LOAD_RLX(&s->ovrValid[v]));
         }
     }
 

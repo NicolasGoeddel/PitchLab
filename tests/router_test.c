@@ -344,13 +344,13 @@ static uint32_t r_render(int src)
 
 static void test_r3(void)
 {
-    /* Stand nach WP-46 Schritt 4: MIDI_MONO laeuft jetzt als "MIDI_POLY mit
-     * einer Stimme" ueber den Poly-Motor, deshalb aendert sich NUR seine
-     * Pruefsumme (551b8165 -> 352e150b). FREE, REFERENCE und MIDI_POLY bleiben
-     * bit-identisch zum Stand nach Schritt 3. */
+    /* Stand nach WP-46 Schritt 5: REFERENCE laeuft jetzt (wie FREE und
+     * MIDI_MONO mit EINER wirksamen Stimme) ueber den Poly-Motor; deshalb
+     * aendert sich NUR seine Pruefsumme (be326b5f -> d7be51d1). FREE,
+     * MIDI_MONO und MIDI_POLY bleiben bit-identisch zum Stand nach Schritt 4. */
     static const struct { const char* name; int src; uint32_t before; } cases[] = {
         { "FREE",      PL_SRC_FREE,      0xbdbd84a5u },
-        { "REFERENCE", PL_SRC_REFERENCE, 0xbe326b5fu },
+        { "REFERENCE", PL_SRC_REFERENCE, 0xd7be51d1u },
         { "MIDI_MONO", PL_SRC_MIDI_MONO, 0x352e150bu },
         { "MIDI_POLY", PL_SRC_MIDI_POLY, 0x6e726befu }
     };
