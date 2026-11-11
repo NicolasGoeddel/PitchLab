@@ -4209,3 +4209,52 @@ Reine Messarbeit, **kein DSP geändert, keine Referenzdatei regeneriert**.
   hinter der Einblendung. Der Faktor-1,19-Fall bleibt phasenlageabhängig
   (MIDI_MONO 0,0135, MIDI_POLY 0,1920) und ist weiterhin kein Loudness-Maß.
 - `make test`: **52/52 grün**, `param_race` übersprungen, ~27,5 s.
+
+## WP-46 Schritt 4 — MIDI_MONO über den Poly-Motor (2026-11-11)
+
+MIDI_MONO ist jetzt **„MIDI_POLY mit genau einer Stimme“**. Kein neuer
+Parameter, keine Deskriptor-/UI-Änderung; REFERENCE und MIDI_POLY bleiben
+unverändert.
+
+- **Dispatch:** `mode_uses_poly_engine()` führt MIDI_MONO im Poly-Zweig
+  (`src/core/pl_instance.c`). Der Service setzt für MIDI_MONO Gate **neutral**
+  und die wirksame Obergrenze **1** (FREE bleibt Gate offen + Grenze 1,
+  MIDI_POLY neutral + Grenze 0, REFERENCE weiter Codec). Fällt der Poly-Pool
+  aus (nicht vorbereitet), bleibt der alte Codec-Pfad als Rückfall.
+- **Faktor-Exaktheit** (Fixed A4, a4=440, Ref.-Note 69, eingeschwungen):
+  Note 57 → 0,500000000 · 60 → 0,594603539 · 64 → 0,749153554 · 69 →
+  1,000000000 · 72 → 1,189207077. Abweichung zum alten Mono-Weg ≤ 3,8e-8,
+  Snap (2,000008345) und Follow (2,000000000) identisch.
+- **Gemessene Verhaltensunterschiede** (gleiches Messprogramm gegen `c653bbd`
+  und den neuen Stand, 48 kHz, Block 512, FFT 4096):
+  - Ereignis-Segmentierung: Notenwechsel mitten im Block (Offset 300,
+    Faktor 1→2) wird im neuen Pfad **2048 Samples (~42,7 ms) später**
+    dominant. Ursache: 20-ms-Steal-Blende plus 85-ms-Attack-Blende der neuen
+    Stimme; der alte Codec-Pfad snappte den Faktor. Die Segmentierung selbst
+    bleibt sample-genau (Event-Teiler).
+  - Bend (+2 Halbtöne, Offset 300): neuer Pfad **112 Samples (~2,3 ms)
+    früher** (blockweise Anwendung ab Blockanfang statt segmentgenau), die
+    10-ms-Bend-Glättung dominiert die hörbare Flanke.
+  - Glide/Retrigger (69→81, 80 ms): 63 % der Zieltonhöhe nach **106,7 ms**
+    (20-ms-Steal + 80-ms-Glide) statt **10,7 ms** (Snap, blockquantisiert).
+- **Pegel im eingeschwungenen Zustand** (Faktor 1,0, `pl_level_probe`):
+  vorher 0,3542 (Peak 0,5000, Codec), nachher 0,2505 (Peak 0,3536) =
+  **−3,01 dB**, exakt das Equal-Power-Pan des Poly-Pfads wie FREE/MIDI_POLY.
+  Kein zusätzlicher Pegelverlust, kein Teiler durch `maxVoices`.
+- **Kein Motortausch MIDI_MONO ↔ MIDI_POLY:** dieselbe Instanz, Poly-Builds
+  1/1/1 (kein Neubau, kein Priming), Latenz 4224/4224/4224, kleinster
+  Block-RMS nach dem Wechsel 0,193 (kein Aussetzer), eine wirksame Stimme.
+- **Eine Stimme wirksam:** drei gehaltene Noten (60/64/67) bei gewünschtem
+  `maxVoices=8` → `activeVoices=1`, weitere Poolplätze IDLE, Ausgang finit.
+- **Tests:** `router` MIDI_MONO-Prüfsumme `551b8165 → 352e150b` (FREE,
+  REFERENCE, MIDI_POLY unverändert); `unified_mode`-Ist-Werte für MIDI_MONO
+  neu erhoben, plus neue Nachweise M (eine Stimme) und W (kein Motortausch);
+  `free_mode` F6 erwartet jetzt 0,00 dB statt −3,01 dB. Codec-Abdeckung bleibt
+  über `REFERENCE`: `mono_chain` T2 vergleicht die Instanz bit-identisch
+  (maxErr 0,0) mit einem direkten Codec-Lauf, `request` R3/R5 prüfen die
+  Codec-Kanal-/Latenz-Mechanik.
+- **RT-Guard:** MIDI_MONO-Pfad 0 Allokationen/Locks.
+- `make test`: **52/52 grün**, `param_race` übersprungen, ~27,4 s.
+- **Offen für Schritt 5:** REFERENCE über den Poly-Motor; dabei ist der
+  per-Stimme-Audioreferenzpfad (`f0_2/f0_1`) der zusätzliche Baustein, der
+  heute nur im Mono-Resolver existiert.

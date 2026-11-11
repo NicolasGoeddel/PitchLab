@@ -326,14 +326,18 @@ static int test_t1(int lat)
 /*                                 T2                                 */
 /* ------------------------------------------------------------------ */
 
+/* T2 braucht mehr Puffer als die uebrigen Szenen: der Vergleich startet erst
+ * nach dem ersten "voiced"-Block plus 10-ms-Gate-Blende. */
+#define PL_T2_N ( 16384 )
+
 /* dryWet=1, Gate offen: Ausgang == Codec-Wet (Referenzlauf). */
-static int test_t2(void)
+static int test_t2(int lat)
 {
-    static float in[PL_T_N];
-    static float ref0[PL_T_N];
-    static float ref1[PL_T_N];
-    static float out0[PL_T_N];
-    static float out1[PL_T_N];
+    static float in[PL_T2_N];
+    static float ref0[PL_T2_N];
+    static float ref1[PL_T2_N];
+    static float out0[PL_T2_N];
+    static float out1[PL_T2_N];
     PL_ParamBlock b;
     PL_Instance* s;
     void* hRef;
@@ -341,10 +345,14 @@ static int test_t2(void)
     double wetRms;
     int pos;
     int i;
-    char buf[200];
+    int firstVoiced = -1;
+    int cmpFrom;
+    char buf[240];
     int ok;
 
-    fill_noise(in, PL_T_N, PL_T_SEED ^ 0x2C2Cu, 0.3f);
+    /* Sinus statt Rauschen: REFERENCE oeffnet sein Gate nur bei "voiced"
+     * Eingang; ein reiner Ton ist zuverlaessig tonal, Rauschen nicht. */
+    fill_sine(in, PL_T2_N, 220.0f, 0.3f);
     memcpy(ref0, in, sizeof(ref0));
     memcpy(ref1, in, sizeof(ref1));
     memcpy(out0, in, sizeof(out0));
@@ -354,63 +362,66 @@ static int test_t2(void)
     hRef = make_codec(1.0f);
     if (hRef == NULL)
         return 1;
-    for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK) {
+    for (pos = 0; pos < PL_T2_N; pos += PL_T_BLOCK) {
         int len = PL_T_BLOCK;
-        if (len > PL_T_N - pos)
-            len = PL_T_N - pos;
+        if (len > PL_T2_N - pos)
+            len = PL_T2_N - pos;
         run_codec_block(hRef, ref0 + pos, ref1 + pos, len);
     }
     pitch_shifter_destroy(&hRef);
 
     /* Instanzlauf mit dryWet=100 ueber den CODEC-Pfad.
-     * Stand nach WP-46 Schritt 3: FREE laeuft ueber den Poly-Motor und ist
-     * damit kein Codec-Vergleich mehr. Der Codec-Pfad bleibt ueber MIDI_MONO
-     * erreichbar; Fixed-A4 bei Note 69/440 Hz ergibt Faktor 1.0 (identisch zum
-     * Referenzlauf). Eine Note-On oeffnet das Gate. */
-    block_mono(&b, 1.0, 100.0, 80.0, PL_SRC_MIDI_MONO);
-    b.value[PL_PARAM_PITCH_REFERENCE]     = 2.0f;   /* Fixed A4 */
-    b.value[PL_PARAM_FIXED_REFERENCE_NOTE] = 69.0f;
-    b.value[PL_PARAM_A4]                  = 440.0f;
+     * Stand nach WP-46 Schritt 4: FREE und MIDI_MONO laufen ueber den
+     * Poly-Motor und sind damit kein Codec-Vergleich mehr. REFERENCE ist bis
+     * Schritt 5 der einzige Modus auf dem Mono-Codec; mit demselben Signal auf
+     * input_1 und input_2 ist der Referenz-Faktor exakt 1.0 (identisch zum
+     * Codec-Referenzlauf). */
+    block_mono(&b, 1.0, 100.0, 80.0, PL_SRC_REFERENCE);
     s = make_instance(&b);
     if (s == NULL)
         return 1;
-    for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK) {
+    for (pos = 0; pos < PL_T2_N; pos += PL_T_BLOCK) {
         int len = PL_T_BLOCK;
-        PL_MidiInEvent ev;
         PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
         const float* in[2];
         float* out[2];
-        int nev = 0, no = 0;
-        if (len > PL_T_N - pos)
-            len = PL_T_N - pos;
-        if (pos == 0) {
-            memset(&ev, 0, sizeof(ev));
-            ev.type = PL_MIDIIN_NOTE_ON;
-            ev.channel = 1;
-            ev.note = 69;
-            ev.velocity = 100;
-            nev = 1;
-        }
+        PL_UiState ui;
+        int no = 0;
+        if (len > PL_T2_N - pos)
+            len = PL_T2_N - pos;
         in[0] = out0 + pos; in[1] = out0 + pos;
         out[0] = out0 + pos; out[1] = out1 + pos;
         pl_instance_begin_block(s, &b);
         pl_instance_process(s, (const float* const*)in, out, 2, 2, len,
-                            nev > 0 ? &ev : NULL, nev,
-                            oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+                            NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+        pl_instance_get_ui(s, &ui);
+        if (firstVoiced < 0 && ui.voiced)
+            firstVoiced = pos + len;
     }
     pl_instance_destroy(&s);
 
-    for (i = 0; i < PL_T_N; i++) {
+    /* Das Gate startet offen, schliesst im ersten Analyseblock (noch nicht
+     * "voiced") und oeffnet erst, wenn der Ton erkannt ist. Der Codec selbst
+     * laeuft ab Sample 0 identisch; verglichen wird deshalb erst nach dem
+     * Ende der 10-ms-Gate-Blende hinter dem ersten "voiced"-Block. Ohne
+     * "voiced" wird ab der gemeldeten Latenz verglichen (dann ist der Test
+     * ohnehin rot). */
+    cmpFrom = (firstVoiced >= 0)
+                  ? firstVoiced + (int)(0.010 * (double)PL_T_SR) : lat;
+    if (cmpFrom < lat)
+        cmpFrom = lat;
+    for (i = cmpFrom; i < PL_T2_N; i++) {
         double e = fabs((double)out0[i] - (double)ref0[i]);
         if (e > err) err = e;
     }
     /* Wet unterscheidet sich vom Dry (Signal ist nicht konstant). */
-    wetRms = buffer_rms(ref0, PL_T_N / 2, PL_T_N);
+    wetRms = buffer_rms(ref0, PL_T2_N / 2, PL_T2_N);
 
-    ok = (err <= 1e-6) && (wetRms > 0.05);
+    ok = (firstVoiced >= 0) && (err <= 1e-6) && (wetRms > 0.05);
     snprintf(buf, sizeof(buf),
-             "dryWet=1, Gate offen: Ausgang==Wet, maxErr=%.3e (<=1e-6), "
-             "WetRMS=%.4f", err, wetRms);
+             "dryWet=1, Gate offen: Ausgang==Wet ab %d (erstes voiced %d), "
+             "maxErr=%.3e (<=1e-6), WetRMS=%.4f",
+             cmpFrom, firstVoiced, err, wetRms);
     return report("T2", ok, buf);
 }
 
@@ -747,7 +758,7 @@ int main(void)
 
     failures += test_t0(lat);
     failures += test_t1(lat);
-    failures += test_t2();
+    failures += test_t2(lat);
     failures += test_t3(lat);
     failures += test_t4();
     failures += test_t5(lat);

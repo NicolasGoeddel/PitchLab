@@ -29,7 +29,7 @@ verschoben.
 | `input_2` | Referenzsignal (Kanal 1) — **ausschließlich Steuersignal** |
 | `f0_1` / `f0_2` | erkannte Grundfrequenz von `input_1` / `input_2` |
 | `PL_Mix` | Dry/Wet-Mischung; **Wet-Gate** (10 ms Fade), Dry aus einem mono-Ring um `pl_latency_samples(fft)` verzögert |
-| Gate | wirkt **nur auf den Wet-Zweig**: FREE offen, `Input 2` = voiced, `MIDI_MONO`/`MIDI_POLY` = Note gehalten |
+| Gate | wirkt **nur auf den Wet-Zweig**: FREE offen, `Input 2` = voiced, `MIDI_MONO`/`MIDI_POLY` = Note gehalten (aus dem Stimmen-Pool) |
 | Limiter | Peak-Limiter **−0,3 dBFS** am Ausgang (in `PL_Mix`) |
 
 ---
@@ -165,18 +165,21 @@ phasenrichtig stehen.
 ## 3. Modus `FREE`
 
 Nur der `pitchSemitones`-Regler bestimmt die Tonhöhe. Das Gate ist **immer
-offen**; `dryWet` mischt Dry und Wet ohne Stummschaltung.
+offen**; `dryWet` mischt Dry und Wet ohne Stummschaltung. Seit WP-46 Schritt 3
+läuft FREE über den **Poly-Motor mit genau einer wirksamen Stimme**; die
+Stimme hält dauerhaft die feste Referenznote, der A4-Anteil wird über den
+Halbton-Aufschlag neutralisiert.
 
 ```mermaid
 flowchart LR
     I1["input_1"] --> D["Hauptdetektor"]
-    I1 --> E["Codec mono"]
-    PST["pitchSemitones<br/>2 hoch s durch 12"] --> E
-    E --> M["PL_Mix<br/>Gate offen<br/>Dry latenzkompensiert"]
+    I1 --> PE["Poly-Engine mono<br/>1 wirksame Stimme<br/>feste Referenznote"]
+    PST["pitchSemitones<br/>2 hoch s durch 12"] --> PE
+    PE --> M["PL_Mix<br/>Gate offen<br/>Dry latenzkompensiert"]
     DW["dryWet"] -.-> M
     M --> L["Limiter -0.3 dBFS"] --> O["Audio Out"]
     D --> MO["MIDI-Out"]
-    PR["pitchReference<br/>wirkungslos"] -.-> E
+    PR["pitchReference<br/>wirkungslos"] -.-> PE
     MI["MIDI-In<br/>nur MIDI-Out-Quelle"] -.-> MO
 ```
 
@@ -188,22 +191,34 @@ Die gespielte Note bestimmt monophon den Ziel-Faktor. Das **Wet-Gate** ist nur
 offen, solange eine Note gehalten wird (Sustain CC64 wird berücksichtigt); der
 **Dry-Zweig bleibt ungegated**.
 
+Seit WP-46 Schritt 4 ist MIDI_MONO **„MIDI_POLY mit genau einer Stimme“**:
+dieselbe Poly-Engine, derselbe Stimmen-Pool, dieselbe Mischung — nur mit harter
+Obergrenze 1. Ein Wechsel MIDI_MONO ↔ MIDI_POLY ist damit kein Motortausch mehr
+(kein Neubau, kein Priming, keine Latenzänderung). Die zweite gehaltene Note
+verdrängt die erste mit der 20-ms-Steal-Blende des Poly-Pfads.
+
 ```mermaid
 flowchart LR
     I1["input_1"] --> D["Hauptdetektor<br/>f0_1"]
-    I1 --> E["Codec mono"]
-    D --> R["FactorResolver<br/>Snap, Follow Input, Fixed A4"]
-    MI["MIDI-In<br/>Note, Sustain, AllNotesOff"] --> R
-    PB["Pitch-Wheel"] --> B["PL_Bend<br/>bendRange"]
-    B --> R
-    PR["pitchReference"] -.-> R
-    PST["pitchSemitones"] --> E
-    R --> E
-    E --> M{"PL_Mix<br/>Gate = Note gehalten?"}
+    I1 --> PE["Poly-Engine mono<br/>1 wirksame Stimme<br/>harte Obergrenze"]
+    D --> PE
+    MI["MIDI-In<br/>Note, Sustain, AllNotesOff"] --> PE
+    PB["Pitch-Wheel"] --> B["PL_Bend<br/>bendRange, blockweise"]
+    B --> PE
+    PR["pitchReference<br/>Snap, Follow Input, Fixed A4"] -.-> PE
+    PST["pitchSemitones"] -.-> PE
+    FS["fftSize / oversampling"] -.-> PE
+    PE --> M{"PL_Mix<br/>Gate = Note gehalten?"}
     DW["dryWet"] -.-> M
     M -- "Wet gated, Dry immer da" --> O["Audio Out<br/>Limiter -0.3 dBFS"]
     D --> MO["MIDI-Out<br/>nur input_1, ohne Bend"]
 ```
+
+> **Hinweis:** Der Mono-Codec ist seit Schritt 4 nur noch über `REFERENCE`
+> erreichbar (bis Schritt 5) und bleibt als Baustein für `ab_null` /
+> `offline_render` erhalten. Die Codec-Abdeckung der Instanz-Tests läuft
+> deshalb über `REFERENCE` (siehe `tests/mono_chain_test.c` T2 und
+> `tests/request_test.c` R3/R5).
 
 ---
 

@@ -181,8 +181,10 @@ static void test_factor_and_latency(void)
 /* ------------------------------------------------------------------ */
 
 /* MIDI_MONO-Block mit denselben Engine-Einstellungen wie der FREE-Block
- * (gleiche FFT/Oversampling/Glide/Dry-Wet), damit der Pegelvergleich nur den
- * Pfad misst (Mono-Codec gegen Poly-Motor). */
+ * (gleiche FFT/Oversampling/Glide/Dry-Wet). Seit WP-46 Schritt 4 laeuft auch
+ * MIDI_MONO ueber den Poly-Motor; der Vergleich misst damit nicht mehr
+ * "Codec gegen Poly", sondern dass beide Modi denselben Motor und dieselbe
+ * Mischung benutzen. */
 static void mono_block(PL_ParamBlock* b)
 {
     block_defaults(b);
@@ -253,7 +255,12 @@ static void test_steady_level(void)
     }
 
     /* F6: FREE gegen MIDI_MONO bei Faktor 1,0, gleicher Eingang (440 Hz,
-     * 0,5). Erwartet wird nur das Equal-Power-Pan (1/sqrt(2) je Kanal). */
+     * 0,5). Beide Modi laufen seit WP-46 Schritt 4 ueber denselben
+     * Poly-Motor; erwartet wird deshalb KEIN Pegelunterschied mehr (0 dB,
+     * dieselbe Equal-Power-Pan-Verteilung). Der fruehere Codec-gegen-Poly-
+     * Unterschied von -3,01 dB entfaellt, weil MIDI_MONO nicht mehr auf dem
+     * Codec-Pfad liegt. Die Toleranz +/-1 dB deckt nur die Messstreuung des
+     * eingeschwungenen Fensters ab. */
     mono_block(&b);
     if (probe_level(&b, 1, &mono) != 0) {
         report("F6", 0, "pl_level_render() (MIDI_MONO) fehlgeschlagen");
@@ -267,11 +274,10 @@ static void test_steady_level(void)
                                             / (mono.rmsStereo + 1e-12));
         snprintf(buf, sizeof(buf),
                  "Faktor 1,0: FREE RMS %.4f (Peak %.4f) vs MIDI_MONO "
-                 "%.4f (Peak %.4f) = %.2f dB; Panning 1/sqrt(2) = %.2f dB, "
-                 "Rest %.2f dB",
-                 lv[0].rms, lv[0].peak, mono.rms, mono.peak, dDb, panDb,
-                 dDb - panDb);
-        report("F6", dDb >= -6.0 && dDb <= 0.0, buf);
+                 "%.4f (Peak %.4f) = %.2f dB (Poly-Pfad in beiden Modi, "
+                 "erwartet 0,00 dB, Panning 1/sqrt(2) = %.2f dB)",
+                 lv[0].rms, lv[0].peak, mono.rms, mono.peak, dDb, panDb);
+        report("F6", dDb >= -1.0 && dDb <= 1.0, buf);
         printf("       Stereo-RMS: FREE %.4f, MIDI_MONO %.4f (%+.2f dB)\n",
                lv[0].rmsStereo, mono.rmsStereo, dStereo);
     }

@@ -56,26 +56,28 @@
  *    genau 1,0, der Vocoder arbeitet transparent, und der Pegel ist eine
  *    stabile, von der Phasenlage unabhaengige Groesse.
  *
- * GEMESSENER IST-STAND NACH WP-46 SCHRITT 3, EINGESCHWUNGEN GEMESSEN
- * (48 kHz, Block 256, Default-FFT 4096). FREE laeuft jetzt ueber den
- * Poly-Motor und haelt dauerhaft eine Referenznote; die uebrigen drei Modi
- * sind unveraendert. Die Pegel kommen aus tests/support/pl_level_probe.h:
- * Fensterbeginn = Note-On + gemeldete Latenz + PL_WARMUP_MS (85 ms) +
- * 4x Glide (80 ms) + 20 ms Sicherheitsabstand, Fensterlaenge 150 ms. Das ist
- * bei diesem Puffer 36912..44112 Samples (769..919 ms), also weit hinter
- * Einblendung, Priming und Faktor-Glide:
+ * GEMESSENER IST-STAND NACH WP-46 SCHRITT 4, EINGESCHWUNGEN GEMESSEN
+ * (48 kHz, Block 256, Default-FFT 4096). FREE und MIDI_MONO laufen jetzt
+ * ueber den Poly-Motor; MIDI_MONO mit genau EINER wirksamen Stimme.
+ * REFERENCE bleibt auf dem Mono-Codec, MIDI_POLY ist unveraendert. Die Pegel
+ * kommen aus tests/support/pl_level_probe.h: Fensterbeginn = Note-On +
+ * gemeldete Latenz + PL_WARMUP_MS (85 ms) + 4x Glide (80 ms) + 20 ms
+ * Sicherheitsabstand, Fensterlaenge 150 ms. Das ist bei diesem Puffer
+ * 36912..44112 Samples (769..919 ms), also weit hinter Einblendung, Priming
+ * und Faktor-Glide:
  *   Latenz      : 4224 Samples = 128 + 4096 in ALLEN vier Modi.
- *   Stimmen     : FREE 1 (Dauer-Haltenote, auch bei Stille), REFERENCE/
- *                 MIDI_MONO 0 (kein Poly-Pool), MIDI_POLY 1 nach einer
- *                 Note-On, 0 bei Stille.
+ *   Stimmen     : FREE 1 (Dauer-Haltenote, auch bei Stille), MIDI_MONO und
+ *                 MIDI_POLY 1 nach einer Note-On (MIDI_MONO hart auf 1
+ *                 begrenzt), REFERENCE 0 (kein Poly-Pool). Bei Stille:
+ *                 FREE 1, alle uebrigen 0.
  *   Wet-Gate    : Signal hoerbar, Stille und nach Note-Off ~0.
- *   Faktor 1,0  : REFERENCE/MIDI_MONO 0.3542 (Peak 0.5000), FREE und
- *                 MIDI_POLY 0.2505 (Peak 0.3536, Stereo-RMS 0.3536) =
+ *   Faktor 1,0  : REFERENCE 0.3542 (Peak 0.5000, Codec-Pfad). FREE,
+ *                 MIDI_MONO und MIDI_POLY 0.2505 (Peak 0.3536) =
  *                 0.3542 * 1/sqrt(2) -> -3.01 dB (Equal-Power-Pan des
- *                 Poly-Pfads). Kein Teiler durch maxVoices.
- *   Faktor ~1,19: MIDI_POLY 0.1920, MIDI_MONO 0.0135 (phasenlageabhaengig,
- *                 siehe oben - kein Loudness-Mass); FREE folgt dem
- *                 Poly-Pfad.
+ *                 Poly-Pfads). MIDI_MONO und MIDI_POLY sind jetzt gleich
+ *                 laut (0,00 dB Differenz). Kein Teiler durch maxVoices.
+ *   Faktor ~1,19: FREE/MIDI_MONO/MIDI_POLY 0.1920 (phasenlageabhaengig,
+ *                 siehe oben - kein Loudness-Mass).
  *   Dry 0 %     : RMS 0.3536 in allen Modi (Dry nie stumm).
  *
  * HINWEIS ZUR MESSKORREKTUR: Dieses Fenster lag schon vorher (1,536..2,048 s)
@@ -437,6 +439,210 @@ static void run_norm(ModeResult* r)
 }
 
 /* ------------------------------------------------------------------ */
+/*      M: drei gehaltene Noten -> genau EINE wirksame Stimme          */
+/* ------------------------------------------------------------------ */
+
+/* Rendert [from,to) blockweise aus den vorbereiteten g_in0/g_in1-Puffern.
+ * Optional wird genau ein Note-On bei `noteOnAt` (`< 0` = keins) injiziert. */
+static void render_span(PL_Instance* s, const PL_ParamBlock* b,
+                        int from, int to, int noteOnAt, int note)
+{
+    int pos;
+    for (pos = from; pos < to; pos += UM_BLOCK) {
+        const int len = (to - pos < UM_BLOCK) ? (to - pos) : UM_BLOCK;
+        const float* in[2];
+        float* out[2];
+        PL_MidiInEvent bev[1];
+        PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+        int nbev = 0, no = 0;
+
+        if (noteOnAt >= pos && noteOnAt < pos + len) {
+            ev_init(&bev[0], PL_MIDIIN_NOTE_ON, note, 100);
+            bev[0].sampleOffset = noteOnAt - pos;
+            nbev = 1;
+        }
+        in[0] = g_in0 + pos; in[1] = g_in1 + pos;
+        out[0] = g_out0 + pos; out[1] = g_out1 + pos;
+        pl_rt_guard_enter("wp46 span");
+        pl_instance_begin_block(s, b);
+        pl_instance_process(s, (const float* const*)in, out, 2, 2, len,
+                            nbev ? bev : NULL, nbev,
+                            oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+        pl_rt_guard_exit();
+    }
+}
+
+/* M: MIDI_MONO ist "MIDI_POLY mit genau einer Stimme". Drei gehaltene Noten
+ * (60/64/67) duerfen deshalb nur EINE klingende Stimme erzeugen; die
+ * uebrigen Pool-Plaetze bleiben IDLE, der Ausgang bleibt finit. */
+static void test_mono_single_voice(void)
+{
+    PL_Instance* s = pl_instance_create();
+    PL_ParamBlock b;
+    PL_UiState ui;
+    const int notes[3] = { 60, 64, 67 };
+    const int at[3]    = { 0, 3072, 6144 };
+    int pos, k, finite = 1, othersIdle = 1;
+
+    if (s == NULL) {
+        report("M", "MIDI_MONO", 0, "create() NULL");
+        return;
+    }
+    block_defaults(&b);
+    b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_MIDI_MONO;
+    b.value[PL_PARAM_DRY_WET]      = 100.0f;
+    b.value[PL_PARAM_MAX_VOICES]   = (float)UM_MAX_VOICES;   /* 8 gewuenscht */
+    setup(s, &b);
+
+    fill_sine(g_in0, UM_N, UM_N, UM_TONE_PITCHED, 0.5f);
+    fill_sine(g_in1, UM_N, UM_N, UM_TONE_PITCHED, 0.5f);
+    memset(g_out0, 0, sizeof(g_out0));
+    memset(g_out1, 0, sizeof(g_out1));
+
+    pl_rt_guard_reset();
+    for (pos = 0; pos < UM_N; pos += UM_BLOCK) {
+        const int len = (UM_N - pos < UM_BLOCK) ? (UM_N - pos) : UM_BLOCK;
+        const float* in[2];
+        float* out[2];
+        PL_MidiInEvent bev[3];
+        PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+        int nbev = 0, no = 0;
+
+        for (k = 0; k < 3; ++k)
+            if (at[k] >= pos && at[k] < pos + len) {
+                ev_init(&bev[nbev], PL_MIDIIN_NOTE_ON, notes[k], 100);
+                bev[nbev].sampleOffset = at[k] - pos;
+                nbev++;
+            }
+        in[0] = g_in0 + pos; in[1] = g_in1 + pos;
+        out[0] = g_out0 + pos; out[1] = g_out1 + pos;
+        pl_rt_guard_enter("wp46 mono single voice");
+        pl_instance_begin_block(s, &b);
+        pl_instance_process(s, (const float* const*)in, out, 2, 2, len,
+                            nbev ? bev : NULL, nbev,
+                            oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+        pl_rt_guard_exit();
+    }
+    g_guard_viol += pl_rt_guard_violation_count();
+
+    for (pos = 0; pos < UM_N; ++pos)
+        if (!isfinite(g_out0[pos]) || !isfinite(g_out1[pos])) {
+            finite = 0;
+            break;
+        }
+    memset(&ui, 0, sizeof(ui));
+    pl_instance_get_ui(s, &ui);
+    for (k = 1; k < PL_MAX_VOICES; ++k)
+        if (ui.voiceState[k] != PL_VOICE_IDLE)
+            othersIdle = 0;
+
+    {
+        char buf[240];
+        snprintf(buf, sizeof(buf),
+                 "3 gehaltene Noten (60/64/67), maxVoices=%d gewuenscht: "
+                 "activeVoices=%d, Voice0-State=%d, weitere Stimmen idle=%d, "
+                 "Ausgang finit=%d",
+                 UM_MAX_VOICES, ui.activeVoices, ui.voiceState[0],
+                 othersIdle, finite);
+        report("M", "MIDI_MONO",
+               ui.activeVoices == 1 && finite && othersIdle
+                   && ui.voiceState[0] != PL_VOICE_IDLE, buf);
+    }
+    pl_instance_destroy(&s);
+}
+
+/* ------------------------------------------------------------------ */
+/*   W: MIDI_MONO <-> MIDI_POLY ohne Motortausch (kein Rebuild/Priming) */
+/* ------------------------------------------------------------------ */
+static void test_no_motor_swap(void)
+{
+    PL_Instance* s = pl_instance_create();
+    PL_ParamBlock b;
+    PL_InstanceState st0, st1, st2;
+    PL_UiState ui;
+    int lat0, lat1, lat2, pos, ok, finite = 1;
+    double rmsMin = 1.0;
+
+    if (s == NULL) {
+        report("W", "MONO<->POLY", 0, "create() NULL");
+        return;
+    }
+    block_defaults(&b);
+    b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_MIDI_MONO;
+    b.value[PL_PARAM_DRY_WET]      = 100.0f;
+    b.value[PL_PARAM_MAX_VOICES]   = (float)UM_MAX_VOICES;
+    setup(s, &b);
+    lat0 = pl_instance_latency(s);
+
+    fill_sine(g_in0, UM_N, UM_N, UM_TONE_NEUTRAL, 0.4f);
+    fill_sine(g_in1, UM_N, UM_N, UM_TONE_NEUTRAL, 0.4f);
+    memset(g_out0, 0, sizeof(g_out0));
+    memset(g_out1, 0, sizeof(g_out1));
+
+    pl_rt_guard_reset();
+    /* 0..12288: MIDI_MONO mit einer gehaltenen Note (Note-On bei 0). */
+    render_span(s, &b, 0, 12288, 0, 60);
+    pl_instance_state_get(s, &st0);
+
+    /* Umschalten auf MIDI_POLY - Parameter + Service wie im Host. */
+    pl_instance_set_param(s, PL_PARAM_PITCH_SOURCE, (double)PL_SRC_MIDI_POLY);
+    pl_instance_service(s);
+    b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_MIDI_POLY;
+    lat1 = pl_instance_latency(s);
+    render_span(s, &b, 12288, 24576, -1, 60);
+    pl_instance_state_get(s, &st1);
+
+    /* Zurueck auf MIDI_MONO. */
+    pl_instance_set_param(s, PL_PARAM_PITCH_SOURCE, (double)PL_SRC_MIDI_MONO);
+    pl_instance_service(s);
+    b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_MIDI_MONO;
+    lat2 = pl_instance_latency(s);
+    render_span(s, &b, 24576, UM_N, -1, 60);
+    pl_instance_state_get(s, &st2);
+    g_guard_viol += pl_rt_guard_violation_count();
+
+    /* Kein Aussetzer: kleinster Block-RMS ab dem ersten Umschalten. */
+    for (pos = 12288; pos < UM_N; pos += UM_BLOCK) {
+        const int n = (UM_N - pos < UM_BLOCK) ? (UM_N - pos) : UM_BLOCK;
+        double sum = 0.0;
+        int i;
+        for (i = 0; i < n; ++i) {
+            const double v = 0.5 * ((double)g_out0[pos + i]
+                                    + (double)g_out1[pos + i]);
+            sum += v * v;
+        }
+        sum = sqrt(sum / (double)n);
+        if (sum < rmsMin)
+            rmsMin = sum;
+    }
+    for (pos = 0; pos < UM_N; ++pos)
+        if (!isfinite(g_out0[pos]) || !isfinite(g_out1[pos])) {
+            finite = 0;
+            break;
+        }
+    memset(&ui, 0, sizeof(ui));
+    pl_instance_get_ui(s, &ui);
+
+    ok = (lat1 == lat0) && (lat2 == lat0)
+      && (st1.polyBuildCount == st0.polyBuildCount)
+      && (st2.polyBuildCount == st0.polyBuildCount)
+      && (rmsMin > 0.02) && finite && (ui.activeVoices == 1);
+
+    {
+        char buf[260];
+        snprintf(buf, sizeof(buf),
+                 "Latenz %d/%d/%d, Poly-Builds %d/%d/%d (kein Neubau), "
+                 "min Block-RMS %.3f nach dem Wechsel, activeVoices=%d, "
+                 "finit=%d",
+                 lat0, lat1, lat2,
+                 st0.polyBuildCount, st1.polyBuildCount, st2.polyBuildCount,
+                 rmsMin, ui.activeVoices, finite);
+        report("W", "MONO<->POLY", ok, buf);
+    }
+    pl_instance_destroy(&s);
+}
+
+/* ------------------------------------------------------------------ */
 /*                              main                                  */
 /* ------------------------------------------------------------------ */
 
@@ -452,7 +658,7 @@ int main(void)
     int expectedLatency;
 
     memset(res, 0, sizeof(res));
-    printf("PitchLab WP-46 - Modus-Messbasis (Stand nach WP-46 Schritt 3, "
+    printf("PitchLab WP-46 - Modus-Messbasis (Stand nach WP-46 Schritt 4, "
            "eingeschwungen gemessen)\n");
     printf("SR %d Hz, Block %d, N %d (%.3f s), Note-On bei %.1f ms\n",
            UM_SR, UM_BLOCK, UM_N, (double)UM_N / (double)UM_SR,
@@ -511,14 +717,17 @@ int main(void)
              res[1].latency, res[2].latency, res[3].latency);
     latOk &= (report("L2", "ALLE", latOk == 1, detail) == 0);
 
-    /* V: Stimmenzahl. Stand nach WP-46 Schritt 3:
+    /* V: Stimmenzahl. Stand nach WP-46 Schritt 4:
      *   FREE -> eine Dauer-Haltenote, deshalb 1 bei Signal UND bei Stille.
-     *   REFERENCE/MIDI_MONO -> kein Poly-Pool, uiActiveVoices bleibt 0.
-     *   MIDI_POLY -> nach genau einer Note-On 1, bei Stille 0. */
+     *   MIDI_MONO -> Poly-Pfad mit wirksamer Grenze 1: nach Note-On 1,
+     *                bei Stille 0.
+     *   MIDI_POLY -> nach genau einer Note-On 1, bei Stille 0.
+     *   REFERENCE -> kein Poly-Pool, uiActiveVoices bleibt 0. */
     for (i = 0; i < 4; ++i) {
         const int isPoly = (res[i].src == PL_SRC_MIDI_POLY);
+        const int isMono = (res[i].src == PL_SRC_MIDI_MONO);
         const int isFree = (res[i].src == PL_SRC_FREE);
-        const int expSig = (isPoly || isFree) ? 1 : 0;
+        const int expSig = (isPoly || isFree || isMono) ? 1 : 0;
         const int expSil = isFree ? 1 : 0;
         snprintf(detail, sizeof(detail),
                  "nach Note-On %d (erwartet %d), Stille %d (erwartet %d)",
@@ -549,20 +758,26 @@ int main(void)
     }
 
     /* P: Pegel-Normalisierung MIDI_MONO vs. MIDI_POLY bei Faktor 1,0 (Ton auf
-     * der gespielten Note). Erwartet wird ausschliesslich das Equal-Power-Pan
-     * des Poly-Pfads (-3,01 dB). Ein Teiler durch maxVoices waere -18 dB. */
+     * der gespielten Note). Stand nach WP-46 Schritt 4 laufen BEIDE Modi ueber
+     * denselben Poly-Pfad; erwartet wird deshalb 0,00 dB Differenz (nur
+     * Messstreuung). Der frueher gemessene -3,01-dB-Abstand war der
+     * Codec-Pfad von MIDI_MONO und ist mit dem Wechsel entfallen. Ein Teiler
+     * durch maxVoices waere -18 dB. */
     {
         const double mono = res[2].rmsNorm;
         const double poly = res[3].rmsNorm;
         const double dDb = 20.0 * log10((poly + 1e-12) / (mono + 1e-12));
         snprintf(detail, sizeof(detail),
                  "Faktor 1,0: MIDI_POLY %.4f vs MIDI_MONO %.4f = %.2f dB "
-                 "(Equal-Power-Pan %.2f dB, Fenster %.0f..%.0f dB)",
-                 poly, mono, dDb, 20.0 * log10(0.7071067811865476),
-                 UM_POLY_MIN_DB, UM_POLY_MAX_DB);
-        report("P", "MONO/POLY",
-               dDb >= UM_POLY_MIN_DB && dDb <= UM_POLY_MAX_DB, detail);
+                 "(Poly-Pfad in beiden Modi, erwartet 0,00 dB; "
+                 "Equal-Power-Pan je Kanal %.2f dB)",
+                 poly, mono, dDb, 20.0 * log10(0.7071067811865476));
+        report("P", "MONO/POLY", dDb >= -0.5 && dDb <= 0.5, detail);
     }
+
+    /* M/W: Ein-Stimmen-Nachweis und Wechsel ohne Motortausch. */
+    test_mono_single_voice();
+    test_no_motor_swap();
 
     /* RT-Guard: begin_block/process allokations- und lockfrei. */
     snprintf(detail, sizeof(detail), "Verstoesse insgesamt: %ld", g_guard_viol);
