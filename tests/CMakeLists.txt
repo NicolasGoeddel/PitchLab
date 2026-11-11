@@ -927,6 +927,18 @@ target_include_directories(pl_psola_eval_test
 add_test(NAME psola_eval COMMAND pl_psola_eval_test)
 
 # ---------------------------------------------------------------------------
+# WP-48a: Streaming-PSOLA-Voice mit Grain-Scheduler (Produktionskern
+# src/dsp/pl_psola.{h,c}, noch ohne Instanz-Verdrahtung). Prueft Tonhoehe,
+# Abwaerts-Faktor, Unvoiced-Durchreichen, Latenz/Burst, Determinismus und
+# RT-Freiheit. ctest `psola_voice` (Label core).
+# ---------------------------------------------------------------------------
+add_executable(pl_psola_voice_test psola_voice_test.c)
+target_link_libraries(pl_psola_voice_test PRIVATE pl_dsp m)
+target_compile_options(pl_psola_voice_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_psola_voice_test)
+add_test(NAME psola_voice COMMAND pl_psola_voice_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-

@@ -4543,3 +4543,44 @@ Grenze Akkord/polyphones Material und WP-60 für den Formant-Erhalt.
 **Tests:** `make test` **55 registriert, 54 grün, `param_race` übersprungen**,
 Laufzeit **28,89 s** (`psola_eval` 0,68 s). Keine Baseline regeneriert, T2
 unangetastet, kein Push.
+
+## WP-48a — Streaming-PSOLA-Voice mit Grain-Scheduler (2026-11-11)
+
+Der Prototyp aus WP-47 war offline und lief am Pufferende ins Leere (bei
+Aufwärts-Shift liest er die Eingabe schneller, als er schreibt). WP-48a löst
+das mit einem **Grain-Scheduler**: Der Abstand zwischen Schreibzeiger und
+Analyse-Marke wird begrenzt; fällt er zu klein aus, wird ein Korn wiederholt,
+wird er zu groß, eines übersprungen. Damit bleibt die Ausgabe im Gleichschritt
+mit der Eingabe, ohne in die Zukunft zu lesen.
+
+**Neu:** [`src/dsp/pl_psola.h`](src/dsp/pl_psola.h:1) /
+[`src/dsp/pl_psola.c`](src/dsp/pl_psola.c:1) — Streaming-Voice mit
+vorallokierten Ringen, blockweiser Verarbeitung, kein Alloc/Lock im
+Audio-Pfad. Noch **keine** Instanz-Verdrahtung und kein Parameter.
+
+**Messung (`psola_voice`, 48 kHz, Block 128, 5-s-Streams)**
+
+| Fall | Soll | Gemessen | Fehler | Klick | Pegel Ende |
+|---|---:|---:|---:|---:|---:|
+| Sinus 220 → +3 HT | 261,6 Hz | 261,6 Hz | −0,29 ct | 0,049 | 0,354 |
+| Sinus 220 → −1 Okt | 110,0 Hz | 110,0 Hz | 0,00 ct | 0,020 | 0,354 |
+| Unvoiced 220 (Periode 0) | 220,0 Hz | 220,0 Hz | 0,00 ct | 0,041 | 0,354 |
+| C3 130 → +3 HT | 154,6 Hz | 154,6 Hz | +0,12 ct | — | — |
+
+- Nominal-Latenz **738 Samples = 15,38 ms** bei C3 (Ziel ≤ 20 ms).
+- Determinismus: zwei Läufe byte-gleich. RT-Guard: 0 Allokationen/Locks.
+- Kein Puffer-Abbruch mehr: der Pegel ist am Ende des 5-s-Streams unverändert.
+
+**Offen für WP-48b (deshalb bleibt WP-48 🚧):**
+- Motor-Adapter hinter `PL_EngineOps`, experimenteller Schalter im Poly-Pfad,
+  PDC-/Latenz-Abgleich.
+- **Transienten:** Der Burst-Peak liegt aktuell bei rund 2·D (30 ms), weil die
+  Grain-Wiederholung den Transienten dupliziert. Vor dem Serieneinsatz muss der
+  Scheduler Transienten erkennen und nicht wiederholen.
+- Unvoiced ist vorerst ein reines Durchreichen; Zischlaute/Konsonanten brauchen
+  eine differenzierte Behandlung.
+- Formant-Erhalt bleibt WP-60 (die Resampling-Variante verschiebt Formanten).
+
+**Tests:** `make test` **56 registriert, 55 grün, `param_race` übersprungen**,
+Laufzeit **29,12 s** (`psola_voice` 0,22 s). Keine Baseline regeneriert, T2
+unangetastet, kein Push.

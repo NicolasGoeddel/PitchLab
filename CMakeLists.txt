@@ -157,6 +157,7 @@ add_library(pl_dsp STATIC
     src/dsp/pl_fft.c
     src/dsp/pl_formant.c
     src/dsp/pl_voice_pool.c
+    src/dsp/pl_psola.c
     src/dsp/pl_poly_engine.c
     src/dsp/pl_poly_swap.c
     src/dsp/pl_output_gate.c

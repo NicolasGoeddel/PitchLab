@@ -515,7 +515,7 @@ unbewertet (offen für später). Messbasis ist der neue ctest `psola_eval`
   pitch-synchrone FFT, Phase-Gradient, Fast CQT, additiv) bleiben unbewertet;
   das ist die bewusste Reduktion dieses Durchlaufs.
 
-#### WP-48 — PSOLA-Motor als wählbarer Motor ⬜
+#### WP-48 — PSOLA-Motor als wählbarer Motor 🚧
 `Bezug:` Harmonizer-Story (Jacob-Collier-Harmonizer, Antares-Technik, MIT/Ben Bloomberg — als Anwendungsbezug, nicht als technischer Beweis); F8; Kandidat 2 aus WP-47 · `Abhängig:` WP-42 (Engine-Schnittstelle, fertig), WP-46 (Motorauswahl entkoppelt), WP-47 (Bewertung der Kandidaten) · `Risiko:` hoch (neuer Motor, Periodenmarken, stimmlose Abschnitte) · `Live:` hoch
 **Ziel:** Ein zeitbereichsbasierter Pitch-Shift-Motor hinter der bestehenden
 Engine-Schnittstelle ([`src/dsp/pl_engine.h`](src/dsp/pl_engine.h:1)); PSOLA
@@ -579,8 +579,18 @@ geringe Latenz.
   Material welcher Motor geeignet ist.
 - Ein Akkord-Fall ist als **erwartete Grenze** dokumentiert und getestet
   (Verhalten definiert, kein Absturz, kein NaN).
-**Hinweis:** Das Paket ist geplant, nicht zugesagt: Status bleibt `⬜`, und die
-Umsetzung beginnt erst nach eigenem Beschluss sowie nach WP-46 und WP-47.
+**Fortschritt (WP-48a abgeschlossen):** Der Streaming-Kern
+[`src/dsp/pl_psola.{h,c}`](src/dsp/pl_psola.h) steht: Korn zwei Perioden, Hann,
+Resampling auf die Zielperiode, Grain-Scheduler mit Repeat/Skip-Korrektur, damit
+Eingabe und Ausgabe im Gleichschritt bleiben (kein „in die Zukunft lesen“).
+Neuer ctest `psola_voice` (Label core): Sinus 220 → 261,6 Hz **−0,29 ct**;
+220 → 110 Hz **0,00 ct**; Unvoiced 220 bleibt 220 (**0,00 ct**); C3 130 →
+154,6 Hz **+0,12 ct**; Nominal-Latenz **15,4 ms** (738 Samples); Klick
+0,049/0,020; Determinismus byte-gleich; RT-Guard 0. **Noch offen (WP-48b):**
+Motor-Adapter hinter `PL_EngineOps`, experimenteller Schalter im Poly-Pfad,
+PDC-/Latenz-Abgleich und Transientenbehandlung — der Burst-Peak liegt aktuell
+bei rund 2·D, weil die Grain-Wiederholung den Transienten dupliziert. Formant-
+Erhalt bleibt WP-60. Status daher **🚧**, nicht ✅.
 
 #### WP-49 — Ein-Stimmen-Spielverhalten: Übernahme und Notenstapel 🚧
 `Bezug:` Nutzerbefund „bei MIDI_MONO springt der Ton langsamer an als bei MIDI_POLY, schnelle Linien klingen leiser“; F3, F8 · `Abhängig:` WP-46 (MIDI_MONO läuft über den Poly-Motor mit wirksamer Grenze 1) · `Risiko:` mittel (Spielgefühl, Notenverwaltung) · `Live:` hoch (Ansprache, Pegel, Legato)
@@ -841,7 +851,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-45 | Phase Locking gegen Phasenakkumulator-Drift | 🚧 | Review §3c / Drift-Befund |
 | WP-46 | Vereinheitlichung: Mono über die Poly-Engine | ✅ | F3, F8 |
 | WP-47 | Alternative Motoren (Bewertung) | ✅ | F8 |
-| WP-48 | PSOLA-Motor als wählbarer Motor | ⬜ | F8 / Harmonizer |
+| WP-48 | PSOLA-Motor als wählbarer Motor | 🚧 | F8 / Harmonizer |
 | WP-49 | Ein-Stimmen-Spielverhalten: Übernahme und Notenstapel | 🚧 | F3, F8 |
 | WP-50 | Routing-Graph und Validierung | ⬜ | F3 |
 | WP-51 | Migration, Doku-Generator, Diagnose | ⬜ | F3, F12 |
