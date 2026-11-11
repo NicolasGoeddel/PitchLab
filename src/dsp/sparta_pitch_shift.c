@@ -705,6 +705,9 @@ void sparta_pitchShift_apply
      * rueckgaengig). */
     const float* fenv;
     float fenvInv;
+    /* Energie des Analyse-Frames vor der Formant-Bearbeitung (nur fuer die
+     * Pegel-Normalisierung im Synthese-Schritt; 0 = keine Formant-Stufe). */
+    double anaEnergy;
 
     /* WP-32b: blockgranulare Anwendung der Glaettungs-Zeitkonstante. Der
      * Control-Thread schreibt nur `smoothingTauPending`; hier (Audio-Thread)
@@ -823,9 +826,11 @@ void sparta_pitchShift_apply
                    Synthese-Schritt wieder angewandt.
                    Bei IGNORE wird der Block vollstaendig uebersprungen: kein
                    zusaetzlicher FFT, kein zusaetzlicher Rechenschritt. */
+                anaEnergy = 0.0;
                 if (h->formantMode != SPARTA_PITCH_SHIFT_FORMANT_IGNORE
                     && h->formant != NULL) {
                     const float* env = NULL;
+                    const float* envPeak = NULL;
                     /* Bezugspegel der Huelle: die Begradigung ergibt sonst
                      * einen einheitenlosen Betrag und waere um den Faktor der
                      * Huelle zu leise (bei `remove` rund -40 dB). Mit diesem
@@ -835,22 +840,60 @@ void sparta_pitchShift_apply
 
                     pl_formant_estimate(h->formant, ch, h->gAnaMagn[ch]);
                     env = pl_formant_envelope(h->formant, ch);
+                    envPeak = pl_formant_peak_envelope(h->formant, ch);
                     if (env != NULL) {
+                        /* Energie VOR der Begradigung merken. Sie dient im
+                         * Synthese-Schritt als Pegel-Referenz: Begradigen +
+                         * Wiederanwenden veraendert sonst den Pegel (bei
+                         * starkem Downshift um mehrere dB), weil in tiefen
+                         * Baendern bis zu
+                         * SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST angehoben
+                         * wird. */
+                        for (k = 0; k <= fftFrameSize2; k++)
+                            anaEnergy += (double)h->gAnaMagn[ch][k]
+                                       * (double)h->gAnaMagn[ch][k];
+
                         for (k = 0; k <= fftFrameSize2; k++) {
-                            const float e = env[k];
+                            float e = env[k];
                             const float m = h->gAnaMagn[ch][k];
                             float flat;
 
-                            /* Schutz gegen Division durch sehr kleine Werte:
-                               die Formant-Stufe liefert bereits einen Boden
-                               relativ zur Huellspitze (-60 dB). Zusaetzlich
-                               wird die Anhebung eines einzelnen Bins auf
-                               SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST begrenzt,
-                               damit Grundton- und Rauschbereich nicht
-                               hochgezogen werden. */
-                            flat = (e > PL_FORMANT_ENV_MIN) ? (m / e) : m;
-                            if (flat > m * SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST)
-                                flat = m * SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST;
+                            /* Lokale Untergrenze: in den Luecken zwischen
+                               den Teiltonen nie weiter als bis
+                               PL_FORMANT_DIV_FLOOR_REL an den lokalen
+                               Spektralgipfel herunterteilen. Sonst zieht die
+                               Division die Luecken hoch (rauer Klang, Pegel+,
+                               Teilton-Schaerfe-). An den Spitzen ist die
+                               Huelle gleich dem Betrag, dort wirkt die
+                               Grenze nicht. */
+                            if (envPeak != NULL) {
+                                const float ef = envPeak[k]
+                                               * PL_FORMANT_DIV_FLOOR_REL;
+
+                                if (ef > e)
+                                    e = ef;
+                            }
+                            /* Zusaetzlich die Anhebung eines einzelnen Bins
+                               begrenzen. Die grosse Anhebung ist nur dort
+                               noetig (und dort unschaedlich), wo der ZIEL-Bin
+                               auf einem Formant liegt; sonst wuerden leere
+                               Quellbaender breitbandig hochgezogen und die
+                               Teilton-Schaerfe sinkt. */
+                            {
+                                int kd = (int)((double)k * fEnd + 0.5);
+                                float boostCap;
+
+                                if (kd < 0)
+                                    kd = 0;
+                                if (kd > fftFrameSize2)
+                                    kd = fftFrameSize2;
+                                boostCap = (env[kd] > ref * 0.03f)
+                                         ? SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST
+                                         : SPARTA_PITCH_SHIFT_FORMANT_QUIET_BOOST;
+                                flat = (e > PL_FORMANT_ENV_MIN) ? (m / e) : m;
+                                if (flat > m * boostCap)
+                                    flat = m * boostCap;
+                            }
                             h->gAnaMagn[ch][k] = flat * ref;
                         }
                     }
@@ -1150,6 +1193,39 @@ void sparta_pitchShift_apply
 
                         h->gFFTworksp_fd[ch][k] = cmplxf(magn * cosf(phase),
                                                         magn * sinf(phase));
+                    }
+                }
+
+                /* WP-60: Pegelneutralitaet. Die Begradigung + Wiederanwendung
+                 * kann den Pegel je nach Faktor um mehrere dB verschieben.
+                 * Deshalb das fertige Synthesespektrum auf die Energie des
+                 * Analyse-Frames zurueckskalieren (Skalar je Frame; die
+                 * Berglage bleibt unberuehrt). Nur bei aktiver Formant-Stufe. */
+                if (h->formantMode != SPARTA_PITCH_SHIFT_FORMANT_IGNORE
+                    && anaEnergy > 0.0) {
+                    double e1 = 0.0;
+                    float s;
+
+                    for (k = 0; k <= fftFrameSize2; k++) {
+                        const float re = crealf(h->gFFTworksp_fd[ch][k]);
+                        const float im = cimagf(h->gFFTworksp_fd[ch][k]);
+
+                        e1 += (double)re * re + (double)im * im;
+                    }
+                    if (e1 > 1e-30) {
+                        s = (float)sqrt(anaEnergy / e1);
+                        if (s > 4.0f)
+                            s = 4.0f;
+                        if (s < 0.25f)
+                            s = 0.25f;
+                        if (s != 1.0f) {
+                            for (k = 0; k <= fftFrameSize2; k++) {
+                                const float re = crealf(h->gFFTworksp_fd[ch][k]);
+                                const float im = cimagf(h->gFFTworksp_fd[ch][k]);
+
+                                h->gFFTworksp_fd[ch][k] = cmplxf(re * s, im * s);
+                            }
+                        }
                     }
                 }
 

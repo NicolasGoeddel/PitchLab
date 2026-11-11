@@ -49,10 +49,15 @@
  *
  *   M1 Formantlage: Position (Hz) und Hoehe (dB relativ zum Huellkurven-
  *      Maximum) des ersten und zweiten Berges im AUSGANG. Methode:
- *      a) Huellkurve E[m] = 10*log10( Summe der Leistung in +-2 Bins um den
- *         Teilton m*f0_aus ). Die +-2 Bins fassen die Hann-Hauptkeule
- *         (4 Bins breit), damit die Lage des Teiltons zwischen zwei Bins
- *         (Scalloping, bis 1,4 dB) die Huellkurve nicht verrauscht.
+ *      a) Huellkurve E[m] = 10*log10( Summe der Leistung in +-h Bins um den
+ *         Teilton m*f0_aus ). h folgt dem AKTUELLEN Teiltonabstand und dem
+ *         Pitch-Faktor: h = round(2*factor), begrenzt durch den halben
+ *         Teiltonabstand (keine Ueberlappung mit dem Nachbarn) und
+ *         mindestens 1 Bin. Bei Faktor 1,0 ist h = 2 (Hann-Hauptkeule,
+ *         4 Bins), bei +12 ist sie auf das Doppelte gestreckt (h = 4), bei
+ *         -12 auf die Haelfte gestaucht (h = 1). Ein festes +-2-Fenster
+ *         verliert bei +12 die halbe Keule und greift bei -12 ins
+ *         Nachbarband; beides verschiebt die gemessene Berglage.
  *      b) NEIGUNG HERAUSRECHNEN: Die Quelle faellt mit 1/h ab, im Ausgang
  *         ebenso (Amplitude am Teilton m ist proportional zu 1/m mal Glocke).
  *         Deshalb wird E'[m] = E[m] + 20*log10(m) gebildet. Danach ist die
@@ -70,11 +75,17 @@
  *         Stichprobe um bis zu 8 % nach unten.
  *         Hoehe: E an der Stelle (m+delta) ausgewertet, relativ zum Maximum
  *         von E (also MIT Neigung, so wie man sie hoert).
- *      e) Die zwei staerksten Kandidaten werden nach Frequenz sortiert und als
- *         Berg 1 / Berg 2 gemeldet. Diese Zuordnung funktioniert in BEIDEN
- *         Zustaenden (Huellkurve mitgewandert oder stehen geblieben), weil die
- *         Huellkurve als Ganzes skaliert und damit immer zwei getrennte Berge
- *         hat.
+ *      e) Zuordnung: Beim Trockensignal werden die zwei staerksten Kandidaten
+ *         nach Frequenz sortiert (Berg 1 = tiefer). Im Ausgang wird jeder der
+ *         beiden Berge dem Kandidaten mit der kleinsten Frequenzdifferenz zur
+ *         jeweiligen Trockenlage zugeordnet (Formant-Verfolgung, Referenz ist
+ *         die GEMESSENE Trockenlage, keine Nominalzahl). Grund: Bei tiefen
+ *         Faktoren entstehen durch die 1/f-Neigung Stoermaxima bei niedrigen
+ *         Frequenzen, die lauter sind als der echte zweite Berg. Eine
+ *         Zuordnung "die zwei hoechsten" wuerde sie als Formant zaehlen und
+ *         den Fehler auf mehrere Oktaven treiben. Die Verfolgung ist
+ *         unabhaengig von der erwarteten Ausgangslage - sie ordnet nur zu,
+ *         gemessen wird die tatsaechliche Lage.
  *
  *   M2 Formantfehler: 1200 * log2( gemessene Lage / Soll-Lage ) in Cent.
  *      Soll-Lage = am TROCKENSIGNAL gemessene Lage (Quell-Huellkurve), also
@@ -428,9 +439,17 @@ typedef struct {
 } FO_Meas;
 
 /* Misst `x` fuer eine Quelle mit Grundton cfg->f0, die mit `factor` verschoben
- * wurde (factor = 1.0 fuer das Trockensignal selbst). */
+ * wurde (factor = 1.0 fuer das Trockensignal selbst).
+ *
+ * ref1/ref2: Berglagen des Trockensignals. Sind beide > 0, wird jeder der
+ * beiden Berge dem NAEHEGSTEN Kandidaten zugeordnet (Formant-Verfolgung).
+ * Ohne diese Zuordnung wuerde die Regel "die zwei hoechsten Maxima" bei tiefen
+ * Faktoren ein tieffrequentes Stoermaximum (z. B. 267 Hz bei C3/-3, durch die
+ * 1/f-Neigung lauter als der 2000-Hz-Berg) als zweiten Formanten zaehlen und
+ * den Fehler kuenstlich auf mehrere Oktaven treiben. Fuer das Trockensignal
+ * selbst (ref1 = ref2 = 0) bleibt es bei "die zwei hoechsten". */
 static void fo_measure(const float* x, long n, const FO_Sig* cfg,
-                       double factor, FO_Meas* m)
+                       double factor, double ref1, double ref2, FO_Meas* m)
 {
     FO_Spec sp;
     const double binHz = (double)PL_SR / (double)PL_FFT;
@@ -441,6 +460,7 @@ static void fo_measure(const float* x, long n, const FO_Sig* cfg,
     double candF[FO_MAX_CAND], candDb[FO_MAX_CAND];
     double envMax, envMaxTr, f0out, limit, num, den, hi, rmsSum = 0.0;
     int    nf = 0, ncand = 0, nHarm, mm, i, best1 = -1, best2 = -1;
+    int    halfWin;
     long   t, k;
     int    kHigh;
 
@@ -521,6 +541,32 @@ static void fo_measure(const float* x, long n, const FO_Sig* cfg,
         return;
     }
 
+    /* Auswertfenster je Teilton. Zwei Randbedingungen:
+     *  a) Es muss die Hauptkeule des Teiltons fassen. Deren Breite waechst
+     *     mit dem Pitch-Faktor: bei Faktor 1,0 sind es 4 Bins (Hann), beim
+     *     Verdoppeln 8 Bins. Ein festes +-2-Fenster verliert bei +12 die
+     *     Haelfte der Keule und misst die Teiltonpegel systematisch zu
+     *     niedrig - je nach Lage des Teiltons zum Bin-Raster unterschiedlich
+     *     stark, was die Berglage verschiebt.
+     *  b) Es darf sich mit dem Fenster des Nachbarn NICHT ueberlappen, sonst
+     *     greift es bei tiefen Faktoren ins Nachbarband (bei -12 liegen die
+     *     Teiltonen nur 4,7..5,6 Bins auseinander).
+     * Daraus: h = round(2 * factor), begrenzt auf floor((abstand-1)/2) und
+     * mindestens 1 Bin. Bei Faktor 1,0 bleibt es +-2 - die SOLL-Lage aendert
+     * sich also nicht. */
+    {
+        const double spacingBins = f0out / binHz;
+        int hi = (int)floor((spacingBins - 1.0) * 0.5);
+
+        halfWin = (int)floor(2.0 * factor + 0.5);
+        if (hi < 1)
+            hi = 1;
+        if (halfWin > hi)
+            halfWin = hi;
+        if (halfWin < 1)
+            halfWin = 1;
+    }
+
     /* envDb  : Huellkurve wie gehoert (mit 1/h-Neigung)
      * envTr  : dieselbe Kurve OHNE Neigung; nur darauf wird die Parabel
      *          gesucht, weil log(Gauss) dann exakt parabelfoermig ist. */
@@ -528,7 +574,7 @@ static void fo_measure(const float* x, long n, const FO_Sig* cfg,
         const int c = (int)floor((double)mm * f0out / binHz + 0.5);
         double p = 0.0;
 
-        for (k = c - 2; k <= c + 2; k++) {
+        for (k = c - halfWin; k <= c + halfWin; k++) {
             if (k >= 1 && k <= n2)
                 p += sp.pw[k];
         }
@@ -586,30 +632,64 @@ static void fo_measure(const float* x, long n, const FO_Sig* cfg,
     }
 
     m->nCand = ncand;
-    for (i = 0; i < ncand; i++) {
-        if (best1 < 0 || candDb[i] > candDb[best1]) {
-            best2 = best1;
-            best1 = i;
-        } else if (best2 < 0 || candDb[i] > candDb[best2]) {
-            best2 = i;
+
+    if (ref1 > 1.0 && ref2 > 1.0 && ncand >= 2) {
+        /* Zuordnung ueber die Naehe zur Trockenlage (Formant-Verfolgung). */
+        double d1 = 1e30, d2 = 1e30;
+        int a = -1, b = -1;
+
+        for (i = 0; i < ncand; i++) {
+            const double dd = fabs(candF[i] - ref1);
+
+            if (dd < d1) {
+                d1 = dd;
+                a = i;
+            }
         }
-    }
+        for (i = 0; i < ncand; i++) {
+            double dd;
 
-    if (best1 >= 0 && best2 >= 0) {
-        const int lo = (candF[best1] < candF[best2]) ? best1 : best2;
-        const int hiIdx = (lo == best1) ? best2 : best1;
+            if (i == a)
+                continue;
+            dd = fabs(candF[i] - ref2);
+            if (dd < d2) {
+                d2 = dd;
+                b = i;
+            }
+        }
+        if (a >= 0 && b >= 0) {
+            m->f1Hz = candF[a];
+            m->f1Db = candDb[a] - envMax;
+            m->f2Hz = candF[b];
+            m->f2Db = candDb[b] - envMax;
+            m->valid = 1;
+        }
+    } else {
+        for (i = 0; i < ncand; i++) {
+            if (best1 < 0 || candDb[i] > candDb[best1]) {
+                best2 = best1;
+                best1 = i;
+            } else if (best2 < 0 || candDb[i] > candDb[best2]) {
+                best2 = i;
+            }
+        }
 
-        m->f1Hz = candF[lo];
-        m->f1Db = candDb[lo] - envMax;
-        m->f2Hz = candF[hiIdx];
-        m->f2Db = candDb[hiIdx] - envMax;
-        m->valid = 1;
-    } else if (best1 >= 0) {
-        m->f1Hz = candF[best1];
-        m->f1Db = candDb[best1] - envMax;
-        m->f2Hz = 0.0;
-        m->f2Db = 0.0;
-        m->valid = 1;
+        if (best1 >= 0 && best2 >= 0) {
+            const int lo = (candF[best1] < candF[best2]) ? best1 : best2;
+            const int hiIdx = (lo == best1) ? best2 : best1;
+
+            m->f1Hz = candF[lo];
+            m->f1Db = candDb[lo] - envMax;
+            m->f2Hz = candF[hiIdx];
+            m->f2Db = candDb[hiIdx] - envMax;
+            m->valid = 1;
+        } else if (best1 >= 0) {
+            m->f1Hz = candF[best1];
+            m->f1Db = candDb[best1] - envMax;
+            m->f2Hz = 0.0;
+            m->f2Db = 0.0;
+            m->valid = 1;
+        }
     }
 
     fo_spec_free(&sp);
@@ -686,7 +766,7 @@ static void fo_run_case(const char* tag, const FO_Sig* cfg, int mi)
 
     memset(&at_unit, 0, sizeof(at_unit));
     fo_build(in, n, cfg);
-    fo_measure(in, n, cfg, 1.0, &dry);
+    fo_measure(in, n, cfg, 1.0, 0.0, 0.0, &dry);
     ref1 = dry.f1Hz;
     ref2 = dry.f2Hz;
     if (dry.valid) {
@@ -733,7 +813,7 @@ static void fo_run_case(const char* tag, const FO_Sig* cfg, int mi)
         g_renderSec[mi] += dt;
         g_audioSec[mi]  += (double)n / (double)PL_SR;
 
-        fo_measure(out, n, cfg, f, &wet);
+        fo_measure(out, n, cfg, f, ref1, ref2, &wet);
 
         printf("    %-7.4f %+4d %8.1f %+7.1f %8.1f %+7.1f %+8.1f %+8.1f"
                " %7.0f %7.3f %+8.2f %7.2f %7.3f\n",

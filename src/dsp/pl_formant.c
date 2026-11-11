@@ -32,6 +32,7 @@ struct PL_Formant {
     float_complex* spareA;     /* N Werte: hin (logBetrag) und zurueck (logHuelle) */
     float_complex* spareB;     /* N Werte: Cepstrum */
     float**        env;        /* je Kanal N/2+1 Werte, lineare Magnitude */
+    float**        peakEnv;    /* je Kanal N/2+1 Werte, Max-Filter der Betraege */
     float          envScale[PL_MAX_CHANNELS]; /* Maximum der Huelle je Kanal */
     float*         lifterW;    /* Gewichte 0..lifterLen (Cosinus-Flanke) */
 };
@@ -60,6 +61,12 @@ static void pl_formant_free_buffers(PL_Formant* f)
             free(f->env[ch]);
         free(f->env);
         f->env = NULL;
+    }
+    if (f->peakEnv != NULL) {
+        for (ch = 0; ch < f->nChannels; ch++)
+            free(f->peakEnv[ch]);
+        free(f->peakEnv);
+        f->peakEnv = NULL;
     }
     f->nChannels = 0;
     f->fftSize = 0;
@@ -117,13 +124,15 @@ int pl_formant_prepare(PL_Formant* f, int fftSize, int channels)
                                        * sizeof(float_complex));
     f->lifterW = (float*)malloc((size_t)(f->lifterLen + 1) * sizeof(float));
     f->env = (float**)calloc((size_t)channels, sizeof(float*));
+    f->peakEnv = (float**)calloc((size_t)channels, sizeof(float*));
     if (f->spareA == NULL || f->spareB == NULL || f->lifterW == NULL
-        || f->env == NULL)
+        || f->env == NULL || f->peakEnv == NULL)
         goto fail;
 
     for (ch = 0; ch < channels; ch++) {
         f->env[ch] = (float*)malloc((size_t)(n2 + 1) * sizeof(float));
-        if (f->env[ch] == NULL)
+        f->peakEnv[ch] = (float*)malloc((size_t)(n2 + 1) * sizeof(float));
+        if (f->env[ch] == NULL || f->peakEnv[ch] == NULL)
             goto fail;
     }
 
@@ -170,8 +179,11 @@ void pl_formant_reset(PL_Formant* f)
         return;
     n2 = f->fftSize / 2;
     for (ch = 0; ch < f->nChannels; ch++) {
-        for (k = 0; k <= n2; k++)
+        for (k = 0; k <= n2; k++) {
             f->env[ch][k] = 1.0f;
+            if (f->peakEnv != NULL && f->peakEnv[ch] != NULL)
+                f->peakEnv[ch][k] = 1.0f;
+        }
         f->envScale[ch] = 1.0f;
     }
 }
@@ -273,6 +285,10 @@ void pl_formant_estimate(PL_Formant* f, int ch, const float* mag)
                     mx = mag[j];
             }
             env[k] = mx;
+            /* Dieselbe Spitzen-Huellkurve fuer die lokale Begrenzung der
+             * Begradigung aufbewahren (siehe pl_formant_peak_envelope). */
+            if (f->peakEnv != NULL && f->peakEnv[ch] != NULL)
+                f->peakEnv[ch][k] = mx;
         }
     }
 
@@ -363,6 +379,79 @@ void pl_formant_estimate(PL_Formant* f, int ch, const float* mag)
     if (n2 >= 1)
         env[0] = env[1];
 
+    /* 5b. HUELLKURVE AN DEN GEMESSENEN TEILTON-SPITZEN NACHZIEHEN.
+     *
+     * Die Cepstrum-Schaetzung mittelt im Log-Bereich. Dadurch liegt sie an
+     * den Flanken eines Berges systematisch zu hoch und in den Taelern zu
+     * tief ("verbreitert"). Beim PRESERVE teilt die Engine den Betrag durch
+     * diese Huelle und wendet sie am Zielbin wieder an; ein Fehler an der
+     * Quellflanke verschiebt dann den Berg im Ausgang.
+     *
+     * Korrektur: An jedem lokalen Betragsmaximum (Teilton) wird das
+     * Verhaeltnis Betrag/Huelle bestimmt und ueber die Bin-Achse linear
+     * zwischen den Maxima interpoliert. Damit trifft die Huelle an den
+     * Teiltonen exakt den Betrag; die Begradigung wird dort 1. Das ist die
+     * frequenzabhaengige Form der in WP-60 vorgesehenen Spitzen-Korrektur
+     * (ein Skalar je Frame wuerde sich beim PRESERVE herauskuerzen und
+     * nichts bewirken, weil er Quelle und Ziel gleich skaliert).
+     *
+     * Rein lesend/schreibend auf bereits vorhandenen Puffern, O(N). */
+#if PL_FORMANT_ANCHOR_ENABLE
+    {
+        const float peakThr = magMax * PL_FORMANT_PEAK_ANCHOR_REL;
+        float prevR = 1.0f;
+        int   prevB = -1;
+
+        for (k = 2; k < n2 - 1; k++) {
+            float r;
+
+            if (!(mag[k] > mag[k - 1] && mag[k] >= mag[k + 1]))
+                continue;
+            if (!(mag[k] > mag[k - 2] && mag[k] >= mag[k + 2]))
+                continue;
+            if (!(mag[k] > peakThr) || !(env[k] > PL_FORMANT_ENV_MIN))
+                continue;
+
+            r = mag[k] / env[k];
+            if (r < PL_FORMANT_ANCHOR_MIN_RATIO)
+                r = PL_FORMANT_ANCHOR_MIN_RATIO;
+            if (r > PL_FORMANT_ANCHOR_MAX_RATIO)
+                r = PL_FORMANT_ANCHOR_MAX_RATIO;
+
+            if (prevB < 0) {
+                int j;
+
+                for (j = 0; j <= k; j++)
+                    env[j] *= r;
+            } else {
+                int j;
+
+                for (j = prevB; j <= k; j++) {
+                    const float t = (float)(j - prevB)
+                                  / (float)(k - prevB);
+
+                    env[j] *= prevR * (1.0f - t) + r * t;
+                }
+            }
+            prevB = k;
+            prevR = r;
+        }
+        if (prevB >= 0) {
+            int j;
+
+            for (j = prevB; j <= n2; j++)
+                env[j] *= prevR;
+        }
+
+        /* Bezugspegel nach der Korrektur neu bestimmen. */
+        envMax = 0.0f;
+        for (k = 0; k <= n2; k++) {
+            if (env[k] > envMax)
+                envMax = env[k];
+        }
+    }
+#endif /* PL_FORMANT_ANCHOR_ENABLE */
+
     /* 6. Boden relativ zur Huellspitze (-60 dB). Der Wert wird sowohl beim
      *    Begradigen als auch beim Wiederanwenden benutzt; dadurch heben sich
      *    Division und Multiplikation im Rauschboden wieder auf. */
@@ -385,6 +474,13 @@ const float* pl_formant_envelope(const PL_Formant* f, int ch)
     if (f == NULL || f->env == NULL || ch < 0 || ch >= f->nChannels)
         return NULL;
     return f->env[ch];
+}
+
+const float* pl_formant_peak_envelope(const PL_Formant* f, int ch)
+{
+    if (f == NULL || f->peakEnv == NULL || ch < 0 || ch >= f->nChannels)
+        return NULL;
+    return f->peakEnv[ch];
 }
 
 float pl_formant_envelope_scale(const PL_Formant* f, int ch)

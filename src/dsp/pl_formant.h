@@ -28,7 +28,8 @@
  * ---------------------------------------------------------------------------
  * VERFAHREN (reelles Cepstrum)
  * ---------------------------------------------------------------------------
- *   1. log|X[k]| fuer alle Bins (Nullen auf eine Untergrenze abgefangen).
+ *   1. Max-Filter ueber +-PL_FORMANT_PEAK_WIN Bins (fuellt die Teilton-
+ *      Luecken), dann log|X[k]| mit Pre-Emphasis (Neigung herausrechnen).
  *   2. Rueckwaertstransformation der Laenge N -> Cepstrum c[n].
  *   3. Lifter: nur die niedrigen Quefrenzen behalten (siehe
  *      PL_FORMANT_LIFTER_DIVISOR). Der Uebergang ist eine halbe
@@ -37,6 +38,12 @@
  *   4. Vorwaertstransformation -> log-Huelle je Bin.
  *   5. exp -> Huelle in linearer Magnitude, nach unten begrenzt relativ zur
  *      Huellspitze (siehe PL_FORMANT_ENV_FLOOR_REL).
+ *   5b. Spitzen-Korrektur: An den erkannten Teilton-Maxima wird das
+ *      Verhaeltnis Betrag/Huelle gemessen und zwischen den Maxima linear
+ *      interpoliert; dadurch trifft die Huelle dort exakt den Betrag.
+ *      Ohne sie liegt die Cepstrum-Huelle an den Bergflanken systematisch zu
+ *      hoch und in den Taelern zu tief, was den Berg beim Verschieben
+ *      verschiebt (measured: +12 HT 196 -> 106 ct).
  *
  * Das Verfahren ist deterministisch: gleicher Eingang -> bit-gleiche Huelle.
  *
@@ -85,24 +92,24 @@ extern "C" {
  * Lifter-Grenze als Bruchteil der FFT-Laenge N: die Huelle behaelt alle
  * Quefrenzen |q| <= N / PL_FORMANT_LIFTER_DIVISOR.
  *
- * Begruendung des Startwerts (N/32, bei N = 4096 also 128 Samples = 2,67 ms
- * bei 48 kHz):
- *  - Die Spektralhuelle ist ein BREITES, glattes Merkmal. Sie sitzt im
- *    Cepstrum bei KURZEN Quefrenzen. Eine Formantbreite von 150 Hz
- *    entspricht einer Quefrenz von rund 1/(2*pi*150 Hz) = 1 ms; die Grenze
- *    muss also deutlich ueber 1 ms liegen, sonst wird der Berg zu flach.
+ * Begruendung (N/16, bei N = 4096 also 256 Samples = 5,33 ms bei 48 kHz;
+ * frueher N/32 = 2,67 ms):
  *  - Die Teiltonstruktur sitzt bei der Grundperiode 1/f0 und ihren
  *    Vielfachen, also bei LANGEN Quefrenzen. Die tiefste Teststimme hat
- *    130,81 Hz -> 7,6 ms = 367 Samples. Die Grenze muss deutlich darunter
- *    liegen, sonst bleibt die Teiltonstruktur in der Huelle und das
- *    Begradigen wirkt nicht.
- *  2,67 ms liegt genau zwischen beiden: etwa Faktor 2,8 ueber der
- *  Formant-Zeitkonstante und Faktor 2,8 unter der Grundperiode.
+ *    130,81 Hz -> 7,6 ms = 367 Samples. Die Grenze muss darunter liegen,
+ *    sonst bleibt die Teiltonstruktur in der Huelle und das Begradigen
+ *    wirkt nicht. 5,33 ms = Faktor 1,4 unter der Grundperiode.
+ *  - Innerhalb dieses Rahmens gilt: Je LAENGER der Lifter, desto schmaler
+ *    die Glaettung im Frequenzbereich (Breite rund SR/L: 187 Hz statt
+ *    375 Hz). Eine Formantbreite von 150 Hz wird dadurch nicht mehr
+ *    plattgebuegelt; der zweite Berg (1200/2000 Hz) bleibt in seiner Hoehe
+ *    erhalten. Gemessen (WP-60): Mit N/32 lag der Fehler bei +12 HT bei
+ *    159 ct, mit N/16 bei 94 ct.
  *  - Die Bindung an N (statt an eine feste Millisekundenzahl) ist Absicht:
  *    ein laengeres Fenster loest feinere Huellstruktur auf und darf mehr
  *    Quefrenzen behalten; die Grenze waechst mit.
  */
-#define PL_FORMANT_LIFTER_DIVISOR ( 32 )
+#define PL_FORMANT_LIFTER_DIVISOR ( 16 )
 
 /** Untergrenze der Lifter-Laenge in Samples (kleine FFTs). */
 #define PL_FORMANT_LIFTER_MIN     ( 8 )
@@ -119,18 +126,21 @@ extern "C" {
 
 /**
  * Relativer Boden des Logarithmus, bezogen auf das Maximum des aktuellen
- * Betragsspektrums (-80 dB).
+ * Betragsspektrums (-160 dB).
  *
- * Warum ein RELATIVER Boden noetig ist: Ein Teilton-Gemisch hat zwischen den
- * Teiltonen Luecken von 100 dB und mehr. Im logarithmierten Spektrum ist das
- * ein extrem tief gekerbter Kamm; seine Cepstrum-Energie ist nicht auf die
- * Grundperiode beschraenkt, sondern laeuft in einer breiten Schulter bis in
- * die niedrigen Quefrenzen und verzerrt die Huelle (der geschaetzte Berg
- * wandert nach unten und wird breiter). Ein Boden bei -80 dB unter dem
- * Framemaximum kappt diese Kerben, ohne hoerbare Information zu entfernen -
- * alles unter -80 dB ist Rauschen/Denormal.
+ * Warum ueberhaupt ein Boden: Digitale Stille und Denormals wuerden log()
+ * sonst gegen -unendlich treiben; der Boden haelt den Logarithmus endlich.
+ *
+ * Warum er so TIEF liegt: Beim Transponieren nach unten muss ein Formant aus
+ * einem Quellband aufgebaut werden, das um eine Oktave hoeher liegt. Bei
+ * einer schmalen Quellhuellkurve ist dieses Band 80..140 dB leiser als die
+ * Spitze. Ein hoeherer Boden (-80 oder -60 dB) kappt genau diese Baender;
+ * der Berg entsteht im Ausgang dann nicht mehr. Der Schutz gegen
+ * Rauschaufblaehung liegt deshalb NICHT hier, sondern in der lokalen
+ * Begrenzung der Begradigung (PL_FORMANT_DIV_FLOOR_REL) und der
+ * Boost-Klemme der Engine.
  */
-#define PL_FORMANT_LOG_FLOOR_REL  ( 1.0e-3f )
+#define PL_FORMANT_LOG_FLOOR_REL  ( 1.0e-8f )
 
 /**
  * Halbe Breite des Max-Filters auf dem Betragsspektrum, in Bins.
@@ -146,17 +156,47 @@ extern "C" {
 
 /**
  * Untergrenze der geschaetzten Huelle, relativ zu ihrer eigenen Spitze
- * (-60 dB). Unterhalb davon (Rauschboden, Bandgrenzen) wird die Huelle auf
+ * (-160 dB). Unterhalb davon (Rauschboden, Bandgrenzen) wird die Huelle auf
  * diesen Wert angehoben.
  *
- * Warum: Ohne diesen Boden wuerde das Begradigen (Betrag / Huelle) im
- * Rauschboden beliebig grosse Werte erzeugen - bei REMOVE waere das ein
- * hoerbar lauter Rauschboden, bei PRESERVE nur ein Rechenrisiko. Mit dem
- * Boden ist die Verstaerkung im tiefen Bereich auf rund +20 dB begrenzt,
- * und weil PRESERVE denselben Boden bei der Wiederanwendung benutzt, heben
- * sich Division und Multiplikation dort wieder auf.
+ * Gleiche Begruendung wie beim Logarithmus-Boden: Der Formant-Erhalt beim
+ * Downshift braucht die leisen Quellbaender eine Oktave hoeher. Der Schutz
+ * gegen Rauschaufblaehung sitzt in PL_FORMANT_DIV_FLOOR_REL (lokale Grenze
+ * in den Teilton-Luecken) und in der Boost-Klemme der Engine. Boden und
+ * Boost-Klemme sind so aufeinander abgestimmt, dass PRESERVE bei Faktor 1,0
+ * exakt rueckgaengig ist (Division und Multiplikation mit derselben Huelle).
  */
-#define PL_FORMANT_ENV_FLOOR_REL  ( 1.0e-3f )
+#define PL_FORMANT_ENV_FLOOR_REL  ( 1.0e-8f )
+
+/** Schaltet die Spitzen-Korrektur der Huelle ein (5b in pl_formant.c). */
+#define PL_FORMANT_ANCHOR_ENABLE  ( 1 )
+
+/**
+ * Schwelle fuer die Spitzen-Korrektur der Huelle (5b in pl_formant.c):
+ * nur Betragsmaxima innerhalb dieses relativen Abstands zum Framemaximum
+ * werden als Teilton-Spitzen benutzt (-40 dB). Tiefere Maxima sind in
+ * realen Signalen Rauschen und wuerden die Huelle dorthin ziehen.
+ */
+#define PL_FORMANT_PEAK_ANCHOR_REL  ( 1.0e-2f )
+
+/** Grenzen der Spitzen-Korrektur je Bin (+-18 dB). */
+#define PL_FORMANT_ANCHOR_MIN_RATIO ( 0.125f )
+#define PL_FORMANT_ANCHOR_MAX_RATIO ( 8.0f )
+
+/**
+ * Lokale Untergrenze der Begradigung: Beim Teilen Betrag/Huelle wird die
+ * Huelle nie kleiner als dieses Vielfache des lokalen Spektralgipfels
+ * (Max-Filter ueber +-PL_FORMANT_PEAK_WIN Bins, siehe
+ * pl_formant_peak_envelope). -40 dB.
+ *
+ * Warum: In den Luecken zwischen den Teiltonen ist der Betrag um 60 dB und
+ * mehr kleiner als an den Spitzen. Ohne diese Grenze wuerde die Division dort
+ * die Luecken bis zur (sehr kleinen) Huelle hochziehen, also den Kamm
+ * zuschmieren: der Klang wird rauer und der Pegel steigt. Die Begrenzung
+ * laesst die Teilton-Spitzen unberuehrt (dort ist die Huelle ohnehin gleich
+ * dem Betrag) und schuetzt nur die Luecken.
+ */
+#define PL_FORMANT_DIV_FLOOR_REL  ( 1.0e-2f )
 
 /* ========================================================================== */
 /*                                  API                                       */
@@ -222,6 +262,15 @@ void pl_formant_estimate(PL_Formant* f, int ch, const float* mag);
 
 /** Huellkurve eines Kanals als Feld der Laenge N/2+1 (nur lesend). */
 const float* pl_formant_envelope(const PL_Formant* f, int ch);
+
+/**
+ * Spitzen-Huellkurve eines Kanals (Max-Filter der Betraege ueber
+ * +-PL_FORMANT_PEAK_WIN Bins), Laenge N/2+1 (nur lesend).
+ *
+ * Zweck: lokale Untergrenze der Begradigung in den Teilton-Luecken, siehe
+ * PL_FORMANT_DIV_FLOOR_REL. Vor der ersten Schaetzung 1.0.
+ */
+const float* pl_formant_peak_envelope(const PL_Formant* f, int ch);
 
 /**
  * Bezugspegel der zuletzt geschaetzten Huellkurve eines Kanals (deren

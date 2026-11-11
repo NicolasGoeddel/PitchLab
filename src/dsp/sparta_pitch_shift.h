@@ -213,16 +213,27 @@ extern "C" {
     ( SPARTA_PITCH_SHIFT_FORMANT_REMOVE )
 
 /**
- * Groesste Anhebung, die das Begradigen einem einzelnen Bin geben darf
- * (linear, 10 = +20 dB gegenueber dem unbearbeiteten Betrag).
+ * Obergrenze der Anhebung eines einzelnen Bins beim Begradigen, als Faktor
+ * auf den unbearbeiteten Betrag (10000 = +80 dB).
  *
- * Warum: An den Raendern des Spektrums und bei sehr schwachen Teiltonen ist
- * die geschaetzte Huelle klein; "Betrag / Huelle" wuerde dort beliebig grosse
- * Werte erzeugen und den Rausch- bzw. Grundtonbereich anheben (bei `remove`
- * hoerbar als Buckel beim Grundton). Die Begrenzung laesst die Formant-
- * begradigung im Nutzbereich unberuehrt und kappt nur diese Ausreisser.
+ * Warum so hoch: Beim Transponieren nach unten entsteht ein Formant aus dem
+ * Quellband eine Oktave hoeher. Bei einer schmalen Quellhuellkurve liegt
+ * dieses Band 80 dB und mehr unter der Spitze (das Testsignal bei -12:
+ * F2=1200 Hz wird aus 2400 Hz aufgebaut). Mit der frueheren Grenze +20 dB
+ * blieb der Berg dort aus; WP-60 maß 653 ct statt <150 ct.
+ *
+ * Warum die Grenze trotzdem bleibt: In Baendern, deren Zielbin auf keinem
+ * Formant liegt, gilt SPARTA_PITCH_SHIFT_FORMANT_QUIET_BOOST (+20 dB).
+ * Zusammen mit PL_FORMANT_DIV_FLOOR_REL (lokale Grenze in den Teilton-
+ * Luecken) und der Pegel-Normalisierung je Frame haelt das Pegel und
+ * Teilton-Schaerfe im Rahmen. Der IGNORE-Pfad ruft all das nicht auf.
  */
-#define SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST ( 10.0f )
+#define SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST ( 10000.0f )
+
+/* Anhebung in Baendern, deren ZIEL-Bin auf keinem Formant liegt (-20 dB).
+ * Dort ist die starke Anhebung nicht noetig und wuerde nur die Luecken
+ * zwischen den Teiltonen fuellen (Teilton-Schaerfe sinkt, Pegel steigt). */
+#define SPARTA_PITCH_SHIFT_FORMANT_QUIET_BOOST ( 10.0f )
 
 /** Default der Formant-Stufe: IGNORE (kein Eingriff, kein Rechenaufwand). */
 #define SPARTA_PITCH_SHIFT_FORMANT_DEFAULT \
