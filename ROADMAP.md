@@ -450,7 +450,7 @@ bleiben bit-identisch (Nachweis gegen `HEAD`), Modus 5 ist deterministisch.
   abgesichert werden (Standardmodus festlegen, Erwartungen und
   Referenzdateien mit dokumentiertem Delta nachziehen).
 
-#### WP-47 — Alternative Motoren: Bewertung ✅
+#### WP-47 — Alternative Motoren: Bewertung 🚧
 `Bezug:` Nutzerideen aus der WP-45-Untersuchung · `Abhängig:` WP-42 · `Risiko:` hoch · `Live:` hoch
 **Ziel:** Die Motoralternativen vergleichend bewerten, **bevor** eine gebaut
 wird. Ergebnis ist eine Entscheidungsvorlage, keine Umsetzung.
@@ -488,9 +488,11 @@ wird. Ergebnis ist eine Entscheidungsvorlage, keine Umsetzung.
 **Gate:** Bewertungstabelle je Kandidat mit gemessener Latenz, Rechenlast,
 Verhalten bei Sprache, Gesang und Akkord sowie Formant-Erhalt; dazu eine
 Empfehlung mit Begründung. **Keine Umsetzung ohne eigenen Beschluss.**
-**Fortschritt (schlankes WP-47, Nutzerentscheidung):** Bewertet wurde **nur**
-PSOLA gegen den Ist-Vocoder; die übrigen fünf Kandidaten bleiben bewusst
-unbewertet (offen für später). Messbasis ist der neue ctest `psola_eval`
+**Fortschritt (Teil 1, schlankes WP-47, Nutzerentscheidung):** Bewertet wurde
+**nur** PSOLA gegen den Ist-Vocoder; die übrigen fünf Kandidaten bleiben
+bewusst unbewertet. **Das Gate ist damit nicht erfüllt** (Bewertungstabelle
+über alle Kandidaten fehlt); der Status bleibt 🚧, bis die übrigen Kandidaten
+nachgezogen sind. Messbasis ist der neue ctest `psola_eval`
 (Label core) mit dem Testprototyp `tests/support/pl_psola_proto.{h,c}` —
 **kein Produktivpfad, keine Engine-Integration, kein Parameter**. 48 kHz,
 2-s-Szenen, Vocoder FFT 1024/Osamp 4:
@@ -514,6 +516,10 @@ unbewertet (offen für später). Messbasis ist der neue ctest `psola_eval`
   Formant-Erhalt. Die übrigen WP-47-Kandidaten (Multi-Resolution,
   pitch-synchrone FFT, Phase-Gradient, Fast CQT, additiv) bleiben unbewertet;
   das ist die bewusste Reduktion dieses Durchlaufs.
+- **Offen für den Abschluss von WP-47 (Termin ausdrücklich später):** die fünf
+  übrigen Kandidaten mit derselben Messbasis (`psola_eval`-Format: Latenz,
+  Rechenlast, Klick, Formant, Sprache/Akkord) bewerten und die Empfehlung
+  daraus erneuern. Erst danach wird der Status auf ✅ gesetzt.
 
 #### WP-48 — PSOLA-Motor als wählbarer Motor 🚧
 `Bezug:` Harmonizer-Story (Jacob-Collier-Harmonizer, Antares-Technik, MIT/Ben Bloomberg — als Anwendungsbezug, nicht als technischer Beweis); F8; Kandidat 2 aus WP-47 · `Abhängig:` WP-42 (Engine-Schnittstelle, fertig), WP-46 (Motorauswahl entkoppelt), WP-47 (Bewertung der Kandidaten) · `Risiko:` hoch (neuer Motor, Periodenmarken, stimmlose Abschnitte) · `Live:` hoch
@@ -870,7 +876,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-44 | Transition-Schnittstelle | ✅ | F15 |
 | WP-45 | Phase Locking gegen Phasenakkumulator-Drift | 🚧 | Review §3c / Drift-Befund |
 | WP-46 | Vereinheitlichung: Mono über die Poly-Engine | ✅ | F3, F8 |
-| WP-47 | Alternative Motoren (Bewertung) | ✅ | F8 |
+| WP-47 | Alternative Motoren (Bewertung) | 🚧 | F8 |
 | WP-48 | PSOLA-Motor als wählbarer Motor | 🚧 | F8 / Harmonizer |
 | WP-49 | Ein-Stimmen-Spielverhalten: Übernahme und Notenstapel | 🚧 | F3, F8 |
 | WP-50 | Routing-Graph und Validierung | ⬜ | F3 |

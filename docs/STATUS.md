@@ -4496,11 +4496,16 @@ T2 unangetastet, kein Push.
 **Tests:** `make test` **54 registriert, 53 grün, `param_race` übersprungen**,
 Laufzeit **28,27 s**.
 
-## WP-47 (schlank) — PSOLA gegen den Ist-Vocoder (2026-11-11)
+## WP-47 (Teil 1, schlank) — PSOLA gegen den Ist-Vocoder (2026-11-11)
 
 **Nutzerentscheidung:** Nur PSOLA wird gegen den heutigen Vocoder bewertet;
 die übrigen fünf WP-47-Kandidaten bleiben bewusst unbewertet. Reine Bewertung,
 **kein Produktivpfad, keine Engine-Integration, kein Parameter**.
+
+**Status: 🚧** (am 2026-11-11 vom Nutzer ausdrücklich zurückgenommen). Das Gate
+„Bewertungstabelle je Kandidat" ist nicht erfüllt, solange Multi-Resolution,
+pitch-synchrone FFT, Phase-Gradient, Fast CQT und das additive Verfahren
+unbewertet sind. Der Abschluss ist ausdrücklich auf später vertagt.
 
 **Messbasis:** neuer ctest `psola_eval` (Label `core`) mit dem Testprototyp
 [`tests/support/pl_psola_proto.h`](tests/support/pl_psola_proto.h:1) /
