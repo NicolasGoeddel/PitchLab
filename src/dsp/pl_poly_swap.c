@@ -100,6 +100,7 @@ struct PL_PolySwap {
     long long primeBaseAbs; /* absolute Historie-Index des ersten Samples */
     int    primingFft;      /* FFT der Engine im Priming (fuer Aktivierung) */
     int    primingOsamp;    /* Oversampling der Engine im Priming */
+    int    primingMotor;    /* WP-48b: Motor der Engine im Priming */
     long long histAbs;      /* Anzahl je in die Historie geschriebener Samples */
     int    lastPrimeChunk;  /* diagnostisch: Samples im letzten process()-Call */
 
@@ -116,6 +117,11 @@ struct PL_PolySwap {
     _Atomic int activeOsamp;
     _Atomic int pendingFft;
     _Atomic int pendingOsamp;
+    /* WP-48b: waehlbarer Motor (0=Vocoder, 1=PSOLA). Der Motorwechsel ist ein
+     * Reconfigure-Wunsch; die Latenz folgt der AKTIVEN Engine. */
+    _Atomic int activeMotor;
+    _Atomic int pendingMotor;
+    _Atomic int desiredMotor;
 
     /* Wunsch-Zustand (thread-sicher) vs. gebauter Zustand (Message-Thread).
      * desiredSeq waechst monoton; pending == (desiredSeq != builtSeq).
@@ -196,7 +202,8 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
 /* Neue Engine vollstaendig bauen (Message-Thread, Allokation erlaubt).
  * Uebernimmt den Noten-Zustand durch Neu-Trigger in Stimmen-Reihenfolge, damit
  * die Zuordnung Note<->Stimme (und damit das Panning) erhalten bleibt. */
-static PL_PolyEngine* build_engine(PL_PolySwap* s, int fft, int osamp)
+static PL_PolyEngine* build_engine(PL_PolySwap* s, int fft, int osamp,
+                                  int motor)
 {
     PL_PolyEngine* e;
     int v;
@@ -213,6 +220,9 @@ static PL_PolyEngine* build_engine(PL_PolySwap* s, int fft, int osamp)
         return NULL;
 
     pl_poly_engine_set_fft_size(e, fft, osamp);
+    /* WP-48b: Motor VOR prepare setzen (er bestimmt Voice-Pool, Latenz und
+     * Dry/Wet-Ring). */
+    pl_poly_engine_set_motor(e, motor);
     pl_poly_engine_prepare(e, s->sampleRate, s->nChannels, s->maxBlock);
     apply_params(s, e);          /* vor dem Noten-Trigger (Faktoren korrekt) */
 
@@ -289,9 +299,13 @@ static int prime_need_for_fft(int fft)
  * Der erste zu primerende Historie-Index wird EINMAL festgehalten; waehrend
  * des Primings weiterlaufende Historie staende sonst nicht mehr zur Verfuegung. */
 static void begin_priming(PL_PolySwap* s, PL_PolyEngine* engine,
-                          int fft, int osamp)
+                          int fft, int osamp, int motor)
 {
-    int need = prime_need_for_fft(fft);
+    /* WP-48b: Der Priming-Bedarf ist die Latenz der NEUEN Engine. Beim Vocoder
+     * ist das FRAME + FFT, bei PSOLA der Synthese-Offset. */
+    int need = pl_poly_engine_get_latency(engine);
+    if (need <= 0)
+        need = prime_need_for_fft(fft);
     if (need > s->histCount)
         need = s->histCount;            /* nicht mehr verfuegbar -> kuerzen */
     if (need < 0)
@@ -300,6 +314,7 @@ static void begin_priming(PL_PolySwap* s, PL_PolyEngine* engine,
     s->priming        = engine;
     s->primingFft     = fft;
     s->primingOsamp   = osamp;
+    s->primingMotor   = motor;
     s->primeNeed      = need;
     s->primeFed       = 0;
     s->primeRemaining = need;
@@ -386,6 +401,9 @@ PL_PolySwap* pl_poly_swap_create(void)
     atomic_init(&s->fadingFlag, 0);
     atomic_init(&s->desiredFft, s->targetFft);
     atomic_init(&s->desiredOsamp, s->targetOsamp);
+    atomic_init(&s->desiredMotor, PL_VOICE_MOTOR_VOCODER);
+    atomic_init(&s->activeMotor, PL_VOICE_MOTOR_VOCODER);
+    atomic_init(&s->pendingMotor, PL_VOICE_MOTOR_VOCODER);
     atomic_init(&s->desiredSeq, 0u);
     atomic_init(&s->builtSeq, 0u);
     atomic_init(&s->activeFft, s->targetFft);
@@ -399,6 +417,7 @@ PL_PolySwap* pl_poly_swap_create(void)
     s->primeBaseAbs = 0;
     s->primingFft = s->targetFft;
     s->primingOsamp = s->targetOsamp;
+    s->primingMotor = PL_VOICE_MOTOR_VOCODER;
     s->histAbs = 0;
     s->lastPrimeChunk = 0;
     s->testFailBuilds = 0;
@@ -521,22 +540,37 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
     s->fftSize     = s->targetFft;
     s->osamp       = s->targetOsamp;
 
-    /* Wunsch == gebauter Zustand: kein offener Reconfigure-Wunsch. */
-    atomic_store(&s->desiredFft, s->fftSize);
-    atomic_store(&s->desiredOsamp, s->osamp);
-    atomic_store(&s->desiredSeq, 0u);
-    atomic_store(&s->builtSeq, 0u);
-
-    /* Initiale Engine ist sofort aktiv -> gemeldete Konfiguration = Startkonfig. */
-    atomic_store(&s->activeFft, s->fftSize);
-    atomic_store(&s->activeOsamp, s->osamp);
-    atomic_store(&s->pendingFft, s->fftSize);
-    atomic_store(&s->pendingOsamp, s->osamp);
-
+    /* WP-48b: Ein vor prepare() gesetzter Motor-Wunsch bleibt erhalten und
+     * wird in die Startkonfiguration uebernommen (Instanz wendet die Requests
+     * VOR pl_poly_swap_prepare an). */
     {
-        PL_PolyEngine* na = build_engine(s, s->fftSize, s->osamp);
-        PL_POLY_ACTIVE_STORE(s, na);
-        s->prepared = (na != NULL);
+        const int startMotor =
+            atomic_load_explicit(&s->desiredMotor, memory_order_relaxed)
+                == PL_VOICE_MOTOR_PSOLA
+                ? PL_VOICE_MOTOR_PSOLA : PL_VOICE_MOTOR_VOCODER;
+
+        /* Wunsch == gebauter Zustand: kein offener Reconfigure-Wunsch. */
+        atomic_store(&s->desiredFft, s->fftSize);
+        atomic_store(&s->desiredOsamp, s->osamp);
+        atomic_store(&s->desiredMotor, startMotor);
+        atomic_store(&s->desiredSeq, 0u);
+        atomic_store(&s->builtSeq, 0u);
+
+        /* Initiale Engine ist sofort aktiv -> gemeldete Konfiguration =
+         * Startkonfig. */
+        atomic_store(&s->activeFft, s->fftSize);
+        atomic_store(&s->activeOsamp, s->osamp);
+        atomic_store(&s->pendingFft, s->fftSize);
+        atomic_store(&s->pendingOsamp, s->osamp);
+        atomic_store(&s->activeMotor, startMotor);
+        atomic_store(&s->pendingMotor, startMotor);
+
+        {
+            PL_PolyEngine* na = build_engine(s, s->fftSize, s->osamp,
+                                             startMotor);
+            PL_POLY_ACTIVE_STORE(s, na);
+            s->prepared = (na != NULL);
+        }
     }
 }
 
@@ -847,9 +881,15 @@ void pl_poly_swap_snap_factors(PL_PolySwap* s)
 int pl_poly_swap_get_latency(const PL_PolySwap* s)
 {
     PL_PolySwap* m = (PL_PolySwap*)s;
+    PL_PolyEngine* a;
     int fft;
     if (m == NULL)
         return pl_latency_samples(PL_POLY_FFT_SIZE);
+    /* WP-48b: Die gemeldete Latenz ist die der AKTIVEN Engine (sie kennt ihren
+     * Motor). Waehrend Priming/Fade bleibt das die alte Engine. */
+    a = PL_POLY_ACTIVE_LOAD(m);
+    if (a != NULL)
+        return pl_poly_engine_get_latency(a);
     fft = atomic_load_explicit(&m->activeFft, memory_order_acquire);
     if (fft <= 0)
         fft = PL_POLY_FFT_SIZE;
@@ -947,6 +987,34 @@ void pl_poly_swap_reconfigure(PL_PolySwap* s, int fftSize, int osamp)
     atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
 }
 
+void pl_poly_swap_set_motor(PL_PolySwap* s, int motor)
+{
+    if (s == NULL)
+        return;
+    motor = (motor == PL_VOICE_MOTOR_PSOLA)
+                ? PL_VOICE_MOTOR_PSOLA : PL_VOICE_MOTOR_VOCODER;
+    if (atomic_load_explicit(&s->desiredMotor, memory_order_relaxed) == motor)
+        return;
+    atomic_store_explicit(&s->desiredMotor, motor, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
+}
+
+int pl_poly_swap_get_motor(const PL_PolySwap* s)
+{
+    return (s != NULL)
+        ? atomic_load_explicit(&((PL_PolySwap*)s)->activeMotor,
+                               memory_order_acquire)
+        : PL_VOICE_MOTOR_VOCODER;
+}
+
+int pl_poly_swap_desired_motor(const PL_PolySwap* s)
+{
+    return (s != NULL)
+        ? atomic_load_explicit(&((PL_PolySwap*)s)->desiredMotor,
+                               memory_order_relaxed)
+        : PL_VOICE_MOTOR_VOCODER;
+}
+
 /* Message-Thread-Service: baut in einer Schleife, bis Soll == Ist. Hoechstens
  * EIN Build pro Aufruf (nur ein pending-Slot); verbleibende Wuensche werden beim
  * naechsten Service abgearbeitet. Bei Fehlschlag bleibt der Wunsch bestehen
@@ -957,7 +1025,7 @@ static void run_build_service(PL_PolySwap* s)
 {
     for (;;) {
         unsigned seq;
-        int fft, os;
+        int fft, os, motor;
         PL_PolyEngine* ne;
 
         if (!s->prepared || !PL_POLY_LOAD_RLX(&s->enabled))
@@ -975,12 +1043,13 @@ static void run_build_service(PL_PolySwap* s)
 
         fft = atomic_load_explicit(&s->desiredFft, memory_order_relaxed);
         os  = atomic_load_explicit(&s->desiredOsamp, memory_order_relaxed);
+        motor = atomic_load_explicit(&s->desiredMotor, memory_order_relaxed);
 
         /* Ein Build pro Service, auch wenn die (koalescierten) Wuensche wieder
          * auf die bereits gebaute Konfiguration zurueckfuehren (D2: genau ein
          * Build). Steady-State ohne neuen Wunsch kommt hier gar nicht an, weil
          * reconfigure() unveraenderte Wuensche dedupliziert. */
-        ne = build_engine(s, fft, os);
+        ne = build_engine(s, fft, os, motor);
         if (ne == NULL) {
             /* Fehler: Wunsch + gemeldete Latenz bleiben unveraendert; der
              * naechste Service versucht es erneut. */
@@ -996,6 +1065,7 @@ static void run_build_service(PL_PolySwap* s)
         s->targetOsamp = os;
         atomic_store_explicit(&s->pendingFft, fft, memory_order_relaxed);
         atomic_store_explicit(&s->pendingOsamp, os, memory_order_relaxed);
+        atomic_store_explicit(&s->pendingMotor, motor, memory_order_relaxed);
         atomic_store_explicit(&s->builtSeq, seq, memory_order_relaxed);
         atomic_store_explicit(&s->pending, ne, memory_order_release);
         return;                              /* ein Build pro Service */
@@ -1072,8 +1142,9 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
             if (pend != NULL) {
                 int pf = atomic_load_explicit(&s->pendingFft, memory_order_relaxed);
                 int po = atomic_load_explicit(&s->pendingOsamp, memory_order_relaxed);
+                int pm = atomic_load_explicit(&s->pendingMotor, memory_order_relaxed);
                 atomic_store_explicit(&s->pending, NULL, memory_order_relaxed);
-                begin_priming(s, pend, pf, po);
+                begin_priming(s, pend, pf, po, pm);
             }
         }
         /* (1b) Genau ein budgetiertes Haeppchen je Callback: hoechstens
@@ -1088,6 +1159,8 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
                 atomic_store_explicit(&s->activeFft, s->primingFft,
                                       memory_order_release);
                 atomic_store_explicit(&s->activeOsamp, s->primingOsamp,
+                                      memory_order_release);
+                atomic_store_explicit(&s->activeMotor, s->primingMotor,
                                       memory_order_release);
                 s->fading  = PL_POLY_ACTIVE_LOAD(s);
                 s->fadeLen = s->fadeSamples;

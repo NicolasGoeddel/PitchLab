@@ -54,6 +54,13 @@ struct PL_PsolaVoice {
     int    prepared;
 };
 
+int pl_psola_nominal_latency(double sampleRate)
+{
+    if (!(sampleRate > 0.0))
+        sampleRate = 48000.0;
+    return 2 * (int)(sampleRate / PL_PSOLA_REF_HZ + 0.5);
+}
+
 static int psola_clamp_int(int v, int lo, int hi)
 {
     if (v < lo) return lo;
@@ -113,7 +120,7 @@ static int psola_alloc(PL_PsolaVoice* v, int nChannels, double sampleRate,
         v->maxPeriod = 4;
     /* Groesstes Korn: 2 * (Periode / min. Faktor) = 8 Perioden. */
     v->maxGrain   = 8 * v->maxPeriod + 8;
-    v->targetDelay = 2 * (int)(sampleRate / PL_PSOLA_REF_HZ + 0.5);
+    v->targetDelay = pl_psola_nominal_latency(sampleRate);
     if (v->targetDelay < v->maxBlock + 2)
         v->targetDelay = v->maxBlock + 2;
 

@@ -25,6 +25,8 @@
 #ifndef PL_VOICE_POOL_H_INCLUDED
 #define PL_VOICE_POOL_H_INCLUDED
 
+#include "pl_psola.h"   /* WP-48b: alternativer Voice-Motor */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -63,6 +65,13 @@ extern "C" {
 # define PL_MAX_CHANNELS     ( 2 )
 #endif
 
+/** WP-48b: waehlbarer Motor je Stimme. Default ist der Vocoder; PSOLA ist
+ *  experimentell und wird ueber den Swap-Rekonfigurationspfad gebaut. */
+typedef enum {
+    PL_VOICE_MOTOR_VOCODER = 0,
+    PL_VOICE_MOTOR_PSOLA   = 1
+} PL_VoiceMotor;
+
 /** Stimmen-Zustand. */
 typedef enum {
     PL_VOICE_IDLE      = 0,  /* geparkt, kein Signal -> wird uebersprungen */
@@ -78,6 +87,9 @@ typedef enum {
 /** Eine Stimme. */
 typedef struct {
     void*  engine;                          /* sparta_pitchShift-Handle */
+    PL_PsolaVoice* psola;                   /* WP-48b: PSOLA-Voice (parallel
+                                             * vorallokiert; der Motor waehlt
+                                             * zur Laufzeit den Pfad) */
     float  outFIFO[PL_MAX_CHANNELS][PL_POLY_FRAME_SIZE];
     int    note;                            /* klingende Note (-1 = leer) */
     int    pendingNote;                     /* Note nach Steal-Fade (-1 = keine) */
@@ -123,6 +135,11 @@ void          pl_voice_pool_destroy(PL_VoicePool** pool);
 /* (Re-)Konfiguration, ausschliesslich im Nicht-Audio-Thread aufrufen.
  * Allokiert alle Engines vorab. */
 void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels);
+
+/* WP-48b: Motor der Stimmen. Vor prepare() setzen; der Wert wird beim Aufbau
+ * in die Stimmen uebernommen. 0 = Vocoder (Default), 1 = PSOLA. */
+void pl_voice_pool_set_motor(PL_VoicePool* pool, int motor);
+int  pl_voice_pool_get_motor(const PL_VoicePool* pool);
 
 /* Stellt FFT-Groesse/Oversampling der Stimmen-Engines ein (Nicht-Audio-Thread,
  * vor dem naechsten prepare wirksam). Default: PL_POLY_FFT_SIZE/PL_POLY_OSAMP. */

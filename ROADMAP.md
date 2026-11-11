@@ -586,11 +586,17 @@ Eingabe und Ausgabe im Gleichschritt bleiben (kein „in die Zukunft lesen“).
 Neuer ctest `psola_voice` (Label core): Sinus 220 → 261,6 Hz **−0,29 ct**;
 220 → 110 Hz **0,00 ct**; Unvoiced 220 bleibt 220 (**0,00 ct**); C3 130 →
 154,6 Hz **+0,12 ct**; Nominal-Latenz **15,4 ms** (738 Samples); Klick
-0,049/0,020; Determinismus byte-gleich; RT-Guard 0. **Noch offen (WP-48b):**
-Motor-Adapter hinter `PL_EngineOps`, experimenteller Schalter im Poly-Pfad,
-PDC-/Latenz-Abgleich und Transientenbehandlung — der Burst-Peak liegt aktuell
-bei rund 2·D, weil die Grain-Wiederholung den Transienten dupliziert. Formant-
-Erhalt bleibt WP-60. Status daher **🚧**, nicht ✅.
+0,049/0,020; Determinismus byte-gleich; RT-Guard 0.
+**WP-48b Teil 1 abgeschlossen:** Der Motor ist als experimenteller Schalter im
+Poly-Pfad verdrahtet (`pl_instance_set_motor` → `pl_poly_swap_set_motor` →
+Swap-Reconfigure). Der Wechsel baut die neue Engine, primt sie mit ihrer
+eigenen Latenz und tauscht klickfrei; die gemeldete Latenz folgt der AKTIVEN
+Engine. Neuer ctest `psola_motor`: Default Vocoder **4224** Samples; PSOLA aktiv
+**738 = 15,4 ms** (≤ 20 ms), Ausgang RMS **0,2500**, Klick **0,041**; zurueck
+auf Vocoder wieder **4224**; RT-Guard 0; Poly-Builds **1→2→3** (ein Build je
+Wechsel). **Noch offen (WP-48b Teil 2):** Transientenbehandlung (der Burst-Peak
+liegt durch die Grain-Wiederholung bei rund 2·D), Unvoiced-/Zischlaut-
+Feinschliff, Formant-Erhalt via WP-60. Status bleibt **🚧**, nicht ✅.
 
 #### WP-49 — Ein-Stimmen-Spielverhalten: Übernahme und Notenstapel 🚧
 `Bezug:` Nutzerbefund „bei MIDI_MONO springt der Ton langsamer an als bei MIDI_POLY, schnelle Linien klingen leiser“; F3, F8 · `Abhängig:` WP-46 (MIDI_MONO läuft über den Poly-Motor mit wirksamer Grenze 1) · `Risiko:` mittel (Spielgefühl, Notenverwaltung) · `Live:` hoch (Ansprache, Pegel, Legato)

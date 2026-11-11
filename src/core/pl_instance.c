@@ -51,6 +51,7 @@ typedef enum {
     PL_RQ_MODE,           /* a = PL_PitchSource                               */
     PL_RQ_PHASE_LOCK,     /* a = 0/1: Identity Phase Locking (WP-45, exp.)    */
     PL_RQ_FORMANT,        /* a = 0..2: Formant-Stufe (WP-60, exp.)            */
+    PL_RQ_MOTOR,          /* a = 0/1: Vocoder/PSOLA (WP-48b, exp.)            */
     PL_RQ_COUNT
 } PL_RequestCat;
 
@@ -771,6 +772,25 @@ static int apply_requests(PL_Instance* s)
         }
     }
 
+    /* 6b. MOTOR (WP-48b, experimentell): waehlbarer Stimmen-Motor. Der Wechsel
+     *     ist ein Reconfigure-Wunsch; der Swap baut/primt/tauscht klickfrei und
+     *     meldet danach die Latenz des aktiven Motors. */
+    {
+        PL_RequestSlot* r = &s->req[PL_RQ_MOTOR];
+        const unsigned seq =
+            atomic_load_explicit(&r->wishSeq, memory_order_acquire);
+        if (seq != atomic_load_explicit(&r->appliedSeq, memory_order_relaxed)) {
+            const int motor = pl_clamp(
+                atomic_load_explicit(&r->a, memory_order_relaxed), 0, 1);
+            if (s->polySwap != NULL)
+                pl_poly_swap_set_motor(s->polySwap, motor);
+            atomic_store_explicit(&r->activeA, motor, memory_order_relaxed);
+            atomic_store_explicit(&r->appliedSeq, seq, memory_order_relaxed);
+            atomic_fetch_add_explicit(&r->applies, 1u, memory_order_relaxed);
+            applied++;
+        }
+    }
+
     /* 6. FORMANT (WP-60, experimentell): kein Umbau, nur ein Modus auf den
      *    Poly-Swap (gleiches Muster wie PHASE_LOCK). */
     {
@@ -1270,6 +1290,23 @@ int pl_instance_get_formant_mode(const PL_Instance* s)
                              memory_order_relaxed),
         SPARTA_PITCH_SHIFT_FORMANT_IGNORE,
         SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX);
+}
+
+/* WP-48b (experimentell): 0 = Vocoder (Default), 1 = PSOLA. Nur ein atomarer
+ * Wunsch; angewendet im Control-Thread als Swap-Reconfigure. Kein Parameter,
+ * kein State-/Preset-Einfluss. */
+void pl_instance_set_motor(PL_Instance* s, int motor)
+{
+    if (s == NULL)
+        return;
+    req_set(s, PL_RQ_MOTOR, pl_clamp(motor, 0, 1), 0);
+}
+
+int pl_instance_get_motor(const PL_Instance* s)
+{
+    if (s == NULL || s->polySwap == NULL)
+        return 0;
+    return pl_poly_swap_get_motor(s->polySwap);
 }
 
 void pl_instance_request_panic(PL_Instance* s)

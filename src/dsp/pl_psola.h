@@ -1,12 +1,14 @@
 /*
- * PitchLab - PSOLA-Motor, Stufe WP-48a: Streaming-Voice mit Grain-Scheduler
+ * PitchLab - PSOLA-Motor (WP-48a/48b): Streaming-Voice mit Grain-Scheduler
  *
  * ZWECK
  *   Echtzeitfaehiger PSOLA-Kern als Baustein fuer einen waehlbaren Motor
  *   (WP-48). Dieses Modul ist die STREAMING-Voice: es verarbeitet Bloecke wie
  *   eine Stimme der Poly-Engine, haelt Ein-/Ausgabepuffer vor und allokiert im
- *   Audio-Pfad nicht. Die Anbindung an PL_EngineOps und den Poly-Pfad folgt in
- *   WP-48b; hier gibt es noch keine Instanz-Verdrahtung und keinen Parameter.
+ *   Audio-Pfad nicht. Seit WP-48b ist die Voice als experimenteller Motor im
+ *   Poly-Pfad waehlbar (pl_voice_pool_set_motor / pl_poly_swap_set_motor /
+ *   pl_instance_set_motor); die Latenz folgt dem aktiven Motor. Es gibt
+ *   weiterhin keinen Parameter und keinen State-Einfluss.
  *
  * VERFAHREN
  *   PSOLA (Pitch Synchronous Overlap and Add): Koerner von zwei Perioden
@@ -52,6 +54,10 @@ extern "C" {
 #define PL_PSOLA_MAX_FACTOR      ( 4.0f )
 
 typedef struct PL_PsolaVoice PL_PsolaVoice;
+
+/* Nominal-Latenz (Synthese-Offset) fuer eine Abtastrate, ohne Voice-Instanz.
+ * Wird auch vom Poly-Engine-/Swap-Latenzpfad benutzt (PDC). */
+int pl_psola_nominal_latency(double sampleRate);
 
 /* Erzeugt eine Streaming-Voice. nChannels 1..2, maxBlock > 0. */
 PL_PsolaVoice* pl_psola_voice_create(int nChannels, double sampleRate,

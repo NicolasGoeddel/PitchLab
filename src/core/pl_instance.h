@@ -266,6 +266,17 @@ void pl_instance_set_formant_mode(PL_Instance* inst, int mode);
 /* Liefert den zuletzt gesetzten Modus (atomar, jeder Thread). Default Ignore. */
 int  pl_instance_get_formant_mode(const PL_Instance* inst);
 
+/* WP-48b (experimentell, NICHT Teil des Parameter-/State-Schemas):
+ * waehlbarer Stimmen-Motor. 0 = Vocoder (Default), 1 = PSOLA. Der Aufruf setzt
+ * nur einen atomaren Wunsch (jeder Thread, allokationsfrei, kein Lock);
+ * angewendet wird er im Control-Thread als Swap-Reconfigure. Der Wechsel baut
+ * die neue Engine, primt sie und tauscht klickfrei; die gemeldete Latenz folgt
+ * der AKTIVEN Engine. Kein Parameter, keine Automatisierung, kein
+ * Preset-Einfluss. */
+void pl_instance_set_motor(PL_Instance* inst, int motor);
+/* Aktiver Motor (0/1), atomar, jeder Thread. */
+int  pl_instance_get_motor(const PL_Instance* inst);
+
 void pl_instance_request_panic(PL_Instance* inst);
 
 /* Control-Thread (GENAU EINER, siehe Thread-Vertrag): besitzt saemtliche

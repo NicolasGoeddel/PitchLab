@@ -939,6 +939,17 @@ pl_add_rt_guard(pl_psola_voice_test)
 add_test(NAME psola_voice COMMAND pl_psola_voice_test)
 
 # ---------------------------------------------------------------------------
+# WP-48b (Teil 1): Motor-Schalter und Latenz/PDC ueber die Instanz. Default
+# Vocoder; Umschalten auf PSOLA baut/primt/tauscht klickfrei und meldet danach
+# die Latenz der aktiven Engine (738 = 15,4 ms). ctest `psola_motor`.
+# ---------------------------------------------------------------------------
+add_executable(pl_psola_motor_test psola_motor_test.c)
+target_link_libraries(pl_psola_motor_test PRIVATE pl_instance m)
+target_compile_options(pl_psola_motor_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_psola_motor_test)
+add_test(NAME psola_motor COMMAND pl_psola_motor_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-

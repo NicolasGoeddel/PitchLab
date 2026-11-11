@@ -161,6 +161,14 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
  * koalescieren; der zuletzt gewuenschte Wert gewinnt. */
 void pl_poly_swap_reconfigure(PL_PolySwap* s, int fftSize, int osamp);
 
+/* WP-48b: waehlbarer Stimmen-Motor (0=Vocoder, 1=PSOLA). Der Wechsel ist ein
+ * Reconfigure-Wunsch: die neue Engine wird gebaut, geprimt, dann klickfrei
+ * getauscht; die gemeldete Latenz (pl_poly_swap_get_latency) folgt der
+ * AKTIVEN Engine. Thread-sicher (jeder Thread, kein Lock). */
+void pl_poly_swap_set_motor(PL_PolySwap* s, int motor);
+int  pl_poly_swap_get_motor(const PL_PolySwap* s);          /* aktiv */
+int  pl_poly_swap_desired_motor(const PL_PolySwap* s);      /* Wunsch */
+
 /* Message-Thread (regelmaessig, z. B. Timer): ausgemusterte Instanz freigeben
  * und den Wunsch-Zustand bis "Soll == Ist" abarbeiten (Loop-Build, hoechstens
  * ein Build pro Service; bei Fehlschlag bleibt der Wunsch fuer den naechsten

@@ -76,6 +76,7 @@ struct PL_PolyEngine {
      * im Produktionsbetrieb fest, fuer Tests/Re-Init konfigurierbar. */
     int    fftSize;
     int    osamp;
+    int    motor;   /* WP-48b: 0=Vocoder, 1=PSOLA */
 
     /* gemeinsamer Input-FIFO/Hop */
     float  inFIFO[PL_MAX_CHANNELS][PL_POLY_FRAME_SIZE];
@@ -139,7 +140,10 @@ struct PL_PolyEngine {
  * eine Konstante steht hier nicht mehr. */
 static int poly_latency(const PL_PolyEngine* eng)
 {
-    int fft = (eng != NULL && eng->fftSize > 0) ? eng->fftSize : PL_POLY_FFT_SIZE;
+    int fft;
+    if (eng != NULL && eng->motor == PL_VOICE_MOTOR_PSOLA)
+        return pl_psola_nominal_latency(eng->sampleRate);
+    fft = (eng != NULL && eng->fftSize > 0) ? eng->fftSize : PL_POLY_FFT_SIZE;
     return pl_latency_samples(fft);
 }
 
@@ -390,6 +394,7 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     /* Engines vorallokieren (Nicht-Audio-Thread). Konfiguration vor dem
        Aufbau an den Pool weiterreichen. */
     pl_voice_pool_set_engine_config(eng->pool, eng->fftSize, eng->osamp);
+    pl_voice_pool_set_motor(eng->pool, eng->motor);
     pl_voice_pool_prepare(eng->pool, eng->sampleRate, nChannels);
     pl_voice_pool_set_spread(eng->pool, PL_ATOMIC_LOAD_RLX(&eng->spread));
     pl_voice_pool_set_glide_ms(eng->pool, eng->glideMs);
@@ -626,6 +631,19 @@ int pl_poly_engine_get_effective_max_voices(const PL_PolyEngine* eng)
 int pl_poly_engine_get_latency(const PL_PolyEngine* eng)
 {
     return poly_latency(eng);
+}
+
+void pl_poly_engine_set_motor(PL_PolyEngine* eng, int motor)
+{
+    if (eng == NULL)
+        return;
+    eng->motor = (motor == PL_VOICE_MOTOR_PSOLA)
+                     ? PL_VOICE_MOTOR_PSOLA : PL_VOICE_MOTOR_VOCODER;
+}
+
+int pl_poly_engine_get_motor(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? eng->motor : PL_VOICE_MOTOR_VOCODER;
 }
 
 void pl_poly_engine_set_fft_size(PL_PolyEngine* eng, int fftSize, int osamp)
@@ -945,10 +963,28 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 if (!pl_voice_pool_voice_needs_process(eng->pool, v))
                     continue;
 
-                sparta_pitchShift_apply(vo->engine, vo->factor,
-                                        PL_POLY_FRAME_SIZE,
-                                        (float*)eng->inFIFO,
-                                        (float*)eng->voiceFrame);
+                if (eng->motor == PL_VOICE_MOTOR_PSOLA && vo->psola != NULL) {
+                    const float* pin[PL_MAX_CHANNELS];
+                    float* pout[PL_MAX_CHANNELS];
+                    float period = 0.0f;
+                    int ch;
+                    if (eng->detVoiced && eng->detF0 > 0.0f)
+                        period = (float)(eng->sampleRate / (double)eng->detF0);
+                    for (ch = 0; ch < eng->nChannels; ++ch) {
+                        pin[ch]  = eng->inFIFO[ch];
+                        pout[ch] = eng->voiceFrame[ch];
+                    }
+                    pl_psola_voice_set_period(vo->psola, period);
+                    pl_psola_voice_set_factor(vo->psola, vo->factor);
+                    pl_psola_voice_process(vo->psola, pin, pout,
+                                           eng->nChannels,
+                                           PL_POLY_FRAME_SIZE);
+                } else {
+                    sparta_pitchShift_apply(vo->engine, vo->factor,
+                                            PL_POLY_FRAME_SIZE,
+                                            (float*)eng->inFIFO,
+                                            (float*)eng->voiceFrame);
+                }
 
                 memcpy(vo->outFIFO, eng->voiceFrame, sizeof(vo->outFIFO));
                 /* Engine lief seit dem letzten Reset -> Spaetere Reaktivierung

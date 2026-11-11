@@ -4584,3 +4584,39 @@ Audio-Pfad. Noch **keine** Instanz-Verdrahtung und kein Parameter.
 **Tests:** `make test` **56 registriert, 55 grün, `param_race` übersprungen**,
 Laufzeit **29,12 s** (`psola_voice` 0,22 s). Keine Baseline regeneriert, T2
 unangetastet, kein Push.
+
+## WP-48b Teil 1 — Motor-Schalter und Latenz/PDC (2026-11-11)
+
+Der PSOLA-Motor ist jetzt als **experimenteller Schalter** im Poly-Pfad
+verdrahtet:
+[`pl_instance_set_motor`](src/core/pl_instance.h:1) →
+[`pl_poly_swap_set_motor`](src/dsp/pl_poly_swap.h:1) → Swap-Reconfigure. Der
+Wechsel baut die neue Engine, primt sie mit **ihrer eigenen Latenz** und tauscht
+sie klickfrei. Die gemeldete Latenz (`pl_instance_latency`,
+`pl_poly_swap_get_latency`) folgt ausschließlich der **AKTIVEN** Engine; der
+Dry/Wet-Ring der neuen Engine wird mit derselben Latenz vorbereitet, damit Dry
+und Wet beim Wechsel ausgerichtet bleiben. Kein Parameter, kein State-Einfluss;
+Default bleibt Motor 0 (Vocoder), die 56 bestehenden Tests sind unverändert.
+
+**Messung (`psola_motor`, 48 kHz, Block 256, FFT 4096, FREE mit 220-Hz-Sinus)**
+
+| Prüfung | Ergebnis |
+|---|---|
+| M1 Default | Motor 0, Latenz **4224 = 128 + FFT** |
+| M2 PSOLA aktiv | Motor 1, Latenz **738 = 15,4 ms** (≤ 20 ms), Poly-Builds **1→2** |
+| M3 Ausgang | finit, RMS Ende **0,2500**, Klick **0,041** (< 0,5) |
+| M4 zurück | Motor 0, Latenz wieder **4224**, Poly-Builds **2→3** |
+| M5 RT-Guard | **0** Allokationen/Locks |
+
+**Offen für WP-48b Teil 2 (deshalb bleibt WP-48 🚧):**
+- **Transienten:** Der Burst-Peak liegt durch die Grain-Wiederholung bei rund
+  **2·D (30 ms)**; der Scheduler muss Transienten erkennen und einmal
+  durchlassen, statt sie zu duplizieren.
+- Unvoiced/Zischlaute: aktuell reines Durchreichen; eine differenzierte
+  Behandlung (Rausch-/Konsonantenpfad) fehlt.
+- Formant-Erhalt: Die Resampling-Variante verschiebt Formanten; WP-60 bleibt
+  nötig.
+
+**Tests:** `make test` **57 registriert, 56 grün, `param_race` übersprungen**,
+Laufzeit **30,11 s** (`psola_motor` 0,06 s). Keine Baseline regeneriert, T2
+unangetastet, kein Push.
