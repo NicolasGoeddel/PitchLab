@@ -530,6 +530,14 @@ float pl_mix_last_dry(const PL_Mix* m)
     return m->curDry;
 }
 
+/* WP-46: Diagnose des aktuellen Wet-Gate-Gains (0..1). Reiner Lesezugriff. */
+float pl_mix_gate_gain(const PL_Mix* m)
+{
+    if (m == NULL)
+        return 0.0f;
+    return m->gateGain;
+}
+
 int pl_mix_gate_target(int pitchSource, int voiced, int noteHeld)
 {
     switch (pitchSource) {

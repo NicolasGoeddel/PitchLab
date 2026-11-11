@@ -35,6 +35,7 @@ struct PL_VoicePool {
     double sampleRate;
     int    nChannels;
     PL_ATOMIC_INT maxVoices;       /* 1..PL_MAX_VOICES (Anzahl klingender Noten) */
+    PL_ATOMIC_INT voiceCeiling;    /* WP-46: wirksame Obergrenze, 0 = neutral */
     int    fftSize;                /* Engine-FFT der Stimmen (Default 4096) */
     int    osamp;                  /* Engine-Oversampling (Default 4) */
     int    primeSamples;           /* Grupppenlaufzeit (FRAME + FFT), die eine
@@ -49,6 +50,22 @@ struct PL_VoicePool {
     unsigned long long orderCounter;
     PL_Voice voices[PL_MAX_VOICES];
 };
+
+/* Wirksame Stimmenzahl: der gewuenschte Parameterwert maxVoices, zusaetzlich
+ * durch die optionale harte Obergrenze (WP-46) begrenzt. 0 = neutral. Jede
+ * Audio-Funktion laedt den Wert EINMAL in eine lokale Kopie (konsistente
+ * Schleifengrenzen innerhalb der Funktion). Kein Lock, keine Allokation. */
+static int pool_effective_max(const PL_VoicePool* pool)
+{
+    int mv   = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
+    int ceil = PL_ATOMIC_LOAD_RLX(&pool->voiceCeiling);
+
+    if (ceil > 0 && ceil < mv)
+        mv = ceil;
+    if (mv < 1)
+        mv = 1;
+    return mv;
+}
 
 /* ------------------------------------------------------------------------- */
 /*                        Deterministische Dekorrelation                       */
@@ -114,6 +131,8 @@ PL_VoicePool* pl_voice_pool_create(void)
     pool->sampleRate = 48000.0;
     pool->nChannels  = 1;
     PL_ATOMIC_STORE_RLX(&pool->maxVoices, 4);
+    /* WP-46: Default ist NEUTRAL (nur maxVoices wirkt, wie bisher). */
+    PL_ATOMIC_STORE_RLX(&pool->voiceCeiling, 0);
     pool->fftSize    = PL_POLY_FFT_SIZE;
     pool->osamp      = PL_POLY_OSAMP;
     pool->glideMs    = 80.0f;
@@ -270,6 +289,30 @@ int pl_voice_pool_get_max_voices(const PL_VoicePool* pool)
     return (pool != NULL) ? PL_ATOMIC_LOAD_RLX(&pool->maxVoices) : 1;
 }
 
+void pl_voice_pool_set_voice_ceiling(PL_VoicePool* pool, int ceiling)
+{
+    if (pool == NULL)
+        return;
+    if (ceiling < 0)
+        ceiling = 0;
+    if (ceiling > PL_MAX_VOICES)
+        ceiling = PL_MAX_VOICES;
+    PL_ATOMIC_STORE_RLX(&pool->voiceCeiling, ceiling);
+    /* Die Abschaltung der Stimmen jenseits der Grenze erfolgt im Audio-Pfad
+       (tick): kein Schreibzugriff auf Stimmen aus dem Control-Thread, kein
+       Lock. Der Wechsel ist damit hart (Schnitt ohne Fade). */
+}
+
+int pl_voice_pool_get_voice_ceiling(const PL_VoicePool* pool)
+{
+    return (pool != NULL) ? PL_ATOMIC_LOAD_RLX(&pool->voiceCeiling) : 0;
+}
+
+int pl_voice_pool_get_effective_max_voices(const PL_VoicePool* pool)
+{
+    return (pool != NULL) ? pool_effective_max(pool) : 1;
+}
+
 void pl_voice_pool_set_glide_ms(PL_VoicePool* pool, float ms)
 {
     int v;
@@ -362,7 +405,7 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
 
     if (pool == NULL)
         return -1;
-    maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
+    maxV = pool_effective_max(pool);
 
     /* (a) gleiche Note bereits vorhanden -> wiederverwenden (kein Reset). */
     for (v = 0; v < maxV; v++) {
@@ -453,7 +496,7 @@ void pl_voice_pool_note_off(PL_VoicePool* pool, int note)
     int maxV;
     if (pool == NULL)
         return;
-    maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
+    maxV = pool_effective_max(pool);
     for (v = 0; v < maxV; v++) {
         PL_Voice* vo = &pool->voices[v];
         if ((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)
@@ -475,7 +518,7 @@ void pl_voice_pool_all_off(PL_VoicePool* pool)
     int maxV;
     if (pool == NULL)
         return;
-    maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
+    maxV = pool_effective_max(pool);
     for (v = 0; v < maxV; v++) {
         PL_Voice* vo = &pool->voices[v];
         vo->pendingNote = -1;
@@ -490,7 +533,7 @@ void pl_voice_pool_set_voice_factor(PL_VoicePool* pool, int voice, float factor)
     int maxV;
     if (pool == NULL)
         return;
-    maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
+    maxV = pool_effective_max(pool);
     if (voice < 0 || voice >= maxV)
         return;
     {
@@ -509,7 +552,7 @@ void pl_voice_pool_snap_voice_factor(PL_VoicePool* pool, int voice, float factor
     int maxV;
     if (pool == NULL)
         return;
-    maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
+    maxV = pool_effective_max(pool);
     if (voice < 0 || voice >= maxV)
         return;
     vo = &pool->voices[voice];
@@ -535,9 +578,29 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
 {
     int v, ch;
     int maxV;
+    int ceiling;
     if (pool == NULL)
         return;
-    maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
+    maxV = pool_effective_max(pool);
+
+    /* WP-46: wirksame Obergrenze. Ist sie gesetzt, werden Stimmen jenseits der
+     * Grenze HART stumm geschaltet (kein Fade, Nutzerentscheidung). Das
+     * geschieht hier im Audio-Pfad: der Control-Thread setzt nur den atomaren
+     * Wert, es gibt keinen Lock und keinen Schreibzugriff von aussen. Danach
+     * fallen sie in den normalen IDLE-Skip. */
+    ceiling = PL_ATOMIC_LOAD_RLX(&pool->voiceCeiling);
+    if (ceiling > 0) {
+        for (v = maxV; v < PL_MAX_VOICES; v++) {
+            PL_Voice* vo = &pool->voices[v];
+            if (vo->state == PL_VOICE_IDLE)
+                continue;
+            vo->state         = PL_VOICE_IDLE;
+            vo->note          = -1;
+            vo->pendingNote   = -1;
+            vo->primeRemaining = 0;
+            vo->gain          = 0.0f;
+        }
+    }
 
     /* Pan-Positionen per 1-Pol (~100 ms) glaetten -> kein Springen der anderen
        Stimmen, wenn eine Stimme hinzukommt oder wegfaellt. Reine IDLE-Stimmen
@@ -664,7 +727,7 @@ float pl_voice_pool_gain_sum(const PL_VoicePool* pool)
     float s = 0.0f;
     if (pool == NULL)
         return 1.0f;
-    maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
+    maxV = pool_effective_max(pool);
     for (v = 0; v < maxV; v++)
         s += pool->voices[v].gain;   /* Summe der klingenden Noten */
     return (s > 1.0f) ? s : 1.0f;
@@ -676,7 +739,7 @@ int pl_voice_pool_active_count(const PL_VoicePool* pool)
     int maxV;
     if (pool == NULL)
         return 0;
-    maxV = PL_ATOMIC_LOAD_RLX(&pool->maxVoices);
+    maxV = pool_effective_max(pool);
     for (v = 0; v < maxV; v++)
         if (pool->voices[v].state != PL_VOICE_IDLE)
             c++;

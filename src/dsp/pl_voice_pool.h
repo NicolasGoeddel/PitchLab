@@ -127,6 +127,24 @@ void pl_voice_pool_reset(PL_VoicePool* pool);
 void pl_voice_pool_set_max_voices(PL_VoicePool* pool, int maxVoices);
 int  pl_voice_pool_get_max_voices(const PL_VoicePool* pool);
 
+/* Wirksame Obergrenze (WP-46 Schritt 2). maxVoices bleibt der GEWUENSCHTE
+ * Parameterwert; die Obergrenze begrenzt zusaetzlich, wie viele Stimmen
+ * tatsaechlich betrieben werden:
+ *   0              = neutral (nur maxVoices gilt, heutiges Verhalten)
+ *   1..PL_MAX_VOICES = harte Obergrenze (fuer die Ein-Stimmen-Modi: 1)
+ *
+ * Default ist 0, also neutral. Die Reduktion schneidet HART ab: Stimmen
+ * jenseits der Grenze werden im naechsten tick() sofort stumm geschaltet
+ * (kein Fade) - Entscheidung des Nutzers, weil maxVoices ohnehin auf Maximum
+ * gestellt und dort belassen wird. Kein Lock, keine Allokation; der Wert wird
+ * als atomarer Spiegel gelesen. Abfrage der WIRKSAMEN Zahl getrennt vom
+ * gewuenschten Parameterwert ueber pl_voice_pool_get_effective_max_voices(). */
+void pl_voice_pool_set_voice_ceiling(PL_VoicePool* pool, int ceiling);
+int  pl_voice_pool_get_voice_ceiling(const PL_VoicePool* pool);
+
+/* min(maxVoices, ceiling) bzw. nur maxVoices bei ceiling == 0. Immer >= 1. */
+int  pl_voice_pool_get_effective_max_voices(const PL_VoicePool* pool);
+
 /* Glide-Zeit (ms) an die Engine-Smoothing weiterreichen (Nicht-Audio-Pfad). */
 void pl_voice_pool_set_glide_ms(PL_VoicePool* pool, float ms);
 

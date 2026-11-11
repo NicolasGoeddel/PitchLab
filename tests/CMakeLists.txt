@@ -576,6 +576,11 @@ add_test(NAME load_profile COMMAND pl_load_profile_test)
 # Hilfsfunktion erst weiter unten definiert ist.
 pl_add_rt_guard(pl_poly_reinit_test)
 
+# WP-46 Schritt 2: RT-Guard fuer den Nachweis, dass Gate-Hinweis und wirksame
+# Stimmenbegrenzung im Audio-Pfad weder allokieren noch locken. Aus demselben
+# Grund wie oben erst hier (Funktion erst weiter oben definiert).
+pl_add_rt_guard(pl_poly_test)
+
 # ---------------------------------------------------------------------------
 # WP-24 (S3): pl_mix-Modul (Dry/Wet, Dry-Ring, Wet-Gate, Limiter).
 # Tests M1-M7 + RT-Guard-Durchlauf. Noch KEINE Verdrahtung im Adapter.

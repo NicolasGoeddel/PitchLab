@@ -22,6 +22,7 @@
 #include "pl_fft.h"
 #include "pl_poly_engine.h"
 #include "pl_latency.h"
+#include "pl_rt_guard.h"
 
 #define SR  ( 48000 )
 
@@ -806,11 +807,332 @@ static void test_p_osamp(void)
     pl_poly_engine_destroy(&eB);
 }
 
+/* ================================================================== */
+/* WP-46 Schritt 2: Gate-Hinweis von aussen + wirksame Begrenzung     */
+/*                                                                    */
+/* Beides ist im Default NEUTRAL und darf kein hoerbares Verhalten     */
+/* aendern; hier wird nur nachgewiesen, dass es WIRKT, wenn es von     */
+/* aussen gesetzt wird. Produktiv gesetzt wird es erst in Schritt 3.   */
+/* ================================================================== */
+
+static long g_guardViol;
+
+static float zero_gen(void* ctx, long t)
+{
+    (void)ctx; (void)t;
+    return 0.0f;
+}
+
+static int all_finite(const float* x, long n)
+{
+    long i;
+    for (i = 0; i < n; i++)
+        if (!isfinite(x[i]))
+            return 0;
+    return 1;
+}
+
+static double rms_range(const float* x, long from, long to)
+{
+    long i;
+    double ss = 0.0;
+    if (to <= from)
+        return 0.0;
+    for (i = from; i < to; i++)
+        ss += (double)x[i] * (double)x[i];
+    return sqrt(ss / (double)(to - from));
+}
+
+static double max_abs_range(const float* x, long from, long to)
+{
+    long i;
+    double m = 0.0;
+    for (i = from; i < to; i++) {
+        double a = fabs((double)x[i]);
+        if (a > m)
+            m = a;
+    }
+    return m;
+}
+
+/* Rendert ein Segment unter dem RT-Guard (Audio-Pfad: 0 Allokationen/Locks). */
+static void render_guarded(PL_PolyEngine* e, float (*gen)(void*, long),
+                           long n, float* out, const char* phase)
+{
+    pl_rt_guard_reset();
+    pl_rt_guard_enter(phase);
+    render(e, gen, NULL, n, out);
+    pl_rt_guard_exit();
+    g_guardViol += (long)pl_rt_guard_violation_count();
+}
+
+/* Szene fuer den Bit-Identitaets-Nachweis (gleiche Noten, gleiche Zeit,
+ * frische Engine): mode 0 = ohne die neuen Setter, 1 = explizit neutral,
+ * 2 = auf wirksam gestellt und VOR dem Lauf auf neutral zurueckgesetzt. */
+static void run_wp46_scene(int mode, long n, float* out)
+{
+    PL_PolyEngine* e = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N);
+
+    if (mode == 1) {
+        pl_poly_engine_set_gate_override(e, PL_POLY_GATE_NEUTRAL);
+        pl_poly_engine_set_voice_ceiling(e, 0);
+    } else if (mode == 2) {
+        pl_poly_engine_set_gate_override(e, PL_POLY_GATE_FORCE_CLOSED);
+        pl_poly_engine_set_voice_ceiling(e, 1);
+        pl_poly_engine_set_gate_override(e, PL_POLY_GATE_NEUTRAL);
+        pl_poly_engine_set_voice_ceiling(e, 0);
+    }
+
+    pl_poly_engine_set_dry_wet(e, 1.0f);
+    pl_poly_engine_reset(e);
+    pl_poly_engine_note_on(e, 60, 100);
+    pl_poly_engine_note_on(e, 64, 100);
+    pl_poly_engine_note_on(e, 67, 100);
+    render(e, sine220, NULL, n / 2, out);
+    pl_poly_engine_note_off(e, 64);
+    render(e, sine220, NULL, n - n / 2, out + n / 2);
+    pl_poly_engine_destroy(&e);
+}
+
+/* W46-D: Defaults sind neutral - byte-gleich ueber memcmp. */
+static void test_wp46_defaults_neutral(void)
+{
+    const long N = (long)(0.5 * SR);
+    float* a = (float*)calloc((size_t)N, sizeof(float));
+    float* b = (float*)calloc((size_t)N, sizeof(float));
+    float* c = (float*)calloc((size_t)N, sizeof(float));
+    char d[260];
+    int sameAB, sameAC;
+
+    run_wp46_scene(0, N, a);
+    run_wp46_scene(1, N, b);
+    run_wp46_scene(2, N, c);
+    sameAB = (memcmp(a, b, (size_t)N * sizeof(float)) == 0);
+    sameAC = (memcmp(a, c, (size_t)N * sizeof(float)) == 0);
+
+    snprintf(d, sizeof(d),
+             "%ld Samples: ohne Setter vs. explizit neutral %s; "
+             "ohne Setter vs. wirksam->neutralisiert %s",
+             N, sameAB ? "byte-gleich" : "ABWEICHUNG",
+             sameAC ? "byte-gleich" : "ABWEICHUNG");
+    check(sameAB && sameAC, "W46-Defaults neutral (bit-identisch)", d);
+
+    free(a); free(b); free(c);
+}
+
+/* W46-Gate: neutrale Ableitung aus den Stimmen bleibt; OPEN haelt das Gate
+ * auch OHNE klingende Note offen (ueber die vorhandene 10-ms-Blende), CLOSED
+ * blendet den Wet-Anteil aus, waehrend der Dry-Anteil bleibt. */
+static void test_wp46_gate_override(void)
+{
+    const long NQ   = 1024;              /* 21,3 ms > 10-ms-Blende */
+    const long HALF = 240;               /* 5 ms = halbe Blende */
+    const long CAP  = 2 * SR + 4096;
+    float* out = (float*)calloc((size_t)CAP, sizeof(float));
+    char d[300];
+
+    /* --- A: ohne klingende Note --- */
+    {
+        PL_PolyEngine* e = make_engine(SR, 1, 1, PL_MIX_SUM_1_OVER_N);
+        float gNeutral, gHalf, gOpen, gClosed;
+        double peak = 0.0;
+
+        pl_poly_engine_set_dry_wet(e, 1.0f);
+        pl_poly_engine_reset(e);          /* Gate startet offen (pl_mix_reset) */
+
+        render_guarded(e, zero_gen, NQ, out, "wp46 gate neutral (keine Note)");
+        gNeutral = pl_poly_engine_gate_gain(e);
+        if (max_abs_range(out, 0, NQ) > peak)
+            peak = max_abs_range(out, 0, NQ);
+
+        pl_poly_engine_set_gate_override(e, PL_POLY_GATE_FORCE_OPEN);
+        render_guarded(e, zero_gen, HALF, out, "wp46 gate open (halbe Blende)");
+        gHalf = pl_poly_engine_gate_gain(e);
+        render_guarded(e, zero_gen, NQ, out, "wp46 gate force open (keine Note)");
+        gOpen = pl_poly_engine_gate_gain(e);
+        if (max_abs_range(out, 0, NQ) > peak)
+            peak = max_abs_range(out, 0, NQ);
+
+        pl_poly_engine_set_gate_override(e, PL_POLY_GATE_FORCE_CLOSED);
+        render_guarded(e, zero_gen, NQ, out, "wp46 gate force closed (keine Note)");
+        gClosed = pl_poly_engine_gate_gain(e);
+
+        snprintf(d, sizeof(d),
+                 "ohne Note: neutral=%.3f (0), halbe Blende nach OPEN=%.3f "
+                 "(~0.5), OPEN=%.3f (1), CLOSED=%.3f (0), max|out|=%.1e",
+                 (double)gNeutral, (double)gHalf, (double)gOpen,
+                 (double)gClosed, peak);
+        check(fabsf(gNeutral) < 1e-6f && gHalf > 0.3f && gHalf < 0.7f
+              && gOpen > 0.999f && fabsf(gClosed) < 1e-6f && peak < 1e-12,
+              "W46-Gate A (offen erzwingen ohne Note)", d);
+
+        pl_poly_engine_destroy(&e);
+    }
+
+    /* --- B: Note gehalten, Gate geschlossen -> Wet stumm --- */
+    {
+        PL_PolyEngine* e = make_engine(SR, 1, 1, PL_MIX_SUM_1_OVER_N);
+        const long N = (long)(0.6 * SR);
+        /* 4096 Samples nach dem Umschalten messen; die ersten 1024 (21 ms)
+         * werden ausgelassen, weil dort die 10-ms-Ausblendung noch laeuft. */
+        const long CUT = 4096;
+        const long SETTLE = 1024;
+        double rmsOpen, peakClosed;
+
+        pl_poly_engine_set_dry_wet(e, 1.0f);
+        pl_poly_engine_set_gate_override(e, PL_POLY_GATE_FORCE_OPEN);
+        pl_poly_engine_reset(e);
+        pl_poly_engine_note_on(e, 57, 100);
+        render_guarded(e, sine220, N, out, "wp46 gate open (Note)");
+        rmsOpen = rms_range(out, N - N / 4, N);
+
+        pl_poly_engine_set_gate_override(e, PL_POLY_GATE_FORCE_CLOSED);
+        render_guarded(e, sine220, CUT, out, "wp46 gate closed (Note)");
+        peakClosed = max_abs_range(out, SETTLE, CUT);
+
+        snprintf(d, sizeof(d),
+                 "Note gehalten: RMS OPEN=%.4f (>0.01), nach CLOSED "
+                 "max|out|=%.2e (0) ueber %.1f ms (nach %.1f ms Blende)",
+                 rmsOpen, peakClosed,
+                 1000.0 * (double)(CUT - SETTLE) / (double)SR,
+                 1000.0 * (double)SETTLE / (double)SR);
+        check(rmsOpen > 0.01 && peakClosed <= 1e-12,
+              "W46-Gate B (geschlossen erzwingen, Wet stumm)", d);
+
+        pl_poly_engine_destroy(&e);
+    }
+
+    /* --- C: Dry bleibt bei geschlossenem Gate unberuehrt --- */
+    {
+        PL_PolyEngine* e = make_engine(SR, 1, 1, PL_MIX_SUM_1_OVER_N);
+        const long N = (long)(0.4 * SR);
+        int lat = pl_poly_engine_get_latency(e);
+        double err = 0.0;
+        long i;
+
+        pl_poly_engine_set_dry_wet(e, 0.5f);
+        pl_poly_engine_set_gate_override(e, PL_POLY_GATE_FORCE_CLOSED);
+        pl_poly_engine_reset(e);          /* Wet-Glaettung snappt auf 0.5 */
+        pl_poly_engine_note_on(e, 57, 100);
+        render_guarded(e, sine220, N, out, "wp46 gate closed (Dry bleibt)");
+
+        for (i = lat; i < N; i++) {
+            double want = 0.5 * (double)sine220(NULL, i - lat);
+            double ee = fabs((double)out[i] - want);
+            if (ee > err)
+                err = ee;
+        }
+        snprintf(d, sizeof(d),
+                 "dryWet=0.5 + Gate CLOSED + Note: out==0.5*Dry, "
+                 "maxErr=%.3e (<=1e-6), lat=%d", err, lat);
+        check(err <= 1e-6, "W46-Gate C (Dry nie gemutet)", d);
+
+        pl_poly_engine_destroy(&e);
+    }
+
+    snprintf(d, sizeof(d),
+             "Gate-Setzer/process: %ld Allokationen/Locks (%s)",
+             g_guardViol, pl_rt_guard_mechanism_name());
+    if (pl_rt_guard_mechanism_available())
+        check(g_guardViol == 0, "W46-Gate RT-Guard", d);
+    else
+        printf("  [SKIP] W46-Gate RT-Guard inaktiv (PL_RT_CHECK=OFF)\n");
+
+    free(out);
+}
+
+/* W46-Stimmen: wirksame Obergrenze 1 (drei gehaltene Noten -> genau eine
+ * klingende Stimme, Abfrage meldet 1), harter Schnitt mitten im Betrieb,
+ * keine NaN, und der gewuenschte Parameterwert bleibt getrennt abfragbar. */
+static void test_wp46_voice_ceiling(void)
+{
+    const long N = (long)(0.35 * SR);
+    float* out = (float*)calloc((size_t)(2 * N + 4096), sizeof(float));
+    char d[300];
+
+    /* --- A: Obergrenze 1 von Anfang an --- */
+    {
+        PL_PolyEngine* e = make_engine(SR, 1, 8, PL_MIX_SUM_1_OVER_N);
+        int want, eff, act, v, nonIdle = 0, note0;
+        double rms;
+
+        pl_poly_engine_set_voice_ceiling(e, 1);
+        pl_poly_engine_set_dry_wet(e, 1.0f);
+        pl_poly_engine_reset(e);
+        pl_poly_engine_note_on(e, 60, 100);
+        pl_poly_engine_note_on(e, 64, 100);
+        pl_poly_engine_note_on(e, 67, 100);
+        render_guarded(e, sine220, N, out, "wp46 ceiling=1 (drei Noten)");
+
+        want = pl_poly_engine_get_max_voices(e);
+        eff  = pl_poly_engine_get_effective_max_voices(e);
+        act  = pl_poly_engine_active_voices(e);
+        for (v = 0; v < PL_MAX_VOICES; v++)
+            if (pl_poly_engine_voice_state(e, v) != PL_VOICE_IDLE)
+                nonIdle++;
+        note0 = pl_poly_engine_voice_note(e, 0);
+        rms = rms_range(out, N - N / 4, N);
+
+        snprintf(d, sizeof(d),
+                 "drei Noten 60/64/67: gewuenscht=%d wirksam=%d aktiv=%d "
+                 "nichtIdle=%d note0=%d rms=%.4f finit=%d",
+                 want, eff, act, nonIdle, note0, rms, all_finite(out, N));
+        check(want == 8 && eff == 1 && act == 1 && nonIdle == 1
+              && note0 == 67 && rms > 0.01 && all_finite(out, N),
+              "W46-Stimmen A (genau eine wirksame Stimme)", d);
+
+        pl_poly_engine_destroy(&e);
+    }
+
+    /* --- B: Obergrenze mitten im Betrieb (harter Schnitt) --- */
+    {
+        PL_PolyEngine* e = make_engine(SR, 1, 8, PL_MIX_SUM_1_OVER_N);
+        int before, after, eff, want, v, cutOk = 1;
+        int actAfterReset, effAfterReset;
+
+        pl_poly_engine_set_dry_wet(e, 1.0f);
+        pl_poly_engine_reset(e);
+        pl_poly_engine_note_on(e, 60, 100);
+        pl_poly_engine_note_on(e, 64, 100);
+        pl_poly_engine_note_on(e, 67, 100);
+        render_guarded(e, sine220, N, out, "wp46 ceiling neutral (drei Noten)");
+        before = pl_poly_engine_active_voices(e);
+
+        pl_poly_engine_set_voice_ceiling(e, 1);
+        render_guarded(e, sine220, N, out, "wp46 ceiling=1 (harter Schnitt)");
+        after = pl_poly_engine_active_voices(e);
+        want  = pl_poly_engine_get_max_voices(e);
+        eff   = pl_poly_engine_get_effective_max_voices(e);
+        for (v = 1; v < PL_MAX_VOICES; v++)
+            if (pl_poly_engine_voice_state(e, v) != PL_VOICE_IDLE)
+                cutOk = 0;
+
+        pl_poly_engine_set_voice_ceiling(e, 0);
+        actAfterReset  = pl_poly_engine_active_voices(e);
+        effAfterReset  = pl_poly_engine_get_effective_max_voices(e);
+
+        snprintf(d, sizeof(d),
+                 "vorher aktiv=%d, nach ceiling=1 aktiv=%d (Reststimmen stumm=%d), "
+                 "gewuenscht=%d wirksam=%d; nach neutral: wirksam=%d aktiv=%d "
+                 "(harter Schnitt bleibt), finit=%d",
+                 before, after, cutOk, want, eff, effAfterReset, actAfterReset,
+                 all_finite(out, N));
+        check(before == 3 && after == 1 && cutOk && want == 8 && eff == 1
+              && effAfterReset == 8 && actAfterReset == 1
+              && all_finite(out, N),
+              "W46-Stimmen B (harter Schnitt, kein NaN)", d);
+
+        pl_poly_engine_destroy(&e);
+    }
+
+    free(out);
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(void)
 {
-    printf("PitchLab Poly-Tests (P1-P8 + WP-26/S5b), SR=%d\n", SR);
+    printf("PitchLab Poly-Tests (P1-P8 + WP-26/S5b + WP-46/Schritt 2), SR=%d\n", SR);
     test_p1();
     test_p2();
     test_p3();
@@ -823,6 +1145,9 @@ int main(void)
     test_p_poly_wet();
     test_p_fft();
     test_p_osamp();
+    test_wp46_defaults_neutral();
+    test_wp46_gate_override();
+    test_wp46_voice_ceiling();
 
     printf("\n%s (%d Fehler)\n", g_fail == 0 ? "ALLE PASS" : "FEHLER", g_fail);
     return g_fail == 0 ? 0 : 1;

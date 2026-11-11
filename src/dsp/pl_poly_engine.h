@@ -4,9 +4,11 @@
  * Ebene ueber dem Voice-Pool: gemeinsamer 128-Sample-FIFO/Hop, Note->Faktor,
  * Gain-Management (voiceMix) und deterministische Dekorrelation. Die
  * Dry/Wet-Mischung inkl. Dry-Ring, Wet-Gate und Peak-Limiter liegt seit
- * WP-26/S5b in einer internen PL_Mix-Instanz; das Wet-Gate wird aus dem
- * Notenzustand des Voice-Pools abgeleitet (offen, solange eine Note klingt /
- * gehalten wird). Der Dry-Anteil wird nie gemutet.
+ * WP-26/S5b in einer internen PL_Mix-Instanz; das Wet-Gate wird standardmaessig
+ * aus dem Notenzustand des Voice-Pools abgeleitet (offen, solange eine Note
+ * klingt / gehalten wird). Seit WP-46 Schritt 2 kann ein Gate-Wunsch von
+ * aussen diesen Default uebersteuern (neutral / offen / geschlossen). Der
+ * Dry-Anteil wird nie gemutet.
  *
  * Reines C, ohne JUCE/SAF. Keine Allokation/Locks/Logs im Audio-Pfad.
  */
@@ -77,6 +79,50 @@ void  pl_poly_engine_set_formant_mode(PL_PolyEngine* eng, int mode);
  * begrenzt. */
 void  pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semitones);
 
+/* --- Gate-Wunsch von aussen (WP-46 Schritt 2) ------------------------------
+ * Bisher leitet die Engine das Wet-Gate selbst aus der Zahl klingender Stimmen
+ * ab. Fuer FREE ("immer offen") und REFERENCE ("nur bei tonalem Eingang")
+ * reicht das nicht. Der Wunsch ist pro Block setzbar:
+ *
+ *   PL_POLY_GATE_NEUTRAL       0 = aus den Stimmen ableiten (Default/heutig)
+ *   PL_POLY_GATE_FORCE_OPEN    1 = Gate offen erzwingen
+ *   PL_POLY_GATE_FORCE_CLOSED  2 = Gate geschlossen erzwingen
+ *
+ * Der Wert liegt als atomarer Spiegel im Zustand: gesetzt wird er vom
+ * Control-Thread, gelesen einmal pro process()-Block im Audio-Pfad (kein Lock,
+ * keine Allokation, kein String-Lookup). Das Oeffnen/Schliessen benutzt die
+ * vorhandene 10-ms-Gate-Blende der PL_Mix-Instanz (PL_MIX_GATE_FADE_MS) -
+ * damit entsteht keine zweite Konstante mit anderem Verhalten. Der Dry-Anteil
+ * bleibt ungegated.
+ *
+ * Warum Setter statt Feld im Block-Kontext: einen Block-Kontext (PL_EngineBlock)
+ * gibt es im Projekt nicht, und alle uebrigen Engine-Parameter (dryWet, spread,
+ * refMode, pitchSemitones) laufen als Setter mit atomarem Spiegel. Der
+ * Gate-Wunsch passt damit in dasselbe Muster, laesst die process()-Signatur
+ * unveraendert und ist im Audio-Pfad genauso billig. */
+#define PL_POLY_GATE_NEUTRAL      ( 0 )
+#define PL_POLY_GATE_FORCE_OPEN   ( 1 )
+#define PL_POLY_GATE_FORCE_CLOSED ( 2 )
+
+void  pl_poly_engine_set_gate_override(PL_PolyEngine* eng, int wish);
+int   pl_poly_engine_get_gate_override(const PL_PolyEngine* eng);
+
+/* --- Wirksame Stimmenbegrenzung (WP-46 Schritt 2) -------------------------
+ * maxVoices bleibt der gewuenschte Parameterwert. Zusaetzlich laesst sich eine
+ * harte Obergrenze setzen, damit die Ein-Stimmen-Modi (FREE/REFERENCE/
+ * MIDI_MONO) spaeter mit genau EINER wirksamen Stimme rechnen koennen, ohne den
+ * Pool umzubauen:
+ *   ceiling == 0 : neutral (nur maxVoices wirkt, Default/heutiges Verhalten)
+ *   ceiling >= 1 : min(maxVoices, ceiling) ist wirksam
+ * Eine Reduktion schneidet hart ab (kein Fade). Kein Lock, keine Allokation. */
+void  pl_poly_engine_set_voice_ceiling(PL_PolyEngine* eng, int ceiling);
+
+/* Gewuenschter Parameterwert (maxVoices). */
+int   pl_poly_engine_get_max_voices(const PL_PolyEngine* eng);
+/* WIRKSAME Obergrenze (min(maxVoices, ceiling) bzw. maxVoices bei neutral) -
+ * getrennt vom gewuenschten Parameterwert, z. B. fuer die spaetere Anzeige. */
+int   pl_poly_engine_get_effective_max_voices(const PL_PolyEngine* eng);
+
 /* Gemeldete Latenz in Samples aus der zentralen Quelle pl_latency_samples()
  * (PL_LATENCY_FRAME + konfigurierte FFT, osamp- und kanalunabhaengig). */
 int   pl_poly_engine_get_latency(const PL_PolyEngine* eng);
@@ -111,6 +157,8 @@ float pl_poly_engine_voice_pan(const PL_PolyEngine* eng, int v, int ch);
 /* Aktuell geglaetteter Pitch-Faktor einer Stimme (Diagnose/Glide-Nachweis). */
 float pl_poly_engine_voice_smoothed_factor(const PL_PolyEngine* eng, int v);
 float pl_poly_engine_last_wet_rms(const PL_PolyEngine* eng);
+/* Aktueller Wet-Gate-Gain 0..1 (1 = offen), reine Diagnose (WP-46). */
+float pl_poly_engine_gate_gain(const PL_PolyEngine* eng);
 
 /* Allokationsfreie, atomare Stimmen-Laufzaehler (Diagnose/Tests).
  *   voicesProcessed  : Stimme x Block, die tatsaechlich verarbeitet wurde.

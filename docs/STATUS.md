@@ -4125,3 +4125,32 @@ angepasst.
   (die sieben P2-Prüfungen melden die Verfehlung der Messlatte), ~28 s.
 - **Keine Baseline regeneriert/`PL_UPDATE_BASELINES`, keine Parameter-ID/
   Deskriptor-Änderung, kein Push.**
+
+## WP-46 Schritt 2 — Gate-Hinweis und wirksame Stimmenbegrenzung (2026-11-11)
+
+Branch `wp-46-unified-engine`, per Fast-Forward auf `main` (`39ad754`) gezogen.
+**Zwei Bausteine eingebaut, beide im Default NEUTRAL — hörbar ändert sich
+nichts.**
+
+- **Gate-Hinweis von außen.** Die Engine kann das Wet-Gate jetzt überstimmen:
+  neutral (aus den klingenden Stimmen ableiten, wie bisher), offen erzwingen,
+  geschlossen erzwingen. Umgesetzt als Setter mit atomarem Spiegel, weil es
+  keinen Block-Kontext gibt und alle übrigen Engine-Parameter genau so laufen;
+  gelesen wird der Wunsch einmal pro Block. Das Öffnen/Schließen benutzt die
+  vorhandene 10-ms-Blende des Mischers — keine zweite Konstante.
+- **Wirksame Stimmenbegrenzung.** Zusätzlich zum gewünschten Parameterwert
+  `maxVoices` lässt sich eine harte Obergrenze setzen (neutral / auf 1
+  begrenzt). Die Engine rechnet dann mit `min(maxVoices, Grenze)`; Stimmen
+  jenseits der Grenze werden im Audio-Pfad hart stumm geschaltet. Der
+  gewünschte und der wirksame Wert sind getrennt abfragbar.
+- **Nachweise im Test `poly`** (erweitert, kein neues Target):
+  byte-gleiche Ausgabe ohne Setter vs. explizit neutral (memcmp, 24.000
+  Samples, auch nach „wirksam setzen und vor dem Lauf neutralisieren");
+  Gate offen ohne klingende Note (Gate-Gain 1,0; halbe Blende nach 5 ms
+  exakt 0,5); Gate geschlossen bei gehaltener Note (Wet nach der Blende
+  exakt 0, Dry unverändert 0,5 · Eingang); Obergrenze 1 bei drei Noten
+  (wirksam 1, aktiv 1, nur die letzte Note klingt, gewünscht bleibt 8);
+  harter Schnitt mitten im Betrieb ohne NaN. RT-Guard: 0 Allokationen/Locks.
+- `make test`: **51/51 grün**, `param_race` übersprungen, ~26,8 s.
+- **Kein Dispatch-Umbau in `pl_instance.c`, keine Referenzdatei regeneriert,
+  keine Parameter-ID/Deskriptor-Änderung, kein Push.**

@@ -115,6 +115,12 @@ void    pl_mix_process_block(PL_Mix* m, const float* dryMono,
  * Grenz-Saeuberung). Immer finit, solange die Saeuberung aktiv ist. */
 float   pl_mix_last_dry(const PL_Mix* m);
 
+/* WP-46: aktueller Wet-Gate-Gain 0..1 (1 = offen, 0 = geschlossen). Dient als
+ * reine Diagnose/Abfrage (z. B. Nachweis, dass ein von aussen erzwungenes Gate
+ * auch ohne klingende Note offen bleibt) und benutzt dieselbe 10-ms-Blende wie
+ * der Noten-Zustand (PL_MIX_GATE_FADE_MS). Kein Zustand wird veraendert. */
+float   pl_mix_gate_gain(const PL_Mix* m);
+
 /* Gate-Ziel je Quellmodus:
  *   FREE            -> 1 (immer offen)
  *   REFERENCE       -> voiced

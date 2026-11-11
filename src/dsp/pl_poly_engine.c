@@ -100,6 +100,10 @@ struct PL_PolyEngine {
     int    phaseLock;          /* WP-45-Modus 0=Aus..3=Traege, 4=Gebiet */
     int    formantMode;        /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     PL_ATOMIC_FLOAT pitchOffsetSemis; /* globaler Halbton-Offset (alle Noten) */
+    /* WP-46 Schritt 2: Gate-Wunsch von aussen (0 neutral, 1 offen, 2 zu).
+     * Atomarer Spiegel: Control-Thread setzt, Audio-Pfad liest einmal pro
+     * Block. Default 0 = heutiges Verhalten (aus den Stimmen ableiten). */
+    PL_ATOMIC_INT   gateOverride;
 
     /* Auto-AGC (300 ms) */
     float  agcGain;
@@ -312,6 +316,8 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->phaseLock = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
     eng->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
     PL_ATOMIC_STORE_RLX(&eng->pitchOffsetSemis, 0.0f);
+    /* WP-46 Schritt 2: neutral = Gate weiterhin aus den Stimmen ableiten. */
+    PL_ATOMIC_STORE_RLX(&eng->gateOverride, PL_POLY_GATE_NEUTRAL);
     PL_ATOMIC_STORE_RLX(&eng->ctrProcessed, 0ull);
     PL_ATOMIC_STORE_RLX(&eng->ctrSkipped, 0ull);
     PL_ATOMIC_STORE_RLX(&eng->ctrPrimeBlocks, 0ull);
@@ -549,6 +555,37 @@ void pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semiton
     PL_ATOMIC_STORE_RLX(&eng->pitchOffsetSemis, semitones);
 }
 
+void pl_poly_engine_set_gate_override(PL_PolyEngine* eng, int wish)
+{
+    if (eng == NULL)
+        return;
+    if (wish != PL_POLY_GATE_FORCE_OPEN && wish != PL_POLY_GATE_FORCE_CLOSED)
+        wish = PL_POLY_GATE_NEUTRAL;
+    PL_ATOMIC_STORE_RLX(&eng->gateOverride, wish);
+}
+
+int pl_poly_engine_get_gate_override(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? PL_ATOMIC_LOAD_RLX(&eng->gateOverride)
+                         : PL_POLY_GATE_NEUTRAL;
+}
+
+void pl_poly_engine_set_voice_ceiling(PL_PolyEngine* eng, int ceiling)
+{
+    if (eng != NULL)
+        pl_voice_pool_set_voice_ceiling(eng->pool, ceiling);
+}
+
+int pl_poly_engine_get_max_voices(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? pl_voice_pool_get_max_voices(eng->pool) : 0;
+}
+
+int pl_poly_engine_get_effective_max_voices(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? pl_voice_pool_get_effective_max_voices(eng->pool) : 0;
+}
+
 int pl_poly_engine_get_latency(const PL_PolyEngine* eng)
 {
     return poly_latency(eng);
@@ -602,7 +639,9 @@ void pl_poly_engine_snap_factors(PL_PolyEngine* eng)
     if (eng == NULL || eng->pool == NULL)
         return;
 
-    nV = pl_voice_pool_get_max_voices(eng->pool);
+    /* Wirksame Stimmenzahl (WP-46): min(maxVoices, Obergrenze). Im neutralen
+     * Default identisch zu maxVoices. */
+    nV = pl_voice_pool_get_effective_max_voices(eng->pool);
     if (nV > PL_MAX_VOICES) nV = PL_MAX_VOICES;
 
     /* Alle klingenden Noten folgen sofort dem aktuellen Ziel (inkl.
@@ -629,14 +668,20 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
 {
     int s, ch, v;
     int nV;
+    int gateWish;
 
     if (eng == NULL || eng->pool == NULL || eng->mix == NULL || !eng->prepared)
         return;
 
     if (nCh < 1) nCh = 1;
     if (nCh > PL_MAX_CHANNELS) nCh = PL_MAX_CHANNELS;
-    nV = pl_voice_pool_get_max_voices(eng->pool);
+    /* Wirksame Stimmenzahl (WP-46 Schritt 2): min(maxVoices, Obergrenze).
+     * Im neutralen Default exakt maxVoices -> unveraendertes Verhalten. */
+    nV = pl_voice_pool_get_effective_max_voices(eng->pool);
     if (nV > PL_MAX_VOICES) nV = PL_MAX_VOICES;
+
+    /* Gate-Wunsch einmal pro Block lesen (atomar, kein Lock). */
+    gateWish = PL_ATOMIC_LOAD_RLX(&eng->gateOverride);
 
     /* Zaehler pro Block (allokationsfrei, atomar): genau nV Entscheidungen
      * "verarbeitet" vs. "uebersprungen (reine IDLE-Stimme ohne Note)". Bei
@@ -794,7 +839,18 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
            kommt latenzausgeglichen 1:1 auf beiden Kanaelen durch. */
         {
             float dryMono = (inValid & 1u) ? raw[0] : 0.0f;
-            int gateOpen = (pl_voice_pool_active_count(eng->pool) > 0) ? 1 : 0;
+            int gateOpen;
+
+            /* WP-46 Schritt 2: Gate-Wunsch von aussen. NEUTRAL (Default) leitet
+             * das Gate unveraendert aus dem Notenzustand ab; OPEN/CLOSED
+             * erzwingen es. Die Blende (10 ms) kommt aus pl_mix, es gibt keine
+             * zweite Konstante. Der Dry-Anteil ist davon nie betroffen. */
+            if (gateWish == PL_POLY_GATE_FORCE_OPEN)
+                gateOpen = 1;
+            else if (gateWish == PL_POLY_GATE_FORCE_CLOSED)
+                gateOpen = 0;
+            else
+                gateOpen = (pl_voice_pool_active_count(eng->pool) > 0) ? 1 : 0;
 
             pl_mix_push(eng->mix, dryMono);   /* Dry VOR der Ausgabe */
             pl_mix_tick(eng->mix, gateOpen);
@@ -894,6 +950,13 @@ float pl_poly_engine_voice_smoothed_factor(const PL_PolyEngine* eng, int v)
 float pl_poly_engine_last_wet_rms(const PL_PolyEngine* eng)
 {
     return (eng != NULL) ? sqrtf(eng->lastWetRms + 1e-12f) : 0.0f;
+}
+
+float pl_poly_engine_gate_gain(const PL_PolyEngine* eng)
+{
+    if (eng == NULL || eng->mix == NULL)
+        return 0.0f;
+    return pl_mix_gate_gain(eng->mix);
 }
 
 void pl_poly_engine_get_counters(const PL_PolyEngine* eng,
