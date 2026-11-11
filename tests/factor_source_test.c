@@ -425,12 +425,16 @@ static void test_behavior_equal(void)
     h1 = fs_hash_block(out + 1 * FS_BLOCK, FS_BLOCK);
 
     {
+        /* Stand nach WP-46 Schritt 3: FREE laeuft ueber den Poly-Motor; die
+         * beiden Bloecke sind deshalb neue Ist-Werte. Die Faktor-Quellen-Logik
+         * selbst ist unveraendert (S1..S6). */
         char buf[200];
         snprintf(buf, sizeof(buf),
-                 "mono_seven block=1024 hash=%08x/%08x erwartet=2e53a93f/57e29991",
+                 "mono_seven block=1024 hash=%08x/%08x erwartet=f5abe837/4a75400d "
+                 "(Stand nach WP-46 Schritt 3)",
                  h0, h1);
-        ok = report("S7 Verhaltensgleichheit (vor/nach WP-40)", 
-                    h0 == 0x2e53a93fu && h1 == 0x57e29991u, buf);
+        ok = report("S7 Verhaltensgleichheit (vor/nach WP-40)",
+                    h0 == 0xf5abe837u && h1 == 0x4a75400du, buf);
     }
     (void)ok;
 }

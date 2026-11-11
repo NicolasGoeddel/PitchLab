@@ -4154,3 +4154,33 @@ nichts.**
 - `make test`: **51/51 grün**, `param_race` übersprungen, ~26,8 s.
 - **Kein Dispatch-Umbau in `pl_instance.c`, keine Referenzdatei regeneriert,
   keine Parameter-ID/Deskriptor-Änderung, kein Push.**
+
+## WP-46 Schritt 3 — FREE über den Poly-Motor (2026-11-11)
+
+Branch `wp-46-unified-engine`. **Erste hörbare Änderung: FREE klingt jetzt
+über den Poly-Motor.**
+
+- **Dauerhaft gehaltene Referenznote.** FREE meldet beim Eintritt eine Note an
+  der festen Referenznote im Stimmen-Pool an und hält sie. Sie stammt aus
+  keinem eingehenden MIDI-Ereignis, erscheint nicht als gespielte Note
+  (kein MIDI-Out, kein „Played Note“) und wird nach Panik, All-Notes-Off,
+  Event-Überlauf sowie nach einer FFT-/Oversampling-Rekonfiguration neu
+  gesetzt. Beim Verlassen von FREE wird sie gelöst.
+- **FREE im Poly-Zweig.** Eine wirksame Stimme, Wet-Gate erzwungen offen;
+  REFERENCE/MIDI_MONO bleiben unverändert auf dem Mono-Codec, der als
+  Test-Baustein erhalten bleibt.
+- **Faktor exakt `2^(pitchSemitones/12)`.** Der A4-Anteil der Poly-
+  Notenmathematik (`440/a4`) wird über den eingespeisten Halbton-Aufschlag
+  `12·log2(a4/440)` neutralisiert; Bend bleibt wirkungslos. Messung: relative
+  Abweichung ≤ 2,2e-8 bei `a4` = 432/440/480 Hz und Semitones −12/0/+7.
+- **Latenz unverändert** `128 + aktive FFT` (1152 bei FFT 1024).
+- **Vergleichswerte neu:** `instance_render` nur `mono_unity`/`mono_seven`
+  (je 1695 von 2086 Zeilen; `poly_midi`/`mix_drywet` bit-identisch), Router-
+  FREE-Prüfsumme `bdbd84a5` (REFERENCE/MIDI_MONO/MIDI_POLY unverändert),
+  `unified_mode`-FREE-Ist-Werte und `factor_source`-S7-Hashes.
+- **Neuer Test `free_mode`:** Faktor-Exaktheit über drei `a4`-Werte,
+  Latenz, Panik-Sicherheit und RT-Guard (0 Allokationen/Locks).
+- `make test`: **52/52 grün**, `param_race` übersprungen, ~27,1 s.
+- **Offen für Schritt 4:** Ein Kanalzahl-Umbau im laufenden Poly-Pfad bleibt
+  latent (Kanalwünsche wirken weiterhin auf den Codec); MIDI_MONO und
+  REFERENCE sind noch nicht umgestellt.

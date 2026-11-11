@@ -56,16 +56,20 @@
  *    genau 1,0, der Vocoder arbeitet transparent, und der Pegel ist eine
  *    stabile, von der Phasenlage unabhaengige Groesse.
  *
- * GEMESSENER IST-STAND VOR WP-46 (48 kHz, Block 256, Default-FFT 4096):
+ * GEMESSENER IST-STAND NACH WP-46 SCHRITT 3 (48 kHz, Block 256, Default-FFT
+ * 4096). FREE laeuft jetzt ueber den Poly-Motor und haelt dauerhaft eine
+ * Referenznote; die uebrigen drei Modi sind unveraendert:
  *   Latenz      : 4224 Samples = 128 + 4096 in ALLEN vier Modi.
- *   Stimmen     : FREE/REFERENCE/MIDI_MONO 0 (kein Poly-Pool), MIDI_POLY 1
- *                 nach einer Note-On, 0 bei Stille.
+ *   Stimmen     : FREE 1 (Dauer-Haltenote, auch bei Stille), REFERENCE/
+ *                 MIDI_MONO 0 (kein Poly-Pool), MIDI_POLY 1 nach einer
+ *                 Note-On, 0 bei Stille.
  *   Wet-Gate    : Signal hoerbar, Stille und nach Note-Off ~0.
- *   Faktor 1,0  : FREE/REFERENCE/MONO 0.3536 (= Eingangspegel), MIDI_POLY
- *                 0.2500 = 0.3536 * 1/sqrt(2) -> -3.01 dB (Equal-Power-Pan).
- *                 Kein Teiler durch maxVoices.
+ *   Faktor 1,0  : REFERENCE/MIDI_MONO 0.3536 (= Eingangspegel). FREE und
+ *                 MIDI_POLY 0.2500 = 0.3536 * 1/sqrt(2) -> -3.01 dB
+ *                 (Equal-Power-Pan des Poly-Pfads). Kein Teiler durch
+ *                 maxVoices.
  *   Faktor ~1,19: MIDI_POLY ~0.19, MIDI_MONO ~0.01 (phasenlageabhaengig,
- *                 siehe oben - kein Loudness-Mass).
+ *                 siehe oben - kein Loudness-Mass); FREE ebenfalls ~0.19.
  *   Dry 0 %     : RMS 0.3536 in allen Modi (Dry nie stumm).
  */
 #include <stdio.h>
@@ -430,17 +434,21 @@ int main(void)
              res[1].latency, res[2].latency, res[3].latency);
     latOk &= (report("L2", "ALLE", latOk == 1, detail) == 0);
 
-    /* V: Stimmenzahl. Ist-Stand vor WP-46:
-     *   FREE/REFERENCE/MIDI_MONO -> kein Poly-Pool, uiActiveVoices bleibt 0.
+    /* V: Stimmenzahl. Stand nach WP-46 Schritt 3:
+     *   FREE -> eine Dauer-Haltenote, deshalb 1 bei Signal UND bei Stille.
+     *   REFERENCE/MIDI_MONO -> kein Poly-Pool, uiActiveVoices bleibt 0.
      *   MIDI_POLY -> nach genau einer Note-On 1, bei Stille 0. */
     for (i = 0; i < 4; ++i) {
         const int isPoly = (res[i].src == PL_SRC_MIDI_POLY);
-        const int expSig = isPoly ? 1 : 0;
+        const int isFree = (res[i].src == PL_SRC_FREE);
+        const int expSig = (isPoly || isFree) ? 1 : 0;
+        const int expSil = isFree ? 1 : 0;
         snprintf(detail, sizeof(detail),
-                 "nach Note-On %d (erwartet %d), Stille %d (erwartet 0)",
-                 res[i].voicesSig, expSig, res[i].voicesSil);
+                 "nach Note-On %d (erwartet %d), Stille %d (erwartet %d)",
+                 res[i].voicesSig, expSig, res[i].voicesSil, expSil);
         report("V", res[i].name,
-               res[i].voicesSig == expSig && res[i].voicesSil == 0, detail);
+               res[i].voicesSig == expSig && res[i].voicesSil == expSil,
+               detail);
     }
 
     /* G: Wet-Gate. Hoerbarer Wet-Anteil bei Signal, stumm bei Stille und nach

@@ -490,6 +490,76 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
     return stealV;
 }
 
+/* Dauerhaft gehaltene Note (WP-46 Schritt 3): siehe Header. Der Audio-Thread
+ * ruft diese Funktion einmal pro FREE-Block auf; sie ist damit idempotent:
+ * klingt die Note bereits, wird nur der Ziel-Faktor nachgezogen. */
+int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor)
+{
+    int v, nV;
+
+    if (pool == NULL || note < 0 || note > 127)
+        return -1;
+    nV = pool_effective_max(pool);
+    if (nV < 1)
+        nV = 1;
+
+    /* (a) Note klingt bereits -> nur Ziel-Faktor nachziehen (Glide). */
+    for (v = 0; v < nV; v++) {
+        PL_Voice* vo = &pool->voices[v];
+        if (vo->note == note
+            && (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)) {
+            vo->factor = factor;
+            return v;
+        }
+    }
+
+    /* (b) Erste freie Stimme; im Ein-Stimmen-Modus ist das Stimme 0. Gibt es
+     * keine freie Stimme, wird Stimme 0 uebernommen (FREE betreibt genau
+     * eine Stimme). */
+    v = -1;
+    {
+        int k;
+        for (k = 0; k < nV; k++) {
+            if (pool->voices[k].state == PL_VOICE_IDLE) {
+                v = k;
+                break;
+            }
+        }
+    }
+    if (v < 0)
+        v = 0;
+
+    {
+        PL_Voice* vo = &pool->voices[v];
+        /* Ausklingende (RELEASING/STEALING) Stimme wird OHNE neue Blende
+         * uebernommen: der aktuelle Gain bleibt, damit nach Panik/All-Notes-Off
+         * keine Luecke entsteht. */
+        const int reuse = (vo->state == PL_VOICE_RELEASING
+                           || vo->state == PL_VOICE_STEALING);
+
+        vo->note          = note;
+        vo->pendingNote   = -1;
+        vo->factor        = factor;
+        vo->pendingFactor = factor;
+        if (!reuse) {
+            vo->gain = 0.0f;
+            memset(vo->apX1, 0, sizeof(vo->apX1));
+            memset(vo->apY1, 0, sizeof(vo->apY1));
+            vo->startOrder = ++pool->orderCounter;
+        } else if (vo->gain > 1.0f) {
+            vo->gain = 1.0f;
+        }
+        vo->gainInc       = vo->attackInc;
+        vo->state         = PL_VOICE_ACTIVE;
+        vo->primeRemaining = 0;
+        /* Faktor-Snap: die gehaltene Note steht sofort auf ihrem Ziel. Nur die
+         * Amplitude blendet (bei einer freien Stimme) ein. */
+        if (vo->engine != NULL)
+            sparta_pitchShift_resetFactor(vo->engine, factor);
+        return v;
+    }
+}
+
 void pl_voice_pool_note_off(PL_VoicePool* pool, int note)
 {
     int v;

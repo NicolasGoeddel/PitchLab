@@ -65,6 +65,10 @@ struct PL_PolySwap {
     _Atomic int    phaseLock;   /* WP-45-Modus 0=Aus..3=Traege, 4=Gebiet */
     _Atomic int    formantMode; /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     _Atomic float  pitchOffsetSemis;
+    /* WP-46 Schritt 2/3: Gate-Wunsch und wirksame Stimmen-Obergrenze als
+     * Spiegel, damit jede neu gebaute Engine sie erbt. */
+    _Atomic int    gateOverride;
+    _Atomic int    voiceCeiling;
     _Atomic float  detF0;   /* vom Audio-Thread geschrieben, beim Build gelesen */
     _Atomic int    detVoiced;
 
@@ -170,6 +174,9 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     /* WP-60: Formant-Betriebsart ebenfalls vererben. */
     pl_poly_engine_set_formant_mode(e, PL_POLY_LOAD_RLX(&s->formantMode));
     pl_poly_engine_set_pitch_offset_semitones(e, PL_POLY_LOAD_RLX(&s->pitchOffsetSemis));
+    /* WP-46 Schritt 2/3: Gate-Wunsch und Stimmen-Obergrenze vererben. */
+    pl_poly_engine_set_gate_override(e, PL_POLY_LOAD_RLX(&s->gateOverride));
+    pl_poly_engine_set_voice_ceiling(e, PL_POLY_LOAD_RLX(&s->voiceCeiling));
     pl_poly_engine_set_detected_f0(e, PL_POLY_LOAD_RLX(&s->detF0),
                                    PL_POLY_LOAD_RLX(&s->detVoiced));
 }
@@ -356,6 +363,8 @@ PL_PolySwap* pl_poly_swap_create(void)
     PL_POLY_STORE_RLX(&s->phaseLock, SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT);
     PL_POLY_STORE_RLX(&s->formantMode, SPARTA_PITCH_SHIFT_FORMANT_DEFAULT);
     PL_POLY_STORE_RLX(&s->pitchOffsetSemis, 0.0f);
+    PL_POLY_STORE_RLX(&s->gateOverride, PL_POLY_GATE_NEUTRAL);
+    PL_POLY_STORE_RLX(&s->voiceCeiling, 0);
     PL_POLY_STORE_RLX(&s->detF0, 0.0f);
     PL_POLY_STORE_RLX(&s->detVoiced, 0);
 
@@ -669,6 +678,26 @@ void pl_poly_swap_set_pitch_offset_semitones(PL_PolySwap* s, float semitones)
           pl_poly_engine_set_pitch_offset_semitones(a, semitones); }
 }
 
+void pl_poly_swap_set_gate_override(PL_PolySwap* s, int wish)
+{
+    if (s == NULL) return;
+    if (wish != PL_POLY_GATE_FORCE_OPEN && wish != PL_POLY_GATE_FORCE_CLOSED)
+        wish = PL_POLY_GATE_NEUTRAL;
+    PL_POLY_STORE_RLX(&s->gateOverride, wish);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_set_gate_override(a, wish); }
+}
+
+void pl_poly_swap_set_voice_ceiling(PL_PolySwap* s, int ceiling)
+{
+    if (s == NULL) return;
+    if (ceiling < 0) ceiling = 0;
+    if (ceiling > PL_MAX_VOICES) ceiling = PL_MAX_VOICES;
+    PL_POLY_STORE_RLX(&s->voiceCeiling, ceiling);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_set_voice_ceiling(a, ceiling); }
+}
+
 /* ------------------------------------------------------------------------- */
 /*                              Note-Events                                  */
 /* ------------------------------------------------------------------------- */
@@ -709,6 +738,35 @@ void pl_poly_swap_all_notes_off(PL_PolySwap* s)
       if (a != NULL) pl_poly_engine_all_notes_off(a); }
     for (v = 0; v < PL_MAX_VOICES; v++)
         atomic_store_explicit(&s->voiceNote[v], -1, memory_order_relaxed);
+}
+
+void pl_poly_swap_hold_note(PL_PolySwap* s, int note)
+{
+    PL_PolyEngine* a;
+    int v;
+    if (s == NULL)
+        return;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a == NULL)
+        return;
+    v = pl_poly_engine_hold_note(a, note);
+    if (v >= 0 && v < PL_MAX_VOICES)
+        atomic_store_explicit(&s->voiceNote[v], note, memory_order_relaxed);
+}
+
+void pl_poly_swap_release_hold(PL_PolySwap* s, int note)
+{
+    PL_PolyEngine* a;
+    int v;
+    if (s == NULL)
+        return;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL)
+        pl_poly_engine_release_hold(a, note);
+    for (v = 0; v < PL_MAX_VOICES; v++) {
+        if (atomic_load_explicit(&s->voiceNote[v], memory_order_relaxed) == note)
+            atomic_store_explicit(&s->voiceNote[v], -1, memory_order_relaxed);
+    }
 }
 
 void pl_poly_swap_snap_factors(PL_PolySwap* s)
@@ -1074,6 +1132,15 @@ int pl_poly_swap_voice_state(const PL_PolySwap* s, int v)
         return PL_VOICE_IDLE;
     a = PL_POLY_ACTIVE_LOAD(s);
     return (a != NULL) ? pl_poly_engine_voice_state(a, v) : PL_VOICE_IDLE;
+}
+
+float pl_poly_swap_voice_smoothed_factor(const PL_PolySwap* s, int v)
+{
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return 1.0f;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    return (a != NULL) ? pl_poly_engine_voice_smoothed_factor(a, v) : 1.0f;
 }
 
 float pl_poly_swap_last_wet_rms(const PL_PolySwap* s)

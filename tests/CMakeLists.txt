@@ -855,6 +855,17 @@ pl_add_rt_guard(pl_unified_mode_test)
 add_test(NAME unified_mode COMMAND pl_unified_mode_test)
 
 # ---------------------------------------------------------------------------
+# WP-46 Schritt 3: FREE ueber den Poly-Motor. Feste Referenznote, exakter
+# Faktor 2^(semis/12) unabhaengig von a4, unveraenderte Latenz, Panik-
+# Sicherheit und RT-Freiheit. ctest `free_mode` (Label core).
+# ---------------------------------------------------------------------------
+add_executable(pl_free_mode_test free_mode_test.c)
+target_link_libraries(pl_free_mode_test PRIVATE pl_instance m)
+target_compile_options(pl_free_mode_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_free_mode_test)
+add_test(NAME free_mode COMMAND pl_free_mode_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-

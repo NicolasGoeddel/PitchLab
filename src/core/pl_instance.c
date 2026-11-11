@@ -120,6 +120,13 @@ struct PL_Instance {
     int  polySustainDown;
     int  monoCodecActiveFft;
 
+    /* WP-46 Schritt 3: dauerhaft gehaltene FREE-Referenznote. Nur der
+     * Audio-Thread liest/schreibt diese Felder. Sie ist bewusst NICHT in
+     * polyKeyDown/polySustained eingetragen: sie erscheint nicht als vom
+     * Nutzer gespielte Note (keine MIDI-Out-/Played-Note-Wirkung). */
+    int  freeHeld;
+    int  freeHeldNote;
+
     float* monoScratch;
     int    monoScratchCap;
     float* refScratch;
@@ -234,14 +241,24 @@ static float block_semitones(const PL_Instance* s)
     return bget(s, PL_PARAM_PITCH_SEMITONES);
 }
 
+/* WP-46 Schritt 3: Modi, die ueber den Poly-Motor laufen. FREE haelt eine
+ * feste Referenznote und braucht deshalb denselben Stimmen-/FFT-Pfad wie
+ * MIDI_POLY. REFERENCE und MIDI_MONO bleiben (noch) auf dem Mono-Codec. */
+static int mode_uses_poly_engine(int src)
+{
+    return (src == PL_SRC_MIDI_POLY || src == PL_SRC_FREE) ? 1 : 0;
+}
+
 /* Aktiver Quellmodus: wird ausschliesslich im Service gesetzt, sobald die
  * Kategorie MODE tatsaechlich angewendet wurde (WP-33). Frueher kam dieser
  * Wert direkt aus dem Setter (Wunsch) - die Latenz folgte damit bereits vor
- * der Aktivierung. */
+ * der Aktivierung. Liefert 1, wenn der AKTIVE Modus den Poly-Motor nutzt
+ * (MIDI_POLY oder FREE). */
 static int active_is_poly(const PL_Instance* s)
 {
-    return atomic_load_explicit(&s->req[PL_RQ_MODE].activeA,
-                                memory_order_relaxed) == PL_SRC_MIDI_POLY;
+    return mode_uses_poly_engine(
+        atomic_load_explicit(&s->req[PL_RQ_MODE].activeA,
+                             memory_order_relaxed));
 }
 
 /* 1, solange der Wunsch einer Kategorie noch nicht uebernommen ist. */
@@ -594,7 +611,11 @@ static int apply_requests(PL_Instance* s)
     }
 
     /* 4. MODE: Poly-Aktivierung. Der AKTIVE Modus wird genau hier gesetzt und
-     *    ist die Grundlage der Latenz-Hoheit (active_is_poly). */
+     *    ist die Grundlage der Latenz-Hoheit (active_is_poly).
+     *    WP-46 Schritt 3: FREE nutzt den Poly-Motor mit EINER wirksamen
+     *    Stimme und erzwungen offenem Wet-Gate (Bausteine aus Schritt 2).
+     *    Alle uebrigen Modi bleiben auf ihrem bisherigen Verhalten
+     *    (MIDI_POLY: neutral, Mono-Modi: Poly-Pfad aus). */
     {
         PL_RequestSlot* r = &s->req[PL_RQ_MODE];
         const unsigned seq =
@@ -603,9 +624,20 @@ static int apply_requests(PL_Instance* s)
             const int src =
                 pl_clamp(atomic_load_explicit(&r->a, memory_order_relaxed),
                          PL_SRC_FREE, PL_SRC_MIDI_POLY);
-            if (s->polySwap != NULL)
+            if (s->polySwap != NULL) {
                 pl_poly_swap_set_enabled(s->polySwap,
-                                         src == PL_SRC_MIDI_POLY);
+                                         mode_uses_poly_engine(src));
+                if (src == PL_SRC_FREE) {
+                    /* Gate offen; genau eine wirksame Stimme (Haltenote). */
+                    pl_poly_swap_set_gate_override(s->polySwap,
+                                                   PL_POLY_GATE_FORCE_OPEN);
+                    pl_poly_swap_set_voice_ceiling(s->polySwap, 1);
+                } else {
+                    pl_poly_swap_set_gate_override(s->polySwap,
+                                                   PL_POLY_GATE_NEUTRAL);
+                    pl_poly_swap_set_voice_ceiling(s->polySwap, 0);
+                }
+            }
             atomic_store_explicit(&r->activeA, src, memory_order_relaxed);
             atomic_store_explicit(&r->appliedSeq, seq, memory_order_relaxed);
             atomic_fetch_add_explicit(&r->applies, 1u, memory_order_relaxed);
@@ -903,6 +935,9 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     }
     s->polySounding = 0;
     s->polySustainDown = 0;
+    /* WP-46 Schritt 3: Haltenote wird beim ersten FREE-Block neu gesetzt. */
+    s->freeHeld = 0;
+    s->freeHeldNote = -1;
 
     {
         if (s->resolver != NULL)
@@ -1292,6 +1327,47 @@ static void run_mono_seg(PL_Instance* s, const float* in0, float* const* out,
     }
 }
 
+/* WP-46 Schritt 3: FREE-Audioblock ueber den Poly-Motor.
+ *
+ * Es gibt keine Event-Segmentierung: FREE ist nicht MIDI-getrieben, die
+ * gehaltene Referenznote klingt ueber den ganzen Block. Der Kanalpfad
+ * entspricht dem des Poly-Zweigs (Dry/Wet, Gate und Limiter liegen in der
+ * PL_Mix-Instanz der Poly-Engine); die intern monophone Engine dupliziert
+ * in[0] bei Bedarf selbst auf beide Kanaele. Keine Allokation, kein Lock. */
+static void run_free_block(PL_Instance* s, const float* const* in,
+                           float* const* out, int nOut, int nSamples)
+{
+    const int effCh = pl_min(nOut, s->polyChannels);
+    const float* segIn[2] = { NULL, NULL };
+    float* segOut[2] = { NULL, NULL };
+    int ch, i;
+
+    if (s == NULL || s->polySwap == NULL || in == NULL || out == NULL
+        || in[0] == NULL || nSamples <= 0)
+        return;
+
+    /* In-Place-Schutz: Rohwerte vor dem ersten Output-Write sichern (der
+     * Host darf in[0] == out[0] uebergeben). */
+    if (s->monoScratch != NULL && s->monoScratchCap >= nSamples) {
+        for (i = 0; i < nSamples; ++i)
+            s->monoScratch[i] = in[0][i];
+        segIn[0] = s->monoScratch;
+    } else {
+        segIn[0] = in[0];
+    }
+    for (ch = 0; ch < effCh; ++ch) {
+        segIn[ch]  = (ch == 0) ? segIn[0] : NULL;
+        segOut[ch] = out[ch];
+    }
+
+    engine_process(s, s->swapEngine, (const float* const*)segIn, segOut,
+                   effCh, effCh, nSamples);
+
+    for (ch = effCh; ch < nOut; ++ch)
+        if (out[ch] != NULL)
+            memset(out[ch], 0, (size_t)nSamples * sizeof(float));
+}
+
 static void add_out_event(PL_MidiOutEvent* arr, int max, int* count,
                           int nSamples, int offset, const PL_MidiEvent* e)
 {
@@ -1312,6 +1388,7 @@ int pl_instance_process(PL_Instance* s,
                         int* nOutEvents)
 {
     int doPanic;
+    int freeMode;
     int polyMode;
     int midiMono;
     int refMode;
@@ -1586,14 +1663,38 @@ int pl_instance_process(PL_Instance* s,
      * Latenz/Service/Diagnose (Message-Thread) relevant. */
     /* WP-43: Die Entscheidung "laeuft eine Engine und auf welchem Pfad" kommt
      * aus dem Plan (engine_used). Die physische Auswahl Codec vs. Swap bleibt
-     * bis WP-50/52 strukturell an den Modus gebunden. */
+     * bis WP-50/52 strukturell an den Modus gebunden.
+     * WP-46 Schritt 3: FREE laeuft ebenfalls ueber den Poly-Motor (feste
+     * Referenznote, eine wirksame Stimme). REFERENCE/MIDI_MONO bleiben auf
+     * dem Mono-Codec. */
+    freeMode = s->blockPlan.engine_used && (srcBlock == PL_SRC_FREE)
+               && s->polySwap != NULL && s->polyPrepared;
     polyMode = s->blockPlan.engine_used && (srcBlock == PL_SRC_MIDI_POLY)
                && s->polySwap != NULL && s->polyPrepared;
 
-    midiMono = (!polyMode && s->blockPlan.engine_used && s->resolver != NULL
-                && srcBlock == PL_SRC_MIDI_MONO);
-    refMode = (!polyMode && s->blockPlan.engine_used && s->resolver != NULL
-               && srcBlock == PL_SRC_REFERENCE);
+    /* FREE verlassen: Haltenote loesen und die Referenz-Semantik des
+     * Poly-Pfads wieder auf den (unveraenderten) Parameter stellen. Ohne
+     * diesen Schritt bliebe die FREE-Haltenote in MIDI_POLY haengen bzw. der
+     * FIXED-A4-Modus stehen. */
+    if (!freeMode && s->freeHeld) {
+        if (s->polySwap != NULL) {
+            pl_poly_swap_release_hold(s->polySwap, s->freeHeldNote);
+            /* Referenz-Semantik und Halbton-Offset auf den Parameterzustand
+             * zurueckstellen, damit ein spaeterer Build nicht die
+             * FREE-Kompensation (12*log2(a4/440)) erbt. */
+            pl_poly_swap_set_reference(s->polySwap,
+                (int)(bget(s, PL_PARAM_PITCH_REFERENCE) + 0.5f));
+            pl_poly_swap_set_pitch_offset_semitones(s->polySwap,
+                                                    block_semitones(s));
+        }
+        s->freeHeld = 0;
+        s->freeHeldNote = -1;
+    }
+
+    midiMono = (!polyMode && !freeMode && s->blockPlan.engine_used
+                && s->resolver != NULL && srcBlock == PL_SRC_MIDI_MONO);
+    refMode = (!polyMode && !freeMode && s->blockPlan.engine_used
+               && s->resolver != NULL && srcBlock == PL_SRC_REFERENCE);
 
     if (!polyMode && midiMono) {
         const int lastOff = pl_max(0, nSamples - 1);
@@ -1611,7 +1712,60 @@ int pl_instance_process(PL_Instance* s,
                 block_semitones(s)));
     }
 
-    if (polyMode) {
+    if (freeMode) {
+        /* WP-46 Schritt 3: FREE ueber den Poly-Motor.
+         *
+         * Faktor-Exaktheit: Die Poly-Notenmathematik bildet im Modus
+         * PL_POLY_REF_FIXED_A4
+         *     f = (440/a4) * 2^((note - fixedRefNote)/12) * 2^(offset/12).
+         * Mit note == fixedRefNote bleibt der A4-Anteil 440/a4. Er wird ueber
+         * den eingespeisten Halbton-Aufschlag neutralisiert:
+         *     offset = pitchSemitones + 12*log2(a4/440)
+         * => f = 2^(pitchSemitones/12), unabhaengig von a4 und von der
+         *    Tonhoehenerkennung. Der Bend geht bewusst NICHT ein (in FREE
+         *    wirkungslos, wie bisher). */
+        const int   refNote = (int)(bget(s, PL_PARAM_FIXED_REFERENCE_NOTE)
+                                    + 0.5f);
+        const float a4       = bget(s, PL_PARAM_A4);
+        const float semis    = block_semitones(s);
+        const double a4Comp  = (a4 > 0.0f)
+            ? 12.0 * log2((double)a4 / 440.0) : 0.0;
+        int k;
+        int freeReset = doPanic;
+
+        /* Dry/Wet blocklokal (wie im Poly-Zweig; die Mischung liegt in der
+         * PL_Mix-Instanz der Poly-Engine). */
+        pl_poly_swap_set_dry_wet(s->polySwap,
+                                 bget(s, PL_PARAM_DRY_WET) * 0.01f);
+
+        /* Feste Referenznote + A4-neutralisierter Halbton-Aufschlag. Die
+         * Setter spiegeln fuer kuenftige Builds; a4/Referenznote werden von
+         * pl_poly_swap_process zusaetzlich blocklokal auf die aktive Engine
+         * angewendet. */
+        pl_poly_swap_set_reference(s->polySwap, PL_POLY_REF_FIXED_A4);
+        pl_poly_swap_set_a4(s->polySwap, a4);
+        pl_poly_swap_set_fixed_reference_note(s->polySwap, refNote);
+        pl_poly_swap_set_pitch_offset_semitones(s->polySwap,
+                                                semis + (float)a4Comp);
+
+        /* Panik/All-Notes-Off: FREE ist nicht MIDI-getrieben, aber die
+         * Haltenote muss danach sofort wieder klingen. */
+        for (k = 0; k < nSel; ++k) {
+            if (sel[k].type == PL_MIDIIN_ALL_NOTES_OFF)
+                freeReset = 1;
+        }
+        if (freeReset) {
+            pl_poly_swap_all_notes_off(s->polySwap);
+            pl_bend_reset(&s->bend);
+        }
+        /* Dauerhaft gehaltene Note: idempotent; setzt sie nach einem Reset
+         * (oder beim Eintritt in FREE) neu. Kein Alloc, kein Lock. */
+        pl_poly_swap_hold_note(s->polySwap, refNote);
+        s->freeHeld     = 1;
+        s->freeHeldNote = refNote;
+
+        run_free_block(s, in, out, nOut, nSamples);
+    } else if (polyMode) {
         struct PolyEv { int off; int type; int note; int vel; };
         struct PolyEv pev[PL_INSTANCE_MAX_IN_EVENTS];
         int npev = 0;
@@ -1866,6 +2020,10 @@ int pl_instance_process(PL_Instance* s,
         }
         s->polySounding = 0;
         s->polySustainDown = 0;
+        /* FREE darf nach einem Event-Ueberlauf nicht verstummen: die
+         * Haltenote wird sofort wieder gesetzt (kein Block Aussetzer). */
+        if (freeMode && s->freeHeld)
+            pl_poly_swap_hold_note(s->polySwap, s->freeHeldNote);
     }
 
     if (s->midiDelay != NULL) {
@@ -1886,9 +2044,15 @@ int pl_instance_process(PL_Instance* s,
         atomic_store_explicit(&s->uiPlayedNote,
             midiMono ? pl_factor_resolver_getActiveNote(s->resolver) : -1,
             memory_order_relaxed);
-    if (polyMode) {
+    if (polyMode || freeMode) {
         int v;
-        atomic_store_explicit(&s->uiEffectiveFactor, 1.0f, memory_order_relaxed);
+        /* MIDI_POLY meldet wie bisher 1.0 (der Faktor steckt in den Stimmen).
+         * FREE meldet den tatsaechlich geglaetteten Faktor der Haltenote -
+         * das ist der Wert, den der Hörer als Verschiebung hoert. */
+        atomic_store_explicit(&s->uiEffectiveFactor,
+            freeMode ? pl_poly_swap_voice_smoothed_factor(s->polySwap, 0)
+                     : 1.0f,
+            memory_order_relaxed);
         atomic_store_explicit(&s->uiActiveVoices,
             pl_poly_swap_active_voices(s->polySwap), memory_order_relaxed);
         for (v = 0; v < PL_MAX_VOICES; ++v) {

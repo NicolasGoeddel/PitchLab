@@ -550,8 +550,14 @@ void pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semiton
         return;
     if (!isfinite(semitones))
         semitones = 0.0f;
-    if (semitones < -24.0f) semitones = -24.0f;
-    if (semitones >  24.0f) semitones =  24.0f;
+    /* Der Parameter pitchSemitones reicht bis +/-24. FREE (WP-46 Schritt 3)
+     * addiert hier zusaetzlich den A4-Ausgleich 12*log2(a4/440) (max. rund
+     * +/-1,5 Halbtoene), damit die Poly-Notenmathematik den A4-Faktor
+     * neutralisiert. Deshalb +/-36 als innere Grenze; der Faktor selbst wird
+     * weiterhin auf 0.25..4.0 begrenzt. Fuer die uebrigen Modi aendert sich
+     * damit nichts (deren Werte liegen ohnehin in +/-24). */
+    if (semitones < -36.0f) semitones = -36.0f;
+    if (semitones >  36.0f) semitones =  36.0f;
     PL_ATOMIC_STORE_RLX(&eng->pitchOffsetSemis, semitones);
 }
 
@@ -630,6 +636,19 @@ void pl_poly_engine_all_notes_off(PL_PolyEngine* eng)
 {
     if (eng != NULL)
         pl_voice_pool_all_off(eng->pool);
+}
+
+int pl_poly_engine_hold_note(PL_PolyEngine* eng, int note)
+{
+    if (eng == NULL || eng->pool == NULL || note < 0 || note > 127)
+        return -1;
+    return pl_voice_pool_hold_note(eng->pool, note, note_factor(eng, note));
+}
+
+void pl_poly_engine_release_hold(PL_PolyEngine* eng, int note)
+{
+    if (eng != NULL)
+        pl_voice_pool_note_off(eng->pool, note);
 }
 
 void pl_poly_engine_snap_factors(PL_PolyEngine* eng)

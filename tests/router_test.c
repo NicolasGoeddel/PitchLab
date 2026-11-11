@@ -344,8 +344,11 @@ static uint32_t r_render(int src)
 
 static void test_r3(void)
 {
+    /* Stand nach WP-46 Schritt 3: nur die FREE-Zeile ist neu (FREE laeuft
+     * ueber den Poly-Motor mit fester Referenznote). REFERENCE, MIDI_MONO und
+     * MIDI_POLY bleiben bit-identisch zum Stand davor. */
     static const struct { const char* name; int src; uint32_t before; } cases[] = {
-        { "FREE",      PL_SRC_FREE,      0x74deebd5u },
+        { "FREE",      PL_SRC_FREE,      0xbdbd84a5u },
         { "REFERENCE", PL_SRC_REFERENCE, 0xbe326b5fu },
         { "MIDI_MONO", PL_SRC_MIDI_MONO, 0x551b8165u },
         { "MIDI_POLY", PL_SRC_MIDI_POLY, 0x6e726befu }

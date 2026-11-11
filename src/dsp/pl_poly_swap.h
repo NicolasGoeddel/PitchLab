@@ -82,11 +82,23 @@ void pl_poly_swap_set_phase_lock_mode(PL_PolySwap* s, int mode);
  * allokationsfrei. */
 void pl_poly_swap_set_formant_mode(PL_PolySwap* s, int mode);
 
+/* Gate-Wunsch und wirksame Stimmen-Obergrenze (WP-46 Schritt 2) auf die
+ * aktive Engine und den Spiegel fuer kuenftige Builds. Nur Control-Thread
+ * (service()/prepare); atomar. */
+void pl_poly_swap_set_gate_override(PL_PolySwap* s, int wish);
+void pl_poly_swap_set_voice_ceiling(PL_PolySwap* s, int ceiling);
+
 /* Note-Events (Audio-Thread, sample-genau). Pflegen zusaetzlich den
  * Noten-Spiegel fuer den Erhalt ueber einen Swap hinweg. */
 void pl_poly_swap_note_on(PL_PolySwap* s, int note, int velocity);
 void pl_poly_swap_note_off(PL_PolySwap* s, int note);
 void pl_poly_swap_all_notes_off(PL_PolySwap* s);
+
+/* Dauerhaft gehaltene Note ohne eingehendes MIDI-Ereignis (WP-46 Schritt 3,
+ * FREE-Pfad). Audio-Thread, allokations-/lockfrei, idempotent. Pflegt den
+ * Noten-Spiegel, damit die Note einen Reconfigure-Swap ueberlebt. */
+void pl_poly_swap_hold_note(PL_PolySwap* s, int note);
+void pl_poly_swap_release_hold(PL_PolySwap* s, int note);
 
 /* Setzt die Faktoren aller klingenden Stimmen sofort auf das aktuelle Ziel
  * (Snap). Wird fuer den schnellen Pitch-Bend genutzt (siehe
@@ -141,6 +153,7 @@ void pl_poly_swap_collect_garbage(PL_PolySwap* s);
 int   pl_poly_swap_active_voices(const PL_PolySwap* s);
 int   pl_poly_swap_voice_note(const PL_PolySwap* s, int v);
 int   pl_poly_swap_voice_state(const PL_PolySwap* s, int v);
+float pl_poly_swap_voice_smoothed_factor(const PL_PolySwap* s, int v);
 float pl_poly_swap_last_wet_rms(const PL_PolySwap* s);
 
 /* Stimmen-Laufzaehler der AKTIVEN Engine (allokationsfrei, atomar). */

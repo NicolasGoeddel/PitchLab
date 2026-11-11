@@ -362,16 +362,41 @@ static int test_t2(void)
     }
     pitch_shifter_destroy(&hRef);
 
-    /* Instanzlauf mit dryWet=100, FREE (Gate offen). */
-    block_mono(&b, 1.0, 100.0, 80.0, PL_SRC_FREE);
+    /* Instanzlauf mit dryWet=100 ueber den CODEC-Pfad.
+     * Stand nach WP-46 Schritt 3: FREE laeuft ueber den Poly-Motor und ist
+     * damit kein Codec-Vergleich mehr. Der Codec-Pfad bleibt ueber MIDI_MONO
+     * erreichbar; Fixed-A4 bei Note 69/440 Hz ergibt Faktor 1.0 (identisch zum
+     * Referenzlauf). Eine Note-On oeffnet das Gate. */
+    block_mono(&b, 1.0, 100.0, 80.0, PL_SRC_MIDI_MONO);
+    b.value[PL_PARAM_PITCH_REFERENCE]     = 2.0f;   /* Fixed A4 */
+    b.value[PL_PARAM_FIXED_REFERENCE_NOTE] = 69.0f;
+    b.value[PL_PARAM_A4]                  = 440.0f;
     s = make_instance(&b);
     if (s == NULL)
         return 1;
     for (pos = 0; pos < PL_T_N; pos += PL_T_BLOCK) {
         int len = PL_T_BLOCK;
+        PL_MidiInEvent ev;
+        PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+        const float* in[2];
+        float* out[2];
+        int nev = 0, no = 0;
         if (len > PL_T_N - pos)
             len = PL_T_N - pos;
-        chain_block(s, &b, out0 + pos, out1 + pos, len);
+        if (pos == 0) {
+            memset(&ev, 0, sizeof(ev));
+            ev.type = PL_MIDIIN_NOTE_ON;
+            ev.channel = 1;
+            ev.note = 69;
+            ev.velocity = 100;
+            nev = 1;
+        }
+        in[0] = out0 + pos; in[1] = out0 + pos;
+        out[0] = out0 + pos; out[1] = out1 + pos;
+        pl_instance_begin_block(s, &b);
+        pl_instance_process(s, (const float* const*)in, out, 2, 2, len,
+                            nev > 0 ? &ev : NULL, nev,
+                            oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
     }
     pl_instance_destroy(&s);
 

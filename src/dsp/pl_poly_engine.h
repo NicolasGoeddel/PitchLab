@@ -134,6 +134,14 @@ int   pl_poly_engine_note_on(PL_PolyEngine* eng, int note, int velocity);
 void  pl_poly_engine_note_off(PL_PolyEngine* eng, int note);
 void  pl_poly_engine_all_notes_off(PL_PolyEngine* eng);
 
+/* Dauerhaft gehaltene Note ohne eingehendes MIDI-Ereignis (WP-46 Schritt 3,
+ * FREE-Pfad). Idempotent: klingt die Note bereits, wird nur der Ziel-Faktor
+ * nachgezogen. Wird sie durch Panik/All-Notes-Off/Event-Ueberlauf entfernt,
+ * setzt der naechste Aufruf sie wieder. Allokations- und lockfrei. */
+int   pl_poly_engine_hold_note(PL_PolyEngine* eng, int note);
+/* Loest die gehaltene Note (Wechsel aus FREE). */
+void  pl_poly_engine_release_hold(PL_PolyEngine* eng, int note);
+
 /* Setzt die Faktoren ALLER klingenden Noten sofort auf das aktuelle Ziel
  * (Snap, keine Glide). Wird fuer den schnellen Pitch-Bend
  * benutzt: der Bend-Offset ist bereits im PL_Bend (~10 ms) geglaettet, der Snap

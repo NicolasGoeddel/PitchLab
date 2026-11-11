@@ -31,6 +31,7 @@
 #include "pl_instance.h"
 #include "pl_params.h"
 #include "pitch_shifter_codec.h"
+#include "pl_poly_engine.h"
 #include "pl_mix.h"
 #include "pl_latency.h"
 #include "pl_rt_guard.h"
@@ -501,8 +502,7 @@ static int test_equiv(void)
     static float od0[PL_T_N], od1[PL_T_N];
     PL_ParamBlock b;
     PL_Instance* s;
-    void* h = NULL;
-    PL_Mix* m = NULL;
+    PL_PolyEngine* e = NULL;
     int pos;
     int ok;
 
@@ -523,26 +523,27 @@ static int test_equiv(void)
     run_free(s, &b, in0, in1, oi0, oi1, PL_T_N, PL_T_BLOCK);
     pl_instance_destroy(&s);
 
-    /* ---- heutige direkte Modulkette (Codec + PL_Mix) ---- */
-    pitch_shifter_create(&h);
-    if (h == NULL)
-        return report("EQ", 0, "Codec-Erzeugung fehlgeschlagen");
-    pitch_shifter_init(h, PL_T_SR);
-    pitch_shifter_setNumChannels(h, 2);
-    pitch_shifter_setFFTSizeOption(h, PITCH_SHIFTER_FFTSIZE_1024);
-    pitch_shifter_setOSampOption(h, PITCH_SHIFTER_OSAMP_4);
-    pitch_shifter_setSmoothingTimeMs(h, 80.0f);
-    pitch_shifter_setPitchShiftFactor(h, 1.0f);
-    pitch_shifter_initCodec(h);
-
-    m = pl_mix_create();
-    if (m == NULL) {
-        pitch_shifter_destroy(&h);
-        return report("EQ", 0, "Mix-Erzeugung fehlgeschlagen");
-    }
-    pl_mix_prepare(m, PL_T_SR, 2, PL_T_BLOCK, pl_latency_samples(1024));
-    pl_mix_set_dry_wet(m, 1.0f);
-    pl_mix_reset(m);
+    /* ---- direkte Modulkette (WP-46 Schritt 3: Poly-Engine + PL_Mix) ----
+     * FREE laeuft seit WP-46 Schritt 3 ueber den Poly-Motor. Die aequivalente
+     * direkte Kette ist deshalb eine einzeln aufgebaute PL_PolyEngine mit
+     * denselben Einstellungen: FFT 1024/Osamp 4, 2 Kanaele, Fixed-A4 mit
+     * Referenznote 69 (Faktor 1.0), Glide 80 ms, Spread 35 % (bei einer
+     * Stimme mittig), Dry/Wet 100 %, Gate offen, Obergrenze 1 Stimme und
+     * derselbe Dauer-Haltenote wie in der Instanz. */
+    e = pl_poly_engine_create();
+    if (e == NULL)
+        return report("EQ", 0, "Poly-Engine-Erzeugung fehlgeschlagen");
+    pl_poly_engine_set_fft_size(e, 1024, 4);
+    pl_poly_engine_prepare(e, PL_T_SR, 2, PL_T_BLOCK);
+    pl_poly_engine_set_reference(e, PL_POLY_REF_FIXED_A4);
+    pl_poly_engine_set_a4(e, 440.0f);
+    pl_poly_engine_set_fixed_reference_note(e, 69);
+    pl_poly_engine_set_glide_ms(e, 80.0f);
+    pl_poly_engine_set_spread(e, 0.35f);
+    pl_poly_engine_set_dry_wet(e, 1.0f);
+    pl_poly_engine_set_gate_override(e, PL_POLY_GATE_FORCE_OPEN);
+    pl_poly_engine_set_voice_ceiling(e, 1);
+    (void)pl_poly_engine_hold_note(e, 69);
 
     memset(od0, 0, sizeof(od0));
     memset(od1, 0, sizeof(od1));
@@ -550,23 +551,15 @@ static int test_equiv(void)
         int len = PL_T_BLOCK;
         const float* din[2];
         float* dout[2];
-        int i;
         if (len > PL_T_N - pos)
             len = PL_T_N - pos;
         din[0] = in0 + pos;
-        din[1] = in0 + pos;          /* Mono-intern: nur input_1 */
+        din[1] = NULL;               /* Mono-intern: Engine dupliziert in[0] */
         dout[0] = od0 + pos;
         dout[1] = od1 + pos;
-        pitch_shifter_process(h, (const float* const*)din, dout, 2, 2, len);
-        for (i = 0; i < len; i++) {
-            pl_mix_tick(m, 1);
-            pl_mix_push(m, in0[pos + i]);
-            od0[pos + i] = pl_mix_mix_ch(m, 0, od0[pos + i]);
-            od1[pos + i] = pl_mix_mix_ch(m, 1, od1[pos + i]);
-        }
+        pl_poly_engine_process(e, (const float* const*)din, dout, 2, len);
     }
-    pl_mix_destroy(&m);
-    pitch_shifter_destroy(&h);
+    pl_poly_engine_destroy(&e);
 
     ok = (memcmp(oi0, od0, sizeof(oi0)) == 0)
       && (memcmp(oi1, od1, sizeof(oi1)) == 0);

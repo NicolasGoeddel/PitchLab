@@ -179,6 +179,18 @@ float pl_voice_pool_get_smoothed_factor(const PL_VoicePool* pool, int voice);
  * Rueckgabe: Stimmen-Index oder -1. */
 int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor);
 
+/* Dauerhaft gehaltene Note (WP-46 Schritt 3, FREE-Pfad).
+ *
+ * Wie note_on, aber fuer eine Note, die NICHT von einem eingehenden
+ * MIDI-Ereignis stammt: sie wird vom Audio-Thread einfach wieder gesetzt, wenn
+ * sie fehlt (Panik/All-Notes-Off/Event-Ueberlauf). Anders als note_on
+ * ueberspringt sie die 20-ms-Steal-Blende, wenn die Ziel-Stimme noch
+ * ausklingt: Note und Faktor werden uebernommen, der aktuelle Gain bleibt
+ * stehen (kein Aussetzer, kein Klick). Nur bei einer wirklich freien Stimme
+ * startet die 85-ms-Einblendung wie bei note_on. Kein Alloc, kein Lock.
+ * Rueckgabe: Stimmen-Index oder -1. */
+int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor);
+
 /* Note-Off: zugehoerige Stimme in die Release-Blende. */
 void pl_voice_pool_note_off(PL_VoicePool* pool, int note);
 

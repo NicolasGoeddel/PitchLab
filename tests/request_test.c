@@ -403,6 +403,10 @@ static int test_r3(void)
     int pendingBeforeService, activeBeforeService, activeAfter;
 
     block_defaults(&b);
+    /* Stand nach WP-46 Schritt 3: FREE laeuft ueber den Poly-Motor; die
+     * Kanal-Umbau-Mechanik des Mono-Codec wird hier deshalb ueber MIDI_MONO
+     * geprueft (Codec-Pfad bleibt bis Schritt 4 bestehen). */
+    b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_MIDI_MONO;
     fill_noise(in0, REQ_N, REQ_SEED ^ 0x21u, 0.5f);
     fill_noise(in1, REQ_N, REQ_SEED ^ 0x22u, 0.3f);
 
@@ -598,6 +602,9 @@ static int test_r5(void)
     int onset, lat;
 
     block_defaults(&b);
+    /* Stand nach WP-46 Schritt 3: Kanal-Umbau wird ueber den Codec-Pfad
+     * (MIDI_MONO) geprueft; FREE nutzt jetzt den Poly-Motor. */
+    b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_MIDI_MONO;
     b.value[PL_PARAM_DRY_WET] = 0.0f;       /* pure Dry -> reine Verzoegerung */
     b.value[PL_PARAM_GLIDE_MS] = 0.0f;
     fill_sine(in0, REQ_N, 220.0, 0.5f);
