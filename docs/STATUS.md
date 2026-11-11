@@ -4439,7 +4439,29 @@ weiter hörbar.
 Eingriff, keine Baseline-Regenerierung, T2 (14–16 kHz, 1,2554 dB) unangetastet,
 kein Push/Amend/Rebase.
 
-**Offen für Schritt 7:** voller `./scripts/ci.sh` (inkl. ASan/TSan und
-`engine_stability`) sowie die abschließende Doku-/Statuspflege. Der Lauf dauert
-voraussichtlich 10–20 Minuten (der Sanitizer-Build ist der längste Anteil,
-`engine_stability` läuft am Ende einmal).
+## WP-46 Schritt 7 — Abschluss und voller CI-Lauf (2026-11-11)
+
+Der volle `./scripts/ci.sh` lief mit Exitcode 0 durch (Gesamtdauer **704 s**,
+Build `fda1fd9`):
+
+| Schritt | Inhalt | Dauer |
+|---|---|---:|
+| 1 | `build-core` (`PL_WITH_JUCE=OFF`) + `ctest -L core` | 32 s |
+| 2 | `build-test` (`PL_WITH_JUCE=ON`) + `ctest -L core/ref` | 166 s |
+| 3a | ASan/UBSan + `ctest -L core/ref` | 122 s |
+| 3b | TSan + `ctest -L core/ref` | 263 s |
+| 4 | `engine_stability` (einmalig, langsam) | 121 s |
+
+- **Schritt 1/2:** alle Core- und Referenztests grün, inkl. `ab_null` und
+  `latency_matrix` (Referenzdateien unverändert).
+- **Schritt 3a/3b:** ASan/UBSan und TSan ohne Befund; der allokations-/lockfreie
+  Audio-Pfad bleibt bestätigt.
+- **Schritt 4:** `engine_stability` wie dokumentiert: T1, T3, T4, T5, T7 PASS;
+  T2 (14–16 kHz) **1,2554 dB** — die akzeptierte Einschränkung, Schwelle
+  unverändert. Der Lauf wird vom Skript als akzeptiert gewertet.
+- `make test`: **54 registriert, 53 grün, `param_race` übersprungen** (~28,8 s).
+
+**WP-46 ist damit abgeschlossen (✅).** Ein Motor (Poly-Engine), ein Mischer
+(`PL_Mix` in der Poly-Engine), kein Mono-Codec im Produktivpfad; der Codec
+bleibt als Offline-/Referenzbaustein erhalten. Keine Baseline regeneriert, T2
+unangetastet, kein Push.
