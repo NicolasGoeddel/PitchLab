@@ -555,6 +555,21 @@ geringe Latenz.
 **Hinweis:** Das Paket ist geplant, nicht zugesagt: Status bleibt `⬜`, und die
 Umsetzung beginnt erst nach eigenem Beschluss sowie nach WP-46 und WP-47.
 
+#### WP-49 — Ein-Stimmen-Spielverhalten: Übernahme und Notenstapel 🚧
+`Bezug:` Nutzerbefund „bei MIDI_MONO springt der Ton langsamer an als bei MIDI_POLY, schnelle Linien klingen leiser“; F3, F8 · `Abhängig:` WP-46 (MIDI_MONO läuft über den Poly-Motor mit wirksamer Grenze 1) · `Risiko:` mittel (Spielgefühl, Notenverwaltung) · `Live:` hoch (Ansprache, Pegel, Legato)
+**Ziel:** Ein-Stimmen-Modi spielen sich wie ein einstimmiges Instrument. Ein neuer Ton übernimmt die **laufende** Stimme (Zielnote und Faktor werden auf ihr umgesetzt), statt eine neue Stimme zu starten: keine 20-ms-Verdrängungsblende, kein erneutes 85-ms-Einschwingen. Gehaltene Noten liegen auf einem Notenstapel (Last-Note-Priority).
+- **Übernahme statt Neuanschlag:** [`pl_voice_pool_takeover_note`](src/dsp/pl_voice_pool.h:1) setzt Note und Ziel-Faktor auf die klingende Stimme; der Gain bleibt stehen, der Übergang läuft über die vorhandene Glide-Glättung (`glideMs`), bei `glideMs = 0` steht der Faktor sofort. Der erste Ton aus der Stille startet weiterhin regulär mit Einblendung (Knackschutz).
+- **Notenstapel:** feste Kapazität 128 Noten, vorallokiert im Instanzzustand, nur Audio-Thread, kein Alloc/Lock. Der zuletzt angeschlagene noch gehaltene Ton klingt; ein Note-Off des klingenden Tons fällt auf den darunter noch gehaltenen Ton zurück (ebenfalls per Übernahme), ein Note-Off einer nicht oben liegenden Note entfernt sie nur aus dem Stapel. Stapel leer → Gate zu, Stimme in den Ruhezustand (bestehendes Verhalten). Panik/All-Notes-Off leert den Stapel und stoppt die Stimme; danach ist das Instrument sofort wieder spielbar.
+- **Gate bleibt offen,** solange irgendeine Note gehalten wird (Ableitung aus dem Stimmenzustand, unverändert).
+- **Grenzen:** FREE bleibt unverändert („FREE klingt super“), MIDI_POLY behält sein bisheriges Verhalten. Keine neue Parameter-ID, kein Deskriptor-Eintrag.
+**Gate:**
+- Anschlag: Zeit bis 63 % der Zieltonhöhe bei einem Notenwechsel **unter 20 ms** bei `glideMs = 0`; `glideMs = 20/80` wachsen monoton mit dem Glide.
+- Notenstapel-Fälle grün: `60 → 67 → 67 los (zurück zu 60) → 60 los (still)`, Note-Off einer nicht oben liegenden Note ohne Klangänderung, drei Noten gestapelt und von oben nach unten abgebaut, Panik mitten im Stapel mit anschließender Spielbarkeit.
+- Kein Klick beim Übernehmen (Klick-Metrik wie [`tests/mix_test.c`](tests/mix_test.c:1), < 0,5), auch beim Übernehmen während des Einschwingens (erster Ton 40 ms alt).
+- Pegelgewinn bei schnellen Linien belegt (8 Noten in 1 s, Messung im eingeschwungenen Zustand über [`tests/support/pl_level_probe.h`](tests/support/pl_level_probe.h:1)).
+- FREE und MIDI_POLY unverändert; RT-Guard 0 Allokationen/Locks; `make test` vollständig grün.
+**Status:** 🚧 — umgesetzt in [`tests/mono_play_test.c`](tests/mono_play_test.c:1) (ctest `mono_play`). Gemessen (Block 64, FFT 4096, 100 % Wet, FIXED_A4): Anschlag bis 63 % `glideMs 0/20/80` = **1,3 / 34,7 / 98,7 ms** (vorher 34,7 / 56,0 / 120,0 ms). Pegel einer 8-Noten-Linie (Rausch-Sonde) **0,0479 → 0,0694 RMS = +3,2 dB**, kleinster Block-RMS **0,0003 → 0,0345** (die Einblendungs-Lücken sind weg). Klick beim Übernehmen 0,158 (< 0,5), Grenzfall 40 ms 0,105. Die hörbare Tonhöhen-Schwelle (440 Hz dominiert 220 Hz) sinkt von 93,2 ms auf 50,5 ms; sie ist durch die Frame-Rate des Vocoders (1024 Samples = 21,3 ms) begrenzt.
+
 #### Schnittstellen-Zielbild M4
 
 ```c
@@ -800,6 +815,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-46 | Vereinheitlichung: Mono über die Poly-Engine | 🚧 | F3, F8 |
 | WP-47 | Alternative Motoren (Bewertung) | ⬜ | F8 |
 | WP-48 | PSOLA-Motor als wählbarer Motor | ⬜ | F8 / Harmonizer |
+| WP-49 | Ein-Stimmen-Spielverhalten: Übernahme und Notenstapel | 🚧 | F3, F8 |
 | WP-50 | Routing-Graph und Validierung | ⬜ | F3 |
 | WP-51 | Migration, Doku-Generator, Diagnose | ⬜ | F3, F12 |
 | WP-52 | Signalpfad-UI und manuelles Routing | ⬜ | F3, F15 |

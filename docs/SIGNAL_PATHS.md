@@ -194,8 +194,24 @@ offen, solange eine Note gehalten wird (Sustain CC64 wird berücksichtigt); der
 Seit WP-46 Schritt 4 ist MIDI_MONO **„MIDI_POLY mit genau einer Stimme“**:
 dieselbe Poly-Engine, derselbe Stimmen-Pool, dieselbe Mischung — nur mit harter
 Obergrenze 1. Ein Wechsel MIDI_MONO ↔ MIDI_POLY ist damit kein Motortausch mehr
-(kein Neubau, kein Priming, keine Latenzänderung). Die zweite gehaltene Note
-verdrängt die erste mit der 20-ms-Steal-Blende des Poly-Pfads.
+(kein Neubau, kein Priming, keine Latenzänderung).
+
+Seit **WP-49** spielt sich der Modus wie ein einstimmiges Instrument:
+- **Übernahme statt Neuanschlag:** Ein neuer Ton stimmt die **laufende** Stimme
+  um (Zielnote + Faktor). Es gibt weder die 20-ms-Verdrängungsblende noch ein
+  erneutes 85-ms-Einschwingen; der Pegel bleibt stehen, die Tonhöhe folgt dem
+  `glideMs`-Glide (bei 0 ms sofort). Nur der **erste Ton aus der Stille** startet
+  regulär mit Einblendung — das ist der Schutz gegen Knackser.
+- **Notenstapel (Last-Note-Priority):** Gehaltene Noten liegen in
+  Anschlag-Reihenfolge auf einem Stapel fester Kapazität (128, vorallokiert).
+  Der zuletzt gespielte noch gehaltene Ton klingt; ein Note-Off des klingenden
+  Tons fällt auf den darunter noch gehaltenen Ton zurück (wieder per Übernahme).
+  Ein Note-Off einer nicht oben liegenden Note entfernt sie nur aus dem Stapel.
+  Ist der Stapel leer, schließt das Gate und die Stimme geht in den Ruhezustand.
+  Panik/All-Notes-Off leert den Stapel und stoppt die Stimme; danach ist das
+  Instrument sofort wieder spielbar.
+- **Unverändert:** FREE und MIDI_POLY behalten ihr bisheriges Verhalten; kein
+  neuer Parameter, kein Deskriptor-Eintrag.
 
 ```mermaid
 flowchart LR

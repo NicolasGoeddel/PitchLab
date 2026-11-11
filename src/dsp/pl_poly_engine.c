@@ -651,6 +651,13 @@ void pl_poly_engine_release_hold(PL_PolyEngine* eng, int note)
         pl_voice_pool_note_off(eng->pool, note);
 }
 
+int pl_poly_engine_note_takeover(PL_PolyEngine* eng, int note)
+{
+    if (eng == NULL || eng->pool == NULL)
+        return -1;
+    return pl_voice_pool_takeover_note(eng->pool, note, note_factor(eng, note));
+}
+
 void pl_poly_engine_snap_factors(PL_PolyEngine* eng)
 {
     int nV, v;

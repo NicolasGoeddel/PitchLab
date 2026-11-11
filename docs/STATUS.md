@@ -4258,3 +4258,55 @@ unverändert.
 - **Offen für Schritt 5:** REFERENCE über den Poly-Motor; dabei ist der
   per-Stimme-Audioreferenzpfad (`f0_2/f0_1`) der zusätzliche Baustein, der
   heute nur im Mono-Resolver existiert.
+## WP-49 — Ein-Stimmen-Spielverhalten: Übernahme und Notenstapel (2026-11-11)
+
+Auslöser war ein Nutzerbefund: MIDI_MONO springt deutlich langsamer an als
+MIDI_POLY, und schnelle Linien klingen leiser, weil jeder Ton neu eingeblendet
+wird. Ursache war der Poly-Pfad mit wirksamer Grenze 1: jeder neue Ton
+verdrängte die laufende Stimme (20-ms-Blende) und schwang anschließend neu ein
+(85 ms). Kein neuer Parameter, keine Deskriptor-/UI-Änderung; FREE und
+MIDI_POLY bleiben unverändert.
+
+- **Übernahme statt neuer Stimme:** `pl_voice_pool_takeover_note()` (neu, in
+  `src/dsp/pl_voice_pool.c`, durchgereicht über `pl_poly_engine_note_takeover`
+  und `pl_poly_swap_note_takeover`) setzt Note und Ziel-Faktor auf die
+  **laufende** Stimme. Der Gain bleibt stehen, es gibt weder Steal-Blende noch
+  erneutes Einschwingen; die Tonhöhe folgt dem vorhandenen Glide (`glideMs`),
+  bei 0 ms steht sie sofort (Faktor-Snap). Ist keine Stimme aktiv (erster Ton
+  aus der Stille), liefert die Funktion −1 und der Aufrufer startet regulär per
+  `note_on` — die Einblendung als Knackschutz bleibt damit erhalten.
+  Eine ausklingende Stimme (RELEASING/STEALING) wird ohne neue Blende
+  übernommen: der aktuelle Gain bleibt, die Stimme läuft von dort weiter.
+- **Notenstapel:** im Instanzzustand (`monoStack[128]`, vorallokiert, nur
+  Audio-Thread, kein Alloc/Lock). Note-On legt die Note oben auf den Stapel
+  (eine bereits gehaltene Note wird zuvor entfernt, damit sie nicht doppelt
+  liegt), Note-Off entfernt sie. Der oberste noch gehaltene Ton klingt; Note-Off
+  einer nicht oben liegenden Note ändert den Klang nicht. Ist der Stapel leer,
+  wird die klingende Note gelöst (Gate zu, Stimme in Ruhe). Panik/All-Notes-Off
+  leert den Stapel und stoppt die Stimme. Beim Moduswechsel wird der Stapel aus
+  den aktuell gehaltenen Tasten aufgebaut bzw. geleert; die klingende Note
+  bleibt stehen (kein Aussetzer MIDI_MONO ↔ MIDI_POLY).
+- **Anschlag** (Zeit bis 63 % der Zieltonhöhe, Notenwechsel 69→81, Faktor 1→2,
+  Block 64, FFT 4096, läuft über den geglätteten Faktor der einen Stimme):
+  `glideMs 0/20/80` = **1,3 / 34,7 / 98,7 ms**. Vorher (b2584e/baa684e):
+  34,7 / 56,0 / 120,0 ms. Die hörbare Schwelle (440 Hz dominiert 220 Hz) sinkt
+  von 93,2 ms auf 50,5 ms; sie ist durch die Frame-Rate des Vocoders
+  (1024 Samples = 21,3 ms) begrenzt, nicht durch die Notenverwaltung.
+- **Pegel einer schnellen Linie** (8 Noten in 1 s, Rausch-Sonde, Messfenster
+  aus Latenz + Einblendung + Glide über `pl_level_probe`):
+  RMS **0,0479 → 0,0694 = +3,2 dB**, kleinster Block-RMS **0,0003 → 0,0345**
+  (die Einblendungs-Lücken zwischen den Tönen sind verschwunden). Bei
+  `glideMs 20/80` beträgt der Gewinn +4,1 dB.
+- **Kein Klick:** Klick-Metrik (max. Sample-Delta / RMS) beim Übernehmen
+  0,158 (Schwelle 0,5); Grenzfall „Übernahme bei 40 ms altem ersten Ton“
+  0,105, Pegel danach unverändert hörbar, Endfaktor trifft das Ziel.
+- **Tests:** neu `tests/mono_play_test.c` (ctest `mono_play`, Label `core`) mit
+  A1/A2 (Anschlag), S1–S4 (Stapel: C→G→G los→C los; Note-Off in der Mitte;
+  drei Noten von oben abbauen; Panik mitten im Stapel und danach spielbar),
+  L/K (Pegel und Klick der schnellen Linie), W (Übernahme während des
+  Einschwingens) und RT (0 Allokationen/Locks). Die bestehenden Tests
+  (`unified_mode`, `free_mode`, `poly*`, `mixer`, `instance_render`,
+  `offline_render`, `ab_null`) laufen unverändert grün — keine Referenzdatei
+  wurde neu erzeugt.
+- `make test`: **53/53 grün**, `param_race` übersprungen, ~27,9 s.
+

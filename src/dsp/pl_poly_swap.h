@@ -94,6 +94,13 @@ void pl_poly_swap_note_on(PL_PolySwap* s, int note, int velocity);
 void pl_poly_swap_note_off(PL_PolySwap* s, int note);
 void pl_poly_swap_all_notes_off(PL_PolySwap* s);
 
+/* Stimmen-Uebernahme (WP-49, Ein-Stimmen-Modi): Note und Ziel-Faktor auf die
+ * laufende Stimme, ohne neue Stimme, ohne Verdraengungsblende und ohne
+ * erneutes Einschwingen. Der Noten-Spiegel fuer einen spaeteren Reconfigure-
+ * Swap wird mitgefuehrt. Rueckgabe: Stimmen-Index oder -1 (keine Stimme aktiv;
+ * der Aufrufer startet dann regulaer per note_on). Audio-Thread, kein Alloc. */
+int  pl_poly_swap_note_takeover(PL_PolySwap* s, int note);
+
 /* Dauerhaft gehaltene Note ohne eingehendes MIDI-Ereignis (WP-46 Schritt 3,
  * FREE-Pfad). Audio-Thread, allokations-/lockfrei, idempotent. Pflegt den
  * Noten-Spiegel, damit die Note einen Reconfigure-Swap ueberlebt. */

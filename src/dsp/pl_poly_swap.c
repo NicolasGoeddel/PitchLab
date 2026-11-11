@@ -716,6 +716,21 @@ void pl_poly_swap_note_on(PL_PolySwap* s, int note, int velocity)
         atomic_store_explicit(&s->voiceNote[v], note, memory_order_relaxed);
 }
 
+int pl_poly_swap_note_takeover(PL_PolySwap* s, int note)
+{
+    PL_PolyEngine* a;
+    int v;
+    if (s == NULL)
+        return -1;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a == NULL)
+        return -1;
+    v = pl_poly_engine_note_takeover(a, note);
+    if (v >= 0 && v < PL_MAX_VOICES)
+        atomic_store_explicit(&s->voiceNote[v], note, memory_order_relaxed);
+    return v;
+}
+
 void pl_poly_swap_note_off(PL_PolySwap* s, int note)
 {
     int v;

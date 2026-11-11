@@ -142,6 +142,14 @@ int   pl_poly_engine_hold_note(PL_PolyEngine* eng, int note);
 /* Loest die gehaltene Note (Wechsel aus FREE). */
 void  pl_poly_engine_release_hold(PL_PolyEngine* eng, int note);
 
+/* Stimmen-Uebernahme fuer die Ein-Stimmen-Modi (WP-49): eine laufende oder
+ * ausklingende Stimme bekommt Note und Ziel-Faktor, ohne neue Stimme, ohne
+ * Verdraengungsblende und ohne erneutes Einschwingen. Der Tonhoehenwechsel
+ * folgt der Glide-Glaettung (glideMs); bei 0 steht der Faktor sofort.
+ * Rueckgabe: Stimmen-Index oder -1 (keine Stimme aktiv -> erster Ton aus der
+ * Stille; der Aufrufer startet dann regulaer per note_on). Kein Alloc/Lock. */
+int   pl_poly_engine_note_takeover(PL_PolyEngine* eng, int note);
+
 /* Setzt die Faktoren ALLER klingenden Noten sofort auf das aktuelle Ziel
  * (Snap, keine Glide). Wird fuer den schnellen Pitch-Bend
  * benutzt: der Bend-Offset ist bereits im PL_Bend (~10 ms) geglaettet, der Snap

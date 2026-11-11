@@ -560,6 +560,51 @@ int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor)
     }
 }
 
+/* Stimmen-Uebernahme (WP-49): siehe Header. Kein neues Einschwingen, kein
+ * Fade-out - nur Note und Ziel-Faktor auf die laufende Stimme. */
+int pl_voice_pool_takeover_note(PL_VoicePool* pool, int note, float factor)
+{
+    int v, maxV;
+    if (pool == NULL || note < 0 || note > 127)
+        return -1;
+    maxV = pool_effective_max(pool);
+
+    for (v = 0; v < maxV; v++) {
+        PL_Voice* vo = &pool->voices[v];
+
+        if (vo->state == PL_VOICE_IDLE)
+            continue;
+
+        /* Ausklingende Stimme (Note-Off bzw. Steal bereits eingeleitet):
+         * ohne neue Blende uebernehmen. Der Gain bleibt, wo er ist, und
+         * laeuft von dort mit der normalen Attack-Rampe weiter - so entsteht
+         * weder ein Aussetzer noch ein Klick. */
+        if (vo->state == PL_VOICE_RELEASING || vo->state == PL_VOICE_STEALING) {
+            if (vo->gain < 0.0f) vo->gain = 0.0f;
+            if (vo->gain > 1.0f) vo->gain = 1.0f;
+            vo->state = PL_VOICE_ACTIVE;
+            vo->primeRemaining = 0;
+            vo->gainInc = vo->attackInc;
+        }
+        /* ACTIVE/PRIMING: Zustand, Gain und Priming bleiben unveraendert. */
+
+        vo->note          = note;
+        vo->pendingNote   = -1;
+        vo->factor        = factor;
+        vo->pendingFactor = factor;
+
+        if (vo->engine != NULL && pool->glideMs <= 0.0f) {
+            /* Kein Glide: Ziel sofort setzen. Die Engine folgt bei tau == 0
+             * zwar ebenfalls sofort, aber erst am naechsten Analyse-Frame
+             * (Hop); der Snap nimmt diese Hop-Verzoegerung aus dem
+             * Spielgefuehl und aus der angezeigten Tonhoehe. */
+            sparta_pitchShift_resetFactor(vo->engine, factor);
+        }
+        return v;
+    }
+    return -1;
+}
+
 void pl_voice_pool_note_off(PL_VoicePool* pool, int note)
 {
     int v;

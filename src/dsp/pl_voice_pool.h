@@ -191,6 +191,24 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor);
  * Rueckgabe: Stimmen-Index oder -1. */
 int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor);
 
+/* Stimmen-Uebernahme ohne neue Stimme (WP-49, Ein-Stimmen-Modi).
+ *
+ * Anders als note_on startet dies KEINE neue Stimme und blendet NICHT ein:
+ * eine laufende (ACTIVE/PRIMING) oder ausklingende (RELEASING/STEALING)
+ * Stimme bekommt ausschliesslich die neue Note und den neuen Ziel-Faktor.
+ * Der aktuelle Gain bleibt stehen (bei RELEASING/STEALING wird die Stimme
+ * wieder ACTIVE und laeuft von ihrem aktuellen Gain aus weiter), es gibt
+ * weder die 20-ms-Verdraengungsblende noch ein neues 85-ms-Einschwingen.
+ * Die Tonhoehe folgt ueber die vorhandene Glide-Glaettung (glideMs); bei
+ * glideMs == 0 steht der Ziel-Faktor sofort.
+ *
+ * Ist KEINE Stimme vorhanden (alle IDLE, also der erste Ton aus der Stille),
+ * liefert die Funktion -1 - der Aufrufer startet dann regulaer per note_on,
+ * damit die Einblendung als Schutz gegen Knackser erhalten bleibt.
+ *
+ * Kein Alloc, kein Lock. Rueckgabe: Stimmen-Index oder -1. */
+int pl_voice_pool_takeover_note(PL_VoicePool* pool, int note, float factor);
+
 /* Note-Off: zugehoerige Stimme in die Release-Blende. */
 void pl_voice_pool_note_off(PL_VoicePool* pool, int note);
 

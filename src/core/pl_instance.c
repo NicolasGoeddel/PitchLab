@@ -120,9 +120,20 @@ struct PL_Instance {
     int  polySustainDown;
     int  monoCodecActiveFft;
 
-    /* WP-46 Schritt 4: zuletzt gespielte Note im MIDI_MONO-Polypfad. Nur fuer
-     * die UI-Anzeige (uiPlayedNote); der Audio-Pfad liest den Wert nicht. */
+    /* WP-46 Schritt 4: zuletzt gespielte Note im MIDI_MONO-Polypfad. Seit
+     * WP-49 ist das zugleich die klingende Note des Notenstapels (oberster
+     * noch gehaltener Ton); die UI zeigt sie ueber uiPlayedNote an. */
     int  monoPolyPlayedNote;
+
+    /* WP-49: Notenstapel der Ein-Stimmen-Modi (MIDI_MONO). Gehaltene Noten in
+     * Anschlag-Reihenfolge, fester Speicher (keine Allokation im Audio-Pfad).
+     * Der oberste Eintrag klingt ("letzter Ton gewinnt"); ein Note-Off der
+     * klingenden Note faellt auf den naechsten noch gehaltenen Ton zurueck.
+     * Nur der Audio-Thread liest/schreibt diese Felder. */
+    int  monoStack[128];
+    int  monoStackCount;
+    int  monoStackActivePrev;   /* 1 = der VORHERIGE Block lief in einem
+                                 * Ein-Stimmen-Modus (Uebergangserkennung) */
 
     /* WP-46 Schritt 3: dauerhaft gehaltene FREE-Referenznote. Nur der
      * Audio-Thread liest/schreibt diese Felder. Sie ist bewusst NICHT in
@@ -243,6 +254,97 @@ static float bget(const PL_Instance* s, PL_ParamId id)
 static float block_semitones(const PL_Instance* s)
 {
     return bget(s, PL_PARAM_PITCH_SEMITONES);
+}
+
+/* ------------------------------------------------------------------ */
+/*        Notenstapel der Ein-Stimmen-Modi (WP-49, MIDI_MONO)         */
+/* ------------------------------------------------------------------ */
+/*
+ * Ein-Stimmen-Spielverhalten: Der zuletzt angeschlagene noch gehaltene Ton
+ * klingt. Wird ein weiterer Ton dazugedrueckt, uebernimmt er die LAUFENDE
+ * Stimme (Umstimmen statt neuer Stimme); wird er losgelassen, faellt der Klang
+ * auf den darunter noch gehaltenen Ton zurueck. Alles ohne neue Blende und
+ * ohne erneutes Einschwingen - nur ueber die vorhandene Glide-Glaettung.
+ *
+ * Alle Funktionen laufen ausschliesslich im Audio-Thread und sind allokations-
+ * und lockfrei (feste Feldspeicher im PL_Instance).
+ */
+
+static void mono_stack_clear(PL_Instance* s)
+{
+    s->monoStackCount = 0;
+}
+
+static int mono_stack_find(const PL_Instance* s, int note)
+{
+    int i;
+    for (i = 0; i < s->monoStackCount; ++i)
+        if (s->monoStack[i] == note)
+            return i;
+    return -1;
+}
+
+/* Note oben auf den Stapel legen. Eine bereits gehaltene Note wird zuerst
+ * entfernt: nach dem erneuten Anschlag ist sie die oberste und klingt. */
+static void mono_stack_push(PL_Instance* s, int note)
+{
+    int idx = mono_stack_find(s, note);
+    if (idx >= 0) {
+        int i;
+        for (i = idx; i + 1 < s->monoStackCount; ++i)
+            s->monoStack[i] = s->monoStack[i + 1];
+        s->monoStackCount--;
+    }
+    if (s->monoStackCount
+        < (int)(sizeof(s->monoStack) / sizeof(s->monoStack[0])))
+        s->monoStack[s->monoStackCount++] = note;
+}
+
+/* Note aus dem Stapel entfernen - auch aus der Mitte. Eine nicht enthaltene
+ * Note aendert nichts (Note-Off einer nicht oben liegenden Note). */
+static void mono_stack_remove(PL_Instance* s, int note)
+{
+    const int idx = mono_stack_find(s, note);
+    int i;
+    if (idx < 0)
+        return;
+    for (i = idx; i + 1 < s->monoStackCount; ++i)
+        s->monoStack[i] = s->monoStack[i + 1];
+    s->monoStackCount--;
+}
+
+static int mono_stack_top(const PL_Instance* s)
+{
+    return (s->monoStackCount > 0) ? s->monoStack[s->monoStackCount - 1] : -1;
+}
+
+/* Bringt den Klingen-Zustand auf den obersten Stapelton:
+ *   - gleiche Note klingt bereits: nichts tun (kein neues Einschwingen),
+ *   - andere Note: laufende Stimme uebernehmen (kein Fade, kein Warmup),
+ *   - keine Stimme aktiv (erster Ton aus der Stille): regulaerer Start mit
+ *     Einblendung - das ist der Schutz gegen Knackser,
+ *   - Stapel leer: klingende Note loesen (Gate zu, Stimme in den Ruhezustand).
+ * Nur Audio-Thread, kein Alloc, kein Lock. */
+static void mono_stack_apply(PL_Instance* s, int velocity)
+{
+    const int top = mono_stack_top(s);
+
+    if (top < 0) {
+        if (s->monoPolyPlayedNote >= 0 && s->polySwap != NULL)
+            pl_poly_swap_note_off(s->polySwap, s->monoPolyPlayedNote);
+        s->monoPolyPlayedNote = -1;
+        return;
+    }
+    if (s->polySwap == NULL)
+        return;
+    if (top == s->monoPolyPlayedNote)
+        return;                       /* gleiche Note: Klang unveraendert */
+    if (pl_poly_swap_note_takeover(s->polySwap, top) < 0) {
+        /* Keine laufende Stimme (erster Ton aus der Stille, oder die Stimme
+         * ist nach einer Panik bereits ausgelaufen): regulaerer Start. */
+        pl_poly_swap_note_on(s->polySwap, top, velocity);
+    }
+    s->monoPolyPlayedNote = top;
 }
 
 /* WP-46 Schritt 3/4: Modi, die ueber den Poly-Motor laufen.
@@ -958,8 +1060,11 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     /* WP-46 Schritt 3: Haltenote wird beim ersten FREE-Block neu gesetzt. */
     s->freeHeld = 0;
     s->freeHeldNote = -1;
-    /* WP-46 Schritt 4: UI-Notenspiegel des MIDI_MONO-Polypfads. */
+    /* WP-46 Schritt 4 / WP-49: UI-Notenspiegel und Notenstapel des
+     * MIDI_MONO-Polypfads. */
     s->monoPolyPlayedNote = -1;
+    s->monoStackCount = 0;
+    s->monoStackActivePrev = 0;
 
     {
         if (s->resolver != NULL)
@@ -1725,6 +1830,25 @@ int pl_instance_process(PL_Instance* s,
                && s->blockPlan.engine_used
                && s->resolver != NULL && srcBlock == PL_SRC_REFERENCE);
 
+    /* WP-49: Notenstapel nur im Ein-Stimmen-Modus fuehren.
+     *  - Eintritt: Stapel aus den aktuell gehaltenen Tasten aufbauen, damit
+     *    kein Ton verloren geht und keine Note haengen bleibt; der oberste Ton
+     *    klingt (Uebernahme der laufenden Stimme).
+     *  - Austritt: Stapel leeren. Die klingende Note bleibt stehen - ein
+     *    Moduswechsel MIDI_MONO <-> MIDI_POLY erzeugt keinen Aussetzer.
+     * Nur Audio-Thread, kein Alloc, kein Lock. */
+    if (monoPolyMode && !s->monoStackActivePrev) {
+        int n;
+        mono_stack_clear(s);
+        for (n = 0; n < 128; ++n)
+            if (s->polyKeyDown[n] || s->polySustained[n])
+                mono_stack_push(s, n);
+        mono_stack_apply(s, 100);
+    } else if (!monoPolyMode && s->monoStackActivePrev) {
+        mono_stack_clear(s);
+    }
+    s->monoStackActivePrev = monoPolyMode;
+
     if (!polyMode && !monoPolyMode && midiMono) {
         const int lastOff = pl_max(0, nSamples - 1);
         int k;
@@ -1896,7 +2020,70 @@ int pl_instance_process(PL_Instance* s,
                         (const float* const*)segIn, segOut, effCh, effCh, len);
                     pos = off;
                 }
-                if (pev[e].type == 1) {
+                if (monoPolyMode) {
+                    /* WP-49: Ein-Stimmen-Spielverhalten mit Notenstapel.
+                     * Note-On legt die Note oben auf den Stapel, Note-Off
+                     * entfernt sie wieder. Der oberste noch gehaltene Ton
+                     * klingt; ein Wechsel stimmt die LAUFENDE Stimme um
+                     * (keine neue Stimme, keine 20-ms-Verdraengungsblende,
+                     * kein erneutes 85-ms-Einschwingen) - die Schnelligkeit
+                     * bestimmt die Glide-Glaettung (glideMs). */
+                    if (pev[e].type == 1) {
+                        const int n = pev[e].note;
+                        if (n >= 0 && n < 128) {
+                            if (s->polySustained[n])
+                                s->polySustained[n] = 0;
+                            s->polyKeyDown[n] = 1;
+                            mono_stack_push(s, n);
+                            mono_stack_apply(s, pev[e].vel);
+                        }
+                    } else if (pev[e].type == 2) {
+                        const int n = pev[e].note;
+                        if (n >= 0 && n < 128) {
+                            if (s->polySustainDown) {
+                                /* Pedal: Note bleibt im Stapel, nur die Taste
+                                 * ist losgelassen. */
+                                if (s->polyKeyDown[n]) {
+                                    s->polyKeyDown[n] = 0;
+                                    s->polySustained[n] = 1;
+                                }
+                            } else {
+                                s->polyKeyDown[n] = 0;
+                                s->polySustained[n] = 0;
+                                /* Note-Off einer NICHT oben liegenden Note
+                                 * entfernt sie nur aus dem Stapel; der Klang
+                                 * bleibt unveraendert. */
+                                mono_stack_remove(s, n);
+                                mono_stack_apply(s, 100);
+                            }
+                        }
+                    } else if (pev[e].type == 4) {
+                        const int on = (pev[e].vel >= 64) ? 1 : 0;
+                        if (s->polySustainDown && !on) {
+                            int n;
+                            for (n = 0; n < 128; ++n) {
+                                if (s->polySustained[n]) {
+                                    s->polySustained[n] = 0;
+                                    mono_stack_remove(s, n);
+                                }
+                            }
+                            mono_stack_apply(s, 100);
+                        }
+                        s->polySustainDown = on;
+                    } else {
+                        /* Panik/All-Notes-Off: Stapel leeren, Stimme stumm -
+                         * der naechste Ton ist danach wieder spielbar. */
+                        int n;
+                        pl_poly_swap_all_notes_off(s->polySwap);
+                        pl_bend_reset(&s->bend);
+                        for (n = 0; n < 128; ++n) {
+                            s->polyKeyDown[n] = 0;
+                            s->polySustained[n] = 0;
+                        }
+                        mono_stack_clear(s);
+                        s->monoPolyPlayedNote = -1;
+                    }
+                } else if (pev[e].type == 1) {
                     const int n = pev[e].note;
                     if (n >= 0 && n < 128 && !s->polyKeyDown[n]) {
                         s->polyKeyDown[n] = 1;
@@ -1906,9 +2093,6 @@ int pl_instance_process(PL_Instance* s,
                             s->polySounding++;
                     }
                     pl_poly_swap_note_on(s->polySwap, n, pev[e].vel);
-                    /* WP-46 Schritt 4: UI-Notenspiegel fuer MIDI_MONO. */
-                    if (monoPolyMode)
-                        s->monoPolyPlayedNote = n;
                 } else if (pev[e].type == 2) {
                     const int n = pev[e].note;
                     if (n >= 0 && n < 128) {
@@ -1927,8 +2111,6 @@ int pl_instance_process(PL_Instance* s,
                             }
                             pl_poly_swap_note_off(s->polySwap, n);
                         }
-                        if (monoPolyMode && s->monoPolyPlayedNote == n)
-                            s->monoPolyPlayedNote = -1;
                     }
                 } else if (pev[e].type == 4) {
                     const int on = (pev[e].vel >= 64) ? 1 : 0;
@@ -1952,8 +2134,6 @@ int pl_instance_process(PL_Instance* s,
                         s->polyKeyDown[n] = 0;
                         s->polySustained[n] = 0;
                     }
-                    if (monoPolyMode)
-                        s->monoPolyPlayedNote = -1;
                     s->polySounding = 0;
                 }
             }
@@ -2080,6 +2260,13 @@ int pl_instance_process(PL_Instance* s,
         }
         s->polySounding = 0;
         s->polySustainDown = 0;
+        /* WP-49: Bei Event-Verlust ist der Notenstapel des Ein-Stimmen-Modus
+         * nicht mehr vertrauenswuerdig - leeren, damit keine Geister-Note
+         * weiterklingt. */
+        if (monoPolyMode) {
+            mono_stack_clear(s);
+            s->monoPolyPlayedNote = -1;
+        }
         /* FREE darf nach einem Event-Ueberlauf nicht verstummen: die
          * Haltenote wird sofort wieder gesetzt (kein Block Aussetzer). */
         if (freeMode && s->freeHeld)

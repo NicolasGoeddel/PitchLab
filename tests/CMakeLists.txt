@@ -884,6 +884,21 @@ pl_add_level_probe(pl_free_mode_test)
 add_test(NAME free_mode COMMAND pl_free_mode_test)
 
 # ---------------------------------------------------------------------------
+# WP-49: Ein-Stimmen-Spielverhalten fuer MIDI_MONO. Stimmen-Uebernahme statt
+# neuer Stimme (kein 20-ms-Steal, kein 85-ms-Einschwingen), Notenstapel mit
+# Last-Note-Priority (letzter Ton gewinnt, Note-Off faellt auf den darunter
+# noch gehaltenen Ton zurueck), Anschlag bei glideMs = 0 unter 20 ms, Pegel-
+# gewinn bei schnellen Linien, kein Klick, Panik danach spielbar, RT-frei.
+# ctest `mono_play` (Label core).
+# ---------------------------------------------------------------------------
+add_executable(pl_mono_play_test mono_play_test.c)
+target_link_libraries(pl_mono_play_test PRIVATE pl_instance m)
+target_compile_options(pl_mono_play_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_mono_play_test)
+pl_add_level_probe(pl_mono_play_test)
+add_test(NAME mono_play COMMAND pl_mono_play_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-
