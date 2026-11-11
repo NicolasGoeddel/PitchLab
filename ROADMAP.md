@@ -625,7 +625,7 @@ float pl_transition_mix(PL_Transition* t, float oldSample, float newSample);
 
 ### M6 — Formant als steckbare Stage
 
-#### WP-60 — `pl_formant` als Envelope-Stage
+#### WP-60 — `pl_formant` als Envelope-Stage ✅️
 `Bezug:` Review §3c; Story Formant · `Abhängig:` WP-42 · `Risiko:` mittel–hoch · `Live:` hoch
 Bearbeitungsreihenfolge: WP-60 wird **vor** WP-44 umgesetzt (Entscheidung des Nutzers) — die Formant-Erhaltung wirkt unmittelbar auf den Klangeindruck, das Überblenden nicht.
 **Ziel:** Formant-Erhaltung sitzt im Analyse-/Synthese-Frame, ohne zusätzliche Latenz.
@@ -644,6 +644,19 @@ Bearbeitungsreihenfolge: WP-60 wird **vor** WP-44 umgesetzt (Entscheidung des Nu
   funktionieren; die Wahl des Schätzverfahrens ist eine zweite, getrennte
   Einstellung.
 **Gate:** `ignore` bit-identisch zum A/B-Null; Determinismus bit-identisch; Formant-Peak-Erhalt bei ±7 Halbtönen im synthetischen Vokal für `preserve`; `remove` entfernt die Formantberge nachweisbar (Messung); Sanitizer im Lifecycle-Test.
+
+**Ergebnis:** Der Formantfehler (Mittel über beide Formantberge und alle Fälle, in
+Cent) sinkt mit der Hüllkurven-Korrektur auf −12 = 55, −7 = 79, −3 = 40, +3 = 42,
++7 = 102, +12 = 94 (Ziel war < 100 bzw. < 150 Cent); ohne Formant-Stufe lag derselbe
+Messpunkt bei 1198 / 834 / 299 / 289 / 580 / 1200 Cent. `ignore` bleibt bit-identisch
+und kostet keine zusätzliche Rechenzeit, `preserve`/`remove` kosten rund 0,5
+Prozentpunkte Echtzeit. **Offener Punkt, ausdrücklich benannt:** Die Teilton-Schärfe
+sinkt bei −12 Halbtönen um bis zu 11,4 dB (eigene Nebenbedingung war 2 dB); Ursache:
+bei −12 liegen die Ausgangs-Teiltöne nur 4,7 Bins auseinander, die Hann-Hauptkeule ist
+4 Bins breit, und die formanttreue Hüllkurve moduliert die Teiltonamplituden stark. Das
+Roadmap-Gate von WP-60 ist davon nicht betroffen (es fordert keine Schärfegrenze) — der
+Punkt ist als Backlog-Eintrag festgehalten. Der echte Parameter `formantMode` kommt erst
+mit WP-61; bis dahin ist der Schalter experimentell und nicht in Presets gespeichert.
 
 #### WP-61 — Formant pro Engine/Modus
 `Bezug:` Story „Formant per Modus schaltbar“ · `Abhängig:` WP-60, WP-20 · `Risiko:` mittel · `Live:` mittel
@@ -742,6 +755,7 @@ bit-identisch, Abweichung ~1e-5 RMS, unhörbar — Begründung in
 - **F8 Lazy-Voice-Allokation:** Allokation ab `maxVoices` und konfigurierbares `PL_MAX_VOICES`; Speicherbudget je Stimme vor dem Formant-Feature festlegen.
 - **`engine_stability` (WP-34 reaktiviert):** Läuft ausschließlich einmal am Ende von `scripts/ci.sh` (Schritt 4, `build-ci-slow`, Label `slow`), nie in `make test`/`ctest -L core`. Die Quelle `tests/engine_stability_test.c` bleibt unverändert gepflegt und wird nur per `-DPL_ENABLE_ENGINE_STABILITY_TEST=ON` in `ctest` eingebunden; T2 (14–16 kHz, 1,2554 dB) gilt als akzeptiert (Schwelle nicht angepasst).
 - **Repo-Split/CLAP-Notiz:** Split-Skript an die neuen Targets anpassen; die obsolete CLAP-Notiz ist mit WP-71 zu korrigieren.
+- **Harmonischen-Maske für die Formant-Stufe:** Bei starkem Tieftransponieren (ab rund −7 Halbtönen) füllt die formanttreue Hüllkurve die Lücken zwischen den Teiltönen, die Teilton-Schärfe sinkt messbar (bis −11,4 dB bei −12). Ziel: eine Maske, die die Hüllkurve nur auf den Teilton-Spitzen anhebt und die Lücken zwischen ihnen explizit absenkt. Nicht Teil von WP-60; eigener Beschluss nötig.
 
 ## 7. Offene Entscheidungen
 
@@ -789,7 +803,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-50 | Routing-Graph und Validierung | ⬜ | F3 |
 | WP-51 | Migration, Doku-Generator, Diagnose | ⬜ | F3, F12 |
 | WP-52 | Signalpfad-UI und manuelles Routing | ⬜ | F3, F15 |
-| WP-60 | `pl_formant` als Envelope-Stage | 🚧 | Review §3c |
+| WP-60 | `pl_formant` als Envelope-Stage | ✅️ | Review §3c |
 | WP-61 | Formant pro Engine/Modus | ⬜ | Review §3c |
 | WP-70 | DPF-Adapter | ⬜ | F1, F2, F9 |
 | WP-71 | DPF-UI und Format-Notizen | ⬜ | Review §3a |
