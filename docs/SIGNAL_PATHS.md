@@ -1,21 +1,25 @@
 # PitchLab — Signalpfade und Parameter-Wirkstellen
 
-**Stand nach WP-30; dieses Dokument ist _nicht_ generiert und muss bei
+**Stand nach WP-46 Schritt 6; dieses Dokument ist _nicht_ generiert und muss bei
 Routing-Änderungen manuell gepflegt werden (Generierung ist WP-51).**
 
 **Zweck:** Dieses Dokument zeigt auf einen Blick, welches Signal wohin fließt
 und **wo** die einzelnen Einstellungen wirken — getrennt nach Betriebsmodus.
-Seit WP-26 läuft in **allen vier Modi** dieselbe Mischstufe `PL_Mix`
-(`out = dry·(1−w) + wet·gate·w`): der **Wet-Zweig** wird gegated, der
-**Dry-Zweig** ist latenzkompensiert und wird **nie gemutet**.
 
-Seit WP-30 ist die **Orchestrierung** (Modus-Dispatch, Gate-Ziel,
-Dry/Wet-Verteilung, Latenz, Reconfiguration) host-neutral in
+Seit WP-46 Schritt 6 gibt es **genau einen Motor** (die Poly-Engine) und **genau
+einen Mischer** (`PL_Mix` innerhalb der Poly-Engine,
+`out = dry·(1−w) + wet·gate·w`). Der **Wet-Zweig** wird gegated, der
+**Dry-Zweig** ist latenzkompensiert und wird **nie gemutet**. Der frühere
+Mono-Codec-Zweig und der zweite Mischer (`monoMix`) sind aus dem Produktivpfad
+entfernt; das Modul `pitch_shifter_*`/`sparta_pitch_shift_*` bleibt als
+**Offline-/Referenzbaustein** (u. a. für `tests/ab_null_test.c` und
+`tests/offline_render_test.c`) erhalten.
+
+Die **Orchestrierung** (Modus-Dispatch, Gate-Ziel, Dry/Wet-Verteilung, Latenz,
+Reconfiguration) ist host-neutral in
 [`src/core/pl_instance.c`](../src/core/pl_instance.c) gebündelt; der
 JUCE-Adapter in [`src/PluginProcessor.cpp`](../src/PluginProcessor.cpp) übersetzt
-nur noch Host-Buffer, MIDI und den Parameterblock. Die folgenden Diagramme
-beschreiben **denselben Signalfluss** wie zuvor — nur die Zuständigkeit ist
-verschoben.
+nur noch Host-Buffer, MIDI und den Parameterblock.
 
 ---
 
@@ -36,8 +40,9 @@ verschoben.
 
 ## 1. Gesamtübersicht — gemeinsame Teile
 
-Diese Stufen sind in **allen** Modi vorhanden. Welcher Engine-Zweig aktiv ist,
-zeigen die Modus-Diagramme unten.
+Diese Stufen sind in **allen** Modi vorhanden. Seit WP-46 Schritt 6 ist der
+Audio-Zweig immer die Poly-Engine; die Modus-Diagramme zeigen nur noch, wie
+Gate und Faktor je Modus gesetzt werden.
 
 ```mermaid
 flowchart LR
@@ -55,13 +60,11 @@ flowchart LR
     subgraph CTRL["Steuerung"]
         MI["MIDI-In<br/>Noten, Sustain, Bend"]
         BEND["PL_Bend<br/>10 ms Glaettung"]
-        RES["FactorResolver<br/>Ziel-Faktor mono"]
         POLY["Poly-Engine<br/>bis 8 Stimmen<br/>Noten 0..maxVoices-1"]
     end
 
-    subgraph AUD["Audio-Pfad"]
-        CODEC["Codec mono<br/>FFT Phasen-Vocoder<br/>Faktor 0.25 bis 4.0"]
-        MIX["PL_Mix<br/>Wet-Gate + Dry-Ring<br/>Dry ungegated<br/>latenzkompensiert"]
+    subgraph AUD["Audio-Pfad (ein Motor)"]
+        MIX["PL_Mix der Poly-Engine<br/>Wet-Gate + Dry-Ring<br/>Dry ungegated<br/>latenzkompensiert"]
         LIM["Limiter -0.3 dBFS"]
     end
 
@@ -85,32 +88,27 @@ flowchart LR
 
     I1 --> D1
     I2 --> D2
-    I1 --> CODEC
     I1 --> POLY
-    D1 --> RES
     D1 --> POLY
     D2 --> RT
-    RT --> RES
+    RT --> POLY
     MI --> BEND
-    BEND --> RES
+    BEND --> POLY
     MI --> POLY
-    RES --> CODEC
-    POLY --> CODEC
-    CODEC --> MIX
+    POLY --> MIX
     MIX --> LIM --> O
     D1 --> MO
 
-    PS -.-> RES
-    PR -.-> RES
-    PST -.-> CODEC
+    PS -.-> POLY
+    PR -.-> POLY
     PST -.-> POLY
-    FRN -.-> RES
-    GL -.-> CODEC
+    FRN -.-> POLY
+    GL -.-> POLY
     BR -.-> BEND
     VM -.-> POLY
     DW -.-> MIX
     SP -.-> POLY
-    FS -.-> CODEC
+    FS -.-> POLY
 ```
 
 **Feste Regeln (gelten überall):**
@@ -147,9 +145,9 @@ phasenrichtig stehen.
 | Parameter | Wirkt in | Wirkstelle | Wirkung |
 |---|---|---|---|
 | `pitchSource` | alle | Pfadwahl | `FREE`, `REFERENCE` (Input 2), `MIDI_MONO`, `MIDI_POLY` |
-| `pitchReference` | `MIDI_MONO`, `MIDI_POLY` | Resolver / Stimmen-Faktor | Bezug der Noten-Faktorisierung: `Snap to Note`, `Follow Input`, `Fixed A4`; bei `FREE`/`REFERENCE` deaktiviert |
+| `pitchReference` | `MIDI_MONO`, `MIDI_POLY` | Poly-Noten-Faktor | Bezug der Noten-Faktorisierung: `Snap to Note`, `Follow Input`, `Fixed A4`; bei `FREE`/`REFERENCE` deaktiviert |
 | `pitchSemitones` | alle | Ziel-Faktor | globaler Halbton-Offset; in `FREE` direkter Regler, sonst zusätzlich |
-| `fixedReferenceNote` | nur `Fixed A4` | Resolver / Stimmen-Faktor | Bezugsnote der festen Referenz, Default A4 |
+| `fixedReferenceNote` | nur `Fixed A4` | Poly-Noten-Faktor | Bezugsnote der festen Referenz, Default A4 |
 | `a4` | Detection, `Fixed A4` | Detektor / Bezug | Kammerton |
 | `confidenceGate`, `pitchThreshold` | Detection | Detektor | Voiced-Gate und CMNDF-Schwelle (steuert u. a. `voiced` für das Gate in `Input 2`) |
 | `glideMs` | alle | Engine-Smoothing | Glättung bei Wechseln; Start/Attack wird gesnappt |
@@ -230,11 +228,12 @@ flowchart LR
     D --> MO["MIDI-Out<br/>nur input_1, ohne Bend"]
 ```
 
-> **Hinweis:** Der Mono-Codec ist seit Schritt 4 nur noch über `REFERENCE`
-> erreichbar (bis Schritt 5) und bleibt als Baustein für `ab_null` /
-> `offline_render` erhalten. Die Codec-Abdeckung der Instanz-Tests läuft
-> deshalb über `REFERENCE` (siehe `tests/mono_chain_test.c` T2 und
-> `tests/request_test.c` R3/R5).
+> **Hinweis:** Seit WP-46 Schritt 6 läuft **kein Modus mehr** auf dem
+> Mono-Codec. Das Modul `pitch_shifter_*`/`sparta_pitch_shift_*` bleibt als
+> Offline-/Referenzbaustein erhalten (u. a. `ab_null`, `offline_render`,
+> `engine` E2, `mono_chain` T0); die Instanz legt es weder an noch ruft es es
+> auf. Alle Modus-Tests laufen über die Poly-Engine (`unified_mode`,
+> `mono_chain` T2).
 
 ---
 
@@ -304,12 +303,12 @@ flowchart LR
     D2 --> RT["Referenz-Tracker<br/>Belegt, Hold, Glaettung, Start-Snap"]
     I1["input_1<br/>Stimme"] --> D1["Hauptdetektor<br/>f0_1"]
     D1 --> RT
-    I1 --> E["Codec mono"]
+    I1 --> E["Poly-Engine mono<br/>1 gehaltene Stimme<br/>Faktor-Override"]
     RT --> F["Referenzfaktor<br/>f0_2 durch f0_1"]
     PST["pitchSemitones"] -.-> E
     F --> E
     MI["MIDI-In<br/>ignoriert"] -.-> F
-    E --> M["PL_Mix<br/>Gate = voiced<br/>Dry immer da, latenzkompensiert"]
+    E --> M["PL_Mix der Poly-Engine<br/>Gate = voiced<br/>Dry immer da, latenzkompensiert"]
     DW["dryWet"] -.-> M
     M --> L["Limiter -0.3 dBFS"] --> O["Audio Out"]
     D1 --> MO["MIDI-Out<br/>nur input_1"]
@@ -364,10 +363,9 @@ Eingang -> Hann-Fenster -> FFT(N)
 - **Drei Betriebsarten:** `ignore` (Default) betritt den Block gar nicht →
   bit-identisch zum Pfad ohne Stufe. `preserve` haelt die Huellkurve an ihrer
   absoluten Frequenz. `remove` entfernt sie ohne Wiederanwendung.
-- **Durchreichung:** Instanz → Codec → Poly-Swap → Poly-Engine → Voice-Pool →
-  Engine je Stimme, gleiches Muster wie der Phase-Lock-Schalter. Der Wunsch ist
-  atomar; angewendet wird er im `service()`-Pfad (ein Ort, kein Lock im
-  Audio-Pfad).
+- **Durchreichung:** Instanz → Poly-Swap → Poly-Engine → Voice-Pool → Engine je
+  Stimme, gleiches Muster wie der Phase-Lock-Schalter. Der Wunsch ist atomar;
+  angewendet wird er im `service()`-Pfad (ein Ort, kein Lock im Audio-Pfad).
 - **Oberflaeche:** experimenteller Umschalter „Formant (exp.)" im Editor
   (aus / bewahren / entfernen), **ohne** Parameter-Attachment; der echte
   Parameter `formantMode` folgt mit WP-61.

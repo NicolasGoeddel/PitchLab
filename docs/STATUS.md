@@ -4363,3 +4363,83 @@ MIDI_POLY bleiben unverändert.
   wurde neu erzeugt.
 - `make test`: **53/53 grün**, `param_race` übersprungen, ~27,9 s.
 
+## WP-46 Schritt 6 — zweiter Mischer und Mono-Codec aus dem Produktivpfad (2026-11-11)
+
+Es gibt jetzt **genau einen Motor** (Poly-Engine) und **genau einen Mischer**
+(`PL_Mix` in der Poly-Engine). Der zweite Mischer und der Codec sind aus der
+Instanz entfernt; das hörbare Verhalten der vier Modi bleibt unverändert.
+
+**Entfernt**
+- `PL_Mix* monoMix` aus `PL_Instance` samt `pl_mix_create()` in `create()`,
+  `pl_mix_prepare()`/`pl_mix_reset()` in `prepare()`, `pl_mix_destroy()` in
+  `destroy()` sowie den `PL_PARAM_DRY_WET`- und Block-Dry/Wet-Aufrufen. Der
+  Mischer der Poly-Engine ist der einzige gebliebene.
+- Der komplette Mono-Zweig im Audio-Pfad: `run_mono_seg()`, die
+  Event-Segmentierung `evs`/`nEv`, `mono_factor_value()`, `mono_gate_value()`
+  sowie die früheren `midiMono`/`refMode`-Fallback-Flags.
+- Der Codec aus der Instanz: `void* hPS`, `PL_Engine* codecEngine`,
+  `pitch_shifter_create/init/initCodec/refreshParams`, die Codec-Aufrufe in
+  `apply_parameter()`/`apply_requests()` und die Diagnose-API
+  `pl_instance_codec_needs_init()` (nirgends sonst benutzt). Die Felder
+  `monoCodecActiveFft` und der Dry-Tap-Abgleich in `service()` entfallen.
+- Das Modul `pitch_shifter_*`/`sparta_pitch_shift_*` bleibt vollständig
+  bestehen und baubar; es wird nur nicht mehr von der Instanz benutzt.
+
+**Gate-Entscheidung an genau einer Stelle**
+- Sie fällt ausschließlich in `apply_requests()` (Kategorie `MODE`): FREE →
+  `PL_POLY_GATE_FORCE_OPEN`, REFERENCE → `PL_POLY_GATE_FROM_VOICED`,
+  MIDI_MONO/MIDI_POLY → `PL_POLY_GATE_NEUTRAL` (aus den gehaltenen Noten).
+  Der frühere zweite Gate-Ort (`mono_gate_value()` über `pl_mix_gate_target()`)
+  ist entfernt. `pl_mix_gate_target()` bleibt als reine Test-/Referenzfunktion
+  im DSP-Modul (genutzt von `mix` und `mono_chain` T6), trifft aber keine
+  Produktionsentscheidung mehr.
+
+**Verhalten, wenn der Poly-Pool nicht bereit ist**
+- Es gibt keinen Codec-Rückfall mehr. Stattdessen reicht `run_dry_fallback()`
+  den gesäuberten Eingang trocken durch (NaN/Inf → 0, Denormale → 0): kein
+  Absturz, kein NaN, keine Allokation, kein Lock. Im Normalfall (Pool nach
+  `prepare()` bereit) wird dieser Zweig nie erreicht. Dokumentiert in
+  `pl_instance.h`/`pl_instance.c` und `docs/SIGNAL_PATHS.md`.
+
+**Vorher/Nachher (b71b7c0 → Schritt 6), `unified_mode`, eingeschwungen**
+
+| Modus | Latenz | FFT | RMS_Sig | Peak_Sig | RMS_Norm | RMS_Sil | RMS_Off | RMS_Dry | V_Sig/V_Sil |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| FREE | 4224 | 4096 | 0,2500 | 0,3536 | 0,2505 | 0,00000 | 0,00000 | 0,3536 | 1/1 |
+| REFERENCE | 4224 | 4096 | 0,2500 | 0,3536 | 0,2505 | 0,00000 | 0,00000 | 0,3536 | 1/1 |
+| MIDI_MONO | 4224 | 4096 | 0,1920 | 0,2736 | 0,2505 | 0,00000 | 0,00000 | 0,3536 | 1/0 |
+| MIDI_POLY | 4224 | 4096 | 0,1920 | 0,2736 | 0,2505 | 0,00000 | 0,00000 | 0,3536 | 1/0 |
+
+Alle Zahlen sind vor und nach dem Umbau **identisch** (gleiche Messung, gleiche
+Fenster; `pl_level_probe`: Latenz + 85 ms Warmup + 4× Glide + 20 ms, 150 ms
+Fenster). Gate-Verhalten unverändert: FREE offen, REFERENCE folgt `voiced`,
+MIDI_MONO/MIDI_POLY aus den gehaltenen Noten; nach Note-Off Wet stumm, Dry
+weiter hörbar.
+
+**Referenzdateien unverändert**
+- `tests/baseline/instance_render.txt`, `offline_render.txt`,
+  `latency_matrix.txt`, `params_golden.txt`: `git diff -- tests/baseline/`
+  ist leer. `ab_null` und `latency_matrix` laufen grün (Codec direkt gebaut).
+  Keine Baseline regeneriert, kein `PL_UPDATE_BASELINES`.
+
+**Tests**
+- Keine Testdatei musste geändert werden: die in der Voruntersuchung genannten
+  Fälle (`mono_chain` T0/T3/T6, `request` R3/R4/R5, `instance` I6b, `engine`
+  E2, `analysis_load`, `overload`) prüfen seit Schritt 5 entweder den
+  **Instanz-/Poly-Pfad** oder den **direkt aufgebauten Codec** und blieben
+  unverändert grün.
+- Codec-Abdeckung bleibt über `ab_null` (bit-identisch), `offline_render`,
+  `engine` E2 (Codec-Adapter bit-identisch) und `mono_chain` T0
+  (Codec-Delay == Instanz-Latenz). Die Produktions-Gate-Regel deckt
+  `unified_mode` G (FREE/REFERENCE/MIDI) ab.
+- `make test`/`ctest`: **54 registriert, 53 grün, `param_race` übersprungen**,
+  Laufzeit ~28,3 s.
+
+**Grenzen eingehalten:** kein Parameter-/Deskriptor-/`docs/PARAMETERS.md`-
+Eingriff, keine Baseline-Regenerierung, T2 (14–16 kHz, 1,2554 dB) unangetastet,
+kein Push/Amend/Rebase.
+
+**Offen für Schritt 7:** voller `./scripts/ci.sh` (inkl. ASan/TSan und
+`engine_stability`) sowie die abschließende Doku-/Statuspflege. Der Lauf dauert
+voraussichtlich 10–20 Minuten (der Sanitizer-Build ist der längste Anteil,
+`engine_stability` läuft am Ende einmal).

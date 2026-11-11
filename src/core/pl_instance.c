@@ -8,11 +8,8 @@
  */
 #include "pl_instance.h"
 
-#include "pitch_shifter_codec.h"
 #include "pl_poly_swap.h"
 #include "pl_engine.h"
-#include "pl_mix.h"
-#include "pl_latency.h"
 #include "pl_pitch_detect.h"
 #include "pl_reference_track.h"
 #include "pl_midi_out.h"
@@ -75,15 +72,15 @@ struct PL_Instance {
     int    nIn, nOut;
 
     /* DSP-Module */
-    void*             hPS;
     PL_PolySwap*      polySwap;
     int               polyChannels;
     int               polyPrepared;
 
-    /* WP-42: Engine-Auswahl als DATEN. Beide Adapter sind nicht-besitzende
-     * Views auf hPS bzw. polySwap; der aktive Pfad waehlt nur den Zeiger.
-     * Der Audio-Aufruf laeuft ausschliesslich ueber pl_engine_process(). */
-    PL_Engine*        codecEngine;
+    /* WP-42/WP-46 Schritt 6: Engine-Auswahl als DATEN. Der Adapter ist eine
+     * nicht-besitzende View auf polySwap. Der Audio-Aufruf laeuft
+     * ausschliesslich ueber pl_engine_process(); es gibt nur noch EINEN
+     * Motor (die Poly-Engine). Der Mono-Codec wird von der Instanz weder
+     * angelegt noch gehalten noch aufgerufen. */
     PL_Engine*        swapEngine;
 
     /* WP-40: expliziter Analyse-Transport je Block. Ersetzt die frueheren
@@ -111,14 +108,12 @@ struct PL_Instance {
     PL_PitchDetector* refDetector;
     PL_ReferenceTrack* refTrack;
     PL_FactorResolver* resolver;
-    PL_Mix*           monoMix;
     PL_Bend           bend;
 
     int  polyKeyDown[128];
     int  polySustained[128];
     int  polySounding;
     int  polySustainDown;
-    int  monoCodecActiveFft;
 
     /* WP-46 Schritt 4: zuletzt gespielte Note im MIDI_MONO-Polypfad. Seit
      * WP-49 ist das zugleich die klingende Note des Notenstapels (oberster
@@ -419,18 +414,14 @@ static void request_engine_from_params(PL_Instance* s)
 }
 
 /* Latenz der AKTIVEN Konfiguration (WP-30.3, einzige Latenzquelle).
- * WP-42: ausschliesslich ueber den Engine-Vertrag; die Adapter reichen die
- * modulspezifischen Getter 1:1 durch. Mono: aktive Codec-FFT, Poly: aktive
- * Swap-FFT (beides identisch zum frueheren direkten Aufruf). */
+ * WP-46 Schritt 6: Es gibt nur noch den Poly-Motor; die gemeldete Latenz ist
+ * ausschliesslich die der aktiven Swap-Engine. Ein nicht aufgebauter Pool
+ * meldet 0 (definierter Zustand, kein Codec-Ersatzpfad). */
 static int latency_from_active(const PL_Instance* s)
 {
-    PL_Engine* e;
-    if (s == NULL)
+    if (s == NULL || s->swapEngine == NULL)
         return 0;
-    e = active_is_poly(s) ? s->swapEngine : s->codecEngine;
-    if (e == NULL)
-        return 0;
-    return pl_engine_latency(e);
+    return pl_engine_latency(s->swapEngine);
 }
 
 /* Latenz des aktiven Pfads berechnen und atomar zwischenspeichern. */
@@ -458,28 +449,17 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
 
     switch (id) {
     case PL_PARAM_PITCH_SEMITONES:
-    {
-        /* WP-32b: Im laufenden Betrieb wird der Mono-Faktor blocklokal in
-         * process() aus dem Snapshot gesetzt. Fuer den FREE-Modus bleibt die
-         * sofortige Zielwert-Spiegelung (atomar, thread-sicher) erhalten, damit
-         * ein zum Aufbau gesetzter Faktor bereits in initCodec/resetFactor
-         * wirksam ist (bit-identische Goldens). Der Resolver-Zielwert wird NICHT
-         * mehr hier gelesen (das war die Race-Quelle). */
-        const float semis = value;
+        /* WP-46 Schritt 6: Der Halbton-Offset geht ausschliesslich an den
+         * Poly-Motor; der frueher gespiegelte Codec-Zielwert ist entfallen. */
         if (s->polySwap != NULL)
-            pl_poly_swap_set_pitch_offset_semitones(s->polySwap, semis);
-        if (s->hPS != NULL && pl_instance_active_mode(s) == PL_SRC_FREE) {
-            pitch_shifter_setPitchShiftFactor(s->hPS,
-                pl_semitones_to_factor(semis));
-        }
+            pl_poly_swap_set_pitch_offset_semitones(s->polySwap, value);
         break;
-    }
 
     case PL_PARAM_FFT_SIZE:
     case PL_PARAM_OVERSAMPLING:
-        /* WP-33: NUR Wunsch. Codec-Option + Poly-Reconfigure werden
-         * ausschliesslich in service() angewendet; der Panik-Wunsch bleibt
-         * hier, weil er kein Umbau ist. */
+        /* WP-33: NUR Wunsch. Der Poly-Reconfigure wird ausschliesslich in
+         * service() angewendet; der Panik-Wunsch bleibt hier, weil er kein
+         * Umbau ist. */
         request_engine_from_params(s);
         if (live && s->midiOut != NULL)
             pl_midi_out_request_panic(s->midiOut);
@@ -552,7 +532,6 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     }
 
     case PL_PARAM_GLIDE_MS:
-        if (s->hPS != NULL)      pitch_shifter_setSmoothingTimeMs(s->hPS, value);
         if (s->polySwap != NULL) pl_poly_swap_set_glide_ms(s->polySwap, value);
         break;
 
@@ -567,10 +546,9 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
         break;
 
     case PL_PARAM_DRY_WET:
+        /* Einziger Mischer ist die PL_Mix-Instanz der Poly-Engine. */
         if (s->polySwap != NULL)
             pl_poly_swap_set_dry_wet(s->polySwap, value * 0.01f);
-        if (s->monoMix != NULL)
-            pl_mix_set_dry_wet(s->monoMix, value * 0.01f);
         break;
 
     case PL_PARAM_SPREAD:
@@ -610,9 +588,9 @@ static void apply_all_parameters(PL_Instance* s, int mode)
 /*        Anforderungen anwenden (NUR Control-Thread, WP-33)          */
 /* ------------------------------------------------------------------ */
 
-/* WP-45: Phase-Lock-Modus auf BEIDE Synthespfade anwenden.
- * Reines Flag (keine Allokation, kein Umbau); Codec und Poly-Swap halten je
- * einen Spiegel, den spaeter gebaute Engines erben. Nur Control-Thread.
+/* WP-45: Phase-Lock-Modus auf den Poly-Motor anwenden.
+ * Reines Flag (keine Allokation, kein Umbau); Poly-Swap haelt einen Spiegel,
+ * den spaeter gebaute Engines erben. Nur Control-Thread.
  * `mode`: 0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege, 4 = Gebiet. */
 static void apply_phase_lock(PL_Instance* s, int mode)
 {
@@ -621,15 +599,13 @@ static void apply_phase_lock(PL_Instance* s, int mode)
     if (mode > SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX)
         mode = SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX;
 
-    if (s->hPS != NULL)
-        pitch_shifter_setPhaseLockMode(s->hPS, mode);
     if (s->polySwap != NULL)
         pl_poly_swap_set_phase_lock_mode(s->polySwap, mode);
 }
 
-/* WP-60: Formant-Betriebsart auf BEIDE Synthespfade anwenden. Reines Flag
- * (keine Allokation, kein Umbau); Codec und Poly-Swap halten je einen Spiegel,
- * den spaeter gebaute Engines erben. Nur Control-Thread.
+/* WP-60: Formant-Betriebsart auf den Poly-Motor anwenden. Reines Flag
+ * (keine Allokation, kein Umbau); Poly-Swap haelt einen Spiegel, den spaeter
+ * gebaute Engines erben. Nur Control-Thread.
  * `mode`: 0 = Ignore, 1 = Preserve, 2 = Remove. */
 static void apply_formant(PL_Instance* s, int mode)
 {
@@ -638,8 +614,6 @@ static void apply_formant(PL_Instance* s, int mode)
     if (mode > SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX)
         mode = SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX;
 
-    if (s->hPS != NULL)
-        pitch_shifter_setFormantMode(s->hPS, mode);
     if (s->polySwap != NULL)
         pl_poly_swap_set_formant_mode(s->polySwap, mode);
 }
@@ -653,8 +627,8 @@ static int apply_requests(PL_Instance* s)
 {
     int applied = 0;
 
-    /* 1. ENGINE (FFT/Oversampling): die Codec-Optionen sind selbst nur
-     *    Wuensche (reinitRequested); der teure Build folgt in initCodec(). */
+    /* 1. ENGINE (FFT/Oversampling): reiner Wunsch an die Swap-Engine; gebaut
+     *    wird budgetiert in service()/collect_garbage. */
     {
         PL_RequestSlot* r = &s->req[PL_RQ_ENGINE];
         const unsigned seq =
@@ -664,14 +638,6 @@ static int apply_requests(PL_Instance* s)
                 pl_clamp(atomic_load_explicit(&r->a, memory_order_relaxed), 0, 3);
             const int osIdx =
                 pl_clamp(atomic_load_explicit(&r->b, memory_order_relaxed), 0, 1);
-            if (s->hPS != NULL) {
-                pitch_shifter_setFFTSizeOption(s->hPS,
-                    (PITCH_SHIFTER_FFTSIZE_OPTIONS)
-                        pl_params_fft_option_from_index(fftIdx));
-                pitch_shifter_setOSampOption(s->hPS,
-                    (PITCH_SHIFTER_OSAMP_OPTIONS)
-                        pl_params_oversampling_option_from_index(osIdx));
-            }
             if (s->polySwap != NULL) {
                 pl_poly_swap_reconfigure(s->polySwap,
                     pl_params_fft_size_from_index(fftIdx),
@@ -685,9 +651,9 @@ static int apply_requests(PL_Instance* s)
         }
     }
 
-    /* 2. CHANNELS: setzt nur den Codec-Wunsch (new_nChannels + reinitRequested).
-     *    Aktiv wird die neue Kanalzahl erst mit dem Swap im Audio-Pfad; bis
-     *    dahin arbeitet die Engine unveraendert weiter. */
+    /* 2. CHANNELS: im Poly-Pfad bleibt ein Kanalwunsch latent. Die
+     *    Swap-Engine laeuft mit der Aufbau-Kanalzahl; der Wunsch wird nur als
+     *    aktiv verbucht (Diagnose/Stats), es wird nichts umgebaut. */
     {
         PL_RequestSlot* r = &s->req[PL_RQ_CHANNELS];
         const unsigned seq =
@@ -696,8 +662,6 @@ static int apply_requests(PL_Instance* s)
             const int ch =
                 pl_clamp(atomic_load_explicit(&r->a, memory_order_relaxed),
                          1, PL_INSTANCE_MAX_CHANNELS);
-            if (s->hPS != NULL)
-                pitch_shifter_setNumChannels(s->hPS, ch);
             atomic_store_explicit(&r->activeA, ch, memory_order_relaxed);
             atomic_store_explicit(&r->appliedSeq, seq, memory_order_relaxed);
             atomic_fetch_add_explicit(&r->applies, 1u, memory_order_relaxed);
@@ -729,7 +693,10 @@ static int apply_requests(PL_Instance* s)
      *    Poly-Motor mit EINER wirksamen Stimme. FREE erzwingt das Gate offen
      *    (Dauer-Haltenote), REFERENCE laesst es "voiced" folgen, MIDI_MONO
      *    bleibt neutral (Gate aus den gehaltenen Noten). MIDI_POLY bleibt
-     *    unveraendert (neutral, volle Stimmenzahl). */
+     *    unveraendert (neutral, volle Stimmenzahl).
+     *    WP-46 Schritt 6: Die Gate-Entscheidung faellt AUSSCHLIESSLICH hier
+     *    (einziger Gate-Wunsch im Produktivpfad); einen zweiten Gate-Ort im
+     *    Audio-Pfad gibt es nicht mehr. */
     {
         PL_RequestSlot* r = &s->req[PL_RQ_MODE];
         const unsigned seq =
@@ -786,7 +753,7 @@ static int apply_requests(PL_Instance* s)
     }
 
     /* 5. PHASE_LOCK (WP-45, experimentell): kein Umbau, nur ein Modus auf
-     *    Codec UND Poly-Swap, damit der Schalter in allen Modi wirkt. */
+     *    den Poly-Swap, damit der Schalter in allen Modi wirkt. */
     {
         PL_RequestSlot* r = &s->req[PL_RQ_PHASE_LOCK];
         const unsigned seq =
@@ -804,8 +771,8 @@ static int apply_requests(PL_Instance* s)
         }
     }
 
-    /* 6. FORMANT (WP-60, experimentell): kein Umbau, nur ein Modus auf Codec
-     *    UND Poly-Swap (gleiches Muster wie PHASE_LOCK). */
+    /* 6. FORMANT (WP-60, experimentell): kein Umbau, nur ein Modus auf den
+     *    Poly-Swap (gleiches Muster wie PHASE_LOCK). */
     {
         PL_RequestSlot* r = &s->req[PL_RQ_FORMANT];
         const unsigned seq =
@@ -837,7 +804,6 @@ PL_Instance* pl_instance_create(void)
     if (s == NULL)
         return NULL;
 
-    pitch_shifter_create(&s->hPS);
     s->detector    = pl_pitch_detect_create();
     s->refDetector = pl_pitch_detect_create();
     s->refTrack    = pl_reference_track_create();
@@ -854,11 +820,9 @@ PL_Instance* pl_instance_create(void)
     s->activeValue.semitones = 0.0f;
     s->activeValue.factor = 1.0f;
     s->polySwap    = pl_poly_swap_create();
-    s->monoMix     = pl_mix_create();
 
-    /* WP-42: Engine-Views. Die Adapter halten nur Fremdzeiger und werden im
-     * destroy() freigegeben, BEVOR die Module selbst zerstoert werden. */
-    s->codecEngine = pl_engine_from_codec(s->hPS);
+    /* WP-42/WP-46 Schritt 6: Der Adapter haelt nur einen Fremdzeiger und wird
+     * im destroy() freigegeben, BEVOR das Modul selbst zerstoert wird. */
     s->swapEngine  = pl_engine_from_swap(s->polySwap);
 
     pl_bend_init(&s->bend, 48000.0);
@@ -955,18 +919,13 @@ void pl_instance_destroy(PL_Instance** inst)
     pl_factor_source_destroy(&s->srcFixed);
     pl_factor_chain_destroy(&s->factorChain);
     s->activeSource = NULL;
-    if (s->polySwap != NULL)
-        pl_poly_swap_destroy(&s->polySwap);
-    if (s->monoMix != NULL)
-        pl_mix_destroy(&s->monoMix);
 
-    /* WP-42: nur die Adapter freigeben (destroy der Module folgt darunter). */
-    if (s->codecEngine != NULL)
-        pl_engine_destroy(s->codecEngine);
+    /* WP-42: Adapter zuerst freigeben (View auf polySwap), dann das Modul. */
     if (s->swapEngine != NULL)
         pl_engine_destroy(s->swapEngine);
+    if (s->polySwap != NULL)
+        pl_poly_swap_destroy(&s->polySwap);
 
-    pitch_shifter_destroy(&s->hPS);
     free(s->monoScratch);
     free(s->refScratch);
     free(s);
@@ -1013,7 +972,7 @@ static void store_initial(PL_Instance* s, const PL_ParamBlock* initial)
 int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
                         int nIn, int nOut, const PL_ParamBlock* initial)
 {
-    if (s == NULL || s->hPS == NULL)
+    if (s == NULL)
         return -1;
 
     s->sampleRate = sampleRate;
@@ -1021,8 +980,6 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     s->nIn        = nIn;
     s->nOut       = nOut;
     s->layoutChannels = pl_clamp(nIn, 1, PL_INSTANCE_MAX_CHANNELS);
-
-    pitch_shifter_init(s->hPS, (int)(sampleRate + 0.5));
 
     /* 1. RESYNC-Durchlauf: Konfiguration VOR der Engine-Allokation. */
     store_initial(s, initial);
@@ -1038,9 +995,6 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     pl_instance_request_channels(s, s->layoutChannels);
     apply_requests(s);
 
-    pitch_shifter_initCodec(s->hPS);
-    s->monoCodecActiveFft = pitch_shifter_getActiveFFTSize(s->hPS);
-
     if (s->detector != NULL)
         pl_pitch_detect_prepare(s->detector, sampleRate);
     if (s->refDetector != NULL)
@@ -1054,11 +1008,6 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
                           pl_max(maxBlock, 1024)) != 0) {
         return -1;
     }
-
-    if (s->monoMix != NULL)
-        pl_mix_prepare(s->monoMix, sampleRate, s->layoutChannels,
-                       pl_max(maxBlock, 1024),
-                       pl_latency_samples(current_fft_size(s)));
 
     if (s->midiOut != NULL) {
         pl_midi_out_request_panic(s->midiOut);
@@ -1120,23 +1069,19 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
         apply_all_parameters(s, PL_MODE_RESYNC);
         /* Wuensche (maxVoices/Modus) auf die vorbereitete Poly-Engine anwenden. */
         apply_requests(s);
-        /* WP-45: Schalter auf die FRISCH gebauten Engines anwenden (Codec und
-         * Poly), auch wenn der Wunsch unveraendert (Default AN) ist. */
+        /* WP-45: Schalter auf die FRISCH gebaute Poly-Engine anwenden, auch
+         * wenn der Wunsch unveraendert (Default AN) ist. */
         apply_phase_lock(s, atomic_load_explicit(&s->req[PL_RQ_PHASE_LOCK].a,
                                                  memory_order_relaxed));
-        /* WP-60: Formant-Betriebsart auf die frisch gebauten Engines. */
+        /* WP-60: Formant-Betriebsart auf die frisch gebaute Poly-Engine. */
         apply_formant(s, atomic_load_explicit(&s->req[PL_RQ_FORMANT].a,
                                               memory_order_relaxed));
-        pitch_shifter_refreshParams(s->hPS);
 
         /* Snap der Poly-Mischung: dryWet-Ziel und Gate sofort uebernehmen,
          * damit der Startzustand exakt der Konfiguration entspricht (kein
          * Einblenden eines alten Defaults). */
         if (s->polySwap != NULL && s->polyPrepared)
             pl_poly_swap_reset(s->polySwap);
-
-        if (s->monoMix != NULL)
-            pl_mix_reset(s->monoMix);
     }
 
     s->absSample = 0;
@@ -1192,7 +1137,7 @@ void pl_instance_set_param(PL_Instance* s, PL_ParamId id, double value)
 
 void pl_instance_resync(PL_Instance* s, const PL_ParamBlock* values)
 {
-    if (s == NULL || s->hPS == NULL)
+    if (s == NULL)
         return;
     store_initial(s, values);
     apply_all_parameters(s, PL_MODE_RESYNC);
@@ -1200,13 +1145,12 @@ void pl_instance_resync(PL_Instance* s, const PL_ParamBlock* values)
      * geladener Zustand nicht auf einen Timer-Service warten muss. */
     apply_requests(s);
     /* WP-45: Phase-Lock-Zustand bleibt ausserhalb des States; nach einem
-     * Resync trotzdem auf die Engines durchziehen. */
+     * Resync trotzdem auf die Engine durchziehen. */
     apply_phase_lock(s, atomic_load_explicit(&s->req[PL_RQ_PHASE_LOCK].a,
                                              memory_order_relaxed));
     /* WP-60: Formant-Betriebsart ebenfalls (nicht Teil des States). */
     apply_formant(s, atomic_load_explicit(&s->req[PL_RQ_FORMANT].a,
                                           memory_order_relaxed));
-    pitch_shifter_refreshParams(s->hPS);
 }
 
 void pl_instance_begin_block(PL_Instance* s, const PL_ParamBlock* values)
@@ -1284,7 +1228,7 @@ void pl_instance_request_mode(PL_Instance* s, int source)
 }
 
 /* WP-45 (experimentell): nur ein atomarer Wunsch; Anwendung in service().
- * Gilt fuer Codec und Poly-Swap (alle Modi). `mode`: 0 = Aus, 1 = Voll,
+ * Gilt fuer den Poly-Swap (alle Modi). `mode`: 0 = Aus, 1 = Voll,
  * 2 = Schmal, 3 = Traege, 4 = Gebiet; ausserhalb 0..4 wird begrenzt. */
 void pl_instance_set_phase_lock(PL_Instance* s, int mode)
 {
@@ -1307,7 +1251,7 @@ int pl_instance_get_phase_lock(const PL_Instance* s)
 }
 
 /* WP-60 (experimentell): nur ein atomarer Wunsch; Anwendung in service().
- * Gilt fuer Codec und Poly-Swap (alle Modi). */
+ * Gilt fuer den Poly-Swap (alle Modi). */
 void pl_instance_set_formant_mode(PL_Instance* s, int mode)
 {
     if (s == NULL)
@@ -1394,31 +1338,6 @@ static void update_factor_value(PL_Instance* s)
     }
 }
 
-static int mono_gate_value(PL_Instance* s)
-{
-    /* WP-30.2: Quellmodus fuer das Gate kommt aus dem Block-Snapshot.
-     * WP-43: OB das Gate aus Noten kommt, entscheidet der Plan
-     * (gate_from_notes), nicht mehr die Codeverzweigung ueber src. */
-    const int src = (int)(bget(s, PL_PARAM_PITCH_SOURCE) + 0.5f);
-    int noteHeld = 0;
-    if (s->blockPlan.gate_from_notes)
-        noteHeld = (s->resolver != NULL
-                    && pl_factor_resolver_getActiveNote(s->resolver) >= 0)
-                   ? 1 : 0;
-    return pl_mix_gate_target(src, s->frame.voiced, noteHeld);
-}
-
-static float mono_factor_value(PL_Instance* s)
-{
-    /* WP-30.2: Semitones blocklokal; WP-40: Faktor aus der aktiven Quelle. */
-    const float semis = block_semitones(s) + pl_bend_get_semis(&s->bend);
-    float f = pl_factor_apply_semitones_offset(s->activeValue.factor, semis);
-    /* WP-34: Faktor-Grenze absichern (kein unendlicher/NaN-Faktor in die Engine). */
-    if (!isfinite(f) || f <= 0.0f)
-        f = 1.0f;
-    return f;
-}
-
 /* WP-42: Audio-Aufruf ausschliesslich ueber den Engine-Vertrag. Der Adapter
  * reicht 1:1 an das jeweilige Modul weiter - hier findet KEINE eigene Logik
  * statt (kein Gate, kein Faktor, keine Segmentierung). `events` wird bewusst
@@ -1441,35 +1360,36 @@ static void engine_process(PL_Instance* s, PL_Engine* e,
     pl_engine_process(e, &b);
 }
 
-static void run_mono_seg(PL_Instance* s, const float* in0, float* const* out,
-                         int pos, int len, int nSeg, int nOut)
+/* WP-46 Schritt 6: definierter Rueckfall, wenn der Poly-Pool NICHT bereit ist
+ * (vor dem ersten prepare() oder nach einem fehlgeschlagenen Aufbau). Es gibt
+ * keinen Codec-Ersatzpfad mehr. Statt zu schweigen oder zu abstuerzen wird der
+ * gesaeuberte Eingang trocken durchgereicht (NaN/Inf -> 0, Denormale -> 0):
+ * kein Absturz, kein NaN, keine Allokation, kein Lock, kein Zustand.
+ *
+ * Wichtig: Der Normalfall (Pool bereit) erreicht diese Funktion nie - alle
+ * vier Modi laufen dann ueber den Poly-Motor mit eigener PL_Mix-Instanz. */
+static void run_dry_fallback(const float* const* in, float* const* out,
+                             int nIn, int nOut, int nSamples)
 {
-    const float* segIn[2];
-    float* segOut[2];
     int ch, i;
 
-    if (len <= 0 || in0 == NULL || out == NULL || out[0] == NULL)
+    if (out == NULL || nSamples <= 0)
         return;
-    for (ch = 0; ch < nSeg && ch < 2; ++ch) {
-        segIn[ch]  = in0 + pos;
-        segOut[ch] = out[ch] + pos;
+    if (in == NULL || in[0] == NULL) {
+        for (ch = 0; ch < nOut; ++ch)
+            if (out[ch] != NULL)
+                memset(out[ch], 0, (size_t)nSamples * sizeof(float));
+        return;
     }
-
-    engine_process(s, s->codecEngine, (const float* const*)segIn, segOut,
-                   nSeg, nOut, len);
-
-    if (s->monoMix != NULL && s->blockPlan.dry_in_mix
-        && s->monoScratchCap >= pos + len) {
-        const int gateOpen = mono_gate_value(s);
-        const float* dry = s->monoScratch;
-        for (i = 0; i < len; ++i) {
-            const int sp = pos + i;
-            int c;
-            pl_mix_tick(s->monoMix, gateOpen);
-            pl_mix_push(s->monoMix, dry[sp]);
-            for (c = 0; c < nOut; ++c)
-                if (out[c] != NULL)
-                    out[c][sp] = pl_mix_mix_ch(s->monoMix, c, out[c][sp]);
+    for (i = 0; i < nSamples; ++i) {
+        const float v0 = pl_audio_sanitize(in[0][i]);
+        for (ch = 0; ch < nOut; ++ch) {
+            if (out[ch] == NULL)
+                continue;
+            if (ch > 0 && ch < nIn && in[ch] != NULL)
+                out[ch][i] = pl_audio_sanitize(in[ch][i]);
+            else
+                out[ch][i] = v0;
         }
     }
 }
@@ -1540,31 +1460,25 @@ int pl_instance_process(PL_Instance* s,
     int refPolyMode;
     int polyMode;
     int monoPolyMode;
-    int midiMono;
-    int refMode;
     int srcBlock;
-    int nEv = 0;
     int nSel = 0;
     int evDropped = 0;
-    PL_MidiInEvent evs[PL_INSTANCE_MAX_IN_EVENTS];
     PL_MidiInEvent sel[PL_INSTANCE_MAX_IN_EVENTS];
 
     if (nOutEvents != NULL)
         *nOutEvents = 0;
-    if (s == NULL || s->hPS == NULL || out == NULL || in == NULL)
+    if (s == NULL || out == NULL || in == NULL)
         return 0;
     if (inEvents == NULL)
         nInEvents = 0;
 
     /* WP-30.2: Alle blocklokalen Entscheidungswerte ausschliesslich aus dem
      * von begin_block() kopierten Snapshot:
-     *   pitchSource     -> Modus-Dispatch (Poly/Mono/Reference) + Gate
-     *   pitchSemitones  -> FREE-/Mono-/Poly-Faktor (weiter unten)
+     *   pitchSource     -> Modus-Dispatch (alle vier Modi: Poly-Motor) + Gate
+     *   pitchSemitones  -> FREE-/Poly-Faktor (weiter unten)
      *   midiOutEnabled  -> MIDI-Out-Gate (weiter unten)
-     *   dryWet          -> Mischziel, blocklokal vorrangig (Mix/Swap) */
+     *   dryWet          -> Mischziel der Poly-Engine (einziger Mischer) */
     srcBlock = (int)(bget(s, PL_PARAM_PITCH_SOURCE) + 0.5f);
-    if (s->monoMix != NULL)
-        pl_mix_set_dry_wet(s->monoMix, bget(s, PL_PARAM_DRY_WET) * 0.01f);
 
     /* WP-43: Signalfluss als Daten. Maske aus dem (blocklokalen) pitchSource,
      * validieren, in den Block-Plan uebersetzen. Im Produktivpfad ist die
@@ -1624,10 +1538,9 @@ int pl_instance_process(PL_Instance* s,
         }
     }
 
-    /* WP-33: Der Audio-Thread FORDERT nur an (atomar, allokationsfrei) - er
-     * baut nicht und setzt keinen Codec-Zustand. Die Kanalzahl wird
-     * ausschliesslich in service() angewendet; bis dahin arbeitet die aktive
-     * Engine unveraendert mit der alten Kanalzahl weiter. */
+    /* WP-33/WP-46 Schritt 6: Der Audio-Thread FORDERT nur an (atomar,
+     * allokationsfrei) - er baut nichts. Ein Kanalwunsch bleibt im Poly-Pfad
+     * latent; die aktive Engine laeuft unveraendert weiter. */
     pl_instance_request_channels(s, pl_clamp(nIn, 1, PL_INSTANCE_MAX_CHANNELS));
 
     /* ---- P3 / Dual-Input: Detection input_1, Referenz auf input_2 ----
@@ -1812,12 +1725,11 @@ int pl_instance_process(PL_Instance* s,
      * AKTIVE Modus (WP-33, pl_instance_active_mode) ist nur fuer
      * Latenz/Service/Diagnose (Message-Thread) relevant. */
     /* WP-43: Die Entscheidung "laeuft eine Engine und auf welchem Pfad" kommt
-     * aus dem Plan (engine_used). Die physische Auswahl Codec vs. Swap bleibt
-     * bis WP-50/52 strukturell an den Modus gebunden.
-     * WP-46 Schritt 3/4/5: FREE, REFERENCE und MIDI_MONO laufen ueber den
-     * Poly-Motor (je eine wirksame Stimme). `polyMode` (MIDI_POLY) bleibt
-     * inhaltlich unveraendert. Faellt der Poly-Pool weg (nicht vorbereitet),
-     * bleiben die Ein-Stimmen-Modi als Rueckfall auf dem alten Codec-Pfad. */
+     * aus dem Plan (engine_used).
+     * WP-46 Schritt 3/4/5/6: ALLE vier Modi laufen ueber den Poly-Motor (FREE,
+     * REFERENCE, MIDI_MONO je eine wirksame Stimme; MIDI_POLY unveraendert).
+     * Es gibt keinen Mono-Codec-Zweig mehr. Ist der Pool nicht bereit
+     * (polySwap == NULL oder nicht vorbereitet), greift run_dry_fallback(). */
     freeMode = s->blockPlan.engine_used && (srcBlock == PL_SRC_FREE)
                && s->polySwap != NULL && s->polyPrepared;
     refPolyMode = s->blockPlan.engine_used && (srcBlock == PL_SRC_REFERENCE)
@@ -1846,13 +1758,6 @@ int pl_instance_process(PL_Instance* s,
         s->freeHeldNote = -1;
     }
 
-    midiMono = (!polyMode && !monoPolyMode && !freeMode && !refPolyMode
-                && s->blockPlan.engine_used
-                && s->resolver != NULL && srcBlock == PL_SRC_MIDI_MONO);
-    refMode = (!polyMode && !monoPolyMode && !freeMode && !refPolyMode
-               && s->blockPlan.engine_used
-               && s->resolver != NULL && srcBlock == PL_SRC_REFERENCE);
-
     /* WP-49: Notenstapel nur im Ein-Stimmen-Modus fuehren.
      *  - Eintritt: Stapel aus den aktuell gehaltenen Tasten aufbauen, damit
      *    kein Ton verloren geht und keine Note haengen bleibt; der oberste Ton
@@ -1871,22 +1776,6 @@ int pl_instance_process(PL_Instance* s,
         mono_stack_clear(s);
     }
     s->monoStackActivePrev = monoPolyMode;
-
-    if (!polyMode && !monoPolyMode && midiMono) {
-        const int lastOff = pl_max(0, nSamples - 1);
-        int k;
-        /* WP-34: bereits deterministisch ausgewaehlte Events (sel/nSel). */
-        for (k = 0; k < nSel && nEv < PL_INSTANCE_MAX_IN_EVENTS; ++k) {
-            PL_MidiInEvent ev = sel[k];
-            ev.sampleOffset = pl_clamp(ev.sampleOffset, 0, lastOff);
-            evs[nEv++] = ev;
-        }
-
-        pitch_shifter_setPitchShiftFactor(s->hPS,
-            pl_factor_apply_semitones_offset(
-                s->activeValue.factor,
-                block_semitones(s)));
-    }
 
     if (monoPolyMode) {
         /* WP-46 Schritt 4: MIDI_MONO = "MIDI_POLY mit genau einer Stimme".
@@ -2248,75 +2137,12 @@ int pl_instance_process(PL_Instance* s,
             }
         }
     } else {
-        const int nSeg0 = pl_max(nIn, nOut);
-        const int nSeg = pl_min(nSeg0, 2);
-        const float* in0 = in[0];
-        int pos;
-        int i;
-
-        if (midiMono && nEv > 0) {
-            pos = 0;
-            for (i = 0; i < nEv; ++i) {
-                const int off = pl_clamp(evs[i].sampleOffset, 0,
-                                         pl_max(0, nSamples - 1));
-                const int etype = evs[i].type;
-                if (off > pos) {
-                    pl_bend_advance(&s->bend, off - pos);
-                    run_mono_seg(s, in0, out, pos, off - pos, nSeg, nOut);
-                    pos = off;
-                }
-                pl_factor_resolver_handleEvent(s->resolver, &evs[i]);
-                /* WP-40: Note-/Sustain-Zustand hat sich geaendert -> Faktor
-                 * aus der aktiven Quelle neu lesen (sample-genau wie zuvor). */
-                update_factor_value(s);
-                if (etype == PL_MIDIIN_PITCH_BEND)
-                    pl_bend_set_bend14(&s->bend, evs[i].value);
-                else if (etype == PL_MIDIIN_NOTE_OFF
-                         || etype == PL_MIDIIN_ALL_NOTES_OFF)
-                    pl_bend_reset(&s->bend);
-
-                if (etype == PL_MIDIIN_NOTE_ON || pl_bend_is_active(&s->bend))
-                    pitch_shifter_resetPitchShiftFactor(s->hPS,
-                                                        mono_factor_value(s));
-                else
-                    pitch_shifter_setPitchShiftFactor(s->hPS,
-                                                      mono_factor_value(s));
-            }
-            if (pos < nSamples) {
-                pl_bend_advance(&s->bend, nSamples - pos);
-                if (pl_bend_is_active(&s->bend))
-                    pitch_shifter_resetPitchShiftFactor(s->hPS,
-                                                        mono_factor_value(s));
-                run_mono_seg(s, in0, out, pos, nSamples - pos, nSeg, nOut);
-            }
-        } else {
-            if (midiMono) {
-                pl_bend_advance(&s->bend, nSamples);
-                if (pl_bend_is_active(&s->bend))
-                    pitch_shifter_resetPitchShiftFactor(s->hPS,
-                                                        mono_factor_value(s));
-            }
-            if (refMode) {
-                const float f = mono_factor_value(s);
-                if (atomic_load_explicit(&s->refSnapPending,
-                                         memory_order_relaxed) != 0
-                    && pl_reference_track_factor_valid(s->refTrack)) {
-                    pitch_shifter_resetPitchShiftFactor(s->hPS, f);
-                    atomic_store_explicit(&s->refSnapPending, 0,
-                                          memory_order_relaxed);
-                } else {
-                    pitch_shifter_setPitchShiftFactor(s->hPS, f);
-                }
-            }
-            if (!midiMono && !refMode) {
-                /* WP-30.2: FREE-Faktor blocklokal aus dem Snapshot - der
-                 * Blockwert hat Vorrang vor einem spaeteren Setter.
-                 * WP-40: Wert kommt unveraendert aus der aktiven Quelle. */
-                pitch_shifter_setPitchShiftFactor(s->hPS,
-                    s->activeValue.factor);
-            }
-            run_mono_seg(s, in0, out, 0, nSamples, nSeg, nOut);
-        }
+        /* WP-46 Schritt 6: Der Poly-Pool ist nicht bereit (vor prepare() oder
+         * nach einem fehlgeschlagenen Aufbau). Es gibt keinen Codec-
+         * Ersatzpfad mehr: gesaeuberter Dry-Durchgriff (run_dry_fallback).
+         * Kein NaN, kein Absturz, keine Allokation, kein Lock. Ereignisse
+         * werden in diesem Zustand nicht interpretiert. */
+        run_dry_fallback(in, out, nIn, nOut, nSamples);
     }
 
     /* ---- P4: Latenz-kompensierte MIDI-Events in den Ausgang ---- */
@@ -2374,10 +2200,6 @@ int pl_instance_process(PL_Instance* s,
     s->absSample += nSamples;
 
     /* ---- P5/P6: UI-Anzeige ---- */
-    if (s->resolver != NULL)
-        atomic_store_explicit(&s->uiPlayedNote,
-            midiMono ? pl_factor_resolver_getActiveNote(s->resolver) : -1,
-            memory_order_relaxed);
     if (polyMode || freeMode || refPolyMode || monoPolyMode) {
         int v;
         /* MIDI_POLY meldet wie bisher 1.0 (der Faktor steckt in den Stimmen).
@@ -2403,9 +2225,9 @@ int pl_instance_process(PL_Instance* s,
             monoPolyMode ? s->monoPolyPlayedNote : -1,
             memory_order_relaxed);
     } else {
-        atomic_store_explicit(&s->uiEffectiveFactor,
-            pitch_shifter_getSmoothedPitchShiftFactor(s->hPS),
-            memory_order_relaxed);
+        /* Pool nicht bereit (Dry-Fallback): neutraler Faktor, keine Note. */
+        atomic_store_explicit(&s->uiEffectiveFactor, 1.0f, memory_order_relaxed);
+        atomic_store_explicit(&s->uiPlayedNote, -1, memory_order_relaxed);
     }
 
     return 0;
@@ -2418,7 +2240,7 @@ int pl_instance_process(PL_Instance* s,
 void pl_instance_service(PL_Instance* s)
 {
     int lat;
-    if (s == NULL || s->hPS == NULL)
+    if (s == NULL)
         return;
 
     /* 0. WP-33: vereinigte Anforderungen anwenden - je Kategorie hoechstens
@@ -2427,32 +2249,15 @@ void pl_instance_service(PL_Instance* s)
     apply_requests(s);
     atomic_fetch_add_explicit(&s->serviceRuns, 1u, memory_order_relaxed);
 
-    /* 1. Codec-Re-Init NUR ausserhalb des Poly-Modus. initCodec baut genau
-     *    dann, wenn ein neuer Wunsch ansteht (sonst No-Op); aktiv wird die
-     *    neue Engine erst im Audio-Pfad (performSwap). */
-    if (!active_is_poly(s))
-        pitch_shifter_initCodec(s->hPS);
-
-    /* 2. Poly-GC (destroy der ausgemusterten Instanz) + Build-Schleife.
+    /* 1. Poly-GC (destroy der ausgemusterten Instanz) + Build-Schleife.
      *    collect_garbage baut hoechstens EINE neue Engine pro Aufruf. */
     if (s->polySwap != NULL)
         pl_poly_swap_collect_garbage(s->polySwap);
 
-    /* 3. Dry-Tap-Update NACH dem tatsaechlichen Codec-Swap: die AKTIVE FFT
-     *    hat gewechselt -> PL_Mix-Dry-Ring auf die neue Latenz umstellen
-     *    (geblendet, ohne Realloc). */
-    if (!active_is_poly(s)) {
-        const int activeFft = pitch_shifter_getActiveFFTSize(s->hPS);
-        if (activeFft > 0 && activeFft != s->monoCodecActiveFft) {
-            s->monoCodecActiveFft = activeFft;
-            if (s->monoMix != NULL)
-                pl_mix_set_latency(s->monoMix, pl_latency_samples(activeFft));
-        }
-    }
-
-    /* 4./5. Latenz aus der AKTIVEN Konfiguration; MIDI-Delay angleichen und
-     *        bei Aenderung eine Panik anfordern (Noten duerfen nicht mit
-     *        alter Latenz haengen bleiben). */
+    /* 2. Latenz aus der AKTIVEN Konfiguration; MIDI-Delay angleichen und
+     *    bei Aenderung eine Panik anfordern (Noten duerfen nicht mit alter
+     *    Latenz haengen bleiben). Der Dry-Tap der Poly-Engine folgt dem
+     *    Swap selbst; ein separater Codec-/Mix-Abgleich entfaellt. */
     lat = compute_latency(s);
 
     if (s->midiDelay != NULL) {
@@ -2479,22 +2284,13 @@ int pl_instance_latency(const PL_Instance* s)
 /*        Reconfig-Zustand und Diagnose (WP-33)                       */
 /* ------------------------------------------------------------------ */
 
-int pl_instance_codec_needs_init(const PL_Instance* s)
-{
-    if (s == NULL || s->hPS == NULL)
-        return 0;
-    return pitch_shifter_needsInit(s->hPS);
-}
-
 int pl_instance_active_channels(const PL_Instance* s)
 {
     if (s == NULL || !s->prepared)
         return 0;
-    if (active_is_poly(s) && s->polySwap != NULL)
-        return s->polyChannels;
-    if (s->hPS != NULL)
-        return pitch_shifter_getActiveNChannels(s->hPS);
-    return 0;
+    /* WP-46 Schritt 6: einziger Motor ist die Poly-Engine; ihre Aufbau-
+     * Kanalzahl ist die aktive Kanalzahl. */
+    return s->polyChannels;
 }
 
 int pl_instance_active_max_voices(const PL_Instance* s)
@@ -2540,32 +2336,21 @@ PL_RouteErrorCode pl_instance_route_plan(const PL_Instance* s,
 
 int pl_instance_pending_engine(const PL_Instance* s)
 {
-    int wishFft;
     if (s == NULL || !s->prepared)
         return 0;
     if (req_pending(s, PL_RQ_ENGINE))
         return 1;
-
-    if (active_is_poly(s) && s->polySwap != NULL) {
-        if (pl_poly_swap_pending(s->polySwap))
-            return 1;
-        if (pl_poly_swap_active_fft(s->polySwap)
-                != pl_poly_swap_desired_fft(s->polySwap))
-            return 1;
-        if (pl_poly_swap_active_osamp(s->polySwap)
-                != pl_poly_swap_desired_osamp(s->polySwap))
-            return 1;
+    /* WP-46 Schritt 6: nur die Swap-Engine kann einen Engine-Wunsch offen
+     * halten; einen zweiten (Codec-)Pfad gibt es nicht mehr. */
+    if (s->polySwap == NULL)
         return 0;
-    }
-    if (s->hPS == NULL)
-        return 0;
-
-    wishFft = pl_params_fft_size_from_index(
-        pl_clamp(atomic_load_explicit(&s->req[PL_RQ_ENGINE].a,
-                                      memory_order_relaxed), 0, 3));
-    if (pitch_shifter_needsInit(s->hPS))
+    if (pl_poly_swap_pending(s->polySwap))
         return 1;
-    if (pitch_shifter_getActiveFFTSize(s->hPS) != wishFft)
+    if (pl_poly_swap_active_fft(s->polySwap)
+            != pl_poly_swap_desired_fft(s->polySwap))
+        return 1;
+    if (pl_poly_swap_active_osamp(s->polySwap)
+            != pl_poly_swap_desired_osamp(s->polySwap))
         return 1;
     return 0;
 }
@@ -2700,16 +2485,11 @@ int pl_instance_state_get(const PL_Instance* s, PL_InstanceState* out)
     /* WP-33: der AKTIVE Modus (nicht der Wunsch) - Grundlage der Latenz. */
     out->source = pl_instance_active_mode(s);
 
-    if (s->prepared) {
-        if (active_is_poly(s) && s->polySwap != NULL) {
-            /* AKTIVE Konfiguration ist die aktivierte Swap-Engine. */
-            activeFft = pl_poly_swap_active_fft(s->polySwap);
-            activeOs  = pl_poly_swap_active_osamp(s->polySwap);
-        } else if (s->hPS != NULL) {
-            activeFft = pitch_shifter_getActiveFFTSize(s->hPS);
-            /* Option-Enum 1..5 -> tatsaechlicher Faktor 2/4/8/16/32. */
-            activeOs  = 1 << (int)pitch_shifter_getOSampOption(s->hPS);
-        }
+    if (s->prepared && s->polySwap != NULL) {
+        /* AKTIVE Konfiguration ist ausschliesslich die aktivierte
+         * Swap-Engine (WP-46 Schritt 6: kein Codec-Zweig mehr). */
+        activeFft = pl_poly_swap_active_fft(s->polySwap);
+        activeOs  = pl_poly_swap_active_osamp(s->polySwap);
     }
 
     out->activeFft = activeFft;

@@ -2,8 +2,10 @@
  * PitchLab - host-neutrales Instanz-Modul (WP-30.1)
  *
  * Uebernimmt die Orchestrierung aus PluginProcessor.cpp: Parameter-Anwendung,
- * Moduslogik, Detection/MIDI, Poly-/Mono-Audiopfad, Latenz und Service. Der
- * JUCE-Adapter wird zum reinen Uebersetzer (Buffer, MIDI, Parameter-Snapshot).
+ * Moduslogik, Detection/MIDI, Poly-Audiopfad (ein Motor, ein Mischer), Latenz
+ * und Service. Der JUCE-Adapter wird zum reinen Uebersetzer (Buffer, MIDI,
+ * Parameter-Snapshot). Der Mono-Codec ist KEIN Produktivpfad mehr; er bleibt
+ * nur als Offline-/Referenzbaustein im DSP-Modul erhalten.
  *
  * Reines C11, keine JUCE-/DPF-/Host-Includes. Keine Allokation, kein Locking
  * und kein Logging in process()/begin_block()/set_param().
@@ -14,8 +16,8 @@
  *   begin_block/process    : Audio-Thread, allokations-/lockfrei
  *   service                : GENAU EIN Control-Thread (z. B. JUCE-Timer).
  *                            NIEMALS aus process()/begin_block() aufrufen -
- *                            hier laufen Allokation (Codec-/Poly-Build),
- *                            GC (destroy) und Latenz-/Delay-Abgleich.
+ *                            hier laufen Allokation (Poly-Build), GC (destroy)
+ *                            und Latenz-/Delay-Abgleich.
  *   latency/get_ui/state_get : beliebig, atomar
  *
  * WP-30.2: PL_ParamBlock ist der alleinige Parameter-Lesepfad im
@@ -26,8 +28,8 @@
  *
  * Aufteilung (verbindlich):
  *   PRO BLOCK aus dem Snapshot gelesen (blocklokal):
- *     - pitchSource     : Modus-Dispatch (Poly/Mono/Reference) und Gate
- *     - pitchSemitones  : FREE-/Mono-/Poly-Pitch-Faktor
+ *     - pitchSource     : Modus-Dispatch (alle vier Modi: Poly-Motor) und Gate
+ *     - pitchSemitones  : FREE-/Poly-Pitch-Faktor
  *     - midiOutEnabled  : MIDI-Out-Gate
  *     - dryWet          : Mischziel (Mix/Swap), blocklokal vorrangig
  *     - fftSize/oversampling : NUR configuration-time (Request/Diagnose),
@@ -82,8 +84,8 @@
  *
  *   Latenz-Hoheit: pl_instance_latency() liefert IMMER die Latenz der AKTIVEN
  *   Konfiguration. Sie aendert sich erst, wenn die neue Konfiguration wirklich
- *   aktiv wird (Codec-Swap bzw. Swap-Aktivierung der Poly-Engine), niemals
- *   schon beim Wunsch oder beim Build.
+ *   aktiv wird (Swap-Aktivierung der Poly-Engine), niemals schon beim Wunsch
+ *   oder beim Build.
  */
 #ifndef PL_INSTANCE_H_INCLUDED
 #define PL_INSTANCE_H_INCLUDED
@@ -158,8 +160,8 @@ typedef enum {
 
 /* Diagnose-/Zustandsanzeige (atomar aus den internen Atomen gefuellt).
  *
- *  - activeFft/activeOsamp : AKTIVE Konfiguration (Mono: Codec-FFT,
- *                            Poly: Swap-FFT). activeOsamp ist der tatsaechliche
+ *  - activeFft/activeOsamp : AKTIVE Konfiguration (Swap-FFT der Poly-Engine).
+ *                            activeOsamp ist der tatsaechliche
  *                            Ueberabtastfaktor (4/8), nicht der Choice-Index.
  *  - latencySamples        : gemeldete Latenz der aktiven Konfiguration.
  *  - source                : AKTIVER Quellmodus (WP-33; nicht der Wunsch).
@@ -235,7 +237,7 @@ void pl_instance_request_max_voices(PL_Instance* inst, int maxVoices);
 void pl_instance_request_mode(PL_Instance* inst, int source);
 
 /* WP-45 (experimentell, NICHT Teil des Parameter-/State-Schemas):
- * Betriebsart des Phase-Lock/Abbildung der Synthese fuer Codec UND
+ * Betriebsart des Phase-Lock/Abbildung der Synthese fuer den
  * Poly-Pfad: 0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege, 4 = Gebiet,
  * 5 = Gradient
  * (ausserhalb 0..4 wird begrenzt).
@@ -251,7 +253,7 @@ void pl_instance_set_phase_lock(PL_Instance* inst, int mode);
 int  pl_instance_get_phase_lock(const PL_Instance* inst);
 
 /* WP-60 (experimentell, NICHT Teil des Parameter-/State-Schemas):
- * Betriebsart der Formant-Stufe fuer Codec UND Poly-Pfad:
+ * Betriebsart der Formant-Stufe fuer den Poly-Pfad:
  * 0 = Ignore (Default, bit-identisch), 1 = Preserve, 2 = Remove
  * (ausserhalb 0..2 wird begrenzt).
  *
@@ -268,19 +270,18 @@ void pl_instance_request_panic(PL_Instance* inst);
 
 /* Control-Thread (GENAU EINER, siehe Thread-Vertrag): besitzt saemtliche
  * Rekonfigurations- und Latenz-Hoheit:
- *   1. Codec-Re-Init (nur ausserhalb des Poly-Modus; baut hoechstens eine
- *      ausstehende Engine, faengt danach den Dry-Tap ein),
- *   2. Poly-GC + Build-Schleife (hoechstens EIN Build pro Aufruf),
- *   3. Dry-Tap-Update NACH dem tatsaechlichen Codec-Swap,
- *   4. Latenzberechnung aus der AKTIVEN Konfiguration,
- *   5. pl_midi_delay_set_delay und Panik bei Latenzaenderung.
- * Der Adapter ruft ausschliesslich dies und meldet das Ergebnis an den Host. */
+ *   1. Poly-GC + Build-Schleife (hoechstens EIN Build pro Aufruf),
+ *   2. Latenzberechnung aus der AKTIVEN Konfiguration,
+ *   3. pl_midi_delay_set_delay und Panik bei Latenzaenderung.
+ * Der Dry-Tap folgt dem Swap der Poly-Engine; einen Codec-Abgleich gibt es
+ * nicht mehr. Der Adapter ruft ausschliesslich dies und meldet das Ergebnis
+ * an den Host. */
 void pl_instance_service(PL_Instance* inst);
 
 /* Gemeldete Latenz (beliebiger Thread). Liefert jederzeit die zur AKTIVEN
- * Konfiguration passende Latenz: Mono = aktive Codec-FFT, Poly = aktive
- * Swap-FFT (pl_poly_swap_get_latency). Vor prepare() 0. Ein anstehender
- * Wunsch aendert den Wert NICHT; das ist die Latenz-Hoheit von WP-33. */
+ * Konfiguration passende Latenz der Poly-Engine (pl_poly_swap_get_latency).
+ * Vor prepare() 0. Ein anstehender Wunsch aendert den Wert NICHT; das ist die
+ * Latenz-Hoheit von WP-33. */
 int  pl_instance_latency(const PL_Instance* inst);
 
 /* ------------------------------------------------------------------ */
@@ -290,7 +291,7 @@ int  pl_instance_latency(const PL_Instance* inst);
 /* 1, solange irgendeine Kategorie noch nicht aktiv ist. */
 int pl_instance_reconfigure_pending(const PL_Instance* inst);
 
-/* Kanalzahl der AKTIVEN Engine (Mono: Codec-Swap, Poly: Aufbau-Kanäle).
+/* Kanalzahl der AKTIVEN Engine (Aufbau-Kanaele der Poly-Engine).
  * 0 vor prepare(). */
 int pl_instance_active_channels(const PL_Instance* inst);
 int pl_instance_active_max_voices(const PL_Instance* inst);
@@ -341,10 +342,6 @@ typedef struct {
 
 void pl_instance_analysis_stats(const PL_Instance* inst,
                                 PL_InstanceAnalysisStats* out);
-
-/* Diagnose: 1, wenn der Codec eine Re-Init angefordert hat. Muss waehrend und
- * nach process() 0 sein - der Audio-Thread fordert nie einen Umbau an. */
-int  pl_instance_codec_needs_init(const PL_Instance* inst);
 
 /* UI-/Diagnose-Auslese (atomar). */
 void pl_instance_get_ui(const PL_Instance* inst, PL_UiState* out);
