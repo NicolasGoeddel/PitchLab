@@ -23,15 +23,36 @@
 #define PL_PSOLA_SANITIZE  ( 1.0e-20f )
 #define PL_PSOLA_FACTOR_TAU_MS ( 10.0 )
 #define PL_PSOLA_PERIOD_TAU_MS ( 20.0 )
+/* WP-48c: Ueberblendung zwischen Korn-Synthese und latenzrichtigem Rohsignal.
+ * Bei Faktor 1 (oder waehrend eines Transienten) gibt es nichts zu verschieben,
+ * also wird das Rohsignal ausgegeben; die Rampe verhindert eine Naht. */
+#define PL_PSOLA_PASS_TAU_MS   ( 2.0 )
+/* Frischer Start: In diesem Fenster gilt der Zielfaktor auch ohne Voicing,
+ * damit am Tonanfang kein unbearbeitetes Signal durchkommt (die Detektion
+ * braucht einige Bloecke, bis sie "voiced" meldet). */
+#define PL_PSOLA_STARTUP_MS    ( 100.0 )
+/* Totband der Periodenglaettung: kleinere Spruenge gelten als Zittern
+ * (Knarrstimme) und werden nicht nachgefuehrt. */
+#define PL_PSOLA_PERIOD_HYST   ( 0.08 )
+/* |f-1| unter dieser Schwelle: Durchreichen statt Korn. */
+#define PL_PSOLA_UNITY_EPS     ( 1.0e-3 )
+/* Unter dieser Faktordistanz keine Repeat-/Skip-Korrektur (nichts zu dehnen). */
+#define PL_PSOLA_SKIP_EPS      ( 0.02 )
 /* Transienten-Erkennung: schnelle Huellkurve (5 ms Abfall), langsame Huellkurve
- * (100 ms), Refraktärzeit 30 ms, Ausloeser bei 2x langsamer Huelle und
- * absoluter Schwelle 0,02. Waehrend der Haltezeit laeuft die Voice mit
- * Faktor 1 (Durchreichen), damit ein Anschlag nicht durch Kornwiederholung
- * dupliziert wird. */
+ * (100 ms), Ausloeser bei 3x langsamer Huelle und absoluter Schwelle 0,02.
+ *
+ * WP-48c - zwei getrennte Aufgaben, die vorher vermischt waren:
+ *   1. "Nicht wiederholen": Waehrend der Haltezeit (40 ms) setzt der Scheduler
+ *      weder ein Korn zurueck noch vor. Sonst wird ein Anschlag durch die
+ *      Repeat-Korrektur ein zweites Mal hoerbar (Duplikat bei 2x Latenz).
+ *   2. "Tonhoehe halten": Der Anschlag wird NICHT als Rohsignal durchgereicht.
+ *      Frueher lief die Voice 30 ms mit Faktor 1; das hoerte man als "das
+ *      Original kommt kurz durch, bevor der gepitchte Ton einsetzt"
+ *      (Nutzerbefund). Jetzt gilt der Zielfaktor ab dem ersten Sample. */
 #define PL_PSOLA_TR_FAST_MS    ( 5.0 )
 #define PL_PSOLA_TR_SLOW_MS    ( 100.0 )
-#define PL_PSOLA_TR_HOLD_MS    ( 30.0 )
-#define PL_PSOLA_TR_RATIO      ( 2.0 )
+#define PL_PSOLA_TR_HOLD_MS    ( 40.0 )
+#define PL_PSOLA_TR_RATIO      ( 3.0 )
 #define PL_PSOLA_TR_FLOOR      ( 0.02 )
 
 struct PL_PsolaVoice {
@@ -62,6 +83,12 @@ struct PL_PsolaVoice {
     double factorCoef;
     double periodCoef;
     int    prepared;
+
+    /* WP-48c: Durchreichen (Rohsignal) und Startverhalten. */
+    double passMix;          /* 0 = Korn, 1 = Rohsignal                     */
+    double passCoef;         /* Rampen-Koeffizient pro Sample               */
+    int    startupLeft;      /* Samples nach Reset, in denen f ohne Voicing gilt */
+    int    fresh;            /* 1 = erster Block nach Reset                 */
 
     /* WP-48b Teil 2: Transienten-Bypass. */
     double envFast;
@@ -186,6 +213,7 @@ static int psola_alloc(PL_PsolaVoice* v, int nChannels, double sampleRate,
     v->transientRefractory = (int)(PL_PSOLA_TR_HOLD_MS * 0.001 * sampleRate);
     if (v->transientRefractory < 1)
         v->transientRefractory = 1;
+    v->passCoef = 1.0 - exp(-1.0 / (PL_PSOLA_PASS_TAU_MS * 0.001 * sampleRate));
     v->prepared = 1;
     pl_psola_voice_reset(v);
     return 0;
@@ -241,6 +269,14 @@ void pl_psola_voice_reset(PL_PsolaVoice* v)
     v->envFast      = 0.0;
     v->envSlow      = 0.0;
     v->transientHold = 0;
+    /* WP-48c: Nach einem Reset frisch anfangen - der Zielfaktor gilt sofort
+     * (kein Einlaufen von 1.0, das hoerte man als kurzes Original), und fuer
+     * 100 ms wirkt er auch ohne Voicing. */
+    v->passMix     = 0.0;
+    v->startupLeft = (int)(PL_PSOLA_STARTUP_MS * 0.001 * v->sampleRate);
+    if (v->startupLeft < 0)
+        v->startupLeft = 0;
+    v->fresh       = 1;
 }
 
 void pl_psola_voice_prepare(PL_PsolaVoice* v, double sampleRate,
@@ -398,16 +434,45 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
         const double pCoef = 1.0 - exp(-(double)nSamples
             / (PL_PSOLA_PERIOD_TAU_MS * 0.001 * v->sampleRate));
 
-        if (v->periodTarget > 0.0) {
-            if (v->periodCur <= 0.0)
+        /* WP-48c: erster Block nach Reset - Zielfaktor sofort, nicht von 1.0
+         * einlaufen (das war als kurzes Original hoerbar). */
+        if (v->fresh) {
+            v->factorCur = v->factorTarget;
+            if (v->periodTarget > 0.0)
                 v->periodCur = v->periodTarget;
-            else
+            v->fresh = 0;
+        }
+
+        if (v->periodTarget > 0.0) {
+            if (v->periodCur <= 0.0) {
+                v->periodCur = v->periodTarget;
+            } else if (fabs(v->periodTarget - v->periodCur)
+                       > PL_PSOLA_PERIOD_HYST * v->periodCur) {
+                /* WP-48c: Totband gegen Periodenzittern (Knarrstimme). Kleine
+                 * Spruenge wuerden sonst ueber Repeat/Skip als Knacken hoerbar. */
                 v->periodCur += (v->periodTarget - v->periodCur) * pCoef;
+            }
             v->lastPeriod = v->periodCur;
         } else if (v->lastPeriod > 0.0) {
             v->periodCur = v->lastPeriod;
         }
-        v->factorCur += (v->factorTarget - v->factorCur) * fCoef;
+
+        /* WP-48c: Faktorziel je Block. Unvoiced (Zischlaut, Rauschen) geht
+         * weich auf 1 zurueck, damit das Material unbearbeitet bleibt; der
+         * Uebergang ist geglaettet und damit kein Sprung (= Klick). Direkt
+         * nach einem Start wirkt der Zielfaktor (kein Original am Tonanfang). */
+        {
+            const double fGoal =
+                (v->periodTarget <= 0.0 && v->startupLeft <= 0)
+                    ? 1.0 : v->factorTarget;
+            v->factorCur += (fGoal - v->factorCur) * fCoef;
+        }
+
+        if (v->startupLeft > 0) {
+            v->startupLeft -= nSamples;
+            if (v->startupLeft < 0)
+                v->startupLeft = 0;
+        }
     }
 
     /* 3. Grain-Scheduler: hoechstens ein Korn Vorlauf, damit der Abgleich
@@ -417,14 +482,14 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
         int unvoiced = 0;
         int bypass = (v->transientHold > 0);
         double p = psola_effective_period(v, &unvoiced);
-        double f = (unvoiced || bypass) ? 1.0 : v->factorCur;
+        double f;
         double ps;
         int k0, k1, k;
 
-        /* Transienten-Bypass: Inhalt auf die feste Nominal-Latenz legen, damit
-         * ein Anschlag nicht durch die Zeitdehnung verschoben wird. */
-        if (bypass)
-            v->synthPos = v->analysisPos + (double)v->targetDelay;
+        /* WP-48c: Der Faktor kommt ausschliesslich aus der Glaettung oben
+         * (Zielfaktor bei voiced, weich nach 1 bei unvoiced, Zielfaktor in der
+         * Startphase). Ein Transient schuetzt nur vor der Repeat-Korrektur. */
+        f = v->factorCur;
 
         if (f < (double)PL_PSOLA_MIN_FACTOR) f = (double)PL_PSOLA_MIN_FACTOR;
         if (f > (double)PL_PSOLA_MAX_FACTOR) f = (double)PL_PSOLA_MAX_FACTOR;
@@ -472,8 +537,11 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
         v->analysisPos += p;
 
         /* Zeitdehnungs-Korrektur: Abstand Schreibzeiger <-> Analyse-Marke.
-         * Bei einem Transienten NICHT wiederholen (sonst 2x hoerbar). */
-        if (!unvoiced && !bypass) {
+         * Ohne Dehnung (Faktor 1) gibt es nichts zu korrigieren - eine
+         * Korrektur waere nur ein Sprung und damit ein Knacken. Bei einem
+         * Transienten ebenfalls nicht (sonst 2x hoerbar). */
+        if (!unvoiced && !bypass
+            && fabs(f - 1.0) > (double)PL_PSOLA_SKIP_EPS) {
             const double delay = (double)v->writeAbs - v->analysisPos;
             /* Enges Fenster: die tatsaechliche Latenz soll nahe am
              * Nominalwert bleiben (nicht bis 1,5 D anwachsen). */
@@ -485,20 +553,49 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
         v->lastPeriod = p;
     }
 
-    /* 4. Ausgabe lesen und Slots fuer die naechste Runde leeren. */
-    for (i = 0; i < nSamples; ++i) {
-        const long long oi = v->readAbs + i;
-        const int idx = psola_ring_index(oi, v->outRingLen);
-        const float w = v->wsum[idx];
-        for (ch = 0; ch < v->nChannels; ++ch) {
-            float val = (w > 1.0e-6f) ? (v->outAcc[ch][idx] / w) : 0.0f;
-            if (!isfinite(val))
-                val = 0.0f;
-            if (out[ch] != NULL)
-                out[ch][i] = val;
-            v->outAcc[ch][idx] = 0.0f;
+    /* 4. Ausgabe lesen und Slots fuer die naechste Runde leeren.
+     *
+     * WP-48c: Bei Faktor 1 und waehrend eines Transienten wird das
+     * latenzrichtige Rohsignal ausgegeben (passMix = 1); die Rampe
+     * (PL_PSOLA_PASS_TAU_MS) blendet zwischen Korn und Rohsignal. Beides ist
+     * auf dieselbe Latenz bezogen, der Uebergang ist deshalb nur ein
+     * Pegelwechsel, kein Zeitsprung. */
+    {
+        /* Rohsignal nur bei Faktor 1 (nichts zu verschieben). Ein Transient
+         * fuehrt NICHT mehr hierher - sonst waere der Tonanfang original. */
+        const double wantPass =
+            (fabs(v->factorCur - 1.0) < (double)PL_PSOLA_UNITY_EPS)
+                ? 1.0 : 0.0;
+
+        for (i = 0; i < nSamples; ++i) {
+            const long long oi = v->readAbs + i;
+            const int idx = psola_ring_index(oi, v->outRingLen);
+            const float w = v->wsum[idx];
+            float grain[2];
+
+            if (v->passMix < wantPass)
+                v->passMix += (wantPass - v->passMix) * v->passCoef;
+            else if (v->passMix > wantPass)
+                v->passMix -= (v->passMix - wantPass) * v->passCoef;
+            if (v->passMix < 1.0e-6)
+                v->passMix = 0.0;
+
+            for (ch = 0; ch < v->nChannels; ++ch)
+                grain[ch] = (w > 1.0e-6f) ? (v->outAcc[ch][idx] / w) : 0.0f;
+
+            for (ch = 0; ch < v->nChannels; ++ch) {
+                const double dry = (double)psola_read_in(
+                    v, ch, (double)oi - (double)v->targetDelay);
+                double val = (1.0 - v->passMix) * (double)grain[ch]
+                           + v->passMix * dry;
+                if (!isfinite(val))
+                    val = 0.0;
+                if (out[ch] != NULL)
+                    out[ch][i] = (float)val;
+                v->outAcc[ch][idx] = 0.0f;
+            }
+            v->wsum[idx] = 0.0f;
         }
-        v->wsum[idx] = 0.0f;
     }
     v->readAbs += nSamples;
 }

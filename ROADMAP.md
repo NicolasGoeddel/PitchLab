@@ -615,6 +615,18 @@ Der Parameterweg ist Ende-zu-Ende getestet: `psola_motor` **M6a/M6b** schalten
 Zeile ergänzt; `params_descriptor` erwartet **19** Parameter; `state_host`
 berechnet die Blob-Groesse jetzt aus `PL_PARAM_COUNT`; `vst3_param_probe`
 erwartet **20** (19 Parameter + Wrapper-Bypass).
+**WP-48c abgeschlossen (Hörbarkeit, nach Nutzertest im Host):** Drei Befunde
+behoben, deren Wurzel derselbe war — der Motor benutzte den Korn-Zweig, obwohl
+es nichts zu verschieben gab. (1) Bei Faktor 1 wird das latenzrichtige
+Rohsignal ausgegeben (`psola_voice` S10: max|out − in[−738]| = **4,7e-19**),
+damit ist das Knacken bei Knarrstimme weg. (2) Der Transienten-Bypass
+ent-pitcht nicht mehr; er setzt nur noch 40 ms die Repeat/Skip-Korrektur aus —
+der Tonanfang ist sofort gepitcht (S12: **261,6 Hz** statt 220 Hz) und der
+Anschlag bleibt einmalig (S7: Peak@D 0,4864, Peak@2D 0,0000). (3) 2-ms-
+Überblendung Korn/Rohsignal und 8-%-Totband in der Periodenglättung; S11
+(Pegelsprung) Klick **0,054**, Akkord-Klick von **1,635 auf 0,108**.
+Grenze: perkussive Anschläge können durch die Kornlage bis ~1,25×
+Nominal-Latenz später erscheinen (Burst 24,8 ms bei gemeldeten 15,38 ms).
 **Noch offen:** Formant-Erhalt bei +7 HT (Resampling verschiebt mit; WP-60),
 Akkord-/Sprach-Klangvergleich im Produktionsmotor. Status bleibt **🚧**, nicht ✅.
 

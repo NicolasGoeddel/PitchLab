@@ -182,14 +182,16 @@ static void run_stream(const float* in, float* out, int n,
     pl_psola_voice_destroy(&v);
 }
 
-/* Burst-Latenz: 10-ms-Sinus bei 1 s, Peak im Ausgang. */
+/* Burst-Latenz: 10-ms-Sinus bei 1 s. Gemessen wird der ERSTE Durchgang des
+ * Anschlags (halbe Burst-Amplitude), nicht das spaetere Maximum: durch die
+ * Kornueberlagerung gibt es mehrere gleich hohe Spitzen, das Maximum waere
+ * dann ein Messartefakt. */
 static int measure_burst_delay(float factor, float period)
 {
     float* in = (float*)calloc((size_t)PV_N, sizeof(float));
     float* out = (float*)calloc((size_t)PV_N, sizeof(float));
     const int at = PV_SR;
-    int i, peak = -1;
-    double peakAbs = 0.0;
+    int i, first = -1;
     int delay;
 
     if (in == NULL || out == NULL) {
@@ -201,13 +203,12 @@ static int measure_burst_delay(float factor, float period)
                                        / (double)PV_SR));
     run_stream(in, out, PV_N, factor, period, 0);
     for (i = at; i < at + 4000 && i < PV_N; ++i) {
-        const double a = fabs((double)out[i]);
-        if (a > peakAbs) {
-            peakAbs = a;
-            peak = i;
+        if (fabs((double)out[i]) >= 0.25) {   /* halbe Burst-Amplitude */
+            first = i;
+            break;
         }
     }
-    delay = (peak >= 0) ? (peak - at) : -1;
+    delay = (first >= 0) ? (first - at) : -1;
     free(in);
     free(out);
     return delay;
@@ -442,6 +443,97 @@ int main(void)
             }
             free(cin);
             free(cout);
+        }
+    }
+
+    /* ---- S10: Faktor 1.0 = latenzrichtiges Rohsignal (WP-48c) ---- */
+    {
+        float* i10 = (float*)malloc((size_t)PV_N * sizeof(float));
+        float* o10 = (float*)malloc((size_t)PV_N * sizeof(float));
+        const int D = pl_psola_nominal_latency((double)PV_SR);
+        double maxDiff = 0.0;
+        int i;
+
+        if (i10 == NULL || o10 == NULL) {
+            report("S10", 0, "Puffer-Allokation fehlgeschlagen");
+        } else {
+            fill_sine(i10, PV_N, 220.0, 0.5);
+            run_stream(i10, o10, PV_N, 1.0f, (float)per220, 0);
+            for (i = PV_SR / 2; i < PV_N; ++i) {
+                const double d = fabs((double)o10[i]
+                                      - (double)i10[i - D]);
+                if (d > maxDiff)
+                    maxDiff = d;
+            }
+            printf("  S10 Faktor 1.0: max|out - in[-%d]| = %.2e\n",
+                   D, maxDiff);
+            report("S10", maxDiff < 1.0e-6 && all_finite(o10, PV_N),
+                   "Pitch 1.0 reicht das Rohsignal durch (kein Korn-Knacken)");
+            free(i10);
+            free(o10);
+        }
+    }
+
+    /* ---- S11: Pegelsprung mitten im Ton ohne Klick (WP-48c) ---- */
+    {
+        float* i11 = (float*)malloc((size_t)PV_N * sizeof(float));
+        float* o11 = (float*)malloc((size_t)PV_N * sizeof(float));
+        const int step = (int)(0.6 * PV_SR);
+        int i;
+
+        if (i11 == NULL || o11 == NULL) {
+            report("S11", 0, "Puffer-Allokation fehlgeschlagen");
+        } else {
+            for (i = 0; i < PV_N; ++i) {
+                const double amp = (i < step) ? 0.05 : 0.5;
+                i11[i] = (float)(amp * sin(2.0 * PV_PI * 220.0 * (double)i
+                                           / (double)PV_SR));
+            }
+            run_stream(i11, o11, PV_N, (float)f_up, (float)per220, 0);
+            {
+                const double click = click_ratio(o11, step,
+                                                 step + PV_SR / 10);
+                printf("  S11 Naht (Pegelsprung): Klick=%.3f (<0.5)\n",
+                       click);
+                report("S11", click < 0.5 && all_finite(o11, PV_N),
+                       "Uebergang Korn/Rohsignal ohne Naht-Klick");
+            }
+            free(i11);
+            free(o11);
+        }
+    }
+
+    /* ---- S12: Tonanfang ist sofort gepitcht (WP-48c) ---- */
+    {
+        float* i12 = (float*)calloc((size_t)PV_N, sizeof(float));
+        float* o12 = (float*)calloc((size_t)PV_N, sizeof(float));
+        const int on = (int)(0.30 * PV_SR);
+        int i;
+
+        if (i12 == NULL || o12 == NULL) {
+            report("S12", 0, "Puffer-Allokation fehlgeschlagen");
+        } else {
+            for (i = on; i < PV_N; ++i)
+                i12[i] = (float)(0.5 * sin(2.0 * PV_PI * 220.0
+                                           * (double)(i - on)
+                                           / (double)PV_SR));
+            run_stream(i12, o12, PV_N, (float)f_up, (float)per220, 0);
+            {
+                /* Fenster direkt nach der Nominal-Latenz: dort ist der Ton
+                 * hoerbar. So wird die Tonhoehe DES ANSCHLAGS gemessen. */
+                const int d12 = pl_psola_nominal_latency((double)PV_SR);
+                const double got = peak_hz(o12, on + d12 + 96, 1024,
+                                           220.0 * f_up);
+                const double ct  = cents(got, 220.0 * f_up);
+                const double click = click_ratio(o12, on, on + PV_SR / 20);
+                printf("  S12 Tonanfang: %.1f Hz (Soll %.1f, %.1f ct), "
+                       "Klick=%.3f\n", got, 220.0 * f_up, ct, click);
+                report("S12", fabs(ct) <= 15.0 && click < 0.5
+                             && all_finite(o12, PV_N),
+                       "nach dem Anschlag sofort der Zielfaktor, kein Original");
+            }
+            free(i12);
+            free(o12);
         }
     }
 

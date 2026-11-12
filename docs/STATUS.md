@@ -4671,3 +4671,39 @@ automatisierbar) mit Auswahlfeld im Editor unter „Voices“.
 
 **Tests:** `make test` **57 registriert, 100 % grün** (`param_race`
 übersprungen), Laufzeit **32,29 s**. T2 unangetastet, kein Push.
+
+## WP-48c — Hörbarkeit im PSOLA-Motor (2026-11-12)
+
+Reaktion auf den Nutzertest im Host. Drei Befunde, eine gemeinsame Wurzel: Der
+Motor benutzte für Vorgänge, bei denen es **nichts zu verschieben gibt**, den
+Korn-Zweig statt des latenzrichtigen Rohsignals.
+
+| Nutzerbefund | Ursache | Maßnahme |
+|---|---|---|
+| Original kommt kurz vor dem gepitchten Ton | Der Transienten-Bypass ließ 30 ms lang Faktor 1 laufen; zusätzlich lief der Faktor von 1,0 ein | Bypass ent-pitcht nicht mehr, nur die Repeat/Skip-Korrektur wird 40 ms ausgesetzt; Zielfaktor gilt ab dem ersten Sample, und 100 ms lang auch ohne Voicing |
+| Leichter Klick am Tonanfang | harter Sprung der Synthese-Marke (`synthPos`) beim Bypass, harte Repeat/Skip-Korrektur | kein `synthPos`-Sprung mehr; 2-ms-Überblendung zwischen Korn und Rohsignal |
+| Knacken bei Knarrstimme / Pitch 1.0 | Periodenzittern löste Repeat/Skip aus, obwohl nichts zu dehnen war | 8-%-Totband in der Periodenglättung; bei Faktor 1 wird das Rohsignal durchgereicht (kein Korn) |
+
+**Messung (`psola_voice`, 48 kHz, Block 128)**
+
+| Prüfung | Ergebnis |
+|---|---|
+| S10 Pitch 1.0 gegen Rohsignal | max\|out − in[−738]\| = **4,7e-19** (bit-genau bis auf Rundung) |
+| S11 Pegelsprung mitten im Ton | Klick **0,054** (< 0,5) |
+| S12 Tonanfang (Fenster direkt nach der Latenz) | **261,6 Hz** statt 220 Hz (−0,3 ct), Klick 0,060 |
+| S7 Anschlag | Peak@D **0,4864**, Peak@2D **0,0000** (kein Duplikat) |
+| S4 Burst | erster Überschreiter **24,8 ms** (Anschlag über zwei Körner verteilt, gemeldete Latenz unverändert **15,38 ms**) |
+| S1/S2/S3 | Tonhöhe unverändert (−0,29 / 0,00 / 0,00 ct) |
+| S8/S9 | voiced 0,3521 / unvoiced 0,1781; Akkord-Klick **0,108** (vorher 1,635) |
+
+Der Akkord-Klick ist damit von 1,635 auf 0,108 gefallen — die harte
+Repeat/Skip-Korrektur war auch dort die Ursache.
+
+**Grenze, offen dokumentiert:** Der Anschlag eines perkussiven Ereignisses kann
+durch die Kornlage bis ~1,25× Nominal-Latenz später erscheinen (gemessen
+24,8 ms). Für Stimme unkritisch; für perkussives Material wäre ein eigener
+Transienten-Pfad nötig.
+
+**Tests:** `make test` **57 registriert, 100 % grün** (`param_race`
+übersprungen), Laufzeit **30,47 s**. `psola_voice` prüft jetzt S10–S12 zusätzlich.
+T2 unangetastet, kein Push.

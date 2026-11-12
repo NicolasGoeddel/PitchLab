@@ -19,22 +19,38 @@
  *   Eingabe, ohne dass der Puffer "in die Zukunft" laufen muss.
  *
  *   - Voiced: Periodenmarke kommt von aussen (YIN/CMNDF im Aufrufer), pro Block.
- *   - Unvoiced (Periode 0): Durchreichen mit Faktor 1 und der letzten Periode;
- *     bei 50 % Hann-Ueberlappung ist das eine reine Verzoegerung.
+ *   - Unvoiced (Periode 0): Der Faktor laeuft weich auf 1 zurueck, ausgegeben
+ *     wird das latenzrichtige Rohsignal (siehe WP-48c).
  *   - Latenz: konfigurierbarer Synthese-Offset (Default 2 Perioden bei 130 Hz,
  *     also 15,4 ms bei 48 kHz). Fuer tiefe Toene wartet der Scheduler auf
  *     genug Eingabe; die gemeldete Latenz ist der Nominalwert.
+ *
+ * WP-48c - HOERBARKEIT (nach Nutzertest)
+ *   - Faktor 1: Es gibt nichts zu verschieben, also wird das Rohsignal
+ *     ausgegeben (Rohsignal und Korn-Synthese sind beide auf dieselbe Latenz
+ *     bezogen). Ergebnis: Bei Pitch 0 ist der Ausgang bis auf Rundung
+ *     identisch mit dem Eingang - kein Korn-Knacken, kein Plattenspieler-
+ *     Effekt bei Knarrstimme (getestet: S10).
+ *   - Ueberblendung Korn <-> Rohsignal in 2 ms (PL_PSOLA_PASS_TAU_MS), damit
+ *     kein Pegelwechsel als Naht hoerbar wird (S11).
+ *   - Tonanfang: Der Zielfaktor gilt ab dem ersten Sample; zusaetzlich wirkt
+ *     er 100 ms lang auch ohne Voicing, weil die Detektion dort noch nicht
+ *     "voiced" meldet. Frueher kamen 30 ms Rohsignal durch - hoerbar als
+ *     "das Original kommt kurz durch" (S12).
+ *   - Periodenglaettung mit 8 % Totband gegen Zittern (Knarrstimme).
  *
  * GRENZEN (bewusst, siehe ROADMAP WP-48)
  *   - Monophones Material; Akkorde sind mehrdeutig.
  *   - Die Resampling-Variante verschiebt Formanten mit; Formant-Erhalt braucht
  *     die Stufe aus WP-60 oder eine andere Korn-Strategie.
- *   - Transienten: Ein kurzer Pegelanstieg schaltet die Voice fuer 30 ms auf
- *     Faktor 1 und legt den Inhalt auf die Nominal-Latenz; der Anschlag wird
- *     einmal durchgereicht, nicht durch Kornwiederholung dupliziert.
- *   - Unvoiced bleibt ein Durchreichen mit Faktor 1 und der letzten Periode
- *     (getestet ohne Aussetzer); eine differenzierte Zischlaut-Behandlung ist
- *     ein spaeterer Feinschliff.
+ *   - Transienten: Ein Pegelanstieg setzt fuer 40 ms die Repeat/Skip-Korrektur
+ *     aus. Der Anschlag wird dadurch nicht dupliziert (kein Korn zurueck), aber
+ *     weiterhin mit dem Zielfaktor gesetzt - er ist also gedehnt, nicht
+ *     ent-pitcht. Zeitlich liegt er je nach Kornlage bis zu ~1,25x
+ *     Nominal-Latenz spaeter (gemessen 24,8 ms statt 15,4 ms im Burst-Test).
+ *   - Unvoiced bleibt ein weiches Zurueckfuehren auf Faktor 1 (getestet ohne
+ *     Aussetzer); eine differenzierte Zischlaut-Behandlung ist spaeterer
+ *     Feinschliff.
  *
  * Reines C11, keine Host-Abhaengigkeit. Allokation nur in create()/prepare().
  */
