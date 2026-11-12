@@ -11,6 +11,7 @@
 #include "pl_voice_pool.h"
 #include "sparta_pitch_shift.h"
 #include "pl_latency.h"
+#include "pl_lpc.h"      /* WP-61: Anregung/Klangkoerper fuer den PSOLA-Motor */
 
 #include <stdlib.h>
 #include <string.h>
@@ -172,6 +173,8 @@ void pl_voice_pool_destroy(PL_VoicePool** pool)
             sparta_pitchShift_destroy(&(*pool)->voices[v].engine);
         if ((*pool)->voices[v].psola != NULL)
             pl_psola_voice_destroy(&(*pool)->voices[v].psola);
+            if ((*pool)->voices[v].lpc != NULL)
+                pl_lpc_destroy((PL_Lpc**)&(*pool)->voices[v].lpc);
     }
     free(*pool);
     *pool = NULL;
@@ -229,6 +232,8 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
         }
         if (vo->psola != NULL) {
             pl_psola_voice_destroy(&vo->psola);
+            if (vo->lpc != NULL)
+                pl_lpc_destroy((PL_Lpc**)&vo->lpc);
             vo->psola = NULL;
         }
 
@@ -241,6 +246,14 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
                                           PL_POLY_FRAME_SIZE);
         if (vo->psola != NULL)
             pl_psola_voice_set_factor(vo->psola, 1.0f);
+        /* WP-61: LPC-Kette parallel vorallokieren. Sie laeuft nur bei
+         * formantMode == PRESERVE; die Verzoegerung des Forward-Filters ist
+         * die PSOLA-Latenz (Koeffizienten-Zeitbezug). */
+        vo->lpc = pl_lpc_create(nChannels, pool->sampleRate,
+                                PL_POLY_FRAME_SIZE);
+        if (vo->lpc != NULL && vo->psola != NULL)
+            pl_lpc_set_delay((PL_Lpc*)vo->lpc,
+                             pl_psola_voice_latency(vo->psola));
         if (vo->engine != NULL) {
             sparta_pitchShift_setSmoothingTimeSec(vo->engine,
                                                   (double)pool->glideMs * 0.001);
@@ -299,6 +312,8 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         memset(vo->outFIFO, 0, sizeof(vo->outFIFO));
         if (vo->engine != NULL)
             sparta_pitchShift_resetFactor(vo->engine, 1.0f);
+        if (vo->lpc != NULL)
+            pl_lpc_reset((PL_Lpc*)vo->lpc);
         if (vo->psola != NULL) {
             pl_psola_voice_reset(vo->psola);
             pl_psola_voice_set_factor(vo->psola, 1.0f);

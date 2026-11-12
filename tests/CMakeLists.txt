@@ -950,6 +950,13 @@ target_compile_options(pl_psola_motor_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_psola_motor_test)
 add_test(NAME psola_motor COMMAND pl_psola_motor_test)
 
+# WP-61: Formant-Erhalt im PSOLA-Motor (LPC-Kette, Ende-zu-Ende).
+add_executable(pl_psola_formant_test psola_formant_test.c)
+target_link_libraries(pl_psola_formant_test PRIVATE pl_instance m)
+target_compile_options(pl_psola_formant_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_psola_formant_test)
+add_test(NAME psola_formant COMMAND pl_psola_formant_test)
+
 # ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #

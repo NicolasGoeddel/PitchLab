@@ -90,6 +90,11 @@ typedef struct {
     PL_PsolaVoice* psola;                   /* WP-48b: PSOLA-Voice (parallel
                                              * vorallokiert; der Motor waehlt
                                              * zur Laufzeit den Pfad) */
+    /* WP-61: LPC-Kette (Anregung/Klangkoerper) fuer den PSOLA-Motor. Nur
+     * aktiv, wenn formantMode == PRESERVE; sonst ungenutzt. */
+    void*  lpc;                             /* PL_Lpc* */
+    float  lpcResid[PL_MAX_CHANNELS][PL_POLY_FRAME_SIZE];
+    float  lpcOut[PL_MAX_CHANNELS][PL_POLY_FRAME_SIZE];
     float  outFIFO[PL_MAX_CHANNELS][PL_POLY_FRAME_SIZE];
     int    note;                            /* klingende Note (-1 = leer) */
     int    pendingNote;                     /* Note nach Steal-Fade (-1 = keine) */

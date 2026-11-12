@@ -550,6 +550,14 @@ neue Engine, füllt ihre Historie (Priming), blendet über einen kurzen Crossfad
 um und meldet erst dann die neue Latenz an den Host. Im Audiopfad passiert
 dabei keine Allokation, kein Lock und kein String-Lookup.
 
+Formant-Erhalt (WP-61): Der Schalter „Formant“ in der UI wirkt jetzt auch im
+PSOLA-Motor. Bei `bewahren` läuft das Signal durch eine LPC-Kette: Das Audio wird
+in Anregung (Residuum) und Klangkörper (Koeffizienten) zerlegt, PSOLA arbeitet
+nur auf dem Residuum, danach prägt ein Forward-Filter den Klangkörper wieder auf.
+Messung bei +7 Halbtönen: Formantschwerpunkt bleibt bei 1074 Hz (ohne Stufe
+1410 Hz, trocken 1096 Hz). Der Schalter ist weiterhin **kein**
+Deskriptor-Parameter (kein Preset-/State-Einfluss).
+
 Grenzen (Stand WP-48b):
 
 - Nicht automatisierbar (`automatable = 0`), weil jeder Wechsel einen

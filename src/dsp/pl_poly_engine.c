@@ -13,6 +13,7 @@
 #include "sparta_pitch_shift.h"
 #include "pl_latency.h"
 #include "pl_mix.h"
+#include "pl_lpc.h"      /* WP-61: Anregung/Klangkoerper (Formant-Erhalt) */
 
 #include <stdlib.h>
 #include <string.h>
@@ -968,17 +969,57 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                     float* pout[PL_MAX_CHANNELS];
                     float period = 0.0f;
                     int ch;
+                    /* WP-61: Formant-Erhalt ueber LPC.
+                     * PRESERVE trennt vor PSOLA Anregung (Residuum) und
+                     * Klangkoerper (Koeffizienten) und praegt den Koerper
+                     * danach wieder auf. Der PSOLA-Kern bleibt unveraendert -
+                     * er sieht nur das Residuum. */
+                    const int useLpc =
+                        (eng->formantMode == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE)
+                        && (vo->lpc != NULL);
+
                     if (eng->detVoiced && eng->detF0 > 0.0f)
                         period = (float)(eng->sampleRate / (double)eng->detF0);
-                    for (ch = 0; ch < eng->nChannels; ++ch) {
-                        pin[ch]  = eng->inFIFO[ch];
-                        pout[ch] = eng->voiceFrame[ch];
+
+                    if (useLpc) {
+                        /* Zeiger-Arrays explizit bauen: eng->inFIFO und
+                         * vo->lpcOut sind 2D-Arrays, kein Zeiger-Array. */
+                        const float* lpcIn[PL_MAX_CHANNELS];
+                        float* resid[PL_MAX_CHANNELS];
+                        for (ch = 0; ch < eng->nChannels; ++ch) {
+                            lpcIn[ch] = eng->inFIFO[ch];
+                            resid[ch] = vo->lpcResid[ch];
+                        }
+                        pl_lpc_analyze((PL_Lpc*)vo->lpc, lpcIn, resid,
+                                       eng->nChannels, PL_POLY_FRAME_SIZE);
+                        for (ch = 0; ch < eng->nChannels; ++ch) {
+                            pin[ch]  = vo->lpcResid[ch];
+                            pout[ch] = vo->lpcOut[ch];
+                        }
+                    } else {
+                        for (ch = 0; ch < eng->nChannels; ++ch) {
+                            pin[ch]  = eng->inFIFO[ch];
+                            pout[ch] = eng->voiceFrame[ch];
+                        }
                     }
+
                     pl_psola_voice_set_period(vo->psola, period);
                     pl_psola_voice_set_factor(vo->psola, vo->factor);
                     pl_psola_voice_process(vo->psola, pin, pout,
                                            eng->nChannels,
                                            PL_POLY_FRAME_SIZE);
+
+                    if (useLpc) {
+                        const float* lpcRes[PL_MAX_CHANNELS];
+                        float* lpcSink[PL_MAX_CHANNELS];
+                        for (ch = 0; ch < eng->nChannels; ++ch) {
+                            lpcRes[ch]  = vo->lpcOut[ch];
+                            lpcSink[ch] = eng->voiceFrame[ch];
+                        }
+                        pl_lpc_synthesize((PL_Lpc*)vo->lpc, lpcRes, lpcSink,
+                                          eng->nChannels,
+                                          PL_POLY_FRAME_SIZE);
+                    }
                 } else {
                     sparta_pitchShift_apply(vo->engine, vo->factor,
                                             PL_POLY_FRAME_SIZE,

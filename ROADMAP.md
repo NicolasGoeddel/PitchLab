@@ -761,9 +761,22 @@ Roadmap-Gate von WP-60 ist davon nicht betroffen (es fordert keine Schärfegrenz
 Punkt ist als Backlog-Eintrag festgehalten. Der echte Parameter `formantMode` kommt erst
 mit WP-61; bis dahin ist der Schalter experimentell und nicht in Presets gespeichert.
 
-#### WP-61 — Formant pro Engine/Modus
+#### WP-61 — Formant pro Engine/Modus 🚧
 `Bezug:` Story „Formant per Modus schaltbar“ · `Abhängig:` WP-60, WP-20 · `Risiko:` mittel · `Live:` mittel
-**Ziel:** Jede Engine/Instanz entscheidet über Formant-Erhaltung; Default ist aus.
+**Zweitstufe abgeschlossen (2026-11-12, Nutzerauftrag „Zeitbereich statt FFT“):**
+Formant-Erhalt für den **PSOLA-Motor** über LPC. Neues Modul
+[`src/dsp/pl_lpc.{h,c}`](src/dsp/pl_lpc.h:1): LPC-Analyse (Ordnung 64, Fenster
+2048, Pre-Emphasis) → Residuum (inverse FIR) → **PSOLA-Kern unverändert auf dem
+Residuum** → Forward-Filter (IIR) prägt den Klangkörper wieder auf, De-Emphasis
+hinten. Koeffizienten werden um die PSOLA-Latenz verzögert gelesen; eine
+100-ms-Pegelnachführung hält die Kette pegelneutral (ohne sie: −6 dB).
+Messung `psola_formant` (+7 HT): Trocken **1096 Hz**, ohne Formant-Stufe
+**1410 Hz**, mit LPC **1074 Hz**; Pegelverhältnis **1,00**; RT-Guard 0.
+Grenzen: Ordnung 64 löst bis ~4 kHz; `formantMode` ist noch **kein
+Deskriptor-Parameter** (experimenteller UI-Schalter, kein Preset-Einfluss) —
+das bleibt offen, ebenso `remove` im PSOLA-Pfad (dort nicht möglich, wird wie
+`ignore` behandelt).
+**Ziel (Rest):** Jede Engine/Instanz entscheidet über Formant-Erhaltung; Default ist aus.
 - Parameter `formantMode` und `formantStrength` im Deskriptor, Default `off`.
 - Konfiguration pro Engine-Instanz, nicht global im Adapter; Mono, Poly und Blend-Seite getrennt.
 - UI-Bindung und [PARAMETERS.md](docs/PARAMETERS.md) aus dem Deskriptor generieren.

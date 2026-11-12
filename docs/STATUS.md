@@ -4777,3 +4777,53 @@ damit 16 Prüfungen; `make test` **57 registriert, 100 % grün**, 30,14 s.
 Grenze: Bei tiefen Tönen wächst die tatsächliche Latenz in diesen Fällen um bis
 zu eine Periode (bei 70 Hz bis ~28 ms), gemeldet bleibt 15,38 ms — dokumentiert
 in [`src/dsp/pl_psola.h`](src/dsp/pl_psola.h:58). T2 unangetastet, kein Push.
+
+## WP-61 — Formant-Erhalt im PSOLA-Motor über LPC (2026-11-12)
+
+Nutzerauftrag: Formanten unabhängig von der Tonhöhe erhalten, **ohne** FFT im
+Signalweg — also komplett im Zeitbereich.
+
+**Zuerst gemessen, warum der naheliegende Weg scheitert:** Setzt man PSOLA-Körner
+unverändert (ohne Stauchung) in neuen Abständen, löschen sich benachbarte Körner
+aus (Formantpegel 0,0001, Pegel halbiert, Klick 0,714). Tonhöhe und Formant
+lassen sich im Zeitbereich nicht unabhängig einstellen — der Versuch wurde
+verworfen, nicht committet.
+
+**Architektur (wie beauftragt):** neues Modul [`src/dsp/pl_lpc.c`](src/dsp/pl_lpc.c:1)
+
+1. **LPC-Analyse:** Autokorrelation + Levinson-Durbin, Ordnung **64**, Fenster
+   2048 Samples, Neuberechnung alle 128 Samples. Pre-Emphasis (0,95) vor der
+   Analyse; ohne sie modelliert der Prädiktor nur den Grundton-Tilt (gemessen:
+   |1/A| hatte bei 1,1 kHz keine Spitze).
+2. **Residuum:** inverse Filterung `e[n] = x[n] − Σ a[k]·x[n−k]` (FIR).
+3. **PSOLA auf dem Residuum:** Der Kern aus `6aab530` bleibt **unverändert** —
+   er bekommt nur das Residuum statt des Audios.
+4. **Forward-Filter:** `y[n] = e'[n] + Σ a[k]·y[n−k]` (IIR) prägt den
+   Klangkörper wieder auf, danach De-Emphasis.
+
+Der Koeffizientensatz wird mit Zeitstempel in einem Ring gehalten und beim
+Forward-Filtern um die PSOLA-Latenz verzögert gelesen — sonst läge der Filter
+über dem falschen Vokal. Eine langsame Pegelnachführung (100 ms) hält die Kette
+pegelneutral; ohne sie war der Ausgang 6 dB leiser.
+
+**Einbau:** nur im PSOLA-Motor und nur bei `formantMode == PRESERVE`; sonst
+unverändert (Default IGNORE). Die LPC-Instanz wird pro Stimme vorallokiert
+(keine Allokation im Audio-Pfad).
+
+**Messung (`psola_formant`, 48 kHz, +7 Halbtöne, Formantschwerpunkt
+400–2600 Hz)**
+
+| Fall | Schwerpunkt | RMS |
+|---|---|---|
+| Trocken | **1096 Hz** | – |
+| PSOLA ohne Formant-Stufe (IGNORE) | **1410 Hz** (wandert mit) | 0,0021 |
+| PSOLA mit LPC (PRESERVE) | **1074 Hz** (bleibt) | 0,0021 |
+
+Pegelgleichheit preserve/ignore = **1,00**; RT-Guard 0 Allokationen/Locks.
+Neuer ctest `psola_formant` (F1–F5).
+
+**Grenzen:** Ordnung 64 löst Formanten bis etwa 4 kHz auf; Zischlaute darüber
+werden nur grob erfasst. Der Formant-Modus ist noch **kein Deskriptor-Parameter**
+(experimenteller UI-Schalter, kein Preset-/State-Einfluss) — die Parameterfrage
+gehört zu WP-61 Rest. `make test` **58 registriert, 100 % grün**, 31,99 s.
+T2 unangetastet, kein Push.
