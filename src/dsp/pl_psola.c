@@ -44,13 +44,13 @@
 /* Einblender nach einem Voice-Start: verhindert den Startklick, wenn die
  * Stimme waehrend laufenden Materials einsetzt. */
 #define PL_PSOLA_FADE_MS       ( 5.0 )
-/* Totband der Periodenglaettung: kleinere Spruenge gelten als Zittern
- * (Knarrstimme) und werden nicht nachgefuehrt. */
+/* Totband der Periodenglaettung. Es ist NICHT der Glissando-Bremser (das war
+ * ein Irrweg: ganz ohne Totband zitterte die Kornlaenge mit dem Detektor und
+ * verzerrte den Klang, Formanttest 1936 statt 1074 Hz). Das Glissando-Problem
+ * lag in der Positionsfuehrung und ist dort geloest (WP-48e). */
 #define PL_PSOLA_PERIOD_HYST   ( 0.08 )
 /* |f-1| unter dieser Schwelle: Durchreichen statt Korn. */
 #define PL_PSOLA_UNITY_EPS     ( 1.0e-3 )
-/* Ab dieser relativen Periodenaenderung wird das Raster neu verankert. */
-#define PL_PSOLA_ANCHOR_EPS    ( 0.005 )
 
 struct PL_PsolaVoice {
     double sampleRate;
@@ -74,8 +74,8 @@ struct PL_PsolaVoice {
     double periodTarget;     /* Wunsch-Periode des Blocks (0 = unvoiced)    */
     double periodCur;        /* geglaettete Periode                         */
     double lastPeriod;       /* letzte gueltige Periode                     */
-    double periodAnchor;     /* Anker des Periodenrasters                   */
-    int    anchorValid;
+    double periodAnchor;     /* Anker des Periodenrasters (bleibt stehen)   */
+    int    anchorValid;      /* 0 = Anker noch nicht gesetzt                */
 
     double factorTarget;
     double factorCur;
@@ -414,11 +414,10 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
                 v->periodCur = v->periodTarget;
             } else if (fabs(v->periodTarget - v->periodCur)
                        > PL_PSOLA_PERIOD_HYST * v->periodCur) {
-                /* Totband gegen Periodenzittern (Knarrstimme). */
-                const double before = v->periodCur;
+                /* Kontinuierlich nachfuehren (20 ms). KEIN Raster-Reset mehr:
+                 * ein Reset bei jeder Periodenaenderung warf die Analyseposition
+                 * bei einem Glissando staendig um (WP-48e). */
                 v->periodCur += (v->periodTarget - v->periodCur) * pCoef;
-                if (fabs(v->periodCur - before) > PL_PSOLA_ANCHOR_EPS * before)
-                    v->anchorValid = 0;   /* Raster mit neuer Periode neu setzen */
             }
             v->lastPeriod = v->periodCur;
         } else if (v->lastPeriod > 0.0) {
@@ -443,7 +442,7 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
         const double p  = psola_effective_period(v);
         const double f  = v->factorCur;
         double ps = p / ((f > 0.0) ? f : 1.0);
-        double targetA, rel, idx;
+        double targetA, aPos;
         int k0, k1, k;
 
         if (ps < 1.0)
@@ -454,14 +453,23 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
         if (guard++ > maxGrains)
             break;
 
+        /* WP-48e: Analyseposition INKREMENTELL fuehren statt ueber einen Anker
+         * neu auszurechnen. Ein fester Anker plus Neuverankerung bei jeder
+         * Periodenaenderung warf die Position bei einem Glissando staendig um
+         * und erzeugte Rasseln (gemessen: 5,9 % Huellvarianz, mit Tracker
+         * 9,4 %). Jetzt: um genau eine Periode weiter (phasentreu) und dann in
+         * GANZEN Perioden zur Sollposition ziehen.
+         *
+         * WICHTIG: aPos ist eine LOKALE Position. Sie wird erst nach dem
+         * tatsaechlichen Schreiben eines Korns uebernommen - sonst wuerde sie
+         * bei jedem Blockabbruch (Schleifenende) um eine Periode weiterdriften. */
         targetA = v->synthPos - (double)v->targetDelay;
         if (!v->anchorValid) {
-            v->periodAnchor = targetA;
-            v->anchorValid  = 1;
+            aPos = targetA;
+        } else {
+            aPos = v->analysisPos + p;
+            aPos += floor((targetA - aPos) / p + 0.5) * p;
         }
-        rel = (targetA - v->periodAnchor) / p;
-        idx = floor(rel + 0.5);
-        v->analysisPos = v->periodAnchor + idx * p;
 
         /* Verfügbarkeit: Das Korn braucht Eingang bis analysisPos + p. Bei
          * tiefen Tönen (Periode bis ~800 Samples) reicht die Nominal-Latenz
@@ -470,13 +478,13 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
          * tiefer der Ton). Statt zu warten wird die Analyseposition um ganze
          * Perioden zurueckgelegt: phasengleich, kein Loch; die Latenz waechst
          * in diesem Fall um bis zu eine Periode. */
-        if (v->analysisPos + p + 2.0 > (double)v->writeAbs) {
+        if (aPos + p + 2.0 > (double)v->writeAbs) {
             const double maxA = (double)v->writeAbs - p - 2.0;
-            const double k = floor((maxA - v->periodAnchor) / p);
-            v->analysisPos = v->periodAnchor + k * p;
+            /* Nur zurueck (k <= 0), nie vorwaerts. */
+            aPos += floor((maxA - aPos) / p) * p;
         }
 
-        if (v->analysisPos + 2.0 > (double)v->writeAbs)
+        if (aPos + 2.0 > (double)v->writeAbs)
             break;                         /* wirklich kein Material da     */
 
         k0 = (int)floor(-ps);
@@ -501,7 +509,7 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
             rIdx = psola_ring_index(oi, v->outRingLen);
 
             for (ch = 0; ch < v->nChannels; ++ch) {
-                const double a = v->analysisPos + vv * p;
+                const double a = aPos + vv * p;
                 const float s = psola_read_in(v, ch, a);
                 v->outAcc[ch][rIdx] += (float)(w * (double)s);
             }
@@ -510,6 +518,9 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
 
         v->synthPos += ps;
         v->lastPeriod = p;
+        /* Position erst jetzt uebernehmen (Korn ist geschrieben). */
+        v->analysisPos = aPos;
+        v->anchorValid = 1;
     }
 
     /* 4. Ausgabe lesen, Rohsignal beimischen (Faktor 1), einblenden. */

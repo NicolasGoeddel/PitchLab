@@ -4827,3 +4827,43 @@ werden nur grob erfasst. Der Formant-Modus ist noch **kein Deskriptor-Parameter*
 (experimenteller UI-Schalter, kein Preset-/State-Einfluss) — die Parameterfrage
 gehört zu WP-61 Rest. `make test` **58 registriert, 100 % grün**, 31,99 s.
 T2 unangetastet, kein Push.
+
+## WP-48e — Rasseln bei Glissando (Zipper) behoben (2026-11-12)
+
+Nutzerbefund: Bei einem stufenlosen Sweep rasselt der Ausgang — **auch ohne**
+Formant-Erhalt, die LPC-Kette ist also nicht die Ursache.
+
+**Reproduziert und isoliert** (eigener Messaufbau, 400→100 Hz in 2 s, Faktor 1,5,
+Amplitudenschwankung in 50-ms-Fenstern):
+
+| Fall | vorher | nachher |
+|---|---|---|
+| Sweep, Periode exakt (kein Tracker) | **5,85 %** | **2,01 %** |
+| Sweep mit Tracker-Glättung (20 ms) | **9,40 %** | **2,07 %** |
+| Konstanter Ton (Referenz) | 0,00 % | 0,00 % |
+| Periode ±2 % Zittern | 0,17 % | 0,16 % |
+
+Weil der konstante Fall 0 % zeigt und der Sweep mit **exakter** Periode schon
+5,85 %, liegt die Ursache im Scheduler: Die Analyseposition wurde pro Korn aus
+einem Anker-gebundenen Raster **neu berechnet**, und der Anker wurde bei jeder
+Periodenänderung zurückgesetzt. Bei einem Glissando wandert damit die Rasterlage
+dauernd; die Körner sind nicht mehr phasengleich und löschen sich teilweise aus.
+
+**Behoben:** Die Analyseposition wird jetzt **inkrementell** geführt (pro Korn um
+genau eine Periode, dann in ganzen Perioden zur Sollposition). Kein Anker-Reset
+mehr. Der Positionszähler wird erst nach dem tatsächlichen Schreiben eines Korns
+übernommen (sonst driftet er bei jedem Blockabbruch).
+
+**Zwei Irrwege, gemessen und verworfen:**
+- Perioden-**Totband** ganz entfernen: Sweep kaum besser, aber der Klang wurde
+  verzerrt — der Formantschwerpunkt im `psola_formant`-Test wanderte von 1074
+  auf 1936 Hz, weil die Kornlänge dem Detektor-Zittern folgte. Das 8-%-Totband
+  bleibt deshalb.
+- Raster **ohne** Neuverankerung: 33 % Amplitudenschwankung (Rasterlage driftet
+  bei sich änderndem p auseinander). Verworfen.
+
+Neuer ctest `psola_sweep` (W1–W5). `make test` **59 registriert, 100 % grün**.
+T2 unangetastet, kein Push.
+
+**Nächster Schritt (geplant, nicht begonnen):** WP-62 — DSP-Parameter
+(Tracking-Bereich, Formant-Shift-Ratio, LPC-Ordnung, Tracking-Responsiveness).

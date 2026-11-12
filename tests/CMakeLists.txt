@@ -950,6 +950,13 @@ target_compile_options(pl_psola_motor_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_psola_motor_test)
 add_test(NAME psola_motor COMMAND pl_psola_motor_test)
 
+# WP-48e: Sweep/Glissando ohne Rasseln (Amplitudenschwankung des Ausgangs).
+add_executable(pl_psola_sweep_test psola_sweep_test.c)
+target_link_libraries(pl_psola_sweep_test PRIVATE pl_dsp m)
+target_compile_options(pl_psola_sweep_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_psola_sweep_test)
+add_test(NAME psola_sweep COMMAND pl_psola_sweep_test)
+
 # WP-61: Formant-Erhalt im PSOLA-Motor (LPC-Kette, Ende-zu-Ende).
 add_executable(pl_psola_formant_test psola_formant_test.c)
 target_link_libraries(pl_psola_formant_test PRIVATE pl_instance m)

@@ -640,8 +640,17 @@ Faktor ≠ 1, schlimmer je tiefer“) waren leere Ausgabe-Slots, weil das Korn b
 Perioden zurückgelegt statt gewartet: 70 Hz/f=1,5 Klick **1,445 → 0,019**
 (neuer Test S15). Grenze: bei tiefen Tönen wächst die reale Latenz dann um bis
 zu eine Periode. Offen: Formant-Erhalt im PSOLA-Pfad (WP-61).
-**Noch offen:** Formant-Erhalt bei +7 HT (Resampling verschiebt mit; WP-60),
-Akkord-/Sprach-Klangvergleich im Produktionsmotor. Status bleibt **🚧**, nicht ✅.
+**WP-48e abgeschlossen (Rasseln bei Glissando):** Bei stufenlosen Sweeps rasselte
+der Ausgang. Ursache war die Positionsführung: Die Analyseposition wurde pro Korn
+aus einem anker-gebundenen Raster neu berechnet, und der Anker wurde bei jeder
+Periodenänderung zurückgesetzt. Jetzt wird sie inkrementell geführt (pro Korn eine
+Periode, dann in ganzen Perioden zur Sollposition). Messung (400→100 Hz, 2 s,
+Faktor 1,5): Huellvarianz **5,85 → 2,01 %** (mit Tracker **9,40 → 2,07 %**),
+konstanter Ton 0,00 %, ±2 % Zittern 0,16 %. Neuer ctest `psola_sweep` (W1–W5).
+Verworfen (gemessen): Totband ganz entfernen (verzerrte den Klang) und Raster
+ohne Neuverankerung (33 % Schwankung).
+**Noch offen:** Formant-Erhalt bei +7 HT ist über WP-61 gelöst (LPC-Kette);
+offen bleiben Akkord-/Sprach-Klangvergleich im Produktionsmotor. Status **🚧**.
 
 #### WP-49 — Ein-Stimmen-Spielverhalten: Übernahme und Notenstapel 🚧
 `Bezug:` Nutzerbefund „bei MIDI_MONO springt der Ton langsamer an als bei MIDI_POLY, schnelle Linien klingen leiser“; F3, F8 · `Abhängig:` WP-46 (MIDI_MONO läuft über den Poly-Motor mit wirksamer Grenze 1) · `Risiko:` mittel (Spielgefühl, Notenverwaltung) · `Live:` hoch (Ansprache, Pegel, Legato)
@@ -782,6 +791,25 @@ das bleibt offen, ebenso `remove` im PSOLA-Pfad (dort nicht möglich, wird wie
 - UI-Bindung und [PARAMETERS.md](docs/PARAMETERS.md) aus dem Deskriptor generieren.
 - Speicher-/CPU-Budget je Stimme als dokumentierte Schätzung; 8-Stimmen-Bench als Report.
 **Gate:** Default `off` hält A/B-Null bit-identisch; zwei Engines unabhängig schaltbar im Test; `ui_param_coverage` grün.
+
+#### WP-62 — DSP-Parameter für den PSOLA-Motor ⬜
+`Bezug:` Nutzerauftrag 2026-11-12 („unterschiedliche Signale: E-Bass, Gesang,
+Pfeifen“) · `Abhängig:` WP-48e, WP-61 · `Risiko:` mittel · `Live:` mittel
+**Ziel:** Was heute als Konstante im DSP steckt, wird einstellbar — mit
+Deskriptor-Eintrag, UI-Bindung, State und Doku. **Noch nicht begonnen.**
+
+| Parameter | Bereich | Default | Wirkstelle | Bemerkung |
+|---|---|---|---|---|
+| `pitchMinHz` | 25 … 200 | 25 | `pl_pitch_detect` (`tauMaxLong`) | tiefe Signale brauchen lange Fenster; begrenzt Oktavfehler |
+| `pitchMaxHz` | 400 … 2000 | 1200 | `pl_pitch_detect` (`tauMin`) | Pfeifen/Flöte |
+| `formantShiftRatio` | 0 … 100 % | 100 | LPC-Kette | 0 % = „Chipmunk“ (Hülle wandert mit), 100 % = Hülle bleibt; Zwischenwerte durch Mischen von Original- und mitgewanderter Hülle |
+| `lpcOrder` | 20 … 64 | 64 | `pl_lpc` (`PL_LPC_ORDER`) | Bässe/Instrumente brauchen weniger, Stimme mehr; Änderung erfordert neue Koeffizienten-Allokation (Control-Thread) |
+| `trackingResponsiveness` | 0 … 200 ms | 20 | Detektor-Glättung / `pl_psola` (`periodCoef`) | schnell für Transienten, träge für stabile Sweeps |
+
+**Gate:** Jeder Parameter im Deskriptor, in der UI gebunden, in
+[docs/PARAMETERS.md](docs/PARAMETERS.md) generiert; Defaults halten alle
+bestehenden Tests bit-identisch (`ignore`-Pfad); `ui_param_coverage` grün;
+keine Änderung bestehender Parameter-IDs.
 
 ### M7 — DPF/CLAP-Adapter
 

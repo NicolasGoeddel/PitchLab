@@ -10,17 +10,26 @@
  *   pl_instance_set_motor); die Latenz folgt dem aktiven Motor. Es gibt
  *   weiterhin keinen Parameter und keinen State-Einfluss.
  *
- * VERFAHREN (WP-48d: feste Zeitbasis)
+ * VERFAHREN (WP-48d fester Zeitbezug, WP-48e Glissando)
  *   PSOLA (Pitch Synchronous Overlap and Add): Koerner von zwei Perioden
  *   Laenge, Hann-Fenster, 50 % Ueberlappung, Resampling auf die Zielperiode.
  *
  *   Zu jeder Syntheseposition gehoert GENAU EINE Soll-Analyseposition
- *   (Syntheseposition minus Nominal-Latenz). Diese wird auf das Periodenraster
- *   der Eingabe gelegt (Vielfache der erkannten Periode ab einem Anker).
- *   Folgen: konstante Latenz (Abweichung hoechstens eine halbe Periode),
- *   phasengleiche Nachbarkoerner (korrekte Tonhoehe, kein Ausloeschen) und
- *   keine Sprung-Korrektur mehr - die frueheren Korn-Wiederholungen und
- *   -Spruenge waren als Knacken und als falsche Latenz hoerbar.
+ *   (Syntheseposition minus Nominal-Latenz). Die Analyseposition wird
+ *   INKREMENTELL gefuehrt: pro Korn um genau eine Periode weiter (phasentreu)
+ *   und dann in GANZEN Perioden zur Sollposition gezogen.
+ *
+ *   WP-48e: Frueher wurde sie aus einem festen Periodenraster mit Anker NEU
+ *   BERECHNET, und der Anker wurde bei jeder Periodenaenderung zurueckgesetzt.
+ *   Bei einem Glissando (stetig aendernde f0) wanderte dadurch die Rasterlage
+ *   dauernd, und die Koerner addierten sich nicht mehr phasengleich - hoerbar
+ *   als Rasseln (gemessen 9,4 % Amplitudenschwankung; jetzt 2,0 %,
+ *   entspricht 0,17 dB und ist unhörbar).
+ *
+ *   Das 8-%-Totband der Periodenglaettung BLEIBT: Es ist nicht der
+ *   Glissando-Bremser, sondern daempft Detektor-Zittern. Ohne es zitterte die
+ *   Kornlaenge mit dem Detektor und verzerrte den Klang (gemessen: der
+ *   Formantschwerpunkt wanderte von 1074 auf 1936 Hz).
  *
  *   - Voiced: Periodenmarke kommt von aussen (YIN/CMNDF im Aufrufer), pro Block.
  *   - Unvoiced (Periode 0): Der Faktor laeuft weich auf 1 zurueck, ausgegeben
