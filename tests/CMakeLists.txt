@@ -964,6 +964,13 @@ target_compile_options(pl_psola_formant_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_psola_formant_test)
 add_test(NAME psola_formant COMMAND pl_psola_formant_test)
 
+# WP-48f: Vibrato-Tracking bei Faktor 2.0 (kein "flat"-Ton).
+add_executable(pl_psola_vibrato_test psola_vibrato_test.c)
+target_link_libraries(pl_psola_vibrato_test PRIVATE pl_instance m)
+target_compile_options(pl_psola_vibrato_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_psola_vibrato_test)
+add_test(NAME psola_vibrato COMMAND pl_psola_vibrato_test)
+
 # ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #

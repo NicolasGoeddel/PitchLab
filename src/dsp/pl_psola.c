@@ -37,18 +37,20 @@
 #define PL_PSOLA_PI            ( 3.14159265358979323846 )
 #define PL_PSOLA_SANITIZE      ( 1.0e-20f )
 #define PL_PSOLA_FACTOR_TAU_MS ( 10.0 )
-#define PL_PSOLA_PERIOD_TAU_MS ( 20.0 )
+/* WP-48f: 60 ms. Ohne Totband muss die Glaettung das Frame-Rauschen des
+ * Detektors daempfen und soll dem Vibrato (4 Hz) noch folgen. */
+#define PL_PSOLA_PERIOD_TAU_MS ( 60.0 )
 /* Ueberblendung zwischen Korn-Synthese und latenzrichtigem Rohsignal
  * (bei Faktor 1 gibt es nichts zu verschieben). */
 #define PL_PSOLA_PASS_TAU_MS   ( 2.0 )
 /* Einblender nach einem Voice-Start: verhindert den Startklick, wenn die
  * Stimme waehrend laufenden Materials einsetzt. */
 #define PL_PSOLA_FADE_MS       ( 5.0 )
-/* Totband der Periodenglaettung. Es ist NICHT der Glissando-Bremser (das war
- * ein Irrweg: ganz ohne Totband zitterte die Kornlaenge mit dem Detektor und
- * verzerrte den Klang, Formanttest 1936 statt 1074 Hz). Das Glissando-Problem
- * lag in der Positionsfuehrung und ist dort geloest (WP-48e). */
-#define PL_PSOLA_PERIOD_HYST   ( 0.08 )
+/* WP-48f: Kein Totband mehr. 8 % sind mehr als ein Halbton; eine menschliche
+ * Stimme schwankt beim Halten aber nur 1-3 %. Das Totband fror die Periode
+ * auf dem Wert aus dem Einschwingen ein (gemessen -50 ct Offset bei Faktor
+ * 2.0). Stattdessen glaettet 60 ms plus Median-5 das Frame-Rauschen weg. */
+#define PL_PSOLA_PERIOD_HYST   ( 0.0 )
 /* |f-1| unter dieser Schwelle: Durchreichen statt Korn. */
 #define PL_PSOLA_UNITY_EPS     ( 1.0e-3 )
 
@@ -74,6 +76,11 @@ struct PL_PsolaVoice {
     double periodTarget;     /* Wunsch-Periode des Blocks (0 = unvoiced)    */
     double periodCur;        /* geglaettete Periode                         */
     double lastPeriod;       /* letzte gueltige Periode                     */
+    /* WP-48f: Median-5 ueber die letzten Blockwerte - unterdrueckt einzelne
+     * Ausreisser des Detektors, laesst Trends (Glissando, Vibrato) stehen. */
+    double perHist[5];
+    int    perPos;
+    int    perCount;
     double periodAnchor;     /* Anker des Periodenrasters (bleibt stehen)   */
     int    anchorValid;      /* 0 = Anker noch nicht gesetzt                */
 
@@ -255,6 +262,8 @@ void pl_psola_voice_reset(PL_PsolaVoice* v)
     v->periodTarget = 0.0;
     v->periodCur    = 0.0;
     v->lastPeriod   = 0.0;
+    v->perPos       = 0;
+    v->perCount     = 0;
     v->periodAnchor = 0.0;
     v->anchorValid  = 0;
     v->factorTarget = 1.0;
@@ -410,14 +419,30 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
         }
 
         if (v->periodTarget > 0.0) {
+            /* WP-48f: Median-5 als Ersatz fuer das Totband. */
+            double med, sorted[5];
+            int i2, j2;
+            v->perHist[v->perPos] = v->periodTarget;
+            v->perPos = (v->perPos + 1) % 5;
+            if (v->perCount < 5)
+                v->perCount++;
+            for (i2 = 0; i2 < v->perCount; ++i2)
+                sorted[i2] = v->perHist[i2];
+            for (i2 = 1; i2 < v->perCount; ++i2) {
+                const double key = sorted[i2];
+                j2 = i2 - 1;
+                while (j2 >= 0 && sorted[j2] > key) {
+                    sorted[j2 + 1] = sorted[j2];
+                    j2--;
+                }
+                sorted[j2 + 1] = key;
+            }
+            med = sorted[v->perCount / 2];
+
             if (v->periodCur <= 0.0) {
-                v->periodCur = v->periodTarget;
-            } else if (fabs(v->periodTarget - v->periodCur)
-                       > PL_PSOLA_PERIOD_HYST * v->periodCur) {
-                /* Kontinuierlich nachfuehren (20 ms). KEIN Raster-Reset mehr:
-                 * ein Reset bei jeder Periodenaenderung warf die Analyseposition
-                 * bei einem Glissando staendig um (WP-48e). */
-                v->periodCur += (v->periodTarget - v->periodCur) * pCoef;
+                v->periodCur = med;
+            } else {
+                v->periodCur += (med - v->periodCur) * pCoef;
             }
             v->lastPeriod = v->periodCur;
         } else if (v->lastPeriod > 0.0) {

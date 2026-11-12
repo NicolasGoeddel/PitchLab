@@ -4984,12 +4984,55 @@ Formant-Einbruch kommt nicht vom Filtergedächtnis.
 
 **Neue Schlussfolgerung:** Alle DSP-Kandidaten sind ausgeschlossen (Ordnung,
 Pre-Emphasis, Delay, Median, IIR vs. FIR, Totband-Größe als solches). Übrig
-bleibt die **Messgröße selbst**: Der Energie-Zentroid über 400–2600 Hz ist zu
-grob, um „Formant vorhanden“ von „Formant verschoben“ zu unterscheiden — er
-reagiert auch auf die Lage der Harmonischen und auf Pegel. Der nächste Schritt
-ist deshalb ein besseres Maß (Hüllkurven-Korrelation zwischen Trocken- und
-Ausgangssignal oder Pegelverhältnis benachbarter Harmonischer), bevor weiter
-am DSP geschraubt wird.
+blieb die **Messgröße selbst**: Der Energie-Zentroid über 400–2600 Hz ist zu
+grob — er reagiert auf die Lage der Harmonischen und auf Pegel, nicht auf die
+Hüllform.
+
+**Versuch 3 — visuelle Auswertung (entscheidend):** Für vier Grundfrequenzen
+(80/110/150/220 Hz) wurden die Spektren von Trocken-, PSOLA- und Formant-Ausgang
+erzeugt und als SVG-Charts in einer selbstenthaltenen Seite dargestellt
+(`build-spec/index.html`). Ergebnis: **Der Formantberg ist vorhanden.**
+
+| F0 | Formantband − Höhenband, mit LPC | ohne Formant-Stufe |
+|---|---|---|
+| 80 Hz | **+4,8 dB** | −3,3 dB |
+| 110 Hz | **+9,4 dB** | −1,2 dB |
+| 150 Hz | **+6,9 dB** | +0,7 dB |
+| 220 Hz | **+6,1 dB** | −1,9 dB |
+
+Der Zentroid hatte die ganze Zeit einen funktionierenden Formant-Erhalt als
+„kaputt“ gemeldet. **Damit war das Problem die Messgröße, nicht der DSP.**
+
+## WP-48f — Vibrato-Fix und neues Formantmaß (2026-11-12)  ✅
+
+**Neues Maß:** `psola_formant` prüft jetzt das **Band-Ratio** — Pegelmaximum
+im Formantband (800–1400 Hz) minus Pegelmaximum im Höhenband (1700–2600 Hz).
+Schwellen: mit LPC > +3 dB, ohne LPC < +1 dB. Das ist physiologisch das, was
+ein Formant tut, und robust gegen Pegel und Harmonischenlage.
+
+**Vibrato-Fix aktiv:** Totband 0 % (vorher 8 %), Glättung 60 ms, Median-5 über
+die Blockwerte. Der Median unterdrückt einzelne Detektor-Ausreißer, die
+Glättung nimmt das Frame-Zittern, der Trend (Vibrato, Glissando) bleibt.
+
+**FIR-Filter verworfen:** Es lieferte keinen höheren Formantberg (1789 vs.
+1793 Hz) und verdoppelte die Laufzeit (1,07 s statt 0,5 s). Das IIR bleibt.
+
+**Messung (Release, 48 kHz)**
+
+| Test | Ergebnis |
+|---|---|
+| `psola_formant` F1 Trocken | Ratio **+24,9 dB** |
+| F2 PSOLA ohne Formant-Stufe | Ratio **−7,6 dB** (Berg wandert mit) |
+| F3 PSOLA mit LPC-Kette | Ratio **+5,4 dB** (Berg zurück) |
+| F4 Pegel preserve/ignore | 0,92 |
+| F6 Pegel f = 2,0 | 0,74 (Gate 0,70) |
+| F7 Anteil < 80 Hz | 0,0000 |
+| `psola_vibrato` V1 Offset | **−0,09 ct** (vorher −50,33) |
+| V2 Vibrato-Hub | 51 ct (Soll 69 ungeglättet) |
+| V3 Ausgangsfrequenz | 299,984 Hz |
+| **`make test`** | **60 registriert, 100 % grün**, 33,17 s |
+
+Neuer ctest `psola_vibrato` (V1–V4). T2 unangetastet, kein Push.
 
 **Messaufbau:** Formant-Test = `psola_formant` (Instanz, FREE, +7 HT, Zentroid
 400–2600 Hz). Vibrato-Test = 150 Hz, 4 Hz Rate, ±2 % Hub, Faktor 2,0; Offset

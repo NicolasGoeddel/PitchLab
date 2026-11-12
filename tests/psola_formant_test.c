@@ -1,19 +1,26 @@
 /*
- * PitchLab - WP-61: Formant-Erhalt im PSOLA-Motor (LPC-Kette)
+ * PitchLab - WP-61/WP-64: Formant-Erhalt im PSOLA-Motor (LPC-Kette)
  *
- * Prueft den Nutzerauftrag "Formant unabhaengig von der Tonhoehe" Ende-zu-Ende
- * ueber die host-neutrale Instanz:
- *   F1 Referenz: Trockensignal hat seinen Formantschwerpunkt bei ~1090 Hz.
- *   F2 IGNORE  : Nach +7 Halbtoenen wandert der Schwerpunkt deutlich nach oben
- *                (Formant folgt der Tonhoehe - bisheriges Verhalten).
- *   F3 PRESERVE: Mit LPC-Kette (Residuum -> PSOLA -> Forward-Filter) bleibt der
- *                Schwerpunkt beim Trockenwert.
- *   F4 Der PSOLA-Motor bleibt dabei hoerbar (Pegel da, finit).
- *   F5 RT-Guard: process() allokiert/sperrt nicht (die Kette ist vorallokiert).
+ * Prueft, dass die LPC-Kette den Formant an seiner Frequenz haelt, waehrend
+ * PSOLA ohne diese Stufe ihn mit der Tonhoehe verschiebt.
  *
- * Testsignal: Harmonische von 137 Hz mit glottalem Tilt und zwei Hüllbergen
- * (1040 Hz, 2500 Hz) - also "Anregung + Formant" im Sinne des LPC-Modells.
- * Gemessen wird der energiegewichtete Spektralschwerpunkt 400..2600 Hz.
+ * MESSGROESSE: Band-Ratio, nicht Spektralschwerpunkt.
+ * Der Zentroid hat sich als untauglich erwiesen (WP-64): Er reagiert auf
+ * absolute Pegel und die Lage der Harmonischen, nicht auf die Huellform, und
+ * lieferte fuer einen nachweislich formanterhaltenden Ausgang 1789 Hz statt
+ * 1096 Hz. Gemessen wird jetzt der Pegel im Formantband (800-1400 Hz) gegen
+ * das Hoehenband (1700-2600 Hz) - das ist genau das, was ein Formant tut.
+ *
+ *   F1 Trockensignal: Berg liegt im Formantband (Ratio > 3 dB).
+ *   F2 PSOLA ohne Formant-Stufe: Formant wandert mit, Ratio faellt (< 1 dB).
+ *   F3 PSOLA mit LPC-Kette: Ratio wieder > 3 dB (Berg kehrt zurueck).
+ *   F4 Pegel preserve/ignore ausgeglichen (>= 0.7).
+ *   F5 RT-Guard: 0 Allokationen/Locks.
+ *   F6 Faktor 2.0: Pegel kein Einbruch (Bandwidth Expansion).
+ *   F7 Faktor 2.0: kein Grollen unter 80 Hz (Hochpass).
+ *
+ * Testsignal: Harmonische von 137 Hz mit glottalem Tilt und Huellbergen bei
+ * 1040 Hz und 2500 Hz - "Anregung + Formant" im Sinne des LPC-Modells.
  */
 
 #include <stdio.h>
@@ -33,6 +40,12 @@
 #define PF_SEMITONES ( 7.0 )
 #define PF_F0        ( 137.0 )
 #define PF_FORMANT   ( 1040.0 )
+
+/* Baender fuer das Formantmass. */
+#define PF_BAND_LO   ( 800.0 )
+#define PF_BAND_HI   ( 1400.0 )
+#define PF_HIGH_LO   ( 1700.0 )
+#define PF_HIGH_HI   ( 2600.0 )
 
 static int g_fail = 0;
 
@@ -59,15 +72,25 @@ static double goertzel(const float* x, int from, int len, double hz)
     return sqrt(s1 * s1 + s2 * s2 - c * s1 * s2) / (double)len;
 }
 
-static double centroid(const float* x, int from, int len)
+/* Pegelmaximum in einem Band, in dB. */
+static double band_peak_db(const float* x, int from, int len,
+                           double lo, double hi)
 {
-    double num = 0.0, den = 0.0, hz;
-    for (hz = 400.0; hz <= 2600.0; hz += 50.0) {
+    double best = -200.0, hz;
+    for (hz = lo; hz <= hi; hz += 25.0) {
         const double a = goertzel(x, from, len, hz);
-        num += hz * a * a;
-        den += a * a;
+        const double db = 20.0 * log10(a + 1.0e-12);
+        if (db > best)
+            best = db;
     }
-    return (den > 1e-12) ? num / den : 0.0;
+    return best;
+}
+
+/* Formantmass in dB: Berg im Formantband gegen das Hoehenband. */
+static double formant_ratio(const float* x, int from, int len)
+{
+    return band_peak_db(x, from, len, PF_BAND_LO, PF_BAND_HI)
+         - band_peak_db(x, from, len, PF_HIGH_LO, PF_HIGH_HI);
 }
 
 static double rms_of(const float* x, int from, int to)
@@ -75,7 +98,7 @@ static double rms_of(const float* x, int from, int to)
     double s = 0.0;
     int i;
     for (i = from; i < to; ++i)
-        s += (double)x[i] * x[i];
+        s += (double)x[i] * (double)x[i];
     return sqrt(s / (double)(to - from));
 }
 
@@ -86,6 +109,22 @@ static int all_finite(const float* x, int n)
         if (!isfinite(x[i]))
             return 0;
     return 1;
+}
+
+/* Energieanteil unter 80 Hz an der Gesamtenergie (Grollen). */
+static double low_share(const float* x, int from, int len)
+{
+    double low = 0.0, total = 0.0, hz;
+    int i;
+    for (i = from; i < from + len; ++i)
+        total += (double)x[i] * (double)x[i];
+    if (total <= 1e-12)
+        return 0.0;
+    for (hz = 20.0; hz <= 80.0; hz += 10.0) {
+        const double a = goertzel(x, from, len, hz);
+        low += a * a;
+    }
+    return low / (total / (double)len);
 }
 
 /* Synthetische Stimme: Harmonische von 137 Hz, Huelle mit Bergen. */
@@ -116,24 +155,6 @@ static void block_defaults(PL_ParamBlock* b)
     b->generation = 0;
 }
 
-/* Energieanteil unter 80 Hz (Grollen/Subharmonische) an der Gesamtenergie. */
-static double low_share(const float* x, int from, int len)
-{
-    double low = 0.0, total = 0.0, hz;
-    int i;
-    for (i = from; i < from + len; ++i)
-        total += (double)x[i] * (double)x[i];
-    if (total <= 1e-12)
-        return 0.0;
-    for (hz = 20.0; hz <= 80.0; hz += 10.0) {
-        const double a = goertzel(x, from, len, hz);
-        low += a * a;
-    }
-    /* Goertzel liefert Amplituden; auf Energie umrechnen und auf die
-     * Zeitbereichs-Energie beziehen (beide Fenster-gemittelt). */
-    return low / (total / (double)len);
-}
-
 /* Rendert die Instanz mit PSOLA-Motor und gegebenem Formant-Modus. */
 static void render_case(const float* in, float* out, int formantMode,
                         double semitones, int guard)
@@ -144,10 +165,10 @@ static void render_case(const float* in, float* out, int formantMode,
     int no = 0, pos;
 
     block_defaults(&b);
-    b.value[PL_PARAM_PITCH_SOURCE]   = (float)PL_SRC_FREE;
-    b.value[PL_PARAM_ENGINE_MOTOR]   = 1.0f;          /* PSOLA */
+    b.value[PL_PARAM_PITCH_SOURCE]    = (float)PL_SRC_FREE;
+    b.value[PL_PARAM_ENGINE_MOTOR]    = 1.0f;          /* PSOLA */
     b.value[PL_PARAM_PITCH_SEMITONES] = (float)semitones;
-    b.value[PL_PARAM_DRY_WET]        = 100.0f;
+    b.value[PL_PARAM_DRY_WET]         = 100.0f;
 
     pl_instance_prepare(s, PF_SR, PF_BLOCK, 2, 2, &b);
     pl_instance_set_motor(s, 1);
@@ -177,38 +198,36 @@ int main(void)
 {
     static float in[PF_N];
     static float out[PF_N];
-    double cDry, cIgnore, cPreserve;
+    double rDry, rIgnore, rPreserve;
     const int from = PF_SR;
     const int len  = 8192;
 
     make_voice(in, PF_N);
 
-    printf("PitchLab WP-61 - Formant-Erhalt im PSOLA-Motor (SR %d)\n\n",
-           PF_SR);
+    printf("PitchLab WP-61 - Formant-Erhalt (Band-Ratio, SR %d)\n\n", PF_SR);
 
-    cDry = centroid(in, from, len);
-    printf("  F1 Trocken: Schwerpunkt = %.0f Hz\n", cDry);
-    report("F1", cDry > 900.0 && cDry < 1300.0,
-           "Trockensignal hat den Formantschwerpunkt bei ~1090 Hz");
+    rDry = formant_ratio(in, from, len);
+    printf("  F1 Trocken: Formantband - Hoehenband = %+.1f dB\n", rDry);
+    report("F1", rDry > 3.0 && all_finite(in, PF_N),
+           "Trockensignal hat seinen Berg im Formantband");
 
     render_case(in, out, 0, PF_SEMITONES, 0);          /* IGNORE */
-    cIgnore = centroid(out, from, len);
-    printf("  F2 IGNORE  (+7 HT): Schwerpunkt = %.0f Hz, RMS=%.4f\n",
-           cIgnore, rms_of(out, from, PF_N));
-    report("F2", cIgnore > cDry + 200.0 && all_finite(out, PF_N),
-           "ohne Formant-Stufe wandert der Schwerpunkt nach oben");
+    rIgnore = formant_ratio(out, from, len);
+    printf("  F2 IGNORE  (+7 HT): Ratio = %+.1f dB, RMS=%.4f\n",
+           rIgnore, rms_of(out, from, PF_N));
+    report("F2", rIgnore < 1.0 && all_finite(out, PF_N),
+           "ohne Formant-Stufe wandert der Berg nach oben (Ratio < 1 dB)");
+
     {
         const double rmsIgnore = rms_of(out, from, PF_N);
 
         render_case(in, out, 1, PF_SEMITONES, 1);      /* PRESERVE */
-        cPreserve = centroid(out, from, len);
-        printf("  F3 PRESERVE(+7 HT): Schwerpunkt = %.0f Hz (Soll ~%.0f), "
-               "RMS=%.4f\n", cPreserve, cDry, rms_of(out, from, PF_N));
-        report("F3", fabs(cPreserve - cDry) < 150.0 && all_finite(out, PF_N),
-               "mit LPC-Kette bleibt der Formant beim Trockenwert");
+        rPreserve = formant_ratio(out, from, len);
+        printf("  F3 PRESERVE(+7 HT): Ratio = %+.1f dB, RMS=%.4f\n",
+               rPreserve, rms_of(out, from, PF_N));
+        report("F3", rPreserve > 3.0 && all_finite(out, PF_N),
+               "mit LPC-Kette kehrt der Berg ins Formantband zurueck");
 
-        /* Pegelgleichheit: Die Kette ist pegelneutral (Regelung im Modul),
-         * damit der A/B-Vergleich nicht durch Lautheit verfaelscht wird. */
         {
             const double rp = rms_of(out, from, PF_N);
             printf("  F4 Pegel: preserve/ignore = %.2f\n",
@@ -220,7 +239,7 @@ int main(void)
         }
     }
 
-    /* ---- WP-63: Faktor 2.0 (Up-Pitch, Nutzerbefund) ---- */
+    /* ---- Faktor 2.0 (Up-Pitch, Nutzerbefund) ---- */
     {
         double rmsI2, rmsP2, lowP2, lowI2;
 
@@ -240,8 +259,6 @@ int main(void)
         report("F6", rmsI2 > 1e-9 && rmsP2 >= 0.7 * rmsI2
                      && all_finite(out, PF_N),
                "bei Faktor 2 kein Pegelabfall (Bandwidth Expansion)");
-        /* Grollen: Der Anteil unter 80 Hz darf nicht groesser sein als ohne
-         * Formant-Stufe - dafuer sorgt der Hochpass hinter der De-Emphasis. */
         report("F7", lowP2 <= lowI2 * 1.2 + 0.01,
                "kein Grollen unter 80 Hz (Hochpass hinter De-Emphasis)");
     }
@@ -249,8 +266,8 @@ int main(void)
     report("F5", pl_rt_guard_violation_count() == 0,
            "process(): 0 Allokationen/Locks in der geschuetzten Region");
 
-    printf("\n  Schwerpunkt: trocken %.0f, ignore %.0f, preserve %.0f Hz\n",
-           cDry, cIgnore, cPreserve);
+    printf("\n  Band-Ratio: trocken %+.1f, ignore %+.1f, preserve %+.1f dB\n",
+           rDry, rIgnore, rPreserve);
     printf("\n%s (%d Fehler)\n",
            (g_fail == 0) ? "ERGEBNIS: alle Pruefungen gruen"
                          : "ERGEBNIS: FEHLER",

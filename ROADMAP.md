@@ -658,8 +658,20 @@ Gleichgewinn-Ausgleich) und ein **Hochpass 75 Hz** hinter der De-Emphasis.
 Messung (`psola_formant`): Pegel preserve/ignore **1,01** bei +7 HT und **0,80**
 bei f=2 (Gate 0,70), Anteil < 80 Hz **0,0000**. Das metallische Flattern bei f=2
 bleibt PSOLA-Grenze.
-**Noch offen:** Akkord-/Sprach-Klangvergleich im Produktionsmotor; Koeffizienten-
-Überblendung (WP-63 Rest) und DSP-Parameter (WP-62). Status **🚧**.
+**WP-48f (Vibrato) und Formant-Maß abgeschlossen:** Das 8-%-Totband der
+Periodenglättung fror die Periode auf dem Wert aus dem Einschwingen ein —
+gemessen **−50,33 ct** Offset bei Faktor 2,0. Ersetzt durch **0 % Totband,
+60 ms Glättung, Median-5**: Offset **−0,09 ct**, Vibrato-Hub 51 ct, Ausgang
+299,984 Hz (neuer ctest `psola_vibrato`). Dabei zeigte sich, dass der bisherige
+Formant-Test (Spektralschwerpunkt) untauglich war: Er meldete einen
+funktionierenden Formant-Erhalt als kaputt. Visuelle Auswertung über vier
+Grundfrequenzen (80/110/150/220 Hz, `build-spec/index.html`) belegt den Berg;
+`psola_formant` prüft jetzt das **Band-Ratio** (Formantband 800–1400 Hz gegen
+Höhenband 1700–2600 Hz): Trocken +24,9 dB, ohne Stufe −7,6 dB, mit LPC
+**+5,4 dB**. Ein FIR-Forward-Filter wurde gebaut und wieder verworfen (kein
+Gewinn, doppelte Laufzeit). `make test` **60 registriert, 100 % grün**.
+**Noch offen:** Akkord-/Sprach-Klangvergleich im Produktionsmotor;
+Koeffizienten-Überblendung (WP-63 Rest) und DSP-Parameter (WP-62). Status **🚧**.
 
 #### WP-49 — Ein-Stimmen-Spielverhalten: Übernahme und Notenstapel 🚧
 `Bezug:` Nutzerbefund „bei MIDI_MONO springt der Ton langsamer an als bei MIDI_POLY, schnelle Linien klingen leiser“; F3, F8 · `Abhängig:` WP-46 (MIDI_MONO läuft über den Poly-Motor mit wirksamer Grenze 1) · `Risiko:` mittel (Spielgefühl, Notenverwaltung) · `Live:` hoch (Ansprache, Pegel, Legato)
