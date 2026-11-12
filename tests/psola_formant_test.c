@@ -116,9 +116,27 @@ static void block_defaults(PL_ParamBlock* b)
     b->generation = 0;
 }
 
+/* Energieanteil unter 80 Hz (Grollen/Subharmonische) an der Gesamtenergie. */
+static double low_share(const float* x, int from, int len)
+{
+    double low = 0.0, total = 0.0, hz;
+    int i;
+    for (i = from; i < from + len; ++i)
+        total += (double)x[i] * (double)x[i];
+    if (total <= 1e-12)
+        return 0.0;
+    for (hz = 20.0; hz <= 80.0; hz += 10.0) {
+        const double a = goertzel(x, from, len, hz);
+        low += a * a;
+    }
+    /* Goertzel liefert Amplituden; auf Energie umrechnen und auf die
+     * Zeitbereichs-Energie beziehen (beide Fenster-gemittelt). */
+    return low / (total / (double)len);
+}
+
 /* Rendert die Instanz mit PSOLA-Motor und gegebenem Formant-Modus. */
 static void render_case(const float* in, float* out, int formantMode,
-                        int guard)
+                        double semitones, int guard)
 {
     PL_Instance* s = pl_instance_create();
     PL_ParamBlock b;
@@ -128,7 +146,7 @@ static void render_case(const float* in, float* out, int formantMode,
     block_defaults(&b);
     b.value[PL_PARAM_PITCH_SOURCE]   = (float)PL_SRC_FREE;
     b.value[PL_PARAM_ENGINE_MOTOR]   = 1.0f;          /* PSOLA */
-    b.value[PL_PARAM_PITCH_SEMITONES] = (float)PF_SEMITONES;
+    b.value[PL_PARAM_PITCH_SEMITONES] = (float)semitones;
     b.value[PL_PARAM_DRY_WET]        = 100.0f;
 
     pl_instance_prepare(s, PF_SR, PF_BLOCK, 2, 2, &b);
@@ -173,7 +191,7 @@ int main(void)
     report("F1", cDry > 900.0 && cDry < 1300.0,
            "Trockensignal hat den Formantschwerpunkt bei ~1090 Hz");
 
-    render_case(in, out, 0, 0);          /* IGNORE */
+    render_case(in, out, 0, PF_SEMITONES, 0);          /* IGNORE */
     cIgnore = centroid(out, from, len);
     printf("  F2 IGNORE  (+7 HT): Schwerpunkt = %.0f Hz, RMS=%.4f\n",
            cIgnore, rms_of(out, from, PF_N));
@@ -182,7 +200,7 @@ int main(void)
     {
         const double rmsIgnore = rms_of(out, from, PF_N);
 
-        render_case(in, out, 1, 1);      /* PRESERVE */
+        render_case(in, out, 1, PF_SEMITONES, 1);      /* PRESERVE */
         cPreserve = centroid(out, from, len);
         printf("  F3 PRESERVE(+7 HT): Schwerpunkt = %.0f Hz (Soll ~%.0f), "
                "RMS=%.4f\n", cPreserve, cDry, rms_of(out, from, PF_N));
@@ -200,6 +218,32 @@ int main(void)
                          && rp >= 0.7 * rmsIgnore,
                    "Ausgang hoerbar und etwa gleich laut wie ohne Formant-Stufe");
         }
+    }
+
+    /* ---- WP-63: Faktor 2.0 (Up-Pitch, Nutzerbefund) ---- */
+    {
+        double rmsI2, rmsP2, lowP2, lowI2;
+
+        render_case(in, out, 0, 12.0, 0);              /* IGNORE, f = 2 */
+        rmsI2 = rms_of(out, from, PF_N);
+        lowI2 = low_share(out, from, len);
+        printf("  F6 IGNORE  (+12 HT, f=2): RMS=%.4f, Anteil <80 Hz=%.4f\n",
+               rmsI2, lowI2);
+
+        render_case(in, out, 1, 12.0, 0);              /* PRESERVE, f = 2 */
+        rmsP2 = rms_of(out, from, PF_N);
+        lowP2 = low_share(out, from, len);
+        printf("  F6 PRESERVE(+12 HT, f=2): RMS=%.4f, Anteil <80 Hz=%.4f\n",
+               rmsP2, lowP2);
+        printf("     Pegel preserve/ignore = %.2f\n",
+               (rmsI2 > 1e-9) ? rmsP2 / rmsI2 : 0.0);
+        report("F6", rmsI2 > 1e-9 && rmsP2 >= 0.7 * rmsI2
+                     && all_finite(out, PF_N),
+               "bei Faktor 2 kein Pegelabfall (Bandwidth Expansion)");
+        /* Grollen: Der Anteil unter 80 Hz darf nicht groesser sein als ohne
+         * Formant-Stufe - dafuer sorgt der Hochpass hinter der De-Emphasis. */
+        report("F7", lowP2 <= lowI2 * 1.2 + 0.01,
+               "kein Grollen unter 80 Hz (Hochpass hinter De-Emphasis)");
     }
 
     report("F5", pl_rt_guard_violation_count() == 0,

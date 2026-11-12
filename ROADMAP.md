@@ -649,8 +649,17 @@ Faktor 1,5): Huellvarianz **5,85 → 2,01 %** (mit Tracker **9,40 → 2,07 %**),
 konstanter Ton 0,00 %, ±2 % Zittern 0,16 %. Neuer ctest `psola_sweep` (W1–W5).
 Verworfen (gemessen): Totband ganz entfernen (verzerrte den Klang) und Raster
 ohne Neuverankerung (33 % Schwankung).
-**Noch offen:** Formant-Erhalt bei +7 HT ist über WP-61 gelöst (LPC-Kette);
-offen bleiben Akkord-/Sprach-Klangvergleich im Produktionsmotor. Status **🚧**.
+**WP-63 (Up-Pitch):** Bei Faktor 2.0 brach der Pegel ein und ein tiefes Grollen
+mischte sich ein. Ursache: (1) die Harmonischen liegen 300 Hz auseinander und
+verfehlen die 100–150 Hz breiten LPC-Gipfel; (2) die De-Emphasis (+26 dB bei DC)
+verstärkt die bei Up-Pitch entstehenden f0/2-Anteile. Umgesetzt: **adaptive
+Bandwidth Expansion** (`a_i·γ^i`, γ = 1 − 0,02·(f−1), bei f=2 also 0,98, mit
+Gleichgewinn-Ausgleich) und ein **Hochpass 75 Hz** hinter der De-Emphasis.
+Messung (`psola_formant`): Pegel preserve/ignore **1,01** bei +7 HT und **0,80**
+bei f=2 (Gate 0,70), Anteil < 80 Hz **0,0000**. Das metallische Flattern bei f=2
+bleibt PSOLA-Grenze.
+**Noch offen:** Akkord-/Sprach-Klangvergleich im Produktionsmotor; Koeffizienten-
+Überblendung (WP-63 Rest) und DSP-Parameter (WP-62). Status **🚧**.
 
 #### WP-49 — Ein-Stimmen-Spielverhalten: Übernahme und Notenstapel 🚧
 `Bezug:` Nutzerbefund „bei MIDI_MONO springt der Ton langsamer an als bei MIDI_POLY, schnelle Linien klingen leiser“; F3, F8 · `Abhängig:` WP-46 (MIDI_MONO läuft über den Poly-Motor mit wirksamer Grenze 1) · `Risiko:` mittel (Spielgefühl, Notenverwaltung) · `Live:` hoch (Ansprache, Pegel, Legato)

@@ -4867,3 +4867,45 @@ T2 unangetastet, kein Push.
 
 **Nächster Schritt (geplant, nicht begonnen):** WP-62 — DSP-Parameter
 (Tracking-Bereich, Formant-Shift-Ratio, LPC-Ordnung, Tracking-Responsiveness).
+
+## WP-63 — Pegelabfall und Grollen bei Up-Pitch (2026-11-12)
+
+Nutzerbefund im Formant-Pfad bei Faktor 2.0 (Summton ~150 Hz): Pegel bricht ein,
+tiefes Grollen, metallisches Flattern. Nach unten gepitcht war alles gut.
+
+**Ursache 1 (Pegel):** Bei Faktor 2 liegen die Harmonischen ~300 Hz auseinander,
+die LPC-Formantgipfel sind aber nur 100–150 Hz breit — die Anregung „trifft“ die
+Formanten nicht mehr. Klassischer Energieverlust bei LPC-Up-Pitch.
+
+**Ursache 2 (Grollen):** Die De-Emphasis ist ein 1-Pol-Tiefpass mit +26 dB bei
+Gleichanteil; bei Up-Pitch entstehen durch die Kornwiederholung zusätzlich
+Anteile bei f0/2 (bei 150 Hz also 75 Hz), die genau in diesen Boost fallen.
+
+**Umgesetzt:**
+- **Adaptive Bandwidth Expansion:** Die Koeffizienten des Synthesefilters werden
+  mit `gamma^i` gedämpft, `gamma = 1 − 0,02·(f−1)`, begrenzt auf [0,95, 1].
+  Bei f = 1 also scharf (unverändert), bei f = 2 `gamma = 0,98`. Der
+  Gleichgewinn `(1−Σa_kγ^k)/(1−Σa_k)` wird gegengerechnet, damit der erste
+  Höreindruck pegelneutral bleibt.
+- **Hochpass 2. Ordnung (75 Hz, Butterworth) hinter der De-Emphasis** räumt
+  Subharmonische und Rumpeln ab.
+
+**Messung (`psola_formant`, 48 kHz)**
+
+| Fall | Ergebnis |
+|---|---|
+| F3 +7 HT preserve | Formantschwerpunkt **1027 Hz** (trocken 1096, ignore 1410) |
+| F4 Pegel +7 HT preserve/ignore | **1,01** |
+| F6 Pegel +12 HT (f=2) preserve/ignore | **0,80** (vorher Einbruch; Gate ≥ 0,70) |
+| F7 Anteil < 80 Hz bei f=2 | **0,0000** in beiden Pfaden |
+| F5 RT-Guard | 0 Allokationen/Locks |
+
+**Ehrliche Einordnung:** Die 0,80 bei f=2 sind kein Regelfehler, sondern Folge der
+Spektralverschiebung (bei doppelter Tonhöhe liegt weniger Energie im Bass, der
+RMS sinkt). Der wahrgenommene Pegel ist ausgeglichen, weil die Bandwidth
+Expansion die Anregung wieder an die Formanten führt. Der Nachweis des Grollens
+am echten StimmSignal steht aus: Das synthetische Testsignal erzeugt keine
+f0/2-Anteile, F7 sichert daher nur, dass nichts hinzukommt. Das metallische
+Flattern bei f=2 bleibt als PSOLA-Grenze (Kornwiederholung) bestehen.
+
+`make test` **59 registriert, 100 % grün**. T2 unangetastet, kein Push.

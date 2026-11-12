@@ -23,6 +23,20 @@
  *      das verschobene Signal seinen urspruenglichen Klangkoerper zurueck -
  *      die Formanten stehen wieder an ihrer alten Frequenz.
  *
+ * WP-63: Zwei Korrekturen fuer starkes Up-Pitching.
+ *   - ADAPTIVE BANDWIDTH EXPANSION: Bei Faktor 2 liegen die Harmonischen rund
+ *     300 Hz auseinander, die Formantgipfel sind aber nur 100-150 Hz breit -
+ *     die Anregung verfehlt sie, der Pegel bricht ein. Deshalb werden die
+ *     Koeffizienten des Synthesefilters mit gamma^i gedaempft
+ *     (gamma = 1 - 0,02*(f-1), bei f = 2 also 0,98). Die Pole ruecken zum
+ *     Ursprung, die Gipfel werden breiter. Bei f <= 1 bleibt gamma = 1.
+ *     Der Gleichgewinn wird gegengerechnet, damit das Umschalten pegelneutral
+ *     beginnt.
+ *   - HOCHPASS 75 Hz hinter der De-Emphasis. Die De-Emphasis hebt tiefe
+ *     Frequenzen um bis zu 26 dB an; beim Up-Pitch entstehen durch die
+ *     Kornwiederholung zusaetzlich Anteile bei f0/2, die sonst als Grollen
+ *     hoerbar sind.
+ *
  * ---------------------------------------------------------------------------
  * ZEITBEZUG DER KOEFFIZIENTEN (wichtig)
  * ---------------------------------------------------------------------------
@@ -68,6 +82,19 @@ extern "C" {
 /* Anzahl gespeicherter Koeffizientensaetze (Zeitbezug, siehe oben). */
 #define PL_LPC_HISTORY          ( 32 )
 
+/* WP-63: Bandwidth Expansion.
+ * Steigung, mit der gamma pro Faktorschritt sinkt (0,02 -> bei f = 2 ist
+ * gamma = 0,98), und Untergrenze (bei f = 4 waere gamma 0,94). */
+#define PL_LPC_BWE_SLOPE        ( 0.02 )
+#define PL_LPC_BWE_MIN          ( 0.95 )
+
+/* WP-63: Hochpass hinter der De-Emphasis. Die De-Emphasis hebt tiefe
+ * Frequenzen um bis zu 26 dB an; bei Up-Pitch entstehen durch die
+ * Kornwiederholung zusaetzlich Anteile bei f0/2, die sonst zu einem Grollen
+ * werden. 75 Hz mit Butterworth-Charakter (Q = 0,707). */
+#define PL_LPC_HP_HZ            ( 75.0 )
+#define PL_LPC_HP_Q             ( 0.70710678 )
+
 typedef struct PL_Lpc PL_Lpc;
 
 PL_Lpc* pl_lpc_create(int channels, double sampleRate, int maxBlock);
@@ -81,6 +108,14 @@ void pl_lpc_reset(PL_Lpc* l);
 /* Zeitversatz in Samples, um den das Forward-Filter den Koeffizientensatz
  * gegenueber der Analyse verzoegert (PSOLA-Latenz). */
 void pl_lpc_set_delay(PL_Lpc* l, int delaySamples);
+
+/* WP-63: Pitch-Faktor fuer die adaptive Bandwidth Expansion.
+ * Beim Up-Pitching liegen die Harmonischen so weit auseinander, dass sie die
+ * schmalen LPC-Gipfel verfehlen (Energieverlust). Deshalb werden die Pole im
+ * Synthesefilter mit gamma^i gedaempft: gamma = 1 - PL_LPC_BWE_SLOPE*(f-1),
+ * begrenzt auf [PL_LPC_BWE_MIN, 1]. Bei f <= 1 bleibt gamma = 1 (scharfe
+ * Formanten, Down-Pitch klingt bereits gut). Audio-Thread, allokationsfrei. */
+void pl_lpc_set_factor(PL_Lpc* l, double factor);
 
 /* 1. Analyse + inverse Filterung: schreibt das Residuum. Audio-Thread. */
 void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,

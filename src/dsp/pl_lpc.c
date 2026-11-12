@@ -69,6 +69,13 @@ struct PL_Lpc {
     double gainCur;
     double accOut;          /* Energie des gerade erzeugten Ausgangs        */
 
+    /* WP-63: adaptive Bandwidth Expansion und Hochpass. */
+    double factor;          /* Pitch-Faktor (vom Aufrufer)                  */
+    double gamma;           /* Pole-Daempfung im Synthesefilter             */
+    double bweGain;         /* Gewinnausgleich der Expansion                */
+    double hpB0, hpB1, hpB2, hpA1, hpA2;
+    double hpX1[2], hpX2[2], hpY1[2], hpY2[2];
+
     /* Scratch. */
     double acf[PL_LPC_ORDER + 1];
     double tmp[PL_LPC_WIN_SAMPLES];
@@ -275,6 +282,20 @@ int pl_lpc_prepare(PL_Lpc* l, double sampleRate, int channels, int maxBlock)
         }
     }
 
+    /* WP-63: Hochpass-Koeffizienten (RBJ, Butterworth-Charakter). */
+    {
+        const double w0 = 2.0 * PL_LPC_PI * PL_LPC_HP_HZ / l->sampleRate;
+        const double cw = cos(w0);
+        const double sw = sin(w0);
+        const double alpha = sw / (2.0 * PL_LPC_HP_Q);
+        const double a0 = 1.0 + alpha;
+        l->hpB0 = (1.0 + cw) * 0.5 / a0;
+        l->hpB1 = -(1.0 + cw) / a0;
+        l->hpB2 = (1.0 + cw) * 0.5 / a0;
+        l->hpA1 = -2.0 * cw / a0;
+        l->hpA2 = (1.0 - alpha) / a0;
+    }
+
     l->prepared = 1;
     pl_lpc_reset(l);
     return 1;
@@ -302,6 +323,13 @@ void pl_lpc_reset(PL_Lpc* l)
     l->rmsOut  = 0.0;
     l->gainCur = 1.0;
     l->accOut  = 0.0;
+    l->factor  = 1.0;
+    l->gamma   = 1.0;
+    l->bweGain = 1.0;
+    for (i = 0; i < 2; ++i) {
+        l->hpX1[i] = l->hpX2[i] = 0.0;
+        l->hpY1[i] = l->hpY2[i] = 0.0;
+    }
     for (i = 0; i < PL_LPC_HISTORY; ++i) {
         lpc_identity(l->aHist[i]);
         l->histTime[i] = -1;
@@ -327,6 +355,21 @@ void pl_lpc_set_delay(PL_Lpc* l, int delaySamples)
 int pl_lpc_last_active(const PL_Lpc* l)
 {
     return (l != NULL) ? l->lastActive : 0;
+}
+
+void pl_lpc_set_factor(PL_Lpc* l, double factor)
+{
+    double g;
+    if (l == NULL)
+        return;
+    if (!(factor > 0.0) || !isfinite(factor))
+        factor = 1.0;
+    l->factor = factor;
+    /* Nur Up-Pitch weitet auf: bei f <= 1 bleiben die Formanten scharf. */
+    g = 1.0 - PL_LPC_BWE_SLOPE * (factor - 1.0);
+    if (g > 1.0) g = 1.0;
+    if (g < PL_LPC_BWE_MIN) g = PL_LPC_BWE_MIN;
+    l->gamma = g;
 }
 
 int pl_lpc_debug_coefs(const PL_Lpc* l, double* a, int maxOrder)
@@ -456,6 +499,30 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
 
     lpc_coefs_at_delay(l, a);
 
+    /* WP-63: adaptive Bandwidth Expansion. a_i wird mit gamma^i gedaempft -
+     * die Pole ruecken zum Ursprung, die Gipfel werden breiter, und die bei
+     * Up-Pitch weit auseinanderliegenden Harmonischen treffen sie wieder.
+     * Der Gleichgewinn wird gegengerechnet, damit der erste Hoereindruck
+     * beim Umschalten pegelneutral bleibt. */
+    {
+        double gk = l->gamma;
+        double dcA = 1.0, dcG = 1.0;
+        for (k = 1; k <= PL_LPC_ORDER; ++k) {
+            dcA -= a[k];
+            a[k] *= gk;
+            dcG -= a[k];
+            gk *= l->gamma;
+        }
+        if (fabs(dcA) > 1.0e-6 && fabs(dcG) > 1.0e-9) {
+            double g = dcG / dcA;
+            if (g < 0.25) g = 0.25;
+            if (g > 4.0)  g = 4.0;
+            l->bweGain = g;
+        } else {
+            l->bweGain = 1.0;
+        }
+    }
+
     /* Pegel-Glaettung: Koeffizient pro Sample. Der Gain wird aus dem
      * Verhaeltnis Eingang/Ausgang nachgefuehrt (100 ms), also mit der
      * Verzoegerung eines Blocks - das ist stabil und nicht hoerbar. */
@@ -494,18 +561,30 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
             /* De-Emphasis: macht die Vorverzerrung aus der Analyse rueckgaengig.
              * Der Pegel-Gain gleicht die Restverstaerkung der Kette aus. */
             {
-                const double yo = y + PL_LPC_PREEMPH * l->deState[ch];
-                double scaled;
+                /* De-Emphasis, dann Hochpass gegen Subharmonische/Grollen. */
+                const double yo = y * l->bweGain
+                                + PL_LPC_PREEMPH * l->deState[ch];
+                double xin, yout, hp, scaled;
                 l->deState[ch] = isfinite(yo) ? yo : 0.0;
-                scaled = l->deState[ch] * l->gainCur;
+                xin = l->deState[ch];
+                hp = l->hpB0 * xin + l->hpB1 * l->hpX1[ch]
+                   + l->hpB2 * l->hpX2[ch]
+                   - l->hpA1 * l->hpY1[ch] - l->hpA2 * l->hpY2[ch];
+                l->hpX2[ch] = l->hpX1[ch];
+                l->hpX1[ch] = xin;
+                if (!isfinite(hp))
+                    hp = 0.0;
+                l->hpY2[ch] = l->hpY1[ch];
+                l->hpY1[ch] = hp;
+                yout = hp;
+                scaled = yout * l->gainCur;
                 if (!isfinite(scaled))
                     scaled = 0.0;
                 if (out[ch] != NULL)
                     out[ch][i] = (float)scaled;
-                /* Der Pegel wird UNGESKALIERT gemessen, sonst haette der
-                 * Regelkreis kein Gleichgewicht (Rueckkopplung). */
+                /* Pegel UNGESKALIERT messen (sonst Rueckkopplung im Regler). */
                 if (ch == 0)
-                    l->accOut += l->deState[ch] * l->deState[ch];
+                    l->accOut += yout * yout;
             }
         }
     }
