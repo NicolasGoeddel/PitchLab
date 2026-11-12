@@ -4909,3 +4909,67 @@ f0/2-Anteile, F7 sichert daher nur, dass nichts hinzukommt. Das metallische
 Flattern bei f=2 bleibt als PSOLA-Grenze (Kornwiederholung) bestehen.
 
 `make test` **59 registriert, 100 % grün**. T2 unangetastet, kein Push.
+
+## WP-48f/WP-64 — Diagnose: Totband, Vibrato und Formant-Erhalt (2026-11-12)
+
+Nutzerbefund: Bei Faktor 2,0 (Summton ~150 Hz) ist der Ton **leicht zu tief**
+(„flat"), und bei Glissandi rasselt es. Ziel war, beides zu beheben, ohne den
+Formant-Erhalt zu verlieren. **Ergebnis der Messreihe: ein struktureller
+Zielkonflikt, noch nicht gelöst — deshalb kein Commit.**
+
+### Was gemessen wurde (alles reproduzierbar)
+
+**Kern und Detektor sind gesund:**
+
+| Prüfung | Ergebnis |
+|---|---|
+| Detektor, 150 Hz, Sinus/Sägezahn/Dreieck/Rechteck | **150,00 Hz**, 332/332 Treffer |
+| PSOLA-Kern, Periode exakt, Faktor 1,5 und 2,0 (Sinus **und** Sägezahn, 1 u. 2 Kanäle) | **0,0 Cent** |
+| LPC-Kette allein (analyze → synthesize) | Rekonstruktion **−73 dB** |
+| IIR-Forward-Filter, Brems-Eingriffe | **0**, Verstärkung ~34× |
+| Forward-Filter mit weißem Rauschen | Berg bei ~1040 Hz, 8 dB über 548 Hz |
+| \|1/A\| aus den Koeffizienten | Maximum **900 Hz**, \|1/A\| = **27,9** (Berg 800–1400 Hz) |
+
+**Damit ausgeschlossen:** LPC-Ordnung (64/96/128 — Whitening besser, Ausgang
+unverändert), Pre-Emphasis (0,95 vs. 0,0 — 2 Hz Unterschied), IIR-Zustands-
+Kollaps durch OLA (0 Brems-Eingriffe), starrer Koeffizienten-Delay (echter
+Versatz statt Nominal-Latenz: keine Änderung), Median-5 auf der Periode (macht
+es schlechter).
+
+**Der Zielkonflikt (Instanz-Pfad, Formant-Test F3 gegen Vibrato-Offset):**
+
+| Totband | Glättung | Median | F3 Formant | Vibrato-Offset |
+|---|---|---|---|---|
+| **8 %** | 20 ms | nein | **1027 Hz ✓** | **−50,33 ct ✗** |
+| 0 % | 60 ms | ja | 1791 Hz ✗ | −0,00 ct ✓ |
+| 0,5 % | 60 ms | ja | 1791 Hz ✗ | −0,09 ct ✓ |
+| 0,5 % | 20 ms | ja | 1924 Hz ✗ | −0,02 ct ✓ |
+| 0,5 % | 20 ms | nein | 1924 Hz ✗ | — |
+| 0 % | 60 ms | nein | 1791 Hz ✗ | −0,08 ct ✓ |
+
+**Lesart:** Das 8-%-Totband (mehr als ein Halbton) friert die Periode ein. Das
+hält die Analyseposition (Epoche) starr, das Residuum bleibt kohärent, und der
+LPC-Formant kann sich aufbauen (1027 Hz). Es macht aber jede Mikroschwankung
+der Stimme unsichtbar: Der Ton bleibt auf dem Wert aus dem Einschwingen stehen
+(−50 ct bei Faktor 2,0). Fällt das Totband weg, folgt die Tonhöhe dem Vibrato
+perfekt (0,00 ct), aber die Analyseposition zuckt mit dem Frame-Rauschen des
+Detektors, das Residuum zerreißt und der Formant-Erhalt bricht ein (~1791 Hz).
+
+**Versuch 1 — Entkopplung der Analyseposition (gemessen, nicht ausreichend):**
+Die Analyseposition springt jetzt erst bei mehr als einer Periode Latenzfehler
+(statt bei einer halben) und läuft dazwischen ruhig um genau eine Periode
+weiter. Ergebnis: Vibrato-Offset **−0,01 ct**, Hub 76 ct (Soll 69) — aber
+Formant-Test weiterhin **1793 Hz**. Die Kopplung sitzt also tiefer: Auch der
+**Synthese-Schritt** `ps = p/f` hängt an der zitternden Periode. Damit zittern
+die Kornabstände selbst, und das OLA-Signal bleibt für ein IIR-Filter unruhig,
+selbst wenn die Analyseposition steht.
+
+**Konsequenz:** Das rekursive Forward-Filter (IIR) ist für das PSOLA-Residuum
+strukturell empfindlich. Nächster Ansatz wäre ein **FIR-Formantfilter**
+(endliche Impulsantwort, kein aufschaukelnder Zustand) — höhere Ordnung nötig,
+aber unempfindlich gegen die Mikrostruktur des Residuums.
+
+**Messaufbau:** Formant-Test = `psola_formant` (Instanz, FREE, +7 HT, Zentroid
+400–2600 Hz). Vibrato-Test = 150 Hz, 4 Hz Rate, ±2 % Hub, Faktor 2,0; Offset
+und Hub über Nulldurchgänge (bei Sinus exakt). Der Vibrato-Test ist noch nicht
+als ctest eingetragen.
