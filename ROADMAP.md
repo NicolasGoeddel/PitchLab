@@ -627,6 +627,14 @@ Anschlag bleibt einmalig (S7: Peak@D 0,4864, Peak@2D 0,0000). (3) 2-ms-
 (Pegelsprung) Klick **0,054**, Akkord-Klick von **1,635 auf 0,108**.
 Grenze: perkussive Anschläge können durch die Kornlage bis ~1,25×
 Nominal-Latenz später erscheinen (Burst 24,8 ms bei gemeldeten 15,38 ms).
+**WP-48d abgeschlossen (Scheduler auf fester Zeitbasis, nach zweitem
+Nutzertest):** Die Analyseposition wird jetzt aus der Soll-Latenz abgeleitet und
+auf das Periodenraster gelegt, statt per Repeat/Skip nachgejagt zu werden. Damit
+sind Verstummen (S13: kleinster RMS 0,2237 statt 0,0000), falsche Latenz
+(S14: 656 statt 77 Samples bei gemeldet 738) und die Sprung-Knackser weg; der
+Transienten-Bypass entfällt. Neu: 5-ms-Einblender nach Reset (Startklick) und
+Faktor folgt auch bei unvoiced dem Ziel (kein Original mehr, S3/S12). Offen:
+Formant-Erhalt im PSOLA-Pfad (WP-61), Rest-Knackser bei Periodenwechsel.
 **Noch offen:** Formant-Erhalt bei +7 HT (Resampling verschiebt mit; WP-60),
 Akkord-/Sprach-Klangvergleich im Produktionsmotor. Status bleibt **🚧**, nicht ✅.
 

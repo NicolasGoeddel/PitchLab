@@ -265,19 +265,26 @@ int main(void)
                "Abwaerts-Faktor: Tonhoehe <= 5 ct, Pegel am Ende da, finit");
     }
 
-    /* ---- S3: unvoiced (Periode 0) ---- */
+    /* ---- S3: unvoiced (Periode 0) - wird mitbearbeitet (WP-48d) ----
+     *
+     * Frueher lief unvoiced mit Faktor 1 durch (Original). Seit WP-48d folgt
+     * der Faktor auch ohne Periodenmarke dem Ziel, weil ein Pitch-Shifter das
+     * ganze Signal verschiebt und der Original-Durchlauf am Tonanfang hoerbar
+     * war (Nutzerbefund). Ohne Periodenmarke ist die Tonhoehe nur grob - hier
+     * wird deshalb geprueft, dass der Ausgang NICHT mehr das Original ist und
+     * Pegel hat, nicht eine Cent-genaue Zieltonhoehe. */
     {
         double got, ct, rms;
         fill_sine(in, PV_N, 220.0, 0.5);
         run_stream(in, o1, PV_N, (float)f_up, 0.0f, 0);
-        got = peak_hz(o1, lastFrom, 8192, 220.0);
+        got = peak_hz(o1, lastFrom, 8192, 220.0 * f_up);
         ct  = cents(got, 220.0);
         rms = rms_of(o1, lastFrom, PV_N);
-        printf("  S3 Unvoiced 220 -> %.1f Hz (Soll 220.0), %.2f ct, "
+        printf("  S3 Unvoiced 220 -> %.1f Hz (%.2f ct gegen 220), "
                "RMS %.4f, Klick %.3f\n", got, ct, rms,
                click_ratio(o1, lastFrom, PV_N));
-        report("S3", fabs(ct) <= 5.0 && rms > 0.2 && all_finite(o1, PV_N),
-               "Unvoiced-Durchreichen: Tonhoehe bleibt, Pegel da, finit");
+        report("S3", fabs(ct) > 50.0 && rms > 0.2 && all_finite(o1, PV_N),
+               "Unvoiced wird mitbearbeitet (kein Original-Durchlauf), Pegel da");
     }
 
     /* ---- S4: C3 130 Hz, Latenz und Burst ---- */
@@ -534,6 +541,104 @@ int main(void)
             }
             free(i12);
             free(o12);
+        }
+    }
+
+    /* ---- S13: Faktor 0.5 mit voiced/unvoiced-Wechseln darf nicht
+     *           verstummen (WP-48d, Nutzerbefund Punkt 2) ---- */
+    {
+        const int n13 = 4 * PV_SR;
+        float* i13 = (float*)calloc((size_t)n13, sizeof(float));
+        float* o13 = (float*)calloc((size_t)n13, sizeof(float));
+        PL_PsolaVoice* v;
+
+        if (i13 == NULL || o13 == NULL) {
+            report("S13", 0, "Puffer-Allokation fehlgeschlagen");
+        } else {
+            const int seg = (2 * PV_SR) / 5;      /* 0,4 s */
+            const float p13 = (float)((double)PV_SR / 130.0);
+            int pos, i;
+
+            for (i = 0; i < n13; ++i) {
+                if (((i / seg) % 2) != 0)
+                    i13[i] = (float)(0.5 * sin(2.0 * PV_PI * 130.0
+                                               * (double)i / (double)PV_SR));
+            }
+            v = pl_psola_voice_create(1, (double)PV_SR, PV_BLOCK);
+            if (v == NULL) {
+                report("S13", 0, "Voice-Erzeugung fehlgeschlagen");
+            } else {
+                double worst = 1.0e9;
+                pl_psola_voice_set_factor(v, 0.5f);
+                for (pos = 0; pos < n13; pos += PV_BLOCK) {
+                    const int len = (n13 - pos < PV_BLOCK)
+                                        ? (n13 - pos) : PV_BLOCK;
+                    const float* pin[1];
+                    float* pout[1];
+                    const int voiced = (((pos / seg) % 2) != 0);
+                    pin[0] = i13 + pos; pout[0] = o13 + pos;
+                    pl_psola_voice_set_period(v, voiced ? p13 : 0.0f);
+                    pl_psola_voice_process(v, pin, pout, 1, len);
+                }
+                pl_psola_voice_destroy(&v);
+
+                for (i = 0; i < 4; ++i) {
+                    const int from = i * PV_SR;
+                    const double r = rms_of(o13, from, from + PV_SR);
+                    if (r < worst) worst = r;
+                }
+                printf("  S13 f=0.5 mit Wechseln: kleinster RMS je Sekunde "
+                       "= %.4f (>0.05)\n", worst);
+                report("S13", worst > 0.05 && all_finite(o13, n13),
+                       "kein Verstummen nach voiced/unvoiced-Wechseln");
+            }
+            free(i13);
+            free(o13);
+        }
+    }
+
+    /* ---- S14: Anschlagslatenz bei Faktor 2.0 (WP-48d, Punkt 4) ---- */
+    {
+        float* i14 = (float*)calloc((size_t)PV_N, sizeof(float));
+        float* o14 = (float*)calloc((size_t)PV_N, sizeof(float));
+        const int at = PV_SR;
+        const int d14 = pl_psola_nominal_latency((double)PV_SR);
+        int first = -1, i;
+        double emax = 0.0;
+
+        if (i14 == NULL || o14 == NULL) {
+            report("S14", 0, "Puffer-Allokation fehlgeschlagen");
+        } else {
+            for (i = 0; i < (int)(0.010 * PV_SR); ++i)
+                i14[at + i] = (float)(0.5 * sin(2.0 * PV_PI * 220.0
+                                                * (double)i / (double)PV_SR));
+            run_stream(i14, o14, PV_N, 2.0f, (float)per220, 0);
+
+            /* Energie-Huellkurve (64-Sample-Fenster): erster Ausschlag. */
+            for (i = 0; i + 64 < PV_N; i += 16) {
+                double e = 0.0;
+                int k;
+                for (k = 0; k < 64; ++k)
+                    e += (double)o14[i + k] * (double)o14[i + k];
+                if (e > emax)
+                    emax = e;
+            }
+            for (i = at; i < at + 4000 && i + 64 < PV_N; i += 16) {
+                double e = 0.0;
+                int k;
+                for (k = 0; k < 64; ++k)
+                    e += (double)o14[i + k] * (double)o14[i + k];
+                if (e > 0.2 * emax) {
+                    first = i - at;
+                    break;
+                }
+            }
+            printf("  S14 Anschlag f=2.0: erster Ausschlag bei %d Samples, "
+                   "gemeldet %d\n", first, d14);
+            report("S14", first >= 0 && abs(first - d14) <= 250,
+                   "Anschlag liegt bei der gemeldeten Latenz (+/- eine Periode)");
+            free(i14);
+            free(o14);
         }
     }
 

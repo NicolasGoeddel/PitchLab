@@ -4707,3 +4707,46 @@ Transienten-Pfad nötig.
 **Tests:** `make test` **57 registriert, 100 % grün** (`param_race`
 übersprungen), Laufzeit **30,47 s**. `psola_voice` prüft jetzt S10–S12 zusätzlich.
 T2 unangetastet, kein Push.
+
+## WP-48d — Scheduler auf fester Zeitbasis (2026-11-12)
+
+Zweiter Nutzertest: sechs Befunde, davon fünf im Motor. Ursache war **eine**
+Entwurfsentscheidung: Die Analyseposition lief mit der Eingangsperiode weiter,
+und der Abstand zum Schreibzeiger wurde per „Korn wiederholen“ / „Korn
+überspringen“ nachgejagt. Der Transientenschutz setzte diese Korrektur
+zusätzlich 40 ms lang aus.
+
+| Befund | Ursache (belegt) | Stand |
+|---|---|---|
+| 1. Klick bei NoteOn | Voice startete ohne Einblender | behoben: 5-ms-Fade-in nach Reset |
+| 2. Kein Ton mehr bei Faktor 0,5 nach Wechseln | Delay driftete, die Korrektur sprang um ganze Perioden; Reproduktion im Test: Sekunde 3 RMS **0,0000** | behoben: **S13** kleinster RMS **0,2237** |
+| 3. Original kurz vor dem Pitch | Faktor ging bei unvoiced auf 1 zurück, zusätzlich Bypass mit Rohsignal | behoben: Faktor folgt immer dem Ziel (**S3**: 269 Hz statt 220; **S12**: 261,6 Hz) |
+| 4. Latenz schlechter als der Vocoder | reale Anschlagsposition **77** Samples bei gemeldeten **738** (falsche Host-Kompensation) | behoben: **S14** 656 vs. 738 (halbe Periode Rasterlage) |
+| 5. Formant-Erhalt fehlt | Formant-Stufe hängt nur am Vocoder-Pfad | **offen**, gehört zu WP-61 |
+| 6. sporadische Knackser im Halteton | Sprung-Korrektur und Periodenzittern | Sprünge entfallen; Totband 8 % bleibt. Rest nur noch bei Periodenwechsel |
+
+**Umbau (Kern):** Zu jeder Syntheseposition gehört genau eine Soll-Analyseposition
+(Syntheseposition − Nominal-Latenz). Sie wird auf das Periodenraster gelegt
+(Anker + n·Periode). Damit ist die Latenz konstant (Abweichung ≤ halbe Periode),
+benachbarte Körner sind phasengleich (korrekte Tonhöhe statt Auslöschung), und es
+gibt keine Sprung-Korrektur mehr. Der Transienten-Bypass entfällt vollständig —
+das frühere 2x-Duplikat entstand durch den Delay-Grenzzyklus, nicht durch den
+Anschlag selbst.
+
+**Messung (`psola_voice`, 48 kHz, Block 128)**
+
+| Prüfung | Ergebnis |
+|---|---|
+| S1 / S2 Tonhöhe | −0,29 / 0,00 ct (unverändert) |
+| S3 unvoiced | 269 Hz statt 220 (wird bearbeitet, kein Original) |
+| S4 Burst bei C3 | **761** Samples = 15,85 ms (gemeldet 15,38) |
+| S7 Anschlag | Peak@D 0,4999, Peak@2D **0,0000** |
+| S10 Pitch 1.0 | max\|out − in[−738]\| = 3,0e-17 |
+| S11 Naht | Klick **0,053** |
+| S12 Tonanfang | **261,6 Hz** (−0,3 ct) |
+| S13 f=0.5 mit Wechseln | kleinster RMS **0,2237** (vorher 0,0000) |
+| S14 f=2.0 Latenz | erster Ausschlag **656** bei gemeldeten **738** |
+| S9 Akkord | RMS 0,1799, Klick 0,107 |
+
+**Tests:** `make test` **57 registriert, 100 % grün** (`param_race`
+übersprungen), Laufzeit **30,69 s**. T2 unangetastet, kein Push.

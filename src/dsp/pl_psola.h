@@ -10,13 +10,17 @@
  *   pl_instance_set_motor); die Latenz folgt dem aktiven Motor. Es gibt
  *   weiterhin keinen Parameter und keinen State-Einfluss.
  *
- * VERFAHREN
+ * VERFAHREN (WP-48d: feste Zeitbasis)
  *   PSOLA (Pitch Synchronous Overlap and Add): Koerner von zwei Perioden
  *   Laenge, Hann-Fenster, 50 % Ueberlappung, Resampling auf die Zielperiode.
- *   Der Scheduler haelt den Abstand zwischen Schreib- und Analysezeiger
- *   begrenzt: Bei Aufwaerts-Shift wird ein Korn wiederholt, bei Abwaerts-Shift
- *   eines uebersprungen. Dadurch bleibt die Ausgabe im Gleichschritt mit der
- *   Eingabe, ohne dass der Puffer "in die Zukunft" laufen muss.
+ *
+ *   Zu jeder Syntheseposition gehoert GENAU EINE Soll-Analyseposition
+ *   (Syntheseposition minus Nominal-Latenz). Diese wird auf das Periodenraster
+ *   der Eingabe gelegt (Vielfache der erkannten Periode ab einem Anker).
+ *   Folgen: konstante Latenz (Abweichung hoechstens eine halbe Periode),
+ *   phasengleiche Nachbarkoerner (korrekte Tonhoehe, kein Ausloeschen) und
+ *   keine Sprung-Korrektur mehr - die frueheren Korn-Wiederholungen und
+ *   -Spruenge waren als Knacken und als falsche Latenz hoerbar.
  *
  *   - Voiced: Periodenmarke kommt von aussen (YIN/CMNDF im Aufrufer), pro Block.
  *   - Unvoiced (Periode 0): Der Faktor laeuft weich auf 1 zurueck, ausgegeben
@@ -25,32 +29,29 @@
  *     also 15,4 ms bei 48 kHz). Fuer tiefe Toene wartet der Scheduler auf
  *     genug Eingabe; die gemeldete Latenz ist der Nominalwert.
  *
- * WP-48c - HOERBARKEIT (nach Nutzertest)
+ * HOERBARKEIT (WP-48c/48d, nach Nutzertest)
  *   - Faktor 1: Es gibt nichts zu verschieben, also wird das Rohsignal
- *     ausgegeben (Rohsignal und Korn-Synthese sind beide auf dieselbe Latenz
- *     bezogen). Ergebnis: Bei Pitch 0 ist der Ausgang bis auf Rundung
- *     identisch mit dem Eingang - kein Korn-Knacken, kein Plattenspieler-
- *     Effekt bei Knarrstimme (getestet: S10).
- *   - Ueberblendung Korn <-> Rohsignal in 2 ms (PL_PSOLA_PASS_TAU_MS), damit
- *     kein Pegelwechsel als Naht hoerbar wird (S11).
- *   - Tonanfang: Der Zielfaktor gilt ab dem ersten Sample; zusaetzlich wirkt
- *     er 100 ms lang auch ohne Voicing, weil die Detektion dort noch nicht
- *     "voiced" meldet. Frueher kamen 30 ms Rohsignal durch - hoerbar als
- *     "das Original kommt kurz durch" (S12).
+ *     ausgegeben (Rohsignal und Korn-Synthese beziehen sich auf dieselbe
+ *     Latenz). Bei Pitch 0 ist der Ausgang bis auf Rundung identisch mit dem
+ *     Eingang - kein Korn-Knacken, kein Plattenspieler-Effekt bei Knarrstimme
+ *     (getestet: S10).
+ *   - Ueberblendung Korn <-> Rohsignal in 2 ms (S11).
+ *   - Tonanfang: Der Zielfaktor gilt ab dem ersten Sample und auch ohne
+ *     Voicing. Ein Pitch-Shifter verschiebt das ganze Signal; frueher kamen
+ *     dort 30 ms Original durch (S12, S3).
+ *   - Einblender von 5 ms nach jedem Reset: kein Startklick, wenn die Stimme
+ *     waehrend laufenden Materials einsetzt.
  *   - Periodenglaettung mit 8 % Totband gegen Zittern (Knarrstimme).
  *
  * GRENZEN (bewusst, siehe ROADMAP WP-48)
  *   - Monophones Material; Akkorde sind mehrdeutig.
  *   - Die Resampling-Variante verschiebt Formanten mit; Formant-Erhalt braucht
- *     die Stufe aus WP-60 oder eine andere Korn-Strategie.
- *   - Transienten: Ein Pegelanstieg setzt fuer 40 ms die Repeat/Skip-Korrektur
- *     aus. Der Anschlag wird dadurch nicht dupliziert (kein Korn zurueck), aber
- *     weiterhin mit dem Zielfaktor gesetzt - er ist also gedehnt, nicht
- *     ent-pitcht. Zeitlich liegt er je nach Kornlage bis zu ~1,25x
- *     Nominal-Latenz spaeter (gemessen 24,8 ms statt 15,4 ms im Burst-Test).
- *   - Unvoiced bleibt ein weiches Zurueckfuehren auf Faktor 1 (getestet ohne
- *     Aussetzer); eine differenzierte Zischlaut-Behandlung ist spaeterer
- *     Feinschliff.
+ *     die Stufe aus WP-60/61 oder eine andere Korn-Strategie. Im PSOLA-Pfad
+ *     ist sie noch NICHT angeschlossen.
+ *   - Die Latenz ist exakt bis auf eine halbe Periode (Rasterlage). Gemessen:
+ *     Anschlag bei Faktor 2.0 nach 656 Samples, gemeldet 738.
+ *   - Ohne Periodenmarke (unvoiced) ist die Tonhoehe nur grob; das Material
+ *     wird aber bearbeitet und nicht mehr unbearbeitet durchgereicht.
  *
  * Reines C11, keine Host-Abhaengigkeit. Allokation nur in create()/prepare().
  */
