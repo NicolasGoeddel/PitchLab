@@ -109,7 +109,12 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_ENGINE_MOTOR] =
     { "engineMotor", "Engine Motor", PL_PARAM_CHOICE,
       0.0, 1.0, 0.0, 1.0, 0, kEngineMotorChoices, 2,
-      "", "Klangmotor der Poly-Engine: Phase Vocoder (bisher) oder PSOLA.", "Engine" }
+      "", "Klangmotor der Poly-Engine: Phase Vocoder (bisher) oder PSOLA.", "Engine" },
+    /* WP-62: Wirkt nur im PSOLA-Motor mit Formant-Modus PRESERVE. */
+    [PL_PARAM_FORMANT_SHIFT] =
+    { "formantShiftRatio", "Formant Shift", PL_PARAM_FLOAT,
+      0.0, 100.0, 100.0, 1.0, 1, NULL, 0,
+      "%", "Formant-Erhalt: 100 % = Huelle bleibt, 0 % = wandert mit.", "Engine" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -137,7 +142,8 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_SPREAD]               = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_VELOCITY_FLOOR]       = PL_TARGET_MIDI_OUT,
     [PL_PARAM_VELOCITY_CEILING]     = PL_TARGET_MIDI_OUT,
-    [PL_PARAM_ENGINE_MOTOR]         = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_ENGINE_MOTOR]         = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_FORMANT_SHIFT]        = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

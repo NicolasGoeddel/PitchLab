@@ -5109,16 +5109,30 @@ entfernt von Ratio 1,0 — die Hülle wandert also wirklich mit. Der Pegel bleib
 (rund 49 Mio/s bei 48 kHz stereo) und läuft nur bei Ratio < 1,0. Der
 IIR-Standardpfad bleibt unverändert.
 
+**Parameter und UI (Teil 2, nachgezogen):** `formantShiftRatio` ist jetzt ein
+echter Parameter — Eintrag im Deskriptor (`float`, 0 … 100 %, Schritt 1 %,
+Default 100 %, automatisierbar, Ziel `POLY_ENGINE`), Regler „Formant Shift (%)"
+in der Gruppe *Voices* direkt unter dem Motor-Schalter, Bindung über
+`SliderAttachment`. Der Plugin-Adapter erzeugt sein Layout ohnehin aus dem
+Deskriptor, dort war nichts zu tun. Der Wert wirkt live (kein Rebuild): er wird
+atomar auf den Swap gespiegelt und von der LPC-Kette gelesen.
+
+Folgeänderungen an Referenzdateien (bewusst, vor dem Commit gezeigt):
+`tests/baseline/params_golden.txt` bekommt **genau eine Zeile**:
+`formantShiftRatio float 0 100 100 1 1 POLY_ENGINE -`. Der VST3-Probe erwartet
+jetzt 21 Host-Parameter (20 Deskriptor-Parameter + Bypass), `params_descriptor`
+20.
+
 **Grenzen (bewusst, offen):**
-- Noch **kein Deskriptor-Parameter und keine UI-Bindung** — der Wert ist nur
-  über `pl_instance_set_formant_shift()` erreichbar (Tests, künftiger Adapter).
-  Ein Deskriptor-Eintrag ändert die Parameterliste und damit die
-  Referenzdatei `tests/baseline/params_golden.txt`.
 - Umschalten der Ratio während eines klingenden Tons kann kurz klicken, weil
   die Eingangshistorie des FIR-Zweigs mit Nullen beginnt.
 - Die Hochpass-Grenze (75 Hz) wandert mit der Stauchung mit; bei Ratio 0,0
   liegt sie entsprechend höher. Das ist gewollt (die ganze Hülle wandert),
   aber es ist nicht separat einstellbar.
+- Der Regler wirkt nur im PSOLA-Motor **und** bei eingeschalteter Formant-Stufe
+  (Auswahl „Formant (exp.)" = bewahren). Das ist noch nicht gekoppelt: bei
+  Phase Vocoder bzw. Formant-Stufe „aus" bleibt er wirkungslos.
 
 **Tests:** neuer ctest `psola_shift` (S1–S6); `make test` **61 registriert,
-100 % grün** (35,33 s). T2 unangetastet, kein Push.
+100 % grün** (36,01 s). T2 unangetastet, kein Push. Release-`make` baut VST3,
+LV2 und Standalone mit dem neuen Parameter.

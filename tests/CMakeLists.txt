@@ -495,7 +495,7 @@ if(PL_WITH_JUCE)
     )
 
     # -----------------------------------------------------------------------
-    # WP-21/WP-25: Probe als Gate-Eintrag. Erwartet 19 Host-Parameter (18
+    # WP-21/WP-25: Probe als Gate-Eintrag. Erwartet 21 Host-Parameter (20
     # Deskriptor-Parameter + automatischer Bypass) und 0 MIDI-CC-Parameter.
     # Ist das VST3-Artefakt (noch) nicht vorhanden oder die Umgebung headless
     # nicht lauffaehig, endet der Test mit SKIP statt hart fehlzuschlagen.
@@ -508,10 +508,10 @@ if(PL_WITH_JUCE)
             COMMAND /bin/sh -c
                 "if [ ! -e \"$1\" ]; then echo \"SKIP: VST3-Artefakt fehlt: $1\"; exit 0; fi; exec \"$2\" \"$1\""
                 sh "${PL_VST3_ARTIFACT}" "$<TARGET_FILE:pl_vst3_param_probe>")
-        # 19 Deskriptor-Parameter + der vom Wrapper ergaenzte Bypass-Parameter.
+        # 20 Deskriptor-Parameter + der vom Wrapper ergaenzte Bypass-Parameter.
         set_tests_properties(vst3_param_probe PROPERTIES
             SKIP_REGULAR_EXPRESSION "SKIP:"
-            PASS_REGULAR_EXPRESSION "Parameter total : 20"
+            PASS_REGULAR_EXPRESSION "Parameter total : 21"
             FAIL_REGULAR_EXPRESSION "davon MIDI CC    : [1-9][0-9]*")
     else()
         pl_add_skipped_test(vst3_param_probe

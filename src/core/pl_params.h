@@ -54,6 +54,11 @@ typedef enum {
      * Neu am Ende angehaengt; die bestehenden IDs und Choice-Indizes bleiben
      * unveraendert. */
     PL_PARAM_ENGINE_MOTOR,
+    /* WP-62: Formant-Shift in Prozent. 100 % = Spektralhuelle bleibt stehen
+     * (Formant-Erhalt), 0 % = sie wandert mit der Tonhoehe (Chipmunk).
+     * Neu am Ende angehaengt; die bestehenden IDs und Choice-Indizes bleiben
+     * unveraendert. */
+    PL_PARAM_FORMANT_SHIFT,
     PL_PARAM_COUNT
 } PL_ParamId;
 

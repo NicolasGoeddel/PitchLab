@@ -818,12 +818,13 @@ das bleibt offen, ebenso `remove` im PSOLA-Pfad (dort nicht möglich, wird wie
 Pfeifen“) · `Abhängig:` WP-48e, WP-61 · `Risiko:` mittel · `Live:` mittel
 **Ziel:** Was heute als Konstante im DSP steckt, wird einstellbar — mit
 Deskriptor-Eintrag, UI-Bindung, State und Doku.
-**Stand 2026-11-12:** `formantShiftRatio` ist im DSP fertig (Impulsantwort-
-Stauchung `h'(n) = h(alpha*n)`, `alpha = factor^(1-ratio)`), über
-`pl_instance_set_formant_shift()` durch alle Schichten verdrahtet und mit dem
-ctest `psola_shift` (S1–S6) belegt. **Offen:** Deskriptor-Eintrag, UI-Bindung,
-`PARAMETERS.md` — der Deskriptor-Eintrag ändert `params_golden.txt`. Die
-übrigen vier Parameter sind noch nicht begonnen.
+**Stand 2026-11-12:** `formantShiftRatio` ist fertig — DSP (Impulsantwort-
+Stauchung `h'(n) = h(alpha*n)`, `alpha = factor^(1-ratio)`), Deskriptor-Eintrag,
+UI-Regler, `PARAMETERS.md` (Abschnitt 8b + generierte Tabelle) und ctest
+`psola_shift` (S1–S6). Gate erfüllt: `params_golden.txt` um genau eine Zeile
+erweitert, VST3-Probe 21 Host-Parameter, `ui_param_coverage` grün, Default
+100 % hält den `ignore`-Pfad unverändert. **Offen:** die übrigen vier Parameter
+(`pitchMinHz`, `pitchMaxHz`, `lpcOrder`, `trackingResponsiveness`).
 
 | Parameter | Bereich | Default | Wirkstelle | Bemerkung |
 |---|---|---|---|---|

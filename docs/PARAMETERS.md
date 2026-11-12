@@ -567,6 +567,42 @@ Grenzen (Stand WP-48b):
 - Akkorde und Sprache sind im PSOLA-Motor hörbar, aber noch nicht
   „release-reif“ abgestimmt; die Messungen stehen in `docs/STATUS.md`.
 
+## 8b. `formantShiftRatio` — Formant-Erhalt im PSOLA-Motor (WP-62)
+
+| Feld | Wert |
+|---|---|
+| Bereich | 0 … 100 % |
+| Default | 100 % (Hülle bleibt stehen) |
+| Schritt | 1 % |
+| Automatisierbar | ja |
+| Wirkstelle | `pl_lpc` (Forward-Filter im PSOLA-Pfad), gespiegelt über `pl_poly_swap` |
+| Vorbedingung | Motor `PSOLA` **und** Formant-Stufe `bewahren` |
+
+**Was der Hörer merkt:** Bei 100 % behält die Stimme ihre Anatomie — ein
+tief gepitchter Bass bleibt ein Bass, eine hoch gepitchte Stimme klingt nicht
+nach Micky Maus. Bei 0 % wandert die Spektralhülle (die Resonanzen, die den
+Klangcharakter ausmachen) mit der Tonhöhe mit: der klassische Chipmunk-Effekt.
+Zwischenwerte sind ein stufenloser Kompromiss.
+
+**Mechanismus:** Die Filterkette, die den Klangkörper wieder aufprägt, wird als
+kurze Impulsantwort (512 Abtastwerte, „Echo“ des Filters) nachgebildet und
+schneller abgespielt:
+
+```
+alpha = Pitchfaktor ^ (1 - Ratio/100)
+h'(n) = h(alpha * n)
+```
+
+Eine Stauchung um `alpha` verschiebt jeden Resonanzpol von `F` nach `alpha·F`.
+Bei 100 % ist `alpha = 1`; dann läuft weiter der billigere rekursive Filter
+(IIR). Erst unter 100 % wird der FIR-Zweig eingeschaltet (512 Multiplikationen
+pro Sample und Kanal, nur dann).
+
+**Grenzen:** Umschalten während eines klingenden Tons kann kurz klicken, weil
+die Eingangshistorie des FIR-Zweigs mit Nullen beginnt. Die Hochpass-Grenze
+(75 Hz) wandert mit der Stauchung mit. Messwerte und Testkriterien stehen in
+`docs/STATUS.md` (WP-62) und in `tests/psola_shift_test.c`.
+
 ---
 
 ## 9. Parameter-Referenz (maschinenlesbar, Code-Wahrheit)
@@ -612,4 +648,5 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `velocityFloor` | float | -90.0 … -12.0 | 0.1 | -48.0 | ja | - | MIDI_OUT |
 | `velocityCeiling` | float | -30.0 … 0.0 | 0.1 | -6.0 | ja | - | MIDI_OUT |
 | `engineMotor` | choice | - | - | Phase Vocoder | nein | Phase Vocoder, PSOLA | POLY_ENGINE |
+| `formantShiftRatio` | float | 0.0 … 100.0 | 1.0 | 100.0 | ja | - | POLY_ENGINE |
 <!-- END GENERATED -->

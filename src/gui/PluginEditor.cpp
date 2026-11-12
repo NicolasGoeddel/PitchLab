@@ -130,6 +130,20 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "neuen Motor.");
     addAndMakeVisible(motorBox);
 
+    /* WP-62: Formant-Shift. 100 % haelt die Spektralhuelle (Stimmfarbe) an
+       ihrem Platz, 0 % laesst sie mit der Tonhoehe mitwandern (Chipmunk).
+       Wirkt nur im PSOLA-Motor mit eingeschalteter Formant-Stufe. */
+    formantShiftLabel.setText("Formant Shift (%)", juce::dontSendNotification);
+    addAndMakeVisible(formantShiftLabel);
+    configureHorizontalSlider(formantShiftSlider, 70);
+    formantShiftSlider.setTooltip(
+        "Wie stark die Spektralhuelle (die Resonanzen, die aus einer Stimme "
+        "einen Bass oder eine Frauenstimme machen) beim Pitchen an ihrem Platz "
+        "bleibt. 100 % = Huelle bleibt stehen (Anatomie erhalten), 0 % = sie "
+        "wandert mit (Chipmunk). Wirkt im PSOLA-Motor mit eingeschalteter "
+        "Formant-Stufe.");
+    addAndMakeVisible(formantShiftSlider);
+
     dryWetLabel.setText("Dry/Wet (%)", juce::dontSendNotification);
     addAndMakeVisible(dryWetLabel);
     configureHorizontalSlider(dryWetSlider, 70);
@@ -301,6 +315,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     maxVoicesAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "maxVoices", maxVoicesBox);
     voiceMixAttachment  = std::make_unique<ComboAttachment>(processorRef.parameters, "voiceMix", voiceMixBox);
     motorAttachment     = std::make_unique<ComboAttachment>(processorRef.parameters, "engineMotor", motorBox);
+    formantShiftAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantShiftRatio", formantShiftSlider);
     dryWetAttachment    = std::make_unique<SliderAttachment>(processorRef.parameters, "dryWet", dryWetSlider);
     spreadAttachment    = std::make_unique<SliderAttachment>(processorRef.parameters, "spread", spreadSlider);
     midiAttachment  = std::make_unique<ButtonAttachment>(processorRef.parameters, "midiOutEnabled", midiToggle);
@@ -333,7 +348,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         buildInfoText = info;
     }
 
-    setSize(500, 930);
+    setSize(500, 960);
     startTimer(33);   /* ~30 Hz, gedrosseltes UI-Update */
 }
 
@@ -505,6 +520,7 @@ void PluginEditor::resized()
     comboRow(maxVoicesLabel, maxVoicesBox, 80);
     comboRow(voiceMixLabel, voiceMixBox, 170);
     comboRow(motorLabel, motorBox, 150);
+    sliderRow(formantShiftLabel, formantShiftSlider);
     sliderRow(dryWetLabel, dryWetSlider);
     sliderRow(spreadLabel, spreadSlider);
     comboRow(phaseLockLabel, phaseLockBox, 120);

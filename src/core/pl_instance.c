@@ -574,6 +574,14 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
         pl_instance_set_motor(s, (int)(value + 0.5f));
         break;
 
+    case PL_PARAM_FORMANT_SHIFT:
+        /* WP-62: Direkt gespiegelt (atomar) - die LPC-Kette liest den Wert
+         * selbst, es gibt nichts neu zu bauen. */
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_formant_shift(s->polySwap,
+                                           (double)value * 0.01);
+        break;
+
     case PL_PARAM_COUNT:
         break;
     }
