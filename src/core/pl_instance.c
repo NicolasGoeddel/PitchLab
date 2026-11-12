@@ -1302,6 +1302,24 @@ int pl_instance_get_formant_mode(const PL_Instance* s)
         SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX);
 }
 
+/* WP-62: Formant-Shift-Ratio 0..1 fuer den LPC-Pfad. 1.0 haelt die
+ * Spektralhuelle an ihrem Platz (Formant-Erhalt), 0.0 laesst sie mit der
+ * Tonhoehe wandern (Chipmunk-Effekt). Direkt auf den Swap gespiegelt - kein
+ * Rebuild noetig, die LPC-Kette liest den Wert selbst. */
+void pl_instance_set_formant_shift(PL_Instance* s, double ratio)
+{
+    if (s == NULL || s->polySwap == NULL)
+        return;
+    pl_poly_swap_set_formant_shift(s->polySwap, ratio);
+}
+
+double pl_instance_get_formant_shift(const PL_Instance* s)
+{
+    if (s == NULL || s->polySwap == NULL)
+        return 1.0;
+    return pl_poly_swap_get_formant_shift(s->polySwap);
+}
+
 /* WP-48b: 0 = Vocoder (Default), 1 = PSOLA. Nur ein atomarer Wunsch;
  * angewendet im Control-Thread als Swap-Reconfigure. Gespeist wird er aus dem
  * Parameter `engineMotor` (Choice 0/1); der direkte Aufruf bleibt fuer Tests

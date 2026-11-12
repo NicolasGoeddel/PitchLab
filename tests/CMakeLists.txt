@@ -971,6 +971,13 @@ target_compile_options(pl_psola_vibrato_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_psola_vibrato_test)
 add_test(NAME psola_vibrato COMMAND pl_psola_vibrato_test)
 
+# WP-62: Formant-Shift-Ratio im LPC-Pfad (Huelle bleibt oder wandert mit).
+add_executable(pl_psola_shift_test psola_shift_test.c)
+target_link_libraries(pl_psola_shift_test PRIVATE pl_instance m)
+target_compile_options(pl_psola_shift_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_psola_shift_test)
+add_test(NAME psola_shift COMMAND pl_psola_shift_test)
+
 # ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #

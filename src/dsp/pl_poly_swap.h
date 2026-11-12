@@ -82,6 +82,11 @@ void pl_poly_swap_set_phase_lock_mode(PL_PolySwap* s, int mode);
  * allokationsfrei. */
 void pl_poly_swap_set_formant_mode(PL_PolySwap* s, int mode);
 
+/* WP-62: Formant-Shift-Ratio 0..1 (1.0 = Huelle bleibt, 0.0 = wandert mit).
+ * Atomar gespiegelt; neu gebaute Engines erben den Wert. */
+void pl_poly_swap_set_formant_shift(PL_PolySwap* s, double ratio);
+double pl_poly_swap_get_formant_shift(const PL_PolySwap* s);
+
 /* Gate-Wunsch und wirksame Stimmen-Obergrenze (WP-46 Schritt 2) auf die
  * aktive Engine und den Spiegel fuer kuenftige Builds. Nur Control-Thread
  * (service()/prepare); atomar. */

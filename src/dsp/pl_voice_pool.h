@@ -191,6 +191,10 @@ void pl_voice_pool_set_phase_lock_mode(PL_VoicePool* pool, int mode);
  * Nur Control-Thread (service()/prepare); keine Allokation im Audio-Pfad. */
 void pl_voice_pool_set_formant_mode(PL_VoicePool* pool, int mode);
 
+/* WP-62: Formant-Shift-Ratio 0..1 (1.0 = Huelle bleibt stehen, 0.0 = sie
+ * wandert mit der Tonhoehe). Wirkt nur im LPC-Pfad (formantMode PRESERVE). */
+void pl_voice_pool_set_formant_shift(PL_VoicePool* pool, double ratio);
+
 /* Stereo-Spread 0..1 (0 = alle mittig). Deterministisch, nur Pan-Gains.
  * Der Spread-Wert wird gespeichert; die eigentliche Positionsberechnung
  * (nach Tonhoehe) erfolgt in der Poly-Engine pro Block. */

@@ -101,6 +101,7 @@ struct PL_PolyEngine {
     float  glideMs;
     int    phaseLock;          /* WP-45-Modus 0=Aus..3=Traege, 4=Gebiet */
     int    formantMode;        /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
+    double formantShift;       /* WP-62: 1.0=Erhalt, 0.0=wandert mit */
     PL_ATOMIC_FLOAT pitchOffsetSemis; /* globaler Halbton-Offset (alle Noten) */
     /* WP-46 Schritt 2: Gate-Wunsch von aussen (0 neutral, 1 offen, 2 zu).
      * Atomarer Spiegel: Control-Thread setzt, Audio-Pfad liest einmal pro
@@ -342,6 +343,7 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->glideMs = 80.0f;
     eng->phaseLock = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
     eng->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
+    eng->formantShift = 1.0;
     PL_ATOMIC_STORE_RLX(&eng->pitchOffsetSemis, 0.0f);
     /* WP-46 Schritt 2: neutral = Gate weiterhin aus den Stimmen ableiten. */
     PL_ATOMIC_STORE_RLX(&eng->gateOverride, PL_POLY_GATE_NEUTRAL);
@@ -403,6 +405,8 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     pl_voice_pool_set_phase_lock_mode(eng->pool, eng->phaseLock);
     /* WP-60: Formant-Betriebsart ebenfalls vererben. */
     pl_voice_pool_set_formant_mode(eng->pool, eng->formantMode);
+    /* WP-62: Formant-Shift-Ratio ebenfalls vererben. */
+    pl_voice_pool_set_formant_shift(eng->pool, eng->formantShift);
 
     pl_poly_engine_reset(eng);
     eng->prepared = 1;
@@ -570,6 +574,19 @@ void pl_poly_engine_set_formant_mode(PL_PolyEngine* eng, int mode)
         mode = SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX;
     eng->formantMode = mode;
     pl_voice_pool_set_formant_mode(eng->pool, eng->formantMode);
+}
+
+/* WP-62: Formant-Shift-Ratio 0..1 (1.0 = Huelle bleibt, 0.0 = wandert mit). */
+void pl_poly_engine_set_formant_shift(PL_PolyEngine* eng, double ratio)
+{
+    if (eng == NULL)
+        return;
+    if (!isfinite(ratio))
+        ratio = 1.0;
+    if (ratio < 0.0) ratio = 0.0;
+    if (ratio > 1.0) ratio = 1.0;
+    eng->formantShift = ratio;
+    pl_voice_pool_set_formant_shift(eng->pool, eng->formantShift);
 }
 
 void pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semitones)

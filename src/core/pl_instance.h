@@ -263,6 +263,11 @@ int  pl_instance_get_phase_lock(const PL_Instance* inst);
  * keine Sperre im Audio-Pfad. Kein Preset-/State-Einfluss, keine
  * Automatisierung, keine Parameter-ID. */
 void pl_instance_set_formant_mode(PL_Instance* inst, int mode);
+
+/* WP-62: Formant-Shift-Ratio 0..1 im LPC-Pfad (1.0 = Huelle bleibt stehen,
+ * 0.0 = sie wandert mit der Tonhoehe). */
+void   pl_instance_set_formant_shift(PL_Instance* inst, double ratio);
+double pl_instance_get_formant_shift(const PL_Instance* inst);
 /* Liefert den zuletzt gesetzten Modus (atomar, jeder Thread). Default Ignore. */
 int  pl_instance_get_formant_mode(const PL_Instance* inst);
 

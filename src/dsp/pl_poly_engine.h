@@ -79,6 +79,11 @@ void  pl_poly_engine_set_phase_lock_mode(PL_PolyEngine* eng, int mode);
  * in prepare() auf die vorallokierten Stimmen angewendet. Nur Control-Thread. */
 void  pl_poly_engine_set_formant_mode(PL_PolyEngine* eng, int mode);
 
+/* WP-62: Formant-Shift-Ratio 0..1 im LPC-Pfad. 1.0 = Huelle bleibt stehen
+ * (Formant-Erhalt), 0.0 = sie wandert mit der Tonhoehe. Wird gespiegelt und
+ * in prepare() angewendet. Nur Control-Thread. */
+void  pl_poly_engine_set_formant_shift(PL_PolyEngine* eng, double ratio);
+
 /* Globaler Halbton-Offset (Parameter pitchSemitones). Addiert sich auf alle
  * klingenden Noten; intern wird 2^(semitones/12) gebildet und auf 0.25..4.0
  * begrenzt. */

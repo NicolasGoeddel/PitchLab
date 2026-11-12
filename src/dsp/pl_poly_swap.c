@@ -64,6 +64,7 @@ struct PL_PolySwap {
     _Atomic float  glideMs;
     _Atomic int    phaseLock;   /* WP-45-Modus 0=Aus..3=Traege, 4=Gebiet */
     _Atomic int    formantMode; /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
+    _Atomic double formantShift; /* WP-62: 1.0=Erhalt, 0.0=wandert mit */
     _Atomic float  pitchOffsetSemis;
     /* WP-46 Schritt 2/3: Gate-Wunsch und wirksame Stimmen-Obergrenze als
      * Spiegel, damit jede neu gebaute Engine sie erbt. */
@@ -183,6 +184,8 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     pl_poly_engine_set_phase_lock_mode(e, PL_POLY_LOAD_RLX(&s->phaseLock));
     /* WP-60: Formant-Betriebsart ebenfalls vererben. */
     pl_poly_engine_set_formant_mode(e, PL_POLY_LOAD_RLX(&s->formantMode));
+    /* WP-62: Formant-Shift-Ratio ebenfalls vererben. */
+    pl_poly_engine_set_formant_shift(e, PL_POLY_LOAD_RLX(&s->formantShift));
     pl_poly_engine_set_pitch_offset_semitones(e, PL_POLY_LOAD_RLX(&s->pitchOffsetSemis));
     /* WP-46 Schritt 2/3: Gate-Wunsch und Stimmen-Obergrenze vererben. */
     pl_poly_engine_set_gate_override(e, PL_POLY_LOAD_RLX(&s->gateOverride));
@@ -389,6 +392,7 @@ PL_PolySwap* pl_poly_swap_create(void)
     PL_POLY_STORE_RLX(&s->glideMs, 80.0f);
     PL_POLY_STORE_RLX(&s->phaseLock, SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT);
     PL_POLY_STORE_RLX(&s->formantMode, SPARTA_PITCH_SHIFT_FORMANT_DEFAULT);
+    PL_POLY_STORE_RLX(&s->formantShift, 1.0);
     PL_POLY_STORE_RLX(&s->pitchOffsetSemis, 0.0f);
     PL_POLY_STORE_RLX(&s->gateOverride, PL_POLY_GATE_NEUTRAL);
     PL_POLY_STORE_RLX(&s->voiceCeiling, 0);
@@ -696,6 +700,28 @@ void pl_poly_swap_set_glide_ms(PL_PolySwap* s, float ms)
     PL_POLY_STORE_RLX(&s->glideMs, ms);
     { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
       if (a != NULL) pl_poly_engine_set_glide_ms(a, ms); }
+}
+
+void pl_poly_swap_set_formant_shift(PL_PolySwap* s, double ratio)
+{
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return;
+    if (!isfinite(ratio))
+        ratio = 1.0;
+    if (ratio < 0.0) ratio = 0.0;
+    if (ratio > 1.0) ratio = 1.0;
+    PL_POLY_STORE_RLX(&s->formantShift, ratio);
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL)
+        pl_poly_engine_set_formant_shift(a, ratio);
+}
+
+double pl_poly_swap_get_formant_shift(const PL_PolySwap* s)
+{
+    if (s == NULL)
+        return 1.0;
+    return PL_POLY_LOAD_RLX(&((PL_PolySwap*)s)->formantShift);
 }
 
 void pl_poly_swap_set_formant_mode(PL_PolySwap* s, int mode)

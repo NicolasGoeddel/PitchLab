@@ -813,11 +813,17 @@ das bleibt offen, ebenso `remove` im PSOLA-Pfad (dort nicht möglich, wird wie
 - Speicher-/CPU-Budget je Stimme als dokumentierte Schätzung; 8-Stimmen-Bench als Report.
 **Gate:** Default `off` hält A/B-Null bit-identisch; zwei Engines unabhängig schaltbar im Test; `ui_param_coverage` grün.
 
-#### WP-62 — DSP-Parameter für den PSOLA-Motor ⬜
+#### WP-62 — DSP-Parameter für den PSOLA-Motor 🚧
 `Bezug:` Nutzerauftrag 2026-11-12 („unterschiedliche Signale: E-Bass, Gesang,
 Pfeifen“) · `Abhängig:` WP-48e, WP-61 · `Risiko:` mittel · `Live:` mittel
 **Ziel:** Was heute als Konstante im DSP steckt, wird einstellbar — mit
-Deskriptor-Eintrag, UI-Bindung, State und Doku. **Noch nicht begonnen.**
+Deskriptor-Eintrag, UI-Bindung, State und Doku.
+**Stand 2026-11-12:** `formantShiftRatio` ist im DSP fertig (Impulsantwort-
+Stauchung `h'(n) = h(alpha*n)`, `alpha = factor^(1-ratio)`), über
+`pl_instance_set_formant_shift()` durch alle Schichten verdrahtet und mit dem
+ctest `psola_shift` (S1–S6) belegt. **Offen:** Deskriptor-Eintrag, UI-Bindung,
+`PARAMETERS.md` — der Deskriptor-Eintrag ändert `params_golden.txt`. Die
+übrigen vier Parameter sind noch nicht begonnen.
 
 | Parameter | Bereich | Default | Wirkstelle | Bemerkung |
 |---|---|---|---|---|
@@ -970,7 +976,9 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-51 | Migration, Doku-Generator, Diagnose | ⬜ | F3, F12 |
 | WP-52 | Signalpfad-UI und manuelles Routing | ⬜ | F3, F15 |
 | WP-60 | `pl_formant` als Envelope-Stage | ✅️ | Review §3c |
-| WP-61 | Formant pro Engine/Modus | ⬜ | Review §3c |
+| WP-61 | Formant pro Engine/Modus | 🚧 | Review §3c |
+| WP-62 | DSP-Parameter für den PSOLA-Motor | 🚧 | F8 / Harmonizer |
+| WP-63 | Up-Pitch: Pegel, Grollen, Bandbreite | ✅ | F8 / Harmonizer |
 | WP-70 | DPF-Adapter | ⬜ | F1, F2, F9 |
 | WP-71 | DPF-UI und Format-Notizen | ⬜ | Review §3a |
 | WP-80 | Cleanup und Namenskonventionen | ⬜ | F10, F12, F9 |

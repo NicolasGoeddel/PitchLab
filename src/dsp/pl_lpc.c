@@ -30,6 +30,15 @@
  * siehe LPC-10/Speex). Wird nach dem Forward-Filter rueckgaengig gemacht. */
 #define PL_LPC_PREEMPH   ( 0.95 )
 
+/* WP-62: Laenge der Impulsantwort fuer den Formant-Shift-Pfad. 512 Taps
+ * (10,7 ms) reichen, damit die Resonanzen einschwingen; nur aktiv, wenn
+ * formantShift != 1.0. */
+#define PL_LPC_IR_TAPS   ( 512 )
+/* Die Impulsantwort wird VOR der Zeitstauchung berechnet und muss deshalb
+ * alpha-mal so lang sein (alpha <= 4 bei zwei Oktaven Up-Pitch und
+ * formantShift = 0). 4*511+2 abgedeckt. */
+#define PL_LPC_IR_SCRATCH ( PL_LPC_IR_TAPS * 4 + 4 )
+
 struct PL_Lpc {
     double sampleRate;
     int    nChannels;
@@ -75,6 +84,15 @@ struct PL_Lpc {
     double bweGain;         /* Gewinnausgleich der Expansion                */
     double hpB0, hpB1, hpB2, hpA1, hpA2;
     double hpX1[2], hpX2[2], hpY1[2], hpY2[2];
+
+    /* WP-62: Formant-Shift-Ratio (1.0 = Formanten bleiben). */
+    double formantShift;
+    /* FIR-Pfad fuer ratio != 1 (Impulsantwort + Eingangshistorie). */
+    double ir[PL_LPC_IR_TAPS];
+    double irHist[2][PL_LPC_IR_TAPS];
+    int    irPos;
+    /* Ungestauchte Impulsantwort als Zwischenschritt. */
+    double irScratch[PL_LPC_IR_SCRATCH];
 
     /* Scratch. */
     double acf[PL_LPC_ORDER + 1];
@@ -269,6 +287,9 @@ int pl_lpc_prepare(PL_Lpc* l, double sampleRate, int channels, int maxBlock)
     l->nChannels  = channels;
     l->maxBlock   = maxBlock;
     l->delay      = 0;
+    /* WP-62: Default ist Formant-Erhalt (Huelle bleibt stehen). Der Wert
+     * ueberlebt pl_lpc_reset(), weil er ein Parameter ist, kein Zustand. */
+    l->formantShift = 1.0;
 
     for (ch = 0; ch < channels; ++ch) {
         l->win[ch] = (float*)calloc((size_t)PL_LPC_WIN_SAMPLES, sizeof(float));
@@ -326,6 +347,12 @@ void pl_lpc_reset(PL_Lpc* l)
     l->factor  = 1.0;
     l->gamma   = 1.0;
     l->bweGain = 1.0;
+    /* formantShift ist ein Parameter und wird hier NICHT zurueckgesetzt. */
+    memset(l->ir, 0, sizeof(l->ir));
+    l->ir[0] = 1.0;
+    l->irPos = 0;
+    for (i = 0; i < 2; ++i)
+        memset(l->irHist[i], 0, sizeof(l->irHist[i]));
     for (i = 0; i < 2; ++i) {
         l->hpX1[i] = l->hpX2[i] = 0.0;
         l->hpY1[i] = l->hpY2[i] = 0.0;
@@ -370,6 +397,22 @@ void pl_lpc_set_factor(PL_Lpc* l, double factor)
     if (g > 1.0) g = 1.0;
     if (g < PL_LPC_BWE_MIN) g = PL_LPC_BWE_MIN;
     l->gamma = g;
+}
+
+void pl_lpc_set_formant_shift(PL_Lpc* l, double ratio)
+{
+    if (l == NULL)
+        return;
+    if (!isfinite(ratio))
+        ratio = 1.0;
+    if (ratio < 0.0) ratio = 0.0;
+    if (ratio > 1.0) ratio = 1.0;
+    l->formantShift = ratio;
+}
+
+double pl_lpc_get_formant_shift(const PL_Lpc* l)
+{
+    return (l != NULL) ? l->formantShift : 1.0;
 }
 
 int pl_lpc_debug_coefs(const PL_Lpc* l, double* a, int maxOrder)
@@ -481,12 +524,88 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
         l->updLeft = 0;
 }
 
+/* ---- 2b. Impulsantwort fuer den Formant-Shift-Pfad (WP-62) -------------- */
+/* Baut die Impulsantwort der gesamten Synthesekette (Bandwidth-Expansion-IIR
+ * -> De-Emphasis -> Hochpass) und staucht sie danach in der Zeit:
+ *
+ *     h'(n) = h(alpha * n)      mit alpha = factor^(1 - formantShift)
+ *
+ * Eine Zeitstauchung um alpha verschiebt jeden Pol von p nach p^alpha, also
+ * den Polwinkel von theta nach alpha*theta - der Formant wandert von F nach
+ * alpha*F. alpha = 1 laesst ihn stehen (Formant-Erhalt), alpha = factor
+ * laesst ihn mit der Tonhoehe mitwandern (Chipmunk). Das Resampling
+ * geschieht linear zwischen den Stuetzstellen der ungestauchten Antwort.
+ *
+ * Nur die Frequenzlage aendert sich, nicht der Pegel: Die verkuerzte
+ * Antwort traegt weniger Energie, die Pegelnachfuehrung (gainCur) faengt
+ * das auf. */
+static void lpc_build_ir(PL_Lpc* l, const double* aIn, double alpha)
+{
+    double fwdState[PL_LPC_ORDER];
+    double* h = l->irScratch;
+    double de = 0.0, hpX1 = 0.0, hpX2 = 0.0, hpY1 = 0.0, hpY2 = 0.0;
+    int need, n, k;
+
+    if (!isfinite(alpha) || alpha < 1.0)
+        alpha = 1.0;
+    if (alpha > 4.0)
+        alpha = 4.0;
+
+    need = (int)ceil(alpha * (double)(PL_LPC_IR_TAPS - 1)) + 2;
+    if (need > PL_LPC_IR_SCRATCH)
+        need = PL_LPC_IR_SCRATCH;
+
+    memset(fwdState, 0, sizeof(fwdState));
+
+    /* Ungestauchte Antwort auf einen Einheitsimpuls. */
+    for (n = 0; n < need; ++n) {
+        const double e = (n == 0) ? 1.0 : 0.0;
+        double y = e;
+        double yo, hp;
+
+        for (k = 1; k <= PL_LPC_ORDER; ++k)
+            y += aIn[k] * fwdState[k - 1];
+        if (!isfinite(y) || fabs(y) > 1.0e6)
+            y = 0.0;
+
+        for (k = PL_LPC_ORDER; k > 1; --k)
+            fwdState[k - 1] = fwdState[k - 2];
+        fwdState[0] = y;
+
+        yo = y + PL_LPC_PREEMPH * de;
+        de = isfinite(yo) ? yo : 0.0;
+
+        hp = l->hpB0 * de + l->hpB1 * hpX1 + l->hpB2 * hpX2
+           - l->hpA1 * hpY1 - l->hpA2 * hpY2;
+        hpX2 = hpX1;
+        hpX1 = de;
+        if (!isfinite(hp))
+            hp = 0.0;
+        hpY2 = hpY1;
+        hpY1 = hp;
+        h[n] = hp;
+    }
+
+    /* Zeitstauchung h'(n) = h(alpha*n), linear interpoliert. */
+    for (n = 0; n < PL_LPC_IR_TAPS; ++n) {
+        const double pos = alpha * (double)n;
+        if (pos >= (double)(need - 1)) {
+            l->ir[n] = 0.0;
+        } else {
+            const int i0 = (int)floor(pos);
+            const double fr = pos - (double)i0;
+            l->ir[n] = h[i0] + (h[i0 + 1] - h[i0]) * fr;
+        }
+    }
+    l->ir[PL_LPC_IR_TAPS - 1] = 0.0;
+}
+
 /* ---- 3. Forward-Filterung ---------------------------------------------- */
 void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                        float* const* out, int nChannels, int nSamples)
 {
     double a[PL_LPC_ORDER + 1];
-    int i, ch, k;
+    int i, ch, k, useIr = 0;
 
     if (l == NULL || !l->prepared || out == NULL || nSamples <= 0)
         return;
@@ -523,6 +642,18 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
         }
     }
 
+    /* WP-62: Bei formantShift < 1 wandert die Spektralhuelle mit der
+     * Tonhoehe. Dann wird die Kette (Expansion -> De-Emphasis -> Hochpass)
+     * als gestauchte Impulsantwort nachgebildet und per FIR gefaltet; bei
+     * formantShift = 1 bleibt der bisherige IIR-Pfad aktiv (billiger und
+     * exakt das gemessene Verhalten). */
+    if (l->formantShift < 0.999) {
+        const double fr = (isfinite(l->factor) && l->factor > 0.0)
+                              ? l->factor : 1.0;
+        lpc_build_ir(l, a, pow(fr, 1.0 - l->formantShift));
+        useIr = 1;
+    }
+
     /* Pegel-Glaettung: Koeffizient pro Sample. Der Gain wird aus dem
      * Verhaeltnis Eingang/Ausgang nachgefuehrt (100 ms), also mit der
      * Verzoegerung eines Blocks - das ist stabil und nicht hoerbar. */
@@ -546,25 +677,39 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                        ? residual[ch] : residual[0])
                 : NULL;
             const double e = (src != NULL) ? (double)src[i] : 0.0;
-            double y = e;
+            double yout = 0.0;
 
-            for (k = 1; k <= PL_LPC_ORDER; ++k)
-                y += a[k] * l->fwdState[ch][k - 1];
+            if (useIr) {
+                /* Faltung des Residuals mit der gestauchten Impulsantwort.
+                 * Die Ringposition zaehlt Samples, nicht Kanaele, deshalb
+                 * wird sie nach der Kanalschleife weitergeschaltet. */
+                double acc = 0.0;
+                int idx = l->irPos;
+                l->irHist[ch][idx] = e;
+                for (k = 0; k < PL_LPC_IR_TAPS; ++k) {
+                    acc += l->ir[k] * l->irHist[ch][idx];
+                    if (--idx < 0)
+                        idx += PL_LPC_IR_TAPS;
+                }
+                if (!isfinite(acc))
+                    acc = 0.0;
+                yout = acc * l->bweGain;
+            } else {
+                double y = e;
+                double yo, xin, hp;
 
-            if (!isfinite(y) || fabs(y) > 1.0e6)
-                y = 0.0;
+                for (k = 1; k <= PL_LPC_ORDER; ++k)
+                    y += a[k] * l->fwdState[ch][k - 1];
 
-            for (k = PL_LPC_ORDER; k > 1; --k)
-                l->fwdState[ch][k - 1] = l->fwdState[ch][k - 2];
-            l->fwdState[ch][0] = y;
+                if (!isfinite(y) || fabs(y) > 1.0e6)
+                    y = 0.0;
 
-            /* De-Emphasis: macht die Vorverzerrung aus der Analyse rueckgaengig.
-             * Der Pegel-Gain gleicht die Restverstaerkung der Kette aus. */
-            {
+                for (k = PL_LPC_ORDER; k > 1; --k)
+                    l->fwdState[ch][k - 1] = l->fwdState[ch][k - 2];
+                l->fwdState[ch][0] = y;
+
                 /* De-Emphasis, dann Hochpass gegen Subharmonische/Grollen. */
-                const double yo = y * l->bweGain
-                                + PL_LPC_PREEMPH * l->deState[ch];
-                double xin, yout, hp, scaled;
+                yo = y * l->bweGain + PL_LPC_PREEMPH * l->deState[ch];
                 l->deState[ch] = isfinite(yo) ? yo : 0.0;
                 xin = l->deState[ch];
                 hp = l->hpB0 * xin + l->hpB1 * l->hpX1[ch]
@@ -577,16 +722,21 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 l->hpY2[ch] = l->hpY1[ch];
                 l->hpY1[ch] = hp;
                 yout = hp;
-                scaled = yout * l->gainCur;
+            }
+
+            {
+                double scaled = yout * l->gainCur;
                 if (!isfinite(scaled))
                     scaled = 0.0;
                 if (out[ch] != NULL)
                     out[ch][i] = (float)scaled;
                 /* Pegel UNGESKALIERT messen (sonst Rueckkopplung im Regler). */
-                if (ch == 0)
+                if (ch == 0 && isfinite(yout))
                     l->accOut += yout * yout;
             }
         }
+        if (useIr)
+            l->irPos = (l->irPos + 1) % PL_LPC_IR_TAPS;
     }
 
     /* Ausgangspegel fuer die naechste Nachfuehrung ablegen. */

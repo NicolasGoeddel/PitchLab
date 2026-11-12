@@ -5060,7 +5060,65 @@ Ringrändern bleiben die Stützstellen bei 0.
 
 Der Sweep wird durch die bessere Interpolation sogar messbar ruhiger.
 
-**Messaufbau:** Formant-Test = `psola_formant` (Instanz, FREE, +7 HT, Zentroid
-400–2600 Hz). Vibrato-Test = 150 Hz, 4 Hz Rate, ±2 % Hub, Faktor 2,0; Offset
-und Hub über Nulldurchgänge (bei Sinus exakt). Der Vibrato-Test ist noch nicht
-als ctest eingetragen.
+**Messaufbau:** Formant-Test = `psola_formant` (Instanz, FREE, +7 HT,
+Band-Ratio 800–1400 Hz gegen 1700–2600 Hz). Vibrato-Test = 150 Hz, 4 Hz Rate,
+±2 % Hub, Faktor 2,0; Offset und Hub über Nulldurchgänge (bei Sinus exakt).
+Beide sind als ctest eingetragen (`psola_formant`, `psola_vibrato`).
+
+## WP-62 — Formant-Shift-Ratio im LPC-Pfad (2026-11-12)  🚧
+
+**Was sich beim Hören ändert:** Bisher blieb die Spektralhülle (die
+„Resonanzköpfe“, die aus einer Stimme einen Bass, eine Frauenstimme oder eine
+Flöte machen) beim Pitchen an ihrem Platz — das ist der Formant-Erhalt aus
+WP-61. Jetzt lässt sich einstellen, wie stark sie mitwandert: 100 % heißt
+„Hülle bleibt“ (Anatomie erhalten), 0 % heißt „Hülle wandert mit“ (der
+klassische Chipmunk-Effekt). Alles dazwischen ist ein stufenloser Kompromiss.
+
+**Mechanismus in einem Satz:** Die Filterkette, die den Klangkörper wieder
+aufprägt, wird als kurze Impulsantwort („Echo“ des Filters, 512 Abtastwerte)
+nachgebildet und **schneller abgespielt**; dadurch rücken alle Resonanzen im
+gleichen Verhältnis nach oben.
+
+```
+alpha = Pitchfaktor ^ (1 - Ratio)      Verhältnis der Zeitstauchung
+h'(n) = h(alpha * n)                   gestauchte Impulsantwort
+```
+
+Bei Ratio 1,0 ist `alpha = 1` — die Impulsantwort bleibt unverändert, und es
+läuft weiter der billigere rekursive Filter (IIR). Erst bei Ratio < 1,0 wird
+der FIR-Zweig eingeschaltet.
+
+**Messung** (`psola_shift`, FREE, +7 HT, 137-Hz-Stimme mit Hüllberg bei
+1040 Hz; Bandenergie in dB, nicht Spektralmaximum — das Maximum springt
+zwischen den Harmonischen):
+
+| Ratio | 900–1200 Hz | 1400–1750 Hz | 1900–2300 Hz | RMS |
+|---|---|---|---|---|
+| 1,0 | −110,66 | −102,10 | −119,33 | 0,00213 |
+| 0,8 | −112,17 | −101,44 | −119,69 | 0,00210 |
+| 0,6 | −113,36 | −100,62 | −119,65 | 0,00208 |
+| 0,0 | −115,61 | −100,09 | −115,02 | 0,00210 |
+| ohne LPC-Stufe | −113,90 | −99,36 | — | 0,00231 |
+
+Das Formantband verliert 4,95 dB, das Zielband gewinnt 2,01 dB; bei Ratio 0,0
+liegt das Ergebnis 1,72 dB neben dem Klang ohne Formantstufe und 4,95 dB
+entfernt von Ratio 1,0 — die Hülle wandert also wirklich mit. Der Pegel bleibt
+über alle Stufen konstant (Verhältnis 1,023).
+
+**Kosten:** Der FIR-Zweig kostet 512 Multiplikationen pro Sample und Kanal
+(rund 49 Mio/s bei 48 kHz stereo) und läuft nur bei Ratio < 1,0. Der
+IIR-Standardpfad bleibt unverändert.
+
+**Grenzen (bewusst, offen):**
+- Noch **kein Deskriptor-Parameter und keine UI-Bindung** — der Wert ist nur
+  über `pl_instance_set_formant_shift()` erreichbar (Tests, künftiger Adapter).
+  Ein Deskriptor-Eintrag ändert die Parameterliste und damit die
+  Referenzdatei `tests/baseline/params_golden.txt`.
+- Umschalten der Ratio während eines klingenden Tons kann kurz klicken, weil
+  die Eingangshistorie des FIR-Zweigs mit Nullen beginnt.
+- Die Hochpass-Grenze (75 Hz) wandert mit der Stauchung mit; bei Ratio 0,0
+  liegt sie entsprechend höher. Das ist gewollt (die ganze Hülle wandert),
+  aber es ist nicht separat einstellbar.
+
+**Tests:** neuer ctest `psola_shift` (S1–S6); `make test` **61 registriert,
+100 % grün** (35,33 s). T2 unangetastet, kein Push.

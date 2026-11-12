@@ -117,6 +117,24 @@ void pl_lpc_set_delay(PL_Lpc* l, int delaySamples);
  * Formanten, Down-Pitch klingt bereits gut). Audio-Thread, allokationsfrei. */
 void pl_lpc_set_factor(PL_Lpc* l, double factor);
 
+/* WP-62: Formant-Shift-Ratio 0..1.
+ *
+ *   1.0 = Formanten bleiben an ihrer Frequenz (bisheriges Verhalten).
+ *   0.0 = Formanten wandern vollstaendig mit dem Pitch-Faktor.
+ *
+ * Dazwischen wird die Huellkurve mit alpha = fakt^ (1 - ratio) skaliert:
+ * bei Faktor 2.0 und ratio = 0,8 liegen die Formanten 15 % hoeher, was eine
+ * etwas kuerzere Vokal trakt-Laenge simuliert (weibliche Anatomie) und den
+ * "Micky-Maus"-Effekt des vollstaendigen Einfrierens vermeidet.
+ *
+ * Umsetzung: Bei ratio != 1 wird die Impulsantwort des Formantfilters
+ * erzeugt und mit Schrittweite alpha abgetastet (h'(n) = h(alpha*n)). Das
+ * verschiebt alle Resonanzen um alpha und daempft sie dabei leicht (r^alpha),
+ * also stabil. Bei ratio = 1 bleibt der guenstige IIR-Pfad aktiv.
+ * Audio-Thread, allokationsfrei. */
+void pl_lpc_set_formant_shift(PL_Lpc* l, double ratio);
+double pl_lpc_get_formant_shift(const PL_Lpc* l);
+
 /* 1. Analyse + inverse Filterung: schreibt das Residuum. Audio-Thread. */
 void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                     int nChannels, int nSamples);
