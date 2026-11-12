@@ -4964,10 +4964,32 @@ Formant-Test weiterhin **1793 Hz**. Die Kopplung sitzt also tiefer: Auch der
 die Kornabstände selbst, und das OLA-Signal bleibt für ein IIR-Filter unruhig,
 selbst wenn die Analyseposition steht.
 
-**Konsequenz:** Das rekursive Forward-Filter (IIR) ist für das PSOLA-Residuum
-strukturell empfindlich. Nächster Ansatz wäre ein **FIR-Formantfilter**
-(endliche Impulsantwort, kein aufschaukelnder Zustand) — höhere Ordnung nötig,
-aber unempfindlich gegen die Mikrostruktur des Residuums.
+**Versuch 2 — FIR-Formantfilter statt IIR (gebaut, gemessen, ohne Wirkung):**
+Das Forward-Filter ist jetzt ein FIR mit **256 Taps**: Bei jedem
+Koeffizienten-Update wird die Impulsantwort des bisherigen IIR-Pfads (inklusive
+Bandwidth Expansion, De-Emphasis und Hochpass) berechnet, mit einem halben
+Hann-Fenster abgeschnitten und auf die ungefensterte Summe normiert (kein
+Gibbs-Ripple, Gleichgewinn erhalten). Das PSOLA-Residuum läuft danach durch
+eine direkte Faltung — ohne rückgekoppelten Zustand.
+
+| | Wert |
+|---|---|
+| Vibrato-Offset | **−0,09 ct** |
+| Vibrato-Hub | 51 ct (Soll 69) |
+| Formant-Test F3 | **1789 Hz** (unverändert) |
+| Laufzeit `psola_formant` | 1,07 s (vorher ~0,5 s) |
+
+**Das FIR hat keinen Einfluss.** Damit ist die IIR/FIR-Frage geschlossen: Der
+Formant-Einbruch kommt nicht vom Filtergedächtnis.
+
+**Neue Schlussfolgerung:** Alle DSP-Kandidaten sind ausgeschlossen (Ordnung,
+Pre-Emphasis, Delay, Median, IIR vs. FIR, Totband-Größe als solches). Übrig
+bleibt die **Messgröße selbst**: Der Energie-Zentroid über 400–2600 Hz ist zu
+grob, um „Formant vorhanden“ von „Formant verschoben“ zu unterscheiden — er
+reagiert auch auf die Lage der Harmonischen und auf Pegel. Der nächste Schritt
+ist deshalb ein besseres Maß (Hüllkurven-Korrelation zwischen Trocken- und
+Ausgangssignal oder Pegelverhältnis benachbarter Harmonischer), bevor weiter
+am DSP geschraubt wird.
 
 **Messaufbau:** Formant-Test = `psola_formant` (Instanz, FREE, +7 HT, Zentroid
 400–2600 Hz). Vibrato-Test = 150 Hz, 4 Hz Rate, ±2 % Hub, Faktor 2,0; Offset
