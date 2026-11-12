@@ -328,13 +328,35 @@ float pl_psola_voice_smoothed_factor(const PL_PsolaVoice* v)
     return (v != NULL) ? (float)v->factorCur : 1.0f;
 }
 
-/* Linear interpolierter Eingangswert aus dem Ring; Werte ausserhalb des
- * bereits geschriebenen Bereichs liefern 0. */
+/* Ringwert an einer absoluten Position (0 ausserhalb des gueltigen Bereichs). */
+static float psola_ring_at(const PL_PsolaVoice* v, int ch, long long pos)
+{
+    if (pos < v->writeAbs - (long long)v->inRingLen + 2)
+        return 0.0f;
+    if (pos > v->writeAbs - 1)
+        return 0.0f;
+    return v->inRing[ch][psola_ring_index(pos, v->inRingLen)];
+}
+
+/* Eingangswert an einer gebrochenen Position.
+ *
+ * WP-65: 4-Punkt-Catmull-Rom statt linearer Interpolation. Beim Up-Pitching
+ * liest das Korn mit Schrittweite > 1; lineare Interpolation wirkt dabei als
+ * schlechter Tiefpass, und die Obertoene falten sich als rauschartiges
+ * Aliasing ins Band ("Wind durch eine Roehre"), das das Formantfilter
+ * anschliessend in den Resonanzen verstaerkt. Catmull-Rom daempft das mit
+ * vier Stuetzstellen (rund 10 Multiplikationen).
+ *
+ * Overshoot-Schutz: Catmull-Rom kann zwischen Stuetzstellen ueberschwingen.
+ * Der Wert wird deshalb auf den Bereich der vier Stuetzstellen begrenzt.
+ *
+ * Ausserhalb des verfuegbaren Bereichs liefert die Funktion 0. */
 static float psola_read_in(const PL_PsolaVoice* v, int ch, double a)
 {
-    long long lo, i0, i1;
+    long long lo, i0;
     double fr;
-    float s0, s1;
+    float y0, y1, y2, y3;
+    double a0, a1, a2, a3, val, mn, mx;
 
     if (v == NULL || ch < 0 || ch >= v->nChannels)
         return 0.0f;
@@ -346,13 +368,33 @@ static float psola_read_in(const PL_PsolaVoice* v, int ch, double a)
 
     i0 = (long long)floor(a);
     fr = a - (double)i0;
-    i1 = i0 + 1;
-    if (i1 > v->writeAbs - 1)
-        i1 = v->writeAbs - 1;
 
-    s0 = v->inRing[ch][psola_ring_index(i0, v->inRingLen)];
-    s1 = v->inRing[ch][psola_ring_index(i1, v->inRingLen)];
-    return (float)((1.0 - fr) * (double)s0 + fr * (double)s1);
+    y1 = psola_ring_at(v, ch, i0);
+    y2 = psola_ring_at(v, ch, i0 + 1);
+    y0 = psola_ring_at(v, ch, i0 - 1);
+    y3 = psola_ring_at(v, ch, i0 + 2);
+
+    a0 = -0.5 * (double)y0 + 1.5 * (double)y1 - 1.5 * (double)y2
+       + 0.5 * (double)y3;
+    a1 =        (double)y0 - 2.5 * (double)y1 + 2.0 * (double)y2
+       - 0.5 * (double)y3;
+    a2 = -0.5 * (double)y0 + 0.5 * (double)y2;
+    a3 =        (double)y1;
+    val = ((a0 * fr + a1) * fr + a2) * fr + a3;
+
+    mn = mx = (double)y0;
+    if ((double)y1 < mn) mn = (double)y1;
+    if ((double)y1 > mx) mx = (double)y1;
+    if ((double)y2 < mn) mn = (double)y2;
+    if ((double)y2 > mx) mx = (double)y2;
+    if ((double)y3 < mn) mn = (double)y3;
+    if ((double)y3 > mx) mx = (double)y3;
+    if (val < mn) val = mn;
+    if (val > mx) val = mx;
+
+    if (!isfinite(val))
+        return 0.0f;
+    return (float)val;
 }
 
 /* Periode fuer den aktuellen Schritt. Bei unvoiced wird die letzte gueltige

@@ -5034,6 +5034,32 @@ Glättung nimmt das Frame-Zittern, der Trend (Vibrato, Glissando) bleibt.
 
 Neuer ctest `psola_vibrato` (V1–V4). T2 unangetastet, kein Push.
 
+## WP-65 — Catmull-Rom-Interpolation im Korn (2026-11-12)  ✅
+
+Nutzerbefund bei +12 HT: „Rauschen wie Wind durch eine Röhre“. Ursache: Das
+Korn liest beim Up-Pitching mit Schrittweite > 1; die **lineare** Interpolation
+wirkt dabei als schlechter Tiefpass, die Obertöne falten sich als breitbandiges
+Aliasing ins Band, und das LPC-Formantfilter verstärkt dieses Rauschen in seinen
+Resonanzen.
+
+**Umgesetzt:** 4-Punkt-Catmull-Rom (rund 10 Multiplikationen pro Sample) mit
+**Overshoot-Schutz**: Der interpolierte Wert wird auf den Bereich der vier
+Stützstellen begrenzt, damit steile Flanken nicht überschwingen. Außerhalb des
+verfügbaren Bereichs liefert die Funktion weiter 0 (Start-Lookahead), an den
+Ringrändern bleiben die Stützstellen bei 0.
+
+**Messung (alle bestehenden PSOLA-Tests unverändert grün):**
+
+| Test | Wert |
+|---|---|
+| `psola_voice` S1–S15 | alle grün (Tonhöhe, Klick, tiefe Töne) |
+| `psola_sweep` W1 | **1,63 %** (vorher 2,01 %) |
+| `psola_sweep` W3 | **1,67 %** (vorher 2,07 %) |
+| `psola_formant` F3 | Ratio **+5,4 dB** (unverändert) |
+| `psola_vibrato` V1 | **−0,09 ct** (unverändert) |
+
+Der Sweep wird durch die bessere Interpolation sogar messbar ruhiger.
+
 **Messaufbau:** Formant-Test = `psola_formant` (Instanz, FREE, +7 HT, Zentroid
 400–2600 Hz). Vibrato-Test = 150 Hz, 4 Hz Rate, ±2 % Hub, Faktor 2,0; Offset
 und Hub über Nulldurchgänge (bei Sinus exakt). Der Vibrato-Test ist noch nicht
