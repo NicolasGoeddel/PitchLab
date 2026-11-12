@@ -463,8 +463,21 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
         idx = floor(rel + 0.5);
         v->analysisPos = v->periodAnchor + idx * p;
 
-        if (v->analysisPos + p + 2.0 > (double)v->writeAbs)
-            break;                         /* auf Eingabe warten            */
+        /* Verfügbarkeit: Das Korn braucht Eingang bis analysisPos + p. Bei
+         * tiefen Tönen (Periode bis ~800 Samples) reicht die Nominal-Latenz
+         * dafür nicht immer - dann wurde frueher abgebrochen und der Slot
+         * blieb leer (Ausgabe exakt 0, hoerbar als Knacken, schlimmer je
+         * tiefer der Ton). Statt zu warten wird die Analyseposition um ganze
+         * Perioden zurueckgelegt: phasengleich, kein Loch; die Latenz waechst
+         * in diesem Fall um bis zu eine Periode. */
+        if (v->analysisPos + p + 2.0 > (double)v->writeAbs) {
+            const double maxA = (double)v->writeAbs - p - 2.0;
+            const double k = floor((maxA - v->periodAnchor) / p);
+            v->analysisPos = v->periodAnchor + k * p;
+        }
+
+        if (v->analysisPos + 2.0 > (double)v->writeAbs)
+            break;                         /* wirklich kein Material da     */
 
         k0 = (int)floor(-ps);
         k1 = (int)ceil(ps);

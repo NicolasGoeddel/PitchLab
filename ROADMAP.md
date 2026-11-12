@@ -633,8 +633,13 @@ auf das Periodenraster gelegt, statt per Repeat/Skip nachgejagt zu werden. Damit
 sind Verstummen (S13: kleinster RMS 0,2237 statt 0,0000), falsche Latenz
 (S14: 656 statt 77 Samples bei gemeldet 738) und die Sprung-Knackser weg; der
 Transienten-Bypass entfällt. Neu: 5-ms-Einblender nach Reset (Startklick) und
-Faktor folgt auch bei unvoiced dem Ziel (kein Original mehr, S3/S12). Offen:
-Formant-Erhalt im PSOLA-Pfad (WP-61), Rest-Knackser bei Periodenwechsel.
+Faktor folgt auch bei unvoiced dem Ziel (kein Original mehr, S3/S12).
+**Nachtrag tiefe Töne:** Die verbleibenden Knackser (Nutzerbefund: „nur bei
+Faktor ≠ 1, schlimmer je tiefer“) waren leere Ausgabe-Slots, weil das Korn bei
+70 Hz über den Schreibzeiger reichte. Jetzt wird die Analyseposition um ganze
+Perioden zurückgelegt statt gewartet: 70 Hz/f=1,5 Klick **1,445 → 0,019**
+(neuer Test S15). Grenze: bei tiefen Tönen wächst die reale Latenz dann um bis
+zu eine Periode. Offen: Formant-Erhalt im PSOLA-Pfad (WP-61).
 **Noch offen:** Formant-Erhalt bei +7 HT (Resampling verschiebt mit; WP-60),
 Akkord-/Sprach-Klangvergleich im Produktionsmotor. Status bleibt **🚧**, nicht ✅.
 

@@ -4750,3 +4750,30 @@ Anschlag selbst.
 
 **Tests:** `make test` **57 registriert, 100 % grün** (`param_race`
 übersprungen), Laufzeit **30,69 s**. T2 unangetastet, kein Push.
+
+### Nachtrag — Knackser bei tiefen Tönen (2026-11-12)
+
+Dritter Nutzertest: „Knackser nur bei Faktor ≠ 1, schlimmer je tiefer, ab
+unter 100 Hz deutlich.“ Reproduziert und die Ursache war **kein**
+Rundungsfehler, sondern eine **Lücke**: Bei 70 Hz ist die Periode 686 Samples
+lang; das Korn reicht dann über den Schreibzeiger hinaus, der Scheduler brach
+ab, und die Ausgabe enthielt Slots ohne Beitrag — im Test exakt `0.000`
+(nachgewiesen an den Samples um 26514).
+
+Behoben: Reicht das Material nicht, wird die Analyseposition um **ganze
+Perioden** zurückgelegt (phasengleich) statt zu warten. Messung mit
+70-Hz-Sinus (Testtreiber `/tmp`, danach als S15 in die Suite):
+
+| Fall | Klick vorher | Klick nachher |
+|---|---|---|
+| 70 Hz, f=1.5 | **1,445** | **0,019** |
+| 70 Hz, f=1.5, Vibrato 3 % | 1,442 | 0,020 |
+| 70 Hz, f=0.5, Vibrato | 0,179 | 0,007 |
+| 220 Hz, f=1.5 | 0,061 | 0,061 |
+| 110 Hz, f=2.0 | 0,044 | 0,042 |
+
+Neuer Test **S15** (70 Hz, f=1,5 und f=0,5, Klick < 0,2). `psola_voice` hat
+damit 16 Prüfungen; `make test` **57 registriert, 100 % grün**, 30,14 s.
+Grenze: Bei tiefen Tönen wächst die tatsächliche Latenz in diesen Fällen um bis
+zu eine Periode (bei 70 Hz bis ~28 ms), gemeldet bleibt 15,38 ms — dokumentiert
+in [`src/dsp/pl_psola.h`](src/dsp/pl_psola.h:58). T2 unangetastet, kein Push.

@@ -50,6 +50,12 @@
  *     ist sie noch NICHT angeschlossen.
  *   - Die Latenz ist exakt bis auf eine halbe Periode (Rasterlage). Gemessen:
  *     Anschlag bei Faktor 2.0 nach 656 Samples, gemeldet 738.
+ *   - Bei sehr tiefen Toenen (ab etwa 100 Hz abwaerts) reicht die Nominal-
+ *     Latenz nicht immer, um das Korn vollstaendig zu fuellen. Dann wird die
+ *     Analyseposition um ganze Perioden zurueckgelegt, statt den Slot leer zu
+ *     lassen (leere Slots waren als Knacken hoerbar, schlimmer je tiefer der
+ *     Ton). Die tatsaechliche Latenz waechst in diesem Fall um bis zu eine
+ *     Periode (bei 70 Hz bis ~28 ms), ohne Knackser.
  *   - Ohne Periodenmarke (unvoiced) ist die Tonhoehe nur grob; das Material
  *     wird aber bearbeitet und nicht mehr unbearbeitet durchgereicht.
  *

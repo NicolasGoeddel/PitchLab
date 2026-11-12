@@ -642,6 +642,46 @@ int main(void)
         }
     }
 
+    /* ---- S15: tiefe Toene (70 Hz) duerfen nicht knacken (WP-48d) ----
+     *
+     * Befund aus dem Nutzertest: Knackser traten nur bei Faktor != 1 auf und
+     * wurden mit tieferer Tonhoehe schlimmer. Ursache: Bei 70 Hz ist die
+     * Periode 686 Samples lang; das Korn reichte ueber den Schreibzeiger
+     * hinaus, der Scheduler brach ab und liess Slots leer (Ausgabe exakt 0).
+     * Vor dem Fix: Klick 1,445 (f=1.5). */
+    {
+        const int n15 = 2 * PV_SR;
+        float* i15 = (float*)calloc((size_t)n15, sizeof(float));
+        float* o15 = (float*)calloc((size_t)n15, sizeof(float));
+        const float p15 = (float)((double)PV_SR / 70.0);
+        int i;
+
+        if (i15 == NULL || o15 == NULL) {
+            report("S15", 0, "Puffer-Allokation fehlgeschlagen");
+        } else {
+            double worst = 0.0;
+            static const float f15[2] = { 1.5f, 0.5f };
+            int m;
+
+            for (i = 0; i < n15; ++i)
+                i15[i] = (float)(0.5 * sin(2.0 * PV_PI * 70.0
+                                           * (double)i / (double)PV_SR));
+            for (m = 0; m < 2; ++m) {
+                double c;
+                run_stream(i15, o15, n15, f15[m], p15, 0);
+                c = click_ratio(o15, PV_SR / 2, n15);
+                printf("  S15 70 Hz, f=%.1f: Klick=%.3f (<0.2)\n",
+                       (double)f15[m], c);
+                if (c > worst)
+                    worst = c;
+            }
+            report("S15", worst < 0.2 && all_finite(o15, n15),
+                   "tiefe Toene knacken nicht (Korn deckt die Latenz)");
+            free(i15);
+            free(o15);
+        }
+    }
+
     /* ---- S6: RT-Guard ---- */
     report("S6", g_rt_viol == 0,
            "process(): 0 Allokationen/Locks in der geschuetzten Region");
