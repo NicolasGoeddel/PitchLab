@@ -24,6 +24,9 @@ static const char* const kVoiceMixChoices[] =
 /* WP-48b: Reihenfolge = Motor-Enum (0 = Vocoder, 1 = PSOLA). */
 static const char* const kEngineMotorChoices[] =
     { "Phase Vocoder", "PSOLA" };
+/* WP-61: Reihenfolge = Formant-Modus (0 = aus, 1 = bewahren, 2 = entfernen). */
+static const char* const kFormantModeChoices[] =
+    { "aus", "bewahren", "entfernen" };
 
 /*
  * Kanonische Parametertabelle.
@@ -140,7 +143,15 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_TRACKING_RESPONSIVENESS] =
     { "trackingResponsiveness", "Tracking", PL_PARAM_FLOAT,
       0.2, 4.0, 1.0, 0.05, 1, NULL, 0,
-      "x", "Zeitverhalten der F0-Nachfuehrung: >1 traeger, <1 flinker.", "Detection" }
+      "x", "Zeitverhalten der F0-Nachfuehrung: >1 traeger, <1 flinker.", "Detection" },
+    /* WP-61: Betriebsart der Formant-Stufe als echter Deskriptor-Parameter
+     * (statt des frueheren experimentellen UI-Schalters). Default aus = 0
+     * haelt den Pfad bit-identisch (A/B-Null). Im PSOLA-Motor ist "entfernen"
+     * technisch nicht moeglich und wird wie "aus" behandelt. */
+    [PL_PARAM_FORMANT_MODE] =
+    { "formantMode", "Formant Mode", PL_PARAM_CHOICE,
+      0.0, 2.0, 0.0, 1.0, 0, kFormantModeChoices, 3,
+      "", "Formant-Stufe: aus / bewahren / entfernen (PSOLA: entfernen == aus).", "Engine" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -174,7 +185,8 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_PITCH_MIN_HZ]         = PL_TARGET_DETECTOR,
     [PL_PARAM_PITCH_MAX_HZ]         = PL_TARGET_DETECTOR,
     [PL_PARAM_LPC_ORDER]            = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_TRACKING_RESPONSIVENESS] = PL_TARGET_DETECTOR
+    [PL_PARAM_TRACKING_RESPONSIVENESS] = PL_TARGET_DETECTOR,
+    [PL_PARAM_FORMANT_MODE]         = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

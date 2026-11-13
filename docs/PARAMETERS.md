@@ -550,13 +550,14 @@ neue Engine, füllt ihre Historie (Priming), blendet über einen kurzen Crossfad
 um und meldet erst dann die neue Latenz an den Host. Im Audiopfad passiert
 dabei keine Allokation, kein Lock und kein String-Lookup.
 
-Formant-Erhalt (WP-61): Der Schalter „Formant“ in der UI wirkt jetzt auch im
-PSOLA-Motor. Bei `bewahren` läuft das Signal durch eine LPC-Kette: Das Audio wird
-in Anregung (Residuum) und Klangkörper (Koeffizienten) zerlegt, PSOLA arbeitet
-nur auf dem Residuum, danach prägt ein Forward-Filter den Klangkörper wieder auf.
-Messung bei +7 Halbtönen: Formantschwerpunkt bleibt bei 1074 Hz (ohne Stufe
-1410 Hz, trocken 1096 Hz). Der Schalter ist weiterhin **kein**
-Deskriptor-Parameter (kein Preset-/State-Einfluss).
+Formant-Erhalt (WP-61): Die Betriebsart der Formant-Stufe ist der echte
+Deskriptor-Parameter `formantMode` (aus / bewahren / entfernen) und damit in
+Presets und im Plugin-State gespeichert (Details in Abschnitt 8e). Bei
+`bewahren` läuft das Signal zusätzlich im PSOLA-Motor durch eine LPC-Kette: Das
+Audio wird in Anregung (Residuum) und Klangkörper (Koeffizienten) zerlegt,
+PSOLA arbeitet nur auf dem Residuum, danach prägt ein Forward-Filter den
+Klangkörper wieder auf. Messung bei +7 Halbtönen: Formantschwerpunkt bleibt bei
+1074 Hz (ohne Stufe 1410 Hz, trocken 1096 Hz).
 
 Grenzen (Stand WP-48b):
 
@@ -721,6 +722,39 @@ aber langsamer auf Änderungen), kleiner macht sie flinker und nervöser.
 **Mechanismus:** Der Faktor multipliziert die Zeitkonstanten des 25-ms-Noten-
 pfads und des 8-ms-Sprungpfads im Detektor.
 
+## 8e. `formantMode` — Betriebsart der Formant-Stufe (WP-61)
+
+| Feld | Wert |
+|---|---|
+| Bereich | Auswahl: `aus` … `entfernen` |
+| Default | `aus` (0) |
+| Schritt | 1 (Choice) |
+| Automatisierbar | nein |
+| Wirkstelle | `pl_instance_set_formant_mode` → Poly-Swap → Poly-Engine/Voice-Pool → Engine je Stimme (Control-Thread) |
+
+**Was der Hörer merkt:** `aus` ist der bisherige Klang ohne Formant-Stufe (und
+bit-identisch zum Pfad davor). `bewahren` hält die Formantlagen beim Verschieben
+an ihrer Frequenz — die Stimme behält ihre „Anatomie“. `entfernen` rechnet die
+Spektralhülle heraus, ohne sie wieder anzuwenden.
+
+**Choice-Indizes (ab dem ersten Commit fest):** `aus`=0, `bewahren`=1,
+`entfernen`=2. Sie dürfen nicht mehr umsortiert werden (Preset-Kompatibilität).
+
+**Grenze im PSOLA-Motor:** `entfernen` ist dort technisch nicht möglich und wird
+wie `aus` behandelt. Nur `bewahren` aktiviert die LPC-Kette; alle anderen Werte
+laufen über den Direktpfad. Im Phasen-Vocoder-Pfad stehen alle drei Stufen zur
+Verfügung.
+
+**Umschalten:** Der Wechsel läuft wie bisher über einen atomaren Wunsch, der im
+`service()`-Pfad angewendet wird; die 20-ms-Blende zwischen Direkt- und LPC-Pfad
+bleibt erhalten (`tests/psola_formant_switch_test.c`).
+
+> **Hinweis `formantStrength`:** In `ROADMAP.md` (WP-61) und
+> `docs/ARCHITECTURE_REVIEW.md` wird zusätzlich ein `formantStrength` genannt.
+> Es gibt dafür **keine eigene Definition**; gemeint ist die Prägestärke der
+> Formant-Stufe, und die deckt `formantMix` (Abschnitt 8c) bereits ab. Deshalb
+> wurde **kein zweiter Parameter** eingeführt.
+
 ---
 
 ## 9. Parameter-Referenz (maschinenlesbar, Code-Wahrheit)
@@ -772,4 +806,5 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `pitchMaxHz` | float | 500.0 … 2000.0 | 1.0 | 1200.0 | nein | - | DETECTOR |
 | `lpcOrder` | int | 4 … 64 | 1 | 64 | nein | - | POLY_ENGINE |
 | `trackingResponsiveness` | float | 0.2 … 4.0 | 0.05 | 1.0 | ja | - | DETECTOR |
+| `formantMode` | choice | - | - | aus | nein | aus, bewahren, entfernen | POLY_ENGINE |
 <!-- END GENERATED -->

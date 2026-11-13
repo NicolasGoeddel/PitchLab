@@ -227,6 +227,7 @@ int main(void)
         cfg.value[PL_PARAM_SPREAD]             = 66.0f;
         cfg.value[PL_PARAM_VELOCITY_FLOOR]     = -30.0f;
         cfg.value[PL_PARAM_VELOCITY_CEILING]   = -3.0f;
+        cfg.value[PL_PARAM_FORMANT_MODE]       = 1.0f;  /* bewahren */
 
         a = pl_instance_create();
         pl_instance_prepare(a, PL_SR, PL_MAXBLOCK, 1, 1, &cfg);
@@ -250,8 +251,10 @@ int main(void)
         report("S2c",
                sa.source == sb.source && sb.source == 2
                && (int)(pb[PL_PARAM_FFT_SIZE] + 0.5f) == 1
-               && (int)(pb[PL_PARAM_OVERSAMPLING] + 0.5f) == 1,
-               "Choice-Indizes fft=1 os=1 und pitchSource=2 wiederhergestellt");
+               && (int)(pb[PL_PARAM_OVERSAMPLING] + 0.5f) == 1
+               && (int)(pb[PL_PARAM_FORMANT_MODE] + 0.5f) == 1,
+               "Choice-Indizes fft=1 os=1, pitchSource=2 und formantMode=1 "
+               "wiederhergestellt");
 
         pl_instance_destroy(&a);
         pl_instance_destroy(&b);

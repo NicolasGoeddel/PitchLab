@@ -820,12 +820,15 @@ hinten. Koeffizienten werden um die PSOLA-Latenz verzögert gelesen; eine
 100-ms-Pegelnachführung hält die Kette pegelneutral (ohne sie: −6 dB).
 Messung `psola_formant` (+7 HT): Trocken **1096 Hz**, ohne Formant-Stufe
 **1410 Hz**, mit LPC **1074 Hz**; Pegelverhältnis **1,00**; RT-Guard 0.
-Grenzen: Ordnung 64 löst bis ~4 kHz; `formantMode` ist noch **kein
-Deskriptor-Parameter** (experimenteller UI-Schalter, kein Preset-Einfluss) —
-das bleibt offen, ebenso `remove` im PSOLA-Pfad (dort nicht möglich, wird wie
-`ignore` behandelt).
+Grenzen: Ordnung 64 löst bis ~4 kHz; `remove` im PSOLA-Pfad ist dort nicht
+möglich und wird wie `ignore` behandelt.
+**Drittstufe (2026-11-13):** `formantMode` ist jetzt ein echter
+Deskriptor-Parameter (Choice `aus`=0 / `bewahren`=1 / `entfernen`=2, Default
+`aus`), per ComboBox-Attachment gebunden und Teil von Preset/State; der
+experimentelle Direktzugriff ist entfallen. `formantStrength` ist damit
+abgedeckt (gemeint ist die Prägestärke = `formantMix`), es wird **kein**
+zweiter Parameter eingeführt. Siehe `docs/PARAMETERS.md` 8e.
 **Ziel (Rest):** Jede Engine/Instanz entscheidet über Formant-Erhaltung; Default ist aus.
-- Parameter `formantMode` und `formantStrength` im Deskriptor, Default `off`.
 - Konfiguration pro Engine-Instanz, nicht global im Adapter; Mono, Poly und Blend-Seite getrennt.
 - UI-Bindung und [PARAMETERS.md](docs/PARAMETERS.md) aus dem Deskriptor generieren.
 - Speicher-/CPU-Budget je Stimme als dokumentierte Schätzung; 8-Stimmen-Bench als Report.

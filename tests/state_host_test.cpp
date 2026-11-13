@@ -234,6 +234,7 @@ namespace
         setValue (p, "spread", 40.0f);
         setValue (p, "velocityFloor", -40.0f);
         setValue (p, "velocityCeiling", -4.0f);
+        setValue (p, "formantMode", 1.0f);    /* bewahren (WP-61) */
     }
 
     /* --- H1 -------------------------------------------------------------- */

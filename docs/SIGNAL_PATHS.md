@@ -368,12 +368,16 @@ Eingang -> Hann-Fenster -> FFT(N)
 - **Drei Betriebsarten:** `ignore` (Default) betritt den Block gar nicht →
   bit-identisch zum Pfad ohne Stufe. `preserve` haelt die Huellkurve an ihrer
   absoluten Frequenz. `remove` entfernt sie ohne Wiederanwendung.
+- **PSOLA-Motor:** Dort ist nur `preserve` umgesetzt (LPC-Kette); `remove`
+  verhaelt sich wie `ignore` (Direktpfad), weil die Zeitbereichs-Synthese keine
+  Huellkurven-Wiederanwendung kennt.
 - **Durchreichung:** Instanz → Poly-Swap → Poly-Engine → Voice-Pool → Engine je
   Stimme, gleiches Muster wie der Phase-Lock-Schalter. Der Wunsch ist atomar;
   angewendet wird er im `service()`-Pfad (ein Ort, kein Lock im Audio-Pfad).
-- **Oberflaeche:** experimenteller Umschalter „Formant (exp.)" im Editor
-  (aus / bewahren / entfernen), **ohne** Parameter-Attachment; der echte
-  Parameter `formantMode` folgt mit WP-61.
+- **Oberflaeche:** echter Deskriptor-Parameter `formantMode` (Choice
+  aus / bewahren / entfernen, Default `aus`), per `ComboBoxAttachment` an den
+  Editor gebunden und damit Teil von Presets und Plugin-State (WP-61). Die
+  20-ms-Umschaltblende bleibt erhalten.
 
 ## 8. Diagnose in der UI
 

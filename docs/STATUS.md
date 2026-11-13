@@ -5447,6 +5447,31 @@ dort von M1/M2 (Formantmaß) belegt.
 **Tests gesamt:** `make test` **66 registriert, 100 % grün** (46,14 s).
 T2 unangetastet, kein Push.
 
+## WP-61 — `formantMode` als echter Deskriptor-Parameter (2026-11-13)  🚧
+
+**Was sich ändert:** Die Betriebsart der Formant-Stufe (aus / bewahren /
+entfernen) war bisher nur ein experimenteller UI-Schalter ohne Preset-/State-
+Wirkung. Jetzt ist sie der Deskriptor-Parameter `formantMode` und wird mit dem
+Preset gespeichert und geladen. Default bleibt `aus` — der Klang und alle
+Render-Referenzen sind damit bit-identisch.
+
+- Choice-Indizes ab dem ersten Commit fest: `aus`=0, `bewahren`=1,
+  `entfernen`=2. Bestehende IDs/Indizes unverändert; neuer Eintrag am Ende.
+- UI über `ComboBoxAttachment` an `formantBox` gebunden; der frühere
+  Direktzugriff (`PluginProcessor::setFormantMode`) ist entfernt.
+- Wirkstelle: `pl_instance_set_param` → `apply_parameter` →
+  `pl_instance_set_formant_mode` (atomarer Wunsch, angewendet im `service()`).
+- `entfernen` ist im PSOLA-Motor technisch nicht möglich und wirkt wie `aus`;
+  dokumentiert in `docs/PARAMETERS.md` 8e und `docs/SIGNAL_PATHS.md` 7a.
+- `formantStrength` aus der Roadmap ist durch `formantMix` abgedeckt; kein
+  zweiter Parameter.
+- Testnachweis: `state_test` (S2, formantMode=1 im Roundtrip),
+  `state_host_test` (H1/H5/H6 mit formantMode=1), Legacy-XMLs laden weiter
+  (fehlendes Feld ⇒ Default `aus`).
+
+**Noch offen (Gate WP-61):** getrennte Konfiguration pro Engine-Instanz
+(Mono/Poly/Blend) und der 8-Stimmen-Bench als Report.
+
 ## WP-48 — Umschaltblende im PSOLA-Formantpfad (2026-11-13)  ✅️
 
 **Was sich beim Hören ändert:** Wird die Formant-Stufe im PSOLA-Motor ein- oder

@@ -35,7 +35,8 @@ static const char* const kExpectedIds[] = {
     "formantShiftRatio", /* WP-62, bewusst am Ende */
     "formantMix",   /* WP-70a, bewusst am Ende */
     "pitchMinHz", "pitchMaxHz", /* WP-62-Rest */
-    "lpcOrder", "trackingResponsiveness" /* WP-62-Rest */
+    "lpcOrder", "trackingResponsiveness", /* WP-62-Rest */
+    "formantMode"   /* WP-61, bewusst am Ende */
 };
 
 static int is_automatable(const char* id)
@@ -78,6 +79,8 @@ int main(void)
         { "SUM_1_OVER_N", "SUM_1_OVER_SQRT_N", "AUTO_AGC" };
     static const char* const motorChoices[] =
         { "Phase Vocoder", "PSOLA" };
+    static const char* const formantModeChoices[] =
+        { "aus", "bewahren", "entfernen" };
 
     const int expectedCount = (int)(sizeof(kExpectedIds) / sizeof(kExpectedIds[0]));
     int i, j;
@@ -85,8 +88,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 25);   /* WP-62-Rest: vier Parameter ergaenzt */
-    CHECK(pl_params_count() == 25);
+    CHECK(expectedCount == 26);   /* WP-61: formantMode ergaenzt */
+    CHECK(pl_params_count() == 26);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -106,7 +109,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 25);
+    CHECK((int)PL_PARAM_COUNT == 26);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {
@@ -186,6 +189,19 @@ int main(void)
         CHECK(d && d->def == 0.0);
         CHECK(d && d->automatable == 0);
         CHECK(pl_params_index_of("engineMotor") == PL_PARAM_ENGINE_MOTOR);
+
+        /* WP-61: Formant-Modus; Default 0 = aus, Indizes fest. */
+        d = pl_params_find("formantMode");
+        CHECK(d && d->type == PL_PARAM_CHOICE);
+        CHECK(d && strings_equal(d->choices, d->nChoices,
+                                 formantModeChoices, 3));
+        CHECK(d && d->def == 0.0);
+        CHECK(d && d->automatable == 0);
+        CHECK(pl_params_index_of("formantMode") == PL_PARAM_FORMANT_MODE);
+        CHECK(strcmp(pl_params_choice_label(PL_PARAM_FORMANT_MODE, 1),
+                     "bewahren") == 0);
+        CHECK(strcmp(pl_params_choice_label(PL_PARAM_FORMANT_MODE, 2),
+                     "entfernen") == 0);
     }
 
     /* --- maxVoices an PL_MAX_VOICES gebunden -------------------------- */

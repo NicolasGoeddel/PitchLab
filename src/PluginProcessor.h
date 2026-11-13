@@ -93,21 +93,10 @@ public:
                ? pl_instance_get_phase_lock(instance) : 1;
     }
 
-    /* WP-60 (experimentell, NICHT im Parameter-Deskriptor):
-       Betriebsart der Formant-Stufe: 0 = Ignore (Default), 1 = Preserve,
-       2 = Remove. Kein Preset-/State-Einfluss, keine Automatisierung, keine
-       Parameter-ID. Der Setter hinterlegt nur einen atomaren Wunsch;
-       angewendet wird er im Service-/Prepare-Pfad der Instanz. */
-    void setFormantMode(int mode)
-    {
-        if (instance != nullptr)
-            pl_instance_set_formant_mode(instance, mode);
-    }
-    int getFormantMode() const
-    {
-        return (instance != nullptr)
-               ? pl_instance_get_formant_mode(instance) : 0;
-    }
+    /* WP-61: Die Betriebsart der Formant-Stufe ist jetzt der echte
+       Deskriptor-Parameter `formantMode` (Choice aus/bewahren/entfernen).
+       Der Wert fliesst ueber das APVTS und den Block-Snapshot, nicht mehr
+       ueber einen experimentellen Direktzugriff. */
 
     /* Dual-Input-Diagnose (nur atomare Reads): input_2 (Ref) und Modusstatus. */
     float getRefF0()      const { return uiSnapshot().refF0; }

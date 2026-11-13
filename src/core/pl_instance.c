@@ -618,6 +618,13 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
             pl_pitch_detect_setResponsiveness(s->refDetector, value);
         break;
 
+    case PL_PARAM_FORMANT_MODE:
+        /* WP-61: Betriebsart der Formant-Stufe. Wie Phase-Lock nur ein
+         * Wunsch; angewendet wird er im Control-Thread (apply_requests).
+         * Die Umschaltblende im Poly-/PSOLA-Pfad bleibt unveraendert. */
+        pl_instance_set_formant_mode(s, (int)(value + 0.5f));
+        break;
+
     case PL_PARAM_COUNT:
         break;
     }

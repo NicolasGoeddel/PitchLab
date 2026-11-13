@@ -79,10 +79,9 @@ private:
        Wird nach der Entscheidung wieder entfernt. */
     juce::ComboBox phaseLockBox;
 
-    /* WP-60 (experimentell): Betriebsart der Formant-Stufe
-       (aus / bewahren / entfernen). Ebenfalls OHNE Parameter-Attachment:
-       kein Preset-/State-Einfluss, keine Automatisierung, kein
-       Deskriptor-Eintrag. Der echte Parameter `formantMode` folgt mit WP-61. */
+    /* WP-61: Betriebsart der Formant-Stufe (aus / bewahren / entfernen) als
+       echter Deskriptor-Parameter `formantMode`. Die Bindung erfolgt per
+       ComboAttachment (Preset-/State-Einfluss, wie die uebrigen Parameter). */
     juce::ComboBox formantBox;
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
@@ -95,6 +94,7 @@ private:
     std::unique_ptr<ComboAttachment>  maxVoicesAttachment;
     std::unique_ptr<ComboAttachment>  voiceMixAttachment;
     std::unique_ptr<ComboAttachment>  motorAttachment;
+    std::unique_ptr<ComboAttachment>  formantModeAttachment;
     std::unique_ptr<SliderAttachment> formantShiftAttachment;
     std::unique_ptr<SliderAttachment> formantMixAttachment;
     std::unique_ptr<SliderAttachment> lpcOrderAttachment;

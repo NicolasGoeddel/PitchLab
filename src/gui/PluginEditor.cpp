@@ -207,28 +207,18 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     };
     addAndMakeVisible(phaseLockBox);
 
-    /* WP-60 (experimentell): Formant-Stufe. Bewusst OHNE Parameter-Attachment:
-       kein Preset-/State-Einfluss, keine Automatisierung, kein
-       Deskriptor-Eintrag. Startzustand aus der Instanz (Default "aus"). */
-    formantLabel.setText("Formant (exp.)", juce::dontSendNotification);
+    /* WP-61: Betriebsart der Formant-Stufe als echter Deskriptor-Parameter.
+       Reihenfolge == Choice-Indizes (0 aus, 1 bewahren, 2 entfernen), direkt
+       aus dem Deskriptor; gebunden per ComboAttachment (unten). Der fruehere
+       experimentelle Direktzugriff ist entfallen - kein Zweitzustand. */
+    formantLabel.setText("Formant Mode", juce::dontSendNotification);
     addAndMakeVisible(formantLabel);
-    {
-        juce::StringArray items;
-        items.add("Formant: aus");
-        items.add("Formant: bewahren");
-        items.add("Formant: entfernen");
-        formantBox.addItemList(items, 1);
-    }
+    formantBox.addItemList(descriptorChoiceItems("formantMode"), 1);
     formantBox.setTooltip(
-        "Experimentell: Haelt die Formantlagen beim Verschieben an ihrer "
-        "Frequenz (bewahren) oder rechnet die Spektralhuellkurve heraus "
-        "(entfernen). Aus ist der bisherige Klang. Nicht in Presets "
-        "gespeichert, nicht automatisierbar.");
-    formantBox.setSelectedItemIndex(processorRef.getFormantMode(),
-                                    juce::dontSendNotification);
-    formantBox.onChange = [this] {
-        processorRef.setFormantMode(formantBox.getSelectedItemIndex());
-    };
+        "Haelt die Formantlagen beim Verschieben an ihrer Frequenz "
+        "(bewahren) oder rechnet die Spektralhuellkurve heraus (entfernen). "
+        "Aus ist der bisherige Klang. Im PSOLA-Motor ist 'entfernen' nicht "
+        "verfuegbar und wirkt wie 'aus'. In Presets gespeichert.");
     addAndMakeVisible(formantBox);
 
     /* ---- MIDI ---- */
@@ -363,6 +353,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     maxVoicesAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "maxVoices", maxVoicesBox);
     voiceMixAttachment  = std::make_unique<ComboAttachment>(processorRef.parameters, "voiceMix", voiceMixBox);
     motorAttachment     = std::make_unique<ComboAttachment>(processorRef.parameters, "engineMotor", motorBox);
+    formantModeAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "formantMode", formantBox);
     formantShiftAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantShiftRatio", formantShiftSlider);
     formantMixAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantMix", formantMixSlider);
     lpcOrderAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "lpcOrder", lpcOrderSlider);

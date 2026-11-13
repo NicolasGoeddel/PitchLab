@@ -72,6 +72,10 @@ typedef enum {
     /* WP-62-Rest: Zeitverhalten der F0-Nachfuehrung (Glaettungs-Multiplikator,
      * 1.0 = bisheriges Verhalten). Neu am Ende. */
     PL_PARAM_TRACKING_RESPONSIVENESS,
+    /* WP-61: Betriebsart der Formant-Stufe. Neu am Ende; die Choice-Indizes
+     * 0 = aus, 1 = bewahren, 2 = entfernen stehen ab dem ersten Commit fest
+     * und duerfen nicht mehr umsortiert werden. Default 0 haelt den A/B-Null. */
+    PL_PARAM_FORMANT_MODE,
     PL_PARAM_COUNT
 } PL_ParamId;
 
