@@ -4363,6 +4363,15 @@ MIDI_POLY bleiben unverändert.
   wurde neu erzeugt.
 - `make test`: **53/53 grün**, `param_race` übersprungen, ~27,9 s.
 
+**Abschluss (2026-11-13):** Alle Gate-Punkte erfüllt. Anschlag **1,3 ms** bei
+`glideMs = 0` (deutlich unter 20 ms), `glideMs 20/80` = 34,7 / 98,7 ms (monoton
+mit dem Glide); Notenstapel S1–S4 grün; Klick beim Übernehmen **0,158**,
+Grenzfall 40 ms **0,105** (Schwelle 0,5); Pegel der schnellen Linie **+3,2 dB**
+(RMS 0,0479 → 0,0694, kleinster Block-RMS 0,0003 → 0,0345); keine Allokationen
+(RT-Guard 0). FREE und MIDI_POLY unverändert, keine Referenzdatei neu erzeugt.
+`make test` **67/67 grün** (aktueller Gesamtstand; die 53/53 oben ist der Stand
+zum Zeitpunkt dieses Abschnitts).
+
 ## WP-46 Schritt 6 — zweiter Mischer und Mono-Codec aus dem Produktivpfad (2026-11-11)
 
 Es gibt jetzt **genau einen Motor** (Poly-Engine) und **genau einen Mischer**
