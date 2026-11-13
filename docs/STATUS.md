@@ -5315,3 +5315,41 @@ nur bei Voicing), oder die Filterstärke an die Harmonizität des Signals koppel
 **Tests:** `lpc_jitter` neu; `make test` **65 registriert, 100 % grün**.
 `psola_formant` F3 = +4,1 dB (vorher +5,4; die Glättung kostet etwas Schärfe),
 `lpc_inverse` I1 = −90,4 dB, I2 = 1,001. T2 unangetastet, kein Push.
+
+## WP-69 — Center Clipping/Expander: gemessen und verworfen (2026-11-13)  ✅ (negativ)
+
+**Versucht:** Ein Expander auf dem Residuum (nach Pitching, vor dem
+Forward-Filter) sollte den Atemanteil in den Lücken abschneiden, bevor der
+Filter ihn verstärkt: Schwelle aus dem Block-Effektivwert, Kennlinie als
+Smoothstep (Wert und Steigung stetig), Schwelle über 10 ms nachgeführt, nur bei
+erkannter Stimmlage.
+
+**Ergebnis: Es hilft nicht, es schadet.** Messung an einem realistischen
+Signal (Rosenberg-Glottisimpulse, 120 Hz, drei Formantresonatoren, +12 HT):
+
+| Expander | mit 2 % Rauschen | ohne Rauschen |
+|---|---|---|
+| aus | −28,0 dB | **−87,5 dB** |
+| Schwelle 1 × RMS | −27,4 dB | −78,3 dB |
+| Schwelle 3 × RMS | −27,0 dB | **−65,5 dB** |
+
+Der Expander senkt den Rauschanteil **nicht** (0,6 bis 1,0 dB schlechter),
+erzeugt aber beim sauberen Signal **22 dB** zusätzlichen Müll — die nichtlineare
+Kennlinie erzeugt selbst neue Oberwellen. Die Schwelle lag außerdem im
+Rauschen statt darüber: Ein Bezug auf den Block-Spitzenwert ergab 0,003 gegen
+ein Residuum-RMS von 0,008, und 67 % der Samples wurden gedämpft, ohne dass
+sich am Ausgang etwas änderte. Der Code ist wieder entfernt (kein Beleg = keine
+Änderung).
+
+**Damit ist die Kette der Verdächtigen abgearbeitet:** Koeffizienten-Jitter
+(10× reduziert, Rauschen gleich), Polschärfe/BWE (0,8 dB), Whitening
+(abgeschaltet, kein Unterschied), Expander (schädlich), Pegelnachführung
+(abgeschaltet, kein Unterschied). Übrig bleibt der Forward-Filter selbst als
+Resonanzverstärker für Breitbandanteile bei Up-Pitch.
+
+**Nächster sinnvoller Schritt (Vorschlag):** einen Dry/Wet-Anteil für den
+Formant-Pfad — wie viel des Signals durch den Forward-Filter läuft und wie viel
+unverändert bleibt. Das ist billig, vom Nutzer dosierbar und macht den
+Zielkonflikt „Formant-Erhalt gegen Rauschverstärkung" zu einer Einstellung
+statt zu einem Entweder-Oder. Alternativ ein harmonischer Separator, der nur
+den periodischen Anteil formt (deutlich aufwendiger).
