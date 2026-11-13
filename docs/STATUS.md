@@ -5398,7 +5398,7 @@ An einem realistischen Glottissignal (Rosenberg-Impulse, drei
 Formantresonatoren) sind es bei 70 % sogar **10,4 dB** weniger Rauschanteil
 (−28,0 → −38,4 dB).
 
-**Tests:** `psola_mix` neu; `make test` **67 registriert, 100 % grün**
+**Tests:** `psola_mix` neu; `make test` **66 registriert, 100 % grün**
 (45,18 s). T2 unangetastet, kein Push.
 
 ## WP-70b — Auto-Absenkung des Formant-Mix mit dem Faktor (2026-11-13)  ✅
@@ -5435,7 +5435,7 @@ eingegriffen wird. M3 ist bewusst kein Kriterium mehr: Bei dem verwendeten
 Summensignal ist das Rauschmaß ab etwa 75 % gesättigt; die Reglerwirkung wird
 dort von M1/M2 (Formantmaß) belegt.
 
-**Tests gesamt:** `make test` **67 registriert, 100 % grün** (46,14 s).
+**Tests gesamt:** `make test` **66 registriert, 100 % grün** (46,14 s).
 T2 unangetastet, kein Push.
 
 ## WP-48 — Umschaltblende im PSOLA-Formantpfad (2026-11-13)  ✅️
