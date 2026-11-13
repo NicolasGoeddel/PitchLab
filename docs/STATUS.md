@@ -5211,3 +5211,51 @@ umgeschaltet wird.
 
 **Tests:** `psola_alias` und `lpc_tracking` neu; `make test` **63 registriert,
 100 % grün** (35,69 s). T2 unangetastet, kein Push.
+
+## WP-67 — LPC-Kette wieder invers (2026-11-13)  ✅
+
+**Ursache des Restmülls, gemessen statt vermutet:** Whitening und Forward-Filter
+verwendeten *verschiedene* Koeffizientensätze. Das Whitening interpolierte pro
+Sample zwischen altem und neuem Satz, die Synthese nahm pro Block **einen**
+festen Satz. Dieser dritte Filter war keiner Seite bekannt — die Kette war
+damit nicht mehr invers, und der Unterschied blieb als interharmonischer Müll
+im Ausgang.
+
+Der Beweis war einfach: Setzt man das Whitening auf denselben festen Satz wie
+die Synthese, fällt der Müll am stationären Sägezahn von **−61,8 auf −90,4 dB**,
+also 28,6 dB — ohne jede weitere Änderung.
+
+**Umgesetzt:**
+1. **Whitening** verwendet den Satz blockweise konstant (keine Interpolation
+   zwischen Polsätzen mehr). Das ist zusätzlich billiger: 64 Multiplikationen
+   pro *Block* statt pro Sample.
+2. **Synthese** zieht den Satzwechsel **sample-genau** nach
+   (`lpc_sync_coefs`, Cursor über die Koeffizienten-Historie mit Zeitbezug
+   `tAbs − delay`). Analyse und Synthese wechseln damit zur selben Signalzeit,
+   um die Latenz versetzt. Kein Polsatz wird dabei interpoliert — es wird nur
+   zwischen **bereits stabilen** Sätzen umgeschaltet, die Stabilitätswarnung
+   (Pole außerhalb des Einheitskreises) ist damit gegenstandslos.
+3. **Bandwidth Expansion** wird mit 20 ms geglättet (`gammaCur`), damit ein
+   Faktorwechsel beim Glissando die Pole nicht sprunghaft verschiebt. Der
+   Gleichgewinn folgt der Glättung.
+
+**Messung** (neuer ctest `lpc_inverse`, Sägezahn 240 Hz, Delay 0):
+
+| Kriterium | Ist | Soll |
+|---|---|---|
+| I1 Restmüll zwischen den Harmonischen | **−90,4 dB** | < −85 dB |
+| I2 Pegelverhältnis Aus/Ein | **1,001** | 0,7 … 1,4 |
+| I3 Allokationen | 0 | 0 |
+
+**Was das *nicht* behebt:** Im vollen Pfad (PSOLA + Formant-Erhalt, +12 HT)
+bleibt das Maß bei rund −62 dB. Dort dominieren nicht die Koeffizientensprünge,
+sondern **Subharmonische der Kornrate** (bei Faktor 2,0 liegen Reste bei 120,
+360, 600 Hz statt bei 240, 480, 720) und die Zeitstauchung des Residuums, durch
+die der Satz nicht mehr exakt zum Signal passt. Bei wanderndem Formant gemessen
+hat der LPC-Pfad trotzdem *weniger* Müll als der Vocoder-Pfad (−50,9 gegen
+−42,4 dB bei +12 HT). Der verbleibende Subharmonischen-Anteil wäre der nächste
+eigene Schritt.
+
+**Tests:** `lpc_inverse` neu; `make test` **64 registriert, 100 % grün**
+(35,29 s). `psola_formant`, `psola_shift`, `psola_vibrato` und `psola_alias`
+unverändert grün; T2 unangetastet, kein Push.

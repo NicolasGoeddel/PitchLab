@@ -63,6 +63,7 @@ struct PL_Lpc {
     double aHist[PL_LPC_HISTORY][PL_LPC_ORDER + 1];
     long long histTime[PL_LPC_HISTORY];
     int    histPos;
+    int    coefIdx;         /* Cursor auf den aktuell gueltigen Satz        */
 
     /* Filterzustaende. */
     double invState[2][PL_LPC_ORDER + 1];   /* letzte Eingangssamples        */
@@ -85,7 +86,8 @@ struct PL_Lpc {
 
     /* WP-63: adaptive Bandwidth Expansion und Hochpass. */
     double factor;          /* Pitch-Faktor (vom Aufrufer)                  */
-    double gamma;           /* Pole-Daempfung im Synthesefilter             */
+    double gamma;           /* Zielwert der Pole-Daempfung                  */
+    double gammaCur;        /* geglaetteter Wert, im Block verwendet        */
     double bweGain;         /* Gewinnausgleich der Expansion                */
     double hpB0, hpB1, hpB2, hpA1, hpA2;
     double hpX1[2], hpX2[2], hpY1[2], hpY2[2];
@@ -227,29 +229,80 @@ static void lpc_store_coefs(PL_Lpc* l, const double* a)
     l->histPos = (pos + 1) % PL_LPC_HISTORY;
 }
 
-/* ---- Koeffizientensatz zur Zeit (tAbs - delay) ------------------------- */
-static void lpc_coefs_at_delay(const PL_Lpc* l, double* out)
+/* ---- Koeffizientensatz zur Zeit (tAbs - delay), Cursor-basiert --------- */
+/* Die Saetze wechseln nur an Blockgrenzen, der Synthesepfad laeuft dem
+ * Analysepfad aber um `delay` Samples hinterher. Frueher wurde pro Block EIN
+ * historischer Satz gewaehlt. Lag der Wechselzeitpunkt zwischen zwei Samples,
+ * whitened die Analyse bereits mit dem neuen Satz, waehrend die Synthese noch
+ * mit dem alten filterte: ein Mismatch-Fenster an jeder Blockgrenze. Genau das
+ * war als Zipper-Rauschen ("Wind in der Roehre") hoerbar - gemessen am
+ * stationaeren Saegezahn 28,6 dB schlechter als noetig.
+ *
+ * Jetzt rueckt der Cursor PRO SAMPLE weiter, sobald der Satz gilt. Analyse und
+ * Synthese wechseln damit zur selben Signalzeit (um `delay` versetzt, wie es
+ * der Latenz entspricht), und die Kette ist wieder naeherungsweise invers.
+ *
+ * Rueckgabe 1, wenn ein anderer Satz aktiv ist als beim letzten Aufruf. */
+static int lpc_sync_coefs(PL_Lpc* l, long long want)
 {
-    const long long want = l->tAbs - (long long)l->delay;
-    long long bestAge = -1;
-    int best = -1;
-    int i;
+    if (l->coefIdx < 0) {
+        long long bestAge = -1;
+        int best = -1;
+        int i;
 
-    for (i = 0; i < PL_LPC_HISTORY; ++i) {
-        if (l->histTime[i] <= want) {
-            const long long age = want - l->histTime[i];
-            if (best < 0 || age < bestAge) {
-                bestAge = age;
-                best = i;
+        for (i = 0; i < PL_LPC_HISTORY; ++i) {
+            if (l->histTime[i] > 0 && l->histTime[i] <= want) {
+                const long long age = want - l->histTime[i];
+                if (best < 0 || age < bestAge) {
+                    bestAge = age;
+                    best = i;
+                }
             }
         }
+        l->coefIdx = (best >= 0)
+            ? best
+            : (l->histPos + PL_LPC_HISTORY - 1) % PL_LPC_HISTORY;
+        return 1;
     }
-    if (best < 0) {
-        /* Noch keine passende Analyse (Anfang): aktuelle Koeffizienten. */
-        memcpy(out, l->aCur, sizeof(double) * (PL_LPC_ORDER + 1));
-        return;
+
+    for (;;) {
+        const int next = (l->coefIdx + 1) % PL_LPC_HISTORY;
+        if (next == l->histPos)         /* Ring zu Ende: kein neuerer Satz    */
+            break;
+        if (l->histTime[next] <= 0 || l->histTime[next] > want)
+            break;
+        l->coefIdx = next;
+        return 1;
     }
-    memcpy(out, l->aHist[best], sizeof(double) * (PL_LPC_ORDER + 1));
+    return 0;
+}
+
+/* Aktiven Satz mit geglaetteter Bandwidth Expansion in `aOut` uebernehmen.
+ * Wird nur bei Satz- oder gamma-Wechsel aufgerufen (also selten), nicht pro
+ * Sample. */
+static void lpc_apply_coefs(PL_Lpc* l, double* aOut)
+{
+    double gk = l->gammaCur;
+    double dcA = 1.0, dcG = 1.0;
+    int k;
+
+    aOut[0] = 1.0;
+    for (k = 1; k <= PL_LPC_ORDER; ++k) {
+        const double raw = (l->coefIdx >= 0)
+            ? l->aHist[l->coefIdx][k] : l->aCur[k];
+        dcA -= raw;
+        aOut[k] = raw * gk;
+        dcG -= aOut[k];
+        gk *= l->gammaCur;
+    }
+    if (fabs(dcA) > 1.0e-6 && fabs(dcG) > 1.0e-9) {
+        double g = dcG / dcA;
+        if (g < 0.25) g = 0.25;
+        if (g > 4.0)  g = 4.0;
+        l->bweGain = g;
+    } else {
+        l->bweGain = 1.0;
+    }
 }
 
 /* ======================================================================== */
@@ -356,8 +409,10 @@ void pl_lpc_reset(PL_Lpc* l)
     l->gainCur = 1.0;
     l->accOut  = 0.0;
     l->factor  = 1.0;
-    l->gamma   = 1.0;
-    l->bweGain = 1.0;
+    l->gamma    = 1.0;
+    l->gammaCur = 1.0;
+    l->bweGain  = 1.0;
+    l->coefIdx  = -1;
     /* formantShift ist ein Parameter und wird hier NICHT zurueckgesetzt. */
     /* WP-66: Tracking-Hochpass aus, Koeffizienten und Zustand zuruecksetzen. */
     l->trackHz  = 0.0;
@@ -524,17 +579,18 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
         lpc_store_coefs(l, l->aCur);
     }
 
-    /* Inverse Filterung mit zwischen altem und neuem Satz interpolierten
-     * Koeffizienten (kein Sprung an der Update-Grenze). */
+    /* Inverse Filterung mit dem Satz, der fuer diesen Block gilt.
+     *
+     * Der Satz ist blockweise konstant und wechselt hart an der Blockgrenze.
+     * Frueher wurde hier zwischen aPrev und aCur interpoliert. Das ist aber
+     * NICHT die Interpolation der Huellkurve, sondern ein dritter Filter, den
+     * der Synthesepfad nicht kennt: Whitening und Forward-Filter waren damit
+     * nicht mehr invers, und der Unterschied blieb als interharmonischer Muell
+     * im Ausgang (-61,9 dB). Mit blockweise demselben Satz auf beiden Seiten
+     * faellt er auf -90,4 dB; der harte Wechsel selbst ist unhoerbar, weil die
+     * Synthese ihn sample-genau mitmacht (lpc_sync_coefs). */
     {
-        const double total = (double)PL_LPC_UPDATE_SAMPLES;
-        double step = 1.0;
-        /* Koeffizienten blockweise konstant: Zwischen zwei Updates gilt der
-         * zuletzt geschaetzte Satz. Eine Interpolation zwischen zwei Polsaetzen
-         * ist nicht die Interpolation der Huellkurve und kostete messbar Pegel
-         * (WP-61: 6 dB Verlust). */
         for (i = 0; i < nSamples; ++i) {
-            const double frac = step + (double)i / total;
             for (ch = 0; ch < l->nChannels; ++ch) {
                 const float* src = (in != NULL)
                     ? ((ch < nChannels && in[ch] != NULL) ? in[ch] : in[0])
@@ -550,11 +606,8 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
 
                 l->preState[ch] = raw;
 
-                for (kk = 1; kk <= PL_LPC_ORDER; ++kk) {
-                    const double a = l->aPrev[kk]
-                        + (l->aCur[kk] - l->aPrev[kk]) * frac;
-                    e -= a * l->invState[ch][kk - 1];
-                }
+                for (kk = 1; kk <= PL_LPC_ORDER; ++kk)
+                    e -= l->aCur[kk] * l->invState[ch][kk - 1];
                 for (kk = PL_LPC_ORDER; kk > 1; --kk)
                     l->invState[ch][kk - 1] = l->invState[ch][kk - 2];
                 l->invState[ch][0] = x;
@@ -668,6 +721,7 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                        float* const* out, int nChannels, int nSamples)
 {
     double a[PL_LPC_ORDER + 1];
+    long long tAna;
     int i, ch, k, useIr = 0;
 
     if (l == NULL || !l->prepared || out == NULL || nSamples <= 0)
@@ -679,39 +733,31 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
     if (nChannels < 1)
         nChannels = 1;
 
-    lpc_coefs_at_delay(l, a);
-
     lpc_update_tracking(l);
 
-    /* WP-63: adaptive Bandwidth Expansion. a_i wird mit gamma^i gedaempft -
-     * die Pole ruecken zum Ursprung, die Gipfel werden breiter, und die bei
-     * Up-Pitch weit auseinanderliegenden Harmonischen treffen sie wieder.
-     * Der Gleichgewinn wird gegengerechnet, damit der erste Hoereindruck
-     * beim Umschalten pegelneutral bleibt. */
+    /* WP-63: Die Bandwidth Expansion wird geglaettet (20 ms), damit ein
+     * Faktorwechsel beim Glissando die Pole nicht sprunghaft verschiebt.
+     * Der Gleichgewinn wird mitgefuehrt, damit der Pegel dabei stehen bleibt. */
     {
-        double gk = l->gamma;
-        double dcA = 1.0, dcG = 1.0;
-        for (k = 1; k <= PL_LPC_ORDER; ++k) {
-            dcA -= a[k];
-            a[k] *= gk;
-            dcG -= a[k];
-            gk *= l->gamma;
-        }
-        if (fabs(dcA) > 1.0e-6 && fabs(dcG) > 1.0e-9) {
-            double g = dcG / dcA;
-            if (g < 0.25) g = 0.25;
-            if (g > 4.0)  g = 4.0;
-            l->bweGain = g;
-        } else {
-            l->bweGain = 1.0;
-        }
+        const double gCoef = 1.0 - exp(-(double)nSamples
+                                       / (0.020 * l->sampleRate));
+        l->gammaCur += (l->gamma - l->gammaCur) * gCoef;
+        if (fabs(l->gammaCur - l->gamma) < 1.0e-6)
+            l->gammaCur = l->gamma;
     }
+
+    /* Erster Satz des Blocks; Zeitbezug = um die Latenz zurueck. */
+    tAna = l->tAbs - (long long)l->delay;
+    (void)lpc_sync_coefs(l, tAna);
+    lpc_apply_coefs(l, a);
 
     /* WP-62: Bei formantShift < 1 wandert die Spektralhuelle mit der
      * Tonhoehe. Dann wird die Kette (Expansion -> De-Emphasis -> Hochpass)
      * als gestauchte Impulsantwort nachgebildet und per FIR gefaltet; bei
      * formantShift = 1 bleibt der bisherige IIR-Pfad aktiv (billiger und
-     * exakt das gemessene Verhalten). */
+     * exakt das gemessene Verhalten).
+     * Im FIR-Zweig bleibt der Satz blockweise konstant (die Impulsantwort
+     * wird ohnehin pro Block gebaut); im IIR-Zweig zieht er pro Sample nach. */
     if (l->formantShift < 0.999) {
         const double fr = (isfinite(l->factor) && l->factor > 0.0)
                               ? l->factor : 1.0;
@@ -738,6 +784,12 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
     }
 
     for (i = 0; i < nSamples; ++i) {
+        /* IIR-Zweig: Satzwechsel sample-genau nachziehen (Analyse und Synthese
+         * wechseln dann zur selben Signalzeit). Die Pruefung kostet einen
+         * Vergleich; die teure Neuberechnung passiert nur beim Wechsel. */
+        if (!useIr && i > 0 && lpc_sync_coefs(l, tAna + i))
+            lpc_apply_coefs(l, a);
+
         for (ch = 0; ch < l->nChannels; ++ch) {
             const float* src = (residual != NULL)
                 ? ((ch < nChannels && residual[ch] != NULL)

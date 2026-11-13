@@ -991,6 +991,13 @@ target_compile_options(pl_lpc_tracking_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_lpc_tracking_test)
 add_test(NAME lpc_tracking COMMAND pl_lpc_tracking_test)
 
+# WP-67: LPC-Kette wieder invers (Whitening und Forward mit demselben Satz).
+add_executable(pl_lpc_inverse_test lpc_inverse_test.c)
+target_link_libraries(pl_lpc_inverse_test PRIVATE pl_dsp m)
+target_compile_options(pl_lpc_inverse_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_lpc_inverse_test)
+add_test(NAME lpc_inverse COMMAND pl_lpc_inverse_test)
+
 # ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
