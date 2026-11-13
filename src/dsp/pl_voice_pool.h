@@ -89,7 +89,16 @@ typedef struct {
     void*  engine;                          /* sparta_pitchShift-Handle */
     PL_PsolaVoice* psola;                   /* WP-48b: PSOLA-Voice (parallel
                                              * vorallokiert; der Motor waehlt
-                                             * zur Laufzeit den Pfad) */
+                                             * zur Laufzeit den Pfad). Fix
+                                             * WP-48: rechnet IMMER den
+                                             * Direktpfad (P(x)) und bleibt
+                                             * dadurch fuer das Zurueckschalten
+                                             * warm. */
+    /* Fix (WP-48): eigene PSOLA-Voice fuer den LPC-Pfad (P(Residuum)). Nur
+     * aktiv bei PRESERVE bzw. waehrend des Umschalt-Vorlaufs. Getrennt, weil
+     * PSOLA nicht gleichzeitig P(x) und P(e) liefern kann und das
+     * Forward-Filter auf dem Direktsignal die Formanten ueberhoehen wuerde. */
+    PL_PsolaVoice* psolaLpc;
     /* WP-61: LPC-Kette (Anregung/Klangkoerper) fuer den PSOLA-Motor. Nur
      * aktiv, wenn formantMode == PRESERVE; sonst ungenutzt. */
     void*  lpc;                             /* PL_Lpc* */
@@ -130,7 +139,25 @@ typedef struct {
     float  apY1[PL_MAX_CHANNELS];
     float  panGain[PL_MAX_CHANNELS];        /* geglaetteter Equal-Power-Pan (1.0 bei mono) */
     float  panTargetGain[PL_MAX_CHANNELS];  /* Ziel-Pan (aus Tonhoehe) vor der Glaettung */
-} PL_Voice;
+    /* Fix (WP-48): Umschaltblende Formant-Stufe <-> Direktpfad.
+     * 1.0 = reiner Direktpfad, 0.0 = volle LPC/Formantstufe. Wird im
+     * Audio-Pfad sampleweise linear ueber PL_POLY_FORMANT_BLEND_MS gefahren,
+     * damit der Wechsel IGNORE <-> PRESERVE nicht hart umschaltet (Klick,
+      * Pegel-Burst). Ein einziger Skalar, keine Allokation. */
+     float  formantBlend;
+     /* Fix (WP-48): Vorlauf des Forward-Filters vor dem Einblenden, in Samples.
+      * Beim Wechsel auf PRESERVE wird die LPC-Synthese zunaechst bei
+      * Ausgabe-Gewicht 0 gespeist, damit De-Emphasis/Hochpass/Forward-Filter
+      * ihre Kaltstart-Transiente abbauen, BEVOR sie hoerbar eingeblendet werden.
+      * Kein "Kette laeuft immer": nur rund um den Wechsel. Kein Alloc. */
+     int    formantWarm;
+     /* Fix (WP-48): Lauf-/Reset-Buchhaltung der LPC-PSOLA. Sie wird ab dem
+      * ersten PRESERVE-Frame gespeist (deterministischer Korn-Anker), laeuft bei
+      * reinem IGNORE nicht und wird nur bei echter Wieder-Aktivierung nach IGNORE
+      * zurueckgesetzt (verhindert veraltete Puffer, haelt den Anker stabil). */
+     int    lpcWasRun;
+     int    lpcHasRun;
+ } PL_Voice;
 
 typedef struct PL_VoicePool PL_VoicePool;
 

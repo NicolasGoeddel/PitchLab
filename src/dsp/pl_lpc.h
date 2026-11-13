@@ -212,6 +212,18 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
 /* Diagnose: letzter Stabilitaets-/Aktivwert (0 = letzte Analyse war still). */
 int pl_lpc_last_active(const PL_Lpc* l);
 
+/* Fix (WP-48): 1, sobald der Analysefenster-Ring mindestens einen vollen
+ * Durchlauf (PL_LPC_WIN_SAMPLES) enthaelt. Bis dahin sind die Koeffizienten
+ * Identitaet (keine Schaetzung auf halbem Fenster). Audio-Thread, lesend. */
+int pl_lpc_window_full(const PL_Lpc* l);
+
+/* Fix (WP-48): Pegelnachfuehrung (gainCur) anhalten (hold != 0) bzw.
+ * freigeben. Waehrend Vorlauf/Blende wird sie angehalten, damit der Regler
+ * nicht einer kurzen Ausgangs-Delle nachlaeuft (sonst +4 dB Burst und
+ * ~400 ms Einschwingen). Im eingeschwungenen PRESERVE laeuft sie normal.
+ * Audio-Thread, kein Alloc/Lock. */
+void pl_lpc_set_level_hold(PL_Lpc* l, int hold);
+
 /* Diagnose: aktuelle Praediktor-Koeffizienten a[1..order] kopieren.
  * Rueckgabe = Anzahl kopierter Koeffizienten (maxOrder begrenzt). Nur fuer
  * Tests/Messungen; nicht im Audio-Pfad aufrufen. */

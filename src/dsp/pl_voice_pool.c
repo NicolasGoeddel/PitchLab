@@ -162,6 +162,10 @@ PL_VoicePool* pl_voice_pool_create(void)
         vo->gain = 0.0f;
         vo->startOrder = 0;
         vo->apCoef = ap_coef_for(v);
+        vo->formantBlend = 1.0f;   /* Fix WP-48: Start im Direktpfad */
+        vo->formantWarm = 0;
+        vo->lpcWasRun = 0;
+        vo->lpcHasRun = 0;
     }
     pan_center_all(pool);
     return pool;
@@ -177,6 +181,8 @@ void pl_voice_pool_destroy(PL_VoicePool** pool)
             sparta_pitchShift_destroy(&(*pool)->voices[v].engine);
         if ((*pool)->voices[v].psola != NULL)
             pl_psola_voice_destroy(&(*pool)->voices[v].psola);
+        if ((*pool)->voices[v].psolaLpc != NULL)
+            pl_psola_voice_destroy(&(*pool)->voices[v].psolaLpc);
             if ((*pool)->voices[v].lpc != NULL)
                 pl_lpc_destroy((PL_Lpc**)&(*pool)->voices[v].lpc);
     }
@@ -234,6 +240,10 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
             sparta_pitchShift_destroy(&vo->engine);
             vo->engine = NULL;
         }
+        if (vo->psolaLpc != NULL) {
+            pl_psola_voice_destroy(&vo->psolaLpc);
+            vo->psolaLpc = NULL;
+        }
         if (vo->psola != NULL) {
             pl_psola_voice_destroy(&vo->psola);
             if (vo->lpc != NULL)
@@ -250,6 +260,11 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
                                           PL_POLY_FRAME_SIZE);
         if (vo->psola != NULL)
             pl_psola_voice_set_factor(vo->psola, 1.0f);
+        /* Fix (WP-48): eigene PSOLA-Voice fuer den LPC-Pfad. */
+        vo->psolaLpc = pl_psola_voice_create(nChannels, pool->sampleRate,
+                                             PL_POLY_FRAME_SIZE);
+        if (vo->psolaLpc != NULL)
+            pl_psola_voice_set_factor(vo->psolaLpc, 1.0f);
         /* WP-61: LPC-Kette parallel vorallokieren. Sie laeuft nur bei
          * formantMode == PRESERVE; die Verzoegerung des Forward-Filters ist
          * die PSOLA-Latenz (Koeffizienten-Zeitbezug). */
@@ -281,6 +296,10 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
         memset(vo->outFIFO, 0, sizeof(vo->outFIFO));
         memset(vo->apX1, 0, sizeof(vo->apX1));
         memset(vo->apY1, 0, sizeof(vo->apY1));
+        vo->formantBlend = 1.0f;   /* Fix WP-48: Start im Direktpfad */
+        vo->formantWarm = 0;
+        vo->lpcWasRun = 0;
+        vo->lpcHasRun = 0;
     }
 
     pl_voice_pool_reset(pool);
@@ -320,6 +339,10 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         memset(vo->apX1, 0, sizeof(vo->apX1));
         memset(vo->apY1, 0, sizeof(vo->apY1));
         memset(vo->outFIFO, 0, sizeof(vo->outFIFO));
+        vo->formantBlend = 1.0f;   /* Fix WP-48: Reset -> Direktpfad */
+        vo->formantWarm = 0;
+        vo->lpcWasRun = 0;
+        vo->lpcHasRun = 0;
         if (vo->engine != NULL)
             sparta_pitchShift_resetFactor(vo->engine, 1.0f);
         if (vo->lpc != NULL)
@@ -327,6 +350,10 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         if (vo->psola != NULL) {
             pl_psola_voice_reset(vo->psola);
             pl_psola_voice_set_factor(vo->psola, 1.0f);
+        }
+        if (vo->psolaLpc != NULL) {
+            pl_psola_voice_reset(vo->psolaLpc);
+            pl_psola_voice_set_factor(vo->psolaLpc, 1.0f);
         }
     }
     /* Keine Carrier-Stimme mehr: alle Stimmen starten IDLE. */

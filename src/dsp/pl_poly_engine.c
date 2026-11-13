@@ -67,6 +67,21 @@ static float pl_poly_sanitize(float v)
  * Innerhalb von laufendem Gesang (kein unvoiced) bleibt der Schutz aktiv. */
 #define PL_POLY_UNVOICED_RESET_FRAMES ( 4 )
 
+/* Fix (WP-48): Laenge der Umschaltblende zwischen Direktpfad und LPC-/Formant-
+ * Ausgang. 15 ms: kurz genug, um nicht als langes Ueberblenden zweier Klaenge
+ * hoerbar zu sein, lang genug, dass der sonst hoerbare Sprung (Klick, Burst)
+ * verschwindet. Beide Quellen liegen mit derselben PSOLA-Latenz an. */
+#define PL_POLY_FORMANT_BLEND_MS ( 20.0 )
+
+/* Fix (WP-48): Vorlauf des Forward-Filters vor dem Einblenden. Die Kette
+ * (De-Emphasis + 75-Hz-Hochpass + Praediktor) hat beim Kaltstart eine
+ * niederfrequente Einschwing-Transiente (Integrator-/Hochpass-Zustand bei 0).
+ * Wird sie direkt eingeblendet, hoert man einen Pegel-Burst. Deshalb laeuft
+ * sie rund 30 ms bei Ausgabe-Gewicht 0 (Ausgabe bleibt Direktpfad), bis die
+ * Zustandsspeicher eingeschwungen sind - erst dann beginnt die Blende.
+ * 30 ms deckt die Einschwingzeit des 75-Hz-Hochpasses (7 tau ~ 15 ms) ab. */
+#define PL_POLY_FORMANT_WARM_MS ( 200.0 )
+
 struct PL_PolyEngine {
     PL_VoicePool* pool;
     double sampleRate;
@@ -1003,33 +1018,49 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                     float* pout[PL_MAX_CHANNELS];
                     float period = 0.0f;
                     int ch;
-                    /* WP-61: Formant-Erhalt ueber LPC.
-                     * PRESERVE trennt vor PSOLA Anregung (Residuum) und
-                     * Klangkoerper (Koeffizienten) und praegt den Koerper
-                     * danach wieder auf. Der PSOLA-Kern bleibt unveraendert -
-                     * er sieht nur das Residuum. */
-                    const int useLpc =
-                        (eng->formantMode == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE)
-                        && (vo->lpc != NULL);
+                    /* Fix (WP-48): Umschaltblende je Sample dieses Frames. Sie
+                     * dient ZUGLEICH der Eingabe-Morphose (Residuum <-> Roh)
+                     * und der Ausgabe-Ueberblendung (Direktpfad <-> LPC-Ausgang).
+                     * Beide Quellen liegen so mit derselben PSOLA-Latenz an
+                     * (kein Kammfilter). Reiner Stack-Scratch, keine Allokation. */
+                    float bramp[PL_POLY_FRAME_SIZE];
 
                     if (eng->detVoiced && eng->detF0 > 0.0f)
                         period = (float)(eng->sampleRate / (double)eng->detF0);
 
-                    if (useLpc) {
-                        /* Zeiger-Arrays explizit bauen: eng->inFIFO und
-                         * vo->lpcOut sind 2D-Arrays, kein Zeiger-Array. */
+                    if (vo->lpc != NULL && vo->psolaLpc != NULL) {
                         const float* lpcIn[PL_MAX_CHANNELS];
                         float* resid[PL_MAX_CHANNELS];
+                        const float* resPin[PL_MAX_CHANNELS];
+                        float* resPout[PL_MAX_CHANNELS];
+                        const float* synIn[PL_MAX_CHANNELS];
+                        float* synOut[PL_MAX_CHANNELS];
+                        int lpcReady, anyLess, wantPreserve, modePreserve, lpcRun, j;
+                        float btgt, bstep, b;
+
+                        /* 1. Direktpfad IMMER rechnen (auf dem ROHsignal).
+                         * Er bleibt dadurch fuer das Zurueckschalten warm und
+                         * liefert im reinen Direktpfad bit-identisch das
+                         * bisherige Ergebnis P(x). */
+                        for (ch = 0; ch < eng->nChannels; ++ch) {
+                            pin[ch]  = eng->inFIFO[ch];
+                            pout[ch] = eng->voiceFrame[ch];
+                        }
+                        pl_psola_voice_set_period(vo->psola, period);
+                        pl_psola_voice_set_factor(vo->psola, vo->factor);
+                        pl_psola_voice_process(vo->psola, pin, pout,
+                                               eng->nChannels,
+                                               PL_POLY_FRAME_SIZE);
+
+                        /* 2. Analyse laeuft IMMER: haelt Analysefenster,
+                         * Koeffizienten und Zeitbezug zwischen den Wechseln
+                         * warm (deshalb KEIN pl_lpc_reset() beim Umschalten).
+                         * Fix 2: geschaetzt wird erst ab vollem Fenster. */
                         for (ch = 0; ch < eng->nChannels; ++ch) {
                             lpcIn[ch] = eng->inFIFO[ch];
                             resid[ch] = vo->lpcResid[ch];
                         }
-                        /* WP-63: Bandwidth Expansion haengt vom Pitch-Faktor ab. */
                         pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)vo->factor);
-                        /* WP-66: Tracking-Hochpass auf die gepitchte
-                         * Ausgangs-Grundfrequenz legen (85 % davon im DSP).
-                         * Ohne Voicing bleibt er aus, damit unvoiced Passagen
-                         * ihr Spektrum behalten. */
                         pl_lpc_set_tracking_f0(
                             (PL_Lpc*)vo->lpc,
                             (eng->detVoiced && eng->detF0 > 0.0f)
@@ -1037,33 +1068,124 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                 : 0.0);
                         pl_lpc_analyze((PL_Lpc*)vo->lpc, lpcIn, resid,
                                        eng->nChannels, PL_POLY_FRAME_SIZE);
-                        for (ch = 0; ch < eng->nChannels; ++ch) {
-                            pin[ch]  = vo->lpcResid[ch];
-                            pout[ch] = vo->lpcOut[ch];
+
+                        lpcReady = pl_lpc_window_full((PL_Lpc*)vo->lpc);
+                        modePreserve = (eng->formantMode
+                                            == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+                        wantPreserve = modePreserve && lpcReady;
+
+                        /* 3. Zustandsmaschine LPC-Pfad:
+                         * formantWarm  0 = ruht, > 0 = Vorlauf laeuft,
+                         * < 0 = Vorlauf fertig (einblenden). Beim Wechsel AUF
+                         * Preserve bekommt die eigene LPC-PSOLA (und das
+                         * Forward-Filter) einen Vorlauf bei Ausgabe-Gewicht 0,
+                         * damit ihre Latenz/Kaltstart-Transiente nicht hoerbar
+                         * eingeblendet wird. Kein Dauerbetrieb (siehe unten). */
+                        if (!wantPreserve) {
+                            if (vo->formantBlend >= 1.0f)
+                                vo->formantWarm = 0;
+                        } else if (vo->formantWarm == 0
+                                   && vo->formantBlend >= 1.0f) {
+                            vo->formantWarm = (int)(PL_POLY_FORMANT_WARM_MS
+                                                    * 0.001 * eng->sampleRate);
+                        }
+                        if (vo->formantWarm > 0) {
+                            btgt = 1.0f;             /* noch Direktpfad */
+                            vo->formantWarm -= PL_POLY_FRAME_SIZE;
+                            if (vo->formantWarm <= 0)
+                                vo->formantWarm = -1; /* Vorlauf fertig */
+                        } else if (vo->formantWarm < 0) {
+                            btgt = wantPreserve ? 0.0f : 1.0f; /* einblenden */
+                        } else {
+                            btgt = 1.0f;             /* ruht: Direktpfad */
+                        }
+
+                        /* 4. Blende je Sample (0 = LPC, 1 = Direktpfad). */
+                        bstep = (float)(1.0 / (PL_POLY_FORMANT_BLEND_MS
+                                               * 0.001 * eng->sampleRate));
+                        anyLess = 0;
+                        b = vo->formantBlend;
+                        for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {
+                            if (b < btgt) {
+                                b += bstep;
+                                if (b > btgt) b = btgt;
+                            } else if (b > btgt) {
+                                b -= bstep;
+                                if (b < btgt) b = btgt;
+                            }
+                            bramp[j] = b;
+                            if (b < 1.0f)
+                                anyLess = 1;
+                        }
+                        vo->formantBlend = bramp[PL_POLY_FRAME_SIZE - 1];
+
+                        /* 5. LPC-Seite.
+                         * Die eigene PSOLA auf dem Residuum laeuft ab dem
+                         * ersten PRESERVE-Frame (auch schon vor vollem
+                         * Analysefenster), damit ihr Korn-Anker deterministisch
+                         * am Signalstart sitzt - sonst ist der Anker versetzt
+                         * und es entsteht dauerhaft mehr Interharmonischen-
+                         * Muell. In reiner IGNORE-Ruhe bleibt sie aus (kein
+                         * Dauerbetrieb der Formantkette). Der allererste Lauf
+                         * ist frisch (create-Reset); bei Wieder-Aktivierung nach
+                         * IGNORE wird sie zurueckgesetzt (keine veralteten
+                         * Puffer). Das Forward-Filter rechnet nur, wenn sein
+                         * Ausgang gebraucht wird (Blende aktiv oder Vorlauf). */
+                        lpcRun = anyLess || (vo->formantWarm > 0) || modePreserve;
+                        if (lpcRun && !vo->lpcWasRun && vo->lpcHasRun) {
+                            pl_psola_voice_reset(vo->psolaLpc);
+                            pl_psola_voice_set_factor(vo->psolaLpc, vo->factor);
+                        }
+                        vo->lpcWasRun = lpcRun;
+                        if (lpcRun) {
+                            vo->lpcHasRun = 1;
+                            for (ch = 0; ch < eng->nChannels; ++ch) {
+                                resPin[ch]  = vo->lpcResid[ch];  /* e   */
+                                resPout[ch] = vo->lpcOut[ch];    /* P(e) */
+                            }
+                            pl_psola_voice_set_period(vo->psolaLpc, period);
+                            pl_psola_voice_set_factor(vo->psolaLpc, vo->factor);
+                            pl_psola_voice_process(vo->psolaLpc, resPin, resPout,
+                                                   eng->nChannels,
+                                                   PL_POLY_FRAME_SIZE);
+                            if (anyLess || vo->formantWarm > 0) {
+                                /* Pegelregler nur WAEHREND der Blende anhalten
+                                 * (dort laeuft er sonst einer kurzen Ausgangs-
+                                 * Delle nach -> +dB-Burst). Im unhörbaren
+                                 * Vorlauf und im eingeschwungenen PRESERVE laeuft
+                                 * er normal, gleicht den LPC-Pegel also vorab an
+                                 * (kein Pegelloch in der Blende). */
+                                pl_lpc_set_level_hold(
+                                    (PL_Lpc*)vo->lpc,
+                                    (vo->formantBlend > 0.0f
+                                     && vo->formantBlend < 1.0f) ? 1 : 0);
+                                for (ch = 0; ch < eng->nChannels; ++ch) {
+                                    synIn[ch]  = vo->lpcOut[ch];
+                                    synOut[ch] = vo->lpcResid[ch];
+                                }
+                                pl_lpc_synthesize((PL_Lpc*)vo->lpc, synIn, synOut,
+                                                  eng->nChannels, PL_POLY_FRAME_SIZE);
+                                /* Ausgabe ueberblenden: b=1 Direkt, b=0 LPC. */
+                                for (ch = 0; ch < eng->nChannels; ++ch) {
+                                    for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {
+                                        const float bj = bramp[j];
+                                        eng->voiceFrame[ch][j] =
+                                            bj * eng->voiceFrame[ch][j]
+                                            + (1.0f - bj) * vo->lpcResid[ch][j];
+                                    }
+                                }
+                            }
                         }
                     } else {
                         for (ch = 0; ch < eng->nChannels; ++ch) {
                             pin[ch]  = eng->inFIFO[ch];
                             pout[ch] = eng->voiceFrame[ch];
                         }
-                    }
-
-                    pl_psola_voice_set_period(vo->psola, period);
-                    pl_psola_voice_set_factor(vo->psola, vo->factor);
-                    pl_psola_voice_process(vo->psola, pin, pout,
-                                           eng->nChannels,
-                                           PL_POLY_FRAME_SIZE);
-
-                    if (useLpc) {
-                        const float* lpcRes[PL_MAX_CHANNELS];
-                        float* lpcSink[PL_MAX_CHANNELS];
-                        for (ch = 0; ch < eng->nChannels; ++ch) {
-                            lpcRes[ch]  = vo->lpcOut[ch];
-                            lpcSink[ch] = eng->voiceFrame[ch];
-                        }
-                        pl_lpc_synthesize((PL_Lpc*)vo->lpc, lpcRes, lpcSink,
-                                          eng->nChannels,
-                                          PL_POLY_FRAME_SIZE);
+                        pl_psola_voice_set_period(vo->psola, period);
+                        pl_psola_voice_set_factor(vo->psola, vo->factor);
+                        pl_psola_voice_process(vo->psola, pin, pout,
+                                               eng->nChannels,
+                                               PL_POLY_FRAME_SIZE);
                     }
                 } else {
                     sparta_pitchShift_apply(vo->engine, vo->factor,

@@ -59,6 +59,12 @@ struct PL_Lpc {
     /* Analysefenster-Ring (Eingang) je Kanal. */
     float* win[2];
     int    winPos;
+    /* Fix (WP-48): Anzahl bereits in den Ring geschriebener Samples seit dem
+     * letzten Reset, gedeckelt auf PL_LPC_WIN_SAMPLES. Solange < Fenster, ist
+     * die Autokorrelation auf einem unvollstaendigen (zum Reset hin stummen)
+     * Fenster und wird NICHT ausgewertet - sonst entstehen aus 256 von 2048
+     * Samples Koeffizienten an der Stabilitaetsgrenze (max|a| ~ 1,0). */
+    int    winFill;
 
     /* Aktuelle und vorherige Koeffizienten (Prädiktor, a[1..order]). */
     double aCur[PL_LPC_ORDER + 1];
@@ -94,6 +100,7 @@ struct PL_Lpc {
     double rmsOut;
     double gainCur;
     double accOut;          /* Energie des gerade erzeugten Ausgangs        */
+    int    levelHold;       /* Fix WP-48: 1 = gainCur nicht nachfuehren      */
 
     /* WP-63: adaptive Bandwidth Expansion und Hochpass. */
     double factor;          /* Pitch-Faktor (vom Aufrufer)                  */
@@ -256,7 +263,11 @@ static int lpc_autocorrelation(PL_Lpc* l, int ch)
         l->tmp[i] = (double)l->win[ch][idx] * w;
         energy += l->tmp[i] * l->tmp[i];
     }
-    if (!(energy > 1.0e-9)) {
+    /* Fix (WP-48): erst schaetzen, wenn der Ring mindestens einen vollen
+     * Durchlauf (PL_LPC_WIN_SAMPLES) enthaelt. Ein halb gefuelltes Fenster
+     * beschreibt den Vokal nicht und liefert Pole an der Stabilitaetsgrenze
+     * (max|a| ~ 1,0) - genau die Ursache des Umschalt-Bursts. */
+    if (!(energy > 1.0e-9) || l->winFill < n) {
         for (k = 0; k <= PL_LPC_ORDER; ++k)
             l->acf[k] = 0.0;
         return 0;
@@ -451,6 +462,7 @@ void pl_lpc_reset(PL_Lpc* l)
     l->rmsOut  = 0.0;
     l->gainCur = 1.0;
     l->accOut  = 0.0;
+    l->levelHold = 0;
     l->factor  = 1.0;
     l->gamma    = 1.0;
     l->gammaCur = 1.0;
@@ -487,8 +499,13 @@ void pl_lpc_reset(PL_Lpc* l)
     lpc_identity(l->aPrev);
     l->histPos    = 0;
     l->winPos     = 0;
+    l->winFill    = 0;
     l->tAbs       = 0;
-    l->updLeft    = 0;
+    /* Fix (WP-48): echter Vorlauf. Die erste Schaetzung erst, nachdem das
+     * Analysefenster vollstaendig gefuellt ist (ein voller Durchlauf von
+     * PL_LPC_WIN_SAMPLES), nicht schon nach 256 Samples. Die Autokorrelation
+     * prueft zusaetzlich winFill (Guertel und Hosentraeger). */
+    l->updLeft    = PL_LPC_WIN_SAMPLES;
     l->lastActive = 0;
 }
 
@@ -504,6 +521,20 @@ void pl_lpc_set_delay(PL_Lpc* l, int delaySamples)
 int pl_lpc_last_active(const PL_Lpc* l)
 {
     return (l != NULL) ? l->lastActive : 0;
+}
+
+int pl_lpc_window_full(const PL_Lpc* l)
+{
+    if (l == NULL)
+        return 0;
+    return (l->winFill >= PL_LPC_WIN_SAMPLES) ? 1 : 0;
+}
+
+void pl_lpc_set_level_hold(PL_Lpc* l, int hold)
+{
+    if (l == NULL)
+        return;
+    l->levelHold = (hold != 0) ? 1 : 0;
 }
 
 void pl_lpc_set_factor(PL_Lpc* l, double factor)
@@ -760,6 +791,9 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                     residual[ch][i] = (float)e;
             }
             l->winPos = (l->winPos + 1) % PL_LPC_WIN_SAMPLES;
+            /* Fix (WP-48): Fuellstand des Analysefensters mitzaehlen. */
+            if (l->winFill < PL_LPC_WIN_SAMPLES)
+                l->winFill++;
         }
     }
 
@@ -907,9 +941,14 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
             if (target < 0.25) target = 0.25;
             if (target > 4.0)  target = 4.0;
         }
-        l->gainCur += (target - l->gainCur) * gCoef * (double)nSamples;
-        if (l->gainCur < 0.25) l->gainCur = 0.25;
-        if (l->gainCur > 4.0)  l->gainCur = 4.0;
+        /* Fix (WP-48): waehrend Vorlauf/Blende den Regler anhalten. Sonst
+         * laeuft er einer kurzen Ausgangs-Delle nach (+4 dB Burst, ~400 ms
+         * Einschwingen). Im eingeschwungenen PRESERVE laeuft er normal. */
+        if (!l->levelHold) {
+            l->gainCur += (target - l->gainCur) * gCoef * (double)nSamples;
+            if (l->gainCur < 0.25) l->gainCur = 0.25;
+            if (l->gainCur > 4.0)  l->gainCur = 4.0;
+        }
     }
 
     for (i = 0; i < nSamples; ++i) {
