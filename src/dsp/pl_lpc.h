@@ -171,6 +171,23 @@ void   pl_lpc_set_formant_mix(PL_Lpc* l, double mix);
 double pl_lpc_get_formant_mix(const PL_Lpc* l);
 
 /*
+ * WP-70b: Automatische Absenkung der Praegestaerke mit dem Pitch-Faktor.
+ *
+ * Der Rauschbauch waechst mit dem Faktor: Bei hohem Up-Pitch liegen die
+ * Harmonischen weit auseinander, und das Breitbandrauschen trifft die
+ * Resonanzen des Forward-Filters umso ungestoerter. Der eingestellte Wert
+ * (formantMix) wird deshalb intern multipliziert mit
+ *
+ *   Faktor <= 1,5        1,00   (keine Absenkung)
+ *   Faktor = 2,0         0,75
+ *   Faktor >= 4,0        0,50
+ *
+ * dazwischen linear. Bei Faktor 1 bleibt der Regler also voll wirksam, beim
+ * Sweep durch die Oktaven wird der Rauschbauch automatisch kleiner.
+ */
+double pl_lpc_auto_amount(double factor);
+
+/*
  * WP-66: Tracking-Hochpass vor dem Forward-Filter.
  *
  * Unterhalb der gepitchten Grundfrequenz liegt keine musikalische Information,

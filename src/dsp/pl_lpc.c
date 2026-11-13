@@ -560,6 +560,18 @@ double pl_lpc_get_formant_mix(const PL_Lpc* l)
     return (l != NULL) ? l->formantMix : 1.0;
 }
 
+/* WP-70b: Absenkung der Praegestaerke mit dem Pitch-Faktor (siehe pl_lpc.h). */
+double pl_lpc_auto_amount(double factor)
+{
+    if (!isfinite(factor) || factor <= 1.5)
+        return 1.0;
+    if (factor < 2.0)
+        return 1.0 - 0.25 * (factor - 1.5) / 0.5;
+    if (factor < 4.0)
+        return 0.75 - 0.25 * (factor - 2.0) / 2.0;
+    return 0.50;
+}
+
 /* ---- Tracking-Hochpass (WP-66) ----------------------------------------- */
 void pl_lpc_set_tracking_f0(PL_Lpc* l, double f0OutHz)
 {
@@ -639,9 +651,16 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
         l->gammaCur += (l->gamma - l->gammaCur) * gCoef;
         if (fabs(l->gammaCur - l->gamma) < 1.0e-6)
             l->gammaCur = l->gamma;
-        l->mixCur += (l->formantMix - l->mixCur) * gCoef;
-        if (fabs(l->mixCur - l->formantMix) < 1.0e-6)
-            l->mixCur = l->formantMix;
+        /* WP-70b: Der eingestellte Wert wird mit dem Faktor abgesenkt, damit
+         * der Rauschbauch beim Sweep durch die Oktaven automatisch klein
+         * bleibt. Geglaettet wird der EFFEKTIVE Wert. */
+        {
+            const double mixTarget =
+                l->formantMix * pl_lpc_auto_amount(l->factor);
+            l->mixCur += (mixTarget - l->mixCur) * gCoef;
+            if (fabs(l->mixCur - mixTarget) < 1.0e-6)
+                l->mixCur = mixTarget;
+        }
     }
 
     /* Koeffizienten aktualisieren, wenn faellig. */

@@ -644,8 +644,25 @@ Bei 70 % sinkt der Rauschanteil um 4,9 dB, an einem echten Glottissignal um
 (0,3 dB Abstand), der Pegel bleibt über den ganzen Regelbereich konstant
 (Verhältnis 1,008).
 
+**Automatische Absenkung mit dem Pitch-Faktor (WP-70b):** Der eingestellte Wert
+wird intern multipliziert mit
+
+| Pitch-Faktor | Multiplikator |
+|---|---|
+| ≤ 1,5 | 1,00 (keine Absenkung) |
+| 2,0 | 0,75 |
+| ≥ 4,0 | 0,50 |
+
+dazwischen linear. Bei Faktor 1 bleibt der Regler also voll wirksam; beim
+Sweep durch die Oktaven wird der Rauschbauch automatisch kleiner, ohne dass
+man nachregeln muss. Wirksam ist immer das Produkt aus Regler und
+Automatik-Wert (bei 100 % und Faktor 2 also 75 %).
+
 **Empfehlung:** 60–80 % sind der brauchbare Bereich — dort bleibt die
 Stimmfärbung weitgehend erhalten, der Rauschbauch ist aber deutlich kleiner.
+Mit der Automatik bleibt der Rauschanteil über den Faktor-Sweep nahezu
+konstant (gemessen am Glottissignal: −38,6 dB bei +7 HT, −37,9 dB bei +12 HT,
+−36,1 dB bei +24 HT; ohne Automatik wären es bei +12 HT −28,0 dB).
 
 ---
 

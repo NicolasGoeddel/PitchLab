@@ -5400,3 +5400,40 @@ Formantresonatoren) sind es bei 70 % sogar **10,4 dB** weniger Rauschanteil
 
 **Tests:** `psola_mix` neu; `make test` **66 registriert, 100 % grün**
 (45,18 s). T2 unangetastet, kein Push.
+
+## WP-70b — Auto-Absenkung des Formant-Mix mit dem Faktor (2026-11-13)  ✅
+
+**Nutzerbefund:** PSOLA ist in den Obertönen präziser als der Phase Vocoder,
+aber das LPC-Filter baut ab Faktor 1,5 einen breitbandigen Rauschbauch auf.
+Der Mix-Regler hilft, ist aber manuell — beim Sweep durch die Oktaven müsste
+man ständig nachregeln.
+
+**Umgesetzt:** Der eingestellte Wert wird intern mit einer Faktor-Kurve
+multipliziert (`pl_lpc_auto_amount`):
+
+| Pitch-Faktor | ≤ 1,5 | 2,0 | ≥ 4,0 |
+|---|---|---|---|
+| Multiplikator | 1,00 | 0,75 | 0,50 |
+
+Dazwischen linear. Geglättet wird der **effektive** Wert (20 ms), nicht der
+Regler selbst — der Regler bleibt also die Obergrenze, die Automatik nimmt nur
+weg. Bei Faktor 1 bleibt der Regler voll wirksam.
+
+**Messung** (Glottissignal, 2 % Atemanteil, Regler 100 %, Muell/RMS²):
+
+| Faktor | +3 HT | +7 HT | +12 HT | +24 HT |
+|---|---|---|---|---|
+| mit Automatik | −53,7 dB | −38,6 dB | **−37,9 dB** | −36,1 dB |
+| ohne (nur +12 gemessen) | — | — | −28,0 dB | — |
+
+Der Rauschbauch steigt über den ganzen Sweep nicht mehr an, sondern bleibt
+zwischen −38,6 und −36,1 dB — die Automatik holt bei +12 HT **9,9 dB**.
+
+**Tests** (`psola_mix` erweitert): M7 prüft die Kurve selbst (Stützstellen und
+Monotonie), M8 den Rauschbauch bei +12 HT (< −26 dB), M9 dass bei +5 HT nicht
+eingegriffen wird. M3 ist bewusst kein Kriterium mehr: Bei dem verwendeten
+Summensignal ist das Rauschmaß ab etwa 75 % gesättigt; die Reglerwirkung wird
+dort von M1/M2 (Formantmaß) belegt.
+
+**Tests gesamt:** `make test` **66 registriert, 100 % grün** (46,14 s).
+T2 unangetastet, kein Push.
