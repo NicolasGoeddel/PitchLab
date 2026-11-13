@@ -347,8 +347,10 @@ static float psola_ring_at(const PL_PsolaVoice* v, int ch, long long pos)
  * anschliessend in den Resonanzen verstaerkt. Catmull-Rom daempft das mit
  * vier Stuetzstellen (rund 10 Multiplikationen).
  *
- * Overshoot-Schutz: Catmull-Rom kann zwischen Stuetzstellen ueberschwingen.
- * Der Wert wird deshalb auf den Bereich der vier Stuetzstellen begrenzt.
+ * Kein Ueberschwing-Schutz: Eine Begrenzung auf den Bereich der vier
+ * Stuetzstellen wurde gemessen und wieder verworfen - sie erzeugt an steilen
+ * Flanken Knicke und damit selbst neuen Muell (bei 9 kHz und Schrittweite
+ * 1,5 sank das Signal-Rausch-Verhaeltnis von +127 dB auf +74 dB).
  *
  * Ausserhalb des verfuegbaren Bereichs liefert die Funktion 0. */
 static float psola_read_in(const PL_PsolaVoice* v, int ch, double a)
@@ -356,7 +358,7 @@ static float psola_read_in(const PL_PsolaVoice* v, int ch, double a)
     long long lo, i0;
     double fr;
     float y0, y1, y2, y3;
-    double a0, a1, a2, a3, val, mn, mx;
+    double a0, a1, a2, a3, val;
 
     if (v == NULL || ch < 0 || ch >= v->nChannels)
         return 0.0f;
@@ -381,16 +383,6 @@ static float psola_read_in(const PL_PsolaVoice* v, int ch, double a)
     a2 = -0.5 * (double)y0 + 0.5 * (double)y2;
     a3 =        (double)y1;
     val = ((a0 * fr + a1) * fr + a2) * fr + a3;
-
-    mn = mx = (double)y0;
-    if ((double)y1 < mn) mn = (double)y1;
-    if ((double)y1 > mx) mx = (double)y1;
-    if ((double)y2 < mn) mn = (double)y2;
-    if ((double)y2 > mx) mx = (double)y2;
-    if ((double)y3 < mn) mn = (double)y3;
-    if ((double)y3 > mx) mx = (double)y3;
-    if (val < mn) val = mn;
-    if (val > mx) val = mx;
 
     if (!isfinite(val))
         return 0.0f;

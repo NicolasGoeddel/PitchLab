@@ -5136,3 +5136,78 @@ jetzt 21 Host-Parameter (20 Deskriptor-Parameter + Bypass), `params_descriptor`
 **Tests:** neuer ctest `psola_shift` (S1–S6); `make test` **61 registriert,
 100 % grün** (36,01 s). T2 unangetastet, kein Push. Release-`make` baut VST3,
 LV2 und Standalone mit dem neuen Parameter.
+
+## WP-65-Nachtrag — Überschwing-Bremse war der Fehler (2026-11-13)  ✅
+
+Nutzerbefund: Das Windrauschen bei +12 HT ist unverändert, Catmull-Rom wirke
+nicht. Catmull-Rom war seit `aa0e66c` eingebaut — aber mit einer
+**Überschwing-Bremse** von mir: Der interpolierte Wert wurde auf den Bereich der
+vier Stützstellen begrenzt („damit steile Flanken nicht überschwingen"). Genau
+das zerstört die Interpolation: An jedem Extrempunkt entsteht ein Knick, und der
+erzeugt neue Oberwellen.
+
+**Messung** (`/tmp/interp`: Sinus, gelesen mit Schrittweite 1,4983 — up-Pitch):
+
+| Eingang | linear | Catmull + Bremse | Catmull ohne Bremse |
+|---|---|---|---|
+| 3 kHz | +111,6 dB | +160,1 dB | +160,1 dB |
+| 6 kHz | +89,7 dB | +113,6 dB | +113,6 dB |
+| 9 kHz | +89,5 dB | **+73,6 dB** | **+127,2 dB** |
+
+Bei hohen Frequenzen macht die Bremse aus +127 dB nur +74 dB — sie erzeugt
+mehr Müll, als sie verhindert. Die Bremse ist entfernt; Catmull-Rom läuft pur.
+
+**Neuer ctest `psola_alias`** (A1–A3): 3-kHz-Sinus durch die echte PSOLA-Voice,
+Faktor 2,0 → 6 kHz. Ist-Wert **SNR +156,8 dB**; die Schwelle 100 dB trennt
+sauber gegen linear (~90 dB) und gegen die verworfene Bremse (~74 dB).
+
+## WP-66 — Tracking-Hochpass vor dem Forward-Filter (2026-11-13)  ✅
+
+**Idee (Nutzer):** Unterhalb der gepitchten Grundfrequenz liegt keine
+musikalische Information, sondern Korn-Artefakt, Aliasing und Subharmonik. Der
+Forward-Filter (die „Formant-Röhre") hat dort Resonanzen und bläst genau diesen
+Müll auf. Also abschneiden, **bevor** er hineingeht.
+
+**Umgesetzt:** Ein Hochpass zweiter Ordnung (RBJ, Q 0,707) sitzt in
+`pl_lpc_synthesize()` direkt auf dem PSOLA-Ausgang, vor dem Forward-Filter und
+vor dem FIR-Zweig. Grenzfrequenz = **0,85 × (Eingangs-F0 × Pitchfaktor)**; ohne
+Voicing bleibt er aus, damit unvoiced Passagen ihr Spektrum behalten. Neue
+Koeffizienten nur bei mehr als 2 % Frequenzänderung; die Zustände bleiben beim
+Wechsel erhalten.
+
+**Messung** (`lpc_tracking`: 60-Hz-Sinus als Müll + 1-kHz-Sinus als Nutz):
+
+| Einstellung | 60 Hz | 1000 Hz |
+|---|---|---|
+| aus | −29,51 dB | −24,14 dB |
+| HP bei 170 Hz (f0Out 200) | −46,58 dB | −23,06 dB |
+| HP bei 340 Hz (f0Out 400) | −58,49 dB | — |
+
+Der Müll sinkt um 17,1 dB (bzw. 28,9 dB), der Nutzanteil ändert sich um 1,1 dB.
+**Neuer ctest `lpc_tracking`** (T1–T5).
+
+**Ehrliche Einordnung:** Im vollen Pfad (Instanz, Sägezahn, +12 HT) verbessert
+der Hochpass den Anteil unter 0,85·f0 nur um 2,3 dB — dort liegt ohnehin wenig
+Müll. Der eigentliche Befund steht im nächsten Absatz.
+
+## Befund — der „Wind" kommt aus der LPC-Kette selbst (2026-11-13)  🚧
+
+Gleiches Signal, gleicher Pitch, nur die Formant-Stufe umgeschaltet:
+
+| Formant-Stufe | Müll zwischen den Harmonischen | Anteil unter 0,85·f0 |
+|---|---|---|
+| aus / entfernen | **−153,7 dB** | −171,7 dB |
+| bewahren (LPC) | **−61,9 dB** | −67,5 dB |
+
+PSOLA samt Interpolation ist also praktisch sauber; die LPC-Kette fügt rund
+**92 dB** Restmüll hinzu. Das ist der Klang, den der Nutzer als Windrauschen
+hört — nicht das Korn-Resampling.
+
+Ausgeschlossen (gemessen, jeweils ohne Unterschied): Pegelnachführung pro Sample
+statt pro Block (−61,9 gegen −61,6 dB). Offen und damit nächste Kandidaten: die
+zeitvariante Koeffizienten-Interpolation, der Koeffizienten-Zeitbezug
+(`lpc_coefs_at_delay`) und die Bandwidth Expansion, die pro Block hart
+umgeschaltet wird.
+
+**Tests:** `psola_alias` und `lpc_tracking` neu; `make test` **63 registriert,
+100 % grün** (35,69 s). T2 unangetastet, kein Push.

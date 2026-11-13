@@ -135,6 +135,20 @@ void pl_lpc_set_factor(PL_Lpc* l, double factor);
 void pl_lpc_set_formant_shift(PL_Lpc* l, double ratio);
 double pl_lpc_get_formant_shift(const PL_Lpc* l);
 
+/*
+ * WP-66: Tracking-Hochpass vor dem Forward-Filter.
+ *
+ * Unterhalb der gepitchten Grundfrequenz liegt keine musikalische Information,
+ * sondern nur Korn-Artefakt, Aliasing und Subharmonik. Der Forward-Filter
+ * (die "Formant-Roehre") hat dort Resonanzen und blaest diesen Muell auf.
+ * Deshalb wird er abgeschnitten, BEVOR er in den Filter geht.
+ *
+ * `f0OutHz` = gepitchte Ausgangs-Grundfrequenz (Hz). Der Filter setzt seine
+ * Grenzfrequenz auf 85 % davon; 0 oder ungueltig schaltet ihn aus. Wird pro
+ * Block gesetzt; neue Koeffizienten nur bei relevanter Aenderung.
+ */
+void pl_lpc_set_tracking_f0(PL_Lpc* l, double f0OutHz);
+
 /* 1. Analyse + inverse Filterung: schreibt das Residuum. Audio-Thread. */
 void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                     int nChannels, int nSamples);

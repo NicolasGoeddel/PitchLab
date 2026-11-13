@@ -39,6 +39,11 @@
  * formantShift = 0). 4*511+2 abgedeckt. */
 #define PL_LPC_IR_SCRATCH ( PL_LPC_IR_TAPS * 4 + 4 )
 
+/* WP-66: Abstand des Tracking-Hochpasses zur gepitchten Grundfrequenz.
+ * 0,85 laesst etwas Sicherheitsabstand, damit die Grundfrequenz selbst und
+ * ihre kleinste Auslenkung (Vibrato) nicht beschnitten wird. */
+#define PL_LPC_TRACK_RATIO ( 0.85 )
+
 struct PL_Lpc {
     double sampleRate;
     int    nChannels;
@@ -93,6 +98,12 @@ struct PL_Lpc {
     int    irPos;
     /* Ungestauchte Impulsantwort als Zwischenschritt. */
     double irScratch[PL_LPC_IR_SCRATCH];
+
+    /* WP-66: Tracking-Hochpass vor dem Forward-Filter. */
+    double trackHz;                 /* gewuenschte Grenzfrequenz, 0 = aus     */
+    double trackCur;                /* aktuell gesetzte Grenzfrequenz         */
+    double tb0, tb1, tb2, ta1, ta2;
+    double trX1[2], trX2[2], trY1[2], trY2[2];
 
     /* Scratch. */
     double acf[PL_LPC_ORDER + 1];
@@ -348,6 +359,14 @@ void pl_lpc_reset(PL_Lpc* l)
     l->gamma   = 1.0;
     l->bweGain = 1.0;
     /* formantShift ist ein Parameter und wird hier NICHT zurueckgesetzt. */
+    /* WP-66: Tracking-Hochpass aus, Koeffizienten und Zustand zuruecksetzen. */
+    l->trackHz  = 0.0;
+    l->trackCur = 0.0;
+    l->tb0 = l->tb1 = l->tb2 = l->ta1 = l->ta2 = 0.0;
+    for (i = 0; i < 2; ++i) {
+        l->trX1[i] = l->trX2[i] = 0.0;
+        l->trY1[i] = l->trY2[i] = 0.0;
+    }
     memset(l->ir, 0, sizeof(l->ir));
     l->ir[0] = 1.0;
     l->irPos = 0;
@@ -413,6 +432,50 @@ void pl_lpc_set_formant_shift(PL_Lpc* l, double ratio)
 double pl_lpc_get_formant_shift(const PL_Lpc* l)
 {
     return (l != NULL) ? l->formantShift : 1.0;
+}
+
+/* ---- Tracking-Hochpass (WP-66) ----------------------------------------- */
+void pl_lpc_set_tracking_f0(PL_Lpc* l, double f0OutHz)
+{
+    if (l == NULL)
+        return;
+    if (!isfinite(f0OutHz) || f0OutHz <= 0.0) {
+        l->trackHz = 0.0;
+        return;
+    }
+    l->trackHz = PL_LPC_TRACK_RATIO * f0OutHz;
+}
+
+/* Koeffizienten nur bei relevanter Aenderung neu rechnen (spart cos/sin und
+ * vermeidet Koeffizientenspruenge bei minimalem Frequenz-Zittern). */
+static void lpc_update_tracking(PL_Lpc* l)
+{
+    double fc = l->trackHz;
+    double w0, cw, sw, alpha, a0;
+
+    if (fc > 0.40 * l->sampleRate)
+        fc = 0.40 * l->sampleRate;
+    if (fc < 20.0)
+        fc = 0.0;                       /* aus */
+
+    if (fc == 0.0) {
+        l->trackCur = 0.0;
+        return;
+    }
+    if (l->trackCur > 0.0 && fabs(fc - l->trackCur) < 0.02 * l->trackCur)
+        return;
+
+    w0 = 2.0 * PL_LPC_PI * fc / l->sampleRate;
+    cw = cos(w0);
+    sw = sin(w0);
+    alpha = sw / (2.0 * PL_LPC_HP_Q);
+    a0 = 1.0 + alpha;
+    l->tb0 = (1.0 + cw) * 0.5 / a0;
+    l->tb1 = -(1.0 + cw) / a0;
+    l->tb2 = (1.0 + cw) * 0.5 / a0;
+    l->ta1 = -2.0 * cw / a0;
+    l->ta2 = (1.0 - alpha) / a0;
+    l->trackCur = fc;
 }
 
 int pl_lpc_debug_coefs(const PL_Lpc* l, double* a, int maxOrder)
@@ -618,6 +681,8 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
 
     lpc_coefs_at_delay(l, a);
 
+    lpc_update_tracking(l);
+
     /* WP-63: adaptive Bandwidth Expansion. a_i wird mit gamma^i gedaempft -
      * die Pole ruecken zum Ursprung, die Gipfel werden breiter, und die bei
      * Up-Pitch weit auseinanderliegenden Harmonischen treffen sie wieder.
@@ -656,7 +721,9 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
 
     /* Pegel-Glaettung: Koeffizient pro Sample. Der Gain wird aus dem
      * Verhaeltnis Eingang/Ausgang nachgefuehrt (100 ms), also mit der
-     * Verzoegerung eines Blocks - das ist stabil und nicht hoerbar. */
+     * Verzoegerung eines Blocks - das ist stabil und nicht hoerbar.
+     * (Ein Nachfuehren pro Sample statt pro Block wurde gemessen und wieder
+     * verworfen: kein Unterschied im Restmuell, -61,9 gegen -61,6 dB.) */
     {
         const double gCoef = 1.0 - exp(-1.0 / (0.100 * l->sampleRate));
         double target = 1.0;
@@ -676,8 +743,24 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 ? ((ch < nChannels && residual[ch] != NULL)
                        ? residual[ch] : residual[0])
                 : NULL;
-            const double e = (src != NULL) ? (double)src[i] : 0.0;
+            double e = (src != NULL) ? (double)src[i] : 0.0;
             double yout = 0.0;
+
+            /* WP-66: Alles unterhalb der gepitchten Grundfrequenz ist
+             * Korn-Artefakt, Aliasing oder Subharmonik - keine musikalische
+             * Information. Der Forward-Filter hat dort Resonanzen und wuerde
+             * genau diesen Muell verstaerken ("Wind in der Roehre"), deshalb
+             * wird er hier abgeschnitten. */
+            if (l->trackCur > 0.0) {
+                const double hp = l->tb0 * e + l->tb1 * l->trX1[ch]
+                                + l->tb2 * l->trX2[ch]
+                                - l->ta1 * l->trY1[ch] - l->ta2 * l->trY2[ch];
+                l->trX2[ch] = l->trX1[ch];
+                l->trX1[ch] = e;
+                e = isfinite(hp) ? hp : 0.0;
+                l->trY2[ch] = l->trY1[ch];
+                l->trY1[ch] = e;
+            }
 
             if (useIr) {
                 /* Faltung des Residuals mit der gestauchten Impulsantwort.

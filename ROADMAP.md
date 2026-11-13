@@ -980,6 +980,8 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-61 | Formant pro Engine/Modus | 🚧 | Review §3c |
 | WP-62 | DSP-Parameter für den PSOLA-Motor | 🚧 | F8 / Harmonizer |
 | WP-63 | Up-Pitch: Pegel, Grollen, Bandbreite | ✅ | F8 / Harmonizer |
+| WP-65 | Catmull-Rom im Korn gegen Aliasing | ✅ | F8 / Harmonizer |
+| WP-66 | Tracking-Hochpass vor dem Forward-Filter | ✅ | F8 / Harmonizer |
 | WP-70 | DPF-Adapter | ⬜ | F1, F2, F9 |
 | WP-71 | DPF-UI und Format-Notizen | ⬜ | Review §3a |
 | WP-80 | Cleanup und Namenskonventionen | ⬜ | F10, F12, F9 |

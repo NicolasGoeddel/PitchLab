@@ -978,6 +978,19 @@ target_compile_options(pl_psola_shift_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_psola_shift_test)
 add_test(NAME psola_shift COMMAND pl_psola_shift_test)
 
+# WP-65: Interpolations-Aliasing im Korn (Catmull-Rom statt linear).
+add_executable(pl_psola_alias_test psola_alias_test.c)
+target_link_libraries(pl_psola_alias_test PRIVATE pl_dsp m)
+target_compile_options(pl_psola_alias_test PRIVATE -Wall -Wextra)
+add_test(NAME psola_alias COMMAND pl_psola_alias_test)
+
+# WP-66: Tracking-Hochpass vor dem Forward-Filter.
+add_executable(pl_lpc_tracking_test lpc_tracking_test.c)
+target_link_libraries(pl_lpc_tracking_test PRIVATE pl_dsp m)
+target_compile_options(pl_lpc_tracking_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_lpc_tracking_test)
+add_test(NAME lpc_tracking COMMAND pl_lpc_tracking_test)
+
 # ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #

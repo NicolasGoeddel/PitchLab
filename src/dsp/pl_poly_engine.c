@@ -1009,6 +1009,15 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         }
                         /* WP-63: Bandwidth Expansion haengt vom Pitch-Faktor ab. */
                         pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)vo->factor);
+                        /* WP-66: Tracking-Hochpass auf die gepitchte
+                         * Ausgangs-Grundfrequenz legen (85 % davon im DSP).
+                         * Ohne Voicing bleibt er aus, damit unvoiced Passagen
+                         * ihr Spektrum behalten. */
+                        pl_lpc_set_tracking_f0(
+                            (PL_Lpc*)vo->lpc,
+                            (eng->detVoiced && eng->detF0 > 0.0f)
+                                ? (double)eng->detF0 * (double)vo->factor
+                                : 0.0);
                         pl_lpc_analyze((PL_Lpc*)vo->lpc, lpcIn, resid,
                                        eng->nChannels, PL_POLY_FRAME_SIZE);
                         for (ch = 0; ch < eng->nChannels; ++ch) {
