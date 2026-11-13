@@ -88,6 +88,11 @@ void  pl_poly_engine_set_formant_shift(PL_PolyEngine* eng, double ratio);
  * Wird als Pol-Daempfung gerechnet, nicht als Dry/Wet-Mix. */
 void  pl_poly_engine_set_formant_mix(PL_PolyEngine* eng, double mix);
 
+/* WP-62-Rest: LPC-Ordnung (4..64). Kein Umbau/keine Allokation; wirkt im
+ * LPC-Pfad ueber die Schleifengrenzen. Wird gespiegelt und in prepare()
+ * angewendet. Nur Control-Thread. */
+void  pl_poly_engine_set_lpc_order(PL_PolyEngine* eng, int order);
+
 /* Globaler Halbton-Offset (Parameter pitchSemitones). Addiert sich auf alle
  * klingenden Noten; intern wird 2^(semitones/12) gebildet und auf 0.25..4.0
  * begrenzt. */

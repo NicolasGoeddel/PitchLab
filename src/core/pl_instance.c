@@ -589,6 +589,35 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
                                          (double)value * 0.01);
         break;
 
+    case PL_PARAM_PITCH_MIN_HZ:
+        /* WP-62-Rest: Detektor-Suchbereich, direkt (atomar). */
+        if (s->detector != NULL)
+            pl_pitch_detect_setMinHz(s->detector, value);
+        if (s->refDetector != NULL)
+            pl_pitch_detect_setMinHz(s->refDetector, value);
+        break;
+
+    case PL_PARAM_PITCH_MAX_HZ:
+        if (s->detector != NULL)
+            pl_pitch_detect_setMaxHz(s->detector, value);
+        if (s->refDetector != NULL)
+            pl_pitch_detect_setMaxHz(s->refDetector, value);
+        break;
+
+    case PL_PARAM_LPC_ORDER:
+        /* WP-62-Rest: LPC-Ordnung; nur Schleifengrenzen, keine Allokation. */
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_lpc_order(s->polySwap, (int)(value + 0.5f));
+        break;
+
+    case PL_PARAM_TRACKING_RESPONSIVENESS:
+        /* WP-62-Rest: Zeitverhalten der F0-Nachfuehrung, direkt (atomar). */
+        if (s->detector != NULL)
+            pl_pitch_detect_setResponsiveness(s->detector, value);
+        if (s->refDetector != NULL)
+            pl_pitch_detect_setResponsiveness(s->refDetector, value);
+        break;
+
     case PL_PARAM_COUNT:
         break;
     }

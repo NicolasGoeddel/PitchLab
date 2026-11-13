@@ -56,6 +56,23 @@ void pl_pitch_detect_setConfidenceGate(PL_PitchDetector* d, float gate);   /* 0.
 void pl_pitch_detect_setThreshold(PL_PitchDetector* d, float threshold);   /* CMNDF */
 void pl_pitch_detect_setRmsGate(PL_PitchDetector* d, float rmsGate);       /* linear */
 
+/* WP-62-Rest: Suchbereich der Tonhoehenerkennung in Hz.
+ *
+ * Die beiden Grenzen sichern sich gegenseitig ab: setMinHz hebt eine zu
+ * grosse Untergrenze auf (maxHz - 1 Hz) an, setMaxHz senkt eine zu kleine
+ * Obergrenze ab (minHz + 1 Hz). Ein Kandidat ausserhalb [minHz, maxHz] gilt
+ * als unvoiced (der letzte gueltige Wert wird gehalten); es wird NICHT auf
+ * die Grenze geklemmt. Beide Setter thread-safe (atomar), Default 25/1200 Hz
+ * (bisheriges Verhalten). */
+void pl_pitch_detect_setMinHz(PL_PitchDetector* d, float minHz);
+void pl_pitch_detect_setMaxHz(PL_PitchDetector* d, float maxHz);
+
+/* WP-62-Rest: Zeitverhalten der F0-Nachfuehrung als Multiplikator der
+ * Glaettungszeitkonstanten (Default 1.0 = bisheriges Verhalten; >1 traeger,
+ * <1 flinker). Wird auf den 25-ms-Notenpfad und den 8-ms-Sprungpfad
+ * angewendet. Thread-safe (atomar). */
+void pl_pitch_detect_setResponsiveness(PL_PitchDetector* d, float factor);
+
 /* Analyse. Verarbeitet nSamples Mono-Samples (Host-Rate). Gibt 1 zurueck,
  * wenn mindestens ein Analyseframe abgeschlossen wurde; dann ist *result
  * gefuellt und *framePos enthaelt den Host-Sample-Index des letzten Frames

@@ -14,6 +14,7 @@
 
 #include "pl_poly_swap.h"
 #include "pl_latency.h"
+#include "pl_lpc.h"               /* WP-62-Rest: PL_LPC_ORDER */
 #include "sparta_pitch_shift.h"   /* WP-45: Phase-Lock-Default */
 
 #include <stdlib.h>
@@ -66,6 +67,7 @@ struct PL_PolySwap {
     _Atomic int    formantMode; /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     _Atomic double formantShift; /* WP-62: 1.0=Erhalt, 0.0=wandert mit */
     _Atomic double formantMix;   /* WP-70a: Praegestaerke 0..1          */
+    _Atomic int    lpcOrder;     /* WP-62-Rest: LPC-Ordnung 4..64       */
     _Atomic float  pitchOffsetSemis;
     /* WP-46 Schritt 2/3: Gate-Wunsch und wirksame Stimmen-Obergrenze als
      * Spiegel, damit jede neu gebaute Engine sie erbt. */
@@ -189,6 +191,8 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     pl_poly_engine_set_formant_shift(e, PL_POLY_LOAD_RLX(&s->formantShift));
     /* WP-70a: Praegestaerke ebenfalls vererben. */
     pl_poly_engine_set_formant_mix(e, PL_POLY_LOAD_RLX(&s->formantMix));
+    /* WP-62-Rest: LPC-Ordnung ebenfalls vererben. */
+    pl_poly_engine_set_lpc_order(e, PL_POLY_LOAD_RLX(&s->lpcOrder));
     pl_poly_engine_set_pitch_offset_semitones(e, PL_POLY_LOAD_RLX(&s->pitchOffsetSemis));
     /* WP-46 Schritt 2/3: Gate-Wunsch und Stimmen-Obergrenze vererben. */
     pl_poly_engine_set_gate_override(e, PL_POLY_LOAD_RLX(&s->gateOverride));
@@ -397,6 +401,7 @@ PL_PolySwap* pl_poly_swap_create(void)
     PL_POLY_STORE_RLX(&s->formantMode, SPARTA_PITCH_SHIFT_FORMANT_DEFAULT);
     PL_POLY_STORE_RLX(&s->formantShift, 1.0);
     PL_POLY_STORE_RLX(&s->formantMix, 1.0);
+    PL_POLY_STORE_RLX(&s->lpcOrder, PL_LPC_ORDER);
     PL_POLY_STORE_RLX(&s->pitchOffsetSemis, 0.0f);
     PL_POLY_STORE_RLX(&s->gateOverride, PL_POLY_GATE_NEUTRAL);
     PL_POLY_STORE_RLX(&s->voiceCeiling, 0);
@@ -741,6 +746,30 @@ double pl_poly_swap_get_formant_mix(const PL_PolySwap* s)
     if (s == NULL)
         return 1.0;
     return PL_POLY_LOAD_RLX(&((PL_PolySwap*)s)->formantMix);
+}
+
+/* WP-62-Rest: LPC-Ordnung. Atomarer Spiegel; neu gebaute Engines erben den
+ * Wert, die aktive Engine bekommt ihn sofort (nur Schleifengrenzen). */
+void pl_poly_swap_set_lpc_order(PL_PolySwap* s, int order)
+{
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return;
+    if (order < 4)
+        order = 4;
+    if (order > PL_LPC_ORDER)
+        order = PL_LPC_ORDER;
+    PL_POLY_STORE_RLX(&s->lpcOrder, order);
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL)
+        pl_poly_engine_set_lpc_order(a, order);
+}
+
+int pl_poly_swap_get_lpc_order(const PL_PolySwap* s)
+{
+    if (s == NULL)
+        return PL_LPC_ORDER;
+    return PL_POLY_LOAD_RLX(&((PL_PolySwap*)s)->lpcOrder);
 }
 
 double pl_poly_swap_get_formant_shift(const PL_PolySwap* s)

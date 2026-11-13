@@ -508,10 +508,10 @@ if(PL_WITH_JUCE)
             COMMAND /bin/sh -c
                 "if [ ! -e \"$1\" ]; then echo \"SKIP: VST3-Artefakt fehlt: $1\"; exit 0; fi; exec \"$2\" \"$1\""
                 sh "${PL_VST3_ARTIFACT}" "$<TARGET_FILE:pl_vst3_param_probe>")
-        # 21 Deskriptor-Parameter + der vom Wrapper ergaenzte Bypass-Parameter.
+        # 25 Deskriptor-Parameter + der vom Wrapper ergaenzte Bypass-Parameter.
         set_tests_properties(vst3_param_probe PROPERTIES
             SKIP_REGULAR_EXPRESSION "SKIP:"
-            PASS_REGULAR_EXPRESSION "Parameter total : 22"
+            PASS_REGULAR_EXPRESSION "Parameter total : 26"
             FAIL_REGULAR_EXPRESSION "davon MIDI CC    : [1-9][0-9]*")
     else()
         pl_add_skipped_test(vst3_param_probe

@@ -119,7 +119,28 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_FORMANT_MIX] =
     { "formantMix", "Formant Amount", PL_PARAM_FLOAT,
       0.0, 100.0, 100.0, 1.0, 1, NULL, 0,
-      "%", "Praegestaerke der Formant-Stufe: 100 % = voll, 0 % = neutral.", "Engine" }
+      "%", "Praegestaerke der Formant-Stufe: 100 % = voll, 0 % = neutral.", "Engine" },
+    /* WP-62-Rest: Suchbereich der Tonhoehenerkennung. min < max wird im
+     * Detektor gegenseitig abgesichert (Klemmen statt undefiniert rechnen). */
+    [PL_PARAM_PITCH_MIN_HZ] =
+    { "pitchMinHz", "Pitch Min", PL_PARAM_FLOAT,
+      20.0, 500.0, 25.0, 1.0, 0, NULL, 0,
+      "Hz", "Untere Grenze der Tonhoehenerkennung.", "Detection" },
+    [PL_PARAM_PITCH_MAX_HZ] =
+    { "pitchMaxHz", "Pitch Max", PL_PARAM_FLOAT,
+      500.0, 2000.0, 1200.0, 1.0, 0, NULL, 0,
+      "Hz", "Obere Grenze der Tonhoehenerkennung.", "Detection" },
+    /* WP-62-Rest: LPC-Ordnung. Rekonfiguration, deshalb nicht automatisierbar. */
+    [PL_PARAM_LPC_ORDER] =
+    { "lpcOrder", "LPC Order", PL_PARAM_INT,
+      4.0, 64.0, 64.0, 1.0, 0, NULL, 0,
+      "", "Ordnung des LPC-Analysefilters (4..64).", "Engine" },
+    /* WP-62-Rest: Zeitverhalten der F0-Nachfuehrung. 1.0 = bisheriges
+     * Verhalten, >1 = traeger, <1 = flinker. */
+    [PL_PARAM_TRACKING_RESPONSIVENESS] =
+    { "trackingResponsiveness", "Tracking", PL_PARAM_FLOAT,
+      0.2, 4.0, 1.0, 0.05, 1, NULL, 0,
+      "x", "Zeitverhalten der F0-Nachfuehrung: >1 traeger, <1 flinker.", "Detection" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -149,7 +170,11 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_VELOCITY_CEILING]     = PL_TARGET_MIDI_OUT,
     [PL_PARAM_ENGINE_MOTOR]         = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_FORMANT_SHIFT]        = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_FORMANT_MIX]          = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_FORMANT_MIX]          = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_PITCH_MIN_HZ]         = PL_TARGET_DETECTOR,
+    [PL_PARAM_PITCH_MAX_HZ]         = PL_TARGET_DETECTOR,
+    [PL_PARAM_LPC_ORDER]            = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_TRACKING_RESPONSIVENESS] = PL_TARGET_DETECTOR
 };
 
 int pl_params_count(void)

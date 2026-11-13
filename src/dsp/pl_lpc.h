@@ -125,6 +125,20 @@ void pl_lpc_reset(PL_Lpc* l);
  * gegenueber der Analyse verzoegert (PSOLA-Latenz). */
 void pl_lpc_set_delay(PL_Lpc* l, int delaySamples);
 
+/*
+ * WP-62-Rest: Laufzeit-Ordnung des Analyse-/Synthesefilters (4 .. PL_LPC_ORDER).
+ *
+ * Die Puffer sind auf die MAXIMALE Ordnung (PL_LPC_ORDER = 64) dimensioniert.
+ * Eine Aenderung der wirksamen Ordnung aendert daher NUR Schleifengrenzen
+ * ueber bereits vorallokierte Arrays - es wird nie neu allokiert und nie neu
+ * dimensioniert. Damit ist die Aenderung im Audio-Thread unbedenklich und
+ * braucht keinen Rekonfigurations-Request; der Aufruf erfolgt dennoch auf dem
+ * Message-Thread (Parameter-Spiegel wie formantMix). Werte ausserhalb des
+ * Bereichs werden geklemmt (4 .. PL_LPC_ORDER).
+ */
+void pl_lpc_set_order(PL_Lpc* l, int order);
+int  pl_lpc_get_order(const PL_Lpc* l);
+
 /* WP-63: Pitch-Faktor fuer die adaptive Bandwidth Expansion.
  * Beim Up-Pitching liegen die Harmonischen so weit auseinander, dass sie die
  * schmalen LPC-Gipfel verfehlen (Energieverlust). Deshalb werden die Pole im

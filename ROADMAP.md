@@ -829,26 +829,30 @@ das bleibt offen, ebenso `remove` im PSOLA-Pfad (dort nicht möglich, wird wie
 - Speicher-/CPU-Budget je Stimme als dokumentierte Schätzung; 8-Stimmen-Bench als Report.
 **Gate:** Default `off` hält A/B-Null bit-identisch; zwei Engines unabhängig schaltbar im Test; `ui_param_coverage` grün.
 
-#### WP-62 — DSP-Parameter für den PSOLA-Motor 🚧
+#### WP-62 — DSP-Parameter für den PSOLA-Motor ✅
 `Bezug:` Nutzerauftrag 2026-11-12 („unterschiedliche Signale: E-Bass, Gesang,
 Pfeifen“) · `Abhängig:` WP-48e, WP-61 · `Risiko:` mittel · `Live:` mittel
 **Ziel:** Was heute als Konstante im DSP steckt, wird einstellbar — mit
 Deskriptor-Eintrag, UI-Bindung, State und Doku.
-**Stand 2026-11-12:** `formantShiftRatio` ist fertig — DSP (Impulsantwort-
-Stauchung `h'(n) = h(alpha*n)`, `alpha = factor^(1-ratio)`), Deskriptor-Eintrag,
-UI-Regler, `PARAMETERS.md` (Abschnitt 8b + generierte Tabelle) und ctest
-`psola_shift` (S1–S6). Gate erfüllt: `params_golden.txt` um genau eine Zeile
-erweitert, VST3-Probe 21 Host-Parameter, `ui_param_coverage` grün, Default
-100 % hält den `ignore`-Pfad unverändert. **Offen:** die übrigen vier Parameter
-(`pitchMinHz`, `pitchMaxHz`, `lpcOrder`, `trackingResponsiveness`).
+**Stand 2026-11-13 (abgeschlossen):** Alle vorgesehenen Parameter sind fertig.
+`formantShiftRatio` (Impulsantwort-Stauchung `h'(n) = h(alpha*n)`,
+`alpha = factor^(1-ratio)`) und `formantMix` (Prägestärke, WP-70a) hatten
+Deskriptor-Eintrag, UI-Regler, `PARAMETERS.md` und ctest. Am 2026-11-13 folgten
+die vier Restparameter `pitchMinHz`, `pitchMaxHz`, `lpcOrder` und
+`trackingResponsiveness` mit Deskriptor-Eintrag, UI-Bindung und generierter
+Doku. Gate erfüllt: Defaults halten den `ignore`-Pfad bit-identisch,
+`params_golden.txt` um genau vier Zeilen erweitert, VST3-Probe 26
+Host-Parameter, `params_test`/`params_contract` 25, `ui_param_coverage` und
+`parameters_doc_up_to_date` grün, `make test` 67/67. Keine offenen Unterpunkte.
 
 | Parameter | Bereich | Default | Wirkstelle | Bemerkung |
 |---|---|---|---|---|
-| `pitchMinHz` | 25 … 200 | 25 | `pl_pitch_detect` (`tauMaxLong`) | tiefe Signale brauchen lange Fenster; begrenzt Oktavfehler |
-| `pitchMaxHz` | 400 … 2000 | 1200 | `pl_pitch_detect` (`tauMin`) | Pfeifen/Flöte |
+| `pitchMinHz` | 20 … 500 Hz | 25 | `pl_pitch_detect` (Gültigkeitsgrenze in `pl_analyse_frame`) | tiefe Signale; unter der Grenze gilt unvoiced |
+| `pitchMaxHz` | 500 … 2000 Hz | 1200 | `pl_pitch_detect` (Gültigkeitsgrenze in `pl_analyse_frame`) | Pfeifen/Flöte; über der Grenze gilt unvoiced |
 | `formantShiftRatio` | 0 … 100 % | 100 | LPC-Kette | 0 % = „Chipmunk“ (Hülle wandert mit), 100 % = Hülle bleibt; Zwischenwerte durch Mischen von Original- und mitgewanderter Hülle |
-| `lpcOrder` | 20 … 64 | 64 | `pl_lpc` (`PL_LPC_ORDER`) | Bässe/Instrumente brauchen weniger, Stimme mehr; Änderung erfordert neue Koeffizienten-Allokation (Control-Thread) |
-| `trackingResponsiveness` | 0 … 200 ms | 20 | Detektor-Glättung / `pl_psola` (`periodCoef`) | schnell für Transienten, träge für stabile Sweeps |
+| `formantMix` | 0 … 100 % | 100 | LPC-Kette (`pl_lpc_set_formant_mix`) | Prägestärke der Formant-Stufe; 100 % = voll, 0 % = neutral |
+| `lpcOrder` | 4 … 64 | 64 | `pl_lpc` (Schleifengrenzen) | Bässe/Instrumente brauchen weniger, Stimme mehr; keine Allokation, Default 64 hält bisheriges Verhalten |
+| `trackingResponsiveness` | 0,2 … 4,0 × | 1,0 | Detektor-Glättung der F0-Nachführung | > 1 träger, < 1 flinker; Default 1,0 = bisheriges Verhalten |
 
 **Gate:** Jeder Parameter im Deskriptor, in der UI gebunden, in
 [docs/PARAMETERS.md](docs/PARAMETERS.md) generiert; Defaults halten alle
@@ -994,7 +998,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-52 | Signalpfad-UI und manuelles Routing | ⬜ | F3, F15 |
 | WP-60 | `pl_formant` als Envelope-Stage | ✅️ | Review §3c |
 | WP-61 | Formant pro Engine/Modus | 🚧 | Review §3c |
-| WP-62 | DSP-Parameter für den PSOLA-Motor | 🚧 | F8 / Harmonizer |
+| WP-62 | DSP-Parameter für den PSOLA-Motor | ✅ | F8 / Harmonizer |
 | WP-63 | Up-Pitch: Pegel, Grollen, Bandbreite | ✅ | F8 / Harmonizer |
 | WP-65 | Catmull-Rom im Korn gegen Aliasing | ✅ | F8 / Harmonizer |
 | WP-66 | Tracking-Hochpass vor dem Forward-Filter | ✅ | F8 / Harmonizer |

@@ -40,12 +40,14 @@ private:
     juce::Label motorLabel;
     juce::Label formantShiftLabel;
     juce::Label formantMixLabel;
+    juce::Label lpcOrderLabel;
     juce::Label phaseLockLabel;
     juce::Label formantLabel;
     juce::Label midiToggleLabel, bendLabel, sourceLabel, referenceLabel;
     juce::Label fixedNoteLabel, glideLabel;
     juce::Label velocityFloorLabel, velocityCeilingLabel;
     juce::Label a4Label, confidenceGateLabel, pitchThresholdLabel;
+    juce::Label pitchMinLabel, pitchMaxLabel, trackingLabel;
 
     /* Monitoring. */
     juce::Label detectLabel, midiMonitorLabel, playedLabel, voiceListLabel;
@@ -60,8 +62,10 @@ private:
     juce::Slider pitchSlider, dryWetSlider, spreadSlider;
     juce::Slider formantShiftSlider;
     juce::Slider formantMixSlider;
+    juce::Slider lpcOrderSlider;
     juce::Slider glideSlider, velocityFloorSlider, velocityCeilingSlider;
     juce::Slider a4Slider, confidenceGateSlider, pitchThresholdSlider;
+    juce::Slider pitchMinSlider, pitchMaxSlider, trackingSlider;
 
     juce::ComboBox fftBox, osampBox, maxVoicesBox, voiceMixBox;
     juce::ComboBox bendBox, sourceBox, referenceBox, fixedNoteBox;
@@ -93,6 +97,10 @@ private:
     std::unique_ptr<ComboAttachment>  motorAttachment;
     std::unique_ptr<SliderAttachment> formantShiftAttachment;
     std::unique_ptr<SliderAttachment> formantMixAttachment;
+    std::unique_ptr<SliderAttachment> lpcOrderAttachment;
+    std::unique_ptr<SliderAttachment> pitchMinAttachment;
+    std::unique_ptr<SliderAttachment> pitchMaxAttachment;
+    std::unique_ptr<SliderAttachment> trackingAttachment;
     std::unique_ptr<SliderAttachment> dryWetAttachment;
     std::unique_ptr<SliderAttachment> spreadAttachment;
     std::unique_ptr<ButtonAttachment> midiAttachment;

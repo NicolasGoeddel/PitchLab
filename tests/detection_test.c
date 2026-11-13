@@ -336,14 +336,129 @@ static void test_d5(void)
     pl_pitch_detect_destroy(&d);
 }
 
+/* D6 -----------------------------------------------------------------------
+ * WP-62-Rest: Nutzer-Suchbereich. Ein 30-Hz-Ton ist mit pitchMin = 20 Hz
+ * voiced und mit pitchMin = 40 Hz unvoiced (ausserhalb des Bereichs). */
+static void run_range_30(int minHz, int maxHz, int* voiced, int* frames)
+{
+    PL_PitchDetector* d = pl_pitch_detect_create();
+    const long long total = (long long)(1.6 * (double)SR);
+    const long long mStart = (long long)(0.8 * (double)SR);
+    long long s = 0;
+    float buf[BLK];
+
+    *voiced = 0;
+    *frames = 0;
+    pl_pitch_detect_prepare(d, (double)SR);
+    pl_pitch_detect_reset(d);
+    pl_pitch_detect_setA4(d, 440.0f);
+    pl_pitch_detect_setMinHz(d, (float)minHz);
+    pl_pitch_detect_setMaxHz(d, (float)maxHz);
+
+    while (s < total) {
+        int n = (total - s < BLK) ? (int)(total - s) : BLK;
+        PL_PitchResult res;
+        int framePos = 0;
+        fill_tone(buf, n, s, 30.0, 0);
+        if (pl_pitch_detect_process(d, buf, n, &res, &framePos)) {
+            long long fs = s + framePos;
+            if (fs >= mStart) {
+                (*frames)++;
+                if (res.voiced)
+                    (*voiced)++;
+            }
+        }
+        s += n;
+    }
+    pl_pitch_detect_destroy(&d);
+}
+
+static void test_d6(void)
+{
+    int voicedLo, framesLo, voicedHi, framesHi;
+    char detail[200];
+
+    run_range_30(20, 1200, &voicedLo, &framesLo);
+    run_range_30(40, 1200, &voicedHi, &framesHi);
+
+    snprintf(detail, sizeof(detail),
+             "30 Hz: min=20 -> %d/%d voiced, min=40 -> %d/%d voiced",
+             voicedLo, framesLo, voicedHi, framesHi);
+    check(framesLo > 0 && framesHi > 0
+          && voicedLo * 10 >= framesLo * 9   /* >= 90 % im Bereich */
+          && voicedHi == 0,                  /* ausserhalb -> unvoiced */
+          "D6 Suchbereich", detail);
+}
+
+/* D7 -----------------------------------------------------------------------
+ * WP-62-Rest: Zeitverhalten der F0-Nachfuehrung. Sprung 110 -> 165 Hz;
+ * mit traeger Einstellung (4.0) muss die Einschwingzeit messbar laenger sein
+ * als mit flinker (0.2). */
+static double run_step_ms(float resp)
+{
+    PL_PitchDetector* d = pl_pitch_detect_create();
+    const long long switchSample = (long long)(0.5 * (double)SR);
+    const long long total = (long long)(1.6 * (double)SR);
+    long long s = 0;
+    long long convSample = -1;
+    int stable = 0;
+    float buf[BLK];
+
+    pl_pitch_detect_prepare(d, (double)SR);
+    pl_pitch_detect_reset(d);
+    pl_pitch_detect_setA4(d, 440.0f);
+    pl_pitch_detect_setResponsiveness(d, resp);
+
+    while (s < total) {
+        int n = (total - s < BLK) ? (int)(total - s) : BLK;
+        double f = (s < switchSample) ? 110.0 : 165.0;
+        PL_PitchResult res;
+        int framePos = 0;
+
+        fill_tone(buf, n, s, f, 0);
+        if (pl_pitch_detect_process(d, buf, n, &res, &framePos)) {
+            long long fs = s + framePos;
+            if (fs >= switchSample) {
+                if (res.voiced && fabs((double)res.f0 - 165.0) <= 0.02 * 165.0) {
+                    stable++;
+                    if (stable >= 3 && convSample < 0)
+                        convSample = fs;
+                } else {
+                    stable = 0;
+                }
+            }
+        }
+        s += n;
+    }
+    pl_pitch_detect_destroy(&d);
+    return (convSample >= 0)
+         ? ((double)(convSample - switchSample) / (double)SR * 1000.0)
+         : 9999.0;
+}
+
+static void test_d7(void)
+{
+    double fast = run_step_ms(0.2f);
+    double slow = run_step_ms(4.0f);
+    char detail[200];
+
+    snprintf(detail, sizeof(detail),
+             "Sprung 110->165 Hz: flink (0.2) %.1f ms, traege (4.0) %.1f ms",
+             fast, slow);
+    check(fast < 9999.0 && slow < 9999.0 && slow > fast * 1.5,
+          "D7 Tracking", detail);
+}
+
 int main(void)
 {
-    printf("PitchLab Detection-Tests D1-D5 (SR=%d)\n", SR);
+    printf("PitchLab Detection-Tests D1-D7 (SR=%d)\n", SR);
     test_d1();
     test_d2();
     test_d3();
     test_d4();
     test_d5();
+    test_d6();
+    test_d7();
     printf("SUMMARY: %d failure(s)\n", g_failures);
     return g_failures ? 1 : 0;
 }

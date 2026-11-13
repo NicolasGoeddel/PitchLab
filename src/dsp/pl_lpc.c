@@ -55,6 +55,9 @@ struct PL_Lpc {
     int    maxBlock;
     int    prepared;
     int    delay;
+    /* WP-62-Rest: wirksame Filterordnung (4..PL_LPC_ORDER). Die Arrays unten
+     * sind auf PL_LPC_ORDER dimensioniert; `order` begrenzt nur die Schleifen. */
+    int    order;
 
     /* Analysefenster-Ring (Eingang) je Kanal. */
     float* win[2];
@@ -273,12 +276,12 @@ static int lpc_autocorrelation(PL_Lpc* l, int ch)
         return 0;
     }
 
-    for (k = 0; k <= PL_LPC_ORDER; ++k) {
+    for (k = 0; k <= l->order; ++k) {
         double s = 0.0;
         for (i = k; i < n; ++i)
             s += l->tmp[i] * l->tmp[i - k];
         /* Lag-Window: daempft hohe Ordnungen (Stabilitaet). */
-        l->acf[k] = s * (1.0 - (double)k / ((double)PL_LPC_ORDER + 1.0));
+        l->acf[k] = s * (1.0 - (double)k / ((double)l->order + 1.0));
     }
     l->acf[0] *= (1.0 + PL_LPC_WNC);
     l->acf[0] += PL_LPC_EPS;
@@ -354,7 +357,7 @@ static void lpc_apply_coefs(PL_Lpc* l, double* aOut)
     int k;
 
     aOut[0] = 1.0;
-    for (k = 1; k <= PL_LPC_ORDER; ++k)
+    for (k = 1; k <= l->order; ++k)
         aOut[k] = (l->coefIdx >= 0) ? l->aHist[l->coefIdx][k] : l->aCur[k];
     l->bweGain = 1.0;
 }
@@ -405,6 +408,10 @@ int pl_lpc_prepare(PL_Lpc* l, double sampleRate, int channels, int maxBlock)
     l->nChannels  = channels;
     l->maxBlock   = maxBlock;
     l->delay      = 0;
+    /* WP-62-Rest: Ordnung ist ein Parameter und ueberlebt reset(); nur ein
+     * ungueltiger/ungesetzter Wert wird auf die Maximalordnung gesetzt. */
+    if (l->order < 4 || l->order > PL_LPC_ORDER)
+        l->order = PL_LPC_ORDER;
     /* WP-62: Default ist Formant-Erhalt (Huelle bleibt stehen). Der Wert
      * ueberlebt pl_lpc_reset(), weil er ein Parameter ist, kein Zustand. */
     l->formantShift = 1.0;
@@ -516,6 +523,24 @@ void pl_lpc_set_delay(PL_Lpc* l, int delaySamples)
     if (delaySamples < 0)
         delaySamples = 0;
     l->delay = delaySamples;
+}
+
+/* WP-62-Rest: wirksame Ordnung. Nur Schleifengrenzen aendern sich, die Puffer
+ * bleiben auf PL_LPC_ORDER dimensioniert (keine Allokation, kein Umbau). */
+void pl_lpc_set_order(PL_Lpc* l, int order)
+{
+    if (l == NULL)
+        return;
+    if (order < 4)
+        order = 4;
+    if (order > PL_LPC_ORDER)
+        order = PL_LPC_ORDER;
+    l->order = order;
+}
+
+int pl_lpc_get_order(const PL_Lpc* l)
+{
+    return (l != NULL) ? l->order : PL_LPC_ORDER;
 }
 
 int pl_lpc_last_active(const PL_Lpc* l)
@@ -652,7 +677,7 @@ int pl_lpc_debug_coefs(const PL_Lpc* l, double* a, int maxOrder)
     int n, k;
     if (l == NULL || a == NULL || maxOrder <= 0)
         return 0;
-    n = (maxOrder < PL_LPC_ORDER) ? maxOrder : PL_LPC_ORDER;
+    n = (maxOrder < l->order) ? maxOrder : l->order;
     for (k = 1; k <= n; ++k)
         a[k - 1] = l->aCur[k];
     return n;
@@ -701,7 +726,7 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
             if (lpc_autocorrelation(l, ch)) {
                 double aNew[PL_LPC_ORDER + 1];
                 double kNew[PL_LPC_ORDER + 1];
-                if (lpc_levinson(l->acf, aNew, PL_LPC_ORDER, kNew)) {
+                if (lpc_levinson(l->acf, aNew, l->order, kNew)) {
                     double aSm[PL_LPC_ORDER + 1];
                     const double c = 1.0 - exp(-(double)PL_LPC_UPDATE_SAMPLES
                         / (PL_LPC_KSMOOTH_MS * 0.001 * l->sampleRate));
@@ -713,14 +738,14 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                      * Mischung wieder |k| < 1 ist. Das daempft das Zittern,
                      * das die Analyse bei Atem-/Rauschanteil erzeugt. */
                     if (!l->kValid) {
-                        for (k2 = 0; k2 <= PL_LPC_ORDER; ++k2)
+                        for (k2 = 0; k2 <= l->order; ++k2)
                             l->kCur[k2] = kNew[k2];
                         l->kValid = 1;
                     } else {
-                        for (k2 = 1; k2 <= PL_LPC_ORDER; ++k2)
+                        for (k2 = 1; k2 <= l->order; ++k2)
                             l->kCur[k2] += (kNew[k2] - l->kCur[k2]) * c;
                     }
-                    lpc_from_reflection(l->kCur, aSm, PL_LPC_ORDER);
+                    lpc_from_reflection(l->kCur, aSm, l->order);
 
                     /* Bandwidth Expansion BEIDSEITIG: Derselbe gedaempfte Satz
                      * geht in Whitening und Forward-Filter. Frueher wirkte sie
@@ -732,7 +757,7 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                      * exakt transparent - gleiche Latenz, keine Phasen-
                      * differenz, kein Kammfilter. */
                     gk = l->gammaCur * l->mixCur;
-                    for (k2 = 1; k2 <= PL_LPC_ORDER; ++k2) {
+                    for (k2 = 1; k2 <= l->order; ++k2) {
                         aSm[k2] *= gk;
                         gk *= l->gammaCur * l->mixCur;
                     }
@@ -777,9 +802,9 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
 
                 l->preState[ch] = raw;
 
-                for (kk = 1; kk <= PL_LPC_ORDER; ++kk)
+                for (kk = 1; kk <= l->order; ++kk)
                     e -= l->aCur[kk] * l->invState[ch][kk - 1];
-                for (kk = PL_LPC_ORDER; kk > 1; --kk)
+                for (kk = l->order; kk > 1; --kk)
                     l->invState[ch][kk - 1] = l->invState[ch][kk - 2];
                 l->invState[ch][0] = x;
 
@@ -853,12 +878,12 @@ static void lpc_build_ir(PL_Lpc* l, const double* aIn, double alpha)
         double y = e;
         double yo, hp;
 
-        for (k = 1; k <= PL_LPC_ORDER; ++k)
+        for (k = 1; k <= l->order; ++k)
             y += aIn[k] * fwdState[k - 1];
         if (!isfinite(y) || fabs(y) > 1.0e6)
             y = 0.0;
 
-        for (k = PL_LPC_ORDER; k > 1; --k)
+        for (k = l->order; k > 1; --k)
             fwdState[k - 1] = fwdState[k - 2];
         fwdState[0] = y;
 
@@ -1001,13 +1026,13 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 double y = e;
                 double yo, xin, hp;
 
-                for (k = 1; k <= PL_LPC_ORDER; ++k)
+                for (k = 1; k <= l->order; ++k)
                     y += a[k] * l->fwdState[ch][k - 1];
 
                 if (!isfinite(y) || fabs(y) > 1.0e6)
                     y = 0.0;
 
-                for (k = PL_LPC_ORDER; k > 1; --k)
+                for (k = l->order; k > 1; --k)
                     l->fwdState[ch][k - 1] = l->fwdState[ch][k - 2];
                 l->fwdState[ch][0] = y;
 

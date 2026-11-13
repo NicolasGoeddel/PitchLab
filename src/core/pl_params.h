@@ -62,6 +62,16 @@ typedef enum {
     /* WP-70a: Praegestaerke der Formant-Stufe in Prozent. 100 % = voller
      * Formant-Erhalt, 0 % = neutral (kein Filter). Neu am Ende angehaengt. */
     PL_PARAM_FORMANT_MIX,
+    /* WP-62-Rest: untere/obere Grenze der Tonhoehenerkennung in Hz. Neu am
+     * Ende angehaengt; die bestehenden IDs und Choice-Indizes bleiben
+     * unveraendert. */
+    PL_PARAM_PITCH_MIN_HZ,
+    PL_PARAM_PITCH_MAX_HZ,
+    /* WP-62-Rest: Ordnung des LPC-Analysefilters (4..64). Neu am Ende. */
+    PL_PARAM_LPC_ORDER,
+    /* WP-62-Rest: Zeitverhalten der F0-Nachfuehrung (Glaettungs-Multiplikator,
+     * 1.0 = bisheriges Verhalten). Neu am Ende. */
+    PL_PARAM_TRACKING_RESPONSIVENESS,
     PL_PARAM_COUNT
 } PL_ParamId;
 

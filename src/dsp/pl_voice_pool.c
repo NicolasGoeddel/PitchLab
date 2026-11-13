@@ -49,6 +49,7 @@ struct PL_VoicePool {
     int    formantMode;            /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     double formantShift;           /* WP-62: 1.0=Erhalt, 0.0=wandert mit */
     double formantMix;             /* WP-70a: Praegestaerke 0..1          */
+    int    lpcOrder;               /* WP-62-Rest: LPC-Ordnung 4..64       */
     float  panCoef;                /* 1-Pol-Koeffizient der Pan-Glaettung */
     float  primeFadeInc;           /* Gain-Rampe des Anticlick-Fades nach Priming */
     unsigned long long orderCounter;
@@ -145,6 +146,7 @@ PL_VoicePool* pl_voice_pool_create(void)
     pool->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
     pool->formantShift = 1.0;
     pool->formantMix   = 1.0;
+    pool->lpcOrder     = PL_LPC_ORDER;
     pool->panCoef    = 0.0f;
     pool->orderCounter = 0;
 
@@ -278,6 +280,8 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
             pl_lpc_set_formant_shift((PL_Lpc*)vo->lpc, pool->formantShift);
             /* WP-70a: Praegestaerke ebenfalls. */
             pl_lpc_set_formant_mix((PL_Lpc*)vo->lpc, pool->formantMix);
+            /* WP-62-Rest: Ordnung ebenfalls (nur Schleifengrenzen). */
+            pl_lpc_set_order((PL_Lpc*)vo->lpc, pool->lpcOrder);
         }
         if (vo->engine != NULL) {
             sparta_pitchShift_setSmoothingTimeSec(vo->engine,
@@ -483,6 +487,24 @@ void pl_voice_pool_set_formant_mix(PL_VoicePool* pool, double mix)
     for (v = 0; v < PL_MAX_VOICES; v++)
         if (pool->voices[v].lpc != NULL)
             pl_lpc_set_formant_mix((PL_Lpc*)pool->voices[v].lpc, mix);
+}
+
+/* WP-62-Rest: LPC-Ordnung. Kein Umbau; nur Schleifengrenzen in den bereits
+ * vorallokierten LPC-Instanzen. */
+void pl_voice_pool_set_lpc_order(PL_VoicePool* pool, int order)
+{
+    int v;
+
+    if (pool == NULL)
+        return;
+    if (order < 4)
+        order = 4;
+    if (order > PL_LPC_ORDER)
+        order = PL_LPC_ORDER;
+    pool->lpcOrder = order;
+    for (v = 0; v < PL_MAX_VOICES; v++)
+        if (pool->voices[v].lpc != NULL)
+            pl_lpc_set_order((PL_Lpc*)pool->voices[v].lpc, order);
 }
 
 void pl_voice_pool_set_spread(PL_VoicePool* pool, float spread01)

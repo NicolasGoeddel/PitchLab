@@ -157,6 +157,16 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "gedaempft, es werden keine zwei Signale gemischt (kein Kammfilter).");
     addAndMakeVisible(formantMixSlider);
 
+    /* WP-62-Rest: LPC-Ordnung. Hoehere Ordnung loest Formanten feiner auf,
+       kostet aber Rechenzeit und neigt bei Rauschen zu feineren Polen. */
+    lpcOrderLabel.setText("LPC Order", juce::dontSendNotification);
+    addAndMakeVisible(lpcOrderLabel);
+    configureHorizontalSlider(lpcOrderSlider, 60);
+    lpcOrderSlider.setTooltip(
+        "Ordnung des LPC-Analysefilters (4..64). Hoeher loest Formanten "
+        "feiner auf, hoehere Kosten; wirkt im PSOLA-Motor mit Formant-Stufe.");
+    addAndMakeVisible(lpcOrderSlider);
+
     dryWetLabel.setText("Dry/Wet (%)", juce::dontSendNotification);
     addAndMakeVisible(dryWetLabel);
     configureHorizontalSlider(dryWetSlider, 70);
@@ -294,6 +304,31 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     configureHorizontalSlider(pitchThresholdSlider, 80);
     addAndMakeVisible(pitchThresholdSlider);
 
+    /* WP-62-Rest: Suchbereich der Tonhoehenerkennung. */
+    pitchMinLabel.setText("Pitch Min (Hz)", juce::dontSendNotification);
+    addAndMakeVisible(pitchMinLabel);
+    configureHorizontalSlider(pitchMinSlider, 70);
+    pitchMinSlider.setTooltip(
+        "Untere Grenze der Tonhoehenerkennung. Toene tiefer als dieser Wert "
+        "gelten als unvoiced.");
+    addAndMakeVisible(pitchMinSlider);
+
+    pitchMaxLabel.setText("Pitch Max (Hz)", juce::dontSendNotification);
+    addAndMakeVisible(pitchMaxLabel);
+    configureHorizontalSlider(pitchMaxSlider, 70);
+    pitchMaxSlider.setTooltip(
+        "Obere Grenze der Tonhoehenerkennung. Toene hoeher als dieser Wert "
+        "gelten als unvoiced.");
+    addAndMakeVisible(pitchMaxSlider);
+
+    trackingLabel.setText("Tracking", juce::dontSendNotification);
+    addAndMakeVisible(trackingLabel);
+    configureHorizontalSlider(trackingSlider, 60);
+    trackingSlider.setTooltip(
+        "Zeitverhalten der F0-Nachfuehrung. Groesser = traeger, kleiner = "
+        "flinker. 1.0 entspricht dem bisherigen Verhalten.");
+    addAndMakeVisible(trackingSlider);
+
     /* ---- Monitoring ---- */
     detectLabel.setText("Detected: -", juce::dontSendNotification);
     detectLabel.setFont(juce::FontOptions(13.0f, juce::Font::plain));
@@ -330,6 +365,10 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     motorAttachment     = std::make_unique<ComboAttachment>(processorRef.parameters, "engineMotor", motorBox);
     formantShiftAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantShiftRatio", formantShiftSlider);
     formantMixAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantMix", formantMixSlider);
+    lpcOrderAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "lpcOrder", lpcOrderSlider);
+    pitchMinAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "pitchMinHz", pitchMinSlider);
+    pitchMaxAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "pitchMaxHz", pitchMaxSlider);
+    trackingAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "trackingResponsiveness", trackingSlider);
     dryWetAttachment    = std::make_unique<SliderAttachment>(processorRef.parameters, "dryWet", dryWetSlider);
     spreadAttachment    = std::make_unique<SliderAttachment>(processorRef.parameters, "spread", spreadSlider);
     midiAttachment  = std::make_unique<ButtonAttachment>(processorRef.parameters, "midiOutEnabled", midiToggle);
@@ -536,6 +575,7 @@ void PluginEditor::resized()
     comboRow(motorLabel, motorBox, 150);
     sliderRow(formantShiftLabel, formantShiftSlider);
     sliderRow(formantMixLabel, formantMixSlider);
+    sliderRow(lpcOrderLabel, lpcOrderSlider);
     sliderRow(dryWetLabel, dryWetSlider);
     sliderRow(spreadLabel, spreadSlider);
     comboRow(phaseLockLabel, phaseLockBox, 120);
@@ -562,6 +602,9 @@ void PluginEditor::resized()
     sliderRow(a4Label, a4Slider);
     sliderRow(confidenceGateLabel, confidenceGateSlider);
     sliderRow(pitchThresholdLabel, pitchThresholdSlider);
+    sliderRow(pitchMinLabel, pitchMinSlider);
+    sliderRow(pitchMaxLabel, pitchMaxSlider);
+    sliderRow(trackingLabel, trackingSlider);
 
     /* Monitoring */
     area.removeFromTop(gap);

@@ -91,6 +91,11 @@ double pl_poly_swap_get_formant_shift(const PL_PolySwap* s);
 void   pl_poly_swap_set_formant_mix(PL_PolySwap* s, double mix);
 double pl_poly_swap_get_formant_mix(const PL_PolySwap* s);
 
+/* WP-62-Rest: LPC-Ordnung (4..64). Atomar gespiegelt, keine Allokation; neu
+ * gebaute Engines erben den Wert. */
+void pl_poly_swap_set_lpc_order(PL_PolySwap* s, int order);
+int  pl_poly_swap_get_lpc_order(const PL_PolySwap* s);
+
 /* Gate-Wunsch und wirksame Stimmen-Obergrenze (WP-46 Schritt 2) auf die
  * aktive Engine und den Spiegel fuer kuenftige Builds. Nur Control-Thread
  * (service()/prepare); atomar. */

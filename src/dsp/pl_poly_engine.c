@@ -118,6 +118,7 @@ struct PL_PolyEngine {
     int    formantMode;        /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     double formantShift;       /* WP-62: 1.0=Erhalt, 0.0=wandert mit */
     double formantMix;         /* WP-70a: Praegestaerke 0..1          */
+    int    lpcOrder;           /* WP-62-Rest: LPC-Ordnung 4..64       */
     PL_ATOMIC_FLOAT pitchOffsetSemis; /* globaler Halbton-Offset (alle Noten) */
     /* WP-46 Schritt 2: Gate-Wunsch von aussen (0 neutral, 1 offen, 2 zu).
      * Atomarer Spiegel: Control-Thread setzt, Audio-Pfad liest einmal pro
@@ -361,6 +362,7 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
     eng->formantShift = 1.0;
     eng->formantMix   = 1.0;
+    eng->lpcOrder     = PL_LPC_ORDER;
     PL_ATOMIC_STORE_RLX(&eng->pitchOffsetSemis, 0.0f);
     /* WP-46 Schritt 2: neutral = Gate weiterhin aus den Stimmen ableiten. */
     PL_ATOMIC_STORE_RLX(&eng->gateOverride, PL_POLY_GATE_NEUTRAL);
@@ -426,6 +428,8 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     pl_voice_pool_set_formant_shift(eng->pool, eng->formantShift);
     /* WP-70a: Praegestaerke ebenfalls vererben. */
     pl_voice_pool_set_formant_mix(eng->pool, eng->formantMix);
+    /* WP-62-Rest: LPC-Ordnung ebenfalls vererben. */
+    pl_voice_pool_set_lpc_order(eng->pool, eng->lpcOrder);
 
     pl_poly_engine_reset(eng);
     eng->prepared = 1;
@@ -619,6 +623,19 @@ void pl_poly_engine_set_formant_mix(PL_PolyEngine* eng, double mix)
     if (mix > 1.0) mix = 1.0;
     eng->formantMix = mix;
     pl_voice_pool_set_formant_mix(eng->pool, eng->formantMix);
+}
+
+/* WP-62-Rest: LPC-Ordnung (4..64). Kein Umbau, nur Schleifengrenzen. */
+void pl_poly_engine_set_lpc_order(PL_PolyEngine* eng, int order)
+{
+    if (eng == NULL)
+        return;
+    if (order < 4)
+        order = 4;
+    if (order > PL_LPC_ORDER)
+        order = PL_LPC_ORDER;
+    eng->lpcOrder = order;
+    pl_voice_pool_set_lpc_order(eng->pool, eng->lpcOrder);
 }
 
 void pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semitones)

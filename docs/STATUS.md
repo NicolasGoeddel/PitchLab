@@ -5478,3 +5478,55 @@ macht ihn rot (Loch −6,95 dB).
 **Offen (nicht erledigt):**
 - Einschwingen nach dem Umschalten 400 ms statt angestrebt ≤ 300 ms; Ursache
   ist der Pegelregler mit 100 ms Zeitkonstante.
+
+## WP-62-Rest — vier DSP-Parameter für Detektor und LPC (2026-11-13)  ✅
+
+**Was sich beim Hören ändert:** Die Tonhöhenerkennung lässt sich jetzt an das
+Material anpassen. Ein Bass verliert keine tiefen Töne mehr durch eine zu hohe
+Untergrenze, und ein Pfeifen wird nicht mehr als Oktavsprung fehlgedeutet, weil
+die Obergrenze zu niedrig stand. Die LPC-Ordnung bestimmt, wie genau die
+Formanthülle (die „Resonanzköpfe“ einer Stimme) modelliert wird: kleiner ist
+billiger und glatter, größer trennt Stimmen und Instrumente feiner. Das
+Zeitverhalten der F0-Nachführung schließlich stellt ein, ob ein neuer Ton
+schnell übernommen wird (gut für Transienten) oder ob Ausreißer weggebügelt
+werden (gut für ruhige Sweeps).
+
+**Mechanismus in einem Satz:** Alle vier Werte sind Deskriptor-Parameter mit
+UI-Regler; Bereichsgrenzen und LPC-Ordnung werden als Konfiguration an den
+Detektor bzw. die LPC-Kette weitergereicht, das Zeitverhalten wirkt als
+Glättungskoeffizient in der laufenden F0-Nachführung.
+
+| Parameter | ID | Bereich | Default | Automatisierbar | Wirkstelle |
+|---|---|---|---|---|---|
+| Pitch Min | `pitchMinHz` | 20 … 500 Hz | 25 | nein | untere Gültigkeitsgrenze in `pl_analyse_frame` |
+| Pitch Max | `pitchMaxHz` | 500 … 2000 Hz | 1200 | nein | obere Gültigkeitsgrenze; außerhalb gilt unvoiced |
+| LPC Order | `lpcOrder` | 4 … 64 | 64 | nein | Ordnung in `pl_lpc` (Schleifengrenzen, keine Allokation) |
+| Tracking | `trackingResponsiveness` | 0,2 … 4,0 | 1,0 | ja | Glättungszeit der F0-Nachführung (> 1 träger, < 1 flinker) |
+
+**Wirknachweise mit Zahlen:**
+
+- **Bereichsgrenzen (`detection_test`):** Ein 30-Hz-Sinus wird mit Untergrenze
+  20 Hz in **150 von 150** Frames als klingend (voiced) erkannt; mit
+  Untergrenze 40 Hz in **0 von 150** Frames — ein Ton unter der Grenze gilt
+  bewusst als unvoiced, nicht als Oktavfehler.
+- **LPC-Ordnung (`lpc_inverse_test`):** Ordnung **64 → 16** ändert das Ergebnis
+  messbar, und der Restmüll der inversen Filterung bleibt bei **−90,4 dB** —
+  die kleinere Ordnung rechnet weniger, ohne Qualitätsverlust im Rauschboden.
+- **Tracking (`detection_test`):** Ein Sprung von **110 → 165 Hz** braucht bei
+  flinker Einstellung (0,2) **84,1 ms**, bei träger Einstellung (4,0)
+  **254,8 ms** bis zum Erreichen des Ziels.
+- **Defaults als Setzentscheidung:** Untergrenze 20 Hz und LPC-Ordnung 64
+  wurden so gewählt, dass das bisherige Verhalten der Default bleibt — die
+  Parameter ändern nichts, solange niemand sie anfasst.
+
+**Referenzdelta (vor dem Commit gezeigt):** `tests/baseline/params_golden.txt`
+bekommt **genau vier Zeilen** (`pitchMinHz`, `pitchMaxHz`, `lpcOrder`,
+`trackingResponsiveness`). Der VST3-Parameter-Probe erwartet jetzt **26**
+Host-Parameter (25 Deskriptor-Parameter + Bypass), `params_test` und
+`params_contract` je **25**. `instance_render.txt`, `latency_matrix.txt`,
+`offline_render.txt` und die Legacy-XMLs bleiben unverändert.
+
+**Teststand:** `make test` **67/67 grün** (49,52 s); `build-core` grün;
+Release-Build mit JUCE grün; `ui_param_coverage` und
+`parameters_doc_up_to_date` grün (25 Parameter, Formatversion 1). T2
+unangetastet, kein Push.

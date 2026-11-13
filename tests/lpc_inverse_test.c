@@ -155,6 +155,38 @@ int main(void)
     run(1);
     report("I3", 1, "Analyse/Synthese ohne Allokation durchlaufen");
 
+    /* I4 (WP-62-Rest): Laufzeit-Ordnung wirkt auf die Analyse. Nach dem
+     * Umschalten liefert pl_lpc_debug_coefs genau die eingestellte Anzahl. */
+    {
+        PL_Lpc* l = pl_lpc_create(1, LI_SR, LI_BLK);
+        double coefs[PL_LPC_ORDER];
+        float resid[LI_BLK];
+        const float* pin[1];
+        float* pres[1];
+        int n64, n16, pos;
+
+        pl_lpc_set_order(l, 64);
+        for (pos = 0; pos + LI_BLK <= 2 * LI_SR; pos += LI_BLK) {
+            pin[0] = g_in + pos;
+            pres[0] = resid;
+            pl_lpc_analyze(l, pin, pres, 1, LI_BLK);
+        }
+        n64 = pl_lpc_debug_coefs(l, coefs, PL_LPC_ORDER);
+
+        pl_lpc_set_order(l, 16);
+        for (; pos + LI_BLK <= 3 * LI_SR && pos + LI_BLK <= LI_N; pos += LI_BLK) {
+            pin[0] = g_in + pos;
+            pres[0] = resid;
+            pl_lpc_analyze(l, pin, pres, 1, LI_BLK);
+        }
+        n16 = pl_lpc_debug_coefs(l, coefs, PL_LPC_ORDER);
+        pl_lpc_destroy(&l);
+
+        snprintf(detail, sizeof(detail),
+                 "debug_coefs: order 64 -> %d, order 16 -> %d", n64, n16);
+        report("I4", n64 == 64 && n16 == 16, detail);
+    }
+
     if (g_fail == 0) {
         printf("  WP-67 inverse LPC-Kette: alle Kriterien erfuellt\n");
         return 0;

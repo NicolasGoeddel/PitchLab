@@ -664,6 +664,63 @@ Mit der Automatik bleibt der Rauschanteil über den Faktor-Sweep nahezu
 konstant (gemessen am Glottissignal: −38,6 dB bei +7 HT, −37,9 dB bei +12 HT,
 −36,1 dB bei +24 HT; ohne Automatik wären es bei +12 HT −28,0 dB).
 
+## 8d. Suchbereich, LPC-Ordnung und Tracking (WP-62-Rest)
+
+### `pitchMinHz` / `pitchMaxHz` — Suchbereich der Tonhöhenerkennung
+
+| Feld | Wert |
+|---|---|
+| Bereich | 20 … 500 Hz bzw. 500 … 2000 Hz |
+| Default | 25 Hz bzw. 1200 Hz (bisheriges Verhalten) |
+| Schritt | 1 Hz |
+| Automatisierbar | nein |
+| Wirkstelle | `pl_pitch_detect` (Gültigkeitsprüfung des Kandidaten je Frame) |
+
+**Was der Hörer merkt:** Liegt ein Ton unter `pitchMinHz` oder über `pitchMaxHz`,
+gilt er als „unvoiced“; der Detektor hält den letzten gültigen Wert. So lassen
+sich Zupf-/Atemgeräusche oder Obertöne aus der Tonhöhenfolge heraushalten.
+
+**Mechanismus:** Die physischen Pfadgrenzen (55–1200 Hz kurz, 25–1200 Hz lang)
+bleiben; die beiden Regler sind eine zusätzliche Hülle über dem Ergebnis. Die
+Grenzen sichern sich gegenseitig ab: `min` wird auf höchstens `max − 1 Hz`
+angehoben, `max` auf mindestens `min + 1 Hz`. Ein Kandidat außerhalb des
+Bereichs wird **nicht** auf die Grenze geklemmt, sondern als unvoiced gewertet.
+
+### `lpcOrder` — Ordnung des LPC-Analysefilters
+
+| Feld | Wert |
+|---|---|
+| Bereich | 4 … 64 |
+| Default | 64 (bisheriges Verhalten) |
+| Schritt | 1 |
+| Automatisierbar | nein |
+| Wirkstelle | `pl_lpc` (Schleifengrenzen von Autokorrelation/Levinson/Filter) |
+
+**Was der Hörer merkt:** Eine höhere Ordnung löst die Formanten feiner auf
+(mehr, schmalere Resonanzen), eine niedrigere glättet stärker und kostet
+weniger Rechenzeit.
+
+**Realtime:** Die Puffer sind auf die Maximalordnung 64 dimensioniert. Eine
+Änderung der Ordnung ändert deshalb **nur Schleifengrenzen** über bereits
+vorallokierte Arrays; es wird nie neu allokiert. Der Wert wird wie `formantMix`
+atomar gespiegelt und auf dem Message-Thread angewendet (kein Umbau).
+
+### `trackingResponsiveness` — Zeitverhalten der F0-Nachführung
+
+| Feld | Wert |
+|---|---|
+| Bereich | 0.2 … 4.0 (Multiplikator) |
+| Default | 1.0 (bisheriges Verhalten) |
+| Schritt | 0.05 |
+| Automatisierbar | ja |
+| Wirkstelle | `pl_pitch_detect` (Glättungszeit des Noten-/Sprungpfads) |
+
+**Was der Hörer merkt:** Größer als 1 macht die Tonhöhenfolge träger (ruhiger,
+aber langsamer auf Änderungen), kleiner macht sie flinker und nervöser.
+
+**Mechanismus:** Der Faktor multipliziert die Zeitkonstanten des 25-ms-Noten-
+pfads und des 8-ms-Sprungpfads im Detektor.
+
 ---
 
 ## 9. Parameter-Referenz (maschinenlesbar, Code-Wahrheit)
@@ -711,4 +768,8 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `engineMotor` | choice | - | - | Phase Vocoder | nein | Phase Vocoder, PSOLA | POLY_ENGINE |
 | `formantShiftRatio` | float | 0.0 … 100.0 | 1.0 | 100.0 | ja | - | POLY_ENGINE |
 | `formantMix` | float | 0.0 … 100.0 | 1.0 | 100.0 | ja | - | POLY_ENGINE |
+| `pitchMinHz` | float | 20.0 … 500.0 | 1.0 | 25.0 | nein | - | DETECTOR |
+| `pitchMaxHz` | float | 500.0 … 2000.0 | 1.0 | 1200.0 | nein | - | DETECTOR |
+| `lpcOrder` | int | 4 … 64 | 1 | 64 | nein | - | POLY_ENGINE |
+| `trackingResponsiveness` | float | 0.2 … 4.0 | 0.05 | 1.0 | ja | - | DETECTOR |
 <!-- END GENERATED -->

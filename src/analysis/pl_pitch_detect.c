@@ -70,6 +70,10 @@ struct PL_PitchDetector {
     PL_ATOMIC_FLOAT a4;
     PL_ATOMIC_FLOAT gate;           /* Konfidenz-Gate */
     PL_ATOMIC_FLOAT threshold;      /* CMNDF-Schwelle */
+    /* WP-62-Rest: gueltiger f0-Bereich und Zeitverhalten der Nachfuehrung. */
+    PL_ATOMIC_FLOAT fMinHz;
+    PL_ATOMIC_FLOAT fMaxHz;
+    PL_ATOMIC_FLOAT resp;
     float  rmsGate;
 
     /* Geometrie */
@@ -211,6 +215,9 @@ PL_PitchDetector* pl_pitch_detect_create(void)
     PL_ATOMIC_STORE_RLX(&d->a4, 440.0f);
     PL_ATOMIC_STORE_RLX(&d->gate, 0.7f);
     PL_ATOMIC_STORE_RLX(&d->threshold, 0.15f);
+    PL_ATOMIC_STORE_RLX(&d->fMinHz, 25.0f);
+    PL_ATOMIC_STORE_RLX(&d->fMaxHz, 1200.0f);
+    PL_ATOMIC_STORE_RLX(&d->resp, 1.0f);
     d->rmsGate   = 0.0005f;   /* ~ -66 dBFS */
     d->win       = PL_ANALYSIS_WIN;
     d->winLong   = PL_ANALYSIS_WIN_LONG;
@@ -370,6 +377,56 @@ void pl_pitch_detect_setRmsGate(PL_PitchDetector* d, float rmsGate)
     if (!isfinite(rmsGate) || rmsGate < 0.0f)
         rmsGate = 0.0f;
     d->rmsGate = rmsGate;
+}
+
+/* WP-62-Rest: Untergrenze des Suchbereichs. Hebt eine zu grosse Grenze auf
+ * (Obergrenze - 1 Hz) an, damit stets min < max gilt. */
+void pl_pitch_detect_setMinHz(PL_PitchDetector* d, float minHz)
+{
+    float maxHz;
+    if (d == NULL)
+        return;
+    if (!isfinite(minHz) || minHz < 1.0f)
+        minHz = 1.0f;
+    maxHz = PL_ATOMIC_LOAD_RLX(&d->fMaxHz);
+    if (!isfinite(maxHz) || maxHz <= minHz)
+        maxHz = minHz + 1.0f;
+    if (maxHz > 1200.0f && minHz >= maxHz)   /* Sicherheitsnetz */
+        maxHz = minHz + 1.0f;
+    PL_ATOMIC_STORE_RLX(&d->fMaxHz, maxHz);
+    PL_ATOMIC_STORE_RLX(&d->fMinHz, minHz);
+}
+
+/* WP-62-Rest: Obergrenze des Suchbereichs. Senkt eine zu kleine Grenze auf
+ * (Untergrenze + 1 Hz) ab, damit stets min < max gilt. */
+void pl_pitch_detect_setMaxHz(PL_PitchDetector* d, float maxHz)
+{
+    float minHz;
+    if (d == NULL)
+        return;
+    if (!isfinite(maxHz) || maxHz < 2.0f)
+        maxHz = 2.0f;
+    minHz = PL_ATOMIC_LOAD_RLX(&d->fMinHz);
+    if (!isfinite(minHz) || minHz < 1.0f)
+        minHz = 1.0f;
+    if (minHz >= maxHz)
+        minHz = maxHz - 1.0f;
+    if (minHz < 1.0f)
+        minHz = 1.0f;
+    PL_ATOMIC_STORE_RLX(&d->fMinHz, minHz);
+    PL_ATOMIC_STORE_RLX(&d->fMaxHz, maxHz);
+}
+
+/* WP-62-Rest: Multiplikator der Glaettungszeit (Default 1.0). */
+void pl_pitch_detect_setResponsiveness(PL_PitchDetector* d, float factor)
+{
+    if (d == NULL)
+        return;
+    if (!isfinite(factor) || factor <= 0.0f)
+        factor = 1.0f;
+    if (factor < 0.05f) factor = 0.05f;
+    if (factor > 20.0f) factor = 20.0f;
+    PL_ATOMIC_STORE_RLX(&d->resp, factor);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -580,6 +637,18 @@ static void pl_analyse_frame(PL_PitchDetector* d)
         voiced = 0;
     }
 
+    /* WP-62-Rest: Nutzer-Suchbereich. Ein Kandidat ausserhalb [minHz, maxHz]
+     * gilt als unvoiced (letzter gueltiger Wert wird gehalten), statt auf die
+     * Grenze geklemmt zu werden. Default 25/1200 Hz aendert das bisherige
+     * Verhalten nicht. Die physischen Pfadgrenzen oben bleiben unangetastet;
+     * diese Pruefung ist die zusaetzliche, einstellbare Huelle. */
+    if (voiced) {
+        const double lo = (double)PL_ATOMIC_LOAD_RLX(&d->fMinHz);
+        const double hi = (double)PL_ATOMIC_LOAD_RLX(&d->fMaxHz);
+        if ((lo > 0.0 && cand < lo) || (hi > 0.0 && cand > hi))
+            voiced = 0;
+    }
+
     d->last.confidence = (float)confidence;
     d->last.rms = (float)rms;
 
@@ -643,8 +712,12 @@ static void pl_analyse_frame(PL_PitchDetector* d)
             d->stableValid = 1;
         } else {
             double diffOct = medianLog - d->smLog;
+            double resp = (double)PL_ATOMIC_LOAD_RLX(&d->resp);
             double tau = (fabs(diffOct) > PL_LARGE_JUMP_OCT) ? PL_TAU_FAST_SEC
                                                              : PL_TAU_SMOOTH_SEC;
+            if (!(resp > 0.0) || !isfinite(resp))
+                resp = 1.0;
+            tau *= resp;   /* WP-62-Rest: >1 traeger, <1 flinker */
             alpha = 1.0 - exp(-dt / tau);
             d->smLog += alpha * diffOct;
 
