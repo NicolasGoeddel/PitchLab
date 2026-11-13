@@ -5437,3 +5437,35 @@ dort von M1/M2 (Formantmaß) belegt.
 
 **Tests gesamt:** `make test` **66 registriert, 100 % grün** (46,14 s).
 T2 unangetastet, kein Push.
+
+## WP-48 — Umschaltblende im PSOLA-Formantpfad (2026-11-13)  ✅️
+
+**Was sich beim Hören ändert:** Wird die Formant-Stufe im PSOLA-Motor ein- oder
+ausgeschaltet, ist der Übergang jetzt eine 20-ms-Überblendung zwischen
+Direktpfad und LPC-Ausgang — in beiden Richtungen, mit 200 ms Vorlauf. Vorher
+sprang der Klang (Klick, Pegel-Burst, Loch). Zusätzlich werden die
+LPC-Koeffizienten erst geschätzt, wenn das 2048-Sample-Analysefenster voll ist;
+vorher lief eine Schätzung auf unvollständigem Fenster und erzeugte Burst und
+Loch.
+
+**Mechanismus in einem Satz:** Statt hart zwischen „roh“ und „durch den
+Formant-Filter“ umzuschalten, blendet die Engine über 20 ms von einem zum
+anderen, und der Analysepfad wartet mit der Koeffizientenschätzung, bis genug
+Eingangssamples für das volle Fenster da sind.
+
+**Messung (Commit `128e9ee`)**
+
+| Größe | vorher | nachher |
+|---|---|---|
+| Klick | 7,8× | **1,54×** |
+| Pegel-Burst | +17,6 dB | **+3,0 dB** |
+| Loch | −11,0 dB | **−2,4 dB** |
+| Rückweg (aus→ein→aus) | Aussetzer | ohne Aussetzer |
+
+`make test` **66/66 grün**. T2 unangetastet, kein Push.
+
+**Offen (nicht erledigt):**
+- Einschwingen nach dem Umschalten 400 ms statt angestrebt ≤ 300 ms; Ursache
+  ist der Pegelregler mit 100 ms Zeitkonstante.
+- Ein permanenter Regressionstest für Klick/Pegel liegt noch nicht in
+  `tests/`; bisher nur eine Einmal-Messung in `tmp/`.
