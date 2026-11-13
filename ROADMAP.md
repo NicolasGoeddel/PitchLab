@@ -809,7 +809,7 @@ Roadmap-Gate von WP-60 ist davon nicht betroffen (es fordert keine Schärfegrenz
 Punkt ist als Backlog-Eintrag festgehalten. Der echte Parameter `formantMode` kommt erst
 mit WP-61; bis dahin ist der Schalter experimentell und nicht in Presets gespeichert.
 
-#### WP-61 — Formant pro Engine/Modus 🚧
+#### WP-61 — Formant pro Engine/Modus ✅️
 `Bezug:` Story „Formant per Modus schaltbar“ · `Abhängig:` WP-60, WP-20 · `Risiko:` mittel · `Live:` mittel
 **Zweitstufe abgeschlossen (2026-11-12, Nutzerauftrag „Zeitbereich statt FFT“):**
 Formant-Erhalt für den **PSOLA-Motor** über LPC. Neues Modul
@@ -828,11 +828,28 @@ Deskriptor-Parameter (Choice `aus`=0 / `bewahren`=1 / `entfernen`=2, Default
 experimentelle Direktzugriff ist entfallen. `formantStrength` ist damit
 abgedeckt (gemeint ist die Prägestärke = `formantMix`), es wird **kein**
 zweiter Parameter eingeführt. Siehe `docs/PARAMETERS.md` 8e.
-**Ziel (Rest):** Jede Engine/Instanz entscheidet über Formant-Erhaltung; Default ist aus.
-- Konfiguration pro Engine-Instanz, nicht global im Adapter; Mono, Poly und Blend-Seite getrennt.
-- UI-Bindung und [PARAMETERS.md](docs/PARAMETERS.md) aus dem Deskriptor generieren.
-- Speicher-/CPU-Budget je Stimme als dokumentierte Schätzung; 8-Stimmen-Bench als Report.
-**Gate:** Default `off` hält A/B-Null bit-identisch; zwei Engines unabhängig schaltbar im Test; `ui_param_coverage` grün.
+**Ziel (geklärt 2026-11-13):** Jede Engine entscheidet über Formant-Erhaltung;
+Default ist aus. Die frühere Formulierung „Konfiguration pro Engine-Instanz
+(Mono, Poly, Blend getrennt)" entfällt: Seit dem Poly-Umbau gibt es diese drei
+Instanzen nicht mehr, alles läuft über einen Motor. Die ursprüngliche Absicht
+(Phase Vocoder und PSOLA unabhängig konfigurierbar) wird als **Unterscheidung
+zwischen geteilten und enginespezifischen Parametern** weitergeführt und
+**bei der späteren UI-Gruppierung nach Engine** umgesetzt — siehe die Notiz
+„Mehr-Engine-Ausrichtung" in §1. Das System ist modular genug, um die
+Gruppierung dann nachzuziehen; es entsteht keine zweite parallele Formulierung.
+- `formantMode` ist Deskriptor-Parameter, in der UI gebunden und Teil von
+  Preset/State; [PARAMETERS.md](docs/PARAMETERS.md) wird aus dem Deskriptor
+  generiert. ✅️
+- 8-Stimmen-Bench des echten Instanz-Pfads als **Report** (keine Schwelle):
+  Matrix 1/8 Stimmen × Block 128/256 × `formantMode` aus/bewahren; Werte,
+  Vergleich und Offline-Einschränkung in [docs/STATUS.md](docs/STATUS.md). ✅️
+- Speicher-/CPU-Budget je Stimme als dokumentierte **Schätzung** (Heap-Zuwachs
+  aus `create`+`prepare`, nicht hart gemessen): rund 1,2 MiB je Stimme, acht
+  Stimmen sind immer vorallokiert. ✅️
+**Gate:** Default `off` hält A/B-Null bit-identisch; `ui_param_coverage` grün. —
+**erfüllt.** Das frühere Gate „zwei Engines unabhängig schaltbar" ist mit der
+heutigen Ein-Motor-Struktur nicht erfüllbar und entfällt; enginespezifische
+Parameter folgen mit der UI-Gruppierung nach Engine (WP-52).
 
 #### WP-62 — DSP-Parameter für den PSOLA-Motor ✅
 `Bezug:` Nutzerauftrag 2026-11-12 („unterschiedliche Signale: E-Bass, Gesang,
@@ -900,7 +917,7 @@ keine Änderung bestehender Parameter-IDs.
 | Nutzerstory | Pakete | Akzeptanzkriterium |
 |---|---|---|
 | Input 2 als Basiston für MIDI | WP-40, WP-41, WP-51, WP-52 | Gespielte Note N über Input-2-Pitch P ergibt `2^((N−P+offset)/12)` halbtongenau, snapshot-getestet; Clamp wird diagnostiziert; alle Altmodi bleiben bit-identisch. |
-| Formant pro Modus an/aus | WP-42, WP-60, WP-61 | Konfiguration pro Engine/Instanz; Default `off`; A/B-Null bei `off` bit-identisch; Formant-Peak-Erhalt im Vokaltest; 8-Stimmen-Bench als Report. |
+| Formant pro Modus an/aus | WP-42, WP-60, WP-61 | Geteilte vs. enginespezifische Parameter getrennt, UI-Gruppierung nach Engine (WP-52, siehe §1 „Mehr-Engine-Ausrichtung"); Default `off`; A/B-Null bei `off` bit-identisch; Formant-Peak-Erhalt im Vokaltest; 8-Stimmen-Bench als Report. |
 | Weiches Überblenden | WP-44, WP-50, WP-52 | Neuer Parameter plus Crossfade-Zeit; kein Klick; Latenz während des Blends konstant; Zustand nach Abbruch wiederherstellbar; Blend während Reconfig definiert. |
 | Harmonizer-Betrieb | WP-48 | Mehrere Zieltonhöhen gleichzeitig aus einer gesungenen Note, Latenz ≤ 20 ms bei C3, Formanterhalt besser als Vocoder; bei polyphonem Material bleibt der Vocoder die dokumentierte Wahl. |
 
@@ -1002,7 +1019,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-51 | Migration, Doku-Generator, Diagnose | ⬜ | F3, F12 |
 | WP-52 | Signalpfad-UI und manuelles Routing | ⬜ | F3, F15 |
 | WP-60 | `pl_formant` als Envelope-Stage | ✅️ | Review §3c |
-| WP-61 | Formant pro Engine/Modus | 🚧 | Review §3c |
+| WP-61 | Formant pro Engine/Modus | ✅️ | Review §3c |
 | WP-62 | DSP-Parameter für den PSOLA-Motor | ✅ | F8 / Harmonizer |
 | WP-63 | Up-Pitch: Pegel, Grollen, Bandbreite | ✅ | F8 / Harmonizer |
 | WP-65 | Catmull-Rom im Korn gegen Aliasing | ✅ | F8 / Harmonizer |

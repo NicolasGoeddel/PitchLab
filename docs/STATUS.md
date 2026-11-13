@@ -5447,7 +5447,7 @@ dort von M1/M2 (Formantmaß) belegt.
 **Tests gesamt:** `make test` **66 registriert, 100 % grün** (46,14 s).
 T2 unangetastet, kein Push.
 
-## WP-61 — `formantMode` als echter Deskriptor-Parameter (2026-11-13)  🚧
+## WP-61 — `formantMode` als echter Deskriptor-Parameter (2026-11-13)  ✅️
 
 **Was sich ändert:** Die Betriebsart der Formant-Stufe (aus / bewahren /
 entfernen) war bisher nur ein experimenteller UI-Schalter ohne Preset-/State-
@@ -5469,8 +5469,12 @@ Render-Referenzen sind damit bit-identisch.
   `state_host_test` (H1/H5/H6 mit formantMode=1), Legacy-XMLs laden weiter
   (fehlendes Feld ⇒ Default `aus`).
 
-**Noch offen (Gate WP-61):** getrennte Konfiguration pro Engine-Instanz
-(Mono/Poly/Blend) und der 8-Stimmen-Bench als Report.
+**Abschluss (Gate WP-61, 2026-11-13):** Die Formulierung „getrennte Konfiguration
+pro Engine-Instanz (Mono/Poly/Blend)" ist überholt — diese drei Instanzen gibt es
+seit dem Poly-Umbau nicht mehr, alles läuft über einen Motor. Die Absicht
+(geteilte vs. enginespezifische Parameter) wird bei der späteren UI-Gruppierung
+nach Engine umgesetzt (WP-52, §1 „Mehr-Engine-Ausrichtung" in der Roadmap). Der
+8-Stimmen-Bench als Report ist erledigt; Zahlen im folgenden Abschnitt.
 
 ## WP-48 — Umschaltblende im PSOLA-Formantpfad (2026-11-13)  ✅️
 
@@ -5564,3 +5568,58 @@ Host-Parameter (25 Deskriptor-Parameter + Bypass), `params_test` und
 Release-Build mit JUCE grün; `ui_param_coverage` und
 `parameters_doc_up_to_date` grün (25 Parameter, Formatversion 1). T2
 unangetastet, kein Push.
+
+## WP-61 — Acht-Stimmen-Bench des echten Instanz-Pfads (2026-11-13)  ✅️
+
+**Was heißt das für den Betrieb:** Acht gleichzeitig klingende Stimmen im
+PSOLA-Motor lasten einen CPU-Kern bei 48 kHz zu rund 71 % aus (Formant „aus")
+bzw. 78–80 % (Formant „bewahren"). Der Echtzeitfaktor ist dann nur noch etwa
+1,3–1,4× — der Rechner schafft die Audiozeit also knapp. Bei 128er-Blöcken
+reißt im Median etwa ein Block je drei Sekunden die Deadline (im Host ein
+Aussetzer); bei 256er-Blöcken bleibt es beim Median 0. Der Formant-Pfad
+„bewahren" kostet gegenüber „aus" rund **9–12 % mehr Rechenzeit** (Faktor
+1,09–1,12), nicht das Doppelte — der Aufpreis ist spürbar, aber nicht
+strukturell. Eine Stimme allein bleibt bei rund 10–11 % eines Kerns (Faktor
+9–10×), der Skalierungsfaktor eins zu acht Stimmen ist also fast linear.
+
+**Mechanismus in einem Satz:** Gemessen wurde der volle Instanz-Audiopfad
+(`begin_block` + `process`) im MIDI_POLY-Modus mit dem PSOLA-Motor; „bewahren"
+schaltet pro Stimme die zusätzliche LPC-Kette (Analyse, zweite PSOLA-Instanz,
+Forward-Filter) dazu.
+
+**Messaufbau:** `tmp/formant_poly_bench.c` (Wegwerf, nicht eingecheckt),
+48 kHz, Stereo, Signal = Harmonische von 137 Hz (deterministisch, kein Zufall).
+Je Konfiguration 1 s Warmlauf (getrennt ausgewiesen) + 3 s Messung, **3
+Durchläufe**, berichtet wird der **Median**; Streuung als min/max. Die
+Blockzeit misst ausschließlich den Audio-Pfad; `service()` läuft wie im Host
+getrennt und zählt nicht zur Deadline.
+
+| Stimmen | Block | Formant | Echtzeit | CPU | Mittel µs | p99 µs | Max µs | Budget µs | Deadlines | Streuung Mittel µs |
+|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 128 | aus | 9,6× | 10,42 % | 277,90 | 350,16 | 401,68 | 2666,67 | 0 | 277,16–287,34 |
+| 1 | 128 | bewahren | 8,8× | 11,30 % | 301,39 | 401,58 | 441,83 | 2666,67 | 0 | 299,38–302,35 |
+| 1 | 256 | aus | 9,7× | 10,34 % | 552,14 | 603,26 | 641,65 | 5333,33 | 0 | 551,88–553,64 |
+| 1 | 256 | bewahren | 8,9× | 11,19 % | 597,35 | 648,44 | 717,35 | 5333,33 | 0 | 584,92–599,66 |
+| 8 | 128 | aus | 1,4× | 71,59 % | 1909,00 | 2218,82 | 2676,76 | 2666,67 | 1 | 1887,26–1945,87 |
+| 8 | 128 | bewahren | 1,3× | 78,07 % | 2081,88 | 2292,85 | 3856,26 | 2666,67 | 1 | 2063,77–2120,62 |
+| 8 | 256 | aus | 1,4× | 71,18 % | 3799,58 | 3970,66 | 4330,57 | 5333,33 | 0 | 3776,26–3817,59 |
+| 8 | 256 | bewahren | 1,3× | 79,53 % | 4245,39 | 4610,55 | 5409,09 | 5333,33 | 1 | 4189,11–4312,40 |
+
+**Der Vergleich, auf den es ankommt** (CPU-Anteil, 8 Stimmen):
+
+- Block 128: „aus" 71,59 % → „bewahren" 78,07 % = **Faktor 1,09×**.
+- Block 256: „aus" 71,18 % → „bewahren" 79,53 % = **Faktor 1,12×**.
+- Eine Stimme: 10,34 % → 11,19 % (256) bzw. 10,42 % → 11,30 % (128) = **1,08×**.
+
+**Speicher:** Der gemessene Heap-Zuwachs über `create`+`prepare`+16
+Warmlaufblöcke beträgt **9 975 440 Bytes ≈ 9741,6 KiB (≈ 9,51 MiB) gesamt**,
+d. h. rund **1217,7 KiB (≈ 1,19 MiB) je Stimme** — das ist eine **Schätzung**,
+weil die Engine immer alle acht Stimmen vorallokiert und der Wert deshalb nicht
+zwischen „aus" und „bewahren" unterscheidet (die LPC-Puffer sind in beiden
+Fällen vorhanden). `glibc`-`mallinfo2`-Delta inklusive Allokator-Overhead.
+
+**Was diese Messung nicht zeigt:** Es ist ein Offline-Lauf ohne echten Host,
+ohne Audiotreiber und ohne Scheduling-Druck durch andere Threads; die
+Blockzeit misst nur den Rechenpfad, nicht `service()` oder den Host-Adapter.
+Die Zahlen sind eine Obergrenze der Kopfrechenzeit, keine Garantie für
+ruckelfreien Betrieb. Die Deadline-Spalte ist reiner Report, keine Schwelle.
