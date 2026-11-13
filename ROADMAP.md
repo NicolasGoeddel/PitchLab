@@ -8,6 +8,8 @@
 
 PitchLab wird ein modularer, host-neutraler C11-Kern, in dem Orchestrierung, Parameter, Routing, Zustand und Latenz an genau einer Stelle liegen. Host-Adapter für JUCE und DPF sind dünne Übersetzer; DSP-, Analyse-, MIDI- und Formant-Stufen werden über klar definierte C-Interfaces gesteckt und einzeln getestet. Live-Betrieb bleibt nicht verhandelbar: keine Allokation, Locks oder Logs im Audio-Thread, deterministische Latenzmeldung, CPU-Reserve und ein nach Überlast wiederherstellbarer Zustand. Drei Feature-Achsen werden strukturell vorbereitet: komponierbare Pitch-/Faktor-Quellen, Formant-Erhaltung pro Engine/Modus und weiches Überblenden zwischen Konfigurationen. Die Reihenfolge folgt dem Leitprinzip „erst schlechte Architekturentscheidungen beseitigen, dann Features“; M0–M4 sind Aufräumen, M5–M7 bauen darauf auf.
 
+> **Mehr-Engine-Ausrichtung.** PitchLab beherbergt **dauerhaft mehrere Engines** nebeneinander — heute der Phase Vocoder (FFT) und PSOLA (Zeitbereich, Körner). Keine Engine wird zugunsten einer anderen aufgegeben; jede wird so gut wie möglich gemacht. Weitere Engines kommen mit WP-47 hinzu, ohne eine bestehende zu verdrängen. Jede Engine hat eigene Parameter neben den geteilten; die **UI wird später nach Engine gruppiert** (`⬜` geplant), damit der Nutzer erkennt, welcher Regler zu welcher Engine gehört und was beide teilen.
+
 ## 2. Definition of Done / globale Gates
 
 Diese Gates gelten für jedes Arbeitspaket und werden nicht pro Paket wiederholt:
@@ -684,8 +686,8 @@ Vorlauf** (interner Vorlauf, keine gemeldete Latenz), nicht die 20-ms-Blende
 (Beleg: Blende 0,001 bei intaktem Vorlauf bleibt grün, 2,13× / −2,30 dB; erst
 der auf 5 ms verkürzte Vorlauf wird rot, Loch −6,95 dB).
 **Noch offen (nicht erledigt):** Akkord-/Sprach-Klangvergleich im
-Produktionsmotor; Koeffizienten-Überblendung (WP-63 Rest) und DSP-Parameter
-(WP-62); Einschwingen nach dem Umschalten 400 ms statt angestrebt ≤ 300 ms
+Produktionsmotor; Koeffizienten-Überblendung (WP-63 Rest);
+Einschwingen nach dem Umschalten 400 ms statt angestrebt ≤ 300 ms
 (Ursache: Pegelregler mit 100-ms-Zeitkonstante). Status **✅️** (Restpunkte
 oben als offen geführt).
 
