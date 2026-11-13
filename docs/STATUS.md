@@ -5398,7 +5398,7 @@ An einem realistischen Glottissignal (Rosenberg-Impulse, drei
 Formantresonatoren) sind es bei 70 % sogar **10,4 dB** weniger Rauschanteil
 (−28,0 → −38,4 dB).
 
-**Tests:** `psola_mix` neu; `make test` **66 registriert, 100 % grün**
+**Tests:** `psola_mix` neu; `make test` **67 registriert, 100 % grün**
 (45,18 s). T2 unangetastet, kein Push.
 
 ## WP-70b — Auto-Absenkung des Formant-Mix mit dem Faktor (2026-11-13)  ✅
@@ -5435,7 +5435,7 @@ eingegriffen wird. M3 ist bewusst kein Kriterium mehr: Bei dem verwendeten
 Summensignal ist das Rauschmaß ab etwa 75 % gesättigt; die Reglerwirkung wird
 dort von M1/M2 (Formantmaß) belegt.
 
-**Tests gesamt:** `make test` **66 registriert, 100 % grün** (46,14 s).
+**Tests gesamt:** `make test` **67 registriert, 100 % grün** (46,14 s).
 T2 unangetastet, kein Push.
 
 ## WP-48 — Umschaltblende im PSOLA-Formantpfad (2026-11-13)  ✅️
@@ -5462,10 +5462,19 @@ Eingangssamples für das volle Fenster da sind.
 | Loch | −11,0 dB | **−2,4 dB** |
 | Rückweg (aus→ein→aus) | Aussetzer | ohne Aussetzer |
 
-`make test` **66/66 grün**. T2 unangetastet, kein Push.
+`make test` **67/67 grün**. T2 unangetastet, kein Push.
+
+**Permanenter Regressionstest:** `psola_formant_switch` (ctest, Label `core`)
+sichert den Formant-Umschalter dauerhaft ab — Klick ≤ 3×, Pegel-Loch ≥ −5 dB,
+Endpegel-Differenz ≤ 6 dB. Ist-Werte **1,55× / −2,25 dB / −1,09 dB**,
+Laufzeit 0,50 s; `make test` 67/67.
+
+**Nebenbefund:** Der eigentliche Schutz gegen Klick und Pegel-Burst ist der
+**200-ms-Vorlauf**, nicht die 20-ms-Blende (interner Vorlauf, keine gemeldete
+Latenz). Beleg aus dem Rotnachweis: mit Blende 0,001, aber intaktem Vorlauf
+bleibt der Test grün (2,13× / −2,30 dB); erst der auf 5 ms verkürzte Vorlauf
+macht ihn rot (Loch −6,95 dB).
 
 **Offen (nicht erledigt):**
 - Einschwingen nach dem Umschalten 400 ms statt angestrebt ≤ 300 ms; Ursache
   ist der Pegelregler mit 100 ms Zeitkonstante.
-- Ein permanenter Regressionstest für Klick/Pegel liegt noch nicht in
-  `tests/`; bisher nur eine Einmal-Messung in `tmp/`.

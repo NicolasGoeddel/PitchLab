@@ -1011,6 +1011,14 @@ target_compile_options(pl_psola_mix_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_psola_mix_test)
 add_test(NAME psola_mix COMMAND pl_psola_mix_test)
 
+# WP-48: Formant-Umschalter IGNORE -> PRESERVE mitten im Lauf. Prueft Klick
+# (max|dx| <= 3x), Pegel-Loch (>= -5 dB) und Endpegel-Differenz (<= 6 dB).
+# Braucht keine Referenzquellen -> Label "core" (siehe Zuweisung unten).
+add_executable(pl_psola_formant_switch_test psola_formant_switch_test.c)
+target_link_libraries(pl_psola_formant_switch_test PRIVATE pl_instance m)
+target_compile_options(pl_psola_formant_switch_test PRIVATE -Wall -Wextra)
+add_test(NAME psola_formant_switch COMMAND pl_psola_formant_switch_test)
+
 # ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #

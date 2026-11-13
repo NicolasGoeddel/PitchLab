@@ -674,13 +674,20 @@ Gewinn, doppelte Laufzeit). `make test` **60 registriert, 100 % grün**.
 (20-ms-Überblendung zwischen Direktpfad und LPC-Ausgang in beiden Richtungen,
 200 ms Vorlauf) und Koeffizientenschätzung erst bei gefülltem
 2048-Sample-Analysefenster. Gemessen: Klick 7,8× → 1,54×, Pegel-Burst
-+17,6 dB → +3,0 dB, Loch −11,0 dB → −2,4 dB; `make test` 66/66.
++17,6 dB → +3,0 dB, Loch −11,0 dB → −2,4 dB; `make test` 67/67.
+**Permanenter Regressionstest:** `psola_formant_switch` (ctest, Label `core`)
+sichert den Formant-Umschalter dauerhaft ab — Klick ≤ 3×, Pegel-Loch ≥ −5 dB,
+Endpegel-Differenz ≤ 6 dB; Ist-Werte **1,55× / −2,25 dB / −1,09 dB**,
+Laufzeit 0,50 s.
+**Nebenbefund:** Hauptschutz gegen Klick und Pegel-Burst ist der **200-ms-
+Vorlauf** (interner Vorlauf, keine gemeldete Latenz), nicht die 20-ms-Blende
+(Beleg: Blende 0,001 bei intaktem Vorlauf bleibt grün, 2,13× / −2,30 dB; erst
+der auf 5 ms verkürzte Vorlauf wird rot, Loch −6,95 dB).
 **Noch offen (nicht erledigt):** Akkord-/Sprach-Klangvergleich im
 Produktionsmotor; Koeffizienten-Überblendung (WP-63 Rest) und DSP-Parameter
 (WP-62); Einschwingen nach dem Umschalten 400 ms statt angestrebt ≤ 300 ms
-(Ursache: Pegelregler mit 100-ms-Zeitkonstante); ein permanenter
-Regressionstest für Klick/Pegel fehlt noch (bisher nur Einmal-Messung in
-`tmp/`). Status **✅️** (Restpunkte oben als offen geführt).
+(Ursache: Pegelregler mit 100-ms-Zeitkonstante). Status **✅️** (Restpunkte
+oben als offen geführt).
 
 #### WP-49 — Ein-Stimmen-Spielverhalten: Übernahme und Notenstapel 🚧
 `Bezug:` Nutzerbefund „bei MIDI_MONO springt der Ton langsamer an als bei MIDI_POLY, schnelle Linien klingen leiser“; F3, F8 · `Abhängig:` WP-46 (MIDI_MONO läuft über den Poly-Motor mit wirksamer Grenze 1) · `Risiko:` mittel (Spielgefühl, Notenverwaltung) · `Live:` hoch (Ansprache, Pegel, Legato)
