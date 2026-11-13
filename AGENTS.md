@@ -109,6 +109,14 @@ git-Submodul unter `third_party/JUCE` (gepinnt auf 8.0.12) und wird mit
 Hinweis: `make`/`make debug` benötigen die drei Plugin-Artefakte
 (VST3/LV2/Standalone) und prüfen deren Vorhandensein.
 
+## Temporäre Arbeitsdateien
+- Messprogramme, Prototypen, Einmal-Skripte, Zwischenergebnisse und kompilierte
+  Test-Binaries gehören nach `tmp/` im Projekt-Root.
+- `/tmp` (System-Temp) wird dafür nicht mehr verwendet.
+- `tmp/` ist per `.gitignore` ausgenommen (`tmp/*`, Ausnahme `tmp/.gitkeep`);
+  nichts daraus wird committet.
+- Der Inhalt von `tmp/` ist Wegwerf-Material und darf jederzeit gelöscht werden.
+
 ## Schichtregeln
 - src/core, src/dsp, src/analysis, src/midi: NUR C11. Keine Includes aus
   JUCE, DPF, Host-SDKs. Keine C++-Features, keine Exceptions, kein RTTI.

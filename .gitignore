@@ -60,3 +60,7 @@ carla-*.log
 # dist: nur die Versions-Summen sind versioniert, keine Binaries.
 dist/*
 !dist/SHA256SUMS
+
+# Temporäre Arbeitsdateien (Messprogramme, Prototypen, Zwischenergebnisse)
+tmp/*
+!tmp/.gitkeep
