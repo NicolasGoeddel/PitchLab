@@ -100,6 +100,14 @@ struct PL_Lpc {
     double gamma;           /* Zielwert der Pole-Daempfung                  */
     double gammaCur;        /* geglaetteter Wert, im Block verwendet        */
     double bweGain;         /* Gewinnausgleich der Expansion                */
+
+    /* WP-70a: Praegestaerke der Formant-Stufe (0 = neutral, 1 = voll).
+     * Wird als zusaetzliche Pol-Daempfung gerechnet, NICHT als Dry/Wet-Mix:
+     * Ein Mix im Zeitbereich wuerde zwei Signale mit unterschiedlicher
+     * Gruppenlaufzeit addieren und damit kammfiltern. Hier gibt es nur einen
+     * Pfad, nur die Polradien aendern sich. */
+    double formantMix;      /* Zielwert                                     */
+    double mixCur;          /* geglaetteter Wert, im Block verwendet        */
     double hpB0, hpB1, hpB2, hpA1, hpA2;
     double hpX1[2], hpX2[2], hpY1[2], hpY2[2];
 
@@ -447,6 +455,8 @@ void pl_lpc_reset(PL_Lpc* l)
     l->gamma    = 1.0;
     l->gammaCur = 1.0;
     l->bweGain  = 1.0;
+    l->formantMix = 1.0;
+    l->mixCur     = 1.0;
     l->coefIdx  = -1;
     for (i = 0; i <= PL_LPC_ORDER; ++i)
         l->kCur[i] = 0.0;
@@ -533,6 +543,23 @@ double pl_lpc_get_formant_shift(const PL_Lpc* l)
     return (l != NULL) ? l->formantShift : 1.0;
 }
 
+/* ---- WP-70a: Praegestaerke der Formant-Stufe --------------------------- */
+void pl_lpc_set_formant_mix(PL_Lpc* l, double mix)
+{
+    if (l == NULL)
+        return;
+    if (!isfinite(mix))
+        mix = 1.0;
+    if (mix < 0.0) mix = 0.0;
+    if (mix > 1.0) mix = 1.0;
+    l->formantMix = mix;
+}
+
+double pl_lpc_get_formant_mix(const PL_Lpc* l)
+{
+    return (l != NULL) ? l->formantMix : 1.0;
+}
+
 /* ---- Tracking-Hochpass (WP-66) ----------------------------------------- */
 void pl_lpc_set_tracking_f0(PL_Lpc* l, double f0OutHz)
 {
@@ -603,14 +630,18 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
     if (nChannels < 1)
         nChannels = 1;
 
-    /* Die Bandwidth Expansion wird mit 20 ms nachgefuehrt, damit ein
-     * Faktorwechsel die Pole nicht sprunghaft verschiebt. */
+    /* Die Bandwidth Expansion und die Praegestaerke werden mit 20 ms
+     * nachgefuehrt, damit ein Parameterwechsel die Pole nicht sprunghaft
+     * verschiebt. */
     {
         const double gCoef = 1.0 - exp(-(double)nSamples
                                        / (0.020 * l->sampleRate));
         l->gammaCur += (l->gamma - l->gammaCur) * gCoef;
         if (fabs(l->gammaCur - l->gamma) < 1.0e-6)
             l->gammaCur = l->gamma;
+        l->mixCur += (l->formantMix - l->mixCur) * gCoef;
+        if (fabs(l->mixCur - l->formantMix) < 1.0e-6)
+            l->mixCur = l->formantMix;
     }
 
     /* Koeffizienten aktualisieren, wenn faellig. */
@@ -646,10 +677,14 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                      * nur auf der Synthese-Seite; damit war die Kette nicht
                      * mehr invers und der Unterschied blieb als inter-
                      * harmonischer Muell uebrig. */
-                    gk = l->gammaCur;
+                    /* WP-70a: Praegestaerke als Pol-Daempfung. Bei mix = 0
+                     * verschwinden alle Pole (A(z) = 1), die Kette ist dann
+                     * exakt transparent - gleiche Latenz, keine Phasen-
+                     * differenz, kein Kammfilter. */
+                    gk = l->gammaCur * l->mixCur;
                     for (k2 = 1; k2 <= PL_LPC_ORDER; ++k2) {
                         aSm[k2] *= gk;
-                        gk *= l->gammaCur;
+                        gk *= l->gammaCur * l->mixCur;
                     }
 
                     memcpy(l->aPrev, l->aCur,

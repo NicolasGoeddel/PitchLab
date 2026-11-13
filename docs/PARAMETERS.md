@@ -603,6 +603,50 @@ die Eingangshistorie des FIR-Zweigs mit Nullen beginnt. Die Hochpass-Grenze
 (75 Hz) wandert mit der Stauchung mit. Messwerte und Testkriterien stehen in
 `docs/STATUS.md` (WP-62) und in `tests/psola_shift_test.c`.
 
+## 8c. `formantMix` — Prägestärke der Formant-Stufe (WP-70a)
+
+| Feld | Wert |
+|---|---|
+| Bereich | 0 … 100 % |
+| Default | 100 % (voller Formant-Erhalt) |
+| Schritt | 1 % |
+| Automatisierbar | ja |
+| Wirkstelle | `pl_lpc` (Polradien des Forward-Filters), gespiegelt über `pl_poly_swap` |
+| Vorbedingung | Motor `PSOLA` **und** Formant-Stufe `bewahren` |
+
+**Was der Hörer merkt:** Der Formant-Erhalt kann bei starkem Up-Pitch in den
+Lücken zwischen den Obertönen einen breiten Rauschbauch aufreißen (Atem- und
+Restaural treffen die Resonanzen voll, die Harmonischen nur teilweise). Dieser
+Regler stellt ein, wie stark die Stufe überhaupt prägt: 100 % = volle
+Stimmfärbung, 0 % = Stufe neutral, das Signal geht unverändert durch.
+
+**Mechanismus:** Kein Dry/Wet-Mix, sondern eine **Pol-Dämpfung**:
+
+```
+a_k_neu = a_k * (gamma * mix)^k
+```
+
+Bei `mix = 0` verschwinden alle Pole (A(z) = 1). Weil nur **ein** Pfad
+existiert, gibt es keine Gruppenlaufzeit-Differenz zwischen „trocken" und
+„nass" — also kein Kammfilter, keine zusätzliche Latenz. Der Übergang wird mit
+20 ms geglättet.
+
+**Messung** (`psola_mix`, 120-Hz-Stimme mit 2 % Atemanteil, +12 HT):
+
+| mix | Rauschanteil (Muell/RMS²) | Formantmaß (Band-Ratio, +7 HT) |
+|---|---|---|
+| 100 % | −23,3 dB | +27,4 dB |
+| 70 % | **−28,2 dB** | — |
+| 0 % | — | +15,9 dB (ohne Stufe: +15,7 dB) |
+
+Bei 70 % sinkt der Rauschanteil um 4,9 dB, an einem echten Glottissignal um
+10,4 dB. Bei 0 % ist das Ergebnis mit dem Pfad ohne Formant-Stufe identisch
+(0,3 dB Abstand), der Pegel bleibt über den ganzen Regelbereich konstant
+(Verhältnis 1,008).
+
+**Empfehlung:** 60–80 % sind der brauchbare Bereich — dort bleibt die
+Stimmfärbung weitgehend erhalten, der Rauschbauch ist aber deutlich kleiner.
+
 ---
 
 ## 9. Parameter-Referenz (maschinenlesbar, Code-Wahrheit)
@@ -649,4 +693,5 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `velocityCeiling` | float | -30.0 … 0.0 | 0.1 | -6.0 | ja | - | MIDI_OUT |
 | `engineMotor` | choice | - | - | Phase Vocoder | nein | Phase Vocoder, PSOLA | POLY_ENGINE |
 | `formantShiftRatio` | float | 0.0 … 100.0 | 1.0 | 100.0 | ja | - | POLY_ENGINE |
+| `formantMix` | float | 0.0 … 100.0 | 1.0 | 100.0 | ja | - | POLY_ENGINE |
 <!-- END GENERATED -->

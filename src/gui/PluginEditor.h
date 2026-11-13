@@ -39,6 +39,7 @@ private:
     juce::Label maxVoicesLabel, voiceMixLabel, dryWetLabel, spreadLabel;
     juce::Label motorLabel;
     juce::Label formantShiftLabel;
+    juce::Label formantMixLabel;
     juce::Label phaseLockLabel;
     juce::Label formantLabel;
     juce::Label midiToggleLabel, bendLabel, sourceLabel, referenceLabel;
@@ -58,6 +59,7 @@ private:
 
     juce::Slider pitchSlider, dryWetSlider, spreadSlider;
     juce::Slider formantShiftSlider;
+    juce::Slider formantMixSlider;
     juce::Slider glideSlider, velocityFloorSlider, velocityCeilingSlider;
     juce::Slider a4Slider, confidenceGateSlider, pitchThresholdSlider;
 
@@ -90,6 +92,7 @@ private:
     std::unique_ptr<ComboAttachment>  voiceMixAttachment;
     std::unique_ptr<ComboAttachment>  motorAttachment;
     std::unique_ptr<SliderAttachment> formantShiftAttachment;
+    std::unique_ptr<SliderAttachment> formantMixAttachment;
     std::unique_ptr<SliderAttachment> dryWetAttachment;
     std::unique_ptr<SliderAttachment> spreadAttachment;
     std::unique_ptr<ButtonAttachment> midiAttachment;

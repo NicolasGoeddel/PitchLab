@@ -59,6 +59,9 @@ typedef enum {
      * Neu am Ende angehaengt; die bestehenden IDs und Choice-Indizes bleiben
      * unveraendert. */
     PL_PARAM_FORMANT_SHIFT,
+    /* WP-70a: Praegestaerke der Formant-Stufe in Prozent. 100 % = voller
+     * Formant-Erhalt, 0 % = neutral (kein Filter). Neu am Ende angehaengt. */
+    PL_PARAM_FORMANT_MIX,
     PL_PARAM_COUNT
 } PL_ParamId;
 

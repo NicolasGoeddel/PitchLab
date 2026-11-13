@@ -582,6 +582,13 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
                                            (double)value * 0.01);
         break;
 
+    case PL_PARAM_FORMANT_MIX:
+        /* WP-70a: Praegestaerke der Formant-Stufe, ebenfalls direkt. */
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_formant_mix(s->polySwap,
+                                         (double)value * 0.01);
+        break;
+
     case PL_PARAM_COUNT:
         break;
     }
@@ -1326,6 +1333,21 @@ double pl_instance_get_formant_shift(const PL_Instance* s)
     if (s == NULL || s->polySwap == NULL)
         return 1.0;
     return pl_poly_swap_get_formant_shift(s->polySwap);
+}
+
+/* WP-70a: Praegestaerke der Formant-Stufe (1.0 = voll, 0.0 = neutral). */
+void pl_instance_set_formant_mix(PL_Instance* s, double mix)
+{
+    if (s == NULL || s->polySwap == NULL)
+        return;
+    pl_poly_swap_set_formant_mix(s->polySwap, mix);
+}
+
+double pl_instance_get_formant_mix(const PL_Instance* s)
+{
+    if (s == NULL || s->polySwap == NULL)
+        return 1.0;
+    return pl_poly_swap_get_formant_mix(s->polySwap);
 }
 
 /* WP-48b: 0 = Vocoder (Default), 1 = PSOLA. Nur ein atomarer Wunsch;

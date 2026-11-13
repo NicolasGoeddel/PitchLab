@@ -268,6 +268,11 @@ void pl_instance_set_formant_mode(PL_Instance* inst, int mode);
  * 0.0 = sie wandert mit der Tonhoehe). */
 void   pl_instance_set_formant_shift(PL_Instance* inst, double ratio);
 double pl_instance_get_formant_shift(const PL_Instance* inst);
+
+/* WP-70a: Praegestaerke der Formant-Stufe 0..1 (1.0 = voller Erhalt,
+ * 0.0 = neutral). Wirkt als Pol-Daempfung im LPC-Pfad, nicht als Dry/Wet. */
+void   pl_instance_set_formant_mix(PL_Instance* inst, double mix);
+double pl_instance_get_formant_mix(const PL_Instance* inst);
 /* Liefert den zuletzt gesetzten Modus (atomar, jeder Thread). Default Ignore. */
 int  pl_instance_get_formant_mode(const PL_Instance* inst);
 

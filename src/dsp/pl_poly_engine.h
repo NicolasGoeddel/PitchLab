@@ -84,6 +84,10 @@ void  pl_poly_engine_set_formant_mode(PL_PolyEngine* eng, int mode);
  * in prepare() angewendet. Nur Control-Thread. */
 void  pl_poly_engine_set_formant_shift(PL_PolyEngine* eng, double ratio);
 
+/* WP-70a: Praegestaerke der Formant-Stufe 0..1 (1.0 = Erhalt, 0.0 = neutral).
+ * Wird als Pol-Daempfung gerechnet, nicht als Dry/Wet-Mix. */
+void  pl_poly_engine_set_formant_mix(PL_PolyEngine* eng, double mix);
+
 /* Globaler Halbton-Offset (Parameter pitchSemitones). Addiert sich auf alle
  * klingenden Noten; intern wird 2^(semitones/12) gebildet und auf 0.25..4.0
  * begrenzt. */

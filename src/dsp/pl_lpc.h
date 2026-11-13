@@ -152,6 +152,25 @@ void pl_lpc_set_formant_shift(PL_Lpc* l, double ratio);
 double pl_lpc_get_formant_shift(const PL_Lpc* l);
 
 /*
+ * WP-70a: Praegestaerke der Formant-Stufe, 0 .. 1.
+ *
+ * 1.0 = voller Formant-Erhalt (LPC-Kette wie bisher), 0.0 = neutral (kein
+ * Filter, das Signal geht unveraendert durch).
+ *
+ * Die Wirkung wird als zusaetzliche Daempfung der Polradien gerechnet
+ * (a_k * (gamma * mix)^k), NICHT als Dry/Wet-Mix im Zeitbereich. Ein Mix
+ * zweier Signale mit unterschiedlicher Gruppenlaufzeit wuerde kammfiltern;
+ * hier gibt es nur einen Pfad, und bei mix = 0 verschwinden die Pole ganz
+ * (A(z) = 1). Latenz und Phasenlage bleiben damit ueber den ganzen
+ * Regelbereich identisch.
+ *
+ * Der Uebergang wird mit 20 ms geglaettet. Wirksam nur im Formant-Pfad
+ * (formantMode PRESERVE).
+ */
+void   pl_lpc_set_formant_mix(PL_Lpc* l, double mix);
+double pl_lpc_get_formant_mix(const PL_Lpc* l);
+
+/*
  * WP-66: Tracking-Hochpass vor dem Forward-Filter.
  *
  * Unterhalb der gepitchten Grundfrequenz liegt keine musikalische Information,

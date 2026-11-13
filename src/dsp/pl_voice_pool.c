@@ -48,6 +48,7 @@ struct PL_VoicePool {
     int    phaseLock;              /* WP-45-Modus 0=Aus..3=Traege, 4=Gebiet */
     int    formantMode;            /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     double formantShift;           /* WP-62: 1.0=Erhalt, 0.0=wandert mit */
+    double formantMix;             /* WP-70a: Praegestaerke 0..1          */
     float  panCoef;                /* 1-Pol-Koeffizient der Pan-Glaettung */
     float  primeFadeInc;           /* Gain-Rampe des Anticlick-Fades nach Priming */
     unsigned long long orderCounter;
@@ -143,6 +144,7 @@ PL_VoicePool* pl_voice_pool_create(void)
     pool->phaseLock  = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
     pool->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
     pool->formantShift = 1.0;
+    pool->formantMix   = 1.0;
     pool->panCoef    = 0.0f;
     pool->orderCounter = 0;
 
@@ -257,8 +259,11 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
             pl_lpc_set_delay((PL_Lpc*)vo->lpc,
                              pl_psola_voice_latency(vo->psola));
         /* WP-62: gespiegelte Formant-Shift-Ratio vererben. */
-        if (vo->lpc != NULL)
+        if (vo->lpc != NULL) {
             pl_lpc_set_formant_shift((PL_Lpc*)vo->lpc, pool->formantShift);
+            /* WP-70a: Praegestaerke ebenfalls. */
+            pl_lpc_set_formant_mix((PL_Lpc*)vo->lpc, pool->formantMix);
+        }
         if (vo->engine != NULL) {
             sparta_pitchShift_setSmoothingTimeSec(vo->engine,
                                                   (double)pool->glideMs * 0.001);
@@ -434,6 +439,23 @@ void pl_voice_pool_set_formant_shift(PL_VoicePool* pool, double ratio)
     for (v = 0; v < PL_MAX_VOICES; v++)
         if (pool->voices[v].lpc != NULL)
             pl_lpc_set_formant_shift((PL_Lpc*)pool->voices[v].lpc, ratio);
+}
+
+/* WP-70a: Praegestaerke der Formant-Stufe (1.0 = voller Erhalt, 0.0 = neutral). */
+void pl_voice_pool_set_formant_mix(PL_VoicePool* pool, double mix)
+{
+    int v;
+
+    if (pool == NULL)
+        return;
+    if (!isfinite(mix))
+        mix = 1.0;
+    if (mix < 0.0) mix = 0.0;
+    if (mix > 1.0) mix = 1.0;
+    pool->formantMix = mix;
+    for (v = 0; v < PL_MAX_VOICES; v++)
+        if (pool->voices[v].lpc != NULL)
+            pl_lpc_set_formant_mix((PL_Lpc*)pool->voices[v].lpc, mix);
 }
 
 void pl_voice_pool_set_spread(PL_VoicePool* pool, float spread01)

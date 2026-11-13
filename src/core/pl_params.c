@@ -114,7 +114,12 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_FORMANT_SHIFT] =
     { "formantShiftRatio", "Formant Shift", PL_PARAM_FLOAT,
       0.0, 100.0, 100.0, 1.0, 1, NULL, 0,
-      "%", "Formant-Erhalt: 100 % = Huelle bleibt, 0 % = wandert mit.", "Engine" }
+      "%", "Formant-Erhalt: 100 % = Huelle bleibt, 0 % = wandert mit.", "Engine" },
+    /* WP-70a: Wirkt nur im PSOLA-Motor mit Formant-Modus PRESERVE. */
+    [PL_PARAM_FORMANT_MIX] =
+    { "formantMix", "Formant Amount", PL_PARAM_FLOAT,
+      0.0, 100.0, 100.0, 1.0, 1, NULL, 0,
+      "%", "Praegestaerke der Formant-Stufe: 100 % = voll, 0 % = neutral.", "Engine" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -143,7 +148,8 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_VELOCITY_FLOOR]       = PL_TARGET_MIDI_OUT,
     [PL_PARAM_VELOCITY_CEILING]     = PL_TARGET_MIDI_OUT,
     [PL_PARAM_ENGINE_MOTOR]         = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_FORMANT_SHIFT]        = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_FORMANT_SHIFT]        = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_FORMANT_MIX]          = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

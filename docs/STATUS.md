@@ -5353,3 +5353,50 @@ unverändert bleibt. Das ist billig, vom Nutzer dosierbar und macht den
 Zielkonflikt „Formant-Erhalt gegen Rauschverstärkung" zu einer Einstellung
 statt zu einem Entweder-Oder. Alternativ ein harmonischer Separator, der nur
 den periodischen Anteil formt (deutlich aufwendiger).
+
+## WP-70a — `formantMix`: Prägestärke der Formant-Stufe (2026-11-13)  ✅
+
+Der Nutzer hat den Rauschbauch im Spektrumanalysator sichtbar gemacht: blau
+(nur PSOLA) zeigt messerscharfe Obertöne mit tiefschwarzen Lücken, rot (mit
+LPC) breite Resonanzberge und dazwischen einen Rauschbauch bis −24 dB. Damit
+war die physikalische Diagnose bestätigt und die Entscheidung klar: Aus dem
+mathematischen Dilemma wird ein Werkzeug.
+
+**Umsetzung nach dem DSP-Hinweis des Nutzers — kein Dry/Wet im Zeitbereich,
+sondern Pol-Dämpfung.** Zwei Signale mit unterschiedlicher Gruppenlaufzeit zu
+addieren hätte kammgefiltert. Stattdessen werden die Polradien der
+Formant-Stufe skaliert:
+
+```
+a_k_neu = a_k * (gamma * mix)^k
+```
+
+Bei `mix = 0` verschwinden alle Pole (A(z) = 1) — die Stufe ist dann exakt
+neutral, mit **identischer Latenz und Phasenlage**, weil nur ein Pfad
+existiert. Der Übergang wird mit 20 ms geglättet. Der Wert wirkt auf
+Whitening und Forward-Filter **gleichzeitig** (derselbe gespeicherte Satz),
+die Kette bleibt also invers.
+
+**Neuer Parameter** `formantMix` (float, 0–100 %, Default 100 %,
+automatisierbar) mit Deskriptor-Eintrag, Regler „Formant Amount (%)" in der
+Gruppe Voices und Abschnitt 8c in `docs/PARAMETERS.md`. Bewusste
+Folgeänderungen: `params_golden.txt` um genau eine Zeile erweitert,
+VST3-Probe 22 Host-Parameter, `params_descriptor` 21.
+
+**Messung** (neuer ctest `psola_mix`):
+
+| Kriterium | Ist |
+|---|---|
+| M1 Band-Ratio bei 100 % | **+27,4 dB** |
+| M2 Band-Ratio bei 0 % | +15,9 dB — Pfad ohne Stufe: +15,7 dB (**Abstand 0,3 dB**) |
+| M3 Rauschanteil 100 % → 70 % | **−23,3 → −28,2 dB (4,9 dB)** |
+| M4 Pegel über 100/70/50/0 % | Verhältnis 1,008 |
+| M5 Müll bei 0 % (sauberes Signal) | −86,9 dB |
+| M6 Allokationen | 0 |
+
+An einem realistischen Glottissignal (Rosenberg-Impulse, drei
+Formantresonatoren) sind es bei 70 % sogar **10,4 dB** weniger Rauschanteil
+(−28,0 → −38,4 dB).
+
+**Tests:** `psola_mix` neu; `make test` **66 registriert, 100 % grün**
+(45,18 s). T2 unangetastet, kein Push.

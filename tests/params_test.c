@@ -32,7 +32,8 @@ static const char* const kExpectedIds[] = {
     "pitchSource", "pitchReference", "glideMs", "maxVoices", "voiceMix",
     "dryWet", "spread", "velocityFloor", "velocityCeiling",
     "engineMotor",  /* WP-48b, bewusst am Ende */
-    "formantShiftRatio" /* WP-62, bewusst am Ende */
+    "formantShiftRatio", /* WP-62, bewusst am Ende */
+    "formantMix"    /* WP-70a, bewusst am Ende */
 };
 
 static int is_automatable(const char* id)
@@ -44,7 +45,8 @@ static int is_automatable(const char* id)
         || strcmp(id, "spread") == 0
         || strcmp(id, "velocityFloor") == 0
         || strcmp(id, "velocityCeiling") == 0
-        || strcmp(id, "formantShiftRatio") == 0;
+        || strcmp(id, "formantShiftRatio") == 0
+        || strcmp(id, "formantMix") == 0;
 }
 
 static int strings_equal(const char* const* a, int na,
@@ -80,8 +82,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 20);   /* WP-62: formantShiftRatio ergaenzt */
-    CHECK(pl_params_count() == 20);
+    CHECK(expectedCount == 21);   /* WP-70a: formantMix ergaenzt */
+    CHECK(pl_params_count() == 21);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -101,7 +103,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 20);
+    CHECK((int)PL_PARAM_COUNT == 21);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {

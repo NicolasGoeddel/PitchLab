@@ -87,6 +87,10 @@ void pl_poly_swap_set_formant_mode(PL_PolySwap* s, int mode);
 void pl_poly_swap_set_formant_shift(PL_PolySwap* s, double ratio);
 double pl_poly_swap_get_formant_shift(const PL_PolySwap* s);
 
+/* WP-70a: Praegestaerke der Formant-Stufe 0..1 (1.0 = Erhalt, 0.0 = neutral). */
+void   pl_poly_swap_set_formant_mix(PL_PolySwap* s, double mix);
+double pl_poly_swap_get_formant_mix(const PL_PolySwap* s);
+
 /* Gate-Wunsch und wirksame Stimmen-Obergrenze (WP-46 Schritt 2) auf die
  * aktive Engine und den Spiegel fuer kuenftige Builds. Nur Control-Thread
  * (service()/prepare); atomar. */
