@@ -5259,3 +5259,59 @@ eigene Schritt.
 **Tests:** `lpc_inverse` neu; `make test` **64 registriert, 100 % grün**
 (35,29 s). `psola_formant`, `psola_shift`, `psola_vibrato` und `psola_alias`
 unverändert grün; T2 unangetastet, kein Push.
+
+## WP-68 — Koeffizienten-Jitter: geglättet, aber nicht die Rauschursache (2026-11-13)  ✅ (Teilziel)
+
+**Nutzerbefund:** Das unregelmäßige Rauschen ist sofort da, wenn die Formant-
+Stufe eingeschaltet wird — auch bei Formant-Shift 0 %.
+
+**Erste Messung, und sie bestätigt den Befund:** Gehaltener Vokal durch die
+LPC-Kette, Koeffizientenänderung je Update:
+
+| Signal | mittlere Änderung | maximale Änderung | Müll/Harmonische |
+|---|---|---|---|
+| trocken | 0,00001 | 0,0003 | −80,1 dB |
+| + 2 % Rauschen | **0,00604** | **0,0529** | **−45,6 dB** |
+| + 5 % Rauschen | 0,00632 | 0,0575 | −37,7 dB |
+
+Bei 2 % Atemanteil springt der Koeffizientensatz also 180-mal stärker, und der
+Müll steigt um 34,5 dB. Bei Formant-Shift 0 % sind die Werte identisch (−45,5 dB)
+— der FIR-Zweig ist nicht beteiligt.
+
+**Umgesetzt:** Die **Reflexionskoeffizienten** werden über 50 ms geglättet
+(`PL_LPC_KSMOOTH_MS`), danach wird der Polsatz per step-up-Rekursion
+zurückgebildet (`lpc_from_reflection`). Das ist die sichere Variante: Jeder
+Reflexionskoeffizient liegt in (−1, 1), und jede konvexe Mischung liegt wieder
+dort — die gefilterten Sätze sind also **garantiert stabil**, anders als eine
+Glättung der `a_k` direkt. Gemessen: mittlere Änderung **0,00604 → 0,00056**
+(Faktor 10), Maximum **0,0529 → 0,0050**. Neuer ctest `lpc_jitter` (J1–J4).
+
+**Was NICHT hilft — ebenfalls gemessen:**
+- **Stärkere Bandwidth Expansion.** Eine Grunddämpfung von 0,99 (Polradius
+  0,99 → 0,96) nimmt dem Formantberg seine Prägnanz: Band-Ratio **+5,4 → +0,4
+  dB**. Getestet bis γ = 0,88 (Verbesserung beim Rauschen nur 0,8 dB) — das
+  Verhältnis passt nicht. Die Expansion wirkt jetzt **beidseitig** (Whitening
+  und Forward mit demselben gedämpften Satz, das ist der WP-67-Gewinn), aber
+  mild: Basis 1,0, Steigung 0,02 wie zuvor.
+- **Polradius-Grenze über die Reflexionskoeffizienten.** Der Reflexions-
+  koeffizient ist nicht der Polradius; eine Grenze bei 0,88 änderte nichts
+  (alle Sätze lagen darunter).
+- **Whitening abschalten.** Ergebnis unverändert (−24,2 gegen −24,3 dB) — das
+  Whitening ist unschuldig.
+
+**Der entscheidende Befund:** Der **Forward-Filter allein** hebt Breitbandanteile
+um 18,8 dB an (Müll/RMS² −43,1 dB ohne Formantstufe, −24,3 dB mit). Bei
+Faktor 1,0 passiert das nicht (−40,9 gegen −40,5 dB) — es ist ein reiner
+Up-Pitch-Effekt: Nach dem Korn-Resampling liegen die Harmonischen bei f·F0,
+die Polstellen aber weiter bei F; das Rauschen liegt überall und trifft die
+Resonanzen voll, die Harmonischen nur teilweise. Der Formant-Erhalt ist damit
+strukturell ein Rauschverstärker für breitbandige Quellen — unabhängig von
+Jitter und Polschärfe.
+
+**Offen (nächster Schritt):** Den Breitbandanteil aus der Anregung nehmen,
+bevor er den Forward-Filter erreicht (z. B. Soft-Threshold auf dem Residuum,
+nur bei Voicing), oder die Filterstärke an die Harmonizität des Signals koppeln.
+
+**Tests:** `lpc_jitter` neu; `make test` **65 registriert, 100 % grün**.
+`psola_formant` F3 = +4,1 dB (vorher +5,4; die Glättung kostet etwas Schärfe),
+`lpc_inverse` I1 = −90,4 dB, I2 = 1,001. T2 unangetastet, kein Push.

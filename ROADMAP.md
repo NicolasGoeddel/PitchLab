@@ -983,6 +983,8 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-65 | Catmull-Rom im Korn gegen Aliasing | ✅ | F8 / Harmonizer |
 | WP-66 | Tracking-Hochpass vor dem Forward-Filter | ✅ | F8 / Harmonizer |
 | WP-67 | LPC-Kette wieder invers (kein Zipper) | ✅ | F8 / Harmonizer |
+| WP-68 | Koeffizienten-Jitter geglättet | ✅ | F8 / Harmonizer |
+| WP-69 | Rauschanteil der Anregung begrenzen | ⬜ | F8 / Harmonizer |
 | WP-70 | DPF-Adapter | ⬜ | F1, F2, F9 |
 | WP-71 | DPF-UI und Format-Notizen | ⬜ | Review §3a |
 | WP-80 | Cleanup und Namenskonventionen | ⬜ | F10, F12, F9 |

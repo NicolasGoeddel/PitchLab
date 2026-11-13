@@ -998,6 +998,12 @@ target_compile_options(pl_lpc_inverse_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_lpc_inverse_test)
 add_test(NAME lpc_inverse COMMAND pl_lpc_inverse_test)
 
+# WP-68: Koeffizienten-Stabilitaet bei Atem-/Rauschanteil (Jitter).
+add_executable(pl_lpc_jitter_test lpc_jitter_test.c)
+target_link_libraries(pl_lpc_jitter_test PRIVATE pl_dsp m)
+target_compile_options(pl_lpc_jitter_test PRIVATE -Wall -Wextra)
+add_test(NAME lpc_jitter COMMAND pl_lpc_jitter_test)
+
 # ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #

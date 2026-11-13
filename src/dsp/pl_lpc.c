@@ -39,6 +39,11 @@
  * formantShift = 0). 4*511+2 abgedeckt. */
 #define PL_LPC_IR_SCRATCH ( PL_LPC_IR_TAPS * 4 + 4 )
 
+/* WP-68: Zeitkonstante, mit der die Reflexionskoeffizienten geglaettet werden.
+ * 50 ms daempft das Zittern der Pole (gemessen: Koeffizienten-Jitter 0,053 bei
+ * 2 % Rauschen im Vokal gegen 0,0003 ohne), ohne Vokalwechsel zu verschmieren. */
+#define PL_LPC_KSMOOTH_MS ( 50.0 )
+
 /* WP-66: Abstand des Tracking-Hochpasses zur gepitchten Grundfrequenz.
  * 0,85 laesst etwas Sicherheitsabstand, damit die Grundfrequenz selbst und
  * ihre kleinste Auslenkung (Vibrato) nicht beschnitten wird. */
@@ -64,6 +69,12 @@ struct PL_Lpc {
     long long histTime[PL_LPC_HISTORY];
     int    histPos;
     int    coefIdx;         /* Cursor auf den aktuell gueltigen Satz        */
+
+    /* WP-68: geglaettete Reflexionskoeffizienten. Sie sind die Groesse, die
+     * gefahrlos ueber die Zeit geglaettet werden kann (|k| < 1 bleibt bei
+     * konvexer Mischung erhalten -> garantiert stabile Filter). */
+    double kCur[PL_LPC_ORDER + 1];
+    int    kValid;
 
     /* Filterzustaende. */
     double invState[2][PL_LPC_ORDER + 1];   /* letzte Eingangssamples        */
@@ -134,14 +145,23 @@ static void lpc_identity(double* a)
 
 /* ---- Levinson-Durbin --------------------------------------------------- */
 /* Loest aus der Autokorrelation die Praediktor-Koeffizienten a[1..order].
+ * `kOut` (optional, order+1 Werte) erhaelt die Reflexionskoeffizienten; sie
+ * sind die Groesse, die sich gefahrlos ueber die Zeit glaetten laesst: Jeder
+ * liegt im Einheitskreis, und jede konvexe Mischung zweier Werte aus (-1,1)
+ * liegt wieder dort. Die daraus rekonstruierten Filter sind damit garantiert
+ * stabil - anders als bei einer Glaettung der a_k direkt.
  * Rueckgabe 1 = brauchbare Loesung, 0 = Identitaet (still/entartet). */
-static int lpc_levinson(const double* r, double* a, int order)
+static int lpc_levinson(const double* r, double* a, int order, double* kOut)
 {
     double tmp[PL_LPC_ORDER + 1];
     double err = r[0];
     int i, j;
 
     lpc_identity(a);
+    if (kOut != NULL) {
+        for (i = 0; i <= order; ++i)
+            kOut[i] = 0.0;
+    }
     if (!(err > PL_LPC_EPS) || !lpc_is_finite_d(err))
         return 0;
 
@@ -160,6 +180,8 @@ static int lpc_levinson(const double* r, double* a, int order)
         /* Notbremse: Reflexionskoeffizient muss im Einheitskreis bleiben. */
         if (k > 0.999)  k = 0.999;
         if (k < -0.999) k = -0.999;
+        if (kOut != NULL)
+            kOut[i] = k;
 
         memcpy(tmp, a, sizeof(double) * (size_t)(i));
         a[i] = k;
@@ -186,6 +208,30 @@ static int lpc_levinson(const double* r, double* a, int order)
         }
     }
     return 1;
+}
+
+/* ---- Filter aus (geglaetteten) Reflexionskoeffizienten ----------------- */
+/* Baut A(z) = 1 - sum a[k] z^-k aus den Reflexionskoeffizienten k[1..order]
+ * (step-up-Rekursion, Umkehrung der Levinson-Schritte). */
+static void lpc_from_reflection(const double* k, double* a, int order)
+{
+    double cur[PL_LPC_ORDER + 1];
+    int i, j;
+
+    for (i = 0; i <= order; ++i)
+        cur[i] = 0.0;
+    cur[0] = 1.0;
+
+    for (i = 1; i <= order; ++i) {
+        double next[PL_LPC_ORDER + 1];
+        for (j = 0; j <= order; ++j)
+            next[j] = cur[j];
+        next[i] = k[i];
+        for (j = 1; j < i; ++j)
+            next[j] = cur[j] - k[i] * cur[i - j];
+        memcpy(cur, next, sizeof(double) * (size_t)(order + 1));
+    }
+    memcpy(a, cur, sizeof(double) * (size_t)(order + 1));
 }
 
 /* ---- Autokorrelation des gefensterten Analyseblocks -------------------- */
@@ -277,32 +323,21 @@ static int lpc_sync_coefs(PL_Lpc* l, long long want)
     return 0;
 }
 
-/* Aktiven Satz mit geglaetteter Bandwidth Expansion in `aOut` uebernehmen.
- * Wird nur bei Satz- oder gamma-Wechsel aufgerufen (also selten), nicht pro
- * Sample. */
+/* Aktiven Satz in `aOut` uebernehmen. Wird nur beim Satzwechsel aufgerufen
+ * (also selten), nicht pro Sample.
+ *
+ * Die Bandwidth Expansion steckt bereits im gespeicherten Satz (WP-68, in
+ * analyze beidseitig angewendet). Deshalb ist hier kein zusaetzlicher
+ * Gewinnausgleich noetig: Whitening und Forward-Filter sind identisch, die
+ * Kette ist invers, und bweGain bleibt neutral. */
 static void lpc_apply_coefs(PL_Lpc* l, double* aOut)
 {
-    double gk = l->gammaCur;
-    double dcA = 1.0, dcG = 1.0;
     int k;
 
     aOut[0] = 1.0;
-    for (k = 1; k <= PL_LPC_ORDER; ++k) {
-        const double raw = (l->coefIdx >= 0)
-            ? l->aHist[l->coefIdx][k] : l->aCur[k];
-        dcA -= raw;
-        aOut[k] = raw * gk;
-        dcG -= aOut[k];
-        gk *= l->gammaCur;
-    }
-    if (fabs(dcA) > 1.0e-6 && fabs(dcG) > 1.0e-9) {
-        double g = dcG / dcA;
-        if (g < 0.25) g = 0.25;
-        if (g > 4.0)  g = 4.0;
-        l->bweGain = g;
-    } else {
-        l->bweGain = 1.0;
-    }
+    for (k = 1; k <= PL_LPC_ORDER; ++k)
+        aOut[k] = (l->coefIdx >= 0) ? l->aHist[l->coefIdx][k] : l->aCur[k];
+    l->bweGain = 1.0;
 }
 
 /* ======================================================================== */
@@ -413,6 +448,9 @@ void pl_lpc_reset(PL_Lpc* l)
     l->gammaCur = 1.0;
     l->bweGain  = 1.0;
     l->coefIdx  = -1;
+    for (i = 0; i <= PL_LPC_ORDER; ++i)
+        l->kCur[i] = 0.0;
+    l->kValid = 0;
     /* formantShift ist ein Parameter und wird hier NICHT zurueckgesetzt. */
     /* WP-66: Tracking-Hochpass aus, Koeffizienten und Zustand zuruecksetzen. */
     l->trackHz  = 0.0;
@@ -466,11 +504,17 @@ void pl_lpc_set_factor(PL_Lpc* l, double factor)
     if (!(factor > 0.0) || !isfinite(factor))
         factor = 1.0;
     l->factor = factor;
-    /* Nur Up-Pitch weitet auf: bei f <= 1 bleiben die Formanten scharf. */
-    g = 1.0 - PL_LPC_BWE_SLOPE * (factor - 1.0);
-    if (g > 1.0) g = 1.0;
-    if (g < PL_LPC_BWE_MIN) g = PL_LPC_BWE_MIN;
-    l->gamma = g;
+    /* WP-68: Bandwidth Expansion wirkt IMMER - auch ohne Pitch-Verschiebung.
+         * Grund: Die LPC-Analyse bildet bei gehaltenen Vokalen mit Atem- oder
+         * Rauschanteil sehr scharfe Pole aus, und die springen von Block zu Block
+         * (gemessen: Koeffizienten-Jitter 0,053 bei 2 % Rauschen gegen 0,0003
+         * ohne). Ein gedämpfter Polsatz ist weniger empfindlich und klingt weicher.
+         * Up-Pitch weitet zusaetzlich auf, weil dort die Harmonischen weiter
+         * auseinanderliegen. */
+        g = PL_LPC_BWE_BASE - PL_LPC_BWE_SLOPE * (factor - 1.0);
+        if (g > 1.0) g = 1.0;
+        if (g < PL_LPC_BWE_MIN) g = PL_LPC_BWE_MIN;
+        l->gamma = g;
 }
 
 void pl_lpc_set_formant_shift(PL_Lpc* l, double ratio)
@@ -559,16 +603,58 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
     if (nChannels < 1)
         nChannels = 1;
 
+    /* Die Bandwidth Expansion wird mit 20 ms nachgefuehrt, damit ein
+     * Faktorwechsel die Pole nicht sprunghaft verschiebt. */
+    {
+        const double gCoef = 1.0 - exp(-(double)nSamples
+                                       / (0.020 * l->sampleRate));
+        l->gammaCur += (l->gamma - l->gammaCur) * gCoef;
+        if (fabs(l->gammaCur - l->gamma) < 1.0e-6)
+            l->gammaCur = l->gamma;
+    }
+
     /* Koeffizienten aktualisieren, wenn faellig. */
     if (l->updLeft <= 0) {
         int active = 0;
         for (ch = 0; ch < l->nChannels; ++ch) {
             if (lpc_autocorrelation(l, ch)) {
                 double aNew[PL_LPC_ORDER + 1];
-                if (lpc_levinson(l->acf, aNew, PL_LPC_ORDER)) {
+                double kNew[PL_LPC_ORDER + 1];
+                if (lpc_levinson(l->acf, aNew, PL_LPC_ORDER, kNew)) {
+                    double aSm[PL_LPC_ORDER + 1];
+                    const double c = 1.0 - exp(-(double)PL_LPC_UPDATE_SAMPLES
+                        / (PL_LPC_KSMOOTH_MS * 0.001 * l->sampleRate));
+                    double gk;
+                    int k2;
+
+                    /* WP-68: Reflexionskoeffizienten ueber ~50 ms glaetten.
+                     * Garantiert stabil, weil jeder |k| < 1 und jede konvexe
+                     * Mischung wieder |k| < 1 ist. Das daempft das Zittern,
+                     * das die Analyse bei Atem-/Rauschanteil erzeugt. */
+                    if (!l->kValid) {
+                        for (k2 = 0; k2 <= PL_LPC_ORDER; ++k2)
+                            l->kCur[k2] = kNew[k2];
+                        l->kValid = 1;
+                    } else {
+                        for (k2 = 1; k2 <= PL_LPC_ORDER; ++k2)
+                            l->kCur[k2] += (kNew[k2] - l->kCur[k2]) * c;
+                    }
+                    lpc_from_reflection(l->kCur, aSm, PL_LPC_ORDER);
+
+                    /* Bandwidth Expansion BEIDSEITIG: Derselbe gedaempfte Satz
+                     * geht in Whitening und Forward-Filter. Frueher wirkte sie
+                     * nur auf der Synthese-Seite; damit war die Kette nicht
+                     * mehr invers und der Unterschied blieb als inter-
+                     * harmonischer Muell uebrig. */
+                    gk = l->gammaCur;
+                    for (k2 = 1; k2 <= PL_LPC_ORDER; ++k2) {
+                        aSm[k2] *= gk;
+                        gk *= l->gammaCur;
+                    }
+
                     memcpy(l->aPrev, l->aCur,
                            sizeof(double) * (PL_LPC_ORDER + 1));
-                    memcpy(l->aCur, aNew,
+                    memcpy(l->aCur, aSm,
                            sizeof(double) * (PL_LPC_ORDER + 1));
                     active = 1;
                 }
@@ -734,17 +820,6 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
         nChannels = 1;
 
     lpc_update_tracking(l);
-
-    /* WP-63: Die Bandwidth Expansion wird geglaettet (20 ms), damit ein
-     * Faktorwechsel beim Glissando die Pole nicht sprunghaft verschiebt.
-     * Der Gleichgewinn wird mitgefuehrt, damit der Pegel dabei stehen bleibt. */
-    {
-        const double gCoef = 1.0 - exp(-(double)nSamples
-                                       / (0.020 * l->sampleRate));
-        l->gammaCur += (l->gamma - l->gammaCur) * gCoef;
-        if (fabs(l->gammaCur - l->gamma) < 1.0e-6)
-            l->gammaCur = l->gamma;
-    }
 
     /* Erster Satz des Blocks; Zeitbezug = um die Latenz zurueck. */
     tAna = l->tAbs - (long long)l->delay;

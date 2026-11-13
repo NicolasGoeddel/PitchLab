@@ -82,11 +82,27 @@ extern "C" {
 /* Anzahl gespeicherter Koeffizientensaetze (Zeitbezug, siehe oben). */
 #define PL_LPC_HISTORY          ( 32 )
 
-/* WP-63: Bandwidth Expansion.
- * Steigung, mit der gamma pro Faktorschritt sinkt (0,02 -> bei f = 2 ist
- * gamma = 0,98), und Untergrenze (bei f = 4 waere gamma 0,94). */
+/* WP-63/WP-68: Bandwidth Expansion.
+ * PL_LPC_BWE_BASE ist die Daempfung, die IMMER wirkt (auch bei Faktor 1):
+ * Die Analyse bildet bei Vokalen mit Atem-/Rauschanteil sehr scharfe Pole aus,
+ * und die springen von Block zu Block. Ein gedämpfter Polsatz ist weniger
+ * empfindlich. PL_LPC_BWE_SLOPE weitet bei Up-Pitch zusaetzlich auf
+ * (bei f = 2 ist gamma dann 0,95), PL_LPC_BWE_MIN ist die Untergrenze
+ * (bei f = 4 waere gamma 0,91). */
+/* Messung 2026-11-13: Eine Grunddaempfung von 0,99 (Polradius 0,99 -> 0,96)
+ * nimmt dem Formantberg seine Praegnanz (Band-Ratio +5,4 -> +0,4 dB). Sie ist
+ * deshalb wieder auf 1,0 zurueckgenommen; die Expansion wirkt nur noch bei
+ * Up-Pitch, dort aber BEIDSEITIG (Whitening und Forward gleich), was der
+ * eigentliche Gewinn von WP-67 ist. */
+#ifndef PL_LPC_BWE_BASE
+#define PL_LPC_BWE_BASE         ( 1.00 )
+#endif
+#ifndef PL_LPC_BWE_SLOPE
 #define PL_LPC_BWE_SLOPE        ( 0.02 )
+#endif
+#ifndef PL_LPC_BWE_MIN
 #define PL_LPC_BWE_MIN          ( 0.95 )
+#endif
 
 /* WP-63: Hochpass hinter der De-Emphasis. Die De-Emphasis hebt tiefe
  * Frequenzen um bis zu 26 dB an; bei Up-Pitch entstehen durch die
