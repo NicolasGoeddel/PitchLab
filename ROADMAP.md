@@ -674,7 +674,7 @@ Gewinn, doppelte Laufzeit). `make test` **60 registriert, 100 % grün**.
 (20-ms-Überblendung zwischen Direktpfad und LPC-Ausgang in beiden Richtungen,
 200 ms Vorlauf) und Koeffizientenschätzung erst bei gefülltem
 2048-Sample-Analysefenster. Gemessen: Klick 7,8× → 1,54×, Pegel-Burst
-+17,6 dB → +3,0 dB, Loch −11,0 dB → −2,4 dB; `make test` 67/67.
++17,6 dB → +3,0 dB, Loch −11,0 dB → −2,4 dB; `make test` 66/66.
 **Permanenter Regressionstest:** `psola_formant_switch` (ctest, Label `core`)
 sichert den Formant-Umschalter dauerhaft ab — Klick ≤ 3×, Pegel-Loch ≥ −5 dB,
 Endpegel-Differenz ≤ 6 dB; Ist-Werte **1,55× / −2,25 dB / −1,09 dB**,
