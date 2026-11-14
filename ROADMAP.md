@@ -522,6 +522,26 @@ nachgezogen sind. Messbasis ist der neue ctest `psola_eval`
   übrigen Kandidaten mit derselben Messbasis (`psola_eval`-Format: Latenz,
   Rechenlast, Klick, Formant, Sprache/Akkord) bewerten und die Empfehlung
   daraus erneuern. Erst danach wird der Status auf ✅ gesetzt.
+- **Entscheidungen (2026-11-14, Nutzer):**
+  - **Pitch-synchrone FFT wird als dritte Engine gehört, nicht aussortiert.**
+    Der Nutzer will das Verfahren unabhängig von Messwerten in der UI
+    ausprobieren. Ein negatives Messergebnis (nicht besser oder gar schlechter
+    als der Ist-Vocoder) ist ein Ergebnis, aber kein Abbruchgrund: die Änderung
+    wird nicht verworfen, sondern als dritte Engine umschaltbar gemacht. Der
+    Einbau in die UI ist ein **eigenes Arbeitspaket** (Parameter, State/Preset,
+    Doku, Tests) und **nicht Teil der Bewertung**.
+  - **Multi-Resolution bleibt im Rennen, solange der Klang überzeugt.** Die
+    Last wird am realistischen Betriebsfall gemessen: **drei bis vier Stimmen**.
+    **Acht Stimmen** bleiben als Spitzenwert-Messung dokumentiert, sind aber
+    kein Ausscheidungskriterium. **Klangurteil und Lasturteil werden getrennt
+    geführt:** ein klanglich überzeugender, live zu teurer Kandidat bleibt als
+    Studio-/Offline-Option bestehen statt auszufallen. Die frühere harte Grenze
+    „mehr als ein Kern bei acht Stimmen“ ist damit **überholt**; sie bleibt als
+    **Hinweis auf die Live-Grenze** erhalten, nicht als Ausschluss.
+  - **Nächster Schritt: Transienten-Messung als wiederverwendbare Sonde** —
+    klein, für beide Kandidaten und jede künftige Engine nutzbar und ohne
+    Eingriff in den Produktivpfad. Sie liefert die Vergleichsbasis für die noch
+    offene Bewertung der übrigen Kandidaten.
 
 #### WP-48 — PSOLA-Motor als wählbarer Motor ✅️
 `Bezug:` Harmonizer-Story (Jacob-Collier-Harmonizer, Antares-Technik, MIT/Ben Bloomberg — als Anwendungsbezug, nicht als technischer Beweis); F8; Kandidat 2 aus WP-47 · `Abhängig:` WP-42 (Engine-Schnittstelle, fertig), WP-46 (Motorauswahl entkoppelt), WP-47 (Bewertung der Kandidaten) · `Risiko:` hoch (neuer Motor, Periodenmarken, stimmlose Abschnitte) · `Live:` hoch

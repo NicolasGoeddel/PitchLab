@@ -1020,6 +1020,23 @@ target_compile_options(pl_psola_formant_switch_test PRIVATE -Wall -Wextra)
 add_test(NAME psola_formant_switch COMMAND pl_psola_formant_switch_test)
 
 # ---------------------------------------------------------------------------
+# WP-47: Transienten-Sonde (tests/support/pl_transient_probe.{h,c}) als
+# wiederverwendbare Messhilfe fuer Motoren-Kandidaten (Multi-Resolution,
+# pitch-synchrone FFT). Kein Produktivpfad, keine Engine-Anbindung. Misst
+# Einsatzzeit, Vorlaeufer-Energie, Peak-Erhalt, Huellkurven-Korrelation und
+# Spektralfluss und liefert deterministische Testsignale mit. ctest
+# `transient_probe` (Label core, automatisch unten).
+# ---------------------------------------------------------------------------
+set(PL_TRANSIENT_PROBE_SRC
+    "${CMAKE_CURRENT_SOURCE_DIR}/support/pl_transient_probe.c")
+add_executable(pl_transient_probe_test transient_probe_test.c "${PL_TRANSIENT_PROBE_SRC}")
+target_link_libraries(pl_transient_probe_test PRIVATE pl_dsp m)
+target_compile_options(pl_transient_probe_test PRIVATE -Wall -Wextra)
+target_include_directories(pl_transient_probe_test
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/support")
+add_test(NAME transient_probe COMMAND pl_transient_probe_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-
