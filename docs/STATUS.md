@@ -8,6 +8,32 @@
 
 ---
 
+## Pitch-synchrone FFT als dritter Motor (2026-11-14)
+
+Neu: `src/dsp/pl_psync.{h,c}` (reines C11, nutzt `pl_fft.h`) und der wählbare
+Motor **Index 2 „Pitch-Sync FFT“** im Parameter `engineMotor` (Indizes 0 = Phase
+Vocoder, 1 = PSOLA bleiben unverändert; Default weiterhin 0). Der neue Parameter
+`psyncWindowMs` (5–200 ms, Default 40 ms, nicht automatisierbar) begrenzt die
+Fensterlänge; die gemeldete Latenz leitet sich nur daraus ab
+(`Nfft + maxHop`, bei 40 ms/48 kHz 3009 Samples ≈ 62,7 ms) und ist über alle
+Tonhöhen gleich. Analysefenster = min(3 · Periode, Obergrenze); die Periode
+kommt aus dem vorhandenen Detektor, unvoiced fällt auf 200 Hz zurück.
+
+Messung (Faktor +12 HT, Plosiv-Signal, Transienten-Sonde):
+
+| | C3 (130,8 Hz) | A4 (440 Hz) |
+|---|---|---|
+| Tonhöhe psync/Vocoder | 261,6 Hz / 261,6 Hz (±0,1 ct) | 880,0 Hz / 880,0 Hz |
+| Vorläufer psync | −18,9 dB | −21,2 dB |
+| Vorläufer Vocoder | +5,4 dB | +5,4 dB |
+| Latenz psync | 3009 Samples | 3009 Samples |
+| Rechenzeit (1 s) | psync 40,8 ms (0,041 ×) | Vocoder 7,8 ms (0,008 ×) |
+
+Test: `tests/psync_test.c` (ctest `psync`, Label core). Offene Punkte:
+UI-Gruppierung nach Engine (eigenes Paket) und ein höhenabhängiger Hörtest.
+
+---
+
 ## Build-Info (automatisch) — WP-45
 
 Bei jeder CMake-Konfiguration erzeugt der Build automatisch eine Build-Info
@@ -5623,3 +5649,68 @@ ohne Audiotreiber und ohne Scheduling-Druck durch andere Threads; die
 Blockzeit misst nur den Rechenpfad, nicht `service()` oder den Host-Adapter.
 Die Zahlen sind eine Obergrenze der Kopfrechenzeit, keine Garantie für
 ruckelfreien Betrieb. Die Deadline-Spalte ist reiner Report, keine Schwelle.
+
+## Pitch-synchroner Vergleich — Transienten und Vokal (2026-11-14)
+
+**Was sich beim Hören ändert:** Eine pitch-synchrone FFT — das Analysefenster
+wird an zwei, drei oder vier gemessene Perioden des Eingangstons gekoppelt statt
+auf eine feste Länge — macht bei hohen Tönen den Anschlag deutlich sauberer: der
+Vorläufer klingt fast weg, der Pegelanstieg wird etwa halb so lang, und ein
+Vokal trennt sich klar statt zu verschmieren. Bei tiefen Tönen kippt das Bild:
+dort sind zwei bis vier Perioden **länger** als das kurze 1024er-Fenster des
+heutigen Vocoders, der Vorläufer wird größer statt kleiner, und Pegel und
+Rechenzeit kosten mehr. Die Tonhöhe selbst bleibt in allen Pfaden exakt.
+
+**Mechanismus in einem Satz:** Das Fenster folgt der Periodenlänge (2/3/4
+Perioden, auf die nächste Zweierpotenz aufgefüllt), der Hop liegt bei einer
+halben Periode, und die Verschiebung erfolgt über den bestehenden
+Phasen-Vocoder — nur mit signalabhängiger statt fester Fensterlänge.
+
+**Messaufbau:** 48 kHz, mono, eine Stimme, offline, fester Faktor **+7
+Halbtöne**, **vorgegebene** Periode (nicht geschätzt). Fenster aus 2/3/4
+Perioden, Hop = P/2, FFT auf Zweierpotenz gerundet. Vergleichspfade: trocken als
+Kontrolle, Vocoder mit FFT 1024 und 4096, pitch-synchron mit 2/3/4 Perioden.
+Gemessen mit der Transienten-Sonde aus
+[`tests/support/pl_transient_probe.*`](../tests/support/pl_transient_probe.c:1)
+(Commit `597bf9d`).
+
+**Burst — Vorläufer / Anstiegsdauer (Kernzeilen):**
+
+| Lage | Vocoder 1024 | pitch-synchron 2 Perioden |
+|---|---:|---:|
+| C3 130 Hz | −1,89 dB / 8 ms | +1,83 dB / 7 ms |
+| A4 440 Hz | −1,89 dB / 8 ms | −0,95 dB / 3 ms |
+
+**Vokal — Vorläufer:**
+
+| Lage | Vocoder 1024 | pitch-synchron 2 Perioden |
+|---|---:|---:|
+| C3 130 Hz | −12,70 dB | −19,17 dB |
+| A4 440 Hz | −14,51 dB | **−32,69 dB** |
+
+**Vokal — Müll zwischen den Harmonischen:**
+
+| Lage | Vocoder 1024 | psync 2 Perioden | psync 3 Perioden | psync 4 Perioden |
+|---|---:|---:|---:|---:|
+| C3 130 Hz | −37,51 dB | −29,74 dB | −49,18 dB | −56,17 dB |
+| A4 440 Hz | −46,03 dB | −36,84 dB | −38,71 dB | **−66,79 dB** |
+
+**Einordnung der Zahlen:** Bei **A4 (440 Hz)** gewinnt pitch-synchron klar — der
+Anstieg halbiert sich (8 → 3 ms), der Vorläufer sinkt auf −0,95 dB, der
+Vokal-Vorläufer fällt um über 18 dB tiefer, und die Verunreinigung zwischen den
+Harmonischen verschwindet bei vier Perioden fast ganz (−66,79 dB). Bei **C3
+(130 Hz)** verliert es: der Burst-Vorläufer steigt auf +1,83 dB (Vocoder:
+−1,89 dB), weil zwei bis vier Perioden dort länger sind als das 1024er-Fenster;
+nur drei/vier Perioden reinigen das Vokalspektrum. Der Pegel fällt in allen
+pitch-synchronen Pfaden stärker (bis −11 dB gegenüber −8 dB). Die Rechenzeit
+liegt bis etwa dreifach über dem 1024er-Vocoder, aber nur bei **0,02-facher
+Echtzeit**.
+
+**Grenzen dieser Messung:** Die Periode war **vorgegeben**, nicht echt erkannt —
+eine produktive Fassung hängt an einer sicheren Tonhöhenerkennung. Der Faktor
+war **fest** (+7 Halbtöne), ohne Glättung oder Faktorwechsel. Der Aufbau ist
+**mono und offline**, **ohne Formant-Erhaltung und ohne Phase-Locking**. Der
+Prototyp rechnet offline und ist damit zeitgleich (0 Samples Verzug — eine
+Eigenschaft des Prototyps, **keine** Plugin-Latenz); eine streamingfähige
+Fassung müsste um etwa ein Fenster verzögern. Der vollständige Lauf ist
+reproduzierbar in `tmp/psync_compare.c` (Wegwerf, nicht getrackt).

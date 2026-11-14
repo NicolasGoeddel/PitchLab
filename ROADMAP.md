@@ -9,6 +9,13 @@
 PitchLab wird ein modularer, host-neutraler C11-Kern, in dem Orchestrierung, Parameter, Routing, Zustand und Latenz an genau einer Stelle liegen. Host-Adapter für JUCE und DPF sind dünne Übersetzer; DSP-, Analyse-, MIDI- und Formant-Stufen werden über klar definierte C-Interfaces gesteckt und einzeln getestet. Live-Betrieb bleibt nicht verhandelbar: keine Allokation, Locks oder Logs im Audio-Thread, deterministische Latenzmeldung, CPU-Reserve und ein nach Überlast wiederherstellbarer Zustand. Drei Feature-Achsen werden strukturell vorbereitet: komponierbare Pitch-/Faktor-Quellen, Formant-Erhaltung pro Engine/Modus und weiches Überblenden zwischen Konfigurationen. Die Reihenfolge folgt dem Leitprinzip „erst schlechte Architekturentscheidungen beseitigen, dann Features“; M0–M4 sind Aufräumen, M5–M7 bauen darauf auf.
 
 > **Mehr-Engine-Ausrichtung.** PitchLab beherbergt **dauerhaft mehrere Engines** nebeneinander — heute der Phase Vocoder (FFT) und PSOLA (Zeitbereich, Körner). Keine Engine wird zugunsten einer anderen aufgegeben; jede wird so gut wie möglich gemacht. Weitere Engines kommen mit WP-47 hinzu, ohne eine bestehende zu verdrängen. Jede Engine hat eigene Parameter neben den geteilten; die **UI wird später nach Engine gruppiert** (`⬜` geplant), damit der Nutzer erkennt, welcher Regler zu welcher Engine gehört und was beide teilen.
+>
+> **Grundsatzentscheidung (Nutzer, 2026-11-14): keine harten Grenzen im Code — Grenzen werden Regler.** Fünf Festlegungen:
+> - **Keine harte Live-Grenze:** PitchLab muss nicht unter allen Umständen live-tauglich sein; höhere Latenz ist zulässig, wenn der Nutzer nicht live arbeitet.
+> - **Keine harte Bass-Grenze:** Nicht jede Engine muss tiefste Töne sauber umsetzen können.
+> - **Grenzen werden Parameter, nicht Code:** Wo eine Grenze nötig ist (z. B. eine Fensterlänge deckeln), wird sie als enginespezifischer Regler mit weitem Bereich und sinnvollem Default angeboten statt fest eincodiert.
+> - **Enginespezifische Parameter sind ausdrücklich erwünscht:** Das konkretisiert die in WP-61 geklärte Unterscheidung „geteilte vs. enginespezifische Parameter".
+> - **Spätere Benchmark-Sammlung:** Für alle Engines und verschiedene Parameter sollen Benchmarks entstehen, grafisch und tabellarisch in der Doku. Die Transienten-Sonde und die heutigen Zahlen sind der Grundstock.
 
 ## 2. Definition of Done / globale Gates
 
@@ -542,6 +549,11 @@ nachgezogen sind. Messbasis ist der neue ctest `psola_eval`
     klein, für beide Kandidaten und jede künftige Engine nutzbar und ohne
     Eingriff in den Produktivpfad. Sie liefert die Vergleichsbasis für die noch
     offene Bewertung der übrigen Kandidaten.
+  - **Nächster Schritt: pitch-synchrone FFT als dritte Engine.** Sie wird mit
+    einem enginespezifischen Regler für die Fensterlänge gebaut — und damit für
+    die gemeldete Latenz. Der Regler ersetzt den harten Deckel: niedrig
+    eingestellt kurz und knackig mit wenig Latenz, hoch eingestellt bassfest mit
+    mehr Latenz.
 
 #### WP-48 — PSOLA-Motor als wählbarer Motor ✅️
 `Bezug:` Harmonizer-Story (Jacob-Collier-Harmonizer, Antares-Technik, MIT/Ben Bloomberg — als Anwendungsbezug, nicht als technischer Beweis); F8; Kandidat 2 aus WP-47 · `Abhängig:` WP-42 (Engine-Schnittstelle, fertig), WP-46 (Motorauswahl entkoppelt), WP-47 (Bewertung der Kandidaten) · `Risiko:` hoch (neuer Motor, Periodenmarken, stimmlose Abschnitte) · `Live:` hoch
