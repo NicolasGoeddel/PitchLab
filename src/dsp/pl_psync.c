@@ -6,20 +6,24 @@
  * wird weder allokiert noch geloggt noch gelockt.
  *
  * VERARBEITUNGSMODELL (pro Kanal)
- *   - Ein Ring haelt die letzte Nfft-Eingabe. Jeder Hop wird ein Frame
+ *   - Ein Ring haelt die letzte Frame-Eingabe. Jeder Hop wird ein Frame
  *     gebildet: Hann-Fenster der LAENGE L (L folgt der Periode, gedeckelt
- *     durch die Obergrenze), mit Nullen auf Nfft aufgefuellt.
+ *     durch die Obergrenze). Die FFT-Groesse Ncur ist die kleinste
+ *     vorallokierte Zweierpotenz >= L (also >= der Fensterlaenge) und wird
+ *     pro Frame aus dem Satz fftSet gewaehlt - kein FFT-Create im Audio-Pfad.
+ *     Dadurch kostet ein hoher Ton (kleines L, kleiner Hop, viele Frames/s)
+ *     pro Frame entsprechend weniger, statt mit voller Obergroessen-FFT.
  *   - Phasen-Akkumulation je Analyse-Bin, fraktionales Bin-Mapping (Quelle
  *     k -> Ziel k*Faktor), Overlap-Add mit Hann-Synthesefenster.
  *   - Normierung ueber die Summe der Fensterquadrate an jeder Ausgangsposition
  *     (kein festes 2/osamp), damit beliebige Hops sauber rekonstruieren.
  *
  * LATENZ
- *   Die Ausgabe wird um delay = Nfft + maxHop Samples verzoegert (feste,
- *   tonhoehenunabhaengige Konstante). Deshalb bleibt die gemeldete Latenz bei
- *   130 Hz und 440 Hz gleich, obwohl das Analysefenster unterschiedlich lang
- *   ist. Kuerzere Fenster bekommen dieselbe Verzoegerung, nur mit weniger
- *   Aufloesung.
+ *   Die gemeldete Latenz ist an die OBERGRENZE gekoppelt: delay = NfftMax +
+ *   maxHop (NfftMax = Zweierpotenz >= capSamples). Die aktuelle, kleinere
+ *   Frame-FFT aendert daran nichts - der Ausgleichspuffer verzoegert weiter
+ *   nach der Obergrenze. Deshalb bleiben gemeldete Latenz und Impuls-Einsatz
+ *   bei jeder Tonhoehe identisch (Default 40 ms -> 2048 + 961 = 3009 Samples).
  */
 
 #include "pl_psync.h"
@@ -35,6 +39,11 @@
 
 #define PL_PSYNC_MAX_CHANNELS ( 2 )
 
+/* Vorallokierter Satz von FFT-Groessen (Zweierpotenzen 64 .. Obergrenze).
+ * 16 Stufen decken bis 64 << 15 = 2.097.152 Samples ab. */
+#define PL_PSYNC_MAX_LEVELS   ( 16 )
+#define PL_PSYNC_MIN_NFFT     ( 64 )
+
 /* Ein Kanal-Zustand. Alle Zeitzaehler sind pro Kanal, laufen aber wegen
  * identischer Eingabelaenge synchron. */
 typedef struct {
@@ -46,6 +55,7 @@ typedef struct {
     int     cin;         /* Schreibposition im Ring                       */
     long long nIn;       /* Anzahl je eingegebener Samples               */
     int     hopCount;    /* Samples seit dem letzten Frame               */
+    int     curNfft;     /* FFT-Groesse des zuletzt verarbeiteten Frames  */
     long long lastEmitted; /* naechster auszugebender absoluter Index     */
 } PL_PsyncChan;
 
@@ -56,7 +66,7 @@ struct PL_Psync {
     int    windowMs;
 
     int    capSamples;   /* Fensterobergrenze in Samples                 */
-    int    Nfft;         /* FFT-Groesse (Zweierpotenz >= capSamples)     */
+    int    Nfft;         /* ALLOKATIONS-FFT (Zweierpotenz >= capSamples) */
     int    ringSize;     /* Akkumulator-/Ringlaenge (>= Nfft + maxHop)   */
     int    maxHop;       /* groesster moeglicher Hop (= delay-Anteil)    */
     int    delay;        /* feste Ausgabeverzoegerung = Nfft + maxHop    */
@@ -64,8 +74,13 @@ struct PL_Psync {
     double factor;
     double period;       /* aktuelle Periode in Samples (<=0 = unvoiced) */
 
-    void*  fft;
-    float_complex* td;
+    /* Vorallokierter FFT-Satz: pro Frame wird die kleinste Groesse gewaehlt,
+     * die das aktuelle Fenster (L) fasst. Kein pl_fft_create im Audio-Pfad. */
+    void*  fftSet[PL_PSYNC_MAX_LEVELS];
+    int    fftSetN[PL_PSYNC_MAX_LEVELS];
+    int    fftLevels;
+
+    float_complex* td;    /* Puffer in ALLOKATIONS-Groesse (Nfft)         */
     float_complex* fd;
     float_complex* syn;
     float*         win;   /* Nfft: Analysier/Synthese-Fenster (0..L-1 belegt) */
@@ -73,6 +88,7 @@ struct PL_Psync {
     /* zuletzt benutzte Geometrie (Diagnose) */
     int lastL;
     int lastHop;
+    int lastNfft;        /* FFT-Groesse des zuletzt verarbeiteten Frames  */
 
     PL_PsyncChan ch[PL_PSYNC_MAX_CHANNELS];
 };
@@ -139,8 +155,13 @@ static void psync_free_buffers(PL_Psync* p)
     p->fd = NULL;
     free(p->syn);
     p->syn = NULL;
-    if (p->fft != NULL)
-        pl_fft_destroy(&p->fft);
+    for (c = 0; c < PL_PSYNC_MAX_LEVELS; ++c) {
+        if (p->fftSet[c] != NULL)
+            pl_fft_destroy(&p->fftSet[c]);
+        p->fftSet[c] = NULL;
+        p->fftSetN[c] = 0;
+    }
+    p->fftLevels = 0;
 }
 
 /* Konfiguriert die Geometrie und allokiert alle Puffer (Control-Thread). */
@@ -170,9 +191,25 @@ static int psync_configure(PL_Psync* p, double sampleRate, int nChannels,
     p->ringSize = 2 * p->Nfft + 2 * p->maxHop + 8;
     p->delay = p->Nfft + p->maxHop;
     half = p->Nfft / 2;
+    p->lastNfft = p->Nfft;
 
-    if (!pl_fft_create(&p->fft, p->Nfft)) {
-        return 0;
+    /* FFT-Satz vorallokieren: alle Zweierpotenzen 64 .. Nfft. */
+    p->fftLevels = 0;
+    {
+        int n;
+        for (n = PL_PSYNC_MIN_NFFT; n <= p->Nfft && p->fftLevels < PL_PSYNC_MAX_LEVELS;
+             n <<= 1) {
+            if (!pl_fft_create(&p->fftSet[p->fftLevels], n)) {
+                psync_free_buffers(p);
+                return 0;
+            }
+            p->fftSetN[p->fftLevels] = n;
+            p->fftLevels++;
+        }
+        if (p->fftLevels == 0) {
+            psync_free_buffers(p);
+            return 0;
+        }
     }
 
     p->win = (float*)calloc((size_t)p->Nfft, sizeof(float));
@@ -256,10 +293,12 @@ void pl_psync_reset(PL_Psync* p)
         q->cin = 0;
         q->nIn = 0;
         q->hopCount = 0;
+        q->curNfft = 0;
         q->lastEmitted = 0;
     }
     p->lastL = 0;
     p->lastHop = 1;
+    p->lastNfft = p->Nfft;
 }
 
 int pl_psync_latency(const PL_Psync* p)
@@ -269,7 +308,10 @@ int pl_psync_latency(const PL_Psync* p)
 
 int pl_psync_fft_size(const PL_Psync* p)
 {
-    return (p != NULL) ? p->Nfft : 0;
+    if (p == NULL)
+        return 0;
+    /* Zuletzt tatsaechlich benutzte Groesse (kann < Allokations-Nfft sein). */
+    return (p->lastNfft > 0) ? p->lastNfft : p->Nfft;
 }
 
 int pl_psync_window_samples(const PL_Psync* p)
@@ -335,32 +377,55 @@ static void psync_geometry(const PL_Psync* p, int* outL, int* outHop)
     *outHop = hop;
 }
 
-/* Bildet und verarbeitet einen Frame fuer einen Kanal (Audio-Thread). */
-static void psync_run_frame(PL_Psync* p, PL_PsyncChan* q, int ch, int L, int hop)
+/* Waehlt die kleinste vorallokierte FFT-Groesse, die das Fenster L fasst.
+ * Die Frequenzaufloesung wird allein durch die Fensterlaenge L bestimmt (die
+ * FFT darf nur nicht KLEINER als L sein). Damit sinkt die FFT-Groesse bei
+ * hohen Toenen auf das fuer L noetige Mass, ohne Aufloesung zu verlieren. */
+static int psync_pick_level(const PL_Psync* p, int L)
 {
-    const int Nfft = p->Nfft;
-    const int half = Nfft / 2;
-    long long frameStart = q->nIn - Nfft; /* absoluter Index des aeltesten Samples */
+    int li;
+    for (li = 0; li < p->fftLevels; ++li) {
+        if (p->fftSetN[li] >= L)
+            return li;
+    }
+    return (p->fftLevels > 0) ? (p->fftLevels - 1) : 0;
+}
+
+/* Bildet und verarbeitet einen Frame fuer einen Kanal (Audio-Thread).
+ * Ncur/fft = fuer dieses Fenster gewaehlte FFT-Groesse und ihr Handle. */
+static void psync_run_frame(PL_Psync* p, PL_PsyncChan* q, int ch,
+                            int L, int hop, int Ncur, void* fft)
+{
+    const int half = Ncur / 2;
+    long long frameStart = q->nIn - Ncur; /* absoluter Index des aeltesten Samples */
     int i, k;
 
+    /* Wechselt die FFT-Groesse, aendert sich die Bin-Frequenz (k*sr/Ncur); die
+     * Phasenhistorie ist dann nicht mehr sinnvoll -> einmalig neu starten. */
+    if (q->curNfft != Ncur) {
+        memset(q->lastPhase, 0, (size_t)(p->Nfft / 2 + 1) * sizeof(float));
+        memset(q->sumPhase, 0, (size_t)(p->Nfft / 2 + 1) * sizeof(double));
+        q->curNfft = Ncur;
+    }
+
     /* Analysefenster (Hann der Laenge L, Rest 0) und Fensterung. */
-    for (i = 0; i < Nfft; ++i) {
+    for (i = 0; i < Ncur; ++i) {
         float w = 0.0f;
         float x = 0.0f;
         int rp;
         if (i < L)
             w = 0.5f - 0.5f * (float)cos(2.0 * PL_PSYNC_PI * (double)i / (double)L);
         p->win[i] = w;
-        rp = (int)(((long long)q->cin - Nfft + i) % p->ringSize);
+        rp = (int)(((long long)q->cin - Ncur + i) % p->ringSize);
         if (rp < 0)
             rp += p->ringSize;
         x = q->inRing[rp] * w;
         p->td[i] = cmplxf(x, 0.0f);
     }
 
-    pl_fft_forward(p->fft, p->td, p->fd);
+    pl_fft_forward(fft, p->td, p->fd);
 
-    for (i = 0; i < Nfft; ++i)
+    for (i = 0; i < Ncur; ++i)
         p->syn[i] = cmplxf(0.0f, 0.0f);
 
     for (k = 0; k <= half; ++k) {
@@ -368,7 +433,7 @@ static void psync_run_frame(PL_Psync* p, PL_PsyncChan* q, int ch, int L, int hop
         const double im = (double)cimagf(p->fd[k]);
         const double mag = sqrt(re * re + im * im);
         const double phase = atan2(im, re);
-        const double omega = 2.0 * PL_PSYNC_PI * (double)k / (double)Nfft;
+        const double omega = 2.0 * PL_PSYNC_PI * (double)k / (double)Ncur;
         double synPhase, ppos;
 
         if (k == 0 || k == half) {
@@ -408,14 +473,14 @@ static void psync_run_frame(PL_Psync* p, PL_PsyncChan* q, int ch, int L, int hop
 
     /* Hermitesche Symmetrie. */
     for (k = 1; k < half; ++k)
-        p->syn[Nfft - k] = cmplxf(crealf(p->syn[k]), -cimagf(p->syn[k]));
+        p->syn[Ncur - k] = cmplxf(crealf(p->syn[k]), -cimagf(p->syn[k]));
     p->syn[0]    = cmplxf(crealf(p->syn[0]), 0.0f);
     p->syn[half] = cmplxf(crealf(p->syn[half]), 0.0f);
 
-    pl_fft_backward(p->fft, p->syn, p->td);
+    pl_fft_backward(fft, p->syn, p->td);
 
     /* Overlap-Add mit Synthesefenster + Normierung. */
-    for (i = 0; i < Nfft; ++i) {
+    for (i = 0; i < Ncur; ++i) {
         const float w = p->win[i];
         long long idx = frameStart + i;
         int pos = (int)(idx % p->ringSize);
@@ -432,7 +497,8 @@ void pl_psync_process(PL_Psync* p,
                       const float* const* in, float* const* out,
                       int nChannels, int nSamples)
 {
-    int L, hop, ch, s;
+    int L, hop, ch, s, Ncur;
+    void* fft;
 
     if (p == NULL || in == NULL || out == NULL || nSamples <= 0)
         return;
@@ -443,6 +509,13 @@ void pl_psync_process(PL_Psync* p,
     psync_geometry(p, &L, &hop);
     p->lastL = L;
     p->lastHop = hop;
+    /* FFT-Groesse an das AKTUELLE Fenster koppeln (vorallokiert, kein Create). */
+    {
+        const int li = psync_pick_level(p, L);
+        Ncur = p->fftSetN[li];
+        fft  = p->fftSet[li];
+        p->lastNfft = Ncur;
+    }
 
     for (ch = 0; ch < nChannels; ++ch) {
         PL_PsyncChan* q = &p->ch[ch];
@@ -462,7 +535,7 @@ void pl_psync_process(PL_Psync* p,
             q->hopCount++;
 
             if (q->hopCount >= hop) {
-                psync_run_frame(p, q, ch, L, hop);
+                psync_run_frame(p, q, ch, L, hop, Ncur, fft);
                 q->hopCount = 0;
             }
 

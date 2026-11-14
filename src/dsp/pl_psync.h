@@ -11,10 +11,16 @@
  *     Fensterobergrenze). Die Obergrenze kommt aus dem Parameter
  *     `psyncWindowMs` (Millisekunden). Niedrig = kurz/knackig, aber bassschwach;
  *     hoch = bassfest, aber laenger.
+ *   - Die FFT-Groesse der einzelnen Frames folgt dem AKTUELLEN Fenster
+ *     (kleinste vorallokierte Zweierpotenz >= L). Ein hoher Ton mit kurzem
+ *     Fenster und hoher Frame-Rate kostet so pro Frame weniger; die Last
+ *     bleibt ueber die Tonhoehe nahezu konstant. Die FFT-Groessen sind in
+ *     prepare() vorallokiert (kein Create im Audio-Thread).
  *   - Die gemeldete Latenz ist KONSTANT und leitet sich nur aus der Obergrenze
- *     ab (Nfft + maxHop), nicht aus der aktuellen Tonhoehe. Intern kurze
- *     Fenster werden durch die feste Verzoegerung des Ausgabepfads ausgeglichen,
- *     damit der Host immer denselben Wert sieht.
+ *     ab (NfftMax + maxHop), nicht aus der aktuellen Tonhoehe oder der
+ *     aktuellen Frame-FFT. Intern kurze Fenster werden durch die feste
+ *     Verzoegerung des Ausgabepfads ausgeglichen, damit der Host immer
+ *     denselben Wert sieht.
  *   - Periode kommt von aussen (vorhandener Detektor). Unvoiced/unklar: ein
  *     sicheres Standardfenster (Fallback auf eine Referenzperiode) sorgt fuer
  *     defined Verhalten statt NaN/Stillstand.
@@ -77,7 +83,7 @@ void pl_psync_process(PL_Psync* p,
                       int nChannels, int nSamples);
 
 /* Introspektion (fuer Tests/Bericht). */
-int pl_psync_fft_size(const PL_Psync* p);
+int pl_psync_fft_size(const PL_Psync* p);         /* zuletzt benutzte Frame-FFT */
 int pl_psync_window_samples(const PL_Psync* p);   /* zuletzt benutztes L */
 int pl_psync_hop_samples(const PL_Psync* p);      /* zuletzt benutzter Hop */
 
