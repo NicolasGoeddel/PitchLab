@@ -562,6 +562,29 @@ void pl_lpc_set_level_hold(PL_Lpc* l, int hold)
     l->levelHold = (hold != 0) ? 1 : 0;
 }
 
+void pl_lpc_match_level(PL_Lpc* l, double directRms, double pathRms)
+{
+    double g;
+    if (l == NULL)
+        return;
+    if (!isfinite(directRms) || !isfinite(pathRms))
+        return;
+    if (directRms <= 1.0e-7 || pathRms <= 1.0e-9)
+        return;
+
+    /* pathRms ist der BEREITS mit gainCur skalierte Pfadausgang. Der Regler
+     * wird deshalb multiplikativ korrigiert: gainNeu = gainAlt * direct/path.
+     * Ist der Pegel schon gleich (Verhaeltnis 1), aendert sich nichts. */
+    g = l->gainCur * (directRms / pathRms);
+    if (g < 0.25) g = 0.25;
+    if (g > 4.0)  g = 4.0;
+    l->gainCur = g;
+    /* Konsistente Startwerte fuer die Nachfuehrung nach der Blende:
+     * target = rmsIn/rmsOut == gainCur, rmsOut ist der UNskalierte Pegel. */
+    l->rmsIn  = directRms;
+    l->rmsOut = directRms / g;
+}
+
 void pl_lpc_set_factor(PL_Lpc* l, double factor)
 {
     double g;

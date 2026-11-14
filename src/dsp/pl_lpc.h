@@ -238,6 +238,24 @@ int pl_lpc_window_full(const PL_Lpc* l);
  * Audio-Thread, kein Alloc/Lock. */
 void pl_lpc_set_level_hold(PL_Lpc* l, int hold);
 
+/* Fix (WP-72): Pegelgleichheit vor der Blende herstellen.
+ *
+ * Seit Fix 2 laeuft die LPC-Kette nur bei PRESERVE. Beim Einschalten ist sie
+ * deshalb kalt: rmsIn/rmsOut/gainCur stehen bei 0/0/1 und wuerden erst nach
+ * etwa drei Zeitkonstanten (~300 ms) den noetigen Ausgleich finden. Der
+ * Vorlauf ist aber 200 ms; die Blende startet also mit falschem Pegel
+ * (gemessen -7,0 dB Loch).
+ *
+ * Der Aufrufer misst waehrend des Vorlaufs je Frame den laufenden
+ * Direktpfad-Pegel `directRms` und den (bereits mit gainCur skalierten)
+ * LPC-Ausgang `pathRms` (als gleitenden Mittelwert, weil beide mit dem
+ * Korn-Raster schwanken) und ruft diese Funktion EINMAL am Ende des Vorlaufs.
+ * Sie zieht gainCur multiplikativ auf Pegelgleichheit (damit die bereits
+ * erfolgte Skalierung nicht doppelt zaehlt) und setzt rmsIn/rmsOut konsistent
+ * dazu. Im eingeschwungenen Zustand aendert sich nichts (Verhaeltnis 1).
+ * Allokationsfrei, Audio-Thread. */
+void pl_lpc_match_level(PL_Lpc* l, double directRms, double pathRms);
+
 /* Diagnose: aktuelle Praediktor-Koeffizienten a[1..order] kopieren.
  * Rueckgabe = Anzahl kopierter Koeffizienten (maxOrder begrenzt). Nur fuer
  * Tests/Messungen; nicht im Audio-Pfad aufrufen. */

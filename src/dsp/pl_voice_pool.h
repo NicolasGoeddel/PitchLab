@@ -162,6 +162,13 @@ typedef struct {
       * ihre Kaltstart-Transiente abbauen, BEVOR sie hoerbar eingeblendet werden.
       * Kein "Kette laeuft immer": nur rund um den Wechsel. Kein Alloc. */
      int    formantWarm;
+     /* Fix (WP-72): Pegel-Einmessung waehrend des Vorlaufs. Direktpfad- und
+      * LPC-Pfad-RMS schwanken mit dem Korn-Raster, deshalb werden sie als
+      * gleitender Mittelwert ueber den ganzen Vorlauf gefuehrt und am Ende
+      * einmal an pl_lpc_match_level uebergeben (Blende startet pegelgleich).
+      * Nur waehrend formantWarm > 0 gepflegt, sonst unbenutzt. Kein Alloc. */
+     float  warmInRms;
+     float  warmPathRms;
      /* Fix (WP-48): Lauf-/Reset-Buchhaltung der LPC-PSOLA. Sie wird ab dem
       * ersten PRESERVE-Frame gespeist (deterministischer Korn-Anker), laeuft bei
       * reinem IGNORE nicht und wird nur bei echter Wieder-Aktivierung nach IGNORE

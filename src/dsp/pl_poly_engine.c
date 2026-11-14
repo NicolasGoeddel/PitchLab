@@ -57,6 +57,19 @@ static float pl_poly_sanitize(float v)
     return v;
 }
 
+/* Effektivwert eines Frames (Kanal 0). Nur fuer die Pegel-Vorbelegung der
+ * Formant-Blende (Fix WP-72) - kein Sample-Pfad, keine Allokation. */
+static double poly_frame_rms(const float* x, int n)
+{
+    double s = 0.0;
+    int i;
+    if (x == NULL || n <= 0)
+        return 0.0;
+    for (i = 0; i < n; ++i)
+        s += (double)x[i] * (double)x[i];
+    return sqrt(s / (double)n);
+}
+
 /* Oktav-/Ausreisser-Schutz der Detection (identisch zum FactorResolver). */
 #define PL_POLY_OCTAVE_JUMP_SEMIS   ( 11.0f )
 #define PL_POLY_JUMP_CONFIRM_FRAMES ( 3 )
@@ -74,13 +87,31 @@ static float pl_poly_sanitize(float v)
  * verschwindet. Beide Quellen liegen mit derselben PSOLA-Latenz an. */
 #define PL_POLY_FORMANT_BLEND_MS ( 20.0 )
 
-/* Fix (WP-48): Vorlauf des Forward-Filters vor dem Einblenden. Die Kette
+/* Fix (WP-48/WP-72): Vorlauf des Forward-Filters vor dem Einblenden. Die Kette
  * (De-Emphasis + 75-Hz-Hochpass + Praediktor) hat beim Kaltstart eine
  * niederfrequente Einschwing-Transiente (Integrator-/Hochpass-Zustand bei 0).
  * Wird sie direkt eingeblendet, hoert man einen Pegel-Burst. Deshalb laeuft
- * sie rund 30 ms bei Ausgabe-Gewicht 0 (Ausgabe bleibt Direktpfad), bis die
- * Zustandsspeicher eingeschwungen sind - erst dann beginnt die Blende.
- * 30 ms deckt die Einschwingzeit des 75-Hz-Hochpasses (7 tau ~ 15 ms) ab. */
+ * sie bei Ausgabe-Gewicht 0 (Ausgabe bleibt Direktpfad), bis die Zustands-
+ * speicher eingeschwungen sind - erst dann beginnt die Blende.
+ *
+ * Fix 2 (WP-72) macht die LPC-Analyse nur noch bei PRESERVE an. Damit ist die
+ * Kette beim Umschalten von "aus" auf "bewahren" KALT: das Analysefenster ist
+ * leer und die Pegel-Nachfuehrung in pl_lpc (rmsIn/rmsOut/gainCur) startet
+ * kalt. Der Vorlauf muss daher nur die Einschwingzeit der Filter und das
+ * Fuellen des Analysefensters (2048 Samples = 42,7 ms) abdecken - dafuer
+ * reichen 200 ms. Den frueheren Grund fuer 600 ms (die kalte
+ * Pegel-Nachfuehrung mit 100-ms-Zeitkonstante) beseitigt Fix 1c: waehrend des
+ * Vorlaufs wird der laufende Direktpfad-Pegel gemessen (EMA) und am Ende
+ * einmalig an pl_lpc_match_level uebergeben. Die Blende startet damit
+ * pegelgleich.
+ *
+ * Messung an psola_formant_switch (IGNORE->PRESERVE, +7 HT, 110 Hz):
+ *   Vorlauf 200 ms, ohne Pegel-Einmessung -> Loch -7,00 dB (FAIL)
+ *   Vorlauf 200 ms, mit Pegel-Einmessung  -> Loch -3,40 dB (PASS, Grenze -5;
+ *                                            Rest ist das Korn-Raster des
+ *                                            Signals selbst, das auch im
+ *                                            Direktpfad +-2 dB schwankt)
+ *   Vorlauf 600 ms (zurueckgenommen)      -> Loch -1,97 dB */
 #define PL_POLY_FORMANT_WARM_MS ( 200.0 )
 
 struct PL_PolyEngine {
@@ -1073,6 +1104,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         const float* synIn[PL_MAX_CHANNELS];
                         float* synOut[PL_MAX_CHANNELS];
                         int lpcReady, anyLess, wantPreserve, modePreserve, lpcRun, j;
+                        int needLpc;
                         float btgt, bstep, b;
 
                         /* 1. Direktpfad IMMER rechnen (auf dem ROHsignal).
@@ -1089,26 +1121,38 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                                eng->nChannels,
                                                PL_POLY_FRAME_SIZE);
 
-                        /* 2. Analyse laeuft IMMER: haelt Analysefenster,
-                         * Koeffizienten und Zeitbezug zwischen den Wechseln
-                         * warm (deshalb KEIN pl_lpc_reset() beim Umschalten).
-                         * Fix 2: geschaetzt wird erst ab vollem Fenster. */
-                        for (ch = 0; ch < eng->nChannels; ++ch) {
-                            lpcIn[ch] = eng->inFIFO[ch];
-                            resid[ch] = vo->lpcResid[ch];
-                        }
-                        pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)vo->factor);
-                        pl_lpc_set_tracking_f0(
-                            (PL_Lpc*)vo->lpc,
-                            (eng->detVoiced && eng->detF0 > 0.0f)
-                                ? (double)eng->detF0 * (double)vo->factor
-                                : 0.0);
-                        pl_lpc_analyze((PL_Lpc*)vo->lpc, lpcIn, resid,
-                                       eng->nChannels, PL_POLY_FRAME_SIZE);
-
-                        lpcReady = pl_lpc_window_full((PL_Lpc*)vo->lpc);
+                        /* 2. Analyse NUR bei Bedarf (Fix 2, WP-72): Die LPC-
+                         * Kette (Autokorrelation + Levinson) wird ausschliesslich
+                         * gebraucht, wenn der Formant-Modus PRESERVE ist - und
+                         * zwar ab dem ERSTEN PRESERVE-Frame, damit beim Blenden-
+                         * beginn ein gefuelltes Analysefenster und geglaettete
+                         * Koeffizienten vorliegen. Waehrend Vorlauf, Blende und
+                         * Rueckblende (formantWarm != 0 bzw. formantBlend < 1)
+                         * laeuft sie ebenfalls. Bei "Formant aus" und in den
+                         * anderen Motoren bleibt sie aus: dann wird auch kein
+                         * Residuum gebraucht (lpcRun == 0). Das spart die
+                         * Analyse komplett (vormals ~23 % eines Kerns). */
                         modePreserve = (eng->formantMode
                                             == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+                        needLpc = modePreserve
+                                  || (vo->formantWarm != 0)
+                                  || (vo->formantBlend < 1.0f);
+                        lpcReady = 0;
+                        if (needLpc) {
+                            for (ch = 0; ch < eng->nChannels; ++ch) {
+                                lpcIn[ch] = eng->inFIFO[ch];
+                                resid[ch] = vo->lpcResid[ch];
+                            }
+                            pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)vo->factor);
+                            pl_lpc_set_tracking_f0(
+                                (PL_Lpc*)vo->lpc,
+                                (eng->detVoiced && eng->detF0 > 0.0f)
+                                    ? (double)eng->detF0 * (double)vo->factor
+                                    : 0.0);
+                            pl_lpc_analyze((PL_Lpc*)vo->lpc, lpcIn, resid,
+                                           eng->nChannels, PL_POLY_FRAME_SIZE);
+                            lpcReady = pl_lpc_window_full((PL_Lpc*)vo->lpc);
+                        }
                         wantPreserve = modePreserve && lpcReady;
 
                         /* 3. Zustandsmaschine LPC-Pfad:
@@ -1118,13 +1162,23 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                          * Forward-Filter) einen Vorlauf bei Ausgabe-Gewicht 0,
                          * damit ihre Latenz/Kaltstart-Transiente nicht hoerbar
                          * eingeblendet wird. Kein Dauerbetrieb (siehe unten). */
-                        if (!wantPreserve) {
+                        /* Fix 2 (WP-72): Der Vorlauf startet schon beim PRESERVE-
+                         * WUNSCH (modePreserve), nicht erst bei gefuelltem
+                         * Analysefenster. Dadurch laeuft die Analyse waehrend der
+                         * gesamten 200 ms an und fuellt ihr Fenster (2048 Samples
+                         * = 42,7 ms) sowie die Glaettung (50 ms) rechtzeitig vor
+                         * dem Blendenbeginn auf. Die Blende selbst setzt weiterhin
+                         * erst bei wantPreserve (Fenster voll) ein. */
+                        if (!modePreserve) {
                             if (vo->formantBlend >= 1.0f)
                                 vo->formantWarm = 0;
                         } else if (vo->formantWarm == 0
                                    && vo->formantBlend >= 1.0f) {
                             vo->formantWarm = (int)(PL_POLY_FORMANT_WARM_MS
                                                     * 0.001 * eng->sampleRate);
+                            /* Fix (WP-72): Pegel-Einmessung neu beginnen. */
+                            vo->warmInRms = 0.0f;
+                            vo->warmPathRms = 0.0f;
                         }
                         if (vo->formantWarm > 0) {
                             btgt = 1.0f;             /* noch Direktpfad */
@@ -1202,6 +1256,35 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                 }
                                 pl_lpc_synthesize((PL_Lpc*)vo->lpc, synIn, synOut,
                                                   eng->nChannels, PL_POLY_FRAME_SIZE);
+                                /* Fix (WP-72): Pegel-Nachfuehrung waehrend des
+                                 * Vorlaufs auf den laufenden Direktpfad
+                                 * einmessen. Einzel-Frame-RMS schwankt mit dem
+                                 * Korn-Raster, deshalb laeuft eine 30-ms-EMA;
+                                 * am Ende des Vorlaufs wird EINMAL vorbelegt.
+                                 * Damit startet die Blende pegelgleich, obwohl
+                                 * die LPC-Kette erst mit PRESERVE kalt
+                                 * anlaeuft (Fix 2); der Vorlauf bleibt 200 ms. */
+                                if (lpcReady && vo->formantWarm > 0) {
+                                    const float dRms = (float)poly_frame_rms(
+                                        eng->voiceFrame[0], PL_POLY_FRAME_SIZE);
+                                    const float pRms = (float)poly_frame_rms(
+                                        vo->lpcResid[0], PL_POLY_FRAME_SIZE);
+                                    if (vo->warmInRms <= 0.0f) {
+                                        vo->warmInRms = dRms;
+                                        vo->warmPathRms = pRms;
+                                    } else {
+                                        vo->warmInRms += 0.16f
+                                            * (dRms - vo->warmInRms);
+                                        vo->warmPathRms += 0.16f
+                                            * (pRms - vo->warmPathRms);
+                                    }
+                                    if (vo->formantWarm <= PL_POLY_FRAME_SIZE) {
+                                        pl_lpc_match_level(
+                                            (PL_Lpc*)vo->lpc,
+                                            (double)vo->warmInRms,
+                                            (double)vo->warmPathRms);
+                                    }
+                                }
                                 /* Ausgabe ueberblenden: b=1 Direkt, b=0 LPC. */
                                 for (ch = 0; ch < eng->nChannels; ++ch) {
                                     for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {
@@ -1260,38 +1343,55 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         const float* synIn[PL_MAX_CHANNELS];
                         float* synOut[PL_MAX_CHANNELS];
                         int lpcReady, anyLess, wantPreserve, modePreserve, lpcRun, j;
+                        int needLpc;
                         float btgt, bstep, b;
                         float bramp[PL_POLY_FRAME_SIZE];
 
-                        /* 2a. Whitening VOR der FFT. Die Analyse laeuft IMMER:
-                         * sie haelt Analysefenster, Koeffizienten und Zeitbezug
-                         * zwischen den Wechseln warm (kein pl_lpc_reset). */
-                        for (ch = 0; ch < eng->nChannels; ++ch) {
-                            lpcIn[ch] = eng->inFIFO[ch];
-                            resid[ch] = vo->lpcResid[ch];
-                        }
-                        pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)vo->factor);
-                        pl_lpc_set_tracking_f0(
-                            (PL_Lpc*)vo->lpc,
-                            (eng->detVoiced && eng->detF0 > 0.0f)
-                                ? (double)eng->detF0 * (double)vo->factor
-                                : 0.0);
-                        pl_lpc_analyze((PL_Lpc*)vo->lpc, lpcIn, resid,
-                                       eng->nChannels, PL_POLY_FRAME_SIZE);
-
-                        lpcReady = pl_lpc_window_full((PL_Lpc*)vo->lpc);
+                        /* 2a. Whitening VOR der FFT, nur bei Bedarf (Fix 2,
+                         * WP-72): Die Analyse laeuft genau dann, wenn der
+                         * Formant-Modus PRESERVE ist - ab dem ERSTEN PRESERVE-
+                         * Frame, damit beim Blendenbeginn Analysefenster und
+                         * geglaettete Koeffizienten bereitstehen - sowie waehrend
+                         * Vorlauf/Blende/Rueckblende (formantWarm != 0 bzw.
+                         * formantBlend < 1). Bei "Formant aus" und anderen
+                         * Motoren bleibt sie aus; das Residuum wird dort nicht
+                         * gebraucht (lpcRun == 0). */
                         modePreserve = (eng->formantMode
                                             == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+                        needLpc = modePreserve
+                                  || (vo->formantWarm != 0)
+                                  || (vo->formantBlend < 1.0f);
+                        lpcReady = 0;
+                        if (needLpc) {
+                            for (ch = 0; ch < eng->nChannels; ++ch) {
+                                lpcIn[ch] = eng->inFIFO[ch];
+                                resid[ch] = vo->lpcResid[ch];
+                            }
+                            pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)vo->factor);
+                            pl_lpc_set_tracking_f0(
+                                (PL_Lpc*)vo->lpc,
+                                (eng->detVoiced && eng->detF0 > 0.0f)
+                                    ? (double)eng->detF0 * (double)vo->factor
+                                    : 0.0);
+                            pl_lpc_analyze((PL_Lpc*)vo->lpc, lpcIn, resid,
+                                           eng->nChannels, PL_POLY_FRAME_SIZE);
+                            lpcReady = pl_lpc_window_full((PL_Lpc*)vo->lpc);
+                        }
                         wantPreserve = modePreserve && lpcReady;
 
                         /* 2b. Zustandsmaschine Vorlauf -> Blende (1 = Direkt). */
-                        if (!wantPreserve) {
+                        /* Fix 2 (WP-72): Vorlauf startet beim PRESERVE-WUNSCH,
+                         * die Blende erst bei vollem Analysefenster. */
+                        if (!modePreserve) {
                             if (vo->formantBlend >= 1.0f)
                                 vo->formantWarm = 0;
                         } else if (vo->formantWarm == 0
                                    && vo->formantBlend >= 1.0f) {
                             vo->formantWarm = (int)(PL_POLY_FORMANT_WARM_MS
                                                     * 0.001 * eng->sampleRate);
+                            /* Fix (WP-72): Pegel-Einmessung neu beginnen. */
+                            vo->warmInRms = 0.0f;
+                            vo->warmPathRms = 0.0f;
                         }
                         if (vo->formantWarm > 0) {
                             btgt = 1.0f;             /* noch Direktpfad */
@@ -1359,6 +1459,30 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                 pl_lpc_synthesize((PL_Lpc*)vo->lpc, synIn, synOut,
                                                   eng->nChannels,
                                                   PL_POLY_FRAME_SIZE);
+                                /* Fix (WP-72): Pegel-Einmessung wie im PSOLA-
+                                 * Pfad (siehe oben): EMA waehrend des Vorlaufs,
+                                 * einmalige Vorbelegung an dessen Ende. */
+                                if (lpcReady && vo->formantWarm > 0) {
+                                    const float dRms = (float)poly_frame_rms(
+                                        eng->voiceFrame[0], PL_POLY_FRAME_SIZE);
+                                    const float pRms = (float)poly_frame_rms(
+                                        vo->lpcResid[0], PL_POLY_FRAME_SIZE);
+                                    if (vo->warmInRms <= 0.0f) {
+                                        vo->warmInRms = dRms;
+                                        vo->warmPathRms = pRms;
+                                    } else {
+                                        vo->warmInRms += 0.16f
+                                            * (dRms - vo->warmInRms);
+                                        vo->warmPathRms += 0.16f
+                                            * (pRms - vo->warmPathRms);
+                                    }
+                                    if (vo->formantWarm <= PL_POLY_FRAME_SIZE) {
+                                        pl_lpc_match_level(
+                                            (PL_Lpc*)vo->lpc,
+                                            (double)vo->warmInRms,
+                                            (double)vo->warmPathRms);
+                                    }
+                                }
                                 /* Ausgabe ueberblenden: b=1 Direkt, b=0 LPC. */
                                 for (ch = 0; ch < eng->nChannels; ++ch) {
                                     for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {

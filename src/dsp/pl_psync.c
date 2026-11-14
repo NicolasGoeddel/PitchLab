@@ -688,6 +688,17 @@ void pl_psync_process(PL_Psync* p,
         if (p->activeLevel < 0) {
             p->activeLevel = p->curLevel;   /* Start: keine Ueberblendung */
         } else if (p->curLevel != p->activeLevel) {
+            /* Fix 1b (WP-72, korrigiert): Der Groessenwechsel wird IMMER
+             * ueberblendet. Die fruehere Abkuerzung "beim Kaltstart sofort
+             * umschalten" war falsch: die alte Pipeline ist am Ausgang zwar
+             * noch stumm, ihr Akkumulator haelt aber bereits den Toneinsatz
+             * vor, der erst nach der Latenz gelesen wird. Wird sie geleert,
+             * verwirft man genau diesen Einsatz; der Ausgang bleibt dann um
+             * (Erkennungszeit - neue Fensterlaenge) laenger stumm (gemessen
+             * +18 ms bei 390 Hz, +23 ms bei 1000 Hz). Mit Ueberblendung liegt
+             * der Einsatz wieder exakt auf der gemeldeten Latenz. Die alte
+             * Pipeline laeuft nur bis zum Blendenende weiter (siehe unten),
+             * der Kaltstart kostet also hoechstens ein bis zwei Frames. */
             if (p->crossfadeEnabled) {
                 psync_start_crossfade(p, p->activeLevel, p->curLevel,
                                       p->ch[0].nIn);
@@ -727,10 +738,23 @@ void pl_psync_process(PL_Psync* p,
             q->hopCount++;
 
             if (q->hopCount >= hop) {
-                /* Alte Pipeline weiterfuehren (ihre Fensterlaenge nie groesser
-                 * als ihre FFT setzen - bei nur knapp ueberschrittener Grenze
-                 * ist die Kappung ein Sample und wird ohnehin maskiert). */
-                if (p->xfadeActive) {
+                /* Fix 1 (WP-72): Die alte Pipeline nur so lange weiterrechnen,
+                 * wie ihr Ausgang fuer die Blende noch gebraucht wird. Ein Frame
+                 * deckt [frameStart .. nIn-1] = [nIn-oldN .. nIn-1]; die Blende
+                 * endet bei xfadeStart+xfadeLen. Solange frameStart noch vor dem
+                 * Blendenende liegt, kann der Frame einen Blendenplatz fuellen.
+                 * Sobald frameStart das Blendenende erreicht oder ueberschreitet,
+                 * traegt die alte Pipeline nur noch zu Positionen hinter der
+                 * Blende bei - dort ist ihr Gewicht ohnehin 0. Dann ihre Frames
+                 * einstellen. Frueher lief sie bis die LESEposition (oi) das
+                 * Blendenende passierte - also delay-Samples (3009) laenger als
+                 * noetig. Das verkuerzt die Doppelrechnung von (delay+xfadeLen)
+                 * auf (Nfft_old+xfadeLen). Die bereits gefuellten Ausgangs-
+                 * positionen bleiben unberuehrt, die Blende und damit der
+                 * klickfreie Uebergang aendern sich NICHT (bit-identisch). */
+                if (p->xfadeActive
+                    && q->nIn - (long long)oldN
+                           < p->xfadeStart + (long long)p->xfadeLen) {
                     int Lold = (L > oldN) ? oldN : L;
                     psync_run_frame(p, q, &q->pipe[p->xfadeOldPipe],
                                     Lold, hop, oldN, oldFft);

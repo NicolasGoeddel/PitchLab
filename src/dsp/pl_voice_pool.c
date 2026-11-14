@@ -169,6 +169,8 @@ PL_VoicePool* pl_voice_pool_create(void)
         vo->apCoef = ap_coef_for(v);
         vo->formantBlend = 1.0f;   /* Fix WP-48: Start im Direktpfad */
         vo->formantWarm = 0;
+        vo->warmInRms = 0.0f;      /* Fix WP-72: Pegel-Einmessung */
+        vo->warmPathRms = 0.0f;
         vo->lpcWasRun = 0;
         vo->lpcHasRun = 0;
     }
@@ -360,6 +362,8 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
         memset(vo->apY1, 0, sizeof(vo->apY1));
         vo->formantBlend = 1.0f;   /* Fix WP-48: Start im Direktpfad */
         vo->formantWarm = 0;
+        vo->warmInRms = 0.0f;      /* Fix WP-72: Pegel-Einmessung */
+        vo->warmPathRms = 0.0f;
         vo->lpcWasRun = 0;
         vo->lpcHasRun = 0;
     }
@@ -403,6 +407,8 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         memset(vo->outFIFO, 0, sizeof(vo->outFIFO));
         vo->formantBlend = 1.0f;   /* Fix WP-48: Reset -> Direktpfad */
         vo->formantWarm = 0;
+        vo->warmInRms = 0.0f;      /* Fix WP-72: Pegel-Einmessung */
+        vo->warmPathRms = 0.0f;
         vo->lpcWasRun = 0;
         vo->lpcHasRun = 0;
         if (vo->engine != NULL)
