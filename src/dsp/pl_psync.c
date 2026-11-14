@@ -10,13 +10,40 @@
  *     gebildet: Hann-Fenster der LAENGE L (L folgt der Periode, gedeckelt
  *     durch die Obergrenze). Die FFT-Groesse Ncur ist die kleinste
  *     vorallokierte Zweierpotenz >= L (also >= der Fensterlaenge) und wird
- *     pro Frame aus dem Satz fftSet gewaehlt - kein FFT-Create im Audio-Pfad.
- *     Dadurch kostet ein hoher Ton (kleines L, kleiner Hop, viele Frames/s)
- *     pro Frame entsprechend weniger, statt mit voller Obergroessen-FFT.
+ *     pro Block gewaehlt - kein FFT-Create im Audio-Pfad. Dadurch kostet ein
+ *     hoher Ton (kleines L, kleiner Hop, viele Frames/s) pro Frame
+ *     entsprechend weniger, statt mit voller Obergroessen-FFT.
  *   - Phasen-Akkumulation je Analyse-Bin, fraktionales Bin-Mapping (Quelle
  *     k -> Ziel k*Faktor), Overlap-Add mit Hann-Synthesefenster.
  *   - Normierung ueber die Summe der Fensterquadrate an jeder Ausgangsposition
  *     (kein festes 2/osamp), damit beliebige Hops sauber rekonstruieren.
+ *
+ * KLICKFREIER GROESSENWECHSEL (WP: Knacks)
+ *   Fruehere Fassung setzte beim Wechsel der FFT-Groesse die Phasenhistorie
+ *   auf null zurueck. Dadurch sprang die Synthesephase an der Wechselstelle -
+ *   hoerbar als Knacks, sobald die Stimme eine Groessenschwelle durchlief.
+ *   Jetzt laufen beim Wechsel ZWEI Pipelines parallel (beide vorallokiert):
+ *       Pipe A: alte FFT-Groesse, laeuft mit ihrer (ggf. auf N_alt gekappten)
+ *               Fensterlaenge unveraendert weiter - ihre Phase bleibt stetig.
+ *   Pipe B: neue FFT-Groesse, wird mit der bewaehrten (Null-)Initialisierung
+ *               gestartet, damit ihr eingeschwungenes Spektrum exakt dem
+ *               frueheren Verhalten entspricht (keine Klangveraenderung).
+ *   Der Ausgang beider Pipelines wird ueber XFADE_MS linear ueberblendet. Da
+ *   beide Signale in sich stetig sind, ist auch die Mischung stetig; der
+ *   Wechsel wird zu einem kurzen, unhörbaren Crossfade. Eine Phasenangleichung
+ *   der neuen Pipeline an die alte bewusst NICHT: die fraktionale Bin-
+ *   Zuordnung macht die Betraege von den relativen Bin-Phasen abhaengig, eine
+ *   geaenderte Initialphase wuerde das eingeschwungene Spektrum dauerhaft
+ *   veraendern (gemessen ~19 dB im Formantband). Stattdessen wird nur die
+ *   Amplitude uebergeblendet - stetig, ohne Sprung.
+ *
+ * HYSTERESE
+ *   Die Groessenwahl ist asymmetrisch: nach oben wird sofort geschaltet,
+ *   sobald das Fenster die aktuelle FFT uebersteigt (technisch zwingend, denn
+ *   die FFT muss das Fenster fassen). Nach unten wird erst geschaltet, wenn
+ *   das Fenster unter DOWN_FACTOR (0,8) der naechstkleineren FFT faellt. Bei
+ *   Vibrato um eine Schwelle bleibt die einmal gewaehlte Groesse damit stehen,
+ *   statt bei jeder Periode hin und her zu springen.
  *
  * LATENZ
  *   Die gemeldete Latenz ist an die OBERGRENZE gekoppelt: delay = NfftMax +
@@ -44,19 +71,38 @@
 #define PL_PSYNC_MAX_LEVELS   ( 16 )
 #define PL_PSYNC_MIN_NFFT     ( 64 )
 
+/* Zwei parallele Pipelines fuer den klickfreien Groessenwechsel. */
+#define PL_PSYNC_MAX_PIPES    ( 2 )
+
+/* Abwaerts-Hysterese: Umschalten auf die kleinere FFT erst, wenn das Fenster
+ * unter 0,8x dieser kleineren FFT faellt. 0,8 laesst Vibrato von +-10 % um
+ * eine Schwelle nicht flattern (siehe psync_test.c, P12/P13). */
+#define PL_PSYNC_DOWN_FACTOR  ( 0.8 )
+
+/* Dauer der Ausgangs-Ueberblendung in Millisekunden. 15 ms sind lang genug,
+ * um die Restdifferenz zweier stetiger Signale zu maskieren, und kurz genug,
+ * um kein Eigenleben zu erzeugen. */
+#define PL_PSYNC_XFADE_MS     ( 15.0 )
+
+/* Eine FFT-Pipeline eines Kanals: eigener Overlap-Add-Akkumulator, eigene
+ * Normierung und eigene Phasenhistorie. Nfft == 0 bedeutet "frisch/leer". */
+typedef struct {
+    float*  acc;         /* ringSize: Overlap-Add-Akkumulator             */
+    float*  norm;        /* ringSize: Summe der Fensterquadrate           */
+    float*  lastPhase;   /* NfftMax/2+1                                   */
+    double* sumPhase;    /* NfftMax/2+1                                   */
+    int     Nfft;        /* FFT-Groesse dieser Pipeline (0 = unbenutzt)   */
+} PL_PsyncPipe;
+
 /* Ein Kanal-Zustand. Alle Zeitzaehler sind pro Kanal, laufen aber wegen
  * identischer Eingabelaenge synchron. */
 typedef struct {
-    float*  inRing;      /* ringSize: letzte Nfft Eingabe                 */
-    float*  acc;         /* ringSize: Overlap-Add-Akkumulator             */
-    float*  norm;        /* ringSize: Summe der Fensterquadrate           */
-    float*  lastPhase;   /* Nfft/2+1                                      */
-    double* sumPhase;    /* Nfft/2+1                                      */
+    float*  inRing;      /* ringSize: letzte NfftMax Eingabe              */
     int     cin;         /* Schreibposition im Ring                       */
     long long nIn;       /* Anzahl je eingegebener Samples               */
     int     hopCount;    /* Samples seit dem letzten Frame               */
-    int     curNfft;     /* FFT-Groesse des zuletzt verarbeiteten Frames  */
     long long lastEmitted; /* naechster auszugebender absoluter Index     */
+    PL_PsyncPipe pipe[PL_PSYNC_MAX_PIPES];
 } PL_PsyncChan;
 
 struct PL_Psync {
@@ -74,7 +120,7 @@ struct PL_Psync {
     double factor;
     double period;       /* aktuelle Periode in Samples (<=0 = unvoiced) */
 
-    /* Vorallokierter FFT-Satz: pro Frame wird die kleinste Groesse gewaehlt,
+    /* Vorallokierter FFT-Satz: pro Block wird die kleinste Groesse gewaehlt,
      * die das aktuelle Fenster (L) fasst. Kein pl_fft_create im Audio-Pfad. */
     void*  fftSet[PL_PSYNC_MAX_LEVELS];
     int    fftSetN[PL_PSYNC_MAX_LEVELS];
@@ -84,6 +130,20 @@ struct PL_Psync {
     float_complex* fd;
     float_complex* syn;
     float*         win;   /* Nfft: Analysier/Synthese-Fenster (0..L-1 belegt) */
+
+    /* Groessenwahl / Ueberblendung -------------------------------------- */
+    int     crossfadeEnabled;  /* 1 = klickfrei (Default), 0 = Alt-Verhalten */
+    int     hysteresisEnabled; /* 1 = asymmetrisch (Default), 0 = roh       */
+    int     curLevel;          /* Hysterese-Ziel (Index in fftSet)           */
+    int     activeLevel;       /* aktuell klingende Groesse                  */
+    int     activePipe;        /* 0/1: welche Pipeline klingt                */
+    int     xfadeActive;       /* laeuft gerade eine Ueberblendung?          */
+    int     xfadeOldPipe;
+    int     xfadeNewPipe;
+    int     xfadeOldLevel;
+    int     xfadeNewLevel;
+    long long xfadeStart;      /* absoluter Sampleindex, ab dem geblendet    */
+    int     xfadeLen;          /* Laenge der Ueberblendung in Samples        */
 
     /* zuletzt benutzte Geometrie (Diagnose) */
     int lastL;
@@ -132,20 +192,24 @@ int pl_psync_nominal_latency(int windowMs, double sampleRate)
 
 static void psync_free_buffers(PL_Psync* p)
 {
-    int c;
+    int c, pi;
     if (p == NULL)
         return;
     for (c = 0; c < PL_PSYNC_MAX_CHANNELS; ++c) {
-        free(p->ch[c].inRing);
-        free(p->ch[c].acc);
-        free(p->ch[c].norm);
-        free(p->ch[c].lastPhase);
-        free(p->ch[c].sumPhase);
-        p->ch[c].inRing = NULL;
-        p->ch[c].acc = NULL;
-        p->ch[c].norm = NULL;
-        p->ch[c].lastPhase = NULL;
-        p->ch[c].sumPhase = NULL;
+        PL_PsyncChan* q = &p->ch[c];
+        free(q->inRing);
+        q->inRing = NULL;
+        for (pi = 0; pi < PL_PSYNC_MAX_PIPES; ++pi) {
+            free(q->pipe[pi].acc);
+            free(q->pipe[pi].norm);
+            free(q->pipe[pi].lastPhase);
+            free(q->pipe[pi].sumPhase);
+            q->pipe[pi].acc = NULL;
+            q->pipe[pi].norm = NULL;
+            q->pipe[pi].lastPhase = NULL;
+            q->pipe[pi].sumPhase = NULL;
+            q->pipe[pi].Nfft = 0;
+        }
     }
     free(p->win);
     p->win = NULL;
@@ -168,7 +232,7 @@ static void psync_free_buffers(PL_Psync* p)
 static int psync_configure(PL_Psync* p, double sampleRate, int nChannels,
                            int maxBlock, int windowMs)
 {
-    int c, half;
+    int c, pi, half;
 
     if (p == NULL)
         return 0;
@@ -223,15 +287,23 @@ static int psync_configure(PL_Psync* p, double sampleRate, int nChannels,
 
     for (c = 0; c < PL_PSYNC_MAX_CHANNELS; ++c) {
         PL_PsyncChan* q = &p->ch[c];
-        q->inRing    = (float*)calloc((size_t)p->ringSize, sizeof(float));
-        q->acc       = (float*)calloc((size_t)p->ringSize, sizeof(float));
-        q->norm      = (float*)calloc((size_t)p->ringSize, sizeof(float));
-        q->lastPhase = (float*)calloc((size_t)(half + 1), sizeof(float));
-        q->sumPhase  = (double*)calloc((size_t)(half + 1), sizeof(double));
-        if (q->inRing == NULL || q->acc == NULL || q->norm == NULL ||
-            q->lastPhase == NULL || q->sumPhase == NULL) {
+        q->inRing = (float*)calloc((size_t)p->ringSize, sizeof(float));
+        if (q->inRing == NULL) {
             psync_free_buffers(p);
             return 0;
+        }
+        for (pi = 0; pi < PL_PSYNC_MAX_PIPES; ++pi) {
+            PL_PsyncPipe* pp = &q->pipe[pi];
+            pp->acc       = (float*)calloc((size_t)p->ringSize, sizeof(float));
+            pp->norm      = (float*)calloc((size_t)p->ringSize, sizeof(float));
+            pp->lastPhase = (float*)calloc((size_t)(half + 1), sizeof(float));
+            pp->sumPhase  = (double*)calloc((size_t)(half + 1), sizeof(double));
+            pp->Nfft = 0;
+            if (pp->acc == NULL || pp->norm == NULL ||
+                pp->lastPhase == NULL || pp->sumPhase == NULL) {
+                psync_free_buffers(p);
+                return 0;
+            }
         }
     }
 
@@ -249,6 +321,12 @@ PL_Psync* pl_psync_create(int nChannels, double sampleRate, int maxBlock,
     p->period = 0.0;
     p->lastL = 0;
     p->lastHop = 1;
+    p->crossfadeEnabled = 1;
+    p->hysteresisEnabled = 1;
+    p->curLevel = -1;
+    p->activeLevel = -1;
+    p->activePipe = 0;
+    p->xfadeActive = 0;
     if (!psync_configure(p, sampleRate, nChannels, maxBlock, windowMs)) {
         free(p);
         return NULL;
@@ -273,32 +351,55 @@ void pl_psync_prepare(PL_Psync* p, double sampleRate, int nChannels,
     (void)psync_configure(p, sampleRate, nChannels, maxBlock, windowMs);
 }
 
+/* Leert eine Pipeline vollstaendig (Puffer nullen, Nfft = 0 = frisch). */
+static void psync_clear_pipe(PL_Psync* p, PL_PsyncPipe* pp)
+{
+    if (pp->acc != NULL)
+        memset(pp->acc, 0, (size_t)p->ringSize * sizeof(float));
+    if (pp->norm != NULL)
+        memset(pp->norm, 0, (size_t)p->ringSize * sizeof(float));
+    if (pp->lastPhase != NULL)
+        memset(pp->lastPhase, 0, (size_t)(p->Nfft / 2 + 1) * sizeof(float));
+    if (pp->sumPhase != NULL)
+        memset(pp->sumPhase, 0, (size_t)(p->Nfft / 2 + 1) * sizeof(double));
+    pp->Nfft = 0;
+}
+
 void pl_psync_reset(PL_Psync* p)
 {
-    int c;
+    int c, pi;
     if (p == NULL)
         return;
     for (c = 0; c < PL_PSYNC_MAX_CHANNELS; ++c) {
         PL_PsyncChan* q = &p->ch[c];
         if (q->inRing != NULL)
             memset(q->inRing, 0, (size_t)p->ringSize * sizeof(float));
-        if (q->acc != NULL)
-            memset(q->acc, 0, (size_t)p->ringSize * sizeof(float));
-        if (q->norm != NULL)
-            memset(q->norm, 0, (size_t)p->ringSize * sizeof(float));
-        if (q->lastPhase != NULL)
-            memset(q->lastPhase, 0, (size_t)(p->Nfft / 2 + 1) * sizeof(float));
-        if (q->sumPhase != NULL)
-            memset(q->sumPhase, 0, (size_t)(p->Nfft / 2 + 1) * sizeof(double));
+        for (pi = 0; pi < PL_PSYNC_MAX_PIPES; ++pi)
+            psync_clear_pipe(p, &q->pipe[pi]);
         q->cin = 0;
         q->nIn = 0;
         q->hopCount = 0;
-        q->curNfft = 0;
         q->lastEmitted = 0;
     }
     p->lastL = 0;
     p->lastHop = 1;
     p->lastNfft = p->Nfft;
+    p->activePipe = 0;
+    p->xfadeActive = 0;
+    p->curLevel = -1;
+    p->activeLevel = -1;
+}
+
+void pl_psync_set_crossfade_enabled(PL_Psync* p, int enabled)
+{
+    if (p != NULL)
+        p->crossfadeEnabled = (enabled != 0) ? 1 : 0;
+}
+
+void pl_psync_set_hysteresis_enabled(PL_Psync* p, int enabled)
+{
+    if (p != NULL)
+        p->hysteresisEnabled = (enabled != 0) ? 1 : 0;
 }
 
 int pl_psync_latency(const PL_Psync* p)
@@ -308,9 +409,13 @@ int pl_psync_latency(const PL_Psync* p)
 
 int pl_psync_fft_size(const PL_Psync* p)
 {
+    int li;
     if (p == NULL)
         return 0;
     /* Zuletzt tatsaechlich benutzte Groesse (kann < Allokations-Nfft sein). */
+    li = p->activeLevel;
+    if (li >= 0 && li < p->fftLevels)
+        return p->fftSetN[li];
     return (p->lastNfft > 0) ? p->lastNfft : p->Nfft;
 }
 
@@ -391,21 +496,78 @@ static int psync_pick_level(const PL_Psync* p, int L)
     return (p->fftLevels > 0) ? (p->fftLevels - 1) : 0;
 }
 
-/* Bildet und verarbeitet einen Frame fuer einen Kanal (Audio-Thread).
- * Ncur/fft = fuer dieses Fenster gewaehlte FFT-Groesse und ihr Handle. */
-static void psync_run_frame(PL_Psync* p, PL_PsyncChan* q, int ch,
+/* Asymmetrische Groessenwahl (siehe Dateikopf):
+ *   - nach OBEN sofort, sobald L die aktuelle FFT uebersteigt (technisch
+ *     zwingend, die FFT muss das Fenster fassen);
+ *   - nach UNTEN erst, wenn L unter DOWN_FACTOR der naechstkleineren FFT
+ *     faellt. Das verhindert Flattern bei Vibrato um eine Schwelle. */
+static int psync_choose_level(const PL_Psync* p, int L)
+{
+    int pick = psync_pick_level(p, L);
+
+    if (!p->hysteresisEnabled)
+        return pick;
+    if (p->curLevel < 0)
+        return pick;
+    if (pick > p->curLevel)
+        return pick;                 /* aufwaerts sofort */
+    if (pick < p->curLevel) {
+        int t = p->curLevel;
+        while (t > pick &&
+               (double)L < PL_PSYNC_DOWN_FACTOR * (double)p->fftSetN[t - 1])
+            --t;
+        return t;
+    }
+    return p->curLevel;
+}
+
+/* Startet eine klickfreie Ueberblendung von oldLevel nach newLevel. Die neue
+ * Pipeline wird geleert und startet mit der bewaehrten (Null-)Initialisierung,
+ * damit ihr Spektrum unveraendert bleibt; die alte laeuft unveraendert weiter. */
+static void psync_start_crossfade(PL_Psync* p, int oldLevel, int newLevel,
+                                  long long startAbs)
+{
+    int c, len;
+
+    p->xfadeOldPipe = p->activePipe;
+    p->xfadeNewPipe = 1 - p->activePipe;
+    p->xfadeOldLevel = oldLevel;
+    p->xfadeNewLevel = newLevel;
+    p->xfadeStart = startAbs;
+
+    len = (int)(PL_PSYNC_XFADE_MS * 0.001 * p->sr + 0.5);
+    if (len < 64)
+        len = 64;
+    if (len > p->ringSize / 2)
+        len = p->ringSize / 2;
+    p->xfadeLen = len;
+
+    for (c = 0; c < p->nCh; ++c)
+        psync_clear_pipe(p, &p->ch[c].pipe[p->xfadeNewPipe]);
+
+    p->activePipe = p->xfadeNewPipe;
+    p->xfadeActive = 1;
+}
+
+/* Bildet und verarbeitet einen Frame fuer eine Kanal-Pipeline (Audio-Thread).
+ * L <= Ncur, fft passt zu Ncur. fresh (Nfft != Ncur) bedeutet: erste Frame
+ * dieser Groesse -> Phasenhistorie wie frueher auf null setzen. */
+static void psync_run_frame(PL_Psync* p, PL_PsyncChan* q, PL_PsyncPipe* pp,
                             int L, int hop, int Ncur, void* fft)
 {
     const int half = Ncur / 2;
     long long frameStart = q->nIn - Ncur; /* absoluter Index des aeltesten Samples */
     int i, k;
+    int fresh = (pp->Nfft != Ncur);
 
-    /* Wechselt die FFT-Groesse, aendert sich die Bin-Frequenz (k*sr/Ncur); die
-     * Phasenhistorie ist dann nicht mehr sinnvoll -> einmalig neu starten. */
-    if (q->curNfft != Ncur) {
-        memset(q->lastPhase, 0, (size_t)(p->Nfft / 2 + 1) * sizeof(float));
-        memset(q->sumPhase, 0, (size_t)(p->Nfft / 2 + 1) * sizeof(double));
-        q->curNfft = Ncur;
+    if (fresh) {
+        /* Bewaehrte Initialisierung: Phasenhistorie beim (Neu-)Start dieser
+         * Groesse auf null. Das erhaelt das eingeschwungene Spektrum exakt;
+         * der Knacks wird nicht hier, sondern durch die parallele Ueberblendung
+         * im Ausgang beseitigt. */
+        memset(pp->lastPhase, 0, (size_t)(p->Nfft / 2 + 1) * sizeof(float));
+        memset(pp->sumPhase, 0, (size_t)(p->Nfft / 2 + 1) * sizeof(double));
+        pp->Nfft = Ncur;
     }
 
     /* Analysefenster (Hann der Laenge L, Rest 0) und Fensterung. */
@@ -437,17 +599,17 @@ static void psync_run_frame(PL_Psync* p, PL_PsyncChan* q, int ch,
         double synPhase, ppos;
 
         if (k == 0 || k == half) {
-            q->lastPhase[k] = (float)phase;
+            pp->lastPhase[k] = (float)phase;
             continue;
         }
 
         {
-            const double dphi = psync_wrap_pi(phase - (double)q->lastPhase[k]
+            const double dphi = psync_wrap_pi(phase - (double)pp->lastPhase[k]
                                               - omega * (double)hop);
-            q->lastPhase[k] = (float)phase;
-            q->sumPhase[k] += p->factor * (omega * (double)hop + dphi);
+            pp->lastPhase[k] = (float)phase;
+            pp->sumPhase[k] += p->factor * (omega * (double)hop + dphi);
         }
-        synPhase = q->sumPhase[k];
+        synPhase = pp->sumPhase[k];
 
         ppos = (double)k * p->factor;
         {
@@ -486,19 +648,29 @@ static void psync_run_frame(PL_Psync* p, PL_PsyncChan* q, int ch,
         int pos = (int)(idx % p->ringSize);
         if (pos < 0)
             pos += p->ringSize;
-        q->acc[pos]  += crealf(p->td[i]) * w;
-        q->norm[pos] += w * w;
+        pp->acc[pos]  += crealf(p->td[i]) * w;
+        pp->norm[pos] += w * w;
     }
+}
 
-    (void)ch;
+/* Normierter Ausgang einer Pipeline an einer Ringposition. */
+static double psync_pipe_out(const PL_PsyncPipe* pp, int pos)
+{
+    const float nv = pp->norm[pos];
+    if (nv > 1.0e-8f)
+        return (double)pp->acc[pos] / (double)nv;
+    return 0.0;
 }
 
 void pl_psync_process(PL_Psync* p,
                       const float* const* in, float* const* out,
                       int nChannels, int nSamples)
 {
-    int L, hop, ch, s, Ncur;
+    int L, hop, ch, s, pi;
+    int Ncur;
     void* fft;
+    int oldN;
+    void* oldFft;
 
     if (p == NULL || in == NULL || out == NULL || nSamples <= 0)
         return;
@@ -509,12 +681,32 @@ void pl_psync_process(PL_Psync* p,
     psync_geometry(p, &L, &hop);
     p->lastL = L;
     p->lastHop = hop;
-    /* FFT-Groesse an das AKTUELLE Fenster koppeln (vorallokiert, kein Create). */
-    {
-        const int li = psync_pick_level(p, L);
-        Ncur = p->fftSetN[li];
-        fft  = p->fftSet[li];
-        p->lastNfft = Ncur;
+
+    /* Groesse mit Hysterese waehlen und ggf. Ueberblendung anstossen. */
+    p->curLevel = psync_choose_level(p, L);
+    if (!p->xfadeActive) {
+        if (p->activeLevel < 0) {
+            p->activeLevel = p->curLevel;   /* Start: keine Ueberblendung */
+        } else if (p->curLevel != p->activeLevel) {
+            if (p->crossfadeEnabled) {
+                psync_start_crossfade(p, p->activeLevel, p->curLevel,
+                                      p->ch[0].nIn);
+            }
+            p->activeLevel = p->curLevel;
+        }
+    }
+
+    /* Aktive FFT-Groesse/Handle. */
+    Ncur = p->fftSetN[p->activeLevel];
+    fft  = p->fftSet[p->activeLevel];
+    p->lastNfft = Ncur;
+
+    /* Alte FFT-Groesse/Handle fuer die Ueberblendung (nur wenn aktiv). */
+    oldN = 0;
+    oldFft = NULL;
+    if (p->xfadeActive) {
+        oldN = p->fftSetN[p->xfadeOldLevel];
+        oldFft = p->fftSet[p->xfadeOldLevel];
     }
 
     for (ch = 0; ch < nChannels; ++ch) {
@@ -525,7 +717,7 @@ void pl_psync_process(PL_Psync* p,
         for (s = 0; s < nSamples; ++s) {
             long long oi;
             int pos;
-            float nv, val;
+            float val;
 
             q->inRing[q->cin] = (src != NULL) ? src[s] : 0.0f;
             q->cin++;
@@ -535,27 +727,62 @@ void pl_psync_process(PL_Psync* p,
             q->hopCount++;
 
             if (q->hopCount >= hop) {
-                psync_run_frame(p, q, ch, L, hop, Ncur, fft);
+                /* Alte Pipeline weiterfuehren (ihre Fensterlaenge nie groesser
+                 * als ihre FFT setzen - bei nur knapp ueberschrittener Grenze
+                 * ist die Kappung ein Sample und wird ohnehin maskiert). */
+                if (p->xfadeActive) {
+                    int Lold = (L > oldN) ? oldN : L;
+                    psync_run_frame(p, q, &q->pipe[p->xfadeOldPipe],
+                                    Lold, hop, oldN, oldFft);
+                }
+                psync_run_frame(p, q, &q->pipe[p->activePipe],
+                                L, hop, Ncur, fft);
                 q->hopCount = 0;
             }
 
             /* Feste, tonhoehenunabhaengige Ausgabeverzoegerung. */
             oi = q->nIn - 1 - p->delay;
             if (oi >= 0) {
+                double gn, go, vn, vo;
                 pos = (int)(oi % p->ringSize);
                 if (pos < 0)
                     pos += p->ringSize;
-                nv = q->norm[pos];
-                val = (nv > 1.0e-8f) ? (q->acc[pos] / nv) : 0.0f;
+
+                if (p->xfadeActive) {
+                    const long long xEnd = p->xfadeStart + (long long)p->xfadeLen;
+                    if (oi < p->xfadeStart) {
+                        go = 1.0; gn = 0.0;
+                    } else if (oi >= xEnd) {
+                        go = 0.0; gn = 1.0;
+                    } else {
+                        gn = (double)(oi - p->xfadeStart) / (double)p->xfadeLen;
+                        go = 1.0 - gn;
+                    }
+                } else {
+                    go = 0.0; gn = 1.0;
+                }
+
+                vn = psync_pipe_out(&q->pipe[p->activePipe], pos);
+                vo = p->xfadeActive ? psync_pipe_out(&q->pipe[p->xfadeOldPipe], pos)
+                                    : 0.0;
+                val = (float)(gn * vn + go * vo);
                 if (!isfinite(val))
                     val = 0.0f;
                 if (fabsf(val) < 1.0e-30f)
                     val = 0.0f;
                 dst[s] = val;
-                /* Final gelesen: Position fuer spaetere Wiederverwendung leeren. */
-                q->acc[pos] = 0.0f;
-                q->norm[pos] = 0.0f;
+
+                /* Final gelesen: Position in beiden Pipelines leeren. */
+                for (pi = 0; pi < PL_PSYNC_MAX_PIPES; ++pi) {
+                    q->pipe[pi].acc[pos] = 0.0f;
+                    q->pipe[pi].norm[pos] = 0.0f;
+                }
                 q->lastEmitted = oi + 1;
+
+                /* Ueberblendung abgeschlossen: alte Pipeline abschalten. */
+                if (p->xfadeActive &&
+                    oi >= p->xfadeStart + (long long)p->xfadeLen)
+                    p->xfadeActive = 0;
             } else {
                 dst[s] = 0.0f;
             }

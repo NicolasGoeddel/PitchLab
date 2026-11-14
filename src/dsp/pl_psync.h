@@ -76,6 +76,15 @@ void pl_psync_set_period(PL_Psync* p, float periodSamples);
 /* Ziel-Faktor (0.25..4.0). Audio-Thread, allokationsfrei. */
 void pl_psync_set_factor(PL_Psync* p, float factor);
 
+/* Test-/Diagnoseschalter (Default je 1 = klickfrei bzw. Hysterese an).
+ * crossfadeEnabled = 0 stellt das fruehere Verhalten wieder her (Phasen-
+ * historie beim Groessenwechsel auf null, sofortiger Wechsel) - nur fuer den
+ * A/B-Nachweis der Klickmessung. hysteresisEnabled = 0 waehlt die jeweils
+ * kleinste passende FFT ohne Asymmetrie - nur fuer den Vibrato-Nachweis.
+ * Beide sind keine Host-Parameter und werden nicht gespeichert. */
+void pl_psync_set_crossfade_enabled(PL_Psync* p, int enabled);
+void pl_psync_set_hysteresis_enabled(PL_Psync* p, int enabled);
+
 /* Blockverarbeitung. `in`/`out` haben nChannels Kanaele; nSamples <= maxBlock.
  * Keine Allokation, kein Lock, kein Log. */
 void pl_psync_process(PL_Psync* p,

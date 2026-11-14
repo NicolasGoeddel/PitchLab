@@ -337,6 +337,94 @@ static int impulse_latency(double f0, float factor, int windowMs)
     return onset;
 }
 
+/* Rendert einen Ton, dessen Frequenz linear von fStart nach fEnd gleitet
+ * (fStart == fEnd: gehaltener Ton). Bei genuegend grossem Bereich durchlaeuft
+ * er eine FFT-Groessenschwelle. xfadeOn/hystOn schalten den klickfreien
+ * Crossfade bzw. die Hysterese ab (A/B-Nachweis). Rueckgabe: Anzahl der
+ * Wechsel der benutzten FFT-Groesse (aus pl_psync_fft_size je Block). */
+static int render_glide(const float* in, double fStart, double fEnd,
+                        double durSec, double factor, int xfadeOn,
+                        float* out, int* swInOut)
+{
+    PL_Psync* p = pl_psync_create(1, PL_SR, PL_BLOCK, 40);
+    const float* pin[1];
+    float* pout[1];
+    const int n = (int)(durSec * PL_SR);
+    int pos, sw = 0, lastN = -1;
+
+    if (swInOut != NULL)
+        *swInOut = -1;
+    if (p == NULL)
+        return -1;
+    pl_psync_set_factor(p, (float)factor);
+    pl_psync_set_crossfade_enabled(p, xfadeOn);
+    pl_psync_set_hysteresis_enabled(p, 0);   /* Alt-Verhalten: keine Hysterese */
+
+    for (pos = 0; pos < n; pos += PL_BLOCK) {
+        const int len = (PL_BLOCK < n - pos) ? PL_BLOCK : (n - pos);
+        double frac = (durSec > 0.0) ? ((double)pos / PL_SR) / durSec : 1.0;
+        double fr;
+        int curN;
+        if (frac > 1.0) frac = 1.0;
+        fr = fStart + (fEnd - fStart) * frac;
+        pl_psync_set_period(p, (float)(PL_SR / fr));
+        pin[0] = in + pos; pout[0] = out + pos;
+        pl_psync_process(p, pin, pout, 1, len);
+        curN = pl_psync_fft_size(p);
+        if (lastN >= 0 && curN != lastN) {
+            ++sw;
+            if (swInOut != NULL && *swInOut < 0)
+                *swInOut = pos;   /* Eingangsindex des Wechsels */
+        }
+        lastN = curN;
+    }
+    pl_psync_destroy(&p);
+    return sw;
+}
+
+/* Ton mit sinusfoermiger Periodenmodulation (Vibrato) um centerHz. depth ist
+ * die relative Periodenschwankung (0.05 = +-5 %, 0.10 = +-10 %). Rueckgabe:
+ * Anzahl der Wechsel der FFT-Groesse. */
+static int render_vibrato(double centerHz, double depth, double rateHz,
+                          double durSec, int xfadeOn, int hystOn, float* out)
+{
+    PL_Psync* p = pl_psync_create(1, PL_SR, PL_BLOCK, 40);
+    float inbuf[PL_BLOCK];
+    const float* pin[1];
+    float* pout[1];
+    const int n = (int)(durSec * PL_SR);
+    int pos, sw = 0, lastN = -1;
+    double ph = 0.0;
+
+    if (p == NULL)
+        return -1;
+    pl_psync_set_factor(p, 1.0f);
+    pl_psync_set_crossfade_enabled(p, xfadeOn);
+    pl_psync_set_hysteresis_enabled(p, hystOn);
+
+    for (pos = 0; pos < n; pos += PL_BLOCK) {
+        const int len = (PL_BLOCK < n - pos) ? PL_BLOCK : (n - pos);
+        const double t0 = (double)pos / PL_SR;
+        const double fr0 = centerHz * (1.0 + depth * sin(2.0 * M_PI * rateHz * t0));
+        int i, curN;
+        pl_psync_set_period(p, (float)(PL_SR / fr0));
+        for (i = 0; i < len; ++i) {
+            const double tt = (double)(pos + i) / PL_SR;
+            const double fr = centerHz
+                            * (1.0 + depth * sin(2.0 * M_PI * rateHz * tt));
+            ph += fr / PL_SR;
+            inbuf[i] = 0.3f * (float)sin(2.0 * M_PI * ph);
+        }
+        pin[0] = inbuf; pout[0] = out + pos;
+        pl_psync_process(p, pin, pout, 1, len);
+        curN = pl_psync_fft_size(p);
+        if (lastN >= 0 && curN != lastN) ++sw;
+        lastN = curN;
+    }
+    pl_psync_destroy(&p);
+    return sw;
+}
+
 int main(void)
 {
     float* out = (float*)calloc(PL_N, sizeof(float));
@@ -595,6 +683,81 @@ int main(void)
         if (pl_rt_guard_mechanism_available())
             CHECK(pl_rt_guard_violation_count() == 0);
         free(fin);
+    }
+
+    /* P12: Klickfreier Groessenwechsel. Obertonreiches Signal (Stimme, 137 Hz)
+     * mit Faktor 2, die Fensterperiode gleitet 240 -> 320 Hz. Damit faellt die
+     * FFT-Groesse von 1024 auf 512 (Wechsel nach UNTEN) - genau die Richtung,
+     * in der der Alt-Code beim Phasen-Reset einen lauten Knacks erzeugt.
+     * Gemessen wird der groesste Einzel-Sample-Sprung im Fenster UM den Wechsel
+     * (Ausgabe = Eingangswechsel + Latenz), bezogen auf einen ruhigen Abschnitt
+     * nach dem Wechsel. */
+    {
+        const double dur = 3.0;
+        const int n = (int)(dur * PL_SR);
+        const int delay = pl_psync_nominal_latency(40, PL_SR);
+        const int halfWin = 1500;     /* ~31 ms um den Wechsel          */
+        const int farA = (int)(2.2 * PL_SR), farB = farA + 2000;
+        float* fin  = (float*)calloc(n, sizeof(float));
+        float* gNew = (float*)calloc(n, sizeof(float));
+        float* gOld = (float*)calloc(n, sizeof(float));
+        int swNew, swOld, swPosNew = -1, swPosOld = -1;
+        int swOutNew, swOutOld;
+        double locNew, farNew, locOld, farOld, rNew, rOld;
+
+        if (fin == NULL || gNew == NULL || gOld == NULL) {
+            printf("calloc failed\n");
+            free(fin); free(gNew); free(gOld); free(out); return 1;
+        }
+        psy_make_voice137(fin, n);
+        swNew = render_glide(fin, 240.0, 320.0, dur, 2.0, 1, gNew, &swPosNew);
+        swOld = render_glide(fin, 240.0, 320.0, dur, 2.0, 0, gOld, &swPosOld);
+
+        /* Ausgabezeitpunkt des Wechsels: Eingangsposition + feste Latenz. */
+        swOutNew = swPosNew + delay;
+        swOutOld = swPosOld + delay;
+        locNew = psy_max_step(gNew, swOutNew - halfWin, swOutNew + halfWin);
+        locOld = psy_max_step(gOld, swOutOld - halfWin, swOutOld + halfWin);
+        farNew = psy_max_step(gNew, farA, farB);
+        farOld = psy_max_step(gOld, farA, farB);
+        rNew = (farNew > 1.0e-12) ? locNew / farNew : 0.0;
+        rOld = (farOld > 1.0e-12) ? locOld / farOld : 0.0;
+        printf("  P12 Wechsel: lokaler Sprung neu %.2fx, alt %.2fx "
+               "(Wechsel neu=%d alt=%d)\n", rNew, rOld, swNew, swOld);
+        CHECK(swNew >= 1);
+        CHECK(swOld >= 1);
+        CHECK(swPosNew > 0);
+        CHECK(all_finite(gNew, n));
+        CHECK(all_finite(gOld, n));
+        CHECK(rOld > 10.0);   /* Alt: lauter Knacks (Sprung weit ueber Nutzsignal) */
+        CHECK(rNew <= 2.5);   /* Neu: kein ausreissender Sprung                   */
+        CHECK(rNew < rOld);   /* Neu klar besser als Alt                          */
+        free(fin); free(gNew); free(gOld);
+    }
+
+    /* P13: Hysterese. Vibrato um die Schwelle L=512 (+-5 %, +-10 %). Mit
+     * asymmetrischer Hysterese bleibt die einmal gewaehlte Groesse stehen;
+     * ohne Hysterese flattert sie bei jeder Periode. */
+    {
+        const double dur = 3.0;
+        const int n = (int)(dur * PL_SR);
+        float* v = (float*)calloc(n, sizeof(float));
+        int h5, o5, h10, o10;
+        if (v == NULL) { printf("calloc failed\n"); free(out); return 1; }
+
+        h5  = render_vibrato(281.25, 0.05, 5.0, dur, 1, 1, v);
+        o5  = render_vibrato(281.25, 0.05, 5.0, dur, 1, 0, v);
+        h10 = render_vibrato(281.25, 0.10, 5.0, dur, 1, 1, v);
+        o10 = render_vibrato(281.25, 0.10, 5.0, dur, 1, 0, v);
+        printf("  P13 Vibrato Umschaltungen: +-5%% Hysterese=%d ohne=%d | "
+               "+-10%% Hysterese=%d ohne=%d\n", h5, o5, h10, o10);
+        CHECK(h5  <= 2);
+        CHECK(h10 <= 2);
+        CHECK(o5  >= 4);
+        CHECK(o10 >= 4);
+        CHECK(h5 <= o5);
+        CHECK(h10 <= o10);
+        free(v);
     }
 
     free(out);

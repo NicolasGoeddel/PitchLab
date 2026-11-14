@@ -407,7 +407,11 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         buildInfoText = info;
     }
 
-    setSize(500, 1024);
+    /* Hoehe: 12 oben + 1112 Inhaltshoehe (Regler + Status-Zeilen) +
+     * 24 Fusszeile (Build-Info) + 12 Rand = 1160. Die frueheren 1024 waren
+     * ~112 px zu kurz; dadurch ueberlappten die Status-Zeilen und die
+     * Fusszeile und ragten aus dem Fenster. */
+    setSize(500, 1160);
     startTimer(33);   /* ~30 Hz, gedrosseltes UI-Update */
 }
 
