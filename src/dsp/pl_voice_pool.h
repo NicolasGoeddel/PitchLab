@@ -65,11 +65,13 @@ extern "C" {
 # define PL_MAX_CHANNELS     ( 2 )
 #endif
 
-/** WP-48b: waehlbarer Motor je Stimme. Default ist der Vocoder; PSOLA ist
- *  experimentell und wird ueber den Swap-Rekonfigurationspfad gebaut. */
+/** WP-48b: waehlbarer Motor je Stimme. Default ist der Vocoder; PSOLA und die
+ *  pitch-synchrone FFT sind waehlbar und werden ueber den Swap-Rekonfigurations-
+ *  pfad gebaut. Die Indizes 0/1 bleiben stabil. */
 typedef enum {
     PL_VOICE_MOTOR_VOCODER = 0,
-    PL_VOICE_MOTOR_PSOLA   = 1
+    PL_VOICE_MOTOR_PSOLA   = 1,
+    PL_VOICE_MOTOR_PSYNC   = 2
 } PL_VoiceMotor;
 
 /** Stimmen-Zustand. */
@@ -87,6 +89,9 @@ typedef enum {
 /** Eine Stimme. */
 typedef struct {
     void*  engine;                          /* sparta_pitchShift-Handle */
+    void*  psync;                           /* PL_Psync* (pitch-synchrone FFT;
+                                             * dritter Motor, parallel
+                                             * vorallokiert) */
     PL_PsolaVoice* psola;                   /* WP-48b: PSOLA-Voice (parallel
                                              * vorallokiert; der Motor waehlt
                                              * zur Laufzeit den Pfad). Fix
@@ -169,9 +174,15 @@ void          pl_voice_pool_destroy(PL_VoicePool** pool);
 void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels);
 
 /* WP-48b: Motor der Stimmen. Vor prepare() setzen; der Wert wird beim Aufbau
- * in die Stimmen uebernommen. 0 = Vocoder (Default), 1 = PSOLA. */
+ * in die Stimmen uebernommen. 0 = Vocoder (Default), 1 = PSOLA,
+ * 2 = pitch-synchrone FFT. */
 void pl_voice_pool_set_motor(PL_VoicePool* pool, int motor);
 int  pl_voice_pool_get_motor(const PL_VoicePool* pool);
+
+/* Pitch-synchrone FFT: Obergrenze der Fensterlaenge in ms. Vor prepare()
+ * setzen; sie legt Latenz und FFT-Groesse fest. Keine Allokation im Aufruf. */
+void pl_voice_pool_set_psync_window_ms(PL_VoicePool* pool, int windowMs);
+int  pl_voice_pool_get_psync_window_ms(const PL_VoicePool* pool);
 
 /* Stellt FFT-Groesse/Oversampling der Stimmen-Engines ein (Nicht-Audio-Thread,
  * vor dem naechsten prepare wirksam). Default: PL_POLY_FFT_SIZE/PL_POLY_OSAMP. */

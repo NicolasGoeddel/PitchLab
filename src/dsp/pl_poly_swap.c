@@ -121,11 +121,14 @@ struct PL_PolySwap {
     _Atomic int activeOsamp;
     _Atomic int pendingFft;
     _Atomic int pendingOsamp;
-    /* WP-48b: waehlbarer Motor (0=Vocoder, 1=PSOLA). Der Motorwechsel ist ein
-     * Reconfigure-Wunsch; die Latenz folgt der AKTIVEN Engine. */
+    /* WP-48b: waehlbarer Motor (0=Vocoder, 1=PSOLA, 2=PSYNC). Der Motorwechsel
+     * ist ein Reconfigure-Wunsch; die Latenz folgt der AKTIVEN Engine. */
     _Atomic int activeMotor;
     _Atomic int pendingMotor;
     _Atomic int desiredMotor;
+    /* Dritter Motor: Fensterobergrenze (ms). Aenderung ist ebenfalls ein
+     * Reconfigure-Wunsch, weil sie FFT-Groesse und Latenz festlegt. */
+    _Atomic int psyncWindowMs;
 
     /* Wunsch-Zustand (thread-sicher) vs. gebauter Zustand (Message-Thread).
      * desiredSeq waechst monoton; pending == (desiredSeq != builtSeq).
@@ -233,6 +236,9 @@ static PL_PolyEngine* build_engine(PL_PolySwap* s, int fft, int osamp,
     /* WP-48b: Motor VOR prepare setzen (er bestimmt Voice-Pool, Latenz und
      * Dry/Wet-Ring). */
     pl_poly_engine_set_motor(e, motor);
+    /* Dritter Motor: Fensterobergrenze ebenfalls vor prepare. */
+    pl_poly_engine_set_psync_window_ms(e,
+        atomic_load_explicit(&s->psyncWindowMs, memory_order_relaxed));
     pl_poly_engine_prepare(e, s->sampleRate, s->nChannels, s->maxBlock);
     apply_params(s, e);          /* vor dem Noten-Trigger (Faktoren korrekt) */
 
@@ -417,6 +423,7 @@ PL_PolySwap* pl_poly_swap_create(void)
     atomic_init(&s->desiredMotor, PL_VOICE_MOTOR_VOCODER);
     atomic_init(&s->activeMotor, PL_VOICE_MOTOR_VOCODER);
     atomic_init(&s->pendingMotor, PL_VOICE_MOTOR_VOCODER);
+    atomic_init(&s->psyncWindowMs, 40);
     atomic_init(&s->desiredSeq, 0u);
     atomic_init(&s->builtSeq, 0u);
     atomic_init(&s->activeFft, s->targetFft);
@@ -557,10 +564,11 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
      * wird in die Startkonfiguration uebernommen (Instanz wendet die Requests
      * VOR pl_poly_swap_prepare an). */
     {
+        const int dm = atomic_load_explicit(&s->desiredMotor,
+                                            memory_order_relaxed);
         const int startMotor =
-            atomic_load_explicit(&s->desiredMotor, memory_order_relaxed)
-                == PL_VOICE_MOTOR_PSOLA
-                ? PL_VOICE_MOTOR_PSOLA : PL_VOICE_MOTOR_VOCODER;
+            (dm == PL_VOICE_MOTOR_PSOLA || dm == PL_VOICE_MOTOR_PSYNC)
+                ? dm : PL_VOICE_MOTOR_VOCODER;
 
         /* Wunsch == gebauter Zustand: kein offener Reconfigure-Wunsch. */
         atomic_store(&s->desiredFft, s->fftSize);
@@ -1072,11 +1080,25 @@ void pl_poly_swap_set_motor(PL_PolySwap* s, int motor)
 {
     if (s == NULL)
         return;
-    motor = (motor == PL_VOICE_MOTOR_PSOLA)
-                ? PL_VOICE_MOTOR_PSOLA : PL_VOICE_MOTOR_VOCODER;
+    if (motor < PL_VOICE_MOTOR_VOCODER || motor > PL_VOICE_MOTOR_PSYNC)
+        motor = PL_VOICE_MOTOR_VOCODER;
     if (atomic_load_explicit(&s->desiredMotor, memory_order_relaxed) == motor)
         return;
     atomic_store_explicit(&s->desiredMotor, motor, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
+}
+
+void pl_poly_swap_set_psync_window_ms(PL_PolySwap* s, int windowMs)
+{
+    if (s == NULL)
+        return;
+    if (windowMs < 1) windowMs = 1;
+    if (windowMs > 1000) windowMs = 1000;
+    if (atomic_load_explicit(&s->psyncWindowMs, memory_order_relaxed)
+            == windowMs)
+        return;
+    atomic_store_explicit(&s->psyncWindowMs, windowMs, memory_order_relaxed);
+    /* Fensterobergrenze bestimmt FFT-Groesse/Latenz -> Reconfigure-Wunsch. */
     atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
 }
 

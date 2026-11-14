@@ -13,6 +13,7 @@
 #include "sparta_pitch_shift.h"
 #include "pl_latency.h"
 #include "pl_mix.h"
+#include "pl_psync.h"    /* dritter Motor: pitch-synchrone FFT */
 #include "pl_lpc.h"      /* WP-61: Anregung/Klangkoerper (Formant-Erhalt) */
 
 #include <stdlib.h>
@@ -92,7 +93,8 @@ struct PL_PolyEngine {
      * im Produktionsbetrieb fest, fuer Tests/Re-Init konfigurierbar. */
     int    fftSize;
     int    osamp;
-    int    motor;   /* WP-48b: 0=Vocoder, 1=PSOLA */
+    int    motor;   /* WP-48b: 0=Vocoder, 1=PSOLA, 2=PSYNC */
+    int    psyncWindowMs; /* dritter Motor: Fensterobergrenze in ms */
 
     /* gemeinsamer Input-FIFO/Hop */
     float  inFIFO[PL_MAX_CHANNELS][PL_POLY_FRAME_SIZE];
@@ -162,6 +164,8 @@ static int poly_latency(const PL_PolyEngine* eng)
     int fft;
     if (eng != NULL && eng->motor == PL_VOICE_MOTOR_PSOLA)
         return pl_psola_nominal_latency(eng->sampleRate);
+    if (eng != NULL && eng->motor == PL_VOICE_MOTOR_PSYNC)
+        return pl_psync_nominal_latency(eng->psyncWindowMs, eng->sampleRate);
     fft = (eng != NULL && eng->fftSize > 0) ? eng->fftSize : PL_POLY_FFT_SIZE;
     return pl_latency_samples(fft);
 }
@@ -417,6 +421,7 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
        Aufbau an den Pool weiterreichen. */
     pl_voice_pool_set_engine_config(eng->pool, eng->fftSize, eng->osamp);
     pl_voice_pool_set_motor(eng->pool, eng->motor);
+    pl_voice_pool_set_psync_window_ms(eng->pool, eng->psyncWindowMs);
     pl_voice_pool_prepare(eng->pool, eng->sampleRate, nChannels);
     pl_voice_pool_set_spread(eng->pool, PL_ATOMIC_LOAD_RLX(&eng->spread));
     pl_voice_pool_set_glide_ms(eng->pool, eng->glideMs);
@@ -704,13 +709,28 @@ void pl_poly_engine_set_motor(PL_PolyEngine* eng, int motor)
 {
     if (eng == NULL)
         return;
-    eng->motor = (motor == PL_VOICE_MOTOR_PSOLA)
-                     ? PL_VOICE_MOTOR_PSOLA : PL_VOICE_MOTOR_VOCODER;
+    if (motor < PL_VOICE_MOTOR_VOCODER || motor > PL_VOICE_MOTOR_PSYNC)
+        motor = PL_VOICE_MOTOR_VOCODER;
+    eng->motor = motor;
 }
 
 int pl_poly_engine_get_motor(const PL_PolyEngine* eng)
 {
     return (eng != NULL) ? eng->motor : PL_VOICE_MOTOR_VOCODER;
+}
+
+void pl_poly_engine_set_psync_window_ms(PL_PolyEngine* eng, int windowMs)
+{
+    if (eng == NULL)
+        return;
+    if (windowMs < 1) windowMs = 1;
+    if (windowMs > 1000) windowMs = 1000;
+    eng->psyncWindowMs = windowMs;
+}
+
+int pl_poly_engine_get_psync_window_ms(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? eng->psyncWindowMs : 40;
 }
 
 void pl_poly_engine_set_fft_size(PL_PolyEngine* eng, int fftSize, int osamp)
@@ -1204,6 +1224,25 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                                eng->nChannels,
                                                PL_POLY_FRAME_SIZE);
                     }
+                } else if (eng->motor == PL_VOICE_MOTOR_PSYNC
+                           && vo->psync != NULL) {
+                    /* Dritter Motor: pitch-synchrone FFT. Periode aus dem
+                     * vorhandenen Detektor; unvoiced -> 0 (Engine faellt auf
+                     * ein sicheres Standardfenster zurueck). */
+                    const float* pin[PL_MAX_CHANNELS];
+                    float* pout[PL_MAX_CHANNELS];
+                    float period = 0.0f;
+                    int ch;
+                    if (eng->detVoiced && eng->detF0 > 0.0f)
+                        period = (float)(eng->sampleRate / (double)eng->detF0);
+                    for (ch = 0; ch < eng->nChannels; ++ch) {
+                        pin[ch]  = eng->inFIFO[ch];
+                        pout[ch] = eng->voiceFrame[ch];
+                    }
+                    pl_psync_set_period((PL_Psync*)vo->psync, period);
+                    pl_psync_set_factor((PL_Psync*)vo->psync, vo->factor);
+                    pl_psync_process((PL_Psync*)vo->psync, pin, pout,
+                                     eng->nChannels, PL_POLY_FRAME_SIZE);
                 } else {
                     sparta_pitchShift_apply(vo->engine, vo->factor,
                                             PL_POLY_FRAME_SIZE,

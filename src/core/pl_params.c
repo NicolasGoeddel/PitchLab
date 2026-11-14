@@ -21,9 +21,11 @@ static const char* const kPitchReferenceChoices[] =
     { "Snap to Note", "Follow Input", "Fixed A4" };
 static const char* const kVoiceMixChoices[] =
     { "SUM_1_OVER_N", "SUM_1_OVER_SQRT_N", "AUTO_AGC" };
-/* WP-48b: Reihenfolge = Motor-Enum (0 = Vocoder, 1 = PSOLA). */
+/* WP-48b: Reihenfolge = Motor-Enum (0 = Vocoder, 1 = PSOLA).
+ * Dritter Eintrag (Index 2) = pitch-synchrone FFT-Engine. Die Indizes 0/1
+ * bleiben unveraendert, damit alte Presets denselben Motor waehlen. */
 static const char* const kEngineMotorChoices[] =
-    { "Phase Vocoder", "PSOLA" };
+    { "Phase Vocoder", "PSOLA", "Pitch-Sync FFT" };
 /* WP-61: Reihenfolge = Formant-Modus (0 = aus, 1 = bewahren, 2 = entfernen). */
 static const char* const kFormantModeChoices[] =
     { "aus", "bewahren", "entfernen" };
@@ -111,8 +113,9 @@ static const PL_ParamDesc kParams[] = {
       "dBFS", "Obere Schwelle der Velocity-Kennlinie.", "Velocity" },
     [PL_PARAM_ENGINE_MOTOR] =
     { "engineMotor", "Engine Motor", PL_PARAM_CHOICE,
-      0.0, 1.0, 0.0, 1.0, 0, kEngineMotorChoices, 2,
-      "", "Klangmotor der Poly-Engine: Phase Vocoder (bisher) oder PSOLA.", "Engine" },
+      0.0, 2.0, 0.0, 1.0, 0, kEngineMotorChoices, 3,
+      "", "Klangmotor der Poly-Engine: Phase Vocoder (bisher), PSOLA oder "
+      "Pitch-Sync FFT.", "Engine" },
     /* WP-62: Wirkt nur im PSOLA-Motor mit Formant-Modus PRESERVE. */
     [PL_PARAM_FORMANT_SHIFT] =
     { "formantShiftRatio", "Formant Shift", PL_PARAM_FLOAT,
@@ -151,7 +154,17 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_FORMANT_MODE] =
     { "formantMode", "Formant Mode", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kFormantModeChoices, 3,
-      "", "Formant-Stufe: aus / bewahren / entfernen (PSOLA: entfernen == aus).", "Engine" }
+      "", "Formant-Stufe: aus / bewahren / entfernen (PSOLA: entfernen == aus).", "Engine" },
+    /* Pitch-synchrone FFT: Obergrenze der Fensterlaenge in Millisekunden.
+     * Konfigurationszeit (Latenz haengt davon ab), daher nicht automatisierbar.
+     * Default 40 ms: deckt im Analysefenster rund 3 Perioden bis ~75 Hz ab
+     * (bassfest genug fuer C3) und bleibt mit ~63 ms unter der Latenz des
+     * bisherigen Vocoders (128 + 4096). */
+    [PL_PARAM_PSYNC_WINDOW_MS] =
+    { "psyncWindowMs", "Pitch-Sync Window", PL_PARAM_FLOAT,
+      5.0, 200.0, 40.0, 1.0, 0, NULL, 0,
+      "ms", "Obergrenze der Fensterlaenge der pitch-synchronen FFT-Engine; "
+      "legt zugleich die konstante Latenz fest.", "Engine" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -186,7 +199,8 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_PITCH_MAX_HZ]         = PL_TARGET_DETECTOR,
     [PL_PARAM_LPC_ORDER]            = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_TRACKING_RESPONSIVENESS] = PL_TARGET_DETECTOR,
-    [PL_PARAM_FORMANT_MODE]         = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_FORMANT_MODE]         = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_PSYNC_WINDOW_MS]      = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

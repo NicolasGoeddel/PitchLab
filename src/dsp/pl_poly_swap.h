@@ -183,6 +183,10 @@ void pl_poly_swap_set_motor(PL_PolySwap* s, int motor);
 int  pl_poly_swap_get_motor(const PL_PolySwap* s);          /* aktiv */
 int  pl_poly_swap_desired_motor(const PL_PolySwap* s);      /* Wunsch */
 
+/* Dritter Motor: Fensterobergrenze in ms. Aenderung ist ein Reconfigure-
+ * Wunsch (FFT/Latenz folgen). Thread-sicher, allokationsfrei. */
+void pl_poly_swap_set_psync_window_ms(PL_PolySwap* s, int windowMs);
+
 /* Message-Thread (regelmaessig, z. B. Timer): ausgemusterte Instanz freigeben
  * und den Wunsch-Zustand bis "Soll == Ist" abarbeiten (Loop-Build, hoechstens
  * ein Build pro Service; bei Fehlschlag bleibt der Wunsch fuer den naechsten

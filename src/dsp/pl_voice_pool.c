@@ -11,6 +11,7 @@
 #include "pl_voice_pool.h"
 #include "sparta_pitch_shift.h"
 #include "pl_latency.h"
+#include "pl_psync.h"    /* dritter Motor: pitch-synchrone FFT */
 #include "pl_lpc.h"      /* WP-61: Anregung/Klangkoerper fuer den PSOLA-Motor */
 
 #include <stdlib.h>
@@ -39,7 +40,8 @@ struct PL_VoicePool {
     PL_ATOMIC_INT voiceCeiling;    /* WP-46: wirksame Obergrenze, 0 = neutral */
     int    fftSize;                /* Engine-FFT der Stimmen (Default 4096) */
     int    osamp;                  /* Engine-Oversampling (Default 4) */
-    int    motor;                  /* WP-48b: 0=Vocoder, 1=PSOLA */
+    int    motor;                  /* WP-48b: 0=Vocoder, 1=PSOLA, 2=PSYNC */
+    int    psyncWindowMs;          /* dritter Motor: Fensterobergrenze in ms */
     int    primeSamples;           /* Grupppenlaufzeit (FRAME + FFT), die eine
                                     * reaktivierte Stimme stumm durchlaufen
                                     * muss, bevor ihr Ausgang hoerbar wird. */
@@ -140,6 +142,7 @@ PL_VoicePool* pl_voice_pool_create(void)
     PL_ATOMIC_STORE_RLX(&pool->voiceCeiling, 0);
     pool->fftSize    = PL_POLY_FFT_SIZE;
     pool->osamp      = PL_POLY_OSAMP;
+    pool->psyncWindowMs = 40;
     pool->glideMs    = 80.0f;
     pool->spread     = 0.0f;
     pool->phaseLock  = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
@@ -181,6 +184,8 @@ void pl_voice_pool_destroy(PL_VoicePool** pool)
     for (v = 0; v < PL_MAX_VOICES; v++) {
         if ((*pool)->voices[v].engine != NULL)
             sparta_pitchShift_destroy(&(*pool)->voices[v].engine);
+        if ((*pool)->voices[v].psync != NULL)
+            pl_psync_destroy((PL_Psync**)&(*pool)->voices[v].psync);
         if ((*pool)->voices[v].psola != NULL)
             pl_psola_voice_destroy(&(*pool)->voices[v].psola);
         if ((*pool)->voices[v].psolaLpc != NULL)
@@ -196,13 +201,28 @@ void pl_voice_pool_set_motor(PL_VoicePool* pool, int motor)
 {
     if (pool == NULL)
         return;
-    pool->motor = (motor == PL_VOICE_MOTOR_PSOLA)
-                      ? PL_VOICE_MOTOR_PSOLA : PL_VOICE_MOTOR_VOCODER;
+    if (motor < PL_VOICE_MOTOR_VOCODER || motor > PL_VOICE_MOTOR_PSYNC)
+        motor = PL_VOICE_MOTOR_VOCODER;
+    pool->motor = motor;
 }
 
 int pl_voice_pool_get_motor(const PL_VoicePool* pool)
 {
     return (pool != NULL) ? pool->motor : PL_VOICE_MOTOR_VOCODER;
+}
+
+void pl_voice_pool_set_psync_window_ms(PL_VoicePool* pool, int windowMs)
+{
+    if (pool == NULL)
+        return;
+    if (windowMs < 1) windowMs = 1;
+    if (windowMs > 1000) windowMs = 1000;
+    pool->psyncWindowMs = windowMs;
+}
+
+int pl_voice_pool_get_psync_window_ms(const PL_VoicePool* pool)
+{
+    return (pool != NULL) ? pool->psyncWindowMs : 40;
 }
 
 /* Baut alle Engines (vor)neu. Nur in prepare / Nicht-Audio-Thread. */
@@ -221,9 +241,13 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
     /* Priming-Dauer = gemeldete Gruppenlaufzeit des aktiven Motors. Eine
      * reaktivierte Stimme bleibt so lange stumm, bis die Engine diese
      * Latenz mit dem AKTUELLEN Eingang durchlaufen hat. */
-    pool->primeSamples = (pool->motor == PL_VOICE_MOTOR_PSOLA)
-        ? pl_psola_nominal_latency(pool->sampleRate)
-        : pl_latency_samples(pool->fftSize);
+    if (pool->motor == PL_VOICE_MOTOR_PSOLA)
+        pool->primeSamples = pl_psola_nominal_latency(pool->sampleRate);
+    else if (pool->motor == PL_VOICE_MOTOR_PSYNC)
+        pool->primeSamples = pl_psync_nominal_latency(pool->psyncWindowMs,
+                                                      pool->sampleRate);
+    else
+        pool->primeSamples = pl_latency_samples(pool->fftSize);
     /* Kurzer Anticlick-Fade (10 ms) am Priming-Ende. */
     pool->primeFadeInc = 1.0f /
         (float)(PL_PRIME_FADE_MS * 0.001 * pool->sampleRate);
@@ -242,6 +266,10 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
             sparta_pitchShift_destroy(&vo->engine);
             vo->engine = NULL;
         }
+        if (vo->psync != NULL) {
+            pl_psync_destroy((PL_Psync**)&vo->psync);
+            vo->psync = NULL;
+        }
         if (vo->psolaLpc != NULL) {
             pl_psola_voice_destroy(&vo->psolaLpc);
             vo->psolaLpc = NULL;
@@ -256,6 +284,10 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
         sparta_pitchShift_create(&vo->engine, nChannels,
                                  pool->fftSize, pool->osamp,
                                  (float)pool->sampleRate);
+        /* Dritter Motor: pitch-synchrone FFT parallel vorallokieren. */
+        vo->psync = pl_psync_create(nChannels, pool->sampleRate,
+                                    PL_POLY_FRAME_SIZE,
+                                    pool->psyncWindowMs);
         /* WP-48b: PSOLA-Voice parallel vorallokieren; der Motor waehlt beim
          * Verarbeiten den Pfad. Fehlschlag -> Vocoder bleibt der Fallback. */
         vo->psola = pl_psola_voice_create(nChannels, pool->sampleRate,

@@ -508,10 +508,10 @@ if(PL_WITH_JUCE)
             COMMAND /bin/sh -c
                 "if [ ! -e \"$1\" ]; then echo \"SKIP: VST3-Artefakt fehlt: $1\"; exit 0; fi; exec \"$2\" \"$1\""
                 sh "${PL_VST3_ARTIFACT}" "$<TARGET_FILE:pl_vst3_param_probe>")
-        # 26 Deskriptor-Parameter + der vom Wrapper ergaenzte Bypass-Parameter.
+        # 27 Deskriptor-Parameter + der vom Wrapper ergaenzte Bypass-Parameter.
         set_tests_properties(vst3_param_probe PROPERTIES
             SKIP_REGULAR_EXPRESSION "SKIP:"
-            PASS_REGULAR_EXPRESSION "Parameter total : 27"
+            PASS_REGULAR_EXPRESSION "Parameter total : 28"
             FAIL_REGULAR_EXPRESSION "davon MIDI CC    : [1-9][0-9]*")
     else()
         pl_add_skipped_test(vst3_param_probe
@@ -926,6 +926,18 @@ target_compile_options(pl_psola_eval_test PRIVATE -Wall -Wextra)
 target_include_directories(pl_psola_eval_test
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/support")
 add_test(NAME psola_eval COMMAND pl_psola_eval_test)
+
+# ---------------------------------------------------------------------------
+# Pitch-synchrone FFT-Engine (dritter Motor, src/dsp/pl_psync.{h,c}).
+# Grundfunktion (Faktor -> erwartete Tonhoehe), Stetigkeit (kein NaN/Inf), die
+# KONSTANTE Latenz ueber verschiedene Tonhoehen, die Fensterbegrenzung ueber
+# den Parameter und sauberes Verhalten bei Stille. Label core.
+# ---------------------------------------------------------------------------
+add_executable(pl_psync_test psync_test.c)
+target_link_libraries(pl_psync_test PRIVATE pl_dsp m)
+target_compile_options(pl_psync_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_psync_test)
+add_test(NAME psync COMMAND pl_psync_test)
 
 # ---------------------------------------------------------------------------
 # WP-48a: Streaming-PSOLA-Voice mit Grain-Scheduler (Produktionskern

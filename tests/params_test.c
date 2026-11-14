@@ -36,7 +36,8 @@ static const char* const kExpectedIds[] = {
     "formantMix",   /* WP-70a, bewusst am Ende */
     "pitchMinHz", "pitchMaxHz", /* WP-62-Rest */
     "lpcOrder", "trackingResponsiveness", /* WP-62-Rest */
-    "formantMode"   /* WP-61, bewusst am Ende */
+    "formantMode",  /* WP-61, bewusst am Ende */
+    "psyncWindowMs" /* Pitch-Sync FFT, bewusst am Ende */
 };
 
 static int is_automatable(const char* id)
@@ -78,7 +79,7 @@ int main(void)
     static const char* const mixChoices[] =
         { "SUM_1_OVER_N", "SUM_1_OVER_SQRT_N", "AUTO_AGC" };
     static const char* const motorChoices[] =
-        { "Phase Vocoder", "PSOLA" };
+        { "Phase Vocoder", "PSOLA", "Pitch-Sync FFT" };
     static const char* const formantModeChoices[] =
         { "aus", "bewahren", "entfernen" };
 
@@ -88,8 +89,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 26);   /* WP-61: formantMode ergaenzt */
-    CHECK(pl_params_count() == 26);
+    CHECK(expectedCount == 27);   /* Pitch-Sync FFT: psyncWindowMs ergaenzt */
+    CHECK(pl_params_count() == 27);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -109,7 +110,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 26);
+    CHECK((int)PL_PARAM_COUNT == 27);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {
@@ -182,13 +183,22 @@ int main(void)
         CHECK(d && strings_equal(d->choices, d->nChoices, mixChoices, 3));
         CHECK(d && d->def == 0.0);
 
-        /* WP-48b: Motor-Choice; Default 0 = Phase Vocoder. */
+        /* WP-48b: Motor-Choice; Default 0 = Phase Vocoder. Dritter Eintrag
+         * (Index 2) = Pitch-Sync FFT; die Indizes 0/1 bleiben stabil. */
         d = pl_params_find("engineMotor");
         CHECK(d && d->type == PL_PARAM_CHOICE);
-        CHECK(d && strings_equal(d->choices, d->nChoices, motorChoices, 2));
+        CHECK(d && strings_equal(d->choices, d->nChoices, motorChoices, 3));
         CHECK(d && d->def == 0.0);
         CHECK(d && d->automatable == 0);
         CHECK(pl_params_index_of("engineMotor") == PL_PARAM_ENGINE_MOTOR);
+
+        /* Pitch-Sync FFT: Fensterobergrenze, Default 40 ms, nicht automatisierbar. */
+        d = pl_params_find("psyncWindowMs");
+        CHECK(d && d->type == PL_PARAM_FLOAT);
+        CHECK(d && d->min == 5.0 && d->max == 200.0);
+        CHECK(d && d->def == 40.0);
+        CHECK(d && d->automatable == 0);
+        CHECK(pl_params_index_of("psyncWindowMs") == PL_PARAM_PSYNC_WINDOW_MS);
 
         /* WP-61: Formant-Modus; Default 0 = aus, Indizes fest. */
         d = pl_params_find("formantMode");

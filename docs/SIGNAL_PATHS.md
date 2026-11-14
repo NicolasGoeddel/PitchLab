@@ -63,7 +63,7 @@ flowchart LR
         POLY["Poly-Engine<br/>bis 8 Stimmen<br/>Noten 0..maxVoices-1"]
     end
 
-    subgraph AUD["Audio-Pfad (ein Motor, waehlbar: Vocoder oder PSOLA)"]
+    subgraph AUD["Audio-Pfad (ein Motor, waehlbar: Vocoder, PSOLA oder Pitch-Sync FFT)"]
         MIX["PL_Mix der Poly-Engine<br/>Wet-Gate + Dry-Ring<br/>Dry ungegated<br/>latenzkompensiert"]
         LIM["Limiter -0.3 dBFS"]
     end
@@ -84,7 +84,8 @@ flowchart LR
         DW["dryWet"]
         SP["spread"]
         FS["fftSize / oversampling"]
-        EM["engineMotor (WP-48b)<br/>0 Vocoder, 1 PSOLA"]
+        EM["engineMotor (WP-48b)<br/>0 Vocoder, 1 PSOLA, 2 Pitch-Sync FFT"]
+        PW["psyncWindowMs<br/>Fensterobergrenze der Pitch-Sync-FFT"]
     end
 
     I1 --> D1
@@ -111,6 +112,7 @@ flowchart LR
     SP -.-> POLY
     FS -.-> POLY
     EM -.-> POLY
+    PW -.-> POLY
 ```
 
 **Feste Regeln (gelten überall):**
@@ -126,6 +128,11 @@ flowchart LR
   (`PL_LATENCY_FRAME = 128`). Im PSOLA-Motor ist die gemeldete Latenz
   `2 · round(sampleRate / 130)` (bei 48 kHz 738 Samples ≈ 15,4 ms) und folgt
   nach einem Motorwechsel erst, wenn der Swap aktiv ist.
+- Im **Pitch-Sync-FFT-Motor** ist die gemeldete Latenz ebenfalls **konstant**
+  und leitet sich nur aus `psyncWindowMs` ab (`Nfft + maxHop`, bei 40 ms und
+  48 kHz 3009 Samples ≈ 62,7 ms) — unabhängig von der aktuellen Tonhöhe. Kürzere
+  Analysefenster bei hohen Tönen werden über eine feste Ausgabeverzögerung
+  ausgeglichen.
 - Der Faktor wird hart auf **0.25 … 4.0** begrenzt. Wird geclampt, zeigt die
   Diagnose ein **Warndreieck**.
 
@@ -162,6 +169,8 @@ phasenrichtig stehen.
 | `dryWet` | alle | `PL_Mix` | 0 = nur Dry, 100 = nur Wet; Dry wird **nie** gemutet |
 | `midiOutEnabled`, `velocityFloor`, `velocityCeiling` | MIDI-Out | `pl_midi_out` | Note/Bend-Ausgabe und Velocity-Kennlinie |
 | `fftSize`, `oversampling` | alle (auch `MIDI_POLY`) | Engine-Re-Init | Latenz und Klangauflösung |
+| `engineMotor` | alle | Poly-Motor | 0 = Phase Vocoder, 1 = PSOLA, 2 = Pitch-Sync FFT |
+| `psyncWindowMs` | nur Motor 2 | Pitch-Sync-FFT-Engine | Obergrenze der Fensterlänge (5–200 ms); legt zugleich die konstante Latenz fest. Klein = knackig/bassschwach, groß = bassfest/länger |
 
 ---
 

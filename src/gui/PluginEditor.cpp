@@ -125,10 +125,24 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     motorBox.setTooltip(
         "Klangmotor: Phase Vocoder ist der bisherige Klang mit 128 + FFT "
         "Samples Verzoegerung. PSOLA setzt Koerner auf die Pitch-Periode und "
-        "kommt mit zwei Perioden aus (bei 48 kHz ca. 15 ms). Der Wechsel "
-        "laeuft im Hintergrund mit Ueberblendung; die Latenzmeldung folgt dem "
-        "neuen Motor.");
+        "kommt mit zwei Perioden aus (bei 48 kHz ca. 15 ms). Pitch-Sync FFT "
+        "passt die Fensterlaenge an die Tonhoehe an. Der Wechsel laeuft im "
+        "Hintergrund mit Ueberblendung; die Latenzmeldung folgt dem neuen "
+        "Motor.");
     addAndMakeVisible(motorBox);
+
+    /* Pitch-Sync FFT: Fensterobergrenze. Enginespezifisch - nur sinnvoll, wenn
+       dieser Motor gewaehlt ist (Ausgrauen im Timer). Die zugehoerige
+       Latenz meldet der Kern; dieses Control rechnet nichts. */
+    psyncWindowLabel.setText("Pitch-Sync Window (ms)", juce::dontSendNotification);
+    addAndMakeVisible(psyncWindowLabel);
+    configureHorizontalSlider(psyncWindowSlider, 70);
+    psyncWindowSlider.setTooltip(
+        "Obergrenze der Fensterlaenge der Pitch-Sync-FFT in Millisekunden. "
+        "Klein = kurz und knackig, aber bassschwach; gross = bassfest, aber "
+        "laengere und damit konstante Latenz. Wirkt nur im Motor "
+        "'Pitch-Sync FFT'.");
+    addAndMakeVisible(psyncWindowSlider);
 
     /* WP-62: Formant-Shift. 100 % haelt die Spektralhuelle (Stimmfarbe) an
        ihrem Platz, 0 % laesst sie mit der Tonhoehe mitwandern (Chipmunk).
@@ -353,6 +367,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     maxVoicesAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "maxVoices", maxVoicesBox);
     voiceMixAttachment  = std::make_unique<ComboAttachment>(processorRef.parameters, "voiceMix", voiceMixBox);
     motorAttachment     = std::make_unique<ComboAttachment>(processorRef.parameters, "engineMotor", motorBox);
+    psyncWindowAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "psyncWindowMs", psyncWindowSlider);
     formantModeAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "formantMode", formantBox);
     formantShiftAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantShiftRatio", formantShiftSlider);
     formantMixAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantMix", formantMixSlider);
@@ -392,7 +407,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         buildInfoText = info;
     }
 
-    setSize(500, 990);
+    setSize(500, 1024);
     startTimer(33);   /* ~30 Hz, gedrosseltes UI-Update */
 }
 
@@ -403,6 +418,14 @@ PluginEditor::~PluginEditor()
 
 void PluginEditor::timerCallback()
 {
+    /* Enginespezifischer Regler: nur sinnvoll im Motor "Pitch-Sync FFT"
+       (Choice-Index 2). Ausgrauen genuegt, die UI-Struktur bleibt. */
+    {
+        const bool psyncOn = (motorBox.getSelectedItemIndex() == 2);
+        psyncWindowSlider.setEnabled(psyncOn);
+        psyncWindowLabel.setEnabled(psyncOn);
+    }
+
     /* Nur atomare Reads; keine Allokation im Audio-Pfad, kein Locking. */
     const float f0     = processorRef.getDetectedF0();
     const float conf   = processorRef.getConfidence();
@@ -564,6 +587,7 @@ void PluginEditor::resized()
     comboRow(maxVoicesLabel, maxVoicesBox, 80);
     comboRow(voiceMixLabel, voiceMixBox, 170);
     comboRow(motorLabel, motorBox, 150);
+    sliderRow(psyncWindowLabel, psyncWindowSlider);
     sliderRow(formantShiftLabel, formantShiftSlider);
     sliderRow(formantMixLabel, formantMixSlider);
     sliderRow(lpcOrderLabel, lpcOrderSlider);

@@ -38,6 +38,7 @@ private:
     juce::Label pitchLabel, fftLabel, osampLabel;
     juce::Label maxVoicesLabel, voiceMixLabel, dryWetLabel, spreadLabel;
     juce::Label motorLabel;
+    juce::Label psyncWindowLabel;
     juce::Label formantShiftLabel;
     juce::Label formantMixLabel;
     juce::Label lpcOrderLabel;
@@ -60,6 +61,7 @@ private:
     juce::Label in1DiagLabel, refDiagLabel;
 
     juce::Slider pitchSlider, dryWetSlider, spreadSlider;
+    juce::Slider psyncWindowSlider;
     juce::Slider formantShiftSlider;
     juce::Slider formantMixSlider;
     juce::Slider lpcOrderSlider;
@@ -94,6 +96,7 @@ private:
     std::unique_ptr<ComboAttachment>  maxVoicesAttachment;
     std::unique_ptr<ComboAttachment>  voiceMixAttachment;
     std::unique_ptr<ComboAttachment>  motorAttachment;
+    std::unique_ptr<SliderAttachment> psyncWindowAttachment;
     std::unique_ptr<ComboAttachment>  formantModeAttachment;
     std::unique_ptr<SliderAttachment> formantShiftAttachment;
     std::unique_ptr<SliderAttachment> formantMixAttachment;

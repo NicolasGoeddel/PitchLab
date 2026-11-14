@@ -76,6 +76,9 @@ typedef enum {
      * 0 = aus, 1 = bewahren, 2 = entfernen stehen ab dem ersten Commit fest
      * und duerfen nicht mehr umsortiert werden. Default 0 haelt den A/B-Null. */
     PL_PARAM_FORMANT_MODE,
+    /* Pitch-synchrone FFT-Engine: Obergrenze der Fensterlaenge in ms. Neu am
+     * Ende; die bestehenden IDs und Choice-Indizes bleiben unveraendert. */
+    PL_PARAM_PSYNC_WINDOW_MS,
     PL_PARAM_COUNT
 } PL_ParamId;
 

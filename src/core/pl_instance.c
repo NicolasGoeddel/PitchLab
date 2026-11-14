@@ -625,6 +625,13 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
         pl_instance_set_formant_mode(s, (int)(value + 0.5f));
         break;
 
+    case PL_PARAM_PSYNC_WINDOW_MS:
+        /* Pitch-synchrone FFT: Fensterobergrenze. Aendert FFT/Latenz, daher
+         * ein Reconfigure-Wunsch (angewendet im Control-Thread). */
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_psync_window_ms(s->polySwap, (int)(value + 0.5f));
+        break;
+
     case PL_PARAM_COUNT:
         break;
     }
@@ -839,7 +846,7 @@ static int apply_requests(PL_Instance* s)
             atomic_load_explicit(&r->wishSeq, memory_order_acquire);
         if (seq != atomic_load_explicit(&r->appliedSeq, memory_order_relaxed)) {
             const int motor = pl_clamp(
-                atomic_load_explicit(&r->a, memory_order_relaxed), 0, 1);
+                atomic_load_explicit(&r->a, memory_order_relaxed), 0, 2);
             if (s->polySwap != NULL)
                 pl_poly_swap_set_motor(s->polySwap, motor);
             atomic_store_explicit(&r->activeA, motor, memory_order_relaxed);
@@ -1394,7 +1401,7 @@ void pl_instance_set_motor(PL_Instance* s, int motor)
 {
     if (s == NULL)
         return;
-    req_set(s, PL_RQ_MOTOR, pl_clamp(motor, 0, 1), 0);
+    req_set(s, PL_RQ_MOTOR, pl_clamp(motor, 0, 2), 0);
 }
 
 int pl_instance_get_motor(const PL_Instance* s)
