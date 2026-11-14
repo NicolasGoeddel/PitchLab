@@ -37,13 +37,17 @@
  *   veraendern (gemessen ~19 dB im Formantband). Stattdessen wird nur die
  *   Amplitude uebergeblendet - stetig, ohne Sprung.
  *
- * HYSTERESE
+ * HYSTERESE / ABWAERTS-RUECKKERHR
  *   Die Groessenwahl ist asymmetrisch: nach oben wird sofort geschaltet,
  *   sobald das Fenster die aktuelle FFT uebersteigt (technisch zwingend, denn
- *   die FFT muss das Fenster fassen). Nach unten wird erst geschaltet, wenn
- *   das Fenster unter DOWN_FACTOR (0,8) der naechstkleineren FFT faellt. Bei
- *   Vibrato um eine Schwelle bleibt die einmal gewaehlte Groesse damit stehen,
- *   statt bei jeder Periode hin und her zu springen.
+ *   die FFT muss das Fenster fassen). Nach unten wird eine kleinere FFT erst
+ *   gewaehlt, wenn das Fenster diese groessere Stufe fuer mindestens
+ *   DOWN_HOLD_MS durchgehend nicht mehr braucht (Abwaerts-Kandidat ohne
+ *   Unterbrechung). Ein gehaltener Ton kommt so nach kurzer Zeit auf die
+ *   optimale (kleinste passende) FFT; Vibrato um eine Schwelle bleibt oben,
+ *   weil die unter-Schwelle-Phase kuerzer als die Wartezeit ist und den
+ *   Kandidaten damit jedes Mal zuruecksetzt. Das vermeidet den frueheren
+ *   Lastgipfel (z. B. 660 Hz blieb dauerhaft auf 512 statt 256).
  *
  * LATENZ
  *   Die gemeldete Latenz ist an die OBERGRENZE gekoppelt: delay = NfftMax +
@@ -74,10 +78,13 @@
 /* Zwei parallele Pipelines fuer den klickfreien Groessenwechsel. */
 #define PL_PSYNC_MAX_PIPES    ( 2 )
 
-/* Abwaerts-Hysterese: Umschalten auf die kleinere FFT erst, wenn das Fenster
- * unter 0,8x dieser kleineren FFT faellt. 0,8 laesst Vibrato von +-10 % um
- * eine Schwelle nicht flattern (siehe psync_test.c, P12/P13). */
-#define PL_PSYNC_DOWN_FACTOR  ( 0.8 )
+/* Abwaerts-Rueckkehr: Die kleinere FFT-Groesse wird erst gewaehlt, wenn das
+ * Fenster diese Stufe DOWN_HOLD_MS lang durchgehend nicht mehr braucht (der
+ * Abwaerts-Kandidat also ohne Unterbrechung besteht). 200 ms ist rund das
+ * Doppelte der Halbperiode eines 5-Hz-Vibratos (~100 ms unter der Schwelle)
+ * und laesst es deshalb oben stehen, waehrend ein gehaltener Ton nach 200 ms
+ * auf die optimale Groesse kommt. Siehe psync_test.c, P12/P13. */
+#define PL_PSYNC_DOWN_HOLD_MS ( 200.0 )
 
 /* Dauer der Ausgangs-Ueberblendung in Millisekunden. 15 ms sind lang genug,
  * um die Restdifferenz zweier stetiger Signale zu maskieren, und kurz genug,
@@ -135,6 +142,7 @@ struct PL_Psync {
     int     crossfadeEnabled;  /* 1 = klickfrei (Default), 0 = Alt-Verhalten */
     int     hysteresisEnabled; /* 1 = asymmetrisch (Default), 0 = roh       */
     int     curLevel;          /* Hysterese-Ziel (Index in fftSet)           */
+    long long downHoldSince;   /* Sample, seit dem der Abwaerts-Kandidat gilt */
     int     activeLevel;       /* aktuell klingende Groesse                  */
     int     activePipe;        /* 0/1: welche Pipeline klingt                */
     int     xfadeActive;       /* laeuft gerade eine Ueberblendung?          */
@@ -324,6 +332,7 @@ PL_Psync* pl_psync_create(int nChannels, double sampleRate, int maxBlock,
     p->crossfadeEnabled = 1;
     p->hysteresisEnabled = 1;
     p->curLevel = -1;
+    p->downHoldSince = -1;
     p->activeLevel = -1;
     p->activePipe = 0;
     p->xfadeActive = 0;
@@ -387,6 +396,7 @@ void pl_psync_reset(PL_Psync* p)
     p->activePipe = 0;
     p->xfadeActive = 0;
     p->curLevel = -1;
+    p->downHoldSince = -1;
     p->activeLevel = -1;
 }
 
@@ -496,28 +506,44 @@ static int psync_pick_level(const PL_Psync* p, int L)
     return (p->fftLevels > 0) ? (p->fftLevels - 1) : 0;
 }
 
-/* Asymmetrische Groessenwahl (siehe Dateikopf):
+/* Asymmetrische Groessenwahl mit zeitbasierter Abwaerts-Rueckkehr (Dateikopf):
  *   - nach OBEN sofort, sobald L die aktuelle FFT uebersteigt (technisch
  *     zwingend, die FFT muss das Fenster fassen);
- *   - nach UNTEN erst, wenn L unter DOWN_FACTOR der naechstkleineren FFT
- *     faellt. Das verhindert Flattern bei Vibrato um eine Schwelle. */
-static int psync_choose_level(const PL_Psync* p, int L)
+ *   - nach UNTEN auf die optimale (kleinste passende) FFT erst, wenn dieser
+ *     Kandidat DOWN_HOLD_MS lang ununterbrochen gueltig war. Ein kurzer
+ *     Ausflug zurueck auf die aktuelle Stufe (Vibrato) setzt die Wartezeit
+ *     zurueck, sodass die Groesse dort stehen bleibt.
+ * nowSample ist der absolute Sampleindex am Blockbeginn (nIn). */
+static int psync_choose_level(PL_Psync* p, int L, long long nowSample)
 {
     int pick = psync_pick_level(p, L);
+    long long hold;
 
-    if (!p->hysteresisEnabled)
+    if (!p->hysteresisEnabled) {
+        p->downHoldSince = -1;
         return pick;
-    if (p->curLevel < 0)
-        return pick;
-    if (pick > p->curLevel)
-        return pick;                 /* aufwaerts sofort */
-    if (pick < p->curLevel) {
-        int t = p->curLevel;
-        while (t > pick &&
-               (double)L < PL_PSYNC_DOWN_FACTOR * (double)p->fftSetN[t - 1])
-            --t;
-        return t;
     }
+    if (p->curLevel < 0) {
+        p->downHoldSince = -1;
+        return pick;
+    }
+    if (pick > p->curLevel) {
+        p->downHoldSince = -1;
+        return pick;                 /* aufwaerts sofort */
+    }
+    if (pick < p->curLevel) {
+        hold = (long long)(PL_PSYNC_DOWN_HOLD_MS * 0.001 * p->sr + 0.5);
+        if (hold < 1)
+            hold = 1;
+        if (p->downHoldSince < 0)
+            p->downHoldSince = nowSample;
+        if (nowSample - p->downHoldSince >= hold) {
+            p->downHoldSince = -1;
+            return pick;             /* Wartezeit abgelaufen: optimale Groesse */
+        }
+        return p->curLevel;          /* noch warten, oben bleiben */
+    }
+    p->downHoldSince = -1;           /* pick == curLevel */
     return p->curLevel;
 }
 
@@ -682,8 +708,9 @@ void pl_psync_process(PL_Psync* p,
     p->lastL = L;
     p->lastHop = hop;
 
-    /* Groesse mit Hysterese waehlen und ggf. Ueberblendung anstossen. */
-    p->curLevel = psync_choose_level(p, L);
+    /* Groesse mit Hysterese (zeitbasierte Abwaerts-Rueckkehr) waehlen und ggf.
+     * Ueberblendung anstossen. nowSample = Blockbeginn (nIn vor diesem Block). */
+    p->curLevel = psync_choose_level(p, L, p->ch[0].nIn);
     if (!p->xfadeActive) {
         if (p->activeLevel < 0) {
             p->activeLevel = p->curLevel;   /* Start: keine Ueberblendung */
