@@ -1069,6 +1069,46 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
         if (eng->fifoIdx >= PL_POLY_FRAME_SIZE) {
             eng->fifoIdx = 0;
 
+            /* Gemeinsame LPC-Analyse: EINMAL je Frame und Kanal, sobald
+             * mindestens eine klingende Stimme sie braucht. Bedingung exakt wie
+             * in den Stimmenpfaden (PRESERVE inkl. Vorlauf und Blende). Damit
+             * faellt die Schaetzung von N je Stimme auf 1 je Verbund; bei
+             * "Formant aus" aller Stimmen laeuft sie gar nicht. */
+            {
+                PL_LpcShared* lpcShared =
+                    pl_voice_pool_get_lpc_shared(eng->pool);
+                if (lpcShared != NULL
+                    && (eng->motor == PL_VOICE_MOTOR_PSOLA
+                        || eng->motor == PL_VOICE_MOTOR_PSYNC)) {
+                    const int modePreserve = (eng->formantMode
+                        == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+                    int anyNeed = 0;
+                    int vv;
+                    for (vv = 0; vv < nV; vv++) {
+                        PL_Voice* vv_vo = pl_voice_pool_get_voice(eng->pool, vv);
+                        if (vv_vo == NULL)
+                            continue;
+                        if (!pl_voice_pool_voice_needs_process(eng->pool, vv))
+                            continue;
+                        if (modePreserve || vv_vo->formantWarm != 0
+                            || vv_vo->formantBlend < 1.0f) {
+                            anyNeed = 1;
+                            break;
+                        }
+                    }
+                    if (anyNeed) {
+                        const float* sin[PL_MAX_CHANNELS];
+                        int sc;
+                        for (sc = 0; sc < eng->nChannels; ++sc)
+                            sin[sc] = eng->inFIFO[sc];
+                        pl_lpc_shared_process(lpcShared,
+                                              (const float* const*)sin,
+                                              eng->nChannels,
+                                              PL_POLY_FRAME_SIZE);
+                    }
+                }
+            }
+
             /* Alle vorallokierten Stimmen erhalten denselben Frame ->
                sample-genaue Synchronitaet und identische Latenz. */
             for (v = 0; v < nV; v++) {

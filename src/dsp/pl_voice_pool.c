@@ -52,6 +52,10 @@ struct PL_VoicePool {
     double formantShift;           /* WP-62: 1.0=Erhalt, 0.0=wandert mit */
     double formantMix;             /* WP-70a: Praegestaerke 0..1          */
     int    lpcOrder;               /* WP-62-Rest: LPC-Ordnung 4..64       */
+    /* Gemeinsame Koeffizientenschaetzung (einmal statt je Stimme). Alle
+     * Stimmen haengen daran; die faktorabhaengige Nachbearbeitung bleibt je
+     * Stimme. In prepare() vorallokiert. */
+    PL_LpcShared* lpcShared;
     float  panCoef;                /* 1-Pol-Koeffizient der Pan-Glaettung */
     float  primeFadeInc;           /* Gain-Rampe des Anticlick-Fades nach Priming */
     unsigned long long orderCounter;
@@ -150,6 +154,7 @@ PL_VoicePool* pl_voice_pool_create(void)
     pool->formantShift = 1.0;
     pool->formantMix   = 1.0;
     pool->lpcOrder     = PL_LPC_ORDER;
+    pool->lpcShared    = NULL;
     pool->panCoef    = 0.0f;
     pool->orderCounter = 0;
 
@@ -197,6 +202,8 @@ void pl_voice_pool_destroy(PL_VoicePool** pool)
             if ((*pool)->voices[v].lpc != NULL)
                 pl_lpc_destroy((PL_Lpc**)&(*pool)->voices[v].lpc);
     }
+    if ((*pool)->lpcShared != NULL)
+        pl_lpc_shared_destroy(&(*pool)->lpcShared);
     free(*pool);
     *pool = NULL;
 }
@@ -261,6 +268,17 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
     /* Zeitkonstante der Pan-Glaettung (~100 ms) als 1-Pol-Koeffizient pro Sample. */
     pool->panCoef = (float)(1.0 - exp(-1.0 /
                     ((double)PL_PAN_SMOOTH_MS * 0.001 * pool->sampleRate)));
+
+    /* Gemeinsame Analyse neu aufbauen (vor den Stimmen, damit die Verzoegerung
+     * aus einer Quelle stammt). */
+    if (pool->lpcShared != NULL) {
+        pl_lpc_shared_destroy(&pool->lpcShared);
+        pool->lpcShared = NULL;
+    }
+    pool->lpcShared = pl_lpc_shared_create(nChannels, pool->sampleRate,
+                                           PL_POLY_FRAME_SIZE);
+    if (pool->lpcShared != NULL)
+        pl_lpc_shared_set_order(pool->lpcShared, pool->lpcOrder);
 
     for (v = 0; v < PL_MAX_VOICES; v++) {
         PL_Voice* vo = &pool->voices[v];
@@ -368,6 +386,20 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
         vo->lpcHasRun = 0;
     }
 
+    /* Gemeinsame Verzoegerung aus EINER Quelle (alle Stimmen haben motorabhaengig
+     * dieselbe Latenz) und alle Stimmen anhaengen. Die Zusicherung im Code:
+     * attach_shared koppelt die Stimmen-Verzoegerung an diese eine Quelle. */
+    if (pool->lpcShared != NULL) {
+        int dl = 0;
+        if (pool->voices[0].lpc != NULL)
+            dl = pl_lpc_get_delay((PL_Lpc*)pool->voices[0].lpc);
+        pl_lpc_shared_set_delay(pool->lpcShared, dl);
+        for (v = 0; v < PL_MAX_VOICES; v++)
+            if (pool->voices[v].lpc != NULL)
+                pl_lpc_attach_shared((PL_Lpc*)pool->voices[v].lpc,
+                                     pool->lpcShared);
+    }
+
     pl_voice_pool_reset(pool);
     pan_center_all(pool);
 }
@@ -424,6 +456,9 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
             pl_psola_voice_set_factor(vo->psolaLpc, 1.0f);
         }
     }
+    /* Gemeinsamen Koeffizientenverlauf ebenfalls zuruecksetzen. */
+    if (pool->lpcShared != NULL)
+        pl_lpc_shared_reset(pool->lpcShared);
     /* Keine Carrier-Stimme mehr: alle Stimmen starten IDLE. */
     pool->orderCounter = 0;
     pan_center_all(pool);
@@ -566,6 +601,8 @@ void pl_voice_pool_set_lpc_order(PL_VoicePool* pool, int order)
     if (order > PL_LPC_ORDER)
         order = PL_LPC_ORDER;
     pool->lpcOrder = order;
+    if (pool->lpcShared != NULL)
+        pl_lpc_shared_set_order(pool->lpcShared, order);
     for (v = 0; v < PL_MAX_VOICES; v++)
         if (pool->voices[v].lpc != NULL)
             pl_lpc_set_order((PL_Lpc*)pool->voices[v].lpc, order);
@@ -1121,6 +1158,11 @@ PL_Voice* pl_voice_pool_get_voice(PL_VoicePool* pool, int voice)
     if (pool == NULL || voice < 0 || voice >= PL_MAX_VOICES)
         return NULL;
     return &pool->voices[voice];
+}
+
+PL_LpcShared* pl_voice_pool_get_lpc_shared(PL_VoicePool* pool)
+{
+    return (pool != NULL) ? pool->lpcShared : NULL;
 }
 
 int pl_voice_pool_get_nvoice(const PL_VoicePool* pool)

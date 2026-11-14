@@ -79,6 +79,13 @@ struct PL_Lpc {
     int    histPos;
     int    coefIdx;         /* Cursor auf den aktuell gueltigen Satz        */
 
+    /* Gemeinsame Analyse (WP-72b): Ist `shared` gesetzt, schaetzt diese Stimme
+     * NICHT selbst, sondern uebernimmt die ungedaempften Saetze aus dem
+     * gemeinsamen Verlauf und daempft sie faktorabhaengig. `sharedCoefIdx` ist
+     * der Cursor dieses Zeitbezugs (analog `coefIdx`). */
+    PL_LpcShared* shared;
+    int    sharedCoefIdx;
+
     /* WP-68: geglaettete Reflexionskoeffizienten. Sie sind die Groesse, die
      * gefahrlos ueber die Zeit geglaettet werden kann (|k| < 1 bleibt bei
      * konvexer Mischung erhalten -> garantiert stabile Filter). */
@@ -137,6 +144,45 @@ struct PL_Lpc {
     double trX1[2], trX2[2], trY1[2], trY2[2];
 
     /* Scratch. */
+    double acf[PL_LPC_ORDER + 1];
+    double tmp[PL_LPC_WIN_SAMPLES];
+};
+
+/* ------------------------------------------------------------------------- */
+/*          Gemeinsame Koeffizientenschaetzung (siehe pl_lpc.h)              */
+/* ------------------------------------------------------------------------- */
+/* Haelt den Eingangs-Ring, den geglaetteten (UNGEDAEMPFTEN) Koeffizientensatz
+ * und dessen Zeitverlauf. Eine Stimme greift nur ab; die faktorabhaengige
+ * Nachbearbeitung bleibt bei ihr. */
+struct PL_LpcShared {
+    double sampleRate;
+    int    nChannels;
+    int    maxBlock;
+    int    prepared;
+    int    order;
+    int    delay;           /* gemeinsame Verzoegerung (Samples)             */
+
+    /* Analysefenster-Ring (pre-emphasiert) je Kanal. */
+    float* win[2];
+    int    winPos;
+    int    winFill;
+    double preState[2];
+
+    /* Geglaettete Reflexionskoeffizienten und aktueller ungedaempfter Satz. */
+    double kCur[PL_LPC_ORDER + 1];
+    int    kValid;
+    double aCur[PL_LPC_ORDER + 1];
+    double aPrev[PL_LPC_ORDER + 1];
+
+    /* Koeffizienten-Historie mit Zeitstempel. */
+    double    aHist[PL_LPC_HISTORY][PL_LPC_ORDER + 1];
+    long long histTime[PL_LPC_HISTORY];
+    int       histPos;
+
+    long long tAbs;
+    int    updLeft;
+    int    lastActive;
+
     double acf[PL_LPC_ORDER + 1];
     double tmp[PL_LPC_WIN_SAMPLES];
 };
@@ -362,6 +408,323 @@ static void lpc_apply_coefs(PL_Lpc* l, double* aOut)
     l->bweGain = 1.0;
 }
 
+/* ---- Zeitbezug gegen den GEMEINSAMEN Verlauf (WP-72b) ------------------ */
+/* Wie lpc_sync_coefs, aber der Ring gehoert der gemeinsamen Analyse. Der
+ * Zeitstempel wird gegen die gemeinsame Uhr (shared->tAbs) geprueft; die
+ * Verzoegerung dieser Stimme ist l->delay (durch attach_shared an die
+ * gemeinsame gekoppelt). */
+static int lpc_sync_coefs_shared(PL_Lpc* l, long long want)
+{
+    PL_LpcShared* s = l->shared;
+
+    if (s == NULL)
+        return 0;
+    if (l->sharedCoefIdx < 0) {
+        long long bestAge = -1;
+        int best = -1;
+        int i;
+        for (i = 0; i < PL_LPC_HISTORY; ++i) {
+            if (s->histTime[i] > 0 && s->histTime[i] <= want) {
+                const long long age = want - s->histTime[i];
+                if (best < 0 || age < bestAge) {
+                    bestAge = age;
+                    best = i;
+                }
+            }
+        }
+        l->sharedCoefIdx = (best >= 0)
+            ? best
+            : (s->histPos + PL_LPC_HISTORY - 1) % PL_LPC_HISTORY;
+        return 1;
+    }
+    for (;;) {
+        const int next = (l->sharedCoefIdx + 1) % PL_LPC_HISTORY;
+        if (next == s->histPos)
+            break;
+        if (s->histTime[next] <= 0 || s->histTime[next] > want)
+            break;
+        l->sharedCoefIdx = next;
+        return 1;
+    }
+    return 0;
+}
+
+/* Ungedaempften Satz aus dem gemeinsamen Verlauf holen und mit der EIGENEN
+ * Bandwidth Expansion und Praegestaerke daempfen. Die Impulsantwort-Stauchung
+ * (formantShift) baut spaeter auf diesem privaten, gedaempften Satz auf -
+ * eine gestauchte Antwort wird nie zwischen Stimmen geteilt. */
+static void lpc_apply_coefs_shared(PL_Lpc* l, double* aOut)
+{
+    PL_LpcShared* s = l->shared;
+    const double* base;
+    double gk;
+    int k;
+
+    if (s == NULL) {
+        lpc_apply_coefs(l, aOut);
+        return;
+    }
+    base = (l->sharedCoefIdx >= 0) ? s->aHist[l->sharedCoefIdx] : s->aCur;
+    gk = l->gammaCur * l->mixCur;
+    aOut[0] = 1.0;
+    for (k = 1; k <= l->order; ++k) {
+        aOut[k] = base[k] * gk;
+        gk *= l->gammaCur * l->mixCur;
+    }
+    l->bweGain = 1.0;
+}
+
+/* ---- Gemeinsame Analyse: Autokorrelation und Speichern ----------------- */
+static int lpc_shared_autocorrelation(PL_LpcShared* s, int ch)
+{
+    const int n = PL_LPC_WIN_SAMPLES;
+    int i, k;
+    double energy = 0.0;
+
+    for (i = 0; i < n; ++i) {
+        const int idx = (s->winPos + i) % n;
+        const double w = 0.54 - 0.46 * cos(2.0 * PL_LPC_PI * (double)i
+                                           / (double)(n - 1));
+        s->tmp[i] = (double)s->win[ch][idx] * w;
+        energy += s->tmp[i] * s->tmp[i];
+    }
+    if (!(energy > 1.0e-9) || s->winFill < n) {
+        for (k = 0; k <= PL_LPC_ORDER; ++k)
+            s->acf[k] = 0.0;
+        return 0;
+    }
+    for (k = 0; k <= s->order; ++k) {
+        double acc = 0.0;
+        for (i = k; i < n; ++i)
+            acc += s->tmp[i] * s->tmp[i - k];
+        s->acf[k] = acc * (1.0 - (double)k / ((double)s->order + 1.0));
+    }
+    s->acf[0] *= (1.0 + PL_LPC_WNC);
+    s->acf[0] += PL_LPC_EPS;
+    return 1;
+}
+
+static void lpc_shared_store(PL_LpcShared* s, const double* a)
+{
+    const int pos = s->histPos;
+    memcpy(s->aHist[pos], a, sizeof(double) * (PL_LPC_ORDER + 1));
+    s->histTime[pos] = s->tAbs;
+    s->histPos = (pos + 1) % PL_LPC_HISTORY;
+}
+
+PL_LpcShared* pl_lpc_shared_create(int channels, double sampleRate, int maxBlock)
+{
+    PL_LpcShared* s = (PL_LpcShared*)calloc(1, sizeof(*s));
+    if (s == NULL)
+        return NULL;
+    if (!pl_lpc_shared_prepare(s, sampleRate, channels, maxBlock)) {
+        free(s);
+        return NULL;
+    }
+    return s;
+}
+
+void pl_lpc_shared_destroy(PL_LpcShared** sp)
+{
+    if (sp == NULL || *sp == NULL)
+        return;
+    free((*sp)->win[0]);
+    free((*sp)->win[1]);
+    free(*sp);
+    *sp = NULL;
+}
+
+int pl_lpc_shared_prepare(PL_LpcShared* s, double sampleRate, int channels,
+                          int maxBlock)
+{
+    int ch;
+    if (s == NULL)
+        return 0;
+    if (!(sampleRate > 0.0))
+        sampleRate = 48000.0;
+    channels = lpc_clamp_int(channels, 1, 2);
+    if (maxBlock <= 0)
+        maxBlock = PL_LPC_UPDATE_SAMPLES;
+
+    for (ch = 0; ch < 2; ++ch) {
+        free(s->win[ch]);
+        s->win[ch] = NULL;
+    }
+
+    s->sampleRate = sampleRate;
+    s->nChannels  = channels;
+    s->maxBlock   = maxBlock;
+    if (s->order < 4 || s->order > PL_LPC_ORDER)
+        s->order = PL_LPC_ORDER;
+
+    for (ch = 0; ch < channels; ++ch) {
+        s->win[ch] = (float*)calloc((size_t)PL_LPC_WIN_SAMPLES, sizeof(float));
+        if (s->win[ch] == NULL) {
+            for (ch = 0; ch < 2; ++ch) {
+                free(s->win[ch]);
+                s->win[ch] = NULL;
+            }
+            s->prepared = 0;
+            return 0;
+        }
+    }
+    s->prepared = 1;
+    pl_lpc_shared_reset(s);
+    return 1;
+}
+
+void pl_lpc_shared_reset(PL_LpcShared* s)
+{
+    int ch, i;
+    if (s == NULL || !s->prepared)
+        return;
+    for (ch = 0; ch < 2; ++ch) {
+        if (s->win[ch] != NULL)
+            memset(s->win[ch], 0,
+                   (size_t)PL_LPC_WIN_SAMPLES * sizeof(float));
+        s->preState[ch] = 0.0;
+    }
+    for (i = 0; i <= PL_LPC_ORDER; ++i) {
+        s->kCur[i] = 0.0;
+        s->aCur[i] = 0.0;
+        s->aPrev[i] = 0.0;
+    }
+    s->kValid = 0;
+    for (i = 0; i < PL_LPC_HISTORY; ++i) {
+        int j;
+        for (j = 0; j <= PL_LPC_ORDER; ++j)
+            s->aHist[i][j] = 0.0;
+        s->histTime[i] = -1;
+    }
+    s->histPos = 0;
+    s->winPos  = 0;
+    s->winFill = 0;
+    s->tAbs    = 0;
+    s->updLeft = PL_LPC_WIN_SAMPLES;
+    s->lastActive = 0;
+}
+
+void pl_lpc_shared_set_order(PL_LpcShared* s, int order)
+{
+    if (s == NULL)
+        return;
+    if (order < 4)
+        order = 4;
+    if (order > PL_LPC_ORDER)
+        order = PL_LPC_ORDER;
+    s->order = order;
+}
+
+int pl_lpc_shared_get_order(const PL_LpcShared* s)
+{
+    return (s != NULL) ? s->order : PL_LPC_ORDER;
+}
+
+void pl_lpc_shared_set_delay(PL_LpcShared* s, int delaySamples)
+{
+    if (s == NULL)
+        return;
+    if (delaySamples < 0)
+        delaySamples = 0;
+    s->delay = delaySamples;
+}
+
+int pl_lpc_shared_get_delay(const PL_LpcShared* s)
+{
+    return (s != NULL) ? s->delay : 0;
+}
+
+long long pl_lpc_shared_time(const PL_LpcShared* s)
+{
+    return (s != NULL) ? s->tAbs : 0;
+}
+
+int pl_lpc_shared_window_full(const PL_LpcShared* s)
+{
+    if (s == NULL)
+        return 0;
+    return (s->winFill >= PL_LPC_WIN_SAMPLES) ? 1 : 0;
+}
+
+int pl_lpc_shared_last_active(const PL_LpcShared* s)
+{
+    return (s != NULL) ? s->lastActive : 0;
+}
+
+void pl_lpc_shared_process(PL_LpcShared* s, const float* const* in,
+                           int nChannels, int nSamples)
+{
+    int i, ch;
+
+    if (s == NULL || !s->prepared || nSamples <= 0)
+        return;
+    if (nSamples > s->maxBlock)
+        nSamples = s->maxBlock;
+    if (nChannels > s->nChannels)
+        nChannels = s->nChannels;
+    if (nChannels < 1)
+        nChannels = 1;
+
+    /* Schaetzung VOR dem Schreiben des aktuellen Frames - exakt die Reihenfolge
+     * der frueheren Pro-Stimme-Analyse, damit die Koeffizienten und damit das
+     * Hoerbild bit-gleich bleiben. */
+    if (s->updLeft <= 0) {
+        int active = 0;
+        for (ch = 0; ch < s->nChannels; ++ch) {
+            if (lpc_shared_autocorrelation(s, ch)) {
+                double aNew[PL_LPC_ORDER + 1];
+                double kNew[PL_LPC_ORDER + 1];
+                if (lpc_levinson(s->acf, aNew, s->order, kNew)) {
+                    double aSm[PL_LPC_ORDER + 1];
+                    const double c = 1.0 - exp(-(double)PL_LPC_UPDATE_SAMPLES
+                        / (PL_LPC_KSMOOTH_MS * 0.001 * s->sampleRate));
+                    int k2;
+                    if (!s->kValid) {
+                        for (k2 = 0; k2 <= s->order; ++k2)
+                            s->kCur[k2] = kNew[k2];
+                        s->kValid = 1;
+                    } else {
+                        for (k2 = 1; k2 <= s->order; ++k2)
+                            s->kCur[k2] += (kNew[k2] - s->kCur[k2]) * c;
+                    }
+                    /* UNGEDAEMPFT speichern; die Bandwidth Expansion und die
+                     * Praegestaerke wendet jede Stimme beim Abgreifen an. */
+                    lpc_from_reflection(s->kCur, aSm, s->order);
+                    memcpy(s->aPrev, s->aCur,
+                           sizeof(double) * (PL_LPC_ORDER + 1));
+                    memcpy(s->aCur, aSm,
+                           sizeof(double) * (PL_LPC_ORDER + 1));
+                    active = 1;
+                }
+            }
+        }
+        s->lastActive = active;
+        s->updLeft = PL_LPC_UPDATE_SAMPLES;
+        lpc_shared_store(s, s->aCur);
+    }
+
+    /* Eingang pre-emphasiert in den gemeinsamen Ring schreiben. */
+    for (i = 0; i < nSamples; ++i) {
+        for (ch = 0; ch < s->nChannels; ++ch) {
+            const float* src = (in != NULL)
+                ? ((ch < nChannels && in[ch] != NULL) ? in[ch] : in[0])
+                : NULL;
+            const double raw = (src != NULL) ? (double)src[i] : 0.0;
+            const double x = raw - PL_LPC_PREEMPH * s->preState[ch];
+            s->preState[ch] = raw;
+            s->win[ch][s->winPos] = (float)(isfinite(x) ? x : 0.0);
+        }
+        s->winPos = (s->winPos + 1) % PL_LPC_WIN_SAMPLES;
+        if (s->winFill < PL_LPC_WIN_SAMPLES)
+            s->winFill++;
+    }
+
+    s->tAbs += nSamples;
+    s->updLeft -= nSamples;
+    if (s->updLeft < 0)
+        s->updLeft = 0;
+}
+
 /* ======================================================================== */
 
 PL_Lpc* pl_lpc_create(int channels, double sampleRate, int maxBlock)
@@ -477,6 +840,7 @@ void pl_lpc_reset(PL_Lpc* l)
     l->formantMix = 1.0;
     l->mixCur     = 1.0;
     l->coefIdx  = -1;
+    l->sharedCoefIdx = -1;
     for (i = 0; i <= PL_LPC_ORDER; ++i)
         l->kCur[i] = 0.0;
     l->kValid = 0;
@@ -525,6 +889,25 @@ void pl_lpc_set_delay(PL_Lpc* l, int delaySamples)
     l->delay = delaySamples;
 }
 
+int pl_lpc_get_delay(const PL_Lpc* l)
+{
+    return (l != NULL) ? l->delay : 0;
+}
+
+void pl_lpc_attach_shared(PL_Lpc* l, PL_LpcShared* shared)
+{
+    if (l == NULL)
+        return;
+    l->shared = shared;
+    l->sharedCoefIdx = -1;
+    /* Absicherung der Zeitzuordnung: eine angehaengte Stimme greift mit GENAU
+     * der gemeinsamen Verzoegerung ab. Die gemeinsame Verzoegerung wird im
+     * Voice-Pool aus EINER Quelle gesetzt (Motor), sodass alle Stimmen
+     * denselben Zeitindex sehen; der Test lpc_shared prueft die Gleichheit. */
+    if (shared != NULL)
+        l->delay = shared->delay;
+}
+
 /* WP-62-Rest: wirksame Ordnung. Nur Schleifengrenzen aendern sich, die Puffer
  * bleiben auf PL_LPC_ORDER dimensioniert (keine Allokation, kein Umbau). */
 void pl_lpc_set_order(PL_Lpc* l, int order)
@@ -545,13 +928,19 @@ int pl_lpc_get_order(const PL_Lpc* l)
 
 int pl_lpc_last_active(const PL_Lpc* l)
 {
-    return (l != NULL) ? l->lastActive : 0;
+    if (l == NULL)
+        return 0;
+    if (l->shared != NULL)
+        return pl_lpc_shared_last_active(l->shared);
+    return l->lastActive;
 }
 
 int pl_lpc_window_full(const PL_Lpc* l)
 {
     if (l == NULL)
         return 0;
+    if (l->shared != NULL)
+        return pl_lpc_shared_window_full(l->shared);
     return (l->winFill >= PL_LPC_WIN_SAMPLES) ? 1 : 0;
 }
 
@@ -742,8 +1131,21 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
         }
     }
 
-    /* Koeffizienten aktualisieren, wenn faellig. */
-    if (l->updLeft <= 0) {
+    if (l->shared != NULL) {
+        /* Gemeinsame Analyse: ungedaempften, geglaetteten Satz uebernehmen und
+         * mit der EIGENEN Bandwidth Expansion (gamma) und Praegestaerke (mix)
+         * daempfen. aCur ist danach - wie zuvor - der gedaempfte Arbeitssatz
+         * fuer das Whitening, blockweise konstant. */
+        const double gkBase = l->gammaCur * l->mixCur;
+        double gk = gkBase;
+        int k2;
+        l->aCur[0] = 1.0;
+        for (k2 = 1; k2 <= l->order; ++k2) {
+            l->aCur[k2] = l->shared->aCur[k2] * gk;
+            gk *= gkBase;
+        }
+        l->lastActive = l->shared->lastActive;
+    } else if (l->updLeft <= 0) {
         int active = 0;
         for (ch = 0; ch < l->nChannels; ++ch) {
             if (lpc_autocorrelation(l, ch)) {
@@ -831,17 +1233,21 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                     l->invState[ch][kk - 1] = l->invState[ch][kk - 2];
                 l->invState[ch][0] = x;
 
-                l->win[ch][l->winPos] = (float)x;
+                /* Im gemeinsamen Modus fuehrt die shared-Instanz den Ring. */
+                if (l->shared == NULL)
+                    l->win[ch][l->winPos] = (float)x;
 
                 if (!isfinite(e))
                     e = 0.0;
                 if (residual[ch] != NULL)
                     residual[ch][i] = (float)e;
             }
-            l->winPos = (l->winPos + 1) % PL_LPC_WIN_SAMPLES;
-            /* Fix (WP-48): Fuellstand des Analysefensters mitzaehlen. */
-            if (l->winFill < PL_LPC_WIN_SAMPLES)
-                l->winFill++;
+            if (l->shared == NULL) {
+                l->winPos = (l->winPos + 1) % PL_LPC_WIN_SAMPLES;
+                /* Fix (WP-48): Fuellstand des Analysefensters mitzaehlen. */
+                if (l->winFill < PL_LPC_WIN_SAMPLES)
+                    l->winFill++;
+            }
         }
     }
 
@@ -856,10 +1262,12 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
         l->rmsIn += (acc - l->rmsIn) * c;
     }
 
-    l->tAbs   += nSamples;
-    l->updLeft -= nSamples;
-    if (l->updLeft < 0)
-        l->updLeft = 0;
+    if (l->shared == NULL) {
+        l->tAbs   += nSamples;
+        l->updLeft -= nSamples;
+        if (l->updLeft < 0)
+            l->updLeft = 0;
+    }
 }
 
 /* ---- 2b. Impulsantwort fuer den Formant-Shift-Pfad (WP-62) -------------- */
@@ -957,10 +1365,17 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
 
     lpc_update_tracking(l);
 
-    /* Erster Satz des Blocks; Zeitbezug = um die Latenz zurueck. */
-    tAna = l->tAbs - (long long)l->delay;
-    (void)lpc_sync_coefs(l, tAna);
-    lpc_apply_coefs(l, a);
+    /* Erster Satz des Blocks; Zeitbezug = um die Latenz zurueck. Im gemeinsamen
+     * Modus stammt die Uhr aus der gemeinsamen Analyse. */
+    if (l->shared != NULL) {
+        tAna = pl_lpc_shared_time(l->shared) - (long long)l->delay;
+        (void)lpc_sync_coefs_shared(l, tAna);
+        lpc_apply_coefs_shared(l, a);
+    } else {
+        tAna = l->tAbs - (long long)l->delay;
+        (void)lpc_sync_coefs(l, tAna);
+        lpc_apply_coefs(l, a);
+    }
 
     /* WP-62: Bei formantShift < 1 wandert die Spektralhuelle mit der
      * Tonhoehe. Dann wird die Kette (Expansion -> De-Emphasis -> Hochpass)
@@ -1003,8 +1418,17 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
         /* IIR-Zweig: Satzwechsel sample-genau nachziehen (Analyse und Synthese
          * wechseln dann zur selben Signalzeit). Die Pruefung kostet einen
          * Vergleich; die teure Neuberechnung passiert nur beim Wechsel. */
-        if (!useIr && i > 0 && lpc_sync_coefs(l, tAna + i))
-            lpc_apply_coefs(l, a);
+        if (!useIr && i > 0) {
+            const int changed = (l->shared != NULL)
+                ? lpc_sync_coefs_shared(l, tAna + i)
+                : lpc_sync_coefs(l, tAna + i);
+            if (changed) {
+                if (l->shared != NULL)
+                    lpc_apply_coefs_shared(l, a);
+                else
+                    lpc_apply_coefs(l, a);
+            }
+        }
 
         for (ch = 0; ch < l->nChannels; ++ch) {
             const float* src = (residual != NULL)

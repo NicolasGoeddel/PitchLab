@@ -15,6 +15,26 @@ Kern-DSP ist reines C11 ohne Host-Abhängigkeit.
 - Bei mehrdeutigen Anfragen: erst rückfragen, dann handeln.
 - Ein „Ja“/„mach das“/„weiter“ bezieht sich nur auf den **genannten** Umfang, nicht auf Folgepakete.
 
+### Umfang und Rückfrage (Lehre aus dem Kaltstart-Vorfall)
+- **Umfang ist Umfang.** Ein Auftrag über zwei benannte Korrekturen liefert genau diese zwei.
+  Keine zusätzlichen Mechanismen, keine „Verbesserungen nebenbei“, keine zweiten Baustellen —
+  auch dann nicht, wenn sie technisch nötig erscheinen.
+- **Was außerhalb des Umfangs nötig scheint, wird gefragt, nicht gemacht.** Ein Zwang, der
+  nicht im Auftrag steht, ist eine Rückfrage wert, keine stille Erweiterung.
+- **Konstanten mit Verhaltenswirkung sind Design-Änderungen.** Zeitkonstanten, Vorlaufzeiten,
+  Blendenlängen, Schwellen: Wer sie ändert, ändert das hörbare Verhalten und muss das vorher
+  zur Entscheidung stellen.
+- **Erst messen, dann ändern.** Jede Verhaltensänderung braucht einen Beleg, der **vor** dem
+  Eingriff erhoben wurde. Ein Eingriff ohne vorherigen Beleg ist ein Fehler, auch wenn er
+  hinterher richtig wirkt.
+- **Nebenwirkungen vor dem Bauen benennen.** Latenz, Rechenlast, Einschaltverhalten, Klang:
+  was der Umbau kostet, gehört in den Vorschlag, nicht in den Bericht danach.
+- **Ein Fix, der ein neues Problem schafft, ist kein Fix.** Ein Sonderweg gegen einen Klick,
+  der eine hörbare Verzögerung erzeugt, ist ein Tauschgeschäft — vorher abwägen, nicht
+  hinterher entdecken.
+- Es geht um die Arbeitsweise, nicht um ein Verbot von Änderungen: Änderungen sind erwünscht,
+  aber im vereinbarten Rahmen und mit vorheriger Rückfrage, wenn der Rahmen zu eng wird.
+
 ## Sub-Tasks und Berichtspflicht
 - Ein Sub-Task (anderer Modus) hat seinen eigenen Kontext. Der Orchestrator sieht
   ausschließlich dessen Abschlussbericht, nicht den Dialog mit dem Nutzer.

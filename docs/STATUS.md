@@ -5789,3 +5789,54 @@ viel tieferen Boden (Zeitbereich statt Phasen-Vocoder).
 - `tests/psync_test.c` deckt die Formantkette ab (P7–P11); Messprogramme
   liegen als Wegwerf-Dateien in `tmp/` (`psync_formant_measure`,
   `psync_formant_check`, `psync_noise_measure`) und sind nicht getrackt.
+
+## WP-72b — Gemeinsame LPC-Analyse (einmal statt je Stimme) (2026-11-14)  ✅
+
+**Ziel:** Die teure Koeffizientenschätzung (Autokorrelation, Levinson,
+Glättung) läuft nicht mehr je Stimme, sondern **einmal pro Frame und Kanal**;
+die faktorabhängige Nachbearbeitung bleibt je Stimme. Kein neuer Parameter.
+
+**Konstruktion:** Neue `PL_LpcShared` in [`src/dsp/pl_lpc.c`](src/dsp/pl_lpc.c:1)
+hält Eingangs-Ring, geglättete Reflexionskoeffizienten und einen
+Koeffizienten-Ring mit Zeitstempel. Sie speichert die **ungedämpften** Sätze;
+`gamma` (Bandwidth Expansion), `formantMix`, Tracking-Hochpass und die
+Impulsantwort-Stauchung wendet jede Stimme beim Abgreifen selbst an
+(`lpc_apply_coefs_shared`). Der Voice-Pool legt die gemeinsame Verzögerung aus
+**einer** Quelle fest und hängt jede Stimme per `pl_lpc_attach_shared` an;
+`attach_shared` koppelt die Stimmen-Verzögerung an diese Quelle, sodass alle
+Stimmen denselben Zeitindex (`shared->tAbs − delay`) abgreifen. Die Analyse läuft
+genau dann, wenn mindestens eine klingende Stimme sie braucht (PRESERVE inkl.
+Vorlauf/Blende), einmal je Frame im Poly-Engine.
+
+**Last (Instanz, Block 128, stereo, 8 Stimmen, 3 s):**
+
+| Motor | Formant | vorher | nachher |
+|---|---|---|---|
+| PSOLA | aus | 5,84 % | 6,16 % |
+| PSOLA | bewahren | **80,26 %** | **23,62 %** |
+| PSYNC | aus | 47,80 % | 46,78 % |
+| PSYNC | bewahren | **164,11 %** | **107,48 %** |
+
+3 Stimmen / 390 Hz: PSOLA 30,83 → 15,28 %, PSYNC 54,67 → 40,47 %.
+**Analyserate** (temporärer Zähler, danach entfernt): vorher 494,67 Schätzungen/s
+**je Stimme und Kanal**, nachher **494/s gesamt** (unabhängig von der
+Stimmenzahl) — 8 Stimmen: 30,92/s je Stimme und Kanal.
+
+**Klang:** `psync` P7 Formant-Ratio an **+12,2 dB** (unverändert), Latenz 3009 bei
+130/440/1000/2000 Hz. `psola_formant` F3 preserve **+4,1 dB**.
+`psola_formant_switch`: Klick-Ratio 1,55×, Loch −3,40 dB, Pegel −1,10 dB
+(Schwellen unverändert; das Loch ist ~1 dB tiefer, weil die gemeinsame Analyse
+einer neu einsetzenden Stimme sofort gültige Koeffizienten liefert — das
+verschiebt das Einschwingen der ersten ~43 ms, wie im Auftrag erwartet).
+
+**`lpcOrder`-Default geprüft, NICHT geändert:** Ordnung 64 gegen 32 (Vokal
+137 Hz, +7 HT, bewahren): PSOLA Band-Ratio **+7,34 → +1,85 dB**, PSYNC
+**+14,76 → +10,95 dB**; Interharmonisch praktisch gleich (−39,4/−39,4 bzw.
+−19,8/−20,4 dB), RMS gleich. Ordnung 32 verliert klar Formanterhalt (der
+`psola_formant`-Gate > 3 dB würde bei Default 32 rot). **Default bleibt 64,
+Bereich 4…64 unverändert.** Daher **keine** Änderung an
+`tests/baseline/params_golden.txt`.
+
+**Tests:** `make test` **69/69 grün** (50,5 s), `build-core` grün, Release-Build
+mit JUCE (VST3/LV2/Standalone) grün. Keine Referenzdatei geändert. Kein
+`engine_stability`, kein `scripts/ci.sh`.

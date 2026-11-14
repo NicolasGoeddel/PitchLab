@@ -215,6 +215,61 @@ double pl_lpc_auto_amount(double factor);
  */
 void pl_lpc_set_tracking_f0(PL_Lpc* l, double f0OutHz);
 
+/*
+ * WP-72b: GEMEINSAME KOEFFIZIENTENSCHAETZUNG (einmal statt je Stimme).
+ *
+ * Alle Stimmen eines Verbunds analysieren dasselbe Eingangssignal und haben
+ * (motorabhaengig, nicht faktorenabhaengig) dieselbe Latenz. Die teure
+ * Schaetzung - Autokorrelation, Levinson, Glaettung der Reflexions-
+ * koeffizienten - ist daher fuer alle Stimmen identisch und laeuft ab hier
+ * EINMAL pro Frame und Kanal in einem PL_LpcShared. Der Zeitbezug bleibt
+ * erhalten: der gemeinsame Verlauf haelt seine Saetze mit Zeitstempel in einem
+ * Ring, jede Stimme greift mit ihrer eigenen Verzoegerung ab.
+ *
+ * WICHTIG: Gespeichert wird der UNGEDAEMPFTE, geglaettete Satz. Die
+ * faktorabhaengige Nachbearbeitung (Bandwidth Expansion gamma, Praegestaerke
+ * mix) bleibt pro Stimme und wird erst beim Abgreifen angewendet. Ebenso
+ * bleiben Pegelnachfuehrung, Tracking-Hochpass und die Impulsantwort-Stauchung
+ * (formantShift) privat je Stimme - eine gestauchte Antwort wird NIE geteilt.
+ *
+ * PL_Lpc-Instanzen ohne angehaengte gemeinsame Analyse (shared == NULL)
+ * schaetzen wie bisher selbst; damit bleiben Einzeltests unabhaengig.
+ */
+typedef struct PL_LpcShared PL_LpcShared;
+
+PL_LpcShared* pl_lpc_shared_create(int channels, double sampleRate, int maxBlock);
+void          pl_lpc_shared_destroy(PL_LpcShared** s);
+/* Konfiguration (Control-Thread). Rueckgabe 1 = Erfolg, 0 = Allokation fehlgeschlagen. */
+int  pl_lpc_shared_prepare(PL_LpcShared* s, double sampleRate, int channels,
+                           int maxBlock);
+void pl_lpc_shared_reset(PL_LpcShared* s);
+/* Wirksame Ordnung (4 .. PL_LPC_ORDER), nur Schleifengrenzen. */
+void pl_lpc_shared_set_order(PL_LpcShared* s, int order);
+int  pl_lpc_shared_get_order(const PL_LpcShared* s);
+/* Zeitliche Verzoegerung (Samples) aller Stimmen. Dient der Absicherung der
+ * Zuordnung Stimme -> Zeitindex; wird beim Abgreifen geprueft. */
+void pl_lpc_shared_set_delay(PL_LpcShared* s, int delaySamples);
+int  pl_lpc_shared_get_delay(const PL_LpcShared* s);
+
+/* Einmal pro Frame/Kanal aufrufen, solange mindestens eine Stimme die Analyse
+ * braucht: schreibt den Eingang (pre-emphasiert) in den Ring und schaetzt bei
+ * Faelligkeit neu. Nichts wird allokiert. Audio-Thread. */
+void pl_lpc_shared_process(PL_LpcShared* s, const float* const* in,
+                           int nChannels, int nSamples);
+
+/* Zeitindex des gemeinsamen Verlaufs (Samples seit Reset). */
+long long pl_lpc_shared_time(const PL_LpcShared* s);
+/* 1, sobald mindestens ein volles Analysefenster im Ring liegt. */
+int  pl_lpc_shared_window_full(const PL_LpcShared* s);
+/* 1 = die letzte Schaetzung fand Signal, 0 = still/entartet. */
+int  pl_lpc_shared_last_active(const PL_LpcShared* s);
+
+/* Stimme an den gemeinsamen Verlauf anhaengen (shared == NULL loest). */
+void pl_lpc_attach_shared(PL_Lpc* l, PL_LpcShared* shared);
+/* Verzoegerung dieser Stimme (Samples). Fuer die Zusicherung im Test, dass
+ * alle Stimmen denselben Zeitindex abgreifen. */
+int  pl_lpc_get_delay(const PL_Lpc* l);
+
 /* 1. Analyse + inverse Filterung: schreibt das Residuum. Audio-Thread. */
 void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                     int nChannels, int nSamples);

@@ -405,6 +405,19 @@ Eingang -> Hann-Fenster -> FFT(N)
   `b = 1` ist der Direktpfad, `b = 0` der volle Formantpfad. `formantMix`
   dämpft die Polradien (Prägestärke), `formantShiftRatio` staucht die
   Impulsantwort; beide wirken in `pl_lpc`, nicht als Dry/Wet-Mix.
+- **Gemeinsame Analyse (einmal statt je Stimme):** Alle Stimmen analysieren
+  dasselbe Eingangssignal und haben motorabhängig dieselbe Latenz. Die teure
+  Koeffizientenschätzung (Autokorrelation, Levinson, Glättung) läuft deshalb
+  **einmal pro Frame und Kanal** in einer gemeinsamen `PL_LpcShared`, sobald
+  mindestens eine Stimme sie braucht (`formantMode == PRESERVE` inkl. Vorlauf
+  und Blende; bei „aus" keine Analyse). Der gemeinsame Verlauf hält die
+  **ungedämpften** Sätze mit Zeitstempel in einem Ring; jede Stimme greift mit
+  ihrer eigenen Verzögerung ab (Zeitindex gegen `shared->tAbs`). Die
+  faktorabhängige Nachbearbeitung — Bandwidth Expansion (`gamma`), Prägestärke
+  (`formantMix`), Tracking-Hochpass und die Impulsantwort-Stauchung
+  (`formantShiftRatio`) — bleibt **privat je Stimme**; eine gestauchte Antwort
+  wird nie geteilt. Whitening und Forward-Filter je Stimme bleiben sample-genau
+  gekoppelt (`lpc_sync_coefs_shared`) wie zuvor (`lpc_sync_coefs`).
 - **Durchreichung:** Instanz → Poly-Swap → Poly-Engine → Voice-Pool → Engine je
   Stimme, gleiches Muster wie der Phase-Lock-Schalter. Der Wunsch ist atomar;
   angewendet wird er im `service()`-Pfad (ein Ort, kein Lock im Audio-Pfad).

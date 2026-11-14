@@ -26,6 +26,7 @@
 #define PL_VOICE_POOL_H_INCLUDED
 
 #include "pl_psola.h"   /* WP-48b: alternativer Voice-Motor */
+#include "pl_lpc.h"     /* gemeinsame LPC-Analyse (PL_LpcShared) */
 
 #ifdef __cplusplus
 extern "C" {
@@ -253,6 +254,12 @@ void pl_voice_pool_set_formant_mix(PL_VoicePool* pool, double mix);
  * Umbau/keine Allokation - die LPC-Puffer sind auf die Maximalordnung
  * dimensioniert, `order` begrenzt nur die Schleifen. Nur Control-Thread. */
 void pl_voice_pool_set_lpc_order(PL_VoicePool* pool, int order);
+
+/* Gemeinsame Koeffizientenschaetzung dieses Verbunds. Sie laeuft einmal pro
+ * Frame/Kanal (statt je Stimme), sobald mindestens eine Stimme sie braucht.
+ * Der Audio-Pfad ruft pl_lpc_shared_process() hoechstens einmal je Frame auf.
+ * Rueckgabe NULL, wenn nicht aufgebaut (dann schaetzen die Stimmen selbst). */
+PL_LpcShared* pl_voice_pool_get_lpc_shared(PL_VoicePool* pool);
 
 /* Stereo-Spread 0..1 (0 = alle mittig). Deterministisch, nur Pan-Gains.
  * Der Spread-Wert wird gespeichert; die eigentliche Positionsberechnung
