@@ -17,6 +17,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 
 #ifndef M_PI
@@ -62,6 +63,213 @@ static int all_finite(const float* x, int n)
         if (!(isfinite(x[i])))
             return 0;
     return 1;
+}
+
+/* ---- WP-71: Meshelfer fuer die Formantkette ---------------------------- */
+
+/* Formantband (F1) gegen Hoehenband: das etablierte Mass aus
+ * psola_formant_test.c (Band-Ratio, NICHT Spektralschwerpunkt). */
+#define PSY_FORMANT_F0   ( 137.0 )
+#define PSY_FORMANT_HZ   ( 1040.0 )
+#define PSY_BAND_LO      ( 800.0 )
+#define PSY_BAND_HI      ( 1400.0 )
+#define PSY_HIGH_LO      ( 1700.0 )
+#define PSY_HIGH_HI      ( 2600.0 )
+#define PSY_N3           ( 3 * (int)PL_SR )   /* 3 s fuer den Umschalttest */
+
+static double psy_goertzel(const float* x, int from, int len, double hz)
+{
+    const double w = 2.0 * M_PI * hz / PL_SR;
+    const double c = 2.0 * cos(w);
+    double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+    int i;
+    for (i = 0; i < len; ++i) {
+        const double win = 0.5 - 0.5 * cos(2.0 * M_PI * (double)i
+                                           / (double)(len - 1));
+        s0 = x[from + i] * win + c * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    return sqrt(s1 * s1 + s2 * s2 - c * s1 * s2) / (double)len;
+}
+
+static double psy_band_peak_db(const float* x, int from, int len,
+                               double lo, double hi)
+{
+    double best = -200.0, hz;
+    for (hz = lo; hz <= hi; hz += 25.0) {
+        const double db = 20.0 * log10(psy_goertzel(x, from, len, hz) + 1.0e-12);
+        if (db > best)
+            best = db;
+    }
+    return best;
+}
+
+static double psy_formant_ratio(const float* x, int from, int len)
+{
+    return psy_band_peak_db(x, from, len, PSY_BAND_LO, PSY_BAND_HI)
+         - psy_band_peak_db(x, from, len, PSY_HIGH_LO, PSY_HIGH_HI);
+}
+
+/* Harmonische von 137 Hz mit Formantberg bei 1040 Hz und 2500 Hz. */
+static void psy_make_voice137(float* dst, int n)
+{
+    int i, k;
+    for (i = 0; i < n; ++i) {
+        const double t = (double)i / PL_SR;
+        double v = 0.0;
+        for (k = 1; k <= 24; ++k) {
+            const double fk = PSY_FORMANT_F0 * (double)k;
+            double amp = 1.0 / (1.0 + pow((fk - PSY_FORMANT_HZ) / 150.0, 2.0));
+            amp *= 1.0 / (1.0 + pow((fk - 2500.0) / 500.0, 2.0));
+            amp /= (double)k;
+            v += amp * sin(2.0 * M_PI * fk * t);
+        }
+        dst[i] = (float)(0.25 * v);
+    }
+}
+
+/* Saegezahn-Summensatz (glottal, Huellberge) wie psola_formant_switch_test. */
+static void psy_make_saw110(float* dst, int n)
+{
+    int i, k;
+    double peak = 0.0;
+    for (i = 0; i < n; ++i) {
+        const double t = (double)i / PL_SR;
+        double v = 0.0;
+        for (k = 1; k <= 30; ++k) {
+            const double fk = 110.0 * (double)k;
+            double amp = 1.0 / (1.0 + pow((fk - 700.0) / 120.0, 2.0));
+            amp *= 1.0 / (1.0 + pow((fk - 1200.0) / 150.0, 2.0));
+            amp *= 1.0 / (1.0 + pow((fk - 2500.0) / 400.0, 2.0));
+            amp /= (double)k;
+            v += amp * sin(2.0 * M_PI * fk * t);
+        }
+        dst[i] = (float)v;
+        if (fabs(v) > peak)
+            peak = fabs(v);
+    }
+    if (peak > 0.0) {
+        const double g = 0.25 / peak;
+        for (i = 0; i < n; ++i)
+            dst[i] = (float)((double)dst[i] * g);
+    }
+}
+
+static double psy_rms_range(const float* x, int from, int to)
+{
+    double s = 0.0;
+    int i;
+    if (to <= from)
+        return 0.0;
+    for (i = from; i < to; ++i)
+        s += (double)x[i] * (double)x[i];
+    return sqrt(s / (double)(to - from));
+}
+
+static double psy_db(double x)
+{
+    return 20.0 * log10(x + 1.0e-12);
+}
+
+static double psy_max_step(const float* x, int from, int to)
+{
+    double best = 0.0;
+    int i;
+    if (from < 1)
+        from = 1;
+    for (i = from; i < to; ++i) {
+        const double d = fabs((double)x[i] - (double)x[i - 1]);
+        if (d > best)
+            best = d;
+    }
+    return best;
+}
+
+/* Rendert eine PSYNC-Poly-Engine. formantMode 0=aus, 1=bewahren.
+ * switchAt < 0: keine Umschaltung; >= 0: Umschalten aus->an an diesem Sample.
+ * guard != 0: RT-Guard um process(). Rueckgabe: RMS ab 1 s. */
+static double psy_render_poly(const float* in, float* out, int n, int motor,
+                              int formantMode, int switchAt, double detF0,
+                              int note, int guard)
+{
+    PL_PolyEngine* eng = pl_poly_engine_create();
+    const float* pin[1];
+    float* pout[1];
+    int pos, switched = 0;
+
+    if (eng == NULL)
+        return -1.0;
+    pl_poly_engine_set_motor(eng, motor);
+    pl_poly_engine_set_psync_window_ms(eng, 40);
+    pl_poly_engine_prepare(eng, PL_SR, 1, PL_BLOCK);
+    pl_poly_engine_set_dry_wet(eng, 1.0f);
+    pl_poly_engine_set_reference(eng, PL_POLY_REF_FIXED_A4);
+    pl_poly_engine_set_a4(eng, 440.0f);
+    pl_poly_engine_set_fixed_reference_note(eng, 69);
+    pl_poly_engine_set_formant_mode(eng, formantMode);
+    pl_poly_engine_note_on(eng, note, 100);
+    pl_poly_engine_set_detected_f0(eng, (float)detF0, 1);
+
+    memset(out, 0, (size_t)n * sizeof(float));
+    if (guard)
+        pl_rt_guard_reset();
+    for (pos = 0; pos < n; pos += PL_BLOCK) {
+        const int len = (PL_BLOCK < n - pos) ? PL_BLOCK : (n - pos);
+        if (switchAt >= 0 && !switched && pos >= switchAt) {
+            pl_poly_engine_set_formant_mode(eng, 1);
+            switched = 1;
+        }
+        pin[0] = in + pos;
+        pout[0] = out + pos;
+        if (guard) pl_rt_guard_enter("psync formant");
+        pl_poly_engine_process(eng, pin, pout, 1, len);
+        if (guard) pl_rt_guard_exit();
+        pl_poly_engine_set_detected_f0(eng, (float)detF0, 1);
+    }
+    pl_poly_engine_destroy(&eng);
+    return psy_rms_range(out, 1 * (int)PL_SR, n);
+}
+
+/* Impuls-Einsatz ueber die PSYNC-Poly-Engine (Formant aus/an). Belegt, dass
+ * die Formantkette KEINE eigene Verzoegerung hinzufuegt (Onset identisch). */
+static int first_onset(const float* x, int n, float thr);  /* definiert unten */
+static int psy_impulse_engine(double f0, int formantMode)
+{
+    float* in = (float*)calloc(PL_N, sizeof(float));
+    float* out = (float*)calloc(PL_N, sizeof(float));
+    PL_PolyEngine* eng = pl_poly_engine_create();
+    const float* pin[1];
+    float* pout[1];
+    int pos, onset;
+
+    if (in == NULL || out == NULL || eng == NULL) {
+        free(in); free(out); pl_poly_engine_destroy(&eng);
+        return -1;
+    }
+    in[0] = 1.0f;
+    pl_poly_engine_set_motor(eng, PL_VOICE_MOTOR_PSYNC);
+    pl_poly_engine_set_psync_window_ms(eng, 40);
+    pl_poly_engine_prepare(eng, PL_SR, 1, PL_BLOCK);
+    pl_poly_engine_set_dry_wet(eng, 1.0f);
+    pl_poly_engine_set_reference(eng, PL_POLY_REF_FIXED_A4);
+    pl_poly_engine_set_a4(eng, 440.0f);
+    pl_poly_engine_set_fixed_reference_note(eng, 69);
+    pl_poly_engine_set_formant_mode(eng, formantMode);
+    pl_poly_engine_note_on(eng, 69, 100);
+    pl_poly_engine_set_detected_f0(eng, (float)f0, 1);
+    for (pos = 0; pos < PL_N; pos += PL_BLOCK) {
+        const int len = (PL_BLOCK < PL_N - pos) ? PL_BLOCK : (PL_N - pos);
+        pin[0] = in + pos;
+        pout[0] = out + pos;
+        pl_poly_engine_process(eng, pin, pout, 1, len);
+        pl_poly_engine_set_detected_f0(eng, (float)f0, 1);
+    }
+    onset = first_onset(out, PL_N, 1.0e-3f);
+    pl_poly_engine_destroy(&eng);
+    free(in);
+    free(out);
+    return onset;
 }
 
 /* Rendert eine Sinus-Eingabe durch die Engine. Rueckgabe: gemeldete Latenz. */
@@ -279,6 +487,114 @@ int main(void)
         pl_poly_engine_destroy(&eng);
         free(in);
         free(po);
+    }
+
+    /* P7/P8: WP-71 Formantkette wirkt (Formantlage) und formantMode schaltet
+     * sie. Signal: Harmonische von 137 Hz mit Berg bei 1040 Hz, +7 HT.
+     * Band-Ratio (Formantband gegen Hoehenband) wie im PSOLA-Formanttest. */
+    {
+        float* fin = (float*)calloc(PL_N, sizeof(float));
+        double rDry, rIgnore, rPreserve, rmsI, rmsP;
+        if (fin == NULL) { printf("calloc failed\n"); free(out); return 1; }
+        psy_make_voice137(fin, PL_N);
+        rDry = psy_formant_ratio(fin, (int)PL_SR, 8192);
+
+        rmsI = psy_render_poly(fin, out, PL_N, PL_VOICE_MOTOR_PSYNC, 0, -1,
+                               PSY_FORMANT_F0, 69 + 7, 0);
+        rIgnore = psy_formant_ratio(out, (int)PL_SR, 8192);
+
+        rmsP = psy_render_poly(fin, out, PL_N, PL_VOICE_MOTOR_PSYNC, 1, -1,
+                               PSY_FORMANT_F0, 69 + 7, 0);
+        rPreserve = psy_formant_ratio(out, (int)PL_SR, 8192);
+
+        printf("  P7 Formant-Ratio: trocken %+.1f, aus %+.1f, an %+.1f dB\n",
+               rDry, rIgnore, rPreserve);
+        CHECK(all_finite(out, PL_N));
+        CHECK(rIgnore < 2.0);              /* ohne Stufe wandert der Berg weg */
+        CHECK(rPreserve > 3.0);            /* mit Kette steht er im Band     */
+        CHECK(rPreserve > rIgnore + 6.0);  /* Kette wirkt deutlich           */
+
+        printf("  P8 formantMode schaltet: aus %+.1f -> an %+.1f dB, Pegel an/aus=%.2f\n",
+               rIgnore, rPreserve, (rmsI > 1e-9) ? rmsP / rmsI : 0.0);
+        CHECK(rmsP > 1.0e-5);
+        free(fin);
+    }
+
+    /* P9: Umschalten IGNORE -> PRESERVE mitten im Lauf klickt nicht und reisst
+     * kein Loch. Schwellen unveraendert wie im PSOLA-Test (3x, -5 dB, 6 dB). */
+    {
+        float* sin3 = (float*)calloc(PSY_N3, sizeof(float));
+        float* sout = (float*)calloc(PSY_N3, sizeof(float));
+        const int swAt = (int)(PL_SR * 1.5);
+        const int win  = (int)(PL_SR / 100);
+        double preDb, postDb, stSet, stSw, ratio, dip, delta;
+        int p;
+
+        if (sin3 == NULL || sout == NULL) {
+            printf("calloc failed\n");
+            free(sin3); free(sout); free(out); return 1;
+        }
+        psy_make_saw110(sin3, PSY_N3);
+        psy_render_poly(sin3, sout, PSY_N3, PL_VOICE_MOTOR_PSYNC, 0, swAt,
+                        110.0, 69 + 7, 0);
+
+        preDb  = psy_db(psy_rms_range(sout, swAt - (int)PL_SR, swAt - 480));
+        postDb = psy_db(psy_rms_range(sout, PSY_N3 - (int)PL_SR / 2, PSY_N3));
+        stSet  = psy_max_step(sout, PSY_N3 - (int)PL_SR / 2, PSY_N3);
+        stSw   = psy_max_step(sout, swAt, swAt + 350 * (int)PL_SR / 1000);
+        ratio  = (stSet > 1.0e-9) ? stSw / stSet : 0.0;
+        dip    = 1.0e9;
+        for (p = swAt; p + win <= swAt + 500 * (int)PL_SR / 1000; p += win) {
+            const double d = psy_db(psy_rms_range(sout, p, p + win)) - preDb;
+            if (d < dip)
+                dip = d;
+        }
+        delta = postDb - preDb;
+        printf("  P9 Umschalten: Klick %.2fx, Loch %+.2f dB, Pegel %+.2f dB\n",
+               ratio, dip, delta);
+        CHECK(all_finite(sout, PSY_N3));
+        CHECK(stSet > 1.0e-9);
+        CHECK(ratio <= 3.0);
+        CHECK(dip >= -5.0);
+        CHECK(fabs(delta) <= 6.0);
+        free(sin3);
+        free(sout);
+    }
+
+    /* P10: Latenz. Direktpfad bei vier Tonhoehen exakt gleich der gemeldeten
+     * Motor-Latenz; die Formantkette fuegt KEINE eigene Verzoegerung hinzu
+     * (Engine-Impuls Formant aus == an). */
+    {
+        const double lf[4] = { 130.0, 440.0, 1000.0, 2000.0 };
+        const int reported = pl_psync_nominal_latency(40, PL_SR);
+        int k, eA, eB;
+        printf("  P10 Latenz gemeldet=%d\n", reported);
+        for (k = 0; k < 4; ++k) {
+            const int o = impulse_latency(lf[k], 1.0f, 40);
+            printf("      f0=%6.0f: gemessen=%d\n", lf[k], o);
+            CHECK(o == reported);
+        }
+        eA = psy_impulse_engine(440.0, 0);
+        eB = psy_impulse_engine(440.0, 1);
+        printf("      Engine 440Hz: Formant aus=%d an=%d\n", eA, eB);
+        CHECK(eA == eB);
+    }
+
+    /* P11: Stabilitaet: keine Allokation im Audio-Pfad, keine NaN/Inf im
+     * eingeschwungenen PRESERVE. */
+    {
+        float* fin = (float*)calloc(PL_N, sizeof(float));
+        if (fin == NULL) { printf("calloc failed\n"); free(out); return 1; }
+        psy_make_voice137(fin, PL_N);
+        psy_render_poly(fin, out, PL_N, PL_VOICE_MOTOR_PSYNC, 1, -1,
+                        PSY_FORMANT_F0, 69 + 7, 1);
+        printf("  P11 finite=%d alloc violations=%d (mechanism=%d)\n",
+               all_finite(out, PL_N), pl_rt_guard_violation_count(),
+               pl_rt_guard_mechanism_available());
+        CHECK(all_finite(out, PL_N));
+        if (pl_rt_guard_mechanism_available())
+            CHECK(pl_rt_guard_violation_count() == 0);
+        free(fin);
     }
 
     free(out);

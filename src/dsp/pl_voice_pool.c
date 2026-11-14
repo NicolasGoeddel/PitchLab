@@ -186,6 +186,8 @@ void pl_voice_pool_destroy(PL_VoicePool** pool)
             sparta_pitchShift_destroy(&(*pool)->voices[v].engine);
         if ((*pool)->voices[v].psync != NULL)
             pl_psync_destroy((PL_Psync**)&(*pool)->voices[v].psync);
+        if ((*pool)->voices[v].psyncLpc != NULL)
+            pl_psync_destroy((PL_Psync**)&(*pool)->voices[v].psyncLpc);
         if ((*pool)->voices[v].psola != NULL)
             pl_psola_voice_destroy(&(*pool)->voices[v].psola);
         if ((*pool)->voices[v].psolaLpc != NULL)
@@ -270,6 +272,10 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
             pl_psync_destroy((PL_Psync**)&vo->psync);
             vo->psync = NULL;
         }
+        if (vo->psyncLpc != NULL) {
+            pl_psync_destroy((PL_Psync**)&vo->psyncLpc);
+            vo->psyncLpc = NULL;
+        }
         if (vo->psolaLpc != NULL) {
             pl_psola_voice_destroy(&vo->psolaLpc);
             vo->psolaLpc = NULL;
@@ -288,6 +294,15 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
         vo->psync = pl_psync_create(nChannels, pool->sampleRate,
                                     PL_POLY_FRAME_SIZE,
                                     pool->psyncWindowMs);
+        /* WP-71: zweite pitch-synchrone FFT nur fuer den Formantpfad
+         * P(Residuum). Nur beim PSYNC-Motor erzeugt (sonst bleibt sie NULL und
+         * keine zusaetzliche FFT-Last/Speicher). Identische Konfiguration wie
+         * der Direktpfad -> identische Latenz, damit die Blende nicht
+         * kammfiltert. */
+        if (pool->motor == PL_VOICE_MOTOR_PSYNC)
+            vo->psyncLpc = pl_psync_create(nChannels, pool->sampleRate,
+                                           PL_POLY_FRAME_SIZE,
+                                           pool->psyncWindowMs);
         /* WP-48b: PSOLA-Voice parallel vorallokieren; der Motor waehlt beim
          * Verarbeiten den Pfad. Fehlschlag -> Vocoder bleibt der Fallback. */
         vo->psola = pl_psola_voice_create(nChannels, pool->sampleRate,
@@ -304,9 +319,20 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
          * die PSOLA-Latenz (Koeffizienten-Zeitbezug). */
         vo->lpc = pl_lpc_create(nChannels, pool->sampleRate,
                                 PL_POLY_FRAME_SIZE);
-        if (vo->lpc != NULL && vo->psola != NULL)
-            pl_lpc_set_delay((PL_Lpc*)vo->lpc,
-                             pl_psola_voice_latency(vo->psola));
+        /* Delay des Forward-Filters = Gruppenlaufzeit des AKTIVEN Motors.
+         * PSYNC meldet seine feste Verzoegerung (NfftMax + maxHop), PSOLA ihre
+         * eigene. Die Analyse laeuft auf dem Eingang, die Synthese auf dem um
+         * genau diesen Betrag verzoegerten Ausgang -> Koeffizienten-Zeitbezug
+         * bleibt sample-genau (lpc_sync_coefs). */
+        if (vo->lpc != NULL) {
+            int lpcDelay = 0;
+            if (pool->motor == PL_VOICE_MOTOR_PSYNC)
+                lpcDelay = pl_psync_nominal_latency(pool->psyncWindowMs,
+                                                    pool->sampleRate);
+            else if (vo->psola != NULL)
+                lpcDelay = pl_psola_voice_latency(vo->psola);
+            pl_lpc_set_delay((PL_Lpc*)vo->lpc, lpcDelay);
+        }
         /* WP-62: gespiegelte Formant-Shift-Ratio vererben. */
         if (vo->lpc != NULL) {
             pl_lpc_set_formant_shift((PL_Lpc*)vo->lpc, pool->formantShift);

@@ -171,6 +171,9 @@ phasenrichtig stehen.
 | `fftSize`, `oversampling` | alle (auch `MIDI_POLY`) | Engine-Re-Init | Latenz und Klangauflösung |
 | `engineMotor` | alle | Poly-Motor | 0 = Phase Vocoder, 1 = PSOLA, 2 = Pitch-Sync FFT |
 | `psyncWindowMs` | nur Motor 2 | Pitch-Sync-FFT-Engine | Obergrenze der Fensterlänge (5–200 ms); legt zugleich die konstante Latenz fest. Klein = knackig/bassschwach, groß = bassfest/länger |
+| `formantMode` | Poly-Motoren | Formant-Stufe | aus / bewahren / entfernen; im Vocoder Spektralhüllkurve, bei PSOLA **und** Pitch-Sync FFT die LPC-Kette (Whitening vor, Forward nach der Verschiebung) |
+| `formantMix` | PSOLA, Pitch-Sync FFT | Pol-Dämpfung (`pl_lpc`) | Prägestärke 0..1 als Dämpfung der Polradien (kein Dry/Wet-Mix); dämpft den Formant-Rauschbauch |
+| `formantShiftRatio` | PSOLA, Pitch-Sync FFT | LPC-Synthese (`pl_lpc`) | 1.0 = Hülle bleibt stehen, 0.0 = wandert mit der Tonhöhe |
 
 ---
 
@@ -380,6 +383,28 @@ Eingang -> Hann-Fenster -> FFT(N)
 - **PSOLA-Motor:** Dort ist nur `preserve` umgesetzt (LPC-Kette); `remove`
   verhaelt sich wie `ignore` (Direktpfad), weil die Zeitbereichs-Synthese keine
   Huellkurven-Wiederanwendung kennt.
+- **Pitch-Sync-FFT-Motor (WP-71):** Ebenfalls `preserve` als LPC-Kette nach dem
+  PSOLA-Muster. Whitening **vor** der FFT (verschoben wird das Residuum),
+  Forward-Filter **nach** dem Overlap-Add. Whitening und Forward teilen denselben
+  Koeffizientensatz (sample-genau über `lpc_sync_coefs`); der Forward-Filter
+  verwendet den Satz, der zur Ausgabezeit passt (`pl_lpc_set_delay` = gemeldete
+  PSYNC-Latenz). Der Direktpfad `P(x)` läuft immer, der Formantpfad `P(e)` auf
+  einer zweiten, identisch konfigurierten PSYNC-Instanz; beide Ausgänge werden mit
+  derselben **20-ms-Blende** gemischt und mit **200-ms-Vorlauf** eingeblendet
+  (`formantWarm`/`formantBlend`, wie PSOLA). Die gemeldete Latenz bleibt
+  unverändert (`Nfft + maxHop`, Default 3009 Samples); die Kette ist kausal und
+  fügt keine eigene Verzögerung hinzu.
+
+  ```
+  input_1 ─┬────────────────────────────> FFT/Vocoder  P(x)  ─┐
+           │                                                   ├─ (b) 20 ms ─> Wet
+           └─ LPC-Analyse (Whitening) ─> 2. FFT  P(e) ─> Forward ─ (1-b) ─┘
+              input→Residuum              Verschiebung     Formanten
+  ```
+
+  `b = 1` ist der Direktpfad, `b = 0` der volle Formantpfad. `formantMix`
+  dämpft die Polradien (Prägestärke), `formantShiftRatio` staucht die
+  Impulsantwort; beide wirken in `pl_lpc`, nicht als Dry/Wet-Mix.
 - **Durchreichung:** Instanz → Poly-Swap → Poly-Engine → Voice-Pool → Engine je
   Stimme, gleiches Muster wie der Phase-Lock-Schalter. Der Wunsch ist atomar;
   angewendet wird er im `service()`-Pfad (ein Ort, kein Lock im Audio-Pfad).

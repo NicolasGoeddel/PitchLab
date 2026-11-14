@@ -92,6 +92,12 @@ typedef struct {
     void*  psync;                           /* PL_Psync* (pitch-synchrone FFT;
                                              * dritter Motor, parallel
                                              * vorallokiert) */
+    /* WP-71: zweite pitch-synchrone FFT NUR fuer den LPC-/Formant-Pfad
+     * P(Residuum). Der Direktpfad (psync) laeuft immer auf dem Rohsignal, der
+     * Formantpfad auf dem gedämpften/weißgefilterten Residuum; die Ausgaenge
+     * werden mit derselben 20-ms-Blende gemischt wie bei PSOLA. Nur beim
+     * PSYNC-Motor erzeugt (sonst NULL). */
+    void*  psyncLpc;                        /* PL_Psync* (nur PSYNC-Motor) */
     PL_PsolaVoice* psola;                   /* WP-48b: PSOLA-Voice (parallel
                                              * vorallokiert; der Motor waehlt
                                              * zur Laufzeit den Pfad). Fix

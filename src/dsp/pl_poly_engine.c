@@ -1235,6 +1235,10 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                     int ch;
                     if (eng->detVoiced && eng->detF0 > 0.0f)
                         period = (float)(eng->sampleRate / (double)eng->detF0);
+
+                    /* 1. Direktpfad IMMER: P(x) auf dem Rohsignal. Er bleibt
+                     * warm und liefert im reinen Direktpfad bit-identisch das
+                     * bisherige Ergebnis. */
                     for (ch = 0; ch < eng->nChannels; ++ch) {
                         pin[ch]  = eng->inFIFO[ch];
                         pout[ch] = eng->voiceFrame[ch];
@@ -1243,6 +1247,130 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                     pl_psync_set_factor((PL_Psync*)vo->psync, vo->factor);
                     pl_psync_process((PL_Psync*)vo->psync, pin, pout,
                                      eng->nChannels, PL_POLY_FRAME_SIZE);
+
+                    /* 2. Formantpfad (WP-71): Whitening -> zweite FFT (P(e)) ->
+                     * Forward-Filter, Ausgabe mit derselben 20-ms-Blende und
+                     * demselben 200-ms-Vorlauf wie PSOLA. Nur wenn die
+                     * LPC-Kette und der zweite Pfad existieren. */
+                    if (vo->lpc != NULL && vo->psyncLpc != NULL) {
+                        const float* lpcIn[PL_MAX_CHANNELS];
+                        float* resid[PL_MAX_CHANNELS];
+                        const float* resPin[PL_MAX_CHANNELS];
+                        float* resPout[PL_MAX_CHANNELS];
+                        const float* synIn[PL_MAX_CHANNELS];
+                        float* synOut[PL_MAX_CHANNELS];
+                        int lpcReady, anyLess, wantPreserve, modePreserve, lpcRun, j;
+                        float btgt, bstep, b;
+                        float bramp[PL_POLY_FRAME_SIZE];
+
+                        /* 2a. Whitening VOR der FFT. Die Analyse laeuft IMMER:
+                         * sie haelt Analysefenster, Koeffizienten und Zeitbezug
+                         * zwischen den Wechseln warm (kein pl_lpc_reset). */
+                        for (ch = 0; ch < eng->nChannels; ++ch) {
+                            lpcIn[ch] = eng->inFIFO[ch];
+                            resid[ch] = vo->lpcResid[ch];
+                        }
+                        pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)vo->factor);
+                        pl_lpc_set_tracking_f0(
+                            (PL_Lpc*)vo->lpc,
+                            (eng->detVoiced && eng->detF0 > 0.0f)
+                                ? (double)eng->detF0 * (double)vo->factor
+                                : 0.0);
+                        pl_lpc_analyze((PL_Lpc*)vo->lpc, lpcIn, resid,
+                                       eng->nChannels, PL_POLY_FRAME_SIZE);
+
+                        lpcReady = pl_lpc_window_full((PL_Lpc*)vo->lpc);
+                        modePreserve = (eng->formantMode
+                                            == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+                        wantPreserve = modePreserve && lpcReady;
+
+                        /* 2b. Zustandsmaschine Vorlauf -> Blende (1 = Direkt). */
+                        if (!wantPreserve) {
+                            if (vo->formantBlend >= 1.0f)
+                                vo->formantWarm = 0;
+                        } else if (vo->formantWarm == 0
+                                   && vo->formantBlend >= 1.0f) {
+                            vo->formantWarm = (int)(PL_POLY_FORMANT_WARM_MS
+                                                    * 0.001 * eng->sampleRate);
+                        }
+                        if (vo->formantWarm > 0) {
+                            btgt = 1.0f;             /* noch Direktpfad */
+                            vo->formantWarm -= PL_POLY_FRAME_SIZE;
+                            if (vo->formantWarm <= 0)
+                                vo->formantWarm = -1; /* Vorlauf fertig */
+                        } else if (vo->formantWarm < 0) {
+                            btgt = wantPreserve ? 0.0f : 1.0f; /* einblenden */
+                        } else {
+                            btgt = 1.0f;             /* ruht: Direktpfad */
+                        }
+
+                        /* Blende je Sample (0 = LPC, 1 = Direktpfad). */
+                        bstep = (float)(1.0 / (PL_POLY_FORMANT_BLEND_MS
+                                               * 0.001 * eng->sampleRate));
+                        anyLess = 0;
+                        b = vo->formantBlend;
+                        for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {
+                            if (b < btgt) {
+                                b += bstep;
+                                if (b > btgt) b = btgt;
+                            } else if (b > btgt) {
+                                b -= bstep;
+                                if (b < btgt) b = btgt;
+                            }
+                            bramp[j] = b;
+                            if (b < 1.0f)
+                                anyLess = 1;
+                        }
+                        vo->formantBlend = bramp[PL_POLY_FRAME_SIZE - 1];
+
+                        /* 2c. LPC-Pfad. Er laeuft ab dem ersten PRESERVE-Frame
+                         * (deterministischer Anker) bzw. rund um den Wechsel. */
+                        lpcRun = anyLess || (vo->formantWarm > 0) || modePreserve;
+                        if (lpcRun && !vo->lpcWasRun && vo->lpcHasRun) {
+                            /* nach Pause: zweite FFT frisch; Koeffizienten der
+                             * gemeinsamen LPC-Instanz bleiben warm. */
+                            pl_psync_reset((PL_Psync*)vo->psyncLpc);
+                        }
+                        vo->lpcWasRun = lpcRun;
+                        if (lpcRun) {
+                            vo->lpcHasRun = 1;
+                            /* Residuum durch die zweite FFT (Verschiebung);
+                             * Ausgang landet in lpcOut. */
+                            for (ch = 0; ch < eng->nChannels; ++ch) {
+                                resPin[ch]  = vo->lpcResid[ch];  /* e   */
+                                resPout[ch] = vo->lpcOut[ch];    /* P(e) */
+                            }
+                            pl_psync_set_period((PL_Psync*)vo->psyncLpc, period);
+                            pl_psync_set_factor((PL_Psync*)vo->psyncLpc, vo->factor);
+                            pl_psync_process((PL_Psync*)vo->psyncLpc,
+                                             resPin, resPout,
+                                             eng->nChannels, PL_POLY_FRAME_SIZE);
+                            if (anyLess || vo->formantWarm > 0) {
+                                /* Pegelregler WAEHREND der Blende anhalten. */
+                                pl_lpc_set_level_hold(
+                                    (PL_Lpc*)vo->lpc,
+                                    (vo->formantBlend > 0.0f
+                                     && vo->formantBlend < 1.0f) ? 1 : 0);
+                                /* Forward-Filter (P(e) -> Audio mit Formanten). */
+                                for (ch = 0; ch < eng->nChannels; ++ch) {
+                                    synIn[ch]  = vo->lpcOut[ch];
+                                    synOut[ch] = vo->lpcResid[ch];
+                                }
+                                pl_lpc_synthesize((PL_Lpc*)vo->lpc, synIn, synOut,
+                                                  eng->nChannels,
+                                                  PL_POLY_FRAME_SIZE);
+                                /* Ausgabe ueberblenden: b=1 Direkt, b=0 LPC. */
+                                for (ch = 0; ch < eng->nChannels; ++ch) {
+                                    for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {
+                                        const float bj = bramp[j];
+                                        eng->voiceFrame[ch][j] =
+                                            bj * eng->voiceFrame[ch][j]
+                                            + (1.0f - bj) * vo->lpcResid[ch][j];
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else {
                     sparta_pitchShift_apply(vo->engine, vo->factor,
                                             PL_POLY_FRAME_SIZE,

@@ -5714,3 +5714,78 @@ Prototyp rechnet offline und ist damit zeitgleich (0 Samples Verzug — eine
 Eigenschaft des Prototyps, **keine** Plugin-Latenz); eine streamingfähige
 Fassung müsste um etwa ein Fenster verzögern. Der vollständige Lauf ist
 reproduzierbar in `tmp/psync_compare.c` (Wegwerf, nicht getrackt).
+
+---
+
+## WP-71 — Formanterhalt im pitch-synchronen Motor (LPC-Kette)
+
+**Was der Hörer merkt:** Mit `formantMode = bewahren` behält die Stimme im
+pitch-synchronen Motor ihre „Anatomie“ — beim Hochpitchen wandern die Formanten
+**nicht** mit der Tonhöhe nach oben, der Vokal bleibt an seinem Platz. Ohne die
+Stufe verschmiert derselbe Vokal (Messung unten: −16 dB Band-Ratio); mit Stufe
+steht der Berg wieder im Formantband (+12 dB) und liegt damit sogar etwas
+fester als beim PSOLA-Motor (+4 dB). `formantMix` bleibt der Regler für die
+Prägestärke, `formantShiftRatio` die Stauchung — keine neuen Parameter.
+
+**Konstruktion:** Whitening **vor** der FFT (verschoben wird das Residuum),
+Forward-Filter **nach** dem Overlap-Add. Whitening und Forward teilen denselben
+Koeffizientensatz (`lpc_sync_coefs`, sample-genau); der Forward-Filter nutzt den
+Satz zur Ausgabezeit (`pl_lpc_set_delay` = gemeldete PSYNC-Latenz). Der
+Direktpfad `P(x)` läuft immer auf `vo->psync`, der Formantpfad `P(e)` auf einer
+zweiten, identisch konfigurierten Instanz `vo->psyncLpc`; beide Ausgänge werden
+mit derselben **20-ms-Blende** gemischt und mit **200-ms-Vorlauf** eingeblendet.
+Kein neuer Parameter, kein zweiter Koeffizientenschätzer.
+
+**Formantlage (Band-Ratio 800–1400 Hz gegen 1700–2600 Hz, Signal 137 Hz mit
+Berg bei 1040 Hz, +7 HT):**
+
+| Pfad | formantMode aus | formantMode bewahren |
+|---|---:|---:|
+| Trocken | +24,9 dB | — |
+| Phase Vocoder | −6,7 dB | +23,1 dB |
+| PSOLA | −7,6 dB | +4,0 dB |
+| Pitch-Sync FFT | **−16,1 dB** | **+12,2 dB** |
+
+**Pegel / Latenz / Last:**
+
+| Größe | Wert |
+|---|---|
+| Pegel bewahren/aus (PSYNC) | 1,92 (≈ +5,7 dB; LPC-Pegelnachführung hebt den leisen Phase-Vocoder-Ausgang an) |
+| Latenz gemeldet | 3009 Samples (Default 40 ms) |
+| Latenz gemessen, pl_psync direkt | 3009 bei 130/440/1000/2000 Hz (konstant) |
+| Latenz Engine-Impuls, aus vs. an | 3137 = 3137 (Kette fügt **0** Samples hinzu; 128 Samples sind die vorbestehende Blockpufferung der Poly-Engine) |
+| Rechenlast an/aus (3 s Material, Faktor 2) | 1,36–1,47× (RTF 0,063 → 0,086) |
+
+**Umschalten** (IGNORE → PRESERVE mitten im Lauf, +7 HT, Schwellen wie
+`psola_formant_switch_test`): Klick-Ratio **1,12×** (Grenze 3×), Pegel-Loch
+**−0,75 dB** (Grenze −5 dB), Pegel-Delta **+5,29 dB** (Grenze 6 dB). Keine
+NaN/Inf, keine Allokation im Audio-Pfad (`psync_test` P9–P11).
+
+**Rauschen zwischen den Harmonischen** (Glottis-Sägezahn, Tal-Energie /
+Gesamtenergie, dB): Bei +7 HT hebt die volle Formantstufe den interharmonischen
+Boden gegenüber „aus“ von −27,0 auf **−19,8 dB** (Mix 0 → 1: +7,2 dB) — der
+bekannte physikalische Effekt tritt also auf. `formantMix` dämpft ihn monoton
+(1,0 → 0,5: +2,0 dB leiser), und bei Faktor 2 senkt die **Auto-Absenkung** den
+Anstieg auf **+0,4 dB** (−21,8 → −21,4 dB). Der PSOLA-Motor hat mit −39 dB einen
+viel tieferen Boden (Zeitbereich statt Phasen-Vocoder).
+
+**Grenzen / ehrliche Einordnung:**
+
+- Der Formant-Erhalt hält die Formantlage mindestens so gut wie PSOLA (Band-Ratio
+  sogar höher), aber der **Pegel springt beim Einschalten um ~5,3 dB** an, weil
+  der PSYNC-Direktpfad (Phase-Vocoder) leiser ist als der LPC-Pfad. Das ist
+  hörbar und noch nicht pegelseitig angeglichen; es liegt unter der etablierten
+  6-dB-Grenze.
+- Der **interharmonische Grundboden** des PSYNC (≈ −20 dB) ist strukturell
+  höher als bei PSOLA (≈ −39 dB) — eine Eigenschaft des Phasen-Vocoders, nicht
+  der Formantstufe. Der Formant-Rauschbauch ist auf diesem Boden messbar, aber
+  absolut weniger auffällig als der Vocoder-Anteil.
+- Die Latenz misst über die Poly-Engine **+128 Samples** gegenüber der
+  gemeldeten Motor-Latenz (Blockpufferung); dieser Offset gilt für **alle**
+  Motoren und ist unverändert, nicht Teil dieses Umbaus.
+- `docs/PARAMETERS.md` nennt in 8b/8c als Vorbedingung noch „Motor PSOLA“. Die
+  Stufe wirkt jetzt auch im PSYNC-Motor; da PARAMETERS.md generiert ist und
+  `scripts/` nicht angefasst werden darf, bleibt dieser Doku-Rest offen.
+- `tests/psync_test.c` deckt die Formantkette ab (P7–P11); Messprogramme
+  liegen als Wegwerf-Dateien in `tmp/` (`psync_formant_measure`,
+  `psync_formant_check`, `psync_noise_measure`) und sind nicht getrackt.
