@@ -964,6 +964,85 @@ keine Änderung bestehender Parameter-IDs.
 - Doku-Drift: 3200-Reste entfernen; Latenz nur aus `pl_instance_latency`.
 **Gate:** `make test` grün; A/B-Null vor und nach dem Rename bit-identisch; keine `SAF_`-Symbole in Core-Headern.
 
+### M9 — Tracking, Auto-Routing und neuronale Steuerung (⬜ geplant)
+
+Vier Pakete sind aufgenommen, aber noch nicht geplant; jedes wird vor der Umsetzung
+einzeln aufgerufen. Gate, Aufwand und Messkriterien werden mit der jeweiligen Planung
+festgelegt; die Abschnitte beschreiben Ziel und Mechanismus, nicht den Bau.
+Nummerierung: WP-72 ist durch `WP-72b` in [STATUS.md](docs/STATUS.md) belegt; die vier
+Pakete folgen deshalb als WP-73 bis WP-76.
+
+#### WP-73 — Robusteres Pitch-Tracking (Median-Filter) ⬜
+`Bezug:` F3; Detektionsbefund „Geister-Peak" · `Abhängig:` keine (baut auf der bestehenden Detektion auf) · `Risiko:` niedrig · `Live:` hoch
+**Ziel:** Einblockige Oktav-Ausreißer (F2 → F3 → F2) sind im Klang nicht mehr zu
+hören; der Ton steht stabil, ohne träge zu gleiten.
+- **Hintergrund:** Bei angerauten Vocals und „Vocal Fry" (Schnarren) wird die
+  CMNDF/YIN-Detection gelegentlich ausgetrickst. Der Geister-Peak in der Welle sorgt
+  für 1-Block kurze Oktavsprünge (z. B. F2 → F3 → F2), die trotz Hysterese
+  durchschlagen.
+- **Mechanismus:** Ein kleiner, simpler Median-Filter (Länge 3 oder 5 Blöcke) wirkt
+  direkt auf den rohen Frequenz-/MIDI-Ausgang der Detection, bevor dieser an das UI
+  und die Pitch-Engines übergeben wird.
+- **Abgrenzung:** Der Median eliminiert kurzzeitige Oktav-Ausreißer vollständig,
+  ohne ein träges „Sliden" (wie bei Lowpass/Tracking-Glättung) zu erzeugen.
+
+#### WP-74 — Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder) ⬜
+`Bezug:` F3, F8 · `Abhängig:` WP-42 (Engine-Schnittstelle), WP-48 (PSOLA-Motor) · `Risiko:` hoch · `Live:` hoch
+**Ziel:** Beim Pitchen nach unten bleibt der Transienten-Punch erhalten und es
+rauscht nicht; beim Pitchen nach oben füllt der Vocoder die spektralen Lücken weich
+auf, statt zu zischeln — in beide Richtungen also der jeweils passende Sound.
+- **Hintergrund:** Die Tests zeigen ein klares physikalisches Gesetz: PSOLA
+  (+ LPC) ist überlegen beim Pitchen nach unten (Transienten-Punch bleibt erhalten,
+  kein Rauschen, da die Obertöne zusammenrücken). Der Phase Vocoder
+  (+ Formanterhaltung) gewinnt beim Pitchen nach oben (die Phasen-Unschärfe füllt die
+  spektralen Lücken weich auf, kein zischelndes Windrauschen).
+- **Mechanismus:** Ein dynamischer Automatik-Modus routet das Audiosignal je nach
+  Pitch-Faktor intelligent. Pitch < 1,0 erzwingt die PSOLA-Engine, Pitch 1,0 wechselt
+  fließend auf die Phase-Vocoder-Engine. So entsteht in beide Richtungen der optimale
+  Sound.
+- **Klärungsbedarf vor der Planung:** Die Motoren haben unterschiedliche gemeldete
+  Latenzen (siehe Referenz; zur Illustration PSOLA ≈ 738 Samples ≈ 15 ms, Phase
+  Vocoder ≈ 4224 ≈ 88 ms, Pitch-Sync 3009 ≈ 63 ms bei Default). Ein „fließender"
+  Wechsel zwischen ihnen ist nur mit Latenzausgleich oder einer gemeinsamen Latenz
+  möglich — das ist eine Grundsatzentscheidung, keine Detailfrage.
+
+#### WP-75 — Neural Formant Mapping (Hybride KI/DSP-Steuerung) ⬜
+`Bezug:` F3, F8; Story „Snap-to-Pitch" von Akkorden · `Abhängig:` WP-61 (Formant pro Engine), WP-62 (DSP-Parameter) · `Risiko:` hoch · `Live:` mittel
+**Ziel:** Schnelle Tonsprünge beim „Snap-to-Pitch" von Akkorden klingen natürlicher,
+weil die Formant-Korrektur nicht mehr starr arbeitet, sondern der biologischen
+Kehlkopf-Wanderung folgt.
+- **Hintergrund:** Beim Snap-to-Pitch klingen schnelle Tonsprünge unnatürlich, weil
+  die Formant-Korrektur starr arbeitet (die biologische Kehlkopf-Wanderung wird nicht
+  simuliert). Komplette KI-Voice-Conversion (DDSP/RAVE) erzeugt aber zu viel Latenz.
+- **Mechanismus:** Nutzung eines winzigen neuronalen Netzes (MLP via `RTNeural` oder
+  `tract`) als „intelligenten Regler" für die bestehende DSP-Architektur. Das Netz
+  erhält F0 und RMS als Input und steuert in Echtzeit die optimalen Parameter
+  (LPC-Pol-Dämpfung / Shift-Ratio) für den jeweiligen Ziel-Pitch.
+- **Klärungsbedarf vor der Planung:** Ein neuronales Netz im Kern bricht die
+  Schichtregel („src/core, src/dsp, src/analysis, src/midi: NUR C11. Keine Includes
+  aus JUCE, DPF, Host-SDKs"). Zu klären: Modellformat und Inferenz in C11 (Export als
+  Konstanten-Tabelle), Modellgröße und Rechenlast pro Block, Lizenz von
+  `RTNeural`/`tract`, sowie wie das Netz trainiert und geprüft wird. Keine neue
+  Abhängigkeit ohne diese Klärung.
+
+#### WP-76 — Neural Transient Trigger (Phase Vocoder Phase-Lock) ⬜
+`Bezug:` F3, F8; Phase-Locking WP-45 · `Abhängig:` WP-45 (Phase Locking) · `Risiko:` hoch · `Live:` mittel
+**Ziel:** Schnelle Transienten (Konsonanten, Bass-Attacks) kommen knackig und sauber
+durch, statt zeitlich verschmiert zu werden.
+- **Hintergrund:** Der Phase Vocoder verschmiert schnelle Transienten (Konsonanten,
+  Bass-Attacks) zeitlich, da die vertikale Phasen-Kohärenz durch das horizontale
+  Frequenz-Shifting zerrissen wird (Phase Smearing).
+- **Mechanismus:** Ein zweites winziges neuronales Netz (MLP) überwacht die
+  FFT-Magnituden-Bins auf typische Transienten-Muster. Erkennt das Netz einen
+  Anschlag, triggert es punktgenau für diesen einen Block einen „Phase Reset"
+  (Erzwingung der Phasen-Kohärenz auf 0) im Phase Vocoder, um den transienten Attack
+  sauber und knackig durchzulassen.
+- **Klärungsbedarf vor der Planung:** Wie bei WP-75 bricht ein neuronales Netz im
+  Kern die Schichtregel („NUR C11"). Zu klären: Modellformat und Inferenz in C11
+  (Export als Konstanten-Tabelle), Modellgröße und Rechenlast pro Block, Lizenz von
+  `RTNeural`/`tract`, sowie wie das Netz trainiert und geprüft wird. Keine neue
+  Abhängigkeit ohne diese Klärung.
+
 ## 5. Feature-Fahrplan
 
 | Nutzerstory | Pakete | Akzeptanzkriterium |
@@ -1083,4 +1162,8 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-70b | Auto-Absenkung des Formant-Mix mit dem Faktor | ✅ | F8 / Harmonizer |
 | WP-70 | DPF-Adapter | ⬜ | F1, F2, F9 |
 | WP-71 | DPF-UI und Format-Notizen | ⬜ | Review §3a |
+| WP-73 | Robusteres Pitch-Tracking (Median-Filter) | ⬜ | F3 |
+| WP-74 | Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder) | ⬜ | F3, F8 |
+| WP-75 | Neural Formant Mapping (Hybride KI/DSP-Steuerung) | ⬜ | F3, F8 |
+| WP-76 | Neural Transient Trigger (Phase Vocoder Phase-Lock) | ⬜ | F3, F8 |
 | WP-80 | Cleanup und Namenskonventionen | ⬜ | F10, F12, F9 |
