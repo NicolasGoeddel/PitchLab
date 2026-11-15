@@ -32,6 +32,52 @@ Messung (Faktor +12 HT, Plosiv-Signal, Transienten-Sonde):
 Test: `tests/psync_test.c` (ctest `psync`, Label core). Offene Punkte:
 UI-Gruppierung nach Engine (eigenes Paket) und ein höhenabhängiger Hörtest.
 
+### Neuer Test `psync_mod` — Modulation, Subharmonische, Klangtreue (2026-11-15)
+
+`psync` prüft nur einen Pegelsprung. Der neue ctest **`psync_mod`** (Label
+`core`, Laufzeit rund 9 s) misst, was beim Hören auffällt: eine schnelle
+Lautstärke-Modulation (Schweben/Flattern), neu entstandene Töne **unter** der
+Ausgangstonhöhe (`f_out/2`, `f_out/3`) und eine verfälschte Wellenform, wenn
+der Pitchfaktor 1,0 ist und sich am Signal eigentlich nichts ändern dürfte.
+
+- **Matrix:** 4 Tonhöhen (100/150/200/440 Hz) × 3 Faktoren (1,0/1,5/2,0) ×
+  Formant aus/an × 2 Signaltypen (reiner Sinus, obertonreich) = **48 Fälle**.
+  Das obertonreiche Signal ist nötig: ein reiner Sinus verschweigt
+  Phasenfehler, weil er nur eine Spektrallinie hat.
+- **Schwellen:** S1 1,0 dB und S2 2,0 dB (Modulationstiefe Sinus, Faktor 1,0
+  bzw. ungleich 1,0), S3 3,5 dB (Modulationstiefe obertonreich), S4 1,5 dB
+  (Streuung der Harmonischen-Energie), S5 −35 dB (Subharmonische), S6 −20 dB
+  (Klangtreue bei Faktor 1,0). Die Grenzen folgen aus der Physik eines
+  Pitch-Shifters, nicht aus dem Ist-Stand.
+- **Warum er existiert:** Ein zwischenzeitlicher Versuch, den Motor mit
+  **ganzer Periode** als Frame-Abstand zu betreiben, sah in `psync` (P9)
+  unauffällig aus. Dieser Test hat ihn entlarvt: die halbierte Frame-Rate
+  erzeugte ein AM-Seitenband bei `f_out − f_frame` — bei Faktor 1,5 auf
+  `f_out/3` (−7,7 bis −42,5 dB), bei Faktor 2,0 auf `f_out/2` (−11,6 bis
+  −21,1 dB), also 30 bis 70 dB lauter als mit halber Periode. Der Versuch wurde
+  zurückgebaut; `src/dsp/pl_psync.c` steht wieder auf dem Stand vor dem
+  Versuch.
+
+**Offener Punkt — vier bekannte Abweichungen (nicht behoben):** Bei Faktor 1,0
+mit Formantmodus „bewahren“ auf dem obertonreichen Signal verfälscht die
+**Formantkette** die Wellenform, obwohl der Pitch unverändert bleibt.
+Klangtreue nach S6 (Schwelle −20 dB):
+
+| Ton | gemessen |
+|---|---:|
+| 100 Hz | −3,3 dB |
+| 150 Hz | −3,7 dB |
+| 200 Hz | −4,0 dB |
+| 440 Hz | −2,6 dB |
+
+Das ist ein bestehender Fehler der Formantkette und hat mit dem FFT-Motor
+nichts zu tun. Die Schwellen bleiben unverändert. Der Test führt die vier
+Fälle in einer Liste bekannter Abweichungen und **besteht nur, wenn genau
+diese** auftreten: eine zusätzliche Abweichung ist rot (Regressionsschutz),
+eine verschwundene ebenfalls — mit dem Hinweis, die Liste zu leeren, damit sie
+nicht veraltet. Im Testlauf steht dann ausdrücklich `BEKANNT: … offener
+Formant-Fehler`, nicht „bestanden“.
+
 ---
 
 ## Build-Info (automatisch) — WP-45

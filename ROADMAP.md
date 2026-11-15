@@ -554,6 +554,16 @@ nachgezogen sind. Messbasis ist der neue ctest `psola_eval`
     die gemeldete Latenz. Der Regler ersetzt den harten Deckel: niedrig
     eingestellt kurz und knackig mit wenig Latenz, hoch eingestellt bassfest mit
     mehr Latenz.
+- **Offener Punkt (2026-11-15): Formantkette verfälscht die Wellenform bei
+  Faktor 1,0.** Der neue ctest `psync_mod` misst die Klangtreue bei Faktor 1,0
+  und findet auf obertonreichem Signal mit Formantmodus „bewahren“ vier
+  Verletzungen der Schwelle −20 dB: 100 Hz −3,3 dB, 150 Hz −3,7 dB, 200 Hz
+  −4,0 dB, 440 Hz −2,6 dB. Betroffen ist die Formantkette, nicht der
+  FFT-Motor: die Wellenform kommt verfälscht heraus, obwohl der Pitch gar nicht
+  verändert wird. **Nicht behoben**, Schwellen unverändert; der Test führt die
+  Fälle als bekannte Abweichung und wird rot, sobald eine fünfte dazukommt.
+  Einordnung: Hinweis an die Formant-Stufe (WP-60/61), **kein eigenes
+  Arbeitspaket**.
 
 #### WP-48 — PSOLA-Motor als wählbarer Motor ✅️
 `Bezug:` Harmonizer-Story (Jacob-Collier-Harmonizer, Antares-Technik, MIT/Ben Bloomberg — als Anwendungsbezug, nicht als technischer Beweis); F8; Kandidat 2 aus WP-47 · `Abhängig:` WP-42 (Engine-Schnittstelle, fertig), WP-46 (Motorauswahl entkoppelt), WP-47 (Bewertung der Kandidaten) · `Risiko:` hoch (neuer Motor, Periodenmarken, stimmlose Abschnitte) · `Live:` hoch

@@ -940,6 +940,20 @@ pl_add_rt_guard(pl_psync_test)
 add_test(NAME psync COMMAND pl_psync_test)
 
 # ---------------------------------------------------------------------------
+# PSYNC-Modulation/Subharmonische. Der Test psync (P9) prueft nur den
+# Pegel-Sprung beim Formant-Umschalten. Dieser Test misst, was der Nutzer
+# hoert: schnelle Huellkurven-Modulation (Schwebung), Subharmonische unter
+# der Ausgangstonhoehe (f_out/2, f_out/3) und die Klangtreue bei Faktor 1,0.
+# Matrix: 100/150/200/440 Hz x Faktor 1,0/1,5/2,0 x Formant aus/an, jeweils
+# reiner Sinus und obertonreiches Signal. Schwellen aus der Physik eines
+# Pitch-Shifters, nicht aus dem Ist-Stand (Dateikopf). Label core.
+# ---------------------------------------------------------------------------
+add_executable(pl_psync_mod_test psync_mod_test.c)
+target_link_libraries(pl_psync_mod_test PRIVATE pl_dsp m)
+target_compile_options(pl_psync_mod_test PRIVATE -Wall -Wextra)
+add_test(NAME psync_mod COMMAND pl_psync_mod_test)
+
+# ---------------------------------------------------------------------------
 # WP-48a: Streaming-PSOLA-Voice mit Grain-Scheduler (Produktionskern
 # src/dsp/pl_psola.{h,c}, noch ohne Instanz-Verdrahtung). Prueft Tonhoehe,
 # Abwaerts-Faktor, Unvoiced-Durchreichen, Latenz/Burst, Determinismus und
