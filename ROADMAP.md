@@ -968,9 +968,10 @@ keine Änderung bestehender Parameter-IDs.
 
 ### M9 — Tracking, Auto-Routing und neuronale Steuerung (⬜ geplant)
 
-Vier Pakete sind aufgenommen, aber noch nicht geplant; jedes wird vor der Umsetzung
-einzeln aufgerufen. Gate, Aufwand und Messkriterien werden mit der jeweiligen Planung
-festgelegt; die Abschnitte beschreiben Ziel und Mechanismus, nicht den Bau.
+Vier Pakete sind aufgenommen, davon ist eines (WP-73) bereits gemessen und geschlossen —
+die übrigen drei warten auf Planung; jedes offene wird vor der Umsetzung einzeln
+aufgerufen. Gate, Aufwand und Messkriterien werden mit der jeweiligen Planung der drei
+offenen Pakete festgelegt; die Abschnitte beschreiben Ziel und Mechanismus, nicht den Bau.
 Nummerierung: WP-72 ist durch `WP-72b` in [STATUS.md](docs/STATUS.md) belegt; die vier
 Pakete folgen deshalb als WP-73 bis WP-76.
 
