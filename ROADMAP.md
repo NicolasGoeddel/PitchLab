@@ -555,15 +555,25 @@ nachgezogen sind. Messbasis ist der neue ctest `psola_eval`
     eingestellt kurz und knackig mit wenig Latenz, hoch eingestellt bassfest mit
     mehr Latenz.
 - **Offener Punkt (2026-11-15): Formantkette verfälscht die Wellenform bei
-  Faktor 1,0.** Der neue ctest `psync_mod` misst die Klangtreue bei Faktor 1,0
-  und findet auf obertonreichem Signal mit Formantmodus „bewahren“ vier
-  Verletzungen der Schwelle −20 dB: 100 Hz −3,3 dB, 150 Hz −3,7 dB, 200 Hz
-  −4,0 dB, 440 Hz −2,6 dB. Betroffen ist die Formantkette, nicht der
-  FFT-Motor: die Wellenform kommt verfälscht heraus, obwohl der Pitch gar nicht
-  verändert wird. **Nicht behoben**, Schwellen unverändert; der Test führt die
-  Fälle als bekannte Abweichung und wird rot, sobald eine fünfte dazukommt.
-  Einordnung: Hinweis an die Formant-Stufe (WP-60/61), **kein eigenes
-  Arbeitspaket**.
+  Faktor 1,0 — ✅️ erledigt (2026-11-15).** Der ctest `psync_mod` fand auf
+  obertonreichem Signal mit Formantmodus „bewahren“ vier Verletzungen der
+  Schwelle −20 dB (vor dem Umbau gemessen: 100 Hz −7,7 dB, 150 Hz −11,0 dB,
+  200 Hz −13,1 dB, 440 Hz −17,9 dB). Betroffen war die Formantkette, nicht der
+  FFT-Motor: die Wellenform kam verfälscht heraus, obwohl der Pitch gar nicht
+  verändert wurde. **Behoben:** Der **feste 75-Hz-Hochpass**, der die tiefen
+  Harmonischen verdrehte, wurde entfernt; den Schutz unterhalb der
+  Ausgangsgrundfrequenz übernimmt der Tracking-Hochpass (0,85 × f_out). Neue
+  Klangtreue −28,8 / −28,6 / −28,4 / −27,9 dB, alle unter der Schwelle. Die
+  Liste `g_known` im Test ist leer, die Schwellen sind unverändert.
+- **Offener Punkt (2026-11-15, ⬜ geplant): keine UI-Rückmeldung bei zu kurzem
+  psync-Fenster.** Ein Fenster kürzer als etwa eine Periode des erkannten
+  Grundtons erzeugt Energie zwischen den Harmonischen (Faustformel:
+  Fenster_ms ≳ 1200 / Grundfrequenz; ≥ 18 ms bei 66 Hz, ≥ 15 ms bei 82 Hz,
+  ≥ 12 ms bei 100 Hz; Details in [`docs/STATUS.md`](docs/STATUS.md)). Der
+  Nutzer hört die Rauigkeit, sieht aber nicht, dass die Fenstereinstellung die
+  Ursache ist. Die UI soll warnen bzw. den Mindestwert vorschlagen. Angehängt an
+  diesen psync-Block statt als eigenes Arbeitspaket, weil es dieselbe Engine und
+  dieselbe Fensterlänge betrifft — kein neues Paket nötig.
 
 #### WP-48 — PSOLA-Motor als wählbarer Motor ✅️
 `Bezug:` Harmonizer-Story (Jacob-Collier-Harmonizer, Antares-Technik, MIT/Ben Bloomberg — als Anwendungsbezug, nicht als technischer Beweis); F8; Kandidat 2 aus WP-47 · `Abhängig:` WP-42 (Engine-Schnittstelle, fertig), WP-46 (Motorauswahl entkoppelt), WP-47 (Bewertung der Kandidaten) · `Risiko:` hoch (neuer Motor, Periodenmarken, stimmlose Abschnitte) · `Live:` hoch

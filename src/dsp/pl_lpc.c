@@ -55,8 +55,15 @@
  * gerichtet ist - er wuerde dann nur tiefe Anteile des Nutzsignals daempfen
  * (gemessen: Klangtreue bei Faktor 1,0 von -2,6..-4,0 dB auf -7,7..-17,9 dB;
  * Formant- und Rauschmass bitgleich). Schwelle 0,03 in log2(factor) entspricht
- * rund +-0,36 Halbton. Der FESTE 75-Hz-Hochpass (PL_LPC_HP_HZ) bleibt davon
- * unberuehrt. Kein Parameter, feste Konstante. */
+ * rund +-0,36 Halbton. Kein Parameter, feste Konstante.
+ *
+ * Notiz zum frueheren FESTEN 75-Hz-Hochpass: Er war als Schutz gegen
+ * Subharmonische unter der Grundfrequenz hinter der De-Emphasis eingebaut. Die
+ * Messung ueber 66 Faelle (PSYNC/PSOLA, Faktoren 0,5..2,0) hat ihn als
+ * unnoetig erwiesen - ohne ihn entsteht keine hoerbare Subharmonische, und er
+ * kostete nur Grundwelle und Klangtreue. Er wurde am 2026-11-15 entfernt; der
+ * Schutz gegen Anteile unter der Ausgangsgrundfrequenz kommt ausschliesslich
+ * vom Tracking-Hochpass oben. */
 #define PL_LPC_TRACK_OFF_LOG2 ( 0.03 )
 
 struct PL_Lpc {
@@ -122,7 +129,7 @@ struct PL_Lpc {
     double accOut;          /* Energie des gerade erzeugten Ausgangs        */
     int    levelHold;       /* Fix WP-48: 1 = gainCur nicht nachfuehren      */
 
-    /* WP-63: adaptive Bandwidth Expansion und Hochpass. */
+    /* WP-63: adaptive Bandwidth Expansion. */
     double factor;          /* Pitch-Faktor (vom Aufrufer)                  */
     double gamma;           /* Zielwert der Pole-Daempfung                  */
     double gammaCur;        /* geglaetteter Wert, im Block verwendet        */
@@ -135,8 +142,6 @@ struct PL_Lpc {
      * Pfad, nur die Polradien aendern sich. */
     double formantMix;      /* Zielwert                                     */
     double mixCur;          /* geglaetteter Wert, im Block verwendet        */
-    double hpB0, hpB1, hpB2, hpA1, hpA2;
-    double hpX1[2], hpX2[2], hpY1[2], hpY2[2];
 
     /* WP-62: Formant-Shift-Ratio (1.0 = Formanten bleiben). */
     double formantShift;
@@ -801,20 +806,6 @@ int pl_lpc_prepare(PL_Lpc* l, double sampleRate, int channels, int maxBlock)
         }
     }
 
-    /* WP-63: Hochpass-Koeffizienten (RBJ, Butterworth-Charakter). */
-    {
-        const double w0 = 2.0 * PL_LPC_PI * PL_LPC_HP_HZ / l->sampleRate;
-        const double cw = cos(w0);
-        const double sw = sin(w0);
-        const double alpha = sw / (2.0 * PL_LPC_HP_Q);
-        const double a0 = 1.0 + alpha;
-        l->hpB0 = (1.0 + cw) * 0.5 / a0;
-        l->hpB1 = -(1.0 + cw) / a0;
-        l->hpB2 = (1.0 + cw) * 0.5 / a0;
-        l->hpA1 = -2.0 * cw / a0;
-        l->hpA2 = (1.0 - alpha) / a0;
-    }
-
     l->prepared = 1;
     pl_lpc_reset(l);
     return 1;
@@ -868,10 +859,6 @@ void pl_lpc_reset(PL_Lpc* l)
     l->irPos = 0;
     for (i = 0; i < 2; ++i)
         memset(l->irHist[i], 0, sizeof(l->irHist[i]));
-    for (i = 0; i < 2; ++i) {
-        l->hpX1[i] = l->hpX2[i] = 0.0;
-        l->hpY1[i] = l->hpY2[i] = 0.0;
-    }
     for (i = 0; i < PL_LPC_HISTORY; ++i) {
         lpc_identity(l->aHist[i]);
         l->histTime[i] = -1;
@@ -1072,8 +1059,8 @@ static void lpc_update_tracking(PL_Lpc* l)
     if (fc > 0.40 * l->sampleRate)
         fc = 0.40 * l->sampleRate;
     /* V2: Bei Faktor nahe 1,0 (|log2 factor| < 0,03) wird der Tracking-Hochpass
-     * umgangen. Siehe Begruendung an PL_LPC_TRACK_OFF_LOG2. Der feste
-     * 75-Hz-Hochpass wird an anderer Stelle angewendet und bleibt aktiv. */
+     * umgangen. Siehe Begruendung an PL_LPC_TRACK_OFF_LOG2. Der frueher hier
+     * zusaetzliche feste 75-Hz-Hochpass ist entfernt (siehe Dateikopf). */
     if (fabs(log2(l->factor)) < PL_LPC_TRACK_OFF_LOG2)
         fc = 0.0;
     if (fc < 20.0)
@@ -1287,7 +1274,7 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
 
 /* ---- 2b. Impulsantwort fuer den Formant-Shift-Pfad (WP-62) -------------- */
 /* Baut die Impulsantwort der gesamten Synthesekette (Bandwidth-Expansion-IIR
- * -> De-Emphasis -> Hochpass) und staucht sie danach in der Zeit:
+ * -> De-Emphasis) und staucht sie danach in der Zeit:
  *
  *     h'(n) = h(alpha * n)      mit alpha = factor^(1 - formantShift)
  *
@@ -1304,7 +1291,7 @@ static void lpc_build_ir(PL_Lpc* l, const double* aIn, double alpha)
 {
     double fwdState[PL_LPC_ORDER];
     double* h = l->irScratch;
-    double de = 0.0, hpX1 = 0.0, hpX2 = 0.0, hpY1 = 0.0, hpY2 = 0.0;
+    double de = 0.0;
     int need, n, k;
 
     if (!isfinite(alpha) || alpha < 1.0)
@@ -1322,7 +1309,7 @@ static void lpc_build_ir(PL_Lpc* l, const double* aIn, double alpha)
     for (n = 0; n < need; ++n) {
         const double e = (n == 0) ? 1.0 : 0.0;
         double y = e;
-        double yo, hp;
+        double yo;
 
         for (k = 1; k <= l->order; ++k)
             y += aIn[k] * fwdState[k - 1];
@@ -1336,15 +1323,7 @@ static void lpc_build_ir(PL_Lpc* l, const double* aIn, double alpha)
         yo = y + PL_LPC_PREEMPH * de;
         de = isfinite(yo) ? yo : 0.0;
 
-        hp = l->hpB0 * de + l->hpB1 * hpX1 + l->hpB2 * hpX2
-           - l->hpA1 * hpY1 - l->hpA2 * hpY2;
-        hpX2 = hpX1;
-        hpX1 = de;
-        if (!isfinite(hp))
-            hp = 0.0;
-        hpY2 = hpY1;
-        hpY1 = hp;
-        h[n] = hp;
+        h[n] = de;
     }
 
     /* Zeitstauchung h'(n) = h(alpha*n), linear interpoliert. */
@@ -1393,7 +1372,7 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
     }
 
     /* WP-62: Bei formantShift < 1 wandert die Spektralhuelle mit der
-     * Tonhoehe. Dann wird die Kette (Expansion -> De-Emphasis -> Hochpass)
+     * Tonhoehe. Dann wird die Kette (Expansion -> De-Emphasis)
      * als gestauchte Impulsantwort nachgebildet und per FIR gefaltet; bei
      * formantShift = 1 bleibt der bisherige IIR-Pfad aktiv (billiger und
      * exakt das gemessene Verhalten).
@@ -1486,7 +1465,7 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 yout = acc * l->bweGain;
             } else {
                 double y = e;
-                double yo, xin, hp;
+                double yo;
 
                 for (k = 1; k <= l->order; ++k)
                     y += a[k] * l->fwdState[ch][k - 1];
@@ -1498,20 +1477,12 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                     l->fwdState[ch][k - 1] = l->fwdState[ch][k - 2];
                 l->fwdState[ch][0] = y;
 
-                /* De-Emphasis, dann Hochpass gegen Subharmonische/Grollen. */
+                /* De-Emphasis (Ruecknahme der Pre-Emphasis). Der frueher hier
+                 * sitzende feste 75-Hz-Hochpass ist entfallen (siehe Dateikopf);
+                 * der Schutz unterhalb f0 kommt vom Tracking-Hochpass oben. */
                 yo = y * l->bweGain + PL_LPC_PREEMPH * l->deState[ch];
                 l->deState[ch] = isfinite(yo) ? yo : 0.0;
-                xin = l->deState[ch];
-                hp = l->hpB0 * xin + l->hpB1 * l->hpX1[ch]
-                   + l->hpB2 * l->hpX2[ch]
-                   - l->hpA1 * l->hpY1[ch] - l->hpA2 * l->hpY2[ch];
-                l->hpX2[ch] = l->hpX1[ch];
-                l->hpX1[ch] = xin;
-                if (!isfinite(hp))
-                    hp = 0.0;
-                l->hpY2[ch] = l->hpY1[ch];
-                l->hpY1[ch] = hp;
-                yout = hp;
+                yout = l->deState[ch];
             }
 
             {

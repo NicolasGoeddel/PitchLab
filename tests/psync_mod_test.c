@@ -56,28 +56,19 @@
  *      (10 % Amplitude Differenz) ist die aeusserste Grenze, ab der man noch
  *      von "unveraendert" sprechen kann.
  *
- * BEKANNTE ABWEICHUNGEN (offener Fehler, NICHT weggerechnet)
- *   Vier Faelle verletzen S6, alle mit Faktor 1,0 + Formant an auf dem
+ * BEHOBENE ABWEICHUNGEN (Stand 2026-11-15, fester 75-Hz-Hochpass entfernt)
+ *   Vier Faelle verletzten S6, alle mit Faktor 1,0 + Formant an auf dem
  *   obertonreichen Signal: 100 Hz -7,7 dB, 150 Hz -11,0 dB, 200 Hz -13,1 dB,
- *   440 Hz -17,9 dB. Ursache ist die Formantkette: sie verfaelscht die
- *   Wellenform auch dann, wenn der Pitch gar nicht veraendert wird. Nach dem
- *   V2-Umbau (Tracking-Hochpass bei Faktor 1,0 aus) ist gemessen, dass dieser
- *   Rest nahezu vollstaendig der FESTE 75-Hz-Hochpass ist (Phasendrehung der
- *   tiefen Harmonischen): ohne ihn liegt die Klangtreue bei -28..-30 dB. Das
- *   ist ein BESTEHENDER Fehler und hat mit dem FFT-Motor nichts zu tun. Die
- *   Schwellen bleiben unangetastet; die Faelle stehen in der Tabelle g_known
- *   und werden im Lauf als "BEKANNT" ausgewiesen - nicht als bestandene
- *   Pruefung.
+ *   440 Hz -17,9 dB. Ursache war die Formantkette: der FESTE 75-Hz-Hochpass
+ *   hinter der De-Emphasis drehte die tiefen Harmonischen und verfaelschte so
+ *   die Wellenform, auch ohne Pitch-Verschiebung. Nach seinem Entfernen liegen
+ *   die Werte bei -28..-29 dB, also unter der Schwelle von -20 dB. Die Faelle
+ *   sind damit BEHOBEN; die Tabelle g_known ist LEER. Schwelle S6 bleibt
+ *   unveraendert (-20 dB).
  *
- *   Der Test besteht nur, wenn GENAU diese Abweichungen auftreten:
- *     - eine ZUSAETZLICHE Abweichung     -> FAIL (Regressionsschutz),
- *     - eine Abweichung fehlt            -> FAIL mit dem Hinweis, g_known zu
- *                                           leeren (die Liste darf nicht
- *                                           veralten, z. B. nach einem
- *                                           Formant-Fix),
- *     - Messwert weicht mehr als T_KNOWN_TOL_DB vom dokumentierten Wert ab
- *                                        -> FAIL (dann muss die Liste
- *                                           nachgezogen werden).
+ *   Der Regressionsschutz bleibt: Eine unerwartete Klangtreue-Verletzung (Fall
+ *   nicht in g_known) ist ein FAIL. Ein (kuenftiger) Eintrag in g_known wird
+ *   weiterhin als "BEKANNT" ausgewiesen, nicht als bestandene Pruefung.
  *
  * Laufzeit: 48 Testfaelle x 2,2 s Audio; Release rund 9 s (gemessen).
  */
@@ -126,7 +117,7 @@ static int g_fail = 0;
     } while (0)
 
 /* ---------------------------------------------------------------------------
- * Bekannte Abweichungen (offener Fehler, siehe Dateikopf).
+ * Bekannte Abweichungen (derzeit keine; siehe Dateikopf).
  * Jeder Eintrag ist ein Fall, der S6 (Klangtreue, Schwelle -20 dB) verletzt,
  * mit dem zum Zeitpunkt der Aufnahme gemessenen Wert. Die Schwellen selbst
  * bleiben unveraendert; hier steht nur, welche Verletzungen heute bekannt sind.
@@ -139,11 +130,11 @@ typedef struct {
     double waveDb;    /* gemessene Klangtreue in dB (dokumentierter Ist-Wert) */
 } PL_KnownDev;
 
+/* LEER (Stand 2026-11-15): Alle vier frueheren Abweichungen (Faktor 1,0 +
+ * Formant an, obertonreich) waren durch den festen 75-Hz-Hochpass verursacht
+ * und liegen nach dessen Entfernen bei -28..-29 dB, also unter der Schwelle
+ * von -20 dB. Die Liste wird NICHT ohne eine neu belegte Abweichung gefuellt. */
 static const PL_KnownDev g_known[] = {
-    { 100.0, 1.0, 1, 1, -7.7 },
-    { 150.0, 1.0, 1, 1, -11.0 },
-    { 200.0, 1.0, 1, 1, -13.1 },
-    { 440.0, 1.0, 1, 1, -17.9 }
 };
 
 #define T_KNOWN_COUNT ((int)(sizeof(g_known) / sizeof(g_known[0])))
@@ -373,7 +364,7 @@ int main(void)
     float* in = (float*)calloc((size_t)T_N, sizeof(float));
     float* out = (float*)calloc((size_t)T_N, sizeof(float));
     double* env = (double*)calloc((size_t)4096, sizeof(double));
-    int knownHit[T_KNOWN_COUNT];
+    int knownHit[T_KNOWN_COUNT > 0 ? T_KNOWN_COUNT : 1];
     int ti, fi, mi, si;
 
     memset(knownHit, 0, sizeof(knownHit));
@@ -385,8 +376,8 @@ int main(void)
     }
     init_windows();
     printf("psync_mod: Start (PSYNC, 100%% Wet, Gate offen)\n");
-    printf("  %d bekannte Abweichungen in der Liste (offener Formant-Fehler "
-           "bei Faktor 1,0)\n", T_KNOWN_COUNT);
+    printf("  %d bekannte Abweichungen in der Liste (75-Hz-Hochpass entfernt, "
+           "alle behoben)\n", T_KNOWN_COUNT);
     printf("   f0  x     FM  sig  modDb  modHz  grad  specDb  sub2Db  "
            "sub3Db  waveDb\n");
 
@@ -491,9 +482,9 @@ int main(void)
                           <= T_LIM_SUBHARM_DB);
 
                     /* S6: Faktor 1,0 muss die Wellenform erhalten.
-                     * Bekannte Abweichungen (offener Formant-Fehler) werden
-                     * BENANNT und gezaehlt, nicht als bestandene Pruefung
-                     * ausgegeben. Jede andere Verletzung ist ein Befund. */
+                     * Eine Verletzung ist ein Befund; nur ein Eintrag in
+                     * g_known wuerde sie als bekannt ausweisen (die Liste ist
+                     * derzeit leer). */
                     if (fac == 1.0) {
                         if (waveDb <= T_LIM_WAVE_DB) {
                             /* Grenze eingehalten: kein Befund. */
@@ -555,7 +546,7 @@ int main(void)
                        g_known[i].waveDb);
         }
         printf("psync_mod: %d von %d bekannten Abweichungen aufgetreten "
-               "(offener Formant-Fehler, nicht behoben)\n",
+               "(Liste leer = alle behoben)\n",
                hits, T_KNOWN_COUNT);
         if (hits != T_KNOWN_COUNT)
             ++g_fail;

@@ -58,28 +58,59 @@ der Pitchfaktor 1,0 ist und sich am Signal eigentlich nichts ändern dürfte.
   zurückgebaut; `src/dsp/pl_psync.c` steht wieder auf dem Stand vor dem
   Versuch.
 
-**Offener Punkt — vier bekannte Abweichungen (nicht behoben):** Bei Faktor 1,0
-mit Formantmodus „bewahren“ auf dem obertonreichen Signal verfälscht die
-**Formantkette** die Wellenform, obwohl der Pitch unverändert bleibt.
-Klangtreue nach S6 (Schwelle −20 dB):
+**Behoben (2026-11-15) — vier frühere Abweichungen, fester 75-Hz-Hochpass
+entfernt.** Bei Faktor 1,0 mit Formantmodus „bewahren“ auf dem obertonreichen
+Signal verfälschte die **Formantkette** die Wellenform, obwohl der Pitch
+unverändert blieb. Ursache war der **feste 75-Hz-Hochpass** hinter der
+De-Emphasis (Phasendrehung der tiefen Harmonischen), nicht der FFT-Motor. Er
+wurde entfernt; den Schutz gegen Anteile unter der Ausgangsgrundfrequenz
+übernimmt weiterhin der **Tracking-Hochpass** (0,85 × f_out, mit V2-Abschaltung
+bei Faktor ≈ 1,0). Klangtreue nach S6 (Schwelle −20 dB):
 
-| Ton | gemessen |
+| Ton | vorher | nachher |
+|---|---:|---:|
+| 100 Hz | −7,7 dB | **−28,8 dB** |
+| 150 Hz | −11,0 dB | **−28,6 dB** |
+| 200 Hz | −13,1 dB | **−28,4 dB** |
+| 440 Hz | −17,9 dB | **−27,9 dB** |
+
+Alle vier liegen jetzt unter der Schwelle −20 dB, also praktisch transparent;
+die Liste bekannter Abweichungen im Test (`g_known`) ist **leer**. Die
+Schwellen bleiben unverändert. Der Test behält seinen Regressionsschutz: eine
+neue, unbelegte Klangtreue-Verletzung ist weiterhin rot.
+
+### Fensterlänge und Grundfrequenz — Faustformel (2026-11-15)
+
+Ist das psync-Fenster kürzer als etwa eine Periode des Grundtons, entsteht
+**Energie zwischen den Harmonischen**: ein „Schmieren" bzw. eine Rauigkeit, das
+besonders nach einem Pitch-Ausflug hörbar wird, wenn die erkannte Grundfrequenz
+kurzzeitig wegläuft. Gemessen an einem 82-Hz-Signal (Periode 585 Samples),
+Energie in den Lücken zwischen den Harmonischen:
+
+| Fenster | Energie zwischen den Harmonischen |
 |---|---:|
-| 100 Hz | −7,7 dB |
-| 150 Hz | −11,0 dB |
-| 200 Hz | −13,1 dB |
-| 440 Hz | −17,9 dB |
+| 10 ms | **−11,4 dB** (Fenster 480 Samples < Periode 585) |
+| 12 ms | −77,4 dB |
+| 15 ms | **−94,2 dB** |
+| 20 ms | −97,0 dB |
+| 40 ms | −96,5 dB |
 
-Gemessen nach dem **V2-Umbau** (Tracking-Hochpass bei Faktor ≈ 1,0 aus): Der
-Restfehler ist nahezu vollständig der **feste 75-Hz-Hochpass** (Phasendrehung
-der tiefen Harmonischen). Ohne ihn liegt die Klangtreue bei **−28 bis −30 dB**,
-also praktisch transparent. Das ist ein bestehender Fehler der Formantkette und
-hat mit dem FFT-Motor nichts zu tun. Die Schwellen bleiben unverändert. Der Test führt die vier
-Fälle in einer Liste bekannter Abweichungen und **besteht nur, wenn genau
-diese** auftreten: eine zusätzliche Abweichung ist rot (Regressionsschutz),
-eine verschwundene ebenfalls — mit dem Hinweis, die Liste zu leeren, damit sie
-nicht veraltet. Im Testlauf steht dann ausdrücklich `BEKANNT: … offener
-Formant-Fehler`, nicht „bestanden“.
+**Faustformel: Fenster in ms ≳ 1200 / Grundfrequenz in Hz.** Konkret: ≥ 18 ms
+bei 66 Hz, ≥ 15 ms bei 82 Hz, ≥ 12 ms bei 100 Hz, ≥ 8 ms bei 150 Hz. Der
+Default von 40 ms deckt bis etwa 29 Hz ab.
+
+**Ursache in einem Satz:** Ein Fenster, das kürzer als etwa eine Periode ist,
+lässt benachbarte Harmonische in dieselbe Hauptkeule fallen; ein Frequenz-Bin
+trägt dann mehrere Teiltöne statt eines.
+
+**Offener Punkt (⬜ geplant):** Es gibt **keine Rückmeldung in der UI**, wenn das
+Fenster für den erkannten Grundton zu kurz ist. Der Nutzer hört die Rauigkeit,
+sieht aber nicht, dass die Fenstereinstellung die Ursache ist. Das ist der
+eigentliche Missstand und ein eigener, noch nicht freigegebener Schritt.
+
+Die Fensterlänge bestimmt die gemeldete Latenz; die gültige Zahl steht nur an
+einer Stelle (die gemeldete Latenz, Abschnitt „Latenz") und wird hier nicht
+doppelt geführt.
 
 ---
 

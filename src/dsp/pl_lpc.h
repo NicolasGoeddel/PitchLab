@@ -32,10 +32,12 @@
  *     Ursprung, die Gipfel werden breiter. Bei f <= 1 bleibt gamma = 1.
  *     Der Gleichgewinn wird gegengerechnet, damit das Umschalten pegelneutral
  *     beginnt.
- *   - HOCHPASS 75 Hz hinter der De-Emphasis. Die De-Emphasis hebt tiefe
- *     Frequenzen um bis zu 26 dB an; beim Up-Pitch entstehen durch die
- *     Kornwiederholung zusaetzlich Anteile bei f0/2, die sonst als Grollen
- *     hoerbar sind.
+ *   - (ENTFERNT 2026-11-15) Ein fester Hochpass 75 Hz hinter der De-Emphasis
+ *     sollte Anteile bei f0/2 daempfen, die beim Up-Pitch durch die
+ *     Kornwiederholung entstehen. Die Messung ueber 66 Faelle hat gezeigt,
+ *     dass ohne ihn keine hoerbare Subharmonische entsteht, er aber Grundwelle
+ *     und Klangtreue kostet. Er ist entfernt; den Schutz unterhalb der
+ *     Ausgangsgrundfrequenz uebernimmt der Tracking-Hochpass (WP-66).
  *
  * ---------------------------------------------------------------------------
  * ZEITBEZUG DER KOEFFIZIENTEN (wichtig)
@@ -104,11 +106,10 @@ extern "C" {
 #define PL_LPC_BWE_MIN          ( 0.95 )
 #endif
 
-/* WP-63: Hochpass hinter der De-Emphasis. Die De-Emphasis hebt tiefe
- * Frequenzen um bis zu 26 dB an; bei Up-Pitch entstehen durch die
- * Kornwiederholung zusaetzlich Anteile bei f0/2, die sonst zu einem Grollen
- * werden. 75 Hz mit Butterworth-Charakter (Q = 0,707). */
-#define PL_LPC_HP_HZ            ( 75.0 )
+/* Guete des Tracking-Hochpasses (WP-66, Butterworth-Charakter). Der frueher
+ * zusaetzlich vorhandene feste 75-Hz-Hochpass ist am 2026-11-15 entfernt; er
+ * hat sich als unnoetig erwiesen (siehe Dateikopf von pl_lpc.c). PL_LPC_HP_Q
+ * wird nur noch vom Tracking-Hochpass benutzt. */
 #define PL_LPC_HP_Q             ( 0.70710678 )
 
 typedef struct PL_Lpc PL_Lpc;

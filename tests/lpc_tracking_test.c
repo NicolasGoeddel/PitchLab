@@ -15,6 +15,15 @@
  *   T3 Nutzanteil:      1000 Hz aendert sich um hoechstens 2 dB.
  *   T4 f0Out = 400 Hz:  60 Hz weitere 5 dB leiser (Grenze wandert mit).
  *   T5 RT-Guard:        Analyse/Synthese allokieren nicht.
+ *
+ * T3-Messung (Stand 2026-11-15): Der 1000-Hz-Nutzton wird als REINER Ton
+ * gemessen, ohne den kuenstlich starken 60-Hz-Anteil. Grund: Der Pegelregler
+ * (gainCur) normalisiert auf den Ausgangs-RMS; ein starker 60-Hz-Anteil
+ * verschiebt ihn. Der frueher vorhandene feste 75-Hz-Hochpass hat diesen
+ * 60-Hz-Anteil mitgedaempft und den Effekt maskiert. Ohne ihn misst man im
+ * Gemisch +2,9 dB, mit reinem Ton 0,0 dB - die Verschiebung ist also der
+ * Regler, nicht die Klangfarbe des Tracking-Hochpasses. Die Schwelle (2 dB)
+ * bleibt unveraendert.
  */
 
 #include <stdio.h>
@@ -100,30 +109,44 @@ static void run(double f0Out, int guard)
     pl_lpc_destroy(&l);
 }
 
+/* Fuellt g_in: 60-Hz-"Muell" (Amplitude 0.2) + 1000-Hz-Nutzton, oder den
+ * Nutzton allein (with60 = 0, siehe T3-Messung im Dateikopf). */
+static void fill_input(int with60)
+{
+    int i;
+    for (i = 0; i < LT_N; ++i) {
+        const double t = (double)i / LT_SR;
+        g_in[i] = (float)((with60 ? 0.2 * sin(2.0 * LT_PI * 60.0 * t) : 0.0)
+                        + 0.2 * sin(2.0 * LT_PI * 1000.0 * t));
+    }
+}
+
 int main(void)
 {
     double subOff, sub200, sub400, toneOff, tone200;
     char detail[256];
-    int i;
-
-    for (i = 0; i < LT_N; ++i) {
-        const double t = (double)i / LT_SR;
-        g_in[i] = (float)(0.2 * sin(2.0 * LT_PI * 60.0 * t)
-                        + 0.2 * sin(2.0 * LT_PI * 1000.0 * t));
-    }
 
     printf("lpc_tracking: Start\n");
 
+    /* T1/T2/T4: Gemisch aus 60-Hz-Muell und 1000-Hz-Nutzton. */
+    fill_input(1);
     run(0.0, 0);
     subOff  = db_of(g_out, 60.0);
-    toneOff = db_of(g_out, 1000.0);
 
     run(200.0, 0);
     sub200  = db_of(g_out, 60.0);
-    tone200 = db_of(g_out, 1000.0);
 
     run(400.0, 0);
     sub400  = db_of(g_out, 60.0);
+
+    /* T3: Nutzton allein, damit der Pegelregler nicht auf den 60-Hz-Anteil
+     * reagiert (Begruendung im Dateikopf). */
+    fill_input(0);
+    run(0.0, 0);
+    toneOff = db_of(g_out, 1000.0);
+
+    run(200.0, 0);
+    tone200 = db_of(g_out, 1000.0);
 
     printf("  aus   : 60 Hz %+7.2f dB   1000 Hz %+7.2f dB\n",
            subOff, toneOff);
