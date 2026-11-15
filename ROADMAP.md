@@ -47,6 +47,8 @@ flowchart LR
     M5 --> M7["M7 DPF und CLAP"]
     M6 --> M7
     M7 --> M8["M8 Cleanup"]
+    M4 --> M9["M9 Tracking, Auto-Routing, neuronale Steuerung"]
+    M6 --> M9
 ```
 
 **Begründung der Reihenfolge:** M0 und M1 sichern das Bestehende, bevor Verhalten verschoben wird. M2 vor M3, weil `pl_instance` den Deskriptor-Snapshot als einzigen Parameterzugang braucht. M3 vor M4, weil Schnittstellen einen stabilen Eigentümer der Orchestrierung benötigen; sonst zementieren sie das alte if/else. M4 vor M5 und M6, weil Routing-Graph und Formant-Stage auf steckbaren Quellen, Engines und Stages aufsetzen. M7 kommt nach M4/M5, weil der zweite Host-Adapter den vollständigen Kern konsumiert; M8 zuletzt, weil der Rename nur nach bestandenem A/B-Null sinnvoll ist.
@@ -1056,6 +1058,10 @@ durch, statt zeitlich verschmiert zu werden.
 | Formant pro Modus an/aus | WP-42, WP-60, WP-61 | Geteilte vs. enginespezifische Parameter getrennt, UI-Gruppierung nach Engine (WP-52, siehe §1 „Mehr-Engine-Ausrichtung"); Default `off`; A/B-Null bei `off` bit-identisch; Formant-Peak-Erhalt im Vokaltest; 8-Stimmen-Bench als Report. |
 | Weiches Überblenden | WP-44, WP-50, WP-52 | Neuer Parameter plus Crossfade-Zeit; kein Klick; Latenz während des Blends konstant; Zustand nach Abbruch wiederherstellbar; Blend während Reconfig definiert. |
 | Harmonizer-Betrieb | WP-48 | Mehrere Zieltonhöhen gleichzeitig aus einer gesungenen Note, Latenz ≤ 20 ms bei C3, Formanterhalt besser als Vocoder; bei polyphonem Material bleibt der Vocoder die dokumentierte Wahl. |
+| Robusteres Pitch-Tracking (Median-Filter) — WP-73 ✅️ | WP-73 | Vor der Umsetzung gemessen und als nicht nötig erkannt: Geister-Oktaven fängt die bestehende Oktav-Kontinuitätsstufe ab, kein Produktivcode geändert. Offen bleibt nur eine optionale Median-Glättung des reinen UI-Werts (⬜, ohne Klang- und Latenzfolge). |
+| Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder) — WP-74 ⬜ | WP-74 | Beim Pitchen nach unten bleibt der Transienten-Punch erhalten und es rauscht nicht; beim Pitchen nach oben füllt der Vocoder die spektralen Lücken weich auf. Abhängig von WP-42 und WP-48; der nötige Latenzausgleich zwischen den Motoren ist vorher als Grundsatzentscheidung zu klären (siehe §7). |
+| Neural Formant Mapping (Hybride KI/DSP-Steuerung) — WP-75 ⬜ | WP-75 | Schnelle Tonsprünge beim Snap-to-Pitch von Akkorden klingen natürlicher, weil die Formant-Korrektur nicht starr arbeitet, sondern der biologischen Kehlkopf-Wanderung folgt. Abhängig von WP-61 und WP-62. |
+| Neural Transient Trigger (Phase Vocoder Phase-Lock) — WP-76 ⬜ | WP-76 | Schnelle Transienten (Konsonanten, Bass-Attacks) kommen knackig und sauber durch, statt zeitlich verschmiert zu werden. Abhängig von WP-45 (Phase Locking). |
 
 ## 6. Backlog/Später
 
@@ -1116,6 +1122,7 @@ bit-identisch, Abweichung ~1e-5 RMS, unhörbar — Begründung in
 5. **Blend-Mechanik:** Zwei Engines parallel überblenden oder Parameter-Crossfade innerhalb einer Engine?
 6. **Automatisierbarkeit von Routing und Blend:** Welche Parameter sind automatisierbar, welche bleiben reine Szenen-Parameter?
 7. **Umfang der Input-2-Basiston-Logik:** Nur Referenzierung als Basiston oder zusätzlich Skalen-/Quantisierungsoptionen?
+8. **Latenzausgleich beim Auto-Routing (WP-74):** Die Engines melden unterschiedliche Latenz. Ein fließender Wechsel zwischen ihnen braucht Latenzausgleich oder eine gemeinsame Latenz — das ist eine Grundsatzentscheidung, keine Detailfrage. Die gemeldeten Werte stehen im WP-74-Abschnitt; hier wird keine zweite Latenzquelle geführt.
 
 ## 8. Status
 
