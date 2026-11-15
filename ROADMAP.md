@@ -972,19 +972,24 @@ festgelegt; die Abschnitte beschreiben Ziel und Mechanismus, nicht den Bau.
 Nummerierung: WP-72 ist durch `WP-72b` in [STATUS.md](docs/STATUS.md) belegt; die vier
 Pakete folgen deshalb als WP-73 bis WP-76.
 
-#### WP-73 — Robusteres Pitch-Tracking (Median-Filter) ⬜
+#### WP-73 — Robusteres Pitch-Tracking (Median-Filter) ✅️
 `Bezug:` F3; Detektionsbefund „Geister-Peak" · `Abhängig:` keine (baut auf der bestehenden Detektion auf) · `Risiko:` niedrig · `Live:` hoch
-**Ziel:** Einblockige Oktav-Ausreißer (F2 → F3 → F2) sind im Klang nicht mehr zu
-hören; der Ton steht stabil, ohne träge zu gleiten.
-- **Hintergrund:** Bei angerauten Vocals und „Vocal Fry" (Schnarren) wird die
-  CMNDF/YIN-Detection gelegentlich ausgetrickst. Der Geister-Peak in der Welle sorgt
-  für 1-Block kurze Oktavsprünge (z. B. F2 → F3 → F2), die trotz Hysterese
-  durchschlagen.
-- **Mechanismus:** Ein kleiner, simpler Median-Filter (Länge 3 oder 5 Blöcke) wirkt
-  direkt auf den rohen Frequenz-/MIDI-Ausgang der Detection, bevor dieser an das UI
-  und die Pitch-Engines übergeben wird.
-- **Abgrenzung:** Der Median eliminiert kurzzeitige Oktav-Ausreißer vollständig,
-  ohne ein träges „Sliden" (wie bei Lowpass/Tracking-Glättung) zu erzeugen.
+**Ergebnis:** Vor der Umsetzung gemessen, als nicht nötig erkannt und geschlossen —
+kein Produktivcode geändert.
+- **Am Detektor-Ausgang nicht reproduzierbar:** Bei einem Geister-Peak-Signal (55 Hz)
+  erzeugt die Rohdetektion 41 echte Oktav-Ausreißer (Sprung exakt 1200 Cent). Die
+  bestehende Oktav-Kontinuitätsstufe fängt jedoch alle ab — der größte Ein-Block-Sprung
+  am Detektor-Ausgang bleibt bei **0 Cent**.
+- **Der beobachtete Effekt war ein Anzeige-Artefakt:** Die springende „Detected:"-Zeile
+  in der UI zeigt einen Wert, der schneller springt als der, mit dem die Engine arbeitet;
+  im Ausgang war davon nichts zu hören.
+- **Warum kein Filter eingebaut wurde:** Ein Median-Filter hätte gegen den beschriebenen
+  Fehler nichts getan, aber 5,3 ms (N=3) bzw. 10,7 ms (N=5) Verzögerung der
+  Tonhöheninformation gekostet, dazu messbare Vibrato-Dämpfung (72,6 → 71,2 %) und mehr
+  Stufigkeit im Glissando (Plateaus 2 → 7).
+- **Offener Punkt (⬜):** Falls die springende „Detected:"-Anzeige doch störend wirkt,
+  wäre ein Median-Filter **nur auf dem UI-Wert** möglich — ohne Eingriff in den Klangpfad
+  und damit ohne Latenzfolge.
 
 #### WP-74 — Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder) ⬜
 `Bezug:` F3, F8 · `Abhängig:` WP-42 (Engine-Schnittstelle), WP-48 (PSOLA-Motor) · `Risiko:` hoch · `Live:` hoch
@@ -1162,7 +1167,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-70b | Auto-Absenkung des Formant-Mix mit dem Faktor | ✅ | F8 / Harmonizer |
 | WP-70 | DPF-Adapter | ⬜ | F1, F2, F9 |
 | WP-71 | DPF-UI und Format-Notizen | ⬜ | Review §3a |
-| WP-73 | Robusteres Pitch-Tracking (Median-Filter) | ⬜ | F3 |
+| WP-73 | Robusteres Pitch-Tracking (Median-Filter) | ✅️ (gemessen, kein Handlungsbedarf) | F3 |
 | WP-74 | Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder) | ⬜ | F3, F8 |
 | WP-75 | Neural Formant Mapping (Hybride KI/DSP-Steuerung) | ⬜ | F3, F8 |
 | WP-76 | Neural Transient Trigger (Phase Vocoder Phase-Lock) | ⬜ | F3, F8 |
