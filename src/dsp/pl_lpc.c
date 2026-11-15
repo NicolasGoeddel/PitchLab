@@ -49,6 +49,16 @@
  * ihre kleinste Auslenkung (Vibrato) nicht beschnitten wird. */
 #define PL_LPC_TRACK_RATIO ( 0.85 )
 
+/* V2 (Messung 2026-11-15): Der Tracking-Hochpass wird bei Pitchfaktor nahe 1,0
+ * ausgeschaltet. Bei unveraenderter Tonhoehe entstehen keine Korn-/
+ * Subharmonik-Artefakte unterhalb der Grundfrequenz, gegen die der Filter
+ * gerichtet ist - er wuerde dann nur tiefe Anteile des Nutzsignals daempfen
+ * (gemessen: Klangtreue bei Faktor 1,0 von -2,6..-4,0 dB auf -7,7..-17,9 dB;
+ * Formant- und Rauschmass bitgleich). Schwelle 0,03 in log2(factor) entspricht
+ * rund +-0,36 Halbton. Der FESTE 75-Hz-Hochpass (PL_LPC_HP_HZ) bleibt davon
+ * unberuehrt. Kein Parameter, feste Konstante. */
+#define PL_LPC_TRACK_OFF_LOG2 ( 0.03 )
+
 struct PL_Lpc {
     double sampleRate;
     int    nChannels;
@@ -1061,6 +1071,11 @@ static void lpc_update_tracking(PL_Lpc* l)
 
     if (fc > 0.40 * l->sampleRate)
         fc = 0.40 * l->sampleRate;
+    /* V2: Bei Faktor nahe 1,0 (|log2 factor| < 0,03) wird der Tracking-Hochpass
+     * umgangen. Siehe Begruendung an PL_LPC_TRACK_OFF_LOG2. Der feste
+     * 75-Hz-Hochpass wird an anderer Stelle angewendet und bleibt aktiv. */
+    if (fabs(log2(l->factor)) < PL_LPC_TRACK_OFF_LOG2)
+        fc = 0.0;
     if (fc < 20.0)
         fc = 0.0;                       /* aus */
 

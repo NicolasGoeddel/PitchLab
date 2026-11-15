@@ -71,6 +71,11 @@ static void run(double f0Out, int guard)
 
     pl_lpc_set_delay(l, 0);
     pl_lpc_set_formant_shift(l, 1.0);
+    /* V2: Der Tracking-Hochpass ist bei Pitchfaktor ~1,0 absichtlich aus (der
+     * Filter ist nur fuer verschobene Tonhoehen gedacht). Damit dieser Test
+     * den Hochpass wie im echten Motor prueft, wird hier eine echte
+     * Tonhoehen-Verschiebung angegeben (Faktor 1,5). Schwellen unveraendert. */
+    pl_lpc_set_factor(l, 1.5);
     pl_lpc_set_tracking_f0(l, f0Out);
 
     memset(g_out, 0, sizeof(g_out));

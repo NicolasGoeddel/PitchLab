@@ -65,13 +65,16 @@ Klangtreue nach S6 (Schwelle −20 dB):
 
 | Ton | gemessen |
 |---|---:|
-| 100 Hz | −3,3 dB |
-| 150 Hz | −3,7 dB |
-| 200 Hz | −4,0 dB |
-| 440 Hz | −2,6 dB |
+| 100 Hz | −7,7 dB |
+| 150 Hz | −11,0 dB |
+| 200 Hz | −13,1 dB |
+| 440 Hz | −17,9 dB |
 
-Das ist ein bestehender Fehler der Formantkette und hat mit dem FFT-Motor
-nichts zu tun. Die Schwellen bleiben unverändert. Der Test führt die vier
+Gemessen nach dem **V2-Umbau** (Tracking-Hochpass bei Faktor ≈ 1,0 aus): Der
+Restfehler ist nahezu vollständig der **feste 75-Hz-Hochpass** (Phasendrehung
+der tiefen Harmonischen). Ohne ihn liegt die Klangtreue bei **−28 bis −30 dB**,
+also praktisch transparent. Das ist ein bestehender Fehler der Formantkette und
+hat mit dem FFT-Motor nichts zu tun. Die Schwellen bleiben unverändert. Der Test führt die vier
 Fälle in einer Liste bekannter Abweichungen und **besteht nur, wenn genau
 diese** auftreten: eine zusätzliche Abweichung ist rot (Regressionsschutz),
 eine verschwundene ebenfalls — mit dem Hinweis, die Liste zu leeren, damit sie

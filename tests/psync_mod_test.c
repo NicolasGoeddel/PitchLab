@@ -58,12 +58,16 @@
  *
  * BEKANNTE ABWEICHUNGEN (offener Fehler, NICHT weggerechnet)
  *   Vier Faelle verletzen S6, alle mit Faktor 1,0 + Formant an auf dem
- *   obertonreichen Signal: 100 Hz -3,3 dB, 150 Hz -3,7 dB, 200 Hz -4,0 dB,
- *   440 Hz -2,6 dB. Ursache ist die Formantkette: sie verfaelscht die
- *   Wellenform auch dann, wenn der Pitch gar nicht veraendert wird. Das ist ein
- *   BESTEHENDER Fehler und hat mit dem FFT-Motor nichts zu tun. Die Schwellen
- *   bleiben unangetastet; die Faelle stehen in der Tabelle g_known und werden
- *   im Lauf als "BEKANNT" ausgewiesen - nicht als bestandene Pruefung.
+ *   obertonreichen Signal: 100 Hz -7,7 dB, 150 Hz -11,0 dB, 200 Hz -13,1 dB,
+ *   440 Hz -17,9 dB. Ursache ist die Formantkette: sie verfaelscht die
+ *   Wellenform auch dann, wenn der Pitch gar nicht veraendert wird. Nach dem
+ *   V2-Umbau (Tracking-Hochpass bei Faktor 1,0 aus) ist gemessen, dass dieser
+ *   Rest nahezu vollstaendig der FESTE 75-Hz-Hochpass ist (Phasendrehung der
+ *   tiefen Harmonischen): ohne ihn liegt die Klangtreue bei -28..-30 dB. Das
+ *   ist ein BESTEHENDER Fehler und hat mit dem FFT-Motor nichts zu tun. Die
+ *   Schwellen bleiben unangetastet; die Faelle stehen in der Tabelle g_known
+ *   und werden im Lauf als "BEKANNT" ausgewiesen - nicht als bestandene
+ *   Pruefung.
  *
  *   Der Test besteht nur, wenn GENAU diese Abweichungen auftreten:
  *     - eine ZUSAETZLICHE Abweichung     -> FAIL (Regressionsschutz),
@@ -136,10 +140,10 @@ typedef struct {
 } PL_KnownDev;
 
 static const PL_KnownDev g_known[] = {
-    { 100.0, 1.0, 1, 1, -3.3 },
-    { 150.0, 1.0, 1, 1, -3.7 },
-    { 200.0, 1.0, 1, 1, -4.0 },
-    { 440.0, 1.0, 1, 1, -2.6 }
+    { 100.0, 1.0, 1, 1, -7.7 },
+    { 150.0, 1.0, 1, 1, -11.0 },
+    { 200.0, 1.0, 1, 1, -13.1 },
+    { 440.0, 1.0, 1, 1, -17.9 }
 };
 
 #define T_KNOWN_COUNT ((int)(sizeof(g_known) / sizeof(g_known[0])))
