@@ -1097,10 +1097,15 @@ if(TARGET pl_dataset_gen AND TARGET pl_wav_reader)
     add_test(NAME dataset_gen_render
         COMMAND pl_dataset_gen_test $<TARGET_FILE:pl_dataset_gen>
                 "${CMAKE_CURRENT_BINARY_DIR}" render)
+    # Parallel-Determinismus: --jobs 1 vs --jobs 4 byte-identisch.
+    add_test(NAME dataset_gen_parallel
+        COMMAND pl_dataset_gen_test $<TARGET_FILE:pl_dataset_gen>
+                "${CMAKE_CURRENT_BINARY_DIR}" parallel)
 else()
     pl_add_skipped_test(wav_parser "PL_BUILD_DATASET_GEN=OFF (tools/ nicht gebaut)")
     pl_add_skipped_test(dataset_gen_dry "PL_BUILD_DATASET_GEN=OFF (tools/ nicht gebaut)")
     pl_add_skipped_test(dataset_gen_render "PL_BUILD_DATASET_GEN=OFF (tools/ nicht gebaut)")
+    pl_add_skipped_test(dataset_gen_parallel "PL_BUILD_DATASET_GEN=OFF (tools/ nicht gebaut)")
 endif()
 
 # ---------------------------------------------------------------------------

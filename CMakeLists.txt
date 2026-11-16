@@ -308,6 +308,8 @@ target_link_libraries(pl_core INTERFACE pl_dsp pl_analysis pl_midi pl_params pl_
 option(PL_BUILD_DATASET_GEN "Offline-Dataset-Generator (tools/) bauen" OFF)
 
 if(PL_BUILD_DATASET_GEN)
+    find_package(Threads REQUIRED)
+
     add_library(pl_wav_reader STATIC
         tools/pl_wav.c
     )
@@ -327,6 +329,7 @@ if(PL_BUILD_DATASET_GEN)
     PRIVATE
         pl_wav_reader
         pl_core
+        Threads::Threads
     )
     target_compile_options(pl_dataset_gen PRIVATE -Wall -Wextra)
 endif()

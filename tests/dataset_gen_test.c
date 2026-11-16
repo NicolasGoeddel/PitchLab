@@ -507,6 +507,55 @@ static void run_render_tests(const char* tool, const char* dir)
     }
 }
 
+/* Parallel-Determinismus: dieselbe Eingabe mit --jobs 1 und --jobs 4 muss eine
+ * byte-identische CSV liefern. Mehrere Dateien in bewusst NICHT alphabetischer
+ * Reihenfolge, damit auch die Sortier-/Schreibreihenfolge geprueft wird. */
+static void run_parallel_tests(const char* tool, const char* dir)
+{
+    char wav1[4096], wav2[4096], wav3[4096], wav4[4096];
+    char list[4096], csv1[4096], csv4[4096];
+    char log1[4096], log4[4096], buf[8192];
+    int rc;
+
+    snprintf(wav1, sizeof(wav1), "%s/gen_par1.wav", dir);
+    snprintf(wav2, sizeof(wav2), "%s/gen_par2.wav", dir);
+    snprintf(wav3, sizeof(wav3), "%s/gen_par3.wav", dir);
+    snprintf(wav4, sizeof(wav4), "%s/gen_par4.wav", dir);
+    snprintf(list, sizeof(list), "%s/gen_plist.txt", dir);
+    snprintf(csv1, sizeof(csv1), "%s/gen_pj1.csv", dir);
+    snprintf(csv4, sizeof(csv4), "%s/gen_pj4.csv", dir);
+    snprintf(log1, sizeof(log1), "%s/gen_plog1.txt", dir);
+    snprintf(log4, sizeof(log4), "%s/gen_plog4.txt", dir);
+
+    CHECK(write_vocal_wav(wav1, 36000, 110.0), "Parallel: WAV1 erzeugt");
+    CHECK(write_vocal_wav(wav2, 36000, 140.0), "Parallel: WAV2 erzeugt");
+    CHECK(write_vocal_wav(wav3, 36000, 180.0), "Parallel: WAV3 erzeugt");
+    CHECK(write_vocal_wav(wav4, 36000, 220.0), "Parallel: WAV4 erzeugt");
+
+    /* Bewusst verdrehte Reihenfolge (nicht alphabetisch). */
+    snprintf(buf, sizeof(buf), "%s\n%s\n%s\n%s\n", wav3, wav1, wav4, wav2);
+    write_text(list, buf);
+
+    snprintf(buf, sizeof(buf),
+             "--list \"%s\" --out \"%s\" --overwrite --jobs 1 "
+             "--factors \"1.0,1.5\" --mixes \"0,0.5,1.0\" "
+             "--lpc-order 48 --coefficients 12 --stride 8",
+             list, csv1);
+    rc = run_tool(tool, buf, log1);
+    CHECK(rc == 0, "Parallel: --jobs 1 Exit 0");
+
+    snprintf(buf, sizeof(buf),
+             "--list \"%s\" --out \"%s\" --overwrite --jobs 4 "
+             "--factors \"1.0,1.5\" --mixes \"0,0.5,1.0\" "
+             "--lpc-order 48 --coefficients 12 --stride 8",
+             list, csv4);
+    rc = run_tool(tool, buf, log4);
+    CHECK(rc == 0, "Parallel: --jobs 4 Exit 0");
+
+    CHECK(files_equal(csv1, csv4),
+          "Parallel: --jobs 1 und --jobs 4 byte-identisch");
+}
+
 int main(int argc, char** argv)
 {
     const char* tool;
@@ -514,7 +563,8 @@ int main(int argc, char** argv)
     const char* mode = "dry";
 
     if (argc < 3) {
-        fprintf(stderr, "Aufruf: %s <tool> <workdir> [render]\n", argv[0]);
+        fprintf(stderr, "Aufruf: %s <tool> <workdir> [dry|render|parallel]\n",
+                argv[0]);
         return 2;
     }
     tool = argv[1];
@@ -524,6 +574,8 @@ int main(int argc, char** argv)
 
     if (strcmp(mode, "render") == 0)
         run_render_tests(tool, dir);
+    else if (strcmp(mode, "parallel") == 0)
+        run_parallel_tests(tool, dir);
     else
         run_dry_tests(tool, dir);
 

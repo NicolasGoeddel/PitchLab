@@ -5,13 +5,14 @@
  *   Fertig:   Optionsflaeche, Dateiliste (--list/--dir/--recursive), WAV-
  *             Validierung ueber den eigenen Parser, --dry-run-Metadaten,
  *             --limit/--offset, Fortsetzungsdatei, Exitcodes, --stats.
- *             RENDER-/MESSPFAD (seriell): pro Faktor die ganze Datei durch die
- *             nackte DSP-Kette (gemeinsame LPC-Analyse + whitening + PSOLA +
- *             Forward-Filter), je Mix-Stufe ein vollstaendiger Durchlauf,
- *             HNR-/Praeg-Messung je Frame, lexikografisches Optimum, CSV mit
- *             vollstaendigem Kopf, Fortsetzen ueber <out>.done.
- *   Offen:    Datei-Parallelitaet (--jobs). Der Schalter wird akzeptiert, aber
- *             ehrlich als "noch seriell" gemeldet (siehe Abschlussbericht).
+ *             RENDER-/MESSPFAD: pro Faktor die ganze Datei durch die nackte
+ *             DSP-Kette (gemeinsame LPC-Analyse + whitening + PSOLA + Forward-
+ *             Filter), je Mix-Stufe ein vollstaendiger Durchlauf, HNR-/Praeg-
+ *             Messung je Frame, lexikografisches Optimum, CSV mit vollstaendigem
+ *             Kopf, Fortsetzen ueber <out>.done.
+ *             DATEI-PARALLELITAET (--jobs N): N pthread-Worker, je Datei eigene
+ *             DSP-Instanzen; der Hauptthread schreibt strikt in Listenreihen-
+ *             folge - die Ausgabe ist bei jedem N byte-identisch zu N=1.
  *
  * ---------------------------------------------------------------------------
  * KETTE (Nutzerentscheidung: NACKTE DSP-KETTE, nicht pl_instance)
@@ -86,6 +87,9 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
 
 #include "pl_wav.h"
 #include "pl_lpc.h"
@@ -101,6 +105,16 @@ enum {
     PL_EXIT_IO      = 3,
     PL_EXIT_NONE    = 4
 };
+
+/* Signal-Flag: 1, sobald Strg-C/SIGTERM eintrifft. Nur gesetzt, nie
+ * zurueckgesetzt; Worker pruefen es zwischen zwei Dateien. */
+static volatile sig_atomic_t g_interrupt = 0;
+
+static void dg_on_signal(int sig)
+{
+    (void)sig;
+    g_interrupt = 1;
+}
 
 #define DG_FS              ( 48000.0 )
 #define DG_FRAME           ( 128 )   /* Hop der Kette (Poly-Frame) */
@@ -346,7 +360,8 @@ static void print_help(FILE* f)
 "  --motor <name>     Klangmotor; in diesem Stand nur 'psola'.\n"
 "  --lpc-order N      LPC-Ordnung 4..64 (64).\n"
 "  --coefficients N   Anzahl exportierter Reflexionskoeffizienten (12).\n"
-"  --jobs N           Parallele Worker; derzeit ehrlich seriell (1).\n"
+"  --jobs N           Parallele Worker (Datei-parallel). 0 = Kerne-1 (1).\n"
+"                     Die Ausgabe bleibt bei jedem N byte-identisch.\n"
 "\n"
 "  -h, --help         Diese Hilfe ausgeben.\n"
 "\n"
@@ -402,7 +417,7 @@ static int parse_args(int argc, char** argv, Options* opt)
             if (val == NULL || !parse_int(val, &opt->offset)) return 0;
             ++i;
         } else if (strcmp(a, "--jobs") == 0) {
-            if (val == NULL || !parse_int(val, &opt->jobs) || opt->jobs < 1) return 0;
+            if (val == NULL || !parse_int(val, &opt->jobs) || opt->jobs < 0) return 0;
             ++i;
         } else if (strcmp(a, "--lpc-order") == 0) {
             if (val == NULL || !parse_int(val, &opt->lpcOrder)) return 0;
@@ -830,6 +845,16 @@ static int dg_analyze_input(const float* in, long long nframes, double fs,
     int cap = 0, nDet = 0, nK = 0;
     long long off = 0;
     int ok = 1;
+    PL_PitchResult res;
+
+    /* WICHTIG (Determinismus): pl_pitch_detect_process fuellt `res` nur, wenn
+     * tatsaechlich ein Frame analysiert wurde (Rueckgabe 1); sonst bleibt es
+     * unberuehrt. Frueher stand `res` in der Schleife und trug dadurch
+     * zufaellig den Wert des vorigen Durchlaufs - auf dem Stack des Haupt-
+     * threads anders als auf dem eines Workers. Einmalige Nullung vor der
+     * Schleife macht aus diesem Zufall eine definierte Weitergabe: bis zur
+     * ersten Analyse 0, danach der jeweils letzte gueltige Wert. */
+    memset(&res, 0, sizeof(res));
 
     sh = pl_lpc_shared_create(1, fs, DG_FRAME);
     det = pl_pitch_detect_create();
@@ -847,7 +872,6 @@ static int dg_analyze_input(const float* in, long long nframes, double fs,
         int n = (int)((nframes - off) < DG_FRAME
                       ? (nframes - off) : DG_FRAME);
         const float* inPtr[1];
-        PL_PitchResult res;
         int framePos = 0;
 
         if (nDet == cap) {
@@ -1006,11 +1030,14 @@ typedef struct {
     double    hnrEin;
 } DgFrameInfo;
 
-/* Verarbeitet eine Datei; haengt fertige CSV-Zeilen an. Rueckgabe = Anzahl
- * geschriebener Datenzeilen, oder -1 bei I/O-Fehler. */
+/* Verarbeitet eine Datei; schreibt ihre fertigen CSV-Zeilen (in Datei-Reihen-
+ * folge) nach `csv`. Rueckgabe = Anzahl geschriebener Datenzeilen, oder -1 bei
+ * Fehler. `*failStatus` bekommt den WAV-Statuscode bei Ladefehler, sonst -1.
+ * Diese Funktion schreibt NICHT nach stderr: die Ausgabe macht der Haupt-
+ * thread, damit parallele Worker keine Zeilen mischen. */
 static long long dg_process_file(const Options* opt, const char* path,
                                  FILE* csv, DgFft* fft, int lat,
-                                 double half)
+                                 double half, int* failStatus)
 {
     PlWav w;
     PlWavStatus st;
@@ -1031,12 +1058,13 @@ static long long dg_process_file(const Options* opt, const char* path,
     int fi, mi;
     int failed = 0;
 
+    if (failStatus != NULL)
+        *failStatus = -1;
     memset(&w, 0, sizeof(w));
     st = pl_wav_load_mono(path, 48000, &w);
     if (st != PL_WAV_OK) {
-        if (opt->verbose || opt->stats)
-            fprintf(stderr, "pl_dataset_gen: %s -> %s (%s)\n", path,
-                    pl_wav_status_code(st), pl_wav_status_text(st));
+        if (failStatus != NULL)
+            *failStatus = (int)st;
         return -1;
     }
     if (w.frames < 2LL * DG_FRAME) {
@@ -1400,26 +1428,266 @@ static int dg_mixes_ok(const Options* opt)
     return fabs(opt->mixes[0]) <= 1e-12;
 }
 
+/* ---- Parallel-Verarbeitung (Datei-parallel) ---------------------------- */
+/* Ein Datei-Job und ein Ergebnis-Slot je Listenindex. Jeder Worker haelt seine
+ * EIGENEN DSP-Instanzen (Detektor, gemeinsame LPC-Analyse, Poly-Engine, FFT
+ * werden in dg_process_file je Aufruf erzeugt und zerstoert) und den eigenen
+ * DgFft. Geteilt ist nur Lesbares: Options, Dateiliste, done-Liste und die
+ * vorberechnete Aktions-Tabelle. Der Hauptthread schreibt die Slots strikt in
+ * Listenreihenfolge in die CSV; da jede Datei unabhaengig gerechnet wird (keine
+ * Reduktion ueber Threads), ist die Ausgabe bei jedem --jobs-N byte-identisch
+ * zu --jobs 1. */
+
+enum { DG_ACTION_PROCESS = 0, DG_ACTION_SKIP, DG_ACTION_STATFAIL };
+enum { DG_KIND_OK = 0, DG_KIND_SKIP, DG_KIND_FAIL, DG_KIND_STATFAIL };
+
+typedef struct {
+    int       action;
+    long long size;
+    long long mtime;
+} DgJob;
+
+typedef struct {
+    int       filled;    /* 0 = offen, 1 = fertig */
+    int       kind;
+    long long rows;
+    char*     text;      /* CSV-Text dieser Datei (Eigentum des Slots) */
+    int       failCode;
+    long long size;
+    long long mtime;
+} DgSlot;
+
+typedef struct {
+    const Options*  opt;
+    StrList*        files;
+    DgJob*          jobs;
+    DgSlot*         slots;
+    int             start, end, total;
+    int             nextClaim;    /* naechster zu vergebender rel. Index */
+    int             writeCursor;  /* naechster vom Hauptthread zu schreibender */
+    int             window;       /* max. vorgelaufene Dateien (Speichergrenze) */
+    int             stop;
+    int             lat;
+    double          half;
+    pthread_mutex_t mtx;
+    pthread_cond_t  cond;
+} DgPool;
+
+static int dg_resolve_jobs(int jobs)
+{
+    long n;
+    if (jobs > 1)
+        return jobs;
+    if (jobs == 0) {
+        n = sysconf(_SC_NPROCESSORS_ONLN);
+        if (n < 2)
+            return 1;
+        if (n > 64)
+            n = 64;
+        return (int)(n - 1);
+    }
+    return 1;
+}
+
+/* Einmalige, serielle Vorarbeit: stat + Fortsetzungs-/Duplikat-Erkennung.
+ * Die done-Liste bleibt danach schreibgeschuetzt und fuer alle Worker nur
+ * lesbar - kein gemeinsamer veraenderlicher Zustand. */
+static void dg_precompute(const Options* opt, StrList* files,
+                          int start, int end, DgJob* jobs,
+                          const DoneList* done)
+{
+    int i, j;
+    for (i = start; i < end; ++i) {
+        const char* path = files->items[i];
+        struct stat st;
+        DgJob* job = &jobs[i - start];
+        job->action = DG_ACTION_PROCESS;
+        job->size = 0;
+        job->mtime = 0;
+        if (stat(path, &st) != 0) {
+            job->action = DG_ACTION_STATFAIL;
+            continue;
+        }
+        job->size = (long long)st.st_size;
+        job->mtime = (long long)st.st_mtime;
+        if (!opt->overwrite && done_has(done, path, job->size, job->mtime)) {
+            job->action = DG_ACTION_SKIP;
+            continue;
+        }
+        /* Gleiche Datei schon frueher in dieser Liste (gleiche Groesse/Zeit)?
+         * Seriell wurde sie ueber done_push uebersprungen - hier genauso, damit
+         * keine Zeilen doppelt entstehen. */
+        for (j = start; j < i; ++j) {
+            DgJob* prev = &jobs[j - start];
+            if (prev->action != DG_ACTION_STATFAIL
+                && prev->size == job->size && prev->mtime == job->mtime
+                && strcmp(files->items[j], path) == 0) {
+                job->action = DG_ACTION_SKIP;
+                break;
+            }
+        }
+    }
+}
+
+static void* dg_worker(void* arg)
+{
+    DgPool* p = (DgPool*)arg;
+    DgFft fft;
+
+    if (!dg_fft_init(&fft, p->opt->windowSamples, DG_FS)) {
+        pthread_mutex_lock(&p->mtx);
+        p->stop = 1;
+        pthread_cond_broadcast(&p->cond);
+        pthread_mutex_unlock(&p->mtx);
+        return NULL;
+    }
+
+    for (;;) {
+        int idx;
+        DgJob* job;
+        DgSlot* slot;
+        int kind;
+        long long rows = 0;
+        char* text = NULL;
+        int failCode = -1;
+
+        pthread_mutex_lock(&p->mtx);
+        for (;;) {
+            if (p->stop || g_interrupt || p->nextClaim >= p->total) {
+                pthread_mutex_unlock(&p->mtx);
+                dg_fft_free(&fft);
+                return NULL;
+            }
+            if (p->nextClaim - p->writeCursor < p->window) {
+                idx = p->nextClaim++;
+                break;
+            }
+            {
+                struct timespec ts;
+                clock_gettime(CLOCK_REALTIME, &ts);
+                ts.tv_nsec += 100000000L;   /* 100 ms: Flag pruefen */
+                if (ts.tv_nsec >= 1000000000L) {
+                    ts.tv_sec += 1;
+                    ts.tv_nsec -= 1000000000L;
+                }
+                pthread_cond_timedwait(&p->cond, &p->mtx, &ts);
+            }
+        }
+        pthread_mutex_unlock(&p->mtx);
+
+        job = &p->jobs[idx];
+        slot = &p->slots[idx];
+
+        if (job->action == DG_ACTION_STATFAIL) {
+            kind = DG_KIND_STATFAIL;
+        } else if (job->action == DG_ACTION_SKIP) {
+            kind = DG_KIND_SKIP;
+        } else {
+            char* buf = NULL;
+            size_t len = 0;
+            FILE* mem = open_memstream(&buf, &len);
+            if (mem == NULL) {
+                kind = DG_KIND_FAIL;
+                failCode = -1;
+            } else {
+                rows = dg_process_file(p->opt, p->files->items[p->start + idx],
+                                       mem, &fft, p->lat, p->half, &failCode);
+                fclose(mem);   /* schliesst buf ab, setzt buf/len */
+                if (rows < 0) {
+                    kind = DG_KIND_FAIL;
+                    free(buf);
+                    buf = NULL;
+                } else {
+                    kind = DG_KIND_OK;
+                    text = buf;
+                }
+            }
+        }
+
+        pthread_mutex_lock(&p->mtx);
+        slot->kind = kind;
+        slot->rows = rows;
+        slot->text = text;
+        slot->failCode = failCode;
+        slot->size = job->size;
+        slot->mtime = job->mtime;
+        slot->filled = 1;
+        pthread_cond_broadcast(&p->cond);
+        pthread_mutex_unlock(&p->mtx);
+    }
+}
+
+/* Hauptthread: gibt einen fertigen Slot aus (Reihenfolge = Listenreihenfolge). */
+static void dg_emit_slot(const Options* opt, const char* path, DgSlot* slot,
+                         FILE* csv, const char* donePath,
+                         int* processed, int* failed, int* skipped,
+                         long long* totalRows)
+{
+    switch (slot->kind) {
+    case DG_KIND_STATFAIL:
+        (*failed)++;
+        break;
+    case DG_KIND_SKIP:
+        (*skipped)++;
+        if (opt->verbose)
+            fprintf(stderr, "pl_dataset_gen: skip (done): %s\n", path);
+        break;
+    case DG_KIND_FAIL:
+        (*failed)++;
+        if (slot->failCode > 0) {
+            if (opt->verbose || opt->stats)
+                fprintf(stderr, "pl_dataset_gen: %s -> %s (%s)\n", path,
+                        pl_wav_status_code((PlWavStatus)slot->failCode),
+                        pl_wav_status_text((PlWavStatus)slot->failCode));
+        } else if (opt->stats) {
+            fprintf(stderr, "pl_dataset_gen: Datei verworfen: %s\n", path);
+        }
+        break;
+    default: {
+        FILE* doneF;
+        if (slot->text != NULL) {
+            fputs(slot->text, csv);
+            fflush(csv);
+        }
+        (*totalRows) += slot->rows;
+        (*processed)++;
+        doneF = fopen(donePath, "a");
+        if (doneF != NULL) {
+            fprintf(doneF, "%s\t%lld\t%lld\t%lld\n", path,
+                    slot->size, slot->mtime, slot->rows);
+            fclose(doneF);
+        }
+        if (opt->verbose)
+            fprintf(stderr, "pl_dataset_gen: %s -> %lld Zeilen\n",
+                    path, slot->rows);
+        break;
+    }
+    }
+    free(slot->text);
+    slot->text = NULL;
+}
+
 /* ---- Renderlauf ueber alle Dateien ------------------------------------- */
 static int run_render(Options* opt, StrList* files)
 {
     FILE* csv;
     char* donePath;
     DoneList done;
-    int i, start, end, processed = 0, failed = 0, skipped = 0;
+    int start, end, processed = 0, failed = 0, skipped = 0;
     long long totalRows = 0;
-    int lat;
-    int n;
+    int lat, n, nJobs, total, k;
     double half;
-    DgFft fft;
+    DgJob* jobs = NULL;
+    DgSlot* slots = NULL;
+    DgPool pool;
+    pthread_t* threads = NULL;
+    int interrupted = 0;
+    struct sigaction sa;
 
     if (!dg_mixes_ok(opt)) {
         fprintf(stderr, "pl_dataset_gen: erste Mix-Stufe muss 0 sein.\n");
         return PL_EXIT_USAGE;
     }
-    if (opt->jobs > 1)
-        fprintf(stderr, "pl_dataset_gen: --jobs %d noch nicht implementiert; "
-                        "laeuft seriell.\n", opt->jobs);
 
     if (files->count > 1)
         qsort(files->items, (size_t)files->count, sizeof(char*), cmp_str);
@@ -1430,24 +1698,21 @@ static int run_render(Options* opt, StrList* files)
     end = files->count;
     if (opt->limit > 0 && start + opt->limit < end)
         end = start + opt->limit;
+    total = end - start;
 
     n = opt->windowSamples;
     half = dg_band_half_hz(n, DG_FS);
     lat = pl_psola_nominal_latency(DG_FS);
+    nJobs = dg_resolve_jobs(opt->jobs);
 
-    if (!dg_fft_init(&fft, n, DG_FS)) {
-        fprintf(stderr, "pl_dataset_gen: FFT-Initialisierung fehlgeschlagen.\n");
-        dg_fft_free(&fft);
-        return PL_EXIT_IO;
-    }
-
-    /* Auto-Kurve der Praegestaerke fuer die Datenerhebung aus. */
+    /* Auto-Kurve der Praegestaerke fuer die Datenerhebung aus. Der Wert ist
+     * prozessweit, wird VOR dem Start der Threads gesetzt und danach nur noch
+     * gelesen - daher threadsicher. */
     pl_lpc_set_auto_amount_enabled(0);
 
     memset(&done, 0, sizeof(done));
     donePath = (char*)malloc(strlen(opt->outPath) + 8);
     if (donePath == NULL) {
-        dg_fft_free(&fft);
         pl_lpc_set_auto_amount_enabled(1);
         return PL_EXIT_IO;
     }
@@ -1473,7 +1738,6 @@ static int run_render(Options* opt, StrList* files)
                     opt->outPath, strerror(errno));
             free(donePath);
             done_free(&done);
-            dg_fft_free(&fft);
             pl_lpc_set_auto_amount_enabled(1);
             return PL_EXIT_IO;
         }
@@ -1481,60 +1745,122 @@ static int run_render(Options* opt, StrList* files)
             dg_write_header(csv, opt, half);
     }
 
-    for (i = start; i < end; ++i) {
-        const char* path = files->items[i];
-        struct stat st;
-        long long rows;
-        FILE* doneF;
+    /* Signal-Handler: Strg-C/SIGTERM setzt nur ein Flag. Bereits fertige
+     * Dateien werden im Hauptthread noch geschrieben und landen in <out>.done,
+     * damit ein Neustart nicht alles wiederholt. */
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = dg_on_signal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
 
-        if (stat(path, &st) != 0) {
-            failed++;
-            continue;
-        }
-        if (!opt->overwrite
-            && done_has(&done, path, (long long)st.st_size,
-                        (long long)st.st_mtime)) {
-            skipped++;
-            if (opt->verbose)
-                fprintf(stderr, "pl_dataset_gen: skip (done): %s\n", path);
-            continue;
-        }
-
-        rows = dg_process_file(opt, path, csv, &fft, lat, half);
-        if (rows < 0) {
-            failed++;
-            if (opt->stats)
-                fprintf(stderr, "pl_dataset_gen: Datei verworfen: %s\n", path);
-            continue;
-        }
-        fflush(csv);
-        totalRows += rows;
-        processed++;
-
-        doneF = fopen(donePath, "a");
-        if (doneF != NULL) {
-            fprintf(doneF, "%s\t%lld\t%lld\t%lld\n", path,
-                    (long long)st.st_size, (long long)st.st_mtime, rows);
-            fclose(doneF);
-        }
-        done_push(&done, path, (long long)st.st_size, (long long)st.st_mtime);
-
-        if (opt->verbose)
-            fprintf(stderr, "pl_dataset_gen: %s -> %lld Zeilen\n", path, rows);
+    jobs = (DgJob*)calloc((size_t)(total > 0 ? total : 1), sizeof(DgJob));
+    slots = (DgSlot*)calloc((size_t)(total > 0 ? total : 1), sizeof(DgSlot));
+    threads = (pthread_t*)calloc((size_t)nJobs, sizeof(pthread_t));
+    if (jobs == NULL || slots == NULL || threads == NULL) {
+        fprintf(stderr, "pl_dataset_gen: Speicher fuer Worker fehlt.\n");
+        free(jobs); free(slots); free(threads);
+        fclose(csv);
+        free(donePath);
+        done_free(&done);
+        pl_lpc_set_auto_amount_enabled(1);
+        return PL_EXIT_IO;
     }
+
+    dg_precompute(opt, files, start, end, jobs, &done);
+
+    memset(&pool, 0, sizeof(pool));
+    pool.opt = opt;
+    pool.files = files;
+    pool.jobs = jobs;
+    pool.slots = slots;
+    pool.start = start;
+    pool.end = end;
+    pool.total = total;
+    pool.nextClaim = 0;
+    pool.writeCursor = 0;
+    pool.window = nJobs * 4 + 4;
+    pool.stop = 0;
+    pool.lat = lat;
+    pool.half = half;
+    pthread_mutex_init(&pool.mtx, NULL);
+    pthread_cond_init(&pool.cond, NULL);
+
+    for (k = 0; k < nJobs; ++k) {
+        if (pthread_create(&threads[k], NULL, dg_worker, &pool) != 0)
+            threads[k] = 0;
+    }
+
+    /* Hauptthread schreibt strikt in Listenreihenfolge. */
+    {
+        int r;
+        for (r = 0; r < total; ++r) {
+            DgSlot* slot = &slots[r];
+            pthread_mutex_lock(&pool.mtx);
+            while (!slot->filled && !g_interrupt && !pool.stop) {
+                struct timespec ts;
+                clock_gettime(CLOCK_REALTIME, &ts);
+                ts.tv_nsec += 100000000L;
+                if (ts.tv_nsec >= 1000000000L) {
+                    ts.tv_sec += 1;
+                    ts.tv_nsec -= 1000000000L;
+                }
+                pthread_cond_timedwait(&pool.cond, &pool.mtx, &ts);
+            }
+            if (!slot->filled) {
+                pthread_mutex_unlock(&pool.mtx);
+                interrupted = 1;
+                break;
+            }
+            pool.writeCursor = r + 1;
+            pthread_cond_broadcast(&pool.cond);
+            pthread_mutex_unlock(&pool.mtx);
+            dg_emit_slot(opt, files->items[start + r], slot, csv, donePath,
+                         &processed, &failed, &skipped, &totalRows);
+        }
+    }
+
+    /* Worker anhalten und einsammeln. */
+    pthread_mutex_lock(&pool.mtx);
+    pool.stop = 1;
+    pthread_cond_broadcast(&pool.cond);
+    pthread_mutex_unlock(&pool.mtx);
+    for (k = 0; k < nJobs; ++k) {
+        if (threads[k] != 0)
+            pthread_join(threads[k], NULL);
+    }
+
+    /* Nach einem Abbruch: alle bereits fertigen Slots noch ausgeben (in
+     * Reihenfolge), damit sie in der CSV und in <out>.done stehen. */
+    if (interrupted) {
+        int r;
+        for (r = pool.writeCursor; r < total; ++r) {
+            if (slots[r].filled)
+                dg_emit_slot(opt, files->items[start + r], &slots[r], csv,
+                             donePath, &processed, &failed, &skipped,
+                             &totalRows);
+        }
+    }
+
+    pthread_mutex_destroy(&pool.mtx);
+    pthread_cond_destroy(&pool.cond);
 
     fclose(csv);
     free(donePath);
     done_free(&done);
-    dg_fft_free(&fft);
+    free(jobs);
+    free(slots);
+    free(threads);
     pl_lpc_set_auto_amount_enabled(1);
 
     if (opt->stats)
         fprintf(stderr,
             "pl_dataset_gen: %d Datei(en) verarbeitet, %d uebersprungen "
-            "(done), %d verworfen, %lld CSV-Zeilen.\n",
-            processed, skipped, failed, totalRows);
+            "(done), %d verworfen, %lld CSV-Zeilen (%d Worker).\n",
+            processed, skipped, failed, totalRows, nJobs);
 
+    if (interrupted)
+        return PL_EXIT_PARTIAL;
     if (processed == 0 && failed == 0 && skipped > 0)
         return PL_EXIT_OK;
     if (processed == 0)
