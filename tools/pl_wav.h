@@ -54,6 +54,15 @@ const char* pl_wav_status_text(PlWavStatus st);
  */
 PlWavStatus pl_wav_load_mono(const char* path, int expectedRate, PlWav* out);
 
+/*
+ * Diagnose: liest NUR die Samplerate aus dem fmt-Chunk, ohne die Datei zu
+ * laden oder zu akzeptieren. Gedacht fuer die Fehlermeldung bei
+ * PL_WAV_ERR_SR_MISMATCH ("Datei hat 44100 Hz, erwartet 48000"). Es wird
+ * KEINE abweichende Rate akzeptiert. Rueckgabe 1 = gelesen, 0 = nicht
+ * ermittelbar (keine RIFF/WAVE-Datei, fmt fehlt, Datei zu kurz).
+ */
+int pl_wav_peek_sample_rate(const char* path, int* outRate);
+
 /* Gibt den Sample-Puffer frei und nullt das Struct. */
 void pl_wav_free(PlWav* w);
 

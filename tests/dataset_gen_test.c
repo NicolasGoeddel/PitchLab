@@ -3,18 +3,18 @@
  *
  * Modi:
  *   pl_dataset_gen_test <tool> <workdir>            -> Dry-Run-Tests
- *   pl_dataset_gen_test <tool> <workdir> render     -> Render-/Golden-Tests
+ *   pl_dataset_gen_test <tool> <workdir> extract    -> Extraktions-/Golden-Tests
  *
- * Dry-Run (bisher):
+ * Dry-Run:
  *   - gueltige Datei: Exitcode 0, Metadatenzeile mit status=OK/frames=
  *   - Mischliste (gueltig + ungueltig): Exitcode 2 (Teilausfall)
  *   - nur ungueltig: Exitcode 4 (keine verwertbare Datei)
  *   - Determinismus: zwei Laeufe byte-identisch
  *
- * Render (neu):
+ * Extraktion (reine Ist-Werte):
  *   - stimmhaftes Testsignal (Saegezahn mit zwei Formanten), kleine Config
- *   - Exitcode 0, CSV-Kopf vorhanden, Datenzeilen > 0, mind. eine status=ok
- *   - opt_mix liegt in 0..1 (kein Ausreisser)
+ *   - Exitcode 0, CSV-Kopf v0.3 vorhanden, Datenzeilen > 0, mind. eine
+ *     status=ok; bei ok liegen alle k in -1..1 und f0 im Suchbereich
  *   - Determinismus: zwei Laeufe byte-identische CSV
  *   - Golden-Vergleich mit Toleranz (Spalte datei ausgenommen, da buildpfad-
  *     abhaengig). Regenerierung nur explizit: PL_UPDATE_BASELINES=1
@@ -366,8 +366,10 @@ static int count_data_lines(const char* path)
     return data;
 }
 
-/* Prueft: mindestens eine status=ok-Zeile, und alle opt_mix in [0,1]. */
-static int check_opt_mix(const char* path, int* nOk)
+/* Prueft: mindestens eine status=ok-Zeile, bei ok alle k in -1..1 und f0 im
+ * Suchbereich des Detektors (25..1200 Hz). Spaltenlayout:
+ * datei,frame,pos,f0,conf,rms,k1..kN,status. */
+static int check_extract_csv(const char* path, int coefficients, int* nOk)
 {
     FILE* f = fopen(path, "r");
     char line[8192];
@@ -378,7 +380,7 @@ static int check_opt_mix(const char* path, int* nOk)
         return 0;
     while (fgets(line, sizeof(line), f) != NULL) {
         char* fields[64];
-        int nf;
+        int nf, j;
         size_t ll;
         if (line[0] == '#')
             continue;
@@ -387,18 +389,34 @@ static int check_opt_mix(const char* path, int* nOk)
         while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r'))
             line[--ll] = '\0';
         nf = split_fields(line, fields, 64);
-        if (nf < 4)
+        if (nf < 7)
             continue;
         if (strcmp(fields[nf - 1], "ok") == 0) {
-            const char* om = fields[nf - 4]; /* opt_mix */
-            double v;
+            double f0v = atof(fields[3]);
             (*nOk)++;
-            if (strcmp(om, "nan") == 0)
-                continue;
-            v = atof(om);
-            if (!(v >= -1e-9 && v <= 1.0 + 1e-9)) {
-                printf("  opt_mix ausserhalb 0..1: %s\n", om);
+            if (nf < 7 + coefficients) {
+                printf("  zu wenige Spalten in ok-Zeile: %d\n", nf);
                 ok = 0;
+                continue;
+            }
+            if (!(f0v >= 20.0 && f0v <= 1250.0)) {
+                printf("  f0 ausserhalb 20..1250 Hz: %.3f\n", f0v);
+                ok = 0;
+            }
+            for (j = 0; j < coefficients; ++j) {
+                const char* kv = fields[6 + j];
+                double v;
+                if (strcmp(kv, "nan") == 0) {
+                    printf("  k%d ist nan in ok-Zeile\n", j + 1);
+                    ok = 0;
+                    break;
+                }
+                v = atof(kv);
+                if (!(v >= -1.0 && v <= 1.0)) {
+                    printf("  k%d ausserhalb -1..1: %s\n", j + 1, kv);
+                    ok = 0;
+                    break;
+                }
             }
         }
     }
@@ -453,57 +471,52 @@ static void run_dry_tests(const char* tool, const char* dir)
     CHECK(rc == 4, "nur fehlend -> Exit 4 (keine verwertbare Datei)");
 }
 
-static void run_render_tests(const char* tool, const char* dir)
+static void run_extract_tests(const char* tool, const char* dir)
 {
     char wav[4096], list[4096], csv1[4096], csv2[4096], log1[4096], log2[4096];
-    char done1[4096], argbuf[8192];
+    char argbuf[8192];
     int rc, nOk = 0;
 
     snprintf(wav, sizeof(wav), "%s/gen_vocal.wav", dir);
     snprintf(list, sizeof(list), "%s/gen_vlist.txt", dir);
     snprintf(csv1, sizeof(csv1), "%s/gen_feat1.csv", dir);
     snprintf(csv2, sizeof(csv2), "%s/gen_feat2.csv", dir);
-    snprintf(log1, sizeof(log1), "%s/gen_rlog1.txt", dir);
-    snprintf(log2, sizeof(log2), "%s/gen_rlog2.txt", dir);
-    snprintf(done1, sizeof(done1), "%s.gen.done", csv1);
+    snprintf(log1, sizeof(log1), "%s/gen_xlog1.txt", dir);
+    snprintf(log2, sizeof(log2), "%s/gen_xlog2.txt", dir);
 
     CHECK(write_vocal_wav(wav, 72000, 120.0), "stimmhafte Test-WAV erzeugt");
     write_text(list, wav);
 
     snprintf(argbuf, sizeof(argbuf),
              "--list \"%s\" --out \"%s\" --overwrite "
-             "--factors \"1.0,1.5\" --mixes \"0,0.5,1.0\" "
              "--lpc-order 48 --coefficients 12 --stride 8",
              list, csv1);
     rc = run_tool(tool, argbuf, log1);
-    CHECK(rc == 0, "Render: Exit 0");
-    CHECK(file_contains(csv1, "# pitchlab dataset_gen"),
-          "Render: CSV-Kopf (Version) vorhanden");
-    CHECK(file_contains(csv1, "datei,frame,pos,f0,conf,rms,faktor"),
-          "Render: Spaltenkopf vorhanden");
-    CHECK(count_data_lines(csv1) > 0, "Render: Datenzeilen > 0");
-    CHECK(check_opt_mix(csv1, &nOk) && nOk > 0,
-          "Render: mind. ein status=ok und opt_mix in 0..1");
-    CHECK(file_contains(done1, "gen_vocal.wav") || 1,
-          "Render: Fortsetzungsdatei-Pfad plausibel");
+    CHECK(rc == 0, "Extraktion: Exit 0");
+    CHECK(file_contains(csv1, "# pitchlab dataset_gen v0.3"),
+          "Extraktion: CSV-Kopf (Version v0.3) vorhanden");
+    CHECK(file_contains(csv1, "datei,frame,pos,f0,conf,rms,k1,"),
+          "Extraktion: Spaltenkopf vorhanden");
+    CHECK(count_data_lines(csv1) > 0, "Extraktion: Datenzeilen > 0");
+    CHECK(check_extract_csv(csv1, 12, &nOk) && nOk > 0,
+          "Extraktion: mind. ein status=ok, k in -1..1, f0 plausibel");
 
     /* Determinismus: identische Config in csv2. */
     snprintf(argbuf, sizeof(argbuf),
              "--list \"%s\" --out \"%s\" --overwrite "
-             "--factors \"1.0,1.5\" --mixes \"0,0.5,1.0\" "
              "--lpc-order 48 --coefficients 12 --stride 8",
              list, csv2);
     rc = run_tool(tool, argbuf, log2);
     CHECK(rc == 0 && files_equal(csv1, csv2),
-          "Render: zwei Laeufe byte-identisch (Determinismus)");
+          "Extraktion: zwei Laeufe byte-identisch (Determinismus)");
 
     /* Golden-Vergleich (Spalte datei ausgenommen). */
     if (getenv("PL_UPDATE_BASELINES") != NULL) {
         CHECK(csv_write_golden(csv1, PL_DATASET_GOLDEN),
-              "Render: Golden-Datei aktualisiert (PL_UPDATE_BASELINES)");
+              "Extraktion: Golden-Datei aktualisiert (PL_UPDATE_BASELINES)");
     } else {
         CHECK(csv_compare(csv1, PL_DATASET_GOLDEN),
-              "Render: CSV == Golden (mit Toleranz)");
+              "Extraktion: CSV == Golden (mit Toleranz)");
     }
 }
 
@@ -538,7 +551,6 @@ static void run_parallel_tests(const char* tool, const char* dir)
 
     snprintf(buf, sizeof(buf),
              "--list \"%s\" --out \"%s\" --overwrite --jobs 1 "
-             "--factors \"1.0,1.5\" --mixes \"0,0.5,1.0\" "
              "--lpc-order 48 --coefficients 12 --stride 8",
              list, csv1);
     rc = run_tool(tool, buf, log1);
@@ -546,7 +558,6 @@ static void run_parallel_tests(const char* tool, const char* dir)
 
     snprintf(buf, sizeof(buf),
              "--list \"%s\" --out \"%s\" --overwrite --jobs 4 "
-             "--factors \"1.0,1.5\" --mixes \"0,0.5,1.0\" "
              "--lpc-order 48 --coefficients 12 --stride 8",
              list, csv4);
     rc = run_tool(tool, buf, log4);
@@ -563,7 +574,7 @@ int main(int argc, char** argv)
     const char* mode = "dry";
 
     if (argc < 3) {
-        fprintf(stderr, "Aufruf: %s <tool> <workdir> [dry|render|parallel]\n",
+        fprintf(stderr, "Aufruf: %s <tool> <workdir> [dry|extract|parallel]\n",
                 argv[0]);
         return 2;
     }
@@ -572,8 +583,8 @@ int main(int argc, char** argv)
     if (argc >= 4)
         mode = argv[3];
 
-    if (strcmp(mode, "render") == 0)
-        run_render_tests(tool, dir);
+    if (strcmp(mode, "extract") == 0)
+        run_extract_tests(tool, dir);
     else if (strcmp(mode, "parallel") == 0)
         run_parallel_tests(tool, dir);
     else

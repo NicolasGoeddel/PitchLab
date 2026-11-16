@@ -291,6 +291,46 @@ PlWavStatus pl_wav_load_mono(const char* path, int expectedRate, PlWav* out)
     return status;
 }
 
+int pl_wav_peek_sample_rate(const char* path, int* outRate)
+{
+    FILE* f;
+    unsigned char buf[4096];
+    size_t got, pos;
+
+    if (path == NULL || outRate == NULL)
+        return 0;
+    f = fopen(path, "rb");
+    if (f == NULL)
+        return 0;
+    got = fread(buf, 1, sizeof(buf), f);
+    fclose(f);
+    if (got < 12)
+        return 0;
+    if (!fourcc_is(buf, "RIFF") || !fourcc_is(buf + 8, "WAVE"))
+        return 0;
+
+    pos = 12;
+    while (pos + 8 <= got) {
+        unsigned long chunkSize = le32(buf + pos + 4);
+        size_t data = pos + 8;
+        size_t padded;
+
+        if (fourcc_is(buf + pos, "fmt ")) {
+            if (chunkSize < 8 || data + 8 > got)
+                return 0;
+            *outRate = (int)le32(buf + data + 4);
+            return (*outRate > 0) ? 1 : 0;
+        }
+        if (chunkSize > (unsigned long)got)
+            return 0;
+        padded = chunkSize + (chunkSize & 1u);
+        if (padded > got - data)
+            return 0;
+        pos = data + padded;
+    }
+    return 0;
+}
+
 void pl_wav_free(PlWav* w)
 {
     if (w == NULL)
