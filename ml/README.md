@@ -88,6 +88,14 @@ die Quelle). Stattdessen:
 - **Kapazität:** 3×64 Neuronen (vorher 3×32), `--weight-decay 1e-4` bleibt.
 - Identity-Paare (`--identity-fraction 0.2`) bleiben: sie lehren „bei
   Gleichstand bleibt die Hülle stehen".
+- **Checkpoints:** das jeweils beste Modell wird bei jeder Verbesserung sofort
+  als `formant_model_<rate>.json` geschrieben (Meta mit `"status":
+  "checkpoint"`). Ein Abbruch kostet höchstens die Zeit seit dem letzten
+  Bestwert; nach regulärem Ende steht `"status": "final"` mit allen Metriken.
+- **Tempo:** bei dieser Paarzahl (Millionen) lohnt ein großer
+  `--batch-size` (z. B. 4096). Mit 256 wartet die GPU an tausenden
+  Mini-Schritten; 4096 bringt im 48-kHz-Lauf 5,4 s statt 78 s je Epoche.
+  Der Default bleibt 256.
 
 ### v2 — Identity-Paare, Energie-Term, Regularisierung
 

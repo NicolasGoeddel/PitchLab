@@ -509,6 +509,37 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
           f"weight-decay {args.weight_decay}, Nullinie {null_loss:.3f} dB",
           flush=True)
 
+    # Checkpoints: das jeweils beste Modell sofort auf Platte schreiben, damit
+    # ein Abbruch (Strg-C, Zeitlimit, Absturz) nicht die gesamte Arbeit kostet.
+    out_dir: Path = args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    model_path = out_dir / f"formant_model_{rate}.json"
+    meta_path = out_dir / f"formant_model_{rate}.meta.json"
+
+    def write_checkpoint(epoch: int, val_loss: float, train_loss: float) -> None:
+        _export_model(model, data, rate, model_path)
+        ckpt = {
+            "version": 3,
+            "status": "checkpoint",
+            "rate": rate,
+            "epochen_gelaufen": epoch,
+            "beste_epoche": epoch,
+            "beste_val_db": val_loss,
+            "train_db_letzte": train_loss,
+            "nullinie_db": null_loss,
+            "parameter": n_params,
+            "hidden": args.hidden,
+            "hidden_layers": args.hidden_layers,
+            "lr": args.lr,
+            "batch_size": args.batch_size,
+            "weight_decay": args.weight_decay,
+            "identity_fraction": args.identity_fraction,
+            "hinweis": ("Zwischenstand (bestes Modell bisher); vollstaendige "
+                        "Metriken entstehen nach dem Laufende."),
+        }
+        meta_path.write_text(json.dumps(ckpt, ensure_ascii=False, indent=1),
+                             encoding="utf-8")
+
     best = {"val_loss": float("inf"), "val_mse": float("inf"),
             "epoch": 0, "state": None}
     patience = 0
@@ -519,6 +550,7 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
 
     for epoch in range(1, args.epochs + 1):
         epochs_run = epoch
+        t_epoch = time.perf_counter()
         model.train()
         perm = torch.randperm(n_train, generator=gen).to(device)
         # Einmal mischen, dann zusammenhaengend slicen.
@@ -551,8 +583,9 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
             "val_db": round(val_loss, 4),
             "val_db_null": round(null_loss, 4),
         })
+        dt_epoch = time.perf_counter() - t_epoch
         print(f"[{rate}] Epoche {epoch:4d} | train {train_loss:.4f} dB | "
-              f"val {val_loss:.4f} dB (Null {null_loss:.4f})",
+              f"val {val_loss:.4f} dB (Null {null_loss:.4f}) | {dt_epoch:.1f} s",
               flush=True)
 
         if val_loss < best["val_loss"] - 1e-6:
@@ -563,6 +596,10 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
                           for name, tensor in model.state_dict().items()},
             }
             patience = 0
+            write_checkpoint(epoch, val_loss, train_loss)
+            if args.verbose:
+                print(f"[{rate}] Checkpoint: Epoche {epoch}, "
+                      f"val {val_loss:.4f} dB -> {model_path.name}", flush=True)
         else:
             patience += 1
             if patience >= args.patience:
@@ -652,11 +689,9 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
         "history": history,
     }
 
-    # Export
-    out_dir: Path = args.out_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
-    model_path = out_dir / f"formant_model_{rate}.json"
-    meta_path = out_dir / f"formant_model_{rate}.meta.json"
+    # Abschluss-Export; model_path/meta_path sind seit dem Checkpointing oben
+    # definiert (dort wird das jeweils beste Modell schon geschrieben).
+    metrics["status"] = "final"
     export = _export_model(model, data, rate, model_path)
     with model_path.open("w", encoding="utf-8") as fh:
         json.dump(export, fh, ensure_ascii=False, indent=1)

@@ -126,6 +126,37 @@ Validierungssatz: 2,636 dB (v2: 4,11 dB), weil die Kontinuums-Paarung viele
 kleine Tonhöhenabstände enthält; v1/v2-Zahlen sind deshalb nicht direkt
 vergleichbar.
 
+**Lauf 48 kHz** (3×64 = 9.996 Parameter, Adam 3e-4, weight-decay 1e-4,
+Batch 4096, 20 % Identity). Early Stopping nach Epoche 314 (beste Epoche 214),
+Laufzeit 1713 s. Der Hüllenfehler ist **erstmals besser als die Nullinie**:
+
+| Größe | Modell | Nullinie | Verbesserung |
+|---|---|---|---|
+| mittlerer dB-Hüllenfehler | **2,104 dB** | 2,636 dB | **−20,2 %** |
+| Pegelanteil (Offset) | 1,218 dB | 1,691 dB | −28 % |
+| Formanteil | 1,689 dB | 1,972 dB | −14 % |
+| Median des Fehlers | 1,33 dB | 1,55 dB | — |
+| 90-%-Quantil | 4,68 dB | 6,07 dB | — |
+| gerichteter Bias | +0,16 dB | 0 dB | — |
+
+Bei Pitchfaktor 0 gibt das Netz im Mittel nur 0,046 normierte Einheiten aus;
+der Hüllenfehler gegen die Quelle selbst liegt dann bei 0,058 dB — „nichts
+ändern" ist also antrainiert. Export-Rückprüfung numpy gegen torch: 1,5e-06
+(Toleranz 1e-05). Lernverlauf: Training fällt von 2,27 auf 1,88 dB, die
+Validierung sättigt ab Epoche ~100 bei 2,11–2,13 dB (leichte Überanpassung,
+vom Early Stopping abgefangen).
+
+**Checkpoints.** Das jeweils beste Modell wird bei jeder Verbesserung sofort als
+`formant_model_<rate>.json` geschrieben (im Lauf 38-mal); ein Abbruch kostet
+höchstens die Zeit seit dem letzten Bestwert. Zusätzlich nennt die Epochenzeile
+die Dauer.
+
+**Laufzeit.** Mit `--batch-size 4096` statt 256 sinkt die Epochenzeit von 78 s
+auf 5,4 s, weil die GPU sonst an 23.480 Mini-Schritten pro Epoche auf
+Kernel-Starts wartet (Auslastung vorher 16–35 %). Bei gleicher Wandzeit ist der
+Lauf damit viermal weiter. Der Batch-Default bleibt 256; die Wahl ist im Bericht
+ausgewiesen.
+
 ## Pitch-synchrone FFT als dritter Motor (2026-11-14)
 
 Neu: `src/dsp/pl_psync.{h,c}` (reines C11, nutzt `pl_fft.h`) und der wählbare
