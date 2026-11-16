@@ -102,6 +102,30 @@ Nächster sinnvoller Schritt wäre nicht ein weiterer Filter, sondern eine
 andere Paarstrategie (Frames ähnlicher Tonhöhe mit echtem Zielunterschied) und
 ein pegel-normiertes Hüllmaß im Training.
 
+### v3 — Kontinuums-Paarung und Hüllen-Loss (2026-11-16)
+
+Paradigmenwechsel: nicht mehr auf die Koeffizienten optimieren, sondern auf
+den Klang.
+
+1. **Fünftel-Bänder entfernt.** Quelle und Ziel sind zwei unabhängige
+   Zufallspermutationen *aller* Frames einer Datei. Jeder Frame ist einmal
+   Quelle und einmal Ziel; kleine, mittlere und große Sprünge kommen
+   gleichmäßig vor. Die Option `--quantile` entfällt.
+2. **Hüllen-Loss in torch.** Die Levinson-Rekursion ist als Folge von zwölf
+   Stufenmatrizen `M_i = B_i + k_i·D_i` formuliert und damit differenzierbar;
+   der Verlust ist der mittlere Betragsfehler der dB-Hülle auf 40
+   log-verteilten Frequenzen (100 Hz … 0,45·Rate). `--k1-penalty` und der
+   MSE auf den Koeffizienten sind entfallen. Kreuztest torch gegen numpy:
+   größter Unterschied 0,018 dB (float32), Mittel 3e-5 dB.
+3. **Kapazität** 3×64 Neuronen (`--hidden`, `--hidden-layers`),
+   `--weight-decay 1e-4` bleibt, Identity-Paare bleiben.
+
+Index 48 kHz: 5.766.594 Paare (5.009.217 Training / 757.377 Validierung) —
+fünfmal v2, weil jeder Frame einmal als Quelle dient. Nullinie auf diesem
+Validierungssatz: 2,636 dB (v2: 4,11 dB), weil die Kontinuums-Paarung viele
+kleine Tonhöhenabstände enthält; v1/v2-Zahlen sind deshalb nicht direkt
+vergleichbar.
+
 ## Pitch-synchrone FFT als dritter Motor (2026-11-14)
 
 Neu: `src/dsp/pl_psync.{h,c}` (reines C11, nutzt `pl_fft.h`) und der wählbare

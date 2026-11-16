@@ -1,17 +1,18 @@
-"""Training des neuronalen Formant-Mappings fuer WP-75.
+"""Training des neuronalen Formant-Mappings fuer WP-75 (v3: Huellen-Loss).
 
 Liest den Paar-Index aus ``prepare.py`` (``frames_<rate>.npz``,
 ``pairs_<rate>.npz``, ``stats_<rate>.json``), trainiert je Abtastrate ein
 kleines MLP und schreibt ein selbstbeschreibendes JSON-Modell, das der C-Kern
 spaeter ohne Fremdbibliothek lesen kann.
 
-Grundsaetze:
-  * Raten werden nie gemischt; jede Rate bekommt ein eigenes Modell.
+Paradigma v3:
   * Das Netz sagt die *Differenz* der normierten Koeffizienten voraus
-    (``z_ziel = z_quelle + netz(x)``); "nichts aendern" ist damit der
-    natuerliche Startpunkt.
-  * Neben dem MSE werden ein Nullinien-Referenzwert und ein hoerbares Mass
-    (dB-Fehler der Spektralhuellkurve) ausgewiesen.
+    (``z_ziel = z_quelle + netz(x)``).
+  * Der Verlust liegt **ausschliesslich auf der spektralen Huellkurve in dB**
+    (Levinson-Durbin in torch, also differenzierbar), nicht auf den
+    Koeffizienten. Damit wird direkt der Klang optimiert.
+  * Kein Energie-Term mehr: Pegel und Form werden gemeinsam gelernt.
+  * Referenz ist der Huellenfehler der Nullinie (Quelle unveraendert).
 
 Aufruf::
 
@@ -39,7 +40,7 @@ RATE_CHOICES = (*[str(r) for r in RATES], "all")
 
 N_COEF = 12          # Koeffizienten k1..k12 (Reflexionskoeffizienten)
 N_FEATURES = 13      # 12 Quell-Koeffizienten + 1 Pitch-Faktor
-HIDDEN = 32          # Neuronen je versteckter Schicht
+HIDDEN = 64          # Neuronen je versteckter Schicht
 N_LAYERS = 3         # versteckte Schichten
 
 ENV_N_FREQS = 40     # Frequenzstutzstellen fuer den dB-Huellenfehler
@@ -47,12 +48,14 @@ ENV_F_MIN_HZ = 100.0
 ENV_F_NYQ_FRACTION = 0.45   # obere Stutzstelle als Anteil der Abtastrate
 
 VAL_BATCH = 8192     # Validierung darf gross rechnen (kein Gradient)
+HULL_CHUNK = 20000   # Blockgroesse der numpy-Huellenberechnung
 
+_DB_CLAMP = 200.0
 _EPS = 1e-12
 
 
 # --------------------------------------------------------------------------- #
-# Hilfsfunktionen
+# Hilfsfunktionen (numpy)
 # --------------------------------------------------------------------------- #
 
 def _repo_root() -> Path:
@@ -83,7 +86,7 @@ def _envelope_db(
     k_coef: np.ndarray,
     freqs_hz: np.ndarray,
     rate: int,
-    chunk: int = 4096,
+    chunk: int = HULL_CHUNK,
 ) -> tuple[np.ndarray, int]:
     """Spektralhuellkurve in dB aus Reflexionskoeffizienten.
 
@@ -96,7 +99,7 @@ def _envelope_db(
     w = 2.0 * np.pi * np.asarray(freqs_hz, dtype=np.float64) / float(rate)
     kk = np.arange(1, order + 1, dtype=np.float64)
     e = np.exp(-1j * np.outer(w, kk))          # (F, order)
-    out = np.empty((n, len(freqs_hz)), dtype=np.float64)
+    out = np.empty((n, len(freqs_hz)), dtype=np.float32)
     unstable = 0
     for start in range(0, n, chunk):
         block = k_coef[start:start + chunk].astype(np.float64)
@@ -106,31 +109,21 @@ def _envelope_db(
         a_full = 1.0 - a_sum                   # A(e^jw)
         mag = np.maximum(np.abs(a_full), _EPS)
         db = -20.0 * np.log10(mag)             # (F, m)
-        out[start:start + chunk] = db.T
+        out[start:start + chunk] = np.clip(db.T, -_DB_CLAMP, _DB_CLAMP)
     return out, unstable
 
 
-def _envelope_error_db(
-    k_target: np.ndarray,
-    k_predict: np.ndarray,
-    rate: int,
-) -> dict:
-    """Mittlerer Betragsfehler in dB zwischen Ziel- und Vorhersage-Huelle."""
-    freqs = np.geomspace(ENV_F_MIN_HZ, ENV_F_NYQ_FRACTION * rate, ENV_N_FREQS)
-    db_t, uns_t = _envelope_db(k_target, freqs, rate)
-    db_p, uns_p = _envelope_db(k_predict, freqs, rate)
-    db_t = np.clip(db_t, -200.0, 200.0)
-    db_p = np.clip(db_p, -200.0, 200.0)
-    diff = np.abs(db_p - db_t)
+def _envelope_stats(db_pred: np.ndarray, db_target: np.ndarray) -> dict:
+    """dB-Huellenfehler zerlegt in Betrag, Pegel (Offset) und Form."""
+    err = db_pred.astype(np.float64) - db_target.astype(np.float64)
+    off = err.mean(axis=1)
     return {
-        "mittel_db": float(diff.mean()),
-        "median_db": float(np.median(diff)),
-        "n_instabil_ziel": int(uns_t),
-        "n_instabil_vorhersage": int(uns_p),
-        "n_frames": int(k_target.shape[0]),
-        "n_freqs": int(ENV_N_FREQS),
-        "freq_min_hz": float(freqs[0]),
-        "freq_max_hz": float(freqs[-1]),
+        "mittel_db": float(np.abs(err).mean()),
+        "median_db": float(np.median(np.abs(err))),
+        "bias_db": float(err.mean()),
+        "offset_abs_db": float(np.abs(off).mean()),
+        "form_db": float(np.abs(err - off[:, None]).mean()),
+        "p90_db": float(np.quantile(np.abs(err), 0.9)),
     }
 
 
@@ -147,24 +140,81 @@ def _pair_weights(path_id: np.ndarray, src: np.ndarray, mode: str) -> np.ndarray
 
 
 # --------------------------------------------------------------------------- #
+# Huellen-Loss in torch (differenzierbar)
+# --------------------------------------------------------------------------- #
+
+def _step_matrices(device: torch.device, dtype: torch.dtype):
+    """Konstantmatrizen der Levinson-step-up-Rekursion.
+
+    Stufe ``i`` ist ``next = M_i @ cur`` mit ``M_i = B_i + k_i * D_i``;
+    ``B_i`` ist die Einheitsmatrix ohne den Diagonaleintrag ``(i,i)``,
+    ``D_i`` traegt ``+1`` auf ``(i,0)`` und ``-1`` auf ``(j, i-j)`` fuer
+    ``1 <= j < i``.  Damit besteht die Rekursion aus 12 batched Matrizen statt
+    aus 78 Einzeloperationen.
+    """
+    order = N_COEF
+    size = order + 1
+    eye = torch.eye(size, device=device, dtype=dtype)
+    base = torch.zeros(order, size, size, device=device, dtype=dtype)
+    delta = torch.zeros_like(base)
+    for i in range(1, order + 1):
+        base[i - 1] = eye
+        base[i - 1, i, i] = 0.0
+        delta[i - 1, i, 0] = 1.0
+        for j in range(1, i):
+            delta[i - 1, j, i - j] = -1.0
+    return base, delta
+
+
+def _direct_from_reflection_torch(
+    k: torch.Tensor, base: torch.Tensor, delta: torch.Tensor
+) -> torch.Tensor:
+    """``k`` (B,12) -> Direktform ``a`` (B,13) mit ``a[:,0] = 1``."""
+    batch = k.shape[0]
+    mats = base.unsqueeze(0) + k.unsqueeze(-1).unsqueeze(-1) * delta.unsqueeze(0)
+    vec = torch.zeros(batch, N_COEF + 1, 1, device=k.device, dtype=k.dtype)
+    vec[:, 0, 0] = 1.0
+    for i in range(N_COEF):
+        vec = torch.bmm(mats[:, i], vec)
+    return vec.squeeze(-1)
+
+
+def _hull_db_torch(
+    k: torch.Tensor,
+    base: torch.Tensor,
+    delta: torch.Tensor,
+    e: torch.Tensor,
+) -> torch.Tensor:
+    """dB-Huellkurve ``(B, F)`` aus Reflexionskoeffizienten ``(B,12)``."""
+    a = _direct_from_reflection_torch(k, base, delta)
+    # e ist (F, 12) mit e[f, l] = exp(-j (l+1) w_f)
+    a_sum = torch.matmul(a[:, 1:].to(e.dtype), e.transpose(0, 1))  # (B, F)
+    mag = (1.0 - a_sum).abs().clamp_min(_EPS)
+    db = -20.0 * torch.log10(mag)
+    return torch.clamp(db, -_DB_CLAMP, _DB_CLAMP)
+
+
+# --------------------------------------------------------------------------- #
 # Modell
 # --------------------------------------------------------------------------- #
 
 class FormantMLP(nn.Module):
-    """13 -> 32 -> 32 -> 32 -> 12, tanh versteckt, lineare Ausgabe (Differenz)."""
+    """13 -> n x hidden (tanh) -> 12, lineare Ausgabe der Differenz."""
 
     def __init__(self, n_in: int = N_FEATURES, hidden: int = HIDDEN,
-                 n_out: int = N_COEF) -> None:
+                 n_out: int = N_COEF, n_layers: int = N_LAYERS) -> None:
         super().__init__()
-        self.fc1 = nn.Linear(n_in, hidden)
-        self.fc2 = nn.Linear(hidden, hidden)
-        self.fc3 = nn.Linear(hidden, hidden)
-        self.out = nn.Linear(hidden, n_out)
+        self.body = nn.ModuleList()
+        prev = n_in
+        for _ in range(n_layers):
+            self.body.append(nn.Linear(prev, hidden))
+            prev = hidden
+        self.out = nn.Linear(prev, n_out)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h = torch.tanh(self.fc1(x))
-        h = torch.tanh(self.fc2(h))
-        h = torch.tanh(self.fc3(h))
+        h = x
+        for layer in self.body:
+            h = torch.tanh(layer(h))
         return self.out(h)
 
 
@@ -191,14 +241,13 @@ def _load_rate(rate: int, pairs_dir: Path) -> dict:
 
     # Normalisierung aus dem Trainingsanteil derselben Rate.
     stats_path = pairs_dir / f"stats_{rate}.json"
+    mean = np.empty(0, dtype=np.float32)
+    std = np.empty(0, dtype=np.float32)
     if stats_path.is_file():
         stats = json.loads(stats_path.read_text(encoding="utf-8"))
         coef = stats.get("koeffizienten", {})
         mean = np.asarray(coef.get("mittelwert", []), dtype=np.float32)
         std = np.asarray(coef.get("streuung", []), dtype=np.float32)
-    else:
-        mean = np.empty(0, dtype=np.float32)
-        std = np.empty(0, dtype=np.float32)
     if mean.shape[0] != N_COEF or std.shape[0] != N_COEF:
         # Fallback: direkt aus den Trainingsframes rechnen.
         train_frames = np.unique(np.concatenate(
@@ -210,17 +259,15 @@ def _load_rate(rate: int, pairs_dir: Path) -> dict:
     std = np.where(std < 1e-8, 1.0, std).astype(np.float32)
 
     # Merkmale: normierte Quell-Koeffizienten + Pitchfaktor in Oktaven.
-    z_src = (k[src] - mean) / std
-    z_tgt = (k[tgt] - mean) / std
+    z_src = ((k[src] - mean) / std).astype(np.float32)
+    z_tgt = ((k[tgt] - mean) / std).astype(np.float32)
     f0_src = np.maximum(f0[src], 1e-3)
     f0_tgt = np.maximum(f0[tgt], 1e-3)
     pitch = np.log2(f0_tgt / f0_src).astype(np.float32)
     x = np.concatenate([z_src, pitch[:, None]], axis=1).astype(np.float32)
-    dz = (z_tgt - z_src).astype(np.float32)
 
     return {
-        "x": x, "z_src": z_src.astype(np.float32),
-        "z_tgt": z_tgt.astype(np.float32), "dz": dz,
+        "x": x, "z_src": z_src, "z_tgt": z_tgt,
         "split": split, "path_id": path_id, "src": src,
         "mean": mean, "std": std,
         "n_frames": int(k.shape[0]),
@@ -232,17 +279,16 @@ def _load_rate(rate: int, pairs_dir: Path) -> dict:
 # --------------------------------------------------------------------------- #
 
 def _export_model(model: FormantMLP, data: dict, rate: int,
-                  metrics: dict, path: Path) -> dict:
+                  path: Path) -> dict:
     """Modell als selbstbeschreibendes JSON ablegen (RTNeural-Anordnung)."""
     sd = {name: tensor.detach().cpu().numpy()
           for name, tensor in model.state_dict().items()}
     layers: list[dict] = []
-    for name, has_tanh in (("fc1", True), ("fc2", True),
-                           ("fc3", True), ("out", False)):
-        weights = sd[f"{name}.weight"].astype(np.float64)   # torch: [aus][ein]
-        bias = sd[f"{name}.bias"].astype(np.float64)
+    for idx, _ in enumerate(model.body):
+        weights = sd[f"body.{idx}.weight"].astype(np.float64)  # [aus][ein]
+        bias = sd[f"body.{idx}.bias"].astype(np.float64)
         layers.append({
-            "name": name,
+            "name": f"dense{idx + 1}",
             "type": "dense",
             # [eingang][ausgang]: Zeile i enthaelt die Gewichte des
             # Eingangsneurons i zu allen Ausgangsneuronen. Entspricht der
@@ -251,20 +297,26 @@ def _export_model(model: FormantMLP, data: dict, rate: int,
             "weights": weights.T.tolist(),
             "bias": bias.tolist(),
         })
-        if has_tanh:
-            layers.append({"name": f"{name}_tanh", "type": "tanh"})
+        layers.append({"name": f"tanh{idx + 1}", "type": "tanh"})
+    weights = sd["out.weight"].astype(np.float64)
+    bias = sd["out.bias"].astype(np.float64)
+    layers.append({
+        "name": "out", "type": "dense", "layout": "[eingang][ausgang]",
+        "weights": weights.T.tolist(), "bias": bias.tolist(),
+    })
 
     k_mean = data["mean"].astype(float).tolist()
     k_std = data["std"].astype(float).tolist()
     export = {
         "format": "pitchlab-formant-mlp",
-        "version": 1,
+        "version": 3,
         "rate": int(rate),
         "in_shape": [N_FEATURES],
         "out_shape": [N_COEF],
         "layer_layout": "[eingang][ausgang]",
         "skip_connection": "z_ziel = z_quelle + netz(x)",
         "hidden_activation": "tanh",
+        "n_hidden_layers": len(model.body),
         "feature_order": (
             [f"z_k{i}" for i in range(1, N_COEF + 1)]
             + ["log2_f0_ratio"]
@@ -280,7 +332,6 @@ def _export_model(model: FormantMLP, data: dict, rate: int,
         "center_mean": k_mean,
         "center_std": k_std,
         "layers": layers,
-        "metrics": metrics,
     }
     with path.open("w", encoding="utf-8") as fh:
         json.dump(export, fh, ensure_ascii=False, indent=1)
@@ -330,7 +381,8 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
     t_start = time.perf_counter()
     data = _load_rate(rate, args.pairs_dir)
     x = data["x"]
-    dz = data["dz"]
+    z_src_all = data["z_src"]
+    z_tgt_all = data["z_tgt"]
     split = data["split"]
     src = data["src"]
 
@@ -342,13 +394,16 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
             f"Validierung {int(val_mask.sum())}) - nichts zu trainieren."
         )
 
-    x_tr, dz_tr = x[train_mask], dz[train_mask]
+    x_tr = x[train_mask]
+    z_src_tr = z_src_all[train_mask]
+    z_tgt_tr = z_tgt_all[train_mask].copy()
     src_tr = src[train_mask]
-    x_val, dz_val = x[val_mask], dz[val_mask]
-    z_src_val = data["z_src"][val_mask]
+    x_val = x[val_mask]
+    z_src_val = z_src_all[val_mask]
+    z_tgt_val = z_tgt_all[val_mask]
 
-    # Identity-Paare: Quell-Frame gegen sich selbst (Pitchfaktor 0, Delta 0).
-    # Ohne sie lernt das Netz nie, dass Gleichstand "nichts tun" bedeutet.
+    # Identity-Paare: Quell-Frame gegen sich selbst (Pitchfaktor 0, Ziel =
+    # Quelle). Sie lehren "bei Gleichstand bleibt die Huelle stehen".
     n_identity = 0
     if args.identity_fraction > 0.0:
         n_identity = int(round(args.identity_fraction * x_tr.shape[0]))
@@ -357,11 +412,30 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
         pick = pick_rng.integers(0, x_tr.shape[0], size=n_identity)
         xi = x_tr[pick].copy()
         xi[:, -1] = 0.0
+        z_identity = z_src_tr[pick]
         x_tr = np.concatenate([x_tr, xi], axis=0)
-        dz_tr = np.concatenate(
-            [dz_tr, np.zeros((n_identity, N_COEF), dtype=np.float32)], axis=0)
+        z_src_tr = np.concatenate([z_src_tr, z_identity], axis=0)
+        z_tgt_tr = np.concatenate([z_tgt_tr, z_identity], axis=0)
         src_tr = np.concatenate([src_tr, src_tr[pick]])
     w_tr = _pair_weights(data["path_id"], src_tr, args.weighting)
+
+    # Ziel-Huellen einmal vorab (in numpy) berechnen.
+    std = data["std"].astype(np.float64)
+    mean = data["mean"].astype(np.float64)
+    freqs = np.geomspace(ENV_F_MIN_HZ, ENV_F_NYQ_FRACTION * rate, ENV_N_FREQS)
+    t_hull = time.perf_counter()
+    k_tgt_tr = z_tgt_tr.astype(np.float64) * std + mean
+    db_tr, uns_tr = _envelope_db(k_tgt_tr, freqs, rate)
+    del k_tgt_tr, z_tgt_tr
+    k_tgt_val = z_tgt_val.astype(np.float64) * std + mean
+    db_val, uns_val = _envelope_db(k_tgt_val, freqs, rate)
+    k_src_val = z_src_val.astype(np.float64) * std + mean
+    db_src_val, _ = _envelope_db(k_src_val, freqs, rate)
+    del k_tgt_val, k_src_val
+    print(f"[{rate}] Ziel-Huellen vorberechnet in "
+          f"{time.perf_counter() - t_hull:.1f} s "
+          f"(instabile Frames: Training {uns_tr}, Validierung {uns_val})",
+          flush=True)
 
     device = torch.device(
         args.device if args.device != "auto"
@@ -376,20 +450,52 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
               f"kosten etwas Tempo, sichern aber reproduzierbare Laeufe.",
               flush=True)
 
+    dtype = torch.float32
+    base, delta = _step_matrices(device, dtype)
+    w_rad = 2.0 * np.pi * freqs / float(rate)
+    e_np = np.exp(-1j * np.outer(w_rad, np.arange(1, N_COEF + 1)))
+    e_t = torch.from_numpy(e_np).to(torch.complex64).to(device)
+    std_t = torch.from_numpy(std.astype(np.float32)).to(device)
+    mean_t = torch.from_numpy(mean.astype(np.float32)).to(device)
+
     x_tr_t = torch.from_numpy(x_tr).to(device)
-    dz_tr_t = torch.from_numpy(dz_tr).to(device)
+    z_src_tr_t = torch.from_numpy(z_src_tr).to(device)
+    db_tr_t = torch.from_numpy(db_tr).to(device)
     w_tr_t = torch.from_numpy(w_tr).to(device)
     x_val_t = torch.from_numpy(x_val).to(device)
-    dz_val_t = torch.from_numpy(dz_val).to(device)
+    z_src_val_t = torch.from_numpy(z_src_val).to(device)
+    db_val_t = torch.from_numpy(db_val).to(device)
+    db_src_val_t = torch.from_numpy(db_src_val).to(device)
 
-    # Nullinie: Netz liefert 0, Vorhersage ist die Quelle selbst.
+    def hull_loss(z_src_b, pred_b, db_b, w_b=None):
+        k_pred = (z_src_b + pred_b) * std_t + mean_t
+        db_pred = _hull_db_torch(k_pred, base, delta, e_t)
+        err = (db_pred - db_b).abs()
+        pair = err.mean(dim=1)
+        if w_b is None:
+            return pair.mean(), db_pred
+        return (pair * w_b).sum() / w_b.sum(), db_pred
+
+    def eval_chunks(x_t, z_src_t):
+        """Vorhersage und dB-Huelle blockweise.
+
+        Die Levinson-Matrizen sind ``(B,12,13,13)`` gross; die ganze
+        Validierung auf einmal sprengt den GPU-Speicher. ``model`` wird erst
+        weiter unten definiert und hier zur Laufzeit aufgeloest.
+        """
+        preds, dbs = [], []
+        for s in range(0, x_t.shape[0], VAL_BATCH):
+            pred = model(x_t[s:s + VAL_BATCH])
+            k_pred = (z_src_t[s:s + VAL_BATCH] + pred) * std_t + mean_t
+            preds.append(pred)
+            dbs.append(_hull_db_torch(k_pred, base, delta, e_t))
+        return torch.cat(preds), torch.cat(dbs)
+
+    # Nullinie: Netz liefert 0, die Vorhersage ist die Quelle selbst.
     with torch.no_grad():
-        err0 = dz_val_t
-        null_mse = float((err0 * err0).mean())
-        null_k1 = float((err0[:, 0] ** 2).mean())
-        null_loss = null_mse + args.k1_penalty * null_k1
+        null_loss = float((db_src_val_t - db_val_t).abs().mean())
 
-    model = FormantMLP().to(device)
+    model = FormantMLP(hidden=args.hidden, n_layers=args.hidden_layers).to(device)
     n_params = int(sum(p.numel() for p in model.parameters()))
     opt = torch.optim.Adam(model.parameters(), lr=args.lr,
                            weight_decay=args.weight_decay)
@@ -398,9 +504,9 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
 
     print(f"[{rate}] {int(x_tr.shape[0])} Training "
           f"({int(train_mask.sum())} echt + {n_identity} Identity) / "
-          f"{int(val_mask.sum())} Validierung, {n_params} Parameter, "
-          f"k1-Penalty {args.k1_penalty}, weight-decay {args.weight_decay}, "
-          f"Nullinie MSE {null_mse:.5f} (Verlust {null_loss:.5f})",
+          f"{int(val_mask.sum())} Validierung, {n_params} Parameter "
+          f"({args.hidden_layers}x{args.hidden}), Huellen-Loss in dB, "
+          f"weight-decay {args.weight_decay}, Nullinie {null_loss:.3f} dB",
           flush=True)
 
     best = {"val_loss": float("inf"), "val_mse": float("inf"),
@@ -415,22 +521,19 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
         epochs_run = epoch
         model.train()
         perm = torch.randperm(n_train, generator=gen).to(device)
-        # Einmal mischen, dann zusammenhaengend slicen: gleiche Reihenfolge,
-        # aber ohne Index-Kopie je Batch. Verlust bleibt auf dem Geraet und
-        # wird nur einmal je Epoche nach Python geholt (kein Sync je Batch).
+        # Einmal mischen, dann zusammenhaengend slicen.
         xp = x_tr_t[perm]
-        dp = dz_tr_t[perm]
+        zp = z_src_tr_t[perm]
+        dp = db_tr_t[perm]
         wp = w_tr_t[perm]
         total = torch.zeros((), device=device)
         for start in range(0, n_train, batch):
             xb = xp[start:start + batch]
+            zb = zp[start:start + batch]
             db = dp[start:start + batch]
             wb = wp[start:start + batch]
             pred = model(xb)
-            err = pred - db
-            mse = ((err * err).mean(dim=1) * wb).sum() / wb.sum()
-            k1 = ((pred[:, 0] ** 2) * wb).sum() / wb.sum()
-            loss = mse + args.k1_penalty * k1
+            loss, _ = hull_loss(zb, pred, db, wb)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
@@ -439,33 +542,22 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
 
         model.eval()
         with torch.no_grad():
-            parts = [model(x_val_t[s:s + VAL_BATCH])
-                     for s in range(0, x_val.shape[0], VAL_BATCH)]
-            pred_val = torch.cat(parts)
-            err = pred_val - dz_val_t
-            val_mse = float((err * err).mean())
-            val_k1 = float((pred_val[:, 0] ** 2).mean())
-            val_loss = val_mse + args.k1_penalty * val_k1
-            mean_abs_k1 = float(err[:, 0].abs().mean())
-            mean_abs_all = float(err.abs().mean())
+            _, db_pred_val = eval_chunks(x_val_t, z_src_val_t)
+            val_loss = float((db_pred_val - db_val_t).abs().mean())
 
         history.append({
             "epoche": epoch,
-            "train_loss": round(train_loss, 6),
-            "val_loss": round(val_loss, 6),
-            "val_mse": round(val_mse, 6),
-            "mean_abs_k1": round(mean_abs_k1, 6),
-            "mean_abs_alle": round(mean_abs_all, 6),
+            "train_db": round(train_loss, 4),
+            "val_db": round(val_loss, 4),
+            "val_db_null": round(null_loss, 4),
         })
-        print(f"[{rate}] Epoche {epoch:4d} | train {train_loss:.5f} | "
-              f"val {val_loss:.5f} (Null {null_loss:.5f}) | "
-              f"|k1| {mean_abs_k1:.5f} | alle {mean_abs_all:.5f}",
+        print(f"[{rate}] Epoche {epoch:4d} | train {train_loss:.4f} dB | "
+              f"val {val_loss:.4f} dB (Null {null_loss:.4f})",
               flush=True)
 
-        if val_loss < best["val_loss"] - 1e-9:
+        if val_loss < best["val_loss"] - 1e-6:
             best = {
                 "val_loss": val_loss,
-                "val_mse": val_mse,
                 "epoch": epoch,
                 "state": {name: tensor.detach().clone()
                           for name, tensor in model.state_dict().items()},
@@ -483,50 +575,47 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
         model.load_state_dict(best["state"])
     model.eval()
     with torch.no_grad():
-        parts = [model(x_val_t[s:s + VAL_BATCH])
-                 for s in range(0, x_val.shape[0], VAL_BATCH)]
-        pred_best = torch.cat(parts)
-        err = pred_best - dz_val_t
-        best_val_mse = float((err * err).mean())
-        best_val_k1 = float((pred_best[:, 0] ** 2).mean())
-        best_val_loss = best_val_mse + args.k1_penalty * best_val_k1
-        mean_abs_k1 = float(err[:, 0].abs().mean())
-        mean_abs_all = float(err.abs().mean())
+        pred_best, db_pred_val = eval_chunks(x_val_t, z_src_val_t)
+        best_val_loss = float((db_pred_val - db_val_t).abs().mean())
+        db_pred_np = db_pred_val.cpu().numpy().astype(np.float64)
+        dz_best = (pred_best
+                   - torch.from_numpy(z_tgt_val).to(device)).cpu().numpy()
+        # Normierter MSE bleibt als Diagnose (nicht mehr Trainingsziel).
+        best_val_mse = float(np.mean(dz_best.astype(np.float64) ** 2))
         # Pitchfaktor 0: Vorhersage muss nahe der Quelle liegen.
-        x_pitch0 = x_val_t.clone()
-        x_pitch0[:, -1] = 0.0
-        pred0 = torch.cat([model(x_pitch0[s:s + VAL_BATCH])
-                           for s in range(0, x_val.shape[0], VAL_BATCH)])
+        x_pitch0 = torch.cat(
+            [x_val_t[:, :-1], torch.zeros_like(x_val_t[:, :1])], dim=1)
+        pred0, db_pred0 = eval_chunks(x_pitch0, z_src_val_t)
         pitch0_delta = float(pred0.abs().mean())
+        pitch0_db = float((db_pred0 - db_src_val_t).abs().mean())
 
-    # Hoerbares Mass: dB-Fehler der Spektralhuellkurve.
-    std = data["std"].astype(np.float64)
-    mean = data["mean"].astype(np.float64)
-    k_tgt_val = data["z_tgt"][val_mask].astype(np.float64) * std + mean
-    pred_np = pred_best.cpu().numpy().astype(np.float64)
-    z_src_val_np = z_src_val.astype(np.float64)
-    k_pred_val = (z_src_val_np + pred_np) * std + mean
-    k_null_val = z_src_val_np * std + mean
-    env_model = _envelope_error_db(k_tgt_val, k_pred_val, rate)
-    env_null = _envelope_error_db(k_tgt_val, k_null_val, rate)
+    env_model = _envelope_stats(db_pred_np, db_val.astype(np.float64))
+    env_null = _envelope_stats(db_src_val.astype(np.float64),
+                              db_val.astype(np.float64))
 
-    improvement_pct = (1.0 - best_val_mse / null_mse) * 100.0 if null_mse > 0 else 0.0
-    improvement_loss_pct = (1.0 - best_val_loss / null_loss) * 100.0 if null_loss > 0 else 0.0
+    improvement_db = (1.0 - best_val_loss / null_loss) * 100.0 if null_loss > 0 else 0.0
+    improvement_mean = (
+        (1.0 - env_model["mittel_db"] / env_null["mittel_db"]) * 100.0
+        if env_null["mittel_db"] > 0 else 0.0
+    )
 
     runtime = time.perf_counter() - t_start
     metrics = {
+        "version": 3,
         "rate": rate,
         "epochen_gelaufen": epochs_run,
         "beste_epoche": best["epoch"],
         "epochen_limit": args.epochs,
         "patience": args.patience,
         "parameter": n_params,
+        "hidden": args.hidden,
+        "hidden_layers": args.hidden_layers,
         "lr": args.lr,
         "batch_size": args.batch_size,
-        "k1_penalty": args.k1_penalty,
         "weight_decay": args.weight_decay,
         "weighting": args.weighting,
         "identity_fraction": args.identity_fraction,
+        "verlust": "mean|dB-Huelle Vorhersage - Ziel|",
         "seed": args.seed,
         "device": str(device),
         "paare": {
@@ -536,27 +625,28 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
             "validierung": int(val_mask.sum()),
         },
         "validierung": {
-            "mse": best_val_mse,
-            "k1_term": best_val_k1,
-            "loss": best_val_loss,
-            "mean_abs_k1": mean_abs_k1,
-            "mean_abs_alle": mean_abs_all,
+            "db_huelle": best_val_loss,
+            "mse_normiert": best_val_mse,
         },
         "nullinie": {
-            "mse": null_mse,
-            "k1_term": null_k1,
-            "loss": null_loss,
+            "db_huelle": null_loss,
+            "mse_normiert": float(np.mean(
+                (z_src_val.astype(np.float64) - z_tgt_val.astype(np.float64)) ** 2)),
         },
-        "verbesserung_prozent_mse": improvement_pct,
-        "verbesserung_prozent_loss": improvement_loss_pct,
+        "verbesserung_prozent_db": improvement_db,
+        "verbesserung_prozent_mittelwert": improvement_mean,
         "huellenfehler_db": {
             "modell": env_model,
             "nullinie": env_null,
+            "n_freqs": int(ENV_N_FREQS),
+            "freq_min_hz": float(freqs[0]),
+            "freq_max_hz": float(freqs[-1]),
         },
         "pitch_null_test": {
             "mean_abs_delta": pitch0_delta,
-            "hinweis": ("Mittlerer Betrag der Netzausgabe bei Pitchfaktor 0; "
-                        "nahe 0 heisst: Vorhersage liegt nahe der Quelle."),
+            "db_huelle": pitch0_db,
+            "hinweis": ("Bei Pitchfaktor 0: mittlerer Betrag der Netzausgabe "
+                        "und mittlerer Huellenfehler gegen die Quelle selbst."),
         },
         "laufzeit_s": round(runtime, 1),
         "history": history,
@@ -567,24 +657,20 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     model_path = out_dir / f"formant_model_{rate}.json"
     meta_path = out_dir / f"formant_model_{rate}.meta.json"
-    export = _export_model(model, data, rate, metrics, model_path)
-    verify = _verify_export(model, export, x_val)
-    metrics["export_pruefung"] = verify
-
+    export = _export_model(model, data, rate, model_path)
+    with model_path.open("w", encoding="utf-8") as fh:
+        json.dump(export, fh, ensure_ascii=False, indent=1)
     # Export erneut laden, damit die Rueckpruefung wirklich die Datei testet.
     with model_path.open("r", encoding="utf-8") as fh:
         reloaded = json.load(fh)
-    verify2 = _verify_export(model, reloaded, x_val)
-    metrics["export_pruefung"] = verify2
-    with model_path.open("w", encoding="utf-8") as fh:
-        json.dump(export, fh, ensure_ascii=False, indent=1)
+    verify = _verify_export(model, reloaded, x_val)
+    metrics["export_pruefung"] = verify
     with meta_path.open("w", encoding="utf-8") as fh:
         json.dump(metrics, fh, ensure_ascii=False, indent=1)
 
-    print(f"[{rate}] fertig: val MSE {best_val_mse:.5f} vs Null {null_mse:.5f} "
-          f"({improvement_pct:+.1f} %), Huellenfehler "
-          f"{env_model['mittel_db']:.2f} dB vs {env_null['mittel_db']:.2f} dB, "
-          f"Export max diff {verify2['max_abs_diff']:.2e}, "
+    print(f"[{rate}] fertig: Huelle {best_val_loss:.3f} dB vs Null "
+          f"{null_loss:.3f} dB ({improvement_db:+.1f} %), "
+          f"Export max diff {verify['max_abs_diff']:.2e}, "
           f"{runtime:.1f} s", flush=True)
     print(f"[{rate}] Modell: {model_path} ({model_path.stat().st_size} B), "
           f"Meta: {meta_path} ({meta_path.stat().st_size} B)", flush=True)
@@ -603,6 +689,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Trainiert je Abtastrate ein kleines MLP, das die normierten "
             "Formant-Koeffizienten verschiebt (Differenz zur Quelle). "
+            "Verlust ist der dB-Fehler der Spektralhuellkurve. "
             "Raten werden nie gemischt."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
@@ -623,12 +710,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Lernrate (Adam); kleiner gegen Overfitting")
     p.add_argument("--weight-decay", type=float, default=1e-4,
                    help="L2-Regularisierung im Optimizer")
-    p.add_argument("--k1-penalty", type=float, default=10.0,
-                   help="Gewicht des Energie-Terms (Delta z1)^2; hoch haelt "
-                        "den ersten Koeffizienten bei der Quelle")
+    p.add_argument("--hidden", type=int, default=HIDDEN,
+                   help="Neuronen je versteckter Schicht")
+    p.add_argument("--hidden-layers", type=int, default=N_LAYERS,
+                   help="Anzahl versteckter Schichten")
     p.add_argument("--identity-fraction", type=float, default=0.2,
                    help="Anteil kuenstlicher Identity-Paare im Training "
-                        "(0 = aus): Pitchfaktor 0, Delta 0")
+                        "(0 = aus): Pitchfaktor 0, Ziel = Quelle")
     p.add_argument("--weighting", choices=("per-file", "none"), default="per-file",
                    help="Datei-Gewichtung: jede Datei zaehlt gleich viel")
     p.add_argument("--patience", type=int, default=100,
@@ -647,7 +735,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.epochs < 1:
         print("Fehler: --epochs muss >= 1 sein", flush=True)
         return 2
-    if args.pairs_dir.is_dir() is False:
+    if args.hidden < 1 or args.hidden_layers < 1:
+        print("Fehler: --hidden und --hidden-layers muessen >= 1 sein",
+              flush=True)
+        return 2
+    if not args.pairs_dir.is_dir():
         print(f"Fehler: --pairs-dir nicht gefunden: {args.pairs_dir}", flush=True)
         return 2
 

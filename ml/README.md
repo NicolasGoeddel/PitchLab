@@ -60,13 +60,34 @@ Je Rate entsteht ein eigenes Modell unter `<repo>/build-dg/models`:
 | `formant_model_<rate>.meta.json` | Epochen, bestes Validierungsmaß, Nullinie, dB-Hüllenfehler, Parameterzahl, Lernhistorie |
 
 Architektur: 13 Eingänge (12 normierte Quell-Koeffizienten + `log2(f0_ziel/f0_quelle)`),
-drei versteckte Schichten à 32 Neuronen mit `tanh`, lineare Ausgabe von 12 Werten.
-Das Netz sagt die **Differenz** voraus (`z_ziel = z_quelle + netz(x)`), „nichts ändern"
-ist damit der natürliche Startpunkt. Die Schichtgewichte stehen als `[eingang][ausgang]`
-im JSON (RTNeural-Konvention), damit ein späterer Tausch möglich bleibt.
+drei versteckte Schichten à 64 Neuronen mit `tanh` (`--hidden`, `--hidden-layers`),
+lineare Ausgabe von 12 Werten. Das Netz sagt die **Differenz** voraus
+(`z_ziel = z_quelle + netz(x)`), „nichts ändern" ist damit der natürliche
+Startpunkt. Die Schichtgewichte stehen als `[eingang][ausgang]` im JSON
+(RTNeural-Konvention), damit ein späterer Tausch möglich bleibt.
 
-Gemessen wird neben MSE ein Nullinien-Referenzwert (Netz = 0) und der mittlere
-Betragsfehler der Spektralhüllkurve in dB, damit die Zahl hörbar einordenbar ist.
+Trainingsziel ist **ausschließlich der dB-Fehler der Spektralhüllkurve**
+(Levinson-Durbin in torch, also differenzierbar). Referenz ist der Hüllenfehler
+der Nullinie (Quelle unverändert); die Meta-Datei weist ihn samt Zerlegung in
+Pegel (Offset) und Form aus.
+
+### v3 — Kontinuums-Paarung und Hüllen-Loss
+
+Der MSE auf den Koeffizienten und die `--k1-penalty` sind entfallen: der
+Koeffizienten-Raum ist nicht der Klang, und eine Energie-Strafe zwingt bei
+höheren Tönen den falschen Pegel (die Ziel-Hülle ist im Mittel 2,3 dB lauter als
+die Quelle). Stattdessen:
+
+- **Paarung über das ganze Kontinuum:** Quelle und Ziel sind zwei unabhängige
+  Zufallspermutationen *aller* Frames einer Datei (keine Fünftel-Bänder). Damit
+  kommen kleine, mittlere und große Sprünge gleichmäßig vor; die Zahl der Paare
+  steigt auf etwa einen Paar je Frame.
+- **Verlust = mittlerer Betragsfehler der dB-Hülle** auf 40 log-verteilten
+  Frequenzen (100 Hz … 0,45·Abtastrate). Pegel und Form werden gemeinsam
+  gelernt, keine Energiestrafe.
+- **Kapazität:** 3×64 Neuronen (vorher 3×32), `--weight-decay 1e-4` bleibt.
+- Identity-Paare (`--identity-fraction 0.2`) bleiben: sie lehren „bei
+  Gleichstand bleibt die Hülle stehen".
 
 ### v2 — Identity-Paare, Energie-Term, Regularisierung
 
@@ -94,7 +115,7 @@ enthielt. Seit v2 gilt:
    Sängers in Training und Validierung und die Validierung wird zu optimistisch.
 3. **Kein Zeitfenster-Zwang bei der Paarung.** Innerhalb einer Aufnahme ist der
    Vokal konstant; der zeitliche Abstand zwischen Quell- und Ziel-Frame trägt
-   keine Information. Gepaart wird frei: unteres gegen oberes F0-Fünftel
+   keine Information. Gepaart wird frei über das ganze Tonhöhen-Kontinuum
    derselben Datei.
 
 ## Verarbeitung in Kurzform
@@ -108,9 +129,9 @@ enthielt. Seit v2 gilt:
    unterschiedlicher Analysesprünge kein brauchbarer Zeitanker.
 4. Dateien mit zu kleiner Tonhöhenspanne ausschließen (Default 0 = keine
    Bedingung; der Schwellenwert bleibt als Option verfügbar).
-5. Unteres/oberes F0-Fünftel je Datei bilden, beide Listen unabhängig mischen,
-   rangweise paaren, Mindest-Tonhöhenabstand prüfen (Default 0 = keine
-   Bedingung), Paarzahl je Datei deckeln.
+5. Quelle und Ziel je Datei unabhängig über alle Frames permutieren und
+   rangweise paaren (voller Tonhöhenbereich); Mindest-Tonhöhenabstand prüfen
+   (Default 0 = keine Bedingung), Paarzahl je Datei deckeln.
 6. Sänger mischen, Validierungsanteil abtrennen.
 7. Koeffizienten-Statistik ausschließlich aus dem Trainingsanteil derselben Rate.
 

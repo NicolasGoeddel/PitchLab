@@ -2,8 +2,10 @@
 
 Liest die Merkmals-CSVs des C-Extraktors (``tools/pl_dataset_gen.c``, Format
 v0.4), filtert unbrauchbare Frames, gruppiert sie je Datei und bildet
-Quell-/Ziel-Paare *innerhalb derselben Datei*: Frames aus dem unteren
-Tonhoehen-Fuenftel gegen Frames aus dem oberen Fuenftel.
+Quell-/Ziel-Paare *innerhalb derselben Datei*: ein zufaelliger Quell-Frame aus
+der ganzen Datei gegen einen zufaelligen Ziel-Frame derselben Datei. Damit ist
+das gesamte Tonhoehen-Kontinuum vertreten (kleine, mittlere und grosse
+Spruenge), nicht nur die beiden Rand-Fuenftel.
 
 Grundsaetze (bewusst festgeschrieben):
   * Abtastraten werden niemals gemischt.
@@ -58,7 +60,6 @@ _EMPTY_COUNTERS = {
     "dateien_dublette": 0,
     "dateien_spanne_zu_klein": 0,
     "dateien_ohne_frames": 0,
-    "band_zu_klein": 0,
     "paare_verworfen_intervall": 0,
     "paare_verworfen_limit": 0,
     # Referenzzaehler fuer den getrennten Effekt beider Schwellen (alt=2 neu=7).
@@ -305,26 +306,16 @@ def _process_file(
         counters["dateien_spanne_zu_klein"] += 1
         return None
 
-    # Fuenftel-Baender
+    # Kontinuums-Paarung ohne Zeit- und ohne Tonhoehen-Bedingung: Quelle und
+    # Ziel sind zwei unabhaengige Zufallspermutationen *aller* Frames der
+    # Datei. Jeder Frame ist damit einmal Quelle und einmal Ziel; kleine,
+    # mittlere und grosse Intervalle kommen gleichmaessig vor.
     f0_64 = f0.astype(np.float64)
-    q = float(args.quantile)
-    lo_thr = float(np.quantile(f0_64, q))
-    hi_thr = float(np.quantile(f0_64, 1.0 - q))
-    low_idx = np.flatnonzero(f0_64 <= lo_thr)
-    high_idx = np.flatnonzero(f0_64 >= hi_thr)
-    if len(low_idx) == 0 or len(high_idx) == 0:
-        counters["band_zu_klein"] += 1
-        counters["dateien_ohne_frames"] += 1
-        return None
-
-    # Paarung ohne Zeitbedingung: beide Listen unabhaengig mischen, dann zip.
-    rng_low = np.random.default_rng(_stable_seed(args.seed, path, 0))
-    rng_high = np.random.default_rng(_stable_seed(args.seed, path, 1))
-    low_idx = rng_low.permutation(low_idx)
-    high_idx = rng_high.permutation(high_idx)
-    n = min(len(low_idx), len(high_idx))
-    src = low_idx[:n]
-    tgt = high_idx[:n]
+    n_all = len(f0_64)
+    rng_src = np.random.default_rng(_stable_seed(args.seed, path, 0))
+    rng_tgt = np.random.default_rng(_stable_seed(args.seed, path, 1))
+    src = rng_src.permutation(n_all)
+    tgt = rng_tgt.permutation(n_all)
 
     # Sicherheitspruefung: Mindestabstand der Tonhoehen.
     interval = _interval_semitones(f0_64[src], f0_64[tgt])
@@ -509,12 +500,12 @@ def prepare_rate(rate: int, args: argparse.Namespace) -> dict:
         "parameter": {
             "min_f0": args.min_f0,
             "max_f0": args.max_f0,
-            "quantile": args.quantile,
             "min_span_semitones": args.min_span_semitones,
             "min_interval_semitones": args.min_interval_semitones,
             "max_pairs_per_file": args.max_pairs_per_file,
             "val_singer_fraction": args.val_singer_fraction,
             "limit": args.limit,
+            "paarung": "zufall_gesamtkontinuum",
             "zeitbedingung_bei_paarung": False,
         },
         "zaehler": counters,
@@ -592,8 +583,9 @@ def build_parser() -> argparse.ArgumentParser:
         prog="pitchlab-prepare",
         description=(
             "Filtert die pitchlab-Merkmals-CSVs, gruppiert Frames je Datei und "
-            "bildet Quell-/Ziel-Paare (unteres gegen oberes F0-Fuenftel) je "
-            "Datei - ohne Zeitabstands-Bedingung. Raten werden nie gemischt."
+            "bildet Quell-/Ziel-Paare aus dem ganzen Tonhoehen-Kontinuum je "
+            "Datei (zufaellige Quelle gegen zufaelliges Ziel, ohne Zeit- und "
+            "ohne Tonhoehen-Bedingung). Raten werden nie gemischt."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
@@ -608,8 +600,6 @@ def build_parser() -> argparse.ArgumentParser:
                    help="untere F0-Grenze in Hz")
     p.add_argument("--max-f0", type=float, default=1100.0,
                    help="obere F0-Grenze in Hz")
-    p.add_argument("--quantile", type=float, default=0.20,
-                   help="Anteil je Band (0.20 = unteres/oberes Fuenftel)")
     p.add_argument("--min-span-semitones", type=float, default=0.0,
                    help="Mindest-Tonhoehenspanne einer Datei in Halbtoenen "
                         "(0 = keine Bedingung)")
@@ -635,9 +625,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if not (0.0 <= args.quantile < 0.5):
-        print("Fehler: --quantile muss in [0, 0.5) liegen", file=sys.stderr)
-        return 2
     if not (0.0 <= args.val_singer_fraction < 1.0):
         print("Fehler: --val-singer-fraction muss in [0, 1) liegen", file=sys.stderr)
         return 2
