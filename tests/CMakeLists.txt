@@ -1072,6 +1072,21 @@ target_compile_options(pl_lpc_shared_debug_test PRIVATE -Wall -Wextra)
 add_test(NAME lpc_shared_debug COMMAND pl_lpc_shared_debug_test)
 
 # ---------------------------------------------------------------------------
+# WP-75: Neuronale Formant-Inferenz (Clamp, Determinsmus, Glaettung,
+# Allokationsfreiheit). Haengt am selben Schalter wie das Modul; bei OFF
+# erscheint ein sichtbarer SKIP.
+# ---------------------------------------------------------------------------
+if(PL_ENABLE_FORMANT_NN)
+    add_executable(pl_formant_nn_test formant_nn_test.c)
+    target_link_libraries(pl_formant_nn_test PRIVATE pl_dsp m)
+    target_compile_options(pl_formant_nn_test PRIVATE -Wall -Wextra)
+    pl_add_rt_guard(pl_formant_nn_test)
+    add_test(NAME formant_nn COMMAND pl_formant_nn_test)
+else()
+    pl_add_skipped_test(formant_nn "PL_ENABLE_FORMANT_NN=OFF")
+endif()
+
+# ---------------------------------------------------------------------------
 # WP-75: Dataset-Generator und WAV-Parser (nur wenn PL_BUILD_DATASET_GEN=ON).
 # Der Parser bekommt einen eigenen Test (im Test erzeugte WAVs); das CLI wird
 # mit --dry-run end-to-end geprueft. Bei OFF erscheinen beide als sichtbarer

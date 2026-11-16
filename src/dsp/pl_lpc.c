@@ -15,6 +15,10 @@
 
 #include "pl_lpc.h"
 
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+#include "pl_formant_nn.h"   /* WP-75: neuronales Formant-Mapping */
+#endif
+
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -108,6 +112,13 @@ struct PL_Lpc {
      * konvexer Mischung erhalten -> garantiert stabile Filter). */
     double kCur[PL_LPC_ORDER + 1];
     int    kValid;
+
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    /* WP-75: Zustand der neuronalen Formant-Korrektur (Glaettung der Ziel-k).
+     * Nur vorhanden, wenn der Build das Modell enthaelt; sonst ist der
+     * Koeffizientenpfad bit-identisch zum Bestand. */
+    PL_FormantNN nn;
+#endif
 
     /* Filterzustaende. */
     double invState[2][PL_LPC_ORDER + 1];   /* letzte Eingangssamples        */
@@ -312,6 +323,30 @@ static void lpc_from_reflection(const double* k, double* a, int order)
     }
     memcpy(a, cur, sizeof(double) * (size_t)(order + 1));
 }
+
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+/* ---- WP-75: Ziel-k aus dem neuronalen Formant-Mapping ------------------- */
+/* Ersetzt die ersten PL_FNN_K_COUNT Reflexionskoeffizienten durch die
+ * Netzvorhersage (im Modul auf |k| <= 0,999 geklemmt und zeitlich geglaettet);
+ * die hoeheren Koeffizienten bleiben unveraendert, die Ordnung bleibt 64.
+ * `nSamples` ist die Zeit seit dem letzten Aufruf und steuert die Glaettung.
+ * Allokationsfrei, deterministisch. */
+static void lpc_formant_nn_k(PL_Lpc* l, const double* k, double* out,
+                             int nSamples)
+{
+    float kin[PL_FNN_K_COUNT];
+    float kout[PL_FNN_K_COUNT];
+    int i;
+
+    for (i = 0; i < PL_FNN_K_COUNT; ++i)
+        kin[i] = (float)k[i + 1];
+    pl_formant_nn_predict(&l->nn, kin, (float)l->factor, nSamples, kout);
+    for (i = 0; i <= PL_LPC_ORDER; ++i)
+        out[i] = k[i];
+    for (i = 0; i < PL_FNN_K_COUNT; ++i)
+        out[i + 1] = (double)kout[i];
+}
+#endif
 
 /* ---- Autokorrelation des gefensterten Analyseblocks -------------------- */
 static int lpc_autocorrelation(PL_Lpc* l, int ch)
@@ -786,6 +821,9 @@ int pl_lpc_prepare(PL_Lpc* l, double sampleRate, int channels, int maxBlock)
     l->nChannels  = channels;
     l->maxBlock   = maxBlock;
     l->delay      = 0;
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    pl_formant_nn_init(&l->nn, sampleRate, PL_FNN_SMOOTH_MS);
+#endif
     /* WP-62-Rest: Ordnung ist ein Parameter und ueberlebt reset(); nur ein
      * ungueltiger/ungesetzter Wert wird auf die Maximalordnung gesetzt. */
     if (l->order < 4 || l->order > PL_LPC_ORDER)
@@ -845,6 +883,9 @@ void pl_lpc_reset(PL_Lpc* l)
     for (i = 0; i <= PL_LPC_ORDER; ++i)
         l->kCur[i] = 0.0;
     l->kValid = 0;
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    pl_formant_nn_reset(&l->nn);
+#endif
     /* formantShift ist ein Parameter und wird hier NICHT zurueckgesetzt. */
     /* WP-66: Tracking-Hochpass aus, Koeffizienten und Zustand zuruecksetzen. */
     l->trackHz  = 0.0;
@@ -1169,11 +1210,26 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
         const double gkBase = l->gammaCur * l->mixCur;
         double gk = gkBase;
         int k2;
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+        /* WP-75: Die Formantverschiebung haengt vom Faktor DIESER Stimme ab
+         * (Poly!), deshalb wird der Ziel-Satz hier und nicht in der geteilten
+         * Analyse gebaut. k13..k64 bleiben unveraendert. */
+        double aNn[PL_LPC_ORDER + 1];
+        double kTgt[PL_LPC_ORDER + 1];
+        lpc_formant_nn_k(l, l->shared->kCur, kTgt, nSamples);
+        lpc_from_reflection(kTgt, aNn, l->order);
+        l->aCur[0] = 1.0;
+        for (k2 = 1; k2 <= l->order; ++k2) {
+            l->aCur[k2] = aNn[k2] * gk;
+            gk *= gkBase;
+        }
+#else
         l->aCur[0] = 1.0;
         for (k2 = 1; k2 <= l->order; ++k2) {
             l->aCur[k2] = l->shared->aCur[k2] * gk;
             gk *= gkBase;
         }
+#endif
         l->lastActive = l->shared->lastActive;
     } else if (l->updLeft <= 0) {
         int active = 0;
@@ -1200,7 +1256,19 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                         for (k2 = 1; k2 <= l->order; ++k2)
                             l->kCur[k2] += (kNew[k2] - l->kCur[k2]) * c;
                     }
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+                    {
+                        /* WP-75: Ziel-k aus dem Netz, dann Filter bauen. Die
+                         * Inferenz laeuft genau einmal je Koeffizienten-Update
+                         * (alle PL_LPC_UPDATE_SAMPLES Samples). */
+                        double kTgt[PL_LPC_ORDER + 1];
+                        lpc_formant_nn_k(l, l->kCur, kTgt,
+                                         PL_LPC_UPDATE_SAMPLES);
+                        lpc_from_reflection(kTgt, aSm, l->order);
+                    }
+#else
                     lpc_from_reflection(l->kCur, aSm, l->order);
+#endif
 
                     /* Bandwidth Expansion BEIDSEITIG: Derselbe gedaempfte Satz
                      * geht in Whitening und Forward-Filter. Frueher wirkte sie

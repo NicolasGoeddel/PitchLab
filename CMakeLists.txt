@@ -40,6 +40,13 @@ option(PL_WITH_DPF "DPF-Adapter bauen (Adapter folgt mit WP-70)" OFF)
 # Testsuite ohne Referenzquellen; die betroffenen Tests skippen sichtbar.
 option(PL_BUILD_AB_NULL_TEST "Referenz-Builds (SAF/SPARTA) fuer den A/B-Null-Test bauen" ON)
 
+# PL_ENABLE_FORMANT_NN (WP-75): schaltet das neuronale Formant-Mapping im
+# LPC-Pfad ein. Die Gewichte liegen als generierter Header in
+# src/dsp/pl_formant_weights.h (erzeugt von pitchlab-export-weights). Bei OFF
+# (Default) wird pl_formant_nn.c gar nicht gebaut und der Koeffizientenpfad
+# bleibt bit-identisch zum Bestand; A/B-Vergleich = zwei Builds.
+option(PL_ENABLE_FORMANT_NN "Neuronales Formant-Mapping (WP-75) im LPC-Pfad aktivieren" OFF)
+
 # PL_FORMATS: speist FORMATS von juce_add_plugin. Leere Liste => kein
 # Plugin-Target, der Kern baut weiterhin.
 set(PL_FORMATS "VST3;LV2;Standalone" CACHE STRING
@@ -174,6 +181,21 @@ PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/kissfft
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/md_malloc
 )
+
+if(PL_ENABLE_FORMANT_NN)
+    # WP-75: Inferenzmodul (reines C11, Gewichte als generierter Header).
+    # Die Definition gilt fuer alle Quellen von pl_dsp, damit pl_lpc.c den
+    # zusaetzlichen Koeffizientenschritt einbindet.
+    target_sources(pl_dsp PRIVATE src/dsp/pl_formant_nn.c)
+    target_compile_definitions(pl_dsp PRIVATE PL_ENABLE_FORMANT_NN=1)
+    set_source_files_properties(
+        src/dsp/pl_formant_nn.c
+        PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+    )
+    message(STATUS "WP-75: neuronales Formant-Mapping aktiv (PL_ENABLE_FORMANT_NN=ON)")
+else()
+    message(STATUS "WP-75: neuronales Formant-Mapping aus (PL_ENABLE_FORMANT_NN=OFF)")
+endif()
 
 set_source_files_properties(
     src/dsp/sparta_pitch_shift.c

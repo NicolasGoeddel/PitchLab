@@ -97,6 +97,37 @@ die Quelle). Stattdessen:
   Mini-Schritten; 4096 bringt im 48-kHz-Lauf 5,4 s statt 78 s je Epoche.
   Der Default bleibt 256.
 
+### C11-Inferenz im DSP-Kern (Build-Flag)
+
+Das 48-kHz-Modell läuft ohne Fremdbibliothek im Kern:
+
+```sh
+cd ml
+uv run pitchlab-export-weights      # schreibt src/dsp/pl_formant_weights.h
+
+cd ..
+cmake -S . -B build-nn -DPL_ENABLE_FORMANT_NN=ON
+cmake --build build-nn --parallel
+```
+
+`PL_ENABLE_FORMANT_NN` ist **Default AUS**: Dann wird `pl_formant_nn.c` gar
+nicht gebaut und der Koeffizientenpfad ist bit-identisch zum Bestand
+(offline_render/instance_render-Golden bleiben unverändert). A/B-Vergleich =
+zwei Builds.
+
+Zur Laufzeit (`src/dsp/pl_formant_nn.c`, reines C11, allokationsfrei):
+
+- Eingang 13 Merkmale: `k1..k12` der Ordnung-64-Analyse, normiert mit
+  `center_mean/std` aus dem Modell, plus `log2(factor)`.
+- 13 → 3×64 tanh → 12, lineare Ausgabe; Ziel = Quelle + Ausgabe (Skip).
+- Nur `k1..k12` werden ersetzt, `k13..k64` und Ordnung 64 bleiben.
+- Ausgabe wird auf ±0,999 geklemmt (Stabilität) und mit 20 ms geglättet;
+  beide Garantien zusammen halten den IIR-Filter stabil.
+- Inferenz einmal je Koeffizienten-Update (alle 128 Samples) bzw. je Block im
+  geteilten Analysepfad; `l->factor` ist der Faktor der jeweiligen Stimme.
+- Test: `formant_nn` (Clamp, Determinismus, Glättung, Allokationsfreiheit);
+  bei `PL_ENABLE_FORMANT_NN=OFF` erscheint er als sichtbarer SKIP.
+
 ### v2 — Identity-Paare, Energie-Term, Regularisierung
 
 Der erste Lauf (v1) senkte den normierten MSE, machte die Hüllkurve aber

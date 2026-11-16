@@ -1014,7 +1014,7 @@ auf, statt zu zischeln — in beide Richtungen also der jeweils passende Sound.
   Wechsel zwischen ihnen ist nur mit Latenzausgleich oder einer gemeinsamen Latenz
   möglich — das ist eine Grundsatzentscheidung, keine Detailfrage.
 
-#### WP-75 — Neural Formant Mapping (Hybride KI/DSP-Steuerung) ⬜
+#### WP-75 — Neural Formant Mapping (Hybride KI/DSP-Steuerung) 🚧
 `Bezug:` F3, F8; Story „Snap-to-Pitch" von Akkorden · `Abhängig:` WP-61 (Formant pro Engine), WP-62 (DSP-Parameter) · `Risiko:` hoch · `Live:` mittel
 **Ziel:** Schnelle Tonsprünge beim „Snap-to-Pitch" von Akkorden klingen natürlicher,
 weil die Formant-Korrektur nicht mehr starr arbeitet, sondern der biologischen
@@ -1022,6 +1022,17 @@ Kehlkopf-Wanderung folgt.
 - **Datenbasis:** Trainingsmerkmale aus **VocalSet**
   (<https://zenodo.org/records/1193957>). Erzeugt mit `tools/build_datasets.sh`,
   abgelegt in `build-dg/datasets/` (im Repo, unversioniert).
+- **Stand (2026-11-16):** Der 48-kHz-Durchstich läuft. Trainingsziel ist die
+  dB-Spektralhüllkurve (Levinson in torch); Export als generierter
+  C-Header (`src/dsp/pl_formant_weights.h`, 9.996 Parameter), Inferenz in reinem
+  C11 (`src/dsp/pl_formant_nn.c`, 13→3×64 tanh→12), allokationsfrei, Clamp ±0,999,
+  20 ms Glättung, Build-Flag `PL_ENABLE_FORMANT_NN` (Default AUS). Damit ist der
+  Klärungsbedarf unten beantwortet: **kein RTNeural** (C++, nicht im Repo, bei
+  dieser Größe ohne Nutzen), keine neue Abhängigkeit. Die Nullinie auf dem
+  Validierungssatz ist um 20,2 % unterboten (2,104 dB gegen 2,636 dB).
+  Offen: Hörprobe, 44,1/96 kHz (Modelle fehlen), Entscheidung, ob das Netz den
+  PRESERVE-Modus ergänzt oder ersetzt (mit Flag ON fällt die Band-Ratio von
+  `formant_test` F3 auf 2,5 dB gegen 4,1 dB bei OFF).
 - **Hintergrund:** Beim Snap-to-Pitch klingen schnelle Tonsprünge unnatürlich, weil
   die Formant-Korrektur starr arbeitet (die biologische Kehlkopf-Wanderung wird nicht
   simuliert). Komplette KI-Voice-Conversion (DDSP/RAVE) erzeugt aber zu viel Latenz.
@@ -1187,6 +1198,6 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-71 | DPF-UI und Format-Notizen | ⬜ | Review §3a |
 | WP-73 | Robusteres Pitch-Tracking (Median-Filter) | ✅️ (gemessen, kein Handlungsbedarf) | F3 |
 | WP-74 | Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder) | ⬜ | F3, F8 |
-| WP-75 | Neural Formant Mapping (Hybride KI/DSP-Steuerung) | ⬜ | F3, F8 |
+| WP-75 | Neural Formant Mapping (Hybride KI/DSP-Steuerung) | 🚧 (48-kHz-Durchstich hinter Build-Flag) | F3, F8 |
 | WP-76 | Neural Transient Trigger (Phase Vocoder Phase-Lock) | ⬜ | F3, F8 |
 | WP-80 | Cleanup und Namenskonventionen | ⬜ | F10, F12, F9 |

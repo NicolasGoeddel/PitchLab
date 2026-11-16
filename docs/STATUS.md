@@ -157,6 +157,37 @@ Kernel-Starts wartet (Auslastung vorher 16–35 %). Bei gleicher Wandzeit ist de
 Lauf damit viermal weiter. Der Batch-Default bleibt 256; die Wahl ist im Bericht
 ausgewiesen.
 
+### v3 — Live-Integration im C-Kern (2026-11-16)
+
+Das 48-kHz-Modell läuft jetzt ohne Fremdbibliothek im DSP-Kern, hinter dem
+Build-Flag `PL_ENABLE_FORMANT_NN` (**Default AUS**).
+
+- **Export:** `ml/src/pitchlab_ml/export_weights.py` (`pitchlab-export-weights`)
+  liest `formant_model_48000.json`, prüft Format, Schichtfolge, `in/out_shape`
+  und `feature_order` und schreibt `src/dsp/pl_formant_weights.h` (158 KB,
+  9.996 Parameter, SHA256 über die float32-Bytes). Kein JSON-Parsing im Kern.
+- **Inferenz:** `src/dsp/pl_formant_nn.{h,c}`, reines C11, allokationsfrei:
+  13 → 3×64 tanh → 12, Skip (`z_ziel = z_quelle + Ausgabe`), Normierung aus dem
+  Modell, Clamp ±0,999, 20 ms Glättung, Inferenz einmal je Koeffizienten-Update.
+- **Einbau:** in [`pl_lpc.c`](src/dsp/pl_lpc.c) in beiden Koeffizientenpfaden
+  (eigene Analyse und geteilte Analyse). Es werden nur `k1..k12` ersetzt,
+  `k13..k64` und die Ordnung 64 bleiben; der Pitch-Faktor ist der der jeweiligen
+  Stimme (Poly korrekt).
+- **Bestandsschutz:** Bei AUS wird `pl_formant_nn.c` nicht gebaut; die
+  Golden-Tests `offline_render` und `instance_render` sind unverändert
+  bit-identisch (0 Fehler).
+- **Test:** `formant_nn` (N1 Clamp, N2 Nähe zur Quelle bei Faktor 1 = 0,0137 max,
+  N3 Determinismus, N4 Glättung, N5 NaN/Faktor 0, N6 keine Allokation) — grün bei
+  ON, sichtbarer SKIP bei OFF.
+
+**Befund mit Flag ON:** `formant_test` F3 („mit LPC-Kette kehrt der Berg ins
+Formantband zurück") verfehlt seine Schwelle; Band-Ratio preserve fällt von
++4,1 dB (OFF) auf +2,5 dB (ON). Das ist eine beabsichtigte Verhaltensänderung:
+Das Netz verschiebt die Hülle pitch-abhängig, statt sie starr zu halten. Die
+Schwelle wird **nicht** angepasst (kein Threshold-Tuning); ob das Modell den
+PRESERVE-Modus ergänzen oder ersetzen soll, ist die nächste Entscheidung.
+Offen: Hörprobe, 44,1/96 kHz, UI-Visualisierung (ausdrücklich vertagt).
+
 ## Pitch-synchrone FFT als dritter Motor (2026-11-14)
 
 Neu: `src/dsp/pl_psync.{h,c}` (reines C11, nutzt `pl_fft.h`) und der wählbare
