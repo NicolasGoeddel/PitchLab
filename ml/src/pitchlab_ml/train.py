@@ -343,9 +343,25 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
         )
 
     x_tr, dz_tr = x[train_mask], dz[train_mask]
+    src_tr = src[train_mask]
     x_val, dz_val = x[val_mask], dz[val_mask]
     z_src_val = data["z_src"][val_mask]
-    w_tr = _pair_weights(data["path_id"], src[train_mask], args.weighting)
+
+    # Identity-Paare: Quell-Frame gegen sich selbst (Pitchfaktor 0, Delta 0).
+    # Ohne sie lernt das Netz nie, dass Gleichstand "nichts tun" bedeutet.
+    n_identity = 0
+    if args.identity_fraction > 0.0:
+        n_identity = int(round(args.identity_fraction * x_tr.shape[0]))
+    if n_identity > 0:
+        pick_rng = np.random.default_rng(args.seed)
+        pick = pick_rng.integers(0, x_tr.shape[0], size=n_identity)
+        xi = x_tr[pick].copy()
+        xi[:, -1] = 0.0
+        x_tr = np.concatenate([x_tr, xi], axis=0)
+        dz_tr = np.concatenate(
+            [dz_tr, np.zeros((n_identity, N_COEF), dtype=np.float32)], axis=0)
+        src_tr = np.concatenate([src_tr, src_tr[pick]])
+    w_tr = _pair_weights(data["path_id"], src_tr, args.weighting)
 
     device = torch.device(
         args.device if args.device != "auto"
@@ -375,12 +391,15 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
 
     model = FormantMLP().to(device)
     n_params = int(sum(p.numel() for p in model.parameters()))
-    opt = torch.optim.Adam(model.parameters(), lr=args.lr)
+    opt = torch.optim.Adam(model.parameters(), lr=args.lr,
+                           weight_decay=args.weight_decay)
     gen = torch.Generator(device="cpu")
     gen.manual_seed(args.seed)
 
-    print(f"[{rate}] {int(train_mask.sum())} Training / "
+    print(f"[{rate}] {int(x_tr.shape[0])} Training "
+          f"({int(train_mask.sum())} echt + {n_identity} Identity) / "
           f"{int(val_mask.sum())} Validierung, {n_params} Parameter, "
+          f"k1-Penalty {args.k1_penalty}, weight-decay {args.weight_decay}, "
           f"Nullinie MSE {null_mse:.5f} (Verlust {null_loss:.5f})",
           flush=True)
 
@@ -505,11 +524,15 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
         "lr": args.lr,
         "batch_size": args.batch_size,
         "k1_penalty": args.k1_penalty,
+        "weight_decay": args.weight_decay,
         "weighting": args.weighting,
+        "identity_fraction": args.identity_fraction,
         "seed": args.seed,
         "device": str(device),
         "paare": {
-            "training": int(train_mask.sum()),
+            "training": int(x_tr.shape[0]),
+            "training_echt": int(train_mask.sum()),
+            "training_identity": int(n_identity),
             "validierung": int(val_mask.sum()),
         },
         "validierung": {
@@ -596,10 +619,16 @@ def build_parser() -> argparse.ArgumentParser:
                    help="maximale Epochenzahl")
     p.add_argument("--batch-size", type=int, default=256,
                    help="Paare je Optimierungsschritt")
-    p.add_argument("--lr", type=float, default=1e-3,
-                   help="Lernrate (Adam)")
-    p.add_argument("--k1-penalty", type=float, default=0.1,
-                   help="Gewicht des Energie-Terms (Delta z1)^2")
+    p.add_argument("--lr", type=float, default=3e-4,
+                   help="Lernrate (Adam); kleiner gegen Overfitting")
+    p.add_argument("--weight-decay", type=float, default=1e-4,
+                   help="L2-Regularisierung im Optimizer")
+    p.add_argument("--k1-penalty", type=float, default=10.0,
+                   help="Gewicht des Energie-Terms (Delta z1)^2; hoch haelt "
+                        "den ersten Koeffizienten bei der Quelle")
+    p.add_argument("--identity-fraction", type=float, default=0.2,
+                   help="Anteil kuenstlicher Identity-Paare im Training "
+                        "(0 = aus): Pitchfaktor 0, Delta 0")
     p.add_argument("--weighting", choices=("per-file", "none"), default="per-file",
                    help="Datei-Gewichtung: jede Datei zaehlt gleich viel")
     p.add_argument("--patience", type=int, default=100,

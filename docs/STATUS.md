@@ -63,6 +63,45 @@ Intervall, „nichts tun" ist also nicht antrainiert. Offene Punkte: Anbindung d
 Modells an den C-Kern, Umgang mit kleinen Intervallen, Energie-Term wirksamer
 fassen. Keine Änderung an `src/**`, `tests/**` oder Referenzdateien.
 
+### v2 — Filter aus, Identity-Paare, Energie-Term (2026-11-16)
+
+Vier Änderungen auf Basis von v1:
+
+1. **Tonhöhen-Filter abgeschaltet.** `--min-span-semitones` und
+   `--min-interval-semitones` stehen auf `0`; jede Distanz kommt in den Pool.
+   Der 48-kHz-Index wächst dadurch nur von 1.006.851 auf 1.010.753
+   Trainingspaare (+0,4 %) — der Filter war also nie der Hebel, weil die
+   Fünftel-Paarung selbst schon große Intervalle erzeugt.
+2. **Identity-Paare** (`--identity-fraction 0.2`): Quell-Frame gegen sich
+   selbst, Pitchfaktor 0, Delta 0; nur im Training.
+3. **Energie-Term** `--k1-penalty 10.0` (vorher 0,1).
+4. **Regularisierung** `--weight-decay 1e-4`, `--lr 3e-4` (vorher 1e-3).
+
+Lauf 48 kHz: 1.212.904 Trainingspaare (1.010.753 echt + 202.151 Identity),
+151.711 Validierung, 2956 Parameter. Early Stopping nach Epoche 109 (beste
+Epoche 9), Laufzeit 512 s.
+
+| Größe | v1 | v2 |
+|---|---|---|
+| val MSE / Nullinie | 0,767 / 1,707 (+55,1 %) | 0,985 / 1,697 (**+41,9 %**) |
+| Hüllenfehler Modell / Nullinie | 5,08 / 4,12 dB | **5,91 / 4,11 dB** |
+| Ausgabe bei Pitchfaktor 0 | 0,559 | **0,046** |
+| k1-Term der Vorhersage | 0,840 | **0,00025** |
+| Export-Rückprüfung | 5,9e-07 | 6,5e-07 |
+
+**Befund.** Identity-Paare und Energie-Term wirken exakt wie gedacht (bei
+Pitchfaktor 0 bleibt der Vokaltrakt stehen, die Energie wird gehalten), aber der
+hörbare Hüllenfehler wurde **nicht** besiegt, sondern schlechter. Diagnose auf
+dem Validierungsanteil: Ziel-Hülle ist im Mittel +2,34 dB lauter als die
+Quell-Hülle; die Nullinie ist deshalb schon 2,34 dB zu leise. Zerlegt man den
+Fehler in Pegel und Form, ist das Modell in **beiden** Teilen schlechter
+(Offset 4,47 dB / Form 4,52 dB gegen 2,83 / 2,87 dB der Nullinie). Die
+Energie-Term-Strategie erzeugt also einen zusätzlichen Pegelfehler, und die
+Form der vorhergesagten Hülle trifft schlechter als die unveränderte Quelle.
+Nächster sinnvoller Schritt wäre nicht ein weiterer Filter, sondern eine
+andere Paarstrategie (Frames ähnlicher Tonhöhe mit echtem Zielunterschied) und
+ein pegel-normiertes Hüllmaß im Training.
+
 ## Pitch-synchrone FFT als dritter Motor (2026-11-14)
 
 Neu: `src/dsp/pl_psync.{h,c}` (reines C11, nutzt `pl_fft.h`) und der wählbare

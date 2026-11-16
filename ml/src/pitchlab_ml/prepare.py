@@ -610,10 +610,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="obere F0-Grenze in Hz")
     p.add_argument("--quantile", type=float, default=0.20,
                    help="Anteil je Band (0.20 = unteres/oberes Fuenftel)")
-    p.add_argument("--min-span-semitones", type=float, default=7.0,
-                   help="Mindest-Tonhoehenspanne einer Datei in Halbtoenen")
-    p.add_argument("--min-interval-semitones", type=float, default=7.0,
-                   help="Mindest-Tonhoehenabstand innerhalb eines Paares")
+    p.add_argument("--min-span-semitones", type=float, default=0.0,
+                   help="Mindest-Tonhoehenspanne einer Datei in Halbtoenen "
+                        "(0 = keine Bedingung)")
+    p.add_argument("--min-interval-semitones", type=float, default=0.0,
+                   help="Mindest-Tonhoehenabstand innerhalb eines Paares "
+                        "(0 = keine Bedingung)")
     p.add_argument("--max-pairs-per-file", type=int, default=5000,
                    help="Paare je Datei begrenzen (0 = unbegrenzt)")
     p.add_argument("--val-singer-fraction", type=float, default=0.15,

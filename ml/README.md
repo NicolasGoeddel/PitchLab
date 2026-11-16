@@ -68,6 +68,23 @@ im JSON (RTNeural-Konvention), damit ein späterer Tausch möglich bleibt.
 Gemessen wird neben MSE ein Nullinien-Referenzwert (Netz = 0) und der mittlere
 Betragsfehler der Spektralhüllkurve in dB, damit die Zahl hörbar einordenbar ist.
 
+### v2 — Identity-Paare, Energie-Term, Regularisierung
+
+Der erste Lauf (v1) senkte den normierten MSE, machte die Hüllkurve aber
+schlechter als „nichts tun"; das Modell lernte nie, bei Pitch-Gleichstand die
+Quelle stehen zu lassen, weil der Trainingssatz keine kleinen Intervalle
+enthielt. Seit v2 gilt:
+
+- **Keine Tonhöhen-Filter mehr:** `--min-span-semitones` und
+  `--min-interval-semitones` stehen auf `0` (jede Distanz kommt in den Pool).
+- **Identity-Paare:** `--identity-fraction 0.2` hängt künstliche Paare an
+  (Quell-Frame gegen sich selbst, Pitchfaktor 0, Delta 0). Sie lehren „bei
+  Gleichstand nichts ändern" und werden nur im Training verwendet.
+- **Energie-Term:** `--k1-penalty 10.0` (vorher 0,1) hält den ersten
+  Koeffizienten (Gesamtenergie) bei der Quelle.
+- **Regularisierung:** `--weight-decay 1e-4` und `--lr 3e-4` (vorher 1e-3)
+  gegen das Auswendiglernen der Trainingssänger.
+
 ## Drei festgelegte Grundsätze
 
 1. **Abtastraten werden nie gemischt.** Die Koeffizienten unterscheiden sich
@@ -89,9 +106,11 @@ Betragsfehler der Spektralhüllkurve in dB, damit die Zahl hörbar einordenbar i
    Koeffizienten.
 3. Zeitachse ist `pos / sr` in Sekunden — der Frame-Zähler ist wegen
    unterschiedlicher Analysesprünge kein brauchbarer Zeitanker.
-4. Dateien mit zu kleiner Tonhöhenspanne ausschließen.
+4. Dateien mit zu kleiner Tonhöhenspanne ausschließen (Default 0 = keine
+   Bedingung; der Schwellenwert bleibt als Option verfügbar).
 5. Unteres/oberes F0-Fünftel je Datei bilden, beide Listen unabhängig mischen,
-   rangweise paaren, Mindest-Tonhöhenabstand prüfen, Paarzahl je Datei deckeln.
+   rangweise paaren, Mindest-Tonhöhenabstand prüfen (Default 0 = keine
+   Bedingung), Paarzahl je Datei deckeln.
 6. Sänger mischen, Validierungsanteil abtrennen.
 7. Koeffizienten-Statistik ausschließlich aus dem Trainingsanteil derselben Rate.
 
