@@ -1063,6 +1063,37 @@ target_include_directories(pl_transient_probe_test
 add_test(NAME transient_probe COMMAND pl_transient_probe_test)
 
 # ---------------------------------------------------------------------------
+# WP-75: Test der beiden additiven Kern-Funktionen (immer gebaut):
+# pl_lpc_shared_debug_k() und pl_lpc_set_auto_amount_enabled().
+# ---------------------------------------------------------------------------
+add_executable(pl_lpc_shared_debug_test lpc_shared_debug_test.c)
+target_link_libraries(pl_lpc_shared_debug_test PRIVATE pl_dsp m)
+target_compile_options(pl_lpc_shared_debug_test PRIVATE -Wall -Wextra)
+add_test(NAME lpc_shared_debug COMMAND pl_lpc_shared_debug_test)
+
+# ---------------------------------------------------------------------------
+# WP-75: Dataset-Generator und WAV-Parser (nur wenn PL_BUILD_DATASET_GEN=ON).
+# Der Parser bekommt einen eigenen Test (im Test erzeugte WAVs); das CLI wird
+# mit --dry-run end-to-end geprueft. Bei OFF erscheinen beide als sichtbarer
+# SKIP, damit die Label-Zuordnung unten keine Waisen hinterlaesst.
+# ---------------------------------------------------------------------------
+if(TARGET pl_dataset_gen AND TARGET pl_wav_reader)
+    add_executable(pl_wav_test wav_test.c)
+    target_link_libraries(pl_wav_test PRIVATE pl_wav_reader m)
+    target_compile_options(pl_wav_test PRIVATE -Wall -Wextra)
+    add_test(NAME wav_parser COMMAND pl_wav_test "${CMAKE_CURRENT_BINARY_DIR}")
+
+    add_executable(pl_dataset_gen_test dataset_gen_test.c)
+    target_compile_options(pl_dataset_gen_test PRIVATE -Wall -Wextra)
+    add_test(NAME dataset_gen_dry
+        COMMAND pl_dataset_gen_test $<TARGET_FILE:pl_dataset_gen>
+                "${CMAKE_CURRENT_BINARY_DIR}")
+else()
+    pl_add_skipped_test(wav_parser "PL_BUILD_DATASET_GEN=OFF (tools/ nicht gebaut)")
+    pl_add_skipped_test(dataset_gen_dry "PL_BUILD_DATASET_GEN=OFF (tools/ nicht gebaut)")
+endif()
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-

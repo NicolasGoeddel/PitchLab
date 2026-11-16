@@ -317,6 +317,41 @@ void pl_lpc_match_level(PL_Lpc* l, double directRms, double pathRms);
  * Tests/Messungen; nicht im Audio-Pfad aufrufen. */
 int pl_lpc_debug_coefs(const PL_Lpc* l, double* a, int maxOrder);
 
+/*
+ * WP-75: Additiver Ausleser fuer die GEMEINSAME Analyse (PL_LpcShared).
+ *
+ * Liefert den aktuell geglaetteten Reflexionskoeffizienten-Vektor k[1..order]
+ * der gemeinsamen Analyse - also genau die Groesse, die WP-68 ueber ~50 ms
+ * glaettet, BEVOR stimmenspezifisch Bandwidth-Expansion und Praegestaerke
+ * angewendet werden. Es gibt bisher keinen Ausleser dafuer: pl_lpc_debug_coefs
+ * liefert die Praediktor-Koeffizienten a (nicht k) und nur von einer Stimme.
+ *
+ * `maxOrder` begrenzt die Anzahl kopierter Werte; die ersten `n` Werte landen
+ * in k[0..n-1] (k[0] = k_1, ...). Rueckgabe = Anzahl kopierter Werte (0 bei
+ * NULL/ungueltigem maxOrder oder noch nicht gefuellter Analyse).
+ *
+ * Nur fuer Tests/Messungen (Dataset-Generator, WP-75). NICHT im Audio-Pfad
+ * aufrufen. Aendert keinen Zustand - das Default-Verhalten bleibt unberuehrt.
+ */
+int pl_lpc_shared_debug_k(const PL_LpcShared* s, double* k, int maxOrder);
+
+/*
+ * WP-75: Additiver Schalter fuer die automatische Absenkung der Praegestaerke.
+ *
+ * pl_lpc_auto_amount() daempft den eingestellten formantMix intern mit dem
+ * Pitch-Faktor und kappt bei Faktor >= 4 auf 0,5 (Rauschbauch-Schutz, WP-70b).
+ * Fuer die Datenerhebung muss diese Kurve abschaltbar sein - sonst sind hohe
+ * Faktoren nie mit formantMix > 0,5 messbar (der effektive Mix saettigt).
+ *
+ * Default 1 = bisheriges Verhalten (Kurve aktiv). 0 = Auto-Kurve aus:
+ * pl_lpc_auto_amount() liefert dann konstant 1,0, formantMix wirkt voll.
+ *
+ * Prozessweit (ein Schalter, kein neuer Code-Pfad im Sinne eines zweiten
+ * Builds) und NICHT im Audio-Thread umschalten: vor dem ersten process()
+ * setzen. Ohne Aufruf bleibt alles bit-gleich zum bisherigen Verhalten.
+ */
+void pl_lpc_set_auto_amount_enabled(int enabled);
+
 #ifdef __cplusplus
 }
 #endif

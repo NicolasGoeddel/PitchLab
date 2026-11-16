@@ -1025,9 +1025,20 @@ double pl_lpc_get_formant_mix(const PL_Lpc* l)
     return (l != NULL) ? l->formantMix : 1.0;
 }
 
+/* WP-75: Prozessweiter Schalter fuer die Auto-Kurve. Default 1 = bisheriges
+ * Verhalten. Wird vor dem ersten process() gesetzt (siehe pl_lpc.h). */
+static int pl_auto_amount_enabled = 1;
+
+void pl_lpc_set_auto_amount_enabled(int enabled)
+{
+    pl_auto_amount_enabled = enabled ? 1 : 0;
+}
+
 /* WP-70b: Absenkung der Praegestaerke mit dem Pitch-Faktor (siehe pl_lpc.h). */
 double pl_lpc_auto_amount(double factor)
 {
+    if (!pl_auto_amount_enabled)
+        return 1.0;
     if (!isfinite(factor) || factor <= 1.5)
         return 1.0;
     if (factor < 2.0)
@@ -1094,6 +1105,23 @@ int pl_lpc_debug_coefs(const PL_Lpc* l, double* a, int maxOrder)
     n = (maxOrder < l->order) ? maxOrder : l->order;
     for (k = 1; k <= n; ++k)
         a[k - 1] = l->aCur[k];
+    return n;
+}
+
+/* WP-75: geglaetteten k-Vektor der gemeinsamen Analyse auslesen. Aendert
+ * keinen Zustand; liefert 0, solange noch keine Schaetzung vorliegt. */
+int pl_lpc_shared_debug_k(const PL_LpcShared* s, double* k, int maxOrder)
+{
+    int n, i;
+    if (s == NULL || k == NULL || maxOrder <= 0)
+        return 0;
+    if (!s->kValid)
+        return 0;
+    n = (maxOrder < s->order) ? maxOrder : s->order;
+    if (n <= 0)
+        return 0;
+    for (i = 1; i <= n; ++i)
+        k[i - 1] = s->kCur[i];
     return n;
 }
 

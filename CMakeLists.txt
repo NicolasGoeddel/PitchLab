@@ -301,6 +301,37 @@ add_library(pl_core INTERFACE)
 target_link_libraries(pl_core INTERFACE pl_dsp pl_analysis pl_midi pl_params pl_instance pl_engine)
 
 # ---------------------------------------------------------------------------
+# WP-75: Offline-Dataset-Generator (Feature-Extraktion / Target-Definition).
+# Default AUS, damit `make` und `make test` unveraendert bleiben. Baut ohne
+# JUCE (PL_WITH_JUCE=OFF) und ohne neue Abhaengigkeiten.
+# ---------------------------------------------------------------------------
+option(PL_BUILD_DATASET_GEN "Offline-Dataset-Generator (tools/) bauen" OFF)
+
+if(PL_BUILD_DATASET_GEN)
+    add_library(pl_wav_reader STATIC
+        tools/pl_wav.c
+    )
+    target_include_directories(pl_wav_reader
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools
+    )
+    target_link_libraries(pl_wav_reader PUBLIC m)
+
+    set_source_files_properties(tools/pl_wav.c
+        PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
+
+    add_executable(pl_dataset_gen
+        tools/pl_dataset_gen.c
+    )
+    target_link_libraries(pl_dataset_gen
+    PRIVATE
+        pl_wav_reader
+        pl_core
+    )
+    target_compile_options(pl_dataset_gen PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
 # Plugin (nur mit JUCE und mindestens einem Format)
 # ---------------------------------------------------------------------------
 if(PL_WITH_JUCE AND PL_FORMATS)
