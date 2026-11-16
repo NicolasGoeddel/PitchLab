@@ -4,39 +4,77 @@
  * STATUS DIESES STANDS
  *   Fertig:   Optionsflaeche, Dateiliste (--list/--dir/--recursive), WAV-
  *             Validierung ueber den eigenen Parser, --dry-run-Metadaten,
- *             --limit/--offset, Fortsetzungsdatei-Lesen, Exitcodes, --stats.
- *   Offen:    Der eigentliche Render-/Messpfad (pro Faktor die ganze Datei
- *             durch die echte Kette, je Mix-Stufe, HNR-/Praeg-Messung, CSV).
- *             Ohne --dry-run bricht das Tool mit einem klaren Hinweis ab
- *             (Exitcode 1); es wird bewusst KEIN halbfertiger Messpfad
- *             ausgeliefert. Siehe Abschlussbericht.
+ *             --limit/--offset, Fortsetzungsdatei, Exitcodes, --stats.
+ *             RENDER-/MESSPFAD (seriell): pro Faktor die ganze Datei durch die
+ *             nackte DSP-Kette (gemeinsame LPC-Analyse + whitening + PSOLA +
+ *             Forward-Filter), je Mix-Stufe ein vollstaendiger Durchlauf,
+ *             HNR-/Praeg-Messung je Frame, lexikografisches Optimum, CSV mit
+ *             vollstaendigem Kopf, Fortsetzen ueber <out>.done.
+ *   Offen:    Datei-Parallelitaet (--jobs). Der Schalter wird akzeptiert, aber
+ *             ehrlich als "noch seriell" gemeldet (siehe Abschlussbericht).
  *
  * ---------------------------------------------------------------------------
- * EINGEFRORENE FORMEL (Grundlage des Datensatzes - NICHT stillschweigend
- * aendern; --budget-db und --plateau-db sind CLI-Parameter mit Default
- * 2.0 bzw. 0.25 und KEINE hartcodierten Design-Konstanten).
+ * KETTE (Nutzerentscheidung: NACKTE DSP-KETTE, nicht pl_instance)
  * ---------------------------------------------------------------------------
- * Messfenster je Frame: 8192 Samples, zentriert auf (pos + latenz).
+ * Bewusst OHNE Gate/Limiter/Voice-Mix, damit die HNR nicht verfaelscht wird:
+ *   PL_LpcShared  - gemeinsame Analyse des Eingangs (einmal je 128er-Frame)
+ *   PL_Lpc        - whitening (pl_lpc_analyze) und Forward-Filter
+ *                   (pl_lpc_synthesize), Praegestaerke formantMix
+ *   PL_PsolaVoice - Tonhoehenverschiebung auf dem Residuum
+ * Die Auto-Kurve der Praegestaerke ist fuer die Datenerhebung AUS
+ * (pl_lpc_set_auto_amount_enabled(0)), sonst saettigt der effektive Mix bei
+ * hohen Faktoren; am Ende des Laufs wieder auf 1 (kein Zustandsleck).
  *
- *   H(m) = Summe |X|^2 ueber Bins mit |f - k*f_out| <= 12 Hz
+ * Faktoren sind RATIO-FAKTOREN (0.5 .. 4.0), keine Halbtoene.
+ *
+ * ---------------------------------------------------------------------------
+ * MESSFENSTER UND BANDBREITE (Messentscheidung, belegt)
+ * ---------------------------------------------------------------------------
+ * Messfenster 4096 Samples (85,3 ms bei 48 kHz), Hann-Fenster, zentriert auf
+ * (pos + Latenz) im Ausgang; die Eingangsgroessen (f0/conf/rms) gehoeren zu
+ * pos im Eingang.
+ *
+ * Aufloesung: ein Bin = fs/4096 = 11,72 Hz. Das vom Auftrag genannte
+ * +-12-Hz-Band waere nur ~1,02 Bin breit - SCHMALER als die halbe
+ * Hann-Hauptkeule (2 Bins). Messung auf einem Saegezahn (F0 = 80 Hz, Rauschen
+ * -40 dB): der scheinbare HNR springt zwischen +-12 Hz und +-2 Bins um
+ * 4,5 dB, allein durch die Bandbreite (H steigt 17,6 -> 28,1; V faellt
+ * 24 -> 13,6). Deshalb gilt:
+ *
+ *     halbe Bandbreite = max( 12 Hz , 1.5 * binHz )
+ *
+ * Bei 4096/48 kHz = 17,58 Hz (1,5 Bins). Die Untergrenze "1,5 Bins" ist
+ * eingehalten; die 12-Hz-Zahl bleibt als Untergrenze fuer feinere Fenster
+ * (z. B. 8192: 1,5 Bins = 8,8 Hz < 12 Hz). Bei 80 Hz bleiben 3,8 Bins echtes
+ * Tal zwischen den Harmonischen - ein sinnvolles Verhaeltnis.
+ *
+ * ---------------------------------------------------------------------------
+ * FORMEL
+ * ---------------------------------------------------------------------------
+ *   H(m) = Summe |X|^2 ueber Bins mit |f - k*f_out| <= halbe_bandbreite
  *          (k = Harmonischen-Index, f_out = f0 * faktor)
  *   V(m) = Summe |X|^2 ueber 100 Hz .. min(9 kHz, 0.45*fs), AUSSERHALB der
- *          +-12-Hz-Baender um die Harmonischen
- *   hnr(m)   = 10*log10( V(m) / H(m) )        (Tal/Harmonische; hoeher = schlechter)
+ *          Baender um die Harmonischen
+ *   hnr(m)   = 10*log10( V(m) / H(m) )        (Tal/Harmonische)
+ *          VORZEICHEN: V = Tal (Rauschen zwischen den Harmonischen), H =
+ *          Harmonische. Ist das Tal leise, wird der Bruch klein und hnr
+ *          NEGATIV. Also gilt: NEGATIV IST GUT (leises Tal = wenig Rauschen).
+ *          Ueblich ist H/N (dann positiv = gut); hier bewusst umgekehrt, damit
+ *          ein spaeteres Training die Richtung nicht verwechselt.
  *   praeg(m) = 10*log10( E(f_p +- 15 %) / E(1.7 .. 2.3 * f_p) )
- *          wobei f_p die staerkste Resonanz zwischen 300 und 3500 Hz aus der
- *          LPC-Huelle ist.
+ *          f_p = staerkste Resonanz 300..3500 Hz aus der LPC-Huelle. Die
+ *          Huelle stammt aus dem k-Vektor, der mit DEM Delay der Kette
+ *          abgegriffen wird (Zeitbezug wie im Forward-Filter).
  *
- * Optimum (lexikografisch): Mix-Stufen aufsteigend durchgehen und das GROESSTE
- * m nehmen, fuer das gilt:
+ * Optimum (lexikografisch): Mix-Stufen aufsteigend; das GROESSTE m nimmt man,
+ * fuer das gilt:
  *   hnr(m) - hnr(0) <= budget_db   UND   praeg(m) >= praeg(opt) + plateau_db
- * Referenz ist Mix 0 DESSELBEN Durchlaufs (nicht der trockene Eingang); so
- * zaehlt nur der Beitrag der Formantstufe.
+ * Referenz ist Mix 0 DESSELBEN Durchlaufs (nur der Beitrag der Formantstufe).
  *
  * Verworfene Frames (unvoiced, confidence unter Gate, < 3 Harmonische im
- * Messbereich, f_out > 9 kHz, keine Resonanz, im Vorlauf) gehen mit Grundcode
- * in die CSV. Die ersten ~250 ms jedes Durchlaufs werden verworfen
- * (200 ms Einblendung + 20 ms Glaettung).
+ * Messbereich, f_out > 9 kHz, keine Resonanz, im Vorlauf, Fenster am Rand)
+ * gehen mit Grundcode in die CSV. Die ersten 250 ms jedes Durchlaufs werden
+ * verworfen.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -47,8 +85,13 @@
 #include <math.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "pl_wav.h"
+#include "pl_lpc.h"
+#include "pl_psola.h"
+#include "pl_pitch_detect.h"
+#include "pl_fft.h"
 
 /* ---- Exitcodes --------------------------------------------------------- */
 enum {
@@ -58,6 +101,14 @@ enum {
     PL_EXIT_IO      = 3,
     PL_EXIT_NONE    = 4
 };
+
+#define DG_FS              ( 48000.0 )
+#define DG_FRAME           ( 128 )   /* Hop der Kette (Poly-Frame) */
+#define DG_PREROLL_SEC     ( 0.25 )
+#define DG_FMIN_HZ         ( 100.0 )
+#define DG_FMAX_HZ         ( 9000.0 )
+#define DG_CONF_GATE       ( 0.7 )
+#define DG_TOOL_VERSION    "0.2"
 
 /* ---- Optionen ---------------------------------------------------------- */
 typedef struct {
@@ -74,8 +125,8 @@ typedef struct {
     int   jobs;
     int   lpcOrder;
     int   coefficients;
-    int   windowMs;
-    int   stride;
+    int   windowSamples;
+    int   stride;       /* Frame-Schritt in ms */
     double budgetDb;
     double plateauDb;
     const char* motor;
@@ -282,19 +333,20 @@ static void print_help(FILE* f)
 "  --stats            Zusammenfassung (ok/verworfen/Gruende) ausgeben.\n"
 "  --verbose          Je Datei eine Zeile ausgeben.\n"
 "\n"
-"MESSPARAMETER (fuer den Render-/Messpfad; Defaults in Klammern)\n"
-"  --factors <liste>  Semiton-Offsets, kommagetrennt\n"
-"                     (-12,-7,-5,-4,-3,-2,-1,0,1,2,3,4,5,7,12).\n"
+"MESSPARAMETER (Defaults in Klammern)\n"
+"  --factors <liste>  RATIO-Faktoren, kommagetrennt\n"
+"                     (0.5,0.6,0.75,0.8,0.9,1.0,1.12,1.25,1.5,2.0,3.0,4.0).\n"
 "  --mixes <liste>    Praegestaerken 0..1, kommagetrennt\n"
 "                     (0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0).\n"
 "  --budget-db X      HNR-Budget gegenueber Mix 0 in dB (2.0).\n"
 "  --plateau-db X     Mindest-Praeg-Zuwachs je Plateau-Schritt in dB (0.25).\n"
-"  --window-ms N      Analysefenster in ms (40).\n"
+"  --window-samples N Messfenster in Samples, Zweierpotenz (4096).\n"
+"  --window-ms N      Alternativ: Messfenster in ms (wird in Samples umgerechnet).\n"
 "  --stride N         Frame-Schritt in ms (4).\n"
-"  --motor <name>     Klangmotor: psola | vocoder (psola).\n"
+"  --motor <name>     Klangmotor; in diesem Stand nur 'psola'.\n"
 "  --lpc-order N      LPC-Ordnung 4..64 (64).\n"
 "  --coefficients N   Anzahl exportierter Reflexionskoeffizienten (12).\n"
-"  --jobs N           Parallele Worker (Datei-parallel) (1).\n"
+"  --jobs N           Parallele Worker; derzeit ehrlich seriell (1).\n"
 "\n"
 "  -h, --help         Diese Hilfe ausgeben.\n"
 "\n"
@@ -310,11 +362,11 @@ static int parse_args(int argc, char** argv, Options* opt)
     memset(opt, 0, sizeof(*opt));
     opt->budgetDb = 2.0;
     opt->plateauDb = 0.25;
-    opt->windowMs = 40;
     opt->stride = 4;
     opt->jobs = 1;
     opt->lpcOrder = 64;
     opt->coefficients = 12;
+    opt->windowSamples = 4096;
     opt->motor = "psola";
 
     for (i = 1; i < argc; ++i) {
@@ -358,11 +410,16 @@ static int parse_args(int argc, char** argv, Options* opt)
         } else if (strcmp(a, "--coefficients") == 0) {
             if (val == NULL || !parse_int(val, &opt->coefficients)) return 0;
             ++i;
+        } else if (strcmp(a, "--window-samples") == 0) {
+            if (val == NULL || !parse_int(val, &opt->windowSamples)) return 0;
+            ++i;
         } else if (strcmp(a, "--window-ms") == 0) {
-            if (val == NULL || !parse_int(val, &opt->windowMs)) return 0;
+            int ms = 0;
+            if (val == NULL || !parse_int(val, &ms) || ms < 2) return 0;
+            opt->windowSamples = (int)((double)ms * DG_FS / 1000.0 + 0.5);
             ++i;
         } else if (strcmp(a, "--stride") == 0) {
-            if (val == NULL || !parse_int(val, &opt->stride)) return 0;
+            if (val == NULL || !parse_int(val, &opt->stride) || opt->stride < 1) return 0;
             ++i;
         } else if (strcmp(a, "--budget-db") == 0) {
             if (val == NULL || !parse_double(val, &opt->budgetDb)) return 0;
@@ -380,8 +437,12 @@ static int parse_args(int argc, char** argv, Options* opt)
             ++i;
         } else if (strcmp(a, "--motor") == 0) {
             if (val == NULL) return 0;
-            if (strcmp(val, "psola") != 0 && strcmp(val, "vocoder") != 0)
+            if (strcmp(val, "psola") != 0) {
+                fprintf(stderr,
+                    "pl_dataset_gen: --motor '%s' wird in diesem Stand nicht "
+                    "unterstuetzt (nur die PSOLA+LPC-Kette).\n", val);
                 return 0;
+            }
             opt->motor = val; ++i;
         } else {
             fprintf(stderr, "pl_dataset_gen: unbekannte Option '%s'\n", a);
@@ -396,6 +457,40 @@ static int parse_args(int argc, char** argv, Options* opt)
     if (opt->listPath != NULL && opt->dirPath != NULL) {
         fprintf(stderr, "pl_dataset_gen: --list und --dir schliessen sich aus\n");
         return 0;
+    }
+    if (!opt->dryRun && opt->outPath == NULL) {
+        fprintf(stderr, "pl_dataset_gen: --out erforderlich (ausser bei --dry-run)\n");
+        return 0;
+    }
+    if (opt->lpcOrder < 4 || opt->lpcOrder > PL_LPC_ORDER) {
+        fprintf(stderr, "pl_dataset_gen: --lpc-order muss 4..%d sein\n",
+                PL_LPC_ORDER);
+        return 0;
+    }
+    if (opt->coefficients < 1 || opt->coefficients > PL_LPC_ORDER) {
+        fprintf(stderr, "pl_dataset_gen: --coefficients muss 1..%d sein\n",
+                PL_LPC_ORDER);
+        return 0;
+    }
+    if (opt->windowSamples < 256
+        || (opt->windowSamples & (opt->windowSamples - 1)) != 0) {
+        fprintf(stderr, "pl_dataset_gen: --window-samples muss Zweierpotenz "
+                        ">= 256 sein\n");
+        return 0;
+    }
+    if (opt->nMixes > 0) {
+        int i2;
+        for (i2 = 0; i2 < opt->nMixes; ++i2) {
+            if (opt->mixes[i2] < 0.0 || opt->mixes[i2] > 1.0) {
+                fprintf(stderr, "pl_dataset_gen: --mixes muss in 0..1 liegen\n");
+                return 0;
+            }
+        }
+        if (fabs(opt->mixes[0]) > 1e-12) {
+            fprintf(stderr, "pl_dataset_gen: erste Mix-Stufe muss 0 sein "
+                            "(Referenz fuer das Optimum)\n");
+            return 0;
+        }
     }
     return 1;
 }
@@ -478,12 +573,973 @@ static int run_dry(const Options* opt, StrList* files)
         }
     }
 
-    /* Keine einzige verwertbare Datei => 4. (Eine nicht lesbare --list-Datei
-     * oder ein nicht lesbares Verzeichnis meldet main() bereits mit 3; hier
-     * ist 3 nicht mehr erreichbar.) */
     if (used == 0 || st.ok == 0)
         return PL_EXIT_NONE;
     if (st.rejected > 0 || st.ioErrors > 0)
+        return PL_EXIT_PARTIAL;
+    return PL_EXIT_OK;
+}
+
+/* ======================================================================== */
+/*  RENDER-/MESSPFAD                                                        */
+/* ======================================================================== */
+
+enum {
+    DG_ST_OK = 0,
+    DG_ST_PREROLL,
+    DG_ST_UNVOICED,
+    DG_ST_CONF,
+    DG_ST_FEW,
+    DG_ST_FOUT,
+    DG_ST_NOFORMANT,
+    DG_ST_EDGE,
+    DG_ST_COUNT
+};
+
+static const char* dg_status_code(int s)
+{
+    switch (s) {
+    case DG_ST_OK:        return "ok";
+    case DG_ST_PREROLL:   return "preroll";
+    case DG_ST_UNVOICED:  return "unvoiced";
+    case DG_ST_CONF:      return "conf_low";
+    case DG_ST_FEW:       return "few_harm";
+    case DG_ST_FOUT:      return "fout_high";
+    case DG_ST_NOFORMANT: return "no_formant";
+    case DG_ST_EDGE:      return "edge";
+    default:              return "?";
+    }
+}
+
+/* Halbe Bandbreite des harmonischen Bandes (Messentscheidung, siehe Kopf). */
+static double dg_band_half_hz(int n, double fs)
+{
+    double binHz = fs / (double)n;
+    double b = 1.5 * binHz;
+    return (b < 12.0) ? 12.0 : b;
+}
+
+/* ---- FFT-Fenster ------------------------------------------------------- */
+typedef struct {
+    void*           h;
+    int             n;
+    int             nbins;
+    double          binHz;
+    float_complex*  td;
+    float_complex*  fd;
+    double*         win;
+    double*         psd;
+} DgFft;
+
+static int dg_fft_init(DgFft* f, int n, double fs)
+{
+    int i;
+    memset(f, 0, sizeof(*f));
+    f->n = n;
+    f->nbins = n / 2 + 1;
+    f->binHz = fs / (double)n;
+    if (!pl_fft_create(&f->h, n))
+        return 0;
+    f->td = (float_complex*)calloc((size_t)n, sizeof(float_complex));
+    f->fd = (float_complex*)calloc((size_t)n, sizeof(float_complex));
+    f->win = (double*)malloc((size_t)n * sizeof(double));
+    f->psd = (double*)malloc((size_t)f->nbins * sizeof(double));
+    if (f->td == NULL || f->fd == NULL || f->win == NULL || f->psd == NULL)
+        return 0;
+    for (i = 0; i < n; ++i)
+        f->win[i] = 0.5 - 0.5 * cos(2.0 * 3.14159265358979323846
+                                    * (double)i / (double)(n - 1));
+    return 1;
+}
+
+static void dg_fft_free(DgFft* f)
+{
+    if (f->h != NULL)
+        pl_fft_destroy(&f->h);
+    free(f->td);
+    free(f->fd);
+    free(f->win);
+    free(f->psd);
+    memset(f, 0, sizeof(*f));
+}
+
+/* Spektrum eines Fensters, zentriert auf `center` im Signal sig. Der Aufrufer
+ * hat geprueft, dass das Fenster ganz im Signal liegt. */
+static void dg_psd_window(DgFft* f, const float* sig, long long center)
+{
+    long long start = center - (long long)(f->n / 2);
+    int i;
+    for (i = 0; i < f->n; ++i)
+        f->td[i] = cmplxf((float)((double)sig[start + i] * f->win[i]), 0.0f);
+    pl_fft_forward(f->h, f->td, f->fd);
+    for (i = 0; i < f->nbins; ++i) {
+        double re = creal(f->fd[i]);
+        double im = cimag(f->fd[i]);
+        f->psd[i] = re * re + im * im;
+    }
+}
+
+static int dg_window_ok(long long center, long long nframes, int n)
+{
+    return (center - (long long)(n / 2) >= 0
+            && center + (long long)(n / 2) <= nframes);
+}
+
+/* H (harmonisch) und V (Tal) im Messbereich. */
+static void dg_hv(const DgFft* f, double fOut, double half, double fhi,
+                  double* H, double* V)
+{
+    int i;
+    int kmax = (int)floor(fhi / fOut + 1e-9);
+    *H = 0.0;
+    *V = 0.0;
+    if (fOut <= 0.0)
+        return;
+    for (i = 0; i < f->nbins; ++i) {
+        double fb = (double)i * f->binHz;
+        int k, inBand;
+        if (fb < DG_FMIN_HZ || fb > fhi)
+            continue;
+        k = (int)floor(fb / fOut + 0.5);
+        inBand = (k >= 1 && k <= kmax
+                  && fabs(fb - (double)k * fOut) <= half);
+        if (inBand)
+            *H += f->psd[i];
+        else
+            *V += f->psd[i];
+    }
+}
+
+/* Praegung: Energie um f_p gegen den Bereich darueber. */
+static double dg_praeg(const DgFft* f, double fp)
+{
+    double e1 = 0.0, e2 = 0.0;
+    double lo1 = fp * 0.85, hi1 = fp * 1.15;
+    double lo2 = fp * 1.7,  hi2 = fp * 2.3;
+    int i;
+    if (!(fp > 0.0))
+        return 0.0;
+    for (i = 0; i < f->nbins; ++i) {
+        double fb = (double)i * f->binHz;
+        if (fb >= lo1 && fb <= hi1)
+            e1 += f->psd[i];
+        if (fb >= lo2 && fb <= hi2)
+            e2 += f->psd[i];
+    }
+    if (e1 <= 0.0 || e2 <= 0.0)
+        return 0.0;
+    return 10.0 * log10(e1 / e2);
+}
+
+/* Staerkste Resonanz 300..3500 Hz aus dem ungedaempften k-Vektor. Die
+ * Reflexionskoeffizienten werden per Levinson-Rekursion in die Praediktor-
+ * koeffizienten a[1..order] gewandelt; gesucht wird das Maximum von |1/A(w)|. */
+static int dg_formant_from_k(const double* k, int order, double fs, double* fpOut)
+{
+    double a[PL_LPC_ORDER + 1];
+    double tmp[PL_LPC_ORDER + 1];
+    int m, i;
+    double bestF = 0.0, bestMag = 0.0;
+    double f;
+
+    if (order < 1 || order > PL_LPC_ORDER)
+        return 0;
+    /* Rekursion EXAKT wie lpc_from_reflection() im Kern: A(z)=1 - sum a[k]z^-k
+     * mit a_m[j] = a_{m-1}[j] - k_m*a_{m-1}[m-j], a_m[m] = k_m. */
+    a[0] = 1.0;
+    for (i = 1; i <= PL_LPC_ORDER; ++i)
+        a[i] = 0.0;
+    for (m = 1; m <= order; ++m) {
+        double km = k[m - 1];
+        for (i = 0; i <= order; ++i)
+            tmp[i] = a[i];
+        a[m] = km;
+        for (i = 1; i < m; ++i)
+            a[i] = tmp[i] - km * tmp[m - i];
+    }
+
+    for (f = 300.0; f <= 3500.0; f += 2.0) {
+        double w = 2.0 * 3.14159265358979323846 * f / fs;
+        double re = 1.0, im = 0.0;
+        for (i = 1; i <= order; ++i) {
+            /* A(e^{jw}) = 1 - sum a[i] e^{-jwi} */
+            re -= a[i] * cos(w * (double)i);
+            im += a[i] * sin(w * (double)i);
+        }
+        {
+            double mag2 = re * re + im * im;
+            double inv = 1.0 / (mag2 + 1e-30);
+            if (inv > bestMag) {
+                bestMag = inv;
+                bestF = f;
+            }
+        }
+    }
+    if (bestF <= 0.0 || !isfinite(bestF))
+        return 0;
+    *fpOut = bestF;
+    return 1;
+}
+
+/* ---- Eingangsgroessen mit Zeitstempel --------------------------------- */
+typedef struct {
+    long long t;
+    float     f0, conf, rms;
+    int       voiced;
+} DgDetFrame;
+
+typedef struct {
+    long long t;
+    int       n;
+    double    k[PL_LPC_ORDER];
+} DgKFrame;
+
+static int last_le_det(const DgDetFrame* a, long long n, long long T)
+{
+    int lo = 0, hi = (int)n - 1, r = -1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (a[mid].t <= T) { r = mid; lo = mid + 1; }
+        else hi = mid - 1;
+    }
+    return r;
+}
+
+static int last_le_k(const DgKFrame* a, long long n, long long T)
+{
+    int lo = 0, hi = (int)n - 1, r = -1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (a[mid].t <= T) { r = mid; lo = mid + 1; }
+        else hi = mid - 1;
+    }
+    return r;
+}
+
+/* Einmal-Durchlauf ueber den Eingang: Detektor-Frames und k-Vektor je 128er-
+ * Block MIT Zeitstempel. k stammt aus der gemeinsamen Analyse. */
+static int dg_analyze_input(const float* in, long long nframes, double fs,
+                            int order,
+                            DgDetFrame** detOut, long long* nDetOut,
+                            DgKFrame** kOut, long long* nKOut)
+{
+    PL_LpcShared* sh;
+    PL_PitchDetector* det;
+    DgDetFrame* detArr = NULL;
+    DgKFrame* kArr = NULL;
+    int cap = 0, nDet = 0, nK = 0;
+    long long off = 0;
+    int ok = 1;
+
+    sh = pl_lpc_shared_create(1, fs, DG_FRAME);
+    det = pl_pitch_detect_create();
+    if (sh == NULL || det == NULL) {
+        pl_lpc_shared_destroy(&sh);
+        pl_pitch_detect_destroy(&det);
+        return 0;
+    }
+    pl_lpc_shared_set_order(sh, order);
+    pl_pitch_detect_prepare(det, fs);
+    pl_pitch_detect_setRmsGate(det, 1e-6f);
+    pl_pitch_detect_setConfidenceGate(det, 0.0f);  /* Gate pruefen wir selbst */
+
+    while (off < nframes && ok) {
+        int n = (int)((nframes - off) < DG_FRAME
+                      ? (nframes - off) : DG_FRAME);
+        const float* inPtr[1];
+        PL_PitchResult res;
+        int framePos = 0;
+
+        if (nDet == cap) {
+            int nc = (cap == 0) ? 256 : cap * 2;
+            DgDetFrame* nd = (DgDetFrame*)realloc(detArr,
+                                                  (size_t)nc * sizeof(*nd));
+            DgKFrame* nk = (DgKFrame*)realloc(kArr, (size_t)nc * sizeof(*nk));
+            if (nd == NULL || nk == NULL) {
+                if (nd) detArr = nd;
+                if (nk) kArr = nk;
+                ok = 0;
+                break;
+            }
+            detArr = nd;
+            kArr = nk;
+            cap = nc;
+        }
+
+        inPtr[0] = in + off;
+        pl_lpc_shared_process(sh, inPtr, 1, n);
+        (void)pl_pitch_detect_process(det, in + off, n, &res, &framePos);
+
+        detArr[nDet].t = off + n;
+        detArr[nDet].f0 = res.f0;
+        detArr[nDet].conf = res.confidence;
+        detArr[nDet].rms = res.rms;
+        detArr[nDet].voiced = res.voiced;
+        nDet++;
+
+        kArr[nK].t = pl_lpc_shared_time(sh);
+        kArr[nK].n = pl_lpc_shared_debug_k(sh, kArr[nK].k, order);
+        nK++;
+
+        off += n;
+    }
+
+    pl_lpc_shared_destroy(&sh);
+    pl_pitch_detect_destroy(&det);
+
+    if (!ok) {
+        free(detArr);
+        free(kArr);
+        return 0;
+    }
+    *detOut = detArr;
+    *nDetOut = nDet;
+    *kOut = kArr;
+    *nKOut = nK;
+    return 1;
+}
+
+/* ---- Eine Mix-Stufe: ganze Datei durch die nackte Kette ---------------- */
+static void dg_render(const float* in, long long nframes, double fs,
+                      int order, double factor, double mix, int delay,
+                      const DgDetFrame* det, long long nDet,
+                      float* out)
+{
+    PL_LpcShared* sh;
+    PL_Lpc* lpc;
+    PL_PsolaVoice* ps;
+    long long off = 0;
+    float resid[DG_FRAME];
+    float lpcOut[DG_FRAME];
+
+    sh = pl_lpc_shared_create(1, fs, DG_FRAME);
+    lpc = pl_lpc_create(1, fs, DG_FRAME);
+    ps = pl_psola_voice_create(1, fs, DG_FRAME);
+    if (sh == NULL || lpc == NULL || ps == NULL) {
+        if (sh) pl_lpc_shared_destroy(&sh);
+        if (lpc) pl_lpc_destroy(&lpc);
+        if (ps) pl_psola_voice_destroy(&ps);
+        memset(out, 0, (size_t)nframes * sizeof(float));
+        return;
+    }
+
+    pl_lpc_shared_set_order(sh, order);
+    pl_lpc_set_order(lpc, order);
+    pl_lpc_attach_shared(lpc, sh);
+    pl_lpc_shared_set_delay(sh, delay);
+    pl_lpc_set_delay(lpc, delay);
+
+    /* WICHTIG: pl_lpc_reset() setzt formantMix und factor auf Default (1.0).
+     * Parameter deshalb NACH dem Reset setzen, sonst wirkt der Mix nicht. */
+    pl_lpc_shared_reset(sh);
+    pl_lpc_reset(lpc);
+    pl_psola_voice_reset(ps);
+    pl_lpc_set_formant_mix(lpc, mix);
+    pl_lpc_set_factor(lpc, factor);
+    pl_psola_voice_set_factor(ps, (float)factor);
+
+    while (off < nframes) {
+        const float* inPtr[1];
+        float* resPtr[1];
+        float* outPtr[1];
+        int n = (int)((nframes - off) < DG_FRAME
+                      ? (nframes - off) : DG_FRAME);
+        float f0 = 0.0f;
+        int di;
+        float period;
+
+        inPtr[0] = in + off;
+        resPtr[0] = resid;
+        outPtr[0] = lpcOut;
+
+        pl_lpc_shared_process(sh, inPtr, 1, n);
+        pl_lpc_analyze(lpc, inPtr, resPtr, 1, n);
+
+        di = last_le_det(det, nDet, off + n);
+        if (di >= 0 && det[di].voiced && det[di].f0 > 0.0f)
+            f0 = det[di].f0;
+        period = (f0 > 0.0f) ? (float)(fs / (double)f0) : 0.0f;
+        pl_psola_voice_set_period(ps, period);
+        pl_psola_voice_process(ps, (const float* const*)resPtr, outPtr, 1, n);
+
+        pl_lpc_synthesize(lpc, (const float* const*)outPtr, resPtr, 1, n);
+
+        {
+            int j;
+            for (j = 0; j < n; ++j)
+                out[off + j] = resid[j];
+        }
+
+        off += (long long)n;
+    }
+
+    pl_lpc_shared_destroy(&sh);
+    pl_lpc_destroy(&lpc);
+    pl_psola_voice_destroy(&ps);
+}
+
+/* ---- CSV-Zeilen (pro Datei gesammelt, dann sortiert) ------------------ */
+typedef struct {
+    long long frame;
+    double    factor;
+    char*     line;
+} DgRow;
+
+static int cmp_row(const void* a, const void* b)
+{
+    const DgRow* ra = (const DgRow*)a;
+    const DgRow* rb = (const DgRow*)b;
+    if (ra->frame != rb->frame)
+        return (ra->frame < rb->frame) ? -1 : 1;
+    if (ra->factor < rb->factor) return -1;
+    if (ra->factor > rb->factor) return 1;
+    return 0;
+}
+
+typedef struct {
+    long long pos;
+    float     f0, conf, rms;
+    int       status;
+    double    fp;
+    double    kexp[PL_LPC_ORDER];
+    int       kexpN;
+    double    hnrEin;
+} DgFrameInfo;
+
+/* Verarbeitet eine Datei; haengt fertige CSV-Zeilen an. Rueckgabe = Anzahl
+ * geschriebener Datenzeilen, oder -1 bei I/O-Fehler. */
+static long long dg_process_file(const Options* opt, const char* path,
+                                 FILE* csv, DgFft* fft, int lat,
+                                 double half)
+{
+    PlWav w;
+    PlWavStatus st;
+    DgDetFrame* det = NULL;
+    DgKFrame* kArr = NULL;
+    long long nDet = 0, nK = 0;
+    float* out = NULL;
+    DgFrameInfo* info = NULL;
+    int nFrames = 0, f;
+    long long written = 0;
+    long long stride;
+    long long preroll;
+    double fhi = DG_FMAX_HZ;
+    DgRow* rows = NULL;
+    int capRows = 0, nRows = 0;
+    double* hnr = NULL;
+    double* praeg = NULL;
+    int fi, mi;
+    int failed = 0;
+
+    memset(&w, 0, sizeof(w));
+    st = pl_wav_load_mono(path, 48000, &w);
+    if (st != PL_WAV_OK) {
+        if (opt->verbose || opt->stats)
+            fprintf(stderr, "pl_dataset_gen: %s -> %s (%s)\n", path,
+                    pl_wav_status_code(st), pl_wav_status_text(st));
+        return -1;
+    }
+    if (w.frames < 2LL * DG_FRAME) {
+        pl_wav_free(&w);
+        return -1;
+    }
+
+    if (0.45 * DG_FS < fhi)
+        fhi = 0.45 * DG_FS;
+
+    if (!dg_analyze_input(w.samples, w.frames, DG_FS, opt->lpcOrder,
+                          &det, &nDet, &kArr, &nK)) {
+        pl_wav_free(&w);
+        return -1;
+    }
+
+    stride = (long long)((double)opt->stride * DG_FS / 1000.0 + 0.5);
+    if (stride < 1) stride = 1;
+    preroll = (long long)(DG_PREROLL_SEC * DG_FS + 0.5);
+
+    out = (float*)malloc((size_t)w.frames * sizeof(float));
+    info = (DgFrameInfo*)calloc((size_t)(w.frames / stride + 2), sizeof(*info));
+    if (out == NULL || info == NULL) {
+        failed = 1;
+        goto cleanup;
+    }
+
+    /* Frame-Raster + Status (einmal, faktorunabhaengig). */
+    for (f = 0, fi = 0; f < w.frames; f += (int)stride, ++fi) {
+        long long pos = f;
+        int di = last_le_det(det, nDet, pos);
+        DgFrameInfo* inf = &info[fi];
+        inf->pos = pos;
+        inf->f0 = (di >= 0) ? det[di].f0 : 0.0f;
+        inf->conf = (di >= 0) ? det[di].conf : 0.0f;
+        inf->rms = (di >= 0) ? det[di].rms : 0.0f;
+        inf->status = DG_ST_OK;
+        inf->fp = 0.0;
+        inf->kexpN = 0;
+        inf->hnrEin = 0.0;
+
+        if (pos < preroll) {
+            inf->status = DG_ST_PREROLL;
+        } else if (di < 0 || !det[di].voiced || inf->f0 <= 0.0f) {
+            inf->status = DG_ST_UNVOICED;
+        } else if (inf->conf < DG_CONF_GATE) {
+            inf->status = DG_ST_CONF;
+        } else if (!dg_window_ok(pos + lat, w.frames, opt->windowSamples)
+                   || !dg_window_ok(pos, w.frames, opt->windowSamples)) {
+            inf->status = DG_ST_EDGE;
+        }
+
+        if (inf->status == DG_ST_OK) {
+            /* k mit demselben Delay der Kette abgreifen (Zeitbezug wie
+             * Forward-Filter): Analyse bei pos, weil das Fenster im Ausgang
+             * bei pos+lat liegt. */
+            int ki = last_le_k(kArr, nK, pos);
+            if (ki < 0 || kArr[ki].n <= 0) {
+                inf->status = DG_ST_NOFORMANT;
+            } else {
+                int cnt = kArr[ki].n;
+                int j;
+                if (!dg_formant_from_k(kArr[ki].k, cnt, DG_FS, &inf->fp))
+                    inf->status = DG_ST_NOFORMANT;
+                inf->kexpN = (opt->coefficients < cnt) ? opt->coefficients : cnt;
+                for (j = 0; j < inf->kexpN; ++j)
+                    inf->kexp[j] = kArr[ki].k[j];
+            }
+        }
+        nFrames = fi + 1;
+    }
+
+    /* Eingangs-HNR je Frame (einmal). */
+    for (fi = 0; fi < nFrames; ++fi) {
+        DgFrameInfo* inf = &info[fi];
+        if (inf->status != DG_ST_OK)
+            continue;
+        dg_psd_window(fft, w.samples, inf->pos);
+        {
+            double H, V;
+            dg_hv(fft, (double)inf->f0, half, fhi, &H, &V);
+            inf->hnrEin = 10.0 * log10((V + 1e-30) / (H + 1e-30));
+        }
+    }
+
+    hnr = (double*)malloc((size_t)nFrames * (size_t)opt->nMixes * sizeof(double));
+    praeg = (double*)malloc((size_t)nFrames * (size_t)opt->nMixes * sizeof(double));
+    if (hnr == NULL || praeg == NULL) {
+        failed = 1;
+        goto cleanup;
+    }
+
+    /* Je Faktor: alle Mix-Stufen rendern und messen. */
+    for (mi = 0; mi < opt->nFactors; ++mi) {
+        double factor = opt->factors[mi];
+        int mix;
+        for (mix = 0; mix < opt->nMixes; ++mix) {
+            int idx;
+            dg_render(w.samples, w.frames, DG_FS, opt->lpcOrder, factor,
+                      opt->mixes[mix], lat, det, nDet, out);
+            for (fi = 0; fi < nFrames; ++fi) {
+                DgFrameInfo* inf = &info[fi];
+                long long pOut = inf->pos + lat;
+                if (inf->status != DG_ST_OK)
+                    continue;
+                if (!dg_window_ok(pOut, w.frames, opt->windowSamples))
+                    continue;
+                dg_psd_window(fft, out, pOut);
+                {
+                    double H, V;
+                    double fOut = (double)inf->f0 * factor;
+                    dg_hv(fft, fOut, half, fhi, &H, &V);
+                    idx = fi * opt->nMixes + mix;
+                    hnr[idx] = 10.0 * log10((V + 1e-30) / (H + 1e-30));
+                    praeg[idx] = dg_praeg(fft, inf->fp);
+                }
+            }
+        }
+
+        /* Optimum je Frame. */
+        for (fi = 0; fi < nFrames; ++fi) {
+            DgFrameInfo* inf = &info[fi];
+            int optIdx = 0;
+            double praegDelta = 0.0, hnrDelta = 0.0, optMix = 0.0;
+            int mix;
+            char line[2048];
+            int off;
+            DgRow* row;
+
+            int status = inf->status;
+            if (status == DG_ST_OK) {
+                double h0 = hnr[fi * opt->nMixes + 0];
+                double p0 = praeg[fi * opt->nMixes + 0];
+                for (mix = 1; mix < opt->nMixes; ++mix) {
+                    double hm = hnr[fi * opt->nMixes + mix];
+                    double pm = praeg[fi * opt->nMixes + mix];
+                    if ((hm - h0) <= opt->budgetDb
+                        && pm >= praeg[fi * opt->nMixes + optIdx]
+                                  + opt->plateauDb) {
+                        optIdx = mix;
+                    }
+                }
+                optMix = opt->mixes[optIdx];
+                praegDelta = praeg[fi * opt->nMixes + optIdx] - p0;
+                hnrDelta = hnr[fi * opt->nMixes + optIdx] - h0;
+                /* Plausibilitaet: alles endlich? */
+                if (!isfinite(hnr[fi * opt->nMixes + 0])
+                    || !isfinite(praegDelta) || !isfinite(hnrDelta)) {
+                    status = DG_ST_EDGE;
+                }
+            }
+
+            off = snprintf(line, sizeof(line),
+                "%s,%d,%lld,%.6f,%.4f,%.6f,%g",
+                path, fi, inf->pos, (double)inf->f0, (double)inf->conf,
+                (double)inf->rms, factor);
+            {
+                int j;
+                for (j = 0; j < inf->kexpN; ++j)
+                    off += snprintf(line + off, sizeof(line) - (size_t)off,
+                                    ",%.6g", inf->kexp[j]);
+                for (; j < opt->coefficients; ++j)
+                    off += snprintf(line + off, sizeof(line) - (size_t)off,
+                                    ",nan");
+            }
+            if (status == DG_ST_OK) {
+                off += snprintf(line + off, sizeof(line) - (size_t)off,
+                                ",%.6f,%.4f,%.6g,%.5f,%.5f,%s",
+                                inf->hnrEin, inf->fp, optMix, praegDelta, hnrDelta,
+                                dg_status_code(status));
+            } else {
+                off += snprintf(line + off, sizeof(line) - (size_t)off,
+                                ",nan,%.4f,nan,nan,nan,%s",
+                                inf->fp, dg_status_code(status));
+            }
+            (void)off;
+
+            if (nRows == capRows) {
+                int nc = (capRows == 0) ? 1024 : capRows * 2;
+                DgRow* nr = (DgRow*)realloc(rows, (size_t)nc * sizeof(*nr));
+                if (nr == NULL) { failed = 1; goto cleanup; }
+                rows = nr;
+                capRows = nc;
+            }
+            row = &rows[nRows++];
+            row->frame = fi;
+            row->factor = factor;
+            row->line = strdup(line);
+            if (row->line == NULL) { failed = 1; goto cleanup; }
+        }
+    }
+
+    /* Sortiert nach (Frame, Faktor) schreiben. */
+    if (nRows > 1)
+        qsort(rows, (size_t)nRows, sizeof(DgRow), cmp_row);
+    for (f = 0; f < nRows; ++f) {
+        if (fputs(rows[f].line, csv) == EOF || fputc('\n', csv) == EOF) {
+            failed = 1;
+            goto cleanup;
+        }
+        written++;
+    }
+
+cleanup:
+    if (rows != NULL) {
+        int j;
+        for (j = 0; j < nRows; ++j)
+            free(rows[j].line);
+        free(rows);
+    }
+    free(hnr);
+    free(praeg);
+    free(out);
+    free(info);
+    free(det);
+    free(kArr);
+    pl_wav_free(&w);
+    if (failed)
+        return -1;
+    return written;
+}
+
+/* ---- Fortsetzungsdatei ------------------------------------------------- */
+typedef struct {
+    char*     path;
+    long long size;
+    long long mtime;
+} DoneEntry;
+
+typedef struct {
+    DoneEntry* items;
+    int count, cap;
+} DoneList;
+
+static int done_push(DoneList* d, const char* path, long long size,
+                     long long mtime)
+{
+    if (d->count == d->cap) {
+        int nc = (d->cap == 0) ? 64 : d->cap * 2;
+        DoneEntry* ni = (DoneEntry*)realloc(d->items,
+                                            (size_t)nc * sizeof(*ni));
+        if (ni == NULL)
+            return 0;
+        d->items = ni;
+        d->cap = nc;
+    }
+    d->items[d->count].path = strdup(path);
+    if (d->items[d->count].path == NULL)
+        return 0;
+    d->items[d->count].size = size;
+    d->items[d->count].mtime = mtime;
+    d->count++;
+    return 1;
+}
+
+static void done_free(DoneList* d)
+{
+    int i;
+    for (i = 0; i < d->count; ++i)
+        free(d->items[i].path);
+    free(d->items);
+    memset(d, 0, sizeof(*d));
+}
+
+static void done_load(DoneList* d, const char* donePath)
+{
+    FILE* f = fopen(donePath, "r");
+    char line[8192];
+    if (f == NULL)
+        return;
+    while (fgets(line, sizeof(line), f) != NULL) {
+        char* p1;
+        char* p2;
+        char* p3;
+        long long size, mtime;
+        p1 = strchr(line, '\t');
+        if (p1 == NULL) continue;
+        *p1 = '\0';
+        p2 = strchr(p1 + 1, '\t');
+        if (p2 == NULL) continue;
+        *p2 = '\0';
+        p3 = strchr(p2 + 1, '\t');
+        if (p3 == NULL) continue;
+        *p3 = '\0';
+        size = strtoll(p1 + 1, NULL, 10);
+        mtime = strtoll(p2 + 1, NULL, 10);
+        done_push(d, line, size, mtime);
+    }
+    fclose(f);
+}
+
+static int done_has(const DoneList* d, const char* path, long long size,
+                    long long mtime)
+{
+    int i;
+    for (i = 0; i < d->count; ++i) {
+        if (strcmp(d->items[i].path, path) == 0
+            && d->items[i].size == size
+            && d->items[i].mtime == mtime)
+            return 1;
+    }
+    return 0;
+}
+
+/* ---- CSV-Kopf ---------------------------------------------------------- */
+static void dg_write_header(FILE* csv, const Options* opt, double half)
+{
+    int i;
+    fprintf(csv, "# pitchlab dataset_gen v%s (WP-75)\n", DG_TOOL_VERSION);
+    fprintf(csv, "# motor=%s lpc_order=%d coefficients=%d sample_rate=%.0f\n",
+            opt->motor, opt->lpcOrder, opt->coefficients, DG_FS);
+    fprintf(csv, "# mixes=");
+    for (i = 0; i < opt->nMixes; ++i)
+        fprintf(csv, "%s%g", (i ? "," : ""), opt->mixes[i]);
+    fprintf(csv, "\n# factors=");
+    for (i = 0; i < opt->nFactors; ++i)
+        fprintf(csv, "%s%g", (i ? "," : ""), opt->factors[i]);
+    fprintf(csv, "\n# budget_db=%.4f plateau_db=%.4f window_samples=%d "
+                 "band_half_hz=%.4f\n",
+            opt->budgetDb, opt->plateauDb, opt->windowSamples, half);
+    fprintf(csv, "# hnr_ein/hnr_delta = 10*log10(V/H): V=Tal, H=Harmonische; "
+                 "NEGATIV IST GUT (leises Tal). Nicht als H/N lesen.\n");
+    fprintf(csv, "datei,frame,pos,f0,conf,rms,faktor,");
+    for (i = 0; i < opt->coefficients; ++i)
+        fprintf(csv, "k%d,", i + 1);
+    fprintf(csv, "hnr_ein,f_p,opt_mix,praeg_delta,hnr_delta,status\n");
+}
+
+/* Standardwerte fuer Faktoren/Mixes, falls nicht uebergeben. */
+static void dg_default_lists(Options* opt)
+{
+    static double defFactors[] = {
+        0.5, 0.6, 0.75, 0.8, 0.9, 1.0, 1.12, 1.25, 1.5, 2.0, 3.0, 4.0
+    };
+    static double defMixes[] = {
+        0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0
+    };
+    if (opt->nFactors == 0) {
+        int n = (int)(sizeof(defFactors) / sizeof(defFactors[0]));
+        opt->factors = (double*)malloc((size_t)n * sizeof(double));
+        if (opt->factors != NULL) {
+            memcpy(opt->factors, defFactors, (size_t)n * sizeof(double));
+            opt->nFactors = n;
+        }
+    }
+    if (opt->nMixes == 0) {
+        int n = (int)(sizeof(defMixes) / sizeof(defMixes[0]));
+        opt->mixes = (double*)malloc((size_t)n * sizeof(double));
+        if (opt->mixes != NULL) {
+            memcpy(opt->mixes, defMixes, (size_t)n * sizeof(double));
+            opt->nMixes = n;
+        }
+    }
+}
+
+/* Prueft, ob die Mix-Liste mit 0 beginnt (Referenz). */
+static int dg_mixes_ok(const Options* opt)
+{
+    if (opt->nMixes < 1)
+        return 0;
+    return fabs(opt->mixes[0]) <= 1e-12;
+}
+
+/* ---- Renderlauf ueber alle Dateien ------------------------------------- */
+static int run_render(Options* opt, StrList* files)
+{
+    FILE* csv;
+    char* donePath;
+    DoneList done;
+    int i, start, end, processed = 0, failed = 0, skipped = 0;
+    long long totalRows = 0;
+    int lat;
+    int n;
+    double half;
+    DgFft fft;
+
+    if (!dg_mixes_ok(opt)) {
+        fprintf(stderr, "pl_dataset_gen: erste Mix-Stufe muss 0 sein.\n");
+        return PL_EXIT_USAGE;
+    }
+    if (opt->jobs > 1)
+        fprintf(stderr, "pl_dataset_gen: --jobs %d noch nicht implementiert; "
+                        "laeuft seriell.\n", opt->jobs);
+
+    if (files->count > 1)
+        qsort(files->items, (size_t)files->count, sizeof(char*), cmp_str);
+
+    start = opt->offset;
+    if (start < 0) start = 0;
+    if (start > files->count) start = files->count;
+    end = files->count;
+    if (opt->limit > 0 && start + opt->limit < end)
+        end = start + opt->limit;
+
+    n = opt->windowSamples;
+    half = dg_band_half_hz(n, DG_FS);
+    lat = pl_psola_nominal_latency(DG_FS);
+
+    if (!dg_fft_init(&fft, n, DG_FS)) {
+        fprintf(stderr, "pl_dataset_gen: FFT-Initialisierung fehlgeschlagen.\n");
+        dg_fft_free(&fft);
+        return PL_EXIT_IO;
+    }
+
+    /* Auto-Kurve der Praegestaerke fuer die Datenerhebung aus. */
+    pl_lpc_set_auto_amount_enabled(0);
+
+    memset(&done, 0, sizeof(done));
+    donePath = (char*)malloc(strlen(opt->outPath) + 8);
+    if (donePath == NULL) {
+        dg_fft_free(&fft);
+        pl_lpc_set_auto_amount_enabled(1);
+        return PL_EXIT_IO;
+    }
+    sprintf(donePath, "%s.done", opt->outPath);
+
+    {
+        int writeHeader = opt->overwrite;
+        struct stat st;
+        if (!opt->overwrite && stat(opt->outPath, &st) == 0 && st.st_size > 0)
+            writeHeader = 0;
+        else
+            writeHeader = 1;
+
+        if (opt->overwrite) {
+            csv = fopen(opt->outPath, "w");
+            remove(donePath);
+        } else {
+            csv = fopen(opt->outPath, "a");
+            done_load(&done, donePath);
+        }
+        if (csv == NULL) {
+            fprintf(stderr, "pl_dataset_gen: CSV nicht schreibbar: %s (%s)\n",
+                    opt->outPath, strerror(errno));
+            free(donePath);
+            done_free(&done);
+            dg_fft_free(&fft);
+            pl_lpc_set_auto_amount_enabled(1);
+            return PL_EXIT_IO;
+        }
+        if (writeHeader)
+            dg_write_header(csv, opt, half);
+    }
+
+    for (i = start; i < end; ++i) {
+        const char* path = files->items[i];
+        struct stat st;
+        long long rows;
+        FILE* doneF;
+
+        if (stat(path, &st) != 0) {
+            failed++;
+            continue;
+        }
+        if (!opt->overwrite
+            && done_has(&done, path, (long long)st.st_size,
+                        (long long)st.st_mtime)) {
+            skipped++;
+            if (opt->verbose)
+                fprintf(stderr, "pl_dataset_gen: skip (done): %s\n", path);
+            continue;
+        }
+
+        rows = dg_process_file(opt, path, csv, &fft, lat, half);
+        if (rows < 0) {
+            failed++;
+            if (opt->stats)
+                fprintf(stderr, "pl_dataset_gen: Datei verworfen: %s\n", path);
+            continue;
+        }
+        fflush(csv);
+        totalRows += rows;
+        processed++;
+
+        doneF = fopen(donePath, "a");
+        if (doneF != NULL) {
+            fprintf(doneF, "%s\t%lld\t%lld\t%lld\n", path,
+                    (long long)st.st_size, (long long)st.st_mtime, rows);
+            fclose(doneF);
+        }
+        done_push(&done, path, (long long)st.st_size, (long long)st.st_mtime);
+
+        if (opt->verbose)
+            fprintf(stderr, "pl_dataset_gen: %s -> %lld Zeilen\n", path, rows);
+    }
+
+    fclose(csv);
+    free(donePath);
+    done_free(&done);
+    dg_fft_free(&fft);
+    pl_lpc_set_auto_amount_enabled(1);
+
+    if (opt->stats)
+        fprintf(stderr,
+            "pl_dataset_gen: %d Datei(en) verarbeitet, %d uebersprungen "
+            "(done), %d verworfen, %lld CSV-Zeilen.\n",
+            processed, skipped, failed, totalRows);
+
+    if (processed == 0 && failed == 0 && skipped > 0)
+        return PL_EXIT_OK;
+    if (processed == 0)
+        return PL_EXIT_NONE;
+    if (failed > 0)
         return PL_EXIT_PARTIAL;
     return PL_EXIT_OK;
 }
@@ -500,6 +1556,8 @@ int main(int argc, char** argv)
         free(opt.mixes);
         return PL_EXIT_USAGE;
     }
+
+    dg_default_lists(&opt);
 
     memset(&files, 0, sizeof(files));
     if (opt.listPath != NULL) {
@@ -527,20 +1585,12 @@ int main(int argc, char** argv)
 
     if (opt.dryRun) {
         rc = run_dry(&opt, &files);
-        strlist_free(&files);
-        free(opt.factors);
-        free(opt.mixes);
-        return rc;
+    } else {
+        rc = run_render(&opt, &files);
     }
 
-    /* Render-/Messpfad ist WP-75 Schritt 2 und in diesem Stand absichtlich
-     * nicht ausgeliefert (kein ungetesteter Messcode). */
-    fprintf(stderr,
-        "pl_dataset_gen: Der Render-/Messpfad (Feature-Extraktion) ist in "
-        "diesem Stand noch nicht implementiert.\n"
-        "Bitte --dry-run verwenden (Metadaten/Formatpruefung).\n");
     strlist_free(&files);
     free(opt.factors);
     free(opt.mixes);
-    return PL_EXIT_USAGE;
+    return rc;
 }

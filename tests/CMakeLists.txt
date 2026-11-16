@@ -1084,13 +1084,23 @@ if(TARGET pl_dataset_gen AND TARGET pl_wav_reader)
     add_test(NAME wav_parser COMMAND pl_wav_test "${CMAKE_CURRENT_BINARY_DIR}")
 
     add_executable(pl_dataset_gen_test dataset_gen_test.c)
+    target_link_libraries(pl_dataset_gen_test PRIVATE m)
     target_compile_options(pl_dataset_gen_test PRIVATE -Wall -Wextra)
+    # Golden-Datei der Messwerte (Spalte datei wird beim Vergleich ausgenommen,
+    # da buildpfadabhaengig). Regenerierung nur explizit:
+    #   PL_UPDATE_BASELINES=1 ./pl_dataset_gen_test <tool> <dir> render
+    target_compile_definitions(pl_dataset_gen_test PRIVATE
+        PL_DATASET_GOLDEN="${CMAKE_CURRENT_SOURCE_DIR}/baseline/dataset_golden.csv")
     add_test(NAME dataset_gen_dry
         COMMAND pl_dataset_gen_test $<TARGET_FILE:pl_dataset_gen>
                 "${CMAKE_CURRENT_BINARY_DIR}")
+    add_test(NAME dataset_gen_render
+        COMMAND pl_dataset_gen_test $<TARGET_FILE:pl_dataset_gen>
+                "${CMAKE_CURRENT_BINARY_DIR}" render)
 else()
     pl_add_skipped_test(wav_parser "PL_BUILD_DATASET_GEN=OFF (tools/ nicht gebaut)")
     pl_add_skipped_test(dataset_gen_dry "PL_BUILD_DATASET_GEN=OFF (tools/ nicht gebaut)")
+    pl_add_skipped_test(dataset_gen_render "PL_BUILD_DATASET_GEN=OFF (tools/ nicht gebaut)")
 endif()
 
 # ---------------------------------------------------------------------------

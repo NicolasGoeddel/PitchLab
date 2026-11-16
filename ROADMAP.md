@@ -1032,6 +1032,13 @@ Kehlkopf-Wanderung folgt.
   Konstanten-Tabelle), Modellgröße und Rechenlast pro Block, Lizenz von
   `RTNeural`/`tract`, sowie wie das Netz trainiert und geprüft wird. Keine neue
   Abhängigkeit ohne diese Klärung.
+- **Offener Punkt (Samplerate):** Das Plugin (VST3/LV2) muss bei 44,1 / 48 / 88,2 /
+  96 kHz gleich gut funktionieren. Ein fest auf 48 kHz trainiertes Modell könnte
+  bei 44,1 kHz danebenliegen, weil die LPC-Reflexionskoeffizienten relativ zur
+  Nyquist-Frequenz sind. Zwei Kandidaten (noch NICHT entschieden): (a) die k-Werte
+  normalisieren, z. B. die Frequenzachse auf Nyquist beziehen; (b) die Samplerate
+  als zusätzliches Input-Feature geben. Nur vermerkt, damit die Frage nicht
+  verloren geht — keine Entscheidung, kein neues Arbeitspaket.
 
 #### WP-76 — Neural Transient Trigger (Phase Vocoder Phase-Lock) ⬜
 `Bezug:` F3, F8; Phase-Locking WP-45 · `Abhängig:` WP-45 (Phase Locking) · `Risiko:` hoch · `Live:` mittel
