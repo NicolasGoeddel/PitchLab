@@ -61,6 +61,11 @@ _EMPTY_COUNTERS = {
     "band_zu_klein": 0,
     "paare_verworfen_intervall": 0,
     "paare_verworfen_limit": 0,
+    # Referenzzaehler fuer den getrennten Effekt beider Schwellen (alt=2 neu=7).
+    "dateien_spanne_unter_2": 0,
+    "dateien_spanne_unter_7": 0,
+    "paare_intervall_unter_2": 0,
+    "paare_intervall_unter_7": 0,
     "paare_behalten": 0,
     "paare_training": 0,
     "paare_validierung": 0,
@@ -290,6 +295,12 @@ def _process_file(
 
     # Spanne
     span = _split_semitones(f0)
+    # Getrennter Beleg: wie viele Dateien jede der beiden Referenzschwellen
+    # (alt 2, neu 7 Halbtoene) einzeln ausschliessen wuerde.
+    if span < 2.0:
+        counters["dateien_spanne_unter_2"] += 1
+    if span < 7.0:
+        counters["dateien_spanne_unter_7"] += 1
     if span < args.min_span_semitones:
         counters["dateien_spanne_zu_klein"] += 1
         return None
@@ -317,6 +328,9 @@ def _process_file(
 
     # Sicherheitspruefung: Mindestabstand der Tonhoehen.
     interval = _interval_semitones(f0_64[src], f0_64[tgt])
+    # Getrennter Beleg: wie viele Paare jede Referenzschwelle einzeln entfernt.
+    counters["paare_intervall_unter_2"] += int((interval < 2.0).sum())
+    counters["paare_intervall_unter_7"] += int((interval < 7.0).sum())
     valid = interval >= args.min_interval_semitones
     counters["paare_verworfen_intervall"] += int((~valid).sum())
     src = src[valid]
@@ -528,6 +542,14 @@ def prepare_rate(rate: int, args: argparse.Namespace) -> dict:
             "training": int((pairs["split"] == 0).sum()),
             "validierung": int((pairs["split"] == 1).sum()),
         },
+        "schwellen_vergleich": {
+            "hinweis": ("Referenzschwellen 2 (alt) und 7 (neu) Halbtoene, "
+                        "jeweils einzeln gezaehlt"),
+            "dateien_spanne_unter_2": counters["dateien_spanne_unter_2"],
+            "dateien_spanne_unter_7": counters["dateien_spanne_unter_7"],
+            "paare_intervall_unter_2": counters["paare_intervall_unter_2"],
+            "paare_intervall_unter_7": counters["paare_intervall_unter_7"],
+        },
         "koeffizienten": {
             "mittelwert": [float(v) for v in k_mean],
             "streuung": [float(v) for v in k_std],
@@ -588,9 +610,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="obere F0-Grenze in Hz")
     p.add_argument("--quantile", type=float, default=0.20,
                    help="Anteil je Band (0.20 = unteres/oberes Fuenftel)")
-    p.add_argument("--min-span-semitones", type=float, default=2.0,
+    p.add_argument("--min-span-semitones", type=float, default=7.0,
                    help="Mindest-Tonhoehenspanne einer Datei in Halbtoenen")
-    p.add_argument("--min-interval-semitones", type=float, default=2.0,
+    p.add_argument("--min-interval-semitones", type=float, default=7.0,
                    help="Mindest-Tonhoehenabstand innerhalb eines Paares")
     p.add_argument("--max-pairs-per-file", type=int, default=5000,
                    help="Paare je Datei begrenzen (0 = unbegrenzt)")

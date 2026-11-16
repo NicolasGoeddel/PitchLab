@@ -18,6 +18,51 @@ Ablage: `build-dg/datasets/` im Repo-Wurzelverzeichnis, unversioniert (per
 `tools/build_datasets.sh`; das Skript baut bei Bedarf auch den Extractor
 `pl_dataset_gen` (ohne JUCE) und legt die Datensätze standardmäßig dort ab.
 
+## WP-75 — Paar-Schwelle 7 Halbtöne und erstes Formant-Modell (2026-11-16)
+
+**Schwelle.** `prepare.py` bildet Quell-/Ziel-Paare standardmäßig erst ab
+**7 Halbtönen** Abstand (vorher 2) und verlangt dieselbe Spanne auch je Datei.
+Grund: zwei Halbtöne liegen in der Größenordnung eines weiten Vibratos, dort
+bleibt der Vokaltrakt starr und das Paar trägt ein verwässertes Null-Signal;
+eine Quinte erzwingt echte Kehlkopf-Wanderung. Beide Schwellen bleiben als
+Option überschreibbar. `stats_<rate>.json` weist jetzt getrennt aus, was jede
+der beiden Referenzschwellen (2 und 7) einzeln entfernt.
+
+Ergebnis (Seed 1234, 11 s je Rate): die Zahl der Paare ändert sich kaum, weil
+das untere und obere F0-Fünftel bereits weit auseinanderliegen.
+
+| Rate | Paare gesamt | Training | Validierung | zusätzlich durch 7 HT verworfen | Dateien zusätzlich ausgeschlossen |
+|---|---|---|---|---|---|
+| 44,1 kHz | 1.152.298 | 1.003.658 | 148.640 | 5.557 Paare | 2 |
+| 48 kHz | 1.156.897 | 1.006.851 | 150.046 | 5.214 Paare | 2 |
+| 96 kHz | 1.159.941 | 1.009.228 | 150.713 | 5.262 Paare | 2 |
+
+**Trainingsskript.** `ml/src/pitchlab_ml/train.py`, CLI `pitchlab-train`
+(`--rate all`). 13 Eingänge (12 normierte Quell-Koeffizienten + `log2(f0_ziel/
+f0_quelle)`), drei versteckte tanh-Schichten à 32 Neuronen, lineare Ausgabe von
+12 Differenzen; Skip-Verbindung `z_ziel = z_quelle + netz(x)`. Verlust: MSE auf
+der Differenz plus `λ·Δz₁²` (λ = 0,1) und Gleichgewichtung der Dateien. Export
+als selbstbeschreibendes JSON (`[eingang][ausgang]`, RTNeural-Konvention) plus
+Meta-Datei. Export-Rückprüfung in numpy gegen torch: größter Unterschied
+4,4e-07 … 8,6e-07 (Toleranz 1e-05).
+
+**Erster Lauf** (2956 Parameter, Adam 1e-3, Batch 256, Seed 1234, Defaults):
+
+| Rate | Epochen bis Stop (beste) | val MSE / Nullinie | Verbesserung | Hüllenfehler Modell / Nullinie | Laufzeit |
+|---|---|---|---|---|---|
+| 44,1 kHz | 101 (1) | 0,753 / 1,598 | +52,9 % | 5,55 / 4,12 dB | 441 s |
+| 48 kHz | 104 (4) | 0,767 / 1,707 | +55,1 % | 5,08 / 4,12 dB | 462 s |
+| 96 kHz | 105 (5) | 0,737 / 2,121 | +65,2 % | 3,51 / 3,10 dB | 465 s |
+
+**Befund.** Der normierte MSE sinkt deutlich, der hörbare Hüllenfehler wird aber
+in allen drei Raten **schlechter** als „nichts ändern"; zudem steigt der
+Validierungs-Verlust ab Epoche 1–5 monoton (Overfitting). Bei Pitchfaktor 0
+liefert das Netz im Mittel 0,55–0,68 normierte Einheiten Verschiebung, obwohl
+die Quelle als Basis dient — der Datensatz enthält keine Paare mit kleinem
+Intervall, „nichts tun" ist also nicht antrainiert. Offene Punkte: Anbindung des
+Modells an den C-Kern, Umgang mit kleinen Intervallen, Energie-Term wirksamer
+fassen. Keine Änderung an `src/**`, `tests/**` oder Referenzdateien.
+
 ## Pitch-synchrone FFT als dritter Motor (2026-11-14)
 
 Neu: `src/dsp/pl_psync.{h,c}` (reines C11, nutzt `pl_fft.h`) und der wählbare

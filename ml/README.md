@@ -38,6 +38,36 @@ Die Standardpfade liegen **im Repo-Baum**:
 | `paths_<rate>.json` | `path_id` → `{pfad, sänger, technik, stil}` |
 | `stats_<rate>.json` | alle Zähler, Verwurfsgründe, F0-Bereich, Koeffizienten-Mittel/Streuung, Laufzeit, Prüfsumme |
 
+## Training
+
+Das Trainingsskript liegt **im Paket** ([`ml/src/pitchlab_ml/train.py`](src/pitchlab_ml/train.py)),
+nicht unter `tools/`: es braucht die Abhängigkeiten des uv-Workspaces (torch,
+numpy). `tools/` enthält die C- und Bash-Werkzeuge ohne Python-Umgebung.
+
+```sh
+cd ml
+uv run pitchlab-train --rate 48000
+uv run pitchlab-train --rate all --epochs 1500 --verbose
+```
+
+Alle Optionen: `uv run pitchlab-train --help`.
+
+Je Rate entsteht ein eigenes Modell unter `<repo>/build-dg/models`:
+
+| Datei | Inhalt |
+| --- | --- |
+| `formant_model_<rate>.json` | Schichten (`dense` mit `weights`/`bias`, `tanh`), `input_mean/std`, `center_mean/std`, Feature-Reihenfolge, Skip-Verbindung |
+| `formant_model_<rate>.meta.json` | Epochen, bestes Validierungsmaß, Nullinie, dB-Hüllenfehler, Parameterzahl, Lernhistorie |
+
+Architektur: 13 Eingänge (12 normierte Quell-Koeffizienten + `log2(f0_ziel/f0_quelle)`),
+drei versteckte Schichten à 32 Neuronen mit `tanh`, lineare Ausgabe von 12 Werten.
+Das Netz sagt die **Differenz** voraus (`z_ziel = z_quelle + netz(x)`), „nichts ändern"
+ist damit der natürliche Startpunkt. Die Schichtgewichte stehen als `[eingang][ausgang]`
+im JSON (RTNeural-Konvention), damit ein späterer Tausch möglich bleibt.
+
+Gemessen wird neben MSE ein Nullinien-Referenzwert (Netz = 0) und der mittlere
+Betragsfehler der Spektralhüllkurve in dB, damit die Zahl hörbar einordenbar ist.
+
 ## Drei festgelegte Grundsätze
 
 1. **Abtastraten werden nie gemischt.** Die Koeffizienten unterscheiden sich
