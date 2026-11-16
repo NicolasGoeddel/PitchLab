@@ -7,6 +7,8 @@
 
 # CMake-/Build-Ausgaben (build/, build-prod/, build-test/, build-p7-* ...)
 build*/
+# WP-75: Trainings-Datensaetze (VocalSet-Ableitungen, CSVs, Listen) liegen in
+# build-dg/datasets/ und sind damit bereits durch build*/ erfasst (unversioniert).
 cmake-build-*/
 CMakeCache.txt
 CMakeFiles/

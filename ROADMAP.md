@@ -1019,6 +1019,9 @@ auf, statt zu zischeln — in beide Richtungen also der jeweils passende Sound.
 **Ziel:** Schnelle Tonsprünge beim „Snap-to-Pitch" von Akkorden klingen natürlicher,
 weil die Formant-Korrektur nicht mehr starr arbeitet, sondern der biologischen
 Kehlkopf-Wanderung folgt.
+- **Datenbasis:** Trainingsmerkmale aus **VocalSet**
+  (<https://zenodo.org/records/1193957>). Erzeugt mit `tools/build_datasets.sh`,
+  abgelegt in `build-dg/datasets/` (im Repo, unversioniert).
 - **Hintergrund:** Beim Snap-to-Pitch klingen schnelle Tonsprünge unnatürlich, weil
   die Formant-Korrektur starr arbeitet (die biologische Kehlkopf-Wanderung wird nicht
   simuliert). Komplette KI-Voice-Conversion (DDSP/RAVE) erzeugt aber zu viel Latenz.

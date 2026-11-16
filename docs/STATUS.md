@@ -8,6 +8,16 @@
 
 ---
 
+## WP-75 — Datensatz: VocalSet-Bezug und Ablage (2026-11-16)
+
+Die Merkmals-CSVs für WP-75 werden aus **VocalSet** erzeugt. Bezugsquelle:
+<https://zenodo.org/records/1193957>.
+
+Ablage: `build-dg/datasets/` im Repo-Wurzelverzeichnis, unversioniert (per
+`build*/` in `.gitignore` erfasst). Erzeugt wird der Inhalt mit
+`tools/build_datasets.sh`; das Skript baut bei Bedarf auch den Extractor
+`pl_dataset_gen` (ohne JUCE) und legt die Datensätze standardmäßig dort ab.
+
 ## Pitch-synchrone FFT als dritter Motor (2026-11-14)
 
 Neu: `src/dsp/pl_psync.{h,c}` (reines C11, nutzt `pl_fft.h`) und der wählbare
