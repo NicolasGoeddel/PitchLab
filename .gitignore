@@ -66,3 +66,11 @@ dist/*
 # Temporäre Arbeitsdateien (Messprogramme, Prototypen, Zwischenergebnisse)
 tmp/*
 !tmp/.gitkeep
+
+# Python-/uv-Workspace (WP-75, ml/): virtuelle Umgebung und Caches bleiben lokal.
+# uv.lock und .python-version WERDEN versioniert (Reproduzierbarkeit).
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/

@@ -1,0 +1,22 @@
+[project]
+name = "pitchlab_ml"
+version = "0.1.0"
+description = "Datenvorbereitung fuer WP-75 (Neuronales Formant-Mapping): Filter, Gruppierung und Paar-Index aus den pitchlab-Merkmals-CSVs"
+readme = "README.md"
+authors = [
+    { name = "Nicolas Göddel", email = "github@goeddel.net" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=2.4.6",
+    "pandas>=3.1.1",
+    "pyarrow>=26.0.1",
+    "torch>=2.15.0",
+]
+
+[project.scripts]
+pitchlab-prepare = "pitchlab_ml.prepare:main"
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14.0"]
+build-backend = "uv_build"
