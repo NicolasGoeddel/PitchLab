@@ -26,10 +26,15 @@
  * ---------------------------------------------------------------------------
  * CSV
  * ---------------------------------------------------------------------------
- *   # pitchlab dataset_gen v0.3 (WP-75 Feature-Extraktor)
- *   # lpc_order=64 coefficients=12 sample_rate=48000
- *   datei,frame,pos,f0,conf,rms,k1,...,k12,status
+ *   # pitchlab dataset_gen v0.4 (WP-75 Feature-Extraktor)
+ *   # lpc_order=64 coefficients=12
+ *   datei,sr,frame,pos,f0,conf,rms,k1,...,k12,status
  *
+ *   sr     = Samplerate der Datei in Hz, eigene Spalte je Zeile. Bewusst
+ *            NICHT nur im Kopf: ein Lauf kann Dateien verschiedener Raten
+ *            enthalten, und der Datensatz soll selbsterklaerend bleiben. So
+ *            kann das Python-Skript nach Rate filtern, ohne den Lauf zu
+ *            zerschneiden.
  *   pos    = Frame-Position in Samples (Zeitbezug; Python ordnet damit Frames
  *            innerhalb eines Tonleiter-Durchlaufs).
  *   status = Grundcode. Nur voicte Frames mit ausreichender Konfidenz und
@@ -51,15 +56,23 @@
  * ---------------------------------------------------------------------------
  * Das frueher noetige Verwerfen der ersten 250 ms war fuer die Einschwingzeit
  * der Kette gedacht. Die Kette gibt es nicht mehr. Die LPC-Analyse braucht nur
- * ihr eigenes Analysefenster (PL_LPC_WIN_SAMPLES = 2048 Samples, 42,7 ms bei
- * 48 kHz), bis der erste gueltige Satz vorliegt. Genau so viel wird verworfen;
- * der Detektor nutzt mit 512 Samples @ 12 kHz (42,7 ms) dieselbe Groessen-
- * ordnung, seine ersten Frames sind also ohnehin noch nicht belastbar.
+ * ihr eigenes Analysefenster (PL_LPC_WIN_SAMPLES = 2048 Samples), bis der
+ * erste gueltige Satz vorliegt. Genau so viel (in Samples, nicht in ms) wird
+ * verworfen; der Detektor nutzt mit 512 Samples @ 12 kHz dieselbe
+ * Groessenordnung, seine ersten Frames sind also ohnehin noch nicht belastbar.
+ * Bei 44,1 kHz sind 2048 Samples 46,4 ms, bei 96 kHz 21,3 ms - das ist
+ * physikalisch korrekt, weil das Analysefenster in Samples definiert ist.
  *
- * Samplerate: der Parser bleibt strikt bei 48 kHz und weist andere Raten mit
- * SR_MISMATCH ab. Die tatsaechliche Rate wird in der Fehlermeldung genannt
- * (pl_wav_peek_sample_rate), aber NICHT akzeptiert - Resampling ist bewusst
- * nicht Teil dieses Werkzeugs.
+ * ---------------------------------------------------------------------------
+ * SAMPLERATE (dynamisch)
+ * ---------------------------------------------------------------------------
+ * Die Rate wird aus der WAV-Datei gelesen und ist die Wahrheit. Detektor und
+ * gemeinsame LPC-Analyse werden mit GENAU dieser Rate initialisiert; es gibt
+ * keine harte 48-kHz-Annahme und kein Resampling im Tool. Der Detektor leitet
+ * seine Dezimation selbst aus der Rate ab (Ziel ~12 kHz Decimation: 4 @48k,
+ * 4 @44,1k -> 11,025 kHz, 8 @96k), die LPC-Analyse bekommt die Rate direkt.
+ * Es entstehen getrennte Datensaetze je Rate (das Netz wird spaeter je Host-
+ * Rate trainiert).
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -98,12 +111,14 @@ static void dg_on_signal(int sig)
     g_interrupt = 1;
 }
 
-#define DG_FS              ( 48000.0 )
 #define DG_FRAME           ( 128 )   /* Hop von Detektor und LPC-Analyse */
 /* Nur so viel Vorlauf, wie die LPC-Analyse fuer ihr Analysefenster braucht. */
 #define DG_PREROLL_SAMPLES ( PL_LPC_WIN_SAMPLES )
 #define DG_CONF_GATE       ( 0.7 )
-#define DG_TOOL_VERSION    "0.3"
+#define DG_TOOL_VERSION    "0.4"
+/* Eigener Ablehnungsgrund der CLI (kein PlWavStatus): Datei durch
+ * --require-sr ausgefiltert. Nur fuer die Meldung, nicht im WAV-Parser. */
+#define DG_FAIL_SR_FILTER  ( 1000 )
 
 /* ---- Optionen ---------------------------------------------------------- */
 typedef struct {
@@ -121,6 +136,7 @@ typedef struct {
     int   lpcOrder;
     int   coefficients;
     int   stride;       /* Frame-Schritt in ms */
+    int   requireSr;    /* 0 = jede Rate; sonst nur diese Rate extrahieren */
 } Options;
 
 /* ---- dynamische String-Liste ------------------------------------------ */
@@ -261,6 +277,7 @@ static void print_help(FILE* f)
 "  --recursive        Mit --dir auch Unterverzeichnisse einbeziehen.\n"
 "  --limit N          Hoechstens N Dateien verarbeiten (0 = unbegrenzt).\n"
 "  --offset N         Die ersten N Dateien der (sortierten) Liste ueberspringen.\n"
+"  --require-sr N     Nur Dateien mit genau N Hz extrahieren (0 = jede Rate).\n"
 "\n"
 "AUSGABE\n"
 "  --out <datei>      Ziel-CSV. Fortsetzungsdatei ist <out>.done.\n"
@@ -279,7 +296,9 @@ static void print_help(FILE* f)
 "  -h, --help         Diese Hilfe ausgeben.\n"
 "\n"
 "CSV-KOPF\n"
-"  datei,frame,pos,f0,conf,rms,k1,...,kN,status\n"
+"  datei,sr,frame,pos,f0,conf,rms,k1,...,kN,status\n"
+"  (sr = Samplerate der Datei in Hz; eigene Spalte je Zeile, damit ein Lauf\n"
+"   gemischte Raten enthalten darf und der Datensatz selbsterklaerend bleibt)\n"
 "\n"
 "EXITCODES\n"
 "  0 alles verwertet | 1 Aufruffehler | 2 Teilausfall (Dateien verworfen)\n"
@@ -327,6 +346,10 @@ static int parse_args(int argc, char** argv, Options* opt)
             ++i;
         } else if (strcmp(a, "--offset") == 0) {
             if (val == NULL || !parse_int(val, &opt->offset)) return 0;
+            ++i;
+        } else if (strcmp(a, "--require-sr") == 0) {
+            if (val == NULL || !parse_int(val, &opt->requireSr)
+                || opt->requireSr < 0) return 0;
             ++i;
         } else if (strcmp(a, "--jobs") == 0) {
             if (val == NULL || !parse_int(val, &opt->jobs) || opt->jobs < 0)
@@ -415,8 +438,19 @@ static int run_dry(const Options* opt, StrList* files)
         PlWav w;
         PlWavStatus stt;
         memset(&w, 0, sizeof(w));
-        stt = pl_wav_load_mono(path, (int)DG_FS, &w);
+        stt = pl_wav_load_mono(path, &w);
         used++;
+        if (stt == PL_WAV_OK && opt->requireSr > 0
+            && w.sampleRate != opt->requireSr) {
+            /* Rate-Filter: Datei ist gueltig, wird aber bewusst uebersprungen
+             * (nicht als WAV-Fehler, sondern als ausgefiltert gezaehlt). */
+            st.rejected++;
+            if (opt->verbose || opt->dryRun)
+                printf("%s | status=SR_FILTER (Datei: %d Hz, --require-sr %d)\n",
+                       path, w.sampleRate, opt->requireSr);
+            pl_wav_free(&w);
+            continue;
+        }
         if ((int)stt >= 0 && (int)stt < 16)
             st.codes[(int)stt]++;
         if (stt == PL_WAV_OK) {
@@ -427,18 +461,11 @@ static int run_dry(const Options* opt, StrList* files)
             st.rejected++;
         }
         if (opt->verbose || opt->dryRun) {
-            if (stt == PL_WAV_OK) {
+            if (stt == PL_WAV_OK)
                 print_meta_line(path, &w, stt);
-            } else {
-                int sr = 0;
-                if (stt == PL_WAV_ERR_SR_MISMATCH
-                    && pl_wav_peek_sample_rate(path, &sr))
-                    printf("%s | status=%s (Datei: %d Hz, erwartet %.0f Hz)\n",
-                           path, pl_wav_status_code(stt), sr, DG_FS);
-                else
-                    printf("%s | status=%s (%s)\n", path,
-                           pl_wav_status_code(stt), pl_wav_status_text(stt));
-            }
+            else
+                printf("%s | status=%s (%s)\n", path,
+                       pl_wav_status_code(stt), pl_wav_status_text(stt));
         }
         pl_wav_free(&w);
     }
@@ -617,9 +644,10 @@ static int dg_analyze_input(const float* in, long long nframes, double fs,
 
 /* Verarbeitet eine Datei; schreibt ihre fertigen CSV-Zeilen (in Datei-Reihen-
  * folge) nach `csv`. Rueckgabe = Anzahl geschriebener Datenzeilen, oder -1 bei
- * Fehler. `*failStatus` bekommt den WAV-Statuscode bei Ladefehler, sonst -1;
- * `*actualRate` die tatsaechliche Datei-Samplerate (nur bei SR_MISMATCH, sonst
- * 0). Diese Funktion schreibt NICHT nach stderr: die Ausgabe macht der Haupt-
+ * Fehler. `*failStatus` bekommt den WAV-Statuscode bei Ladefehler (oder
+ * DG_FAIL_SR_FILTER bei --require-sr-Ausfilterung), sonst -1; `*actualRate` die
+ * tatsaechliche Datei-Samplerate (nur bei SR-Filter, sonst 0). Diese Funktion
+ * schreibt NICHT nach stderr: die Ausgabe macht der Haupt-
  * thread, damit parallele Worker keine Zeilen mischen. */
 static long long dg_process_file(const Options* opt, const char* path,
                                  FILE* csv, int* failStatus, int* actualRate)
@@ -640,15 +668,20 @@ static long long dg_process_file(const Options* opt, const char* path,
     if (actualRate != NULL)
         *actualRate = 0;
     memset(&w, 0, sizeof(w));
-    st = pl_wav_load_mono(path, (int)DG_FS, &w);
+    st = pl_wav_load_mono(path, &w);
     if (st != PL_WAV_OK) {
         if (failStatus != NULL)
             *failStatus = (int)st;
-        if (st == PL_WAV_ERR_SR_MISMATCH && actualRate != NULL) {
-            int sr = 0;
-            if (pl_wav_peek_sample_rate(path, &sr))
-                *actualRate = sr;
-        }
+        return -1;
+    }
+    /* Rate-Filter der CLI: Datei ist gueltig, wird aber bewusst nicht
+     * extrahiert (kein WAV-Fehler, eigener Grundcode). */
+    if (opt->requireSr > 0 && w.sampleRate != opt->requireSr) {
+        if (actualRate != NULL)
+            *actualRate = w.sampleRate;
+        if (failStatus != NULL)
+            *failStatus = DG_FAIL_SR_FILTER;
+        pl_wav_free(&w);
         return -1;
     }
     if (w.frames < (long long)DG_PREROLL_SAMPLES) {
@@ -656,13 +689,14 @@ static long long dg_process_file(const Options* opt, const char* path,
         return -1;
     }
 
-    if (!dg_analyze_input(w.samples, w.frames, DG_FS, opt->lpcOrder,
-                          &det, &nDet, &kArr, &nK)) {
+    if (!dg_analyze_input(w.samples, w.frames, (double)w.sampleRate,
+                          opt->lpcOrder, &det, &nDet, &kArr, &nK)) {
         pl_wav_free(&w);
         return -1;
     }
 
-    stride = (long long)((double)opt->stride * DG_FS / 1000.0 + 0.5);
+    stride = (long long)((double)opt->stride * (double)w.sampleRate / 1000.0
+                         + 0.5);
     if (stride < 1) stride = 1;
     preroll = (long long)DG_PREROLL_SAMPLES;
 
@@ -695,8 +729,9 @@ static long long dg_process_file(const Options* opt, const char* path,
             }
         }
 
-        fprintf(csv, "%s,%d,%lld,%.6f,%.4f,%.6f",
-                path, fi, pos, (double)f0, (double)conf, (double)rms);
+        fprintf(csv, "%s,%d,%d,%lld,%.6f,%.4f,%.6f",
+                path, w.sampleRate, fi, pos,
+                (double)f0, (double)conf, (double)rms);
         for (j = 0; j < kexpN; ++j)
             fprintf(csv, ",%.6g", kexp[j]);
         for (; j < opt->coefficients; ++j)
@@ -799,9 +834,12 @@ static void dg_write_header(FILE* csv, const Options* opt)
     int i;
     fprintf(csv, "# pitchlab dataset_gen v%s (WP-75 Feature-Extraktor)\n",
             DG_TOOL_VERSION);
-    fprintf(csv, "# lpc_order=%d coefficients=%d sample_rate=%.0f\n",
-            opt->lpcOrder, opt->coefficients, DG_FS);
-    fprintf(csv, "datei,frame,pos,f0,conf,rms,");
+    /* Die Rate steht NICHT als Konstante im Kopf, sondern je Zeile in der
+     * Spalte sr: ein Lauf darf gemischte Raten enthalten, und der Datensatz
+     * bleibt selbsterklaerend. */
+    fprintf(csv, "# lpc_order=%d coefficients=%d\n",
+            opt->lpcOrder, opt->coefficients);
+    fprintf(csv, "datei,sr,frame,pos,f0,conf,rms,");
     for (i = 0; i < opt->coefficients; ++i)
         fprintf(csv, "k%d,", i + 1);
     fprintf(csv, "status\n");
@@ -1001,14 +1039,13 @@ static void dg_emit_slot(const Options* opt, const char* path, DgSlot* slot,
         break;
     case DG_KIND_FAIL:
         (*failed)++;
-        if (slot->failCode > 0) {
-            if (slot->failCode == PL_WAV_ERR_SR_MISMATCH
-                && slot->actualRate > 0) {
-                if (opt->verbose || opt->stats)
-                    fprintf(stderr, "pl_dataset_gen: %s -> SR_MISMATCH "
-                            "(Datei: %d Hz, erwartet %.0f Hz)\n",
-                            path, slot->actualRate, DG_FS);
-            } else if (opt->verbose || opt->stats) {
+        if (slot->failCode == DG_FAIL_SR_FILTER) {
+            if (opt->verbose || opt->stats)
+                fprintf(stderr, "pl_dataset_gen: %s -> SR_FILTER "
+                        "(Datei: %d Hz, --require-sr %d)\n",
+                        path, slot->actualRate, opt->requireSr);
+        } else if (slot->failCode > 0) {
+            if (opt->verbose || opt->stats) {
                 fprintf(stderr, "pl_dataset_gen: %s -> %s (%s)\n", path,
                         pl_wav_status_code((PlWavStatus)slot->failCode),
                         pl_wav_status_text((PlWavStatus)slot->failCode));

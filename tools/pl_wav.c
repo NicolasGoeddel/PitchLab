@@ -20,7 +20,6 @@ const char* pl_wav_status_code(PlWavStatus st)
     case PL_WAV_ERR_OPEN:       return "OPEN";
     case PL_WAV_ERR_NOT_RIFF:   return "NOT_RIFF";
     case PL_WAV_ERR_NOT_PCM:    return "NOT_PCM";
-    case PL_WAV_ERR_SR_MISMATCH:return "SR_MISMATCH";
     case PL_WAV_ERR_CHANNELS:   return "CHANNELS";
     case PL_WAV_ERR_TRUNCATED:  return "TRUNCATED";
     case PL_WAV_ERR_EMPTY:      return "EMPTY";
@@ -36,7 +35,6 @@ const char* pl_wav_status_text(PlWavStatus st)
     case PL_WAV_ERR_OPEN:       return "Datei nicht lesbar";
     case PL_WAV_ERR_NOT_RIFF:   return "kein RIFF/WAVE-Container";
     case PL_WAV_ERR_NOT_PCM:    return "Format/Kompression nicht unterstuetzt";
-    case PL_WAV_ERR_SR_MISMATCH:return "Samplerate entspricht nicht der erwarteten";
     case PL_WAV_ERR_CHANNELS:   return "Kanalzahl 0 oder groesser 2";
     case PL_WAV_ERR_TRUNCATED:  return "Datei kuerzer als der Header behauptet";
     case PL_WAV_ERR_EMPTY:      return "keine Samples";
@@ -115,7 +113,7 @@ static int parse_fmt(const unsigned char* p, size_t len, WavInfo* info)
     return 1;
 }
 
-PlWavStatus pl_wav_load_mono(const char* path, int expectedRate, PlWav* out)
+PlWavStatus pl_wav_load_mono(const char* path, PlWav* out)
 {
     FILE* f;
     unsigned char* buf = NULL;
@@ -211,10 +209,6 @@ PlWavStatus pl_wav_load_mono(const char* path, int expectedRate, PlWav* out)
     if (info.channels == 0 || info.channels > 2) {
         free(buf);
         return PL_WAV_ERR_CHANNELS;
-    }
-    if (expectedRate > 0 && (unsigned long)expectedRate != info.sampleRate) {
-        free(buf);
-        return PL_WAV_ERR_SR_MISMATCH;
     }
 
     if (info.subFormatFloat) {

@@ -101,7 +101,7 @@ int main(int argc, char** argv)
     }
     path_join(path, sizeof(path), dir, "wav_mono16.wav");
     CHECK(write_file(path, b, n), "mono16 geschrieben");
-    st = pl_wav_load_mono(path, 48000, &w);
+    st = pl_wav_load_mono(path, &w);
     CHECK(st == PL_WAV_OK, "mono16 geladen");
     CHECK(w.frames == 4 && w.channels == 1 && w.sampleRate == 48000
           && w.bitsPerSample == 16 && !w.isFloat, "mono16 Metadaten");
@@ -117,7 +117,7 @@ int main(int argc, char** argv)
     }
     path_join(path, sizeof(path), dir, "wav_stereo16.wav");
     CHECK(write_file(path, b, n), "stereo16 geschrieben");
-    st = pl_wav_load_mono(path, 48000, &w);
+    st = pl_wav_load_mono(path, &w);
     CHECK(st == PL_WAV_OK && w.frames == 3 && w.channels == 2,
           "stereo16 geladen");
     CHECK(fabs((double)w.samples[0] - (2000.0 / 32768.0)) < 1e-6,
@@ -131,7 +131,7 @@ int main(int argc, char** argv)
     b[47] = 0x00; b[48] = 0x00; b[49] = 0xC0;
     path_join(path, sizeof(path), dir, "wav_24.wav");
     CHECK(write_file(path, b, n), "24bit geschrieben");
-    st = pl_wav_load_mono(path, 48000, &w);
+    st = pl_wav_load_mono(path, &w);
     CHECK(st == PL_WAV_OK && w.bitsPerSample == 24, "24bit geladen");
     CHECK(fabs((double)w.samples[0] - 0.5) < 1e-5, "24bit +0.5");
     CHECK(fabs((double)w.samples[1] + 0.5) < 1e-5, "24bit -0.5 (Vorzeichen)");
@@ -146,62 +146,64 @@ int main(int argc, char** argv)
     }
     path_join(path, sizeof(path), dir, "wav_float32.wav");
     CHECK(write_file(path, b, n), "float32 geschrieben");
-    st = pl_wav_load_mono(path, 48000, &w);
+    st = pl_wav_load_mono(path, &w);
     CHECK(st == PL_WAV_OK && w.isFloat && w.bitsPerSample == 32,
           "float32 geladen");
     CHECK(fabs((double)w.samples[0] - 0.25) < 1e-6, "float32 0.25");
     CHECK(fabs((double)w.samples[1] + 0.75) < 1e-6, "float32 -0.75");
     pl_wav_free(&w);
 
-    /* ---- 5) SR_MISMATCH ------------------------------------------------ */
+    /* ---- 5) Native Rate (keine 48-kHz-Sperre mehr) -------------------- */
     n = build_wav(b, 1, 44100, 16, 1, 2, 2);
     path_join(path, sizeof(path), dir, "wav_44100.wav");
     write_file(path, b, n);
-    st = pl_wav_load_mono(path, 48000, &w);
-    CHECK(st == PL_WAV_ERR_SR_MISMATCH, "44100 -> SR_MISMATCH");
+    st = pl_wav_load_mono(path, &w);
+    CHECK(st == PL_WAV_OK && w.sampleRate == 44100,
+          "44100 wird mit eigener Rate geladen (OK, sr=44100)");
+    pl_wav_free(&w);
 
     /* ---- 6) NOT_PCM (8 Bit) ------------------------------------------- */
     n = build_wav(b, 1, 48000, 8, 1, 2, 2);
     path_join(path, sizeof(path), dir, "wav_8bit.wav");
     write_file(path, b, n);
-    st = pl_wav_load_mono(path, 48000, &w);
+    st = pl_wav_load_mono(path, &w);
     CHECK(st == PL_WAV_ERR_NOT_PCM, "8bit -> NOT_PCM");
 
     /* ---- 7) CHANNELS (3) ---------------------------------------------- */
     n = build_wav(b, 3, 48000, 16, 1, 3 * 2, 3 * 2);
     path_join(path, sizeof(path), dir, "wav_3ch.wav");
     write_file(path, b, n);
-    st = pl_wav_load_mono(path, 48000, &w);
+    st = pl_wav_load_mono(path, &w);
     CHECK(st == PL_WAV_ERR_CHANNELS, "3 Kanaele -> CHANNELS");
 
     /* ---- 8) EMPTY ------------------------------------------------------ */
     n = build_wav(b, 1, 48000, 16, 1, 0, 0);
     path_join(path, sizeof(path), dir, "wav_empty.wav");
     write_file(path, b, n);
-    st = pl_wav_load_mono(path, 48000, &w);
+    st = pl_wav_load_mono(path, &w);
     CHECK(st == PL_WAV_ERR_EMPTY, "keine Samples -> EMPTY");
 
     /* ---- 9) TRUNCATED (Header behauptet mehr als die Datei hat) ------- */
     n = build_wav(b, 1, 48000, 16, 1, 10, 1000);
     path_join(path, sizeof(path), dir, "wav_trunc.wav");
     write_file(path, b, n);
-    st = pl_wav_load_mono(path, 48000, &w);
+    st = pl_wav_load_mono(path, &w);
     CHECK(st == PL_WAV_ERR_TRUNCATED, "zu kurz -> TRUNCATED");
 
     /* ---- 10) NOT_RIFF -------------------------------------------------- */
     memset(b, 0x42, 64);
     path_join(path, sizeof(path), dir, "wav_notriff.bin");
     write_file(path, b, 64);
-    st = pl_wav_load_mono(path, 48000, &w);
+    st = pl_wav_load_mono(path, &w);
     CHECK(st == PL_WAV_ERR_NOT_RIFF, "kein RIFF -> NOT_RIFF");
 
     /* ---- 11) OPEN ------------------------------------------------------ */
-    st = pl_wav_load_mono("gibt_es_nicht_12345.wav", 48000, &w);
+    st = pl_wav_load_mono("gibt_es_nicht_12345.wav", &w);
     CHECK(st == PL_WAV_ERR_OPEN, "fehlende Datei -> OPEN");
 
     /* Grundcodes sind stabil */
-    CHECK(strcmp(pl_wav_status_code(PL_WAV_ERR_SR_MISMATCH), "SR_MISMATCH") == 0,
-          "Grundcode SR_MISMATCH");
+    CHECK(strcmp(pl_wav_status_code(PL_WAV_ERR_CHANNELS), "CHANNELS") == 0,
+          "Grundcode CHANNELS");
     CHECK(strcmp(pl_wav_status_code(PL_WAV_ERR_NOT_PCM), "NOT_PCM") == 0,
           "Grundcode NOT_PCM");
 

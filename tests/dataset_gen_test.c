@@ -58,7 +58,7 @@ static void put32(unsigned char* b, size_t off, unsigned long v)
     b[off + 3] = (unsigned char)((v >> 24) & 0xFF);
 }
 
-static int write_wav_header(unsigned char* b, int frames)
+static int write_wav_header(unsigned char* b, int frames, int sampleRate)
 {
     size_t total = 44 + (size_t)frames * 2;
     memcpy(b + 0, "RIFF", 4);
@@ -68,8 +68,8 @@ static int write_wav_header(unsigned char* b, int frames)
     put32(b, 16, 16);
     put16(b, 20, 1);
     put16(b, 22, 1);
-    put32(b, 24, 48000);
-    put32(b, 28, 48000 * 2);
+    put32(b, 24, (unsigned long)sampleRate);
+    put32(b, 28, (unsigned long)(sampleRate * 2));
     put16(b, 32, 2);
     put16(b, 34, 16);
     memcpy(b + 36, "data", 4);
@@ -101,7 +101,7 @@ static int write_sine_wav(const char* path, int frames)
     b = (unsigned char*)calloc(total, 1);
     if (b == NULL)
         return 0;
-    write_wav_header(b, frames);
+    write_wav_header(b, frames, 48000);
     for (i = 0; i < (size_t)frames; ++i) {
         double s = 0.3 * (double)((i * 37) % 100 - 50) / 50.0;
         int v = (int)(s * 32767.0);
@@ -115,7 +115,8 @@ static int write_sine_wav(const char* path, int frames)
 /* Stimmhaftes Testsignal: Saegezahn (Harmonische 1/k) mit zwei Formanten
  * (600 Hz und 1500 Hz). Deterministisch, ohne RNG - Voraussetzung fuer eine
  * reproduzierbare Golden-Datei. */
-static int write_vocal_wav(const char* path, int frames, double f0)
+static int write_vocal_wav(const char* path, int frames, double f0,
+                           int sampleRate)
 {
     unsigned char* b;
     size_t total = 44 + (size_t)frames * 2;
@@ -126,7 +127,7 @@ static int write_vocal_wav(const char* path, int frames, double f0)
     b = (unsigned char*)calloc(total, 1);
     if (b == NULL)
         return 0;
-    write_wav_header(b, frames);
+    write_wav_header(b, frames, sampleRate);
     for (k = 1; k * f0 < 8000.0 && k < 400; ++k) {
         double fk = k * f0;
         double a1 = exp(-pow((fk - 600.0) / 160.0, 2.0));
@@ -138,7 +139,8 @@ static int write_vocal_wav(const char* path, int frames, double f0)
         double s = 0.0;
         int v;
         for (k = 1; k * f0 < 8000.0 && k < 400; ++k)
-            s += g[k] * sin(2.0 * 3.14159265358979323846 * k * f0 * t / 48000.0);
+            s += g[k] * sin(2.0 * 3.14159265358979323846 * k * f0 * t
+                           / (double)sampleRate);
         s *= 0.10;
         v = (int)(s * 32767.0);
         if (v > 32767) v = 32767;
@@ -366,9 +368,34 @@ static int count_data_lines(const char* path)
     return data;
 }
 
+/* Liest die sr-Spalte (Feld 1) der ersten Datenzeile; -1 wenn keine. */
+static int csv_first_sr(const char* path)
+{
+    FILE* f = fopen(path, "r");
+    char line[8192];
+    int headerSeen = 0;
+    int sr = -1;
+    if (f == NULL)
+        return -1;
+    while (fgets(line, sizeof(line), f) != NULL) {
+        if (line[0] == '#')
+            continue;
+        if (!headerSeen) { headerSeen = 1; continue; }
+        {
+            char* fields[64];
+            int nf = split_fields(line, fields, 64);
+            if (nf >= 2)
+                sr = atoi(fields[1]);
+        }
+        break;
+    }
+    fclose(f);
+    return sr;
+}
+
 /* Prueft: mindestens eine status=ok-Zeile, bei ok alle k in -1..1 und f0 im
  * Suchbereich des Detektors (25..1200 Hz). Spaltenlayout:
- * datei,frame,pos,f0,conf,rms,k1..kN,status. */
+ * datei,sr,frame,pos,f0,conf,rms,k1..kN,status. */
 static int check_extract_csv(const char* path, int coefficients, int* nOk)
 {
     FILE* f = fopen(path, "r");
@@ -389,12 +416,12 @@ static int check_extract_csv(const char* path, int coefficients, int* nOk)
         while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r'))
             line[--ll] = '\0';
         nf = split_fields(line, fields, 64);
-        if (nf < 7)
+        if (nf < 8)
             continue;
         if (strcmp(fields[nf - 1], "ok") == 0) {
-            double f0v = atof(fields[3]);
+            double f0v = atof(fields[4]);
             (*nOk)++;
-            if (nf < 7 + coefficients) {
+            if (nf < 8 + coefficients) {
                 printf("  zu wenige Spalten in ok-Zeile: %d\n", nf);
                 ok = 0;
                 continue;
@@ -404,7 +431,7 @@ static int check_extract_csv(const char* path, int coefficients, int* nOk)
                 ok = 0;
             }
             for (j = 0; j < coefficients; ++j) {
-                const char* kv = fields[6 + j];
+                const char* kv = fields[7 + j];
                 double v;
                 if (strcmp(kv, "nan") == 0) {
                     printf("  k%d ist nan in ok-Zeile\n", j + 1);
@@ -484,7 +511,7 @@ static void run_extract_tests(const char* tool, const char* dir)
     snprintf(log1, sizeof(log1), "%s/gen_xlog1.txt", dir);
     snprintf(log2, sizeof(log2), "%s/gen_xlog2.txt", dir);
 
-    CHECK(write_vocal_wav(wav, 72000, 120.0), "stimmhafte Test-WAV erzeugt");
+    CHECK(write_vocal_wav(wav, 72000, 120.0, 48000), "stimmhafte Test-WAV erzeugt");
     write_text(list, wav);
 
     snprintf(argbuf, sizeof(argbuf),
@@ -493,11 +520,13 @@ static void run_extract_tests(const char* tool, const char* dir)
              list, csv1);
     rc = run_tool(tool, argbuf, log1);
     CHECK(rc == 0, "Extraktion: Exit 0");
-    CHECK(file_contains(csv1, "# pitchlab dataset_gen v0.3"),
-          "Extraktion: CSV-Kopf (Version v0.3) vorhanden");
-    CHECK(file_contains(csv1, "datei,frame,pos,f0,conf,rms,k1,"),
-          "Extraktion: Spaltenkopf vorhanden");
+    CHECK(file_contains(csv1, "# pitchlab dataset_gen v0.4"),
+          "Extraktion: CSV-Kopf (Version v0.4) vorhanden");
+    CHECK(file_contains(csv1, "datei,sr,frame,pos,f0,conf,rms,k1,"),
+          "Extraktion: Spaltenkopf (mit sr) vorhanden");
     CHECK(count_data_lines(csv1) > 0, "Extraktion: Datenzeilen > 0");
+    CHECK(csv_first_sr(csv1) == 48000,
+          "Extraktion: Datenzeilen tragen sr=48000");
     CHECK(check_extract_csv(csv1, 12, &nOk) && nOk > 0,
           "Extraktion: mind. ein status=ok, k in -1..1, f0 plausibel");
 
@@ -517,6 +546,58 @@ static void run_extract_tests(const char* tool, const char* dir)
     } else {
         CHECK(csv_compare(csv1, PL_DATASET_GOLDEN),
               "Extraktion: CSV == Golden (mit Toleranz)");
+    }
+
+    /* Dynamische Rate: eine WAV mit 44,1 kHz muss verarbeitet werden; die Rate
+     * steht als eigene Spalte sr=44100 in jeder Datenzeile und im Kopf. Die
+     * Golden-Datei bleibt die 48-kHz-Referenz und wird hier NICHT beruehrt. */
+    {
+        char wav44[4096], list44[4096], csv44[4096], log44[4096], dry44[4096];
+        snprintf(wav44, sizeof(wav44), "%s/gen_vocal44.wav", dir);
+        snprintf(list44, sizeof(list44), "%s/gen_vlist44.txt", dir);
+        snprintf(csv44, sizeof(csv44), "%s/gen_feat44.csv", dir);
+        snprintf(log44, sizeof(log44), "%s/gen_xlog44.txt", dir);
+        snprintf(dry44, sizeof(dry44), "%s/gen_dry44.txt", dir);
+
+        CHECK(write_vocal_wav(wav44, 66150, 130.0, 44100),
+              "44,1-kHz-Test-WAV erzeugt");
+        write_text(list44, wav44);
+
+        snprintf(argbuf, sizeof(argbuf),
+                 "--list \"%s\" --dry-run --stats", list44);
+        rc = run_tool(tool, argbuf, dry44);
+        CHECK(rc == 0 && file_contains(dry44, "sr=44100"),
+              "44,1 kHz: dry-run meldet sr=44100");
+
+        snprintf(argbuf, sizeof(argbuf),
+                 "--list \"%s\" --out \"%s\" --overwrite "
+                 "--lpc-order 48 --coefficients 12 --stride 8",
+                 list44, csv44);
+        rc = run_tool(tool, argbuf, log44);
+        CHECK(rc == 0, "44,1 kHz: Extraktion Exit 0");
+        CHECK(file_contains(csv44, "datei,sr,frame,pos,f0,"),
+              "44,1 kHz: Spaltenkopf mit sr vorhanden");
+        CHECK(csv_first_sr(csv44) == 44100,
+              "44,1 kHz: Datenzeilen tragen sr=44100");
+        CHECK(check_extract_csv(csv44, 12, &nOk) && nOk > 0,
+              "44,1 kHz: mind. ein status=ok");
+    }
+
+    /* --require-sr als Filter: 48-kHz-Datei mit --require-sr 44100 muss
+     * ausgefiltert werden (Exit 2, keine Datenzeilen mit dieser Datei). */
+    {
+        char csvr[4096], logr[4096];
+        snprintf(csvr, sizeof(csvr), "%s/gen_feat_req.csv", dir);
+        snprintf(logr, sizeof(logr), "%s/gen_xlog_req.txt", dir);
+        snprintf(argbuf, sizeof(argbuf),
+                 "--list \"%s\" --out \"%s\" --overwrite --require-sr 44100 "
+                 "--lpc-order 48 --coefficients 12 --stride 8",
+                 list, csvr);
+        rc = run_tool(tool, argbuf, logr);
+        /* Alle Dateien ausgefiltert -> keine verwertbare Datei (Exit 4),
+         * keine Datenzeilen. */
+        CHECK(rc == 4 && count_data_lines(csvr) == 0,
+              "--require-sr filtert 48-kHz-Datei aus (Exit 4, 0 Zeilen)");
     }
 }
 
@@ -540,10 +621,10 @@ static void run_parallel_tests(const char* tool, const char* dir)
     snprintf(log1, sizeof(log1), "%s/gen_plog1.txt", dir);
     snprintf(log4, sizeof(log4), "%s/gen_plog4.txt", dir);
 
-    CHECK(write_vocal_wav(wav1, 36000, 110.0), "Parallel: WAV1 erzeugt");
-    CHECK(write_vocal_wav(wav2, 36000, 140.0), "Parallel: WAV2 erzeugt");
-    CHECK(write_vocal_wav(wav3, 36000, 180.0), "Parallel: WAV3 erzeugt");
-    CHECK(write_vocal_wav(wav4, 36000, 220.0), "Parallel: WAV4 erzeugt");
+    CHECK(write_vocal_wav(wav1, 36000, 110.0, 48000), "Parallel: WAV1 erzeugt");
+    CHECK(write_vocal_wav(wav2, 36000, 140.0, 48000), "Parallel: WAV2 erzeugt");
+    CHECK(write_vocal_wav(wav3, 36000, 180.0, 48000), "Parallel: WAV3 erzeugt");
+    CHECK(write_vocal_wav(wav4, 36000, 220.0, 48000), "Parallel: WAV4 erzeugt");
 
     /* Bewusst verdrehte Reihenfolge (nicht alphabetisch). */
     snprintf(buf, sizeof(buf), "%s\n%s\n%s\n%s\n", wav3, wav1, wav4, wav2);

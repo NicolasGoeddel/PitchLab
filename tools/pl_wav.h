@@ -9,7 +9,11 @@
  *     obigen Formate zeigt.
  * Alles andere wird mit einem Grundcode ABGEWIESEN, nicht geraten.
  *
- * Ergebnis ist immer mono (0,5*(L+R)), float, mit der erwarteten Samplerate.
+ * Ergebnis ist immer mono (0,5*(L+R)), float, mit der JEWEILIGEN Samplerate
+ * der Datei. Es gibt keine erwartete Rate und keine Ratenpruefung mehr: das
+ * Feld `sampleRate` im Ergebnis ist die Wahrheit. Das Tool initiiert seine
+ * DSP-Klassen mit genau dieser Rate (kein Resampling).
+ *
  * Das Tool ist offline; Realtime-Regeln (Allokationsfreiheit) gelten hier
  * nicht. Eine Datei wird genau einmal in den Speicher gelesen.
  */
@@ -25,7 +29,6 @@ typedef enum {
     PL_WAV_ERR_OPEN,        /* Datei nicht lesbar / nicht vorhanden         */
     PL_WAV_ERR_NOT_RIFF,    /* kein RIFF/WAVE-Container                     */
     PL_WAV_ERR_NOT_PCM,     /* Kompression/Format nicht unterstuetzt        */
-    PL_WAV_ERR_SR_MISMATCH, /* Samplerate entspricht nicht der erwarteten   */
     PL_WAV_ERR_CHANNELS,    /* 0 oder mehr als 2 Kanaele                    */
     PL_WAV_ERR_TRUNCATED,   /* Datei kuerzer als der Header behauptet       */
     PL_WAV_ERR_EMPTY,       /* keine Samples                                */
@@ -47,19 +50,16 @@ const char* pl_wav_status_code(PlWavStatus st);
 const char* pl_wav_status_text(PlWavStatus st);
 
 /*
- * Laedt `path` als mono float. `expectedRate` muss > 0 sein; jede andere
- * Samplerate fuehrt zu PL_WAV_ERR_SR_MISMATCH. Bei Erfolg (PL_WAV_OK) ist
- * `out` gefuellt und muss mit pl_wav_free() freigegeben werden. Bei jedem
- * anderen Status bleibt `out` unangetastet.
+ * Laedt `path` als mono float mit der Rate, die in der Datei steht. Bei Erfolg
+ * (PL_WAV_OK) ist `out` gefuellt und muss mit pl_wav_free() freigegeben
+ * werden. Bei jedem anderen Status bleibt `out` unangetastet.
  */
-PlWavStatus pl_wav_load_mono(const char* path, int expectedRate, PlWav* out);
+PlWavStatus pl_wav_load_mono(const char* path, PlWav* out);
 
 /*
  * Diagnose: liest NUR die Samplerate aus dem fmt-Chunk, ohne die Datei zu
- * laden oder zu akzeptieren. Gedacht fuer die Fehlermeldung bei
- * PL_WAV_ERR_SR_MISMATCH ("Datei hat 44100 Hz, erwartet 48000"). Es wird
- * KEINE abweichende Rate akzeptiert. Rueckgabe 1 = gelesen, 0 = nicht
- * ermittelbar (keine RIFF/WAVE-Datei, fmt fehlt, Datei zu kurz).
+ * laden. Nuetzlich fuer --dry-run / --require-sr. Rueckgabe 1 = gelesen,
+ * 0 = nicht ermittelbar (keine RIFF/WAVE-Datei, fmt fehlt, Datei zu kurz).
  */
 int pl_wav_peek_sample_rate(const char* path, int* outRate);
 
