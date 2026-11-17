@@ -410,9 +410,9 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         buildInfoText = info;
     }
 
-    /* Hoehe: 12 oben + 230 Analyzer (WP-75) + 1112 Inhaltshoehe
-     * (Regler + Status-Zeilen) + 24 Fusszeile (Build-Info) + 12 Rand = 1390. */
-    setSize(500, 1390);
+    /* WP-75: zwei Spalten - breiter statt hoeher. Links Regler, rechts
+     * Analyzer + Status. */
+    setSize(1000, 900);
     startTimer(33);   /* ~30 Hz, gedrosseltes UI-Update */
 }
 
@@ -561,82 +561,95 @@ void PluginEditor::resized()
     const int labelW = 140;
     const int gap = 4;
 
-    auto sectionHeader = [&area, this](juce::Label& l) {
-        area.removeFromTop(gap);
-        l.setBounds(area.removeFromTop(20));
+    auto sectionHeader = [this](juce::Rectangle<int>& a, juce::Label& l) {
+        a.removeFromTop(gap);
+        l.setBounds(a.removeFromTop(20));
     };
-    auto sliderRow = [&area, labelW](juce::Label& lab, juce::Slider& s) {
-        auto row = area.removeFromTop(26);
+    auto sliderRow = [labelW](juce::Rectangle<int>& a, juce::Label& lab,
+                              juce::Slider& s) {
+        auto row = a.removeFromTop(26);
         lab.setBounds(row.removeFromLeft(labelW));
         s.setBounds(row);
-        area.removeFromTop(gap);
+        a.removeFromTop(gap);
     };
-    auto comboRow = [&area, labelW](juce::Label& lab, juce::ComboBox& b, int w) {
-        auto row = area.removeFromTop(26);
+    auto comboRow = [labelW](juce::Rectangle<int>& a, juce::Label& lab,
+                             juce::ComboBox& b, int w) {
+        auto row = a.removeFromTop(26);
         lab.setBounds(row.removeFromLeft(labelW));
         b.setBounds(row.removeFromLeft(w));
-        area.removeFromTop(gap);
+        a.removeFromTop(gap);
     };
 
     titleLabel.setBounds(area.removeFromTop(26));
-    area.removeFromTop(2);
+    area.removeFromTop(6);
 
-    /* WP-75: Analyzer-Block. */
-    analyzer.setBounds(area.removeFromTop(230));
-    area.removeFromTop(4);
+    /* WP-75: zwei Spalten. Links die Regler, rechts Analyzer + Status -
+     * breiter statt hoeher. */
+    const int colGap = 14;
+    auto left = area.removeFromLeft((area.getWidth() - colGap) / 2);
+    area.removeFromLeft(colGap);
+    auto right = area;
+
+    /* ---------------- Linke Spalte ---------------- */
 
     /* Pitch */
-    sectionHeader(pitchSection);
-    sliderRow(pitchLabel, pitchSlider);
-    comboRow(fftLabel, fftBox, 120);
-    comboRow(osampLabel, osampBox, 120);
+    sectionHeader(left, pitchSection);
+    sliderRow(left, pitchLabel, pitchSlider);
+    comboRow(left, fftLabel, fftBox, 120);
+    comboRow(left, osampLabel, osampBox, 120);
 
     /* Voices */
-    sectionHeader(voicesSection);
-    comboRow(maxVoicesLabel, maxVoicesBox, 80);
-    comboRow(voiceMixLabel, voiceMixBox, 170);
-    comboRow(motorLabel, motorBox, 150);
-    sliderRow(psyncWindowLabel, psyncWindowSlider);
-    sliderRow(formantShiftLabel, formantShiftSlider);
-    sliderRow(formantMixLabel, formantMixSlider);
-    sliderRow(lpcOrderLabel, lpcOrderSlider);
-    sliderRow(dryWetLabel, dryWetSlider);
-    sliderRow(spreadLabel, spreadSlider);
-    comboRow(phaseLockLabel, phaseLockBox, 120);
-    comboRow(formantLabel, formantBox, 170);
+    sectionHeader(left, voicesSection);
+    comboRow(left, maxVoicesLabel, maxVoicesBox, 80);
+    comboRow(left, voiceMixLabel, voiceMixBox, 170);
+    comboRow(left, motorLabel, motorBox, 150);
+    sliderRow(left, psyncWindowLabel, psyncWindowSlider);
+    sliderRow(left, formantShiftLabel, formantShiftSlider);
+    sliderRow(left, formantMixLabel, formantMixSlider);
+    sliderRow(left, lpcOrderLabel, lpcOrderSlider);
+    sliderRow(left, dryWetLabel, dryWetSlider);
+    sliderRow(left, spreadLabel, spreadSlider);
+    comboRow(left, phaseLockLabel, phaseLockBox, 120);
+    comboRow(left, formantLabel, formantBox, 170);
 
     /* MIDI */
-    sectionHeader(midiSection);
+    sectionHeader(left, midiSection);
     {
-        auto row = area.removeFromTop(26);
+        auto row = left.removeFromTop(26);
         midiToggleLabel.setBounds(row.removeFromLeft(labelW));
         midiToggle.setBounds(row.removeFromLeft(60));
-        area.removeFromTop(gap);
+        left.removeFromTop(gap);
     }
-    comboRow(bendLabel, bendBox, 80);
-    comboRow(sourceLabel, sourceBox, 150);
-    comboRow(referenceLabel, referenceBox, 170);
-    comboRow(fixedNoteLabel, fixedNoteBox, 170);
-    sliderRow(glideLabel, glideSlider);
-    sliderRow(velocityFloorLabel, velocityFloorSlider);
-    sliderRow(velocityCeilingLabel, velocityCeilingSlider);
+    comboRow(left, bendLabel, bendBox, 80);
+    comboRow(left, sourceLabel, sourceBox, 150);
+    comboRow(left, referenceLabel, referenceBox, 170);
+    comboRow(left, fixedNoteLabel, fixedNoteBox, 170);
+    sliderRow(left, glideLabel, glideSlider);
+    sliderRow(left, velocityFloorLabel, velocityFloorSlider);
+    sliderRow(left, velocityCeilingLabel, velocityCeilingSlider);
+
+    /* ---------------- Rechte Spalte ---------------- */
+
+    /* Analyzer oben; darunter Detection und Monitoring. */
+    analyzer.setBounds(right.removeFromTop(300));
+    right.removeFromTop(6);
 
     /* Detection */
-    sectionHeader(detectionSection);
-    sliderRow(a4Label, a4Slider);
-    sliderRow(confidenceGateLabel, confidenceGateSlider);
-    sliderRow(pitchThresholdLabel, pitchThresholdSlider);
-    sliderRow(pitchMinLabel, pitchMinSlider);
-    sliderRow(pitchMaxLabel, pitchMaxSlider);
-    sliderRow(trackingLabel, trackingSlider);
+    sectionHeader(right, detectionSection);
+    sliderRow(right, a4Label, a4Slider);
+    sliderRow(right, confidenceGateLabel, confidenceGateSlider);
+    sliderRow(right, pitchThresholdLabel, pitchThresholdSlider);
+    sliderRow(right, pitchMinLabel, pitchMinSlider);
+    sliderRow(right, pitchMaxLabel, pitchMaxSlider);
+    sliderRow(right, trackingLabel, trackingSlider);
 
     /* Monitoring */
-    area.removeFromTop(gap);
-    voiceListLabel.setBounds(area.removeFromTop(24));
-    playedLabel.setBounds(area.removeFromTop(24));
-    detectLabel.setBounds(area.removeFromTop(24));
-    midiMonitorLabel.setBounds(area.removeFromTop(24));
-    area.removeFromTop(gap);
-    in1DiagLabel.setBounds(area.removeFromTop(22));
-    refDiagLabel.setBounds(area.removeFromTop(22));
+    right.removeFromTop(gap);
+    voiceListLabel.setBounds(right.removeFromTop(24));
+    playedLabel.setBounds(right.removeFromTop(24));
+    detectLabel.setBounds(right.removeFromTop(24));
+    midiMonitorLabel.setBounds(right.removeFromTop(24));
+    right.removeFromTop(gap);
+    in1DiagLabel.setBounds(right.removeFromTop(22));
+    refDiagLabel.setBounds(right.removeFromTop(22));
 }

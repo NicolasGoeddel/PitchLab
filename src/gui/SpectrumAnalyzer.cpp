@@ -30,7 +30,8 @@ namespace
 SpectrumAnalyzer::SpectrumAnalyzer(PluginProcessor& p) : proc(p)
 {
     setOpaque(true);
-    startTimerHz(30);
+    /* 15 Hz statt 30: weniger Flackern, weichere Nachführung. */
+    startTimerHz(15);
 }
 
 SpectrumAnalyzer::~SpectrumAnalyzer()
@@ -208,6 +209,50 @@ void SpectrumAnalyzer::analyse()
             computeEnvelope(kNn, envNnDb.data());
     }
 
+    /* Anzeige-Glaettung (Ein-Pol im dB-Raum): bei 15 Hz rund 130 ms.
+     * Verhindert Flackern, ohne schnelle Vokalwechsel zu verschmieren. */
+    const float a = 0.30f;
+    if (haveSpectrum)
+    {
+        if (!specSmoothInit)
+        {
+            std::copy(specInDb.begin(), specInDb.end(), specInSm.begin());
+            std::copy(specOutDb.begin(), specOutDb.end(), specOutSm.begin());
+            specSmoothInit = true;
+        }
+        else
+        {
+            for (int b = 0; b < kBins; ++b)
+            {
+                specInSm[(size_t) b] += (specInDb[(size_t) b]
+                                         - specInSm[(size_t) b]) * a;
+                specOutSm[(size_t) b] += (specOutDb[(size_t) b]
+                                          - specOutSm[(size_t) b]) * a;
+            }
+        }
+    }
+    if (haveEnv)
+    {
+        if (!envSmoothInit)
+        {
+            std::copy(envSrcDb.begin(), envSrcDb.end(), envSrcSm.begin());
+            if (nnValid)
+                std::copy(envNnDb.begin(), envNnDb.end(), envNnSm.begin());
+            envSmoothInit = true;
+        }
+        else
+        {
+            for (int b = 0; b < kBins; ++b)
+            {
+                envSrcSm[(size_t) b] += (envSrcDb[(size_t) b]
+                                         - envSrcSm[(size_t) b]) * a;
+                if (nnValid)
+                    envNnSm[(size_t) b] += (envNnDb[(size_t) b]
+                                            - envNnSm[(size_t) b]) * a;
+            }
+        }
+    }
+
     f0Hz = proc.getDetectedF0();
 }
 
@@ -270,8 +315,8 @@ void SpectrumAnalyzer::paint(juce::Graphics& g)
 
     if (haveSpectrum)
     {
-        drawSpectrum(specInDb, inputColour(), 1.0f);
-        drawSpectrum(specOutDb, outputColour(), 1.0f);
+        drawSpectrum(specInSm, inputColour(), 1.2f);
+        drawSpectrum(specOutSm, outputColour(), 1.2f);
     }
 
     /* LPC-Huellen (Ordnung 12). */
@@ -295,9 +340,9 @@ void SpectrumAnalyzer::paint(juce::Graphics& g)
             g.setColour(colour);
             g.strokePath(p, juce::PathStrokeType(2.0f));
         };
-        drawEnv(envSrcDb, sourceColour());
+        drawEnv(envSrcSm, sourceColour());
         if (nnValid)
-            drawEnv(envNnDb, nnColour());
+            drawEnv(envNnSm, nnColour());
     }
 
     /* F0-Marker. */

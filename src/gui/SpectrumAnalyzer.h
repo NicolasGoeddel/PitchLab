@@ -62,6 +62,15 @@ private:
     std::array<float, kBins> envSrcDb {};
     std::array<float, kBins> envNnDb {};
 
+    /* Geglaettete Anzeigewerte (Ein-Pol, 15 Hz). Die Rohwerte bleiben fuer
+     * die Diagnose erhalten; gezeichnet wird die geglaettete Kurve. */
+    std::array<float, kBins> specInSm {};
+    std::array<float, kBins> specOutSm {};
+    std::array<float, kBins> envSrcSm {};
+    std::array<float, kBins> envNnSm {};
+    bool specSmoothInit = false;
+    bool envSmoothInit = false;
+
     int   validSamples = 0;
     float f0Hz = 0.0f;
     float factor = 1.0f;

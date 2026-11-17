@@ -1077,11 +1077,14 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             {
                 PL_LpcShared* lpcShared =
                     pl_voice_pool_get_lpc_shared(eng->pool);
-                if (lpcShared != NULL
-                    && (eng->motor == PL_VOICE_MOTOR_PSOLA
-                        || eng->motor == PL_VOICE_MOTOR_PSYNC)) {
-                    const int modePreserve = (eng->formantMode
-                        == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+                const int modePreserve = (eng->formantMode
+                    == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+                /* WP-75 (Diagnose): Die gemeinsame Analyse laeuft bei PRESERVE
+                 * auch im Vocoder-Motor. Dort wirkt sie nicht auf den Klang
+                 * (der Vocoder nutzt die Cepstrum-Huelle), liefert aber die
+                 * k-Werte fuer die Analyzer-Anzeige. Ohne PRESERVE bleibt sie
+                 * wie bisher aus. */
+                if (lpcShared != NULL && modePreserve) {
                     int anyNeed = 0;
                     int vv;
                     for (vv = 0; vv < nV; vv++) {

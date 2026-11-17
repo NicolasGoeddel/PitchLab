@@ -597,8 +597,14 @@ int PluginProcessor::readAnalyzerSamples(float* dstIn, float* dstOut, int n)
 
     int ready = juce::jmin(analyzerFifoIn.getNumReady(),
                            analyzerFifoOut.getNumReady());
+    /* Erst lesen, wenn ein VOLLES Fenster vorliegt; sonst sammelt der Ring
+     * ueber mehrere Timer-Ticks. Sonst entstuende eine FFT auf 128 Samples
+     * (fast leer) - genau der Effekt, der die Anzeige zuvor leer liess. */
+    if (ready < n)
+        return 0;
+
     /* Aeltere Samples verwerfen: die Anzeige zeigt das aktuellste Fenster. */
-    const int drop = ready - juce::jmin(ready, n);
+    const int drop = ready - n;
     if (drop > 0)
     {
         int d1 = 0, dsz1 = 0, d2 = 0, dsz2 = 0;
@@ -609,7 +615,7 @@ int PluginProcessor::readAnalyzerSamples(float* dstIn, float* dstOut, int n)
         ready -= drop;
     }
 
-    const int want = juce::jmin(ready, n);
+    const int want = n;
     if (want <= 0)
         return 0;
 

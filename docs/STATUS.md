@@ -219,6 +219,24 @@ LPC-Analyse); bei Ignore/Remove zeigt der Analyzer die Spektren.
 Offen (Etappe 2): Formant-Mode-Option „bewahren (NN)“, „entfernen“ für PSOLA und
 Pitch-Sync FFT, visuelle Abnahme durch den Nutzer.
 
+**Nachbesserungen nach erster Sichtprüfung (2026-11-17):**
+
+- **Zwei Spalten:** Der Editor ist jetzt 1000 × 900 statt 500 × 1390. Links die
+  Regler (Pitch, Voices, MIDI), rechts der Analyzer (300 px) mit Detection und
+  Status darunter.
+- **Ruhigere Anzeige:** Timer von 30 auf 15 Hz, zusätzlich Ein-Pol-Glättung im
+  dB-Raum (~130 ms) für Spektren und Hüllen.
+- **`n=128`-Fehler behoben:** Der Analyzer entnahm bei jedem Tick nur die
+  gerade verfügbaren Samples und rechnete dann eine FFT auf 128 Werten. Jetzt
+  wartet er, bis ein volles 2048er-Fenster im Ring liegt, und nimmt dann die
+  neuesten 2048.
+- **Hüllen auch beim Phase Vocoder:** Die gemeinsame LPC-Analyse läuft bei
+  `formantMode = Preserve` jetzt auch im Vocoder-Motor (sie wirkt dort nicht auf
+  den Klang, liefert aber die k für die Anzeige). Läuft im aktuellen Motor keine
+  Netz-Inferenz, rechnet `pl_voice_pool_get_formant_diag()` die NN-Hülle
+  zustandslos für die Anzeige nach — sie zeigt dann, was das Netz anwenden
+  würde. `offline_render` bleibt bei Flag AUS bit-identisch.
+
 ## Pitch-synchrone FFT als dritter Motor (2026-11-14)
 
 Neu: `src/dsp/pl_psync.{h,c}` (reines C11, nutzt `pl_fft.h`) und der wählbare

@@ -14,9 +14,17 @@
 #include "pl_psync.h"    /* dritter Motor: pitch-synchrone FFT */
 #include "pl_lpc.h"      /* WP-61: Anregung/Klangkoerper fuer den PSOLA-Motor */
 
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+#include "pl_formant_nn.h"   /* WP-75: Fallback-Vorhersage fuer die Anzeige */
+#endif
+
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+
+/* WP-75: Anzahl der k, die das Netz verarbeitet (k1..k12). Lokal definiert,
+ * damit die Diagnose auch ohne NN-Build uebersetzt. */
+#define PL_VP_NN_K_COUNT ( 12 )
 
 /* Klasse-2-Atomik (WP-32a): `maxVoices` wird vom Control-Thread gesetzt und
  * im Audio-Thread als Schleifengrenze gelesen. Relaxed genuegt. Jede
@@ -1191,16 +1199,27 @@ int pl_voice_pool_get_formant_diag(PL_VoicePool* pool, float* srcK,
             srcK[i] = (float)kd[i];
     }
 
-    /* NN-k: erste Stimme, deren Inferenz bereits gelaufen ist. */
-    if (nnK != NULL) {
+    /* NN-k: erste Stimme mit gelaufener Inferenz. Laeuft im aktuellen Motor
+     * keine (z. B. Vocoder), wird die Vorhersage fuer die Anzeige lokal und
+     * zustandslos nachgerechnet - sie zeigt dann, was das Netz anwenden
+     * wuerde. */
+    if (nnK != NULL && maxK >= PL_VP_NN_K_COUNT) {
         int mv = pool_effective_max(pool);
+        int found = 0;
+        float fac = 1.0f;
+        int vAny = -1;
         for (v = 0; v < mv; ++v) {
             PL_Voice* vo = &pool->voices[v];
             int got;
             if (vo->lpc == NULL)
                 continue;
+            if (vAny < 0) {
+                vAny = v;
+                fac = vo->factor;
+            }
             got = pl_lpc_nn_k((const PL_Lpc*)vo->lpc, nnK, maxK);
             if (got > 0) {
+                found = 1;
                 if (factorOut != NULL)
                     *factorOut = vo->factor;
                 if (n == 0)
@@ -1208,6 +1227,20 @@ int pl_voice_pool_get_formant_diag(PL_VoicePool* pool, float* srcK,
                 break;
             }
         }
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+        if (!found && vAny >= 0 && n >= PL_VP_NN_K_COUNT) {
+            PL_FormantNN nnTmp;
+            pl_formant_nn_init(&nnTmp, pool->sampleRate, 1.0e-6);
+            pl_formant_nn_reset(&nnTmp);
+            pl_formant_nn_predict(&nnTmp, srcK, fac, 1, nnK);
+            if (factorOut != NULL)
+                *factorOut = fac;
+        }
+#else
+        (void)found;
+        (void)vAny;
+        (void)fac;
+#endif
     }
     return n;
 }
