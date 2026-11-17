@@ -272,6 +272,25 @@ Pitch-Sync FFT, visuelle Abnahme durch den Nutzer.
   hat jetzt `max=3` und die Choices `aus, bewahren, entfernen, bewahren (NN)`.
   `docs/PARAMETERS.md` (Tabelle + Abschnitt 8e) ist nachgezogen.
 
+**Regression behoben (2026-11-17):** Nach der ersten Etappe-2-Fassung wirkte
+`entfernen` nicht und die Analyzer-Hüllen fehlten. Ursachen und Fixes:
+
+- Die gemeinsame LPC-Analyse lief nur bei `bewahren`; bei `entfernen` hatten die
+  Stimmen keine Koeffizienten (Identität) — der Modus war damit wirkungslos und
+  der Analyzer ohne k. Die Analyse läuft jetzt bei `bewahren` **und** `entfernen`
+  (im Vocoder weiterhin nur für die Anzeige).
+- Der Pegelausgleich für `entfernen` war falsch dimensioniert: Das
+  Whitening-Residuum ist rund 44 dB leiser als der Direktpfad. Er startet jetzt
+  mit dem Vorlauf-Verhältnis und regelt danach auf dem Ausgang nach (max. ±10 %
+  je Frame) auf den Direktpegel. Messung PSOLA: RMS 0,00218 gegen 0,00239 bei
+  `aus`; Band-Ratio +11,6 dB gegen +31,8 dB bei `bewahren`.
+- `pl_voice_pool_set_formant_mode` blendet die Kette nur noch bei einem echten
+  Moduswechsel neu ein — der Parameter-Spiegel ruft den Setter auch mit
+  unverändertem Wert auf, was die Kette sonst dauerhaft ausblendete.
+- Messfälle (Wegwerfprogramme in `tmp/`): PSOLA/FREE, PSYNC/FREE und
+  PSOLA/MIDI_POLY; in allen unterscheiden sich die vier Modi, und die
+  Diagnose liefert k in `bewahren`, `entfernen` und `bewahren (NN)`.
+
 ## Pitch-synchrone FFT als dritter Motor (2026-11-14)
 
 Neu: `src/dsp/pl_psync.{h,c}` (reines C11, nutzt `pl_fft.h`) und der wählbare

@@ -1079,12 +1079,15 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                     pl_voice_pool_get_lpc_shared(eng->pool);
                 const int modePreserve = SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(
                     eng->formantMode);
-                /* WP-75 (Diagnose): Die gemeinsame Analyse laeuft bei PRESERVE
-                 * auch im Vocoder-Motor. Dort wirkt sie nicht auf den Klang
-                 * (der Vocoder nutzt die Cepstrum-Huelle), liefert aber die
-                 * k-Werte fuer die Analyzer-Anzeige. Ohne PRESERVE bleibt sie
-                 * wie bisher aus. */
-                if (lpcShared != NULL && modePreserve) {
+                /* WP-75: "entfernen" braucht dieselbe Analyse (Whitening) -
+                 * ohne sie waere der Modus wirkungslos. */
+                const int modeRemove = (eng->formantMode
+                    == SPARTA_PITCH_SHIFT_FORMANT_REMOVE);
+                /* WP-75 (Diagnose): Die gemeinsame Analyse laeuft bei
+                 * "bewahren" auch im Vocoder-Motor. Dort wirkt sie nicht auf
+                 * den Klang (der Vocoder nutzt die Cepstrum-Huelle), liefert
+                 * aber die k-Werte fuer die Analyzer-Anzeige. */
+                if (lpcShared != NULL && (modePreserve || modeRemove)) {
                     int anyNeed = 0;
                     int vv;
                     for (vv = 0; vv < nV; vv++) {
@@ -1151,7 +1154,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         const float* blendSrc[PL_MAX_CHANNELS];
                         int lpcReady, anyLess, wantPreserve, modePreserve, lpcRun, j;
                         int needLpc, modeRemove, modeActive;
-                        float btgt, bstep, b, gain;
+                        float btgt, bstep, b, gain, dirRms;
 
                         /* 1. Direktpfad IMMER rechnen (auf dem ROHsignal).
                          * Er bleibt dadurch fuer das Zurueckschalten warm und
@@ -1319,10 +1322,24 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                 /* Pegel mit dem im Vorlauf gemessenen Verhaeltnis
                                  * anheben, damit "entfernen" nicht leise wird. */
                                 gain = 1.0f;
-                                if (modeRemove && vo->warmPathRms > 1.0e-9f)
-                                    gain = vo->warmInRms / vo->warmPathRms;
-                                if (gain < 1.0f) gain = 1.0f;
-                                if (gain > 64.0f) gain = 64.0f;
+                                dirRms = 0.0f;
+                                if (modeRemove) {
+                                    /* Startwert aus der Vorlauf-Messung. Die
+                                     * Feinregelung laeuft NACH der Blende auf
+                                     * dem Ausgang (impulshaftes Residuum laesst
+                                     * sich aus dem Frame-RMS schlecht schaetzen). */
+                                    if (vo->removeGain <= 0.0f
+                                        && vo->warmPathRms > 1.0e-9f)
+                                        vo->removeGain = vo->warmInRms
+                                                         / vo->warmPathRms;
+                                    dirRms = (float)poly_frame_rms(
+                                        eng->voiceFrame[0], PL_POLY_FRAME_SIZE);
+                                    gain = vo->removeGain;
+                                    if (gain < 1.0f) gain = 1.0f;
+                                    /* Whitening nimmt rund 40 dB heraus; der
+                                     * Ausgleich braucht daher bis ~+60 dB. */
+                                    if (gain > 1024.0f) gain = 1024.0f;
+                                }
                                 /* Fix (WP-72): Pegel-Nachfuehrung waehrend des
                                  * Vorlaufs auf den laufenden Direktpfad
                                  * einmessen. Einzel-Frame-RMS schwankt mit dem
@@ -1360,6 +1377,25 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                             bj * eng->voiceFrame[ch][j]
                                             + (1.0f - bj) * gain
                                               * blendSrc[ch][j];
+                                    }
+                                }
+                                /* WP-75: Feinregelung des "entfernen"-Pegels
+                                 * auf dem Ausgang. Das Whitening-Residuum ist
+                                 * impulshaft; der Frame-RMS unterschaetzt es,
+                                 * deshalb wird langsam auf den Direktpegel
+                                 * nachgezogen (max. +-10 % je Frame). */
+                                if (modeRemove && dirRms > 1.0e-9f) {
+                                    const float oR = (float)poly_frame_rms(
+                                        eng->voiceFrame[0], PL_POLY_FRAME_SIZE);
+                                    if (oR > 1.0e-9f) {
+                                        float corr = dirRms / oR;
+                                        if (corr < 0.9f) corr = 0.9f;
+                                        if (corr > 1.1f) corr = 1.1f;
+                                        vo->removeGain *= corr;
+                                        if (vo->removeGain < 1.0f)
+                                            vo->removeGain = 1.0f;
+                                        if (vo->removeGain > 1024.0f)
+                                            vo->removeGain = 1024.0f;
                                     }
                                 }
                             }
@@ -1413,7 +1449,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         const float* blendSrc[PL_MAX_CHANNELS];
                         int lpcReady, anyLess, wantPreserve, modePreserve, lpcRun, j;
                         int needLpc, modeRemove, modeActive;
-                        float btgt, bstep, b, gain;
+                        float btgt, bstep, b, gain, dirRms;
                         float bramp[PL_POLY_FRAME_SIZE];
 
                         /* 2a. Whitening VOR der FFT, nur bei Bedarf (Fix 2,
@@ -1540,10 +1576,20 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                         blendSrc[ch] = vo->lpcOut[ch];
                                 }
                                 gain = 1.0f;
-                                if (modeRemove && vo->warmPathRms > 1.0e-9f)
-                                    gain = vo->warmInRms / vo->warmPathRms;
-                                if (gain < 1.0f) gain = 1.0f;
-                                if (gain > 64.0f) gain = 64.0f;
+                                dirRms = 0.0f;
+                                if (modeRemove) {
+                                    /* Startwert aus der Vorlauf-Messung; Fein-
+                                     * regelung nach der Blende (siehe PSOLA). */
+                                    if (vo->removeGain <= 0.0f
+                                        && vo->warmPathRms > 1.0e-9f)
+                                        vo->removeGain = vo->warmInRms
+                                                         / vo->warmPathRms;
+                                    dirRms = (float)poly_frame_rms(
+                                        eng->voiceFrame[0], PL_POLY_FRAME_SIZE);
+                                    gain = vo->removeGain;
+                                    if (gain < 1.0f) gain = 1.0f;
+                                    if (gain > 1024.0f) gain = 1024.0f;
+                                }
                                 /* Fix (WP-72): Pegel-Einmessung wie im PSOLA-
                                  * Pfad (siehe oben): EMA waehrend des Vorlaufs,
                                  * einmalige Vorbelegung an dessen Ende. */
@@ -1576,6 +1622,22 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                             bj * eng->voiceFrame[ch][j]
                                             + (1.0f - bj) * gain
                                               * blendSrc[ch][j];
+                                    }
+                                }
+                                /* WP-75: Feinregelung des "entfernen"-Pegels
+                                 * auf dem Ausgang (siehe PSOLA-Zweig oben). */
+                                if (modeRemove && dirRms > 1.0e-9f) {
+                                    const float oR = (float)poly_frame_rms(
+                                        eng->voiceFrame[0], PL_POLY_FRAME_SIZE);
+                                    if (oR > 1.0e-9f) {
+                                        float corr = dirRms / oR;
+                                        if (corr < 0.9f) corr = 0.9f;
+                                        if (corr > 1.1f) corr = 1.1f;
+                                        vo->removeGain *= corr;
+                                        if (vo->removeGain < 1.0f)
+                                            vo->removeGain = 1.0f;
+                                        if (vo->removeGain > 1024.0f)
+                                            vo->removeGain = 1024.0f;
                                     }
                                 }
                             }

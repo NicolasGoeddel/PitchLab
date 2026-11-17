@@ -184,6 +184,7 @@ PL_VoicePool* pl_voice_pool_create(void)
         vo->formantWarm = 0;
         vo->warmInRms = 0.0f;      /* Fix WP-72: Pegel-Einmessung */
         vo->warmPathRms = 0.0f;
+        vo->removeGain = 0.0f;     /* WP-75: Pegelausgleich "entfernen" */
         vo->lpcWasRun = 0;
         vo->lpcHasRun = 0;
     }
@@ -546,6 +547,7 @@ void pl_voice_pool_set_phase_lock_mode(PL_VoicePool* pool, int mode)
 void pl_voice_pool_set_formant_mode(PL_VoicePool* pool, int mode)
 {
     int v;
+    int changed;
 
     if (pool == NULL)
         return;
@@ -553,6 +555,7 @@ void pl_voice_pool_set_formant_mode(PL_VoicePool* pool, int mode)
         mode = SPARTA_PITCH_SHIFT_FORMANT_IGNORE;
     if (mode > SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX)
         mode = SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX;
+    changed = (pool->formantMode != mode);
     pool->formantMode = mode;
     for (v = 0; v < PL_MAX_VOICES; v++) {
         if (pool->voices[v].engine != NULL)
@@ -563,6 +566,17 @@ void pl_voice_pool_set_formant_mode(PL_VoicePool* pool, int mode)
             pl_lpc_set_nn_enabled((PL_Lpc*)pool->voices[v].lpc,
                 (pool->formantMode
                  == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN) ? 1 : 0);
+        /* WP-75: NUR bei einem echten Moduswechsel die Formantkette neu
+         * einblenden (der Setter wird auch vom Parameter-Spiegel mit
+         * unveraendertem Wert aufgerufen - dann darf hier nichts passieren,
+         * sonst bleibt der LPC-Pfad dauerhaft ausgeblendet). */
+        if (changed) {
+            pool->voices[v].formantWarm = 0;
+            pool->voices[v].formantBlend = 1.0f;
+            pool->voices[v].warmInRms = 0.0f;
+            pool->voices[v].warmPathRms = 0.0f;
+            pool->voices[v].removeGain = 0.0f;
+        }
     }
 }
 

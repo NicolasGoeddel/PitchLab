@@ -170,6 +170,9 @@ typedef struct {
       * Nur waehrend formantWarm > 0 gepflegt, sonst unbenutzt. Kein Alloc. */
      float  warmInRms;
      float  warmPathRms;
+     /* WP-75: laufender Pegelausgleich fuer "entfernen" (EMA aus
+      * Direkt-RMS / P(e)-RMS). 0 = noch nicht eingemessen. */
+     float  removeGain;
      /* Fix (WP-48): Lauf-/Reset-Buchhaltung der LPC-PSOLA. Sie wird ab dem
       * ersten PRESERVE-Frame gespeist (deterministischer Korn-Anker), laeuft bei
       * reinem IGNORE nicht und wird nur bei echter Wieder-Aktivierung nach IGNORE
