@@ -129,7 +129,9 @@ public:
      * Nur vom Message-/UI-Thread aufrufen. */
     int readAnalyzerSamples(float* dstIn, float* dstOut, int n);
 
-    /* Konsistenter Snapshot der Formant-Daten (Quell-k, NN-k, Faktor).
+    /* Konsistenter Snapshot der Formant-Daten.
+     * `kSrc` erhaelt ALLE 64 Quell-Reflexionskoeffizienten (Ordnung 64),
+     * `kNn` die ersten 12 Ziel-k des Netzes (mehr gibt das Modell nicht her).
      * `nnValid` ist false, wenn der Build ohne NN laeuft oder noch keine
      * Inferenz gelaufen ist. Nur vom Message-/UI-Thread aufrufen. */
     void readFormantDiag(float* kSrc, float* kNn, float* factor,
@@ -165,9 +167,11 @@ private:
     std::array<float, kAnalyzerRing> analyzerRingOut {};
 
     /* Seqlock-Snapshot der Formant-Daten (Audio schreibt, UI liest). */
+    static constexpr int kDiagKSrc = 64;   /* volle LPC-Ordnung */
+    static constexpr int kDiagKNn  = 12;   /* Netz-Domaene        */
     std::atomic<uint32_t> diagSeq { 0 };
-    std::array<float, 12> diagKSrc {};
-    std::array<float, 12> diagKNn {};
+    std::array<float, kDiagKSrc> diagKSrc {};
+    std::array<float, kDiagKNn> diagKNn {};
     float diagFactor = 1.0f;
     bool  diagNnValid = false;
 

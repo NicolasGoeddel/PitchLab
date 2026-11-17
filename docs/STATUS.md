@@ -291,6 +291,15 @@ Pitch-Sync FFT, visuelle Abnahme durch den Nutzer.
   PSOLA/MIDI_POLY; in allen unterscheiden sich die vier Modi, und die
   Diagnose liefert k in `bewahren`, `entfernen` und `bewahren (NN)`.
 
+**Analyzer in voller LPC-Ordnung (2026-11-17):** Die Source-Hülle wird jetzt
+aus **allen 64** Reflexionskoeffizienten gerechnet (step-up bis 64, Zero-Padding,
+FFT, invertierte Magnitude); die NN-Hülle bleibt bei **12**, weil das Modell nur
+diese Domaene kennt. Der Diagnose-Pfad liefert dafür 64 k
+(`readFormantDiag` kopiert 64 Quell-k und 12 NN-k); Messung mit dem
+Wegwerfprogramm: `got=64`, k1…k63 kommen an. Die Kalibrierung am Spektrum
+(gemeinsamer Offset) bleibt. Damit lässt sich prüfen, ob die Ordnung-64-Hülle
+die Formanten als Spitzen abbildet oder nur den Spectral Tilt nachzeichnet.
+
 ## Pitch-synchrone FFT als dritter Motor (2026-11-14)
 
 Neu: `src/dsp/pl_psync.{h,c}` (reines C11, nutzt `pl_fft.h`) und der wählbare

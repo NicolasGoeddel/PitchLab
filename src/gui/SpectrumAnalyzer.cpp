@@ -18,7 +18,8 @@ namespace
     constexpr float kFMax = 20000.0f;
     constexpr float kDbMax = 6.0f;
     constexpr float kDbMin = -96.0f;
-    constexpr int   kEnvOrder = 12;
+    constexpr int   kEnvOrder = 12;      /* Netz-Domaene (NN-Kurve) */
+    constexpr int   kEnvOrderLpc = 64;   /* volle Ordnung (Source-Kurve) */
 
     inline juce::Colour inputColour()  { return juce::Colour(0xff4a90e2); } /* blau  */
     inline juce::Colour outputColour() { return juce::Colour(0xff7ed321); } /* gruen */
@@ -120,29 +121,35 @@ void SpectrumAnalyzer::forwardFft(const float* input, float* magnitudes)
                                          + fftIm[(size_t) b] * fftIm[(size_t) b]);
 }
 
-void SpectrumAnalyzer::computeEnvelope(const float* k, float* destDb)
+void SpectrumAnalyzer::computeEnvelope(const float* k, int order, float* destDb)
 {
+    if (order < 1)
+        order = 1;
+    if (order > 64)
+        order = 64;
+
     /* Step-up: Reflexions- -> Direktform A(z) = 1 - sum a_j z^-j.
      * Vorzeichen wie lpc_from_reflection() im Kern. */
-    float cur[kEnvOrder + 1] {};
-    float nxt[kEnvOrder + 1] {};
-    cur[0] = 1.0f;
-    for (int i = 1; i <= kEnvOrder; ++i)
+    std::fill(envCur.begin(), envCur.end(), 0.0f);
+    std::fill(envNxt.begin(), envNxt.end(), 0.0f);
+    envCur[0] = 1.0f;
+    for (int i = 1; i <= order; ++i)
     {
-        for (int j = 0; j <= kEnvOrder; ++j)
-            nxt[j] = cur[j];
-        nxt[i] = k[i - 1];
+        for (int j = 0; j <= order; ++j)
+            envNxt[(size_t) j] = envCur[(size_t) j];
+        envNxt[(size_t) i] = k[i - 1];
         for (int j = 1; j < i; ++j)
-            nxt[j] = cur[j] - k[i - 1] * cur[i - j];
-        for (int j = 0; j <= kEnvOrder; ++j)
-            cur[j] = nxt[j];
+            envNxt[(size_t) j] = envCur[(size_t) j]
+                                 - k[i - 1] * envCur[(size_t) (i - j)];
+        for (int j = 0; j <= order; ++j)
+            envCur[(size_t) j] = envNxt[(size_t) j];
     }
 
-    /* A(e^jw) = FFT von [1, -a1, ..., -a12, 0 ...]; Huelle = 1/|A| in dB. */
+    /* A(e^jw) = FFT von [1, -a1, ..., -a_order, 0 ...]; Huelle = 1/|A| in dB. */
     std::fill(envWork.begin(), envWork.end(), 0.0f);
     envWork[0] = 1.0f;
-    for (int i = 1; i <= kEnvOrder; ++i)
-        envWork[(size_t) i] = -cur[i];
+    for (int i = 1; i <= order; ++i)
+        envWork[(size_t) i] = -envCur[(size_t) i];
     forwardFft(envWork.data(), envMag.data());
 
     for (int b = 0; b < kBins; ++b)
@@ -243,7 +250,7 @@ void SpectrumAnalyzer::analyse()
         specOutDb.fill(kDbMin);
     }
 
-    float kSrc[12] {};
+    float kSrc[64] {};
     float kNn[12] {};
     float fac = 1.0f;
     bool nnv = false;
@@ -254,9 +261,10 @@ void SpectrumAnalyzer::analyse()
 
     if (haveEnv)
     {
-        computeEnvelope(kSrc, envSrcDb.data());
+        /* Source: alle 64 Koeffizienten wie der Kern. NN: 12 (Modell-Domaene). */
+        computeEnvelope(kSrc, kEnvOrderLpc, envSrcDb.data());
         if (nnValid)
-            computeEnvelope(kNn, envNnDb.data());
+            computeEnvelope(kNn, kEnvOrder, envNnDb.data());
     }
 
     /* Pegelkalibrierung der LPC-Huellen: In den k steckt keine absolute
@@ -463,8 +471,8 @@ void SpectrumAnalyzer::paint(juce::Graphics& g)
             { inputColour(),  "Input" },
             { outputColour(), "Output" },
             { cepColour(),    "Cepstrum" },
-            { sourceColour(), "Source-k" },
-            { nnColour(),     "NN-k" },
+            { sourceColour(), "Source-k64" },
+            { nnColour(),     "NN-k12" },
             { f0Colour(),     "F0" },
         };
         g.setFont(10.0f);

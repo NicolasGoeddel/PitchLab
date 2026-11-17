@@ -45,7 +45,9 @@ private:
     void timerCallback() override;
     void analyse();
     void forwardFft(const float* input, float* magnitudes);
-    void computeEnvelope(const float* k, float* destDb);
+    /* Huelle aus Reflexionskoeffizienten bis zur gegebenen Ordnung
+     * (Source: 64 wie der Kern, NN: 12 wie das Modell). */
+    void computeEnvelope(const float* k, int order, float* destDb);
     void computeCepstrumEnvelope();
     float xForHz(float hz) const;
     float yForDb(float db) const;
@@ -59,6 +61,9 @@ private:
     std::array<float, kFftSize> envWork {};
     std::array<float, kBins> envMag {};
     std::array<float, 129> cepWork {};
+    /* Direktform bis zur vollen LPC-Ordnung (64 + a0). */
+    std::array<float, 65> envCur {};
+    std::array<float, 65> envNxt {};
     std::array<float, kBins> specInDb {};
     std::array<float, kBins> specOutDb {};
     std::array<float, kBins> envSrcDb {};

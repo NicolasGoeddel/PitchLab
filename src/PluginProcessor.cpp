@@ -569,20 +569,19 @@ void PluginProcessor::publishFormantDiag()
     if (instance == nullptr)
         return;
 
-    float kSrc[12] {};
-    float kNn[12] {};
+    float kSrc[kDiagKSrc] {};
+    float kNn[kDiagKNn] {};
     float factor = 1.0f;
-    const int got = pl_instance_get_formant_diag(instance, kSrc, kNn, 12,
-                                                 &factor);
+    const int got = pl_instance_get_formant_diag(instance, kSrc, kNn,
+                                                 kDiagKSrc, &factor);
 
     const uint32_t s = diagSeq.load(std::memory_order_relaxed);
     diagSeq.store(s + 1u, std::memory_order_release);
     std::atomic_thread_fence(std::memory_order_release);
-    for (int i = 0; i < 12; ++i)
-    {
+    for (int i = 0; i < kDiagKSrc; ++i)
         diagKSrc[(size_t) i] = (i < got) ? kSrc[i] : 0.0f;
-        diagKNn[(size_t) i] = (i < got) ? kNn[i] : 0.0f;
-    }
+    for (int i = 0; i < kDiagKNn; ++i)
+        diagKNn[(size_t) i] = kNn[i];
     diagFactor = factor;
     /* Ohne NN-Build liefert pl_lpc_nn_k 0; ein echter Vektor beginnt mit
      * k1 ~ 0,87, ist also klar von 0 unterscheidbar. */
@@ -653,11 +652,10 @@ void PluginProcessor::readFormantDiag(float* kSrc, float* kNn, float* factor,
         const uint32_t s1 = diagSeq.load(std::memory_order_acquire);
         if ((s1 & 1u) != 0u)
             continue;
-        for (int i = 0; i < 12; ++i)
-        {
+        for (int i = 0; i < kDiagKSrc; ++i)
             kSrc[i] = diagKSrc[(size_t) i];
+        for (int i = 0; i < kDiagKNn; ++i)
             kNn[i] = diagKNn[(size_t) i];
-        }
         *factor = diagFactor;
         nnValid = diagNnValid;
         std::atomic_thread_fence(std::memory_order_acquire);
