@@ -9,6 +9,9 @@
 #include "SpectrumAnalyzer.h"
 #include "PluginProcessor.h"
 
+/* PL_LPC_PREEMPH: derselbe Wert wie die LPC-Analyse im Kern (eine Wahrheit). */
+#include "dsp/pl_lpc.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -152,11 +155,24 @@ void SpectrumAnalyzer::computeEnvelope(const float* k, int order, float* destDb)
         envWork[(size_t) i] = -envCur[(size_t) i];
     forwardFft(envWork.data(), envMag.data());
 
+    /* De-Emphasis-Korrektur: Die k stammen aus der Analyse des
+     * PRE-emphasierten Signals (|X| = |Y| * |1 - c e^{-jw}|, c = 0.95).
+     * Die Huelle aus den k ist also die Huelle von X; um sie mit dem rohen
+     * Eingangsspektrum zu vergleichen, wird auf Y zurueckgerechnet:
+     *   dB_Y = dB_X - 20 log10 |1 - c e^{-jw}|.
+     * Reine Anzeige-Korrektur, kein Eingriff in den DSP. */
+    const float pre = (float) PL_LPC_PREEMPH;
     for (int b = 0; b < kBins; ++b)
     {
         const float m = juce::jmax(envMag[(size_t) b], 1.0e-12f);
-        destDb[(size_t) b] = juce::jlimit(-120.0f, 60.0f,
-                                          -20.0f * std::log10(m));
+        const float w = juce::MathConstants<float>::twoPi
+                        * (float) b / (float) kFftSize;
+        const float re = 1.0f - pre * std::cos(w);
+        const float im = pre * std::sin(w);
+        const float dm = juce::jmax(std::sqrt(re * re + im * im), 1.0e-6f);
+        const float db = -20.0f * std::log10(m)
+                         - 20.0f * std::log10(dm);
+        destDb[(size_t) b] = juce::jlimit(-120.0f, 60.0f, db);
     }
 }
 

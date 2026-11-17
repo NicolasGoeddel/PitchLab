@@ -300,6 +300,15 @@ Wegwerfprogramm: `got=64`, k1…k63 kommen an. Die Kalibrierung am Spektrum
 (gemeinsamer Offset) bleibt. Damit lässt sich prüfen, ob die Ordnung-64-Hülle
 die Formanten als Spitzen abbildet oder nur den Spectral Tilt nachzeichnet.
 
+**De-Emphasis-Korrektur der Anzeige (2026-11-17):** Die LPC-Kette analysiert ein
+pre-emphasiertes Signal (`x[n] = raw[n] - 0,95·raw[n-1]`), die Hülle aus den k
+ist daher die Hülle von X, nicht von Y. Der Analyzer rechnet jetzt pro Bin
+zurück: `dB_Y = dB_X − 20·log10|1 − 0,95·e^{−jω}|` (beide Hüllen, reine
+Anzeige). Wirkung: +25,8 dB bei 100 Hz bis −1,5 dB bei 10 kHz, also rund
+4,7 dB/Oktave über den hörbaren Bereich. Der Koeffizient steht als
+`PL_LPC_PREEMPH` im Header [`pl_lpc.h`](src/dsp/pl_lpc.h:79) (eine Wahrheit,
+kein Duplikat im UI). `offline_render` bleibt bit-identisch.
+
 ## Pitch-synchrone FFT als dritter Motor (2026-11-14)
 
 Neu: `src/dsp/pl_psync.{h,c}` (reines C11, nutzt `pl_fft.h`) und der wählbare

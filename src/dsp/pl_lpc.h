@@ -74,6 +74,13 @@ extern "C" {
  * Ordnung 64 halbiert den Polabstand (rund 375 Hz). */
 #define PL_LPC_ORDER            ( 64 )
 
+/* Pre-Emphasis-Koeffizient der Analyse: x[n] = raw[n] - c*raw[n-1] vor der
+ * Autokorrelation (6 dB/Oktave), De-Emphasis nach dem Forward-Filter.
+ * Die Analyzer-Anzeige rechnet diese Neigung aus der Huelle heraus, damit sie
+ * mit dem rohen Eingangsspektrum vergleichbar ist - deshalb ist der Wert hier
+ * oeffentlich (eine Wahrheit, kein Duplikat). */
+#define PL_LPC_PREEMPH          ( 0.95 )
+
 /* Analysefenster in Samples (42,7 ms bei 48 kHz): laenger als zwei Perioden
  * der tiefsten Stimme, damit die Autokorrelation den Grundton sicher sieht. */
 #define PL_LPC_WIN_SAMPLES      ( 2048 )

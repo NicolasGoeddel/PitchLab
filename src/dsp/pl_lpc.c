@@ -29,10 +29,8 @@
  * Huelle hoerbar zu verfaelschen (Standardmassnahmen der LPC). */
 #define PL_LPC_WNC       ( 1.0e-4 )
 #define PL_LPC_MAX_COEF  ( 10.0 )
-/* Pre-Emphasis: hebt hohe Frequenzen um 6 dB/Oktave an, damit die
- * Autokorrelation nicht vom Grundton-Tilt dominiert wird (Standard bei LPC,
- * siehe LPC-10/Speex). Wird nach dem Forward-Filter rueckgaengig gemacht. */
-#define PL_LPC_PREEMPH   ( 0.95 )
+/* Pre-Emphasis: Wert steht als PL_LPC_PREEMPH im Header, damit auch die
+ * Anzeige (UI-Huellkurve) dieselbe Neigung zurueckrechnen kann. */
 
 /* WP-62: Laenge der Impulsantwort fuer den Formant-Shift-Pfad. 512 Taps
  * (10,7 ms) reichen, damit die Resonanzen einschwingen; nur aktiv, wenn
