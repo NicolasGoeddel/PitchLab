@@ -9,7 +9,8 @@
 #include "SpectrumAnalyzer.h"
 #include "PluginProcessor.h"
 
-/* PL_LPC_PREEMPH: derselbe Wert wie die LPC-Analyse im Kern (eine Wahrheit). */
+/* Pre-Emphasis: derselbe Wert wie die LPC-Analyse im Kern (eine Wahrheit,
+ * WP-75: alpha folgt aus der Samplerate). */
 #include "dsp/pl_lpc.h"
 
 #include <algorithm>
@@ -161,7 +162,8 @@ void SpectrumAnalyzer::computeEnvelope(const float* k, int order, float* destDb)
      * Eingangsspektrum zu vergleichen, wird auf Y zurueckgerechnet:
      *   dB_Y = dB_X - 20 log10 |1 - c e^{-jw}|.
      * Reine Anzeige-Korrektur, kein Eingriff in den DSP. */
-    const float pre = (float) PL_LPC_PREEMPH;
+    const float pre = (float) pl_lpc_preemphasis_alpha(
+        (double) proc.getSampleRate());
     for (int b = 0; b < kBins; ++b)
     {
         const float m = juce::jmax(envMag[(size_t) b], 1.0e-12f);

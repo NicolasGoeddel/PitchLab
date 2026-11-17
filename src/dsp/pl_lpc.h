@@ -79,7 +79,15 @@ extern "C" {
  * Die Analyzer-Anzeige rechnet diese Neigung aus der Huelle heraus, damit sie
  * mit dem rohen Eingangsspektrum vergleichbar ist - deshalb ist der Wert hier
  * oeffentlich (eine Wahrheit, kein Duplikat). */
-#define PL_LPC_PREEMPH          ( 0.95 )
+/* WP-75: Die Pre-Emphasis ist nicht mehr fest, sondern folgt aus der
+ * Samplerate. Eckfrequenz 50 Hz: alpha = exp(-2*pi*fc/fs). Damit liegt die
+ * Nullstelle bei jeder Rate an derselben physikalischen Frequenz; bei 48 kHz
+ * ergibt das 0,9935 statt der frueheren 0,95 - unter 800 Hz bleibt dadurch
+ * Analyse-Aufloesung erhalten, die der feste Wert verschenkt hat. */
+#define PL_LPC_PREEMPH_FC_HZ    ( 50.0 )
+
+/* alpha fuer eine Samplerate (Control-Thread oder Analyse-Setup). */
+double pl_lpc_preemphasis_alpha(double sampleRate);
 
 /* Analysefenster in Samples (42,7 ms bei 48 kHz): laenger als zwei Perioden
  * der tiefsten Stimme, damit die Autokorrelation den Grundton sicher sieht. */

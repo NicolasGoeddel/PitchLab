@@ -234,8 +234,9 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     formantBox.setTooltip(
         "Haelt die Formantlagen beim Verschieben an ihrer Frequenz "
         "(bewahren) oder rechnet die Spektralhuellkurve heraus (entfernen). "
-        "Aus ist der bisherige Klang. Im PSOLA-Motor ist 'entfernen' nicht "
-        "verfuegbar und wirkt wie 'aus'. In Presets gespeichert.");
+        "Aus ist der bisherige Klang; 'bewahren (NN)' nutzt das gelernte "
+        "Formant-Mapping. Alle vier Wahlen gelten in PSOLA, Pitch-Sync FFT "
+        "und im Phasen-Vocoder. In Presets gespeichert.");
     addAndMakeVisible(formantBox);
 
     /* ---- MIDI ---- */

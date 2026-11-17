@@ -36,8 +36,15 @@
  * 50-ms-Glaettung der Reflexionskoeffizienten. */
 #define PL_LPC_WNC       ( 1.0e-4 )
 #define PL_LPC_MAX_COEF  ( 10.0 )
-/* Pre-Emphasis: Wert steht als PL_LPC_PREEMPH im Header, damit auch die
- * Anzeige (UI-Huellkurve) dieselbe Neigung zurueckrechnen kann. */
+/* Pre-Emphasis: alpha folgt aus der Samplerate (PL_LPC_PREEMPH_FC_HZ, 50 Hz);
+ * dieselbe Funktion nutzt die Anzeige, damit beide dieselbe Neigung
+ * zurueckrechnen. */
+double pl_lpc_preemphasis_alpha(double sampleRate)
+{
+    if (!(sampleRate > 0.0) || !isfinite(sampleRate))
+        sampleRate = 48000.0;
+    return exp(-2.0 * PL_LPC_PI * PL_LPC_PREEMPH_FC_HZ / sampleRate);
+}
 
 /* WP-62: Laenge der Impulsantwort fuer den Formant-Shift-Pfad. 512 Taps
  * (10,7 ms) reichen, damit die Resonanzen einschwingen; nur aktiv, wenn
@@ -133,6 +140,7 @@ struct PL_Lpc {
     double invState[2][PL_LPC_ORDER + 1];   /* letzte Eingangssamples        */
     double fwdState[2][PL_LPC_ORDER + 1];   /* letzte Ausgangssamples        */
     double preState[2];                     /* x[n-1] fuer Pre-Emphasis      */
+    double preAlpha;                        /* WP-75: alpha aus der Rate     */
     double deState[2];                      /* y[n-1] fuer De-Emphasis       */
 
     long long tAbs;         /* Sample-Zeit der Analyse                        */
@@ -150,9 +158,11 @@ struct PL_Lpc {
     int    levelHold;       /* Fix WP-48: 1 = gainCur nicht nachfuehren      */
     /* WP-75: Kaltstart nach Stille. Die Pegel-EMAs standen dann bei 0 und der
      * Regler fuhr aus dem Nichts ueber Sekunden nach - hoerbar als
-     * +16-dB-Ueberschwinger (PSYNC) bzw. als Loch (PSOLA). Das Flag markiert
-     * genau einen Block: den ersten mit Signal nach Stille. */
-    int    coldStart;
+     * +17-dB-Ueberschwinger (Pitch-Sync FFT) bzw. als Loch (PSOLA). Statt
+     * eines harten Sprungs (der bei Fensterlatenz mit falschen Werten feuert)
+     * laufen EMAs und Regler in diesem Fenster mit kurzen Zeitkonstanten;
+     * danach gilt wieder die normale, langsame Nachfuehrung. */
+    int    coldLeft;        /* Samples bis zum Ende des Kaltstart-Fensters */
 
     /* WP-63: adaptive Bandwidth Expansion. */
     double factor;          /* Pitch-Faktor (vom Aufrufer)                  */
@@ -207,6 +217,7 @@ struct PL_LpcShared {
     int    winPos;
     int    winFill;
     double preState[2];
+    double preAlpha;                        /* WP-75: alpha aus der Rate     */
 
     /* Geglaettete Reflexionskoeffizienten und aktueller ungedaempfter Satz. */
     double kCur[PL_LPC_ORDER + 1];
@@ -617,6 +628,7 @@ int pl_lpc_shared_prepare(PL_LpcShared* s, double sampleRate, int channels,
     }
 
     s->sampleRate = sampleRate;
+    s->preAlpha = pl_lpc_preemphasis_alpha(sampleRate);
     s->nChannels  = channels;
     s->maxBlock   = maxBlock;
     if (s->order < 4 || s->order > PL_LPC_ORDER)
@@ -775,7 +787,7 @@ void pl_lpc_shared_process(PL_LpcShared* s, const float* const* in,
                 ? ((ch < nChannels && in[ch] != NULL) ? in[ch] : in[0])
                 : NULL;
             const double raw = (src != NULL) ? (double)src[i] : 0.0;
-            const double x = raw - PL_LPC_PREEMPH * s->preState[ch];
+            const double x = raw - s->preAlpha * s->preState[ch];
             s->preState[ch] = raw;
             s->win[ch][s->winPos] = (float)(isfinite(x) ? x : 0.0);
         }
@@ -833,6 +845,7 @@ int pl_lpc_prepare(PL_Lpc* l, double sampleRate, int channels, int maxBlock)
     }
 
     l->sampleRate = sampleRate;
+    l->preAlpha = pl_lpc_preemphasis_alpha(sampleRate);
     l->nChannels  = channels;
     l->maxBlock   = maxBlock;
     l->delay      = 0;
@@ -1359,7 +1372,7 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                  * Tilt, damit die Koeffizienten die Formanten abbilden und
                  * nicht den Grundton. Der Analyse-Ring speichert ebenfalls
                  * das vorverzerrte Signal. */
-                const double x = raw - PL_LPC_PREEMPH * l->preState[ch];
+                const double x = raw - l->preAlpha * l->preState[ch];
                 double e = x;
                 int kk;
 
@@ -1397,15 +1410,20 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
         for (k = 0; k < nSamples; ++k)
             acc += (double)in[0][k] * (double)in[0][k];
         acc = sqrt(acc / (double)nSamples);
-        /* WP-75: Kaltstart. Stand der Eingangspegel bei 0 (Stille), wird der
-         * erste Block mit Signal HART gesetzt. Sonst faehrt die EMA aus dem
-         * Nichts hoch und der Pegelregler zieht sekundenlang nach. */
+        /* WP-75: Kaltstart. Stand der Eingangspegel bei 0 (Stille), beginnt ein
+         * 100-ms-Fenster mit kurzen Zeitkonstanten (5 ms statt 100 ms). */
         if (!(l->rmsIn > 1.0e-5)) {
             l->rmsIn = acc;
-            l->coldStart = 1;
+            l->coldLeft = (int)(0.100 * l->sampleRate);
         } else {
-            l->rmsIn += (acc - l->rmsIn) * c;
+            const double cIn = (l->coldLeft > 0)
+                               ? (1.0 - exp(-(double)nSamples
+                                            / (0.005 * l->sampleRate)))
+                               : c;
+            l->rmsIn += (acc - l->rmsIn) * cIn;
         }
+        if (l->coldLeft > 0)
+            l->coldLeft = (l->coldLeft > nSamples) ? l->coldLeft - nSamples : 0;
     }
 
     if (l->shared == NULL) {
@@ -1464,7 +1482,7 @@ static void lpc_build_ir(PL_Lpc* l, const double* aIn, double alpha)
             fwdState[k - 1] = fwdState[k - 2];
         fwdState[0] = y;
 
-        yo = y + PL_LPC_PREEMPH * de;
+        yo = y + l->preAlpha * de;
         de = isfinite(yo) ? yo : 0.0;
 
         h[n] = de;
@@ -1535,7 +1553,11 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
      * (Ein Nachfuehren pro Sample statt pro Block wurde gemessen und wieder
      * verworfen: kein Unterschied im Restmuell, -61,9 gegen -61,6 dB.) */
     {
-        const double gCoef = 1.0 - exp(-1.0 / (0.100 * l->sampleRate));
+        /* Im Kaltstart-Fenster regelt der Gewinn schnell (2 ms), danach
+         * wieder traege (100 ms). Damit ist der Pegel nach Stille sofort da,
+         * ohne dass ein falscher Startwert gesetzt werden muss. */
+        const double gTau = (l->coldLeft > 0) ? 0.002 : 0.100;
+        const double gCoef = 1.0 - exp(-1.0 / (gTau * l->sampleRate));
         double target = 1.0;
         if (l->rmsIn > 1.0e-7 && l->rmsOut > 1.0e-9) {
             target = l->rmsIn / l->rmsOut;
@@ -1629,7 +1651,7 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 /* De-Emphasis (Ruecknahme der Pre-Emphasis). Der frueher hier
                  * sitzende feste 75-Hz-Hochpass ist entfallen (siehe Dateikopf);
                  * der Schutz unterhalb f0 kommt vom Tracking-Hochpass oben. */
-                yo = y * l->bweGain + PL_LPC_PREEMPH * l->deState[ch];
+                yo = y * l->bweGain + l->preAlpha * l->deState[ch];
                 l->deState[ch] = isfinite(yo) ? yo : 0.0;
                 yout = l->deState[ch];
             }
@@ -1655,16 +1677,13 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
      * +16 dB Ueberschwinger ueber 2 s im PSYNC bzw. ein Loch im PSOLA). */
     {
         const double c = 1.0 - exp(-(double)nSamples / (0.100 * l->sampleRate));
+        const double cFast = 1.0 - exp(-(double)nSamples / (0.005 * l->sampleRate));
         const double r = sqrt(l->accOut / (double)nSamples);
-        if (l->coldStart) {
-            l->rmsOut = r;
-            if (l->rmsOut > 1.0e-9 && l->rmsIn > 1.0e-7)
-                l->gainCur = l->rmsIn / l->rmsOut;
-            else
-                l->gainCur = 1.0;
-            if (l->gainCur < 1.0 / 1024.0) l->gainCur = 1.0 / 1024.0;
-            if (l->gainCur > 1024.0)       l->gainCur = 1024.0;
-            l->coldStart = 0;
+        if (l->coldLeft > 0) {
+            /* Kaltstart: Ausgangspegel schnell nachziehen. Der Gewinn folgt
+             * ueber seinen eigenen schnellen Koeffizienten (siehe oben). */
+            if (r > 1.0e-9)
+                l->rmsOut += (r - l->rmsOut) * cFast;
         } else {
             l->rmsOut += (r - l->rmsOut) * c;
         }

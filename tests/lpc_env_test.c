@@ -50,6 +50,8 @@
 #define ENV_BINS     ( ENV_FFT / 2 )
 #define ENV_ORDER    ( PL_LPC_ORDER )
 #define ENV_LIFTER   ( 128 )
+/* WP-75: alpha aus der Rate, wie im Kern (PL_LPC_PREEMPH_FC_HZ = 50 Hz). */
+#define ENV_PRE     ( pl_lpc_preemphasis_alpha((double)ENV_SR) )
 /* Anzahl der Zeitsaetze/Fenster, ueber die gemittelt wird. Der Kern schaetzt
  * fortlaufend neu; ein einzelnes Fenster haengt an der Fensterphase des
  * periodischen Testsignals. Acht Saetze mitteln das heraus, und Kern wie
@@ -553,7 +555,7 @@ int main(void)
 
     /* ---- 1. IST-Zustand des Kerns ---- */
     printf("\n  1 -- IST-Kern (2048 Hamming, kein Lag-Window, pre=%.2f)\n",
-           (double)PL_LPC_PREEMPH);
+           ENV_PRE);
     {
         int s, i;
 
@@ -571,7 +573,7 @@ int main(void)
         for (i = 0; i < ENV_BINS; ++i) lpcHull[i] = 0.0f;
         for (s = 0; s < sets; ++s) {
             reflection_to_direct(coreSets[s], ENV_ORDER, a);
-            hull_from_a(a, ENV_ORDER, (double)PL_LPC_PREEMPH, dbLpc);
+            hull_from_a(a, ENV_ORDER, ENV_PRE, dbLpc);
             for (i = 0; i < ENV_BINS; ++i) lpcHull[i] += dbLpc[i];
         }
         for (i = 0; i < ENV_BINS; ++i) lpcHull[i] /= (float)sets;

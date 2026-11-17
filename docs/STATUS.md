@@ -56,13 +56,39 @@ anders aus (springend statt geglättet) und blieb bei Stille oben stehen. Ohne
 laufende Analyse (Stille, Modus „aus") gibt es keine Vorhersage; die Kurve
 bleibt dann aus.
 
-**Kaltstart nach Stille (Pegelregler).** Stand der Eingangspegel bei 0 (Stille),
-werden `rmsIn`, `rmsOut` und `gainCur` im ersten Block mit Signal hart gesetzt
-(`coldStart`). Vorher fuhr der Regler aus dem Nichts über Sekunden nach.
-Messung (Transient nach 0,5 s Stille, +7 HT): PSOLA-Loch **−5,61 dB → −0,44 dB**.
-Offen: Pitch-Sync FFT zeigt weiterhin einen Überschwinger von +17 dB, der über
-rund 2 s abklingt (dort ist der erste Ausgangsblock wegen der Fensterlatenz noch
-stumm) — eigener, gemessener Schritt.
+**Kaltstart nach Stille (Pegelregler).** Ein harter Sprung auf einen Startwert
+war der falsche Ansatz: Bei Motoren mit Fensterlatenz (Pitch-Sync FFT) feuert er
+auf einen noch stummen Block und setzte den Gewinn auf 5,4. Stattdessen laufen
+Eingangs-/Ausgangs-EMA und Gewinn in einem 100-ms-Fenster mit kurzen
+Zeitkonstanten (5 ms EMA, 2 ms Regler), danach wieder 100 ms. Messung
+(Transient nach 0,5 s Stille, Referenz = Pegel nach 3 s):
+
+| Fall | vorher | nachher |
+|---|---|---|
+| PSOLA +7 HT | Loch −5,61 dB (50 ms) | **+3,18 / −3,19 / −0,34 dB** (50/100/150 ms) |
+| PSOLA +12 HT | — | −0,85 / −3,87 / −2,21 / −1,38 / −0,72 dB |
+| PSYNC +7 HT | **+15,82 dB, 2 s** | +7,64 / −8,12 / −4,42 / −1,44 / −0,21 dB |
+| PSYNC +12 HT | +15,86 dB, 2 s | +11,92 / −5,85 / −3,44 / −2,41 / −1,03 dB |
+
+Ab 250–350 ms liegt alles bei 0 dB; der Überschwinger ist von 2 s auf 50 ms
+zurückgegangen. Physikalische Restgrenze: Die Koeffizienten sind erst nach
+2048 Samples (43 ms) plus 50 ms Glättung gültig.
+
+**Dynamische Pre-Emphasis (fc = 50 Hz).** `PL_LPC_PREEMPH` (fest 0,95) ist
+durch `pl_lpc_preemphasis_alpha(sr) = exp(-2π·50/fs)` ersetzt (bei 48 kHz
+0,9935); Kern, Shared-Analyse und Anzeige nutzen dieselbe Funktion. **Die
+Messung ist zwiespältig** und die Entscheidung steht offen:
+
+| Größe | alpha 0,95 (alt) | alpha 0,9935 (neu) |
+|---|---|---|
+| Hüllfehler Kern gegen Cepstrum (100–3000 Hz) | 1,90 dB | **2,41 dB** |
+| `psync` P9 Umschalt-Loch (Grenze −5) | −4,19 dB | −5,73 dB |
+| `psola_mix` M2 mix 0 % (Grenze 1 dB) | grün | 1,3 dB |
+
+Mehr Pre-Emphasis flacht den Tilt ab und modelliert die Formanten besser; ein
+alpha nahe 1 lässt den Tilt stehen. Außerdem ist das trainierte Netz auf
+0,95-Koeffizienten ausgelegt — jede Änderung erzwingt neuen Datensatz und
+Neutraining.
 
 **Live-Messung (Pitch-Sync FFT, +12 HT, Bandenergie).** Modus 3 (NN) und
 Modus 1 (LPC) sind praktisch gleichauf (Formant 1200 Hz: −29,8 gegen −28,6 dB);
