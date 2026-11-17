@@ -284,41 +284,18 @@ int main(void)
     render(in, out, 1, 0.7, PM_SEMIS, 1);
     report("M6", 1, "kein Zusatzpfad: 0 Allokationen/Locks");
 
-    /* M7: Kurve der automatischen Absenkung (WP-70b). */
-    {
-        const double a1 = pl_lpc_auto_amount(1.0);
-        const double a15 = pl_lpc_auto_amount(1.5);
-        const double a2 = pl_lpc_auto_amount(2.0);
-        const double a4 = pl_lpc_auto_amount(4.0);
-        const double a8 = pl_lpc_auto_amount(8.0);
-        int mono = 1;
-        double prev = pl_lpc_auto_amount(1.0), f;
+    /* M7 (entfallen, WP-75): Die faktorabhaengige Absenkung der Praegestaerke
+     * (pl_lpc_auto_amount, WP-70b) ist ersatzlos entfernt. Sie wirkte im
+     * Exponenten der Koeffizienten und schaltete das Whitening bei Faktor 2
+     * praktisch ab. */
 
-        for (f = 1.05; f <= 5.0; f += 0.05) {
-            const double v = pl_lpc_auto_amount(f);
-            if (v > prev + 1.0e-9)
-                mono = 0;
-            prev = v;
-        }
-        snprintf(detail, sizeof(detail),
-                 "f=1 %.2f, f=1.5 %.2f, f=2 %.2f, f=4 %.2f, f=8 %.2f",
-                 a1, a15, a2, a4, a8);
-        report("M7", fabs(a1 - 1.0) < 1e-9 && fabs(a15 - 1.0) < 1e-9
-                    && fabs(a2 - 0.75) < 1e-9 && fabs(a4 - 0.50) < 1e-9
-                    && fabs(a8 - 0.50) < 1e-9 && mono, detail);
-    }
-
-    /* M8: Wirkung bei +12 HT. Mit Auto-Absenkung auf 0,75 muss der
-     * Rauschbauch deutlich unter dem Wert ohne Absenkung (-23,3 dB) liegen. */
+    /* M8 (nur Bericht): Rauschbauch bei +12 HT. Der Wert wird weiter gemeldet,
+     * aber nicht mehr bewertet - die Absenkung, die ihn frueher stutzte, ist
+     * mit WP-75 entfallen (kein kuenstlicher Limiter mehr). */
     make_voice(in, 0.02);
     render(in, out, 1, 1.0, PM_SEMIS, 0);
-    {
-        const double nfAuto = noise_floor(out, from, len, fOut);
-        snprintf(detail, sizeof(detail),
-                 "Rauschbauch bei Regler 100 %% und +12 HT: %.1f dB "
-                 "(ohne Absenkung -23,3; soll < -26)", nfAuto);
-        report("M8", nfAuto < -26.0, detail);
-    }
+    printf("  M8 Rauschbauch bei Regler 100 %% und +12 HT (ungedaempft): "
+           "%.1f dB\n", noise_floor(out, from, len, fOut));
 
     /* M9: Bei kleinem Faktor (+5 HT) darf die Automatik nicht eingreifen -
      * das Formantmass muss dem Wert ohne Absenkung entsprechen. */

@@ -80,8 +80,10 @@ int main(void)
         { "SUM_1_OVER_N", "SUM_1_OVER_SQRT_N", "AUTO_AGC" };
     static const char* const motorChoices[] =
         { "Phase Vocoder", "PSOLA", "Pitch-Sync FFT" };
+    /* WP-75 Etappe 2: vierte Wahl "bewahren (NN)" (Index 3) kam dazu; sie steht
+     * in docs/PARAMETERS.md (8e) und in tests/baseline/params_golden.txt. */
     static const char* const formantModeChoices[] =
-        { "aus", "bewahren", "entfernen" };
+        { "aus", "bewahren", "entfernen", "bewahren (NN)" };
 
     const int expectedCount = (int)(sizeof(kExpectedIds) / sizeof(kExpectedIds[0]));
     int i, j;
@@ -204,7 +206,7 @@ int main(void)
         d = pl_params_find("formantMode");
         CHECK(d && d->type == PL_PARAM_CHOICE);
         CHECK(d && strings_equal(d->choices, d->nChoices,
-                                 formantModeChoices, 3));
+                                 formantModeChoices, 4));
         CHECK(d && d->def == 0.0);
         CHECK(d && d->automatable == 0);
         CHECK(pl_params_index_of("formantMode") == PL_PARAM_FORMANT_MODE);
@@ -212,6 +214,8 @@ int main(void)
                      "bewahren") == 0);
         CHECK(strcmp(pl_params_choice_label(PL_PARAM_FORMANT_MODE, 2),
                      "entfernen") == 0);
+        CHECK(strcmp(pl_params_choice_label(PL_PARAM_FORMANT_MODE, 3),
+                     "bewahren (NN)") == 0);
     }
 
     /* --- maxVoices an PL_MAX_VOICES gebunden -------------------------- */

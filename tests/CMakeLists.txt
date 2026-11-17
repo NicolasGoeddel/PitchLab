@@ -764,6 +764,9 @@ if(PL_WITH_JUCE)
         state_host_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/PluginProcessor.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/gui/PluginEditor.cpp
+        # Der Editor haelt einen SpectrumAnalyzer (WP-75 Etappe 1); ohne diese
+        # Quelle linkt das Target nicht.
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/gui/SpectrumAnalyzer.cpp
     )
 
     target_include_directories(pl_state_host_test
@@ -1070,6 +1073,16 @@ add_executable(pl_lpc_shared_debug_test lpc_shared_debug_test.c)
 target_link_libraries(pl_lpc_shared_debug_test PRIVATE pl_dsp m)
 target_compile_options(pl_lpc_shared_debug_test PRIVATE -Wall -Wextra)
 add_test(NAME lpc_shared_debug COMMAND pl_lpc_shared_debug_test)
+
+# ---------------------------------------------------------------------------
+# WP-75: Huellen-Qualitaet der LPC-Analyse gegen das Cepstrum (Ground Truth).
+# Misst den Kern (pl_lpc_shared) und sucht parallel die beste Parameterwahl
+# (Fenster, Frame-Groesse, Pre-Emphasis, Lag-Window) in einer Nachbildung.
+# ---------------------------------------------------------------------------
+add_executable(pl_lpc_env_test lpc_env_test.c)
+target_link_libraries(pl_lpc_env_test PRIVATE pl_dsp m)
+target_compile_options(pl_lpc_env_test PRIVATE -Wall -Wextra)
+add_test(NAME lpc_env COMMAND pl_lpc_env_test)
 
 # ---------------------------------------------------------------------------
 # WP-75: Neuronale Formant-Inferenz (Clamp, Determinsmus, Glaettung,

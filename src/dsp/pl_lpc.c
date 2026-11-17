@@ -25,8 +25,15 @@
 
 #define PL_LPC_PI        ( 3.14159265358979323846 )
 #define PL_LPC_EPS       ( 1.0e-10 )
-/* White-Noise-Correction und Lag-Window stabilisieren die Loesung, ohne die
- * Huelle hoerbar zu verfaelschen (Standardmassnahmen der LPC). */
+/* White-Noise-Correction stabilisiert die Loesung, ohne die Huelle hoerbar zu
+ * verfaelschen (Standardmassnahme der LPC).
+ * WP-75: Das frueher hier sitzende Lag-Window (acf[k] *= 1-k/(order+1)) ist
+ * entfernt. Bei Ordnung 64 liess es von der hoechsten Verzoegerung nur noch
+ * 1,5 % durch und glaettete damit genau die Formantspitzen weg: gemessener
+ * Huellenfehler gegen Cepstrum 3,35 dB statt 1,93 dB, auf einem bekannten
+ * AR-Modell 2,85 dB statt 0,43 dB (tests/lpc_env_test.c). Die Stabilitaet
+ * sichern die Klemmung |k| <= 0,999, der Koeffizienten-Guard und die
+ * 50-ms-Glaettung der Reflexionskoeffizienten. */
 #define PL_LPC_WNC       ( 1.0e-4 )
 #define PL_LPC_MAX_COEF  ( 10.0 )
 /* Pre-Emphasis: Wert steht als PL_LPC_PREEMPH im Header, damit auch die
@@ -378,8 +385,8 @@ static int lpc_autocorrelation(PL_Lpc* l, int ch)
         double s = 0.0;
         for (i = k; i < n; ++i)
             s += l->tmp[i] * l->tmp[i - k];
-        /* Lag-Window: daempft hohe Ordnungen (Stabilitaet). */
-        l->acf[k] = s * (1.0 - (double)k / ((double)l->order + 1.0));
+        /* WP-75: kein Lag-Window mehr - siehe Begruendung bei PL_LPC_WNC. */
+        l->acf[k] = s;
     }
     l->acf[0] *= (1.0 + PL_LPC_WNC);
     l->acf[0] += PL_LPC_EPS;
@@ -549,7 +556,8 @@ static int lpc_shared_autocorrelation(PL_LpcShared* s, int ch)
         double acc = 0.0;
         for (i = k; i < n; ++i)
             acc += s->tmp[i] * s->tmp[i - k];
-        s->acf[k] = acc * (1.0 - (double)k / ((double)s->order + 1.0));
+        /* WP-75: kein Lag-Window mehr - siehe Begruendung bei PL_LPC_WNC. */
+        s->acf[k] = acc;
     }
     s->acf[0] *= (1.0 + PL_LPC_WNC);
     s->acf[0] += PL_LPC_EPS;
@@ -1005,7 +1013,11 @@ void pl_lpc_match_level(PL_Lpc* l, double directRms, double pathRms)
 
     /* pathRms ist der BEREITS mit gainCur skalierte Pfadausgang. Der Regler
      * wird deshalb multiplikativ korrigiert: gainNeu = gainAlt * direct/path.
-     * Ist der Pegel schon gleich (Verhaeltnis 1), aendert sich nichts. */
+     * Ist der Pegel schon gleich (Verhaeltnis 1), aendert sich nichts.
+     * Seit WP-75 wird diese Vorbelegung von der Engine nicht mehr benutzt: Der
+     * laufende Regler in pl_lpc_synthesize regelt denselben Sachverhalt mit
+     * rmsIn (aus pl_lpc_analyze) gegen rmsOut und ist im Vorlauf schon
+     * eingeschwungen. Die Funktion bleibt als API erhalten. */
     g = l->gainCur * (directRms / pathRms);
     if (g < 0.25) g = 0.25;
     if (g > 4.0)  g = 4.0;
@@ -1081,29 +1093,15 @@ int pl_lpc_get_nn_enabled(const PL_Lpc* l)
 {
     return (l != NULL) ? l->nnEnabled : 0;
 }
+/* WP-75: Die faktorabhaengige Absenkung der Praegestaerke (WP-70b,
+ * pl_lpc_auto_amount) ist ersatzlos entfernt. Sie wirkte im EXPONENTEN der
+ * Koeffizienten (a_k *= (gamma*mix)^k) und schaltete das Whitening bei Faktor
+ * 2 praktisch ab: mit mix = 0,75 blieb bei k = 10 nur 0,046, das Residuum war
+ * wieder das Original und die Formanten wanderten mit der Tonhoehe (gemessen:
+ * Formant 700 Hz lag 21 dB unter dem mitgewanderten Peak, ohne Absenkung
+ * 12 dB darueber). Die Praegestaerke kommt jetzt starr von aussen
+ * (formantMix, Default 1.0). */
 
-/* WP-75: Prozessweiter Schalter fuer die Auto-Kurve. Default 1 = bisheriges
- * Verhalten. Wird vor dem ersten process() gesetzt (siehe pl_lpc.h). */
-static int pl_auto_amount_enabled = 1;
-
-void pl_lpc_set_auto_amount_enabled(int enabled)
-{
-    pl_auto_amount_enabled = enabled ? 1 : 0;
-}
-
-/* WP-70b: Absenkung der Praegestaerke mit dem Pitch-Faktor (siehe pl_lpc.h). */
-double pl_lpc_auto_amount(double factor)
-{
-    if (!pl_auto_amount_enabled)
-        return 1.0;
-    if (!isfinite(factor) || factor <= 1.5)
-        return 1.0;
-    if (factor < 2.0)
-        return 1.0 - 0.25 * (factor - 1.5) / 0.5;
-    if (factor < 4.0)
-        return 0.75 - 0.25 * (factor - 2.0) / 2.0;
-    return 0.50;
-}
 
 /* ---- Tracking-Hochpass (WP-66) ----------------------------------------- */
 void pl_lpc_set_tracking_f0(PL_Lpc* l, double f0OutHz)
@@ -1225,12 +1223,11 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
         l->gammaCur += (l->gamma - l->gammaCur) * gCoef;
         if (fabs(l->gammaCur - l->gamma) < 1.0e-6)
             l->gammaCur = l->gamma;
-        /* WP-70b: Der eingestellte Wert wird mit dem Faktor abgesenkt, damit
-         * der Rauschbauch beim Sweep durch die Oktaven automatisch klein
-         * bleibt. Geglaettet wird der EFFEKTIVE Wert. */
+        /* WP-75: keine faktorabhaengige Absenkung mehr (siehe oben). Der
+         * Wert kommt starr von aussen; geglaettet wird nur der Sprung beim
+         * Parameterwechsel. */
         {
-            const double mixTarget =
-                l->formantMix * pl_lpc_auto_amount(l->factor);
+            const double mixTarget = l->formantMix;
             l->mixCur += (mixTarget - l->mixCur) * gCoef;
             if (fabs(l->mixCur - mixTarget) < 1.0e-6)
                 l->mixCur = mixTarget;
@@ -1529,16 +1526,21 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
         double target = 1.0;
         if (l->rmsIn > 1.0e-7 && l->rmsOut > 1.0e-9) {
             target = l->rmsIn / l->rmsOut;
-            if (target < 0.25) target = 0.25;
-            if (target > 4.0)  target = 4.0;
+            /* WP-75: Das Whitening nimmt mit den schmaleren Polen (kein
+             * Lag-Window mehr) bis zu rund 60 dB heraus. Die alte Grenze von
+             * +-12 dB (0,25..4,0) konnte das nicht ausgleichen und liess beim
+             * Blendenbeginn ein Loch von rund 17 dB stehen. Bereich wie im
+             * "entfernen"-Zweig. */
+            if (target < 1.0 / 1024.0) target = 1.0 / 1024.0;
+            if (target > 1024.0)       target = 1024.0;
         }
         /* Fix (WP-48): waehrend Vorlauf/Blende den Regler anhalten. Sonst
          * laeuft er einer kurzen Ausgangs-Delle nach (+4 dB Burst, ~400 ms
          * Einschwingen). Im eingeschwungenen PRESERVE laeuft er normal. */
         if (!l->levelHold) {
             l->gainCur += (target - l->gainCur) * gCoef * (double)nSamples;
-            if (l->gainCur < 0.25) l->gainCur = 0.25;
-            if (l->gainCur > 4.0)  l->gainCur = 4.0;
+            if (l->gainCur < 1.0 / 1024.0) l->gainCur = 1.0 / 1024.0;
+            if (l->gainCur > 1024.0)       l->gainCur = 1024.0;
         }
     }
 

@@ -206,23 +206,6 @@ void pl_lpc_set_nn_enabled(PL_Lpc* l, int enabled);
 int  pl_lpc_get_nn_enabled(const PL_Lpc* l);
 
 /*
- * WP-70b: Automatische Absenkung der Praegestaerke mit dem Pitch-Faktor.
- *
- * Der Rauschbauch waechst mit dem Faktor: Bei hohem Up-Pitch liegen die
- * Harmonischen weit auseinander, und das Breitbandrauschen trifft die
- * Resonanzen des Forward-Filters umso ungestoerter. Der eingestellte Wert
- * (formantMix) wird deshalb intern multipliziert mit
- *
- *   Faktor <= 1,5        1,00   (keine Absenkung)
- *   Faktor = 2,0         0,75
- *   Faktor >= 4,0        0,50
- *
- * dazwischen linear. Bei Faktor 1 bleibt der Regler also voll wirksam, beim
- * Sweep durch die Oktaven wird der Rauschbauch automatisch kleiner.
- */
-double pl_lpc_auto_amount(double factor);
-
-/*
  * WP-66: Tracking-Hochpass vor dem Forward-Filter.
  *
  * Unterhalb der gepitchten Grundfrequenz liegt keine musikalische Information,
@@ -365,23 +348,6 @@ int pl_lpc_shared_debug_k(const PL_LpcShared* s, double* k, int maxOrder);
  * Nur fuer Tests/Messungen/UI. NICHT im Audio-Pfad aufrufen.
  */
 int pl_lpc_nn_k(const PL_Lpc* l, float* k, int maxK);
-
-/*
- * WP-75: Additiver Schalter fuer die automatische Absenkung der Praegestaerke.
- *
- * pl_lpc_auto_amount() daempft den eingestellten formantMix intern mit dem
- * Pitch-Faktor und kappt bei Faktor >= 4 auf 0,5 (Rauschbauch-Schutz, WP-70b).
- * Fuer die Datenerhebung muss diese Kurve abschaltbar sein - sonst sind hohe
- * Faktoren nie mit formantMix > 0,5 messbar (der effektive Mix saettigt).
- *
- * Default 1 = bisheriges Verhalten (Kurve aktiv). 0 = Auto-Kurve aus:
- * pl_lpc_auto_amount() liefert dann konstant 1,0, formantMix wirkt voll.
- *
- * Prozessweit (ein Schalter, kein neuer Code-Pfad im Sinne eines zweiten
- * Builds) und NICHT im Audio-Thread umschalten: vor dem ersten process()
- * setzen. Ohne Aufruf bleibt alles bit-gleich zum bisherigen Verhalten.
- */
-void pl_lpc_set_auto_amount_enabled(int enabled);
 
 #ifdef __cplusplus
 }

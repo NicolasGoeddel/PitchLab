@@ -1193,7 +1193,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-68 | Koeffizienten-Jitter geglättet | ✅ | F8 / Harmonizer |
 | WP-69 | Expander auf dem Residuum | ✅ (gemessen, verworfen) | F8 / Harmonizer |
 | WP-70a | `formantMix` (Prägestärke der Formant-Stufe) | ✅ | F8 / Harmonizer |
-| WP-70b | Auto-Absenkung des Formant-Mix mit dem Faktor | ✅ | F8 / Harmonizer |
+| WP-70b | Auto-Absenkung des Formant-Mix mit dem Faktor | ❌ mit WP-75 entfernt | — |
 | WP-70 | DPF-Adapter | ⬜ | F1, F2, F9 |
 | WP-71 | DPF-UI und Format-Notizen | ⬜ | Review §3a |
 | WP-73 | Robusteres Pitch-Tracking (Median-Filter) | ✅️ (gemessen, kein Handlungsbedarf) | F3 |

@@ -8,6 +8,64 @@
 
 ---
 
+## WP-75 — LPC-Analyse: Lag-Window raus, Blende und Pegel nachgezogen (2026-11-17)
+
+**Messbasis (neu).** `tests/lpc_env_test.c` (ctest `lpc_env`) vergleicht die
+LPC-64-Hülle gegen das Cepstrum, mit Selbsttest: S1 (Cepstrum ohne Lifter gegen
+`20·log10|X|`) und S2 (Ground Truth: Rauschen durch zwei All-Pol-Resonatoren).
+Ist-Werte: **S1 0,00 dB**; S2a 0,43 dB; S2b (Pre-Emphasis + De-Emphasis)
+0,35 dB — Levinson und De-Emphasis sind damit belegt. Die Referenz ist
+lifter-kalibriert; der UI-Lifter (128) glättet bei 48 kHz rund 375 Hz.
+
+**Ursache der glatten Hülle.** Die Autokorrelation dämpfte jede Verzögerung mit
+`1 − k/(order+1)` (Lag-Window). Bei Ordnung 64 ließ das von k = 63 nur 1,5 %
+durch. Entfernt in beiden Analysepfaden (`lpc_autocorrelation` und
+`lpc_shared_autocorrelation`). Fenster, Fensterlänge (2048/Hamming) und
+Pre-Emphasis (0,95) bleiben unverändert — gemessen: Pre-Emphasis 0,98/0,99 wird
+schlechter (2,11/2,32 dB), Hann/960 bringt 0,07 dB.
+
+| Größe | vorher | nachher |
+|---|---|---|
+| Hüllfehler Kern gegen Cepstrum (Form 100–3000 Hz) | 3,35 dB | **1,90 dB** |
+| Dieselbe Analyse auf der Ground Truth, Lag-Window an/aus | 2,85 / 0,43 dB | — |
+
+**Umschaltblende (Pegel).** Das Loch beim Wechsel „aus → bewahren" im
+Pitch-Sync-FFT betrug −15,75 dB und saß exakt am Ende des 200-ms-Vorlaufs. Drei
+Ursachen: (1) `pl_lpc_match_level` wurde nie vorbelegt, weil die
+Zustandsmaschine `formantWarm` vor der Abfrage auf −1 setzt; die Vorbelegung
+entfällt jetzt ganz (`warmDone` markiert den Übergangs-Frame), weil der
+laufende Regler im Vorlauf längst eingeschwungen ist. (2) Der Regler in
+`pl_lpc_synthesize` war auf ±12 dB geklemmt, das Whitening braucht ohne
+Lag-Window bis ~33 dB (jetzt 1/1024…1024 wie im „entfernen"-Zweig). (3) Der
+Regler wurde während der Blende angehalten und zog danach über ~500 ms nach —
+er läuft jetzt durch. Ergebnis: Pegel bleibt um 0 dB, `psync` grün.
+
+**Auto-Absenkung ersatzlos entfernt (WP-70b).** `pl_lpc_auto_amount()` und
+`pl_lpc_set_auto_amount_enabled()` sind gelöscht; die Prägestärke kommt starr
+von `formantMix` (Default 1,0). Grund: Die Absenkung stand im Exponenten
+(`a_k *= (gamma·mix)^k`); bei Faktor 2 blieb bei k = 10 nur 0,046, das
+Whitening wurde zur Identität. Messung (Pitch-Sync FFT, +12 HT): mit Automatik
+lag der Formant bei 700 Hz 21 dB **unter** dem mitgewanderten Peak, ohne
+Automatik 12 dB **darüber**, der mitgewanderte Anteil bei 2400 Hz 23 dB tiefer.
+Bei Faktor 1,5 waren beide Varianten bit-gleich (Multiplikator 1,0).
+`lpc_shared_debug` angepasst, `psola_mix` M7 entfällt, M8 ist reine
+Berichtszeile.
+
+**Offen — nicht akzeptiert, nur zurückgestellt.** Drei Klanggates schlagen mit
+den scharfen Polen an, alle bei +7 HT und ohne Bezug zur Blende:
+`psola_formant_switch` S2 (Loch −10,18 dB, Grenze −5; die Einbrüche sind
+Korn-Artefakte, die auch vor dem Umschalten auftreten), `psola_shift` S3
+(−1,02 dB, Grenze −1,5; dafür wirkt die Stufe deutlich stärker: S2 +8,79 statt
++1,84 dB) und `psync_mod` (Klangtreue −17,6 dB, Grenze −20). Schwellen
+unverändert. Die Bandwidth-Expansion als Gegenmittel wurde gemessen und
+verworfen (dämpft die Formanten).
+
+**Nebenbefunde.** `pl_state_host_test` linkte nicht, weil `SpectrumAnalyzer.cpp`
+in den Quellen fehlte (Etappe 1) — ergänzt. `params_test` erwartete noch drei
+`formantMode`-Wahlen statt vier — korrigiert. Die Goldens (`offline_render`,
+`instance_render`, `ab_null`, `latency_matrix`) bleiben unverändert gültig,
+weil sie mit Formant-Modus „aus" rendern.
+
 ## WP-75 — Datensatz: VocalSet-Bezug und Ablage (2026-11-16)
 
 Die Merkmals-CSVs für WP-75 werden aus **VocalSet** erzeugt. Bezugsquelle:

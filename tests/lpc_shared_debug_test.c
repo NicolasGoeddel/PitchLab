@@ -1,10 +1,11 @@
 /*
- * PitchLab - WP-75: Test der beiden additiven Kern-Funktionen.
+ * PitchLab - WP-75: Test der additiven Kern-Funktion.
  *
- *   1. pl_lpc_shared_debug_k(): liest den geglaetteten k-Vektor der gemeinsamen
- *      Analyse aus; vor gefuelltem Fenster 0, danach order Werte mit |k| < 1.
- *   2. pl_lpc_set_auto_amount_enabled(): Default 1 = Kurve aktiv (Faktor 4 ->
- *      0,5); nach Abschalten liefert pl_lpc_auto_amount() konstant 1,0.
+ *   pl_lpc_shared_debug_k(): liest den geglaetteten k-Vektor der gemeinsamen
+ *   Analyse aus; vor gefuelltem Fenster 0, danach order Werte mit |k| < 1.
+ *
+ * Die frueher hier mitgeprueft Auto-Kurve (WP-70b) ist mit WP-75 ersatzlos
+ * entfernt: Die Praegestaerke kommt jetzt starr von aussen (formantMix).
  *
  * Reines C11, haengt nur an pl_dsp.
  */
@@ -35,20 +36,6 @@ int main(void)
     int n, i, block;
     long total = 0;
     int gotAfter = 0;
-
-    /* ---- Auto-Kurve: Default aktiv, abschaltbar ------------------------ */
-    CHECK(fabs(pl_lpc_auto_amount(4.0) - 0.5) < 1e-12,
-          "Default: Faktor 4 -> 0.5 (Auto-Kurve aktiv)");
-    CHECK(fabs(pl_lpc_auto_amount(1.0) - 1.0) < 1e-12,
-          "Default: Faktor 1 -> 1.0");
-    pl_lpc_set_auto_amount_enabled(0);
-    CHECK(fabs(pl_lpc_auto_amount(4.0) - 1.0) < 1e-12,
-          "abgeschaltet: Faktor 4 -> 1.0");
-    CHECK(fabs(pl_lpc_auto_amount(7.0) - 1.0) < 1e-12,
-          "abgeschaltet: Faktor 7 -> 1.0");
-    pl_lpc_set_auto_amount_enabled(1);
-    CHECK(fabs(pl_lpc_auto_amount(4.0) - 0.5) < 1e-12,
-          "wieder aktiviert: Faktor 4 -> 0.5");
 
     /* ---- gemeinsame Analyse: k-Vektor ---------------------------------- */
     sh = pl_lpc_shared_create(1, SR, BLOCK);

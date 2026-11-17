@@ -1153,6 +1153,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                          * (lpcResid), bei REMOVE das Motor-Signal P(e) (lpcOut). */
                         const float* blendSrc[PL_MAX_CHANNELS];
                         int lpcReady, anyLess, wantPreserve, modePreserve, lpcRun, j;
+                        int warmDone = 0;   /* Vorlauf endet in DIESEM Frame */
                         int needLpc, modeRemove, modeActive;
                         float btgt, bstep, b, gain, dirRms;
 
@@ -1237,8 +1238,17 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         if (vo->formantWarm > 0) {
                             btgt = 1.0f;             /* noch Direktpfad */
                             vo->formantWarm -= PL_POLY_FRAME_SIZE;
-                            if (vo->formantWarm <= 0)
+                            if (vo->formantWarm <= 0) {
                                 vo->formantWarm = -1; /* Vorlauf fertig */
+                                /* WP-75: Der Frame, in dem der Vorlauf endet,
+                                 * ist der letzte mit gemessenem Pfadpegel. Die
+                                 * Pegel-Vorbelegung muss HIER passieren - nach
+                                 * dem Dekrement ist formantWarm bereits -1, die
+                                 * fruehere Bedingung "formantWarm > 0" griff
+                                 * deshalb nie, rmsIn blieb 0 und der Regler zog
+                                 * den Pfad auf Faktor 1 (Loch von ~17 dB). */
+                                warmDone = 1;
+                            }
                         } else if (vo->formantWarm < 0) {
                             btgt = wantPreserve ? 0.0f : 1.0f; /* einblenden */
                         } else {
@@ -1293,17 +1303,17 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                             pl_psola_voice_process(vo->psolaLpc, resPin, resPout,
                                                    eng->nChannels,
                                                    PL_POLY_FRAME_SIZE);
-                            if (anyLess || vo->formantWarm > 0) {
-                                /* Pegelregler nur WAEHREND der Blende anhalten
-                                 * (dort laeuft er sonst einer kurzen Ausgangs-
-                                 * Delle nach -> +dB-Burst). Im unhörbaren
-                                 * Vorlauf und im eingeschwungenen PRESERVE laeuft
-                                 * er normal, gleicht den LPC-Pegel also vorab an
-                                 * (kein Pegelloch in der Blende). */
-                                pl_lpc_set_level_hold(
-                                    (PL_Lpc*)vo->lpc,
-                                    (vo->formantBlend > 0.0f
-                                     && vo->formantBlend < 1.0f) ? 1 : 0);
+                            if (anyLess || vo->formantWarm > 0 || warmDone) {
+                                /* WP-75: Der Regler laeuft auch WAEHREND der
+                                 * Blende. Er regelt den unskalierten Pfadpegel
+                                 * gegen den Direktpegel (nicht gegen den
+                                 * Ausgang), eine Rueckkopplung mit der Blende
+                                 * gibt es deshalb nicht. Vorher wurde er hier
+                                 * angehalten; mit den schmaleren Polen (kein
+                                 * Lag-Window) springt der Pfadpegel beim
+                                 * Blendenbeginn, der Regler zog anschliessend
+                                 * ueber ~500 ms nach -> Loch von 17 dB. */
+                                pl_lpc_set_level_hold((PL_Lpc*)vo->lpc, 0);
                                 if (modePreserve) {
                                     for (ch = 0; ch < eng->nChannels; ++ch) {
                                         synIn[ch]  = vo->lpcOut[ch];
@@ -1348,7 +1358,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                  * Damit startet die Blende pegelgleich, obwohl
                                  * die LPC-Kette erst mit PRESERVE kalt
                                  * anlaeuft (Fix 2); der Vorlauf bleibt 200 ms. */
-                                if (lpcReady && vo->formantWarm > 0) {
+                                if (lpcReady
+                                    && (vo->formantWarm > 0 || warmDone)) {
                                     const float dRms = (float)poly_frame_rms(
                                         eng->voiceFrame[0], PL_POLY_FRAME_SIZE);
                                     const float pRms = (float)poly_frame_rms(
@@ -1362,12 +1373,16 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                         vo->warmPathRms += 0.16f
                                             * (pRms - vo->warmPathRms);
                                     }
-                                    if (vo->formantWarm <= PL_POLY_FRAME_SIZE) {
-                                        pl_lpc_match_level(
-                                            (PL_Lpc*)vo->lpc,
-                                            (double)vo->warmInRms,
-                                            (double)vo->warmPathRms);
-                                    }
+                                    /* WP-75: KEINE Pegel-Vorbelegung mehr. Der
+                                     * laufende Regler im Forward-Filter pflegt
+                                     * rmsIn (aus pl_lpc_analyze) und rmsOut (aus
+                                     * dem Pfadausgang) und ist nach 200 ms
+                                     * Vorlauf eingeschwungen. Ein einmaliges
+                                     * Setzen aus der 30-ms-EMA warf ihn um bis
+                                     * zu 24 dB zurueck - genau das Loch am
+                                     * Blendenbeginn. */
+                                    (void)vo->warmInRms;
+                                    (void)vo->warmPathRms;
                                 }
                                 /* Ausgabe ueberblenden: b=1 Direkt, b=0 LPC. */
                                 for (ch = 0; ch < eng->nChannels; ++ch) {
@@ -1448,6 +1463,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         float* synOut[PL_MAX_CHANNELS];
                         const float* blendSrc[PL_MAX_CHANNELS];
                         int lpcReady, anyLess, wantPreserve, modePreserve, lpcRun, j;
+                        int warmDone = 0;   /* Vorlauf endet in DIESEM Frame */
                         int needLpc, modeRemove, modeActive;
                         float btgt, bstep, b, gain, dirRms;
                         float bramp[PL_POLY_FRAME_SIZE];
@@ -1504,8 +1520,12 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         if (vo->formantWarm > 0) {
                             btgt = 1.0f;             /* noch Direktpfad */
                             vo->formantWarm -= PL_POLY_FRAME_SIZE;
-                            if (vo->formantWarm <= 0)
+                            if (vo->formantWarm <= 0) {
                                 vo->formantWarm = -1; /* Vorlauf fertig */
+                                /* WP-75: siehe erster Zweig - Vorbelegung im
+                                 * letzten Vorlauf-Frame markieren. */
+                                warmDone = 1;
+                            }
                         } else if (vo->formantWarm < 0) {
                             btgt = wantPreserve ? 0.0f : 1.0f; /* einblenden */
                         } else {
@@ -1553,12 +1573,10 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                             pl_psync_process((PL_Psync*)vo->psyncLpc,
                                              resPin, resPout,
                                              eng->nChannels, PL_POLY_FRAME_SIZE);
-                            if (anyLess || vo->formantWarm > 0) {
-                                /* Pegelregler WAEHREND der Blende anhalten. */
-                                pl_lpc_set_level_hold(
-                                    (PL_Lpc*)vo->lpc,
-                                    (vo->formantBlend > 0.0f
-                                     && vo->formantBlend < 1.0f) ? 1 : 0);
+                            if (anyLess || vo->formantWarm > 0 || warmDone) {
+                                /* WP-75: Regler laeuft auch in der Blende
+                                 * (siehe PSOLA-Zweig). */
+                                pl_lpc_set_level_hold((PL_Lpc*)vo->lpc, 0);
                                 if (modePreserve) {
                                     /* Forward-Filter (P(e) -> Audio mit Formanten). */
                                     for (ch = 0; ch < eng->nChannels; ++ch) {
@@ -1593,7 +1611,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                 /* Fix (WP-72): Pegel-Einmessung wie im PSOLA-
                                  * Pfad (siehe oben): EMA waehrend des Vorlaufs,
                                  * einmalige Vorbelegung an dessen Ende. */
-                                if (lpcReady && vo->formantWarm > 0) {
+                                if (lpcReady
+                                    && (vo->formantWarm > 0 || warmDone)) {
                                     const float dRms = (float)poly_frame_rms(
                                         eng->voiceFrame[0], PL_POLY_FRAME_SIZE);
                                     const float pRms = (float)poly_frame_rms(
@@ -1607,14 +1626,10 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                         vo->warmPathRms += 0.16f
                                             * (pRms - vo->warmPathRms);
                                     }
-                                    if (vo->formantWarm <= PL_POLY_FRAME_SIZE) {
-                                        pl_lpc_match_level(
-                                            (PL_Lpc*)vo->lpc,
-                                            (double)vo->warmInRms,
-                                            (double)vo->warmPathRms);
-                                    }
+                                    /* WP-75: keine Vorbelegung (siehe PSOLA-Zweig). */
+                                    (void)vo->warmInRms;
+                                    (void)vo->warmPathRms;
                                 }
-                                /* Ausgabe ueberblenden: b=1 Direkt, b=0 LPC. */
                                 for (ch = 0; ch < eng->nChannels; ++ch) {
                                     for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {
                                         const float bj = bramp[j];

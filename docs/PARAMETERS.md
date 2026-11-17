@@ -645,25 +645,22 @@ Bei 70 % sinkt der Rauschanteil um 4,9 dB, an einem echten Glottissignal um
 (0,3 dB Abstand), der Pegel bleibt über den ganzen Regelbereich konstant
 (Verhältnis 1,008).
 
-**Automatische Absenkung mit dem Pitch-Faktor (WP-70b):** Der eingestellte Wert
-wird intern multipliziert mit
+**Keine faktorabhängige Absenkung mehr (WP-75):** Der eingestellte Wert wirkt
+starr, Default 100 %. Die frühere Automatik (WP-70b: 1,00 bis ≤ 1,5; 0,75 bei
+2,0; 0,50 ab 4,0) ist **ersatzlos entfernt**. Grund: Sie stand im Exponenten
+der Prädiktorkoeffizienten (`a_k *= (gamma·mix)^k`). Bei Faktor 2,0 blieb damit
+bei k = 10 nur 0,75¹⁰ = 0,046 statt 0,75 — das Whitening wurde praktisch zur
+Identität und die Formanten wanderten mit der Tonhöhe.
 
-| Pitch-Faktor | Multiplikator |
-|---|---|
-| ≤ 1,5 | 1,00 (keine Absenkung) |
-| 2,0 | 0,75 |
-| ≥ 4,0 | 0,50 |
+Messung (Pitch-Sync FFT, +12 HT, getrennter Formantkern): mit Automatik lag der
+Formant bei 700 Hz **21 dB unter** dem mitgewanderten Peak; ohne Automatik
+**12 dB darüber**, der mitgewanderte Anteil bei 2400 Hz 23 dB tiefer. Bei
+Faktor 1,5 war die Absenkung wirkungslos (Multiplikator bereits 1,0), beide
+Varianten sind dort bit-gleich.
 
-dazwischen linear. Bei Faktor 1 bleibt der Regler also voll wirksam; beim
-Sweep durch die Oktaven wird der Rauschbauch automatisch kleiner, ohne dass
-man nachregeln muss. Wirksam ist immer das Produkt aus Regler und
-Automatik-Wert (bei 100 % und Faktor 2 also 75 %).
-
-**Empfehlung:** 60–80 % sind der brauchbare Bereich — dort bleibt die
-Stimmfärbung weitgehend erhalten, der Rauschbauch ist aber deutlich kleiner.
-Mit der Automatik bleibt der Rauschanteil über den Faktor-Sweep nahezu
-konstant (gemessen am Glottissignal: −38,6 dB bei +7 HT, −37,9 dB bei +12 HT,
-−36,1 dB bei +24 HT; ohne Automatik wären es bei +12 HT −28,0 dB).
+**Empfehlung:** 60–80 % bleiben der brauchbare Bereich für eine weichere
+Prägung; bei 100 % wirkt die Formantstufe voll. Der Rauschbauch bei +12 HT
+wird im Test `psola_mix` (M8) weiter gemeldet, aber nicht mehr bewertet.
 
 ## 8d. Suchbereich, LPC-Ordnung und Tracking (WP-62-Rest)
 
