@@ -28,6 +28,12 @@ TEST_DIR       ?= build-test
 # JUCE-Pfad (Default: eingebundenes git-Submodul unter third_party/JUCE).
 JUCE_PATH      ?= $(CURDIR)/third_party/JUCE
 
+# WP-75: neuronales Formant-Mapping im DSP-Kern.
+#   NN=0 (Default): Bestand, bit-identisch, Modell nicht eingebaut.
+#   NN=1          : Modell aktiv (PL_ENABLE_FORMANT_NN=ON).
+# Bequem: 'make buildnn' bzw. 'make installnn'.
+NN ?= 0
+
 # Installationsziele. PREFIX (Default HOME) bestimmt die Basis; HOME- und
 # PREFIX-Overrides sowie direkte INSTALL_*-Overrides werden beruecksichtigt.
 PREFIX       ?= $(HOME)
@@ -46,12 +52,14 @@ LV2_ART      := $(ARTEFACT_DIR)/LV2/PitchLab.lv2
 BIN_ART      := $(ARTEFACT_DIR)/Standalone/PitchLab
 
 CMAKE_CONFIGURE = $(CMAKE) -S "$(CURDIR)" -B "$(BUILD_DIR)" \
-                  -DCMAKE_BUILD_TYPE="$(BUILD_TYPE)" -DJUCE_PATH="$(JUCE_PATH)"
+                  -DCMAKE_BUILD_TYPE="$(BUILD_TYPE)" -DJUCE_PATH="$(JUCE_PATH)" \
+                  -DPL_ENABLE_FORMANT_NN=$(NN)
 
 # --------------------------------------------------------------------------
 # Standard-/Build-Ziele
 # --------------------------------------------------------------------------
 .PHONY: all build debug test install uninstall clean distclean help \
+        buildnn installnn testnn \
         _build_generic _check_artefacts _check_build_dir
 
 all: build
@@ -63,6 +71,17 @@ build: _check_build_dir
 	$(CMAKE) --build "$(BUILD_DIR)" --parallel
 	@$(MAKE) --no-print-directory _check_artefacts \
 		BUILD_DIR="$(BUILD_DIR)" BUILD_TYPE="$(BUILD_TYPE)"
+
+# WP-75: Builds mit aktivem neuronalen Formant-Mapping.
+# 'make installnn' baut UND installiert (VST3/LV2/Standalone) mit NN.
+buildnn:
+	@$(MAKE) --no-print-directory build NN=1
+
+installnn:
+	@$(MAKE) --no-print-directory install NN=1
+
+testnn:
+	@$(MAKE) --no-print-directory test NN=1
 
 # Debug-Build (eigenes Verzeichnis) ueber rekursiven Aufruf mit Overrides.
 debug:
@@ -76,7 +95,7 @@ test: _check_build_dir
 	@echo ">> Test-Build + ctest (TEST_DIR=$(TEST_DIR))"
 	$(CMAKE) -S "$(CURDIR)" -B "$(TEST_DIR)" \
 		-DCMAKE_BUILD_TYPE="$(BUILD_TYPE)" -DJUCE_PATH="$(JUCE_PATH)" \
-		-DPL_BUILD_TESTS=ON
+		-DPL_BUILD_TESTS=ON -DPL_ENABLE_FORMANT_NN=$(NN)
 	$(CMAKE) --build "$(TEST_DIR)" --parallel
 	$(CTEST) --test-dir "$(TEST_DIR)" --output-on-failure
 
@@ -150,9 +169,12 @@ distclean: clean
 help:
 	@echo "PitchLab Makefile - Ziele:"
 	@echo "  make / make build   Release-Build (VST3, LV2, Standalone) -> $(BUILD_DIR)/"
+	@echo "  make buildnn        wie build, aber mit PL_ENABLE_FORMANT_NN=ON"
 	@echo "  make debug          Debug-Build -> $(DEBUG_DIR)/"
 	@echo "  make test           Build mit PL_BUILD_TESTS=ON + ctest"
+	@echo "  make testnn         wie test, aber mit PL_ENABLE_FORMANT_NN=ON"
 	@echo "  make install        VST3/LV2/Standalone nach \$$(DESTDIR)\$$(INSTALL_*)"
+	@echo "  make installnn      wie install, aber mit PL_ENABLE_FORMANT_NN=ON"
 	@echo "  make uninstall      entfernt genau diese Artefakte"
 	@echo "  make clean          Build-Verzeichnisse entfernen"
 	@echo "  make distclean      wie clean"
@@ -160,6 +182,7 @@ help:
 	@echo ""
 	@echo "Variablen (Override, z. B. 'make JUCE_PATH=/pfad/zu/JUCE'):"
 	@echo "  JUCE_PATH     = $(JUCE_PATH)"
+	@echo "  NN            = $(NN)   (1 = neuronales Formant-Mapping aktiv)"
 	@echo "  BUILD_TYPE    = $(BUILD_TYPE)"
 	@echo "  PREFIX        = $(PREFIX)"
 	@echo "  INSTALL_VST3  = $(INSTALL_VST3)"

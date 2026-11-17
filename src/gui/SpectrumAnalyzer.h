@@ -46,6 +46,7 @@ private:
     void analyse();
     void forwardFft(const float* input, float* magnitudes);
     void computeEnvelope(const float* k, float* destDb);
+    void computeCepstrumEnvelope();
     float xForHz(float hz) const;
     float yForDb(float db) const;
 
@@ -57,6 +58,7 @@ private:
     std::array<float, kFftSize> fftIm {};
     std::array<float, kFftSize> envWork {};
     std::array<float, kBins> envMag {};
+    std::array<float, 129> cepWork {};
     std::array<float, kBins> specInDb {};
     std::array<float, kBins> specOutDb {};
     std::array<float, kBins> envSrcDb {};
@@ -68,8 +70,11 @@ private:
     std::array<float, kBins> specOutSm {};
     std::array<float, kBins> envSrcSm {};
     std::array<float, kBins> envNnSm {};
+    std::array<float, kBins> cepDb {};
+    std::array<float, kBins> cepSm {};
     bool specSmoothInit = false;
     bool envSmoothInit = false;
+    bool cepSmoothInit = false;
 
     int   validSamples = 0;
     float f0Hz = 0.0f;

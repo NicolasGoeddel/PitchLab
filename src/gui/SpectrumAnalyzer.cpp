@@ -25,6 +25,7 @@ namespace
     inline juce::Colour sourceColour() { return juce::Colour(0xff00e5ff); } /* cyan  */
     inline juce::Colour nnColour()     { return juce::Colour(0xffff2d55); } /* rot   */
     inline juce::Colour f0Colour()     { return juce::Colour(0xffffd60a); } /* gelb  */
+    inline juce::Colour cepColour()    { return juce::Colour(0xffe8e8f0); } /* weiss */
 }
 
 SpectrumAnalyzer::SpectrumAnalyzer(PluginProcessor& p) : proc(p)
@@ -152,6 +153,55 @@ void SpectrumAnalyzer::computeEnvelope(const float* k, float* destDb)
     }
 }
 
+void SpectrumAnalyzer::computeCepstrumEnvelope()
+{
+    const int n = kFftSize;
+    const int lifterLen = 128;
+    const int lifterFlat = 64;
+
+    /* log10-Spektrum symmetrisch aufbauen (reelles Zeitsignal). */
+    for (int i = 0; i < n; ++i)
+        fftIm[(size_t) i] = 0.0f;
+    for (int i = 0; i <= kBins; ++i)
+        fftRe[(size_t) i] = specInDb[(size_t) i] * 0.05f;
+    for (int i = 1; i < kBins; ++i)
+        fftRe[(size_t) (n - i)] = fftRe[(size_t) i];
+
+    std::copy(fftRe.begin(), fftRe.end(), envWork.begin());
+    forwardFft(envWork.data(), envMag.data());
+
+    /* Cepstrum c[q] = FFT(log|X|)[q] / N, dann Lifter mit Cosinus-Flanke. */
+    for (int q = 0; q <= lifterLen; ++q)
+    {
+        float w = 1.0f;
+        if (q >= lifterLen)
+            w = 0.0f;
+        else if (q > lifterFlat)
+            w = 0.5f + 0.5f * std::cos(juce::MathConstants<float>::pi
+                * (float) (q - lifterFlat) / (float) (lifterLen - lifterFlat));
+        cepWork[(size_t) q] = (fftRe[(size_t) q] / (float) n) * w;
+    }
+
+    /* Ruecktransformation als Kosinus-Summe (symmetrisches Cepstrum):
+     * h(k) = c0 + 2 * sum c_q cos(2*pi*q*k/N); Rekursion statt cos je Term. */
+    for (int k = 0; k < kBins; ++k)
+    {
+        const float w = juce::MathConstants<float>::twoPi * (float) k / (float) n;
+        const float cw = std::cos(w);
+        float cm1 = 1.0f;   /* cos((q-1)w), Start q=1 -> cos(0) */
+        float cm2 = cw;     /* cos((q-2)w), Start q=1 -> cos(-w) */
+        float h = cepWork[0];
+        for (int q = 1; q <= lifterLen; ++q)
+        {
+            const float cq = 2.0f * cw * cm1 - cm2;
+            h += 2.0f * cepWork[(size_t) q] * cq;
+            cm2 = cm1;
+            cm1 = cq;
+        }
+        cepDb[(size_t) k] = h * 20.0f;
+    }
+}
+
 void SpectrumAnalyzer::analyse()
 {
     const int n = proc.readAnalyzerSamples(timeIn.data(), timeOut.data(),
@@ -209,6 +259,38 @@ void SpectrumAnalyzer::analyse()
             computeEnvelope(kNn, envNnDb.data());
     }
 
+    /* Pegelkalibrierung der LPC-Huellen: In den k steckt keine absolute
+     * Verstaerkung (nur die Form). Ohne Bezug liegt die Kurve konstant zu
+     * hoch und klebt am oberen Rand. Der Median-Abstand zum Input-Spektrum
+     * im Band 100..5000 Hz wird als Offset addiert; beide Huellen bekommen
+     * denselben Offset, damit ihr Unterschied sichtbar bleibt. */
+    if (haveEnv && haveSpectrum)
+    {
+        const float sr = proc.getSampleRate();
+        double sum = 0.0;
+        int cnt = 0;
+        for (int b = 1; b < kBins; ++b)
+        {
+            const float f = (float) b * sr / (float) kFftSize;
+            if (f < 100.0f || f > 5000.0f)
+                continue;
+            sum += (double) specInDb[(size_t) b]
+                   - (double) envSrcDb[(size_t) b];
+            ++cnt;
+        }
+        const float off = (cnt > 0) ? (float) (sum / cnt) : 0.0f;
+        for (int b = 0; b < kBins; ++b)
+        {
+            envSrcDb[(size_t) b] += off;
+            if (nnValid)
+                envNnDb[(size_t) b] += off;
+        }
+    }
+
+    /* Cepstrum-Huelle aus dem Input-Spektrum (Vergleich zur LPC-Form). */
+    if (haveSpectrum)
+        computeCepstrumEnvelope();
+
     /* Anzeige-Glaettung (Ein-Pol im dB-Raum): bei 15 Hz rund 130 ms.
      * Verhindert Flackern, ohne schnelle Vokalwechsel zu verschmieren. */
     const float a = 0.30f;
@@ -250,6 +332,20 @@ void SpectrumAnalyzer::analyse()
                     envNnSm[(size_t) b] += (envNnDb[(size_t) b]
                                             - envNnSm[(size_t) b]) * a;
             }
+        }
+    }
+    if (haveSpectrum)
+    {
+        if (!cepSmoothInit)
+        {
+            std::copy(cepDb.begin(), cepDb.end(), cepSm.begin());
+            cepSmoothInit = true;
+        }
+        else
+        {
+            for (int b = 0; b < kBins; ++b)
+                cepSm[(size_t) b] += (cepDb[(size_t) b]
+                                      - cepSm[(size_t) b]) * a;
         }
     }
 
@@ -317,6 +413,8 @@ void SpectrumAnalyzer::paint(juce::Graphics& g)
     {
         drawSpectrum(specInSm, inputColour(), 1.2f);
         drawSpectrum(specOutSm, outputColour(), 1.2f);
+        /* Cepstrum-Huelle aus dem Input-Spektrum: glatt, weiss, 2 px. */
+        drawSpectrum(cepSm, cepColour(), 2.0f);
     }
 
     /* LPC-Huellen (Ordnung 12). */
@@ -359,11 +457,12 @@ void SpectrumAnalyzer::paint(juce::Graphics& g)
 
     /* Legende. */
     {
-        auto legend = area.removeFromTop(14.0f).removeFromLeft(430.0f);
+        auto legend = area.removeFromTop(14.0f).removeFromLeft(480.0f);
         struct Entry { juce::Colour c; const char* t; };
         const Entry entries[] = {
             { inputColour(),  "Input" },
             { outputColour(), "Output" },
+            { cepColour(),    "Cepstrum" },
             { sourceColour(), "Source-k" },
             { nnColour(),     "NN-k" },
             { f0Colour(),     "F0" },
@@ -375,9 +474,9 @@ void SpectrumAnalyzer::paint(juce::Graphics& g)
             g.setColour(e.c);
             g.fillRect(x, legend.getY() + 3.0f, 8.0f, 8.0f);
             g.setColour(juce::Colour(0xffc8c8d0));
-            g.drawText(e.t, (int) x + 11, (int) legend.getY(), 62, 12,
+            g.drawText(e.t, (int) x + 11, (int) legend.getY(), 68, 12,
                        juce::Justification::centredLeft);
-            x += 84.0f;
+            x += 78.0f;
         }
     }
 

@@ -237,6 +237,24 @@ Pitch-Sync FFT, visuelle Abnahme durch den Nutzer.
   zustandslos für die Anzeige nach — sie zeigt dann, was das Netz anwenden
   würde. `offline_render` bleibt bei Flag AUS bit-identisch.
 
+**Nachbesserungen 2 (Hüllen-Darstellung, Cepstrum, Makefile, 2026-11-17):**
+
+- **Hüllen klebten am oberen Rand:** In den k steckt nur die *Form* des
+  Prädiktionsfilters, nicht die absolute Verstärkung. Die Kurve liegt deshalb
+  um einen konstanten Offset zu hoch. Der Analyzer kalibriert sie jetzt am
+  Input-Spektrum (Median-Abstand im Band 100–5000 Hz); beide LPC-Hüllen erhalten
+  denselben Offset, damit ihr Unterschied sichtbar bleibt. Das ist eine
+  **Anzeige-Kalibrierung**, keine Aussage über den absoluten DSP-Pegel.
+- **Cepstrum-Hülle:** Zusätzliche weiße Kurve, aus dem angezeigten
+  Eingangsspektrum gerechnet (log-Spektrum → Cepstrum → Lifter 128 mit
+  Cosinus-Flanke → Rücktransformation als Kosinus-Summe). Damit lassen sich
+  Cepstrum- und LPC-Form direkt vergleichen. Es ist **nicht** die interne
+  Cepstrum-Hülle des Vocoders (die sitzt in `sparta_pitch_shift.c`); ein Export
+  derselben wäre ein eigener Schritt.
+- **Makefile:** `NN ?= 0` wird an CMake durchgereicht; neue Ziele
+  `make buildnn`, `make installnn`, `make testnn` setzen `NN=1`. `make installnn`
+  baut und installiert VST3/LV2/Standalone mit aktivem Modell.
+
 ## Pitch-synchrone FFT als dritter Motor (2026-11-14)
 
 Neu: `src/dsp/pl_psync.{h,c}` (reines C11, nutzt `pl_fft.h`) und der wählbare
