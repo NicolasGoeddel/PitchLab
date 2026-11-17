@@ -239,6 +239,22 @@ int main(void)
         }
     }
 
+    /* ---- WP-75: "entfernen" (REMOVE) im PSOLA-Pfad ----
+     * Whitening + Motor, aber ohne Forward-Filter: die Formantpraegung
+     * verschwindet, der Ausgang bleibt endlich und hoerbar. */
+    {
+        double rRemove;
+
+        render_case(in, out, 2, PF_SEMITONES, 1);      /* REMOVE */
+        rRemove = formant_ratio(out, from, len);
+        printf("  F8 REMOVE  (+7 HT): Ratio = %+.1f dB, RMS=%.4f\n",
+               rRemove, rms_of(out, from, PF_N));
+        report("F8", all_finite(out, PF_N)
+                     && rms_of(out, from, PF_N) > 0.0005
+                     && rRemove < rPreserve,
+               "entfernen: endlich, hoerbar, Berg schwaecher als bei preserve");
+    }
+
     /* ---- Faktor 2.0 (Up-Pitch, Nutzerbefund) ---- */
     {
         double rmsI2, rmsP2, lowP2, lowI2;

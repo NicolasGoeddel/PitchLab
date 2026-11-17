@@ -558,6 +558,11 @@ void pl_voice_pool_set_formant_mode(PL_VoicePool* pool, int mode)
         if (pool->voices[v].engine != NULL)
             sparta_pitchShift_setFormantMode(pool->voices[v].engine,
                                              pool->formantMode);
+        /* WP-75: "bewahren (NN)" schaltet die Netzvorhersage frei. */
+        if (pool->voices[v].lpc != NULL)
+            pl_lpc_set_nn_enabled((PL_Lpc*)pool->voices[v].lpc,
+                (pool->formantMode
+                 == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN) ? 1 : 0);
     }
 }
 

@@ -726,7 +726,7 @@ pfads und des 8-ms-Sprungpfads im Detektor.
 
 | Feld | Wert |
 |---|---|
-| Bereich | Auswahl: `aus` … `entfernen` |
+| Bereich | Auswahl: `aus` … `bewahren (NN)` |
 | Default | `aus` (0) |
 | Schritt | 1 (Choice) |
 | Automatisierbar | nein |
@@ -735,15 +735,24 @@ pfads und des 8-ms-Sprungpfads im Detektor.
 **Was der Hörer merkt:** `aus` ist der bisherige Klang ohne Formant-Stufe (und
 bit-identisch zum Pfad davor). `bewahren` hält die Formantlagen beim Verschieben
 an ihrer Frequenz — die Stimme behält ihre „Anatomie“. `entfernen` rechnet die
-Spektralhülle heraus, ohne sie wieder anzuwenden.
+Spektralhülle heraus, ohne sie wieder anzuwenden (Whitening + Motor, kein
+Forward-Filter; der Pegel wird über das im Vorlauf gemessene Verhältnis
+angehoben). `bewahren (NN)` ist wie `bewahren`, ersetzt aber die starre Hülle
+durch das gelernte Formant-Mapping (48-kHz-Modell, nur wirksam, wenn der Build
+mit `PL_ENABLE_FORMANT_NN` gebaut wurde; sonst verhält es sich wie `bewahren`).
 
 **Choice-Indizes (ab dem ersten Commit fest):** `aus`=0, `bewahren`=1,
-`entfernen`=2. Sie dürfen nicht mehr umsortiert werden (Preset-Kompatibilität).
+`entfernen`=2, `bewahren (NN)`=3. Die ersten drei Indizes bleiben unverändert
+(Preset-Kompatibilität); der neue Wert ist angehängt und wird beim Laden älterer
+States nicht erzeugt.
 
-**Grenze im PSOLA-Motor:** `entfernen` ist dort technisch nicht möglich und wird
-wie `aus` behandelt. Nur `bewahren` aktiviert die LPC-Kette; alle anderen Werte
-laufen über den Direktpfad. Im Phasen-Vocoder-Pfad stehen alle drei Stufen zur
-Verfügung.
+**Motoren:** `bewahren` und `bewahren (NN)` laufen in PSOLA, Pitch-Sync FFT und
+im Phasen-Vocoder (dort über die Cepstrum-Hülle; die NN-Variante entspricht
+dort `bewahren`). `entfernen` ist in PSOLA und Pitch-Sync FFT über den
+Whitening-Pfad ohne Forward-Filter umgesetzt (Test `psola_formant`, Fall F8);
+im Vocoder über die bestehende Cepstrum-Stufe. Bei PSOLA/Pitch-Sync ist
+`entfernen` klanglich ein anderes Signal als `aus` (Hülle weggenommen statt
+stehen gelassen).
 
 **Umschalten:** Der Wechsel läuft wie bisher über einen atomaren Wunsch, der im
 `service()`-Pfad angewendet wird; die 20-ms-Blende zwischen Direkt- und LPC-Pfad
@@ -806,6 +815,6 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `pitchMaxHz` | float | 500.0 … 2000.0 | 1.0 | 1200.0 | nein | - | DETECTOR |
 | `lpcOrder` | int | 4 … 64 | 1 | 64 | nein | - | POLY_ENGINE |
 | `trackingResponsiveness` | float | 0.2 … 4.0 | 0.05 | 1.0 | ja | - | DETECTOR |
-| `formantMode` | choice | - | - | aus | nein | aus, bewahren, entfernen | POLY_ENGINE |
+| `formantMode` | choice | - | - | aus | nein | aus, bewahren, entfernen, bewahren (NN) | POLY_ENGINE |
 | `psyncWindowMs` | float | 5.0 … 200.0 | 1.0 | 40.0 | nein | - | POLY_ENGINE |
 <!-- END GENERATED -->

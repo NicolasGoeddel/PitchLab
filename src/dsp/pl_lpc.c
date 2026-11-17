@@ -113,6 +113,10 @@ struct PL_Lpc {
     double kCur[PL_LPC_ORDER + 1];
     int    kValid;
 
+    /* WP-75: 1 = Netzvorhersage anwenden (Choice "bewahren (NN)").
+     * Reine Konfiguration, im Control-Thread gesetzt. */
+    int    nnEnabled;
+
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
     /* WP-75: Zustand der neuronalen Formant-Korrektur (Glaettung der Ziel-k).
      * Nur vorhanden, wenn der Build das Modell enthaelt; sonst ist der
@@ -831,6 +835,8 @@ int pl_lpc_prepare(PL_Lpc* l, double sampleRate, int channels, int maxBlock)
     /* WP-62: Default ist Formant-Erhalt (Huelle bleibt stehen). Der Wert
      * ueberlebt pl_lpc_reset(), weil er ein Parameter ist, kein Zustand. */
     l->formantShift = 1.0;
+    /* WP-75: NN-Variante ist ein Parameter, kein Zustand; Default aus. */
+    l->nnEnabled = 0;
 
     for (ch = 0; ch < channels; ++ch) {
         l->win[ch] = (float*)calloc((size_t)PL_LPC_WIN_SAMPLES, sizeof(float));
@@ -1066,6 +1072,18 @@ double pl_lpc_get_formant_mix(const PL_Lpc* l)
     return (l != NULL) ? l->formantMix : 1.0;
 }
 
+void pl_lpc_set_nn_enabled(PL_Lpc* l, int enabled)
+{
+    if (l == NULL)
+        return;
+    l->nnEnabled = (enabled != 0) ? 1 : 0;
+}
+
+int pl_lpc_get_nn_enabled(const PL_Lpc* l)
+{
+    return (l != NULL) ? l->nnEnabled : 0;
+}
+
 /* WP-75: Prozessweiter Schalter fuer die Auto-Kurve. Default 1 = bisheriges
  * Verhalten. Wird vor dem ersten process() gesetzt (siehe pl_lpc.h). */
 static int pl_auto_amount_enabled = 1;
@@ -1229,26 +1247,26 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
         const double gkBase = l->gammaCur * l->mixCur;
         double gk = gkBase;
         int k2;
+        {
+            const double* aBase = l->shared->aCur;
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
-        /* WP-75: Die Formantverschiebung haengt vom Faktor DIESER Stimme ab
-         * (Poly!), deshalb wird der Ziel-Satz hier und nicht in der geteilten
-         * Analyse gebaut. k13..k64 bleiben unveraendert. */
-        double aNn[PL_LPC_ORDER + 1];
-        double kTgt[PL_LPC_ORDER + 1];
-        lpc_formant_nn_k(l, l->shared->kCur, kTgt, nSamples);
-        lpc_from_reflection(kTgt, aNn, l->order);
-        l->aCur[0] = 1.0;
-        for (k2 = 1; k2 <= l->order; ++k2) {
-            l->aCur[k2] = aNn[k2] * gk;
-            gk *= gkBase;
-        }
-#else
-        l->aCur[0] = 1.0;
-        for (k2 = 1; k2 <= l->order; ++k2) {
-            l->aCur[k2] = l->shared->aCur[k2] * gk;
-            gk *= gkBase;
-        }
+            /* WP-75: Nur in der NN-Variante; die Formantverschiebung haengt vom
+             * Faktor DIESER Stimme ab (Poly!), deshalb hier und nicht in der
+             * geteilten Analyse. k13..k64 bleiben unveraendert. */
+            double aNn[PL_LPC_ORDER + 1];
+            double kTgt[PL_LPC_ORDER + 1];
+            if (l->nnEnabled) {
+                lpc_formant_nn_k(l, l->shared->kCur, kTgt, nSamples);
+                lpc_from_reflection(kTgt, aNn, l->order);
+                aBase = aNn;
+            }
 #endif
+            l->aCur[0] = 1.0;
+            for (k2 = 1; k2 <= l->order; ++k2) {
+                l->aCur[k2] = aBase[k2] * gk;
+                gk *= gkBase;
+            }
+        }
         l->lastActive = l->shared->lastActive;
     } else if (l->updLeft <= 0) {
         int active = 0;
@@ -1277,13 +1295,16 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                     }
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
                     {
-                        /* WP-75: Ziel-k aus dem Netz, dann Filter bauen. Die
-                         * Inferenz laeuft genau einmal je Koeffizienten-Update
-                         * (alle PL_LPC_UPDATE_SAMPLES Samples). */
+                        /* WP-75: Ziel-k aus dem Netz (nur in der NN-Variante),
+                         * dann Filter bauen. Inferenz einmal je Update. */
                         double kTgt[PL_LPC_ORDER + 1];
-                        lpc_formant_nn_k(l, l->kCur, kTgt,
-                                         PL_LPC_UPDATE_SAMPLES);
-                        lpc_from_reflection(kTgt, aSm, l->order);
+                        const double* kSrc = l->kCur;
+                        if (l->nnEnabled) {
+                            lpc_formant_nn_k(l, l->kCur, kTgt,
+                                             PL_LPC_UPDATE_SAMPLES);
+                            kSrc = kTgt;
+                        }
+                        lpc_from_reflection(kSrc, aSm, l->order);
                     }
 #else
                     lpc_from_reflection(l->kCur, aSm, l->order);

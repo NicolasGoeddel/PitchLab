@@ -255,6 +255,23 @@ Pitch-Sync FFT, visuelle Abnahme durch den Nutzer.
   `make buildnn`, `make installnn`, `make testnn` setzen `NN=1`. `make installnn`
   baut und installiert VST3/LV2/Standalone mit aktivem Modell.
 
+### WP-75 — Etappe 2: NN-Modus und „entfernen" für PSOLA/PSYNC (2026-11-17)
+
+- **Neuer Choice-Wert `formantMode = 3` „bewahren (NN)"** (angehängt; 0–2
+  unverändert). Nur dieser Wert schaltet das Netz frei; `bewahren` (1) läuft
+  wieder klassisch. Technisch: `pl_lpc_set_nn_enabled()` je Stimme, gesetzt über
+  `pl_voice_pool_set_formant_mode()`.
+- **„entfernen" (2) jetzt in PSOLA und Pitch-Sync FFT:** Whitening + Motor
+  laufen wie bei `bewahren`, aber das Forward-Filter entfällt; die Ausgabe ist
+  P(e) mit Pegelausgleich aus dem Vorlauf-Verhältnis (`warmInRms/warmPathRms`,
+  begrenzt auf 1…64). Im Vocoder wie bisher über die Cepstrum-Stufe.
+- **Test:** `psola_formant` Fall F8 (REMOVE): Ausgang endlich, hörbar
+  (RMS 0,0023), Band-Ratio −7,6 dB (Berg weg) gegen +4,1 dB bei `bewahren`.
+  PSYNC-REMOVE ist gebaut, aber noch nicht automatisiert gemessen.
+- **Referenzdatei geändert:** `tests/baseline/params_golden.txt` — `formantMode`
+  hat jetzt `max=3` und die Choices `aus, bewahren, entfernen, bewahren (NN)`.
+  `docs/PARAMETERS.md` (Tabelle + Abschnitt 8e) ist nachgezogen.
+
 ## Pitch-synchrone FFT als dritter Motor (2026-11-14)
 
 Neu: `src/dsp/pl_psync.{h,c}` (reines C11, nutzt `pl_fft.h`) und der wählbare

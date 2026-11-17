@@ -28,7 +28,7 @@ static const char* const kEngineMotorChoices[] =
     { "Phase Vocoder", "PSOLA", "Pitch-Sync FFT" };
 /* WP-61: Reihenfolge = Formant-Modus (0 = aus, 1 = bewahren, 2 = entfernen). */
 static const char* const kFormantModeChoices[] =
-    { "aus", "bewahren", "entfernen" };
+    { "aus", "bewahren", "entfernen", "bewahren (NN)" };
 
 /*
  * Kanonische Parametertabelle.
@@ -153,8 +153,9 @@ static const PL_ParamDesc kParams[] = {
      * technisch nicht moeglich und wird wie "aus" behandelt. */
     [PL_PARAM_FORMANT_MODE] =
     { "formantMode", "Formant Mode", PL_PARAM_CHOICE,
-      0.0, 2.0, 0.0, 1.0, 0, kFormantModeChoices, 3,
-      "", "Formant-Stufe: aus / bewahren / entfernen (PSOLA: entfernen == aus).", "Engine" },
+      0.0, 3.0, 0.0, 1.0, 0, kFormantModeChoices, 4,
+      "", "Formant-Stufe: aus / bewahren / entfernen / bewahren (NN). "
+          "Die NN-Variante nutzt das gelernte Formant-Mapping (48 kHz).", "Engine" },
     /* Pitch-synchrone FFT: Obergrenze der Fensterlaenge in Millisekunden.
      * Konfigurationszeit (Latenz haengt davon ab), daher nicht automatisierbar.
      * Default 40 ms: deckt im Analysefenster rund 3 Perioden bis ~75 Hz ab

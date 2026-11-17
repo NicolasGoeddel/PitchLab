@@ -207,10 +207,19 @@ extern "C" {
 #define SPARTA_PITCH_SHIFT_FORMANT_IGNORE   ( 0 )
 #define SPARTA_PITCH_SHIFT_FORMANT_PRESERVE ( 1 )
 #define SPARTA_PITCH_SHIFT_FORMANT_REMOVE   ( 2 )
+/* WP-75: wie PRESERVE, aber die Formantverschiebung kommt aus dem neuronalen
+ * Mapping statt aus der starren Huelle. Choice-Index 3 (angehaengt, keine
+ * Migration der bestehenden Indizes). */
+#define SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN ( 3 )
 
 /** Hoechster gueltiger Formant-Modus (Clamping-Grenze). */
 #define SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX \
-    ( SPARTA_PITCH_SHIFT_FORMANT_REMOVE )
+    ( SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN )
+
+/* Beide "bewahren"-Varianten brauchen die Huelle/LPC-Kette. */
+#define SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(m) \
+    ( (m) == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE \
+      || (m) == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN )
 
 /**
  * Obergrenze der Anhebung eines einzelnen Bins beim Begradigen, als Faktor

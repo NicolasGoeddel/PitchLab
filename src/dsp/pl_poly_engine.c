@@ -1077,8 +1077,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             {
                 PL_LpcShared* lpcShared =
                     pl_voice_pool_get_lpc_shared(eng->pool);
-                const int modePreserve = (eng->formantMode
-                    == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+                const int modePreserve = SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(
+                    eng->formantMode);
                 /* WP-75 (Diagnose): Die gemeinsame Analyse laeuft bei PRESERVE
                  * auch im Vocoder-Motor. Dort wirkt sie nicht auf den Klang
                  * (der Vocoder nutzt die Cepstrum-Huelle), liefert aber die
@@ -1146,9 +1146,12 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         float* resPout[PL_MAX_CHANNELS];
                         const float* synIn[PL_MAX_CHANNELS];
                         float* synOut[PL_MAX_CHANNELS];
+                        /* Quelle der Blende: bei PRESERVE das Forward-Ergebnis
+                         * (lpcResid), bei REMOVE das Motor-Signal P(e) (lpcOut). */
+                        const float* blendSrc[PL_MAX_CHANNELS];
                         int lpcReady, anyLess, wantPreserve, modePreserve, lpcRun, j;
-                        int needLpc;
-                        float btgt, bstep, b;
+                        int needLpc, modeRemove, modeActive;
+                        float btgt, bstep, b, gain;
 
                         /* 1. Direktpfad IMMER rechnen (auf dem ROHsignal).
                          * Er bleibt dadurch fuer das Zurueckschalten warm und
@@ -1175,9 +1178,14 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                          * anderen Motoren bleibt sie aus: dann wird auch kein
                          * Residuum gebraucht (lpcRun == 0). Das spart die
                          * Analyse komplett (vormals ~23 % eines Kerns). */
-                        modePreserve = (eng->formantMode
-                                            == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
-                        needLpc = modePreserve
+                        modePreserve = SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(
+                            eng->formantMode);
+                        /* WP-75: "entfernen" nutzt denselben Whitening-Pfad,
+                         * laesst aber das Forward-Filter weg (Ausgabe = P(e)). */
+                        modeRemove = (eng->formantMode
+                                      == SPARTA_PITCH_SHIFT_FORMANT_REMOVE);
+                        modeActive = modePreserve || modeRemove;
+                        needLpc = modeActive
                                   || (vo->formantWarm != 0)
                                   || (vo->formantBlend < 1.0f);
                         lpcReady = 0;
@@ -1196,7 +1204,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                            eng->nChannels, PL_POLY_FRAME_SIZE);
                             lpcReady = pl_lpc_window_full((PL_Lpc*)vo->lpc);
                         }
-                        wantPreserve = modePreserve && lpcReady;
+                        wantPreserve = modeActive && lpcReady;
 
                         /* 3. Zustandsmaschine LPC-Pfad:
                          * formantWarm  0 = ruht, > 0 = Vorlauf laeuft,
@@ -1212,7 +1220,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                          * = 42,7 ms) sowie die Glaettung (50 ms) rechtzeitig vor
                          * dem Blendenbeginn auf. Die Blende selbst setzt weiterhin
                          * erst bei wantPreserve (Fenster voll) ein. */
-                        if (!modePreserve) {
+                        if (!modeActive) {
                             if (vo->formantBlend >= 1.0f)
                                 vo->formantWarm = 0;
                         } else if (vo->formantWarm == 0
@@ -1265,7 +1273,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                          * IGNORE wird sie zurueckgesetzt (keine veralteten
                          * Puffer). Das Forward-Filter rechnet nur, wenn sein
                          * Ausgang gebraucht wird (Blende aktiv oder Vorlauf). */
-                        lpcRun = anyLess || (vo->formantWarm > 0) || modePreserve;
+                        lpcRun = anyLess || (vo->formantWarm > 0) || modeActive;
                         if (lpcRun && !vo->lpcWasRun && vo->lpcHasRun) {
                             pl_psola_voice_reset(vo->psolaLpc);
                             pl_psola_voice_set_factor(vo->psolaLpc, vo->factor);
@@ -1293,12 +1301,28 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                     (PL_Lpc*)vo->lpc,
                                     (vo->formantBlend > 0.0f
                                      && vo->formantBlend < 1.0f) ? 1 : 0);
-                                for (ch = 0; ch < eng->nChannels; ++ch) {
-                                    synIn[ch]  = vo->lpcOut[ch];
-                                    synOut[ch] = vo->lpcResid[ch];
+                                if (modePreserve) {
+                                    for (ch = 0; ch < eng->nChannels; ++ch) {
+                                        synIn[ch]  = vo->lpcOut[ch];
+                                        synOut[ch] = vo->lpcResid[ch];
+                                    }
+                                    pl_lpc_synthesize((PL_Lpc*)vo->lpc, synIn,
+                                                      synOut, eng->nChannels,
+                                                      PL_POLY_FRAME_SIZE);
+                                    for (ch = 0; ch < eng->nChannels; ++ch)
+                                        blendSrc[ch] = vo->lpcResid[ch];
+                                } else {
+                                    /* "entfernen": P(e) ohne Forward-Filter. */
+                                    for (ch = 0; ch < eng->nChannels; ++ch)
+                                        blendSrc[ch] = vo->lpcOut[ch];
                                 }
-                                pl_lpc_synthesize((PL_Lpc*)vo->lpc, synIn, synOut,
-                                                  eng->nChannels, PL_POLY_FRAME_SIZE);
+                                /* Pegel mit dem im Vorlauf gemessenen Verhaeltnis
+                                 * anheben, damit "entfernen" nicht leise wird. */
+                                gain = 1.0f;
+                                if (modeRemove && vo->warmPathRms > 1.0e-9f)
+                                    gain = vo->warmInRms / vo->warmPathRms;
+                                if (gain < 1.0f) gain = 1.0f;
+                                if (gain > 64.0f) gain = 64.0f;
                                 /* Fix (WP-72): Pegel-Nachfuehrung waehrend des
                                  * Vorlaufs auf den laufenden Direktpfad
                                  * einmessen. Einzel-Frame-RMS schwankt mit dem
@@ -1311,7 +1335,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                     const float dRms = (float)poly_frame_rms(
                                         eng->voiceFrame[0], PL_POLY_FRAME_SIZE);
                                     const float pRms = (float)poly_frame_rms(
-                                        vo->lpcResid[0], PL_POLY_FRAME_SIZE);
+                                        blendSrc[0], PL_POLY_FRAME_SIZE);
                                     if (vo->warmInRms <= 0.0f) {
                                         vo->warmInRms = dRms;
                                         vo->warmPathRms = pRms;
@@ -1334,7 +1358,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                         const float bj = bramp[j];
                                         eng->voiceFrame[ch][j] =
                                             bj * eng->voiceFrame[ch][j]
-                                            + (1.0f - bj) * vo->lpcResid[ch][j];
+                                            + (1.0f - bj) * gain
+                                              * blendSrc[ch][j];
                                     }
                                 }
                             }
@@ -1385,9 +1410,10 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         float* resPout[PL_MAX_CHANNELS];
                         const float* synIn[PL_MAX_CHANNELS];
                         float* synOut[PL_MAX_CHANNELS];
+                        const float* blendSrc[PL_MAX_CHANNELS];
                         int lpcReady, anyLess, wantPreserve, modePreserve, lpcRun, j;
-                        int needLpc;
-                        float btgt, bstep, b;
+                        int needLpc, modeRemove, modeActive;
+                        float btgt, bstep, b, gain;
                         float bramp[PL_POLY_FRAME_SIZE];
 
                         /* 2a. Whitening VOR der FFT, nur bei Bedarf (Fix 2,
@@ -1399,9 +1425,12 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                          * formantBlend < 1). Bei "Formant aus" und anderen
                          * Motoren bleibt sie aus; das Residuum wird dort nicht
                          * gebraucht (lpcRun == 0). */
-                        modePreserve = (eng->formantMode
-                                            == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
-                        needLpc = modePreserve
+                        modePreserve = SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(
+                            eng->formantMode);
+                        modeRemove = (eng->formantMode
+                                      == SPARTA_PITCH_SHIFT_FORMANT_REMOVE);
+                        modeActive = modePreserve || modeRemove;
+                        needLpc = modeActive
                                   || (vo->formantWarm != 0)
                                   || (vo->formantBlend < 1.0f);
                         lpcReady = 0;
@@ -1420,12 +1449,12 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                            eng->nChannels, PL_POLY_FRAME_SIZE);
                             lpcReady = pl_lpc_window_full((PL_Lpc*)vo->lpc);
                         }
-                        wantPreserve = modePreserve && lpcReady;
+                        wantPreserve = modeActive && lpcReady;
 
                         /* 2b. Zustandsmaschine Vorlauf -> Blende (1 = Direkt). */
                         /* Fix 2 (WP-72): Vorlauf startet beim PRESERVE-WUNSCH,
                          * die Blende erst bei vollem Analysefenster. */
-                        if (!modePreserve) {
+                        if (!modeActive) {
                             if (vo->formantBlend >= 1.0f)
                                 vo->formantWarm = 0;
                         } else if (vo->formantWarm == 0
@@ -1468,7 +1497,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
 
                         /* 2c. LPC-Pfad. Er laeuft ab dem ersten PRESERVE-Frame
                          * (deterministischer Anker) bzw. rund um den Wechsel. */
-                        lpcRun = anyLess || (vo->formantWarm > 0) || modePreserve;
+                        lpcRun = anyLess || (vo->formantWarm > 0) || modeActive;
                         if (lpcRun && !vo->lpcWasRun && vo->lpcHasRun) {
                             /* nach Pause: zweite FFT frisch; Koeffizienten der
                              * gemeinsamen LPC-Instanz bleiben warm. */
@@ -1494,14 +1523,27 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                     (PL_Lpc*)vo->lpc,
                                     (vo->formantBlend > 0.0f
                                      && vo->formantBlend < 1.0f) ? 1 : 0);
-                                /* Forward-Filter (P(e) -> Audio mit Formanten). */
-                                for (ch = 0; ch < eng->nChannels; ++ch) {
-                                    synIn[ch]  = vo->lpcOut[ch];
-                                    synOut[ch] = vo->lpcResid[ch];
+                                if (modePreserve) {
+                                    /* Forward-Filter (P(e) -> Audio mit Formanten). */
+                                    for (ch = 0; ch < eng->nChannels; ++ch) {
+                                        synIn[ch]  = vo->lpcOut[ch];
+                                        synOut[ch] = vo->lpcResid[ch];
+                                    }
+                                    pl_lpc_synthesize((PL_Lpc*)vo->lpc, synIn,
+                                                      synOut, eng->nChannels,
+                                                      PL_POLY_FRAME_SIZE);
+                                    for (ch = 0; ch < eng->nChannels; ++ch)
+                                        blendSrc[ch] = vo->lpcResid[ch];
+                                } else {
+                                    /* "entfernen": P(e) aus lpcOut. */
+                                    for (ch = 0; ch < eng->nChannels; ++ch)
+                                        blendSrc[ch] = vo->lpcOut[ch];
                                 }
-                                pl_lpc_synthesize((PL_Lpc*)vo->lpc, synIn, synOut,
-                                                  eng->nChannels,
-                                                  PL_POLY_FRAME_SIZE);
+                                gain = 1.0f;
+                                if (modeRemove && vo->warmPathRms > 1.0e-9f)
+                                    gain = vo->warmInRms / vo->warmPathRms;
+                                if (gain < 1.0f) gain = 1.0f;
+                                if (gain > 64.0f) gain = 64.0f;
                                 /* Fix (WP-72): Pegel-Einmessung wie im PSOLA-
                                  * Pfad (siehe oben): EMA waehrend des Vorlaufs,
                                  * einmalige Vorbelegung an dessen Ende. */
@@ -1509,7 +1551,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                     const float dRms = (float)poly_frame_rms(
                                         eng->voiceFrame[0], PL_POLY_FRAME_SIZE);
                                     const float pRms = (float)poly_frame_rms(
-                                        vo->lpcResid[0], PL_POLY_FRAME_SIZE);
+                                        blendSrc[0], PL_POLY_FRAME_SIZE);
                                     if (vo->warmInRms <= 0.0f) {
                                         vo->warmInRms = dRms;
                                         vo->warmPathRms = pRms;
@@ -1532,7 +1574,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                         const float bj = bramp[j];
                                         eng->voiceFrame[ch][j] =
                                             bj * eng->voiceFrame[ch][j]
-                                            + (1.0f - bj) * vo->lpcResid[ch][j];
+                                            + (1.0f - bj) * gain
+                                              * blendSrc[ch][j];
                                     }
                                 }
                             }

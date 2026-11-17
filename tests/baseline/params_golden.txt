@@ -26,5 +26,5 @@ pitchMinHz	float	20	500	25	1	0	DETECTOR	-
 pitchMaxHz	float	500	2000	1200	1	0	DETECTOR	-
 lpcOrder	int	4	64	64	1	0	POLY_ENGINE	-
 trackingResponsiveness	float	0.2	4	1	0.05	1	DETECTOR	-
-formantMode	choice	0	2	0	1	0	POLY_ENGINE	aus, bewahren, entfernen
+formantMode	choice	0	3	0	1	0	POLY_ENGINE	aus, bewahren, entfernen, bewahren (NN)
 psyncWindowMs	float	5	200	40	1	0	POLY_ENGINE	-

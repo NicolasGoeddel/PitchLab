@@ -909,7 +909,7 @@ void sparta_pitchShift_apply
                  * nichts multipliziert. */
                 fenv = NULL;
                 fenvInv = 1.0f;
-                if (h->formantMode == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE
+                if (SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(h->formantMode)
                     && h->formant != NULL) {
                     const float ref = pl_formant_envelope_scale(h->formant, ch);
 

@@ -186,6 +186,19 @@ void   pl_lpc_set_formant_mix(PL_Lpc* l, double mix);
 double pl_lpc_get_formant_mix(const PL_Lpc* l);
 
 /*
+ * WP-75: neuronales Formant-Mapping zu-/abschalten (Choice "bewahren (NN)").
+ *
+ * 0 (Default): klassischer Pfad, die LPC-Kette nutzt die geglaetteten k
+ *              unveraendert -> bit-identisch zum Bestand.
+ * 1         : die ersten 12 k werden vor dem Filteraufbau durch die
+ *              Netzvorhersage ersetzt (nur bei PL_ENABLE_FORMANT_NN wirksam).
+ *
+ * Reine Konfiguration (Control-Thread), kein Audio-Thread-Aufruf.
+ */
+void pl_lpc_set_nn_enabled(PL_Lpc* l, int enabled);
+int  pl_lpc_get_nn_enabled(const PL_Lpc* l);
+
+/*
  * WP-70b: Automatische Absenkung der Praegestaerke mit dem Pitch-Faktor.
  *
  * Der Rauschbauch waechst mit dem Faktor: Bei hohem Up-Pitch liegen die
