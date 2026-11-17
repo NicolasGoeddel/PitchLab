@@ -148,6 +148,11 @@ struct PL_Lpc {
     double gainCur;
     double accOut;          /* Energie des gerade erzeugten Ausgangs        */
     int    levelHold;       /* Fix WP-48: 1 = gainCur nicht nachfuehren      */
+    /* WP-75: Kaltstart nach Stille. Die Pegel-EMAs standen dann bei 0 und der
+     * Regler fuhr aus dem Nichts ueber Sekunden nach - hoerbar als
+     * +16-dB-Ueberschwinger (PSYNC) bzw. als Loch (PSOLA). Das Flag markiert
+     * genau einen Block: den ersten mit Signal nach Stille. */
+    int    coldStart;
 
     /* WP-63: adaptive Bandwidth Expansion. */
     double factor;          /* Pitch-Faktor (vom Aufrufer)                  */
@@ -1392,7 +1397,15 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
         for (k = 0; k < nSamples; ++k)
             acc += (double)in[0][k] * (double)in[0][k];
         acc = sqrt(acc / (double)nSamples);
-        l->rmsIn += (acc - l->rmsIn) * c;
+        /* WP-75: Kaltstart. Stand der Eingangspegel bei 0 (Stille), wird der
+         * erste Block mit Signal HART gesetzt. Sonst faehrt die EMA aus dem
+         * Nichts hoch und der Pegelregler zieht sekundenlang nach. */
+        if (!(l->rmsIn > 1.0e-5)) {
+            l->rmsIn = acc;
+            l->coldStart = 1;
+        } else {
+            l->rmsIn += (acc - l->rmsIn) * c;
+        }
     }
 
     if (l->shared == NULL) {
@@ -1636,11 +1649,25 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
             l->irPos = (l->irPos + 1) % PL_LPC_IR_TAPS;
     }
 
-    /* Ausgangspegel fuer die naechste Nachfuehrung ablegen. */
+    /* Ausgangspegel fuer die naechste Nachfuehrung ablegen. Beim Kaltstart
+     * werden Ausgangspegel UND Gewinn sofort gesetzt: der Regler startet dann
+     * pegelgleich statt ueber Sekunden nachzufahren (gemessen waren das
+     * +16 dB Ueberschwinger ueber 2 s im PSYNC bzw. ein Loch im PSOLA). */
     {
         const double c = 1.0 - exp(-(double)nSamples / (0.100 * l->sampleRate));
         const double r = sqrt(l->accOut / (double)nSamples);
-        l->rmsOut += (r - l->rmsOut) * c;
+        if (l->coldStart) {
+            l->rmsOut = r;
+            if (l->rmsOut > 1.0e-9 && l->rmsIn > 1.0e-7)
+                l->gainCur = l->rmsIn / l->rmsOut;
+            else
+                l->gainCur = 1.0;
+            if (l->gainCur < 1.0 / 1024.0) l->gainCur = 1.0 / 1024.0;
+            if (l->gainCur > 1024.0)       l->gainCur = 1024.0;
+            l->coldStart = 0;
+        } else {
+            l->rmsOut += (r - l->rmsOut) * c;
+        }
         l->accOut  = 0.0;
     }
 }

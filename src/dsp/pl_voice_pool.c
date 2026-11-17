@@ -60,6 +60,16 @@ struct PL_VoicePool {
     int    formantMode;            /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     double formantShift;           /* WP-62: 1.0=Erhalt, 0.0=wandert mit */
     double formantMix;             /* WP-70a: Praegestaerke 0..1          */
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    /* WP-75: eigener, FORTLAUFENDER Netz-Zustand nur fuer die Anzeige. Damit
+     * zeigt die NN-Kurve in jedem formantMode dieselbe (geglaettete)
+     * Vorhersage. Vorher rechnete "bewahren" sie bei jeder Abfrage zustandslos
+     * mit einem frischen Netz neu - deshalb sah sie dort anders aus (springend
+     * statt geglaettet) und blieb bei Stille oben stehen. */
+    PL_FormantNN diagNn;
+    int          diagNnInit;
+    long long    diagNnTime;       /* Analysezeit des letzten Diag-Aufrufs  */
+#endif
     int    lpcOrder;               /* WP-62-Rest: LPC-Ordnung 4..64       */
     /* Gemeinsame Koeffizientenschaetzung (einmal statt je Stimme). Alle
      * Stimmen haengen daran; die faktorabhaengige Nachbearbeitung bleibt je
@@ -257,6 +267,11 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
     if (nChannels > PL_MAX_CHANNELS) nChannels = PL_MAX_CHANNELS;
 
     pool->sampleRate = (sampleRate > 0.0) ? sampleRate : 48000.0;
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    pl_formant_nn_init(&pool->diagNn, pool->sampleRate, PL_FNN_SMOOTH_MS);
+    pool->diagNnInit = 1;
+    pool->diagNnTime = 0;
+#endif
     pool->nChannels  = nChannels;
 
     /* Priming-Dauer = gemeldete Gruppenlaufzeit des aktiven Motors. Eine
@@ -1219,46 +1234,42 @@ int pl_voice_pool_get_formant_diag(PL_VoicePool* pool, float* srcK,
             srcK[i] = (float)kd[i];
     }
 
-    /* NN-k: erste Stimme mit gelaufener Inferenz. Laeuft im aktuellen Motor
-     * keine (z. B. Vocoder), wird die Vorhersage fuer die Anzeige lokal und
-     * zustandslos nachgerechnet - sie zeigt dann, was das Netz anwenden
-     * wuerde. */
-    if (nnK != NULL && maxK >= PL_VP_NN_K_COUNT) {
-        int mv = pool_effective_max(pool);
-        int found = 0;
+    /* NN-k fuer die Anzeige: IMMER aus demselben, fortlaufenden Diag-Zustand -
+     * unabhaengig davon, ob die Inferenz im Audio-Pfad laeuft (formantMode 1)
+     * oder nicht (3). Die Glaettung ist zeitbasiert (PL_FNN_SMOOTH_MS), die
+     * Kurve ist damit in jedem Modus identisch. Ohne laufende Analyse (Stille,
+     * Modus "aus") gibt es keine Vorhersage: dann bleibt die Kurve aus und
+     * steht nicht mehr oben. */
+    if (nnK != NULL && maxK >= PL_VP_NN_K_COUNT && n >= PL_VP_NN_K_COUNT
+        && pool->lpcShared != NULL
+        && pl_lpc_shared_last_active(pool->lpcShared)) {
         float fac = 1.0f;
-        int vAny = -1;
+        const int mv = pool_effective_max(pool);
         for (v = 0; v < mv; ++v) {
-            PL_Voice* vo = &pool->voices[v];
-            int got;
-            if (vo->lpc == NULL)
-                continue;
-            if (vAny < 0) {
-                vAny = v;
-                fac = vo->factor;
-            }
-            got = pl_lpc_nn_k((const PL_Lpc*)vo->lpc, nnK, maxK);
-            if (got > 0) {
-                found = 1;
-                if (factorOut != NULL)
-                    *factorOut = vo->factor;
-                if (n == 0)
-                    n = got;
+            if (pool->voices[v].lpc != NULL) {
+                fac = pool->voices[v].factor;
                 break;
             }
         }
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
-        if (!found && vAny >= 0 && n >= PL_VP_NN_K_COUNT) {
-            PL_FormantNN nnTmp;
-            pl_formant_nn_init(&nnTmp, pool->sampleRate, 1.0e-6);
-            pl_formant_nn_reset(&nnTmp);
-            pl_formant_nn_predict(&nnTmp, srcK, fac, 1, nnK);
+        {
+            const long long now = pl_lpc_shared_time(pool->lpcShared);
+            long long dt = (pool->diagNnTime > 0) ? (now - pool->diagNnTime) : 1;
+            if (dt < 1)
+                dt = 1;
+            if (dt > 48000)          /* lange Pause: nicht "aufholen" */
+                dt = 48000;
+            pool->diagNnTime = now;
+            if (!pool->diagNnInit) {
+                pl_formant_nn_init(&pool->diagNn, pool->sampleRate,
+                                   PL_FNN_SMOOTH_MS);
+                pool->diagNnInit = 1;
+            }
+            pl_formant_nn_predict(&pool->diagNn, srcK, fac, (int)dt, nnK);
             if (factorOut != NULL)
                 *factorOut = fac;
         }
 #else
-        (void)found;
-        (void)vAny;
         (void)fac;
 #endif
     }

@@ -48,6 +48,22 @@ mehr). `PL_FNN_K_COUNT`, `PL_VP_NN_K_COUNT`, `kDiagKNn` und die NN-Kurve der
 Anzeige stehen auf 64, die Legende heißt „NN-k64". Gewichte:
 `src/dsp/pl_formant_weights.h` (402 KB, 24.960 Parameter, SHA256 im Header).
 
+**Anzeige: NN-Kurve modusunabhängig (2026-11-17).** Die NN-Kurve kommt jetzt
+immer aus einem fortlaufenden Diag-Zustand im Voice-Pool (zeitbasierte Glättung
+über `PL_FNN_SMOOTH_MS`). Vorher rechnete „bewahren" sie bei jeder Abfrage
+**zustandslos** mit einem frischen Netz (tau = 1 µs) neu — daher sah sie dort
+anders aus (springend statt geglättet) und blieb bei Stille oben stehen. Ohne
+laufende Analyse (Stille, Modus „aus") gibt es keine Vorhersage; die Kurve
+bleibt dann aus.
+
+**Kaltstart nach Stille (Pegelregler).** Stand der Eingangspegel bei 0 (Stille),
+werden `rmsIn`, `rmsOut` und `gainCur` im ersten Block mit Signal hart gesetzt
+(`coldStart`). Vorher fuhr der Regler aus dem Nichts über Sekunden nach.
+Messung (Transient nach 0,5 s Stille, +7 HT): PSOLA-Loch **−5,61 dB → −0,44 dB**.
+Offen: Pitch-Sync FFT zeigt weiterhin einen Überschwinger von +17 dB, der über
+rund 2 s abklingt (dort ist der erste Ausgangsblock wegen der Fensterlatenz noch
+stumm) — eigener, gemessener Schritt.
+
 **Live-Messung (Pitch-Sync FFT, +12 HT, Bandenergie).** Modus 3 (NN) und
 Modus 1 (LPC) sind praktisch gleichauf (Formant 1200 Hz: −29,8 gegen −28,6 dB);
 der mitgewanderte zweite Formant bei 2400 Hz liegt 30 dB tiefer als ohne Stufe.
