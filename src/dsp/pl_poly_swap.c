@@ -1411,3 +1411,15 @@ void pl_poly_swap_get_counters(const PL_PolySwap* s, PL_PolyVoiceCounters* out)
     if (a != NULL)
         pl_poly_engine_get_counters(a, out);
 }
+
+int pl_poly_swap_get_formant_diag(const PL_PolySwap* s, float* srcK,
+                                  float* nnK, int maxK, float* factorOut)
+{
+    PL_PolyEngine* a;
+
+    if (s == NULL)
+        return 0;
+    a = PL_POLY_ACTIVE_LOAD((PL_PolySwap*)s);
+    return (a != NULL)
+        ? pl_poly_engine_get_formant_diag(a, srcK, nnK, maxK, factorOut) : 0;
+}

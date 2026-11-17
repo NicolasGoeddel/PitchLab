@@ -342,6 +342,14 @@ void pl_voice_pool_snap_voice_factor(PL_VoicePool* pool, int voice, float factor
 PL_Voice* pl_voice_pool_get_voice(PL_VoicePool* pool, int voice);
 int       pl_voice_pool_get_nvoice(const PL_VoicePool* pool);
 
+/* WP-75 (Diagnose/UI): aktuelle k1..k12 der Quell- und der NN-Huelle.
+ * `srcK` erhaelt die ersten `maxK` k der geteilten Analyse (k1 zuerst),
+ * `nnK` die geglaetteten Ziel-k der ersten Stimme mit gelaufener Inferenz.
+ * Rueckgabe = Anzahl gueltiger Werte (0 = keine Daten). Nur fuer UI/Tests;
+ * NICHT im Audio-Pfad aufrufen. */
+int pl_voice_pool_get_formant_diag(PL_VoicePool* pool, float* srcK,
+                                   float* nnK, int maxK, float* factorOut);
+
 /* Envelope aller Stimmen um EIN Sample fortschreiben (im Sample-Loop). */
 void pl_voice_pool_tick(PL_VoicePool* pool);
 

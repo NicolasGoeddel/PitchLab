@@ -1169,3 +1169,45 @@ int pl_voice_pool_get_nvoice(const PL_VoicePool* pool)
 {
     return (pool != NULL) ? PL_ATOMIC_LOAD_RLX(&pool->maxVoices) : 0;
 }
+
+int pl_voice_pool_get_formant_diag(PL_VoicePool* pool, float* srcK,
+                                   float* nnK, int maxK, float* factorOut)
+{
+    int v, n = 0;
+
+    if (pool == NULL || srcK == NULL || maxK <= 0)
+        return 0;
+    if (maxK > PL_LPC_ORDER)
+        maxK = PL_LPC_ORDER;
+
+    /* Quell-k: die gemeinsame Analyse traegt den ungedaempften, geglaetteten
+     * Satz (Ordnung 64); im PRESERVE-Pfad ist sie immer vorhanden. */
+    if (pool->lpcShared != NULL) {
+        double kd[PL_LPC_ORDER];
+        int got = pl_lpc_shared_debug_k(pool->lpcShared, kd, maxK);
+        int i;
+        n = (got < maxK) ? got : maxK;
+        for (i = 0; i < n; ++i)
+            srcK[i] = (float)kd[i];
+    }
+
+    /* NN-k: erste Stimme, deren Inferenz bereits gelaufen ist. */
+    if (nnK != NULL) {
+        int mv = pool_effective_max(pool);
+        for (v = 0; v < mv; ++v) {
+            PL_Voice* vo = &pool->voices[v];
+            int got;
+            if (vo->lpc == NULL)
+                continue;
+            got = pl_lpc_nn_k((const PL_Lpc*)vo->lpc, nnK, maxK);
+            if (got > 0) {
+                if (factorOut != NULL)
+                    *factorOut = vo->factor;
+                if (n == 0)
+                    n = got;
+                break;
+            }
+        }
+    }
+    return n;
+}

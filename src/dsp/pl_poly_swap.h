@@ -200,6 +200,11 @@ int   pl_poly_swap_voice_state(const PL_PolySwap* s, int v);
 float pl_poly_swap_voice_smoothed_factor(const PL_PolySwap* s, int v);
 float pl_poly_swap_last_wet_rms(const PL_PolySwap* s);
 
+/* WP-75 (Diagnose/UI): Formant-Daten der AKTIVEN Engine (Quell-k, NN-k,
+ * wirksamer Faktor). Nur lesend, allokationsfrei. */
+int   pl_poly_swap_get_formant_diag(const PL_PolySwap* s, float* srcK,
+                                    float* nnK, int maxK, float* factorOut);
+
 /* Stimmen-Laufzaehler der AKTIVEN Engine (allokationsfrei, atomar). */
 void  pl_poly_swap_get_counters(const PL_PolySwap* s,
                                 PL_PolyVoiceCounters* out);

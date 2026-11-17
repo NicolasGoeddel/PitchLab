@@ -2582,6 +2582,15 @@ void pl_instance_analysis_stats(const PL_Instance* s,
     }
 }
 
+int pl_instance_get_formant_diag(const PL_Instance* inst, float* srcK,
+                                 float* nnK, int maxK, float* factorOut)
+{
+    if (inst == NULL || inst->polySwap == NULL)
+        return 0;
+    return pl_poly_swap_get_formant_diag(inst->polySwap, srcK, nnK, maxK,
+                                         factorOut);
+}
+
 void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
 {
     int v;

@@ -53,11 +53,14 @@ namespace
 }
 
 PluginEditor::PluginEditor(PluginProcessor& p)
-    : AudioProcessorEditor(&p), processorRef(p)
+    : AudioProcessorEditor(&p), processorRef(p), analyzer(p)
 {
     titleLabel.setText(JucePlugin_Name, juce::dontSendNotification);
     titleLabel.setFont(juce::FontOptions(18.0f, juce::Font::bold));
     addAndMakeVisible(titleLabel);
+
+    /* WP-75: Analyzer unter dem Titel; reine Diagnose, kein DSP-Eingriff. */
+    addAndMakeVisible(analyzer);
 
     auto styleSection = [this](juce::Label& l, const juce::String& text) {
         l.setText(text, juce::dontSendNotification);
@@ -407,11 +410,9 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         buildInfoText = info;
     }
 
-    /* Hoehe: 12 oben + 1112 Inhaltshoehe (Regler + Status-Zeilen) +
-     * 24 Fusszeile (Build-Info) + 12 Rand = 1160. Die frueheren 1024 waren
-     * ~112 px zu kurz; dadurch ueberlappten die Status-Zeilen und die
-     * Fusszeile und ragten aus dem Fenster. */
-    setSize(500, 1160);
+    /* Hoehe: 12 oben + 230 Analyzer (WP-75) + 1112 Inhaltshoehe
+     * (Regler + Status-Zeilen) + 24 Fusszeile (Build-Info) + 12 Rand = 1390. */
+    setSize(500, 1390);
     startTimer(33);   /* ~30 Hz, gedrosseltes UI-Update */
 }
 
@@ -579,6 +580,10 @@ void PluginEditor::resized()
 
     titleLabel.setBounds(area.removeFromTop(26));
     area.removeFromTop(2);
+
+    /* WP-75: Analyzer-Block. */
+    analyzer.setBounds(area.removeFromTop(230));
+    area.removeFromTop(4);
 
     /* Pitch */
     sectionHeader(pitchSection);

@@ -18,6 +18,9 @@
 
 #include <JuceHeader.h>
 
+#include <array>
+#include <atomic>
+
 #include "core/pl_instance.h"
 #include "core/pl_params.h"
 
@@ -119,6 +122,19 @@ public:
     }
     int   getVoiceMax()         const { return PL_MAX_VOICES; }
 
+    /* ---------------- WP-75: Analyzer (Etappe 1) ---------------- */
+
+    /* Kopiert die neuesten Samples (mono, hoechstens n) aus den Ringen.
+     * Rueckgabe = tatsaechlich kopierte Anzahl (0 = noch keine Daten).
+     * Nur vom Message-/UI-Thread aufrufen. */
+    int readAnalyzerSamples(float* dstIn, float* dstOut, int n);
+
+    /* Konsistenter Snapshot der Formant-Daten (Quell-k, NN-k, Faktor).
+     * `nnValid` ist false, wenn der Build ohne NN laeuft oder noch keine
+     * Inferenz gelaufen ist. Nur vom Message-/UI-Thread aufrufen. */
+    void readFormantDiag(float* kSrc, float* kNn, float* factor,
+                         bool& nnValid);
+
 private:
     void parameterChanged(const juce::String& parameterID, float newValue) override;
     void syncLatencyToHost();
@@ -138,6 +154,26 @@ private:
 
     /* Blockzaehler fuer PL_ParamBlock.generation (nur Audio-Thread). */
     unsigned blockGeneration = 0;
+
+    /* WP-75: Analyzer-Ringpuffer. Der Audio-Thread kopiert nur (keine FFT,
+     * keine Allokation); der UI-Thread liest im Timer. Ein und Aus werden
+     * paarweise beschrieben/gelesen, damit die Fenster zusammenpassen. */
+    static constexpr int kAnalyzerRing = 8192;
+    juce::AbstractFifo analyzerFifoIn { kAnalyzerRing };
+    juce::AbstractFifo analyzerFifoOut { kAnalyzerRing };
+    std::array<float, kAnalyzerRing> analyzerRingIn {};
+    std::array<float, kAnalyzerRing> analyzerRingOut {};
+
+    /* Seqlock-Snapshot der Formant-Daten (Audio schreibt, UI liest). */
+    std::atomic<uint32_t> diagSeq { 0 };
+    std::array<float, 12> diagKSrc {};
+    std::array<float, 12> diagKNn {};
+    float diagFactor = 1.0f;
+    bool  diagNnValid = false;
+
+    void pushAnalyzer(const float* src, juce::AbstractFifo& fifo,
+                      std::array<float, kAnalyzerRing>& ring, int n);
+    void publishFormantDiag();
 
     /* Panik-Ausloeser: Flankenerkennung von Transport-Stop und Bypass.
        Nur im Audio-Thread beruehrt (keine Locks/Allokation). */

@@ -188,6 +188,37 @@ Schwelle wird **nicht** angepasst (kein Threshold-Tuning); ob das Modell den
 PRESERVE-Modus ergänzen oder ersetzen soll, ist die nächste Entscheidung.
 Offen: Hörprobe, 44,1/96 kHz, UI-Visualisierung (ausdrücklich vertagt).
 
+### WP-75 — Echtzeit-Analyzer in der UI (Etappe 1, 2026-11-17)
+
+Diagnose statt Klangurteil: Der Editor zeigt jetzt die DSP-Wahrheit als
+Overlay über einer logarithmischen Frequenzachse (40 Hz … 20 kHz).
+
+- **Vier Kurven:** Input-Spektrum (blau), Output-Spektrum (grün),
+  Source-LPC-Hülle (cyan, aus den Quell-k), NN-LPC-Hülle (rot, aus den
+  geglätteten Ziel-k); gelber Marker für die erkannte F0. Legende und
+  Zustandszeile (Signal/Faktor/NN aktiv) im Bild.
+- **Ordnung 12:** Beide Hüllen werden bewusst aus `k1..k12` gerechnet — das ist
+  die Domäne des Netzes; die Kurven sind damit direkt vergleichbar.
+- **Thread-Modell:** Der Audio-Callback kopiert nur in zwei `AbstractFifo`-Ringe
+  (Eingang vor dem in-place-Process, Ausgang danach) und veröffentlicht die
+  Formant-Daten über einen Seqlock-Snapshot im Processor. Alle FFT- und
+  Hüllen-Berechnungen laufen im 30-Hz-Timer des Editors; keine Allokation, keine
+  Sperre, kein DSP-Zugriff im Timer.
+- **Kern-Getter additiv:** `pl_lpc_nn_k()` liefert die geglätteten Ziel-k; die
+  Diagnose wird über `pl_voice_pool_get_formant_diag()`,
+  `pl_poly_engine_get_formant_diag()`, `pl_poly_swap_get_formant_diag()` und
+  `pl_instance_get_formant_diag()` durchgereicht. Kein DSP-Verhalten geändert.
+- **Abhängigkeiten:** Die FFT ist eine eigene Radix-2-Implementierung
+  (kein juce_dsp, kein neues Modul).
+
+Nachweise: Standalone-Build mit `PL_ENABLE_FORMANT_NN=ON` baut; `offline_render`
+(OFF) bleibt bit-identisch; `formant_nn` und `lpc_jitter` grün in beiden
+Varianten. Die Hüllen erscheinen nur, wenn Formant = Preserve ist (dort läuft die
+LPC-Analyse); bei Ignore/Remove zeigt der Analyzer die Spektren.
+
+Offen (Etappe 2): Formant-Mode-Option „bewahren (NN)“, „entfernen“ für PSOLA und
+Pitch-Sync FFT, visuelle Abnahme durch den Nutzer.
+
 ## Pitch-synchrone FFT als dritter Motor (2026-11-14)
 
 Neu: `src/dsp/pl_psync.{h,c}` (reines C11, nutzt `pl_fft.h`) und der wählbare

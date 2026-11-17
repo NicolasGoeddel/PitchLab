@@ -1149,6 +1149,25 @@ int pl_lpc_debug_coefs(const PL_Lpc* l, double* a, int maxOrder)
     return n;
 }
 
+int pl_lpc_nn_k(const PL_Lpc* l, float* k, int maxK)
+{
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    int n, i;
+
+    if (l == NULL || k == NULL || maxK <= 0 || !l->nn.primed)
+        return 0;
+    n = (maxK < PL_FNN_K_COUNT) ? maxK : PL_FNN_K_COUNT;
+    for (i = 0; i < n; ++i)
+        k[i] = l->nn.smoothK[i];
+    return n;
+#else
+    (void)l;
+    (void)k;
+    (void)maxK;
+    return 0;
+#endif
+}
+
 /* WP-75: geglaetteten k-Vektor der gemeinsamen Analyse auslesen. Aendert
  * keinen Zustand; liefert 0, solange noch keine Schaetzung vorliegt. */
 int pl_lpc_shared_debug_k(const PL_LpcShared* s, double* k, int maxOrder)

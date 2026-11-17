@@ -9,6 +9,8 @@
 #include "gui/PluginEditor.h"
 #include "core/pl_params.h"
 
+#include <algorithm>
+
 namespace
 {
     /* Schema-Marker fuer die Reference-Semantik / Quellmodi.
@@ -211,6 +213,10 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     }
     blockGeneration = 0;
 
+    /* WP-75: Analyzer-Ringe leeren (Groesse steht fest, keine Allokation). */
+    analyzerFifoIn.reset();
+    analyzerFifoOut.reset();
+
     wasPlaying = 0;
     wasBypassed = 0;
 
@@ -332,12 +338,28 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     PL_MidiOutEvent outEvents[PL_INSTANCE_MAX_OUT_EVENTS];
     int nOutEvents = 0;
 
+    /* WP-75: Analyzer-Rohdaten. Der Prozess arbeitet in-place, deshalb wird
+     * der Eingang VOR dem Aufruf kopiert; danach der Ausgang. Es wird nur
+     * kopiert - keine FFT, keine Allokation, kein Lock. Beide Ringe werden
+     * mit derselben Laenge beschrieben, damit die Fenster zusammenpassen. */
+    const int anaRoom = juce::jmin(analyzerFifoIn.getFreeSpace(),
+                                   analyzerFifoOut.getFreeSpace());
+    const int anaN = juce::jmin(nSamples, anaRoom);
+    if (anaN > 0 && nIn > 0 && nOut > 0)
+        pushAnalyzer(buffer.getReadPointer(0), analyzerFifoIn,
+                     analyzerRingIn, anaN);
+
     pl_instance_process(instance,
                         buffer.getArrayOfReadPointers(),
                         buffer.getArrayOfWritePointers(),
                         nIn, nOut, nSamples,
                         inEvents, nInEvents,
                         outEvents, PL_INSTANCE_MAX_OUT_EVENTS, &nOutEvents);
+
+    if (anaN > 0 && nOut > 0)
+        pushAnalyzer(buffer.getReadPointer(0), analyzerFifoOut,
+                     analyzerRingOut, anaN);
+    publishFormantDiag();
 
     /* Eingehendes MIDI wird konsumiert und NICHT durchgeschleift: das
        verhindert eine MIDI-Rueckkopplungsschleife im Host (der MIDI-Out
@@ -524,6 +546,117 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
         pl_instance_request_panic(instance);
         const PL_ParamBlock block = currentParamBlock();
         pl_instance_resync(instance, &block);
+    }
+}
+
+void PluginProcessor::pushAnalyzer(const float* src, juce::AbstractFifo& fifo,
+                                   std::array<float, kAnalyzerRing>& ring, int n)
+{
+    if (src == nullptr || n <= 0)
+        return;
+
+    int s1 = 0, sz1 = 0, s2 = 0, sz2 = 0;
+    fifo.prepareToWrite(n, s1, sz1, s2, sz2);
+    if (sz1 > 0)
+        std::copy(src, src + sz1, ring.begin() + s1);
+    if (sz2 > 0)
+        std::copy(src + sz1, src + sz1 + sz2, ring.begin() + s2);
+    fifo.finishedWrite(sz1 + sz2);
+}
+
+void PluginProcessor::publishFormantDiag()
+{
+    if (instance == nullptr)
+        return;
+
+    float kSrc[12] {};
+    float kNn[12] {};
+    float factor = 1.0f;
+    const int got = pl_instance_get_formant_diag(instance, kSrc, kNn, 12,
+                                                 &factor);
+
+    const uint32_t s = diagSeq.load(std::memory_order_relaxed);
+    diagSeq.store(s + 1u, std::memory_order_release);
+    std::atomic_thread_fence(std::memory_order_release);
+    for (int i = 0; i < 12; ++i)
+    {
+        diagKSrc[(size_t) i] = (i < got) ? kSrc[i] : 0.0f;
+        diagKNn[(size_t) i] = (i < got) ? kNn[i] : 0.0f;
+    }
+    diagFactor = factor;
+    /* Ohne NN-Build liefert pl_lpc_nn_k 0; ein echter Vektor beginnt mit
+     * k1 ~ 0,87, ist also klar von 0 unterscheidbar. */
+    diagNnValid = (got > 0) && (kNn[0] != 0.0f || kNn[1] != 0.0f);
+    diagSeq.store(s + 2u, std::memory_order_release);
+}
+
+int PluginProcessor::readAnalyzerSamples(float* dstIn, float* dstOut, int n)
+{
+    if (dstIn == nullptr || dstOut == nullptr || n <= 0)
+        return 0;
+
+    int ready = juce::jmin(analyzerFifoIn.getNumReady(),
+                           analyzerFifoOut.getNumReady());
+    /* Aeltere Samples verwerfen: die Anzeige zeigt das aktuellste Fenster. */
+    const int drop = ready - juce::jmin(ready, n);
+    if (drop > 0)
+    {
+        int d1 = 0, dsz1 = 0, d2 = 0, dsz2 = 0;
+        analyzerFifoIn.prepareToRead(drop, d1, dsz1, d2, dsz2);
+        analyzerFifoIn.finishedRead(dsz1 + dsz2);
+        analyzerFifoOut.prepareToRead(drop, d1, dsz1, d2, dsz2);
+        analyzerFifoOut.finishedRead(dsz1 + dsz2);
+        ready -= drop;
+    }
+
+    const int want = juce::jmin(ready, n);
+    if (want <= 0)
+        return 0;
+
+    int s1 = 0, sz1 = 0, s2 = 0, sz2 = 0;
+    analyzerFifoIn.prepareToRead(want, s1, sz1, s2, sz2);
+    if (sz1 > 0)
+        std::copy(analyzerRingIn.begin() + s1,
+                  analyzerRingIn.begin() + s1 + sz1, dstIn);
+    if (sz2 > 0)
+        std::copy(analyzerRingIn.begin() + s2,
+                  analyzerRingIn.begin() + s2 + sz2, dstIn + sz1);
+    analyzerFifoIn.finishedRead(sz1 + sz2);
+
+    int o1 = 0, osz1 = 0, o2 = 0, osz2 = 0;
+    analyzerFifoOut.prepareToRead(want, o1, osz1, o2, osz2);
+    if (osz1 > 0)
+        std::copy(analyzerRingOut.begin() + o1,
+                  analyzerRingOut.begin() + o1 + osz1, dstOut);
+    if (osz2 > 0)
+        std::copy(analyzerRingOut.begin() + o2,
+                  analyzerRingOut.begin() + o2 + osz2, dstOut + osz1);
+    analyzerFifoOut.finishedRead(osz1 + osz2);
+
+    return sz1 + sz2;
+}
+
+void PluginProcessor::readFormantDiag(float* kSrc, float* kNn, float* factor,
+                                      bool& nnValid)
+{
+    if (kSrc == nullptr || kNn == nullptr || factor == nullptr)
+        return;
+
+    for (int attempt = 0; attempt < 8; ++attempt)
+    {
+        const uint32_t s1 = diagSeq.load(std::memory_order_acquire);
+        if ((s1 & 1u) != 0u)
+            continue;
+        for (int i = 0; i < 12; ++i)
+        {
+            kSrc[i] = diagKSrc[(size_t) i];
+            kNn[i] = diagKNn[(size_t) i];
+        }
+        *factor = diagFactor;
+        nnValid = diagNnValid;
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (diagSeq.load(std::memory_order_relaxed) == s1)
+            return;
     }
 }
 

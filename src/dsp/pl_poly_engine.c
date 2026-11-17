@@ -1629,3 +1629,12 @@ void pl_poly_engine_get_counters(const PL_PolyEngine* eng,
     out->voicePrimeBlocks  = PL_ATOMIC_LOAD_RLX(&eng->ctrPrimeBlocks);
     out->voiceFrames       = PL_ATOMIC_LOAD_RLX(&eng->ctrFrames);
 }
+
+int pl_poly_engine_get_formant_diag(const PL_PolyEngine* eng, float* srcK,
+                                    float* nnK, int maxK, float* factorOut)
+{
+    if (eng == NULL || eng->pool == NULL)
+        return 0;
+    return pl_voice_pool_get_formant_diag(eng->pool, srcK, nnK, maxK,
+                                          factorOut);
+}

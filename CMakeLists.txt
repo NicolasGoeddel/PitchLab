@@ -405,6 +405,8 @@ if(PL_WITH_JUCE AND PL_FORMATS)
         src/PluginProcessor.cpp
         src/gui/PluginEditor.h
         src/gui/PluginEditor.cpp
+        src/gui/SpectrumAnalyzer.h
+        src/gui/SpectrumAnalyzer.cpp
     )
 
     # WP-20 Teil B: applyParameter() schaltet bewusst ohne `default:` ueber

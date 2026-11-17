@@ -366,6 +366,13 @@ void pl_instance_analysis_stats(const PL_Instance* inst,
 
 /* UI-/Diagnose-Auslese (atomar). */
 void pl_instance_get_ui(const PL_Instance* inst, PL_UiState* out);
+
+/* WP-75 (UI-Diagnose): Quell-k, NN-k und wirksamer Faktor der aktiven
+ * Poly-Engine. `srcK`/`nnK` erhalten je `maxK` Werte (k1 zuerst); nnK ist 0,
+ * wenn der Build ohne PL_ENABLE_FORMANT_NN gebaut wurde. Rueckgabe = Anzahl
+ * gueltiger k. Nur lesend, allokationsfrei; fuer den Message-Thread. */
+int pl_instance_get_formant_diag(const PL_Instance* inst, float* srcK,
+                                 float* nnK, int maxK, float* factorOut);
 int  pl_instance_state_get(const PL_Instance* inst, PL_InstanceState* out);
 
 /* WP-34: Anzahl der bisher verworfenen Events einer Kategorie (monoton,

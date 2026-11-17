@@ -14,6 +14,8 @@
 
 #include <JuceHeader.h>
 
+#include "SpectrumAnalyzer.h"
+
 class PluginProcessor;
 
 class PluginEditor : public juce::AudioProcessorEditor,
@@ -30,6 +32,11 @@ private:
     void timerCallback() override;
 
     PluginProcessor& processorRef;
+
+    /* WP-75: Echtzeit-Analyzer (Input/Output-Spektrum, Source- und NN-Huelle).
+     * Zeichnet im eigenen Timer, liest nur Ringpuffer/Snapshot aus dem
+     * Processor - kein Zugriff auf den Audio-Thread. */
+    SpectrumAnalyzer analyzer;
 
     /* Abschnitts-Ueberschriften. */
     juce::Label pitchSection, voicesSection, midiSection, detectionSection;

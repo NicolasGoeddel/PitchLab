@@ -336,6 +336,17 @@ int pl_lpc_debug_coefs(const PL_Lpc* l, double* a, int maxOrder);
 int pl_lpc_shared_debug_k(const PL_LpcShared* s, double* k, int maxOrder);
 
 /*
+ * WP-75 (Diagnose/UI): geglaettete Ziel-k des neuronalen Formant-Mappings.
+ *
+ * Liefert die ersten `maxK` Werte aus dem Glaettungszustand des Netzes
+ * (k[0] = k_1). Nur sinnvoll, wenn der Build mit PL_ENABLE_FORMANT_NN gebaut
+ * wurde; sonst liefert die Funktion 0 und laesst `k` unberuehrt.
+ *
+ * Nur fuer Tests/Messungen/UI. NICHT im Audio-Pfad aufrufen.
+ */
+int pl_lpc_nn_k(const PL_Lpc* l, float* k, int maxK);
+
+/*
  * WP-75: Additiver Schalter fuer die automatische Absenkung der Praegestaerke.
  *
  * pl_lpc_auto_amount() daempft den eingestellten formantMix intern mit dem
