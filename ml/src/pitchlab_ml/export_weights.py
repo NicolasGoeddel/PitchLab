@@ -26,8 +26,8 @@ import struct
 import sys
 from pathlib import Path
 
-N_IN = 13          # 12 normierte Quell-Koeffizienten + Pitchfaktor
-N_COEF = 12        # k1..k12
+N_IN = 65          # 64 normierte Quell-Koeffizienten + Pitchfaktor
+N_COEF = 64        # k1..k64
 EXPECTED_FEATURES = [f"z_k{i}" for i in range(1, N_COEF + 1)] + ["log2_f0_ratio"]
 
 
@@ -148,10 +148,12 @@ def export(model_path: Path, out_path: Path) -> Path:
     digest = _sha256(flat_lists)
 
     n_in = len(dense[0]["weights"])
-    n_hidden = len(dense[0]["weights"][0])
     n_out = len(dense[-1]["weights"][0])
     n_dense = len(dense)
     n_params = sum(len(w) + len(b) for w, b in layer_arrays)
+    # Schichtformen fuer die generische Schleife im C-Kern.
+    dims = [len(d["weights"]) for d in dense]
+    outs = [len(d["weights"][0]) for d in dense]
 
     lines: list[str] = []
     lines.append("/*")
@@ -164,9 +166,9 @@ def export(model_path: Path, out_path: Path) -> Path:
     lines.append(" * Anordnung wie im JSON und wie bei RTNeural: [eingang][ausgang].")
     lines.append(" * Der C-Kern rechnet out[j] = sum_i x[i] * w[i*out + j] + b[j].")
     lines.append(" *")
-    lines.append(" * Eingang (13): z_k1..z_k12 = (k - center_mean) / center_std,")
+    lines.append(f" * Eingang ({n_in}): z_k1..z_k{n_out} = (k - center_mean) / center_std,")
     lines.append(" *               dann log2(f0_ziel / f0_quelle) in Oktaven.")
-    lines.append(" * Ausgang (12): Differenz der normierten Koeffizienten;")
+    lines.append(f" * Ausgang ({n_out}): Differenz der normierten Koeffizienten;")
     lines.append(" *               z_ziel = z_quelle + Ausgang, k_ziel = z_ziel*std+mean.")
     lines.append(" */")
     lines.append("")
@@ -176,10 +178,20 @@ def export(model_path: Path, out_path: Path) -> Path:
     lines.append(f"#define PL_FNN_RATE            ( {int(model.get('rate', 0))} )")
     lines.append(f"#define PL_FNN_IN              ( {n_in} )")
     lines.append(f"#define PL_FNN_OUT             ( {n_out} )")
-    lines.append(f"#define PL_FNN_HIDDEN          ( {n_hidden} )")
     lines.append(f"#define PL_FNN_DENSE_LAYERS    ( {n_dense} )")
     lines.append(f"#define PL_FNN_PARAM_COUNT     ( {n_params} )")
+    lines.append(f"#define PL_FNN_MAX_WIDTH       ( {max(outs)} )")
     lines.append(f'#define PL_FNN_SHA256          "{digest}"')
+    lines.append("")
+    lines.append("/* Schichtformen: Eingang und Ausgang je dense-Schicht. Der C-Kern")
+    lines.append(" * rechnet die Schleife generisch darueber, damit ein anderes Netz nur")
+    lines.append(" * einen neuen Header braucht. */")
+    lines.append("static const int pl_fnn_layer_in[PL_FNN_DENSE_LAYERS] = {")
+    lines.append("    " + ", ".join(str(d) for d in dims) + ",")
+    lines.append("};")
+    lines.append("static const int pl_fnn_layer_out[PL_FNN_DENSE_LAYERS] = {")
+    lines.append("    " + ", ".join(str(o) for o in outs) + ",")
+    lines.append("};")
     lines.append("")
     lines.append("static const float pl_fnn_center_mean[PL_FNN_OUT] = {")
     lines.append(_fmt([float(v) for v in model["center_mean"]]))
@@ -202,6 +214,14 @@ def export(model_path: Path, out_path: Path) -> Path:
         lines.append(_fmt(bias, per_line=6))
         lines.append("};")
         lines.append("")
+    lines.append("/* Zeigertabellen fuer die generische Schichtschleife im C-Kern. */")
+    lines.append("static const float* const pl_fnn_layer_w[PL_FNN_DENSE_LAYERS] = {")
+    lines.append("    " + ", ".join(f"pl_fnn_w{i + 1}" for i in range(n_dense)) + ",")
+    lines.append("};")
+    lines.append("static const float* const pl_fnn_layer_b[PL_FNN_DENSE_LAYERS] = {")
+    lines.append("    " + ", ".join(f"pl_fnn_b{i + 1}" for i in range(n_dense)) + ",")
+    lines.append("};")
+    lines.append("")
     lines.append("#endif /* PL_FORMANT_WEIGHTS_H_INCLUDED */")
     lines.append("")
 

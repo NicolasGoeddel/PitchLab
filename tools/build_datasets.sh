@@ -248,10 +248,15 @@ wav_find "$DEST_48000"  > "$WORK/list_48000.txt"
 wav_find "$DEST_96000"  > "$WORK/list_96000.txt"
 
 # ---- 5) Extractor je Rate (Fortsetzung via <out>.done, kein --overwrite) --
+# WP-75: Anzahl exportierter Reflexionskoeffizienten. Der C-Kern rechnet mit
+# Ordnung 64; das neuronale Netz soll den vollen Vektor sehen (vorher 12).
+COEFS="${COEFS:-64}"
+
 run_extract() {
     local rate="$1" list="$2" out="$3"
-    echo ">> Extrahiere $rate Hz -> $out"
-    "$TOOL" --list "$list" --out "$out" --jobs "$JOBS" --stats
+    echo ">> Extrahiere $rate Hz -> $out (coefficients=$COEFS)"
+    "$TOOL" --list "$list" --out "$out" --jobs "$JOBS" --stats \
+            --coefficients "$COEFS"
 }
 
 run_extract 44100 "$WORK/list_44100.txt" "$WORK/dataset_44100.csv"

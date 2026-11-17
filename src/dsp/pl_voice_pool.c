@@ -24,7 +24,8 @@
 
 /* WP-75: Anzahl der k, die das Netz verarbeitet (k1..k12). Lokal definiert,
  * damit die Diagnose auch ohne NN-Build uebersetzt. */
-#define PL_VP_NN_K_COUNT ( 12 )
+/* WP-75: Das Netz liefert seit dem Umbau den vollen 64er-Vektor. */
+#define PL_VP_NN_K_COUNT ( 64 )
 
 /* Klasse-2-Atomik (WP-32a): `maxVoices` wird vom Control-Thread gesetzt und
  * im Audio-Thread als Schleifengrenze gelesen. Relaxed genuegt. Jede

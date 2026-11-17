@@ -38,10 +38,13 @@ import torch.nn as nn
 RATES = (44100, 48000, 96000)
 RATE_CHOICES = (*[str(r) for r in RATES], "all")
 
-N_COEF = 12          # Koeffizienten k1..k12 (Reflexionskoeffizienten)
-N_FEATURES = 13      # 12 Quell-Koeffizienten + 1 Pitch-Faktor
-HIDDEN = 64          # Neuronen je versteckter Schicht
-N_LAYERS = 3         # versteckte Schichten
+# WP-75: Der C-Kern liefert 64 Reflexionskoeffizienten (Lag-Window entfernt,
+# Huellenfehler gegen Cepstrum 1,90 dB). Das Netz sieht und liefert den vollen
+# Vektor. Die Architektur bleibt bewusst klein (CPU-Inferenz im Audio-Thread):
+# 65 -> 64 -> 128 -> 64 -> 64 sind rund 25k Parameter.
+N_COEF = 64          # Koeffizienten k1..k64 (Reflexionskoeffizienten)
+N_FEATURES = N_COEF + 1   # 64 Quell-Koeffizienten + 1 Pitch-Faktor
+HIDDEN_SIZES = (64, 128, 64)   # versteckte Schichten
 
 ENV_N_FREQS = 40     # Frequenzstutzstellen fuer den dB-Huellenfehler
 ENV_F_MIN_HZ = 100.0
@@ -143,50 +146,38 @@ def _pair_weights(path_id: np.ndarray, src: np.ndarray, mode: str) -> np.ndarray
 # Huellen-Loss in torch (differenzierbar)
 # --------------------------------------------------------------------------- #
 
-def _step_matrices(device: torch.device, dtype: torch.dtype):
-    """Konstantmatrizen der Levinson-step-up-Rekursion.
+def _direct_from_reflection_torch(k: torch.Tensor) -> torch.Tensor:
+    """``k`` (B, order) -> Direktform ``a`` (B, order+1) mit ``a[:,0] = 1``.
 
-    Stufe ``i`` ist ``next = M_i @ cur`` mit ``M_i = B_i + k_i * D_i``;
-    ``B_i`` ist die Einheitsmatrix ohne den Diagonaleintrag ``(i,i)``,
-    ``D_i`` traegt ``+1`` auf ``(i,0)`` und ``-1`` auf ``(j, i-j)`` fuer
-    ``1 <= j < i``.  Damit besteht die Rekursion aus 12 batched Matrizen statt
-    aus 78 Einzeloperationen.
+    Schrittweise Rekursion (step-up) ueber die Batch-Achse. Frueher wurde
+    daraus ein Zwischentensor ``(B, order, order+1, order+1)`` gebaut - bei
+    Ordnung 64 sind das 4,4 GB pro 4096er-Batch. Diese Form braucht nur
+    ``O(B * order)`` Speicher und erlaubt deshalb grosse Batches.
     """
-    order = N_COEF
-    size = order + 1
-    eye = torch.eye(size, device=device, dtype=dtype)
-    base = torch.zeros(order, size, size, device=device, dtype=dtype)
-    delta = torch.zeros_like(base)
+    batch, order = k.shape
+    cur = torch.cat([
+        torch.ones(batch, 1, device=k.device, dtype=k.dtype),
+        torch.zeros(batch, order, device=k.device, dtype=k.dtype),
+    ], dim=1)
     for i in range(1, order + 1):
-        base[i - 1] = eye
-        base[i - 1, i, i] = 0.0
-        delta[i - 1, i, 0] = 1.0
-        for j in range(1, i):
-            delta[i - 1, j, i - j] = -1.0
-    return base, delta
-
-
-def _direct_from_reflection_torch(
-    k: torch.Tensor, base: torch.Tensor, delta: torch.Tensor
-) -> torch.Tensor:
-    """``k`` (B,12) -> Direktform ``a`` (B,13) mit ``a[:,0] = 1``."""
-    batch = k.shape[0]
-    mats = base.unsqueeze(0) + k.unsqueeze(-1).unsqueeze(-1) * delta.unsqueeze(0)
-    vec = torch.zeros(batch, N_COEF + 1, 1, device=k.device, dtype=k.dtype)
-    vec[:, 0, 0] = 1.0
-    for i in range(N_COEF):
-        vec = torch.bmm(mats[:, i], vec)
-    return vec.squeeze(-1)
+        ki = k[:, i - 1].unsqueeze(-1)
+        if i > 1:
+            mirrored = cur[:, 1:i].flip(-1)
+            head = torch.cat([cur[:, :1],
+                              cur[:, 1:i] - ki * mirrored,
+                              ki], dim=1)
+            cur = torch.cat([head, cur[:, i + 1:]], dim=1)
+        else:
+            cur = torch.cat([cur[:, :1], ki], dim=1)
+    return cur
 
 
 def _hull_db_torch(
     k: torch.Tensor,
-    base: torch.Tensor,
-    delta: torch.Tensor,
     e: torch.Tensor,
 ) -> torch.Tensor:
-    """dB-Huellkurve ``(B, F)`` aus Reflexionskoeffizienten ``(B,12)``."""
-    a = _direct_from_reflection_torch(k, base, delta)
+    """dB-Huellkurve ``(B, F)`` aus Reflexionskoeffizienten ``(B, order)``."""
+    a = _direct_from_reflection_torch(k)
     # e ist (F, 12) mit e[f, l] = exp(-j (l+1) w_f)
     a_sum = torch.matmul(a[:, 1:].to(e.dtype), e.transpose(0, 1))  # (B, F)
     mag = (1.0 - a_sum).abs().clamp_min(_EPS)
@@ -199,16 +190,18 @@ def _hull_db_torch(
 # --------------------------------------------------------------------------- #
 
 class FormantMLP(nn.Module):
-    """13 -> n x hidden (tanh) -> 12, lineare Ausgabe der Differenz."""
+    """65 -> 64 -> 128 -> 64 (tanh) -> 64, lineare Ausgabe der Differenz."""
 
-    def __init__(self, n_in: int = N_FEATURES, hidden: int = HIDDEN,
-                 n_out: int = N_COEF, n_layers: int = N_LAYERS) -> None:
+    def __init__(self, n_in: int = N_FEATURES,
+                 hidden_sizes: tuple[int, ...] = HIDDEN_SIZES,
+                 n_out: int = N_COEF) -> None:
         super().__init__()
         self.body = nn.ModuleList()
+        self.hidden_sizes = tuple(hidden_sizes)
         prev = n_in
-        for _ in range(n_layers):
-            self.body.append(nn.Linear(prev, hidden))
-            prev = hidden
+        for h in self.hidden_sizes:
+            self.body.append(nn.Linear(prev, h))
+            prev = h
         self.out = nn.Linear(prev, n_out)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -266,11 +259,16 @@ def _load_rate(rate: int, pairs_dir: Path) -> dict:
     pitch = np.log2(f0_tgt / f0_src).astype(np.float32)
     x = np.concatenate([z_src, pitch[:, None]], axis=1).astype(np.float32)
 
+    n_frames = int(k.shape[0])
+    # WP-75: Mit Ordnung 64 belegt k allein 1,5 GB (5,8 Mio Frames x 64);
+    # ab hier wird es nicht mehr gebraucht.
+    del k, f0
+
     return {
         "x": x, "z_src": z_src, "z_tgt": z_tgt,
         "split": split, "path_id": path_id, "src": src,
         "mean": mean, "std": std,
-        "n_frames": int(k.shape[0]),
+        "n_frames": n_frames,
     }
 
 
@@ -419,22 +417,23 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
         src_tr = np.concatenate([src_tr, src_tr[pick]])
     w_tr = _pair_weights(data["path_id"], src_tr, args.weighting)
 
-    # Ziel-Huellen einmal vorab (in numpy) berechnen.
+    # WP-75: Die Ziel-Huellen des TRAININGS werden NICHT mehr vorab in numpy
+    # gerechnet. Bei Ordnung 64 sind das 5,8 Mio Frames x 64 in float64 (2,9 GB)
+    # plus 40 dB-Stuetzwerte (1,9 GB) - ein Block von ein bis zwei Minuten reine
+    # CPU-Zeit, bevor die GPU ueberhaupt etwas tut. Die Huelle der Zielwerte
+    # entsteht jetzt im Batch auf der GPU (siehe Trainingsschleife).
+    # Vorberechnet bleibt nur die Validierungsmenge (757k Zeilen, ~0,6 GB).
     std = data["std"].astype(np.float64)
     mean = data["mean"].astype(np.float64)
     freqs = np.geomspace(ENV_F_MIN_HZ, ENV_F_NYQ_FRACTION * rate, ENV_N_FREQS)
     t_hull = time.perf_counter()
-    k_tgt_tr = z_tgt_tr.astype(np.float64) * std + mean
-    db_tr, uns_tr = _envelope_db(k_tgt_tr, freqs, rate)
-    del k_tgt_tr, z_tgt_tr
-    k_tgt_val = z_tgt_val.astype(np.float64) * std + mean
-    db_val, uns_val = _envelope_db(k_tgt_val, freqs, rate)
-    k_src_val = z_src_val.astype(np.float64) * std + mean
-    db_src_val, _ = _envelope_db(k_src_val, freqs, rate)
-    del k_tgt_val, k_src_val
-    print(f"[{rate}] Ziel-Huellen vorberechnet in "
+    db_val, uns_val = _envelope_db(
+        z_tgt_val.astype(np.float64) * std + mean, freqs, rate)
+    db_src_val, _ = _envelope_db(
+        z_src_val.astype(np.float64) * std + mean, freqs, rate)
+    print(f"[{rate}] Val-Huellen vorberechnet in "
           f"{time.perf_counter() - t_hull:.1f} s "
-          f"(instabile Frames: Training {uns_tr}, Validierung {uns_val})",
+          f"(instabile Validierungs-Frames: {uns_val})",
           flush=True)
 
     device = torch.device(
@@ -451,7 +450,7 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
               flush=True)
 
     dtype = torch.float32
-    base, delta = _step_matrices(device, dtype)
+    hidden_sizes = tuple(getattr(args, "hidden_sizes", HIDDEN_SIZES))
     w_rad = 2.0 * np.pi * freqs / float(rate)
     e_np = np.exp(-1j * np.outer(w_rad, np.arange(1, N_COEF + 1)))
     e_t = torch.from_numpy(e_np).to(torch.complex64).to(device)
@@ -460,16 +459,24 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
 
     x_tr_t = torch.from_numpy(x_tr).to(device)
     z_src_tr_t = torch.from_numpy(z_src_tr).to(device)
-    db_tr_t = torch.from_numpy(db_tr).to(device)
+    z_tgt_tr_t = torch.from_numpy(z_tgt_tr).to(device)
     w_tr_t = torch.from_numpy(w_tr).to(device)
     x_val_t = torch.from_numpy(x_val).to(device)
     z_src_val_t = torch.from_numpy(z_src_val).to(device)
+    z_tgt_val_t = torch.from_numpy(z_tgt_val).to(device)
     db_val_t = torch.from_numpy(db_val).to(device)
     db_src_val_t = torch.from_numpy(db_src_val).to(device)
+    # WP-75: Die numpy-Originale werden nach dem Kopieren nicht mehr gebraucht
+    # (Ordnung 64: x/z_src/z_tgt sind je ~1,5 GB).
+    n_train_rows = int(x_tr.shape[0])
+    n_val_rows = int(x_val.shape[0])
+    # Nur die grossen Trainings-Arrays (je ~1,5 GB) freigeben; die
+    # Validierungs-Arrays brauchen die Abschlussmetriken noch.
+    del x_tr, z_src_tr, z_tgt_tr, w_tr
 
     def hull_loss(z_src_b, pred_b, db_b, w_b=None):
         k_pred = (z_src_b + pred_b) * std_t + mean_t
-        db_pred = _hull_db_torch(k_pred, base, delta, e_t)
+        db_pred = _hull_db_torch(k_pred, e_t)
         err = (db_pred - db_b).abs()
         pair = err.mean(dim=1)
         if w_b is None:
@@ -488,24 +495,24 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
             pred = model(x_t[s:s + VAL_BATCH])
             k_pred = (z_src_t[s:s + VAL_BATCH] + pred) * std_t + mean_t
             preds.append(pred)
-            dbs.append(_hull_db_torch(k_pred, base, delta, e_t))
+            dbs.append(_hull_db_torch(k_pred, e_t))
         return torch.cat(preds), torch.cat(dbs)
 
     # Nullinie: Netz liefert 0, die Vorhersage ist die Quelle selbst.
     with torch.no_grad():
         null_loss = float((db_src_val_t - db_val_t).abs().mean())
 
-    model = FormantMLP(hidden=args.hidden, n_layers=args.hidden_layers).to(device)
+    model = FormantMLP(hidden_sizes=hidden_sizes).to(device)
     n_params = int(sum(p.numel() for p in model.parameters()))
     opt = torch.optim.Adam(model.parameters(), lr=args.lr,
                            weight_decay=args.weight_decay)
     gen = torch.Generator(device="cpu")
     gen.manual_seed(args.seed)
 
-    print(f"[{rate}] {int(x_tr.shape[0])} Training "
+    print(f"[{rate}] {n_train_rows} Training "
           f"({int(train_mask.sum())} echt + {n_identity} Identity) / "
           f"{int(val_mask.sum())} Validierung, {n_params} Parameter "
-          f"({args.hidden_layers}x{args.hidden}), Huellen-Loss in dB, "
+          f"({'x'.join(str(h) for h in hidden_sizes)}), Huellen-Loss in dB, "
           f"weight-decay {args.weight_decay}, Nullinie {null_loss:.3f} dB",
           flush=True)
 
@@ -528,8 +535,8 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
             "train_db_letzte": train_loss,
             "nullinie_db": null_loss,
             "parameter": n_params,
-            "hidden": args.hidden,
-            "hidden_layers": args.hidden_layers,
+            "hidden_sizes": list(hidden_sizes),
+            "n_hidden_layers": len(hidden_sizes),
             "lr": args.lr,
             "batch_size": args.batch_size,
             "weight_decay": args.weight_decay,
@@ -546,26 +553,28 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
     history: list[dict] = []
     epochs_run = 0
     batch = args.batch_size
-    n_train = x_tr.shape[0]
+    n_train = n_train_rows
 
     for epoch in range(1, args.epochs + 1):
         epochs_run = epoch
         t_epoch = time.perf_counter()
         model.train()
         perm = torch.randperm(n_train, generator=gen).to(device)
-        # Einmal mischen, dann zusammenhaengend slicen.
-        xp = x_tr_t[perm]
-        zp = z_src_tr_t[perm]
-        dp = db_tr_t[perm]
-        wp = w_tr_t[perm]
+        # WP-75: KEINE vollstaendige Permutationskopie mehr. Sie kostete mit
+        # Ordnung 64 rund 4 GB GPU-Speicher (65+64+40+1 Werte mal 6 Mio
+        # Zeilen) und musste jede Epoche neu geschrieben werden - der Grund
+        # fuer CUDA out of memory und die schlechte GPU-Auslastung. Jetzt
+        # werden nur die Batch-Indizes gegathert.
         total = torch.zeros((), device=device)
         for start in range(0, n_train, batch):
-            xb = xp[start:start + batch]
-            zb = zp[start:start + batch]
-            db = dp[start:start + batch]
-            wb = wp[start:start + batch]
+            idx = perm[start:start + batch]
+            xb = x_tr_t[idx]
+            zb = z_src_tr_t[idx]
+            # Ziel-Huelle im Batch auf der GPU (statt vorab in numpy).
+            dbb = _hull_db_torch(z_tgt_tr_t[idx] * std_t + mean_t, e_t)
+            wb = w_tr_t[idx]
             pred = model(xb)
-            loss, _ = hull_loss(zb, pred, db, wb)
+            loss, _ = hull_loss(zb, pred, dbb, wb)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
@@ -615,8 +624,7 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
         pred_best, db_pred_val = eval_chunks(x_val_t, z_src_val_t)
         best_val_loss = float((db_pred_val - db_val_t).abs().mean())
         db_pred_np = db_pred_val.cpu().numpy().astype(np.float64)
-        dz_best = (pred_best
-                   - torch.from_numpy(z_tgt_val).to(device)).cpu().numpy()
+        dz_best = (pred_best - z_tgt_val_t).cpu().numpy()
         # Normierter MSE bleibt als Diagnose (nicht mehr Trainingsziel).
         best_val_mse = float(np.mean(dz_best.astype(np.float64) ** 2))
         # Pitchfaktor 0: Vorhersage muss nahe der Quelle liegen.
@@ -645,8 +653,8 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
         "epochen_limit": args.epochs,
         "patience": args.patience,
         "parameter": n_params,
-        "hidden": args.hidden,
-        "hidden_layers": args.hidden_layers,
+        "hidden_sizes": list(hidden_sizes),
+        "n_hidden_layers": len(hidden_sizes),
         "lr": args.lr,
         "batch_size": args.batch_size,
         "weight_decay": args.weight_decay,
@@ -656,7 +664,7 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
         "seed": args.seed,
         "device": str(device),
         "paare": {
-            "training": int(x_tr.shape[0]),
+            "training": n_train_rows,
             "training_echt": int(train_mask.sum()),
             "training_identity": int(n_identity),
             "validierung": int(val_mask.sum()),
@@ -717,6 +725,14 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
 # CLI
 # --------------------------------------------------------------------------- #
 
+def _parse_hidden_sizes(text: str) -> tuple[int, ...]:
+    """``"64,128,64"`` -> ``(64, 128, 64)``."""
+    parts = [p.strip() for p in str(text).split(",") if p.strip()]
+    if not parts:
+        raise argparse.ArgumentTypeError("leere Liste")
+    return tuple(int(p) for p in parts)
+
+
 def build_parser() -> argparse.ArgumentParser:
     root = _repo_root()
     p = argparse.ArgumentParser(
@@ -745,10 +761,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Lernrate (Adam); kleiner gegen Overfitting")
     p.add_argument("--weight-decay", type=float, default=1e-4,
                    help="L2-Regularisierung im Optimizer")
-    p.add_argument("--hidden", type=int, default=HIDDEN,
-                   help="Neuronen je versteckter Schicht")
-    p.add_argument("--hidden-layers", type=int, default=N_LAYERS,
-                   help="Anzahl versteckter Schichten")
+    p.add_argument("--hidden-sizes", type=_parse_hidden_sizes,
+                   default=HIDDEN_SIZES,
+                   help="Neuronen je versteckter Schicht, kommagetrennt")
     p.add_argument("--identity-fraction", type=float, default=0.2,
                    help="Anteil kuenstlicher Identity-Paare im Training "
                         "(0 = aus): Pitchfaktor 0, Ziel = Quelle")
@@ -770,9 +785,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.epochs < 1:
         print("Fehler: --epochs muss >= 1 sein", flush=True)
         return 2
-    if args.hidden < 1 or args.hidden_layers < 1:
-        print("Fehler: --hidden und --hidden-layers muessen >= 1 sein",
-              flush=True)
+    if not args.hidden_sizes or any(h < 1 for h in args.hidden_sizes):
+        print("Fehler: --hidden-sizes braucht Werte >= 1", flush=True)
         return 2
     if not args.pairs_dir.is_dir():
         print(f"Fehler: --pairs-dir nicht gefunden: {args.pairs_dir}", flush=True)

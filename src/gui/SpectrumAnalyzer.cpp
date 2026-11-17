@@ -21,7 +21,7 @@ namespace
     constexpr float kFMax = 20000.0f;
     constexpr float kDbMax = 6.0f;
     constexpr float kDbMin = -96.0f;
-    constexpr int   kEnvOrder = 12;      /* Netz-Domaene (NN-Kurve) */
+    constexpr int   kEnvOrder = 64;      /* Netz-Domaene (NN-Kurve, WP-75) */
     constexpr int   kEnvOrderLpc = 64;   /* volle Ordnung (Source-Kurve) */
 
     inline juce::Colour inputColour()  { return juce::Colour(0xff4a90e2); } /* blau  */
@@ -267,7 +267,7 @@ void SpectrumAnalyzer::analyse()
     }
 
     float kSrc[64] {};
-    float kNn[12] {};
+    float kNn[64] {};
     float fac = 1.0f;
     bool nnv = false;
     proc.readFormantDiag(kSrc, kNn, &fac, nnv);
@@ -488,7 +488,7 @@ void SpectrumAnalyzer::paint(juce::Graphics& g)
             { outputColour(), "Output" },
             { cepColour(),    "Cepstrum" },
             { sourceColour(), "Source-k64" },
-            { nnColour(),     "NN-k12" },
+            { nnColour(),     "NN-k64" },
             { f0Colour(),     "F0" },
         };
         g.setFont(10.0f);

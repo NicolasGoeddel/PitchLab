@@ -131,7 +131,7 @@ public:
 
     /* Konsistenter Snapshot der Formant-Daten.
      * `kSrc` erhaelt ALLE 64 Quell-Reflexionskoeffizienten (Ordnung 64),
-     * `kNn` die ersten 12 Ziel-k des Netzes (mehr gibt das Modell nicht her).
+     * `kNn` die 64 Ziel-k des Netzes (voller Vektor seit WP-75).
      * `nnValid` ist false, wenn der Build ohne NN laeuft oder noch keine
      * Inferenz gelaufen ist. Nur vom Message-/UI-Thread aufrufen. */
     void readFormantDiag(float* kSrc, float* kNn, float* factor,
@@ -168,7 +168,7 @@ private:
 
     /* Seqlock-Snapshot der Formant-Daten (Audio schreibt, UI liest). */
     static constexpr int kDiagKSrc = 64;   /* volle LPC-Ordnung */
-    static constexpr int kDiagKNn  = 12;   /* Netz-Domaene        */
+    static constexpr int kDiagKNn  = 64;   /* Netz-Domaene (WP-75) */
     std::atomic<uint32_t> diagSeq { 0 };
     std::array<float, kDiagKSrc> diagKSrc {};
     std::array<float, kDiagKNn> diagKNn {};

@@ -15,14 +15,14 @@
 /* Der Header ist generiert; diese Datei ist auf die Architektur des
  * 48-kHz-Modells zugeschnitten. Ein anderes Netz braucht hier eine Anpassung
  * (oder eine generische Schleife), keine stille Fehlbedienung. */
-#if PL_FNN_IN != 13
-#error "pl_formant_nn.c erwartet 13 Eingaenge (12 k + Pitchfaktor)"
+#if PL_FNN_IN != 65
+#error "pl_formant_nn.c erwartet 65 Eingaenge (64 k + Pitchfaktor)"
 #endif
 #if PL_FNN_OUT != PL_FNN_K_COUNT
-#error "pl_formant_nn.c erwartet 12 Ausgaenge (k1..k12)"
+#error "pl_formant_nn.c erwartet 64 Ausgaenge (k1..k64)"
 #endif
-#if PL_FNN_HIDDEN != 64
-#error "pl_formant_nn.c erwartet 64 Neuronen je versteckter Schicht"
+#if PL_FNN_MAX_WIDTH < PL_FNN_OUT
+#error "PL_FNN_MAX_WIDTH ist kleiner als die Ausgangsbreite"
 #endif
 #if PL_FNN_DENSE_LAYERS != 4
 #error "pl_formant_nn.c erwartet drei versteckte Schichten plus Ausgang"
@@ -67,12 +67,12 @@ void pl_formant_nn_reset(PL_FormantNN* nn)
 void pl_formant_nn_predict(PL_FormantNN* nn, const float* k, float factor,
                            int nSamples, float* out)
 {
-    float x[PL_FNN_IN];
-    float h1[PL_FNN_HIDDEN];
-    float h2[PL_FNN_HIDDEN];
+    float zsrc[PL_FNN_OUT];
+    float bufA[PL_FNN_MAX_WIDTH];
+    float bufB[PL_FNN_MAX_WIDTH];
     float delta[PL_FNN_OUT];
     float alpha, fresh;
-    int i;
+    int i, layer;
 
     if (nn == NULL || k == NULL || out == NULL)
         return;
@@ -89,15 +89,26 @@ void pl_formant_nn_predict(PL_FormantNN* nn, const float* k, float factor,
         if (!(sd > 1.0e-8))
             sd = 1.0;
         z = ((double)k[i] - (double)pl_fnn_center_mean[i]) / sd;
-        x[i] = isfinite(z) ? (float)z : 0.0f;
+        zsrc[i] = isfinite(z) ? (float)z : 0.0f;
+        bufA[i] = zsrc[i];
     }
-    x[PL_FNN_OUT] = log2f(factor);
+    bufA[PL_FNN_OUT] = log2f(factor);
 
-    /* 13 -> 64 -> 64 -> 64 -> 12 */
-    fnn_dense(x, PL_FNN_IN, pl_fnn_w1, pl_fnn_b1, PL_FNN_HIDDEN, h1, 1);
-    fnn_dense(h1, PL_FNN_HIDDEN, pl_fnn_w2, pl_fnn_b2, PL_FNN_HIDDEN, h2, 1);
-    fnn_dense(h2, PL_FNN_HIDDEN, pl_fnn_w3, pl_fnn_b3, PL_FNN_HIDDEN, h1, 1);
-    fnn_dense(h1, PL_FNN_HIDDEN, pl_fnn_w4, pl_fnn_b4, PL_FNN_OUT, delta, 0);
+    /* Generische Schichtschleife: Formen und Zeiger kommen aus dem generierten
+     * Header (pl_fnn_layer_in/out/w/b). Ein anderes Netz braucht damit nur
+     * einen neuen Header, keinen neuen C-Code. Die letzte Schicht ist linear,
+     * alle davor sind tanh. */
+    for (layer = 0; layer < PL_FNN_DENSE_LAYERS; ++layer) {
+        const int lin = pl_fnn_layer_in[layer];
+        const int lout = pl_fnn_layer_out[layer];
+        const int act = (layer + 1 < PL_FNN_DENSE_LAYERS) ? 1 : 0;
+        fnn_dense(bufA, lin, pl_fnn_layer_w[layer], pl_fnn_layer_b[layer],
+                  lout, bufB, act);
+        for (i = 0; i < lout; ++i)
+            bufA[i] = bufB[i];
+    }
+    for (i = 0; i < PL_FNN_OUT; ++i)
+        delta[i] = bufA[i];
 
     /* Zeitbasierte Glaettung: unabhaengig davon, ob der Aufrufer pro Block
      * oder pro Koeffizienten-Update rechnet. */
@@ -115,7 +126,7 @@ void pl_formant_nn_predict(PL_FormantNN* nn, const float* k, float factor,
         if (!(sd > 1.0e-8))
             sd = 1.0;
         /* Skip-Verbindung: Ziel = Quelle + Netzausgabe. */
-        zt = x[i] + delta[i];
+        zt = zsrc[i] + delta[i];
         kt = (float)((double)zt * sd + (double)pl_fnn_center_mean[i]);
         if (!isfinite((double)kt))
             kt = 0.0f;

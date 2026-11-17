@@ -47,6 +47,7 @@ numpy). `tools/` enthält die C- und Bash-Werkzeuge ohne Python-Umgebung.
 ```sh
 cd ml
 uv run pitchlab-train --rate 48000
+uv run pitchlab-train --rate 48000 --batch-size 32768 --epochs 120
 uv run pitchlab-train --rate all --epochs 1500 --verbose
 ```
 
@@ -59,12 +60,22 @@ Je Rate entsteht ein eigenes Modell unter `<repo>/build-dg/models`:
 | `formant_model_<rate>.json` | Schichten (`dense` mit `weights`/`bias`, `tanh`), `input_mean/std`, `center_mean/std`, Feature-Reihenfolge, Skip-Verbindung |
 | `formant_model_<rate>.meta.json` | Epochen, bestes Validierungsmaß, Nullinie, dB-Hüllenfehler, Parameterzahl, Lernhistorie |
 
-Architektur: 13 Eingänge (12 normierte Quell-Koeffizienten + `log2(f0_ziel/f0_quelle)`),
-drei versteckte Schichten à 64 Neuronen mit `tanh` (`--hidden`, `--hidden-layers`),
-lineare Ausgabe von 12 Werten. Das Netz sagt die **Differenz** voraus
+Architektur: **65 Eingänge** (64 normierte Quell-Koeffizienten +
+`log2(f0_ziel/f0_quelle)`), versteckte Schichten **64 → 128 → 64** mit `tanh`
+(`--hidden-sizes 64,128,64`), lineare Ausgabe von **64** Werten (24.960
+Parameter). Das Netz sagt die **Differenz** voraus
 (`z_ziel = z_quelle + netz(x)`), „nichts ändern" ist damit der natürliche
 Startpunkt. Die Schichtgewichte stehen als `[eingang][ausgang]` im JSON
 (RTNeural-Konvention), damit ein späterer Tausch möglich bleibt.
+
+Seit WP-75 rechnet das Netz auf dem vollen 64er-Vektor, weil der Kern ohne
+Lag-Window scharfe Formanten über alle Ordnungen liefert. Zwei Hinweise zur
+Laufzeit: Die Ziel-Hülle entsteht **im Batch auf der GPU** (vorher in numpy:
+113 s CPU-Block), und die Levinson-Rekursion läuft schrittweise über die
+Batch-Achse (vorher ein `(B, 64, 65, 65)`-Tensor mit 4,4 GB). Zusammen erlaubt
+das große Batches; gemessen: Batch 32768 → 5,2 s je Epoche und im Lauf
+90 % mittlere GPU-Auslastung (Spitze 100 %). Kleine Batches (1024) sind etwa
+zwanzigmal langsamer.
 
 Trainingsziel ist **ausschließlich der dB-Fehler der Spektralhüllkurve**
 (Levinson-Durbin in torch, also differenzierbar). Referenz ist der Hüllenfehler

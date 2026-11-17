@@ -8,6 +8,53 @@
 
 ---
 
+## WP-75 — Neuronales Formant-Mapping auf 64 Koeffizienten (2026-11-17)
+
+**Datensatz neu.** `tools/pl_dataset_gen` konnte `--coefficients` bereits bis
+64; `tools/build_datasets.sh` setzt es jetzt über `COEFS` (Default 64). Lauf
+48 kHz mit der reparierten Analyse: **3613 Dateien, 7.915.786 Frames, 5,69 GB
+CSV**. `prepare.py` rechnet mit `N_K = 64`: 5.804.406 Frames, 5.766.594 Paare
+(Training 5.009.217 / Validierung 757.377) in 34 s. 44,1/96 kHz sind nicht neu
+erzeugt (der Kern nutzt 48 kHz; für 44,1 fehlt der resampelte Baum).
+
+**Architektur.** 65 → 64 → 128 → 64 (tanh) → 64, **24.960 Parameter**. Verlust
+unverändert die dB-Hülle (Levinson in torch); die Ziel-Hülle entsteht jetzt im
+Batch auf der GPU statt vorab in numpy.
+
+**Tempo (gemessene Ist-Werte).**
+
+| Größe | vorher | nachher |
+|---|---|---|
+| Hüllen-Vorberechnung (CPU) | 113 s | **16 s** (nur Validierung) |
+| Epoche, Batch 1024 | 103,6 s | — |
+| Epoche, Batch 32768 | — | **5,2 s** |
+| GPU-Auslastung im Lauf | ~25 % | **Mittel 90,4 %, Spitze 100 %** |
+
+Drei Ursachen: (1) Die Permutationskopie aller Trainingsdaten je Epoche kostete
+bei Ordnung 64 rund 4 GB GPU-Speicher; jetzt werden nur die Batch-Indizes
+gegathert. (2) Die Levinson-Rekursion baute einen `(B, 64, 65, 65)`-Tensor
+(4,4 GB bei B = 4096); sie läuft jetzt schrittweise über die Batch-Achse.
+(3) Die Ziel-Hüllen wurden in float64 vorberechnet (2,9 + 1,9 GB).
+
+**Ergebnis (120 Epochen, Batch 32768, lr 3e-4).** Training 3,626 dB,
+Validierung **4,291 dB gegen Nullinie 5,128 dB (−16,3 %)**, Export-Rückprüfung
+max 6,7e-07. Der Verlauf fällt bis etwa Epoche 90 und bleibt dann flach,
+während das Trainingsloss weiter sinkt (leichtes Überfitting). Checkpoints: das
+jeweils beste Modell wird bei jeder Verbesserung sofort auf Platte geschrieben.
+
+**C-Integration.** `pl_formant_nn` rechnet die Schichten generisch über
+`pl_fnn_layer_in/out/w/b` aus dem generierten Header (kein hartcodiertes Netz
+mehr). `PL_FNN_K_COUNT`, `PL_VP_NN_K_COUNT`, `kDiagKNn` und die NN-Kurve der
+Anzeige stehen auf 64, die Legende heißt „NN-k64". Gewichte:
+`src/dsp/pl_formant_weights.h` (402 KB, 24.960 Parameter, SHA256 im Header).
+
+**Live-Messung (Pitch-Sync FFT, +12 HT, Bandenergie).** Modus 3 (NN) und
+Modus 1 (LPC) sind praktisch gleichauf (Formant 1200 Hz: −29,8 gegen −28,6 dB);
+der mitgewanderte zweite Formant bei 2400 Hz liegt 30 dB tiefer als ohne Stufe.
+Offen: der tiefe erste Formant (700 Hz) wandert noch teilweise mit (−40,1 dB
+gegen −25,7 dB im Band 1300–1500) — die Pre-Emphasis lässt unter 800 Hz wenig
+Auflösung.
+
 ## WP-75 — LPC-Analyse: Lag-Window raus, Blende und Pegel nachgezogen (2026-11-17)
 
 **Messbasis (neu).** `tests/lpc_env_test.c` (ctest `lpc_env`) vergleicht die

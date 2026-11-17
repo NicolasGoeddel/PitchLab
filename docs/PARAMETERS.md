@@ -737,6 +737,9 @@ Forward-Filter; der Pegel wird über das im Vorlauf gemessene Verhältnis
 angehoben). `bewahren (NN)` ist wie `bewahren`, ersetzt aber die starre Hülle
 durch das gelernte Formant-Mapping (48-kHz-Modell, nur wirksam, wenn der Build
 mit `PL_ENABLE_FORMANT_NN` gebaut wurde; sonst verhält es sich wie `bewahren`).
+Seit WP-75 rechnet das Netz auf dem **vollen 64er-Vektor** (65 → 64 → 128 → 64
+→ 64, 24.960 Parameter); gemessen ist es im Pitch-Sync-FFT praktisch gleichauf
+mit der starren Hülle, der mitgewanderte zweite Formant liegt 30 dB tiefer.
 
 **Choice-Indizes (ab dem ersten Commit fest):** `aus`=0, `bewahren`=1,
 `entfernen`=2, `bewahren (NN)`=3. Die ersten drei Indizes bleiben unverändert

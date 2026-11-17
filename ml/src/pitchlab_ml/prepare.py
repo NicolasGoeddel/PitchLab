@@ -39,7 +39,10 @@ import pandas as pd
 RATES = (44100, 48000, 96000)
 RATE_CHOICES = (*[str(r) for r in RATES], "all")
 
-FEATURE_COLS = [f"k{i}" for i in range(1, 13)]
+# WP-75: Der C-Kern liefert seit dem Lag-Window-Wegfall scharfe 64-Ordnung-
+# Formanten; das Netz bekommt den vollen Vektor (vorher k1..k12).
+N_K = 64
+FEATURE_COLS = [f"k{i}" for i in range(1, N_K + 1)]
 READ_COLS = ["datei", "pos", "f0", "conf", "rms", *FEATURE_COLS, "status"]
 CHUNK_ROWS = 400_000
 
@@ -404,7 +407,7 @@ def prepare_rate(rate: int, args: argparse.Namespace) -> dict:
 
         if res is None:
             frame_parts.append({
-                "k": np.empty((0, 12), dtype=np.float32),
+                "k": np.empty((0, N_K), dtype=np.float32),
                 "f0": np.empty(0, dtype=np.float32),
                 "t": np.empty(0, dtype=np.float32),
                 "conf": np.empty(0, dtype=np.float32),
@@ -446,7 +449,7 @@ def prepare_rate(rate: int, args: argparse.Namespace) -> dict:
 
     if not frame_parts:
         frames = {
-            "k": np.empty((0, 12), dtype=np.float32),
+            "k": np.empty((0, N_K), dtype=np.float32),
             "f0": np.empty(0, dtype=np.float32),
             "t": np.empty(0, dtype=np.float32),
             "conf": np.empty(0, dtype=np.float32),
@@ -488,8 +491,8 @@ def prepare_rate(rate: int, args: argparse.Namespace) -> dict:
         k_mean = k_train.mean(axis=0)
         k_std = k_train.std(axis=0)
     else:
-        k_mean = np.zeros(12, dtype=np.float64)
-        k_std = np.ones(12, dtype=np.float64)
+        k_mean = np.zeros(N_K, dtype=np.float64)
+        k_std = np.ones(N_K, dtype=np.float64)
 
     runtime = time.perf_counter() - t_start
     index_hash = _hash_index({**frames, **pairs})

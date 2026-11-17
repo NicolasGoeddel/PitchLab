@@ -1,8 +1,8 @@
 /*
  * PitchLab - WP-75: Neuronales Formant-Mapping (Inferenz, reines C11)
  *
- * Rechnet ein kleines MLP (13 -> 3x64 tanh -> 12) auf den Reflexions-
- * koeffizienten. Die Gewichte liegen als const-Arrays im generierten
+ * Rechnet ein kleines MLP (65 -> 64 -> 128 -> 64 tanh -> 64) auf den
+ * Reflexionskoeffizienten. Die Gewichte liegen als const-Arrays im generierten
  * pl_formant_weights.h (erzeugt von ml/src/pitchlab_ml/export_weights.py),
  * nicht als Datei: kein Parsing, keine Allokation, kein Datei-IO im Audio-Pfad.
  *
@@ -11,7 +11,7 @@
  * veraenderter Tonhoehe tatsaechlich mitbewegt (gelernt aus VocalSet).
  *
  * Sicherheit:
- *   - Eingang sind k1..k12 einer Ordnung-64-Analyse, exakt wie im
+ *   - Eingang sind k1..k64 einer Ordnung-64-Analyse, exakt wie im
  *     Trainingsdatensatz (tools/pl_dataset_gen.c nutzt dieselbe
  *     pl_lpc_shared-Analyse).
  *   - Ausgang wird auf |k| <= PL_FNN_K_MAX geklemmt. Das Netz ist ungebunden;
@@ -33,9 +33,10 @@
 extern "C" {
 #endif
 
-/* Anzahl der vom Modell verarbeiteten Koeffizienten (k1..k12). Die Analyse
- * laeuft weiter mit PL_LPC_ORDER (64); nur die ersten zwoelf werden ersetzt. */
-#define PL_FNN_K_COUNT  ( 12 )
+/* Anzahl der vom Modell verarbeiteten Koeffizienten (k1..k64). WP-75: seit dem
+ * Lag-Window-Wegfall liefert die Analyse scharfe Formanten ueber alle
+ * Ordnungen; das Netz sieht und ersetzt deshalb den vollen Vektor. */
+#define PL_FNN_K_COUNT  ( 64 )
 
 /* Harte Obergrenze der Ziel-k. Der Filteraufbau (step-up-Rekursion) ist fuer
  * |k| < 1 stabil; 0,999 ist dieselbe Notbremse wie in lpc_levinson(). */
@@ -63,10 +64,10 @@ void pl_formant_nn_reset(PL_FormantNN* nn);
 /*
  * Vorwaertspassage. Audio-Thread, allokationsfrei, deterministisch.
  *
- *   k       12 Reflexionskoeffizienten (k_1..k_12 der Ordnung-64-Analyse)
+ *   k       64 Reflexionskoeffizienten (k_1..k_64 der Ordnung-64-Analyse)
  *   factor  Pitch-Faktor > 0 (1.0 = unveraendert); wird als log2 uebergeben
  *   nSamples  Samples seit dem letzten Aufruf (fuer die zeitbasierte Glaettung)
- *   out     12 Ziel-k, bereits geklemmt und geglaettet
+ *   out     64 Ziel-k, bereits geklemmt und geglaettet
  *
  * Bei ungueltigem `factor` (< = 0, NaN) wird 1.0 angenommen; bei nicht
  * endlichen Eingaben wird der betroffene Koeffizient als 0 behandelt.
