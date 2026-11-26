@@ -32,7 +32,22 @@
 
 Create a disposable benchmark program in `tmp/perf_pkg_a_bench.c` (do NOT commit `tmp/` files; per `AGENTS.md`, `tmp/` is gitignored throwaway material).
 
-Compile it against `pl_core` (Release `-O3`) and measure `CLOCK_MONOTONIC` per-block processing times (mean µs, p99 µs, max µs, % of deadline, deadline miss count) over 3 seconds of audio (after 1 s warmup) at 48 kHz Stereo for:
+Compile it against `pl_core` (Release `-O3`) using a fast core-only build:
+
+```sh
+cmake -S . -B build-core -DCMAKE_BUILD_TYPE=Release -DPL_WITH_JUCE=OFF -DPL_BUILD_TESTS=OFF
+cmake --build build-core --parallel
+cc -O3 -std=c11 -Isrc/core -Isrc/dsp -Isrc/analysis -Isrc/midi \
+  tmp/perf_pkg_a_bench.c \
+  build-core/libpl_instance.a build-core/libpl_engine.a build-core/libpl_midi.a \
+  build-core/libpl_analysis.a build-core/libpl_dsp.a build-core/libpl_params.a \
+  -lm -o tmp/perf_pkg_a_bench
+./tmp/perf_pkg_a_bench
+```
+
+*(Note: After Step 5 extracts `pl_fft` into its own static library, append `build-core/libpl_fft.a` before `-lm` when re-running the benchmark in Step 6.)*
+
+Measure `CLOCK_MONOTONIC` per-block processing times (mean µs, p99 µs, max µs, % of deadline, deadline miss count) over 3 seconds of audio (after 1 s warmup) at 48 kHz Stereo for:
 
 | Scenario | Motor | Formant | Voices | Block | Input Signal |
 |---|---|---|---:|---:|---|
@@ -198,12 +213,14 @@ In `src/dsp/pl_poly_engine.c`, both `vo->psync` (direct path `P(x)`) and `vo->ps
    - Verify `lpc_inverse`, `lpc_jitter`, `lpc_shared`, `psola_formant`, `psola_mix`, `psync` remain green (and `lpc_inverse` stays at ≤ −90 dB).
 
 ### 4b. Remove UI Diagnostics & NN Inference from the Audio Thread
-1. **Move diagnostic NN inference off the audio thread:**
+1. **Move diagnostic NN inference off the audio thread (keep C/CMake visibility clean!):**
    - **Problem:** `PluginProcessor::processBlock()` calls `publishFormantDiag()` → `pl_instance_get_formant_diag()` → `pl_voice_pool_get_formant_diag()` on EVERY audio callback, running `pl_formant_nn_predict()` (65→64→64→64→64 MLP) on the audio thread!
+   - **Important CMake constraint:** `PL_ENABLE_FORMANT_NN` is a `PRIVATE` compile definition on `pl_dsp` (`CMakeLists.txt:190`). Do **NOT** `#include "pl_formant_nn.h"` in `PluginProcessor.cpp`! Keep the NN call encapsulated inside `pl_dsp` / `pl_instance`.
    - **Fix:**
-     - Split `pl_voice_pool_get_formant_diag` (or change `publishFormantDiag` to copy ONLY raw `srcK[64]`, `factor`, `lpcTime`, `lpcActive` via a fast, pure-copy helper `pl_instance_get_formant_src_diag(...)` that NEVER calls `pl_formant_nn_predict`!).
-     - Keep a `PL_FormantNN diagNn` member inside `PluginProcessor` (or `SpectrumAnalyzer`) initialized in `prepareToPlay()`, and run `pl_formant_nn_predict()` ONLY inside `PluginProcessor::readFormantDiag()` (called at 15 Hz on the UI thread by `SpectrumAnalyzer::analyse()`, ONLY while the editor is open!).
-     - Even better: add an `std::atomic<bool> editorVisible { false };` toggled in `PluginEditor` constructor/destructor so `pushAnalyzer()` and `publishFormantDiag()` are completely skipped on the audio thread when the plugin window is closed!
+     - Add an `std::atomic<bool> editorVisible { false };` flag on `PluginProcessor` (set `true` in `PluginEditor` constructor, `false` in `PluginEditor` destructor) so `pushAnalyzer()` and `publishFormantDiag()` are **completely skipped** on the audio thread when the plugin window is closed!
+     - On the **audio thread** (`publishFormantDiag()`): call a lightweight, pure-copy C helper (e.g. `pl_instance_get_formant_src_diag(instance, kSrc, 64, &factor, &lpcTime, &lpcActive)`) that ONLY copies the 64 `srcK` floats + `factor` + `lpcTime` + `lpcActive` into the seqlock — **NEVER** calls `pl_formant_nn_predict()`!
+     - On the **UI/Message thread** (`PluginProcessor::readFormantDiag()`, called at 15 Hz by `SpectrumAnalyzer::analyse()`): read the seqlock snapshot (`kSrc`, `factor`, `lpcTime`, `lpcActive`) and, if `lpcActive`, call a **UI-thread-only** C helper inside `pl_instance` → `pl_voice_pool` (which keeps the existing `diagNn` state under `#if PL_ENABLE_FORMANT_NN` inside `pl_dsp`) to compute `kNn[64]`. Because `diagNn` is then accessed ONLY from the Message/UI thread (`prepareToPlay` and `readFormantDiag`), there is zero audio-thread overhead and zero data race!
+     - Keep `pl_instance_get_formant_diag()` working (or update any unit test calling it) if existing tests call it directly.
 2. **Do NOT run LPC in Phase Vocoder (`src/dsp/pl_poly_engine.c` lines 1086–1115):**
    - Add `eng->motor != PL_VOICE_MOTOR_VOCODER` to the guard around `pl_lpc_shared_process(...)` in `pl_poly_engine.c`! The Phase Vocoder uses Cepstrum (`pl_formant.c`), never LPC, and `SpectrumAnalyzer` already renders the Cepstrum curve on the UI thread. Running order-64 LPC on the audio thread in Phase Vocoder is pure waste.
 
@@ -221,7 +238,7 @@ In `src/analysis/pl_pitch_detect.c`, `pl_analyse_window()` computes YIN's differ
 
 ### Exact Changes
 1. **`CMakeLists.txt`:**
-   - Extract `pl_fft` as a small static library (`src/dsp/pl_fft.c`, `third_party/kissfft/kiss_fft.c`, `third_party/kissfft/kiss_fftr.c`, linking `m`) and link `pl_fft` publicly into BOTH `pl_dsp` and `pl_analysis` (pure C11, zero circular dependencies, passes `core_include_hygiene`).
+   - Extract `pl_fft` as a small static library (`src/dsp/pl_fft.c`, `third_party/kissfft/kiss_fft.c`, `third_party/kissfft/kiss_fftr.c`), give it `target_include_directories(pl_fft PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/dsp ${CMAKE_CURRENT_SOURCE_DIR}/third_party/kissfft)`, link `m`, and link `pl_fft` `PUBLIC` into BOTH `pl_dsp` and `pl_analysis` (pure C11, zero circular dependencies, passes `core_include_hygiene`, and all existing test targets automatically inherit `pl_fft`).
 2. **`src/analysis/pl_pitch_detect.c`:**
    - Preallocate two real-FFT handles in `pl_pitch_detect_prepare()` (freed in `destroy()`):
      - Short path: `fftShort` of size `1024` (covers `W + tauMax = 512 + 219 = 731 <= 1024`).
@@ -273,3 +290,4 @@ In `src/analysis/pl_pitch_detect.c`, `pl_analyse_window()` computes YIN's differ
 - **Do not over-scope:** Leave E-Bass detection tuning, PSOLA 60 Hz limit, NN formant wiring, and PSOLA/PSYNC 128-sample latency offset for Packages B and C.
 - **Keep `ab_null` bit-identical:** Never touch `pl_fft_forward`/`pl_fft_backward` or `sparta_pitch_shift.c`'s math.
 - **User communication language:** Keep all user-facing messages in German per the user's instruction, following `AGENTS.md` (effect first, plain language, end with „Was heißt das für dich?“).
+
