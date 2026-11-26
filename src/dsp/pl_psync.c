@@ -128,14 +128,14 @@ struct PL_Psync {
     double period;       /* aktuelle Periode in Samples (<=0 = unvoiced) */
 
     /* Vorallokierter FFT-Satz: pro Block wird die kleinste Groesse gewaehlt,
-     * die das aktuelle Fenster (L) fasst. Kein pl_fft_create im Audio-Pfad. */
+     * die das aktuelle Fenster (L) fasst. Kein pl_rfft_create im Audio-Pfad. */
     void*  fftSet[PL_PSYNC_MAX_LEVELS];
     int    fftSetN[PL_PSYNC_MAX_LEVELS];
     int    fftLevels;
 
-    float_complex* td;    /* Puffer in ALLOKATIONS-Groesse (Nfft)         */
-    float_complex* fd;
-    float_complex* syn;
+    float*         td;    /* Nfft reelle Samples                          */
+    float_complex* fd;    /* Nfft/2 + 1 komplexe Bins                     */
+    float_complex* syn;   /* Nfft/2 + 1 komplexe Bins                     */
     float*         win;   /* Nfft: Analysier/Synthese-Fenster (0..L-1 belegt) */
 
     /* Groessenwahl / Ueberblendung -------------------------------------- */
@@ -229,7 +229,7 @@ static void psync_free_buffers(PL_Psync* p)
     p->syn = NULL;
     for (c = 0; c < PL_PSYNC_MAX_LEVELS; ++c) {
         if (p->fftSet[c] != NULL)
-            pl_fft_destroy(&p->fftSet[c]);
+            pl_rfft_destroy(&p->fftSet[c]);
         p->fftSet[c] = NULL;
         p->fftSetN[c] = 0;
     }
@@ -265,13 +265,13 @@ static int psync_configure(PL_Psync* p, double sampleRate, int nChannels,
     half = p->Nfft / 2;
     p->lastNfft = p->Nfft;
 
-    /* FFT-Satz vorallokieren: alle Zweierpotenzen 64 .. Nfft. */
+    /* Reellen FFT-Satz vorallokieren: alle Zweierpotenzen 64 .. Nfft. */
     p->fftLevels = 0;
     {
         int n;
         for (n = PL_PSYNC_MIN_NFFT; n <= p->Nfft && p->fftLevels < PL_PSYNC_MAX_LEVELS;
              n <<= 1) {
-            if (!pl_fft_create(&p->fftSet[p->fftLevels], n)) {
+            if (!pl_rfft_create(&p->fftSet[p->fftLevels], n)) {
                 psync_free_buffers(p);
                 return 0;
             }
@@ -285,9 +285,9 @@ static int psync_configure(PL_Psync* p, double sampleRate, int nChannels,
     }
 
     p->win = (float*)calloc((size_t)p->Nfft, sizeof(float));
-    p->td  = (float_complex*)calloc((size_t)p->Nfft, sizeof(float_complex));
-    p->fd  = (float_complex*)calloc((size_t)p->Nfft, sizeof(float_complex));
-    p->syn = (float_complex*)calloc((size_t)p->Nfft, sizeof(float_complex));
+    p->td  = (float*)calloc((size_t)p->Nfft, sizeof(float));
+    p->fd  = (float_complex*)calloc((size_t)(half + 1), sizeof(float_complex));
+    p->syn = (float_complex*)calloc((size_t)(half + 1), sizeof(float_complex));
     if (p->win == NULL || p->td == NULL || p->fd == NULL || p->syn == NULL) {
         psync_free_buffers(p);
         return 0;
@@ -361,16 +361,20 @@ void pl_psync_prepare(PL_Psync* p, double sampleRate, int nChannels,
 }
 
 /* Leert eine Pipeline vollstaendig (Puffer nullen, Nfft = 0 = frisch). */
-static void psync_clear_pipe(PL_Psync* p, PL_PsyncPipe* pp)
+static void psync_clear_pipe(PL_Psync* p, PL_PsyncPipe* pp, int nfft)
 {
+    int bins;
+    if (nfft <= 0 || nfft > p->Nfft)
+        nfft = p->Nfft;
+    bins = nfft / 2 + 1;
     if (pp->acc != NULL)
         memset(pp->acc, 0, (size_t)p->ringSize * sizeof(float));
     if (pp->norm != NULL)
         memset(pp->norm, 0, (size_t)p->ringSize * sizeof(float));
     if (pp->lastPhase != NULL)
-        memset(pp->lastPhase, 0, (size_t)(p->Nfft / 2 + 1) * sizeof(float));
+        memset(pp->lastPhase, 0, (size_t)bins * sizeof(float));
     if (pp->sumPhase != NULL)
-        memset(pp->sumPhase, 0, (size_t)(p->Nfft / 2 + 1) * sizeof(double));
+        memset(pp->sumPhase, 0, (size_t)bins * sizeof(double));
     pp->Nfft = 0;
 }
 
@@ -384,7 +388,7 @@ void pl_psync_reset(PL_Psync* p)
         if (q->inRing != NULL)
             memset(q->inRing, 0, (size_t)p->ringSize * sizeof(float));
         for (pi = 0; pi < PL_PSYNC_MAX_PIPES; ++pi)
-            psync_clear_pipe(p, &q->pipe[pi]);
+            psync_clear_pipe(p, &q->pipe[pi], p->Nfft);
         q->cin = 0;
         q->nIn = 0;
         q->hopCount = 0;
@@ -532,6 +536,19 @@ static int psync_choose_level(PL_Psync* p, int L, long long nowSample)
         return pick;                 /* aufwaerts sofort */
     }
     if (pick < p->curLevel) {
+        /* 2+ Stufen tiefer (z. B. Oktav-Glide): sofort schalten, Vibrato
+         * umspannt nie 2 FFT-Oktaven. */
+        if (pick <= p->curLevel - 2) {
+            p->downHoldSince = -1;
+            return pick;
+        }
+        /* 1 Stufe tiefer und mindestens 25 % unter kleinerer Nfft (~5 HT
+         * jenseits der Schwelle): sofort schalten; nahe der Grenze bleibt
+         * die 200-ms-Vibrato-Hysterese aktiv. */
+        if (L <= (p->fftSetN[pick] * 3) / 4) {
+            p->downHoldSince = -1;
+            return pick;
+        }
         hold = (long long)(PL_PSYNC_DOWN_HOLD_MS * 0.001 * p->sr + 0.5);
         if (hold < 1)
             hold = 1;
@@ -553,7 +570,7 @@ static int psync_choose_level(PL_Psync* p, int L, long long nowSample)
 static void psync_start_crossfade(PL_Psync* p, int oldLevel, int newLevel,
                                   long long startAbs)
 {
-    int c, len;
+    int c, len, newNfft;
 
     p->xfadeOldPipe = p->activePipe;
     p->xfadeNewPipe = 1 - p->activePipe;
@@ -568,8 +585,11 @@ static void psync_start_crossfade(PL_Psync* p, int oldLevel, int newLevel,
         len = p->ringSize / 2;
     p->xfadeLen = len;
 
+    newNfft = (newLevel >= 0 && newLevel < p->fftLevels)
+                  ? p->fftSetN[newLevel]
+                  : p->Nfft;
     for (c = 0; c < p->nCh; ++c)
-        psync_clear_pipe(p, &p->ch[c].pipe[p->xfadeNewPipe]);
+        psync_clear_pipe(p, &p->ch[c].pipe[p->xfadeNewPipe], newNfft);
 
     p->activePipe = p->xfadeNewPipe;
     p->xfadeActive = 1;
@@ -582,8 +602,10 @@ static void psync_run_frame(PL_Psync* p, PL_PsyncChan* q, PL_PsyncPipe* pp,
                             int L, int hop, int Ncur, void* fft)
 {
     const int half = Ncur / 2;
-    long long frameStart = q->nIn - Ncur; /* absoluter Index des aeltesten Samples */
-    int i, k;
+    const long long frameStart = q->nIn - Ncur; /* absoluter Index des aeltesten Samples */
+    const double omegaStep = 2.0 * PL_PSYNC_PI / (double)Ncur;
+    const double hopD = (double)hop;
+    int i, k, rp, pos;
     int fresh = (pp->Nfft != Ncur);
 
     if (fresh) {
@@ -591,91 +613,111 @@ static void psync_run_frame(PL_Psync* p, PL_PsyncChan* q, PL_PsyncPipe* pp,
          * Groesse auf null. Das erhaelt das eingeschwungene Spektrum exakt;
          * der Knacks wird nicht hier, sondern durch die parallele Ueberblendung
          * im Ausgang beseitigt. */
-        memset(pp->lastPhase, 0, (size_t)(p->Nfft / 2 + 1) * sizeof(float));
-        memset(pp->sumPhase, 0, (size_t)(p->Nfft / 2 + 1) * sizeof(double));
+        memset(pp->lastPhase, 0, (size_t)(half + 1) * sizeof(float));
+        memset(pp->sumPhase, 0, (size_t)(half + 1) * sizeof(double));
         pp->Nfft = Ncur;
     }
 
-    /* Analysefenster (Hann der Laenge L, Rest 0) und Fensterung. */
-    for (i = 0; i < Ncur; ++i) {
-        float w = 0.0f;
-        float x = 0.0f;
-        int rp;
-        if (i < L)
-            w = 0.5f - 0.5f * (float)cos(2.0 * PL_PSYNC_PI * (double)i / (double)L);
-        p->win[i] = w;
-        rp = (int)(((long long)q->cin - Ncur + i) % p->ringSize);
+    /* Analysefenster (Hann der Laenge L, Rekurrenz ohne cos() im Loop). */
+    {
+        const double dth = 2.0 * PL_PSYNC_PI / (double)L;
+        const double k2 = 2.0 * cos(dth);
+        double c0 = 1.0;
+        double c1 = cos(dth);
+
+        rp = (int)(((long long)q->cin - Ncur) % p->ringSize);
         if (rp < 0)
             rp += p->ringSize;
-        x = q->inRing[rp] * w;
-        p->td[i] = cmplxf(x, 0.0f);
+
+        for (i = 0; i < L; ++i) {
+            const float w = (float)(0.5 - 0.5 * c0);
+            const double c2 = k2 * c1 - c0;
+            c0 = c1;
+            c1 = c2;
+            p->win[i] = w;
+            p->td[i] = q->inRing[rp] * w;
+            if (++rp >= p->ringSize)
+                rp = 0;
+        }
+        if (L < Ncur)
+            memset(p->td + L, 0, (size_t)(Ncur - L) * sizeof(float));
     }
 
-    pl_fft_forward(fft, p->td, p->fd);
+    pl_rfft_forward(fft, p->td, p->fd);
 
-    for (i = 0; i < Ncur; ++i)
-        p->syn[i] = cmplxf(0.0f, 0.0f);
+    memset(p->syn, 0, (size_t)(half + 1) * sizeof(float_complex));
 
     for (k = 0; k <= half; ++k) {
-        const double re = (double)crealf(p->fd[k]);
-        const double im = (double)cimagf(p->fd[k]);
-        const double mag = sqrt(re * re + im * im);
-        const double phase = atan2(im, re);
-        const double omega = 2.0 * PL_PSYNC_PI * (double)k / (double)Ncur;
-        double synPhase, ppos;
+        const float re = crealf(p->fd[k]);
+        const float im = cimagf(p->fd[k]);
+        const float mag = sqrtf(re * re + im * im);
+        const float phase = atan2f(im, re);
 
         if (k == 0 || k == half) {
-            pp->lastPhase[k] = (float)phase;
+            pp->lastPhase[k] = phase;
             continue;
         }
 
         {
-            const double dphi = psync_wrap_pi(phase - (double)pp->lastPhase[k]
-                                              - omega * (double)hop);
-            pp->lastPhase[k] = (float)phase;
-            pp->sumPhase[k] += p->factor * (omega * (double)hop + dphi);
-        }
-        synPhase = pp->sumPhase[k];
+            const double omega = omegaStep * (double)k;
+            const double dphi = psync_wrap_pi((double)phase - (double)pp->lastPhase[k]
+                                              - omega * hopD);
+            double synPhase, ppos;
+            pp->lastPhase[k] = phase;
+            synPhase = psync_wrap_pi(pp->sumPhase[k]
+                                     + p->factor * (omega * hopD + dphi));
+            pp->sumPhase[k] = synPhase;
 
-        ppos = (double)k * p->factor;
-        {
-            int i0 = (int)floor(ppos);
-            const double fr = ppos - (double)i0;
-            int i1;
-
-            if (i0 > half)
+            if (mag <= 1.0e-12f)
                 continue;
-            if (i0 < 0)
-                i0 = 0;
-            i1 = (i0 < half) ? (i0 + 1) : i0;
 
-            p->syn[i0] += cmplxf((float)(mag * (1.0 - fr) * cos(synPhase)),
-                                 (float)(mag * (1.0 - fr) * sin(synPhase)));
-            if (i1 != i0 && fr > 0.0) {
-                p->syn[i1] +=
-                    cmplxf((float)(mag * fr * cos(synPhase)),
-                           (float)(mag * fr * sin(synPhase)));
+            ppos = (double)k * p->factor;
+            {
+                int i0 = (int)floor(ppos);
+                const float fr = (float)(ppos - (double)i0);
+                int i1;
+                float cs, sn, mag0;
+
+                if (i0 > half)
+                    continue;
+                if (i0 < 0)
+                    i0 = 0;
+                i1 = (i0 < half) ? (i0 + 1) : i0;
+
+                cs = cosf((float)synPhase);
+                sn = sinf((float)synPhase);
+                mag0 = mag * (1.0f - fr);
+                p->syn[i0] += cmplxf(mag0 * cs, mag0 * sn);
+                if (i1 != i0 && fr > 0.0f) {
+                    const float mag1 = mag * fr;
+                    p->syn[i1] += cmplxf(mag1 * cs, mag1 * sn);
+                }
             }
         }
     }
 
-    /* Hermitesche Symmetrie. */
-    for (k = 1; k < half; ++k)
-        p->syn[Ncur - k] = cmplxf(crealf(p->syn[k]), -cimagf(p->syn[k]));
     p->syn[0]    = cmplxf(crealf(p->syn[0]), 0.0f);
     p->syn[half] = cmplxf(crealf(p->syn[half]), 0.0f);
 
-    pl_fft_backward(fft, p->syn, p->td);
+    pl_rfft_backward(fft, p->syn, p->td);
 
-    /* Overlap-Add mit Synthesefenster + Normierung. */
-    for (i = 0; i < Ncur; ++i) {
-        const float w = p->win[i];
-        long long idx = frameStart + i;
-        int pos = (int)(idx % p->ringSize);
-        if (pos < 0)
-            pos += p->ringSize;
-        pp->acc[pos]  += crealf(p->td[i]) * w;
-        pp->norm[pos] += w * w;
+    /* Overlap-Add mit Synthesefenster + Normierung (nur 0..L-1, Rest ist 0).
+     * Negative Indizes (vor t=0) werden uebersprungen, damit sie nicht nach
+     * einem Ring-Umlauf bei oi ~ 4000..6000 mit dem Nutzsignal kollidieren. */
+    {
+        const int iStart = (frameStart < 0) ? (int)(-frameStart) : 0;
+        if (iStart < L) {
+            pos = (int)((frameStart + iStart) % p->ringSize);
+            if (pos < 0)
+                pos += p->ringSize;
+            for (i = iStart; i < L; ++i) {
+                const float w = p->win[i];
+                pp->acc[pos]  += p->td[i] * w;
+                pp->norm[pos] += w * w;
+                if (++pos >= p->ringSize)
+                    pos = 0;
+            }
+        }
     }
 }
 

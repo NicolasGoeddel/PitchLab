@@ -36,6 +36,8 @@
  * 50-ms-Glaettung der Reflexionskoeffizienten. */
 #define PL_LPC_WNC       ( 1.0e-4 )
 #define PL_LPC_MAX_COEF  ( 10.0 )
+#define PL_LPC_STATE_RING ( 128 )
+#define PL_LPC_STATE_MASK ( PL_LPC_STATE_RING - 1 )
 /* Pre-Emphasis: alpha folgt aus der Samplerate (PL_LPC_PREEMPH_FC_HZ, 50 Hz);
  * dieselbe Funktion nutzt die Anzeige, damit beide dieselbe Neigung
  * zurueckrechnen. */
@@ -136,9 +138,11 @@ struct PL_Lpc {
     PL_FormantNN nn;
 #endif
 
-    /* Filterzustaende. */
-    double invState[2][PL_LPC_ORDER + 1];   /* letzte Eingangssamples        */
-    double fwdState[2][PL_LPC_ORDER + 1];   /* letzte Ausgangssamples        */
+    /* Filterzustaende (Ringpuffer statt Shift-Schleife). */
+    double invState[2][PL_LPC_STATE_RING];  /* letzte Eingangssamples        */
+    double fwdState[2][PL_LPC_STATE_RING];  /* letzte Ausgangssamples        */
+    int    invPos[2];
+    int    fwdPos[2];
     double preState[2];                     /* x[n-1] fuer Pre-Emphasis      */
     double preAlpha;                        /* WP-75: alpha aus der Rate     */
     double deState[2];                      /* y[n-1] fuer De-Emphasis       */
@@ -196,6 +200,7 @@ struct PL_Lpc {
     /* Scratch. */
     double acf[PL_LPC_ORDER + 1];
     double tmp[PL_LPC_WIN_SAMPLES];
+    double hamming[PL_LPC_WIN_SAMPLES];
 };
 
 /* ------------------------------------------------------------------------- */
@@ -236,6 +241,7 @@ struct PL_LpcShared {
 
     double acf[PL_LPC_ORDER + 1];
     double tmp[PL_LPC_WIN_SAMPLES];
+    double hamming[PL_LPC_WIN_SAMPLES];
 };
 
 static int lpc_clamp_int(int v, int lo, int hi)
@@ -376,16 +382,22 @@ static void lpc_formant_nn_k(PL_Lpc* l, const double* k, double* out,
 /* ---- Autokorrelation des gefensterten Analyseblocks -------------------- */
 static int lpc_autocorrelation(PL_Lpc* l, int ch)
 {
-    int n = PL_LPC_WIN_SAMPLES;
+    const int n = PL_LPC_WIN_SAMPLES;
+    const int wp = l->winPos;
+    const int first = n - wp;
+    const float* winCh = l->win[ch];
     int i, k;
     double energy = 0.0;
 
-    for (i = 0; i < n; ++i) {
-        const int idx = (l->winPos + i) % n;
-        const double w = 0.54 - 0.46 * cos(2.0 * PL_LPC_PI * (double)i
-                                           / (double)(n - 1));
-        l->tmp[i] = (double)l->win[ch][idx] * w;
-        energy += l->tmp[i] * l->tmp[i];
+    for (i = 0; i < first; ++i) {
+        const double v = (double)winCh[wp + i] * l->hamming[i];
+        l->tmp[i] = v;
+        energy += v * v;
+    }
+    for (i = 0; i < wp; ++i) {
+        const double v = (double)winCh[i] * l->hamming[first + i];
+        l->tmp[first + i] = v;
+        energy += v * v;
     }
     /* Fix (WP-48): erst schaetzen, wenn der Ring mindestens einen vollen
      * Durchlauf (PL_LPC_WIN_SAMPLES) enthaelt. Ein halb gefuelltes Fenster
@@ -553,15 +565,21 @@ static void lpc_apply_coefs_shared(PL_Lpc* l, double* aOut)
 static int lpc_shared_autocorrelation(PL_LpcShared* s, int ch)
 {
     const int n = PL_LPC_WIN_SAMPLES;
+    const int wp = s->winPos;
+    const int first = n - wp;
+    const float* winCh = s->win[ch];
     int i, k;
     double energy = 0.0;
 
-    for (i = 0; i < n; ++i) {
-        const int idx = (s->winPos + i) % n;
-        const double w = 0.54 - 0.46 * cos(2.0 * PL_LPC_PI * (double)i
-                                           / (double)(n - 1));
-        s->tmp[i] = (double)s->win[ch][idx] * w;
-        energy += s->tmp[i] * s->tmp[i];
+    for (i = 0; i < first; ++i) {
+        const double v = (double)winCh[wp + i] * s->hamming[i];
+        s->tmp[i] = v;
+        energy += v * v;
+    }
+    for (i = 0; i < wp; ++i) {
+        const double v = (double)winCh[i] * s->hamming[first + i];
+        s->tmp[first + i] = v;
+        energy += v * v;
     }
     if (!(energy > 1.0e-9) || s->winFill < n) {
         for (k = 0; k <= PL_LPC_ORDER; ++k)
@@ -644,6 +662,10 @@ int pl_lpc_shared_prepare(PL_LpcShared* s, double sampleRate, int channels,
             s->prepared = 0;
             return 0;
         }
+    }
+    for (ch = 0; ch < PL_LPC_WIN_SAMPLES; ++ch) {
+        s->hamming[ch] = 0.54 - 0.46 * cos(2.0 * PL_LPC_PI * (double)ch
+                                           / (double)(PL_LPC_WIN_SAMPLES - 1));
     }
     s->prepared = 1;
     pl_lpc_shared_reset(s);
@@ -873,6 +895,10 @@ int pl_lpc_prepare(PL_Lpc* l, double sampleRate, int channels, int maxBlock)
             return 0;
         }
     }
+    for (ch = 0; ch < PL_LPC_WIN_SAMPLES; ++ch) {
+        l->hamming[ch] = 0.54 - 0.46 * cos(2.0 * PL_LPC_PI * (double)ch
+                                           / (double)(PL_LPC_WIN_SAMPLES - 1));
+    }
 
     l->prepared = 1;
     pl_lpc_reset(l);
@@ -890,10 +916,10 @@ void pl_lpc_reset(PL_Lpc* l)
         if (l->win[ch] != NULL)
             memset(l->win[ch], 0,
                    (size_t)PL_LPC_WIN_SAMPLES * sizeof(float));
-        for (i = 0; i <= PL_LPC_ORDER; ++i) {
-            l->invState[ch][i] = 0.0;
-            l->fwdState[ch][i] = 0.0;
-        }
+        memset(l->invState[ch], 0, sizeof(l->invState[ch]));
+        memset(l->fwdState[ch], 0, sizeof(l->fwdState[ch]));
+        l->invPos[ch] = 0;
+        l->fwdPos[ch] = 0;
         l->preState[ch] = 0.0;
         l->deState[ch]  = 0.0;
     }
@@ -1374,15 +1400,16 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                  * das vorverzerrte Signal. */
                 const double x = raw - l->preAlpha * l->preState[ch];
                 double e = x;
+                int pos = l->invPos[ch];
                 int kk;
 
                 l->preState[ch] = raw;
 
                 for (kk = 1; kk <= l->order; ++kk)
-                    e -= l->aCur[kk] * l->invState[ch][kk - 1];
-                for (kk = l->order; kk > 1; --kk)
-                    l->invState[ch][kk - 1] = l->invState[ch][kk - 2];
-                l->invState[ch][0] = x;
+                    e -= l->aCur[kk] * l->invState[ch][(pos - (kk - 1)) & PL_LPC_STATE_MASK];
+                pos = (pos + 1) & PL_LPC_STATE_MASK;
+                l->invState[ch][pos] = x;
+                l->invPos[ch] = pos;
 
                 /* Im gemeinsamen Modus fuehrt die shared-Instanz den Ring. */
                 if (l->shared == NULL)
@@ -1637,16 +1664,17 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
             } else {
                 double y = e;
                 double yo;
+                int pos = l->fwdPos[ch];
 
                 for (k = 1; k <= l->order; ++k)
-                    y += a[k] * l->fwdState[ch][k - 1];
+                    y += a[k] * l->fwdState[ch][(pos - (k - 1)) & PL_LPC_STATE_MASK];
 
                 if (!isfinite(y) || fabs(y) > 1.0e6)
                     y = 0.0;
 
-                for (k = l->order; k > 1; --k)
-                    l->fwdState[ch][k - 1] = l->fwdState[ch][k - 2];
-                l->fwdState[ch][0] = y;
+                pos = (pos + 1) & PL_LPC_STATE_MASK;
+                l->fwdState[ch][pos] = y;
+                l->fwdPos[ch] = pos;
 
                 /* De-Emphasis (Ruecknahme der Pre-Emphasis). Der frueher hier
                  * sitzende feste 75-Hz-Hochpass ist entfallen (siehe Dateikopf);
