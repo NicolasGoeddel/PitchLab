@@ -2591,6 +2591,32 @@ int pl_instance_get_formant_diag(const PL_Instance* inst, float* srcK,
                                          factorOut);
 }
 
+int pl_instance_get_formant_src_diag(const PL_Instance* inst, float* srcK,
+                                     int maxK, float* factorOut,
+                                     long long* timeOut, int* activeOut)
+{
+    if (inst == NULL || inst->polySwap == NULL) {
+        if (factorOut != NULL) *factorOut = 1.0f;
+        if (timeOut != NULL) *timeOut = 0;
+        if (activeOut != NULL) *activeOut = 0;
+        return 0;
+    }
+    return pl_poly_swap_get_formant_src_diag(inst->polySwap, srcK, maxK,
+                                             factorOut, timeOut, activeOut);
+}
+
+int pl_instance_compute_formant_nn_diag(const PL_Instance* inst,
+                                        const float* srcK, int nSrcK,
+                                        float factor, long long lpcTime,
+                                        int lpcActive, float* nnK, int maxNnK)
+{
+    if (inst == NULL || inst->polySwap == NULL)
+        return 0;
+    return pl_poly_swap_compute_formant_nn_diag(inst->polySwap, srcK, nSrcK,
+                                                factor, lpcTime, lpcActive,
+                                                nnK, maxNnK);
+}
+
 void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
 {
     int v;

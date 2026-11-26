@@ -373,6 +373,16 @@ void pl_instance_get_ui(const PL_Instance* inst, PL_UiState* out);
  * gueltiger k. Nur lesend, allokationsfrei; fuer den Message-Thread. */
 int pl_instance_get_formant_diag(const PL_Instance* inst, float* srcK,
                                  float* nnK, int maxK, float* factorOut);
+/* Audio-Thread-Diagnose: kopiert nur Quell-k, Faktor, Zeitstempel und
+ * Aktivitaet ohne NN-Inferenz. */
+int pl_instance_get_formant_src_diag(const PL_Instance* inst, float* srcK,
+                                     int maxK, float* factorOut,
+                                     long long* timeOut, int* activeOut);
+/* UI-/Message-Thread-Diagnose: berechnet NN-k aus dem Seqlock-Snapshot. */
+int pl_instance_compute_formant_nn_diag(const PL_Instance* inst,
+                                        const float* srcK, int nSrcK,
+                                        float factor, long long lpcTime,
+                                        int lpcActive, float* nnK, int maxNnK);
 int  pl_instance_state_get(const PL_Instance* inst, PL_InstanceState* out);
 
 /* WP-34: Anzahl der bisher verworfenen Events einer Kategorie (monoton,

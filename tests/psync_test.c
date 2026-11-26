@@ -760,6 +760,94 @@ int main(void)
         free(v);
     }
 
+    /* P14: Bidirektionales Formant-Umschalten IGNORE -> PRESERVE -> IGNORE
+     * im PSYNC-Motor: Direktpfad wird im eingeschwungenen PRESERVE pausiert,
+     * waermt beim Rueckwechsel auf IGNORE klick- und lochfrei vor (<= 3x,
+     * >= -5 dB), 0 Allokationen. */
+    {
+        const int n5 = 5 * (int)PL_SR;
+        const int swOn = (int)(1.0 * PL_SR);
+        const int swOff = (int)(3.5 * PL_SR);
+        const int win = (int)(PL_SR / 100);
+        float* sin5 = (float*)calloc((size_t)n5, sizeof(float));
+        float* sout5 = (float*)calloc((size_t)n5, sizeof(float));
+        PL_PolyEngine* eng = pl_poly_engine_create();
+        const float* pin[1];
+        float* pout[1];
+        int pos, p, state = 0;
+        int directIdleInPreserve = -1;
+        int directActiveAfterIgnore = -1;
+        double preDb, refDb, stSet, stSwOff, ratioOff, dipOff;
+
+        if (!sin5 || !sout5 || !eng) {
+            printf("calloc failed\n");
+            free(sin5); free(sout5); pl_poly_engine_destroy(&eng);
+            free(out); return 1;
+        }
+        psy_make_voice137(sin5, n5);
+
+        pl_poly_engine_set_motor(eng, PL_VOICE_MOTOR_PSYNC);
+        pl_poly_engine_set_psync_window_ms(eng, 40);
+        pl_poly_engine_prepare(eng, PL_SR, 1, PL_BLOCK);
+        pl_poly_engine_set_dry_wet(eng, 1.0f);
+        pl_poly_engine_set_reference(eng, PL_POLY_REF_FIXED_A4);
+        pl_poly_engine_set_a4(eng, 440.0f);
+        pl_poly_engine_set_fixed_reference_note(eng, 69);
+        pl_poly_engine_set_formant_mode(eng, 0);
+        pl_poly_engine_note_on(eng, 69 + 7, 100);
+        pl_poly_engine_set_detected_f0(eng, (float)PSY_FORMANT_F0, 1);
+
+        pl_rt_guard_reset();
+        for (pos = 0; pos < n5; pos += PL_BLOCK) {
+            const int len = (PL_BLOCK < n5 - pos) ? PL_BLOCK : (n5 - pos);
+            if (state == 0 && pos >= swOn) {
+                pl_poly_engine_set_formant_mode(eng, 1);
+                state = 1;
+            } else if (state == 1 && pos >= swOff) {
+                directIdleInPreserve = pl_poly_engine_voice_direct_active(eng, 0);
+                pl_poly_engine_set_formant_mode(eng, 0);
+                state = 2;
+            }
+            pin[0] = sin5 + pos;
+            pout[0] = sout5 + pos;
+            pl_rt_guard_enter("psync bidirectional switch");
+            pl_poly_engine_process(eng, pin, pout, 1, len);
+            pl_rt_guard_exit();
+            pl_poly_engine_set_detected_f0(eng, (float)PSY_FORMANT_F0, 1);
+        }
+        directActiveAfterIgnore = pl_poly_engine_voice_direct_active(eng, 0);
+        pl_poly_engine_destroy(&eng);
+
+        preDb = psy_db(psy_rms_range(sout5, swOff - (int)(0.5 * PL_SR), swOff - 480));
+        refDb = psy_db(psy_rms_range(sout5, n5 - (int)(0.5 * PL_SR), n5));
+        /* Referenzpegel fuer das Loch: Minimum aus Vor- und Zielpegel (da
+         * PRESERVE auf saw110 +5.6 dB lauter ist als IGNORE). */
+        if (refDb < preDb)
+            preDb = refDb;
+        stSet = psy_max_step(sout5, n5 - (int)(0.5 * PL_SR), n5);
+        stSwOff = psy_max_step(sout5, swOff, swOff + 350 * (int)PL_SR / 1000);
+        ratioOff = (stSet > 1.0e-9) ? stSwOff / stSet : 0.0;
+        dipOff = 1.0e9;
+        for (p = swOff; p + win <= swOff + 500 * (int)PL_SR / 1000; p += win) {
+            const double d = psy_db(psy_rms_range(sout5, p, p + win)) - preDb;
+            if (d < dipOff)
+                dipOff = d;
+        }
+        printf("  P14 Bidirektional PRESERVE->IGNORE: directPreserve=%d "
+               "directIgnore=%d Klick %.2fx Loch %+.2f dB\n",
+               directIdleInPreserve, directActiveAfterIgnore, ratioOff, dipOff);
+        CHECK(all_finite(sout5, n5));
+        CHECK(directIdleInPreserve == 0);
+        CHECK(directActiveAfterIgnore == 1);
+        CHECK(stSet > 1.0e-9);
+        CHECK(ratioOff <= 3.0);
+        CHECK(dipOff >= -5.0);
+        if (pl_rt_guard_mechanism_available())
+            CHECK(pl_rt_guard_violation_count() == 0);
+        free(sin5);
+        free(sout5);
+    }
+
     free(out);
 
     if (g_fail == 0) {

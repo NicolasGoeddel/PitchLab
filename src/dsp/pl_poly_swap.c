@@ -1423,3 +1423,44 @@ int pl_poly_swap_get_formant_diag(const PL_PolySwap* s, float* srcK,
     return (a != NULL)
         ? pl_poly_engine_get_formant_diag(a, srcK, nnK, maxK, factorOut) : 0;
 }
+
+int pl_poly_swap_get_formant_src_diag(const PL_PolySwap* s, float* srcK,
+                                      int maxK, float* factorOut,
+                                      long long* timeOut, int* activeOut)
+{
+    PL_PolyEngine* a;
+
+    if (s == NULL) {
+        if (factorOut != NULL) *factorOut = 1.0f;
+        if (timeOut != NULL) *timeOut = 0;
+        if (activeOut != NULL) *activeOut = 0;
+        return 0;
+    }
+    a = PL_POLY_ACTIVE_LOAD((PL_PolySwap*)s);
+    if (a == NULL) {
+        if (factorOut != NULL) *factorOut = 1.0f;
+        if (timeOut != NULL) *timeOut = 0;
+        if (activeOut != NULL) *activeOut = 0;
+        return 0;
+    }
+    return pl_poly_engine_get_formant_src_diag(a, srcK, maxK, factorOut,
+                                               timeOut, activeOut);
+}
+
+int pl_poly_swap_compute_formant_nn_diag(const PL_PolySwap* s,
+                                         const float* srcK, int nSrcK,
+                                         float factor, long long lpcTime,
+                                         int lpcActive, float* nnK,
+                                         int maxNnK)
+{
+    PL_PolyEngine* a;
+
+    if (s == NULL)
+        return 0;
+    a = PL_POLY_ACTIVE_LOAD((PL_PolySwap*)s);
+    return (a != NULL)
+        ? pl_poly_engine_compute_formant_nn_diag(a, srcK, nSrcK, factor,
+                                                 lpcTime, lpcActive, nnK,
+                                                 maxNnK)
+        : 0;
+}

@@ -179,6 +179,14 @@ typedef struct {
       * zurueckgesetzt (verhindert veraltete Puffer, haelt den Anker stabil). */
      int    lpcWasRun;
      int    lpcHasRun;
+     /* Paket A (Schritt 3): Pausieren des Direktpfads im eingeschwungenen
+      * Formant-Modus. directWarm haelt beim Zurueckschalten auf IGNORE die
+      * Blende solange auf LPC, bis der frisch gesetzte Direktpfad seine
+      * Latenz durchlaufen hat. */
+     int    directWarm;
+     int    directWasRun;
+     int    directHasRun;
+     int    lastActiveFormant; /* letzter aktiver Formant-Modus fuer weiches Ausblenden */
  } PL_Voice;
 
 typedef struct PL_VoicePool PL_VoicePool;
@@ -352,6 +360,19 @@ int       pl_voice_pool_get_nvoice(const PL_VoicePool* pool);
  * NICHT im Audio-Pfad aufrufen. */
 int pl_voice_pool_get_formant_diag(PL_VoicePool* pool, float* srcK,
                                    float* nnK, int maxK, float* factorOut);
+
+/* Leichtgewichtige reine Kopier-Diagnose fuer den Audio-Thread (keine
+ * NN-Inferenz, kein Schreiben auf diagNn). */
+int pl_voice_pool_get_formant_src_diag(const PL_VoicePool* pool, float* srcK,
+                                       int maxK, float* factorOut,
+                                       long long* timeOut, int* activeOut);
+
+/* UI-/Message-Thread-Helfer: berechnet NN-k aus einem Seqlock-Snapshot,
+ * damit pl_formant_nn_predict() niemals auf dem Audio-Thread laeuft. */
+int pl_voice_pool_compute_formant_nn_diag(PL_VoicePool* pool, const float* srcK,
+                                          int nSrcK, float factor,
+                                          long long lpcTime, int lpcActive,
+                                          float* nnK, int maxNnK);
 
 /* Envelope aller Stimmen um EIN Sample fortschreiben (im Sample-Loop). */
 void pl_voice_pool_tick(PL_VoicePool* pool);

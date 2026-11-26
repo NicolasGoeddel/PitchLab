@@ -208,6 +208,7 @@ void  pl_poly_engine_process(PL_PolyEngine* eng,
 int   pl_poly_engine_active_voices(const PL_PolyEngine* eng);
 int   pl_poly_engine_voice_note(const PL_PolyEngine* eng, int v);
 int   pl_poly_engine_voice_state(const PL_PolyEngine* eng, int v);
+int   pl_poly_engine_voice_direct_active(const PL_PolyEngine* eng, int v);
 float pl_poly_engine_voice_gain(const PL_PolyEngine* eng, int v);
 /* Pan-Gain einer Stimme auf Kanal ch (0..1); Nachweis pro-Stimme-Panning. */
 float pl_poly_engine_voice_pan(const PL_PolyEngine* eng, int v, int ch);
@@ -216,6 +217,14 @@ float pl_poly_engine_voice_pan(const PL_PolyEngine* eng, int v, int ch);
  * Stimmen. Nur lesend, allokationsfrei. Rueckgabe = Anzahl gueltiger k. */
 int pl_poly_engine_get_formant_diag(const PL_PolyEngine* eng, float* srcK,
                                     float* nnK, int maxK, float* factorOut);
+int pl_poly_engine_get_formant_src_diag(const PL_PolyEngine* eng, float* srcK,
+                                        int maxK, float* factorOut,
+                                        long long* timeOut, int* activeOut);
+int pl_poly_engine_compute_formant_nn_diag(const PL_PolyEngine* eng,
+                                           const float* srcK, int nSrcK,
+                                           float factor, long long lpcTime,
+                                           int lpcActive, float* nnK,
+                                           int maxNnK);
 /* Aktuell geglaetteter Pitch-Faktor einer Stimme (Diagnose/Glide-Nachweis). */
 float pl_poly_engine_voice_smoothed_factor(const PL_PolyEngine* eng, int v);
 float pl_poly_engine_last_wet_rms(const PL_PolyEngine* eng);

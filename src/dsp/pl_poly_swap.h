@@ -204,6 +204,14 @@ float pl_poly_swap_last_wet_rms(const PL_PolySwap* s);
  * wirksamer Faktor). Nur lesend, allokationsfrei. */
 int   pl_poly_swap_get_formant_diag(const PL_PolySwap* s, float* srcK,
                                     float* nnK, int maxK, float* factorOut);
+int   pl_poly_swap_get_formant_src_diag(const PL_PolySwap* s, float* srcK,
+                                        int maxK, float* factorOut,
+                                        long long* timeOut, int* activeOut);
+int   pl_poly_swap_compute_formant_nn_diag(const PL_PolySwap* s,
+                                           const float* srcK, int nSrcK,
+                                           float factor, long long lpcTime,
+                                           int lpcActive, float* nnK,
+                                           int maxNnK);
 
 /* Stimmen-Laufzaehler der AKTIVEN Engine (allokationsfrei, atomar). */
 void  pl_poly_swap_get_counters(const PL_PolySwap* s,

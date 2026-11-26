@@ -137,6 +137,11 @@ public:
     void readFormantDiag(float* kSrc, float* kNn, float* factor,
                          bool& nnValid);
 
+    void setEditorVisible(bool visible)
+    {
+        editorVisible.store(visible, std::memory_order_relaxed);
+    }
+
 private:
     void parameterChanged(const juce::String& parameterID, float newValue) override;
     void syncLatencyToHost();
@@ -166,14 +171,17 @@ private:
     std::array<float, kAnalyzerRing> analyzerRingIn {};
     std::array<float, kAnalyzerRing> analyzerRingOut {};
 
-    /* Seqlock-Snapshot der Formant-Daten (Audio schreibt, UI liest). */
+    /* Seqlock-Snapshot der Formant-Daten (Audio schreibt nur Quell-k,
+     * UI berechnet NN-k auf dem Message-Thread). */
     static constexpr int kDiagKSrc = 64;   /* volle LPC-Ordnung */
     static constexpr int kDiagKNn  = 64;   /* Netz-Domaene (WP-75) */
+    std::atomic<bool>     editorVisible { false };
     std::atomic<uint32_t> diagSeq { 0 };
     std::array<float, kDiagKSrc> diagKSrc {};
-    std::array<float, kDiagKNn> diagKNn {};
-    float diagFactor = 1.0f;
-    bool  diagNnValid = false;
+    int       diagGot = 0;
+    float     diagFactor = 1.0f;
+    long long diagLpcTime = 0;
+    int       diagLpcActive = 0;
 
     void pushAnalyzer(const float* src, juce::AbstractFifo& fifo,
                       std::array<float, kAnalyzerRing>& ring, int n);

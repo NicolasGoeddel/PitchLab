@@ -198,6 +198,10 @@ PL_VoicePool* pl_voice_pool_create(void)
         vo->removeGain = 0.0f;     /* WP-75: Pegelausgleich "entfernen" */
         vo->lpcWasRun = 0;
         vo->lpcHasRun = 0;
+        vo->directWarm = 0;
+        vo->directWasRun = 0;
+        vo->directHasRun = 0;
+        vo->lastActiveFormant = 0;
     }
     pan_center_all(pool);
     return pool;
@@ -295,12 +299,12 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
                     ((double)PL_PAN_SMOOTH_MS * 0.001 * pool->sampleRate)));
 
     /* Gemeinsame Analyse neu aufbauen (vor den Stimmen, damit die Verzoegerung
-     * aus einer Quelle stammt). */
+     * aus einer Quelle stammt). Mono-intern: 1 Kanal statt nChannels. */
     if (pool->lpcShared != NULL) {
         pl_lpc_shared_destroy(&pool->lpcShared);
         pool->lpcShared = NULL;
     }
-    pool->lpcShared = pl_lpc_shared_create(nChannels, pool->sampleRate,
+    pool->lpcShared = pl_lpc_shared_create(1, pool->sampleRate,
                                            PL_POLY_FRAME_SIZE);
     if (pool->lpcShared != NULL)
         pl_lpc_shared_set_order(pool->lpcShared, pool->lpcOrder);
@@ -332,11 +336,11 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
             vo->psola = NULL;
         }
 
-        sparta_pitchShift_create(&vo->engine, nChannels,
+        sparta_pitchShift_create(&vo->engine, 1,
                                  pool->fftSize, pool->osamp,
                                  (float)pool->sampleRate);
-        /* Dritter Motor: pitch-synchrone FFT parallel vorallokieren. */
-        vo->psync = pl_psync_create(nChannels, pool->sampleRate,
+        /* Dritter Motor: pitch-synchrone FFT parallel vorallokieren (mono-intern). */
+        vo->psync = pl_psync_create(1, pool->sampleRate,
                                     PL_POLY_FRAME_SIZE,
                                     pool->psyncWindowMs);
         /* WP-71: zweite pitch-synchrone FFT nur fuer den Formantpfad
@@ -345,24 +349,24 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
          * der Direktpfad -> identische Latenz, damit die Blende nicht
          * kammfiltert. */
         if (pool->motor == PL_VOICE_MOTOR_PSYNC)
-            vo->psyncLpc = pl_psync_create(nChannels, pool->sampleRate,
+            vo->psyncLpc = pl_psync_create(1, pool->sampleRate,
                                            PL_POLY_FRAME_SIZE,
                                            pool->psyncWindowMs);
         /* WP-48b: PSOLA-Voice parallel vorallokieren; der Motor waehlt beim
          * Verarbeiten den Pfad. Fehlschlag -> Vocoder bleibt der Fallback. */
-        vo->psola = pl_psola_voice_create(nChannels, pool->sampleRate,
+        vo->psola = pl_psola_voice_create(1, pool->sampleRate,
                                           PL_POLY_FRAME_SIZE);
         if (vo->psola != NULL)
             pl_psola_voice_set_factor(vo->psola, 1.0f);
         /* Fix (WP-48): eigene PSOLA-Voice fuer den LPC-Pfad. */
-        vo->psolaLpc = pl_psola_voice_create(nChannels, pool->sampleRate,
+        vo->psolaLpc = pl_psola_voice_create(1, pool->sampleRate,
                                              PL_POLY_FRAME_SIZE);
         if (vo->psolaLpc != NULL)
             pl_psola_voice_set_factor(vo->psolaLpc, 1.0f);
         /* WP-61: LPC-Kette parallel vorallokieren. Sie laeuft nur bei
          * formantMode == PRESERVE; die Verzoegerung des Forward-Filters ist
          * die PSOLA-Latenz (Koeffizienten-Zeitbezug). */
-        vo->lpc = pl_lpc_create(nChannels, pool->sampleRate,
+        vo->lpc = pl_lpc_create(1, pool->sampleRate,
                                 PL_POLY_FRAME_SIZE);
         /* Delay des Forward-Filters = Gruppenlaufzeit des AKTIVEN Motors.
          * PSYNC meldet seine feste Verzoegerung (NfftMax + maxHop), PSOLA ihre
@@ -409,6 +413,10 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
         vo->warmPathRms = 0.0f;
         vo->lpcWasRun = 0;
         vo->lpcHasRun = 0;
+        vo->directWarm = 0;
+        vo->directWasRun = 0;
+        vo->directHasRun = 0;
+        vo->lastActiveFormant = 0;
     }
 
     /* Gemeinsame Verzoegerung aus EINER Quelle (alle Stimmen haben motorabhaengig
@@ -468,6 +476,10 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         vo->warmPathRms = 0.0f;
         vo->lpcWasRun = 0;
         vo->lpcHasRun = 0;
+        vo->directWarm = 0;
+        vo->directWasRun = 0;
+        vo->directHasRun = 0;
+        vo->lastActiveFormant = 0;
         if (vo->engine != NULL)
             sparta_pitchShift_resetFactor(vo->engine, 1.0f);
         if (vo->lpc != NULL)
@@ -564,6 +576,7 @@ void pl_voice_pool_set_formant_mode(PL_VoicePool* pool, int mode)
 {
     int v;
     int changed;
+    int newActive;
 
     if (pool == NULL)
         return;
@@ -573,6 +586,8 @@ void pl_voice_pool_set_formant_mode(PL_VoicePool* pool, int mode)
         mode = SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX;
     changed = (pool->formantMode != mode);
     pool->formantMode = mode;
+    newActive = SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(mode)
+                || (mode == SPARTA_PITCH_SHIFT_FORMANT_REMOVE);
     for (v = 0; v < PL_MAX_VOICES; v++) {
         if (pool->voices[v].engine != NULL)
             sparta_pitchShift_setFormantMode(pool->voices[v].engine,
@@ -582,16 +597,27 @@ void pl_voice_pool_set_formant_mode(PL_VoicePool* pool, int mode)
             pl_lpc_set_nn_enabled((PL_Lpc*)pool->voices[v].lpc,
                 (pool->formantMode
                  == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN) ? 1 : 0);
-        /* WP-75: NUR bei einem echten Moduswechsel die Formantkette neu
-         * einblenden (der Setter wird auch vom Parameter-Spiegel mit
-         * unveraendertem Wert aufgerufen - dann darf hier nichts passieren,
-         * sonst bleibt der LPC-Pfad dauerhaft ausgeblendet). */
         if (changed) {
-            pool->voices[v].formantWarm = 0;
-            pool->voices[v].formantBlend = 1.0f;
-            pool->voices[v].warmInRms = 0.0f;
-            pool->voices[v].warmPathRms = 0.0f;
-            pool->voices[v].removeGain = 0.0f;
+            if (newActive) {
+                /* Eintritt in einen aktiven Formant-Modus: Blende stetig
+                 * lassen (1.0 aus IGNORE -> Vorlauf startet; <1.0 aus
+                 * anderem aktivem Modus -> ohne harten Ruecksprung). */
+                if (pool->voices[v].formantBlend >= 1.0f)
+                    pool->voices[v].formantWarm = 0;
+                else if (pool->voices[v].formantWarm == 0)
+                    pool->voices[v].formantWarm = -1;
+                pool->voices[v].directWarm = 0;
+                pool->voices[v].warmInRms = 0.0f;
+                pool->voices[v].warmPathRms = 0.0f;
+                pool->voices[v].removeGain = 0.0f;
+            } else {
+                /* Rueckkehr auf IGNORE: formantBlend NICHT hart auf 1.0
+                 * setzen, damit ein pausierter Direktpfad vor dem Einblenden
+                 * seine Latenz durchlaufen und weich crossfaden kann. */
+                if (pool->voices[v].formantWarm > 0
+                    && pool->voices[v].formantBlend >= 1.0f)
+                    pool->voices[v].formantWarm = 0;
+            }
         }
     }
 }
@@ -1213,18 +1239,24 @@ int pl_voice_pool_get_nvoice(const PL_VoicePool* pool)
     return (pool != NULL) ? PL_ATOMIC_LOAD_RLX(&pool->maxVoices) : 0;
 }
 
-int pl_voice_pool_get_formant_diag(PL_VoicePool* pool, float* srcK,
-                                   float* nnK, int maxK, float* factorOut)
+int pl_voice_pool_get_formant_src_diag(const PL_VoicePool* pool, float* srcK,
+                                       int maxK, float* factorOut,
+                                       long long* timeOut, int* activeOut)
 {
     int v, n = 0;
+    float fac = 1.0f;
+    long long lpcTime = 0;
+    int lpcActive = 0;
 
-    if (pool == NULL || srcK == NULL || maxK <= 0)
+    if (pool == NULL || srcK == NULL || maxK <= 0) {
+        if (factorOut != NULL) *factorOut = 1.0f;
+        if (timeOut != NULL) *timeOut = 0;
+        if (activeOut != NULL) *activeOut = 0;
         return 0;
+    }
     if (maxK > PL_LPC_ORDER)
         maxK = PL_LPC_ORDER;
 
-    /* Quell-k: die gemeinsame Analyse traegt den ungedaempften, geglaetteten
-     * Satz (Ordnung 64); im PRESERVE-Pfad ist sie immer vorhanden. */
     if (pool->lpcShared != NULL) {
         double kd[PL_LPC_ORDER];
         int got = pl_lpc_shared_debug_k(pool->lpcShared, kd, maxK);
@@ -1232,46 +1264,74 @@ int pl_voice_pool_get_formant_diag(PL_VoicePool* pool, float* srcK,
         n = (got < maxK) ? got : maxK;
         for (i = 0; i < n; ++i)
             srcK[i] = (float)kd[i];
-    }
-
-    /* NN-k fuer die Anzeige: IMMER aus demselben, fortlaufenden Diag-Zustand -
-     * unabhaengig davon, ob die Inferenz im Audio-Pfad laeuft (formantMode 1)
-     * oder nicht (3). Die Glaettung ist zeitbasiert (PL_FNN_SMOOTH_MS), die
-     * Kurve ist damit in jedem Modus identisch. Ohne laufende Analyse (Stille,
-     * Modus "aus") gibt es keine Vorhersage: dann bleibt die Kurve aus und
-     * steht nicht mehr oben. */
-    if (nnK != NULL && maxK >= PL_VP_NN_K_COUNT && n >= PL_VP_NN_K_COUNT
-        && pool->lpcShared != NULL
-        && pl_lpc_shared_last_active(pool->lpcShared)) {
-        float fac = 1.0f;
-        const int mv = pool_effective_max(pool);
-        for (v = 0; v < mv; ++v) {
-            if (pool->voices[v].lpc != NULL) {
-                fac = pool->voices[v].factor;
-                break;
+        lpcActive = pl_lpc_shared_last_active(pool->lpcShared);
+        lpcTime = pl_lpc_shared_time(pool->lpcShared);
+        if (lpcActive) {
+            const int mv = pool_effective_max(pool);
+            for (v = 0; v < mv; ++v) {
+                if (pool->voices[v].lpc != NULL) {
+                    fac = pool->voices[v].factor;
+                    break;
+                }
             }
         }
+    }
+
+    if (factorOut != NULL) *factorOut = fac;
+    if (timeOut != NULL) *timeOut = lpcTime;
+    if (activeOut != NULL) *activeOut = lpcActive;
+    return n;
+}
+
+int pl_voice_pool_compute_formant_nn_diag(PL_VoicePool* pool, const float* srcK,
+                                          int nSrcK, float factor,
+                                          long long lpcTime, int lpcActive,
+                                          float* nnK, int maxNnK)
+{
+    if (pool == NULL || srcK == NULL || nnK == NULL || !lpcActive
+        || nSrcK < PL_VP_NN_K_COUNT || maxNnK < PL_VP_NN_K_COUNT)
+        return 0;
+
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
-        {
-            const long long now = pl_lpc_shared_time(pool->lpcShared);
-            long long dt = (pool->diagNnTime > 0) ? (now - pool->diagNnTime) : 1;
-            if (dt < 1)
-                dt = 1;
-            if (dt > 48000)          /* lange Pause: nicht "aufholen" */
-                dt = 48000;
-            pool->diagNnTime = now;
-            if (!pool->diagNnInit) {
-                pl_formant_nn_init(&pool->diagNn, pool->sampleRate,
-                                   PL_FNN_SMOOTH_MS);
-                pool->diagNnInit = 1;
-            }
-            pl_formant_nn_predict(&pool->diagNn, srcK, fac, (int)dt, nnK);
+    {
+        long long dt = (pool->diagNnTime > 0) ? (lpcTime - pool->diagNnTime) : 1;
+        if (dt < 1)
+            dt = 1;
+        if (dt > 48000)          /* lange Pause: nicht "aufholen" */
+            dt = 48000;
+        pool->diagNnTime = lpcTime;
+        if (!pool->diagNnInit) {
+            pl_formant_nn_init(&pool->diagNn, pool->sampleRate,
+                               PL_FNN_SMOOTH_MS);
+            pool->diagNnInit = 1;
+        }
+        pl_formant_nn_predict(&pool->diagNn, srcK, factor, (int)dt, nnK);
+        return PL_VP_NN_K_COUNT;
+    }
+#else
+    (void)factor;
+    (void)lpcTime;
+    return 0;
+#endif
+}
+
+int pl_voice_pool_get_formant_diag(PL_VoicePool* pool, float* srcK,
+                                   float* nnK, int maxK, float* factorOut)
+{
+    float fac = 1.0f;
+    long long lpcTime = 0;
+    int lpcActive = 0;
+    int n = pl_voice_pool_get_formant_src_diag(pool, srcK, maxK, &fac,
+                                               &lpcTime, &lpcActive);
+
+    if (nnK != NULL && maxK >= PL_VP_NN_K_COUNT && n >= PL_VP_NN_K_COUNT
+        && lpcActive) {
+        if (pl_voice_pool_compute_formant_nn_diag(pool, srcK, n, fac,
+                                                  lpcTime, lpcActive,
+                                                  nnK, maxK) > 0) {
             if (factorOut != NULL)
                 *factorOut = fac;
         }
-#else
-        (void)fac;
-#endif
     }
     return n;
 }

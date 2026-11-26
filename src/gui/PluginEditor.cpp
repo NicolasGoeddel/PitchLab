@@ -55,6 +55,7 @@ namespace
 PluginEditor::PluginEditor(PluginProcessor& p)
     : AudioProcessorEditor(&p), processorRef(p), analyzer(p)
 {
+    processorRef.setEditorVisible(true);
     titleLabel.setText(JucePlugin_Name, juce::dontSendNotification);
     titleLabel.setFont(juce::FontOptions(18.0f, juce::Font::bold));
     addAndMakeVisible(titleLabel);
@@ -419,6 +420,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
 
 PluginEditor::~PluginEditor()
 {
+    processorRef.setEditorVisible(false);
     stopTimer();
 }
 

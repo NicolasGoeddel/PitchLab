@@ -338,16 +338,18 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     PL_MidiOutEvent outEvents[PL_INSTANCE_MAX_OUT_EVENTS];
     int nOutEvents = 0;
 
-    /* WP-75: Analyzer-Rohdaten. Der Prozess arbeitet in-place, deshalb wird
-     * der Eingang VOR dem Aufruf kopiert; danach der Ausgang. Es wird nur
-     * kopiert - keine FFT, keine Allokation, kein Lock. Beide Ringe werden
-     * mit derselben Laenge beschrieben, damit die Fenster zusammenpassen. */
-    const int anaRoom = juce::jmin(analyzerFifoIn.getFreeSpace(),
-                                   analyzerFifoOut.getFreeSpace());
-    const int anaN = juce::jmin(nSamples, anaRoom);
-    if (anaN > 0 && nIn > 0 && nOut > 0)
-        pushAnalyzer(buffer.getReadPointer(0), analyzerFifoIn,
-                     analyzerRingIn, anaN);
+    /* WP-75: Analyzer-Rohdaten nur bei sichtbarem Editor kopieren (sonst
+     * null Audio-Thread-Overhead). */
+    const bool uiOpen = editorVisible.load(std::memory_order_relaxed);
+    int anaN = 0;
+    if (uiOpen) {
+        const int anaRoom = juce::jmin(analyzerFifoIn.getFreeSpace(),
+                                       analyzerFifoOut.getFreeSpace());
+        anaN = juce::jmin(nSamples, anaRoom);
+        if (anaN > 0 && nIn > 0 && nOut > 0)
+            pushAnalyzer(buffer.getReadPointer(0), analyzerFifoIn,
+                         analyzerRingIn, anaN);
+    }
 
     pl_instance_process(instance,
                         buffer.getArrayOfReadPointers(),
@@ -356,10 +358,12 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                         inEvents, nInEvents,
                         outEvents, PL_INSTANCE_MAX_OUT_EVENTS, &nOutEvents);
 
-    if (anaN > 0 && nOut > 0)
-        pushAnalyzer(buffer.getReadPointer(0), analyzerFifoOut,
-                     analyzerRingOut, anaN);
-    publishFormantDiag();
+    if (uiOpen) {
+        if (anaN > 0 && nOut > 0)
+            pushAnalyzer(buffer.getReadPointer(0), analyzerFifoOut,
+                         analyzerRingOut, anaN);
+        publishFormantDiag();
+    }
 
     /* Eingehendes MIDI wird konsumiert und NICHT durchgeschleift: das
        verhindert eine MIDI-Rueckkopplungsschleife im Host (der MIDI-Out
@@ -570,22 +574,22 @@ void PluginProcessor::publishFormantDiag()
         return;
 
     float kSrc[kDiagKSrc] {};
-    float kNn[kDiagKNn] {};
     float factor = 1.0f;
-    const int got = pl_instance_get_formant_diag(instance, kSrc, kNn,
-                                                 kDiagKSrc, &factor);
+    long long lpcTime = 0;
+    int lpcActive = 0;
+    const int got = pl_instance_get_formant_src_diag(instance, kSrc,
+                                                     kDiagKSrc, &factor,
+                                                     &lpcTime, &lpcActive);
 
     const uint32_t s = diagSeq.load(std::memory_order_relaxed);
     diagSeq.store(s + 1u, std::memory_order_release);
     std::atomic_thread_fence(std::memory_order_release);
     for (int i = 0; i < kDiagKSrc; ++i)
         diagKSrc[(size_t) i] = (i < got) ? kSrc[i] : 0.0f;
-    for (int i = 0; i < kDiagKNn; ++i)
-        diagKNn[(size_t) i] = kNn[i];
+    diagGot = got;
     diagFactor = factor;
-    /* Ohne NN-Build liefert pl_lpc_nn_k 0; ein echter Vektor beginnt mit
-     * k1 ~ 0,87, ist also klar von 0 unterscheidbar. */
-    diagNnValid = (got > 0) && (kNn[0] != 0.0f || kNn[1] != 0.0f);
+    diagLpcTime = lpcTime;
+    diagLpcActive = lpcActive;
     diagSeq.store(s + 2u, std::memory_order_release);
 }
 
@@ -647,6 +651,12 @@ void PluginProcessor::readFormantDiag(float* kSrc, float* kNn, float* factor,
     if (kSrc == nullptr || kNn == nullptr || factor == nullptr)
         return;
 
+    int got = 0;
+    float fac = 1.0f;
+    long long lpcTime = 0;
+    int lpcActive = 0;
+    bool ok = false;
+
     for (int attempt = 0; attempt < 8; ++attempt)
     {
         const uint32_t s1 = diagSeq.load(std::memory_order_acquire);
@@ -654,13 +664,26 @@ void PluginProcessor::readFormantDiag(float* kSrc, float* kNn, float* factor,
             continue;
         for (int i = 0; i < kDiagKSrc; ++i)
             kSrc[i] = diagKSrc[(size_t) i];
-        for (int i = 0; i < kDiagKNn; ++i)
-            kNn[i] = diagKNn[(size_t) i];
-        *factor = diagFactor;
-        nnValid = diagNnValid;
+        got = diagGot;
+        fac = diagFactor;
+        lpcTime = diagLpcTime;
+        lpcActive = diagLpcActive;
         std::atomic_thread_fence(std::memory_order_acquire);
-        if (diagSeq.load(std::memory_order_relaxed) == s1)
-            return;
+        if (diagSeq.load(std::memory_order_relaxed) == s1) {
+            ok = true;
+            break;
+        }
+    }
+
+    for (int i = 0; i < kDiagKNn; ++i)
+        kNn[i] = 0.0f;
+    *factor = fac;
+    nnValid = false;
+
+    if (ok && lpcActive != 0 && got >= kDiagKNn && instance != nullptr) {
+        const int nnGot = pl_instance_compute_formant_nn_diag(
+            instance, kSrc, got, fac, lpcTime, lpcActive, kNn, kDiagKNn);
+        nnValid = (nnGot > 0);
     }
 }
 
