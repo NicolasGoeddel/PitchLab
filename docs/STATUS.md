@@ -1,10 +1,64 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-11-04
+**Datum:** 2026-11-26
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
+
+---
+
+## Paket A — Echtzeit-Optimierung Pitch-Sync FFT, Mono-Kern & Audio-Thread-Hygiene (2026-11-26)
+
+Umsetzung der Schritte 0–6 aus [`PLAN_PACKAGE_A_PERFORMANCE.md`](PLAN_PACKAGE_A_PERFORMANCE.md)
+auf Branch `perf/package-a-psync-realtime`:
+
+- **Schritt 1 (Mono-Kern):** Gemeinsame `PL_LpcShared` und alle Stimm-Engines
+  (`engine`, `psync`, `psyncLpc`, `psola`, `psolaLpc`, `lpc`) laufen pro Stimme
+  nur noch 1-kanalig; Stereo-Breite entsteht erst beim Ausgangs-Allpass/Panning
+  im `PL_VoicePool`.
+- **Schritt 2 (Reelle FFT & Pitch-Sync FFT):** Neue `pl_rfft_*`-API (`kiss_fftr`)
+  mit neuem Test `rfft` (`tests/rfft_test.c`, R1–R4 + RT-Guard). `pl_psync.c`
+  arbeitet auf reellen Zeitpuffern und Halbspektren (`N/2 + 1`), nutzt
+  Hann-Rekursion statt `cosf`-Schleife, modulofreie `0..L-1`-Schleifen, eine
+  Trigonometrie-Auswertung pro Bin mit Skip kleiner Bins (`mag <= 1e-12f`) und
+  sofortiges Runterschalten der FFT-Größe in `psync_choose_level`. Zusätzlich
+  behoben: negativer `frameStart`-Überlauf im OLA-Ringpuffer (`psync` P9 steigt
+  dadurch von `-5,73 dB` auf `-3,69 dB` und besteht).
+- **Schritt 3 (Direktpfad im Idle pausieren):** Wenn der Formant-Modus auf
+  *Erhalten* oder *Verschieben* eingeschwungen ist, bleibt der parallele
+  Standard-Direktpfad für die Stimme pausiert; bei Rückwechsel auf *Aus* greift
+  ein latenzlanges Warmup (`directWarm`) mit glattem Überblenden
+  (`psync` P14 ergänzt).
+- **Schritt 4 (LPC & Audio-Thread-Hygiene):** Vorberechnete Hamming-Fenster,
+  modulofreie Split-Autokorrelation und 128er Ringpuffer (`invState`/`fwdState`)
+  in `pl_lpc.c`; keine LPC-Analyse im Vocoder-Modus; reine DSP-Diagnostik-Kopie
+  im Audio-Thread und Verlagerung der NN-Formantdiagnostik sowie des
+  Spectrum-Analyzers auf sichtbaren Editor (`editorVisible`).
+- **Schritt 5 (FFT-YIN):** Eigenständiges statisches Target `pl_fft` für DSP und
+  Analyse; `pl_pitch_detect.c` ersetzt die naive Differenzschleife durch
+  vorallokierte `pl_rfft_*`-Kreuzkorrelation plus Prefix-Summen-Energie.
+
+**Benchmark (Release `-O3`, 48 kHz Stereo, 3 s nach 1 s Warmup; Budget 2666,7 µs @ 128 / 5333,3 µs @ 256 Samples):**
+
+| Szenario | Vorher Mean (Max) | Vorher Misses | Nachher Mean (Max) | Nachher Misses |
+|---|---|---:|---|---:|
+| S1 Pitch-Sync FFT, bewahren, 4v, 128 | 1515,2 µs / 56,8 % (5660,6 µs) | 53 | **332,6 µs / 12,5 %** (812,5 µs) | **0** |
+| S2 Pitch-Sync FFT, bewahren, 4v, 256 | 2969,6 µs / 55,7 % (8443,6 µs) | 20 | **628,6 µs / 11,8 %** (1250,2 µs) | **0** |
+| S3 Pitch-Sync FFT, bewahren, 8v, 128 | 2659,3 µs / 99,7 % (10117,9 µs) | 565 | **523,3 µs / 19,6 %** (1297,7 µs) | **0** |
+| S4 Pitch-Sync FFT, aus, 4v, 128 | 622,8 µs / 23,4 % (2544,1 µs) | 0 | **191,8 µs / 7,2 %** (596,2 µs) | **0** |
+| S5 PSOLA, bewahren, 8v, 128 | 631,7 µs / 23,7 % (859,0 µs) | 0 | **295,7 µs / 11,1 %** (1031,6 µs) | **0** |
+| S6 Vocoder 4096/4, aus, 8v, 128 | 393,0 µs / 14,7 % (3826,9 µs) | 84 | **192,4 µs / 7,2 %** (1588,4 µs) | **0** |
+| S7 `pl_pitch_detect`, 55 Hz Bass, 128 | 198,2 µs / 7,4 % (425,1 µs) | 0 | **32,3 µs / 1,2 %** (130,0 µs) | **0** |
+
+**QA & Referenzen:**
+- `ab_null`, `offline_render`, `instance_render`, `latency_matrix`: alle **PASS**, keine Golden-/Referenzdatei geändert.
+- `make` (`NN=0`) und `make buildnn` (`NN=1`): beide **PASS** (VST3, LV2, Standalone).
+- `make test`: 69/78 PASS, 6 Skipped (`param_race` ohne Stress-Flag, `formant_nn` wegen `NN=OFF`, `wav_parser`, `dataset_gen_*`), 3 vorbestehende WP-75-Befunde auf `main` (`psync_mod`, `psola_shift`, `psola_mix`). `psync` besteht alle P1–P14 inkl. P9 und P14.
+- `make testnn`: 70/78 PASS (inkl. `formant_nn`), 5 Skipped, dieselben 3 vorbestehenden WP-75-Befunde.
+- Core-only (`-DPL_WITH_JUCE=OFF -L core`): 67/77 PASS, 7 Skipped, dieselben 3 vorbestehenden Befunde.
+- ASan/UBSan (`rfft`, `psync`, `psola_formant_switch`, `poly`, `detection`, `deep_pitch`, `lifecycle`, `lpc_shared_debug`, `lpc_inverse`): **9/9 PASS**.
+- TSan (`PL_RACE_STRESS=1`, `param_race`, `load_profile`, `lifecycle`, `poly`): **4/4 PASS**.
 
 ---
 
