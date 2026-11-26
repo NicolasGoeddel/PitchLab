@@ -11,8 +11,14 @@
 
 #include "pl_fft.h"
 #include "kiss_fft.h"
+#include "kiss_fftr.h"
 
 #include <stdlib.h>
+
+_Static_assert(sizeof(kiss_fft_cpx) == sizeof(float_complex),
+               "kiss_fft_cpx und float_complex muessen groessengleich sein");
+_Static_assert(sizeof(kiss_fft_scalar) == sizeof(float),
+               "kiss_fft_scalar muss float sein");
 
 /** Interner Adapterzustand: N plus je ein KissFFT-Konfigurationsobjekt. */
 typedef struct {
@@ -94,4 +100,82 @@ void pl_fft_backward(void* h, float_complex* fd, float_complex* td)
     n2 = 2 * d->N;
     for (i = 0; i < n2; i++)
         out[i] *= scale;
+}
+
+typedef struct {
+    int           N;
+    kiss_fftr_cfg fwd;
+    kiss_fftr_cfg bwd;
+} pl_rfft_data;
+
+int pl_rfft_create(void** h, int N)
+{
+    pl_rfft_data* d;
+
+    if (h == NULL)
+        return 0;
+    *h = NULL;
+    if (N < 2 || (N & 1) != 0)
+        return 0;
+
+    d = (pl_rfft_data*)malloc(sizeof(pl_rfft_data));
+    if (d == NULL)
+        return 0;
+
+    d->N   = N;
+    d->fwd = kiss_fftr_alloc(N, 0, NULL, NULL);
+    d->bwd = kiss_fftr_alloc(N, 1, NULL, NULL);
+    if (d->fwd == NULL || d->bwd == NULL) {
+        if (d->fwd != NULL)
+            kiss_fftr_free(d->fwd);
+        if (d->bwd != NULL)
+            kiss_fftr_free(d->bwd);
+        free(d);
+        return 0;
+    }
+
+    *h = (void*)d;
+    return 1;
+}
+
+void pl_rfft_destroy(void** h)
+{
+    pl_rfft_data* d;
+
+    if (h == NULL || *h == NULL)
+        return;
+
+    d = (pl_rfft_data*)(*h);
+    if (d->fwd != NULL)
+        kiss_fftr_free(d->fwd);
+    if (d->bwd != NULL)
+        kiss_fftr_free(d->bwd);
+    free(d);
+    *h = NULL;
+}
+
+void pl_rfft_forward(void* h, const float* td, float_complex* fd)
+{
+    pl_rfft_data* d = (pl_rfft_data*)h;
+
+    if (d == NULL || td == NULL || fd == NULL)
+        return;
+    kiss_fftr(d->fwd, (const kiss_fft_scalar*)td, (kiss_fft_cpx*)fd);
+}
+
+void pl_rfft_backward(void* h, const float_complex* fd, float* td)
+{
+    pl_rfft_data* d = (pl_rfft_data*)h;
+    float scale;
+    int i, n;
+
+    if (d == NULL || fd == NULL || td == NULL)
+        return;
+
+    kiss_fftri(d->bwd, (const kiss_fft_cpx*)fd, (kiss_fft_scalar*)td);
+
+    scale = 1.0f / (float)d->N;
+    n = d->N;
+    for (i = 0; i < n; i++)
+        td[i] *= scale;
 }

@@ -17,6 +17,7 @@
  */
 
 #include "pl_pitch_detect.h"
+#include "pl_fft.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -102,6 +103,17 @@ struct PL_PitchDetector {
     double* diff;          /* tauMaxLong+1 */
     double* cmndf;         /* tauMaxLong+1 */
 
+    /* Vorallokierte Real-FFT-Kreuzkorrelation fuer YIN (0 Alloc im Audio-Pfad). */
+    void*          fftShort;
+    void*          fftLong;
+    int            nfftShort;
+    int            nfftLong;
+    float*         fftBufA;
+    float*         fftBufB;
+    float_complex* fftSpecA;
+    float_complex* fftSpecB;
+    double*        prefixSq;
+
     /* Glaettung */
     double smLog;          /* 1-Pol Zustand (Noten-/Pitch-Pfad) */
     double fastLog;        /* 1-Pol Zustand (Bend-Pfad) */
@@ -126,6 +138,14 @@ struct PL_PitchDetector {
 /* -------------------------------------------------------------------------- */
 /* Hilfsfunktionen                                                            */
 /* -------------------------------------------------------------------------- */
+
+static int pl_next_pow2(int n)
+{
+    int p = 64;
+    while (p < n)
+        p <<= 1;
+    return p;
+}
 
 static double pl_log2(double x)
 {
@@ -236,6 +256,13 @@ void pl_pitch_detect_destroy(PL_PitchDetector** d)
 {
     if (d == NULL || *d == NULL)
         return;
+    pl_rfft_destroy(&(*d)->fftShort);
+    pl_rfft_destroy(&(*d)->fftLong);
+    free((*d)->fftBufA);
+    free((*d)->fftBufB);
+    free((*d)->fftSpecA);
+    free((*d)->fftSpecB);
+    free((*d)->prefixSq);
     free((*d)->ring);
     free((*d)->work);
     free((*d)->diff);
@@ -286,10 +313,32 @@ void pl_pitch_detect_prepare(PL_PitchDetector* d, double sampleRate)
     d->bufLen = d->winLong + d->tauMaxLong + 2;
 
     /* Puffer (neu) allokieren - ausschliesslich hier, nie im Audio-Pfad. */
+    pl_rfft_destroy(&d->fftShort);
+    pl_rfft_destroy(&d->fftLong);
+    free(d->fftBufA);
+    free(d->fftBufB);
+    free(d->fftSpecA);
+    free(d->fftSpecB);
+    free(d->prefixSq);
     free(d->ring);
     free(d->work);
     free(d->diff);
     free(d->cmndf);
+    d->nfftShort = pl_next_pow2(d->win + d->tauMax);
+    d->nfftLong  = pl_next_pow2(d->winLong + d->tauMaxLong);
+    {
+        const int maxNfft = (d->nfftLong > d->nfftShort)
+                            ? d->nfftLong : d->nfftShort;
+        pl_rfft_create(&d->fftShort, d->nfftShort);
+        pl_rfft_create(&d->fftLong, d->nfftLong);
+        d->fftBufA  = (float*)calloc((size_t)maxNfft, sizeof(float));
+        d->fftBufB  = (float*)calloc((size_t)maxNfft, sizeof(float));
+        d->fftSpecA = (float_complex*)calloc((size_t)(maxNfft / 2 + 1),
+                                             sizeof(float_complex));
+        d->fftSpecB = (float_complex*)calloc((size_t)(maxNfft / 2 + 1),
+                                             sizeof(float_complex));
+        d->prefixSq = (double*)calloc((size_t)(maxNfft + 1), sizeof(double));
+    }
     d->ring  = (float*)calloc((size_t)d->bufLen, sizeof(float));
     d->work  = (float*)calloc((size_t)d->bufLen, sizeof(float));
     d->diff  = (double*)calloc((size_t)(d->tauMaxLong + 3), sizeof(double));
@@ -438,7 +487,7 @@ static void pl_analyse_window(PL_PitchDetector* d,
                               int tauMin, int tauMax,
                               double* outF0, double* outConf, double* outRms)
 {
-    int i, tau;
+    int i, tau, k;
     double running = 0.0;
     double bestVal;
     int    tau0;
@@ -446,21 +495,50 @@ static void pl_analyse_window(PL_PitchDetector* d,
     double confidence;
     double rms = 0.0;
     double f0raw = 0.0;
+    const int total = W + tauMax;
+    const int useShort = (total <= d->nfftShort);
+    void* const fft = useShort ? d->fftShort : d->fftLong;
+    const int nfft = useShort ? d->nfftShort : d->nfftLong;
+    const int half = nfft / 2;
+    double E0;
 
-    /* RMS ueber das Referenzfenster (VAD). */
-    for (i = 0; i < W; i++)
-        rms += (double)w[i] * (double)w[i];
-    rms = sqrt(rms / (double)W);
+    /* Prefix-Summe der Quadrate ueber [0 .. W + tauMax - 1] und RMS (VAD). */
+    d->prefixSq[0] = 0.0;
+    for (i = 0; i < total; i++) {
+        const double wi = (double)w[i];
+        d->prefixSq[i + 1] = d->prefixSq[i] + wi * wi;
+    }
+    E0 = d->prefixSq[W];
+    rms = sqrt(E0 / (double)W);
 
-    /* Differenzfunktion d(tau). */
+    /* Kreuzkorrelation r[tau] = sum_{j=0}^{W-1} w[j] * w[j + tau] via rfft. */
+    memcpy(d->fftBufA, w, (size_t)W * sizeof(float));
+    if (W < nfft)
+        memset(d->fftBufA + W, 0, (size_t)(nfft - W) * sizeof(float));
+    memcpy(d->fftBufB, w, (size_t)total * sizeof(float));
+    if (total < nfft)
+        memset(d->fftBufB + total, 0, (size_t)(nfft - total) * sizeof(float));
+
+    pl_rfft_forward(fft, d->fftBufA, d->fftSpecA);
+    pl_rfft_forward(fft, d->fftBufB, d->fftSpecB);
+
+    for (k = 0; k <= half; k++) {
+        const float ar = crealf(d->fftSpecA[k]);
+        const float ai = cimagf(d->fftSpecA[k]);
+        const float br = crealf(d->fftSpecB[k]);
+        const float bi = cimagf(d->fftSpecB[k]);
+        d->fftSpecA[k] = cmplxf(ar * br + ai * bi, ar * bi - ai * br);
+    }
+    pl_rfft_backward(fft, d->fftSpecA, d->fftBufA);
+
+    /* Differenzfunktion d(tau) = E0 + Etau - 2 * r[tau]. */
     d->diff[0] = 0.0;
     for (tau = 1; tau <= tauMax; tau++) {
-        double sum = 0.0;
-        for (i = 0; i < W; i++) {
-            double delta = (double)w[i] - (double)w[i + tau];
-            sum += delta * delta;
-        }
-        d->diff[tau] = sum;
+        const double Etau = d->prefixSq[W + tau] - d->prefixSq[tau];
+        double val = E0 + Etau - 2.0 * (double)d->fftBufA[tau];
+        if (val < 0.0)
+            val = 0.0;
+        d->diff[tau] = val;
     }
 
     /* CMNDF. */
@@ -773,7 +851,10 @@ int pl_pitch_detect_process(PL_PitchDetector* d,
 
     if (d == NULL || mono == NULL || nSamples <= 0)
         return 0;
-    if (d->ring == NULL || d->work == NULL || d->diff == NULL || d->cmndf == NULL)
+    if (d->ring == NULL || d->work == NULL || d->diff == NULL
+        || d->cmndf == NULL || d->fftShort == NULL || d->fftLong == NULL
+        || d->fftBufA == NULL || d->fftBufB == NULL || d->fftSpecA == NULL
+        || d->fftSpecB == NULL || d->prefixSq == NULL)
         return 0;
 
     for (i = 0; i < nSamples; i++) {

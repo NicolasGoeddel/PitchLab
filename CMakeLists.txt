@@ -152,6 +152,24 @@ if(PL_WITH_JUCE)
 endif()
 
 # ---------------------------------------------------------------------------
+# Reelle/komplexe FFT als gemeinsame reine C11-Bibliothek (pl_dsp + pl_analysis).
+# ---------------------------------------------------------------------------
+add_library(pl_fft STATIC
+    src/dsp/pl_fft.c
+    third_party/kissfft/kiss_fft.c
+    third_party/kissfft/kiss_fftr.c
+)
+
+target_include_directories(pl_fft
+PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/dsp
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/kissfft
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/md_malloc
+)
+
+target_link_libraries(pl_fft PUBLIC m)
+
+# ---------------------------------------------------------------------------
 # DSP-Kern als reine C-Bibliothek (ohne JUCE, ohne GUI).
 # Die Engine-/Codec-Quellen sind Kopien aus SPARTA; gegenueber P1 wurden
 # ausschliesslich Includes und FFT-Aufrufnamen auf pl_fft_* umgestellt.
@@ -161,7 +179,6 @@ add_library(pl_dsp STATIC
     src/dsp/pitch_shifter_codec.c
     src/dsp/pl_latency.c
     src/dsp/pl_mix.c
-    src/dsp/pl_fft.c
     src/dsp/pl_formant.c
     src/dsp/pl_voice_pool.c
     src/dsp/pl_psola.c
@@ -170,8 +187,6 @@ add_library(pl_dsp STATIC
     src/dsp/pl_poly_engine.c
     src/dsp/pl_poly_swap.c
     src/dsp/pl_output_gate.c
-    third_party/kissfft/kiss_fft.c
-    third_party/kissfft/kiss_fftr.c
     third_party/md_malloc/md_malloc.c
 )
 
@@ -181,6 +196,8 @@ PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/kissfft
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/md_malloc
 )
+
+target_link_libraries(pl_dsp PUBLIC pl_fft)
 
 if(PL_ENABLE_FORMANT_NN)
     # WP-75: Inferenzmodul (reines C11, Gewichte als generierter Header).
@@ -219,7 +236,7 @@ PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/analysis
 )
 
-target_link_libraries(pl_analysis PUBLIC m)
+target_link_libraries(pl_analysis PUBLIC pl_fft m)
 
 set_source_files_properties(
     src/analysis/pl_pitch_detect.c

@@ -931,6 +931,16 @@ target_include_directories(pl_psola_eval_test
 add_test(NAME psola_eval COMMAND pl_psola_eval_test)
 
 # ---------------------------------------------------------------------------
+# Reelle FFT-Schnittstelle (pl_rfft_* in src/dsp/pl_fft.{h,c}).
+# Roundtrip, Abgleich gegen pl_fft_forward und RT-Guard. Label core.
+# ---------------------------------------------------------------------------
+add_executable(pl_rfft_test rfft_test.c)
+target_link_libraries(pl_rfft_test PRIVATE pl_dsp m)
+target_compile_options(pl_rfft_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_rfft_test)
+add_test(NAME rfft COMMAND pl_rfft_test)
+
+# ---------------------------------------------------------------------------
 # Pitch-synchrone FFT-Engine (dritter Motor, src/dsp/pl_psync.{h,c}).
 # Grundfunktion (Faktor -> erwartete Tonhoehe), Stetigkeit (kein NaN/Inf), die
 # KONSTANTE Latenz ueber verschiedene Tonhoehen, die Fensterbegrenzung ueber
