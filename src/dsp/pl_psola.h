@@ -85,9 +85,9 @@ extern "C" {
 /* Referenzton fuer die Nominal-Latenz (C3). */
 #define PL_PSOLA_REF_HZ          ( 130.0 )
 
-/* Faktor-Grenzen wie im Produktivpfad. */
+/* Faktor-Grenzen (-2 .. +4 Oktaven). */
 #define PL_PSOLA_MIN_FACTOR      ( 0.25f )
-#define PL_PSOLA_MAX_FACTOR      ( 4.0f )
+#define PL_PSOLA_MAX_FACTOR      ( 16.0f )
 
 typedef struct PL_PsolaVoice PL_PsolaVoice;
 

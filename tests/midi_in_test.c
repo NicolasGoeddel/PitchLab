@@ -308,7 +308,7 @@ static void test_i5(void)
 static void test_i6(void)
 {
     /* Angepasst an die neue Snap-Semantik (kein A4-Fallback mehr): die
-     * Clamp-Grenzen 4.0/0.25 werden hier detektionsunabhaengig ueber den
+     * Clamp-Grenzen 16.0/0.25 werden hier detektionsunabhaengig ueber den
      * Fixed-Modus geprueft (mit Default fixedReferenceNote=69). */
     PL_FactorResolver* r = make_resolver(PL_SRC_MIDI_MONO, PL_REF_FIXED_A4, 440.0f);
     PL_MidiInEvent e;
@@ -317,7 +317,7 @@ static void test_i6(void)
     float codecHi, codecLo;
     char detail[240];
 
-    e = mk(PL_MIDIIN_NOTE_ON, 100, 100, 0);
+    e = mk(PL_MIDIIN_NOTE_ON, 125, 100, 0); /* +56 st -> Clamp 16.0 */
     pl_factor_resolver_handleEvent(r, &e);
     hi = pl_factor_resolver_getTargetFactor(r);
 
@@ -327,18 +327,18 @@ static void test_i6(void)
 
     /* Codec-seitiger Clamp (setPitchShiftFactor). */
     pitch_shifter_create(&hPS);
-    pitch_shifter_setPitchShiftFactor(hPS, 10.0f);
+    pitch_shifter_setPitchShiftFactor(hPS, 20.0f);
     codecHi = pitch_shifter_getPitchShiftFactor(hPS);
     pitch_shifter_setPitchShiftFactor(hPS, 0.01f);
     codecLo = pitch_shifter_getPitchShiftFactor(hPS);
     pitch_shifter_destroy(&hPS);
 
     snprintf(detail, sizeof(detail),
-             "Resolver Note100->%.4f, Note20->%.4f; Codec 10->%.4f, 0.01->%.4f (Soll 4.0/0.25)",
+             "Resolver Note125->%.4f, Note20->%.4f; Codec 20->%.4f, 0.01->%.4f (Soll 16.0/0.25)",
              hi, lo, codecHi, codecLo);
-    check(fabs(hi - 4.0f) < 1e-6 && fabs(lo - 0.25f) < 1e-6
-          && fabs(codecHi - 4.0f) < 1e-6 && fabs(codecLo - 0.25f) < 1e-6,
-          "I6 Faktor-Clamp 0.25..4.0", detail);
+    check(fabs(hi - 16.0f) < 1e-6 && fabs(lo - 0.25f) < 1e-6
+          && fabs(codecHi - 16.0f) < 1e-6 && fabs(codecLo - 0.25f) < 1e-6,
+          "I6 Faktor-Clamp 0.25..16.0", detail);
 
     pl_factor_resolver_destroy(&r);
 }

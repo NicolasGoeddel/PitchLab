@@ -79,8 +79,8 @@ typedef enum {
  * Vorher 0.5..2.0 (nur eine Oktave); fuer MIDI-Noten sind zwei Oktaven
  * noetig. Die Bin-Mapping-/Phasen-/Smoothing-Logik bleibt unveraendert,
  * es aendert sich ausschliesslich dieser Wertebereich. */
-/** Maximum pitch shifting factor */
-#define PITCH_SHIFTER_MAX_SHIFT_FACTOR ( 4.0f )
+/** Maximum pitch shifting factor (+4 octaves) */
+#define PITCH_SHIFTER_MAX_SHIFT_FACTOR ( 16.0f )
 
 /** Minimum pitch shifting factor */
 #define PITCH_SHIFTER_MIN_SHIFT_FACTOR ( 0.25f )

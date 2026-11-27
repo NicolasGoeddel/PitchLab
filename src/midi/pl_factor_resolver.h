@@ -34,9 +34,9 @@
 extern "C" {
 #endif
 
-/* Faktor-Grenzen (identisch zu Codec/Engine, Spezifikation G.2). */
+/* Faktor-Grenzen (identisch zu Codec/Engine, -2 .. +4 Oktaven). */
 #define PL_FACTOR_MIN ( 0.25f )
-#define PL_FACTOR_MAX ( 4.0f )
+#define PL_FACTOR_MAX ( 16.0f )
 
 /* pitchSource
  *

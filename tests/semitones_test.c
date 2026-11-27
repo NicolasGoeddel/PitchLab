@@ -45,16 +45,18 @@ static void test_j1(void)
 static void test_j2(void)
 {
     const float f24 = pl_semitones_to_factor(24.0f);
+    const float f48 = pl_semitones_to_factor(48.0f);
     const float fm24 = pl_semitones_to_factor(-24.0f);
-    const float f40 = pl_semitones_to_factor(40.0f);
+    const float f60 = pl_semitones_to_factor(60.0f);
     const float fm40 = pl_semitones_to_factor(-40.0f);
-    char detail[220];
+    char detail[240];
 
     snprintf(detail, sizeof(detail),
-             "+24->%.4f (4.000), -24->%.4f (0.250), +40->%.4f (4.000), -40->%.4f (0.250)",
-             f24, fm24, f40, fm40);
-    check(fabsf(f24 - 4.0f) < 1e-4f && fabsf(fm24 - 0.25f) < 1e-4f
-          && fabsf(f40 - 4.0f) < 1e-4f && fabsf(fm40 - 0.25f) < 1e-4f,
+             "+24->%.4f (4.000), +48->%.4f (16.000), +60->%.4f (16.000), -24->%.4f (0.250), -40->%.4f (0.250)",
+             f24, f48, f60, fm24, fm40);
+    check(fabsf(f24 - 4.0f) < 1e-4f && fabsf(f48 - 16.0f) < 1e-4f
+          && fabsf(f60 - 16.0f) < 1e-4f
+          && fabsf(fm24 - 0.25f) < 1e-4f && fabsf(fm40 - 0.25f) < 1e-4f,
           "J2 Clamp", detail);
 }
 
@@ -63,14 +65,14 @@ static void test_j3(void)
     const float a = pl_factor_apply_semitones_offset(1.0f, 12.0f);
     const float b = pl_factor_apply_semitones_offset(2.0f, -12.0f);
     const float c = pl_factor_apply_semitones_offset(2.0f, 12.0f);
-    const float d = pl_factor_apply_semitones_offset(2.0f, 24.0f);
+    const float d = pl_factor_apply_semitones_offset(2.0f, 48.0f);
     char detail[220];
 
     snprintf(detail, sizeof(detail),
-             "1.0+12->%.4f (2.000), 2.0-12->%.4f (1.000), 2.0+12->%.4f (4.000), 2.0+24->%.4f (4.000 Clamp)",
+             "1.0+12->%.4f (2.000), 2.0-12->%.4f (1.000), 2.0+12->%.4f (4.000), 2.0+48->%.4f (16.000 Clamp)",
              a, b, c, d);
     check(fabsf(a - 2.0f) < 1e-4f && fabsf(b - 1.0f) < 1e-4f
-          && fabsf(c - 4.0f) < 1e-4f && fabsf(d - 4.0f) < 1e-4f,
+          && fabsf(c - 4.0f) < 1e-4f && fabsf(d - 16.0f) < 1e-4f,
           "J3 Offset", detail);
 }
 

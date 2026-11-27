@@ -224,14 +224,15 @@ static void test_k3_clamp(void)
         goto done;
     }
 
-    /* +30 + 30 = +60 => Faktor 4.0 */
+    /* +30 + 30 = +60 => Faktor 16.0 (PL_FACTOR_MAX) */
     s.source = up; s.kind = PL_SLOT_OFFSET; s.semitones = 30.0f;
     pl_factor_chain_clear(c);
     pl_factor_chain_set_slot(c, 0, &s);
     pl_factor_chain_set_slot(c, 1, &s);
     r = pl_factor_chain_eval(c, &f);
-    ok &= report("K3 +60 => clamped==1, Faktor exakt 4.0",
-                 r.valid == 1 && r.clamped == 1 && fbits_eq(r.factor, 4.0f),
+    ok &= report("K3 +60 => clamped==1, Faktor exakt 16.0",
+                 r.valid == 1 && r.clamped == 1
+                 && fbits_eq(r.factor, PL_FACTOR_MAX),
                  NULL);
 
     /* -30 - 30 = -60 => Faktor 0.25 */

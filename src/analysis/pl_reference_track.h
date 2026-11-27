@@ -33,9 +33,9 @@ extern "C" {
 #define PL_REF_F_MIN_HZ   ( 25.0f )
 #define PL_REF_F_MAX_HZ   ( 1200.0f )
 
-/* Grenzen des Referenz-Faktors (identisch zu Codec/Engine). */
+/* Grenzen des Referenz-Faktors (identisch zu Codec/Engine, -2 .. +4 Oktaven). */
 #define PL_REF_RATIO_MIN  ( 0.25f )
-#define PL_REF_RATIO_MAX  ( 4.0f )
+#define PL_REF_RATIO_MAX  ( 16.0f )
 
 typedef struct PL_ReferenceTrack PL_ReferenceTrack;
 

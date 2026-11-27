@@ -41,8 +41,8 @@ extern "C" {
 /** Fruehester erlaubter Pitch-Faktor (defensiver Clamp) */
 #define SPARTA_PITCH_SHIFT_MIN_FACTOR ( 0.25 )
 
-/** Hoechster erlaubter Pitch-Faktor (defensiver Clamp) */
-#define SPARTA_PITCH_SHIFT_MAX_FACTOR ( 4.0 )
+/** Hoechster erlaubter Pitch-Faktor (defensiver Clamp: +4 Oktaven) */
+#define SPARTA_PITCH_SHIFT_MAX_FACTOR ( 16.0 )
 
 /**
  * Suchfenster der Spitzensuche im Betragsspektrum, in Bins (WP-45).
