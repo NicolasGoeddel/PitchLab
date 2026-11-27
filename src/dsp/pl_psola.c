@@ -65,8 +65,14 @@ struct PL_PsolaVoice {
     int    outRingLen;
 
     float* inRing[2];
+    float* aaRing[2];
     float* outAcc[2];
     float* wsum;
+
+    /* 4.-Ordnung Butterworth-Anti-Aliasing-Tiefpass fuer Up-Pitching (factor > 1.02). */
+    double aaB0[2], aaB1[2], aaB2[2], aaA1[2], aaA2[2];
+    double aaZ1[2][2], aaZ2[2][2];
+    double aaLastFactor;
 
     long long writeAbs;      /* naechste Schreibposition (Eingang)          */
     long long readAbs;       /* naechste Ausgabeposition                    */
@@ -81,11 +87,13 @@ struct PL_PsolaVoice {
     double perHist[5];
     int    perPos;
     int    perCount;
+    int    periodJumpCount;  /* aufeinanderfolgende Bloecke mit Sprung > 1.5 HT */
     double periodAnchor;     /* Anker des Periodenrasters (bleibt stehen)   */
     int    anchorValid;      /* 0 = Anker noch nicht gesetzt                */
 
     double factorTarget;
     double factorCur;
+    double glideMs;
 
     double factorCoef;
     double periodCoef;
@@ -149,8 +157,10 @@ static int psola_alloc(PL_PsolaVoice* v, int nChannels, double sampleRate,
 
     for (ch = 0; ch < 2; ++ch) {
         free(v->inRing[ch]);
+        free(v->aaRing[ch]);
         free(v->outAcc[ch]);
         v->inRing[ch] = NULL;
+        v->aaRing[ch] = NULL;
         v->outAcc[ch] = NULL;
     }
     free(v->wsum);
@@ -176,12 +186,16 @@ static int psola_alloc(PL_PsolaVoice* v, int nChannels, double sampleRate,
 
     for (ch = 0; ch < nChannels; ++ch) {
         v->inRing[ch] = (float*)calloc((size_t)totalIn, sizeof(float));
+        v->aaRing[ch] = (float*)calloc((size_t)totalIn, sizeof(float));
         v->outAcc[ch] = (float*)calloc((size_t)totalOut, sizeof(float));
-        if (v->inRing[ch] == NULL || v->outAcc[ch] == NULL) {
+        if (v->inRing[ch] == NULL || v->aaRing[ch] == NULL
+            || v->outAcc[ch] == NULL) {
             for (ch = 0; ch < 2; ++ch) {
                 free(v->inRing[ch]);
+                free(v->aaRing[ch]);
                 free(v->outAcc[ch]);
                 v->inRing[ch] = NULL;
+                v->aaRing[ch] = NULL;
                 v->outAcc[ch] = NULL;
             }
             free(v->wsum);
@@ -194,8 +208,10 @@ static int psola_alloc(PL_PsolaVoice* v, int nChannels, double sampleRate,
     if (v->wsum == NULL) {
         for (ch = 0; ch < 2; ++ch) {
             free(v->inRing[ch]);
+            free(v->aaRing[ch]);
             free(v->outAcc[ch]);
             v->inRing[ch] = NULL;
+            v->aaRing[ch] = NULL;
             v->outAcc[ch] = NULL;
         }
         v->prepared = 0;
@@ -219,6 +235,7 @@ PL_PsolaVoice* pl_psola_voice_create(int nChannels, double sampleRate,
     PL_PsolaVoice* v = (PL_PsolaVoice*)calloc(1, sizeof(*v));
     if (v == NULL)
         return NULL;
+    v->glideMs = PL_PSOLA_FACTOR_TAU_MS;
     if (psola_alloc(v, nChannels, sampleRate, maxBlock) != 0) {
         free(v);
         return NULL;
@@ -233,11 +250,43 @@ void pl_psola_voice_destroy(PL_PsolaVoice** v)
         return;
     for (ch = 0; ch < 2; ++ch) {
         free((*v)->inRing[ch]);
+        free((*v)->aaRing[ch]);
         free((*v)->outAcc[ch]);
     }
     free((*v)->wsum);
     free(*v);
     *v = NULL;
+}
+
+static void psola_update_aa_filter(PL_PsolaVoice* v, double effFactor)
+{
+    static const double qStages[2] = { 0.541196100146197, 1.3065629648763766 };
+    double fc, w0, cs, sn;
+    int s;
+
+    if (v == NULL || !(v->sampleRate > 0.0))
+        return;
+    if (effFactor < 1.0)
+        effFactor = 1.0;
+    fc = 0.42 * v->sampleRate / effFactor;
+    if (fc < 200.0)
+        fc = 200.0;
+    if (fc > 0.45 * v->sampleRate)
+        fc = 0.45 * v->sampleRate;
+
+    w0 = 2.0 * PL_PSOLA_PI * fc / v->sampleRate;
+    cs = cos(w0);
+    sn = sin(w0);
+    for (s = 0; s < 2; ++s) {
+        double alpha = sn / (2.0 * qStages[s]);
+        double a0 = 1.0 + alpha;
+        v->aaB0[s] = ((1.0 - cs) * 0.5) / a0;
+        v->aaB1[s] = (1.0 - cs) / a0;
+        v->aaB2[s] = ((1.0 - cs) * 0.5) / a0;
+        v->aaA1[s] = (-2.0 * cs) / a0;
+        v->aaA2[s] = (1.0 - alpha) / a0;
+    }
+    v->aaLastFactor = effFactor;
 }
 
 void pl_psola_voice_reset(PL_PsolaVoice* v)
@@ -247,9 +296,14 @@ void pl_psola_voice_reset(PL_PsolaVoice* v)
         return;
     for (ch = 0; ch < v->nChannels; ++ch) {
         memset(v->inRing[ch], 0, (size_t)v->inRingLen * sizeof(float));
+        if (v->aaRing[ch] != NULL)
+            memset(v->aaRing[ch], 0, (size_t)v->inRingLen * sizeof(float));
         memset(v->outAcc[ch], 0, (size_t)v->outRingLen * sizeof(float));
     }
     memset(v->wsum, 0, (size_t)v->outRingLen * sizeof(float));
+    memset(v->aaZ1, 0, sizeof(v->aaZ1));
+    memset(v->aaZ2, 0, sizeof(v->aaZ2));
+    v->aaLastFactor = 0.0;
 
     v->writeAbs     = 0;
     v->readAbs      = 0;
@@ -264,6 +318,7 @@ void pl_psola_voice_reset(PL_PsolaVoice* v)
     v->lastPeriod   = 0.0;
     v->perPos       = 0;
     v->perCount     = 0;
+    v->periodJumpCount = 0;
     v->periodAnchor = 0.0;
     v->anchorValid  = 0;
     v->factorTarget = 1.0;
@@ -310,6 +365,26 @@ void pl_psola_voice_set_period(PL_PsolaVoice* v, float periodSamples)
     v->periodTarget = p;
 }
 
+void pl_psola_voice_snap_period(PL_PsolaVoice* v, float periodSamples)
+{
+    double p, minP;
+    if (v == NULL || !isfinite((double)periodSamples) || periodSamples <= 0.0f)
+        return;
+    p = (double)periodSamples;
+    minP = v->sampleRate / PL_PSOLA_MAX_HZ;
+    if (p < minP)
+        p = minP;
+    if (p > (double)v->maxPeriod)
+        p = (double)v->maxPeriod;
+    v->periodTarget    = p;
+    v->periodCur       = p;
+    v->lastPeriod      = p;
+    v->perHist[0]      = p;
+    v->perPos          = 1;
+    v->perCount        = 1;
+    v->periodJumpCount = 0;
+}
+
 void pl_psola_voice_set_factor(PL_PsolaVoice* v, float factor)
 {
     double f;
@@ -323,19 +398,46 @@ void pl_psola_voice_set_factor(PL_PsolaVoice* v, float factor)
     v->factorTarget = f;
 }
 
+void pl_psola_voice_set_glide_ms(PL_PsolaVoice* v, float ms)
+{
+    double m;
+    if (v == NULL)
+        return;
+    m = isfinite((double)ms) ? (double)ms : (double)PL_PSOLA_FACTOR_TAU_MS;
+    if (m < 0.0)
+        m = 0.0;
+    v->glideMs = m;
+}
+
+void pl_psola_voice_reset_factor(PL_PsolaVoice* v, float factor)
+{
+    double f;
+    if (v == NULL)
+        return;
+    f = isfinite((double)factor) ? (double)factor : 1.0;
+    if (f < (double)PL_PSOLA_MIN_FACTOR)
+        f = (double)PL_PSOLA_MIN_FACTOR;
+    if (f > (double)PL_PSOLA_MAX_FACTOR)
+        f = (double)PL_PSOLA_MAX_FACTOR;
+    v->factorTarget = f;
+    v->factorCur    = f;
+}
+
 float pl_psola_voice_smoothed_factor(const PL_PsolaVoice* v)
 {
     return (v != NULL) ? (float)v->factorCur : 1.0f;
 }
 
 /* Ringwert an einer absoluten Position (0 ausserhalb des gueltigen Bereichs). */
-static float psola_ring_at(const PL_PsolaVoice* v, int ch, long long pos)
+static float psola_ring_at(const PL_PsolaVoice* v, const float* ring, long long pos)
 {
+    if (ring == NULL)
+        return 0.0f;
     if (pos < v->writeAbs - (long long)v->inRingLen + 2)
         return 0.0f;
     if (pos > v->writeAbs - 1)
         return 0.0f;
-    return v->inRing[ch][psola_ring_index(pos, v->inRingLen)];
+    return ring[psola_ring_index(pos, v->inRingLen)];
 }
 
 /* Eingangswert an einer gebrochenen Position.
@@ -353,14 +455,15 @@ static float psola_ring_at(const PL_PsolaVoice* v, int ch, long long pos)
  * 1,5 sank das Signal-Rausch-Verhaeltnis von +127 dB auf +74 dB).
  *
  * Ausserhalb des verfuegbaren Bereichs liefert die Funktion 0. */
-static float psola_read_in(const PL_PsolaVoice* v, int ch, double a)
+static float psola_read_in(const PL_PsolaVoice* v, int ch,
+                           const float* ring, double a)
 {
     long long lo, i0;
     double fr;
     float y0, y1, y2, y3;
     double a0, a1, a2, a3, val;
 
-    if (v == NULL || ch < 0 || ch >= v->nChannels)
+    if (v == NULL || ring == NULL || ch < 0 || ch >= v->nChannels)
         return 0.0f;
     lo = v->writeAbs - (long long)v->inRingLen + 2;
     if (a < (double)lo)
@@ -371,10 +474,10 @@ static float psola_read_in(const PL_PsolaVoice* v, int ch, double a)
     i0 = (long long)floor(a);
     fr = a - (double)i0;
 
-    y1 = psola_ring_at(v, ch, i0);
-    y2 = psola_ring_at(v, ch, i0 + 1);
-    y0 = psola_ring_at(v, ch, i0 - 1);
-    y3 = psola_ring_at(v, ch, i0 + 2);
+    y1 = psola_ring_at(v, ring, i0);
+    y2 = psola_ring_at(v, ring, i0 + 1);
+    y0 = psola_ring_at(v, ring, i0 - 1);
+    y3 = psola_ring_at(v, ring, i0 + 2);
 
     a0 = -0.5 * (double)y0 + 1.5 * (double)y1 - 1.5 * (double)y2
        + 0.5 * (double)y3;
@@ -424,25 +527,11 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
     if (nChannels < 1)
         nChannels = 1;
 
-    /* 1. Eingang einschreiben (gesaeubert). */
-    for (i = 0; i < nSamples; ++i) {
-        for (ch = 0; ch < v->nChannels; ++ch) {
-            const float* src = (in != NULL)
-                ? ((ch < nChannels && in[ch] != NULL) ? in[ch] : in[0])
-                : NULL;
-            const float raw = (src != NULL) ? src[i] : 0.0f;
-            v->inRing[ch][psola_ring_index(v->writeAbs + i, v->inRingLen)]
-                = psola_sanitize(raw);
-        }
-    }
-    v->writeAbs += nSamples;
-
-    /* 2. Periode und Faktor glaetten (einmal je Block). */
+    /* 1. Periode und Faktor glaetten (einmal je Block, vor dem AA-Filter-Update). */
     {
-        const double fCoef = 1.0 - exp(-(double)nSamples
-            / (PL_PSOLA_FACTOR_TAU_MS * 0.001 * v->sampleRate));
         const double pCoef = 1.0 - exp(-(double)nSamples
             / (PL_PSOLA_PERIOD_TAU_MS * 0.001 * v->sampleRate));
+        const int wasFresh = v->fresh;
 
         /* Erster Block nach Reset: Zielfaktor sofort, nicht von 1.0 einlaufen. */
         if (v->fresh) {
@@ -453,42 +542,107 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
         }
 
         if (v->periodTarget > 0.0) {
-            /* WP-48f: Median-5 als Ersatz fuer das Totband. */
-            double med, sorted[5];
-            int i2, j2;
-            v->perHist[v->perPos] = v->periodTarget;
-            v->perPos = (v->perPos + 1) % 5;
-            if (v->perCount < 5)
-                v->perCount++;
-            for (i2 = 0; i2 < v->perCount; ++i2)
-                sorted[i2] = v->perHist[i2];
-            for (i2 = 1; i2 < v->perCount; ++i2) {
-                const double key = sorted[i2];
-                j2 = i2 - 1;
-                while (j2 >= 0 && sorted[j2] > key) {
-                    sorted[j2 + 1] = sorted[j2];
-                    j2--;
+            int snapped = 0;
+            if (!wasFresh && v->periodCur > 0.0) {
+                const double octDiff = fabs(log2(v->periodTarget / v->periodCur));
+                if (octDiff > 0.125) {
+                    v->periodJumpCount++;
+                    if (v->periodJumpCount >= 2) {
+                        v->periodCur       = v->periodTarget;
+                        v->lastPeriod      = v->periodTarget;
+                        v->perHist[0]      = v->periodTarget;
+                        v->perPos          = 1;
+                        v->perCount        = 1;
+                        v->periodJumpCount = 0;
+                        snapped = 1;
+                    }
+                } else {
+                    v->periodJumpCount = 0;
                 }
-                sorted[j2 + 1] = key;
-            }
-            med = sorted[v->perCount / 2];
-
-            if (v->periodCur <= 0.0) {
-                v->periodCur = med;
             } else {
-                v->periodCur += (med - v->periodCur) * pCoef;
+                v->periodJumpCount = 0;
             }
-            v->lastPeriod = v->periodCur;
-        } else if (v->lastPeriod > 0.0) {
-            v->periodCur = v->lastPeriod;
+
+            if (!snapped) {
+                /* WP-48f: Median-5 als Ersatz fuer das Totband. */
+                double med, sorted[5];
+                int i2, j2;
+                v->perHist[v->perPos] = v->periodTarget;
+                v->perPos = (v->perPos + 1) % 5;
+                if (v->perCount < 5)
+                    v->perCount++;
+                for (i2 = 0; i2 < v->perCount; ++i2)
+                    sorted[i2] = v->perHist[i2];
+                for (i2 = 1; i2 < v->perCount; ++i2) {
+                    const double key = sorted[i2];
+                    j2 = i2 - 1;
+                    while (j2 >= 0 && sorted[j2] > key) {
+                        sorted[j2 + 1] = sorted[j2];
+                        j2--;
+                    }
+                    sorted[j2 + 1] = key;
+                }
+                med = sorted[v->perCount / 2];
+
+                if (v->periodCur <= 0.0) {
+                    v->periodCur = med;
+                } else {
+                    v->periodCur += (med - v->periodCur) * pCoef;
+                }
+                v->lastPeriod = v->periodCur;
+            }
+        } else {
+            v->periodJumpCount = 0;
+            if (v->lastPeriod > 0.0)
+                v->periodCur = v->lastPeriod;
         }
 
-        /* Der Faktor folgt immer dem Ziel. Frueher ging er bei unvoiced auf 1
-         * zurueck; das hoerte man als kurzen Original-Ton am Tonanfang
-         * (Nutzerbefund Punkt 3). Ein Pitch-Shifter verschiebt das ganze
-         * Signal, auch Zischlaute. */
-        v->factorCur += (v->factorTarget - v->factorCur) * fCoef;
+        /* Faktor-Glaettung im log2-Raum entsprechend glideMs (0 = sofort). */
+        if (wasFresh || v->glideMs <= 0.0) {
+            v->factorCur = v->factorTarget;
+        } else {
+            const double fCoef = 1.0 - exp(-(double)nSamples
+                / (v->glideMs * 0.001 * v->sampleRate));
+            const double logCur = log2(v->factorCur);
+            const double logTgt = log2(v->factorTarget);
+            v->factorCur = exp2(logCur + (logTgt - logCur) * fCoef);
+        }
+
+        {
+            const double aaEffFactor = (v->factorCur > 1.02)
+                                       ? v->factorCur : 1.0;
+            if (v->aaLastFactor <= 0.0
+                || fabs(aaEffFactor - v->aaLastFactor) > 0.01)
+                psola_update_aa_filter(v, aaEffFactor);
+        }
     }
+
+    /* 2. Eingang einschreiben (gesaeubert) + parallelen AA-Ring fuellen. */
+    for (i = 0; i < nSamples; ++i) {
+        const int wIdx = psola_ring_index(v->writeAbs + i, v->inRingLen);
+        for (ch = 0; ch < v->nChannels; ++ch) {
+            const float* src = (in != NULL)
+                ? ((ch < nChannels && in[ch] != NULL) ? in[ch] : in[0])
+                : NULL;
+            const float raw = (src != NULL) ? src[i] : 0.0f;
+            const float clean = psola_sanitize(raw);
+            double yf = (double)clean;
+            int st;
+            v->inRing[ch][wIdx] = clean;
+            for (st = 0; st < 2; ++st) {
+                const double xs = yf;
+                const double ys = v->aaB0[st] * xs + v->aaZ1[ch][st];
+                v->aaZ1[ch][st] = v->aaB1[st] * xs - v->aaA1[st] * ys
+                                + v->aaZ2[ch][st];
+                v->aaZ2[ch][st] = v->aaB2[st] * xs - v->aaA2[st] * ys;
+                if (fabs(v->aaZ1[ch][st]) < 1e-20) v->aaZ1[ch][st] = 0.0;
+                if (fabs(v->aaZ2[ch][st]) < 1e-20) v->aaZ2[ch][st] = 0.0;
+                yf = ys;
+            }
+            v->aaRing[ch][wIdx] = isfinite(yf) ? (float)yf : 0.0f;
+        }
+    }
+    v->writeAbs += nSamples;
 
     /* 3. Grain-Scheduler auf fester Zeitbasis.
      *
@@ -569,7 +723,9 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
 
             for (ch = 0; ch < v->nChannels; ++ch) {
                 const double a = aPos + vv * p;
-                const float s = psola_read_in(v, ch, a);
+                const float* srcRing = (f > 1.02) ? v->aaRing[ch]
+                                                  : v->inRing[ch];
+                const float s = psola_read_in(v, ch, srcRing, a);
                 v->outAcc[ch][rIdx] += (float)(w * (double)s);
             }
             v->wsum[rIdx] += (float)w;
@@ -612,7 +768,7 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
 
             for (ch = 0; ch < v->nChannels; ++ch) {
                 const double dry = (double)psola_read_in(
-                    v, ch, (double)oi - (double)v->targetDelay);
+                    v, ch, v->inRing[ch], (double)oi - (double)v->targetDelay);
                 double val = (1.0 - v->passMix) * (double)grain[ch]
                            + v->passMix * dry;
                 val *= v->fadeGain;

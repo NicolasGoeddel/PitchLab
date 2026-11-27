@@ -79,7 +79,7 @@ extern "C" {
 #endif
 
 /* Unterstuetztes Periodenband (Samples werden intern begrenzt). */
-#define PL_PSOLA_MIN_HZ          ( 60.0 )
+#define PL_PSOLA_MIN_HZ          ( 25.0 )
 #define PL_PSOLA_MAX_HZ          ( 1200.0 )
 
 /* Referenzton fuer die Nominal-Latenz (C3). */
@@ -112,9 +112,13 @@ int  pl_psola_voice_latency(const PL_PsolaVoice* v);
 /* Periodenmarke des aktuellen Blocks (Samples; <= 0 = unvoiced). Der Aufrufer
  * liest sie aus dem vorhandenen Detektor. Audio-Thread, allokationsfrei. */
 void pl_psola_voice_set_period(PL_PsolaVoice* v, float periodSamples);
+/* Sofortiger Perioden-Snap (ohne 60-ms-Glaettung) bei Attack/Onset. */
+void pl_psola_voice_snap_period(PL_PsolaVoice* v, float periodSamples);
 
 /* Ziel-Faktor (0.25..4.0); intern 1-polig geglaettet. Audio-Thread. */
 void pl_psola_voice_set_factor(PL_PsolaVoice* v, float factor);
+void pl_psola_voice_set_glide_ms(PL_PsolaVoice* v, float ms);
+void pl_psola_voice_reset_factor(PL_PsolaVoice* v, float factor);
 float pl_psola_voice_smoothed_factor(const PL_PsolaVoice* v);
 
 /* Blockverarbeitung. `in`/`out` haben nChannels Kanaele; nSamples <= maxBlock.
