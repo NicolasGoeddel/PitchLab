@@ -1050,9 +1050,139 @@ static void test_d10_nn_unvoiced_gate(void)
 #endif
 }
 
+/* D11a (Package D.4): Strong-H2 Vocal Syllable Transitions (False Octave Jump Rejection) */
+static void test_d11a_strong_h2_octave_rejection(void)
+{
+    const int N = PD_SR * 2;
+    const int onsetSkip = (int)(0.150 * (double)PD_SR);
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    PL_PitchDetector* det = pl_pitch_detect_create();
+    double phase = 0.0, maxF0 = 0.0;
+    int i, pos, totalPost = 0, voicedPost = 0, highFrames = 0, viol;
+    char msg[160];
+
+    for (i = 0; i < N; ++i) {
+        double t = (double)i / (double)PD_SR;
+        double f0;
+        double swell = 0.5 - 0.5 * cos(2.0 * PD_PI * 2.0 * t);
+        double a2 = 0.25 + 0.95 * swell; /* H2 swells up to 12x H1 (F1 resonance) */
+        double s;
+        if (t < 0.5)      f0 = 250.0;
+        else if (t < 1.0) f0 = 250.0 + 40.0 * (t - 0.5) / 0.5;
+        else if (t < 1.5) f0 = 290.0 - 70.0 * (t - 1.0) / 0.5;
+        else              f0 = 220.0 + 40.0 * (t - 1.5) / 0.5;
+        phase += 2.0 * PD_PI * f0 / (double)PD_SR;
+        s = 0.10 * sin(phase)
+          + a2 * sin(2.0 * phase + 0.3)
+          + 0.06 * sin(3.0 * phase + 0.7)
+          + 0.04 * sin(4.0 * phase + 1.1);
+        in[i] = (float)(0.20 * s);
+    }
+
+    pl_pitch_detect_prepare(det, (double)PD_SR);
+    pl_pitch_detect_setA4(det, 440.0f);
+    pl_pitch_detect_setConfidenceGate(det, 0.70f);
+    pl_pitch_detect_setThreshold(det, 0.15f);
+    pl_pitch_detect_setMinHz(det, 70.0f);
+    pl_pitch_detect_setMaxHz(det, 1200.0f);
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("package_d D11a");
+    for (pos = 0; pos + PD_BLK <= N; pos += PD_BLK) {
+        PL_PitchResult res;
+        int fp = 0;
+        pl_pitch_detect_process(det, in + pos, PD_BLK, &res, &fp);
+        res = *pl_pitch_detect_last(det);
+        if (pos >= onsetSkip) {
+            totalPost++;
+            if (res.voiced && res.f0 > 0.0f) {
+                voicedPost++;
+                if ((double)res.f0 > 400.0) highFrames++;
+                if ((double)res.f0 > maxF0) maxF0 = (double)res.f0;
+            }
+        }
+    }
+    pl_rt_guard_exit();
+    viol = pl_rt_guard_violation_count();
+
+    {
+        double pct = (totalPost > 0) ? (100.0 * (double)voicedPost / (double)totalPost) : 0.0;
+        snprintf(msg, sizeof(msg),
+                 "voiced=%.2f%% (>=98%%) falseHigh(>400Hz)=%d (==0) maxF0=%.1fHz rt=%d",
+                 pct, highFrames, maxF0, viol);
+        check(pct >= 98.0 && highFrames == 0 && viol == 0, "D11a", msg);
+    }
+
+    pl_pitch_detect_destroy(&det);
+    free(in);
+}
+
+/* D11b (Package D.4): Rapid True +1 Octave Instrument Leap (No Speed Limit) */
+static void test_d11b_true_octave_leap_latency(void)
+{
+    const int N = PD_SR * 2;
+    const int stepSample = PD_SR;
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    PL_PitchDetector* det = pl_pitch_detect_create();
+    const double lo440 = 440.0 / pow(2.0, 0.5 / 12.0);
+    const double hi440 = 440.0 * pow(2.0, 0.5 / 12.0);
+    double lockMs = -1.0;
+    int i, h, pos, postTotal = 0, postInBand = 0, viol;
+    char msg[160];
+
+    for (i = 0; i < N; ++i) {
+        double t = (double)i / (double)PD_SR;
+        double f0 = (i < stepSample) ? 220.0 : 440.0;
+        double s = 0.0;
+        for (h = 1; h <= 8; ++h)
+            s += (1.0 / (double)h) * sin(2.0 * PD_PI * (double)h * f0 * t);
+        in[i] = (float)(0.15 * s);
+    }
+
+    pl_pitch_detect_prepare(det, (double)PD_SR);
+    pl_pitch_detect_setA4(det, 440.0f);
+    pl_pitch_detect_setConfidenceGate(det, 0.70f);
+    pl_pitch_detect_setThreshold(det, 0.15f);
+    pl_pitch_detect_setMinHz(det, 70.0f);
+    pl_pitch_detect_setMaxHz(det, 1200.0f);
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("package_d D11b");
+    for (pos = 0; pos + PD_BLK <= N; pos += PD_BLK) {
+        PL_PitchResult res;
+        int fp = 0;
+        pl_pitch_detect_process(det, in + pos, PD_BLK, &res, &fp);
+        res = *pl_pitch_detect_last(det);
+        if (pos >= stepSample) {
+            double ms = 1000.0 * (double)(pos + PD_BLK - stepSample) / (double)PD_SR;
+            if (res.voiced && (double)res.f0 >= lo440 && (double)res.f0 <= hi440) {
+                if (lockMs < 0.0) lockMs = ms;
+            }
+            if (ms >= 80.0) {
+                postTotal++;
+                if (res.voiced && (double)res.f0 >= lo440 && (double)res.f0 <= hi440)
+                    postInBand++;
+            }
+        }
+    }
+    pl_rt_guard_exit();
+    viol = pl_rt_guard_violation_count();
+
+    {
+        double postPct = (postTotal > 0) ? (100.0 * (double)postInBand / (double)postTotal) : 0.0;
+        snprintf(msg, sizeof(msg),
+                 "220->440Hz lockMs=%.1fms (<=80ms) postLock=%.2f%% (>=99%%) rt=%d",
+                 lockMs, postPct, viol);
+        check(lockMs >= 0.0 && lockMs <= 80.0 && postPct >= 99.0 && viol == 0, "D11b", msg);
+    }
+
+    pl_pitch_detect_destroy(&det);
+    free(in);
+}
+
 int main(void)
 {
-    printf("=== Package D Integration Tests (D1..D10) ===\n");
+    printf("=== Package D Integration Tests (D1..D11b) ===\n");
     test_d1_motor_switching_and_alignment();
     test_d2_wsola_formants();
     test_d3_four_octaves_and_retrig();
@@ -1063,6 +1193,8 @@ int main(void)
     test_d8_g4_overtone_stability();
     test_d9_lpc_factor_one_smoothness();
     test_d10_nn_unvoiced_gate();
+    test_d11a_strong_h2_octave_rejection();
+    test_d11b_true_octave_leap_latency();
     printf("=== Result: %d failures ===\n", g_fail);
     return g_fail ? 1 : 0;
 }

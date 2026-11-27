@@ -6665,6 +6665,25 @@ Umgesetzt gemäß [PLAN_PACKAGE_D1_POLISH_DETECTION_STATE.md](PLAN_PACKAGE_D1_PO
   - `unvoiced`-Frames nach Brummen (`2792` Frames): mittlerer `k`-Abstand `(NN − Src)` sinkt **`0,0746 → 0,0012`** (**62×**), mittlerer `1,5 kHz`-Phantom-Boost sinkt **`+4,29 dB → +0,06 dB`** (max `+20,28 → +5,03 dB` nur in der 35-ms-Ausblendrampe), `voiced`-Hums bleiben unverändert (`kDiff 0,0689 → 0,0661`).
 - **QA:** Neuer Regressionstest `D10-NN-Unvoiced` (`0` RT-Guard-Verstöße) in `tests/package_d_test.c` **PASS**; `package_d`, `package_c`, `formant_nn`, `ab_null`, `offline_render`, `instance_render` (`NN=0` & `NN=1`) sowie `make` und `make buildnn` alle **PASS**.
 
+#### Nachschlag Paket D.4 — Physik-basierte Oktav-Verifikation über ungerade Harmonische (2026-11-27)
+- **Ursache:** Bei kontinuierlichen Vokal-/Nasalübergängen im Brust-/Mischregister (`185..300 Hz`, z. B. *Amazing Grace*) hebt der erste Formant `F1` (`~450..600 Hz`) den 2. Oberton (`2·f0`) stark über den Grundton hinaus, sodass YIN auf `tau0 = T/2` einrastet und die 3-Frame-Oktavsperre nach `~16 ms` nachgibt (`16` falsche `+11..+14 st`-Oktavsprünge in `Nicolas Amazing Grace.wav`).
+- **Umsetzung (`src/analysis/pl_pitch_detect.c`, ohne neue Parameter / ohne „Speed Limit“):**
+  - Allokationsfreie Hann-Goertzel-Messung (`pl_goertzel_mag()`) prüft bei vorhandenem lokalem CMNDF-Tal um `2·tau0` die physikalische Energie der ungeraden Teiltonreihe (`H1` bei `f0/2` und `H3` bei `1,5·fCand` relativ zu `H2 = fCand`): ein echter Oberoktav-Ton besitzt an den ungeraden Subharmonischen nahezu `0` Energie (`oddRatio < 0,01`), ein Grundton mit `F1`-geboostetem 2. Oberton hingegen klare `H1/H3`-Energie (`oddRatio >= 0,055` bei Kontinuität `nearPrev`, strenger `>= 0,25` ohne Kontinuität).
+  - Bei einem unsauberen (`cS < 0,85`) Oktavsprung (`> 8,5 st`) aus laufendem Gesang (`>= 140 Hz`) wird zusätzlich das vorallokierte `16 ms`-Ultrakurzfenster als Kontinuitätsprüfung herangezogen (`cU > cS + 0,03`).
+- **Vorher/Nachher (`tmp/pkg_d4_bench.c`, `48 kHz`, Block `128`, `70..1200 Hz` bzw. Bass `25..1200 Hz`, Release):**
+  - `Nicolas Amazing Grace.wav`: `92,70 %` voiced (`1780/1914`), Oktavsprünge **`16 → 0`**, Ausreißer-Frames (`> 400 Hz`) **`80 → 0`**, Bereich `[144,8..621,3] → [144,8..346,8] Hz`.
+  - `Nicolas Melisma.wav` / `G4 Many Overtones.wav`: **`99,34 %`** voiced (`0` Dropouts, `0` Oktavsprünge) bzw. **`98,79 %`** voiced (`99,58 %` in-band, `4` Auslauf-Frames, `0` `octDown`) — unverändert.
+  - `Nicolas Chest Voice.wav` / `Vocal Riff.wav`: Oktavsprünge `3 → 1` (`maxF0 636,4 → 385,0 Hz`) bzw. `10 → 9`.
+  - `Bass B0` / `E1` / `A1`: **`96,74 %` / `96,55 %` / `97,57 %`** voiced, **`100,00 %`** in-band, **`0` Halvings** — unverändert.
+  - Synthetik `D11a` (starker 2. Oberton bis `12×` H1): Vorher `330/693` Fehlframes (`maxF0 553,6 Hz`) → Nachher **`0/693`** (`maxF0 287,9 Hz`, `100,00 %` voiced, `rt = 0`).
+  - Synthetik `D11b` (sofortiger `+1`-Oktavsprung `220 → 440 Hz`): Vorher `72,0 ms` → Nachher **`72,0 ms`** (`<= 80 ms`, `100,00 %` post-lock, `rt = 0`).
+- **QA & Verifikation (D.4):**
+  - **`tests/package_d_test.c` (`D1..D11b`):** **PASS** (`0` RT-Guard-Verstöße, `NN=0` und `NN=1`).
+  - **`make test` (`NN=0`, `73/82 PASS`, `6 Skipped`), `make testnn` (`NN=1`, `74/82 PASS`, `5 Skipped`), Core-only (`-DPL_WITH_JUCE=OFF -L core`, `71/81 PASS`, `7 Skipped`):** `detection`, `deep_pitch`, `bass_tracking`, `package_d`, `package_c`, `wsola`, `ab_null`, `offline_render`, `instance_render`, `params_descriptor`, `params_contract`, `state_host`, `vst3_param_probe` alle **PASS** (keine Golden-/Referenzänderungen; nur die 3 vorbestehenden Altlasten `psync_mod`, `psola_shift`, `psola_mix`).
+  - **Plugin-Builds:** `make` (`NN=0`) und `make buildnn` (`NN=1`) **PASS** (VST3, LV2, Standalone).
+  - **ASan/UBSan (`6/6 PASS`):** `detection`, `deep_pitch`, `bass_tracking`, `package_c`, `wsola`, `package_d`.
+  - **TSan (`3/3 PASS`):** `detection`, `instance`, `package_d`.
+
 
 
 
