@@ -594,6 +594,44 @@ static double pl_cmndf_interp_min(const double* cmndf, int tau,
     return b;
 }
 
+/* Allokationsfreie Goertzel-Magnitude mit Hann-Fenster (Rekursion) bei Hz. */
+static double pl_goertzel_mag(const float* x, int n, double fs, double hz)
+{
+    double w, cosW, coeff, s0 = 0.0, s1 = 0.0, s2 = 0.0;
+    double cH = 1.0, sH = 0.0, dphi, cStep, sStep;
+    double wSum = 0.0;
+    int i;
+
+    if (x == NULL || hz <= 0.0 || hz >= 0.48 * fs || n < 16)
+        return 0.0;
+
+    w = 2.0 * M_PI * hz / fs;
+    cosW = cos(w);
+    coeff = 2.0 * cosW;
+
+    dphi = 2.0 * M_PI / (double)(n - 1);
+    cStep = cos(dphi);
+    sStep = sin(dphi);
+
+    for (i = 0; i < n; i++) {
+        double win = 0.5 * (1.0 - cH);
+        double nextC;
+        wSum += win;
+        s0 = (double)x[i] * win + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+        nextC = cH * cStep - sH * sStep;
+        sH = sH * cStep + cH * sStep;
+        cH = nextC;
+    }
+    {
+        double re = s1 - s2 * cosW;
+        double im = s2 * sin(w);
+        double mag = sqrt(re * re + im * im);
+        return (wSum > 0.0) ? (2.0 * mag / wSum) : 0.0;
+    }
+}
+
 /* -------------------------------------------------------------------------- */
 /* Rohe YIN/CMNDF-Analyse eines Fensters (ohne Glaettung/Zustand)             */
 /* -------------------------------------------------------------------------- */
@@ -601,6 +639,7 @@ static double pl_cmndf_interp_min(const double* cmndf, int tau,
 static void pl_analyse_window(PL_PitchDetector* d,
                               const float* w, int W,
                               int tauMin, int tauMax,
+                              double prevF0, double loHz,
                               double* outF0, double* outConf, double* outRms)
 {
     int i, tau, k;
@@ -752,6 +791,58 @@ static void pl_analyse_window(PL_PitchDetector* d,
             }
         }
 
+        /* Physik-basierte Pruefung auf ungerade Harmonische (H1/H3) bei m = 2:
+         * Ein echter Ton bei fCand hat nahe 0 Energie bei fCand/2 und 1.5*fCand.
+         * Ein Vokal-/Nasaluebergang mit starkem 2. Oberton (2*f0 auf F1) hat
+         * hingegen klare H1/H3-Energie und ein lokales CMNDF-Tal bei ~2*tau0. */
+        if (2 * tau0 <= tauMax) {
+            const double cm0Cur = pl_cmndf_interp_min(d->cmndf, tau0, tauMin, tauMax);
+            if (cm0Cur < 0.30) {
+                int center = 2 * tau0;
+                int lo2 = (int)floor(0.94 * (double)center);
+                int hi2 = (int)ceil(1.06 * (double)center);
+                int tau2, idx2, isLocalMin2;
+                double cm2;
+                if (lo2 < tauMin) lo2 = tauMin;
+                if (hi2 > tauMax) hi2 = tauMax;
+                if (lo2 <= hi2) {
+                    double minVal2 = d->cmndf[lo2];
+                    tau2 = lo2;
+                    for (idx2 = lo2 + 1; idx2 <= hi2; idx2++) {
+                        if (d->cmndf[idx2] < minVal2) {
+                            minVal2 = d->cmndf[idx2];
+                            tau2 = idx2;
+                        }
+                    }
+                    isLocalMin2 = (tau2 == tauMin || d->cmndf[tau2] <= d->cmndf[tau2 - 1])
+                               && (tau2 == tauMax || d->cmndf[tau2] <= d->cmndf[tau2 + 1]);
+                    if (isLocalMin2) {
+                        const double fHalf = d->fsDec / (double)tau2;
+                        const double fCand = d->fsDec / (double)tau0;
+                        const int aboveMin = !(loHz > 0.0 && fHalf < loHz);
+                        const int nearPrev = (prevF0 > 0.0)
+                                          && (fabs(12.0 * pl_log2(fHalf / prevF0)) < 4.5);
+                        cm2 = pl_cmndf_interp_min(d->cmndf, tau2, tauMin, tauMax);
+                        if (aboveMin
+                            && cm2 < (nearPrev ? 0.24 : thr)
+                            && cm2 < cm0Cur * (nearPrev ? 1.6 : 1.15)) {
+                            const double magH1 = pl_goertzel_mag(w, W, d->fsDec, fHalf);
+                            const double magH2 = pl_goertzel_mag(w, W, d->fsDec, fCand);
+                            const double magH3 = pl_goertzel_mag(w, W, d->fsDec, 3.0 * fHalf);
+                            const double oddRatio = hypot(magH1, magH3) / (magH2 + 1.0e-12);
+                            if (nearPrev) {
+                                if (oddRatio >= 0.055)
+                                    tau0 = tau2;
+                            } else {
+                                if (cm2 < thr && cm2 <= cm0Cur * 1.10 && oddRatio >= 0.25)
+                                    tau0 = tau2;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         /* Umgekehrter Schutz gegen falsche Bass-Oktav-Halbierung (z. B. 55 Hz
          * -> 27.5 Hz auf abklingenden Bass-Tails): ausschliesslich fuer tiefe
          * Bass-Kandidaten (< 100 Hz) pruefen, ob bei tau0/2 ein sauberes
@@ -900,6 +991,8 @@ static void pl_analyse_frame(PL_PitchDetector* d)
         int tauMinLongEff  = d->tauMinLong;
         int mayBeBassHarmonic;
 
+        const double prevF0Hint = (d->stableValid && d->prevVoiced) ? d->stableF0 : 0.0;
+
         if (hi > 0.0 && hi < PL_F_MAX_HZ) {
             int tHi = (int)floor(d->fsDec / (hi * 1.15));
             if (tHi > tauMinShortEff && tHi < d->tauMax)
@@ -909,7 +1002,7 @@ static void pl_analyse_frame(PL_PitchDetector* d)
         }
 
         pl_analyse_window(d, ws, d->win, tauMinShortEff, d->tauMax,
-                          &f0S, &cS, &rS);
+                          prevF0Hint, lo, &f0S, &cS, &rS);
 
         shortOK = (cS >= (double)PL_ATOMIC_LOAD_RLX(&d->gate))
                && (rS >= (double)d->rmsGate)
@@ -917,35 +1010,48 @@ static void pl_analyse_frame(PL_PitchDetector* d)
                && (f0S >= PL_F_SHORT_MIN_HZ * 0.9)
                && (f0S <= PL_F_MAX_HZ * 1.1);
 
-        /* Adaptives Ultrakurz-Fenster (21.3 ms @ 12 kHz) fuer schnelles,
-         * weites Melisma-Vibrato: laeuft NUR wenn der 42.7-ms-Pfad unter das
-         * Gate faellt, das Signal klar aktiv ist und bereits >= 140 Hz
-         * getrackt wurde (oder minHz >= 140 Hz). */
-        if (!shortOK
-            && rmsShort >= 2.0 * (double)d->rmsGate
-            && ((d->prevVoiced && d->stableValid && d->stableF0 >= 140.0)
-                || lo >= 140.0)) {
-            const int uLen = d->winUltra + d->tauMaxUltra + 2;
-            if (uLen <= d->bufLen && d->tauMaxUltra > tauMinShortEff) {
-                const float* wu = d->work + (d->bufLen - uLen);
-                double f0U = 0.0, cU = 0.0, rU = 0.0;
-                const double gateVal = (double)PL_ATOMIC_LOAD_RLX(&d->gate);
-                const int contLoud = d->prevVoiced && d->rmsSlow > 0.0
-                                  && rmsShort >= 0.4 * d->rmsSlow;
-                const double gateEff = contLoud
-                    ? ((gateVal > 0.12) ? (gateVal - 0.12) : 0.0)
-                    : gateVal;
-                pl_analyse_window(d, wu, d->winUltra, tauMinShortEff,
-                                  d->tauMaxUltra, &f0U, &cU, &rU);
-                if (cU >= gateEff
-                    && rU >= (double)d->rmsGate
-                    && isfinite(f0U)
-                    && f0U >= PL_F_ULTRA_MIN_HZ * 0.9
-                    && f0U <= PL_F_MAX_HZ * 1.1) {
-                    f0S = f0U;
-                    cS  = cU;
-                    rS  = rU;
-                    shortOK = 1;
+        /* Adaptives Ultrakurz-Fenster (16.0 ms @ 12 kHz) fuer schnelles,
+         * weites Melisma-Vibrato oder unsaubere Oktav-Spruenge bei schnellen
+         * Tonhoehen-Glides: laeuft wenn der 42.7-ms-Pfad unter das Gate faellt
+         * ODER bei einem unsauberen (cS < 0.85) Oktavsprung (> 8.5 st) aus
+         * bereits getracktem Gesang (>= 140 Hz). */
+        {
+            const int uncleanOctJump = shortOK
+                                    && d->prevVoiced && d->stableValid
+                                    && d->stableF0 >= 140.0
+                                    && cS < 0.85
+                                    && fabs(12.0 * pl_log2(f0S / d->stableF0)) > 8.5;
+            if ((!shortOK || uncleanOctJump)
+                && rmsShort >= 2.0 * (double)d->rmsGate
+                && ((d->prevVoiced && d->stableValid && d->stableF0 >= 140.0)
+                    || lo >= 140.0)) {
+                const int uLen = d->winUltra + d->tauMaxUltra + 2;
+                if (uLen <= d->bufLen && d->tauMaxUltra > tauMinShortEff) {
+                    const float* wu = d->work + (d->bufLen - uLen);
+                    double f0U = 0.0, cU = 0.0, rU = 0.0;
+                    const double gateVal = (double)PL_ATOMIC_LOAD_RLX(&d->gate);
+                    const int contLoud = d->prevVoiced && d->rmsSlow > 0.0
+                                      && rmsShort >= 0.4 * d->rmsSlow;
+                    const double gateEff = contLoud
+                        ? ((gateVal > 0.12) ? (gateVal - 0.12) : 0.0)
+                        : gateVal;
+                    pl_analyse_window(d, wu, d->winUltra, tauMinShortEff,
+                                      d->tauMaxUltra, prevF0Hint, lo, &f0U, &cU, &rU);
+                    if (cU >= gateEff
+                        && rU >= (double)d->rmsGate
+                        && isfinite(f0U)
+                        && f0U >= PL_F_ULTRA_MIN_HZ * 0.9
+                        && f0U <= PL_F_MAX_HZ * 1.1) {
+                        if (!shortOK
+                            || (uncleanOctJump
+                                && fabs(12.0 * pl_log2(f0U / d->stableF0)) < 4.5
+                                && cU > cS + 0.03)) {
+                            f0S = f0U;
+                            cS  = cU;
+                            rS  = rU;
+                            shortOK = 1;
+                        }
+                    }
                 }
             }
         }
@@ -960,7 +1066,7 @@ static void pl_analyse_frame(PL_PitchDetector* d)
         if ((lo < PL_LOW_SPLIT_HZ)
             && (!(shortOK && f0S >= PL_LOW_SPLIT_HZ) || mayBeBassHarmonic)) {
             pl_analyse_window(d, d->work, d->winLong,
-                              tauMinLongEff, d->tauMaxLong, &f0L, &cL, &rL);
+                              tauMinLongEff, d->tauMaxLong, prevF0Hint, lo, &f0L, &cL, &rL);
             haveLong = 1;
         }
 
