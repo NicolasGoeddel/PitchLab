@@ -503,6 +503,101 @@ namespace
                 ok ? juce::String ("Blob hat Vorrang (Werte == V1, nicht Mirror)")
                    : err);
     }
+
+    /* --- H7 -------------------------------------------------------------- */
+
+    void populateChoiceBox (juce::ComboBox& box, const char* id)
+    {
+        const PL_ParamDesc* d = pl_params_find (id);
+        if (d == nullptr || d->choices == nullptr)
+            return;
+        for (int c = 0; c < d->nChoices; ++c)
+            box.addItem (d->choices[c], c + 1);
+    }
+
+    void testH7()
+    {
+        PluginProcessor a;
+        a.prepareToPlay (kSampleRate, kBlockSize);
+        setValue (a, "engineMotor", 2.0f);
+        setValue (a, "formantMode", 1.0f);
+        setValue (a, "pitchSource", 3.0f);
+
+        juce::MemoryBlock mb;
+        a.getStateInformation (mb);
+
+        PluginProcessor b;
+        b.prepareToPlay (kSampleRate, kBlockSize);
+
+        juce::ComboBox motorBox, formantBox, sourceBox;
+        populateChoiceBox (motorBox, "engineMotor");
+        populateChoiceBox (formantBox, "formantMode");
+        populateChoiceBox (sourceBox, "pitchSource");
+
+        using Attach = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
+        Attach motorAtt (b.parameters, "engineMotor", motorBox);
+        Attach formantAtt (b.parameters, "formantMode", formantBox);
+        Attach sourceAtt (b.parameters, "pitchSource", sourceBox);
+
+        b.setStateInformation (mb.getData(), (int) mb.getSize());
+
+        juce::String err;
+        bool okLoad = (motorBox.getSelectedItemIndex() == 2
+                       && formantBox.getSelectedItemIndex() == 1
+                       && sourceBox.getSelectedItemIndex() == 3);
+        okLoad = paramEqual (b, "engineMotor", 2.0, err) && okLoad;
+        okLoad = paramEqual (b, "formantMode", 1.0, err) && okLoad;
+        okLoad = paramEqual (b, "pitchSource", 3.0, err) && okLoad;
+        report ("H7a", okLoad,
+                okLoad ? juce::String ("ComboBoxes zeigen geladene Blob-Werte (2/1/3)")
+                       : ("Laden: motor=" + juce::String (motorBox.getSelectedItemIndex())
+                          + " formant=" + juce::String (formantBox.getSelectedItemIndex())
+                          + " source=" + juce::String (sourceBox.getSelectedItemIndex()) + " " + err));
+
+        /* Anschliessende UI-Aenderung darf nicht zurueckschnappen. */
+        motorBox.setSelectedItemIndex (3, juce::sendNotificationSync);
+        formantBox.setSelectedItemIndex (0, juce::sendNotificationSync);
+        sourceBox.setSelectedItemIndex (2, juce::sendNotificationSync);
+
+        err.clear();
+        bool okUi = (motorBox.getSelectedItemIndex() == 3
+                     && formantBox.getSelectedItemIndex() == 0
+                     && sourceBox.getSelectedItemIndex() == 2);
+        okUi = paramEqual (b, "engineMotor", 3.0, err) && okUi;
+        okUi = paramEqual (b, "formantMode", 0.0, err) && okUi;
+        okUi = paramEqual (b, "pitchSource", 2.0, err) && okUi;
+
+        /* Auch im Kern-State (PITCHLAB_STATE Blob) ueberpruefen. */
+        auto xml = saveXml (b);
+        const juce::XmlElement* node = (xml != nullptr) ? xml->getChildByName ("PITCHLAB_STATE") : nullptr;
+        if (node != nullptr)
+        {
+            const juce::MemoryBlock blob = decodeBlob (*node);
+            PL_Instance* probe = pl_instance_create();
+            PL_InstanceState st {};
+            const bool loaded = (probe != nullptr
+                                 && pl_instance_state_load (probe, blob.getData(), blob.getSize()) == PL_STATE_OK
+                                 && pl_instance_state_get (probe, &st) == 0);
+            if (! loaded
+                || std::abs (st.param[PL_PARAM_ENGINE_MOTOR] - 3.0f) >= 0.5f
+                || std::abs (st.param[PL_PARAM_FORMANT_MODE] - 0.0f) >= 0.5f
+                || std::abs (st.param[PL_PARAM_PITCH_SOURCE] - 2.0f) >= 0.5f)
+            {
+                okUi = false;
+                err << "pl_instance state mismatch after UI change; ";
+            }
+            pl_instance_destroy (&probe);
+        }
+        else
+        {
+            okUi = false;
+            err << "PITCHLAB_STATE fehlt nach UI-Aenderung; ";
+        }
+
+        report ("H7b", okUi,
+                okUi ? juce::String ("ComboBoxes + APVTS + pl_instance uebernehmen neue UI-Auswahl (3/0/2)")
+                     : err);
+    }
 }
 
 int main()
@@ -518,6 +613,7 @@ int main()
     testH4();
     testH5();
     testH6();
+    testH7();
 
     std::printf ("\n%s (%d Fehler)\n",
                  g_fail == 0 ? "ALLE PASS" : "FEHLER", g_fail);

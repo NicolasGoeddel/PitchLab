@@ -10,6 +10,7 @@
 #include "core/pl_params.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace
 {
@@ -481,21 +482,33 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
                 && decoded.getDataSize() > 0
                 && pl_instance_state_load(instance, decoded.getData(),
                                           decoded.getDataSize()) == PL_STATE_OK) {
-                /* APVTS-Werte aus dem geladenen Kern-Zustand spiegeln, dann
+                /* APVTS-Werte aus dem geladenen Kern-Zustand still ueber ValueTree
+                   spiegeln (KEIN setValueNotifyingHost waehrend setStateInformation,
+                   sonst kaempfen Host und ComboBoxAttachments gegeneinander), dann
                    den Kern erneut angleichen. Panik/Reconfigure hat der Kern
                    beim Laden bereits angefordert (nicht doppelt). */
                 PL_InstanceState st {};
                 if (pl_instance_state_get(instance, &st) == 0) {
+                    juce::ValueTree newState(parameters.state.getType());
                     for (int i = 0; i < pl_params_count(); ++i) {
                         const PL_ParamDesc* d = pl_params_at(i);
                         if (d == nullptr)
                             continue;
-                        if (auto* p = parameters.getParameter(d->id)) {
-                            const auto& range = p->getNormalisableRange();
-                            p->setValueNotifyingHost(
-                                range.convertTo0to1(st.param[i]));
+                        double val = (double) st.param[i];
+                        if (!std::isfinite(val))
+                            val = d->def;
+                        val = juce::jlimit(d->min, d->max, val);
+                        if (d->type == PL_PARAM_CHOICE
+                            || d->type == PL_PARAM_INT
+                            || d->type == PL_PARAM_BOOL) {
+                            val = (double) juce::roundToInt(val);
                         }
+                        juce::ValueTree paramTree("PARAM");
+                        paramTree.setProperty("id", d->id, nullptr);
+                        paramTree.setProperty("value", (float) val, nullptr);
+                        newState.addChild(paramTree, -1, nullptr);
                     }
+                    parameters.replaceState(newState);
                 }
                 const PL_ParamBlock block = currentParamBlock();
                 pl_instance_resync(instance, &block);
@@ -540,6 +553,26 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
             }
         }
         xml->setAttribute("ReferenceSchema", PL_REFERENCE_SCHEMA);
+    }
+
+    /* Legacy-XML-Werte strikt auf [min, max] klemmen, damit veraltete/ungueltige
+       Werte keine ComboBoxAttachments korrumpieren koennen. */
+    for (auto* child : xml->getChildIterator()) {
+        if (!child->hasTagName("PARAM"))
+            continue;
+        const auto id = child->getStringAttribute("id");
+        if (const PL_ParamDesc* d = pl_params_find(id.toRawUTF8())) {
+            double val = child->getDoubleAttribute("value", d->def);
+            if (!std::isfinite(val))
+                val = d->def;
+            val = juce::jlimit(d->min, d->max, val);
+            if (d->type == PL_PARAM_CHOICE
+                || d->type == PL_PARAM_INT
+                || d->type == PL_PARAM_BOOL) {
+                val = (double) juce::roundToInt(val);
+            }
+            child->setAttribute("value", val);
+        }
     }
 
     parameters.replaceState(juce::ValueTree::fromXml(*xml));
