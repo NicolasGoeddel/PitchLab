@@ -6574,4 +6574,42 @@ Umgesetzt gemäß [PLAN_PACKAGE_C_FORMANTS_SIGNALPATH.md](PLAN_PACKAGE_C_FORMANT
 - **Umsetzung:** `pl_mix_push()` erfolgt vor der Normierung (bit-identisch für `1/N` und `1/sqrt(N)`), `AUTO_AGC` liest den exakt latenzausgerichteten Dry-Tap (`pl_mix_last_dry()`), nutzt eine `1/sqrt(gsum)`-Vor-Normierung (kein Akkord-Einschwingstoß mehr), friert RMS und Gain unter `-50 dBFS` bzw. ohne aktive Stimme ein und nutzt schnellere, ruhige Zeitkonstanten (`20 ms` Gate, `80 ms` RMS, `150 ms` Gain).
 - **Messung (Staccato + Konsonant + `-55 dBFS` Raumrauschen):** 4-Stimmen-Einsatzspitze (`S1`) sinkt bei `PSOLA PRES` von `+9,3 dB` auf **`+5,2 dB`** und bei `PSYNC PRES` von `+12,9 dB` auf **`+4,4 dB`**; Staccato-Folge-Einsätze (`C7` in `tests/package_c_test.c`) ohne langsames Einblenden (`swell <= 3,0 dB`, **0 RT-Guard-Verstöße**).
 
+---
+
+## Paket D — Zeitbereichs-Qualität: WSOLA-Engine (Choice 3) & Unvoiced-/Transienten-Bypass (`feat/package-d-wsola-transient-bypass`)
+
+Umgesetzt gemäß [PLAN_PACKAGE_D_WSOLA_TRANSIENT_BYPASS.md](PLAN_PACKAGE_D_WSOLA_TRANSIENT_BYPASS.md):
+
+1. **WSOLA-Motor (`src/dsp/pl_wsola.{h,c}`, `PL_VOICE_MOTOR_WSOLA = 3`):**
+   - Waveform-Similarity Overlap-Add mit `20 ms`-Hann-Fenster (exakte 50-%-COLA) und zweistufiger Coarse-to-Fine Normalized Cross-Correlation (NCC) über `±16,5 ms` (`33 ms` Spannweite, sauber bis 5-Saiter-Bass `B0 = 30,9 Hz` sowie polyphone Akkorde), 4-Punkt-Catmull-Rom-Resampling (`0.25 .. 16.0`), 4.-Ordnung Butterworth-Anti-Aliasing bei `factor > 1.02` und driftfreier Zeitbasis (`pl_wsola_nominal_latency(sr) = H_s + W_search = 1272` Samples @ 48 kHz; Plugin-Latenz `128 + 1272 = 1400` Samples = `29,2 ms`).
+   - Im LPC-Formantpfad korreliert `wsolaLpc` über `pl_wsola_voice_process_with_ref()` auf dem unweißgefilterten Eingangssignal (`inFIFO[0]`), sodass auch tiefe E1/B0-Residuen rauschfrei einrasten.
+   - Angehängt als Choice `3` (`"WSOLA"`) an `engineMotor` in `pl_params.c` (`0..2` unverändert, `params_golden.txt` Zeile 22 aktualisiert), volle LPC-/NN-Formantstufe, `glideMs`, Snap und 0-Sample-Dry/Wet-Ausrichtung.
+2. **Gemeinsamer Unvoiced-/Transienten-Bypass (`src/dsp/pl_transient_bypass.{h,c}`):**
+   - Läuft einmal pro `128`-Sample-Hop in `PL_PolyEngine` für **PSOLA, WSOLA und Pitch-Sync FFT** (nie für Phase Vocoder; schaltbar über `pl_poly_engine_set_transient_bypass()`, Default `1`).
+   - Dual-Cue-Detektor: Cue A (stimmlose Frikative/Zischlaute `s, sh, f, h` über `2,2 kHz`-Hochpass-Ratio & ZCR) + Cue B (harte Plosiv-/Pick-/Slap-Onsets mit `14 ms` Hold und `40 ms` Cooldown), verzögerungsausgerichtet über gemeinsamen `32768`-Ring mit `4 ms` Lookahead-Blende nach `pl_lpc_synthesize()`.
+
+**Vorher/Nachher-Messwerte (`tmp/pkg_d_bench.c`, 48 kHz, Block 128, Release, `./datasets/` + Synthese):**
+
+| Bereich / Probe | Vorher / Vergleich (PSOLA / PSYNC40) | Nachher (WSOLA / Bypass ON) |
+|---|---|---|
+| **D0.1** Synth `150 Hz` (+12 st) Inter-Harm.-Floor | PSOLA `-130,8` / `-77,7 dB`, PSYNC40 `-26,3` / `-26,8 dB` | WSOLA **`-128,4 dB`** (`IGNORE`) / **`-76,9 dB`** (`PRESERVE`) |
+| **D0.1** Synth `Bass E1 41,2 Hz` (+12 st) | PSOLA `-59,6` / `-51,7 dB`, PSYNC40 `-14,0` / `-14,6 dB` | WSOLA **`-52,4 dB`** (`IGNORE`) / **`-51,2 dB`** (`PRESERVE`), `0,45%` Err |
+| **D0.1** Synth `Bass B0 30,9 Hz` (+12 st) | PSOLA `-63,9` / `-44,5 dB`, PSYNC40 `-11,2` / `-10,5 dB` | WSOLA **`-21,6 dB`** (`IGNORE`) / **`-24,5 dB`** (`PRESERVE`), `0,34%` Err |
+| **D0.1** Real `Bass Chords.wav` (+12 st, `PRESERVE`) | PSOLA `42 Clips`, `maxJump 0,536` | WSOLA **`0 Clips`**, `maxJump 0,272` (`IGNORE` `0,181`) |
+| **D0.2** Synth Konsonant+Vokal (+7 st, `TB=0` → `TB=1`) | PSOLA `IGN -3,46`→**`-0,01 dB`**, PSYNC `IGN -9,29`→**`-0,00 dB`** | WSOLA `IGN -3,80`→**`+0,01 dB`**, `PRES -1,08`→**`+0,02 dB`** |
+| **D0.2** Real `Bass Deep Slap.wav` (+12 st, `PRESERVE`) | PSOLA `TB=0`: `-20,73 dB` Dip, `358` Clips (`TB=1`: `-7,79 dB`) | WSOLA `TB=1`: **`-6,07 dB` Dip**, **`157` Clips** (`-56%`) |
+| **D0.2** Real `Basse Fast Riff.wav` (+12 st, `PRESERVE`) | PSOLA `TB=0`: `-26,30 dB` Dip, `1294` Clips | WSOLA `TB=1`: **`-6,65 dB` Dip**, **`388` Clips** (`-70%`) |
+| **D0.2** Real `Nicolas Vocal Riff.wav` (+7 st, `PRESERVE`) | PSOLA `-18,48 dB` @ `5070 ms` (336-Hz-Ausklingen); `1685–1745 ms` Zischlaut `TB=0 +5,41 dB` → **`-0,00 dB`** | WSOLA `-20,20 dB` @ `5070 ms`; `1685–1745 ms` Zischlaut `TB=0 +4,48 dB` → **`-0,00 dB`** |
+| **D0.3** Echtzeit-CPU `1v` / `4v` (`128` @ 48 kHz = 2,67 ms) | PSOLA `13,0`/`42,3 µs` (`IGN`), `114,2`/`174,1 µs` (`PRES`) | WSOLA **`6,2`/`59,7 µs`** (`0,23%`/`2,24%` `IGN`), **`110,6`/`192,6 µs`** (`4,15%`/`7,22%` `PRES`) |
+
+**QA & Verifikation:**
+- **`tests/wsola_test.c` (`W1–W6`):** **PASS**, `0` RT-Guard-Verstöße.
+- **`tests/package_d_test.c` (`D1–D5`):** **PASS**, `0` RT-Guard-Verstöße.
+- **`make test` (`82` Tests, `NN=OFF`) & `make testnn` (`82` Tests, `NN=ON`):** `wsola`, `package_d`, `package_c`, `params_descriptor`, `params_contract`, `parameters_doc_up_to_date`, `ab_null`, `offline_render`, `instance_render`, `psola_motor`, `poly` alle **PASS**; ausschließlich die 3 vorbestehenden Altlasten (`psync_mod` `200 Hz/1.00/FM=1/sin`, `psola_shift` `S3`, `psola_mix` `M2`).
+- **Core-only (`-DPL_WITH_JUCE=OFF -L core`):** `81` Tests, `71 PASS`, `7 Skipped`, dieselben 3 Altlasten.
+- **Plugin-Builds:** `make` (`NN=0`) und `make buildnn` (`NN=1`) **PASS** (VST3, LV2, Standalone).
+- **ASan/UBSan (`9/9 PASS`):** `wsola`, `package_d`, `package_c`, `params_descriptor`, `params_contract`, `psola_motor`, `poly`, `poly_attack`, `instance`.
+- **TSan (`4/4 PASS`):** `wsola`, `package_d`, `poly`, `instance`.
+
+
 

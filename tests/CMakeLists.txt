@@ -1077,6 +1077,22 @@ endif()
 pl_add_rt_guard(pl_package_c_test)
 add_test(NAME package_c COMMAND pl_package_c_test)
 
+# Paket D: WSOLA-Einzeltest (W1..W6) & Integrationstest (D1..D5) mit RT-Guard.
+add_executable(pl_wsola_test wsola_test.c)
+target_link_libraries(pl_wsola_test PRIVATE pl_dsp m)
+target_compile_options(pl_wsola_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_wsola_test)
+add_test(NAME wsola COMMAND pl_wsola_test)
+
+add_executable(pl_package_d_test package_d_test.c)
+target_link_libraries(pl_package_d_test PRIVATE pl_instance m)
+target_compile_options(pl_package_d_test PRIVATE -Wall -Wextra)
+if(PL_ENABLE_FORMANT_NN)
+    target_compile_definitions(pl_package_d_test PRIVATE PL_ENABLE_FORMANT_NN=1)
+endif()
+pl_add_rt_guard(pl_package_d_test)
+add_test(NAME package_d COMMAND pl_package_d_test)
+
 # ---------------------------------------------------------------------------
 # WP-47: Transienten-Sonde (tests/support/pl_transient_probe.{h,c}) als
 # wiederverwendbare Messhilfe fuer Motoren-Kandidaten (Multi-Resolution,

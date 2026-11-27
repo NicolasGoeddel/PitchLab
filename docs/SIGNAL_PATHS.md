@@ -63,7 +63,7 @@ flowchart LR
         POLY["Poly-Engine<br/>bis 8 Stimmen<br/>Noten 0..maxVoices-1"]
     end
 
-    subgraph AUD["Audio-Pfad (ein Motor, waehlbar: Vocoder, PSOLA oder Pitch-Sync FFT)"]
+    subgraph AUD["Audio-Pfad (ein Motor, waehlbar: Vocoder, PSOLA, Pitch-Sync FFT oder WSOLA)"]
         MIX["PL_Mix der Poly-Engine<br/>Wet-Gate + Dry-Ring<br/>Dry ungegated<br/>latenzkompensiert"]
         LIM["Limiter -0.3 dBFS"]
     end
@@ -84,7 +84,7 @@ flowchart LR
         DW["dryWet"]
         SP["spread"]
         FS["fftSize / oversampling"]
-        EM["engineMotor (WP-48b)<br/>0 Vocoder, 1 PSOLA, 2 Pitch-Sync FFT"]
+        EM["engineMotor (WP-48b / Paket D)<br/>0 Vocoder, 1 PSOLA, 2 Pitch-Sync FFT, 3 WSOLA"]
         PW["psyncWindowMs<br/>Fensterobergrenze der Pitch-Sync-FFT"]
     end
 
@@ -133,6 +133,17 @@ flowchart LR
   48 kHz 3009 Samples ≈ 62,7 ms) — unabhängig von der aktuellen Tonhöhe. Kürzere
   Analysefenster bei hohen Tönen werden über eine feste Ausgabeverzögerung
   ausgeglichen.
+- Im **WSOLA-Motor** (Choice 3, Paket D) ist die gemeldete Latenz ebenfalls
+  **konstant** (`128 + H_s + W_search` = `1400` Samples ≈ 29,2 ms bei 48 kHz;
+  `pl_wsola_nominal_latency(sr) = 1272`). WSOLA arbeitet rein über
+  Wellenform-Ähnlichkeit (20 ms Hann, ±16,5 ms Suche bis `B0 = 30,9 Hz`) und
+  benötigt keinen Pitch-Detektor.
+- Für **PSOLA, Pitch-Sync FFT und WSOLA** (nicht Phase Vocoder) läuft nach
+  Motor + LPC-Formantstufe ein gemeinsamer, latenzausgerichteter
+  **Unvoiced-/Transienten-Bypass** (`pl_transient_bypass`): stimmlose
+  Frikative (`s, f, sh, h`) und harte Plosiv-/Pick-/Slap-Transienten werden
+  mit 4 ms Lookahead-Blende 1:1 durchgeleitet, während gestimmte Vokale/Noten
+  vollständig gepitcht bleiben.
 - Der Faktor wird hart auf **0.25 … 4.0** begrenzt. Wird geclampt, zeigt die
   Diagnose ein **Warndreieck**.
 
@@ -169,11 +180,11 @@ phasenrichtig stehen.
 | `dryWet` | alle | `PL_Mix` | 0 = nur Dry, 100 = nur Wet; Dry wird **nie** gemutet |
 | `midiOutEnabled`, `velocityFloor`, `velocityCeiling` | MIDI-Out | `pl_midi_out` | Note/Bend-Ausgabe und Velocity-Kennlinie |
 | `fftSize`, `oversampling` | alle (auch `MIDI_POLY`) | Engine-Re-Init | Latenz und Klangauflösung |
-| `engineMotor` | alle | Poly-Motor | 0 = Phase Vocoder, 1 = PSOLA, 2 = Pitch-Sync FFT |
+| `engineMotor` | alle | Poly-Motor | 0 = Phase Vocoder, 1 = PSOLA, 2 = Pitch-Sync FFT, 3 = WSOLA |
 | `psyncWindowMs` | nur Motor 2 | Pitch-Sync-FFT-Engine | Obergrenze der Fensterlänge (5–200 ms); legt zugleich die konstante Latenz fest. Klein = knackig/bassschwach, groß = bassfest/länger |
-| `formantMode` | Poly-Motoren | Formant-Stufe | aus / bewahren / entfernen; im Vocoder Spektralhüllkurve, bei PSOLA **und** Pitch-Sync FFT die LPC-Kette (Whitening vor, Forward nach der Verschiebung) |
-| `formantMix` | PSOLA, Pitch-Sync FFT | Pol-Dämpfung (`pl_lpc`) | Prägestärke 0..1 als Dämpfung der Polradien (kein Dry/Wet-Mix); dämpft den Formant-Rauschbauch |
-| `formantShiftRatio` | PSOLA, Pitch-Sync FFT | LPC-Synthese (`pl_lpc`) | 1.0 = Hülle bleibt stehen, 0.0 = wandert mit der Tonhöhe |
+| `formantMode` | Poly-Motoren | Formant-Stufe | aus / bewahren / entfernen / bewahren (NN); im Vocoder Spektralhüllkurve, bei PSOLA, Pitch-Sync FFT **und** WSOLA die LPC-Kette (Whitening vor, Forward nach der Verschiebung) |
+| `formantMix` | PSOLA, PSYNC, WSOLA | Pol-Dämpfung (`pl_lpc`) | Prägestärke 0..1 als Dämpfung der Polradien (kein Dry/Wet-Mix); dämpft den Formant-Rauschbauch |
+| `formantShiftRatio` | PSOLA, PSYNC, WSOLA | LPC-Synthese (`pl_lpc`) | 1.0 = Hülle bleibt stehen, 0.0 = wandert mit der Tonhöhe |
 
 ---
 
