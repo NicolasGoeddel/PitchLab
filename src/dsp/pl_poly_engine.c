@@ -159,11 +159,15 @@ struct PL_PolyEngine {
      * Block. Default 0 = heutiges Verhalten (aus den Stimmen ableiten). */
     PL_ATOMIC_INT   gateOverride;
 
-    /* Auto-AGC (300 ms) */
+    /* Auto-AGC (latenzausgerichtet, mit Pausen-Freeze) */
     float  agcGain;
     float  inRmsSlow;
     float  wetRmsSlow;
+    float  inRmsFast;
+    float  wetRmsFast;
     float  agcCoef;
+    float  agcRmsCoef;
+    float  agcFastCoef;
 
     /* Dry/Wet-Mischung, Dry-Ring, Wet-Gate und Limiter (WP-26/S5b): eine
      * PL_Mix-Instanz ersetzt die frueher hier eingebaute Mischung und den
@@ -438,8 +442,10 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     eng->sampleRate = (sampleRate > 0.0) ? sampleRate : 48000.0;
     eng->nChannels = nChannels;
 
-    /* AGC-Koeffizient (300 ms). */
-    eng->agcCoef = (float)(1.0 - exp(-1.0 / (0.300 * eng->sampleRate)));
+    /* AGC-Koeffizienten: 20 ms Aktivitaets-Gate, 80 ms RMS-Folger, 150 ms Gain. */
+    eng->agcFastCoef = (float)(1.0 - exp(-1.0 / (0.020 * eng->sampleRate)));
+    eng->agcRmsCoef  = (float)(1.0 - exp(-1.0 / (0.080 * eng->sampleRate)));
+    eng->agcCoef     = (float)(1.0 - exp(-1.0 / (0.150 * eng->sampleRate)));
 
     /* Dry/Wet-Mischung (Dry-Ring, Wet-Gate, Limiter) auf die TATSAECHLICHE
        Wet-Gruppenlaufzeit (= gemeldete Latenz der konfigurierten FFT) auslegen.
@@ -487,6 +493,8 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     eng->agcGain = 1.0f;
     eng->inRmsSlow = 0.0f;
     eng->wetRmsSlow = 0.0f;
+    eng->inRmsFast = 0.0f;
+    eng->wetRmsFast = 0.0f;
     eng->periodSnap = 0;
     /* PL_Mix: Ring/Gate/Limiter zuruecksetzen; die Wet-Glaettung springt dabei
        auf das aktuelle dryWet-Ziel (kein Start-Glide). */
@@ -1018,20 +1026,17 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                                       vo->outFIFO[0][eng->fifoIdx]);
         }
 
-        /* Gain-Normalisierung (Modus-abhaengig, mit stetigem gsum).
-           BEWUSSTE FOLGE der Carrier-Entfernung: gsum zaehlt nur noch die
-           klingenden Noten. Eine einzelne Note wird dadurch ~6 dB lauter als
-           frueher (der /2 durch den stets aktiven Carrier entfaellt). Das ist
-           gewollt und wird NICHT per Threshold/Makeup kaschiert. */
+        /* Dry-Ring VOR dem Pegelabgleich fuettern, damit AUTO_AGC exakt den
+           latenzausgerichteten Eingang (pl_mix_last_dry) gegen Wet vergleicht.
+           Fuer SUM_1_OVER_N / SUM_1_OVER_SQRT_N aendert sich das Ergebnis
+           dadurch bit-identisch nicht (pl_mix_push haengt nur von dryMono ab). */
         {
+            const float dryMono = (inValid & 1u) ? raw[0] : 0.0f;
             float gsum = pl_voice_pool_gain_sum(eng->pool);
             float norm;
 
-            for (ch = 0; ch < nCh; ch++) {
-                if (inValid & (1u << ch))
-                    inSq += raw[ch] * raw[ch];
-            }
-            if (nCh > 0) inSq /= (float)nCh;
+            pl_mix_push(eng->mix, dryMono);
+
             for (ch = 0; ch < nCh; ch++)
                 wetSq += wet[ch] * wet[ch];
             if (nCh > 0) wetSq /= (float)nCh;
@@ -1041,31 +1046,52 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             } else if (PL_ATOMIC_LOAD_RLX(&eng->mixMode) == PL_MIX_SUM_1_OVER_SQRT_N) {
                 norm = 1.0f / sqrtf(gsum);
             } else {
-                /* AUTO_AGC: langsamer Pegelabgleich auf die Eingangs-RMS. */
-                float rIn, rWet, tgt, lo;
-                eng->inRmsSlow += eng->agcCoef * (inSq - eng->inRmsSlow);
-                eng->wetRmsSlow += eng->agcCoef * (wetSq - eng->wetRmsSlow);
-                rIn = sqrtf(eng->inRmsSlow + 1e-12f);
-                rWet = sqrtf(eng->wetRmsSlow + 1e-12f);
-                tgt = rIn / rWet;
-                lo = 1.0f / (4.0f * (float)nV);
-                if (tgt < lo) tgt = lo;
-                if (tgt > 2.0f) tgt = 2.0f;         /* max. +6 dB */
-                eng->agcGain += eng->agcCoef * (tgt - eng->agcGain);
-                norm = eng->agcGain;
+                /* AUTO_AGC (Paket C.1):
+                 * - Vor-Normierung 1/sqrt(gsum) verhindert Pegelspruenge bei
+                 *   Akkord-Einsaetzen (1 <-> 4 Stimmen).
+                 * - Vergleich gegen den latenzausgerichteten Dry-Tap statt
+                 *   gegen den unverzoegerten Eingang.
+                 * - Freeze in Stille/Pausen (< -50 dBFS) oder ohne aktive
+                 *   Stimme, damit Staccato-Einsaetze nicht abgesenkt starten. */
+                const float dryD = (eng->mix != NULL)
+                    ? pl_mix_last_dry(eng->mix) : dryMono;
+                const float drySq = dryD * dryD;
+                const float baseNorm = (gsum > 1.0f) ? (1.0f / sqrtf(gsum)) : 1.0f;
+                const float wetNormSq = wetSq * baseNorm * baseNorm;
+                const float actThrSq = 9.0e-6f; /* ~ -50 dBFS (0.003 RMS) */
+
+                eng->inRmsFast  += eng->agcFastCoef * (drySq - eng->inRmsFast);
+                eng->wetRmsFast += eng->agcFastCoef * (wetNormSq - eng->wetRmsFast);
+
+                if (gsum >= 0.5f && eng->inRmsFast > actThrSq
+                    && eng->wetRmsFast > actThrSq) {
+                    float rIn, rWet, tgt;
+                    eng->inRmsSlow  += eng->agcRmsCoef * (drySq - eng->inRmsSlow);
+                    eng->wetRmsSlow += eng->agcRmsCoef * (wetNormSq - eng->wetRmsSlow);
+                    rIn = sqrtf(eng->inRmsSlow + 1e-12f);
+                    rWet = sqrtf(eng->wetRmsSlow + 1e-12f);
+                    tgt = rIn / rWet;
+                    if (!isfinite(tgt)) tgt = 1.0f;
+                    if (tgt < 0.35f) tgt = 0.35f;   /* max. ~ -9 dB */
+                    if (tgt > 2.0f)  tgt = 2.0f;    /* max. +6 dB */
+                    eng->agcGain += eng->agcCoef * (tgt - eng->agcGain);
+                    if (!isfinite(eng->agcGain)) eng->agcGain = 1.0f;
+                }
+                norm = baseNorm * eng->agcGain;
             }
 
             for (ch = 0; ch < nCh; ch++)
                 wet[ch] *= norm;
+            (void)inSq;
         }
 
         /* Dry/Wet-Mischung, Wet-Gate und Limiter ueber PL_Mix (WP-26/S5b).
-           Dry-Quelle ist der ROHWERT-Snapshot von input_1 (nicht der Ausgang),
-           das Gate haengt ausschliesslich vom Notenzustand ab (offen, solange
-           eine Stimme klingt bzw. gehalten wird). Dry wird nie gemutet; es
-           kommt latenzausgeglichen 1:1 auf beiden Kanaelen durch. */
+           Dry-Quelle ist der ROHWERT-Snapshot von input_1 (bereits oben per
+           pl_mix_push eingereiht); das Gate haengt ausschliesslich vom
+           Notenzustand ab (offen, solange eine Stimme klingt bzw. gehalten
+           wird). Dry wird nie gemutet; es kommt latenzausgeglichen 1:1 auf
+           beiden Kanaelen durch. */
         {
-            float dryMono = (inValid & 1u) ? raw[0] : 0.0f;
             int gateOpen;
 
             /* WP-46 Schritt 2: Gate-Wunsch von aussen. NEUTRAL (Default) leitet
@@ -1081,7 +1107,6 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             else
                 gateOpen = (pl_voice_pool_active_count(eng->pool) > 0) ? 1 : 0;
 
-            pl_mix_push(eng->mix, dryMono);   /* Dry VOR der Ausgabe */
             pl_mix_tick(eng->mix, gateOpen);
             for (ch = 0; ch < nCh; ch++) {
                 if (out[ch] != NULL)

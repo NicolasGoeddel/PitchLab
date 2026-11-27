@@ -897,15 +897,97 @@ static void test_c6_four_octaves_and_rt(void)
     free(inB0); free(inBb2); free(out);
 }
 
+/* ========================================================================= */
+/* C7 (Package C.1): Delay-Aligned, Pause-Frozen AUTO_AGC (No Staccato Dip)  */
+/* ========================================================================= */
+static void test_c7_auto_agc_staccato(void)
+{
+    const int N = (int)(2.4 * PC_SR);
+    const int starts[3] = { (int)(0.20 * PC_SR), (int)(1.00 * PC_SR), (int)(1.75 * PC_SR) };
+    const int bLen = (int)(0.25 * PC_SR);
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    int motors[2] = { PL_VOICE_MOTOR_PSOLA, PL_VOICE_MOTOR_PSYNC };
+    const char* mnames[2] = { "PSOLA", "PSYNC" };
+    int b, i, m;
+
+    /* 3 voiced staccato bursts separated by 500-550 ms silence pauses */
+    for (b = 0; b < 3; ++b) {
+        int s0 = starts[b];
+        float* tmp = (float*)calloc((size_t)bLen, sizeof(float));
+        synth_formant_tone(tmp, bLen, PC_SR, 150.0, 730.0, 1150.0, 0.0, 0.30);
+        for (i = 0; i < bLen && s0 + i < N; ++i) {
+            double env = 1.0;
+            if (i < 144) env = (double)i / 144.0;
+            if (i > bLen - 240) env = (double)(bLen - i) / 240.0;
+            in[s0 + i] = (float)(env * tmp[i]);
+        }
+        free(tmp);
+    }
+
+    for (m = 0; m < 2; ++m) {
+        PL_PolyEngine* eng = pl_poly_engine_create();
+        int pos, lat;
+        double attDb, stdDb, dropDb;
+
+        pl_poly_engine_set_motor(eng, motors[m]);
+        pl_poly_engine_set_psync_window_ms(eng, 40);
+        pl_poly_engine_set_mix_mode(eng, PL_MIX_AUTO_AGC);
+        pl_poly_engine_set_formant_mode(eng, 0);
+        pl_poly_engine_set_reference(eng, PL_POLY_REF_FIXED_A4);
+        pl_poly_engine_set_fixed_reference_note(eng, 69);
+        pl_poly_engine_set_dry_wet(eng, 1.0f);
+        pl_poly_engine_set_gate_override(eng, PL_POLY_GATE_FORCE_OPEN);
+        pl_poly_engine_prepare(eng, PC_SR, 1, PC_BLK);
+        pl_poly_engine_note_on(eng, 69 + 7, 100);
+        lat = pl_poly_engine_get_latency(eng);
+
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("C7 AUTO_AGC");
+        for (pos = 0; pos + PC_BLK <= N; pos += PC_BLK) {
+            const float* pin[1] = { in + pos };
+            float* pout[1] = { out + pos };
+            int voiced = (rms_slice(in, pos, pos + PC_BLK) > 1e-3) ? 1 : 0;
+            pl_poly_engine_set_detected_f0(eng, 150.0f, voiced);
+            pl_poly_engine_process(eng, pin, pout, 1, PC_BLK);
+        }
+        pl_rt_guard_exit();
+
+        /* Burst 3 attack (10..50 ms) vs steady (150..220 ms) must not dip > 3 dB */
+        {
+            int s3 = starts[2] + lat;
+            double inR  = rms_slice(in, starts[2] + 480, starts[2] + 2400);
+            double attR = rms_slice(out, s3 + 480, s3 + 2400);
+            double stdR = rms_slice(out, s3 + 7200, s3 + 10560);
+            attDb  = 20.0 * log10((attR + 1e-12) / (inR + 1e-12));
+            stdDb  = 20.0 * log10((stdR + 1e-12) / (inR + 1e-12));
+            dropDb = stdDb - attDb; /* positive => slow swell/fade-in */
+            {
+                char id[28], d[160];
+                snprintf(id, sizeof(id), "C7-%s-AUTO_AGC", mnames[m]);
+                snprintf(d, sizeof(d), "B3 att=%+.2fdB std=%+.2fdB swell=%+.2fdB (<=3.0dB) rt=%d",
+                         attDb, stdDb, dropDb, pl_rt_guard_violation_count());
+                check(all_finite(out, N) && fabs(attDb) <= 4.0 && dropDb <= 3.0
+                      && (!pl_rt_guard_mechanism_available()
+                          || pl_rt_guard_violation_count() == 0), id, d);
+            }
+        }
+        pl_poly_engine_destroy(&eng);
+    }
+
+    free(in); free(out);
+}
+
 int main(void)
 {
-    printf("PitchLab Package C Regression Tests (C1-C6)\n\n");
+    printf("PitchLab Package C Regression Tests (C1-C7)\n\n");
     test_c1_nn_wiring();
     test_c2_coldstart();
     test_c3_history_and_downshift();
     test_c4_dry_wet_alignment();
     test_c5_midi_retrigger();
     test_c6_four_octaves_and_rt();
+    test_c7_auto_agc_staccato();
 
     printf("\nSUMMARY: %s (%d failure(s))\n", g_fail == 0 ? "PASS" : "FAIL", g_fail);
     return g_fail == 0 ? 0 : 1;

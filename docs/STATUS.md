@@ -6569,3 +6569,9 @@ Umgesetzt gemäß [PLAN_PACKAGE_C_FORMANTS_SIGNALPATH.md](PLAN_PACKAGE_C_FORMANT
 - **ASan/UBSan** (`13` Paket-C/Core-Targets inkl. `formant_nn` + separater `psync_mod`-Lauf): **`13/13 PASS`**, **0 ASan/UBSan-Fehler**.
 - **TSan** (`package_c`, `poly`, `psola_motor`, `instance`): **`4/4 PASS`**, **0 TSan-Warnungen**.
 
+#### Nachschlag Paket C.1 — Latenzausgerichteter `AUTO_AGC` mit Pausen-Freeze (2026-11-27)
+- **Ursache:** Im `AUTO_AGC`-Modus (`src/dsp/pl_poly_engine.c`) wurde zuvor die unverzögerte Eingangs-RMS gegen die latenzverzögerte Wet-RMS verglichen (`300 ms + 300 ms`), lief in Stille-/Staccato-Pausen weiter (Gain sackte bis `1/(4*nV)` ab) und startete bei 4-Stimmen-Akkorden ohne Vor-Normierung mit `+9..+13 dB` Einschwing-Spitze.
+- **Umsetzung:** `pl_mix_push()` erfolgt vor der Normierung (bit-identisch für `1/N` und `1/sqrt(N)`), `AUTO_AGC` liest den exakt latenzausgerichteten Dry-Tap (`pl_mix_last_dry()`), nutzt eine `1/sqrt(gsum)`-Vor-Normierung (kein Akkord-Einschwingstoß mehr), friert RMS und Gain unter `-50 dBFS` bzw. ohne aktive Stimme ein und nutzt schnellere, ruhige Zeitkonstanten (`20 ms` Gate, `80 ms` RMS, `150 ms` Gain).
+- **Messung (Staccato + Konsonant + `-55 dBFS` Raumrauschen):** 4-Stimmen-Einsatzspitze (`S1`) sinkt bei `PSOLA PRES` von `+9,3 dB` auf **`+5,2 dB`** und bei `PSYNC PRES` von `+12,9 dB` auf **`+4,4 dB`**; Staccato-Folge-Einsätze (`C7` in `tests/package_c_test.c`) ohne langsames Einblenden (`swell <= 3,0 dB`, **0 RT-Guard-Verstöße**).
+
+
