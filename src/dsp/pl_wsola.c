@@ -1,0 +1,596 @@
+/*
+ * PitchLab - WSOLA-Motor (Paket D): Waveform-Similarity Overlap-Add + Resampling
+ *
+ * Reines C11, keine Host-Abhaengigkeit. Details und API in pl_wsola.h.
+ */
+
+#include "pl_wsola.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+#define PL_WSOLA_PI              ( 3.14159265358979323846 )
+#define PL_WSOLA_SANITIZE        ( 1.0e-20f )
+#define PL_WSOLA_DEFAULT_GLIDE   ( 10.0 )
+#define PL_WSOLA_FADE_MS         ( 5.0 )
+#define PL_WSOLA_UNITY_EPS       ( 1.0e-3 )
+
+struct PL_WsolaVoice {
+    double sampleRate;
+    int    nChannels;
+    int    maxBlock;
+
+    int    winLen;          /* L: gerade Laenge ~20 ms (960 @ 48 kHz) */
+    int    hopLen;          /* H_s = L / 2 (~10 ms = 480 @ 48 kHz)   */
+    int    wSearch;         /* W_search ~16.5 ms (792 @ 48 kHz)      */
+    int    nominalLatency;  /* H_s + W_search (1272 @ 48 kHz)        */
+
+    int    inRingLen;       /* Zweierpotenz >= 8192 (@ 48 kHz)       */
+    int    inMask;
+    int    tsmRingLen;      /* Zweierpotenz >= 4096 (@ 48 kHz)       */
+    int    tsmMask;
+
+    float* win;             /* periodisches Hann-Fenster [winLen]    */
+    float* inRing[2];       /* Eingangsring (ggf. AA-gefiltert)      */
+    float* refRing;         /* optionaler Referenzring fuer NCC      */
+    float* tsmRing[2];      /* TSM-Zwischenring                      */
+    float* overlapTail[2];  /* zweiter Halbblock [hopLen]            */
+
+    /* 4.-Ordnung Butterworth-Anti-Aliasing-Tiefpass fuer factor > 1.02. */
+    double aaB0[2], aaB1[2], aaB2[2], aaA1[2], aaA2[2];
+    double aaZ1[2][2], aaZ2[2][2];
+    double aaLastFactor;
+
+    long long inWritePos;     /* naechste Eingangs-Schreibposition     */
+    long long tsmWritePos;    /* naechste TSM-Schreibposition          */
+    long long prevGrainStart; /* Start des vorigen Korns               */
+    double    tsmReadPos;     /* fraktionale Lese-Position im tsmRing  */
+
+    double factorTarget;
+    double factorCur;
+    double glideMs;
+    double factorCoef;        /* pro-Sample-Glaettung aus glideMs      */
+
+    double fadeGain;          /* 5-ms-Einblender nach Reset            */
+    double fadeInc;
+    int    fresh;
+    int    prepared;
+};
+
+static int wsola_clamp_int(int v, int lo, int hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static int wsola_next_pow2(int v)
+{
+    int p = 64;
+    while (p < v && p < (1 << 22))
+        p <<= 1;
+    return p;
+}
+
+static float wsola_sanitize(float x)
+{
+    if (!isfinite(x))
+        return 0.0f;
+    if (fabsf(x) < PL_WSOLA_SANITIZE)
+        return 0.0f;
+    return x;
+}
+
+int pl_wsola_nominal_latency(double sampleRate)
+{
+    int halfL, wSearch;
+    if (!(sampleRate > 0.0))
+        sampleRate = 48000.0;
+    halfL = (int)(0.010 * sampleRate + 0.5);
+    if (halfL < 32)
+        halfL = 32;
+    wSearch = (int)(0.0165 * sampleRate + 0.5);
+    return halfL + wSearch;
+}
+
+static void wsola_update_aa_filter(PL_WsolaVoice* v, double effFactor)
+{
+    static const double qStages[2] = { 0.541196100146197, 1.3065629648763766 };
+    double fc, w0, cs, sn;
+    int s;
+
+    if (v == NULL || !(v->sampleRate > 0.0))
+        return;
+    if (effFactor < 1.0)
+        effFactor = 1.0;
+    fc = 0.40 * v->sampleRate / effFactor;
+    if (fc < 200.0)
+        fc = 200.0;
+    if (fc > 0.45 * v->sampleRate)
+        fc = 0.45 * v->sampleRate;
+
+    w0 = 2.0 * PL_WSOLA_PI * fc / v->sampleRate;
+    cs = cos(w0);
+    sn = sin(w0);
+    for (s = 0; s < 2; ++s) {
+        double alpha = sn / (2.0 * qStages[s]);
+        double a0 = 1.0 + alpha;
+        v->aaB0[s] = ((1.0 - cs) * 0.5) / a0;
+        v->aaB1[s] = (1.0 - cs) / a0;
+        v->aaB2[s] = ((1.0 - cs) * 0.5) / a0;
+        v->aaA1[s] = (-2.0 * cs) / a0;
+        v->aaA2[s] = (1.0 - alpha) / a0;
+    }
+    v->aaLastFactor = effFactor;
+}
+
+static void wsola_update_factor_coef(PL_WsolaVoice* v)
+{
+    if (v == NULL || !(v->sampleRate > 0.0))
+        return;
+    if (v->glideMs <= 0.0) {
+        v->factorCoef = 1.0;
+    } else {
+        v->factorCoef = 1.0 - exp(-1.0 / (v->glideMs * 0.001 * v->sampleRate));
+    }
+}
+
+static void wsola_free_buffers(PL_WsolaVoice* v)
+{
+    int ch;
+    if (v == NULL)
+        return;
+    free(v->win);
+    v->win = NULL;
+    free(v->refRing);
+    v->refRing = NULL;
+    for (ch = 0; ch < 2; ++ch) {
+        free(v->inRing[ch]);
+        free(v->tsmRing[ch]);
+        free(v->overlapTail[ch]);
+        v->inRing[ch] = NULL;
+        v->tsmRing[ch] = NULL;
+        v->overlapTail[ch] = NULL;
+    }
+}
+
+static int wsola_alloc(PL_WsolaVoice* v, int nChannels, double sampleRate,
+                       int maxBlock)
+{
+    int ch, i;
+    int halfL, minIn, minTsm, fadeSamples;
+
+    if (v == NULL)
+        return -1;
+    if (!(sampleRate > 0.0))
+        sampleRate = 48000.0;
+    nChannels = wsola_clamp_int(nChannels, 1, 2);
+    maxBlock = (maxBlock > 0) ? maxBlock : 128;
+
+    wsola_free_buffers(v);
+
+    v->sampleRate = sampleRate;
+    v->nChannels  = nChannels;
+    v->maxBlock   = maxBlock;
+
+    halfL = (int)(0.010 * sampleRate + 0.5);
+    if (halfL < 32)
+        halfL = 32;
+    v->hopLen  = halfL;
+    v->winLen  = 2 * halfL;
+    v->wSearch = (int)(0.0165 * sampleRate + 0.5);
+    v->nominalLatency = v->hopLen + v->wSearch;
+
+    minIn = 2 * (v->winLen + 2 * v->wSearch) + maxBlock + 64;
+    if (minIn < 8192)
+        minIn = 8192;
+    v->inRingLen = wsola_next_pow2(minIn);
+    v->inMask    = v->inRingLen - 1;
+
+    minTsm = 2 * v->winLen + (int)ceil((double)maxBlock * (double)PL_WSOLA_MAX_FACTOR) + 256;
+    if (minTsm < 4096)
+        minTsm = 4096;
+    v->tsmRingLen = wsola_next_pow2(minTsm);
+    v->tsmMask    = v->tsmRingLen - 1;
+
+    v->win = (float*)calloc((size_t)v->winLen, sizeof(float));
+    v->refRing = (float*)calloc((size_t)v->inRingLen, sizeof(float));
+    if (v->win == NULL || v->refRing == NULL) {
+        wsola_free_buffers(v);
+        v->prepared = 0;
+        return -1;
+    }
+    /* Periodisches Hann-Fenster: win[i] + win[i + H_s] == 1.0f exakt. */
+    for (i = 0; i < v->winLen; ++i) {
+        v->win[i] = 0.5f * (1.0f - (float)cos(2.0 * PL_WSOLA_PI * (double)i
+                                              / (double)v->winLen));
+    }
+
+    for (ch = 0; ch < nChannels; ++ch) {
+        v->inRing[ch]      = (float*)calloc((size_t)v->inRingLen, sizeof(float));
+        v->tsmRing[ch]     = (float*)calloc((size_t)v->tsmRingLen, sizeof(float));
+        v->overlapTail[ch] = (float*)calloc((size_t)v->hopLen, sizeof(float));
+        if (v->inRing[ch] == NULL || v->tsmRing[ch] == NULL
+            || v->overlapTail[ch] == NULL) {
+            wsola_free_buffers(v);
+            v->prepared = 0;
+            return -1;
+        }
+    }
+
+    fadeSamples = (int)(PL_WSOLA_FADE_MS * 0.001 * sampleRate + 0.5);
+    if (fadeSamples < 1)
+        fadeSamples = 1;
+    v->fadeInc = 1.0 / (double)fadeSamples;
+    wsola_update_factor_coef(v);
+    v->prepared = 1;
+    pl_wsola_voice_reset(v);
+    return 0;
+}
+
+PL_WsolaVoice* pl_wsola_voice_create(int nChannels, double sampleRate,
+                                     int maxBlock)
+{
+    PL_WsolaVoice* v = (PL_WsolaVoice*)calloc(1, sizeof(*v));
+    if (v == NULL)
+        return NULL;
+    v->glideMs = PL_WSOLA_DEFAULT_GLIDE;
+    if (wsola_alloc(v, nChannels, sampleRate, maxBlock) != 0) {
+        free(v);
+        return NULL;
+    }
+    return v;
+}
+
+void pl_wsola_voice_destroy(PL_WsolaVoice** v)
+{
+    if (v == NULL || *v == NULL)
+        return;
+    wsola_free_buffers(*v);
+    free(*v);
+    *v = NULL;
+}
+
+void pl_wsola_voice_reset(PL_WsolaVoice* v)
+{
+    int ch;
+    if (v == NULL || !v->prepared)
+        return;
+    for (ch = 0; ch < v->nChannels; ++ch) {
+        if (v->inRing[ch] != NULL)
+            memset(v->inRing[ch], 0, (size_t)v->inRingLen * sizeof(float));
+        if (v->tsmRing[ch] != NULL)
+            memset(v->tsmRing[ch], 0, (size_t)v->tsmRingLen * sizeof(float));
+        if (v->overlapTail[ch] != NULL)
+            memset(v->overlapTail[ch], 0, (size_t)v->hopLen * sizeof(float));
+    }
+    if (v->refRing != NULL)
+        memset(v->refRing, 0, (size_t)v->inRingLen * sizeof(float));
+    memset(v->aaZ1, 0, sizeof(v->aaZ1));
+    memset(v->aaZ2, 0, sizeof(v->aaZ2));
+    v->aaLastFactor = 0.0;
+
+    v->inWritePos     = 0;
+    v->tsmWritePos    = 0;
+    v->prevGrainStart = -(long long)v->nominalLatency - (long long)v->hopLen;
+    v->tsmReadPos     = 0.0;
+
+    v->factorTarget = 1.0;
+    v->factorCur    = 1.0;
+    v->fadeGain     = 0.0;
+    v->fresh        = 1;
+}
+
+void pl_wsola_voice_prepare(PL_WsolaVoice* v, double sampleRate,
+                            int nChannels, int maxBlock)
+{
+    if (v == NULL)
+        return;
+    if (!v->prepared
+        || v->nChannels != wsola_clamp_int(nChannels, 1, 2)
+        || v->maxBlock != ((maxBlock > 0) ? maxBlock : 128)
+        || v->sampleRate != ((sampleRate > 0.0) ? sampleRate : 48000.0)) {
+        (void)wsola_alloc(v, nChannels, sampleRate, maxBlock);
+    } else {
+        pl_wsola_voice_reset(v);
+    }
+}
+
+int pl_wsola_voice_latency(const PL_WsolaVoice* v)
+{
+    return (v != NULL) ? v->nominalLatency : 0;
+}
+
+void pl_wsola_voice_set_factor(PL_WsolaVoice* v, float factor)
+{
+    double f;
+    if (v == NULL)
+        return;
+    f = isfinite((double)factor) ? (double)factor : 1.0;
+    if (f < (double)PL_WSOLA_MIN_FACTOR)
+        f = (double)PL_WSOLA_MIN_FACTOR;
+    if (f > (double)PL_WSOLA_MAX_FACTOR)
+        f = (double)PL_WSOLA_MAX_FACTOR;
+    v->factorTarget = f;
+}
+
+void pl_wsola_voice_set_glide_ms(PL_WsolaVoice* v, float ms)
+{
+    double m;
+    if (v == NULL)
+        return;
+    m = isfinite((double)ms) ? (double)ms : PL_WSOLA_DEFAULT_GLIDE;
+    if (m < 0.0)
+        m = 0.0;
+    v->glideMs = m;
+    wsola_update_factor_coef(v);
+}
+
+void pl_wsola_voice_reset_factor(PL_WsolaVoice* v, float factor)
+{
+    double f;
+    if (v == NULL)
+        return;
+    f = isfinite((double)factor) ? (double)factor : 1.0;
+    if (f < (double)PL_WSOLA_MIN_FACTOR)
+        f = (double)PL_WSOLA_MIN_FACTOR;
+    if (f > (double)PL_WSOLA_MAX_FACTOR)
+        f = (double)PL_WSOLA_MAX_FACTOR;
+    v->factorTarget = f;
+    v->factorCur    = f;
+}
+
+float pl_wsola_voice_smoothed_factor(const PL_WsolaVoice* v)
+{
+    return (v != NULL) ? (float)v->factorCur : 1.0f;
+}
+
+static long long wsola_find_best_start(const PL_WsolaVoice* v, long long nom,
+                                       int useRef)
+{
+    const float* ring = (useRef && v->refRing != NULL) ? v->refRing : v->inRing[0];
+    const int mask = v->inMask;
+    const int H = v->hopLen;
+    const int L = v->winLen;
+    const int W = v->wSearch;
+    const long long nat = v->prevGrainStart + (long long)H;
+    const float invW = (W > 0) ? (1.0f / (float)W) : 0.0f;
+
+    long long minValid = v->inWritePos - (long long)v->inRingLen + 4;
+    long long maxStart = v->inWritePos - (long long)L;
+    long long loD, hiD, d, bestCoarseD = 0, bestD = 0;
+    float eT = 0.0f;
+    float bestScore = -1.0e30f;
+    int k;
+
+    /* Transparent passthrough near factor 1.0 or on very first frame. */
+    if (v->fresh || fabs(v->factorCur - 1.0) < PL_WSOLA_UNITY_EPS)
+        return nom;
+
+    /* Template energy (decimated by 4). */
+    for (k = 0; k < H; k += 4) {
+        const float t = ring[(nat + k) & mask];
+        eT += t * t;
+    }
+    if (eT < 1.0e-10f)
+        return nom;
+
+    hiD = maxStart - nom;
+    if (hiD > (long long)W)
+        hiD = (long long)W;
+    /* Keep full 2*W search span (~33 ms -> B0 30.9 Hz) within causal bounds. */
+    loD = hiD - 2LL * (long long)W;
+    if (nom + loD < minValid)
+        loD = minValid - nom;
+    if (loD > hiD)
+        return nom;
+
+    /* Stage 1: Coarse search (delta step 4, correlation step 4). */
+    {
+        long long dStart = (loD / 4) * 4;
+        if (dStart < loD)
+            dStart += 4;
+        for (d = dStart; d <= hiD; d += 4) {
+            const long long cStart = nom + d;
+            float dot = 0.0f, eC = 0.0f;
+            float dn, score;
+            for (k = 0; k < H; k += 4) {
+                const float tv = ring[(nat + k) & mask];
+                const float cv = ring[(cStart + k) & mask];
+                dot += tv * cv;
+                eC  += cv * cv;
+            }
+            dn = (float)d * invW;
+            score = dot / sqrtf(eT * eC + 1.0e-12f) - 0.01f * (dn * dn);
+            if (score > bestScore) {
+                bestScore = score;
+                bestCoarseD = d;
+            }
+        }
+    }
+
+    /* Stage 2: Fine search around bestCoarseD (step 1, full resolution). */
+    {
+        long long fLo = bestCoarseD - 4;
+        long long fHi = bestCoarseD + 4;
+        if (fLo < loD) fLo = loD;
+        if (fHi > hiD) fHi = hiD;
+
+        /* Recompute exact template energy at step 2 for Stage 2. */
+        eT = 0.0f;
+        for (k = 0; k < H; k += 2) {
+            const float t = ring[(nat + k) & mask];
+            eT += t * t;
+        }
+        bestScore = -1.0e30f;
+        bestD = bestCoarseD;
+        for (d = fLo; d <= fHi; ++d) {
+            const long long cStart = nom + d;
+            float dot = 0.0f, eC = 0.0f;
+            float dn, score;
+            for (k = 0; k < H; k += 2) {
+                const float tv = ring[(nat + k) & mask];
+                const float cv = ring[(cStart + k) & mask];
+                dot += tv * cv;
+                eC  += cv * cv;
+            }
+            dn = (float)d * invW;
+            score = dot / sqrtf(eT * eC + 1.0e-12f) - 0.01f * (dn * dn);
+            if (score > bestScore) {
+                bestScore = score;
+                bestD = d;
+            }
+        }
+    }
+
+    return nom + bestD;
+}
+
+static void wsola_produce_frame(PL_WsolaVoice* v, int useRef)
+{
+    const int H = v->hopLen;
+    const int inMask = v->inMask;
+    const int tsmMask = v->tsmMask;
+    const float* win = v->win;
+    double targetAna;
+    long long nom, bestStart;
+    int ch, k;
+
+    targetAna = (double)(v->inWritePos - 1 - (long long)v->nominalLatency)
+              + ((double)v->tsmWritePos - v->tsmReadPos) / v->factorCur;
+    nom = llround(targetAna);
+    bestStart = wsola_find_best_start(v, nom, useRef);
+
+    for (ch = 0; ch < v->nChannels; ++ch) {
+        const float* inR = v->inRing[ch];
+        float* tsmR = v->tsmRing[ch];
+        float* tail = v->overlapTail[ch];
+        for (k = 0; k < H; ++k) {
+            const float s0 = inR[(bestStart + k) & inMask];
+            const float s1 = inR[(bestStart + H + k) & inMask];
+            tsmR[(v->tsmWritePos + k) & tsmMask] = tail[k] + win[k] * s0;
+            tail[k] = win[H + k] * s1;
+        }
+    }
+
+    v->prevGrainStart = bestStart;
+    v->tsmWritePos += (long long)H;
+}
+
+void pl_wsola_voice_process_with_ref(PL_WsolaVoice* v,
+                                     const float* const* in,
+                                     const float* refMono,
+                                     float* const* out,
+                                     int nChannels, int nSamples)
+{
+    int ch, s;
+    int nCh;
+    const int useRef = (refMono != NULL && v != NULL && v->refRing != NULL) ? 1 : 0;
+
+    if (v == NULL || !v->prepared || out == NULL || nSamples <= 0)
+        return;
+    nCh = (nChannels < v->nChannels) ? nChannels : v->nChannels;
+    if (nCh < 1)
+        nCh = 1;
+
+    for (s = 0; s < nSamples; ++s) {
+        double aaMix, effFactor;
+        long long idx;
+        double fr;
+
+        /* 1. Per-sample factor smoothing (log2 space, matching PSOLA). */
+        if (v->fresh || v->glideMs <= 0.0) {
+            v->factorCur = v->factorTarget;
+        } else {
+            const double logCur = log2(v->factorCur);
+            const double logTgt = log2(v->factorTarget);
+            v->factorCur = exp2(logCur + (logTgt - logCur) * v->factorCoef);
+        }
+
+        /* 2. Anti-aliasing filter update (only when factor > 1.02). */
+        effFactor = (v->factorCur > 1.02) ? v->factorCur : 1.0;
+        if (v->aaLastFactor <= 0.0 || fabs(effFactor - v->aaLastFactor) > 0.01)
+            wsola_update_aa_filter(v, effFactor);
+
+        if (v->factorCur <= 1.02)
+            aaMix = 0.0;
+        else if (v->factorCur >= 1.08)
+            aaMix = 1.0;
+        else
+            aaMix = (v->factorCur - 1.02) / 0.06;
+
+        /* 3. Push one sample per channel into inRing (blended with AA filter). */
+        {
+            const int wIdx = (int)(v->inWritePos & (long long)v->inMask);
+            if (useRef)
+                v->refRing[wIdx] = wsola_sanitize(refMono[s]);
+            for (ch = 0; ch < v->nChannels; ++ch) {
+                const float* src = (in != NULL)
+                    ? ((ch < nCh && in[ch] != NULL) ? in[ch] : in[0])
+                    : NULL;
+                const float raw = (src != NULL) ? src[s] : 0.0f;
+                const float clean = wsola_sanitize(raw);
+                double yf = (double)clean;
+                int st;
+                for (st = 0; st < 2; ++st) {
+                    const double xs = yf;
+                    const double ys = v->aaB0[st] * xs + v->aaZ1[ch][st];
+                    v->aaZ1[ch][st] = v->aaB1[st] * xs - v->aaA1[st] * ys
+                                    + v->aaZ2[ch][st];
+                    v->aaZ2[ch][st] = v->aaB2[st] * xs - v->aaA2[st] * ys;
+                    if (fabs(v->aaZ1[ch][st]) < 1e-20) v->aaZ1[ch][st] = 0.0;
+                    if (fabs(v->aaZ2[ch][st]) < 1e-20) v->aaZ2[ch][st] = 0.0;
+                    yf = ys;
+                }
+                if (!isfinite(yf))
+                    yf = 0.0;
+                v->inRing[ch][wIdx] = (aaMix > 0.0)
+                    ? (float)((1.0 - aaMix) * (double)clean + aaMix * yf)
+                    : clean;
+            }
+            v->inWritePos++;
+        }
+
+        /* 4. Produce WSOLA frames until 4-point interpolation lookahead is met. */
+        while ((double)v->tsmWritePos < v->tsmReadPos + 4.0) {
+            wsola_produce_frame(v, useRef);
+            v->fresh = 0;
+        }
+        v->fresh = 0;
+
+        /* 5. 4-point Cubic Hermite (Catmull-Rom) resampling + 5-ms fade-in. */
+        v->fadeGain += v->fadeInc;
+        if (v->fadeGain > 1.0)
+            v->fadeGain = 1.0;
+
+        idx = (long long)floor(v->tsmReadPos);
+        fr  = v->tsmReadPos - (double)idx;
+
+        for (ch = 0; ch < nChannels; ++ch) {
+            const int srcCh = (ch < v->nChannels) ? ch : 0;
+            const float* tsmR = v->tsmRing[srcCh];
+            const int mask = v->tsmMask;
+            const double y0 = (double)tsmR[(idx - 1) & mask];
+            const double y1 = (double)tsmR[idx & mask];
+            const double y2 = (double)tsmR[(idx + 1) & mask];
+            const double y3 = (double)tsmR[(idx + 2) & mask];
+            const double a0 = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3;
+            const double a1 =        y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+            const double a2 = -0.5 * y0 + 0.5 * y2;
+            const double a3 =        y1;
+            const double val = (((a0 * fr + a1) * fr + a2) * fr + a3) * v->fadeGain;
+            if (out[ch] != NULL)
+                out[ch][s] = wsola_sanitize((float)val);
+        }
+
+        v->tsmReadPos += v->factorCur;
+    }
+}
+
+void pl_wsola_voice_process(PL_WsolaVoice* v,
+                            const float* const* in, float* const* out,
+                            int nChannels, int nSamples)
+{
+    pl_wsola_voice_process_with_ref(v, in, NULL, out, nChannels, nSamples);
+}
