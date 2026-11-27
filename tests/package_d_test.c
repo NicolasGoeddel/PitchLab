@@ -19,6 +19,7 @@
 #include "pl_instance.h"
 #include "pl_params.h"
 #include "pl_poly_engine.h"
+#include "pl_pitch_detect.h"
 #include "pl_wsola.h"
 #include "pl_psola.h"
 #include "pl_psync.h"
@@ -652,14 +653,221 @@ static void test_d5_cpu_and_rt(void)
     free(in);
 }
 
+/* D6: Factor-1.0 & 1.02 Vibrato Crossing Smoothness (WSOLA & PSOLA) */
+static void test_d6_factor_crossing_smoothness(void)
+{
+    const int N = PD_SR * 2;
+    const int warmup = PD_SR / 4;
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    const int motors[2] = { PL_VOICE_MOTOR_WSOLA, PL_VOICE_MOTOR_PSOLA };
+    const char* mnames[2] = { "WSOLA", "PSOLA" };
+    int m, i, pos;
+    char msg[160];
+
+    synth_vowel(in, N, PD_SR, 164.814, 500.0, 1400.0, 2400.0, 0.30);
+
+    for (m = 0; m < 2; ++m) {
+        PL_PolyEngine* eng = pl_poly_engine_create();
+        double maxJump = 0.0, rms = 0.0;
+        int viol;
+
+        pl_poly_engine_set_motor(eng, motors[m]);
+        pl_poly_engine_set_formant_mode(eng, SPARTA_PITCH_SHIFT_FORMANT_IGNORE);
+        pl_poly_engine_set_reference(eng, PL_POLY_REF_FIXED_A4);
+        pl_poly_engine_set_fixed_reference_note(eng, 69);
+        pl_poly_engine_set_glide_ms(eng, 5.0f);
+        pl_poly_engine_set_dry_wet(eng, 1.0f);
+        pl_poly_engine_set_gate_override(eng, PL_POLY_GATE_FORCE_OPEN);
+        pl_poly_engine_set_transient_bypass(eng, 1);
+        pl_poly_engine_prepare(eng, PD_SR, 1, PD_BLK);
+        pl_poly_engine_hold_note(eng, 69);
+
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("package_d D6");
+        for (pos = 0; pos + PD_BLK <= N; pos += PD_BLK) {
+            double t = (double)pos / (double)PD_SR;
+            double fac = 1.0 + 0.03 * sin(2.0 * PD_PI * 6.0 * t);
+            float st = (float)(12.0 * log(fac) / log(2.0));
+            const float* pin[1] = { in + pos };
+            float* pout[1] = { out + pos };
+            pl_poly_engine_set_detected_f0(eng, 164.814f, 1);
+            pl_poly_engine_set_pitch_offset_semitones(eng, st);
+            pl_poly_engine_process(eng, pin, pout, 1, PD_BLK);
+        }
+        pl_rt_guard_exit();
+        viol = pl_rt_guard_violation_count();
+
+        for (i = warmup + 1; i < N; ++i) {
+            double jmp = fabs((double)out[i] - (double)out[i - 1]);
+            if (jmp > maxJump) maxJump = jmp;
+        }
+        rms = rms_slice(out, warmup, N);
+
+        snprintf(msg, sizeof(msg),
+                 "%s factor 1.0+-0.03: maxJump=%.4f (<0.18) rms=%.4f rt_viol=%d",
+                 mnames[m], maxJump, rms, viol);
+        check(all_finite(out, N) && rms > 0.05 && maxJump < 0.18 && viol == 0,
+              m == 0 ? "D6a" : "D6b", msg);
+        pl_poly_engine_destroy(&eng);
+    }
+
+    free(in);
+    free(out);
+}
+
+/* D7: Fast Wide Melisma Vibrato Continuity (260 Hz +-2.5 st @ 7 Hz) */
+static void test_d7_melisma_vibrato_continuity(void)
+{
+    const int N = PD_SR * 2;
+    /* Detector long-path ring buffer is 1506 decimated samples (125.5 ms @ 48 kHz). */
+    const int onsetSkip = (int)(0.150 * PD_SR);
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    PL_PitchDetector* det = pl_pitch_detect_create();
+    double phase = 0.0, pk = 0.0;
+    int i, h, pos, totalPost = 0, voicedPost = 0, dropouts = 0, seenVoiced = 0, viol;
+    char msg[160];
+
+    for (i = 0; i < N; ++i) {
+        double t = (double)i / (double)PD_SR;
+        double f0 = 260.0 * pow(2.0, (2.5 * sin(2.0 * PD_PI * 7.0 * t)) / 12.0);
+        double s = 0.0;
+        phase += 2.0 * PD_PI * f0 / (double)PD_SR;
+        for (h = 1; h <= 16; ++h) {
+            double fh = (double)h * f0;
+            double e1 = 1.0 / sqrt(pow(fh - 650.0, 2.0) + 1600.0);
+            double e2 = 0.7 / sqrt(pow(fh - 1350.0, 2.0) + 2500.0);
+            double w = (e1 + e2) / pow((double)h, 0.35);
+            s += w * sin((double)h * phase + 0.37 * (double)h);
+        }
+        in[i] = (float)s;
+        if (fabs(s) > pk) pk = fabs(s);
+    }
+    if (pk > 1e-12) {
+        double g = 0.25 / pk;
+        for (i = 0; i < N; ++i) in[i] = (float)((double)in[i] * g);
+    }
+
+    pl_pitch_detect_prepare(det, (double)PD_SR);
+    pl_pitch_detect_setA4(det, 440.0f);
+    pl_pitch_detect_setConfidenceGate(det, 0.70f);
+    pl_pitch_detect_setThreshold(det, 0.15f);
+    pl_pitch_detect_setMinHz(det, 70.0f);
+    pl_pitch_detect_setMaxHz(det, 1200.0f);
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("package_d D7");
+    for (pos = 0; pos + PD_BLK <= N; pos += PD_BLK) {
+        PL_PitchResult res;
+        int fp = 0;
+        pl_pitch_detect_process(det, in + pos, PD_BLK, &res, &fp);
+        res = *pl_pitch_detect_last(det);
+        if (pos >= onsetSkip) {
+            totalPost++;
+            if (res.voiced) {
+                voicedPost++;
+                seenVoiced = 1;
+            } else if (seenVoiced) {
+                dropouts++;
+            }
+        }
+    }
+    pl_rt_guard_exit();
+    viol = pl_rt_guard_violation_count();
+
+    {
+        double pct = (totalPost > 0) ? (100.0 * (double)voicedPost / (double)totalPost) : 0.0;
+        snprintf(msg, sizeof(msg),
+                 "260Hz+-2.5st@7Hz voiced=%.2f%% (>=98%%) dropouts=%d (==0) rt_viol=%d",
+                 pct, dropouts, viol);
+        check(pct >= 98.0 && dropouts == 0 && viol == 0, "D7", msg);
+    }
+
+    pl_pitch_detect_destroy(&det);
+    free(in);
+}
+
+/* D8: G4 (392 Hz) Shifting Overtones Octave Stability */
+static void test_d8_g4_overtone_stability(void)
+{
+    const int N = PD_SR * 2;
+    /* Detector long-path ring buffer is 1506 decimated samples (125.5 ms @ 48 kHz). */
+    const int onsetSkip = (int)(0.150 * PD_SR);
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    PL_PitchDetector* det = pl_pitch_detect_create();
+    double pk = 0.0;
+    int i, pos, totalPost = 0, inBandPost = 0, octUp = 0, octDown = 0, viol;
+    const double loBand = 392.0 / pow(2.0, 1.0 / 12.0);
+    const double hiBand = 392.0 * pow(2.0, 1.0 / 12.0);
+    char msg[160];
+
+    for (i = 0; i < N; ++i) {
+        double t = (double)i / (double)PD_SR;
+        double u = (double)i / (double)(N - 1);
+        double a2 = 0.4 + 1.8 * u; /* 0.4x -> 2.2x fundamental */
+        double a3 = 0.2 + 0.8 * u; /* 0.2x -> 1.0x fundamental */
+        double s = sin(2.0 * PD_PI * 392.0 * t)
+                 + a2 * sin(2.0 * PD_PI * 784.0 * t + 0.37)
+                 + a3 * sin(2.0 * PD_PI * 1176.0 * t + 0.74)
+                 + 0.25 * sin(2.0 * PD_PI * 1568.0 * t + 1.11);
+        in[i] = (float)s;
+        if (fabs(s) > pk) pk = fabs(s);
+    }
+    if (pk > 1e-12) {
+        double g = 0.30 / pk;
+        for (i = 0; i < N; ++i) in[i] = (float)((double)in[i] * g);
+    }
+
+    pl_pitch_detect_prepare(det, (double)PD_SR);
+    pl_pitch_detect_setA4(det, 440.0f);
+    pl_pitch_detect_setConfidenceGate(det, 0.70f);
+    pl_pitch_detect_setThreshold(det, 0.15f);
+    pl_pitch_detect_setMinHz(det, 70.0f);
+    pl_pitch_detect_setMaxHz(det, 1200.0f);
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("package_d D8");
+    for (pos = 0; pos + PD_BLK <= N; pos += PD_BLK) {
+        PL_PitchResult res;
+        int fp = 0;
+        pl_pitch_detect_process(det, in + pos, PD_BLK, &res, &fp);
+        res = *pl_pitch_detect_last(det);
+        if (pos >= onsetSkip) {
+            totalPost++;
+            if (res.voiced && res.f0 > 0.0f) {
+                if ((double)res.f0 >= loBand && (double)res.f0 <= hiBand)
+                    inBandPost++;
+                if (res.f0 > 550.0f) octUp++;
+                if (res.f0 < 270.0f) octDown++;
+            }
+        }
+    }
+    pl_rt_guard_exit();
+    viol = pl_rt_guard_violation_count();
+
+    {
+        double pct = (totalPost > 0) ? (100.0 * (double)inBandPost / (double)totalPost) : 0.0;
+        snprintf(msg, sizeof(msg),
+                 "G4 overtones inBand=%.2f%% (>=98%%) octUp=%d octDown=%d rt_viol=%d",
+                 pct, octUp, octDown, viol);
+        check(pct >= 98.0 && octUp == 0 && octDown == 0 && viol == 0, "D8", msg);
+    }
+
+    pl_pitch_detect_destroy(&det);
+    free(in);
+}
+
 int main(void)
 {
-    printf("=== Package D Integration Tests (D1..D5) ===\n");
+    printf("=== Package D Integration Tests (D1..D8) ===\n");
     test_d1_motor_switching_and_alignment();
     test_d2_wsola_formants();
     test_d3_four_octaves_and_retrig();
     test_d4_transient_bypass();
     test_d5_cpu_and_rt();
+    test_d6_factor_crossing_smoothness();
+    test_d7_melisma_vibrato_continuity();
+    test_d8_g4_overtone_stability();
     printf("=== Result: %d failures ===\n", g_fail);
     return g_fail ? 1 : 0;
 }

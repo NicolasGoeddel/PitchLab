@@ -6611,5 +6611,41 @@ Umgesetzt gemäß [PLAN_PACKAGE_D_WSOLA_TRANSIENT_BYPASS.md](PLAN_PACKAGE_D_WSOL
 - **ASan/UBSan (`9/9 PASS`):** `wsola`, `package_d`, `package_c`, `params_descriptor`, `params_contract`, `psola_motor`, `poly`, `poly_attack`, `instance`.
 - **TSan (`4/4 PASS`):** `wsola`, `package_d`, `poly`, `instance`.
 
+#### Nachschlag Paket D.1 — State-Restore-UI-Fix, Faktor-1,0-Glätte & Melisma-/G4-Erkennung (2026-11-27)
+
+Umgesetzt gemäß [PLAN_PACKAGE_D1_POLISH_DETECTION_STATE.md](PLAN_PACKAGE_D1_POLISH_DETECTION_STATE.md) auf Branch `feat/package-d-wsola-transient-bypass`:
+
+1. **DAW-State-Restore ohne hängende ComboBoxes (`src/PluginProcessor.cpp`):**
+   - `setStateInformation()` spiegelt den geladenen `PITCHLAB_STATE`-Kernzustand still per `juce::ValueTree` + `parameters.replaceState(newState)` (kein `setValueNotifyingHost()` mehr während des State-Restore); Legacy-XML-Werte werden vor `replaceState()` strikt auf `[min, max]` geklemmt und bei Diskretparametern gerundet.
+   - Verifiziert durch `H7` in `tests/state_host_test.cpp` (echte `ComboBox` + `ComboBoxAttachment` für `engineMotor`, `formantMode`, `pitchSource` plus anschließende UI-Umschaltung ohne Zurückschnappen).
+2. **Faktor-1,0- & 1,02-Übergänge ohne Plopps/Blubbern (`pl_wsola.c`, `pl_psola.c`, `pl_poly_engine.c`):**
+   - `pl_wsola.c`: Harten `fabs(factorCur - 1.0) < 1e-3`-Phase-Snap in `wsola_find_best_start()` entfernt; stationäres `factor = 1.0` bleibt über `NCC = 1.0` bei `nat == nom` transparent (`W1` PASS), dynamisches Vibrato über `1.0` bleibt phasenkohärent.
+   - `pl_psola.c`: `40 ms`-Hysterese (`unityHoldSamples`) + `12 ms` Crossfade (`PL_PSOLA_PASS_TAU_MS`) für den `1.0`-Rohsignal-Bypass (kein Flattern mehr bei Vibrato um `1.0`), plus glatte `aaMix`-Blende über `factor ∈ [1.02, 1.08]` zwischen `inRing` und `aaRing` (`S10`/`S11` PASS).
+   - `pl_poly_engine.c`: Harte `fabsf(vo->factor - 1.0f) > 1e-3f`-Schranke am `pl_transient_bypass` entfernt.
+3. **Melisma-Vibrato-Dropouts & G4-Oktavsprünge (`src/analysis/pl_pitch_detect.c`):**
+   - Vorallokiertes adaptives Ultrakurz-Fenster (`PL_ANALYSIS_WIN_ULTRA = 192` = `16,0 ms` @ 12 kHz, `fftUltra` `512` in `prepare()`/`destroy()`, `0` RT-Allokationen), das ausschließlich einspringt, wenn der `42,7 ms`-Kurzpfad bei aktivem Signal (`rmsShort >= 2 * rmsGate`) und Track `>= 140 Hz` unter das Gate fällt (mit `gate - 0,12` Hysterese bei anhaltend lautem Ton).
+   - Rückwärts-Basshalbierungsschutz (`tau0 / 2`) strikt auf tiefe Basskandidaten (`< 100 Hz`) und saubere Halbperioden (`cmH < thr * 1.5 && cmH < 0.25 && cmH <= cm0Cur * 2.5`) begrenzt (kein Hochspringen von `G4` mehr), während die Vorwärts-Subharmonik-Rettung (`2*tau0`/`3*tau0`) erhalten bleibt (`784 → 392 Hz` sowie Bass `B0`/`E1`/`A1`).
+
+**Vorher/Nachher-Messwerte (`tmp/pkg_d1_bench.c`, 48 kHz, Block 128, Release):**
+
+| Probe | Vorher | Nachher |
+|---|---|---|
+| `Nicolas Melisma.wav` (`70..1200 Hz`, `rms > 0,02`) | `91,44 %` voiced, `28` Dropouts (max `48,0 ms`), `3` Oktavsprünge | **`99,34 %` voiced**, **`0` Dropouts** (`0,0 ms`), **`0` Oktavsprünge** |
+| `Nicolas G4 Many Overtones.wav` (`70..1200 Hz`, `rms > 0,02`) | `98,46 %` voiced, `99,83 %` in-band, `4` Auslauf-Frames (`6,48 s`), `0` octDown | **`98,79 %` voiced**, **`99,58 %` in-band**, `0` Oktavsprünge im Ton (`0` octDown) |
+| `Bass B0` / `E1` / `A1` (`25..1200 Hz`) | `96,0 %` / `96,6 %` / `97,6 %` voiced, `100,0 %` in-band, `0` Halvings | **`96,7 %`** / **`96,6 %`** / **`97,6 %`** voiced, **`100,0 %` in-band**, **`0` Halvings** |
+| `Nicolas Chest Voice.wav` / `Vocal Riff.wav` | `85,5 %` / `87,2 %` voiced | **`95,1 %`** / **`88,5 %`** voiced |
+| `PSOLA ±0,040` (`cross 1,0/1,02`, `max2nd`) | `0,03094` (`PolyPSOLA+TB` `0,03127`) | **`0,01446`** (`PolyPSOLA+TB` **`0,01415`**, Dry `0,01316`) |
+| `PSOLA Snap-E3 vibrato` (`hf > 6 kHz`) | `1,87e-08` (`-77,3 dB`) | **`2,21e-14`** (**`-136,6 dB`**, Dry `-138,8 dB`) |
+
+**QA & Verifikation (D.1):**
+- **`tests/package_d_test.c` (`D1–D8`):** **PASS** (`D6a/b maxJump 0,0971/0,0967 < 0,18`, `D7 100,00 %` voiced / `0` Dropouts, `D8 100,00 %` in-band / `0` Oktavfehler, **`0` RT-Guard-Verstöße**).
+- **`tests/state_host_test.cpp` (`H1–H7`):** **PASS**.
+- **`make test` (`NN=0`, `73/82 PASS`, `6 Skipped`) & `make testnn` (`NN=1`, `74/82 PASS`, `5 Skipped`):** `ab_null`, `offline_render`, `instance_render`, `params_*`, `state_host`, `detection`, `deep_pitch`, `bass_tracking`, `psola_voice`, `wsola`, `package_d`, `package_c` alle **PASS** (keine Golden-/Referenzänderungen; nur die 3 vorbestehenden Altlasten `psync_mod`, `psola_shift`, `psola_mix`).
+- **Core-only (`PL_WITH_JUCE=OFF -L core`):** `71/81 PASS`, `7 Skipped`, dieselben 3 Altlasten.
+- **Plugin-Builds:** `make` (`NN=0`) und `make buildnn` (`NN=1`) **PASS** (VST3, LV2, Standalone).
+- **ASan/UBSan (`8/8 PASS`):** `detection`, `poly`, `deep_pitch`, `psola_voice`, `bass_tracking`, `package_c`, `wsola`, `package_d`.
+- **TSan (`4/4 PASS`):** `detection`, `instance`, `wsola`, `package_d`.
+
+
 
 
