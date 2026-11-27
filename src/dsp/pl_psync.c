@@ -129,6 +129,7 @@ struct PL_Psync {
     double glideMs;
     int    factorFresh;
     double period;       /* aktuelle Periode in Samples (<=0 = unvoiced) */
+    double lastPeriod;   /* zuletzt gueltige Periode (fuer unvoiced-Luecken) */
 
     /* Vorallokierter FFT-Satz: pro Block wird die kleinste Groesse gewaehlt,
      * die das aktuelle Fenster (L) fasst. Kein pl_rfft_create im Audio-Pfad. */
@@ -333,6 +334,7 @@ PL_Psync* pl_psync_create(int nChannels, double sampleRate, int maxBlock,
     p->glideMs = 0.0;
     p->factorFresh = 1;
     p->period = 0.0;
+    p->lastPeriod = 0.0;
     p->lastL = 0;
     p->lastHop = 1;
     p->crossfadeEnabled = 1;
@@ -410,6 +412,7 @@ void pl_psync_reset(PL_Psync* p)
     p->activeLevel = -1;
     p->factorCur = p->factorTarget;
     p->factorFresh = 1;
+    p->lastPeriod = 0.0;
 }
 
 void pl_psync_set_crossfade_enabled(PL_Psync* p, int enabled)
@@ -455,7 +458,12 @@ void pl_psync_set_period(PL_Psync* p, float periodSamples)
 {
     if (p == NULL)
         return;
-    p->period = (periodSamples > 0.0f) ? (double)periodSamples : 0.0;
+    if (isfinite(periodSamples) && periodSamples > 0.0f) {
+        p->period = (double)periodSamples;
+        p->lastPeriod = p->period;
+    } else {
+        p->period = 0.0;
+    }
 }
 
 void pl_psync_set_factor(PL_Psync* p, float factor)
@@ -514,10 +522,12 @@ float pl_psync_smoothed_factor(const PL_Psync* p)
  * die Fensterobergrenze. Unvoiced/unklar -> sichere Referenzperiode. */
 static void psync_geometry(const PL_Psync* p, int* outL, int* outHop)
 {
-    double P = (p->period > 0.0)
-                   ? p->period
-                   : ((p->sr > 0.0) ? p->sr / (double)PL_PSYNC_FALLBACK_HZ
-                                    : 240.0);
+    const double fallback = (p->sr > 0.0)
+                                ? p->sr / (double)PL_PSYNC_FALLBACK_HZ
+                                : 240.0;
+    const double P = (p->period > 0.0)
+                         ? p->period
+                         : ((p->lastPeriod > 0.0) ? p->lastPeriod : fallback);
     int L = (int)((double)PL_PSYNC_PERIODS * P + 0.5);
     int hop = (int)(0.5 * P + 0.5);
 
@@ -532,8 +542,8 @@ static void psync_geometry(const PL_Psync* p, int* outL, int* outHop)
         hop = 1;
     if (hop > p->maxHop)
         hop = p->maxHop;
-    if (hop > L / 2)
-        hop = L / 2;
+    if (hop > L / 4)
+        hop = L / 4;
     if (hop < 1)
         hop = 1;
 
@@ -767,12 +777,20 @@ static void psync_run_frame(PL_Psync* p, PL_PsyncChan* q, PL_PsyncPipe* pp,
 }
 
 /* Normierter Ausgang einer Pipeline an einer Ringposition. */
-static double psync_pipe_out(const PL_PsyncPipe* pp, int pos)
+static double psync_pipe_out(const PL_PsyncPipe* pp, int pos, int useFloor)
 {
     const float nv = pp->norm[pos];
-    if (nv > 1.0e-8f)
+    if (nv <= 1.0e-8f)
+        return 0.0;
+    /* Bei voll ueberlappenden Hann^2-Fenstern (hop <= L/4) ist nv >= 1.0
+     * (typisch 1.5). An unvollstaendigen Fensterrand-Positionen (z. B.
+     * erster Frame einer frischen Crossfade-Pipeline) begrenzt der Floor
+     * 0.25 den Teiler, damit 1/w^2 niemals zu Clipping-Spitzen eskaliert.
+     * Bei crossfadeEnabled==0 (Alt-Verhalten fuer P12-A/B-Nachweis) bleibt
+     * die unbegrenzte Division aktiv. */
+    if (!useFloor)
         return (double)pp->acc[pos] / (double)nv;
-    return 0.0;
+    return (double)pp->acc[pos] / (double)((nv < 0.25f) ? 0.25f : nv);
 }
 
 void pl_psync_process(PL_Psync* p,
@@ -840,9 +858,17 @@ void pl_psync_process(PL_Psync* p,
     /* Alte FFT-Groesse/Handle fuer die Ueberblendung (nur wenn aktiv). */
     oldN = 0;
     oldFft = NULL;
+    int runHop = hop;
     if (p->xfadeActive) {
         oldN = p->fftSetN[p->xfadeOldLevel];
         oldFft = p->fftSet[p->xfadeOldLevel];
+        if (oldN > 0) {
+            int oldMaxHop = oldN / 4;
+            if (oldMaxHop < 1)
+                oldMaxHop = 1;
+            if (runHop > oldMaxHop)
+                runHop = oldMaxHop;
+        }
     }
 
     for (ch = 0; ch < nChannels; ++ch) {
@@ -862,7 +888,10 @@ void pl_psync_process(PL_Psync* p,
             q->nIn++;
             q->hopCount++;
 
-            if (q->hopCount >= hop) {
+            if (q->hopCount >= runHop) {
+                int actualHop = q->hopCount;
+                if (actualHop < 1)
+                    actualHop = 1;
                 /* Fix 1 (WP-72): Die alte Pipeline nur so lange weiterrechnen,
                  * wie ihr Ausgang fuer die Blende noch gebraucht wird. Ein Frame
                  * deckt [frameStart .. nIn-1] = [nIn-oldN .. nIn-1]; die Blende
@@ -882,10 +911,10 @@ void pl_psync_process(PL_Psync* p,
                            < p->xfadeStart + (long long)p->xfadeLen) {
                     int Lold = (L > oldN) ? oldN : L;
                     psync_run_frame(p, q, &q->pipe[p->xfadeOldPipe],
-                                    Lold, hop, oldN, oldFft);
+                                    Lold, actualHop, oldN, oldFft);
                 }
                 psync_run_frame(p, q, &q->pipe[p->activePipe],
-                                L, hop, Ncur, fft);
+                                L, actualHop, Ncur, fft);
                 q->hopCount = 0;
             }
 
@@ -911,9 +940,12 @@ void pl_psync_process(PL_Psync* p,
                     go = 0.0; gn = 1.0;
                 }
 
-                vn = psync_pipe_out(&q->pipe[p->activePipe], pos);
-                vo = p->xfadeActive ? psync_pipe_out(&q->pipe[p->xfadeOldPipe], pos)
-                                    : 0.0;
+                vn = psync_pipe_out(&q->pipe[p->activePipe], pos,
+                                    p->crossfadeEnabled);
+                vo = p->xfadeActive
+                         ? psync_pipe_out(&q->pipe[p->xfadeOldPipe], pos,
+                                          p->crossfadeEnabled)
+                         : 0.0;
                 val = (float)(gn * vn + go * vo);
                 if (!isfinite(val))
                     val = 0.0f;

@@ -848,6 +848,72 @@ int main(void)
         free(sout5);
     }
 
+    /* P15 (Paket B.1): Tiefer E-Bass B0 (30.9 Hz) mit 1024->2048-Wechsel und
+     * unvoiced-Pause dazwischen. Kein OLA-Blowup (peak < 1.0, maxJump < 0.25)
+     * und kein Rueckfall auf 1024 waehrend der kurzen Pause (lastPeriod). */
+    {
+        const int nUnv1 = (int)(0.10 * PL_SR);
+        const int nNote1 = (int)(0.30 * PL_SR);
+        const int nPause = (int)(0.15 * PL_SR);
+        const int nNote2 = (int)(0.25 * PL_SR);
+        const int nTot = nUnv1 + nNote1 + nPause + nNote2;
+        float* bin = (float*)calloc((size_t)nTot, sizeof(float));
+        float* bout = (float*)calloc((size_t)nTot, sizeof(float));
+        PL_Psync* ps = pl_psync_create(1, PL_SR, PL_BLOCK, 40);
+        int pos, fftDuringPause = 0;
+        float maxPeak = 0.0f, maxJump = 0.0f, prev = 0.0f;
+
+        if (!bin || !bout || !ps) {
+            printf("calloc/create failed\n");
+            free(bin); free(bout); pl_psync_destroy(&ps);
+            free(out); return 1;
+        }
+        for (pos = 0; pos < nTot; ++pos) {
+            if ((pos >= nUnv1 && pos < nUnv1 + nNote1)
+                || (pos >= nUnv1 + nNote1 + nPause)) {
+                double t = (double)pos / PL_SR;
+                double w = 2.0 * M_PI * 30.9 * t;
+                bin[pos] = (float)(0.14 * (sin(w) + 0.8 * sin(2.0 * w) + 0.5 * sin(3.0 * w)));
+            }
+        }
+        pl_psync_reset_factor(ps, 2.0f);
+        pl_rt_guard_reset();
+        for (pos = 0; pos < nTot; pos += PL_BLOCK) {
+            const int len = (PL_BLOCK < nTot - pos) ? PL_BLOCK : (nTot - pos);
+            const float* pin[1] = { bin + pos };
+            float* pout[1] = { bout + pos };
+            int inNote = (pos >= nUnv1 && pos < nUnv1 + nNote1)
+                      || (pos >= nUnv1 + nNote1 + nPause);
+            float per = inNote ? (float)(PL_SR / 30.9) : 0.0f;
+            pl_rt_guard_enter("psync P15 B0 switch");
+            pl_psync_set_period(ps, per);
+            pl_psync_process(ps, pin, pout, 1, len);
+            pl_rt_guard_exit();
+            if (pos >= nUnv1 + nNote1 + PL_BLOCK
+                && pos < nUnv1 + nNote1 + nPause) {
+                fftDuringPause = pl_psync_fft_size(ps);
+            }
+        }
+        for (pos = 0; pos < nTot; ++pos) {
+            float av = fabsf(bout[pos]);
+            float jp = fabsf(bout[pos] - prev);
+            if (av > maxPeak) maxPeak = av;
+            if (jp > maxJump) maxJump = jp;
+            prev = bout[pos];
+        }
+        printf("  P15 B0 1024->2048 & Pause: peak=%.4f maxJump=%.4f pauseNfft=%d\n",
+               maxPeak, maxJump, fftDuringPause);
+        CHECK(all_finite(bout, nTot));
+        CHECK(maxPeak < 1.0f);
+        CHECK(maxJump < 0.25f);
+        CHECK(fftDuringPause == 2048);
+        if (pl_rt_guard_mechanism_available())
+            CHECK(pl_rt_guard_violation_count() == 0);
+        pl_psync_destroy(&ps);
+        free(bin);
+        free(bout);
+    }
+
     free(out);
 
     if (g_fail == 0) {
