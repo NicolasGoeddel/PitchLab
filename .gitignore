@@ -67,6 +67,9 @@ dist/*
 tmp/*
 !tmp/.gitkeep
 
+# Lokale echte Audio-Aufnahmen (E-Bass & Stimme, privat/nicht versioniert)
+datasets/
+
 # Python-/uv-Workspace (WP-75, ml/): virtuelle Umgebung und Caches bleiben lokal.
 # uv.lock und .python-version WERDEN versioniert (Reproduzierbarkeit).
 .venv/
