@@ -145,6 +145,7 @@ struct PL_PolyEngine {
     int    fixedReferenceNote; /* Fixed-Modus: Referenz-Note (Default 69) */
     float  detF0;
     int    detVoiced;
+    int    detSeen;            /* 1, sobald set_detected_f0 mindestens einmal kam */
     float  heldDetF0;          /* zuletzt akzeptierte plausible f0 */
     int    heldDetValid;
     int    detOctPend;         /* Bestaetigungszaehler Oktavsprung */
@@ -597,6 +598,8 @@ void pl_poly_engine_set_detected_f0_ex(PL_PolyEngine* eng, float f0,
 {
     if (eng == NULL)
         return;
+
+    eng->detSeen = 1;
 
     /* Unvoiced / ungueltig: letzten Zustand halten (kein Clamp-Faktor).
      * Nach einer echten Pause (genug unvoiced-Frames) verfaellt die gemerkte
@@ -1225,6 +1228,11 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                     eng->detVoiced, motorDelay, tbRaw, tbEnv);
             }
 
+            {
+                const int nnVoiced = (!eng->detSeen || eng->detVoiced != 0) ? 1 : 0;
+                pl_voice_pool_set_nn_voiced(eng->pool, nnVoiced);
+            }
+
             /* Alle vorallokierten Stimmen erhalten denselben Frame ->
                sample-genaue Synchronitaet und identische Latenz. */
             for (v = 0; v < nV; v++) {
@@ -1283,6 +1291,9 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                             lpcIn[0] = eng->inFIFO[0];
                             resid[0] = vo->lpcResid[0];
                             pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)vo->factor);
+                            pl_lpc_set_nn_voiced(
+                                (PL_Lpc*)vo->lpc,
+                                (!eng->detSeen || eng->detVoiced != 0) ? 1 : 0);
                             pl_lpc_set_tracking_f0(
                                 (PL_Lpc*)vo->lpc,
                                 (eng->detVoiced && eng->detF0 > 0.0f)
@@ -1522,6 +1533,9 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                             lpcIn[0] = eng->inFIFO[0];
                             resid[0] = vo->lpcResid[0];
                             pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)vo->factor);
+                            pl_lpc_set_nn_voiced(
+                                (PL_Lpc*)vo->lpc,
+                                (!eng->detSeen || eng->detVoiced != 0) ? 1 : 0);
                             pl_lpc_set_tracking_f0(
                                 (PL_Lpc*)vo->lpc,
                                 (eng->detVoiced && eng->detF0 > 0.0f)
@@ -1747,6 +1761,9 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                             lpcIn[0] = eng->inFIFO[0];
                             resid[0] = vo->lpcResid[0];
                             pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)vo->factor);
+                            pl_lpc_set_nn_voiced(
+                                (PL_Lpc*)vo->lpc,
+                                (!eng->detSeen || eng->detVoiced != 0) ? 1 : 0);
                             pl_lpc_set_tracking_f0(
                                 (PL_Lpc*)vo->lpc,
                                 (eng->detVoiced && eng->detF0 > 0.0f)

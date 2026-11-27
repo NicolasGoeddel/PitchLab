@@ -368,6 +368,9 @@ int       pl_voice_pool_get_nvoice(const PL_VoicePool* pool);
  * `nnK` die geglaetteten Ziel-k der ersten Stimme mit gelaufener Inferenz.
  * Rueckgabe = Anzahl gueltiger Werte (0 = keine Daten). Nur fuer UI/Tests;
  * NICHT im Audio-Pfad aufrufen. */
+/* Paket D.3: Voiced-Status fuer die NN-Diagnosekurve (atomar, Audio-Thread). */
+void pl_voice_pool_set_nn_voiced(PL_VoicePool* pool, int voiced);
+
 int pl_voice_pool_get_formant_diag(PL_VoicePool* pool, float* srcK,
                                    float* nnK, int maxK, float* factorOut);
 

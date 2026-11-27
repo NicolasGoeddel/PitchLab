@@ -69,7 +69,9 @@ struct PL_VoicePool {
     PL_FormantNN diagNn;
     int          diagNnInit;
     long long    diagNnTime;       /* Analysezeit des letzten Diag-Aufrufs  */
+    float        diagNnBlend;      /* Paket D.3: weiche Voiced-Blende 0..1  */
 #endif
+    PL_ATOMIC_INT diagNnVoiced;    /* Paket D.3: atomarer Voiced-Status     */
     int    lpcOrder;               /* WP-62-Rest: LPC-Ordnung 4..64       */
     /* Gemeinsame Koeffizientenschaetzung (einmal statt je Stimme). Alle
      * Stimmen haengen daran; die faktorabhaengige Nachbearbeitung bleibt je
@@ -379,7 +381,9 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
     pl_formant_nn_init(&pool->diagNn, pool->sampleRate, PL_FNN_SMOOTH_MS);
     pool->diagNnInit = 1;
     pool->diagNnTime = 0;
+    pool->diagNnBlend = 1.0f;
 #endif
+    PL_ATOMIC_STORE_RLX(&pool->diagNnVoiced, 1);
     pool->nChannels  = nChannels;
 
     /* Priming-Dauer = gemeldete Gruppenlaufzeit des aktiven Motors (inkl.
@@ -1412,6 +1416,13 @@ int pl_voice_pool_get_formant_src_diag(const PL_VoicePool* pool, float* srcK,
     return n;
 }
 
+void pl_voice_pool_set_nn_voiced(PL_VoicePool* pool, int voiced)
+{
+    if (pool == NULL)
+        return;
+    PL_ATOMIC_STORE_RLX(&pool->diagNnVoiced, voiced ? 1 : 0);
+}
+
 int pl_voice_pool_compute_formant_nn_diag(PL_VoicePool* pool, const float* srcK,
                                           int nSrcK, float factor,
                                           long long lpcTime, int lpcActive,
@@ -1423,7 +1434,14 @@ int pl_voice_pool_compute_formant_nn_diag(PL_VoicePool* pool, const float* srcK,
 
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
     {
+        float pred[PL_VP_NN_K_COUNT];
         long long dt = (pool->diagNnTime > 0) ? (lpcTime - pool->diagNnTime) : 1;
+        const int voiced = PL_ATOMIC_LOAD_RLX(&pool->diagNnVoiced);
+        const float target = voiced ? 1.0f : 0.0f;
+        const double tauSec = (target > pool->diagNnBlend) ? 0.015 : 0.035;
+        float coef, b;
+        int i;
+
         if (dt < 1)
             dt = 1;
         if (dt > 48000)          /* lange Pause: nicht "aufholen" */
@@ -1433,8 +1451,20 @@ int pl_voice_pool_compute_formant_nn_diag(PL_VoicePool* pool, const float* srcK,
             pl_formant_nn_init(&pool->diagNn, pool->sampleRate,
                                PL_FNN_SMOOTH_MS);
             pool->diagNnInit = 1;
+            pool->diagNnBlend = target;
         }
-        pl_formant_nn_predict(&pool->diagNn, srcK, factor, (int)dt, nnK);
+        pl_formant_nn_predict(&pool->diagNn, srcK, factor, (int)dt, pred);
+
+        coef = (float)(1.0 - exp(-(double)dt / (tauSec * pool->sampleRate)));
+        pool->diagNnBlend += (target - pool->diagNnBlend) * coef;
+        if (target == 0.0f && pool->diagNnBlend < 1.0e-5f)
+            pool->diagNnBlend = 0.0f;
+        else if (target == 1.0f && pool->diagNnBlend > 1.0f - 1.0e-5f)
+            pool->diagNnBlend = 1.0f;
+
+        b = pool->diagNnBlend;
+        for (i = 0; i < PL_VP_NN_K_COUNT; ++i)
+            nnK[i] = (1.0f - b) * srcK[i] + b * pred[i];
         return PL_VP_NN_K_COUNT;
     }
 #else

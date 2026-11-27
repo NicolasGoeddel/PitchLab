@@ -215,6 +215,12 @@ double pl_lpc_get_formant_mix(const PL_Lpc* l);
 void pl_lpc_set_nn_enabled(PL_Lpc* l, int enabled);
 int  pl_lpc_get_nn_enabled(const PL_Lpc* l);
 
+/* Paket D.3: Voiced-Gate fuer die NN-Vorhersage. Bei unvoiced/Stille (0)
+ * blendet die NN-Korrektur weich auf die Quell-Huellkurve (Source-k64)
+ * zurueck, damit stimmlose Laute (z. B. Beatbox-HiHat) keine halluzinierten
+ * Vokal-Resonanzen erhalten. Default 1 (rueckwaertskompatibel). Audio-Thread. */
+void pl_lpc_set_nn_voiced(PL_Lpc* l, int voiced);
+
 /*
  * WP-66: Tracking-Hochpass vor dem Forward-Filter.
  *

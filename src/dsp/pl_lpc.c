@@ -133,12 +133,16 @@ struct PL_Lpc {
     /* WP-75: 1 = Netzvorhersage anwenden (Choice "bewahren (NN)").
      * Reine Konfiguration, im Control-Thread gesetzt. */
     int    nnEnabled;
+    /* Paket D.3: Voiced-Gate fuer NN-Korrektur (1 = aktiv, 0 = weich -> Source). */
+    int    nnVoiced;
+    double nnBlend;
 
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
     /* WP-75: Zustand der neuronalen Formant-Korrektur (Glaettung der Ziel-k).
      * Nur vorhanden, wenn der Build das Modell enthaelt; sonst ist der
      * Koeffizientenpfad bit-identisch zum Bestand. */
     PL_FormantNN nn;
+    float        nnOutK[PL_FNN_K_COUNT];
 #endif
 
     /* Filterzustaende (Ringpuffer statt Shift-Schleife). */
@@ -377,15 +381,33 @@ static void lpc_formant_nn_k(PL_Lpc* l, const double* k, double* out,
 {
     float kin[PL_FNN_K_COUNT];
     float kout[PL_FNN_K_COUNT];
+    double target, tauSec, coef;
     int i;
 
     for (i = 0; i < PL_FNN_K_COUNT; ++i)
         kin[i] = (float)k[i + 1];
     pl_formant_nn_predict(&l->nn, kin, (float)l->factor, nSamples, kout);
+
+    /* Paket D.3: Voiced-gegatete Blende (15 ms ein bei voiced, 35 ms aus bei
+     * unvoiced/Stille). Konvexe Mischung in k-Raum bleibt garantiert stabil. */
+    target = (l->nnVoiced != 0) ? 1.0 : 0.0;
+    tauSec = (target > l->nnBlend) ? 0.015 : 0.035;
+    coef = 1.0 - exp(-(double)(nSamples > 0 ? nSamples : 1)
+                     / (tauSec * l->sampleRate));
+    l->nnBlend += (target - l->nnBlend) * coef;
+    if (target == 0.0 && l->nnBlend < 1.0e-5)
+        l->nnBlend = 0.0;
+    else if (target == 1.0 && l->nnBlend > 1.0 - 1.0e-5)
+        l->nnBlend = 1.0;
+
     for (i = 0; i <= PL_LPC_ORDER; ++i)
         out[i] = k[i];
-    for (i = 0; i < PL_FNN_K_COUNT; ++i)
-        out[i + 1] = (double)kout[i];
+    for (i = 0; i < PL_FNN_K_COUNT; ++i) {
+        const double kb = (1.0 - l->nnBlend) * k[i + 1]
+                        + l->nnBlend * (double)kout[i];
+        out[i + 1] = kb;
+        l->nnOutK[i] = (float)kb;
+    }
 }
 #endif
 
@@ -1013,8 +1035,11 @@ void pl_lpc_reset(PL_Lpc* l)
     for (i = 0; i <= PL_LPC_ORDER; ++i)
         l->kCur[i] = 0.0;
     l->kValid = 0;
+    l->nnVoiced = 1;
+    l->nnBlend  = 1.0;
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
     pl_formant_nn_reset(&l->nn);
+    memset(l->nnOutK, 0, sizeof(l->nnOutK));
 #endif
     /* formantShift ist ein Parameter und wird hier NICHT zurueckgesetzt. */
     /* WP-66: Tracking-Hochpass aus, Koeffizienten und Zustand zuruecksetzen. */
@@ -1220,6 +1245,13 @@ int pl_lpc_get_nn_enabled(const PL_Lpc* l)
 {
     return (l != NULL) ? l->nnEnabled : 0;
 }
+
+void pl_lpc_set_nn_voiced(PL_Lpc* l, int voiced)
+{
+    if (l == NULL)
+        return;
+    l->nnVoiced = (voiced != 0) ? 1 : 0;
+}
 /* WP-75: Die faktorabhaengige Absenkung der Praegestaerke (WP-70b,
  * pl_lpc_auto_amount) ist ersatzlos entfernt. Sie wirkte im EXPONENTEN der
  * Koeffizienten (a_k *= (gamma*mix)^k) und schaltete das Whitening bei Faktor
@@ -1308,7 +1340,7 @@ int pl_lpc_nn_k(const PL_Lpc* l, float* k, int maxK)
         return 0;
     n = (maxK < PL_FNN_K_COUNT) ? maxK : PL_FNN_K_COUNT;
     for (i = 0; i < n; ++i)
-        k[i] = l->nn.smoothK[i];
+        k[i] = l->nnOutK[i];
     return n;
 #else
     (void)l;

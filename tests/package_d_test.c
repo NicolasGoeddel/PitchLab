@@ -960,9 +960,99 @@ static void test_d9_lpc_factor_one_smoothness(void)
     free(out);
 }
 
+/* D10 (Package D.3): NN Formant Mapping Returns Smoothly to Source on Unvoiced/HiHat */
+static void test_d10_nn_unvoiced_gate(void)
+{
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    const int N = (int)(1.2 * (double)PD_SR);
+    const int humEnd = (int)(0.45 * (double)PD_SR);
+    float* in  = (float*)calloc((size_t)N, sizeof(float));
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    PL_PolyEngine* eng = pl_poly_engine_create();
+    unsigned int seed = 0x2468ace1u;
+    double prev = 0.0;
+    int i, pos, viol;
+    float srcK[64], nnK[64], fac = 1.0f;
+    double voicedDiff = 0.0, unvoicedDiff = 0.0;
+
+    /* 0..0.45s: voiced 392 Hz hum (with MIDI G2 = 98 Hz -> factor = 0.25);
+     * 0.45..1.2s: unvoiced high-passed HiHat noise. */
+    for (i = 0; i < humEnd; ++i) {
+        double t = (double)i / (double)PD_SR;
+        in[i] = (float)(0.20 * (sin(2.0 * PD_PI * 392.0 * t)
+                                + 0.5 * sin(2.0 * PD_PI * 784.0 * t)
+                                + 0.3 * sin(2.0 * PD_PI * 1176.0 * t)));
+    }
+    for (i = humEnd; i < N; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        double rnd = (double)(seed >> 9) / 8388608.0 - 1.0;
+        double hp = rnd - 0.85 * prev;
+        prev = rnd;
+        in[i] = (float)(0.08 * hp);
+    }
+
+    pl_poly_engine_set_motor(eng, PL_VOICE_MOTOR_WSOLA);
+    pl_poly_engine_set_formant_mode(eng, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN);
+    pl_poly_engine_set_reference(eng, PL_POLY_REF_SNAP_TO_NOTE);
+    pl_poly_engine_set_dry_wet(eng, 1.0f);
+    pl_poly_engine_prepare(eng, (double)PD_SR, 1, PD_BLK);
+    pl_poly_engine_note_on(eng, 43, 100); /* MIDI G2 = 98 Hz -> factor 0.25 vs G4 */
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("package_d D10");
+    for (pos = 0; pos + PD_BLK <= N; pos += PD_BLK) {
+        const float* pin[1] = { in + pos };
+        float* pout[1] = { out + pos };
+        int voiced = (pos < humEnd) ? 1 : 0;
+        pl_poly_engine_set_detected_f0(eng, voiced ? 392.0f : 0.0f, voiced);
+        pl_poly_engine_process(eng, pin, pout, 1, PD_BLK);
+        if (pos == (int)(0.35 * (double)PD_SR) - ((int)(0.35 * (double)PD_SR) % PD_BLK)) {
+            int n = pl_poly_engine_get_formant_diag(eng, srcK, nnK, 64, &fac);
+            if (n == 64) {
+                double s = 0.0;
+                for (i = 0; i < 64; ++i) {
+                    double d = (double)nnK[i] - (double)srcK[i];
+                    s += d * d;
+                }
+                voicedDiff = sqrt(s / 64.0);
+            }
+        }
+    }
+    pl_rt_guard_exit();
+    viol = pl_rt_guard_violation_count();
+
+    {
+        int n = pl_poly_engine_get_formant_diag(eng, srcK, nnK, 64, &fac);
+        if (n == 64) {
+            double s = 0.0;
+            for (i = 0; i < 64; ++i) {
+                double d = (double)nnK[i] - (double)srcK[i];
+                s += d * d;
+            }
+            unvoicedDiff = sqrt(s / 64.0);
+        }
+    }
+
+    {
+        char msg[160];
+        snprintf(msg, sizeof(msg),
+                 "voiced kDiff=%.4f (>0.01) unvoiced kDiff=%.5f (<0.005) fac=%.3f rt=%d",
+                 voicedDiff, unvoicedDiff, fac, viol);
+        check(all_finite(out, N) && voicedDiff > 0.01 && unvoicedDiff < 0.005 && viol == 0,
+              "D10-NN-Unvoiced", msg);
+    }
+
+    pl_poly_engine_destroy(&eng);
+    free(in);
+    free(out);
+#else
+    printf("  [SKIP] D10-NN-Unvoiced (PL_ENABLE_FORMANT_NN=OFF)\n");
+#endif
+}
+
 int main(void)
 {
-    printf("=== Package D Integration Tests (D1..D9) ===\n");
+    printf("=== Package D Integration Tests (D1..D10) ===\n");
     test_d1_motor_switching_and_alignment();
     test_d2_wsola_formants();
     test_d3_four_octaves_and_retrig();
@@ -972,6 +1062,7 @@ int main(void)
     test_d7_melisma_vibrato_continuity();
     test_d8_g4_overtone_stability();
     test_d9_lpc_factor_one_smoothness();
+    test_d10_nn_unvoiced_gate();
     printf("=== Result: %d failures ===\n", g_fail);
     return g_fail ? 1 : 0;
 }

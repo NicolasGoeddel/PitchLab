@@ -6656,6 +6656,16 @@ Umgesetzt gemäß [PLAN_PACKAGE_D1_POLISH_DETECTION_STATE.md](PLAN_PACKAGE_D1_PO
   - `shift = 50 %` (`maxJump` / `crest2nd` / `max4msStep`): WSOLA `0,563 / 86,0× / 4,55 dB` → **`0,045 / 4,9× / 1,99 dB`**; PSYNC `0,670 / 84,4× / 6,48 dB` → **`0,047 / 6,6× / 1,98 dB`**; PSOLA `0,542 / 77,2× / 3,55 dB` → **`0,045 / 4,7× / 2,02 dB`**.
 - **QA:** Neuer Regressionstest `D9` (6 Fälle WSOLA/PSYNC/PSOLA × 100%/50% Shift, `0` RT-Guard-Verstöße) in `tests/package_d_test.c` **PASS**; `ab_null`, `offline_render`, `instance_render`, `psync`, `psola_formant`, `psola_formant_switch`, `wsola`, `package_c`, `package_d` (`NN=0` & `NN=1`) sowie `make` und `make buildnn` alle **PASS**.
 
+#### Nachschlag Paket D.3 — Voiced-Gate für NN-Formanterhaltung & leise Beatbox-HiHats (2026-11-27)
+- **Ursache:** Im Modus `bewahren (NN)` lief die auf stimmhaften Vokalen trainierte NN-Vorhersage auch auf stimmlosen Geräuschen (z. B. Beatbox-HiHat) und Stille weiter, sobald zuvor ein stimmhafter Ton den Faktor von `1,0` weggezogen hatte (z. B. `0,63` oder `0,25` bei `Snap to Note`). Das Netz halluzinierte dort Vokal-Resonanzen (`+20,3 dB` bei `1,5 kHz`) und schnitt Höhen ab (`−11,4 dB` bei `7 kHz`), sichtbar sowohl im Klang als auch als „hängende“ `NN-k64`-Kurve im Spectrum Analyzer.
+- **Umsetzung (`pl_lpc.{h,c}`, `pl_voice_pool.{h,c}`, `pl_poly_engine.c`, `pl_transient_bypass.c`):**
+  - `pl_lpc_set_nn_voiced()` + `pl_voice_pool_set_nn_voiced()` steuern eine weiche konvexe Reflexionskoeffizienten-Blende (`15 ms` ein bei `voiced`, `35 ms` zurück auf `Source-k64` bei `unvoiced`/Stille) sowohl im Audio-Synthesefilter als auch in der Analyzer-Diagnosekurve.
+  - Cue-A-Pegelschwelle im Transienten-Bypass leicht von `−48 dBFS` (`0,004`) auf `−54 dBFS` (`0,002`) abgesenkt für leisere Beatbox-HiHats.
+- **Vorher/Nachher (`datasets/Nicolas Beatbox HiHat and some hums.wav`, WSOLA, `bewahren (NN)`, `Snap to Note` MIDI `G2`, `48 kHz`):**
+  - `unvoiced`-Frames nach Brummen (`2792` Frames): mittlerer `k`-Abstand `(NN − Src)` sinkt **`0,0746 → 0,0012`** (**62×**), mittlerer `1,5 kHz`-Phantom-Boost sinkt **`+4,29 dB → +0,06 dB`** (max `+20,28 → +5,03 dB` nur in der 35-ms-Ausblendrampe), `voiced`-Hums bleiben unverändert (`kDiff 0,0689 → 0,0661`).
+- **QA:** Neuer Regressionstest `D10-NN-Unvoiced` (`0` RT-Guard-Verstöße) in `tests/package_d_test.c` **PASS**; `package_d`, `package_c`, `formant_nn`, `ab_null`, `offline_render`, `instance_render` (`NN=0` & `NN=1`) sowie `make` und `make buildnn` alle **PASS**.
+
+
 
 
 

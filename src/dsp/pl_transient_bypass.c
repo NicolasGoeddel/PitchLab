@@ -204,8 +204,8 @@ int pl_transient_bypass_push(PL_TransientBypass* tb,
     zcr     = (float)crossings / (float)nSamples;
     srScale = 48000.0f / (float)tb->sampleRate;
 
-    /* Cue A: stimmlose Frikative / Zischlaute (s, sh, f, h). */
-    cueA = (fullRms > 0.004f)
+    /* Cue A: stimmlose Frikative / Zischlaute / Beatbox-HiHat (s, sh, f, h). */
+    cueA = (fullRms > 0.002f)
         && (hfRatio > 0.65f)
         && (zcr > 0.14f * srScale)
         && (!detVoiced || (hfRatio > 0.80f && zcr > 0.22f * srScale));
