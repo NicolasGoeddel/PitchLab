@@ -160,6 +160,10 @@ static void voice_reset_all_factors(PL_Voice* vo, float factor)
         pl_psync_reset_factor((PL_Psync*)vo->psync, factor);
     if (vo->psyncLpc != NULL)
         pl_psync_reset_factor((PL_Psync*)vo->psyncLpc, factor);
+    if (vo->wsola != NULL)
+        pl_wsola_voice_reset_factor(vo->wsola, factor);
+    if (vo->wsolaLpc != NULL)
+        pl_wsola_voice_reset_factor(vo->wsolaLpc, factor);
 }
 
 /* Setzt alle DSP-Puffer und Formant-Zustaende einer Stimme sauber auf null
@@ -188,6 +192,10 @@ static void voice_reset_dsp_state(const PL_VoicePool* pool, PL_Voice* vo,
         pl_psync_reset((PL_Psync*)vo->psync);
     if (vo->psyncLpc != NULL)
         pl_psync_reset((PL_Psync*)vo->psyncLpc);
+    if (vo->wsola != NULL)
+        pl_wsola_voice_reset(vo->wsola);
+    if (vo->wsolaLpc != NULL)
+        pl_wsola_voice_reset(vo->wsolaLpc);
     if (vo->lpc != NULL)
         pl_lpc_reset((PL_Lpc*)vo->lpc);
 
@@ -232,6 +240,10 @@ static void voice_apply_glide_ms(PL_Voice* vo, float ms)
         pl_psync_set_glide_ms((PL_Psync*)vo->psync, ms);
     if (vo->psyncLpc != NULL)
         pl_psync_set_glide_ms((PL_Psync*)vo->psyncLpc, ms);
+    if (vo->wsola != NULL)
+        pl_wsola_voice_set_glide_ms(vo->wsola, ms);
+    if (vo->wsolaLpc != NULL)
+        pl_wsola_voice_set_glide_ms(vo->wsolaLpc, ms);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -311,8 +323,12 @@ void pl_voice_pool_destroy(PL_VoicePool** pool)
             pl_psola_voice_destroy(&(*pool)->voices[v].psola);
         if ((*pool)->voices[v].psolaLpc != NULL)
             pl_psola_voice_destroy(&(*pool)->voices[v].psolaLpc);
-            if ((*pool)->voices[v].lpc != NULL)
-                pl_lpc_destroy((PL_Lpc**)&(*pool)->voices[v].lpc);
+        if ((*pool)->voices[v].wsola != NULL)
+            pl_wsola_voice_destroy(&(*pool)->voices[v].wsola);
+        if ((*pool)->voices[v].wsolaLpc != NULL)
+            pl_wsola_voice_destroy(&(*pool)->voices[v].wsolaLpc);
+        if ((*pool)->voices[v].lpc != NULL)
+            pl_lpc_destroy((PL_Lpc**)&(*pool)->voices[v].lpc);
     }
     if ((*pool)->lpcShared != NULL)
         pl_lpc_shared_destroy(&(*pool)->lpcShared);
@@ -324,7 +340,7 @@ void pl_voice_pool_set_motor(PL_VoicePool* pool, int motor)
 {
     if (pool == NULL)
         return;
-    if (motor < PL_VOICE_MOTOR_VOCODER || motor > PL_VOICE_MOTOR_PSYNC)
+    if (motor < PL_VOICE_MOTOR_VOCODER || motor > PL_VOICE_MOTOR_WSOLA)
         motor = PL_VOICE_MOTOR_VOCODER;
     pool->motor = motor;
 }
@@ -377,6 +393,9 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
         pool->primeSamples = PL_POLY_FRAME_SIZE
                            + pl_psync_nominal_latency(pool->psyncWindowMs,
                                                       pool->sampleRate);
+    else if (pool->motor == PL_VOICE_MOTOR_WSOLA)
+        pool->primeSamples = PL_POLY_FRAME_SIZE
+                           + pl_wsola_nominal_latency(pool->sampleRate);
     else
         pool->primeSamples = pl_latency_samples(pool->fftSize);
     /* Kurzer Anticlick-Fade (10 ms) am Priming-Ende. */
@@ -426,6 +445,14 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
                 pl_lpc_destroy((PL_Lpc**)&vo->lpc);
             vo->psola = NULL;
         }
+        if (vo->wsola != NULL) {
+            pl_wsola_voice_destroy(&vo->wsola);
+            vo->wsola = NULL;
+        }
+        if (vo->wsolaLpc != NULL) {
+            pl_wsola_voice_destroy(&vo->wsolaLpc);
+            vo->wsolaLpc = NULL;
+        }
 
         sparta_pitchShift_create(&vo->engine, 1,
                                  pool->fftSize, pool->osamp,
@@ -454,21 +481,35 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
                                              PL_POLY_FRAME_SIZE);
         if (vo->psolaLpc != NULL)
             pl_psola_voice_set_factor(vo->psolaLpc, 1.0f);
+        /* Paket D: WSOLA-Voices NUR allokieren, wenn WSOLA aktiver Motor ist
+         * (kein ungenutzter RAM-Verbrauch in Vocoder/PSOLA/PSYNC). */
+        if (pool->motor == PL_VOICE_MOTOR_WSOLA) {
+            vo->wsola = pl_wsola_voice_create(1, pool->sampleRate,
+                                              PL_POLY_FRAME_SIZE);
+            if (vo->wsola != NULL)
+                pl_wsola_voice_set_factor(vo->wsola, 1.0f);
+            vo->wsolaLpc = pl_wsola_voice_create(1, pool->sampleRate,
+                                                 PL_POLY_FRAME_SIZE);
+            if (vo->wsolaLpc != NULL)
+                pl_wsola_voice_set_factor(vo->wsolaLpc, 1.0f);
+        }
         /* WP-61: LPC-Kette parallel vorallokieren. Sie laeuft nur bei
          * formantMode == PRESERVE; die Verzoegerung des Forward-Filters ist
-         * die PSOLA-Latenz (Koeffizienten-Zeitbezug). */
+         * die Latenz des aktiven Motors (Koeffizienten-Zeitbezug). */
         vo->lpc = pl_lpc_create(1, pool->sampleRate,
                                 PL_POLY_FRAME_SIZE);
         /* Delay des Forward-Filters = Gruppenlaufzeit des AKTIVEN Motors.
-         * PSYNC meldet seine feste Verzoegerung (NfftMax + maxHop), PSOLA ihre
-         * eigene. Die Analyse laeuft auf dem Eingang, die Synthese auf dem um
-         * genau diesen Betrag verzoegerten Ausgang -> Koeffizienten-Zeitbezug
-         * bleibt sample-genau (lpc_sync_coefs). */
+         * PSYNC meldet seine feste Verzoegerung (NfftMax + maxHop), PSOLA und
+         * WSOLA jeweils ihre eigene. Die Analyse laeuft auf dem Eingang, die
+         * Synthese auf dem um genau diesen Betrag verzoegerten Ausgang ->
+         * Koeffizienten-Zeitbezug bleibt sample-genau (lpc_sync_coefs). */
         if (vo->lpc != NULL) {
             int lpcDelay = 0;
             if (pool->motor == PL_VOICE_MOTOR_PSYNC)
                 lpcDelay = pl_psync_nominal_latency(pool->psyncWindowMs,
                                                     pool->sampleRate);
+            else if (pool->motor == PL_VOICE_MOTOR_WSOLA)
+                lpcDelay = pl_wsola_nominal_latency(pool->sampleRate);
             else if (vo->psola != NULL)
                 lpcDelay = pl_psola_voice_latency(vo->psola);
             pl_lpc_set_delay((PL_Lpc*)vo->lpc, lpcDelay);
@@ -777,6 +818,11 @@ float pl_voice_pool_get_smoothed_factor(const PL_VoicePool* pool, int voice)
             return pl_psync_smoothed_factor((const PL_Psync*)vo->psyncLpc);
         if (vo->psync != NULL)
             return pl_psync_smoothed_factor((const PL_Psync*)vo->psync);
+    } else if (pool->motor == PL_VOICE_MOTOR_WSOLA) {
+        if (vo->lpcWasRun && !vo->directWasRun && vo->wsolaLpc != NULL)
+            return pl_wsola_voice_smoothed_factor(vo->wsolaLpc);
+        if (vo->wsola != NULL)
+            return pl_wsola_voice_smoothed_factor(vo->wsola);
     }
     if (vo->engine == NULL)
         return 1.0f;

@@ -130,9 +130,11 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "Klangmotor: Phase Vocoder ist der bisherige Klang mit 128 + FFT "
         "Samples Verzoegerung. PSOLA setzt Koerner auf die Pitch-Periode und "
         "kommt mit zwei Perioden aus (bei 48 kHz ca. 15 ms). Pitch-Sync FFT "
-        "passt die Fensterlaenge an die Tonhoehe an. Der Wechsel laeuft im "
-        "Hintergrund mit Ueberblendung; die Latenzmeldung folgt dem neuen "
-        "Motor.");
+        "passt die Fensterlaenge an die Tonhoehe an. WSOLA (Paket D) nutzt "
+        "Wellenform-Aehnlichkeit im Zeitbereich ohne Pitch-Detektor-Abhaengigkeit "
+        "(sauber fuer Bass bis B0, Vocals und Akkorde, ca. 29 ms bei 48 kHz). "
+        "Der Wechsel laeuft im Hintergrund mit Ueberblendung; die Latenzmeldung "
+        "folgt dem neuen Motor.");
     addAndMakeVisible(motorBox);
 
     /* Pitch-Sync FFT: Fensterobergrenze. Enginespezifisch - nur sinnvoll, wenn

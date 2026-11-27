@@ -79,7 +79,7 @@ int main(void)
     static const char* const mixChoices[] =
         { "SUM_1_OVER_N", "SUM_1_OVER_SQRT_N", "AUTO_AGC" };
     static const char* const motorChoices[] =
-        { "Phase Vocoder", "PSOLA", "Pitch-Sync FFT" };
+        { "Phase Vocoder", "PSOLA", "Pitch-Sync FFT", "WSOLA" };
     /* WP-75 Etappe 2: vierte Wahl "bewahren (NN)" (Index 3) kam dazu; sie steht
      * in docs/PARAMETERS.md (8e) und in tests/baseline/params_golden.txt. */
     static const char* const formantModeChoices[] =
@@ -185,11 +185,11 @@ int main(void)
         CHECK(d && strings_equal(d->choices, d->nChoices, mixChoices, 3));
         CHECK(d && d->def == 0.0);
 
-        /* WP-48b: Motor-Choice; Default 0 = Phase Vocoder. Dritter Eintrag
-         * (Index 2) = Pitch-Sync FFT; die Indizes 0/1 bleiben stabil. */
+        /* WP-48b / Paket D: Motor-Choice; Default 0 = Phase Vocoder. Indizes
+         * 0/1/2 bleiben stabil; Index 3 = WSOLA. */
         d = pl_params_find("engineMotor");
         CHECK(d && d->type == PL_PARAM_CHOICE);
-        CHECK(d && strings_equal(d->choices, d->nChoices, motorChoices, 3));
+        CHECK(d && strings_equal(d->choices, d->nChoices, motorChoices, 4));
         CHECK(d && d->def == 0.0);
         CHECK(d && d->automatable == 0);
         CHECK(pl_params_index_of("engineMotor") == PL_PARAM_ENGINE_MOTOR);

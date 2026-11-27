@@ -26,6 +26,7 @@
 #define PL_VOICE_POOL_H_INCLUDED
 
 #include "pl_psola.h"   /* WP-48b: alternativer Voice-Motor */
+#include "pl_wsola.h"   /* Paket D: WSOLA-Voice-Motor */
 #include "pl_lpc.h"     /* gemeinsame LPC-Analyse (PL_LpcShared) */
 
 #ifdef __cplusplus
@@ -72,7 +73,8 @@ extern "C" {
 typedef enum {
     PL_VOICE_MOTOR_VOCODER = 0,
     PL_VOICE_MOTOR_PSOLA   = 1,
-    PL_VOICE_MOTOR_PSYNC   = 2
+    PL_VOICE_MOTOR_PSYNC   = 2,
+    PL_VOICE_MOTOR_WSOLA   = 3
 } PL_VoiceMotor;
 
 /** Stimmen-Zustand. */
@@ -111,6 +113,10 @@ typedef struct {
      * PSOLA nicht gleichzeitig P(x) und P(e) liefern kann und das
      * Forward-Filter auf dem Direktsignal die Formanten ueberhoehen wuerde. */
     PL_PsolaVoice* psolaLpc;
+    /* Paket D: WSOLA-Direktpfad und WSOLA-LPC-Pfad (nur beim WSOLA-Motor
+     * vorallokiert, sonst NULL). */
+    PL_WsolaVoice* wsola;
+    PL_WsolaVoice* wsolaLpc;
     /* WP-61: LPC-Kette (Anregung/Klangkoerper) fuer den PSOLA-Motor. Nur
      * aktiv, wenn formantMode == PRESERVE; sonst ungenutzt. */
     void*  lpc;                             /* PL_Lpc* */

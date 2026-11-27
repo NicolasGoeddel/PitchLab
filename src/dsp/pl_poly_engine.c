@@ -14,6 +14,8 @@
 #include "pl_latency.h"
 #include "pl_mix.h"
 #include "pl_psync.h"    /* dritter Motor: pitch-synchrone FFT */
+#include "pl_wsola.h"    /* vierter Motor: WSOLA (Paket D) */
+#include "pl_transient_bypass.h" /* Paket D: Unvoiced-/Transienten-Bypass */
 #include "pl_lpc.h"      /* WP-61: Anregung/Klangkoerper (Formant-Erhalt) */
 
 #include <stdlib.h>
@@ -124,8 +126,10 @@ struct PL_PolyEngine {
      * im Produktionsbetrieb fest, fuer Tests/Re-Init konfigurierbar. */
     int    fftSize;
     int    osamp;
-    int    motor;   /* WP-48b: 0=Vocoder, 1=PSOLA, 2=PSYNC */
+    int    motor;   /* WP-48b/Paket D: 0=Vocoder, 1=PSOLA, 2=PSYNC, 3=WSOLA */
     int    psyncWindowMs; /* dritter Motor: Fensterobergrenze in ms */
+    PL_TransientBypass* tb;
+    PL_ATOMIC_INT       tbEnabled;
 
     /* gemeinsamer Input-FIFO/Hop */
     float  inFIFO[PL_MAX_CHANNELS][PL_POLY_FRAME_SIZE];
@@ -203,6 +207,9 @@ static int poly_latency(const PL_PolyEngine* eng)
     if (eng != NULL && eng->motor == PL_VOICE_MOTOR_PSYNC)
         return PL_POLY_FRAME_SIZE
              + pl_psync_nominal_latency(eng->psyncWindowMs, eng->sampleRate);
+    if (eng != NULL && eng->motor == PL_VOICE_MOTOR_WSOLA)
+        return PL_POLY_FRAME_SIZE
+             + pl_wsola_nominal_latency(eng->sampleRate);
     fft = (eng != NULL && eng->fftSize > 0) ? eng->fftSize : PL_POLY_FFT_SIZE;
     return pl_latency_samples(fft);
 }
@@ -377,6 +384,15 @@ PL_PolyEngine* pl_poly_engine_create(void)
         return NULL;
     }
 
+    eng->tb = pl_transient_bypass_create(48000.0, PL_POLY_FRAME_SIZE);
+    if (eng->tb == NULL) {
+        pl_mix_destroy(&eng->mix);
+        pl_voice_pool_destroy(&eng->pool);
+        free(eng);
+        return NULL;
+    }
+    PL_ATOMIC_STORE_RLX(&eng->tbEnabled, 1);
+
     eng->sampleRate = 48000.0;
     eng->nChannels = 1;
     eng->prepared = 0;
@@ -427,6 +443,8 @@ void pl_poly_engine_destroy(PL_PolyEngine** eng)
         pl_voice_pool_destroy(&(*eng)->pool);
     if ((*eng)->mix != NULL)
         pl_mix_destroy(&(*eng)->mix);
+    if ((*eng)->tb != NULL)
+        pl_transient_bypass_destroy(&(*eng)->tb);
     free(*eng);
     *eng = NULL;
 }
@@ -456,6 +474,12 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
                        poly_latency(eng));
     if (eng->mix != NULL)
         pl_mix_set_dry_wet(eng->mix, PL_ATOMIC_LOAD_RLX(&eng->dryWet));
+    if (eng->tb != NULL) {
+        pl_transient_bypass_prepare(eng->tb, eng->sampleRate,
+                                    PL_POLY_FRAME_SIZE);
+        pl_transient_bypass_set_enabled(eng->tb,
+                                        PL_ATOMIC_LOAD_RLX(&eng->tbEnabled));
+    }
 
     /* Engines vorallokieren (Nicht-Audio-Thread). Konfiguration vor dem
        Aufbau an den Pool weiterreichen. */
@@ -500,6 +524,8 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
        auf das aktuelle dryWet-Ziel (kein Start-Glide). */
     if (eng->mix != NULL)
         pl_mix_reset(eng->mix);
+    if (eng->tb != NULL)
+        pl_transient_bypass_reset(eng->tb);
     eng->lastWetRms = 0.0f;
 }
 
@@ -769,7 +795,7 @@ void pl_poly_engine_set_motor(PL_PolyEngine* eng, int motor)
 {
     if (eng == NULL)
         return;
-    if (motor < PL_VOICE_MOTOR_VOCODER || motor > PL_VOICE_MOTOR_PSYNC)
+    if (motor < PL_VOICE_MOTOR_VOCODER || motor > PL_VOICE_MOTOR_WSOLA)
         motor = PL_VOICE_MOTOR_VOCODER;
     eng->motor = motor;
 }
@@ -777,6 +803,20 @@ void pl_poly_engine_set_motor(PL_PolyEngine* eng, int motor)
 int pl_poly_engine_get_motor(const PL_PolyEngine* eng)
 {
     return (eng != NULL) ? eng->motor : PL_VOICE_MOTOR_VOCODER;
+}
+
+void pl_poly_engine_set_transient_bypass(PL_PolyEngine* eng, int enabled)
+{
+    int on;
+    if (eng == NULL)
+        return;
+    on = enabled ? 1 : 0;
+    PL_ATOMIC_STORE_RLX(&eng->tbEnabled, on);
+}
+
+int pl_poly_engine_get_transient_bypass(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? PL_ATOMIC_LOAD_RLX(&eng->tbEnabled) : 0;
 }
 
 void pl_poly_engine_set_psync_window_ms(PL_PolyEngine* eng, int windowMs)
@@ -1162,6 +1202,27 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                               PL_POLY_FRAME_SIZE);
                     }
                 }
+            }
+
+            /* Paket D: Unvoiced-/Transienten-Bypass EINMAL pro 128-Sample-Hop
+             * fuer PSOLA, WSOLA und PSYNC (nie fuer Phase Vocoder). */
+            float tbRaw[PL_POLY_FRAME_SIZE];
+            float tbEnv[PL_POLY_FRAME_SIZE];
+            int anyBypass = 0;
+            if (eng->tb != NULL && eng->motor != PL_VOICE_MOTOR_VOCODER) {
+                int motorDelay = 0;
+                if (eng->motor == PL_VOICE_MOTOR_PSOLA)
+                    motorDelay = pl_psola_nominal_latency(eng->sampleRate);
+                else if (eng->motor == PL_VOICE_MOTOR_PSYNC)
+                    motorDelay = pl_psync_nominal_latency(eng->psyncWindowMs,
+                                                          eng->sampleRate);
+                else if (eng->motor == PL_VOICE_MOTOR_WSOLA)
+                    motorDelay = pl_wsola_nominal_latency(eng->sampleRate);
+                pl_transient_bypass_set_enabled(
+                    eng->tb, PL_ATOMIC_LOAD_RLX(&eng->tbEnabled));
+                anyBypass = pl_transient_bypass_push(
+                    eng->tb, eng->inFIFO[0], PL_POLY_FRAME_SIZE,
+                    eng->detVoiced, motorDelay, tbRaw, tbEnv);
             }
 
             /* Alle vorallokierten Stimmen erhalten denselben Frame ->
@@ -1652,11 +1713,242 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         pl_psync_process((PL_Psync*)vo->psync, pin, pout,
                                          1, PL_POLY_FRAME_SIZE);
                     }
+                } else if (eng->motor == PL_VOICE_MOTOR_WSOLA
+                           && vo->wsola != NULL) {
+                    const float* pin[1];
+                    float* pout[1];
+                    float bramp[PL_POLY_FRAME_SIZE];
+
+                    if (vo->lpc != NULL && vo->wsolaLpc != NULL) {
+                        const float* lpcIn[1];
+                        float* resid[1];
+                        const float* resPin[1];
+                        float* resPout[1];
+                        const float* synIn[1];
+                        float* synOut[1];
+                        const float* blendSrc[1];
+                        int lpcReady, anyLess, wantPreserve, modePreserve, lpcRun, j;
+                        int warmDone = 0;
+                        int needLpc, modeRemove, modeActive, directRun;
+                        float btgt, bstep, b, gain, dirRms;
+
+                        modePreserve = SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(
+                            eng->formantMode);
+                        modeRemove = (eng->formantMode
+                                      == SPARTA_PITCH_SHIFT_FORMANT_REMOVE);
+                        modeActive = modePreserve || modeRemove;
+                        if (modeActive)
+                            vo->lastActiveFormant = eng->formantMode;
+                        needLpc = modeActive
+                                  || (vo->formantWarm != 0)
+                                  || (vo->formantBlend < 1.0f);
+                        lpcReady = 0;
+                        if (needLpc) {
+                            lpcIn[0] = eng->inFIFO[0];
+                            resid[0] = vo->lpcResid[0];
+                            pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)vo->factor);
+                            pl_lpc_set_tracking_f0(
+                                (PL_Lpc*)vo->lpc,
+                                (eng->detVoiced && eng->detF0 > 0.0f)
+                                    ? (double)eng->detF0 * (double)vo->factor
+                                    : 0.0);
+                            pl_lpc_analyze((PL_Lpc*)vo->lpc, lpcIn, resid,
+                                           1, PL_POLY_FRAME_SIZE);
+                            lpcReady = pl_lpc_window_full((PL_Lpc*)vo->lpc);
+                        }
+                        wantPreserve = modeActive && lpcReady;
+
+                        directRun = (!modeActive) || (!wantPreserve)
+                                    || (vo->formantBlend > 0.0f)
+                                    || (vo->formantWarm > 0)
+                                    || (vo->directWarm > 0);
+                        if (directRun) {
+                            if (!vo->directWasRun && vo->directHasRun) {
+                                pl_wsola_voice_reset(vo->wsola);
+                                pl_wsola_voice_reset_factor(vo->wsola,
+                                                            vo->factor);
+                                vo->directWarm = pl_wsola_nominal_latency(
+                                    eng->sampleRate);
+                            }
+                            vo->directHasRun = 1;
+                            pin[0]  = eng->inFIFO[0];
+                            pout[0] = eng->voiceFrame[0];
+                            pl_wsola_voice_set_factor(vo->wsola, vo->factor);
+                            pl_wsola_voice_process(vo->wsola, pin, pout,
+                                                   1, PL_POLY_FRAME_SIZE);
+                        }
+                        vo->directWasRun = directRun;
+
+                        if (!modeActive) {
+                            if (vo->formantBlend >= 1.0f)
+                                vo->formantWarm = 0;
+                        } else if (vo->formantWarm == 0
+                                   && vo->formantBlend >= 1.0f) {
+                            vo->formantWarm = (int)(PL_POLY_FORMANT_WARM_MS
+                                                    * 0.001 * eng->sampleRate);
+                            vo->warmInRms = 0.0f;
+                            vo->warmPathRms = 0.0f;
+                        }
+                        if (vo->directWarm > 0) {
+                            btgt = 0.0f;
+                            vo->directWarm -= PL_POLY_FRAME_SIZE;
+                            if (vo->directWarm < 0)
+                                vo->directWarm = 0;
+                        } else if (vo->formantWarm > 0) {
+                            btgt = 1.0f;
+                            vo->formantWarm -= PL_POLY_FRAME_SIZE;
+                            if (vo->formantWarm <= 0) {
+                                vo->formantWarm = -1;
+                                warmDone = 1;
+                            }
+                        } else if (vo->formantWarm < 0) {
+                            btgt = wantPreserve ? 0.0f : 1.0f;
+                        } else {
+                            btgt = 1.0f;
+                        }
+
+                        bstep = (float)(1.0 / (PL_POLY_FORMANT_BLEND_MS
+                                               * 0.001 * eng->sampleRate));
+                        anyLess = 0;
+                        b = vo->formantBlend;
+                        for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {
+                            if (b < btgt) {
+                                b += bstep;
+                                if (b > btgt) b = btgt;
+                            } else if (b > btgt) {
+                                b -= bstep;
+                                if (b < btgt) b = btgt;
+                            }
+                            bramp[j] = b;
+                            if (b < 1.0f)
+                                anyLess = 1;
+                        }
+                        vo->formantBlend = bramp[PL_POLY_FRAME_SIZE - 1];
+
+                        lpcRun = anyLess || (vo->formantWarm > 0) || modeActive;
+                        if (lpcRun && !vo->lpcWasRun && vo->lpcHasRun) {
+                            pl_wsola_voice_reset(vo->wsolaLpc);
+                            pl_wsola_voice_reset_factor(vo->wsolaLpc,
+                                                        vo->factor);
+                        }
+                        vo->lpcWasRun = lpcRun;
+                        if (lpcRun) {
+                            vo->lpcHasRun = 1;
+                            resPin[0]  = vo->lpcResid[0];
+                            resPout[0] = vo->lpcOut[0];
+                            pl_wsola_voice_set_factor(vo->wsolaLpc, vo->factor);
+                            pl_wsola_voice_process_with_ref(
+                                vo->wsolaLpc, resPin, eng->inFIFO[0], resPout,
+                                1, PL_POLY_FRAME_SIZE);
+                            if (anyLess || vo->formantWarm > 0 || warmDone) {
+                                const int usePreserve = modePreserve
+                                    || (!modeActive
+                                        && SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(
+                                            vo->lastActiveFormant));
+                                const int useRemove = modeRemove
+                                    || (!modeActive
+                                        && vo->lastActiveFormant
+                                               == SPARTA_PITCH_SHIFT_FORMANT_REMOVE);
+                                pl_lpc_set_level_hold((PL_Lpc*)vo->lpc, 0);
+                                if (usePreserve) {
+                                    synIn[0]  = vo->lpcOut[0];
+                                    synOut[0] = vo->lpcResid[0];
+                                    pl_lpc_synthesize((PL_Lpc*)vo->lpc, synIn,
+                                                      synOut, 1,
+                                                      PL_POLY_FRAME_SIZE);
+                                    blendSrc[0] = vo->lpcResid[0];
+                                } else {
+                                    blendSrc[0] = vo->lpcOut[0];
+                                }
+                                gain = 1.0f;
+                                dirRms = 0.0f;
+                                if (useRemove) {
+                                    if (vo->removeGain <= 0.0f
+                                        && vo->warmPathRms > 1.0e-9f)
+                                        vo->removeGain = vo->warmInRms
+                                                         / vo->warmPathRms;
+                                    dirRms = (float)poly_frame_rms(
+                                        directRun ? eng->voiceFrame[0]
+                                                  : eng->inFIFO[0],
+                                        PL_POLY_FRAME_SIZE);
+                                    gain = vo->removeGain;
+                                    if (gain < 1.0f) gain = 1.0f;
+                                    if (gain > 1024.0f) gain = 1024.0f;
+                                }
+                                if (lpcReady
+                                    && (vo->formantWarm > 0 || warmDone)) {
+                                    const float dRms = (float)poly_frame_rms(
+                                        directRun ? eng->voiceFrame[0]
+                                                  : eng->inFIFO[0],
+                                        PL_POLY_FRAME_SIZE);
+                                    const float pRms = (float)poly_frame_rms(
+                                        blendSrc[0], PL_POLY_FRAME_SIZE);
+                                    if (vo->warmInRms <= 0.0f) {
+                                        vo->warmInRms = dRms;
+                                        vo->warmPathRms = pRms;
+                                    } else {
+                                        vo->warmInRms += 0.16f
+                                            * (dRms - vo->warmInRms);
+                                        vo->warmPathRms += 0.16f
+                                            * (pRms - vo->warmPathRms);
+                                    }
+                                }
+                                if (!directRun) {
+                                    for (j = 0; j < PL_POLY_FRAME_SIZE; ++j)
+                                        eng->voiceFrame[0][j] =
+                                            gain * blendSrc[0][j];
+                                } else {
+                                    for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {
+                                        const float bj = bramp[j];
+                                        eng->voiceFrame[0][j] =
+                                            bj * eng->voiceFrame[0][j]
+                                            + (1.0f - bj) * gain
+                                              * blendSrc[0][j];
+                                    }
+                                }
+                                if (useRemove && dirRms > 1.0e-9f) {
+                                    const float oR = (float)poly_frame_rms(
+                                        eng->voiceFrame[0], PL_POLY_FRAME_SIZE);
+                                    if (oR > 1.0e-9f) {
+                                        float corr = dirRms / oR;
+                                        if (corr < 0.9f) corr = 0.9f;
+                                        if (corr > 1.1f) corr = 1.1f;
+                                        vo->removeGain *= corr;
+                                        if (vo->removeGain < 1.0f)
+                                            vo->removeGain = 1.0f;
+                                        if (vo->removeGain > 1024.0f)
+                                            vo->removeGain = 1024.0f;
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        vo->directHasRun = 1;
+                        vo->directWasRun = 1;
+                        pin[0]  = eng->inFIFO[0];
+                        pout[0] = eng->voiceFrame[0];
+                        pl_wsola_voice_set_factor(vo->wsola, vo->factor);
+                        pl_wsola_voice_process(vo->wsola, pin, pout,
+                                               1, PL_POLY_FRAME_SIZE);
+                    }
                 } else {
                     sparta_pitchShift_apply(vo->engine, vo->factor,
                                             PL_POLY_FRAME_SIZE,
                                             eng->inFIFO[0],
                                             eng->voiceFrame[0]);
+                }
+
+                /* Paket D: Unvoiced-/Transienten-Bypass NACH Motor + LPC-Synthese. */
+                if (anyBypass && eng->motor != PL_VOICE_MOTOR_VOCODER
+                    && fabsf(vo->factor - 1.0f) > 1.0e-3f) {
+                    int j;
+                    for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {
+                        const float b = tbEnv[j];
+                        if (b > 0.0f)
+                            eng->voiceFrame[0][j] =
+                                (1.0f - b) * eng->voiceFrame[0][j]
+                                + b * tbRaw[j];
+                    }
                 }
 
                 memcpy(vo->outFIFO[0], eng->voiceFrame[0],

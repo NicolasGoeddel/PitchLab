@@ -22,10 +22,11 @@ static const char* const kPitchReferenceChoices[] =
 static const char* const kVoiceMixChoices[] =
     { "SUM_1_OVER_N", "SUM_1_OVER_SQRT_N", "AUTO_AGC" };
 /* WP-48b: Reihenfolge = Motor-Enum (0 = Vocoder, 1 = PSOLA).
- * Dritter Eintrag (Index 2) = pitch-synchrone FFT-Engine. Die Indizes 0/1
+ * Dritter Eintrag (Index 2) = pitch-synchrone FFT-Engine.
+ * Vierter Eintrag (Index 3) = WSOLA (Paket D). Die Indizes 0/1/2
  * bleiben unveraendert, damit alte Presets denselben Motor waehlen. */
 static const char* const kEngineMotorChoices[] =
-    { "Phase Vocoder", "PSOLA", "Pitch-Sync FFT" };
+    { "Phase Vocoder", "PSOLA", "Pitch-Sync FFT", "WSOLA" };
 /* WP-61: Reihenfolge = Formant-Modus (0 = aus, 1 = bewahren, 2 = entfernen). */
 static const char* const kFormantModeChoices[] =
     { "aus", "bewahren", "entfernen", "bewahren (NN)" };
@@ -113,9 +114,9 @@ static const PL_ParamDesc kParams[] = {
       "dBFS", "Obere Schwelle der Velocity-Kennlinie.", "Velocity" },
     [PL_PARAM_ENGINE_MOTOR] =
     { "engineMotor", "Engine Motor", PL_PARAM_CHOICE,
-      0.0, 2.0, 0.0, 1.0, 0, kEngineMotorChoices, 3,
-      "", "Klangmotor der Poly-Engine: Phase Vocoder (bisher), PSOLA oder "
-      "Pitch-Sync FFT.", "Engine" },
+      0.0, 3.0, 0.0, 1.0, 0, kEngineMotorChoices, 4,
+      "", "Klangmotor der Poly-Engine: Phase Vocoder (bisher), PSOLA, "
+      "Pitch-Sync FFT oder WSOLA.", "Engine" },
     /* WP-62: Wirkt nur im PSOLA-Motor mit Formant-Modus PRESERVE. */
     [PL_PARAM_FORMANT_SHIFT] =
     { "formantShiftRatio", "Formant Shift", PL_PARAM_FLOAT,

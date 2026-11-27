@@ -19,7 +19,7 @@ dryWet	float	0	100	100	0.1	1	POLY_ENGINE	-
 spread	float	0	100	35	0.1	1	POLY_ENGINE	-
 velocityFloor	float	-90	-12	-48	0.1	1	MIDI_OUT	-
 velocityCeiling	float	-30	0	-6	0.1	1	MIDI_OUT	-
-engineMotor	choice	0	2	0	1	0	POLY_ENGINE	Phase Vocoder, PSOLA, Pitch-Sync FFT
+engineMotor	choice	0	3	0	1	0	POLY_ENGINE	Phase Vocoder, PSOLA, Pitch-Sync FFT, WSOLA
 formantShiftRatio	float	0	100	100	1	1	POLY_ENGINE	-
 formantMix	float	0	100	100	1	1	POLY_ENGINE	-
 pitchMinHz	float	20	500	25	1	0	DETECTOR	-
