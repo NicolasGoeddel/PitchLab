@@ -6422,3 +6422,70 @@ Bereich 4…64 unverändert.** Daher **keine** Änderung an
 **Tests:** `make test` **69/69 grün** (50,5 s), `build-core` grün, Release-Build
 mit JUCE (VST3/LV2/Standalone) grün. Keine Referenzdatei geändert. Kein
 `engine_stability`, kein `scripts/ci.sh`.
+
+---
+
+## Paket B — 5-Saiter-E-Bass-Tracking, PSOLA 25 Hz + Anti-Aliasing & einheitliche Engine-Parameter (2026-11-27)  ✅
+
+**Was der Nutzer hört:** 5-Saiter-E-Bass (B0 = 30,87 Hz bis G2 = 98,00 Hz) wird
+auch bei schwachem Grundton, starken 2./3. Obertönen, Anschlagsknacken und
+Sub-20-Hz-Rumpeln ohne hörbaren Attack-Glide oder Oktavfehler getrackt. `Pitch Max`
+filtert Bund-/Pick-Geräusche gezielt nur auf dem Analysepfad heraus, während das
+Hauptaudio bit-identisch bleibt. Der PSOLA-Motor reicht bis 25 Hz hinab (Nominal-
+Latenz bleibt unverändert bei 738 Samples / 15,4 ms @ 48 kHz) und dämpft beim
+Hochpitchen (+12 / +24 HT) gefaltetes Aliasing sauber weg — geeignet für
+nachgeschaltete Verzerrer. `glideMs`, Faktor-Snap und Attack-/Legato-Onset-Snap
+arbeiten über alle drei Motoren (Phase Vocoder, PSOLA, Pitch-Sync FFT) einheitlich.
+
+**Umgesetzte Bausteine:**
+
+1. **Detektor-Härtung (`src/analysis/pl_pitch_detect.{h,c}`):**
+   - Analyse-exklusiver 18-Hz-Butterworth-HPF (2. Ord., DC-/Pickup-Rumpeln)
+     und `Pitch Max`-gekoppelter 4.-Ord.-Butterworth-LPF (`fc = 2,2 * maxHz`,
+     geklemmt auf `[100 Hz, 0,42 * fsDec]`) auf der dezimierten Analysekopie.
+   - Aktive Suchgrenze aus `Pitch Min` / `Pitch Max` (inkl. Langpfad-Skip ab
+     `Pitch Min >= 100 Hz`); `[fMinHz, fMaxHz]`-Prüfung bleibt maßgeblich (D6).
+   - Parabolisch interpolierte Subharmonik-Prüfung (`2*tau0` / `3*tau0`, nur bei
+     `cm0 > 0,025` und ≥ 30 % tieferem Tal) + Kurz-/Langpfad-Arbitrierung für
+     Bass-Obertöne (≥ 100 Hz, `cL > cS + 0,035`).
+   - `PL_PitchResult.onset` + 60-ms-RMS-Hüllkurve (`rmsSlow`) für Legato-Pluck-
+     Reset (greift nicht bei pegelkonstanten Schritten wie D7).
+2. **PSOLA-Bass & Anti-Aliasing (`src/dsp/pl_psola.{h,c}`):**
+   - `PL_PSOLA_MIN_HZ` von `60,0` auf `25,0 Hz` abgesenkt (`PL_PSOLA_REF_HZ = 130,0`
+     unverändert → Latenz bleibt 738 Samples).
+   - `pl_psola_voice_snap_period()` + automatischer Sprung-Snap nach 2 Blöcken
+     bei `|log2(T_tgt / T_cur)| > 0,125` (> 1,5 HT; Vibrato V1–V4 unberührt).
+   - 4.-Ord.-Butterworth-AA-Tiefpass (`fc = 0,42 * sr / factor`, aktiv ab
+     `factorCur > 1,02`) auf parallelem `aaRing`; `factor <= 1,02` und Dry-
+     Passthrough lesen weiter roh aus `inRing` (Unity bit-identisch).
+3. **Einheitliche Parameter & Onset-Weitergabe (`pl_psola`, `pl_psync`, `pl_voice_pool`, `pl_poly_engine`, `pl_poly_swap`, `pl_instance`):**
+   - `glideMs` im `log2`-Raum und `reset_factor`/`smoothed_factor` einheitlich auf
+     Vocoder, PSOLA und Pitch-Sync FFT; `note_on`/`hold_note`/`takeover_note`/
+     `snap_voice_factor` setzen alle Motor-Handles konsistent.
+   - `PL_POLY_JUMP_CONFIRM_FRAMES` von `3` auf `2` verkürzt (`attack` A4 hält
+     Einzel-Ausreißer weiter ab); Onset-Weitergabe (`_ex`) snappt Faktor und
+     PSOLA-Periode sofort; geweckte Direkt-/LPC-Pfade starten direkt am Zielfaktor.
+4. **Regressionssuite (`tests/bass_tracking_test.c`):** BT1–BT8 inkl. RT-Guard
+   unter `ctest` (`bass_tracking`, Label `core`).
+
+**Vorher/Nachher-Vergleich (`tmp/bass_pkg_b_bench`, Release `-O3`, 48 kHz, Block 128):**
+
+| Szenario | Messgröße | Vorher | Nachher |
+|---|---|---|---|
+| **B1** 5-Saiter-Detektor (`B0..G2`) | Mittl. Fehler / Oktavfehler / Lock | ≤ 0,01 ct / 0,00 % / 125,5 ms | ≤ 0,01 ct / 0,00 % / 125,5 ms |
+| **B2** Legato `B0→E1→A1→E1` | Konvergenz ≤ 30 ct (`B0→E1` / `E1→A1` / `A1→E1`) | 112,1 / 56,1 / 106,8 ms | **101,5 / 50,8 / 90,8 ms** (0 Oktav-Fehllocks) |
+| **B3** `Pitch Max` 55 Hz + 2,5 kHz | Voiced / Fehler (`max=1200` vs `500`) / `FREE` Audio `max\|diff\|` | 100 % / 48,45 % vs 51,55 % / 48,45 % / `0` | 100 % / 100 % vs **100 % / 0,00 %** / **`0`** |
+| **B4** PSOLA `FREE` `B0` (+12 / +24 st) | Steady-f0-Fehler | −1225,48 ct / +1141,87 ct | **+0,02 ct / +0,07 ct** |
+| **B4** PSOLA `FREE` `E1` (+12 / +24 st) | Steady-f0-Fehler | −905,85 ct / +668,18 ct | **+0,02 ct / +0,11 ct** |
+| **B4** 55 Hz obertonreich (+12 / +24 st) | Nicht-harmonisches Aliasing | −8,62 dBc / −3,82 dBc | **−27,35 dBc / −22,30 dBc** |
+| **B5** `MIDI_POLY` (Snap `E1→N40` / `A1→N45`) | Steady-Fehler / Konvergenz | −865,07 ct (489,3 ms) / +76,11 ct (−1,0 ms) | **−0,07 ct (126,7 ms) / −0,01 ct (41,3 ms)** |
+| **B5** `REFERENCE` (165 Hz → `E1` +12 st) | Steady-Fehler / Konvergenz | +3,55 ct / 286,7 ms | **+3,02 ct / 126,7 ms** |
+| **B6** `glideMs` (Vocoder / PSOLA / PSYNC) | `0 ms`@1 Hop / `150 ms`@50 ms / `150 ms`@150 ms | Voc `2,00/1,19/1,55`; PSOLA `1,00/1,00/1,00`; PSYNC `1,00/1,00/1,00` | **Alle 3:** `2,00` / `1,19–1,22` / **`1,5481`** |
+| **B7** Laufzeit (`Block 128`, Budget 2666,7 µs) | `pl_pitch_detect` / PSOLA 8 St. +24 st | 32,22 µs / 76,78 µs (0 Misses) | **30,77 µs / 78,57 µs** (0 Misses) |
+
+**QA:**
+- `build-core-check` (`-DPL_WITH_JUCE=OFF`): 70/78 grün, 5 übersprungen (`formant_nn`, `wav_parser`, `dataset_gen_*`), **nur die 3 bekannten Paket-C-Altlasten** (`psync_mod`, `psola_shift`, `psola_mix`) offen — 0 neue Regressionen.
+- `make test` & `make testnn`: jeweils 71–72 grün (inkl. `bass_tracking`, `ab_null`, `offline_render`, `instance_render`, `detection`, `deep_pitch`, `attack`, `psola_voice`, `psola_vibrato`, `psola_alias`, `psync`, `formant_nn` unter NN), 0 neue Regressionen; keine Referenzdatei geändert.
+- Release-Plugin-Builds `make` und `make buildnn` (VST3/LV2/Standalone) grün.
+- **ASan/UBSan** (`Debug -O1`, 10 Kern-Suites inkl. `bass_tracking`): **10/10 grün**.
+- **TSan** (`Debug -O1`, `PL_RACE_STRESS=1`): `detection`, `poly`, `reference`, `bass_tracking` sauber (0 Warnungen); `param_race` funktional `PASS` mit 1 vorbestehender Warnung in `sparta_pitchShift_setFormantMode` (Paket C/Threading-Hygiene, 0 Warnungen in Paket-B-Code).

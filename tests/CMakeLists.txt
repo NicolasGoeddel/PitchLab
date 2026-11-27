@@ -1058,6 +1058,14 @@ target_link_libraries(pl_psola_formant_switch_test PRIVATE pl_instance m)
 target_compile_options(pl_psola_formant_switch_test PRIVATE -Wall -Wextra)
 add_test(NAME psola_formant_switch COMMAND pl_psola_formant_switch_test)
 
+# Paket B: 5-Saiter-E-Bass-Erkennung, PSOLA 25 Hz + Anti-Aliasing,
+# einheitliches glideMs/Snap/Onset ueber alle 3 Motoren, REFERENCE-Modus & RT-Guard.
+add_executable(pl_bass_tracking_test bass_tracking_test.c)
+target_link_libraries(pl_bass_tracking_test PRIVATE pl_instance m)
+target_compile_options(pl_bass_tracking_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_bass_tracking_test)
+add_test(NAME bass_tracking COMMAND pl_bass_tracking_test)
+
 # ---------------------------------------------------------------------------
 # WP-47: Transienten-Sonde (tests/support/pl_transient_probe.{h,c}) als
 # wiederverwendbare Messhilfe fuer Motoren-Kandidaten (Multi-Resolution,
