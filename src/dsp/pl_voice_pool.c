@@ -162,6 +162,62 @@ static void voice_reset_all_factors(PL_Voice* vo, float factor)
         pl_psync_reset_factor((PL_Psync*)vo->psyncLpc, factor);
 }
 
+/* Setzt alle DSP-Puffer und Formant-Zustaende einer Stimme sauber auf null
+ * zurueck (allokationsfrei, Audio-Thread). Laeuft bei MIDI Note-On auf einer
+ * zuvor benutzten Stimme sowie beim Abschluss eines Voice-Steals. */
+static void voice_reset_dsp_state(const PL_VoicePool* pool, PL_Voice* vo,
+                                  float factor)
+{
+    int modeActive;
+    int sharedFull;
+
+    if (pool == NULL || vo == NULL)
+        return;
+
+    memset(vo->outFIFO, 0, sizeof(vo->outFIFO));
+    memset(vo->apX1, 0, sizeof(vo->apX1));
+    memset(vo->apY1, 0, sizeof(vo->apY1));
+    memset(vo->lpcResid, 0, sizeof(vo->lpcResid));
+    memset(vo->lpcOut, 0, sizeof(vo->lpcOut));
+
+    if (vo->psola != NULL)
+        pl_psola_voice_reset(vo->psola);
+    if (vo->psolaLpc != NULL)
+        pl_psola_voice_reset(vo->psolaLpc);
+    if (vo->psync != NULL)
+        pl_psync_reset((PL_Psync*)vo->psync);
+    if (vo->psyncLpc != NULL)
+        pl_psync_reset((PL_Psync*)vo->psyncLpc);
+    if (vo->lpc != NULL)
+        pl_lpc_reset((PL_Lpc*)vo->lpc);
+
+    vo->directWasRun = 0;
+    vo->directHasRun = 0;
+    vo->directWarm = 0;
+    vo->lpcWasRun = 0;
+    vo->lpcHasRun = 0;
+    vo->removeGain = 0.0f;
+    vo->warmInRms = 0.0f;
+    vo->warmPathRms = 0.0f;
+    vo->lastActiveFormant = 0;
+
+    modeActive = SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(pool->formantMode)
+                 || (pool->formantMode == SPARTA_PITCH_SHIFT_FORMANT_REMOVE);
+    sharedFull = (pool->lpcShared != NULL)
+                 && pl_lpc_shared_window_full(pool->lpcShared);
+    if (modeActive && sharedFull) {
+        /* Gemeinsame Analyse laeuft bereits: direkt auf dem LPC-Pfad starten
+         * (formantWarm == -1 haelt btgt auf 0.0f, ohne 200 ms Vorlauf). */
+        vo->formantBlend = 0.0f;
+        vo->formantWarm = -1;
+    } else {
+        vo->formantBlend = 1.0f;
+        vo->formantWarm = 0;
+    }
+
+    voice_reset_all_factors(vo, factor);
+}
+
 static void voice_apply_glide_ms(PL_Voice* vo, float ms)
 {
     if (vo == NULL)
@@ -310,13 +366,16 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
 #endif
     pool->nChannels  = nChannels;
 
-    /* Priming-Dauer = gemeldete Gruppenlaufzeit des aktiven Motors. Eine
-     * reaktivierte Stimme bleibt so lange stumm, bis die Engine diese
-     * Latenz mit dem AKTUELLEN Eingang durchlaufen hat. */
+    /* Priming-Dauer = gemeldete Gruppenlaufzeit des aktiven Motors (inkl.
+     * 128-Sample-Poly-Frame-FIFO fuer PSOLA und PSYNC). Eine reaktivierte
+     * Stimme bleibt so lange stumm, bis die Engine diese Latenz mit dem
+     * AKTUELLEN Eingang durchlaufen hat. lpcDelay bleibt davon unberuehrt. */
     if (pool->motor == PL_VOICE_MOTOR_PSOLA)
-        pool->primeSamples = pl_psola_nominal_latency(pool->sampleRate);
+        pool->primeSamples = PL_POLY_FRAME_SIZE
+                           + pl_psola_nominal_latency(pool->sampleRate);
     else if (pool->motor == PL_VOICE_MOTOR_PSYNC)
-        pool->primeSamples = pl_psync_nominal_latency(pool->psyncWindowMs,
+        pool->primeSamples = PL_POLY_FRAME_SIZE
+                           + pl_psync_nominal_latency(pool->psyncWindowMs,
                                                       pool->sampleRate);
     else
         pool->primeSamples = pl_latency_samples(pool->fftSize);
@@ -498,30 +557,7 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         vo->primeRemaining = 0;
         vo->ranSinceReset = 0;
         vo->gainInc = 0.0f;
-        memset(vo->apX1, 0, sizeof(vo->apX1));
-        memset(vo->apY1, 0, sizeof(vo->apY1));
-        memset(vo->outFIFO, 0, sizeof(vo->outFIFO));
-        vo->formantBlend = 1.0f;   /* Fix WP-48: Reset -> Direktpfad */
-        vo->formantWarm = 0;
-        vo->warmInRms = 0.0f;      /* Fix WP-72: Pegel-Einmessung */
-        vo->warmPathRms = 0.0f;
-        vo->lpcWasRun = 0;
-        vo->lpcHasRun = 0;
-        vo->directWarm = 0;
-        vo->directWasRun = 0;
-        vo->directHasRun = 0;
-        vo->lastActiveFormant = 0;
-        if (vo->lpc != NULL)
-            pl_lpc_reset((PL_Lpc*)vo->lpc);
-        if (vo->psola != NULL)
-            pl_psola_voice_reset(vo->psola);
-        if (vo->psolaLpc != NULL)
-            pl_psola_voice_reset(vo->psolaLpc);
-        if (vo->psync != NULL)
-            pl_psync_reset((PL_Psync*)vo->psync);
-        if (vo->psyncLpc != NULL)
-            pl_psync_reset((PL_Psync*)vo->psyncLpc);
-        voice_reset_all_factors(vo, 1.0f);
+        voice_reset_dsp_state(pool, vo, 1.0f);
     }
     /* Gemeinsamen Koeffizientenverlauf ebenfalls zuruecksetzen. */
     if (pool->lpcShared != NULL)
@@ -791,23 +827,16 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
         vo->factor = factor;
         vo->pendingFactor = factor;
         vo->gain = 0.0f;                       /* Attack-Blende startet bei 0 */
-        memset(vo->apX1, 0, sizeof(vo->apX1));
-        memset(vo->apY1, 0, sizeof(vo->apY1));
         vo->startOrder = ++pool->orderCounter;
-        /* Start = sofort: Faktor-Snap, damit die Engine NICHT vom zuletzt
-           gueltigen Faktor auf den Zielwert gleitet. Nur die Amplitude
-           (85-ms-Warmup) blendet ein, die Tonhoehe steht sofort. Wechsel
-           (Legato/Steal/Offset) laufen weiterhin ueber die Engine-Glaettung. */
-        voice_reset_all_factors(vo, factor);
-        /* Prime-on-Activate: Nur eine STIMVE, die seit dem letzten Reset schon
-           einmal lief (ranSinceReset), hat veraltete interne Engine-Puffer.
-           Sie wird vorgeprimt: die Engine laeuft ab jetzt mit dem AKTUELLEN
-           Eingang, ihr Ausgang bleibt aber stumm, bis die Latenz
-           (FRAME + FFT) durchlaufen ist (primeRemaining, budgetiert ueber je
-           ein Frame pro Hop). Danach -> ACTIVE mit kurzem Anticlick-Fade.
-           Eine FRISCHE Stimme (nie gelaufen) startet direkt ACTIVE: ihre
-           Engine ist bereits im Null-Zustand, die natuerliche Latenz reicht
-           (identisch zum bisherigen Verhalten, kein Sprung). */
+        /* Vorher benutzte Stimmen sauber zuruecksetzen, damit keine alten
+         * PSOLA/PSYNC/LPC/Vocoder-Reste in das Priming-/Fade-Fenster lecken. */
+        if (vo->ranSinceReset) {
+            voice_reset_dsp_state(pool, vo, factor);
+        } else {
+            memset(vo->apX1, 0, sizeof(vo->apX1));
+            memset(vo->apY1, 0, sizeof(vo->apY1));
+            voice_reset_all_factors(vo, factor);
+        }
         if (pool->primeSamples > 0 && vo->ranSinceReset) {
             vo->state = PL_VOICE_PRIMING;
             vo->primeRemaining = pool->primeSamples;
@@ -1179,10 +1208,10 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                         vo->note = vo->pendingNote;
                         vo->factor = vo->pendingFactor;
                         vo->pendingNote = -1;
-                        vo->state = PL_VOICE_ACTIVE; /* Warmup startet bei 0 */
-                        vo->gainInc = vo->attackInc;  /* volle 85-ms-Blende */
-                        memset(vo->apX1, 0, sizeof(vo->apX1));
-                        memset(vo->apY1, 0, sizeof(vo->apY1));
+                        voice_reset_dsp_state(pool, vo, vo->factor);
+                        vo->state = PL_VOICE_ACTIVE; /* Warmup startet bei 0 auf geleerten Puffern */
+                        vo->primeRemaining = 0;
+                        vo->gainInc = vo->attackInc;
                     } else {
                         vo->note = -1;
                         vo->state = PL_VOICE_IDLE;

@@ -157,9 +157,9 @@ int main(void)
 
     printf("PitchLab WP-48b - Motor-Schalter (SR %d, Block %d, FFT 4096)\n\n",
            PM_SR, PM_BLOCK);
-    printf("  Vocoder-Latenz: %d (Soll %d), PSOLA-Nominal: %d\n",
-           pl_instance_latency(s), PM_VOC_LAT, pl_psola_nominal_latency(
-               (double)PM_SR));
+    printf("  Vocoder-Latenz: %d (Soll %d), PSOLA-Nominal+Frame: %d\n",
+           pl_instance_latency(s), PM_VOC_LAT,
+           PL_LATENCY_FRAME + pl_psola_nominal_latency((double)PM_SR));
 
     /* Vorlauf mit dem Vocoder (Detektion einschwingen lassen). */
     pl_rt_guard_reset();
@@ -180,8 +180,9 @@ int main(void)
     pl_instance_state_get(s, &st1);
     report("M2", ok
                  && pl_instance_get_motor(s) == 1
-                 && pl_instance_latency(s) == pl_psola_nominal_latency(
-                        (double)PM_SR)
+                 && pl_instance_latency(s)
+                        == PL_LATENCY_FRAME
+                           + pl_psola_nominal_latency((double)PM_SR)
                  && pl_instance_latency(s) <= (int)(0.020 * PM_SR),
            "PSOLA aktiv, Latenz folgt der aktiven Engine (<= 20 ms)");
 
@@ -222,9 +223,10 @@ int main(void)
     ok = pump_to_motor(s, &b, in, out, 1, 4000);
     report("M6a", ok
                   && pl_instance_get_motor(s) == 1
-                  && pl_instance_latency(s) == pl_psola_nominal_latency(
-                         (double)PM_SR),
-           "engineMotor=1 -> PSOLA aktiv, Latenz 2 Perioden");
+                  && pl_instance_latency(s)
+                         == PL_LATENCY_FRAME
+                            + pl_psola_nominal_latency((double)PM_SR),
+           "engineMotor=1 -> PSOLA aktiv, Latenz 128 + 2 Perioden");
     pl_instance_set_param(s, PL_PARAM_ENGINE_MOTOR, 0.0);
     ok = pump_to_motor(s, &b, in, out, 0, 4000);
     report("M6b", ok
@@ -250,9 +252,10 @@ int main(void)
             pl_instance_state_get(s2, &stStart);
             report("M7", pl_instance_get_motor(s2) == 1
                          && pl_instance_latency(s2)
-                                == pl_psola_nominal_latency((double)PM_SR)
+                                == PL_LATENCY_FRAME
+                                   + pl_psola_nominal_latency((double)PM_SR)
                          && stStart.polyBuildCount == 1,
-                   "Start im PSOLA-Motor, ein Build, Latenz 738");
+                   "Start im PSOLA-Motor, ein Build, Latenz 866");
         } else {
             report("M7", 0, "Instanz/Prepare fehlgeschlagen");
         }

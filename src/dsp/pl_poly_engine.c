@@ -195,9 +195,10 @@ static int poly_latency(const PL_PolyEngine* eng)
 {
     int fft;
     if (eng != NULL && eng->motor == PL_VOICE_MOTOR_PSOLA)
-        return pl_psola_nominal_latency(eng->sampleRate);
+        return PL_POLY_FRAME_SIZE + pl_psola_nominal_latency(eng->sampleRate);
     if (eng != NULL && eng->motor == PL_VOICE_MOTOR_PSYNC)
-        return pl_psync_nominal_latency(eng->psyncWindowMs, eng->sampleRate);
+        return PL_POLY_FRAME_SIZE
+             + pl_psync_nominal_latency(eng->psyncWindowMs, eng->sampleRate);
     fft = (eng != NULL && eng->fftSize > 0) ? eng->fftSize : PL_POLY_FFT_SIZE;
     return pl_latency_samples(fft);
 }
