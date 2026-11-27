@@ -53,9 +53,11 @@
 #define PL_FIR_TAPS            ( 64 )
 #define PL_ANALYSIS_WIN        ( 512 )  /* kurzer Pfad N'=512 (42,7 ms @12 kHz) */
 #define PL_ANALYSIS_WIN_LONG   ( 1024 ) /* langer Pfad N'=1024 (85,3 ms @12 kHz) */
+#define PL_ANALYSIS_WIN_ULTRA  ( 192 )  /* adaptiver Ultrakurz-Pfad (16,0 ms @12 kHz) */
 #define PL_ANALYSIS_HOP        ( 64 )   /* 5,3 ms @12 kHz             */
 #define PL_F_MIN_HZ            ( 25.0 ) /* untere Grenze (langer Pfad) */
 #define PL_F_SHORT_MIN_HZ      ( 55.0 ) /* untere Grenze kurzer Pfad  */
+#define PL_F_ULTRA_MIN_HZ      ( 120.0 )/* untere Grenze Ultrakurz    */
 #define PL_F_MAX_HZ            ( 1200.0 )
 #define PL_LOW_SPLIT_HZ        ( 100.0 )/* unterhalb -> langer Pfad    */
 #define PL_TAU_SMOOTH_SEC      ( 0.025 ) /* 1-Pol Glaettung (Noten/Pitch) */
@@ -80,11 +82,13 @@ struct PL_PitchDetector {
     /* Geometrie */
     int    win;            /* kurzes Analysefenster */
     int    winLong;        /* langes Analysefenster */
+    int    winUltra;       /* ultrakurzes Analysefenster (Melisma-Fallback) */
     int    hop;
     int    tauMin;         /* kurzer Pfad */
     int    tauMax;
     int    tauMinLong;     /* langer Pfad */
     int    tauMaxLong;
+    int    tauMaxUltra;    /* ultrakurzer Pfad */
     int    bufLen;         /* Ring-/Arbeitspuffer (langer Pfad) */
 
     /* Anti-Alias-FIR */
@@ -115,8 +119,10 @@ struct PL_PitchDetector {
     /* Vorallokierte Real-FFT-Kreuzkorrelation fuer YIN (0 Alloc im Audio-Pfad). */
     void*          fftShort;
     void*          fftLong;
+    void*          fftUltra;
     int            nfftShort;
     int            nfftLong;
+    int            nfftUltra;
     float*         fftBufA;
     float*         fftBufB;
     float_complex* fftSpecA;
@@ -310,11 +316,13 @@ PL_PitchDetector* pl_pitch_detect_create(void)
     d->rmsGate   = 0.0005f;   /* ~ -66 dBFS */
     d->win       = PL_ANALYSIS_WIN;
     d->winLong   = PL_ANALYSIS_WIN_LONG;
+    d->winUltra  = PL_ANALYSIS_WIN_ULTRA;
     d->hop       = PL_ANALYSIS_HOP;
     d->tauMin    = 10;
     d->tauMax    = 219;
     d->tauMinLong = 10;
     d->tauMaxLong = 480;
+    d->tauMaxUltra = 100;
     d->bufLen    = PL_ANALYSIS_WIN_LONG + d->tauMaxLong + 2;
 
     pl_pitch_detect_reset(d);
@@ -327,6 +335,7 @@ void pl_pitch_detect_destroy(PL_PitchDetector** d)
         return;
     pl_rfft_destroy(&(*d)->fftShort);
     pl_rfft_destroy(&(*d)->fftLong);
+    pl_rfft_destroy(&(*d)->fftUltra);
     free((*d)->fftBufA);
     free((*d)->fftBufB);
     free((*d)->fftSpecA);
@@ -360,9 +369,10 @@ void pl_pitch_detect_prepare(PL_PitchDetector* d, double sampleRate)
     fsDec = sampleRate / (double)d2;
     d->fsDec = fsDec;
 
-    d->win     = PL_ANALYSIS_WIN;
-    d->winLong = PL_ANALYSIS_WIN_LONG;
-    d->hop     = PL_ANALYSIS_HOP;
+    d->win      = PL_ANALYSIS_WIN;
+    d->winLong  = PL_ANALYSIS_WIN_LONG;
+    d->winUltra = PL_ANALYSIS_WIN_ULTRA;
+    d->hop      = PL_ANALYSIS_HOP;
 
     /* Kurzer Pfad: 55..1200 Hz (unveraendert). */
     d->tauMin = (int)floor(fsDec / PL_F_MAX_HZ);
@@ -378,12 +388,18 @@ void pl_pitch_detect_prepare(PL_PitchDetector* d, double sampleRate)
     if (d->tauMaxLong <= d->tauMinLong)
         d->tauMaxLong = d->tauMinLong + 1;
 
+    /* Ultrakurzer Pfad: 120..1200 Hz (vorallokiert, kein Audio-Alloc). */
+    d->tauMaxUltra = (int)ceil(fsDec / PL_F_ULTRA_MIN_HZ);
+    if (d->tauMaxUltra <= d->tauMin)
+        d->tauMaxUltra = d->tauMin + 1;
+
     /* Ring muss das lange Fenster + groessten tau aufnehmen. */
     d->bufLen = d->winLong + d->tauMaxLong + 2;
 
     /* Puffer (neu) allokieren - ausschliesslich hier, nie im Audio-Pfad. */
     pl_rfft_destroy(&d->fftShort);
     pl_rfft_destroy(&d->fftLong);
+    pl_rfft_destroy(&d->fftUltra);
     free(d->fftBufA);
     free(d->fftBufB);
     free(d->fftSpecA);
@@ -395,11 +411,13 @@ void pl_pitch_detect_prepare(PL_PitchDetector* d, double sampleRate)
     free(d->cmndf);
     d->nfftShort = pl_next_pow2(d->win + d->tauMax);
     d->nfftLong  = pl_next_pow2(d->winLong + d->tauMaxLong);
+    d->nfftUltra = pl_next_pow2(d->winUltra + d->tauMaxUltra);
     {
         const int maxNfft = (d->nfftLong > d->nfftShort)
                             ? d->nfftLong : d->nfftShort;
         pl_rfft_create(&d->fftShort, d->nfftShort);
         pl_rfft_create(&d->fftLong, d->nfftLong);
+        pl_rfft_create(&d->fftUltra, d->nfftUltra);
         d->fftBufA  = (float*)calloc((size_t)maxNfft, sizeof(float));
         d->fftBufB  = (float*)calloc((size_t)maxNfft, sizeof(float));
         d->fftSpecA = (float_complex*)calloc((size_t)(maxNfft / 2 + 1),
@@ -594,11 +612,22 @@ static void pl_analyse_window(PL_PitchDetector* d,
     double rms = 0.0;
     double f0raw = 0.0;
     const int total = W + tauMax;
-    const int useShort = (total <= d->nfftShort);
-    void* const fft = useShort ? d->fftShort : d->fftLong;
-    const int nfft = useShort ? d->nfftShort : d->nfftLong;
-    const int half = nfft / 2;
+    void* fft;
+    int nfft;
+    int half;
     double E0;
+
+    if (d->fftUltra != NULL && total <= d->nfftUltra) {
+        fft = d->fftUltra;
+        nfft = d->nfftUltra;
+    } else if (total <= d->nfftShort) {
+        fft = d->fftShort;
+        nfft = d->nfftShort;
+    } else {
+        fft = d->fftLong;
+        nfft = d->nfftLong;
+    }
+    half = nfft / 2;
 
     /* Prefix-Summe der Quadrate ueber [0 .. W + tauMax - 1] und RMS (VAD). */
     d->prefixSq[0] = 0.0;
@@ -676,11 +705,12 @@ static void pl_analyse_window(PL_PitchDetector* d,
         }
 
         /* Subharmonische Verifikation fuer Signale mit schwachem Grundton
-         * (z. B. E-Bass): nur wenn der parabolisch interpolierte Talwert von
-         * tau0 deutlich unrein ist (cm0 > 0.04) und 2*tau0 / 3*tau0 ein
-         * sowohl relativ deutlich tieferes (< 55 % von cm0) als auch absolut
-         * tiefes Tal (cmM < 0.08) unterhalb der Schwelle besitzt. Das
-         * verhindert falsche 27.5-Hz-Halbierungen auf abklingenden Bass-Tails. */
+         * (z. B. E-Bass <= 160 Hz): nur wenn der parabolisch interpolierte
+         * Talwert von tau0 deutlich unrein ist (cm0 > 0.04) und 2*tau0 /
+         * 3*tau0 ein sowohl relativ deutlich tieferes (< 55 % von cm0) als
+         * auch absolut tiefes Tal (cmM < 0.08) unterhalb der Schwelle besitzt,
+         * UND die Ziel-Frequenz <= 160 Hz liegt (Gesang oberhalb 160 Hz wird
+         * nie durch Oberton-Schwebungen eine Oktave nach unten gezogen). */
         {
             const double cm0 = pl_cmndf_interp_min(d->cmndf, tau0, tauMin, tauMax);
             if (foundBelowThr && cm0 > 0.04) {
@@ -722,14 +752,13 @@ static void pl_analyse_window(PL_PitchDetector* d,
             }
         }
 
-        /* Umgekehrter Schutz gegen falsche Oktav-Halbierung (z. B. 55 Hz ->
-         * 27.5 Hz auf abklingenden Bass-Tails): wenn tau0 durch Schwebung
-         * knapp ueber thr rutscht und YIN erst bei 2*T zuschlaegt, liegt bei
-         * tau0/2 bereits ein klares periodisches Tal (cmHalf < 0.30). Die
-         * tiefere Oktave tau0 bleibt nur dann bestehen, wenn sie sowohl
-         * absolut tief (cm0 < 0.08) als auch deutlich tiefer als tau0/2
-         * (< 55 % von cmHalf) ist. */
-        if (tau0 >= 2 * tauMin) {
+        /* Umgekehrter Schutz gegen falsche Bass-Oktav-Halbierung (z. B. 55 Hz
+         * -> 27.5 Hz auf abklingenden Bass-Tails): ausschliesslich fuer tiefe
+         * Bass-Kandidaten (< 100 Hz) pruefen, ob bei tau0/2 ein sauberes
+         * periodisches Tal vorliegt (cmH < thr * 1.5 && cmH < 0.25). Ein
+         * sauberer Grundton wird nie fuer eine unsaubere Halbperiode
+         * verworfen (cmH <= cm0Cur * 2.5). */
+        if (tau0 >= 2 * tauMin && (d->fsDec / (double)tau0) < 100.0) {
             int center = tau0 / 2;
             int loH = (int)floor(0.94 * (double)center);
             int hiH = (int)ceil(1.06 * (double)center);
@@ -748,11 +777,14 @@ static void pl_analyse_window(PL_PitchDetector* d,
                 }
                 isLocalMinH = (tauH == tauMin || d->cmndf[tauH] <= d->cmndf[tauH - 1])
                            && (tauH == tauMax || d->cmndf[tauH] <= d->cmndf[tauH + 1]);
-                if (isLocalMinH && minValH < 0.65) {
+                if (isLocalMinH) {
                     cmH = pl_cmndf_interp_min(d->cmndf, tauH, tauMin, tauMax);
                     cm0Cur = pl_cmndf_interp_min(d->cmndf, tau0, tauMin, tauMax);
-                    if (!(cm0Cur < 0.08 && cm0Cur < 0.55 * cmH))
+                    if (cmH < thr * 1.5 && cmH < 0.25
+                        && !(cm0Cur < 0.08 && cm0Cur < 0.55 * cmH)
+                        && cmH <= cm0Cur * 2.5) {
                         tau0 = tauH;
+                    }
                 }
             }
         }
@@ -884,6 +916,39 @@ static void pl_analyse_frame(PL_PitchDetector* d)
                && isfinite(f0S)
                && (f0S >= PL_F_SHORT_MIN_HZ * 0.9)
                && (f0S <= PL_F_MAX_HZ * 1.1);
+
+        /* Adaptives Ultrakurz-Fenster (21.3 ms @ 12 kHz) fuer schnelles,
+         * weites Melisma-Vibrato: laeuft NUR wenn der 42.7-ms-Pfad unter das
+         * Gate faellt, das Signal klar aktiv ist und bereits >= 140 Hz
+         * getrackt wurde (oder minHz >= 140 Hz). */
+        if (!shortOK
+            && rmsShort >= 2.0 * (double)d->rmsGate
+            && ((d->prevVoiced && d->stableValid && d->stableF0 >= 140.0)
+                || lo >= 140.0)) {
+            const int uLen = d->winUltra + d->tauMaxUltra + 2;
+            if (uLen <= d->bufLen && d->tauMaxUltra > tauMinShortEff) {
+                const float* wu = d->work + (d->bufLen - uLen);
+                double f0U = 0.0, cU = 0.0, rU = 0.0;
+                const double gateVal = (double)PL_ATOMIC_LOAD_RLX(&d->gate);
+                const int contLoud = d->prevVoiced && d->rmsSlow > 0.0
+                                  && rmsShort >= 0.4 * d->rmsSlow;
+                const double gateEff = contLoud
+                    ? ((gateVal > 0.12) ? (gateVal - 0.12) : 0.0)
+                    : gateVal;
+                pl_analyse_window(d, wu, d->winUltra, tauMinShortEff,
+                                  d->tauMaxUltra, &f0U, &cU, &rU);
+                if (cU >= gateEff
+                    && rU >= (double)d->rmsGate
+                    && isfinite(f0U)
+                    && f0U >= PL_F_ULTRA_MIN_HZ * 0.9
+                    && f0U <= PL_F_MAX_HZ * 1.1) {
+                    f0S = f0U;
+                    cS  = cU;
+                    rS  = rU;
+                    shortOK = 1;
+                }
+            }
+        }
 
         mayBeBassHarmonic = (lo < PL_LOW_SPLIT_HZ)
                          && shortOK
@@ -1104,6 +1169,7 @@ int pl_pitch_detect_process(PL_PitchDetector* d,
         return 0;
     if (d->ring == NULL || d->work == NULL || d->diff == NULL
         || d->cmndf == NULL || d->fftShort == NULL || d->fftLong == NULL
+        || d->fftUltra == NULL
         || d->fftBufA == NULL || d->fftBufB == NULL || d->fftSpecA == NULL
         || d->fftSpecB == NULL || d->prefixSq == NULL)
         return 0;
