@@ -1939,8 +1939,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 }
 
                 /* Paket D: Unvoiced-/Transienten-Bypass NACH Motor + LPC-Synthese. */
-                if (anyBypass && eng->motor != PL_VOICE_MOTOR_VOCODER
-                    && fabsf(vo->factor - 1.0f) > 1.0e-3f) {
+                if (anyBypass && eng->motor != PL_VOICE_MOTOR_VOCODER) {
                     int j;
                     for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {
                         const float b = tbEnv[j];

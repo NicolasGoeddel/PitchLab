@@ -14,7 +14,6 @@
 #define PL_WSOLA_SANITIZE        ( 1.0e-20f )
 #define PL_WSOLA_DEFAULT_GLIDE   ( 10.0 )
 #define PL_WSOLA_FADE_MS         ( 5.0 )
-#define PL_WSOLA_UNITY_EPS       ( 1.0e-3 )
 
 struct PL_WsolaVoice {
     double sampleRate;
@@ -364,8 +363,8 @@ static long long wsola_find_best_start(const PL_WsolaVoice* v, long long nom,
     float bestScore = -1.0e30f;
     int k;
 
-    /* Transparent passthrough near factor 1.0 or on very first frame. */
-    if (v->fresh || fabs(v->factorCur - 1.0) < PL_WSOLA_UNITY_EPS)
+    /* Snap to nominal only on very first frame; across factor 1.0 stay phase-continuous via NCC. */
+    if (v->fresh)
         return nom;
 
     /* Template energy (decimated by 4). */

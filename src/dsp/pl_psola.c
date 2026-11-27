@@ -41,8 +41,8 @@
  * Detektors daempfen und soll dem Vibrato (4 Hz) noch folgen. */
 #define PL_PSOLA_PERIOD_TAU_MS ( 60.0 )
 /* Ueberblendung zwischen Korn-Synthese und latenzrichtigem Rohsignal
- * (bei Faktor 1 gibt es nichts zu verschieben). */
-#define PL_PSOLA_PASS_TAU_MS   ( 2.0 )
+ * (bei stabilem Faktor 1 gibt es nichts zu verschieben). */
+#define PL_PSOLA_PASS_TAU_MS   ( 12.0 )
 /* Einblender nach einem Voice-Start: verhindert den Startklick, wenn die
  * Stimme waehrend laufenden Materials einsetzt. */
 #define PL_PSOLA_FADE_MS       ( 5.0 )
@@ -51,8 +51,6 @@
  * auf dem Wert aus dem Einschwingen ein (gemessen -50 ct Offset bei Faktor
  * 2.0). Stattdessen glaettet 60 ms plus Median-5 das Frame-Rauschen weg. */
 #define PL_PSOLA_PERIOD_HYST   ( 0.0 )
-/* |f-1| unter dieser Schwelle: Durchreichen statt Korn. */
-#define PL_PSOLA_UNITY_EPS     ( 1.0e-3 )
 
 struct PL_PsolaVoice {
     double sampleRate;
@@ -101,6 +99,7 @@ struct PL_PsolaVoice {
 
     double passMix;          /* 0 = Korn, 1 = Rohsignal                     */
     double passCoef;         /* Rampen-Koeffizient pro Sample               */
+    int    unityHoldSamples; /* Hysterese-Zaehler fuer stabilen Faktor 1.0  */
     double fadeGain;         /* Einblender nach Reset                       */
     double fadeCoef;
     int    fresh;            /* 1 = erster Block nach Reset                 */
@@ -323,8 +322,9 @@ void pl_psola_voice_reset(PL_PsolaVoice* v)
     v->anchorValid  = 0;
     v->factorTarget = 1.0;
     v->factorCur    = 1.0;
-    v->passMix      = 0.0;
-    v->fadeGain     = 0.0;
+    v->passMix          = 0.0;
+    v->unityHoldSamples = 0;
+    v->fadeGain         = 0.0;
     v->fresh        = 1;
 }
 
@@ -723,9 +723,19 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
 
             for (ch = 0; ch < v->nChannels; ++ch) {
                 const double a = aPos + vv * p;
-                const float* srcRing = (f > 1.02) ? v->aaRing[ch]
-                                                  : v->inRing[ch];
-                const float s = psola_read_in(v, ch, srcRing, a);
+                const double aaMix = (f <= 1.02) ? 0.0
+                                   : ((f >= 1.08) ? 1.0 : (f - 1.02) / 0.06);
+                float s;
+                if (aaMix <= 0.0) {
+                    s = psola_read_in(v, ch, v->inRing[ch], a);
+                } else if (aaMix >= 1.0) {
+                    s = psola_read_in(v, ch, v->aaRing[ch], a);
+                } else {
+                    const float sIn = psola_read_in(v, ch, v->inRing[ch], a);
+                    const float sAa = psola_read_in(v, ch, v->aaRing[ch], a);
+                    s = (float)((1.0 - aaMix) * (double)sIn
+                                + aaMix * (double)sAa);
+                }
                 v->outAcc[ch][rIdx] += (float)(w * (double)s);
             }
             v->wsum[rIdx] += (float)w;
@@ -738,11 +748,19 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
         v->anchorValid = 1;
     }
 
-    /* 4. Ausgabe lesen, Rohsignal beimischen (Faktor 1), einblenden. */
+    /* 4. Ausgabe lesen, Rohsignal beimischen (nur bei stabilem Faktor 1), einblenden. */
     {
-        const double wantPass =
-            (fabs(v->factorCur - 1.0) < (double)PL_PSOLA_UNITY_EPS)
-                ? 1.0 : 0.0;
+        const int holdThresh = (int)(0.040 * v->sampleRate);
+        double wantPass;
+        if (fabs(v->factorTarget - 1.0) < 5.0e-4
+            && fabs(v->factorCur - 1.0) < 5.0e-4) {
+            if (v->unityHoldSamples < holdThresh)
+                v->unityHoldSamples += nSamples;
+        } else if (fabs(v->factorCur - 1.0) > 2.0e-3
+                   || fabs(v->factorTarget - 1.0) > 2.0e-3) {
+            v->unityHoldSamples = 0;
+        }
+        wantPass = (v->unityHoldSamples >= holdThresh) ? 1.0 : 0.0;
 
         for (i = 0; i < nSamples; ++i) {
             const long long oi = v->readAbs + i;
@@ -756,6 +774,8 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
                 v->passMix -= (v->passMix - wantPass) * v->passCoef;
             if (v->passMix < 1.0e-6)
                 v->passMix = 0.0;
+            else if (v->passMix > 1.0 - 1.0e-7)
+                v->passMix = 1.0;
 
             if (v->fadeGain < 1.0) {
                 v->fadeGain += (1.0 - v->fadeGain) * v->fadeCoef;
