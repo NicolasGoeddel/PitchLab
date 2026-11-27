@@ -79,6 +79,10 @@ void pl_formant_nn_predict(PL_FormantNN* nn, const float* k, float factor,
 
     if (!(factor > 0.0f) || !isfinite((double)factor))
         factor = 1.0f;
+    if (factor < 0.25f)
+        factor = 0.25f;
+    if (factor > 4.0f)
+        factor = 4.0f;
 
     /* Eingang: normierte Quell-Koeffizienten plus Pitchfaktor in Oktaven.
      * Die Normierung stammt aus dem Modell (center_mean/std), nicht aus einer

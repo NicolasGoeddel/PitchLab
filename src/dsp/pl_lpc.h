@@ -96,8 +96,10 @@ double pl_lpc_preemphasis_alpha(double sampleRate);
 /* Koeffizienten werden alle PL_LPC_UPDATE Samples neu geschaetzt. */
 #define PL_LPC_UPDATE_SAMPLES   ( 128 )
 
-/* Anzahl gespeicherter Koeffizientensaetze (Zeitbezug, siehe oben). */
-#define PL_LPC_HISTORY          ( 32 )
+/* Anzahl gespeicherter Koeffizientensaetze (Zeitbezug, siehe oben).
+ * 256 * 128 = 32768 Samples (682 ms @ 48 kHz, 341 ms @ 96 kHz), deckt auch
+ * lange Pitch-Sync-Fenster (z. B. 80-200 ms) bei 96 kHz sauber ab. */
+#define PL_LPC_HISTORY          ( 256 )
 
 /* WP-63/WP-68: Bandwidth Expansion.
  * PL_LPC_BWE_BASE ist die Daempfung, die IMMER wirkt (auch bei Faktor 1):
