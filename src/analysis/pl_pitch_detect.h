@@ -38,6 +38,7 @@ typedef struct {
     int   voiced;      /* 1 = validierte Tonhoehe, 0 = unvoiced */
     int   midiNote;    /* 0..127 oder -1 (unvoiced/VAD) */
     float cents;       /* -50..+50 relativ zur naechsten Note */
+    int   onset;       /* 1 = neuer Attack oder Legato-Pluck-Onset auf diesem Frame */
 } PL_PitchResult;
 
 typedef struct PL_PitchDetector PL_PitchDetector;

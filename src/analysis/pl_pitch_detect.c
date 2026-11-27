@@ -93,6 +93,15 @@ struct PL_PitchDetector {
     int    firPos;
     int    decPhase;
 
+    /* Analyse-Vorfilter (ausschliesslich Analysepfad, Hauptaudio unberuehrt):
+     * 18 Hz 2.-Ord. Butterworth-HPF gegen Sub-20-Hz-Pickup-Rumpeln/DC und
+     * Pitch-Max-gekoppelter 4.-Ord. Butterworth-LPF gegen Bund-/Pick-Klicks. */
+    double hpfB0, hpfB1, hpfB2, hpfA1, hpfA2;
+    double hpfZ1, hpfZ2;
+    double lpfB0[2], lpfB1[2], lpfB2[2], lpfA1[2], lpfA2[2];
+    double lpfZ1[2], lpfZ2[2];
+    float  lpfLastMaxHz;
+
     /* Dezimiertes Signal (Ring) */
     float* ring;
     long long decCount;
@@ -119,6 +128,7 @@ struct PL_PitchDetector {
     double fastLog;        /* 1-Pol Zustand (Bend-Pfad) */
     double stableF0;       /* letzter geglaetteter Wert (Oktavschutz) */
     int    stableValid;
+    double rmsSlow;        /* 60-ms-RMS-Huellkurve fuer Legato-Pluck-Onset */
 
     double medHist[5];
     int    medPos;
@@ -200,6 +210,65 @@ static void pl_design_fir(PL_PitchDetector* d, double cutoffHz)
         for (k = 0; k < n; k++)
             d->firCoef[k] = (float)((double)d->firCoef[k] / sum);
     }
+}
+
+/* 4.-Ordnung Butterworth-Tiefpass fuer die Analyse (2 kaskadierte Biquads,
+ * Direct Form II Transposed), gekoppelt an Pitch Max
+ * (fc = 2.2 * maxHz, geklemmt auf [100 Hz, 0.42*fsDec]). */
+static void pl_update_analysis_lpf(PL_PitchDetector* d, float maxHz)
+{
+    static const double qStages[2] = { 0.541196100146197, 1.3065629648763766 };
+    double fc, w0, cs, sn;
+    int s;
+
+    if (d == NULL || !(d->fsDec > 0.0))
+        return;
+    if (!isfinite(maxHz) || maxHz <= 0.0f)
+        maxHz = (float)PL_F_MAX_HZ;
+    fc = 2.2 * (double)maxHz;
+    if (fc < 100.0)
+        fc = 100.0;
+    if (fc > 0.42 * d->fsDec)
+        fc = 0.42 * d->fsDec;
+
+    w0 = 2.0 * M_PI * fc / d->fsDec;
+    cs = cos(w0);
+    sn = sin(w0);
+
+    for (s = 0; s < 2; s++) {
+        double alpha = sn / (2.0 * qStages[s]);
+        double a0 = 1.0 + alpha;
+        d->lpfB0[s] = ((1.0 - cs) * 0.5) / a0;
+        d->lpfB1[s] = (1.0 - cs) / a0;
+        d->lpfB2[s] = ((1.0 - cs) * 0.5) / a0;
+        d->lpfA1[s] = (-2.0 * cs) / a0;
+        d->lpfA2[s] = (1.0 - alpha) / a0;
+    }
+    d->lpfLastMaxHz = maxHz;
+}
+
+/* 2.-Ordnung Butterworth-Hochpass bei 18 Hz auf fsDec (DC-/Pickup-Thump-Blocker). */
+static void pl_design_analysis_hpf(PL_PitchDetector* d)
+{
+    double fc, w0, cs, sn, alpha, a0;
+
+    if (d == NULL || !(d->fsDec > 0.0))
+        return;
+    fc = 18.0;
+    if (fc > 0.40 * d->fsDec)
+        fc = 0.40 * d->fsDec;
+
+    w0 = 2.0 * M_PI * fc / d->fsDec;
+    cs = cos(w0);
+    sn = sin(w0);
+    alpha = sn / sqrt(2.0);
+    a0 = 1.0 + alpha;
+
+    d->hpfB0 = ((1.0 + cs) * 0.5) / a0;
+    d->hpfB1 = (-(1.0 + cs)) / a0;
+    d->hpfB2 = ((1.0 + cs) * 0.5) / a0;
+    d->hpfA1 = (-2.0 * cs) / a0;
+    d->hpfA2 = (1.0 - alpha) / a0;
 }
 
 /* Ein Anti-Alias-FIR-Schritt um einen Host-Sample. */
@@ -351,6 +420,8 @@ void pl_pitch_detect_prepare(PL_PitchDetector* d, double sampleRate)
             cutoff = nyq;
         pl_design_fir(d, cutoff);
     }
+    pl_design_analysis_hpf(d);
+    pl_update_analysis_lpf(d, PL_ATOMIC_LOAD_RLX(&d->fMaxHz));
 
     pl_pitch_detect_reset(d);
 }
@@ -363,6 +434,12 @@ void pl_pitch_detect_reset(PL_PitchDetector* d)
     memset(d->firHist, 0, sizeof(d->firHist));
     d->firPos = 0;
     d->decPhase = 0;
+    d->hpfZ1 = 0.0;
+    d->hpfZ2 = 0.0;
+    d->lpfZ1[0] = 0.0;
+    d->lpfZ1[1] = 0.0;
+    d->lpfZ2[0] = 0.0;
+    d->lpfZ2[1] = 0.0;
     d->decCount = 0;
     d->lastAnalysis = 0;
 
@@ -377,6 +454,7 @@ void pl_pitch_detect_reset(PL_PitchDetector* d)
     d->fastLog = 0.0;
     d->stableF0 = 0.0;
     d->stableValid = 0;
+    d->rmsSlow = 0.0;
     d->medPos = 0;
     d->medCount = 0;
     d->octPending = 0;
@@ -478,6 +556,26 @@ void pl_pitch_detect_setResponsiveness(PL_PitchDetector* d, float factor)
     PL_ATOMIC_STORE_RLX(&d->resp, factor);
 }
 
+/* Parabolisch interpolierter Talwert der CMNDF um ein lokales Minimum tau,
+ * damit Diskretisierungsfehler bei kleinen Lags (z. B. 880 Hz -> tau=13,64)
+ * keinen scheinbar hohen Talwert gegenueber m*tau vortaeuschen. */
+static double pl_cmndf_interp_min(const double* cmndf, int tau,
+                                  int tauMin, int tauMax)
+{
+    double b = cmndf[tau];
+    if (tau > tauMin && tau < tauMax) {
+        double a = cmndf[tau - 1];
+        double c = cmndf[tau + 1];
+        double denom = a - 2.0 * b + c;
+        if (denom > 1e-12) {
+            double v = b - ((a - c) * (a - c)) / (8.0 * denom);
+            if (isfinite(v))
+                return (v < 0.0) ? 0.0 : v;
+        }
+    }
+    return b;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Rohe YIN/CMNDF-Analyse eines Fensters (ohne Glaettung/Zustand)             */
 /* -------------------------------------------------------------------------- */
@@ -550,26 +648,78 @@ static void pl_analyse_window(PL_PitchDetector* d,
     }
 
     /* Erster lokales Minimum unterhalb der Schwelle suchen. */
-    tau = tauMin;
-    while (tau <= tauMax && d->cmndf[tau] >= (double)PL_ATOMIC_LOAD_RLX(&d->threshold))
-        tau++;
+    {
+        const double thr = (double)PL_ATOMIC_LOAD_RLX(&d->threshold);
+        int foundBelowThr = 0;
 
-    if (tau > tauMax) {
-        /* Kein Kandidat unter der Schwelle: globales Minimum (Konfidenz
-           wird damit automatisch niedrig). */
-        tau0 = tauMin;
-        bestVal = d->cmndf[tauMin];
-        for (tau = tauMin + 1; tau <= tauMax; tau++) {
-            if (d->cmndf[tau] < bestVal) {
-                bestVal = d->cmndf[tau];
-                tau0 = tau;
+        tau = tauMin;
+        while (tau <= tauMax && d->cmndf[tau] >= thr)
+            tau++;
+
+        if (tau > tauMax) {
+            /* Kein Kandidat unter der Schwelle: globales Minimum (Konfidenz
+               wird damit automatisch niedrig). */
+            tau0 = tauMin;
+            bestVal = d->cmndf[tauMin];
+            for (tau = tauMin + 1; tau <= tauMax; tau++) {
+                if (d->cmndf[tau] < bestVal) {
+                    bestVal = d->cmndf[tau];
+                    tau0 = tau;
+                }
+            }
+        } else {
+            /* Zum lokalen Minimum absteigen. */
+            while (tau + 1 <= tauMax && d->cmndf[tau + 1] < d->cmndf[tau])
+                tau++;
+            tau0 = tau;
+            foundBelowThr = 1;
+        }
+
+        /* Subharmonische Verifikation fuer Signale mit schwachem Grundton
+         * (z. B. E-Bass): nur wenn der parabolisch interpolierte Talwert von
+         * tau0 kein reines Sinus-/Saegezahn-Tal ist (cm0 > 0.025) und
+         * 2*tau0 / 3*tau0 ein deutlich tieferes Tal (< 70 % von cm0)
+         * unterhalb der Schwelle besitzt. */
+        {
+            const double cm0 = pl_cmndf_interp_min(d->cmndf, tau0, tauMin, tauMax);
+            if (foundBelowThr && cm0 > 0.025) {
+                int bestTau = tau0;
+                double bestSubVal = cm0;
+                int bestM = 1;
+                int m;
+                for (m = 2; m <= 3; m++) {
+                    int center = m * tau0;
+                    int loM, hiM, tauM, idxM;
+                    double minVal, cmM;
+                    int isLocalMin;
+                    if (center > tauMax)
+                        break;
+                    loM = (int)floor(0.94 * (double)center);
+                    hiM = (int)ceil(1.06 * (double)center);
+                    if (loM < tauMin) loM = tauMin;
+                    if (hiM > tauMax) hiM = tauMax;
+                    tauM = loM;
+                    minVal = d->cmndf[loM];
+                    for (idxM = loM + 1; idxM <= hiM; idxM++) {
+                        if (d->cmndf[idxM] < minVal) {
+                            minVal = d->cmndf[idxM];
+                            tauM = idxM;
+                        }
+                    }
+                    isLocalMin = (tauM == tauMin || d->cmndf[tauM] <= d->cmndf[tauM - 1])
+                              && (tauM == tauMax || d->cmndf[tauM] <= d->cmndf[tauM + 1]);
+                    cmM = pl_cmndf_interp_min(d->cmndf, tauM, tauMin, tauMax);
+                    if (isLocalMin && minVal < thr && cmM < 0.70 * cm0) {
+                        if (bestM == 1 || cmM < 0.85 * bestSubVal) {
+                            bestTau = tauM;
+                            bestSubVal = cmM;
+                            bestM = m;
+                        }
+                    }
+                }
+                tau0 = bestTau;
             }
         }
-    } else {
-        /* Zum lokalen Minimum absteigen. */
-        while (tau + 1 <= tauMax && d->cmndf[tau + 1] < d->cmndf[tau])
-            tau++;
-        tau0 = tau;
     }
 
     /* Parabolische Interpolation um tau0.
@@ -654,7 +804,12 @@ static void pl_analyse_frame(PL_PitchDetector* d)
     PL_ATOMIC_ADD_ULL(&d->framesTotal, 1ull);
 
     if (rmsShort < (double)d->rmsGate && rmsLong < (double)d->rmsGate) {
+        double dt = (double)d->hop / d->fsDec;
+        double alphaRms = 1.0 - exp(-dt / 0.060);
         PL_ATOMIC_ADD_ULL(&d->framesSkippedSilence, 1ull);
+        d->rmsSlow += alphaRms * (rmsShort - d->rmsSlow);
+        if (d->rmsSlow < 1e-20)
+            d->rmsSlow = 0.0;
         d->last.confidence = 0.0f;
         d->last.rms        = (float)rmsShort;
         d->last.f0         = 0.0f;
@@ -662,6 +817,7 @@ static void pl_analyse_frame(PL_PitchDetector* d)
         d->last.voiced     = 0;
         d->last.midiNote   = -1;
         d->last.cents      = 0.0f;
+        d->last.onset      = 0;
         /* Glaettungszustand bleibt erhalten (wie im regulaeren unvoiced-Zweig). */
         d->prevVoiced = 0;
         return;
@@ -669,62 +825,97 @@ static void pl_analyse_frame(PL_PitchDetector* d)
 
     PL_ATOMIC_ADD_ULL(&d->framesExpensive, 1ull);
 
-    pl_analyse_window(d, ws, d->win, d->tauMin, d->tauMax, &f0S, &cS, &rS);
-
-    shortOK = (cS >= (double)PL_ATOMIC_LOAD_RLX(&d->gate))
-           && (rS >= (double)d->rmsGate)
-           && isfinite(f0S)
-           && (f0S >= PL_F_SHORT_MIN_HZ * 0.9)
-           && (f0S <= PL_F_MAX_HZ * 1.1);
-
-    /* Langer Pfad nur, wenn kurz unvoiced ist oder f0 < 100 Hz liefert. */
-    if (!(shortOK && f0S >= PL_LOW_SPLIT_HZ)) {
-        pl_analyse_window(d, d->work, d->winLong,
-                          d->tauMinLong, d->tauMaxLong, &f0L, &cL, &rL);
-        haveLong = 1;
-    }
-
-    longOK = haveLong
-          && (cL >= (double)PL_ATOMIC_LOAD_RLX(&d->gate))
-          && (rL >= (double)d->rmsGate)
-          && isfinite(f0L)
-          && (f0L >= PL_F_MIN_HZ * 0.9)
-          && (f0L <= PL_F_MAX_HZ * 1.1);
-
-    /* Auswahl: Prioritaet kurze Latenz (kurzer Pfad), langer Pfad nur fuer
-       tiefe/unklare Faelle. Mehrfach-Konsistenz uebernimmt die bestehende
-       Oktav-/Glaettungsstufe weiter unten. */
-    if (shortOK && f0S >= PL_LOW_SPLIT_HZ) {
-        cand = f0S;
-        confidence = cS;
-        rms = rS;
-        voiced = 1;
-    } else if (longOK) {
-        cand = f0L;
-        confidence = cL;
-        rms = rL;
-        voiced = 1;
-    } else if (shortOK) {
-        cand = f0S;
-        confidence = cS;
-        rms = rS;
-        voiced = 1;
-    } else {
-        confidence = cS;
-        rms = rS;
-        voiced = 0;
-    }
-
-    /* WP-62-Rest: Nutzer-Suchbereich. Ein Kandidat ausserhalb [minHz, maxHz]
-     * gilt als unvoiced (letzter gueltiger Wert wird gehalten), statt auf die
-     * Grenze geklemmt zu werden. Default 25/1200 Hz aendert das bisherige
-     * Verhalten nicht. Die physischen Pfadgrenzen oben bleiben unangetastet;
-     * diese Pruefung ist die zusaetzliche, einstellbare Huelle. */
-    if (voiced) {
+    {
         const double lo = (double)PL_ATOMIC_LOAD_RLX(&d->fMinHz);
         const double hi = (double)PL_ATOMIC_LOAD_RLX(&d->fMaxHz);
-        if ((lo > 0.0 && cand < lo) || (hi > 0.0 && cand > hi))
+        int tauMinShortEff = d->tauMin;
+        int tauMinLongEff  = d->tauMinLong;
+        int mayBeBassHarmonic;
+
+        if (hi > 0.0 && hi < PL_F_MAX_HZ) {
+            int tHi = (int)floor(d->fsDec / (hi * 1.15));
+            if (tHi > tauMinShortEff && tHi < d->tauMax)
+                tauMinShortEff = tHi;
+            if (tHi > tauMinLongEff && tHi < d->tauMaxLong)
+                tauMinLongEff = tHi;
+        }
+
+        pl_analyse_window(d, ws, d->win, tauMinShortEff, d->tauMax,
+                          &f0S, &cS, &rS);
+
+        shortOK = (cS >= (double)PL_ATOMIC_LOAD_RLX(&d->gate))
+               && (rS >= (double)d->rmsGate)
+               && isfinite(f0S)
+               && (f0S >= PL_F_SHORT_MIN_HZ * 0.9)
+               && (f0S <= PL_F_MAX_HZ * 1.1);
+
+        mayBeBassHarmonic = (lo < PL_LOW_SPLIT_HZ)
+                         && shortOK
+                         && (f0S >= PL_LOW_SPLIT_HZ)
+                         && (f0S <= 3.1 * PL_LOW_SPLIT_HZ)
+                         && (cS < 0.975);
+
+        /* Langer Pfad nur bei fMinHz < 100 Hz und Bedarf oder moeglichem Bass-Oberton. */
+        if ((lo < PL_LOW_SPLIT_HZ)
+            && (!(shortOK && f0S >= PL_LOW_SPLIT_HZ) || mayBeBassHarmonic)) {
+            pl_analyse_window(d, d->work, d->winLong,
+                              tauMinLongEff, d->tauMaxLong, &f0L, &cL, &rL);
+            haveLong = 1;
+        }
+
+        longOK = haveLong
+              && (cL >= (double)PL_ATOMIC_LOAD_RLX(&d->gate))
+              && (rL >= (double)d->rmsGate)
+              && isfinite(f0L)
+              && (f0L >= PL_F_MIN_HZ * 0.9)
+              && (f0L <= PL_F_MAX_HZ * 1.1);
+
+        /* Auswahl: kurzer Pfad fuer geringe Latenz, aber Bass-Subharmonik-Pruefung
+         * gegen Oktav-/Duodezim-Lock beim Anschlag. */
+        if (shortOK && f0S >= PL_LOW_SPLIT_HZ) {
+            if (longOK && f0L < PL_LOW_SPLIT_HZ) {
+                double ratio = f0S / f0L;
+                if ((fabs(ratio - 2.0) < 0.16 || fabs(ratio - 3.0) < 0.22)
+                    && cL > cS + 0.035) {
+                    cand = f0L;
+                    confidence = cL;
+                    rms = rL;
+                    voiced = 1;
+                } else {
+                    cand = f0S;
+                    confidence = cS;
+                    rms = rS;
+                    voiced = 1;
+                }
+            } else {
+                cand = f0S;
+                confidence = cS;
+                rms = rS;
+                voiced = 1;
+            }
+        } else if (longOK) {
+            cand = f0L;
+            confidence = cL;
+            rms = rL;
+            voiced = 1;
+        } else if (shortOK) {
+            cand = f0S;
+            confidence = cS;
+            rms = rS;
+            voiced = 1;
+        } else {
+            confidence = cS;
+            rms = rS;
             voiced = 0;
+        }
+
+        /* WP-62-Rest: Nutzer-Suchbereich. Ein Kandidat ausserhalb [minHz, maxHz]
+         * gilt als unvoiced (letzter gueltiger Wert wird gehalten), statt auf die
+         * Grenze geklemmt zu werden. */
+        if (voiced) {
+            if ((lo > 0.0 && cand < lo) || (hi > 0.0 && cand > hi))
+                voiced = 0;
+        }
     }
 
     d->last.confidence = (float)confidence;
@@ -732,21 +923,39 @@ static void pl_analyse_frame(PL_PitchDetector* d)
 
     if (voiced) {
         double dt = (double)d->hop / d->fsDec;
+        double alphaRms = 1.0 - exp(-dt / 0.060);
         double alpha, alphaFast;
         double medianLog;
-        /* Fast-Attack: erster stimmhafter Frame nach einer unvoiced-Phase.
+        /* Fast-Attack: erster stimmhafter Frame nach einer unvoiced-Phase oder
+         * ein echter Pluck-Onset im Legato (RMS-Sprung >= 1.85x + Tonhoehensprung).
          * Median- und Oktav-Historie werden zurueckgesetzt und der Wert ohne
-         * Kontinuitaets-/Glaettungsverzoegerung uebernommen. Damit steht die
-         * Tonhoehe am Attack sofort und wird nicht durch alte Frames
-         * verwaessert. */
+         * Kontinuitaets-/Glaettungsverzoegerung uebernommen. */
         const int rising = !d->prevVoiced;
+        int pluckOnset = 0;
 
-        if (rising) {
+        if (!rising && d->stableValid && d->rmsSlow > 0.0) {
+            double rmsRatio = rmsShort / d->rmsSlow;
+            double jumpSemis = fabs(12.0 * pl_log2(cand / d->stableF0));
+            if (rmsRatio >= 1.85
+                && rmsShort >= 4.0 * (double)d->rmsGate
+                && jumpSemis >= 0.8
+                && confidence >= 0.80) {
+                pluckOnset = 1;
+            }
+        }
+
+        if (d->rmsSlow <= 0.0 || rising || pluckOnset)
+            d->rmsSlow = rmsShort;
+        else
+            d->rmsSlow += alphaRms * (rmsShort - d->rmsSlow);
+
+        if (rising || pluckOnset) {
             d->octPending = 0;
             d->medPos = 0;
             d->medCount = 0;
             d->stableValid = 0;
         }
+        d->last.onset = (rising || pluckOnset) ? 1 : 0;
 
         /* Oktav-Kontinuitaetspruefung: bei einem Sprung von ~1 Oktave wird
            der kontinuitaetsnahe Kandidat verwendet, sofern der Sprung nicht
@@ -823,6 +1032,12 @@ static void pl_analyse_frame(PL_PitchDetector* d)
             }
         }
     } else {
+        double dt = (double)d->hop / d->fsDec;
+        double alphaRms = 1.0 - exp(-dt / 0.060);
+        d->rmsSlow += alphaRms * (rmsShort - d->rmsSlow);
+        if (d->rmsSlow < 1e-20)
+            d->rmsSlow = 0.0;
+        d->last.onset = 0;
         d->last.f0 = 0.0f;
         d->last.f0Fast = 0.0f;
         d->last.voiced = 0;
@@ -857,6 +1072,13 @@ int pl_pitch_detect_process(PL_PitchDetector* d,
         || d->fftSpecB == NULL || d->prefixSq == NULL)
         return 0;
 
+    /* Pitch-Max-gekoppelten Analyse-Tiefpass pro Block aktualisieren. */
+    {
+        float curMax = PL_ATOMIC_LOAD_RLX(&d->fMaxHz);
+        if (fabsf(curMax - d->lpfLastMaxHz) > 0.5f)
+            pl_update_analysis_lpf(d, curMax);
+    }
+
     for (i = 0; i < nSamples; i++) {
         float x = mono[i];
         float y;
@@ -867,9 +1089,30 @@ int pl_pitch_detect_process(PL_PitchDetector* d,
         y = pl_fir_step(d, x);
 
         if (++d->decPhase >= d->decim) {
+            double xd, yh, yl;
+            int s;
             d->decPhase = 0;
 
-            if (fabsf(y) < 1e-20f)
+            /* 18 Hz HPF + 4.-Ord. Pitch-Max-LPF nur auf der dezimierten Analysekopie. */
+            xd = (double)y;
+            yh = d->hpfB0 * xd + d->hpfZ1;
+            d->hpfZ1 = d->hpfB1 * xd - d->hpfA1 * yh + d->hpfZ2;
+            d->hpfZ2 = d->hpfB2 * xd - d->hpfA2 * yh;
+            if (fabs(d->hpfZ1) < 1e-20) d->hpfZ1 = 0.0;
+            if (fabs(d->hpfZ2) < 1e-20) d->hpfZ2 = 0.0;
+
+            yl = yh;
+            for (s = 0; s < 2; s++) {
+                double ys = d->lpfB0[s] * yl + d->lpfZ1[s];
+                d->lpfZ1[s] = d->lpfB1[s] * yl - d->lpfA1[s] * ys + d->lpfZ2[s];
+                d->lpfZ2[s] = d->lpfB2[s] * yl - d->lpfA2[s] * ys;
+                if (fabs(d->lpfZ1[s]) < 1e-20) d->lpfZ1[s] = 0.0;
+                if (fabs(d->lpfZ2[s]) < 1e-20) d->lpfZ2[s] = 0.0;
+                yl = ys;
+            }
+
+            y = (float)yl;
+            if (!isfinite(y) || fabsf(y) < 1e-20f)
                 y = 0.0f;
 
             d->ring[(int)(d->decCount % (long long)d->bufLen)] = y;
