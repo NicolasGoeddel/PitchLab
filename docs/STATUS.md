@@ -6489,3 +6489,37 @@ arbeiten über alle drei Motoren (Phase Vocoder, PSOLA, Pitch-Sync FFT) einheitl
 - Release-Plugin-Builds `make` und `make buildnn` (VST3/LV2/Standalone) grün.
 - **ASan/UBSan** (`Debug -O1`, 10 Kern-Suites inkl. `bass_tracking`): **10/10 grün**.
 - **TSan** (`Debug -O1`, `PL_RACE_STRESS=1`): `detection`, `poly`, `reference`, `bass_tracking` sauber (0 Warnungen); `param_race` funktional `PASS` mit 1 vorbestehender Warnung in `sparta_pitchShift_setFormantMode` (Paket C/Threading-Hygiene, 0 Warnungen in Paket-B-Code).
+
+### Paket B.1 — Real-Audio-Fixes: Pitch-Sync-OLA-Überlauf & 27,5-Hz-Subharmonik-Schutz (2026-11-27)  ✅
+
+**Was der Nutzer hört:** Auf echten 5-Saiter-E-Bass- und Gesangsaufnahmen (`./datasets/`) verschwinden die +45-dBFS-Ausreißer im Pitch-Sync-FFT-Motor komplett (`maxPeak < 0,88`, `0` Limiter-Clips statt vorher bis zu `188,2` / Limiter-Anschlag). Kurze Spielpausen zwischen Bassnoten lösen kein unnötiges `2048 ↔ 1024`-Umschalten mehr aus (`lastPeriod`-Halt), und abklingende `55-Hz`-Bass-Tails (`Bass D2`, `Bass Slow Riff`) brechen nicht mehr fälschlich auf `27,5 Hz` ein (`0` Fehldrops).
+
+**Umgesetzte Fixes:**
+
+1. **Pitch-Sync FFT (`src/dsp/pl_psync.c`):**
+   - `hop <= L / 4` (≥ 4× Hann²-Überlappung; gemeldete Latenz `3009` Samples @ 40 ms / 48 kHz unverändert) und während aktiver Überblendungen zusätzlich `runHop <= oldN / 4` mit exaktem `actualHop = q->hopCount` für die Phasenvocoder-Fortschreibung.
+   - `psync_pipe_out()`: Nenner-Untergrenze `0,25f` bei aktiver Überblendung (`crossfadeEnabled != 0`), damit unvollständige Fensterränder (`1/w²`) nicht um `100×–2000×` eskalieren (`P12`-Alt-Nachweis mit `crossfadeEnabled == 0` bleibt unverändert).
+   - `lastPeriod`: letzte gültige Periode über unvoiced-Lücken halten, damit `2048 ↔ 1024`-Flattern zwischen Bassnoten entfällt (frische Instanzen nutzen weiter den 200-Hz-Fallback, `P5` grün).
+2. **Pitch-Detektor (`src/analysis/pl_pitch_detect.c`):**
+   - Subharmonik-Prüfung in `pl_analyse_window()` verschärft (`cm0 > 0,04`, `cmM < 0,08`, `cmM < 0,55 * cm0`) und um einen symmetrischen `tau0 / 2`-Schutz ergänzt (wenn `tau0 / 2` bereits ein lokales Tal `< 0,65` hat, bleibt `tau0` nur bei `cm0 < 0,08 && cm0 < 0,55 * cmH` erhalten).
+3. **Synthetische Regressionstests:** `P15` in `tests/psync_test.c` (B0 `1024→2048`-Umschaltung + unvoiced-Pause mit `lastPeriod`-Prüfung) und `BT9` in `tests/bass_tracking_test.c` (abklingender 55-Hz-Tail + B0-Lock).
+
+**Vorher/Nachher-Vergleich auf realen Aufnahmen (`tmp/b1_bench`, Release `-O3`, Block 128, 48 kHz):**
+
+| Messung | Aufnahme / Szenario | Vorher | Nachher |
+|---|---|---|---|
+| **R1** Standalone `PL_Psync` (+12 st) | `Bass B0` (`maxPeak` / `nfftSw`) | `188,18` / `2` | **`0,45`** / **`1`** |
+| **R1** Standalone `PL_Psync` (+12 st) | `Bass E1` / `Bass Slow Riff` / `Basse Fast Riff` | `3,98` (`2`) / `2,59` (`14`) / `8,87` (`119`) | **`0,48`** (`1`) / **`0,69`** (`1`) / **`0,80`** (`3`) |
+| **R1** Standalone `PL_Psync` (+12 st) | `Bass Deep Slap` / `Nicolas Vowel A` | `0,84` (`31`) / `3,00` (`22`) | **`0,77`** (`1`) / **`0,38`** (`9`) |
+| **R2** `PL_Instance` (`FREE`, +12 st, PSYNC 40 ms) | `Bass B0` (`peak` / `clips` / `maxJump`) | `0,9661` / `2` / `1,2158` | **`0,5221`** / **`0`** / **`0,0081`** |
+| **R2** `PL_Instance` (`FREE`, +12 st, PSYNC 40 ms) | `Basse Fast Riff` / `Bass Deep Slap` (`clips`) | `0` / `0` (`peak 0,88 / 0,77`) | **`0`** / **`0`** (`peak 0,88 / 0,77`) |
+| **R3** Detektor (`< 30 Hz`-Drops / `octErr`) | `Bass D2` / `Bass Slow Riff` | `12` Drops / `5` Drops (`0` octErr) | **`0`** Drops / **`0`** Drops (`0` octErr) |
+| **R3** Detektor (`meanCents` / `octErr`) | `Bass B0` / `E1` / `A1` / `G2` | `-6,38`..`-3,95` ct (`0` octErr) | **`-6,38`..`-3,89` ct** (`0` octErr) |
+| **R4** Performance-Guard (4v / 8v PSYNC+Formant) | Mean (Max) / Misses (Budget 2666,7 µs) | 294,0 (962,8) / 452,6 (1669,3) µs, 0 Miss | **295,0 (907,4) / 446,9 (1606,1) µs**, **0 Miss** |
+
+**QA:**
+- `make test` (70/79 PASS, 6 Skipped, nur 3 vorbestehende Paket-C-Altlasten `psync_mod`, `psola_shift`, `psola_mix`), `make testnn` (71/79 PASS inkl. `formant_nn`, 5 Skipped, dieselben 3 Altlasten) und Core-only (`-DPL_WITH_JUCE=OFF -L core`: 75/78 PASS, 3 Altlasten) ohne neue Regressionen.
+- `ab_null`, `offline_render`, `instance_render` unverändert bit-identisch; `psync` (P1–P15), `bass_tracking` (BT1–BT9), `detection` (D1–D7), `deep_pitch` (V1/V2/V5) alle **PASS**.
+- `make` (`NN=0`) und `make buildnn` (`NN=1`): beide **PASS** (VST3, LV2, Standalone).
+- **ASan/UBSan** (`detection`, `poly`, `reference`, `deep_pitch`, `psync`, `bass_tracking`): **6/6 PASS**.
+- **TSan** (`PL_RACE_STRESS=1`, `detection`, `poly`, `psync`, `bass_tracking`): **4/4 PASS**.
