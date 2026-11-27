@@ -1066,6 +1066,17 @@ target_compile_options(pl_bass_tracking_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_bass_tracking_test)
 add_test(NAME bass_tracking COMMAND pl_bass_tracking_test)
 
+# Paket C: Formant-NN-Richtung, LPC-Kaltstart/Historie/Downshift,
+# 128-Sample-Latenzkorrektur, MIDI Note-On-Hygiene, +4-Oktaven-Bereich & RT-Guard.
+add_executable(pl_package_c_test package_c_test.c)
+target_link_libraries(pl_package_c_test PRIVATE pl_instance m)
+target_compile_options(pl_package_c_test PRIVATE -Wall -Wextra)
+if(PL_ENABLE_FORMANT_NN)
+    target_compile_definitions(pl_package_c_test PRIVATE PL_ENABLE_FORMANT_NN=1)
+endif()
+pl_add_rt_guard(pl_package_c_test)
+add_test(NAME package_c COMMAND pl_package_c_test)
+
 # ---------------------------------------------------------------------------
 # WP-47: Transienten-Sonde (tests/support/pl_transient_probe.{h,c}) als
 # wiederverwendbare Messhilfe fuer Motoren-Kandidaten (Multi-Resolution,

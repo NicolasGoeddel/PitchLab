@@ -87,7 +87,8 @@ Der frühere Faktor-Parameter `pitch` (0.25 … 4.0) heißt jetzt
 | String-Format | `+7.00 st` / `-12.00 st` (`juce::AudioParameterFloat`-Textformatierung) |
 
 Intern wird daraus der Engine-Faktor `2^(semitones/12)` gebildet und auf
-0.25 … 4.0 begrenzt (das entspricht exakt ±24 Halbtönen):
+0.25 … 16.0 begrenzt (das entspricht −24 … +48 Halbtönen inkl. MIDI/Offset-Kette;
+der Regler `pitchSemitones` selbst bleibt bei −24 … +24 Halbtönen):
 
 - **FREE:** Faktor = `pl_semitones_to_factor(pitchSemitones)`.
 - **MIDI_MONO:** Basis-Faktor aus der gespielten Note, danach globaler Offset
@@ -401,9 +402,9 @@ Faktor 1.0; bei Verlust wird der letzte gültige Faktor gehalten. Im
 **Belegt-Erkennung `input_2`:** gleitendes RMS-Fenster 100 ms, Hysterese
 −70 dBFS (ein) / −73 dBFS (aus), allokationsfrei. **Faktor:** 1-Pol-Glättung
 auf `log2` mit τ = 10 ms, Plausibilität **25–1200 Hz** (identisch zum
-Hauptdetektor, Zweipfad), Clamp 0.25–4.0. Bei Verlust wird der letzte gültige
+Hauptdetektor, Zweipfad), Clamp 0.25–16.0 (−2 bis +4 Oktaven; ab Paket C). Bei Verlust wird der letzte gültige
 Faktor **gehalten**; Verhältnisse nahe 1/2, 2/1, 3/2 bleiben unangetastet,
-nur Ausreißer (< 1/4 oder > 4) gelten als Detektionsfehler.
+nur Ausreißer (< 1/4 oder > 16) gelten als Detektionsfehler.
 
 ### Migration alter States
 
@@ -543,7 +544,7 @@ Bis WP-46 gab es genau einen Weg, Tonhöhe zu verschieben: den Phasen-Vocoder.
 | Wahl | Index | Was du hörst | Gemeldete Latenz (48 kHz, FFT 4096) |
 |---|---|---|---|
 | `Phase Vocoder` | 0 (Default) | bisheriger Klang, weich, formantstabil | 4224 Samples ≈ 88 ms |
-| `PSOLA` | 1 | körnige Synthese auf der Pitch-Periode, kürzere Verzögerung, empfindlicher bei großen Intervallen und Akkorden | 2 Perioden ≈ 738 Samples ≈ 15,4 ms |
+| `PSOLA` | 1 | körnige Synthese auf der Pitch-Periode, kürzere Verzögerung, empfindlicher bei großen Intervallen und Akkorden | 2 Perioden + 1 Frame = 866 Samples ≈ 18,0 ms |
 
 Wirkmechanismus: Der Parameter ist ein **Wunsch**. Der Control-Thread baut die
 neue Engine, füllt ihre Historie (Priming), blendet über einen kurzen Crossfade

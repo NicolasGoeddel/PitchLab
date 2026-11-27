@@ -6523,3 +6523,49 @@ arbeiten über alle drei Motoren (Phase Vocoder, PSOLA, Pitch-Sync FFT) einheitl
 - `make` (`NN=0`) und `make buildnn` (`NN=1`): beide **PASS** (VST3, LV2, Standalone).
 - **ASan/UBSan** (`detection`, `poly`, `reference`, `deep_pitch`, `psync`, `bass_tracking`): **6/6 PASS**.
 - **TSan** (`PL_RACE_STRESS=1`, `detection`, `poly`, `psync`, `bass_tracking`): **4/4 PASS**.
+
+---
+
+## Paket C — Formanterhaltung & Signalweg (`feat/package-c-formants-signalpath`)
+
+Umgesetzt gemäß [PLAN_PACKAGE_C_FORMANTS_SIGNALPATH.md](PLAN_PACKAGE_C_FORMANTS_SIGNALPATH.md) (ohne neue Parameter in `pl_params.c`, ohne WSOLA):
+
+1. **NN-Formant-Verdrahtung korrigiert (`src/dsp/pl_lpc.c`, `src/dsp/pl_formant_nn.c`):**
+   - `pl_lpc_analyze()` whitet im `PRESERVE_NN`-Modus immer mit den unmodifizierten Quell-Koeffizienten (`A_src`); die verzögerungsausgerichtete NN-Zielvorhersage (`1 / A_nn`) wird erst in `pl_lpc_synthesize()` auf das verarbeitete Residuum angewandt — sowohl im geteilten `PL_LpcShared`-Pfad als auch im ungeteilten Einzelpfad über `kHist` / `kValidHist`.
+   - `pl_formant_nn_predict()` klemmt den Eingabe-`factor` intern auf `[0,25f, 4,0f]`, sodass auch bei +4-Oktaven-Pitching keine unkalibrierten Extrapolationen entstehen.
+2. **LPC-Historie, Kaltstart-Regler & Down-Pitch Formant-Shift (`src/dsp/pl_lpc.h`, `src/dsp/pl_lpc.c`):**
+   - `PL_LPC_HISTORY` von `32` auf `256` Update-Schritte (~`32.768` Samples ≈ `341 ms` @ 96 kHz) erweitert; ungeteilte Historienpuffer in `PL_Lpc` werden nur bei `shared == NULL` dynamisch in `prepare`/Attach verwaltet.
+   - Verzögerungsausgerichtete `rmsIn`-Historie (`rmsHist`) in `PL_LpcShared`, exakter Block-Exponential-Pegelregler (`1 - exp(-N / (tau * fs))`), `[0,0625, 16,0]`-Gain-Clamp, Per-Sample-Gain-Rampe über den Block sowie `25 ms` Stille-Re-Onset-Hold und `250 ms` Kaltstart-Fenster (`tau = 40 ms` kalt / `100 ms` steady).
+   - `lpc_build_ir()` skaliert die Impulsantwort auch für `alpha < 1,0` (`formantShift < 1,0` beim Runterpitchen) inkl. `[0,25, 4,0]`-Clamp und identischem FIR-Bypass nahe `alpha ≈ 1,0`.
+3. **128-Sample-Latenzkorrektur PSOLA/PSYNC (`src/dsp/pl_poly_engine.c`, `src/dsp/pl_voice_pool.c`):**
+   - `poly_latency()` und `pool->primeSamples` berücksichtigen für PSOLA (`PL_POLY_FRAME_SIZE + pl_psola_nominal_latency()`, d. h. **866 Samples** @ 48 kHz statt 738) und PSYNC (`PL_POLY_FRAME_SIZE + pl_psync_nominal_latency()`, d. h. **3137 Samples** @ 40 ms / 48 kHz statt 3009) die 128-Sample-Block-FIFO-Latenz der Poly-Engine; Dry/Wet-Versatz damit wie beim Vocoder genau `1` Sample. `lpcDelay` bleibt unverändert.
+4. **MIDI Note-On / Voice-Stealing Klick- und Leckage-Fix (`src/dsp/pl_voice_pool.c`):**
+   - `voice_reset_dsp_state()` setzt beim Re-Trigger und Voice-Steal (`PL_VOICE_STEALING` → `PL_VOICE_ACTIVE` mit Attack-Hüllkurve) `outFIFO`, Allpass-Zustand, `lpcResid`/`lpcOut`, `psola`/`psolaLpc`/`psync`/`psyncLpc`/`lpc`-Instanzen, Routing- und Formant-Warmup-Flags sowie `pitchFactor`/`formantShift` sauber zurück (ohne `sparta_pitchShift_reset()` aufzurufen, um den Vocoder-Crossfade in `poly_test` P4 zu wahren).
+5. **+4-Oktaven-Obergrenze (`factor <= 16.0`):**
+   - Obere interne Faktor-Grenze von `4.0f` auf `16.0f` in Engine, PSOLA, PSYNC, Codec, Factor-Resolver und Reference-Track angehoben (`minFactor` `0.25f`, NN-Feature-Clamp `[0.25, 4.0]` und UI-Slider `pitchSemitones` `−24..+24 st` bleiben unverändert).
+
+**Vorher/Nachher-Messwerte (`tmp/pkg_c_bench.c`, 48 kHz, Block 128, Release, `./datasets/` + Synthese):**
+
+| Bereich / Probe | Vorher (`main` `f07bb6a`) | Nachher (`feat/package-c-formants-signalpath`) |
+|---|---|---|
+| **B1** NN-Delta-Korrelation `r` (`Synth 150 Hz`, `+12 st`, PSOLA) | `−0,259` (`lsd 2,82 dB`; inv `+0,259`) | **`+0,879`** (`lsd 1,37 dB`; inv `−0,879`), `r(1/A_nn) = +0,925` |
+| **B1** Unshared `PL_Lpc` (`NN` vs. `PRESERVE` Diff) | `−10,0 dB` (`Chest Voice` Delta `+0,048`) | **`−11,5 dB`** (`Chest Voice` `r(1/A_nn) = +0,764` vs. inv `+0,577`) |
+| **B2** `Bass B0` / `Bass A1` (`+12 st`, `PRESERVE`, PSOLA) | `37` / `16` Limiter-Clips (`peak 0,966`) | **`0` / `0` Clips** (`peak 0,825` / `0,314`, `maxJump ≤ 0,019`) |
+| **B2** `Bass B0` / `Bass A1` (`+12 st`, `PRESERVE`, PSYNC) | `504` / `511` Clips (`peak 0,966`) | **`0` / `0` Clips** (`peak 0,641` / `0,613`, `maxJump ≤ 0,025`) |
+| **B2** `Fast Riff` / `Deep Slap` / `Chest` / `Vocal` (PSYNC) | `585` / `362` / `384` / `896` Clips | **`84` / `144` / `43` / `210` Clips** (`−60%..−89%`) |
+| **B2** `C2` Mono-Synthese (`PSOLA` / `PSYNC`) | — | **`peak 0,550 / 0,658`**, `maxJump 0,229 / 0,197`, `rms −1,66 / −1,71 dB` |
+| **B3** Dry/Wet-Ausrichtung PSOLA / PSYNC-40 @ 48 kHz | gemeldet `738` / `3009` vs. real `867` / `3138` (`+129`) | gemeldet **`866`** / **`3137`** vs. real `867` / `3138` (**`+1`**) |
+| **B4** `muted-retrig` Stale-Leakage (PSOLA/PSYNC LPC) | `3,204e-05` / `8,244e-05` | **`0,000e+00`** (alle Motoren/Modi) |
+| **B4** `Bass A1` Re-Trigger `onsetMaxJump` (PSOLA/PSYNC `fm=1`) | `0,4787` (`4,79×`) / `0,7426` (`8,63×`) | **`0,0683` (`1,18×`)** / **`0,0203` (`3,38×`)** |
+| **B5** `+4 Oktaven` (`Synth B0 -> MIDI 71`, PSOLA `IGNORE/LPC/NN`) | `123,0 Hz` (`factor`-Clamp `4,0`) | **`493,7 Hz`** vs. `493,9 Hz` (`0,05%` Fehler, `factor = 16,00`) |
+| **C3a / C3b** `96 kHz / 80 ms` & Down-Pitch `-12 st` (`shift 1→0`) | `formantShift < 1.0` wirkungslos | `C3a` `IGN −11,5` → `PRES +3,4 dB`; `C3b` Delta **`+19,6 dB`** |
+
+**QA & Verifikation:**
+- **Regressionstest `tests/package_c_test.c` (`C1–C6`):** **`26/26 PASS`** bei `PL_ENABLE_FORMANT_NN=ON` (bzw. **`22/22` + erwarteter `C1`-Skip** bei `OFF`), **0 RT-Guard-Verstöße**.
+- **`make test`** (`80` Tests): `71 PASS`, `6 Skipped` (`param_race`, `formant_nn`, `wav_parser`, `dataset_gen_*`), `3 FAILED` — ausschließlich vorbestehende Altlasten (`psync_mod` verbessert von `4` Frequenzen auf nur noch `1` Fall `200 Hz / 1.00 / FM=1 / sin` mit `2` Befunden; `psola_shift` `S3` +0,43 dB; `psola_mix` `M2` 1,8 dB).
+- **`make testnn`** (`80` Tests): `72 PASS` (inkl. `formant_nn` und `package_c` C1), `5 Skipped`, dieselben `3` vorbestehenden Altlasten.
+- **Core-only (`-DPL_WITH_JUCE=OFF -L core`):** `79` Tests, `69 PASS`, `7 Skipped` (`state_host`, `param_race`, `formant_nn`, `wav_parser`, `dataset_gen_*`), dieselben `3` Altlasten; `ab_null`, `offline_render`, `instance_render` unverändert **PASS**.
+- **Plugin-Builds:** `make` (`NN=0`) und `make buildnn` (`NN=1`) **PASS** (VST3, LV2, Standalone).
+- **ASan/UBSan** (`13` Paket-C/Core-Targets inkl. `formant_nn` + separater `psync_mod`-Lauf): **`13/13 PASS`**, **0 ASan/UBSan-Fehler**.
+- **TSan** (`package_c`, `poly`, `psola_motor`, `instance`): **`4/4 PASS`**, **0 TSan-Warnungen**.
+
