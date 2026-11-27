@@ -6646,6 +6646,17 @@ Umgesetzt gemäß [PLAN_PACKAGE_D1_POLISH_DETECTION_STATE.md](PLAN_PACKAGE_D1_PO
 - **ASan/UBSan (`8/8 PASS`):** `detection`, `poly`, `deep_pitch`, `psola_voice`, `bass_tracking`, `package_c`, `wsola`, `package_d`.
 - **TSan (`4/4 PASS`):** `detection`, `instance`, `wsola`, `package_d`.
 
+#### Nachschlag Paket D.2 — LPC-Tracking-Hochpass & FIR/IIR-Übergang an Faktor `1,0` (2026-11-27)
+- **Ursachen (beide isoliert in `src/dsp/pl_lpc.c`, betroffen: WSOLA, PSYNC, PSOLA mit Formanterhaltung):**
+  1. **Dumpfes Ploppen / Blubbern (auch bei `Formant Shift = 100 %`):** Der mitwandernde Hochpass (`PL_LPC_TRACK_OFF_LOG2 = 0,03`, ca. `±36 Cent` um Faktor `1,0`) schaltete hart ab/an und fror seinen Biquad-Zustand ein — bei Vibrato um `1,0` erzeugte der abrupte ~90°-Phasensprung am Grundton + eingefrorener Filterzustand 4-ms-Pegelsprünge bis `4,4 dB`.
+  2. **Zusätzliches hartes Knacksen (`Formant Shift < 100 %`):** `if (fabs(alpha - 1.0) > 1.0e-3)` schaltete hart zwischen 512-Tap-FIR (`irHist`) und 64-Pol-IIR (`fwdState`/`deState`) mit eingefrorenen Zuständen (`maxJump` bis `0,67`, `crest2nd` bis `86×`).
+- **Umsetzung (`src/dsp/pl_lpc.c`):** Tracking-Hochpass läuft durchgehend warm mit und wird über `|log2(factor)| ∈ [0,015 .. 0,060]` mit `20 ms` sampleweise stufenlos ein-/ausgeblendet (bei festem Faktor `1,0` weiterhin exakt `0,0`); bei `formantShift < 0,999` bleibt der FIR-Zweig auch beim Durchgang durch `alpha = 1,0` durchgehend aktiv (bei Default `100 %` weiterhin schnelles IIR).
+- **Vorher/Nachher (`G4 ±55 Cent` Vibrato, `Snap to Note` MIDI `G4`, `PRESERVE`, `48 kHz`):**
+  - `shift = 100 %` (`max4msStep`): WSOLA `4,42 → 1,93 dB`, PSYNC `4,32 → 1,95 dB`, PSOLA `2,82 → 2,00 dB` (auf `IGNORE`-Niveau `1,81 dB`).
+  - `shift = 50 %` (`maxJump` / `crest2nd` / `max4msStep`): WSOLA `0,563 / 86,0× / 4,55 dB` → **`0,045 / 4,9× / 1,99 dB`**; PSYNC `0,670 / 84,4× / 6,48 dB` → **`0,047 / 6,6× / 1,98 dB`**; PSOLA `0,542 / 77,2× / 3,55 dB` → **`0,045 / 4,7× / 2,02 dB`**.
+- **QA:** Neuer Regressionstest `D9` (6 Fälle WSOLA/PSYNC/PSOLA × 100%/50% Shift, `0` RT-Guard-Verstöße) in `tests/package_d_test.c` **PASS**; `ab_null`, `offline_render`, `instance_render`, `psync`, `psola_formant`, `psola_formant_switch`, `wsola`, `package_c`, `package_d` (`NN=0` & `NN=1`) sowie `make` und `make buildnn` alle **PASS**.
+
+
 
 
 

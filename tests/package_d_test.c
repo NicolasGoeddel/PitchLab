@@ -857,9 +857,112 @@ static void test_d8_g4_overtone_stability(void)
     free(in);
 }
 
+/* D9 (Package D.2): LPC Tracking-HPF & Formant-Shift Smoothness Around Factor 1.0 */
+static void test_d9_lpc_factor_one_smoothness(void)
+{
+    const int N = (int)(1.8 * (double)PD_SR);
+    const int motors[3] = { PL_VOICE_MOTOR_WSOLA, PL_VOICE_MOTOR_PSYNC, PL_VOICE_MOTOR_PSOLA };
+    const char* mnames[3] = { "WSOLA", "PSYNC", "PSOLA" };
+    const double shifts[2] = { 1.0, 0.5 };
+    float* in  = (float*)calloc((size_t)N, sizeof(float));
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    double phase = 0.0, lpNoise = 0.0;
+    unsigned int seed = 0x13579bdfu;
+    int i, m, si;
+
+    /* Sung G4 (392 Hz) +-55 cents 6 Hz vibrato + low-end breath (< 250 Hz) */
+    for (i = 0; i < N; ++i) {
+        double t = (double)i / (double)PD_SR;
+        double f0 = 392.0 * exp2(0.55 * sin(2.0 * PD_PI * 6.0 * t) / 12.0);
+        double v = 0.0;
+        int h;
+        phase += 2.0 * PD_PI * f0 / (double)PD_SR;
+        v += 1.0 * sin(phase);
+        for (h = 2; h <= 10; ++h) {
+            double fh = f0 * (double)h;
+            double a = 0.5 / (1.0 + pow((fh - 750.0) / 180.0, 2.0));
+            a += 0.3 / (1.0 + pow((fh - 1300.0) / 240.0, 2.0));
+            v += (a / sqrt((double)h)) * sin(phase * (double)h);
+        }
+        seed = seed * 1664525u + 1013904223u;
+        lpNoise += 0.02 * (((double)(seed >> 9) / 8388608.0 - 1.0) - lpNoise);
+        v += 0.25 * lpNoise + 0.08 * sin(2.0 * PD_PI * 95.0 * t);
+        in[i] = (float)(0.25 * v);
+    }
+
+    for (m = 0; m < 3; ++m) {
+        for (si = 0; si < 2; ++si) {
+            PL_PolyEngine* eng = pl_poly_engine_create();
+            int pos, lat, a, b, viol;
+            double maxJ = 0.0, maxD2 = 0.0, sumD2 = 0.0, maxStep = 0.0, prevE = -1.0;
+
+            pl_poly_engine_set_motor(eng, motors[m]);
+            pl_poly_engine_set_psync_window_ms(eng, 40);
+            pl_poly_engine_set_formant_mode(eng, 1); /* PRESERVE */
+            pl_poly_engine_set_formant_shift(eng, shifts[si]);
+            pl_poly_engine_set_reference(eng, PL_POLY_REF_SNAP_TO_NOTE);
+            pl_poly_engine_set_glide_ms(eng, 15.0f);
+            pl_poly_engine_set_dry_wet(eng, 1.0f);
+            pl_poly_engine_prepare(eng, (double)PD_SR, 1, PD_BLK);
+            pl_poly_engine_note_on(eng, 67, 100); /* MIDI G4 = 392 Hz */
+            lat = pl_poly_engine_get_latency(eng);
+
+            pl_rt_guard_reset();
+            pl_rt_guard_enter("package_d D9");
+            for (pos = 0; pos + PD_BLK <= N; pos += PD_BLK) {
+                const float* pin[1] = { in + pos };
+                float* pout[1] = { out + pos };
+                double tMid = (double)(pos + PD_BLK / 2) / (double)PD_SR;
+                double f0 = 392.0 * exp2(0.55 * sin(2.0 * PD_PI * 6.0 * tMid) / 12.0);
+                pl_poly_engine_set_detected_f0(eng, (float)f0, 1);
+                pl_poly_engine_process(eng, pin, pout, 1, PD_BLK);
+            }
+            pl_rt_guard_exit();
+            viol = pl_rt_guard_violation_count();
+
+            a = (int)(0.5 * (double)PD_SR) + lat;
+            b = (int)(1.6 * (double)PD_SR);
+            for (i = a; i < b; ++i) {
+                double y0 = out[i], y1 = out[i - 1], y2 = out[i - 2];
+                double j = fabs(y0 - y1);
+                double d2 = fabs(y0 - 2.0 * y1 + y2);
+                if (j > maxJ) maxJ = j;
+                if (d2 > maxD2) maxD2 = d2;
+                sumD2 += d2 * d2;
+            }
+            for (i = a; i + 192 < b; i += 192) {
+                double s = 0.0;
+                int k;
+                for (k = 0; k < 192; ++k) s += (double)out[i + k] * (double)out[i + k];
+                double e = sqrt(s / 192.0);
+                if (prevE > 0.0) {
+                    double d = fabs(20.0 * log10((e + 1e-9) / (prevE + 1e-9)));
+                    if (d > maxStep) maxStep = d;
+                }
+                prevE = e;
+            }
+            {
+                double rmsD2 = sqrt(sumD2 / (double)(b - a));
+                double crest2 = (rmsD2 > 1e-12) ? (maxD2 / rmsD2) : 0.0;
+                char id[32], msg[160];
+                snprintf(id, sizeof(id), "D9-%s-s%d", mnames[m], (int)(shifts[si] * 100.0 + 0.5));
+                snprintf(msg, sizeof(msg),
+                         "maxJump=%.4f (<0.12) crest2=%.1fx (<12) max4msStep=%.2fdB (<2.6) rt=%d",
+                         maxJ, crest2, maxStep, viol);
+                check(all_finite(out, N) && maxJ < 0.12 && crest2 < 12.0
+                      && maxStep < 2.6 && viol == 0, id, msg);
+            }
+            pl_poly_engine_destroy(&eng);
+        }
+    }
+
+    free(in);
+    free(out);
+}
+
 int main(void)
 {
-    printf("=== Package D Integration Tests (D1..D8) ===\n");
+    printf("=== Package D Integration Tests (D1..D9) ===\n");
     test_d1_motor_switching_and_alignment();
     test_d2_wsola_formants();
     test_d3_four_octaves_and_retrig();
@@ -868,6 +971,7 @@ int main(void)
     test_d6_factor_crossing_smoothness();
     test_d7_melisma_vibrato_continuity();
     test_d8_g4_overtone_stability();
+    test_d9_lpc_factor_one_smoothness();
     printf("=== Result: %d failures ===\n", g_fail);
     return g_fail ? 1 : 0;
 }

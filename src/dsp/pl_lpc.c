@@ -198,6 +198,8 @@ struct PL_Lpc {
     /* WP-66: Tracking-Hochpass vor dem Forward-Filter. */
     double trackHz;                 /* gewuenschte Grenzfrequenz, 0 = aus     */
     double trackCur;                /* aktuell gesetzte Grenzfrequenz         */
+    double trackMix;                /* geglaettete Blende 0..1 (kein Plopp)   */
+    double trackMixTarget;          /* Zielblende 0..1 aus |log2(factor)|     */
     double tb0, tb1, tb2, ta1, ta2;
     double trX1[2], trX2[2], trY1[2], trY2[2];
 
@@ -1018,6 +1020,8 @@ void pl_lpc_reset(PL_Lpc* l)
     /* WP-66: Tracking-Hochpass aus, Koeffizienten und Zustand zuruecksetzen. */
     l->trackHz  = 0.0;
     l->trackCur = 0.0;
+    l->trackMix = 0.0;
+    l->trackMixTarget = 0.0;
     l->tb0 = l->tb1 = l->tb2 = l->ta1 = l->ta2 = 0.0;
     for (i = 0; i < 2; ++i) {
         l->trX1[i] = l->trX2[i] = 0.0;
@@ -1239,26 +1243,35 @@ void pl_lpc_set_tracking_f0(PL_Lpc* l, double f0OutHz)
 }
 
 /* Koeffizienten nur bei relevanter Aenderung neu rechnen (spart cos/sin und
- * vermeidet Koeffizientenspruenge bei minimalem Frequenz-Zittern). */
+ * vermeidet Koeffizientenspruenge bei minimalem Frequenz-Zittern).
+ * Paket D.2: Statt den Hochpass an |log2(factor)| == 0.03 hart aus-/einzuschalten
+ * (was bei Vibrato um Faktor 1.0 einen 90-Grad-Phasensprung + eingefrorenen
+ * Biquad-Zustand als dumpfes Ploppen erzeugte), bleibt der Biquad durchgehend
+ * warm und wird ueber trackMixTarget [0.015 .. 0.060] in 20 ms weich geblendet. */
 static void lpc_update_tracking(PL_Lpc* l)
 {
     double fc = l->trackHz;
-    double w0, cw, sw, alpha, a0;
+    double dLog, w0, cw, sw, alpha, a0;
 
     if (fc > 0.40 * l->sampleRate)
         fc = 0.40 * l->sampleRate;
-    /* V2: Bei Faktor nahe 1,0 (|log2 factor| < 0,03) wird der Tracking-Hochpass
-     * umgangen. Siehe Begruendung an PL_LPC_TRACK_OFF_LOG2. Der frueher hier
-     * zusaetzliche feste 75-Hz-Hochpass ist entfernt (siehe Dateikopf). */
-    if (fabs(log2(l->factor)) < PL_LPC_TRACK_OFF_LOG2)
-        fc = 0.0;
     if (fc < 20.0)
         fc = 0.0;                       /* aus */
 
     if (fc == 0.0) {
+        l->trackMixTarget = 0.0;
         l->trackCur = 0.0;
         return;
     }
+
+    dLog = fabs(log2((l->factor > 0.0 && isfinite(l->factor)) ? l->factor : 1.0));
+    if (dLog <= 0.015)
+        l->trackMixTarget = 0.0;
+    else if (dLog >= 0.060)
+        l->trackMixTarget = 1.0;
+    else
+        l->trackMixTarget = (dLog - 0.015) / 0.045;
+
     if (l->trackCur > 0.0 && fabs(fc - l->trackCur) < 0.02 * l->trackCur)
         return;
 
@@ -1624,7 +1637,10 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
     }
 
     /* WP-62: Bei formantShift < 1 wandert die Spektralhuelle mit der Tonhoehe.
-     * Ist alpha == 1.0 (z. B. Faktor 1.0), wird die teure 512-Tap-FIR uebersprungen. */
+     * Paket D.2: Solange formantShift < 0.999 gesetzt ist, bleibt der FIR-Zweig
+     * auch beim Durchgang durch alpha == 1.0 durchgehend aktiv (kein harter
+     * Sprung zwischen FIR-Historie und eingefrorenem IIR-Zustand bei Vibrato).
+     * Bei Default formantShift == 1.0 (>= 0.999) laeuft weiterhin der schnelle IIR. */
     if (l->formantShift < 0.999) {
         const double fr = (isfinite(l->factor) && l->factor > 0.0)
                               ? l->factor : 1.0;
@@ -1633,10 +1649,8 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
             alpha = 0.25;
         if (alpha > 4.0)
             alpha = 4.0;
-        if (fabs(alpha - 1.0) > 1.0e-3) {
-            lpc_build_ir(l, a, alpha);
-            useIr = 1;
-        }
+        lpc_build_ir(l, a, alpha);
+        useIr = 1;
     }
 
     /* Exakte Block-Exponentielle fuer die Pegel-Nachfuehrung mit
@@ -1674,10 +1688,18 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
         }
     }
 
-    for (i = 0; i < nSamples; ++i) {
+    {
+        const double trackCoef = 1.0 - exp(-1.0 / (0.020 * l->sampleRate));
+        for (i = 0; i < nSamples; ++i) {
         const double gSample = (nSamples > 1)
             ? gStart + (gEnd - gStart) * ((double)(i + 1) / (double)nSamples)
             : gEnd;
+
+        l->trackMix += (l->trackMixTarget - l->trackMix) * trackCoef;
+        if (l->trackMixTarget == 0.0 && l->trackMix < 1.0e-6)
+            l->trackMix = 0.0;
+        else if (l->trackMixTarget == 1.0 && l->trackMix > 1.0 - 1.0e-6)
+            l->trackMix = 1.0;
 
         /* IIR-Zweig: Satzwechsel sample-genau nachziehen. Im NN-Pfad bleibt der
          * pro Block berechnete Ziel-Satz konstant, der Cursor rueckt mit. */
@@ -1705,11 +1727,13 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 const double hp = l->tb0 * e + l->tb1 * l->trX1[ch]
                                 + l->tb2 * l->trX2[ch]
                                 - l->ta1 * l->trY1[ch] - l->ta2 * l->trY2[ch];
+                const double hpSafe = isfinite(hp) ? hp : 0.0;
                 l->trX2[ch] = l->trX1[ch];
                 l->trX1[ch] = e;
-                e = isfinite(hp) ? hp : 0.0;
                 l->trY2[ch] = l->trY1[ch];
-                l->trY1[ch] = e;
+                l->trY1[ch] = hpSafe;
+                if (l->trackMix > 0.0)
+                    e = (1.0 - l->trackMix) * e + l->trackMix * hpSafe;
             }
 
             if (useIr) {
@@ -1757,6 +1781,7 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
         }
         if (useIr)
             l->irPos = (l->irPos + 1) % PL_LPC_IR_TAPS;
+        }
     }
 
     /* Ausgangspegel fuer die naechste Nachfuehrung mit demselben 20-ms-Tau
