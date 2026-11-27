@@ -677,12 +677,13 @@ static void pl_analyse_window(PL_PitchDetector* d,
 
         /* Subharmonische Verifikation fuer Signale mit schwachem Grundton
          * (z. B. E-Bass): nur wenn der parabolisch interpolierte Talwert von
-         * tau0 kein reines Sinus-/Saegezahn-Tal ist (cm0 > 0.025) und
-         * 2*tau0 / 3*tau0 ein deutlich tieferes Tal (< 70 % von cm0)
-         * unterhalb der Schwelle besitzt. */
+         * tau0 deutlich unrein ist (cm0 > 0.04) und 2*tau0 / 3*tau0 ein
+         * sowohl relativ deutlich tieferes (< 55 % von cm0) als auch absolut
+         * tiefes Tal (cmM < 0.08) unterhalb der Schwelle besitzt. Das
+         * verhindert falsche 27.5-Hz-Halbierungen auf abklingenden Bass-Tails. */
         {
             const double cm0 = pl_cmndf_interp_min(d->cmndf, tau0, tauMin, tauMax);
-            if (foundBelowThr && cm0 > 0.025) {
+            if (foundBelowThr && cm0 > 0.04) {
                 int bestTau = tau0;
                 double bestSubVal = cm0;
                 int bestM = 1;
@@ -709,7 +710,7 @@ static void pl_analyse_window(PL_PitchDetector* d,
                     isLocalMin = (tauM == tauMin || d->cmndf[tauM] <= d->cmndf[tauM - 1])
                               && (tauM == tauMax || d->cmndf[tauM] <= d->cmndf[tauM + 1]);
                     cmM = pl_cmndf_interp_min(d->cmndf, tauM, tauMin, tauMax);
-                    if (isLocalMin && minVal < thr && cmM < 0.70 * cm0) {
+                    if (isLocalMin && minVal < thr && cmM < 0.08 && cmM < 0.55 * cm0) {
                         if (bestM == 1 || cmM < 0.85 * bestSubVal) {
                             bestTau = tauM;
                             bestSubVal = cmM;
@@ -718,6 +719,41 @@ static void pl_analyse_window(PL_PitchDetector* d,
                     }
                 }
                 tau0 = bestTau;
+            }
+        }
+
+        /* Umgekehrter Schutz gegen falsche Oktav-Halbierung (z. B. 55 Hz ->
+         * 27.5 Hz auf abklingenden Bass-Tails): wenn tau0 durch Schwebung
+         * knapp ueber thr rutscht und YIN erst bei 2*T zuschlaegt, liegt bei
+         * tau0/2 bereits ein klares periodisches Tal (cmHalf < 0.30). Die
+         * tiefere Oktave tau0 bleibt nur dann bestehen, wenn sie sowohl
+         * absolut tief (cm0 < 0.08) als auch deutlich tiefer als tau0/2
+         * (< 55 % von cmHalf) ist. */
+        if (tau0 >= 2 * tauMin) {
+            int center = tau0 / 2;
+            int loH = (int)floor(0.94 * (double)center);
+            int hiH = (int)ceil(1.06 * (double)center);
+            int tauH, idxH, isLocalMinH;
+            double minValH, cmH, cm0Cur;
+            if (loH < tauMin) loH = tauMin;
+            if (hiH > tauMax) hiH = tauMax;
+            if (loH <= hiH) {
+                tauH = loH;
+                minValH = d->cmndf[loH];
+                for (idxH = loH + 1; idxH <= hiH; idxH++) {
+                    if (d->cmndf[idxH] < minValH) {
+                        minValH = d->cmndf[idxH];
+                        tauH = idxH;
+                    }
+                }
+                isLocalMinH = (tauH == tauMin || d->cmndf[tauH] <= d->cmndf[tauH - 1])
+                           && (tauH == tauMax || d->cmndf[tauH] <= d->cmndf[tauH + 1]);
+                if (isLocalMinH && minValH < 0.65) {
+                    cmH = pl_cmndf_interp_min(d->cmndf, tauH, tauMin, tauMax);
+                    cm0Cur = pl_cmndf_interp_min(d->cmndf, tau0, tauMin, tauMax);
+                    if (!(cm0Cur < 0.08 && cm0Cur < 0.55 * cmH))
+                        tau0 = tauH;
+                }
             }
         }
     }

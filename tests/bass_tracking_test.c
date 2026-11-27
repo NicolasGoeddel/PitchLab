@@ -666,9 +666,71 @@ static void test_bt7(void)
     free(out);
 }
 
+/* BT9 (Paket B.1): Ruhig abklingendes 55-Hz-Signal mit Schwebung (kein 27.5-Hz-Drop)
+ * sowie B0 mit schwachem Grundton (0 Oktavfehler). */
+static void test_bt9(void)
+{
+    const int nS = (int)(1.5 * BT_SR);
+    float* buf = (float*)calloc((size_t)nS, sizeof(float));
+    PL_PitchDetector* det = pl_pitch_detect_create();
+    int pos, i, sub40Drops = 0, b0Voiced = 0, b0OctErr = 0;
+    double phase = 0.0;
+    uint32_t rng = 0xB1B1u;
+    char detail[200];
+
+    /* Teil A: abklingender 55-Hz-A1-Nachklang mit leichter 73.4-Hz-Schwebung */
+    for (i = 0; i < nS; ++i) {
+        double t = (double)i / BT_SR;
+        double env = 0.018 * exp(-t / 0.8);
+        double beat = 1.0 + 0.35 * sin(2.0 * M_PI * (73.4 - 55.0) * t);
+        double sig = 0.4 * sin(2.0 * M_PI * 55.0 * t)
+                   + 0.8 * sin(2.0 * M_PI * 110.0 * t)
+                   + 0.7 * sin(2.0 * M_PI * 165.0 * t)
+                   + 0.25 * sin(2.0 * M_PI * 73.4 * t) * exp(-t / 0.4)
+                   + 0.05 * sin(2.0 * M_PI * 27.5 * t);
+        buf[i] = (float)(env * beat * sig);
+    }
+    pl_pitch_detect_prepare(det, BT_SR);
+    pl_rt_guard_enter("BT9 55Hz tail");
+    for (pos = 0; pos + BT_BLOCK <= nS; pos += BT_BLOCK) {
+        PL_PitchResult res;
+        int fpos = 0;
+        if (pl_pitch_detect_process(det, buf + pos, BT_BLOCK, &res, &fpos)) {
+            if (res.voiced && res.f0 > 0.0f && res.f0 < 40.0f)
+                sub40Drops++;
+        }
+    }
+    pl_rt_guard_exit();
+
+    /* Teil B: B0 (30.87 Hz, H2 +6 dB > H1) muss weiterhin stabil locken */
+    pl_pitch_detect_reset(det);
+    fill_ebass(buf, nS, 30.87, &phase, &rng, 0);
+    for (pos = 0; pos + BT_BLOCK <= nS; pos += BT_BLOCK) {
+        PL_PitchResult res;
+        int fpos = 0;
+        if (pl_pitch_detect_process(det, buf + pos, BT_BLOCK, &res, &fpos)) {
+            double t = (double)(pos + fpos) / BT_SR;
+            if (t >= 0.25 && res.voiced) {
+                b0Voiced++;
+                if (fabs(cents_err(res.f0, 30.87)) > 600.0)
+                    b0OctErr++;
+            }
+        }
+    }
+
+    pl_pitch_detect_destroy(&det);
+    free(buf);
+
+    snprintf(detail, sizeof(detail),
+             "55Hz-tail <40Hz=%d (==0), B0 voiced=%d octErr=%d (==0)",
+             sub40Drops, b0Voiced, b0OctErr);
+    check(sub40Drops == 0 && b0Voiced > 50 && b0OctErr == 0,
+          "BT9 55Hz Decay Tail Subharmonic Guard", detail);
+}
+
 int main(void)
 {
-    printf("PitchLab Paket-B Bass-Tracking-Tests (BT1..BT8)\n");
+    printf("PitchLab Paket-B Bass-Tracking-Tests (BT1..BT9)\n");
     pl_rt_guard_reset();
 
     test_bt1();
@@ -691,6 +753,8 @@ int main(void)
                  viol, locks);
         check(viol == 0 && locks == 0, "BT8 RT-Guard", detail);
     }
+
+    test_bt9();
 
     printf("SUMMARY: %d failure(s)\n", g_fail);
     return g_fail ? 1 : 0;
