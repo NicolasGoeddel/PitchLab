@@ -694,21 +694,27 @@ void pl_poly_swap_set_fixed_reference_note(PL_PolySwap* s, int note)
     PL_POLY_STORE_RLX(&s->fixedReferenceNote, note);
 }
 
-void pl_poly_swap_set_detected_f0(PL_PolySwap* s, float f0, int voiced)
+void pl_poly_swap_set_detected_f0_ex(PL_PolySwap* s, float f0,
+                                     int voiced, int onset)
 {
     PL_PolyEngine* pend;
+    int vFlag;
     if (s == NULL) return;
+    vFlag = voiced ? 1 : 0;
     PL_POLY_STORE_RLX(&s->detF0, f0);
-    PL_POLY_STORE_RLX(&s->detVoiced, voiced ? 1 : 0);
+    PL_POLY_STORE_RLX(&s->detVoiced, vFlag);
     { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
       if (a != NULL)
-          pl_poly_engine_set_detected_f0(a, f0,
-                                         PL_POLY_LOAD_RLX(&s->detVoiced)); }
+          pl_poly_engine_set_detected_f0_ex(a, f0, vFlag, onset); }
     /* Wartende Instanz mitziehen (fuer einen knapp folgenden Tausch). */
     pend = atomic_load_explicit(&s->pending, memory_order_relaxed);
     if (pend != NULL)
-        pl_poly_engine_set_detected_f0(pend, f0,
-                                       PL_POLY_LOAD_RLX(&s->detVoiced));
+        pl_poly_engine_set_detected_f0_ex(pend, f0, vFlag, onset);
+}
+
+void pl_poly_swap_set_detected_f0(PL_PolySwap* s, float f0, int voiced)
+{
+    pl_poly_swap_set_detected_f0_ex(s, f0, voiced, 0);
 }
 
 void pl_poly_swap_set_glide_ms(PL_PolySwap* s, float ms)

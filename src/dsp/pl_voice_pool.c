@@ -146,6 +146,38 @@ static void pan_center_all(PL_VoicePool* pool)
     }
 }
 
+static void voice_reset_all_factors(PL_Voice* vo, float factor)
+{
+    if (vo == NULL)
+        return;
+    if (vo->engine != NULL)
+        sparta_pitchShift_resetFactor(vo->engine, factor);
+    if (vo->psola != NULL)
+        pl_psola_voice_reset_factor(vo->psola, factor);
+    if (vo->psolaLpc != NULL)
+        pl_psola_voice_reset_factor(vo->psolaLpc, factor);
+    if (vo->psync != NULL)
+        pl_psync_reset_factor((PL_Psync*)vo->psync, factor);
+    if (vo->psyncLpc != NULL)
+        pl_psync_reset_factor((PL_Psync*)vo->psyncLpc, factor);
+}
+
+static void voice_apply_glide_ms(PL_Voice* vo, float ms)
+{
+    if (vo == NULL)
+        return;
+    if (vo->engine != NULL)
+        sparta_pitchShift_setSmoothingTimeSec(vo->engine, (double)ms * 0.001);
+    if (vo->psola != NULL)
+        pl_psola_voice_set_glide_ms(vo->psola, ms);
+    if (vo->psolaLpc != NULL)
+        pl_psola_voice_set_glide_ms(vo->psolaLpc, ms);
+    if (vo->psync != NULL)
+        pl_psync_set_glide_ms((PL_Psync*)vo->psync, ms);
+    if (vo->psyncLpc != NULL)
+        pl_psync_set_glide_ms((PL_Psync*)vo->psyncLpc, ms);
+}
+
 /* ------------------------------------------------------------------------- */
 /*                             Lifecycle                                     */
 /* ------------------------------------------------------------------------- */
@@ -391,15 +423,14 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
             pl_lpc_set_order((PL_Lpc*)vo->lpc, pool->lpcOrder);
         }
         if (vo->engine != NULL) {
-            sparta_pitchShift_setSmoothingTimeSec(vo->engine,
-                                                  (double)pool->glideMs * 0.001);
             sparta_pitchShift_setBinAxisInterpolation(vo->engine, 1);
             /* WP-45: gespiegelten Phase-Lock-Modus beim Aufbau uebernehmen. */
             sparta_pitchShift_setPhaseLockMode(vo->engine, pool->phaseLock);
             /* WP-60: gespiegelte Formant-Betriebsart ebenfalls vererben. */
             sparta_pitchShift_setFormantMode(vo->engine, pool->formantMode);
-            sparta_pitchShift_resetFactor(vo->engine, 1.0f);
         }
+        voice_apply_glide_ms(vo, pool->glideMs);
+        voice_reset_all_factors(vo, 1.0f);
 
         vo->attackInc  = 1.0f / (float)(PL_WARMUP_MS * 0.001 * pool->sampleRate);
         vo->gainInc    = vo->attackInc;
@@ -480,18 +511,17 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         vo->directWasRun = 0;
         vo->directHasRun = 0;
         vo->lastActiveFormant = 0;
-        if (vo->engine != NULL)
-            sparta_pitchShift_resetFactor(vo->engine, 1.0f);
         if (vo->lpc != NULL)
             pl_lpc_reset((PL_Lpc*)vo->lpc);
-        if (vo->psola != NULL) {
+        if (vo->psola != NULL)
             pl_psola_voice_reset(vo->psola);
-            pl_psola_voice_set_factor(vo->psola, 1.0f);
-        }
-        if (vo->psolaLpc != NULL) {
+        if (vo->psolaLpc != NULL)
             pl_psola_voice_reset(vo->psolaLpc);
-            pl_psola_voice_set_factor(vo->psolaLpc, 1.0f);
-        }
+        if (vo->psync != NULL)
+            pl_psync_reset((PL_Psync*)vo->psync);
+        if (vo->psyncLpc != NULL)
+            pl_psync_reset((PL_Psync*)vo->psyncLpc);
+        voice_reset_all_factors(vo, 1.0f);
     }
     /* Gemeinsamen Koeffizientenverlauf ebenfalls zuruecksetzen. */
     if (pool->lpcShared != NULL)
@@ -546,13 +576,10 @@ void pl_voice_pool_set_glide_ms(PL_VoicePool* pool, float ms)
     int v;
     if (pool == NULL)
         return;
-    if (ms < 0.0f) ms = 0.0f;
+    if (!isfinite(ms) || ms < 0.0f) ms = 0.0f;
     pool->glideMs = ms;
-    for (v = 0; v < PL_MAX_VOICES; v++) {
-        if (pool->voices[v].engine != NULL)
-            sparta_pitchShift_setSmoothingTimeSec(pool->voices[v].engine,
-                                                  (double)ms * 0.001);
-    }
+    for (v = 0; v < PL_MAX_VOICES; v++)
+        voice_apply_glide_ms(&pool->voices[v], ms);
 }
 
 void pl_voice_pool_set_phase_lock_mode(PL_VoicePool* pool, int mode)
@@ -700,11 +727,24 @@ void pl_voice_pool_set_pan_position(PL_VoicePool* pool, int voice, float pos)
 
 float pl_voice_pool_get_smoothed_factor(const PL_VoicePool* pool, int voice)
 {
+    const PL_Voice* vo;
     if (pool == NULL || voice < 0 || voice >= PL_MAX_VOICES)
         return 1.0f;
-    if (pool->voices[voice].engine == NULL)
+    vo = &pool->voices[voice];
+    if (pool->motor == PL_VOICE_MOTOR_PSOLA) {
+        if (vo->lpcWasRun && !vo->directWasRun && vo->psolaLpc != NULL)
+            return pl_psola_voice_smoothed_factor(vo->psolaLpc);
+        if (vo->psola != NULL)
+            return pl_psola_voice_smoothed_factor(vo->psola);
+    } else if (pool->motor == PL_VOICE_MOTOR_PSYNC) {
+        if (vo->lpcWasRun && !vo->directWasRun && vo->psyncLpc != NULL)
+            return pl_psync_smoothed_factor((const PL_Psync*)vo->psyncLpc);
+        if (vo->psync != NULL)
+            return pl_psync_smoothed_factor((const PL_Psync*)vo->psync);
+    }
+    if (vo->engine == NULL)
         return 1.0f;
-    return sparta_pitchShift_getSmoothedFactor(pool->voices[voice].engine);
+    return sparta_pitchShift_getSmoothedFactor(vo->engine);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -758,8 +798,7 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
            gueltigen Faktor auf den Zielwert gleitet. Nur die Amplitude
            (85-ms-Warmup) blendet ein, die Tonhoehe steht sofort. Wechsel
            (Legato/Steal/Offset) laufen weiterhin ueber die Engine-Glaettung. */
-        if (vo->engine != NULL)
-            sparta_pitchShift_resetFactor(vo->engine, factor);
+        voice_reset_all_factors(vo, factor);
         /* Prime-on-Activate: Nur eine STIMVE, die seit dem letzten Reset schon
            einmal lief (ranSinceReset), hat veraltete interne Engine-Puffer.
            Sie wird vorgeprimt: die Engine laeuft ab jetzt mit dem AKTUELLEN
@@ -869,8 +908,7 @@ int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor)
         vo->primeRemaining = 0;
         /* Faktor-Snap: die gehaltene Note steht sofort auf ihrem Ziel. Nur die
          * Amplitude blendet (bei einer freien Stimme) ein. */
-        if (vo->engine != NULL)
-            sparta_pitchShift_resetFactor(vo->engine, factor);
+        voice_reset_all_factors(vo, factor);
         return v;
     }
 }
@@ -908,12 +946,12 @@ int pl_voice_pool_takeover_note(PL_VoicePool* pool, int note, float factor)
         vo->factor        = factor;
         vo->pendingFactor = factor;
 
-        if (vo->engine != NULL && pool->glideMs <= 0.0f) {
+        if (pool->glideMs <= 0.0f) {
             /* Kein Glide: Ziel sofort setzen. Die Engine folgt bei tau == 0
              * zwar ebenfalls sofort, aber erst am naechsten Analyse-Frame
              * (Hop); der Snap nimmt diese Hop-Verzoegerung aus dem
              * Spielgefuehl und aus der angezeigten Tonhoehe. */
-            sparta_pitchShift_resetFactor(vo->engine, factor);
+            voice_reset_all_factors(vo, factor);
         }
         return v;
     }
@@ -1028,8 +1066,24 @@ void pl_voice_pool_snap_voice_factor(PL_VoicePool* pool, int voice, float factor
     vo->factor = factor;
     /* Sofortiger Faktor-Snap in der Engine (kein Glide). Nur die
        Amplituden-Warmup-Blende bleibt aktiv -> klickfrei. */
-    if (vo->engine != NULL)
-        sparta_pitchShift_resetFactor(vo->engine, factor);
+    voice_reset_all_factors(vo, factor);
+}
+
+void pl_voice_pool_snap_voice_period(PL_VoicePool* pool, int voice,
+                                     float periodSamples)
+{
+    PL_Voice* vo;
+    int maxV;
+    if (pool == NULL || !isfinite(periodSamples) || periodSamples <= 0.0f)
+        return;
+    maxV = pool_effective_max(pool);
+    if (voice < 0 || voice >= maxV)
+        return;
+    vo = &pool->voices[voice];
+    if (vo->psola != NULL)
+        pl_psola_voice_snap_period(vo->psola, periodSamples);
+    if (vo->psolaLpc != NULL)
+        pl_psola_voice_snap_period(vo->psolaLpc, periodSamples);
 }
 
 /* ------------------------------------------------------------------------- */

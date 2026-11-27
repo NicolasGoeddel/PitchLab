@@ -72,7 +72,7 @@ static double poly_frame_rms(const float* x, int n)
 
 /* Oktav-/Ausreisser-Schutz der Detection (identisch zum FactorResolver). */
 #define PL_POLY_OCTAVE_JUMP_SEMIS   ( 11.0f )
-#define PL_POLY_JUMP_CONFIRM_FRAMES ( 3 )
+#define PL_POLY_JUMP_CONFIRM_FRAMES ( 2 )
 
 /* Nach so vielen aufeinanderfolgenden "unvoiced"-Frames gilt eine echte Pause:
  * die gemerkte Tonhoehe (heldDetF0) verfaellt, damit der naechste Attack NICHT
@@ -146,6 +146,7 @@ struct PL_PolyEngine {
     int    detOctPend;         /* Bestaetigungszaehler Oktavsprung */
     int    unvoicedRun;        /* aufeinanderfolgende unvoiced-Frames (Pause) */
     int    attackSnap;         /* 1 = naechster Block: Faktor sofort setzen */
+    int    periodSnap;         /* 1 = naechster Block: PSOLA-Periode snappen */
     float  glideMs;
     int    phaseLock;          /* WP-45-Modus 0=Aus..3=Traege, 4=Gebiet */
     int    formantMode;        /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
@@ -392,6 +393,7 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->detOctPend = 0;
     eng->unvoicedRun = 0;
     eng->attackSnap = 0;
+    eng->periodSnap = 0;
     eng->glideMs = 80.0f;
     eng->phaseLock = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
     eng->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
@@ -484,6 +486,7 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     eng->agcGain = 1.0f;
     eng->inRmsSlow = 0.0f;
     eng->wetRmsSlow = 0.0f;
+    eng->periodSnap = 0;
     /* PL_Mix: Ring/Gate/Limiter zuruecksetzen; die Wet-Glaettung springt dabei
        auf das aktuelle dryWet-Ziel (kein Start-Glide). */
     if (eng->mix != NULL)
@@ -554,7 +557,8 @@ void pl_poly_engine_set_fixed_reference_note(PL_PolyEngine* eng, int note)
     eng->fixedReferenceNote = note;
 }
 
-void pl_poly_engine_set_detected_f0(PL_PolyEngine* eng, float f0, int voiced)
+void pl_poly_engine_set_detected_f0_ex(PL_PolyEngine* eng, float f0,
+                                       int voiced, int onset)
 {
     if (eng == NULL)
         return;
@@ -572,35 +576,51 @@ void pl_poly_engine_set_detected_f0(PL_PolyEngine* eng, float f0, int voiced)
         eng->detVoiced = 0;
         eng->detF0 = 0.0f;
         eng->detOctPend = 0;
+        eng->periodSnap = 0;
         return;
     }
 
     /* Voiced: laufende Pause ist beendet. */
     eng->unvoicedRun = 0;
 
-    /* Oktav-/Ausreisser-Schutz: Sprung > ~1 Oktave erst nach mehreren
-     * Frames uebernehmen. Ein einzelner Falsch-Frame aendert den Faktor so
-     * nicht (A4-Kriterium). */
-    if (eng->heldDetValid && eng->heldDetF0 > 0.0f) {
-        double semis = 12.0 * log2((double)f0 / (double)eng->heldDetF0);
-        if (fabs(semis) > (double)PL_POLY_OCTAVE_JUMP_SEMIS) {
-            eng->detOctPend++;
-            if (eng->detOctPend < PL_POLY_JUMP_CONFIRM_FRAMES) {
-                return; /* verwerfen, bisherige f0 bleibt aktiv */
+    if (onset != 0) {
+        /* Expliziter Attack-/Pluck-Onset vom Detektor: Oktavschutz umgehen
+         * und sowohl Faktor als auch PSOLA-Periode sofort snappen. */
+        eng->detOctPend = 0;
+        eng->attackSnap = 1;
+        eng->periodSnap = 1;
+    } else {
+        /* Oktav-/Ausreisser-Schutz: Sprung > ~1 Oktave erst nach mehreren
+         * Frames uebernehmen. Ein einzelner Falsch-Frame aendert den Faktor so
+         * nicht (A4-Kriterium). */
+        if (eng->heldDetValid && eng->heldDetF0 > 0.0f) {
+            double semis = 12.0 * log2((double)f0 / (double)eng->heldDetF0);
+            if (fabs(semis) > (double)PL_POLY_OCTAVE_JUMP_SEMIS) {
+                eng->detOctPend++;
+                if (eng->detOctPend < PL_POLY_JUMP_CONFIRM_FRAMES) {
+                    return; /* verwerfen, bisherige f0 bleibt aktiv */
+                }
             }
         }
-    }
 
-    /* Uebergang unvoiced -> voiced (Attack): naechster Block setzt die
-     * Faktoren sofort (Snap), nicht ueber die Glide. */
-    if (!eng->detVoiced)
-        eng->attackSnap = 1;
+        /* Uebergang unvoiced -> voiced (Attack): naechster Block setzt die
+         * Faktoren und die PSOLA-Periode sofort (Snap). */
+        if (!eng->detVoiced) {
+            eng->attackSnap = 1;
+            eng->periodSnap = 1;
+        }
+    }
 
     eng->heldDetF0 = f0;
     eng->heldDetValid = 1;
     eng->detOctPend = 0;
     eng->detF0 = f0;
     eng->detVoiced = 1;
+}
+
+void pl_poly_engine_set_detected_f0(PL_PolyEngine* eng, float f0, int voiced)
+{
+    pl_poly_engine_set_detected_f0_ex(eng, f0, voiced, 0);
 }
 
 void pl_poly_engine_set_glide_ms(PL_PolyEngine* eng, float ms)
@@ -905,6 +925,9 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
     {
         const int detOk = eng->detVoiced
             || (PL_ATOMIC_LOAD_RLX(&eng->refMode) == PL_POLY_REF_FIXED_A4);
+        const float snapPeriod = (eng->periodSnap && eng->detVoiced
+                                  && eng->detF0 > 0.0f)
+            ? (float)(eng->sampleRate / (double)eng->detF0) : 0.0f;
         for (v = 0; v < nV; v++) {
             PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
             if (vo == NULL)
@@ -912,6 +935,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING
                 || vo->state == PL_VOICE_PRIMING) {
                 const float tgt = voice_target_factor(eng, vo);
+                if (snapPeriod > 0.0f)
+                    pl_voice_pool_snap_voice_period(eng->pool, v, snapPeriod);
                 if (eng->attackSnap) {
                     /* Attack (unvoiced -> voiced): Faktor SOFORT setzen (Snap),
                        damit die Glide nicht von unten hochfaehrt. */
@@ -930,6 +955,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
         }
         if (eng->attackSnap)
             eng->attackSnap = 0;
+        if (eng->periodSnap)
+            eng->periodSnap = 0;
     }
 
     /* Pan-Positionen pro Block nach Tonhoehe neu verteilen (der Pool glaettet
@@ -1190,7 +1217,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         if (directRun) {
                             if (!vo->directWasRun && vo->directHasRun) {
                                 pl_psola_voice_reset(vo->psola);
-                                pl_psola_voice_set_factor(vo->psola, vo->factor);
+                                pl_psola_voice_reset_factor(vo->psola,
+                                                            vo->factor);
                                 vo->directWarm = pl_psola_nominal_latency(
                                     eng->sampleRate);
                             }
@@ -1256,7 +1284,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         lpcRun = anyLess || (vo->formantWarm > 0) || modeActive;
                         if (lpcRun && !vo->lpcWasRun && vo->lpcHasRun) {
                             pl_psola_voice_reset(vo->psolaLpc);
-                            pl_psola_voice_set_factor(vo->psolaLpc, vo->factor);
+                            pl_psola_voice_reset_factor(vo->psolaLpc,
+                                                        vo->factor);
                         }
                         vo->lpcWasRun = lpcRun;
                         if (lpcRun) {
@@ -1425,6 +1454,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         if (directRun) {
                             if (!vo->directWasRun && vo->directHasRun) {
                                 pl_psync_reset((PL_Psync*)vo->psync);
+                                pl_psync_reset_factor((PL_Psync*)vo->psync,
+                                                      vo->factor);
                                 vo->directWarm = pl_psync_nominal_latency(
                                     eng->psyncWindowMs, eng->sampleRate);
                             }
@@ -1488,6 +1519,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         lpcRun = anyLess || (vo->formantWarm > 0) || modeActive;
                         if (lpcRun && !vo->lpcWasRun && vo->lpcHasRun) {
                             pl_psync_reset((PL_Psync*)vo->psyncLpc);
+                            pl_psync_reset_factor((PL_Psync*)vo->psyncLpc,
+                                                  vo->factor);
                         }
                         vo->lpcWasRun = lpcRun;
                         if (lpcRun) {

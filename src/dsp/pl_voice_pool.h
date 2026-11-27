@@ -349,6 +349,10 @@ void pl_voice_pool_set_voice_factor(PL_VoicePool* pool, int voice, float factor)
  * hochgleitet. Amplitude/Warmup bleibt unberuehrt. */
 void pl_voice_pool_snap_voice_factor(PL_VoicePool* pool, int voice, float factor);
 
+/* Periode im PSOLA-Pfad sofort setzen (Snap ohne 60-ms-Periodenglaettung). */
+void pl_voice_pool_snap_voice_period(PL_VoicePool* pool, int voice,
+                                     float periodSamples);
+
 /* Zugriff fuer den Poly-Engine-Prozessor. */
 PL_Voice* pl_voice_pool_get_voice(PL_VoicePool* pool, int voice);
 int       pl_voice_pool_get_nvoice(const PL_VoicePool* pool);

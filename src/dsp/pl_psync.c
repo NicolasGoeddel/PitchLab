@@ -124,7 +124,10 @@ struct PL_Psync {
     int    maxHop;       /* groesster moeglicher Hop (= delay-Anteil)    */
     int    delay;        /* feste Ausgabeverzoegerung = Nfft + maxHop    */
 
-    double factor;
+    double factorTarget;
+    double factorCur;
+    double glideMs;
+    int    factorFresh;
     double period;       /* aktuelle Periode in Samples (<=0 = unvoiced) */
 
     /* Vorallokierter FFT-Satz: pro Block wird die kleinste Groesse gewaehlt,
@@ -325,7 +328,10 @@ PL_Psync* pl_psync_create(int nChannels, double sampleRate, int maxBlock,
     PL_Psync* p = (PL_Psync*)calloc(1, sizeof(*p));
     if (p == NULL)
         return NULL;
-    p->factor = 1.0;
+    p->factorTarget = 1.0;
+    p->factorCur = 1.0;
+    p->glideMs = 0.0;
+    p->factorFresh = 1;
     p->period = 0.0;
     p->lastL = 0;
     p->lastHop = 1;
@@ -402,6 +408,8 @@ void pl_psync_reset(PL_Psync* p)
     p->curLevel = -1;
     p->downHoldSince = -1;
     p->activeLevel = -1;
+    p->factorCur = p->factorTarget;
+    p->factorFresh = 1;
 }
 
 void pl_psync_set_crossfade_enabled(PL_Psync* p, int enabled)
@@ -462,7 +470,44 @@ void pl_psync_set_factor(PL_Psync* p, float factor)
         f = PL_PSYNC_MIN_FACTOR;
     if (f > PL_PSYNC_MAX_FACTOR)
         f = PL_PSYNC_MAX_FACTOR;
-    p->factor = f;
+    p->factorTarget = f;
+    if (p->glideMs <= 0.0)
+        p->factorCur = f;
+}
+
+void pl_psync_set_glide_ms(PL_Psync* p, float ms)
+{
+    double m;
+    if (p == NULL)
+        return;
+    m = isfinite((double)ms) ? (double)ms : 0.0;
+    if (m < 0.0)
+        m = 0.0;
+    p->glideMs = m;
+    if (m <= 0.0)
+        p->factorCur = p->factorTarget;
+}
+
+void pl_psync_reset_factor(PL_Psync* p, float factor)
+{
+    double f;
+    if (p == NULL)
+        return;
+    f = (double)factor;
+    if (!isfinite(f) || f <= 0.0)
+        f = 1.0;
+    if (f < PL_PSYNC_MIN_FACTOR)
+        f = PL_PSYNC_MIN_FACTOR;
+    if (f > PL_PSYNC_MAX_FACTOR)
+        f = PL_PSYNC_MAX_FACTOR;
+    p->factorTarget = f;
+    p->factorCur = f;
+    p->factorFresh = 0;
+}
+
+float pl_psync_smoothed_factor(const PL_Psync* p)
+{
+    return (p != NULL) ? (float)p->factorCur : 1.0f;
 }
 
 /* Berechnet Fensterlaenge L und Hop aus der aktuellen Periode, gedeckelt durch
@@ -665,13 +710,13 @@ static void psync_run_frame(PL_Psync* p, PL_PsyncChan* q, PL_PsyncPipe* pp,
             double synPhase, ppos;
             pp->lastPhase[k] = phase;
             synPhase = psync_wrap_pi(pp->sumPhase[k]
-                                     + p->factor * (omega * hopD + dphi));
+                                     + p->factorCur * (omega * hopD + dphi));
             pp->sumPhase[k] = synPhase;
 
             if (mag <= 1.0e-12f)
                 continue;
 
-            ppos = (double)k * p->factor;
+            ppos = (double)k * p->factorCur;
             {
                 int i0 = (int)floor(ppos);
                 const float fr = (float)(ppos - (double)i0);
@@ -745,6 +790,17 @@ void pl_psync_process(PL_Psync* p,
     if (nChannels < 1) nChannels = 1;
     if (nChannels > p->nCh) nChannels = p->nCh;
     if (nSamples > p->maxBlock) nSamples = p->maxBlock;
+
+    if (p->factorFresh || p->glideMs <= 0.0) {
+        p->factorCur = p->factorTarget;
+        p->factorFresh = 0;
+    } else if (p->sr > 0.0) {
+        const double coef = 1.0 - exp(-(double)nSamples
+            / (p->glideMs * 0.001 * p->sr));
+        const double logCur = log2(p->factorCur);
+        const double logTgt = log2(p->factorTarget);
+        p->factorCur = exp2(logCur + (logTgt - logCur) * coef);
+    }
 
     psync_geometry(p, &L, &hop);
     p->lastL = L;

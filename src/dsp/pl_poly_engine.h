@@ -71,6 +71,8 @@ void  pl_poly_engine_set_a4(PL_PolyEngine* eng, float a4Hz);
  * nur im Modus PL_POLY_REF_FIXED_A4: (440/a4)*2^((note-ref)/12). */
 void  pl_poly_engine_set_fixed_reference_note(PL_PolyEngine* eng, int note);
 void  pl_poly_engine_set_detected_f0(PL_PolyEngine* eng, float f0, int voiced);
+void  pl_poly_engine_set_detected_f0_ex(PL_PolyEngine* eng, float f0,
+                                        int voiced, int onset);
 void  pl_poly_engine_set_glide_ms(PL_PolyEngine* eng, float ms);
 
 /* Experimentelle Betriebsart (WP-45): Identity Phase Locking aller

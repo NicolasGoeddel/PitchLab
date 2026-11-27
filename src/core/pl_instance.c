@@ -1600,6 +1600,7 @@ int pl_instance_process(PL_Instance* s,
     int polyMode;
     int monoPolyMode;
     int srcBlock;
+    int detOnset = 0;
     int nSel = 0;
     int evDropped = 0;
     PL_MidiInEvent sel[PL_INSTANCE_MAX_IN_EVENTS];
@@ -1812,6 +1813,7 @@ int pl_instance_process(PL_Instance* s,
             s->frame.midiNote = res.midiNote;
             s->frame.framePos = framePos;
             s->frame.produced = 1;
+            detOnset = res.onset ? 1 : 0;
 
             if (s->midiOut != NULL && !doPanic) {
                 const int enabled =
@@ -1857,8 +1859,8 @@ int pl_instance_process(PL_Instance* s,
     update_factor_value(s);
 
     if (s->polySwap != NULL)
-        pl_poly_swap_set_detected_f0(s->polySwap, s->frame.f0,
-                                     s->frame.voiced);
+        pl_poly_swap_set_detected_f0_ex(s->polySwap, s->frame.f0,
+                                        s->frame.voiced, detOnset);
 
     /* WP-30.2: Modus-Dispatch ausschliesslich aus dem Block-Snapshot. Der
      * AKTIVE Modus (WP-33, pl_instance_active_mode) ist nur fuer

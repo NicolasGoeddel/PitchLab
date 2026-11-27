@@ -74,7 +74,10 @@ int  pl_psync_latency(const PL_Psync* p);
 void pl_psync_set_period(PL_Psync* p, float periodSamples);
 
 /* Ziel-Faktor (0.25..4.0). Audio-Thread, allokationsfrei. */
-void pl_psync_set_factor(PL_Psync* p, float factor);
+void  pl_psync_set_factor(PL_Psync* p, float factor);
+void  pl_psync_set_glide_ms(PL_Psync* p, float ms);
+void  pl_psync_reset_factor(PL_Psync* p, float factor);
+float pl_psync_smoothed_factor(const PL_Psync* p);
 
 /* Test-/Diagnoseschalter (Default je 1 = klickfrei bzw. Hysterese an).
  * crossfadeEnabled = 0 stellt das fruehere Verhalten wieder her (Phasen-
