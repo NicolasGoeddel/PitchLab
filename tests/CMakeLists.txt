@@ -1093,6 +1093,14 @@ endif()
 pl_add_rt_guard(pl_package_d_test)
 add_test(NAME package_d COMMAND pl_package_d_test)
 
+# Paket E: Tracked Peak-Phase-Locking (E1), kausaler Transienten-Reset (E2),
+# Modus-Bereinigung (E3), frequenz-/sampleratenskalierter Cepstrum (E4) & CPU/RT (E5).
+add_executable(pl_package_e_test package_e_test.c)
+target_link_libraries(pl_package_e_test PRIVATE pl_instance pl_dsp m)
+target_compile_options(pl_package_e_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_package_e_test)
+add_test(NAME package_e COMMAND pl_package_e_test)
+
 # ---------------------------------------------------------------------------
 # WP-47: Transienten-Sonde (tests/support/pl_transient_probe.{h,c}) als
 # wiederverwendbare Messhilfe fuer Motoren-Kandidaten (Multi-Resolution,

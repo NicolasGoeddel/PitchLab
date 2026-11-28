@@ -236,23 +236,17 @@ static double rel_dev_pct(double got, double ref)
 }
 
 /* ------------------------------------------------------------------ */
-/*        WP-45: Betriebsarten und Tabellen-Helfer (5 Spalten)         */
+/*        WP-45 / Paket E: Betriebsarten und Tabellen-Helfer (3)      */
 /* ------------------------------------------------------------------ */
 
-/* Spalten der Teile 3/4/5: Aus, Voll, Schmal, Traege, Gradient.
- * Modus 4 (Gebiet) wird dort weiterhin NICHT gefahren, damit die bestehenden
- * Spalten und Messreihen unveraendert vergleichbar bleiben; Teil 6 fuehrt ihn
- * zusaetzlich. `g_pc_mode_index` bildet Spalte auf Engine-Modus ab. */
-#define PL_PC_MODES ( 5 )
+#define PL_PC_MODES ( 3 )
 static const char* const g_pc_mode_name[PL_PC_MODES] = {
-    "Aus", "Voll", "Schmal", "Traege", "Gradient"
+    "Aus", "Phase-Lock", "Gebiet"
 };
 static const int g_pc_mode_index[PL_PC_MODES] = {
     SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF,
     SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL,
-    SPARTA_PITCH_SHIFT_PHASE_LOCK_NARROW,
-    SPARTA_PITCH_SHIFT_PHASE_LOCK_SLOW,
-    SPARTA_PITCH_SHIFT_PHASE_LOCK_GRADIENT
+    SPARTA_PITCH_SHIFT_PHASE_LOCK_REGION
 };
 
 /* Zeile mit PL_PC_MODES Modus-Spalten (per-Signal-Abschnitte, eingerueckt). */
@@ -502,7 +496,7 @@ static void run_step_suite(pl_sig_fn sig, const char* label)
 /* ------------------------------------------------------------------ */
 
 /* Engine mit explizitem Engine-Phase-Lock-Modus
- * (0 = Aus .. 4 = Gebiet, 5 = Gradient). */
+ * (0 = Aus, 1 = Phase-Lock, 2 = Gebiet). */
 static void* make_engine_pc_mode(int mode)
 {
     void* h = make_engine();
@@ -578,11 +572,11 @@ static void verify_off_identity(pl_sig_fn sig, const char* label,
     free(b);
 }
 
-/* Nachweis: Modus 5 (Gradient) rechnet deterministisch. Zwei frische Engines
- * mit demselben Signal und demselben Faktorverlauf muessen byte-gleich sein.
- * Zusaetzlich wird geprueft, dass der Phasenakkumulator endlich bleibt
- * (NaN-Sicherheit der Kette). Keine Erwartung an die Messwerte selbst. */
-static void verify_gradient_determinism(pl_sig_fn sig, const char* label)
+/* Nachweis: Aktive Modi (Phase-Lock / Gebiet) rechnen deterministisch. Zwei
+ * frische Engines mit demselben Signal und Faktorverlauf muessen byte-gleich
+ * sein, und der Phasenakkumulator bleibt endlich. */
+static void verify_mode_determinism(pl_sig_fn sig, const char* label,
+                                    int mode, const char* modeName)
 {
     const long n     = 3L * PL_SR;
     const long atSw  = 1L * PL_SR;
@@ -591,8 +585,9 @@ static void verify_gradient_determinism(pl_sig_fn sig, const char* label)
     void* h;
     double maxAbs;
     char detail[256];
+    char tagDet[64], tagFin[64];
 
-    printf("\n[GRADIENT] Determinismus und Endlichkeit (%s)\n", label);
+    printf("\n[%s] Determinismus und Endlichkeit (%s)\n", modeName, label);
 
     a = (float*)malloc((size_t)n * sizeof(float));
     b = (float*)malloc((size_t)n * sizeof(float));
@@ -604,20 +599,22 @@ static void verify_gradient_determinism(pl_sig_fn sig, const char* label)
         return;
     }
 
-    h = make_engine_pc_mode(SPARTA_PITCH_SHIFT_PHASE_LOCK_GRADIENT);
+    h = make_engine_pc_mode(mode);
     render_step(h, a, n, sig, atSw, 1.0f, PL_FACTOR_NOTE60);
     maxAbs = sparta_pitchShift_debug_maxAbsSumPhase(h);
     sparta_pitchShift_destroy(&h);
 
-    h = make_engine_pc_mode(SPARTA_PITCH_SHIFT_PHASE_LOCK_GRADIENT);
+    h = make_engine_pc_mode(mode);
     render_step(h, b, n, sig, atSw, 1.0f, PL_FACTOR_NOTE60);
     sparta_pitchShift_destroy(&h);
 
-    report("GRADIENT-Determinismus", memcmp(a, b, (size_t)n * sizeof(float)) == 0,
-           "zwei Laeufe mit Gradient byte-gleich");
+    snprintf(tagDet, sizeof(tagDet), "%s-Det", modeName);
+    snprintf(tagFin, sizeof(tagFin), "%s-Fin", modeName);
+    report(tagDet, memcmp(a, b, (size_t)n * sizeof(float)) == 0,
+           "zwei Laeufe byte-gleich");
     snprintf(detail, sizeof(detail),
-             "max|SumPhase|=%.6f (muss endlich und < pi sein)", maxAbs);
-    report("GRADIENT-Endlichkeit",
+             "max|SumPhase|=%.6f (muss endlich und <= pi sein)", maxAbs);
+    report(tagFin,
            isfinite(maxAbs) && maxAbs <= PL_PI + 1e-9, detail);
 
     free(a);
@@ -2439,15 +2436,13 @@ static void f5_suite(void)
 #define PL_F6_SKIP_SEC ( 0.15 )
 #define PL_F6_F0       ( 130.8 )                        /* C3 */
 #define PL_F6_HARM     ( 40 )
-#define PL_F6_MODES    ( 6 )
-#define PL_F6_REGION   ( 4 )
-#define PL_F6_GRADIENT ( 5 )
-#define PL_F6_SCHMAL   ( 2 )
+#define PL_F6_MODES    ( 3 )
 #define PL_F6_FULL     ( 1 )
+#define PL_F6_REGION   ( 2 )
 #define PL_F6_NPOINTS  ( 13 )                           /* Halbtoene 0..12 */
 
 static const char* const g_f6_mode_name[PL_F6_MODES] = {
-    "Aus", "Voll", "Schmal", "Traege", "Gebiet", "Gradient"
+    "Aus", "Phase-Lock", "Gebiet"
 };
 
 /* Vokalaehnlicher Klang: Harmonische von C3, gewichtet mit 1/h und zwei
@@ -2657,8 +2652,7 @@ static int f6_point(const float* in, long n, float factor, int mode,
     return ok;
 }
 
-/* Tabelle: Zeilen = Halbton, Spalten = Modi, danach Gebiet-Voll und
- * Gradient-Voll als Deltaspalten. */
+/* Tabelle: Zeilen = Halbton, Spalten = Modi, danach Gebiet - Phase-Lock. */
 static void f6_table(const char* title, const double* v,
                      const double* factors, int prec)
 {
@@ -2667,17 +2661,14 @@ static void f6_table(const char* title, const double* v,
     printf("\n  %s\n", title);
     printf("  %-3s %-9s", "Ht", "Faktor");
     for (m = 0; m < PL_F6_MODES; m++)
-        printf(" %10s", g_f6_mode_name[m]);
-    printf(" %12s %12s\n", "Gebiet-Voll", "Grad-Voll");
+        printf(" %11s", g_f6_mode_name[m]);
+    printf(" %14s\n", "Gebiet-PL");
     for (n0 = 0; n0 < PL_F6_NPOINTS; n0++) {
         printf("  %-3d %-9.4f", n0, factors[n0]);
         for (m = 0; m < PL_F6_MODES; m++)
-            printf(" %10.*f", prec, v[n0 * PL_F6_MODES + m]);
-        printf(" %+12.*f %+12.*f\n", prec,
+            printf(" %11.*f", prec, v[n0 * PL_F6_MODES + m]);
+        printf(" %+14.*f\n", prec,
                v[n0 * PL_F6_MODES + PL_F6_REGION]
-             - v[n0 * PL_F6_MODES + PL_F6_FULL],
-               prec,
-               v[n0 * PL_F6_MODES + PL_F6_GRADIENT]
              - v[n0 * PL_F6_MODES + PL_F6_FULL]);
     }
 }
@@ -2708,17 +2699,12 @@ static void f6_summary(const char* name, const double* v, int higherIsBetter,
            (sumC - sumR) / 12.0, unit, better, worse);
 }
 
-/* Drei Vergleiche je Messgroesse: Gebiet gegen Voll (bisherige Frage) sowie
- * Gradient gegen Voll und gegen Schmal (neue Frage aus Modus 5). */
+/* Vergleich je Messgroesse: Gebiet gegen Phase-Lock. */
 static void f6_summary3(const char* name, const double* v, int higherIsBetter,
                         const char* unit)
 {
     f6_summary(name, v, higherIsBetter, unit,
-               PL_F6_FULL, PL_F6_REGION, "Voll", "Gebiet");
-    f6_summary(name, v, higherIsBetter, unit,
-               PL_F6_FULL, PL_F6_GRADIENT, "Voll", "Grad.");
-    f6_summary(name, v, higherIsBetter, unit,
-               PL_F6_SCHMAL, PL_F6_GRADIENT, "Schmal", "Grad.");
+               PL_F6_FULL, PL_F6_REGION, "P-Lock", "Gebiet");
 }
 
 static void f6_run_signal(const char* label, const float* in, long n)
@@ -2866,14 +2852,20 @@ int main(void)
     run_m1(sig_sine, "Sinus 220 Hz", 0.19107, 0.19668, 0.21117);
     run_step_suite(sig_sine, "Sinus 220 Hz");
     verify_off_identity(sig_sine, "Sinus 220 Hz", -15.00, 0.0549);
-    verify_gradient_determinism(sig_sine, "Sinus 220 Hz");
+    verify_mode_determinism(sig_sine, "Sinus 220 Hz",
+                            SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL, "Phase-Lock");
+    verify_mode_determinism(sig_sine, "Sinus 220 Hz",
+                            SPARTA_PITCH_SHIFT_PHASE_LOCK_REGION, "Gebiet");
     run_preview(sig_sine, "Sinus 220 Hz");
 
     /* Signal 2: zwei Toene 220 Hz + 330 Hz (realistischeres Teilton-Signal). */
     run_m1(sig_two, "zwei Toene 220+330 Hz", 0.15762, 0.15968, 0.17087);
     run_step_suite(sig_two, "zwei Toene 220+330 Hz");
     verify_off_identity(sig_two, "zwei Toene 220+330 Hz", -10.21, 0.0952);
-    verify_gradient_determinism(sig_two, "zwei Toene 220+330 Hz");
+    verify_mode_determinism(sig_two, "zwei Toene 220+330 Hz",
+                            SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL, "Phase-Lock");
+    verify_mode_determinism(sig_two, "zwei Toene 220+330 Hz",
+                            SPARTA_PITCH_SHIFT_PHASE_LOCK_REGION, "Gebiet");
     run_preview(sig_two, "zwei Toene 220+330 Hz");
 
     /* Teil 3: realistische Signale, AUS gegen AN. Nur Ausgabe. */
