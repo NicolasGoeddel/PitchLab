@@ -1180,9 +1180,77 @@ static void test_d11b_true_octave_leap_latency(void)
     free(in);
 }
 
+/* D12 (Package D.4b): High Pitch-Max Fractional-Lag Downward-Octave Guard (E4 @ 2000 Hz) */
+static void test_d12_high_maxhz_fractional_lag_guard(void)
+{
+    const int N = PD_SR * 2;
+    const int onsetSkip = (int)(0.150 * (double)PD_SR);
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    PL_PitchDetector* det = pl_pitch_detect_create();
+    double phase = 0.0, minF0 = 1e9, maxF0 = 0.0;
+    int i, pos, totalPost = 0, voicedPost = 0, falseLow = 0, viol;
+    char msg[160];
+
+    /* Bright vocal E4 (~329.0 Hz, period ~36.5 samples @ 12 kHz, where
+     * 2*tau = 73.0 is an exact integer) with F4 harmonic H13 (~4.28 kHz)
+     * matching real vocal spectra. At maxHz = 2000 Hz (LPF ~4.4 kHz),
+     * fractional-lag error at tau=36/37 previously caused the m=2/3
+     * subharmonic verifier to falsely pull E4 down to E3/A2 (618/693 frames)
+     * despite zero odd-subharmonic energy. */
+    for (i = 0; i < N; ++i) {
+        double t = (double)i / (double)PD_SR;
+        double f0 = 329.0 * exp2(0.15 * sin(2.0 * PD_PI * 5.0 * t) / 12.0);
+        double s;
+        phase += 2.0 * PD_PI * f0 / (double)PD_SR;
+        s = 0.095 * sin(phase)
+          + 0.018 * sin(2.0 * phase + 0.3)
+          + 0.005 * sin(3.0 * phase + 0.7)
+          + 0.045 * sin(13.0 * phase + 1.1);
+        in[i] = (float)s;
+    }
+
+    pl_pitch_detect_prepare(det, (double)PD_SR);
+    pl_pitch_detect_setA4(det, 440.0f);
+    pl_pitch_detect_setConfidenceGate(det, 0.70f);
+    pl_pitch_detect_setThreshold(det, 0.15f);
+    pl_pitch_detect_setMinHz(det, 25.0f);
+    pl_pitch_detect_setMaxHz(det, 2000.0f);
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("package_d D12");
+    for (pos = 0; pos + PD_BLK <= N; pos += PD_BLK) {
+        PL_PitchResult res;
+        int fp = 0;
+        pl_pitch_detect_process(det, in + pos, PD_BLK, &res, &fp);
+        res = *pl_pitch_detect_last(det);
+        if (pos >= onsetSkip) {
+            totalPost++;
+            if (res.voiced && res.f0 > 0.0f) {
+                voicedPost++;
+                if ((double)res.f0 < minF0) minF0 = (double)res.f0;
+                if ((double)res.f0 > maxF0) maxF0 = (double)res.f0;
+                if ((double)res.f0 < 260.0) falseLow++;
+            }
+        }
+    }
+    pl_rt_guard_exit();
+    viol = pl_rt_guard_violation_count();
+
+    {
+        double pct = (totalPost > 0) ? (100.0 * (double)voicedPost / (double)totalPost) : 0.0;
+        snprintf(msg, sizeof(msg),
+                 "voiced=%.2f%% (>=98%%) falseLow(<260Hz)=%d (==0) range=[%.1f..%.1f]Hz rt=%d",
+                 pct, falseLow, minF0, maxF0, viol);
+        check(pct >= 98.0 && falseLow == 0 && viol == 0, "D12", msg);
+    }
+
+    pl_pitch_detect_destroy(&det);
+    free(in);
+}
+
 int main(void)
 {
-    printf("=== Package D Integration Tests (D1..D11b) ===\n");
+    printf("=== Package D Integration Tests (D1..D12) ===\n");
     test_d1_motor_switching_and_alignment();
     test_d2_wsola_formants();
     test_d3_four_octaves_and_retrig();
@@ -1195,6 +1263,7 @@ int main(void)
     test_d10_nn_unvoiced_gate();
     test_d11a_strong_h2_octave_rejection();
     test_d11b_true_octave_leap_latency();
+    test_d12_high_maxhz_fractional_lag_guard();
     printf("=== Result: %d failures ===\n", g_fail);
     return g_fail ? 1 : 0;
 }

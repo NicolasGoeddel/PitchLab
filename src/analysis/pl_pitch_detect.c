@@ -744,12 +744,15 @@ static void pl_analyse_window(PL_PitchDetector* d,
         }
 
         /* Subharmonische Verifikation fuer Signale mit schwachem Grundton
-         * (z. B. E-Bass <= 160 Hz): nur wenn der parabolisch interpolierte
-         * Talwert von tau0 deutlich unrein ist (cm0 > 0.04) und 2*tau0 /
-         * 3*tau0 ein sowohl relativ deutlich tieferes (< 55 % von cm0) als
-         * auch absolut tiefes Tal (cmM < 0.08) unterhalb der Schwelle besitzt,
-         * UND die Ziel-Frequenz <= 160 Hz liegt (Gesang oberhalb 160 Hz wird
-         * nie durch Oberton-Schwebungen eine Oktave nach unten gezogen). */
+         * (z. B. E-Bass): nur wenn der parabolisch interpolierte Talwert von
+         * tau0 deutlich unrein ist (cm0 > 0.04), 2*tau0 / 3*tau0 ein sowohl
+         * relativ deutlich tieferes (< 55 % von cm0) als auch absolut tiefes
+         * Tal (cmM < 0.08) unterhalb der Schwelle besitzt, UND das Signal per
+         * Goertzel echte Energie auf nicht durch m teilbaren Teiltoenen
+         * (H1/H3 bei m=2 bzw. H1/H2 bei m=3) traegt. Das verhindert falsche
+         * Oktav-/Duodezim-Halbierungen durch halbzahlige Perioden-Rasterfehler
+         * bei hohem Pitch Max (z. B. E4 = 330 Hz -> 36.4 Samples @ 12 kHz vs.
+         * 2*tau = 73 Samples mit oddRatio ~ 0.001). */
         {
             const double cm0 = pl_cmndf_interp_min(d->cmndf, tau0, tauMin, tauMax);
             if (foundBelowThr && cm0 > 0.04) {
@@ -780,10 +783,24 @@ static void pl_analyse_window(PL_PitchDetector* d,
                               && (tauM == tauMax || d->cmndf[tauM] <= d->cmndf[tauM + 1]);
                     cmM = pl_cmndf_interp_min(d->cmndf, tauM, tauMin, tauMax);
                     if (isLocalMin && minVal < thr && cmM < 0.08 && cmM < 0.55 * cm0) {
-                        if (bestM == 1 || cmM < 0.85 * bestSubVal) {
-                            bestTau = tauM;
-                            bestSubVal = cmM;
-                            bestM = m;
+                        const double fSub = d->fsDec / (double)tauM;
+                        const double fCand = d->fsDec / (double)tau0;
+                        const int aboveMin = !(loHz > 0.0 && fSub < loHz);
+                        if (aboveMin) {
+                            const int nearPrev = (prevF0 > 0.0)
+                                              && (fabs(12.0 * pl_log2(fSub / prevF0)) < 4.5);
+                            const double magA = pl_goertzel_mag(w, W, d->fsDec, fSub);
+                            const double magB = pl_goertzel_mag(w, W, d->fsDec,
+                                                                (m == 2 ? 3.0 : 2.0) * fSub);
+                            const double magC = pl_goertzel_mag(w, W, d->fsDec, fCand);
+                            const double subRatio = hypot(magA, magB) / (magC + 1.0e-12);
+                            const double minRatio = nearPrev ? 0.055 : 0.15;
+                            if (subRatio >= minRatio
+                                && (bestM == 1 || cmM < 0.85 * bestSubVal)) {
+                                bestTau = tauM;
+                                bestSubVal = cmM;
+                                bestM = m;
+                            }
                         }
                     }
                 }
