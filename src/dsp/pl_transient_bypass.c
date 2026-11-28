@@ -218,9 +218,12 @@ int pl_transient_bypass_push(PL_TransientBypass* tb,
 
     if (tb->holdLeft <= 0 && tb->cooldownLeft <= 0) {
         const float refSlow = (tb->slowRms > 0.004f) ? tb->slowRms : 0.004f;
+        /* Paket S.2: echte HF-Energie verlangen (kein ungeschuetzter
+         * fullRms > 5*refSlow-Bypass auf tieffrequenten Staccato-Vokalen). */
         if (fullRms > 0.015f
             && fullRms > 3.2f * refSlow
-            && (hfRatio > 0.35f || fullRms > 5.0f * refSlow)) {
+            && hfRatio > 0.38f
+            && (!detVoiced || hfRatio > 0.55f)) {
             tb->holdLeft     = tb->holdSamples;
             tb->cooldownLeft = tb->holdSamples + tb->cooldownSamples;
         }

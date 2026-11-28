@@ -1101,6 +1101,17 @@ target_compile_options(pl_package_e_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_package_e_test)
 add_test(NAME package_e COMMAND pl_package_e_test)
 
+# Paket S: Staccato-Attack & LPC-Dynamik (Pausen-Freeze -50 dBFS, Cue-B-Schutz,
+# Post-Mix-Unity-Bypass across 1/4/8 Stimmen & AUTO_AGC-Attack-Hold, RT-Guard).
+add_executable(pl_staccato_dynamics_test staccato_dynamics_test.c)
+target_link_libraries(pl_staccato_dynamics_test PRIVATE pl_instance pl_dsp m)
+target_compile_options(pl_staccato_dynamics_test PRIVATE -Wall -Wextra)
+if(PL_ENABLE_FORMANT_NN)
+    target_compile_definitions(pl_staccato_dynamics_test PRIVATE PL_ENABLE_FORMANT_NN=1)
+endif()
+pl_add_rt_guard(pl_staccato_dynamics_test)
+add_test(NAME staccato_dynamics COMMAND pl_staccato_dynamics_test)
+
 # ---------------------------------------------------------------------------
 # WP-47: Transienten-Sonde (tests/support/pl_transient_probe.{h,c}) als
 # wiederverwendbare Messhilfe fuer Motoren-Kandidaten (Multi-Resolution,

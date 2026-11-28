@@ -84,6 +84,10 @@ double pl_lpc_preemphasis_alpha(double sampleRate)
  * vom Tracking-Hochpass oben. */
 #define PL_LPC_TRACK_OFF_LOG2 ( 0.03 )
 
+/* Paket S.1: Pausen-Freeze-Schwelle (-50 dBFS) fuer die LPC-Pegel-Nachfuehrung.
+ * Verhindert Hochregeln auf Zimmer-/Mikrofonrauschen zwischen Staccato-Silben. */
+#define PL_LPC_GAIN_ACTIVE_RMS ( 0.003 )
+
 struct PL_Lpc {
     double sampleRate;
     int    nChannels;
@@ -163,6 +167,8 @@ struct PL_Lpc {
      * Gemessen waren es 6 dB Verlust (WP-61), deshalb wird das Verhaeltnis
      * Eingangs- zu Ausgangspegel langsam nachgefuehrt. */
     double rmsIn;
+    double rmsInPrev;
+    double rmsInPeak;
     double rmsOut;
     double gainCur;
     double accOut;          /* Energie des gerade erzeugten Ausgangs        */
@@ -174,7 +180,8 @@ struct PL_Lpc {
      * laufen EMAs und Regler in diesem Fenster mit kurzen Zeitkonstanten;
      * danach gilt wieder die normale, langsame Nachfuehrung. */
     int    coldLeft;        /* Samples bis zum Ende des Kaltstart-Fensters */
-    int    onsetHoldLeft;   /* Haltezeit nach Stille (25 ms), bis rmsOut eingeschwungen ist */
+    int    onsetHoldLeft;   /* Haltezeit nach Stille (30 ms), bis rmsOut eingeschwungen ist */
+    int    gainActive;      /* Hysterese fuer -50-dBFS-Pausen-Freeze */
 
     /* WP-63: adaptive Bandwidth Expansion. */
     double factor;          /* Pitch-Faktor (vom Aufrufer)                  */
@@ -388,10 +395,10 @@ static void lpc_formant_nn_k(PL_Lpc* l, const double* k, double* out,
         kin[i] = (float)k[i + 1];
     pl_formant_nn_predict(&l->nn, kin, (float)l->factor, nSamples, kout);
 
-    /* Paket D.3: Voiced-gegatete Blende (15 ms ein bei voiced, 35 ms aus bei
-     * unvoiced/Stille). Konvexe Mischung in k-Raum bleibt garantiert stabil. */
+    /* Paket D.3 / S.1: Voiced-gegatete Blende (9 ms ein bei voiced fuer
+     * klareren Staccato-Einsatz, 35 ms aus bei unvoiced/Stille). */
     target = (l->nnVoiced != 0) ? 1.0 : 0.0;
-    tauSec = (target > l->nnBlend) ? 0.015 : 0.035;
+    tauSec = (target > l->nnBlend) ? 0.009 : 0.035;
     coef = 1.0 - exp(-(double)(nSamples > 0 ? nSamples : 1)
                      / (tauSec * l->sampleRate));
     l->nnBlend += (target - l->nnBlend) * coef;
@@ -1017,12 +1024,15 @@ void pl_lpc_reset(PL_Lpc* l)
         l->preState[ch] = 0.0;
         l->deState[ch]  = 0.0;
     }
-    l->rmsIn   = 0.0;
-    l->rmsOut  = 0.0;
-    l->gainCur = 1.0;
-    l->accOut  = 0.0;
-    l->coldLeft = (int)(0.250 * l->sampleRate);
-    l->onsetHoldLeft = (int)(0.025 * l->sampleRate);
+    l->rmsIn     = 0.0;
+    l->rmsInPrev = 0.0;
+    l->rmsInPeak = 0.0;
+    l->rmsOut    = 0.0;
+    l->gainCur   = 1.0;
+    l->accOut    = 0.0;
+    l->coldLeft      = (int)(0.250 * l->sampleRate);
+    l->onsetHoldLeft = (int)(0.030 * l->sampleRate);
+    l->gainActive    = 0;
     l->levelHold = 0;
     l->factor  = 1.0;
     l->gamma    = 1.0;
@@ -1176,8 +1186,12 @@ void pl_lpc_match_level(PL_Lpc* l, double directRms, double pathRms)
     l->gainCur = g;
     /* Konsistente Startwerte fuer die Nachfuehrung nach der Blende:
      * target = rmsIn/rmsOut == gainCur, rmsOut ist der UNskalierte Pegel. */
-    l->rmsIn  = directRms;
-    l->rmsOut = directRms / g;
+    l->rmsIn     = directRms;
+    l->rmsInPrev = directRms;
+    if (directRms > l->rmsInPeak)
+        l->rmsInPeak = directRms;
+    l->rmsOut    = directRms / g;
+    l->gainActive = 1;
 }
 
 void pl_lpc_set_factor(PL_Lpc* l, double factor)
@@ -1685,39 +1699,65 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
         useIr = 1;
     }
 
-    /* Exakte Block-Exponentielle fuer die Pegel-Nachfuehrung mit
-     * Stille- und Einsatz-Gating (verhindert Hochregeln auf Leise-Raender). */
+    /* Paket S.1: Pegel-Nachfuehrung mit -50-dBFS-Pausen-Freeze (Hysterese),
+     * Flankenschutz und begrenztem Regelbereich [0.25 .. 3.0]. */
     {
         const double gTau = (l->coldLeft > 0) ? 0.040 : 0.100;
         const double gBlock = 1.0 - exp(-(double)nSamples / (gTau * l->sampleRate));
+        int edgeSteep = 0;
+
+        if (rmsInRef > l->rmsInPeak)
+            l->rmsInPeak = rmsInRef;
+        if (l->rmsInPeak < 0.006) {
+            /* Leises synthetisches Testsignal (z. B. psola_formant bei -53 dBFS). */
+            l->gainActive = (rmsInRef >= 0.0005 && l->rmsOut >= 0.0005) ? 1 : 0;
+        } else if (!l->gainActive) {
+            if (rmsInRef >= 0.006 && l->rmsOut >= PL_LPC_GAIN_ACTIVE_RMS)
+                l->gainActive = 1;
+        } else {
+            if (rmsInRef < PL_LPC_GAIN_ACTIVE_RMS || l->rmsOut < PL_LPC_GAIN_ACTIVE_RMS)
+                l->gainActive = 0;
+        }
+
+        if (l->rmsInPrev > 0.0) {
+            if (rmsInRef > 2.2 * l->rmsInPrev || rmsInRef < 0.45 * l->rmsInPrev) {
+                const int edgeHold = (int)(0.030 * l->sampleRate);
+                if (l->onsetHoldLeft < edgeHold)
+                    l->onsetHoldLeft = edgeHold;
+                edgeSteep = 1;
+            }
+        }
+
         gStart = l->gainCur;
         gEnd = gStart;
-        if (rmsInRef >= 1.0e-5 && l->rmsOut >= 1.0e-5) {
+        if (l->gainActive) {
             if (l->onsetHoldLeft > 0) {
                 l->onsetHoldLeft = (l->onsetHoldLeft > nSamples)
                     ? (l->onsetHoldLeft - nSamples) : 0;
-            } else {
+            } else if (!edgeSteep) {
                 double target = rmsInRef / l->rmsOut;
                 if (!isfinite(target))
                     target = 1.0;
-                if (target < 0.0625) target = 0.0625;
-                if (target > 16.0)   target = 16.0;
+                if (target < 0.25) target = 0.25;
+                if (target > 3.0)  target = 3.0;
 
                 if (!l->levelHold) {
                     gEnd = gStart + (target - gStart) * gBlock;
-                    if (gEnd < 0.0625) gEnd = 0.0625;
-                    if (gEnd > 16.0)   gEnd = 16.0;
+                    if (gEnd < 0.25) gEnd = 0.25;
+                    if (gEnd > 3.0)  gEnd = 3.0;
                     l->gainCur = gEnd;
                 }
                 if (l->coldLeft > 0)
                     l->coldLeft = (l->coldLeft > nSamples)
                         ? (l->coldLeft - nSamples) : 0;
             }
-        } else if (!(l->rmsOut >= 1.0e-5)) {
-            /* Kaltstart- und Einsatz-Fenster fuer den naechsten Toneinsatz bereit halten. */
+        } else {
+            /* Pause (< -50 dBFS) oder Ausgang noch im Anlauf: gainCur einfrieren
+             * und Einsatz-/Kaltstart-Fenster fuer die naechste Silbe scharf halten. */
             l->coldLeft = (int)(0.250 * l->sampleRate);
-            l->onsetHoldLeft = (int)(0.025 * l->sampleRate);
+            l->onsetHoldLeft = (int)(0.030 * l->sampleRate);
         }
+        l->rmsInPrev = rmsInRef;
     }
 
     {

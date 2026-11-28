@@ -8,6 +8,57 @@
 
 ---
 
+## Paket S — Staccato-Attack & LPC-Dynamik (2026-11-28)
+
+Umsetzung von Paket S (S.1–S.3) gemäß [`PLAN_STACCATO_ATTACK_LPC_DYNAMICS.md`](PLAN_STACCATO_ATTACK_LPC_DYNAMICS.md)
+auf Branch `feat/staccato-attack-lpc-dynamics`:
+
+- **S.1 (LPC-Pausen-Freeze & Onset-/Kanten-Schutz, `src/dsp/pl_lpc.c`):**
+  - Pausen-Freeze bei `-50 dBFS` (`PL_LPC_GAIN_ACTIVE_RMS = 0.003` mit Hystereseschwelle `0.006`
+    zum Wiedereinschalten; automatische Rückfallschwelle `0.0005` bei rein leisen Synthetiktests
+    unter `-44 dBFS` Peak wie `psola_formant`), hält `gainCur` in Staccato-Pausen stabil und setzt
+    `coldLeft` (`250 ms`) sowie `onsetHoldLeft` (`30 ms`) für den nächsten Silbeneinsatz scharf.
+  - Flankenschutz über `rmsInPrev` (`> 2.2x` oder `< 0.45x` pro Block setzt `onsetHoldLeft` auf
+    `30 ms` und friert `gainCur` während steiler Transientenflanken ein).
+  - Saubere Klemmung von `target` und `gainCur` auf `[0.25 .. 3.0]` (`12 dB` statt `24 dB`).
+  - `nnVoiced`-Blendenanstieg leicht beschleunigt (`15 ms` → `9 ms`), sodass der Übergang nach
+    Konsonant-Plosiven (`"Bah"`) früher voll geformt ist, ohne `D10-NN-Unvoiced` oder HiHats zu trüben.
+- **S.2 (Transienten-Bypass Cue B, `src/dsp/pl_transient_bypass.c`):**
+  - Ungeprüfte Pegelsprung-Bedingung `|| fullRms > 5.0f * refSlow` entfernt; Cue B fordert nun
+    echte Hochton-Energie (`hfRatio > 0.38f && (!detVoiced || hfRatio > 0.55f)`). Cue A für
+    Zischlaute und HiHats bleibt unverändert.
+- **S.3 (Post-Mix-Unity-Bypass & `AUTO_AGC`-Stabilisierung, `src/dsp/pl_poly_engine.c`):**
+  - Transienten-Bypass aus der Stimmen-Schleife entfernt und einmalig hinter Stimmen-Summierung
+    und `norm` angewendet (latenzausgerichteter Dry-Pfad); `1/4/8/16` aktive Stimmen liefern im
+    Bypass nun exakte `0,00 dB` Unity-Pegel.
+  - `AUTO_AGC` friert den Verstärkungsregler während aktiver Transienten-Blende (`tbE > 0.05f`)
+    sowie in den ersten `20 ms` (`agcHoldLeft`) nach Stimm-Aktiveinsatz aus einer Pause ein.
+  - Phase Vocoder (`PL_VOICE_MOTOR_VOCODER`) bleibt vollständig unberührt (`ab_null`,
+    `offline_render`, `instance_render` bit-identisch). Keine neuen Host-Parameter (`PL_PARAM_COUNT = 31`
+    unverändert).
+
+**Vorher/Nachher (`tmp/pkg_s_bench`, 48 kHz, Block 128, WSOLA, `MIDI_POLY`, Snap, `C2/C3/E3/G3`):**
+
+| Aufnahme | Kennzahl | Vorher | Nachher |
+|---|---|---|---|
+| `Nicolas Bah Staccato.wav` | `4v PRESERVE_NN AUTO_AGC` Hits `> 0.95` / Pegel | `2799` / `+3.98 dB` | **`410` (-85 %) / `+0.62 dB`** |
+| `Nicolas Bah Staccato.wav` | `4v PRESERVE AUTO_AGC` Hits `> 0.95` / Pegel | `1556` / `+3.15 dB` | **`333` (-79 %) / `+0.34 dB`** |
+| `Nicolas Bah Staccato.wav` | `4v PRESERVE_NN 1/N` Hits `> 0.95` / Pegel | `3556` / `+4.74 dB` | **`267` (-92 %) / `-0.23 dB`** |
+| `Nicolas Bah Staccato.wav` | Silbe 2 (`@490ms`, `PRESERVE_NN AUTO_AGC`) | `+8.5 dB` | **`-0.2 dB`** |
+| `Nicolas Bah Staccato.wav` | Bypass-Trigger (Blöcke / Zeit) | `120/2494` (`280.8 ms`) | **`30/2494` (`70.2 ms`, -75 %)** |
+| `Nicolas Bah Legato.wav` | Bypass-Trigger (Blöcke / Zeit) | `10/2930` (`23.4 ms`) | **`0/2930` (`0.0 ms`)** |
+| `Nicolas Bah Staccato Legato.wav` | `4v PRESERVE_NN AUTO_AGC` Hits `> 0.95` / Pegel | `1846` / `+1.11 dB` | **`553` (-70 %) / `-0.14 dB`** |
+| `Nicolas Bah Staccato Legato.wav` | Bypass-Trigger (Blöcke / Zeit) | `60/1758` (`140.4 ms`) | **`10/1758` (`23.4 ms`, -83 %)** |
+| `Nicolas Beatbox HiHat and some hums.wav` | Cue-A-Erhalt (Blöcke / Zeit) / Hits / Pegel | `538/3565` (`1292.2 ms`) / `15` / `+3.10 dB` | **`506/3565` (`1210.1 ms`, 94 %) / `0` / `+0.49 dB`** |
+
+**QA & Referenzen:**
+- `tests/staccato_dynamics_test.c` (`S1..S4` inkl. `PL_RT_GUARD`, Label `core`): **PASS** (auch unter ASan/UBSan).
+- Zieltests (`ab_null`, `offline_render`, `instance_render`, `params_descriptor`, `params_contract`, `vst3_param_probe`, `state_host`, `psola_formant`, `psola_formant_switch`, `lpc_tracking`, `lpc_inverse`, `lpc_jitter`, `lpc_shared_debug`, `lpc_env`, `package_c`, `package_d` inkl. `D4a/D4b/D9/D10`, `package_e`, `wsola`, `staccato_dynamics`, `midi_expressivity`, `formant_nn`): **21/21 PASS**.
+- `make` (`NN=0`) und `make buildnn` (`NN=1`): **PASS** (VST3, LV2, Standalone).
+- Vollständige Testläufe: `make test` (`NN=0`): 76/85 PASS, 6 Skipped, 3 vorbestehende Befunde (`psync_mod`, `psola_shift`, `psola_mix`); `make testnn` (`NN=1`): 77/85 PASS (inkl. `formant_nn`), 5 Skipped, dieselben 3 vorbestehende Befunde; Core-only (`-DPL_WITH_JUCE=OFF`): 74/84 PASS, 7 Skipped (19/19 Ziel- & Hygiene-Tests **PASS**); ASan/UBSan (`staccato_dynamics`, `package_d`, `package_c`): **3/3 PASS**.
+
+---
+
 ## Paket M — MIDI-Expressivität & 16 Stimmen (2026-11-28)
 
 Umsetzung von Paket M (M.1–M.4) gemäß [`PLAN_MIDI_EXPRESSIVITY_16_VOICES.md`](PLAN_MIDI_EXPRESSIVITY_16_VOICES.md)

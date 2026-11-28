@@ -130,6 +130,9 @@ struct PL_PolyEngine {
     int    psyncWindowMs; /* dritter Motor: Fensterobergrenze in ms */
     PL_TransientBypass* tb;
     PL_ATOMIC_INT       tbEnabled;
+    float  tbRaw[PL_POLY_FRAME_SIZE];
+    float  tbEnv[PL_POLY_FRAME_SIZE];
+    int    tbActive;
 
     /* gemeinsamer Input-FIFO/Hop */
     float  inFIFO[PL_MAX_CHANNELS][PL_POLY_FRAME_SIZE];
@@ -180,6 +183,8 @@ struct PL_PolyEngine {
     float  agcCoef;
     float  agcRmsCoef;
     float  agcFastCoef;
+    int    agcHoldLeft;
+    int    agcWasActive;
 
     /* Dry/Wet-Mischung, Dry-Ring, Wet-Gate und Limiter (WP-26/S5b): eine
      * PL_Mix-Instanz ersetzt die frueher hier eingebaute Mischung und den
@@ -583,6 +588,11 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     eng->wetRmsSlow = 0.0f;
     eng->inRmsFast = 0.0f;
     eng->wetRmsFast = 0.0f;
+    eng->agcHoldLeft = 0;
+    eng->agcWasActive = 0;
+    memset(eng->tbRaw, 0, sizeof(eng->tbRaw));
+    memset(eng->tbEnv, 0, sizeof(eng->tbEnv));
+    eng->tbActive = 0;
     eng->periodSnap = 0;
     PL_ATOMIC_STORE_RLX(&eng->modWheelTarget, 0.0f);
     eng->modWheelCur = 0.0f;
@@ -1225,6 +1235,10 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
            dadurch bit-identisch nicht (pl_mix_push haengt nur von dryMono ab). */
         {
             const float dryMono = (inValid & 1u) ? raw[0] : 0.0f;
+            const int activeVoices = pl_voice_pool_active_count(eng->pool);
+            const float tbE = (eng->tbActive && eng->motor != PL_VOICE_MOTOR_VOCODER)
+                ? eng->tbEnv[eng->fifoIdx] : 0.0f;
+            const float tbR = (tbE > 0.0f) ? eng->tbRaw[eng->fifoIdx] : 0.0f;
             float gsum = pl_voice_pool_gain_sum(eng->pool);
             float norm;
 
@@ -1239,42 +1253,62 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             } else if (PL_ATOMIC_LOAD_RLX(&eng->mixMode) == PL_MIX_SUM_1_OVER_SQRT_N) {
                 norm = 1.0f / sqrtf(gsum);
             } else {
-                /* AUTO_AGC (Paket C.1):
+                /* AUTO_AGC (Paket C.1 + Paket S.3):
                  * - Vor-Normierung 1/sqrt(gsum) verhindert Pegelspruenge bei
                  *   Akkord-Einsaetzen (1 <-> 4 Stimmen).
                  * - Vergleich gegen den latenzausgerichteten Dry-Tap statt
                  *   gegen den unverzoegerten Eingang.
-                 * - Freeze in Stille/Pausen (< -50 dBFS) oder ohne aktive
-                 *   Stimme, damit Staccato-Einsaetze nicht abgesenkt starten. */
+                 * - Freeze in Stille/Pausen (< -50 dBFS), waehrend aktivem
+                 *   Transienten-Bypass (tbE > 0.05) sowie waehrend der ersten
+                 *   20 ms nach Pausen-Einsatz (nur Nicht-Vocoder). */
                 const float dryD = (eng->mix != NULL)
                     ? pl_mix_last_dry(eng->mix) : dryMono;
                 const float drySq = dryD * dryD;
                 const float baseNorm = (gsum > 1.0f) ? (1.0f / sqrtf(gsum)) : 1.0f;
                 const float wetNormSq = wetSq * baseNorm * baseNorm;
                 const float actThrSq = 9.0e-6f; /* ~ -50 dBFS (0.003 RMS) */
+                int activeNow;
 
                 eng->inRmsFast  += eng->agcFastCoef * (drySq - eng->inRmsFast);
                 eng->wetRmsFast += eng->agcFastCoef * (wetNormSq - eng->wetRmsFast);
+                activeNow = (gsum >= 0.5f && eng->inRmsFast > actThrSq) ? 1 : 0;
 
-                if (gsum >= 0.5f && eng->inRmsFast > actThrSq
-                    && eng->wetRmsFast > actThrSq) {
-                    float rIn, rWet, tgt;
-                    eng->inRmsSlow  += eng->agcRmsCoef * (drySq - eng->inRmsSlow);
-                    eng->wetRmsSlow += eng->agcRmsCoef * (wetNormSq - eng->wetRmsSlow);
-                    rIn = sqrtf(eng->inRmsSlow + 1e-12f);
-                    rWet = sqrtf(eng->wetRmsSlow + 1e-12f);
-                    tgt = rIn / rWet;
-                    if (!isfinite(tgt)) tgt = 1.0f;
-                    if (tgt < 0.35f) tgt = 0.35f;   /* max. ~ -9 dB */
-                    if (tgt > 2.0f)  tgt = 2.0f;    /* max. +6 dB */
-                    eng->agcGain += eng->agcCoef * (tgt - eng->agcGain);
-                    if (!isfinite(eng->agcGain)) eng->agcGain = 1.0f;
+                if (activeNow && !eng->agcWasActive
+                    && eng->motor != PL_VOICE_MOTOR_VOCODER) {
+                    eng->agcHoldLeft = (int)(0.020 * eng->sampleRate);
+                }
+                eng->agcWasActive = activeNow;
+
+                if (tbE <= 0.05f && activeNow && eng->wetRmsFast > actThrSq) {
+                    if (eng->agcHoldLeft > 0) {
+                        eng->agcHoldLeft--;
+                    } else {
+                        float rIn, rWet, tgt;
+                        eng->inRmsSlow  += eng->agcRmsCoef * (drySq - eng->inRmsSlow);
+                        eng->wetRmsSlow += eng->agcRmsCoef * (wetNormSq - eng->wetRmsSlow);
+                        rIn = sqrtf(eng->inRmsSlow + 1e-12f);
+                        rWet = sqrtf(eng->wetRmsSlow + 1e-12f);
+                        tgt = rIn / rWet;
+                        if (!isfinite(tgt)) tgt = 1.0f;
+                        if (tgt < 0.35f) tgt = 0.35f;   /* max. ~ -9 dB */
+                        if (tgt > 2.0f)  tgt = 2.0f;    /* max. +6 dB */
+                        eng->agcGain += eng->agcCoef * (tgt - eng->agcGain);
+                        if (!isfinite(eng->agcGain)) eng->agcGain = 1.0f;
+                    }
                 }
                 norm = baseNorm * eng->agcGain;
             }
 
             for (ch = 0; ch < nCh; ch++)
                 wet[ch] *= norm;
+
+            /* Paket S.3: Post-Mix Unity Transient-Bypass (einmal nach Summe
+             * und Normierung, sodass 1/4/8/16 Stimmen im Bypass exakt 0 dB
+             * Unity-Pegel behalten; Vocoder bleibt unberuehrt). */
+            if (tbE > 0.0f && activeVoices > 0) {
+                for (ch = 0; ch < nCh; ch++)
+                    wet[ch] = (1.0f - tbE) * wet[ch] + tbE * tbR;
+            }
             (void)inSq;
         }
 
@@ -1357,11 +1391,10 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 }
             }
 
-            /* Paket D: Unvoiced-/Transienten-Bypass EINMAL pro 128-Sample-Hop
-             * fuer PSOLA, WSOLA und PSYNC (nie fuer Phase Vocoder). */
-            float tbRaw[PL_POLY_FRAME_SIZE];
-            float tbEnv[PL_POLY_FRAME_SIZE];
-            int anyBypass = 0;
+            /* Paket D / S.3: Unvoiced-/Transienten-Bypass EINMAL pro 128-Sample-Hop
+             * fuer PSOLA, WSOLA und PSYNC berechnen (nie fuer Phase Vocoder).
+             * Die Einblendung erfolgt nach Summierung und Normierung in der
+             * Sample-Schleife oben. */
             if (eng->tb != NULL && eng->motor != PL_VOICE_MOTOR_VOCODER) {
                 int motorDelay = 0;
                 if (eng->motor == PL_VOICE_MOTOR_PSOLA)
@@ -1373,9 +1406,11 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                     motorDelay = pl_wsola_nominal_latency(eng->sampleRate);
                 pl_transient_bypass_set_enabled(
                     eng->tb, PL_ATOMIC_LOAD_RLX(&eng->tbEnabled));
-                anyBypass = pl_transient_bypass_push(
+                eng->tbActive = pl_transient_bypass_push(
                     eng->tb, eng->inFIFO[0], PL_POLY_FRAME_SIZE,
-                    eng->detVoiced, motorDelay, tbRaw, tbEnv);
+                    eng->detVoiced, motorDelay, eng->tbRaw, eng->tbEnv);
+            } else {
+                eng->tbActive = 0;
             }
 
             {
@@ -2103,18 +2138,6 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                             PL_POLY_FRAME_SIZE,
                                             eng->inFIFO[0],
                                             eng->voiceFrame[0]);
-                }
-
-                /* Paket D: Unvoiced-/Transienten-Bypass NACH Motor + LPC-Synthese. */
-                if (anyBypass && eng->motor != PL_VOICE_MOTOR_VOCODER) {
-                    int j;
-                    for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {
-                        const float b = tbEnv[j];
-                        if (b > 0.0f)
-                            eng->voiceFrame[0][j] =
-                                (1.0f - b) * eng->voiceFrame[0][j]
-                                + b * tbRaw[j];
-                    }
                 }
 
                 memcpy(vo->outFIFO[0], eng->voiceFrame[0],
