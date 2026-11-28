@@ -71,6 +71,9 @@ namespace
         else if (id == "modDepthCents")
             attrs = attrs.withStringFromValueFunction([](float v, int) {
                 return juce::String(v, 0) + " ct"; });
+        else if (id == "multiResSplitHz")
+            attrs = attrs.withStringFromValueFunction([](float v, int) {
+                return juce::String(v, 0) + " Hz"; });
         return attrs;
     }
 

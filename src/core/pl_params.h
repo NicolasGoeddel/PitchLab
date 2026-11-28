@@ -86,6 +86,9 @@ typedef enum {
     PL_PARAM_VELOCITY_DEPTH,
     PL_PARAM_MOD_DEPTH_CENTS,
     PL_PARAM_AFTERTOUCH_MODE,
+    /* Paket F.1c: Multi-Res FFT Feinsteuerung (Lab-Controls, immer am Ende). */
+    PL_PARAM_MULTIRES_SHORT_FFT,
+    PL_PARAM_MULTIRES_SPLIT_HZ,
     PL_PARAM_COUNT
 } PL_ParamId;
 

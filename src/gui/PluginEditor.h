@@ -46,6 +46,8 @@ private:
     juce::Label maxVoicesLabel, voiceMixLabel, dryWetLabel, spreadLabel;
     juce::Label motorLabel;
     juce::Label psyncWindowLabel;
+    juce::Label multiResShortLabel;
+    juce::Label multiResSplitLabel;
     juce::Label formantShiftLabel;
     juce::Label formantMixLabel;
     juce::Label lpcOrderLabel;
@@ -71,6 +73,7 @@ private:
 
     juce::Slider pitchSlider, dryWetSlider, spreadSlider;
     juce::Slider psyncWindowSlider;
+    juce::Slider multiResSplitSlider;
     juce::Slider formantShiftSlider;
     juce::Slider formantMixSlider;
     juce::Slider lpcOrderSlider;
@@ -81,9 +84,10 @@ private:
 
     juce::ComboBox fftBox, osampBox, maxVoicesBox, voiceMixBox;
     juce::ComboBox bendBox, aftertouchBox, sourceBox, referenceBox, fixedNoteBox;
-    juce::ComboBox motorBox;
+    juce::ComboBox motorBox, multiResShortBox;
 
     juce::ToggleButton midiToggle;
+    juce::TextButton   multiResAutoButton;
 
     /* WP-45 / Paket E.3: Auswahl der Phase-Lock-Betriebsart
        (Aus / Phase-Lock / Gebiet). Absichtlich KEIN Parameter-Attachment:
@@ -106,6 +110,8 @@ private:
     std::unique_ptr<ComboAttachment>  voiceMixAttachment;
     std::unique_ptr<ComboAttachment>  motorAttachment;
     std::unique_ptr<SliderAttachment> psyncWindowAttachment;
+    std::unique_ptr<ComboAttachment>  multiResShortAttachment;
+    std::unique_ptr<SliderAttachment> multiResSplitAttachment;
     std::unique_ptr<ComboAttachment>  formantModeAttachment;
     std::unique_ptr<SliderAttachment> formantShiftAttachment;
     std::unique_ptr<SliderAttachment> formantMixAttachment;

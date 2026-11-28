@@ -649,6 +649,19 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
             pl_poly_swap_set_aftertouch_mode(s->polySwap, (int)(value + 0.5f));
         break;
 
+    case PL_PARAM_MULTIRES_SHORT_FFT:
+        /* Paket F.1c: Hochband-FFT-Wahl. Aendert Multi-Res-Aufbau bei aktivem
+         * Multi-Res-Motor als Hintergrund-Rebuild via Poly-Swap. */
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_multires_short_fft(s->polySwap,
+                                                (int)(value + 0.5f));
+        break;
+
+    case PL_PARAM_MULTIRES_SPLIT_HZ:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_multires_split_hz(s->polySwap, value);
+        break;
+
     case PL_PARAM_COUNT:
         break;
     }
@@ -1093,7 +1106,9 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     apply_parameter_from_params(s, PL_PARAM_GLIDE_MS,        PL_MODE_RESYNC);
     /* WP-48b: Motorwunsch vor dem ersten Build hinterlegen, damit die
      * Start-Engine bereits mit dem gewaehlten Motor gebaut wird. */
-    apply_parameter_from_params(s, PL_PARAM_ENGINE_MOTOR,    PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_ENGINE_MOTOR,       PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_MULTIRES_SHORT_FFT, PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_MULTIRES_SPLIT_HZ,  PL_MODE_RESYNC);
 
     /* WP-33: Kanalzahl des Aufbaus als Anforderung hinterlegen und ALLE
      * Wuensche auf dem Control-Thread anwenden - so landet die Kanalzahl im
@@ -1983,6 +1998,8 @@ int pl_instance_process(PL_Instance* s,
             bget(s, PL_PARAM_MOD_DEPTH_CENTS));
         pl_poly_swap_set_aftertouch_mode(s->polySwap,
             (int)(bget(s, PL_PARAM_AFTERTOUCH_MODE) + 0.5f));
+        pl_poly_swap_set_multires_split_hz(s->polySwap,
+            bget(s, PL_PARAM_MULTIRES_SPLIT_HZ));
     }
     {
         int k;

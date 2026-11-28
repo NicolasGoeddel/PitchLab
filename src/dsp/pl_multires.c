@@ -36,6 +36,7 @@ struct PL_MultiresVoice {
     long long delayWritePos;
 
     float  factorTarget;
+    float  splitHz;
     int    phaseLockMode;
     double glideSec;
 };
@@ -71,18 +72,78 @@ static float clamp_factor(float factor)
     return factor;
 }
 
+static float clamp_split_hz(float splitHz)
+{
+    if (!isfinite(splitHz) || splitHz <= 0.0f)
+        return PL_MULTIRES_DEFAULT_SPLIT_HZ;
+    if (splitHz < PL_MULTIRES_MIN_SPLIT_HZ)
+        return PL_MULTIRES_MIN_SPLIT_HZ;
+    if (splitHz > PL_MULTIRES_MAX_SPLIT_HZ)
+        return PL_MULTIRES_MAX_SPLIT_HZ;
+    return splitHz;
+}
+
+static void split_band_bounds(float splitHz, float* loOut, float* hiOut)
+{
+    float halfW = 0.04f * splitHz;
+    if (halfW < 40.0f) halfW = 40.0f;
+    if (halfW > 120.0f) halfW = 120.0f;
+    *loOut = splitHz - halfW;
+    *hiOut = splitHz + halfW;
+}
+
 int pl_multires_nominal_latency(int fftSize)
 {
     return clamp_pow2_1024_8192(fftSize);
 }
 
-PL_MultiresVoice* pl_multires_voice_create(int nChannels,
-                                           double sampleRate,
-                                           int maxBlock,
-                                           int fftSize,
-                                           int osamp)
+int pl_multires_resolve_short_fft(int fftLong, int shortChoice, double sampleRate)
+{
+    int resolvedLong = clamp_pow2_1024_8192(fftLong);
+    int target;
+
+    if (!isfinite(sampleRate) || sampleRate <= 0.0)
+        sampleRate = 48000.0;
+
+    switch (shortChoice) {
+    case PL_MULTIRES_SHORT_512:
+        target = 512;
+        break;
+    case PL_MULTIRES_SHORT_1024:
+        target = 1024;
+        break;
+    case PL_MULTIRES_SHORT_2048:
+        target = 2048;
+        break;
+    case PL_MULTIRES_SHORT_AUTO:
+    default:
+        target = (sampleRate > 50000.0) ? 2048 : 1024;
+        break;
+    }
+
+    while (target >= resolvedLong && target > 256)
+        target >>= 1;
+    if (target < 256)
+        target = 256;
+    return target;
+}
+
+float pl_multires_recommended_split_hz(double sampleRate)
+{
+    (void)sampleRate;
+    return PL_MULTIRES_DEFAULT_SPLIT_HZ;
+}
+
+PL_MultiresVoice* pl_multires_voice_create_ex(int nChannels,
+                                              double sampleRate,
+                                              int maxBlock,
+                                              int fftSize,
+                                              int osamp,
+                                              int shortChoice,
+                                              float splitHz)
 {
     PL_MultiresVoice* v;
+    float loHz, hiHz;
     int ch;
 
     if (nChannels < 1) nChannels = 1;
@@ -98,7 +159,7 @@ PL_MultiresVoice* pl_multires_voice_create(int nChannels,
         return NULL;
 
     v->fftLong    = clamp_pow2_1024_8192(fftSize);
-    v->fftShort   = v->fftLong / 4;
+    v->fftShort   = pl_multires_resolve_short_fft(v->fftLong, shortChoice, sampleRate);
     v->osamp      = osamp;
     v->nChannels  = nChannels;
     v->maxBlock   = maxBlock;
@@ -110,6 +171,7 @@ PL_MultiresVoice* pl_multires_voice_create(int nChannels,
     v->delayWritePos = 0;
 
     v->factorTarget  = 1.0f;
+    v->splitHz       = clamp_split_hz(splitHz);
     v->phaseLockMode = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
     v->glideSec      = SPARTA_PITCH_SHIFT_DEFAULT_TAU_SEC;
 
@@ -134,6 +196,7 @@ PL_MultiresVoice* pl_multires_voice_create(int nChannels,
         return NULL;
     }
 
+    split_band_bounds(v->splitHz, &loHz, &hiHz);
     for (ch = 0; ch < 2; ch++) {
         void* eng = (ch == 0) ? v->longEng : v->shortEng;
         int maskMode = (ch == 0)
@@ -144,12 +207,22 @@ PL_MultiresVoice* pl_multires_voice_create(int nChannels,
         sparta_pitchShift_setPhaseLockMode(eng, v->phaseLockMode);
         sparta_pitchShift_setSmoothingTimeSec(eng, v->glideSec);
         sparta_pitchShift_resetFactor(eng, 1.0f);
-        sparta_pitchShift_setOutputBandMask(eng, maskMode,
-                                            PL_MULTIRES_CROSS_LO_HZ,
-                                            PL_MULTIRES_CROSS_HI_HZ);
+        sparta_pitchShift_setOutputBandMask(eng, maskMode, loHz, hiHz);
     }
 
     return v;
+}
+
+PL_MultiresVoice* pl_multires_voice_create(int nChannels,
+                                           double sampleRate,
+                                           int maxBlock,
+                                           int fftSize,
+                                           int osamp)
+{
+    return pl_multires_voice_create_ex(nChannels, sampleRate, maxBlock,
+                                       fftSize, osamp,
+                                       PL_MULTIRES_SHORT_AUTO,
+                                       pl_multires_recommended_split_hz(sampleRate));
 }
 
 void pl_multires_voice_destroy(PL_MultiresVoice** v)
@@ -231,6 +304,38 @@ void pl_multires_voice_set_phase_lock_mode(PL_MultiresVoice* v, int mode)
         sparta_pitchShift_setPhaseLockMode(v->longEng, mode);
     if (v->shortEng != NULL)
         sparta_pitchShift_setPhaseLockMode(v->shortEng, mode);
+}
+
+void pl_multires_voice_set_split_hz(PL_MultiresVoice* v, float splitHz)
+{
+    float clamped;
+    float loHz, hiHz;
+
+    if (v == NULL)
+        return;
+    clamped = clamp_split_hz(splitHz);
+    if (fabsf(clamped - v->splitHz) <= 0.5f)
+        return;
+    v->splitHz = clamped;
+    split_band_bounds(clamped, &loHz, &hiHz);
+    if (v->longEng != NULL)
+        sparta_pitchShift_setOutputBandMask(v->longEng,
+                                            SPARTA_PITCH_SHIFT_BAND_MASK_LOW,
+                                            loHz, hiHz);
+    if (v->shortEng != NULL)
+        sparta_pitchShift_setOutputBandMask(v->shortEng,
+                                            SPARTA_PITCH_SHIFT_BAND_MASK_HIGH,
+                                            loHz, hiHz);
+}
+
+int pl_multires_voice_fft_short(const PL_MultiresVoice* v)
+{
+    return (v != NULL) ? v->fftShort : 0;
+}
+
+float pl_multires_voice_split_hz(const PL_MultiresVoice* v)
+{
+    return (v != NULL) ? v->splitHz : PL_MULTIRES_DEFAULT_SPLIT_HZ;
 }
 
 float pl_multires_voice_smoothed_factor(const PL_MultiresVoice* v)

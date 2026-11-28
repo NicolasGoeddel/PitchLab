@@ -262,6 +262,12 @@ typedef struct {
 void pl_poly_engine_get_counters(const PL_PolyEngine* eng,
                                  PL_PolyVoiceCounters* out);
 
+/* Paket F.1c: Multi-Res Short-FFT-Wahl (vor prepare) & Live-Split-Hz. */
+void  pl_poly_engine_set_multires_short_fft(PL_PolyEngine* eng, int shortChoice);
+int   pl_poly_engine_get_multires_short_fft(const PL_PolyEngine* eng);
+void  pl_poly_engine_set_multires_split_hz(PL_PolyEngine* eng, float splitHz);
+float pl_poly_engine_get_multires_split_hz(const PL_PolyEngine* eng);
+
 #ifdef __cplusplus
 }
 #endif

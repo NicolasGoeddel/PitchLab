@@ -198,6 +198,14 @@ int  pl_poly_swap_desired_motor(const PL_PolySwap* s);      /* Wunsch */
  * Wunsch (FFT/Latenz folgen). Thread-sicher, allokationsfrei. */
 void pl_poly_swap_set_psync_window_ms(PL_PolySwap* s, int windowMs);
 
+/* Paket F.1c: Multi-Res Short-FFT-Wahl (0=Auto, 1=512, 2=1024, 3=2048; triggert
+ * Reconfigure-Rebuild nur bei aktivem/gewuenschtem Motor Multi-Res FFT) und
+ * Split-Frequenz in Hz (400..4000, live ohne Rebuild). */
+void  pl_poly_swap_set_multires_short_fft(PL_PolySwap* s, int shortChoice);
+int   pl_poly_swap_get_multires_short_fft(const PL_PolySwap* s);
+void  pl_poly_swap_set_multires_split_hz(PL_PolySwap* s, float splitHz);
+float pl_poly_swap_get_multires_split_hz(const PL_PolySwap* s);
+
 /* Message-Thread (regelmaessig, z. B. Timer): ausgemusterte Instanz freigeben
  * und den Wunsch-Zustand bis "Soll == Ist" abarbeiten (Loop-Build, hoechstens
  * ein Build pro Service; bei Fehlschlag bleibt der Wunsch fuer den naechsten

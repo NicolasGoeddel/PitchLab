@@ -1478,20 +1478,37 @@ void sparta_pitchShift_setOutputBandMask(void* hSmb,
         ? ((double)h->sampleRate / (double)h->fftFrameSize)
         : 0.0;
 
-    for (k = 0; k <= n2; k++) {
-        double f = (double)k * binHz;
-        double g;
+    {
+        const float gLow  = (mode == SPARTA_PITCH_SHIFT_BAND_MASK_LOW) ? 1.0f : 0.0f;
+        const float gHigh = (mode == SPARTA_PITCH_SHIFT_BAND_MASK_LOW) ? 0.0f : 1.0f;
+        int kLo = (int)floor(lo / binHz) - 1;
+        int kHi = (int)ceil(hi / binHz) + 1;
+        if (kLo < -1) kLo = -1;
+        if (kLo > n2) kLo = n2;
+        if (kHi < 0)  kHi = 0;
+        if (kHi > n2 + 1) kHi = n2 + 1;
 
-        if (f <= lo) {
-            g = (mode == SPARTA_PITCH_SHIFT_BAND_MASK_LOW) ? 1.0 : 0.0;
-        } else if (f >= hi) {
-            g = (mode == SPARTA_PITCH_SHIFT_BAND_MASK_LOW) ? 0.0 : 1.0;
-        } else {
-            double u = (f - lo) / (hi - lo);
-            double c = 0.5 * (1.0 + cos(SAF_PId * u));
-            g = (mode == SPARTA_PITCH_SHIFT_BAND_MASK_LOW) ? c : (1.0 - c);
+        for (k = 0; k <= kLo; k++) {
+            h->bandGain[k] = gLow;
         }
-        h->bandGain[k] = (float)g;
+        for (; k < kHi; k++) {
+            double f = (double)k * binHz;
+            double g;
+
+            if (f <= lo) {
+                g = (double)gLow;
+            } else if (f >= hi) {
+                g = (double)gHigh;
+            } else {
+                double u = (f - lo) / (hi - lo);
+                double c = 0.5 * (1.0 + cos(SAF_PId * u));
+                g = (mode == SPARTA_PITCH_SHIFT_BAND_MASK_LOW) ? c : (1.0 - c);
+            }
+            h->bandGain[k] = (float)g;
+        }
+        for (; k <= n2; k++) {
+            h->bandGain[k] = gHigh;
+        }
     }
     h->bandMaskEnabled = 1;
 }

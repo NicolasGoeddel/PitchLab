@@ -236,6 +236,14 @@ int  pl_voice_pool_get_motor(const PL_VoicePool* pool);
 void pl_voice_pool_set_psync_window_ms(PL_VoicePool* pool, int windowMs);
 int  pl_voice_pool_get_psync_window_ms(const PL_VoicePool* pool);
 
+/* Multi-Res FFT (Paket F.1c): Wahl der kurzen Hochband-FFT (vor prepare(),
+ * 0=Auto, 1=512, 2=1024, 3=2048) und Uebergangsfrequenz in Hz (400..4000,
+ * live im Audio-Pfad ohne Rebuild aenderbar). */
+void  pl_voice_pool_set_multires_short_fft(PL_VoicePool* pool, int shortChoice);
+int   pl_voice_pool_get_multires_short_fft(const PL_VoicePool* pool);
+void  pl_voice_pool_set_multires_split_hz(PL_VoicePool* pool, float splitHz);
+float pl_voice_pool_get_multires_split_hz(const PL_VoicePool* pool);
+
 /* Stellt FFT-Groesse/Oversampling der Stimmen-Engines ein (Nicht-Audio-Thread,
  * vor dem naechsten prepare wirksam). Default: PL_POLY_FFT_SIZE/PL_POLY_OSAMP. */
 void pl_voice_pool_set_engine_config(PL_VoicePool* pool, int fftSize, int osamp);

@@ -15,6 +15,7 @@
 #include "pl_poly_swap.h"
 #include "pl_latency.h"
 #include "pl_lpc.h"               /* WP-62-Rest: PL_LPC_ORDER */
+#include "pl_multires.h"          /* Paket F.1c: Short-FFT / Split-Hz Defaults */
 #include "sparta_pitch_shift.h"   /* WP-45: Phase-Lock-Default */
 
 #include <stdlib.h>
@@ -135,6 +136,10 @@ struct PL_PolySwap {
     /* Dritter Motor: Fensterobergrenze (ms). Aenderung ist ebenfalls ein
      * Reconfigure-Wunsch, weil sie FFT-Groesse und Latenz festlegt. */
     _Atomic int psyncWindowMs;
+    /* Paket F.1c: Multi-Res Short-FFT-Wahl (Reconfigure bei aktivem
+     * Multi-Res-Motor) & Live-Split-Hz (ohne Rebuild). */
+    _Atomic int   multiResShortFft;
+    _Atomic float multiResSplitHz;
 
     /* Wunsch-Zustand (thread-sicher) vs. gebauter Zustand (Message-Thread).
      * desiredSeq waechst monoton; pending == (desiredSeq != builtSeq).
@@ -222,6 +227,8 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     }
     pl_poly_engine_set_detected_f0(e, PL_POLY_LOAD_RLX(&s->detF0),
                                    PL_POLY_LOAD_RLX(&s->detVoiced));
+    pl_poly_engine_set_multires_split_hz(e,
+        PL_POLY_LOAD_RLX(&s->multiResSplitHz));
 }
 
 /* Neue Engine vollstaendig bauen (Message-Thread, Allokation erlaubt).
@@ -251,6 +258,10 @@ static PL_PolyEngine* build_engine(PL_PolySwap* s, int fft, int osamp,
     /* Dritter Motor: Fensterobergrenze ebenfalls vor prepare. */
     pl_poly_engine_set_psync_window_ms(e,
         atomic_load_explicit(&s->psyncWindowMs, memory_order_relaxed));
+    pl_poly_engine_set_multires_short_fft(e,
+        atomic_load_explicit(&s->multiResShortFft, memory_order_relaxed));
+    pl_poly_engine_set_multires_split_hz(e,
+        PL_POLY_LOAD_RLX(&s->multiResSplitHz));
     pl_poly_engine_prepare(e, s->sampleRate, s->nChannels, s->maxBlock);
     apply_params(s, e);          /* vor dem Noten-Trigger (Faktoren korrekt) */
 
@@ -442,6 +453,8 @@ PL_PolySwap* pl_poly_swap_create(void)
     atomic_init(&s->activeMotor, PL_VOICE_MOTOR_VOCODER);
     atomic_init(&s->pendingMotor, PL_VOICE_MOTOR_VOCODER);
     atomic_init(&s->psyncWindowMs, 40);
+    atomic_init(&s->multiResShortFft, PL_MULTIRES_SHORT_AUTO);
+    atomic_init(&s->multiResSplitHz, PL_MULTIRES_DEFAULT_SPLIT_HZ);
     atomic_init(&s->desiredSeq, 0u);
     atomic_init(&s->builtSeq, 0u);
     atomic_init(&s->activeFft, s->targetFft);
@@ -620,7 +633,8 @@ void pl_poly_swap_reset(PL_PolySwap* s)
 {
     if (s == NULL)
         return;
-    PL_POLY_STORE_RLX(&s->modWheel, 0.0f);
+    /* Paket F.1a: s->modWheel nicht nullen - das Hardware-Mod-Wheel bleibt ueber
+     * Transport-/Audio-Resets hinweg stehen (Initialisierung auf 0 in create()). */
     PL_POLY_STORE_RLX(&s->channelPressure, 0.0f);
     {
         PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
@@ -1204,6 +1218,53 @@ void pl_poly_swap_set_psync_window_ms(PL_PolySwap* s, int windowMs)
     atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
 }
 
+void pl_poly_swap_set_multires_short_fft(PL_PolySwap* s, int shortChoice)
+{
+    if (s == NULL)
+        return;
+    if (shortChoice < PL_MULTIRES_SHORT_AUTO) shortChoice = PL_MULTIRES_SHORT_AUTO;
+    if (shortChoice > PL_MULTIRES_SHORT_MAX)  shortChoice = PL_MULTIRES_SHORT_MAX;
+    if (atomic_load_explicit(&s->multiResShortFft, memory_order_relaxed)
+            == shortChoice)
+        return;
+    atomic_store_explicit(&s->multiResShortFft, shortChoice, memory_order_relaxed);
+    /* Rebuild nur ausloesen, wenn Multi-Res aktiv bzw. gewuenscht ist. */
+    if (atomic_load_explicit(&s->desiredMotor, memory_order_relaxed)
+            == PL_VOICE_MOTOR_MULTIRES)
+        atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
+}
+
+int pl_poly_swap_get_multires_short_fft(const PL_PolySwap* s)
+{
+    return (s != NULL)
+        ? atomic_load_explicit(&((PL_PolySwap*)s)->multiResShortFft,
+                               memory_order_relaxed)
+        : PL_MULTIRES_SHORT_AUTO;
+}
+
+void pl_poly_swap_set_multires_split_hz(PL_PolySwap* s, float splitHz)
+{
+    float clamped;
+    if (s == NULL)
+        return;
+    if (!isfinite(splitHz) || splitHz <= 0.0f)
+        clamped = PL_MULTIRES_DEFAULT_SPLIT_HZ;
+    else if (splitHz < PL_MULTIRES_MIN_SPLIT_HZ)
+        clamped = PL_MULTIRES_MIN_SPLIT_HZ;
+    else if (splitHz > PL_MULTIRES_MAX_SPLIT_HZ)
+        clamped = PL_MULTIRES_MAX_SPLIT_HZ;
+    else
+        clamped = splitHz;
+    PL_POLY_STORE_RLX(&s->multiResSplitHz, clamped);
+}
+
+float pl_poly_swap_get_multires_split_hz(const PL_PolySwap* s)
+{
+    return (s != NULL)
+        ? PL_POLY_LOAD_RLX(&((PL_PolySwap*)s)->multiResSplitHz)
+        : PL_MULTIRES_DEFAULT_SPLIT_HZ;
+}
+
 int pl_poly_swap_get_motor(const PL_PolySwap* s)
 {
     return (s != NULL)
@@ -1323,6 +1384,8 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
             pl_poly_engine_set_a4(act, PL_POLY_LOAD_RLX(&s->a4));
             pl_poly_engine_set_fixed_reference_note(
                 act, PL_POLY_LOAD_RLX(&s->fixedReferenceNote));
+            pl_poly_engine_set_multires_split_hz(
+                act, PL_POLY_LOAD_RLX(&s->multiResSplitHz));
             /* WP-46 S5: externen Faktor-Override einmal pro Block auf die
              * aktive Engine anwenden (auch eine gerade aktivierte neue
              * Engine erbt so den aktuellen Spiegel im selben Block). */

@@ -127,8 +127,10 @@ struct PL_PolyEngine {
      * im Produktionsbetrieb fest, fuer Tests/Re-Init konfigurierbar. */
     int    fftSize;
     int    osamp;
-    int    motor;   /* WP-48b/Paket D: 0=Vocoder, 1=PSOLA, 2=PSYNC, 3=WSOLA */
+    int    motor;   /* WP-48b/Paket D: 0=Vocoder, 1=PSOLA, 2=PSYNC, 3=WSOLA, 4=MULTIRES */
     int    psyncWindowMs; /* dritter Motor: Fensterobergrenze in ms */
+    int    multiResShortFft;          /* Paket F.1c: 0=Auto, 1=512, 2=1024, 3=2048 */
+    PL_ATOMIC_FLOAT multiResSplitHz;  /* Paket F.1c: Uebergangsfrequenz in Hz */
     PL_TransientBypass* tb;
     PL_ATOMIC_INT       tbEnabled;
     float  tbRaw[PL_POLY_FRAME_SIZE];
@@ -463,6 +465,9 @@ PL_PolyEngine* pl_poly_engine_create(void)
      * Parametern (WP-26/S5b); PL_POLY_FFT_SIZE/OSAMP sind kein fester Wert. */
     eng->fftSize = PL_POLY_FFT_SIZE;
     eng->osamp = PL_POLY_OSAMP;
+    eng->psyncWindowMs = 40;
+    eng->multiResShortFft = PL_MULTIRES_SHORT_AUTO;
+    PL_ATOMIC_STORE_RLX(&eng->multiResSplitHz, PL_MULTIRES_DEFAULT_SPLIT_HZ);
     PL_ATOMIC_STORE_RLX(&eng->mixMode, PL_MIX_SUM_1_OVER_N);
     PL_ATOMIC_STORE_RLX(&eng->dryWet, 1.0f);
     PL_ATOMIC_STORE_RLX(&eng->spread, 0.0f);
@@ -554,6 +559,9 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     pl_voice_pool_set_engine_config(eng->pool, eng->fftSize, eng->osamp);
     pl_voice_pool_set_motor(eng->pool, eng->motor);
     pl_voice_pool_set_psync_window_ms(eng->pool, eng->psyncWindowMs);
+    pl_voice_pool_set_multires_short_fft(eng->pool, eng->multiResShortFft);
+    pl_voice_pool_set_multires_split_hz(eng->pool,
+                                        PL_ATOMIC_LOAD_RLX(&eng->multiResSplitHz));
     pl_voice_pool_prepare(eng->pool, eng->sampleRate, nChannels);
     pl_voice_pool_set_spread(eng->pool, PL_ATOMIC_LOAD_RLX(&eng->spread));
     pl_voice_pool_set_glide_ms(eng->pool, eng->glideMs);
@@ -598,8 +606,9 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     memset(eng->tbEnv, 0, sizeof(eng->tbEnv));
     eng->tbActive = 0;
     eng->periodSnap = 0;
-    PL_ATOMIC_STORE_RLX(&eng->modWheelTarget, 0.0f);
-    eng->modWheelCur = 0.0f;
+    /* Paket F.1a: Hardware-Mod-Wheel (CC1) ueber Audio-Resets/Transport-Neustarts
+     * hinweg bewahren; modWheelCur springt ohne Verzoegerung auf das aktuelle Ziel. */
+    eng->modWheelCur = PL_ATOMIC_LOAD_RLX(&eng->modWheelTarget);
     reset_vibrato_lfo(eng);
     /* PL_Mix: Ring/Gate/Limiter zuruecksetzen; die Wet-Glaettung springt dabei
        auf das aktuelle dryWet-Ziel (kein Start-Glide). */
@@ -695,9 +704,6 @@ void pl_poly_engine_set_detected_f0_ex(PL_PolyEngine* eng, float f0,
         eng->detF0 = 0.0f;
         eng->detOctPend = 0;
         eng->periodSnap = 0;
-    PL_ATOMIC_STORE_RLX(&eng->modWheelTarget, 0.0f);
-    eng->modWheelCur = 0.0f;
-    reset_vibrato_lfo(eng);
         return;
     }
 
@@ -971,6 +977,42 @@ int pl_poly_engine_get_psync_window_ms(const PL_PolyEngine* eng)
     return (eng != NULL) ? eng->psyncWindowMs : 40;
 }
 
+void pl_poly_engine_set_multires_short_fft(PL_PolyEngine* eng, int shortChoice)
+{
+    if (eng == NULL)
+        return;
+    if (shortChoice < PL_MULTIRES_SHORT_AUTO) shortChoice = PL_MULTIRES_SHORT_AUTO;
+    if (shortChoice > PL_MULTIRES_SHORT_MAX)  shortChoice = PL_MULTIRES_SHORT_MAX;
+    eng->multiResShortFft = shortChoice;
+}
+
+int pl_poly_engine_get_multires_short_fft(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? eng->multiResShortFft : PL_MULTIRES_SHORT_AUTO;
+}
+
+void pl_poly_engine_set_multires_split_hz(PL_PolyEngine* eng, float splitHz)
+{
+    float clamped;
+    if (eng == NULL)
+        return;
+    if (!isfinite(splitHz) || splitHz <= 0.0f)
+        clamped = PL_MULTIRES_DEFAULT_SPLIT_HZ;
+    else if (splitHz < PL_MULTIRES_MIN_SPLIT_HZ)
+        clamped = PL_MULTIRES_MIN_SPLIT_HZ;
+    else if (splitHz > PL_MULTIRES_MAX_SPLIT_HZ)
+        clamped = PL_MULTIRES_MAX_SPLIT_HZ;
+    else
+        clamped = splitHz;
+    PL_ATOMIC_STORE_RLX(&eng->multiResSplitHz, clamped);
+}
+
+float pl_poly_engine_get_multires_split_hz(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? PL_ATOMIC_LOAD_RLX(&eng->multiResSplitHz)
+                         : PL_MULTIRES_DEFAULT_SPLIT_HZ;
+}
+
 void pl_poly_engine_set_fft_size(PL_PolyEngine* eng, int fftSize, int osamp)
 {
     if (eng == NULL)
@@ -1092,6 +1134,11 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
 
     /* Gate-Wunsch einmal pro Block lesen (atomar, kein Lock). */
     gateWish = PL_ATOMIC_LOAD_RLX(&eng->gateOverride);
+
+    /* Multi-Res Split-Frequenz blockgranular auf den Voice-Pool uebertragen
+     * (allokationsfrei; Frueh-Ausstieg im Pool bei unveraendertem Wert). */
+    pl_voice_pool_set_multires_split_hz(eng->pool,
+                                        PL_ATOMIC_LOAD_RLX(&eng->multiResSplitHz));
 
     /* Zaehler pro Block (allokationsfrei, atomar): genau nV Entscheidungen
      * "verarbeitet" vs. "uebersprungen (reine IDLE-Stimme ohne Note)". Bei

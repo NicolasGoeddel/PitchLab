@@ -34,6 +34,9 @@ static const char* const kFormantModeChoices[] =
 /* Paket M: Aftertouch-Ziel (0 = Aus, 1 = Lautstaerke, 2 = Vibrato). */
 static const char* const kAftertouchModeChoices[] =
     { "Aus", "Lautstaerke", "Vibrato" };
+/* Paket F.1c: Multi-Res Hochband-FFT-Auswahl (0 = Auto, 1..3 = fest). */
+static const char* const kMultiResShortFftChoices[] =
+    { "Auto", "512", "1024", "2048" };
 
 /*
  * Kanonische Parametertabelle.
@@ -187,7 +190,16 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_AFTERTOUCH_MODE] =
     { "aftertouchMode", "Aftertouch", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kAftertouchModeChoices, 3,
-      "", "Aftertouch-Ziel (Channel Pressure / Poly Aftertouch): Aus / Lautstaerke / Vibrato.", "MIDI" }
+      "", "Aftertouch-Ziel (Channel Pressure / Poly Aftertouch): Aus / Lautstaerke / Vibrato.", "MIDI" },
+    /* Paket F.1c: Multi-Res FFT Konfiguration (Hochband-FFT + Split-Hz). */
+    [PL_PARAM_MULTIRES_SHORT_FFT] =
+    { "multiResShortFft", "Multi-Res Short FFT", PL_PARAM_CHOICE,
+      0.0, 3.0, 0.0, 1.0, 0, kMultiResShortFftChoices, 4,
+      "", "FFT-Groesse des Hochbands im Multi-Res-Motor: Auto (1024 <= 50 kHz, 2048 > 50 kHz) oder fest 512/1024/2048 (< FFT Size).", "Engine" },
+    [PL_PARAM_MULTIRES_SPLIT_HZ] =
+    { "multiResSplitHz", "Multi-Res Split", PL_PARAM_FLOAT,
+      400.0, 4000.0, 1400.0, 10.0, 1, NULL, 0,
+      "Hz", "Uebergangsfrequenz zwischen Tief- und Hochband im Multi-Res-Motor (400..4000 Hz, live).", "Engine" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -227,7 +239,9 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_PITCH_WHEEL_RANGE]    = PL_TARGET_FACTOR_RESOLVER,
     [PL_PARAM_VELOCITY_DEPTH]       = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_MOD_DEPTH_CENTS]      = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_AFTERTOUCH_MODE]      = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_AFTERTOUCH_MODE]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_MULTIRES_SHORT_FFT]   = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_MULTIRES_SPLIT_HZ]    = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

@@ -5,6 +5,7 @@
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include "pl_params.h"   /* WP-21: Choice-Strings aus dem Deskriptor */
+#include "dsp/pl_multires.h" /* Paket F.1c: Empfohlener Multi-Res Split */
 #include "pl_buildinfo.h" /* WP-45: Build-Info (generiert von CMake, nicht eingecheckt) */
 
 namespace
@@ -156,6 +157,49 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "laengere und damit konstante Latenz. Wirkt nur im Motor "
         "'Pitch-Sync FFT'.");
     addAndMakeVisible(psyncWindowSlider);
+
+    /* Paket F.1c: Multi-Res FFT Feinsteuerung (nur bei Engine Motor = Multi-Res FFT
+       aktiv; "Auto"-Knopf setzt FFT/Short-FFT/Split passend zur Samplerate). */
+    multiResShortLabel.setText("Multi-Res Short FFT", juce::dontSendNotification);
+    addAndMakeVisible(multiResShortLabel);
+    multiResShortBox.addItemList(descriptorChoiceItems("multiResShortFft"), 1);
+    multiResShortBox.setTooltip(
+        "FFT-Groesse des Hochbands im Multi-Res-Motor: Auto (1024 bis 50 kHz, "
+        "2048 ab 88,2/96 kHz) oder feste Wahl 512/1024/2048 (immer kleiner "
+        "als die lange Basis-FFT). Aenderung triggert Hintergrund-Rebuild.");
+    addAndMakeVisible(multiResShortBox);
+
+    multiResAutoButton.setButtonText("Auto");
+    multiResAutoButton.setTooltip(
+        "Waehlt die empfohlenen Multi-Res-Einstellungen fuer die aktuelle "
+        "Samplerate (FFT 4096 <= 50 kHz / 8192 > 50 kHz, Short FFT = Auto, "
+        "Split = 1400 Hz). Kein eigener Host-Parameter.");
+    multiResAutoButton.onClick = [this] {
+        double sr = processorRef.getSampleRate();
+        if (sr <= 0.0) sr = 48000.0;
+        const float fftTargetIdx = (sr > 50000.0) ? 3.0f : 2.0f;
+        const float splitTarget  = pl_multires_recommended_split_hz(sr);
+        auto applyParam = [this](const char* id, float val) {
+            if (auto* p = processorRef.parameters.getParameter(id)) {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost(p->convertTo0to1(val));
+                p->endChangeGesture();
+            }
+        };
+        applyParam("fftSize", fftTargetIdx);
+        applyParam("multiResShortFft", 0.0f);
+        applyParam("multiResSplitHz", splitTarget);
+    };
+    addAndMakeVisible(multiResAutoButton);
+
+    multiResSplitLabel.setText("Multi-Res Split (Hz)", juce::dontSendNotification);
+    addAndMakeVisible(multiResSplitLabel);
+    configureHorizontalSlider(multiResSplitSlider, 70);
+    multiResSplitSlider.setTooltip(
+        "Uebergangsfrequenz zwischen langer Tiefband-FFT und kurzer "
+        "Hochband-FFT im Multi-Res-Motor (400..4000 Hz, Default 1400 Hz, "
+        "live ohne Engine-Neubau).");
+    addAndMakeVisible(multiResSplitSlider);
 
     /* WP-62: Formant-Shift. 100 % haelt die Spektralhuelle (Stimmfarbe) an
        ihrem Platz, 0 % laesst sie mit der Tonhoehe mitwandern (Chipmunk).
@@ -418,6 +462,8 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     voiceMixAttachment  = std::make_unique<ComboAttachment>(processorRef.parameters, "voiceMix", voiceMixBox);
     motorAttachment     = std::make_unique<ComboAttachment>(processorRef.parameters, "engineMotor", motorBox);
     psyncWindowAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "psyncWindowMs", psyncWindowSlider);
+    multiResShortAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "multiResShortFft", multiResShortBox);
+    multiResSplitAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "multiResSplitHz", multiResSplitSlider);
     formantModeAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "formantMode", formantBox);
     formantShiftAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantShiftRatio", formantShiftSlider);
     formantMixAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantMix", formantMixSlider);
@@ -462,9 +508,9 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     }
 
     /* WP-75: zwei Spalten - breiter statt hoeher. Links Regler, rechts
-     * Analyzer + Status. Paket M: Hoehe auf 960 erweitert fuer die 4 neuen
-     * MIDI-Expressivitaets-Regler ohne Ueberlappung. */
-    setSize(1000, 960);
+     * Analyzer + Status. Paket F.1c: Hoehe auf 1020 erweitert fuer die zwei
+     * Multi-Res-Feinsteuerungszeilen ohne Ueberlappung. */
+    setSize(1000, 1020);
     startTimer(33);   /* ~30 Hz, gedrosseltes UI-Update */
 }
 
@@ -476,12 +522,19 @@ PluginEditor::~PluginEditor()
 
 void PluginEditor::timerCallback()
 {
-    /* Enginespezifischer Regler: nur sinnvoll im Motor "Pitch-Sync FFT"
-       (Choice-Index 2). Ausgrauen genuegt, die UI-Struktur bleibt. */
+    /* Enginespezifische Regler: PSYNC nur bei Index 2, Multi-Res nur bei Index 4.
+       Ausgrauen genuegt, die UI-Struktur bleibt. */
     {
-        const bool psyncOn = (motorBox.getSelectedItemIndex() == 2);
+        const int motorIdx = motorBox.getSelectedItemIndex();
+        const bool psyncOn = (motorIdx == 2);
+        const bool multiOn = (motorIdx == 4);
         psyncWindowSlider.setEnabled(psyncOn);
         psyncWindowLabel.setEnabled(psyncOn);
+        multiResShortLabel.setEnabled(multiOn);
+        multiResShortBox.setEnabled(multiOn);
+        multiResAutoButton.setEnabled(multiOn);
+        multiResSplitLabel.setEnabled(multiOn);
+        multiResSplitSlider.setEnabled(multiOn);
     }
 
     /* Nur atomare Reads; keine Allokation im Audio-Pfad, kein Locking. */
@@ -657,6 +710,15 @@ void PluginEditor::resized()
     comboRow(left, voiceMixLabel, voiceMixBox, 170);
     comboRow(left, motorLabel, motorBox, 150);
     sliderRow(left, psyncWindowLabel, psyncWindowSlider);
+    {
+        auto row = left.removeFromTop(26);
+        multiResShortLabel.setBounds(row.removeFromLeft(labelW));
+        multiResShortBox.setBounds(row.removeFromLeft(110));
+        row.removeFromLeft(8);
+        multiResAutoButton.setBounds(row.removeFromLeft(64));
+        left.removeFromTop(gap);
+    }
+    sliderRow(left, multiResSplitLabel, multiResSplitSlider);
     sliderRow(left, formantShiftLabel, formantShiftSlider);
     sliderRow(left, formantMixLabel, formantMixSlider);
     sliderRow(left, lpcOrderLabel, lpcOrderSlider);

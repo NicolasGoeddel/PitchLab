@@ -57,6 +57,8 @@ struct PL_VoicePool {
     int    osamp;                  /* Engine-Oversampling (Default 4) */
     int    motor;                  /* WP-48b: 0=Vocoder, 1=PSOLA, 2=PSYNC */
     int    psyncWindowMs;          /* dritter Motor: Fensterobergrenze in ms */
+    int    multiResShortFft;       /* Paket F.1c: 0=Auto, 1=512, 2=1024, 3=2048 */
+    float  multiResSplitHz;        /* Paket F.1c: Uebergangsfrequenz in Hz */
     int    primeSamples;           /* Grupppenlaufzeit (FRAME + FFT), die eine
                                     * reaktivierte Stimme stumm durchlaufen
                                     * muss, bevor ihr Ausgang hoerbar wird. */
@@ -305,6 +307,8 @@ PL_VoicePool* pl_voice_pool_create(void)
     pool->fftSize    = PL_POLY_FFT_SIZE;
     pool->osamp      = PL_POLY_OSAMP;
     pool->psyncWindowMs = 40;
+    pool->multiResShortFft = PL_MULTIRES_SHORT_AUTO;
+    pool->multiResSplitHz  = PL_MULTIRES_DEFAULT_SPLIT_HZ;
     pool->glideMs    = 80.0f;
     pool->spread     = 0.0f;
     pool->phaseLock  = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
@@ -415,6 +419,52 @@ void pl_voice_pool_set_psync_window_ms(PL_VoicePool* pool, int windowMs)
 int pl_voice_pool_get_psync_window_ms(const PL_VoicePool* pool)
 {
     return (pool != NULL) ? pool->psyncWindowMs : 40;
+}
+
+void pl_voice_pool_set_multires_short_fft(PL_VoicePool* pool, int shortChoice)
+{
+    if (pool == NULL)
+        return;
+    if (shortChoice < PL_MULTIRES_SHORT_AUTO) shortChoice = PL_MULTIRES_SHORT_AUTO;
+    if (shortChoice > PL_MULTIRES_SHORT_MAX)  shortChoice = PL_MULTIRES_SHORT_MAX;
+    pool->multiResShortFft = shortChoice;
+}
+
+int pl_voice_pool_get_multires_short_fft(const PL_VoicePool* pool)
+{
+    return (pool != NULL) ? pool->multiResShortFft : PL_MULTIRES_SHORT_AUTO;
+}
+
+void pl_voice_pool_set_multires_split_hz(PL_VoicePool* pool, float splitHz)
+{
+    int v;
+    float clamped;
+
+    if (pool == NULL)
+        return;
+    if (!isfinite(splitHz) || splitHz <= 0.0f)
+        clamped = PL_MULTIRES_DEFAULT_SPLIT_HZ;
+    else if (splitHz < PL_MULTIRES_MIN_SPLIT_HZ)
+        clamped = PL_MULTIRES_MIN_SPLIT_HZ;
+    else if (splitHz > PL_MULTIRES_MAX_SPLIT_HZ)
+        clamped = PL_MULTIRES_MAX_SPLIT_HZ;
+    else
+        clamped = splitHz;
+
+    if (fabsf(clamped - pool->multiResSplitHz) <= 0.5f)
+        return;
+    pool->multiResSplitHz = clamped;
+    for (v = 0; v < PL_MAX_VOICES; v++) {
+        if (pool->voices[v].multires != NULL)
+            pl_multires_voice_set_split_hz(pool->voices[v].multires, clamped);
+        if (pool->voices[v].multiresLpc != NULL)
+            pl_multires_voice_set_split_hz(pool->voices[v].multiresLpc, clamped);
+    }
+}
+
+float pl_voice_pool_get_multires_split_hz(const PL_VoicePool* pool)
+{
+    return (pool != NULL) ? pool->multiResSplitHz : PL_MULTIRES_DEFAULT_SPLIT_HZ;
 }
 
 /* Baut alle Engines (vor)neu. Nur in prepare / Nicht-Audio-Thread. */
@@ -566,17 +616,21 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
         /* Paket F: Multi-Res-Voices NUR allokieren, wenn Multi-Res aktiver Motor ist
          * (kein ungenutzter RAM-Verbrauch in Vocoder/PSOLA/PSYNC/WSOLA). */
         if (pool->motor == PL_VOICE_MOTOR_MULTIRES) {
-            vo->multires = pl_multires_voice_create(1, pool->sampleRate,
-                                                    PL_POLY_FRAME_SIZE,
-                                                    pool->fftSize, pool->osamp);
+            vo->multires = pl_multires_voice_create_ex(1, pool->sampleRate,
+                                                       PL_POLY_FRAME_SIZE,
+                                                       pool->fftSize, pool->osamp,
+                                                       pool->multiResShortFft,
+                                                       pool->multiResSplitHz);
             if (vo->multires != NULL) {
                 pl_multires_voice_set_phase_lock_mode(vo->multires,
                                                       pool->phaseLock);
                 pl_multires_voice_set_factor(vo->multires, 1.0f);
             }
-            vo->multiresLpc = pl_multires_voice_create(1, pool->sampleRate,
-                                                       PL_POLY_FRAME_SIZE,
-                                                       pool->fftSize, pool->osamp);
+            vo->multiresLpc = pl_multires_voice_create_ex(1, pool->sampleRate,
+                                                          PL_POLY_FRAME_SIZE,
+                                                          pool->fftSize, pool->osamp,
+                                                          pool->multiResShortFft,
+                                                          pool->multiResSplitHz);
             if (vo->multiresLpc != NULL) {
                 pl_multires_voice_set_phase_lock_mode(vo->multiresLpc,
                                                       pool->phaseLock);
