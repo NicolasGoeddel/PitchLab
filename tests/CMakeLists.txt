@@ -1112,6 +1112,22 @@ endif()
 pl_add_rt_guard(pl_staccato_dynamics_test)
 add_test(NAME staccato_dynamics COMMAND pl_staccato_dynamics_test)
 
+# Paket F: 2-Band Multi-Resolution FFT Engine (Einzeltest MR1..MR5 & Integration F1..F5).
+add_executable(pl_multires_test multires_test.c)
+target_link_libraries(pl_multires_test PRIVATE pl_dsp m)
+target_compile_options(pl_multires_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_multires_test)
+add_test(NAME multires COMMAND pl_multires_test)
+
+add_executable(pl_package_f_test package_f_test.c)
+target_link_libraries(pl_package_f_test PRIVATE pl_instance pl_dsp m)
+target_compile_options(pl_package_f_test PRIVATE -Wall -Wextra)
+if(PL_ENABLE_FORMANT_NN)
+    target_compile_definitions(pl_package_f_test PRIVATE PL_ENABLE_FORMANT_NN=1)
+endif()
+pl_add_rt_guard(pl_package_f_test)
+add_test(NAME package_f COMMAND pl_package_f_test)
+
 # ---------------------------------------------------------------------------
 # WP-47: Transienten-Sonde (tests/support/pl_transient_probe.{h,c}) als
 # wiederverwendbare Messhilfe fuer Motoren-Kandidaten (Multi-Resolution,

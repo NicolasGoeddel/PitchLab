@@ -8,6 +8,61 @@
 
 ---
 
+## Paket F — 2-Band Multi-Resolution FFT Engine (2026-11-28)
+
+Umsetzung von Paket F (F.1–F.3) gemäß [`PLAN_PACKAGE_F_MULTIRES_FFT.md`](PLAN_PACKAGE_F_MULTIRES_FFT.md)
+auf Branch `feat/package-f-multires-fft`:
+
+- **F.1 (`src/dsp/sparta_pitch_shift.{h,c}`):**
+  - Optionale, in `create()` vorallokierte Ausgangsspektrum-Bandmaske
+    (`sparta_pitchShift_setOutputBandMask`, Modi `0 = Aus`, `1 = Tiefpass`,
+    `2 = Hochpass` mit Raised-Cosine-Flanke über `fLoHz..fHiHz`) sowie
+    allokationsfreies `sparta_pitchShift_reset()`.
+  - Bei `bandMaskEnabled == 0` 100 % bit-identisch zum bisherigen Phase Vocoder
+    (`ab_null`, `offline_render`, `instance_render` unverändert).
+- **F.2 (`src/dsp/pl_multires.{h,c}`):**
+  - Reines C11-Modul (keine Host-/JUCE-Includes, keine Audio-Thread-Allokationen),
+    das `longEng` (`N` ∈ `{1024, 2048, 4096, 8192}`) und `shortEng` (`N/4`)
+    über denselben Mono-Eingang rechnet, nach dem Pitch-Shifting bei
+    `800..1200 Hz` amplitudenkomplementär (`0.5*(1±cos)`) maskiert und das
+    Hochband per Ringpuffer um `shortDelay = N_long - N_short` auf `0` Samples
+    Versatz ausrichtet.
+  - Pitch-Bereich `0.125..16.0` (−3 bis +4 Oktaven), `Phase-Lock` (`0/1/2`)
+    und `glideMs` synchron auf beiden Bändern.
+- **F.3 (Integration & UI):**
+  - `PL_VOICE_MOTOR_MULTIRES = 4` (`"Multi-Res FFT"`) in `pl_voice_pool.{h,c}`,
+    `pl_poly_engine.{h,c}`, `pl_poly_swap.c`, `pl_params.c`, `pl_instance.c` und
+    `PluginEditor.cpp` (Speicherallokation nur bei aktivem Motor, geteilte
+    LPC-/NN-Formantkette mit Direkt-/LPC-Pfad-Skip & Post-Mix-Unity-Transienten-Bypass,
+    Latenz `128 + N` identisch zum Phase Vocoder).
+  - Keine neuen Host-Parameter (`PL_PARAM_COUNT = 31` unverändert); nur Choice 4
+    in `engineMotor` ergänzt (1-Zeilen-Update in `tests/baseline/params_golden.txt`
+    sowie `tests/params_test.c`, `docs/PARAMETERS.md`, `docs/SIGNAL_PATHS.md`).
+
+**Vorher/Nachher (`tmp/pkg_f_bench`, 48 kHz, Block 128, `osamp = 4`, `Phase-Lock = 1`):**
+
+| Signal / Kennzahl | Vorher (`PV-2048` / `PV-4096`) | Nachher (`Multi-Res 2048/512` / `4096/1024`) |
+|---|---|---|
+| Impuls-Latenz `N ∈ {256..8192}` / `shortDelay` | `N` Samples (`0` Versatz) | **`N` Samples (`delta = 0` Samples)** |
+| Bass `E1 (41.2 Hz)` `+5 st` IHSNR (`PV-1024`: `1.82 dB`) | `11.01 dB` / `61.37 dB` | **`11.01 dB` / `61.37 dB`** (wie `PV-4096`) |
+| Bass `C2 (65.4 Hz)` `+5 st` IHSNR (`PV-1024`: `12.15 dB`) | `19.16 dB` / `40.55 dB` | **`19.16 dB` / `40.55 dB`** (wie `PV-4096`) |
+| `datasets/Bass E1.wav` `+5 st` IHSNR / Ripple | `24.66` (`16.1 dB`) / `33.65 dB` (`8.35 dB`) | **`24.66` (`16.1 dB`) / `33.65 dB` (`8.35 dB`)** |
+| Synth HF Pluck `+5 st` Pre-Echo | `-15.36 dB` / `-15.55 dB` | **`-20.35 dB` / `-17.39 dB`** (approaching `PV-1024`: `-20.67 dB`) |
+| Synth HF Pluck `-5 st` Pre-Echo | `-9.85 dB` / `-10.46 dB` | **`-13.49 dB` / `-11.85 dB`** (`PV-1024`: `-14.16 dB`) |
+| `datasets/Nicolas Amazing Grace.wav` `+5 st` Pre-Echo | `-6.08 dB` / `-5.19 dB` | **`-8.08 dB` / `-6.59 dB`** (`PV-1024`: `-8.31 dB`) |
+| `datasets/Bass Deep Slap.wav` `+5 st` Pre-Echo | `-8.12 dB` / `-7.32 dB` | **`-7.29 dB` / `-7.80 dB`** |
+| `datasets/Nicolas Bah Staccato.wav` `+5 st` Pre-Echo | `-4.76 dB` / `-4.40 dB` | **`-4.72 dB` / `-4.08 dB`** |
+| Crossover `[800..1200 Hz]` (`f = 1.0` / `0.667` / `1.335`) | `0.01` / `0.70` / `2.95 dB` Span | **`0.13` / `0.70` / `2.90 dB` Span** (`@1k = 0.00 dB`) |
+| 4-Stimmen-CPU `4096` `IGNORE` / `PRESERVE` (`2666.7 µs` Budget) | `116.1 µs` (`4.35 %`) / `176.5 µs` (`6.62 %`) | **`226.7 µs` (`8.50 %`) / `372.5 µs` (`13.97 %`)** |
+
+**QA & Referenzen:**
+- `tests/multires_test.c` (`MR1..MR5`) & `tests/package_f_test.c` (`F1..F5`, inkl. `PL_RT_GUARD`, Label `core`): **PASS** (auch unter ASan/UBSan).
+- Zieltests (19/19 **PASS**): `multires`, `package_f`, `package_e`, `package_d`, `package_c`, `staccato_dynamics`, `midi_expressivity`, `wsola`, `phase_coherence`, `formant`, `ab_null`, `offline_render`, `instance_render`, `params_descriptor`, `params_contract`, `parameters_doc_up_to_date`, `ui_param_coverage`, `state_host`, `vst3_param_probe`.
+- `make test` (`NN=0`): 78 PASS, 6 Skipped, nur die 3 vorbestehenden Befunde (`psync_mod`, `psola_shift`, `psola_mix`); `make testnn` (`NN=1`): 79 PASS (inkl. `formant_nn`), 5 Skipped, dieselben 3 vorbestehenden Befunde.
+- `make` (`NN=0`) und `make buildnn` (`NN=1`): **PASS** (VST3, LV2, Standalone); Core-only (`-DPL_WITH_JUCE=OFF`): 8/8 Ziel-/Hygienetests **PASS**; ASan/UBSan (`multires`, `package_f`, `package_e`): **3/3 PASS**.
+
+---
+
 ## Paket S — Staccato-Attack & LPC-Dynamik (2026-11-28)
 
 Umsetzung von Paket S (S.1–S.3) gemäß [`PLAN_STACCATO_ATTACK_LPC_DYNAMICS.md`](PLAN_STACCATO_ATTACK_LPC_DYNAMICS.md)

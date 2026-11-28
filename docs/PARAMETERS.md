@@ -810,7 +810,7 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `spread` | float | 0.0 … 100.0 | 0.1 | 35.0 | ja | - | POLY_ENGINE |
 | `velocityFloor` | float | -90.0 … -12.0 | 0.1 | -48.0 | ja | - | MIDI_OUT |
 | `velocityCeiling` | float | -30.0 … 0.0 | 0.1 | -6.0 | ja | - | MIDI_OUT |
-| `engineMotor` | choice | - | - | Phase Vocoder | nein | Phase Vocoder, PSOLA, Pitch-Sync FFT, WSOLA | POLY_ENGINE |
+| `engineMotor` | choice | - | - | Phase Vocoder | nein | Phase Vocoder, PSOLA, Pitch-Sync FFT, WSOLA, Multi-Res FFT | POLY_ENGINE |
 | `formantShiftRatio` | float | 0.0 … 100.0 | 1.0 | 100.0 | ja | - | POLY_ENGINE |
 | `formantMix` | float | 0.0 … 100.0 | 1.0 | 100.0 | ja | - | POLY_ENGINE |
 | `pitchMinHz` | float | 20.0 … 500.0 | 1.0 | 25.0 | nein | - | DETECTOR |
