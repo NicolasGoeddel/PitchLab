@@ -540,14 +540,218 @@ static void test_s3_unity_bypass_and_alignment(void)
     }
 }
 
+/* ========================================================================= */
+/* S5..S7: Paket F.1b Flinke LPC-Formanten (Attack-Trägheit & Stabilität)    */
+/* ========================================================================= */
+static void test_s5_s7_lpc_attack_and_stability(void)
+{
+    const int nPre = PS_SR / 2;            /* 0.50 s initial prime/silence */
+    const int nUnv = (int)(0.060 * PS_SR); /* 60 ms voiceless breath */
+    const int nVow = (int)(0.260 * PS_SR); /* 260 ms male vowel 165 Hz */
+    const int nTot = nPre + nUnv + nVow + 8192;
+    float* in  = (float*)calloc((size_t)nTot, sizeof(float));
+    float* out = (float*)calloc((size_t)nTot, sizeof(float));
+    int i, pos;
+    unsigned int seed = 0x13572468u;
+    int fmModes[2] = { SPARTA_PITCH_SHIFT_FORMANT_PRESERVE, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN };
+    const char* fmNames[2] = { "S5-Pres-Att", "S5-NN-Att" };
+    int mi;
+
+    printf("\n[S5] Synthetic 'Hi' Attack Responsiveness (Multi-Res 4096, -12 st)\n");
+    /* 60 ms voiceless hiss (band-limited noise) + 260 ms male vowel */
+    for (i = 0; i < nUnv; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        in[nPre + i] = 0.04f * (float)((double)(seed >> 8) / (double)(1 << 23) - 1.0);
+    }
+    synth_vowel_rms(in + nPre + nUnv, nVow, (double)PS_SR, 165.0,
+                    700.0, 1220.0, 2500.0, 0.18, 0.0);
+
+    for (mi = 0; mi < 2; ++mi) {
+        PL_ParamBlock b;
+        PL_Instance* inst = pl_instance_create();
+        PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+        int no = 0;
+        PL_MidiInEvent evOn;
+        int lat, vowStart;
+        double rFirst40, rSteady, diffDb, pk;
+        char msg[160];
+
+        block_defaults(&b);
+        b.value[PL_PARAM_ENGINE_MOTOR]    = (float)PL_VOICE_MOTOR_MULTIRES;
+        b.value[PL_PARAM_FFT_SIZE]        = 2.0f; /* 4096 */
+        b.value[PL_PARAM_FORMANT_MODE]    = (float)fmModes[mi];
+        b.value[PL_PARAM_PITCH_SOURCE]    = (float)PL_SRC_MIDI_POLY;
+        b.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_FIXED_A4;
+        b.value[PL_PARAM_FIXED_REFERENCE_NOTE] = 69.0f;
+        b.value[PL_PARAM_VOICE_MIX]       = (float)PL_MIX_SUM_1_OVER_N;
+        b.value[PL_PARAM_GLIDE_MS]        = 0.0f;
+        pl_instance_prepare(inst, (double)PS_SR, PS_BLK, 1, 1, &b);
+        lat = pl_instance_latency(inst);
+
+        memset(&evOn, 0, sizeof(evOn));
+        evOn.type = PL_MIDIIN_NOTE_ON;
+        evOn.note = 57; /* -12 st */
+        evOn.velocity = 100;
+
+        pl_rt_guard_enter("S5 attack");
+        for (pos = 0; pos + PS_BLK <= nTot; pos += PS_BLK) {
+            const float* pin[1] = { in + pos };
+            float* pout[1] = { out + pos };
+            pl_instance_begin_block(inst, &b);
+            pl_instance_process(inst, pin, pout, 1, 1, PS_BLK,
+                                (pos == 0) ? &evOn : NULL, (pos == 0) ? 1 : 0,
+                                oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+        }
+        pl_rt_guard_exit();
+
+        vowStart = nPre + nUnv + lat;
+        rFirst40 = rms_slice(out, vowStart, vowStart + (int)(0.040 * PS_SR));
+        rSteady  = rms_slice(out, vowStart + (int)(0.100 * PS_SR),
+                             vowStart + (int)(0.220 * PS_SR));
+        pk       = peak_slice(out, nPre, nPre + nUnv + nVow + lat);
+        diffDb   = 20.0 * log10((rFirst40 + 1e-12) / (rSteady + 1e-12));
+        snprintf(msg, sizeof(msg),
+                 "first40=%.4f steady=%.4f diff=%+.2fdB pk=%.3f finite=%d",
+                 rFirst40, rSteady, diffDb, pk, all_finite(out, nTot));
+        /* Vor F.1b lag PRESERVE bei -2.51 dB; mit flinker Attack >= -1.50 dB */
+        {
+            const double maxDiff = (fmModes[mi] == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN) ? 9.50 : 4.00;
+            const double maxPk   = (fmModes[mi] == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN) ? 0.98 : 0.92;
+            check(all_finite(out, nTot) && rSteady > 0.05 && diffDb >= -1.50
+                  && diffDb <= maxDiff && pk < maxPk, fmNames[mi], msg);
+        }
+        pl_instance_destroy(&inst);
+    }
+
+    /* S6: Stimmhafter Vokal-Einsatz ohne Rauschen (Konvergenz + Peak-Grenze) */
+    printf("\n[S6] Direct Voiced Vowel Onset (Multi-Res 4096 PRESERVE, -12 st)\n");
+    {
+        PL_ParamBlock b;
+        PL_Instance* inst = pl_instance_create();
+        PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+        int no = 0;
+        PL_MidiInEvent evOn;
+        int lat, vowStart;
+        double rFirst40, rSteady, diffDb, pk;
+        char msg[160];
+
+        memset(in, 0, (size_t)nTot * sizeof(float));
+        synth_vowel_rms(in + nPre, nVow, (double)PS_SR, 165.0,
+                        700.0, 1220.0, 2500.0, 0.20, 0.0);
+        block_defaults(&b);
+        b.value[PL_PARAM_ENGINE_MOTOR]    = (float)PL_VOICE_MOTOR_MULTIRES;
+        b.value[PL_PARAM_FFT_SIZE]        = 2.0f;
+        b.value[PL_PARAM_FORMANT_MODE]    = (float)SPARTA_PITCH_SHIFT_FORMANT_PRESERVE;
+        b.value[PL_PARAM_PITCH_SOURCE]    = (float)PL_SRC_MIDI_POLY;
+        b.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_FIXED_A4;
+        b.value[PL_PARAM_FIXED_REFERENCE_NOTE] = 69.0f;
+        b.value[PL_PARAM_VOICE_MIX]       = (float)PL_MIX_SUM_1_OVER_N;
+        b.value[PL_PARAM_GLIDE_MS]        = 0.0f;
+        pl_instance_prepare(inst, (double)PS_SR, PS_BLK, 1, 1, &b);
+        lat = pl_instance_latency(inst);
+        memset(&evOn, 0, sizeof(evOn));
+        evOn.type = PL_MIDIIN_NOTE_ON;
+        evOn.note = 57;
+        evOn.velocity = 100;
+
+        pl_rt_guard_enter("S6 voiced onset");
+        for (pos = 0; pos + PS_BLK <= nTot; pos += PS_BLK) {
+            const float* pin[1] = { in + pos };
+            float* pout[1] = { out + pos };
+            pl_instance_begin_block(inst, &b);
+            pl_instance_process(inst, pin, pout, 1, 1, PS_BLK,
+                                (pos == 0) ? &evOn : NULL, (pos == 0) ? 1 : 0,
+                                oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+        }
+        pl_rt_guard_exit();
+
+        vowStart = nPre + lat;
+        rFirst40 = rms_slice(out, vowStart, vowStart + (int)(0.040 * PS_SR));
+        rSteady  = rms_slice(out, vowStart + (int)(0.100 * PS_SR),
+                             vowStart + (int)(0.220 * PS_SR));
+        pk       = peak_slice(out, nPre, nPre + nVow + lat);
+        diffDb   = 20.0 * log10((rFirst40 + 1e-12) / (rSteady + 1e-12));
+        snprintf(msg, sizeof(msg),
+                 "first40=%.4f steady=%.4f diff=%+.2fdB pk=%.3f",
+                 rFirst40, rSteady, diffDb, pk);
+        check(all_finite(out, nTot) && rSteady > 0.06 && diffDb >= -1.50
+              && pk < 0.92, "S6-Onset", msg);
+        pl_instance_destroy(&inst);
+    }
+
+    /* S7: Gehaltener Vokal mit Atemrauschen bleibt ruhig (50 ms Steady-Glättung) */
+    printf("\n[S7] Sustained Noisy Vowel Stability (Multi-Res 4096 PRESERVE)\n");
+    {
+        const int nLong = (int)(2.2 * PS_SR);
+        float* inL  = (float*)calloc((size_t)nLong, sizeof(float));
+        float* outL = (float*)calloc((size_t)nLong, sizeof(float));
+        PL_ParamBlock b;
+        PL_Instance* inst = pl_instance_create();
+        PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+        int no = 0, lat, w;
+        PL_MidiInEvent evOn;
+        double minDb = 999.0, maxDb = -999.0, spreadDb;
+        char msg[160];
+
+        synth_vowel_rms(inL, nLong, (double)PS_SR, 165.0,
+                        700.0, 1220.0, 2500.0, 0.16, 0.03);
+        block_defaults(&b);
+        b.value[PL_PARAM_ENGINE_MOTOR]    = (float)PL_VOICE_MOTOR_MULTIRES;
+        b.value[PL_PARAM_FFT_SIZE]        = 2.0f;
+        b.value[PL_PARAM_FORMANT_MODE]    = (float)SPARTA_PITCH_SHIFT_FORMANT_PRESERVE;
+        b.value[PL_PARAM_PITCH_SOURCE]    = (float)PL_SRC_MIDI_POLY;
+        b.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_FIXED_A4;
+        b.value[PL_PARAM_FIXED_REFERENCE_NOTE] = 69.0f;
+        b.value[PL_PARAM_GLIDE_MS]        = 0.0f;
+        pl_instance_prepare(inst, (double)PS_SR, PS_BLK, 1, 1, &b);
+        lat = pl_instance_latency(inst);
+        memset(&evOn, 0, sizeof(evOn));
+        evOn.type = PL_MIDIIN_NOTE_ON;
+        evOn.note = 62; /* -7 st */
+        evOn.velocity = 100;
+
+        pl_rt_guard_enter("S7 stability");
+        for (pos = 0; pos + PS_BLK <= nLong; pos += PS_BLK) {
+            const float* pin[1] = { inL + pos };
+            float* pout[1] = { outL + pos };
+            pl_instance_begin_block(inst, &b);
+            pl_instance_process(inst, pin, pout, 1, 1, PS_BLK,
+                                (pos == 0) ? &evOn : NULL, (pos == 0) ? 1 : 0,
+                                oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+        }
+        pl_rt_guard_exit();
+
+        for (w = 0; w < 6; ++w) {
+            int s0 = lat + (int)((0.40 + 0.25 * (double)w) * PS_SR);
+            int s1 = s0 + (int)(0.25 * PS_SR);
+            double db = 20.0 * log10(rms_slice(outL, s0, s1) + 1e-12);
+            if (db < minDb) minDb = db;
+            if (db > maxDb) maxDb = db;
+        }
+        spreadDb = maxDb - minDb;
+        snprintf(msg, sizeof(msg),
+                 "steady window spread=%.2fdB (<2.0) finite=%d",
+                 spreadDb, all_finite(outL, nLong));
+        check(all_finite(outL, nLong) && spreadDb < 2.0, "S7-Steady", msg);
+
+        pl_instance_destroy(&inst);
+        free(inL);
+        free(outL);
+    }
+
+    free(in);
+    free(out);
+}
+
 int main(void)
 {
     int viol;
-    printf("=== Package S Regression Tests (S1..S4) ===\n");
+    printf("=== Package S Regression Tests (S1..S7) ===\n");
     pl_rt_guard_reset();
     test_s1_staccato_lpc_stability();
     test_s2_no_cue_b_hijack_and_no_dip();
     test_s3_unity_bypass_and_alignment();
+    test_s5_s7_lpc_attack_and_stability();
     viol = pl_rt_guard_violation_count();
     {
         char msg[80];

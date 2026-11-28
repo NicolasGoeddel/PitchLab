@@ -138,12 +138,15 @@ flowchart LR
   `pl_wsola_nominal_latency(sr) = 1272`). WSOLA arbeitet rein über
   Wellenform-Ähnlichkeit (20 ms Hann, ±16,5 ms Suche bis `B0 = 30,9 Hz`) und
   benötigt keinen Pitch-Detektor.
-- Im **Multi-Res-FFT-Motor** (Choice 4, Paket F) laufen zwei phasen- und
+- Im **Multi-Res-FFT-Motor** (Choice 4, Paket F/F.1) laufen zwei phasen- und
   latenzausgerichtete Phase-Vocoder-Bänder auf demselben Mono-Eingang: Tiefband
   `N` (User-`fftSize` `1024..8192`) für Bass-/Grundtonschärfe und Hochband
-  `N/4` (`256..2048`) für klare Transienten, nach dem Pitch-Shifting über eine
-  komplementäre Raised-Cosine-Ausgangsmaske (`800..1200 Hz`) gemischt und per
-  `N - N/4`-Ringpuffer sample-genau ausgerichtet. Die gemeldete Latenz
+  `N_short` (`multiResShortFft`: `Auto` = `1024` bis 50 kHz bzw. `2048` ab
+  88,2/96 kHz, oder fest `512/1024/2048`, immer `< N`) für klare Transienten
+  und präzise Oberton-Synthese, nach dem Pitch-Shifting über eine
+  komplementäre Raised-Cosine-Ausgangsmaske um `multiResSplitHz` (`400..4000 Hz`,
+  Default `1400 Hz`, live ohne Rebuild) gemischt und per
+  `N - N_short`-Ringpuffer sample-genau ausgerichtet. Die gemeldete Latenz
   entspricht `pl_latency_samples(fftSize) = 128 + N` (identisch zum Phase Vocoder);
   `Phase-Lock` (`0/1/2`) und `glideMs` wirken synchron auf beide Bänder.
 - Für **PSOLA, Pitch-Sync FFT, WSOLA und Multi-Res FFT** (nicht Phase Vocoder) läuft nach
@@ -190,6 +193,8 @@ phasenrichtig stehen.
 | `fftSize`, `oversampling` | alle (auch `MIDI_POLY`) | Engine-Re-Init | Latenz und Klangauflösung |
 | `engineMotor` | alle | Poly-Motor | 0 = Phase Vocoder, 1 = PSOLA, 2 = Pitch-Sync FFT, 3 = WSOLA, 4 = Multi-Res FFT |
 | `psyncWindowMs` | nur Motor 2 | Pitch-Sync-FFT-Engine | Obergrenze der Fensterlänge (5–200 ms); legt zugleich die konstante Latenz fest. Klein = knackig/bassschwach, groß = bassfest/länger |
+| `multiResShortFft` | nur Motor 4 | Multi-Res-FFT (`pl_multires`) | Hochband-FFT: `Auto` (`1024` ≤ 50 kHz, `2048` > 50 kHz) oder `512/1024/2048` (immer `< fftSize`); Hintergrund-Rebuild |
+| `multiResSplitHz` | nur Motor 4 | Multi-Res-FFT (`pl_multires`) | Übergangsfrequenz zwischen Tief- und Hochband (`400..4000 Hz`, Default `1400 Hz`), live im Audio-Thread ohne Rebuild |
 | `formantMode` | Poly-Motoren | Formant-Stufe | aus / bewahren / entfernen / bewahren (NN); im Vocoder Spektralhüllkurve, bei PSOLA, Pitch-Sync FFT, WSOLA **und** Multi-Res FFT die LPC-Kette (Whitening vor, Forward nach der Verschiebung) |
 | `formantMix` | PSOLA, PSYNC, WSOLA, Multi-Res FFT | Pol-Dämpfung (`pl_lpc`) | Prägestärke 0..1 als Dämpfung der Polradien (kein Dry/Wet-Mix); dämpft den Formant-Rauschbauch |
 | `formantShiftRatio` | PSOLA, PSYNC, WSOLA, Multi-Res FFT | LPC-Synthese (`pl_lpc`) | 1.0 = Hülle bleibt stehen, 0.0 = wandert mit der Tonhöhe |

@@ -545,14 +545,113 @@ static void test_f5_sparta_bit_identity(void)
     free(outB);
 }
 
+/* F6: Live Split-Hz Sweep (no rebuild) + Hot-Swap multiResShortFft under RT-Guard */
+static void test_f6_live_split_and_short_fft_swap(void)
+{
+    PL_ParamBlock b;
+    PL_Instance* inst = pl_instance_create();
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    PL_MidiInEvent evOn;
+    float inL[PF_BLK], inR[PF_BLK], outL[PF_BLK], outR[PF_BLK];
+    const float* pin[2] = { inL, inR };
+    float* pout[2] = { outL, outR };
+    int step, i, no = 0, finiteOk = 1, viol, lat0;
+    double ph = 0.0, sumSq = 0.0;
+    char msg[192];
+
+    printf("\n[F6] Live Split-Hz Sweep + Short-FFT Hot-Swap (RT-Guard)\n");
+    block_defaults(&b);
+    b.value[PL_PARAM_ENGINE_MOTOR]         = (float)PL_VOICE_MOTOR_MULTIRES;
+    b.value[PL_PARAM_FFT_SIZE]             = 2.0f; /* 4096 */
+    b.value[PL_PARAM_PITCH_SOURCE]         = (float)PL_SRC_MIDI_POLY;
+    b.value[PL_PARAM_PITCH_REFERENCE]      = (float)PL_REF_FIXED_A4;
+    b.value[PL_PARAM_FIXED_REFERENCE_NOTE] = 69.0f;
+    b.value[PL_PARAM_MULTIRES_SHORT_FFT]   = (float)PL_MULTIRES_SHORT_AUTO;
+    b.value[PL_PARAM_MULTIRES_SPLIT_HZ]    = 400.0f;
+    pl_instance_prepare(inst, (double)PF_SR, PF_BLK, 2, 2, &b);
+    lat0 = pl_instance_latency(inst);
+
+    memset(&evOn, 0, sizeof(evOn));
+    evOn.type = PL_MIDIIN_NOTE_ON;
+    evOn.note = 64; /* -5 st */
+    evOn.velocity = 100;
+
+    pl_rt_guard_reset();
+    /* Part A: Live Split-Hz sweep 400 -> 4000 Hz purely in audio thread */
+    for (step = 0; step < 360; ++step) {
+        float t = (float)step / 359.0f;
+        b.value[PL_PARAM_MULTIRES_SPLIT_HZ] = 400.0f + t * 3600.0f;
+        for (i = 0; i < PF_BLK; ++i) {
+            float v = 0.25f * sinf(2.0f * (float)PF_PI * 220.0f * (float)(step * PF_BLK + i) / (float)PF_SR);
+            inL[i] = v;
+            inR[i] = v;
+        }
+        pl_rt_guard_enter("package_f F6 split sweep");
+        pl_instance_begin_block(inst, &b);
+        pl_instance_process(inst, pin, pout, 2, 2, PF_BLK,
+                            (step == 0) ? &evOn : NULL, (step == 0) ? 1 : 0,
+                            oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+        pl_rt_guard_exit();
+        for (i = 0; i < PF_BLK; ++i) {
+            if (!isfinite(outL[i]) || !isfinite(outR[i])) finiteOk = 0;
+            if (step >= 100) sumSq += (double)outL[i] * (double)outL[i];
+        }
+    }
+    viol = pl_rt_guard_violation_count();
+    check(finiteOk && viol == 0 && sumSq > 1.0, "F6-Split", "live sweep 400..4000Hz RT-safe");
+
+    /* Part B: Hot-swap multiResShortFft (0 -> 1 -> 2 -> 3 -> 0) */
+    {
+        const int choices[4] = { 1, 2, 3, 0 };
+        int ci, latOk = 1;
+        sumSq = 0.0;
+        for (ci = 0; ci < 4; ++ci) {
+            int blk;
+            b.value[PL_PARAM_MULTIRES_SHORT_FFT] = (float)choices[ci];
+            pl_instance_set_param(inst, PL_PARAM_MULTIRES_SHORT_FFT, (double)choices[ci]);
+            pl_instance_service(inst);
+            for (blk = 0; blk < 180; ++blk) {
+                for (i = 0; i < PF_BLK; ++i) {
+                    float v = 0.25f * (float)sin(ph);
+                    ph += 2.0 * PF_PI * 220.0 / (double)PF_SR;
+                    if (ph >= 2.0 * PF_PI) ph -= 2.0 * PF_PI;
+                    inL[i] = v;
+                    inR[i] = v;
+                }
+                pl_rt_guard_enter("package_f F6 short swap");
+                pl_instance_begin_block(inst, &b);
+                pl_instance_process(inst, pin, pout, 2, 2, PF_BLK,
+                                    NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+                pl_rt_guard_exit();
+                pl_instance_service(inst);
+                if (!all_finite(outL, PF_BLK) || !all_finite(outR, PF_BLK))
+                    finiteOk = 0;
+                if (blk >= 60) {
+                    for (i = 0; i < PF_BLK; ++i)
+                        sumSq += (double)outL[i] * (double)outL[i];
+                }
+            }
+            if (pl_instance_latency(inst) != lat0)
+                latOk = 0;
+        }
+        viol = pl_rt_guard_violation_count();
+        snprintf(msg, sizeof(msg),
+                 "latOk=%d (lat=%d) finite=%d rmsOk=%d rt_viol=%d",
+                 latOk, lat0, finiteOk, (sumSq > 1.0) ? 1 : 0, viol);
+        check(latOk && finiteOk && sumSq > 1.0 && viol == 0, "F6-Swap", msg);
+    }
+    pl_instance_destroy(&inst);
+}
+
 int main(void)
 {
-    printf("PitchLab Package F Integration Suite (F1..F5)\n");
+    printf("PitchLab Package F Integration Suite (F1..F6)\n");
     test_f1_motor_switching_and_latency();
     test_f2_multires_formants();
     test_f3_cpu_and_rt();
     test_f4_poly_expressivity();
     test_f5_sparta_bit_identity();
+    test_f6_live_split_and_short_fft_swap();
     printf("\nSUMMARY: %d failure(s)\n", g_fail);
     return g_fail ? 1 : 0;
 }

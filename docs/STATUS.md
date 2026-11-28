@@ -8,6 +8,23 @@
 
 ---
 
+## Paket F.1 — CC1-Persistenz, flinke LPC-Formanten & konfigurierbares Multi-Res FFT (2026-11-28)
+
+Umsetzung von Paket F.1 (`F.1a`–`F.1c`) gemäß [`PLAN_PACKAGE_F1_CC1_LPC_MULTIRES.md`](PLAN_PACKAGE_F1_CC1_LPC_MULTIRES.md) auf Branch `feat/package-f-multires-fft`:
+
+- **F.1a (CC1 Mod-Wheel-Persistenz & MIDI-Audit):**
+  - Fehlplatziertes Löschen von `modWheelTarget`/`modWheelCur` in `pl_poly_engine_set_detected_f0_ex()` bei unvoiced Frames entfernt; `modWheelTarget`/`modWheel` bleiben über Stille/Pausen, Note-Off/`ALL_NOTES_OFF`, `pl_poly_engine_reset()` und `pl_poly_swap_reset()` erhalten (`~200 ct pp` statt `0..2 ct pp`).
+  - Regressionen `M-CC1-Silence`, `M-CC1-NotesOff`, `M-CC1-SwapReset` in `tests/midi_expressivity_test.c`.
+- **F.1b (Flinke LPC-Formanten in `src/dsp/pl_lpc.c`):**
+  - Onset-beschleunigte Koeffizienten-Glättung (`36 ms` im `45 ms`-Onset-Fenster bei Pausen-/Pegelsprung-Einsatz vs. `50 ms` bei gehaltenem Vokal) und asymmetrische Attack-Gain-Rückführung Richtung `1.0` (`30 ms` während `onsetHoldLeft`, Pause eingefroren für Paket-S-Clip-Schutz).
+  - Synthetisches `"Hi"` (`MRes 4096 PRESERVE`, `-12 st`): `first40/steady` von `-2.51 dB` auf **`-0.44 dB`**, Formant-Konvergenz `10 ms` → **`5 ms`** bei vollem Erhalt aller Paket-S-Grenzen (`staccato_dynamics` `S1..S7` grün, reale `Bah Staccato` `clip>0.95` sogar verbessert auf `MRes PRESERVE 108` vs `134`, `PRES_NN 108` vs `903`).
+- **F.1c (Konfigurierbares Multi-Res FFT & Samplerate-Auto):**
+  - Zwei Parameter am Ende von `PL_ParamId` ergänzt (`PL_PARAM_COUNT`: `31 → 33`, bestehende IDs/Indizes unverändert): `multiResShortFft` (`Auto / 512 / 1024 / 2048`, Hintergrund-Rebuild nur bei Motor 4) und `multiResSplitHz` (`400..4000 Hz`, Default `1400 Hz`, live im Audio-Pfad ohne Rebuild).
+  - Reine C11-Helfer `pl_multires_resolve_short_fft()` (`Auto`: `1024 ≤ 50 kHz`, `2048 > 50 kHz`, immer `< fftLong`) und `pl_multires_recommended_split_hz()` + optimierte `sparta_pitchShift_setOutputBandMask()` (`cos()` nur auf echten Übergangs-Bins, `halfW = clamp(0.04 * splitHz, 40, 120)` verhindert `-11 dB`-Kammfilterloch in `MR2` bei gleichzeitiger `E3→E4` Ripple-Senkung auf **`0.46 dB`**).
+  - UI (`PluginEditor.{h,cpp}`): `multiResShortBox`, `multiResSplitSlider` (APVTS-gebunden, aktiv bei `Multi-Res FFT`) und kompakter `"Auto"`-Button (kein Host-Parameter); `tests/baseline/params_golden.txt` (+2 Zeilen), `docs/PARAMETERS.md`, `docs/SIGNAL_PATHS.md` aktualisiert.
+
+---
+
 ## Paket F — 2-Band Multi-Resolution FFT Engine (2026-11-28)
 
 Umsetzung von Paket F (F.1–F.3) gemäß [`PLAN_PACKAGE_F_MULTIRES_FFT.md`](PLAN_PACKAGE_F_MULTIRES_FFT.md)

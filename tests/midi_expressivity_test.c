@@ -23,6 +23,7 @@
 #include "pl_instance.h"
 #include "pl_params.h"
 #include "pl_poly_engine.h"
+#include "pl_poly_swap.h"
 #include "pl_voice_pool.h"
 #include "pl_rt_guard.h"
 
@@ -854,6 +855,161 @@ static void test_m6_rt_guard_stress(void)
     pl_instance_destroy(&inst);
 }
 
+/* ------------------------------------------------------------------ */
+/* Paket F.1a: CC1 Mod-Wheel Persistenz nach Stille / All-Notes-Off / Swap */
+/* ------------------------------------------------------------------ */
+static double measure_vibrato_pp_cents(const float* buf, int start, int len,
+                                       double baseHz)
+{
+    const int win = 2400; /* 50 ms (~1/4 LFO-Zyklus bei 5,5 Hz) */
+    const int step = 480;
+    double minC = 1e9, maxC = -1e9;
+    int p;
+    for (p = start; p + win <= start + len; p += step) {
+        double f = detect_freq_zc(buf + p, win);
+        if (f > baseHz * 0.7 && f < baseHz * 1.4) {
+            double c = 1200.0 * log2(f / baseHz);
+            if (c < minC) minC = c;
+            if (c > maxC) maxC = c;
+        }
+    }
+    return (maxC > minC) ? (maxC - minC) : 0.0;
+}
+
+static void test_m_cc1_persistence(void)
+{
+    /* (1) CC1 vor Stille/Untonalem bleibt nach Stille erhalten (Instance) */
+    {
+        PL_ParamBlock b;
+        PL_Instance* inst = pl_instance_create();
+        PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+        const int nTotal = (int)(1.25 * ME_SR);
+        float* in  = (float*)calloc((size_t)nTotal, sizeof(float));
+        float* out = (float*)calloc((size_t)nTotal, sizeof(float));
+        double ph = 0.0, ppBefore, ppAfter;
+        int pos, no = 0;
+        char d[160];
+
+        /* 0.00..0.40s Ton 185 Hz, 0.40..0.65s Stille (unvoiced), 0.65..1.25s Ton 185 Hz */
+        gen_sine(in, (int)(0.40 * ME_SR), 185.0, 0.3f, &ph);
+        ph = 0.0;
+        gen_sine(in + (int)(0.65 * ME_SR), nTotal - (int)(0.65 * ME_SR), 185.0, 0.3f, &ph);
+
+        init_defaults(&b);
+        b.value[PL_PARAM_PITCH_SOURCE]         = (float)PL_SRC_MIDI_POLY;
+        b.value[PL_PARAM_PITCH_REFERENCE]      = (float)PL_REF_FOLLOW_INPUT;
+        b.value[PL_PARAM_FFT_SIZE]             = 0.0f; /* 1024 */
+        b.value[PL_PARAM_MOD_DEPTH_CENTS]      = 100.0f;
+        pl_instance_prepare(inst, (double)ME_SR, ME_BLK, 1, 1, &b);
+
+        for (pos = 0; pos + ME_BLK <= nTotal; pos += ME_BLK) {
+            PL_MidiInEvent evs[2];
+            int nev = 0;
+            const float* pin[1] = { in + pos };
+            float* pout[1] = { out + pos };
+            if (pos == 0) {
+                evs[nev++] = mk_ev(PL_MIDIIN_MOD_WHEEL, 0, 0, 127, 0);
+                evs[nev++] = mk_ev(PL_MIDIIN_NOTE_ON, 69, 100, 0, 0);
+            }
+            pl_instance_begin_block(inst, &b);
+            pl_instance_process(inst, pin, pout, 1, 1, ME_BLK,
+                                nev ? evs : NULL, nev,
+                                oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+        }
+        ppBefore = measure_vibrato_pp_cents(out, (int)(0.12 * ME_SR), (int)(0.25 * ME_SR), 440.0);
+        ppAfter  = measure_vibrato_pp_cents(out, (int)(0.80 * ME_SR), (int)(0.40 * ME_SR), 440.0);
+        snprintf(d, sizeof(d), "before=%.1f ct pp afterSilence=%.1f ct pp (>=100)",
+                 ppBefore, ppAfter);
+        check(all_finite(out, nTotal) && ppBefore > 100.0 && ppAfter > 100.0,
+              "M-CC1-Silence", d);
+        free(in);
+        free(out);
+        pl_instance_destroy(&inst);
+    }
+
+    /* (2) CC1 bleibt ueber All-Notes-Off + Note-Off hinweg erhalten */
+    {
+        PL_ParamBlock b;
+        PL_Instance* inst = pl_instance_create();
+        PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+        const int nTotal = (int)(1.25 * ME_SR);
+        float* in  = (float*)calloc((size_t)nTotal, sizeof(float));
+        float* out = (float*)calloc((size_t)nTotal, sizeof(float));
+        double ph = 0.0, ppAfter;
+        int pos, no = 0;
+        char d[160];
+
+        gen_sine(in, nTotal, 185.0, 0.3f, &ph);
+        init_defaults(&b);
+        b.value[PL_PARAM_PITCH_SOURCE]         = (float)PL_SRC_MIDI_POLY;
+        b.value[PL_PARAM_PITCH_REFERENCE]      = (float)PL_REF_FIXED_A4;
+        b.value[PL_PARAM_FIXED_REFERENCE_NOTE] = 69.0f;
+        b.value[PL_PARAM_FFT_SIZE]             = 0.0f;
+        b.value[PL_PARAM_MOD_DEPTH_CENTS]      = 100.0f;
+        pl_instance_prepare(inst, (double)ME_SR, ME_BLK, 1, 1, &b);
+
+        for (pos = 0; pos + ME_BLK <= nTotal; pos += ME_BLK) {
+            PL_MidiInEvent evs[2];
+            int nev = 0;
+            int blk = pos / ME_BLK;
+            const float* pin[1] = { in + pos };
+            float* pout[1] = { out + pos };
+            if (blk == 0) {
+                evs[nev++] = mk_ev(PL_MIDIIN_MOD_WHEEL, 0, 0, 127, 0);
+                evs[nev++] = mk_ev(PL_MIDIIN_NOTE_ON, 69, 100, 0, 0);
+            } else if (blk == 120) {
+                evs[nev++] = mk_ev(PL_MIDIIN_ALL_NOTES_OFF, 0, 0, 0, 0);
+            } else if (blk == 160) {
+                evs[nev++] = mk_ev(PL_MIDIIN_NOTE_ON, 69, 100, 0, 0);
+            }
+            pl_instance_begin_block(inst, &b);
+            pl_instance_process(inst, pin, pout, 1, 1, ME_BLK,
+                                nev ? evs : NULL, nev,
+                                oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+        }
+        ppAfter = measure_vibrato_pp_cents(out, (int)(0.58 * ME_SR), (int)(0.55 * ME_SR), 185.0);
+        snprintf(d, sizeof(d), "after AllNotesOff+NoteOn=%.1f ct pp (>=100)", ppAfter);
+        check(all_finite(out, nTotal) && ppAfter > 100.0, "M-CC1-NotesOff", d);
+        free(in);
+        free(out);
+        pl_instance_destroy(&inst);
+    }
+
+    /* (3) CC1 bleibt ueber pl_poly_swap_reset() hinweg erhalten */
+    {
+        PL_PolySwap* sw = pl_poly_swap_create();
+        const int nRun = (int)(0.60 * ME_SR);
+        float* in  = (float*)calloc((size_t)nRun, sizeof(float));
+        float* out = (float*)calloc((size_t)nRun, sizeof(float));
+        double ph = 0.0, ppAfter;
+        int pos;
+        char d[160];
+
+        gen_sine(in, nRun, 220.0, 0.3f, &ph);
+        pl_poly_swap_prepare(sw, (double)ME_SR, 1, ME_BLK, 1024, 4, 4);
+        pl_poly_swap_set_enabled(sw, 1);
+        pl_poly_swap_set_reference(sw, PL_POLY_REF_FIXED_A4);
+        pl_poly_swap_set_fixed_reference_note(sw, 69);
+        pl_poly_swap_set_dry_wet(sw, 1.0f);
+        pl_poly_swap_set_mod_depth_cents(sw, 100.0f);
+        pl_poly_swap_set_mod_wheel(sw, 1.0f);
+        pl_poly_swap_reset(sw);
+        pl_poly_swap_note_on(sw, 69, 100);
+
+        for (pos = 0; pos + ME_BLK <= nRun; pos += ME_BLK) {
+            const float* pin[1] = { in + pos };
+            float* pout[1] = { out + pos };
+            pl_poly_swap_process(sw, pin, pout, 1, ME_BLK);
+        }
+        ppAfter = measure_vibrato_pp_cents(out, (int)(0.10 * ME_SR), (int)(0.45 * ME_SR), 220.0);
+        snprintf(d, sizeof(d), "after pl_poly_swap_reset=%.1f ct pp (>=100)", ppAfter);
+        check(all_finite(out, nRun) && ppAfter > 100.0, "M-CC1-SwapReset", d);
+        free(in);
+        free(out);
+        pl_poly_swap_destroy(&sw);
+    }
+}
+
 int main(void)
 {
     printf("PitchLab Paket M - MIDI-Expressivitaet & 16 Stimmen (SR=%d)\n", ME_SR);
@@ -863,6 +1019,7 @@ int main(void)
     test_m4_aftertouch();
     test_m5_pitch_wheel_all_modes();
     test_m6_rt_guard_stress();
+    test_m_cc1_persistence();
     printf("\nSUMMARY: %d failure(s)\n", g_failures);
     return g_failures ? 1 : 0;
 }

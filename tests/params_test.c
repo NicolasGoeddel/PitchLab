@@ -38,7 +38,8 @@ static const char* const kExpectedIds[] = {
     "lpcOrder", "trackingResponsiveness", /* WP-62-Rest */
     "formantMode",  /* WP-61, bewusst am Ende */
     "psyncWindowMs",/* Pitch-Sync FFT, bewusst am Ende */
-    "pitchWheelRange", "velocityDepth", "modDepthCents", "aftertouchMode" /* Paket M */
+    "pitchWheelRange", "velocityDepth", "modDepthCents", "aftertouchMode", /* Paket M */
+    "multiResShortFft", "multiResSplitHz" /* Paket F.1c */
 };
 
 static int is_automatable(const char* id)
@@ -54,7 +55,8 @@ static int is_automatable(const char* id)
         || strcmp(id, "formantMix") == 0
         || strcmp(id, "trackingResponsiveness") == 0
         || strcmp(id, "velocityDepth") == 0
-        || strcmp(id, "modDepthCents") == 0;
+        || strcmp(id, "modDepthCents") == 0
+        || strcmp(id, "multiResSplitHz") == 0;
 }
 
 static int strings_equal(const char* const* a, int na,
@@ -89,6 +91,8 @@ int main(void)
         { "aus", "bewahren", "entfernen", "bewahren (NN)" };
     static const char* const aftertouchModeChoices[] =
         { "Aus", "Lautstaerke", "Vibrato" };
+    static const char* const multiResShortFftChoices[] =
+        { "Auto", "512", "1024", "2048" };
 
     const int expectedCount = (int)(sizeof(kExpectedIds) / sizeof(kExpectedIds[0]));
     int i, j;
@@ -96,8 +100,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 31);   /* Paket M: 4 Expressivitaetsparameter ergaenzt */
-    CHECK(pl_params_count() == 31);
+    CHECK(expectedCount == 33);   /* Paket F.1c: 2 Multi-Res-Parameter ergaenzt */
+    CHECK(pl_params_count() == 33);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -117,7 +121,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 31);
+    CHECK((int)PL_PARAM_COUNT == 33);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {
@@ -247,6 +251,20 @@ int main(void)
                                  aftertouchModeChoices, 3));
         CHECK(d && d->def == 0.0 && d->automatable == 0);
         CHECK(pl_params_index_of("aftertouchMode") == PL_PARAM_AFTERTOUCH_MODE);
+
+        /* Paket F.1c: Multi-Res Short-FFT & Split-Hz */
+        d = pl_params_find("multiResShortFft");
+        CHECK(d && d->type == PL_PARAM_CHOICE);
+        CHECK(d && strings_equal(d->choices, d->nChoices,
+                                 multiResShortFftChoices, 4));
+        CHECK(d && d->def == 0.0 && d->automatable == 0);
+        CHECK(pl_params_index_of("multiResShortFft") == PL_PARAM_MULTIRES_SHORT_FFT);
+
+        d = pl_params_find("multiResSplitHz");
+        CHECK(d && d->type == PL_PARAM_FLOAT);
+        CHECK(d && d->min == 400.0 && d->max == 4000.0 && d->def == 1400.0);
+        CHECK(d && d->automatable == 1);
+        CHECK(pl_params_index_of("multiResSplitHz") == PL_PARAM_MULTIRES_SPLIT_HZ);
     }
 
     /* --- maxVoices an PL_MAX_VOICES gebunden -------------------------- */

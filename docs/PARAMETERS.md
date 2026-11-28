@@ -823,4 +823,6 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `velocityDepth` | float | 0.0 … 100.0 | 1.0 | 0.0 | ja | - | POLY_ENGINE |
 | `modDepthCents` | float | 0.0 … 200.0 | 1.0 | 50.0 | ja | - | POLY_ENGINE |
 | `aftertouchMode` | choice | - | - | Aus | nein | Aus, Lautstaerke, Vibrato | POLY_ENGINE |
+| `multiResShortFft` | choice | - | - | Auto | nein | Auto, 512, 1024, 2048 | POLY_ENGINE |
+| `multiResSplitHz` | float | 400.0 … 4000.0 | 10.0 | 1400.0 | ja | - | POLY_ENGINE |
 <!-- END GENERATED -->

@@ -475,14 +475,129 @@ static void test_mr5_rt_guard(void)
     pl_multires_voice_destroy(&mv);
 }
 
+/* MR6: Samplerate-aware Auto Resolver + Clamp + Impulse Alignment */
+static void test_mr6_samplerate_auto_and_clamping(void)
+{
+    int s44, s48, s88, s96, s96_8k, c1024, c2048, c1024m, c2048m;
+    const int impIdx = 8192;
+    const int N = 24576;
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    int i, pkIdx = -1;
+    float pkVal = -1.0f;
+    PL_MultiresVoice* mv96;
+    char msg[192];
+
+    printf("\n[MR6] Samplerate-Aware Auto Resolver & Clamping\n");
+    s44    = pl_multires_resolve_short_fft(4096, PL_MULTIRES_SHORT_AUTO, 44100.0);
+    s48    = pl_multires_resolve_short_fft(4096, PL_MULTIRES_SHORT_AUTO, 48000.0);
+    s88    = pl_multires_resolve_short_fft(4096, PL_MULTIRES_SHORT_AUTO, 88200.0);
+    s96    = pl_multires_resolve_short_fft(4096, PL_MULTIRES_SHORT_AUTO, 96000.0);
+    s96_8k = pl_multires_resolve_short_fft(8192, PL_MULTIRES_SHORT_AUTO, 96000.0);
+    c1024  = pl_multires_resolve_short_fft(1024, PL_MULTIRES_SHORT_AUTO, 48000.0);
+    c2048  = pl_multires_resolve_short_fft(2048, PL_MULTIRES_SHORT_AUTO, 96000.0);
+    c1024m = pl_multires_resolve_short_fft(1024, PL_MULTIRES_SHORT_2048, 48000.0);
+    c2048m = pl_multires_resolve_short_fft(2048, PL_MULTIRES_SHORT_2048, 96000.0);
+
+    snprintf(msg, sizeof(msg),
+             "44k=%d 48k=%d 88k=%d 96k=%d 96k8k=%d c1024=%d c2048=%d m1024=%d m2048=%d",
+             s44, s48, s88, s96, s96_8k, c1024, c2048, c1024m, c2048m);
+    check(s44 == 1024 && s48 == 1024 && s88 == 2048 && s96 == 2048
+          && s96_8k == 2048 && c1024 == 512 && c2048 == 1024
+          && c1024m == 512 && c2048m == 1024
+          && fabsf(pl_multires_recommended_split_hz(48000.0) - 1400.0f) < 1.0f,
+          "MR6-Auto", msg);
+
+    /* Impulse alignment at 96 kHz (Auto 4096/2048 @ 1400 Hz) */
+    in[impIdx] = 1.0f;
+    mv96 = pl_multires_voice_create_ex(1, 96000.0, MR_BLK, 4096, MR_OS,
+                                       PL_MULTIRES_SHORT_AUTO,
+                                       pl_multires_recommended_split_hz(96000.0));
+    pl_multires_voice_set_glide_ms(mv96, 0.0f);
+    pl_multires_voice_reset_factor(mv96, 1.0f);
+    process_blocks(mv96, in, out, N);
+    for (i = 0; i < N; ++i) {
+        float a = fabsf(out[i]);
+        if (a > pkVal) { pkVal = a; pkIdx = i; }
+    }
+    snprintf(msg, sizeof(msg),
+             "96kHz 4096/short=%d split=%.0fHz measured=%d nominal=4096 delta=%d",
+             pl_multires_voice_fft_short(mv96), pl_multires_voice_split_hz(mv96),
+             pkIdx - impIdx, (pkIdx - impIdx) - 4096);
+    check(pl_multires_voice_fft_short(mv96) == 2048
+          && abs((pkIdx - impIdx) - 4096) <= 1 && pkVal > 0.30f,
+          "MR6-96kAlign", msg);
+    pl_multires_voice_destroy(&mv96);
+    free(in);
+    free(out);
+}
+
+/* MR7: E3 -> E4 Modulation Ripple: 2048/1024 @ 1400 Hz beats legacy 2048/512 @ 1000 Hz */
+static double measure_e3_e4_ripple(int fftLong, int shortChoice, float splitHz)
+{
+    const int N = (int)(1.5 * (double)MR_SR);
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    const double f0 = 164.813778; /* E3 */
+    int i, h, w;
+    double pk = 0.0, minR = 999.0, maxR = -999.0;
+    PL_MultiresVoice* mv;
+
+    for (h = 1; h <= 12; ++h) {
+        double wgt = 1.0 / (double)h;
+        for (i = 0; i < N; ++i)
+            in[i] += (float)(wgt * sin(2.0 * MR_PI * f0 * (double)h * (double)i / (double)MR_SR));
+    }
+    for (i = 0; i < N; ++i)
+        if (fabsf(in[i]) > pk) pk = fabsf(in[i]);
+    for (i = 0; i < N; ++i)
+        in[i] *= (float)(0.3 / (pk + 1e-12));
+
+    mv = pl_multires_voice_create_ex(1, (double)MR_SR, MR_BLK, fftLong, MR_OS,
+                                     shortChoice, splitHz);
+    pl_multires_voice_set_glide_ms(mv, 0.0f);
+    pl_multires_voice_reset_factor(mv, 2.0f); /* E3 -> E4 */
+    process_blocks(mv, in, out, N);
+
+    /* Measure 20 ms block RMS ripple in steady [0.40 s .. 1.45 s] */
+    {
+        int s0 = (int)(0.40 * MR_SR), s1 = (int)(1.45 * MR_SR);
+        int win = (int)(0.020 * MR_SR);
+        for (w = s0; w + win <= s1; w += win / 2) {
+            double db = rms_db(out, w, w + win);
+            if (db < minR) minR = db;
+            if (db > maxR) maxR = db;
+        }
+    }
+    pl_multires_voice_destroy(&mv);
+    free(in);
+    free(out);
+    return maxR - minR;
+}
+
+static void test_mr7_e3_e4_modulation(void)
+{
+    double ripLegacy, ripOpt;
+    char msg[160];
+    printf("\n[MR7] E3 -> E4 Modulation Ripple (2048/1024 @ 1400 Hz vs 2048/512 @ 1000 Hz)\n");
+    ripLegacy = measure_e3_e4_ripple(2048, PL_MULTIRES_SHORT_512, 1000.0f);
+    ripOpt    = measure_e3_e4_ripple(2048, PL_MULTIRES_SHORT_1024, 1400.0f);
+    snprintf(msg, sizeof(msg),
+             "legacy(2048/512@1000)=%.2fdB opt(2048/1024@1400)=%.2fdB",
+             ripLegacy, ripOpt);
+    check(ripOpt < 1.20 && ripOpt <= ripLegacy, "MR7-Ripple", msg);
+}
+
 int main(void)
 {
-    printf("PitchLab Multi-Res FFT Unit Suite (MR1..MR5)\n");
+    printf("PitchLab Multi-Res FFT Unit Suite (MR1..MR7)\n");
     test_mr1_band_alignment();
     test_mr2_crossover_flatness();
     test_mr3_bass_and_preecho();
     test_mr4_range_and_phaselock();
     test_mr5_rt_guard();
+    test_mr6_samplerate_auto_and_clamping();
+    test_mr7_e3_e4_modulation();
     printf("\nSUMMARY: %d failure(s)\n", g_fail);
     return g_fail ? 1 : 0;
 }
