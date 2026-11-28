@@ -80,11 +80,10 @@ void  pl_poly_engine_set_detected_f0_ex(PL_PolyEngine* eng, float f0,
                                         int voiced, int onset);
 void  pl_poly_engine_set_glide_ms(PL_PolyEngine* eng, float ms);
 
-/* Experimentelle Betriebsart (WP-45): Identity Phase Locking aller
- * Stimmen-Engines dieses Verbunds. modi 0 = Aus, 1 = Voll, 2 = Schmal,
- * 3 = Traege, 4 = Gebiet. Wird gespiegelt und in prepare() auf die
- * vorallokierten Stimmen angewendet. Nur Control-Thread
- * (service()/prepare). */
+/* Betriebsart (WP-45 / Paket E.3): Identity Phase Locking aller
+ * Stimmen-Engines dieses Verbunds: 0 = Aus, 1 = Phase-Lock, 2 = Gebiet.
+ * Wird gespiegelt und in prepare() auf die vorallokierten Stimmen angewendet.
+ * Nur Control-Thread (service()/prepare). */
 void  pl_poly_engine_set_phase_lock_mode(PL_PolyEngine* eng, int mode);
 
 /* Experimentelle Betriebsart der Formant-Stufe (WP-60) aller Stimmen-Engines

@@ -71,8 +71,8 @@ void pl_poly_swap_set_detected_f0_ex(PL_PolySwap* s, float f0,
 void pl_poly_swap_set_glide_ms(PL_PolySwap* s, float ms);
 void pl_poly_swap_set_pitch_offset_semitones(PL_PolySwap* s, float semitones);
 
-/* Experimentelle Betriebsart (WP-45): Phase-Lock und Abbildung der Synthese.
- * modi 0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege, 4 = Gebiet, 5 = Gradient.
+/* Betriebsart (WP-45 / Paket E.3): Phase-Lock und Abbildung der Synthese.
+ * Modi 0 = Aus, 1 = Phase-Lock, 2 = Gebiet.
  * Setzt den Spiegel fuer
  * kuenftige Builds UND die aktuell aktive Engine. Nur Control-Thread
  * (service()/prepare); atomar, allokationsfrei. */

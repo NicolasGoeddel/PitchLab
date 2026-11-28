@@ -63,7 +63,7 @@ struct PL_PolySwap {
     _Atomic float  a4;
     _Atomic int    fixedReferenceNote;
     _Atomic float  glideMs;
-    _Atomic int    phaseLock;   /* WP-45-Modus 0=Aus..3=Traege, 4=Gebiet */
+    _Atomic int    phaseLock;   /* WP-45/E.3-Modus: 0=Aus, 1=Phase-Lock, 2=Gebiet */
     _Atomic int    formantMode; /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     _Atomic double formantShift; /* WP-62: 1.0=Erhalt, 0.0=wandert mit */
     _Atomic double formantMix;   /* WP-70a: Praegestaerke 0..1          */

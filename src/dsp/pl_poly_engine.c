@@ -153,7 +153,7 @@ struct PL_PolyEngine {
     int    attackSnap;         /* 1 = naechster Block: Faktor sofort setzen */
     int    periodSnap;         /* 1 = naechster Block: PSOLA-Periode snappen */
     float  glideMs;
-    int    phaseLock;          /* WP-45-Modus 0=Aus..3=Traege, 4=Gebiet */
+    int    phaseLock;          /* WP-45/E.3-Modus: 0=Aus, 1=Phase-Lock, 2=Gebiet */
     int    formantMode;        /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     double formantShift;       /* WP-62: 1.0=Erhalt, 0.0=wandert mit */
     double formantMix;         /* WP-70a: Praegestaerke 0..1          */

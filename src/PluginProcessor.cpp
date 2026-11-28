@@ -8,6 +8,7 @@
 #include "PluginProcessor.h"
 #include "gui/PluginEditor.h"
 #include "core/pl_params.h"
+#include "dsp/sparta_pitch_shift.h"
 
 #include <algorithm>
 #include <cmath>
@@ -145,6 +146,9 @@ PluginProcessor::PluginProcessor()
 {
     /* Host-neutraler Kern: Module, Swap-Layer, Detektoren, MIDI und Mix. */
     instance = pl_instance_create();
+    /* Paket E.3: Live-Plugin startet in Phase-Lock (1), waehrend der C-Kern
+       fuer bit-identische Tests auf OFF (0) bleibt. */
+    pl_instance_set_phase_lock(instance, SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL);
 
     /* Listener aus dem Deskriptor registrieren - eine vergessene
        Registrierung ist damit ausgeschlossen. */

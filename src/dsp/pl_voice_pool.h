@@ -248,8 +248,8 @@ int  pl_voice_pool_get_effective_max_voices(const PL_VoicePool* pool);
 void pl_voice_pool_set_glide_ms(PL_VoicePool* pool, float ms);
 
 /* Experimentelle Betriebsart (WP-45): Identity Phase Locking aller
- * vorallokierten Stimmen-Engines. modi 0 = Aus, 1 = Voll, 2 = Schmal,
- * 3 = Traege, 4 = Gebiet (ausserhalb 0..4 wird begrenzt). Der Wert wird gespiegelt, damit
+ * vorallokierten Stimmen-Engines: 0 = Aus, 1 = Phase-Lock, 2 = Gebiet
+ * (ausserhalb 0..2 wird begrenzt). Der Wert wird gespiegelt, damit
  * jede spaeter in prepare() gebaute Engine ihn erbt. Nur Control-Thread
  * (service()/prepare); keine Allokation, kein Lock im Audio-Pfad. */
 void pl_voice_pool_set_phase_lock_mode(PL_VoicePool* pool, int mode);

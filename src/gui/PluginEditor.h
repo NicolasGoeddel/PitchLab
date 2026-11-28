@@ -82,10 +82,9 @@ private:
 
     juce::ToggleButton midiToggle;
 
-    /* WP-45 (experimentell): Auswahl der Phase-Lock-Betriebsart
-       (Aus / Voll / Schmal / Traege / Gebiet). Absichtlich KEIN Parameter-Attachment:
-       kein Preset-/State-Einfluss, keine Automatisierung, keine Parameter-ID.
-       Wird nach der Entscheidung wieder entfernt. */
+    /* WP-45 / Paket E.3: Auswahl der Phase-Lock-Betriebsart
+       (Aus / Phase-Lock / Gebiet). Absichtlich KEIN Parameter-Attachment:
+       kein Preset-/State-Einfluss, keine Automatisierung, keine Parameter-ID. */
     juce::ComboBox phaseLockBox;
 
     /* WP-61: Betriebsart der Formant-Stufe (aus / bewahren / entfernen) als

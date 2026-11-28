@@ -236,11 +236,10 @@ void pl_instance_request_max_voices(PL_Instance* inst, int maxVoices);
 /* Quellmodus (PL_PitchSource); steuert Poly-Aktivierung und Latenz-Pfad. */
 void pl_instance_request_mode(PL_Instance* inst, int source);
 
-/* WP-45 (experimentell, NICHT Teil des Parameter-/State-Schemas):
+/* WP-45 / Paket E.3 (NICHT Teil des Parameter-/State-Schemas):
  * Betriebsart des Phase-Lock/Abbildung der Synthese fuer den
- * Poly-Pfad: 0 = Aus, 1 = Voll, 2 = Schmal, 3 = Traege, 4 = Gebiet,
- * 5 = Gradient
- * (ausserhalb 0..4 wird begrenzt).
+ * Poly-Pfad: 0 = Aus, 1 = Phase-Lock, 2 = Gebiet
+ * (ausserhalb 0..2 wird begrenzt).
  *
  * Thread-Sicherheit wie die uebrigen Wuensche: der Aufruf setzt nur einen
  * atomaren Wunsch (jeder Thread, allokationsfrei, kein Lock). Angewendet wird
