@@ -1,0 +1,868 @@
+/*
+ * PitchLab - Paket M Regressionstests (MIDI-Expressivitaet & 16 Stimmen)
+ *
+ * Prueft:
+ *   M1  16-Stimmen-Polyphonie, Allpass-Stabilitaet (Stimmen 8..15), Idle-Skip
+ *   M2  Stufenlose Velocity-Tiefe (0 %, 50 %, 100 %)
+ *   M3  Organisches Pro-Stimme-Mod-Wheel-Vibrato (CC1 + modDepthCents) +
+ *       Neutralitaet bei 0 + Test ueber alle 4 Motoren
+ *   M4  Aftertouch (Aus / Lautstaerke / Vibrato — Channel & Poly Aftertouch)
+ *   M5  Unabhaengiges pitchWheelRange in ALLEN 4 Modi (FREE, REFERENCE,
+ *       MIDI_MONO, MIDI_POLY) + Entkopplung von bendRange (MIDI Out)
+ *   M6  16-Stimmen-Stresstest mit allen Event-Typen + RT-Guard (0 Verstoesse)
+ *
+ * Reines C11, kein JUCE. ctest `midi_expressivity` (Label core).
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <stdint.h>
+
+#include "pl_instance.h"
+#include "pl_params.h"
+#include "pl_poly_engine.h"
+#include "pl_voice_pool.h"
+#include "pl_rt_guard.h"
+
+#define ME_SR    ( 48000 )
+#define ME_BLK   ( 128 )
+#define ME_PI    ( 3.14159265358979323846 )
+
+static int g_failures = 0;
+
+static void check(int cond, const char* tag, const char* detail)
+{
+    printf("  [%s] %-4s %s\n", cond ? "PASS" : "FAIL", tag,
+           detail != NULL ? detail : "");
+    if (!cond)
+        g_failures++;
+}
+
+static void init_defaults(PL_ParamBlock* b)
+{
+    int i;
+    for (i = 0; i < PL_PARAM_COUNT; ++i) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        b->value[i] = (d != NULL) ? (float)d->def : 0.0f;
+    }
+    b->generation = 1;
+}
+
+static void gen_sine(float* buf, int n, double hz, float amp, double* phase)
+{
+    int i;
+    double ph = (phase != NULL) ? *phase : 0.0;
+    const double inc = 2.0 * ME_PI * hz / (double)ME_SR;
+    for (i = 0; i < n; ++i) {
+        buf[i] = amp * (float)sin(ph);
+        ph += inc;
+        if (ph >= 2.0 * ME_PI)
+            ph -= 2.0 * ME_PI;
+    }
+    if (phase != NULL)
+        *phase = ph;
+}
+
+static double rms_of(const float* x, int n)
+{
+    double s = 0.0;
+    int i;
+    if (n <= 0)
+        return 0.0;
+    for (i = 0; i < n; ++i)
+        s += (double)x[i] * (double)x[i];
+    return sqrt(s / (double)n);
+}
+
+static double db_of(double r)
+{
+    return 20.0 * log10(r + 1e-12);
+}
+
+static int all_finite(const float* x, int n)
+{
+    int i;
+    for (i = 0; i < n; ++i) {
+        if (!isfinite(x[i]))
+            return 0;
+    }
+    return 1;
+}
+
+static uint32_t hash_buf(const float* x, int n, uint32_t h)
+{
+    int i;
+    for (i = 0; i < n; ++i) {
+        uint32_t bits;
+        memcpy(&bits, &x[i], sizeof(bits));
+        h ^= bits;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static PL_MidiInEvent mk_ev(int type, int note, int vel, int val, int off)
+{
+    PL_MidiInEvent e;
+    e.sampleOffset = off;
+    e.type = type;
+    e.channel = 1;
+    e.note = note;
+    e.velocity = vel;
+    e.value = val;
+    return e;
+}
+
+static double detect_freq_zc(const float* x, int n)
+{
+    int i, count = 0;
+    double prev = 0.0, firstT = -1.0, lastT = -1.0;
+    for (i = 0; i < n; ++i) {
+        double cur = (double)x[i];
+        if (prev < 0.0 && cur >= 0.0) {
+            double frac = (-prev) / (cur - prev);
+            double tt = ((double)(i - 1) + frac) / (double)ME_SR;
+            if (firstT < 0.0)
+                firstT = tt;
+            lastT = tt;
+            count++;
+        }
+        prev = cur;
+    }
+    if (count > 2 && lastT > firstT)
+        return (double)(count - 1) / (lastT - firstT);
+    return 0.0;
+}
+
+/* ------------------------------------------------------------------ */
+/* M1: 16-Stimmen-Polyphonie, Allpass-Stabilitaet (8..15), Idle-Skip  */
+/* ------------------------------------------------------------------ */
+static void test_m1_16_voices(void)
+{
+    PL_ParamBlock b;
+    PL_Instance* inst = pl_instance_create();
+    PL_MidiInEvent ev[16];
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    PL_UiState ui;
+    PL_InstanceAnalysisStats st0, st1;
+    float inL[ME_BLK], inR[ME_BLK], outL[ME_BLK], outR[ME_BLK];
+    const float* pin[2] = { inL, inR };
+    float* pout[2] = { outL, outR };
+    double ph = 0.0;
+    int blk, v, no = 0;
+    int finiteOk = 1;
+    double peak = 0.0, steadyRms = 0.0;
+    char d[256];
+
+    init_defaults(&b);
+    b.value[PL_PARAM_PITCH_SOURCE]   = (float)PL_SRC_MIDI_POLY;
+    b.value[PL_PARAM_PITCH_REFERENCE]= (float)PL_REF_FIXED_A4;
+    b.value[PL_PARAM_FFT_SIZE]       = 0.0f;   /* 1024 */
+    b.value[PL_PARAM_MAX_VOICES]     = 16.0f;
+    b.value[PL_PARAM_DRY_WET]        = 100.0f;
+    b.value[PL_PARAM_GLIDE_MS]       = 0.0f;
+    b.value[PL_PARAM_SPREAD]         = 50.0f;
+
+    pl_instance_prepare(inst, (double)ME_SR, ME_BLK, 2, 2, &b);
+
+    /* Idle-Check: 0 Noten gehalten -> alle 16 Stimmen uebersprungen. */
+    memset(inL, 0, sizeof(inL));
+    memset(inR, 0, sizeof(inR));
+    pl_instance_analysis_stats(inst, &st0);
+    pl_rt_guard_reset();
+    for (blk = 0; blk < 10; ++blk) {
+        pl_rt_guard_enter("M1 idle");
+        pl_instance_begin_block(inst, &b);
+        pl_instance_process(inst, pin, pout, 2, 2, ME_BLK, NULL, 0,
+                            oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+        pl_rt_guard_exit();
+    }
+    pl_instance_analysis_stats(inst, &st1);
+    {
+        unsigned long long procD = st1.voicesProcessed - st0.voicesProcessed;
+        unsigned long long skipD = st1.voicesSkippedIdle - st0.voicesSkippedIdle;
+        int viol = pl_rt_guard_violation_count();
+        snprintf(d, sizeof(d),
+                 "Idle (10 Bloecke @ 16 Voices): processed=%llu (0), skipped=%llu (160), rt_viol=%d",
+                 procD, skipD, viol);
+        check(procD == 0ull && skipD == 160ull && viol == 0, "M1a", d);
+    }
+
+    /* 16 Noten gleichzeitig ausloesen und 1 Sekunde halten (inkl. Voices 8..15). */
+    for (v = 0; v < 16; ++v)
+        ev[v] = mk_ev(PL_MIDIIN_NOTE_ON, 48 + v, 100, 0, 0);
+
+    pl_rt_guard_reset();
+    for (blk = 0; blk < (ME_SR / ME_BLK); ++blk) {
+        int i;
+        gen_sine(inL, ME_BLK, 220.0, 0.35f, &ph);
+        memcpy(inR, inL, sizeof(inL));
+        pl_rt_guard_enter("M1 16 voices");
+        pl_instance_begin_block(inst, &b);
+        pl_instance_process(inst, pin, pout, 2, 2, ME_BLK,
+                            (blk == 0) ? ev : NULL, (blk == 0) ? 16 : 0,
+                            oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+        pl_rt_guard_exit();
+
+        if (!all_finite(outL, ME_BLK) || !all_finite(outR, ME_BLK))
+            finiteOk = 0;
+        for (i = 0; i < ME_BLK; ++i) {
+            double aL = fabs((double)outL[i]);
+            double aR = fabs((double)outR[i]);
+            if (aL > peak) peak = aL;
+            if (aR > peak) peak = aR;
+        }
+        if (blk >= (ME_SR / ME_BLK) - 20)
+            steadyRms += rms_of(outL, ME_BLK) / 20.0;
+    }
+
+    memset(&ui, 0, sizeof(ui));
+    pl_instance_get_ui(inst, &ui);
+    {
+        int distinct = 1, a, c;
+        for (a = 0; a < 16; ++a) {
+            if (ui.voiceNote[a] != 48 + a || ui.voiceState[a] == PL_VOICE_IDLE)
+                distinct = 0;
+            for (c = a + 1; c < 16; ++c) {
+                if (ui.voiceNote[a] == ui.voiceNote[c])
+                    distinct = 0;
+            }
+        }
+        int viol = pl_rt_guard_violation_count();
+        snprintf(d, sizeof(d),
+                 "activeVoices=%d (16), allNotesOk=%d, finite=%d, peak=%.4f, rms=%.4f, rt_viol=%d",
+                 ui.activeVoices, distinct, finiteOk, peak, steadyRms, viol);
+        check(ui.activeVoices == 16 && distinct && finiteOk
+              && peak <= 1.05 && steadyRms > 1e-3 && viol == 0,
+              "M1b", d);
+    }
+
+    pl_instance_destroy(&inst);
+}
+
+/* ------------------------------------------------------------------ */
+/* M2: Stufenlose Velocity-Tiefe (0 %, 50 %, 100 %)                   */
+/* ------------------------------------------------------------------ */
+static double render_note_rms(float velocityDepthPct, int vel, int* rtViolOut)
+{
+    PL_ParamBlock b;
+    PL_Instance* inst = pl_instance_create();
+    PL_MidiInEvent ev = mk_ev(PL_MIDIIN_NOTE_ON, 69, vel, 0, 0);
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    float inL[ME_BLK], outL[ME_BLK];
+    const float* pin[1] = { inL };
+    float* pout[1] = { outL };
+    double ph = 0.0, sumSq = 0.0;
+    int blk, cnt = 0, no = 0;
+    const int totalBlocks = 180; /* ~480 ms */
+
+    init_defaults(&b);
+    b.value[PL_PARAM_PITCH_SOURCE]    = (float)PL_SRC_MIDI_POLY;
+    b.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_FIXED_A4;
+    b.value[PL_PARAM_FFT_SIZE]        = 0.0f; /* 1024 */
+    b.value[PL_PARAM_MAX_VOICES]      = 4.0f;
+    b.value[PL_PARAM_DRY_WET]         = 100.0f;
+    b.value[PL_PARAM_GLIDE_MS]        = 0.0f;
+    b.value[PL_PARAM_VELOCITY_DEPTH]  = velocityDepthPct;
+
+    pl_instance_prepare(inst, (double)ME_SR, ME_BLK, 1, 1, &b);
+    pl_rt_guard_reset();
+    for (blk = 0; blk < totalBlocks; ++blk) {
+        int i;
+        gen_sine(inL, ME_BLK, 440.0, 0.3f, &ph);
+        pl_rt_guard_enter("M2 velocity");
+        pl_instance_begin_block(inst, &b);
+        pl_instance_process(inst, pin, pout, 1, 1, ME_BLK,
+                            (blk == 0) ? &ev : NULL, (blk == 0) ? 1 : 0,
+                            oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+        pl_rt_guard_exit();
+        if (blk >= 120) {
+            for (i = 0; i < ME_BLK; ++i) {
+                sumSq += (double)outL[i] * (double)outL[i];
+                cnt++;
+            }
+        }
+    }
+    if (rtViolOut != NULL)
+        *rtViolOut += pl_rt_guard_violation_count();
+    pl_instance_destroy(&inst);
+    return sqrt(sumSq / (double)(cnt > 0 ? cnt : 1));
+}
+
+static void test_m2_velocity_depth(void)
+{
+    int viol = 0;
+    double r0_127   = render_note_rms(0.0f, 127, &viol);
+    double r0_64    = render_note_rms(0.0f,  64, &viol);
+    double r50_127  = render_note_rms(50.0f, 127, &viol);
+    double r50_64   = render_note_rms(50.0f,  64, &viol);
+    double r100_127 = render_note_rms(100.0f, 127, &viol);
+    double r100_64  = render_note_rms(100.0f,  64, &viol);
+    double r100_32  = render_note_rms(100.0f,  32, &viol);
+
+    double diff0   = fabs(db_of(r0_64) - db_of(r0_127));
+    double diff50  = db_of(r50_64) - db_of(r50_127);
+    double diff100_64 = db_of(r100_64) - db_of(r100_127);
+    double diff100_32 = db_of(r100_32) - db_of(r100_127);
+    char d[256];
+
+    snprintf(d, sizeof(d),
+             "depth=0%% diff=%.3f dB (<0.05); depth=50%% vel64=%.2f dB (-4.06); "
+             "depth=100%% vel64=%.2f dB (-11.91), vel32=%.2f dB (-23.95); rt_viol=%d",
+             diff0, diff50, diff100_64, diff100_32, viol);
+    check(diff0 < 0.05
+          && fabs(diff50 - (-4.06)) < 0.5
+          && fabs(diff100_64 - (-11.91)) < 0.8
+          && fabs(diff100_32 - (-23.95)) < 0.8
+          && viol == 0,
+          "M2", d);
+}
+
+/* ------------------------------------------------------------------ */
+/* M3: Organisches Mod-Wheel-Vibrato (CC1 + modDepthCents)            */
+/* ------------------------------------------------------------------ */
+static void test_m3_mod_wheel_vibrato(void)
+{
+    /* (a) PolyEngine direkt: 2-Voice-Akkord, CC1=127, modDepth=100 ct ->
+     *     beide Stimmen schwingen ~+/-100 ct UND haben unterschiedliche LFO-Werte. */
+    {
+        PL_PolyEngine* eng = pl_poly_engine_create();
+        float inL[ME_BLK], outL[ME_BLK];
+        const float* pin[1] = { inL };
+        float* pout[1] = { outL };
+        double ph = 0.0;
+        double minS0 = 99.0, maxS0 = -99.0;
+        double minS1 = 99.0, maxS1 = -99.0;
+        double maxDiff = 0.0;
+        int blk, v0, v1;
+        char d[256];
+
+        pl_poly_engine_set_max_voices(eng, 4);
+        pl_poly_engine_set_reference(eng, PL_POLY_REF_FIXED_A4);
+        pl_poly_engine_set_fixed_reference_note(eng, 69);
+        pl_poly_engine_set_dry_wet(eng, 1.0f);
+        pl_poly_engine_set_glide_ms(eng, 80.0f);
+        pl_poly_engine_set_mod_depth_cents(eng, 100.0f);
+        pl_poly_engine_prepare(eng, (double)ME_SR, 1, ME_BLK);
+
+        v0 = pl_poly_engine_note_on(eng, 69, 100); /* Soll-Basis: 1.0 */
+        v1 = pl_poly_engine_note_on(eng, 69, 100); /* gleiche Basis -> Phasenversatz messbar */
+        (void)v1;
+        /* zweite Stimme auf Note 81 (+12 st), Vergleich der Abweichung vom Soll: */
+        pl_poly_engine_note_off(eng, 69);
+        pl_poly_engine_reset(eng);
+        v0 = pl_poly_engine_note_on(eng, 69, 100);
+        v1 = pl_poly_engine_note_on(eng, 81, 100);
+        pl_poly_engine_set_mod_wheel(eng, 1.0f);
+
+        pl_rt_guard_reset();
+        for (blk = 0; blk < 200; ++blk) { /* ~533 ms (>= 2.5 Vibrato-Zyklen) */
+            float f0, f1;
+            double s0, s1;
+            gen_sine(inL, ME_BLK, 440.0, 0.3f, &ph);
+            pl_rt_guard_enter("M3 vibrato");
+            pl_poly_engine_process(eng, pin, pout, 1, ME_BLK);
+            pl_rt_guard_exit();
+
+            if (blk >= 30) { /* nach 20-ms-ModWheel-Glaettung */
+                f0 = pl_poly_engine_voice_smoothed_factor(eng, v0);
+                f1 = pl_poly_engine_voice_smoothed_factor(eng, v1);
+                s0 = 12.0 * log2((double)f0);        /* Abweichung von 0 st */
+                s1 = 12.0 * log2((double)f1) - 12.0; /* Abweichung von +12 st */
+                if (s0 < minS0) minS0 = s0;
+                if (s0 > maxS0) maxS0 = s0;
+                if (s1 < minS1) minS1 = s1;
+                if (s1 > maxS1) maxS1 = s1;
+                if (fabs(s0 - s1) > maxDiff) maxDiff = fabs(s0 - s1);
+            }
+        }
+        {
+            int viol = pl_rt_guard_violation_count();
+            snprintf(d, sizeof(d),
+                     "v0=[%+.3f,%+.3f] st, v1=[%+.3f,%+.3f] st, max|v0-v1|=%.3f st (>0.1), rt_viol=%d",
+                     minS0, maxS0, minS1, maxS1, maxDiff, viol);
+            check(minS0 <= -0.80 && maxS0 >= 0.80
+                  && minS1 <= -0.80 && maxS1 >= 0.80
+                  && maxDiff > 0.10 && viol == 0,
+                  "M3a", d);
+        }
+        pl_poly_engine_destroy(&eng);
+    }
+
+    /* (b) Neutralitaet bei CC1=0 oder modDepthCents=0: bit-identisch zu Default. */
+    {
+        uint32_t hBase = 2166136261u, hZeroDepth = 2166136261u;
+        int run;
+        for (run = 0; run < 2; ++run) {
+            PL_ParamBlock b;
+            PL_Instance* inst = pl_instance_create();
+            PL_MidiInEvent evs[2];
+            PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+            float inL[ME_BLK], outL[ME_BLK];
+            const float* pin[1] = { inL };
+            float* pout[1] = { outL };
+            double ph = 0.0;
+            int blk, no = 0;
+            uint32_t h = 2166136261u;
+
+            init_defaults(&b);
+            b.value[PL_PARAM_PITCH_SOURCE]    = (float)PL_SRC_MIDI_POLY;
+            b.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_FIXED_A4;
+            b.value[PL_PARAM_FFT_SIZE]        = 0.0f;
+            b.value[PL_PARAM_DRY_WET]         = 100.0f;
+            b.value[PL_PARAM_MOD_DEPTH_CENTS] = (run == 0) ? 50.0f : 0.0f;
+
+            pl_instance_prepare(inst, (double)ME_SR, ME_BLK, 1, 1, &b);
+            evs[0] = mk_ev(PL_MIDIIN_NOTE_ON, 69, 100, 0, 0);
+            evs[1] = mk_ev(PL_MIDIIN_MOD_WHEEL, 0, 0, (run == 0) ? 0 : 127, 0);
+
+            for (blk = 0; blk < 40; ++blk) {
+                gen_sine(inL, ME_BLK, 440.0, 0.3f, &ph);
+                pl_instance_begin_block(inst, &b);
+                pl_instance_process(inst, pin, pout, 1, 1, ME_BLK,
+                                    (blk == 0) ? evs : NULL, (blk == 0) ? 2 : 0,
+                                    oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+                h = hash_buf(outL, ME_BLK, h);
+            }
+            if (run == 0) hBase = h;
+            else          hZeroDepth = h;
+            pl_instance_destroy(&inst);
+        }
+        {
+            char d[180];
+            snprintf(d, sizeof(d), "hash(CC1=0)=0x%08x vs hash(depth=0,CC1=127)=0x%08x",
+                     hBase, hZeroDepth);
+            check(hBase == hZeroDepth, "M3b", d);
+        }
+    }
+
+    /* (c) Alle 4 Motoren (Vocoder, PSOLA, PSYNC, WSOLA) mit CC1=127. */
+    {
+        int m, okAll = 1;
+        char d[256];
+        int pos = 0;
+        for (m = PL_VOICE_MOTOR_VOCODER; m <= PL_VOICE_MOTOR_WSOLA; ++m) {
+            PL_PolyEngine* eng = pl_poly_engine_create();
+            float inL[ME_BLK], outL[ME_BLK];
+            const float* pin[1] = { inL };
+            float* pout[1] = { outL };
+            double ph = 0.0, minS = 99.0, maxS = -99.0;
+            int blk, v, fin = 1;
+
+            pl_poly_engine_set_motor(eng, m);
+            pl_poly_engine_set_max_voices(eng, 2);
+            pl_poly_engine_set_reference(eng, PL_POLY_REF_FIXED_A4);
+            pl_poly_engine_set_fixed_reference_note(eng, 69);
+            pl_poly_engine_set_dry_wet(eng, 1.0f);
+            pl_poly_engine_set_mod_depth_cents(eng, 100.0f);
+            pl_poly_engine_prepare(eng, (double)ME_SR, 1, ME_BLK);
+            pl_poly_engine_set_detected_f0(eng, 220.0f, 1);
+
+            v = pl_poly_engine_note_on(eng, 69, 100);
+            pl_poly_engine_set_mod_wheel(eng, 1.0f);
+            for (blk = 0; blk < 160; ++blk) {
+                gen_sine(inL, ME_BLK, 220.0, 0.3f, &ph);
+                pl_poly_engine_process(eng, pin, pout, 1, ME_BLK);
+                if (!all_finite(outL, ME_BLK))
+                    fin = 0;
+                if (blk >= 30) {
+                    double s = 12.0 * log2((double)pl_poly_engine_voice_smoothed_factor(eng, v));
+                    if (s < minS) minS = s;
+                    if (s > maxS) maxS = s;
+                }
+            }
+            if (!fin || minS > -0.70 || maxS < 0.70)
+                okAll = 0;
+            pos += snprintf(d + pos, sizeof(d) - (size_t)pos,
+                            "m%d:[%+.2f,%+.2f] ", m, minS, maxS);
+            pl_poly_engine_destroy(&eng);
+        }
+        check(okAll, "M3c", d);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* M4: Aftertouch (Aus, Lautstaerke, Vibrato — Channel & Poly)        */
+/* ------------------------------------------------------------------ */
+static void test_m4_aftertouch(void)
+{
+    /* M4a: Modus Aus (0) -> Pressure 127 ist bit-identisch zu Pressure 0. */
+    {
+        uint32_t h0 = 0, h127 = 0;
+        int run;
+        for (run = 0; run < 2; ++run) {
+            PL_ParamBlock b;
+            PL_Instance* inst = pl_instance_create();
+            PL_MidiInEvent evs[3];
+            PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+            float inL[ME_BLK], outL[ME_BLK];
+            const float* pin[1] = { inL };
+            float* pout[1] = { outL };
+            double ph = 0.0;
+            int blk, no = 0;
+            uint32_t h = 2166136261u;
+
+            init_defaults(&b);
+            b.value[PL_PARAM_PITCH_SOURCE]    = (float)PL_SRC_MIDI_POLY;
+            b.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_FIXED_A4;
+            b.value[PL_PARAM_FFT_SIZE]        = 0.0f;
+            b.value[PL_PARAM_AFTERTOUCH_MODE] = (float)PL_AFTERTOUCH_OFF;
+
+            pl_instance_prepare(inst, (double)ME_SR, ME_BLK, 1, 1, &b);
+            evs[0] = mk_ev(PL_MIDIIN_NOTE_ON, 69, 64, 0, 0);
+            evs[1] = mk_ev(PL_MIDIIN_CHANNEL_PRESSURE, 0, 0, (run == 0) ? 0 : 127, 0);
+            evs[2] = mk_ev(PL_MIDIIN_POLY_AFTERTOUCH, 69, 0, (run == 0) ? 0 : 127, 0);
+
+            for (blk = 0; blk < 40; ++blk) {
+                gen_sine(inL, ME_BLK, 440.0, 0.3f, &ph);
+                pl_instance_begin_block(inst, &b);
+                pl_instance_process(inst, pin, pout, 1, 1, ME_BLK,
+                                    (blk == 0) ? evs : NULL, (blk == 0) ? 3 : 0,
+                                    oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+                h = hash_buf(outL, ME_BLK, h);
+            }
+            if (run == 0) h0 = h;
+            else          h127 = h;
+            pl_instance_destroy(&inst);
+        }
+        {
+            char d[160];
+            snprintf(d, sizeof(d), "Aus: hash(0)=0x%08x vs hash(127)=0x%08x", h0, h127);
+            check(h0 == h127, "M4a", d);
+        }
+    }
+
+    /* M4b: Lautstaerke (1) — Poly Aftertouch schwillt nur getroffene Note +
+     *      Channel Pressure schwillt alle + klickfrei. */
+    {
+        PL_ParamBlock b;
+        PL_Instance* inst = pl_instance_create();
+        PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+        float inL[ME_BLK], inR[ME_BLK], outL[ME_BLK], outR[ME_BLK];
+        const float* pin[2] = { inL, inR };
+        float* pout[2] = { outL, outR };
+        double ph = 0.0;
+        double rmsLBefore = 0.0, rmsRBefore = 0.0;
+        double rmsLPoly = 0.0, rmsRPoly = 0.0;
+        double rmsRChan = 0.0, maxJump = 0.0, prevL = 0.0;
+        int blk, no = 0;
+        char d[256];
+
+        init_defaults(&b);
+        b.value[PL_PARAM_PITCH_SOURCE]    = (float)PL_SRC_MIDI_POLY;
+        b.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_FIXED_A4;
+        b.value[PL_PARAM_FFT_SIZE]        = 0.0f;
+        b.value[PL_PARAM_MAX_VOICES]      = 4.0f;
+        b.value[PL_PARAM_DRY_WET]         = 100.0f;
+        b.value[PL_PARAM_GLIDE_MS]        = 0.0f;
+        b.value[PL_PARAM_SPREAD]          = 100.0f; /* tiefste Note links, hoechste rechts */
+        b.value[PL_PARAM_VELOCITY_DEPTH]  = 100.0f;
+        b.value[PL_PARAM_AFTERTOUCH_MODE] = (float)PL_AFTERTOUCH_VOLUME;
+
+        pl_instance_prepare(inst, (double)ME_SR, ME_BLK, 2, 2, &b);
+
+        /* Zwei leise Noten (vel=64): Note 69 (links) und Note 70 (rechts).
+         * Beide liegen nahe Faktor 1.0, sodass keine Vocoder-Oktav-Schwebung
+         * die Pegelmessung verfaelscht. */
+        {
+            PL_MidiInEvent evs[2];
+            evs[0] = mk_ev(PL_MIDIIN_NOTE_ON, 69, 64, 0, 0);
+            evs[1] = mk_ev(PL_MIDIIN_NOTE_ON, 70, 64, 0, 0);
+            pl_rt_guard_reset();
+            for (blk = 0; blk < 300; ++blk) {
+                PL_MidiInEvent ev;
+                int nev = 0;
+                int i;
+                gen_sine(inL, ME_BLK, 440.0, 0.25f, &ph);
+                memcpy(inR, inL, sizeof(inL));
+
+                if (blk == 120) {
+                    /* Poly Aftertouch NUR auf Note 69 (links)! */
+                    ev = mk_ev(PL_MIDIIN_POLY_AFTERTOUCH, 69, 0, 127, 0);
+                    nev = 1;
+                } else if (blk == 210) {
+                    /* Channel Pressure 127 -> schwillt auch Note 70 (rechts)! */
+                    ev = mk_ev(PL_MIDIIN_CHANNEL_PRESSURE, 0, 0, 127, 0);
+                    nev = 1;
+                }
+
+                pl_rt_guard_enter("M4 volume");
+                pl_instance_begin_block(inst, &b);
+                pl_instance_process(inst, pin, pout, 2, 2, ME_BLK,
+                                    (blk == 0) ? evs : (nev ? &ev : NULL),
+                                    (blk == 0) ? 2 : nev,
+                                    oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+                pl_rt_guard_exit();
+
+                for (i = 0; i < ME_BLK; ++i) {
+                    double jp = fabs((double)outL[i] - prevL);
+                    if (blk > 20 && jp > maxJump)
+                        maxJump = jp;
+                    prevL = (double)outL[i];
+                }
+                if (blk >= 95 && blk < 115) {
+                    rmsLBefore += rms_of(outL, ME_BLK) / 20.0;
+                    rmsRBefore += rms_of(outR, ME_BLK) / 20.0;
+                } else if (blk >= 185 && blk < 205) {
+                    rmsLPoly += rms_of(outL, ME_BLK) / 20.0;
+                    rmsRPoly += rms_of(outR, ME_BLK) / 20.0;
+                } else if (blk >= 275 && blk < 295) {
+                    rmsRChan += rms_of(outR, ME_BLK) / 20.0;
+                }
+            }
+        }
+        {
+            double gainL = db_of(rmsLPoly) - db_of(rmsLBefore);
+            double gainR = db_of(rmsRPoly) - db_of(rmsRBefore);
+            double gainRCh = db_of(rmsRChan) - db_of(rmsRBefore);
+            int viol = pl_rt_guard_violation_count();
+            snprintf(d, sizeof(d),
+                     "PolyAT(69): L %+.2f dB (+10..+16.5), R %+.2f dB (<1); "
+                     "ChPress: R %+.2f dB (+10..+16); maxJump=%.3f, rt_viol=%d",
+                     gainL, gainR, gainRCh, maxJump, viol);
+            check(gainL > 10.0 && gainL < 16.5
+                  && fabs(gainR) < 1.0
+                  && gainRCh > 10.0 && gainRCh < 16.5
+                  && maxJump < 0.25 && viol == 0,
+                  "M4b", d);
+        }
+        pl_instance_destroy(&inst);
+    }
+
+    /* M4c: Vibrato (2) — Channel Pressure & Poly Aftertouch mit CC1=0. */
+    {
+        PL_PolyEngine* eng = pl_poly_engine_create();
+        float inL[ME_BLK], outL[ME_BLK];
+        const float* pin[1] = { inL };
+        float* pout[1] = { outL };
+        double ph = 0.0, minS = 99.0, maxS = -99.0;
+        int blk, v;
+        char d[200];
+
+        pl_poly_engine_set_max_voices(eng, 2);
+        pl_poly_engine_set_reference(eng, PL_POLY_REF_FIXED_A4);
+        pl_poly_engine_set_fixed_reference_note(eng, 69);
+        pl_poly_engine_set_dry_wet(eng, 1.0f);
+        pl_poly_engine_set_mod_depth_cents(eng, 100.0f);
+        pl_poly_engine_set_aftertouch_mode(eng, PL_AFTERTOUCH_VIBRATO);
+        pl_poly_engine_prepare(eng, (double)ME_SR, 1, ME_BLK);
+
+        v = pl_poly_engine_note_on(eng, 69, 100);
+        pl_poly_engine_set_mod_wheel(eng, 0.0f);
+        pl_poly_engine_set_poly_aftertouch(eng, 69, 1.0f);
+
+        for (blk = 0; blk < 180; ++blk) {
+            gen_sine(inL, ME_BLK, 440.0, 0.3f, &ph);
+            pl_poly_engine_process(eng, pin, pout, 1, ME_BLK);
+            if (blk >= 30) {
+                double s = 12.0 * log2((double)pl_poly_engine_voice_smoothed_factor(eng, v));
+                if (s < minS) minS = s;
+                if (s > maxS) maxS = s;
+            }
+        }
+        snprintf(d, sizeof(d), "AT Vibrato (CC1=0): swing=[%+.3f, %+.3f] st", minS, maxS);
+        check(minS <= -0.80 && maxS >= 0.80, "M4c", d);
+        pl_poly_engine_destroy(&eng);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* M5: Unabhaengiges pitchWheelRange in ALLEN 4 Modi                  */
+/* ------------------------------------------------------------------ */
+static double measure_mode_pitch_factor(int pitchSource, int pitchWheelRange,
+                                        int bendRangeOut, float pitchSemis,
+                                        int bend14, int* rtViolOut)
+{
+    PL_ParamBlock b;
+    PL_Instance* inst = pl_instance_create();
+    PL_MidiInEvent evs[2];
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    float inL[ME_BLK], inR[ME_BLK], outL[ME_BLK], outR[ME_BLK];
+    const float* pin[2] = { inL, inR };
+    float* pout[2] = { outL, outR };
+    float* tail = (float*)calloc(16384, sizeof(float));
+    double ph1 = 0.0, ph2 = 0.0, factor = 0.0;
+    int blk, nev = 0, tailPos = 0, no = 0;
+
+    init_defaults(&b);
+    b.value[PL_PARAM_PITCH_SOURCE]      = (float)pitchSource;
+    b.value[PL_PARAM_PITCH_REFERENCE]   = (float)PL_REF_FIXED_A4;
+    b.value[PL_PARAM_FIXED_REFERENCE_NOTE] = 69.0f;
+    b.value[PL_PARAM_FFT_SIZE]          = 0.0f; /* 1024 */
+    b.value[PL_PARAM_DRY_WET]           = 100.0f;
+    b.value[PL_PARAM_GLIDE_MS]          = 0.0f;
+    b.value[PL_PARAM_PITCH_SEMITONES]   = pitchSemis;
+    b.value[PL_PARAM_PITCH_WHEEL_RANGE] = (float)pitchWheelRange;
+    b.value[PL_PARAM_BEND_RANGE]        = (float)bendRangeOut;
+
+    pl_instance_prepare(inst, (double)ME_SR, ME_BLK, 2, 2, &b);
+
+    if (pitchSource == PL_SRC_MIDI_MONO || pitchSource == PL_SRC_MIDI_POLY)
+        evs[nev++] = mk_ev(PL_MIDIIN_NOTE_ON, 69, 100, 0, 0);
+    evs[nev++] = mk_ev(PL_MIDIIN_PITCH_BEND, 0, 0, bend14, 0);
+
+    pl_rt_guard_reset();
+    for (blk = 0; blk < 280; ++blk) { /* ~747 ms */
+        gen_sine(inL, ME_BLK, 220.0, 0.35f, &ph1);
+        if (pitchSource == PL_SRC_REFERENCE)
+            gen_sine(inR, ME_BLK, 220.0, 0.35f, &ph2); /* ref ratio 1.0 */
+        else
+            memcpy(inR, inL, sizeof(inL));
+
+        pl_rt_guard_enter("M5 pitchwheel");
+        pl_instance_begin_block(inst, &b);
+        pl_instance_process(inst, pin, pout, 2, 2, ME_BLK,
+                            (blk == 0) ? evs : NULL, (blk == 0) ? nev : 0,
+                            oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+        pl_rt_guard_exit();
+
+        if (blk >= 152 && tailPos + ME_BLK <= 16384) {
+            memcpy(tail + tailPos, outL, ME_BLK * sizeof(float));
+            tailPos += ME_BLK;
+        }
+    }
+    if (rtViolOut != NULL)
+        *rtViolOut += pl_rt_guard_violation_count();
+
+    {
+        double fOut = detect_freq_zc(tail, tailPos);
+        factor = fOut / 220.0;
+    }
+    free(tail);
+    pl_instance_destroy(&inst);
+    return factor;
+}
+
+static void test_m5_pitch_wheel_all_modes(void)
+{
+    int viol = 0;
+    /* 1. pitchWheelRange == 0 -> Bend 16383 hat in ALLEN 4 Modi 0 Wirkung. */
+    double fFree0 = measure_mode_pitch_factor(PL_SRC_FREE,      0, 12, 0.0f, 16383, &viol);
+    double fRef0  = measure_mode_pitch_factor(PL_SRC_REFERENCE, 0, 12, 0.0f, 16383, &viol);
+    double fMono0 = measure_mode_pitch_factor(PL_SRC_MIDI_MONO, 0, 12, 0.0f, 16383, &viol);
+    double fPoly0 = measure_mode_pitch_factor(PL_SRC_MIDI_POLY, 0, 12, 0.0f, 16383, &viol);
+    char d[280];
+
+    snprintf(d, sizeof(d),
+             "range=0 (bendOut=12): FREE=%.4f REF=%.4f MONO=%.4f POLY=%.4f (Soll ~1.000)",
+             fFree0, fRef0, fMono0, fPoly0);
+    check(fabs(fFree0 - 1.0) < 0.02 && fabs(fRef0 - 1.0) < 0.02
+          && fabs(fMono0 - 1.0) < 0.02 && fabs(fPoly0 - 1.0) < 0.02,
+          "M5a", d);
+
+    /* 2. pitchWheelRange = 7 + pitchSemitones = +5 -> Bend 16383 = +12 st (2.0x)
+     *    in ALLEN 4 Modi! */
+    {
+        double fFree12 = measure_mode_pitch_factor(PL_SRC_FREE,      7, 2, 5.0f, 16383, &viol);
+        double fRef12  = measure_mode_pitch_factor(PL_SRC_REFERENCE, 7, 2, 5.0f, 16383, &viol);
+        double fMono12 = measure_mode_pitch_factor(PL_SRC_MIDI_MONO, 7, 2, 5.0f, 16383, &viol);
+        double fPoly12 = measure_mode_pitch_factor(PL_SRC_MIDI_POLY, 7, 2, 5.0f, 16383, &viol);
+        snprintf(d, sizeof(d),
+                 "range=7, +5st, bend=16383: FREE=%.4f REF=%.4f MONO=%.4f POLY=%.4f (Soll ~2.000)",
+                 fFree12, fRef12, fMono12, fPoly12);
+        check(fabs(fFree12 - 2.0) < 0.03 && fabs(fRef12 - 2.0) < 0.03
+              && fabs(fMono12 - 2.0) < 0.03 && fabs(fPoly12 - 2.0) < 0.03,
+              "M5b", d);
+    }
+
+    /* 3. bendRange (MIDI Out) 2 vs 12 aendert eingehenden Pitch-Wheel NICHT. */
+    {
+        double fB2  = measure_mode_pitch_factor(PL_SRC_MIDI_POLY, 2,  2, 0.0f, 16383, &viol);
+        double fB12 = measure_mode_pitch_factor(PL_SRC_MIDI_POLY, 2, 12, 0.0f, 16383, &viol);
+        double want = pow(2.0, 2.0 / 12.0);
+        snprintf(d, sizeof(d),
+                 "pwRange=2, bendRangeOut 2->%.4f vs 12->%.4f (Soll %.4f), rt_viol=%d",
+                 fB2, fB12, want, viol);
+        check(fabs(fB2 - want) < 0.02 && fabs(fB12 - want) < 0.02
+              && fabs(fB2 - fB12) < 0.01 && viol == 0,
+              "M5c", d);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* M6: 16-Stimmen-Stresstest + alle Event-Typen + RT-Guard            */
+/* ------------------------------------------------------------------ */
+static void test_m6_rt_guard_stress(void)
+{
+    PL_ParamBlock b;
+    PL_Instance* inst = pl_instance_create();
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    float inL[ME_BLK], inR[ME_BLK], outL[ME_BLK], outR[ME_BLK];
+    const float* pin[2] = { inL, inR };
+    float* pout[2] = { outL, outR };
+    double ph = 0.0;
+    int blk, no = 0, fin = 1;
+    char d[200];
+
+    init_defaults(&b);
+    b.value[PL_PARAM_PITCH_SOURCE]      = (float)PL_SRC_MIDI_POLY;
+    b.value[PL_PARAM_PITCH_REFERENCE]   = (float)PL_REF_FIXED_A4;
+    b.value[PL_PARAM_FFT_SIZE]          = 0.0f;
+    b.value[PL_PARAM_MAX_VOICES]        = 16.0f;
+    b.value[PL_PARAM_VELOCITY_DEPTH]    = 80.0f;
+    b.value[PL_PARAM_MOD_DEPTH_CENTS]   = 100.0f;
+    b.value[PL_PARAM_AFTERTOUCH_MODE]   = (float)PL_AFTERTOUCH_VIBRATO;
+    b.value[PL_PARAM_PITCH_WHEEL_RANGE] = 12.0f;
+
+    pl_instance_prepare(inst, (double)ME_SR, ME_BLK, 2, 2, &b);
+
+    pl_rt_guard_reset();
+    for (blk = 0; blk < 120; ++blk) {
+        PL_MidiInEvent evs[24];
+        int nev = 0;
+        gen_sine(inL, ME_BLK, 220.0, 0.3f, &ph);
+        memcpy(inR, inL, sizeof(inL));
+
+        if (blk == 0) {
+            int k;
+            for (k = 0; k < 16; ++k)
+                evs[nev++] = mk_ev(PL_MIDIIN_NOTE_ON, 48 + k, 40 + k * 5, 0, k * 4);
+        } else if (blk == 20) {
+            evs[nev++] = mk_ev(PL_MIDIIN_MOD_WHEEL, 0, 0, 100, 10);
+            evs[nev++] = mk_ev(PL_MIDIIN_CHANNEL_PRESSURE, 0, 0, 90, 20);
+            evs[nev++] = mk_ev(PL_MIDIIN_POLY_AFTERTOUCH, 52, 0, 127, 30);
+            evs[nev++] = mk_ev(PL_MIDIIN_PITCH_BEND, 0, 0, 12000, 40);
+            evs[nev++] = mk_ev(PL_MIDIIN_SUSTAIN, 0, 0, 127, 50);
+        } else if (blk == 60) {
+            evs[nev++] = mk_ev(PL_MIDIIN_NOTE_OFF, 48, 0, 0, 0);
+            evs[nev++] = mk_ev(PL_MIDIIN_NOTE_OFF, 52, 0, 0, 10);
+            evs[nev++] = mk_ev(PL_MIDIIN_SUSTAIN, 0, 0, 0, 20);
+            evs[nev++] = mk_ev(PL_MIDIIN_PITCH_BEND, 0, 0, 8192, 30);
+        }
+
+        pl_rt_guard_enter("M6 stress");
+        pl_instance_begin_block(inst, &b);
+        pl_instance_process(inst, pin, pout, 2, 2, ME_BLK,
+                            nev ? evs : NULL, nev,
+                            oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+        pl_rt_guard_exit();
+
+        if (!all_finite(outL, ME_BLK) || !all_finite(outR, ME_BLK))
+            fin = 0;
+    }
+    {
+        int viol = pl_rt_guard_violation_count();
+        int mech = pl_rt_guard_mechanism_available();
+        snprintf(d, sizeof(d),
+                 "16 Voices + all MIDI events: finite=%d, rt_viol=%d, mech=%s (%d)",
+                 fin, viol, pl_rt_guard_mechanism_name(), mech);
+        check(fin && viol == 0, "M6", d);
+    }
+
+    pl_instance_destroy(&inst);
+}
+
+int main(void)
+{
+    printf("PitchLab Paket M - MIDI-Expressivitaet & 16 Stimmen (SR=%d)\n", ME_SR);
+    test_m1_16_voices();
+    test_m2_velocity_depth();
+    test_m3_mod_wheel_vibrato();
+    test_m4_aftertouch();
+    test_m5_pitch_wheel_all_modes();
+    test_m6_rt_guard_stress();
+    printf("\nSUMMARY: %d failure(s)\n", g_failures);
+    return g_failures ? 1 : 0;
+}

@@ -508,10 +508,10 @@ if(PL_WITH_JUCE)
             COMMAND /bin/sh -c
                 "if [ ! -e \"$1\" ]; then echo \"SKIP: VST3-Artefakt fehlt: $1\"; exit 0; fi; exec \"$2\" \"$1\""
                 sh "${PL_VST3_ARTIFACT}" "$<TARGET_FILE:pl_vst3_param_probe>")
-        # 27 Deskriptor-Parameter + der vom Wrapper ergaenzte Bypass-Parameter.
+        # 31 Deskriptor-Parameter + der vom Wrapper ergaenzte Bypass-Parameter.
         set_tests_properties(vst3_param_probe PROPERTIES
             SKIP_REGULAR_EXPRESSION "SKIP:"
-            PASS_REGULAR_EXPRESSION "Parameter total : 28"
+            PASS_REGULAR_EXPRESSION "Parameter total : 32"
             FAIL_REGULAR_EXPRESSION "davon MIDI CC    : [1-9][0-9]*")
     else()
         pl_add_skipped_test(vst3_param_probe
@@ -1136,6 +1136,17 @@ add_executable(pl_lpc_env_test lpc_env_test.c)
 target_link_libraries(pl_lpc_env_test PRIVATE pl_dsp m)
 target_compile_options(pl_lpc_env_test PRIVATE -Wall -Wextra)
 add_test(NAME lpc_env COMMAND pl_lpc_env_test)
+
+# ---------------------------------------------------------------------------
+# Paket M: MIDI-Expressivitaet (Velocity Depth, organisches Mod-Wheel-Vibrato,
+# Aftertouch Aus/Lautstaerke/Vibrato, unabhaengiges Pitch-Wheel in allen 4
+# Modi) & 16-Stimmen-Polyphonie (inkl. RT-Guard).
+# ---------------------------------------------------------------------------
+add_executable(pl_midi_expressivity_test midi_expressivity_test.c)
+target_link_libraries(pl_midi_expressivity_test PRIVATE pl_core m)
+target_compile_options(pl_midi_expressivity_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_midi_expressivity_test)
+add_test(NAME midi_expressivity COMMAND pl_midi_expressivity_test)
 
 # ---------------------------------------------------------------------------
 # WP-75: Neuronale Formant-Inferenz (Clamp, Determinsmus, Glaettung,

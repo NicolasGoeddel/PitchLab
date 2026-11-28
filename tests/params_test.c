@@ -37,7 +37,8 @@ static const char* const kExpectedIds[] = {
     "pitchMinHz", "pitchMaxHz", /* WP-62-Rest */
     "lpcOrder", "trackingResponsiveness", /* WP-62-Rest */
     "formantMode",  /* WP-61, bewusst am Ende */
-    "psyncWindowMs" /* Pitch-Sync FFT, bewusst am Ende */
+    "psyncWindowMs",/* Pitch-Sync FFT, bewusst am Ende */
+    "pitchWheelRange", "velocityDepth", "modDepthCents", "aftertouchMode" /* Paket M */
 };
 
 static int is_automatable(const char* id)
@@ -51,7 +52,9 @@ static int is_automatable(const char* id)
         || strcmp(id, "velocityCeiling") == 0
         || strcmp(id, "formantShiftRatio") == 0
         || strcmp(id, "formantMix") == 0
-        || strcmp(id, "trackingResponsiveness") == 0;
+        || strcmp(id, "trackingResponsiveness") == 0
+        || strcmp(id, "velocityDepth") == 0
+        || strcmp(id, "modDepthCents") == 0;
 }
 
 static int strings_equal(const char* const* a, int na,
@@ -84,6 +87,8 @@ int main(void)
      * in docs/PARAMETERS.md (8e) und in tests/baseline/params_golden.txt. */
     static const char* const formantModeChoices[] =
         { "aus", "bewahren", "entfernen", "bewahren (NN)" };
+    static const char* const aftertouchModeChoices[] =
+        { "Aus", "Lautstaerke", "Vibrato" };
 
     const int expectedCount = (int)(sizeof(kExpectedIds) / sizeof(kExpectedIds[0]));
     int i, j;
@@ -91,8 +96,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 27);   /* Pitch-Sync FFT: psyncWindowMs ergaenzt */
-    CHECK(pl_params_count() == 27);
+    CHECK(expectedCount == 31);   /* Paket M: 4 Expressivitaetsparameter ergaenzt */
+    CHECK(pl_params_count() == 31);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -112,7 +117,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 27);
+    CHECK((int)PL_PARAM_COUNT == 31);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {
@@ -216,12 +221,39 @@ int main(void)
                      "entfernen") == 0);
         CHECK(strcmp(pl_params_choice_label(PL_PARAM_FORMANT_MODE, 3),
                      "bewahren (NN)") == 0);
+
+        /* Paket M: Pitch-Wheel Range, Velocity Depth, Mod Depth, Aftertouch. */
+        d = pl_params_find("pitchWheelRange");
+        CHECK(d && d->type == PL_PARAM_INT);
+        CHECK(d && d->min == 0.0 && d->max == 24.0 && d->def == 2.0);
+        CHECK(d && d->automatable == 0);
+        CHECK(pl_params_index_of("pitchWheelRange") == PL_PARAM_PITCH_WHEEL_RANGE);
+
+        d = pl_params_find("velocityDepth");
+        CHECK(d && d->type == PL_PARAM_FLOAT);
+        CHECK(d && d->min == 0.0 && d->max == 100.0 && d->def == 0.0);
+        CHECK(d && d->automatable == 1);
+        CHECK(pl_params_index_of("velocityDepth") == PL_PARAM_VELOCITY_DEPTH);
+
+        d = pl_params_find("modDepthCents");
+        CHECK(d && d->type == PL_PARAM_FLOAT);
+        CHECK(d && d->min == 0.0 && d->max == 200.0 && d->def == 50.0);
+        CHECK(d && d->automatable == 1);
+        CHECK(pl_params_index_of("modDepthCents") == PL_PARAM_MOD_DEPTH_CENTS);
+
+        d = pl_params_find("aftertouchMode");
+        CHECK(d && d->type == PL_PARAM_CHOICE);
+        CHECK(d && strings_equal(d->choices, d->nChoices,
+                                 aftertouchModeChoices, 3));
+        CHECK(d && d->def == 0.0 && d->automatable == 0);
+        CHECK(pl_params_index_of("aftertouchMode") == PL_PARAM_AFTERTOUCH_MODE);
     }
 
     /* --- maxVoices an PL_MAX_VOICES gebunden -------------------------- */
     {
         const PL_ParamDesc* d = pl_params_find("maxVoices");
         CHECK(d && d->type == PL_PARAM_INT);
+        CHECK(d && PL_MAX_VOICES == 16);
         CHECK(d && (int)d->max == PL_MAX_VOICES);
         CHECK(d && (int)d->min == 1);
     }

@@ -1,10 +1,52 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-11-26
+**Datum:** 2026-11-28
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
+
+---
+
+## Paket M — MIDI-Expressivität & 16 Stimmen (2026-11-28)
+
+Umsetzung von Paket M (M.1–M.4) gemäß [`PLAN_MIDI_EXPRESSIVITY_16_VOICES.md`](PLAN_MIDI_EXPRESSIVITY_16_VOICES.md)
+auf Branch `feat/midi-expressivity-16-voices`:
+
+- **M.1 (16 Stimmen):** `PL_MAX_VOICES = 16` (`src/dsp/pl_voice_pool.h`), `maxVoices`-Bereich `1..16`
+  (Default `4`), `ap_coef_for()` für Stimmen `0..7` bit-identisch (`0.22..0.64`) und für
+  `8..15` (`0.67..0.88`). Ungenutzte Stimmen bleiben im Leerlauf vollständig übersprungen.
+- **M.2 (Parameter, MIDI-Events & UI):** Vier neue Host-Parameter am Ende von `PL_ParamId` /
+  `pl_params.c` angehängt (`pitchWheelRange`, `velocityDepth`, `modDepthCents`,
+  `aftertouchMode`; `PL_PARAM_COUNT = 31`), bestehende IDs und Choice-Indizes unverändert;
+  `JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0` unverändert (`0` MIDI-CC-Parameter);
+  `bendRange` im UI klar als „MIDI Out Bend“ beschriftet; UI ohne Überlappung erweitert;
+  neue MIDI-Events `PL_MIDIIN_MOD_WHEEL` (CC 1), `PL_MIDIIN_CHANNEL_PRESSURE`,
+  `PL_MIDIIN_POLY_AFTERTOUCH` inkl. Überlauf-Priorisierung (Note/Panik vor Bend/Mod/Aftertouch).
+- **M.3 (Unabhängiger Pitch-Bend in allen 4 Modi):** `pitchWheelRange` steuert ausschließlich
+  `s->bend`, `bendRange` ausschließlich MIDI-Out; Pitch-Bend wirkt additiv in `FREE`,
+  `REFERENCE`, `MIDI_MONO` und `MIDI_POLY` (`0` = aus).
+- **M.4 (Velocity, Vibrato, Aftertouch):** Pro-Stimme `velGain = (1 - d) + d * (vel/127)^2`;
+  organischer Pro-Stimme-LFO (`5.0 + 0.08*v` Hz, Goldener-Schnitt-Startphase) über alle
+  4 Pitch-Motoren; Aftertouch (`Aus`, `Lautstaerke` geglättet auf `1.414`, `Vibrato` `max(modWheel, at)`).
+  Im Default 100 % neutral (`ab_null`, `offline_render`, `instance_render` bit-identisch).
+
+**Vorher/Nachher (`tmp/pkg_m_bench`, Release `-O3`, 48 kHz Stereo, 128 Samples):**
+
+| Kennzahl | Vorher (`PL_MAX_VOICES=8`) | Nachher (`PL_MAX_VOICES=16`) |
+|---|---|---|
+| `sizeof(PL_Voice)` / `PL_UiState` / `PL_ParamBlock` | 3280 / 132 / 112 Bytes | **3304 / 196 / 128 Bytes** |
+| `PL_PARAM_COUNT` | 27 | **31** |
+| `pl_instance_prepare` (`maxVoices = PL_MAX_VOICES`) | 15,41 ms (+15.420 KB maxRSS) | **20,32 ms (+29.264 KB maxRSS)** |
+| Leerlauf (0 Noten, 1000 Blöcke) | 37,41 µs/Block (`0` aktiv) | **27,77 µs/Block (`0` aktiv, 16000/16000 übersprungen)** |
+| Volllast (`maxVoices` aktive Noten) | 291,80 µs/Block (8 Stimmen) | **368,41 µs/Block (16 Stimmen = 13,8 % vom 2666,7-µs-Budget)** |
+
+**QA & Referenzen:**
+- `tests/midi_expressivity_test.c` (`M1..M6` inkl. `PL_RT_GUARD`): **PASS** (auch unter ASan/UBSan).
+- `tests/baseline/params_golden.txt` (27 → 31 Parameter) & `docs/PARAMETERS.md` aktualisiert (`params_descriptor`, `params_contract`, `parameters_doc_up_to_date`, `ui_param_coverage`, `state_host`, `vst3_param_probe` **PASS**).
+- `ab_null`, `offline_render`, `instance_render`, `latency_matrix`, `package_e`, `package_d`, `package_c`, `wsola`, `unified_mode`, `lifecycle`, `midi_in`, `midi_out`, `bend_repro`, `overload`: alle **PASS**.
+- `make` (`NN=0`) und `make buildnn` (`NN=1`): **PASS** (VST3, LV2, Standalone).
+- Tests (`NN=0`): 75/84 PASS, 6 Skipped, 3 vorbestehende WP-75-Befunde (`psync_mod`, `psola_shift`, `psola_mix`); (`NN=1`): 76/84 PASS (inkl. `formant_nn`), 5 Skipped, dieselben 3 vorbestehende Befunde; Core-only (`-DPL_WITH_JUCE=OFF`): 73/83 PASS, 7 Skipped; ASan/UBSan (`lifecycle`, `params_descriptor`, `midi_expressivity`): **3/3 PASS**.
 
 ---
 

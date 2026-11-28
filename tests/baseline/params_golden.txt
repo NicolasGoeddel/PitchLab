@@ -13,7 +13,7 @@ bendRange	int	1	24	2	1	0	FACTOR_RESOLVER	-
 pitchSource	choice	0	3	0	1	0	FACTOR_RESOLVER	FREE, Input 2, MIDI_MONO, MIDI_POLY
 pitchReference	choice	0	2	0	1	0	FACTOR_RESOLVER	Snap to Note, Follow Input, Fixed A4
 glideMs	float	0	300	80	1	1	ENGINE	-
-maxVoices	int	1	8	4	1	0	POLY_ENGINE	-
+maxVoices	int	1	16	4	1	0	POLY_ENGINE	-
 voiceMix	choice	0	2	0	1	0	POLY_ENGINE	SUM_1_OVER_N, SUM_1_OVER_SQRT_N, AUTO_AGC
 dryWet	float	0	100	100	0.1	1	POLY_ENGINE	-
 spread	float	0	100	35	0.1	1	POLY_ENGINE	-
@@ -28,3 +28,7 @@ lpcOrder	int	4	64	64	1	0	POLY_ENGINE	-
 trackingResponsiveness	float	0.2	4	1	0.05	1	DETECTOR	-
 formantMode	choice	0	3	0	1	0	POLY_ENGINE	aus, bewahren, entfernen, bewahren (NN)
 psyncWindowMs	float	5	200	40	1	0	POLY_ENGINE	-
+pitchWheelRange	int	0	24	2	1	0	FACTOR_RESOLVER	-
+velocityDepth	float	0	100	0	1	1	POLY_ENGINE	-
+modDepthCents	float	0	200	50	1	1	POLY_ENGINE	-
+aftertouchMode	choice	0	2	0	1	0	POLY_ENGINE	Aus, Lautstaerke, Vibrato

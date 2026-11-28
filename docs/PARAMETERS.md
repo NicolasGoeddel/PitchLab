@@ -69,7 +69,7 @@ NACH fixedReferenceNote (Attack-/Referenz-Task)
 ```
 
 Die verbleibenden Parameter sind die **echten Plugin-Parameter** aus
-`createParameterLayout()` (aktuell **18** Deskriptor-Parameter; der frühere
+`createParameterLayout()` (aktuell **31** Deskriptor-Parameter; der frühere
 `carrierLevel` wurde mit WP-25 entfernt) plus der von JUCE/VST3 automatisch
 ergänzte Bypass-Parameter.
 
@@ -104,7 +104,10 @@ Die Engine-API (`sparta_pitchShift_*`) bleibt unverändert faktor-basiert.
 |---|---|
 | `glideMs` | `0.0 ms` / `80.0 ms` |
 | `a4` | `440.0 Hz` |
-| `bendRange` | `2 st` |
+| `bendRange` | `2 st` (MIDI Out Bend) |
+| `pitchWheelRange` | `2 st` (Pitch-Wheel Range, `0` = Aus) |
+| `velocityDepth` | `0 %` |
+| `modDepthCents` | `50 ct` |
 
 ### Betroffene Dateien
 
@@ -151,9 +154,10 @@ Nachzug laufen unverändert über die Engine-Glättung.
 
 ## 5. Dry/Wet-Mixer (`PL_Mix`)
 
-> **Historischer Hinweis (WP-25):** Der frühere Parameter `carrierLevel` und
+> **Historischer Hinweis (WP-25 / Paket M):** Der frühere Parameter `carrierLevel` und
 > die Carrier-Stimme (Stimme 0) wurden vollständig entfernt. Es gibt keine
-> Sonderstimme mehr; `maxVoices` ist die **Anzahl klingender Noten 1..8**.
+> Sonderstimme mehr; `maxVoices` ist die **Anzahl klingender Noten 1..16**
+> (seit Paket M; zuvor 1..8).
 > `pl_carrier_gain.*` sowie `pl_poly_engine_set_carrier_level_db()` existieren
 > nicht mehr.
 
@@ -233,43 +237,40 @@ erscheinen:
 
 ---
 
-## 5b. Pitch-Bend (Pitch-Wheel) aus MIDI-In
+## 5b. Pitch-Bend (Pitch-Wheel) aus MIDI-In, Velocity Depth, Mod-Wheel & Aftertouch (Paket M)
 
 Pitch-Bend-Events vom MIDI-Eingang (14 Bit, 0…16383, Mitte 8192) wirken auf
-den Ziel-Faktor in **`MIDI_MONO` und `MIDI_POLY`**. In **`FREE` sind sie
-wirkungslos** (der FREE-Faktor hängt nur an `pitchSemitones`).
+den Ziel-Faktor in **allen vier Modi (`FREE`, `REFERENCE`, `MIDI_MONO`, `MIDI_POLY`)**.
 
-**Formel (Skalierung über `bendRange`, 1…24 Halbtöne):**
+**Formel (Skalierung über `pitchWheelRange`, 0…24 Halbtöne, unabhängig von `bendRange`):**
 
 ```
-offsetHalbtöne = (bend14 − 8192) / 8192 · bendRange
+offsetHalbtöne = (bend14 − 8192) / 8192 · pitchWheelRange
 ```
 
-Der Offset **addiert** sich zum Noten-Offset und zum globalen
-`pitchSemitones`-Offset.
+`bendRange` (1…24 st, UI „MIDI Out Bend“) steuert ausschließlich den ausgehenden
+MIDI-Out-Pitch-Bend; `pitchWheelRange` (0…24 st, Default 2 st) steuert ausschließlich
+den eingehenden Pitch-Wheel-Effekt (`0` = komplett aus). Der Offset **addiert** sich
+zum Noten-/Referenz-Offset und zum globalen `pitchSemitones`-Offset.
 
 **Glättung:** Der Bend-Offset läuft durch einen eigenen 1-Pol-Tiefpass mit
 **τ = 10 ms** ([`pl_bend.c`](../src/midi/pl_bend.c), Bereich 5–15 ms), **nicht**
 über die 80-ms-`glideMs`-Zeit. Dadurch bleibt Vibrato (schnelle Bend-Folgen)
-transparent und der Verlauf ist stufenlos. Der Bend-Offset **blockiert den
-Note-Snap nicht**: beim Note-On werden Note + Offset gemeinsam gesnappt
-(im Monopfad per `pitch_shifter_resetPitchShiftFactor`, im Poly-Pfad über die
-freie Stimme bzw. `pl_poly_swap_snap_factors`).
+transparent und der Verlauf ist stufenlos.
 
 **Sonderfälle:**
 
 | Fall | Verhalten |
 |---|---|
-| `bendRange = 0` | kein Effekt, Offset immer 0 (keine Division). |
+| `pitchWheelRange = 0` | kein Effekt, Offset immer 0 (keine Division). |
 | Note-Off / All-Notes-Off | Bend-Ziel zurück auf die Mitte (8192) → Offset läuft weich auf 0. |
 | Kanal | Bend folgt dem Notenkanal (monophon zusammengeführt, Poly: alle Stimmen). |
 
-**Umsetzung:** Der FactorResolver rechnet den Bend **nicht** mehr in den
-Noten-Faktor ein (sonst doppelte Anwendung); der Bend läuft ausschließlich
-über `PL_Bend` und wird im `processBlock` als Halbton-Offset addiert. Für den
-Poly-Pfad wird der Offset über `pl_poly_swap_set_pitch_offset_semitones`
-gesetzt; bei aktivem Bend werden die klingenden Stimmen gesnappt, damit die
-80-ms-Glide den Bend nicht verlangsamt.
+### Expressivitäts-Steuerung (Paket M)
+
+- **`velocityDepth` (0…100 %, Default 0 %):** Stufenlose Velocity-zu-Lautstärke-Kurve je Stimme (`velGain = (1 - d) + d · (vel/127)²`). Bei `0 %` neutral (`1.0`).
+- **`modDepthCents` (0…200 ct, Default 50 ct):** Maximale Vibrato-Tiefe durch Mod-Wheel (`CC1`) und Aftertouch (`Vibrato`). Pro Stimme läuft ein deterministischer LFO (`5.0 + 0.08·v` Hz, Goldener-Schnitt-Startphase) über alle vier Motoren (`Phase Vocoder`, `PSOLA`, `Pitch-Sync FFT`, `WSOLA`).
+- **`aftertouchMode` (`Aus` / `Lautstaerke` / `Vibrato`, Default `Aus`):** Verarbeitet Channel Pressure und Polyphonic Key Pressure. Im Modus `Lautstaerke` schwillt der Pegel geglättet von `velGain` auf `√2` (+3 dB); im Modus `Vibrato` steuert `max(ModWheel, Aftertouch)` die Vibrato-Tiefe.
 
 ### Mono-Note-On-Snap (Bugfix)
 
@@ -506,7 +507,7 @@ entsteht **keine** Zusatzlast.
 
 ### U1 — Parameter → UI-Control (Vollständigkeit)
 
-Alle 19 registrierten Parameter sind im Editor gebunden (Abschnitte „Pitch",
+Alle 31 registrierten Parameter sind im Editor gebunden (Abschnitte „Pitch",
 „Voices", „MIDI", „Detection"); `tests/ui_param_coverage.py` prüft dies.
 
 | Parameter | UI-Control |
@@ -803,7 +804,7 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `pitchSource` | choice | - | - | FREE | nein | FREE, Input 2, MIDI_MONO, MIDI_POLY | FACTOR_RESOLVER |
 | `pitchReference` | choice | - | - | Snap to Note | nein | Snap to Note, Follow Input, Fixed A4 | FACTOR_RESOLVER |
 | `glideMs` | float | 0.0 … 300.0 | 1.0 | 80.0 | ja | - | ENGINE |
-| `maxVoices` | int | 1 … 8 | 1 | 4 | nein | - | POLY_ENGINE |
+| `maxVoices` | int | 1 … 16 | 1 | 4 | nein | - | POLY_ENGINE |
 | `voiceMix` | choice | - | - | SUM_1_OVER_N | nein | SUM_1_OVER_N, SUM_1_OVER_SQRT_N, AUTO_AGC | POLY_ENGINE |
 | `dryWet` | float | 0.0 … 100.0 | 0.1 | 100.0 | ja | - | POLY_ENGINE |
 | `spread` | float | 0.0 … 100.0 | 0.1 | 35.0 | ja | - | POLY_ENGINE |
@@ -818,4 +819,8 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `trackingResponsiveness` | float | 0.2 … 4.0 | 0.05 | 1.0 | ja | - | DETECTOR |
 | `formantMode` | choice | - | - | aus | nein | aus, bewahren, entfernen, bewahren (NN) | POLY_ENGINE |
 | `psyncWindowMs` | float | 5.0 … 200.0 | 1.0 | 40.0 | nein | - | POLY_ENGINE |
+| `pitchWheelRange` | int | 0 … 24 | 1 | 2 | nein | - | FACTOR_RESOLVER |
+| `velocityDepth` | float | 0.0 … 100.0 | 1.0 | 0.0 | ja | - | POLY_ENGINE |
+| `modDepthCents` | float | 0.0 … 200.0 | 1.0 | 50.0 | ja | - | POLY_ENGINE |
+| `aftertouchMode` | choice | - | - | Aus | nein | Aus, Lautstaerke, Vibrato | POLY_ENGINE |
 <!-- END GENERATED -->
