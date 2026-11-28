@@ -588,7 +588,7 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
                                             memory_order_relaxed);
         const int startMotor =
             (dm == PL_VOICE_MOTOR_PSOLA || dm == PL_VOICE_MOTOR_PSYNC
-             || dm == PL_VOICE_MOTOR_WSOLA)
+             || dm == PL_VOICE_MOTOR_WSOLA || dm == PL_VOICE_MOTOR_MULTIRES)
                 ? dm : PL_VOICE_MOTOR_VOCODER;
 
         /* Wunsch == gebauter Zustand: kein offener Reconfigure-Wunsch. */
@@ -1182,7 +1182,7 @@ void pl_poly_swap_set_motor(PL_PolySwap* s, int motor)
 {
     if (s == NULL)
         return;
-    if (motor < PL_VOICE_MOTOR_VOCODER || motor > PL_VOICE_MOTOR_WSOLA)
+    if (motor < PL_VOICE_MOTOR_VOCODER || motor > PL_VOICE_MOTOR_MULTIRES)
         motor = PL_VOICE_MOTOR_VOCODER;
     if (atomic_load_explicit(&s->desiredMotor, memory_order_relaxed) == motor)
         return;

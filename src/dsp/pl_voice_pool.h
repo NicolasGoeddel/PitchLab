@@ -27,6 +27,7 @@
 
 #include "pl_psola.h"   /* WP-48b: alternativer Voice-Motor */
 #include "pl_wsola.h"   /* Paket D: WSOLA-Voice-Motor */
+#include "pl_multires.h"/* Paket F: 2-Band Multi-Resolution FFT */
 #include "pl_lpc.h"     /* gemeinsame LPC-Analyse (PL_LpcShared) */
 
 #ifdef __cplusplus
@@ -71,10 +72,11 @@ extern "C" {
  *  pitch-synchrone FFT sind waehlbar und werden ueber den Swap-Rekonfigurations-
  *  pfad gebaut. Die Indizes 0/1 bleiben stabil. */
 typedef enum {
-    PL_VOICE_MOTOR_VOCODER = 0,
-    PL_VOICE_MOTOR_PSOLA   = 1,
-    PL_VOICE_MOTOR_PSYNC   = 2,
-    PL_VOICE_MOTOR_WSOLA   = 3
+    PL_VOICE_MOTOR_VOCODER  = 0,
+    PL_VOICE_MOTOR_PSOLA    = 1,
+    PL_VOICE_MOTOR_PSYNC    = 2,
+    PL_VOICE_MOTOR_WSOLA    = 3,
+    PL_VOICE_MOTOR_MULTIRES = 4
 } PL_VoiceMotor;
 
 /** Paket M: Betriebsarten fuer Aftertouch (Channel Pressure & Poly Aftertouch). */
@@ -124,6 +126,10 @@ typedef struct {
      * vorallokiert, sonst NULL). */
     PL_WsolaVoice* wsola;
     PL_WsolaVoice* wsolaLpc;
+    /* Paket F: 2-Band Multi-Res FFT Direkt- und LPC-Pfad (nur bei
+     * PL_VOICE_MOTOR_MULTIRES vorallokiert, sonst NULL). */
+    PL_MultiresVoice* multires;
+    PL_MultiresVoice* multiresLpc;
     /* WP-61: LPC-Kette (Anregung/Klangkoerper) fuer den PSOLA-Motor. Nur
      * aktiv, wenn formantMode == PRESERVE; sonst ungenutzt. */
     void*  lpc;                             /* PL_Lpc* */

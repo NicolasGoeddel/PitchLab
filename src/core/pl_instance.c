@@ -864,7 +864,7 @@ static int apply_requests(PL_Instance* s)
         if (seq != atomic_load_explicit(&r->appliedSeq, memory_order_relaxed)) {
             const int motor = pl_clamp(
                 atomic_load_explicit(&r->a, memory_order_relaxed),
-                0, PL_VOICE_MOTOR_WSOLA);
+                0, PL_VOICE_MOTOR_MULTIRES);
             if (s->polySwap != NULL)
                 pl_poly_swap_set_motor(s->polySwap, motor);
             atomic_store_explicit(&r->activeA, motor, memory_order_relaxed);
@@ -1411,15 +1411,16 @@ double pl_instance_get_formant_mix(const PL_Instance* s)
     return pl_poly_swap_get_formant_mix(s->polySwap);
 }
 
-/* WP-48b/Paket D: 0 = Vocoder (Default), 1 = PSOLA, 2 = Pitch-Sync FFT,
- * 3 = WSOLA. Nur ein atomarer Wunsch; angewendet im Control-Thread als
- * Swap-Reconfigure. Gespeist wird er aus dem Parameter `engineMotor`; der
- * direkte Aufruf bleibt fuer Tests und spaetere Adapter erhalten. */
+/* WP-48b/Paket D/Paket F: 0 = Vocoder (Default), 1 = PSOLA, 2 = Pitch-Sync FFT,
+ * 3 = WSOLA, 4 = Multi-Res FFT. Nur ein atomarer Wunsch; angewendet im
+ * Control-Thread als Swap-Reconfigure. Gespeist wird er aus dem Parameter
+ * `engineMotor`; der direkte Aufruf bleibt fuer Tests und spaetere Adapter
+ * erhalten. */
 void pl_instance_set_motor(PL_Instance* s, int motor)
 {
     if (s == NULL)
         return;
-    req_set(s, PL_RQ_MOTOR, pl_clamp(motor, 0, PL_VOICE_MOTOR_WSOLA), 0);
+    req_set(s, PL_RQ_MOTOR, pl_clamp(motor, 0, PL_VOICE_MOTOR_MULTIRES), 0);
 }
 
 int pl_instance_get_motor(const PL_Instance* s)

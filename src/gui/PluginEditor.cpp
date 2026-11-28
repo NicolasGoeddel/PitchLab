@@ -96,11 +96,16 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     fftLabel.setText("FFT Size", juce::dontSendNotification);
     addAndMakeVisible(fftLabel);
     fftBox.addItemList(descriptorChoiceItems("fftSize"), 1);
+    fftBox.setTooltip(
+        "FFT-Fenstergroesse (1024..8192) fuer Phase Vocoder und Multi-Res FFT "
+        "(dort N als Tiefband und N/4 als Hochband).");
     addAndMakeVisible(fftBox);
 
     osampLabel.setText("Oversampling", juce::dontSendNotification);
     addAndMakeVisible(osampLabel);
     osampBox.addItemList(descriptorChoiceItems("oversampling"), 1);
+    osampBox.setTooltip(
+        "Oversampling-Faktor (4 oder 8) fuer Phase Vocoder und Multi-Res FFT.");
     addAndMakeVisible(osampBox);
 
     /* ---- Voices ---- */
@@ -133,8 +138,10 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "passt die Fensterlaenge an die Tonhoehe an. WSOLA (Paket D) nutzt "
         "Wellenform-Aehnlichkeit im Zeitbereich ohne Pitch-Detektor-Abhaengigkeit "
         "(sauber fuer Bass bis B0, Vocals und Akkorde, ca. 29 ms bei 48 kHz). "
-        "Der Wechsel laeuft im Hintergrund mit Ueberblendung; die Latenzmeldung "
-        "folgt dem neuen Motor.");
+        "Multi-Res FFT (Paket F) kombiniert langes Tiefband (FFT N) fuer scharfe "
+        "Baesse mit kurzem Hochband (N/4) fuer klare Transienten (gleiche Latenz "
+        "wie Phase Vocoder). Der Wechsel laeuft im Hintergrund mit Ueberblendung; "
+        "die Latenzmeldung folgt dem neuen Motor.");
     addAndMakeVisible(motorBox);
 
     /* Pitch-Sync FFT: Fensterobergrenze. Enginespezifisch - nur sinnvoll, wenn
@@ -212,7 +219,8 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         phaseLockBox.addItemList(items, 1);
     }
     phaseLockBox.setTooltip(
-        "Phase-Lock und Abbildung der Synthese (Aus / Phase-Lock / Gebiet). "
+        "Phase-Lock und Abbildung der Synthese (Aus / Phase-Lock / Gebiet) "
+        "fuer Phase Vocoder und Multi-Res FFT. "
         "Phase-Lock fuehrt Spektralspitzen ueber Bin-Grenzen mit und setzt "
         "Transienten auf die Fenstermitte zurueck; Gebiet verschiebt ganze "
         "Spektralgebiete statt einzelner Baender. "
@@ -235,8 +243,8 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "Haelt die Formantlagen beim Verschieben an ihrer Frequenz "
         "(bewahren) oder rechnet die Spektralhuellkurve heraus (entfernen). "
         "Aus ist der bisherige Klang; 'bewahren (NN)' nutzt das gelernte "
-        "Formant-Mapping. Alle vier Wahlen gelten in PSOLA, Pitch-Sync FFT "
-        "und im Phasen-Vocoder. In Presets gespeichert.");
+        "Formant-Mapping. Alle vier Wahlen gelten in PSOLA, Pitch-Sync FFT, "
+        "WSOLA, Multi-Res FFT und im Phasen-Vocoder. In Presets gespeichert.");
     addAndMakeVisible(formantBox);
 
     /* ---- MIDI ---- */

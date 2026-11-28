@@ -50,9 +50,9 @@ void pl_poly_engine_reset(PL_PolyEngine* eng);
  * beim naechsten prepare). Default PL_POLY_FFT_SIZE/PL_POLY_OSAMP. */
 void pl_poly_engine_set_fft_size(PL_PolyEngine* eng, int fftSize, int osamp);
 
-/* WP-48b / Paket D: waehlbarer Stimmen-Motor. 0 = Vocoder (Default),
- * 1 = PSOLA, 2 = pitch-synchrone FFT, 3 = WSOLA. Vor prepare() setzen;
- * die Latenz/Mischung folgt dem gewaehlten Motor. */
+/* WP-48b / Paket D / Paket F: waehlbarer Stimmen-Motor. 0 = Vocoder (Default),
+ * 1 = PSOLA, 2 = pitch-synchrone FFT, 3 = WSOLA, 4 = Multi-Res FFT. Vor
+ * prepare() setzen; die Latenz/Mischung folgt dem gewaehlten Motor. */
 void pl_poly_engine_set_motor(PL_PolyEngine* eng, int motor);
 int  pl_poly_engine_get_motor(const PL_PolyEngine* eng);
 

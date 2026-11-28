@@ -191,6 +191,10 @@ static void voice_reset_all_factors(PL_Voice* vo, float factor)
         pl_wsola_voice_reset_factor(vo->wsola, factor);
     if (vo->wsolaLpc != NULL)
         pl_wsola_voice_reset_factor(vo->wsolaLpc, factor);
+    if (vo->multires != NULL)
+        pl_multires_voice_reset_factor(vo->multires, factor);
+    if (vo->multiresLpc != NULL)
+        pl_multires_voice_reset_factor(vo->multiresLpc, factor);
 }
 
 /* Setzt alle DSP-Puffer und Formant-Zustaende einer Stimme sauber auf null
@@ -223,6 +227,10 @@ static void voice_reset_dsp_state(const PL_VoicePool* pool, PL_Voice* vo,
         pl_wsola_voice_reset(vo->wsola);
     if (vo->wsolaLpc != NULL)
         pl_wsola_voice_reset(vo->wsolaLpc);
+    if (vo->multires != NULL)
+        pl_multires_voice_reset(vo->multires);
+    if (vo->multiresLpc != NULL)
+        pl_multires_voice_reset(vo->multiresLpc);
     if (vo->lpc != NULL)
         pl_lpc_reset((PL_Lpc*)vo->lpc);
 
@@ -271,6 +279,10 @@ static void voice_apply_glide_ms(PL_Voice* vo, float ms)
         pl_wsola_voice_set_glide_ms(vo->wsola, ms);
     if (vo->wsolaLpc != NULL)
         pl_wsola_voice_set_glide_ms(vo->wsolaLpc, ms);
+    if (vo->multires != NULL)
+        pl_multires_voice_set_glide_ms(vo->multires, ms);
+    if (vo->multiresLpc != NULL)
+        pl_multires_voice_set_glide_ms(vo->multiresLpc, ms);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -364,6 +376,10 @@ void pl_voice_pool_destroy(PL_VoicePool** pool)
             pl_wsola_voice_destroy(&(*pool)->voices[v].wsola);
         if ((*pool)->voices[v].wsolaLpc != NULL)
             pl_wsola_voice_destroy(&(*pool)->voices[v].wsolaLpc);
+        if ((*pool)->voices[v].multires != NULL)
+            pl_multires_voice_destroy(&(*pool)->voices[v].multires);
+        if ((*pool)->voices[v].multiresLpc != NULL)
+            pl_multires_voice_destroy(&(*pool)->voices[v].multiresLpc);
         if ((*pool)->voices[v].lpc != NULL)
             pl_lpc_destroy((PL_Lpc**)&(*pool)->voices[v].lpc);
     }
@@ -377,7 +393,7 @@ void pl_voice_pool_set_motor(PL_VoicePool* pool, int motor)
 {
     if (pool == NULL)
         return;
-    if (motor < PL_VOICE_MOTOR_VOCODER || motor > PL_VOICE_MOTOR_WSOLA)
+    if (motor < PL_VOICE_MOTOR_VOCODER || motor > PL_VOICE_MOTOR_MULTIRES)
         motor = PL_VOICE_MOTOR_VOCODER;
     pool->motor = motor;
 }
@@ -435,6 +451,9 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
     else if (pool->motor == PL_VOICE_MOTOR_WSOLA)
         pool->primeSamples = PL_POLY_FRAME_SIZE
                            + pl_wsola_nominal_latency(pool->sampleRate);
+    else if (pool->motor == PL_VOICE_MOTOR_MULTIRES)
+        pool->primeSamples = PL_POLY_FRAME_SIZE
+                           + pl_multires_nominal_latency(pool->fftSize);
     else
         pool->primeSamples = pl_latency_samples(pool->fftSize);
     /* Kurzer Anticlick-Fade (10 ms) am Priming-Ende. */
@@ -496,6 +515,14 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
             pl_wsola_voice_destroy(&vo->wsolaLpc);
             vo->wsolaLpc = NULL;
         }
+        if (vo->multires != NULL) {
+            pl_multires_voice_destroy(&vo->multires);
+            vo->multires = NULL;
+        }
+        if (vo->multiresLpc != NULL) {
+            pl_multires_voice_destroy(&vo->multiresLpc);
+            vo->multiresLpc = NULL;
+        }
 
         sparta_pitchShift_create(&vo->engine, 1,
                                  pool->fftSize, pool->osamp,
@@ -536,6 +563,26 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
             if (vo->wsolaLpc != NULL)
                 pl_wsola_voice_set_factor(vo->wsolaLpc, 1.0f);
         }
+        /* Paket F: Multi-Res-Voices NUR allokieren, wenn Multi-Res aktiver Motor ist
+         * (kein ungenutzter RAM-Verbrauch in Vocoder/PSOLA/PSYNC/WSOLA). */
+        if (pool->motor == PL_VOICE_MOTOR_MULTIRES) {
+            vo->multires = pl_multires_voice_create(1, pool->sampleRate,
+                                                    PL_POLY_FRAME_SIZE,
+                                                    pool->fftSize, pool->osamp);
+            if (vo->multires != NULL) {
+                pl_multires_voice_set_phase_lock_mode(vo->multires,
+                                                      pool->phaseLock);
+                pl_multires_voice_set_factor(vo->multires, 1.0f);
+            }
+            vo->multiresLpc = pl_multires_voice_create(1, pool->sampleRate,
+                                                       PL_POLY_FRAME_SIZE,
+                                                       pool->fftSize, pool->osamp);
+            if (vo->multiresLpc != NULL) {
+                pl_multires_voice_set_phase_lock_mode(vo->multiresLpc,
+                                                      pool->phaseLock);
+                pl_multires_voice_set_factor(vo->multiresLpc, 1.0f);
+            }
+        }
         /* WP-61: LPC-Kette parallel vorallokieren. Sie laeuft nur bei
          * formantMode == PRESERVE; die Verzoegerung des Forward-Filters ist
          * die Latenz des aktiven Motors (Koeffizienten-Zeitbezug). */
@@ -553,6 +600,8 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
                                                     pool->sampleRate);
             else if (pool->motor == PL_VOICE_MOTOR_WSOLA)
                 lpcDelay = pl_wsola_nominal_latency(pool->sampleRate);
+            else if (pool->motor == PL_VOICE_MOTOR_MULTIRES)
+                lpcDelay = pl_multires_nominal_latency(pool->fftSize);
             else if (vo->psola != NULL)
                 lpcDelay = pl_psola_voice_latency(vo->psola);
             pl_lpc_set_delay((PL_Lpc*)vo->lpc, lpcDelay);
@@ -774,6 +823,12 @@ void pl_voice_pool_set_phase_lock_mode(PL_VoicePool* pool, int mode)
         if (pool->voices[v].engine != NULL)
             sparta_pitchShift_setPhaseLockMode(pool->voices[v].engine,
                                                pool->phaseLock);
+        if (pool->voices[v].multires != NULL)
+            pl_multires_voice_set_phase_lock_mode(pool->voices[v].multires,
+                                                  pool->phaseLock);
+        if (pool->voices[v].multiresLpc != NULL)
+            pl_multires_voice_set_phase_lock_mode(pool->voices[v].multiresLpc,
+                                                  pool->phaseLock);
     }
 }
 
@@ -924,6 +979,11 @@ float pl_voice_pool_get_smoothed_factor(const PL_VoicePool* pool, int voice)
             return pl_wsola_voice_smoothed_factor(vo->wsolaLpc);
         if (vo->wsola != NULL)
             return pl_wsola_voice_smoothed_factor(vo->wsola);
+    } else if (pool->motor == PL_VOICE_MOTOR_MULTIRES) {
+        if (vo->lpcWasRun && !vo->directWasRun && vo->multiresLpc != NULL)
+            return pl_multires_voice_smoothed_factor(vo->multiresLpc);
+        if (vo->multires != NULL)
+            return pl_multires_voice_smoothed_factor(vo->multires);
     }
     if (vo->engine == NULL)
         return 1.0f;
