@@ -106,9 +106,17 @@ void  pl_poly_engine_set_formant_mix(PL_PolyEngine* eng, double mix);
 void  pl_poly_engine_set_lpc_order(PL_PolyEngine* eng, int order);
 
 /* Globaler Halbton-Offset (Parameter pitchSemitones). Addiert sich auf alle
- * klingenden Noten; intern wird 2^(semitones/12) gebildet und auf 0.25..4.0
+ * klingenden Noten; intern wird 2^(semitones/12) gebildet und auf 0.125..16.0
  * begrenzt. */
 void  pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semitones);
+
+/* Paket M: MIDI-Expressivitaet (Velocity, Mod-Wheel-Vibrato, Aftertouch). */
+void  pl_poly_engine_set_velocity_depth(PL_PolyEngine* eng, float depth01);
+void  pl_poly_engine_set_mod_depth_cents(PL_PolyEngine* eng, float cents);
+void  pl_poly_engine_set_aftertouch_mode(PL_PolyEngine* eng, int mode);
+void  pl_poly_engine_set_mod_wheel(PL_PolyEngine* eng, float val01);
+void  pl_poly_engine_set_channel_pressure(PL_PolyEngine* eng, float val01);
+void  pl_poly_engine_set_poly_aftertouch(PL_PolyEngine* eng, int note, float val01);
 
 /* --- Gate-Wunsch von aussen (WP-46 Schritt 2) ------------------------------
  * Bisher leitet die Engine das Wet-Gate selbst aus der Zahl klingender Stimmen
@@ -196,6 +204,7 @@ void  pl_poly_engine_release_hold(PL_PolyEngine* eng, int note);
  * Rueckgabe: Stimmen-Index oder -1 (keine Stimme aktiv -> erster Ton aus der
  * Stille; der Aufrufer startet dann regulaer per note_on). Kein Alloc/Lock. */
 int   pl_poly_engine_note_takeover(PL_PolyEngine* eng, int note);
+int   pl_poly_engine_note_takeover_vel(PL_PolyEngine* eng, int note, int velocity);
 
 /* Setzt die Faktoren ALLER klingenden Noten sofort auf das aktuelle Ziel
  * (Snap, keine Glide). Wird fuer den schnellen Pitch-Bend

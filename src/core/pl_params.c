@@ -30,6 +30,9 @@ static const char* const kEngineMotorChoices[] =
 /* WP-61: Reihenfolge = Formant-Modus (0 = aus, 1 = bewahren, 2 = entfernen). */
 static const char* const kFormantModeChoices[] =
     { "aus", "bewahren", "entfernen", "bewahren (NN)" };
+/* Paket M: Aftertouch-Ziel (0 = Aus, 1 = Lautstaerke, 2 = Vibrato). */
+static const char* const kAftertouchModeChoices[] =
+    { "Aus", "Lautstaerke", "Vibrato" };
 
 /*
  * Kanonische Parametertabelle.
@@ -90,7 +93,7 @@ static const PL_ParamDesc kParams[] = {
       "ms", "Glide-Zeitkonstante (0 = aus).", "Pitch" },
     [PL_PARAM_MAX_VOICES] =
     { "maxVoices", "Max Voices", PL_PARAM_INT,
-      1.0, 8.0, 4.0, 1.0, 0, NULL, 0,
+      1.0, 16.0, 4.0, 1.0, 0, NULL, 0,
       "", "Maximale Stimmenzahl (1..PL_MAX_VOICES).", "Poly" },
     [PL_PARAM_VOICE_MIX] =
     { "voiceMix", "Voice Mix", PL_PARAM_CHOICE,
@@ -166,7 +169,24 @@ static const PL_ParamDesc kParams[] = {
     { "psyncWindowMs", "Pitch-Sync Window", PL_PARAM_FLOAT,
       5.0, 200.0, 40.0, 1.0, 0, NULL, 0,
       "ms", "Obergrenze der Fensterlaenge der pitch-synchronen FFT-Engine; "
-      "legt zugleich die konstante Latenz fest.", "Engine" }
+      "legt zugleich die konstante Latenz fest.", "Engine" },
+    /* Paket M: MIDI-Expressivitaet (unabhaengig vom MIDI-Out-Bend). */
+    [PL_PARAM_PITCH_WHEEL_RANGE] =
+    { "pitchWheelRange", "Pitch-Wheel Range", PL_PARAM_INT,
+      0.0, 24.0, 2.0, 1.0, 0, NULL, 0,
+      "st", "Eingehender MIDI-Pitch-Wheel-Bereich in Halbtoenen (0 = aus, 1..24 = +/-N st).", "MIDI" },
+    [PL_PARAM_VELOCITY_DEPTH] =
+    { "velocityDepth", "Velocity Depth", PL_PARAM_FLOAT,
+      0.0, 100.0, 0.0, 1.0, 1, NULL, 0,
+      "%", "Stufenlose Velocity-zu-Lautstaerke-Tiefe je Stimme (0 % = aus, 100 % = volle Dynamik).", "MIDI" },
+    [PL_PARAM_MOD_DEPTH_CENTS] =
+    { "modDepthCents", "Mod Depth", PL_PARAM_FLOAT,
+      0.0, 200.0, 50.0, 1.0, 1, NULL, 0,
+      "ct", "Maximale Vibrato-Tiefe durch Mod-Wheel (CC1) und Aftertouch in Cents.", "MIDI" },
+    [PL_PARAM_AFTERTOUCH_MODE] =
+    { "aftertouchMode", "Aftertouch", PL_PARAM_CHOICE,
+      0.0, 2.0, 0.0, 1.0, 0, kAftertouchModeChoices, 3,
+      "", "Aftertouch-Ziel (Channel Pressure / Poly Aftertouch): Aus / Lautstaerke / Vibrato.", "MIDI" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -202,7 +222,11 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_LPC_ORDER]            = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_TRACKING_RESPONSIVENESS] = PL_TARGET_DETECTOR,
     [PL_PARAM_FORMANT_MODE]         = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_PSYNC_WINDOW_MS]      = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_PSYNC_WINDOW_MS]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_PITCH_WHEEL_RANGE]    = PL_TARGET_FACTOR_RESOLVER,
+    [PL_PARAM_VELOCITY_DEPTH]       = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_MOD_DEPTH_CENTS]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_AFTERTOUCH_MODE]      = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

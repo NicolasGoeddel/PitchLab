@@ -69,6 +69,12 @@ struct PL_PolySwap {
     _Atomic double formantMix;   /* WP-70a: Praegestaerke 0..1          */
     _Atomic int    lpcOrder;     /* WP-62-Rest: LPC-Ordnung 4..64       */
     _Atomic float  pitchOffsetSemis;
+    /* Paket M: MIDI-Expressivitaet (atomare Spiegel fuer aktive & neue Engines) */
+    _Atomic float  velocityDepth;
+    _Atomic float  modDepthCents;
+    _Atomic int    aftertouchMode;
+    _Atomic float  modWheel;
+    _Atomic float  channelPressure;
     /* WP-46 Schritt 2/3: Gate-Wunsch und wirksame Stimmen-Obergrenze als
      * Spiegel, damit jede neu gebaute Engine sie erbt. */
     _Atomic int    gateOverride;
@@ -146,6 +152,7 @@ struct PL_PolySwap {
 
     /* Noten-Spiegel (Audio schreibt, Message liest beim Neu-Trigger). */
     _Atomic int voiceNote[PL_MAX_VOICES];
+    _Atomic int voiceVelocity[PL_MAX_VOICES];
 
     /* Puffer (nur Message-Thread allokiert). */
     float* scratchA[PL_MAX_CHANNELS];
@@ -197,6 +204,11 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     /* WP-62-Rest: LPC-Ordnung ebenfalls vererben. */
     pl_poly_engine_set_lpc_order(e, PL_POLY_LOAD_RLX(&s->lpcOrder));
     pl_poly_engine_set_pitch_offset_semitones(e, PL_POLY_LOAD_RLX(&s->pitchOffsetSemis));
+    pl_poly_engine_set_velocity_depth(e, PL_POLY_LOAD_RLX(&s->velocityDepth));
+    pl_poly_engine_set_mod_depth_cents(e, PL_POLY_LOAD_RLX(&s->modDepthCents));
+    pl_poly_engine_set_aftertouch_mode(e, PL_POLY_LOAD_RLX(&s->aftertouchMode));
+    pl_poly_engine_set_mod_wheel(e, PL_POLY_LOAD_RLX(&s->modWheel));
+    pl_poly_engine_set_channel_pressure(e, PL_POLY_LOAD_RLX(&s->channelPressure));
     /* WP-46 Schritt 2/3: Gate-Wunsch und Stimmen-Obergrenze vererben. */
     pl_poly_engine_set_gate_override(e, PL_POLY_LOAD_RLX(&s->gateOverride));
     pl_poly_engine_set_voice_ceiling(e, PL_POLY_LOAD_RLX(&s->voiceCeiling));
@@ -246,8 +258,9 @@ static PL_PolyEngine* build_engine(PL_PolySwap* s, int fft, int osamp,
         int maxV = PL_POLY_LOAD_RLX(&s->maxVoices);
         for (v = 0; v < maxV && v < PL_MAX_VOICES; v++) {
             int note = atomic_load_explicit(&s->voiceNote[v], memory_order_relaxed);
+            int vel  = atomic_load_explicit(&s->voiceVelocity[v], memory_order_relaxed);
             if (note >= 0)
-                pl_poly_engine_note_on(e, note, 100);
+                pl_poly_engine_note_on(e, note, vel > 0 ? vel : 100);
         }
     }
     return e;
@@ -409,6 +422,11 @@ PL_PolySwap* pl_poly_swap_create(void)
     PL_POLY_STORE_RLX(&s->formantMix, 1.0);
     PL_POLY_STORE_RLX(&s->lpcOrder, PL_LPC_ORDER);
     PL_POLY_STORE_RLX(&s->pitchOffsetSemis, 0.0f);
+    PL_POLY_STORE_RLX(&s->velocityDepth, 0.0f);
+    PL_POLY_STORE_RLX(&s->modDepthCents, 50.0f);
+    PL_POLY_STORE_RLX(&s->aftertouchMode, PL_AFTERTOUCH_OFF);
+    PL_POLY_STORE_RLX(&s->modWheel, 0.0f);
+    PL_POLY_STORE_RLX(&s->channelPressure, 0.0f);
     PL_POLY_STORE_RLX(&s->gateOverride, PL_POLY_GATE_NEUTRAL);
     PL_POLY_STORE_RLX(&s->voiceCeiling, 0);
     PL_POLY_STORE_RLX(&s->detF0, 0.0f);
@@ -444,6 +462,7 @@ PL_PolySwap* pl_poly_swap_create(void)
     s->buildCount = 0;
     for (v = 0; v < PL_MAX_VOICES; v++) {
         atomic_init(&s->voiceNote[v], -1);
+        atomic_init(&s->voiceVelocity[v], 127);
         /* WP-46 Schritt 5: Override startet neutral (ungueltig). */
         atomic_init(&s->ovrValid[v], 0);
         atomic_init(&s->ovrFactor[v], 1.0f);
@@ -551,6 +570,7 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
      * startet ebenfalls neutral; REFERENCE setzt ihn im ersten Audioblock. */
     for (v = 0; v < PL_MAX_VOICES; v++) {
         atomic_store(&s->voiceNote[v], -1);
+        atomic_store(&s->voiceVelocity[v], 127);
         PL_POLY_STORE_RLX(&s->ovrValid[v], 0);
         PL_POLY_STORE_RLX(&s->ovrFactor[v], 1.0f);
     }
@@ -600,6 +620,8 @@ void pl_poly_swap_reset(PL_PolySwap* s)
 {
     if (s == NULL)
         return;
+    PL_POLY_STORE_RLX(&s->modWheel, 0.0f);
+    PL_POLY_STORE_RLX(&s->channelPressure, 0.0f);
     {
         PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
         if (a != NULL)
@@ -828,6 +850,63 @@ void pl_poly_swap_set_pitch_offset_semitones(PL_PolySwap* s, float semitones)
           pl_poly_engine_set_pitch_offset_semitones(a, semitones); }
 }
 
+void pl_poly_swap_set_velocity_depth(PL_PolySwap* s, float depth01)
+{
+    if (s == NULL) return;
+    if (!isfinite(depth01) || depth01 < 0.0f) depth01 = 0.0f;
+    if (depth01 > 1.0f) depth01 = 1.0f;
+    PL_POLY_STORE_RLX(&s->velocityDepth, depth01);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_set_velocity_depth(a, depth01); }
+}
+
+void pl_poly_swap_set_mod_depth_cents(PL_PolySwap* s, float cents)
+{
+    if (s == NULL) return;
+    if (!isfinite(cents) || cents < 0.0f) cents = 0.0f;
+    if (cents > 200.0f) cents = 200.0f;
+    PL_POLY_STORE_RLX(&s->modDepthCents, cents);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_set_mod_depth_cents(a, cents); }
+}
+
+void pl_poly_swap_set_aftertouch_mode(PL_PolySwap* s, int mode)
+{
+    if (s == NULL) return;
+    if (mode < PL_AFTERTOUCH_OFF || mode > PL_AFTERTOUCH_VIBRATO)
+        mode = PL_AFTERTOUCH_OFF;
+    PL_POLY_STORE_RLX(&s->aftertouchMode, mode);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_set_aftertouch_mode(a, mode); }
+}
+
+void pl_poly_swap_set_mod_wheel(PL_PolySwap* s, float val01)
+{
+    if (s == NULL) return;
+    if (!isfinite(val01) || val01 < 0.0f) val01 = 0.0f;
+    if (val01 > 1.0f) val01 = 1.0f;
+    PL_POLY_STORE_RLX(&s->modWheel, val01);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_set_mod_wheel(a, val01); }
+}
+
+void pl_poly_swap_set_channel_pressure(PL_PolySwap* s, float val01)
+{
+    if (s == NULL) return;
+    if (!isfinite(val01) || val01 < 0.0f) val01 = 0.0f;
+    if (val01 > 1.0f) val01 = 1.0f;
+    PL_POLY_STORE_RLX(&s->channelPressure, val01);
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_set_channel_pressure(a, val01); }
+}
+
+void pl_poly_swap_set_poly_aftertouch(PL_PolySwap* s, int note, float val01)
+{
+    if (s == NULL) return;
+    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+      if (a != NULL) pl_poly_engine_set_poly_aftertouch(a, note, val01); }
+}
+
 void pl_poly_swap_set_gate_override(PL_PolySwap* s, int wish)
 {
     if (s == NULL) return;
@@ -879,11 +958,13 @@ void pl_poly_swap_note_on(PL_PolySwap* s, int note, int velocity)
         v = (a != NULL)
             ? pl_poly_engine_note_on(a, note, velocity) : -1;
     }
-    if (v >= 0 && v < PL_MAX_VOICES)
+    if (v >= 0 && v < PL_MAX_VOICES) {
         atomic_store_explicit(&s->voiceNote[v], note, memory_order_relaxed);
+        atomic_store_explicit(&s->voiceVelocity[v], velocity, memory_order_relaxed);
+    }
 }
 
-int pl_poly_swap_note_takeover(PL_PolySwap* s, int note)
+int pl_poly_swap_note_takeover_vel(PL_PolySwap* s, int note, int velocity)
 {
     PL_PolyEngine* a;
     int v;
@@ -892,10 +973,17 @@ int pl_poly_swap_note_takeover(PL_PolySwap* s, int note)
     a = PL_POLY_ACTIVE_LOAD(s);
     if (a == NULL)
         return -1;
-    v = pl_poly_engine_note_takeover(a, note);
-    if (v >= 0 && v < PL_MAX_VOICES)
+    v = pl_poly_engine_note_takeover_vel(a, note, velocity);
+    if (v >= 0 && v < PL_MAX_VOICES) {
         atomic_store_explicit(&s->voiceNote[v], note, memory_order_relaxed);
+        atomic_store_explicit(&s->voiceVelocity[v], velocity, memory_order_relaxed);
+    }
     return v;
+}
+
+int pl_poly_swap_note_takeover(PL_PolySwap* s, int note)
+{
+    return pl_poly_swap_note_takeover_vel(s, note, 127);
 }
 
 void pl_poly_swap_note_off(PL_PolySwap* s, int note)
@@ -906,8 +994,10 @@ void pl_poly_swap_note_off(PL_PolySwap* s, int note)
     { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
       if (a != NULL) pl_poly_engine_note_off(a, note); }
     for (v = 0; v < PL_MAX_VOICES; v++) {
-        if (atomic_load_explicit(&s->voiceNote[v], memory_order_relaxed) == note)
+        if (atomic_load_explicit(&s->voiceNote[v], memory_order_relaxed) == note) {
             atomic_store_explicit(&s->voiceNote[v], -1, memory_order_relaxed);
+            atomic_store_explicit(&s->voiceVelocity[v], 127, memory_order_relaxed);
+        }
     }
 }
 
@@ -916,10 +1006,13 @@ void pl_poly_swap_all_notes_off(PL_PolySwap* s)
     int v;
     if (s == NULL)
         return;
+    PL_POLY_STORE_RLX(&s->channelPressure, 0.0f);
     { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
       if (a != NULL) pl_poly_engine_all_notes_off(a); }
-    for (v = 0; v < PL_MAX_VOICES; v++)
+    for (v = 0; v < PL_MAX_VOICES; v++) {
         atomic_store_explicit(&s->voiceNote[v], -1, memory_order_relaxed);
+        atomic_store_explicit(&s->voiceVelocity[v], 127, memory_order_relaxed);
+    }
 }
 
 void pl_poly_swap_hold_note(PL_PolySwap* s, int note)
@@ -932,8 +1025,10 @@ void pl_poly_swap_hold_note(PL_PolySwap* s, int note)
     if (a == NULL)
         return;
     v = pl_poly_engine_hold_note(a, note);
-    if (v >= 0 && v < PL_MAX_VOICES)
+    if (v >= 0 && v < PL_MAX_VOICES) {
         atomic_store_explicit(&s->voiceNote[v], note, memory_order_relaxed);
+        atomic_store_explicit(&s->voiceVelocity[v], 127, memory_order_relaxed);
+    }
 }
 
 void pl_poly_swap_release_hold(PL_PolySwap* s, int note)

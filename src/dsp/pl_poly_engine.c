@@ -159,6 +159,13 @@ struct PL_PolyEngine {
     double formantMix;         /* WP-70a: Praegestaerke 0..1          */
     int    lpcOrder;           /* WP-62-Rest: LPC-Ordnung 4..64       */
     PL_ATOMIC_FLOAT pitchOffsetSemis; /* globaler Halbton-Offset (alle Noten) */
+    /* Paket M: MIDI-Expressivitaet */
+    PL_ATOMIC_FLOAT velocityDepth;    /* 0..1 */
+    PL_ATOMIC_FLOAT modDepthCents;    /* 0..200 ct */
+    PL_ATOMIC_INT   aftertouchMode;   /* PL_AftertouchMode */
+    PL_ATOMIC_FLOAT modWheelTarget;   /* 0..1 (CC1) */
+    float           modWheelCur;      /* 0..1 geglaettet (~20 ms) */
+    double          lfoPhase[PL_MAX_VOICES]; /* deterministische LFO-Phase je Stimme */
     /* WP-46 Schritt 2: Gate-Wunsch von aussen (0 neutral, 1 offen, 2 zu).
      * Atomarer Spiegel: Control-Thread setzt, Audio-Pfad liest einmal pro
      * Block. Default 0 = heutiges Verhalten (aus den Stimmen ableiten). */
@@ -215,15 +222,26 @@ static int poly_latency(const PL_PolyEngine* eng)
     return pl_latency_samples(fft);
 }
 
-/* Globaler Halbton-Offset (pitchSemitones) und Faktor-Grenzen. Diese Logik
- * stand frueher direkt am Ende von note_factor(); sie ist unveraendert
- * herausgezogen, damit der externe Override (WP-46 Schritt 5) exakt dieselbe
- * Offset-/Clamp-Behandlung bekommt. */
-static float poly_apply_offset_and_clamp(const PL_PolyEngine* eng, double f)
+static void reset_vibrato_lfo(PL_PolyEngine* eng)
+{
+    int v;
+    if (eng == NULL)
+        return;
+    for (v = 0; v < PL_MAX_VOICES; v++) {
+        const double frac = fmod((double)v * 0.61803398875, 1.0);
+        eng->lfoPhase[v] = 2.0 * 3.14159265358979323846 * frac;
+    }
+}
+
+/* Globaler Halbton-Offset (pitchSemitones) plus optionaler Vibrato-Offset
+ * und Faktor-Grenzen. Bei extraSemis == 0 bit-identisch zum Bestand. */
+static float poly_apply_offset_and_clamp_ex(const PL_PolyEngine* eng,
+                                            double f, float extraSemis)
 {
     float off = PL_ATOMIC_LOAD_RLX(&eng->pitchOffsetSemis);
-    if (isfinite(off) && off != 0.0f)
-        f *= exp2((double)off / 12.0);
+    float total = off + extraSemis;
+    if (isfinite(total) && total != 0.0f)
+        f *= exp2((double)total / 12.0);
 
     if (!isfinite(f) || f <= 0.0)
         f = 1.0;
@@ -235,7 +253,7 @@ static float poly_apply_offset_and_clamp(const PL_PolyEngine* eng, double f)
 }
 
 /* Note -> Pitch-Faktor gemaess pitchReference (Spezifikation G.2). */
-static float note_factor(const PL_PolyEngine* eng, int note)
+static float note_factor_ex(const PL_PolyEngine* eng, int note, float extraSemis)
 {
     double f = 1.0;
 
@@ -280,23 +298,57 @@ static float note_factor(const PL_PolyEngine* eng, int note)
             break;
     }
 
-    return poly_apply_offset_and_clamp(eng, f);
+    return poly_apply_offset_and_clamp_ex(eng, f, extraSemis);
+}
+
+static float note_factor(const PL_PolyEngine* eng, int note)
+{
+    return note_factor_ex(eng, note, 0.0f);
+}
+
+static float voice_vib_semis(const PL_PolyEngine* eng, int v,
+                             const PL_Voice* vo, int* activeOut)
+{
+    float depthCents, effMod;
+    if (activeOut != NULL)
+        *activeOut = 0;
+    if (eng == NULL || v < 0 || v >= PL_MAX_VOICES)
+        return 0.0f;
+    depthCents = PL_ATOMIC_LOAD_RLX(&eng->modDepthCents);
+    if (!isfinite(depthCents) || depthCents <= 0.0f)
+        return 0.0f;
+    effMod = eng->modWheelCur;
+    if (PL_ATOMIC_LOAD_RLX(&eng->aftertouchMode) == PL_AFTERTOUCH_VIBRATO
+        && vo != NULL && vo->voiceAtCur > effMod) {
+        effMod = vo->voiceAtCur;
+    }
+    if (effMod <= 1e-6f)
+        return 0.0f;
+    if (activeOut != NULL)
+        *activeOut = 1;
+    return (depthCents / 100.0f) * effMod * (float)sin(eng->lfoPhase[v]);
 }
 
 /* Ziel-Faktor einer Stimme: externer Override (REFERENCE) oder
- * Notenmathematik. Ohne gueltigen Override ist das Ergebnis bit-identisch zu
- * note_factor(); der Override-Zweig benutzt dieselbe Offset-/Clamp-Logik. */
-static float voice_target_factor_note(const PL_PolyEngine* eng,
-                                      const PL_Voice* vo, int note)
+ * Notenmathematik, jeweils mit Pro-Stimme-Vibrato. Ohne Modulation
+ * bit-identisch zu note_factor(). */
+static float voice_target_factor_note_v(const PL_PolyEngine* eng, int v,
+                                        const PL_Voice* vo, int note,
+                                        int* vibActiveOut)
 {
+    const float vibSemis = voice_vib_semis(eng, v, vo, vibActiveOut);
     if (vo != NULL && vo->factorOverrideValid)
-        return poly_apply_offset_and_clamp(eng, (double)vo->factorOverride);
-    return note_factor(eng, note);
+        return poly_apply_offset_and_clamp_ex(eng, (double)vo->factorOverride,
+                                              vibSemis);
+    return note_factor_ex(eng, note, vibSemis);
 }
 
-static float voice_target_factor(const PL_PolyEngine* eng, const PL_Voice* vo)
+static float voice_target_factor_v(const PL_PolyEngine* eng, int v,
+                                   const PL_Voice* vo, int* vibActiveOut)
 {
-    return voice_target_factor_note(eng, vo, (vo != NULL) ? vo->note : -1);
+    return voice_target_factor_note_v(eng, v, vo,
+                                      (vo != NULL) ? vo->note : -1,
+                                      vibActiveOut);
 }
 
 /* Halbton-Lage einer Stimme (12*log2(faktor)). Da alle Stimmen dasselbe
@@ -423,6 +475,12 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->formantMix   = 1.0;
     eng->lpcOrder     = PL_LPC_ORDER;
     PL_ATOMIC_STORE_RLX(&eng->pitchOffsetSemis, 0.0f);
+    PL_ATOMIC_STORE_RLX(&eng->velocityDepth, 0.0f);
+    PL_ATOMIC_STORE_RLX(&eng->modDepthCents, 50.0f);
+    PL_ATOMIC_STORE_RLX(&eng->aftertouchMode, PL_AFTERTOUCH_OFF);
+    PL_ATOMIC_STORE_RLX(&eng->modWheelTarget, 0.0f);
+    eng->modWheelCur = 0.0f;
+    reset_vibrato_lfo(eng);
     /* WP-46 Schritt 2: neutral = Gate weiterhin aus den Stimmen ableiten. */
     PL_ATOMIC_STORE_RLX(&eng->gateOverride, PL_POLY_GATE_NEUTRAL);
     PL_ATOMIC_STORE_RLX(&eng->ctrProcessed, 0ull);
@@ -500,6 +558,11 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     pl_voice_pool_set_formant_mix(eng->pool, eng->formantMix);
     /* WP-62-Rest: LPC-Ordnung ebenfalls vererben. */
     pl_voice_pool_set_lpc_order(eng->pool, eng->lpcOrder);
+    /* Paket M: Expressivitaet vererben. */
+    pl_voice_pool_set_velocity_depth(eng->pool,
+                                     PL_ATOMIC_LOAD_RLX(&eng->velocityDepth));
+    pl_voice_pool_set_aftertouch_mode(eng->pool,
+                                      PL_ATOMIC_LOAD_RLX(&eng->aftertouchMode));
 
     pl_poly_engine_reset(eng);
     eng->prepared = 1;
@@ -521,6 +584,9 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     eng->inRmsFast = 0.0f;
     eng->wetRmsFast = 0.0f;
     eng->periodSnap = 0;
+    PL_ATOMIC_STORE_RLX(&eng->modWheelTarget, 0.0f);
+    eng->modWheelCur = 0.0f;
+    reset_vibrato_lfo(eng);
     /* PL_Mix: Ring/Gate/Limiter zuruecksetzen; die Wet-Glaettung springt dabei
        auf das aktuelle dryWet-Ziel (kein Start-Glide). */
     if (eng->mix != NULL)
@@ -615,6 +681,9 @@ void pl_poly_engine_set_detected_f0_ex(PL_PolyEngine* eng, float f0,
         eng->detF0 = 0.0f;
         eng->detOctPend = 0;
         eng->periodSnap = 0;
+    PL_ATOMIC_STORE_RLX(&eng->modWheelTarget, 0.0f);
+    eng->modWheelCur = 0.0f;
+    reset_vibrato_lfo(eng);
         return;
     }
 
@@ -749,6 +818,58 @@ void pl_poly_engine_set_pitch_offset_semitones(PL_PolyEngine* eng, float semiton
     PL_ATOMIC_STORE_RLX(&eng->pitchOffsetSemis, semitones);
 }
 
+void pl_poly_engine_set_velocity_depth(PL_PolyEngine* eng, float depth01)
+{
+    if (eng == NULL)
+        return;
+    if (!isfinite(depth01) || depth01 < 0.0f) depth01 = 0.0f;
+    if (depth01 > 1.0f) depth01 = 1.0f;
+    PL_ATOMIC_STORE_RLX(&eng->velocityDepth, depth01);
+    if (eng->pool != NULL)
+        pl_voice_pool_set_velocity_depth(eng->pool, depth01);
+}
+
+void pl_poly_engine_set_mod_depth_cents(PL_PolyEngine* eng, float cents)
+{
+    if (eng == NULL)
+        return;
+    if (!isfinite(cents) || cents < 0.0f) cents = 0.0f;
+    if (cents > 200.0f) cents = 200.0f;
+    PL_ATOMIC_STORE_RLX(&eng->modDepthCents, cents);
+}
+
+void pl_poly_engine_set_aftertouch_mode(PL_PolyEngine* eng, int mode)
+{
+    if (eng == NULL)
+        return;
+    if (mode < PL_AFTERTOUCH_OFF || mode > PL_AFTERTOUCH_VIBRATO)
+        mode = PL_AFTERTOUCH_OFF;
+    PL_ATOMIC_STORE_RLX(&eng->aftertouchMode, mode);
+    if (eng->pool != NULL)
+        pl_voice_pool_set_aftertouch_mode(eng->pool, mode);
+}
+
+void pl_poly_engine_set_mod_wheel(PL_PolyEngine* eng, float val01)
+{
+    if (eng == NULL)
+        return;
+    if (!isfinite(val01) || val01 < 0.0f) val01 = 0.0f;
+    if (val01 > 1.0f) val01 = 1.0f;
+    PL_ATOMIC_STORE_RLX(&eng->modWheelTarget, val01);
+}
+
+void pl_poly_engine_set_channel_pressure(PL_PolyEngine* eng, float val01)
+{
+    if (eng != NULL && eng->pool != NULL)
+        pl_voice_pool_set_channel_pressure(eng->pool, val01);
+}
+
+void pl_poly_engine_set_poly_aftertouch(PL_PolyEngine* eng, int note, float val01)
+{
+    if (eng != NULL && eng->pool != NULL)
+        pl_voice_pool_set_poly_aftertouch(eng->pool, note, val01);
+}
+
 void pl_poly_engine_set_gate_override(PL_PolyEngine* eng, int wish)
 {
     if (eng == NULL)
@@ -858,11 +979,11 @@ void pl_poly_engine_set_fft_size(PL_PolyEngine* eng, int fftSize, int osamp)
 
 int pl_poly_engine_note_on(PL_PolyEngine* eng, int note, int velocity)
 {
-    (void)velocity;
     if (eng == NULL || eng->pool == NULL)
         return -1;
     /* Stimmen-Index zurueckgeben (fuer den Noten-Spiegel im Swap-Layer). */
-    return pl_voice_pool_note_on(eng->pool, note, note_factor(eng, note));
+    return pl_voice_pool_note_on_vel(eng->pool, note, velocity,
+                                     note_factor(eng, note));
 }
 
 void pl_poly_engine_note_off(PL_PolyEngine* eng, int note)
@@ -897,6 +1018,14 @@ int pl_poly_engine_note_takeover(PL_PolyEngine* eng, int note)
     return pl_voice_pool_takeover_note(eng->pool, note, note_factor(eng, note));
 }
 
+int pl_poly_engine_note_takeover_vel(PL_PolyEngine* eng, int note, int velocity)
+{
+    if (eng == NULL || eng->pool == NULL)
+        return -1;
+    return pl_voice_pool_takeover_note_vel(eng->pool, note, velocity,
+                                           note_factor(eng, note));
+}
+
 void pl_poly_engine_snap_factors(PL_PolyEngine* eng)
 {
     int nV, v;
@@ -910,17 +1039,17 @@ void pl_poly_engine_snap_factors(PL_PolyEngine* eng)
     if (nV > PL_MAX_VOICES) nV = PL_MAX_VOICES;
 
     /* Alle klingenden Noten folgen sofort dem aktuellen Ziel (inkl.
-     * pitchSemitones/Bend-Offset, der in note_factor() eingeht). */
+     * pitchSemitones/Bend/Vibrato-Offset). */
     for (v = 0; v < nV; v++) {
         PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
         if (vo == NULL)
             continue;
         if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING)
             pl_voice_pool_snap_voice_factor(eng->pool, v,
-                                            voice_target_factor(eng, vo));
+                                            voice_target_factor_v(eng, v, vo, NULL));
         else if (vo->state == PL_VOICE_STEALING && vo->pendingNote >= 0)
-            vo->pendingFactor = voice_target_factor_note(eng, vo,
-                                                         vo->pendingNote);
+            vo->pendingFactor = voice_target_factor_note_v(eng, v, vo,
+                                                           vo->pendingNote, NULL);
     }
 }
 
@@ -971,6 +1100,20 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             PL_ATOMIC_ADD_RLX(&eng->ctrPrimeBlocks, 1ull);
     }
 
+    /* Mod-Wheel (CC1) blockgranular glaetten (tau ~ 20 ms). */
+    {
+        const float modTgt = PL_ATOMIC_LOAD_RLX(&eng->modWheelTarget);
+        if (eng->sampleRate > 0.0 && nSamples > 0) {
+            const float coef = 1.0f - expf(-(float)nSamples
+                                           / (0.020f * (float)eng->sampleRate));
+            eng->modWheelCur += coef * (modTgt - eng->modWheelCur);
+            if (modTgt == 0.0f && eng->modWheelCur < 1e-6f)
+                eng->modWheelCur = 0.0f;
+        } else {
+            eng->modWheelCur = modTgt;
+        }
+    }
+
     /* Faktoren der klingenden Noten nachziehen (Tracking). Ohne gueltige
      * Detection wird der Faktor GEHALTEN (kein Neuberechnen aus A4/Clamp).
      * Im Fixed-Modus (detektionsunabhaengig) immer aktualisieren. */
@@ -986,7 +1129,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 continue;
             if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING
                 || vo->state == PL_VOICE_PRIMING) {
-                const float tgt = voice_target_factor(eng, vo);
+                int vibActive = 0;
+                const float tgt = voice_target_factor_v(eng, v, vo, &vibActive);
                 if (snapPeriod > 0.0f)
                     pl_voice_pool_snap_voice_period(eng->pool, v, snapPeriod);
                 if (eng->attackSnap) {
@@ -997,12 +1141,18 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                     /* Ein gueltiger externer Override wird unabhaengig von der
                      * Detection nachgezogen (REFERENCE haelt selbst den letzten
                      * Wert); ohne Override gilt unveraendert die alte Bedingung
-                     * detOk -> bit-identisches Neutralverhalten. */
-                    pl_voice_pool_set_voice_factor(eng->pool, v, tgt);
+                     * detOk -> bit-identisches Neutralverhalten. Bei aktivem
+                     * Vibrato snappen (wie Bend), damit glideMs das 5-6 Hz
+                     * Vibrato nicht daempft. */
+                    if (vibActive)
+                        pl_voice_pool_snap_voice_factor(eng->pool, v, tgt);
+                    else
+                        pl_voice_pool_set_voice_factor(eng->pool, v, tgt);
                 }
             } else if (vo->state == PL_VOICE_STEALING && vo->pendingNote >= 0) {
-                vo->pendingFactor = voice_target_factor_note(eng, vo,
-                                                             vo->pendingNote);
+                vo->pendingFactor = voice_target_factor_note_v(eng, v, vo,
+                                                               vo->pendingNote,
+                                                               NULL);
             }
         }
         if (eng->attackSnap)
@@ -1974,6 +2124,17 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 vo->ranSinceReset = 1;
                 PL_ATOMIC_ADD_RLX(&eng->ctrFrames, 1ull);
             }
+        }
+    }
+
+    /* Pro-Stimme-Vibrato-LFO deterministisch um nSamples fortschreiben. */
+    if (eng->sampleRate > 0.0 && nSamples > 0) {
+        const double twoPi = 2.0 * 3.14159265358979323846;
+        for (v = 0; v < PL_MAX_VOICES; v++) {
+            const double hz = 5.0 + 0.08 * (double)v;
+            eng->lfoPhase[v] += twoPi * hz * (double)nSamples / eng->sampleRate;
+            if (eng->lfoPhase[v] >= twoPi)
+                eng->lfoPhase[v] = fmod(eng->lfoPhase[v], twoPi);
         }
     }
 }

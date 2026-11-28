@@ -79,6 +79,13 @@ typedef enum {
     /* Pitch-synchrone FFT-Engine: Obergrenze der Fensterlaenge in ms. Neu am
      * Ende; die bestehenden IDs und Choice-Indizes bleiben unveraendert. */
     PL_PARAM_PSYNC_WINDOW_MS,
+    /* Paket M: MIDI-Expressivitaet (Pitch-Wheel-Bereich, Velocity-Tiefe,
+     * Mod-Wheel-/Aftertouch-Vibrato-Tiefe, Aftertouch-Ziel). Am Ende
+     * angehaengt; bestehende IDs und Choice-Indizes bleiben unveraendert. */
+    PL_PARAM_PITCH_WHEEL_RANGE,
+    PL_PARAM_VELOCITY_DEPTH,
+    PL_PARAM_MOD_DEPTH_CENTS,
+    PL_PARAM_AFTERTOUCH_MODE,
     PL_PARAM_COUNT
 } PL_ParamId;
 

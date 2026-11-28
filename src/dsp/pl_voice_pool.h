@@ -33,8 +33,8 @@
 extern "C" {
 #endif
 
-/** Harte Obergrenze der Stimmen (Anzahl klingender Noten), Spez. D.5/G.4. */
-#define PL_MAX_VOICES        ( 8 )
+/** Harte Obergrenze der Stimmen (Anzahl klingender Noten), Spez. D.5/G.4 / Paket M. */
+#define PL_MAX_VOICES        ( 16 )
 
 /** Gemeinsame Frame-/Hop-Groesse (128 Samples), wie der Codec. */
 #define PL_POLY_FRAME_SIZE   ( 128 )
@@ -76,6 +76,13 @@ typedef enum {
     PL_VOICE_MOTOR_PSYNC   = 2,
     PL_VOICE_MOTOR_WSOLA   = 3
 } PL_VoiceMotor;
+
+/** Paket M: Betriebsarten fuer Aftertouch (Channel Pressure & Poly Aftertouch). */
+typedef enum {
+    PL_AFTERTOUCH_OFF     = 0,
+    PL_AFTERTOUCH_VOLUME  = 1,
+    PL_AFTERTOUCH_VIBRATO = 2
+} PL_AftertouchMode;
 
 /** Stimmen-Zustand. */
 typedef enum {
@@ -193,6 +200,14 @@ typedef struct {
      int    directWasRun;
      int    directHasRun;
      int    lastActiveFormant; /* letzter aktiver Formant-Modus fuer weiches Ausblenden */
+     /* Paket M: Pro-Stimme-Expressivitaet (Velocity, Aftertouch, geglaettetes
+      * Gain). Im Default neutral (velocity=127, depth=0, aftertouch=0 ->
+      * exprGainCur == 1.0f -> 100 % bit-identisch). */
+     int    velocity;          /* 1..127 (Default 127) */
+     int    pendingVelocity;   /* Velocity fuer pendingNote beim Steal */
+     float  polyAftertouch;    /* 0..1 Polyphonic Key Pressure */
+     float  voiceAtCur;        /* 0..1 geglaetteter Aftertouch (tau ~20 ms) */
+     float  exprGainCur;       /* geglaetteter Ausdrucks-Gain (tau ~18 ms) */
  } PL_Voice;
 
 typedef struct PL_VoicePool PL_VoicePool;
@@ -222,9 +237,18 @@ void pl_voice_pool_set_engine_config(PL_VoicePool* pool, int fftSize, int osamp)
 /* Setzt alle Stimmen zurueck (Gains 0, Faktoren 1.0). Kein Alloc. */
 void pl_voice_pool_reset(PL_VoicePool* pool);
 
-/* Maximale Anzahl gleichzeitig klingender Noten 1..8. Keine Alloc. */
+/* Maximale Anzahl gleichzeitig klingender Noten 1..PL_MAX_VOICES. Keine Alloc. */
 void pl_voice_pool_set_max_voices(PL_VoicePool* pool, int maxVoices);
 int  pl_voice_pool_get_max_voices(const PL_VoicePool* pool);
+
+/* Paket M: Velocity-Tiefe (0..1), Aftertouch-Modus (PL_AftertouchMode),
+ * Channel Pressure (0..1) und Polyphonic Aftertouch (note, 0..1). Alle
+ * Setter sind allokations- und lockfrei. */
+void  pl_voice_pool_set_velocity_depth(PL_VoicePool* pool, float depth01);
+void  pl_voice_pool_set_aftertouch_mode(PL_VoicePool* pool, int mode);
+void  pl_voice_pool_set_channel_pressure(PL_VoicePool* pool, float pressure01);
+void  pl_voice_pool_set_poly_aftertouch(PL_VoicePool* pool, int note, float pressure01);
+float pl_voice_pool_get_voice_at(const PL_VoicePool* pool, int voice);
 
 /* Wirksame Obergrenze (WP-46 Schritt 2). maxVoices bleibt der GEWUENSCHTE
  * Parameterwert; die Obergrenze begrenzt zusaetzlich, wie viele Stimmen
@@ -295,6 +319,7 @@ float pl_voice_pool_get_smoothed_factor(const PL_VoicePool* pool, int voice);
 /* Note-On: Allokation nach (identische Note) -> frei -> quietest -> oldest.
  * Rueckgabe: Stimmen-Index oder -1. */
 int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor);
+int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float factor);
 
 /* Dauerhaft gehaltene Note (WP-46 Schritt 3, FREE-Pfad).
  *
@@ -325,6 +350,8 @@ int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor);
  *
  * Kein Alloc, kein Lock. Rueckgabe: Stimmen-Index oder -1. */
 int pl_voice_pool_takeover_note(PL_VoicePool* pool, int note, float factor);
+int pl_voice_pool_takeover_note_vel(PL_VoicePool* pool, int note, int velocity,
+                                    float factor);
 
 /* Note-Off: zugehoerige Stimme in die Release-Blende. */
 void pl_voice_pool_note_off(PL_VoicePool* pool, int note);

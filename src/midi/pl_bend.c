@@ -86,6 +86,8 @@ int pl_bend_is_active(const PL_Bend* b)
 {
     if (b == NULL)
         return 0;
+    if (PL_BEND_LOAD_RLX(&b->bendRange) <= 0)
+        return 0;
     if (b->target14 != PL_BEND_CENTER_14)
         return 1;
     return (fabsf(b->curSemis) > 1e-4f) ? 1 : 0;

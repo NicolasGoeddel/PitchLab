@@ -244,7 +244,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     addAndMakeVisible(midiToggleLabel);
     addAndMakeVisible(midiToggle);
 
-    bendLabel.setText("Bend Range", juce::dontSendNotification);
+    bendLabel.setText("MIDI Out Bend", juce::dontSendNotification);
     addAndMakeVisible(bendLabel);
     {
         juce::StringArray items;
@@ -252,7 +252,45 @@ PluginEditor::PluginEditor(PluginProcessor& p)
             items.add(juce::String(i));
         bendBox.addItemList(items, 1);
     }
+    bendBox.setTooltip("Pitch-Bend-Bereich ausschliesslich fuer MIDI Out (1..24 st).");
     addAndMakeVisible(bendBox);
+
+    pitchWheelLabel.setText("Pitch-Wheel Range", juce::dontSendNotification);
+    addAndMakeVisible(pitchWheelLabel);
+    configureHorizontalSlider(pitchWheelSlider, 70);
+    pitchWheelSlider.textFromValueFunction = [](double v) {
+        const int st = juce::roundToInt(v);
+        return (st == 0) ? juce::String("Aus (0 st)")
+                         : (juce::String(st) + " st");
+    };
+    pitchWheelSlider.valueFromTextFunction = [](const juce::String& t) {
+        return (double) t.getIntValue();
+    };
+    pitchWheelSlider.setTooltip(
+        "Eingehender MIDI-Pitch-Wheel-Bereich in Halbtoenen (0 = aus, 1..24 = +/-N st). "
+        "Wirkt in allen vier Modi (FREE, Input 2, MIDI_MONO, MIDI_POLY).");
+    addAndMakeVisible(pitchWheelSlider);
+
+    velocityDepthLabel.setText("Velocity Depth (%)", juce::dontSendNotification);
+    addAndMakeVisible(velocityDepthLabel);
+    configureHorizontalSlider(velocityDepthSlider, 70);
+    velocityDepthSlider.setTooltip(
+        "Stufenlose Anschlagdynamik je Stimme (0 % = aus / neutral, 100 % = volle Dynamik).");
+    addAndMakeVisible(velocityDepthSlider);
+
+    modDepthLabel.setText("Mod Depth (ct)", juce::dontSendNotification);
+    addAndMakeVisible(modDepthLabel);
+    configureHorizontalSlider(modDepthSlider, 70);
+    modDepthSlider.setTooltip(
+        "Maximale Vibrato-Tiefe ueber Mod-Wheel (CC1) und Aftertouch in Cents.");
+    addAndMakeVisible(modDepthSlider);
+
+    aftertouchLabel.setText("Aftertouch", juce::dontSendNotification);
+    addAndMakeVisible(aftertouchLabel);
+    aftertouchBox.addItemList(descriptorChoiceItems("aftertouchMode"), 1);
+    aftertouchBox.setTooltip(
+        "Ziel fuer Channel Pressure & Polyphonic Aftertouch: Aus / Lautstaerke / Vibrato.");
+    addAndMakeVisible(aftertouchBox);
 
     sourceLabel.setText("Pitch Source", juce::dontSendNotification);
     addAndMakeVisible(sourceLabel);
@@ -383,6 +421,10 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     spreadAttachment    = std::make_unique<SliderAttachment>(processorRef.parameters, "spread", spreadSlider);
     midiAttachment  = std::make_unique<ButtonAttachment>(processorRef.parameters, "midiOutEnabled", midiToggle);
     bendAttachment  = std::make_unique<ComboAttachment>(processorRef.parameters, "bendRange", bendBox);
+    pitchWheelAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "pitchWheelRange", pitchWheelSlider);
+    velocityDepthAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "velocityDepth", velocityDepthSlider);
+    modDepthAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "modDepthCents", modDepthSlider);
+    aftertouchAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "aftertouchMode", aftertouchBox);
     sourceAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "pitchSource", sourceBox);
     referenceAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "pitchReference", referenceBox);
     fixedNoteAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "fixedReferenceNote", fixedNoteBox);
@@ -412,8 +454,9 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     }
 
     /* WP-75: zwei Spalten - breiter statt hoeher. Links Regler, rechts
-     * Analyzer + Status. */
-    setSize(1000, 900);
+     * Analyzer + Status. Paket M: Hoehe auf 960 erweitert fuer die 4 neuen
+     * MIDI-Expressivitaets-Regler ohne Ueberlappung. */
+    setSize(1000, 960);
     startTimer(33);   /* ~30 Hz, gedrosseltes UI-Update */
 }
 
@@ -623,10 +666,14 @@ void PluginEditor::resized()
         left.removeFromTop(gap);
     }
     comboRow(left, bendLabel, bendBox, 80);
+    sliderRow(left, pitchWheelLabel, pitchWheelSlider);
     comboRow(left, sourceLabel, sourceBox, 150);
     comboRow(left, referenceLabel, referenceBox, 170);
     comboRow(left, fixedNoteLabel, fixedNoteBox, 170);
     sliderRow(left, glideLabel, glideSlider);
+    sliderRow(left, velocityDepthLabel, velocityDepthSlider);
+    sliderRow(left, modDepthLabel, modDepthSlider);
+    comboRow(left, aftertouchLabel, aftertouchBox, 150);
     sliderRow(left, velocityFloorLabel, velocityFloorSlider);
     sliderRow(left, velocityCeilingLabel, velocityCeilingSlider);
 
@@ -647,7 +694,7 @@ void PluginEditor::resized()
 
     /* Monitoring */
     right.removeFromTop(gap);
-    voiceListLabel.setBounds(right.removeFromTop(24));
+    voiceListLabel.setBounds(right.removeFromTop(38));
     playedLabel.setBounds(right.removeFromTop(24));
     detectLabel.setBounds(right.removeFromTop(24));
     midiMonitorLabel.setBounds(right.removeFromTop(24));

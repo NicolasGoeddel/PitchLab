@@ -45,7 +45,7 @@ extern "C" {
  *   1 REFERENCE : Ziel-Faktor = f0(input_2)/f0(input_1), kein MIDI noetig;
  *                 der Ausgang bleibt hoerbar (input_1 wird verarbeitet)
  *   2 MIDI_MONO : gespielte Note bestimmt den Faktor (monophon)
- *   3 MIDI_POLY : Harmonisierung bis 8 Stimmen
+ *   3 MIDI_POLY : Harmonisierung bis 16 Stimmen
  *
  * Hinweis: REFERENCE liegt bewusst auf Index 1 (UI-Reihenfolge
  * FREE / Input 2 / MIDI_MONO / MIDI_POLY). Alte States werden in
@@ -108,11 +108,14 @@ const char* pl_reference_name(int reference);
 
 /* Event-Typen fuer die interne Weiterverarbeitung. */
 typedef enum {
-    PL_MIDIIN_NOTE_ON       = 1,
-    PL_MIDIIN_NOTE_OFF      = 2,
-    PL_MIDIIN_ALL_NOTES_OFF = 3,
-    PL_MIDIIN_PITCH_BEND    = 4,
-    PL_MIDIIN_SUSTAIN       = 5   /* CC64: value >= 64 = an */
+    PL_MIDIIN_NOTE_ON          = 1,
+    PL_MIDIIN_NOTE_OFF         = 2,
+    PL_MIDIIN_ALL_NOTES_OFF    = 3,
+    PL_MIDIIN_PITCH_BEND       = 4,
+    PL_MIDIIN_SUSTAIN          = 5,   /* CC64: value >= 64 = an */
+    PL_MIDIIN_MOD_WHEEL        = 6,   /* CC1: value = 0..127 */
+    PL_MIDIIN_CHANNEL_PRESSURE = 7,   /* Channel Aftertouch: value = 0..127 */
+    PL_MIDIIN_POLY_AFTERTOUCH  = 8    /* Poly Key Pressure: note = 0..127, value = 0..127 */
 } PL_MidiInType;
 
 typedef struct {

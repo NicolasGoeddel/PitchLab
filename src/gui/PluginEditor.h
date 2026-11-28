@@ -51,9 +51,11 @@ private:
     juce::Label lpcOrderLabel;
     juce::Label phaseLockLabel;
     juce::Label formantLabel;
-    juce::Label midiToggleLabel, bendLabel, sourceLabel, referenceLabel;
+    juce::Label midiToggleLabel, bendLabel, pitchWheelLabel;
+    juce::Label sourceLabel, referenceLabel;
     juce::Label fixedNoteLabel, glideLabel;
     juce::Label velocityFloorLabel, velocityCeilingLabel;
+    juce::Label velocityDepthLabel, modDepthLabel, aftertouchLabel;
     juce::Label a4Label, confidenceGateLabel, pitchThresholdLabel;
     juce::Label pitchMinLabel, pitchMaxLabel, trackingLabel;
 
@@ -73,11 +75,12 @@ private:
     juce::Slider formantMixSlider;
     juce::Slider lpcOrderSlider;
     juce::Slider glideSlider, velocityFloorSlider, velocityCeilingSlider;
+    juce::Slider pitchWheelSlider, velocityDepthSlider, modDepthSlider;
     juce::Slider a4Slider, confidenceGateSlider, pitchThresholdSlider;
     juce::Slider pitchMinSlider, pitchMaxSlider, trackingSlider;
 
     juce::ComboBox fftBox, osampBox, maxVoicesBox, voiceMixBox;
-    juce::ComboBox bendBox, sourceBox, referenceBox, fixedNoteBox;
+    juce::ComboBox bendBox, aftertouchBox, sourceBox, referenceBox, fixedNoteBox;
     juce::ComboBox motorBox;
 
     juce::ToggleButton midiToggle;
@@ -114,6 +117,10 @@ private:
     std::unique_ptr<SliderAttachment> spreadAttachment;
     std::unique_ptr<ButtonAttachment> midiAttachment;
     std::unique_ptr<ComboAttachment>  bendAttachment;
+    std::unique_ptr<SliderAttachment> pitchWheelAttachment;
+    std::unique_ptr<SliderAttachment> velocityDepthAttachment;
+    std::unique_ptr<SliderAttachment> modDepthAttachment;
+    std::unique_ptr<ComboAttachment>  aftertouchAttachment;
     std::unique_ptr<ComboAttachment>  sourceAttachment;
     std::unique_ptr<ComboAttachment>  referenceAttachment;
     std::unique_ptr<ComboAttachment>  fixedNoteAttachment;

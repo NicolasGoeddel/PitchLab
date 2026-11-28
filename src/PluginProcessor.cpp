@@ -65,6 +65,12 @@ namespace
         else if (id == "velocityFloor" || id == "velocityCeiling")
             attrs = attrs.withStringFromValueFunction([](float v, int) {
                 return juce::String(v, 1) + " dBFS"; });
+        else if (id == "velocityDepth")
+            attrs = attrs.withStringFromValueFunction([](float v, int) {
+                return juce::String(v, 0) + " %"; });
+        else if (id == "modDepthCents")
+            attrs = attrs.withStringFromValueFunction([](float v, int) {
+                return juce::String(v, 0) + " ct"; });
         return attrs;
     }
 
@@ -76,7 +82,7 @@ namespace
         if (id == "fixedReferenceNote")
             attrs = attrs.withStringFromValueFunction([](int v, int) {
                 return formatNoteName(v); });
-        else if (id == "bendRange")
+        else if (id == "bendRange" || id == "pitchWheelRange")
             attrs = attrs.withStringFromValueFunction([](int v, int) {
                 return juce::String(v) + " st"; });
         return attrs;
@@ -325,6 +331,16 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         } else if (msg.isPitchWheel()) {
             ev.type = PL_MIDIIN_PITCH_BEND;
             ev.value = msg.getPitchWheelValue();
+        } else if (msg.isController() && msg.getControllerNumber() == 1) {
+            ev.type = PL_MIDIIN_MOD_WHEEL;
+            ev.value = msg.getControllerValue();
+        } else if (msg.isChannelPressure()) {
+            ev.type = PL_MIDIIN_CHANNEL_PRESSURE;
+            ev.value = msg.getChannelPressureValue();
+        } else if (msg.isAftertouch()) {
+            ev.type = PL_MIDIIN_POLY_AFTERTOUCH;
+            ev.note = msg.getNoteNumber();
+            ev.value = msg.getAfterTouchValue();
         } else if (msg.isSustainPedalOn()) {
             ev.type = PL_MIDIIN_SUSTAIN;
             ev.value = 127;

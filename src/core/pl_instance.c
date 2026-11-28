@@ -335,7 +335,7 @@ static void mono_stack_apply(PL_Instance* s, int velocity)
         return;
     if (top == s->monoPolyPlayedNote)
         return;                       /* gleiche Note: Klang unveraendert */
-    if (pl_poly_swap_note_takeover(s->polySwap, top) < 0) {
+    if (pl_poly_swap_note_takeover_vel(s->polySwap, top, velocity) < 0) {
         /* Keine laufende Stimme (erster Ton aus der Stille, oder die Stimme
          * ist nach einer Panik bereits ausgelaufen): regulaerer Start. */
         pl_poly_swap_note_on(s->polySwap, top, velocity);
@@ -504,8 +504,6 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     {
         const int range = (int)(value + 0.5f);
         if (s->midiOut != NULL)  pl_midi_out_setBendRange(s->midiOut, range);
-        /* WP-32b: Resolver-bendRange kommt blocklokal aus dem Snapshot. */
-        pl_bend_set_range(&s->bend, range);
         break;
     }
 
@@ -630,6 +628,25 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
          * ein Reconfigure-Wunsch (angewendet im Control-Thread). */
         if (s->polySwap != NULL)
             pl_poly_swap_set_psync_window_ms(s->polySwap, (int)(value + 0.5f));
+        break;
+
+    case PL_PARAM_PITCH_WHEEL_RANGE:
+        pl_bend_set_range(&s->bend, (int)(value + 0.5f));
+        break;
+
+    case PL_PARAM_VELOCITY_DEPTH:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_velocity_depth(s->polySwap, value * 0.01f);
+        break;
+
+    case PL_PARAM_MOD_DEPTH_CENTS:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_mod_depth_cents(s->polySwap, value);
+        break;
+
+    case PL_PARAM_AFTERTOUCH_MODE:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_aftertouch_mode(s->polySwap, (int)(value + 0.5f));
         break;
 
     case PL_PARAM_COUNT:
@@ -1665,12 +1682,20 @@ int pl_instance_process(PL_Instance* s,
         nSel = nInEvents;
     } else {
         int k;
-        for (k = 0; k < nInEvents && nSel < PL_INSTANCE_MAX_IN_EVENTS; ++k)
-            if (inEvents[k].type != PL_MIDIIN_PITCH_BEND)
+        for (k = 0; k < nInEvents && nSel < PL_INSTANCE_MAX_IN_EVENTS; ++k) {
+            const int tp = inEvents[k].type;
+            if (tp != PL_MIDIIN_PITCH_BEND && tp != PL_MIDIIN_MOD_WHEEL
+                && tp != PL_MIDIIN_CHANNEL_PRESSURE
+                && tp != PL_MIDIIN_POLY_AFTERTOUCH)
                 sel[nSel++] = inEvents[k];
-        for (k = 0; k < nInEvents && nSel < PL_INSTANCE_MAX_IN_EVENTS; ++k)
-            if (inEvents[k].type == PL_MIDIIN_PITCH_BEND)
+        }
+        for (k = 0; k < nInEvents && nSel < PL_INSTANCE_MAX_IN_EVENTS; ++k) {
+            const int tp = inEvents[k].type;
+            if (tp == PL_MIDIIN_PITCH_BEND || tp == PL_MIDIIN_MOD_WHEEL
+                || tp == PL_MIDIIN_CHANNEL_PRESSURE
+                || tp == PL_MIDIIN_POLY_AFTERTOUCH)
                 sel[nSel++] = inEvents[k];
+        }
         evDropped = nInEvents - nSel;
         if (evDropped > 0) {
             atomic_fetch_add_explicit(&s->dropped[PL_EVENT_MIDI_IN],
@@ -1946,6 +1971,36 @@ int pl_instance_process(PL_Instance* s,
         pl_poly_swap_set_voice_factor_override(s->polySwap, 0, 1.0f, 0);
     }
 
+    /* Paket M: Expressivitaet & Pitch-Wheel-Range blocklokal aus Snapshot
+     * uebernehmen und Pitch-Wheel in ALLEN 4 Modi auswerten. */
+    pl_bend_set_range(&s->bend,
+                      (int)(bget(s, PL_PARAM_PITCH_WHEEL_RANGE) + 0.5f));
+    if (s->polySwap != NULL) {
+        pl_poly_swap_set_velocity_depth(s->polySwap,
+            bget(s, PL_PARAM_VELOCITY_DEPTH) * 0.01f);
+        pl_poly_swap_set_mod_depth_cents(s->polySwap,
+            bget(s, PL_PARAM_MOD_DEPTH_CENTS));
+        pl_poly_swap_set_aftertouch_mode(s->polySwap,
+            (int)(bget(s, PL_PARAM_AFTERTOUCH_MODE) + 0.5f));
+    }
+    {
+        int k;
+        int bend14 = -1;
+        if (doPanic)
+            pl_bend_reset(&s->bend);
+        for (k = 0; k < nSel; ++k) {
+            if (sel[k].type == PL_MIDIIN_ALL_NOTES_OFF) {
+                pl_bend_reset(&s->bend);
+                bend14 = -1;
+            } else if (sel[k].type == PL_MIDIIN_PITCH_BEND) {
+                bend14 = sel[k].value;
+            }
+        }
+        if (bend14 >= 0)
+            pl_bend_set_bend14(&s->bend, bend14);
+        pl_bend_advance(&s->bend, nSamples);
+    }
+
     if (freeMode) {
         /* WP-46 Schritt 3: FREE ueber den Poly-Motor.
          *
@@ -1954,14 +2009,13 @@ int pl_instance_process(PL_Instance* s,
          *     f = (440/a4) * 2^((note - fixedRefNote)/12) * 2^(offset/12).
          * Mit note == fixedRefNote bleibt der A4-Anteil 440/a4. Er wird ueber
          * den eingespeisten Halbton-Aufschlag neutralisiert:
-         *     offset = pitchSemitones + 12*log2(a4/440)
-         * => f = 2^(pitchSemitones/12), unabhaengig von a4 und von der
-         *    Tonhoehenerkennung. Der Bend geht bewusst NICHT ein (in FREE
-         *    wirkungslos, wie bisher). */
+         *     offset = pitchSemitones + bendSemis + 12*log2(a4/440)
+         * => f = 2^((pitchSemitones + bendSemis)/12), unabhaengig von a4
+         *    und von der Tonhoehenerkennung. */
         const int   refNote = (int)(bget(s, PL_PARAM_FIXED_REFERENCE_NOTE)
                                     + 0.5f);
         const float a4       = bget(s, PL_PARAM_A4);
-        const float semis    = block_semitones(s);
+        const float semis    = block_semitones(s) + pl_bend_get_semis(&s->bend);
         const double a4Comp  = (a4 > 0.0f)
             ? 12.0 * log2((double)a4 / 440.0) : 0.0;
         int k;
@@ -1985,40 +2039,34 @@ int pl_instance_process(PL_Instance* s,
          * REFERENCE-Override muss neutral sein. */
         pl_poly_swap_set_voice_factor_override(s->polySwap, 0, 1.0f, 0);
 
-        /* Panik/All-Notes-Off: FREE ist nicht MIDI-getrieben, aber die
-         * Haltenote muss danach sofort wieder klingen. */
+        /* Panik/All-Notes-Off + Mod-Wheel/Aftertouch im FREE-Pfad. */
         for (k = 0; k < nSel; ++k) {
             if (sel[k].type == PL_MIDIIN_ALL_NOTES_OFF)
                 freeReset = 1;
+            else if (sel[k].type == PL_MIDIIN_MOD_WHEEL)
+                pl_poly_swap_set_mod_wheel(s->polySwap,
+                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+            else if (sel[k].type == PL_MIDIIN_CHANNEL_PRESSURE)
+                pl_poly_swap_set_channel_pressure(s->polySwap,
+                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+            else if (sel[k].type == PL_MIDIIN_POLY_AFTERTOUCH)
+                pl_poly_swap_set_poly_aftertouch(s->polySwap, sel[k].note,
+                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
         }
         if (freeReset) {
             pl_poly_swap_all_notes_off(s->polySwap);
-            pl_bend_reset(&s->bend);
         }
         /* Dauerhaft gehaltene Note: idempotent; setzt sie nach einem Reset
          * (oder beim Eintritt in FREE) neu. Kein Alloc, kein Lock. */
         pl_poly_swap_hold_note(s->polySwap, refNote);
+        if (pl_bend_is_active(&s->bend))
+            pl_poly_swap_snap_factors(s->polySwap);
         s->freeHeld     = 1;
         s->freeHeldNote = refNote;
 
         run_held_poly_block(s, in, out, nOut, nSamples);
     } else if (refPolyMode) {
-        /* WP-46 Schritt 5: REFERENCE ueber den Poly-Motor.
-         *
-         * Eine dauerhaft gehaltene Stimme (Mechanik wie FREE) traegt den
-         * Referenzfaktor. Er wird NICHT ueber die Notenmathematik gebildet,
-         * sondern als externer Override direkt in die Stimme geschrieben;
-         * a4 und Referenznote bleiben damit wirkungslos. Der globale
-         * Halbton-/Bend-Offset wirkt wie bisher auf den Faktor.
-         *
-         * Gate: folgt "voiced" (tonaler Eingang); die Blende (10 ms) liegt in
-         * PL_Mix.
-         *
-         * Hold: frame.refFactor ist der vom Tracker gehaltene letzte gueltige
-         * Wert (1.0, solange nie eine Referenz gueltig war). Snap: beim
-         * Moduseintritt bzw. nach einem Reset springt snap_factors sofort auf
-         * den Referenzfaktor; der normale Tonhoehen-Attack-Snap der Engine
-         * greift zusaetzlich beim Uebergang unvoiced -> voiced. */
+        /* WP-46 Schritt 5: REFERENCE ueber den Poly-Motor. */
         const int   holdNote = 69;   /* A4; nur Traeger der Stimme */
         const float semis    = block_semitones(s) + pl_bend_get_semis(&s->bend);
         const float refF     = (s->frame.refEverValid
@@ -2039,17 +2087,26 @@ int pl_instance_process(PL_Instance* s,
         for (k = 0; k < nSel; ++k) {
             if (sel[k].type == PL_MIDIIN_ALL_NOTES_OFF)
                 refReset = 1;
+            else if (sel[k].type == PL_MIDIIN_MOD_WHEEL)
+                pl_poly_swap_set_mod_wheel(s->polySwap,
+                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+            else if (sel[k].type == PL_MIDIIN_CHANNEL_PRESSURE)
+                pl_poly_swap_set_channel_pressure(s->polySwap,
+                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+            else if (sel[k].type == PL_MIDIIN_POLY_AFTERTOUCH)
+                pl_poly_swap_set_poly_aftertouch(s->polySwap, sel[k].note,
+                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
         }
         if (refReset) {
             pl_poly_swap_all_notes_off(s->polySwap);
-            pl_bend_reset(&s->bend);
         }
         pl_poly_swap_hold_note(s->polySwap, holdNote);
         s->freeHeld     = 1;
         s->freeHeldNote = holdNote;
 
         /* Start-/Erstton-Snap: bei Moduseintritt (refSnapPending) oder nach
-         * einem Reset sofort auf den Referenzfaktor springen. */
+         * einem Reset sofort auf den Referenzfaktor springen; bei aktivem
+         * Bend ebenfalls snappen (10-ms-Bend-Glaettung ohne 80-ms-Glide). */
         if (refReset
             || (atomic_load_explicit(&s->refSnapPending,
                                      memory_order_relaxed) != 0
@@ -2057,6 +2114,8 @@ int pl_instance_process(PL_Instance* s,
             pl_poly_swap_snap_factors(s->polySwap);
             atomic_store_explicit(&s->refSnapPending, 0,
                                   memory_order_relaxed);
+        } else if (pl_bend_is_active(&s->bend)) {
+            pl_poly_swap_snap_factors(s->polySwap);
         }
 
         run_held_poly_block(s, in, out, nOut, nSamples);
@@ -2064,7 +2123,6 @@ int pl_instance_process(PL_Instance* s,
         struct PolyEv { int off; int type; int note; int vel; };
         struct PolyEv pev[PL_INSTANCE_MAX_IN_EVENTS];
         int npev = 0;
-        int polyBend14 = -1;
         const int lastOff = pl_max(0, nSamples - 1);
         int k;
 
@@ -2089,14 +2147,21 @@ int pl_instance_process(PL_Instance* s,
                 pev[npev].off = off; pev[npev].type = 4;
                 pev[npev].note = -1;
                 pev[npev].vel = (e->value >= 64) ? 127 : 0; ++npev;
-            } else if (e->type == PL_MIDIIN_PITCH_BEND) {
-                polyBend14 = e->value;
+            } else if (e->type == PL_MIDIIN_MOD_WHEEL) {
+                pev[npev].off = off; pev[npev].type = 5;
+                pev[npev].note = -1;
+                pev[npev].vel = pl_clamp(e->value, 0, 127); ++npev;
+            } else if (e->type == PL_MIDIIN_CHANNEL_PRESSURE) {
+                pev[npev].off = off; pev[npev].type = 6;
+                pev[npev].note = -1;
+                pev[npev].vel = pl_clamp(e->value, 0, 127); ++npev;
+            } else if (e->type == PL_MIDIIN_POLY_AFTERTOUCH) {
+                pev[npev].off = off; pev[npev].type = 7;
+                pev[npev].note = e->note;
+                pev[npev].vel = pl_clamp(e->value, 0, 127); ++npev;
             }
         }
 
-        if (polyBend14 >= 0)
-            pl_bend_set_bend14(&s->bend, polyBend14);
-        pl_bend_advance(&s->bend, nSamples);
         {
             const float semis = block_semitones(s)
                               + pl_bend_get_semis(&s->bend);
@@ -2138,7 +2203,16 @@ int pl_instance_process(PL_Instance* s,
                         (const float* const*)segIn, segOut, effCh, effCh, len);
                     pos = off;
                 }
-                if (monoPolyMode) {
+                if (pev[e].type == 5) {
+                    pl_poly_swap_set_mod_wheel(s->polySwap,
+                        (float)pev[e].vel / 127.0f);
+                } else if (pev[e].type == 6) {
+                    pl_poly_swap_set_channel_pressure(s->polySwap,
+                        (float)pev[e].vel / 127.0f);
+                } else if (pev[e].type == 7) {
+                    pl_poly_swap_set_poly_aftertouch(s->polySwap, pev[e].note,
+                        (float)pev[e].vel / 127.0f);
+                } else if (monoPolyMode) {
                     /* WP-49: Ein-Stimmen-Spielverhalten mit Notenstapel.
                      * Note-On legt die Note oben auf den Stapel, Note-Off
                      * entfernt sie wieder. Der oberste noch gehaltene Ton

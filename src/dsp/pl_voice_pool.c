@@ -34,13 +34,19 @@
 #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__STDC_NO_ATOMICS__)
 # include <stdatomic.h>
 # define PL_ATOMIC_INT            _Atomic int
+# define PL_ATOMIC_FLOAT          _Atomic float
 # define PL_ATOMIC_LOAD_RLX(p)    atomic_load_explicit((p), memory_order_relaxed)
 # define PL_ATOMIC_STORE_RLX(p, v) atomic_store_explicit((p), (v), memory_order_relaxed)
 #else
 # define PL_ATOMIC_INT            int
+# define PL_ATOMIC_FLOAT          float
 # define PL_ATOMIC_LOAD_RLX(p)    (*(p))
 # define PL_ATOMIC_STORE_RLX(p, v) (*(p) = (v))
 #endif
+
+#define PL_AT_SMOOTH_MS    ( 20.0f )
+#define PL_EXPR_SMOOTH_MS  ( 18.0f )
+#define PL_AT_VOL_BOOST    ( 1.41421356f )
 
 struct PL_VoicePool {
     double sampleRate;
@@ -79,6 +85,12 @@ struct PL_VoicePool {
     PL_LpcShared* lpcShared;
     float  panCoef;                /* 1-Pol-Koeffizient der Pan-Glaettung */
     float  primeFadeInc;           /* Gain-Rampe des Anticlick-Fades nach Priming */
+    /* Paket M: Expressivitaet (Velocity, Aftertouch) */
+    PL_ATOMIC_FLOAT velocityDepth; /* 0..1 */
+    PL_ATOMIC_INT   aftertouchMode;/* PL_AftertouchMode */
+    PL_ATOMIC_FLOAT channelPressure;/* 0..1 */
+    float  atCoef;                 /* 1-Pol-Koeffizient Aftertouch (~20 ms) */
+    float  exprCoef;               /* 1-Pol-Koeffizient Gain (~18 ms) */
     unsigned long long orderCounter;
     PL_Voice voices[PL_MAX_VOICES];
 };
@@ -112,8 +124,21 @@ static float ap_coef_for(int voice)
 {
     if (voice < 0)
         return 0.0f;
-    /* 0.22 .. 0.64, monoton mit der ID, immer < 1 (stabil) */
-    return 0.22f + 0.06f * (float)voice;
+    if (voice < 8)
+        return 0.22f + 0.06f * (float)voice;   /* 0.22..0.64: bit-identisch fuer 0..7 */
+    return 0.67f + 0.03f * (float)(voice - 8); /* 0.67..0.88: stabil < 1.0 fuer 8..15 */
+}
+
+static float compute_vel_gain(int velocity, float depth01)
+{
+    float vn, d;
+    if (!isfinite(depth01) || depth01 <= 0.0f)
+        return 1.0f;
+    d = (depth01 > 1.0f) ? 1.0f : depth01;
+    if (velocity < 1)   velocity = 1;
+    if (velocity > 127) velocity = 127;
+    vn = (float)velocity / 127.0f;
+    return (1.0f - d) + d * (vn * vn);
 }
 
 /* Equal-Power-Pan-Gains einer Position pos in [-1,1] (nur stereo). */
@@ -277,6 +302,11 @@ PL_VoicePool* pl_voice_pool_create(void)
     pool->lpcOrder     = PL_LPC_ORDER;
     pool->lpcShared    = NULL;
     pool->panCoef    = 0.0f;
+    PL_ATOMIC_STORE_RLX(&pool->velocityDepth, 0.0f);
+    PL_ATOMIC_STORE_RLX(&pool->aftertouchMode, PL_AFTERTOUCH_OFF);
+    PL_ATOMIC_STORE_RLX(&pool->channelPressure, 0.0f);
+    pool->atCoef     = 0.0f;
+    pool->exprCoef   = 0.0f;
     pool->orderCounter = 0;
 
     for (v = 0; v < PL_MAX_VOICES; v++) {
@@ -304,6 +334,11 @@ PL_VoicePool* pl_voice_pool_create(void)
         vo->directWasRun = 0;
         vo->directHasRun = 0;
         vo->lastActiveFormant = 0;
+        vo->velocity = 127;
+        vo->pendingVelocity = 127;
+        vo->polyAftertouch = 0.0f;
+        vo->voiceAtCur = 0.0f;
+        vo->exprGainCur = 1.0f;
     }
     pan_center_all(pool);
     return pool;
@@ -411,6 +446,10 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
     /* Zeitkonstante der Pan-Glaettung (~100 ms) als 1-Pol-Koeffizient pro Sample. */
     pool->panCoef = (float)(1.0 - exp(-1.0 /
                     ((double)PL_PAN_SMOOTH_MS * 0.001 * pool->sampleRate)));
+    pool->atCoef = (float)(1.0 - exp(-1.0 /
+                   ((double)PL_AT_SMOOTH_MS * 0.001 * pool->sampleRate)));
+    pool->exprCoef = (float)(1.0 - exp(-1.0 /
+                     ((double)PL_EXPR_SMOOTH_MS * 0.001 * pool->sampleRate)));
 
     /* Gemeinsame Analyse neu aufbauen (vor den Stimmen, damit die Verzoegerung
      * aus einer Quelle stammt). Mono-intern: 1 Kanal statt nChannels. */
@@ -602,12 +641,18 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         vo->primeRemaining = 0;
         vo->ranSinceReset = 0;
         vo->gainInc = 0.0f;
+        vo->velocity = 127;
+        vo->pendingVelocity = 127;
+        vo->polyAftertouch = 0.0f;
+        vo->voiceAtCur = 0.0f;
+        vo->exprGainCur = 1.0f;
         voice_reset_dsp_state(pool, vo, 1.0f);
     }
     /* Gemeinsamen Koeffizientenverlauf ebenfalls zuruecksetzen. */
     if (pool->lpcShared != NULL)
         pl_lpc_shared_reset(pool->lpcShared);
     /* Keine Carrier-Stimme mehr: alle Stimmen starten IDLE. */
+    PL_ATOMIC_STORE_RLX(&pool->channelPressure, 0.0f);
     pool->orderCounter = 0;
     pan_center_all(pool);
 }
@@ -650,6 +695,58 @@ int pl_voice_pool_get_voice_ceiling(const PL_VoicePool* pool)
 int pl_voice_pool_get_effective_max_voices(const PL_VoicePool* pool)
 {
     return (pool != NULL) ? pool_effective_max(pool) : 1;
+}
+
+void pl_voice_pool_set_velocity_depth(PL_VoicePool* pool, float depth01)
+{
+    if (pool == NULL)
+        return;
+    if (!isfinite(depth01) || depth01 < 0.0f) depth01 = 0.0f;
+    if (depth01 > 1.0f) depth01 = 1.0f;
+    PL_ATOMIC_STORE_RLX(&pool->velocityDepth, depth01);
+}
+
+void pl_voice_pool_set_aftertouch_mode(PL_VoicePool* pool, int mode)
+{
+    if (pool == NULL)
+        return;
+    if (mode < PL_AFTERTOUCH_OFF || mode > PL_AFTERTOUCH_VIBRATO)
+        mode = PL_AFTERTOUCH_OFF;
+    PL_ATOMIC_STORE_RLX(&pool->aftertouchMode, mode);
+}
+
+void pl_voice_pool_set_channel_pressure(PL_VoicePool* pool, float pressure01)
+{
+    if (pool == NULL)
+        return;
+    if (!isfinite(pressure01) || pressure01 < 0.0f) pressure01 = 0.0f;
+    if (pressure01 > 1.0f) pressure01 = 1.0f;
+    PL_ATOMIC_STORE_RLX(&pool->channelPressure, pressure01);
+}
+
+void pl_voice_pool_set_poly_aftertouch(PL_VoicePool* pool, int note, float pressure01)
+{
+    int v, maxV;
+    if (pool == NULL || note < 0 || note > 127)
+        return;
+    if (!isfinite(pressure01) || pressure01 < 0.0f) pressure01 = 0.0f;
+    if (pressure01 > 1.0f) pressure01 = 1.0f;
+    maxV = pool_effective_max(pool);
+    for (v = 0; v < maxV; v++) {
+        PL_Voice* vo = &pool->voices[v];
+        if ((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING
+             || vo->state == PL_VOICE_PRIMING)
+            && vo->note == note) {
+            vo->polyAftertouch = pressure01;
+        }
+    }
+}
+
+float pl_voice_pool_get_voice_at(const PL_VoicePool* pool, int voice)
+{
+    if (pool == NULL || voice < 0 || voice >= PL_MAX_VOICES)
+        return 0.0f;
+    return pool->voices[voice].voiceAtCur;
 }
 
 void pl_voice_pool_set_glide_ms(PL_VoicePool* pool, float ms)
@@ -839,14 +936,21 @@ float pl_voice_pool_get_smoothed_factor(const PL_VoicePool* pool, int voice)
 
 int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
 {
+    return pl_voice_pool_note_on_vel(pool, note, 127, factor);
+}
+
+int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float factor)
+{
     int v, freeV = -1, stealV = -1;
     unsigned long long bestOrder = 0;
     float bestGain = 0.0f;
     int maxV;
+    int vel;
 
     if (pool == NULL)
         return -1;
     maxV = pool_effective_max(pool);
+    vel = (velocity < 1) ? 1 : (velocity > 127 ? 127 : velocity);
 
     /* (a) gleiche Note bereits vorhanden -> wiederverwenden (kein Reset). */
     for (v = 0; v < maxV; v++) {
@@ -855,8 +959,16 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
             || (vo->state == PL_VOICE_STEALING && vo->pendingNote == note)) {
             if (vo->state == PL_VOICE_STEALING) {
                 vo->pendingFactor = factor;
+                vo->pendingVelocity = vel;
             } else {
                 vo->factor = factor;
+                vo->velocity = vel;
+                vo->polyAftertouch = 0.0f;
+                if (vo->gain <= 0.0f) {
+                    vo->voiceAtCur = 0.0f;
+                    vo->exprGainCur = compute_vel_gain(
+                        vel, PL_ATOMIC_LOAD_RLX(&pool->velocityDepth));
+                }
             }
             return v;
         }
@@ -876,6 +988,12 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
         vo->pendingNote = -1;
         vo->factor = factor;
         vo->pendingFactor = factor;
+        vo->velocity = vel;
+        vo->pendingVelocity = vel;
+        vo->polyAftertouch = 0.0f;
+        vo->voiceAtCur = 0.0f;
+        vo->exprGainCur = compute_vel_gain(
+            vel, PL_ATOMIC_LOAD_RLX(&pool->velocityDepth));
         vo->gain = 0.0f;                       /* Attack-Blende startet bei 0 */
         vo->startOrder = ++pool->orderCounter;
         /* Vorher benutzte Stimmen sauber zuruecksetzen, damit keine alten
@@ -917,6 +1035,7 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
         PL_Voice* vo = &pool->voices[stealV];
         vo->pendingNote = note;
         vo->pendingFactor = factor;
+        vo->pendingVelocity = vel;
         vo->state = PL_VOICE_STEALING;         /* 20-ms-Fade-out, dann Uebernahme */
         vo->startOrder = ++pool->orderCounter; /* gilt als "neu" fuer weitere Steals */
     }
@@ -974,8 +1093,13 @@ int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor)
         vo->pendingNote   = -1;
         vo->factor        = factor;
         vo->pendingFactor = factor;
+        vo->velocity      = 127;
+        vo->pendingVelocity = 127;
         if (!reuse) {
             vo->gain = 0.0f;
+            vo->polyAftertouch = 0.0f;
+            vo->voiceAtCur = 0.0f;
+            vo->exprGainCur = 1.0f;
             memset(vo->apX1, 0, sizeof(vo->apX1));
             memset(vo->apY1, 0, sizeof(vo->apY1));
             vo->startOrder = ++pool->orderCounter;
@@ -996,10 +1120,18 @@ int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor)
  * Fade-out - nur Note und Ziel-Faktor auf die laufende Stimme. */
 int pl_voice_pool_takeover_note(PL_VoicePool* pool, int note, float factor)
 {
+    return pl_voice_pool_takeover_note_vel(pool, note, 127, factor);
+}
+
+int pl_voice_pool_takeover_note_vel(PL_VoicePool* pool, int note, int velocity,
+                                    float factor)
+{
     int v, maxV;
+    int vel;
     if (pool == NULL || note < 0 || note > 127)
         return -1;
     maxV = pool_effective_max(pool);
+    vel = (velocity < 1) ? 1 : (velocity > 127 ? 127 : velocity);
 
     for (v = 0; v < maxV; v++) {
         PL_Voice* vo = &pool->voices[v];
@@ -1024,6 +1156,9 @@ int pl_voice_pool_takeover_note(PL_VoicePool* pool, int note, float factor)
         vo->pendingNote   = -1;
         vo->factor        = factor;
         vo->pendingFactor = factor;
+        vo->velocity      = vel;
+        vo->pendingVelocity = vel;
+        vo->polyAftertouch = 0.0f;
 
         if (pool->glideMs <= 0.0f) {
             /* Kein Glide: Ziel sofort setzen. Die Engine folgt bei tau == 0
@@ -1049,6 +1184,7 @@ void pl_voice_pool_note_off(PL_VoicePool* pool, int note)
         if ((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)
             && vo->note == note) {
             vo->state = PL_VOICE_RELEASING;
+            vo->polyAftertouch = 0.0f;
             return;
         }
         /* Steht die Note noch in der Steal-Warteschlange, wird sie verworfen. */
@@ -1065,10 +1201,12 @@ void pl_voice_pool_all_off(PL_VoicePool* pool)
     int maxV;
     if (pool == NULL)
         return;
+    PL_ATOMIC_STORE_RLX(&pool->channelPressure, 0.0f);
     maxV = pool_effective_max(pool);
     for (v = 0; v < maxV; v++) {
         PL_Voice* vo = &pool->voices[v];
         vo->pendingNote = -1;
+        vo->polyAftertouch = 0.0f;
         if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_STEALING
             || vo->state == PL_VOICE_PRIMING)
             vo->state = PL_VOICE_RELEASING;
@@ -1247,6 +1385,8 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                     vo->gain = 0.0f;
                     vo->note = -1;
                     vo->pendingNote = -1;
+                    vo->polyAftertouch = 0.0f;
+                    vo->voiceAtCur = 0.0f;
                     vo->state = PL_VOICE_IDLE;
                 }
                 break;
@@ -1257,13 +1397,21 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                     if (vo->pendingNote >= 0) {
                         vo->note = vo->pendingNote;
                         vo->factor = vo->pendingFactor;
+                        vo->velocity = vo->pendingVelocity;
                         vo->pendingNote = -1;
+                        vo->polyAftertouch = 0.0f;
+                        vo->voiceAtCur = 0.0f;
+                        vo->exprGainCur = compute_vel_gain(
+                            vo->velocity,
+                            PL_ATOMIC_LOAD_RLX(&pool->velocityDepth));
                         voice_reset_dsp_state(pool, vo, vo->factor);
                         vo->state = PL_VOICE_ACTIVE; /* Warmup startet bei 0 auf geleerten Puffern */
                         vo->primeRemaining = 0;
                         vo->gainInc = vo->attackInc;
                     } else {
                         vo->note = -1;
+                        vo->polyAftertouch = 0.0f;
+                        vo->voiceAtCur = 0.0f;
                         vo->state = PL_VOICE_IDLE;
                     }
                 }
@@ -1271,6 +1419,29 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
             default:
                 vo->gain = 0.0f;
                 break;
+        }
+        /* Paket M: Aftertouch & Velocity-Ausdrucks-Gain je aktiver Stimme
+         * sampleweise glaetten (IDLE wird uebersprungen). */
+        if (vo->state != PL_VOICE_IDLE) {
+            const float vDepth  = PL_ATOMIC_LOAD_RLX(&pool->velocityDepth);
+            const int   atMode  = PL_ATOMIC_LOAD_RLX(&pool->aftertouchMode);
+            const float chPress = PL_ATOMIC_LOAD_RLX(&pool->channelPressure);
+            const float atTgt   = (vo->polyAftertouch > chPress)
+                                  ? vo->polyAftertouch : chPress;
+            const float velGain = compute_vel_gain(vo->velocity, vDepth);
+            float exprTgt;
+
+            vo->voiceAtCur += pool->atCoef * (atTgt - vo->voiceAtCur);
+            if (atTgt == 0.0f && vo->voiceAtCur < 1e-6f)
+                vo->voiceAtCur = 0.0f;
+
+            exprTgt = velGain;
+            if (atMode == PL_AFTERTOUCH_VOLUME)
+                exprTgt = velGain + (PL_AT_VOL_BOOST - velGain) * vo->voiceAtCur;
+
+            vo->exprGainCur += pool->exprCoef * (exprTgt - vo->exprGainCur);
+            if (fabsf(exprTgt - vo->exprGainCur) < 1e-6f)
+                vo->exprGainCur = exprTgt;
         }
     }
 }
@@ -1312,7 +1483,11 @@ float pl_voice_pool_voice_sample(PL_VoicePool* pool, int voice, int ch, float ra
     if (vo->state == PL_VOICE_PRIMING && vo->primeRemaining > 0)
         return 0.0f;
 
-    return y * vo->gain * vo->panGain[ch];
+    {
+        const float g = (vo->exprGainCur == 1.0f)
+                        ? vo->gain : (vo->gain * vo->exprGainCur);
+        return y * g * vo->panGain[ch];
+    }
 }
 
 float pl_voice_pool_gain_sum(const PL_VoicePool* pool)

@@ -71,6 +71,14 @@ void pl_poly_swap_set_detected_f0_ex(PL_PolySwap* s, float f0,
 void pl_poly_swap_set_glide_ms(PL_PolySwap* s, float ms);
 void pl_poly_swap_set_pitch_offset_semitones(PL_PolySwap* s, float semitones);
 
+/* Paket M: MIDI-Expressivitaet (Velocity, Mod-Wheel-Vibrato, Aftertouch). */
+void pl_poly_swap_set_velocity_depth(PL_PolySwap* s, float depth01);
+void pl_poly_swap_set_mod_depth_cents(PL_PolySwap* s, float cents);
+void pl_poly_swap_set_aftertouch_mode(PL_PolySwap* s, int mode);
+void pl_poly_swap_set_mod_wheel(PL_PolySwap* s, float val01);
+void pl_poly_swap_set_channel_pressure(PL_PolySwap* s, float val01);
+void pl_poly_swap_set_poly_aftertouch(PL_PolySwap* s, int note, float val01);
+
 /* Betriebsart (WP-45 / Paket E.3): Phase-Lock und Abbildung der Synthese.
  * Modi 0 = Aus, 1 = Phase-Lock, 2 = Gebiet.
  * Setzt den Spiegel fuer
@@ -127,6 +135,7 @@ void pl_poly_swap_all_notes_off(PL_PolySwap* s);
  * Swap wird mitgefuehrt. Rueckgabe: Stimmen-Index oder -1 (keine Stimme aktiv;
  * der Aufrufer startet dann regulaer per note_on). Audio-Thread, kein Alloc. */
 int  pl_poly_swap_note_takeover(PL_PolySwap* s, int note);
+int  pl_poly_swap_note_takeover_vel(PL_PolySwap* s, int note, int velocity);
 
 /* Dauerhaft gehaltene Note ohne eingehendes MIDI-Ereignis (WP-46 Schritt 3,
  * FREE-Pfad). Audio-Thread, allokations-/lockfrei, idempotent. Pflegt den
