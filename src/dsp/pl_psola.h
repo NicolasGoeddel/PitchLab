@@ -86,7 +86,7 @@ extern "C" {
 #define PL_PSOLA_REF_HZ          ( 130.0 )
 
 /* Faktor-Grenzen (-2 .. +4 Oktaven). */
-#define PL_PSOLA_MIN_FACTOR      ( 0.25f )
+#define PL_PSOLA_MIN_FACTOR      ( 0.125f )
 #define PL_PSOLA_MAX_FACTOR      ( 16.0f )
 
 typedef struct PL_PsolaVoice PL_PsolaVoice;

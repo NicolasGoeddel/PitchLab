@@ -83,7 +83,7 @@ typedef enum {
 #define PITCH_SHIFTER_MAX_SHIFT_FACTOR ( 16.0f )
 
 /** Minimum pitch shifting factor */
-#define PITCH_SHIFTER_MIN_SHIFT_FACTOR ( 0.25f )
+#define PITCH_SHIFTER_MIN_SHIFT_FACTOR ( 0.125f )
 
 /** Default-Zeitkonstante der Pitch-Glaettung, in ms (0 = aus) */
 #define PITCH_SHIFTER_DEFAULT_SMOOTHING_MS ( 80.0f )

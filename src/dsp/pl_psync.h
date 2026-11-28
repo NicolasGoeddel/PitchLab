@@ -43,7 +43,7 @@ extern "C" {
 #define PL_PSYNC_FALLBACK_HZ        ( 200.0f )
 
 /* Faktor-Grenzen (-2 .. +4 Oktaven). */
-#define PL_PSYNC_MIN_FACTOR         ( 0.25f )
+#define PL_PSYNC_MIN_FACTOR         ( 0.125f )
 #define PL_PSYNC_MAX_FACTOR         ( 16.0f )
 
 typedef struct PL_Psync PL_Psync;

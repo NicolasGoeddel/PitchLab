@@ -28,7 +28,7 @@ extern "C" {
 #endif
 
 /* Faktor-Grenzen (-2 .. +4 Oktaven). */
-#define PL_WSOLA_MIN_FACTOR ( 0.25f )
+#define PL_WSOLA_MIN_FACTOR ( 0.125f )
 #define PL_WSOLA_MAX_FACTOR ( 16.0f )
 
 typedef struct PL_WsolaVoice PL_WsolaVoice;

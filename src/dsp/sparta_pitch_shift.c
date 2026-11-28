@@ -305,20 +305,22 @@ static int pl_sparta_is_peak(const float* m, int k, int n2, int radius, float fl
 }
 
 /* Fuellt h->gAnaLeader[ch][k] mit der Index-Nummer der Spitze, zu deren Gebiet
- * das Analyse-Bin k gehoert. Grenze je zwei benachbarter Spitzen: Mitte; das
- * erste/letzte Gebiet reicht bis zum Rand. Kein Zwischenpuffer, keine
- * Allokation. Findet sich keine Spitze, bleibt alles -1 und der unabhaengige
- * Phasenpfad greift. */
+ * das Analyse-Bin k gehoert. Nutzt bewusst das ROHE Betragsspektrum
+ * (h->gPrevAnaMagn, unmittelbar vor der WP-60-Formant-Begradigung gesichert),
+ * damit Formant=Preserve die Spitzensuche nicht mit hochgezogenen Rausch- und
+ * Hochton-Bins ueberflutet. */
 static void pl_sparta_assign_regions(sparta_pitchShift_data* h, int ch, int n2)
 {
     const int radius = SPARTA_PITCH_SHIFT_PEAK_SEARCH_BINS;
+    const float* mag = (h->gPrevAnaMagn != NULL && h->gPrevAnaMagn[ch] != NULL)
+                     ? h->gPrevAnaMagn[ch] : h->gAnaMagn[ch];
     int* leader = h->gAnaLeader[ch];
     float maxMagn = 0.0f;
     float floor;
     int k, last, next, count;
 
     for (k = 0; k <= n2; k++) {
-        float v = h->gAnaMagn[ch][k];
+        float v = mag[k];
         if (v > maxMagn)
             maxMagn = v;
     }
@@ -328,7 +330,7 @@ static void pl_sparta_assign_regions(sparta_pitchShift_data* h, int ch, int n2)
     last = -1;
     count = 0;
     for (k = 0; k <= n2; k++) {
-        if (pl_sparta_is_peak(h->gAnaMagn[ch], k, n2, radius, floor)) {
+        if (pl_sparta_is_peak(mag, k, n2, radius, floor)) {
             last = k;
             count++;
             leader[k] = k;
@@ -344,7 +346,7 @@ static void pl_sparta_assign_regions(sparta_pitchShift_data* h, int ch, int n2)
     /* Durchgang 2: naeher an der rechten Spitze? Dann umhaengen. */
     next = -1;
     for (k = n2; k >= 0; k--) {
-        if (pl_sparta_is_peak(h->gAnaMagn[ch], k, n2, radius, floor))
+        if (pl_sparta_is_peak(mag, k, n2, radius, floor))
             next = k;
         if (leader[k] < 0) {
             leader[k] = next;
@@ -426,6 +428,8 @@ static void pl_sparta_map_regions(sparta_pitchShift_data* h, int ch, int n2,
     int* leadOf = h->gGebietLeadSyn[ch];
     const int* leader = h->gAnaLeader[ch];
     const float* magn = h->gAnaMagn[ch];
+    const float* rawMagn = (h->gPrevAnaMagn != NULL && h->gPrevAnaMagn[ch] != NULL)
+                         ? h->gPrevAnaMagn[ch] : h->gAnaMagn[ch];
     const float* freq = h->gAnaFreq[ch];
     int k, dest;
 
@@ -466,8 +470,8 @@ static void pl_sparta_map_regions(sparta_pitchShift_data* h, int ch, int n2,
                 dest = 0;
             if (dest > n2)
                 continue;
-            /* Kollisionsregel: groesserer Betrag gewinnt, kein Addieren. */
-            if (srcOf[dest] >= 0 && !(magn[src] > magn[srcOf[dest]]))
+            /* Kollisionsregel: groesserer Rohbetrag gewinnt, kein Addieren. */
+            if (srcOf[dest] >= 0 && !(rawMagn[src] > rawMagn[srcOf[dest]]))
                 continue;
             srcOf[dest] = src;
             leadOf[dest] = leadSyn;

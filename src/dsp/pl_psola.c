@@ -660,6 +660,11 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
 
         if (ps < 1.0)
             ps = 1.0;
+        {
+            const double maxPs = (double)(v->outRingLen / 2 - v->maxBlock - 4);
+            if (maxPs >= 1.0 && ps > maxPs)
+                ps = maxPs;
+        }
 
         if (v->synthPos > (double)needOut + ps)
             break;                         /* genug Ausgabe vorbereitet     */

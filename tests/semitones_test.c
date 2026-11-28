@@ -47,16 +47,19 @@ static void test_j2(void)
     const float f24 = pl_semitones_to_factor(24.0f);
     const float f48 = pl_semitones_to_factor(48.0f);
     const float fm24 = pl_semitones_to_factor(-24.0f);
+    const float fm36 = pl_semitones_to_factor(-36.0f);
     const float f60 = pl_semitones_to_factor(60.0f);
-    const float fm40 = pl_semitones_to_factor(-40.0f);
-    char detail[240];
+    const float fm48 = pl_semitones_to_factor(-48.0f);
+    char detail[260];
 
     snprintf(detail, sizeof(detail),
-             "+24->%.4f (4.000), +48->%.4f (16.000), +60->%.4f (16.000), -24->%.4f (0.250), -40->%.4f (0.250)",
-             f24, f48, f60, fm24, fm40);
+             "+24->%.4f (4.0), +48->%.4f (16.0), +60->%.4f (16.0), -24->%.4f (0.25), -36->%.4f (0.125), -48->%.4f (0.125)",
+             f24, f48, f60, fm24, fm36, fm48);
     check(fabsf(f24 - 4.0f) < 1e-4f && fabsf(f48 - 16.0f) < 1e-4f
           && fabsf(f60 - 16.0f) < 1e-4f
-          && fabsf(fm24 - 0.25f) < 1e-4f && fabsf(fm40 - 0.25f) < 1e-4f,
+          && fabsf(fm24 - 0.25f) < 1e-4f
+          && fabsf(fm36 - 0.125f) < 1e-4f
+          && fabsf(fm48 - 0.125f) < 1e-4f,
           "J2 Clamp", detail);
 }
 

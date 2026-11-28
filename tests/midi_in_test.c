@@ -334,11 +334,11 @@ static void test_i6(void)
     pitch_shifter_destroy(&hPS);
 
     snprintf(detail, sizeof(detail),
-             "Resolver Note125->%.4f, Note20->%.4f; Codec 20->%.4f, 0.01->%.4f (Soll 16.0/0.25)",
+             "Resolver Note125->%.4f, Note20->%.4f; Codec 20->%.4f, 0.01->%.4f (Soll 16.0/0.125)",
              hi, lo, codecHi, codecLo);
-    check(fabs(hi - 16.0f) < 1e-6 && fabs(lo - 0.25f) < 1e-6
-          && fabs(codecHi - 16.0f) < 1e-6 && fabs(codecLo - 0.25f) < 1e-6,
-          "I6 Faktor-Clamp 0.25..16.0", detail);
+    check(fabs(hi - 16.0f) < 1e-6 && fabs(lo - 0.125f) < 1e-6
+          && fabs(codecHi - 16.0f) < 1e-6 && fabs(codecLo - 0.125f) < 1e-6,
+          "I6 Faktor-Clamp 0.125..16.0", detail);
 
     pl_factor_resolver_destroy(&r);
 }

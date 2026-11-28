@@ -39,7 +39,7 @@ extern "C" {
 #define SPARTA_PITCH_SHIFT_DEFAULT_TAU_SEC ( 0.080 )
 
 /** Fruehester erlaubter Pitch-Faktor (defensiver Clamp) */
-#define SPARTA_PITCH_SHIFT_MIN_FACTOR ( 0.25 )
+#define SPARTA_PITCH_SHIFT_MIN_FACTOR ( 0.125 )
 
 /** Hoechster erlaubter Pitch-Faktor (defensiver Clamp: +4 Oktaven) */
 #define SPARTA_PITCH_SHIFT_MAX_FACTOR ( 16.0 )

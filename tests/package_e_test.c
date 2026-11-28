@@ -19,6 +19,8 @@
 #include "sparta_pitch_shift.h"
 #include "pl_formant.h"
 #include "pl_instance.h"
+#include "pl_poly_engine.h"
+#include "pl_pitch_detect.h"
 #include "pl_fft.h"
 #include "pl_rt_guard.h"
 
@@ -729,14 +731,173 @@ static void test_e5(void)
     }
 }
 
+/* ========================================================================== */
+/* E6: Raw-Spectrum Peak Detection under Formant=Preserve (Package E.1a)      */
+/* ========================================================================== */
+static void test_e6(void)
+{
+    const int N = PE_SR;
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    void* hIgn = NULL;
+    void* hPres = NULL;
+    double pkIgn = 0.0, pkPres = 0.0;
+    int i, p, cnt = 0;
+    double ph = 0.0;
+    char msg[200];
+
+    printf("\n[E6] Raw-Spectrum Peak Detection under Formant=Preserve\n");
+    for (i = 0; i < N; ++i) {
+        double t = (double)i / (double)PE_SR;
+        double f0 = 220.0 * exp2(0.5 * sin(2.0 * PE_PI * 5.0 * t) / 12.0);
+        double s = 0.0;
+        int h;
+        ph += 2.0 * PE_PI * f0 / (double)PE_SR;
+        for (h = 1; h <= 16; ++h) {
+            double fh = f0 * (double)h;
+            double env = 0.015 + exp(-0.5 * pow((fh - 700.0) / 130.0, 2.0))
+                       + 0.55 * exp(-0.5 * pow((fh - 1900.0) / 200.0, 2.0));
+            s += env * sin((double)h * ph + 0.3 * (double)h);
+        }
+        in[i] = (float)(0.12 * s);
+    }
+
+    hIgn = make_shifter(2048, SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL, 0.6674f, 0);
+    hPres = make_shifter(2048, SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL, 0.6674f, 1);
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("E6");
+    for (p = 0; p + PE_BLK <= N; p += PE_BLK) {
+        sparta_pitchShift_apply(hIgn, 0.6674f, PE_BLK, in + p, out + p);
+        sparta_pitchShift_apply(hPres, 0.6674f, PE_BLK, in + p, out + p);
+        if (p >= PE_SR / 3) {
+            pkIgn += (double)sparta_pitchShift_debug_lastPeakCount(hIgn);
+            pkPres += (double)sparta_pitchShift_debug_lastPeakCount(hPres);
+            cnt++;
+        }
+    }
+    pl_rt_guard_exit();
+
+    pkIgn /= (double)(cnt > 0 ? cnt : 1);
+    pkPres /= (double)(cnt > 0 ? cnt : 1);
+    snprintf(msg, sizeof(msg),
+             "avgPeaks IGNORE=%.1f vs PRESERVE=%.1f (must match within 1.5), rt=%d",
+             pkIgn, pkPres, pl_rt_guard_violation_count());
+    check(fabs(pkPres - pkIgn) <= 1.5 && pkIgn >= 4.0
+          && pl_rt_guard_violation_count() == 0, "E6-rawpk", msg);
+
+    sparta_pitchShift_destroy(&hIgn);
+    sparta_pitchShift_destroy(&hPres);
+    free(in);
+    free(out);
+}
+
+/* ========================================================================== */
+/* E7: Extended Down-Pitch Range to 0.125 (-3 Octaves) across All 4 Motors    */
+/* ========================================================================== */
+static void test_e7(void)
+{
+    const int N = PE_SR * 2;
+    const int motors[4] = {
+        PL_VOICE_MOTOR_VOCODER,
+        PL_VOICE_MOTOR_PSOLA,
+        PL_VOICE_MOTOR_PSYNC,
+        PL_VOICE_MOTOR_WSOLA
+    };
+    const char* mNames[4] = { "VOCODER", "PSOLA", "PSYNC", "WSOLA" };
+    float* in = (float*)calloc((size_t)N, sizeof(float));
+    float* out = (float*)calloc((size_t)N, sizeof(float));
+    int i, mi;
+    char msg[220];
+
+    printf("\n[E7] Extended Down-Pitch 0.125 (-3 Octaves: A4 440 Hz -> A1 55 Hz)\n");
+    for (i = 0; i < N; ++i) {
+        double t = (double)i / (double)PE_SR;
+        double s = 0.60 * sin(2.0 * PE_PI * 440.0 * t)
+                 + 0.30 * sin(2.0 * PE_PI * 880.0 * t + 0.4)
+                 + 0.15 * sin(2.0 * PE_PI * 1320.0 * t + 0.9);
+        in[i] = (float)(0.20 * s);
+    }
+
+    for (mi = 0; mi < 4; ++mi) {
+        PL_PolyEngine* eng = pl_poly_engine_create();
+        PL_PitchDetector* det = pl_pitch_detect_create();
+        double sumF0 = 0.0, sumSq = 0.0;
+        int f0Cnt = 0, finiteOk = 1, p, viol;
+
+        pl_poly_engine_set_motor(eng, motors[mi]);
+        pl_poly_engine_set_fft_size(eng, 2048, 4);
+        pl_poly_engine_set_phase_lock_mode(eng, SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL);
+        pl_poly_engine_set_formant_mode(eng, 0);
+        pl_poly_engine_set_reference(eng, PL_POLY_REF_FIXED_A4);
+        pl_poly_engine_set_a4(eng, 440.0f);
+        pl_poly_engine_set_fixed_reference_note(eng, 69); /* A4 = 440 Hz */
+        pl_poly_engine_set_glide_ms(eng, 0.0f);
+        pl_poly_engine_set_dry_wet(eng, 1.0f);
+        pl_poly_engine_prepare(eng, (double)PE_SR, 1, PE_BLK);
+        pl_poly_engine_note_on(eng, 33, 100); /* MIDI A1 = 55 Hz -> factor 0.125 */
+
+        pl_pitch_detect_prepare(det, (double)PE_SR);
+        pl_pitch_detect_setMinHz(det, 25.0f);
+        pl_pitch_detect_setMaxHz(det, 1200.0f);
+        pl_pitch_detect_setConfidenceGate(det, 0.70f);
+        pl_pitch_detect_setThreshold(det, 0.15f);
+
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("E7-0125");
+        for (p = 0; p + PE_BLK <= N; p += PE_BLK) {
+            const float* pin[1] = { in + p };
+            float* pout[1] = { out + p };
+            pl_poly_engine_set_detected_f0(eng, 440.0f, 1);
+            pl_poly_engine_process(eng, pin, pout, 1, PE_BLK);
+        }
+        pl_rt_guard_exit();
+        viol = pl_rt_guard_violation_count();
+
+        for (i = 0; i < N; ++i) {
+            if (!isfinite(out[i])) finiteOk = 0;
+            if (i >= PE_SR / 2) sumSq += (double)out[i] * (double)out[i];
+        }
+        for (p = 0; p + PE_BLK <= N; p += PE_BLK) {
+            PL_PitchResult res;
+            int fp = 0;
+            if (pl_pitch_detect_process(det, out + p, PE_BLK, &res, &fp)
+                && p >= PE_SR && res.voiced && res.f0 > 0.0f) {
+                sumF0 += (double)res.f0;
+                f0Cnt++;
+            }
+        }
+        {
+            double rms = sqrt(sumSq / (double)(N - PE_SR / 2));
+            double avgF0 = (f0Cnt > 0) ? (sumF0 / (double)f0Cnt) : 0.0;
+            double errPct = (avgF0 > 0.0) ? (100.0 * fabs(avgF0 - 55.0) / 55.0) : 100.0;
+            char id[24];
+            snprintf(id, sizeof(id), "E7-%s", mNames[mi]);
+            snprintf(msg, sizeof(msg),
+                     "440Hz*0.125 -> det=%.2fHz (target 55.0Hz, err=%.2f%%) rms=%.4f finite=%d rt=%d",
+                     avgF0, errPct, rms, finiteOk, viol);
+            check(finiteOk && rms > 0.02 && f0Cnt > 10 && errPct < 3.0 && viol == 0,
+                  id, msg);
+        }
+
+        pl_pitch_detect_destroy(&det);
+        pl_poly_engine_destroy(&eng);
+    }
+
+    free(in);
+    free(out);
+}
+
 int main(void)
 {
-    printf("PitchLab Package E Regression Suite (E1..E5)\n");
+    printf("PitchLab Package E Regression Suite (E1..E7)\n");
     test_e1();
     test_e2();
     test_e3();
     test_e4();
     test_e5();
+    test_e6();
+    test_e7();
     printf("\nSUMMARY: %d failure(s)\n", g_fail);
     return g_fail ? 1 : 0;
 }
