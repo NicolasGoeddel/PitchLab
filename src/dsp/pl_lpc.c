@@ -60,7 +60,11 @@ double pl_lpc_preemphasis_alpha(double sampleRate)
 /* WP-68: Zeitkonstante, mit der die Reflexionskoeffizienten geglaettet werden.
  * 50 ms daempft das Zittern der Pole (gemessen: Koeffizienten-Jitter 0,053 bei
  * 2 % Rauschen im Vokal gegen 0,0003 ohne), ohne Vokalwechsel zu verschmieren. */
-#define PL_LPC_KSMOOTH_MS ( 50.0 )
+#define PL_LPC_KSMOOTH_MS       ( 50.0 )
+/* Paket F.1b: Flanke/Einsatz-Glaettung fuer flinke Formant-Ansprache bei
+ * Woertern wie "Hi" (waehrend des ~45-ms-Onset-Fensters). */
+#define PL_LPC_KSMOOTH_ONSET_MS ( 36.0 )
+#define PL_LPC_ONSET_BOOST_SEC  ( 0.045 )
 
 /* WP-66: Abstand des Tracking-Hochpasses zur gepitchten Grundfrequenz.
  * 0,85 laesst etwas Sicherheitsabstand, damit die Grundfrequenz selbst und
@@ -133,6 +137,12 @@ struct PL_Lpc {
      * konvexer Mischung erhalten -> garantiert stabile Filter). */
     double kCur[PL_LPC_ORDER + 1];
     int    kValid;
+    /* Paket F.1b: Onset-Beschleunigung der Reflexionskoeffizienten. */
+    int    kOnsetBoostLeft;
+    double rmsPrevBlock;
+    int    wasQuiet;
+    int    wasDeepSilence;
+    int    snapNextEst;
 
     /* WP-75: 1 = Netzvorhersage anwenden (Choice "bewahren (NN)").
      * Reine Konfiguration, im Control-Thread gesetzt. */
@@ -244,6 +254,12 @@ struct PL_LpcShared {
     /* Geglaettete Reflexionskoeffizienten und aktueller ungedaempfter Satz. */
     double kCur[PL_LPC_ORDER + 1];
     int    kValid;
+    /* Paket F.1b: Onset-Beschleunigung der Reflexionskoeffizienten. */
+    int    kOnsetBoostLeft;
+    double rmsPrevBlock;
+    int    wasQuiet;
+    int    wasDeepSilence;
+    int    snapNextEst;
     double aCur[PL_LPC_ORDER + 1];
     double aPrev[PL_LPC_ORDER + 1];
 
@@ -283,6 +299,65 @@ static void lpc_identity(double* a)
     int k;
     for (k = 0; k <= PL_LPC_ORDER; ++k)
         a[k] = 0.0;
+}
+
+/* Paket F.1b: Block-Einsatzdetektor fuer beschleunigte k-Glaettung (~8 ms
+ * waehrend eines 45-ms-Einsatzfensters nach Pause, Pegelsprung oder
+ * stimmlos->stimmhaft-Wechsel). */
+static void lpc_onset_track_block(double blockRms, double sampleRate,
+                                  int* kOnsetBoostLeft, double* rmsPrevBlock,
+                                  int* wasQuiet, int* wasDeepSilence,
+                                  int* snapNextEst)
+{
+    const int boostSamples = (int)(PL_LPC_ONSET_BOOST_SEC * sampleRate);
+
+    if (blockRms < 0.0018) /* < -55 dBFS: tiefe Stille */
+        *wasDeepSilence = 1;
+    if (blockRms < PL_LPC_GAIN_ACTIVE_RMS) /* < -50 dBFS */
+        *wasQuiet = 1;
+
+    if (blockRms >= 0.004) {
+        if (*wasQuiet) {
+            if (*kOnsetBoostLeft < boostSamples)
+                *kOnsetBoostLeft = boostSamples;
+            if (*wasDeepSilence) {
+                *snapNextEst = 1;
+                *wasDeepSilence = 0;
+            }
+            *wasQuiet = 0;
+        } else if (*rmsPrevBlock > 0.0 && blockRms > 3.5 * (*rmsPrevBlock)) {
+            if (*kOnsetBoostLeft < boostSamples)
+                *kOnsetBoostLeft = boostSamples;
+        }
+    }
+    *rmsPrevBlock = blockRms;
+}
+
+static void lpc_smooth_reflection(double* kCur, int* kValid,
+                                  const double* kNew, int order,
+                                  double blockRms, double sampleRate,
+                                  int* kOnsetBoostLeft, int* snapNextEst)
+{
+    const int boostSamples = (int)(PL_LPC_ONSET_BOOST_SEC * sampleRate);
+    double smoothMs = PL_LPC_KSMOOTH_MS;
+    double c;
+    int k2;
+
+    if (!(*kValid)) {
+        for (k2 = 0; k2 <= order; ++k2)
+            kCur[k2] = kNew[k2];
+        *kValid = 1;
+        *snapNextEst = 0;
+        return;
+    }
+    *snapNextEst = 0;
+
+    if (*kOnsetBoostLeft > 0)
+        smoothMs = PL_LPC_KSMOOTH_ONSET_MS;
+
+    c = 1.0 - exp(-(double)PL_LPC_UPDATE_SAMPLES / (smoothMs * 0.001 * sampleRate));
+    for (k2 = 1; k2 <= order; ++k2)
+        kCur[k2] += (kNew[k2] - kCur[k2]) * c;
 }
 
 /* ---- Levinson-Durbin --------------------------------------------------- */
@@ -722,6 +797,11 @@ void pl_lpc_shared_reset(PL_LpcShared* s)
         s->aPrev[i] = 0.0;
     }
     s->kValid = 0;
+    s->kOnsetBoostLeft = 0;
+    s->rmsPrevBlock = 0.0;
+    s->wasQuiet = 1;
+    s->wasDeepSilence = 1;
+    s->snapNextEst = 0;
     s->rmsIn  = 0.0;
     for (i = 0; i < PL_LPC_HISTORY; ++i) {
         int j;
@@ -804,19 +884,25 @@ void pl_lpc_shared_process(PL_LpcShared* s, const float* const* in,
 
     /* Verzoegerungsrichtige Eingangs-RMS-Huelle (20 ms Tau, identisch zu rmsOut)
      * VOR dem Speichern im Verlauf nachfuehren. */
-    if (in != NULL && in[0] != NULL) {
+    {
+        double blockRms = 0.0;
         const double cIn = 1.0 - exp(-(double)nSamples / (0.020 * s->sampleRate));
-        double acc = 0.0;
-        for (i = 0; i < nSamples; ++i)
-            acc += (double)in[0][i] * (double)in[0][i];
-        acc = sqrt(acc / (double)nSamples);
-        if (acc > 1.0e-5 && !(s->rmsIn > 1.0e-5))
-            s->rmsIn = acc;
-        else
-            s->rmsIn += (acc - s->rmsIn) * cIn;
-    } else {
-        const double cIn = 1.0 - exp(-(double)nSamples / (0.020 * s->sampleRate));
-        s->rmsIn += (0.0 - s->rmsIn) * cIn;
+        if (in != NULL && in[0] != NULL) {
+            double acc = 0.0;
+            for (i = 0; i < nSamples; ++i)
+                acc += (double)in[0][i] * (double)in[0][i];
+            blockRms = sqrt(acc / (double)nSamples);
+            if (blockRms > 1.0e-5 && !(s->rmsIn > 1.0e-5))
+                s->rmsIn = blockRms;
+            else
+                s->rmsIn += (blockRms - s->rmsIn) * cIn;
+        } else {
+            s->rmsIn += (0.0 - s->rmsIn) * cIn;
+        }
+        lpc_onset_track_block(blockRms, s->sampleRate,
+                              &s->kOnsetBoostLeft, &s->rmsPrevBlock,
+                              &s->wasQuiet, &s->wasDeepSilence,
+                              &s->snapNextEst);
     }
 
     /* Schaetzung VOR dem Schreiben des aktuellen Frames - exakt die Reihenfolge
@@ -830,17 +916,9 @@ void pl_lpc_shared_process(PL_LpcShared* s, const float* const* in,
                 double kNew[PL_LPC_ORDER + 1];
                 if (lpc_levinson(s->acf, aNew, s->order, kNew)) {
                     double aSm[PL_LPC_ORDER + 1];
-                    const double c = 1.0 - exp(-(double)PL_LPC_UPDATE_SAMPLES
-                        / (PL_LPC_KSMOOTH_MS * 0.001 * s->sampleRate));
-                    int k2;
-                    if (!s->kValid) {
-                        for (k2 = 0; k2 <= s->order; ++k2)
-                            s->kCur[k2] = kNew[k2];
-                        s->kValid = 1;
-                    } else {
-                        for (k2 = 1; k2 <= s->order; ++k2)
-                            s->kCur[k2] += (kNew[k2] - s->kCur[k2]) * c;
-                    }
+                    lpc_smooth_reflection(s->kCur, &s->kValid, kNew, s->order,
+                                          s->rmsPrevBlock, s->sampleRate,
+                                          &s->kOnsetBoostLeft, &s->snapNextEst);
                     /* UNGEDAEMPFT speichern; die Bandwidth Expansion und die
                      * Praegestaerke wendet jede Stimme beim Abgreifen an. */
                     lpc_from_reflection(s->kCur, aSm, s->order);
@@ -851,6 +929,10 @@ void pl_lpc_shared_process(PL_LpcShared* s, const float* const* in,
                     active = 1;
                 }
             }
+        }
+        if (s->kOnsetBoostLeft > 0) {
+            s->kOnsetBoostLeft = (s->kOnsetBoostLeft > PL_LPC_UPDATE_SAMPLES)
+                ? (s->kOnsetBoostLeft - PL_LPC_UPDATE_SAMPLES) : 0;
         }
         s->lastActive = active;
         s->updLeft = PL_LPC_UPDATE_SAMPLES;
@@ -1045,6 +1127,11 @@ void pl_lpc_reset(PL_Lpc* l)
     for (i = 0; i <= PL_LPC_ORDER; ++i)
         l->kCur[i] = 0.0;
     l->kValid = 0;
+    l->kOnsetBoostLeft = 0;
+    l->rmsPrevBlock = 0.0;
+    l->wasQuiet = 1;
+    l->wasDeepSilence = 1;
+    l->snapNextEst = 0;
     l->nnVoiced = 1;
     l->nnBlend  = 1.0;
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
@@ -1434,19 +1521,25 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
     } else {
         /* Ungeteilter Modus: Eingangs-RMS VOR dem Ablegen im Verlauf nachfuehren
          * (gleiche 20-ms-Zeitkonstante wie rmsOut). */
-        if (in != NULL && in[0] != NULL) {
+        {
+            double blockRms = 0.0;
             const double cIn = 1.0 - exp(-(double)nSamples / (0.020 * l->sampleRate));
-            double acc = 0.0;
-            for (k = 0; k < nSamples; ++k)
-                acc += (double)in[0][k] * (double)in[0][k];
-            acc = sqrt(acc / (double)nSamples);
-            if (acc > 1.0e-5 && !(l->rmsIn > 1.0e-5))
-                l->rmsIn = acc;
-            else
-                l->rmsIn += (acc - l->rmsIn) * cIn;
-        } else {
-            const double cIn = 1.0 - exp(-(double)nSamples / (0.020 * l->sampleRate));
-            l->rmsIn += (0.0 - l->rmsIn) * cIn;
+            if (in != NULL && in[0] != NULL) {
+                double acc = 0.0;
+                for (k = 0; k < nSamples; ++k)
+                    acc += (double)in[0][k] * (double)in[0][k];
+                blockRms = sqrt(acc / (double)nSamples);
+                if (blockRms > 1.0e-5 && !(l->rmsIn > 1.0e-5))
+                    l->rmsIn = blockRms;
+                else
+                    l->rmsIn += (blockRms - l->rmsIn) * cIn;
+            } else {
+                l->rmsIn += (0.0 - l->rmsIn) * cIn;
+            }
+            lpc_onset_track_block(blockRms, l->sampleRate,
+                                  &l->kOnsetBoostLeft, &l->rmsPrevBlock,
+                                  &l->wasQuiet, &l->wasDeepSilence,
+                                  &l->snapNextEst);
         }
 
         if (l->updLeft <= 0) {
@@ -1457,19 +1550,12 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                     double kNew[PL_LPC_ORDER + 1];
                     if (lpc_levinson(l->acf, aNew, l->order, kNew)) {
                         double aSm[PL_LPC_ORDER + 1];
-                        const double c = 1.0 - exp(-(double)PL_LPC_UPDATE_SAMPLES
-                            / (PL_LPC_KSMOOTH_MS * 0.001 * l->sampleRate));
                         double gk;
                         int k2;
 
-                        if (!l->kValid) {
-                            for (k2 = 0; k2 <= l->order; ++k2)
-                                l->kCur[k2] = kNew[k2];
-                            l->kValid = 1;
-                        } else {
-                            for (k2 = 1; k2 <= l->order; ++k2)
-                                l->kCur[k2] += (kNew[k2] - l->kCur[k2]) * c;
-                        }
+                        lpc_smooth_reflection(l->kCur, &l->kValid, kNew, l->order,
+                                              l->rmsPrevBlock, l->sampleRate,
+                                              &l->kOnsetBoostLeft, &l->snapNextEst);
                         /* Whitening stets aus den geglaetteten QUELL-Koeffizienten
                          * (A_src); NN-Ziel 1/A_nn wird erst in pl_lpc_synthesize()
                          * erzeugt, damit sich A_nn im ungeteilten Pfad nicht selbst
@@ -1489,6 +1575,10 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                         active = 1;
                     }
                 }
+            }
+            if (l->kOnsetBoostLeft > 0) {
+                l->kOnsetBoostLeft = (l->kOnsetBoostLeft > PL_LPC_UPDATE_SAMPLES)
+                    ? (l->kOnsetBoostLeft - PL_LPC_UPDATE_SAMPLES) : 0;
             }
             l->lastActive = active;
             l->updLeft = PL_LPC_UPDATE_SAMPLES;
@@ -1626,60 +1716,65 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
 
     lpc_update_tracking(l);
 
-    /* Erster Satz des Blocks; Zeitbezug = um die Latenz zurueck. */
-    if (l->shared != NULL) {
-        tAna = pl_lpc_shared_time(l->shared) - (long long)l->delay;
-        (void)lpc_sync_coefs_shared(l, tAna);
-        if (l->sharedCoefIdx >= 0)
-            rmsInRef = l->shared->rmsHist[l->sharedCoefIdx];
+    /* Erster Satz des Blocks; Zeitbezug = exakt um l->delay zurueck, damit
+     * Whitening A_src(t) und Synthese 1/A(t) stets paarig zum selben
+     * Analysezeitpunkt passen (kein Resonanz-Ueberschwinger bei Vokal-/
+     * Sibilant-Wechseln). */
+    {
+        if (l->shared != NULL) {
+            tAna = pl_lpc_shared_time(l->shared) - (long long)l->delay;
+            (void)lpc_sync_coefs_shared(l, tAna);
+            if (l->sharedCoefIdx >= 0)
+                rmsInRef = l->shared->rmsHist[l->sharedCoefIdx];
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
-        if (l->nnEnabled && l->sharedCoefIdx >= 0
-            && l->shared->kValidHist[l->sharedCoefIdx]) {
-            double kTgt[PL_LPC_ORDER + 1];
-            double aNn[PL_LPC_ORDER + 1];
-            double gk = l->gammaCur * l->mixCur;
-            int k2;
-            lpc_formant_nn_k(l, l->shared->kHist[l->sharedCoefIdx],
-                             kTgt, nSamples);
-            lpc_from_reflection(kTgt, aNn, l->order);
-            a[0] = 1.0;
-            for (k2 = 1; k2 <= l->order; ++k2) {
-                a[k2] = aNn[k2] * gk;
-                gk *= l->gammaCur * l->mixCur;
+            if (l->nnEnabled && l->sharedCoefIdx >= 0
+                && l->shared->kValidHist[l->sharedCoefIdx]) {
+                double kTgt[PL_LPC_ORDER + 1];
+                double aNn[PL_LPC_ORDER + 1];
+                double gk = l->gammaCur * l->mixCur;
+                int k2;
+                lpc_formant_nn_k(l, l->shared->kHist[l->sharedCoefIdx],
+                                 kTgt, nSamples);
+                lpc_from_reflection(kTgt, aNn, l->order);
+                a[0] = 1.0;
+                for (k2 = 1; k2 <= l->order; ++k2) {
+                    a[k2] = aNn[k2] * gk;
+                    gk *= l->gammaCur * l->mixCur;
+                }
+                l->bweGain = 1.0;
+            } else {
+                lpc_apply_coefs_shared(l, a);
             }
-            l->bweGain = 1.0;
-        } else {
+#else
             lpc_apply_coefs_shared(l, a);
-        }
-#else
-        lpc_apply_coefs_shared(l, a);
 #endif
-    } else {
-        tAna = l->tAbs - (long long)l->delay;
-        (void)lpc_sync_coefs(l, tAna);
-        if (l->coefIdx >= 0 && l->rmsHist != NULL)
-            rmsInRef = l->rmsHist[l->coefIdx];
-#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
-        if (l->nnEnabled && l->coefIdx >= 0 && l->kHist != NULL
-            && l->kValidHist != NULL && l->kValidHist[l->coefIdx]) {
-            double kTgt[PL_LPC_ORDER + 1];
-            double aNn[PL_LPC_ORDER + 1];
-            double gk = l->gammaCur * l->mixCur;
-            int k2;
-            lpc_formant_nn_k(l, l->kHist[l->coefIdx], kTgt, nSamples);
-            lpc_from_reflection(kTgt, aNn, l->order);
-            a[0] = 1.0;
-            for (k2 = 1; k2 <= l->order; ++k2) {
-                a[k2] = aNn[k2] * gk;
-                gk *= l->gammaCur * l->mixCur;
-            }
-            l->bweGain = 1.0;
         } else {
-            lpc_apply_coefs(l, a);
-        }
+            tAna = l->tAbs - (long long)l->delay;
+            (void)lpc_sync_coefs(l, tAna);
+            if (l->coefIdx >= 0 && l->rmsHist != NULL)
+                rmsInRef = l->rmsHist[l->coefIdx];
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+            if (l->nnEnabled && l->coefIdx >= 0 && l->kHist != NULL
+                && l->kValidHist != NULL && l->kValidHist[l->coefIdx]) {
+                double kTgt[PL_LPC_ORDER + 1];
+                double aNn[PL_LPC_ORDER + 1];
+                double gk = l->gammaCur * l->mixCur;
+                int k2;
+                lpc_formant_nn_k(l, l->kHist[l->coefIdx], kTgt, nSamples);
+                lpc_from_reflection(kTgt, aNn, l->order);
+                a[0] = 1.0;
+                for (k2 = 1; k2 <= l->order; ++k2) {
+                    a[k2] = aNn[k2] * gk;
+                    gk *= l->gammaCur * l->mixCur;
+                }
+                l->bweGain = 1.0;
+            } else {
+                lpc_apply_coefs(l, a);
+            }
 #else
-        lpc_apply_coefs(l, a);
+            lpc_apply_coefs(l, a);
 #endif
+        }
     }
 
     /* WP-62: Bei formantShift < 1 wandert die Spektralhuelle mit der Tonhoehe.
@@ -1699,8 +1794,9 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
         useIr = 1;
     }
 
-    /* Paket S.1: Pegel-Nachfuehrung mit -50-dBFS-Pausen-Freeze (Hysterese),
-     * Flankenschutz und begrenztem Regelbereich [0.25 .. 3.0]. */
+    /* Paket S.1 + F.1b: Pegel-Nachfuehrung mit -50-dBFS-Pausen-Freeze (Hysterese),
+     * sanfter Pausen-Rueckfuehrung auf 1.0, Flankenschutz (12 ms gegen
+     * Aufwaerts-Ueberschwinger, schnelle Erholung unter 1.0) und [0.25 .. 3.0]. */
     {
         const double gTau = (l->coldLeft > 0) ? 0.040 : 0.100;
         const double gBlock = 1.0 - exp(-(double)nSamples / (gTau * l->sampleRate));
@@ -1731,16 +1827,30 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
         gStart = l->gainCur;
         gEnd = gStart;
         if (l->gainActive) {
-            if (l->onsetHoldLeft > 0) {
-                l->onsetHoldLeft = (l->onsetHoldLeft > nSamples)
-                    ? (l->onsetHoldLeft - nSamples) : 0;
-            } else if (!edgeSteep) {
-                double target = rmsInRef / l->rmsOut;
-                if (!isfinite(target))
-                    target = 1.0;
-                if (target < 0.25) target = 0.25;
-                if (target > 3.0)  target = 3.0;
+            double target = rmsInRef / l->rmsOut;
+            if (!isfinite(target))
+                target = 1.0;
+            if (target < 0.25) target = 0.25;
+            if (target > 3.0)  target = 3.0;
 
+            if (l->onsetHoldLeft > 0 || edgeSteep) {
+                /* F.1b: Im Flankenschutz keinen Aufwaerts-Boost > 1.0 zulassen
+                 * (schuetzt vor Staccato-Clipping), aber einen z. B. waehrend "H"
+                 * abgesunkenen gainCur (< 1.0) Richtung 1.0 erholen lassen. */
+                if (!l->levelHold && gStart < 1.0 && target > gStart) {
+                    const double holdTarget = (target < 1.0) ? target : 1.0;
+                    const double recBlock = 1.0 - exp(-(double)nSamples
+                                                      / (0.030 * l->sampleRate));
+                    gEnd = gStart + (holdTarget - gStart) * recBlock;
+                    if (gEnd < 0.25) gEnd = 0.25;
+                    if (gEnd > 1.0)  gEnd = 1.0;
+                    l->gainCur = gEnd;
+                }
+                if (l->onsetHoldLeft > 0) {
+                    l->onsetHoldLeft = (l->onsetHoldLeft > nSamples)
+                        ? (l->onsetHoldLeft - nSamples) : 0;
+                }
+            } else {
                 if (!l->levelHold) {
                     gEnd = gStart + (target - gStart) * gBlock;
                     if (gEnd < 0.25) gEnd = 0.25;
@@ -1753,7 +1863,8 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
             }
         } else {
             /* Pause (< -50 dBFS) oder Ausgang noch im Anlauf: gainCur einfrieren
-             * und Einsatz-/Kaltstart-Fenster fuer die naechste Silbe scharf halten. */
+             * (Package-S-Schutz gegen Staccato-Clipping!) und Einsatz-/Kaltstart-
+             * Fenster fuer die naechste Silbe scharf halten. */
             l->coldLeft = (int)(0.250 * l->sampleRate);
             l->onsetHoldLeft = (int)(0.030 * l->sampleRate);
         }
