@@ -26,6 +26,8 @@ struct PL_Formant {
     int          fftSize;      /* volle Laenge N */
     int          nChannels;
     int          lifterLen;    /* effektive Lifter-Grenze in Samples */
+    int          peakWin;      /* effektive halbe Max-Filter-Breite in Bins */
+    float        sampleRate;   /* Abtastrate fuer Zeit-/Frequenzskalierung */
     int          mode;         /* PL_FORMANT_* */
     void*        hFFT;         /* FFT-Plan fuer die Laenge N */
 
@@ -34,7 +36,7 @@ struct PL_Formant {
     float**        env;        /* je Kanal N/2+1 Werte, lineare Magnitude */
     float**        peakEnv;    /* je Kanal N/2+1 Werte, Max-Filter der Betraege */
     float          envScale[PL_MAX_CHANNELS]; /* Maximum der Huelle je Kanal */
-    float*         lifterW;    /* Gewichte 0..lifterLen (Cosinus-Flanke) */
+    float*         lifterW;    /* Gewichte 0..n2 (Cosinus-Flanke) */
 };
 
 /* ------------------------------------------------------------------ */
@@ -92,9 +94,51 @@ static float pl_formant_lifter_weight(int k, int lifterLen)
                                   / (float)(lifterLen - half));
 }
 
+/* Berechnet lifterLen, peakWin und lifterW[0..lifterLen] aus fftSize und
+ * sampleRate. Allokationsfrei (lifterW ist auf n2+1 vorallokiert). */
+static void pl_formant_update_geometry(PL_Formant* f)
+{
+    int n2, maxLifter, maxPeakWin, k;
+    float sr;
+
+    if (f == NULL || f->fftSize < 8)
+        return;
+
+    n2 = f->fftSize / 2;
+    sr = f->sampleRate;
+    if (!isfinite(sr) || !(sr > 0.0f))
+        sr = PL_FORMANT_DEFAULT_SR;
+    f->sampleRate = sr;
+
+    f->lifterLen = (int)lroundf(sr * PL_FORMANT_LIFTER_TIME_SEC);
+    maxLifter = f->fftSize / PL_FORMANT_LIFTER_MAX_DIV;
+    if (maxLifter > n2)
+        maxLifter = n2;
+    if (f->lifterLen > maxLifter)
+        f->lifterLen = maxLifter;
+    if (f->lifterLen < PL_FORMANT_LIFTER_MIN && PL_FORMANT_LIFTER_MIN <= maxLifter)
+        f->lifterLen = PL_FORMANT_LIFTER_MIN;
+    if (f->lifterLen < 1)
+        f->lifterLen = 1;
+
+    f->peakWin = (int)lroundf(PL_FORMANT_PEAK_WIN_HZ * (float)f->fftSize / sr);
+    maxPeakWin = f->fftSize / 16;
+    if (maxPeakWin < 1)
+        maxPeakWin = 1;
+    if (f->peakWin < 1)
+        f->peakWin = 1;
+    if (f->peakWin > maxPeakWin)
+        f->peakWin = maxPeakWin;
+
+    if (f->lifterW != NULL) {
+        for (k = 0; k <= f->lifterLen; k++)
+            f->lifterW[k] = pl_formant_lifter_weight(k, f->lifterLen);
+    }
+}
+
 int pl_formant_prepare(PL_Formant* f, int fftSize, int channels)
 {
-    int ch, k, n2;
+    int ch, n2;
 
     if (f == NULL)
         return 0;
@@ -106,14 +150,8 @@ int pl_formant_prepare(PL_Formant* f, int fftSize, int channels)
     f->fftSize = fftSize;
     f->nChannels = channels;
     n2 = fftSize / 2;
-
-    f->lifterLen = fftSize / PL_FORMANT_LIFTER_DIVISOR;
-    if (f->lifterLen < PL_FORMANT_LIFTER_MIN)
-        f->lifterLen = PL_FORMANT_LIFTER_MIN;
-    if (f->lifterLen > fftSize / PL_FORMANT_LIFTER_MAX_DIV)
-        f->lifterLen = fftSize / PL_FORMANT_LIFTER_MAX_DIV;
-    if (f->lifterLen > n2)
-        f->lifterLen = n2;
+    if (!isfinite(f->sampleRate) || !(f->sampleRate > 0.0f))
+        f->sampleRate = PL_FORMANT_DEFAULT_SR;
 
     if (!pl_fft_create(&f->hFFT, fftSize))
         goto fail;
@@ -122,7 +160,9 @@ int pl_formant_prepare(PL_Formant* f, int fftSize, int channels)
                                        * sizeof(float_complex));
     f->spareB = (float_complex*)malloc((size_t)fftSize
                                        * sizeof(float_complex));
-    f->lifterW = (float*)malloc((size_t)(f->lifterLen + 1) * sizeof(float));
+    /* Volle Obergrenze n2+1 vorallokieren, damit pl_formant_set_sample_rate()
+     * spaeter ohne Allokation auskommt. */
+    f->lifterW = (float*)malloc((size_t)(n2 + 1) * sizeof(float));
     f->env = (float**)calloc((size_t)channels, sizeof(float*));
     f->peakEnv = (float**)calloc((size_t)channels, sizeof(float*));
     if (f->spareA == NULL || f->spareB == NULL || f->lifterW == NULL
@@ -136,9 +176,7 @@ int pl_formant_prepare(PL_Formant* f, int fftSize, int channels)
             goto fail;
     }
 
-    for (k = 0; k <= f->lifterLen; k++)
-        f->lifterW[k] = pl_formant_lifter_weight(k, f->lifterLen);
-
+    pl_formant_update_geometry(f);
     pl_formant_reset(f);
     return 1;
 
@@ -154,6 +192,7 @@ PL_Formant* pl_formant_create(int fftSize, int channels)
     if (f == NULL)
         return NULL;
     f->mode = PL_FORMANT_DEFAULT;
+    f->sampleRate = PL_FORMANT_DEFAULT_SR;
     if (!pl_formant_prepare(f, fftSize, channels)) {
         free(f);
         return NULL;
@@ -204,9 +243,23 @@ int pl_formant_get_mode(const PL_Formant* f)
     return (f != NULL) ? f->mode : PL_FORMANT_DEFAULT;
 }
 
+void pl_formant_set_sample_rate(PL_Formant* f, float sampleRate)
+{
+    if (f == NULL)
+        return;
+    f->sampleRate = (isfinite(sampleRate) && sampleRate > 0.0f)
+                  ? sampleRate : PL_FORMANT_DEFAULT_SR;
+    pl_formant_update_geometry(f);
+}
+
 int pl_formant_lifter_len(const PL_Formant* f)
 {
     return (f != NULL) ? f->lifterLen : 0;
+}
+
+int pl_formant_peak_win(const PL_Formant* f)
+{
+    return (f != NULL) ? f->peakWin : 0;
 }
 
 int pl_formant_fft_size(const PL_Formant* f)
@@ -255,20 +308,20 @@ void pl_formant_estimate(PL_Formant* f, int ch, const float* mag)
     if (!(logFloor > PL_FORMANT_ENV_MIN))
         logFloor = PL_FORMANT_ENV_MIN;
 
-    /* 1a. SPITZEN-HUELLKURVE (Max-Filter ueber +-PL_FORMANT_PEAK_WIN Bins):
+    /* 1a. SPITZEN-HUELLKURVE (Max-Filter ueber +-peakWin Bins):
      * Ein Teilton-Gemisch hat zwischen den Teiltonen Luecken von 60 dB und
      * mehr. Der Cepstrum-Lifter mittelt im LOG-Bereich; dort dominieren die
      * vielen leisen Zwischenbins und ziehen die geschaetzte Huelle nach unten
      * (der Berg wandert nach unten und wird breit). Die Huelle soll aber die
      * SPITZEN der Teiltonen verbinden, nicht die Luecken. Das Max-Filter
      * ersetzt jeden Bin durch das Maximum seiner Nachbarschaft und fuellt
-     * damit genau diese Luecken. Die Breite +-6 Bins (rund 150 Hz bei
-     * 4096/48 kHz) entspricht dem Teiltonabstand der Teststimmen; die
+     * damit genau diese Luecken. Die Breite +-70,3 Hz (+-6 Bins bei
+     * 4096/48 kHz) skaliert mit FFT-Groesse und Abtastrate; die
      * anschliessende Cepstrum-Glaettung ebnet die Treppen wieder ein.
      * Reiner Lesezugriff auf mag, geschrieben wird env[ch] (dort steht noch
      * nichts Gueltiges). */
     {
-        const int W = PL_FORMANT_PEAK_WIN;
+        const int W = (f->peakWin >= 1) ? f->peakWin : 1;
 
         for (k = 0; k <= n2; k++) {
             int j;

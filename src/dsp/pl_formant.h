@@ -28,11 +28,12 @@
  * ---------------------------------------------------------------------------
  * VERFAHREN (reelles Cepstrum)
  * ---------------------------------------------------------------------------
- *   1. Max-Filter ueber +-PL_FORMANT_PEAK_WIN Bins (fuellt die Teilton-
- *      Luecken), dann log|X[k]| mit Pre-Emphasis (Neigung herausrechnen).
+ *   1. Max-Filter ueber +-peakWin Bins (zeit-/frequenzskaliert, Anker
+ *      +-6 Bins bei 4096/48 kHz = +-70,3125 Hz; fuellt die Teilton-Luecken),
+ *      dann log|X[k]| mit Pre-Emphasis (Neigung herausrechnen).
  *   2. Rueckwaertstransformation der Laenge N -> Cepstrum c[n].
- *   3. Lifter: nur die niedrigen Quefrenzen behalten (siehe
- *      PL_FORMANT_LIFTER_DIVISOR). Der Uebergang ist eine halbe
+ *   3. Lifter: nur die niedrigen Quefrenzen behalten (5,3333 ms, Anker
+ *      256 Samples bei 48 kHz). Der Uebergang ist eine halbe
  *      Cosinus-Flanke, damit die geschaetzte Huelle keine Rechteck-Ripples
  *      (Gibbs) bekommt.
  *   4. Vorwaertstransformation -> log-Huelle je Bin.
@@ -88,34 +89,34 @@ extern "C" {
 /*                        Konstanten der Huellschaetzung                      */
 /* ========================================================================== */
 
+/** Default-Abtastrate fuer die Geometrie-Skalierung, in Hz. */
+#define PL_FORMANT_DEFAULT_SR       ( 48000.0f )
+
 /**
- * Lifter-Grenze als Bruchteil der FFT-Laenge N: die Huelle behaelt alle
- * Quefrenzen |q| <= N / PL_FORMANT_LIFTER_DIVISOR.
+ * Zeitbasierte Lifter-Grenze in Sekunden (Paket E.4).
  *
- * Begruendung (N/16, bei N = 4096 also 256 Samples = 5,33 ms bei 48 kHz;
- * frueher N/32 = 2,67 ms):
- *  - Die Teiltonstruktur sitzt bei der Grundperiode 1/f0 und ihren
- *    Vielfachen, also bei LANGEN Quefrenzen. Die tiefste Teststimme hat
- *    130,81 Hz -> 7,6 ms = 367 Samples. Die Grenze muss darunter liegen,
- *    sonst bleibt die Teiltonstruktur in der Huelle und das Begradigen
- *    wirkt nicht. 5,33 ms = Faktor 1,4 unter der Grundperiode.
- *  - Innerhalb dieses Rahmens gilt: Je LAENGER der Lifter, desto schmaler
- *    die Glaettung im Frequenzbereich (Breite rund SR/L: 187 Hz statt
- *    375 Hz). Eine Formantbreite von 150 Hz wird dadurch nicht mehr
- *    plattgebuegelt; der zweite Berg (1200/2000 Hz) bleibt in seiner Hoehe
- *    erhalten. Gemessen (WP-60): Mit N/32 lag der Fehler bei +12 HT bei
- *    159 ct, mit N/16 bei 94 ct.
- *  - Die Bindung an N (statt an eine feste Millisekundenzahl) ist Absicht:
- *    ein laengeres Fenster loest feinere Huellstruktur auf und darf mehr
- *    Quefrenzen behalten; die Grenze waechst mit.
+ * Anker: 256 / 48000 = 5,3333 ms (exakt identisch zu 4096/16 bei 48 kHz).
+ * Durch die Bindung an die Zeit statt an N bleibt die Quefrenz-Grenze auch
+ * bei 8192 Samples unterhalb der Grundperiode (kein Teilton-Ripple in der
+ * Huelle) und waechst bei 96 kHz proportional mit der Abtastrate mit.
  */
-#define PL_FORMANT_LIFTER_DIVISOR ( 16 )
+#define PL_FORMANT_LIFTER_TIME_SEC  ( 256.0f / 48000.0f )
 
 /** Untergrenze der Lifter-Laenge in Samples (kleine FFTs). */
-#define PL_FORMANT_LIFTER_MIN     ( 8 )
+#define PL_FORMANT_LIFTER_MIN       ( 8 )
 
 /** Obergrenze der Lifter-Laenge als Anteil von N (Sicherheitsnetz). */
-#define PL_FORMANT_LIFTER_MAX_DIV ( 4 )
+#define PL_FORMANT_LIFTER_MAX_DIV   ( 4 )
+
+/**
+ * Frequenzbasierte halbe Breite des Max-Filters auf dem Betragsspektrum,
+ * in Hz (Paket E.4).
+ *
+ * Anker: 6 * 48000 / 4096 = 70,3125 Hz (exakt +-6 Bins bei 4096/48 kHz).
+ * Skaliert ueber peakWin = round(PL_FORMANT_PEAK_WIN_HZ * N / sr) konsistent
+ * ueber FFT-Groessen 1024..8192 und beliebige Abtastraten.
+ */
+#define PL_FORMANT_PEAK_WIN_HZ      ( 6.0f * 48000.0f / 4096.0f )
 
 /**
  * Absolute Untergrenze eines Betrags vor dem Logarithmieren. 1e-12
@@ -141,18 +142,6 @@ extern "C" {
  * Boost-Klemme der Engine.
  */
 #define PL_FORMANT_LOG_FLOOR_REL  ( 1.0e-8f )
-
-/**
- * Halbe Breite des Max-Filters auf dem Betragsspektrum, in Bins.
- *
- * Vor dem Logarithmieren wird jeder Bin durch das Maximum seiner Nachbarschaft
- * (+-PL_FORMANT_PEAK_WIN Bins) ersetzt. Das fuellt die Luecken zwischen den
- * Teiltonen mit dem jeweiligen Spitzenpegel, sodass die anschliessende
- * Cepstrum-Glaettung die EINHuellende der Teiltonen schaetzt statt deren
- * geometrisches Mittel. +-6 Bins sind bei 4096/48 kHz rund 150 Hz und decken
- * den Teiltonabstand der Teststimmen (110/130 Hz) sicher ab.
- */
-#define PL_FORMANT_PEAK_WIN       ( 6 )
 
 /**
  * Untergrenze der geschaetzten Huelle, relativ zu ihrer eigenen Spitze
@@ -186,8 +175,7 @@ extern "C" {
 /**
  * Lokale Untergrenze der Begradigung: Beim Teilen Betrag/Huelle wird die
  * Huelle nie kleiner als dieses Vielfache des lokalen Spektralgipfels
- * (Max-Filter ueber +-PL_FORMANT_PEAK_WIN Bins, siehe
- * pl_formant_peak_envelope). -40 dB.
+ * (Max-Filter ueber +-peakWin Bins, siehe pl_formant_peak_envelope). -40 dB.
  *
  * Warum: In den Luecken zwischen den Teiltonen ist der Betrag um 60 dB und
  * mehr kleiner als an den Spitzen. Ohne diese Grenze wuerde die Division dort
@@ -237,8 +225,18 @@ void pl_formant_set_mode(PL_Formant* f, int mode);
 /** Liefert die zuletzt gesetzte Betriebsart. */
 int pl_formant_get_mode(const PL_Formant* f);
 
-/** Effektive Lifter-Laenge in Samples (N/32, begrenzt). Diagnose/Test. */
+/**
+ * Setzt die Abtastrate fuer die Zeit-/Frequenzskalierung des Cepstrums
+ * (lifterLen und peakWin). Ungueltige Werte <= 0 werden auf 48000 Hz geklemmt.
+ * Allokationsfrei (lifterW ist auf N/2+1 vorallokiert); jeder Thread/Prepare.
+ */
+void pl_formant_set_sample_rate(PL_Formant* f, float sampleRate);
+
+/** Effektive Lifter-Laenge in Samples (5,333 ms, begrenzt). Diagnose/Test. */
 int pl_formant_lifter_len(const PL_Formant* f);
+
+/** Effektive halbe Breite des Max-Filters in Bins (+-70,3 Hz, begrenzt). */
+int pl_formant_peak_win(const PL_Formant* f);
 
 /** Konfigurierte FFT-Laenge (volle Laenge N). */
 int pl_formant_fft_size(const PL_Formant* f);
@@ -265,7 +263,7 @@ const float* pl_formant_envelope(const PL_Formant* f, int ch);
 
 /**
  * Spitzen-Huellkurve eines Kanals (Max-Filter der Betraege ueber
- * +-PL_FORMANT_PEAK_WIN Bins), Laenge N/2+1 (nur lesend).
+ * +-peakWin Bins), Laenge N/2+1 (nur lesend).
  *
  * Zweck: lokale Untergrenze der Begradigung in den Teilton-Luecken, siehe
  * PL_FORMANT_DIV_FLOOR_REL. Vor der ersten Schaetzung 1.0.
