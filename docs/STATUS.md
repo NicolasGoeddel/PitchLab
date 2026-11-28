@@ -6684,6 +6684,47 @@ Umgesetzt gemäß [PLAN_PACKAGE_D1_POLISH_DETECTION_STATE.md](PLAN_PACKAGE_D1_PO
   - **ASan/UBSan (`6/6 PASS`):** `detection`, `deep_pitch`, `bass_tracking`, `package_c`, `wsola`, `package_d`.
   - **TSan (`3/3 PASS`):** `detection`, `instance`, `package_d`.
 
+---
+
+## Paket E — Phase-Vocoder Peak-Phase-Locking, Transienten-Reset, Modus-Bereinigung & Frequenzskalierter Cepstrum (`feat/package-e-phase-vocoder-locking`)
+
+Umgesetzt gemäß [PLAN_PACKAGE_E_PHASE_VOCODER_LOCKING.md](PLAN_PACKAGE_E_PHASE_VOCODER_LOCKING.md):
+
+1. **E.1 Tracked Peak-Phase-Locking über Bin-Grenzen (`src/dsp/sparta_pitch_shift.{h,c}`):**
+   - Vorallokierte Vorframe-Zustände (`gPrevSynPhase`, `gPrevSynMagn`, `gPrevSynValid`, `0` Audio-Thread-Allokationen).
+   - Aktive Spitzen (`Phase-Lock (1)` und `Gebiet (2)`) suchen in `O(1)` den passenden Vorframe-Peak um `kPrevEst = round(peakA * factorPrevFrame)` und `leaderSyn` (`±8` Bins), erben dessen Synthesephase inkl. exakter Fenstermitten-Parität `(leaderSyn - kMatch) * pi` für das `0..N-1`-Hann-Fenster und schreiten über die wahre Synthesefrequenz fort. Folgebins ergänzen zusätzlich die Paritätskorrektur `((src - peakA) - (k - leaderSyn)) * pi`.
+2. **E.2 Kausaler Spektralflux-Transienten-Phasenreset (`src/dsp/sparta_pitch_shift.{h,c}`):**
+   - Kausaler Detektor auf dem rohen Analyse-Betrag (vor WP-60-Formantbegradigung) mit Hochton-Gewichtung (`w_k = 0.5 + 0.5 * k/n2`), langsamer EMA (`100 ms`), Energie-/Normflux-Schwellen und `~45 ms` Refractory-Cooldown; setzt bei scharfen Einsätzen alle aktiven Synthese-Bins vertikal auf die Fenstermitte `N/2` zurück (`gLastPhase[ch][src] + ((src - k) & 1 ? pi : 0)`). Diagnose-Getter `sparta_pitchShift_debug_lastTransientCount()`.
+3. **E.3 Modus-Bereinigung & Live-Default (`0 = Aus`, `1 = Phase-Lock`, `2 = Gebiet`):**
+   - Redundante Modi `NARROW`/`SLOW`/`GRADIENT` sowie tote `TRAEGE`/`GRADIENT`-Felder entfernt (`SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX = 2`).
+   - `SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT = 0` im C-Kern belassen (`ab_null`, `offline_render`, `instance_render` 100 % bit-identisch); `PluginProcessor::PluginProcessor()` initialisiert die Live-Instanz auf `SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL (1)`, `PluginEditor` zeigt `"Phase-Lock"` mit 3 Einträgen (`Aus`, `Phase-Lock`, `Gebiet`), `tests/phase_coherence_test.c` entsprechend bereinigt. Keine neuen APVTS-Parameter.
+4. **E.4 Frequenz- & Samplerate-skalierter Cepstrum (`src/dsp/pl_formant.{h,c}`):**
+   - Feste Kopplung `N/16` / `±6` Bins durch zeit-/frequenzbasierte Skalierung ersetzt (`PL_FORMANT_LIFTER_TIME_SEC = 256/48000 = 5,3333 ms`, `PL_FORMANT_PEAK_WIN_HZ = 6 * 48000 / 4096 = 70,3125 Hz`), exakt verankert bei `4096 @ 48 kHz` (`lifterLen = 256`, `peakWin = 6`).
+   - `lifterW` wird in `pl_formant_prepare()` auf `n2 + 1` vorallokiert; `pl_formant_set_sample_rate()` aktualisiert Geometrie und Gewichte allokationsfrei und wird aus `sparta_pitchShift_create()` aufgerufen.
+
+**Vorher/Nachher-Messwerte (`tmp/pkg_e_bench.c`, 48 kHz, Block 128, `osamp = 4`, Release):**
+
+| Bereich / Probe | Vorher | Nachher |
+|---|---|---|
+| **E.1** Vibrato `220 Hz ±1,5 st @ 6 Hz` (`+5 st`, `FFT=2048`) RMS-Ripple / Click | `OFF`: `8,09 dB` / `0,312`; `Phase-Lock`: `6,55 dB` / `0,409`; `Gebiet`: `1,18 dB` / `0,348` | `Phase-Lock`: **`1,45 dB`** / **`0,272`**; `Gebiet`: **`0,89 dB`** / **`0,306`** |
+| **E.1** Vibrato (`+5 st`, `FFT=4096`) RMS-Ripple / Click | `OFF`: `12,41 dB` / `0,387`; `Phase-Lock`: `8,05 dB` / `0,388`; `Gebiet`: `3,90 dB` / `0,352` | `Phase-Lock`: **`3,03 dB`** / **`0,351`**; `Gebiet`: **`3,23 dB`** / **`0,321`** |
+| **E.1** Factor-Glide `1,0 → 1,5` (`FFT=2048` / `4096`) RMS-Ripple | `Phase-Lock`: `6,86` / `8,19 dB`; `Gebiet`: `1,81` / `1,55 dB` | `Phase-Lock`: **`2,23`** / **`2,49 dB`**; `Gebiet`: **`1,60`** / **`1,31 dB`** |
+| **E.2** Synth-Pluck `FFT=2048` (`+5 st` / `-5 st`) Pre-Echo | `OFF`: `-6,93` / `-7,81 dB`; `Phase-Lock`: `-12,64` / `-10,67 dB` | `Phase-Lock`: **`-24,64`** / **`-18,12 dB`** (`4/4` Resets); `Gebiet`: **`-24,82`** / **`-27,02 dB`** (`4/4` Resets) |
+| **E.2** Real-Audio-Trigger (`Bass Deep Slap` / `Amazing Grace` / `Melisma` / `E4 Grace`) | — | `16` (alle Slaps) / `3` (Phrasen-Einsätze) / `1` (nur Initial-Einsatz `t=43 ms`, `0` im Vibrato) / **`0`** |
+| **E.4** Cepstrum `FFT=1024` (`+7 st` F1/F2-Err / EnvRipple) | `+6,7` / `+359,2 ct` / `4,03 dB` | **`+15,0`** / **`+8,4 ct`** / **`0,31 dB`** |
+| **E.4** Cepstrum `FFT=2048` (`+7 st` F1/F2-Err / EnvRipple) | `+21,6` / `-182,7 ct` / `2,21 dB` | `+159,5` / **`+18,7 ct`** / **`0,57 dB`** |
+| **E.4** Cepstrum `FFT=4096 @ 48 kHz` (`+7 st` / `-7 st` / Ripple) | `-73,4 / -30,3 ct`, `-23,3 / +5,8 ct`, `0,59 dB` | **`-73,4 / -30,3 ct`**, **`-23,3 / +5,8 ct`**, **`0,59 dB`** (**bit-identisch**) |
+| **E.4** Cepstrum `FFT=8192` (`+7 st` / `-7 st` / EnvRipple) | `+396,1 / -7,6 ct`, `-253,6 / -10,1 ct`, **`60,16 dB`** | **`+89,6 / -23,5 ct`**, **`-71,5 / -7,7 ct`**, **`0,47 dB`** |
+| **E.5** CPU `1v` / `4v` (`FFT=2048`, `128` @ 48 kHz = `2666,7 µs`) | `OFF`: `23,8`/`98,4 µs`; `PL`: `31,4`/`122,9 µs`; `Gebiet`: `26,7`/`97,4 µs` | `OFF`: `21,9`/`91,3 µs` (`0,82`/`3,42%`); `PL`: **`30,9`/`119,6 µs`** (`1,16`/`4,48%`); `Gebiet`: **`24,8`/`99,0 µs`** (`0,93`/`3,71%`) |
+
+**QA & Verifikation (Paket E):**
+- **`tests/package_e_test.c` (`E1–E5`):** **PASS** (`0` RT-Guard-Verstöße).
+- **Gezielte Suite (`package_e`, `phase_coherence`, `formant`, `ab_null`, `offline_render`, `instance_render`, `package_d`, `package_c`, `wsola`, `params_descriptor`, `params_contract`, `state_host`):** **12/12 PASS** (keine Golden-/Referenzänderungen).
+- **`make test` (`NN=0`, `74/83 PASS`, `6 Skipped`) & `make testnn` (`NN=1`, `75/83 PASS`, `5 Skipped` inkl. `formant_nn`):** ausschließlich die 3 vorbestehenden Altlasten (`psync_mod`, `psola_shift`, `psola_mix`).
+- **Core-only (`-DPL_WITH_JUCE=OFF`):** **11/11 PASS** auf den Zieltests (`ab_null`, `offline_render`, `params_*`, `phase_coherence`, `formant`, `instance_render`, `package_c`, `wsola`, `package_d`, `package_e`).
+- **Plugin-Builds:** `make` (`NN=0`) und `make buildnn` (`NN=1`) **PASS** (VST3, LV2, Standalone).
+- **ASan/UBSan (`3/3 PASS`):** `phase_coherence`, `formant`, `package_e`.
+
 
 
 
