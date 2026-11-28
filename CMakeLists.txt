@@ -184,6 +184,7 @@ add_library(pl_dsp STATIC
     src/dsp/pl_psola.c
     src/dsp/pl_psync.c
     src/dsp/pl_wsola.c
+    src/dsp/pl_multires.c
     src/dsp/pl_transient_bypass.c
     src/dsp/pl_lpc.c
     src/dsp/pl_poly_engine.c
@@ -220,6 +221,7 @@ set_source_files_properties(
     src/dsp/sparta_pitch_shift.c
     src/dsp/pitch_shifter_codec.c
     src/dsp/pl_formant.c
+    src/dsp/pl_multires.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
 )
 

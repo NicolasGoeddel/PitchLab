@@ -124,6 +124,8 @@ typedef struct _sparta_pitchShift_data
 
     float olaScale;             /* 1 / COLA-Summe von w^2 */
     float outputGain;           /* linearer Ausgangstrimm (Default 1.0) */
+    float* bandGain;            /* Paket F: vorallokierte Bandmaske (N/2 + 1) */
+    int bandMaskEnabled;        /* 0 = Aus (bit-identisch), 1 = aktiv */
 
 } sparta_pitchShift_data;
 
@@ -163,6 +165,10 @@ void sparta_pitchShift_create
     h->lastPeakCount = 0;
     h->lastTransientCount = 0;
     h->outputGain = 1.0f;
+    h->bandMaskEnabled = 0;
+    h->bandGain = (float*)malloc1d((size_t)(fftFrameSize / 2 + 1) * sizeof(float));
+    for (p = 0; p <= fftFrameSize / 2; p++)
+        h->bandGain[p] = 1.0f;
 
     /* WP-60 / Paket E.4: Formant-Stufe vorallokieren und Samplerate setzen */
     h->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
@@ -268,6 +274,7 @@ void sparta_pitchShift_destroy
         free(h->gRmsEma);
         free(h->gPrevEnergy);
         free(h->gTransientCooldown);
+        free(h->bandGain);
         free(h);
         h = NULL;
         *hSmb = NULL;
@@ -1279,6 +1286,16 @@ void sparta_pitchShift_apply
                     }
                 }
 
+                if (h->bandMaskEnabled && h->bandGain != NULL) {
+                    for (k = 0; k <= fftFrameSize2; k++) {
+                        const float g = h->bandGain[k];
+                        const float re = crealf(h->gFFTworksp_fd[ch][k]);
+                        const float im = cimagf(h->gFFTworksp_fd[ch][k]);
+
+                        h->gFFTworksp_fd[ch][k] = cmplxf(re * g, im * g);
+                    }
+                }
+
                 for (k = fftFrameSize2 + 1; k < h->fftFrameSize; k++)
                     h->gFFTworksp_fd[ch][k] = cmplxf(0.0f, 0.0f);
 
@@ -1432,4 +1449,89 @@ double sparta_pitchShift_debug_maxAbsSumPhase(void* hSmb)
         }
     }
     return maxAbs;
+}
+
+void sparta_pitchShift_setOutputBandMask(void* hSmb,
+                                         int mode,
+                                         float fLoHz,
+                                         float fHiHz)
+{
+    sparta_pitchShift_data *h = (sparta_pitchShift_data*)(hSmb);
+    int k, n2;
+    double binHz, lo, hi;
+
+    if (h == NULL || h->bandGain == NULL)
+        return;
+
+    n2 = h->fftFrameSize / 2;
+    if (mode != SPARTA_PITCH_SHIFT_BAND_MASK_LOW
+        && mode != SPARTA_PITCH_SHIFT_BAND_MASK_HIGH) {
+        h->bandMaskEnabled = 0;
+        for (k = 0; k <= n2; k++)
+            h->bandGain[k] = 1.0f;
+        return;
+    }
+
+    lo = (isfinite(fLoHz) && fLoHz > 0.0f) ? (double)fLoHz : 0.0;
+    hi = (isfinite(fHiHz) && fHiHz > (float)lo) ? (double)fHiHz : lo;
+    binHz = (h->fftFrameSize > 0)
+        ? ((double)h->sampleRate / (double)h->fftFrameSize)
+        : 0.0;
+
+    for (k = 0; k <= n2; k++) {
+        double f = (double)k * binHz;
+        double g;
+
+        if (f <= lo) {
+            g = (mode == SPARTA_PITCH_SHIFT_BAND_MASK_LOW) ? 1.0 : 0.0;
+        } else if (f >= hi) {
+            g = (mode == SPARTA_PITCH_SHIFT_BAND_MASK_LOW) ? 0.0 : 1.0;
+        } else {
+            double u = (f - lo) / (hi - lo);
+            double c = 0.5 * (1.0 + cos(SAF_PId * u));
+            g = (mode == SPARTA_PITCH_SHIFT_BAND_MASK_LOW) ? c : (1.0 - c);
+        }
+        h->bandGain[k] = (float)g;
+    }
+    h->bandMaskEnabled = 1;
+}
+
+void sparta_pitchShift_reset(void* hSmb)
+{
+    sparta_pitchShift_data *h = (sparta_pitchShift_data*)(hSmb);
+    int ch, p, n2;
+
+    if (h == NULL)
+        return;
+
+    n2 = h->fftFrameSize / 2;
+    for (ch = 0; ch < h->nCH; ch++) {
+        h->gRover[ch] = h->inFifoLatency;
+        memset(h->gInFIFO[ch], 0, (size_t)h->fftFrameSize * sizeof(float));
+        memset(h->gOutFIFO[ch], 0, (size_t)h->fftFrameSize * sizeof(float));
+        memset(h->gOutputAccum[ch], 0, (size_t)(2 * h->fftFrameSize) * sizeof(float));
+        memset(h->gLastPhase[ch], 0, (size_t)(n2 + 1) * sizeof(float));
+        memset(h->gSumPhase[ch], 0, (size_t)(n2 + 1) * sizeof(double));
+        memset(h->gAnaFreq[ch], 0, (size_t)h->fftFrameSize * sizeof(float));
+        memset(h->gAnaMagn[ch], 0, (size_t)h->fftFrameSize * sizeof(float));
+        memset(h->gSynFreq[ch], 0, (size_t)h->fftFrameSize * sizeof(float));
+        memset(h->gSynMagn[ch], 0, (size_t)h->fftFrameSize * sizeof(float));
+        memset(h->gSynFreqW[ch], 0, (size_t)h->fftFrameSize * sizeof(double));
+        memset(h->gAnaLeader[ch], 0, (size_t)(n2 + 1) * sizeof(int));
+        memset(h->gPrevSynPhase[ch], 0, (size_t)(n2 + 1) * sizeof(double));
+        memset(h->gPrevSynMagn[ch], 0, (size_t)(n2 + 1) * sizeof(float));
+        memset(h->gPrevAnaMagn[ch], 0, (size_t)(n2 + 1) * sizeof(float));
+        for (p = 0; p <= n2; p++) {
+            h->gGebietSrc[ch][p] = -1;
+            h->gGebietLeadSyn[ch][p] = p;
+        }
+        h->gPrevSynValid[ch] = 0;
+        h->gPrevAnaValid[ch] = 0;
+        h->gFluxEma[ch] = 0.0f;
+        h->gRmsEma[ch] = 0.0f;
+        h->gPrevEnergy[ch] = 0.0f;
+        h->gTransientCooldown[ch] = 0;
+    }
+    h->lastPeakCount = 0;
+    h->lastTransientCount = 0;
 }

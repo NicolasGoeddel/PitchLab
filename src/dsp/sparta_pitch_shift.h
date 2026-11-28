@@ -333,6 +333,30 @@ void sparta_pitchShift_setFormantMode(void* hSmb, int mode);
  */
 int sparta_pitchShift_getFormantMode(void* hSmb);
 
+/**
+ * Paket F: Optionale Ausgangsspektrum-Bandmaske (Post-Shift-Crossover).
+ *   0 = AUS (bit-identisch zum bisherigen Phase Vocoder)
+ *   1 = Tiefpass (1.0 bis fLoHz, Raised-Cosine-Flanke bis fHiHz, 0.0 darueber)
+ *   2 = Hochpass (exaktes Amplituden-Komplement zu 1)
+ *
+ * Pre-computes bandGain[0..N/2] auf dem Control-Thread; im Audio-Pfad nur
+ * Multiplikation (keine Allokation, keine Trigonometrie).
+ */
+#define SPARTA_PITCH_SHIFT_BAND_MASK_OFF  ( 0 )
+#define SPARTA_PITCH_SHIFT_BAND_MASK_LOW  ( 1 )
+#define SPARTA_PITCH_SHIFT_BAND_MASK_HIGH ( 2 )
+
+void sparta_pitchShift_setOutputBandMask(void* hSmb,
+                                         int mode,
+                                         float fLoHz,
+                                         float fHiHz);
+
+/**
+ * Setzt alle internen FIFOs, Phasenakkumulatoren und Detektorzustaende
+ * allokationsfrei auf 0 zurueck (z. B. beim Voice-Reset / Pfad-Wiederanlauf).
+ */
+void sparta_pitchShift_reset(void* hSmb);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif /* __cplusplus */
