@@ -1,19 +1,22 @@
-"""Exportiert ein trainiertes Formant-Modell als C-Header (WP-75).
+"""Exportiert ein oder mehrere trainierte Formant-Modelle als C-Header.
 
-Liest ``formant_model_<rate>.json`` (v3-Format, siehe ``train.py``) und
-schreibt ein ``static const float``-Array nach
-``src/dsp/pl_formant_weights.h``. Der DSP-Kern bindet den Header nur bei
-gesetztem ``PL_ENABLE_FORMANT_NN`` ein; es gibt damit keine Laufzeit-
-Abhaengigkeit von Python, kein JSON-Parsing und keine Allokation.
+Liest alle ``*.json`` aus ``models/formant/`` (Default) und schreibt daraus
+``src/dsp/pl_formant_weights.h``. Der Header enthaelt:
 
-Die Pruefung ist bewusst streng: Schichtfolge, Ein-/Ausgangsform und die
-Reihenfolge der Merkmale muessen zum C-Kern passen. Ein stiller Mismatch
-wuerde das Audio zerschiessen, deshalb bricht das Skript bei Abweichung ab.
+- in JEDEM Build (NN=0 und NN=1) die Modellnamen (``PL_FNN_MODEL_NAMES`` und
+  die Makros ``PL_FNN_NAME_<i>``), damit Parameter-Deskriptor und UI in beiden
+  Builds identische Choice-Listen zeigen;
+- nur bei ``PL_ENABLE_FORMANT_NN`` die schweren Float-Arrays und die
+  Registry ``PL_FNN_MODELS`` (Zeiger, kein Laufzeit-IO).
+
+Der Anzeigename kommt ausschliesslich aus dem Dateinamen: ``_`` wird zu
+Leerzeichen, ``Default`` steht zuerst, danach alphabetisch (case-insensitiv).
 
 Aufruf::
 
     uv run pitchlab-export-weights
-    uv run pitchlab-export-weights --model build-dg/models/formant_model_48000.json
+    uv run pitchlab-export-weights --models-dir ../models/formant
+    uv run pitchlab-export-weights --input build-dg/models/formant_model_48000.json
 """
 
 from __future__ import annotations
@@ -36,7 +39,30 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
-def _check_model(model: dict) -> list[dict]:
+def display_name(stem: str) -> str:
+    """Dateistamm -> Anzeigename (``_`` -> Leerzeichen)."""
+    return stem.replace("_", " ")
+
+
+def _model_sort_key(path: Path):
+    stem = path.stem
+    return (0 if stem.lower() == "default" else 1, stem.lower(), stem)
+
+
+def collect_models(models_dir: Path, single: Path | None) -> list[Path]:
+    if single is not None:
+        if not single.is_file():
+            raise SystemExit(f"Fehler: Modell nicht gefunden: {single}")
+        return [single]
+    if not models_dir.is_dir():
+        raise SystemExit(f"Fehler: Modell-Verzeichnis nicht gefunden: {models_dir}")
+    files = sorted(models_dir.glob("*.json"), key=_model_sort_key)
+    if not files:
+        raise SystemExit(f"Fehler: keine *.json in {models_dir}")
+    return files
+
+
+def _check_model(model: dict, path: Path) -> list[dict]:
     """Form und Schichtfolge pruefen; gibt die dense-Schichten zurueck."""
     errors: list[str] = []
     if model.get("format") != "pitchlab-formant-mlp":
@@ -46,10 +72,7 @@ def _check_model(model: dict) -> list[dict]:
     if model.get("out_shape") != [N_COEF]:
         errors.append(f"out_shape {model.get('out_shape')} != [{N_COEF}]")
     if model.get("feature_order") != EXPECTED_FEATURES:
-        errors.append(
-            "feature_order passt nicht zum C-Kern: "
-            f"{model.get('feature_order')}"
-        )
+        errors.append("feature_order passt nicht zum C-Kern")
     for key in ("input_mean", "input_std", "center_mean", "center_std"):
         if len(model.get(key, [])) != (N_IN if key.startswith("input") else N_COEF):
             errors.append(f"{key} hat die falsche Laenge")
@@ -64,15 +87,11 @@ def _check_model(model: dict) -> list[dict]:
                 errors.append(f"Schichtfolge: dense erwartet, {kind!r} gefunden")
                 break
             if layer.get("layout") != "[eingang][ausgang]":
-                errors.append(
-                    f"Schicht {layer.get('name')}: layout "
-                    f"{layer.get('layout')!r} != '[eingang][ausgang]'"
-                )
+                errors.append(f"Schicht {layer.get('name')}: layout ungueltig")
             dense.append(layer)
-        else:
-            if kind != "tanh":
-                errors.append(f"Schichtfolge: tanh erwartet, {kind!r} gefunden")
-                break
+        elif kind != "tanh":
+            errors.append(f"Schichtfolge: tanh erwartet, {kind!r} gefunden")
+            break
         expect_dense = not expect_dense
 
     if not dense:
@@ -80,16 +99,11 @@ def _check_model(model: dict) -> list[dict]:
     else:
         dims = [len(d.get("weights", [])) for d in dense]
         outs = [len(d.get("weights", [[0]])[0]) for d in dense]
-        if dims[0] != N_IN:
-            errors.append(f"erste Schicht: Eingang {dims[0]} != {N_IN}")
-        if outs[-1] != N_COEF:
-            errors.append(f"letzte Schicht: Ausgang {outs[-1]} != {N_COEF}")
+        if [dims[0], *outs] != [65, 64, 128, 64, 64]:
+            errors.append(f"Schichtformen {[dims[0], *outs]} != [65,64,128,64,64]")
         for idx in range(1, len(dense)):
             if dims[idx] != outs[idx - 1]:
-                errors.append(
-                    f"Schicht {idx}: Eingang {dims[idx]} != "
-                    f"Ausgang {outs[idx - 1]} der Vorschicht"
-                )
+                errors.append(f"Schicht {idx}: Eingang passt nicht zur Vorschicht")
         for idx, d in enumerate(dense):
             if len(d.get("bias", [])) != outs[idx]:
                 errors.append(f"Schicht {idx}: bias-Laenge passt nicht")
@@ -98,13 +112,13 @@ def _check_model(model: dict) -> list[dict]:
                     errors.append(f"Schicht {idx}: Zeilenlaenge inkonsistent")
                     break
     if errors:
-        raise SystemExit("Modell passt nicht zum C-Kern:\n  - " + "\n  - ".join(errors))
+        raise SystemExit(
+            f"{path.name} passt nicht zum C-Kern:\n  - " + "\n  - ".join(errors)
+        )
     return dense
 
 
 def _c_float(v: float) -> str:
-    """C-Literal mit float-Suffix; ganze Zahlen bekommen einen Dezimalpunkt
-    (``1f`` waere in C kein gueltiges float-Literal, ``1.0f`` schon)."""
     if not math.isfinite(v):
         raise SystemExit(f"Modell enthaelt keinen endlichen Wert: {v!r}")
     s = f"{v:.9g}"
@@ -114,7 +128,6 @@ def _c_float(v: float) -> str:
 
 
 def _fmt(values: list[float], per_line: int = 8) -> str:
-    """Werte als C-Array-Body, 9 signifikante Stellen (float32-Rundlauf)."""
     parts = [_c_float(v) for v in values]
     lines = []
     for start in range(0, len(parts), per_line):
@@ -123,7 +136,6 @@ def _fmt(values: list[float], per_line: int = 8) -> str:
 
 
 def _sha256(arrays: list[list[float]]) -> str:
-    """Pruefsumme ueber die float32-Bytes in fester Reihenfolge."""
     h = hashlib.sha256()
     for arr in arrays:
         for v in arr:
@@ -131,96 +143,123 @@ def _sha256(arrays: list[list[float]]) -> str:
     return h.hexdigest()
 
 
-def export(model_path: Path, out_path: Path) -> Path:
-    model = json.loads(model_path.read_text(encoding="utf-8"))
-    dense = _check_model(model)
-
-    # Alle float32-Werte in fester Reihenfolge einsammeln (fuer die Pruefsumme).
-    flat_lists: list[list[float]] = []
-    layer_arrays: list[tuple[list[float], list[float]]] = []
-    for d in dense:
-        weights = [float(v) for row in d["weights"] for v in row]
-        bias = [float(v) for v in d["bias"]]
-        layer_arrays.append((weights, bias))
-        flat_lists.extend([weights, bias])
-    for key in ("input_mean", "input_std", "center_mean", "center_std"):
-        flat_lists.append([float(v) for v in model[key]])
-    digest = _sha256(flat_lists)
-
-    n_in = len(dense[0]["weights"])
-    n_out = len(dense[-1]["weights"][0])
-    n_dense = len(dense)
-    n_params = sum(len(w) + len(b) for w, b in layer_arrays)
-    # Schichtformen fuer die generische Schleife im C-Kern.
-    dims = [len(d["weights"]) for d in dense]
-    outs = [len(d["weights"][0]) for d in dense]
+def export(models_dir: Path, out_path: Path, single: Path | None = None) -> Path:
+    paths = collect_models(models_dir, single)
+    models: list[tuple[Path, dict, list[dict]]] = []
+    for path in paths:
+        model = json.loads(path.read_text(encoding="utf-8"))
+        models.append((path, model, _check_model(model, path)))
 
     lines: list[str] = []
     lines.append("/*")
-    lines.append(" * PitchLab - WP-75: Gewichte des Formant-Mappings (GENERIERT).")
+    lines.append(" * PitchLab - Multi-Modell-Registry der Formant-Modelle (GENERIERT).")
     lines.append(" *")
-    lines.append(" * Erzeugt von ml/src/pitchlab_ml/export_weights.py aus")
-    lines.append(f" *   {model_path.name}  (Rate {model.get('rate')} Hz)")
+    lines.append(" * Erzeugt von ml/src/pitchlab_ml/export_weights.py aus:")
+    for path, _, _ in models:
+        lines.append(f" *   {path.name}")
     lines.append(" * NICHT von Hand bearbeiten - nach einem neuen Training neu erzeugen.")
     lines.append(" *")
-    lines.append(" * Anordnung wie im JSON und wie bei RTNeural: [eingang][ausgang].")
-    lines.append(" * Der C-Kern rechnet out[j] = sum_i x[i] * w[i*out + j] + b[j].")
-    lines.append(" *")
-    lines.append(f" * Eingang ({n_in}): z_k1..z_k{n_out} = (k - center_mean) / center_std,")
-    lines.append(" *               dann log2(f0_ziel / f0_quelle) in Oktaven.")
-    lines.append(f" * Ausgang ({n_out}): Differenz der normierten Koeffizienten;")
-    lines.append(" *               z_ziel = z_quelle + Ausgang, k_ziel = z_ziel*std+mean.")
+    lines.append(" * Modellnamen stehen in JEDEM Build bereit; die Float-Arrays nur bei")
+    lines.append(" * PL_ENABLE_FORMANT_NN. Ein Modellwechsel tauscht nur einen const-Zeiger.")
     lines.append(" */")
     lines.append("")
     lines.append("#ifndef PL_FORMANT_WEIGHTS_H_INCLUDED")
     lines.append("#define PL_FORMANT_WEIGHTS_H_INCLUDED")
     lines.append("")
-    lines.append(f"#define PL_FNN_RATE            ( {int(model.get('rate', 0))} )")
+    lines.append(f"#define PL_FNN_MODEL_COUNT ( {len(models)} )")
+    for idx, (path, _, _) in enumerate(models):
+        lines.append(f'#define PL_FNN_NAME_{idx} "{display_name(path.stem)}"')
+    names = ", ".join(f"PL_FNN_NAME_{i}" for i in range(len(models)))
+    lines.append("static const char* const "
+                 "PL_FNN_MODEL_NAMES[PL_FNN_MODEL_COUNT] = {")
+    lines.append("    " + names + ",")
+    lines.append("};")
+    lines.append("")
+    lines.append("#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN")
+    lines.append("")
+
+    _, first, first_dense = models[0]
+    n_in = len(first_dense[0]["weights"])
+    n_out = len(first_dense[-1]["weights"][0])
+    n_dense = len(first_dense)
+    n_params = sum(
+        len(d["weights"]) * len(d["weights"][0]) + len(d["bias"]) for d in first_dense
+    )
+    first_flat: list[list[float]] = []
+    for d in first_dense:
+        first_flat.append([float(v) for row in d["weights"] for v in row])
+        first_flat.append([float(v) for v in d["bias"]])
+    for key in ("input_mean", "input_std", "center_mean", "center_std"):
+        first_flat.append([float(v) for v in first[key]])
+    digest = _sha256(first_flat)
+
+    lines.append(f"#define PL_FNN_RATE            ( {int(first.get('rate', 0))} )")
     lines.append(f"#define PL_FNN_IN              ( {n_in} )")
     lines.append(f"#define PL_FNN_OUT             ( {n_out} )")
     lines.append(f"#define PL_FNN_DENSE_LAYERS    ( {n_dense} )")
     lines.append(f"#define PL_FNN_PARAM_COUNT     ( {n_params} )")
-    lines.append(f"#define PL_FNN_MAX_WIDTH       ( {max(outs)} )")
+    lines.append(f"#define PL_FNN_MAX_WIDTH       ( 128 )")
     lines.append(f'#define PL_FNN_SHA256          "{digest}"')
     lines.append("")
-    lines.append("/* Schichtformen: Eingang und Ausgang je dense-Schicht. Der C-Kern")
-    lines.append(" * rechnet die Schleife generisch darueber, damit ein anderes Netz nur")
-    lines.append(" * einen neuen Header braucht. */")
-    lines.append("static const int pl_fnn_layer_in[PL_FNN_DENSE_LAYERS] = {")
-    lines.append("    " + ", ".join(str(d) for d in dims) + ",")
-    lines.append("};")
-    lines.append("static const int pl_fnn_layer_out[PL_FNN_DENSE_LAYERS] = {")
-    lines.append("    " + ", ".join(str(o) for o in outs) + ",")
-    lines.append("};")
+    lines.append("typedef struct PL_FormantModelWeights {")
+    lines.append("    const char*  name;")
+    lines.append("    const float* inMean;")
+    lines.append("    const float* inStd;")
+    lines.append("    const float* outMean;")
+    lines.append("    const float* outStd;")
+    lines.append("    const float* w0;")
+    lines.append("    const float* b0;")
+    lines.append("    const float* w1;")
+    lines.append("    const float* b1;")
+    lines.append("    const float* w2;")
+    lines.append("    const float* b2;")
+    lines.append("    const float* w3;")
+    lines.append("    const float* b3;")
+    lines.append("} PL_FormantModelWeights;")
     lines.append("")
-    lines.append("static const float pl_fnn_center_mean[PL_FNN_OUT] = {")
-    lines.append(_fmt([float(v) for v in model["center_mean"]]))
-    lines.append("};")
-    lines.append("static const float pl_fnn_center_std[PL_FNN_OUT] = {")
-    lines.append(_fmt([float(v) for v in model["center_std"]]))
-    lines.append("};")
-    lines.append("static const float pl_fnn_input_mean[PL_FNN_IN] = {")
-    lines.append(_fmt([float(v) for v in model["input_mean"]]))
-    lines.append("};")
-    lines.append("static const float pl_fnn_input_std[PL_FNN_IN] = {")
-    lines.append(_fmt([float(v) for v in model["input_std"]]))
-    lines.append("};")
-    lines.append("")
-    for idx, (weights, bias) in enumerate(layer_arrays):
-        lines.append(f"static const float pl_fnn_w{idx + 1}[{len(weights)}] = {{")
-        lines.append(_fmt(weights, per_line=6))
+
+    for idx, (path, model, dense) in enumerate(models):
+        lines.append(f"/* Modell {idx}: {display_name(path.stem)} ({path.name}) */")
+        lines.append(f"static const float pl_fnn_m{idx}_input_mean[PL_FNN_IN] = {{")
+        lines.append(_fmt([float(v) for v in model["input_mean"]]))
         lines.append("};")
-        lines.append(f"static const float pl_fnn_b{idx + 1}[{len(bias)}] = {{")
-        lines.append(_fmt(bias, per_line=6))
+        lines.append(f"static const float pl_fnn_m{idx}_input_std[PL_FNN_IN] = {{")
+        lines.append(_fmt([float(v) for v in model["input_std"]]))
         lines.append("};")
+        lines.append(f"static const float pl_fnn_m{idx}_center_mean[PL_FNN_OUT] = {{")
+        lines.append(_fmt([float(v) for v in model["center_mean"]]))
+        lines.append("};")
+        lines.append(f"static const float pl_fnn_m{idx}_center_std[PL_FNN_OUT] = {{")
+        lines.append(_fmt([float(v) for v in model["center_std"]]))
+        lines.append("};")
+        for layer_idx, d in enumerate(dense):
+            weights = [float(v) for row in d["weights"] for v in row]
+            bias = [float(v) for v in d["bias"]]
+            lines.append(
+                f"static const float pl_fnn_m{idx}_w{layer_idx}[{len(weights)}] = {{"
+            )
+            lines.append(_fmt(weights, per_line=6))
+            lines.append("};")
+            lines.append(
+                f"static const float pl_fnn_m{idx}_b{layer_idx}[{len(bias)}] = {{"
+            )
+            lines.append(_fmt(bias, per_line=6))
+            lines.append("};")
         lines.append("")
-    lines.append("/* Zeigertabellen fuer die generische Schichtschleife im C-Kern. */")
-    lines.append("static const float* const pl_fnn_layer_w[PL_FNN_DENSE_LAYERS] = {")
-    lines.append("    " + ", ".join(f"pl_fnn_w{i + 1}" for i in range(n_dense)) + ",")
+
+    lines.append("static const PL_FormantModelWeights "
+                 "PL_FNN_MODELS[PL_FNN_MODEL_COUNT] = {")
+    for idx in range(len(models)):
+        lines.append(
+            "    { PL_FNN_NAME_%d, pl_fnn_m%d_input_mean, pl_fnn_m%d_input_std, "
+            "pl_fnn_m%d_center_mean, pl_fnn_m%d_center_std, "
+            "pl_fnn_m%d_w0, pl_fnn_m%d_b0, pl_fnn_m%d_w1, pl_fnn_m%d_b1, "
+            "pl_fnn_m%d_w2, pl_fnn_m%d_b2, pl_fnn_m%d_w3, pl_fnn_m%d_b3 },"
+            % (idx, idx, idx, idx, idx, idx, idx, idx, idx, idx, idx, idx, idx)
+        )
     lines.append("};")
-    lines.append("static const float* const pl_fnn_layer_b[PL_FNN_DENSE_LAYERS] = {")
-    lines.append("    " + ", ".join(f"pl_fnn_b{i + 1}" for i in range(n_dense)) + ",")
-    lines.append("};")
+    lines.append("")
+    lines.append("#endif /* PL_ENABLE_FORMANT_NN */")
     lines.append("")
     lines.append("#endif /* PL_FORMANT_WEIGHTS_H_INCLUDED */")
     lines.append("")
@@ -234,13 +273,15 @@ def build_parser() -> argparse.ArgumentParser:
     root = _repo_root()
     p = argparse.ArgumentParser(
         prog="pitchlab-export-weights",
-        description=("Exportiert formant_model_<rate>.json als C-Header fuer "
-                     "den DSP-Kern (PL_ENABLE_FORMANT_NN)."),
+        description=("Exportiert alle Formant-Modelle aus models/formant/ als "
+                     "C-Header fuer den DSP-Kern (PL_ENABLE_FORMANT_NN)."),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    p.add_argument("--model", type=Path,
-                   default=root / "build-dg" / "models" / "formant_model_48000.json",
-                   help="Modell-JSON aus pitchlab-train")
+    p.add_argument("--models-dir", type=Path,
+                   default=root / "models" / "formant",
+                   help="Verzeichnis mit *.json (ein Modell je Datei)")
+    p.add_argument("--input", type=Path, default=None,
+                   help="Optional: nur diese eine Modell-JSON exportieren")
     p.add_argument("--out", type=Path,
                    default=root / "src" / "dsp" / "pl_formant_weights.h",
                    help="Ziel-Header")
@@ -249,11 +290,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if not args.model.is_file():
-        print(f"Fehler: Modell nicht gefunden: {args.model}", file=sys.stderr)
-        return 2
     try:
-        path = export(args.model, args.out)
+        path = export(args.models_dir, args.out, args.input)
     except SystemExit as exc:
         print(str(exc), file=sys.stderr)
         return 2

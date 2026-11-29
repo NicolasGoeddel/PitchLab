@@ -38,6 +38,15 @@ typedef struct PL_BeatboxSep PL_BeatboxSep;
  *   2048 @ >  50 kHz (21.3 ms @ 96 kHz). */
 int pl_beatbox_sep_nominal_latency(double sampleRate);
 
+/* Paket H: Betriebsart. 0 = Aus (inaktiv), 1 = Nativ (reiner C11-DSP-Fallback),
+ * 2..1+M = NN-Modell (Index = mode - 2) aus PL_BBNN_MODELS. In einem NN=0-Build
+ * faellt mode >= 2 sauber auf "Nativ" zurueck. Ein Wechsel der Betriebsart
+ * tauscht nur Zeiger/Index; Latenz bleibt identisch, kein Neuaufbau noetig. */
+int  pl_beatbox_sep_model_count(void);
+const char* pl_beatbox_sep_model_name(int index);
+void pl_beatbox_sep_set_mode(PL_BeatboxSep* s, int mode);
+int  pl_beatbox_sep_get_mode(const PL_BeatboxSep* s);
+
 /* Erzeugt einen vorallokierten Separator fuer `sampleRate` und `hopSize`
  * (Default 128). Rueckgabe NULL bei Fehler / Speichermangel. */
 PL_BeatboxSep* pl_beatbox_sep_create(double sampleRate, int hopSize);

@@ -7,6 +7,8 @@
  * exakt wie in der bisherigen createParameterLayout() bzw. den Editor-Strings.
  */
 #include "pl_params.h"
+#include "../dsp/pl_formant_weights.h"   /* Modellnamen (in beiden Builds) */
+#include "../dsp/pl_beatbox_weights.h"
 
 #include <string.h>
 
@@ -28,18 +30,73 @@ static const char* const kVoiceMixChoices[] =
  * bleiben unveraendert, damit alte Presets denselben Motor waehlen. */
 static const char* const kEngineMotorChoices[] =
     { "Phase Vocoder", "PSOLA", "Pitch-Sync FFT", "WSOLA", "Multi-Res FFT" };
-/* WP-61: Reihenfolge = Formant-Modus (0 = aus, 1 = bewahren, 2 = entfernen). */
+/* WP-61/Paket H: Formant-Modus (0 = Aus, 1 = Bewahren, 2 = Entfernen).
+ * Die fruehere NN-Variante ist das separate Feld `formantModel`. */
 static const char* const kFormantModeChoices[] =
-    { "aus", "bewahren", "entfernen", "bewahren (NN)" };
+    { "Aus", "Bewahren", "Entfernen" };
+/* Paket H: Formant-Modellwahl. 0 = Nativ, danach alle einkompilierten
+ * Modellnamen (in beiden Builds identisch -> portable Presets). */
+static const char* const kFormantModelChoices[] = {
+    "Nativ",
+#if PL_FNN_MODEL_COUNT > 0
+    PL_FNN_NAME_0,
+#endif
+#if PL_FNN_MODEL_COUNT > 1
+    PL_FNN_NAME_1,
+#endif
+#if PL_FNN_MODEL_COUNT > 2
+    PL_FNN_NAME_2,
+#endif
+#if PL_FNN_MODEL_COUNT > 3
+    PL_FNN_NAME_3,
+#endif
+#if PL_FNN_MODEL_COUNT > 4
+    PL_FNN_NAME_4,
+#endif
+#if PL_FNN_MODEL_COUNT > 5
+    PL_FNN_NAME_5,
+#endif
+#if PL_FNN_MODEL_COUNT > 6
+    PL_FNN_NAME_6,
+#endif
+#if PL_FNN_MODEL_COUNT > 7
+    PL_FNN_NAME_7,
+#endif
+};
 /* Paket M: Aftertouch-Ziel (0 = Aus, 1 = Lautstaerke, 2 = Vibrato). */
 static const char* const kAftertouchModeChoices[] =
     { "Aus", "Lautstaerke", "Vibrato" };
 /* Paket F.1c: Multi-Res Hochband-FFT-Auswahl (0 = Auto, 1..3 = fest). */
 static const char* const kMultiResShortFftChoices[] =
     { "Auto", "512", "1024", "2048" };
-/* Paket G: Beatbox Bypass (0 = Aus, 1 = An). */
-static const char* const kBeatboxBypassChoices[] =
-    { "Aus", "An" };
+/* Paket G/H: Beatbox-Modus (0 = Aus, 1 = Nativ, 2..M = NN-Modelle). */
+static const char* const kBeatboxBypassChoices[] = {
+    "Aus", "Nativ",
+#if PL_BBNN_MODEL_COUNT > 0
+    PL_BBNN_NAME_0,
+#endif
+#if PL_BBNN_MODEL_COUNT > 1
+    PL_BBNN_NAME_1,
+#endif
+#if PL_BBNN_MODEL_COUNT > 2
+    PL_BBNN_NAME_2,
+#endif
+#if PL_BBNN_MODEL_COUNT > 3
+    PL_BBNN_NAME_3,
+#endif
+#if PL_BBNN_MODEL_COUNT > 4
+    PL_BBNN_NAME_4,
+#endif
+#if PL_BBNN_MODEL_COUNT > 5
+    PL_BBNN_NAME_5,
+#endif
+#if PL_BBNN_MODEL_COUNT > 6
+    PL_BBNN_NAME_6,
+#endif
+#if PL_BBNN_MODEL_COUNT > 7
+    PL_BBNN_NAME_7,
+#endif
+};
 
 /*
  * Kanonische Parametertabelle.
@@ -164,9 +221,9 @@ static const PL_ParamDesc kParams[] = {
      * technisch nicht moeglich und wird wie "aus" behandelt. */
     [PL_PARAM_FORMANT_MODE] =
     { "formantMode", "Formant Mode", PL_PARAM_CHOICE,
-      0.0, 3.0, 0.0, 1.0, 0, kFormantModeChoices, 4,
-      "", "Formant-Stufe: aus / bewahren / entfernen / bewahren (NN). "
-          "Die NN-Variante nutzt das gelernte Formant-Mapping (48 kHz).", "Engine" },
+      0.0, 2.0, 0.0, 1.0, 0, kFormantModeChoices, 3,
+      "", "Formant-Stufe: Aus / Bewahren / Entfernen. Die Modellwahl "
+          "(Nativ oder NN) erfolgt ueber `formantModel`.", "Engine" },
     /* Pitch-synchrone FFT: Obergrenze der Fensterlaenge in Millisekunden.
      * Konfigurationszeit (Latenz haengt davon ab), daher nicht automatisierbar.
      * Default 40 ms: deckt im Analysefenster rund 3 Perioden bis ~75 Hz ab
@@ -203,11 +260,21 @@ static const PL_ParamDesc kParams[] = {
     { "multiResSplitHz", "Multi-Res Split", PL_PARAM_FLOAT,
       400.0, 4000.0, 1400.0, 10.0, 1, NULL, 0,
       "Hz", "Uebergangsfrequenz zwischen Tief- und Hochband im Multi-Res-Motor (400..4000 Hz, live).", "Engine" },
-    /* Paket G: schaltbare Beatbox-/Gesangs-Trennung vor den Stimmen. */
+    /* Paket G/H: Beatbox-Trennung vor den Stimmen. */
     [PL_PARAM_BEATBOX_BYPASS] =
     { "beatboxBypass", "Beatbox Bypass", PL_PARAM_CHOICE,
-      0.0, 1.0, 0.0, 1.0, 0, kBeatboxBypassChoices, 2,
-      "", "Echtzeit-Beatbox-/Gesangs-Trennung vor den Stimmen: Kicks/Snares/HiHats ungepitcht mit +0 dB durchleiten (+21 ms Latenz wenn An).", "Engine" }
+      0.0, (double)(1 + PL_BBNN_MODEL_COUNT), 0.0, 1.0, 0,
+      kBeatboxBypassChoices, 2 + PL_BBNN_MODEL_COUNT,
+      "", "Echtzeit-Beatbox-/Gesangs-Trennung: Aus / Nativ (DSP) / "
+          "NN-Modell. Kicks/Snares/HiHats werden ungepitcht mit +0 dB "
+          "durchgeleitet (+21 ms Latenz bei An).", "Engine" },
+    /* Paket H: Formant-NN-Modellwahl; 0 = Nativ (klassische LPC-Kette). */
+    [PL_PARAM_FORMANT_MODEL] =
+    { "formantModel", "Formant Model", PL_PARAM_CHOICE,
+      0.0, (double)PL_FNN_MODEL_COUNT, 0.0, 1.0, 0,
+      kFormantModelChoices, 1 + PL_FNN_MODEL_COUNT,
+      "", "Formant-Modell: Nativ oder ein einkompiliertes NN-Modell. "
+          "Wirkt bei `formantMode == Bewahren`; Wechsel nur per Zeiger.", "Formant" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -250,7 +317,8 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_AFTERTOUCH_MODE]      = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_MULTIRES_SHORT_FFT]   = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_MULTIRES_SPLIT_HZ]    = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_BEATBOX_BYPASS]       = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_BEATBOX_BYPASS]       = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_FORMANT_MODEL]        = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

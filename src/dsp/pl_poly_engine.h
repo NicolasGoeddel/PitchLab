@@ -61,10 +61,11 @@ int  pl_poly_engine_get_motor(const PL_PolyEngine* eng);
 void pl_poly_engine_set_transient_bypass(PL_PolyEngine* eng, int enabled);
 int  pl_poly_engine_get_transient_bypass(const PL_PolyEngine* eng);
 
-/* Paket G: schaltbare Echtzeit-Beatbox-/Gesangs-Trennung vor den Stimmen.
- * Vor prepare() setzen; 0 = Aus (Default, 0 ms Extra-Latenz, bit-identisch),
- * 1 = An (+pl_beatbox_sep_nominal_latency() Latenz). */
-void pl_poly_engine_set_beatbox_bypass(PL_PolyEngine* eng, int enabled);
+/* Paket G/H: Beatbox-/Gesangs-Trennung vor den Stimmen.
+ * 0 = Aus (Default, 0 ms Extra-Latenz, bit-identisch), 1 = Nativ (DSP),
+ * 2..1+M = NN-Modell. Vor prepare() setzen; ein Live-Wechsel Nativ <-> NN
+ * aendert nur den Separator-Modus (keine Latenz, kein Rebuild). */
+void pl_poly_engine_set_beatbox_bypass(PL_PolyEngine* eng, int mode);
 int  pl_poly_engine_get_beatbox_bypass(const PL_PolyEngine* eng);
 
 /* Pitch-synchrone FFT: Fensterobergrenze in ms (vor prepare setzen). Sie legt
@@ -96,6 +97,11 @@ void  pl_poly_engine_set_phase_lock_mode(PL_PolyEngine* eng, int mode);
  * dieses Verbunds: 0 = Ignore, 1 = Preserve, 2 = Remove. Wird gespiegelt und
  * in prepare() auf die vorallokierten Stimmen angewendet. Nur Control-Thread. */
 void  pl_poly_engine_set_formant_mode(PL_PolyEngine* eng, int mode);
+
+/* Paket H: Formant-NN-Modellwahl (0 = Nativ, >=1 = Modell). Live wirksam
+ * (Zeigerwechsel), fuer neue Engines gespiegelt. Nur Control-Thread. */
+void pl_poly_engine_set_formant_model(PL_PolyEngine* eng, int modelIndex);
+int  pl_poly_engine_get_formant_model(const PL_PolyEngine* eng);
 
 /* WP-62: Formant-Shift-Ratio 0..1 im LPC-Pfad. 1.0 = Huelle bleibt stehen
  * (Formant-Erhalt), 0.0 = sie wandert mit der Tonhoehe. Wird gespiegelt und

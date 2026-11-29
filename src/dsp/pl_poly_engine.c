@@ -174,6 +174,7 @@ struct PL_PolyEngine {
     float  glideMs;
     int    phaseLock;          /* WP-45/E.3-Modus: 0=Aus, 1=Phase-Lock, 2=Gebiet */
     int    formantMode;        /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
+    int    formantModel;       /* Paket H: 0=Nativ, >=1=NN-Modell          */
     double formantShift;       /* WP-62: 1.0=Erhalt, 0.0=wandert mit */
     double formantMix;         /* WP-70a: Praegestaerke 0..1          */
     int    lpcOrder;           /* WP-62-Rest: LPC-Ordnung 4..64       */
@@ -254,7 +255,7 @@ static int poly_latency(const PL_PolyEngine* eng)
     } else {
         base = pl_latency_samples(poly_motor_delay(eng));
     }
-    if (eng != NULL && eng->beatboxBypass)
+    if (eng != NULL && eng->beatboxBypass != 0)
         base += pl_beatbox_sep_nominal_latency(eng->sampleRate);
     return base;
 }
@@ -511,6 +512,7 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->glideMs = 80.0f;
     eng->phaseLock = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
     eng->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
+    eng->formantModel = 0;
     eng->formantShift = 1.0;
     eng->formantMix   = 1.0;
     eng->lpcOrder     = PL_LPC_ORDER;
@@ -583,12 +585,16 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
                                         PL_ATOMIC_LOAD_RLX(&eng->tbEnabled));
     }
 
-    /* Paket G: Beatbox-Separator nur vorallokieren, wenn beatboxBypass == 1.
-     * Bei beatboxBypass == 0: 0 Speicher, 0 CPU, 0 ms Extra-Latenz. */
+    /* Paket G/H: Beatbox-Separator nur vorallokieren, wenn beatboxBypass
+     * (Modus) != 0. Bei 0: 0 Speicher, 0 CPU, 0 ms Extra-Latenz. Modus 1
+     * (Nativ) und 2..M (NN) teilen sich denselben Puffer; der Wechsel ist
+     * nur ein Index/Zeiger im Separator. */
     if (eng->bbSep != NULL)
         pl_beatbox_sep_destroy(&eng->bbSep);
-    if (eng->beatboxBypass) {
+    if (eng->beatboxBypass != 0) {
         eng->bbSep = pl_beatbox_sep_create(eng->sampleRate, PL_POLY_FRAME_SIZE);
+        if (eng->bbSep != NULL)
+            pl_beatbox_sep_set_mode(eng->bbSep, eng->beatboxBypass);
         if (eng->bbPercRing == NULL)
             eng->bbPercRing = (float*)calloc((size_t)PL_BB_PERC_RING_SIZE,
                                              sizeof(float));
@@ -612,6 +618,8 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     pl_voice_pool_set_phase_lock_mode(eng->pool, eng->phaseLock);
     /* WP-60: Formant-Betriebsart ebenfalls vererben. */
     pl_voice_pool_set_formant_mode(eng->pool, eng->formantMode);
+    /* Paket H: Formant-Modell ebenfalls vererben. */
+    pl_voice_pool_set_formant_model(eng->pool, eng->formantModel);
     /* WP-62: Formant-Shift-Ratio ebenfalls vererben. */
     pl_voice_pool_set_formant_shift(eng->pool, eng->formantShift);
     /* WP-70a: Praegestaerke ebenfalls vererben. */
@@ -831,6 +839,21 @@ void pl_poly_engine_set_formant_mode(PL_PolyEngine* eng, int mode)
         mode = SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX;
     eng->formantMode = mode;
     pl_voice_pool_set_formant_mode(eng->pool, eng->formantMode);
+}
+
+void pl_poly_engine_set_formant_model(PL_PolyEngine* eng, int modelIndex)
+{
+    if (eng == NULL)
+        return;
+    if (modelIndex < 0)
+        modelIndex = 0;
+    eng->formantModel = modelIndex;
+    pl_voice_pool_set_formant_model(eng->pool, modelIndex);
+}
+
+int pl_poly_engine_get_formant_model(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? eng->formantModel : 0;
 }
 
 /* WP-62: Formant-Shift-Ratio 0..1 (1.0 = Huelle bleibt, 0.0 = wandert mit). */
@@ -1058,11 +1081,19 @@ void pl_poly_engine_set_multires_split_hz(PL_PolyEngine* eng, float splitHz)
     PL_ATOMIC_STORE_RLX(&eng->multiResSplitHz, clamped);
 }
 
-void pl_poly_engine_set_beatbox_bypass(PL_PolyEngine* eng, int enabled)
+void pl_poly_engine_set_beatbox_bypass(PL_PolyEngine* eng, int mode)
 {
     if (eng == NULL)
         return;
-    eng->beatboxBypass = enabled ? 1 : 0;
+    if (mode < 0)
+        mode = 0;
+    if (mode > 1 + pl_beatbox_sep_model_count())
+        mode = 1 + pl_beatbox_sep_model_count();
+    eng->beatboxBypass = mode;
+    /* Live-Wechsel Nativ <-> NN-Modelle: nur Index/Zeiger, kein Rebuild und
+     * keine Latenzaenderung. Bei bereits vorhandenem Separator direkt setzen. */
+    if (eng->bbSep != NULL)
+        pl_beatbox_sep_set_mode(eng->bbSep, mode);
 }
 
 int pl_poly_engine_get_beatbox_bypass(const PL_PolyEngine* eng)
@@ -1350,7 +1381,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
         {
             const float dryMono = (inValid & 1u) ? raw[0] : 0.0f;
             const int activeVoices = pl_voice_pool_active_count(eng->pool);
-            const int bbActive = (eng->beatboxBypass && eng->bbSep != NULL);
+            const int bbActive = (eng->beatboxBypass != 0 && eng->bbSep != NULL);
             const float bbP = bbActive ? eng->bbPercFrame[eng->fifoIdx] : 0.0f;
             const float tbE = (!bbActive && eng->tbActive
                                && eng->motor != PL_VOICE_MOTOR_VOCODER)
@@ -1477,7 +1508,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
 
             /* Paket G: Beatbox-/Gesangs-Trennung VOR LPC und allen Stimmen;
              * bei Aktivierung pausiert der alte Transienten-Bypass. */
-            if (eng->beatboxBypass && eng->bbSep != NULL && eng->bbPercRing != NULL) {
+            if (eng->beatboxBypass != 0 && eng->bbSep != NULL && eng->bbPercRing != NULL) {
                 int motorDelay = poly_motor_delay(eng);
                 int j;
                 if (motorDelay < 0) motorDelay = 0;

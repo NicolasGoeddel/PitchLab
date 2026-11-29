@@ -598,6 +598,27 @@ namespace
                 okUi ? juce::String ("ComboBoxes + APVTS + pl_instance uebernehmen neue UI-Auswahl (3/0/2)")
                      : err);
     }
+
+    /* --- H8 (Paket H): Legacy formantMode == 3 migrieren --------------- */
+    void testH8()
+    {
+        juce::XmlElement xml ("PITCHLABSETTINGS");
+        xml.setAttribute ("ReferenceSchema", 3);
+        auto* mode = xml.createNewChildElement ("PARAM");
+        mode->setAttribute ("id", "formantMode");
+        mode->setAttribute ("value", 3.0);
+
+        PluginProcessor p;
+        p.prepareToPlay (kSampleRate, kBlockSize);
+        applyXml (p, xml);
+
+        juce::String err;
+        const bool ok = paramEqual (p, "formantMode", 1.0, err)
+                        && paramEqual (p, "formantModel", 1.0, err);
+        report ("H8", ok,
+                ok ? juce::String ("formantMode=3 -> 1 + formantModel=1")
+                   : err);
+    }
 }
 
 int main()
@@ -614,6 +635,7 @@ int main()
     testH5();
     testH6();
     testH7();
+    testH8();
 
     std::printf ("\n%s (%d Fehler)\n",
                  g_fail == 0 ? "ALLE PASS" : "FEHLER", g_fail);

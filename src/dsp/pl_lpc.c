@@ -147,6 +147,8 @@ struct PL_Lpc {
     /* WP-75: 1 = Netzvorhersage anwenden (Choice "bewahren (NN)").
      * Reine Konfiguration, im Control-Thread gesetzt. */
     int    nnEnabled;
+    /* Paket H: gewaehltes Formant-NN-Modell (Index in PL_FNN_MODELS). */
+    int    nnModel;
     /* Paket D.3: Voiced-Gate fuer NN-Korrektur (1 = aktiv, 0 = weich -> Source). */
     int    nnVoiced;
     double nnBlend;
@@ -1050,6 +1052,7 @@ int pl_lpc_prepare(PL_Lpc* l, double sampleRate, int channels, int maxBlock)
     l->delay      = 0;
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
     pl_formant_nn_init(&l->nn, sampleRate, PL_FNN_SMOOTH_MS);
+    pl_formant_nn_set_model(&l->nn, l->nnModel);
 #endif
     /* WP-62-Rest: Ordnung ist ein Parameter und ueberlebt reset(); nur ein
      * ungueltiger/ungesetzter Wert wird auf die Maximalordnung gesetzt. */
@@ -1060,6 +1063,7 @@ int pl_lpc_prepare(PL_Lpc* l, double sampleRate, int channels, int maxBlock)
     l->formantShift = 1.0;
     /* WP-75: NN-Variante ist ein Parameter, kein Zustand; Default aus. */
     l->nnEnabled = 0;
+    l->nnModel = 0;
 
     if (l->shared == NULL && !lpc_alloc_unshared_hist(l)) {
         l->prepared = 0;
@@ -1345,6 +1349,21 @@ void pl_lpc_set_nn_enabled(PL_Lpc* l, int enabled)
 int pl_lpc_get_nn_enabled(const PL_Lpc* l)
 {
     return (l != NULL) ? l->nnEnabled : 0;
+}
+
+void pl_lpc_set_nn_model(PL_Lpc* l, int modelIndex)
+{
+    if (l == NULL)
+        return;
+    l->nnModel = (modelIndex > 0) ? modelIndex : 0;
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    pl_formant_nn_set_model(&l->nn, l->nnModel);
+#endif
+}
+
+int pl_lpc_get_nn_model(const PL_Lpc* l)
+{
+    return (l != NULL) ? l->nnModel : 0;
 }
 
 void pl_lpc_set_nn_voiced(PL_Lpc* l, int voiced)

@@ -10,10 +10,7 @@
 
 #include "pl_beatbox_sep.h"
 #include "pl_fft.h"
-
-#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
-#include "pl_beatbox_weights.h"
-#endif
+#include "pl_beatbox_weights.h"   /* Namen immer; Gewichte nur bei NN */
 
 #include <math.h>
 #include <stdlib.h>
@@ -31,6 +28,9 @@ struct PL_BeatboxSep {
     double sampleRate;
     int    hopSize;
     int    nFft;
+    int    mode;         /* 0 = Aus, 1 = Nativ, >=2 = NN-Modell        */
+    int    modelIndex;   /* gueltig wenn useNn                         */
+    int    useNn;        /* 1 = NN-Inferenz, 0 = DSP-Fallback          */
     int    nBins;
     int    inFifoLatency;
     int    rover;
@@ -90,6 +90,75 @@ int pl_beatbox_sep_uses_nn(void)
 #else
     return 0;
 #endif
+}
+
+int pl_beatbox_sep_model_count(void)
+{
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    return PL_BBNN_MODEL_COUNT;
+#else
+    return 0;
+#endif
+}
+
+const char* pl_beatbox_sep_model_name(int index)
+{
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    if (index < 0 || index >= PL_BBNN_MODEL_COUNT)
+        return NULL;
+    return PL_BBNN_MODELS[index].name;
+#else
+    (void)index;
+    return NULL;
+#endif
+}
+
+void pl_beatbox_sep_set_mode(PL_BeatboxSep* s, int mode)
+{
+    const int maxMode = 1 + pl_beatbox_sep_model_count();
+    const float logSilence = logf(PL_BB_LOG_EPS);
+    int b;
+
+    if (s == NULL)
+        return;
+    if (mode < 0)
+        mode = 0;
+    if (mode > maxMode)
+        mode = maxMode;
+    if (mode == s->mode)
+        return;
+    s->mode = mode;
+
+    if (mode <= 1) {
+        s->useNn = 0;
+        s->modelIndex = 0;
+    } else {
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+        s->useNn = 1;
+        s->modelIndex = mode - 2;
+        if (s->modelIndex >= PL_BBNN_MODEL_COUNT)
+            s->modelIndex = PL_BBNN_MODEL_COUNT - 1;
+#else
+        /* Kein NN einkompiliert: sauber auf Nativ zurueckfallen. */
+        s->useNn = 0;
+        s->modelIndex = 0;
+#endif
+    }
+
+    /* Nur die Zustandsvektoren saeubern, Puffer/FIFOs bleiben (kein Klick,
+     * keine Allokation, identische Latenz). */
+    memset(s->h1, 0, sizeof(s->h1));
+    memset(s->h2, 0, sizeof(s->h2));
+    memset(s->dspHist, 0, sizeof(s->dspHist));
+    memset(s->dspSlow, 0, sizeof(s->dspSlow));
+    for (b = 0; b < PL_BB_NUM_BANDS; ++b)
+        s->prevLogMag[b] = logSilence;
+    s->dspHistPos = 0;
+}
+
+int pl_beatbox_sep_get_mode(const PL_BeatboxSep* s)
+{
+    return (s != NULL) ? s->mode : 0;
 }
 
 static void init_band_filterbank(PL_BeatboxSep* s)
@@ -216,6 +285,10 @@ PL_BeatboxSep* pl_beatbox_sep_create(double sampleRate, int hopSize)
 
     init_band_filterbank(s);
     pl_beatbox_sep_reset(s);
+    /* Paket H: Default = NN-Modell 0 im NN-Build, sonst Nativ (DSP). */
+    s->useNn = pl_beatbox_sep_uses_nn();
+    s->modelIndex = 0;
+    s->mode = s->useNn ? 2 : 1;
     return s;
 }
 
@@ -321,6 +394,7 @@ static void bb_gru_step(const float* x, float* h,
 static void compute_band_mask_nn(PL_BeatboxSep* s, const float* bandMag,
                                  float* mBandOut)
 {
+    const PL_BeatboxModelWeights* m = &PL_BBNN_MODELS[s->modelIndex];
     float feats[PL_BB_NUM_FEATS];
     float x0[PL_BB_GRU_HIDDEN];
     int b, i, j;
@@ -329,39 +403,38 @@ static void compute_band_mask_nn(PL_BeatboxSep* s, const float* bandMag,
         const float lm = logf(bandMag[b] + PL_BB_LOG_EPS);
         const float dl = lm - s->prevLogMag[b];
         s->prevLogMag[b] = lm;
-        feats[b] = (lm - pl_bb_input_mean[b]) / pl_bb_input_std[b];
+        feats[b] = (lm - m->inputMean[b]) / m->inputStd[b];
         feats[PL_BB_NUM_BANDS + b] =
-            (dl - pl_bb_input_mean[PL_BB_NUM_BANDS + b])
-            / pl_bb_input_std[PL_BB_NUM_BANDS + b];
+            (dl - m->inputMean[PL_BB_NUM_BANDS + b])
+            / m->inputStd[PL_BB_NUM_BANDS + b];
     }
 
     for (j = 0; j < PL_BB_GRU_HIDDEN; ++j) {
-        const float* wRow = pl_bb_fc_in_w + j * PL_BB_NUM_FEATS;
-        float acc = pl_bb_fc_in_b[j];
+        const float* wRow = m->fcInW + j * PL_BB_NUM_FEATS;
+        float acc = m->fcInB[j];
         for (i = 0; i < PL_BB_NUM_FEATS; ++i)
             acc += wRow[i] * feats[i];
         x0[j] = tanhf(acc);
     }
 
     bb_gru_step(x0, s->h1,
-                pl_bb_gru1_w_ih, pl_bb_gru1_b_ih,
-                pl_bb_gru1_w_hh, pl_bb_gru1_b_hh);
+                m->gru1WIh, m->gru1BIh, m->gru1WHh, m->gru1BHh);
     bb_gru_step(s->h1, s->h2,
-                pl_bb_gru2_w_ih, pl_bb_gru2_b_ih,
-                pl_bb_gru2_w_hh, pl_bb_gru2_b_hh);
+                m->gru2WIh, m->gru2BIh, m->gru2WHh, m->gru2BHh);
 
     for (j = 0; j < PL_BB_NUM_BANDS; ++j) {
-        const float* wRow = pl_bb_fc_out_w + j * PL_BB_GRU_HIDDEN;
-        float acc = pl_bb_fc_out_b[j];
+        const float* wRow = m->fcOutW + j * PL_BB_GRU_HIDDEN;
+        float acc = m->fcOutB[j];
         for (i = 0; i < PL_BB_GRU_HIDDEN; ++i)
             acc += wRow[i] * s->h2[i];
         mBandOut[j] = bb_sigmoid(acc);
     }
 }
 
-#else
+#endif /* PL_ENABLE_FORMANT_NN */
 
-/* Reiner C11-DSP-Fallback (wenn PL_ENABLE_FORMANT_NN == 0).
+/* Reiner C11-DSP-Fallback ("Nativ"). In beiden Builds vorhanden, damit
+ * beatboxBypass == 1 auch im NN-Build den DSP-Pfad waehlen kann.
  * Nutzt kausale perzeptuelle Band-Median-Stabilitaet + Spektral-Flachheit
  * fuer HiHat/Snares + Tieffrequenz-Kick-Onset-Erkennung. */
 static void compute_band_mask_dsp(PL_BeatboxSep* s, const float* bandMag,
@@ -459,8 +532,6 @@ static void compute_band_mask_dsp(PL_BeatboxSep* s, const float* bandMag,
     (void)k;
 }
 
-#endif
-
 static void process_hop_frame(PL_BeatboxSep* s)
 {
     float bandMag[PL_BB_NUM_BANDS];
@@ -494,7 +565,10 @@ static void process_hop_frame(PL_BeatboxSep* s)
     }
 
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
-    compute_band_mask_nn(s, bandMag, mBand);
+    if (s->useNn)
+        compute_band_mask_nn(s, bandMag, mBand);
+    else
+        compute_band_mask_dsp(s, bandMag, mBand);
 #else
     compute_band_mask_dsp(s, bandMag, mBand);
 #endif

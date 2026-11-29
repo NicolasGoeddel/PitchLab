@@ -668,6 +668,12 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
                                             (int)(value + 0.5f));
         break;
 
+    case PL_PARAM_FORMANT_MODEL:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_formant_model(s->polySwap,
+                                           (int)(value + 0.5f));
+        break;
+
     case PL_PARAM_COUNT:
         break;
     }
@@ -1116,6 +1122,7 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     apply_parameter_from_params(s, PL_PARAM_MULTIRES_SHORT_FFT, PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_MULTIRES_SPLIT_HZ,  PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_BEATBOX_BYPASS,     PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_FORMANT_MODEL,      PL_MODE_RESYNC);
 
     /* WP-33: Kanalzahl des Aufbaus als Anforderung hinterlegen und ALLE
      * Wuensche auf dem Control-Thread anwenden - so landet die Kanalzahl im

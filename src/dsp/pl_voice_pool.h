@@ -298,6 +298,12 @@ void pl_voice_pool_set_phase_lock_mode(PL_VoicePool* pool, int mode);
  * Nur Control-Thread (service()/prepare); keine Allokation im Audio-Pfad. */
 void pl_voice_pool_set_formant_mode(PL_VoicePool* pool, int mode);
 
+/* Paket H: Formant-NN-Modellwahl (0 = Nativ, >=1 = Modellindex + 1). Reine
+ * Zeiger-/Indexoperation auf allen Stimmen und der Diagnose-Kurve; keine
+ * Allokation, kein Rebuild. Nur Control-Thread. */
+void pl_voice_pool_set_formant_model(PL_VoicePool* pool, int modelIndex);
+int  pl_voice_pool_get_formant_model(const PL_VoicePool* pool);
+
 /* WP-62: Formant-Shift-Ratio 0..1 (1.0 = Huelle bleibt stehen, 0.0 = sie
  * wandert mit der Tonhoehe). Wirkt nur im LPC-Pfad (formantMode PRESERVE). */
 void pl_voice_pool_set_formant_shift(PL_VoicePool* pool, double ratio);

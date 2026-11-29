@@ -285,18 +285,29 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     formantBox.addItemList(descriptorChoiceItems("formantMode"), 1);
     formantBox.setTooltip(
         "Haelt die Formantlagen beim Verschieben an ihrer Frequenz "
-        "(bewahren) oder rechnet die Spektralhuellkurve heraus (entfernen). "
-        "Aus ist der bisherige Klang; 'bewahren (NN)' nutzt das gelernte "
-        "Formant-Mapping. Alle vier Wahlen gelten in PSOLA, Pitch-Sync FFT, "
-        "WSOLA, Multi-Res FFT und im Phasen-Vocoder. In Presets gespeichert.");
+        "(Bewahren) oder rechnet die Spektralhuellkurve heraus (Entfernen). "
+        "Aus ist der bisherige Klang. Gilt in PSOLA, Pitch-Sync FFT, WSOLA, "
+        "Multi-Res FFT und im Phasen-Vocoder. In Presets gespeichert.");
     addAndMakeVisible(formantBox);
+
+    /* Paket H: Modellwahl fuer die Formant-Stufe. Nativ = klassische LPC-Kette,
+       danach alle einkompilierten NN-Modelle. Wechsel nur per Zeiger. */
+    formantModelLabel.setText("Formant Model", juce::dontSendNotification);
+    addAndMakeVisible(formantModelLabel);
+    formantModelBox.addItemList(descriptorChoiceItems("formantModel"), 1);
+    formantModelBox.setTooltip(
+        "Formant-Modell fuer den Modus 'Bewahren': Nativ (klassische LPC-Kette) "
+        "oder ein einkompiliertes neuronales Modell. Der Wechsel ist klickfrei "
+        "und kostet keine zusaetzliche CPU. In Presets gespeichert.");
+    addAndMakeVisible(formantModelBox);
 
     beatboxBypassLabel.setText("Beatbox Bypass", juce::dontSendNotification);
     addAndMakeVisible(beatboxBypassLabel);
     beatboxBypassBox.addItemList(descriptorChoiceItems("beatboxBypass"), 1);
     beatboxBypassBox.setTooltip(
-        "Echtzeit-Beatbox-/Gesangs-Trennung vor den Stimmen: Kicks, Snares "
-        "und HiHats werden abgetrennt und ungepitcht mit +0 dB beigemischt "
+        "Echtzeit-Beatbox-/Gesangs-Trennung vor den Stimmen: Aus, Nativ "
+        "(reiner DSP) oder ein einkompiliertes NN-Modell. Kicks, Snares und "
+        "HiHats werden abgetrennt und ungepitcht mit +0 dB beigemischt "
         "(+21 ms Latenz bei An; 0 ms und 0 % CPU bei Aus).");
     addAndMakeVisible(beatboxBypassBox);
 
@@ -474,6 +485,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     multiResShortAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "multiResShortFft", multiResShortBox);
     multiResSplitAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "multiResSplitHz", multiResSplitSlider);
     formantModeAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "formantMode", formantBox);
+    formantModelAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "formantModel", formantModelBox);
     beatboxBypassAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "beatboxBypass", beatboxBypassBox);
     formantShiftAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantShiftRatio", formantShiftSlider);
     formantMixAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantMix", formantMixSlider);
@@ -545,6 +557,13 @@ void PluginEditor::timerCallback()
         multiResAutoButton.setEnabled(multiOn);
         multiResSplitLabel.setEnabled(multiOn);
         multiResSplitSlider.setEnabled(multiOn);
+    }
+
+    /* Paket H: Modellwahl nur im Modus 'Bewahren' sinnvoll. */
+    {
+        const bool fmOn = (formantBox.getSelectedItemIndex() == 1);
+        formantModelLabel.setEnabled(fmOn);
+        formantModelBox.setEnabled(fmOn);
     }
 
     /* Nur atomare Reads; keine Allokation im Audio-Pfad, kein Locking. */
@@ -736,6 +755,7 @@ void PluginEditor::resized()
     sliderRow(left, spreadLabel, spreadSlider);
     comboRow(left, phaseLockLabel, phaseLockBox, 120);
     comboRow(left, formantLabel, formantBox, 170);
+    comboRow(left, formantModelLabel, formantModelBox, 170);
     comboRow(left, beatboxBypassLabel, beatboxBypassBox, 120);
 
     /* MIDI */

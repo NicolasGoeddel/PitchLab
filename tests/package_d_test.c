@@ -317,7 +317,8 @@ static void test_d2_wsola_formants(void)
         PL_PolyEngine* eng = pl_poly_engine_create();
         double diff = 0.0, sig = 0.0;
         pl_poly_engine_set_motor(eng, PL_VOICE_MOTOR_WSOLA);
-        pl_poly_engine_set_formant_mode(eng, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN);
+        pl_poly_engine_set_formant_mode(eng, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+        pl_poly_engine_set_formant_model(eng, 1);
         pl_poly_engine_set_reference(eng, PL_POLY_REF_FIXED_A4);
         pl_poly_engine_set_fixed_reference_note(eng, 69);
         pl_poly_engine_set_glide_ms(eng, 0.0f);
@@ -992,7 +993,8 @@ static void test_d10_nn_unvoiced_gate(void)
     }
 
     pl_poly_engine_set_motor(eng, PL_VOICE_MOTOR_WSOLA);
-    pl_poly_engine_set_formant_mode(eng, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN);
+    pl_poly_engine_set_formant_mode(eng, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+    pl_poly_engine_set_formant_model(eng, 1);
     pl_poly_engine_set_reference(eng, PL_POLY_REF_SNAP_TO_NOTE);
     pl_poly_engine_set_dry_wet(eng, 1.0f);
     pl_poly_engine_prepare(eng, (double)PD_SR, 1, PD_BLK);

@@ -61,19 +61,28 @@ def _ts() -> str:
 
 
 class DualLogger:
-    """Line-buffered logger writing to both stdout and tmp/beatbox_train.log."""
+    """Zeilenpuffer: immer stdout, optional zusaetzlich eine Logdatei.
 
-    def __init__(self, log_path: Path):
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        self.fp = log_path.open("w", encoding="utf-8", buffering=1)
+    ``log_path is None`` schreibt nur nach stdout (Default fuer die
+    Ein-Befehl-Trainer). Mit Pfad gehen alle Zeilen sofort in beide Ziele,
+    damit ``tail -F <pfad>`` jederzeit funktioniert.
+    """
+
+    def __init__(self, log_path: Path | None):
+        self.fp = None
+        if log_path is not None:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            self.fp = log_path.open("w", encoding="utf-8", buffering=1)
 
     def log(self, msg: str) -> None:
         print(msg, flush=True)
-        self.fp.write(msg + "\n")
-        self.fp.flush()
+        if self.fp is not None:
+            self.fp.write(msg + "\n")
+            self.fp.flush()
 
     def close(self) -> None:
-        self.fp.close()
+        if self.fp is not None:
+            self.fp.close()
 
 
 def _build_pool_on_gpu(
@@ -179,6 +188,75 @@ def _load_datasets(datasets_dir: Path, device: torch.device) -> dict:
     }
 
 
+def _load_datasets_from_dirs(
+    voiced_dir: Path, unvoiced_dir: Path, device: torch.device
+) -> dict:
+    """Ordner-Modus: rekursiv alle WAVs als H- bzw. P-Pool laden.
+
+    Jede Datei wird zu 80 % Training / 20 % Validierung geteilt (leakfrei).
+    Kurze Dateien werden auf mindestens CHUNK_SAMPLES aufgefuellt, damit der
+    GPU-Pool ueberhaupt 2-s-Fenster liefern kann.
+    """
+
+    def load_split(dir_path: Path):
+        train_clips: List[np.ndarray] = []
+        val_clips: List[np.ndarray] = []
+        files = sorted(dir_path.rglob("*.wav"))
+        if not files:
+            raise RuntimeError(f"Keine WAV-Dateien in {dir_path}")
+        for p in files:
+            wav, _ = load_wav_mono_48k(p)
+            if len(wav) < HOP_SIZE:
+                continue
+            if len(wav) < 2 * CHUNK_SAMPLES:
+                reps = int(np.ceil(2 * CHUNK_SAMPLES / float(len(wav))))
+                wav = np.tile(wav, reps)[: 2 * CHUNK_SAMPLES]
+            split = (int(0.8 * len(wav)) // HOP_SIZE) * HOP_SIZE
+            if split < CHUNK_SAMPLES:
+                split = CHUNK_SAMPLES
+            if split <= 0:
+                continue
+            train_clips.append(wav[:split])
+            val_clips.append(wav[split:])
+        if not train_clips:
+            raise RuntimeError(f"Keine verwertbaren WAVs in {dir_path}")
+        return train_clips, val_clips
+
+    h_clips, h_val_clips = load_split(voiced_dir)
+    p_clips, p_val_clips = load_split(unvoiced_dir)
+
+    h_prim_t, h_prim_s = _build_pool_on_gpu(h_clips, device)
+    p_prim_t, p_prim_s = _build_pool_on_gpu(p_clips, device)
+
+    h_val = (np.concatenate(h_val_clips) if h_val_clips
+             else np.concatenate(h_clips))
+    p_val = (np.concatenate(p_val_clips) if p_val_clips
+             else np.concatenate(p_clips))
+    n_val = (min(len(h_val), len(p_val)) // HOP_SIZE) * HOP_SIZE
+    if n_val <= 0:
+        raise RuntimeError("Zu kurze Validierungsanteile fuer Ordner-Modus")
+    h_val_t = torch.from_numpy(h_val[:n_val].astype(np.float32)).to(device)
+    p_val_t = torch.from_numpy(p_val[:n_val].astype(np.float32)).to(device)
+
+    return {
+        "h_prim": (h_prim_t, h_prim_s),
+        "h_voc": None,
+        "h_bass": None,
+        "p_prim": (p_prim_t, p_prim_s),
+        "h_val": h_val_t,
+        "p_val": p_val_t,
+        "real_voiced": h_val_t,
+        "real_hums": p_val_t,
+        "durations": {
+            "h_train_primary_s": sum(len(x) for x in h_clips) / SR_REF,
+            "h_aux_vocals_s": 0.0,
+            "h_aux_bass_s": 0.0,
+            "p_train_s": sum(len(x) for x in p_clips) / SR_REF,
+            "val_s": n_val / SR_REF,
+        },
+    }
+
+
 @torch.no_grad()
 def _sample_gpu_batch(
     data: dict,
@@ -193,10 +271,14 @@ def _sample_gpu_batch(
         pick = starts_t[torch.randint(0, len(starts_t), (n,), device=device)]
         return pool_t[pick.unsqueeze(1) + idx_grid]
 
-    # Sample H from 70% beatbox-voiced, 15% clean vocals, 15% E-Bass
+    # Sample H from 70% beatbox-voiced, 15% clean vocals, 15% E-Bass.
+    # Im Ordner-Modus gibt es keine getrennten Zusatzpools; dann wird der
+    # Hauptpool als Fallback verwendet (reines H/P-Training).
     h_p = gather_pool(*data["h_prim"], batch_size)
-    h_v = gather_pool(*data["h_voc"], batch_size)
-    h_b = gather_pool(*data["h_bass"], batch_size)
+    h_v = (gather_pool(*data["h_voc"], batch_size)
+           if data.get("h_voc") is not None else h_p)
+    h_b = (gather_pool(*data["h_bass"], batch_size)
+           if data.get("h_bass") is not None else h_p)
     u_src = torch.rand(batch_size, device=device)
     h = torch.where((u_src < 0.70).unsqueeze(1), h_p,
                     torch.where((u_src < 0.85).unsqueeze(1), h_v, h_b))
@@ -537,13 +619,27 @@ def build_parser() -> argparse.ArgumentParser:
         description="Train causal Beatbox/Vocal separation GRU on GPU.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    p.add_argument("--datasets-dir", type=Path, default=root / "datasets")
+    p.add_argument("--datasets-dir", type=Path, default=root / "datasets",
+                   help="Legacy-Modus: fester PitchLab-Datensatz")
+    p.add_argument("--voiced-dir", type=Path, default=None,
+                   help="Ordner (rekursiv) mit harmonischem Material (H)")
+    p.add_argument("--unvoiced-dir", type=Path, default=None,
+                   help="Ordner (rekursiv) mit perkussivem Material (P)")
+    p.add_argument("--name", type=str, default=None,
+                   help="Modellname; Ziel models/beatbox/<name>.json")
+    p.add_argument("--out-dir", type=Path, default=root / "models" / "beatbox",
+                   help="Zielordner fuer --name")
     p.add_argument(
         "--out-model",
         type=Path,
-        default=root / "build-dg" / "models" / "beatbox_sep_48000.json",
+        default=None,
+        help="Expliziter Zielpfad (ueberschreibt --name/--out-dir)",
     )
-    p.add_argument("--log-file", type=Path, default=root / "tmp" / "beatbox_train.log")
+    p.add_argument("--export", action=argparse.BooleanOptionalAction,
+                   default=True,
+                   help="nach dem Training pitchlab-export-beatbox ausfuehren")
+    p.add_argument("--log-file", type=Path, default=None,
+                   help="optional: zusaetzlich in diese Datei schreiben")
     p.add_argument("--tmp-dir", type=Path, default=root / "tmp")
     p.add_argument("--epochs", type=int, default=120)
     p.add_argument("--steps-per-epoch", type=int, default=48)
@@ -558,6 +654,12 @@ def main(argv: list[str] | None = None) -> int:
     if not torch.cuda.is_available():
         print("ERROR: CUDA GPU required for beatbox training!", file=sys.stderr)
         return 2
+    if args.out_model is None:
+        if args.name:
+            args.out_model = args.out_dir / f"{args.name}.json"
+        else:
+            args.out_model = (_repo_root() / "build-dg" / "models"
+                              / "beatbox_sep_48000.json")
 
     torch.manual_seed(args.seed)
     torch.cuda.manual_seed_all(args.seed)
@@ -569,7 +671,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         gpu_name = torch.cuda.get_device_name(0)
         vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024.0 ** 3)
-        data = _load_datasets(args.datasets_dir, device)
+        if args.voiced_dir is not None and args.unvoiced_dir is not None:
+            data = _load_datasets_from_dirs(args.voiced_dir, args.unvoiced_dir,
+                                            device)
+        else:
+            data = _load_datasets(args.datasets_dir, device)
         stft = CausalSTFT(SR_REF, N_FFT, HOP_SIZE).to(device)
 
         freqs = torch.linspace(0.0, SR_REF * 0.5, stft.n_bins, device=device)
@@ -703,6 +809,12 @@ def main(argv: list[str] | None = None) -> int:
             f"[{_ts()}] Quality Gate G.1: {'PASS' if gate_ok else 'FAIL'} | "
             f"Model saved -> {args.out_model}"
         )
+        if args.export and args.out_model.is_file():
+            try:
+                from pitchlab_ml.beatbox_export import main as export_main
+                export_main([])
+            except SystemExit as exc:
+                logger.log(f"[{_ts()}] Export fehlgeschlagen: {exc}")
         return 0 if gate_ok else 1
     finally:
         logger.close()

@@ -101,6 +101,12 @@ double pl_poly_swap_get_formant_shift(const PL_PolySwap* s);
 void   pl_poly_swap_set_formant_mix(PL_PolySwap* s, double mix);
 double pl_poly_swap_get_formant_mix(const PL_PolySwap* s);
 
+/* Paket H: Formant-NN-Modellwahl (0 = Nativ, >=1 = Modellindex + 1).
+ * Reine Spiegel-/Zeigeroperation; wirkt sofort auf die aktive Engine und wird
+ * von neu gebauten Engines geerbt. Keine Allokation, keine Latenzaenderung. */
+void pl_poly_swap_set_formant_model(PL_PolySwap* s, int modelIndex);
+int  pl_poly_swap_get_formant_model(const PL_PolySwap* s);
+
 /* WP-62-Rest: LPC-Ordnung (4..64). Atomar gespiegelt, keine Allokation; neu
  * gebaute Engines erben den Wert. */
 void pl_poly_swap_set_lpc_order(PL_PolySwap* s, int order);
@@ -206,10 +212,13 @@ int   pl_poly_swap_get_multires_short_fft(const PL_PolySwap* s);
 void  pl_poly_swap_set_multires_split_hz(PL_PolySwap* s, float splitHz);
 float pl_poly_swap_get_multires_split_hz(const PL_PolySwap* s);
 
-/* Paket G: schaltbare Echtzeit-Beatbox-/Gesangs-Trennung vor den Stimmen.
- * 0 = Aus (Default, 0 ms Extra-Latenz), 1 = An (+21 ms Latenz).
- * Triggert Hintergrund-Rebuild + Priming + Crossfade via Poly-Swap. */
-void pl_poly_swap_set_beatbox_bypass(PL_PolySwap* s, int enabled);
+/* Paket G/H: Beatbox-/Gesangs-Trennung vor den Stimmen.
+ *   0        = Aus (Default, 0 ms Extra-Latenz)
+ *   1        = Nativ (reiner C11-DSP-Fallback)
+ *   2..1+M   = Beatbox-NN-Modell (Index = mode - 2)
+ * Ein Wechsel zwischen Aus und An (>0) ist ein struktureller Rebuild
+ * (Latenz 0 <-> +1024). Nativ <-> NN-Modelle laufen live ohne Rebuild. */
+void pl_poly_swap_set_beatbox_bypass(PL_PolySwap* s, int mode);
 int  pl_poly_swap_get_beatbox_bypass(const PL_PolySwap* s);
 
 /* Message-Thread (regelmaessig, z. B. Timer): ausgemusterte Instanz freigeben

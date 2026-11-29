@@ -215,6 +215,13 @@ double pl_lpc_get_formant_mix(const PL_Lpc* l);
 void pl_lpc_set_nn_enabled(PL_Lpc* l, int enabled);
 int  pl_lpc_get_nn_enabled(const PL_Lpc* l);
 
+/* Paket H: Modellwahl der NN-Vorhersage (Index in PL_FNN_MODELS). Reine
+ * Konfiguration; ein Wechsel tauscht nur einen const-Zeiger (0 Extra-CPU/RAM,
+ * die Glaettung laeuft weiter -> klickfrei). Bei NN=0 wird der Index nur
+ * gespeichert und bleibt wirkungslos. */
+void pl_lpc_set_nn_model(PL_Lpc* l, int modelIndex);
+int  pl_lpc_get_nn_model(const PL_Lpc* l);
+
 /* Paket D.3: Voiced-Gate fuer die NN-Vorhersage. Bei unvoiced/Stille (0)
  * blendet die NN-Korrektur weich auf die Quell-Huellkurve (Source-k64)
  * zurueck, damit stimmlose Laute (z. B. Beatbox-HiHat) keine halluzinierten

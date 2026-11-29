@@ -155,13 +155,17 @@ flowchart LR
   Frikative (`s, f, sh, h`) und harte Plosiv-/Pick-/Slap-Transienten werden
   mit 4 ms Lookahead-Blende 1:1 durchgeleitet, während gestimmte Vokale/Noten
   vollständig gepitcht bleiben.
-- Bei aktiviertem **`beatboxBypass`** (`An`, Paket G) teilt [`pl_beatbox_sep`](../src/dsp/pl_beatbox_sep.h)
-  den Mono-Eingang **vor** den Stimmen und vor `pl_lpc_shared` in `harm` (harmonischer
-  Anteil → LPC-Formanten + Pitch-Motor) und `perc` (perkussiver/Beatbox-Anteil →
-  exakter `motorDelay`-Ringpuffer → Post-Mix `+0 dB` Unity-Summe); der alte
+- Bei **`beatboxBypass` > 0** (`Nativ` oder ein NN-Modell, Paket G/H) teilt
+  [`pl_beatbox_sep`](../src/dsp/pl_beatbox_sep.h) den Mono-Eingang **vor** den
+  Stimmen und vor `pl_lpc_shared` in `harm` (harmonischer Anteil → LPC-Formanten +
+  Pitch-Motor) und `perc` (perkussiver/Beatbox-Anteil → exakter
+  `motorDelay`-Ringpuffer → Post-Mix `+0 dB` Unity-Summe); der alte
   `pl_transient_bypass` pausiert dabei und `poly_latency()` addiert
   `pl_beatbox_sep_nominal_latency(sr)` (`1024` Samples ≤ 50 kHz, `2048` > 50 kHz).
-  Bei **`beatboxBypass = Aus`** (Default): `0 ms` Extra-Latenz, `0 %` CPU, bit-identisch.
+  `Nativ` nutzt den reinen C11-DSP-Fallback, Indizes ≥ 2 ein NN-Modell aus
+  `models/beatbox/`; der Wechsel Nativ ↔ Modell ist live (nur Zeiger/Index, kein
+  Rebuild). Nur `Aus ↔ An` ist strukturell (Poly-Swap-Rebuild). Bei
+  **`beatboxBypass = Aus`** (Default): `0 ms` Extra-Latenz, `0 %` CPU, bit-identisch.
 - Der Faktor wird hart auf **0.125 … 16.0** (−3 … +4 Oktaven) begrenzt. Wird geclampt, zeigt die
   Diagnose ein **Warndreieck**.
 
@@ -202,8 +206,9 @@ phasenrichtig stehen.
 | `psyncWindowMs` | nur Motor 2 | Pitch-Sync-FFT-Engine | Obergrenze der Fensterlänge (5–200 ms); legt zugleich die konstante Latenz fest. Klein = knackig/bassschwach, groß = bassfest/länger |
 | `multiResShortFft` | nur Motor 4 | Multi-Res-FFT (`pl_multires`) | Hochband-FFT: `Auto` (`1024` ≤ 50 kHz, `2048` > 50 kHz) oder `512/1024/2048` (immer `< fftSize`); Hintergrund-Rebuild |
 | `multiResSplitHz` | nur Motor 4 | Multi-Res-FFT (`pl_multires`) | Übergangsfrequenz zwischen Tief- und Hochband (`400..4000 Hz`, Default `1400 Hz`), live im Audio-Thread ohne Rebuild |
-| `formantMode` | Poly-Motoren | Formant-Stufe | aus / bewahren / entfernen / bewahren (NN); im Vocoder Spektralhüllkurve, bei PSOLA, Pitch-Sync FFT, WSOLA **und** Multi-Res FFT die LPC-Kette (Whitening vor, Forward nach der Verschiebung) |
-| `beatboxBypass` | alle (Poly-Motoren) | `pl_beatbox_sep` (Vor-Stufe + Post-Mix) | `Aus` (Default, 0 ms Extra-Latenz, bit-identisch) / `An` (teilt Mono-Eingang in `harm -> Motor+LPC` und `perc -> +0 dB` Post-Mix, `+1024` Samples @ ≤ 50 kHz via Poly-Swap) |
+| `formantMode` | Poly-Motoren | Formant-Stufe | `Aus` / `Bewahren` / `Entfernen`; im Vocoder Spektralhüllkurve, bei PSOLA, Pitch-Sync FFT, WSOLA **und** Multi-Res FFT die LPC-Kette (Whitening vor, Forward nach der Verschiebung) |
+| `formantModel` | Poly-Motoren | `pl_lpc`/`pl_formant_nn` | `Nativ` (klassische LPC-Kette) oder ein NN-Modell aus `models/formant/`; wirkt bei `formantMode = Bewahren`, Wechsel nur per const-Zeiger |
+| `beatboxBypass` | alle (Poly-Motoren) | `pl_beatbox_sep` (Vor-Stufe + Post-Mix) | `Aus` (Default, 0 ms Extra-Latenz, bit-identisch) / `Nativ` (DSP) / NN-Modell (teilt Mono-Eingang in `harm -> Motor+LPC` und `perc -> +0 dB` Post-Mix, `+1024` Samples @ ≤ 50 kHz via Poly-Swap nur bei Aus ↔ An) |
 | `formantMix` | PSOLA, PSYNC, WSOLA, Multi-Res FFT | Pol-Dämpfung (`pl_lpc`) | Prägestärke 0..1 als Dämpfung der Polradien (kein Dry/Wet-Mix); dämpft den Formant-Rauschbauch |
 | `formantShiftRatio` | PSOLA, PSYNC, WSOLA, Multi-Res FFT | LPC-Synthese (`pl_lpc`) | 1.0 = Hülle bleibt stehen, 0.0 = wandert mit der Tonhöhe |
 
@@ -453,10 +458,11 @@ Eingang -> Hann-Fenster -> FFT(N)
 - **Durchreichung:** Instanz → Poly-Swap → Poly-Engine → Voice-Pool → Engine je
   Stimme, gleiches Muster wie der Phase-Lock-Schalter. Der Wunsch ist atomar;
   angewendet wird er im `service()`-Pfad (ein Ort, kein Lock im Audio-Pfad).
-- **Oberflaeche:** echter Deskriptor-Parameter `formantMode` (Choice
-  aus / bewahren / entfernen, Default `aus`), per `ComboBoxAttachment` an den
-  Editor gebunden und damit Teil von Presets und Plugin-State (WP-61). Die
-  20-ms-Umschaltblende bleibt erhalten.
+- **Oberflaeche:** echte Deskriptor-Parameter `formantMode`
+  (`Aus / Bewahren / Entfernen`, Default `Aus`) und `formantModel`
+  (`Nativ` / einkompilierte Modelle), per `ComboBoxAttachment` an den Editor
+  gebunden und damit Teil von Presets und Plugin-State. Die 20-ms-Umschaltblende
+  bleibt erhalten; ein Modellwechsel tauscht nur den const-Gewichtszeiger.
 
 ## 8. Diagnose in der UI
 

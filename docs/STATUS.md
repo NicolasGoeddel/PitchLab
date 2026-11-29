@@ -8,6 +8,42 @@
 
 ---
 
+## Paket H — Multi-Modell-Registry, bereinigte Dropdowns & 1-Befehl-CLI-Training (2026-11-29)
+
+Umsetzung von Paket H gemäß [`PLAN_PACKAGE_H_MODEL_REGISTRY.md`](PLAN_PACKAGE_H_MODEL_REGISTRY.md) auf Branch `feat/package-h-model-registry`:
+
+- **H.1 (`models/` + Multi-Modell-Export):** `models/formant/Default.json`
+  (aus `build-dg/models/formant_model_48000.json`), `models/beatbox/Nicolas.json`
+  (aus `beatbox_sep_48000.json`) und `models/README.md` sind versioniert. Die
+  Exporter scannen alle `*.json`, leiten den Anzeigenamen aus dem Dateinamen ab
+  (`_` → Leerzeichen, `Default` zuerst) und erzeugen `PL_FNN_MODELS[]` /
+  `PL_BBNN_MODELS[]`. Modellnamen stehen in beiden Builds (`NN=0`/`NN=1`), die
+  Float-Arrays nur hinter `PL_ENABLE_FORMANT_NN`.
+- **H.2 (1-Befehl-CLI):** `pitchlab-train-beatbox` bekam `--voiced-dir`,
+  `--unvoiced-dir`, `--name`, `--out-dir`, `--export/--no-export` und ein
+  optionales `--log-file` (Default nur stdout). Neu:
+  `pitchlab-train-formant-dir` (`--wav-dir`, `--name`, `--epochs`,
+  `--batch-size`, `--rate`, `--log-file`) führt C-Extraktor → `prepare` →
+  GPU-`train` → `models/formant/<name>.json` → Export in einem Aufruf aus.
+  `train.py` unterstützt ebenfalls `--log-file`.
+- **H.3/H.4 (C11-Auswahl, Parameter, Migration, UI):** Modellwahl per Index
+  tauscht nur einen const-Zeiger (klickfrei, 0 Extra-CPU/RAM) in
+  `pl_formant_nn`, `pl_lpc`, `pl_voice_pool`, `pl_beatbox_sep`,
+  `pl_poly_engine` und `pl_poly_swap`. `formantMode` ist jetzt
+  `Aus/Bewahren/Entfernen`; neu `formantModel` (Index 34,
+  `PL_PARAM_COUNT = 35`, `vst3_param_probe` 36 total / 0 MIDI CC).
+  `beatboxBypass` = `Aus/Nativ/<Modelle>`; Nativ ↔ Modell wechselt live ohne
+  Rebuild, nur `Aus ↔ An` baut über Poly-Swap neu. Alte DAW-States mit
+  `formantMode == 3` migrieren in `setStateInformation()` zu
+  `formantMode = 1` + `formantModel = 1`.
+- **Tests/Doku:** Neue Suite `tests/package_h_test.c` (`H1..H2`, Label `core`),
+  `state_host_test` `H8` (Migration), angepasste
+  `params_test`/`package_c/d/f`/`staccato_dynamics`. Goldens: nur
+  `params_golden.txt` geändert (`formantMode` Zeile, `beatboxBypass` Zeile,
+  neue `formantModel` Zeile); Audio-Goldens unverändert.
+
+---
+
 ## Paket G — Echtzeit-Beatbox-/Gesangs-Trennung (`beatboxBypass` + C11-GRU-NN) (2026-11-29)
 
 Umsetzung von Paket G (`G.1`–`G.3`) gemäß [`PLAN_PACKAGE_G_BEATBOX_SEP.md`](PLAN_PACKAGE_G_BEATBOX_SEP.md) auf Branch `feat/package-g-beatbox-separation`:

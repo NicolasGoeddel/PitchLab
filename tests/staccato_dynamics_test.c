@@ -162,7 +162,7 @@ static void test_s1_staccato_lpc_stability(void)
     float* out = (float*)calloc((size_t)totalN, sizeof(float));
     const int chord[4] = { 36, 48, 52, 55 }; /* C2, C3, E3, G3 */
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
-    const int fModes[2] = { SPARTA_PITCH_SHIFT_FORMANT_PRESERVE, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN };
+    const int fModes[2] = { SPARTA_PITCH_SHIFT_FORMANT_PRESERVE, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE };
     const char* fNames[2] = { "PRESERVE", "PRESERVE_NN" };
     const int nFm = 2;
 #else
@@ -188,6 +188,7 @@ static void test_s1_staccato_lpc_stability(void)
             block_defaults(&pb);
             pb.value[PL_PARAM_ENGINE_MOTOR]    = 3.0f; /* WSOLA */
             pb.value[PL_PARAM_FORMANT_MODE]    = (float)fModes[fi];
+            pb.value[PL_PARAM_FORMANT_MODEL]   = (fi == 1) ? 1.0f : 0.0f;
             pb.value[PL_PARAM_PITCH_SOURCE]    = (float)PL_SRC_MIDI_POLY;
             pb.value[PL_PARAM_PITCH_REFERENCE] = 0.0f; /* Snap to Note */
             pb.value[PL_PARAM_VOICE_MIX]       = (float)mixModes[mi];
@@ -553,7 +554,7 @@ static void test_s5_s7_lpc_attack_and_stability(void)
     float* out = (float*)calloc((size_t)nTot, sizeof(float));
     int i, pos;
     unsigned int seed = 0x13572468u;
-    int fmModes[2] = { SPARTA_PITCH_SHIFT_FORMANT_PRESERVE, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN };
+    int fmModes[2] = { SPARTA_PITCH_SHIFT_FORMANT_PRESERVE, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE };
     const char* fmNames[2] = { "S5-Pres-Att", "S5-NN-Att" };
     int mi;
 
@@ -580,6 +581,7 @@ static void test_s5_s7_lpc_attack_and_stability(void)
         b.value[PL_PARAM_ENGINE_MOTOR]    = (float)PL_VOICE_MOTOR_MULTIRES;
         b.value[PL_PARAM_FFT_SIZE]        = 2.0f; /* 4096 */
         b.value[PL_PARAM_FORMANT_MODE]    = (float)fmModes[mi];
+        b.value[PL_PARAM_FORMANT_MODEL]   = (mi == 1) ? 1.0f : 0.0f;
         b.value[PL_PARAM_PITCH_SOURCE]    = (float)PL_SRC_MIDI_POLY;
         b.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_FIXED_A4;
         b.value[PL_PARAM_FIXED_REFERENCE_NOTE] = 69.0f;
@@ -615,8 +617,8 @@ static void test_s5_s7_lpc_attack_and_stability(void)
                  rFirst40, rSteady, diffDb, pk, all_finite(out, nTot));
         /* Vor F.1b lag PRESERVE bei -2.51 dB; mit flinker Attack >= -1.50 dB */
         {
-            const double maxDiff = (fmModes[mi] == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN) ? 9.50 : 4.00;
-            const double maxPk   = (fmModes[mi] == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN) ? 0.98 : 0.92;
+            const double maxDiff = (mi == 1) ? 9.50 : 4.00;
+            const double maxPk   = (mi == 1) ? 0.98 : 0.92;
             check(all_finite(out, nTot) && rSteady > 0.05 && diffDb >= -1.50
                   && diffDb <= maxDiff && pk < maxPk, fmNames[mi], msg);
         }

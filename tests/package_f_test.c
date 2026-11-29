@@ -301,7 +301,8 @@ static void test_f2_multires_formants(void)
         pl_poly_engine_set_motor(eng, PL_VOICE_MOTOR_MULTIRES);
         pl_poly_engine_set_fft_size(eng, 2048, 4);
         pl_poly_engine_set_phase_lock_mode(eng, SPARTA_PITCH_SHIFT_PHASE_LOCK_FULL);
-        pl_poly_engine_set_formant_mode(eng, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN);
+        pl_poly_engine_set_formant_mode(eng, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+        pl_poly_engine_set_formant_model(eng, 1);
         pl_poly_engine_set_reference(eng, PL_POLY_REF_FIXED_A4);
         pl_poly_engine_set_fixed_reference_note(eng, 69);
         pl_poly_engine_set_glide_ms(eng, 0.0f);

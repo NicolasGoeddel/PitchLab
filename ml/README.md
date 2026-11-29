@@ -21,6 +21,30 @@ uv run pitchlab-prepare --limit 200 --dry-run --verbose
 
 Alle Optionen: `uv run pitchlab-prepare --help`.
 
+## 1-Befehl-Training (Paket H)
+
+```sh
+cd ml
+
+# Formant-MLP direkt aus einem WAV-Ordner (Extraktor -> prepare -> GPU-train -> Export)
+uv run pitchlab-train-formant-dir --wav-dir /pfad/zu/vocals --name Nicolas
+uv run pitchlab-train-formant-dir --wav-dir ... --name Nicolas \\
+    --epochs 150 --batch-size 4096 --log-file ../tmp/formant.log
+
+# Beatbox-Trenner aus zwei Ordnern (H = harmonisch, P = perkussiv)
+uv run pitchlab-train-beatbox --voiced-dir /pfad/harm --unvoiced-dir /pfad/perc --name MeinBeatbox
+uv run pitchlab-train-beatbox --voiced-dir ... --unvoiced-dir ... --name MeinBeatbox \\
+    --log-file ../tmp/bb.log
+
+# Nur exportieren (nach manuellem Kopieren in models/formant bzw. models/beatbox)
+uv run pitchlab-export-weights
+uv run pitchlab-export-beatbox
+```
+
+`--log-file` ist optional; ohne Pfad geht alles nach stdout. Mit Pfad werden
+Zeilen sofort in Datei **und** stdout geschrieben (`tail -F` möglich).
+`--no-export` überschreibt keine committeten Modelle (für Smoke-Tests).
+
 Die Standardpfade liegen **im Repo-Baum**:
 
 - Eingabe: `<repo>/build-dg/datasets` (mit `dataset_<rate>.csv`,

@@ -251,9 +251,9 @@ static void test_c1_nn_wiring(void)
         PL_PolyEngine* eng = pl_poly_engine_create();
         float* dst = (m == 0) ? outPres : outNn;
         pl_poly_engine_set_motor(eng, PL_VOICE_MOTOR_PSOLA);
-        pl_poly_engine_set_formant_mode(eng,
-            m == 0 ? SPARTA_PITCH_SHIFT_FORMANT_PRESERVE
-                   : SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN);
+        pl_poly_engine_set_formant_mode(eng, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+        if (m == 1)
+            pl_poly_engine_set_formant_model(eng, 1);
         pl_poly_engine_set_reference(eng, PL_POLY_REF_FIXED_A4);
         pl_poly_engine_set_fixed_reference_note(eng, 69);
         pl_poly_engine_set_glide_ms(eng, 0.0f);
@@ -856,7 +856,8 @@ static void test_c6_four_octaves_and_rt(void)
             double domHz, errPct, sf;
             pl_poly_engine_set_motor(eng, motors[m]);
             pl_poly_engine_set_psync_window_ms(eng, 100);
-            pl_poly_engine_set_formant_mode(eng, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN);
+            pl_poly_engine_set_formant_mode(eng, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+            pl_poly_engine_set_formant_model(eng, 1);
             pl_poly_engine_set_reference(eng, PL_POLY_REF_FOLLOW_INPUT);
             pl_poly_engine_set_glide_ms(eng, 0.0f);
             pl_poly_engine_set_dry_wet(eng, 1.0f);

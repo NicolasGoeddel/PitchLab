@@ -23,7 +23,9 @@ Aufruf::
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -777,11 +779,37 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Rechengeraet")
     p.add_argument("--verbose", action="store_true",
                    help="zusaetzliche Hinweise (Geraet, Determinismus)")
+    p.add_argument("--log-file", type=Path, default=None,
+                   help="optional: zusaetzlich zeilengepuffert in diese Datei "
+                        "schreiben (Default: nur stdout)")
     return p
+
+
+class _Tee:
+    """Schreibt jede Ausgabe in stdout UND in die Logdatei (zeilengepuffert)."""
+
+    def __init__(self, stream, fp):
+        self.stream = stream
+        self.fp = fp
+
+    def write(self, data):
+        self.stream.write(data)
+        self.fp.write(data)
+        self.fp.flush()
+        return len(data)
+
+    def flush(self):
+        self.stream.flush()
+        self.fp.flush()
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.log_file is not None:
+        args.log_file.parent.mkdir(parents=True, exist_ok=True)
+        _fp = args.log_file.open("w", encoding="utf-8", buffering=1)
+        sys.stdout = _Tee(sys.stdout, _fp)
+        atexit.register(_fp.close)
     if args.epochs < 1:
         print("Fehler: --epochs muss >= 1 sein", flush=True)
         return 2

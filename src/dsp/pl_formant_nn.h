@@ -52,7 +52,16 @@ typedef struct PL_FormantNN {
     double sampleRate;
     double tauMs;
     int    primed;                   /* 0 = erster Aufruf setzt direkt       */
+    int    modelIndex;               /* Index in PL_FNN_MODELS               */
 } PL_FormantNN;
+
+/* Anzahl der einkompilierten Formant-Modelle (>= 1). */
+int pl_formant_nn_model_count(void);
+/* Anzeigename des Modells `index` oder NULL ausserhalb [0 .. count-1]. */
+const char* pl_formant_nn_model_name(int index);
+/* Modellwechsel nur per Zeiger (Control-Thread). Klemmt den Index; die
+ * Glaettung (smoothK) bleibt erhalten, damit ein Wechsel klickfrei ist. */
+void pl_formant_nn_set_model(PL_FormantNN* nn, int modelIndex);
 
 /* Konfiguration (Control-Thread). Setzt den Zustand zurueck. */
 void pl_formant_nn_init(PL_FormantNN* nn, double sampleRate, double tauMs);

@@ -725,35 +725,30 @@ pfads und des 8-ms-Sprungpfads im Detektor.
 
 | Feld | Wert |
 |---|---|
-| Bereich | Auswahl: `aus` … `bewahren (NN)` |
-| Default | `aus` (0) |
+| Bereich | Auswahl: `Aus` (0), `Bewahren` (1), `Entfernen` (2) |
+| Default | `Aus` (0) |
 | Schritt | 1 (Choice) |
 | Automatisierbar | nein |
 | Wirkstelle | `pl_instance_set_formant_mode` → Poly-Swap → Poly-Engine/Voice-Pool → Engine je Stimme (Control-Thread) |
 
-**Was der Hörer merkt:** `aus` ist der bisherige Klang ohne Formant-Stufe (und
-bit-identisch zum Pfad davor). `bewahren` hält die Formantlagen beim Verschieben
-an ihrer Frequenz — die Stimme behält ihre „Anatomie“. `entfernen` rechnet die
+**Was der Hörer merkt:** `Aus` ist der bisherige Klang ohne Formant-Stufe (und
+bit-identisch zum Pfad davor). `Bewahren` hält die Formantlagen beim Verschieben
+an ihrer Frequenz — die Stimme behält ihre „Anatomie“. `Entfernen` rechnet die
 Spektralhülle heraus, ohne sie wieder anzuwenden (Whitening + Motor, kein
 Forward-Filter; der Pegel wird über das im Vorlauf gemessene Verhältnis
-angehoben). `bewahren (NN)` ist wie `bewahren`, ersetzt aber die starre Hülle
-durch das gelernte Formant-Mapping (48-kHz-Modell, nur wirksam, wenn der Build
-mit `PL_ENABLE_FORMANT_NN` gebaut wurde; sonst verhält es sich wie `bewahren`).
-Seit WP-75 rechnet das Netz auf dem **vollen 64er-Vektor** (65 → 64 → 128 → 64
-→ 64, 24.960 Parameter); gemessen ist es im Pitch-Sync-FFT praktisch gleichauf
-mit der starren Hülle, der mitgewanderte zweite Formant liegt 30 dB tiefer.
+angehoben). Die frühere vierte Wahl „bewahren (NN)“ ist entfallen; ob klassisch
+oder mit neuronalem Mapping gearbeitet wird, entscheidet jetzt der eigene
+Parameter `formantModel` (Abschnitt 8g).
 
-**Choice-Indizes (ab dem ersten Commit fest):** `aus`=0, `bewahren`=1,
-`entfernen`=2, `bewahren (NN)`=3. Die ersten drei Indizes bleiben unverändert
-(Preset-Kompatibilität); der neue Wert ist angehängt und wird beim Laden älterer
-States nicht erzeugt.
+**Choice-Indizes (fest):** `Aus`=0, `Bewahren`=1, `Entfernen`=2. Der alte
+gespeicherte Wert `3` wird beim Laden eines DAW-Projekts automatisch zu
+`Bewahren` (1) plus `formantModel = 1` migriert.
 
-**Motoren:** `bewahren` und `bewahren (NN)` laufen in PSOLA, Pitch-Sync FFT und
-im Phasen-Vocoder (dort über die Cepstrum-Hülle; die NN-Variante entspricht
-dort `bewahren`). `entfernen` ist in PSOLA und Pitch-Sync FFT über den
-Whitening-Pfad ohne Forward-Filter umgesetzt (Test `psola_formant`, Fall F8);
-im Vocoder über die bestehende Cepstrum-Stufe. Bei PSOLA/Pitch-Sync ist
-`entfernen` klanglich ein anderes Signal als `aus` (Hülle weggenommen statt
+**Motoren:** `Bewahren` läuft in PSOLA, Pitch-Sync FFT und im Phasen-Vocoder
+(dort über die Cepstrum-Hülle). `Entfernen` ist in PSOLA und Pitch-Sync FFT
+über den Whitening-Pfad ohne Forward-Filter umgesetzt (Test `psola_formant`,
+Fall F8); im Vocoder über die bestehende Cepstrum-Stufe. Bei PSOLA/Pitch-Sync
+ist `Entfernen` klanglich ein anderes Signal als `Aus` (Hülle weggenommen statt
 stehen gelassen).
 
 **Umschalten:** Der Wechsel läuft wie bisher über einen atomaren Wunsch, der im
@@ -770,20 +765,39 @@ bleibt erhalten (`tests/psola_formant_switch_test.c`).
 
 | Feld | Wert |
 |---|---|
-| Bereich | Auswahl: `Aus` (0), `An` (1) |
+| Bereich | Auswahl: `Aus` (0), `Nativ` (1), `2..M` = Beatbox-Modelle |
 | Default | `Aus` (0) |
 | Schritt | 1 (Choice) |
-| Automatisierbar | nein (strukturell: ändert gemeldete Latenz über Poly-Swap) |
+| Automatisierbar | nein (strukturell nur beim Wechsel Aus ↔ An) |
 | Wirkstelle | `pl_beatbox_sep` vor `pl_lpc_shared` und allen Stimmen + Post-Mix `+0 dB` Unity |
 
 **Was der Hörer merkt:** Bei `Aus` (Default) entstehen **0 ms Extra-Latenz** und
-**0 % CPU-Zusatzlast** (100 % bit-identisch). Bei `An` werden Beatbox-Kicks,
-Snares und HiHats vor den Pitch-Motoren und der LPC-Analyse sauber abgetrennt
-(`harm` → Pitch-Motor + LPC-Formanten, `perc` → exakter `motorDelay`-Ringpuffer
-→ Post-Mix `+0 dB` Unity-Summe); die gemeldete Latenz erhöht sich um
-`pl_beatbox_sep_nominal_latency(sr)` (`1024` Samples ≤ 50 kHz bzw. `2048` > 50 kHz).
-Im Build mit `PL_ENABLE_FORMANT_NN=ON` (`make buildnn`) arbeitet das kausale
-2-Schicht-GRU-Netz, im Standard-Build (`NN=OFF`) der reine C11-DSP-Fallback.
+**0 % CPU-Zusatzlast** (100 % bit-identisch). Bei `Nativ` werden Beatbox-Kicks,
+Snares und HiHats vor den Pitch-Motoren und der LPC-Analyse mit dem reinen
+C11-DSP-Fallback abgetrennt (`harm` → Pitch-Motor + LPC-Formanten, `perc` →
+exakter `motorDelay`-Ringpuffer → Post-Mix `+0 dB` Unity-Summe); die gemeldete
+Latenz erhöht sich um `pl_beatbox_sep_nominal_latency(sr)` (`1024` Samples
+≤ 50 kHz bzw. `2048` > 50 kHz). Ab Index 2 folgen die einkompilierten
+NN-Modelle aus `models/beatbox/` (aktuell `Nicolas`); `Nativ` ↔ Modell ist ein
+Live-Wechsel ohne Rebuild und ohne Latenzsprung. Nur `Aus` ↔ An baut über
+Poly-Swap neu.
+
+## 8g. `formantModel` — Formant-NN-Modellwahl (Paket H)
+
+| Feld | Wert |
+|---|---|
+| Bereich | Auswahl: `Nativ` (0), `1..N` = einkompilierte Formant-Modelle |
+| Default | `Nativ` (0) |
+| Schritt | 1 (Choice) |
+| Automatisierbar | nein |
+| Wirkstelle | `pl_voice_pool_set_formant_model` → `pl_lpc` je Stimme + Analyzer-Kurve |
+
+**Was der Hörer merkt:** `Nativ` nutzt die klassische LPC-Kette. Ab Index 1
+übernimmt das gewählte neuronale Modell die Formantverschiebung, sobald
+`formantMode = Bewahren` aktiv ist. Der Wechsel tauscht nur einen const-Zeiger
+(0 Extra-CPU/RAM) und läuft klickfrei über die vorhandene Glättung. Modelle
+kommen aus `models/formant/`; der Anzeigename ist der Dateiname (`_` →
+Leerzeichen, `Default` zuerst).
 
 ---
 
@@ -836,7 +850,7 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `pitchMaxHz` | float | 500.0 … 2000.0 | 1.0 | 1200.0 | nein | - | DETECTOR |
 | `lpcOrder` | int | 4 … 64 | 1 | 64 | nein | - | POLY_ENGINE |
 | `trackingResponsiveness` | float | 0.2 … 4.0 | 0.05 | 1.0 | ja | - | DETECTOR |
-| `formantMode` | choice | - | - | aus | nein | aus, bewahren, entfernen, bewahren (NN) | POLY_ENGINE |
+| `formantMode` | choice | - | - | Aus | nein | Aus, Bewahren, Entfernen | POLY_ENGINE |
 | `psyncWindowMs` | float | 5.0 … 200.0 | 1.0 | 40.0 | nein | - | POLY_ENGINE |
 | `pitchWheelRange` | int | 0 … 24 | 1 | 2 | nein | - | FACTOR_RESOLVER |
 | `velocityDepth` | float | 0.0 … 100.0 | 1.0 | 0.0 | ja | - | POLY_ENGINE |
@@ -844,5 +858,6 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `aftertouchMode` | choice | - | - | Aus | nein | Aus, Lautstaerke, Vibrato | POLY_ENGINE |
 | `multiResShortFft` | choice | - | - | Auto | nein | Auto, 512, 1024, 2048 | POLY_ENGINE |
 | `multiResSplitHz` | float | 400.0 … 4000.0 | 10.0 | 1400.0 | ja | - | POLY_ENGINE |
-| `beatboxBypass` | choice | - | - | Aus | nein | Aus, An | POLY_ENGINE |
+| `beatboxBypass` | choice | - | - | Aus | nein | Aus, Nativ | POLY_ENGINE |
+| `formantModel` | choice | - | - | Nativ | nein | Nativ | POLY_ENGINE |
 <!-- END GENERATED -->

@@ -66,6 +66,7 @@ struct PL_VoicePool {
     float  spread;
     int    phaseLock;              /* WP-45/E.3-Modus: 0=Aus, 1=Phase-Lock, 2=Gebiet */
     int    formantMode;            /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
+    int    formantModel;           /* Paket H: 0=Nativ, >=1=NN-Modell       */
     double formantShift;           /* WP-62: 1.0=Erhalt, 0.0=wandert mit */
     double formantMix;             /* WP-70a: Praegestaerke 0..1          */
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
@@ -313,6 +314,7 @@ PL_VoicePool* pl_voice_pool_create(void)
     pool->spread     = 0.0f;
     pool->phaseLock  = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
     pool->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
+    pool->formantModel = 0;
     pool->formantShift = 1.0;
     pool->formantMix   = 1.0;
     pool->lpcOrder     = PL_LPC_ORDER;
@@ -906,11 +908,6 @@ void pl_voice_pool_set_formant_mode(PL_VoicePool* pool, int mode)
         if (pool->voices[v].engine != NULL)
             sparta_pitchShift_setFormantMode(pool->voices[v].engine,
                                              pool->formantMode);
-        /* WP-75: "bewahren (NN)" schaltet die Netzvorhersage frei. */
-        if (pool->voices[v].lpc != NULL)
-            pl_lpc_set_nn_enabled((PL_Lpc*)pool->voices[v].lpc,
-                (pool->formantMode
-                 == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE_NN) ? 1 : 0);
         if (changed) {
             if (newActive) {
                 /* Eintritt in einen aktiven Formant-Modus: Blende stetig
@@ -934,6 +931,46 @@ void pl_voice_pool_set_formant_mode(PL_VoicePool* pool, int mode)
             }
         }
     }
+}
+
+void pl_voice_pool_set_formant_model(PL_VoicePool* pool, int modelIndex)
+{
+    int v;
+    int nnEnabled = 0;
+    int idx = modelIndex;
+
+    if (pool == NULL)
+        return;
+    if (idx < 0)
+        idx = 0;
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    if (idx > 0) {
+        const int count = pl_formant_nn_model_count();
+        if (idx > count)
+            idx = 0;             /* nicht einkompiliert -> Nativ */
+        else
+            nnEnabled = 1;
+    }
+#else
+    idx = 0;                     /* kein NN im Build -> Nativ */
+#endif
+    pool->formantModel = idx;
+    for (v = 0; v < PL_MAX_VOICES; v++) {
+        if (pool->voices[v].lpc != NULL) {
+            PL_Lpc* lpc = (PL_Lpc*)pool->voices[v].lpc;
+            pl_lpc_set_nn_model(lpc, (idx > 0) ? idx - 1 : 0);
+            pl_lpc_set_nn_enabled(lpc, nnEnabled);
+        }
+    }
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    if (pool->diagNnInit)
+        pl_formant_nn_set_model(&pool->diagNn, (idx > 0) ? idx - 1 : 0);
+#endif
+}
+
+int pl_voice_pool_get_formant_model(const PL_VoicePool* pool)
+{
+    return (pool != NULL) ? pool->formantModel : 0;
 }
 
 /* WP-62: Formant-Shift-Ratio (1.0 = Huelle bleibt, 0.0 = wandert mit der

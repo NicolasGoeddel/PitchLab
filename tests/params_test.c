@@ -12,6 +12,8 @@
  */
 #include "pl_params.h"
 #include "pl_voice_pool.h"   /* PL_MAX_VOICES */
+#include "pl_formant_weights.h"
+#include "pl_beatbox_weights.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -40,7 +42,8 @@ static const char* const kExpectedIds[] = {
     "psyncWindowMs",/* Pitch-Sync FFT, bewusst am Ende */
     "pitchWheelRange", "velocityDepth", "modDepthCents", "aftertouchMode", /* Paket M */
     "multiResShortFft", "multiResSplitHz", /* Paket F.1c */
-    "beatboxBypass" /* Paket G */
+    "beatboxBypass", /* Paket G */
+    "formantModel"   /* Paket H */
 };
 
 static int is_automatable(const char* id)
@@ -86,16 +89,13 @@ int main(void)
         { "SUM_1_OVER_N", "SUM_1_OVER_SQRT_N", "AUTO_AGC" };
     static const char* const motorChoices[] =
         { "Phase Vocoder", "PSOLA", "Pitch-Sync FFT", "WSOLA", "Multi-Res FFT" };
-    /* WP-75 Etappe 2: vierte Wahl "bewahren (NN)" (Index 3) kam dazu; sie steht
-     * in docs/PARAMETERS.md (8e) und in tests/baseline/params_golden.txt. */
+    /* Paket H: NN-Variante entfernt; Modellwahl ist das neue `formantModel`. */
     static const char* const formantModeChoices[] =
-        { "aus", "bewahren", "entfernen", "bewahren (NN)" };
+        { "Aus", "Bewahren", "Entfernen" };
     static const char* const aftertouchModeChoices[] =
         { "Aus", "Lautstaerke", "Vibrato" };
     static const char* const multiResShortFftChoices[] =
         { "Auto", "512", "1024", "2048" };
-    static const char* const beatboxBypassChoices[] =
-        { "Aus", "An" };
 
     const int expectedCount = (int)(sizeof(kExpectedIds) / sizeof(kExpectedIds[0]));
     int i, j;
@@ -103,8 +103,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 34);   /* Paket G: beatboxBypass ergaenzt */
-    CHECK(pl_params_count() == 34);
+    CHECK(expectedCount == 35);   /* Paket H: formantModel ergaenzt */
+    CHECK(pl_params_count() == 35);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -124,7 +124,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 34);
+    CHECK((int)PL_PARAM_COUNT == 35);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {
@@ -218,16 +218,15 @@ int main(void)
         d = pl_params_find("formantMode");
         CHECK(d && d->type == PL_PARAM_CHOICE);
         CHECK(d && strings_equal(d->choices, d->nChoices,
-                                 formantModeChoices, 4));
+                                 formantModeChoices, 3));
         CHECK(d && d->def == 0.0);
         CHECK(d && d->automatable == 0);
         CHECK(pl_params_index_of("formantMode") == PL_PARAM_FORMANT_MODE);
         CHECK(strcmp(pl_params_choice_label(PL_PARAM_FORMANT_MODE, 1),
-                     "bewahren") == 0);
+                     "Bewahren") == 0);
         CHECK(strcmp(pl_params_choice_label(PL_PARAM_FORMANT_MODE, 2),
-                     "entfernen") == 0);
-        CHECK(strcmp(pl_params_choice_label(PL_PARAM_FORMANT_MODE, 3),
-                     "bewahren (NN)") == 0);
+                     "Entfernen") == 0);
+        CHECK(pl_params_choice_label(PL_PARAM_FORMANT_MODE, 3) == NULL);
 
         /* Paket M: Pitch-Wheel Range, Velocity Depth, Mod Depth, Aftertouch. */
         d = pl_params_find("pitchWheelRange");
@@ -269,13 +268,26 @@ int main(void)
         CHECK(d && d->automatable == 1);
         CHECK(pl_params_index_of("multiResSplitHz") == PL_PARAM_MULTIRES_SPLIT_HZ);
 
-        /* Paket G: Beatbox Bypass */
+        /* Paket G/H: Beatbox-Auswahl = Aus, Nativ, alle NN-Modelle. */
         d = pl_params_find("beatboxBypass");
         CHECK(d && d->type == PL_PARAM_CHOICE);
-        CHECK(d && strings_equal(d->choices, d->nChoices,
-                                 beatboxBypassChoices, 2));
+        CHECK(d && d->nChoices == 2 + PL_BBNN_MODEL_COUNT);
+        CHECK(d && strcmp(d->choices[0], "Aus") == 0);
+        CHECK(d && strcmp(d->choices[1], "Nativ") == 0);
+        if (PL_BBNN_MODEL_COUNT > 0)
+            CHECK(d && strcmp(d->choices[2], PL_BBNN_MODEL_NAMES[0]) == 0);
         CHECK(d && d->def == 0.0 && d->automatable == 0);
         CHECK(pl_params_index_of("beatboxBypass") == PL_PARAM_BEATBOX_BYPASS);
+
+        /* Paket H: Formant-Modellauswahl = Nativ, alle Formant-Modelle. */
+        d = pl_params_find("formantModel");
+        CHECK(d && d->type == PL_PARAM_CHOICE);
+        CHECK(d && d->nChoices == 1 + PL_FNN_MODEL_COUNT);
+        CHECK(d && strcmp(d->choices[0], "Nativ") == 0);
+        if (PL_FNN_MODEL_COUNT > 0)
+            CHECK(d && strcmp(d->choices[1], PL_FNN_MODEL_NAMES[0]) == 0);
+        CHECK(d && d->def == 0.0 && d->automatable == 0);
+        CHECK(pl_params_index_of("formantModel") == PL_PARAM_FORMANT_MODEL);
     }
 
     /* --- maxVoices an PL_MAX_VOICES gebunden -------------------------- */

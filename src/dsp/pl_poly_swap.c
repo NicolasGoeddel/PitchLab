@@ -13,6 +13,7 @@
  */
 
 #include "pl_poly_swap.h"
+#include "pl_beatbox_sep.h"   /* Paket H: Modellanzahl fuer Beatbox-Modus */
 #include "pl_latency.h"
 #include "pl_lpc.h"               /* WP-62-Rest: PL_LPC_ORDER */
 #include "pl_multires.h"          /* Paket F.1c: Short-FFT / Split-Hz Defaults */
@@ -66,6 +67,7 @@ struct PL_PolySwap {
     _Atomic float  glideMs;
     _Atomic int    phaseLock;   /* WP-45/E.3-Modus: 0=Aus, 1=Phase-Lock, 2=Gebiet */
     _Atomic int    formantMode; /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
+    _Atomic int    formantModel; /* Paket H: 0=Nativ, >=1=NN-Modell     */
     _Atomic double formantShift; /* WP-62: 1.0=Erhalt, 0.0=wandert mit */
     _Atomic double formantMix;   /* WP-70a: Praegestaerke 0..1          */
     _Atomic int    lpcOrder;     /* WP-62-Rest: LPC-Ordnung 4..64       */
@@ -207,6 +209,8 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     pl_poly_engine_set_phase_lock_mode(e, PL_POLY_LOAD_RLX(&s->phaseLock));
     /* WP-60: Formant-Betriebsart ebenfalls vererben. */
     pl_poly_engine_set_formant_mode(e, PL_POLY_LOAD_RLX(&s->formantMode));
+    /* Paket H: gewaehltes Formant-Modell vererben. */
+    pl_poly_engine_set_formant_model(e, PL_POLY_LOAD_RLX(&s->formantModel));
     /* WP-62: Formant-Shift-Ratio ebenfalls vererben. */
     pl_poly_engine_set_formant_shift(e, PL_POLY_LOAD_RLX(&s->formantShift));
     /* WP-70a: Praegestaerke ebenfalls vererben. */
@@ -437,6 +441,7 @@ PL_PolySwap* pl_poly_swap_create(void)
     PL_POLY_STORE_RLX(&s->glideMs, 80.0f);
     PL_POLY_STORE_RLX(&s->phaseLock, SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT);
     PL_POLY_STORE_RLX(&s->formantMode, SPARTA_PITCH_SHIFT_FORMANT_DEFAULT);
+    PL_POLY_STORE_RLX(&s->formantModel, 0);
     PL_POLY_STORE_RLX(&s->formantShift, 1.0);
     PL_POLY_STORE_RLX(&s->formantMix, 1.0);
     PL_POLY_STORE_RLX(&s->lpcOrder, PL_LPC_ORDER);
@@ -815,6 +820,24 @@ double pl_poly_swap_get_formant_mix(const PL_PolySwap* s)
     if (s == NULL)
         return 1.0;
     return PL_POLY_LOAD_RLX(&((PL_PolySwap*)s)->formantMix);
+}
+
+void pl_poly_swap_set_formant_model(PL_PolySwap* s, int modelIndex)
+{
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return;
+    if (modelIndex < 0)
+        modelIndex = 0;
+    PL_POLY_STORE_RLX(&s->formantModel, modelIndex);
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL)
+        pl_poly_engine_set_formant_model(a, modelIndex);
+}
+
+int pl_poly_swap_get_formant_model(const PL_PolySwap* s)
+{
+    return (s != NULL) ? PL_POLY_LOAD_RLX(&((PL_PolySwap*)s)->formantModel) : 0;
 }
 
 /* WP-62-Rest: LPC-Ordnung. Atomarer Spiegel; neu gebaute Engines erben den
@@ -1283,15 +1306,24 @@ float pl_poly_swap_get_multires_split_hz(const PL_PolySwap* s)
         : PL_MULTIRES_DEFAULT_SPLIT_HZ;
 }
 
-void pl_poly_swap_set_beatbox_bypass(PL_PolySwap* s, int enabled)
+void pl_poly_swap_set_beatbox_bypass(PL_PolySwap* s, int mode)
 {
-    const int val = enabled ? 1 : 0;
+    int old;
     if (s == NULL)
         return;
-    if (atomic_load_explicit(&s->beatboxBypass, memory_order_relaxed) == val)
+    if (mode < 0)
+        mode = 0;
+    if (mode > 1 + pl_beatbox_sep_model_count())
+        mode = 1 + pl_beatbox_sep_model_count();
+    old = atomic_load_explicit(&s->beatboxBypass, memory_order_relaxed);
+    if (old == mode)
         return;
-    atomic_store_explicit(&s->beatboxBypass, val, memory_order_relaxed);
-    atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
+    atomic_store_explicit(&s->beatboxBypass, mode, memory_order_relaxed);
+    /* Struktureller Umbau (Latenz 0 <-> +1024) NUR beim Wechsel zwischen
+     * Aus (0) und An (>=1). Nativ <-> NN-Modelle laufen live im Audio-Thread
+     * ueber pl_poly_engine_set_beatbox_bypass (kein Rebuild, keine Latenz). */
+    if ((old == 0) != (mode == 0))
+        atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
 }
 
 int pl_poly_swap_get_beatbox_bypass(const PL_PolySwap* s)
@@ -1423,6 +1455,21 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
                 act, PL_POLY_LOAD_RLX(&s->fixedReferenceNote));
             pl_poly_engine_set_multires_split_hz(
                 act, PL_POLY_LOAD_RLX(&s->multiResSplitHz));
+            /* Paket H: Formant-Modell und Beatbox-Modus live spiegeln (nur
+             * Zeiger/Index; kein Rebuild, keine Latenzaenderung). */
+            pl_poly_engine_set_formant_model(
+                act, PL_POLY_LOAD_RLX(&s->formantModel));
+            /* Beatbox-Modus nur live setzen, solange beide Seiten AN sind
+             * (Nativ <-> NN). Ein Wechsel Aus <-> An ist strukturell und
+             * laeuft ueber Rebuild/Priming/Crossfade; ein sofortiges Umschalten
+             * hier wuerde hoerbar springen. */
+            {
+                const int bbDesired =
+                    PL_POLY_LOAD_RLX(&s->beatboxBypass);
+                if (bbDesired != 0
+                    && pl_poly_engine_get_beatbox_bypass(act) != 0)
+                    pl_poly_engine_set_beatbox_bypass(act, bbDesired);
+            }
             /* WP-46 S5: externen Faktor-Override einmal pro Block auf die
              * aktive Engine anwenden (auch eine gerade aktivierte neue
              * Engine erbt so den aktuellen Spiegel im selben Block). */

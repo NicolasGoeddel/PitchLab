@@ -512,6 +512,13 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
                    beim Laden bereits angefordert (nicht doppelt). */
                 PL_InstanceState st {};
                 if (pl_instance_state_get(instance, &st) == 0) {
+                    /* Paket H: alte States mit formantMode == 3
+                       ("bewahren (NN)") sauber migrieren. */
+                    if ((int)(st.param[PL_PARAM_FORMANT_MODE] + 0.5f) == 3) {
+                        st.param[PL_PARAM_FORMANT_MODE] = 1.0f;
+                        if (st.param[PL_PARAM_FORMANT_MODEL] < 0.5f)
+                            st.param[PL_PARAM_FORMANT_MODEL] = 1.0f;
+                    }
                     juce::ValueTree newState(parameters.state.getType());
                     for (int i = 0; i < pl_params_count(); ++i) {
                         const PL_ParamDesc* d = pl_params_at(i);
@@ -576,6 +583,33 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
             }
         }
         xml->setAttribute("ReferenceSchema", PL_REFERENCE_SCHEMA);
+    }
+
+    /* Paket H: Legacy-Migration fuer formantMode == 3 ("bewahren (NN)").
+       Neu: formantMode = 1 (Bewahren) + formantModel = 1 (erstes NN-Modell). */
+    {
+        juce::XmlElement* modeChild = nullptr;
+        juce::XmlElement* modelChild = nullptr;
+        for (auto* child : xml->getChildIterator()) {
+            if (!child->hasTagName("PARAM"))
+                continue;
+            const auto id = child->getStringAttribute("id");
+            if (id == "formantMode")
+                modeChild = child;
+            else if (id == "formantModel")
+                modelChild = child;
+        }
+        if (modeChild != nullptr
+            && (int)(modeChild->getDoubleAttribute("value", 0.0) + 0.5) == 3) {
+            modeChild->setAttribute("value", 1.0);
+            if (modelChild == nullptr) {
+                auto* added = xml->createNewChildElement("PARAM");
+                added->setAttribute("id", "formantModel");
+                added->setAttribute("value", 1.0);
+            } else if ((int)(modelChild->getDoubleAttribute("value", 0.0) + 0.5) == 0) {
+                modelChild->setAttribute("value", 1.0);
+            }
+        }
     }
 
     /* Legacy-XML-Werte strikt auf [min, max] klemmen, damit veraltete/ungueltige
