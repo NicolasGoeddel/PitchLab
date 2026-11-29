@@ -291,6 +291,15 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "WSOLA, Multi-Res FFT und im Phasen-Vocoder. In Presets gespeichert.");
     addAndMakeVisible(formantBox);
 
+    beatboxBypassLabel.setText("Beatbox Bypass", juce::dontSendNotification);
+    addAndMakeVisible(beatboxBypassLabel);
+    beatboxBypassBox.addItemList(descriptorChoiceItems("beatboxBypass"), 1);
+    beatboxBypassBox.setTooltip(
+        "Echtzeit-Beatbox-/Gesangs-Trennung vor den Stimmen: Kicks, Snares "
+        "und HiHats werden abgetrennt und ungepitcht mit +0 dB beigemischt "
+        "(+21 ms Latenz bei An; 0 ms und 0 % CPU bei Aus).");
+    addAndMakeVisible(beatboxBypassBox);
+
     /* ---- MIDI ---- */
     midiToggleLabel.setText("MIDI Out", juce::dontSendNotification);
     addAndMakeVisible(midiToggleLabel);
@@ -465,6 +474,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     multiResShortAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "multiResShortFft", multiResShortBox);
     multiResSplitAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "multiResSplitHz", multiResSplitSlider);
     formantModeAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "formantMode", formantBox);
+    beatboxBypassAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "beatboxBypass", beatboxBypassBox);
     formantShiftAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantShiftRatio", formantShiftSlider);
     formantMixAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantMix", formantMixSlider);
     lpcOrderAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "lpcOrder", lpcOrderSlider);
@@ -510,7 +520,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     /* WP-75: zwei Spalten - breiter statt hoeher. Links Regler, rechts
      * Analyzer + Status. Paket F.1c: Hoehe auf 1020 erweitert fuer die zwei
      * Multi-Res-Feinsteuerungszeilen ohne Ueberlappung. */
-    setSize(1000, 1020);
+    setSize(1000, 1050);
     startTimer(33);   /* ~30 Hz, gedrosseltes UI-Update */
 }
 
@@ -726,6 +736,7 @@ void PluginEditor::resized()
     sliderRow(left, spreadLabel, spreadSlider);
     comboRow(left, phaseLockLabel, phaseLockBox, 120);
     comboRow(left, formantLabel, formantBox, 170);
+    comboRow(left, beatboxBypassLabel, beatboxBypassBox, 120);
 
     /* MIDI */
     sectionHeader(left, midiSection);

@@ -61,6 +61,12 @@ int  pl_poly_engine_get_motor(const PL_PolyEngine* eng);
 void pl_poly_engine_set_transient_bypass(PL_PolyEngine* eng, int enabled);
 int  pl_poly_engine_get_transient_bypass(const PL_PolyEngine* eng);
 
+/* Paket G: schaltbare Echtzeit-Beatbox-/Gesangs-Trennung vor den Stimmen.
+ * Vor prepare() setzen; 0 = Aus (Default, 0 ms Extra-Latenz, bit-identisch),
+ * 1 = An (+pl_beatbox_sep_nominal_latency() Latenz). */
+void pl_poly_engine_set_beatbox_bypass(PL_PolyEngine* eng, int enabled);
+int  pl_poly_engine_get_beatbox_bypass(const PL_PolyEngine* eng);
+
 /* Pitch-synchrone FFT: Fensterobergrenze in ms (vor prepare setzen). Sie legt
  * FFT-Groesse und gemeldete Latenz fest. */
 void pl_poly_engine_set_psync_window_ms(PL_PolyEngine* eng, int windowMs);

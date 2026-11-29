@@ -53,6 +53,7 @@ private:
     juce::Label lpcOrderLabel;
     juce::Label phaseLockLabel;
     juce::Label formantLabel;
+    juce::Label beatboxBypassLabel;
     juce::Label midiToggleLabel, bendLabel, pitchWheelLabel;
     juce::Label sourceLabel, referenceLabel;
     juce::Label fixedNoteLabel, glideLabel;
@@ -98,6 +99,7 @@ private:
        echter Deskriptor-Parameter `formantMode`. Die Bindung erfolgt per
        ComboAttachment (Preset-/State-Einfluss, wie die uebrigen Parameter). */
     juce::ComboBox formantBox;
+    juce::ComboBox beatboxBypassBox;
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ComboAttachment  = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
@@ -113,6 +115,7 @@ private:
     std::unique_ptr<ComboAttachment>  multiResShortAttachment;
     std::unique_ptr<SliderAttachment> multiResSplitAttachment;
     std::unique_ptr<ComboAttachment>  formantModeAttachment;
+    std::unique_ptr<ComboAttachment>  beatboxBypassAttachment;
     std::unique_ptr<SliderAttachment> formantShiftAttachment;
     std::unique_ptr<SliderAttachment> formantMixAttachment;
     std::unique_ptr<SliderAttachment> lpcOrderAttachment;

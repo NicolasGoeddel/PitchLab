@@ -766,6 +766,25 @@ bleibt erhalten (`tests/psola_formant_switch_test.c`).
 > Formant-Stufe, und die deckt `formantMix` (Abschnitt 8c) bereits ab. Deshalb
 > wurde **kein zweiter Parameter** eingeführt.
 
+## 8f. `beatboxBypass` — Echtzeit-Beatbox-/Gesangs-Trennung (Paket G)
+
+| Feld | Wert |
+|---|---|
+| Bereich | Auswahl: `Aus` (0), `An` (1) |
+| Default | `Aus` (0) |
+| Schritt | 1 (Choice) |
+| Automatisierbar | nein (strukturell: ändert gemeldete Latenz über Poly-Swap) |
+| Wirkstelle | `pl_beatbox_sep` vor `pl_lpc_shared` und allen Stimmen + Post-Mix `+0 dB` Unity |
+
+**Was der Hörer merkt:** Bei `Aus` (Default) entstehen **0 ms Extra-Latenz** und
+**0 % CPU-Zusatzlast** (100 % bit-identisch). Bei `An` werden Beatbox-Kicks,
+Snares und HiHats vor den Pitch-Motoren und der LPC-Analyse sauber abgetrennt
+(`harm` → Pitch-Motor + LPC-Formanten, `perc` → exakter `motorDelay`-Ringpuffer
+→ Post-Mix `+0 dB` Unity-Summe); die gemeldete Latenz erhöht sich um
+`pl_beatbox_sep_nominal_latency(sr)` (`1024` Samples ≤ 50 kHz bzw. `2048` > 50 kHz).
+Im Build mit `PL_ENABLE_FORMANT_NN=ON` (`make buildnn`) arbeitet das kausale
+2-Schicht-GRU-Netz, im Standard-Build (`NN=OFF`) der reine C11-DSP-Fallback.
+
 ---
 
 ## 9. Parameter-Referenz (maschinenlesbar, Code-Wahrheit)
@@ -825,4 +844,5 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `aftertouchMode` | choice | - | - | Aus | nein | Aus, Lautstaerke, Vibrato | POLY_ENGINE |
 | `multiResShortFft` | choice | - | - | Auto | nein | Auto, 512, 1024, 2048 | POLY_ENGINE |
 | `multiResSplitHz` | float | 400.0 … 4000.0 | 10.0 | 1400.0 | ja | - | POLY_ENGINE |
+| `beatboxBypass` | choice | - | - | Aus | nein | Aus, An | POLY_ENGINE |
 <!-- END GENERATED -->

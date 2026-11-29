@@ -155,6 +155,13 @@ flowchart LR
   Frikative (`s, f, sh, h`) und harte Plosiv-/Pick-/Slap-Transienten werden
   mit 4 ms Lookahead-Blende 1:1 durchgeleitet, während gestimmte Vokale/Noten
   vollständig gepitcht bleiben.
+- Bei aktiviertem **`beatboxBypass`** (`An`, Paket G) teilt [`pl_beatbox_sep`](../src/dsp/pl_beatbox_sep.h)
+  den Mono-Eingang **vor** den Stimmen und vor `pl_lpc_shared` in `harm` (harmonischer
+  Anteil → LPC-Formanten + Pitch-Motor) und `perc` (perkussiver/Beatbox-Anteil →
+  exakter `motorDelay`-Ringpuffer → Post-Mix `+0 dB` Unity-Summe); der alte
+  `pl_transient_bypass` pausiert dabei und `poly_latency()` addiert
+  `pl_beatbox_sep_nominal_latency(sr)` (`1024` Samples ≤ 50 kHz, `2048` > 50 kHz).
+  Bei **`beatboxBypass = Aus`** (Default): `0 ms` Extra-Latenz, `0 %` CPU, bit-identisch.
 - Der Faktor wird hart auf **0.125 … 16.0** (−3 … +4 Oktaven) begrenzt. Wird geclampt, zeigt die
   Diagnose ein **Warndreieck**.
 
@@ -196,6 +203,7 @@ phasenrichtig stehen.
 | `multiResShortFft` | nur Motor 4 | Multi-Res-FFT (`pl_multires`) | Hochband-FFT: `Auto` (`1024` ≤ 50 kHz, `2048` > 50 kHz) oder `512/1024/2048` (immer `< fftSize`); Hintergrund-Rebuild |
 | `multiResSplitHz` | nur Motor 4 | Multi-Res-FFT (`pl_multires`) | Übergangsfrequenz zwischen Tief- und Hochband (`400..4000 Hz`, Default `1400 Hz`), live im Audio-Thread ohne Rebuild |
 | `formantMode` | Poly-Motoren | Formant-Stufe | aus / bewahren / entfernen / bewahren (NN); im Vocoder Spektralhüllkurve, bei PSOLA, Pitch-Sync FFT, WSOLA **und** Multi-Res FFT die LPC-Kette (Whitening vor, Forward nach der Verschiebung) |
+| `beatboxBypass` | alle (Poly-Motoren) | `pl_beatbox_sep` (Vor-Stufe + Post-Mix) | `Aus` (Default, 0 ms Extra-Latenz, bit-identisch) / `An` (teilt Mono-Eingang in `harm -> Motor+LPC` und `perc -> +0 dB` Post-Mix, `+1024` Samples @ ≤ 50 kHz via Poly-Swap) |
 | `formantMix` | PSOLA, PSYNC, WSOLA, Multi-Res FFT | Pol-Dämpfung (`pl_lpc`) | Prägestärke 0..1 als Dämpfung der Polradien (kein Dry/Wet-Mix); dämpft den Formant-Rauschbauch |
 | `formantShiftRatio` | PSOLA, PSYNC, WSOLA, Multi-Res FFT | LPC-Synthese (`pl_lpc`) | 1.0 = Hülle bleibt stehen, 0.0 = wandert mit der Tonhöhe |
 

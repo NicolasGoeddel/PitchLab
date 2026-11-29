@@ -39,7 +39,8 @@ static const char* const kExpectedIds[] = {
     "formantMode",  /* WP-61, bewusst am Ende */
     "psyncWindowMs",/* Pitch-Sync FFT, bewusst am Ende */
     "pitchWheelRange", "velocityDepth", "modDepthCents", "aftertouchMode", /* Paket M */
-    "multiResShortFft", "multiResSplitHz" /* Paket F.1c */
+    "multiResShortFft", "multiResSplitHz", /* Paket F.1c */
+    "beatboxBypass" /* Paket G */
 };
 
 static int is_automatable(const char* id)
@@ -93,6 +94,8 @@ int main(void)
         { "Aus", "Lautstaerke", "Vibrato" };
     static const char* const multiResShortFftChoices[] =
         { "Auto", "512", "1024", "2048" };
+    static const char* const beatboxBypassChoices[] =
+        { "Aus", "An" };
 
     const int expectedCount = (int)(sizeof(kExpectedIds) / sizeof(kExpectedIds[0]));
     int i, j;
@@ -100,8 +103,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 33);   /* Paket F.1c: 2 Multi-Res-Parameter ergaenzt */
-    CHECK(pl_params_count() == 33);
+    CHECK(expectedCount == 34);   /* Paket G: beatboxBypass ergaenzt */
+    CHECK(pl_params_count() == 34);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -121,7 +124,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 33);
+    CHECK((int)PL_PARAM_COUNT == 34);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {
@@ -265,6 +268,14 @@ int main(void)
         CHECK(d && d->min == 400.0 && d->max == 4000.0 && d->def == 1400.0);
         CHECK(d && d->automatable == 1);
         CHECK(pl_params_index_of("multiResSplitHz") == PL_PARAM_MULTIRES_SPLIT_HZ);
+
+        /* Paket G: Beatbox Bypass */
+        d = pl_params_find("beatboxBypass");
+        CHECK(d && d->type == PL_PARAM_CHOICE);
+        CHECK(d && strings_equal(d->choices, d->nChoices,
+                                 beatboxBypassChoices, 2));
+        CHECK(d && d->def == 0.0 && d->automatable == 0);
+        CHECK(pl_params_index_of("beatboxBypass") == PL_PARAM_BEATBOX_BYPASS);
     }
 
     /* --- maxVoices an PL_MAX_VOICES gebunden -------------------------- */

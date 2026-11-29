@@ -37,6 +37,9 @@ static const char* const kAftertouchModeChoices[] =
 /* Paket F.1c: Multi-Res Hochband-FFT-Auswahl (0 = Auto, 1..3 = fest). */
 static const char* const kMultiResShortFftChoices[] =
     { "Auto", "512", "1024", "2048" };
+/* Paket G: Beatbox Bypass (0 = Aus, 1 = An). */
+static const char* const kBeatboxBypassChoices[] =
+    { "Aus", "An" };
 
 /*
  * Kanonische Parametertabelle.
@@ -199,7 +202,12 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_MULTIRES_SPLIT_HZ] =
     { "multiResSplitHz", "Multi-Res Split", PL_PARAM_FLOAT,
       400.0, 4000.0, 1400.0, 10.0, 1, NULL, 0,
-      "Hz", "Uebergangsfrequenz zwischen Tief- und Hochband im Multi-Res-Motor (400..4000 Hz, live).", "Engine" }
+      "Hz", "Uebergangsfrequenz zwischen Tief- und Hochband im Multi-Res-Motor (400..4000 Hz, live).", "Engine" },
+    /* Paket G: schaltbare Beatbox-/Gesangs-Trennung vor den Stimmen. */
+    [PL_PARAM_BEATBOX_BYPASS] =
+    { "beatboxBypass", "Beatbox Bypass", PL_PARAM_CHOICE,
+      0.0, 1.0, 0.0, 1.0, 0, kBeatboxBypassChoices, 2,
+      "", "Echtzeit-Beatbox-/Gesangs-Trennung vor den Stimmen: Kicks/Snares/HiHats ungepitcht mit +0 dB durchleiten (+21 ms Latenz wenn An).", "Engine" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -241,7 +249,8 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_MOD_DEPTH_CENTS]      = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_AFTERTOUCH_MODE]      = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_MULTIRES_SHORT_FFT]   = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_MULTIRES_SPLIT_HZ]    = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_MULTIRES_SPLIT_HZ]    = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_BEATBOX_BYPASS]       = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

@@ -206,6 +206,12 @@ int   pl_poly_swap_get_multires_short_fft(const PL_PolySwap* s);
 void  pl_poly_swap_set_multires_split_hz(PL_PolySwap* s, float splitHz);
 float pl_poly_swap_get_multires_split_hz(const PL_PolySwap* s);
 
+/* Paket G: schaltbare Echtzeit-Beatbox-/Gesangs-Trennung vor den Stimmen.
+ * 0 = Aus (Default, 0 ms Extra-Latenz), 1 = An (+21 ms Latenz).
+ * Triggert Hintergrund-Rebuild + Priming + Crossfade via Poly-Swap. */
+void pl_poly_swap_set_beatbox_bypass(PL_PolySwap* s, int enabled);
+int  pl_poly_swap_get_beatbox_bypass(const PL_PolySwap* s);
+
 /* Message-Thread (regelmaessig, z. B. Timer): ausgemusterte Instanz freigeben
  * und den Wunsch-Zustand bis "Soll == Ist" abarbeiten (Loop-Build, hoechstens
  * ein Build pro Service; bei Fehlschlag bleibt der Wunsch fuer den naechsten

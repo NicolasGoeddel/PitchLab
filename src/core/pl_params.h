@@ -89,6 +89,8 @@ typedef enum {
     /* Paket F.1c: Multi-Res FFT Feinsteuerung (Lab-Controls, immer am Ende). */
     PL_PARAM_MULTIRES_SHORT_FFT,
     PL_PARAM_MULTIRES_SPLIT_HZ,
+    /* Paket G: schaltbare Echtzeit-Beatbox-/Gesangs-Trennung (0 = Aus, 1 = An). */
+    PL_PARAM_BEATBOX_BYPASS,
     PL_PARAM_COUNT
 } PL_ParamId;
 

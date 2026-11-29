@@ -1,10 +1,29 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-11-28
+**Datum:** 2026-11-29
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
+
+---
+
+## Paket G — Echtzeit-Beatbox-/Gesangs-Trennung (`beatboxBypass` + C11-GRU-NN) (2026-11-29)
+
+Umsetzung von Paket G (`G.1`–`G.3`) gemäß [`PLAN_PACKAGE_G_BEATBOX_SEP.md`](PLAN_PACKAGE_G_BEATBOX_SEP.md) auf Branch `feat/package-g-beatbox-separation`:
+
+- **G.1 (`ml/` GPU-Training & Export):**
+  - `ml/src/pitchlab_ml/beatbox_features.py`, `beatbox_train.py` (`pitchlab-train-beatbox`), `beatbox_export.py` (`pitchlab-export-beatbox`) in `ml/pyproject.toml` registriert.
+  - Strikte Zero-Leakage-Aufteilung (erste 80 % von `Nicolas Beatbox voiced only long.wav` + Hilfs-Vocals/Bass und erste 80 % von `Nicolas Beatbox unvoiced only long.wav` + `unvoiced.wav` für Training; letzte 20 % als ungesehenes Holdout-Validation-Set + `Nicolas Beatbox voiced.wav` als ungesehener Hörtest), Training komplett im CUDA-VRAM (RTX 3080 Ti, `BatchSize=128`, `120` Epochen, Live-Log `tmp/beatbox_train.log`).
+  - Bestes Modell (Epoche 67, `34.072` Parameter, `Linear(80->48)+tanh -> GRU(48) -> GRU(48) -> Linear(48->40)+sigmoid`): auf ungesehenem 20-%-Holdout (`0 dB` / `-6..+6 dB` Mittel): `SDR_H = +13.97 / +13.94 dB`, `OvlH = +10.64 / +10.70 dB`, `OvlP = +13.23 / +13.28 dB`, `OnlyP = +19.7 dB`, `P->H Leak L/M/H = 1.96 / 3.21 / 0.75 %`, `Hkeep = 99.9 %` (Gate `OvlH/OvlP >= +8.0`, `Hkeep >= 85%`, `KickLeak <= 15%`, `HiHatLeak <= 5%` übertroffen).
+  - Export nach `src/dsp/pl_beatbox_weights.h` (`532.420 B`, unter `PL_ENABLE_FORMANT_NN`).
+- **G.2 (`src/dsp/pl_beatbox_sep.{h,c}`):**
+  - Reines C11-Modul ohne Host-/JUCE-Includes und ohne Audio-Thread-Allokationen; komplementäre WOLA-Synthese (`N = 1024` ≤ 50 kHz, `2048` > 50 kHz, `hop = 128`, Rekonstruktionsfehler `-154.66 dBFS`).
+  - Exakte PyTorch↔C11-Parität (`maxDiff = 1.490e-06`, `rmsDiff = 2.843e-08`), Release-CPU `34.07 µs/Block` (`NN=1`, `1.28 %` vom 2667-µs-Budget) bzw. `25.98 µs/Block` im C11-DSP-Fallback (`NN=0`).
+- **G.3 (`beatboxBypass`, Poly-Engine, Swap, UI & Tests):**
+  - Neuer Parameter am Ende von `PL_ParamId` (`PL_PARAM_COUNT`: `33 → 34`, `vst3_param_probe` `35` total / `0` MIDI CC): `beatboxBypass` (`Aus / An`, Default `Aus`, nicht automatisierbar, Hintergrund-Rebuild über `pl_poly_swap`).
+  - Bei `Aus`: `0 ms` Extra-Latenz, `0 %` CPU, `0.0` Bit-Differenz über alle Motoren (`BB5`). Bei `An`: Vor-Stimmen-Split (`harm` → `pl_lpc_shared` + alle 5 Motoren, `perc` → `motorDelay`-Ringpuffer → Post-Mix `+0 dB` Unity), `poly_latency()` + `pl_mix` Dry-Tap exakt synchron (`0` Samples Versatz in `BB2`), alter `pl_transient_bypass` pausiert, `AUTO_AGC` vergleicht gegen `dry - perc`.
+  - Neue Test-Suite `tests/beatbox_sep_test.c` (`BB1..BB5`, Label `core`), `PluginEditor.{h,cpp}` (`beatboxBypassBox`), `tests/baseline/params_golden.txt` (+1 Zeile), `tests/params_test.c`, `docs/PARAMETERS.md`, `docs/SIGNAL_PATHS.md` aktualisiert.
 
 ---
 

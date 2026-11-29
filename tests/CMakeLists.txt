@@ -508,10 +508,10 @@ if(PL_WITH_JUCE)
             COMMAND /bin/sh -c
                 "if [ ! -e \"$1\" ]; then echo \"SKIP: VST3-Artefakt fehlt: $1\"; exit 0; fi; exec \"$2\" \"$1\""
                 sh "${PL_VST3_ARTIFACT}" "$<TARGET_FILE:pl_vst3_param_probe>")
-        # 33 Deskriptor-Parameter + der vom Wrapper ergaenzte Bypass-Parameter.
+        # 34 Deskriptor-Parameter + der vom Wrapper ergaenzte Bypass-Parameter.
         set_tests_properties(vst3_param_probe PROPERTIES
             SKIP_REGULAR_EXPRESSION "SKIP:"
-            PASS_REGULAR_EXPRESSION "Parameter total : 34"
+            PASS_REGULAR_EXPRESSION "Parameter total : 35"
             FAIL_REGULAR_EXPRESSION "davon MIDI CC    : [1-9][0-9]*")
     else()
         pl_add_skipped_test(vst3_param_probe
@@ -1127,6 +1127,18 @@ if(PL_ENABLE_FORMANT_NN)
 endif()
 pl_add_rt_guard(pl_package_f_test)
 add_test(NAME package_f COMMAND pl_package_f_test)
+
+# ---------------------------------------------------------------------------
+# Paket G: Beatbox-/Gesangs-Trennung (BB1..BB5, reines C11, Label "core").
+# ---------------------------------------------------------------------------
+add_executable(pl_beatbox_sep_test beatbox_sep_test.c)
+target_link_libraries(pl_beatbox_sep_test PRIVATE pl_dsp m)
+target_compile_options(pl_beatbox_sep_test PRIVATE -Wall -Wextra)
+if(PL_ENABLE_FORMANT_NN)
+    target_compile_definitions(pl_beatbox_sep_test PRIVATE PL_ENABLE_FORMANT_NN=1)
+endif()
+pl_add_rt_guard(pl_beatbox_sep_test)
+add_test(NAME beatbox_sep COMMAND pl_beatbox_sep_test)
 
 # ---------------------------------------------------------------------------
 # WP-47: Transienten-Sonde (tests/support/pl_transient_probe.{h,c}) als

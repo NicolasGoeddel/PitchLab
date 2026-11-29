@@ -140,6 +140,11 @@ struct PL_PolySwap {
      * Multi-Res-Motor) & Live-Split-Hz (ohne Rebuild). */
     _Atomic int   multiResShortFft;
     _Atomic float multiResSplitHz;
+    /* Paket G: Beatbox Bypass (0 = Aus, 1 = An). Aenderung triggert Rebuild. */
+    _Atomic int   beatboxBypass;
+    _Atomic int   activeBeatboxBypass;
+    _Atomic int   pendingBeatboxBypass;
+    int           primingBeatboxBypass;
 
     /* Wunsch-Zustand (thread-sicher) vs. gebauter Zustand (Message-Thread).
      * desiredSeq waechst monoton; pending == (desiredSeq != builtSeq).
@@ -262,6 +267,8 @@ static PL_PolyEngine* build_engine(PL_PolySwap* s, int fft, int osamp,
         atomic_load_explicit(&s->multiResShortFft, memory_order_relaxed));
     pl_poly_engine_set_multires_split_hz(e,
         PL_POLY_LOAD_RLX(&s->multiResSplitHz));
+    pl_poly_engine_set_beatbox_bypass(e,
+        atomic_load_explicit(&s->beatboxBypass, memory_order_relaxed));
     pl_poly_engine_prepare(e, s->sampleRate, s->nChannels, s->maxBlock);
     apply_params(s, e);          /* vor dem Noten-Trigger (Faktoren korrekt) */
 
@@ -355,6 +362,7 @@ static void begin_priming(PL_PolySwap* s, PL_PolyEngine* engine,
     s->primingFft     = fft;
     s->primingOsamp   = osamp;
     s->primingMotor   = motor;
+    s->primingBeatboxBypass = pl_poly_engine_get_beatbox_bypass(engine);
     s->primeNeed      = need;
     s->primeFed       = 0;
     s->primeRemaining = need;
@@ -455,6 +463,9 @@ PL_PolySwap* pl_poly_swap_create(void)
     atomic_init(&s->psyncWindowMs, 40);
     atomic_init(&s->multiResShortFft, PL_MULTIRES_SHORT_AUTO);
     atomic_init(&s->multiResSplitHz, PL_MULTIRES_DEFAULT_SPLIT_HZ);
+    atomic_init(&s->beatboxBypass, 0);
+    atomic_init(&s->activeBeatboxBypass, 0);
+    atomic_init(&s->pendingBeatboxBypass, 0);
     atomic_init(&s->desiredSeq, 0u);
     atomic_init(&s->builtSeq, 0u);
     atomic_init(&s->activeFft, s->targetFft);
@@ -469,6 +480,7 @@ PL_PolySwap* pl_poly_swap_create(void)
     s->primingFft = s->targetFft;
     s->primingOsamp = s->targetOsamp;
     s->primingMotor = PL_VOICE_MOTOR_VOCODER;
+    s->primingBeatboxBypass = 0;
     s->histAbs = 0;
     s->lastPrimeChunk = 0;
     s->testFailBuilds = 0;
@@ -619,6 +631,12 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
         atomic_store(&s->pendingOsamp, s->osamp);
         atomic_store(&s->activeMotor, startMotor);
         atomic_store(&s->pendingMotor, startMotor);
+        {
+            const int bb = atomic_load_explicit(&s->beatboxBypass,
+                                                memory_order_relaxed) ? 1 : 0;
+            atomic_store(&s->activeBeatboxBypass, bb);
+            atomic_store(&s->pendingBeatboxBypass, bb);
+        }
 
         {
             PL_PolyEngine* na = build_engine(s, s->fftSize, s->osamp,
@@ -1265,6 +1283,25 @@ float pl_poly_swap_get_multires_split_hz(const PL_PolySwap* s)
         : PL_MULTIRES_DEFAULT_SPLIT_HZ;
 }
 
+void pl_poly_swap_set_beatbox_bypass(PL_PolySwap* s, int enabled)
+{
+    const int val = enabled ? 1 : 0;
+    if (s == NULL)
+        return;
+    if (atomic_load_explicit(&s->beatboxBypass, memory_order_relaxed) == val)
+        return;
+    atomic_store_explicit(&s->beatboxBypass, val, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
+}
+
+int pl_poly_swap_get_beatbox_bypass(const PL_PolySwap* s)
+{
+    return (s != NULL)
+        ? atomic_load_explicit(&((PL_PolySwap*)s)->activeBeatboxBypass,
+                               memory_order_acquire)
+        : 0;
+}
+
 int pl_poly_swap_get_motor(const PL_PolySwap* s)
 {
     return (s != NULL)
@@ -1429,6 +1466,9 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
                 atomic_store_explicit(&s->activeOsamp, s->primingOsamp,
                                       memory_order_release);
                 atomic_store_explicit(&s->activeMotor, s->primingMotor,
+                                      memory_order_release);
+                atomic_store_explicit(&s->activeBeatboxBypass,
+                                      s->primingBeatboxBypass,
                                       memory_order_release);
                 s->fading  = PL_POLY_ACTIVE_LOAD(s);
                 s->fadeLen = s->fadeSamples;
