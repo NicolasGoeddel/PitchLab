@@ -745,15 +745,270 @@ static void test_s5_s7_lpc_attack_and_stability(void)
     free(out);
 }
 
+/* ========================================================================= */
+/* S8: Down-Pitch C2 Staccato Attack Overshoot Guard (Paket S.2)             */
+/* ========================================================================= */
+/* Baue 3 "Bah"-Silben (150 Hz) mit Pausen; per MIDI C2 (36) auf 65 Hz
+ * heruntergepitched. Der LPC/NN-Pfad darf den Attack nicht aufblaehen. */
+static void build_bah3(float* in, int totalN, double sr, int* onsets, int* lens)
+{
+    const int sylLen = (int)(0.200 * sr);
+    const int stride = (int)(0.420 * sr);
+    const int start0 = (int)(0.060 * sr);
+    const int fade = (int)(0.015 * sr);
+    unsigned int seed = 0x2468ace1u;
+    float* tmp = (float*)calloc((size_t)sylLen, sizeof(float));
+    int i, s;
+
+    for (i = 0; i < totalN; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        in[i] = (float)(0.0030 * (((double)(seed >> 9) / 8388608.0) - 1.0));
+    }
+    synth_vowel_rms(tmp, sylLen, sr, 150.0, 730.0, 1090.0, 2440.0, 0.10, 0.05);
+    for (s = 0; s < 3; ++s) {
+        int start = start0 + s * stride;
+        onsets[s] = start;
+        lens[s] = sylLen;
+        for (i = 0; i < sylLen && start + i < totalN; ++i) {
+            double env = 1.0;
+            if (i < fade)
+                env = 0.5 - 0.5 * cos(PS_PI * (double)i / (double)fade);
+            else if (i >= sylLen - fade)
+                env = 0.5 + 0.5 * cos(PS_PI * (double)(i - (sylLen - fade)) / (double)fade);
+            in[start + i] += (float)(env * (double)tmp[i]);
+        }
+    }
+    free(tmp);
+}
+
+static void test_s8_down_pitch_c2_overshoot(void)
+{
+    const int totalN = (int)(1.60 * PS_SR);
+    int onsets[3], lens[3];
+    float* in = (float*)calloc((size_t)totalN, sizeof(float));
+    float* out = (float*)calloc((size_t)totalN, sizeof(float));
+    int nM = 1, mi;
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    nM = 2;
+#endif
+
+    printf("\n[S8] Down-Pitch C2 Staccato Attack Overshoot Guard (WSOLA, PRESERVE)\n");
+    build_bah3(in, totalN, (double)PS_SR, onsets, lens);
+
+    for (mi = 0; mi < nM; ++mi) {
+        PL_Instance* inst = pl_instance_create();
+        PL_ParamBlock pb;
+        int lat, pos, k;
+        double worstOver = -999.0;
+        int clipHits = 0;
+        char id[40], msg[220];
+
+        block_defaults(&pb);
+        pb.value[PL_PARAM_ENGINE_MOTOR]    = 3.0f; /* WSOLA */
+        pb.value[PL_PARAM_FORMANT_MODE]    = (float)SPARTA_PITCH_SHIFT_FORMANT_PRESERVE;
+        pb.value[PL_PARAM_FORMANT_MODEL]   = (mi == 1) ? 1.0f : 0.0f;
+        pb.value[PL_PARAM_FORMANT_SHIFT]   = 100.0f;
+        pb.value[PL_PARAM_FORMANT_MIX]     = 100.0f;
+        pb.value[PL_PARAM_LPC_ORDER]       = 64.0f;
+        pb.value[PL_PARAM_PITCH_SOURCE]    = (float)PL_SRC_MIDI_POLY;
+        pb.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_SNAP_TO_NOTE;
+        pb.value[PL_PARAM_VOICE_MIX]       = (float)PL_MIX_SUM_1_OVER_SQRT_N;
+        pb.value[PL_PARAM_MAX_VOICES]      = 4.0f;
+        pb.value[PL_PARAM_DRY_WET]         = 100.0f;
+        pb.generation = 1;
+
+        pl_instance_prepare(inst, (double)PS_SR, PS_BLK, 1, 1, &pb);
+        pl_instance_service(inst);
+        lat = pl_instance_latency(inst);
+        memset(out, 0, (size_t)totalN * sizeof(float));
+
+        pl_rt_guard_enter("staccato_dynamics S8");
+        for (pos = 0; pos + PS_BLK <= totalN; pos += PS_BLK) {
+            PL_MidiInEvent evs[1];
+            PL_MidiOutEvent oev[8];
+            int nev = 0, noev = 0;
+            const float* pin[1] = { in + pos };
+            float* pout[1] = { out + pos };
+            pl_instance_begin_block(inst, &pb);
+            if (pos == 0) {
+                evs[0].sampleOffset = 0;
+                evs[0].type = PL_MIDIIN_NOTE_ON;
+                evs[0].channel = 1;
+                evs[0].note = 36; /* C2 -> 65.4 Hz */
+                evs[0].velocity = 100;
+                evs[0].value = 0;
+                nev = 1;
+            }
+            pl_instance_process(inst, pin, pout, 1, 1, PS_BLK,
+                                evs, nev, oev, 8, &noev);
+        }
+        pl_rt_guard_exit();
+
+        for (k = 0; k < 3; ++k) {
+            int s = onsets[k], len = lens[k];
+            int a0 = s + lat;
+            int a1 = a0 + (int)(0.120 * PS_SR);
+            int st0 = s + (int)(0.55 * (double)len) + lat;
+            int st1 = s + len - (int)(0.015 * PS_SR) + lat;
+            double pkA, pkS, ov;
+            if (a1 > totalN) a1 = totalN;
+            if (st1 > totalN) st1 = totalN;
+            pkA = peak_slice(out, a0, a1);
+            pkS = peak_slice(out, st0, st1);
+            ov  = 20.0 * log10((pkA + 1e-12) / (pkS + 1e-12));
+            if (ov > worstOver)
+                worstOver = ov;
+        }
+        for (k = 0; k < totalN; ++k)
+            if (fabs((double)out[k]) > 0.95) clipHits++;
+
+        snprintf(id, sizeof(id), "S8-%s", (mi == 1) ? "NN" : "Nativ");
+        snprintf(msg, sizeof(msg),
+                 "worstOvPeak=%+.2fdB (<=+4.0) clipHits=%d (==0) finite=%d",
+                 worstOver, clipHits, all_finite(out, totalN));
+        check(all_finite(out, totalN) && worstOver <= 4.0 && clipHits == 0,
+              id, msg);
+        pl_instance_destroy(&inst);
+    }
+
+    free(in);
+    free(out);
+}
+
+/* ========================================================================= */
+/* S9: Formant Accuracy Preservation (Paket S.2)                            */
+/* ========================================================================= */
+/* Ein gehaltener Vokal (Faktor ~1) muss seine F1/F2-Balance behalten: die
+ * analytische Gewinnnormierung skaliert nur die flache Verstaerkung, nicht die
+ * Formantstruktur. Gemessen per Goertzel bei 700 Hz und 1220 Hz. */
+/* Tief-/Hochband-RMS (Butterworth-LPF 1 kHz) - robustes Mass fuer die
+ * Formantbalance (F1/F2-Bereich gegen hoehere Teile), unabhaengig von der
+ * exakten Harmonischenlage. */
+static void band_split(const float* x, int a, int n, double sr,
+                       double* lowRms, double* hiRms)
+{
+    double w0 = 2.0 * PS_PI * 1000.0 / sr;
+    double cs = cos(w0), sn = sin(w0);
+    double al = sn / sqrt(2.0), a0 = 1.0 + al;
+    double b0 = ((1.0 - cs) * 0.5) / a0;
+    double b1 = (1.0 - cs) / a0;
+    double b2 = b0;
+    double a1 = (-2.0 * cs) / a0;
+    double a2 = (1.0 - al) / a0;
+    double z1 = 0.0, z2 = 0.0, lo = 0.0, hi = 0.0;
+    int i;
+    for (i = 0; i < n; ++i) {
+        double v = (double)x[a + i];
+        double y = b0 * v + z1;
+        z1 = b1 * v - a1 * y + z2;
+        z2 = b2 * v - a2 * y;
+        lo += y * y;
+        hi += (v - y) * (v - y);
+    }
+    *lowRms = sqrt(lo / (double)n);
+    *hiRms  = sqrt(hi / (double)n);
+}
+
+static void test_s9_formant_accuracy(void)
+{
+    const int totalN = (int)(1.30 * PS_SR);
+    const int vStart = (int)(0.25 * PS_SR);
+    const int vLen   = (int)(0.90 * PS_SR);
+    float* in = (float*)calloc((size_t)totalN, sizeof(float));
+    float* out = (float*)calloc((size_t)totalN, sizeof(float));
+    int nM = 1, mi;
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    nM = 2;
+#endif
+
+    printf("\n[S9] Formant Accuracy Preservation (steady 165 Hz vowel, factor ~1)\n");
+    synth_vowel_rms(in + vStart, vLen, (double)PS_SR, 165.0,
+                    700.0, 1220.0, 2500.0, 0.14, 0.0);
+
+    for (mi = 0; mi < nM; ++mi) {
+        PL_Instance* inst = pl_instance_create();
+        PL_ParamBlock pb;
+        int lat, pos;
+        int e0, wlen;
+        double rin, rout, f1in, f2in, f1out, f2out, din, dout, dRatio, dRms;
+        char id[40], msg[220];
+
+        block_defaults(&pb);
+        pb.value[PL_PARAM_ENGINE_MOTOR]    = 3.0f;
+        pb.value[PL_PARAM_FORMANT_MODE]    = (float)SPARTA_PITCH_SHIFT_FORMANT_PRESERVE;
+        pb.value[PL_PARAM_FORMANT_MODEL]   = (mi == 1) ? 1.0f : 0.0f;
+        pb.value[PL_PARAM_FORMANT_SHIFT]   = 100.0f;
+        pb.value[PL_PARAM_FORMANT_MIX]     = 100.0f;
+        pb.value[PL_PARAM_LPC_ORDER]       = 64.0f;
+        pb.value[PL_PARAM_PITCH_SOURCE]    = (float)PL_SRC_MIDI_POLY;
+        pb.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_SNAP_TO_NOTE;
+        pb.value[PL_PARAM_VOICE_MIX]       = (float)PL_MIX_SUM_1_OVER_N;
+        pb.value[PL_PARAM_MAX_VOICES]      = 4.0f;
+        pb.value[PL_PARAM_DRY_WET]         = 100.0f;
+        pb.generation = 1;
+
+        pl_instance_prepare(inst, (double)PS_SR, PS_BLK, 1, 1, &pb);
+        pl_instance_service(inst);
+        lat = pl_instance_latency(inst);
+        memset(out, 0, (size_t)totalN * sizeof(float));
+
+        pl_rt_guard_enter("staccato_dynamics S9");
+        for (pos = 0; pos + PS_BLK <= totalN; pos += PS_BLK) {
+            PL_MidiInEvent evs[1];
+            PL_MidiOutEvent oev[8];
+            int nev = 0, noev = 0;
+            const float* pin[1] = { in + pos };
+            float* pout[1] = { out + pos };
+            pl_instance_begin_block(inst, &pb);
+            if (pos == 0) {
+                evs[0].sampleOffset = 0;
+                evs[0].type = PL_MIDIIN_NOTE_ON;
+                evs[0].channel = 1;
+                evs[0].note = 52; /* E3 ~ 164.8 Hz -> Faktor ~1 */
+                evs[0].velocity = 100;
+                evs[0].value = 0;
+                nev = 1;
+            }
+            pl_instance_process(inst, pin, pout, 1, 1, PS_BLK,
+                                evs, nev, oev, 8, &noev);
+        }
+        pl_rt_guard_exit();
+
+        wlen = (int)(0.35 * PS_SR);
+        e0 = vStart + (int)(0.20 * PS_SR);
+        band_split(in,  e0,        wlen, PS_SR, &f1in,  &f2in);
+        band_split(out, e0 + lat,  wlen, PS_SR, &f1out, &f2out);
+        din   = 20.0 * log10((f1in  + 1e-12) / (f2in  + 1e-12));
+        dout  = 20.0 * log10((f1out + 1e-12) / (f2out + 1e-12));
+        dRatio = dout - din;
+        rin  = rms_slice(in,  e0, e0 + wlen);
+        rout = rms_slice(out, e0 + lat, e0 + wlen + lat);
+        dRms = 20.0 * log10((rout + 1e-12) / (rin + 1e-12));
+
+        snprintf(id, sizeof(id), "S9-%s", (mi == 1) ? "NN" : "Nativ");
+        snprintf(msg, sizeof(msg),
+                 "F1/F2 shift=%+.2fdB (|d|<=3.0) RMS=%+.2fdB (|d|<=3.0) finite=%d",
+                 dRatio, dRms, all_finite(out, totalN));
+        check(all_finite(out, totalN) && fabs(dRatio) <= 3.0 && fabs(dRms) <= 3.0,
+              id, msg);
+        pl_instance_destroy(&inst);
+    }
+
+    free(in);
+    free(out);
+}
+
 int main(void)
 {
     int viol;
-    printf("=== Package S Regression Tests (S1..S7) ===\n");
+    printf("=== Package S Regression Tests (S1..S9) ===\n");
     pl_rt_guard_reset();
     test_s1_staccato_lpc_stability();
     test_s2_no_cue_b_hijack_and_no_dip();
     test_s3_unity_bypass_and_alignment();
     test_s5_s7_lpc_attack_and_stability();
+    test_s8_down_pitch_c2_overshoot();
+    test_s9_formant_accuracy();
     viol = pl_rt_guard_violation_count();
     {
         char msg[80];

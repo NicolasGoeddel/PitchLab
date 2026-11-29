@@ -8,6 +8,37 @@
 
 ---
 
+## Paket S.2 — LPC/NN-Attack-Ausbrüche beseitigt (2026-11-29)
+
+Umsetzung von Paket S.2 gemäß [`PLAN_PACKAGE_S2_LPC_ATTACK_FIX.md`](PLAN_PACKAGE_S2_LPC_ATTACK_FIX.md) auf Branch `feat/package-s2-lpc-attack-fix`:
+
+- **Wirkung:** Mit `Formant = Bewahren` und gehaltenem `C2` auf
+  `Nicolas Bah Staccato Legato.wav` (`WSOLA`, Modell `Nicolas`) starten alle
+  Silben jetzt ohne den `+13-dB`-Ausbruch. Limiterfreier Attack-Overshoot der
+  drei Silben `+9,5/+14,9/+19,2 dB → +0,5/0,0/+1,1 dB`; nominal alle
+  `≤ +1,5 dB`. Clip-Hits `2880 → 97` (−96,6 %). Das synthetische „Hi" bleibt
+  attack-schnell (`first40 ≥ −1,7 dB`, kein Fade-in).
+- **`src/dsp/pl_lpc.c` (reines C11, keine Audio-Thread-Allokation):**
+  - **Fix 1:** `lpc_pred_err_prod()` liefert den analytischen Gewinnabgleich
+    `bweGain = clamp(sqrt(eTgt/eSrc), 0.15, 3.0)` nur im NN-Zweig; der
+    klassische LPC-Pfad bleibt bei `1.0`.
+  - **Fix 2:** vorallokierter `synBuf[2]`-Blockpuffer. Pass 1 filtert unskaliert
+    und misst den exakten Block-RMS; Pass 2 skaliert mit `gStart→gEnd` im
+    **selben** Block (kein 1-Block-Nachlauf). Eine getrennte Ausgangssperre
+    (sofort runter, ~2 ms hoch, Boden `0.02`, Schwelle `2.5×` Eingangs-RMS)
+    fängt die transienten +26…+40-dB-Aufschwinger ab, ohne `gainCur`
+    zurückzudrehen — so bleiben die Pegel-Tests S1/S2b/S3a unverändert.
+- **Tests/Doku:** Neue Regressionen `S8` (Down-Pitch-C2-Overshoot `≤ +4 dB`,
+  0 Clip-Hits) und `S9` (Formant-/Bandbalance `|Δ| ≤ 3 dB`) in
+  `tests/staccato_dynamics_test.c`. `params_golden.txt` und Audio-Goldens
+  unverändert. `make test`/`make testnn`, Core-only und ASan/UBSan grün bis auf
+  die bekannten `psync_mod`/`psola_shift`/`psola_mix`. `params_contract`
+  scheitert ausschließlich, weil der Arbeitsbaum durch das lokale Retraining
+  drei Formant-Modelle enthält, das Golden aber noch „Nativ, Default" erwartet
+  (außerhalb von S.2; Modell-/Header-Dateien wurden nicht angefasst).
+
+---
+
 ## Paket H — Multi-Modell-Registry, bereinigte Dropdowns & 1-Befehl-CLI-Training (2026-11-29)
 
 Umsetzung von Paket H gemäß [`PLAN_PACKAGE_H_MODEL_REGISTRY.md`](PLAN_PACKAGE_H_MODEL_REGISTRY.md) auf Branch `feat/package-h-model-registry`:

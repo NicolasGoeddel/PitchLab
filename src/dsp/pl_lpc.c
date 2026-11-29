@@ -169,6 +169,11 @@ struct PL_Lpc {
     double preState[2];                     /* x[n-1] fuer Pre-Emphasis      */
     double preAlpha;                        /* WP-75: alpha aus der Rate     */
     double deState[2];                      /* y[n-1] fuer De-Emphasis       */
+    /* Paket S.2, Fix 2: vorallokierter Blockpuffer fuer die UNskalierte
+     * Forward-Filterung. Pass 1 schreibt hier hinein, misst den exakten
+     * Block-RMS, dann skaliert Pass 2 mit dem im selben Block nachgefuehrten
+     * Pegel. Keine Allokation im Audio-Thread. */
+    double* synBuf[2];
 
     long long tAbs;         /* Sample-Zeit der Analyse                        */
     int    updLeft;         /* Samples bis zur naechsten Koeffizientenschaetzung */
@@ -183,6 +188,11 @@ struct PL_Lpc {
     double rmsInPeak;
     double rmsOut;
     double gainCur;
+    /* Paket S.2: separate Ausgangssperre gegen Attack-Ausbrueche. Sie skaliert
+     * NUR den aktuellen Block nach unten (<=1.0) und laesst gainCur unberuehrt,
+     * damit die Pegel-Nachfuehrung (S1/S2b/S3a) unveraendert bleibt. Schnelle
+     * Erholung (~8 ms), damit ein Sibilant den folgenden Vokal nicht duckt. */
+    double burstGain;
     double accOut;          /* Energie des gerade erzeugten Ausgangs        */
     int    levelHold;       /* Fix WP-48: 1 = gainCur nicht nachfuehren      */
     /* WP-75: Kaltstart nach Stille. Die Pegel-EMAs standen dann bei 0 und der
@@ -451,6 +461,33 @@ static void lpc_from_reflection(const double* k, double* a, int order)
         memcpy(cur, next, sizeof(double) * (size_t)(order + 1));
     }
     memcpy(a, cur, sizeof(double) * (size_t)(order + 1));
+}
+
+/* Paket S.2, Fix 1: exaktes Vorhersagefehler-Leistungsverhaeltnis
+ * prod(1 - k[i]^2) fuer ein Allpol-Filter der Ordnung `order`. Der RMS-Gewinn
+ * von 1/A(z) ist proportional zu 1/sqrt(prod(1-k^2)); damit ist
+ *   G_src / G_tgt = sqrt(eTgt / eSrc).
+ * `gammaMix` ist die gemeinsame Pol-Daempfung (gamma*mix): sie verkleinert den
+ * wirksamen Reflexionskoeffizienten zu k_i*gamma^i, was hier als gw = gamma^(2i)
+ * auf k_i^2 eingeht. Rein analytisch, O(order), kein Zustand, allokationsfrei. */
+static double lpc_pred_err_prod(const double* k, int order, double gammaMix)
+{
+    double prod = 1.0;
+    double g2 = gammaMix * gammaMix;
+    double gp = g2;
+    int i;
+
+    if (!isfinite(g2) || g2 <= 0.0)
+        g2 = 1.0;
+    gp = g2;
+    for (i = 1; i <= order; ++i) {
+        double ki = k[i];
+        double k2 = ki * ki * gp;
+        if (k2 > 0.998) k2 = 0.998;
+        prod *= (1.0 - k2);
+        gp *= g2;
+    }
+    return (prod > 1.0e-9) ? prod : 1.0e-9;
 }
 
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
@@ -1023,6 +1060,8 @@ void pl_lpc_destroy(PL_Lpc** lp)
     lpc_free_unshared_hist(*lp);
     free((*lp)->win[0]);
     free((*lp)->win[1]);
+    free((*lp)->synBuf[0]);
+    free((*lp)->synBuf[1]);
     free(*lp);
     *lp = NULL;
 }
@@ -1043,6 +1082,8 @@ int pl_lpc_prepare(PL_Lpc* l, double sampleRate, int channels, int maxBlock)
     for (ch = 0; ch < 2; ++ch) {
         free(l->win[ch]);
         l->win[ch] = NULL;
+        free(l->synBuf[ch]);
+        l->synBuf[ch] = NULL;
     }
 
     l->sampleRate = sampleRate;
@@ -1072,10 +1113,13 @@ int pl_lpc_prepare(PL_Lpc* l, double sampleRate, int channels, int maxBlock)
 
     for (ch = 0; ch < channels; ++ch) {
         l->win[ch] = (float*)calloc((size_t)PL_LPC_WIN_SAMPLES, sizeof(float));
-        if (l->win[ch] == NULL) {
+        l->synBuf[ch] = (double*)calloc((size_t)maxBlock, sizeof(double));
+        if (l->win[ch] == NULL || l->synBuf[ch] == NULL) {
             for (ch = 0; ch < 2; ++ch) {
                 free(l->win[ch]);
                 l->win[ch] = NULL;
+                free(l->synBuf[ch]);
+                l->synBuf[ch] = NULL;
             }
             lpc_free_unshared_hist(l);
             l->prepared = 0;
@@ -1115,6 +1159,7 @@ void pl_lpc_reset(PL_Lpc* l)
     l->rmsInPeak = 0.0;
     l->rmsOut    = 0.0;
     l->gainCur   = 1.0;
+    l->burstGain = 1.0;
     l->accOut    = 0.0;
     l->coldLeft      = (int)(0.250 * l->sampleRate);
     l->onsetHoldLeft = (int)(0.030 * l->sampleRate);
@@ -1723,6 +1768,7 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
     double rmsInRef = 0.0;
     double gStart, gEnd;
     int i, ch, k, useIr = 0;
+    int edgeSteep = 0;
 
     if (l == NULL || !l->prepared || out == NULL || nSamples <= 0)
         return;
@@ -1750,7 +1796,9 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 && l->shared->kValidHist[l->sharedCoefIdx]) {
                 double kTgt[PL_LPC_ORDER + 1];
                 double aNn[PL_LPC_ORDER + 1];
-                double gk = l->gammaCur * l->mixCur;
+                const double gkBase = l->gammaCur * l->mixCur;
+                double gk = gkBase;
+                double eSrc, eTgt, gRatio;
                 int k2;
                 lpc_formant_nn_k(l, l->shared->kHist[l->sharedCoefIdx],
                                  kTgt, nSamples);
@@ -1758,9 +1806,19 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 a[0] = 1.0;
                 for (k2 = 1; k2 <= l->order; ++k2) {
                     a[k2] = aNn[k2] * gk;
-                    gk *= l->gammaCur * l->mixCur;
+                    gk *= gkBase;
                 }
-                l->bweGain = 1.0;
+                /* Fix 1: analytischer Gewinnabgleich G_src/G_tgt, damit der
+                 * NN-Ziel-Satz (z. B. bei Down-Pitch C2) nicht 3..5x heisser
+                 * ist als die Quell-Huellkurve. */
+                eSrc = lpc_pred_err_prod(l->shared->kHist[l->sharedCoefIdx],
+                                         l->order, gkBase);
+                eTgt = lpc_pred_err_prod(kTgt, l->order, gkBase);
+                gRatio = sqrt(eTgt / eSrc);
+                if (!isfinite(gRatio)) gRatio = 1.0;
+                if (gRatio < 0.15) gRatio = 0.15;
+                if (gRatio > 3.0)  gRatio = 3.0;
+                l->bweGain = gRatio;
             } else {
                 lpc_apply_coefs_shared(l, a);
             }
@@ -1777,16 +1835,25 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 && l->kValidHist != NULL && l->kValidHist[l->coefIdx]) {
                 double kTgt[PL_LPC_ORDER + 1];
                 double aNn[PL_LPC_ORDER + 1];
-                double gk = l->gammaCur * l->mixCur;
+                const double gkBase = l->gammaCur * l->mixCur;
+                double gk = gkBase;
+                double eSrc, eTgt, gRatio;
                 int k2;
                 lpc_formant_nn_k(l, l->kHist[l->coefIdx], kTgt, nSamples);
                 lpc_from_reflection(kTgt, aNn, l->order);
                 a[0] = 1.0;
                 for (k2 = 1; k2 <= l->order; ++k2) {
                     a[k2] = aNn[k2] * gk;
-                    gk *= l->gammaCur * l->mixCur;
+                    gk *= gkBase;
                 }
-                l->bweGain = 1.0;
+                /* Fix 1: analytischer Gewinnabgleich G_src/G_tgt (siehe oben). */
+                eSrc = lpc_pred_err_prod(l->kHist[l->coefIdx], l->order, gkBase);
+                eTgt = lpc_pred_err_prod(kTgt, l->order, gkBase);
+                gRatio = sqrt(eTgt / eSrc);
+                if (!isfinite(gRatio)) gRatio = 1.0;
+                if (gRatio < 0.15) gRatio = 0.15;
+                if (gRatio > 3.0)  gRatio = 3.0;
+                l->bweGain = gRatio;
             } else {
                 lpc_apply_coefs(l, a);
             }
@@ -1813,14 +1880,10 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
         useIr = 1;
     }
 
-    /* Paket S.1 + F.1b: Pegel-Nachfuehrung mit -50-dBFS-Pausen-Freeze (Hysterese),
-     * sanfter Pausen-Rueckfuehrung auf 1.0, Flankenschutz (12 ms gegen
-     * Aufwaerts-Ueberschwinger, schnelle Erholung unter 1.0) und [0.25 .. 3.0]. */
+    /* Paket S.2: Voraussetzungen fuer den Pegelregler, der JETZT erst nach dem
+     * unskalierten Filterdurchlauf folgt (Hysterese fuer den -50-dBFS-Pausen-
+     * Freeze und der Flankenschutz). */
     {
-        const double gTau = (l->coldLeft > 0) ? 0.040 : 0.100;
-        const double gBlock = 1.0 - exp(-(double)nSamples / (gTau * l->sampleRate));
-        int edgeSteep = 0;
-
         if (rmsInRef > l->rmsInPeak)
             l->rmsInPeak = rmsInRef;
         if (l->rmsInPeak < 0.006) {
@@ -1845,58 +1908,13 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
 
         gStart = l->gainCur;
         gEnd = gStart;
-        if (l->gainActive) {
-            double target = rmsInRef / l->rmsOut;
-            if (!isfinite(target))
-                target = 1.0;
-            if (target < 0.25) target = 0.25;
-            if (target > 3.0)  target = 3.0;
-
-            if (l->onsetHoldLeft > 0 || edgeSteep) {
-                /* F.1b: Im Flankenschutz keinen Aufwaerts-Boost > 1.0 zulassen
-                 * (schuetzt vor Staccato-Clipping), aber einen z. B. waehrend "H"
-                 * abgesunkenen gainCur (< 1.0) Richtung 1.0 erholen lassen. */
-                if (!l->levelHold && gStart < 1.0 && target > gStart) {
-                    const double holdTarget = (target < 1.0) ? target : 1.0;
-                    const double recBlock = 1.0 - exp(-(double)nSamples
-                                                      / (0.030 * l->sampleRate));
-                    gEnd = gStart + (holdTarget - gStart) * recBlock;
-                    if (gEnd < 0.25) gEnd = 0.25;
-                    if (gEnd > 1.0)  gEnd = 1.0;
-                    l->gainCur = gEnd;
-                }
-                if (l->onsetHoldLeft > 0) {
-                    l->onsetHoldLeft = (l->onsetHoldLeft > nSamples)
-                        ? (l->onsetHoldLeft - nSamples) : 0;
-                }
-            } else {
-                if (!l->levelHold) {
-                    gEnd = gStart + (target - gStart) * gBlock;
-                    if (gEnd < 0.25) gEnd = 0.25;
-                    if (gEnd > 3.0)  gEnd = 3.0;
-                    l->gainCur = gEnd;
-                }
-                if (l->coldLeft > 0)
-                    l->coldLeft = (l->coldLeft > nSamples)
-                        ? (l->coldLeft - nSamples) : 0;
-            }
-        } else {
-            /* Pause (< -50 dBFS) oder Ausgang noch im Anlauf: gainCur einfrieren
-             * (Package-S-Schutz gegen Staccato-Clipping!) und Einsatz-/Kaltstart-
-             * Fenster fuer die naechste Silbe scharf halten. */
-            l->coldLeft = (int)(0.250 * l->sampleRate);
-            l->onsetHoldLeft = (int)(0.030 * l->sampleRate);
-        }
-        l->rmsInPrev = rmsInRef;
     }
 
+    /* ---- Pass 1: unskaliert in synBuf filtern, exakten Block-RMS messen ---- */
     {
         const double trackCoef = 1.0 - exp(-1.0 / (0.020 * l->sampleRate));
+        l->accOut = 0.0;
         for (i = 0; i < nSamples; ++i) {
-        const double gSample = (nSamples > 1)
-            ? gStart + (gEnd - gStart) * ((double)(i + 1) / (double)nSamples)
-            : gEnd;
-
         l->trackMix += (l->trackMixTarget - l->trackMix) * trackCoef;
         if (l->trackMixTarget == 0.0 && l->trackMix < 1.0e-6)
             l->trackMix = 0.0;
@@ -1970,29 +1988,125 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 yout = l->deState[ch];
             }
 
-            {
-                double scaled = yout * gSample;
-                if (!isfinite(scaled))
-                    scaled = 0.0;
-                if (out[ch] != NULL)
-                    out[ch][i] = (float)scaled;
-                /* Pegel UNGESKALIERT messen (sonst Rueckkopplung im Regler). */
-                if (ch == 0 && isfinite(yout))
-                    l->accOut += yout * yout;
-            }
+            /* Unskaliert ablegen; Pegel UNGESKALIERT auf Kanal 0 messen. */
+            l->synBuf[ch][i] = isfinite(yout) ? yout : 0.0;
+            if (ch == 0 && isfinite(yout))
+                l->accOut += yout * yout;
         }
         if (useIr)
             l->irPos = (l->irPos + 1) % PL_LPC_IR_TAPS;
         }
     }
 
-    /* Ausgangspegel fuer die naechste Nachfuehrung mit demselben 20-ms-Tau
-     * ablegen, damit Eingangs- und Ausgangshuellen synchron laufen (kein
-     * hartes Einrasten auf winzige Korn-Anlaufraender). */
+    /* ---- Regler im SELBEN Block (Fix 2): blockOutRms -> rmsOut -> gainCur ---
+     * Ein +13-dB-Burst wird damit noch im 2,67-ms-Block erkannt und gedeckelt,
+     * statt erst im naechsten Block (das war die Ursache des Ueberschwingers). */
     {
-        const double c = 1.0 - exp(-(double)nSamples / (0.020 * l->sampleRate));
-        const double r = sqrt(l->accOut / (double)nSamples);
-        l->rmsOut += (r - l->rmsOut) * c;
+        const double blockOutRms = sqrt(l->accOut / (double)nSamples);
+        const double rmsInEff = (rmsInRef > 1.0e-6) ? rmsInRef : 1.0e-6;
+        const double gTau = (l->coldLeft > 0) ? 0.040 : 0.100;
+        const double gBlock = 1.0 - exp(-(double)nSamples / (gTau * l->sampleRate));
+
+        /* Ausgangshuelle wie bisher (20 ms) fuer den Regler. Der INSTANTANE
+         * blockOutRms wird NUR fuer den harten Burst-Deckel benutzt - so bleibt
+         * das Regelverhalten der bestehenden Pegel-Tests (S1/S2b/S3a) erhalten,
+         * waehrend Attack-Bursts trotzdem im selben Block gedeckelt werden. */
+        gEnd = gStart;
+        {
+            const double rmsOutEff = (l->rmsOut > 1.0e-6) ? l->rmsOut : 1.0e-6;
+            /* Reglerziel aus der VERZOEGERTEN Ausgangshuelle - exakt wie bisher,
+             * damit S1/S2b/S3a unveraendert bleiben. Der Attack-Burst wird von
+             * der separaten Ausgangssperre unten abgefangen. */
+            double target = rmsInEff / rmsOutEff;
+
+            if (target < 0.25) target = 0.25;
+            if (target > 3.0)  target = 3.0;
+
+            /* Regler wie bisher (Package S/F.1b): im Onset-/Flankenschutz nur
+             * Erholung unter 1.0, im eingeschwungenen Zustand beide Richtungen,
+             * in der Pause einfrieren. Der Schutz gegen Attack-Ausbrueche kommt
+             * aus dem harten Block-Deckel weiter unten, der UNABHAENGIG vom
+             * Regelzweig greift (auch bei gainCur am Boden / onsetHold). Damit
+             * bleiben die bestehenden Pegel-Tests S1/S2b/S3a unberuehrt. */
+            if (l->gainActive) {
+                if (l->onsetHoldLeft > 0 || edgeSteep) {
+                    /* F.1b: keinen Aufwaerts-Boost > 1.0; Erholung < 1.0 -> 1.0
+                     * nur, wenn der Ausgang tatsaechlich LEISER als der Eingang. */
+                    if (!l->levelHold && gStart < 1.0 && target > gStart
+                        && blockOutRms <= rmsInRef) {
+                        const double holdTarget = (target < 1.0) ? target : 1.0;
+                        const double recBlock = 1.0 - exp(-(double)nSamples
+                                                          / (0.030 * l->sampleRate));
+                        gEnd = gStart + (holdTarget - gStart) * recBlock;
+                        if (gEnd < 0.10) gEnd = 0.10;
+                        if (gEnd > 1.0)  gEnd = 1.0;
+                    }
+                } else {
+                    if (!l->levelHold) {
+                        gEnd = gStart + (target - gStart) * gBlock;
+                        if (gEnd < 0.10) gEnd = 0.10;
+                        if (gEnd > 3.0)  gEnd = 3.0;
+                    }
+                    if (l->coldLeft > 0)
+                        l->coldLeft = (l->coldLeft > nSamples)
+                            ? (l->coldLeft - nSamples) : 0;
+                }
+            } else {
+                l->coldLeft = (int)(0.250 * l->sampleRate);
+                l->onsetHoldLeft = (int)(0.030 * l->sampleRate);
+                gEnd = gStart;
+            }
+            /* Attack-Sperre UNABHAENGIG vom Regelzweig: ueberschreitet der
+             * aktuelle (unskalierte) Block 1.8x Eingang, wird NUR dieser Block
+             * zusaetzlich heruntergezogen. `gainCur` bleibt unberuehrt, sonst
+             * entstuende ein Ducking des Folge-Vokals (S2b/S3a). Der NN-Filter
+             * schwingt bei Down-Pitch transient bis +30..40 dB auf; hier wird
+             * daraus <= +5 dB ueber Eingangs-RMS. Sofort nach unten, ~8 ms
+             * Erholung nach oben. */
+            {
+                double need = 1.0;
+                if (rmsInRef > 1.0e-5 && blockOutRms * gStart > 2.5 * rmsInRef
+                    && gStart > 1.0e-9) {
+                    need = (1.5 * rmsInRef) / (blockOutRms * gStart);
+                    if (need < 0.02) need = 0.02;
+                    if (need > 1.0)  need = 1.0;
+                }
+                if (need < l->burstGain) {
+                    l->burstGain = need;              /* sofort sperren */
+                } else {
+                    const double cUp = 1.0 - exp(-(double)nSamples
+                                                 / (0.002 * l->sampleRate));
+                    l->burstGain += (need - l->burstGain) * cUp;
+                    if (l->burstGain > 1.0) l->burstGain = 1.0;
+                }
+            }
+            /* Ausgangshuelle fuer den NAECHSTEN Block (20 ms, wie bisher). */
+            if (isfinite(blockOutRms)) {
+                const double cOut = 1.0 - exp(-(double)nSamples / (0.020 * l->sampleRate));
+                l->rmsOut += (blockOutRms - l->rmsOut) * cOut;
+            }
+            if (l->onsetHoldLeft > 0)
+                l->onsetHoldLeft = (l->onsetHoldLeft > nSamples)
+                    ? (l->onsetHoldLeft - nSamples) : 0;
+            l->gainCur = gEnd;
+        }
+        l->rmsInPrev = rmsInRef;
         l->accOut = 0.0;
+    }
+
+    /* ---- Pass 2: gStart -> gEnd sample-genau anwenden (klickfrei) ---- */
+    {
+        for (i = 0; i < nSamples; ++i) {
+            const double gSample = (nSamples > 1)
+                ? gStart + (gEnd - gStart) * ((double)(i + 1) / (double)nSamples)
+                : gEnd;
+            for (ch = 0; ch < l->nChannels; ++ch) {
+                double scaled = l->synBuf[ch][i] * gSample * l->burstGain;
+                if (!isfinite(scaled))
+                    scaled = 0.0;
+                if (out[ch] != NULL)
+                    out[ch][i] = (float)scaled;
+            }
+        }
     }
 }
