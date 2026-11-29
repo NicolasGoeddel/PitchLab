@@ -18,6 +18,8 @@ dependencies = [
 pitchlab-prepare = "pitchlab_ml.prepare:main"
 pitchlab-train = "pitchlab_ml.train:main"
 pitchlab-export-weights = "pitchlab_ml.export_weights:main"
+pitchlab-train-beatbox = "pitchlab_ml.beatbox_train:main"
+pitchlab-export-beatbox = "pitchlab_ml.beatbox_export:main"
 
 [build-system]
 requires = ["uv_build>=0.13.8,<0.14.0"]
