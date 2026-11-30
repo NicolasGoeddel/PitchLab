@@ -35,11 +35,11 @@
  * that run the UI out-of-process (LV2). */
 #define DISTRHO_PLUGIN_WANT_DIRECT_ACCESS 1
 
-/* Resizable OpenGL3 UI. 1100 x 720 is the 1x default; min size is enforced
- * by PitchLabDpfUI::setGeometryConstraints(800, 520, ...). */
+/* Resizable OpenGL3 UI. 1140 x 800 is the 1x default from the Lab prototype;
+ * min size is enforced by PitchLabDpfUI::setGeometryConstraints(760, 640, ...). */
 #define DISTRHO_UI_USER_RESIZABLE     1
-#define DISTRHO_UI_DEFAULT_WIDTH      1100
-#define DISTRHO_UI_DEFAULT_HEIGHT     720
+#define DISTRHO_UI_DEFAULT_WIDTH      1140
+#define DISTRHO_UI_DEFAULT_HEIGHT     800
 
 #define DISTRHO_PLUGIN_LV2_CATEGORY   "lv2:PitchPlugin"
 #define DISTRHO_PLUGIN_VST3_CATEGORIES "Fx"

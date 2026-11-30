@@ -46,6 +46,8 @@ dpf_add_plugin(PitchLab
         PitchLabDpfPlugin.cpp
     FILES_UI
         PitchLabDpfUI.cpp
+        DpfUiStyle.cpp
+        DpfVizStage.cpp
 )
 
 target_include_directories(PitchLab

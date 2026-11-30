@@ -258,6 +258,19 @@ float pl_poly_engine_last_wet_rms(const PL_PolyEngine* eng);
 /* Aktueller Wet-Gate-Gain 0..1 (1 = offen), reine Diagnose (WP-46). */
 float pl_poly_engine_gate_gain(const PL_PolyEngine* eng);
 
+/* WP-DPF-UI (nur Diagnose, additiv, keine Verhaltensaenderung):
+ *  - bb_harm_rms / bb_perc_rms : RMS des letzten Beatbox-Hops (0 bei Aus)
+ *  - agc_gain                  : aktueller AUTO_AGC-Regelwert (linear)
+ *  - tb_env_peak               : Peak der TransientBypass-Huellkurve (letzter Hop)
+ *  - voice_burst_gain(v)       : LPC-Attack-Guard-Faktor der Stimme v (0.02..1)
+ * Alle Werte werden im Audio-Thread in entspannte Atomics geschrieben und
+ * sind aus jedem Thread lesbar. */
+float pl_poly_engine_bb_harm_rms(const PL_PolyEngine* eng);
+float pl_poly_engine_bb_perc_rms(const PL_PolyEngine* eng);
+float pl_poly_engine_agc_gain(const PL_PolyEngine* eng);
+float pl_poly_engine_tb_env_peak(const PL_PolyEngine* eng);
+float pl_poly_engine_voice_burst_gain(const PL_PolyEngine* eng, int voice);
+
 /* Allokationsfreie, atomare Stimmen-Laufzaehler (Diagnose/Tests).
  *   voicesProcessed  : Stimme x Block, die tatsaechlich verarbeitet wurde.
  *   voicesSkippedIdle: Stimme x Block, die als reine IDLE-Stimme uebersprungen

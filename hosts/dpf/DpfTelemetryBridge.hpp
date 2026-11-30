@@ -23,6 +23,15 @@ class DpfTelemetryBridge
 public:
     static constexpr uint32_t kRingCapacity = 1u << 16;  /* 65536 samples */
 
+    /* UI -> Audio preview keyboard (clickable piano). Single-producer /
+     * single-consumer, allocation-free. */
+    static constexpr uint32_t kPreviewCapacity = 64;
+    struct PreviewEvent
+    {
+        int16_t note;
+        uint8_t on;
+    };
+
     DpfTelemetryBridge() = default;
 
     void bind(PL_Instance* inst) noexcept { instPtr.store(inst, std::memory_order_relaxed); }
@@ -91,6 +100,50 @@ public:
         return (inst != nullptr) ? pl_instance_latency(inst) : 0;
     }
 
+    /* UI thread: formant envelopes of the active poly engine. */
+    int getFormantDiag(float* srcK, float* nnK, int maxK,
+                       float* factorOut) const noexcept
+    {
+        PL_Instance* inst = instPtr.load(std::memory_order_relaxed);
+        return (inst != nullptr)
+            ? pl_instance_get_formant_diag(inst, srcK, nnK, maxK, factorOut)
+            : 0;
+    }
+
+    /* UI thread: enqueue a preview Note-On/Off. */
+    bool pushPreviewNote(int note, bool on) noexcept
+    {
+        if (note < 0 || note > 127)
+            return false;
+        const uint32_t w = previewWrite.load(std::memory_order_relaxed);
+        const uint32_t r = previewRead.load(std::memory_order_acquire);
+        if (w - r >= kPreviewCapacity)
+            return false;
+        PreviewEvent& e = previewRing[w % kPreviewCapacity];
+        e.note = static_cast<int16_t>(note);
+        e.on   = on ? 1u : 0u;
+        previewWrite.store(w + 1u, std::memory_order_release);
+        return true;
+    }
+
+    /* Audio thread: drain pending preview notes (oldest first). */
+    uint32_t popPreviewNotes(PreviewEvent* out, uint32_t max) noexcept
+    {
+        if (out == nullptr || max == 0u)
+            return 0u;
+        const uint32_t r = previewRead.load(std::memory_order_relaxed);
+        const uint32_t w = previewWrite.load(std::memory_order_acquire);
+        uint32_t n = 0u;
+        while (r + n < w && n < max)
+        {
+            out[n] = previewRing[(r + n) % kPreviewCapacity];
+            ++n;
+        }
+        if (n > 0u)
+            previewRead.store(r + n, std::memory_order_release);
+        return n;
+    }
+
 private:
     std::atomic<PL_Instance*> instPtr{nullptr};
     std::atomic<bool> uiVisible{false};
@@ -101,6 +154,11 @@ private:
     float ringIn[kRingCapacity]  = {};
     float ringOut[kRingCapacity] = {};
     std::atomic<uint32_t> writePos{0};
+
+    /* UI -> audio preview-note SPSC ring. */
+    PreviewEvent previewRing[kPreviewCapacity] = {};
+    std::atomic<uint32_t> previewWrite{0};
+    std::atomic<uint32_t> previewRead{0};
 };
 
 #endif /* PL_DPF_TELEMETRY_BRIDGE_HPP_INCLUDED */

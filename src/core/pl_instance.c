@@ -203,6 +203,16 @@ struct PL_Instance {
     _Atomic int   uiActiveVoices;
     _Atomic int   uiVoiceNote[PL_MAX_VOICES];
     _Atomic int   uiVoiceState[PL_MAX_VOICES];
+    /* WP-DPF-UI: additive X-Ray-Telemetrie (nur entspannte Atomics). */
+    _Atomic float uiBbHarmRms;
+    _Atomic float uiBbPercRms;
+    _Atomic float uiLpcBurstGain;
+    _Atomic float uiAgcGain;
+    _Atomic float uiTransientEnv;
+    _Atomic float uiModWheelIn;
+    _Atomic float uiPitchWheelIn;
+    _Atomic float uiAftertouchIn;
+    _Atomic int   uiSustainIn;
 };
 
 /* ------------------------------------------------------------------ */
@@ -987,6 +997,15 @@ PL_Instance* pl_instance_create(void)
         atomic_init(&s->uiVoiceNote[i], -1);
         atomic_init(&s->uiVoiceState[i], PL_VOICE_IDLE);
     }
+    atomic_init(&s->uiBbHarmRms, 0.0f);
+    atomic_init(&s->uiBbPercRms, 0.0f);
+    atomic_init(&s->uiLpcBurstGain, 1.0f);
+    atomic_init(&s->uiAgcGain, 1.0f);
+    atomic_init(&s->uiTransientEnv, 0.0f);
+    atomic_init(&s->uiModWheelIn, 0.0f);
+    atomic_init(&s->uiPitchWheelIn, 0.0f);
+    atomic_init(&s->uiAftertouchIn, 0.0f);
+    atomic_init(&s->uiSustainIn, 0);
 
     /* WP-33: Reconfig-Anforderungen. Startzustand: kein Wunsch offen,
      * aktiver Modus = FREE (Deskriptor-Default von pitchSource). */
@@ -1233,6 +1252,15 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
                                   memory_order_relaxed);
         }
     }
+    atomic_store_explicit(&s->uiBbHarmRms, 0.0f, memory_order_relaxed);
+    atomic_store_explicit(&s->uiBbPercRms, 0.0f, memory_order_relaxed);
+    atomic_store_explicit(&s->uiLpcBurstGain, 1.0f, memory_order_relaxed);
+    atomic_store_explicit(&s->uiAgcGain, 1.0f, memory_order_relaxed);
+    atomic_store_explicit(&s->uiTransientEnv, 0.0f, memory_order_relaxed);
+    atomic_store_explicit(&s->uiModWheelIn, 0.0f, memory_order_relaxed);
+    atomic_store_explicit(&s->uiPitchWheelIn, 0.0f, memory_order_relaxed);
+    atomic_store_explicit(&s->uiAftertouchIn, 0.0f, memory_order_relaxed);
+    atomic_store_explicit(&s->uiSustainIn, 0, memory_order_relaxed);
 
     {
         const int lat = compute_latency(s);
@@ -1731,6 +1759,32 @@ int pl_instance_process(PL_Instance* s,
             atomic_fetch_add_explicit(&s->dropped[PL_EVENT_MIDI_IN],
                 (unsigned long long)evDropped, memory_order_relaxed);
             doPanic = 1;
+        }
+    }
+
+    /* WP-DPF-UI: MIDI-In-Live-Monitor spiegeln (reine Anzeige, keine
+     * Verhaltensaenderung). Die zuletzt gueltigen Werte bleiben stehen. */
+    {
+        int k;
+        for (k = 0; k < nSel; ++k) {
+            const PL_MidiInEvent* e = &sel[k];
+            if (e->type == PL_MIDIIN_MOD_WHEEL) {
+                atomic_store_explicit(&s->uiModWheelIn,
+                    (float)pl_clamp(e->value, 0, 127) / 127.0f,
+                    memory_order_relaxed);
+            } else if (e->type == PL_MIDIIN_PITCH_BEND) {
+                atomic_store_explicit(&s->uiPitchWheelIn,
+                    ((float)pl_clamp(e->value, 0, 16383) - 8192.0f) / 8192.0f,
+                    memory_order_relaxed);
+            } else if (e->type == PL_MIDIIN_CHANNEL_PRESSURE
+                       || e->type == PL_MIDIIN_POLY_AFTERTOUCH) {
+                atomic_store_explicit(&s->uiAftertouchIn,
+                    (float)pl_clamp(e->value, 0, 127) / 127.0f,
+                    memory_order_relaxed);
+            } else if (e->type == PL_MIDIIN_SUSTAIN) {
+                atomic_store_explicit(&s->uiSustainIn,
+                    (e->value >= 64) ? 1 : 0, memory_order_relaxed);
+            }
         }
     }
 
@@ -2467,6 +2521,17 @@ int pl_instance_process(PL_Instance* s,
             atomic_store_explicit(&s->uiVoiceState[v],
                 pl_poly_swap_voice_state(s->polySwap, v), memory_order_relaxed);
         }
+        /* WP-DPF-UI: X-Ray-Telemetrie (nur Anzeige). */
+        atomic_store_explicit(&s->uiBbHarmRms,
+            pl_poly_swap_bb_harm_rms(s->polySwap), memory_order_relaxed);
+        atomic_store_explicit(&s->uiBbPercRms,
+            pl_poly_swap_bb_perc_rms(s->polySwap), memory_order_relaxed);
+        atomic_store_explicit(&s->uiLpcBurstGain,
+            pl_poly_swap_voice_burst_gain(s->polySwap, 0), memory_order_relaxed);
+        atomic_store_explicit(&s->uiAgcGain,
+            pl_poly_swap_agc_gain(s->polySwap), memory_order_relaxed);
+        atomic_store_explicit(&s->uiTransientEnv,
+            pl_poly_swap_tb_env_peak(s->polySwap), memory_order_relaxed);
         /* MIDI_MONO behaelt seine UI-Notenanziege (zuletzt gespielte Note);
          * MIDI_POLY bleibt wie bisher -1 (Anzeige kommt aus den Stimmen). */
         atomic_store_explicit(&s->uiPlayedNote,
@@ -2476,6 +2541,11 @@ int pl_instance_process(PL_Instance* s,
         /* Pool nicht bereit (Dry-Fallback): neutraler Faktor, keine Note. */
         atomic_store_explicit(&s->uiEffectiveFactor, 1.0f, memory_order_relaxed);
         atomic_store_explicit(&s->uiPlayedNote, -1, memory_order_relaxed);
+        atomic_store_explicit(&s->uiBbHarmRms, 0.0f, memory_order_relaxed);
+        atomic_store_explicit(&s->uiBbPercRms, 0.0f, memory_order_relaxed);
+        atomic_store_explicit(&s->uiLpcBurstGain, 1.0f, memory_order_relaxed);
+        atomic_store_explicit(&s->uiAgcGain, 1.0f, memory_order_relaxed);
+        atomic_store_explicit(&s->uiTransientEnv, 0.0f, memory_order_relaxed);
     }
 
     return 0;
@@ -2753,6 +2823,15 @@ void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
         out->voiceNote[v]  = atomic_load_explicit(&s->uiVoiceNote[v], memory_order_relaxed);
         out->voiceState[v] = atomic_load_explicit(&s->uiVoiceState[v], memory_order_relaxed);
     }
+    out->bbHarmRms         = atomic_load_explicit(&s->uiBbHarmRms, memory_order_relaxed);
+    out->bbPercRms         = atomic_load_explicit(&s->uiBbPercRms, memory_order_relaxed);
+    out->lpcBurstGain      = atomic_load_explicit(&s->uiLpcBurstGain, memory_order_relaxed);
+    out->agcGain           = atomic_load_explicit(&s->uiAgcGain, memory_order_relaxed);
+    out->transientBypassEnv= atomic_load_explicit(&s->uiTransientEnv, memory_order_relaxed);
+    out->modWheelIn        = atomic_load_explicit(&s->uiModWheelIn, memory_order_relaxed);
+    out->pitchWheelIn      = atomic_load_explicit(&s->uiPitchWheelIn, memory_order_relaxed);
+    out->aftertouchIn      = atomic_load_explicit(&s->uiAftertouchIn, memory_order_relaxed);
+    out->sustainIn         = atomic_load_explicit(&s->uiSustainIn, memory_order_relaxed);
 }
 
 int pl_instance_state_get(const PL_Instance* s, PL_InstanceState* out)

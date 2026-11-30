@@ -1,5 +1,5 @@
 /*
- * PitchLab - DPF adapter tests (Package I, Step 1): DPF1..DPF4.
+ * PitchLab - DPF adapter tests (Package I): DPF1..DPF6.
  *
  * Built only when PL_WITH_DPF=ON and PL_BUILD_TESTS=ON. The plugin class is
  * compiled with PL_DPF_TEST_HOOKS, which exposes deterministic prepare/run/
@@ -7,11 +7,13 @@
  */
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
 #include "PitchLabDpfPlugin.hpp"
+#include "pl_fft.h"
 #include "pl_params.h"
 #include "pl_rt_guard.h"
 
@@ -331,11 +333,165 @@ void testDpf4StateLifecycle()
     check(true, "Plugin-Erzeugung/Abbau ohne Absturz (ASan im CI-Lauf)");
 }
 
+// ---------------------------------------------------------------------------
+// DPF5 - UI preview keyboard + telemetry bridge
+// ---------------------------------------------------------------------------
+void testDpf5PreviewTelemetry()
+{
+    std::printf("DPF5 - Preview-Keyboard + Telemetrie\n");
+
+    PitchLabDpfPlugin plugin;
+    plugin.testPrepare(48000.0, kBlock);
+
+    plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 3.0f);  // MIDI_POLY
+    plugin.testSetParameter(PL_PARAM_MAX_VOICES, 4.0f);
+    plugin.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+    plugin.testSetParameter(PL_PARAM_FORMANT_MODE, 1.0f);  // Bewahren
+    plugin.testSetParameter(PL_PARAM_ENGINE_MOTOR, 1.0f);  // PSOLA (LPC-Pfad)
+    for (int i = 0; i < 4; ++i)
+        plugin.testService();
+
+    std::vector<float> inL(kBlock, 0.0f), inR(kBlock, 0.0f);
+    std::vector<float> outL(kBlock, 0.0f), outR(kBlock, 0.0f);
+    const float* ip[2] = { inL.data(), inR.data() };
+    float* op[2] = { outL.data(), outR.data() };
+    uint32_t nOut = 0;
+
+    /* The preview queue itself must round-trip lock-free. */
+    check(plugin.telemetry().pushPreviewNote(64, true), "Preview Note-On eingereiht");
+    {
+        DpfTelemetryBridge::PreviewEvent peek[4];
+        const uint32_t got = plugin.telemetry().popPreviewNotes(peek, 4);
+        check(got == 1 && peek[0].note == 64 && peek[0].on == 1,
+              "Preview-Queue liefert Note-On (SPSC)");
+    }
+
+    /* Service runs BEFORE the audio guard: reconfiguration allocates.
+     * A short pre-roll lets any pending 15-ms crossfade swap finish so the
+     * preview note lands on the final active engine. */
+    plugin.testService();
+    for (int b = 0; b < 40; ++b)
+        plugin.testRun(ip, op, kBlock, nullptr, 0, nullptr, 0, &nOut);
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("dpf5 preview");
+
+    /* Preview Note-On from the UI clickable keyboard. */
+    check(plugin.telemetry().pushPreviewNote(64, true), "Preview Note-On erneut eingereiht");
+    for (int b = 0; b < 40; ++b)
+        plugin.testRun(ip, op, kBlock, nullptr, 0, nullptr, 0, &nOut);
+
+    PL_UiState st {};
+    bool haveUi = plugin.telemetry().getUi(st);
+    check(haveUi, "PL_UiState lesbar");
+    check(st.activeVoices >= 1, "Preview-Note erzeugt klingende Stimme");
+
+    bool finite = std::isfinite(st.f0) && std::isfinite(st.confidence)
+               && std::isfinite(st.effectiveFactor)
+               && std::isfinite(st.bbHarmRms) && std::isfinite(st.bbPercRms)
+               && std::isfinite(st.lpcBurstGain) && std::isfinite(st.agcGain)
+               && std::isfinite(st.transientBypassEnv);
+    check(finite, "Telemetrie endlich (f0/conf/bb/gain)");
+
+    /* MIDI-In monitor via regular host MIDI events. */
+    MidiEvent m[4];
+    std::memset(m, 0, sizeof(m));
+    m[0].frame = 0;  m[0].size = 3; m[0].data[0] = 0xB0; m[0].data[1] = 1;   m[0].data[2] = 64;
+    m[1].frame = 0;  m[1].size = 3; m[1].data[0] = 0xE0; m[1].data[1] = 0x7F; m[1].data[2] = 0x7F;
+    m[2].frame = 0;  m[2].size = 2; m[2].data[0] = 0xD0; m[2].data[1] = 100;
+    m[3].frame = 0;  m[3].size = 3; m[3].data[0] = 0xB0; m[3].data[1] = 64;  m[3].data[2] = 127;
+    plugin.testRun(ip, op, kBlock, m, 4, nullptr, 0, &nOut);
+    plugin.telemetry().getUi(st);
+    check(std::fabs(st.modWheelIn - (64.0f / 127.0f)) < 1e-4f, "CC1 Mod-Wheel gespiegelt");
+    check(st.pitchWheelIn > 0.99f, "Pitch-Wheel gespiegelt");
+    check(std::fabs(st.aftertouchIn - (100.0f / 127.0f)) < 1e-4f, "Aftertouch gespiegelt");
+    check(st.sustainIn == 1, "CC64 Sustain gespiegelt");
+
+    /* Release the sustain pedal again, otherwise a held note never stops. */
+    MidiEvent su {};
+    su.frame = 0; su.size = 3; su.dataExt = nullptr;
+    su.data[0] = 0xB0; su.data[1] = 64; su.data[2] = 0;
+    plugin.testRun(ip, op, kBlock, &su, 1, nullptr, 0, &nOut);
+    plugin.telemetry().getUi(st);
+    check(st.sustainIn == 0, "CC64 Sustain wieder geloest");
+
+    /* Formant diagnostics: must not crash and stay finite when present. */
+    float srcK[64] = {}, nnK[64] = {};
+    float factor = 1.0f;
+    const int nk = plugin.telemetry().getFormantDiag(srcK, nnK, 64, &factor);
+    bool formantFinite = std::isfinite(factor);
+    for (int i = 0; i < nk && i < 64; ++i)
+    {
+        if (!std::isfinite(srcK[i]) || !std::isfinite(nnK[i]))
+            formantFinite = false;
+    }
+    check(formantFinite, "Formant-Diag endlich (oder leer)");
+
+    /* Preview Note-Off releases the voice again. */
+    check(plugin.telemetry().pushPreviewNote(64, false), "Preview Note-Off eingereiht");
+    for (int b = 0; b < 160; ++b)
+        plugin.testRun(ip, op, kBlock, nullptr, 0, nullptr, 0, &nOut);
+    plugin.telemetry().getUi(st);
+    check(st.activeVoices == 0, "Preview-Note-Off loest die Stimme");
+
+    pl_rt_guard_exit();
+    plugin.testService();
+    check(pl_rt_guard_violation_count() == 0,
+          "0 RT-Guard-Verstoesse (Preview + Telemetrie)");
+}
+
+// ---------------------------------------------------------------------------
+// DPF6 - Analyzer-/Spektrum-Mathematik + Stability (ASan/LeakSmoke)
+// ---------------------------------------------------------------------------
+void testDpf6AnalyzerStability()
+{
+    std::printf("DPF6 - Analyzer-/Spektrum-Mathematik\n");
+
+    const int n = 2048;
+    void* fft = nullptr;
+    check(pl_rfft_create(&fft, n) == 1, "pl_rfft_create(2048)");
+
+    std::vector<float> td(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i)
+        td[static_cast<size_t>(i)] =
+            0.5f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(i) / 48000.0f);
+
+    std::vector<float_complex> fd(static_cast<size_t>(n / 2 + 1));
+    pl_rfft_forward(fft, td.data(), fd.data());
+
+    float maxMag = 0.0f;
+    int maxBin = -1;
+    bool finite = true;
+    for (int i = 0; i < n / 2 + 1; ++i)
+    {
+        const float mag = std::abs(fd[static_cast<size_t>(i)]);
+        if (!std::isfinite(mag)) finite = false;
+        if (mag > maxMag) { maxMag = mag; maxBin = i; }
+    }
+    check(finite, "RFFT-Magnituden endlich");
+    check(maxMag > 1.0f, "RFFT-Pegel plausibel");
+    check(maxBin == 19, "440-Hz-Peak im erwarteten Bin (19)");
+
+    pl_rfft_destroy(&fft);
+    check(fft == nullptr, "pl_rfft_destroy setzt Handle auf NULL");
+
+    /* Telemetry snapshot must be finite immediately after construction. */
+    PitchLabDpfPlugin plugin;
+    plugin.testPrepare(48000.0, kBlock);
+    for (int i = 0; i < 3; ++i)
+        plugin.testService();
+    PL_UiState st {};
+    const bool haveUi = plugin.telemetry().getUi(st);
+    check(haveUi, "PL_UiState nach Konstruktion lesbar");
+    check(std::isfinite(st.lpcBurstGain) && std::isfinite(st.agcGain),
+          "Telemetrie-Startwerte endlich");
+}
+
 } // namespace
 
 int main()
 {
-    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF4)\n\n");
+    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF6)\n\n");
 
     setDefaultsForConstruction();
 
@@ -343,6 +499,8 @@ int main()
     testDpf2AudioMidi();
     testDpf3Latency();
     testDpf4StateLifecycle();
+    testDpf5PreviewTelemetry();
+    testDpf6AnalyzerStability();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

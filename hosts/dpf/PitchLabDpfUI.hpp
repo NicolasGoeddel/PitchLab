@@ -1,9 +1,9 @@
 /*
- * PitchLab - minimal Dear ImGui shell UI for the DPF adapter (Step 1).
+ * PitchLab - DPF Lab UI (Package I, Step 2).
  *
- * Proves the full UI stack (DPF + DGL/OpenGL3 + Dear ImGui + direct telemetry
- * + bidirectional parameters). Deliberately contains NO custom plots
- * (Pitch-Roll / Waterfall / X-Ray) - those follow in Step 2.
+ * Five-zone layout from docs/UI/pitchlab_ui_prototype_dpf_nanovg_konzept.html:
+ * header, interactive 6-card signal chain, 4-tab visualization stage,
+ * always-visible quick bar and contextual module deck.
  */
 #ifndef PL_DPF_UI_HPP_INCLUDED
 #define PL_DPF_UI_HPP_INCLUDED
@@ -13,11 +13,12 @@
 #include "DistrhoUI.hpp"
 #include "imgui.h"
 
+#include "DpfVizStage.hpp"
 #include "PitchLabDpfPlugin.hpp"
 
 START_NAMESPACE_DISTRHO
 
-class PitchLabDpfUI : public UI
+class PitchLabDpfUI : public UI, public pldpf::DpfVizHost
 {
 public:
     PitchLabDpfUI();
@@ -39,18 +40,56 @@ protected:
     void parameterChanged(uint32_t index, float value) override;
     void stateChanged(const char* key, const char* value) override;
 
-private:
-    void buildUi();
-    void drawStatusBar();
-    void drawEngineTab();
-    void drawFormantTab();
-    void drawPitchMixTab();
-    void drawMidiTab();
-    void drawDetectionTab();
+    /* --- pldpf::DpfVizHost ---------------------------------------------- */
+    const DpfTelemetryBridge* vizTelemetry() const override;
+    double vizSampleRate() const override;
+    float  vizParam(int index) const override;
+    void   vizSetParam(int index, float value) override;
+    void   vizBeginEdit(int index) override;
+    void   vizEndEdit(int index) override;
+    void   vizPreviewNote(int note, bool on) override;
 
-    bool drawParam(int index);
-    bool drawChoiceParam(int index, const char* const* items, int count);
+private:
+    enum DeckTab
+    {
+        DeckEngine = 0,
+        DeckFormant,
+        DeckVoices,
+        DeckMidi,
+        DeckDetection,
+        DeckCount
+    };
+
+    void buildUi();
+    void drawHeader(ImVec2 pos, ImVec2 size);
+    void drawChain(ImVec2 pos, ImVec2 size);
+    void drawQuickBar(ImVec2 pos, ImVec2 size);
+    void drawDeck(ImVec2 pos, ImVec2 size);
+    void drawDeckTabContent(ImVec2 pos, ImVec2 size);
+    void drawHelpModal();
+    void drawMatrixModal();
+
+    /* Cards / parameter controls. */
+    bool beginCard(const char* id, ImVec2 pos, ImVec2 size, const char* title,
+                   ImU32 ledColor, const char* badgeText, ImU32 badgeColor);
+    void endCard();
+    void drawParamControl(int index, ImU32 color, float width);
+    void beginParamEdit(int index);
+    void endParamEdit(int index);
+    void drawLabeledSegmented(const char* label, int index, ImU32 color,
+                              float width);
+    void drawLabeledCombo(const char* label, int index, ImU32 color,
+                          float width);
+    void drawLabeledSlider(const char* label, int index, ImU32 color,
+                           float width, const char* fmt = nullptr);
+    void drawMotorCombo(float width);
+
     bool paramEnabled(int index) const;
+    bool isStructural(int index) const;
+    bool isSwapParam(int index) const;
+    const char* choiceLabel(int index) const;
+    void setParamValue(int index, float value);
+    void flashSwap();
 
     void syncFromPlugin();
     void fetchPlugin();
@@ -64,6 +103,20 @@ private:
     float values[PL_PARAM_COUNT];
     uint lastModifiers = 0;
     double lastFrameTime = 0.0;
+
+    int  deckTab_ = DeckEngine;
+    int  chainActive_ = 3;       /* Engine card initially highlighted */
+    bool helpOpen_ = false;
+    bool matrixOpen_ = false;
+    int  helpTab_ = DeckEngine;
+
+    double swapFlashUntil_ = 0.0;
+    uint32_t lastReportedLatency_ = 0;
+
+    PL_UiState ui_ {};
+    bool haveUi_ = false;
+
+    pldpf::DpfVizStage viz_;
 
     DISTRHO_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PitchLabDpfUI)
 };

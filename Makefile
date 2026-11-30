@@ -32,6 +32,8 @@ DPF_BUILD_DIR  ?= build-dpf
 DPF_TEST_DIR   ?= build-dpf-test
 DPF_PATH       ?= $(CURDIR)/third_party/DPF
 IMGUI_PATH     ?= $(CURDIR)/third_party/imgui
+# DPF-Tests laufen unter ASan/UBSan (Plan I.2 / Paket I Gate).
+DPF_SAN_FLAGS  ?= -fsanitize=address,undefined -fno-omit-frame-pointer -g -O1
 INSTALL_CLAP   ?= $(PREFIX)/.clap
 DPF_ART_DIR    := $(DPF_BUILD_DIR)/bin
 
@@ -187,14 +189,20 @@ dpf: _check_dpf_submodules
 	$(CMAKE) --build "$(DPF_BUILD_DIR)" --parallel
 
 test-dpf: _check_dpf_submodules
-	@echo ">> DPF-Test-Build + ctest (TEST_DIR=$(DPF_TEST_DIR))"
+	@echo ">> DPF-Test-Build + ctest unter ASan/UBSan (TEST_DIR=$(DPF_TEST_DIR))"
 	$(CMAKE) -S "$(CURDIR)" -B "$(DPF_TEST_DIR)" \
-		-DCMAKE_BUILD_TYPE="$(BUILD_TYPE)" \
+		-DCMAKE_BUILD_TYPE=Debug \
 		-DPL_WITH_JUCE=OFF -DPL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=ON \
 		-DPL_BUILD_TESTS=ON \
+		-DPL_RT_CHECK=OFF \
+		-DCMAKE_C_FLAGS="$(DPF_SAN_FLAGS)" \
+		-DCMAKE_CXX_FLAGS="$(DPF_SAN_FLAGS)" \
+		-DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+		-DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined" \
+		-DCMAKE_MODULE_LINKER_FLAGS="-fsanitize=address,undefined" \
 		-DDPF_PATH="$(DPF_PATH)" -DIMGUI_PATH="$(IMGUI_PATH)"
-	$(CMAKE) --build "$(DPF_TEST_DIR)" --parallel
-	$(CTEST) --test-dir "$(DPF_TEST_DIR)" --output-on-failure
+	$(CMAKE) --build "$(DPF_TEST_DIR)" --target pl_dpf_adapter_test --parallel
+	$(CTEST) --test-dir "$(DPF_TEST_DIR)" -R "^dpf_adapter$$" --output-on-failure
 
 # Installiert die DPF-Artefakte mit Standardnamen. ACHTUNG: VST3/LV2/Standalone
 # teilen sich die Namen mit dem JUCE-Build und ersetzen diesen, wenn er zuvor
@@ -238,7 +246,7 @@ help:
 	@echo "  make test           Build mit PL_BUILD_TESTS=ON + ctest"
 	@echo "  make testnn         wie test, aber mit PL_ENABLE_FORMANT_NN=ON"
 	@echo "  make dpf            DPF-Adapter (CLAP/LV2/VST3/Standalone) ohne JUCE -> $(DPF_BUILD_DIR)/"
-	@echo "  make test-dpf       DPF-Adapter-Tests + C-Tests in $(DPF_TEST_DIR)/"
+	@echo "  make test-dpf       DPF-Adapter-Test (DPF1..DPF6) unter ASan/UBSan"
 	@echo "  make install-dpf    DPF-Artefakte nach \$$(DESTDIR)\$$(INSTALL_CLAP/VST3/LV2/BIN)"
 	@echo "  make install        VST3/LV2/Standalone nach \$$(DESTDIR)\$$(INSTALL_*)"
 	@echo "  make installnn      wie install, aber mit PL_ENABLE_FORMANT_NN=ON"

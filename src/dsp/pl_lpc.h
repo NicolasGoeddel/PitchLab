@@ -183,6 +183,11 @@ void pl_lpc_set_factor(PL_Lpc* l, double factor);
 void pl_lpc_set_formant_shift(PL_Lpc* l, double ratio);
 double pl_lpc_get_formant_shift(const PL_Lpc* l);
 
+/* WP-DPF-UI (nur Diagnose): aktueller Attack-Burst-Schutzfaktor 0.02..1.0.
+ * 1.0 = kein Eingriff. Reines Lesen eines Diagnosefelds, kein Audio-Pfad-
+ * Aufruf, keine Verhaltensaenderung. */
+double pl_lpc_get_burst_gain(const PL_Lpc* l);
+
 /*
  * WP-70a: Praegestaerke der Formant-Stufe, 0 .. 1.
  *

@@ -937,7 +937,7 @@ keine Änderung bestehender Parameter-IDs.
 
 ### M7 — DPF/CLAP-Adapter
 
-#### WP-70 — DPF-Adapter
+#### WP-70 — DPF-Adapter ✅️
 `Bezug:` Review §3a; F1, F2 · `Abhängig:` WP-30, WP-31, WP-33, WP-50 · `Risiko:` mittel · `Live:` mittel
 **Ziel:** Ein zweiter Host-Adapter beweist die Host-Neutralität des Kerns.
 - `hosts/dpf/Plugin.cpp` mit `init`/`render`, Delegation ausschließlich an `pl_instance`.
@@ -946,7 +946,7 @@ keine Änderung bestehender Parameter-IDs.
 - Format-Targets aus `PL_FORMATS`, CLAP über DPF aktivieren.
 **Gate:** DPF-Build grün; CLAP/LV2/VST3 laden und verarbeiten; Parameter- und State-Roundtrip äquivalent zum JUCE-Adapter; gleicher Kern im CLI-Harness.
 
-#### WP-71 — DPF-UI und Format-Notizen
+#### WP-71 — DPF-UI und Format-Notizen ✅️
 `Bezug:` Review §3a; offene Entscheidung 3 · `Abhängig:` WP-70 · `Risiko:` mittel · `Live:` niedrig
 **Ziel:** Der zweite Host ist benutzbar, ohne die UI doppelt zu bauen.
 - Entscheidung dokumentieren: generische DPF-UI zuerst oder Port des JUCE-Editors.
@@ -1194,8 +1194,8 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-69 | Expander auf dem Residuum | ✅ (gemessen, verworfen) | F8 / Harmonizer |
 | WP-70a | `formantMix` (Prägestärke der Formant-Stufe) | ✅ | F8 / Harmonizer |
 | WP-70b | Auto-Absenkung des Formant-Mix mit dem Faktor | ❌ mit WP-75 entfernt | — |
-| WP-70 | DPF-Adapter | ⬜ | F1, F2, F9 |
-| WP-71 | DPF-UI und Format-Notizen | ⬜ | Review §3a |
+| WP-70 | DPF-Adapter | ✅ | F1, F2, F9 |
+| WP-71 | DPF-UI und Format-Notizen | ✅ | Review §3a |
 | WP-73 | Robusteres Pitch-Tracking (Median-Filter) | ✅️ (gemessen, kein Handlungsbedarf) | F3 |
 | WP-74 | Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder) | ⬜ | F3, F8 |
 | WP-75 | Neural Formant Mapping (Hybride KI/DSP-Steuerung) | 🚧 (48-kHz-Durchstich hinter Build-Flag) | F3, F8 |

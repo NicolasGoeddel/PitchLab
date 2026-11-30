@@ -212,6 +212,13 @@ struct PL_PolyEngine {
     /* Diagnose */
     float  lastWetRms;
 
+    /* WP-DPF-UI: additive Live-Telemetrie fuer den Engine X-Ray. Nur
+     * entspannte Atomics, keine Aenderung am Klang oder an Parametern. */
+    PL_ATOMIC_FLOAT uiBbHarmRms;
+    PL_ATOMIC_FLOAT uiBbPercRms;
+    PL_ATOMIC_FLOAT uiAgcGain;
+    PL_ATOMIC_FLOAT uiTbEnvPeak;
+
     /* Allokationsfreie Stimmen-Laufzaehler (WP: Idle-Skip/Priming), atomar. */
     PL_ATOMIC_ULL ctrProcessed;
     PL_ATOMIC_ULL ctrSkipped;
@@ -499,6 +506,10 @@ PL_PolyEngine* pl_poly_engine_create(void)
     PL_ATOMIC_STORE_RLX(&eng->dryWet, 1.0f);
     PL_ATOMIC_STORE_RLX(&eng->spread, 0.0f);
     PL_ATOMIC_STORE_RLX(&eng->refMode, PL_POLY_REF_FOLLOW_INPUT);
+    PL_ATOMIC_STORE_RLX(&eng->uiBbHarmRms, 0.0f);
+    PL_ATOMIC_STORE_RLX(&eng->uiBbPercRms, 0.0f);
+    PL_ATOMIC_STORE_RLX(&eng->uiAgcGain, 1.0f);
+    PL_ATOMIC_STORE_RLX(&eng->uiTbEnvPeak, 0.0f);
     eng->a4 = 440.0f;
     eng->fixedReferenceNote = 69;   /* A4 */
     eng->detF0 = 0.0f;
@@ -676,6 +687,10 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     memset(eng->bbPerc, 0, sizeof(eng->bbPerc));
     memset(eng->bbPercFrame, 0, sizeof(eng->bbPercFrame));
     eng->lastWetRms = 0.0f;
+    PL_ATOMIC_STORE_RLX(&eng->uiBbHarmRms, 0.0f);
+    PL_ATOMIC_STORE_RLX(&eng->uiBbPercRms, 0.0f);
+    PL_ATOMIC_STORE_RLX(&eng->uiAgcGain, 1.0f);
+    PL_ATOMIC_STORE_RLX(&eng->uiTbEnvPeak, 0.0f);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1538,6 +1553,31 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                     eng->detVoiced, motorDelay, eng->tbRaw, eng->tbEnv);
             } else {
                 eng->tbActive = 0;
+            }
+
+            /* WP-DPF-UI: Live-Telemetrie fuer den Engine X-Ray. Reine
+             * Spiegelung bereits vorhandener Diagnosegroessen in entspannte
+             * Atomics; keine Aenderung an Klang, Latenz oder Parametern. */
+            {
+                const int bbActive = (eng->beatboxBypass != 0
+                                      && eng->bbSep != NULL);
+                float tbPeak = 0.0f;
+                if (!bbActive && eng->tbActive) {
+                    int j;
+                    for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {
+                        const float a = fabsf(eng->tbEnv[j]);
+                        if (a > tbPeak)
+                            tbPeak = a;
+                    }
+                }
+                PL_ATOMIC_STORE_RLX(&eng->uiBbHarmRms,
+                    bbActive ? (float)poly_frame_rms(eng->bbHarm,
+                                                     PL_POLY_FRAME_SIZE) : 0.0f);
+                PL_ATOMIC_STORE_RLX(&eng->uiBbPercRms,
+                    bbActive ? (float)poly_frame_rms(eng->bbPerc,
+                                                     PL_POLY_FRAME_SIZE) : 0.0f);
+                PL_ATOMIC_STORE_RLX(&eng->uiTbEnvPeak, tbPeak);
+                PL_ATOMIC_STORE_RLX(&eng->uiAgcGain, eng->agcGain);
             }
 
             /* Gemeinsame LPC-Analyse: EINMAL je Frame und Kanal, sobald
@@ -2624,6 +2664,37 @@ float pl_poly_engine_gate_gain(const PL_PolyEngine* eng)
     if (eng == NULL || eng->mix == NULL)
         return 0.0f;
     return pl_mix_gate_gain(eng->mix);
+}
+
+float pl_poly_engine_bb_harm_rms(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? PL_ATOMIC_LOAD_RLX(&eng->uiBbHarmRms) : 0.0f;
+}
+
+float pl_poly_engine_bb_perc_rms(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? PL_ATOMIC_LOAD_RLX(&eng->uiBbPercRms) : 0.0f;
+}
+
+float pl_poly_engine_agc_gain(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? PL_ATOMIC_LOAD_RLX(&eng->uiAgcGain) : 1.0f;
+}
+
+float pl_poly_engine_tb_env_peak(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? PL_ATOMIC_LOAD_RLX(&eng->uiTbEnvPeak) : 0.0f;
+}
+
+float pl_poly_engine_voice_burst_gain(const PL_PolyEngine* eng, int voice)
+{
+    PL_Voice* vo;
+    if (eng == NULL || voice < 0 || voice >= PL_MAX_VOICES)
+        return 1.0f;
+    vo = pl_voice_pool_get_voice((PL_VoicePool*)eng->pool, voice);
+    if (vo == NULL || vo->lpc == NULL)
+        return 1.0f;
+    return (float)pl_lpc_get_burst_gain((const PL_Lpc*)vo->lpc);
 }
 
 void pl_poly_engine_get_counters(const PL_PolyEngine* eng,

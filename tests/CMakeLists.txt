@@ -1253,7 +1253,7 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# Paket I: DPF-Adapter-Test (DPF1..DPF4). Nur wenn der DPF-Adapter gebaut wird.
+# Paket I: DPF-Adapter-Test (DPF1..DPF6). Nur wenn der DPF-Adapter gebaut wird.
 #
 # Das Testbinary kompiliert die Plugin-Klasse selbst (mit PL_DPF_TEST_HOOKS)
 # plus DPF's statischen Plugin-Runtime (DistrhoPluginMain.cpp liefert die

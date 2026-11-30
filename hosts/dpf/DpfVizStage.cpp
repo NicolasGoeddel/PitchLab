@@ -1,0 +1,1207 @@
+/*
+ * PitchLab - DPF Lab UI visualization stage implementation.
+ */
+#include "DpfVizStage.hpp"
+
+#include "DpfTelemetryBridge.hpp"
+#include "DpfUiStyle.hpp"
+#include "pl_fft.h"
+#include "pl_params.h"
+
+#if !defined(GL_GLEXT_PROTOTYPES)
+# define GL_GLEXT_PROTOTYPES
+#endif
+#include <GL/gl.h>
+#include <GL/glext.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace pldpf {
+
+namespace {
+
+constexpr float kPi = 3.14159265358979323846f;
+constexpr float kFMin = 40.0f;
+constexpr float kFMax = 16000.0f;
+constexpr float kDbMin = -90.0f;
+constexpr float kDbMax = 0.0f;
+
+float clampf(float v, float lo, float hi)
+{
+    return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
+
+float lerp(float a, float b, float t) { return a + (b - a) * t; }
+
+bool isWhiteKey(int note)
+{
+    switch (note % 12)
+    {
+    case 0: case 2: case 4: case 5: case 7: case 9: case 11:
+        return true;
+    default:
+        return false;
+    }
+}
+
+struct Rect
+{
+    float x, y, w, h;
+};
+
+float noteToY(double midi, Rect r)
+{
+    const double lo = 24.0, hi = 96.0;
+    const double t = (midi - lo) / (hi - lo);
+    return r.y + (1.0f - clampf(static_cast<float>(t), 0.0f, 1.0f)) * r.h;
+}
+
+float freqToX(float hz, Rect r)
+{
+    const float t = std::log(clampf(hz, kFMin, kFMax) / kFMin)
+                  / std::log(kFMax / kFMin);
+    return r.x + t * r.w;
+}
+
+float xToFreq(float x, Rect r)
+{
+    const float t = clampf((x - r.x) / r.w, 0.0f, 1.0f);
+    return kFMin * std::pow(kFMax / kFMin, t);
+}
+
+float dbToY(float db, Rect r)
+{
+    const float t = (clampf(db, kDbMin, kDbMax) - kDbMin) / (kDbMax - kDbMin);
+    return r.y + r.h * (1.0f - t);
+}
+
+ImVec2 rectMin(ImVec2 p, ImVec2 s) { return p; }
+ImVec2 rectMax(ImVec2 p, ImVec2 s) { return ImVec2(p.x + s.x, p.y + s.y); }
+
+void drawTag(ImDrawList* dl, ImVec2 pos, const char* txt, ImU32 fg)
+{
+    text(dl, pos, fg, txt, 10.5f, monoFont());
+}
+
+void drawMeterRow(ImDrawList* dl, ImVec2 pos, float width, const char* label,
+                  const char* value, float v01, ImU32 color)
+{
+    const Theme& t = theme();
+    text(dl, pos, t.textSecond, label, 10.5f, uiFont());
+    const float tw = textWidth(value, 10.5f, monoFont());
+    text(dl, ImVec2(pos.x + width - tw, pos.y), color, value, 10.5f, monoFont());
+    const ImVec2 bmin(pos.x, pos.y + 14.0f);
+    const ImVec2 bmax(pos.x + width, pos.y + 20.0f);
+    meter(dl, bmin, bmax, v01, color, t.bgInput, false);
+}
+
+float lpcDbAt(const float* k, int n, float hz, double sr)
+{
+    if (k == nullptr || n <= 0 || sr <= 0.0)
+        return -120.0f;
+    if (n > 64)
+        n = 64;
+    float a[65] = {};
+    float next[65] = {};
+    a[0] = 1.0f;
+    for (int i = 0; i < n; ++i)
+    {
+        for (int m = 0; m <= i + 1; ++m)
+            next[m] = 0.0f;
+        next[0] = 1.0f;
+        for (int m = 1; m <= i; ++m)
+            next[m] = a[m] + k[i] * a[i + 1 - m];
+        next[i + 1] = k[i];
+        std::memcpy(a, next, sizeof(float) * static_cast<size_t>(i + 2));
+    }
+
+    const double w = 2.0 * 3.14159265358979323846 * static_cast<double>(hz)
+                   / sr;
+    double re = 1.0, im = 0.0;
+    for (int m = 1; m <= n; ++m)
+    {
+        re += a[m] * std::cos(w * m);
+        im -= a[m] * std::sin(w * m);
+    }
+    const double mag = std::sqrt(re * re + im * im);
+    if (!(mag > 1e-12))
+        return -120.0f;
+    const double h = 1.0 / mag;
+    return static_cast<float>(20.0 * std::log10(std::max(h, 1e-6)));
+}
+
+void drawSpectrumCurve(ImDrawList* dl, const float* db, int bins, double sr,
+                       Rect r, ImU32 color, float thickness, bool fill)
+{
+    const int steps = 280;
+    ImVec2 pts[281];
+    for (int i = 0; i <= steps; ++i)
+    {
+        const float t = static_cast<float>(i) / static_cast<float>(steps);
+        const float f = kFMin * std::pow(kFMax / kFMin, t);
+        const float binF = f * static_cast<float>(bins * 2)
+                         / static_cast<float>(sr);
+        int b0 = static_cast<int>(binF);
+        if (b0 < 0) b0 = 0;
+        if (b0 >= bins) b0 = bins - 1;
+        int b1 = std::min(b0 + 1, bins - 1);
+        const float frac = binF - static_cast<float>(b0);
+        const float dbv = db[b0] + (db[b1] - db[b0]) * frac;
+        pts[i] = ImVec2(r.x + t * r.w, dbToY(dbv, r));
+    }
+    if (fill)
+    {
+        for (int i = 0; i < steps; ++i)
+        {
+            const ImU32 c = ac(color, 0.10f);
+            dl->AddLine(ImVec2(pts[i].x, pts[i].y),
+                        ImVec2(pts[i].x, r.y + r.h), c, 1.0f);
+        }
+    }
+    dl->AddPolyline(pts, steps + 1, color, 0, thickness);
+}
+
+} // namespace
+
+DpfVizStage::DpfVizStage() = default;
+
+DpfVizStage::~DpfVizStage()
+{
+    if (rfft_ != nullptr)
+        pl_rfft_destroy(&rfft_);
+    /* The GL context may already be gone when the UI object is destroyed;
+     * leaking one small texture is safer than calling GL without a context. */
+    tex_ = 0;
+}
+
+void DpfVizStage::setTab(int t)
+{
+    if (t < 0) t = 0;
+    if (t >= TabCount) t = TabCount - 1;
+    tab_ = t;
+}
+
+void DpfVizStage::pushHistory(const PL_UiState& ui, float)
+{
+    PitchSample s {};
+    s.inF0 = ui.f0;
+    s.confidence = ui.confidence;
+    s.voiced = ui.voiced;
+    s.refF0 = ui.refF0;
+    s.refActive = ui.refActive;
+    s.voiceActive = ui.activeVoices;
+    for (int v = 0; v < 16; ++v)
+    {
+        s.voiceMidi[v] = -1.0f;
+        if (ui.voiceState[v] != 0 && ui.voiceNote[v] >= 0)
+            s.voiceMidi[v] = static_cast<float>(ui.voiceNote[v]);
+    }
+
+    const Theme& t = theme();
+    (void)t;
+    s.percHit = 0;
+    hist_[histWrite_] = s;
+    histWrite_ = (histWrite_ + 1) % kHistoryCapacity;
+    if (histCount_ < kHistoryCapacity)
+        ++histCount_;
+}
+
+void DpfVizStage::ensureFft()
+{
+    if (rfft_ != nullptr)
+        return;
+    if (pl_rfft_create(&rfft_, kFftSize) != 1)
+    {
+        rfft_ = nullptr;
+        return;
+    }
+    for (int i = 0; i < kFftSize; ++i)
+        window_[i] = 0.5f - 0.5f * std::cos(2.0f * kPi * static_cast<float>(i)
+                                           / static_cast<float>(kFftSize - 1));
+}
+
+void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState&)
+{
+    ensureFft();
+    haveSpectrum_ = false;
+    if (rfft_ == nullptr)
+        return;
+
+    const DpfTelemetryBridge* tel = host.vizTelemetry();
+    if (tel == nullptr)
+        return;
+
+    std::memset(fftIn_, 0, sizeof(fftIn_));
+    std::memset(fftOut_, 0, sizeof(fftOut_));
+    tel->copyRecent(fftIn_, fftOut_, kFftSize, 8192u);
+
+    float_complex specIn[kFftSize / 2 + 1];
+    float_complex specOut[kFftSize / 2 + 1];
+
+    for (int i = 0; i < kFftSize; ++i)
+    {
+        fftIn_[i] *= window_[i];
+        fftOut_[i] *= window_[i];
+    }
+    pl_rfft_forward(rfft_, fftIn_, specIn);
+    pl_rfft_forward(rfft_, fftOut_, specOut);
+
+    for (int i = 0; i < kFftSize / 2 + 1; ++i)
+    {
+        specInDb_[i] = static_cast<float>(20.0 * std::log10(
+            std::max(std::abs(specIn[i]) / (0.5f * kFftSize), 1e-6f)));
+        specOutDb_[i] = static_cast<float>(20.0 * std::log10(
+            std::max(std::abs(specOut[i]) / (0.5f * kFftSize), 1e-6f)));
+    }
+    haveSpectrum_ = true;
+}
+
+void DpfVizStage::ensureWaterfallTexture()
+{
+    if (tex_ != 0 || texFailed_)
+        return;
+    GLuint id = 0;
+    glGenTextures(1, &id);
+    if (id == 0)
+    {
+        texFailed_ = true;
+        return;
+    }
+    tex_ = static_cast<uint32_t>(id);
+    std::memset(column_, 0, sizeof(column_));
+    glBindTexture(GL_TEXTURE_2D, id);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+
+    std::vector<unsigned char> zero(static_cast<size_t>(kWfW * kWfH * 3), 0);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, kWfW, kWfH, 0, GL_RGB,
+                 GL_UNSIGNED_BYTE, zero.data());
+}
+
+ImU32 DpfVizStage::waterfallColor(float t01) const
+{
+    t01 = clampf(t01, 0.0f, 1.0f);
+    static const float stops[5] = { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f };
+    static const int rgb[5][3] = {
+        { 0x0C, 0x0F, 0x14 },
+        { 0x16, 0x4E, 0x63 },
+        { 0x22, 0xD3, 0xEE },
+        { 0xF5, 0x9E, 0x0B },
+        { 0xFF, 0xFF, 0xFF }
+    };
+    int i = 0;
+    while (i < 3 && t01 > stops[i + 1])
+        ++i;
+    const float f = (t01 - stops[i]) / (stops[i + 1] - stops[i]);
+    return IM_COL32(static_cast<int>(lerp(static_cast<float>(rgb[i][0]),
+                                          static_cast<float>(rgb[i + 1][0]), f)),
+                    static_cast<int>(lerp(static_cast<float>(rgb[i][1]),
+                                          static_cast<float>(rgb[i + 1][1]), f)),
+                    static_cast<int>(lerp(static_cast<float>(rgb[i][2]),
+                                          static_cast<float>(rgb[i + 1][2]), f)),
+                    255);
+}
+
+void DpfVizStage::uploadWaterfallColumn(DpfVizHost& host, int source)
+{
+    ensureWaterfallTexture();
+    if (tex_ == 0 || rfft_ == nullptr)
+        return;
+
+    const double sr = std::max(8000.0, host.vizSampleRate());
+    const DpfTelemetryBridge* tel = host.vizTelemetry();
+    std::memset(fftIn_, 0, sizeof(fftIn_));
+    std::memset(fftOut_, 0, sizeof(fftOut_));
+    if (tel != nullptr)
+        tel->copyRecent(fftIn_, fftOut_, kFftSize, 8192u);
+
+    const float* src = fftOut_;
+    if (source == 1)
+        src = fftIn_;
+
+    if (source == 2)
+    {
+        for (int i = 0; i < kFftSize; ++i)
+            fftIn_[i] = fftOut_[i] - fftIn_[i];
+        src = fftIn_;
+    }
+
+    float_complex spec[kFftSize / 2 + 1];
+    for (int i = 0; i < kFftSize; ++i)
+        fftIn_[i] = src[i] * window_[i];
+    pl_rfft_forward(rfft_, fftIn_, spec);
+
+    for (int y = 0; y < kWfH; ++y)
+    {
+        const float t = static_cast<float>(y) / static_cast<float>(kWfH - 1);
+        const float f = kFMin * std::pow(kFMax / kFMin, t);
+        const float binF = f * static_cast<float>(kFftSize) / static_cast<float>(sr);
+        int b0 = static_cast<int>(binF);
+        if (b0 < 0) b0 = 0;
+        if (b0 >= kFftSize / 2 + 1) b0 = kFftSize / 2;
+        const float mag = std::abs(spec[b0]);
+        const float db = static_cast<float>(20.0 * std::log10(std::max(mag / (0.5f * kFftSize), 1e-6f)));
+        const ImU32 col = waterfallColor((db - kDbMin) / (kDbMax - kDbMin));
+        const int row = kWfH - 1 - y;  /* GL row 0 == top in ImGui */
+        column_[row * 3 + 0] = static_cast<unsigned char>((col >> IM_COL32_R_SHIFT) & 0xFF);
+        column_[row * 3 + 1] = static_cast<unsigned char>((col >> IM_COL32_G_SHIFT) & 0xFF);
+        column_[row * 3 + 2] = static_cast<unsigned char>((col >> IM_COL32_B_SHIFT) & 0xFF);
+    }
+
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(tex_));
+    glTexSubImage2D(GL_TEXTURE_2D, 0, texWrite_, 0, 1, kWfH, GL_RGB,
+                    GL_UNSIGNED_BYTE, column_);
+    texWrite_ = (texWrite_ + 1) % kWfW;
+}
+
+void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
+{
+    (void)host;
+    const Theme& t = theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    const char* const tabs[TabCount] =
+        { "Pitch & Piano", "Spektrum & Formant", "Wasserfall", "Engine X-Ray" };
+    float x = pos.x + 8.0f;
+    ImGui::PushID("stageTabs");
+    for (int i = 0; i < TabCount; ++i)
+    {
+        const float w = textWidth(tabs[i], 11.5f, uiFont()) + 16.0f;
+        ImGui::PushID(i);
+        if (segButton(dl, "##tab", ImVec2(x, pos.y + 5.0f),
+                      ImVec2(w, 21.0f), tabs[i], tab_ == i, t.cyan))
+            setTab(i);
+        ImGui::PopID();
+        x += w + 2.0f;
+    }
+    ImGui::PopID();
+
+    /* Contextual tools on the right. */
+    const float right = pos.x + size.x - 8.0f;
+    if (tab_ == TabPitch)
+    {
+        const float tw = textWidth("6 s History · Klaviatur klickbar", 10.0f, monoFont());
+        text(dl, ImVec2(right - tw, pos.y + 9.0f), t.textMuted,
+             "6 s History · Klaviatur klickbar", 10.0f, monoFont());
+    }
+    else if (tab_ == TabSpectrum)
+    {
+        const char* const bins[3] = { "Aus", "Kollisionen", "Alle Bins" };
+        float w = 176.0f;
+        const float segX = right - w;
+        text(dl, ImVec2(segX - 56.0f, pos.y + 9.0f), t.textMuted, "FFT Bins:",
+             10.0f, monoFont());
+        segmented("specBins", ImVec2(segX, pos.y + 5.0f), ImVec2(w, 21.0f), bins,
+                  3, &binsMode_, t.amber);
+
+        float lx = segX - 64.0f;
+        ImGui::PushID("specLayers");
+        if (segButton(dl, "##in", ImVec2(lx, pos.y + 6.0f), ImVec2(18, 18),
+                      "I", showIn_, t.blue))
+            showIn_ = !showIn_;
+        if (segButton(dl, "##out", ImVec2(lx - 20.0f, pos.y + 6.0f), ImVec2(18, 18),
+                      "O", showOut_, t.emerald))
+            showOut_ = !showOut_;
+        if (segButton(dl, "##src", ImVec2(lx - 40.0f, pos.y + 6.0f), ImVec2(18, 18),
+                      "S", showSrcK_, t.cyan))
+            showSrcK_ = !showSrcK_;
+        if (segButton(dl, "##nn", ImVec2(lx - 60.0f, pos.y + 6.0f), ImVec2(18, 18),
+                      "N", showNnK_, t.violet))
+            showNnK_ = !showNnK_;
+        ImGui::PopID();
+    }
+    else if (tab_ == TabWaterfall)
+    {
+        const char* const src[3] = { "Output", "Input 1", "Harm/Perc" };
+        const float w = 210.0f;
+        text(dl, ImVec2(right - w - 66.0f, pos.y + 9.0f), t.textMuted,
+             "Quelle:", 10.0f, monoFont());
+        segmented("wfSource", ImVec2(right - w, pos.y + 5.0f), ImVec2(w, 21.0f),
+                  src, 3, &wfSource_, t.cyan);
+    }
+    else
+    {
+        const float tw = textWidth("Atomarer PL_UiState · 60 Hz lock-free", 10.0f, monoFont());
+        text(dl, ImVec2(right - tw, pos.y + 9.0f), t.textMuted,
+             "Atomarer PL_UiState · 60 Hz lock-free", 10.0f, monoFont());
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*                          Pitch & Piano                             */
+/* ------------------------------------------------------------------ */
+void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
+                            const PL_UiState& ui)
+{
+    const Theme& t = theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    const float kbdW = clampf(size.x * 0.085f, 62.0f, 96.0f);
+    const ImVec2 kbdMin(pos.x + 4.0f, pos.y + 4.0f);
+    const ImVec2 kbdMax(kbdMin.x + kbdW, pos.y + size.y - 4.0f);
+    const ImVec2 tlMin(kbdMax.x + 8.0f, kbdMin.y);
+    const ImVec2 tlMax(pos.x + size.x - 4.0f, kbdMax.y);
+
+    panel(dl, kbdMin, kbdMax, t.bgInput, t.border, 3.0f, 1.0f);
+    panel(dl, tlMin, tlMax, t.bgInput, t.border, 3.0f, 1.0f);
+
+    const float h = kbdMax.y - kbdMin.y;
+    int whiteNotes[64];
+    int nWhite = 0;
+    for (int n = 36; n <= 84; ++n)
+        if (isWhiteKey(n))
+            whiteNotes[nWhite++] = n;
+    const float whiteH = h / static_cast<float>(nWhite);
+
+    auto activeNote = [&](int note) {
+        if (ui.voiced && ui.note == note)
+            return true;
+        for (int v = 0; v < 16; ++v)
+            if (ui.voiceState[v] != 0 && ui.voiceNote[v] == note)
+                return true;
+        return false;
+    };
+
+    /* White keys. */
+    for (int i = 0; i < nWhite; ++i)
+    {
+        const float y1 = kbdMax.y - whiteH * static_cast<float>(i);
+        const float y0 = y1 - whiteH;
+        const bool act = activeNote(whiteNotes[i]);
+        ImU32 fill = act ? ac(t.emerald, 0.35f) : IM_COL32(0xE6, 0xED, 0xF3, 0x18);
+        if (ui.voiced && ui.note == whiteNotes[i])
+            fill = ac(t.cyan, 0.40f);
+        dl->AddRectFilled(ImVec2(kbdMin.x + 1.0f, y0),
+                          ImVec2(kbdMax.x - 1.0f, y1), fill, 1.0f);
+        dl->AddLine(ImVec2(kbdMin.x, y0), ImVec2(kbdMax.x, y0),
+                    ac(t.border, 0.9f), 1.0f);
+        if (whiteNotes[i] % 12 == 0)
+        {
+            char nm[8];
+            noteName(whiteNotes[i], nm, sizeof(nm));
+            text(dl, ImVec2(kbdMin.x + 4.0f, y0 + 2.0f), t.textMuted, nm,
+                 9.5f, monoFont());
+        }
+    }
+
+    /* Black keys. */
+    for (int i = 0; i < nWhite; ++i)
+    {
+        const int note = whiteNotes[i];
+        const int upper = note + 1;
+        if (upper > 84 || isWhiteKey(upper))
+            continue;
+        const float boundaryY = kbdMax.y - whiteH * static_cast<float>(i + 1);
+        const float bh = whiteH * 0.62f;
+        const float bw = (kbdMax.x - kbdMin.x) * 0.62f;
+        const bool act = activeNote(upper);
+        ImU32 fill = act ? ac(t.emerald, 0.55f) : IM_COL32(0x0D, 0x11, 0x17, 0xFF);
+        if (ui.voiced && ui.note == upper)
+            fill = ac(t.cyan, 0.62f);
+        dl->AddRectFilled(ImVec2(kbdMin.x + 1.0f, boundaryY - bh * 0.5f),
+                          ImVec2(kbdMin.x + bw, boundaryY + bh * 0.5f),
+                          fill, 2.0f);
+        dl->AddRect(ImVec2(kbdMin.x + 1.0f, boundaryY - bh * 0.5f),
+                    ImVec2(kbdMin.x + bw, boundaryY + bh * 0.5f),
+                    t.border, 2.0f, 0, 1.0f);
+    }
+
+    /* Interactive keyboard: click/hold auditions a note. */
+    ImGui::PushID("pianoKeys");
+    ImGui::SetCursorScreenPos(kbdMin);
+    ImGui::InvisibleButton("##keys", ImVec2(kbdW, h));
+    const bool hovered = ImGui::IsItemHovered();
+    const bool held = ImGui::IsItemActive();
+    ImGui::PopID();
+
+    int clickedNote = -1;
+    if (held || (hovered && ImGui::IsMouseDown(ImGuiMouseButton_Left)))
+    {
+        const ImVec2 mp = ImGui::GetIO().MousePos;
+        int wi = static_cast<int>((kbdMax.y - mp.y) / whiteH);
+        wi = std::max(0, std::min(nWhite - 1, wi));
+        clickedNote = whiteNotes[wi];
+        const float boundaryY = kbdMax.y - whiteH * static_cast<float>(wi + 1);
+        const int upper = whiteNotes[wi] + 1;
+        if (upper <= 84 && !isWhiteKey(upper)
+            && mp.x < kbdMin.x + (kbdMax.x - kbdMin.x) * 0.62f
+            && std::fabs(mp.y - boundaryY) < whiteH * 0.32f)
+            clickedNote = upper;
+    }
+
+    if (held && clickedNote >= 0 && clickedNote != previewHeldNote_)
+    {
+        if (previewHeldNote_ >= 0)
+            host.vizPreviewNote(previewHeldNote_, false);
+        previewHeldNote_ = clickedNote;
+        host.vizPreviewNote(clickedNote, true);
+    }
+    if (!held && previewHeldNote_ >= 0)
+    {
+        host.vizPreviewNote(previewHeldNote_, false);
+        previewHeldNote_ = -1;
+    }
+
+    /* Timeline. */
+    const float trx = tlMin.x + 30.0f;
+    const float trw = (tlMax.x - 10.0f) - trx;
+    const Rect trr { trx, tlMin.y + 6.0f, trw,
+                     (tlMax.y - 8.0f) - (tlMin.y + 6.0f) };
+
+    for (int oct = 2; oct <= 6; ++oct)
+    {
+        const int note = 12 * (oct + 1);
+        const float y = static_cast<float>(noteToY(note, trr));
+        dl->AddLine(ImVec2(trr.x, y), ImVec2(trr.x + trr.w, y),
+                    ac(t.border, 0.55f), 1.0f);
+        char nm[8];
+        noteName(note, nm, sizeof(nm));
+        text(dl, ImVec2(tlMin.x + 4.0f, y - 6.0f), t.textMuted, nm, 9.0f,
+             monoFont());
+    }
+
+    const double a4 = host.vizParam(PL_PARAM_A4);
+    const int n = std::min(histCount_, 360);
+    const float xStep = trr.w / 359.0f;
+
+    auto histAt = [&](int ageFromNewest) -> const PitchSample& {
+        int idx = (histWrite_ - 1 - ageFromNewest + kHistoryCapacity * 2)
+                % kHistoryCapacity;
+        return hist_[idx];
+    };
+
+    auto midiY = [&](double hz) {
+        const double m = hzToMidi(hz, a4 > 0.0 ? a4 : 440.0);
+        const float tt = static_cast<float>((m - 24.0) / (96.0 - 24.0));
+        return trr.y + (1.0f - clampf(tt, 0.0f, 1.0f)) * trr.h;
+    };
+
+    /* Reference trace (blue). */
+    for (int k = 1; k < n; ++k)
+    {
+        const PitchSample& a = histAt(k);
+        const PitchSample& b = histAt(k - 1);
+        if (!a.refActive || !b.refActive || a.refF0 <= 0.0f || b.refF0 <= 0.0f)
+            continue;
+        const float x0 = trr.x + trr.w - static_cast<float>(k) * xStep;
+        const float x1 = x0 + xStep;
+        dl->AddLine(ImVec2(x0, static_cast<float>(midiY(a.refF0))),
+                    ImVec2(x1, static_cast<float>(midiY(b.refF0))),
+                    ac(t.blue, 0.85f), 1.6f);
+    }
+
+    /* Input f0 trace (cyan, brightness by confidence). */
+    for (int k = 1; k < n; ++k)
+    {
+        const PitchSample& a = histAt(k);
+        const PitchSample& b = histAt(k - 1);
+        if (!a.voiced || !b.voiced || a.inF0 <= 0.0f || b.inF0 <= 0.0f)
+            continue;
+        const float conf = clampf(0.5f * (a.confidence + b.confidence), 0.0f, 1.0f);
+        const float x0 = trr.x + trr.w - static_cast<float>(k) * xStep;
+        const float x1 = x0 + xStep;
+        dl->AddLine(ImVec2(x0, (float)midiY(a.inF0)),
+                    ImVec2(x1, (float)midiY(b.inF0)),
+                    ac(t.cyan, 0.30f + 0.70f * conf), 2.2f);
+    }
+
+    /* Active voice target dots (emerald). */
+    for (int k = 0; k < n; ++k)
+    {
+        const PitchSample& s = histAt(k);
+        const float x = trr.x + trr.w - static_cast<float>(k) * xStep;
+        for (int v = 0; v < 16; ++v)
+        {
+            if (s.voiceMidi[v] < 0.0f)
+                continue;
+            const float y = trr.y + (1.0f - clampf(
+                static_cast<float>((s.voiceMidi[v] - 24.0f) / 72.0f),
+                0.0f, 1.0f)) * trr.h;
+            dl->AddLine(ImVec2(x - 1.4f, y), ImVec2(x + 1.4f, y),
+                        ac(t.emerald, 0.85f), 2.0f);
+        }
+    }
+
+    /* Beatbox hit marker (amber ticks at the bottom). */
+    for (int k = 0; k < n; ++k)
+    {
+        const PitchSample& s = histAt(k);
+        if (!s.percHit)
+            continue;
+        const float x = trr.x + trr.w - static_cast<float>(k) * xStep;
+        dl->AddLine(ImVec2(x, trr.y + trr.h - 10.0f),
+                    ImVec2(x, trr.y + trr.h), ac(t.amber, 0.75f), 1.5f);
+    }
+
+    /* Legend. */
+    dl->AddCircleFilled(ImVec2(tlMin.x + 14.0f, tlMin.y + 10.0f), 3.0f, t.cyan, 8);
+    drawTag(dl, ImVec2(tlMin.x + 20.0f, tlMin.y + 5.0f), "In 1", t.textSecond);
+    dl->AddCircleFilled(ImVec2(tlMin.x + 58.0f, tlMin.y + 10.0f), 3.0f, t.blue, 8);
+    drawTag(dl, ImVec2(tlMin.x + 64.0f, tlMin.y + 5.0f), "In 2", t.textSecond);
+    dl->AddCircleFilled(ImVec2(tlMin.x + 102.0f, tlMin.y + 10.0f), 3.0f, t.emerald, 8);
+    drawTag(dl, ImVec2(tlMin.x + 108.0f, tlMin.y + 5.0f), "Stimmen", t.textSecond);
+}
+
+/* ------------------------------------------------------------------ */
+/*                       Spectrum & Formant                           */
+/* ------------------------------------------------------------------ */
+void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
+                               const PL_UiState& ui)
+{
+    const Theme& t = theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const double sr = std::max(8000.0, host.vizSampleRate());
+
+    computeSpectra(host, ui);
+
+    const float bottomH = 24.0f;
+    const Rect r { pos.x + 34.0f, pos.y + 8.0f, size.x - 44.0f,
+                   size.y - bottomH - 14.0f };
+    panel(dl, ImVec2(pos.x + 2.0f, pos.y + 2.0f),
+          ImVec2(pos.x + size.x - 2.0f, pos.y + size.y - 2.0f),
+          t.bgInput, t.border, 3.0f, 1.0f);
+
+    /* dB grid. */
+    for (int db = 0; db >= -90; db -= 18)
+    {
+        const float y = dbToY(static_cast<float>(db), r);
+        dl->AddLine(ImVec2(r.x, y), ImVec2(r.x + r.w, y), ac(t.border, 0.45f), 1.0f);
+        char txt[12];
+        std::snprintf(txt, sizeof(txt), "%d", db);
+        text(dl, ImVec2(pos.x + 3.0f, y - 5.0f), t.textMuted, txt, 9.0f,
+             monoFont());
+    }
+    for (int f = 100; f <= 16000; f *= 2)
+    {
+        const float x = freqToX(static_cast<float>(f), r);
+        dl->AddLine(ImVec2(x, r.y), ImVec2(x, r.y + r.h), ac(t.border, 0.35f), 1.0f);
+    }
+
+    /* Bin grid (optional). */
+    {
+        const int fftChoice = static_cast<int>(host.vizParam(PL_PARAM_FFT_SIZE) + 0.5f);
+        int nfft = 1024 << (fftChoice < 0 ? 0 : (fftChoice > 3 ? 3 : fftChoice));
+        if (nfft < 256) nfft = 256;
+        if (binsMode_ == 2)
+        {
+            const int maxBin = std::min(1024, static_cast<int>(2000.0f
+                           * static_cast<float>(nfft) / static_cast<float>(sr)));
+            for (int b = 1; b <= maxBin; ++b)
+            {
+                const float x = freqToX(static_cast<float>(b) * static_cast<float>(sr)
+                                        / static_cast<float>(nfft), r);
+                if (x > r.x + 1.0f && x < r.x + r.w - 1.0f)
+                    dl->AddLine(ImVec2(x, r.y), ImVec2(x, r.y + r.h),
+                                ac(t.cyan, 0.06f), 1.0f);
+            }
+        }
+
+        const int motor = static_cast<int>(host.vizParam(PL_PARAM_ENGINE_MOTOR) + 0.5f);
+        int nActive = nfft;
+        if (motor == 4)
+        {
+            const int sc = static_cast<int>(host.vizParam(PL_PARAM_MULTIRES_SHORT_FFT) + 0.5f);
+            if (sc == 0)
+                nActive = (sr > 50000.0) ? 2048 : 1024;
+            else
+                nActive = 512 << (sc - 1);
+            if (nActive >= nfft)
+                nActive = nfft / 2;
+        }
+        const float lobeHz = 4.0f * static_cast<float>(sr)
+                           / static_cast<float>(std::max(64, nActive));
+        if (ui.voiced && ui.f0 > 0.0f && ui.f0 < lobeHz && binsMode_ != 0)
+        {
+            const float x = freqToX(lobeHz, r);
+            if (x <= r.x + r.w)
+            {
+                dl->AddLine(ImVec2(x, r.y), ImVec2(x, r.y + r.h),
+                            ac(t.amber, 0.65f), 1.5f);
+                char warn[96];
+                std::snprintf(warn, sizeof(warn),
+                              "Oberton-/Bin-Ueberlappung: f0 %.0f Hz < Main-Lobe %.0f Hz",
+                              ui.f0, lobeHz);
+                badge(dl, ImVec2(r.x + 8.0f, r.y + 8.0f), warn, t.amber,
+                      ac(t.amber, 0.16f), ac(t.amber, 0.55f), 18.0f);
+            }
+        }
+    }
+
+    if (haveSpectrum_)
+    {
+        const int bins = kFftSize / 2 + 1;
+        if (showIn_)
+            drawSpectrumCurve(dl, specInDb_, bins, sr, r, ac(t.cyan, 0.85f), 1.5f, true);
+        if (showOut_)
+            drawSpectrumCurve(dl, specOutDb_, bins, sr, r, ac(t.emerald, 0.95f), 1.8f, false);
+
+        /* Formant envelopes. */
+        const int fmode = static_cast<int>(host.vizParam(PL_PARAM_FORMANT_MODE) + 0.5f);
+        if (fmode != 0 && (showSrcK_ || showNnK_))
+        {
+            float srcK[64] = {}, nnK[64] = {};
+            float factor = 1.0f;
+            const int nk = host.vizTelemetry() != nullptr
+                ? host.vizTelemetry()->getFormantDiag(srcK, nnK, 64, &factor) : 0;
+            if (nk > 0)
+            {
+                bool nnValid = false;
+                for (int i = 0; i < nk && i < 64; ++i)
+                    if (std::fabs(nnK[i]) > 1.0e-6f)
+                        nnValid = true;
+
+                const int steps = 160;
+                ImVec2 srcPts[161];
+                ImVec2 nnPts[161];
+                float srcMax = -120.0f, nnMax = -120.0f;
+                float srcDb[161], nnDb[161];
+                for (int i = 0; i <= steps; ++i)
+                {
+                    const float tt = static_cast<float>(i) / static_cast<float>(steps);
+                    const float f = kFMin * std::pow(kFMax / kFMin, tt);
+                    srcDb[i] = lpcDbAt(srcK, nk, f, sr);
+                    nnDb[i] = lpcDbAt(nnK, nk, f, sr);
+                    srcMax = std::max(srcMax, srcDb[i]);
+                    nnMax = std::max(nnMax, nnDb[i]);
+                }
+                for (int i = 0; i <= steps; ++i)
+                {
+                    const float x = r.x + r.w * static_cast<float>(i)
+                                    / static_cast<float>(steps);
+                    const float sy = dbToY(srcDb[i] - srcMax - 6.0f, r);
+                    const float ny = dbToY(nnDb[i] - nnMax - 6.0f, r);
+                    srcPts[i] = ImVec2(x, sy);
+                    nnPts[i] = ImVec2(x, ny);
+                }
+                if (showSrcK_)
+                    dl->AddPolyline(srcPts, steps + 1, ac(t.textSecond, 0.85f),
+                                    0, 1.3f);
+                if (showNnK_ && nnValid && fmode == 1)
+                    dl->AddPolyline(nnPts, steps + 1, ac(t.violet, 0.95f), 0, 1.6f);
+            }
+        }
+    }
+
+    /* Draggable Multi-Res split line. */
+    const int motor = static_cast<int>(host.vizParam(PL_PARAM_ENGINE_MOTOR) + 0.5f);
+    if (motor == 4)
+    {
+        const float split = host.vizParam(PL_PARAM_MULTIRES_SPLIT_HZ);
+        const float x = freqToX(split, r);
+        const float bx0 = freqToX(split * 0.96f, r);
+        const float bx1 = freqToX(split * 1.04f, r);
+        dl->AddRectFilled(ImVec2(bx0, r.y), ImVec2(bx1, r.y + r.h),
+                          ac(t.cyan, 0.07f));
+        dl->AddLine(ImVec2(x, r.y), ImVec2(x, r.y + r.h), ac(t.cyan, 0.95f), 1.6f);
+        dl->AddTriangleFilled(ImVec2(x, r.y), ImVec2(x - 5.0f, r.y - 7.0f),
+                              ImVec2(x + 5.0f, r.y - 7.0f), t.cyan);
+
+        ImGui::PushID("splitLine");
+        ImGui::SetCursorScreenPos(ImVec2(x - 8.0f, r.y));
+        ImGui::InvisibleButton("##split", ImVec2(16.0f, r.h));
+        const bool hovered = ImGui::IsItemHovered();
+        const bool active  = ImGui::IsItemActive();
+        if (ImGui::IsItemActivated())
+        {
+            splitDragging_ = true;
+            host.vizBeginEdit(PL_PARAM_MULTIRES_SPLIT_HZ);
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit())
+        {
+            splitDragging_ = false;
+            host.vizEndEdit(PL_PARAM_MULTIRES_SPLIT_HZ);
+        }
+        ImGui::PopID();
+
+        if (hovered && ImGui::IsMouseDown(ImGuiMouseButton_Left) && active)
+        {
+            const float mx = ImGui::GetIO().MousePos.x;
+            const float hz = xToFreq(mx, r);
+            host.vizSetParam(PL_PARAM_MULTIRES_SPLIT_HZ,
+                             clampf(hz, 400.0f, 4000.0f));
+        }
+        if (splitDragging_)
+        {
+            const float mx = ImGui::GetIO().MousePos.x;
+            const float hz = xToFreq(mx, r);
+            host.vizSetParam(PL_PARAM_MULTIRES_SPLIT_HZ,
+                             clampf(hz, 400.0f, 4000.0f));
+        }
+
+        char txt[64];
+        std::snprintf(txt, sizeof(txt), "Split %.0f Hz (ziehbar)", split);
+        const float tw = textWidth(txt, 10.5f, monoFont());
+        badge(dl, ImVec2(x + 8.0f, r.y + r.h - 22.0f), txt, t.cyan,
+              ac(t.cyan, 0.14f), ac(t.cyan, 0.55f), 17.0f);
+        (void)tw;
+    }
+
+    /* Bottom axis + HUD. */
+    const float yBase = r.y + r.h + 4.0f;
+    static const float marks[7] = { 50, 100, 500, 1000, 5000, 10000, 16000 };
+    static const char* const markTxt[7] =
+        { "50", "100", "500", "1k", "5k", "10k", "16k" };
+    for (int i = 0; i < 7; ++i)
+    {
+        if (marks[i] < kFMin || marks[i] > kFMax)
+            continue;
+        const float x = freqToX(marks[i], r);
+        dl->AddLine(ImVec2(x, r.y + r.h), ImVec2(x, r.y + r.h + 3.0f),
+                    t.borderStrong, 1.0f);
+        const float tw = textWidth(markTxt[i], 9.0f, monoFont());
+        text(dl, ImVec2(x - tw * 0.5f, yBase), t.textMuted, markTxt[i], 9.0f,
+             monoFont());
+    }
+
+    char hud[128];
+    const int fftChoice = static_cast<int>(host.vizParam(PL_PARAM_FFT_SIZE) + 0.5f);
+    const int nfft = 1024 << (fftChoice < 0 ? 0 : (fftChoice > 3 ? 3 : fftChoice));
+    const char* motorName = pl_params_choice_label(PL_PARAM_ENGINE_MOTOR, motor);
+    if (motorName == nullptr) motorName = "?";
+    if (motor == 4)
+    {
+        const int sc = static_cast<int>(host.vizParam(PL_PARAM_MULTIRES_SHORT_FFT) + 0.5f);
+        int nShort = (sc == 0) ? ((sr > 50000.0) ? 2048 : 1024) : (512 << (sc - 1));
+        std::snprintf(hud, sizeof(hud), "%s · N=%d/%d · Split %.0f Hz",
+                      motorName, nfft, nShort,
+                      host.vizParam(PL_PARAM_MULTIRES_SPLIT_HZ));
+    }
+    else
+        std::snprintf(hud, sizeof(hud), "%s · N=%d · Hann · -90..0 dB",
+                      motorName, nfft);
+    text(dl, ImVec2(r.x, pos.y + size.y - 15.0f), t.textMuted, hud, 10.0f,
+         monoFont());
+}
+
+/* ------------------------------------------------------------------ */
+/*                            Wasserfall                              */
+/* ------------------------------------------------------------------ */
+void DpfVizStage::drawWaterfall(DpfVizHost& host, ImVec2 pos, ImVec2 size,
+                                const PL_UiState& ui)
+{
+    const Theme& t = theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    (void)ui;
+
+    panel(dl, ImVec2(pos.x + 2.0f, pos.y + 2.0f),
+          ImVec2(pos.x + size.x - 2.0f, pos.y + size.y - 2.0f),
+          t.bgInput, t.border, 3.0f, 1.0f);
+    const Rect r { pos.x + 40.0f, pos.y + 8.0f, size.x - 48.0f, size.y - 16.0f };
+
+    ensureFft();
+    if (rfft_ == nullptr)
+    {
+        text(dl, ImVec2(r.x, r.y + 12.0f), t.rose, "FFT nicht verfügbar", 12.0f);
+        return;
+    }
+    uploadWaterfallColumn(host, wfSource_);
+
+    if (tex_ != 0)
+    {
+        const float frac = static_cast<float>(texWrite_) / static_cast<float>(kWfW);
+        const float splitX = r.x + (1.0f - frac) * r.w;
+        const ImTextureID tex = (ImTextureID)(intptr_t)tex_;
+        if (frac < 0.999f)
+        {
+            dl->AddImage(tex, ImVec2(r.x, r.y), ImVec2(splitX, r.y + r.h),
+                         ImVec2(frac, 0.0f), ImVec2(1.0f, 1.0f));
+        }
+        if (frac > 0.001f)
+        {
+            dl->AddImage(tex, ImVec2(splitX, r.y), ImVec2(r.x + r.w, r.y + r.h),
+                         ImVec2(0.0f, 0.0f), ImVec2(frac, 1.0f));
+        }
+    }
+    else
+    {
+        text(dl, ImVec2(r.x, r.y + 12.0f), t.rose,
+             "GL-Textur nicht verfügbar", 12.0f);
+    }
+
+    /* Frequency grid overlay. */
+    for (int f = 50; f <= 16000; f *= 2)
+    {
+        const float tt = std::log(static_cast<float>(f) / kFMin)
+                       / std::log(kFMax / kFMin);
+        const float y = r.y + r.h * (1.0f - tt);
+        dl->AddLine(ImVec2(r.x, y), ImVec2(r.x + r.w, y), ac(t.border, 0.40f), 1.0f);
+        char txt[12];
+        if (f >= 1000)
+            std::snprintf(txt, sizeof(txt), "%dk", f / 1000);
+        else
+            std::snprintf(txt, sizeof(txt), "%d", f);
+        const float tw = textWidth(txt, 9.0f, monoFont());
+        text(dl, ImVec2(r.x - tw - 6.0f, y - 5.0f), t.textMuted, txt, 9.0f,
+             monoFont());
+    }
+
+    /* Colormap legend. */
+    const float lx = pos.x + size.x - 132.0f;
+    const float ly = pos.y + size.y - 12.0f;
+    for (int i = 0; i < 100; ++i)
+    {
+        const ImU32 c = waterfallColor(static_cast<float>(i) / 99.0f);
+        dl->AddRectFilled(ImVec2(lx + i * 0.8f, ly),
+                          ImVec2(lx + (i + 1) * 0.8f, ly + 6.0f), c);
+    }
+    text(dl, ImVec2(lx - 28.0f, ly - 4.0f), t.textMuted, "-90", 9.0f, monoFont());
+    text(dl, ImVec2(lx + 84.0f, ly - 4.0f), t.textMuted, "0 dB", 9.0f, monoFont());
+}
+
+/* ------------------------------------------------------------------ */
+/*                            Engine X-Ray                            */
+/* ------------------------------------------------------------------ */
+void DpfVizStage::drawXray(DpfVizHost& host, ImVec2 pos, ImVec2 size,
+                           const PL_UiState& ui)
+{
+    const Theme& t = theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    /* The 40-band live view reuses the input spectrum; compute it here when
+     * the user is on the X-Ray tab instead of the spectrum tab. */
+    computeSpectra(host, ui);
+
+    const float gap = 6.0f;
+    const float w1 = size.x * 0.40f;
+    const float w2 = size.x * 0.30f - gap;
+    const float w3 = size.x - w1 - w2 - gap * 2.0f;
+    ImVec2 c1(pos.x, pos.y);
+    ImVec2 c2(pos.x + w1 + gap, pos.y);
+    ImVec2 c3(pos.x + w1 + w2 + gap * 2.0f, pos.y);
+    const ImVec2 sh(size.x, size.y);
+
+    /* --- Voice pool. --- */
+    panel(dl, c1, ImVec2(c1.x + w1, c1.y + sh.y), t.bgPanel, t.border, 3.0f, 1.0f);
+    text(dl, ImVec2(c1.x + 8.0f, c1.y + 6.0f), t.text, "Voice-Pool (16 Slots)", 11.0f);
+    {
+        char sum[48];
+        std::snprintf(sum, sizeof(sum), "%d / %d aktiv", ui.activeVoices,
+                      static_cast<int>(host.vizParam(PL_PARAM_MAX_VOICES) + 0.5f));
+        textRight(dl, ImVec2(c1.x + w1 - 8.0f, c1.y + 6.0f), t.emerald, sum, 10.5f,
+                  monoFont());
+    }
+    {
+        const float gx = c1.x + 8.0f;
+        const float gy = c1.y + 26.0f;
+        const float cw = (w1 - 16.0f - 3.0f * 4.0f) / 4.0f;
+        const float ch = (sh.y - 34.0f - 3.0f * 4.0f) / 4.0f;
+        int minNote = 128, maxNote = -1;
+        for (int v = 0; v < 16; ++v)
+        {
+            if (ui.voiceState[v] != 0 && ui.voiceNote[v] >= 0)
+            {
+                minNote = std::min(minNote, ui.voiceNote[v]);
+                maxNote = std::max(maxNote, ui.voiceNote[v]);
+            }
+        }
+        for (int v = 0; v < 16; ++v)
+        {
+            const int cx = v % 4, cy = v / 4;
+            const ImVec2 p0(gx + cx * (cw + 4.0f), gy + cy * (ch + 4.0f));
+            const ImVec2 p1(p0.x + cw, p0.y + ch);
+            const bool on = ui.voiceState[v] != 0;
+            dl->AddRectFilled(p0, p1, on ? t.bgElevated : t.bgInput, 2.0f);
+            dl->AddRect(p0, p1, on ? ac(t.emerald, 0.55f) : t.border, 2.0f, 0, 1.0f);
+
+            char nm[8] = "-";
+            if (ui.voiceNote[v] >= 0)
+                noteName(ui.voiceNote[v], nm, sizeof(nm));
+            text(dl, ImVec2(p0.x + 4.0f, p0.y + 2.0f),
+                 on ? t.emerald : t.textMuted, nm, 10.5f, monoFont());
+
+            static const char* const states[5] =
+                { "IDLE", "ACT", "REL", "STL", "PRM" };
+            int st = ui.voiceState[v];
+            if (st < 0 || st > 4) st = 0;
+            text(dl, ImVec2(p0.x + 4.0f, p0.y + 14.0f),
+                 on ? t.textSecond : t.textMuted, states[st], 8.5f, monoFont());
+
+            if (on && ui.voiceNote[v] >= 0 && maxNote > minNote)
+            {
+                const float pan = static_cast<float>(ui.voiceNote[v] - minNote)
+                                / static_cast<float>(maxNote - minNote);
+                const float py = p1.y - 6.0f;
+                dl->AddRectFilled(ImVec2(p0.x + 4.0f, py),
+                                  ImVec2(p1.x - 4.0f, py + 2.0f), t.bgInput, 1.0f);
+                const float px = p0.x + 4.0f + (p1.x - p0.x - 8.0f) * pan;
+                dl->AddRectFilled(ImVec2(px - 1.5f, py - 1.0f),
+                                  ImVec2(px + 1.5f, py + 3.0f), t.cyan);
+            }
+        }
+    }
+
+    /* --- Beatbox separation + 40-band live view. --- */
+    panel(dl, c2, ImVec2(c2.x + w2, c2.y + sh.y), t.bgPanel, t.border, 3.0f, 1.0f);
+    text(dl, ImVec2(c2.x + 8.0f, c2.y + 6.0f), t.text,
+         "Beatbox-Separation", 11.0f);
+    {
+        const int bb = static_cast<int>(host.vizParam(PL_PARAM_BEATBOX_BYPASS) + 0.5f);
+        const char* bbName = pl_params_choice_label(PL_PARAM_BEATBOX_BYPASS, bb);
+        textRight(dl, ImVec2(c2.x + w2 - 8.0f, c2.y + 6.0f), t.amber,
+                  (bbName != nullptr) ? bbName : "?", 10.5f, monoFont());
+    }
+    {
+        char v[24];
+        std::snprintf(v, sizeof(v), "%.1f dB", linearToDb(ui.bbHarmRms));
+        drawMeterRow(dl, ImVec2(c2.x + 8.0f, c2.y + 28.0f), w2 - 16.0f,
+                     "Harmonic RMS (-> Pitch)", v,
+                     clampf((linearToDb(ui.bbHarmRms) + 60.0f) / 60.0f, 0.0f, 1.0f),
+                     t.cyan);
+        std::snprintf(v, sizeof(v), "%.1f dB", linearToDb(ui.bbPercRms));
+        drawMeterRow(dl, ImVec2(c2.x + 8.0f, c2.y + 56.0f), w2 - 16.0f,
+                     "Percussive RMS (-> Bypass)", v,
+                     clampf((linearToDb(ui.bbPercRms) + 60.0f) / 60.0f, 0.0f, 1.0f),
+                     t.amber);
+    }
+    {
+        const float gx = c2.x + 8.0f;
+        const float gy = c2.y + 88.0f;
+        const float gw = w2 - 16.0f;
+        const float gh = sh.y - 98.0f;
+        if (gh > 30.0f)
+        {
+            dl->AddRectFilled(ImVec2(gx, gy), ImVec2(gx + gw, gy + gh),
+                              IM_COL32(0x09, 0x0C, 0x11, 255), 2.0f);
+            dl->AddRect(ImVec2(gx, gy), ImVec2(gx + gw, gy + gh), t.border,
+                        2.0f, 0, 1.0f);
+            text(dl, ImVec2(gx + 4.0f, gy + 2.0f), t.textMuted,
+                 "40-Band Live-Spektrum", 9.0f, monoFont());
+            const int bands = 40;
+            const float bw = gw / static_cast<float>(bands);
+            for (int b = 0; b < bands; ++b)
+            {
+                const float f0 = 40.0f * std::pow(400.0f,
+                    static_cast<float>(b) / static_cast<float>(bands));
+                const float f1 = 40.0f * std::pow(400.0f,
+                    static_cast<float>(b + 1) / static_cast<float>(bands));
+                const int bin0 = static_cast<int>(f0 * static_cast<float>(kFftSize)
+                                                   / 48000.0f);
+                const int bin1 = static_cast<int>(f1 * static_cast<float>(kFftSize)
+                                                   / 48000.0f);
+                float peak = kDbMin;
+                for (int k = bin0; k <= bin1 && k < kFftSize / 2; ++k)
+                    peak = std::max(peak, specInDb_[k]);
+                const float t01 = clampf((peak - kDbMin) / (kDbMax - kDbMin),
+                                         0.0f, 1.0f);
+                const float bh = (gh - 16.0f) * t01;
+                dl->AddRectFilled(ImVec2(gx + b * bw + 1.0f, gy + gh - bh),
+                                  ImVec2(gx + (b + 1) * bw - 1.0f, gy + gh - 2.0f),
+                                  ac(t.cyan, 0.70f));
+            }
+        }
+    }
+
+    /* --- Protection & MIDI monitor. --- */
+    panel(dl, c3, ImVec2(c3.x + w3, c3.y + sh.y), t.bgPanel, t.border, 3.0f, 1.0f);
+    text(dl, ImVec2(c3.x + 8.0f, c3.y + 6.0f), t.text,
+         "Schutz & MIDI-Monitor", 11.0f);
+    {
+        char txt[24];
+        int note = ui.midiNote;
+        char nm[8];
+        noteName(note, nm, sizeof(nm));
+        std::snprintf(txt, sizeof(txt), "MIDI Out: %s", nm);
+        textRight(dl, ImVec2(c3.x + w3 - 8.0f, c3.y + 6.0f), t.cyan, txt, 10.5f,
+                  monoFont());
+    }
+    {
+        const float mx = c3.x + 8.0f;
+        const float mw = w3 - 16.0f;
+        char v[24];
+        const float burstDb = linearToDb(ui.lpcBurstGain);
+        std::snprintf(v, sizeof(v), "%.1f dB", burstDb);
+        drawMeterRow(dl, ImVec2(mx, c3.y + 28.0f), mw, "LPC Attack-Guard", v,
+                     clampf(-burstDb / 30.0f, 0.0f, 1.0f), t.violet);
+        const float agcDb = linearToDb(ui.agcGain);
+        std::snprintf(v, sizeof(v), "%.1f dB", agcDb);
+        drawMeterRow(dl, ImVec2(mx, c3.y + 54.0f), mw, "AUTO_AGC Regelung", v,
+                     clampf((agcDb + 24.0f) / 36.0f, 0.0f, 1.0f), t.emerald);
+        const float peak = (host.vizTelemetry() != nullptr)
+                           ? host.vizTelemetry()->getPeakOut() : 0.0f;
+        std::snprintf(v, sizeof(v), "%s", (peak > 0.99f) ? "HIT" : "OK");
+        drawMeterRow(dl, ImVec2(mx, c3.y + 80.0f), mw, "Peak-Limiter (-0.3 dBFS)", v,
+                     clampf(peak, 0.0f, 1.0f), t.rose);
+
+        /* Transient bypass LED. */
+        led(dl, ImVec2(mx + 5.0f, c3.y + 112.0f), 3.5f, t.amber,
+            ui.transientBypassEnv > 1.0e-4f);
+        text(dl, ImVec2(mx + 14.0f, c3.y + 106.0f), t.textSecond,
+             "TransientBypass aktiv", 10.0f, uiFont());
+
+        const float by = c3.y + 128.0f;
+        std::snprintf(v, sizeof(v), "%d %%",
+                      static_cast<int>(ui.modWheelIn * 100.0f + 0.5f));
+        drawMeterRow(dl, ImVec2(mx, by), mw, "CC1 Mod-Wheel", v,
+                     clampf(ui.modWheelIn, 0.0f, 1.0f), t.cyan);
+        std::snprintf(v, sizeof(v), "%d %%",
+                      static_cast<int>(ui.aftertouchIn * 100.0f + 0.5f));
+        drawMeterRow(dl, ImVec2(mx, by + 26.0f), mw, "Aftertouch (Ch/Poly)", v,
+                     clampf(ui.aftertouchIn, 0.0f, 1.0f), t.amber);
+
+        char pb[48];
+        std::snprintf(pb, sizeof(pb), "Pitch-Wheel: %+.2f", ui.pitchWheelIn);
+        text(dl, ImVec2(mx, by + 52.0f), t.textSecond, pb, 10.0f, monoFont());
+        textRight(dl, ImVec2(c3.x + w3 - 8.0f, by + 52.0f),
+                  ui.sustainIn ? t.emerald : t.textMuted,
+                  ui.sustainIn ? "CC64 Sustain: AN" : "CC64 Sustain: AUS",
+                  10.0f, monoFont());
+
+        led(dl, ImVec2(mx + 5.0f, by + 70.0f), 3.5f, t.rose,
+            peak > 0.99f);
+        text(dl, ImVec2(mx + 14.0f, by + 64.0f), t.textSecond,
+             "Limiter-Ceiling", 10.0f, uiFont());
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*                              Public draw                           */
+/* ------------------------------------------------------------------ */
+void DpfVizStage::draw(DpfVizHost& host, ImVec2 pos, ImVec2 size, float dt)
+{
+    const Theme& t = theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    panel(dl, pos, ImVec2(pos.x + size.x, pos.y + size.y), t.bgPlugin, t.border,
+          4.0f, 1.0f);
+    drawStageHeader(host, pos, size);
+
+    PL_UiState ui {};
+    bool haveUi = false;
+    if (host.vizTelemetry() != nullptr)
+        haveUi = host.vizTelemetry()->getUi(ui);
+
+    /* Sample the pitch history at ~60 Hz. */
+    sampleAccum_ += dt;
+    const float perc = haveUi ? ui.bbPercRms : 0.0f;
+    const bool hit = perc > 0.02f && perc > lastPercRms_ * 1.6f;
+    if (sampleAccum_ >= (1.0f / 60.0f) || histCount_ == 0)
+    {
+        pushHistory(ui, perc);
+        hist_[ (histWrite_ - 1 + kHistoryCapacity) % kHistoryCapacity ].percHit
+            = hit ? 1 : 0;
+        lastPercRms_ = perc;
+        sampleAccum_ = 0.0f;
+    }
+
+    const ImVec2 content(pos.x + 2.0f, pos.y + 30.0f);
+    const ImVec2 csize(size.x - 4.0f, size.y - 34.0f);
+    if (csize.y < 40.0f)
+        return;
+
+    switch (tab_)
+    {
+    case TabPitch:     drawPitch(host, content, csize, ui); break;
+    case TabSpectrum:  drawSpectrum(host, content, csize, ui); break;
+    case TabWaterfall: drawWaterfall(host, content, csize, ui); break;
+    case TabXray:      drawXray(host, content, csize, ui); break;
+    default: break;
+    }
+}
+
+} // namespace pldpf

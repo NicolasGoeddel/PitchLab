@@ -8,6 +8,67 @@
 
 ---
 
+## Paket I (Schritt 2) — Modulares DPF Lab-UI in Dear ImGui + ImDrawList/OpenGL (2026-11-30)
+
+Umsetzung von [`PLAN_PACKAGE_I2_DPF_LAB_UI.md`](PLAN_PACKAGE_I2_DPF_LAB_UI.md)
+auf Branch `feat/package-i2-dpf-lab-ui`:
+
+- **Wirkung:** Die DPF-Oberfläche ist jetzt ein vollständiges „Lab"-Fenster im
+  Dark-Lab-Look des HTML-Prototyps: interaktive 6-Karten-Signalkette,
+  immer sichtbare Quick-Bar, vier Echtzeit-Visualisierungen und fünf
+  kontextabhängige Modul-Tabs. Ein Klick auf eine Kette-Karte springt direkt in
+  den passenden Modul-Tab; der `Engine`-Tab zeigt ausschließlich die Regler des
+  aktiven Motors.
+- **Design-System (`hosts/dpf/DpfUiStyle.{hpp,cpp}`):** exakte Tokens
+  (`#0C0F14`, `#12171F`, `#181F2A`, `#0D1117`, `#232C3B`, Cyan/Emerald/Amber/
+  Violet/Rose/Blue), 1-px-Rahmen, 3–4-px-Radien, skalierbares Fenster
+  (1140 × 800, min. 760 × 640). Eigene `ImDrawList`-Widgets: Rotary-Arc-Knob
+  (bipolar/unipolar, Doppelklick-Reset, Ctrl-Feinjustage), Segmented-Choice-Bar,
+  Badges und `?`-Tooltips. Schriften werden aus dem System geladen und fallen
+  ohne Absturz auf ImGui-Defaults zurück.
+- **5-Zonen-Layout (`hosts/dpf/PitchLabDpfUI.{hpp,cpp}`):** Header (44 px) mit
+  SR, Gesamt-/Engine-/Beatbox-Latenz, aufleuchtendem `SWAP 15 ms`-Badge,
+  Stereo-`OUT`-Meter und Build-Info; interaktive Kette
+  (`1. Input & Detect` … `6. Mix & Out`, inkl. Quick-`AN/AUS` für Beatbox und
+  Formant); Visualisierungsbühne; Quick-Bar (`Pitch Source`, `Pitch`/`Offset`,
+  `Engine Motor`, `Formant`, `Beatbox Bypass`, `Dry/Wet`); Modul-Tabs
+  (`Engine`, `Formant & Beatbox`, `Stimmen & Mix`, `MIDI & Expression`,
+  `Detection`) mit `? Hilfe`-Modal und `Parameter-Matrix (35)` inkl. Reset.
+- **Visualisierung (`hosts/dpf/DpfVizStage.{hpp,cpp}`, 60 fps, `pl_rfft`):**
+  1. `Pitch & Piano`: klickbare vertikale Klaviatur (`C2..C6`) mit
+     lockfreier Preview-Noten-Injektion in `run()`, rechts ~6 s Pitch-Verlauf
+     (`In 1` Cyan nach Confidence, `In 2` Blau, Stimmen Emerald, Beatbox Amber).
+  2. `Spektrum & Formant`: 2048-RFFT Input/Output, Quell-LPC- vs. violette
+     NN-Formanthüllkurve, ziehbare `Multi-Res Split Hz`-Linie bei Motor 4 und
+     Amber-Warnung bei `f0 < 4·sr/N`.
+  3. `Wasserfall`: echtes scrollendes OpenGL-Textur-Spektrogramm
+     (`glTexSubImage2D` spaltenweise, Input/Output/Harm-Perc, Frequenzraster).
+  4. `Engine X-Ray`: 16-Stimmen-Grid (Note, State, Pan), Beatbox-Harm/Perc-Meter,
+     40-Band-Live-Spektrum, LPC-Attack-Guard, `AUTO_AGC`, Limiter-/Transient-
+     LEDs und MIDI-In-Monitor (Pitch-Wheel, CC1, Aftertouch, Sustain).
+- **Additive Telemetrie (C11-Kern):** `PL_UiState` und `DpfTelemetryBridge`
+  erhielten ausschließlich entspannte Atomics für `bbHarmRms`, `bbPercRms`,
+  `lpcBurstGain`, `agcGain`, `transientBypassEnv`, `modWheelIn`,
+  `pitchWheelIn`, `aftertouchIn`, `sustainIn` sowie eine lockfreie
+  SPSC-Preview-Noten-Queue. **Keine** DSP-Verhaltensänderung, **keine**
+  Parameter-/Choice-/Golden-Änderung.
+- **Tests:** `tests/dpf_adapter_test.cpp` um `DPF5` (Preview-Keyboard,
+  Telemetrie-Spiegelung, Formant-Diag, 0 RT-Guard-Verstöße) und `DPF6`
+  (2048-RFFT-Peak, endliche Telemetrie, ASan/Leak-Smoke) erweitert —
+  `DPF1`–`DPF6` **alle PASS**. `make test-dpf` baut und fährt den
+  `dpf_adapter` jetzt unter ASan/UBSan (`-O1 -g`); der reine RT-Guard-Lauf
+  (ohne Sanitizer) meldet 0 Verstöße.
+- **Builds:** `make dpf` baut CLAP, LV2, VST3 und Standalone ohne Warnungen;
+  die bestehenden JUCE-/Core-Ziele bleiben unverändert. `ctest -L core`
+  zeigt weiterhin nur die drei dokumentierten Altlasten
+  `psync_mod`/`psola_shift`/`psola_mix`. `params_golden.txt`,
+  `ab_null`, `offline_render` und `instance_render` sind unberührt.
+- **Offen:** Sichtprüfung im echten Host/Standalone-Fenster (Headless-CI kann
+  keine GL-Oberfläche zeigen); `lv2lint`/`clap-validator` waren nicht
+  installiert. Golden-/Referenzdateien wurden nicht neu erzeugt.
+
+---
+
 ## Paket I (Schritt 1) — DPF-Adapter + Dear-ImGui-Shell (2026-11-30)
 
 Umsetzung von [`PLAN_PACKAGE_I_DPF_ADAPTER.md`](PLAN_PACKAGE_I_DPF_ADAPTER.md)
@@ -55,8 +116,7 @@ auf Branch `feat/package-i-dpf-adapter`:
   Arbeitsbaum (Golden erwartet weiterhin „Nativ, Default"). Keine
   Parameter-/Golden-/DSP-Änderung. `lv2lint`/`clap-validator` waren nicht
   installiert.
-- **Offen (Schritt 2):** visuelle Custom-Plots, Engine-X-Ray und das
-  Pitch-Roll/Wasserfall-Layout aus dem UI-Konzept.
+- **Schritt 2:** umgesetzt (siehe Abschnitt „Paket I (Schritt 2)" oben).
 
 ---
 

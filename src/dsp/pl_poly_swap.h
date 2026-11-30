@@ -234,6 +234,13 @@ int   pl_poly_swap_voice_state(const PL_PolySwap* s, int v);
 float pl_poly_swap_voice_smoothed_factor(const PL_PolySwap* s, int v);
 float pl_poly_swap_last_wet_rms(const PL_PolySwap* s);
 
+/* WP-DPF-UI: additive X-Ray-Telemetrie der AKTIVEN Engine (nur Lesen). */
+float pl_poly_swap_bb_harm_rms(const PL_PolySwap* s);
+float pl_poly_swap_bb_perc_rms(const PL_PolySwap* s);
+float pl_poly_swap_agc_gain(const PL_PolySwap* s);
+float pl_poly_swap_tb_env_peak(const PL_PolySwap* s);
+float pl_poly_swap_voice_burst_gain(const PL_PolySwap* s, int voice);
+
 /* WP-75 (Diagnose/UI): Formant-Daten der AKTIVEN Engine (Quell-k, NN-k,
  * wirksamer Faktor). Nur lesend, allokationsfrei. */
 int   pl_poly_swap_get_formant_diag(const PL_PolySwap* s, float* srcK,

@@ -1367,6 +1367,19 @@ double pl_lpc_get_formant_shift(const PL_Lpc* l)
     return (l != NULL) ? l->formantShift : 1.0;
 }
 
+double pl_lpc_get_burst_gain(const PL_Lpc* l)
+{
+    if (l == NULL)
+        return 1.0;
+    if (!isfinite(l->burstGain))
+        return 1.0;
+    if (l->burstGain < 0.02)
+        return 0.02;
+    if (l->burstGain > 1.0)
+        return 1.0;
+    return l->burstGain;
+}
+
 /* ---- WP-70a: Praegestaerke der Formant-Stufe --------------------------- */
 void pl_lpc_set_formant_mix(PL_Lpc* l, double mix)
 {

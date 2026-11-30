@@ -130,7 +130,12 @@ typedef struct {
  * ueber den Include bereitgestellt. Der frueher verstreute Member-Zustand
  * (lastDetF0/lastDetVoiced) ist entfallen. */
 
-/* UI-Zustand (atomar aus den internen Atomics gefuellt). */
+/* UI-Zustand (atomar aus den internen Atomics gefuellt).
+ *
+ * WP-DPF-UI: Die letzten neun Felder sind rein additive Live-Telemetrie fuer
+ * den Engine X-Ray (Beatbox-Pegel, Schutz-/AGC-Anzeigen, MIDI-In-Monitor).
+ * Sie werden ausschliesslich als entspannte Atomics geschrieben; es gibt
+ * keine Verhaltensaenderung am DSP und keine neuen Parameter. */
 typedef struct {
     float f0, confidence, cents;
     int   note, voiced;
@@ -142,6 +147,14 @@ typedef struct {
     int   activeVoices;
     int   voiceNote[PL_MAX_VOICES];
     int   voiceState[PL_MAX_VOICES];
+    /* X-Ray-Telemetrie (0 = inaktiv/kein Eingriff). */
+    float bbHarmRms, bbPercRms;      /* Beatbox-Separation, linearer RMS */
+    float lpcBurstGain;              /* Attack-Guard 0.02..1.0 (1 = neutral) */
+    float agcGain;                   /* AUTO_AGC-Regelwert (linear) */
+    float transientBypassEnv;        /* Peak der TransientBypass-Huelle */
+    float modWheelIn, pitchWheelIn;  /* CC1 0..1, Pitch-Wheel -1..+1 */
+    float aftertouchIn;              /* Channel/Poly-Aftertouch 0..1 */
+    int   sustainIn;                 /* CC64: 0/1 */
 } PL_UiState;
 
 /* WP-34: Kategorien verworfener Events (deterministischer Ueberlauf).

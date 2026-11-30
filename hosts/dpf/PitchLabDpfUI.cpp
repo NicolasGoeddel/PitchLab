@@ -1,5 +1,5 @@
 /*
- * PitchLab - minimal Dear ImGui shell UI (Package I, Step 1).
+ * PitchLab - DPF Lab UI implementation (Package I, Step 2).
  */
 #include "PitchLabDpfUI.hpp"
 
@@ -11,57 +11,109 @@
 #include "DistrhoUI.hpp"
 #include "OpenGL.hpp"
 #include "imgui_impl_opengl3.h"
+
+#include "DpfUiStyle.hpp"
+#include "pl_beatbox_sep.h"
 #include "pl_buildinfo.h"
+#include "pl_params.h"
 
 START_NAMESPACE_DISTRHO
 
+using namespace pldpf;
+
 namespace {
 
-const ImVec4 kAccent(0.176f, 0.831f, 0.749f, 1.0f);   // #2dd4bf
-const ImVec4 kMuted(0.55f, 0.60f, 0.66f, 1.0f);
+bool isOneOf(int v, int a, int b) { return v == a || v == b; }
 
-void noteName(int note, char* out, size_t size)
+float clampf(float v, float lo, float hi)
 {
-    static const char* const names[12] =
-        { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
-    if (note < 0 || note > 127)
-    {
-        std::snprintf(out, size, "-");
-        return;
-    }
-    std::snprintf(out, size, "%s%d", names[note % 12], note / 12 - 1);
+    return (v < lo) ? lo : ((v > hi) ? hi : v);
 }
 
-ImGuiKey mapDpfKey(uint key)
+const char* tabName(int tab)
 {
-    if (key >= 'a' && key <= 'z') return static_cast<ImGuiKey>(ImGuiKey_A + (key - 'a'));
-    if (key >= 'A' && key <= 'Z') return static_cast<ImGuiKey>(ImGuiKey_A + (key - 'A'));
-    if (key >= '0' && key <= '9') return static_cast<ImGuiKey>(ImGuiKey_0 + (key - '0'));
-
-    switch (key)
+    switch (tab)
     {
-    case DGL_NAMESPACE::kKeyBackspace: return ImGuiKey_Backspace;
-    case DGL_NAMESPACE::kKeyTab:       return ImGuiKey_Tab;
-    case DGL_NAMESPACE::kKeyEnter:     return ImGuiKey_Enter;
-    case DGL_NAMESPACE::kKeyEscape:    return ImGuiKey_Escape;
-    case DGL_NAMESPACE::kKeyDelete:    return ImGuiKey_Delete;
-    case DGL_NAMESPACE::kKeySpace:     return ImGuiKey_Space;
-    case DGL_NAMESPACE::kKeyHome:      return ImGuiKey_Home;
-    case DGL_NAMESPACE::kKeyEnd:       return ImGuiKey_End;
-    case DGL_NAMESPACE::kKeyLeft:      return ImGuiKey_LeftArrow;
-    case DGL_NAMESPACE::kKeyRight:     return ImGuiKey_RightArrow;
-    case DGL_NAMESPACE::kKeyUp:        return ImGuiKey_UpArrow;
-    case DGL_NAMESPACE::kKeyDown:      return ImGuiKey_DownArrow;
-    default:                           return ImGuiKey_None;
+    case 0: return "Engine";
+    case 1: return "Formant & Beatbox";
+    case 2: return "Stimmen & Mix";
+    case 3: return "MIDI & Expression";
+    case 4: return "Detection";
+    default: return "Engine";
+    }
+}
+
+const char* helpText(int tab)
+{
+    switch (tab)
+    {
+    case 0:
+        return
+        "Klangmotor: waehlt den Pitch-Algorithmus. Ein Wechsel ist strukturell "
+        "und wird mit einem 15-ms-Crossfade klickfrei getauscht.\n\n"
+        "FFT Size / Oversampling: nur fuer Phase Vocoder und Multi-Res FFT. "
+        "Groessere FFT = bessere Tieffrequenz-Aufloesung, aber mehr Latenz.\n\n"
+        "Phase-Lock (UI): 0 = aus, 1 = Phase-Lock, 2 = Gebiet. Kein Host-Parameter, "
+        "damit der A/B-Null-Vergleich unberuehrt bleibt.\n\n"
+        "Multi-Res: kurze Hochband-FFT plus live ziehbare Split-Frequenz. "
+        "'Auto' setzt 4096 / Auto / 1400 Hz.\n\n"
+        "Pitch-Sync FFT: die Fensterlaenge (5..200 ms) bestimmt direkt die Latenz. "
+        "PSOLA und WSOLA arbeiten im Zeitbereich und haben keine FFT-Parameter.";
+    case 1:
+        return
+        "Formant Mode: Aus = neutral, Bewahren = Spektralhuellkurve bleibt stehen, "
+        "Entfernen = Huellkurve wird herausgefiltert.\n\n"
+        "Formant Model: Nativ (LPC) oder ein einkompiliertes NN-Modell. Der "
+        "Modellwechsel ist live und klickfrei; er wirkt nur bei 'Bewahren' und "
+        "ausserhalb des Phase Vocoders.\n\n"
+        "Formant Shift: 100 % = Formanten fix, 0 % = sie wandern mit der Tonhoehe.\n\n"
+        "Formant Amount: Praegestaerke der Formant-Stufe (0 % = neutral).\n\n"
+        "LPC Order: Filterordnung der Huellkurven-Analyse (4..64). 64 ist fuer "
+        "die NN-Modelle optimal.\n\n"
+        "Beatbox Bypass: trennt Kicks/Snares/HiHats vor dem Pitch-Shifter ab. "
+        "Aus = 0 ms Extra-Latenz; Nativ/NN = +21,3 ms und der klassische "
+        "TransientBypass pausiert.";
+    case 2:
+        return
+        "Pitch Source: FREE (fester Faktor), Input 2 (Referenz-Tonhoehe), "
+        "MIDI_MONO und MIDI_POLY (Noten aus MIDI).\n\n"
+        "Pitch Reference: Snap to Note, Follow Input oder Fixed A4 (nur MIDI).\n\n"
+        "Pitch / Offset: in FREE der absolute Halbton-Abstand, sonst ein "
+        "additiver Offset.\n\n"
+        "Glide: Glaettungszeit fuer Tonhoehenwechsel (0 = aus).\n\n"
+        "Max Voices: nur in MIDI_POLY wirksam. Voice Mix normiert die Summe "
+        "(1/N, 1/sqrt(N) oder AUTO_AGC).\n\n"
+        "Spread: tonhoehenabhaengiges Stereo-Panning (nur bei mindestens zwei "
+        "Stimmen hoerbar). Dry/Wet: 0 % = nur Dry, 100 % = nur Wet.";
+    case 3:
+        return
+        "Pitch-Wheel Range: Bereich des eingehenden Pitch-Wheels in Halbtoenen "
+        "(0 = aus).\n\n"
+        "Velocity Depth: quadratische Lautstaerkekurve je Stimme (nur MIDI-Modi).\n\n"
+        "Mod Depth: maximale Vibrato-Tiefe fuer CC1 und Aftertouch.\n\n"
+        "Aftertouch: Aus, Lautstaerke oder Vibrato (Channel- und Poly-Aftertouch).\n\n"
+        "MIDI Out: sendet die erkannte Eingangs-Tonhoehe als Note plus "
+        "Pitch-Bend. Bend Range, Velocity Floor und Ceiling gelten nur dann.";
+    default:
+        return
+        "A4 Reference: Kammerton fuer Detektion, Notenraster und MIDI-Out.\n\n"
+        "Pitch Min / Max: Suchgrenzen der Tonhoehenerkennung. Fuer Gesang spart "
+        "eine untere Grenze um 60..80 Hz Fehltrigger.\n\n"
+        "Confidence Gate: Mindest-Konfidenz, damit ein Ton als 'voiced' gilt.\n\n"
+        "CMNDF Threshold: YIN-Schwelle fuer die Periodenwahl.\n\n"
+        "Tracking: Zeitkonstante der f0-Glaettung (< 1 flinker, > 1 ruhiger).";
     }
 }
 
 } // namespace
 
+// ---------------------------------------------------------------------------
+// Construction
+// ---------------------------------------------------------------------------
 PitchLabDpfUI::PitchLabDpfUI()
     : UI(DISTRHO_UI_DEFAULT_WIDTH, DISTRHO_UI_DEFAULT_HEIGHT)
 {
-    setGeometryConstraints(800, 520, false, false);
+    setGeometryConstraints(760, 640, false, false);
 
     IMGUI_CHECKVERSION();
     context = ImGui::CreateContext();
@@ -74,29 +126,8 @@ PitchLabDpfUI::PitchLabDpfUI()
     io.DisplaySize = ImVec2(static_cast<float>(DISTRHO_UI_DEFAULT_WIDTH),
                             static_cast<float>(DISTRHO_UI_DEFAULT_HEIGHT));
 
-    ImGuiStyle& style = ImGui::GetStyle();
-    style.WindowRounding = 0.0f;
-    style.FrameRounding  = 4.0f;
-    style.GrabRounding   = 4.0f;
-    style.WindowPadding  = ImVec2(12.0f, 10.0f);
-    style.ItemSpacing    = ImVec2(8.0f, 6.0f);
-
-    ImVec4* const col = style.Colors;
-    col[ImGuiCol_WindowBg]       = ImVec4(0.051f, 0.067f, 0.090f, 1.0f);  // #0d1117
-    col[ImGuiCol_ChildBg]        = ImVec4(0.086f, 0.106f, 0.133f, 1.0f);  // #161b22
-    col[ImGuiCol_FrameBg]        = ImVec4(0.086f, 0.106f, 0.133f, 1.0f);
-    col[ImGuiCol_FrameBgHovered] = ImVec4(0.13f, 0.16f, 0.20f, 1.0f);
-    col[ImGuiCol_Button]         = ImVec4(0.11f, 0.14f, 0.18f, 1.0f);
-    col[ImGuiCol_ButtonHovered]  = ImVec4(0.16f, 0.22f, 0.27f, 1.0f);
-    col[ImGuiCol_SliderGrab]     = kAccent;
-    col[ImGuiCol_CheckMark]      = kAccent;
-    col[ImGuiCol_Tab]            = ImVec4(0.086f, 0.106f, 0.133f, 1.0f);
-    col[ImGuiCol_TabHovered]     = ImVec4(0.16f, 0.22f, 0.27f, 1.0f);
-    col[ImGuiCol_TabSelected]    = ImVec4(0.11f, 0.20f, 0.22f, 1.0f);
-    col[ImGuiCol_Header]         = ImVec4(0.11f, 0.14f, 0.18f, 1.0f);
-
-    /* Default font is sufficient for Step 1. */
-    io.Fonts->AddFontDefault();
+    loadFonts();
+    applyStyle();
 
     ImGui_ImplOpenGL3_Init("#version 150");
 
@@ -124,6 +155,9 @@ PitchLabDpfUI::~PitchLabDpfUI()
     }
 }
 
+// ---------------------------------------------------------------------------
+// Plugin binding
+// ---------------------------------------------------------------------------
 void PitchLabDpfUI::fetchPlugin()
 {
     if (plugin != nullptr)
@@ -151,9 +185,1310 @@ double PitchLabDpfUI::nowSeconds() const
 }
 
 // ---------------------------------------------------------------------------
-// Drawing
+// DpfVizHost
 // ---------------------------------------------------------------------------
+const DpfTelemetryBridge* PitchLabDpfUI::vizTelemetry() const
+{
+    return (plugin != nullptr) ? &plugin->telemetry() : nullptr;
+}
 
+double PitchLabDpfUI::vizSampleRate() const
+{
+    return (plugin != nullptr) ? plugin->uiSampleRate() : 48000.0;
+}
+
+float PitchLabDpfUI::vizParam(int index) const
+{
+    if (index < 0 || index >= PL_PARAM_COUNT)
+        return 0.0f;
+    return values[index];
+}
+
+void PitchLabDpfUI::vizSetParam(int index, float value)
+{
+    setParamValue(index, value);
+}
+
+void PitchLabDpfUI::vizBeginEdit(int index) { beginParamEdit(index); }
+void PitchLabDpfUI::vizEndEdit(int index)   { endParamEdit(index); }
+
+void PitchLabDpfUI::vizPreviewNote(int note, bool on)
+{
+    if (plugin != nullptr)
+        plugin->telemetry().pushPreviewNote(note, on);
+}
+
+// ---------------------------------------------------------------------------
+// Parameter helpers
+// ---------------------------------------------------------------------------
+bool PitchLabDpfUI::isStructural(int index) const
+{
+    switch (index)
+    {
+    case PL_PARAM_ENGINE_MOTOR:
+    case PL_PARAM_FFT_SIZE:
+    case PL_PARAM_OVERSAMPLING:
+    case PL_PARAM_PSYNC_WINDOW_MS:
+    case PL_PARAM_MULTIRES_SHORT_FFT:
+    case PL_PARAM_BEATBOX_BYPASS:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool PitchLabDpfUI::isSwapParam(int index) const
+{
+    return isStructural(index);
+}
+
+void PitchLabDpfUI::flashSwap()
+{
+    swapFlashUntil_ = nowSeconds() + 0.9;
+}
+
+void PitchLabDpfUI::setParamValue(int index, float value)
+{
+    if (index < 0 || index >= PL_PARAM_COUNT)
+        return;
+    const PL_ParamDesc* d = pl_params_at(index);
+    if (d == nullptr)
+        return;
+    if (value < static_cast<float>(d->min)) value = static_cast<float>(d->min);
+    if (value > static_cast<float>(d->max)) value = static_cast<float>(d->max);
+    if (values[index] != value && isStructural(index))
+        flashSwap();
+    values[index] = value;
+    setParameterValue(static_cast<uint32_t>(index), value);
+}
+
+void PitchLabDpfUI::beginParamEdit(int index)
+{
+    if (index >= 0 && index < PL_PARAM_COUNT)
+        editParameter(static_cast<uint32_t>(index), true);
+}
+
+void PitchLabDpfUI::endParamEdit(int index)
+{
+    if (index >= 0 && index < PL_PARAM_COUNT)
+        editParameter(static_cast<uint32_t>(index), false);
+}
+
+bool PitchLabDpfUI::paramEnabled(int index) const
+{
+    const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
+    const int source = static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
+    const int ref = static_cast<int>(values[PL_PARAM_PITCH_REFERENCE] + 0.5f);
+    const int fMode = static_cast<int>(values[PL_PARAM_FORMANT_MODE] + 0.5f);
+    const int midiOut = values[PL_PARAM_MIDI_OUT_ENABLED] > 0.5f ? 1 : 0;
+
+    switch (index)
+    {
+    case PL_PARAM_FFT_SIZE:
+    case PL_PARAM_OVERSAMPLING:
+        return isOneOf(motor, 0, 4);
+    case PL_PARAM_PSYNC_WINDOW_MS:
+        return motor == 2;
+    case PL_PARAM_MULTIRES_SHORT_FFT:
+    case PL_PARAM_MULTIRES_SPLIT_HZ:
+        return motor == 4;
+    case PL_PARAM_FORMANT_MODEL:
+        return fMode == 1 && motor != 0;
+    case PL_PARAM_FORMANT_SHIFT:
+    case PL_PARAM_FORMANT_MIX:
+    case PL_PARAM_LPC_ORDER:
+        return fMode != 0;
+    case PL_PARAM_PITCH_REFERENCE:
+        return isOneOf(source, 2, 3);
+    case PL_PARAM_FIXED_REFERENCE_NOTE:
+        return isOneOf(source, 2, 3) && ref == 2;
+    case PL_PARAM_MAX_VOICES:
+    case PL_PARAM_SPREAD:
+        return source == 3;
+    case PL_PARAM_VELOCITY_DEPTH:
+        return isOneOf(source, 2, 3);
+    case PL_PARAM_BEND_RANGE:
+    case PL_PARAM_VELOCITY_FLOOR:
+    case PL_PARAM_VELOCITY_CEILING:
+        return midiOut != 0;
+    default:
+        return true;
+    }
+}
+
+const char* PitchLabDpfUI::choiceLabel(int index) const
+{
+    const PL_ParamDesc* d = pl_params_at(index);
+    if (d == nullptr)
+        return "-";
+    const int cur = static_cast<int>(values[index] + 0.5f);
+    const char* s = pl_params_choice_label(static_cast<PL_ParamId>(index), cur);
+    return (s != nullptr) ? s : "-";
+}
+
+// ---------------------------------------------------------------------------
+// Parameter widgets
+// ---------------------------------------------------------------------------
+void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
+                                      float width, const char* fmt)
+{
+    const PL_ParamDesc* d = pl_params_at(index);
+    if (d == nullptr)
+        return;
+    const bool en = paramEnabled(index);
+    if (!en) ImGui::BeginDisabled();
+
+    ImGui::PushID(index);
+    const ImVec2 labelPos = ImGui::GetCursorScreenPos();
+    ImGui::TextUnformatted(label);
+    if (isSwapParam(index))
+    {
+        ImGui::SameLine(0.0f, 6.0f);
+        ImGui::TextColored(toVec4(theme().amber), "SWAP");
+    }
+    ImGui::SetCursorScreenPos(ImVec2(labelPos.x, labelPos.y + 18.0f));
+
+    ImGui::SetNextItemWidth(width);
+    if (d->type == PL_PARAM_INT)
+    {
+        int v = static_cast<int>(std::lround(values[index]));
+        if (ImGui::SliderInt("##v", &v, static_cast<int>(d->min),
+                             static_cast<int>(d->max)))
+        {
+            setParamValue(index, static_cast<float>(v));
+        }
+    }
+    else
+    {
+        float v = values[index];
+        char f[48];
+        if (fmt != nullptr)
+            std::snprintf(f, sizeof(f), "%s", fmt);
+        else if (d->unit != nullptr && d->unit[0] != '\0')
+            std::snprintf(f, sizeof(f), "%%.2f %s", d->unit);
+        else
+            std::snprintf(f, sizeof(f), "%.2f");
+        if (ImGui::SliderFloat("##v", &v, static_cast<float>(d->min),
+                               static_cast<float>(d->max), f))
+        {
+            setParamValue(index, v);
+        }
+    }
+    if (ImGui::IsItemActivated())
+        beginParamEdit(index);
+    if (ImGui::IsItemDeactivatedAfterEdit())
+        endParamEdit(index);
+    (void)color;
+    ImGui::PopID();
+    if (!en) ImGui::EndDisabled();
+}
+
+void PitchLabDpfUI::drawLabeledSegmented(const char* label, int index,
+                                         ImU32 color, float width)
+{
+    const PL_ParamDesc* d = pl_params_at(index);
+    if (d == nullptr || d->choices == nullptr || d->nChoices <= 0)
+        return;
+    const bool en = paramEnabled(index);
+    if (!en) ImGui::BeginDisabled();
+
+    ImGui::PushID(index);
+    const ImVec2 labelPos = ImGui::GetCursorScreenPos();
+    ImGui::TextUnformatted(label);
+    if (isSwapParam(index))
+    {
+        ImGui::SameLine(0.0f, 6.0f);
+        ImGui::TextColored(toVec4(theme().amber), "SWAP");
+    }
+
+    const ImVec2 start(labelPos.x, labelPos.y + 18.0f);
+    int cur = static_cast<int>(values[index] + 0.5f);
+    if (cur < 0) cur = 0;
+    if (cur >= d->nChoices) cur = d->nChoices - 1;
+    if (segmented("##seg", start, ImVec2(width, 21.0f), d->choices, d->nChoices,
+                  &cur, color, en))
+    {
+        setParamValue(index, static_cast<float>(cur));
+    }
+    ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + 25.0f));
+    ImGui::PopID();
+    if (!en) ImGui::EndDisabled();
+}
+
+void PitchLabDpfUI::drawLabeledCombo(const char* label, int index, ImU32 color,
+                                     float width)
+{
+    const PL_ParamDesc* d = pl_params_at(index);
+    if (d == nullptr || d->choices == nullptr || d->nChoices <= 0)
+        return;
+    const bool en = paramEnabled(index);
+    if (!en) ImGui::BeginDisabled();
+
+    ImGui::PushID(index);
+    const ImVec2 labelPos = ImGui::GetCursorScreenPos();
+    ImGui::TextUnformatted(label);
+    if (isSwapParam(index))
+    {
+        ImGui::SameLine(0.0f, 6.0f);
+        ImGui::TextColored(toVec4(theme().amber), "SWAP");
+    }
+    ImGui::SetCursorScreenPos(ImVec2(labelPos.x, labelPos.y + 18.0f));
+    ImGui::SetNextItemWidth(width);
+    int cur = static_cast<int>(values[index] + 0.5f);
+    if (cur < 0) cur = 0;
+    if (cur >= d->nChoices) cur = d->nChoices - 1;
+    if (ImGui::Combo("##c", &cur, d->choices, d->nChoices))
+        setParamValue(index, static_cast<float>(cur));
+    (void)color;
+    ImGui::PopID();
+    if (!en) ImGui::EndDisabled();
+}
+
+void PitchLabDpfUI::drawParamControl(int index, ImU32 color, float width)
+{
+    const PL_ParamDesc* d = pl_params_at(index);
+    if (d == nullptr)
+        return;
+
+    if (d->type == PL_PARAM_CHOICE)
+    {
+        if (d->nChoices <= 4)
+            drawLabeledSegmented(d->label, index, color, width);
+        else
+            drawLabeledCombo(d->label, index, color, width);
+        return;
+    }
+
+    if (d->type == PL_PARAM_BOOL)
+    {
+        const bool en = paramEnabled(index);
+        if (!en) ImGui::BeginDisabled();
+        ImGui::PushID(index);
+        const ImVec2 labelPos = ImGui::GetCursorScreenPos();
+        ImGui::TextUnformatted(d->label);
+        const ImVec2 start(labelPos.x, labelPos.y + 18.0f);
+        const char* items[2] = { "Aus", "An" };
+        int cur = values[index] > 0.5f ? 1 : 0;
+        if (segmented("##b", start, ImVec2(width, 21.0f), items, 2, &cur, color, en))
+            setParamValue(index, cur ? 1.0f : 0.0f);
+        ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + 25.0f));
+        ImGui::PopID();
+        if (!en) ImGui::EndDisabled();
+        return;
+    }
+
+    drawLabeledSlider(d->label, index, color, width);
+}
+
+void PitchLabDpfUI::drawMotorCombo(float width)
+{
+    drawLabeledCombo("Engine Motor", PL_PARAM_ENGINE_MOTOR, theme().cyan, width);
+}
+
+// ---------------------------------------------------------------------------
+// Card container
+// ---------------------------------------------------------------------------
+bool PitchLabDpfUI::beginCard(const char* id, ImVec2 pos, ImVec2 size,
+                              const char* title, ImU32 ledColor,
+                              const char* badgeText, ImU32 badgeColor)
+{
+    const Theme& t = theme();
+    ImGui::SetCursorScreenPos(pos);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, toVec4(t.bgPanel));
+    ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.border));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 3.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(9.0f, 6.0f));
+    const bool open = ImGui::BeginChild(id, size, true, 0);
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 wp = ImGui::GetWindowPos();
+    const ImVec2 wsz = ImGui::GetWindowSize();
+
+    /* The child's inner clip starts below the window padding; draw the fixed
+     * card title with an explicit full-window clip so it is never cropped. */
+    dl->PushClipRect(wp, ImVec2(wp.x + wsz.x, wp.y + wsz.y), false);
+    led(dl, ImVec2(wp.x + 13.0f, wp.y + 13.0f), 3.2f, ledColor, true);
+    text(dl, ImVec2(wp.x + 21.0f, wp.y + 6.0f), t.text, title, 11.5f);
+    if (badgeText != nullptr && badgeText[0] != '\0')
+    {
+        const float bw = textWidth(badgeText, 10.5f, monoFont()) + 10.0f;
+        badge(dl, ImVec2(wp.x + wsz.x - bw - 8.0f, wp.y + 6.0f), badgeText,
+              badgeColor, ac(badgeColor, 0.14f), ac(badgeColor, 0.50f), 16.0f);
+    }
+    dl->PopClipRect();
+
+    /* Scroll-aware local position: the title stays fixed, the parameter
+     * rows can scroll inside short deck cards. */
+    ImGui::SetCursorPos(ImVec2(9.0f, 26.0f));
+    return open;
+}
+
+void PitchLabDpfUI::endCard()
+{
+    ImGui::EndChild();
+}
+
+// ---------------------------------------------------------------------------
+// Header
+// ---------------------------------------------------------------------------
+void PitchLabDpfUI::drawHeader(ImVec2 pos, ImVec2 size)
+{
+    const Theme& t = theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    panel(dl, pos, ImVec2(pos.x + size.x, pos.y + size.y), t.bgPanel, t.border,
+          3.0f, 1.0f);
+
+    /* Brand. */
+    const ImVec2 mark(pos.x + 10.0f, pos.y + 9.0f);
+    panel(dl, mark, ImVec2(mark.x + 26.0f, mark.y + 26.0f), ac(t.cyan, 0.12f),
+          t.cyan, 3.0f, 1.0f);
+    text(dl, ImVec2(mark.x + 7.0f, mark.y + 6.0f), t.cyan, "PL", 12.0f, monoFont());
+    text(dl, ImVec2(mark.x + 34.0f, pos.y + 7.0f), t.text, "PitchLab", 15.0f);
+    text(dl, ImVec2(mark.x + 34.0f, pos.y + 25.0f), t.textSecond,
+         "Modular Realtime Pitch & Harmonizer Lab", 10.0f);
+
+    const double sr = (plugin != nullptr) ? plugin->uiSampleRate() : 48000.0;
+    const uint32_t lat = (plugin != nullptr) ? plugin->uiReportedLatency() : 0u;
+    const double totalMs = (sr > 0.0) ? (1000.0 * static_cast<double>(lat) / sr) : 0.0;
+    const int bb = static_cast<int>(values[PL_PARAM_BEATBOX_BYPASS] + 0.5f);
+    const int bbSmp = (bb > 0) ? pl_beatbox_sep_nominal_latency(sr) : 0;
+    const double bbMs = (sr > 0.0) ? (1000.0 * static_cast<double>(bbSmp) / sr) : 0.0;
+    const double engMs = std::max(0.0, totalMs - bbMs);
+
+    char srTxt[48];
+    char latTxt[128];
+    char latSub[96];
+    std::snprintf(srTxt, sizeof(srTxt), "SR %.1f kHz", sr / 1000.0);
+    std::snprintf(latTxt, sizeof(latTxt), "Latenz %.1f ms", totalMs);
+    std::snprintf(latSub, sizeof(latSub), "(eng %.1f + bb %.1f ms)", engMs, bbMs);
+
+    const float rightX = pos.x + size.x - 10.0f;
+    float x = rightX;
+
+    if (size.x > 900.0f)
+    {
+        char build[96];
+        std::snprintf(build, sizeof(build), "v%s · %.8s%s", PL_BUILD_VERSION,
+                      PL_BUILD_GIT_HASH, PL_BUILD_GIT_DIRTY ? " dirty" : "");
+        textRight(dl, ImVec2(rightX, pos.y + 9.0f), t.textMuted, build, 9.5f,
+                  monoFont());
+        x = rightX - textWidth(build, 9.5f, monoFont()) - 14.0f;
+    }
+
+    /* Stereo OUT mini meter (peak is mono; draw both bars). */
+    {
+        const float peak = (plugin != nullptr)
+            ? clampf(plugin->telemetry().getPeakOut(), 0.0f, 1.0f) : 0.0f;
+        const float mw = 52.0f;
+        text(dl, ImVec2(x - mw, pos.y + 9.0f), t.textMuted, "OUT", 9.0f, monoFont());
+        meter(dl, ImVec2(x - mw, pos.y + 22.0f), ImVec2(x - mw + mw - 2.0f, pos.y + 28.0f),
+              peak, t.emerald, t.bgInput, false);
+        meter(dl, ImVec2(x - mw, pos.y + 30.0f), ImVec2(x - mw + mw - 2.0f, pos.y + 36.0f),
+              peak, t.emerald, t.bgInput, false);
+        x -= mw + 12.0f;
+    }
+
+    /* SWAP 15 ms flash. */
+    if (nowSeconds() < swapFlashUntil_)
+    {
+        const float a = 0.55f + 0.45f * static_cast<float>(
+            0.5 + 0.5 * std::sin(nowSeconds() * 22.0));
+        const float bw = textWidth("SWAP 15 ms", 10.5f, monoFont()) + 10.0f;
+        const ImVec2 bmin(x - bw, pos.y + 13.0f);
+        badge(dl, bmin, "SWAP 15 ms", ac(t.amber, a), ac(t.amber, 0.16f),
+              ac(t.amber, 0.55f), 17.0f);
+        x -= bw + 8.0f;
+    }
+
+    /* Latency pill. */
+    {
+        const float w = std::max(textWidth(latTxt, 10.5f, monoFont()),
+                                 textWidth(latSub, 9.0f, monoFont())) + 12.0f;
+        const ImVec2 p(x - w, pos.y + 8.0f);
+        panel(dl, p, ImVec2(p.x + w, p.y + 28.0f), t.bgInput, t.border, 2.0f, 1.0f);
+        text(dl, ImVec2(p.x + 6.0f, p.y + 2.0f), t.text, latTxt, 10.5f, monoFont());
+        text(dl, ImVec2(p.x + 6.0f, p.y + 15.0f), t.textMuted, latSub, 9.0f,
+             monoFont());
+        x -= w + 8.0f;
+    }
+
+    /* Sample-rate pill. */
+    {
+        const float w = textWidth(srTxt, 10.5f, monoFont()) + 12.0f;
+        const ImVec2 p(x - w, pos.y + 13.0f);
+        panel(dl, p, ImVec2(p.x + w, p.y + 18.0f), t.bgInput, t.border, 2.0f, 1.0f);
+        text(dl, ImVec2(p.x + 6.0f, p.y + 2.0f), t.textSecond, srTxt, 10.5f,
+             monoFont());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Signal chain
+// ---------------------------------------------------------------------------
+void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
+{
+    const Theme& t = theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    panel(dl, pos, ImVec2(pos.x + size.x, pos.y + size.y), t.bgChain, t.border,
+          3.0f, 1.0f);
+
+    static const char* const titles[6] = {
+        "1. Input & Detect", "2. Beatbox Pre", "3. Pitch & Voices",
+        "4. Engine Motor", "5. Formant", "6. Mix & Out"
+    };
+    static const ImU32 colors[6] = {
+        IM_COL32(0x22, 0xD3, 0xEE, 255), IM_COL32(0xF5, 0x9E, 0x0B, 255),
+        IM_COL32(0x34, 0xD3, 0x99, 255), IM_COL32(0x22, 0xD3, 0xEE, 255),
+        IM_COL32(0xD9, 0x46, 0xEF, 255), IM_COL32(0x34, 0xD3, 0x99, 255)
+    };
+    static const int targets[6] = {
+        DeckDetection, DeckFormant, DeckVoices, DeckEngine, DeckFormant, DeckVoices
+    };
+
+    const float gap = 6.0f;
+    const float cardW = (size.x - 5.0f * gap) / 6.0f;
+    const float cardH = size.y - 2.0f;
+
+    char v0[32], s0[64], v1[32], s1[64], v2[40], s2[64];
+    char v3[40], s3[64], v4[40], s4[64], v5[32], s5[64];
+    char nm[8];
+
+    if (haveUi_ && ui_.voiced)
+    {
+        noteName(ui_.note, nm, sizeof(nm));
+        std::snprintf(v0, sizeof(v0), "%s · %.1f Hz", nm, ui_.f0);
+        std::snprintf(s0, sizeof(s0), "conf %.2f · voiced · %+.1f ct",
+                      ui_.confidence, ui_.cents);
+    }
+    else
+    {
+        std::snprintf(v0, sizeof(v0), "- . -");
+        std::snprintf(s0, sizeof(s0), "conf %.2f · unvoiced",
+                      haveUi_ ? ui_.confidence : 0.0f);
+    }
+
+    {
+        const int bb = static_cast<int>(values[PL_PARAM_BEATBOX_BYPASS] + 0.5f);
+        const char* name = choiceLabel(PL_PARAM_BEATBOX_BYPASS);
+        const double addMs = (bb > 0) ? (1000.0
+            * pl_beatbox_sep_nominal_latency(vizSampleRate()) / vizSampleRate()) : 0.0;
+        std::snprintf(v1, sizeof(v1), "%s", name);
+        if (bb > 0)
+            std::snprintf(s1, sizeof(s1), "+%.1f ms · aktiv", addMs);
+        else
+            std::snprintf(s1, sizeof(s1), "0 ms · Bypass inaktiv");
+    }
+
+    {
+        const int src = static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
+        const char* srcName = choiceLabel(PL_PARAM_PITCH_SOURCE);
+        const int maxV = static_cast<int>(values[PL_PARAM_MAX_VOICES] + 0.5f);
+        const int act = haveUi_ ? ui_.activeVoices : 0;
+        std::snprintf(v2, sizeof(v2), "%s · %d/%d", srcName,
+                      (src == 3) ? act : (act > 0 ? 1 : 0), (src == 3) ? maxV : 1);
+        std::snprintf(s2, sizeof(s2), "Faktor %.3fx · Glide %d ms",
+                      haveUi_ ? ui_.effectiveFactor : 1.0f,
+                      static_cast<int>(values[PL_PARAM_GLIDE_MS] + 0.5f));
+    }
+
+    {
+        const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
+        const char* name = choiceLabel(PL_PARAM_ENGINE_MOTOR);
+        std::snprintf(v3, sizeof(v3), "%s", name);
+        if (motor == 4)
+        {
+            const int f = static_cast<int>(values[PL_PARAM_FFT_SIZE] + 0.5f);
+            const int n = 1024 << (f < 0 ? 0 : (f > 3 ? 3 : f));
+            std::snprintf(s3, sizeof(s3), "N=%d · Split %.0f Hz", n,
+                          values[PL_PARAM_MULTIRES_SPLIT_HZ]);
+        }
+        else if (motor == 2)
+            std::snprintf(s3, sizeof(s3), "Window %.0f ms",
+                          values[PL_PARAM_PSYNC_WINDOW_MS]);
+        else if (motor == 0)
+        {
+            const int f = static_cast<int>(values[PL_PARAM_FFT_SIZE] + 0.5f);
+            std::snprintf(s3, sizeof(s3), "N=%d · OS %dx", 1024 << (f < 0 ? 0 : (f > 3 ? 3 : f)),
+                          (values[PL_PARAM_OVERSAMPLING] > 0.5f) ? 8 : 4);
+        }
+        else
+            std::snprintf(s3, sizeof(s3), "Zeitbereich");
+    }
+
+    {
+        const int fm = static_cast<int>(values[PL_PARAM_FORMANT_MODE] + 0.5f);
+        const char* mode = choiceLabel(PL_PARAM_FORMANT_MODE);
+        std::snprintf(v4, sizeof(v4), "%s", mode);
+        if (fm == 0)
+            std::snprintf(s4, sizeof(s4), "LPC neutral");
+        else
+        {
+            const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
+            const char* model = (motor == 0) ? "Cepstrum"
+                                             : choiceLabel(PL_PARAM_FORMANT_MODEL);
+            std::snprintf(s4, sizeof(s4), "Shift %d%% · Amt %d%% · %s",
+                          static_cast<int>(values[PL_PARAM_FORMANT_SHIFT] + 0.5f),
+                          static_cast<int>(values[PL_PARAM_FORMANT_MIX] + 0.5f), model);
+        }
+    }
+
+    {
+        const double wet = values[PL_PARAM_DRY_WET];
+        std::snprintf(v5, sizeof(v5), "%.1f %% Wet", wet);
+        std::snprintf(s5, sizeof(s5), "%s · Spread %.0f%%",
+                      choiceLabel(PL_PARAM_VOICE_MIX), values[PL_PARAM_SPREAD]);
+    }
+
+    const char* vals[6] = { v0, v1, v2, v3, v4, v5 };
+    const char* subs[6] = { s0, s1, s2, s3, s4, s5 };
+
+    for (int i = 0; i < 6; ++i)
+    {
+        const ImVec2 pmin(pos.x + 1.0f + static_cast<float>(i) * (cardW + gap),
+                          pos.y + 1.0f);
+        const ImVec2 pmax(pmin.x + cardW, pmin.y + cardH);
+        const bool active = (chainActive_ == i);
+        dl->AddRectFilled(pmin, pmax, active ? t.bgElevated : t.bgPanel, 3.0f);
+        dl->AddRect(pmin, pmax, active ? colors[i] : t.border, 3.0f, 0, 1.0f);
+        if (active)
+            dl->AddRectFilled(ImVec2(pmin.x, pmin.y), ImVec2(pmax.x, pmin.y + 2.0f),
+                              colors[i]);
+
+        dl->PushClipRect(pmin, pmax, true);
+        led(dl, ImVec2(pmin.x + 10.0f, pmin.y + 11.0f), 2.8f, colors[i], true);
+        text(dl, ImVec2(pmin.x + 17.0f, pmin.y + 5.0f), t.textSecond, titles[i],
+             10.0f);
+
+        text(dl, ImVec2(pmin.x + 8.0f, pmin.y + 21.0f), colors[i], vals[i],
+             11.0f, monoFont());
+        text(dl, ImVec2(pmin.x + 8.0f, pmin.y + 38.0f), t.textMuted, subs[i],
+             9.0f, monoFont());
+        dl->PopClipRect();
+
+        ImGui::PushID(i);
+        ImGui::SetCursorScreenPos(pmin);
+        ImGui::InvisibleButton("##card", ImVec2(cardW, cardH));
+        const bool hovered = ImGui::IsItemHovered();
+        const bool cardClicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+        if (hovered && !active)
+            dl->AddRect(pmin, pmax, t.borderStrong, 3.0f, 0, 1.0f);
+
+        bool toggleClicked = false;
+        if (i == 1)
+        {
+            const bool on = values[PL_PARAM_BEATBOX_BYPASS] > 0.5f;
+            toggleClicked = segButton(dl, "##bbTog",
+                ImVec2(pmax.x - 38.0f, pmin.y + 7.0f), ImVec2(31.0f, 14.0f),
+                on ? "AN" : "AUS", on, theme().amber);
+            if (toggleClicked)
+                setParamValue(PL_PARAM_BEATBOX_BYPASS, on ? 0.0f : 1.0f);
+        }
+        else if (i == 4)
+        {
+            const bool on = values[PL_PARAM_FORMANT_MODE] > 0.5f;
+            toggleClicked = segButton(dl, "##fmTog",
+                ImVec2(pmax.x - 38.0f, pmin.y + 7.0f), ImVec2(31.0f, 14.0f),
+                on ? "AN" : "AUS", on, theme().violet);
+            if (toggleClicked)
+                setParamValue(PL_PARAM_FORMANT_MODE, on ? 0.0f : 1.0f);
+        }
+        ImGui::PopID();
+
+        if (cardClicked && !toggleClicked)
+        {
+            deckTab_ = targets[i];
+            chainActive_ = i;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Quick bar
+// ---------------------------------------------------------------------------
+void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
+{
+    const Theme& t = theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    panel(dl, pos, ImVec2(pos.x + size.x, pos.y + size.y), t.bgPanel, t.border,
+          3.0f, 1.0f);
+
+    const float avail = size.x - 20.0f;
+    const float gap = 8.0f;
+    float x = pos.x + 10.0f;
+    const float y = pos.y + 5.0f;
+
+    auto sep = [&]() {
+        dl->AddLine(ImVec2(x, pos.y + 8.0f), ImVec2(x, pos.y + size.y - 8.0f),
+                    t.border, 1.0f);
+        x += gap;
+    };
+
+    /* Pitch Source. */
+    {
+        const float w = avail * 0.17f;
+        text(dl, ImVec2(x, y), t.textSecond, "Pitch Source", 9.5f);
+        int cur = static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
+        const PL_ParamDesc* d = pl_params_at(PL_PARAM_PITCH_SOURCE);
+        if (d != nullptr && segmented("qbSource", ImVec2(x, y + 13.0f),
+                ImVec2(w, 21.0f), d->choices, d->nChoices, &cur, t.cyan))
+            setParamValue(PL_PARAM_PITCH_SOURCE, static_cast<float>(cur));
+        x += w;
+    }
+    sep();
+
+    /* Pitch / Offset knob. */
+    {
+        const float w = avail * 0.10f;
+        const int src = static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
+        text(dl, ImVec2(x, y), t.textSecond, (src == 0) ? "Pitch" : "Offset", 9.5f);
+        float v = values[PL_PARAM_PITCH_SEMITONES];
+        char val[24];
+        std::snprintf(val, sizeof(val), "%+.2f st", v);
+        bool began = false, ended = false;
+        const bool kc = knob("qbPitch", ImVec2(x + w * 0.5f, y + 34.0f), 17.0f,
+                             &v, -24.0f, 24.0f, 0.01f, 0.0f, true, t.cyan,
+                             nullptr, val, true, &began, &ended);
+        if (began)
+            beginParamEdit(PL_PARAM_PITCH_SEMITONES);
+        if (kc)
+            setParamValue(PL_PARAM_PITCH_SEMITONES, v);
+        if (ended)
+            endParamEdit(PL_PARAM_PITCH_SEMITONES);
+        x += w;
+    }
+    sep();
+
+    /* Engine motor. */
+    {
+        const float w = avail * 0.17f;
+        text(dl, ImVec2(x, y), t.textSecond, "Engine Motor", 9.5f);
+        const PL_ParamDesc* d = pl_params_at(PL_PARAM_ENGINE_MOTOR);
+        int cur = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
+        ImGui::SetCursorScreenPos(ImVec2(x, y + 13.0f));
+        ImGui::SetNextItemWidth(w);
+        if (d != nullptr && ImGui::Combo("##qbEngine", &cur, d->choices,
+                                         d->nChoices))
+            setParamValue(PL_PARAM_ENGINE_MOTOR, static_cast<float>(cur));
+        x += w;
+    }
+    sep();
+
+    /* Formant. */
+    {
+        const float w = avail * 0.16f;
+        text(dl, ImVec2(x, y), t.textSecond, "Formant", 9.5f);
+        const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
+        const char* model = (motor == 0) ? "Cepstrum"
+                                         : choiceLabel(PL_PARAM_FORMANT_MODEL);
+        textRight(dl, ImVec2(x + w, y), t.violet, model, 9.0f, monoFont());
+        int cur = static_cast<int>(values[PL_PARAM_FORMANT_MODE] + 0.5f);
+        const PL_ParamDesc* d = pl_params_at(PL_PARAM_FORMANT_MODE);
+        if (d != nullptr && segmented("qbFormant", ImVec2(x, y + 13.0f),
+                ImVec2(w, 21.0f), d->choices, d->nChoices, &cur, t.violet))
+            setParamValue(PL_PARAM_FORMANT_MODE, static_cast<float>(cur));
+        x += w;
+    }
+    sep();
+
+    /* Beatbox bypass. */
+    {
+        const float w = avail * 0.15f;
+        text(dl, ImVec2(x, y), t.textSecond, "Beatbox Bypass", 9.5f);
+        const PL_ParamDesc* d = pl_params_at(PL_PARAM_BEATBOX_BYPASS);
+        int cur = static_cast<int>(values[PL_PARAM_BEATBOX_BYPASS] + 0.5f);
+        ImGui::SetCursorScreenPos(ImVec2(x, y + 13.0f));
+        ImGui::SetNextItemWidth(w);
+        if (d != nullptr && ImGui::Combo("##qbBeatbox", &cur, d->choices,
+                                         d->nChoices))
+            setParamValue(PL_PARAM_BEATBOX_BYPASS, static_cast<float>(cur));
+        x += w;
+    }
+    sep();
+
+    /* Dry/Wet. */
+    {
+        const float w = avail * 0.10f;
+        text(dl, ImVec2(x, y), t.textSecond, "Dry / Wet", 9.5f);
+        float v = values[PL_PARAM_DRY_WET];
+        char val[24];
+        std::snprintf(val, sizeof(val), "%.1f %%", v);
+        bool began = false, ended = false;
+        const bool kc = knob("qbDryWet", ImVec2(x + w * 0.5f, y + 34.0f), 17.0f,
+                             &v, 0.0f, 100.0f, 0.1f, 100.0f, false, t.emerald,
+                             nullptr, val, true, &began, &ended);
+        if (began)
+            beginParamEdit(PL_PARAM_DRY_WET);
+        if (kc)
+            setParamValue(PL_PARAM_DRY_WET, v);
+        if (ended)
+            endParamEdit(PL_PARAM_DRY_WET);
+        x += w;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Deck
+// ---------------------------------------------------------------------------
+void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
+{
+    const Theme& t = theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    panel(dl, pos, ImVec2(pos.x + size.x, pos.y + size.y), t.bgPanel, t.border,
+          3.0f, 1.0f);
+
+    static const char* const tabs[DeckCount] = {
+        "Engine", "Formant & Beatbox", "Stimmen & Mix",
+        "MIDI & Expression", "Detection"
+    };
+    static const char* const tabsShort[DeckCount] = {
+        "Engine", "Formant", "Stimmen", "MIDI", "Detection"
+    };
+    const bool narrow = size.x < 980.0f;
+
+    float x = pos.x + 8.0f;
+    const float ty = pos.y + 5.0f;
+    ImGui::PushID("deckTabs");
+    for (int i = 0; i < DeckCount; ++i)
+    {
+        const char* const label = narrow ? tabsShort[i] : tabs[i];
+        const float w = textWidth(label, 11.0f) + 18.0f;
+        ImGui::PushID(i);
+        if (segButton(dl, "##dt", ImVec2(x, ty), ImVec2(w, 21.0f), label,
+                      deckTab_ == i, t.cyan))
+        {
+            deckTab_ = i;
+            helpTab_ = i;
+        }
+        ImGui::PopID();
+        x += w + 2.0f;
+    }
+    ImGui::PopID();
+
+    /* Right-aligned utility buttons. */
+    {
+        char help[64];
+        if (narrow)
+            std::snprintf(help, sizeof(help), "? Hilfe");
+        else
+            std::snprintf(help, sizeof(help), "? Hilfe: %s", tabName(deckTab_));
+        const char* const matrixLabel = narrow ? "Parameter (35)"
+                                               : "≡ Parameter-Matrix (35)";
+        const float hw = textWidth(help, 10.5f) + 16.0f;
+        const float mw = textWidth(matrixLabel, 10.5f, monoFont()) + 16.0f;
+        float bx = pos.x + size.x - 8.0f - mw;
+        ImGui::PushID("deckUtils");
+        if (segButton(dl, "##matrix", ImVec2(bx, ty), ImVec2(mw, 21.0f),
+                      matrixLabel, false, t.cyan))
+            matrixOpen_ = true;
+        bx -= hw + 6.0f;
+        if (segButton(dl, "##help", ImVec2(bx, ty), ImVec2(hw, 21.0f), help,
+                      false, t.cyan))
+        {
+            helpTab_ = deckTab_;
+            helpOpen_ = true;
+        }
+        ImGui::PopID();
+    }
+
+    const ImVec2 content(pos.x + 8.0f, pos.y + 32.0f);
+    const ImVec2 csize(size.x - 16.0f, size.y - 38.0f);
+    if (csize.y < 30.0f)
+        return;
+    drawDeckTabContent(content, csize);
+}
+
+void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
+{
+    const Theme& t = theme();
+    const float gap = 8.0f;
+
+    if (deckTab_ == DeckEngine)
+    {
+        const float w1 = size.x * 0.36f;
+        const float w2 = size.x - w1 - gap;
+        const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
+
+        char latBadge[64];
+        const double sr = vizSampleRate();
+        const uint32_t lat = (plugin != nullptr) ? plugin->uiReportedLatency() : 0u;
+        std::snprintf(latBadge, sizeof(latBadge), "%.1f ms (%u smp)",
+                      (sr > 0.0) ? 1000.0 * static_cast<double>(lat) / sr : 0.0, lat);
+
+        if (beginCard("##engL", pos, ImVec2(w1, size.y), "Klangmotor-Auswahl",
+                      t.cyan, latBadge, t.cyan))
+        {
+            drawMotorCombo(w1 - 40.0f);
+
+            const char* desc = "Waehlt den Pitch-Algorithmus der aktiven Stimmen.";
+            switch (motor)
+            {
+            case 0: desc = "Phase Vocoder: STFT mit Cepstrum-Formanten. "
+                           "Sehr sauber, mehr Latenz bei grosser FFT."; break;
+            case 1: desc = "PSOLA: Zeitbereich, arbeitet auf Perioden. "
+                           "Kurze Latenz, gut fuer Gesang."; break;
+            case 2: desc = "Pitch-Sync FFT: fenstersynchron zum Grundton. "
+                           "Die Fensterlaenge bestimmt die Latenz."; break;
+            case 3: desc = "WSOLA: Wellenform-Aehnlichkeit im Zeitbereich. "
+                           "Robust, feste kurze Latenz."; break;
+            default: desc = "Multi-Res FFT: langes Tiefband plus kurzes "
+                            "Hochband mit live ziehbarer Split-Frequenz."; break;
+            }
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w1 - 34.0f);
+            ImGui::TextColored(toVec4(t.textSecond), "%s", desc);
+            ImGui::PopTextWrapPos();
+
+            ImGui::Spacing();
+            const int fftChoice = static_cast<int>(values[PL_PARAM_FFT_SIZE] + 0.5f);
+            const int nfft = 1024 << (fftChoice < 0 ? 0 : (fftChoice > 3 ? 3 : fftChoice));
+            int nActive = nfft;
+            if (motor == 4)
+            {
+                const int sc = static_cast<int>(values[PL_PARAM_MULTIRES_SHORT_FFT] + 0.5f);
+                nActive = (sc == 0) ? ((sr > 50000.0) ? 2048 : 1024) : (512 << (sc - 1));
+            }
+            const float lobe = 4.0f * static_cast<float>(sr)
+                             / static_cast<float>(std::max(64, nActive));
+            char lobeTxt[48];
+            std::snprintf(lobeTxt, sizeof(lobeTxt), "Main-Lobe %.0f Hz", lobe);
+            ImGui::TextColored(toVec4(t.textMuted), "%s", lobeTxt);
+            ImGui::TextColored(toVec4(t.textMuted),
+                               "Crossfade-Swap: 15 ms klickfrei");
+        }
+        endCard();
+
+        const char* motorName = choiceLabel(PL_PARAM_ENGINE_MOTOR);
+        if (beginCard("##engR", ImVec2(pos.x + w1 + gap, pos.y),
+                      ImVec2(w2, size.y), "Kontext-Slot", t.cyan, motorName, t.cyan))
+        {
+            const float cw = w2 - 30.0f;
+            if (motor == 0 || motor == 4)
+            {
+                drawLabeledSegmented("FFT Size", PL_PARAM_FFT_SIZE, t.cyan, cw);
+                drawLabeledSegmented("Oversampling", PL_PARAM_OVERSAMPLING, t.cyan, cw);
+
+                ImGui::TextUnformatted("Phase-Lock");
+                ImGui::SameLine(0.0f, 6.0f);
+                ImGui::TextColored(toVec4(t.textMuted), "UI");
+                {
+                    const char* items[3] = { "Aus", "Phase-Lock", "Gebiet" };
+                    int cur = (plugin != nullptr) ? plugin->uiPhaseLock() : 1;
+                    const ImVec2 sp = ImGui::GetCursorScreenPos();
+                    if (segmented("##phase", sp, ImVec2(cw, 21.0f), items, 3,
+                                  &cur, t.cyan))
+                    {
+                        if (plugin != nullptr) plugin->uiSetPhaseLock(cur);
+                    }
+                    ImGui::SetCursorScreenPos(ImVec2(sp.x, sp.y + 25.0f));
+                }
+
+                if (motor == 4)
+                {
+                    drawLabeledSegmented("Multi-Res Short FFT",
+                                         PL_PARAM_MULTIRES_SHORT_FFT, t.cyan, cw);
+                    if (ImGui::Button("Auto##mr", ImVec2(70.0f, 21.0f)))
+                    {
+                        setParamValue(PL_PARAM_FFT_SIZE, 2.0f);
+                        setParamValue(PL_PARAM_MULTIRES_SHORT_FFT, 0.0f);
+                        setParamValue(PL_PARAM_MULTIRES_SPLIT_HZ, 1400.0f);
+                    }
+                    drawLabeledSlider("Multi-Res Split", PL_PARAM_MULTIRES_SPLIT_HZ,
+                                      t.cyan, cw, "%.0f Hz");
+                }
+            }
+            else if (motor == 2)
+            {
+                drawLabeledSlider("Pitch-Sync Window", PL_PARAM_PSYNC_WINDOW_MS,
+                                  t.cyan, cw, "%.0f ms");
+                ImGui::Spacing();
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
+                ImGui::TextColored(toVec4(t.textSecond),
+                    "Die feste Latenz ergibt sich direkt aus der Fensterlaenge "
+                    "(Default 40 ms ~ 65,4 ms @ 48 kHz). Es gibt keine "
+                    "STFT-Bin-Ueberlappung.");
+                ImGui::PopTextWrapPos();
+            }
+            else
+            {
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
+                ImGui::TextColored(toVec4(t.textSecond),
+                    "Zeitbereichs-Motor: arbeitet direkt auf Perioden bzw. "
+                    "Wellenform-Segmenten und benoetigt keine FFT-Parameter.");
+                ImGui::PopTextWrapPos();
+                ImGui::Spacing();
+                char period[48];
+                const double f0 = haveUi_ ? ui_.f0 : 0.0;
+                std::snprintf(period, sizeof(period), "Aktuelle Periode: %.1f ms",
+                              (f0 > 1.0) ? (1000.0 / f0) : 0.0);
+                ImGui::TextColored(toVec4(t.emerald), "%s", period);
+                ImGui::TextColored(toVec4(t.textMuted),
+                    haveUi_ && ui_.voiced ? "TransientBypass: bereit"
+                                          : "TransientBypass: wartet auf tonalen Input");
+            }
+        }
+        endCard();
+        return;
+    }
+
+    const float w1 = (size.x - gap) * 0.5f;
+    const float w2 = size.x - w1 - gap;
+    const ImVec2 p2(pos.x + w1 + gap, pos.y);
+
+    if (deckTab_ == DeckFormant)
+    {
+        if (beginCard("##fmA", pos, ImVec2(w1, size.y), "Formant-Stufe", t.violet,
+                      "Geteilte LPC / NN", t.violet))
+        {
+            const float cw = w1 - 30.0f;
+            drawLabeledSegmented("Formant Mode", PL_PARAM_FORMANT_MODE, t.violet, cw);
+            drawLabeledCombo("Formant Model", PL_PARAM_FORMANT_MODEL, t.violet, cw);
+            drawLabeledSlider("Formant Shift", PL_PARAM_FORMANT_SHIFT, t.violet,
+                              cw, "%.0f %%");
+            drawLabeledSlider("Formant Amount", PL_PARAM_FORMANT_MIX, t.violet,
+                              cw, "%.0f %%");
+            drawLabeledSlider("LPC Order", PL_PARAM_LPC_ORDER, t.violet, cw);
+        }
+        endCard();
+
+        const int bb = static_cast<int>(values[PL_PARAM_BEATBOX_BYPASS] + 0.5f);
+        char bbadge[32];
+        const double addMs = (bb > 0) ? (1000.0
+            * pl_beatbox_sep_nominal_latency(vizSampleRate()) / vizSampleRate()) : 0.0;
+        std::snprintf(bbadge, sizeof(bbadge), "%.1f ms", addMs);
+        if (beginCard("##bbA", p2, ImVec2(w2, size.y),
+                      "Pre-Stage: Beatbox / Stem-Separation", t.amber,
+                      bbadge, t.amber))
+        {
+            const float cw = w2 - 30.0f;
+            drawLabeledCombo("Beatbox Bypass", PL_PARAM_BEATBOX_BYPASS, t.amber, cw);
+            ImGui::Spacing();
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
+            ImGui::TextColored(toVec4(t.textSecond),
+                "Trennt Kicks, Snares und HiHats vor LPC und Klangmotor ab und "
+                "mischt sie post-mix zeitrichtig mit +0 dB wieder zu.\n\n"
+                "Aus: 0 ms Zusatzlatenz, 0 %% CPU (klassischer TransientBypass "
+                "aktiv).\nNativ / NN: +21,3 ms @ 48 kHz; Nativ <-> NN wechselt "
+                "live ohne Swap.");
+            ImGui::PopTextWrapPos();
+        }
+        endCard();
+        return;
+    }
+
+    if (deckTab_ == DeckVoices)
+    {
+        if (beginCard("##vmA", pos, ImVec2(w1, size.y), "Pitch-Steuerung & Glide",
+                      t.emerald, nullptr, t.emerald))
+        {
+            const float cw = w1 - 30.0f;
+            drawLabeledSegmented("Pitch Source", PL_PARAM_PITCH_SOURCE, t.emerald, cw);
+            drawLabeledCombo("Pitch Reference", PL_PARAM_PITCH_REFERENCE, t.emerald, cw);
+            drawLabeledSlider("Fixed Ref. Note", PL_PARAM_FIXED_REFERENCE_NOTE,
+                              t.emerald, cw, "%.0f");
+            drawLabeledSlider("Pitch (semitones)", PL_PARAM_PITCH_SEMITONES,
+                              t.cyan, cw, "%+.2f st");
+            drawLabeledSlider("Glide", PL_PARAM_GLIDE_MS, t.emerald, cw, "%.0f ms");
+        }
+        endCard();
+
+        if (beginCard("##vmB", p2, ImVec2(w2, size.y), "Voice-Pool & Stereo-Mix",
+                      t.emerald, "Dry latenzkompensiert", t.emerald))
+        {
+            const float cw = w2 - 30.0f;
+            drawLabeledSlider("Max Voices", PL_PARAM_MAX_VOICES, t.emerald, cw);
+            drawLabeledSegmented("Voice Mix", PL_PARAM_VOICE_MIX, t.emerald, cw);
+            drawLabeledSlider("Spread", PL_PARAM_SPREAD, t.emerald, cw, "%.1f %%");
+            drawLabeledSlider("Dry/Wet", PL_PARAM_DRY_WET, t.emerald, cw, "%.1f %%");
+        }
+        endCard();
+        return;
+    }
+
+    if (deckTab_ == DeckMidi)
+    {
+        if (beginCard("##miA", pos, ImVec2(w1, size.y), "MIDI-In Expressivitaet",
+                      t.cyan, "CC1 · PB · AT · Vel", t.cyan))
+        {
+            const float cw = w1 - 30.0f;
+            drawLabeledSlider("Pitch-Wheel Range", PL_PARAM_PITCH_WHEEL_RANGE,
+                              t.cyan, cw, "%.0f st");
+            drawLabeledSlider("Velocity Depth", PL_PARAM_VELOCITY_DEPTH,
+                              t.cyan, cw, "%.0f %%");
+            drawLabeledSlider("Mod Depth", PL_PARAM_MOD_DEPTH_CENTS, t.cyan,
+                              cw, "%.0f ct");
+            drawLabeledSegmented("Aftertouch", PL_PARAM_AFTERTOUCH_MODE, t.cyan, cw);
+        }
+        endCard();
+
+        if (beginCard("##miB", p2, ImVec2(w2, size.y), "MIDI-Out (Audio -> MIDI)",
+                      t.emerald, nullptr, t.emerald))
+        {
+            const float cw = w2 - 30.0f;
+            drawLabeledSegmented("MIDI Out", PL_PARAM_MIDI_OUT_ENABLED, t.emerald, cw);
+            drawLabeledSlider("MIDI Out Bend", PL_PARAM_BEND_RANGE, t.emerald,
+                              cw, "%.0f st");
+            drawLabeledSlider("Velocity Floor", PL_PARAM_VELOCITY_FLOOR,
+                              t.emerald, cw, "%.1f dBFS");
+            drawLabeledSlider("Velocity Ceiling", PL_PARAM_VELOCITY_CEILING,
+                              t.emerald, cw, "%.1f dBFS");
+        }
+        endCard();
+        return;
+    }
+
+    /* Detection. */
+    if (beginCard("##detA", pos, ImVec2(w1, size.y),
+                  "Pitch-Detection (YIN / CMNDF)", t.cyan,
+                  "0 smp Audiolatenz", t.cyan))
+    {
+        const float cw = w1 - 30.0f;
+        drawLabeledSlider("A4 Reference", PL_PARAM_A4, t.cyan, cw, "%.1f Hz");
+        drawLabeledSlider("Pitch Min", PL_PARAM_PITCH_MIN_HZ, t.cyan, cw, "%.0f Hz");
+        drawLabeledSlider("Pitch Max", PL_PARAM_PITCH_MAX_HZ, t.cyan, cw, "%.0f Hz");
+    }
+    endCard();
+
+    if (beginCard("##detB", p2, ImVec2(w2, size.y), "Gating & Tracking", t.cyan,
+                  "12 kHz intern", t.cyan))
+    {
+        const float cw = w2 - 30.0f;
+        drawLabeledSlider("Confidence Gate", PL_PARAM_CONFIDENCE_GATE, t.cyan,
+                          cw, "%.2f");
+        drawLabeledSlider("CMNDF Threshold", PL_PARAM_PITCH_THRESHOLD, t.cyan,
+                          cw, "%.3f");
+        drawLabeledSlider("Tracking", PL_PARAM_TRACKING_RESPONSIVENESS, t.cyan,
+                          cw, "%.2f x");
+    }
+    endCard();
+}
+
+// ---------------------------------------------------------------------------
+// Modals
+// ---------------------------------------------------------------------------
+void PitchLabDpfUI::drawHelpModal()
+{
+    const Theme& t = theme();
+    if (helpOpen_ && !ImGui::IsPopupOpen("Hilfe##helpModal"))
+        ImGui::OpenPopup("Hilfe##helpModal");
+
+    const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(560.0f, 430.0f), ImGuiCond_Appearing);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, toVec4(t.bgPanel));
+    ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.borderStrong));
+    if (ImGui::BeginPopupModal("Hilfe##helpModal", nullptr,
+                               ImGuiWindowFlags_NoResize))
+    {
+        ImGui::TextColored(toVec4(t.cyan), "Hilfe: %s", tabName(helpTab_));
+        ImGui::Separator();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 520.0f);
+        ImGui::TextColored(toVec4(t.textSecond), "%s", helpText(helpTab_));
+        ImGui::PopTextWrapPos();
+        ImGui::Spacing();
+        if (ImGui::Button("Schliessen", ImVec2(120.0f, 26.0f)))
+        {
+            helpOpen_ = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+}
+
+void PitchLabDpfUI::drawMatrixModal()
+{
+    const Theme& t = theme();
+    if (matrixOpen_ && !ImGui::IsPopupOpen("Parameter-Matrix##matrixModal"))
+        ImGui::OpenPopup("Parameter-Matrix##matrixModal");
+
+    const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(860.0f, 470.0f), ImGuiCond_Appearing);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, toVec4(t.bgPanel));
+    ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.borderStrong));
+    if (ImGui::BeginPopupModal("Parameter-Matrix##matrixModal", nullptr,
+                               ImGuiWindowFlags_NoResize))
+    {
+        ImGui::TextColored(toVec4(t.cyan), "Parameter-Matrix (%d Host-Parameter)",
+                           PL_PARAM_COUNT);
+        ImGui::SameLine();
+        if (ImGui::Button("Alle zuruecksetzen"))
+        {
+            for (int i = 0; i < PL_PARAM_COUNT; ++i)
+            {
+                const PL_ParamDesc* d = pl_params_at(i);
+                if (d != nullptr)
+                    setParamValue(i, static_cast<float>(d->def));
+            }
+        }
+        ImGui::Separator();
+
+        if (ImGui::BeginTable("##matrix", 6,
+                ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp,
+                ImVec2(0.0f, 380.0f)))
+        {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 150.0f);
+            ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("Typ", ImGuiTableColumnFlags_WidthFixed, 52.0f);
+            ImGui::TableSetupColumn("Bereich", ImGuiTableColumnFlags_WidthFixed, 120.0f);
+            ImGui::TableSetupColumn("Wert", ImGuiTableColumnFlags_WidthFixed, 110.0f);
+            ImGui::TableSetupColumn("Reset", ImGuiTableColumnFlags_WidthFixed, 52.0f);
+            ImGui::TableHeadersRow();
+
+            for (int i = 0; i < PL_PARAM_COUNT; ++i)
+            {
+                const PL_ParamDesc* d = pl_params_at(i);
+                if (d == nullptr)
+                    continue;
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextColored(toVec4(paramEnabled(i) ? t.textSecond
+                                                          : t.textMuted),
+                                   "%s", d->id);
+                ImGui::TableSetColumnIndex(1);
+                ImGui::TextUnformatted(d->label);
+                ImGui::TableSetColumnIndex(2);
+                {
+                    const char* ty = (d->type == PL_PARAM_FLOAT) ? "Float"
+                                   : (d->type == PL_PARAM_INT) ? "Int"
+                                   : (d->type == PL_PARAM_CHOICE) ? "Choice"
+                                   : "Bool";
+                    ImGui::TextColored(toVec4(t.textMuted), "%s", ty);
+                }
+                ImGui::TableSetColumnIndex(3);
+                {
+                    char rng[64];
+                    if (d->type == PL_PARAM_CHOICE)
+                        std::snprintf(rng, sizeof(rng), "%d Werte", d->nChoices);
+                    else if (d->type == PL_PARAM_BOOL)
+                        std::snprintf(rng, sizeof(rng), "Aus / An");
+                    else
+                        std::snprintf(rng, sizeof(rng), "%.1f .. %.1f", d->min, d->max);
+                    ImGui::TextColored(toVec4(t.textMuted), "%s", rng);
+                }
+                ImGui::TableSetColumnIndex(4);
+                if (d->type == PL_PARAM_CHOICE)
+                    ImGui::TextColored(toVec4(t.text), "%s", choiceLabel(i));
+                else if (d->type == PL_PARAM_BOOL)
+                    ImGui::TextColored(toVec4(t.text), "%s",
+                                       values[i] > 0.5f ? "An" : "Aus");
+                else
+                    ImGui::TextColored(toVec4(t.text), "%.2f", values[i]);
+                ImGui::TableSetColumnIndex(5);
+                ImGui::PushID(i);
+                if (ImGui::SmallButton("Reset"))
+                    setParamValue(i, static_cast<float>(d->def));
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+
+        ImGui::Spacing();
+        if (ImGui::Button("Schliessen", ImVec2(120.0f, 26.0f)))
+        {
+            matrixOpen_ = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(2);
+}
+
+// ---------------------------------------------------------------------------
+// Root frame
+// ---------------------------------------------------------------------------
+void PitchLabDpfUI::buildUi()
+{
+    ImGuiIO& io = ImGui::GetIO();
+
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(io.DisplaySize);
+
+    const ImGuiWindowFlags flags =
+        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
+        ImGuiWindowFlags_NoScrollbar;
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    const bool open = ImGui::Begin("PitchLab##root", nullptr, flags);
+    ImGui::PopStyleVar(2);
+
+    if (!open)
+    {
+        ImGui::End();
+        return;
+    }
+
+    if (plugin == nullptr)
+        fetchPlugin();
+
+    if (plugin != nullptr)
+    {
+        if (plugin->uiReportedLatency() != lastReportedLatency_)
+        {
+            lastReportedLatency_ = plugin->uiReportedLatency();
+            flashSwap();
+        }
+        haveUi_ = plugin->telemetry().getUi(ui_);
+    }
+    else
+        haveUi_ = false;
+
+    const Theme& t = theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 win = io.DisplaySize;
+    dl->AddRectFilled(ImVec2(0.0f, 0.0f), win, t.bgOuter);
+
+    const float pad = 10.0f;
+    const float headerH = 44.0f;
+    const float chainH = 72.0f;
+    const float quickH = 62.0f;
+    const float gap = 8.0f;
+
+    float y = pad;
+    const float w = win.x - 2.0f * pad;
+    drawHeader(ImVec2(pad, y), ImVec2(w, headerH));
+    y += headerH + gap;
+    drawChain(ImVec2(pad, y), ImVec2(w, chainH));
+    y += chainH + gap;
+
+    const float bottom = win.y - pad;
+    const float avail = bottom - y - quickH - 2.0f * gap;
+    float stageH = clampf(avail * 0.45f, 220.0f, 380.0f);
+    float deckH = avail - stageH;
+    if (deckH < 220.0f)
+    {
+        deckH = 220.0f;
+        stageH = avail - deckH;
+    }
+    if (stageH < 190.0f)
+    {
+        stageH = 190.0f;
+        deckH = avail - stageH;
+    }
+
+    viz_.draw(*this, ImVec2(pad, y), ImVec2(w, stageH), io.DeltaTime);
+    y += stageH + gap;
+
+    drawQuickBar(ImVec2(pad, y), ImVec2(w, quickH));
+    y += quickH + gap;
+
+    drawDeck(ImVec2(pad, y), ImVec2(w, std::max(100.0f, bottom - y)));
+
+    drawHelpModal();
+    drawMatrixModal();
+
+    ImGui::End();
+}
+
+// ---------------------------------------------------------------------------
+// DPF UI callbacks
+// ---------------------------------------------------------------------------
 void PitchLabDpfUI::onDisplay()
 {
 #ifdef DGL_USE_OPENGL3
@@ -170,9 +1505,9 @@ void PitchLabDpfUI::onDisplay()
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(static_cast<float>(getWidth()), static_cast<float>(getHeight()));
 
-    const double t = nowSeconds();
-    double dt = t - lastFrameTime;
-    lastFrameTime = t;
+    const double tt = nowSeconds();
+    double dt = tt - lastFrameTime;
+    lastFrameTime = tt;
     if (dt <= 0.0 || dt > 0.25)
         dt = 1.0 / 60.0;
     io.DeltaTime = static_cast<float>(dt);
@@ -196,351 +1531,6 @@ void PitchLabDpfUI::uiIdle()
     repaint();
 }
 
-void PitchLabDpfUI::buildUi()
-{
-    ImGuiIO& io = ImGui::GetIO();
-    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-    ImGui::SetNextWindowSize(io.DisplaySize);
-
-    const ImGuiWindowFlags flags =
-        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
-        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
-        ImGuiWindowFlags_NoScrollbar;
-
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    const bool open = ImGui::Begin("PitchLab##root", nullptr, flags);
-    ImGui::PopStyleVar();
-
-    if (open)
-    {
-        drawStatusBar();
-        ImGui::Separator();
-
-        if (ImGui::BeginTabBar("##tabs"))
-        {
-            if (ImGui::BeginTabItem("Engine"))
-            {
-                drawEngineTab();
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Formant & Beatbox"))
-            {
-                drawFormantTab();
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Pitch & Mix"))
-            {
-                drawPitchMixTab();
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("MIDI & Expression"))
-            {
-                drawMidiTab();
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Detection"))
-            {
-                drawDetectionTab();
-                ImGui::EndTabItem();
-            }
-            ImGui::EndTabBar();
-        }
-    }
-    ImGui::End();
-}
-
-void PitchLabDpfUI::drawStatusBar()
-{
-    PL_UiState st {};
-    bool haveState = false;
-    if (plugin != nullptr)
-        haveState = plugin->telemetry().getUi(st);
-
-    ImGui::TextColored(kAccent, "PitchLab");
-    ImGui::SameLine();
-    ImGui::TextColored(kMuted, "v%s  %s%s", PL_BUILD_VERSION, PL_BUILD_GIT_HASH,
-                       PL_BUILD_GIT_DIRTY ? " (dirty)" : "");
-    ImGui::SameLine();
-    const double sr = (plugin != nullptr) ? plugin->uiSampleRate() : 48000.0;
-    ImGui::TextColored(kMuted, "  %.0f Hz", sr);
-
-    char note[16];
-    if (haveState && st.voiced)
-    {
-        noteName(st.note, note, sizeof(note));
-        ImGui::TextColored(kAccent, "f0 %.1f Hz   %s   %+.1f ct   conf %.2f",
-                           st.f0, note, st.cents, st.confidence);
-    }
-    else if (haveState)
-    {
-        ImGui::TextColored(kMuted, "f0 ---   unvoiced   conf %.2f", st.confidence);
-    }
-    else
-    {
-        ImGui::TextColored(kMuted, "f0 ---   (no telemetry)");
-    }
-
-    /* Motor + latency + voices. */
-    const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
-    const char* motorName = pl_params_choice_label(PL_PARAM_ENGINE_MOTOR, motor);
-    if (motorName == nullptr) motorName = "-";
-
-    const uint32_t lat = (plugin != nullptr) ? plugin->uiReportedLatency() : 0u;
-    const double latMs = (sr > 0.0) ? (1000.0 * static_cast<double>(lat) / sr) : 0.0;
-
-    ImGui::Text("Motor: %s", motorName);
-    ImGui::SameLine();
-    ImGui::Text("Latency: %u smp (%.1f ms)", lat, latMs);
-
-    if (haveState)
-    {
-        ImGui::SameLine();
-        ImGui::Text("Voices: %d / %d", st.activeVoices,
-                    static_cast<int>(values[PL_PARAM_MAX_VOICES] + 0.5f));
-    }
-
-    if (haveState)
-    {
-        if (st.refActive)
-            ImGui::Text("Input 2: active%s  f0 %.1f Hz", st.refVoiced ? " / voiced" : "", st.refF0);
-        else
-            ImGui::TextColored(kMuted, "Input 2: inactive");
-    }
-
-    /* Peak meters. */
-    if (plugin != nullptr)
-    {
-        const float pin = plugin->telemetry().getPeakIn();
-        const float pout = plugin->telemetry().getPeakOut();
-        ImGui::Text("In");
-        ImGui::SameLine();
-        ImGui::ProgressBar(pin, ImVec2(180.0f, 0.0f));
-        ImGui::SameLine();
-        ImGui::Text("Out");
-        ImGui::SameLine();
-        ImGui::ProgressBar(pout, ImVec2(180.0f, 0.0f));
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Parameter widgets
-// ---------------------------------------------------------------------------
-
-bool PitchLabDpfUI::paramEnabled(int index) const
-{
-    const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
-    const int source = static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
-    const int reference = static_cast<int>(values[PL_PARAM_PITCH_REFERENCE] + 0.5f);
-
-    switch (index)
-    {
-    case PL_PARAM_PSYNC_WINDOW_MS:
-        return motor == 2;  // Pitch-Sync FFT
-    case PL_PARAM_MULTIRES_SHORT_FFT:
-    case PL_PARAM_MULTIRES_SPLIT_HZ:
-        return motor == 4;  // Multi-Res FFT
-    /* Formant mode and model select the LPC stage in the voice pool and are
-     * motor-independent (the LPC stage encloses whichever motor is active).
-     * Only the PSOLA-specific formant controls stay tied to PSOLA. */
-    case PL_PARAM_FORMANT_SHIFT:
-    case PL_PARAM_FORMANT_MIX:
-        return motor == 1;  // PSOLA (PRESERVE path)
-    case PL_PARAM_LPC_ORDER:
-        return motor == 1;  // PSOLA
-    case PL_PARAM_PITCH_REFERENCE:
-        return source == 2 || source == 3;  // MIDI modes
-    case PL_PARAM_FIXED_REFERENCE_NOTE:
-        return (source == 2 || source == 3) && reference == 2;
-    default:
-        return true;
-    }
-}
-
-bool PitchLabDpfUI::drawChoiceParam(int index, const char* const* items, int count)
-{
-    if (count <= 0 || items == nullptr)
-        return false;
-
-    const PL_ParamDesc* const d = pl_params_at(index);
-    if (d == nullptr)
-        return false;
-
-    int current = static_cast<int>(values[index] + 0.5f);
-    if (current < 0) current = 0;
-    if (current >= count) current = count - 1;
-
-    bool changed = false;
-    if (ImGui::Combo(d->label, &current, items, count))
-    {
-        values[index] = static_cast<float>(current);
-        setParameterValue(static_cast<uint32_t>(index), static_cast<float>(current));
-        changed = true;
-    }
-    return changed;
-}
-
-bool PitchLabDpfUI::drawParam(int index)
-{
-    const PL_ParamDesc* const d = pl_params_at(index);
-    if (d == nullptr)
-        return false;
-
-    const bool enabled = paramEnabled(index);
-    if (!enabled)
-        ImGui::BeginDisabled();
-
-    bool changed = false;
-
-    switch (d->type)
-    {
-    case PL_PARAM_BOOL:
-    {
-        bool b = values[index] > 0.5f;
-        if (ImGui::Checkbox(d->label, &b))
-        {
-            values[index] = b ? 1.0f : 0.0f;
-            setParameterValue(static_cast<uint32_t>(index), values[index]);
-            changed = true;
-        }
-        break;
-    }
-    case PL_PARAM_CHOICE:
-        changed = drawChoiceParam(index, d->choices, d->nChoices);
-        break;
-    case PL_PARAM_INT:
-    {
-        int v = static_cast<int>(std::lround(values[index]));
-        if (ImGui::SliderInt(d->label, &v, static_cast<int>(d->min), static_cast<int>(d->max)))
-        {
-            values[index] = static_cast<float>(v);
-            setParameterValue(static_cast<uint32_t>(index), values[index]);
-            changed = true;
-        }
-        break;
-    }
-    case PL_PARAM_FLOAT:
-    default:
-    {
-        float v = values[index];
-        char fmt[32];
-        std::snprintf(fmt, sizeof(fmt), "%%.2f %s", (d->unit != nullptr) ? d->unit : "");
-        if (ImGui::SliderFloat(d->label, &v, static_cast<float>(d->min),
-                               static_cast<float>(d->max), fmt))
-        {
-            values[index] = v;
-            setParameterValue(static_cast<uint32_t>(index), v);
-            changed = true;
-        }
-        break;
-    }
-    }
-
-    if (ImGui::IsItemActivated())
-        editParameter(static_cast<uint32_t>(index), true);
-    if (ImGui::IsItemDeactivatedAfterEdit())
-        editParameter(static_cast<uint32_t>(index), false);
-
-    /* Multi-Res: Auto button resets the short-FFT choice to 0 (Auto). */
-    if (index == PL_PARAM_MULTIRES_SHORT_FFT && enabled)
-    {
-        ImGui::SameLine();
-        if (ImGui::Button("Auto##multiRes"))
-        {
-            values[index] = 0.0f;
-            setParameterValue(static_cast<uint32_t>(index), 0.0f);
-            changed = true;
-        }
-    }
-
-    if (!enabled)
-        ImGui::EndDisabled();
-
-    return changed;
-}
-
-// ---------------------------------------------------------------------------
-// Tabs
-// ---------------------------------------------------------------------------
-
-void PitchLabDpfUI::drawEngineTab()
-{
-    ImGui::PushItemWidth(260.0f);
-    drawParam(PL_PARAM_ENGINE_MOTOR);
-    drawParam(PL_PARAM_FFT_SIZE);
-    drawParam(PL_PARAM_OVERSAMPLING);
-
-    int phaseLock = (plugin != nullptr) ? plugin->uiPhaseLock() : 1;
-    const char* const phaseItems[] = { "Aus", "Phase-Lock", "Gebiet" };
-    if (ImGui::Combo("Phase-Lock", &phaseLock, phaseItems, 3))
-    {
-        if (plugin != nullptr)
-            plugin->uiSetPhaseLock(phaseLock);
-    }
-
-    drawParam(PL_PARAM_PSYNC_WINDOW_MS);
-    drawParam(PL_PARAM_MULTIRES_SHORT_FFT);
-    drawParam(PL_PARAM_MULTIRES_SPLIT_HZ);
-    ImGui::PopItemWidth();
-}
-
-void PitchLabDpfUI::drawFormantTab()
-{
-    ImGui::PushItemWidth(260.0f);
-    drawParam(PL_PARAM_FORMANT_MODE);
-    drawParam(PL_PARAM_FORMANT_MODEL);
-    drawParam(PL_PARAM_FORMANT_SHIFT);
-    drawParam(PL_PARAM_FORMANT_MIX);
-    drawParam(PL_PARAM_LPC_ORDER);
-    drawParam(PL_PARAM_BEATBOX_BYPASS);
-    ImGui::PopItemWidth();
-}
-
-void PitchLabDpfUI::drawPitchMixTab()
-{
-    ImGui::PushItemWidth(260.0f);
-    drawParam(PL_PARAM_PITCH_SOURCE);
-    drawParam(PL_PARAM_PITCH_REFERENCE);
-    drawParam(PL_PARAM_FIXED_REFERENCE_NOTE);
-    drawParam(PL_PARAM_PITCH_SEMITONES);
-    drawParam(PL_PARAM_GLIDE_MS);
-    drawParam(PL_PARAM_MAX_VOICES);
-    drawParam(PL_PARAM_VOICE_MIX);
-    drawParam(PL_PARAM_SPREAD);
-    drawParam(PL_PARAM_DRY_WET);
-    ImGui::PopItemWidth();
-}
-
-void PitchLabDpfUI::drawMidiTab()
-{
-    ImGui::PushItemWidth(260.0f);
-    drawParam(PL_PARAM_PITCH_WHEEL_RANGE);
-    drawParam(PL_PARAM_VELOCITY_DEPTH);
-    drawParam(PL_PARAM_MOD_DEPTH_CENTS);
-    drawParam(PL_PARAM_AFTERTOUCH_MODE);
-    drawParam(PL_PARAM_MIDI_OUT_ENABLED);
-    drawParam(PL_PARAM_BEND_RANGE);
-    drawParam(PL_PARAM_VELOCITY_FLOOR);
-    drawParam(PL_PARAM_VELOCITY_CEILING);
-    ImGui::PopItemWidth();
-}
-
-void PitchLabDpfUI::drawDetectionTab()
-{
-    ImGui::PushItemWidth(260.0f);
-    drawParam(PL_PARAM_A4);
-    drawParam(PL_PARAM_PITCH_MIN_HZ);
-    drawParam(PL_PARAM_PITCH_MAX_HZ);
-    drawParam(PL_PARAM_CONFIDENCE_GATE);
-    drawParam(PL_PARAM_PITCH_THRESHOLD);
-    drawParam(PL_PARAM_TRACKING_RESPONSIVENESS);
-    ImGui::PopItemWidth();
-}
-
-// ---------------------------------------------------------------------------
-// Input + host callbacks
-// ---------------------------------------------------------------------------
-
 void PitchLabDpfUI::applyModifiers(uint mod)
 {
     ImGuiIO& io = ImGui::GetIO();
@@ -553,7 +1543,29 @@ void PitchLabDpfUI::applyModifiers(uint mod)
 
 void PitchLabDpfUI::handleKey(uint key, bool press)
 {
-    const ImGuiKey k = mapDpfKey(key);
+    ImGuiKey k = ImGuiKey_None;
+    if (key >= 'a' && key <= 'z') k = static_cast<ImGuiKey>(ImGuiKey_A + (key - 'a'));
+    else if (key >= 'A' && key <= 'Z') k = static_cast<ImGuiKey>(ImGuiKey_A + (key - 'A'));
+    else if (key >= '0' && key <= '9') k = static_cast<ImGuiKey>(ImGuiKey_0 + (key - '0'));
+    else
+    {
+        switch (key)
+        {
+        case DGL_NAMESPACE::kKeyBackspace: k = ImGuiKey_Backspace; break;
+        case DGL_NAMESPACE::kKeyTab:       k = ImGuiKey_Tab; break;
+        case DGL_NAMESPACE::kKeyEnter:     k = ImGuiKey_Enter; break;
+        case DGL_NAMESPACE::kKeyEscape:    k = ImGuiKey_Escape; break;
+        case DGL_NAMESPACE::kKeyDelete:    k = ImGuiKey_Delete; break;
+        case DGL_NAMESPACE::kKeySpace:     k = ImGuiKey_Space; break;
+        case DGL_NAMESPACE::kKeyHome:      k = ImGuiKey_Home; break;
+        case DGL_NAMESPACE::kKeyEnd:       k = ImGuiKey_End; break;
+        case DGL_NAMESPACE::kKeyLeft:      k = ImGuiKey_LeftArrow; break;
+        case DGL_NAMESPACE::kKeyRight:     k = ImGuiKey_RightArrow; break;
+        case DGL_NAMESPACE::kKeyUp:        k = ImGuiKey_UpArrow; break;
+        case DGL_NAMESPACE::kKeyDown:      k = ImGuiKey_DownArrow; break;
+        default: break;
+        }
+    }
     if (k != ImGuiKey_None)
         ImGui::GetIO().AddKeyEvent(k, press);
 }
@@ -564,12 +1576,13 @@ bool PitchLabDpfUI::onMouse(const MouseEvent& ev)
     ImGui::SetCurrentContext(context);
 
     int button = -1;
-    if (ev.button == 1) button = 0;       // left
-    else if (ev.button == 3) button = 2;  // middle
-    else if (ev.button == 2) button = 1;  // right
+    if (ev.button == 1) button = 0;
+    else if (ev.button == 3) button = 2;
+    else if (ev.button == 2) button = 1;
 
     ImGuiIO& io = ImGui::GetIO();
-    io.AddMousePosEvent(static_cast<float>(ev.pos.getX()), static_cast<float>(ev.pos.getY()));
+    io.AddMousePosEvent(static_cast<float>(ev.pos.getX()),
+                        static_cast<float>(ev.pos.getY()));
     if (button >= 0)
         io.AddMouseButtonEvent(button, ev.press);
     return true;
@@ -589,7 +1602,8 @@ bool PitchLabDpfUI::onScroll(const ScrollEvent& ev)
     if (context == nullptr) return false;
     ImGui::SetCurrentContext(context);
     ImGuiIO& io = ImGui::GetIO();
-    io.AddMousePosEvent(static_cast<float>(ev.pos.getX()), static_cast<float>(ev.pos.getY()));
+    io.AddMousePosEvent(static_cast<float>(ev.pos.getX()),
+                        static_cast<float>(ev.pos.getY()));
     io.AddMouseWheelEvent(static_cast<float>(ev.delta.getX()),
                           static_cast<float>(ev.delta.getY()));
     return true;
@@ -622,7 +1636,6 @@ void PitchLabDpfUI::stateChanged(const char* key, const char* value)
 {
     (void)key;
     (void)value;
-    /* The plugin keeps phaseLockMode authoritative; the UI reads it directly. */
 }
 
 END_NAMESPACE_DISTRHO
@@ -630,7 +1643,6 @@ END_NAMESPACE_DISTRHO
 // ---------------------------------------------------------------------------
 // DPF UI entry point
 // ---------------------------------------------------------------------------
-
 START_NAMESPACE_DISTRHO
 
 UI* createUI()

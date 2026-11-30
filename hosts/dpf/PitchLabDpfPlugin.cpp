@@ -524,6 +524,11 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
     if (outputs == nullptr || outputs[0] == nullptr)
         return;  // nothing to write into
 
+    /* UI preview keyboard: drain lock-free Note-On/Off events once per host
+     * block and inject them at sample offset 0. No allocation, no lock. */
+    DpfTelemetryBridge::PreviewEvent preview[16];
+    const uint32_t previewCount = bridge.popPreviewNotes(preview, 16u);
+
     /* One block snapshot per host block (allocation-free). */
     PL_ParamBlock pb {};
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -549,6 +554,22 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
 
         PL_MidiInEvent inEv[PL_INSTANCE_MAX_IN_EVENTS];
         int nIn = 0;
+        if (pos == 0)
+        {
+            for (uint32_t pi = 0; pi < previewCount
+                                  && nIn < PL_INSTANCE_MAX_IN_EVENTS; ++pi)
+            {
+                PL_MidiInEvent ev {};
+                ev.sampleOffset = 0;
+                ev.channel      = 1;
+                ev.type         = preview[pi].on ? PL_MIDIIN_NOTE_ON
+                                                 : PL_MIDIIN_NOTE_OFF;
+                ev.note         = preview[pi].note;
+                ev.velocity     = preview[pi].on ? 100 : 0;
+                ev.value        = 0;
+                inEv[nIn++] = ev;
+            }
+        }
         while (evIdx < midiEventCount && nIn < PL_INSTANCE_MAX_IN_EVENTS)
         {
             const MidiEvent& me = midiEvents[evIdx];

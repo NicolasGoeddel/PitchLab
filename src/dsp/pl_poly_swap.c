@@ -1651,6 +1651,51 @@ float pl_poly_swap_last_wet_rms(const PL_PolySwap* s)
     return (a != NULL) ? pl_poly_engine_last_wet_rms(a) : 0.0f;
 }
 
+float pl_poly_swap_bb_harm_rms(const PL_PolySwap* s)
+{
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return 0.0f;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    return (a != NULL) ? pl_poly_engine_bb_harm_rms(a) : 0.0f;
+}
+
+float pl_poly_swap_bb_perc_rms(const PL_PolySwap* s)
+{
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return 0.0f;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    return (a != NULL) ? pl_poly_engine_bb_perc_rms(a) : 0.0f;
+}
+
+float pl_poly_swap_agc_gain(const PL_PolySwap* s)
+{
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return 1.0f;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    return (a != NULL) ? pl_poly_engine_agc_gain(a) : 1.0f;
+}
+
+float pl_poly_swap_tb_env_peak(const PL_PolySwap* s)
+{
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return 0.0f;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    return (a != NULL) ? pl_poly_engine_tb_env_peak(a) : 0.0f;
+}
+
+float pl_poly_swap_voice_burst_gain(const PL_PolySwap* s, int voice)
+{
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return 1.0f;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    return (a != NULL) ? pl_poly_engine_voice_burst_gain(a, voice) : 1.0f;
+}
+
 void pl_poly_swap_get_counters(const PL_PolySwap* s, PL_PolyVoiceCounters* out)
 {
     PL_PolyEngine* a;
