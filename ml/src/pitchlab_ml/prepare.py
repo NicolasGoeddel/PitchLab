@@ -253,6 +253,7 @@ def _process_file(
     args: argparse.Namespace,
     counters: dict,
     status_counts: dict,
+    per_file_val_frac: float = 0.0,
 ) -> dict | None:
     """Frames einer Datei filtern und Paare bilden.
 
@@ -317,8 +318,29 @@ def _process_file(
     n_all = len(f0_64)
     rng_src = np.random.default_rng(_stable_seed(args.seed, path, 0))
     rng_tgt = np.random.default_rng(_stable_seed(args.seed, path, 1))
-    src = rng_src.permutation(n_all)
-    tgt = rng_tgt.permutation(n_all)
+
+    if per_file_val_frac > 0.0 and n_all >= 4:
+        # Einzel-Saenger-Ordner: leakfreier Zeitblock-Split je Datei
+        # (erste 1-frac = Training, letzte frac = Validierung, strikt getrennt).
+        cut = int(round(n_all * (1.0 - per_file_val_frac)))
+        cut = max(2, min(n_all - 2, cut))
+        src_tr = rng_src.permutation(cut)
+        tgt_tr = rng_tgt.permutation(cut)
+        src_va = rng_src.permutation(n_all - cut) + cut
+        tgt_va = rng_tgt.permutation(n_all - cut) + cut
+        src = np.concatenate([src_tr, src_va])
+        tgt = np.concatenate([tgt_tr, tgt_va])
+        psplit = np.concatenate([
+            np.zeros(len(src_tr), dtype=np.int8),
+            np.ones(len(src_va), dtype=np.int8),
+        ])
+        fsplit_local = np.zeros(n_all, dtype=np.int8)
+        fsplit_local[cut:] = 1
+    else:
+        src = rng_src.permutation(n_all)
+        tgt = rng_tgt.permutation(n_all)
+        psplit = None
+        fsplit_local = None
 
     # Sicherheitspruefung: Mindestabstand der Tonhoehen.
     interval = _interval_semitones(f0_64[src], f0_64[tgt])
@@ -329,12 +351,24 @@ def _process_file(
     counters["paare_verworfen_intervall"] += int((~valid).sum())
     src = src[valid]
     tgt = tgt[valid]
+    if psplit is not None:
+        psplit = psplit[valid]
 
     # Lange Dateien begrenzen, damit sie nicht dominieren.
     if args.max_pairs_per_file > 0 and len(src) > args.max_pairs_per_file:
         counters["paare_verworfen_limit"] += len(src) - args.max_pairs_per_file
-        src = src[: args.max_pairs_per_file]
-        tgt = tgt[: args.max_pairs_per_file]
+        if psplit is not None:
+            tr_idx = np.flatnonzero(psplit == 0)
+            va_idx = np.flatnonzero(psplit == 1)
+            max_va = max(1, int(round(args.max_pairs_per_file * per_file_val_frac)))
+            max_tr = max(1, args.max_pairs_per_file - max_va)
+            keep_idx = np.concatenate([tr_idx[:max_tr], va_idx[:max_va]])
+            src = src[keep_idx]
+            tgt = tgt[keep_idx]
+            psplit = psplit[keep_idx]
+        else:
+            src = src[: args.max_pairs_per_file]
+            tgt = tgt[: args.max_pairs_per_file]
 
     return {
         "k": k,
@@ -344,6 +378,8 @@ def _process_file(
         "rms": rms,
         "src": src.astype(np.int64),
         "tgt": tgt.astype(np.int64),
+        "psplit": psplit,
+        "fsplit": fsplit_local,
     }
 
 
@@ -381,7 +417,14 @@ def prepare_rate(rate: int, args: argparse.Namespace) -> dict:
     plan_set = set(plan)
 
     val_singers, all_singers = _singer_split(plan, args.seed, args.val_singer_fraction)
-    print(f"[{rate}] Validierungs-Saenger: {sorted(val_singers)}", flush=True)
+    per_file_val_frac = 0.0
+    if len(all_singers) < 2 and args.val_singer_fraction > 0.0:
+        per_file_val_frac = max(0.05, min(0.45, float(args.val_singer_fraction)))
+        print(f"[{rate}] Kein Mehr-Saenger-Verzeichnis -> leakfreier "
+              f"Zeitblock-Split je Datei ({per_file_val_frac * 100:.0f} % Validierung)",
+              flush=True)
+    else:
+        print(f"[{rate}] Validierungs-Saenger: {sorted(val_singers)}", flush=True)
 
     meta = {p: _parse_meta(p) for p in plan}
     path_ids = {p: i for i, p in enumerate(plan)}
@@ -401,7 +444,8 @@ def prepare_rate(rate: int, args: argparse.Namespace) -> dict:
             continue
         if processed >= total:  # alle Plan-Dateien gesehen (z. B. --limit)
             break
-        res = _process_file(path, df, rate, args, counters, status_counts)
+        res = _process_file(path, df, rate, args, counters, status_counts,
+                            per_file_val_frac=per_file_val_frac)
         pid = path_ids[path]
         switch = 1 if meta[path]["sänger"] in val_singers else 0
 
@@ -427,17 +471,28 @@ def prepare_rate(rate: int, args: argparse.Namespace) -> dict:
             "rms": res["rms"],
             "pid": np.full(n, pid, dtype=np.int32),
         })
-        frame_split.append(np.full(n, switch, dtype=np.int8))
+        if res["fsplit"] is not None:
+            frame_split.append(res["fsplit"])
+        else:
+            frame_split.append(np.full(n, switch, dtype=np.int8))
 
         if len(res["src"]):
             pair_src.append(res["src"] + offset)
             pair_tgt.append(res["tgt"] + offset)
-            pair_split.append(np.full(len(res["src"]), switch, dtype=np.int8))
-            counters["paare_behalten"] += len(res["src"])
-            if switch:
-                counters["paare_validierung"] += len(res["src"])
+            if res["psplit"] is not None:
+                ps = res["psplit"]
+                pair_split.append(ps)
+                n_val_p = int((ps == 1).sum())
+                n_tr_p = len(ps) - n_val_p
+                counters["paare_validierung"] += n_val_p
+                counters["paare_training"] += n_tr_p
             else:
-                counters["paare_training"] += len(res["src"])
+                pair_split.append(np.full(len(res["src"]), switch, dtype=np.int8))
+                if switch:
+                    counters["paare_validierung"] += len(res["src"])
+                else:
+                    counters["paare_training"] += len(res["src"])
+            counters["paare_behalten"] += len(res["src"])
         offset += n
         counters["dateien_gelesen"] += 1
         processed += 1

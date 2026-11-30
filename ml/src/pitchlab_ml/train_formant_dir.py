@@ -167,6 +167,8 @@ def main(argv: list[str] | None = None) -> int:
             "--rate", str(args.rate),
             "--datasets-dir", str(work),
             "--out-dir", str(pairs_dir),
+            "--max-pairs-per-file", "0",
+            "--val-singer-fraction", "0.20",
             "--overwrite",
         ])
         prepare_rate(args.rate, pargs)

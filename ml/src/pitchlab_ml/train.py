@@ -595,11 +595,8 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
             "val_db_null": round(null_loss, 4),
         })
         dt_epoch = time.perf_counter() - t_epoch
-        print(f"[{rate}] Epoche {epoch:4d} | train {train_loss:.4f} dB | "
-              f"val {val_loss:.4f} dB (Null {null_loss:.4f}) | {dt_epoch:.1f} s",
-              flush=True)
-
-        if val_loss < best["val_loss"] - 1e-6:
+        is_best = val_loss < best["val_loss"] - 1e-6
+        if is_best:
             best = {
                 "val_loss": val_loss,
                 "epoch": epoch,
@@ -608,16 +605,19 @@ def train_rate(rate: int, args: argparse.Namespace) -> dict:
             }
             patience = 0
             write_checkpoint(epoch, val_loss, train_loss)
-            if args.verbose:
-                print(f"[{rate}] Checkpoint: Epoche {epoch}, "
-                      f"val {val_loss:.4f} dB -> {model_path.name}", flush=True)
         else:
             patience += 1
-            if patience >= args.patience:
-                print(f"[{rate}] Early Stopping nach Epoche {epoch} "
-                      f"(beste Epoche {best['epoch']}, Geduld {args.patience})",
-                      flush=True)
-                break
+
+        best_tag = " *BEST* (Checkpoint gespeichert)" if is_best else ""
+        print(f"[{rate}] Epoche {epoch:4d} | train {train_loss:.4f} dB | "
+              f"val {val_loss:.4f} dB (Null {null_loss:.4f}) | {dt_epoch:.1f} s{best_tag}",
+              flush=True)
+
+        if not is_best and patience >= args.patience:
+            print(f"[{rate}] Early Stopping nach Epoche {epoch} "
+                  f"(beste Epoche {best['epoch']}, Geduld {args.patience})",
+                  flush=True)
+            break
 
     if best["state"] is not None:
         model.load_state_dict(best["state"])
