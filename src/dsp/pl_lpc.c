@@ -2056,39 +2056,41 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 l->onsetHoldLeft = (int)(0.030 * l->sampleRate);
                 gEnd = gStart;
             }
-            /* Attack-Sperre UNABHAENGIG vom Regelzweig: ueberschreitet der
-             * aktuelle (unskalierte) Block 1.8x Eingang, wird NUR dieser Block
-             * zusaetzlich heruntergezogen. `gainCur` bleibt unberuehrt, sonst
-             * entstuende ein Ducking des Folge-Vokals (S2b/S3a). Der NN-Filter
-             * schwingt bei Down-Pitch transient bis +30..40 dB auf; hier wird
-             * daraus <= +5 dB ueber Eingangs-RMS. Sofort nach unten, ~8 ms
-             * Erholung nach oben. */
+            /* Attack-Sperre UNABHAENGIG vom Regelzweig: stetige Kennlinie ab
+             * 2.0x Eingangs-RMS (keine harte 2.5->1.5-Abrisskante), sanft ueber
+             * die 128 Samples des Blocks heruntergerampt (klickfrei!) und
+             * weich (12 ms) wieder erholt. */
             {
+                const double bgStart = l->burstGain;
                 double need = 1.0;
-                if (rmsInRef > 1.0e-5 && blockOutRms * gStart > 2.5 * rmsInRef
+                if (rmsInRef > 1.0e-5 && blockOutRms * gStart > 2.0 * rmsInRef
                     && gStart > 1.0e-9) {
-                    need = (1.5 * rmsInRef) / (blockOutRms * gStart);
+                    need = (2.0 * rmsInRef) / (blockOutRms * gStart);
                     if (need < 0.02) need = 0.02;
                     if (need > 1.0)  need = 1.0;
                 }
-                if (need < l->burstGain) {
-                    l->burstGain = need;              /* sofort sperren */
+                if (need < bgStart) {
+                    l->burstGain = need;
                 } else {
                     const double cUp = 1.0 - exp(-(double)nSamples
-                                                 / (0.002 * l->sampleRate));
-                    l->burstGain += (need - l->burstGain) * cUp;
+                                                 / (0.012 * l->sampleRate));
+                    l->burstGain = bgStart + (need - bgStart) * cUp;
                     if (l->burstGain > 1.0) l->burstGain = 1.0;
                 }
+                /* Ausgangshuelle fuer den NAECHSTEN Block (20 ms, wie bisher). */
+                if (isfinite(blockOutRms)) {
+                    const double cOut = 1.0 - exp(-(double)nSamples / (0.020 * l->sampleRate));
+                    l->rmsOut += (blockOutRms - l->rmsOut) * cOut;
+                }
+                if (l->onsetHoldLeft > 0)
+                    l->onsetHoldLeft = (l->onsetHoldLeft > nSamples)
+                        ? (l->onsetHoldLeft - nSamples) : 0;
+                l->gainCur = gEnd;
+                /* Gesamtverstaerkung (gainCur * burstGain) ueber den Block
+                 * C0-stetig von gStart*bgStart nach gEnd*burstGain rampen. */
+                gStart *= bgStart;
+                gEnd   *= l->burstGain;
             }
-            /* Ausgangshuelle fuer den NAECHSTEN Block (20 ms, wie bisher). */
-            if (isfinite(blockOutRms)) {
-                const double cOut = 1.0 - exp(-(double)nSamples / (0.020 * l->sampleRate));
-                l->rmsOut += (blockOutRms - l->rmsOut) * cOut;
-            }
-            if (l->onsetHoldLeft > 0)
-                l->onsetHoldLeft = (l->onsetHoldLeft > nSamples)
-                    ? (l->onsetHoldLeft - nSamples) : 0;
-            l->gainCur = gEnd;
         }
         l->rmsInPrev = rmsInRef;
         l->accOut = 0.0;
@@ -2101,7 +2103,7 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 ? gStart + (gEnd - gStart) * ((double)(i + 1) / (double)nSamples)
                 : gEnd;
             for (ch = 0; ch < l->nChannels; ++ch) {
-                double scaled = l->synBuf[ch][i] * gSample * l->burstGain;
+                double scaled = l->synBuf[ch][i] * gSample;
                 if (!isfinite(scaled))
                     scaled = 0.0;
                 if (out[ch] != NULL)
