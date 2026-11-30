@@ -368,14 +368,18 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
 
     const char* const tabs[TabCount] =
         { "Pitch & Piano", "Spektrum & Formant", "Wasserfall", "Engine X-Ray" };
+    const char* const tabsShort[TabCount] =
+        { "Pitch", "Spektrum", "Wasserfall", "X-Ray" };
+    const bool narrow = size.x < 900.0f;
     float x = pos.x + 8.0f;
     ImGui::PushID("stageTabs");
     for (int i = 0; i < TabCount; ++i)
     {
-        const float w = textWidth(tabs[i], 11.5f, uiFont()) + 16.0f;
+        const char* const tabLabel = narrow ? tabsShort[i] : tabs[i];
+        const float w = textWidth(tabLabel, 11.5f, uiFont()) + 18.0f;
         ImGui::PushID(i);
-        if (segButton(dl, "##tab", ImVec2(x, pos.y + 5.0f),
-                      ImVec2(w, 21.0f), tabs[i], tab_ == i, t.cyan))
+        if (segButton(dl, "##tab", ImVec2(x, pos.y + 2.0f),
+                      ImVec2(w, 26.0f), tabLabel, tab_ == i, t.cyan))
             setTab(i);
         ImGui::PopID();
         x += w + 2.0f;
@@ -386,50 +390,57 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
     const float right = pos.x + size.x - 8.0f;
     if (tab_ == TabPitch)
     {
-        const float tw = textWidth("6 s History · Klaviatur klickbar", 10.0f, monoFont());
-        text(dl, ImVec2(right - tw, pos.y + 9.0f), t.textMuted,
-             "6 s History · Klaviatur klickbar", 10.0f, monoFont());
+        const char* const hint = narrow ? "6 s History"
+                                        : "6 s History · Klaviatur klickbar";
+        const float tw = textWidth(hint, 10.0f, monoFont());
+        text(dl, ImVec2(right - tw, pos.y + 9.0f), t.textMuted, hint, 10.0f,
+             monoFont());
     }
     else if (tab_ == TabSpectrum)
     {
         const char* const bins[3] = { "Aus", "Kollisionen", "Alle Bins" };
-        float w = 176.0f;
+        float w = narrow ? 168.0f : 210.0f;
         const float segX = right - w;
         text(dl, ImVec2(segX - 56.0f, pos.y + 9.0f), t.textMuted, "FFT Bins:",
              10.0f, monoFont());
-        segmented("specBins", ImVec2(segX, pos.y + 5.0f), ImVec2(w, 21.0f), bins,
+        segmented("specBins", ImVec2(segX, pos.y + 2.0f), ImVec2(w, 26.0f), bins,
                   3, &binsMode_, t.amber);
 
-        float lx = segX - 64.0f;
-        ImGui::PushID("specLayers");
-        if (segButton(dl, "##in", ImVec2(lx, pos.y + 6.0f), ImVec2(18, 18),
-                      "I", showIn_, t.blue))
-            showIn_ = !showIn_;
-        if (segButton(dl, "##out", ImVec2(lx - 20.0f, pos.y + 6.0f), ImVec2(18, 18),
-                      "O", showOut_, t.emerald))
-            showOut_ = !showOut_;
-        if (segButton(dl, "##src", ImVec2(lx - 40.0f, pos.y + 6.0f), ImVec2(18, 18),
-                      "S", showSrcK_, t.cyan))
-            showSrcK_ = !showSrcK_;
-        if (segButton(dl, "##nn", ImVec2(lx - 60.0f, pos.y + 6.0f), ImVec2(18, 18),
-                      "N", showNnK_, t.violet))
-            showNnK_ = !showNnK_;
-        ImGui::PopID();
+        if (!narrow)
+        {
+            float lx = segX - 64.0f;
+            ImGui::PushID("specLayers");
+            if (segButton(dl, "##in", ImVec2(lx, pos.y + 5.0f), ImVec2(20, 20),
+                          "I", showIn_, t.blue))
+                showIn_ = !showIn_;
+            if (segButton(dl, "##out", ImVec2(lx - 22.0f, pos.y + 5.0f), ImVec2(20, 20),
+                          "O", showOut_, t.emerald))
+                showOut_ = !showOut_;
+            if (segButton(dl, "##src", ImVec2(lx - 44.0f, pos.y + 5.0f), ImVec2(20, 20),
+                          "S", showSrcK_, t.cyan))
+                showSrcK_ = !showSrcK_;
+            if (segButton(dl, "##nn", ImVec2(lx - 66.0f, pos.y + 5.0f), ImVec2(20, 20),
+                          "N", showNnK_, t.violet))
+                showNnK_ = !showNnK_;
+            ImGui::PopID();
+        }
     }
     else if (tab_ == TabWaterfall)
     {
         const char* const src[3] = { "Output", "Input 1", "Harm/Perc" };
-        const float w = 210.0f;
-        text(dl, ImVec2(right - w - 66.0f, pos.y + 9.0f), t.textMuted,
+        const float w = narrow ? 190.0f : 210.0f;
+        text(dl, ImVec2(right - w - 62.0f, pos.y + 9.0f), t.textMuted,
              "Quelle:", 10.0f, monoFont());
-        segmented("wfSource", ImVec2(right - w, pos.y + 5.0f), ImVec2(w, 21.0f),
+        segmented("wfSource", ImVec2(right - w, pos.y + 2.0f), ImVec2(w, 26.0f),
                   src, 3, &wfSource_, t.cyan);
     }
     else
     {
-        const float tw = textWidth("Atomarer PL_UiState · 60 Hz lock-free", 10.0f, monoFont());
-        text(dl, ImVec2(right - tw, pos.y + 9.0f), t.textMuted,
-             "Atomarer PL_UiState · 60 Hz lock-free", 10.0f, monoFont());
+        const char* const hint = narrow ? "PL_UiState · 60 Hz"
+                                        : "Atomarer PL_UiState · 60 Hz lock-free";
+        const float tw = textWidth(hint, 10.0f, monoFont());
+        text(dl, ImVec2(right - tw, pos.y + 9.0f), t.textMuted, hint, 10.0f,
+             monoFont());
     }
 }
 
@@ -452,9 +463,34 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
     panel(dl, tlMin, tlMax, t.bgInput, t.border, 3.0f, 1.0f);
 
     const float h = kbdMax.y - kbdMin.y;
+
+    /* Range-fitting: a full C2..C6 keyboard is only usable when the stage is
+     * tall. On the default/min window show two octaves around the detected or
+     * currently sounding note. */
+    int loNote = 36, hiNote = 84;
+    if (h < 300.0f)
+    {
+        int center = 60;
+        if (ui.voiced && ui.note >= 0)
+            center = ui.note;
+        else
+        {
+            for (int v = 0; v < 16; ++v)
+                if (ui.voiceState[v] != 0 && ui.voiceNote[v] >= 0)
+                {
+                    center = ui.voiceNote[v];
+                    break;
+                }
+        }
+        loNote = (center / 12) * 12 - 12;
+        if (loNote < 24) loNote = 24;
+        if (loNote > 72) loNote = 72;
+        hiNote = loNote + 24;
+    }
+
     int whiteNotes[64];
     int nWhite = 0;
-    for (int n = 36; n <= 84; ++n)
+    for (int n = loNote; n <= hiNote && nWhite < 64; ++n)
         if (isWhiteKey(n))
             whiteNotes[nWhite++] = n;
     const float whiteH = h / static_cast<float>(nWhite);
@@ -495,7 +531,7 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
     {
         const int note = whiteNotes[i];
         const int upper = note + 1;
-        if (upper > 84 || isWhiteKey(upper))
+        if (upper > hiNote || isWhiteKey(upper))
             continue;
         const float boundaryY = kbdMax.y - whiteH * static_cast<float>(i + 1);
         const float bh = whiteH * 0.62f;
@@ -529,7 +565,7 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         clickedNote = whiteNotes[wi];
         const float boundaryY = kbdMax.y - whiteH * static_cast<float>(wi + 1);
         const int upper = whiteNotes[wi] + 1;
-        if (upper <= 84 && !isWhiteKey(upper)
+        if (upper <= hiNote && !isWhiteKey(upper)
             && mp.x < kbdMin.x + (kbdMax.x - kbdMin.x) * 0.62f
             && std::fabs(mp.y - boundaryY) < whiteH * 0.32f)
             clickedNote = upper;
@@ -1116,46 +1152,57 @@ void DpfVizStage::drawXray(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         char v[24];
         const float burstDb = linearToDb(ui.lpcBurstGain);
         std::snprintf(v, sizeof(v), "%.1f dB", burstDb);
-        drawMeterRow(dl, ImVec2(mx, c3.y + 28.0f), mw, "LPC Attack-Guard", v,
+        drawMeterRow(dl, ImVec2(mx, c3.y + 26.0f), mw, "LPC Attack-Guard", v,
                      clampf(-burstDb / 30.0f, 0.0f, 1.0f), t.violet);
         const float agcDb = linearToDb(ui.agcGain);
         std::snprintf(v, sizeof(v), "%.1f dB", agcDb);
-        drawMeterRow(dl, ImVec2(mx, c3.y + 54.0f), mw, "AUTO_AGC Regelung", v,
+        drawMeterRow(dl, ImVec2(mx, c3.y + 50.0f), mw, "AUTO_AGC Regelung", v,
                      clampf((agcDb + 24.0f) / 36.0f, 0.0f, 1.0f), t.emerald);
         const float peak = (host.vizTelemetry() != nullptr)
                            ? host.vizTelemetry()->getPeakOut() : 0.0f;
         std::snprintf(v, sizeof(v), "%s", (peak > 0.99f) ? "HIT" : "OK");
-        drawMeterRow(dl, ImVec2(mx, c3.y + 80.0f), mw, "Peak-Limiter (-0.3 dBFS)", v,
+        drawMeterRow(dl, ImVec2(mx, c3.y + 74.0f), mw, "Peak-Limiter (-0.3 dBFS)", v,
                      clampf(peak, 0.0f, 1.0f), t.rose);
 
         /* Transient bypass LED. */
-        led(dl, ImVec2(mx + 5.0f, c3.y + 112.0f), 3.5f, t.amber,
+        led(dl, ImVec2(mx + 5.0f, c3.y + 100.0f), 3.5f, t.amber,
             ui.transientBypassEnv > 1.0e-4f);
-        text(dl, ImVec2(mx + 14.0f, c3.y + 106.0f), t.textSecond,
+        text(dl, ImVec2(mx + 14.0f, c3.y + 94.0f), t.textSecond,
              "TransientBypass aktiv", 10.0f, uiFont());
 
-        const float by = c3.y + 128.0f;
+        const float by = c3.y + 112.0f;
         std::snprintf(v, sizeof(v), "%d %%",
                       static_cast<int>(ui.modWheelIn * 100.0f + 0.5f));
         drawMeterRow(dl, ImVec2(mx, by), mw, "CC1 Mod-Wheel", v,
                      clampf(ui.modWheelIn, 0.0f, 1.0f), t.cyan);
         std::snprintf(v, sizeof(v), "%d %%",
                       static_cast<int>(ui.aftertouchIn * 100.0f + 0.5f));
-        drawMeterRow(dl, ImVec2(mx, by + 26.0f), mw, "Aftertouch (Ch/Poly)", v,
+        drawMeterRow(dl, ImVec2(mx, by + 24.0f), mw, "Aftertouch (Ch/Poly)", v,
                      clampf(ui.aftertouchIn, 0.0f, 1.0f), t.amber);
 
+        const bool tallXray = sh.y >= 210.0f;
         char pb[48];
         std::snprintf(pb, sizeof(pb), "Pitch-Wheel: %+.2f", ui.pitchWheelIn);
-        text(dl, ImVec2(mx, by + 52.0f), t.textSecond, pb, 10.0f, monoFont());
-        textRight(dl, ImVec2(c3.x + w3 - 8.0f, by + 52.0f),
-                  ui.sustainIn ? t.emerald : t.textMuted,
-                  ui.sustainIn ? "CC64 Sustain: AN" : "CC64 Sustain: AUS",
-                  10.0f, monoFont());
-
-        led(dl, ImVec2(mx + 5.0f, by + 70.0f), 3.5f, t.rose,
-            peak > 0.99f);
-        text(dl, ImVec2(mx + 14.0f, by + 64.0f), t.textSecond,
-             "Limiter-Ceiling", 10.0f, uiFont());
+        text(dl, ImVec2(mx, by + (tallXray ? 48.0f : 46.0f)), t.textSecond,
+             pb, 10.0f, monoFont());
+        if (tallXray)
+        {
+            textRight(dl, ImVec2(c3.x + w3 - 8.0f, by + 48.0f),
+                      ui.sustainIn ? t.emerald : t.textMuted,
+                      ui.sustainIn ? "CC64 Sustain: AN" : "CC64 Sustain: AUS",
+                      10.0f, monoFont());
+            led(dl, ImVec2(mx + 5.0f, by + 64.0f), 3.5f, t.rose,
+                peak > 0.99f);
+            text(dl, ImVec2(mx + 14.0f, by + 58.0f), t.textSecond,
+                 "Limiter-Ceiling", 10.0f, uiFont());
+        }
+        else
+        {
+            text(dl, ImVec2(mx, by + 62.0f),
+                 ui.sustainIn ? t.emerald : t.textMuted,
+                 ui.sustainIn ? "Sustain: AN" : "Sustain: AUS",
+                 10.0f, monoFont());
+        }
     }
 }
 

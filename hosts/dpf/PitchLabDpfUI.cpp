@@ -3,6 +3,7 @@
  */
 #include "PitchLabDpfUI.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -346,7 +347,8 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
         ImGui::SameLine(0.0f, 6.0f);
         ImGui::TextColored(toVec4(theme().amber), "SWAP");
     }
-    ImGui::SetCursorScreenPos(ImVec2(labelPos.x, labelPos.y + 18.0f));
+    ImGui::SetCursorScreenPos(ImVec2(labelPos.x,
+                                    labelPos.y + ImGui::GetTextLineHeight() + 4.0f));
 
     ImGui::SetNextItemWidth(width);
     if (d->type == PL_PARAM_INT)
@@ -401,16 +403,17 @@ void PitchLabDpfUI::drawLabeledSegmented(const char* label, int index,
         ImGui::TextColored(toVec4(theme().amber), "SWAP");
     }
 
-    const ImVec2 start(labelPos.x, labelPos.y + 18.0f);
+    const ImVec2 start(labelPos.x,
+                       labelPos.y + ImGui::GetTextLineHeight() + 4.0f);
     int cur = static_cast<int>(values[index] + 0.5f);
     if (cur < 0) cur = 0;
     if (cur >= d->nChoices) cur = d->nChoices - 1;
-    if (segmented("##seg", start, ImVec2(width, 21.0f), d->choices, d->nChoices,
+    if (segmented("##seg", start, ImVec2(width, 25.0f), d->choices, d->nChoices,
                   &cur, color, en))
     {
         setParamValue(index, static_cast<float>(cur));
     }
-    ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + 25.0f));
+    ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + 29.0f));
     ImGui::PopID();
     if (!en) ImGui::EndDisabled();
 }
@@ -432,7 +435,8 @@ void PitchLabDpfUI::drawLabeledCombo(const char* label, int index, ImU32 color,
         ImGui::SameLine(0.0f, 6.0f);
         ImGui::TextColored(toVec4(theme().amber), "SWAP");
     }
-    ImGui::SetCursorScreenPos(ImVec2(labelPos.x, labelPos.y + 18.0f));
+    ImGui::SetCursorScreenPos(ImVec2(labelPos.x,
+                                    labelPos.y + ImGui::GetTextLineHeight() + 4.0f));
     ImGui::SetNextItemWidth(width);
     int cur = static_cast<int>(values[index] + 0.5f);
     if (cur < 0) cur = 0;
@@ -452,7 +456,17 @@ void PitchLabDpfUI::drawParamControl(int index, ImU32 color, float width)
 
     if (d->type == PL_PARAM_CHOICE)
     {
-        if (d->nChoices <= 4)
+        bool shortLabels = true;
+        for (int i = 0; i < d->nChoices; ++i)
+        {
+            const char* const s = (d->choices != nullptr) ? d->choices[i] : nullptr;
+            if (s == nullptr || std::strlen(s) > 10)
+            {
+                shortLabels = false;
+                break;
+            }
+        }
+        if (d->nChoices <= 4 && shortLabels)
             drawLabeledSegmented(d->label, index, color, width);
         else
             drawLabeledCombo(d->label, index, color, width);
@@ -466,12 +480,13 @@ void PitchLabDpfUI::drawParamControl(int index, ImU32 color, float width)
         ImGui::PushID(index);
         const ImVec2 labelPos = ImGui::GetCursorScreenPos();
         ImGui::TextUnformatted(d->label);
-        const ImVec2 start(labelPos.x, labelPos.y + 18.0f);
+        const ImVec2 start(labelPos.x,
+                           labelPos.y + ImGui::GetTextLineHeight() + 4.0f);
         const char* items[2] = { "Aus", "An" };
         int cur = values[index] > 0.5f ? 1 : 0;
-        if (segmented("##b", start, ImVec2(width, 21.0f), items, 2, &cur, color, en))
+        if (segmented("##b", start, ImVec2(width, 25.0f), items, 2, &cur, color, en))
             setParamValue(index, cur ? 1.0f : 0.0f);
-        ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + 25.0f));
+        ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + 29.0f));
         ImGui::PopID();
         if (!en) ImGui::EndDisabled();
         return;
@@ -638,6 +653,9 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
         "1. Input & Detect", "2. Beatbox Pre", "3. Pitch & Voices",
         "4. Engine Motor", "5. Formant", "6. Mix & Out"
     };
+    static const char* const titlesShort[6] = {
+        "1. Input", "2. Beatbox", "3. Pitch", "4. Engine", "5. Formant", "6. Mix"
+    };
     static const ImU32 colors[6] = {
         IM_COL32(0x22, 0xD3, 0xEE, 255), IM_COL32(0xF5, 0x9E, 0x0B, 255),
         IM_COL32(0x34, 0xD3, 0x99, 255), IM_COL32(0x22, 0xD3, 0xEE, 255),
@@ -650,6 +668,7 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
     const float gap = 6.0f;
     const float cardW = (size.x - 5.0f * gap) / 6.0f;
     const float cardH = size.y - 2.0f;
+    const bool compactChain = size.x < 900.0f;
 
     char v0[32], s0[64], v1[32], s1[64], v2[40], s2[64];
     char v3[40], s3[64], v4[40], s4[64], v5[32], s5[64];
@@ -758,20 +777,37 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
 
         dl->PushClipRect(pmin, pmax, true);
         led(dl, ImVec2(pmin.x + 10.0f, pmin.y + 11.0f), 2.8f, colors[i], true);
-        text(dl, ImVec2(pmin.x + 17.0f, pmin.y + 5.0f), t.textSecond, titles[i],
-             10.0f);
+        text(dl, ImVec2(pmin.x + 17.0f, pmin.y + 5.0f), t.textSecond,
+             compactChain ? titlesShort[i] : titles[i], 10.0f);
 
         text(dl, ImVec2(pmin.x + 8.0f, pmin.y + 21.0f), colors[i], vals[i],
              11.0f, monoFont());
-        text(dl, ImVec2(pmin.x + 8.0f, pmin.y + 38.0f), t.textMuted, subs[i],
-             9.0f, monoFont());
+        if (!compactChain)
+            text(dl, ImVec2(pmin.x + 8.0f, pmin.y + 38.0f), t.textMuted, subs[i],
+                 9.0f, monoFont());
         dl->PopClipRect();
 
+        const bool hasToggle = (i == 1 || i == 4);
+        const ImVec2 togMin(pmax.x - 48.0f, pmin.y + 4.0f);
+        const ImVec2 togSize(42.0f, 18.0f);
+        const bool overToggle = hasToggle
+            && ImGui::IsMouseHoveringRect(togMin,
+                   ImVec2(togMin.x + togSize.x, togMin.y + togSize.y));
+
         ImGui::PushID(i);
-        ImGui::SetCursorScreenPos(pmin);
-        ImGui::InvisibleButton("##card", ImVec2(cardW, cardH));
-        const bool hovered = ImGui::IsItemHovered();
-        const bool cardClicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+
+        /* If the pointer is over the quick toggle, do not submit the card
+         * button on the press frame. Otherwise the full-card InvisibleButton
+         * becomes the active item and the toggle never receives the click. */
+        bool hovered = false;
+        bool cardClicked = false;
+        if (!(overToggle && ImGui::IsMouseClicked(ImGuiMouseButton_Left)))
+        {
+            ImGui::SetCursorScreenPos(pmin);
+            ImGui::InvisibleButton("##card", ImVec2(cardW, cardH));
+            hovered = ImGui::IsItemHovered();
+            cardClicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+        }
         if (hovered && !active)
             dl->AddRect(pmin, pmax, t.borderStrong, 3.0f, 0, 1.0f);
 
@@ -779,8 +815,7 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
         if (i == 1)
         {
             const bool on = values[PL_PARAM_BEATBOX_BYPASS] > 0.5f;
-            toggleClicked = segButton(dl, "##bbTog",
-                ImVec2(pmax.x - 38.0f, pmin.y + 7.0f), ImVec2(31.0f, 14.0f),
+            toggleClicked = segButton(dl, "##bbTog", togMin, togSize,
                 on ? "AN" : "AUS", on, theme().amber);
             if (toggleClicked)
                 setParamValue(PL_PARAM_BEATBOX_BYPASS, on ? 0.0f : 1.0f);
@@ -788,8 +823,7 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
         else if (i == 4)
         {
             const bool on = values[PL_PARAM_FORMANT_MODE] > 0.5f;
-            toggleClicked = segButton(dl, "##fmTog",
-                ImVec2(pmax.x - 38.0f, pmin.y + 7.0f), ImVec2(31.0f, 14.0f),
+            toggleClicked = segButton(dl, "##fmTog", togMin, togSize,
                 on ? "AN" : "AUS", on, theme().violet);
             if (toggleClicked)
                 setParamValue(PL_PARAM_FORMANT_MODE, on ? 0.0f : 1.0f);
@@ -827,12 +861,14 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
 
     /* Pitch Source. */
     {
-        const float w = avail * 0.17f;
+        const float w = avail * 0.20f;
         text(dl, ImVec2(x, y), t.textSecond, "Pitch Source", 9.5f);
         int cur = static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
-        const PL_ParamDesc* d = pl_params_at(PL_PARAM_PITCH_SOURCE);
-        if (d != nullptr && segmented("qbSource", ImVec2(x, y + 13.0f),
-                ImVec2(w, 21.0f), d->choices, d->nChoices, &cur, t.cyan))
+        if (cur < 0) cur = 0;
+        if (cur > 3) cur = 3;
+        static const char* const qbSources[4] = { "FREE", "In 2", "Mono", "Poly" };
+        if (segmented("qbSource", ImVec2(x, y + 16.0f), ImVec2(w, 25.0f),
+                      qbSources, 4, &cur, t.cyan))
             setParamValue(PL_PARAM_PITCH_SOURCE, static_cast<float>(cur));
         x += w;
     }
@@ -866,7 +902,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
         text(dl, ImVec2(x, y), t.textSecond, "Engine Motor", 9.5f);
         const PL_ParamDesc* d = pl_params_at(PL_PARAM_ENGINE_MOTOR);
         int cur = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
-        ImGui::SetCursorScreenPos(ImVec2(x, y + 13.0f));
+        ImGui::SetCursorScreenPos(ImVec2(x, y + 16.0f));
         ImGui::SetNextItemWidth(w);
         if (d != nullptr && ImGui::Combo("##qbEngine", &cur, d->choices,
                                          d->nChoices))
@@ -885,8 +921,11 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
         textRight(dl, ImVec2(x + w, y), t.violet, model, 9.0f, monoFont());
         int cur = static_cast<int>(values[PL_PARAM_FORMANT_MODE] + 0.5f);
         const PL_ParamDesc* d = pl_params_at(PL_PARAM_FORMANT_MODE);
-        if (d != nullptr && segmented("qbFormant", ImVec2(x, y + 13.0f),
-                ImVec2(w, 21.0f), d->choices, d->nChoices, &cur, t.violet))
+        if (cur < 0) cur = 0;
+        if (cur > 2) cur = 2;
+        static const char* const qbFormant[3] = { "Aus", "Bew.", "Entf." };
+        if (segmented("qbFormant", ImVec2(x, y + 16.0f), ImVec2(w, 25.0f),
+                      qbFormant, 3, &cur, t.violet))
             setParamValue(PL_PARAM_FORMANT_MODE, static_cast<float>(cur));
         x += w;
     }
@@ -898,7 +937,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
         text(dl, ImVec2(x, y), t.textSecond, "Beatbox Bypass", 9.5f);
         const PL_ParamDesc* d = pl_params_at(PL_PARAM_BEATBOX_BYPASS);
         int cur = static_cast<int>(values[PL_PARAM_BEATBOX_BYPASS] + 0.5f);
-        ImGui::SetCursorScreenPos(ImVec2(x, y + 13.0f));
+        ImGui::SetCursorScreenPos(ImVec2(x, y + 16.0f));
         ImGui::SetNextItemWidth(w);
         if (d != nullptr && ImGui::Combo("##qbBeatbox", &cur, d->choices,
                                          d->nChoices))
@@ -948,14 +987,14 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
     const bool narrow = size.x < 980.0f;
 
     float x = pos.x + 8.0f;
-    const float ty = pos.y + 5.0f;
+    const float ty = pos.y + 3.0f;
     ImGui::PushID("deckTabs");
     for (int i = 0; i < DeckCount; ++i)
     {
         const char* const label = narrow ? tabsShort[i] : tabs[i];
         const float w = textWidth(label, 11.0f) + 18.0f;
         ImGui::PushID(i);
-        if (segButton(dl, "##dt", ImVec2(x, ty), ImVec2(w, 21.0f), label,
+        if (segButton(dl, "##dt", ImVec2(x, ty), ImVec2(w, 26.0f), label,
                       deckTab_ == i, t.cyan))
         {
             deckTab_ = i;
@@ -974,16 +1013,27 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
         else
             std::snprintf(help, sizeof(help), "? Hilfe: %s", tabName(deckTab_));
         const char* const matrixLabel = narrow ? "Parameter (35)"
-                                               : "≡ Parameter-Matrix (35)";
+                                               : "   Parameter-Matrix (35)";
+        const float iconW = narrow ? 0.0f : 18.0f;
         const float hw = textWidth(help, 10.5f) + 16.0f;
-        const float mw = textWidth(matrixLabel, 10.5f, monoFont()) + 16.0f;
+        const float mw = textWidth(matrixLabel, 10.5f, monoFont()) + 16.0f
+                       + iconW;
         float bx = pos.x + size.x - 8.0f - mw;
         ImGui::PushID("deckUtils");
-        if (segButton(dl, "##matrix", ImVec2(bx, ty), ImVec2(mw, 21.0f),
+        if (segButton(dl, "##matrix", ImVec2(bx, ty), ImVec2(mw, 26.0f),
                       matrixLabel, false, t.cyan))
             matrixOpen_ = true;
+        if (!narrow)
+        {
+            const float ix = bx + 8.0f;
+            const float iy = ty + 13.0f;
+            for (int l = -1; l <= 1; ++l)
+                dl->AddLine(ImVec2(ix, iy + l * 4.0f),
+                            ImVec2(ix + 10.0f, iy + l * 4.0f),
+                            t.textSecond, 1.2f);
+        }
         bx -= hw + 6.0f;
-        if (segButton(dl, "##help", ImVec2(bx, ty), ImVec2(hw, 21.0f), help,
+        if (segButton(dl, "##help", ImVec2(bx, ty), ImVec2(hw, 26.0f), help,
                       false, t.cyan))
         {
             helpTab_ = deckTab_;
@@ -1087,7 +1137,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                 {
                     drawLabeledSegmented("Multi-Res Short FFT",
                                          PL_PARAM_MULTIRES_SHORT_FFT, t.cyan, cw);
-                    if (ImGui::Button("Auto##mr", ImVec2(70.0f, 21.0f)))
+                    if (ImGui::Button("Auto##mr", ImVec2(70.0f, 26.0f)))
                     {
                         setParamValue(PL_PARAM_FFT_SIZE, 2.0f);
                         setParamValue(PL_PARAM_MULTIRES_SHORT_FFT, 0.0f);
@@ -1182,7 +1232,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                       t.emerald, nullptr, t.emerald))
         {
             const float cw = w1 - 30.0f;
-            drawLabeledSegmented("Pitch Source", PL_PARAM_PITCH_SOURCE, t.emerald, cw);
+            drawParamControl(PL_PARAM_PITCH_SOURCE, t.emerald, cw);
             drawLabeledCombo("Pitch Reference", PL_PARAM_PITCH_REFERENCE, t.emerald, cw);
             drawLabeledSlider("Fixed Ref. Note", PL_PARAM_FIXED_REFERENCE_NOTE,
                               t.emerald, cw, "%.0f");
@@ -1197,7 +1247,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
         {
             const float cw = w2 - 30.0f;
             drawLabeledSlider("Max Voices", PL_PARAM_MAX_VOICES, t.emerald, cw);
-            drawLabeledSegmented("Voice Mix", PL_PARAM_VOICE_MIX, t.emerald, cw);
+            drawParamControl(PL_PARAM_VOICE_MIX, t.emerald, cw);
             drawLabeledSlider("Spread", PL_PARAM_SPREAD, t.emerald, cw, "%.1f %%");
             drawLabeledSlider("Dry/Wet", PL_PARAM_DRY_WET, t.emerald, cw, "%.1f %%");
         }
@@ -1217,7 +1267,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                               t.cyan, cw, "%.0f %%");
             drawLabeledSlider("Mod Depth", PL_PARAM_MOD_DEPTH_CENTS, t.cyan,
                               cw, "%.0f ct");
-            drawLabeledSegmented("Aftertouch", PL_PARAM_AFTERTOUCH_MODE, t.cyan, cw);
+            drawParamControl(PL_PARAM_AFTERTOUCH_MODE, t.cyan, cw);
         }
         endCard();
 
@@ -1225,7 +1275,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                       t.emerald, nullptr, t.emerald))
         {
             const float cw = w2 - 30.0f;
-            drawLabeledSegmented("MIDI Out", PL_PARAM_MIDI_OUT_ENABLED, t.emerald, cw);
+            drawParamControl(PL_PARAM_MIDI_OUT_ENABLED, t.emerald, cw);
             drawLabeledSlider("MIDI Out Bend", PL_PARAM_BEND_RANGE, t.emerald,
                               cw, "%.0f st");
             drawLabeledSlider("Velocity Floor", PL_PARAM_VELOCITY_FLOOR,
@@ -1273,8 +1323,11 @@ void PitchLabDpfUI::drawHelpModal()
         ImGui::OpenPopup("Hilfe##helpModal");
 
     const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    const ImVec2 disp = ImGui::GetIO().DisplaySize;
+    const float mw = std::min(600.0f, disp.x - 40.0f);
+    const float mh = std::min(460.0f, disp.y - 40.0f);
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(560.0f, 430.0f), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(mw, mh), ImGuiCond_Appearing);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, toVec4(t.bgPanel));
     ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.borderStrong));
     if (ImGui::BeginPopupModal("Hilfe##helpModal", nullptr,
@@ -1282,11 +1335,13 @@ void PitchLabDpfUI::drawHelpModal()
     {
         ImGui::TextColored(toVec4(t.cyan), "Hilfe: %s", tabName(helpTab_));
         ImGui::Separator();
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 520.0f);
+        ImGui::BeginChild("##helpBody", ImVec2(0.0f, mh - 110.0f), false);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + mw - 40.0f);
         ImGui::TextColored(toVec4(t.textSecond), "%s", helpText(helpTab_));
         ImGui::PopTextWrapPos();
+        ImGui::EndChild();
         ImGui::Spacing();
-        if (ImGui::Button("Schliessen", ImVec2(120.0f, 26.0f)))
+        if (ImGui::Button("Schliessen", ImVec2(140.0f, 28.0f)))
         {
             helpOpen_ = false;
             ImGui::CloseCurrentPopup();
@@ -1303,8 +1358,11 @@ void PitchLabDpfUI::drawMatrixModal()
         ImGui::OpenPopup("Parameter-Matrix##matrixModal");
 
     const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    const ImVec2 disp = ImGui::GetIO().DisplaySize;
+    const float mw = std::min(880.0f, disp.x - 40.0f);
+    const float mh = std::min(500.0f, disp.y - 40.0f);
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(860.0f, 470.0f), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(mw, mh), ImGuiCond_Appearing);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, toVec4(t.bgPanel));
     ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.borderStrong));
     if (ImGui::BeginPopupModal("Parameter-Matrix##matrixModal", nullptr,
@@ -1327,7 +1385,7 @@ void PitchLabDpfUI::drawMatrixModal()
         if (ImGui::BeginTable("##matrix", 6,
                 ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                 ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp,
-                ImVec2(0.0f, 380.0f)))
+                ImVec2(0.0f, std::max(180.0f, mh - 120.0f))))
         {
             ImGui::TableSetupScrollFreeze(0, 1);
             ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 150.0f);
@@ -1466,9 +1524,9 @@ void PitchLabDpfUI::buildUi()
         deckH = 220.0f;
         stageH = avail - deckH;
     }
-    if (stageH < 190.0f)
+    if (stageH < 230.0f)
     {
-        stageH = 190.0f;
+        stageH = 230.0f;
         deckH = avail - stageH;
     }
 

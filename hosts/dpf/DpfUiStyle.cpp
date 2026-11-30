@@ -18,6 +18,11 @@ constexpr float kPi = 3.14159265358979323846f;
 constexpr float kArcStartDeg = 135.0f;
 constexpr float kArcSweepDeg = 270.0f;
 
+/* Draw-list text sizes in the layout code are authored for a compact 1x
+ * prototype. Scale them up together with the loaded UI font so small labels
+ * stay readable without touching every call site. */
+constexpr float kTextScale = 1.28f;
+
 float clampf(float v, float lo, float hi)
 {
     return (v < lo) ? lo : ((v > hi) ? hi : v);
@@ -134,6 +139,7 @@ void applyStyle()
     s.ItemSpacing       = ImVec2(6.0f, 4.0f);
     s.ItemInnerSpacing  = ImVec2(4.0f, 4.0f);
     s.ScrollbarSize     = 10.0f;
+    s.DisabledAlpha     = 0.36f;
 
     ImVec4* c = s.Colors;
     c[ImGuiCol_Text]                  = toVec4(t.text);
@@ -188,6 +194,9 @@ void loadFonts()
     ImGuiIO& io = ImGui::GetIO();
 
     static const char* const sansPaths[] = {
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/dejavu/DejaVuSans.ttf",
@@ -195,6 +204,9 @@ void loadFonts()
         "/usr/share/fonts/TTF/LiberationSans-Regular.ttf"
     };
     static const char* const monoPaths[] = {
+        "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansMono-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
         "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
         "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
@@ -202,8 +214,8 @@ void loadFonts()
         "/usr/share/fonts/TTF/LiberationMono-Regular.ttf"
     };
 
-    gUiFont   = loadOne(sansPaths, 5, 15.0f);
-    gMonoFont = loadOne(monoPaths, 5, 13.0f);
+    gUiFont   = loadOne(sansPaths, 8, 17.0f);
+    gMonoFont = loadOne(monoPaths, 8, 14.5f);
 
     if (gUiFont == nullptr && gMonoFont == nullptr)
     {
@@ -229,7 +241,7 @@ void text(ImDrawList* dl, ImVec2 pos, ImU32 col, const char* txt,
     ImFont* f = (font != nullptr) ? font : uiFont();
     if (f == nullptr)
         return;
-    const float s = (size > 0.0f) ? size : f->FontSize;
+    const float s = (size > 0.0f) ? (size * kTextScale) : f->FontSize;
     dl->AddText(f, s, pos, col, txt);
 }
 
@@ -247,7 +259,7 @@ float textWidth(const char* txt, float size, ImFont* font)
     ImFont* f = (font != nullptr) ? font : uiFont();
     if (f == nullptr)
         return 0.0f;
-    const float s = (size > 0.0f) ? size : f->FontSize;
+    const float s = (size > 0.0f) ? (size * kTextScale) : f->FontSize;
     return f->CalcTextSizeA(s, 1.0e30f, 0.0f, txt).x;
 }
 
@@ -266,7 +278,8 @@ ImVec2 badge(ImDrawList* dl, ImVec2 min, const char* txt, ImU32 fg,
     const ImVec2 max(min.x + tw + 10.0f, min.y + height);
     dl->AddRectFilled(min, max, bg, 2.0f);
     dl->AddRect(min, max, border, 2.0f, 0, 1.0f);
-    text(dl, ImVec2(min.x + 5.0f, min.y + (height - 10.5f) * 0.5f - 0.5f),
+    const float fss = 10.5f * kTextScale;
+    text(dl, ImVec2(min.x + 5.0f, min.y + (height - fss) * 0.5f - 0.5f),
          fg, txt, 10.5f, monoFont());
     return ImVec2(max.x - min.x, height);
 }
@@ -324,12 +337,13 @@ bool segButton(ImDrawList* dl, const char* id, ImVec2 pos, ImVec2 size,
                     0, 1.0f);
 
     const float fs = (size.y < 24.0f) ? 11.0f : 12.0f;
+    const float fss = fs * kTextScale;
     const float tw = textWidth(label, fs, uiFont());
     ImU32 fg = active ? activeColor : t.textSecond;
     if (!enabled)
         fg = ac(t.textMuted, 0.9f);
     text(dl, ImVec2(pos.x + (size.x - tw) * 0.5f,
-                    pos.y + (size.y - fs) * 0.5f - 0.5f), fg, label, fs, uiFont());
+                    pos.y + (size.y - fss) * 0.5f - 0.5f), fg, label, fs, uiFont());
 
     if (hovered && tooltip != nullptr)
         ImGui::SetTooltip("%s", tooltip);
@@ -458,13 +472,15 @@ bool knob(const char* id, ImVec2 center, float radius, float* value,
     if (valueText != nullptr && valueText[0] != '\0')
     {
         const float fs = (radius < 20.0f) ? 10.0f : 11.0f;
+        const float fss = fs * kTextScale;
         const float tw = textWidth(valueText, fs, monoFont());
-        text(dl, ImVec2(center.x - tw * 0.5f, center.y - fs * 0.5f - 1.0f),
+        text(dl, ImVec2(center.x - tw * 0.5f, center.y - fss * 0.5f - 1.0f),
              enabled ? t.text : ac(t.text, 0.4f), valueText, fs, monoFont());
     }
     if (label != nullptr && label[0] != '\0')
     {
         const float fs = 10.0f;
+        const float fss = fs * kTextScale;
         const float tw = textWidth(label, fs, uiFont());
         text(dl, ImVec2(center.x - tw * 0.5f, center.y + radius + 4.0f),
              enabled ? t.textSecond : ac(t.textSecond, 0.4f), label, fs, uiFont());
@@ -478,16 +494,18 @@ bool helpDot(const char* id, ImVec2 pos, const char* tooltip)
     const Theme& t = theme();
     ImGui::PushID(id);
     ImGui::SetCursorScreenPos(pos);
-    ImGui::InvisibleButton("##help", ImVec2(15.0f, 15.0f));
+    ImGui::InvisibleButton("##help", ImVec2(18.0f, 18.0f));
     const bool hovered = ImGui::IsItemHovered();
     ImGui::PopID();
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddCircleFilled(ImVec2(pos.x + 7.5f, pos.y + 7.5f), 7.0f,
+    dl->AddCircleFilled(ImVec2(pos.x + 9.0f, pos.y + 9.0f), 8.0f,
                         hovered ? t.bgHover : t.bgElevated, 16);
-    dl->AddCircle(ImVec2(pos.x + 7.5f, pos.y + 7.5f), 7.0f,
+    dl->AddCircle(ImVec2(pos.x + 9.0f, pos.y + 9.0f), 8.0f,
                   hovered ? t.cyan : t.borderStrong, 16, 1.0f);
-    text(dl, ImVec2(pos.x + 4.4f, pos.y + 1.2f),
+    const float fss = 10.5f * kTextScale;
+    const float tw = textWidth("?", 10.5f, uiFont());
+    text(dl, ImVec2(pos.x + 9.0f - tw * 0.5f, pos.y + 9.0f - fss * 0.5f - 0.5f),
          hovered ? t.cyan : t.textSecond, "?", 10.5f, uiFont());
 
     if (hovered && tooltip != nullptr)

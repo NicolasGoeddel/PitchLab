@@ -63,9 +63,19 @@ auf Branch `feat/package-i2-dpf-lab-ui`:
   zeigt weiterhin nur die drei dokumentierten Altlasten
   `psync_mod`/`psola_shift`/`psola_mix`. `params_golden.txt`,
   `ab_null`, `offline_render` und `instance_render` sind unberührt.
-- **Offen:** Sichtprüfung im echten Host/Standalone-Fenster (Headless-CI kann
-  keine GL-Oberfläche zeigen); `lv2lint`/`clap-validator` waren nicht
-  installiert. Golden-/Referenzdateien wurden nicht neu erzeugt.
+- **Sichtprüfung (Xvfb + xdotool + ImageMagick):** durchgeführt bei
+  1140 × 800 und 760 × 640. Dabei behoben: der `AN/AUS`-Schalter der
+  Formant-Karte wurde vom darunterliegenden Karten-Button überlagert; die
+  UI-Schrift lud nur den ImGui-Default (jetzt Noto/DejaVu, 17/14,5 px);
+  Buttons/Hitboxen wurden vergrößert; die Klaviatur nutzt bei kleiner Bühne
+  ein Zwei-Oktaven-Range-Fitting; Help-/Matrix-Modals sind
+  mindestgrößen-tauglich. Golden-/Referenzdateien wurden nicht neu erzeugt.
+- **Validatoren:** `lv2lint` meldet die DPF-typischen UI-Warnungen
+  (`instance-access`, `data-access`, Monolith) und die
+  KXStudio-`NonAutomatable`-Port-Property als nicht valid. `clap-validator`
+  besteht 33/44 Tests; offen ist der State-Restore-Test, weil der DPF-Adapter
+  bislang nur `phaseLockMode`/`schemaVersion` persistiert, nicht die 35
+  Host-Parameter.
 
 ---
 
