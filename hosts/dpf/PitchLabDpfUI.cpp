@@ -340,10 +340,12 @@ bool PitchLabDpfUI::paramEnabled(int index) const
     case PL_PARAM_MULTIRES_SHORT_FFT:
     case PL_PARAM_MULTIRES_SPLIT_HZ:
         return motor == 4;  // Multi-Res FFT
-    case PL_PARAM_FORMANT_MODE:
-    case PL_PARAM_FORMANT_MODEL:
+    /* Formant mode and model select the LPC stage in the voice pool and are
+     * motor-independent (the LPC stage encloses whichever motor is active).
+     * Only the PSOLA-specific formant controls stay tied to PSOLA. */
     case PL_PARAM_FORMANT_SHIFT:
     case PL_PARAM_FORMANT_MIX:
+        return motor == 1;  // PSOLA (PRESERVE path)
     case PL_PARAM_LPC_ORDER:
         return motor == 1;  // PSOLA
     case PL_PARAM_PITCH_REFERENCE:
