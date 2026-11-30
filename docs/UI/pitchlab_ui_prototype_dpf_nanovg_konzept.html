@@ -1,0 +1,4215 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PitchLab — DPF / OpenGL UI-Redesign Prototyp</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    /* =========================================================================
+       DESIGN TOKENS — Ausgelegt für 1:1-Portierung auf DPF + NanoVG / OpenGL
+       Keine schweren Blur-Filter, klare 1px-Haarlinien, 3-4px Radien,
+       semantische Signal-Farbcodierung, ruhige Tabular-Numbers.
+       ========================================================================= */
+    :root {
+      --bg-outer: #07090C;
+      --bg-plugin: #0C0F14;
+      --bg-panel: #12171F;
+      --bg-elevated: #181F2A;
+      --bg-input: #0D1117;
+      --bg-hover: #1E2736;
+
+      --border: #232C3B;
+      --border-strong: #324054;
+
+      --cyan: #22D3EE;
+      --cyan-dim: rgba(34, 211, 238, 0.14);
+      --emerald: #34D399;
+      --emerald-dim: rgba(52, 211, 153, 0.14);
+      --amber: #F59E0B;
+      --amber-dim: rgba(245, 158, 11, 0.15);
+      --violet: #D946EF;
+      --violet-dim: rgba(217, 70, 239, 0.14);
+      --rose: #F43F5E;
+      --rose-dim: rgba(244, 63, 94, 0.16);
+      --blue: #60A5FA;
+
+      --text-primary: #E6EDF3;
+      --text-secondary: #9BA8BA;
+      --text-muted: #64748B;
+      --disabled-opacity: 0.36;
+
+      --radius-sm: 3px;
+      --radius-md: 4px;
+      --font-ui: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      min-height: 100vh;
+      background: var(--bg-outer);
+      color: var(--text-primary);
+      font-family: var(--font-ui);
+      font-size: 12px;
+      line-height: 1.35;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* =========================================================================
+       BROWSER EVALUATION BAR (NICHT TEIL DES ECHTEN PLUGINS)
+       ========================================================================= */
+    .eval-bar {
+      width: 100%;
+      background: #0A0D12;
+      border-bottom: 1px solid var(--border);
+      padding: 7px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .eval-bar-left, .eval-bar-right, .eval-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .eval-tag {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--amber);
+      background: var(--amber-dim);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      border-radius: var(--radius-sm);
+      padding: 2px 7px;
+    }
+
+    .eval-label {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      margin-left: 4px;
+    }
+
+    .eval-btn {
+      background: var(--bg-panel);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      color: var(--text-secondary);
+      font-family: var(--font-ui);
+      font-size: 10.5px;
+      font-weight: 500;
+      padding: 4px 8px;
+      cursor: pointer;
+      transition: border-color 0.1s, color 0.1s, background 0.1s;
+    }
+
+    .eval-btn:hover {
+      border-color: var(--cyan);
+      color: var(--text-primary);
+    }
+
+    .eval-btn.active {
+      background: var(--cyan-dim);
+      border-color: var(--cyan);
+      color: var(--cyan);
+      font-weight: 600;
+    }
+
+    /* =========================================================================
+       MAIN PLUGIN WINDOW FRAME (STATISCHE GRÖSSE + USER-RESIZE WIE IN DPF)
+       ========================================================================= */
+    .plugin-wrapper {
+      width: 100%;
+      padding: 12px;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+    }
+
+    .plugin-frame {
+      position: relative;
+      width: 1140px;
+      height: 800px;
+      min-width: 760px;
+      min-height: 640px;
+      max-width: calc(100vw - 24px);
+      flex-shrink: 0;
+      background: var(--bg-plugin);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55);
+    }
+
+    .plugin-frame.resizing {
+      border-color: var(--cyan);
+      user-select: none;
+    }
+
+    /* 1. TOP HEADER BAR */
+    .plugin-header {
+      flex-shrink: 0;
+      height: 44px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      padding: 0 12px;
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      overflow: hidden;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+      flex-shrink: 1;
+    }
+
+    .brand-mark {
+      width: 24px;
+      height: 24px;
+      border-radius: var(--radius-sm);
+      background: #0D141D;
+      border: 1px solid var(--cyan);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--cyan);
+      font-weight: 700;
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: var(--text-primary);
+      white-space: nowrap;
+    }
+
+    .brand-sub {
+      font-size: 10px;
+      color: var(--text-muted);
+      border-left: 1px solid var(--border-strong);
+      padding-left: 8px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .header-status {
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: center;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 3px 8px;
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    #hdr-latency-pill {
+      min-width: 196px;
+      justify-content: space-between;
+    }
+
+    .status-pill strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .swap-pill {
+      border-color: var(--amber);
+      color: var(--amber);
+      background: var(--amber-dim);
+      opacity: 0.25;
+      transition: opacity 0.15s;
+    }
+
+    .swap-pill.flashing {
+      opacity: 1;
+    }
+
+    .mini-meter-wrap {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 3px 7px;
+    }
+
+    .mini-meter-bars {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      width: 58px;
+    }
+
+    .mini-meter-track {
+      height: 4px;
+      background: #1A222E;
+      border-radius: 1px;
+      overflow: hidden;
+    }
+
+    .mini-meter-fill {
+      height: 100%;
+      width: 40%;
+      background: var(--emerald);
+      transition: width 0.05s linear;
+    }
+
+    .build-meta {
+      font-size: 10px;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    /* =========================================================================
+       2. INTERACTIVE MODULAR SIGNAL CHAIN STRIP
+       ========================================================================= */
+    .signal-chain {
+      flex-shrink: 0;
+      background: #0E131A;
+      border-bottom: 1px solid var(--border);
+      padding: 8px 10px;
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .chain-card {
+      position: relative;
+      height: 60px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 6px 8px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 2px;
+      transition: border-color 0.12s, background 0.12s;
+      min-width: 0;
+    }
+
+    .chain-card:hover {
+      background: var(--bg-elevated);
+      border-color: var(--border-strong);
+    }
+
+    .chain-card.active-tab {
+      border-color: var(--cyan);
+      background: #141C27;
+    }
+
+    .chain-card.bypassed {
+      opacity: 0.62;
+    }
+
+    .chain-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+    }
+
+    .chain-name {
+      font-size: 9.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .led {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .led.cyan { background: var(--cyan); }
+    .led.emerald { background: var(--emerald); }
+    .led.amber { background: var(--amber); }
+    .led.violet { background: var(--violet); }
+    .led.rose { background: var(--rose); }
+
+    .chain-toggle {
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: 2px;
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 9px;
+      font-weight: 700;
+      padding: 1px 5px;
+      cursor: pointer;
+    }
+
+    .chain-toggle.on-amber {
+      border-color: var(--amber);
+      color: var(--amber);
+      background: var(--amber-dim);
+    }
+
+    .chain-toggle.on-violet {
+      border-color: var(--violet);
+      color: var(--violet);
+      background: var(--violet-dim);
+    }
+
+    .chain-val {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .chain-sub {
+      font-size: 9.5px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* =========================================================================
+       3. VISUALIZATION STAGE (ABSORBIERT ALLE FENSTER-SKALIERUNG)
+       ========================================================================= */
+    .stage-section {
+      flex: 1 1 auto;
+      min-height: 190px;
+      display: flex;
+      flex-direction: column;
+      border-bottom: 1px solid var(--border);
+      background: #0A0D12;
+      overflow: hidden;
+    }
+
+    .stage-header {
+      flex-shrink: 0;
+      height: 36px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      padding: 0 10px;
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .stage-header::-webkit-scrollbar {
+      display: none;
+    }
+
+    .stage-tabs {
+      display: flex;
+      flex-wrap: nowrap;
+      flex-shrink: 0;
+      gap: 4px;
+    }
+
+    .stage-tab {
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      color: var(--text-secondary);
+      font-family: var(--font-ui);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 10px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .stage-tab:hover {
+      color: var(--text-primary);
+      background: var(--bg-elevated);
+    }
+
+    .stage-tab.active {
+      background: var(--cyan-dim);
+      border-color: rgba(34, 211, 238, 0.5);
+      color: var(--cyan);
+    }
+
+    .stage-tools {
+      display: flex;
+      flex-wrap: nowrap;
+      flex-shrink: 0;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .legend-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      padding: 2px 6px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .legend-pill.off {
+      opacity: 0.35;
+      text-decoration: line-through;
+    }
+
+    .legend-swatch {
+      width: 7px;
+      height: 7px;
+      border-radius: 1px;
+      flex-shrink: 0;
+    }
+
+    .stage-body {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 150px;
+      width: 100%;
+      background: #090C11;
+      overflow: hidden;
+    }
+
+    .stage-view {
+      display: none;
+      width: 100%;
+      height: 100%;
+      position: relative;
+    }
+
+    .stage-view.active {
+      display: flex;
+    }
+
+    .stage-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .piano-rail {
+      width: 58px;
+      height: 100%;
+      border-right: 1px solid var(--border);
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+
+    .timeline-wrap {
+      flex: 1;
+      height: 100%;
+      min-width: 0;
+    }
+
+    .spectrum-hud {
+      position: absolute;
+      top: 8px;
+      left: 44px;
+      right: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      pointer-events: none;
+    }
+
+    .hud-chip {
+      background: rgba(12, 16, 22, 0.88);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 2px 7px;
+      font-size: 9.5px;
+      color: var(--text-secondary);
+    }
+
+    .hud-chip.warn {
+      border-color: var(--rose);
+      color: var(--rose);
+      background: rgba(35, 12, 18, 0.92);
+      font-weight: 600;
+    }
+
+    /* Engine X-Ray View */
+    .xray-grid {
+      width: 100%;
+      height: 100%;
+      padding: 10px;
+      display: grid;
+      grid-template-columns: 1.35fr 1fr 1fr;
+      gap: 10px;
+      overflow-y: auto;
+    }
+
+    .xray-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      min-height: 0;
+    }
+
+    .xray-title {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 5px;
+    }
+
+    .voice-slots {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 5px;
+      flex: 1;
+      align-content: start;
+    }
+
+    .voice-slot {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 4px 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .voice-slot.active {
+      border-color: var(--emerald);
+      background: rgba(52, 211, 153, 0.09);
+    }
+
+    .voice-slot.disabled-slot {
+      opacity: 0.3;
+    }
+
+    .vs-top {
+      display: flex;
+      justify-content: space-between;
+      font-size: 8.5px;
+      color: var(--text-muted);
+    }
+
+    .voice-slot.active .vs-top {
+      color: var(--emerald);
+    }
+
+    .vs-note {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .vs-pan-bar {
+      position: relative;
+      height: 3px;
+      background: #1F2837;
+      border-radius: 1px;
+    }
+
+    .vs-pan-dot {
+      position: absolute;
+      top: -1px;
+      width: 5px;
+      height: 5px;
+      margin-left: -2.5px;
+      border-radius: 1px;
+      background: var(--cyan);
+    }
+
+    .xray-meter-row {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .xray-meter-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 9.5px;
+      color: var(--text-secondary);
+    }
+
+    .xray-bar {
+      height: 6px;
+      background: #1A222E;
+      border-radius: 2px;
+      overflow: hidden;
+    }
+
+    .xray-bar-fill {
+      height: 100%;
+      width: 0%;
+      transition: width 0.06s linear;
+    }
+
+    /* =========================================================================
+       4. PERSISTENT QUICK-PLAY BAR (STATISCHE EINZEILIGE HÖHE)
+       ========================================================================= */
+    .quick-bar {
+      flex-shrink: 0;
+      height: 58px;
+      background: #141A24;
+      border-bottom: 1px solid var(--border-strong);
+      padding: 0 12px;
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .quick-bar::-webkit-scrollbar {
+      display: none;
+    }
+
+    .qb-col {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .qb-label {
+      font-size: 9.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    #qb-formant-model-badge {
+      min-width: 54px;
+      text-align: right;
+      display: inline-block;
+    }
+
+    .qb-sep {
+      width: 1px;
+      height: 34px;
+      background: var(--border);
+      flex-shrink: 0;
+    }
+
+    /* SVG Rotary Knob (NanoVG nvgArc equivalent) */
+    .knob-widget {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      cursor: ns-resize;
+      user-select: none;
+      touch-action: none;
+      flex-shrink: 0;
+    }
+
+    .knob-svg {
+      width: 40px;
+      height: 40px;
+      flex-shrink: 0;
+    }
+
+    .knob-info {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 72px;
+    }
+
+    .knob-val {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-primary);
+      white-space: nowrap;
+    }
+
+    /* =========================================================================
+       5. MODULAR CONTROL DECK (FESTGELEGTE HÖHE — KEIN SPRINGEN ZWISCHEN TABS)
+       ========================================================================= */
+    .deck-section {
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-plugin);
+    }
+
+    .deck-tab-bar {
+      flex-shrink: 0;
+      height: 38px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      padding: 0 10px;
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .deck-tab-bar::-webkit-scrollbar {
+      display: none;
+    }
+
+    .deck-tabs {
+      display: flex;
+      flex-wrap: nowrap;
+      flex-shrink: 0;
+      gap: 4px;
+    }
+
+    .deck-tab {
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: var(--radius-sm);
+      color: var(--text-secondary);
+      font-family: var(--font-ui);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 5px 11px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .deck-tab:hover {
+      color: var(--text-primary);
+      background: var(--bg-elevated);
+    }
+
+    .deck-tab.active {
+      background: var(--bg-elevated);
+      border-color: var(--cyan);
+      color: var(--cyan);
+    }
+
+    .deck-content {
+      padding: 10px 10px 14px 10px;
+      height: 258px;
+      min-height: 258px;
+      max-height: 258px;
+      overflow-y: auto;
+      flex-shrink: 0;
+    }
+
+    .deck-panel {
+      display: none;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      height: 100%;
+      align-items: stretch;
+    }
+
+    .deck-panel.active {
+      display: grid;
+    }
+
+    .module-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      height: 100%;
+      overflow-y: auto;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 6px;
+    }
+
+    .card-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 6px;
+      border-radius: var(--radius-sm);
+      font-size: 9.5px;
+      font-weight: 600;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-input);
+      color: var(--text-secondary);
+    }
+
+    .badge-cyan { border-color: rgba(34, 211, 238, 0.45); color: var(--cyan); background: var(--cyan-dim); }
+    .badge-emerald { border-color: rgba(52, 211, 153, 0.45); color: var(--emerald); background: var(--emerald-dim); }
+    .badge-amber { border-color: rgba(245, 158, 11, 0.45); color: var(--amber); background: var(--amber-dim); }
+    .badge-violet { border-color: rgba(217, 70, 239, 0.45); color: var(--violet); background: var(--violet-dim); }
+
+    .info-box {
+      background: #0D1219;
+      border: 1px solid var(--border);
+      border-left: 2px solid var(--cyan);
+      border-radius: var(--radius-sm);
+      padding: 7px 9px;
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
+
+    .info-box.amber { border-left-color: var(--amber); }
+    .info-box.violet { border-left-color: var(--violet); }
+
+    /* =========================================================================
+       CONTROLS (SLIDERS, SELECTS, SEGMENTED BUTTONS, HELP BUTTONS)
+       ========================================================================= */
+    .param-row {
+      display: grid;
+      grid-template-columns: 155px 1fr;
+      align-items: center;
+      gap: 10px;
+      min-height: 26px;
+    }
+
+    .param-row.wide-control {
+      grid-template-columns: 155px 1fr;
+    }
+
+    .param-label {
+      font-size: 11px;
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+    }
+
+    /* Touch-friendly clickable parameter help trigger */
+    .param-help-btn {
+      background: transparent;
+      border: none;
+      padding: 2px 0;
+      margin: 0;
+      font-family: var(--font-ui);
+      font-size: inherit;
+      font-weight: inherit;
+      color: inherit;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      text-align: left;
+      min-height: 22px;
+    }
+
+    .param-help-btn .ph-text {
+      border-bottom: 1px dotted #4B5E75;
+      transition: color 0.1s, border-color 0.1s;
+    }
+
+    .param-help-btn:hover .ph-text,
+    .param-help-btn:focus-visible .ph-text {
+      color: var(--cyan);
+      border-bottom-color: var(--cyan);
+    }
+
+    .param-help-btn .ph-q {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      border: 1px solid #354457;
+      background: #10151C;
+      color: var(--text-muted);
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+
+    .param-help-btn:hover .ph-q {
+      border-color: var(--cyan);
+      color: var(--cyan);
+    }
+
+    /* Keep help labels clickable even when the parameter row is visually disabled */
+    .param-row.disabled {
+      opacity: var(--disabled-opacity);
+      pointer-events: auto;
+    }
+
+    .param-row.disabled .pl-slider-wrap,
+    .param-row.disabled .seg-group,
+    .param-row.disabled select,
+    .param-row.disabled .pl-btn {
+      pointer-events: none;
+    }
+
+    .swap-dot {
+      font-family: var(--font-mono);
+      font-size: 8.5px;
+      font-weight: 700;
+      color: var(--amber);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      border-radius: 2px;
+      padding: 0 3px;
+      line-height: 1.3;
+    }
+
+    .pl-select {
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      color: var(--text-primary);
+      font-family: var(--font-ui);
+      font-size: 11px;
+      font-weight: 500;
+      padding: 4px 8px;
+      min-height: 26px;
+      cursor: pointer;
+    }
+
+    .pl-select:hover, .pl-select:focus {
+      border-color: var(--cyan);
+      outline: none;
+    }
+
+    .seg-group {
+      display: inline-flex;
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+    }
+
+    .seg-btn {
+      background: transparent;
+      border: none;
+      border-right: 1px solid var(--border);
+      color: var(--text-secondary);
+      font-family: var(--font-ui);
+      font-size: 10.5px;
+      font-weight: 500;
+      padding: 4px 8px;
+      min-height: 24px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .seg-btn:last-child {
+      border-right: none;
+    }
+
+    .seg-btn:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    .seg-btn.active {
+      background: var(--cyan-dim);
+      color: var(--cyan);
+      font-weight: 600;
+    }
+
+    .seg-btn.active-violet {
+      background: var(--violet-dim);
+      color: var(--violet);
+      font-weight: 600;
+    }
+
+    .seg-btn.active-amber {
+      background: var(--amber-dim);
+      color: var(--amber);
+      font-weight: 600;
+    }
+
+    .seg-btn.active-emerald {
+      background: var(--emerald-dim);
+      color: var(--emerald);
+      font-weight: 600;
+    }
+
+    .pl-btn {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      color: var(--text-primary);
+      font-family: var(--font-ui);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 4px 10px;
+      cursor: pointer;
+    }
+
+    .pl-btn:hover {
+      border-color: var(--cyan);
+      color: var(--cyan);
+    }
+
+    .pl-slider-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+    }
+
+    .pl-slider {
+      flex: 1;
+      -webkit-appearance: none;
+      appearance: none;
+      height: 4px;
+      background: #232D3D;
+      border-radius: 2px;
+      outline: none;
+      cursor: pointer;
+    }
+
+    .pl-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 12px;
+      height: 12px;
+      border-radius: 2px;
+      background: var(--cyan);
+      border: 1px solid #090D12;
+      cursor: pointer;
+    }
+
+    .pl-slider::-moz-range-thumb {
+      width: 12px;
+      height: 12px;
+      border-radius: 2px;
+      background: var(--cyan);
+      border: 1px solid #090D12;
+      cursor: pointer;
+    }
+
+    .pl-slider.violet::-webkit-slider-thumb { background: var(--violet); }
+    .pl-slider.violet::-moz-range-thumb { background: var(--violet); }
+    .pl-slider.emerald::-webkit-slider-thumb { background: var(--emerald); }
+    .pl-slider.emerald::-moz-range-thumb { background: var(--emerald); }
+
+    .pl-val-box {
+      min-width: 72px;
+      text-align: right;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 2px 6px;
+      font-size: 10.5px;
+      color: var(--text-primary);
+    }
+
+    .engine-subpanel {
+      display: none;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .engine-subpanel.active {
+      display: flex;
+    }
+
+    .section-help-btn {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      color: var(--text-secondary);
+      font-family: var(--font-ui);
+      font-size: 10px;
+      font-weight: 600;
+      padding: 3px 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+    }
+
+    .section-help-btn:hover {
+      border-color: var(--cyan);
+      color: var(--cyan);
+    }
+
+    /* =========================================================================
+       MODALS, CUSTOM PARAMETER HELP POPOVER, SECTION DRAWER & RESIZE HANDLES
+       (ALLE OVERLAYS INNERHALB DES PLUGIN-RAHMENS — 0 PX GRÖSSENÄNDERUNG)
+       ========================================================================= */
+    .modal-backdrop {
+      display: none;
+      position: absolute;
+      inset: 0;
+      background: rgba(5, 8, 12, 0.8);
+      z-index: 80;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-box {
+      width: 740px;
+      max-width: 100%;
+      max-height: 100%;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .modal-head {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .modal-body {
+      overflow-y: auto;
+      padding: 10px 14px;
+    }
+
+    .matrix-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 10.5px;
+    }
+
+    .matrix-table th, .matrix-table td {
+      text-align: left;
+      padding: 5px 7px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .matrix-table th {
+      color: var(--text-muted);
+      font-weight: 600;
+      position: sticky;
+      top: 0;
+      background: var(--bg-panel);
+    }
+
+    .matrix-table tr:hover td {
+      background: var(--bg-elevated);
+    }
+
+    /* Custom Parameter Help Popover (DPF-Overlay compatible, no blur) */
+    .help-popover {
+      display: none;
+      position: fixed;
+      z-index: 120;
+      width: 320px;
+      max-width: calc(100vw - 20px);
+      background: #10151D;
+      border: 1px solid var(--cyan);
+      border-radius: 4px;
+      padding: 10px 12px;
+      color: var(--text-primary);
+    }
+
+    .help-popover.open {
+      display: block;
+    }
+
+    .hp-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 6px;
+      margin-bottom: 7px;
+    }
+
+    .hp-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .hp-id {
+      font-size: 10px;
+      color: var(--cyan);
+      margin-top: 1px;
+    }
+
+    .hp-close {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: 3px;
+      color: var(--text-secondary);
+      width: 22px;
+      height: 22px;
+      font-size: 13px;
+      line-height: 1;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .hp-close:hover {
+      border-color: var(--rose);
+      color: var(--rose);
+    }
+
+    .hp-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-bottom: 7px;
+    }
+
+    .hp-desc {
+      font-size: 11px;
+      color: var(--text-primary);
+      line-height: 1.45;
+      margin-bottom: 7px;
+    }
+
+    .hp-tip {
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      background: #0B0F14;
+      border: 1px solid var(--border);
+      border-left: 2px solid var(--amber);
+      border-radius: 2px;
+      padding: 5px 8px;
+      margin-bottom: 7px;
+      line-height: 1.4;
+    }
+
+    .hp-meta {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px 8px;
+      font-size: 10px;
+      color: var(--text-muted);
+      border-top: 1px solid var(--border);
+      padding-top: 6px;
+    }
+
+    .hp-meta strong {
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+
+    /* Slide-Over Section Help Drawer (innerhalb des Plugin-Fensters) */
+    .drawer-backdrop {
+      display: none;
+      position: absolute;
+      inset: 0;
+      background: rgba(5, 8, 12, 0.72);
+      z-index: 85;
+      justify-content: flex-end;
+    }
+
+    .drawer-backdrop.open {
+      display: flex;
+    }
+
+    .help-drawer {
+      width: 420px;
+      max-width: 92%;
+      height: 100%;
+      background: #10151D;
+      border-left: 1px solid var(--border-strong);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .drawer-head {
+      padding: 12px 14px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .drawer-item {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .drawer-item.inactive {
+      opacity: 0.65;
+      border-style: dashed;
+    }
+
+    .di-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    /* Native-Style Plugin Resize Handles (DPF setResizable Analogon) */
+    .resize-edge-r {
+      position: absolute;
+      top: 0;
+      right: 0;
+      width: 6px;
+      bottom: 18px;
+      cursor: ew-resize;
+      z-index: 70;
+      touch-action: none;
+    }
+
+    .resize-edge-b {
+      position: absolute;
+      left: 0;
+      right: 18px;
+      bottom: 0;
+      height: 6px;
+      cursor: ns-resize;
+      z-index: 70;
+      touch-action: none;
+    }
+
+    .resize-corner {
+      position: absolute;
+      right: 0;
+      bottom: 0;
+      width: 20px;
+      height: 20px;
+      cursor: nwse-resize;
+      z-index: 75;
+      touch-action: none;
+      display: flex;
+      align-items: flex-end;
+      justify-content: flex-end;
+      padding: 3px;
+      color: var(--text-muted);
+      transition: color 0.1s;
+    }
+
+    .resize-corner:hover,
+    .plugin-frame.resizing .resize-corner {
+      color: var(--cyan);
+    }
+
+    .resize-hud {
+      display: none;
+      position: absolute;
+      right: 24px;
+      bottom: 8px;
+      z-index: 95;
+      background: rgba(12, 16, 22, 0.94);
+      border: 1px solid var(--cyan);
+      border-radius: var(--radius-sm);
+      padding: 3px 8px;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--cyan);
+      pointer-events: none;
+    }
+
+    .plugin-frame.resizing .resize-hud {
+      display: block;
+    }
+
+    /* =========================================================================
+       RESPONSIVE BREAKPOINTS (NUR FÜR SEHR SCHMALE FENSTERBREITEN)
+       ========================================================================= */
+    @media (max-width: 900px) {
+      .brand-sub, .build-meta {
+        display: none;
+      }
+      .xray-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 780px) {
+      .plugin-frame {
+        min-width: 0;
+      }
+      .signal-chain {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .deck-panel.active {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- =======================================================================
+       BROWSER EVALUATION BAR (NICHT TEIL DES PLUGINS)
+       ======================================================================= -->
+  <div class="eval-bar">
+    <div class="eval-bar-left">
+      <span class="eval-tag">Browser-Prototyp-Steuerung (nicht Teil des Plugins)</span>
+      <div class="eval-group">
+        <span class="eval-label">Szenario:</span>
+        <button class="eval-btn" data-scenario="vocal_beatbox">1. Gesang + Beatbox (MIDI Poly)</button>
+        <button class="eval-btn active" data-scenario="ebass_low">2. 5-Saiter E-Bass (Bin-Kollision!)</button>
+        <button class="eval-btn" data-scenario="harmony_ref">3. Input 2 Referenz</button>
+        <button class="eval-btn" data-scenario="free_psola">4. Free Glide (PSOLA)</button>
+      </div>
+    </div>
+    <div class="eval-bar-right">
+      <button class="eval-btn active" id="sim-toggle-btn">⏸ Live-Sim</button>
+      <span class="eval-label">Fenster (W×H):</span>
+      <button class="eval-btn" data-size="880x680">880×680</button>
+      <button class="eval-btn active" data-size="1140x800">1140×800</button>
+      <button class="eval-btn" data-size="1360x900">1360×900</button>
+      <button class="eval-btn" data-size="fit">Fit</button>
+      <span class="status-pill mono" id="eval-size-readout" title="Aktuelle statische Plugin-Fenstergröße (verändert sich nur bei manuellem Resize)">1140 × 800 px</span>
+    </div>
+  </div>
+
+  <!-- =======================================================================
+       PITCHLAB PLUGIN WINDOW
+       ======================================================================= -->
+  <div class="plugin-wrapper">
+    <div class="plugin-frame" id="plugin-frame">
+      <!-- 1. TOP HEADER BAR -->
+      <header class="plugin-header">
+        <div class="brand-group">
+          <div class="brand-mark mono">PL</div>
+          <div>
+            <span class="brand-title">PitchLab</span>
+            <span class="brand-sub">Modular Realtime Pitch &amp; Harmonizer Lab</span>
+          </div>
+        </div>
+
+        <div class="header-status">
+          <span class="status-pill mono">SR <strong>48.0 kHz</strong></span>
+          <span class="status-pill mono" id="hdr-latency-pill" title="Gesamtlatenz aus pl_instance_latency()">
+            Latenz <strong id="hdr-latency-ms">88.0 ms</strong> <span id="hdr-latency-detail" style="color:var(--text-muted)">(4224 smp)</span>
+          </span>
+          <span class="status-pill swap-pill mono" id="hdr-swap-pill">SWAP 15 ms</span>
+
+          <div class="mini-meter-wrap" title="Stereo Out Peak-Meter (L/R)">
+            <span class="mono" style="font-size:9px;color:var(--text-muted)">OUT</span>
+            <div class="mini-meter-bars">
+              <div class="mini-meter-track"><div class="mini-meter-fill" id="hdr-meter-l"></div></div>
+              <div class="mini-meter-track"><div class="mini-meter-fill" id="hdr-meter-r"></div></div>
+            </div>
+          </div>
+
+          <span class="build-meta mono">v0.13.0 · DPF/OpenGL Prototype</span>
+        </div>
+      </header>
+
+      <!-- 2. INTERACTIVE MODULAR SIGNAL CHAIN STRIP -->
+      <nav class="signal-chain" aria-label="Modulare Signalkette">
+        <div class="chain-card" data-deck-tab="detection" id="chain-detect">
+          <div class="chain-top">
+            <span class="chain-name"><span class="led cyan" id="led-detect"></span>1. Input &amp; Detect</span>
+          </div>
+          <div class="chain-val mono" id="chain-detect-val">B1 · 61.7 Hz</div>
+          <div class="chain-sub mono" id="chain-detect-sub">conf 0.92 · voiced</div>
+        </div>
+
+        <div class="chain-card" data-deck-tab="formant_beatbox" id="chain-beatbox">
+          <div class="chain-top">
+            <span class="chain-name"><span class="led amber" id="led-beatbox"></span>2. Beatbox Pre</span>
+            <button type="button" class="chain-toggle" id="chain-bb-toggle" title="Beatbox Bypass schnell umschalten">AUS</button>
+          </div>
+          <div class="chain-val" id="chain-bb-val">Aus (0 ms)</div>
+          <div class="chain-sub mono" id="chain-bb-sub">0 ms · Bypass inaktiv</div>
+        </div>
+
+        <div class="chain-card" data-deck-tab="voices_mix" id="chain-pitch">
+          <div class="chain-top">
+            <span class="chain-name"><span class="led emerald" id="led-pitch"></span>3. Pitch &amp; Voices</span>
+          </div>
+          <div class="chain-val mono" id="chain-pitch-val">FREE · 1/1</div>
+          <div class="chain-sub mono" id="chain-pitch-sub">Faktor 2.000x · Glide 25 ms</div>
+        </div>
+
+        <div class="chain-card active-tab" data-deck-tab="engine" id="chain-engine">
+          <div class="chain-top">
+            <span class="chain-name"><span class="led cyan" id="led-engine"></span>4. Engine Motor</span>
+          </div>
+          <div class="chain-val" id="chain-engine-val">Multi-Res FFT</div>
+          <div class="chain-sub mono" id="chain-engine-sub">4096 / 512 · Split 1400 Hz</div>
+        </div>
+
+        <div class="chain-card" data-deck-tab="formant_beatbox" id="chain-formant">
+          <div class="chain-top">
+            <span class="chain-name"><span class="led violet" id="led-formant"></span>5. Formant</span>
+            <button type="button" class="chain-toggle" id="chain-fm-toggle" title="Formant schnell umschalten">AUS</button>
+          </div>
+          <div class="chain-val" id="chain-fm-val">Aus</div>
+          <div class="chain-sub mono" id="chain-fm-sub">LPC neutral</div>
+        </div>
+
+        <div class="chain-card" data-deck-tab="voices_mix" id="chain-mix">
+          <div class="chain-top">
+            <span class="chain-name"><span class="led emerald" id="led-mix"></span>6. Mix &amp; Out</span>
+          </div>
+          <div class="chain-val mono" id="chain-mix-val">100.0 % Wet</div>
+          <div class="chain-sub mono" id="chain-mix-sub">1/N · Spread 0% · Lim 0 dB</div>
+        </div>
+      </nav>
+
+      <!-- 3. VISUALIZATION STAGE -->
+      <section class="stage-section">
+        <div class="stage-header">
+          <div class="stage-tabs">
+            <button type="button" class="stage-tab" data-stage-tab="pitch_piano">Pitch &amp; Piano</button>
+            <button type="button" class="stage-tab active" data-stage-tab="spectrum">Spektrum &amp; Formant</button>
+            <button type="button" class="stage-tab" data-stage-tab="waterfall">Wasserfall</button>
+            <button type="button" class="stage-tab" data-stage-tab="xray">Engine X-Ray</button>
+          </div>
+
+          <!-- Contextual Stage Tools -->
+          <div class="stage-tools" id="stage-tools-pitch" style="display:none;">
+            <span class="mono" style="font-size:10px;color:var(--text-muted)">Klaviatur klickbar (MIDI-Noten halten) · 6 s History</span>
+            <span class="legend-pill"><span class="legend-swatch" style="background:var(--cyan)"></span>In 1 (f0)</span>
+            <span class="legend-pill" id="leg-in2"><span class="legend-swatch" style="background:var(--amber)"></span>In 2 (Ref)</span>
+            <span class="legend-pill"><span class="legend-swatch" style="background:var(--emerald)"></span>Out Stimmen</span>
+          </div>
+
+          <div class="stage-tools" id="stage-tools-spectrum">
+            <span class="mono" style="font-size:10px;color:var(--text-muted)">FFT Bins:</span>
+            <div class="seg-group" id="spec-bins-seg">
+              <button type="button" class="seg-btn" data-bins-mode="off">Aus</button>
+              <button type="button" class="seg-btn active-amber" data-bins-mode="collisions">Kollisionen</button>
+              <button type="button" class="seg-btn" data-bins-mode="all">Alle Bins</button>
+            </div>
+            <button type="button" class="legend-pill" id="btn-spec-harmonics"><span class="legend-swatch" style="background:var(--amber)"></span>Obertöne (k·f₀)</button>
+            <button type="button" class="legend-pill" data-spec-layer="input"><span class="legend-swatch" style="background:var(--blue)"></span>In</button>
+            <button type="button" class="legend-pill" data-spec-layer="output"><span class="legend-swatch" style="background:var(--emerald)"></span>Out</button>
+            <button type="button" class="legend-pill" data-spec-layer="srcK64"><span class="legend-swatch" style="background:var(--cyan)"></span>Src-k64</button>
+            <button type="button" class="legend-pill" data-spec-layer="nnK64"><span class="legend-swatch" style="background:var(--violet)"></span>NN-k64</button>
+            <button type="button" class="legend-pill" data-spec-layer="cepstrum" id="leg-cepstrum"><span class="legend-swatch" style="background:#E6EDF3"></span>Cep</button>
+          </div>
+
+          <div class="stage-tools" id="stage-tools-waterfall" style="display:none;">
+            <span class="mono" style="font-size:10px;color:var(--text-muted)">Spektrogramm-Quelle:</span>
+            <div class="seg-group" id="wf-mode-seg">
+              <button type="button" class="seg-btn active" data-wf-mode="output">Output</button>
+              <button type="button" class="seg-btn" data-wf-mode="input">Input 1</button>
+              <button type="button" class="seg-btn" data-wf-mode="harm_perc">Harm / Perc</button>
+            </div>
+          </div>
+
+          <div class="stage-tools" id="stage-tools-xray" style="display:none;">
+            <span class="mono" style="font-size:10px;color:var(--text-muted)">Atomarer PL_UiState Live-Monitor · 60 Hz Lock-Free</span>
+          </div>
+        </div>
+
+        <div class="stage-body">
+          <!-- VIEW 1: PITCH & PIANO -->
+          <div class="stage-view" id="view-pitch_piano">
+            <div class="piano-rail">
+              <canvas class="stage-canvas" id="canvas-piano"></canvas>
+            </div>
+            <div class="timeline-wrap">
+              <canvas class="stage-canvas" id="canvas-timeline"></canvas>
+            </div>
+          </div>
+
+          <!-- VIEW 2: SPECTRUM & FORMANT -->
+          <div class="stage-view active" id="view-spectrum">
+            <canvas class="stage-canvas" id="canvas-spectrum"></canvas>
+            <div class="spectrum-hud mono">
+              <span class="hud-chip" id="spec-hud-info">Multi-Res FFT · Split 1400 Hz (ziehbar) · N=4096/512</span>
+              <span class="hud-chip warn" id="spec-hud-warn" style="display:none;">⚠ Bin-Überlappung</span>
+            </div>
+          </div>
+
+          <!-- VIEW 3: WATERFALL SPECTROGRAM -->
+          <div class="stage-view" id="view-waterfall">
+            <canvas class="stage-canvas" id="canvas-waterfall"></canvas>
+          </div>
+
+          <!-- VIEW 4: ENGINE X-RAY -->
+          <div class="stage-view" id="view-xray">
+            <div class="xray-grid">
+              <!-- Voice Pool 16 Slots -->
+              <div class="xray-card">
+                <div class="xray-title">
+                  <span>Voice-Pool (16 Slots)</span>
+                  <span class="mono" id="xray-voices-summary" style="color:var(--emerald)">1 / 4 aktiv</span>
+                </div>
+                <div class="voice-slots" id="xray-voice-slots"></div>
+              </div>
+
+              <!-- Beatbox Separation & 40-Band Mask -->
+              <div class="xray-card">
+                <div class="xray-title">
+                  <span>Beatbox-Separation &amp; 40-Band Maske</span>
+                  <span class="mono" id="xray-bb-status" style="color:var(--amber)">Aus</span>
+                </div>
+                <div class="xray-meter-row">
+                  <div class="xray-meter-head mono"><span>Harmonic RMS (→ Pitch)</span><span id="xray-harm-val">-8.2 dB</span></div>
+                  <div class="xray-bar"><div class="xray-bar-fill" id="xray-harm-bar" style="background:var(--cyan)"></div></div>
+                </div>
+                <div class="xray-meter-row">
+                  <div class="xray-meter-head mono"><span>Percussive RMS (→ Bypass)</span><span id="xray-perc-val">-24.0 dB</span></div>
+                  <div class="xray-bar"><div class="xray-bar-fill" id="xray-perc-bar" style="background:var(--amber)"></div></div>
+                </div>
+                <div style="flex:1;min-height:92px;border:1px solid var(--border);border-radius:3px;background:#090C11;">
+                  <canvas class="stage-canvas" id="canvas-mask40"></canvas>
+                </div>
+              </div>
+
+              <!-- Protection / Dynamics & MIDI Monitor -->
+              <div class="xray-card">
+                <div class="xray-title">
+                  <span>Schutz &amp; MIDI-Live-Monitor</span>
+                  <span class="mono" id="xray-midi-out" style="color:var(--cyan)">MIDI Out: B1</span>
+                </div>
+                <div class="xray-meter-row">
+                  <div class="xray-meter-head mono"><span>LPC Attack-Guard</span><span id="xray-lpc-val">0.0 dB</span></div>
+                  <div class="xray-bar"><div class="xray-bar-fill" id="xray-lpc-bar" style="background:var(--violet)"></div></div>
+                </div>
+                <div class="xray-meter-row">
+                  <div class="xray-meter-head mono"><span>AUTO_AGC Regelung</span><span id="xray-agc-val">0.0 dB</span></div>
+                  <div class="xray-bar"><div class="xray-bar-fill" id="xray-agc-bar" style="background:var(--emerald)"></div></div>
+                </div>
+                <div class="xray-meter-row">
+                  <div class="xray-meter-head mono"><span>Peak-Limiter (-0.3 dBFS)</span><span id="xray-lim-val">0.0 dB</span></div>
+                  <div class="xray-bar"><div class="xray-bar-fill" id="xray-lim-bar" style="background:var(--rose)"></div></div>
+                </div>
+                <div style="border-top:1px solid var(--border);padding-top:6px;display:flex;flex-direction:column;gap:5px;">
+                  <div class="xray-meter-row">
+                    <div class="xray-meter-head mono"><span>CC1 Mod-Wheel</span><span id="xray-mod-val">8 %</span></div>
+                    <div class="xray-bar"><div class="xray-bar-fill" id="xray-mod-bar" style="background:var(--cyan)"></div></div>
+                  </div>
+                  <div class="xray-meter-row">
+                    <div class="xray-meter-head mono"><span>Aftertouch (Ch/Poly)</span><span id="xray-at-val">0 %</span></div>
+                    <div class="xray-bar"><div class="xray-bar-fill" id="xray-at-bar" style="background:var(--amber)"></div></div>
+                  </div>
+                  <div class="mono" style="font-size:10px;color:var(--text-secondary);display:flex;justify-content:space-between;">
+                    <span id="xray-pb-in">Pitch-Wheel: +0.00</span>
+                    <span id="xray-sustain">CC64 Sustain: AUS</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. PERSISTENT QUICK-PLAY BAR -->
+      <section class="quick-bar" aria-label="Live Quick-Play Leiste">
+        <div class="qb-col">
+          <button type="button" class="param-help-btn qb-label" data-help-param="pitchSource"><span class="ph-text">Pitch Source</span><span class="ph-q">?</span></button>
+          <div class="seg-group" id="qb-source-seg">
+            <button type="button" class="seg-btn" data-val="0">FREE</button>
+            <button type="button" class="seg-btn" data-val="1">In 2</button>
+            <button type="button" class="seg-btn" data-val="2">Mono</button>
+            <button type="button" class="seg-btn" data-val="3">Poly</button>
+          </div>
+        </div>
+
+        <div class="qb-sep"></div>
+
+        <div class="knob-widget" data-param="pitchSemitones" data-color="#22D3EE" data-bipolar="1" title="Vertikal ziehen · Shift = Fein · Doppelklick = 0.00 st">
+          <svg class="knob-svg" viewBox="0 0 40 40"></svg>
+          <div class="knob-info">
+            <button type="button" class="param-help-btn qb-label" data-help-param="pitchSemitones"><span class="ph-text" id="qb-pitch-label">Pitch</span><span class="ph-q">?</span></button>
+            <span class="knob-val mono" id="qb-pitch-val">+12.00 st</span>
+          </div>
+        </div>
+
+        <div class="qb-sep"></div>
+
+        <div class="qb-col">
+          <button type="button" class="param-help-btn qb-label" data-help-param="engineMotor"><span class="ph-text">Engine Motor</span><span class="ph-q">?</span></button>
+          <select class="pl-select" data-bind-select="engineMotor" aria-label="Engine Motor"></select>
+        </div>
+
+        <div class="qb-sep"></div>
+
+        <div class="qb-col">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+            <button type="button" class="param-help-btn qb-label" data-help-param="formantMode"><span class="ph-text">Formant</span><span class="ph-q">?</span></button>
+            <span class="mono" id="qb-formant-model-badge" style="font-size:9px;color:var(--violet)">Nativ</span>
+          </div>
+          <div class="seg-group" id="qb-formant-seg">
+            <button type="button" class="seg-btn" data-val="0">Aus</button>
+            <button type="button" class="seg-btn" data-val="1">Bew.</button>
+            <button type="button" class="seg-btn" data-val="2">Entf.</button>
+          </div>
+        </div>
+
+        <div class="qb-sep"></div>
+
+        <div class="qb-col">
+          <button type="button" class="param-help-btn qb-label" data-help-param="beatboxBypass"><span class="ph-text">Beatbox Bypass</span><span class="ph-q">?</span></button>
+          <select class="pl-select" data-bind-select="beatboxBypass" aria-label="Beatbox Bypass"></select>
+        </div>
+
+        <div class="qb-sep"></div>
+
+        <div class="knob-widget" data-param="dryWet" data-color="#34D399" data-bipolar="0" title="Vertikal ziehen · Doppelklick = 100 %">
+          <svg class="knob-svg" viewBox="0 0 40 40"></svg>
+          <div class="knob-info">
+            <button type="button" class="param-help-btn qb-label" data-help-param="dryWet"><span class="ph-text">Dry / Wet</span><span class="ph-q">?</span></button>
+            <span class="knob-val mono" id="qb-drywet-val">100.0 %</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. MODULAR CONTROL DECK -->
+      <section class="deck-section" aria-label="Modul-Detail-Steuerung">
+        <div class="deck-tab-bar">
+          <div class="deck-tabs">
+            <button type="button" class="deck-tab active" data-deck-tab="engine">Engine</button>
+            <button type="button" class="deck-tab" data-deck-tab="formant_beatbox">Formant &amp; Beatbox</button>
+            <button type="button" class="deck-tab" data-deck-tab="voices_mix">Stimmen &amp; Mix</button>
+            <button type="button" class="deck-tab" data-deck-tab="midi_expr">MIDI &amp; Expression</button>
+            <button type="button" class="deck-tab" data-deck-tab="detection">Detection</button>
+          </div>
+
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+            <button type="button" class="section-help-btn" id="open-section-help-btn">? Hilfe: Engine</button>
+            <button type="button" class="section-help-btn mono" id="open-matrix-btn">≡ Parameter-Matrix (35)</button>
+          </div>
+        </div>
+
+        <div class="deck-content">
+          <!-- TAB 1: ENGINE -->
+          <div class="deck-panel active" id="deck-engine">
+            <div class="module-card">
+              <div class="card-header">
+                <span class="card-title"><span class="led cyan"></span>Klangmotor-Auswahl</span>
+                <span class="badge badge-cyan mono" id="eng-lat-badge">88.0 ms (4224 smp)</span>
+              </div>
+              <div class="param-row" data-param-row="engineMotor">
+                <label class="param-label">Engine Motor <span class="swap-dot">SWAP</span></label>
+                <select class="pl-select" data-bind-select="engineMotor"></select>
+              </div>
+              <div class="info-box" id="eng-desc-box">
+                <strong>Multi-Res FFT (2-Band):</strong> Lange Tiefband-FFT + kurze Hochband-FFT mit live ziehbarer Split-Frequenz.
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:auto;">
+                <span class="badge mono" id="eng-lobe-badge">Main-Lobe 375.0 Hz</span>
+                <span class="badge mono">Crossfade-Swap: 15 ms klickfrei</span>
+              </div>
+            </div>
+
+            <div class="module-card">
+              <div class="card-header">
+                <span class="card-title"><span class="led cyan"></span><span id="eng-detail-title">Multi-Res FFT</span> — Parameter</span>
+                <span class="badge mono">Kontext-Slot</span>
+              </div>
+
+              <!-- STFT Subpanel (Phase Vocoder & Multi-Res FFT) -->
+              <div class="engine-subpanel active" id="eng-panel-stft">
+                <div class="param-row" data-param-row="fftSize">
+                  <label class="param-label">FFT Size <span class="swap-dot">SWAP</span></label>
+                  <div class="seg-group" data-bind-seg="fftSize"></div>
+                </div>
+                <div class="param-row" data-param-row="oversampling">
+                  <label class="param-label">Oversampling <span class="swap-dot">SWAP</span></label>
+                  <div class="seg-group" data-bind-seg="oversampling"></div>
+                </div>
+                <div class="param-row" data-param-row="phaseLock">
+                  <label class="param-label">Phase-Lock <span class="badge" style="font-size:8px;padding:0 4px;">UI</span></label>
+                  <div class="seg-group" data-bind-seg="phaseLock"></div>
+                </div>
+              </div>
+
+              <!-- Multi-Res Subpanel -->
+              <div class="engine-subpanel active" id="eng-panel-multires">
+                <div class="param-row" data-param-row="multiResShortFft">
+                  <label class="param-label">Multi-Res Short FFT <span class="swap-dot">SWAP</span></label>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <div class="seg-group" data-bind-seg="multiResShortFft"></div>
+                    <button type="button" class="pl-btn" id="btn-multires-auto" title="Optimale Multi-Res Werte für 48 kHz setzen">Auto</button>
+                  </div>
+                </div>
+                <div class="param-row" data-param-row="multiResSplitHz">
+                  <label class="param-label">Multi-Res Split</label>
+                  <div class="pl-slider-wrap">
+                    <input type="range" class="pl-slider" data-bind-slider="multiResSplitHz" />
+                    <span class="pl-val-box mono" data-bind-val="multiResSplitHz">1400 Hz</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Pitch-Sync FFT Subpanel -->
+              <div class="engine-subpanel" id="eng-panel-psync">
+                <div class="param-row" data-param-row="psyncWindowMs">
+                  <label class="param-label">Pitch-Sync Window <span class="swap-dot">SWAP</span></label>
+                  <div class="pl-slider-wrap">
+                    <input type="range" class="pl-slider" data-bind-slider="psyncWindowMs" />
+                    <span class="pl-val-box mono" data-bind-val="psyncWindowMs">40 ms</span>
+                  </div>
+                </div>
+                <div class="info-box">
+                  Feste Latenz ergibt sich direkt aus der Fensterlänge (Default 40 ms ≈ 65,4 ms @ 48 kHz). Keine STFT-Bin-Überlappungen.
+                </div>
+              </div>
+
+              <!-- Time-Domain Subpanel (PSOLA / WSOLA) -->
+              <div class="engine-subpanel" id="eng-panel-timedomain">
+                <div class="info-box">
+                  Dieser Zeitbereichs-Motor arbeitet direkt auf Perioden- bzw. Wellenform-Segmenten und benötigt keine FFT-Parameter.
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                  <span class="badge badge-emerald mono" id="eng-td-period">Aktuelle Periode: 16.2 ms</span>
+                  <span class="badge mono" id="eng-td-byp">TransientBypass: Aktiv</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 2: FORMANT & BEATBOX -->
+          <div class="deck-panel" id="deck-formant_beatbox">
+            <div class="module-card">
+              <div class="card-header">
+                <span class="card-title"><span class="led violet"></span>Formant-Stufe</span>
+                <span class="badge badge-violet mono" id="fm-method-badge">Geteilte LPC / NN</span>
+              </div>
+              <div class="param-row" data-param-row="formantMode">
+                <label class="param-label">Formant Mode</label>
+                <div class="seg-group" data-bind-seg="formantMode"></div>
+              </div>
+              <div class="param-row" data-param-row="formantModel">
+                <label class="param-label">Formant Model</label>
+                <select class="pl-select" data-bind-select="formantModel"></select>
+              </div>
+              <div class="param-row" data-param-row="formantShiftRatio">
+                <label class="param-label">Formant Shift</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider violet" data-bind-slider="formantShiftRatio" />
+                  <span class="pl-val-box mono" data-bind-val="formantShiftRatio">100 %</span>
+                </div>
+              </div>
+              <div class="param-row" data-param-row="formantMix">
+                <label class="param-label">Formant Amount</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider violet" data-bind-slider="formantMix" />
+                  <span class="pl-val-box mono" data-bind-val="formantMix">100 %</span>
+                </div>
+              </div>
+              <div class="param-row" data-param-row="lpcOrder">
+                <label class="param-label">LPC Order</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider violet" data-bind-slider="lpcOrder" />
+                  <span class="pl-val-box mono" data-bind-val="lpcOrder">64</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="module-card">
+              <div class="card-header">
+                <span class="card-title"><span class="led amber"></span>Pre-Stage: Beatbox / Stem-Separation</span>
+                <span class="badge badge-amber mono" id="bb-lat-badge">0 ms</span>
+              </div>
+              <div class="param-row" data-param-row="beatboxBypass">
+                <label class="param-label">Beatbox Bypass <span class="swap-dot">SWAP</span></label>
+                <select class="pl-select" data-bind-select="beatboxBypass"></select>
+              </div>
+              <div class="info-box amber">
+                Trennt Kicks, Snares und HiHats <strong>vor</strong> LPC &amp; Klangmotor ab und mischt sie post-mix zeitrichtig mit <strong>+0 dB</strong> wieder zu.
+                <br/>• <strong>Aus:</strong> 0 ms Zusatzlatenz, 0 % CPU (klassischer TransientBypass aktiv).
+                <br/>• <strong>Nativ / NN-Modelle:</strong> +21,3 ms Latenz (@ 48 kHz); Modellwechsel zwischen Nativ &amp; NN erfolgt live ohne Swap.
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 3: STIMMEN & MIX -->
+          <div class="deck-panel" id="deck-voices_mix">
+            <div class="module-card">
+              <div class="card-header">
+                <span class="card-title"><span class="led emerald"></span>Pitch-Steuerung &amp; Glide</span>
+                <span class="badge badge-emerald mono" id="vm-factor-badge">Faktor 2.000x</span>
+              </div>
+              <div class="param-row" data-param-row="pitchSource">
+                <label class="param-label">Pitch Source</label>
+                <div class="seg-group" data-bind-seg="pitchSource"></div>
+              </div>
+              <div class="param-row" data-param-row="pitchReference">
+                <label class="param-label">Pitch Reference</label>
+                <div class="seg-group" data-bind-seg="pitchReference"></div>
+              </div>
+              <div class="param-row" data-param-row="fixedReferenceNote">
+                <label class="param-label">Fixed Ref. Note</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider emerald" data-bind-slider="fixedReferenceNote" />
+                  <span class="pl-val-box mono" data-bind-val="fixedReferenceNote">A4 (69)</span>
+                </div>
+              </div>
+              <div class="param-row" data-param-row="pitchSemitones">
+                <label class="param-label">Pitch (semitones)</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider" data-bind-slider="pitchSemitones" />
+                  <span class="pl-val-box mono" data-bind-val="pitchSemitones">+12.00 st</span>
+                </div>
+              </div>
+              <div class="param-row" data-param-row="glideMs">
+                <label class="param-label">Glide</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider" data-bind-slider="glideMs" />
+                  <span class="pl-val-box mono" data-bind-val="glideMs">25 ms</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="module-card">
+              <div class="card-header">
+                <span class="card-title"><span class="led emerald"></span>Voice-Pool &amp; Stereo-Mix</span>
+                <span class="badge mono">Dry latenzkompensiert</span>
+              </div>
+              <div class="param-row" data-param-row="maxVoices">
+                <label class="param-label">Max Voices</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider emerald" data-bind-slider="maxVoices" />
+                  <span class="pl-val-box mono" data-bind-val="maxVoices">4</span>
+                </div>
+              </div>
+              <div class="param-row" data-param-row="voiceMix">
+                <label class="param-label">Voice Mix</label>
+                <div class="seg-group" data-bind-seg="voiceMix"></div>
+              </div>
+              <div class="param-row" data-param-row="spread">
+                <label class="param-label">Spread</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider emerald" data-bind-slider="spread" />
+                  <span class="pl-val-box mono" data-bind-val="spread">0.0 %</span>
+                </div>
+              </div>
+              <div class="param-row" data-param-row="dryWet">
+                <label class="param-label">Dry/Wet</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider emerald" data-bind-slider="dryWet" />
+                  <span class="pl-val-box mono" data-bind-val="dryWet">100.0 %</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 4: MIDI & EXPRESSION -->
+          <div class="deck-panel" id="deck-midi_expr">
+            <div class="module-card">
+              <div class="card-header">
+                <span class="card-title"><span class="led cyan"></span>MIDI-In Expressivität</span>
+                <span class="badge mono">CC1 · PB · AT · Vel</span>
+              </div>
+              <div class="param-row" data-param-row="pitchWheelRange">
+                <label class="param-label">Pitch-Wheel Range</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider" data-bind-slider="pitchWheelRange" />
+                  <span class="pl-val-box mono" data-bind-val="pitchWheelRange">2 st</span>
+                </div>
+              </div>
+              <div class="param-row" data-param-row="velocityDepth">
+                <label class="param-label">Velocity Depth</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider" data-bind-slider="velocityDepth" />
+                  <span class="pl-val-box mono" data-bind-val="velocityDepth">0 %</span>
+                </div>
+              </div>
+              <div class="param-row" data-param-row="modDepthCents">
+                <label class="param-label">Mod Depth</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider" data-bind-slider="modDepthCents" />
+                  <span class="pl-val-box mono" data-bind-val="modDepthCents">20 ct</span>
+                </div>
+              </div>
+              <div class="param-row" data-param-row="aftertouchMode">
+                <label class="param-label">Aftertouch</label>
+                <div class="seg-group" data-bind-seg="aftertouchMode"></div>
+              </div>
+            </div>
+
+            <div class="module-card">
+              <div class="card-header">
+                <span class="card-title"><span class="led emerald"></span>MIDI-Out (Audio → MIDI)</span>
+                <button type="button" class="pl-btn mono" id="btn-midi-out-toggle">MIDI Out: AN</button>
+              </div>
+              <div class="param-row" data-param-row="midiOutEnabled">
+                <label class="param-label">MIDI Out</label>
+                <div class="seg-group" data-bind-seg="midiOutEnabled"></div>
+              </div>
+              <div class="param-row" data-param-row="bendRange">
+                <label class="param-label">MIDI Out Bend</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider emerald" data-bind-slider="bendRange" />
+                  <span class="pl-val-box mono" data-bind-val="bendRange">2 st</span>
+                </div>
+              </div>
+              <div class="param-row" data-param-row="velocityFloor">
+                <label class="param-label">Velocity Floor</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider emerald" data-bind-slider="velocityFloor" />
+                  <span class="pl-val-box mono" data-bind-val="velocityFloor">-48.0 dBFS</span>
+                </div>
+              </div>
+              <div class="param-row" data-param-row="velocityCeiling">
+                <label class="param-label">Velocity Ceiling</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider emerald" data-bind-slider="velocityCeiling" />
+                  <span class="pl-val-box mono" data-bind-val="velocityCeiling">-6.0 dBFS</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 5: DETECTION -->
+          <div class="deck-panel" id="deck-detection">
+            <div class="module-card">
+              <div class="card-header">
+                <span class="card-title"><span class="led cyan"></span>Pitch-Detection (YIN / CMNDF)</span>
+                <span class="badge badge-cyan mono">0 smp Audiolatenz</span>
+              </div>
+              <div class="param-row" data-param-row="a4">
+                <label class="param-label">A4 Reference</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider" data-bind-slider="a4" />
+                  <span class="pl-val-box mono" data-bind-val="a4">440.0 Hz</span>
+                </div>
+              </div>
+              <div class="param-row" data-param-row="pitchMinHz">
+                <label class="param-label">Pitch Min</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider" data-bind-slider="pitchMinHz" />
+                  <span class="pl-val-box mono" data-bind-val="pitchMinHz">25 Hz</span>
+                </div>
+              </div>
+              <div class="param-row" data-param-row="pitchMaxHz">
+                <label class="param-label">Pitch Max</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider" data-bind-slider="pitchMaxHz" />
+                  <span class="pl-val-box mono" data-bind-val="pitchMaxHz">500 Hz</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="module-card">
+              <div class="card-header">
+                <span class="card-title"><span class="led cyan"></span>Gating &amp; Tracking</span>
+                <span class="badge mono">12 kHz Intern</span>
+              </div>
+              <div class="param-row" data-param-row="confidenceGate">
+                <label class="param-label">Confidence Gate</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider" data-bind-slider="confidenceGate" />
+                  <span class="pl-val-box mono" data-bind-val="confidenceGate">0.70</span>
+                </div>
+              </div>
+              <div class="param-row" data-param-row="pitchThreshold">
+                <label class="param-label">CMNDF Threshold</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider" data-bind-slider="pitchThreshold" />
+                  <span class="pl-val-box mono" data-bind-val="pitchThreshold">0.150</span>
+                </div>
+              </div>
+              <div class="param-row" data-param-row="trackingResponsiveness">
+                <label class="param-label">Tracking</label>
+                <div class="pl-slider-wrap">
+                  <input type="range" class="pl-slider" data-bind-slider="trackingResponsiveness" />
+                  <span class="pl-val-box mono" data-bind-val="trackingResponsiveness">1.00 x</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           IN-PLUGIN OVERLAYS (35-PARAMETER MATRIX & SEKTIONS-HILFE DRAWER)
+           =================================================================== -->
+      <div class="modal-backdrop" id="matrix-modal" role="dialog" aria-label="Parameter-Matrix">
+        <div class="modal-box">
+          <div class="modal-head">
+            <div>
+              <strong style="font-size:13px;">Kanonische Parameter-Matrix (35 Host-Parameter + 1 UI-Control)</strong>
+              <div style="font-size:10px;color:var(--text-muted)">Zeile anklicken für Detail-Hilfe · Entspricht <code>pl_params.c</code></div>
+            </div>
+            <button type="button" class="hp-close" id="close-matrix-btn" aria-label="Schließen">×</button>
+          </div>
+          <div class="modal-body">
+            <table class="matrix-table mono">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>ID</th>
+                  <th>UI-Label</th>
+                  <th>Typ</th>
+                  <th>Aktuell</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="matrix-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="drawer-backdrop" id="section-drawer-backdrop">
+        <aside class="help-drawer" role="dialog" aria-label="Sektions-Hilfe">
+          <div class="drawer-head">
+            <div>
+              <div style="font-size:13px;font-weight:700;" id="drawer-title">Hilfe: Engine</div>
+              <div style="font-size:10px;color:var(--text-muted);" id="drawer-subtitle">Alle Parameter und ihr Zusammenspiel</div>
+            </div>
+            <button type="button" class="hp-close" id="drawer-close" aria-label="Schließen">×</button>
+          </div>
+          <div class="drawer-body" id="drawer-body"></div>
+        </aside>
+      </div>
+
+      <!-- INTERAKTIVE USER-RESIZE-GRIFFE (DPF GEOMETRY CONSTRAINTS) -->
+      <div class="resize-edge-r" id="resize-edge-r" title="Breite anpassen"></div>
+      <div class="resize-edge-b" id="resize-edge-b" title="Höhe anpassen"></div>
+      <div class="resize-corner" id="resize-corner" title="Fenstergröße frei skalieren (Ziehen)">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+          <line x1="11" y1="3" x2="3" y2="11" />
+          <line x1="11" y1="7" x2="7" y2="11" />
+          <line x1="11" y1="11" x2="11" y2="11" />
+        </svg>
+      </div>
+      <div class="resize-hud mono" id="resize-hud">1140 × 800 px</div>
+    </div>
+  </div>
+
+  <!-- =======================================================================
+       CUSTOM TOUCH-FRIENDLY PARAMETER HELP POPOVER
+       ======================================================================= -->
+  <div class="help-popover" id="help-popover" role="dialog" aria-label="Parameter-Hilfe">
+    <div class="hp-head">
+      <div>
+        <div class="hp-title" id="hp-title">Parameter</div>
+        <div class="hp-id mono" id="hp-id">paramId</div>
+      </div>
+      <button type="button" class="hp-close" id="hp-close" aria-label="Schließen">×</button>
+    </div>
+    <div class="hp-badges" id="hp-badges"></div>
+    <div class="hp-desc" id="hp-desc"></div>
+    <div class="hp-tip" id="hp-tip"></div>
+    <div class="hp-meta mono" id="hp-meta"></div>
+  </div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      /* =====================================================================
+         1. KANONISCHE PARAMETER-DEFINITIONEN (pl_params.c: 35 Host + UI)
+         ===================================================================== */
+      const SR = 48000;
+      const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+      const midiToNoteName = (n) => {
+        const r = Math.round(n);
+        if (r < 0 || r > 127) return '--';
+        return `${NOTE_NAMES[r % 12]}${Math.floor(r / 12) - 1}`;
+      };
+      const midiToFreq = (m, a4 = 440) => a4 * Math.pow(2, (m - 69) / 12);
+      const freqToMidi = (f, a4 = 440) => (f > 1 ? 69 + 12 * Math.log2(f / a4) : 0);
+
+      const PARAM_DEFS = {
+        // Modul A — Pitch-Steuerung & Betriebsmodus
+        pitchSource:        { idx: 9,  label: 'Pitch Source',       type: 'choice', choices: ['FREE', 'Input 2', 'MIDI_MONO', 'MIDI_POLY'], def: 0, swap: false },
+        pitchReference:     { idx: 10, label: 'Pitch Reference',    type: 'choice', choices: ['Snap to Note', 'Follow Input', 'Fixed A4'], def: 0, swap: false },
+        fixedReferenceNote: { idx: 4,  label: 'Fixed Ref. Note',    type: 'int',    min: 0, max: 127, step: 1, def: 69, fmt: v => `${midiToNoteName(v)} (${Math.round(v)})`, swap: false },
+        pitchSemitones:     { idx: 0,  label: 'Pitch (semitones)',  type: 'float',  min: -24, max: 24, step: 0.01, def: 0, fmt: v => `${v >= 0 ? '+' : ''}${v.toFixed(2)} st`, swap: false },
+        glideMs:            { idx: 11, label: 'Glide',              type: 'float',  min: 0, max: 300, step: 1, def: 80, fmt: v => `${Math.round(v)} ms`, swap: false },
+
+        // Modul B — Klangmotor / Engine-Slot
+        engineMotor:        { idx: 18, label: 'Engine Motor',       type: 'choice', choices: ['Phase Vocoder', 'PSOLA', 'Pitch-Sync FFT', 'WSOLA', 'Multi-Res FFT'], def: 0, swap: true },
+        fftSize:            { idx: 1,  label: 'FFT Size',           type: 'choice', choices: ['1024', '2048', '4096', '8192'], def: 2, swap: true },
+        oversampling:       { idx: 2,  label: 'Oversampling',       type: 'choice', choices: ['4x', '8x'], def: 0, swap: true },
+        psyncWindowMs:      { idx: 26, label: 'Pitch-Sync Window',  type: 'float',  min: 5, max: 200, step: 1, def: 40, fmt: v => `${Math.round(v)} ms`, swap: true },
+        multiResShortFft:   { idx: 31, label: 'Multi-Res Short FFT',type: 'choice', choices: ['Auto', '512', '1024', '2048'], def: 0, swap: true },
+        multiResSplitHz:    { idx: 32, label: 'Multi-Res Split',    type: 'float',  min: 400, max: 4000, step: 10, def: 1400, fmt: v => `${Math.round(v)} Hz`, swap: false },
+        phaseLock:          { idx: -1, label: 'Phase-Lock',         type: 'choice', choices: ['Aus', 'Phase-Lock', 'Gebiet'], def: 1, swap: false, uiOnly: true },
+
+        // Modul C — Formant-Stufe
+        formantMode:        { idx: 25, label: 'Formant Mode',       type: 'choice', choices: ['Aus', 'Bewahren', 'Entfernen'], def: 0, swap: false },
+        formantModel:       { idx: 34, label: 'Formant Model',      type: 'choice', choices: ['Nativ', 'Default', 'Nicolas', 'Studio-Clean'], def: 0, swap: false },
+        formantShiftRatio:  { idx: 19, label: 'Formant Shift',      type: 'float',  min: 0, max: 100, step: 1, def: 100, fmt: v => `${Math.round(v)} %`, swap: false },
+        formantMix:         { idx: 20, label: 'Formant Amount',     type: 'float',  min: 0, max: 100, step: 1, def: 100, fmt: v => `${Math.round(v)} %`, swap: false },
+        lpcOrder:           { idx: 23, label: 'LPC Order',          type: 'int',    min: 4, max: 64, step: 1, def: 64, fmt: v => `${Math.round(v)}`, swap: false },
+
+        // Modul D — Beatbox / Percussive-Trennung (skalierbares Dropdown)
+        beatboxBypass:      { idx: 33, label: 'Beatbox Bypass',     type: 'choice', choices: ['Aus (0 ms)', 'Nativ (DSP)', 'Nicolas (NN)', 'Studio-Vox (NN)', 'Live-Kit (NN)'], def: 0, swap: true },
+
+        // Modul E — Stimmen, Mischung & Stereo-Ausgang
+        maxVoices:          { idx: 12, label: 'Max Voices',         type: 'int',    min: 1, max: 16, step: 1, def: 4, fmt: v => `${Math.round(v)}`, swap: false },
+        voiceMix:           { idx: 13, label: 'Voice Mix',          type: 'choice', choices: ['1/N', '1/√N', 'AUTO_AGC'], def: 0, swap: false },
+        spread:             { idx: 15, label: 'Spread',             type: 'float',  min: 0, max: 100, step: 0.1, def: 35, fmt: v => `${v.toFixed(1)} %`, swap: false },
+        dryWet:             { idx: 14, label: 'Dry/Wet',            type: 'float',  min: 0, max: 100, step: 0.1, def: 100, fmt: v => `${v.toFixed(1)} %`, swap: false },
+
+        // Modul F — MIDI-In Expressivität
+        pitchWheelRange:    { idx: 27, label: 'Pitch-Wheel Range',  type: 'int',    min: 0, max: 24, step: 1, def: 2, fmt: v => `${Math.round(v)} st`, swap: false },
+        velocityDepth:      { idx: 28, label: 'Velocity Depth',     type: 'float',  min: 0, max: 100, step: 1, def: 0, fmt: v => `${Math.round(v)} %`, swap: false },
+        modDepthCents:      { idx: 29, label: 'Mod Depth',          type: 'float',  min: 0, max: 200, step: 1, def: 50, fmt: v => `${Math.round(v)} ct`, swap: false },
+        aftertouchMode:     { idx: 30, label: 'Aftertouch',         type: 'choice', choices: ['Aus', 'Lautstärke', 'Vibrato'], def: 0, swap: false },
+
+        // Modul G — Pitch-Detection / Analyse
+        a4:                     { idx: 3,  label: 'A4 Reference',    type: 'float', min: 400, max: 480, step: 0.1, def: 440, fmt: v => `${v.toFixed(1)} Hz`, swap: false },
+        pitchMinHz:             { idx: 21, label: 'Pitch Min',       type: 'float', min: 20, max: 500, step: 1, def: 25, fmt: v => `${Math.round(v)} Hz`, swap: false },
+        pitchMaxHz:             { idx: 22, label: 'Pitch Max',       type: 'float', min: 500, max: 2000, step: 1, def: 1200, fmt: v => `${Math.round(v)} Hz`, swap: false },
+        confidenceGate:         { idx: 5,  label: 'Confidence Gate', type: 'float', min: 0, max: 1, step: 0.01, def: 0.70, fmt: v => v.toFixed(2), swap: false },
+        pitchThreshold:         { idx: 6,  label: 'CMNDF Threshold', type: 'float', min: 0.05, max: 0.50, step: 0.001, def: 0.15, fmt: v => v.toFixed(3), swap: false },
+        trackingResponsiveness: { idx: 24, label: 'Tracking',        type: 'float', min: 0.2, max: 4.0, step: 0.05, def: 1.0, fmt: v => `${v.toFixed(2)} x`, swap: false },
+
+        // Modul H — MIDI-Out / Audio-zu-MIDI
+        midiOutEnabled:     { idx: 7,  label: 'MIDI Out',           type: 'choice', choices: ['Aus', 'An'], def: 1, swap: false },
+        bendRange:          { idx: 8,  label: 'MIDI Out Bend',      type: 'int',    min: 1, max: 24, step: 1, def: 2, fmt: v => `${Math.round(v)} st`, swap: false },
+        velocityFloor:      { idx: 16, label: 'Velocity Floor',     type: 'float',  min: -90, max: -12, step: 0.1, def: -48, fmt: v => `${v.toFixed(1)} dBFS`, swap: false },
+        velocityCeiling:    { idx: 17, label: 'Velocity Ceiling',   type: 'float',  min: -30, max: 0, step: 0.1, def: -6, fmt: v => `${v.toFixed(1)} dBFS`, swap: false }
+      };
+
+      const STATE = {};
+      for (const [k, d] of Object.entries(PARAM_DEFS)) STATE[k] = d.def;
+
+      /* =====================================================================
+         2. DOKUMENTATION FÜR TOUCH-FREUNDLICHE HILFE-POPOVERS & DRAWER
+         ===================================================================== */
+      const PARAM_META = {
+        pitchSource: {
+          section: 'voices_mix', mode: 'Live Ctrl', rule: 'Immer aktiv',
+          desc: 'Bestimmt die Haupt-Steuerquelle für die Zieltonhöhe und das Wet-Gate (FREE, externes Referenzsignal Input 2, oder MIDI Mono/Poly).',
+          tip: 'In MIDI_POLY laufen bis zu 16 Stimmen parallel; unbenutzte Stimmen kosten 0 % CPU.'
+        },
+        pitchReference: {
+          section: 'voices_mix', mode: 'Live Ctrl', rule: 'Nur in MIDI_MONO / MIDI_POLY',
+          desc: 'Legt fest, wie die eingehende MIDI-Note relativ zur erkannten Eingangstonhöhe berechnet wird (Snap, Follow Input oder Fixed A4).',
+          tip: '„Snap to Note“ wirkt wie Auto-Tune auf die gedrückte Note; „Follow Input“ behält natürliches Vibrato bei.'
+        },
+        fixedReferenceNote: {
+          section: 'voices_mix', mode: 'Live Ctrl', rule: 'Nur bei Pitch Reference == Fixed A4',
+          desc: 'Feste Referenz-MIDI-Note (z. B. A4 = 69), relativ zu der MIDI-Noten das Eingangssignal transponieren.',
+          tip: 'Ideal für ungestimmte oder komplexe Quellen, wenn die Tonhöhenerkennung umgangen werden soll.'
+        },
+        pitchSemitones: {
+          section: 'voices_mix', mode: 'Live Auto', rule: 'Immer aktiv',
+          desc: 'In FREE die absolute Transposition in Halbtönen; in allen anderen Modi ein additiver Offset (-24 bis +24 st).',
+          tip: 'Doppelklick setzt auf 0.00 st zurück; Shift + Ziehen ermöglicht Feineinstellung.'
+        },
+        glideMs: {
+          section: 'voices_mix', mode: 'Live Auto', rule: 'Immer aktiv',
+          desc: 'Portamento-/Glättungszeit für Tonhöhenwechsel in Millisekunden (0 ms = aus). Wirkt einheitlich in allen 5 Klangmotoren.',
+          tip: 'Neu angeschlagene Stimmen starten sofort auf der Zielnote, Glide wirkt erst bei Notenwechseln.'
+        },
+        engineMotor: {
+          section: 'engine', mode: 'Swap 15 ms', rule: 'Immer aktiv',
+          desc: 'Wählt den Kern-Klangmotor für das Pitch-Shifting (Phase Vocoder, PSOLA, Pitch-Sync FFT, WSOLA oder Multi-Res FFT).',
+          tip: 'PSOLA liefert die geringste Latenz (~18 ms), Multi-Res FFT kombiniert sauberen Bass mit knackigen Höhen.'
+        },
+        fftSize: {
+          section: 'engine', mode: 'Swap 15 ms', rule: 'Nur Phase Vocoder & Multi-Res FFT',
+          desc: 'Fensterlänge der Haupt-FFT (1024 bis 8192 Samples). Größere FFT trennt tiefe Obertöne sauberer, erhöht aber die Latenz.',
+          tip: 'Bei tiefem Bass (< 80 Hz) mindestens 4096 wählen, um Bin-Überlappungen zu vermeiden.'
+        },
+        oversampling: {
+          section: 'engine', mode: 'Swap 15 ms', rule: 'Nur Phase Vocoder & Multi-Res FFT',
+          desc: 'Überlappungsfaktor der STFT-Analyse/Synthese (4x oder 8x). Höheres Oversampling reduziert Phasen-Artefakte.',
+          tip: '4x reicht für Live-Performance meist aus; 8x lohnt sich bei extremen Intervallen (> +7 st).'
+        },
+        psyncWindowMs: {
+          section: 'engine', mode: 'Swap 15 ms', rule: 'Nur Pitch-Sync FFT',
+          desc: 'Feste Analyse-Fensterlänge in Millisekunden für den Pitch-Sync FFT Motor; bestimmt direkt dessen Latenz.',
+          tip: '40 ms (~65 ms Latenz) ist ein guter Allround-Wert für Gesang und Bass.'
+        },
+        multiResShortFft: {
+          section: 'engine', mode: 'Swap 15 ms', rule: 'Nur Multi-Res FFT',
+          desc: 'Fensterlänge für das Hochband oberhalb der Split-Frequenz. „Auto“ wählt 1024 (@ ≤ 50 kHz) und bleibt stets kleiner als FFT Size.',
+          tip: 'Bei tiefen Signalen kann 512 im Hochband zu Bin-Kollisionen führen — im Spektrum direkt prüfbar!'
+        },
+        multiResSplitHz: {
+          section: 'engine', mode: 'Live Auto', rule: 'Nur Multi-Res FFT',
+          desc: 'Übergangsfrequenz zwischen langer Tiefband-FFT und kurzer Hochband-FFT (400 bis 4000 Hz). Live sweepbar ohne Rebuild.',
+          tip: 'Kann direkt im Tab „Spektrum & Formant“ per Drag an der vertikalen Cyan-Linie verschoben werden.'
+        },
+        phaseLock: {
+          section: 'engine', mode: 'Live Ctrl (UI)', rule: 'Nur Phase Vocoder & Multi-Res FFT',
+          desc: 'Phasenkopplung zwischen benachbarten FFT-Bins (Aus, Phase-Lock oder Gebiet). Absichtlich kein Host-Parameter für A/B-Null-Treue.',
+          tip: '„Phase-Lock“ verhindert metallischen Phasiness-Klang bei Gesang und Harmonien.'
+        },
+        formantMode: {
+          section: 'formant_beatbox', mode: 'Live Ctrl', rule: 'Immer aktiv',
+          desc: 'Steuert die Formant-Stufe: Aus, Bewahren (verhindert Micky-Maus-/Monster-Effekt) oder Entfernen (flache Hüllkurve).',
+          tip: 'Im Phase Vocoder per Cepstrum, in allen anderen 4 Motoren über die geteilte LPC-/NN-Kette.'
+        },
+        formantModel: {
+          section: 'formant_beatbox', mode: 'Live Ctrl', rule: 'Nur bei Formant Mode == Bewahren & Nicht-Vocoder',
+          desc: 'Wählt zwischen nativer LPC-Synthese und einkompilierten neuronalen Formant-Modellen (0 Extra-CPU, klickfreier Zeigerwechsel).',
+          tip: 'NN-Modelle wie „Nicolas“ erhalten die natürliche Stimmfarbe auch bei großen Intervallen (+12 st).'
+        },
+        formantShiftRatio: {
+          section: 'formant_beatbox', mode: 'Live Auto', rule: 'Nur bei Formant Mode == Bewahren (LPC-Motoren)',
+          desc: 'Regelt, wie stark Formanten fixiert bleiben: 100 % = komplett fixiert, 0 % = wandern voll mit der Tonhöhe mit.',
+          tip: 'Werte um 70–85 % klingen bei extremen Oktav-Sprüngen oft natürlicher als starre 100 %.'
+        },
+        formantMix: {
+          section: 'formant_beatbox', mode: 'Live Auto', rule: 'Nur bei Formant Mode != Aus (LPC-Motoren)',
+          desc: 'Prägestärke der Formant-Synthese (0 % = neutral, 100 % = volle Formantkorrektur).',
+          tip: 'Nützlich zum gezielten Zurücknehmen von LPC-Resonanzen bei sehr rauen Stimmen.'
+        },
+        lpcOrder: {
+          section: 'formant_beatbox', mode: 'Live Ctrl', rule: 'Nur bei Formant Mode != Aus (LPC-Motoren)',
+          desc: 'Filterordnung der geteilten LPC-Analyse (4 bis 64 Reflexionskoeffizienten).',
+          tip: 'Bei NN-Modellen sind 64 Koeffizienten optimal und sollten nicht reduziert werden.'
+        },
+        beatboxBypass: {
+          section: 'formant_beatbox', mode: 'Swap bei Aus ↔ An', rule: 'Immer aktiv',
+          desc: 'Trennt perkussive Anteile (Kicks, Snares, HiHats) vor LPC & Pitch-Shifter ab und mischt sie post-mix zeitrichtig mit +0 dB zu.',
+          tip: 'Aus = 0 ms Zusatzlatenz; Nativ/NN = +21,3 ms Latenz. Wechsel zwischen Nativ und NN erfolgt live ohne Swap.'
+        },
+        maxVoices: {
+          section: 'voices_mix', mode: 'Live Ctrl', rule: 'Nur relevant in MIDI_POLY',
+          desc: 'Maximale Anzahl gleichzeitiger Harmonizer-Stimmen (1 bis 16).',
+          tip: 'Unbenutzte Stimmen bleiben im IDLE-Zustand und verbrauchen keine Rechenleistung.'
+        },
+        voiceMix: {
+          section: 'voices_mix', mode: 'Live Ctrl', rule: 'Immer aktiv',
+          desc: 'Pegel-Normierung bei mehreren Stimmen: 1/N (konservativ), 1/√N (konstante Leistung) oder AUTO_AGC gegen Dry.',
+          tip: 'AUTO_AGC hält die Ausgangslautstärke auch bei wechselnder Akkord-Dichte stabil.'
+        },
+        spread: {
+          section: 'voices_mix', mode: 'Live Auto', rule: 'Nur hörbar bei ≥ 2 Stimmen in MIDI_POLY',
+          desc: 'Tonhöhen-basiertes Stereo-Panning: tiefste Stimme wandert nach links, höchste nach rechts (100 ms Glättung).',
+          tip: 'Erzeugt sofort breite, transparente Chöre aus einem Mono-Gesangssignal.'
+        },
+        dryWet: {
+          section: 'voices_mix', mode: 'Live Auto', rule: 'Immer aktiv',
+          desc: 'Mischverhältnis zwischen latenzkompensiertem Dry-Signal (0 %) und gepitchtem Wet-Signal (100 %).',
+          tip: 'Dry wird niemals stummgeschaltet — ideal für parallele Harmonizer-Setups (z. B. 50 %).'
+        },
+        pitchWheelRange: {
+          section: 'midi_expr', mode: 'Live Ctrl', rule: 'Immer aktiv (alle 4 Modi)',
+          desc: 'Umfang des eingehenden MIDI-Pitch-Wheels in Halbtönen (0 = deaktiviert). Unabhängig von MIDI Out Bend.',
+          tip: 'Wirkt auch im FREE-Modus für ausdrucksstarke Live-Pitch-Bends.'
+        },
+        velocityDepth: {
+          section: 'midi_expr', mode: 'Live Auto', rule: 'Nur in MIDI_MONO / MIDI_POLY',
+          desc: 'Steuert die quadratische Velocity-Lautstärkekurve je MIDI-Stimme (0 % = alle Stimmen gleich laut).',
+          tip: 'Bei 40–60 % lassen sich einzelne Akkordtöne dynamisch am Keyboard betonen.'
+        },
+        modDepthCents: {
+          section: 'midi_expr', mode: 'Live Auto', rule: 'Immer aktiv',
+          desc: 'Maximale Vibrato-Tiefe in Cents für CC1 (Mod-Wheel) und Aftertouch-Vibrato. Jede Stimme hat einen eigenen LFO.',
+          tip: 'Leicht unterschiedliche LFO-Raten je Stimme (5,0 + 0,08·v Hz) verhindern künstlichen Chor-Gleichlauf.'
+        },
+        aftertouchMode: {
+          section: 'midi_expr', mode: 'Live Ctrl', rule: 'Immer aktiv',
+          desc: 'Ordnet eingehenden Channel- oder Poly-Aftertouch entweder Lautstärke oder Vibrato zu.',
+          tip: 'Mit Poly-Aftertouch lässt sich Vibrato gezielt auf einzelne Stimmen im Akkord legen.'
+        },
+        a4: {
+          section: 'detection', mode: 'Live Ctrl', rule: 'Immer aktiv',
+          desc: 'Kammerton-Referenzfrequenz für Pitch-Detection, Notenraster und MIDI-Out (400 bis 480 Hz, Standard 440,0 Hz).',
+          tip: 'Für Orchester-Stimmungen (442 Hz) oder verstimmte Instrumente direkt anpassbar.'
+        },
+        pitchMinHz: {
+          section: 'detection', mode: 'Live Ctrl', rule: 'Immer aktiv',
+          desc: 'Untere Suchgrenze der YIN-Tonhöhenerkennung (20 bis 500 Hz).',
+          tip: '25 Hz deckt einen 5-Saiter-E-Bass (B0) ab; für Gesang spart 65–80 Hz Fehltrigger durch Trittschall.'
+        },
+        pitchMaxHz: {
+          section: 'detection', mode: 'Live Ctrl', rule: 'Immer aktiv',
+          desc: 'Obere Suchgrenze der Tonhöhenerkennung inkl. physikalischer Oktavprüfung (500 bis 2000 Hz).',
+          tip: 'Für Bass-Signale auf ~500 Hz begrenzen, um Oktavsprünge auf Obertöne zu verhindern.'
+        },
+        confidenceGate: {
+          section: 'detection', mode: 'Live Ctrl', rule: 'Immer aktiv',
+          desc: 'Mindest-Konfidenz (1 − CMNDF), ab der das Eingangssignal als „voiced“ erkannt wird.',
+          tip: 'Höhere Werte unterdrücken Rauschen/Atemgeräusche; tiefere Werte fangen auch raue Stimmen.'
+        },
+        pitchThreshold: {
+          section: 'detection', mode: 'Live Ctrl', rule: 'Immer aktiv',
+          desc: 'YIN-CMNDF-Schwelle für die Periodenwahl (0,050 bis 0,500).',
+          tip: 'Standard 0,150 ist bewährt; nur bei hartnäckigen Oktavfehlern feinjustieren.'
+        },
+        trackingResponsiveness: {
+          section: 'detection', mode: 'Live Auto', rule: 'Immer aktiv',
+          desc: 'Zeitkonstanten-Faktor der f0-Glättung (< 1,0 flinker, > 1,0 ruhiger).',
+          tip: 'Für schnelle Gesangs-Runs ~0,7x; für ruhige Flächen-Harmonien ~1,5x.'
+        },
+        midiOutEnabled: {
+          section: 'midi_expr', mode: 'Live Auto', rule: 'Immer aktiv',
+          desc: 'Aktiviert die Audio-zu-MIDI-Ausgabe: sendet erkannte input_1-Tonhöhen latenzausgerichtet als MIDI-Noten + Pitch-Bend.',
+          tip: 'Perfekt zum parallelen Ansteuern externer Synthesizer mit der eigenen Stimme.'
+        },
+        bendRange: {
+          section: 'midi_expr', mode: 'Live Ctrl', rule: 'Nur bei MIDI Out == An',
+          desc: 'Pitch-Bend-Skalierung des MIDI-Ausgangs in Halbtönen (muss zum empfangenden externen Synth passen).',
+          tip: 'Standard vieler Synths ist 2 st; für weite Slides 12 st auf beiden Seiten einstellen.'
+        },
+        velocityFloor: {
+          section: 'midi_expr', mode: 'Live Auto', rule: 'Nur bei MIDI Out == An',
+          desc: 'Unterer Eingangspegel in dBFS, der auf MIDI-Out Velocity 1 abgebildet wird.',
+          tip: 'Über dem Grundrauschen des Mikrofons ansetzen (z. B. -48 dBFS).'
+        },
+        velocityCeiling: {
+          section: 'midi_expr', mode: 'Live Auto', rule: 'Nur bei MIDI Out == An',
+          desc: 'Oberer Eingangspegel in dBFS, der auf MIDI-Out Velocity 127 abgebildet wird.',
+          tip: 'Bei lautem Gesang auf -6 dBFS lassen, um die volle Dynamik auszunutzen.'
+        }
+      };
+
+      const SECTION_INFO = {
+        engine: {
+          title: 'Engine (Klangmotor)',
+          summary: 'Wählt den Pitch-Shift-Algorithmus und seine spezifischen Fenster-/Split-Parameter. Strukturelle Änderungen lösen einen klickfreien 15-ms-Crossfade-Swap aus.',
+          params: ['engineMotor', 'fftSize', 'oversampling', 'phaseLock', 'multiResShortFft', 'multiResSplitHz', 'psyncWindowMs']
+        },
+        formant_beatbox: {
+          title: 'Formant & Beatbox',
+          summary: 'Steuert die spektrale Stimmfärbung (LPC / NN-Formant-Modelle) sowie die vorgelagerte Beatbox-Stem-Separation für perkussive Transienten.',
+          params: ['formantMode', 'formantModel', 'formantShiftRatio', 'formantMix', 'lpcOrder', 'beatboxBypass']
+        },
+        voices_mix: {
+          title: 'Stimmen & Mix',
+          summary: 'Steuert Betriebsmodus, Tonhöhen-Offset, Glide, Polyphonie-Limit, Lautstärke-Normierung (AGC) und Stereo-Verteilung.',
+          params: ['pitchSource', 'pitchReference', 'fixedReferenceNote', 'pitchSemitones', 'glideMs', 'maxVoices', 'voiceMix', 'spread', 'dryWet']
+        },
+        midi_expr: {
+          title: 'MIDI & Expression',
+          summary: 'Konfiguriert eingehende Spielhilfen (Pitch-Wheel, Velocity, CC1-Vibrato, Aftertouch) sowie den Audio-zu-MIDI-Ausgang.',
+          params: ['pitchWheelRange', 'velocityDepth', 'modDepthCents', 'aftertouchMode', 'midiOutEnabled', 'bendRange', 'velocityFloor', 'velocityCeiling']
+        },
+        detection: {
+          title: 'Detection (Analyse)',
+          summary: 'Parameter der parallelen YIN/CMNDF-Tonhöhenerkennung (0 Samples Audiolatenz). Zukünftig erweiterbar um weitere Detektor-Algorithmen.',
+          params: ['a4', 'pitchMinHz', 'pitchMaxHz', 'confidenceGate', 'pitchThreshold', 'trackingResponsiveness']
+        }
+      };
+
+      let lastBeatboxModel = 2; // Nicolas (NN)
+      let lastFormantMode = 1;  // Bewahren
+      let swapFlashTimer = null;
+
+      /* =====================================================================
+         3. LATENZ-, AKTIVITÄTS- & BIN-KEULEN-BERECHNUNG
+         ===================================================================== */
+      function computeLatency() {
+        const m = STATE.engineMotor;
+        const fftTable = [1152, 2176, 4224, 8320];
+        let engSamples = 0;
+        if (m === 0 || m === 4) engSamples = fftTable[STATE.fftSize] || 4224;
+        else if (m === 1) engSamples = 866;
+        else if (m === 2) engSamples = Math.round(STATE.psyncWindowMs * 78.425);
+        else if (m === 3) engSamples = 1400;
+
+        const bbSamples = STATE.beatboxBypass > 0 ? 1024 : 0;
+        const totalSamples = engSamples + bbSamples;
+        return {
+          engSamples,
+          bbSamples,
+          totalSamples,
+          engMs: (engSamples / SR) * 1000,
+          bbMs: (bbSamples / SR) * 1000,
+          totalMs: (totalSamples / SR) * 1000
+        };
+      }
+
+      function computeMainLobe() {
+        const fftSizes = [1024, 2048, 4096, 8192];
+        const nLong = fftSizes[STATE.fftSize] || 4096;
+        const shortMap = [1024, 512, 1024, 2048];
+        let nShort = shortMap[STATE.multiResShortFft] || 1024;
+        if (nShort >= nLong) nShort = Math.max(512, nLong / 2);
+
+        const lobeLongHz = (4 * SR) / nLong;
+        const lobeShortHz = (4 * SR) / nShort;
+        const lobeHz = STATE.engineMotor === 4 ? lobeShortHz : lobeLongHz;
+        return { nLong, nShort, lobeLongHz, lobeShortHz, lobeHz };
+      }
+
+      function isParamEnabled(id) {
+        const src = STATE.pitchSource;
+        const eng = STATE.engineMotor;
+        const fm = STATE.formantMode;
+        const isMidi = src === 2 || src === 3;
+        const isLpcEngine = eng !== 0;
+
+        switch (id) {
+          case 'pitchReference':     return isMidi;
+          case 'fixedReferenceNote': return isMidi && STATE.pitchReference === 2;
+          case 'fftSize':
+          case 'oversampling':
+          case 'phaseLock':          return eng === 0 || eng === 4;
+          case 'psyncWindowMs':      return eng === 2;
+          case 'multiResShortFft':
+          case 'multiResSplitHz':    return eng === 4;
+          case 'formantModel':       return fm === 1 && isLpcEngine;
+          case 'formantShiftRatio':  return fm === 1 && isLpcEngine;
+          case 'formantMix':
+          case 'lpcOrder':           return fm !== 0 && isLpcEngine;
+          case 'maxVoices':          return src === 3;
+          case 'spread':             return src === 3 && STATE.maxVoices >= 2;
+          case 'velocityDepth':      return isMidi;
+          case 'bendRange':
+          case 'velocityFloor':
+          case 'velocityCeiling':    return STATE.midiOutEnabled === 1;
+          default:                   return true;
+        }
+      }
+
+      /* =====================================================================
+         4. ECHTZEIT-SIMULATION & SZENARIEN
+         ===================================================================== */
+      const SIM = {
+        running: true,
+        scenario: 'ebass_low',
+        t: 0,
+        f0: 61.7,
+        refF0: 220.0,
+        voiced: true,
+        confidence: 0.92,
+        effectiveFactor: 2.0,
+        heldMidiNotes: [60, 64, 67],
+        smoothedVoiceMidi: [],
+        beatboxHit: 0,
+        harmRms: 0.65,
+        percRms: 0.06,
+        modWheel: 0.08,
+        pitchBendIn: 0.0,
+        aftertouch: 0.0,
+        sustain: false,
+        limiterGr: 0,
+        lpcBurstGr: 0,
+        agcDb: 0,
+        meterL: 0.5,
+        meterR: 0.5,
+        mask40: new Float32Array(40),
+        history: [],
+        specLayers: { input: true, output: true, srcK64: true, nnK64: true, cepstrum: true },
+        specBinsMode: 'collisions', // 'off' | 'collisions' | 'all'
+        specHarmonics: true,
+        specHoverX: null,
+        wfMode: 'output'
+      };
+
+      const SCENARIOS = {
+        vocal_beatbox: {
+          params: {
+            pitchSource: 3, pitchReference: 0, pitchSemitones: 0.0, glideMs: 55,
+            engineMotor: 4, fftSize: 2, oversampling: 0, multiResShortFft: 0, multiResSplitHz: 1400, phaseLock: 1,
+            formantMode: 1, formantModel: 2, formantShiftRatio: 100, formantMix: 100, lpcOrder: 64,
+            beatboxBypass: 2, maxVoices: 12, voiceMix: 1, spread: 68.0, dryWet: 100.0,
+            pitchMinHz: 65, pitchMaxHz: 1200, modDepthCents: 45, velocityDepth: 40, midiOutEnabled: 1
+          },
+          heldNotes: [60, 64, 67]
+        },
+        ebass_low: {
+          params: {
+            pitchSource: 0, pitchSemitones: 12.0, glideMs: 25,
+            engineMotor: 4, fftSize: 2, oversampling: 0, multiResShortFft: 1, multiResSplitHz: 1400, phaseLock: 1,
+            formantMode: 0, formantModel: 0, beatboxBypass: 0,
+            maxVoices: 4, voiceMix: 0, spread: 0.0, dryWet: 100.0,
+            pitchMinHz: 25, pitchMaxHz: 500, modDepthCents: 20, midiOutEnabled: 1
+          },
+          heldNotes: [40]
+        },
+        harmony_ref: {
+          params: {
+            pitchSource: 1, pitchSemitones: 0.0, glideMs: 70,
+            engineMotor: 1, formantMode: 1, formantModel: 2, formantShiftRatio: 100, formantMix: 100, lpcOrder: 64,
+            beatboxBypass: 0, maxVoices: 4, voiceMix: 2, spread: 35.0, dryWet: 85.0,
+            pitchMinHz: 65, pitchMaxHz: 1200, modDepthCents: 35, midiOutEnabled: 1
+          },
+          heldNotes: [64]
+        },
+        free_psola: {
+          params: {
+            pitchSource: 0, pitchSemitones: 7.0, glideMs: 120,
+            engineMotor: 1, formantMode: 1, formantModel: 1, formantShiftRatio: 85, formantMix: 100, lpcOrder: 64,
+            beatboxBypass: 0, maxVoices: 4, voiceMix: 0, spread: 0.0, dryWet: 100.0,
+            pitchMinHz: 65, pitchMaxHz: 1200, modDepthCents: 65, midiOutEnabled: 1
+          },
+          heldNotes: [60]
+        }
+      };
+
+      function triggerSwapFlash() {
+        const el = document.getElementById('hdr-swap-pill');
+        el.classList.add('flashing');
+        clearTimeout(swapFlashTimer);
+        swapFlashTimer = setTimeout(() => el.classList.remove('flashing'), 520);
+      }
+
+      function setParam(id, rawVal, silentSwap = false) {
+        const def = PARAM_DEFS[id];
+        if (!def) return;
+        let val = Number(rawVal);
+        if (def.type === 'int' || def.type === 'choice') val = Math.round(val);
+        if (def.min !== undefined) val = Math.max(def.min, Math.min(def.max, val));
+
+        const prev = STATE[id];
+        if (prev === val) return;
+
+        // Swap logic: Beatbox only swaps on 0 <-> >=1
+        const isSwap = id === 'beatboxBypass'
+          ? ((prev === 0) !== (val === 0))
+          : Boolean(def.swap);
+
+        STATE[id] = val;
+        if (id === 'beatboxBypass' && val > 0) lastBeatboxModel = val;
+        if (id === 'formantMode' && val > 0) lastFormantMode = val;
+        if (isSwap && !silentSwap) triggerSwapFlash();
+
+        syncUI();
+      }
+
+      function applyScenario(name) {
+        const sc = SCENARIOS[name];
+        if (!sc) return;
+        SIM.scenario = name;
+        for (const [k, v] of Object.entries(sc.params)) setParam(k, v, true);
+        SIM.heldMidiNotes = [...sc.heldNotes];
+        SIM.history = [];
+        document.querySelectorAll('[data-scenario]').forEach(b => b.classList.toggle('active', b.dataset.scenario === name));
+        syncUI();
+      }
+
+      /* =====================================================================
+         5. SVG ROTARY KNOBS & CONTROL BINDINGS
+         ===================================================================== */
+      function renderKnobSvg(svgEl, norm, color, bipolar) {
+        const cx = 20, cy = 20, r = 15;
+        const startDeg = 135, sweepDeg = 270;
+        const toRad = d => (d * Math.PI) / 180;
+        const pt = deg => [cx + r * Math.cos(toRad(deg)), cy + r * Math.sin(toRad(deg))];
+
+        const arcPath = (a1, a2) => {
+          const [x1, y1] = pt(a1);
+          const [x2, y2] = pt(a2);
+          const large = Math.abs(a2 - a1) > 180 ? 1 : 0;
+          const sweep = a2 >= a1 ? 1 : 0;
+          return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${large} ${sweep} ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+        };
+
+        const curDeg = startDeg + norm * sweepDeg;
+        const [px, py] = pt(curDeg);
+        const [ix, iy] = [cx + 7 * Math.cos(toRad(curDeg)), cy + 7 * Math.sin(toRad(curDeg))];
+
+        let valArc = '';
+        if (bipolar) {
+          const midDeg = startDeg + 0.5 * sweepDeg;
+          if (Math.abs(curDeg - midDeg) > 1.5) valArc = arcPath(midDeg, curDeg);
+        } else if (norm > 0.005) {
+          valArc = arcPath(startDeg, curDeg);
+        }
+
+        svgEl.innerHTML = `
+          <circle cx="${cx}" cy="${cy}" r="11.5" fill="#0D1117" stroke="#2B374A" stroke-width="1.2" />
+          <path d="${arcPath(startDeg, startDeg + sweepDeg)}" fill="none" stroke="#222C3B" stroke-width="3" stroke-linecap="round" />
+          ${valArc ? `<path d="${valArc}" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" />` : ''}
+          <line x1="${ix.toFixed(2)}" y1="${iy.toFixed(2)}" x2="${px.toFixed(2)}" y2="${py.toFixed(2)}" stroke="${color}" stroke-width="2" stroke-linecap="round" />
+        `;
+      }
+
+      function buildControlBindings() {
+        // Populate Selects
+        document.querySelectorAll('[data-bind-select]').forEach(sel => {
+          const id = sel.dataset.bindSelect;
+          const def = PARAM_DEFS[id];
+          if (!def) return;
+          sel.innerHTML = def.choices.map((c, i) => `<option value="${i}">${c}</option>`).join('');
+          sel.addEventListener('change', () => setParam(id, Number(sel.value)));
+        });
+
+        // Populate Segmented Groups
+        document.querySelectorAll('[data-bind-seg]').forEach(grp => {
+          const id = grp.dataset.bindSeg;
+          const def = PARAM_DEFS[id];
+          if (!def) return;
+          grp.innerHTML = def.choices.map((c, i) => `<button type="button" class="seg-btn" data-val="${i}">${c}</button>`).join('');
+          grp.querySelectorAll('.seg-btn').forEach(btn => {
+            btn.addEventListener('click', () => setParam(id, Number(btn.dataset.val)));
+          });
+        });
+
+        // Bind Sliders
+        document.querySelectorAll('[data-bind-slider]').forEach(sl => {
+          const id = sl.dataset.bindSlider;
+          const def = PARAM_DEFS[id];
+          if (!def) return;
+          sl.min = def.min;
+          sl.max = def.max;
+          sl.step = def.step;
+          sl.addEventListener('input', () => setParam(id, Number(sl.value)));
+          sl.addEventListener('dblclick', () => setParam(id, def.def));
+        });
+
+        // Bind Rotary Knobs (Mouse + Touch via Pointer Events)
+        document.querySelectorAll('.knob-widget').forEach(kw => {
+          const id = kw.dataset.param;
+          const def = PARAM_DEFS[id];
+          let dragging = false;
+          let startY = 0;
+          let startVal = 0;
+
+          kw.addEventListener('pointerdown', (e) => {
+            if (e.target.closest('[data-help-param]')) return;
+            dragging = true;
+            startY = e.clientY;
+            startVal = STATE[id];
+            try { kw.setPointerCapture(e.pointerId); } catch (_) {}
+          });
+          kw.addEventListener('pointermove', (e) => {
+            if (!dragging) return;
+            const dy = startY - e.clientY;
+            const sens = e.shiftKey ? 0.0012 : 0.0055;
+            const next = startVal + dy * sens * (def.max - def.min);
+            const snapped = Math.round(next / def.step) * def.step;
+            setParam(id, snapped);
+          });
+          kw.addEventListener('pointerup', (e) => {
+            dragging = false;
+            try { kw.releasePointerCapture(e.pointerId); } catch (_) {}
+          });
+          kw.addEventListener('dblclick', (e) => {
+            if (e.target.closest('[data-help-param]')) return;
+            setParam(id, def.def);
+          });
+        });
+
+        // Quick-Play segmented controls
+        document.querySelectorAll('#qb-source-seg .seg-btn').forEach(btn =>
+          btn.addEventListener('click', () => setParam('pitchSource', Number(btn.dataset.val)))
+        );
+        document.querySelectorAll('#qb-formant-seg .seg-btn').forEach(btn =>
+          btn.addEventListener('click', () => setParam('formantMode', Number(btn.dataset.val)))
+        );
+
+        // Chain Quick-Toggles
+        document.getElementById('chain-bb-toggle').addEventListener('click', (e) => {
+          e.stopPropagation();
+          setParam('beatboxBypass', STATE.beatboxBypass > 0 ? 0 : lastBeatboxModel);
+        });
+        document.getElementById('chain-fm-toggle').addEventListener('click', (e) => {
+          e.stopPropagation();
+          setParam('formantMode', STATE.formantMode > 0 ? 0 : lastFormantMode);
+        });
+
+        // Multi-Res Auto button
+        document.getElementById('btn-multires-auto').addEventListener('click', () => {
+          setParam('fftSize', 2);          // 4096 @ 48 kHz
+          setParam('multiResShortFft', 0); // Auto (1024)
+          setParam('multiResSplitHz', 1400);
+        });
+
+        // MIDI Out Quick Toggle Button
+        document.getElementById('btn-midi-out-toggle').addEventListener('click', () => {
+          setParam('midiOutEnabled', STATE.midiOutEnabled === 1 ? 0 : 1);
+        });
+
+        // Enhance all deck param-labels into touch-friendly clickable help buttons
+        document.querySelectorAll('.deck-panel .param-row').forEach(row => {
+          const ctrl = row.querySelector('[data-bind-select], [data-bind-seg], [data-bind-slider]');
+          if (!ctrl) return;
+          const id = ctrl.dataset.bindSelect || ctrl.dataset.bindSeg || ctrl.dataset.bindSlider;
+          const lbl = row.querySelector('.param-label');
+          if (!lbl || !id || lbl.querySelector('.param-help-btn')) return;
+          const badgeEls = Array.from(lbl.querySelectorAll('.swap-dot, .badge'));
+          const badgesHtml = badgeEls.map(el => el.outerHTML).join('');
+          badgeEls.forEach(el => el.remove());
+          const text = lbl.textContent.trim();
+          lbl.innerHTML = `<button type="button" class="param-help-btn" data-help-param="${id}"><span class="ph-text">${text}</span><span class="ph-q">?</span></button>${badgesHtml}`;
+        });
+
+        // Delegate clicks on all parameter help buttons (Quick-Bar + Deck + Matrix)
+        document.addEventListener('click', (e) => {
+          const btn = e.target.closest('[data-help-param]');
+          if (btn) {
+            e.stopPropagation();
+            openHelpPopover(btn.dataset.helpParam, btn);
+            return;
+          }
+          const pop = document.getElementById('help-popover');
+          if (pop.classList.contains('open') && !e.target.closest('#help-popover')) {
+            closeHelpPopover();
+          }
+        });
+
+        // Build 16 Voice Slots in Engine X-Ray
+        const slotsEl = document.getElementById('xray-voice-slots');
+        slotsEl.innerHTML = Array.from({ length: 16 }, (_, i) => `
+          <div class="voice-slot" id="vslot-${i}">
+            <div class="vs-top mono"><span>V${i + 1}</span><span id="vslot-st-${i}">IDLE</span></div>
+            <div class="vs-note mono" id="vslot-note-${i}">--</div>
+            <div class="vs-pan-bar"><div class="vs-pan-dot" id="vslot-pan-${i}" style="left:50%"></div></div>
+          </div>
+        `).join('');
+      }
+
+      /* =====================================================================
+         6. UI-SYNCHRONISATION (PARAMETER -> DOM)
+         ===================================================================== */
+      function syncUI() {
+        // Selects
+        document.querySelectorAll('[data-bind-select]').forEach(sel => {
+          sel.value = String(STATE[sel.dataset.bindSelect]);
+        });
+
+        // Segmented Groups
+        document.querySelectorAll('[data-bind-seg]').forEach(grp => {
+          const id = grp.dataset.bindSeg;
+          const cur = STATE[id];
+          grp.querySelectorAll('.seg-btn').forEach(btn => {
+            const v = Number(btn.dataset.val);
+            let cls = 'seg-btn';
+            if (v === cur) {
+              if (id === 'formantMode' && v > 0) cls += ' active-violet';
+              else if (id === 'midiOutEnabled' && v === 1) cls += ' active-emerald';
+              else cls += ' active';
+            }
+            btn.className = cls;
+          });
+        });
+
+        // Sliders & Value Readouts
+        document.querySelectorAll('[data-bind-slider]').forEach(sl => {
+          sl.value = String(STATE[sl.dataset.bindSlider]);
+        });
+        document.querySelectorAll('[data-bind-val]').forEach(el => {
+          const id = el.dataset.bindVal;
+          const def = PARAM_DEFS[id];
+          el.textContent = def.fmt ? def.fmt(STATE[id]) : String(STATE[id]);
+        });
+
+        // Quick-Play Bar
+        document.querySelectorAll('#qb-source-seg .seg-btn').forEach(btn => {
+          const v = Number(btn.dataset.val);
+          btn.className = 'seg-btn' + (v === STATE.pitchSource ? ' active-emerald' : '');
+        });
+        document.querySelectorAll('#qb-formant-seg .seg-btn').forEach(btn => {
+          const v = Number(btn.dataset.val);
+          btn.className = 'seg-btn' + (v === STATE.formantMode ? (v > 0 ? ' active-violet' : ' active') : '');
+        });
+
+        document.getElementById('qb-pitch-label').textContent = STATE.pitchSource === 0 ? 'Pitch' : 'Offset';
+        document.getElementById('qb-pitch-val').textContent = PARAM_DEFS.pitchSemitones.fmt(STATE.pitchSemitones);
+        document.getElementById('qb-drywet-val').textContent = PARAM_DEFS.dryWet.fmt(STATE.dryWet);
+        document.getElementById('qb-formant-model-badge').textContent =
+          STATE.engineMotor === 0 ? 'Cepstrum' : PARAM_DEFS.formantModel.choices[STATE.formantModel];
+
+        // Knobs
+        document.querySelectorAll('.knob-widget').forEach(kw => {
+          const id = kw.dataset.param;
+          const def = PARAM_DEFS[id];
+          const norm = (STATE[id] - def.min) / (def.max - def.min);
+          renderKnobSvg(kw.querySelector('svg'), norm, kw.dataset.color, kw.dataset.bipolar === '1');
+        });
+
+        // Enable / Disable contextual rows
+        document.querySelectorAll('[data-param-row]').forEach(row => {
+          const id = row.dataset.paramRow;
+          row.classList.toggle('disabled', !isParamEnabled(id));
+        });
+
+        // Engine Contextual Subpanels
+        const eng = STATE.engineMotor;
+        document.getElementById('eng-detail-title').textContent = PARAM_DEFS.engineMotor.choices[eng];
+        document.getElementById('eng-panel-stft').classList.toggle('active', eng === 0 || eng === 4);
+        document.getElementById('eng-panel-multires').classList.toggle('active', eng === 4);
+        document.getElementById('eng-panel-psync').classList.toggle('active', eng === 2);
+        document.getElementById('eng-panel-timedomain').classList.toggle('active', eng === 1 || eng === 3);
+
+        const engDescs = [
+          '<strong>Phase Vocoder (STFT):</strong> Klassische Spektral-Transformation mit Cepstrum-Formanterhaltung und wählbarem Phase-Lock.',
+          '<strong>PSOLA (Zeitbereich):</strong> Minimale Latenz (~18,0 ms) durch periodensynchrone Überlappung. Sehr direkt für Solo-Gesang &amp; Monophonie.',
+          '<strong>Pitch-Sync FFT:</strong> Perioden-synchronisierte Spektralanalyse mit frei wählbarer Fensterlänge (5–200 ms).',
+          '<strong>WSOLA (Zeitbereich):</strong> Waveform-Similarity-OLA (~29,2 ms) — robust auch bei rauen, leicht unharmonischen Signalen.',
+          '<strong>Multi-Res FFT (2-Band):</strong> Lange Tiefband-FFT + kurze Hochband-FFT mit live ziehbarer Split-Frequenz (400–4000 Hz).'
+        ];
+        document.getElementById('eng-desc-box').innerHTML = engDescs[eng];
+
+        // Latency & Lobe badges
+        const lat = computeLatency();
+        const lobe = computeMainLobe();
+        document.getElementById('hdr-latency-ms').textContent = `${lat.totalMs.toFixed(1)} ms`;
+        document.getElementById('hdr-latency-detail').textContent =
+          lat.bbSamples > 0
+            ? `(${lat.engMs.toFixed(0)} + ${lat.bbMs.toFixed(0)} ms)`
+            : `(${lat.totalSamples} smp)`;
+        document.getElementById('eng-lat-badge').textContent = `${lat.engMs.toFixed(1)} ms (${lat.engSamples} smp)`;
+        document.getElementById('eng-lobe-badge').textContent =
+          (eng === 0 || eng === 4) ? `Main-Lobe ${lobe.lobeHz.toFixed(1)} Hz` : 'Zeitbereich (0 Bins)';
+
+        document.getElementById('bb-lat-badge').textContent = STATE.beatboxBypass > 0 ? `+${lat.bbMs.toFixed(1)} ms` : '0 ms';
+        document.getElementById('fm-method-badge').textContent = eng === 0 ? 'Cepstrum (PV)' : 'Geteilte LPC / NN';
+        document.getElementById('btn-midi-out-toggle').textContent = STATE.midiOutEnabled === 1 ? 'MIDI Out: AN' : 'MIDI Out: AUS';
+
+        // Signal Chain Cards
+        const bbOn = STATE.beatboxBypass > 0;
+        const bbToggle = document.getElementById('chain-bb-toggle');
+        bbToggle.textContent = bbOn ? 'AN' : 'AUS';
+        bbToggle.className = 'chain-toggle' + (bbOn ? ' on-amber' : '');
+        document.getElementById('chain-beatbox').classList.toggle('bypassed', !bbOn);
+        document.getElementById('chain-bb-val').textContent = PARAM_DEFS.beatboxBypass.choices[STATE.beatboxBypass];
+        document.getElementById('chain-bb-sub').textContent = bbOn ? '+21.3 ms · harm + perc' : '0 ms · TransientBypass aktiv';
+
+        const fmOn = STATE.formantMode > 0;
+        const fmToggle = document.getElementById('chain-fm-toggle');
+        fmToggle.textContent = fmOn ? 'AN' : 'AUS';
+        fmToggle.className = 'chain-toggle' + (fmOn ? ' on-violet' : '');
+        document.getElementById('chain-formant').classList.toggle('bypassed', !fmOn);
+        document.getElementById('chain-fm-val').textContent = fmOn
+          ? `${PARAM_DEFS.formantMode.choices[STATE.formantMode]} · ${eng === 0 ? 'Cepstrum' : PARAM_DEFS.formantModel.choices[STATE.formantModel]}`
+          : 'Aus';
+        document.getElementById('chain-fm-sub').textContent = fmOn
+          ? (eng === 0 ? 'Phase-Vocoder Cepstrum' : `Shift ${STATE.formantShiftRatio}% · Amt ${STATE.formantMix}% · LPC ${STATE.lpcOrder}`)
+          : 'Formant-Stufe neutral';
+
+        document.getElementById('chain-engine-val').textContent = PARAM_DEFS.engineMotor.choices[eng];
+        document.getElementById('chain-engine-sub').textContent =
+          eng === 4 ? `${lobe.nLong}/${lobe.nShort} · Split ${STATE.multiResSplitHz} Hz`
+          : eng === 0 ? `FFT ${lobe.nLong} · ${PARAM_DEFS.oversampling.choices[STATE.oversampling]}`
+          : eng === 2 ? `Window ${STATE.psyncWindowMs} ms · ${lat.engMs.toFixed(1)} ms`
+          : `Zeitbereich · ${lat.engMs.toFixed(1)} ms`;
+
+        document.getElementById('chain-mix-val').textContent = `${STATE.dryWet.toFixed(1)} % Wet`;
+        document.getElementById('leg-cepstrum').style.display = eng === 0 ? 'inline-flex' : 'none';
+        document.getElementById('leg-in2').style.display = STATE.pitchSource === 1 ? 'inline-flex' : 'none';
+
+        if (document.getElementById('matrix-modal').classList.contains('open')) renderMatrixTable();
+        if (document.getElementById('section-drawer-backdrop').classList.contains('open')) openSectionDrawer(activeDeckTab);
+      }
+
+      /* =====================================================================
+         7. NAVIGATION, TAB SYNC & TOUCH-FRIENDLY HELP SYSTEM
+         ===================================================================== */
+      let activeDeckTab = 'engine';
+      function activateDeckTab(tabId) {
+        activeDeckTab = tabId;
+        document.querySelectorAll('.deck-tab').forEach(t => t.classList.toggle('active', t.dataset.deckTab === tabId));
+        document.querySelectorAll('.deck-panel').forEach(p => p.classList.toggle('active', p.id === `deck-${tabId}`));
+        document.querySelectorAll('.chain-card').forEach(c => c.classList.toggle('active-tab', c.dataset.deckTab === tabId));
+        const secBtn = document.getElementById('open-section-help-btn');
+        if (secBtn && SECTION_INFO[tabId]) {
+          secBtn.textContent = `? Hilfe: ${SECTION_INFO[tabId].title.split(' ')[0]}`;
+        }
+      }
+
+      function formatParamRange(def) {
+        if (def.type === 'choice') return def.choices.join(' | ');
+        return `${def.fmt ? def.fmt(def.min) : def.min} .. ${def.fmt ? def.fmt(def.max) : def.max}`;
+      }
+
+      function formatParamVal(id, val) {
+        const def = PARAM_DEFS[id];
+        if (!def) return String(val);
+        if (def.type === 'choice') return def.choices[val] ?? String(val);
+        return def.fmt ? def.fmt(val) : String(val);
+      }
+
+      function openHelpPopover(id, anchorEl) {
+        const def = PARAM_DEFS[id];
+        const meta = PARAM_META[id];
+        if (!def || !meta) return;
+
+        const pop = document.getElementById('help-popover');
+        const enabled = isParamEnabled(id);
+
+        document.getElementById('hp-title').textContent = def.label;
+        document.getElementById('hp-id').textContent = def.uiOnly ? `UI-Control · ${id}` : `Param #${def.idx} · ${id}`;
+        document.getElementById('hp-badges').innerHTML = `
+          <span class="badge ${enabled ? 'badge-emerald' : 'badge-amber'}">${enabled ? '● Aktiv' : '○ Derzeit inaktiv'}</span>
+          <span class="badge badge-cyan mono">${meta.mode}</span>
+          <span class="badge mono">Aktuell: ${formatParamVal(id, STATE[id])}</span>
+        `;
+        document.getElementById('hp-desc').textContent = meta.desc;
+        document.getElementById('hp-tip').innerHTML =
+          `<strong>Live-/Lab-Hinweis:</strong> ${meta.tip}` +
+          (!enabled ? `<br/><span style="color:var(--amber)"><strong>Warum inaktiv?</strong> ${meta.rule}</span>` : '');
+        document.getElementById('hp-meta').innerHTML = `
+          <div>Default: <strong>${formatParamVal(id, def.def)}</strong></div>
+          <div>Regel: <strong>${meta.rule}</strong></div>
+          <div style="grid-column:1 / -1">Bereich: <strong>${formatParamRange(def)}</strong></div>
+        `;
+
+        pop.classList.add('open');
+        const frameRect = document.getElementById('plugin-frame').getBoundingClientRect();
+        const rect = anchorEl.getBoundingClientRect();
+        const pw = pop.offsetWidth || 320;
+        const ph = pop.offsetHeight || 220;
+        const minL = Math.max(8, frameRect.left + 8);
+        const maxL = Math.min(window.innerWidth - pw - 8, frameRect.right - pw - 8);
+        const minT = Math.max(8, frameRect.top + 8);
+        const maxT = Math.min(window.innerHeight - ph - 8, frameRect.bottom - ph - 8);
+
+        let left = Math.max(minL, Math.min(maxL, rect.left));
+        let top = rect.bottom + 6;
+        if (top > maxT) top = Math.max(minT, rect.top - ph - 6);
+        pop.style.left = `${left}px`;
+        pop.style.top = `${top}px`;
+      }
+
+      function closeHelpPopover() {
+        document.getElementById('help-popover').classList.remove('open');
+      }
+
+      function openSectionDrawer(tabId) {
+        const info = SECTION_INFO[tabId];
+        if (!info) return;
+        document.getElementById('drawer-title').textContent = `Hilfe: ${info.title}`;
+        document.getElementById('drawer-subtitle').textContent = info.summary;
+        const body = document.getElementById('drawer-body');
+        body.innerHTML = info.params.map(id => {
+          const def = PARAM_DEFS[id];
+          const meta = PARAM_META[id];
+          const enabled = isParamEnabled(id);
+          return `
+            <div class="drawer-item ${enabled ? '' : 'inactive'}">
+              <div class="di-top">
+                <div>
+                  <strong style="font-size:11.5px;color:var(--text-primary)">${def.label}</strong>
+                  <span class="mono" style="font-size:9.5px;color:var(--cyan);margin-left:6px;">${id}</span>
+                </div>
+                <span class="badge ${enabled ? 'badge-emerald' : ''} mono">${formatParamVal(id, STATE[id])}</span>
+              </div>
+              <div style="font-size:11px;color:var(--text-secondary);line-height:1.4;">${meta.desc}</div>
+              <div style="font-size:10px;color:var(--text-muted);display:flex;justify-content:space-between;gap:8px;border-top:1px solid var(--border);padding-top:4px;">
+                <span>${meta.rule}</span>
+                <span class="mono" style="color:var(--amber)">${meta.mode}</span>
+              </div>
+            </div>
+          `;
+        }).join('');
+        document.getElementById('section-drawer-backdrop').classList.add('open');
+      }
+
+      function closeSectionDrawer() {
+        document.getElementById('section-drawer-backdrop').classList.remove('open');
+      }
+
+      document.getElementById('hp-close').addEventListener('click', closeHelpPopover);
+      document.getElementById('open-section-help-btn').addEventListener('click', () => openSectionDrawer(activeDeckTab));
+      document.getElementById('drawer-close').addEventListener('click', closeSectionDrawer);
+      document.getElementById('section-drawer-backdrop').addEventListener('click', (e) => {
+        if (e.target.id === 'section-drawer-backdrop') closeSectionDrawer();
+      });
+
+      document.querySelectorAll('.deck-tab').forEach(tab => {
+        tab.addEventListener('click', () => activateDeckTab(tab.dataset.deckTab));
+      });
+      document.querySelectorAll('.chain-card').forEach(card => {
+        card.addEventListener('click', () => activateDeckTab(card.dataset.deckTab));
+      });
+
+      let activeStageTab = 'spectrum';
+      function activateStageTab(tabId) {
+        activeStageTab = tabId;
+        document.querySelectorAll('.stage-tab').forEach(t => t.classList.toggle('active', t.dataset.stageTab === tabId));
+        document.querySelectorAll('.stage-view').forEach(v => v.classList.toggle('active', v.id === `view-${tabId}`));
+        document.getElementById('stage-tools-pitch').style.display = tabId === 'pitch_piano' ? 'flex' : 'none';
+        document.getElementById('stage-tools-spectrum').style.display = tabId === 'spectrum' ? 'flex' : 'none';
+        document.getElementById('stage-tools-waterfall').style.display = tabId === 'waterfall' ? 'flex' : 'none';
+        document.getElementById('stage-tools-xray').style.display = tabId === 'xray' ? 'flex' : 'none';
+        resizeAllCanvases();
+      }
+      document.querySelectorAll('.stage-tab').forEach(t => t.addEventListener('click', () => activateStageTab(t.dataset.stageTab)));
+
+      // Spectrum Layer toggles
+      document.querySelectorAll('[data-spec-layer]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const k = btn.dataset.specLayer;
+          SIM.specLayers[k] = !SIM.specLayers[k];
+          btn.classList.toggle('off', !SIM.specLayers[k]);
+        });
+      });
+
+      // Spectrum FFT Bins 3-way selector & Harmonics toggle
+      document.querySelectorAll('#spec-bins-seg .seg-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          SIM.specBinsMode = btn.dataset.binsMode;
+          document.querySelectorAll('#spec-bins-seg .seg-btn').forEach(b => {
+            const active = b === btn;
+            b.className = 'seg-btn' + (active ? (SIM.specBinsMode === 'collisions' ? ' active-amber' : ' active') : '');
+          });
+        });
+      });
+      document.getElementById('btn-spec-harmonics').addEventListener('click', (e) => {
+        SIM.specHarmonics = !SIM.specHarmonics;
+        e.currentTarget.classList.toggle('off', !SIM.specHarmonics);
+      });
+
+      // Waterfall mode toggles
+      document.querySelectorAll('#wf-mode-seg .seg-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          SIM.wfMode = btn.dataset.wfMode;
+          document.querySelectorAll('#wf-mode-seg .seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+        });
+      });
+
+      // Eval Bar Controls
+      document.querySelectorAll('[data-scenario]').forEach(b =>
+        b.addEventListener('click', () => applyScenario(b.dataset.scenario))
+      );
+      document.getElementById('sim-toggle-btn').addEventListener('click', (e) => {
+        SIM.running = !SIM.running;
+        e.currentTarget.classList.toggle('active', SIM.running);
+        e.currentTarget.textContent = SIM.running ? '⏸ Live-Sim' : '▶ Pausiert';
+      });
+
+      /* =====================================================================
+         7b. STATISCHE FENSTERGRÖSSE & USER-RESIZE (DPF GEOMETRY CONSTRAINTS)
+         ===================================================================== */
+      const pluginFrame = document.getElementById('plugin-frame');
+      const WINDOW_CONSTRAINTS = { minW: 760, minH: 640, maxW: 1800, maxH: 1200 };
+
+      function updateSizeReadouts() {
+        const rect = pluginFrame.getBoundingClientRect();
+        const text = `${Math.round(rect.width)} × ${Math.round(rect.height)} px`;
+        document.getElementById('eval-size-readout').textContent = text;
+        document.getElementById('resize-hud').textContent = text;
+      }
+
+      function setPluginSize(targetW, targetH, activePresetKey = null) {
+        const availW = Math.max(320, window.innerWidth - 24);
+        const minW = Math.min(WINDOW_CONSTRAINTS.minW, availW);
+        const clampedW = Math.round(Math.max(minW, Math.min(Math.min(WINDOW_CONSTRAINTS.maxW, availW), targetW)));
+        const clampedH = Math.round(Math.max(WINDOW_CONSTRAINTS.minH, Math.min(WINDOW_CONSTRAINTS.maxH, targetH)));
+
+        pluginFrame.style.width = `${clampedW}px`;
+        pluginFrame.style.height = `${clampedH}px`;
+
+        document.querySelectorAll('[data-size]').forEach(btn => {
+          btn.classList.toggle('active', activePresetKey !== null && btn.dataset.size === activePresetKey);
+        });
+
+        updateSizeReadouts();
+        resizeAllCanvases();
+      }
+
+      document.querySelectorAll('[data-size]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const val = btn.dataset.size;
+          if (val === 'fit') {
+            const evalH = document.querySelector('.eval-bar').offsetHeight || 42;
+            setPluginSize(window.innerWidth - 24, Math.max(WINDOW_CONSTRAINTS.minH, window.innerHeight - evalH - 28), 'fit');
+          } else {
+            const [w, h] = val.split('x').map(Number);
+            setPluginSize(w, h, val);
+          }
+        });
+      });
+
+      function bindResizeHandle(el, allowX, allowY) {
+        let active = false;
+        let startX = 0, startY = 0, startW = 0, startH = 0;
+
+        el.addEventListener('pointerdown', (e) => {
+          active = true;
+          const rect = pluginFrame.getBoundingClientRect();
+          startX = e.clientX;
+          startY = e.clientY;
+          startW = rect.width;
+          startH = rect.height;
+          pluginFrame.classList.add('resizing');
+          try { el.setPointerCapture(e.pointerId); } catch (_) {}
+          e.preventDefault();
+        });
+
+        el.addEventListener('pointermove', (e) => {
+          if (!active) return;
+          const nextW = allowX ? startW + (e.clientX - startX) : startW;
+          const nextH = allowY ? startH + (e.clientY - startY) : startH;
+          setPluginSize(nextW, nextH, null);
+        });
+
+        const endResize = (e) => {
+          if (!active) return;
+          active = false;
+          pluginFrame.classList.remove('resizing');
+          try { el.releasePointerCapture(e.pointerId); } catch (_) {}
+        };
+        el.addEventListener('pointerup', endResize);
+        el.addEventListener('pointercancel', endResize);
+      }
+
+      bindResizeHandle(document.getElementById('resize-edge-r'), true, false);
+      bindResizeHandle(document.getElementById('resize-edge-b'), false, true);
+      bindResizeHandle(document.getElementById('resize-corner'), true, true);
+
+      // Parameter Matrix Modal
+      function renderMatrixTable() {
+        const entries = Object.entries(PARAM_DEFS).sort((a, b) => (a[1].uiOnly ? 99 : a[1].idx) - (b[1].uiOnly ? 99 : b[1].idx));
+        document.getElementById('matrix-tbody').innerHTML = entries.map(([id, def]) => {
+          const enabled = isParamEnabled(id);
+          const val = formatParamVal(id, STATE[id]);
+          return `
+            <tr style="opacity:${enabled ? 1 : 0.45};cursor:pointer;" data-help-param="${id}">
+              <td style="color:var(--text-muted)">${def.uiOnly ? 'UI' : def.idx}</td>
+              <td style="color:var(--cyan)">${id}</td>
+              <td><span style="border-bottom:1px dotted #4B5E75">${def.label}</span></td>
+              <td style="color:var(--text-muted)">${def.type}${def.swap ? ' · SWAP' : ''}</td>
+              <td style="color:var(--text-primary)">${val}</td>
+              <td>${enabled ? '<span style="color:var(--emerald)">aktiv</span>' : '<span style="color:var(--text-muted)">inaktiv</span>'}</td>
+            </tr>
+          `;
+        }).join('');
+      }
+
+      document.getElementById('open-matrix-btn').addEventListener('click', () => {
+        renderMatrixTable();
+        document.getElementById('matrix-modal').classList.add('open');
+      });
+      document.getElementById('close-matrix-btn').addEventListener('click', () => {
+        document.getElementById('matrix-modal').classList.remove('open');
+      });
+      document.getElementById('matrix-modal').addEventListener('click', (e) => {
+        if (e.target.id === 'matrix-modal') document.getElementById('matrix-modal').classList.remove('open');
+      });
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          closeHelpPopover();
+          closeSectionDrawer();
+          document.getElementById('matrix-modal').classList.remove('open');
+        }
+      });
+
+      /* =====================================================================
+         8. CANVAS SETUP & INTERAKTIONEN (PIANO + SPEKTRUM SPLIT + INSPEKTOR)
+         ===================================================================== */
+      const cPiano = document.getElementById('canvas-piano');
+      const cTime = document.getElementById('canvas-timeline');
+      const cSpec = document.getElementById('canvas-spectrum');
+      const cWf = document.getElementById('canvas-waterfall');
+      const cMask = document.getElementById('canvas-mask40');
+      const wfOff = document.createElement('canvas');
+      const wfOffCtx = wfOff.getContext('2d');
+
+      const ALL_CANVASES = [cPiano, cTime, cSpec, cWf, cMask];
+      function resizeCanvas(c) {
+        const rect = c.getBoundingClientRect();
+        if (rect.width < 2 || rect.height < 2) return;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const targetW = Math.round(rect.width * dpr);
+        const targetH = Math.round(rect.height * dpr);
+        if (c.width !== targetW || c.height !== targetH) {
+          c.width = targetW;
+          c.height = targetH;
+        }
+        const ctx = c.getContext('2d');
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      function resizeAllCanvases() {
+        ALL_CANVASES.forEach(resizeCanvas);
+        const wfRect = cWf.getBoundingClientRect();
+        if (wfRect.width > 10 && wfRect.height > 10) {
+          const w = Math.round(wfRect.width);
+          const h = Math.round(wfRect.height);
+          if (wfOff.width !== w || wfOff.height !== h) {
+            // Bestehendes Wasserfall-Bild beim User-Resize erhalten (kein Flicker/Löschen)
+            const prevW = wfOff.width;
+            const prevH = wfOff.height;
+            let snapshot = null;
+            if (prevW > 0 && prevH > 0) {
+              snapshot = document.createElement('canvas');
+              snapshot.width = prevW;
+              snapshot.height = prevH;
+              snapshot.getContext('2d').drawImage(wfOff, 0, 0);
+            }
+            wfOff.width = w;
+            wfOff.height = h;
+            wfOffCtx.fillStyle = '#090C11';
+            wfOffCtx.fillRect(0, 0, w, h);
+            if (snapshot) {
+              wfOffCtx.drawImage(snapshot, w - prevW, 0, prevW, h);
+            }
+          }
+        }
+      }
+      window.addEventListener('resize', () => {
+        updateSizeReadouts();
+        resizeAllCanvases();
+      });
+      if (typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(() => {
+          updateSizeReadouts();
+          resizeAllCanvases();
+        }).observe(pluginFrame);
+      }
+
+      // Piano range C2 (36) .. C6 (84)
+      const PIANO_MIN = 36;
+      const PIANO_MAX = 84;
+      const IS_BLACK = [0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0];
+
+      cPiano.addEventListener('pointerdown', (e) => {
+        const rect = cPiano.getBoundingClientRect();
+        const y = e.clientY - rect.top;
+        const frac = 1 - y / rect.height;
+        const note = Math.max(PIANO_MIN, Math.min(PIANO_MAX, Math.round(PIANO_MIN + frac * (PIANO_MAX - PIANO_MIN))));
+        if (STATE.pitchSource === 2) {
+          SIM.heldMidiNotes = [note];
+        } else {
+          if (STATE.pitchSource !== 3) setParam('pitchSource', 3);
+          const idx = SIM.heldMidiNotes.indexOf(note);
+          if (idx >= 0 && SIM.heldMidiNotes.length > 1) SIM.heldMidiNotes.splice(idx, 1);
+          else if (idx < 0) SIM.heldMidiNotes.push(note);
+        }
+      });
+
+      // Spectrum frequency mapping
+      const SPEC_MIN_HZ = 30;
+      const SPEC_MAX_HZ = 20000;
+      const SPEC_PAD_L = 38;
+      const SPEC_PAD_R = 12;
+      const hzToSpecX = (hz, w) => {
+        const plotW = w - SPEC_PAD_L - SPEC_PAD_R;
+        const norm = Math.log(Math.max(SPEC_MIN_HZ, Math.min(SPEC_MAX_HZ, hz)) / SPEC_MIN_HZ) / Math.log(SPEC_MAX_HZ / SPEC_MIN_HZ);
+        return SPEC_PAD_L + norm * plotW;
+      };
+      const specXToHz = (x, w) => {
+        const plotW = w - SPEC_PAD_L - SPEC_PAD_R;
+        const norm = Math.max(0, Math.min(1, (x - SPEC_PAD_L) / plotW));
+        return SPEC_MIN_HZ * Math.pow(SPEC_MAX_HZ / SPEC_MIN_HZ, norm);
+      };
+
+      let draggingSplit = false;
+      cSpec.addEventListener('pointermove', (e) => {
+        const rect = cSpec.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        SIM.specHoverX = x;
+        if (draggingSplit) {
+          const hz = specXToHz(x, rect.width);
+          setParam('multiResSplitHz', Math.max(400, Math.min(4000, Math.round(hz / 10) * 10)));
+          return;
+        }
+        if (STATE.engineMotor === 4) {
+          const splitX = hzToSpecX(STATE.multiResSplitHz, rect.width);
+          cSpec.style.cursor = Math.abs(x - splitX) < 14 ? 'ew-resize' : 'crosshair';
+        } else {
+          cSpec.style.cursor = 'crosshair';
+        }
+      });
+      cSpec.addEventListener('pointerleave', () => {
+        if (!draggingSplit) SIM.specHoverX = null;
+      });
+      cSpec.addEventListener('pointerdown', (e) => {
+        const rect = cSpec.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        SIM.specHoverX = x;
+        if (STATE.engineMotor === 4) {
+          const splitX = hzToSpecX(STATE.multiResSplitHz, rect.width);
+          if (Math.abs(x - splitX) < 16) {
+            draggingSplit = true;
+            try { cSpec.setPointerCapture(e.pointerId); } catch (_) {}
+            e.preventDefault();
+          }
+        }
+      });
+      window.addEventListener('pointerup', () => { draggingSplit = false; });
+
+      /* =====================================================================
+         9. SIMULATION TICK & RENDERING (60 HZ)
+         ===================================================================== */
+      function computeTargetVoices() {
+        const src = STATE.pitchSource;
+        const inMidi = freqToMidi(SIM.f0, STATE.a4);
+        const offset = STATE.pitchSemitones;
+        const vibSt = (SIM.modWheel * STATE.modDepthCents / 100) * Math.sin(SIM.t * 32);
+
+        if (src === 0) {
+          return [{ targetMidi: inMidi + offset + vibSt, note: Math.round(inMidi + offset), vel: 0.9, pan: 0 }];
+        }
+        if (src === 1) {
+          const refMidi = freqToMidi(SIM.refF0, STATE.a4);
+          return [{ targetMidi: refMidi + offset + vibSt, note: Math.round(refMidi + offset), vel: 0.9, pan: 0 }];
+        }
+
+        const notes = (src === 2 ? SIM.heldMidiNotes.slice(-1) : SIM.heldMidiNotes.slice(0, STATE.maxVoices))
+          .slice().sort((a, b) => a - b);
+        const count = Math.max(1, notes.length);
+
+        return notes.map((n, i) => {
+          let target = n + offset;
+          if (STATE.pitchReference === 1) {
+            // Follow Input: preserve small pitch variations around nearest note
+            const dev = inMidi - Math.round(inMidi);
+            target += dev;
+          } else if (STATE.pitchReference === 2) {
+            // Fixed Reference Note
+            target = inMidi + (n - STATE.fixedReferenceNote) + offset;
+          }
+          const voiceVib = (SIM.modWheel * STATE.modDepthCents / 100) * Math.sin(SIM.t * (31.4 + i * 0.5) + i * 1.1);
+          const panNorm = count === 1 ? 0 : ((i / (count - 1)) * 2 - 1) * (STATE.spread / 100);
+          return { targetMidi: target + voiceVib, note: n, vel: 0.72 + (i % 3) * 0.08, pan: panNorm };
+        });
+      }
+
+      function stepSimulation(dt) {
+        SIM.t += dt;
+        const t = SIM.t;
+
+        if (SIM.scenario === 'vocal_beatbox') {
+          const melody = [52, 55, 57, 55, 52, 50, 52, 55];
+          const step = Math.floor(t / 0.85) % melody.length;
+          const vibrato = 0.16 * Math.sin(t * 34);
+          SIM.f0 = midiToFreq(melody[step] + vibrato, STATE.a4);
+          const beatPhase = (t * 2.0) % 1.0;
+          SIM.beatboxHit = beatPhase < 0.09 ? (1 - beatPhase / 0.09) : 0;
+          SIM.voiced = beatPhase > 0.06;
+          SIM.confidence = SIM.voiced ? (0.86 + 0.08 * Math.sin(t * 7)) : 0.28;
+          SIM.harmRms = SIM.voiced ? 0.64 : 0.14;
+          SIM.percRms = 0.08 + SIM.beatboxHit * 0.78;
+          SIM.modWheel = 0.25 + 0.18 * (0.5 + 0.5 * Math.sin(t * 0.9));
+          SIM.pitchBendIn = 0.0;
+          SIM.aftertouch = 0.12 * (0.5 + 0.5 * Math.sin(t * 1.4));
+        } else if (SIM.scenario === 'ebass_low') {
+          const notes = [35, 40, 31, 38]; // B1 (61.7 Hz), E2 (82.4 Hz), G1 (49 Hz), D2 (73.4 Hz)
+          const step = Math.floor(t / 1.5) % notes.length;
+          const note = notes[step] + 0.04 * Math.sin(t * 18);
+          SIM.f0 = midiToFreq(note, STATE.a4);
+          SIM.voiced = (t % 1.5) < 1.35;
+          SIM.confidence = SIM.voiced ? 0.92 : 0.32;
+          SIM.beatboxHit = (t % 1.5) < 0.06 ? 0.35 : 0;
+          SIM.harmRms = SIM.voiced ? 0.74 : 0.10;
+          SIM.percRms = 0.04 + SIM.beatboxHit * 0.18;
+          SIM.modWheel = 0.08;
+          SIM.pitchBendIn = 0.0;
+          SIM.aftertouch = 0.0;
+        } else if (SIM.scenario === 'free_psola') {
+          const base = 57 + 3.0 * Math.sin(t * 0.7) + 0.22 * Math.sin(t * 33);
+          SIM.f0 = midiToFreq(base, STATE.a4);
+          SIM.voiced = true;
+          SIM.confidence = 0.95;
+          SIM.beatboxHit = 0;
+          SIM.harmRms = 0.65;
+          SIM.percRms = 0.03;
+          SIM.modWheel = 0.32 + 0.15 * Math.sin(t * 1.1);
+          SIM.pitchBendIn = 0.0;
+          SIM.aftertouch = 0.18 * (0.5 + 0.5 * Math.sin(t * 1.3));
+        } else {
+          // harmony_ref (Input 2 Referenz)
+          const inBase = 55 + 1.5 * Math.sin(t * 0.8);
+          const refBase = 62 + 2.5 * Math.sin(t * 0.55 + 0.8);
+          SIM.f0 = midiToFreq(inBase, STATE.a4);
+          SIM.refF0 = midiToFreq(refBase, STATE.a4);
+          SIM.voiced = true;
+          SIM.confidence = 0.93;
+          SIM.beatboxHit = 0;
+          SIM.harmRms = 0.68;
+          SIM.percRms = 0.04;
+          SIM.modWheel = 0.15;
+          SIM.pitchBendIn = 0.0;
+          SIM.aftertouch = 0.0;
+        }
+
+        // Smooth voices via Glide
+        const voices = computeTargetVoices();
+        const alpha = STATE.glideMs <= 1 ? 1 : Math.min(1, dt / (STATE.glideMs / 1000));
+        while (SIM.smoothedVoiceMidi.length < voices.length) {
+          SIM.smoothedVoiceMidi.push(voices[SIM.smoothedVoiceMidi.length].targetMidi);
+        }
+        SIM.smoothedVoiceMidi.length = voices.length;
+        for (let i = 0; i < voices.length; i++) {
+          SIM.smoothedVoiceMidi[i] += (voices[i].targetMidi - SIM.smoothedVoiceMidi[i]) * alpha;
+        }
+
+        const primaryOutFreq = midiToFreq(SIM.smoothedVoiceMidi[0] || freqToMidi(SIM.f0, STATE.a4), STATE.a4);
+        SIM.effectiveFactor = Math.max(0.125, Math.min(16, primaryOutFreq / Math.max(20, SIM.f0)));
+
+        // Protection & Mask telemetry
+        SIM.lpcBurstGr = (STATE.formantMode > 0 && STATE.engineMotor !== 0) ? SIM.beatboxHit * 6.5 : 0;
+        SIM.agcDb = STATE.voiceMix === 2 ? -Math.min(6, (voices.length - 1) * 1.4) : 0;
+        SIM.limiterGr = Math.max(0, (SIM.harmRms + SIM.percRms * 0.6 - 0.85) * 8);
+        SIM.meterL = Math.min(0.98, 0.25 + SIM.harmRms * 0.6 + SIM.beatboxHit * 0.25);
+        SIM.meterR = Math.min(0.98, 0.25 + SIM.harmRms * 0.58 + SIM.beatboxHit * 0.22 + (STATE.spread / 100) * 0.08);
+
+        for (let i = 0; i < 40; i++) {
+          const isHigh = i > 22;
+          const percPull = STATE.beatboxBypass > 0 ? SIM.beatboxHit * (isHigh ? 0.82 : 0.45) : 0;
+          const targetMask = Math.max(0.05, Math.min(0.98, 0.88 - percPull + 0.06 * Math.sin(t * 8 + i * 0.4)));
+          SIM.mask40[i] += (targetMask - SIM.mask40[i]) * 0.25;
+        }
+
+        // Push 6-second timeline sample
+        SIM.history.push({
+          t,
+          inMidi: freqToMidi(SIM.f0, STATE.a4),
+          refMidi: freqToMidi(SIM.refF0, STATE.a4),
+          voiced: SIM.voiced && SIM.confidence >= STATE.confidenceGate,
+          conf: SIM.confidence,
+          hit: SIM.beatboxHit,
+          voices: [...SIM.smoothedVoiceMidi]
+        });
+        while (SIM.history.length > 0 && SIM.history[0].t < t - 6.0) SIM.history.shift();
+      }
+
+      /* ---------------------------------------------------------------------
+         LIVE DOM TELEMETRY UPDATE
+         --------------------------------------------------------------------- */
+      function updateTelemetryDom() {
+        const voices = computeTargetVoices();
+        const inMidi = freqToMidi(SIM.f0, STATE.a4);
+        const nearest = Math.round(inMidi);
+        const cents = Math.round((inMidi - nearest) * 100);
+        const isVoiced = SIM.voiced && SIM.confidence >= STATE.confidenceGate;
+
+        document.getElementById('hdr-meter-l').style.width = `${Math.round(SIM.meterL * 100)}%`;
+        document.getElementById('hdr-meter-r').style.width = `${Math.round(SIM.meterR * 100)}%`;
+
+        document.getElementById('led-detect').className = 'led ' + (isVoiced ? 'cyan' : '');
+        document.getElementById('chain-detect-val').textContent = isVoiced
+          ? `${midiToNoteName(nearest)} · ${SIM.f0.toFixed(1)} Hz`
+          : '-- (unvoiced)';
+        document.getElementById('chain-detect-sub').textContent =
+          `conf ${SIM.confidence.toFixed(2)} · ${cents >= 0 ? '+' : ''}${cents} ct`;
+
+        const maxV = STATE.pitchSource === 3 ? STATE.maxVoices : 1;
+        document.getElementById('chain-pitch-val').textContent =
+          `${PARAM_DEFS.pitchSource.choices[STATE.pitchSource]} · ${voices.length}/${maxV}`;
+        document.getElementById('chain-pitch-sub').textContent =
+          `Faktor ${SIM.effectiveFactor.toFixed(3)}x · Glide ${STATE.glideMs} ms`;
+        document.getElementById('vm-factor-badge').textContent = `Faktor ${SIM.effectiveFactor.toFixed(3)}x`;
+
+        document.getElementById('chain-mix-sub').textContent =
+          `${PARAM_DEFS.voiceMix.choices[STATE.voiceMix]} · Spread ${Math.round(STATE.spread)}% · Lim -${SIM.limiterGr.toFixed(1)} dB`;
+
+        document.getElementById('eng-td-period').textContent = `Aktuelle Periode: ${(1000 / Math.max(20, SIM.f0)).toFixed(1)} ms`;
+        document.getElementById('eng-td-byp').textContent = STATE.beatboxBypass > 0 ? 'TransientBypass: Pausiert (BB aktiv)' : 'TransientBypass: Aktiv';
+
+        // Spectrum HUD
+        const lobe = computeMainLobe();
+        const m = STATE.engineMotor;
+        const isStft = m === 0 || m === 4;
+        const binWarn = isVoiced && isStft && SIM.f0 < lobe.lobeHz;
+        const hudInfo = document.getElementById('spec-hud-info');
+        hudInfo.textContent = m === 4
+          ? `Multi-Res FFT · Split ${STATE.multiResSplitHz} Hz (ziehbar) · N=${lobe.nLong}/${lobe.nShort}`
+          : (m === 0
+            ? `Phase Vocoder · N=${lobe.nLong} · Δf=${(SR / lobe.nLong).toFixed(1)} Hz`
+            : `Zeitbereich-Motor (${PARAM_DEFS.engineMotor.choices[m]}) — keine STFT-Bin-Kollision`);
+
+        const hudWarn = document.getElementById('spec-hud-warn');
+        if (binWarn) {
+          hudWarn.style.display = 'inline-block';
+          hudWarn.textContent = `⚠ Bin-Überlappung: f0 (${SIM.f0.toFixed(1)} Hz) < Keule ${lobe.lobeHz.toFixed(1)} Hz`;
+        } else {
+          hudWarn.style.display = 'none';
+        }
+
+        // Engine X-Ray DOM
+        if (activeStageTab === 'xray') {
+          document.getElementById('xray-voices-summary').textContent = `${voices.length} / ${maxV} aktiv`;
+          for (let i = 0; i < 16; i++) {
+            const slot = document.getElementById(`vslot-${i}`);
+            const stEl = document.getElementById(`vslot-st-${i}`);
+            const ntEl = document.getElementById(`vslot-note-${i}`);
+            const panEl = document.getElementById(`vslot-pan-${i}`);
+            if (i < voices.length) {
+              slot.className = 'voice-slot active';
+              stEl.textContent = 'ACTIVE';
+              ntEl.textContent = midiToNoteName(voices[i].note);
+              panEl.style.left = `${50 + voices[i].pan * 45}%`;
+            } else if (i < maxV) {
+              slot.className = 'voice-slot';
+              stEl.textContent = 'IDLE';
+              ntEl.textContent = '--';
+              panEl.style.left = '50%';
+            } else {
+              slot.className = 'voice-slot disabled-slot';
+              stEl.textContent = 'OFF';
+              ntEl.textContent = '--';
+              panEl.style.left = '50%';
+            }
+          }
+
+          document.getElementById('xray-bb-status').textContent = PARAM_DEFS.beatboxBypass.choices[STATE.beatboxBypass];
+          document.getElementById('xray-harm-val').textContent = `${(20 * Math.log10(Math.max(0.01, SIM.harmRms))).toFixed(1)} dB`;
+          document.getElementById('xray-harm-bar').style.width = `${Math.round(SIM.harmRms * 100)}%`;
+          document.getElementById('xray-perc-val').textContent = `${(20 * Math.log10(Math.max(0.01, SIM.percRms))).toFixed(1)} dB`;
+          document.getElementById('xray-perc-bar').style.width = `${Math.round(SIM.percRms * 100)}%`;
+
+          document.getElementById('xray-lpc-val').textContent = `-${SIM.lpcBurstGr.toFixed(1)} dB`;
+          document.getElementById('xray-lpc-bar').style.width = `${Math.min(100, SIM.lpcBurstGr * 14)}%`;
+          document.getElementById('xray-agc-val').textContent = `${SIM.agcDb.toFixed(1)} dB`;
+          document.getElementById('xray-agc-bar').style.width = `${Math.min(100, Math.abs(SIM.agcDb) * 14)}%`;
+          document.getElementById('xray-lim-val').textContent = `-${SIM.limiterGr.toFixed(1)} dB`;
+          document.getElementById('xray-lim-bar').style.width = `${Math.min(100, SIM.limiterGr * 16)}%`;
+
+          document.getElementById('xray-mod-val').textContent = `${Math.round(SIM.modWheel * 100)} %`;
+          document.getElementById('xray-mod-bar').style.width = `${Math.round(SIM.modWheel * 100)}%`;
+          document.getElementById('xray-at-val').textContent = `${Math.round(SIM.aftertouch * 100)} %`;
+          document.getElementById('xray-at-bar').style.width = `${Math.round(SIM.aftertouch * 100)}%`;
+          document.getElementById('xray-midi-out').textContent =
+            STATE.midiOutEnabled === 1 ? `MIDI Out: ${midiToNoteName(nearest)}` : 'MIDI Out: AUS';
+        }
+      }
+
+      /* ---------------------------------------------------------------------
+         RENDERER 1: PITCH & PIANO
+         --------------------------------------------------------------------- */
+      function drawPitchAndPiano() {
+        const pRect = cPiano.getBoundingClientRect();
+        const tRect = cTime.getBoundingClientRect();
+        if (pRect.width < 2 || tRect.width < 2) return;
+
+        const pCtx = cPiano.getContext('2d');
+        const tCtx = cTime.getContext('2d');
+        const pw = pRect.width, ph = pRect.height;
+        const tw = tRect.width, th = tRect.height;
+        const count = PIANO_MAX - PIANO_MIN + 1;
+        const keyH = ph / count;
+        const midiToY = (m) => ph - ((m - PIANO_MIN + 0.5) / count) * ph;
+
+        const activeNotes = new Set(computeTargetVoices().map(v => Math.round(v.note)));
+        const inNearest = Math.round(freqToMidi(SIM.f0, STATE.a4));
+
+        // Vertical Piano
+        pCtx.fillStyle = '#0D1118';
+        pCtx.fillRect(0, 0, pw, ph);
+
+        for (let m = PIANO_MIN; m <= PIANO_MAX; m++) {
+          const y = ph - ((m - PIANO_MIN + 1) / count) * ph;
+          const black = IS_BLACK[m % 12] === 1;
+          const isVoice = activeNotes.has(m);
+          const isIn = SIM.voiced && m === inNearest;
+
+          pCtx.fillStyle = isVoice ? '#34D399' : isIn ? '#22D3EE' : (black ? '#141B25' : '#263142');
+          pCtx.fillRect(0, y, black ? pw * 0.62 : pw - 1, Math.max(1, keyH - 0.8));
+
+          if (m % 12 === 0) {
+            pCtx.fillStyle = isVoice || isIn ? '#090C11' : '#8A9BB3';
+            pCtx.font = '600 8.5px "JetBrains Mono", monospace';
+            pCtx.fillText(midiToNoteName(m), pw - 22, y + keyH - 1);
+          }
+        }
+
+        // Timeline Grid
+        tCtx.fillStyle = '#090C11';
+        tCtx.fillRect(0, 0, tw, th);
+
+        for (let m = PIANO_MIN; m <= PIANO_MAX; m++) {
+          const y = midiToY(m);
+          if (m % 12 === 0) {
+            tCtx.strokeStyle = '#1E2837';
+            tCtx.lineWidth = 1;
+            tCtx.beginPath();
+            tCtx.moveTo(0, y);
+            tCtx.lineTo(tw, y);
+            tCtx.stroke();
+          }
+        }
+
+        // Beatbox Hit Markers
+        for (const pt of SIM.history) {
+          if (pt.hit > 0.55) {
+            const x = tw * (1 - (SIM.t - pt.t) / 6.0);
+            tCtx.fillStyle = 'rgba(245, 158, 11, 0.18)';
+            tCtx.fillRect(x - 1, 0, 2, th);
+          }
+        }
+
+        // Input 2 Reference Trace
+        if (STATE.pitchSource === 1 && SIM.history.length > 1) {
+          tCtx.strokeStyle = '#F59E0B';
+          tCtx.lineWidth = 1.6;
+          tCtx.beginPath();
+          SIM.history.forEach((pt, idx) => {
+            const x = tw * (1 - (SIM.t - pt.t) / 6.0);
+            const y = midiToY(pt.refMidi);
+            if (idx === 0) tCtx.moveTo(x, y);
+            else tCtx.lineTo(x, y);
+          });
+          tCtx.stroke();
+        }
+
+        // Output Voice Traces
+        const maxVCount = SIM.history.reduce((acc, p) => Math.max(acc, p.voices.length), 0);
+        for (let v = 0; v < maxVCount; v++) {
+          tCtx.strokeStyle = v === 0 ? '#34D399' : 'rgba(52, 211, 153, 0.72)';
+          tCtx.lineWidth = v === 0 ? 2.0 : 1.5;
+          tCtx.beginPath();
+          let started = false;
+          for (const pt of SIM.history) {
+            if (v >= pt.voices.length) { started = false; continue; }
+            const x = tw * (1 - (SIM.t - pt.t) / 6.0);
+            const y = midiToY(pt.voices[v]);
+            if (!started) { tCtx.moveTo(x, y); started = true; }
+            else tCtx.lineTo(x, y);
+          }
+          tCtx.stroke();
+        }
+
+        // Input 1 f0 Trace
+        if (SIM.history.length > 1) {
+          for (let i = 1; i < SIM.history.length; i++) {
+            const a = SIM.history[i - 1], b = SIM.history[i];
+            const x1 = tw * (1 - (SIM.t - a.t) / 6.0);
+            const x2 = tw * (1 - (SIM.t - b.t) / 6.0);
+            tCtx.strokeStyle = b.voiced ? `rgba(34, 211, 238, ${0.4 + b.conf * 0.6})` : 'rgba(100, 116, 139, 0.4)';
+            tCtx.lineWidth = b.voiced ? 2.2 : 1.2;
+            tCtx.setLineDash(b.voiced ? [] : [3, 3]);
+            tCtx.beginPath();
+            tCtx.moveTo(x1, midiToY(a.inMidi));
+            tCtx.lineTo(x2, midiToY(b.inMidi));
+            tCtx.stroke();
+          }
+          tCtx.setLineDash([]);
+        }
+      }
+
+      /* ---------------------------------------------------------------------
+         RENDERER 2: SPECTRUM, FORMANT & REAL DISCRETE FFT BINS / COLLISIONS
+         --------------------------------------------------------------------- */
+      function formantEnvelopeDb(hz, scale = 1.0, nnBoost = false) {
+        const peaks = [
+          { f: 520 * scale, bw: 110, g: 24 },
+          { f: 1650 * scale, bw: 190, g: nnBoost ? 22 : 18 },
+          { f: 2850 * scale, bw: 260, g: nnBoost ? 16 : 13 },
+          { f: 3900 * scale, bw: 380, g: 9 }
+        ];
+        let db = -52 - Math.max(0, Math.log2(Math.max(40, hz) / 140)) * 3.8;
+        for (const p of peaks) {
+          const d = (hz - p.f) / p.bw;
+          db += p.g / (1 + d * d);
+        }
+        return db;
+      }
+
+      function drawSpectrum() {
+        const rect = cSpec.getBoundingClientRect();
+        if (rect.width < 2 || rect.height < 2) return;
+        const ctx = cSpec.getContext('2d');
+        const w = rect.width, h = rect.height;
+        const padL = SPEC_PAD_L, padR = SPEC_PAD_R, padT = 10, padB = 22;
+        const plotH = h - padT - padB;
+        const dbToY = (db) => padT + ((0 - Math.max(-96, Math.min(0, db))) / 96) * plotH;
+
+        ctx.fillStyle = '#090C11';
+        ctx.fillRect(0, 0, w, h);
+
+        // Multi-Res Band Shading
+        if (STATE.engineMotor === 4) {
+          const sx = hzToSpecX(STATE.multiResSplitHz, w);
+          ctx.fillStyle = 'rgba(34, 211, 238, 0.035)';
+          ctx.fillRect(padL, padT, Math.max(0, sx - padL), plotH);
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.03)';
+          ctx.fillRect(sx, padT, Math.max(0, w - padR - sx), plotH);
+        }
+
+        // Grid: dB horizontal lines
+        ctx.font = '500 9px "JetBrains Mono", monospace';
+        for (let db = 0; db >= -96; db -= 16) {
+          const y = dbToY(db);
+          ctx.strokeStyle = '#171E29';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(padL, y);
+          ctx.lineTo(w - padR, y);
+          ctx.stroke();
+          ctx.fillStyle = '#64748B';
+          ctx.fillText(`${db}`, 6, y + 3);
+        }
+
+        // Grid: Frequency vertical lines
+        const freqs = [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
+        for (const f of freqs) {
+          const x = hzToSpecX(f, w);
+          ctx.strokeStyle = '#171E29';
+          ctx.beginPath();
+          ctx.moveTo(x, padT);
+          ctx.lineTo(x, padT + plotH);
+          ctx.stroke();
+          ctx.fillStyle = '#64748B';
+          ctx.fillText(f >= 1000 ? `${f / 1000}k` : `${f}`, x - 8, h - 7);
+        }
+
+        const f0 = Math.max(20, SIM.f0);
+        const outF0 = Math.max(20, f0 * SIM.effectiveFactor);
+        const lobe = computeMainLobe();
+        const isStft = STATE.engineMotor === 0 || STATE.engineMotor === 4;
+
+        const harmonicComb = (hz, fund, envScale, flatFormants) => {
+          const k = Math.max(1, Math.round(hz / fund));
+          const dist = Math.abs(hz - k * fund) / Math.max(12, fund * 0.16);
+          const peak = Math.exp(-dist * dist * 1.4) * 26;
+          const env = flatFormants
+            ? (-48 - Math.max(0, Math.log2(hz / 150)) * 3.5)
+            : formantEnvelopeDb(hz, envScale, false);
+          const percNoise = SIM.beatboxHit * (hz > 1500 ? 18 : 9);
+          const jitter = 1.4 * Math.sin(SIM.t * 14 + hz * 0.015);
+          return Math.min(-4, env + peak * (SIM.voiced ? 1 : 0.2) + percNoise + jitter - 16);
+        };
+
+        // --- REAL DISCRETE FFT BINS & HARMONIC COLLISION OVERLAY ---
+        if (isStft && SIM.specBinsMode !== 'off') {
+          const drawBandBins = (nFft, minHz, maxHz) => {
+            const df = SR / nFft;
+            const halfLobe = 2 * df; // Hann main-lobe = 4 * SR / N -> +-2*df
+            const bStart = Math.max(1, Math.floor(minHz / df));
+            const bEnd = Math.min(Math.floor(nFft / 2), Math.ceil(maxHz / df));
+
+            for (let b = bStart; b <= bEnd; b++) {
+              const fb = b * df;
+              const x0 = hzToSpecX(Math.max(SPEC_MIN_HZ, fb - df * 0.5), w);
+              const x1 = hzToSpecX(Math.min(SPEC_MAX_HZ, fb + df * 0.5), w);
+              const bw = Math.max(1, x1 - x0);
+              if (x1 < padL || x0 > w - padR) continue;
+
+              let harmCount = 0;
+              if (SIM.voiced && f0 > 15) {
+                const kMin = Math.max(1, Math.ceil((fb - halfLobe) / f0));
+                const kMax = Math.floor((fb + halfLobe) / f0);
+                harmCount = Math.max(0, kMax - kMin + 1);
+              }
+              const isCollision = harmCount >= 2;
+              if (SIM.specBinsMode === 'collisions' && !isCollision) continue;
+
+              const binDb = harmonicComb(fb, f0, 1.0, false);
+              const by = dbToY(binDb);
+              const bh = Math.max(2, padT + plotH - by);
+
+              if (isCollision) {
+                ctx.fillStyle = 'rgba(244, 63, 94, 0.28)';
+                ctx.fillRect(x0, by, bw, bh);
+                ctx.fillStyle = '#F43F5E';
+                ctx.fillRect(x0, by, bw, 2);
+                if (bw >= 3) {
+                  ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+                  ctx.lineWidth = 0.8;
+                  ctx.strokeRect(x0 + 0.5, by + 0.5, bw - 1, bh - 1);
+                }
+              } else {
+                ctx.fillStyle = 'rgba(34, 211, 238, 0.11)';
+                ctx.fillRect(x0, by, bw, bh);
+                if (bw >= 3) {
+                  ctx.strokeStyle = 'rgba(138, 155, 179, 0.22)';
+                  ctx.lineWidth = 0.7;
+                  ctx.strokeRect(x0 + 0.5, by + 0.5, bw - 1, bh - 1);
+                }
+              }
+            }
+          };
+
+          if (STATE.engineMotor === 0) {
+            drawBandBins(lobe.nLong, SPEC_MIN_HZ, SPEC_MAX_HZ);
+          } else {
+            drawBandBins(lobe.nLong, SPEC_MIN_HZ, STATE.multiResSplitHz);
+            drawBandBins(lobe.nShort, STATE.multiResSplitHz, SPEC_MAX_HZ);
+          }
+        }
+
+        // --- HARMONIC TICKS (k * f0) ---
+        if (SIM.specHarmonics && SIM.voiced && f0 >= 20) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.34)';
+          ctx.lineWidth = 1;
+          for (let k = 1; k * f0 <= SPEC_MAX_HZ && k <= 64; k++) {
+            const khz = k * f0;
+            if (khz < SPEC_MIN_HZ) continue;
+            const kx = hzToSpecX(khz, w);
+            ctx.beginPath();
+            ctx.moveTo(kx, padT + plotH - (k === 1 ? plotH : 12));
+            ctx.lineTo(kx, padT + plotH);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        const drawCurve = (color, lineW, evalFn) => {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lineW;
+          ctx.beginPath();
+          const steps = 190;
+          for (let i = 0; i <= steps; i++) {
+            const x = padL + (i / steps) * (w - padL - padR);
+            const hz = specXToHz(x, w);
+            const y = dbToY(evalFn(hz));
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        };
+
+        // Input Spectrum (blue)
+        if (SIM.specLayers.input) {
+          drawCurve('rgba(96, 165, 250, 0.78)', 1.3, hz => harmonicComb(hz, f0, 1.0, false));
+        }
+
+        // Output Spectrum (emerald)
+        if (SIM.specLayers.output) {
+          const shiftScale = STATE.formantMode === 1
+            ? (1 + (SIM.effectiveFactor - 1) * (1 - STATE.formantShiftRatio / 100))
+            : SIM.effectiveFactor;
+          drawCurve('#34D399', 1.6, hz => harmonicComb(hz, outF0, Math.max(0.5, Math.min(2.2, shiftScale)), STATE.formantMode === 2));
+        }
+
+        // Source-k64 Formant Envelope (cyan)
+        if (SIM.specLayers.srcK64 && STATE.engineMotor !== 0) {
+          drawCurve('rgba(34, 211, 238, 0.85)', 1.4, hz => formantEnvelopeDb(hz, 1.0, false) + 2);
+        }
+
+        // NN-k64 Target Envelope (violet)
+        if (SIM.specLayers.nnK64 && STATE.formantMode === 1 && STATE.formantModel > 0 && STATE.engineMotor !== 0) {
+          drawCurve('#D946EF', 1.8, hz => formantEnvelopeDb(hz, 1.0 + (1 - STATE.formantShiftRatio / 100) * 0.25, true) + 3);
+        }
+
+        // Cepstrum Envelope (Phase Vocoder)
+        if (SIM.specLayers.cepstrum && STATE.engineMotor === 0 && STATE.formantMode > 0) {
+          drawCurve('#E6EDF3', 1.5, hz => formantEnvelopeDb(hz, 1.0, false) + 1);
+        }
+
+        // Multi-Res Draggable Split Line
+        if (STATE.engineMotor === 4) {
+          const sx = hzToSpecX(STATE.multiResSplitHz, w);
+          ctx.strokeStyle = '#22D3EE';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(sx, padT);
+          ctx.lineTo(sx, padT + plotH);
+          ctx.stroke();
+
+          const pillW = 74, pillH = 18;
+          const px = Math.max(padL, Math.min(w - padR - pillW, sx - pillW / 2));
+          ctx.fillStyle = draggingSplit ? '#22D3EE' : '#13181F';
+          ctx.strokeStyle = '#22D3EE';
+          ctx.lineWidth = 1.2;
+          ctx.fillRect(px, padT + 4, pillW, pillH);
+          ctx.strokeRect(px, padT + 4, pillW, pillH);
+
+          ctx.fillStyle = draggingSplit ? '#0C0F13' : '#22D3EE';
+          ctx.font = '700 9px "JetBrains Mono", monospace';
+          ctx.fillText(`↔ ${STATE.multiResSplitHz} Hz`, px + 7, padT + 16);
+        }
+
+        // --- INTERACTIVE BIN INSPECTOR (HOVER / TAP) ---
+        if (isStft && SIM.specHoverX !== null && SIM.specHoverX >= padL && SIM.specHoverX <= w - padR) {
+          const curHz = specXToHz(SIM.specHoverX, w);
+          const nActive = (STATE.engineMotor === 4 && curHz >= STATE.multiResSplitHz) ? lobe.nShort : lobe.nLong;
+          const df = SR / nActive;
+          const bIdx = Math.max(1, Math.round(curHz / df));
+          const fb = bIdx * df;
+          const halfLobe = 2 * df;
+          const lobeHz = 4 * df;
+
+          const harmonics = [];
+          if (SIM.voiced && f0 > 15) {
+            const kMin = Math.max(1, Math.ceil((fb - halfLobe) / f0));
+            const kMax = Math.floor((fb + halfLobe) / f0);
+            for (let k = kMin; k <= kMax && harmonics.length < 6; k++) harmonics.push(`${k}·f₀`);
+          }
+          const isColl = harmonics.length >= 2;
+
+          const bx0 = hzToSpecX(Math.max(SPEC_MIN_HZ, fb - df * 0.5), w);
+          const bx1 = hzToSpecX(Math.min(SPEC_MAX_HZ, fb + df * 0.5), w);
+          ctx.strokeStyle = isColl ? '#F43F5E' : '#22D3EE';
+          ctx.lineWidth = 1.4;
+          ctx.strokeRect(bx0, padT, Math.max(2, bx1 - bx0), plotH);
+
+          const line1 = `Bin #${bIdx} · ${fb.toFixed(0)} Hz (±${(df / 2).toFixed(1)} Hz, N=${nActive}) · Main-Lobe ${lobeHz.toFixed(1)} Hz`;
+          const line2 = harmonics.length > 0
+            ? `${harmonics.length} Obertöne im Lobe: ${harmonics.join(', ')}${isColl ? ' (KOLLISION)' : ''}`
+            : 'Keine Obertöne im Main-Lobe';
+
+          ctx.font = '600 9.5px "JetBrains Mono", monospace';
+          const boxW = Math.max(ctx.measureText(line1).width, ctx.measureText(line2).width) + 16;
+          const boxH = 34;
+          const bx = Math.max(padL + 4, Math.min(w - padR - boxW - 4, SIM.specHoverX + 10));
+          const by = padT + plotH - boxH - 6;
+
+          ctx.fillStyle = 'rgba(12, 16, 22, 0.94)';
+          ctx.fillRect(bx, by, boxW, boxH);
+          ctx.strokeStyle = isColl ? '#F43F5E' : '#354457';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(bx, by, boxW, boxH);
+
+          ctx.fillStyle = '#E6EDF3';
+          ctx.fillText(line1, bx + 8, by + 13);
+          ctx.fillStyle = isColl ? '#F43F5E' : '#34D399';
+          ctx.fillText(line2, bx + 8, by + 26);
+        }
+      }
+
+      /* ---------------------------------------------------------------------
+         RENDERER 3: WATERFALL SPECTROGRAM (RING-TEXTURE ANALOGON)
+         --------------------------------------------------------------------- */
+      function drawWaterfall() {
+        const rect = cWf.getBoundingClientRect();
+        if (rect.width < 4 || rect.height < 4 || wfOff.width < 4) return;
+
+        const w = wfOff.width, h = wfOff.height;
+        // Shift left by 2px
+        wfOffCtx.drawImage(wfOff, -2, 0);
+
+        const fund = SIM.wfMode === 'input' ? SIM.f0 : (SIM.f0 * SIM.effectiveFactor);
+        for (let y = 0; y < h; y += 2) {
+          const normY = 1 - y / h;
+          const hz = SPEC_MIN_HZ * Math.pow(SPEC_MAX_HZ / SPEC_MIN_HZ, normY);
+          const k = Math.max(1, Math.round(hz / Math.max(25, fund)));
+          const d = Math.abs(hz - k * fund) / Math.max(18, fund * 0.22);
+          const harmE = Math.exp(-d * d * 1.6) * (SIM.voiced ? 0.85 : 0.15) * (1 - normY * 0.55);
+          const percE = SIM.beatboxHit * (normY > 0.45 ? 0.9 : 0.45);
+
+          let r = 9, g = 12, b = 17;
+          if (SIM.wfMode === 'harm_perc') {
+            r = Math.min(255, Math.round(12 + percE * 245 + harmE * 20));
+            g = Math.min(255, Math.round(14 + percE * 155 + harmE * 205));
+            b = Math.min(255, Math.round(20 + harmE * 238));
+          } else {
+            const e = Math.min(1, harmE + percE * 0.65);
+            r = Math.round(9 + e * e * 220);
+            g = Math.round(12 + e * 210);
+            b = Math.round(20 + Math.sin(e * Math.PI) * 235);
+          }
+          wfOffCtx.fillStyle = `rgb(${r},${g},${b})`;
+          wfOffCtx.fillRect(w - 2, y, 2, 2);
+        }
+
+        const ctx = cWf.getContext('2d');
+        ctx.drawImage(wfOff, 0, 0, rect.width, rect.height);
+      }
+
+      /* ---------------------------------------------------------------------
+         RENDERER 4: BEATBOX 40-BAND SPECTRAL MASK (X-RAY)
+         --------------------------------------------------------------------- */
+      function drawMask40() {
+        const rect = cMask.getBoundingClientRect();
+        if (rect.width < 4 || rect.height < 4) return;
+        const ctx = cMask.getContext('2d');
+        const w = rect.width, h = rect.height;
+        ctx.fillStyle = '#090C11';
+        ctx.fillRect(0, 0, w, h);
+
+        const bw = w / 40;
+        for (let i = 0; i < 40; i++) {
+          const mH = SIM.mask40[i];
+          const hh = mH * (h - 4);
+          const ph = (1 - mH) * (h - 4);
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.55)';
+          ctx.fillRect(i * bw + 0.5, 2, Math.max(1, bw - 1), ph);
+          ctx.fillStyle = 'rgba(34, 211, 238, 0.78)';
+          ctx.fillRect(i * bw + 0.5, h - 2 - hh, Math.max(1, bw - 1), hh);
+        }
+      }
+
+      /* ---------------------------------------------------------------------
+         MAIN ANIMATION LOOP
+         --------------------------------------------------------------------- */
+      let lastTs = 0;
+      function frame(ts) {
+        const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016;
+        lastTs = ts;
+
+        try {
+          if (SIM.running) stepSimulation(dt);
+          updateTelemetryDom();
+          if (activeStageTab === 'pitch_piano') drawPitchAndPiano();
+          else if (activeStageTab === 'spectrum') drawSpectrum();
+          else if (activeStageTab === 'waterfall') drawWaterfall();
+          else if (activeStageTab === 'xray') drawMask40();
+        } catch (err) {
+          console.error('PitchLab Render Error:', err);
+        }
+
+        requestAnimationFrame(frame);
+      }
+
+      window.addEventListener('load', () => {
+        buildControlBindings();
+        applyScenario('ebass_low');
+        activateStageTab('spectrum');
+        // Statische Startgröße (skaliert nur initial herunter, falls der Browser-Viewport kleiner ist)
+        const evalH = document.querySelector('.eval-bar').offsetHeight || 42;
+        const initW = Math.min(1140, window.innerWidth - 24);
+        const initH = Math.min(800, Math.max(WINDOW_CONSTRAINTS.minH, window.innerHeight - evalH - 28));
+        setPluginSize(initW, initH, initW === 1140 && initH === 800 ? '1140x800' : null);
+        requestAnimationFrame(frame);
+      });
+    })();
+  </script>
+</body>
+</html>

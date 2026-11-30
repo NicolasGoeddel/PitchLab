@@ -122,9 +122,7 @@ git-Submodul unter `third_party/JUCE` (gepinnt auf 8.0.12) und wird mit
 - `PL_BUILD_AB_NULL_TEST` (Default `ON`): gated die Referenz-Builds
   (SAF-Vendorkopie, `pl_dsp_ref`). Bei `OFF` bauen `ab_null` und
   `latency_matrix` nicht und skippen in `ctest` sichtbar (Exitcode 0).
-- `PL_WITH_DPF` (Default `OFF`): **Adapter folgt mit WP-70.** Bei `ON` erscheint
-  eine `message(WARNING ...)`; es wird kein DPF-Target gebaut, die Konfiguration
-  läuft dennoch erfolgreich durch.
+- `PL_WITH_DPF` (Default `OFF`): schaltet den DPF-Adapter (`hosts/dpf`, CLAP/LV2/VST3/Standalone + Dear ImGui) ein; baut auch mit `PL_WITH_JUCE=OFF` (`make dpf`, `make test-dpf`, `make install-dpf`).
 
 Hinweis: `make`/`make debug` benötigen die drei Plugin-Artefakte
 (VST3/LV2/Standalone) und prüfen deren Vorhandensein.
