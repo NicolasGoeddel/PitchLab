@@ -64,12 +64,16 @@ auf Branch `feat/package-i2-dpf-lab-ui`:
   `psync_mod`/`psola_shift`/`psola_mix`. `params_golden.txt`,
   `ab_null`, `offline_render` und `instance_render` sind unberührt.
 - **Sichtprüfung (Xvfb + xdotool + ImageMagick):** durchgeführt bei
-  1140 × 800 und 760 × 640. Dabei behoben: der `AN/AUS`-Schalter der
-  Formant-Karte wurde vom darunterliegenden Karten-Button überlagert; die
-  UI-Schrift lud nur den ImGui-Default (jetzt Noto/DejaVu, 17/14,5 px);
-  Buttons/Hitboxen wurden vergrößert; die Klaviatur nutzt bei kleiner Bühne
-  ein Zwei-Oktaven-Range-Fitting; Help-/Matrix-Modals sind
-  mindestgrößen-tauglich. Golden-/Referenzdateien wurden nicht neu erzeugt.
+  1140 × 800 und 760 × 640, zusätzlich gegen die headless gerenderte
+  HTML-Vorlage. Dabei behoben: der `AN/AUS`-Schalter der Formant-Karte wurde
+  vom darunterliegenden Karten-Button überlagert; die UI-Schrift lud nur den
+  ImGui-Default (jetzt Noto/DejaVu, 17/14,5 px); Buttons/Hitboxen wurden
+  vergrößert; die Quick-Bar nutzt nun größere Rundregler mit Zeiger,
+  Wert rechts daneben, uppercase Labels und `?`-Hilfsdots; Pitch-Source- und
+  Formant-Segmente füllen ihre Spalte mit gleichen Zellen und Randabstand;
+  die Klaviatur nutzt bei kleiner Bühne ein Zwei-Oktaven-Range-Fitting;
+  Help-/Matrix-Modals sind mindestgrößen-tauglich. Golden-/Referenzdateien
+  wurden nicht neu erzeugt.
 - **Validatoren:** `lv2lint` meldet die DPF-typischen UI-Warnungen
   (`instance-access`, `data-access`, Monolith) und die
   KXStudio-`NonAutomatable`-Port-Property als nicht valid. `clap-validator`

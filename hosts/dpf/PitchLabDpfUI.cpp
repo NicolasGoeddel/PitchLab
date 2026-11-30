@@ -849,43 +849,59 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
           3.0f, 1.0f);
 
     const float avail = size.x - 20.0f;
+    const bool narrow = size.x < 950.0f;
     const float gap = 8.0f;
     float x = pos.x + 10.0f;
-    const float y = pos.y + 5.0f;
+    const float y = pos.y + 3.0f;
+    const float ctrlY = y + 21.0f;
+    const float ctrlH = 26.0f;
+    const float labelSize = narrow ? 10.5f : 11.0f;
 
     auto sep = [&]() {
-        dl->AddLine(ImVec2(x, pos.y + 8.0f), ImVec2(x, pos.y + size.y - 8.0f),
+        dl->AddLine(ImVec2(x, pos.y + 6.0f), ImVec2(x, pos.y + size.y - 6.0f),
                     t.border, 1.0f);
         x += gap;
     };
 
-    /* Pitch Source. */
+    auto labelWithHelp = [&](const char* label, const char* id, const char* tip) {
+        text(dl, ImVec2(x, y), t.textSecond, label, labelSize);
+        const float lw = textWidth(label, labelSize);
+        helpDot(id, ImVec2(x + lw + 4.0f, y - 1.0f), tip);
+    };
+
+    /* Pitch Source: four equal cells filling the column. */
     {
-        const float w = avail * 0.20f;
-        text(dl, ImVec2(x, y), t.textSecond, "Pitch Source", 9.5f);
+        const float w = avail * 0.19f;
+        labelWithHelp(narrow ? "SOURCE" : "PITCH SOURCE", "qbHelpSource",
+                      "FREE = fester Faktor, In 2 = Referenz, Mono/Poly = MIDI.");
         int cur = static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
         if (cur < 0) cur = 0;
         if (cur > 3) cur = 3;
         static const char* const qbSources[4] = { "FREE", "In 2", "Mono", "Poly" };
-        if (segmented("qbSource", ImVec2(x, y + 16.0f), ImVec2(w, 25.0f),
-                      qbSources, 4, &cur, t.cyan))
+        if (segmented("qbSource", ImVec2(x + 3.0f, ctrlY),
+                      ImVec2(w - 6.0f, ctrlH), qbSources, 4, &cur, t.cyan))
             setParamValue(PL_PARAM_PITCH_SOURCE, static_cast<float>(cur));
         x += w;
     }
     sep();
 
-    /* Pitch / Offset knob. */
+    /* Pitch / Offset knob with readout beside it. */
     {
-        const float w = avail * 0.10f;
+        const float w = avail * 0.15f;
         const int src = static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
-        text(dl, ImVec2(x, y), t.textSecond, (src == 0) ? "Pitch" : "Offset", 9.5f);
+        labelWithHelp((src == 0) ? "PITCH" : "OFFSET", "qbHelpPitch",
+                      "Halbton-Offset. Doppelklick setzt auf 0.");
         float v = values[PL_PARAM_PITCH_SEMITONES];
         char val[24];
-        std::snprintf(val, sizeof(val), "%+.2f st", v);
+        std::snprintf(val, sizeof(val), narrow ? "%+.2f" : "%+.2f st", v);
+        const float r = clampf(w * 0.18f, 16.0f, 21.0f);
+        const float cy = ctrlY + ctrlH * 0.5f;
         bool began = false, ended = false;
-        const bool kc = knob("qbPitch", ImVec2(x + w * 0.5f, y + 34.0f), 17.0f,
-                             &v, -24.0f, 24.0f, 0.01f, 0.0f, true, t.cyan,
-                             nullptr, val, true, &began, &ended);
+        const bool kc = knob("qbPitch", ImVec2(x + r + 2.0f, cy), r, &v,
+                             -24.0f, 24.0f, 0.01f, 0.0f, true, t.cyan,
+                             nullptr, nullptr, true, &began, &ended);
+        text(dl, ImVec2(x + 2.0f * r + 8.0f, cy - 7.0f), t.text, val, 10.5f,
+             monoFont());
         if (began)
             beginParamEdit(PL_PARAM_PITCH_SEMITONES);
         if (kc)
@@ -898,11 +914,12 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
 
     /* Engine motor. */
     {
-        const float w = avail * 0.17f;
-        text(dl, ImVec2(x, y), t.textSecond, "Engine Motor", 9.5f);
+        const float w = avail * 0.16f;
+        labelWithHelp(narrow ? "ENGINE" : "ENGINE MOTOR", "qbHelpEngine",
+                      "Klangmotor; Wechsel mit 15-ms-Crossfade.");
         const PL_ParamDesc* d = pl_params_at(PL_PARAM_ENGINE_MOTOR);
         int cur = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
-        ImGui::SetCursorScreenPos(ImVec2(x, y + 16.0f));
+        ImGui::SetCursorScreenPos(ImVec2(x, ctrlY));
         ImGui::SetNextItemWidth(w);
         if (d != nullptr && ImGui::Combo("##qbEngine", &cur, d->choices,
                                          d->nChoices))
@@ -911,21 +928,24 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
     }
     sep();
 
-    /* Formant. */
+    /* Formant: three equal cells filling the column. */
     {
         const float w = avail * 0.16f;
-        text(dl, ImVec2(x, y), t.textSecond, "Formant", 9.5f);
-        const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
-        const char* model = (motor == 0) ? "Cepstrum"
-                                         : choiceLabel(PL_PARAM_FORMANT_MODEL);
-        textRight(dl, ImVec2(x + w, y), t.violet, model, 9.0f, monoFont());
+        labelWithHelp("FORMANT", "qbHelpFormant",
+                      "Formant-Modus: Aus, Bewahren oder Entfernen.");
+        if (!narrow)
+        {
+            const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
+            const char* model = (motor == 0) ? "Cepstrum"
+                                             : choiceLabel(PL_PARAM_FORMANT_MODEL);
+            textRight(dl, ImVec2(x + w, y), t.violet, model, 9.5f, monoFont());
+        }
         int cur = static_cast<int>(values[PL_PARAM_FORMANT_MODE] + 0.5f);
-        const PL_ParamDesc* d = pl_params_at(PL_PARAM_FORMANT_MODE);
         if (cur < 0) cur = 0;
         if (cur > 2) cur = 2;
         static const char* const qbFormant[3] = { "Aus", "Bew.", "Entf." };
-        if (segmented("qbFormant", ImVec2(x, y + 16.0f), ImVec2(w, 25.0f),
-                      qbFormant, 3, &cur, t.violet))
+        if (segmented("qbFormant", ImVec2(x + 3.0f, ctrlY),
+                      ImVec2(w - 6.0f, ctrlH), qbFormant, 3, &cur, t.violet))
             setParamValue(PL_PARAM_FORMANT_MODE, static_cast<float>(cur));
         x += w;
     }
@@ -933,11 +953,12 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
 
     /* Beatbox bypass. */
     {
-        const float w = avail * 0.15f;
-        text(dl, ImVec2(x, y), t.textSecond, "Beatbox Bypass", 9.5f);
+        const float w = avail * 0.14f;
+        labelWithHelp(narrow ? "BEATBOX" : "BEATBOX BYPASS", "qbHelpBeatbox",
+                      "Trennt perkussive Anteile vor dem Pitch-Shifter.");
         const PL_ParamDesc* d = pl_params_at(PL_PARAM_BEATBOX_BYPASS);
         int cur = static_cast<int>(values[PL_PARAM_BEATBOX_BYPASS] + 0.5f);
-        ImGui::SetCursorScreenPos(ImVec2(x, y + 16.0f));
+        ImGui::SetCursorScreenPos(ImVec2(x, ctrlY));
         ImGui::SetNextItemWidth(w);
         if (d != nullptr && ImGui::Combo("##qbBeatbox", &cur, d->choices,
                                          d->nChoices))
@@ -946,17 +967,22 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
     }
     sep();
 
-    /* Dry/Wet. */
+    /* Dry/Wet knob with readout beside it. */
     {
-        const float w = avail * 0.10f;
-        text(dl, ImVec2(x, y), t.textSecond, "Dry / Wet", 9.5f);
+        const float w = avail * 0.14f;
+        labelWithHelp("DRY/WET", "qbHelpDryWet",
+                      "0 % = nur Dry, 100 % = nur Wet.");
         float v = values[PL_PARAM_DRY_WET];
         char val[24];
         std::snprintf(val, sizeof(val), "%.1f %%", v);
+        const float r = clampf(w * 0.18f, 16.0f, 21.0f);
+        const float cy = ctrlY + ctrlH * 0.5f;
         bool began = false, ended = false;
-        const bool kc = knob("qbDryWet", ImVec2(x + w * 0.5f, y + 34.0f), 17.0f,
-                             &v, 0.0f, 100.0f, 0.1f, 100.0f, false, t.emerald,
-                             nullptr, val, true, &began, &ended);
+        const bool kc = knob("qbDryWet", ImVec2(x + r + 2.0f, cy), r, &v,
+                             0.0f, 100.0f, 0.1f, 100.0f, false, t.emerald,
+                             nullptr, nullptr, true, &began, &ended);
+        text(dl, ImVec2(x + 2.0f * r + 8.0f, cy - 7.0f), t.text, val, 10.5f,
+             monoFont());
         if (began)
             beginParamEdit(PL_PARAM_DRY_WET);
         if (kc)
@@ -1505,7 +1531,7 @@ void PitchLabDpfUI::buildUi()
     const float pad = 10.0f;
     const float headerH = 44.0f;
     const float chainH = 72.0f;
-    const float quickH = 62.0f;
+    const float quickH = 72.0f;
     const float gap = 8.0f;
 
     float y = pad;

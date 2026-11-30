@@ -469,6 +469,19 @@ bool knob(const char* id, ImVec2 center, float radius, float* value,
         arcStroke(dl, center, radius - 2.5f, a0, av, ringFg, 3.0f);
     }
 
+    /* Small pointer line and centre dot, matching the prototype knob. */
+    {
+        const float px = std::cos(av);
+        const float py = std::sin(av);
+        dl->AddLine(ImVec2(center.x + px * (radius * 0.30f),
+                           center.y + py * (radius * 0.30f)),
+                    ImVec2(center.x + px * (radius - 4.0f),
+                           center.y + py * (radius - 4.0f)),
+                    ringFg, 2.2f);
+        dl->AddCircleFilled(center, 2.0f,
+                            enabled ? ac(t.text, 0.85f) : ac(t.text, 0.3f), 8);
+    }
+
     if (valueText != nullptr && valueText[0] != '\0')
     {
         const float fs = (radius < 20.0f) ? 10.0f : 11.0f;
