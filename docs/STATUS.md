@@ -8,6 +8,58 @@
 
 ---
 
+## Paket I (Schritt 1) — DPF-Adapter + Dear-ImGui-Shell (2026-11-30)
+
+Umsetzung von [`PLAN_PACKAGE_I_DPF_ADAPTER.md`](PLAN_PACKAGE_I_DPF_ADAPTER.md)
+auf Branch `feat/package-i-dpf-adapter`:
+
+- **Wirkung:** PitchLab läuft jetzt zusätzlich als **CLAP, LV2, VST3 und
+  Standalone (JACK/native)** aus demselben reinen C11-Kern — ohne JUCE. Die
+  Bedienoberfläche ist eine schlanke Dear-ImGui-Shell: Live-Statuszeile
+  (f0/Note/Cents/Confidence, Motor, exakte Latenz in Samples und ms,
+  Stimmenzahl, `Input 2`-Status, Pegelmeter, Build-Info) plus fünf Tabs mit
+  allen 35 Host-Parametern, `Phase-Lock` und Multi-Res-`Auto`. Die im Plan
+  genannten Custom-Plots (Pitch-Roll, Wasserfall, X-Ray) folgen in Schritt 2.
+- **Adapter (`hosts/dpf/`):** `PitchLabDpfPlugin` übersetzt 1:1 auf
+  `pl_instance`: 2 Eingänge (`input_1` Audio, `input_2` Referenz), 2 Ausgänge,
+  MIDI-In/Out, Latenz und State (`phaseLockMode`, `schemaVersion`).
+  `initParameter()` speist alle 35 Parameter direkt aus
+  `pl_params_at(0..34)` (echte Bereiche/Enum-Strings, 0 Fake-CC-Parameter).
+  `run()` ist allokations- und lockfrei, übersetzt Note-On/Off, CC1, CC64,
+  CC120/123, Pitch-Bend, Channel- und Poly-Aftertouch sample-genau und schreibt
+  alle `PL_MidiOutEvent`s zurück. Ein eigener Service-Thread (~30 Hz) ruft
+  `pl_instance_service()` und hält die Swap-Builds von `run()` fern.
+- **Latenz-Hoheit:** `setLatency()` läuft laut DPF-Vertrag ausschließlich in
+  `run()` (neben Konstruktor/`activate()`); `run()` vergleicht dazu
+  `pl_instance_latency()` mit dem zuletzt gemeldeten Wert. Gemessen @48 kHz,
+  Default-FFT 4096: Vocoder `4224`, WSOLA `1400`, Multi-Res `4224`,
+  Multi-Res+Beatbox `5248` Samples; PSOLA `866`. Jeder Wert stimmt exakt mit
+  `pl_instance_latency()` überein (DPF3).
+- **UI-Stack:** DPF OpenGL3 + Dear ImGui (`third_party/imgui`, gepinnt
+  `v1.91.9`); Direktzugriff liest `pl_instance_get_ui()` und die Peak-Werte
+  lockfrei. Parameter sind bidirektional an Host-Automation gebunden.
+- **Build/Deps:** git-Submodule `third_party/DPF` (main, inkl. DPF->pugl) und
+  `third_party/imgui`; Überschreibungen `-DDPF_PATH=...`/`-DIMGUI_PATH=...`.
+  `make dpf`, `make install-dpf`, `make test-dpf` ergänzt; die bestehenden
+  Ziele `make`/`make buildnn`/`make test`/`make testnn` bleiben unverändert.
+- **Tests:** `tests/dpf_adapter_test.cpp` (`DPF1`–`DPF4`) — Parameter-Parität
+  (alle 35), Audio+MIDI inkl. 0 RT-Guard-Verstößen, Motor-/Beatbox-Swap mit
+  exakter Latenz, State/Lifecycle — **alle PASS**, auch unter
+  ASan/UBSan/Leak-Sanitizer.
+- **Regressionen:** DPF-only-Build
+  (`-DPL_WITH_JUCE=OFF -DPL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=ON`) baut CLAP,
+  LV2, VST3 und Standalone; JUCE-Release (`make`) und JUCE-Testbuild (`NN=1`)
+  bauen weiter. `ctest -L core` zeigt dieselben bekannten Fehlschläge wie vor
+  Paket I: `psync_mod`, `psola_shift`, `psola_mix` sowie `params_contract` —
+  letzterer ausschließlich wegen der lokal uncommitteten Formant-Modelle im
+  Arbeitsbaum (Golden erwartet weiterhin „Nativ, Default"). Keine
+  Parameter-/Golden-/DSP-Änderung. `lv2lint`/`clap-validator` waren nicht
+  installiert.
+- **Offen (Schritt 2):** visuelle Custom-Plots, Engine-X-Ray und das
+  Pitch-Roll/Wasserfall-Layout aus dem UI-Konzept.
+
+---
+
 ## Paket S.2 — LPC/NN-Attack-Ausbrüche beseitigt (2026-11-29)
 
 Umsetzung von Paket S.2 gemäß [`PLAN_PACKAGE_S2_LPC_ATTACK_FIX.md`](PLAN_PACKAGE_S2_LPC_ATTACK_FIX.md) auf Branch `feat/package-s2-lpc-attack-fix`:

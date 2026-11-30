@@ -299,9 +299,14 @@ Dry/Wet phasenrichtig bleibt.
 
 ## Formate
 
-`VST3`, `LV2` und `Standalone`. `COPY_PLUGIN_AFTER_BUILD` ist bewusst `FALSE`,
-damit Builds nicht ungefragt nach `~/.vst3` installieren; Carla und Tests laden
-direkt aus dem Build-Ordner.
+**JUCE-Build (Standard):** `VST3`, `LV2` und `Standalone`.
+`COPY_PLUGIN_AFTER_BUILD` ist bewusst `FALSE`, damit Builds nicht ungefragt nach
+`~/.vst3` installieren; Carla und Tests laden direkt aus dem Build-Ordner.
+
+**DPF-Adapter (`make dpf`, Paket I):** `CLAP`, `LV2`, `VST3` und
+`Standalone` (JACK/native) aus demselben C11-Kern, **ohne JUCE**. Artefakte
+liegen unter `build-dpf/bin/` (`PitchLab.clap`, `PitchLab.lv2`,
+`PitchLab.vst3`, `PitchLab`). CLAP gibt es nur in diesem Build.
 
 ## Build
 
@@ -322,17 +327,36 @@ cd pitchlab
 make                 # Release-Build (VST3, LV2, Standalone) -> build/
 make debug           # Debug-Build -> build-debug/
 make test            # Build mit PL_BUILD_TESTS=ON + ctest
+make dpf             # DPF-Adapter (CLAP/LV2/VST3/Standalone) ohne JUCE -> build-dpf/
+make test-dpf        # DPF-Adapter-Tests + C-Tests in build-dpf-test/
 make install         # nach $(DESTDIR)$PREFIX/{.vst3,.lv2,.local/bin}
+make install-dpf     # DPF-Artefakte nach $(DESTDIR)$PREFIX/{.clap,.vst3,.lv2,.local/bin}
 make uninstall        # entfernt genau diese Artefakte
-make clean           # baut build/, build-debug/, build-test/ ab
-make help            # Übersicht + CLAP-Hinweis
+make clean           # baut build/, build-debug/, build-test/, build-dpf*/ ab
+make help            # Übersicht
 ```
 
 `make install` berücksichtigt `HOME`/`PREFIX` sowie `DESTDIR` (z. B.
 `make install DESTDIR=$(mktemp -d)`), `JUCE_PATH`, `BUILD_TYPE` und
 `INSTALL_VST3`/`INSTALL_LV2`/`INSTALL_BIN` sind oben im Makefile
-konfigurierbar. **CLAP wird nicht erzeugt** (JUCE 8.0.12 kann es nicht); ein
-`install-clap` gibt es daher bewusst nicht.
+konfigurierbar. **Der JUCE-Build erzeugt kein CLAP** (JUCE 8.0.12 kann es
+nicht); CLAP kommt ausschließlich aus `make dpf`.
+
+### DPF-Adapter (Paket I)
+
+DPF und Dear ImGui liegen als gepinnte git-Submodule unter
+`third_party/DPF` und `third_party/imgui`:
+
+```sh
+git submodule update --init --recursive   # inkl. DPF->pugl
+make dpf
+make install-dpf        # optional; ersetzt ggf. vorhandene JUCE-VST3/LV2
+```
+
+Abweichende Pfade: `-DDPF_PATH=...` und `-DIMGUI_PATH=...` (analog
+`-DJUCE_PATH=...`). Der DPF-Build ist vollständig JUCE-frei
+(`-DPL_WITH_JUCE=OFF -DPL_WITH_DPF=ON`). `make test-dpf` baut und startet
+`dpf_adapter` (DPF1–DPF4) plus die Core-Tests.
 
 Äquivalent ohne Makefile:
 
@@ -368,7 +392,9 @@ gelangt nicht in die Plugin-Artefakte.
 | `PL_WITH_JUCE` | `ON` | Schaltet `add_subdirectory(JUCE)` und alle JUCE-Targets (Plugin, Editor, `vst3_param_probe`). Bei `OFF` bauen nur der C-Kern (`pl_core`/`pl_dsp`/`pl_analysis`/`pl_midi`) und die C-Tests — ohne JUCE-Quellen. |
 | `PL_FORMATS` | `VST3;LV2;Standalone` | Speist `FORMATS` von `juce_add_plugin`. Leere Liste ⇒ kein Plugin-Target, der Kern baut weiter. Der LV2-Patchschritt läuft nur, wenn `LV2` enthalten ist. |
 | `PL_BUILD_AB_NULL_TEST` | `ON` | Gated die Referenz-Builds (SAF-Vendorkopie, `pl_dsp_ref`). Bei `OFF` bauen `ab_null`/`latency_matrix` nicht und skippen in `ctest` sichtbar (Exitcode 0). |
-| `PL_WITH_DPF` | `OFF` | DPF-Adapter folgt mit WP-70. Bei `ON` nur eine Warnung; kein DPF-Target, Konfiguration erfolgreich. |
+| `PL_WITH_DPF` | `OFF` | Baut den DPF-Adapter unter `hosts/dpf` (CLAP/LV2/VST3/Standalone) und die Dear-ImGui-Shell, ohne JUCE. Benötigt die Submodule `third_party/DPF` und `third_party/imgui`. |
+| `PL_DPF_FORMATS` | `clap;lv2;vst3;jack` | `dpf_add_plugin(TARGETS ...)`. `jack` ist der Standalone-Build. |
+| `DPF_PATH` / `IMGUI_PATH` | `third_party/DPF`, `third_party/imgui` | Abweichende Submodul-Pfade. |
 
 ```sh
 # Kern ohne Host (keine JUCE-Quellen nötig)

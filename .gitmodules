@@ -4,3 +4,10 @@
 [submodule "third_party/Spatial_Audio_Framework"]
 	path = third_party/Spatial_Audio_Framework
 	url = https://github.com/leomccormack/Spatial_Audio_Framework.git
+[submodule "third_party/DPF"]
+	path = third_party/DPF
+	url = https://github.com/DISTRHO/DPF.git
+	branch = main
+[submodule "third_party/imgui"]
+	path = third_party/imgui
+	url = https://github.com/ocornut/imgui.git

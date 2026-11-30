@@ -27,6 +27,13 @@ DEBUG_DIR      ?= build-debug
 TEST_DIR       ?= build-test
 # JUCE-Pfad (Default: eingebundenes git-Submodul unter third_party/JUCE).
 JUCE_PATH      ?= $(CURDIR)/third_party/JUCE
+# Paket I: DPF-Adapter (eigene Build-Verzeichnisse, eigener Submodul-Pfad).
+DPF_BUILD_DIR  ?= build-dpf
+DPF_TEST_DIR   ?= build-dpf-test
+DPF_PATH       ?= $(CURDIR)/third_party/DPF
+IMGUI_PATH     ?= $(CURDIR)/third_party/imgui
+INSTALL_CLAP   ?= $(PREFIX)/.clap
+DPF_ART_DIR    := $(DPF_BUILD_DIR)/bin
 
 # WP-75: neuronales Formant-Mapping im DSP-Kern.
 #   NN=0 (Default): Bestand, bit-identisch, Modell nicht eingebaut.
@@ -60,6 +67,7 @@ CMAKE_CONFIGURE = $(CMAKE) -S "$(CURDIR)" -B "$(BUILD_DIR)" \
 # --------------------------------------------------------------------------
 .PHONY: all build debug test install uninstall clean distclean help \
         buildnn installnn testnn \
+        dpf install-dpf test-dpf _check_dpf_submodules \
         _build_generic _check_artefacts _check_build_dir
 
 all: build
@@ -154,11 +162,67 @@ uninstall:
 	done
 
 # --------------------------------------------------------------------------
+# Paket I: DPF-Adapter (CLAP/LV2/VST3/Standalone) ohne JUCE.
+# Eigene Build-Verzeichnisse; die bestehenden Ziele (build/test/...) bleiben
+# unveraendert.
+# --------------------------------------------------------------------------
+_check_dpf_submodules:
+	@if [ ! -f "$(DPF_PATH)/CMakeLists.txt" ]; then \
+		echo "FEHLER: DPF fehlt unter '$(DPF_PATH)'."; \
+		echo "Hint: 'git submodule update --init --recursive' oder DPF_PATH=... setzen."; \
+		exit 1; \
+	fi
+	@if [ ! -f "$(IMGUI_PATH)/imgui.h" ]; then \
+		echo "FEHLER: Dear ImGui fehlt unter '$(IMGUI_PATH)'."; \
+		echo "Hint: 'git submodule update --init --recursive' oder IMGUI_PATH=... setzen."; \
+		exit 1; \
+	fi
+
+dpf: _check_dpf_submodules
+	@echo ">> DPF-Build (BUILD_DIR=$(DPF_BUILD_DIR), ohne JUCE)"
+	$(CMAKE) -S "$(CURDIR)" -B "$(DPF_BUILD_DIR)" \
+		-DCMAKE_BUILD_TYPE="$(BUILD_TYPE)" \
+		-DPL_WITH_JUCE=OFF -DPL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=ON \
+		-DDPF_PATH="$(DPF_PATH)" -DIMGUI_PATH="$(IMGUI_PATH)"
+	$(CMAKE) --build "$(DPF_BUILD_DIR)" --parallel
+
+test-dpf: _check_dpf_submodules
+	@echo ">> DPF-Test-Build + ctest (TEST_DIR=$(DPF_TEST_DIR))"
+	$(CMAKE) -S "$(CURDIR)" -B "$(DPF_TEST_DIR)" \
+		-DCMAKE_BUILD_TYPE="$(BUILD_TYPE)" \
+		-DPL_WITH_JUCE=OFF -DPL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=ON \
+		-DPL_BUILD_TESTS=ON \
+		-DDPF_PATH="$(DPF_PATH)" -DIMGUI_PATH="$(IMGUI_PATH)"
+	$(CMAKE) --build "$(DPF_TEST_DIR)" --parallel
+	$(CTEST) --test-dir "$(DPF_TEST_DIR)" --output-on-failure
+
+# Installiert die DPF-Artefakte mit Standardnamen. ACHTUNG: VST3/LV2/Standalone
+# teilen sich die Namen mit dem JUCE-Build und ersetzen diesen, wenn er zuvor
+# installiert wurde. CLAP gibt es nur im DPF-Build.
+install-dpf: dpf
+	@echo ">> Installiere DPF-Artefakte nach DESTDIR='$(DESTDIR)' (PREFIX=$(PREFIX))"
+	@mkdir -p "$(DESTDIR)$(INSTALL_CLAP)" "$(DESTDIR)$(INSTALL_VST3)" \
+	          "$(DESTDIR)$(INSTALL_LV2)" "$(DESTDIR)$(INSTALL_BIN)"
+	@rm -rf "$(DESTDIR)$(INSTALL_CLAP)/PitchLab.clap" \
+	        "$(DESTDIR)$(INSTALL_VST3)/PitchLab.vst3" \
+	        "$(DESTDIR)$(INSTALL_LV2)/PitchLab.lv2" \
+	        "$(DESTDIR)$(INSTALL_BIN)/PitchLab-dpf"
+	@if [ -e "$(DPF_ART_DIR)/PitchLab.clap" ]; then cp -a "$(DPF_ART_DIR)/PitchLab.clap" "$(DESTDIR)$(INSTALL_CLAP)/"; fi
+	@if [ -e "$(DPF_ART_DIR)/PitchLab.vst3" ]; then cp -a "$(DPF_ART_DIR)/PitchLab.vst3" "$(DESTDIR)$(INSTALL_VST3)/"; fi
+	@if [ -e "$(DPF_ART_DIR)/PitchLab.lv2" ];  then cp -a "$(DPF_ART_DIR)/PitchLab.lv2"  "$(DESTDIR)$(INSTALL_LV2)/";  fi
+	@if [ -e "$(DPF_ART_DIR)/PitchLab" ];       then cp -a "$(DPF_ART_DIR)/PitchLab"       "$(DESTDIR)$(INSTALL_BIN)/PitchLab-dpf"; fi
+	@echo ">> Installiert (sofern gebaut):"
+	@echo "   $(DESTDIR)$(INSTALL_CLAP)/PitchLab.clap"
+	@echo "   $(DESTDIR)$(INSTALL_VST3)/PitchLab.vst3"
+	@echo "   $(DESTDIR)$(INSTALL_LV2)/PitchLab.lv2"
+	@echo "   $(DESTDIR)$(INSTALL_BIN)/PitchLab-dpf"
+
+# --------------------------------------------------------------------------
 # Aufraeumen
 # --------------------------------------------------------------------------
 clean:
-	@echo ">> Entferne Build-Verzeichnisse: $(BUILD_DIR) $(DEBUG_DIR) $(TEST_DIR)"
-	@rm -rf "$(BUILD_DIR)" "$(DEBUG_DIR)" "$(TEST_DIR)"
+	@echo ">> Entferne Build-Verzeichnisse: $(BUILD_DIR) $(DEBUG_DIR) $(TEST_DIR) $(DPF_BUILD_DIR) $(DPF_TEST_DIR)"
+	@rm -rf "$(BUILD_DIR)" "$(DEBUG_DIR)" "$(TEST_DIR)" "$(DPF_BUILD_DIR)" "$(DPF_TEST_DIR)"
 
 distclean: clean
 	@echo ">> distclean: Build-Verzeichnisse entfernt (keine weiteren Artefakte)."
@@ -173,6 +237,9 @@ help:
 	@echo "  make debug          Debug-Build -> $(DEBUG_DIR)/"
 	@echo "  make test           Build mit PL_BUILD_TESTS=ON + ctest"
 	@echo "  make testnn         wie test, aber mit PL_ENABLE_FORMANT_NN=ON"
+	@echo "  make dpf            DPF-Adapter (CLAP/LV2/VST3/Standalone) ohne JUCE -> $(DPF_BUILD_DIR)/"
+	@echo "  make test-dpf       DPF-Adapter-Tests + C-Tests in $(DPF_TEST_DIR)/"
+	@echo "  make install-dpf    DPF-Artefakte nach \$$(DESTDIR)\$$(INSTALL_CLAP/VST3/LV2/BIN)"
 	@echo "  make install        VST3/LV2/Standalone nach \$$(DESTDIR)\$$(INSTALL_*)"
 	@echo "  make installnn      wie install, aber mit PL_ENABLE_FORMANT_NN=ON"
 	@echo "  make uninstall      entfernt genau diese Artefakte"

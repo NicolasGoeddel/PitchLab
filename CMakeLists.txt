@@ -31,9 +31,12 @@ set(PL_PLUGIN_NAME "PitchLab" CACHE STRING "Plugin- und Produktname")
 # konfigurierbar und baubar.
 option(PL_WITH_JUCE "JUCE-Adapter, Editor und Plugin-Targets bauen" ON)
 
-# PL_WITH_DPF: Platzhalter. Der DPF-Adapter existiert noch nicht (folgt mit
-# WP-70); die Option ist ehrlich und bricht die Konfiguration NICHT ab.
-option(PL_WITH_DPF "DPF-Adapter bauen (Adapter folgt mit WP-70)" OFF)
+# PL_WITH_DPF: DISTRHO-Plugin-Framework-Adapter unter hosts/dpf (Paket I).
+# Default OFF, damit ein Build ohne DPF-Submodule (make / make test / CI)
+# unveraendert bleibt. Formate entsprechen den dpf_add_plugin-Zielnamen.
+option(PL_WITH_DPF "DPF-Adapter bauen (CLAP/LV2/VST3/Standalone)" OFF)
+set(PL_DPF_FORMATS "clap;lv2;vst3;jack" CACHE STRING
+    "DPF-Plugin-Formate (dpf_add_plugin TARGETS)")
 
 # PL_BUILD_AB_NULL_TEST: gated die Referenz-Builds (SAF-Vendorkopie,
 # SPARTA-Referenz-DSP pl_dsp_ref) fuer den A/B-Null-Test. Bei OFF laeuft die
@@ -52,11 +55,25 @@ option(PL_ENABLE_FORMANT_NN "Neuronales Formant-Mapping (WP-75) im LPC-Pfad akti
 set(PL_FORMATS "VST3;LV2;Standalone" CACHE STRING
     "Plugin-Formate (juce_add_plugin FORMATS); leer = kein Plugin-Target")
 
+# DPF + Dear ImGui als git-Submodule unter third_party. Abweichende Pfade
+# sind ueber -DDPF_PATH=... / -DIMGUI_PATH=... moeglich (analog zu JUCE_PATH).
+set(DPF_PATH   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/DPF"   CACHE PATH "Pfad zu DPF")
+set(IMGUI_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui" CACHE PATH "Pfad zu Dear ImGui")
+
 if(PL_WITH_DPF)
-    message(WARNING
-        "PL_WITH_DPF=ON: Der DPF-Adapter ist noch nicht implementiert "
-        "(folgt mit WP-70). Es wird kein DPF-Target gebaut; die Konfiguration "
-        "laeuft dennoch erfolgreich durch.")
+    if(NOT EXISTS "${DPF_PATH}/CMakeLists.txt")
+        message(FATAL_ERROR
+            "PL_WITH_DPF=ON, aber DPF fehlt unter '${DPF_PATH}'. "
+            "Bitte 'git submodule update --init --recursive' ausfuehren oder "
+            "-DDPF_PATH=/pfad/zu/DPF setzen.")
+    endif()
+    if(NOT EXISTS "${IMGUI_PATH}/imgui.h")
+        message(FATAL_ERROR
+            "PL_WITH_DPF=ON, aber Dear ImGui fehlt unter '${IMGUI_PATH}'. "
+            "Bitte 'git submodule update --init --recursive' ausfuehren oder "
+            "-DIMGUI_PATH=/pfad/zu/imgui setzen.")
+    endif()
+    add_subdirectory("${DPF_PATH}" "${CMAKE_BINARY_DIR}/dpf" EXCLUDE_FROM_ALL)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -344,6 +361,14 @@ set_source_files_properties(
 # ---------------------------------------------------------------------------
 add_library(pl_core INTERFACE)
 target_link_libraries(pl_core INTERFACE pl_dsp pl_analysis pl_midi pl_params pl_instance pl_engine)
+
+# ---------------------------------------------------------------------------
+# Paket I: DPF-Adapter (CLAP/LV2/VST3/Standalone) + Dear-ImGui-Shell.
+# Nur bei PL_WITH_DPF=ON; der C-Kern und die JUCE-Targets bleiben unberuehrt.
+# ---------------------------------------------------------------------------
+if(PL_WITH_DPF)
+    add_subdirectory(hosts/dpf)
+endif()
 
 # ---------------------------------------------------------------------------
 # WP-75: Offline-Dataset-Generator (Feature-Extraktion / Target-Definition).

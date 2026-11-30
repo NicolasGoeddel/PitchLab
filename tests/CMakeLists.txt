@@ -1253,6 +1253,42 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
+# Paket I: DPF-Adapter-Test (DPF1..DPF4). Nur wenn der DPF-Adapter gebaut wird.
+#
+# Das Testbinary kompiliert die Plugin-Klasse selbst (mit PL_DPF_TEST_HOOKS)
+# plus DPF's statischen Plugin-Runtime (DistrhoPluginMain.cpp liefert die
+# Plugin-Basisklasse und die d_nextSampleRate/d_nextBufferSize-Globals). Es
+# wird KEIN DGL/GL/ImGui benoetigt.
+# ---------------------------------------------------------------------------
+if(PL_WITH_DPF)
+    add_executable(pl_dpf_adapter_test
+        dpf_adapter_test.cpp
+        "${CMAKE_SOURCE_DIR}/hosts/dpf/PitchLabDpfPlugin.cpp"
+        "${DPF_ROOT_DIR}/distrho/DistrhoPluginMain.cpp"
+    )
+
+    target_compile_definitions(pl_dpf_adapter_test PRIVATE
+        DISTRHO_PLUGIN_TARGET_STATIC=1
+        PL_DPF_TEST_HOOKS=1
+    )
+
+    target_include_directories(pl_dpf_adapter_test PRIVATE
+        "${CMAKE_SOURCE_DIR}/hosts/dpf"
+        "${DPF_ROOT_DIR}"
+        "${DPF_ROOT_DIR}/distrho"
+        "${DPF_ROOT_DIR}/distrho/src"
+        "${PL_BUILDINFO_DIR}"
+    )
+
+    target_compile_options(pl_dpf_adapter_test PRIVATE -Wall -Wextra)
+    target_link_libraries(pl_dpf_adapter_test PRIVATE
+        pl_core m Threads::Threads ${CMAKE_DL_LIBS})
+
+    pl_add_rt_guard(pl_dpf_adapter_test)
+    add_test(NAME dpf_adapter COMMAND pl_dpf_adapter_test)
+endif()
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-

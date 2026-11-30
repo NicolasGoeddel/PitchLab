@@ -1,0 +1,64 @@
+# ---------------------------------------------------------------------------
+# PitchLab - DPF adapter (Package I, Step 1)
+#
+# Builds CLAP / LV2 / VST3 / JACK(Standalone) from the pure-C11 core. This
+# directory is only added when -DPL_WITH_DPF=ON; it has zero JUCE dependency.
+# ---------------------------------------------------------------------------
+
+# DPF's DGL/pugl uses GNU extensions (typeof). Targets created in this
+# directory are therefore built with gnu++17; the pattern is restored below.
+set(_pl_prev_cxx_extensions "${CMAKE_CXX_EXTENSIONS}")
+set(CMAKE_CXX_EXTENSIONS ON)
+
+# Dear ImGui (core + OpenGL3 backend glue). Kept as its own static library so
+# both the plugin UI and future Step-2 widgets share one instance.
+find_package(OpenGL REQUIRED)
+
+set(PL_IMGUI_DIR "${IMGUI_PATH}")
+
+add_library(pl_imgui STATIC
+    "${PL_IMGUI_DIR}/imgui.cpp"
+    "${PL_IMGUI_DIR}/imgui_draw.cpp"
+    "${PL_IMGUI_DIR}/imgui_tables.cpp"
+    "${PL_IMGUI_DIR}/imgui_widgets.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/DpfImguiBackend.cpp"
+)
+
+target_include_directories(pl_imgui
+PUBLIC
+    "${PL_IMGUI_DIR}"
+    "${PL_IMGUI_DIR}/backends"
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+target_compile_definitions(pl_imgui PRIVATE IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+target_link_libraries(pl_imgui PUBLIC OpenGL::GL)
+
+# DPF plugin: one target per requested format. UI_TYPE opengl3 gives us a real
+# GL 3.2 core context for Dear ImGui.
+# MONOLITHIC: LV2 DSP+UI as one module so the UI can use DPF's in-process
+# direct access (getPluginInstancePointer) without cross-library symbols.
+dpf_add_plugin(PitchLab
+    TARGETS ${PL_DPF_FORMATS}
+    UI_TYPE opengl3
+    MONOLITHIC
+    FILES_DSP
+        PitchLabDpfPlugin.cpp
+    FILES_UI
+        PitchLabDpfUI.cpp
+)
+
+target_include_directories(PitchLab
+PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PL_BUILDINFO_DIR}"
+)
+
+# The full host-neutral core (pl_instance + pl_dsp + pl_analysis + pl_midi +
+# pl_params + pl_engine + pl_fft). Propagates include dirs to DSP and UI.
+target_link_libraries(PitchLab PUBLIC pl_core)
+
+# Dear ImGui is only needed by the UI target.
+target_link_libraries(PitchLab-ui PUBLIC pl_imgui)
+
+set(CMAKE_CXX_EXTENSIONS "${_pl_prev_cxx_extensions}")
