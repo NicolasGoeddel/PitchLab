@@ -63,4 +63,23 @@ target_link_libraries(PitchLab PUBLIC pl_core)
 # Dear ImGui is only needed by the UI target.
 target_link_libraries(PitchLab-ui PUBLIC pl_imgui)
 
+# Linux/X11: avoid Pugl's per-frame glXMakeCurrent(dpy, None, NULL) detach,
+# which triggers VirtualGL EGL eglReleaseThread() (~40 ms/frame NVIDIA re-init).
+# Compiled as an OBJECT library so GNU ld always includes the __wrap_* symbols
+# regardless of static-archive ordering relative to dgl-opengl3.
+if(UNIX AND NOT APPLE)
+    add_library(pl_dpf_glx_wrap OBJECT
+        "${CMAKE_CURRENT_SOURCE_DIR}/DpfGlxKeepCurrent.c"
+    )
+    set_target_properties(pl_dpf_glx_wrap PROPERTIES
+        POSITION_INDEPENDENT_CODE ON
+    )
+    target_link_libraries(pl_dpf_glx_wrap PRIVATE OpenGL::GL)
+    target_sources(PitchLab-ui INTERFACE $<TARGET_OBJECTS:pl_dpf_glx_wrap>)
+    target_link_options(PitchLab-ui INTERFACE
+        "-Wl,--wrap=glXMakeCurrent"
+        "-Wl,--wrap=glXDestroyContext"
+    )
+endif()
+
 set(CMAKE_CXX_EXTENSIONS "${_pl_prev_cxx_extensions}")
