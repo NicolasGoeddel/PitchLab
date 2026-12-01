@@ -94,6 +94,13 @@ bool knob(const char* id, ImVec2 center, float radius, float* value,
 /* Small round '?' tooltip button. Returns true if hovered. */
 bool helpDot(const char* id, ImVec2 pos, const char* tooltip);
 
+/* Paket I.4: rich formatted quick-help popover (380 px card). Shows a bold
+ * accent title, a one-line summary, a divider, a beginner-friendly practical
+ * explanation and a muted metadata footer. Returns true if hovered. */
+bool helpDotRich(const char* id, ImVec2 pos, const char* title,
+                 const char* summary, const char* detail, const char* meta,
+                 ImU32 accent);
+
 /* Format helpers. */
 void noteName(int note, char* out, size_t size);
 double midiToHz(double midi, double a4);

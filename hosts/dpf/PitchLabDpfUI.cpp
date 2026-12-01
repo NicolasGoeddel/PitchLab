@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "DistrhoUI.hpp"
@@ -63,6 +64,279 @@ const char* tabHelpSummary(int tab)
     case 3: return "MIDI expression, aftertouch and audio-to-MIDI.";
     default: return "Pitch detection, gating and tracking.";
     }
+}
+
+/* Paket I.4: rich quick-help text for every host parameter. The summary is a
+ * crisp one-liner; the detail explains in plain studio English what the
+ * control actually does to the sound. */
+struct RichHelpText
+{
+    const char* summary;
+    const char* detail;
+};
+
+RichHelpText paramHelpText(int index)
+{
+    switch (index)
+    {
+    case PL_PARAM_PITCH_SEMITONES:
+        return { "Shifts the whole voice by a fixed number of semitones.",
+                 "Turn it up to transpose higher or down to transpose lower in "
+                 "musical half-steps. Twelve semitones are one octave; small "
+                 "values create tight harmonies or deliberate detune." };
+    case PL_PARAM_FFT_SIZE:
+        return { "Sets how much detail the Phase Vocoder analyses at once.",
+                 "A larger FFT resolves low notes and dense chords better but "
+                 "reacts more slowly; a smaller one is snappier for speech and "
+                 "fast lines. It is structural and crossfades over 15 ms." };
+    case PL_PARAM_OVERSAMPLING:
+        return { "Controls the internal interpolation quality of the vocoder.",
+                 "8x smooths extreme shifts at a higher CPU cost; 4x is the "
+                 "everyday balance. Changing it re-initialises the engine "
+                 "through a short crossfade." };
+    case PL_PARAM_A4:
+        return { "Sets the concert pitch used as the reference for note names.",
+                 "Leave it at 440 Hz unless your ensemble tunes differently. It "
+                 "only changes the mapping between Hertz and note numbers, not "
+                 "the sound itself." };
+    case PL_PARAM_FIXED_REFERENCE_NOTE:
+        return { "Chooses the root note used in Fixed Root MIDI tracking.",
+                 "Every played note is tuned relative to this root, so it sets "
+                 "the key centre of the harmony. You can type a MIDI number or "
+                 "a name such as C4." };
+    case PL_PARAM_CONFIDENCE_GATE:
+        return { "Defines how sure the detector must be before it reports a pitch.",
+                 "Raise it to ignore noisy or ambiguous material, lower it to "
+                 "track breathy or quiet voices. Too high and short notes may "
+                 "be missed." };
+    case PL_PARAM_PITCH_THRESHOLD:
+        return { "Sets the detector's tolerance for imperfect periodicity.",
+                 "Lower values are stricter and reject noisy input; higher "
+                 "values follow rougher sounds. It is the classic YIN "
+                 "threshold." };
+    case PL_PARAM_MIDI_OUT_ENABLED:
+        return { "Turns the audio-to-MIDI output on or off.",
+                 "When on, PitchLab sends notes and pitch bend to the host from "
+                 "the analysed audio. Disable it if you only want audio "
+                 "processing." };
+    case PL_PARAM_BEND_RANGE:
+        return { "Sets how far the outgoing MIDI pitch bend can move.",
+                 "Choose the range your receiving instrument expects, usually "
+                 "2 semitones. It affects only the generated MIDI, not the "
+                 "audio." };
+    case PL_PARAM_PITCH_SOURCE:
+        return { "Chooses how PitchLab decides the pitch of each voice.",
+                 "Free uses the offset only, Sidechain follows input 2, and "
+                 "MIDI Mono/Poly follow played notes. Pick the mode that "
+                 "matches how you play." };
+    case PL_PARAM_PITCH_REFERENCE:
+        return { "Chooses how played MIDI notes are mapped to pitch.",
+                 "Target tunes exactly to the note, Relative keeps the input "
+                 "intonation and Fixed Root compares against the root note. It "
+                 "shapes how natural or robotic the harmony feels." };
+    case PL_PARAM_GLIDE_MS:
+        return { "Sets how smoothly the voice slides between pitch changes.",
+                 "Higher values give a portamento vocal effect; zero steps "
+                 "instantly. It smooths note changes and manual pitch moves." };
+    case PL_PARAM_MAX_VOICES:
+        return { "Limits how many notes can sound at the same time.",
+                 "More voices allow richer chords but cost more CPU. Older "
+                 "notes are stolen gracefully when the limit is reached." };
+    case PL_PARAM_VOICE_MIX:
+        return { "Chooses how the voices are summed in level.",
+                 "1/N stays level-neutral for chords, 1/sqrt(N) is louder, and "
+                 "Auto AGC follows the input loudness. It changes gain, not "
+                 "tuning." };
+    case PL_PARAM_DRY_WET:
+        return { "Blends the untouched input with the pitch-shifted signal.",
+                 "At 100 % you hear only the shifted voices, at 0 % only the "
+                 "dry input. Use intermediate values for parallel harmony or "
+                 "subtle doubling." };
+    case PL_PARAM_SPREAD:
+        return { "Spreads the voices across the stereo field by pitch.",
+                 "Low notes move left and high notes right, making chords "
+                 "easier to separate. It has no effect on a mono output." };
+    case PL_PARAM_VELOCITY_FLOOR:
+        return { "Sets the quiet end of the MIDI-out velocity curve.",
+                 "Notes below this level map to the softest velocity. Adjust it "
+                 "to match the dynamic range of your source." };
+    case PL_PARAM_VELOCITY_CEILING:
+        return { "Sets the loud end of the MIDI-out velocity curve.",
+                 "Notes above this level map to full velocity. Together with "
+                 "the floor it defines the outgoing dynamics." };
+    case PL_PARAM_ENGINE_MOTOR:
+        return { "Selects the pitch-shifting algorithm behind the voices.",
+                 "Phase Vocoder is clean but slower, PSOLA is natural for "
+                 "vocals, Pitch-Sync FFT follows the fundamental, WSOLA is "
+                 "robust, and Multi-Res FFT combines bands. Switching "
+                 "crossfades over 15 ms." };
+    case PL_PARAM_FORMANT_SHIFT:
+        return { "Decides whether the vocal formants stay put or follow the pitch.",
+                 "At 100 % the timbre keeps its size while the pitch moves, "
+                 "avoiding chipmunk artefacts. Lower values let the formants "
+                 "travel with the pitch." };
+    case PL_PARAM_FORMANT_MIX:
+        return { "Sets how strongly the formant stage is applied.",
+                 "100 % gives full formant preservation, 0 % is neutral. "
+                 "Reduce it if the correction sounds too coloured." };
+    case PL_PARAM_PITCH_MIN_HZ:
+        return { "Sets the lowest pitch the detector will look for.",
+                 "Lower it for bass or kick-heavy material, raise it to avoid "
+                 "triggering on rumble. It pairs with the maximum." };
+    case PL_PARAM_PITCH_MAX_HZ:
+        return { "Sets the highest pitch the detector will look for.",
+                 "Raise it for whistling or high vocals, lower it to ignore "
+                 "harmonics. It pairs with the minimum." };
+    case PL_PARAM_LPC_ORDER:
+        return { "Sets the resolution of the LPC formant analysis.",
+                 "Higher orders model more formant detail but need more "
+                 "computation. With an NN formant model it is locked to 64." };
+    case PL_PARAM_TRACKING_RESPONSIVENESS:
+        return { "Changes how quickly pitch tracking follows the input.",
+                 "Above 1 is slower and smoother, below 1 is faster and more "
+                 "reactive. Use it to tame jitter or to catch fast lines." };
+    case PL_PARAM_FORMANT_MODE:
+        return { "Chooses how the formant stage treats the spectral envelope.",
+                 "Off bypasses it, Preserve keeps the envelope in place and "
+                 "Flatten removes it. Preserve is the natural vocal setting." };
+    case PL_PARAM_PSYNC_WINDOW_MS:
+        return { "Sets the maximum analysis window of the Pitch-Sync FFT.",
+                 "Longer windows catch lower notes but add fixed latency. The "
+                 "window length directly defines the reported delay." };
+    case PL_PARAM_PITCH_WHEEL_RANGE:
+        return { "Sets how far an incoming pitch wheel bends the voices.",
+                 "Match it to your controller's bend range, usually 2 "
+                 "semitones. Zero disables incoming bending." };
+    case PL_PARAM_VELOCITY_DEPTH:
+        return { "Sets how much note velocity changes loudness.",
+                 "At 0 % every note is equally loud; at 100 % soft and hard "
+                 "playing translate fully. It applies per voice in MIDI "
+                 "modes." };
+    case PL_PARAM_MOD_DEPTH_CENTS:
+        return { "Sets the maximum vibrato depth from mod wheel and aftertouch.",
+                 "Higher values give a wider, more expressive vibrato. It is "
+                 "scaled by CC1 or pressure, so the wheel still controls the "
+                 "amount." };
+    case PL_PARAM_AFTERTOUCH_MODE:
+        return { "Chooses what aftertouch controls.",
+                 "Off ignores it, Gain turns pressure into loudness and Vibrato "
+                 "turns it into pitch movement. It makes held notes respond to "
+                 "your touch." };
+    case PL_PARAM_MULTIRES_SHORT_FFT:
+        return { "Sets the high-band FFT size of the Multi-Res engine.",
+                 "Auto adapts to the sample rate; fixed sizes trade transient "
+                 "sharpness against smearing. Keep it smaller than the main "
+                 "FFT." };
+    case PL_PARAM_MULTIRES_SPLIT_HZ:
+        return { "Sets the crossover between the low and high band.",
+                 "Below the split the long FFT keeps pitch detail, above it the "
+                 "short FFT keeps transients crisp. Move it until sibilance and "
+                 "attacks sound clean." };
+    case PL_PARAM_BEATBOX_BYPASS:
+        return { "Separates drums from vocals before pitch shifting.",
+                 "When on, kicks and snares pass through unpitched at unity "
+                 "gain. It adds about 21 ms latency while active." };
+    case PL_PARAM_FORMANT_MODEL:
+        return { "Chooses the formant model used in Preserve mode.",
+                 "Classic LPC is the built-in analysis; NN models add learned "
+                 "detail. NN models lock the LPC order to 64." };
+    default:
+        return { "", "" };
+    }
+}
+
+/* Builds the muted footer line for the quick-help popover. */
+void buildParamMeta(int index, bool swap, char* out, std::size_t n)
+{
+    if (out == nullptr || n == 0)
+        return;
+    out[0] = '\0';
+    const PL_ParamDesc* d = pl_params_at(index);
+    if (d == nullptr)
+        return;
+    const char* live = d->automatable ? "Live automatable" : "Live Ctrl only";
+    const char* swapPrefix = swap ? "Crossfade swap (15 ms) · " : "";
+
+    if (d->type == PL_PARAM_CHOICE)
+    {
+        char choices[160] = {};
+        for (int i = 0; i < d->nChoices; ++i)
+        {
+            if (i > 0)
+                std::snprintf(choices + std::strlen(choices),
+                              sizeof(choices) - std::strlen(choices), " / ");
+            std::snprintf(choices + std::strlen(choices),
+                          sizeof(choices) - std::strlen(choices), "%s",
+                          d->choices[i]);
+        }
+        std::snprintf(out, n, "%sChoices: %s · %s", swapPrefix, choices, live);
+        return;
+    }
+    if (d->type == PL_PARAM_BOOL)
+    {
+        std::snprintf(out, n, "%sOn/Off · %s", swapPrefix, live);
+        return;
+    }
+    const char* unit = (d->unit != nullptr) ? d->unit : "";
+    if (d->type == PL_PARAM_INT)
+        std::snprintf(out, n,
+                      "%sRange: %d..%d %s · Default: %d %s · %s",
+                      swapPrefix, static_cast<int>(d->min),
+                      static_cast<int>(d->max), unit,
+                      static_cast<int>(d->def), unit, live);
+    else
+        std::snprintf(out, n,
+                      "%sRange: %g..%g %s · Default: %g %s · %s",
+                      swapPrefix, d->min, d->max, unit, d->def, unit, live);
+}
+
+/* Parses a MIDI note name such as C4, F#3 or Bb2 (case-insensitive). */
+bool parseNoteNameToMidi(const char* text, int* outMidi)
+{
+    if (text == nullptr || outMidi == nullptr)
+        return false;
+    while (*text == ' ' || *text == '\t')
+        ++text;
+    const int letter = std::tolower(static_cast<unsigned char>(*text));
+    int semi;
+    switch (letter)
+    {
+    case 'c': semi = 0;  break;
+    case 'd': semi = 2;  break;
+    case 'e': semi = 4;  break;
+    case 'f': semi = 5;  break;
+    case 'g': semi = 7;  break;
+    case 'a': semi = 9;  break;
+    case 'b': semi = 11; break;
+    default: return false;
+    }
+    ++text;
+    if (*text == '#')
+    {
+        ++semi;
+        ++text;
+    }
+    else if (*text == 'b'
+             && (std::isdigit(static_cast<unsigned char>(text[1]))
+                 || text[1] == '-' || text[1] == ' ' || text[1] == '\0'))
+    {
+        /* Only a 'b' followed by the octave is a flat. */
+        --semi;
+        ++text;
+    }
+    while (*text == ' ')
+        ++text;
+    if (!std::isdigit(static_cast<unsigned char>(*text)) && *text != '-')
+        return false;
+    char* end = nullptr;
+    const long octave = std::strtol(text, &end, 10);
+    if (end == text)
+        return false;
+    const int midi = (static_cast<int>(octave) + 1) * 12 + semi;
+    if (midi < 0 || midi > 127)
+        return false;
+    *outMidi = midi;
+    return true;
 }
 
 } // namespace
@@ -263,8 +537,16 @@ bool PitchLabDpfUI::paramEnabled(int index) const
         return fMode == 1 && motor != 0;
     case PL_PARAM_FORMANT_SHIFT:
     case PL_PARAM_FORMANT_MIX:
-    case PL_PARAM_LPC_ORDER:
         return fMode != 0;
+    case PL_PARAM_LPC_ORDER:
+    {
+        const int fModel = static_cast<int>(values[PL_PARAM_FORMANT_MODEL] + 0.5f);
+        if (fMode == 0 || motor == 0)
+            return false;
+        if (fMode == 1 && fModel > 0)
+            return false; /* Locked to 64 while an NN formant model is active. */
+        return true;
+    }
     case PL_PARAM_PITCH_REFERENCE:
         return isOneOf(source, 2, 3);
     case PL_PARAM_FIXED_REFERENCE_NOTE:
@@ -304,8 +586,9 @@ void PitchLabDpfUI::drawParamLabel(int index, ImVec2 rowPos, float labelWidth)
     const Theme& t = theme();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float labelSize = (labelWidth < 180.0f) ? 9.3f : 10.8f;
-    const bool swap = isSwapParam(index);
-    const float reserve = swap ? 58.0f : 24.0f;
+    /* Paket I.4: the old [SWAP] badge is gone; the info lives in the rich '?'
+     * popover, so every label gets the full row width. */
+    const float reserve = 24.0f;
     const float labelClip = std::max(40.0f, labelWidth - reserve);
     const float tw = std::min(textWidth(d->label, labelSize), labelClip);
 
@@ -315,14 +598,11 @@ void PitchLabDpfUI::drawParamLabel(int index, ImVec2 rowPos, float labelWidth)
 
     char id[32];
     std::snprintf(id, sizeof(id), "##ph%d", index);
-    helpDot(id, ImVec2(rowPos.x + tw + 4.0f, rowPos.y + 4.0f),
-            (d->doc != nullptr) ? d->doc : "");
-    if (swap)
-    {
-        const ImVec2 bmin(rowPos.x + labelWidth - 36.0f, rowPos.y + 6.0f);
-        badge(dl, bmin, "SWAP", t.amber, ac(t.amber, 0.14f), ac(t.amber, 0.5f),
-              16.0f);
-    }
+    const RichHelpText rich = paramHelpText(index);
+    char meta[192];
+    buildParamMeta(index, isStructural(index), meta, sizeof(meta));
+    helpDotRich(id, ImVec2(rowPos.x + tw + 4.0f, rowPos.y + 4.0f),
+                d->label, rich.summary, rich.detail, meta, t.cyan);
 }
 
 void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
@@ -334,6 +614,13 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
     const Theme& t = theme();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const bool en = paramEnabled(index);
+    /* Paket I.4: when an NN formant model is active the LPC order is locked
+     * to 64. */
+    const int fmtMode = static_cast<int>(values[PL_PARAM_FORMANT_MODE] + 0.5f);
+    const int fmtModel = static_cast<int>(values[PL_PARAM_FORMANT_MODEL] + 0.5f);
+    const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
+    const bool lpcLocked = (index == PL_PARAM_LPC_ORDER) && fmtMode == 1
+                           && fmtModel > 0 && motor != 0;
     if (!en) ImGui::BeginDisabled();
 
     ImGui::PushID(index);
@@ -350,13 +637,15 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
     ImGui::SetNextItemWidth(controlW);
     if (d->type == PL_PARAM_INT)
     {
-        int v = static_cast<int>(std::lround(values[index]));
+        int v = lpcLocked ? 64 : static_cast<int>(std::lround(values[index]));
         if (ImGui::SliderInt("##v", &v, static_cast<int>(d->min),
                              static_cast<int>(d->max), ""))
         {
             setParamValue(index, static_cast<float>(v));
         }
-        if (index == PL_PARAM_FIXED_REFERENCE_NOTE)
+        if (lpcLocked)
+            std::snprintf(shown, sizeof(shown), "64 (NN)");
+        else if (index == PL_PARAM_FIXED_REFERENCE_NOTE)
         {
             char nm[8];
             noteName(v, nm, sizeof(nm));
@@ -380,23 +669,177 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
         else
             std::snprintf(shown, sizeof(shown), "%.2f", v);
     }
-    if (ImGui::IsItemActivated())
-        beginParamEdit(index);
-    if (ImGui::IsItemDeactivatedAfterEdit())
-        endParamEdit(index);
 
-    /* Separate value box, like the HTML prototype. */
+    /* Focus tracking, double-click reset and the visible focus border. */
+    const bool activated = ImGui::IsItemActivated();
+    const bool focused = ImGui::IsItemFocused();
+    const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
+    if (activated || focused)
+        focusedSliderParam_ = index;
+    if (activated)
+        beginParamEdit(index);
+    if (deactivated)
+        endParamEdit(index);
+    if (en && ImGui::IsItemHovered()
+        && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+    {
+        beginParamEdit(index);
+        setParamValue(index, static_cast<float>(d->def));
+        endParamEdit(index);
+        focusedSliderParam_ = index;
+    }
+    if (focusedSliderParam_ == index)
+        dl->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+                    ac(color, 0.9f), 3.0f, 0, 1.5f);
+
+    /* Arrow-key stepping on the focused slider. */
+    if (focusedSliderParam_ == index && editBoxParam_ < 0 && en)
+    {
+        const ImGuiIO& io = ImGui::GetIO();
+        int dir = 0;
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true)
+            || ImGui::IsKeyPressed(ImGuiKey_DownArrow, true))
+            dir = -1;
+        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow, true)
+            || ImGui::IsKeyPressed(ImGuiKey_UpArrow, true))
+            dir = +1;
+        if (dir != 0)
+        {
+            float nv = values[index];
+            const bool fine = io.KeyCtrl;
+            const bool coarse = io.KeyShift;
+            if (d->type == PL_PARAM_INT)
+            {
+                int step = 1;
+                if (coarse)
+                    step = (index == PL_PARAM_FIXED_REFERENCE_NOTE) ? 12 : 4;
+                nv = static_cast<float>(std::lround(values[index]) + dir * step);
+            }
+            else
+            {
+                float step;
+                if (fine)
+                    step = (d->step > 0.0) ? static_cast<float>(d->step)
+                                           : static_cast<float>(
+                                                 (d->max - d->min) * 0.001);
+                else if (index == PL_PARAM_PITCH_SEMITONES)
+                    step = coarse ? 12.0f : 1.0f;
+                else
+                {
+                    step = std::max(static_cast<float>(d->step),
+                                    static_cast<float>((d->max - d->min)
+                                                       / 100.0));
+                    if (coarse)
+                        step *= 5.0f;
+                }
+                nv = values[index] + dir * step;
+            }
+            nv = clampf(nv, static_cast<float>(d->min),
+                        static_cast<float>(d->max));
+            beginParamEdit(index);
+            setParamValue(index, nv);
+            endParamEdit(index);
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+            focusedSliderParam_ = -1;
+    }
+
+    /* Value box: either an active text field or the crisp read-only box. */
     const ImVec2 bmin(controlX + controlW + 6.0f, rowPos.y);
     const ImVec2 bmax(bmin.x + boxW, bmin.y + 26.0f);
-    panel(dl, bmin, bmax, t.bgInput,
-          en ? t.border : ac(t.border, 0.5f), 3.0f, 1.0f);
-    const float fs = 9.5f;
-    const float tw = textWidth(shown, fs, monoFont());
-    text(dl, ImVec2(bmin.x + (boxW - tw) * 0.5f, bmin.y + 6.0f),
-         en ? t.text : ac(t.text, 0.36f), shown, fs, monoFont());
+    if (editBoxParam_ == index && en)
+    {
+        ImGui::SetCursorScreenPos(bmin);
+        ImGui::SetNextItemWidth(boxW);
+        if (editBoxJustOpened_)
+        {
+            ImGui::SetKeyboardFocusHere();
+            editBoxJustOpened_ = false;
+        }
+        const bool submitted = ImGui::InputText(
+            "##valedit", editBoxBuf_, sizeof(editBoxBuf_),
+            ImGuiInputTextFlags_EnterReturnsTrue
+                | ImGuiInputTextFlags_AutoSelectAll);
+        const bool deactivatedEdit = ImGui::IsItemDeactivatedAfterEdit();
+        const bool escaped = ImGui::IsKeyPressed(ImGuiKey_Escape);
+        if (escaped)
+        {
+            editBoxParam_ = -1;
+            editBoxJustOpened_ = false;
+        }
+        else if (submitted || deactivatedEdit)
+        {
+            float parsed = 0.0f;
+            bool ok = false;
+            if (index == PL_PARAM_FIXED_REFERENCE_NOTE)
+            {
+                int midi = 0;
+                if (parseNoteNameToMidi(editBoxBuf_, &midi))
+                {
+                    parsed = static_cast<float>(midi);
+                    ok = true;
+                }
+            }
+            if (!ok)
+            {
+                char tmp[48];
+                std::snprintf(tmp, sizeof(tmp), "%s", editBoxBuf_);
+                for (char* p = tmp; *p != '\0'; ++p)
+                    if (*p == ',')
+                        *p = '.';
+                char* end = nullptr;
+                const double dv = std::strtod(tmp, &end);
+                if (end != tmp)
+                {
+                    parsed = static_cast<float>(dv);
+                    ok = true;
+                }
+            }
+            if (ok)
+            {
+                if (d->type == PL_PARAM_INT)
+                    parsed = static_cast<float>(std::lround(parsed));
+                parsed = clampf(parsed, static_cast<float>(d->min),
+                                static_cast<float>(d->max));
+                beginParamEdit(index);
+                setParamValue(index, parsed);
+                endParamEdit(index);
+            }
+            editBoxParam_ = -1;
+        }
+    }
+    else
+    {
+        panel(dl, bmin, bmax, t.bgInput,
+              en ? t.border : ac(t.border, 0.5f), 3.0f, 1.0f);
+        const float fs = 9.5f;
+        const float tw = textWidth(shown, fs, monoFont());
+        text(dl, ImVec2(bmin.x + (boxW - tw) * 0.5f, bmin.y + 6.0f),
+             en ? t.text : ac(t.text, 0.36f), shown, fs, monoFont());
+
+        ImGui::SetCursorScreenPos(bmin);
+        ImGui::InvisibleButton("##valbtn", ImVec2(boxW, 26.0f));
+        const bool boxHovered = ImGui::IsItemHovered();
+        if (boxHovered && en)
+        {
+            dl->AddRect(bmin, bmax, t.borderStrong, 3.0f, 0, 1.0f);
+            ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+        }
+        if (en && ImGui::IsItemClicked())
+        {
+            editBoxParam_ = index;
+            focusedSliderParam_ = index;
+            if (d->type == PL_PARAM_INT)
+                std::snprintf(editBoxBuf_, sizeof(editBoxBuf_), "%d",
+                              static_cast<int>(std::lround(values[index])));
+            else
+                std::snprintf(editBoxBuf_, sizeof(editBoxBuf_), "%.2f",
+                              values[index]);
+            editBoxJustOpened_ = true;
+        }
+    }
 
     ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + 31.0f));
-    (void)color;
     (void)label;
     ImGui::PopID();
     if (!en) ImGui::EndDisabled();
@@ -920,18 +1363,25 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
         x += 2.0f * kSepPad;
     };
 
-    auto labelWithHelp = [&](const char* label, const char* id, const char* tip) {
+    auto labelWithHelp = [&](const char* label, const char* id, int helpParam,
+                             const char* titleOverride) {
         text(dl, ImVec2(x, y), t.textSecond, label, labelSize);
         const float lw = textWidth(label, labelSize);
-        helpDot(id, ImVec2(x + lw + 4.0f, y - 1.0f), tip);
+        const PL_ParamDesc* hd = pl_params_at(helpParam);
+        const RichHelpText rh = paramHelpText(helpParam);
+        char meta[192];
+        buildParamMeta(helpParam, false, meta, sizeof(meta));
+        helpDotRich(id, ImVec2(x + lw + 4.0f, y - 1.0f),
+                    (titleOverride != nullptr) ? titleOverride
+                                               : ((hd != nullptr) ? hd->label : ""),
+                    rh.summary, rh.detail, meta, t.cyan);
     };
 
     /* Pitch Source: four equal cells filling the column. */
     {
         const float w = avail * 0.20f;
-        labelWithHelp("PITCH MODE", "qbHelpSource",
-                      "Free = fixed offset, Sidechain = input 2 reference, "
-                      "Mono/Poly = MIDI notes.");
+        labelWithHelp("PITCH MODE", "qbHelpSource", PL_PARAM_PITCH_SOURCE,
+                      nullptr);
         int cur = static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
         if (cur < 0) cur = 0;
         if (cur > 3) cur = 3;
@@ -951,7 +1401,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
         const float w = avail * 0.15f;
         const int src = static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
         labelWithHelp((src == 0) ? "PITCH" : "OFFSET", "qbHelpPitch",
-                      "Semitone offset. Double-click resets to 0.");
+                      PL_PARAM_PITCH_SEMITONES, nullptr);
         float v = values[PL_PARAM_PITCH_SEMITONES];
         char val[24];
         std::snprintf(val, sizeof(val), narrow ? "%+.2f" : "%+.2f st", v);
@@ -977,7 +1427,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
     {
         const float w = avail * 0.16f;
         labelWithHelp(narrow ? "ENGINE" : "PITCH ENGINE", "qbHelpEngine",
-                      "Pitch engine; switching crossfades over 15 ms.");
+                      PL_PARAM_ENGINE_MOTOR, nullptr);
         const PL_ParamDesc* d = pl_params_at(PL_PARAM_ENGINE_MOTOR);
         int cur = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
         ImGui::SetCursorScreenPos(ImVec2(x, ctrlY));
@@ -992,8 +1442,8 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
     /* Formant: three equal cells filling the column. */
     {
         const float w = avail * 0.18f;
-        labelWithHelp("FORMANT", "qbHelpFormant",
-                      "Formant mode: Off, Preserve or Flatten.");
+        labelWithHelp("FORMANT", "qbHelpFormant", PL_PARAM_FORMANT_MODE,
+                      nullptr);
         if (!narrow)
         {
             const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
@@ -1016,7 +1466,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
     {
         const float w = avail * 0.16f;
         labelWithHelp(narrow ? "BEATBOX" : "BEATBOX BYPASS", "qbHelpBeatbox",
-                      "Separates percussive content before the pitch shifter.");
+                      PL_PARAM_BEATBOX_BYPASS, nullptr);
         const PL_ParamDesc* d = pl_params_at(PL_PARAM_BEATBOX_BYPASS);
         int cur = static_cast<int>(values[PL_PARAM_BEATBOX_BYPASS] + 0.5f);
         ImGui::SetCursorScreenPos(ImVec2(x, ctrlY));
@@ -1031,8 +1481,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
     /* Dry/Wet knob with readout beside it. */
     {
         const float w = avail * 0.15f;
-        labelWithHelp("DRY/WET", "qbHelpDryWet",
-                      "0 % = dry only, 100 % = wet only.");
+        labelWithHelp("DRY/WET", "qbHelpDryWet", PL_PARAM_DRY_WET, nullptr);
         float v = values[PL_PARAM_DRY_WET];
         char val[24];
         std::snprintf(val, sizeof(val), "%.1f %%", v);
@@ -1271,7 +1720,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
         char paramTitle[96];
         std::snprintf(paramTitle, sizeof(paramTitle), "%s Parameters", motorName);
         if (beginCard("##engR", ImVec2(pos.x + w1 + gap, pos.y),
-                      ImVec2(w2, size.y), "Context Slot", t.cyan, paramTitle, t.cyan))
+                      ImVec2(w2, size.y), paramTitle, t.cyan, nullptr, t.cyan))
         {
             const float cw = cardContentWidth();
             if (motor == 0 || motor == 4)
@@ -1290,12 +1739,17 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                     text(dl, ImVec2(rowPos.x, rowPos.y + 7.0f), t.textSecond,
                          phaseLabel, lr);
                     const float tw = textWidth(phaseLabel, lr);
-                    helpDot("##phaseHelp", ImVec2(rowPos.x + tw + 4.0f,
-                                                  rowPos.y + 4.0f),
-                            "Phase-lock of the STFT synthesis (not a host "
-                            "parameter, the A/B null stays untouched).");
-                    badge(dl, ImVec2(rowPos.x + tw + 26.0f, rowPos.y + 6.0f),
-                          "UI", t.textSecond, t.bgElevated, t.border, 16.0f);
+                    helpDotRich("##phaseHelp", ImVec2(rowPos.x + tw + 4.0f,
+                                                      rowPos.y + 4.0f),
+                                "Phase-Lock",
+                                "Keeps the phases of the STFT synthesis "
+                                "coherent between frames.",
+                                "It removes the hollow, smeared texture that a "
+                                "plain vocoder adds to sustained notes. It is "
+                                "saved with the plugin state and is not a host "
+                                "parameter, so the A/B null stays untouched.",
+                                "Saved with plugin state · Not a host parameter "
+                                "· Live Ctrl", t.cyan);
                     const char* items[3] = { "Off", "Phase-Lock", "Region" };
                     int cur = (plugin != nullptr) ? plugin->uiPhaseLock() : 1;
                     if (segmented("##phase", ImVec2(controlX, rowPos.y),
@@ -1590,14 +2044,24 @@ void PitchLabDpfUI::drawHelpModal()
     ImGui::SetNextWindowSize(ImVec2(mw, mh), ImGuiCond_Appearing);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, toVec4(t.bgPanel));
     ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.borderStrong));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 16.0f));
     if (ImGui::BeginPopupModal("Help##helpModal", nullptr,
                                ImGuiWindowFlags_NoResize))
     {
         ImGui::TextColored(toVec4(t.cyan), "Help: %s", tabName(helpTab_));
         ImGui::TextColored(toVec4(t.textSecond), "%s", tabHelpSummary(helpTab_));
+        ImGui::Dummy(ImVec2(0.0f, 4.0f));
         ImGui::Separator();
-        ImGui::BeginChild("##helpBody", ImVec2(0.0f, mh - 155.0f), false);
+        ImGui::Dummy(ImVec2(0.0f, 6.0f));
+        /* Height is taken from the remaining space so the body never overlaps
+         * the Close button below it. */
+        const float bodyH = std::max(120.0f,
+                                     ImGui::GetContentRegionAvail().y - 52.0f);
+        ImGui::BeginChild("##helpBody", ImVec2(0.0f, bodyH), false);
+        /* Paket I.4: clean 12 px right gutter so cards never touch the
+         * scrollbar. */
+        const float cardW = std::max(200.0f,
+                                     ImGui::GetContentRegionAvail().x - 12.0f);
 
         static const int kEngineIds[] = {
             PL_PARAM_ENGINE_MOTOR, PL_PARAM_FFT_SIZE, PL_PARAM_OVERSAMPLING,
@@ -1660,9 +2124,9 @@ void PitchLabDpfUI::drawHelpModal()
             ImGui::PushStyleColor(ImGuiCol_ChildBg, toVec4(t.bgPanel));
             ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.border));
             ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 3.0f);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 11.0f));
             const bool cardOpen = ImGui::BeginChild(
-                "##helpCard", ImVec2(0.0f, 0.0f),
+                "##helpCard", ImVec2(cardW, 0.0f),
                 ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
             if (cardOpen)
             {
@@ -1676,15 +2140,16 @@ void PitchLabDpfUI::drawHelpModal()
                 ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8.0f,
                                          right - bw));
                 ImDrawList* cdl = ImGui::GetWindowDrawList();
-                badge(cdl, ImGui::GetCursorScreenPos(), val, t.text, t.bgElevated,
-                      t.border, 18.0f);
+                const ImVec2 badgePos = ImGui::GetCursorScreenPos();
+                badge(cdl, ImVec2(badgePos.x, badgePos.y - 1.0f), val, t.text,
+                      t.bgElevated, t.border, 18.0f);
                 ImGui::Dummy(ImVec2(bw, 18.0f));
 
+                const RichHelpText rh = paramHelpText(idx);
                 ImGui::PushTextWrapPos(right);
-                ImGui::TextColored(toVec4(t.textSecond), "%s",
-                                   (d->doc != nullptr) ? d->doc : "");
+                ImGui::TextColored(toVec4(t.textSecond), "%s", rh.detail);
                 ImGui::PopTextWrapPos();
-                ImGui::Spacing();
+                ImGui::Dummy(ImVec2(0.0f, 6.0f));
                 ImGui::TextColored(toVec4(t.textMuted), "%s",
                                    paramContextHint(idx));
 
@@ -1699,7 +2164,7 @@ void PitchLabDpfUI::drawHelpModal()
             ImGui::PopStyleVar(2);
             ImGui::PopStyleColor(2);
             ImGui::PopID();
-            ImGui::Spacing();
+            ImGui::Dummy(ImVec2(0.0f, 8.0f));
         };
 
         for (int i = 0; i < count; ++i)
@@ -1717,31 +2182,35 @@ void PitchLabDpfUI::drawHelpModal()
             ImGui::PushStyleColor(ImGuiCol_ChildBg, toVec4(t.bgPanel));
             ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.border));
             ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 3.0f);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 11.0f));
             const bool phaseCardOpen = ImGui::BeginChild(
-                "##helpPhase", ImVec2(0.0f, 0.0f),
+                "##helpPhase", ImVec2(cardW, 0.0f),
                 ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
             if (phaseCardOpen)
             {
                 ImGui::TextColored(toVec4(t.cyan), "Phase-Lock");
                 ImGui::SameLine(0.0f, 6.0f);
-                ImGui::TextColored(toVec4(t.textMuted), "UI");
+                ImGui::TextColored(toVec4(t.textMuted), "uiPhaseLock");
                 const float right = ImGui::GetCursorPosX()
                                   + ImGui::GetContentRegionAvail().x;
                 const float bw = textWidth(val, 10.5f, monoFont()) + 10.0f;
                 ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8.0f,
                                          right - bw));
                 ImDrawList* cdl = ImGui::GetWindowDrawList();
-                badge(cdl, ImGui::GetCursorScreenPos(), val, t.text, t.bgElevated,
-                      t.border, 18.0f);
+                const ImVec2 badgePos = ImGui::GetCursorScreenPos();
+                badge(cdl, ImVec2(badgePos.x, badgePos.y - 1.0f), val, t.text,
+                      t.bgElevated, t.border, 18.0f);
                 ImGui::Dummy(ImVec2(bw, 18.0f));
                 ImGui::PushTextWrapPos(right);
                 ImGui::TextColored(toVec4(t.textSecond),
-                    "Identity phase-locking of the STFT synthesis. Not a host "
-                    "parameter, so the A/B null comparison stays untouched.");
+                    "It removes the hollow, smeared texture that a plain "
+                    "vocoder adds to sustained notes. It is saved with the "
+                    "plugin state and is not a host parameter, so the A/B null "
+                    "stays untouched.");
                 ImGui::PopTextWrapPos();
-                ImGui::Spacing();
-                ImGui::TextColored(toVec4(t.textMuted), "Always active");
+                ImGui::Dummy(ImVec2(0.0f, 6.0f));
+                ImGui::TextColored(toVec4(t.textMuted),
+                                   "Saved with plugin state · Not a host parameter");
                 const float aw = ImGui::CalcTextSize("Live Ctrl").x;
                 ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8.0f,
                                          right - aw));
@@ -1754,7 +2223,7 @@ void PitchLabDpfUI::drawHelpModal()
         }
 
         ImGui::EndChild();
-        ImGui::Spacing();
+        ImGui::Dummy(ImVec2(0.0f, 8.0f));
         if (ImGui::Button("Close", ImVec2(140.0f, 28.0f)))
         {
             helpOpen_ = false;
@@ -1780,7 +2249,7 @@ void PitchLabDpfUI::drawMatrixModal()
     ImGui::SetNextWindowSize(ImVec2(mw, mh), ImGuiCond_Appearing);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, toVec4(t.bgPanel));
     ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.borderStrong));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 16.0f));
     if (ImGui::BeginPopupModal("Parameter Matrix##matrixModal", nullptr,
                                ImGuiWindowFlags_NoResize))
     {
@@ -1798,10 +2267,12 @@ void PitchLabDpfUI::drawMatrixModal()
         }
         ImGui::Separator();
 
+        const float tableH = std::max(180.0f,
+                                      ImGui::GetContentRegionAvail().y - 48.0f);
         if (ImGui::BeginTable("##matrix", 6,
                 ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                 ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp,
-                ImVec2(0.0f, std::max(180.0f, mh - 170.0f))))
+                ImVec2(0.0f, tableH)))
         {
             ImGui::TableSetupScrollFreeze(0, 1);
             ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 150.0f);
@@ -1860,7 +2331,7 @@ void PitchLabDpfUI::drawMatrixModal()
             ImGui::EndTable();
         }
 
-        ImGui::Spacing();
+        ImGui::Dummy(ImVec2(0.0f, 8.0f));
         if (ImGui::Button("Close", ImVec2(120.0f, 26.0f)))
         {
             matrixOpen_ = false;
@@ -1913,6 +2384,17 @@ void PitchLabDpfUI::buildUi()
     }
     else
         haveUi_ = false;
+
+    /* Paket I.4: clear keyboard focus on Escape or a click on empty space. */
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+    {
+        focusedSliderParam_ = -1;
+        editBoxParam_ = -1;
+        editBoxJustOpened_ = false;
+    }
+    else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)
+             && !ImGui::IsAnyItemHovered())
+        focusedSliderParam_ = -1;
 
     const Theme& t = theme();
     ImDrawList* dl = ImGui::GetWindowDrawList();

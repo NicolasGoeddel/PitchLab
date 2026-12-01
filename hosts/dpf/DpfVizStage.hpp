@@ -62,6 +62,11 @@ private:
         float refF0;
         int   refActive;
         float voiceMidi[16];
+        /* Paket I.4: rohe gespielte MIDI-Note je Stimme (-1 = leer) und der
+         * tatsaechliche kontinuierliche Ausgangs-Pitch in Frakton-MIDI
+         * (inkl. Glide/Pitch-Wheel/Per-Stimme-Vibrato, -1 = keine Stimme). */
+        int8_t midiNote[16];
+        float  voiceOutMidi[16];
         int   voiceActive;
         int   percHit;
     };
@@ -78,7 +83,7 @@ private:
     void drawWaterfall(DpfVizHost& host, ImVec2 pos, ImVec2 size, const PL_UiState& ui);
     void drawXray(DpfVizHost& host, ImVec2 pos, ImVec2 size, const PL_UiState& ui);
 
-    void pushHistory(const PL_UiState& ui, float percRms);
+    void pushHistory(const PL_UiState& ui, float percRms, float a4);
     void ensureFft();
     void computeSpectra(DpfVizHost& host, const PL_UiState& ui);
     void computeLpcEnvelopeDb(const float* k, int order, double sr,
@@ -97,6 +102,11 @@ private:
     bool   showOut_ = true;
     bool   showSrcK_ = true;
     bool   showNnK_ = true;
+    /* Paket I.4: Layer-Toggles im Pitch & Piano Header. */
+    bool   showPitchIn1_ = true;
+    bool   showPitchIn2_ = true;
+    bool   showPitchMidi_ = true;
+    bool   showPitchVoices_ = true;
 
     PitchSample hist_[kHistoryCapacity] = {};
     int  histWrite_ = 0;

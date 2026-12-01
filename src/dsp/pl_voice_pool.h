@@ -140,6 +140,11 @@ typedef struct {
     int    pendingNote;                     /* Note nach Steal-Fade (-1 = keine) */
     float  factor;                          /* aktuell angewandter Ziel-Faktor */
     float  pendingFactor;                   /* Faktor fuer pendingNote */
+    /* Paket I.4: exakt der zuletzt in die aktive Pitch-Engine geschriebene
+     * Faktor (inkl. Pitch Mode, MIDI Tracking, Offset, Glide, Pitch-Wheel und
+     * Pro-Stimme-Vibrato). Reine Telemetrie fuer die UI - kein Einfluss auf
+     * den Klang. Default 1.0; im Idle/Priming von aussen als 0 gemeldet. */
+    float  appliedFactor;
     /* WP-46 Schritt 5: externer Faktor-Override. Ist valid != 0, verwendet
      * die Poly-Engine diesen Wert (plus globalen Halbton-Offset) statt der
      * Notenmathematik - REFERENCE schreibt so den Referenzfaktor direkt in

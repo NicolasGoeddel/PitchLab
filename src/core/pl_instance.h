@@ -147,6 +147,9 @@ typedef struct {
     int   activeVoices;
     int   voiceNote[PL_MAX_VOICES];
     int   voiceState[PL_MAX_VOICES];
+    /* Paket I.4: tatsaechlich an die Pitch-Engine gegebener Faktor je Stimme
+     * (inkl. Modulation), 0 = IDLE/PRIMING. Reine Live-Telemetrie. */
+    float voiceFactor[PL_MAX_VOICES];
     /* X-Ray-Telemetrie (0 = inaktiv/kein Eingriff). */
     float bbHarmRms, bbPercRms;      /* Beatbox-Separation, linearer RMS */
     float lpcBurstGain;              /* Attack-Guard 0.02..1.0 (1 = neutral) */

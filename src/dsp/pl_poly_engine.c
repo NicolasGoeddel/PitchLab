@@ -1319,10 +1319,18 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                     else
                         pl_voice_pool_set_voice_factor(eng->pool, v, tgt);
                 }
+                /* Paket I.4: Telemetrie-Spiegel des tatsaechlich an die
+                 * Engine gegebenen Faktors (inkl. Vibrato/Offset). Priming
+                 * meldet 0, damit keine Stimme vorhoerbar wird. */
+                vo->appliedFactor = (vo->state == PL_VOICE_PRIMING)
+                                        ? 0.0f : vo->factor;
             } else if (vo->state == PL_VOICE_STEALING && vo->pendingNote >= 0) {
                 vo->pendingFactor = voice_target_factor_note_v(eng, v, vo,
                                                                vo->pendingNote,
                                                                NULL);
+                vo->appliedFactor = 0.0f;
+            } else {
+                vo->appliedFactor = 0.0f;
             }
         }
         if (eng->attackSnap)
@@ -2618,6 +2626,19 @@ int pl_poly_engine_voice_state(const PL_PolyEngine* eng, int v)
         return PL_VOICE_IDLE;
     vo = pl_voice_pool_get_voice((PL_VoicePool*)eng->pool, v);
     return (vo != NULL) ? vo->state : PL_VOICE_IDLE;
+}
+
+float pl_poly_engine_voice_factor(const PL_PolyEngine* eng, int v)
+{
+    PL_Voice* vo;
+    if (eng == NULL)
+        return 0.0f;
+    vo = pl_voice_pool_get_voice((PL_VoicePool*)eng->pool, v);
+    if (vo == NULL)
+        return 0.0f;
+    if (vo->state == PL_VOICE_IDLE || vo->state == PL_VOICE_PRIMING)
+        return 0.0f;
+    return vo->appliedFactor;
 }
 
 int pl_poly_engine_voice_direct_active(const PL_PolyEngine* eng, int v)

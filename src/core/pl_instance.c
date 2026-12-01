@@ -203,6 +203,7 @@ struct PL_Instance {
     _Atomic int   uiActiveVoices;
     _Atomic int   uiVoiceNote[PL_MAX_VOICES];
     _Atomic int   uiVoiceState[PL_MAX_VOICES];
+    _Atomic float uiVoiceFactor[PL_MAX_VOICES];
     /* WP-DPF-UI: additive X-Ray-Telemetrie (nur entspannte Atomics). */
     _Atomic float uiBbHarmRms;
     _Atomic float uiBbPercRms;
@@ -996,6 +997,7 @@ PL_Instance* pl_instance_create(void)
     for (i = 0; i < PL_MAX_VOICES; ++i) {
         atomic_init(&s->uiVoiceNote[i], -1);
         atomic_init(&s->uiVoiceState[i], PL_VOICE_IDLE);
+        atomic_init(&s->uiVoiceFactor[i], 0.0f);
     }
     atomic_init(&s->uiBbHarmRms, 0.0f);
     atomic_init(&s->uiBbPercRms, 0.0f);
@@ -1249,6 +1251,8 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
         for (v = 0; v < PL_MAX_VOICES; ++v) {
             atomic_store_explicit(&s->uiVoiceNote[v], -1, memory_order_relaxed);
             atomic_store_explicit(&s->uiVoiceState[v], PL_VOICE_IDLE,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&s->uiVoiceFactor[v], 0.0f,
                                   memory_order_relaxed);
         }
     }
@@ -2520,6 +2524,8 @@ int pl_instance_process(PL_Instance* s,
                 pl_poly_swap_voice_note(s->polySwap, v), memory_order_relaxed);
             atomic_store_explicit(&s->uiVoiceState[v],
                 pl_poly_swap_voice_state(s->polySwap, v), memory_order_relaxed);
+            atomic_store_explicit(&s->uiVoiceFactor[v],
+                pl_poly_swap_voice_factor(s->polySwap, v), memory_order_relaxed);
         }
         /* WP-DPF-UI: X-Ray-Telemetrie (nur Anzeige). */
         atomic_store_explicit(&s->uiBbHarmRms,
@@ -2822,6 +2828,7 @@ void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
     for (v = 0; v < PL_MAX_VOICES; ++v) {
         out->voiceNote[v]  = atomic_load_explicit(&s->uiVoiceNote[v], memory_order_relaxed);
         out->voiceState[v] = atomic_load_explicit(&s->uiVoiceState[v], memory_order_relaxed);
+        out->voiceFactor[v] = atomic_load_explicit(&s->uiVoiceFactor[v], memory_order_relaxed);
     }
     out->bbHarmRms         = atomic_load_explicit(&s->uiBbHarmRms, memory_order_relaxed);
     out->bbPercRms         = atomic_load_explicit(&s->uiBbPercRms, memory_order_relaxed);

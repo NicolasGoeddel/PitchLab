@@ -14,8 +14,10 @@
 
 #include "PitchLabDpfPlugin.hpp"
 #include "pl_fft.h"
+#include "pl_lpc.h"
 #include "pl_params.h"
 #include "pl_rt_guard.h"
+#include "pl_voice_pool.h"
 
 // DPF globals normally set by a host before constructing a plugin instance.
 START_NAMESPACE_DISTRHO
@@ -386,6 +388,22 @@ void testDpf5PreviewTelemetry()
     check(haveUi, "PL_UiState lesbar");
     check(st.activeVoices >= 1, "Preview-Note erzeugt klingende Stimme");
 
+    /* Paket I.4: per-voice applied factor telemetry. */
+    bool anyVoiceFactor = false;
+    bool voiceFactorFinite = true;
+    for (int v = 0; v < PL_MAX_VOICES; ++v)
+    {
+        if (st.voiceState[v] == PL_VOICE_IDLE
+            || st.voiceState[v] == PL_VOICE_PRIMING)
+            continue;
+        if (!std::isfinite(st.voiceFactor[v]))
+            voiceFactorFinite = false;
+        if (st.voiceFactor[v] > 0.0f)
+            anyVoiceFactor = true;
+    }
+    check(anyVoiceFactor, "voiceFactor > 0 fuer klingende Stimme (Telemetrie)");
+    check(voiceFactorFinite, "voiceFactor endlich (Telemetrie)");
+
     bool finite = std::isfinite(st.f0) && std::isfinite(st.confidence)
                && std::isfinite(st.effectiveFactor)
                && std::isfinite(st.bbHarmRms) && std::isfinite(st.bbPercRms)
@@ -485,6 +503,45 @@ void testDpf6AnalyzerStability()
     check(haveUi, "PL_UiState nach Konstruktion lesbar");
     check(std::isfinite(st.lpcBurstGain) && std::isfinite(st.agcGain),
           "Telemetrie-Startwerte endlich");
+
+    /* Paket I.4: an active NN formant model locks the LPC order to 64, while
+     * Classic LPC keeps honouring the user's order. */
+    {
+        PL_VoicePool* pool = pl_voice_pool_create();
+        check(pool != nullptr, "Voice-Pool erzeugt");
+        if (pool != nullptr)
+        {
+            pl_voice_pool_set_motor(pool, PL_VOICE_MOTOR_PSOLA);
+            pl_voice_pool_prepare(pool, 48000.0, 1);
+            pl_voice_pool_set_lpc_order(pool, 12);
+            PL_LpcShared* shared = pl_voice_pool_get_lpc_shared(pool);
+            check(shared != nullptr && pl_lpc_shared_get_order(shared) == 12,
+                  "Classic LPC haelt Nutzerordnung 12");
+
+            pl_voice_pool_set_formant_mode(pool, 1);  /* Preserve */
+            pl_voice_pool_set_formant_model(pool, 1); /* NN model 1 */
+            if (pl_voice_pool_get_formant_model(pool) > 0)
+            {
+                check(shared != nullptr
+                          && pl_lpc_shared_get_order(shared) == 64,
+                      "NN-Formantmodell sperrt LPC-Order auf 64");
+                /* A later user order must stay locked while NN is active. */
+                pl_voice_pool_set_lpc_order(pool, 12);
+                check(shared != nullptr
+                          && pl_lpc_shared_get_order(shared) == 64,
+                      "set_lpc_order(12) bleibt bei NN auf 64");
+                pl_voice_pool_set_formant_model(pool, 0); /* Classic */
+                check(shared != nullptr
+                          && pl_lpc_shared_get_order(shared) == 12,
+                      "Classic Modell stellt Ordnung 12 wieder her");
+            }
+            else
+                std::printf("  SKIP: NN-Formantmodell nicht einkompiliert\n");
+
+            pl_voice_pool_destroy(&pool);
+            check(pool == nullptr, "Voice-Pool freigegeben");
+        }
+    }
 }
 
 } // namespace

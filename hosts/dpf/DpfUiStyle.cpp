@@ -528,6 +528,56 @@ bool helpDot(const char* id, ImVec2 pos, const char* tooltip)
     return hovered;
 }
 
+bool helpDotRich(const char* id, ImVec2 pos, const char* title,
+                 const char* summary, const char* detail, const char* meta,
+                 ImU32 accent)
+{
+    const Theme& t = theme();
+    ImGui::PushID(id);
+    ImGui::SetCursorScreenPos(pos);
+    ImGui::InvisibleButton("##help", ImVec2(18.0f, 18.0f));
+    const bool hovered = ImGui::IsItemHovered();
+    ImGui::PopID();
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddCircleFilled(ImVec2(pos.x + 9.0f, pos.y + 9.0f), 8.0f,
+                        hovered ? t.bgHover : t.bgElevated, 16);
+    dl->AddCircle(ImVec2(pos.x + 9.0f, pos.y + 9.0f), 8.0f,
+                  hovered ? accent : t.borderStrong, 16, 1.0f);
+    const float fss = 10.5f * kTextScale;
+    const float tw = textWidth("?", 10.5f, uiFont());
+    text(dl, ImVec2(pos.x + 9.0f - tw * 0.5f, pos.y + 9.0f - fss * 0.5f - 0.5f),
+         hovered ? accent : t.textSecond, "?", 10.5f, uiFont());
+
+    if (hovered)
+    {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 5.0f);
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, toVec4(t.bgElevated));
+        ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.borderStrong));
+        ImGui::SetNextWindowSize(ImVec2(380.0f, 0.0f), ImGuiCond_Always);
+        ImGui::BeginTooltip();
+        ImGui::TextColored(toVec4(accent), "%s", (title != nullptr) ? title : "");
+        ImGui::PushTextWrapPos(352.0f);
+        ImGui::TextColored(toVec4(t.text), "%s", (summary != nullptr) ? summary : "");
+        ImGui::Dummy(ImVec2(0.0f, 2.0f));
+        ImGui::Separator();
+        ImGui::Dummy(ImVec2(0.0f, 2.0f));
+        ImGui::TextColored(toVec4(t.textSecond), "%s",
+                           (detail != nullptr) ? detail : "");
+        if (meta != nullptr && meta[0] != '\0')
+        {
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+            ImGui::TextColored(toVec4(t.textMuted), "%s", meta);
+        }
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(2);
+    }
+    return hovered;
+}
+
 void noteName(int note, char* out, size_t size)
 {
     static const char* const names[12] =

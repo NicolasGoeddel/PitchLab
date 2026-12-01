@@ -1633,6 +1633,15 @@ int pl_poly_swap_voice_state(const PL_PolySwap* s, int v)
     return (a != NULL) ? pl_poly_engine_voice_state(a, v) : PL_VOICE_IDLE;
 }
 
+float pl_poly_swap_voice_factor(const PL_PolySwap* s, int v)
+{
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return 0.0f;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    return (a != NULL) ? pl_poly_engine_voice_factor(a, v) : 0.0f;
+}
+
 float pl_poly_swap_voice_smoothed_factor(const PL_PolySwap* s, int v)
 {
     PL_PolyEngine* a;

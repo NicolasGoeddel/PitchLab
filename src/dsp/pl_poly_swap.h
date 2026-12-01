@@ -192,6 +192,10 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
  * koalescieren; der zuletzt gewuenschte Wert gewinnt. */
 void pl_poly_swap_reconfigure(PL_PolySwap* s, int fftSize, int osamp);
 
+/* Paket I.4: exakt zuletzt an die aktive Pitch-Engine gegebener Faktor der
+ * Stimme v (inkl. Modulation), 0.0 fuer IDLE/PRIMING. Reine Telemetrie. */
+float pl_poly_swap_voice_factor(const PL_PolySwap* s, int v);
+
 /* WP-48b: waehlbarer Stimmen-Motor (0=Vocoder, 1=PSOLA). Der Wechsel ist ein
  * Reconfigure-Wunsch: die neue Engine wird gebaut, geprimt, dann klickfrei
  * getauscht; die gemeldete Latenz (pl_poly_swap_get_latency) folgt der

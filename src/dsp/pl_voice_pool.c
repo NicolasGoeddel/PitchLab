@@ -114,6 +114,20 @@ static int pool_effective_max(const PL_VoicePool* pool)
     return mv;
 }
 
+/* Paket I.4: wirksame LPC-Ordnung. NN-Formantmodelle sind auf Ordnung 64
+ * kalibriert und brauchen den vollen Vektor; sobald im Preserve-Modus ein
+ * NN-Modell aktiv ist, wird hart auf 64 gesperrt. Classic LPC (Modell 0)
+ * respektiert weiterhin die Nutzer-Ordnung 4..64. */
+static int voice_pool_effective_lpc_order(const PL_VoicePool* pool)
+{
+    if (pool == NULL)
+        return PL_LPC_ORDER;
+    if (pool->formantMode == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE
+        && pool->formantModel > 0)
+        return PL_LPC_ORDER;
+    return pool->lpcOrder;
+}
+
 /* ------------------------------------------------------------------------- */
 /*                        Deterministische Dekorrelation                       */
 /* ------------------------------------------------------------------------- */
@@ -180,6 +194,7 @@ static void voice_reset_all_factors(PL_Voice* vo, float factor)
 {
     if (vo == NULL)
         return;
+    vo->appliedFactor = factor;   /* Paket I.4: Telemetrie-Spiegel */
     if (vo->engine != NULL)
         sparta_pitchShift_resetFactor(vo->engine, factor);
     if (vo->psola != NULL)
@@ -334,6 +349,7 @@ PL_VoicePool* pl_voice_pool_create(void)
         vo->pendingNote = -1;
         vo->factor = 1.0f;
         vo->pendingFactor = 1.0f;
+        vo->appliedFactor = 1.0f;
         vo->factorOverride = 1.0f;
         vo->factorOverrideValid = 0;   /* WP-46 S5: Default neutral */
         vo->state = PL_VOICE_IDLE;
@@ -531,7 +547,8 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
     pool->lpcShared = pl_lpc_shared_create(1, pool->sampleRate,
                                            PL_POLY_FRAME_SIZE);
     if (pool->lpcShared != NULL)
-        pl_lpc_shared_set_order(pool->lpcShared, pool->lpcOrder);
+        pl_lpc_shared_set_order(pool->lpcShared,
+                                voice_pool_effective_lpc_order(pool));
 
     for (v = 0; v < PL_MAX_VOICES; v++) {
         PL_Voice* vo = &pool->voices[v];
@@ -668,7 +685,8 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
             /* WP-70a: Praegestaerke ebenfalls. */
             pl_lpc_set_formant_mix((PL_Lpc*)vo->lpc, pool->formantMix);
             /* WP-62-Rest: Ordnung ebenfalls (nur Schleifengrenzen). */
-            pl_lpc_set_order((PL_Lpc*)vo->lpc, pool->lpcOrder);
+            pl_lpc_set_order((PL_Lpc*)vo->lpc,
+                             voice_pool_effective_lpc_order(pool));
         }
         if (vo->engine != NULL) {
             sparta_pitchShift_setBinAxisInterpolation(vo->engine, 1);
@@ -739,6 +757,7 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         vo->pendingNote = -1;
         vo->factor = 1.0f;
         vo->pendingFactor = 1.0f;
+        vo->appliedFactor = 1.0f;
         vo->factorOverride = 1.0f;
         vo->factorOverrideValid = 0;
         vo->gain = 0.0f;
@@ -931,6 +950,16 @@ void pl_voice_pool_set_formant_mode(PL_VoicePool* pool, int mode)
             }
         }
     }
+    /* Paket I.4: Ordnung sofort nachziehen - Wechsel Classic <-> NN sperrt
+     * auf 64 bzw. stellt die Nutzer-Ordnung wieder her, ohne Re-Init. */
+    {
+        const int effOrder = voice_pool_effective_lpc_order(pool);
+        if (pool->lpcShared != NULL)
+            pl_lpc_shared_set_order(pool->lpcShared, effOrder);
+        for (v = 0; v < PL_MAX_VOICES; v++)
+            if (pool->voices[v].lpc != NULL)
+                pl_lpc_set_order((PL_Lpc*)pool->voices[v].lpc, effOrder);
+    }
 }
 
 void pl_voice_pool_set_formant_model(PL_VoicePool* pool, int modelIndex)
@@ -966,6 +995,15 @@ void pl_voice_pool_set_formant_model(PL_VoicePool* pool, int modelIndex)
     if (pool->diagNnInit)
         pl_formant_nn_set_model(&pool->diagNn, (idx > 0) ? idx - 1 : 0);
 #endif
+    /* Paket I.4: NN-Modellwechsel zieht die wirksame Ordnung sofort nach. */
+    {
+        const int effOrder = voice_pool_effective_lpc_order(pool);
+        if (pool->lpcShared != NULL)
+            pl_lpc_shared_set_order(pool->lpcShared, effOrder);
+        for (v = 0; v < PL_MAX_VOICES; v++)
+            if (pool->voices[v].lpc != NULL)
+                pl_lpc_set_order((PL_Lpc*)pool->voices[v].lpc, effOrder);
+    }
 }
 
 int pl_voice_pool_get_formant_model(const PL_VoicePool* pool)
@@ -1021,11 +1059,14 @@ void pl_voice_pool_set_lpc_order(PL_VoicePool* pool, int order)
     if (order > PL_LPC_ORDER)
         order = PL_LPC_ORDER;
     pool->lpcOrder = order;
-    if (pool->lpcShared != NULL)
-        pl_lpc_shared_set_order(pool->lpcShared, order);
-    for (v = 0; v < PL_MAX_VOICES; v++)
-        if (pool->voices[v].lpc != NULL)
-            pl_lpc_set_order((PL_Lpc*)pool->voices[v].lpc, order);
+    {
+        const int effOrder = voice_pool_effective_lpc_order(pool);
+        if (pool->lpcShared != NULL)
+            pl_lpc_shared_set_order(pool->lpcShared, effOrder);
+        for (v = 0; v < PL_MAX_VOICES; v++)
+            if (pool->voices[v].lpc != NULL)
+                pl_lpc_set_order((PL_Lpc*)pool->voices[v].lpc, effOrder);
+    }
 }
 
 void pl_voice_pool_set_spread(PL_VoicePool* pool, float spread01)
@@ -1409,8 +1450,10 @@ void pl_voice_pool_set_voice_factor(PL_VoicePool* pool, int voice, float factor)
         if (vo->state == PL_VOICE_STEALING)
             vo->pendingFactor = factor;
         else if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING
-                 || vo->state == PL_VOICE_PRIMING)
+                 || vo->state == PL_VOICE_PRIMING) {
             vo->factor = factor;
+            vo->appliedFactor = factor;   /* Paket I.4: Telemetrie */
+        }
     }
 }
 
@@ -1435,6 +1478,7 @@ void pl_voice_pool_snap_voice_factor(PL_VoicePool* pool, int voice, float factor
     /* Sofortiger Faktor-Snap in der Engine (kein Glide). Nur die
        Amplituden-Warmup-Blende bleibt aktiv -> klickfrei. */
     voice_reset_all_factors(vo, factor);
+    /* voice_reset_all_factors setzt bereits appliedFactor = factor. */
 }
 
 void pl_voice_pool_snap_voice_period(PL_VoicePool* pool, int voice,

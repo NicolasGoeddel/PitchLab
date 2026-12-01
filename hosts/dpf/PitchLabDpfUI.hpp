@@ -130,6 +130,11 @@ private:
 
     int  deckTab_ = DeckEngine;
     bool deckCollapsed_ = false; /* Deck reduced to its 42 px tab strip */
+    /* Paket I.4: DAW-grade slider ergonomics. */
+    int  focusedSliderParam_ = -1;
+    int  editBoxParam_ = -1;
+    char editBoxBuf_[48] = {};
+    bool editBoxJustOpened_ = false;
     int  chainActive_ = 3;       /* Engine card initially highlighted */
     bool helpOpen_ = false;
     bool matrixOpen_ = false;

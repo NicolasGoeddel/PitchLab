@@ -235,6 +235,9 @@ void  pl_poly_engine_process(PL_PolyEngine* eng,
 int   pl_poly_engine_active_voices(const PL_PolyEngine* eng);
 int   pl_poly_engine_voice_note(const PL_PolyEngine* eng, int v);
 int   pl_poly_engine_voice_state(const PL_PolyEngine* eng, int v);
+/* Paket I.4: exakt zuletzt an die Pitch-Engine gegebener Faktor (inkl.
+ * Modulation), 0.0 fuer IDLE/PRIMING. Reine Telemetrie, kein Klangeingriff. */
+float pl_poly_engine_voice_factor(const PL_PolyEngine* eng, int v);
 int   pl_poly_engine_voice_direct_active(const PL_PolyEngine* eng, int v);
 float pl_poly_engine_voice_gain(const PL_PolyEngine* eng, int v);
 /* Pan-Gain einer Stimme auf Kanal ch (0..1); Nachweis pro-Stimme-Panning. */

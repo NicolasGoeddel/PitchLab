@@ -83,11 +83,6 @@ float dbToY(float db, Rect r)
 ImVec2 rectMin(ImVec2 p, ImVec2 s) { return p; }
 ImVec2 rectMax(ImVec2 p, ImVec2 s) { return ImVec2(p.x + s.x, p.y + s.y); }
 
-void drawTag(ImDrawList* dl, ImVec2 pos, const char* txt, ImU32 fg)
-{
-    text(dl, pos, fg, txt, 10.5f, monoFont());
-}
-
 void drawMeterRow(ImDrawList* dl, ImVec2 pos, float width, const char* label,
                   const char* value, float v01, ImU32 color)
 {
@@ -168,7 +163,7 @@ void DpfVizStage::setTab(int t)
     tab_ = t;
 }
 
-void DpfVizStage::pushHistory(const PL_UiState& ui, float)
+void DpfVizStage::pushHistory(const PL_UiState& ui, float, float a4)
 {
     PitchSample s {};
     s.inF0 = ui.f0;
@@ -177,11 +172,25 @@ void DpfVizStage::pushHistory(const PL_UiState& ui, float)
     s.refF0 = ui.refF0;
     s.refActive = ui.refActive;
     s.voiceActive = ui.activeVoices;
+    const double a4d = (a4 > 0.0f) ? static_cast<double>(a4) : 440.0;
     for (int v = 0; v < 16; ++v)
     {
         s.voiceMidi[v] = -1.0f;
+        s.midiNote[v] = -1;
+        s.voiceOutMidi[v] = -1.0f;
         if (ui.voiceState[v] != 0 && ui.voiceNote[v] >= 0)
+        {
             s.voiceMidi[v] = static_cast<float>(ui.voiceNote[v]);
+            s.midiNote[v] = static_cast<int8_t>(ui.voiceNote[v]);
+        }
+        /* Paket I.4: true continuous output pitch, including glide, pitch
+         * wheel and per-voice vibrato. */
+        if (ui.voiced && ui.f0 > 0.0f && ui.voiceFactor[v] > 0.0f
+            && ui.voiceState[v] != PL_VOICE_IDLE
+            && ui.voiceState[v] != PL_VOICE_PRIMING)
+            s.voiceOutMidi[v] = static_cast<float>(hzToMidi(
+                static_cast<double>(ui.f0) * static_cast<double>(ui.voiceFactor[v]),
+                a4d));
     }
 
     const Theme& t = theme();
@@ -627,11 +636,40 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
     const float right = pos.x + size.x - 12.0f;
     if (tab_ == TabPitch)
     {
-        const char* const hint = narrow ? "6 s History"
-                                        : "6 s History · Clickable keyboard";
-        const float tw = textWidth(hint, 10.0f, monoFont());
-        text(dl, ImVec2(right - tw, pos.y + 14.0f), t.textMuted, hint, 10.0f,
-             monoFont());
+        /* Paket I.4: four coloured layer toggles (same pill style as the
+         * Spectrum tab), followed by the muted history hint on the left. */
+        const char* const labels[4] = { "In 1", "In 2", "MIDI", "Voices" };
+        const ImU32 cols[4] = { t.cyan, t.blue, t.amber, t.emerald };
+        bool* states[4] = { &showPitchIn1_, &showPitchIn2_,
+                            &showPitchMidi_, &showPitchVoices_ };
+        float pillsW = 0.0f;
+        for (int i = 0; i < 4; ++i)
+            pillsW += textWidth(labels[i], 9.5f) + 14.0f + 4.0f;
+        float lx = right - pillsW;
+        if (lx < pos.x + 12.0f)
+            lx = pos.x + 12.0f;
+
+        if (!narrow)
+        {
+            const char* const hint = "6 s History · Clickable keyboard";
+            const float tw = textWidth(hint, 10.0f, monoFont());
+            if (lx - tw - 12.0f > pos.x + 12.0f)
+                text(dl, ImVec2(lx - tw - 12.0f, pos.y + 14.0f),
+                     t.textMuted, hint, 10.0f, monoFont());
+        }
+
+        ImGui::PushID("pitchLayers");
+        for (int i = 0; i < 4; ++i)
+        {
+            const float pw = textWidth(labels[i], 9.5f) + 14.0f;
+            ImGui::PushID(i);
+            if (segButton(dl, "##pill", ImVec2(lx, pos.y + 9.0f),
+                          ImVec2(pw, 22.0f), labels[i], *states[i], cols[i]))
+                *states[i] = !*states[i];
+            ImGui::PopID();
+            lx += pw + 4.0f;
+        }
+        ImGui::PopID();
     }
     else if (tab_ == TabSpectrum)
     {
@@ -719,7 +757,11 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
      * scrollbar on the right move the window, so the keyboard is not limited
      * to the current C3..C5 view. */
     ImGuiIO& io = ImGui::GetIO();
+    /* Paket I.4: never let the wheel inside a modal (Help / Parameter Matrix)
+     * or any combo popup scroll the Piano-Roll underneath. */
     if (!ImGui::IsAnyItemActive()
+        && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)
+        && ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows)
         && ImGui::IsMouseHoveringRect(ImVec2(pos.x, pos.y),
                                       ImVec2(pos.x + size.x, pos.y + size.y)))
     {
@@ -881,60 +923,108 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
     dl->PushClipRect(ImVec2(trr.x, trr.y),
                      ImVec2(trr.x + trr.w, trr.y + trr.h), true);
 
-    /* Reference trace (blue). */
-    for (int k = 1; k < n; ++k)
+    /* Numeric fractional-MIDI -> Y mapping (for the continuous voice lines). */
+    auto midiValY = [&](float m) {
+        const float tt = (m - static_cast<float>(loNote))
+                       / static_cast<float>(std::max(1, hiNote - loNote));
+        return trr.y + (1.0f - tt) * trr.h;
+    };
+
+    /* Raw played MIDI keys as subtle amber steps (behind the live curves). */
+    if (showPitchMidi_)
     {
-        const PitchSample& a = histAt(k);
-        const PitchSample& b = histAt(k - 1);
-        if (!a.refActive || !b.refActive || a.refF0 <= 0.0f || b.refF0 <= 0.0f)
-            continue;
-        const float y0 = midiY(a.refF0);
-        const float y1 = midiY(b.refF0);
-        /* Only skip when the whole segment is outside; otherwise the clip
-         * rect cuts it exactly at the border crossing. */
-        if ((y0 < traceTop - 2.0f && y1 < traceTop - 2.0f)
-            || (y0 > traceBottom + 2.0f && y1 > traceBottom + 2.0f))
-            continue;
-        const float x0 = trr.x + trr.w - static_cast<float>(k) * xStep;
-        const float x1 = x0 + xStep;
-        dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), ac(t.blue, 0.85f), 1.6f);
+        for (int k = 1; k < n; ++k)
+        {
+            const PitchSample& a = histAt(k);
+            const PitchSample& b = histAt(k - 1);
+            const float x0 = trr.x + trr.w - static_cast<float>(k) * xStep;
+            const float x1 = x0 + xStep;
+            for (int v = 0; v < 16; ++v)
+            {
+                if (a.midiNote[v] < 0 || b.midiNote[v] < 0)
+                    continue;
+                const float y = midiValY(static_cast<float>(a.midiNote[v]));
+                if (y < traceTop - 2.0f || y > traceBottom + 2.0f)
+                    continue;
+                dl->AddLine(ImVec2(x0, y), ImVec2(x1, y), ac(t.amber, 0.45f),
+                            1.3f);
+            }
+        }
     }
 
-    /* Input f0 trace (cyan, brightness by confidence). */
-    for (int k = 1; k < n; ++k)
+    /* In 2 trace (blue reference). */
+    if (showPitchIn2_)
     {
-        const PitchSample& a = histAt(k);
-        const PitchSample& b = histAt(k - 1);
-        if (!a.voiced || !b.voiced || a.inF0 <= 0.0f || b.inF0 <= 0.0f)
-            continue;
-        const float y0 = midiY(a.inF0);
-        const float y1 = midiY(b.inF0);
-        if ((y0 < traceTop - 2.0f && y1 < traceTop - 2.0f)
-            || (y0 > traceBottom + 2.0f && y1 > traceBottom + 2.0f))
-            continue;
-        const float conf = clampf(0.5f * (a.confidence + b.confidence), 0.0f, 1.0f);
-        const float x0 = trr.x + trr.w - static_cast<float>(k) * xStep;
-        const float x1 = x0 + xStep;
-        dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1),
-                    ac(t.cyan, 0.30f + 0.70f * conf), 2.2f);
+        for (int k = 1; k < n; ++k)
+        {
+            const PitchSample& a = histAt(k);
+            const PitchSample& b = histAt(k - 1);
+            if (!a.refActive || !b.refActive || a.refF0 <= 0.0f || b.refF0 <= 0.0f)
+                continue;
+            const float y0 = midiY(a.refF0);
+            const float y1 = midiY(b.refF0);
+            /* Only skip when the whole segment is outside; otherwise the clip
+             * rect cuts it exactly at the border crossing. */
+            if ((y0 < traceTop - 2.0f && y1 < traceTop - 2.0f)
+                || (y0 > traceBottom + 2.0f && y1 > traceBottom + 2.0f))
+                continue;
+            const float x0 = trr.x + trr.w - static_cast<float>(k) * xStep;
+            const float x1 = x0 + xStep;
+            dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), ac(t.blue, 0.85f), 1.6f);
+        }
     }
 
-    /* Active voice target dots (emerald); no edge clamping. */
-    for (int k = 0; k < n; ++k)
+    /* In 1 input f0 trace (cyan, brightness by confidence). */
+    if (showPitchIn1_)
     {
-        const PitchSample& s = histAt(k);
-        const float x = trr.x + trr.w - static_cast<float>(k) * xStep;
+        for (int k = 1; k < n; ++k)
+        {
+            const PitchSample& a = histAt(k);
+            const PitchSample& b = histAt(k - 1);
+            if (!a.voiced || !b.voiced || a.inF0 <= 0.0f || b.inF0 <= 0.0f)
+                continue;
+            const float y0 = midiY(a.inF0);
+            const float y1 = midiY(b.inF0);
+            if ((y0 < traceTop - 2.0f && y1 < traceTop - 2.0f)
+                || (y0 > traceBottom + 2.0f && y1 > traceBottom + 2.0f))
+                continue;
+            const float conf = clampf(0.5f * (a.confidence + b.confidence), 0.0f, 1.0f);
+            const float x0 = trr.x + trr.w - static_cast<float>(k) * xStep;
+            const float x1 = x0 + xStep;
+            dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1),
+                        ac(t.cyan, 0.30f + 0.70f * conf), 2.2f);
+        }
+    }
+
+    /* Live per-voice continuous output lines (Emerald/Mint/Teal family). */
+    if (showPitchVoices_)
+    {
+        const ImU32 voicePal[6] = {
+            t.emerald,
+            mix(t.emerald, t.cyan, 0.40f),
+            mix(t.emerald, t.blue, 0.30f),
+            mix(t.emerald, IM_COL32(0xFB, 0xF0, 0x9B, 0xFF), 0.35f),
+            mix(t.emerald, IM_COL32(0xA3, 0xE6, 0x35, 0xFF), 0.45f),
+            mix(t.cyan, t.emerald, 0.55f)
+        };
         for (int v = 0; v < 16; ++v)
         {
-            if (s.voiceMidi[v] < 0.0f)
-                continue;
-            const float tt = (s.voiceMidi[v] - static_cast<float>(loNote))
-                           / static_cast<float>(std::max(1, hiNote - loNote));
-            const float y = trr.y + (1.0f - tt) * trr.h;
-            if (y < trr.y - 2.0f || y > trr.y + trr.h + 2.0f)
-                continue;
-            dl->AddLine(ImVec2(x - 1.4f, y), ImVec2(x + 1.4f, y),
-                        ac(t.emerald, 0.85f), 2.0f);
+            const ImU32 col = ac(voicePal[v % 6], 0.92f);
+            for (int k = 1; k < n; ++k)
+            {
+                const PitchSample& a = histAt(k);
+                const PitchSample& b = histAt(k - 1);
+                if (a.voiceOutMidi[v] < 0.0f || b.voiceOutMidi[v] < 0.0f)
+                    continue;
+                const float y0 = midiValY(a.voiceOutMidi[v]);
+                const float y1 = midiValY(b.voiceOutMidi[v]);
+                if ((y0 < traceTop - 2.0f && y1 < traceTop - 2.0f)
+                    || (y0 > traceBottom + 2.0f && y1 > traceBottom + 2.0f))
+                    continue;
+                const float x0 = trr.x + trr.w - static_cast<float>(k) * xStep;
+                const float x1 = x0 + xStep;
+                dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), col, 1.8f);
+            }
         }
     }
 
@@ -976,13 +1066,6 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         ImGui::PopID();
     }
 
-    /* Legend. */
-    dl->AddCircleFilled(ImVec2(tlMin.x + 14.0f, tlMin.y + 10.0f), 3.0f, t.cyan, 8);
-    drawTag(dl, ImVec2(tlMin.x + 20.0f, tlMin.y + 5.0f), "In 1", t.textSecond);
-    dl->AddCircleFilled(ImVec2(tlMin.x + 58.0f, tlMin.y + 10.0f), 3.0f, t.blue, 8);
-    drawTag(dl, ImVec2(tlMin.x + 64.0f, tlMin.y + 5.0f), "In 2", t.textSecond);
-    dl->AddCircleFilled(ImVec2(tlMin.x + 102.0f, tlMin.y + 10.0f), 3.0f, t.emerald, 8);
-    drawTag(dl, ImVec2(tlMin.x + 108.0f, tlMin.y + 5.0f), "Voices", t.textSecond);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1523,7 +1606,7 @@ void DpfVizStage::draw(DpfVizHost& host, ImVec2 pos, ImVec2 size, float dt)
     const bool hit = perc > 0.02f && perc > lastPercRms_ * 1.6f;
     if (sampleAccum_ >= (1.0f / 60.0f) || histCount_ == 0)
     {
-        pushHistory(ui, perc);
+        pushHistory(ui, perc, host.vizParam(PL_PARAM_A4));
         hist_[ (histWrite_ - 1 + kHistoryCapacity) % kHistoryCapacity ].percHit
             = hit ? 1 : 0;
         lastPercRms_ = perc;
