@@ -6,6 +6,7 @@
 #include "DpfTelemetryBridge.hpp"
 #include "DpfUiStyle.hpp"
 #include "pl_fft.h"
+#include "pl_lpc.h"
 #include "pl_params.h"
 
 #if !defined(GL_GLEXT_PROTOTYPES)
@@ -15,6 +16,7 @@
 #include <GL/glext.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -98,58 +100,27 @@ void drawMeterRow(ImDrawList* dl, ImVec2 pos, float width, const char* label,
     meter(dl, bmin, bmax, v01, color, t.bgInput, false);
 }
 
-float lpcDbAt(const float* k, int n, float hz, double sr)
+double stageNow()
 {
-    if (k == nullptr || n <= 0 || sr <= 0.0)
-        return -120.0f;
-    if (n > 64)
-        n = 64;
-    float a[65] = {};
-    float next[65] = {};
-    a[0] = 1.0f;
-    for (int i = 0; i < n; ++i)
-    {
-        for (int m = 0; m <= i + 1; ++m)
-            next[m] = 0.0f;
-        next[0] = 1.0f;
-        for (int m = 1; m <= i; ++m)
-            next[m] = a[m] + k[i] * a[i + 1 - m];
-        next[i + 1] = k[i];
-        std::memcpy(a, next, sizeof(float) * static_cast<size_t>(i + 2));
-    }
-
-    const double w = 2.0 * 3.14159265358979323846 * static_cast<double>(hz)
-                   / sr;
-    double re = 1.0, im = 0.0;
-    for (int m = 1; m <= n; ++m)
-    {
-        re += a[m] * std::cos(w * m);
-        im -= a[m] * std::sin(w * m);
-    }
-    const double mag = std::sqrt(re * re + im * im);
-    if (!(mag > 1e-12))
-        return -120.0f;
-    const double h = 1.0 / mag;
-    return static_cast<float>(20.0 * std::log10(std::max(h, 1e-6)));
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
 
-void drawSpectrumCurve(ImDrawList* dl, const float* db, int bins, double sr,
-                       Rect r, ImU32 color, float thickness, bool fill)
+/* Uses the log-frequency lookup tables built in rebuildTables(): bin0/bin1
+ * are clamped bin indices, frac is the interpolation weight. */
+void drawSpectrumCurve(ImDrawList* dl, const float* db,
+                       const float* bin0, const float* bin1,
+                       const float* frac, Rect r, ImU32 color,
+                       float thickness, bool fill)
 {
     const int steps = 280;
     ImVec2 pts[281];
     for (int i = 0; i <= steps; ++i)
     {
         const float t = static_cast<float>(i) / static_cast<float>(steps);
-        const float f = kFMin * std::pow(kFMax / kFMin, t);
-        const float binF = f * static_cast<float>(bins * 2)
-                         / static_cast<float>(sr);
-        int b0 = static_cast<int>(binF);
-        if (b0 < 0) b0 = 0;
-        if (b0 >= bins) b0 = bins - 1;
-        int b1 = std::min(b0 + 1, bins - 1);
-        const float frac = binF - static_cast<float>(b0);
-        const float dbv = db[b0] + (db[b1] - db[b0]) * frac;
+        const int b0 = static_cast<int>(bin0[i]);
+        const int b1 = static_cast<int>(bin1[i]);
+        const float dbv = db[b0] + (db[b1] - db[b0]) * frac[i];
         pts[i] = ImVec2(r.x + t * r.w, dbToY(dbv, r));
     }
     if (fill)
@@ -166,7 +137,20 @@ void drawSpectrumCurve(ImDrawList* dl, const float* db, int bins, double sr,
 
 } // namespace
 
-DpfVizStage::DpfVizStage() = default;
+DpfVizStage::DpfVizStage()
+{
+    for (int b = 0; b < kBins; ++b)
+    {
+        specInDb_[b] = kDbMin;
+        specOutDb_[b] = kDbMin;
+        specInSm_[b] = kDbMin;
+        specOutSm_[b] = kDbMin;
+        envSrcRawDb_[b] = kDbMin;
+        envNnRawDb_[b] = kDbMin;
+        envSrcSm_[b] = kDbMin;
+        envNnSm_[b] = kDbMin;
+    }
+}
 
 DpfVizStage::~DpfVizStage()
 {
@@ -223,10 +207,134 @@ void DpfVizStage::ensureFft()
                                            / static_cast<float>(kFftSize - 1));
 }
 
+void DpfVizStage::rebuildTables(double sr)
+{
+    if (sr != tableSr_)
+    {
+        const double ratio = static_cast<double>(kFMax / kFMin);
+        for (int i = 0; i <= 280; ++i)
+        {
+            const float t = static_cast<float>(i) / 280.0f;
+            const float f = kFMin * static_cast<float>(std::pow(ratio, t));
+            const float binF = f * static_cast<float>(kFftSize)
+                             / static_cast<float>(sr);
+            int b0 = static_cast<int>(binF);
+            b0 = (b0 < 0) ? 0 : ((b0 >= kBins) ? kBins - 1 : b0);
+            const int b1 = std::min(b0 + 1, kBins - 1);
+            specCurveBin0_[i] = static_cast<float>(b0);
+            specCurveBin1_[i] = static_cast<float>(b1);
+            specCurveFrac_[i] = std::max(0.0f, binF - static_cast<float>(b0));
+        }
+
+        for (int y = 0; y < kWfH; ++y)
+        {
+            const float t = static_cast<float>(y) / static_cast<float>(kWfH - 1);
+            const float f = kFMin * static_cast<float>(std::pow(ratio, t));
+            int b0 = static_cast<int>(f * static_cast<float>(kFftSize)
+                                      / static_cast<float>(sr));
+            b0 = (b0 < 0) ? 0 : ((b0 >= kBins) ? kBins - 1 : b0);
+            wfBin_[y] = b0;
+        }
+
+        for (int b = 0; b < 40; ++b)
+        {
+            const float f0 = 40.0f * std::pow(400.0f,
+                static_cast<float>(b) / 40.0f);
+            const float f1 = 40.0f * std::pow(400.0f,
+                static_cast<float>(b + 1) / 40.0f);
+            int bin0 = static_cast<int>(f0 * static_cast<float>(kFftSize)
+                                        / static_cast<float>(sr));
+            int bin1 = static_cast<int>(f1 * static_cast<float>(kFftSize)
+                                        / static_cast<float>(sr));
+            bin0 = (bin0 < 0) ? 0 : ((bin0 >= kBins) ? kBins - 1 : bin0);
+            bin1 = (bin1 < bin0) ? bin0 : ((bin1 >= kBins) ? kBins - 1 : bin1);
+            xrayBandBin0_[b] = bin0;
+            xrayBandBin1_[b] = bin1;
+        }
+        tableSr_ = sr;
+    }
+
+    if (sr != deemphSr_)
+    {
+        const float pre = static_cast<float>(pl_lpc_preemphasis_alpha(sr));
+        for (int b = 0; b < kBins; ++b)
+        {
+            const float w = kPi * 2.0f * static_cast<float>(b)
+                          / static_cast<float>(kFftSize);
+            const float re = 1.0f - pre * std::cos(w);
+            const float im = pre * std::sin(w);
+            const float dm = std::max(std::sqrt(re * re + im * im), 1.0e-6f);
+            deemphDb_[b] = 20.0f * std::log10(dm);
+        }
+        deemphSr_ = sr;
+    }
+}
+
+void DpfVizStage::computeLpcEnvelopeDb(const float* k, int order, double sr,
+                                       float* outBinsDb)
+{
+    if (k == nullptr || outBinsDb == nullptr || sr <= 0.0)
+        return;
+    order = (order < 1) ? 1 : ((order > 64) ? 64 : order);
+
+    /* Step-up: Reflexions- -> Direktform A(z) = 1 - sum a_j z^-j
+     * (same convention as src/gui/SpectrumAnalyzer.cpp and lpc_from_reflection). */
+    float cur[65] = {};
+    float nxt[65] = {};
+    cur[0] = 1.0f;
+    for (int i = 1; i <= order; ++i)
+    {
+        for (int j = 0; j <= order; ++j)
+            nxt[j] = cur[j];
+        nxt[i] = k[i - 1];
+        for (int j = 1; j < i; ++j)
+            nxt[j] = cur[j] - k[i - 1] * cur[i - j];
+        std::memcpy(cur, nxt, sizeof(float) * static_cast<size_t>(order + 1));
+    }
+
+    float work[kFftSize] = {};
+    work[0] = 1.0f;
+    for (int i = 1; i <= order; ++i)
+        work[i] = -cur[i];
+
+    float_complex spec[kBins];
+    pl_rfft_forward(rfft_, work, spec);
+
+    for (int b = 0; b < kBins; ++b)
+    {
+        const float mag = std::max(std::abs(spec[b]), 1.0e-12f);
+        const float db = -20.0f * std::log10(mag) - deemphDb_[b];
+        outBinsDb[b] = clampf(db, -120.0f, 60.0f);
+    }
+}
+
+void DpfVizStage::decayToFloor(float alpha)
+{
+    for (int b = 0; b < kBins; ++b)
+    {
+        specInSm_[b] += (kDbMin - specInSm_[b]) * alpha;
+        specOutSm_[b] += (kDbMin - specOutSm_[b]) * alpha;
+        envSrcSm_[b] += (kDbMin - envSrcSm_[b]) * alpha;
+        envNnSm_[b] += (kDbMin - envNnSm_[b]) * alpha;
+    }
+}
+
+bool DpfVizStage::allAtFloor() const
+{
+    for (int b = 0; b < kBins; ++b)
+    {
+        if (std::fabs(specInSm_[b] - kDbMin) > 0.1f
+            || std::fabs(specOutSm_[b] - kDbMin) > 0.1f
+            || std::fabs(envSrcSm_[b] - kDbMin) > 0.1f
+            || std::fabs(envNnSm_[b] - kDbMin) > 0.1f)
+            return false;
+    }
+    return true;
+}
+
 void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState&)
 {
     ensureFft();
-    haveSpectrum_ = false;
     if (rfft_ == nullptr)
         return;
 
@@ -234,29 +342,157 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState&)
     if (tel == nullptr)
         return;
 
-    std::memset(fftIn_, 0, sizeof(fftIn_));
-    std::memset(fftOut_, 0, sizeof(fftOut_));
-    tel->copyRecent(fftIn_, fftOut_, kFftSize, 8192u);
+    const double sr = std::max(8000.0, host.vizSampleRate());
+    rebuildTables(sr);
 
-    float_complex specIn[kFftSize / 2 + 1];
-    float_complex specOut[kFftSize / 2 + 1];
+    const uint32_t wp = tel->writePosition();
+    const double now = stageNow();
+    const float dt = clampf(lastDt_, 0.001f, 0.25f);
+    const float alpha = 1.0f - std::exp(-dt / 0.10f);
 
-    for (int i = 0; i < kFftSize; ++i)
+    if (wp != lastSpecWritePos_)
     {
-        fftIn_[i] *= window_[i];
-        fftOut_[i] *= window_[i];
-    }
-    pl_rfft_forward(rfft_, fftIn_, specIn);
-    pl_rfft_forward(rfft_, fftOut_, specOut);
+        lastSpecWritePos_ = wp;
+        lastAudioTime_ = now;
+        curvesAtFloor_ = false;
 
-    for (int i = 0; i < kFftSize / 2 + 1; ++i)
-    {
-        specInDb_[i] = static_cast<float>(20.0 * std::log10(
-            std::max(std::abs(specIn[i]) / (0.5f * kFftSize), 1e-6f)));
-        specOutDb_[i] = static_cast<float>(20.0 * std::log10(
-            std::max(std::abs(specOut[i]) / (0.5f * kFftSize), 1e-6f)));
+        std::memset(fftIn_, 0, sizeof(fftIn_));
+        std::memset(fftOut_, 0, sizeof(fftOut_));
+        if (tel->copyRecent(fftIn_, fftOut_, kFftSize, 8192u) == 0)
+            return;  /* ring not primed yet */
+
+        float_complex specIn[kBins];
+        float_complex specOut[kBins];
+        for (int i = 0; i < kFftSize; ++i)
+        {
+            fftIn_[i] *= window_[i];
+            fftOut_[i] *= window_[i];
+        }
+        pl_rfft_forward(rfft_, fftIn_, specIn);
+        pl_rfft_forward(rfft_, fftOut_, specOut);
+
+        const float norm = static_cast<float>(kFftSize) * 0.25f;
+        for (int b = 0; b < kBins; ++b)
+        {
+            specInDb_[b] = static_cast<float>(20.0 * std::log10(
+                std::max(std::abs(specIn[b]) / norm, 1e-6f)));
+            specOutDb_[b] = static_cast<float>(20.0 * std::log10(
+                std::max(std::abs(specOut[b]) / norm, 1e-6f)));
+        }
+        haveSpectrum_ = true;
+
+        if (!specSmoothInit_)
+        {
+            std::memcpy(specInSm_, specInDb_, sizeof(specInSm_));
+            std::memcpy(specOutSm_, specOutDb_, sizeof(specOutSm_));
+            specSmoothInit_ = true;
+        }
+        else
+        {
+            for (int b = 0; b < kBins; ++b)
+            {
+                specInSm_[b] += (specInDb_[b] - specInSm_[b]) * alpha;
+                specOutSm_[b] += (specOutDb_[b] - specOutSm_[b]) * alpha;
+            }
+        }
+
+        /* Formant envelopes: only on the spectrum tab, only with a formant
+         * mode that actually produces LPC coefficients (PSOLA/WSOLA). */
+        bool envValid = false;
+        if (tab_ == TabSpectrum)
+        {
+            const int fmode = static_cast<int>(
+                host.vizParam(PL_PARAM_FORMANT_MODE) + 0.5f);
+            if (fmode != 0 && (showSrcK_ || showNnK_))
+            {
+                float srcK[64] = {};
+                float nnK[64] = {};
+                float factor = 1.0f;
+                const int nk = tel->getFormantDiag(srcK, nnK, 64, &factor);
+                if (nk > 0)
+                {
+                    bool nnValid = false;
+                    for (int i = 0; i < nk && i < 64; ++i)
+                        if (std::fabs(nnK[i]) > 1.0e-6f)
+                            nnValid = true;
+
+                    computeLpcEnvelopeDb(srcK, std::min(nk, 64), sr,
+                                         envSrcRawDb_);
+                    if (nnValid)
+                        computeLpcEnvelopeDb(nnK, std::min(nk, 12), sr,
+                                             envNnRawDb_);
+
+                    /* One shared offset against the input spectrum so the
+                     * Src vs NN level difference stays visible. */
+                    double sum = 0.0;
+                    int cnt = 0;
+                    for (int b = 1; b < kBins; ++b)
+                    {
+                        const float f = static_cast<float>(b)
+                                      * static_cast<float>(sr)
+                                      / static_cast<float>(kFftSize);
+                        if (f < 100.0f || f > 5000.0f)
+                            continue;
+                        sum += static_cast<double>(specInDb_[b])
+                             - static_cast<double>(envSrcRawDb_[b]);
+                        ++cnt;
+                    }
+                    const float off = (cnt > 0)
+                        ? static_cast<float>(sum / cnt) : 0.0f;
+                    for (int b = 0; b < kBins; ++b)
+                    {
+                        envSrcRawDb_[b] += off;
+                        if (nnValid)
+                            envNnRawDb_[b] += off;
+                    }
+
+                    envValid = true;
+                    if (!envSmoothInit_)
+                    {
+                        std::memcpy(envSrcSm_, envSrcRawDb_, sizeof(envSrcSm_));
+                        envSmoothInit_ = true;
+                    }
+                    else
+                    {
+                        for (int b = 0; b < kBins; ++b)
+                            envSrcSm_[b] += (envSrcRawDb_[b] - envSrcSm_[b])
+                                          * alpha;
+                    }
+                    if (nnValid)
+                    {
+                        if (!nnSmInit_)
+                        {
+                            std::memcpy(envNnSm_, envNnRawDb_,
+                                        sizeof(envNnSm_));
+                            nnSmInit_ = true;
+                        }
+                        else
+                        {
+                            for (int b = 0; b < kBins; ++b)
+                                envNnSm_[b] += (envNnRawDb_[b] - envNnSm_[b])
+                                             * alpha;
+                        }
+                    }
+                }
+            }
+        }
+        if (!envValid)
+        {
+            for (int b = 0; b < kBins; ++b)
+            {
+                envSrcSm_[b] += (kDbMin - envSrcSm_[b]) * alpha;
+                envNnSm_[b] += (kDbMin - envNnSm_[b]) * alpha;
+            }
+        }
     }
-    haveSpectrum_ = true;
+    else if (!curvesAtFloor_ && now - lastAudioTime_ > 0.10)
+    {
+        /* Audio stopped / host paused: no FFT work, just glide to the floor
+         * and then do nothing until new audio arrives. */
+        decayToFloor(alpha);
+        if (allAtFloor())
+            curvesAtFloor_ = true;
+    }
 }
 
 void DpfVizStage::ensureWaterfallTexture()
@@ -315,6 +551,7 @@ void DpfVizStage::uploadWaterfallColumn(DpfVizHost& host, int source)
         return;
 
     const double sr = std::max(8000.0, host.vizSampleRate());
+    rebuildTables(sr);
     const DpfTelemetryBridge* tel = host.vizTelemetry();
     std::memset(fftIn_, 0, sizeof(fftIn_));
     std::memset(fftOut_, 0, sizeof(fftOut_));
@@ -339,12 +576,7 @@ void DpfVizStage::uploadWaterfallColumn(DpfVizHost& host, int source)
 
     for (int y = 0; y < kWfH; ++y)
     {
-        const float t = static_cast<float>(y) / static_cast<float>(kWfH - 1);
-        const float f = kFMin * std::pow(kFMax / kFMin, t);
-        const float binF = f * static_cast<float>(kFftSize) / static_cast<float>(sr);
-        int b0 = static_cast<int>(binF);
-        if (b0 < 0) b0 = 0;
-        if (b0 >= kFftSize / 2 + 1) b0 = kFftSize / 2;
+        const int b0 = wfBin_[y];
         const float mag = std::abs(spec[b0]);
         const float db = static_cast<float>(20.0 * std::log10(std::max(mag / (0.5f * kFftSize), 1e-6f)));
         const ImU32 col = waterfallColor((db - kDbMin) / (kDbMax - kDbMin));
@@ -371,14 +603,14 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
     const char* const tabsShort[TabCount] =
         { "Pitch", "Spektrum", "Wasserfall", "X-Ray" };
     const bool narrow = size.x < 900.0f;
-    float x = pos.x + 8.0f;
+    float x = pos.x + 12.0f;
     ImGui::PushID("stageTabs");
     for (int i = 0; i < TabCount; ++i)
     {
         const char* const tabLabel = narrow ? tabsShort[i] : tabs[i];
         const float w = textWidth(tabLabel, 11.5f, uiFont()) + 18.0f;
         ImGui::PushID(i);
-        if (segButton(dl, "##tab", ImVec2(x, pos.y + 2.0f),
+        if (segButton(dl, "##tab", ImVec2(x, pos.y + 7.0f),
                       ImVec2(w, 26.0f), tabLabel, tab_ == i, t.cyan))
             setTab(i);
         ImGui::PopID();
@@ -386,14 +618,19 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
     }
     ImGui::PopID();
 
+    /* Subtle divider under the 40 px header band. */
+    dl->AddLine(ImVec2(pos.x + 1.0f, pos.y + 40.0f),
+                ImVec2(pos.x + size.x - 1.0f, pos.y + 40.0f),
+                ac(t.border, 0.7f), 1.0f);
+
     /* Contextual tools on the right. */
-    const float right = pos.x + size.x - 8.0f;
+    const float right = pos.x + size.x - 12.0f;
     if (tab_ == TabPitch)
     {
         const char* const hint = narrow ? "6 s History"
                                         : "6 s History · Klaviatur klickbar";
         const float tw = textWidth(hint, 10.0f, monoFont());
-        text(dl, ImVec2(right - tw, pos.y + 9.0f), t.textMuted, hint, 10.0f,
+        text(dl, ImVec2(right - tw, pos.y + 14.0f), t.textMuted, hint, 10.0f,
              monoFont());
     }
     else if (tab_ == TabSpectrum)
@@ -408,12 +645,12 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
             legendW += textWidth(legend[i], 9.5f) + 14.0f + 4.0f;
         const float groupW = binsLabelW + binsW + 10.0f + legendW;
         float gx = right - groupW;
-        if (gx < pos.x + 8.0f)
-            gx = pos.x + 8.0f;
+        if (gx < pos.x + 12.0f)
+            gx = pos.x + 12.0f;
 
-        text(dl, ImVec2(gx, pos.y + 9.0f), t.textMuted, "FFT Bins:", 10.0f,
+        text(dl, ImVec2(gx, pos.y + 14.0f), t.textMuted, "FFT Bins:", 10.0f,
              monoFont());
-        segmented("specBins", ImVec2(gx + binsLabelW, pos.y + 2.0f),
+        segmented("specBins", ImVec2(gx + binsLabelW, pos.y + 7.0f),
                   ImVec2(binsW, 26.0f), bins, 3, &binsMode_, t.amber);
 
         float lx = gx + binsLabelW + binsW + 10.0f;
@@ -421,7 +658,7 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
         auto legendPill = [&](const char* id, const char* label, bool active,
                               ImU32 col) {
             const float pw = textWidth(label, 9.5f) + 14.0f;
-            const bool hit = segButton(dl, id, ImVec2(lx, pos.y + 4.0f),
+            const bool hit = segButton(dl, id, ImVec2(lx, pos.y + 9.0f),
                                        ImVec2(pw, 22.0f), label, active, col);
             lx += pw + 4.0f;
             return hit;
@@ -440,9 +677,9 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
     {
         const char* const src[3] = { "Output", "Input 1", "Harm/Perc" };
         const float w = narrow ? 190.0f : 210.0f;
-        text(dl, ImVec2(right - w - 62.0f, pos.y + 9.0f), t.textMuted,
+        text(dl, ImVec2(right - w - 62.0f, pos.y + 14.0f), t.textMuted,
              "Quelle:", 10.0f, monoFont());
-        segmented("wfSource", ImVec2(right - w, pos.y + 2.0f), ImVec2(w, 26.0f),
+        segmented("wfSource", ImVec2(right - w, pos.y + 7.0f), ImVec2(w, 26.0f),
                   src, 3, &wfSource_, t.cyan);
     }
     else
@@ -450,7 +687,7 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
         const char* const hint = narrow ? "PL_UiState · 60 Hz"
                                         : "Atomarer PL_UiState · 60 Hz lock-free";
         const float tw = textWidth(hint, 10.0f, monoFont());
-        text(dl, ImVec2(right - tw, pos.y + 9.0f), t.textMuted, hint, 10.0f,
+        text(dl, ImVec2(right - tw, pos.y + 14.0f), t.textMuted, hint, 10.0f,
              monoFont());
     }
 }
@@ -466,10 +703,10 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
 
     const float kbdW = clampf(size.x * 0.085f, 62.0f, 96.0f);
     const float sbW = 9.0f;
-    const ImVec2 kbdMin(pos.x + 4.0f, pos.y + 4.0f);
-    const ImVec2 kbdMax(kbdMin.x + kbdW, pos.y + size.y - 4.0f);
+    const ImVec2 kbdMin(pos.x, pos.y);
+    const ImVec2 kbdMax(kbdMin.x + kbdW, pos.y + size.y);
     const ImVec2 tlMin(kbdMax.x + 8.0f, kbdMin.y);
-    const ImVec2 tlMax(pos.x + size.x - 4.0f - (sbW + 6.0f), kbdMax.y);
+    const ImVec2 tlMax(pos.x + size.x - (sbW + 6.0f), kbdMax.y);
     const ImVec2 sbMin(tlMax.x + 6.0f, kbdMin.y);
     const ImVec2 sbMax(sbMin.x + sbW, kbdMax.y);
 
@@ -741,12 +978,10 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
 
     computeSpectra(host, ui);
 
-    const float bottomH = 24.0f;
-    const Rect r { pos.x + 34.0f, pos.y + 8.0f, size.x - 44.0f,
-                   size.y - bottomH - 14.0f };
-    panel(dl, ImVec2(pos.x + 2.0f, pos.y + 2.0f),
-          ImVec2(pos.x + size.x - 2.0f, pos.y + size.y - 2.0f),
-          t.bgInput, t.border, 3.0f, 1.0f);
+    const Rect r { pos.x + 42.0f, pos.y + 14.0f, size.x - 42.0f - 18.0f,
+                   size.y - 14.0f - 40.0f };
+    panel(dl, pos, ImVec2(pos.x + size.x, pos.y + size.y), t.bgInput,
+          t.border, 3.0f, 1.0f);
 
     /* dB grid. */
     for (int db = 0; db >= -90; db -= 18)
@@ -755,8 +990,8 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         dl->AddLine(ImVec2(r.x, y), ImVec2(r.x + r.w, y), ac(t.border, 0.45f), 1.0f);
         char txt[12];
         std::snprintf(txt, sizeof(txt), "%d", db);
-        text(dl, ImVec2(pos.x + 3.0f, y - 5.0f), t.textMuted, txt, 9.0f,
-             monoFont());
+        textRight(dl, ImVec2(r.x - 8.0f, y - 5.0f), t.textMuted, txt, 9.0f,
+                  monoFont());
     }
     for (int f = 100; f <= 16000; f *= 2)
     {
@@ -816,56 +1051,28 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
 
     if (haveSpectrum_)
     {
-        const int bins = kFftSize / 2 + 1;
         if (showIn_)
-            drawSpectrumCurve(dl, specInDb_, bins, sr, r, ac(t.cyan, 0.85f), 1.5f, true);
+            drawSpectrumCurve(dl, specInSm_, specCurveBin0_, specCurveBin1_,
+                              specCurveFrac_, r, ac(t.cyan, 0.85f), 1.5f, true);
         if (showOut_)
-            drawSpectrumCurve(dl, specOutDb_, bins, sr, r, ac(t.emerald, 0.95f), 1.8f, false);
+            drawSpectrumCurve(dl, specOutSm_, specCurveBin0_, specCurveBin1_,
+                              specCurveFrac_, r, ac(t.emerald, 0.95f), 1.8f,
+                              false);
 
-        /* Formant envelopes. */
-        const int fmode = static_cast<int>(host.vizParam(PL_PARAM_FORMANT_MODE) + 0.5f);
+        /* Formant envelopes: same cached curve helper, already calibrated
+         * against the input spectrum and smoothed in computeSpectra(). */
+        const int fmode = static_cast<int>(
+            host.vizParam(PL_PARAM_FORMANT_MODE) + 0.5f);
         if (fmode != 0 && (showSrcK_ || showNnK_))
         {
-            float srcK[64] = {}, nnK[64] = {};
-            float factor = 1.0f;
-            const int nk = host.vizTelemetry() != nullptr
-                ? host.vizTelemetry()->getFormantDiag(srcK, nnK, 64, &factor) : 0;
-            if (nk > 0)
-            {
-                bool nnValid = false;
-                for (int i = 0; i < nk && i < 64; ++i)
-                    if (std::fabs(nnK[i]) > 1.0e-6f)
-                        nnValid = true;
-
-                const int steps = 160;
-                ImVec2 srcPts[161];
-                ImVec2 nnPts[161];
-                float srcMax = -120.0f, nnMax = -120.0f;
-                float srcDb[161], nnDb[161];
-                for (int i = 0; i <= steps; ++i)
-                {
-                    const float tt = static_cast<float>(i) / static_cast<float>(steps);
-                    const float f = kFMin * std::pow(kFMax / kFMin, tt);
-                    srcDb[i] = lpcDbAt(srcK, nk, f, sr);
-                    nnDb[i] = lpcDbAt(nnK, nk, f, sr);
-                    srcMax = std::max(srcMax, srcDb[i]);
-                    nnMax = std::max(nnMax, nnDb[i]);
-                }
-                for (int i = 0; i <= steps; ++i)
-                {
-                    const float x = r.x + r.w * static_cast<float>(i)
-                                    / static_cast<float>(steps);
-                    const float sy = dbToY(srcDb[i] - srcMax - 6.0f, r);
-                    const float ny = dbToY(nnDb[i] - nnMax - 6.0f, r);
-                    srcPts[i] = ImVec2(x, sy);
-                    nnPts[i] = ImVec2(x, ny);
-                }
-                if (showSrcK_)
-                    dl->AddPolyline(srcPts, steps + 1, ac(t.textSecond, 0.85f),
-                                    0, 1.3f);
-                if (showNnK_ && nnValid && fmode == 1)
-                    dl->AddPolyline(nnPts, steps + 1, ac(t.violet, 0.95f), 0, 1.6f);
-            }
+            if (showSrcK_)
+                drawSpectrumCurve(dl, envSrcSm_, specCurveBin0_,
+                                  specCurveBin1_, specCurveFrac_, r,
+                                  ac(t.textSecond, 0.85f), 1.3f, false);
+            if (showNnK_ && nnSmInit_ && fmode == 1)
+                drawSpectrumCurve(dl, envNnSm_, specCurveBin0_,
+                                  specCurveBin1_, specCurveFrac_, r,
+                                  ac(t.violet, 0.95f), 1.6f, false);
         }
     }
 
@@ -924,7 +1131,7 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
     }
 
     /* Bottom axis + HUD. */
-    const float yBase = r.y + r.h + 4.0f;
+    const float yBase = r.y + r.h + 6.0f;
     static const float marks[7] = { 50, 100, 500, 1000, 5000, 10000, 16000 };
     static const char* const markTxt[7] =
         { "50", "100", "500", "1k", "5k", "10k", "16k" };
@@ -936,8 +1143,10 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         dl->AddLine(ImVec2(x, r.y + r.h), ImVec2(x, r.y + r.h + 3.0f),
                     t.borderStrong, 1.0f);
         const float tw = textWidth(markTxt[i], 9.0f, monoFont());
-        text(dl, ImVec2(x - tw * 0.5f, yBase), t.textMuted, markTxt[i], 9.0f,
-             monoFont());
+        float lx = x - tw * 0.5f;
+        lx = std::min(lx, pos.x + size.x - 6.0f - tw);
+        lx = std::max(lx, pos.x + 2.0f);
+        text(dl, ImVec2(lx, yBase), t.textMuted, markTxt[i], 9.0f, monoFont());
     }
 
     char hud[160];
@@ -962,7 +1171,7 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
     else
         std::snprintf(hud, sizeof(hud), "%s · Zeitbereich · Analyzer %d",
                       motorName, kFftSize);
-    text(dl, ImVec2(r.x, pos.y + size.y - 15.0f), t.textMuted, hud, 10.0f,
+    text(dl, ImVec2(r.x, pos.y + size.y - 17.0f), t.textMuted, hud, 10.0f,
          monoFont());
 }
 
@@ -976,10 +1185,10 @@ void DpfVizStage::drawWaterfall(DpfVizHost& host, ImVec2 pos, ImVec2 size,
     ImDrawList* dl = ImGui::GetWindowDrawList();
     (void)ui;
 
-    panel(dl, ImVec2(pos.x + 2.0f, pos.y + 2.0f),
-          ImVec2(pos.x + size.x - 2.0f, pos.y + size.y - 2.0f),
-          t.bgInput, t.border, 3.0f, 1.0f);
-    const Rect r { pos.x + 40.0f, pos.y + 8.0f, size.x - 48.0f, size.y - 16.0f };
+    panel(dl, pos, ImVec2(pos.x + size.x, pos.y + size.y), t.bgInput,
+          t.border, 3.0f, 1.0f);
+    const Rect r { pos.x + 46.0f, pos.y + 12.0f, size.x - 58.0f,
+                   size.y - 28.0f };
 
     ensureFft();
     if (rfft_ == nullptr)
@@ -987,7 +1196,26 @@ void DpfVizStage::drawWaterfall(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         text(dl, ImVec2(r.x, r.y + 12.0f), t.rose, "FFT nicht verfügbar", 12.0f);
         return;
     }
-    uploadWaterfallColumn(host, wfSource_);
+
+    /* One new column per 33 ms and only when new audio arrived: halves the
+     * FFT + glTexSubImage2D work and stops scrolling when audio stops. */
+    {
+        const DpfTelemetryBridge* tel = host.vizTelemetry();
+        const uint32_t wp = (tel != nullptr) ? tel->writePosition() : 0u;
+        const double now = stageNow();
+        if (wp != lastWfWritePos_ && now - lastWfColumnTime_ >= (1.0 / 30.0))
+        {
+            uploadWaterfallColumn(host, wfSource_);
+            lastWfWritePos_ = wp;
+            lastWfColumnTime_ = now;
+        }
+        else if (wp == lastWfWritePos_ && texWrite_ == 0)
+        {
+            uploadWaterfallColumn(host, wfSource_);
+            lastWfWritePos_ = wp;
+            lastWfColumnTime_ = now;
+        }
+    }
 
     if (tex_ != 0)
     {
@@ -1023,14 +1251,13 @@ void DpfVizStage::drawWaterfall(DpfVizHost& host, ImVec2 pos, ImVec2 size,
             std::snprintf(txt, sizeof(txt), "%dk", f / 1000);
         else
             std::snprintf(txt, sizeof(txt), "%d", f);
-        const float tw = textWidth(txt, 9.0f, monoFont());
-        text(dl, ImVec2(r.x - tw - 6.0f, y - 5.0f), t.textMuted, txt, 9.0f,
-             monoFont());
+        textRight(dl, ImVec2(r.x - 8.0f, y - 5.0f), t.textMuted, txt, 9.0f,
+                  monoFont());
     }
 
-    /* Colormap legend. */
-    const float lx = pos.x + size.x - 132.0f;
-    const float ly = pos.y + size.y - 12.0f;
+    /* Colormap legend, inset 12 px from the right and 8 px from the bottom. */
+    const float lx = pos.x + size.x - 12.0f - 80.0f;
+    const float ly = pos.y + size.y - 8.0f - 6.0f;
     for (int i = 0; i < 100; ++i)
     {
         const ImU32 c = waterfallColor(static_cast<float>(i) / 99.0f);
@@ -1038,7 +1265,8 @@ void DpfVizStage::drawWaterfall(DpfVizHost& host, ImVec2 pos, ImVec2 size,
                           ImVec2(lx + (i + 1) * 0.8f, ly + 6.0f), c);
     }
     text(dl, ImVec2(lx - 28.0f, ly - 4.0f), t.textMuted, "-90", 9.0f, monoFont());
-    text(dl, ImVec2(lx + 84.0f, ly - 4.0f), t.textMuted, "0 dB", 9.0f, monoFont());
+    textRight(dl, ImVec2(lx + 80.0f, ly - 4.0f), t.textMuted, "0 dB", 9.0f,
+              monoFont());
 }
 
 /* ------------------------------------------------------------------ */
@@ -1065,19 +1293,20 @@ void DpfVizStage::drawXray(DpfVizHost& host, ImVec2 pos, ImVec2 size,
 
     /* --- Voice pool. --- */
     panel(dl, c1, ImVec2(c1.x + w1, c1.y + sh.y), t.bgPanel, t.border, 3.0f, 1.0f);
-    text(dl, ImVec2(c1.x + 8.0f, c1.y + 6.0f), t.text, "Voice-Pool (16 Slots)", 11.0f);
+    text(dl, ImVec2(c1.x + 12.0f, c1.y + 8.0f), t.text, "Voice-Pool (16 Slots)",
+         11.0f);
     {
         char sum[48];
         std::snprintf(sum, sizeof(sum), "%d / %d aktiv", ui.activeVoices,
                       static_cast<int>(host.vizParam(PL_PARAM_MAX_VOICES) + 0.5f));
-        textRight(dl, ImVec2(c1.x + w1 - 8.0f, c1.y + 6.0f), t.emerald, sum, 10.5f,
+        textRight(dl, ImVec2(c1.x + w1 - 12.0f, c1.y + 8.0f), t.emerald, sum, 10.5f,
                   monoFont());
     }
     {
-        const float gx = c1.x + 8.0f;
-        const float gy = c1.y + 26.0f;
-        const float cw = (w1 - 16.0f - 3.0f * 4.0f) / 4.0f;
-        const float ch = (sh.y - 34.0f - 3.0f * 4.0f) / 4.0f;
+        const float gx = c1.x + 12.0f;
+        const float gy = c1.y + 30.0f;
+        const float cw = (w1 - 24.0f - 3.0f * 4.0f) / 4.0f;
+        const float ch = (sh.y - 42.0f - 12.0f - 3.0f * 4.0f) / 4.0f;
         int minNote = 128, maxNote = -1;
         for (int v = 0; v < 16; ++v)
         {
@@ -1125,32 +1354,32 @@ void DpfVizStage::drawXray(DpfVizHost& host, ImVec2 pos, ImVec2 size,
 
     /* --- Beatbox separation + 40-band live view. --- */
     panel(dl, c2, ImVec2(c2.x + w2, c2.y + sh.y), t.bgPanel, t.border, 3.0f, 1.0f);
-    text(dl, ImVec2(c2.x + 8.0f, c2.y + 6.0f), t.text,
+    text(dl, ImVec2(c2.x + 12.0f, c2.y + 8.0f), t.text,
          "Beatbox-Separation", 11.0f);
     {
         const int bb = static_cast<int>(host.vizParam(PL_PARAM_BEATBOX_BYPASS) + 0.5f);
         const char* bbName = pl_params_choice_label(PL_PARAM_BEATBOX_BYPASS, bb);
-        textRight(dl, ImVec2(c2.x + w2 - 8.0f, c2.y + 6.0f), t.amber,
+        textRight(dl, ImVec2(c2.x + w2 - 12.0f, c2.y + 8.0f), t.amber,
                   (bbName != nullptr) ? bbName : "?", 10.5f, monoFont());
     }
     {
         char v[24];
         std::snprintf(v, sizeof(v), "%.1f dB", linearToDb(ui.bbHarmRms));
-        drawMeterRow(dl, ImVec2(c2.x + 8.0f, c2.y + 28.0f), w2 - 16.0f,
+        drawMeterRow(dl, ImVec2(c2.x + 12.0f, c2.y + 30.0f), w2 - 24.0f,
                      "Harmonic RMS (-> Pitch)", v,
                      clampf((linearToDb(ui.bbHarmRms) + 60.0f) / 60.0f, 0.0f, 1.0f),
                      t.cyan);
         std::snprintf(v, sizeof(v), "%.1f dB", linearToDb(ui.bbPercRms));
-        drawMeterRow(dl, ImVec2(c2.x + 8.0f, c2.y + 56.0f), w2 - 16.0f,
+        drawMeterRow(dl, ImVec2(c2.x + 12.0f, c2.y + 58.0f), w2 - 24.0f,
                      "Percussive RMS (-> Bypass)", v,
                      clampf((linearToDb(ui.bbPercRms) + 60.0f) / 60.0f, 0.0f, 1.0f),
                      t.amber);
     }
     {
-        const float gx = c2.x + 8.0f;
-        const float gy = c2.y + 88.0f;
-        const float gw = w2 - 16.0f;
-        const float gh = sh.y - 98.0f;
+        const float gx = c2.x + 12.0f;
+        const float gy = c2.y + 92.0f;
+        const float gw = w2 - 24.0f;
+        const float gh = sh.y - 104.0f;
         if (gh > 30.0f)
         {
             dl->AddRectFilled(ImVec2(gx, gy), ImVec2(gx + gw, gy + gh),
@@ -1163,17 +1392,11 @@ void DpfVizStage::drawXray(DpfVizHost& host, ImVec2 pos, ImVec2 size,
             const float bw = gw / static_cast<float>(bands);
             for (int b = 0; b < bands; ++b)
             {
-                const float f0 = 40.0f * std::pow(400.0f,
-                    static_cast<float>(b) / static_cast<float>(bands));
-                const float f1 = 40.0f * std::pow(400.0f,
-                    static_cast<float>(b + 1) / static_cast<float>(bands));
-                const int bin0 = static_cast<int>(f0 * static_cast<float>(kFftSize)
-                                                   / 48000.0f);
-                const int bin1 = static_cast<int>(f1 * static_cast<float>(kFftSize)
-                                                   / 48000.0f);
+                const int bin0 = xrayBandBin0_[b];
+                const int bin1 = xrayBandBin1_[b];
                 float peak = kDbMin;
-                for (int k = bin0; k <= bin1 && k < kFftSize / 2; ++k)
-                    peak = std::max(peak, specInDb_[k]);
+                for (int k = bin0; k <= bin1 && k < kBins; ++k)
+                    peak = std::max(peak, specInSm_[k]);
                 const float t01 = clampf((peak - kDbMin) / (kDbMax - kDbMin),
                                          0.0f, 1.0f);
                 const float bh = (gh - 16.0f) * t01;
@@ -1186,7 +1409,7 @@ void DpfVizStage::drawXray(DpfVizHost& host, ImVec2 pos, ImVec2 size,
 
     /* --- Protection & MIDI monitor. --- */
     panel(dl, c3, ImVec2(c3.x + w3, c3.y + sh.y), t.bgPanel, t.border, 3.0f, 1.0f);
-    text(dl, ImVec2(c3.x + 8.0f, c3.y + 6.0f), t.text,
+    text(dl, ImVec2(c3.x + 12.0f, c3.y + 8.0f), t.text,
          "Schutz & MIDI-Monitor", 11.0f);
     {
         char txt[24];
@@ -1194,12 +1417,12 @@ void DpfVizStage::drawXray(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         char nm[8];
         noteName(note, nm, sizeof(nm));
         std::snprintf(txt, sizeof(txt), "MIDI Out: %s", nm);
-        textRight(dl, ImVec2(c3.x + w3 - 8.0f, c3.y + 6.0f), t.cyan, txt, 10.5f,
+        textRight(dl, ImVec2(c3.x + w3 - 12.0f, c3.y + 8.0f), t.cyan, txt, 10.5f,
                   monoFont());
     }
     {
-        const float mx = c3.x + 8.0f;
-        const float mw = w3 - 16.0f;
+        const float mx = c3.x + 12.0f;
+        const float mw = w3 - 24.0f;
         char v[24];
         const float burstDb = linearToDb(ui.lpcBurstGain);
         std::snprintf(v, sizeof(v), "%.1f dB", burstDb);
@@ -1238,7 +1461,7 @@ void DpfVizStage::drawXray(DpfVizHost& host, ImVec2 pos, ImVec2 size,
              pb, 10.0f, monoFont());
         if (tallXray)
         {
-            textRight(dl, ImVec2(c3.x + w3 - 8.0f, by + 48.0f),
+            textRight(dl, ImVec2(c3.x + w3 - 12.0f, by + 48.0f),
                       ui.sustainIn ? t.emerald : t.textMuted,
                       ui.sustainIn ? "CC64 Sustain: AN" : "CC64 Sustain: AUS",
                       10.0f, monoFont());
@@ -1264,6 +1487,7 @@ void DpfVizStage::draw(DpfVizHost& host, ImVec2 pos, ImVec2 size, float dt)
 {
     const Theme& t = theme();
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    lastDt_ = dt;
 
     panel(dl, pos, ImVec2(pos.x + size.x, pos.y + size.y), t.bgPlugin, t.border,
           4.0f, 1.0f);
@@ -1287,8 +1511,8 @@ void DpfVizStage::draw(DpfVizHost& host, ImVec2 pos, ImVec2 size, float dt)
         sampleAccum_ = 0.0f;
     }
 
-    const ImVec2 content(pos.x + 2.0f, pos.y + 30.0f);
-    const ImVec2 csize(size.x - 4.0f, size.y - 34.0f);
+    const ImVec2 content(pos.x + 10.0f, pos.y + 48.0f);
+    const ImVec2 csize(size.x - 20.0f, size.y - 58.0f);
     if (csize.y < 40.0f)
         return;
 

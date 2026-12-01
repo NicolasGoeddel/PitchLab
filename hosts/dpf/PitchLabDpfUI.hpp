@@ -89,6 +89,7 @@ private:
     void drawMotorCombo(float width);
 
     bool paramEnabled(int index) const;
+    float cardContentWidth() const;
     bool isStructural(int index) const;
     bool isSwapParam(int index) const;
     const char* choiceLabel(int index) const;
@@ -101,12 +102,30 @@ private:
     void applyModifiers(uint mod);
     void handleKey(uint key, bool press);
 
+    /* 60 Hz frame pacing: one window timer wakes the loop, all other paths
+     * (idle, mouse, keyboard, host parameter changes) only request a frame if
+     * the 16.67 ms budget has elapsed. */
+    static constexpr double kTargetFps        = 60.0;
+    static constexpr double kFrameIntervalSec = 1.0 / kTargetFps;
+    struct FrameTimer : DGL_NAMESPACE::IdleCallback
+    {
+        explicit FrameTimer(PitchLabDpfUI& uiRef) : owner(uiRef) {}
+        void idleCallback() override { owner.requestThrottledRepaint(); }
+        PitchLabDpfUI& owner;
+    };
+    FrameTimer frameTimer_{*this};
+    bool frameTimerRegistered_ = false;
+    void requestThrottledRepaint();
+
     PitchLabDpfPlugin* plugin = nullptr;
     ImGuiContext* context = nullptr;
 
     float values[PL_PARAM_COUNT];
     uint lastModifiers = 0;
     double lastFrameTime = 0.0;
+    double lastRepaintTime_ = 0.0;
+    double lastRepaintRequest_ = 0.0;
+    bool repaintScheduled_ = false;
 
     int  deckTab_ = DeckEngine;
     int  chainActive_ = 3;       /* Engine card initially highlighted */

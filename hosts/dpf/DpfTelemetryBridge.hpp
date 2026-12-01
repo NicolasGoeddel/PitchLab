@@ -66,6 +66,13 @@ public:
         writePos.store(w + n, std::memory_order_release);
     }
 
+    /* UI thread: current ring write cursor. Used as a dirty flag by the
+     * visualization so it can skip FFT work when no new audio arrived. */
+    uint32_t writePosition() const noexcept
+    {
+        return writePos.load(std::memory_order_acquire);
+    }
+
     /* UI thread: copy the most recent n samples ending `margin` samples
      * behind the write cursor. `margin` must exceed one host block. */
     uint32_t copyRecent(float* dstIn, float* dstOut, uint32_t n,

@@ -25,7 +25,25 @@ using namespace pldpf;
 
 namespace {
 
+/* Unified spacing scale (window -> band -> card). */
+constexpr float kOuterPad   = 10.0f;
+constexpr float kSectionGap = 8.0f;
+constexpr float kBandPadX   = 12.0f;
+constexpr float kBandPadY   = 8.0f;
+constexpr float kCardPadX   = 14.0f;
+constexpr float kCardPadY   = 10.0f;
+
 bool isOneOf(int v, int a, int b) { return v == a || v == b; }
+
+const char* voiceMixShort(int v)
+{
+    switch (v)
+    {
+    case 1:  return "1/sqrt(N)";
+    case 2:  return "Auto AGC";
+    default: return "1/N";
+    }
+}
 
 float clampf(float v, float lo, float hi)
 {
@@ -90,11 +108,18 @@ PitchLabDpfUI::PitchLabDpfUI()
     }
 
     lastFrameTime = nowSeconds();
+    lastRepaintTime_ = lastFrameTime;
     fetchPlugin();
 }
 
 PitchLabDpfUI::~PitchLabDpfUI()
 {
+    if (frameTimerRegistered_)
+    {
+        getWindow().removeIdleCallback(&frameTimer_);
+        frameTimerRegistered_ = false;
+    }
+
     if (plugin != nullptr)
         plugin->telemetry().setUiVisible(false);
 
@@ -523,7 +548,8 @@ bool PitchLabDpfUI::beginCard(const char* id, ImVec2 pos, ImVec2 size,
     ImGui::PushStyleColor(ImGuiCol_ChildBg, toVec4(t.bgPanel));
     ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.border));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 3.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(9.0f, 6.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                        ImVec2(kCardPadX, kCardPadY));
     const bool open = ImGui::BeginChild(id, size, true, 0);
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(2);
@@ -542,21 +568,27 @@ bool PitchLabDpfUI::beginCard(const char* id, ImVec2 pos, ImVec2 size,
     const float badgeW = hasBadge
         ? textWidth(badgeText, 10.5f, monoFont()) + 10.0f : 0.0f;
 
-    /* Full-window clip for the fixed title; keep it clear of the badge. */
-    dl->PushClipRect(wp, ImVec2(wp.x + wsz.x - (hasBadge ? badgeW + 16.0f : 0.0f),
-                                wp.y + wsz.y), false);
-    led(dl, ImVec2(wp.x + 13.0f, wp.y + 14.0f), 3.4f, ledColor, true);
-    text(dl, ImVec2(wp.x + 22.0f, wp.y + 6.0f), t.text, upper, 13.0f);
+    /* Fixed title row, clipped clear of the badge and the header separator. */
+    dl->PushClipRect(wp, ImVec2(wp.x + wsz.x - (hasBadge ? badgeW + 22.0f : 14.0f),
+                                wp.y + 34.0f), false);
+    led(dl, ImVec2(wp.x + kCardPadX + 3.5f, wp.y + 18.0f), 3.4f, ledColor, true);
+    text(dl, ImVec2(wp.x + 26.0f, wp.y + 10.0f), t.text, upper, 13.0f);
     dl->PopClipRect();
     if (hasBadge)
     {
-        badge(dl, ImVec2(wp.x + wsz.x - badgeW - 8.0f, wp.y + 5.0f), badgeText,
-              badgeColor, ac(badgeColor, 0.14f), ac(badgeColor, 0.50f), 18.0f);
+        badge(dl, ImVec2(wp.x + wsz.x - badgeW - kCardPadX, wp.y + 9.0f),
+              badgeText, badgeColor, ac(badgeColor, 0.14f),
+              ac(badgeColor, 0.50f), 18.0f);
     }
+
+    /* Subtle header separator inside the card. */
+    dl->AddLine(ImVec2(wp.x + kCardPadX, wp.y + 34.0f),
+                ImVec2(wp.x + wsz.x - kCardPadX, wp.y + 34.0f),
+                ac(t.border, 0.55f), 1.0f);
 
     /* Scroll-aware local position: the title stays fixed, the parameter
      * rows can scroll inside short deck cards. */
-    ImGui::SetCursorPos(ImVec2(9.0f, 31.0f));
+    ImGui::SetCursorPos(ImVec2(kCardPadX, 42.0f));
     return open;
 }
 
@@ -576,12 +608,12 @@ void PitchLabDpfUI::drawHeader(ImVec2 pos, ImVec2 size)
           3.0f, 1.0f);
 
     /* Brand. */
-    const ImVec2 mark(pos.x + 10.0f, pos.y + 9.0f);
-    panel(dl, mark, ImVec2(mark.x + 26.0f, mark.y + 26.0f), ac(t.cyan, 0.12f),
+    const ImVec2 mark(pos.x + kBandPadX, pos.y + 10.0f);
+    panel(dl, mark, ImVec2(mark.x + 28.0f, mark.y + 28.0f), ac(t.cyan, 0.12f),
           t.cyan, 3.0f, 1.0f);
-    text(dl, ImVec2(mark.x + 7.0f, mark.y + 6.0f), t.cyan, "PL", 12.0f, monoFont());
-    text(dl, ImVec2(mark.x + 34.0f, pos.y + 7.0f), t.text, "PitchLab", 15.0f);
-    text(dl, ImVec2(mark.x + 34.0f, pos.y + 25.0f), t.textSecond,
+    text(dl, ImVec2(mark.x + 8.0f, mark.y + 7.0f), t.cyan, "PL", 12.0f, monoFont());
+    text(dl, ImVec2(mark.x + 38.0f, pos.y + 8.0f), t.text, "PitchLab", 15.0f);
+    text(dl, ImVec2(mark.x + 38.0f, pos.y + 27.0f), t.textSecond,
          "Modular Realtime Pitch & Harmonizer Lab", 10.0f);
 
     const double sr = (plugin != nullptr) ? plugin->uiSampleRate() : 48000.0;
@@ -599,7 +631,7 @@ void PitchLabDpfUI::drawHeader(ImVec2 pos, ImVec2 size)
     std::snprintf(latTxt, sizeof(latTxt), "Latenz %.1f ms", totalMs);
     std::snprintf(latSub, sizeof(latSub), "(eng %.1f + bb %.1f ms)", engMs, bbMs);
 
-    const float rightX = pos.x + size.x - 10.0f;
+    const float rightX = pos.x + size.x - kBandPadX;
     float x = rightX;
 
     if (size.x > 900.0f)
@@ -607,7 +639,7 @@ void PitchLabDpfUI::drawHeader(ImVec2 pos, ImVec2 size)
         char build[96];
         std::snprintf(build, sizeof(build), "v%s · %.8s%s", PL_BUILD_VERSION,
                       PL_BUILD_GIT_HASH, PL_BUILD_GIT_DIRTY ? " dirty" : "");
-        textRight(dl, ImVec2(rightX, pos.y + 9.0f), t.textMuted, build, 9.5f,
+        textRight(dl, ImVec2(rightX, pos.y + 19.0f), t.textMuted, build, 9.5f,
                   monoFont());
         x = rightX - textWidth(build, 9.5f, monoFont()) - 14.0f;
     }
@@ -618,9 +650,9 @@ void PitchLabDpfUI::drawHeader(ImVec2 pos, ImVec2 size)
             ? clampf(plugin->telemetry().getPeakOut(), 0.0f, 1.0f) : 0.0f;
         const float mw = 52.0f;
         text(dl, ImVec2(x - mw, pos.y + 9.0f), t.textMuted, "OUT", 9.0f, monoFont());
-        meter(dl, ImVec2(x - mw, pos.y + 22.0f), ImVec2(x - mw + mw - 2.0f, pos.y + 28.0f),
+        meter(dl, ImVec2(x - mw, pos.y + 23.0f), ImVec2(x - mw + mw - 2.0f, pos.y + 29.0f),
               peak, t.emerald, t.bgInput, false);
-        meter(dl, ImVec2(x - mw, pos.y + 30.0f), ImVec2(x - mw + mw - 2.0f, pos.y + 36.0f),
+        meter(dl, ImVec2(x - mw, pos.y + 31.0f), ImVec2(x - mw + mw - 2.0f, pos.y + 37.0f),
               peak, t.emerald, t.bgInput, false);
         x -= mw + 12.0f;
     }
@@ -633,28 +665,29 @@ void PitchLabDpfUI::drawHeader(ImVec2 pos, ImVec2 size)
         const float bw = textWidth("SWAP 15 ms", 10.5f, monoFont()) + 10.0f;
         const ImVec2 bmin(x - bw, pos.y + 13.0f);
         badge(dl, bmin, "SWAP 15 ms", ac(t.amber, a), ac(t.amber, 0.16f),
-              ac(t.amber, 0.55f), 17.0f);
+              ac(t.amber, 0.55f), 22.0f);
         x -= bw + 8.0f;
     }
 
-    /* Latency pill. */
+    /* Latency pill: 32 px high so the two text rows have 4 px breathing room. */
     {
         const float w = std::max(textWidth(latTxt, 10.5f, monoFont()),
-                                 textWidth(latSub, 9.0f, monoFont())) + 12.0f;
+                                 textWidth(latSub, 9.0f, monoFont())) + 20.0f;
         const ImVec2 p(x - w, pos.y + 8.0f);
-        panel(dl, p, ImVec2(p.x + w, p.y + 28.0f), t.bgInput, t.border, 2.0f, 1.0f);
-        text(dl, ImVec2(p.x + 6.0f, p.y + 2.0f), t.text, latTxt, 10.5f, monoFont());
-        text(dl, ImVec2(p.x + 6.0f, p.y + 15.0f), t.textMuted, latSub, 9.0f,
+        panel(dl, p, ImVec2(p.x + w, p.y + 32.0f), t.bgInput, t.border, 2.0f, 1.0f);
+        text(dl, ImVec2(p.x + 10.0f, p.y + 4.0f), t.text, latTxt, 10.5f,
+             monoFont());
+        text(dl, ImVec2(p.x + 10.0f, p.y + 18.0f), t.textMuted, latSub, 9.0f,
              monoFont());
         x -= w + 8.0f;
     }
 
     /* Sample-rate pill. */
     {
-        const float w = textWidth(srTxt, 10.5f, monoFont()) + 12.0f;
-        const ImVec2 p(x - w, pos.y + 13.0f);
-        panel(dl, p, ImVec2(p.x + w, p.y + 18.0f), t.bgInput, t.border, 2.0f, 1.0f);
-        text(dl, ImVec2(p.x + 6.0f, p.y + 2.0f), t.textSecond, srTxt, 10.5f,
+        const float w = textWidth(srTxt, 10.5f, monoFont()) + 20.0f;
+        const ImVec2 p(x - w, pos.y + 12.0f);
+        panel(dl, p, ImVec2(p.x + w, p.y + 24.0f), t.bgInput, t.border, 2.0f, 1.0f);
+        text(dl, ImVec2(p.x + 10.0f, p.y + 6.0f), t.textSecond, srTxt, 10.5f,
              monoFont());
     }
 }
@@ -686,8 +719,10 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
     };
 
     const float gap = 6.0f;
-    const float cardW = (size.x - 5.0f * gap) / 6.0f;
-    const float cardH = size.y - 2.0f;
+    const float innerX = pos.x + 6.0f;
+    const float innerW = size.x - 12.0f;
+    const float cardW = (innerW - 5.0f * gap) / 6.0f;
+    const float cardH = size.y - 12.0f;
     const bool compactChain = size.x < 900.0f;
 
     char v0[32], s0[64], v1[32], s1[64], v2[40], s2[64];
@@ -776,8 +811,9 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
     {
         const double wet = values[PL_PARAM_DRY_WET];
         std::snprintf(v5, sizeof(v5), "%.1f %% Wet", wet);
-        std::snprintf(s5, sizeof(s5), "%s · Spread %.0f%%",
-                      choiceLabel(PL_PARAM_VOICE_MIX), values[PL_PARAM_SPREAD]);
+        const int vmix = static_cast<int>(values[PL_PARAM_VOICE_MIX] + 0.5f);
+        std::snprintf(s5, sizeof(s5), "%s · Spread %.0f%%", voiceMixShort(vmix),
+                      values[PL_PARAM_SPREAD]);
     }
 
     const char* vals[6] = { v0, v1, v2, v3, v4, v5 };
@@ -785,8 +821,8 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
 
     for (int i = 0; i < 6; ++i)
     {
-        const ImVec2 pmin(pos.x + 1.0f + static_cast<float>(i) * (cardW + gap),
-                          pos.y + 1.0f);
+        const ImVec2 pmin(innerX + static_cast<float>(i) * (cardW + gap),
+                          pos.y + 6.0f);
         const ImVec2 pmax(pmin.x + cardW, pmin.y + cardH);
         const bool active = (chainActive_ == i);
         dl->AddRectFilled(pmin, pmax, active ? t.bgElevated : t.bgPanel, 3.0f);
@@ -795,21 +831,25 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
             dl->AddRectFilled(ImVec2(pmin.x, pmin.y), ImVec2(pmax.x, pmin.y + 2.0f),
                               colors[i]);
 
-        dl->PushClipRect(pmin, pmax, true);
-        led(dl, ImVec2(pmin.x + 10.0f, pmin.y + 11.0f), 2.8f, colors[i], true);
-        text(dl, ImVec2(pmin.x + 17.0f, pmin.y + 5.0f), t.textSecond,
+        const bool hasToggle = (i == 1 || i == 4);
+        const ImVec2 togSize(42.0f, 18.0f);
+        const ImVec2 togMin(pmax.x - 10.0f - togSize.x, pmin.y + 8.0f);
+
+        /* Uniform inner padding; the right inset keeps text clear of the
+         * border and, for cards 1/4, of the toggle badge. */
+        const float clipRight = hasToggle ? (togMin.x - 6.0f) : (pmax.x - 10.0f);
+        dl->PushClipRect(ImVec2(pmin.x + 2.0f, pmin.y + 2.0f),
+                         ImVec2(clipRight, pmax.y - 4.0f), true);
+        led(dl, ImVec2(pmin.x + 13.0f, pmin.y + 14.0f), 2.8f, colors[i], true);
+        text(dl, ImVec2(pmin.x + 21.0f, pmin.y + 8.0f), t.textSecond,
              compactChain ? titlesShort[i] : titles[i], 10.0f);
 
-        text(dl, ImVec2(pmin.x + 8.0f, pmin.y + 21.0f), colors[i], vals[i],
+        text(dl, ImVec2(pmin.x + 10.0f, pmin.y + 27.0f), colors[i], vals[i],
              11.0f, monoFont());
         if (!compactChain)
-            text(dl, ImVec2(pmin.x + 8.0f, pmin.y + 38.0f), t.textMuted, subs[i],
+            text(dl, ImVec2(pmin.x + 10.0f, pmin.y + 46.0f), t.textMuted, subs[i],
                  9.0f, monoFont());
         dl->PopClipRect();
-
-        const bool hasToggle = (i == 1 || i == 4);
-        const ImVec2 togMin(pmax.x - 48.0f, pmin.y + 4.0f);
-        const ImVec2 togSize(42.0f, 18.0f);
         const bool overToggle = hasToggle
             && ImGui::IsMouseHoveringRect(togMin,
                    ImVec2(togMin.x + togSize.x, togMin.y + togSize.y));
@@ -868,19 +908,21 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
     panel(dl, pos, ImVec2(pos.x + size.x, pos.y + size.y), t.bgPanel, t.border,
           3.0f, 1.0f);
 
-    const float avail = size.x - 20.0f;
+    const float kPadX = kBandPadX;
+    const float kSepPad = 12.0f;
+    const float avail = size.x - 2.0f * kPadX - 5.0f * (2.0f * kSepPad);
     const bool narrow = size.x < 950.0f;
-    const float gap = 8.0f;
-    float x = pos.x + 10.0f;
-    const float y = pos.y + 3.0f;
-    const float ctrlY = y + 21.0f;
-    const float ctrlH = 26.0f;
+    float x = pos.x + kPadX;
+    const float y = pos.y + 10.0f;
+    const float ctrlY = pos.y + 34.0f;
+    const float ctrlH = 28.0f;
     const float labelSize = narrow ? 10.5f : 11.0f;
 
     auto sep = [&]() {
-        dl->AddLine(ImVec2(x, pos.y + 6.0f), ImVec2(x, pos.y + size.y - 6.0f),
+        const float sx = x + kSepPad;
+        dl->AddLine(ImVec2(sx, pos.y + 10.0f), ImVec2(sx, pos.y + size.y - 10.0f),
                     t.border, 1.0f);
-        x += gap;
+        x += 2.0f * kSepPad;
     };
 
     auto labelWithHelp = [&](const char* label, const char* id, const char* tip) {
@@ -891,15 +933,15 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
 
     /* Pitch Source: four equal cells filling the column. */
     {
-        const float w = avail * 0.19f;
+        const float w = avail * 0.20f;
         labelWithHelp(narrow ? "SOURCE" : "PITCH SOURCE", "qbHelpSource",
                       "FREE = fester Faktor, In 2 = Referenz, Mono/Poly = MIDI.");
         int cur = static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
         if (cur < 0) cur = 0;
         if (cur > 3) cur = 3;
         static const char* const qbSources[4] = { "FREE", "In 2", "Mono", "Poly" };
-        if (segmented("qbSource", ImVec2(x + 3.0f, ctrlY),
-                      ImVec2(w - 6.0f, ctrlH), qbSources, 4, &cur, t.cyan))
+        if (segmented("qbSource", ImVec2(x, ctrlY),
+                      ImVec2(w, ctrlH), qbSources, 4, &cur, t.cyan))
             setParamValue(PL_PARAM_PITCH_SOURCE, static_cast<float>(cur));
         x += w;
     }
@@ -914,7 +956,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
         float v = values[PL_PARAM_PITCH_SEMITONES];
         char val[24];
         std::snprintf(val, sizeof(val), narrow ? "%+.2f" : "%+.2f st", v);
-        const float r = clampf(w * 0.18f, 16.0f, 21.0f);
+        const float r = clampf(w * 0.16f, 15.0f, 18.0f);
         const float cy = ctrlY + ctrlH * 0.5f;
         bool began = false, ended = false;
         const bool kc = knob("qbPitch", ImVec2(x + r + 2.0f, cy), r, &v,
@@ -950,7 +992,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
 
     /* Formant: three equal cells filling the column. */
     {
-        const float w = avail * 0.16f;
+        const float w = avail * 0.18f;
         labelWithHelp("FORMANT", "qbHelpFormant",
                       "Formant-Modus: Aus, Bewahren oder Entfernen.");
         if (!narrow)
@@ -964,8 +1006,8 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
         if (cur < 0) cur = 0;
         if (cur > 2) cur = 2;
         static const char* const qbFormant[3] = { "Aus", "Bew.", "Entf." };
-        if (segmented("qbFormant", ImVec2(x + 3.0f, ctrlY),
-                      ImVec2(w - 6.0f, ctrlH), qbFormant, 3, &cur, t.violet))
+        if (segmented("qbFormant", ImVec2(x, ctrlY),
+                      ImVec2(w, ctrlH), qbFormant, 3, &cur, t.violet))
             setParamValue(PL_PARAM_FORMANT_MODE, static_cast<float>(cur));
         x += w;
     }
@@ -973,7 +1015,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
 
     /* Beatbox bypass. */
     {
-        const float w = avail * 0.14f;
+        const float w = avail * 0.16f;
         labelWithHelp(narrow ? "BEATBOX" : "BEATBOX BYPASS", "qbHelpBeatbox",
                       "Trennt perkussive Anteile vor dem Pitch-Shifter.");
         const PL_ParamDesc* d = pl_params_at(PL_PARAM_BEATBOX_BYPASS);
@@ -989,13 +1031,13 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
 
     /* Dry/Wet knob with readout beside it. */
     {
-        const float w = avail * 0.14f;
+        const float w = avail * 0.15f;
         labelWithHelp("DRY/WET", "qbHelpDryWet",
                       "0 % = nur Dry, 100 % = nur Wet.");
         float v = values[PL_PARAM_DRY_WET];
         char val[24];
         std::snprintf(val, sizeof(val), "%.1f %%", v);
-        const float r = clampf(w * 0.18f, 16.0f, 21.0f);
+        const float r = clampf(w * 0.16f, 15.0f, 18.0f);
         const float cy = ctrlY + ctrlH * 0.5f;
         bool began = false, ended = false;
         const bool kc = knob("qbDryWet", ImVec2(x + r + 2.0f, cy), r, &v,
@@ -1032,8 +1074,8 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
     };
     const bool narrow = size.x < 980.0f;
 
-    float x = pos.x + 8.0f;
-    const float ty = pos.y + 3.0f;
+    float x = pos.x + kBandPadX;
+    const float ty = pos.y + 8.0f;
     ImGui::PushID("deckTabs");
     for (int i = 0; i < DeckCount; ++i)
     {
@@ -1064,7 +1106,7 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
         const float hw = textWidth(help, 10.5f) + 16.0f;
         const float mw = textWidth(matrixLabel, 10.5f, monoFont()) + 16.0f
                        + iconW;
-        float bx = pos.x + size.x - 8.0f - mw;
+        float bx = pos.x + size.x - kBandPadX - mw;
         ImGui::PushID("deckUtils");
         if (segButton(dl, "##matrix", ImVec2(bx, ty), ImVec2(mw, 26.0f),
                       matrixLabel, false, t.cyan))
@@ -1088,17 +1130,29 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
         ImGui::PopID();
     }
 
-    const ImVec2 content(pos.x + 8.0f, pos.y + 32.0f);
-    const ImVec2 csize(size.x - 16.0f, size.y - 38.0f);
+    /* Subtle divider under the deck tab strip. */
+    dl->AddLine(ImVec2(pos.x + 1.0f, pos.y + 41.0f),
+                ImVec2(pos.x + size.x - 1.0f, pos.y + 41.0f),
+                ac(t.border, 0.7f), 1.0f);
+
+    const ImVec2 content(pos.x + kBandPadX, pos.y + 50.0f);
+    const ImVec2 csize(size.x - 2.0f * kBandPadX, size.y - 62.0f);
     if (csize.y < 30.0f)
         return;
     drawDeckTabContent(content, csize);
 }
 
+float PitchLabDpfUI::cardContentWidth() const
+{
+    /* Identical 14 px inner margins on both sides of every deck card; also
+     * respects a scrollbar when the window is shrunk. */
+    return std::max(120.0f, ImGui::GetContentRegionAvail().x);
+}
+
 void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
 {
     const Theme& t = theme();
-    const float gap = 8.0f;
+    const float gap = 10.0f;
 
     if (deckTab_ == DeckEngine)
     {
@@ -1115,7 +1169,8 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
         if (beginCard("##engL", pos, ImVec2(w1, size.y), "Klangmotor-Auswahl",
                       t.cyan, latBadge, t.cyan))
         {
-            drawMotorCombo(w1 - 40.0f);
+            const float cw = cardContentWidth();
+            drawMotorCombo(cw);
 
             const char* desc = "Waehlt den Pitch-Algorithmus der aktiven Stimmen.";
             switch (motor)
@@ -1131,7 +1186,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
             default: desc = "Multi-Res FFT: langes Tiefband plus kurzes "
                             "Hochband mit live ziehbarer Split-Frequenz."; break;
             }
-            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w1 - 34.0f);
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
             ImGui::TextColored(toVec4(t.textSecond), "%s", desc);
             ImGui::PopTextWrapPos();
 
@@ -1168,7 +1223,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
         if (beginCard("##engR", ImVec2(pos.x + w1 + gap, pos.y),
                       ImVec2(w2, size.y), "Kontext-Slot", t.cyan, paramTitle, t.cyan))
         {
-            const float cw = w2 - 30.0f;
+            const float cw = cardContentWidth();
             if (motor == 0 || motor == 4)
             {
                 drawLabeledSegmented("FFT Size", PL_PARAM_FFT_SIZE, t.cyan, cw);
@@ -1259,7 +1314,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
         if (beginCard("##fmA", pos, ImVec2(w1, size.y), "Formant-Stufe", t.violet,
                       "Geteilte LPC / NN", t.violet))
         {
-            const float cw = w1 - 30.0f;
+            const float cw = cardContentWidth();
             drawLabeledSegmented("Formant Mode", PL_PARAM_FORMANT_MODE, t.violet, cw);
             drawLabeledCombo("Formant Model", PL_PARAM_FORMANT_MODEL, t.violet, cw);
             drawLabeledSlider("Formant Shift", PL_PARAM_FORMANT_SHIFT, t.violet,
@@ -1279,7 +1334,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                       "Pre-Stage: Beatbox / Stem-Separation", t.amber,
                       bbadge, t.amber))
         {
-            const float cw = w2 - 30.0f;
+            const float cw = cardContentWidth();
             drawLabeledCombo("Beatbox Bypass", PL_PARAM_BEATBOX_BYPASS, t.amber, cw);
             ImGui::Spacing();
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
@@ -1300,7 +1355,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
         if (beginCard("##vmA", pos, ImVec2(w1, size.y), "Pitch-Steuerung & Glide",
                       t.emerald, nullptr, t.emerald))
         {
-            const float cw = w1 - 30.0f;
+            const float cw = cardContentWidth();
             drawParamControl(PL_PARAM_PITCH_SOURCE, t.emerald, cw);
             drawLabeledCombo("Pitch Reference", PL_PARAM_PITCH_REFERENCE, t.emerald, cw);
             drawLabeledSlider("Fixed Ref. Note", PL_PARAM_FIXED_REFERENCE_NOTE,
@@ -1314,7 +1369,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
         if (beginCard("##vmB", p2, ImVec2(w2, size.y), "Voice-Pool & Stereo-Mix",
                       t.emerald, "Dry latenzkompensiert", t.emerald))
         {
-            const float cw = w2 - 30.0f;
+            const float cw = cardContentWidth();
             drawLabeledSlider("Max Voices", PL_PARAM_MAX_VOICES, t.emerald, cw);
             drawParamControl(PL_PARAM_VOICE_MIX, t.emerald, cw);
             drawLabeledSlider("Spread", PL_PARAM_SPREAD, t.emerald, cw, "%.1f %%");
@@ -1329,7 +1384,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
         if (beginCard("##miA", pos, ImVec2(w1, size.y), "MIDI-In Expressivitaet",
                       t.cyan, "CC1 · PB · AT · Vel", t.cyan))
         {
-            const float cw = w1 - 30.0f;
+            const float cw = cardContentWidth();
             drawLabeledSlider("Pitch-Wheel Range", PL_PARAM_PITCH_WHEEL_RANGE,
                               t.cyan, cw, "%.0f st");
             drawLabeledSlider("Velocity Depth", PL_PARAM_VELOCITY_DEPTH,
@@ -1343,7 +1398,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
         if (beginCard("##miB", p2, ImVec2(w2, size.y), "MIDI-Out (Audio -> MIDI)",
                       t.emerald, nullptr, t.emerald))
         {
-            const float cw = w2 - 30.0f;
+            const float cw = cardContentWidth();
             drawParamControl(PL_PARAM_MIDI_OUT_ENABLED, t.emerald, cw);
             drawLabeledSlider("MIDI Out Bend", PL_PARAM_BEND_RANGE, t.emerald,
                               cw, "%.0f st");
@@ -1361,7 +1416,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                   "Pitch-Detection (YIN / CMNDF)", t.cyan,
                   "0 smp Audiolatenz", t.cyan))
     {
-        const float cw = w1 - 30.0f;
+        const float cw = cardContentWidth();
         drawLabeledSlider("A4 Reference", PL_PARAM_A4, t.cyan, cw, "%.1f Hz");
         drawLabeledSlider("Pitch Min", PL_PARAM_PITCH_MIN_HZ, t.cyan, cw, "%.0f Hz");
         drawLabeledSlider("Pitch Max", PL_PARAM_PITCH_MAX_HZ, t.cyan, cw, "%.0f Hz");
@@ -1371,7 +1426,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
     if (beginCard("##detB", p2, ImVec2(w2, size.y), "Gating & Tracking", t.cyan,
                   "12 kHz intern", t.cyan))
     {
-        const float cw = w2 - 30.0f;
+        const float cw = cardContentWidth();
         drawLabeledSlider("Confidence Gate", PL_PARAM_CONFIDENCE_GATE, t.cyan,
                           cw, "%.2f");
         drawLabeledSlider("CMNDF Threshold", PL_PARAM_PITCH_THRESHOLD, t.cyan,
@@ -1797,11 +1852,11 @@ void PitchLabDpfUI::buildUi()
     const ImVec2 win = io.DisplaySize;
     dl->AddRectFilled(ImVec2(0.0f, 0.0f), win, t.bgOuter);
 
-    const float pad = 10.0f;
-    const float headerH = 44.0f;
-    const float chainH = 72.0f;
-    const float quickH = 72.0f;
-    const float gap = 8.0f;
+    const float pad = kOuterPad;
+    const float headerH = 48.0f;
+    const float chainH = 78.0f;
+    const float quickH = 78.0f;
+    const float gap = kSectionGap;
 
     float y = pad;
     const float w = win.x - 2.0f * pad;
@@ -1816,7 +1871,7 @@ void PitchLabDpfUI::buildUi()
     /* The visualization stage owns the vertical resize budget. The deck keeps
      * a comfortable preferred height; only on very short windows does it
      * shrink and become scrollable. */
-    const float deckPreferred = 300.0f;
+    const float deckPreferred = 310.0f;
     const float minStage = 230.0f;
     float deckH = std::min(deckPreferred, std::max(140.0f, avail - minStage));
     float stageH = avail - deckH;
@@ -1845,6 +1900,11 @@ void PitchLabDpfUI::buildUi()
 // ---------------------------------------------------------------------------
 void PitchLabDpfUI::onDisplay()
 {
+    /* The DGL window does not exist yet while the UI object is constructed;
+     * register the 16 ms frame timer on the first real frame instead. */
+    if (!frameTimerRegistered_)
+        frameTimerRegistered_ = getWindow().addIdleCallback(&frameTimer_, 16);
+
 #ifdef DGL_USE_OPENGL3
     const DGL_NAMESPACE::OpenGL3GraphicsContext& gl3 =
         static_cast<const DGL_NAMESPACE::OpenGL3GraphicsContext&>(getGraphicsContext());
@@ -1863,8 +1923,10 @@ void PitchLabDpfUI::onDisplay()
     double dt = tt - lastFrameTime;
     lastFrameTime = tt;
     if (dt <= 0.0 || dt > 0.25)
-        dt = 1.0 / 60.0;
+        dt = 1.0 / kTargetFps;
     io.DeltaTime = static_cast<float>(dt);
+
+    repaintScheduled_ = false;
 
     ImGui_ImplOpenGL3_NewFrame();
     ImGui::NewFrame();
@@ -1882,7 +1944,31 @@ void PitchLabDpfUI::onDisplay()
 
 void PitchLabDpfUI::uiIdle()
 {
-    repaint();
+    requestThrottledRepaint();
+}
+
+void PitchLabDpfUI::requestThrottledRepaint()
+{
+    const double now = nowSeconds();
+
+    if (repaintScheduled_)
+    {
+        /* A host may drop the expose event (e.g. window minimised); recover
+         * cleanly instead of staying stuck forever. */
+        if (now - lastRepaintRequest_ < 0.25)
+            return;
+        repaintScheduled_ = false;
+    }
+
+    /* The 16 ms window timer fires slightly before the exact 16.67 ms
+     * budget; a 1 ms tolerance prevents a 30 Hz beat (every second tick). */
+    if (now - lastRepaintTime_ >= kFrameIntervalSec - 0.001)
+    {
+        lastRepaintTime_ = now;
+        lastRepaintRequest_ = now;
+        repaintScheduled_ = true;
+        repaint();
+    }
 }
 
 void PitchLabDpfUI::applyModifiers(uint mod)
@@ -1939,6 +2025,7 @@ bool PitchLabDpfUI::onMouse(const MouseEvent& ev)
                         static_cast<float>(ev.pos.getY()));
     if (button >= 0)
         io.AddMouseButtonEvent(button, ev.press);
+    requestThrottledRepaint();
     return true;
 }
 
@@ -1948,6 +2035,7 @@ bool PitchLabDpfUI::onMotion(const MotionEvent& ev)
     ImGui::SetCurrentContext(context);
     ImGui::GetIO().AddMousePosEvent(static_cast<float>(ev.pos.getX()),
                                     static_cast<float>(ev.pos.getY()));
+    requestThrottledRepaint();
     return true;
 }
 
@@ -1960,6 +2048,7 @@ bool PitchLabDpfUI::onScroll(const ScrollEvent& ev)
                         static_cast<float>(ev.pos.getY()));
     io.AddMouseWheelEvent(static_cast<float>(ev.delta.getX()),
                           static_cast<float>(ev.delta.getY()));
+    requestThrottledRepaint();
     return true;
 }
 
@@ -1969,6 +2058,7 @@ bool PitchLabDpfUI::onKeyboard(const KeyboardEvent& ev)
     ImGui::SetCurrentContext(context);
     applyModifiers(ev.mod);
     handleKey(ev.key, ev.press);
+    requestThrottledRepaint();
     return true;
 }
 
@@ -1977,6 +2067,7 @@ bool PitchLabDpfUI::onCharacterInput(const CharacterInputEvent& ev)
     if (context == nullptr) return false;
     ImGui::SetCurrentContext(context);
     ImGui::GetIO().AddInputCharacter(static_cast<unsigned int>(ev.character));
+    requestThrottledRepaint();
     return true;
 }
 
@@ -1984,6 +2075,7 @@ void PitchLabDpfUI::parameterChanged(uint32_t index, float value)
 {
     if (index < static_cast<uint32_t>(PL_PARAM_COUNT))
         values[index] = value;
+    requestThrottledRepaint();
 }
 
 void PitchLabDpfUI::stateChanged(const char* key, const char* value)

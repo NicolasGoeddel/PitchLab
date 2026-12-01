@@ -68,6 +68,7 @@ private:
 
     static constexpr int kHistoryCapacity = 420;
     static constexpr int kFftSize = 2048;
+    static constexpr int kBins = kFftSize / 2 + 1;
     static constexpr int kWfW = 256;
     static constexpr int kWfH = 128;
 
@@ -80,6 +81,11 @@ private:
     void pushHistory(const PL_UiState& ui, float percRms);
     void ensureFft();
     void computeSpectra(DpfVizHost& host, const PL_UiState& ui);
+    void computeLpcEnvelopeDb(const float* k, int order, double sr,
+                              float* outBinsDb);
+    void rebuildTables(double sr);
+    void decayToFloor(float alpha);
+    bool allAtFloor() const;
     void ensureWaterfallTexture();
     void uploadWaterfallColumn(DpfVizHost& host, int source);
     ImU32 waterfallColor(float db01) const;
@@ -103,9 +109,39 @@ private:
     float  window_[kFftSize] = {};
     float  fftIn_[kFftSize] = {};
     float  fftOut_[kFftSize] = {};
-    float  specInDb_[kFftSize / 2 + 1] = {};
-    float  specOutDb_[kFftSize / 2 + 1] = {};
+    float  specInDb_[kBins] = {};
+    float  specOutDb_[kBins] = {};
+
+    /* Smoothed display data (framerate independent 1-pole, ~100 ms). */
+    float  specInSm_[kBins] = {};
+    float  specOutSm_[kBins] = {};
+    float  envSrcRawDb_[kBins] = {};
+    float  envNnRawDb_[kBins] = {};
+    float  envSrcSm_[kBins] = {};
+    float  envNnSm_[kBins] = {};
     bool   haveSpectrum_ = false;
+    bool   specSmoothInit_ = false;
+    bool   envSmoothInit_ = false;
+    bool   nnSmInit_ = false;
+
+    /* Precomputed tables (rebuilt only when the sample rate changes). */
+    float  deemphDb_[kBins] = {};
+    float  specCurveBin0_[281] = {};
+    float  specCurveBin1_[281] = {};
+    float  specCurveFrac_[281] = {};
+    int    wfBin_[kWfH] = {};
+    int    xrayBandBin0_[40] = {};
+    int    xrayBandBin1_[40] = {};
+    double tableSr_ = -1.0;
+    double deemphSr_ = -1.0;
+
+    /* New-audio dirty tracking + silence decay. */
+    uint32_t lastSpecWritePos_ = 0;
+    uint32_t lastWfWritePos_ = 0;
+    double lastAudioTime_ = 0.0;
+    double lastWfColumnTime_ = 0.0;
+    bool   curvesAtFloor_ = false;
+    float  lastDt_ = 1.0f / 60.0f;
 
     /* Waterfall GL texture. */
     uint32_t tex_ = 0;
