@@ -75,9 +75,20 @@ auf Branch `feat/package-i2-dpf-lab-ui`:
   Karten-Titel sind uppercase und größer; der Engine-Kontext-Slot zeigt
   `"<Motor> - Parameter"`; die Spectrum-Legende nutzt volle Labels
   (`In`, `Out`, `Src-k64`, `NN-k64`) ohne Überlappung mit `FFT Bins`;
-  die Klaviatur nutzt bei kleiner Bühne ein Zwei-Oktaven-Range-Fitting;
   Help-/Matrix-Modals sind mindestgrößen-tauglich. Golden-/Referenzdateien
   wurden nicht neu erzeugt.
+- **Nachschlag Höhe/Piano-Roll/Hilfe:** Beim vertikalen Skalieren wächst und
+  schrumpft jetzt die Bühne; Quick-Bar und Modul-Tabs behalten ihre
+  Vorzugshöhe (Bühne min. 230 px, Tabs max. 300 px). Der Piano-Roll ist über
+  Mausrad und eine eigene Scroll-Leiste im Bereich `C1..C7` verschiebbar, die
+  sichtbaren Oktaven richten sich nach der Bühnhöhe (24 bzw. 36 Halbtöne).
+  Hilfe- und Parameter-Matrix-Fenster haben Innenabstand (14/12 px außen,
+  10/8 px je Karte); die Hilfe zeigt je Parameter eine Karte mit Name, ID,
+  aktuellem Wert als Badge, Beschreibung, Gültigkeitshinweis und
+  `Live Auto`/`Live Ctrl`. Dabei behoben: der `BeginChild`-Block der Karten
+  beendete das Kindfenster nur im sichtbaren Fall, was ImGuis ID-Stack
+  zerlegte (`PopID() too many times`, Assert beim Öffnen der Hilfe) — jetzt
+  wird `EndChild()` immer aufgerufen.
 - **Validatoren:** `lv2lint` meldet die DPF-typischen UI-Warnungen
   (`instance-access`, `data-access`, Monolith) und die
   KXStudio-`NonAutomatable`-Port-Property als nicht valid. `clap-validator`

@@ -52,10 +52,10 @@ struct Rect
     float x, y, w, h;
 };
 
-float noteToY(double midi, Rect r)
+float noteToY(double midi, Rect r, int lo, int hi)
 {
-    const double lo = 24.0, hi = 96.0;
-    const double t = (midi - lo) / (hi - lo);
+    const double t = (midi - static_cast<double>(lo))
+                   / static_cast<double>(std::max(1, hi - lo));
     return r.y + (1.0f - clampf(static_cast<float>(t), 0.0f, 1.0f)) * r.h;
 }
 
@@ -465,39 +465,38 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
     const float kbdW = clampf(size.x * 0.085f, 62.0f, 96.0f);
+    const float sbW = 9.0f;
     const ImVec2 kbdMin(pos.x + 4.0f, pos.y + 4.0f);
     const ImVec2 kbdMax(kbdMin.x + kbdW, pos.y + size.y - 4.0f);
     const ImVec2 tlMin(kbdMax.x + 8.0f, kbdMin.y);
-    const ImVec2 tlMax(pos.x + size.x - 4.0f, kbdMax.y);
+    const ImVec2 tlMax(pos.x + size.x - 4.0f - (sbW + 6.0f), kbdMax.y);
+    const ImVec2 sbMin(tlMax.x + 6.0f, kbdMin.y);
+    const ImVec2 sbMax(sbMin.x + sbW, kbdMax.y);
 
     panel(dl, kbdMin, kbdMax, t.bgInput, t.border, 3.0f, 1.0f);
     panel(dl, tlMin, tlMax, t.bgInput, t.border, 3.0f, 1.0f);
 
     const float h = kbdMax.y - kbdMin.y;
 
-    /* Range-fitting: a full C2..C6 keyboard is only usable when the stage is
-     * tall. On the default/min window show two octaves around the detected or
-     * currently sounding note. */
-    int loNote = 36, hiNote = 84;
-    if (h < 300.0f)
+    /* The visible pitch window is scrollable over C1..C7. The wheel and the
+     * scrollbar on the right move the window, so the keyboard is not limited
+     * to the current C3..C5 view. */
+    ImGuiIO& io = ImGui::GetIO();
+    if (!ImGui::IsAnyItemActive()
+        && ImGui::IsMouseHoveringRect(ImVec2(pos.x, pos.y),
+                                      ImVec2(pos.x + size.x, pos.y + size.y)))
     {
-        int center = 60;
-        if (ui.voiced && ui.note >= 0)
-            center = ui.note;
-        else
-        {
-            for (int v = 0; v < 16; ++v)
-                if (ui.voiceState[v] != 0 && ui.voiceNote[v] >= 0)
-                {
-                    center = ui.voiceNote[v];
-                    break;
-                }
-        }
-        loNote = (center / 12) * 12 - 12;
-        if (loNote < 24) loNote = 24;
-        if (loNote > 72) loNote = 72;
-        hiNote = loNote + 24;
+        pitchScroll_ = clampf(pitchScroll_ - io.MouseWheel * 0.04f, 0.0f, 1.0f);
     }
+
+    const int fullLo = 24, fullHi = 96;
+    const int visibleSemis = (h >= 300.0f) ? 36 : 24;
+    const int scrollSpan = std::max(1, (fullHi - fullLo) - visibleSemis);
+    int loNote = fullLo + static_cast<int>(std::lround(
+        clampf(pitchScroll_, 0.0f, 1.0f) * static_cast<float>(scrollSpan)));
+    if (loNote > fullHi - visibleSemis)
+        loNote = fullHi - visibleSemis;
+    int hiNote = loNote + visibleSemis;
 
     int whiteNotes[64];
     int nWhite = 0;
@@ -601,10 +600,10 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
     const Rect trr { trx, tlMin.y + 6.0f, trw,
                      (tlMax.y - 8.0f) - (tlMin.y + 6.0f) };
 
-    for (int oct = 2; oct <= 6; ++oct)
+    int firstC = ((loNote + 11) / 12) * 12;
+    for (int note = firstC; note <= hiNote; note += 12)
     {
-        const int note = 12 * (oct + 1);
-        const float y = static_cast<float>(noteToY(note, trr));
+        const float y = static_cast<float>(noteToY(note, trr, loNote, hiNote));
         dl->AddLine(ImVec2(trr.x, y), ImVec2(trr.x + trr.w, y),
                     ac(t.border, 0.55f), 1.0f);
         char nm[8];
@@ -625,7 +624,9 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
 
     auto midiY = [&](double hz) {
         const double m = hzToMidi(hz, a4 > 0.0 ? a4 : 440.0);
-        const float tt = static_cast<float>((m - 24.0) / (96.0 - 24.0));
+        const float tt = static_cast<float>(
+            (m - static_cast<double>(loNote))
+            / static_cast<double>(std::max(1, hiNote - loNote)));
         return trr.y + (1.0f - clampf(tt, 0.0f, 1.0f)) * trr.h;
     };
 
@@ -668,7 +669,8 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
             if (s.voiceMidi[v] < 0.0f)
                 continue;
             const float y = trr.y + (1.0f - clampf(
-                static_cast<float>((s.voiceMidi[v] - 24.0f) / 72.0f),
+                static_cast<float>((s.voiceMidi[v] - static_cast<float>(loNote))
+                    / static_cast<float>(std::max(1, hiNote - loNote))),
                 0.0f, 1.0f)) * trr.h;
             dl->AddLine(ImVec2(x - 1.4f, y), ImVec2(x + 1.4f, y),
                         ac(t.emerald, 0.85f), 2.0f);
@@ -684,6 +686,31 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         const float x = trr.x + trr.w - static_cast<float>(k) * xStep;
         dl->AddLine(ImVec2(x, trr.y + trr.h - 10.0f),
                     ImVec2(x, trr.y + trr.h), ac(t.amber, 0.75f), 1.5f);
+    }
+
+    /* Vertical scrollbar for the visible C1..C7 pitch window. */
+    {
+        const float trackH = h;
+        const float thumbH = std::max(24.0f,
+            trackH * static_cast<float>(visibleSemis)
+            / static_cast<float>(fullHi - fullLo));
+        const float thumbY = sbMin.y
+            + (trackH - thumbH) * clampf(pitchScroll_, 0.0f, 1.0f);
+        panel(dl, sbMin, sbMax, t.bgInput, t.border, 3.0f, 1.0f);
+        dl->AddRectFilled(ImVec2(sbMin.x + 2.0f, thumbY),
+                          ImVec2(sbMax.x - 2.0f, thumbY + thumbH),
+                          t.borderStrong, 3.0f);
+
+        ImGui::PushID("pitchScrollbar");
+        ImGui::SetCursorScreenPos(sbMin);
+        ImGui::InvisibleButton("##track", ImVec2(sbW, trackH));
+        if (ImGui::IsItemActive())
+        {
+            const float rel = (io.MousePos.y - sbMin.y - thumbH * 0.5f)
+                            / std::max(1.0f, trackH - thumbH);
+            pitchScroll_ = clampf(rel, 0.0f, 1.0f);
+        }
+        ImGui::PopID();
     }
 
     /* Legend. */

@@ -45,65 +45,15 @@ const char* tabName(int tab)
     }
 }
 
-const char* helpText(int tab)
+const char* tabHelpSummary(int tab)
 {
     switch (tab)
     {
-    case 0:
-        return
-        "Klangmotor: waehlt den Pitch-Algorithmus. Ein Wechsel ist strukturell "
-        "und wird mit einem 15-ms-Crossfade klickfrei getauscht.\n\n"
-        "FFT Size / Oversampling: nur fuer Phase Vocoder und Multi-Res FFT. "
-        "Groessere FFT = bessere Tieffrequenz-Aufloesung, aber mehr Latenz.\n\n"
-        "Phase-Lock (UI): 0 = aus, 1 = Phase-Lock, 2 = Gebiet. Kein Host-Parameter, "
-        "damit der A/B-Null-Vergleich unberuehrt bleibt.\n\n"
-        "Multi-Res: kurze Hochband-FFT plus live ziehbare Split-Frequenz. "
-        "'Auto' setzt 4096 / Auto / 1400 Hz.\n\n"
-        "Pitch-Sync FFT: die Fensterlaenge (5..200 ms) bestimmt direkt die Latenz. "
-        "PSOLA und WSOLA arbeiten im Zeitbereich und haben keine FFT-Parameter.";
-    case 1:
-        return
-        "Formant Mode: Aus = neutral, Bewahren = Spektralhuellkurve bleibt stehen, "
-        "Entfernen = Huellkurve wird herausgefiltert.\n\n"
-        "Formant Model: Nativ (LPC) oder ein einkompiliertes NN-Modell. Der "
-        "Modellwechsel ist live und klickfrei; er wirkt nur bei 'Bewahren' und "
-        "ausserhalb des Phase Vocoders.\n\n"
-        "Formant Shift: 100 % = Formanten fix, 0 % = sie wandern mit der Tonhoehe.\n\n"
-        "Formant Amount: Praegestaerke der Formant-Stufe (0 % = neutral).\n\n"
-        "LPC Order: Filterordnung der Huellkurven-Analyse (4..64). 64 ist fuer "
-        "die NN-Modelle optimal.\n\n"
-        "Beatbox Bypass: trennt Kicks/Snares/HiHats vor dem Pitch-Shifter ab. "
-        "Aus = 0 ms Extra-Latenz; Nativ/NN = +21,3 ms und der klassische "
-        "TransientBypass pausiert.";
-    case 2:
-        return
-        "Pitch Source: FREE (fester Faktor), Input 2 (Referenz-Tonhoehe), "
-        "MIDI_MONO und MIDI_POLY (Noten aus MIDI).\n\n"
-        "Pitch Reference: Snap to Note, Follow Input oder Fixed A4 (nur MIDI).\n\n"
-        "Pitch / Offset: in FREE der absolute Halbton-Abstand, sonst ein "
-        "additiver Offset.\n\n"
-        "Glide: Glaettungszeit fuer Tonhoehenwechsel (0 = aus).\n\n"
-        "Max Voices: nur in MIDI_POLY wirksam. Voice Mix normiert die Summe "
-        "(1/N, 1/sqrt(N) oder AUTO_AGC).\n\n"
-        "Spread: tonhoehenabhaengiges Stereo-Panning (nur bei mindestens zwei "
-        "Stimmen hoerbar). Dry/Wet: 0 % = nur Dry, 100 % = nur Wet.";
-    case 3:
-        return
-        "Pitch-Wheel Range: Bereich des eingehenden Pitch-Wheels in Halbtoenen "
-        "(0 = aus).\n\n"
-        "Velocity Depth: quadratische Lautstaerkekurve je Stimme (nur MIDI-Modi).\n\n"
-        "Mod Depth: maximale Vibrato-Tiefe fuer CC1 und Aftertouch.\n\n"
-        "Aftertouch: Aus, Lautstaerke oder Vibrato (Channel- und Poly-Aftertouch).\n\n"
-        "MIDI Out: sendet die erkannte Eingangs-Tonhoehe als Note plus "
-        "Pitch-Bend. Bend Range, Velocity Floor und Ceiling gelten nur dann.";
-    default:
-        return
-        "A4 Reference: Kammerton fuer Detektion, Notenraster und MIDI-Out.\n\n"
-        "Pitch Min / Max: Suchgrenzen der Tonhoehenerkennung. Fuer Gesang spart "
-        "eine untere Grenze um 60..80 Hz Fehltrigger.\n\n"
-        "Confidence Gate: Mindest-Konfidenz, damit ein Ton als 'voiced' gilt.\n\n"
-        "CMNDF Threshold: YIN-Schwelle fuer die Periodenwahl.\n\n"
-        "Tracking: Zeitkonstante der f0-Glaettung (< 1 flinker, > 1 ruhiger).";
+    case 0: return "Klangmotor, FFT-Fenster, Multi-Res und Phase-Lock.";
+    case 1: return "Formant-Stufe, LPC-Praegung und Beatbox-Vorverarbeitung.";
+    case 2: return "Pitch-Quelle, Stimmenpool, Glide und Stereo-Mix.";
+    case 3: return "MIDI-Expressivitaet, Aftertouch und Audio-zu-MIDI.";
+    default: return "Tonhoehenerkennung, Gating und Tracking.";
     }
 }
 
@@ -1435,6 +1385,74 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
 // ---------------------------------------------------------------------------
 // Modals
 // ---------------------------------------------------------------------------
+void PitchLabDpfUI::paramValueText(int index, char* out, std::size_t n) const
+{
+    if (out == nullptr || n == 0)
+        return;
+    const PL_ParamDesc* d = pl_params_at(index);
+    if (d == nullptr)
+    {
+        std::snprintf(out, n, "-");
+        return;
+    }
+    if (d->type == PL_PARAM_CHOICE)
+        std::snprintf(out, n, "%s", choiceLabel(index));
+    else if (d->type == PL_PARAM_BOOL)
+        std::snprintf(out, n, "%s", values[index] > 0.5f ? "An" : "Aus");
+    else if (d->type == PL_PARAM_INT)
+    {
+        const int v = static_cast<int>(std::lround(values[index]));
+        if (index == PL_PARAM_FIXED_REFERENCE_NOTE)
+        {
+            char nm[8];
+            noteName(v, nm, sizeof(nm));
+            std::snprintf(out, n, "%s (%d)", nm, v);
+        }
+        else
+            std::snprintf(out, n, "%d", v);
+    }
+    else if (d->unit != nullptr && d->unit[0] != '\0')
+        std::snprintf(out, n, "%.2f %s", values[index], d->unit);
+    else
+        std::snprintf(out, n, "%.2f", values[index]);
+}
+
+const char* PitchLabDpfUI::paramContextHint(int index) const
+{
+    switch (index)
+    {
+    case PL_PARAM_FFT_SIZE:
+    case PL_PARAM_OVERSAMPLING:
+        return "Nur Phase Vocoder / Multi-Res FFT";
+    case PL_PARAM_PSYNC_WINDOW_MS:
+        return "Nur bei Pitch-Sync FFT";
+    case PL_PARAM_MULTIRES_SHORT_FFT:
+    case PL_PARAM_MULTIRES_SPLIT_HZ:
+        return "Nur bei Multi-Res FFT";
+    case PL_PARAM_FORMANT_MODEL:
+        return "Nur bei Formant = Bewahren (Nicht-Vocoder)";
+    case PL_PARAM_FORMANT_SHIFT:
+    case PL_PARAM_FORMANT_MIX:
+    case PL_PARAM_LPC_ORDER:
+        return "Nur bei Formant != Aus";
+    case PL_PARAM_PITCH_REFERENCE:
+        return "Nur in MIDI_MONO / MIDI_POLY";
+    case PL_PARAM_FIXED_REFERENCE_NOTE:
+        return "Nur bei Pitch Reference = Fixed A4";
+    case PL_PARAM_MAX_VOICES:
+    case PL_PARAM_SPREAD:
+        return "Nur in MIDI_POLY";
+    case PL_PARAM_VELOCITY_DEPTH:
+        return "Nur in MIDI_MONO / MIDI_POLY";
+    case PL_PARAM_BEND_RANGE:
+    case PL_PARAM_VELOCITY_FLOOR:
+    case PL_PARAM_VELOCITY_CEILING:
+        return "Nur bei MIDI Out = An";
+    default:
+        return "Immer aktiv";
+    }
+}
+
 void PitchLabDpfUI::drawHelpModal()
 {
     const Theme& t = theme();
@@ -1449,15 +1467,170 @@ void PitchLabDpfUI::drawHelpModal()
     ImGui::SetNextWindowSize(ImVec2(mw, mh), ImGuiCond_Appearing);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, toVec4(t.bgPanel));
     ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.borderStrong));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
     if (ImGui::BeginPopupModal("Hilfe##helpModal", nullptr,
                                ImGuiWindowFlags_NoResize))
     {
         ImGui::TextColored(toVec4(t.cyan), "Hilfe: %s", tabName(helpTab_));
+        ImGui::TextColored(toVec4(t.textSecond), "%s", tabHelpSummary(helpTab_));
         ImGui::Separator();
-        ImGui::BeginChild("##helpBody", ImVec2(0.0f, mh - 110.0f), false);
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + mw - 40.0f);
-        ImGui::TextColored(toVec4(t.textSecond), "%s", helpText(helpTab_));
-        ImGui::PopTextWrapPos();
+        ImGui::BeginChild("##helpBody", ImVec2(0.0f, mh - 155.0f), false);
+
+        static const int kEngineIds[] = {
+            PL_PARAM_ENGINE_MOTOR, PL_PARAM_FFT_SIZE, PL_PARAM_OVERSAMPLING,
+            PL_PARAM_PSYNC_WINDOW_MS, PL_PARAM_MULTIRES_SHORT_FFT,
+            PL_PARAM_MULTIRES_SPLIT_HZ
+        };
+        static const int kFormantIds[] = {
+            PL_PARAM_FORMANT_MODE, PL_PARAM_FORMANT_MODEL, PL_PARAM_FORMANT_SHIFT,
+            PL_PARAM_FORMANT_MIX, PL_PARAM_LPC_ORDER, PL_PARAM_BEATBOX_BYPASS
+        };
+        static const int kVoicesIds[] = {
+            PL_PARAM_PITCH_SOURCE, PL_PARAM_PITCH_REFERENCE,
+            PL_PARAM_FIXED_REFERENCE_NOTE, PL_PARAM_PITCH_SEMITONES,
+            PL_PARAM_GLIDE_MS, PL_PARAM_MAX_VOICES, PL_PARAM_VOICE_MIX,
+            PL_PARAM_SPREAD, PL_PARAM_DRY_WET
+        };
+        static const int kMidiIds[] = {
+            PL_PARAM_PITCH_WHEEL_RANGE, PL_PARAM_VELOCITY_DEPTH,
+            PL_PARAM_MOD_DEPTH_CENTS, PL_PARAM_AFTERTOUCH_MODE,
+            PL_PARAM_MIDI_OUT_ENABLED, PL_PARAM_BEND_RANGE,
+            PL_PARAM_VELOCITY_FLOOR, PL_PARAM_VELOCITY_CEILING
+        };
+        static const int kDetectIds[] = {
+            PL_PARAM_A4, PL_PARAM_PITCH_MIN_HZ, PL_PARAM_PITCH_MAX_HZ,
+            PL_PARAM_CONFIDENCE_GATE, PL_PARAM_PITCH_THRESHOLD,
+            PL_PARAM_TRACKING_RESPONSIVENESS
+        };
+
+        const int* ids = kEngineIds;
+        int count = static_cast<int>(sizeof(kEngineIds) / sizeof(kEngineIds[0]));
+        if (helpTab_ == DeckFormant)
+        {
+            ids = kFormantIds;
+            count = static_cast<int>(sizeof(kFormantIds) / sizeof(kFormantIds[0]));
+        }
+        else if (helpTab_ == DeckVoices)
+        {
+            ids = kVoicesIds;
+            count = static_cast<int>(sizeof(kVoicesIds) / sizeof(kVoicesIds[0]));
+        }
+        else if (helpTab_ == DeckMidi)
+        {
+            ids = kMidiIds;
+            count = static_cast<int>(sizeof(kMidiIds) / sizeof(kMidiIds[0]));
+        }
+        else if (helpTab_ == DeckDetection)
+        {
+            ids = kDetectIds;
+            count = static_cast<int>(sizeof(kDetectIds) / sizeof(kDetectIds[0]));
+        }
+
+        auto drawHelpCard = [&](int idx) {
+            const PL_ParamDesc* d = pl_params_at(idx);
+            if (d == nullptr)
+                return;
+            char val[64];
+            paramValueText(idx, val, sizeof(val));
+
+            ImGui::PushID(idx);
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, toVec4(t.bgPanel));
+            ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.border));
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 3.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
+            const bool cardOpen = ImGui::BeginChild(
+                "##helpCard", ImVec2(0.0f, 0.0f),
+                ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+            if (cardOpen)
+            {
+                ImGui::TextColored(toVec4(t.cyan), "%s", d->label);
+                ImGui::SameLine(0.0f, 6.0f);
+                ImGui::TextColored(toVec4(t.textMuted), "%s", d->id);
+
+                const float right = ImGui::GetCursorPosX()
+                                  + ImGui::GetContentRegionAvail().x;
+                const float bw = textWidth(val, 10.5f, monoFont()) + 10.0f;
+                ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8.0f,
+                                         right - bw));
+                ImDrawList* cdl = ImGui::GetWindowDrawList();
+                badge(cdl, ImGui::GetCursorScreenPos(), val, t.text, t.bgElevated,
+                      t.border, 18.0f);
+                ImGui::Dummy(ImVec2(bw, 18.0f));
+
+                ImGui::PushTextWrapPos(right);
+                ImGui::TextColored(toVec4(t.textSecond), "%s",
+                                   (d->doc != nullptr) ? d->doc : "");
+                ImGui::PopTextWrapPos();
+                ImGui::Spacing();
+                ImGui::TextColored(toVec4(t.textMuted), "%s",
+                                   paramContextHint(idx));
+
+                const char* autoTxt = d->automatable ? "Live Auto" : "Live Ctrl";
+                const float aw = ImGui::CalcTextSize(autoTxt).x;
+                ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8.0f,
+                                         right - aw));
+                ImGui::TextColored(toVec4(d->automatable ? t.amber : t.cyan),
+                                   "%s", autoTxt);
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleVar(2);
+            ImGui::PopStyleColor(2);
+            ImGui::PopID();
+            ImGui::Spacing();
+        };
+
+        for (int i = 0; i < count; ++i)
+            drawHelpCard(ids[i]);
+
+        if (helpTab_ == DeckEngine)
+        {
+            const char* val = "?";
+            if (plugin != nullptr)
+            {
+                const int m = plugin->uiPhaseLock();
+                val = (m == 0) ? "Aus" : (m == 1 ? "Phase-Lock" : "Gebiet");
+            }
+            ImGui::PushID("phaseHelpCard");
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, toVec4(t.bgPanel));
+            ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.border));
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 3.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
+            const bool phaseCardOpen = ImGui::BeginChild(
+                "##helpPhase", ImVec2(0.0f, 0.0f),
+                ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+            if (phaseCardOpen)
+            {
+                ImGui::TextColored(toVec4(t.cyan), "Phase-Lock");
+                ImGui::SameLine(0.0f, 6.0f);
+                ImGui::TextColored(toVec4(t.textMuted), "UI");
+                const float right = ImGui::GetCursorPosX()
+                                  + ImGui::GetContentRegionAvail().x;
+                const float bw = textWidth(val, 10.5f, monoFont()) + 10.0f;
+                ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8.0f,
+                                         right - bw));
+                ImDrawList* cdl = ImGui::GetWindowDrawList();
+                badge(cdl, ImGui::GetCursorScreenPos(), val, t.text, t.bgElevated,
+                      t.border, 18.0f);
+                ImGui::Dummy(ImVec2(bw, 18.0f));
+                ImGui::PushTextWrapPos(right);
+                ImGui::TextColored(toVec4(t.textSecond),
+                    "Identity Phase-Locking der STFT-Synthese. Kein "
+                    "Host-Parameter, damit der A/B-Null-Vergleich unberuehrt "
+                    "bleibt.");
+                ImGui::PopTextWrapPos();
+                ImGui::Spacing();
+                ImGui::TextColored(toVec4(t.textMuted), "Immer aktiv");
+                const float aw = ImGui::CalcTextSize("Live Ctrl").x;
+                ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8.0f,
+                                         right - aw));
+                ImGui::TextColored(toVec4(t.cyan), "Live Ctrl");
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleVar(2);
+            ImGui::PopStyleColor(2);
+            ImGui::PopID();
+        }
+
         ImGui::EndChild();
         ImGui::Spacing();
         if (ImGui::Button("Schliessen", ImVec2(140.0f, 28.0f)))
@@ -1467,6 +1640,7 @@ void PitchLabDpfUI::drawHelpModal()
         }
         ImGui::EndPopup();
     }
+    ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
 }
 
@@ -1484,6 +1658,7 @@ void PitchLabDpfUI::drawMatrixModal()
     ImGui::SetNextWindowSize(ImVec2(mw, mh), ImGuiCond_Appearing);
     ImGui::PushStyleColor(ImGuiCol_PopupBg, toVec4(t.bgPanel));
     ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.borderStrong));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
     if (ImGui::BeginPopupModal("Parameter-Matrix##matrixModal", nullptr,
                                ImGuiWindowFlags_NoResize))
     {
@@ -1504,7 +1679,7 @@ void PitchLabDpfUI::drawMatrixModal()
         if (ImGui::BeginTable("##matrix", 6,
                 ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                 ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp,
-                ImVec2(0.0f, std::max(180.0f, mh - 120.0f))))
+                ImVec2(0.0f, std::max(180.0f, mh - 170.0f))))
         {
             ImGui::TableSetupScrollFreeze(0, 1);
             ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 150.0f);
@@ -1571,6 +1746,7 @@ void PitchLabDpfUI::drawMatrixModal()
         }
         ImGui::EndPopup();
     }
+    ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
 }
 
@@ -1636,16 +1812,17 @@ void PitchLabDpfUI::buildUi()
 
     const float bottom = win.y - pad;
     const float avail = bottom - y - quickH - 2.0f * gap;
-    float stageH = clampf(avail * 0.45f, 220.0f, 380.0f);
-    float deckH = avail - stageH;
-    if (deckH < 220.0f)
+
+    /* The visualization stage owns the vertical resize budget. The deck keeps
+     * a comfortable preferred height; only on very short windows does it
+     * shrink and become scrollable. */
+    const float deckPreferred = 300.0f;
+    const float minStage = 230.0f;
+    float deckH = std::min(deckPreferred, std::max(140.0f, avail - minStage));
+    float stageH = avail - deckH;
+    if (stageH < minStage)
     {
-        deckH = 220.0f;
-        stageH = avail - deckH;
-    }
-    if (stageH < 230.0f)
-    {
-        stageH = 230.0f;
+        stageH = minStage;
         deckH = avail - stageH;
     }
 

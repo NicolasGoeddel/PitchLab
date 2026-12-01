@@ -8,6 +8,7 @@
 #ifndef PL_DPF_UI_HPP_INCLUDED
 #define PL_DPF_UI_HPP_INCLUDED
 
+#include <cstddef>
 #include <cstdint>
 
 #include "DistrhoUI.hpp"
@@ -75,6 +76,8 @@ private:
     void endCard();
     void drawParamControl(int index, ImU32 color, float width);
     void drawParamLabel(int index, ImVec2 rowPos, float labelWidth);
+    void paramValueText(int index, char* out, std::size_t n) const;
+    const char* paramContextHint(int index) const;
     void beginParamEdit(int index);
     void endParamEdit(int index);
     void drawLabeledSegmented(const char* label, int index, ImU32 color,

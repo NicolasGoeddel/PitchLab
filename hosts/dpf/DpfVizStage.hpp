@@ -116,6 +116,9 @@ private:
     /* Preview keyboard state. */
     int  previewHeldNote_ = -1;
 
+    /* Vertical pitch-axis scroll (0 = C1, 1 = C7). */
+    float pitchScroll_ = 0.6667f;
+
     /* Spectrum split drag. */
     bool splitDragging_ = false;
 };
