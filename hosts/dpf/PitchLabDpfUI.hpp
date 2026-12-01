@@ -81,7 +81,8 @@ private:
     void beginParamEdit(int index);
     void endParamEdit(int index);
     void drawLabeledSegmented(const char* label, int index, ImU32 color,
-                              float width);
+                              float width, const char* const* items = nullptr,
+                              int itemCount = 0);
     void drawLabeledCombo(const char* label, int index, ImU32 color,
                           float width);
     void drawLabeledSlider(const char* label, int index, ImU32 color,
@@ -128,6 +129,7 @@ private:
     bool repaintScheduled_ = false;
 
     int  deckTab_ = DeckEngine;
+    bool deckCollapsed_ = false; /* Deck reduced to its 42 px tab strip */
     int  chainActive_ = 3;       /* Engine card initially highlighted */
     bool helpOpen_ = false;
     bool matrixOpen_ = false;

@@ -35,16 +35,6 @@ constexpr float kCardPadY   = 10.0f;
 
 bool isOneOf(int v, int a, int b) { return v == a || v == b; }
 
-const char* voiceMixShort(int v)
-{
-    switch (v)
-    {
-    case 1:  return "1/sqrt(N)";
-    case 2:  return "Auto AGC";
-    default: return "1/N";
-    }
-}
-
 float clampf(float v, float lo, float hi)
 {
     return (v < lo) ? lo : ((v > hi) ? hi : v);
@@ -56,8 +46,8 @@ const char* tabName(int tab)
     {
     case 0: return "Engine";
     case 1: return "Formant & Beatbox";
-    case 2: return "Stimmen & Mix";
-    case 3: return "MIDI & Expression";
+    case 2: return "Voices & Mix";
+    case 3: return "MIDI & Expr";
     case 4: return "Detection";
     default: return "Engine";
     }
@@ -67,11 +57,11 @@ const char* tabHelpSummary(int tab)
 {
     switch (tab)
     {
-    case 0: return "Klangmotor, FFT-Fenster, Multi-Res und Phase-Lock.";
-    case 1: return "Formant-Stufe, LPC-Praegung und Beatbox-Vorverarbeitung.";
-    case 2: return "Pitch-Quelle, Stimmenpool, Glide und Stereo-Mix.";
-    case 3: return "MIDI-Expressivitaet, Aftertouch und Audio-zu-MIDI.";
-    default: return "Tonhoehenerkennung, Gating und Tracking.";
+    case 0: return "Pitch engine, FFT window, Multi-Res and phase-lock.";
+    case 1: return "Formant stage, LPC depth and beatbox pre-processing.";
+    case 2: return "Pitch mode, voice pool, glide and stereo mix.";
+    case 3: return "MIDI expression, aftertouch and audio-to-MIDI.";
+    default: return "Pitch detection, gating and tracking.";
     }
 }
 
@@ -413,11 +403,16 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
 }
 
 void PitchLabDpfUI::drawLabeledSegmented(const char* label, int index,
-                                         ImU32 color, float width)
+                                         ImU32 color, float width,
+                                         const char* const* items,
+                                         int itemCount)
 {
     const PL_ParamDesc* d = pl_params_at(index);
     if (d == nullptr || d->choices == nullptr || d->nChoices <= 0)
         return;
+    /* Optional short label set (e.g. narrow windows) with the same indices. */
+    const char* const* const texts = (items != nullptr) ? items : d->choices;
+    const int count = (itemCount > 0) ? itemCount : d->nChoices;
     const bool en = paramEnabled(index);
     if (!en) ImGui::BeginDisabled();
 
@@ -431,9 +426,9 @@ void PitchLabDpfUI::drawLabeledSegmented(const char* label, int index,
 
     int cur = static_cast<int>(values[index] + 0.5f);
     if (cur < 0) cur = 0;
-    if (cur >= d->nChoices) cur = d->nChoices - 1;
+    if (cur >= count) cur = count - 1;
     if (segmented("##seg", ImVec2(controlX, rowPos.y),
-                  ImVec2(controlW, 26.0f), d->choices, d->nChoices,
+                  ImVec2(controlW, 26.0f), texts, count,
                   &cur, color, en))
     {
         setParamValue(index, static_cast<float>(cur));
@@ -517,7 +512,7 @@ void PitchLabDpfUI::drawParamControl(int index, ImU32 color, float width)
         const float controlX = rowPos.x + labelW + gap;
         const float controlW = std::max(60.0f, width - labelW - gap);
         drawParamLabel(index, rowPos, labelW);
-        const char* items[2] = { "Aus", "An" };
+        const char* items[2] = { "Off", "On" };
         int cur = values[index] > 0.5f ? 1 : 0;
         if (segmented("##b", ImVec2(controlX, rowPos.y),
                       ImVec2(controlW, 26.0f), items, 2, &cur, color, en))
@@ -533,7 +528,7 @@ void PitchLabDpfUI::drawParamControl(int index, ImU32 color, float width)
 
 void PitchLabDpfUI::drawMotorCombo(float width)
 {
-    drawLabeledCombo("Engine Motor", PL_PARAM_ENGINE_MOTOR, theme().cyan, width);
+    drawLabeledCombo("Pitch Engine", PL_PARAM_ENGINE_MOTOR, theme().cyan, width);
 }
 
 // ---------------------------------------------------------------------------
@@ -628,7 +623,7 @@ void PitchLabDpfUI::drawHeader(ImVec2 pos, ImVec2 size)
     char latTxt[128];
     char latSub[96];
     std::snprintf(srTxt, sizeof(srTxt), "SR %.1f kHz", sr / 1000.0);
-    std::snprintf(latTxt, sizeof(latTxt), "Latenz %.1f ms", totalMs);
+    std::snprintf(latTxt, sizeof(latTxt), "Latency %.1f ms", totalMs);
     std::snprintf(latSub, sizeof(latSub), "(eng %.1f + bb %.1f ms)", engMs, bbMs);
 
     const float rightX = pos.x + size.x - kBandPadX;
@@ -704,10 +699,10 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
 
     static const char* const titles[6] = {
         "1. Input & Detect", "2. Beatbox Pre", "3. Pitch & Voices",
-        "4. Engine Motor", "5. Formant", "6. Mix & Out"
+        "4. Pitch Engine", "5. Formant", "6. Mix & Out"
     };
     static const char* const titlesShort[6] = {
-        "1. Input", "2. Beatbox", "3. Pitch", "4. Engine", "5. Formant", "6. Mix"
+        "1. In", "2. Beat", "3. Pitch", "4. Engine", "5. Form", "6. Mix"
     };
     static const ImU32 colors[6] = {
         IM_COL32(0x22, 0xD3, 0xEE, 255), IM_COL32(0xF5, 0x9E, 0x0B, 255),
@@ -750,9 +745,9 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
             * pl_beatbox_sep_nominal_latency(vizSampleRate()) / vizSampleRate()) : 0.0;
         std::snprintf(v1, sizeof(v1), "%s", name);
         if (bb > 0)
-            std::snprintf(s1, sizeof(s1), "+%.1f ms · aktiv", addMs);
+            std::snprintf(s1, sizeof(s1), "+%.1f ms · active", addMs);
         else
-            std::snprintf(s1, sizeof(s1), "0 ms · Bypass inaktiv");
+            std::snprintf(s1, sizeof(s1), "0 ms · bypassed");
     }
 
     {
@@ -762,7 +757,7 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
         const int act = haveUi_ ? ui_.activeVoices : 0;
         std::snprintf(v2, sizeof(v2), "%s · %d/%d", srcName,
                       (src == 3) ? act : (act > 0 ? 1 : 0), (src == 3) ? maxV : 1);
-        std::snprintf(s2, sizeof(s2), "Faktor %.3fx · Glide %d ms",
+        std::snprintf(s2, sizeof(s2), "Factor %.3fx · Glide %d ms",
                       haveUi_ ? ui_.effectiveFactor : 1.0f,
                       static_cast<int>(values[PL_PARAM_GLIDE_MS] + 0.5f));
     }
@@ -788,7 +783,7 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
                           (values[PL_PARAM_OVERSAMPLING] > 0.5f) ? 8 : 4);
         }
         else
-            std::snprintf(s3, sizeof(s3), "Zeitbereich");
+            std::snprintf(s3, sizeof(s3), "Time-domain");
     }
 
     {
@@ -796,13 +791,13 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
         const char* mode = choiceLabel(PL_PARAM_FORMANT_MODE);
         std::snprintf(v4, sizeof(v4), "%s", mode);
         if (fm == 0)
-            std::snprintf(s4, sizeof(s4), "LPC neutral");
+            std::snprintf(s4, sizeof(s4), "Bypassed");
         else
         {
             const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
             const char* model = (motor == 0) ? "Cepstrum"
                                              : choiceLabel(PL_PARAM_FORMANT_MODEL);
-            std::snprintf(s4, sizeof(s4), "Shift %d%% · Amt %d%% · %s",
+            std::snprintf(s4, sizeof(s4), "Lock %d%% · Depth %d%% · %s",
                           static_cast<int>(values[PL_PARAM_FORMANT_SHIFT] + 0.5f),
                           static_cast<int>(values[PL_PARAM_FORMANT_MIX] + 0.5f), model);
         }
@@ -810,10 +805,9 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
 
     {
         const double wet = values[PL_PARAM_DRY_WET];
-        std::snprintf(v5, sizeof(v5), "%.1f %% Wet", wet);
-        const int vmix = static_cast<int>(values[PL_PARAM_VOICE_MIX] + 0.5f);
-        std::snprintf(s5, sizeof(s5), "%s · Spread %.0f%%", voiceMixShort(vmix),
-                      values[PL_PARAM_SPREAD]);
+        std::snprintf(v5, sizeof(v5), "%.1f%% Wet", wet);
+        std::snprintf(s5, sizeof(s5), "%s · Spread %.0f%%",
+                      choiceLabel(PL_PARAM_VOICE_MIX), values[PL_PARAM_SPREAD]);
     }
 
     const char* vals[6] = { v0, v1, v2, v3, v4, v5 };
@@ -876,7 +870,7 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
         {
             const bool on = values[PL_PARAM_BEATBOX_BYPASS] > 0.5f;
             toggleClicked = segButton(dl, "##bbTog", togMin, togSize,
-                on ? "AN" : "AUS", on, theme().amber);
+                on ? "ON" : "OFF", on, theme().amber);
             if (toggleClicked)
                 setParamValue(PL_PARAM_BEATBOX_BYPASS, on ? 0.0f : 1.0f);
         }
@@ -884,7 +878,7 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
         {
             const bool on = values[PL_PARAM_FORMANT_MODE] > 0.5f;
             toggleClicked = segButton(dl, "##fmTog", togMin, togSize,
-                on ? "AN" : "AUS", on, theme().violet);
+                on ? "ON" : "OFF", on, theme().violet);
             if (toggleClicked)
                 setParamValue(PL_PARAM_FORMANT_MODE, on ? 0.0f : 1.0f);
         }
@@ -894,6 +888,7 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
         {
             deckTab_ = targets[i];
             chainActive_ = i;
+            deckCollapsed_ = false;
         }
     }
 }
@@ -934,14 +929,18 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
     /* Pitch Source: four equal cells filling the column. */
     {
         const float w = avail * 0.20f;
-        labelWithHelp(narrow ? "SOURCE" : "PITCH SOURCE", "qbHelpSource",
-                      "FREE = fester Faktor, In 2 = Referenz, Mono/Poly = MIDI.");
+        labelWithHelp("PITCH MODE", "qbHelpSource",
+                      "Free = fixed offset, Sidechain = input 2 reference, "
+                      "Mono/Poly = MIDI notes.");
         int cur = static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
         if (cur < 0) cur = 0;
         if (cur > 3) cur = 3;
-        static const char* const qbSources[4] = { "FREE", "In 2", "Mono", "Poly" };
-        if (segmented("qbSource", ImVec2(x, ctrlY),
-                      ImVec2(w, ctrlH), qbSources, 4, &cur, t.cyan))
+        static const char* const qbSources[4] =
+            { "Free", "Sidechain", "Mono", "Poly" };
+        static const char* const qbSourcesShort[4] =
+            { "Free", "Side", "Mono", "Poly" };
+        if (segmented("qbSource", ImVec2(x, ctrlY), ImVec2(w, ctrlH),
+                      narrow ? qbSourcesShort : qbSources, 4, &cur, t.cyan))
             setParamValue(PL_PARAM_PITCH_SOURCE, static_cast<float>(cur));
         x += w;
     }
@@ -952,7 +951,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
         const float w = avail * 0.15f;
         const int src = static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
         labelWithHelp((src == 0) ? "PITCH" : "OFFSET", "qbHelpPitch",
-                      "Halbton-Offset. Doppelklick setzt auf 0.");
+                      "Semitone offset. Double-click resets to 0.");
         float v = values[PL_PARAM_PITCH_SEMITONES];
         char val[24];
         std::snprintf(val, sizeof(val), narrow ? "%+.2f" : "%+.2f st", v);
@@ -977,8 +976,8 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
     /* Engine motor. */
     {
         const float w = avail * 0.16f;
-        labelWithHelp(narrow ? "ENGINE" : "ENGINE MOTOR", "qbHelpEngine",
-                      "Klangmotor; Wechsel mit 15-ms-Crossfade.");
+        labelWithHelp(narrow ? "ENGINE" : "PITCH ENGINE", "qbHelpEngine",
+                      "Pitch engine; switching crossfades over 15 ms.");
         const PL_ParamDesc* d = pl_params_at(PL_PARAM_ENGINE_MOTOR);
         int cur = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
         ImGui::SetCursorScreenPos(ImVec2(x, ctrlY));
@@ -994,7 +993,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
     {
         const float w = avail * 0.18f;
         labelWithHelp("FORMANT", "qbHelpFormant",
-                      "Formant-Modus: Aus, Bewahren oder Entfernen.");
+                      "Formant mode: Off, Preserve or Flatten.");
         if (!narrow)
         {
             const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
@@ -1005,7 +1004,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
         int cur = static_cast<int>(values[PL_PARAM_FORMANT_MODE] + 0.5f);
         if (cur < 0) cur = 0;
         if (cur > 2) cur = 2;
-        static const char* const qbFormant[3] = { "Aus", "Bew.", "Entf." };
+        static const char* const qbFormant[3] = { "Off", "Pres.", "Flat." };
         if (segmented("qbFormant", ImVec2(x, ctrlY),
                       ImVec2(w, ctrlH), qbFormant, 3, &cur, t.violet))
             setParamValue(PL_PARAM_FORMANT_MODE, static_cast<float>(cur));
@@ -1017,7 +1016,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
     {
         const float w = avail * 0.16f;
         labelWithHelp(narrow ? "BEATBOX" : "BEATBOX BYPASS", "qbHelpBeatbox",
-                      "Trennt perkussive Anteile vor dem Pitch-Shifter.");
+                      "Separates percussive content before the pitch shifter.");
         const PL_ParamDesc* d = pl_params_at(PL_PARAM_BEATBOX_BYPASS);
         int cur = static_cast<int>(values[PL_PARAM_BEATBOX_BYPASS] + 0.5f);
         ImGui::SetCursorScreenPos(ImVec2(x, ctrlY));
@@ -1033,7 +1032,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
     {
         const float w = avail * 0.15f;
         labelWithHelp("DRY/WET", "qbHelpDryWet",
-                      "0 % = nur Dry, 100 % = nur Wet.");
+                      "0 % = dry only, 100 % = wet only.");
         float v = values[PL_PARAM_DRY_WET];
         char val[24];
         std::snprintf(val, sizeof(val), "%.1f %%", v);
@@ -1066,11 +1065,11 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
           3.0f, 1.0f);
 
     static const char* const tabs[DeckCount] = {
-        "Engine", "Formant & Beatbox", "Stimmen & Mix",
-        "MIDI & Expression", "Detection"
+        "Engine", "Formant & Beatbox", "Voices & Mix",
+        "MIDI & Expr", "Detection"
     };
     static const char* const tabsShort[DeckCount] = {
-        "Engine", "Formant", "Stimmen", "MIDI", "Detection"
+        "Engine", "Formant", "Voices", "MIDI", "Detection"
     };
     const bool narrow = size.x < 980.0f;
 
@@ -1082,10 +1081,19 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
         const char* const label = narrow ? tabsShort[i] : tabs[i];
         const float w = textWidth(label, 11.0f) + 18.0f;
         ImGui::PushID(i);
+        /* Active tab click toggles the deck; a different tab re-opens it. */
         if (segButton(dl, "##dt", ImVec2(x, ty), ImVec2(w, 26.0f), label,
-                      deckTab_ == i, t.cyan))
+                      deckTab_ == i,
+                      (deckCollapsed_ && deckTab_ == i) ? ac(t.cyan, 0.55f)
+                                                        : t.cyan))
         {
-            deckTab_ = i;
+            if (deckTab_ == i)
+                deckCollapsed_ = !deckCollapsed_;
+            else
+            {
+                deckTab_ = i;
+                deckCollapsed_ = false;
+            }
             helpTab_ = i;
         }
         ImGui::PopID();
@@ -1093,21 +1101,59 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
     }
     ImGui::PopID();
 
-    /* Right-aligned utility buttons. */
+    /* Right-aligned utility buttons: collapse chevron, matrix, help. */
     {
         char help[64];
         if (narrow)
-            std::snprintf(help, sizeof(help), "? Hilfe");
+            std::snprintf(help, sizeof(help), "? Help");
         else
-            std::snprintf(help, sizeof(help), "? Hilfe: %s", tabName(deckTab_));
-        const char* const matrixLabel = narrow ? "Parameter (35)"
-                                               : "   Parameter-Matrix (35)";
+            std::snprintf(help, sizeof(help), "? Help: %s", tabName(deckTab_));
+        const char* const matrixLabel = narrow ? "Params (35)"
+                                               : "   Parameter Matrix (35)";
         const float iconW = narrow ? 0.0f : 18.0f;
         const float hw = textWidth(help, 10.5f) + 16.0f;
         const float mw = textWidth(matrixLabel, 10.5f, monoFont()) + 16.0f
                        + iconW;
-        float bx = pos.x + size.x - kBandPadX - mw;
+
         ImGui::PushID("deckUtils");
+
+        /* Dedicated collapse/expand button with a vector chevron. */
+        {
+            const ImVec2 cmin(pos.x + size.x - kBandPadX - 28.0f, ty);
+            const ImVec2 csz(28.0f, 26.0f);
+            ImGui::SetCursorScreenPos(cmin);
+            ImGui::InvisibleButton("##deckCollapse", csz);
+            const bool chevHover = ImGui::IsItemHovered();
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+                deckCollapsed_ = !deckCollapsed_;
+            if (chevHover)
+                ImGui::SetTooltip("%s", deckCollapsed_
+                                            ? "Expand parameter deck"
+                                            : "Collapse parameter deck");
+
+            const ImVec2 cmax(cmin.x + csz.x, cmin.y + csz.y);
+            panel(dl, cmin, cmax, chevHover ? t.bgHover : t.bgInput,
+                  chevHover ? t.borderStrong : t.border, 2.0f, 1.0f);
+            const float cx = cmin.x + csz.x * 0.5f;
+            const float cy = cmin.y + csz.y * 0.5f;
+            const ImU32 cc = chevHover ? t.cyan : t.textSecond;
+            if (deckCollapsed_)
+            {
+                dl->AddLine(ImVec2(cx - 4.5f, cy + 3.0f),
+                            ImVec2(cx, cy - 3.0f), cc, 1.8f);
+                dl->AddLine(ImVec2(cx, cy - 3.0f),
+                            ImVec2(cx + 4.5f, cy + 3.0f), cc, 1.8f);
+            }
+            else
+            {
+                dl->AddLine(ImVec2(cx - 4.5f, cy - 3.0f),
+                            ImVec2(cx, cy + 3.0f), cc, 1.8f);
+                dl->AddLine(ImVec2(cx, cy + 3.0f),
+                            ImVec2(cx + 4.5f, cy - 3.0f), cc, 1.8f);
+            }
+        }
+
+        float bx = pos.x + size.x - kBandPadX - 28.0f - 6.0f - mw;
         if (segButton(dl, "##matrix", ImVec2(bx, ty), ImVec2(mw, 26.0f),
                       matrixLabel, false, t.cyan))
             matrixOpen_ = true;
@@ -1129,6 +1175,10 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
         }
         ImGui::PopID();
     }
+
+    /* Collapsed: only the tab strip stays, the stage already took the room. */
+    if (deckCollapsed_)
+        return;
 
     /* Subtle divider under the deck tab strip. */
     dl->AddLine(ImVec2(pos.x + 1.0f, pos.y + 41.0f),
@@ -1166,25 +1216,25 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
         std::snprintf(latBadge, sizeof(latBadge), "%.1f ms (%u smp)",
                       (sr > 0.0) ? 1000.0 * static_cast<double>(lat) / sr : 0.0, lat);
 
-        if (beginCard("##engL", pos, ImVec2(w1, size.y), "Klangmotor-Auswahl",
+        if (beginCard("##engL", pos, ImVec2(w1, size.y), "Pitch Engine",
                       t.cyan, latBadge, t.cyan))
         {
             const float cw = cardContentWidth();
             drawMotorCombo(cw);
 
-            const char* desc = "Waehlt den Pitch-Algorithmus der aktiven Stimmen.";
+            const char* desc = "Selects the pitch algorithm of the active voices.";
             switch (motor)
             {
-            case 0: desc = "Phase Vocoder: STFT mit Cepstrum-Formanten. "
-                           "Sehr sauber, mehr Latenz bei grosser FFT."; break;
-            case 1: desc = "PSOLA: Zeitbereich, arbeitet auf Perioden. "
-                           "Kurze Latenz, gut fuer Gesang."; break;
-            case 2: desc = "Pitch-Sync FFT: fenstersynchron zum Grundton. "
-                           "Die Fensterlaenge bestimmt die Latenz."; break;
-            case 3: desc = "WSOLA: Wellenform-Aehnlichkeit im Zeitbereich. "
-                           "Robust, feste kurze Latenz."; break;
-            default: desc = "Multi-Res FFT: langes Tiefband plus kurzes "
-                            "Hochband mit live ziehbarer Split-Frequenz."; break;
+            case 0: desc = "Phase Vocoder: STFT with cepstral formants. "
+                           "Very clean, more latency with a larger FFT."; break;
+            case 1: desc = "PSOLA: time domain, operates on periods. "
+                           "Short latency, well suited for vocals."; break;
+            case 2: desc = "Pitch-Sync FFT: window-synchronous to the fundamental. "
+                           "The window length sets the latency."; break;
+            case 3: desc = "WSOLA: waveform similarity in the time domain. "
+                           "Robust, fixed short latency."; break;
+            default: desc = "Multi-Res FFT: long low band plus short "
+                            "high band with a live draggable split frequency."; break;
             }
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
             ImGui::TextColored(toVec4(t.textSecond), "%s", desc);
@@ -1207,21 +1257,21 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                 std::snprintf(lobeTxt, sizeof(lobeTxt), "Main-Lobe %.0f Hz", lobe);
             }
             else if (motor == 2)
-                std::snprintf(lobeTxt, sizeof(lobeTxt), "Fenster %.0f ms",
+                std::snprintf(lobeTxt, sizeof(lobeTxt), "Window %.0f ms",
                               values[PL_PARAM_PSYNC_WINDOW_MS]);
             else
-                std::snprintf(lobeTxt, sizeof(lobeTxt), "Zeitbereich");
+                std::snprintf(lobeTxt, sizeof(lobeTxt), "Time-domain");
             ImGui::TextColored(toVec4(t.textMuted), "%s", lobeTxt);
             ImGui::TextColored(toVec4(t.textMuted),
-                               "Crossfade-Swap: 15 ms klickfrei");
+                               "Crossfade swap: 15 ms click-free");
         }
         endCard();
 
         const char* motorName = choiceLabel(PL_PARAM_ENGINE_MOTOR);
         char paramTitle[96];
-        std::snprintf(paramTitle, sizeof(paramTitle), "%s - Parameter", motorName);
+        std::snprintf(paramTitle, sizeof(paramTitle), "%s Parameters", motorName);
         if (beginCard("##engR", ImVec2(pos.x + w1 + gap, pos.y),
-                      ImVec2(w2, size.y), "Kontext-Slot", t.cyan, paramTitle, t.cyan))
+                      ImVec2(w2, size.y), "Context Slot", t.cyan, paramTitle, t.cyan))
         {
             const float cw = cardContentWidth();
             if (motor == 0 || motor == 4)
@@ -1242,11 +1292,11 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                     const float tw = textWidth(phaseLabel, lr);
                     helpDot("##phaseHelp", ImVec2(rowPos.x + tw + 4.0f,
                                                   rowPos.y + 4.0f),
-                            "Phase-Lock der STFT-Synthese (kein Host-Parameter, "
-                            "A/B-Null bleibt unberuehrt).");
+                            "Phase-lock of the STFT synthesis (not a host "
+                            "parameter, the A/B null stays untouched).");
                     badge(dl, ImVec2(rowPos.x + tw + 26.0f, rowPos.y + 6.0f),
                           "UI", t.textSecond, t.bgElevated, t.border, 16.0f);
-                    const char* items[3] = { "Aus", "Phase-Lock", "Gebiet" };
+                    const char* items[3] = { "Off", "Phase-Lock", "Region" };
                     int cur = (plugin != nullptr) ? plugin->uiPhaseLock() : 1;
                     if (segmented("##phase", ImVec2(controlX, rowPos.y),
                                   ImVec2(controlW, 26.0f), items, 3,
@@ -1278,27 +1328,27 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                 ImGui::Spacing();
                 ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
                 ImGui::TextColored(toVec4(t.textSecond),
-                    "Die feste Latenz ergibt sich direkt aus der Fensterlaenge "
-                    "(Default 40 ms ~ 65,4 ms @ 48 kHz). Es gibt keine "
-                    "STFT-Bin-Ueberlappung.");
+                    "The fixed latency follows directly from the window length "
+                    "(default 40 ms ~ 65.4 ms @ 48 kHz). There is no "
+                    "STFT bin overlap.");
                 ImGui::PopTextWrapPos();
             }
             else
             {
                 ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
                 ImGui::TextColored(toVec4(t.textSecond),
-                    "Zeitbereichs-Motor: arbeitet direkt auf Perioden bzw. "
-                    "Wellenform-Segmenten und benoetigt keine FFT-Parameter.");
+                    "Time-domain engine: works directly on periods or waveform "
+                    "segments and needs no FFT parameters.");
                 ImGui::PopTextWrapPos();
                 ImGui::Spacing();
                 char period[48];
                 const double f0 = haveUi_ ? ui_.f0 : 0.0;
-                std::snprintf(period, sizeof(period), "Aktuelle Periode: %.1f ms",
+                std::snprintf(period, sizeof(period), "Current period: %.1f ms",
                               (f0 > 1.0) ? (1000.0 / f0) : 0.0);
                 ImGui::TextColored(toVec4(t.emerald), "%s", period);
                 ImGui::TextColored(toVec4(t.textMuted),
-                    haveUi_ && ui_.voiced ? "TransientBypass: bereit"
-                                          : "TransientBypass: wartet auf tonalen Input");
+                    haveUi_ && ui_.voiced ? "Transient Bypass: ready"
+                                          : "Transient Bypass: waiting for tonal input");
             }
         }
         endCard();
@@ -1311,8 +1361,8 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
 
     if (deckTab_ == DeckFormant)
     {
-        if (beginCard("##fmA", pos, ImVec2(w1, size.y), "Formant-Stufe", t.violet,
-                      "Geteilte LPC / NN", t.violet))
+        if (beginCard("##fmA", pos, ImVec2(w1, size.y), "Formant Stage", t.violet,
+                      "Shared LPC / NN", t.violet))
         {
             const float cw = cardContentWidth();
             drawLabeledSegmented("Formant Mode", PL_PARAM_FORMANT_MODE, t.violet, cw);
@@ -1331,7 +1381,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
             * pl_beatbox_sep_nominal_latency(vizSampleRate()) / vizSampleRate()) : 0.0;
         std::snprintf(bbadge, sizeof(bbadge), "%.1f ms", addMs);
         if (beginCard("##bbA", p2, ImVec2(w2, size.y),
-                      "Pre-Stage: Beatbox / Stem-Separation", t.amber,
+                      "Pre-Stage: Beatbox / Stem Separation", t.amber,
                       bbadge, t.amber))
         {
             const float cw = cardContentWidth();
@@ -1339,11 +1389,11 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
             ImGui::Spacing();
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
             ImGui::TextColored(toVec4(t.textSecond),
-                "Trennt Kicks, Snares und HiHats vor LPC und Klangmotor ab und "
-                "mischt sie post-mix zeitrichtig mit +0 dB wieder zu.\n\n"
-                "Aus: 0 ms Zusatzlatenz, 0 %% CPU (klassischer TransientBypass "
-                "aktiv).\nNativ / NN: +21,3 ms @ 48 kHz; Nativ <-> NN wechselt "
-                "live ohne Swap.");
+                "Splits kicks, snares and hi-hats off before LPC and pitch "
+                "engine and mixes them back post-mix time-aligned at +0 dB.\n\n"
+                "Off: 0 ms extra latency, 0 %% CPU (classic transient bypass "
+                "active).\nDSP / NN: +21.3 ms @ 48 kHz; DSP <-> NN switches "
+                "live without a swap.");
             ImGui::PopTextWrapPos();
         }
         endCard();
@@ -1352,27 +1402,45 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
 
     if (deckTab_ == DeckVoices)
     {
-        if (beginCard("##vmA", pos, ImVec2(w1, size.y), "Pitch-Steuerung & Glide",
+        if (beginCard("##vmA", pos, ImVec2(w1, size.y), "Pitch Control & Glide",
                       t.emerald, nullptr, t.emerald))
         {
             const float cw = cardContentWidth();
             drawParamControl(PL_PARAM_PITCH_SOURCE, t.emerald, cw);
-            drawLabeledCombo("Pitch Reference", PL_PARAM_PITCH_REFERENCE, t.emerald, cw);
-            drawLabeledSlider("Fixed Ref. Note", PL_PARAM_FIXED_REFERENCE_NOTE,
+
+            /* MIDI Tracking as a segmented bar. Short cell labels keep the
+             * three-way choice readable when the card gets narrow. */
+            const float refCtrlW = std::max(60.0f,
+                cw - clampf(cw * 0.48f, 150.0f, 230.0f) - 8.0f);
+            if (refCtrlW < 210.0f)
+            {
+                static const char* const shortRef[3] =
+                    { "Target", "Relative", "Root" };
+                drawLabeledSegmented("MIDI Tracking", PL_PARAM_PITCH_REFERENCE,
+                                     t.emerald, cw, shortRef, 3);
+            }
+            else
+            {
+                drawLabeledSegmented("MIDI Tracking", PL_PARAM_PITCH_REFERENCE,
+                                     t.emerald, cw);
+            }
+
+            drawLabeledSlider("Root Note", PL_PARAM_FIXED_REFERENCE_NOTE,
                               t.emerald, cw, "%.0f");
-            drawLabeledSlider("Pitch (semitones)", PL_PARAM_PITCH_SEMITONES,
+            drawLabeledSlider("Pitch Offset", PL_PARAM_PITCH_SEMITONES,
                               t.cyan, cw, "%+.2f st");
             drawLabeledSlider("Glide", PL_PARAM_GLIDE_MS, t.emerald, cw, "%.0f ms");
         }
         endCard();
 
-        if (beginCard("##vmB", p2, ImVec2(w2, size.y), "Voice-Pool & Stereo-Mix",
-                      t.emerald, "Dry latenzkompensiert", t.emerald))
+        if (beginCard("##vmB", p2, ImVec2(w2, size.y), "Voice Pool & Stereo Mix",
+                      t.emerald, "Latency-compensated Dry", t.emerald))
         {
             const float cw = cardContentWidth();
             drawLabeledSlider("Max Voices", PL_PARAM_MAX_VOICES, t.emerald, cw);
             drawParamControl(PL_PARAM_VOICE_MIX, t.emerald, cw);
-            drawLabeledSlider("Spread", PL_PARAM_SPREAD, t.emerald, cw, "%.1f %%");
+            drawLabeledSlider("Stereo Spread", PL_PARAM_SPREAD, t.emerald, cw,
+                              "%.1f %%");
             drawLabeledSlider("Dry/Wet", PL_PARAM_DRY_WET, t.emerald, cw, "%.1f %%");
         }
         endCard();
@@ -1381,11 +1449,11 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
 
     if (deckTab_ == DeckMidi)
     {
-        if (beginCard("##miA", pos, ImVec2(w1, size.y), "MIDI-In Expressivitaet",
+        if (beginCard("##miA", pos, ImVec2(w1, size.y), "MIDI-In Expression",
                       t.cyan, "CC1 · PB · AT · Vel", t.cyan))
         {
             const float cw = cardContentWidth();
-            drawLabeledSlider("Pitch-Wheel Range", PL_PARAM_PITCH_WHEEL_RANGE,
+            drawLabeledSlider("Pitch Wheel Range", PL_PARAM_PITCH_WHEEL_RANGE,
                               t.cyan, cw, "%.0f st");
             drawLabeledSlider("Velocity Depth", PL_PARAM_VELOCITY_DEPTH,
                               t.cyan, cw, "%.0f %%");
@@ -1413,26 +1481,26 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
 
     /* Detection. */
     if (beginCard("##detA", pos, ImVec2(w1, size.y),
-                  "Pitch-Detection (YIN / CMNDF)", t.cyan,
-                  "0 smp Audiolatenz", t.cyan))
+                  "Pitch Detection (YIN)", t.cyan,
+                  "0 smp audio latency", t.cyan))
     {
         const float cw = cardContentWidth();
-        drawLabeledSlider("A4 Reference", PL_PARAM_A4, t.cyan, cw, "%.1f Hz");
+        drawLabeledSlider("Tuning (A4)", PL_PARAM_A4, t.cyan, cw, "%.1f Hz");
         drawLabeledSlider("Pitch Min", PL_PARAM_PITCH_MIN_HZ, t.cyan, cw, "%.0f Hz");
         drawLabeledSlider("Pitch Max", PL_PARAM_PITCH_MAX_HZ, t.cyan, cw, "%.0f Hz");
     }
     endCard();
 
     if (beginCard("##detB", p2, ImVec2(w2, size.y), "Gating & Tracking", t.cyan,
-                  "12 kHz intern", t.cyan))
+                  "12 kHz internal", t.cyan))
     {
         const float cw = cardContentWidth();
         drawLabeledSlider("Confidence Gate", PL_PARAM_CONFIDENCE_GATE, t.cyan,
                           cw, "%.2f");
-        drawLabeledSlider("CMNDF Threshold", PL_PARAM_PITCH_THRESHOLD, t.cyan,
+        drawLabeledSlider("YIN Threshold", PL_PARAM_PITCH_THRESHOLD, t.cyan,
                           cw, "%.3f");
-        drawLabeledSlider("Tracking", PL_PARAM_TRACKING_RESPONSIVENESS, t.cyan,
-                          cw, "%.2f x");
+        drawLabeledSlider("Tracking Smoothing", PL_PARAM_TRACKING_RESPONSIVENESS,
+                          t.cyan, cw, "%.2f x");
     }
     endCard();
 }
@@ -1453,7 +1521,7 @@ void PitchLabDpfUI::paramValueText(int index, char* out, std::size_t n) const
     if (d->type == PL_PARAM_CHOICE)
         std::snprintf(out, n, "%s", choiceLabel(index));
     else if (d->type == PL_PARAM_BOOL)
-        std::snprintf(out, n, "%s", values[index] > 0.5f ? "An" : "Aus");
+        std::snprintf(out, n, "%s", values[index] > 0.5f ? "On" : "Off");
     else if (d->type == PL_PARAM_INT)
     {
         const int v = static_cast<int>(std::lround(values[index]));
@@ -1478,41 +1546,41 @@ const char* PitchLabDpfUI::paramContextHint(int index) const
     {
     case PL_PARAM_FFT_SIZE:
     case PL_PARAM_OVERSAMPLING:
-        return "Nur Phase Vocoder / Multi-Res FFT";
+        return "Only with Phase Vocoder / Multi-Res FFT";
     case PL_PARAM_PSYNC_WINDOW_MS:
-        return "Nur bei Pitch-Sync FFT";
+        return "Only with Pitch-Sync FFT";
     case PL_PARAM_MULTIRES_SHORT_FFT:
     case PL_PARAM_MULTIRES_SPLIT_HZ:
-        return "Nur bei Multi-Res FFT";
+        return "Only with Multi-Res FFT";
     case PL_PARAM_FORMANT_MODEL:
-        return "Nur bei Formant = Bewahren (Nicht-Vocoder)";
+        return "Only when Formant = Preserve (non-vocoder)";
     case PL_PARAM_FORMANT_SHIFT:
     case PL_PARAM_FORMANT_MIX:
     case PL_PARAM_LPC_ORDER:
-        return "Nur bei Formant != Aus";
+        return "Only when Formant != Off";
     case PL_PARAM_PITCH_REFERENCE:
-        return "Nur in MIDI_MONO / MIDI_POLY";
+        return "Only in MIDI Mono / MIDI Poly";
     case PL_PARAM_FIXED_REFERENCE_NOTE:
-        return "Nur bei Pitch Reference = Fixed A4";
+        return "Only when MIDI Tracking = Fixed Root";
     case PL_PARAM_MAX_VOICES:
     case PL_PARAM_SPREAD:
-        return "Nur in MIDI_POLY";
+        return "Only in MIDI Poly";
     case PL_PARAM_VELOCITY_DEPTH:
-        return "Nur in MIDI_MONO / MIDI_POLY";
+        return "Only in MIDI Mono / MIDI Poly";
     case PL_PARAM_BEND_RANGE:
     case PL_PARAM_VELOCITY_FLOOR:
     case PL_PARAM_VELOCITY_CEILING:
-        return "Nur bei MIDI Out = An";
+        return "Only when MIDI Out = On";
     default:
-        return "Immer aktiv";
+        return "Always active";
     }
 }
 
 void PitchLabDpfUI::drawHelpModal()
 {
     const Theme& t = theme();
-    if (helpOpen_ && !ImGui::IsPopupOpen("Hilfe##helpModal"))
-        ImGui::OpenPopup("Hilfe##helpModal");
+    if (helpOpen_ && !ImGui::IsPopupOpen("Help##helpModal"))
+        ImGui::OpenPopup("Help##helpModal");
 
     const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     const ImVec2 disp = ImGui::GetIO().DisplaySize;
@@ -1523,10 +1591,10 @@ void PitchLabDpfUI::drawHelpModal()
     ImGui::PushStyleColor(ImGuiCol_PopupBg, toVec4(t.bgPanel));
     ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.borderStrong));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
-    if (ImGui::BeginPopupModal("Hilfe##helpModal", nullptr,
+    if (ImGui::BeginPopupModal("Help##helpModal", nullptr,
                                ImGuiWindowFlags_NoResize))
     {
-        ImGui::TextColored(toVec4(t.cyan), "Hilfe: %s", tabName(helpTab_));
+        ImGui::TextColored(toVec4(t.cyan), "Help: %s", tabName(helpTab_));
         ImGui::TextColored(toVec4(t.textSecond), "%s", tabHelpSummary(helpTab_));
         ImGui::Separator();
         ImGui::BeginChild("##helpBody", ImVec2(0.0f, mh - 155.0f), false);
@@ -1643,7 +1711,7 @@ void PitchLabDpfUI::drawHelpModal()
             if (plugin != nullptr)
             {
                 const int m = plugin->uiPhaseLock();
-                val = (m == 0) ? "Aus" : (m == 1 ? "Phase-Lock" : "Gebiet");
+                val = (m == 0) ? "Off" : (m == 1 ? "Phase-Lock" : "Region");
             }
             ImGui::PushID("phaseHelpCard");
             ImGui::PushStyleColor(ImGuiCol_ChildBg, toVec4(t.bgPanel));
@@ -1669,12 +1737,11 @@ void PitchLabDpfUI::drawHelpModal()
                 ImGui::Dummy(ImVec2(bw, 18.0f));
                 ImGui::PushTextWrapPos(right);
                 ImGui::TextColored(toVec4(t.textSecond),
-                    "Identity Phase-Locking der STFT-Synthese. Kein "
-                    "Host-Parameter, damit der A/B-Null-Vergleich unberuehrt "
-                    "bleibt.");
+                    "Identity phase-locking of the STFT synthesis. Not a host "
+                    "parameter, so the A/B null comparison stays untouched.");
                 ImGui::PopTextWrapPos();
                 ImGui::Spacing();
-                ImGui::TextColored(toVec4(t.textMuted), "Immer aktiv");
+                ImGui::TextColored(toVec4(t.textMuted), "Always active");
                 const float aw = ImGui::CalcTextSize("Live Ctrl").x;
                 ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8.0f,
                                          right - aw));
@@ -1688,7 +1755,7 @@ void PitchLabDpfUI::drawHelpModal()
 
         ImGui::EndChild();
         ImGui::Spacing();
-        if (ImGui::Button("Schliessen", ImVec2(140.0f, 28.0f)))
+        if (ImGui::Button("Close", ImVec2(140.0f, 28.0f)))
         {
             helpOpen_ = false;
             ImGui::CloseCurrentPopup();
@@ -1702,8 +1769,8 @@ void PitchLabDpfUI::drawHelpModal()
 void PitchLabDpfUI::drawMatrixModal()
 {
     const Theme& t = theme();
-    if (matrixOpen_ && !ImGui::IsPopupOpen("Parameter-Matrix##matrixModal"))
-        ImGui::OpenPopup("Parameter-Matrix##matrixModal");
+    if (matrixOpen_ && !ImGui::IsPopupOpen("Parameter Matrix##matrixModal"))
+        ImGui::OpenPopup("Parameter Matrix##matrixModal");
 
     const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     const ImVec2 disp = ImGui::GetIO().DisplaySize;
@@ -1714,13 +1781,13 @@ void PitchLabDpfUI::drawMatrixModal()
     ImGui::PushStyleColor(ImGuiCol_PopupBg, toVec4(t.bgPanel));
     ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.borderStrong));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
-    if (ImGui::BeginPopupModal("Parameter-Matrix##matrixModal", nullptr,
+    if (ImGui::BeginPopupModal("Parameter Matrix##matrixModal", nullptr,
                                ImGuiWindowFlags_NoResize))
     {
-        ImGui::TextColored(toVec4(t.cyan), "Parameter-Matrix (%d Host-Parameter)",
-                           PL_PARAM_COUNT);
+        ImGui::TextColored(toVec4(t.cyan),
+                           "Parameter Matrix (%d Host Parameters)", PL_PARAM_COUNT);
         ImGui::SameLine();
-        if (ImGui::Button("Alle zuruecksetzen"))
+        if (ImGui::Button("Reset All"))
         {
             for (int i = 0; i < PL_PARAM_COUNT; ++i)
             {
@@ -1739,9 +1806,9 @@ void PitchLabDpfUI::drawMatrixModal()
             ImGui::TableSetupScrollFreeze(0, 1);
             ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 150.0f);
             ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("Typ", ImGuiTableColumnFlags_WidthFixed, 52.0f);
-            ImGui::TableSetupColumn("Bereich", ImGuiTableColumnFlags_WidthFixed, 120.0f);
-            ImGui::TableSetupColumn("Wert", ImGuiTableColumnFlags_WidthFixed, 110.0f);
+            ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 52.0f);
+            ImGui::TableSetupColumn("Range", ImGuiTableColumnFlags_WidthFixed, 120.0f);
+            ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed, 110.0f);
             ImGui::TableSetupColumn("Reset", ImGuiTableColumnFlags_WidthFixed, 52.0f);
             ImGui::TableHeadersRow();
 
@@ -1769,9 +1836,9 @@ void PitchLabDpfUI::drawMatrixModal()
                 {
                     char rng[64];
                     if (d->type == PL_PARAM_CHOICE)
-                        std::snprintf(rng, sizeof(rng), "%d Werte", d->nChoices);
+                        std::snprintf(rng, sizeof(rng), "%d choices", d->nChoices);
                     else if (d->type == PL_PARAM_BOOL)
-                        std::snprintf(rng, sizeof(rng), "Aus / An");
+                        std::snprintf(rng, sizeof(rng), "Off / On");
                     else
                         std::snprintf(rng, sizeof(rng), "%.1f .. %.1f", d->min, d->max);
                     ImGui::TextColored(toVec4(t.textMuted), "%s", rng);
@@ -1781,7 +1848,7 @@ void PitchLabDpfUI::drawMatrixModal()
                     ImGui::TextColored(toVec4(t.text), "%s", choiceLabel(i));
                 else if (d->type == PL_PARAM_BOOL)
                     ImGui::TextColored(toVec4(t.text), "%s",
-                                       values[i] > 0.5f ? "An" : "Aus");
+                                       values[i] > 0.5f ? "On" : "Off");
                 else
                     ImGui::TextColored(toVec4(t.text), "%.2f", values[i]);
                 ImGui::TableSetColumnIndex(5);
@@ -1794,7 +1861,7 @@ void PitchLabDpfUI::drawMatrixModal()
         }
 
         ImGui::Spacing();
-        if (ImGui::Button("Schliessen", ImVec2(120.0f, 26.0f)))
+        if (ImGui::Button("Close", ImVec2(120.0f, 26.0f)))
         {
             matrixOpen_ = false;
             ImGui::CloseCurrentPopup();
@@ -1870,15 +1937,27 @@ void PitchLabDpfUI::buildUi()
 
     /* The visualization stage owns the vertical resize budget. The deck keeps
      * a comfortable preferred height; only on very short windows does it
-     * shrink and become scrollable. */
-    const float deckPreferred = 310.0f;
+     * shrink and become scrollable. Collapsed it keeps just its 42 px tab
+     * strip, so the freed height goes straight to the stage. */
+    constexpr float kDeckCollapsedH = 42.0f;
+    const float deckPreferred = 262.0f;
     const float minStage = 230.0f;
-    float deckH = std::min(deckPreferred, std::max(140.0f, avail - minStage));
-    float stageH = avail - deckH;
-    if (stageH < minStage)
+    float deckH;
+    float stageH;
+    if (deckCollapsed_)
     {
-        stageH = minStage;
-        deckH = avail - stageH;
+        deckH = kDeckCollapsedH;
+        stageH = std::max(minStage, avail - deckH);
+    }
+    else
+    {
+        deckH = std::min(deckPreferred, std::max(140.0f, avail - minStage));
+        stageH = avail - deckH;
+        if (stageH < minStage)
+        {
+            stageH = minStage;
+            deckH = avail - stageH;
+        }
     }
 
     viz_.draw(*this, ImVec2(pad, y), ImVec2(w, stageH), io.DeltaTime);
@@ -1887,7 +1966,9 @@ void PitchLabDpfUI::buildUi()
     drawQuickBar(ImVec2(pad, y), ImVec2(w, quickH));
     y += quickH + gap;
 
-    drawDeck(ImVec2(pad, y), ImVec2(w, std::max(100.0f, bottom - y)));
+    drawDeck(ImVec2(pad, y), ImVec2(w, deckCollapsed_
+                                        ? std::max(kDeckCollapsedH, bottom - y)
+                                        : std::max(100.0f, bottom - y)));
 
     drawHelpModal();
     drawMatrixModal();

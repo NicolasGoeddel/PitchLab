@@ -91,7 +91,7 @@ private:
     ImU32 waterfallColor(float db01) const;
 
     int    tab_ = TabSpectrum;
-    int    binsMode_ = 1;      /* 0 Aus, 1 Kollisionen, 2 Alle Bins */
+    int    binsMode_ = 1;      /* 0 Off, 1 Collisions, 2 All Bins */
     int    wfSource_ = 0;      /* 0 Output, 1 Input 1, 2 Harm/Perc (Diff) */
     bool   showIn_ = true;
     bool   showOut_ = true;

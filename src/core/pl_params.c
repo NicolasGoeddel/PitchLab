@@ -16,13 +16,13 @@
 static const char* const kFftSizeChoices[] =
     { "1024", "2048", "4096", "8192" };
 static const char* const kOversamplingChoices[] =
-    { "4", "8" };
+    { "4x", "8x" };
 static const char* const kPitchSourceChoices[] =
-    { "FREE", "Input 2", "MIDI_MONO", "MIDI_POLY" };
+    { "Free", "Sidechain", "MIDI Mono", "MIDI Poly" };
 static const char* const kPitchReferenceChoices[] =
-    { "Snap to Note", "Follow Input", "Fixed A4" };
+    { "Target Note", "Relative", "Fixed Root" };
 static const char* const kVoiceMixChoices[] =
-    { "SUM_1_OVER_N", "SUM_1_OVER_SQRT_N", "AUTO_AGC" };
+    { "1/N", "1/sqrt(N)", "Auto AGC" };
 /* WP-48b: Reihenfolge = Motor-Enum (0 = Vocoder, 1 = PSOLA).
  * Dritter Eintrag (Index 2) = pitch-synchrone FFT-Engine.
  * Vierter Eintrag (Index 3) = WSOLA (Paket D).
@@ -33,11 +33,11 @@ static const char* const kEngineMotorChoices[] =
 /* WP-61/Paket H: Formant-Modus (0 = Aus, 1 = Bewahren, 2 = Entfernen).
  * Die fruehere NN-Variante ist das separate Feld `formantModel`. */
 static const char* const kFormantModeChoices[] =
-    { "Aus", "Bewahren", "Entfernen" };
+    { "Off", "Preserve", "Flatten" };
 /* Paket H: Formant-Modellwahl. 0 = Nativ, danach alle einkompilierten
  * Modellnamen (in beiden Builds identisch -> portable Presets). */
 static const char* const kFormantModelChoices[] = {
-    "Nativ",
+    "Classic LPC",
 #if PL_FNN_MODEL_COUNT > 0
     PL_FNN_NAME_0,
 #endif
@@ -65,13 +65,13 @@ static const char* const kFormantModelChoices[] = {
 };
 /* Paket M: Aftertouch-Ziel (0 = Aus, 1 = Lautstaerke, 2 = Vibrato). */
 static const char* const kAftertouchModeChoices[] =
-    { "Aus", "Lautstaerke", "Vibrato" };
+    { "Off", "Gain", "Vibrato" };
 /* Paket F.1c: Multi-Res Hochband-FFT-Auswahl (0 = Auto, 1..3 = fest). */
 static const char* const kMultiResShortFftChoices[] =
     { "Auto", "512", "1024", "2048" };
 /* Paket G/H: Beatbox-Modus (0 = Aus, 1 = Nativ, 2..M = NN-Modelle). */
 static const char* const kBeatboxBypassChoices[] = {
-    "Aus", "Nativ",
+    "Off", "DSP",
 #if PL_BBNN_MODEL_COUNT > 0
     PL_BBNN_NAME_0,
 #endif
@@ -108,122 +108,122 @@ static const char* const kBeatboxBypassChoices[] = {
  */
 static const PL_ParamDesc kParams[] = {
     [PL_PARAM_PITCH_SEMITONES] =
-    { "pitchSemitones", "Pitch (semitones)", PL_PARAM_FLOAT,
+    { "pitchSemitones", "Pitch Offset", PL_PARAM_FLOAT,
       -24.0, 24.0, 0.0, 0.01, 1, NULL, 0,
-      "st", "Pitch als Halbtoene; intern 2^(st/12).", "Pitch" },
+      "st", "Semitone offset; applied internally as 2^(st/12).", "Pitch" },
     [PL_PARAM_FFT_SIZE] =
     { "fftSize", "FFT Size", PL_PARAM_CHOICE,
       0.0, 3.0, 2.0, 1.0, 0, kFftSizeChoices, 4,
-      "", "FFT-Groesse (1024..8192), re-init im Message-Thread.", "Engine" },
+      "", "FFT size (1024..8192); re-init on the message thread.", "Engine" },
     [PL_PARAM_OVERSAMPLING] =
     { "oversampling", "Oversampling", PL_PARAM_CHOICE,
       0.0, 1.0, 0.0, 1.0, 0, kOversamplingChoices, 2,
-      "", "Oversampling-Faktor 4 oder 8.", "Engine" },
+      "", "Oversampling factor 4x or 8x.", "Engine" },
     [PL_PARAM_A4] =
-    { "a4", "A4 Reference", PL_PARAM_FLOAT,
+    { "a4", "Tuning (A4)", PL_PARAM_FLOAT,
       400.0, 480.0, 440.0, 0.1, 0, NULL, 0,
-      "Hz", "Kammerton fuer die Detektion.", "Detection" },
+      "Hz", "Concert pitch used by the detector.", "Detection" },
     [PL_PARAM_FIXED_REFERENCE_NOTE] =
-    { "fixedReferenceNote", "Fixed Reference Note", PL_PARAM_INT,
+    { "fixedReferenceNote", "Root Note", PL_PARAM_INT,
       0.0, 127.0, 69.0, 1.0, 0, NULL, 0,
-      "", "Referenznote des Fixed-A4-Modus (MIDI).", "Detection" },
+      "", "Reference note of Fixed Root mode (MIDI).", "Detection" },
     [PL_PARAM_CONFIDENCE_GATE] =
     { "confidenceGate", "Confidence Gate", PL_PARAM_FLOAT,
       0.0, 1.0, 0.7, 0.01, 0, NULL, 0,
-      "", "Konfidenz-Schwelle der Detektion.", "Detection" },
+      "", "Detection confidence threshold.", "Detection" },
     [PL_PARAM_PITCH_THRESHOLD] =
-    { "pitchThreshold", "CMNDF Threshold", PL_PARAM_FLOAT,
+    { "pitchThreshold", "YIN Threshold", PL_PARAM_FLOAT,
       0.05, 0.5, 0.15, 0.001, 0, NULL, 0,
-      "", "CMNDF-Schwelle der Tonhoehenerkennung.", "Detection" },
+      "", "CMNDF threshold of the pitch detector.", "Detection" },
     [PL_PARAM_MIDI_OUT_ENABLED] =
     { "midiOutEnabled", "MIDI Out", PL_PARAM_BOOL,
       0.0, 1.0, 1.0, 1.0, 1, NULL, 0,
-      "", "MIDI-Out aktiv.", "MIDI" },
+      "", "MIDI out enabled.", "MIDI" },
     [PL_PARAM_BEND_RANGE] =
-    { "bendRange", "Bend Range", PL_PARAM_INT,
+    { "bendRange", "MIDI Out Bend", PL_PARAM_INT,
       1.0, 24.0, 2.0, 1.0, 0, NULL, 0,
-      "st", "Pitch-Bend-Bereich in Halbtoenen.", "MIDI" },
+      "st", "Pitch-bend range of the MIDI out in semitones.", "MIDI" },
     [PL_PARAM_PITCH_SOURCE] =
-    { "pitchSource", "Pitch Source", PL_PARAM_CHOICE,
+    { "pitchSource", "Pitch Mode", PL_PARAM_CHOICE,
       0.0, 3.0, 0.0, 1.0, 0, kPitchSourceChoices, 4,
-      "", "Quellmodus FREE/Input 2/MIDI_MONO/MIDI_POLY.", "Pitch" },
+      "", "Pitch mode: Free / Sidechain / MIDI Mono / MIDI Poly.", "Pitch" },
     [PL_PARAM_PITCH_REFERENCE] =
-    { "pitchReference", "Pitch Reference", PL_PARAM_CHOICE,
+    { "pitchReference", "MIDI Tracking", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kPitchReferenceChoices, 3,
-      "", "Referenzsemantik in MIDI-Modi.", "Pitch" },
+      "", "Reference semantics in the MIDI modes.", "Pitch" },
     [PL_PARAM_GLIDE_MS] =
     { "glideMs", "Glide", PL_PARAM_FLOAT,
       0.0, 300.0, 80.0, 1.0, 1, NULL, 0,
-      "ms", "Glide-Zeitkonstante (0 = aus).", "Pitch" },
+      "ms", "Glide time constant (0 = off).", "Pitch" },
     [PL_PARAM_MAX_VOICES] =
     { "maxVoices", "Max Voices", PL_PARAM_INT,
       1.0, 16.0, 4.0, 1.0, 0, NULL, 0,
-      "", "Maximale Stimmenzahl (1..PL_MAX_VOICES).", "Poly" },
+      "", "Maximum voice count (1..PL_MAX_VOICES).", "Poly" },
     [PL_PARAM_VOICE_MIX] =
-    { "voiceMix", "Voice Mix", PL_PARAM_CHOICE,
+    { "voiceMix", "Voice Gain", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kVoiceMixChoices, 3,
-      "", "Voice-Mix-Normierung.", "Poly" },
+      "", "Voice gain normalisation.", "Poly" },
     [PL_PARAM_DRY_WET] =
     { "dryWet", "Dry/Wet", PL_PARAM_FLOAT,
       0.0, 100.0, 100.0, 0.1, 1, NULL, 0,
-      "%", "Dry/Wet-Mischung.", "Mix" },
+      "%", "Dry/wet mix.", "Mix" },
     [PL_PARAM_SPREAD] =
-    { "spread", "Spread", PL_PARAM_FLOAT,
+    { "spread", "Stereo Spread", PL_PARAM_FLOAT,
       0.0, 100.0, 35.0, 0.1, 1, NULL, 0,
-      "%", "Panning-Spreizung nach Tonhoehe.", "Mix" },
+      "%", "Panning spread by pitch.", "Mix" },
     [PL_PARAM_VELOCITY_FLOOR] =
     { "velocityFloor", "Velocity Floor", PL_PARAM_FLOAT,
       -90.0, -12.0, -48.0, 0.1, 1, NULL, 0,
-      "dBFS", "Untere Schwelle der Velocity-Kennlinie.", "Velocity" },
+      "dBFS", "Lower threshold of the velocity curve.", "Velocity" },
     [PL_PARAM_VELOCITY_CEILING] =
     { "velocityCeiling", "Velocity Ceiling", PL_PARAM_FLOAT,
       -30.0, 0.0, -6.0, 0.1, 1, NULL, 0,
-      "dBFS", "Obere Schwelle der Velocity-Kennlinie.", "Velocity" },
+      "dBFS", "Upper threshold of the velocity curve.", "Velocity" },
     [PL_PARAM_ENGINE_MOTOR] =
-    { "engineMotor", "Engine Motor", PL_PARAM_CHOICE,
+    { "engineMotor", "Pitch Engine", PL_PARAM_CHOICE,
       0.0, 4.0, 0.0, 1.0, 0, kEngineMotorChoices, 5,
-      "", "Klangmotor der Poly-Engine: Phase Vocoder (bisher), PSOLA, "
-      "Pitch-Sync FFT, WSOLA oder Multi-Res FFT.", "Engine" },
+      "", "Pitch engine of the poly stage: Phase Vocoder, PSOLA, "
+      "Pitch-Sync FFT, WSOLA or Multi-Res FFT.", "Engine" },
     /* WP-62: Wirkt nur im PSOLA-Motor mit Formant-Modus PRESERVE. */
     [PL_PARAM_FORMANT_SHIFT] =
-    { "formantShiftRatio", "Formant Shift", PL_PARAM_FLOAT,
+    { "formantShiftRatio", "Formant Lock", PL_PARAM_FLOAT,
       0.0, 100.0, 100.0, 1.0, 1, NULL, 0,
-      "%", "Formant-Erhalt: 100 % = Huelle bleibt, 0 % = wandert mit.", "Engine" },
+      "%", "Formant lock: 100 % = envelope stays, 0 % = follows the pitch.", "Engine" },
     /* WP-70a: Wirkt nur im PSOLA-Motor mit Formant-Modus PRESERVE. */
     [PL_PARAM_FORMANT_MIX] =
-    { "formantMix", "Formant Amount", PL_PARAM_FLOAT,
+    { "formantMix", "Formant Depth", PL_PARAM_FLOAT,
       0.0, 100.0, 100.0, 1.0, 1, NULL, 0,
-      "%", "Praegestaerke der Formant-Stufe: 100 % = voll, 0 % = neutral.", "Engine" },
+      "%", "Formant depth: 100 % = full, 0 % = neutral.", "Engine" },
     /* WP-62-Rest: Suchbereich der Tonhoehenerkennung. min < max wird im
      * Detektor gegenseitig abgesichert (Klemmen statt undefiniert rechnen). */
     [PL_PARAM_PITCH_MIN_HZ] =
     { "pitchMinHz", "Pitch Min", PL_PARAM_FLOAT,
       20.0, 500.0, 25.0, 1.0, 0, NULL, 0,
-      "Hz", "Untere Grenze der Tonhoehenerkennung.", "Detection" },
+      "Hz", "Lower limit of pitch detection.", "Detection" },
     [PL_PARAM_PITCH_MAX_HZ] =
     { "pitchMaxHz", "Pitch Max", PL_PARAM_FLOAT,
       500.0, 2000.0, 1200.0, 1.0, 0, NULL, 0,
-      "Hz", "Obere Grenze der Tonhoehenerkennung.", "Detection" },
+      "Hz", "Upper limit of pitch detection.", "Detection" },
     /* WP-62-Rest: LPC-Ordnung. Rekonfiguration, deshalb nicht automatisierbar. */
     [PL_PARAM_LPC_ORDER] =
     { "lpcOrder", "LPC Order", PL_PARAM_INT,
       4.0, 64.0, 64.0, 1.0, 0, NULL, 0,
-      "", "Ordnung des LPC-Analysefilters (4..64).", "Engine" },
+      "", "Order of the LPC analysis filter (4..64).", "Engine" },
     /* WP-62-Rest: Zeitverhalten der F0-Nachfuehrung. 1.0 = bisheriges
      * Verhalten, >1 = traeger, <1 = flinker. */
     [PL_PARAM_TRACKING_RESPONSIVENESS] =
-    { "trackingResponsiveness", "Tracking", PL_PARAM_FLOAT,
+    { "trackingResponsiveness", "Tracking Smoothing", PL_PARAM_FLOAT,
       0.2, 4.0, 1.0, 0.05, 1, NULL, 0,
-      "x", "Zeitverhalten der F0-Nachfuehrung: >1 traeger, <1 flinker.", "Detection" },
+      "x", "Pitch tracking smoothing: >1 slower, <1 faster.", "Detection" },
     /* WP-61: Betriebsart der Formant-Stufe als echter Deskriptor-Parameter
      * (statt des frueheren experimentellen UI-Schalters). Default aus = 0
      * haelt den Pfad bit-identisch (A/B-Null). Im PSOLA-Motor ist "entfernen"
      * technisch nicht moeglich und wird wie "aus" behandelt. */
     [PL_PARAM_FORMANT_MODE] =
-    { "formantMode", "Formant Mode", PL_PARAM_CHOICE,
+    { "formantMode", "Formant", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kFormantModeChoices, 3,
-      "", "Formant-Stufe: Aus / Bewahren / Entfernen. Die Modellwahl "
-          "(Nativ oder NN) erfolgt ueber `formantModel`.", "Engine" },
+      "", "Formant stage: Off / Preserve / Flatten. The model is chosen "
+          "via `formantModel`.", "Engine" },
     /* Pitch-synchrone FFT: Obergrenze der Fensterlaenge in Millisekunden.
      * Konfigurationszeit (Latenz haengt davon ab), daher nicht automatisierbar.
      * Default 40 ms: deckt im Analysefenster rund 3 Perioden bis ~75 Hz ab
@@ -232,49 +232,49 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_PSYNC_WINDOW_MS] =
     { "psyncWindowMs", "Pitch-Sync Window", PL_PARAM_FLOAT,
       5.0, 200.0, 40.0, 1.0, 0, NULL, 0,
-      "ms", "Obergrenze der Fensterlaenge der pitch-synchronen FFT-Engine; "
-      "legt zugleich die konstante Latenz fest.", "Engine" },
+      "ms", "Upper limit of the Pitch-Sync FFT window; it also fixes the "
+      "constant latency.", "Engine" },
     /* Paket M: MIDI-Expressivitaet (unabhaengig vom MIDI-Out-Bend). */
     [PL_PARAM_PITCH_WHEEL_RANGE] =
-    { "pitchWheelRange", "Pitch-Wheel Range", PL_PARAM_INT,
+    { "pitchWheelRange", "Pitch Wheel Range", PL_PARAM_INT,
       0.0, 24.0, 2.0, 1.0, 0, NULL, 0,
-      "st", "Eingehender MIDI-Pitch-Wheel-Bereich in Halbtoenen (0 = aus, 1..24 = +/-N st).", "MIDI" },
+      "st", "Incoming MIDI pitch-wheel range in semitones (0 = off, 1..24 = +/-N st).", "MIDI" },
     [PL_PARAM_VELOCITY_DEPTH] =
     { "velocityDepth", "Velocity Depth", PL_PARAM_FLOAT,
       0.0, 100.0, 0.0, 1.0, 1, NULL, 0,
-      "%", "Stufenlose Velocity-zu-Lautstaerke-Tiefe je Stimme (0 % = aus, 100 % = volle Dynamik).", "MIDI" },
+      "%", "Per-voice velocity-to-loudness depth (0 % = off, 100 % = full dynamics).", "MIDI" },
     [PL_PARAM_MOD_DEPTH_CENTS] =
     { "modDepthCents", "Mod Depth", PL_PARAM_FLOAT,
       0.0, 200.0, 50.0, 1.0, 1, NULL, 0,
-      "ct", "Maximale Vibrato-Tiefe durch Mod-Wheel (CC1) und Aftertouch in Cents.", "MIDI" },
+      "ct", "Maximum vibrato depth from mod wheel (CC1) and aftertouch in cents.", "MIDI" },
     [PL_PARAM_AFTERTOUCH_MODE] =
     { "aftertouchMode", "Aftertouch", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kAftertouchModeChoices, 3,
-      "", "Aftertouch-Ziel (Channel Pressure / Poly Aftertouch): Aus / Lautstaerke / Vibrato.", "MIDI" },
+      "", "Aftertouch target (channel pressure / poly aftertouch): Off / Gain / Vibrato.", "MIDI" },
     /* Paket F.1c: Multi-Res FFT Konfiguration (Hochband-FFT + Split-Hz). */
     [PL_PARAM_MULTIRES_SHORT_FFT] =
-    { "multiResShortFft", "Multi-Res Short FFT", PL_PARAM_CHOICE,
+    { "multiResShortFft", "High-Band FFT", PL_PARAM_CHOICE,
       0.0, 3.0, 0.0, 1.0, 0, kMultiResShortFftChoices, 4,
-      "", "FFT-Groesse des Hochbands im Multi-Res-Motor: Auto (1024 <= 50 kHz, 2048 > 50 kHz) oder fest 512/1024/2048 (< FFT Size).", "Engine" },
+      "", "High-band FFT size of the Multi-Res engine: Auto (1024 <= 50 kHz, 2048 > 50 kHz) or fixed 512/1024/2048 (< FFT size).", "Engine" },
     [PL_PARAM_MULTIRES_SPLIT_HZ] =
-    { "multiResSplitHz", "Multi-Res Split", PL_PARAM_FLOAT,
+    { "multiResSplitHz", "Band Split", PL_PARAM_FLOAT,
       400.0, 4000.0, 1400.0, 10.0, 1, NULL, 0,
-      "Hz", "Uebergangsfrequenz zwischen Tief- und Hochband im Multi-Res-Motor (400..4000 Hz, live).", "Engine" },
+      "Hz", "Crossover frequency between low and high band in the Multi-Res engine (400..4000 Hz, live).", "Engine" },
     /* Paket G/H: Beatbox-Trennung vor den Stimmen. */
     [PL_PARAM_BEATBOX_BYPASS] =
     { "beatboxBypass", "Beatbox Bypass", PL_PARAM_CHOICE,
       0.0, (double)(1 + PL_BBNN_MODEL_COUNT), 0.0, 1.0, 0,
       kBeatboxBypassChoices, 2 + PL_BBNN_MODEL_COUNT,
-      "", "Echtzeit-Beatbox-/Gesangs-Trennung: Aus / Nativ (DSP) / "
-          "NN-Modell. Kicks/Snares/HiHats werden ungepitcht mit +0 dB "
-          "durchgeleitet (+21 ms Latenz bei An).", "Engine" },
+      "", "Realtime beatbox/vocal separation: Off / DSP / NN model. "
+          "Kicks, snares and hi-hats pass through unpitched at +0 dB "
+          "(+21 ms latency when on).", "Engine" },
     /* Paket H: Formant-NN-Modellwahl; 0 = Nativ (klassische LPC-Kette). */
     [PL_PARAM_FORMANT_MODEL] =
     { "formantModel", "Formant Model", PL_PARAM_CHOICE,
       0.0, (double)PL_FNN_MODEL_COUNT, 0.0, 1.0, 0,
       kFormantModelChoices, 1 + PL_FNN_MODEL_COUNT,
-      "", "Formant-Modell: Nativ oder ein einkompiliertes NN-Modell. "
-          "Wirkt bei `formantMode == Bewahren`; Wechsel nur per Zeiger.", "Formant" }
+      "", "Formant model: Classic LPC or a compiled NN model. "
+          "Active when `formantMode == Preserve`; switched by pointer only.", "Formant" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,

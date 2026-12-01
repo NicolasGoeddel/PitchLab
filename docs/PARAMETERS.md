@@ -827,18 +827,18 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 |---|---|---|---|---|---|---|---|
 | `pitchSemitones` | float | -24.0 … 24.0 | 0.01 | 0.0 | ja | - | ENGINE |
 | `fftSize` | choice | - | - | 4096 | nein | 1024, 2048, 4096, 8192 | CODEC |
-| `oversampling` | choice | - | - | 4 | nein | 4, 8 | CODEC |
+| `oversampling` | choice | - | - | 4x | nein | 4x, 8x | CODEC |
 | `a4` | float | 400.0 … 480.0 | 0.1 | 440.0 | nein | - | DETECTOR |
 | `fixedReferenceNote` | int | 0 … 127 | 1 | 69 | nein | - | FACTOR_RESOLVER |
 | `confidenceGate` | float | 0.0 … 1.0 | 0.01 | 0.7 | nein | - | DETECTOR |
 | `pitchThreshold` | float | 0.05 … 0.5 | 0.001 | 0.15 | nein | - | DETECTOR |
 | `midiOutEnabled` | bool | - | - | true | ja | - | MIDI_OUT |
 | `bendRange` | int | 1 … 24 | 1 | 2 | nein | - | FACTOR_RESOLVER |
-| `pitchSource` | choice | - | - | FREE | nein | FREE, Input 2, MIDI_MONO, MIDI_POLY | FACTOR_RESOLVER |
-| `pitchReference` | choice | - | - | Snap to Note | nein | Snap to Note, Follow Input, Fixed A4 | FACTOR_RESOLVER |
+| `pitchSource` | choice | - | - | Free | nein | Free, Sidechain, MIDI Mono, MIDI Poly | FACTOR_RESOLVER |
+| `pitchReference` | choice | - | - | Target Note | nein | Target Note, Relative, Fixed Root | FACTOR_RESOLVER |
 | `glideMs` | float | 0.0 … 300.0 | 1.0 | 80.0 | ja | - | ENGINE |
 | `maxVoices` | int | 1 … 16 | 1 | 4 | nein | - | POLY_ENGINE |
-| `voiceMix` | choice | - | - | SUM_1_OVER_N | nein | SUM_1_OVER_N, SUM_1_OVER_SQRT_N, AUTO_AGC | POLY_ENGINE |
+| `voiceMix` | choice | - | - | 1/N | nein | 1/N, 1/sqrt(N), Auto AGC | POLY_ENGINE |
 | `dryWet` | float | 0.0 … 100.0 | 0.1 | 100.0 | ja | - | POLY_ENGINE |
 | `spread` | float | 0.0 … 100.0 | 0.1 | 35.0 | ja | - | POLY_ENGINE |
 | `velocityFloor` | float | -90.0 … -12.0 | 0.1 | -48.0 | ja | - | MIDI_OUT |
@@ -850,14 +850,14 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `pitchMaxHz` | float | 500.0 … 2000.0 | 1.0 | 1200.0 | nein | - | DETECTOR |
 | `lpcOrder` | int | 4 … 64 | 1 | 64 | nein | - | POLY_ENGINE |
 | `trackingResponsiveness` | float | 0.2 … 4.0 | 0.05 | 1.0 | ja | - | DETECTOR |
-| `formantMode` | choice | - | - | Aus | nein | Aus, Bewahren, Entfernen | POLY_ENGINE |
+| `formantMode` | choice | - | - | Off | nein | Off, Preserve, Flatten | POLY_ENGINE |
 | `psyncWindowMs` | float | 5.0 … 200.0 | 1.0 | 40.0 | nein | - | POLY_ENGINE |
 | `pitchWheelRange` | int | 0 … 24 | 1 | 2 | nein | - | FACTOR_RESOLVER |
 | `velocityDepth` | float | 0.0 … 100.0 | 1.0 | 0.0 | ja | - | POLY_ENGINE |
 | `modDepthCents` | float | 0.0 … 200.0 | 1.0 | 50.0 | ja | - | POLY_ENGINE |
-| `aftertouchMode` | choice | - | - | Aus | nein | Aus, Lautstaerke, Vibrato | POLY_ENGINE |
+| `aftertouchMode` | choice | - | - | Off | nein | Off, Gain, Vibrato | POLY_ENGINE |
 | `multiResShortFft` | choice | - | - | Auto | nein | Auto, 512, 1024, 2048 | POLY_ENGINE |
 | `multiResSplitHz` | float | 400.0 … 4000.0 | 10.0 | 1400.0 | ja | - | POLY_ENGINE |
-| `beatboxBypass` | choice | - | - | Aus | nein | Aus, Nativ | POLY_ENGINE |
-| `formantModel` | choice | - | - | Nativ | nein | Nativ | POLY_ENGINE |
+| `beatboxBypass` | choice | - | - | Off | nein | Off, DSP | POLY_ENGINE |
+| `formantModel` | choice | - | - | Classic LPC | nein | Classic LPC | POLY_ENGINE |
 <!-- END GENERATED -->

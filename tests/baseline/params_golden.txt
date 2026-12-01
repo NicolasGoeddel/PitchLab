@@ -3,18 +3,18 @@
 # Spalten: id<TAB>typ<TAB>min<TAB>max<TAB>default<TAB>step<TAB>automatable<TAB>ziel<TAB>choices
 pitchSemitones	float	-24	24	0	0.01	1	ENGINE	-
 fftSize	choice	0	3	2	1	0	CODEC	1024, 2048, 4096, 8192
-oversampling	choice	0	1	0	1	0	CODEC	4, 8
+oversampling	choice	0	1	0	1	0	CODEC	4x, 8x
 a4	float	400	480	440	0.1	0	DETECTOR	-
 fixedReferenceNote	int	0	127	69	1	0	FACTOR_RESOLVER	-
 confidenceGate	float	0	1	0.7	0.01	0	DETECTOR	-
 pitchThreshold	float	0.05	0.5	0.15	0.001	0	DETECTOR	-
 midiOutEnabled	bool	0	1	1	1	1	MIDI_OUT	-
 bendRange	int	1	24	2	1	0	FACTOR_RESOLVER	-
-pitchSource	choice	0	3	0	1	0	FACTOR_RESOLVER	FREE, Input 2, MIDI_MONO, MIDI_POLY
-pitchReference	choice	0	2	0	1	0	FACTOR_RESOLVER	Snap to Note, Follow Input, Fixed A4
+pitchSource	choice	0	3	0	1	0	FACTOR_RESOLVER	Free, Sidechain, MIDI Mono, MIDI Poly
+pitchReference	choice	0	2	0	1	0	FACTOR_RESOLVER	Target Note, Relative, Fixed Root
 glideMs	float	0	300	80	1	1	ENGINE	-
 maxVoices	int	1	16	4	1	0	POLY_ENGINE	-
-voiceMix	choice	0	2	0	1	0	POLY_ENGINE	SUM_1_OVER_N, SUM_1_OVER_SQRT_N, AUTO_AGC
+voiceMix	choice	0	2	0	1	0	POLY_ENGINE	1/N, 1/sqrt(N), Auto AGC
 dryWet	float	0	100	100	0.1	1	POLY_ENGINE	-
 spread	float	0	100	35	0.1	1	POLY_ENGINE	-
 velocityFloor	float	-90	-12	-48	0.1	1	MIDI_OUT	-
@@ -26,13 +26,13 @@ pitchMinHz	float	20	500	25	1	0	DETECTOR	-
 pitchMaxHz	float	500	2000	1200	1	0	DETECTOR	-
 lpcOrder	int	4	64	64	1	0	POLY_ENGINE	-
 trackingResponsiveness	float	0.2	4	1	0.05	1	DETECTOR	-
-formantMode	choice	0	2	0	1	0	POLY_ENGINE	Aus, Bewahren, Entfernen
+formantMode	choice	0	2	0	1	0	POLY_ENGINE	Off, Preserve, Flatten
 psyncWindowMs	float	5	200	40	1	0	POLY_ENGINE	-
 pitchWheelRange	int	0	24	2	1	0	FACTOR_RESOLVER	-
 velocityDepth	float	0	100	0	1	1	POLY_ENGINE	-
 modDepthCents	float	0	200	50	1	1	POLY_ENGINE	-
-aftertouchMode	choice	0	2	0	1	0	POLY_ENGINE	Aus, Lautstaerke, Vibrato
+aftertouchMode	choice	0	2	0	1	0	POLY_ENGINE	Off, Gain, Vibrato
 multiResShortFft	choice	0	3	0	1	0	POLY_ENGINE	Auto, 512, 1024, 2048
 multiResSplitHz	float	400	4000	1400	10	1	POLY_ENGINE	-
-beatboxBypass	choice	0	2	0	1	0	POLY_ENGINE	Aus, Nativ, Nicolas
-formantModel	choice	0	3	0	1	0	POLY_ENGINE	Nativ, Default, Nicolas, Nicolas V1
+beatboxBypass	choice	0	2	0	1	0	POLY_ENGINE	Off, DSP, Nicolas
+formantModel	choice	0	3	0	1	0	POLY_ENGINE	Classic LPC, Default, Nicolas, Nicolas V1

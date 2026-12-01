@@ -80,20 +80,20 @@ int main(void)
 {
     static const char* const fftChoices[] =
         { "1024", "2048", "4096", "8192" };
-    static const char* const osampChoices[] = { "4", "8" };
+    static const char* const osampChoices[] = { "4x", "8x" };
     static const char* const sourceChoices[] =
-        { "FREE", "Input 2", "MIDI_MONO", "MIDI_POLY" };
+        { "Free", "Sidechain", "MIDI Mono", "MIDI Poly" };
     static const char* const refChoices[] =
-        { "Snap to Note", "Follow Input", "Fixed A4" };
+        { "Target Note", "Relative", "Fixed Root" };
     static const char* const mixChoices[] =
-        { "SUM_1_OVER_N", "SUM_1_OVER_SQRT_N", "AUTO_AGC" };
+        { "1/N", "1/sqrt(N)", "Auto AGC" };
     static const char* const motorChoices[] =
         { "Phase Vocoder", "PSOLA", "Pitch-Sync FFT", "WSOLA", "Multi-Res FFT" };
     /* Paket H: NN-Variante entfernt; Modellwahl ist das neue `formantModel`. */
     static const char* const formantModeChoices[] =
-        { "Aus", "Bewahren", "Entfernen" };
+        { "Off", "Preserve", "Flatten" };
     static const char* const aftertouchModeChoices[] =
-        { "Aus", "Lautstaerke", "Vibrato" };
+        { "Off", "Gain", "Vibrato" };
     static const char* const multiResShortFftChoices[] =
         { "Auto", "512", "1024", "2048" };
 
@@ -223,9 +223,9 @@ int main(void)
         CHECK(d && d->automatable == 0);
         CHECK(pl_params_index_of("formantMode") == PL_PARAM_FORMANT_MODE);
         CHECK(strcmp(pl_params_choice_label(PL_PARAM_FORMANT_MODE, 1),
-                     "Bewahren") == 0);
+                     "Preserve") == 0);
         CHECK(strcmp(pl_params_choice_label(PL_PARAM_FORMANT_MODE, 2),
-                     "Entfernen") == 0);
+                     "Flatten") == 0);
         CHECK(pl_params_choice_label(PL_PARAM_FORMANT_MODE, 3) == NULL);
 
         /* Paket M: Pitch-Wheel Range, Velocity Depth, Mod Depth, Aftertouch. */
@@ -272,8 +272,8 @@ int main(void)
         d = pl_params_find("beatboxBypass");
         CHECK(d && d->type == PL_PARAM_CHOICE);
         CHECK(d && d->nChoices == 2 + PL_BBNN_MODEL_COUNT);
-        CHECK(d && strcmp(d->choices[0], "Aus") == 0);
-        CHECK(d && strcmp(d->choices[1], "Nativ") == 0);
+        CHECK(d && strcmp(d->choices[0], "Off") == 0);
+        CHECK(d && strcmp(d->choices[1], "DSP") == 0);
         if (PL_BBNN_MODEL_COUNT > 0)
             CHECK(d && strcmp(d->choices[2], PL_BBNN_MODEL_NAMES[0]) == 0);
         CHECK(d && d->def == 0.0 && d->automatable == 0);
@@ -283,7 +283,7 @@ int main(void)
         d = pl_params_find("formantModel");
         CHECK(d && d->type == PL_PARAM_CHOICE);
         CHECK(d && d->nChoices == 1 + PL_FNN_MODEL_COUNT);
-        CHECK(d && strcmp(d->choices[0], "Nativ") == 0);
+        CHECK(d && strcmp(d->choices[0], "Classic LPC") == 0);
         if (PL_FNN_MODEL_COUNT > 0)
             CHECK(d && strcmp(d->choices[1], PL_FNN_MODEL_NAMES[0]) == 0);
         CHECK(d && d->def == 0.0 && d->automatable == 0);
@@ -387,12 +387,12 @@ int main(void)
     CHECK(pl_params_choice_label_by_id(NULL, 0) == NULL);
 
     /* Konkrete Strings (Reihenfolge = Choice-Index, unveraendert). */
-    CHECK(strcmp(pl_params_choice_label(PL_PARAM_PITCH_SOURCE, 1), "Input 2") == 0);
-    CHECK(strcmp(pl_params_choice_label(PL_PARAM_PITCH_REFERENCE, 2), "Fixed A4") == 0);
-    CHECK(strcmp(pl_params_choice_label(PL_PARAM_VOICE_MIX, 1), "SUM_1_OVER_SQRT_N") == 0);
+    CHECK(strcmp(pl_params_choice_label(PL_PARAM_PITCH_SOURCE, 1), "Sidechain") == 0);
+    CHECK(strcmp(pl_params_choice_label(PL_PARAM_PITCH_REFERENCE, 2), "Fixed Root") == 0);
+    CHECK(strcmp(pl_params_choice_label(PL_PARAM_VOICE_MIX, 1), "1/sqrt(N)") == 0);
     CHECK(strcmp(pl_params_choice_label(PL_PARAM_FFT_SIZE, 3), "8192") == 0);
-    CHECK(strcmp(pl_params_choice_label(PL_PARAM_OVERSAMPLING, 1), "8") == 0);
-    CHECK(strcmp(pl_params_choice_label_by_id("pitchSource", 1), "Input 2") == 0);
+    CHECK(strcmp(pl_params_choice_label(PL_PARAM_OVERSAMPLING, 1), "8x") == 0);
+    CHECK(strcmp(pl_params_choice_label_by_id("pitchSource", 1), "Sidechain") == 0);
 
     if (g_failures == 0) {
         printf("params_descriptor: PASS (%d Parameter)\n", pl_params_count());
