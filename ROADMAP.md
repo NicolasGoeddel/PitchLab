@@ -949,8 +949,8 @@ keine Änderung bestehender Parameter-IDs.
 #### WP-71 — DPF-UI und Format-Notizen ✅️
 `Bezug:` Review §3a; offene Entscheidung 3 · `Abhängig:` WP-70 · `Risiko:` mittel · `Live:` niedrig
 **Ziel:** Der zweite Host ist benutzbar, ohne die UI doppelt zu bauen.
-- Entscheidung dokumentieren: generische DPF-UI zuerst oder Port des JUCE-Editors.
-- UI-Modell aus WP-52 wiederverwenden; DPF-Renderer minimal für Parameter und Routing-Sicht.
+- Entscheidung dokumentieren: generische DPF-UI zuerst oder Port des JUCE-Editors (umgesetzt als modulares Dark-Lab-UI in Dear ImGui + OpenGL3, Paket I Schritt 1 + 2).
+- UI-Modell aus WP-52 wiederverwenden; DPF-Renderer mit Echtzeit-Plots (Pitch & Piano, Spektrum & Formant, Wasserfall, Engine X-Ray), 60-Hz-Frame-Cap, einheitlichem Padding und Linux/GLX-Context-Retention (`DpfGlxKeepCurrent.c`, kein VirtualGL-EGL-Kernel-CPU-Sturm).
 - CLAP-Aussage in README/Makefile korrigieren: DPF bringt CLAP mit; „JUCE 8 kann kein CLAP“ ist obsolet.
 - Release- und Format-Doku aktualisieren.
 **Gate:** DPF-UI zeigt alle Deskriptor-Parameter; Doku-Widerspruch beseitigt; `ui_param_coverage` deckt auch DPF-Bindungen ab.

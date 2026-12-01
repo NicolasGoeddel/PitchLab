@@ -1,6 +1,6 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-11-29
+**Datum:** 2026-12-01
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
@@ -8,10 +8,12 @@
 
 ---
 
-## Paket I (Schritt 2) — Modulares DPF Lab-UI in Dear ImGui + ImDrawList/OpenGL (2026-11-30)
+## Paket I (Schritt 2) — Modulares DPF Lab-UI in Dear ImGui + ImDrawList/OpenGL (2026-12-01)
 
-Umsetzung von [`PLAN_PACKAGE_I2_DPF_LAB_UI.md`](PLAN_PACKAGE_I2_DPF_LAB_UI.md)
-auf Branch `feat/package-i2-dpf-lab-ui`:
+Umsetzung von [`PLAN_PACKAGE_I2_DPF_LAB_UI.md`](PLAN_PACKAGE_I2_DPF_LAB_UI.md),
+[`PLAN_PACKAGE_I2_POLISH_PERF.md`](PLAN_PACKAGE_I2_POLISH_PERF.md) und
+[`PLAN_PACKAGE_I2_GLX_CONTEXT_FIX.md`](PLAN_PACKAGE_I2_GLX_CONTEXT_FIX.md)
+auf Branch `feat/package-i2-dpf-lab-ui` (gemergt nach `main`):
 
 - **Wirkung:** Die DPF-Oberfläche ist jetzt ein vollständiges „Lab"-Fenster im
   Dark-Lab-Look des HTML-Prototyps: interaktive 6-Karten-Signalkette,
@@ -92,6 +94,27 @@ auf Branch `feat/package-i2-dpf-lab-ui`:
   beendete das Kindfenster nur im sichtbaren Fall, was ImGuis ID-Stack
   zerlegte (`PopID() too many times`, Assert beim Öffnen der Hilfe) — jetzt
   wird `EndChild()` immer aufgerufen.
+- **Polish, Formant-Hüllkurven & 60-Hz-Cap (`5437c69`):** `requestThrottledRepaint()`
+  deckelt die UI auf max. 60 Hz; `computeLpcEnvelopeDb()` portiert die exakte
+  JUCE-Referenzmathematik (Levinson-Vorzeichen, `pl_lpc_preemphasis_alpha`-
+  De-Emphasis, gemeinsame 100–5000-Hz-Pegelkalibrierung gegen das
+  Eingangsspektrum, 1-Pol-Glättung und weiches Abklingen auf `−90 dB` bei
+  Stille) per schneller `pl_rfft_forward` statt 322× `lpcDbAt()` pro Frame,
+  inkl. vorberechneter Frequenz-LUTs und Ring-`writePosition()`-Dirty-Check
+  (Formant-Pfad −20 % CPU). Einheitliches 10-/12-/14-px-Padding-Raster über
+  Header (48 px), Signalkette (78 px, `1/N`/`1/sqrt(N)`/`Auto AGC`),
+  Viz-Bühne (rechtsbündige dB-/Frequenz-Gutter), Quick-Bar (78 px,
+  symmetrische 12-px-Trennlinien) und alle fünf Deck-Tabs (`cardContentWidth()`).
+- **Linux/X11 GLX-Context-Retention (`206998f`):** `hosts/dpf/DpfGlxKeepCurrent.c`
+  (Linux-only OBJECT-Library mit `-Wl,--wrap=glXMakeCurrent` /
+  `-Wl,--wrap=glXDestroyContext`, hidden visibility, `third_party/DPF`
+  unverändert, A/B-Schalter `PL_DPF_DISABLE_GLX_WRAP=1`) unterdrückt Pugls
+  frameweises `glXMakeCurrent(dpy, None, NULL)`, das unter VirtualGL 3.1.5
+  (`-d egl`, `VirtualGL#272`) + NVIDIA 620.73.04 per `eglReleaseThread()` bei
+  jedem Frame `/dev/nvidia*` neu öffnete. Messung unter `Xvfb` + `vglrun -d egl`:
+  `stime` **50,8 % → 0,4 %** (~120× weniger Kernel-Last), `/dev/nvidia*`-Opens
+  **247/s → 0/s**, UI-Thread gesamt **54,8 % → 7,0 %**; auch live in WebRig
+  bestätigt.
 - **Validatoren:** `lv2lint` meldet die DPF-typischen UI-Warnungen
   (`instance-access`, `data-access`, Monolith) und die
   KXStudio-`NonAutomatable`-Port-Property als nicht valid. `clap-validator`
