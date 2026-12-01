@@ -4,6 +4,7 @@
 #include "PitchLabDpfUI.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -330,57 +331,108 @@ const char* PitchLabDpfUI::choiceLabel(int index) const
 // ---------------------------------------------------------------------------
 // Parameter widgets
 // ---------------------------------------------------------------------------
+void PitchLabDpfUI::drawParamLabel(int index, ImVec2 rowPos, float labelWidth)
+{
+    const PL_ParamDesc* d = pl_params_at(index);
+    if (d == nullptr)
+        return;
+    const Theme& t = theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float labelSize = (labelWidth < 180.0f) ? 9.3f : 10.8f;
+    const bool swap = isSwapParam(index);
+    const float reserve = swap ? 58.0f : 24.0f;
+    const float labelClip = std::max(40.0f, labelWidth - reserve);
+    const float tw = std::min(textWidth(d->label, labelSize), labelClip);
+
+    dl->PushClipRect(rowPos, ImVec2(rowPos.x + labelClip, rowPos.y + 30.0f), true);
+    text(dl, ImVec2(rowPos.x, rowPos.y + 7.0f), t.textSecond, d->label, labelSize);
+    dl->PopClipRect();
+
+    char id[32];
+    std::snprintf(id, sizeof(id), "##ph%d", index);
+    helpDot(id, ImVec2(rowPos.x + tw + 4.0f, rowPos.y + 4.0f),
+            (d->doc != nullptr) ? d->doc : "");
+    if (swap)
+    {
+        const ImVec2 bmin(rowPos.x + labelWidth - 36.0f, rowPos.y + 6.0f);
+        badge(dl, bmin, "SWAP", t.amber, ac(t.amber, 0.14f), ac(t.amber, 0.5f),
+              16.0f);
+    }
+}
+
 void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
                                       float width, const char* fmt)
 {
     const PL_ParamDesc* d = pl_params_at(index);
     if (d == nullptr)
         return;
+    const Theme& t = theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
     const bool en = paramEnabled(index);
     if (!en) ImGui::BeginDisabled();
 
     ImGui::PushID(index);
-    const ImVec2 labelPos = ImGui::GetCursorScreenPos();
-    ImGui::TextUnformatted(label);
-    if (isSwapParam(index))
-    {
-        ImGui::SameLine(0.0f, 6.0f);
-        ImGui::TextColored(toVec4(theme().amber), "SWAP");
-    }
-    ImGui::SetCursorScreenPos(ImVec2(labelPos.x,
-                                    labelPos.y + ImGui::GetTextLineHeight() + 4.0f));
+    const ImVec2 rowPos = ImGui::GetCursorScreenPos();
+    const float labelW = clampf(width * 0.48f, 150.0f, 230.0f);
+    const float gap = 8.0f;
+    const float boxW = 74.0f;
+    const float controlX = rowPos.x + labelW + gap;
+    const float controlW = std::max(50.0f, width - labelW - gap - boxW - 6.0f);
+    drawParamLabel(index, rowPos, labelW);
 
-    ImGui::SetNextItemWidth(width);
+    char shown[48] = {};
+    ImGui::SetCursorScreenPos(ImVec2(controlX, rowPos.y));
+    ImGui::SetNextItemWidth(controlW);
     if (d->type == PL_PARAM_INT)
     {
         int v = static_cast<int>(std::lround(values[index]));
         if (ImGui::SliderInt("##v", &v, static_cast<int>(d->min),
-                             static_cast<int>(d->max)))
+                             static_cast<int>(d->max), ""))
         {
             setParamValue(index, static_cast<float>(v));
         }
+        if (index == PL_PARAM_FIXED_REFERENCE_NOTE)
+        {
+            char nm[8];
+            noteName(v, nm, sizeof(nm));
+            std::snprintf(shown, sizeof(shown), "%s (%d)", nm, v);
+        }
+        else
+            std::snprintf(shown, sizeof(shown), "%d", v);
     }
     else
     {
         float v = values[index];
-        char f[48];
-        if (fmt != nullptr)
-            std::snprintf(f, sizeof(f), "%s", fmt);
-        else if (d->unit != nullptr && d->unit[0] != '\0')
-            std::snprintf(f, sizeof(f), "%%.2f %s", d->unit);
-        else
-            std::snprintf(f, sizeof(f), "%.2f");
         if (ImGui::SliderFloat("##v", &v, static_cast<float>(d->min),
-                               static_cast<float>(d->max), f))
+                               static_cast<float>(d->max), ""))
         {
             setParamValue(index, v);
         }
+        if (fmt != nullptr)
+            std::snprintf(shown, sizeof(shown), fmt, v);
+        else if (d->unit != nullptr && d->unit[0] != '\0')
+            std::snprintf(shown, sizeof(shown), "%.2f %s", v, d->unit);
+        else
+            std::snprintf(shown, sizeof(shown), "%.2f", v);
     }
     if (ImGui::IsItemActivated())
         beginParamEdit(index);
     if (ImGui::IsItemDeactivatedAfterEdit())
         endParamEdit(index);
+
+    /* Separate value box, like the HTML prototype. */
+    const ImVec2 bmin(controlX + controlW + 6.0f, rowPos.y);
+    const ImVec2 bmax(bmin.x + boxW, bmin.y + 26.0f);
+    panel(dl, bmin, bmax, t.bgInput,
+          en ? t.border : ac(t.border, 0.5f), 3.0f, 1.0f);
+    const float fs = 9.5f;
+    const float tw = textWidth(shown, fs, monoFont());
+    text(dl, ImVec2(bmin.x + (boxW - tw) * 0.5f, bmin.y + 6.0f),
+         en ? t.text : ac(t.text, 0.36f), shown, fs, monoFont());
+
+    ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + 31.0f));
     (void)color;
+    (void)label;
     ImGui::PopID();
     if (!en) ImGui::EndDisabled();
 }
@@ -395,25 +447,24 @@ void PitchLabDpfUI::drawLabeledSegmented(const char* label, int index,
     if (!en) ImGui::BeginDisabled();
 
     ImGui::PushID(index);
-    const ImVec2 labelPos = ImGui::GetCursorScreenPos();
-    ImGui::TextUnformatted(label);
-    if (isSwapParam(index))
-    {
-        ImGui::SameLine(0.0f, 6.0f);
-        ImGui::TextColored(toVec4(theme().amber), "SWAP");
-    }
+    const ImVec2 rowPos = ImGui::GetCursorScreenPos();
+    const float labelW = clampf(width * 0.48f, 150.0f, 230.0f);
+    const float gap = 8.0f;
+    const float controlX = rowPos.x + labelW + gap;
+    const float controlW = std::max(60.0f, width - labelW - gap);
+    drawParamLabel(index, rowPos, labelW);
 
-    const ImVec2 start(labelPos.x,
-                       labelPos.y + ImGui::GetTextLineHeight() + 4.0f);
     int cur = static_cast<int>(values[index] + 0.5f);
     if (cur < 0) cur = 0;
     if (cur >= d->nChoices) cur = d->nChoices - 1;
-    if (segmented("##seg", start, ImVec2(width, 25.0f), d->choices, d->nChoices,
+    if (segmented("##seg", ImVec2(controlX, rowPos.y),
+                  ImVec2(controlW, 26.0f), d->choices, d->nChoices,
                   &cur, color, en))
     {
         setParamValue(index, static_cast<float>(cur));
     }
-    ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + 29.0f));
+    ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + 31.0f));
+    (void)label;
     ImGui::PopID();
     if (!en) ImGui::EndDisabled();
 }
@@ -428,22 +479,23 @@ void PitchLabDpfUI::drawLabeledCombo(const char* label, int index, ImU32 color,
     if (!en) ImGui::BeginDisabled();
 
     ImGui::PushID(index);
-    const ImVec2 labelPos = ImGui::GetCursorScreenPos();
-    ImGui::TextUnformatted(label);
-    if (isSwapParam(index))
-    {
-        ImGui::SameLine(0.0f, 6.0f);
-        ImGui::TextColored(toVec4(theme().amber), "SWAP");
-    }
-    ImGui::SetCursorScreenPos(ImVec2(labelPos.x,
-                                    labelPos.y + ImGui::GetTextLineHeight() + 4.0f));
-    ImGui::SetNextItemWidth(width);
+    const ImVec2 rowPos = ImGui::GetCursorScreenPos();
+    const float labelW = clampf(width * 0.48f, 150.0f, 230.0f);
+    const float gap = 8.0f;
+    const float controlX = rowPos.x + labelW + gap;
+    const float controlW = std::max(80.0f, width - labelW - gap);
+    drawParamLabel(index, rowPos, labelW);
+
+    ImGui::SetCursorScreenPos(ImVec2(controlX, rowPos.y));
+    ImGui::SetNextItemWidth(controlW);
     int cur = static_cast<int>(values[index] + 0.5f);
     if (cur < 0) cur = 0;
     if (cur >= d->nChoices) cur = d->nChoices - 1;
     if (ImGui::Combo("##c", &cur, d->choices, d->nChoices))
         setParamValue(index, static_cast<float>(cur));
+    ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + 31.0f));
     (void)color;
+    (void)label;
     ImGui::PopID();
     if (!en) ImGui::EndDisabled();
 }
@@ -457,6 +509,7 @@ void PitchLabDpfUI::drawParamControl(int index, ImU32 color, float width)
     if (d->type == PL_PARAM_CHOICE)
     {
         bool shortLabels = true;
+        float maxLabelPx = 0.0f;
         for (int i = 0; i < d->nChoices; ++i)
         {
             const char* const s = (d->choices != nullptr) ? d->choices[i] : nullptr;
@@ -465,8 +518,13 @@ void PitchLabDpfUI::drawParamControl(int index, ImU32 color, float width)
                 shortLabels = false;
                 break;
             }
+            maxLabelPx = std::max(maxLabelPx, textWidth(s, 8.0f));
         }
-        if (d->nChoices <= 4 && shortLabels)
+        const float labelW = clampf(width * 0.48f, 150.0f, 230.0f);
+        const float cellW = (width - labelW - 8.0f)
+                          / static_cast<float>(std::max(1, d->nChoices));
+        const bool fits = (maxLabelPx <= cellW - 4.0f);
+        if (d->nChoices <= 4 && shortLabels && fits)
             drawLabeledSegmented(d->label, index, color, width);
         else
             drawLabeledCombo(d->label, index, color, width);
@@ -478,15 +536,18 @@ void PitchLabDpfUI::drawParamControl(int index, ImU32 color, float width)
         const bool en = paramEnabled(index);
         if (!en) ImGui::BeginDisabled();
         ImGui::PushID(index);
-        const ImVec2 labelPos = ImGui::GetCursorScreenPos();
-        ImGui::TextUnformatted(d->label);
-        const ImVec2 start(labelPos.x,
-                           labelPos.y + ImGui::GetTextLineHeight() + 4.0f);
+        const ImVec2 rowPos = ImGui::GetCursorScreenPos();
+        const float labelW = clampf(width * 0.48f, 150.0f, 230.0f);
+        const float gap = 8.0f;
+        const float controlX = rowPos.x + labelW + gap;
+        const float controlW = std::max(60.0f, width - labelW - gap);
+        drawParamLabel(index, rowPos, labelW);
         const char* items[2] = { "Aus", "An" };
         int cur = values[index] > 0.5f ? 1 : 0;
-        if (segmented("##b", start, ImVec2(width, 25.0f), items, 2, &cur, color, en))
+        if (segmented("##b", ImVec2(controlX, rowPos.y),
+                      ImVec2(controlW, 26.0f), items, 2, &cur, color, en))
             setParamValue(index, cur ? 1.0f : 0.0f);
-        ImGui::SetCursorScreenPos(ImVec2(start.x, start.y + 29.0f));
+        ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + 31.0f));
         ImGui::PopID();
         if (!en) ImGui::EndDisabled();
         return;
@@ -521,22 +582,31 @@ bool PitchLabDpfUI::beginCard(const char* id, ImVec2 pos, ImVec2 size,
     const ImVec2 wp = ImGui::GetWindowPos();
     const ImVec2 wsz = ImGui::GetWindowSize();
 
-    /* The child's inner clip starts below the window padding; draw the fixed
-     * card title with an explicit full-window clip so it is never cropped. */
-    dl->PushClipRect(wp, ImVec2(wp.x + wsz.x, wp.y + wsz.y), false);
-    led(dl, ImVec2(wp.x + 13.0f, wp.y + 13.0f), 3.2f, ledColor, true);
-    text(dl, ImVec2(wp.x + 21.0f, wp.y + 6.0f), t.text, title, 11.5f);
-    if (badgeText != nullptr && badgeText[0] != '\0')
-    {
-        const float bw = textWidth(badgeText, 10.5f, monoFont()) + 10.0f;
-        badge(dl, ImVec2(wp.x + wsz.x - bw - 8.0f, wp.y + 6.0f), badgeText,
-              badgeColor, ac(badgeColor, 0.14f), ac(badgeColor, 0.50f), 16.0f);
-    }
+    char upper[160];
+    size_t u = 0;
+    for (; title != nullptr && title[u] != '\0' && u + 1 < sizeof(upper); ++u)
+        upper[u] = static_cast<char>(std::toupper(static_cast<unsigned char>(title[u])));
+    upper[u] = '\0';
+
+    const bool hasBadge = (badgeText != nullptr && badgeText[0] != '\0');
+    const float badgeW = hasBadge
+        ? textWidth(badgeText, 10.5f, monoFont()) + 10.0f : 0.0f;
+
+    /* Full-window clip for the fixed title; keep it clear of the badge. */
+    dl->PushClipRect(wp, ImVec2(wp.x + wsz.x - (hasBadge ? badgeW + 16.0f : 0.0f),
+                                wp.y + wsz.y), false);
+    led(dl, ImVec2(wp.x + 13.0f, wp.y + 14.0f), 3.4f, ledColor, true);
+    text(dl, ImVec2(wp.x + 22.0f, wp.y + 6.0f), t.text, upper, 13.0f);
     dl->PopClipRect();
+    if (hasBadge)
+    {
+        badge(dl, ImVec2(wp.x + wsz.x - badgeW - 8.0f, wp.y + 5.0f), badgeText,
+              badgeColor, ac(badgeColor, 0.14f), ac(badgeColor, 0.50f), 18.0f);
+    }
 
     /* Scroll-aware local position: the title stays fixed, the parameter
      * rows can scroll inside short deck cards. */
-    ImGui::SetCursorPos(ImVec2(9.0f, 26.0f));
+    ImGui::SetCursorPos(ImVec2(9.0f, 31.0f));
     return open;
 }
 
@@ -1116,18 +1186,26 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
             ImGui::PopTextWrapPos();
 
             ImGui::Spacing();
-            const int fftChoice = static_cast<int>(values[PL_PARAM_FFT_SIZE] + 0.5f);
-            const int nfft = 1024 << (fftChoice < 0 ? 0 : (fftChoice > 3 ? 3 : fftChoice));
-            int nActive = nfft;
-            if (motor == 4)
+            char lobeTxt[64];
+            if (motor == 0 || motor == 4)
             {
-                const int sc = static_cast<int>(values[PL_PARAM_MULTIRES_SHORT_FFT] + 0.5f);
-                nActive = (sc == 0) ? ((sr > 50000.0) ? 2048 : 1024) : (512 << (sc - 1));
+                const int fftChoice = static_cast<int>(values[PL_PARAM_FFT_SIZE] + 0.5f);
+                const int nfft = 1024 << (fftChoice < 0 ? 0 : (fftChoice > 3 ? 3 : fftChoice));
+                int nActive = nfft;
+                if (motor == 4)
+                {
+                    const int sc = static_cast<int>(values[PL_PARAM_MULTIRES_SHORT_FFT] + 0.5f);
+                    nActive = (sc == 0) ? ((sr > 50000.0) ? 2048 : 1024) : (512 << (sc - 1));
+                }
+                const float lobe = 4.0f * static_cast<float>(sr)
+                                 / static_cast<float>(std::max(64, nActive));
+                std::snprintf(lobeTxt, sizeof(lobeTxt), "Main-Lobe %.0f Hz", lobe);
             }
-            const float lobe = 4.0f * static_cast<float>(sr)
-                             / static_cast<float>(std::max(64, nActive));
-            char lobeTxt[48];
-            std::snprintf(lobeTxt, sizeof(lobeTxt), "Main-Lobe %.0f Hz", lobe);
+            else if (motor == 2)
+                std::snprintf(lobeTxt, sizeof(lobeTxt), "Fenster %.0f ms",
+                              values[PL_PARAM_PSYNC_WINDOW_MS]);
+            else
+                std::snprintf(lobeTxt, sizeof(lobeTxt), "Zeitbereich");
             ImGui::TextColored(toVec4(t.textMuted), "%s", lobeTxt);
             ImGui::TextColored(toVec4(t.textMuted),
                                "Crossfade-Swap: 15 ms klickfrei");
@@ -1135,8 +1213,10 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
         endCard();
 
         const char* motorName = choiceLabel(PL_PARAM_ENGINE_MOTOR);
+        char paramTitle[96];
+        std::snprintf(paramTitle, sizeof(paramTitle), "%s - Parameter", motorName);
         if (beginCard("##engR", ImVec2(pos.x + w1 + gap, pos.y),
-                      ImVec2(w2, size.y), "Kontext-Slot", t.cyan, motorName, t.cyan))
+                      ImVec2(w2, size.y), "Kontext-Slot", t.cyan, paramTitle, t.cyan))
         {
             const float cw = w2 - 30.0f;
             if (motor == 0 || motor == 4)
@@ -1144,19 +1224,32 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                 drawLabeledSegmented("FFT Size", PL_PARAM_FFT_SIZE, t.cyan, cw);
                 drawLabeledSegmented("Oversampling", PL_PARAM_OVERSAMPLING, t.cyan, cw);
 
-                ImGui::TextUnformatted("Phase-Lock");
-                ImGui::SameLine(0.0f, 6.0f);
-                ImGui::TextColored(toVec4(t.textMuted), "UI");
                 {
+                    ImDrawList* dl = ImGui::GetWindowDrawList();
+                    const ImVec2 rowPos = ImGui::GetCursorScreenPos();
+                    const float labelW = clampf(cw * 0.48f, 150.0f, 230.0f);
+                    const float controlX = rowPos.x + labelW + 8.0f;
+                    const float controlW = std::max(60.0f, cw - labelW - 8.0f);
+                    const char* phaseLabel = "Phase-Lock";
+                    const float lr = 10.8f;
+                    text(dl, ImVec2(rowPos.x, rowPos.y + 7.0f), t.textSecond,
+                         phaseLabel, lr);
+                    const float tw = textWidth(phaseLabel, lr);
+                    helpDot("##phaseHelp", ImVec2(rowPos.x + tw + 4.0f,
+                                                  rowPos.y + 4.0f),
+                            "Phase-Lock der STFT-Synthese (kein Host-Parameter, "
+                            "A/B-Null bleibt unberuehrt).");
+                    badge(dl, ImVec2(rowPos.x + tw + 26.0f, rowPos.y + 6.0f),
+                          "UI", t.textSecond, t.bgElevated, t.border, 16.0f);
                     const char* items[3] = { "Aus", "Phase-Lock", "Gebiet" };
                     int cur = (plugin != nullptr) ? plugin->uiPhaseLock() : 1;
-                    const ImVec2 sp = ImGui::GetCursorScreenPos();
-                    if (segmented("##phase", sp, ImVec2(cw, 21.0f), items, 3,
+                    if (segmented("##phase", ImVec2(controlX, rowPos.y),
+                                  ImVec2(controlW, 26.0f), items, 3,
                                   &cur, t.cyan))
                     {
                         if (plugin != nullptr) plugin->uiSetPhaseLock(cur);
                     }
-                    ImGui::SetCursorScreenPos(ImVec2(sp.x, sp.y + 25.0f));
+                    ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + 31.0f));
                 }
 
                 if (motor == 4)

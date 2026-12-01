@@ -399,31 +399,42 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
     else if (tab_ == TabSpectrum)
     {
         const char* const bins[3] = { "Aus", "Kollisionen", "Alle Bins" };
-        float w = narrow ? 168.0f : 210.0f;
-        const float segX = right - w;
-        text(dl, ImVec2(segX - 56.0f, pos.y + 9.0f), t.textMuted, "FFT Bins:",
-             10.0f, monoFont());
-        segmented("specBins", ImVec2(segX, pos.y + 2.0f), ImVec2(w, 26.0f), bins,
-                  3, &binsMode_, t.amber);
+        const float binsW = narrow ? 150.0f : 210.0f;
+        const float binsLabelW = textWidth("FFT Bins:", 10.0f, monoFont()) + 6.0f;
+        const char* const legend[4] = { "In", "Out", "Src-k64", "NN-k64" };
+        const ImU32 legendCol[4] = { t.blue, t.emerald, t.cyan, t.violet };
+        float legendW = 0.0f;
+        for (int i = 0; i < 4; ++i)
+            legendW += textWidth(legend[i], 9.5f) + 14.0f + 4.0f;
+        const float groupW = binsLabelW + binsW + 10.0f + legendW;
+        float gx = right - groupW;
+        if (gx < pos.x + 8.0f)
+            gx = pos.x + 8.0f;
 
-        if (!narrow)
-        {
-            float lx = segX - 64.0f;
-            ImGui::PushID("specLayers");
-            if (segButton(dl, "##in", ImVec2(lx, pos.y + 5.0f), ImVec2(20, 20),
-                          "I", showIn_, t.blue))
-                showIn_ = !showIn_;
-            if (segButton(dl, "##out", ImVec2(lx - 22.0f, pos.y + 5.0f), ImVec2(20, 20),
-                          "O", showOut_, t.emerald))
-                showOut_ = !showOut_;
-            if (segButton(dl, "##src", ImVec2(lx - 44.0f, pos.y + 5.0f), ImVec2(20, 20),
-                          "S", showSrcK_, t.cyan))
-                showSrcK_ = !showSrcK_;
-            if (segButton(dl, "##nn", ImVec2(lx - 66.0f, pos.y + 5.0f), ImVec2(20, 20),
-                          "N", showNnK_, t.violet))
-                showNnK_ = !showNnK_;
-            ImGui::PopID();
-        }
+        text(dl, ImVec2(gx, pos.y + 9.0f), t.textMuted, "FFT Bins:", 10.0f,
+             monoFont());
+        segmented("specBins", ImVec2(gx + binsLabelW, pos.y + 2.0f),
+                  ImVec2(binsW, 26.0f), bins, 3, &binsMode_, t.amber);
+
+        float lx = gx + binsLabelW + binsW + 10.0f;
+        ImGui::PushID("specLayers");
+        auto legendPill = [&](const char* id, const char* label, bool active,
+                              ImU32 col) {
+            const float pw = textWidth(label, 9.5f) + 14.0f;
+            const bool hit = segButton(dl, id, ImVec2(lx, pos.y + 4.0f),
+                                       ImVec2(pw, 22.0f), label, active, col);
+            lx += pw + 4.0f;
+            return hit;
+        };
+        if (legendPill("##in", legend[0], showIn_, legendCol[0]))
+            showIn_ = !showIn_;
+        if (legendPill("##out", legend[1], showOut_, legendCol[1]))
+            showOut_ = !showOut_;
+        if (legendPill("##src", legend[2], showSrcK_, legendCol[2]))
+            showSrcK_ = !showSrcK_;
+        if (legendPill("##nn", legend[3], showNnK_, legendCol[3]))
+            showNnK_ = !showNnK_;
+        ImGui::PopID();
     }
     else if (tab_ == TabWaterfall)
     {
@@ -895,7 +906,7 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
              monoFont());
     }
 
-    char hud[128];
+    char hud[160];
     const int fftChoice = static_cast<int>(host.vizParam(PL_PARAM_FFT_SIZE) + 0.5f);
     const int nfft = 1024 << (fftChoice < 0 ? 0 : (fftChoice > 3 ? 3 : fftChoice));
     const char* motorName = pl_params_choice_label(PL_PARAM_ENGINE_MOTOR, motor);
@@ -904,13 +915,19 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
     {
         const int sc = static_cast<int>(host.vizParam(PL_PARAM_MULTIRES_SHORT_FFT) + 0.5f);
         int nShort = (sc == 0) ? ((sr > 50000.0) ? 2048 : 1024) : (512 << (sc - 1));
-        std::snprintf(hud, sizeof(hud), "%s · N=%d/%d · Split %.0f Hz",
+        std::snprintf(hud, sizeof(hud), "%s · N=%d/%d · Split %.0f Hz · Analyzer %d",
                       motorName, nfft, nShort,
-                      host.vizParam(PL_PARAM_MULTIRES_SPLIT_HZ));
+                      host.vizParam(PL_PARAM_MULTIRES_SPLIT_HZ), kFftSize);
     }
+    else if (motor == 0)
+        std::snprintf(hud, sizeof(hud), "%s · Engine N=%d · Analyzer %d · Hann",
+                      motorName, nfft, kFftSize);
+    else if (motor == 2)
+        std::snprintf(hud, sizeof(hud), "%s · Fenster %.0f ms · Analyzer %d",
+                      motorName, host.vizParam(PL_PARAM_PSYNC_WINDOW_MS), kFftSize);
     else
-        std::snprintf(hud, sizeof(hud), "%s · N=%d · Hann · -90..0 dB",
-                      motorName, nfft);
+        std::snprintf(hud, sizeof(hud), "%s · Zeitbereich · Analyzer %d",
+                      motorName, kFftSize);
     text(dl, ImVec2(r.x, pos.y + size.y - 15.0f), t.textMuted, hud, 10.0f,
          monoFont());
 }

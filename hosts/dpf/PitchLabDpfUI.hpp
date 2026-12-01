@@ -74,6 +74,7 @@ private:
                    ImU32 ledColor, const char* badgeText, ImU32 badgeColor);
     void endCard();
     void drawParamControl(int index, ImU32 color, float width);
+    void drawParamLabel(int index, ImVec2 rowPos, float labelWidth);
     void beginParamEdit(int index);
     void endParamEdit(int index);
     void drawLabeledSegmented(const char* label, int index, ImU32 color,

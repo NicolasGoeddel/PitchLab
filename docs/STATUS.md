@@ -71,6 +71,10 @@ auf Branch `feat/package-i2-dpf-lab-ui`:
   vergrößert; die Quick-Bar nutzt nun größere Rundregler mit Zeiger,
   Wert rechts daneben, uppercase Labels und `?`-Hilfsdots; Pitch-Source- und
   Formant-Segmente füllen ihre Spalte mit gleichen Zellen und Randabstand;
+  Parameterzeilen stehen einheitlich als `Label | Control | Value` nebeneinander;
+  Karten-Titel sind uppercase und größer; der Engine-Kontext-Slot zeigt
+  `"<Motor> - Parameter"`; die Spectrum-Legende nutzt volle Labels
+  (`In`, `Out`, `Src-k64`, `NN-k64`) ohne Überlappung mit `FFT Bins`;
   die Klaviatur nutzt bei kleiner Bühne ein Zwei-Oktaven-Range-Fitting;
   Help-/Matrix-Modals sind mindestgrößen-tauglich. Golden-/Referenzdateien
   wurden nicht neu erzeugt.

@@ -336,7 +336,9 @@ bool segButton(ImDrawList* dl, const char* id, ImVec2 pos, ImVec2 size,
         dl->AddRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), border, 2.0f,
                     0, 1.0f);
 
-    const float fs = (size.y < 24.0f) ? 11.0f : 12.0f;
+    float fs = (size.y < 24.0f) ? 11.0f : 12.0f;
+    while (fs > 8.0f && textWidth(label, fs, uiFont()) > size.x - 6.0f)
+        fs -= 0.5f;
     const float fss = fs * kTextScale;
     const float tw = textWidth(label, fs, uiFont());
     ImU32 fg = active ? activeColor : t.textSecond;
