@@ -489,8 +489,15 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         pitchScroll_ = clampf(pitchScroll_ - io.MouseWheel * 0.04f, 0.0f, 1.0f);
     }
 
+    /* The note height is fixed, so a taller stage reveals more notes instead
+     * of stretching the keyboard. 16 px per white key keeps the density of
+     * the two-octave view and grows steplessly: 24 semitones at 230 px,
+     * ~36 at 340 px. */
     const int fullLo = 24, fullHi = 96;
-    const int visibleSemis = (h >= 300.0f) ? 36 : 24;
+    const float kWhiteKeyPx = 16.0f;
+    int visibleSemis = static_cast<int>(std::lround(
+        (h * 12.0f / 7.0f) / kWhiteKeyPx));
+    visibleSemis = std::max(12, std::min(fullHi - fullLo, visibleSemis));
     const int scrollSpan = std::max(1, (fullHi - fullLo) - visibleSemis);
     int loNote = fullLo + static_cast<int>(std::lround(
         clampf(pitchScroll_, 0.0f, 1.0f) * static_cast<float>(scrollSpan)));

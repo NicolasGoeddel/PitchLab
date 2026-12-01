@@ -80,8 +80,11 @@ auf Branch `feat/package-i2-dpf-lab-ui`:
 - **Nachschlag Höhe/Piano-Roll/Hilfe:** Beim vertikalen Skalieren wächst und
   schrumpft jetzt die Bühne; Quick-Bar und Modul-Tabs behalten ihre
   Vorzugshöhe (Bühne min. 230 px, Tabs max. 300 px). Der Piano-Roll ist über
-  Mausrad und eine eigene Scroll-Leiste im Bereich `C1..C7` verschiebbar, die
-  sichtbaren Oktaven richten sich nach der Bühnhöhe (24 bzw. 36 Halbtöne).
+  Mausrad und eine eigene Scroll-Leiste im Bereich `C1..C7` verschiebbar;
+  die Tasten behalten eine feste Höhe (16 px je weißer Taste), sodass eine
+  höhere Bühne stufenlos mehr Töne zeigt, statt die Klaviatur zu strecken
+  (~2 Oktaven bei 230 px, ~3 bei 340 px). Spektrum, Wasserfall und X-Ray
+  skalieren weiterhin mit der Bühne.
   Hilfe- und Parameter-Matrix-Fenster haben Innenabstand (14/12 px außen,
   10/8 px je Karte); die Hilfe zeigt je Parameter eine Karte mit Name, ID,
   aktuellem Wert als Badge, Beschreibung, Gültigkeitshinweis und
