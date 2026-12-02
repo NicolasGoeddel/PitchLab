@@ -827,6 +827,58 @@ static void test_h18_choir_motion(void)
     CHECK(b1 >= 31 && b1 <= 50);
 }
 
+/* WP-82b: Ein 45-ms-Melodie-Dip auf demselben Akkord (G/B) darf die
+ * Choir-Oberstimmen nicht umschalten. */
+static void test_h19_choir_melody_dip(void)
+{
+    const uint16_t gOverB = (uint16_t)((1u << 7) | (1u << 11) | (1u << 2));
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    int targets[PL_MAX_VOICES];
+    int n, v, i, jumps = 0;
+    const int dipBlocks = 15;   /* 15 x 3 ms = 45 ms */
+
+    printf("H19 - Choir haelt bei 45-ms-Melodie-Dip (G/B, 72 %%)\n");
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.gridMask = gOverB;
+    cfg.rootPc = 7;
+    cfg.bassPc = 11;
+    cfg.isChordGrid = 1;
+    cfg.voicing = PL_HVOICE_SATB_CHOIR;
+    cfg.snapPct = 100.0f;
+    cfg.pullSec = 0.0f;
+    cfg.avoidLead = 0;
+    cfg.glideMs = 0.0f;
+    cfg.motionPct = 72.0f;
+    cfg.maxVoices = PL_MAX_VOICES;
+
+    memset(&r, 0, sizeof(r));
+    pl_harmony_init(&st);
+    pl_harmony_resolve_ex(&st, 62.0f, &cfg, 100.0f, 1, &r);
+    CHECK(r.nVoices == 4);
+    n = r.nVoices;
+    for (v = 0; v < n; ++v)
+        targets[v] = r.targetMidi[v];
+
+    /* D4 -> C#4 fuer 45 ms ... */
+    for (i = 0; i < dipBlocks; ++i) {
+        pl_harmony_resolve_ex(&st, 61.0f, &cfg, 3.0f, 1, &r);
+        for (v = 0; v < n; ++v)
+            if (r.targetMidi[v] != targets[v])
+                ++jumps;
+    }
+    /* ... und zurueck auf D4 (nochmals 45 ms). */
+    for (i = 0; i < dipBlocks; ++i) {
+        pl_harmony_resolve_ex(&st, 62.0f, &cfg, 3.0f, 1, &r);
+        for (v = 0; v < n; ++v)
+            if (r.targetMidi[v] != targets[v])
+                ++jumps;
+    }
+    CHECK(jumps == 0);
+}
+
 int main(void)
 {
     printf("harmony_test: Start\n");
@@ -848,6 +900,7 @@ int main(void)
     test_h16_zero_spike();
     test_h17_octave_range();
     test_h18_choir_motion();
+    test_h19_choir_melody_dip();
 
     if (g_failures == 0) {
         printf("harmony_test: PASS\n");

@@ -877,8 +877,11 @@ void pl_poly_engine_set_detected_f0_ex(PL_PolyEngine* eng, float f0,
         eng->attackSnap = 1;
         eng->periodSnap = 1;
         /* WP-82: neu gesungene Noten (Scale/MIDI Chord/Free) bekommen einen
-         * frischen Onset-Scoop/Detune; nur bereits klingende Stimmen. */
-        if (eng->pool != NULL) {
+         * frischen Onset-Scoop/Detune; nur bereits klingende Stimmen.
+         * WP-82b: Nur beim Uebergang aus einer stimmlosen Pause. Wackelt der
+         * Detektor mitten in einer gehaltenen Phrase, wird kein Scoop neu
+         * ausgeloest; Note-On und Harmonie-Zielwechsel triggern weiterhin. */
+        if (!eng->detVoiced && eng->pool != NULL) {
             int nV = pl_voice_pool_get_effective_max_voices(eng->pool);
             int vv;
             if (nV > PL_MAX_VOICES)

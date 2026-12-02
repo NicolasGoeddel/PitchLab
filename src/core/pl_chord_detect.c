@@ -11,6 +11,9 @@
 #define PL_CB(k) ((uint16_t)(1u << (k)))
 #define PL_COLLECT_WINDOW_MS 20.0f
 #define PL_STAGGER_SETTLE_MS 10.0f
+/* WP-82b: waehrend eines Akkordwechsels darf ein 1- oder 2-Noten-Fragment
+ * den bereits stehenden Akkord erst nach dieser laengeren Frist ersetzen. */
+#define PL_PARTIAL_TRANSITION_MS 45.0f
 
 typedef struct {
     PL_ChordQuality quality;
@@ -221,6 +224,12 @@ void pl_chord_detect_note_off(PL_ChordDetect* cd, int note)
         cd->sustained[note] = 1;
     else
         cd->sustained[note] = 0;
+    /* WP-82b: Beim Wechsel die alte Taste erst loesen, dann den neuen Akkord
+     * greifen. Solange gesammelt wird, wartet die Erkennung nach jedem
+     * Note-Off erneut die Stagger-Settle-Zeit ab, statt einen Ueberlapp
+     * aus altem und neuem Akkord zu committen. */
+    if (cd->pending)
+        cd->sinceLastNoteMs = 0.0f;
 }
 
 void pl_chord_detect_sustain(PL_ChordDetect* cd, int down)
@@ -263,17 +272,29 @@ void pl_chord_detect_tick(PL_ChordDetect* cd, float dtMs, int holdEnabled,
     if (count > 0) {
         if (!cd->pending && cd->committed.valid
             && cd->committed.pcMask != mask) {
-            /* Teilweises Loslassen/Neu-Greifen ohne Note-On: neu sammeln,
-             * damit kein veralteter Akkord stehen bleibt. */
-            cd->pending = 1;
-            cd->collectMs = 0.0f;
-            cd->sinceLastNoteMs = 0.0f;
+            /* WP-82b: Hebt der Spieler beim Akkordwechsel nur Finger
+             * (`mask` ist echte Teilmenge des stehenden Akkords), bleibt der
+             * committete Akkord stehen. Erst ein Note-On startet die neue
+             * Sammlung; so entstehen keine 1-/2-Noten-Zwischenakkorde. */
+            const int onlyLifting =
+                (holdEnabled != 0)
+                && ((mask & (uint16_t)(~cd->committed.pcMask)) == 0);
+            if (!onlyLifting) {
+                /* Teilweises Loslassen/Neu-Greifen ohne Note-On: neu sammeln,
+                 * damit kein veralteter Akkord stehen bleibt. */
+                cd->pending = 1;
+                cd->collectMs = 0.0f;
+                cd->sinceLastNoteMs = 0.0f;
+            }
         }
 
         if (cd->pending) {
+            const int partial = cd->committed.valid && pc_count(mask) < 3;
+            const float windowMs = partial ? PL_PARTIAL_TRANSITION_MS
+                                           : PL_COLLECT_WINDOW_MS;
             cd->collectMs += dtMs;
             cd->sinceLastNoteMs += dtMs;
-            if (cd->collectMs >= PL_COLLECT_WINDOW_MS
+            if (cd->collectMs >= windowMs
                 || (pc_count(mask) >= 3
                     && cd->sinceLastNoteMs >= PL_STAGGER_SETTLE_MS)) {
                 int root = -1;

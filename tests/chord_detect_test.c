@@ -292,6 +292,55 @@ static void test_c5_reset_keep_held(void)
     pl_chord_detect_reset_keep_held(NULL, 1);
 }
 
+/* WP-82b: Beim Wechsel C -> G/B darf weder ein C-only- noch ein C+B-Fragment
+ * committet werden; der alte Akkord steht, bis G/B sauber anliegt. */
+static void test_c6_transition_no_garbage(void)
+{
+    PL_ChordDetect cd;
+    PL_ChordInfo info;
+    static const int cMajor[] = { 60, 64, 67 };
+    static const int gOverB[] = { 35, 55, 62 };
+    const uint16_t cMask = mask_of(cMajor, 3);
+    const uint16_t gMask = mask_of(gOverB, 3);
+
+    printf("C6 - Akkordwechsel C -> G/B ohne Zwischenmuell\n");
+
+    pl_chord_detect_init(&cd);
+    feed_chord(&cd, cMajor, 3, 1, &info);
+    CHECK(info.valid && info.quality == PL_CHORD_MAJ && info.rootPc == 0
+          && info.pcMask == cMask);
+
+    /* E und G loslassen, C bleibt 30 ms liegen: kein C-only-Commit. */
+    pl_chord_detect_note_off(&cd, 64);
+    pl_chord_detect_note_off(&cd, 67);
+    pl_chord_detect_tick(&cd, 30.0f, 1, &info);
+    CHECK(info.valid && info.quality == PL_CHORD_MAJ && info.rootPc == 0
+          && info.bassPc == 0 && info.pcMask == cMask);
+
+    /* G/B gestaffelt ueber 15 ms landen, C dabei loslassen. */
+    pl_chord_detect_note_on(&cd, 35);
+    pl_chord_detect_tick(&cd, 5.0f, 1, &info);
+    CHECK(info.quality == PL_CHORD_MAJ && info.rootPc == 0
+          && info.pcMask == cMask);
+
+    pl_chord_detect_note_on(&cd, 55);
+    pl_chord_detect_tick(&cd, 5.0f, 1, &info);
+    CHECK(info.quality == PL_CHORD_MAJ && info.rootPc == 0
+          && info.pcMask == cMask);
+
+    pl_chord_detect_note_on(&cd, 62);
+    pl_chord_detect_note_off(&cd, 60);
+    pl_chord_detect_tick(&cd, 5.0f, 1, &info);
+    CHECK(info.quality == PL_CHORD_MAJ && info.rootPc == 0
+          && info.pcMask == cMask);
+
+    /* Settle-Zeit nach dem letzten Note-Off: direkt G/B. */
+    pl_chord_detect_tick(&cd, 10.0f, 1, &info);
+    CHECK(info.valid && info.quality == PL_CHORD_MAJ);
+    CHECK(info.rootPc == 7 && info.bassPc == 11);
+    CHECK(info.pcMask == gMask);
+}
+
 int main(void)
 {
     printf("chord_detect_test: Start\n");
@@ -300,6 +349,7 @@ int main(void)
     test_c3_hold_and_sustain();
     test_c4_chord_voicing();
     test_c5_reset_keep_held();
+    test_c6_transition_no_garbage();
 
     if (g_failures == 0) {
         printf("chord_detect_test: PASS\n");

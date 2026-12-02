@@ -139,6 +139,13 @@ static int wrap_pc(int v)
     return p;
 }
 
+/* WP-82b: Choir-Voicings (SATB und alle Register-Voicings ab 10). */
+static int is_choir_voicing(PL_HarmonyVoicing voicing)
+{
+    const int vi = clamp_int((int)voicing, 0, PL_HVOICE_COUNT - 1);
+    return vi >= PL_HVOICE_SATB_CHOIR;
+}
+
 uint16_t pl_harmony_scale_mask(int keyRoot, PL_HarmonyScale scale)
 {
     const int root = wrap_pc(keyRoot);
@@ -277,6 +284,10 @@ static int chord_bass_below(int note, int pc)
 #define PL_HDEB_STEP_MS    28.0f  /* Notenwechsel im Gesang */
 #define PL_HPAUSE_MS       40.0f  /* ab hier gilt die Silbe als unterbrochen */
 #define PL_HDEB_SEMIS       0.65f /* 30-Cent-Deadband/Hysterese */
+/* WP-82b: Bei gleichem Akkord muss eine neue Melodienote im Choir-Register
+ * diese Zeit stabil anliegen, bevor die Oberstimmen umgestellt werden. Ein
+ * kurzer Gesangs-Dip (unter 90 ms) laesst den Satz damit stehen. */
+#define PL_REVOICE_HOLD_MS 90.0f
 
 /* WP-81c: feste Stimmfach-Bereiche (MIDI, inklusive). */
 typedef struct {
@@ -374,6 +385,10 @@ void pl_harmony_init(PL_HarmonyState* st)
         st->smoothTargetMidi[v] = -1.0f;
     }
     st->slowDrift = 0.0f;
+    st->prevGridMask = 0;
+    st->prevBassPc = -1;
+    st->prevRevoiceLocked = -1;
+    st->revoiceHoldMs = 0.0f;
 }
 
 void pl_harmony_reset(PL_HarmonyState* st)
@@ -523,18 +538,24 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
     int voiceRootPc = (cfg->rootPc >= 0) ? cfg->rootPc : 0;
     int voiceBassPc = cfg->bassPc;
     float motion = cfg->motionPct * 0.01f;
+    float motionEff;
     float wStick, wCenter;
+    const int sameChord = (st != NULL && st->prevGridMask == cfg->gridMask);
     int v, i;
 
     if (motion < 0.0f)
         motion = 0.0f;
     if (motion > 1.0f)
         motion = 1.0f;
+    /* WP-82b: sanftere Kennlinie. 0 % -> 0.0 und 100 % -> 1.0 bleiben
+     * unveraendert (H18-Endpunkte), der mittlere Bereich ist ruhiger
+     * (72 % -> 0.62 statt 0.72). */
+    motionEff = 0.5f * motion + 0.5f * motion * motion;
     /* Choir Motion: 0 % haelt die Stimmen extrem ruhig (Stickiness 2.0,
      * Zentrums-Anziehung 0.25); 100 % laesst sie mit der Melodie wandern
      * (Stickiness 0.30, Zentrums-Anziehung 2.5). */
-    wStick = 2.0f * (1.0f - 0.85f * motion);
-    wCenter = 0.25f + 2.25f * motion;
+    wStick = 2.0f * (1.0f - 0.85f * motionEff);
+    wCenter = 0.25f + 2.25f * motionEff;
 
     if (vi == PL_HVOICE_CUSTOM_CHOIR) {
         for (i = 0; i < PL_HARMONY_MAX_CUSTOM_SLOTS; ++i) {
@@ -628,6 +649,13 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
                         score += 2.0f * (float)(c - regLast);
                     else
                         score += (float)c;   /* erster Lock: von unten */
+                    /* WP-82b: Schalt-Hysterese auf demselben Akkord. Eine
+                     * Stimme bleibt liegen, solange der neue Kandidat nicht
+                     * deutlich besser ist; das verhindert das Umklappen bei
+                     * einem fast gleichen Score. */
+                    if (sameChord && st != NULL && st->prevVoiceMidi[v] >= 0
+                        && c != st->prevVoiceMidi[v])
+                        score += 3.0f * (1.0f - 0.5f * motionEff);
                     score += wCenter * fabsf((float)c - desiredCenter);
                     if (used[v] >= 0 && used[v] == c)
                         score += 40.0f;
@@ -1044,11 +1072,53 @@ static void resolve_grid_impl(PL_HarmonyState* st,
         if (!wasInitialized || wasOnset || locked != oldLocked)
             st->slowDrift = 0.0f;
 
-        if (commit) {
-            memset(out, 0, sizeof(*out));
-            out->activeMask = cfg->gridMask;
-            resolve_targets(st, inputMidiF, locked, cfg, dtMs, voiced, out);
-            compute_harmony_pans(out);
+        {
+            /* WP-82b: Akkord-/Gitterwechsel sofort umsetzen. Nur bei
+             * GLEICHEM Akkord und Choir-Register wartet eine neue
+             * Melodienote PL_REVOICE_HOLD_MS, bevor die Oberstimmen
+             * umgestellt werden; bis dahin laufen die Faktoren weiter. */
+            const int gridChanged = wasInitialized
+                && (st->prevGridMask != cfg->gridMask
+                    || st->prevBassPc != cfg->bassPc);
+            const int holdGate = wasInitialized
+                && is_choir_voicing(cfg->voicing)
+                && cfg->isChordGrid != 0
+                && out->nVoices > 0;
+            int revoice = commit;
+
+            if (gridChanged) {
+                revoice = 1;
+                st->prevRevoiceLocked = locked;
+                st->revoiceHoldMs = 0.0f;
+            } else if (holdGate) {
+                if (locked != st->prevRevoiceLocked) {
+                    st->prevRevoiceLocked = locked;
+                    st->revoiceHoldMs = dtMs;
+                } else if (st->revoiceHoldMs > 0.0f) {
+                    st->revoiceHoldMs += dtMs;
+                }
+                if (st->revoiceHoldMs > 0.0f) {
+                    revoice = (st->revoiceHoldMs >= PL_REVOICE_HOLD_MS);
+                    if (revoice)
+                        st->revoiceHoldMs = 0.0f;
+                } else {
+                    /* Keine offene Melodieaenderung: wie bisher. */
+                    revoice = commit;
+                }
+            } else if (!wasInitialized && commit) {
+                st->prevRevoiceLocked = locked;
+                st->revoiceHoldMs = 0.0f;
+            }
+
+            if (revoice) {
+                memset(out, 0, sizeof(*out));
+                out->activeMask = cfg->gridMask;
+                resolve_targets(st, inputMidiF, locked, cfg, dtMs, voiced,
+                                out);
+                compute_harmony_pans(out);
+                st->prevGridMask = cfg->gridMask;
+                st->prevBassPc = cfg->bassPc;
+            }
         }
     } else {
         locked = isfinite(inputMidiF) ? (int)lroundf(inputMidiF) : 60;
