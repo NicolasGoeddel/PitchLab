@@ -1084,6 +1084,8 @@ durch, statt zeitlich verschmiert zu werden.
 - **Klärungsbedarf vor der Planung:** Zusammenspiel mit bestehendem `MIDI Poly`-Direktspiel (als zusätzlicher Modus in `Pitch Mode`), Stimmführungsregeln (Voice-Leading bei Akkordwechseln), UI-Anzeige des erkannten Akkords.
 - **Stand (WP-81a):** Skalen-Modus `Scale` (12 Skalen, 10 Voicings, feste Rollen-Slots, 30-Cent-Hysterese, `Follow Vibrato`/`Quantized`) inklusive Harmony-Deck-Tab, Quick-Bar-Dropdown und Piano-Roll-Skalenhighlight umgesetzt.
 - **Stand (WP-81b):** Live-MIDI-Akkorderkennung (`pl_chord_detect`, 20-ms-Sammelfenster, 24 Qualitäten inkl. `Cm`, `E7b5`, `m7b5`, `dim7`, `sus`, `add9`, `9`, Slash-Akkorde), `Pitch Mode = MIDI Chord` (Index 5), `Chord Hold` (gesamt 40 Parameter), akkordbewusstes Voicing mit Bass-Slot, Live-Akkordanzeige in Deck, Karte 3 und Piano-Roll sowie DPF1–DPF9 (inkl. klickfreiem `E7b5 → Am`).
+- **Stand (WP-81c–e):** Chor-Register (`Bass G1–D3` bis `Soprano C4–F6`), Ensemble-Presets inkl. `Big Choir (8v)` und 8-Slot-`Custom Choir`, mittig verankertes Bass-Panning + symmetrisches Oberstimmen-Panning, `Avoid Lead`, stufenloses `Pitch Snap (0..100 %)`, Hochpass-`Pitch Pull (0..4 s)`, automatisierbares `Choir Motion (0..100 %)`, Zero-Spike-Legato-Glide auf Zielnoten, konsonante Stufendreiklänge im `Scale`-Modus sowie internes Faktorfenster `-3..+4` Oktaven (51 Host-Parameter, `H1–H18` & `DPF1–DPF10b` grün).
+- **Nachpflege (WP-81f ⬜):** `Chord Hold` über DAW-Latenzwechsel (`deactivate`/`activate`/`prepare`) hinweg erhalten + `NN-k64`-Formantkurve tatsächlich mit allen 64 Koeffizienten zeichnen und bei `Classic LPC` nicht das `Default`-NN vortäuschen.
 
 #### WP-82 — Voice-Humanizing (Mikro-Timing, Mikro-Detune & Stimmen-Charakter) ⬜
 `Bezug:` Poly-Engine, Mix · `Abhängig:` WP-48 · `Risiko:` niedrig · `Live:` mittel
@@ -1110,15 +1112,26 @@ durch, statt zeitlich verschmiert zu werden.
 - **Integration in den Parametervertrag:** Passt sauber als 4. Option in `MIDI Tracking` (`pitchReference`: `Sidechain Root`) plus separatem `Sidechain Offset`-Parameter (Halbtöne), wobei Detektor 2 (`det2`) zusätzlich in diesem MIDI-Modus aktiviert wird (`pl_router`).
 - **Klärungsbedarf vor der Planung:** Verhalten bei stummem `Input 2` (letzten Anker halten vs. Fallback auf `Root Note`), Zusammenspiel von globalem `Pitch Offset` und `Sidechain Offset`.
 
-#### WP-85 — Multi-Res FFT 4-Stimmen-Dropouts & Hop-Burst-Entzerrung ⬜
-`Bezug:` Multi-Res FFT, Poly-Engine, Echtzeit-Last · `Abhängig:` Paket F · `Risiko:` mittel · `Live:` hoch
-**Ziel:** `Multi-Res FFT` (4096 / OS 4x / High-Band Auto / Phase-Lock) läuft bei 4+ gleichzeitigen Stimmen und kleinem PipeWire-Quantum (128 Samples = 2,67 ms) ohne Dropouts.
-- **Gemeldeter Befund (2026-12-02):** Bei 4 Stimmen, Quantum 128, FFT 4096, OS 4x (8x interessanterweise weniger schlimm), Phase-Lock AN, High-Band Auto, Formant Aus (Bewahren verstärkt es) meldet die DSP-Anzeige ~53 %, es treten aber durchgängige Dropouts auf.
-- **Heißer Verdacht (vor Eingriff messen!):** Klassisches **Hop-Burst-Problem**: Alle 4 Stimmen zünden ihre `4096`-FFT (`hop = 1024`) phasengleich im selben 128-Sample-Block (7 Blöcke fast leer, jeder 8. Block > 100 % Budget → Xrun), während der geglättete DSP-Mittelwert nur ~53 % anzeigt.
+#### WP-85 — Multi-Res FFT & Phase Vocoder: 4–8-Stimmen-Dropouts, Hop-Burst & geteilte Analyse ⬜
+`Bezug:` Multi-Res FFT, Phase Vocoder, Poly-Engine, Echtzeit-Last · `Abhängig:` Paket F · `Risiko:` mittel · `Live:` hoch
+**Ziel:** Sowohl `Multi-Res FFT` (4096 / OS 4x) als auch `Phase Vocoder` (FFT 2048, `Formant Preserve`, 8 Stimmen) laufen bei kleinem PipeWire-Quantum (128 Samples = 2,67 ms) ohne Dropouts.
+- **Gemeldete Befunde (2026-12-02):**
+  1. `Multi-Res FFT`: Bei 4 Stimmen, Quantum 128, FFT 4096, OS 4x (8x weniger schlimm), Phase-Lock AN, High-Band Auto, Formant Aus meldet die DSP-Anzeige ~53 %, es treten aber durchgängige Dropouts auf.
+  2. `Phase Vocoder`: Schafft bei `FFT 2048`, `Formant Preserve`, `Beatbox Bypass Off` keine 8 gleichzeitigen Stimmen (z. B. `Big Choir (8v)`).
+- **Ursachen (vor Eingriff per Einzelblock-Profil messen!):**
+  1. **Hop-Burst:** Alle aktiven Stimmen zünden ihre FFT-Frames phasengleich im selben 128-Sample-Block (Spitzenlast > 100 % Budget → Xrun, während der geglättete DSP-Mittelwert unauffällig wirkt).
+  2. **8× redundante Analyse im Phase Vocoder:** Jede `sparta_pitchShift`-Stimme berechnet dieselbe Vorwärts-Analyse-FFT und bei `Formant Preserve` zusätzlich zwei Cepstrum-FFTs pro Frame 8-mal identisch auf demselben Eingangssignal.
 - **Mögliche Hebel (nach Einzelblock-Profil):**
-  1. **Hop-Phase der Stimmen versetzen (Staggering)** (`v * hop / maxVoices`), sodass maximal 1 statt 4 große FFTs im selben 128-Sample-Block landen (Peak-Last ÷ 4 ohne Zusatzlatenz).
-  2. Prüfen, ob gemeinsame Analyse-FFT / Multi-Res-Split-Filter redundante Arbeit pro Stimme sparen können.
+  1. **Hop-Phase der Stimmen versetzen (Staggering)** (`v * hop / maxVoices`), sodass maximal 1 statt 4–8 große FFTs im selben 128-Sample-Block landen (Peak-Last ÷ N ohne Zusatzlatenz).
+  2. **Gemeinsame Analyse-FFT & Formant-Cepstrum** für alle Stimmen im `Phase Vocoder` (und ggf. Split-Filter in `Multi-Res FFT`), sodass pro Hop nur 1× analysiert und je Stimme nur noch Synthese-IFFT gerechnet wird.
   3. Header-DSP-Anzeige auf Peak-Hold pro Block (statt nur Mittelwert) prüfen, damit Block-Spitzen sichtbar bleiben.
+
+#### WP-86 — High-Pitch- & Pfeif-Erkennung bis 4 kHz ⬜
+`Bezug:` `pl_pitch_detect`, `PL_PARAM_PITCH_MAX_HZ` · `Abhängig:` WP-62 · `Risiko:` mittel · `Live:` hoch
+**Ziel:** Saubere, oktavstabile Tonhöhenerkennung auch beim Pfeifen und für sehr hohe Instrumente (bis ~3,6–4,0 kHz), ohne die bestehenden Gesangs-/Bass-Pfade (≤ 1200 Hz) zu verändern.
+- **Gemeldeter Befund (2026-12-02):** Trotz `Pitch Max = 2000 Hz` bricht die Erkennung beim Pfeifen ab ~1320 Hz abrupt eine Oktave (teils zwei Oktaven) nach unten weg (`~660 Hz` / `~330 Hz`). Ursache: `PL_F_MAX_HZ = 1200 Hz` ist in `pl_pitch_detect.c` fest verdrahtet (`tauMin = 10` Samples @ 12 kHz, harter Verwurf oberhalb `1320 Hz`), `Pitch Max` endet bei `2000 Hz`, und bei 12 kHz interner Rate bleiben oberhalb 2 kHz zu wenige Samples pro Periode.
+- **Referenz-Aufnahmen vorhanden:** `datasets/Nicolas Whistle.wav` (~516–3609 Hz), `datasets/Nicolas Whistle Glide.wav` (~375–3188 Hz), `datasets/Nicolas Whistle Fast Riff.wav` (~328–2438 Hz).
+- **Geplanter Ansatz (erst messen, dann ändern):** `Pitch Max` auf `500..4000 Hz` erweitern (Default bleibt `1200 Hz`, alle Alt-Tests bit-identisch), harte 1200-Hz-Kappung in `pl_pitch_detect.c` auflösen und für hohe `Pitch Max` (> 1200 Hz) einen kurzen Hochton-Suchpfad mit höherer interner Abtastrate (24 oder 48 kHz) gegen die drei Pfeif-WAVs verifizieren.
 
 ## 5. Feature-Fahrplan
 
@@ -1136,7 +1149,8 @@ durch, statt zeitlich verschmiert zu werden.
 | Voice-Humanizing (Mikro-Timing) — WP-82 ⬜ | WP-82 | Pro Stimme einstellbarer oder zufällig verteilter Mikro-Timing-Versatz (und optional Mikro-Detune) für natürlichere, chorische Harmonien ohne Phasenstarrheit. |
 | Multi-Out pro Stimme — WP-83 ⬜ | WP-83 | Einzelausgänge pro Stimme (Main + Aux/Voice-Outs je nach Plugin-Format CLAP/VST3/LV2) zum getrennten Mischen und Effektieren einzelner Harmoniestimmen in der DAW (Priorität: später). |
 | Sidechain-Anchored MIDI Chords — WP-84 ⬜ | WP-84 | `Input 2` (z. B. Bass) + Sidechain-Offset dient als dynamischer Anker für `MIDI Poly`-Akkorde relativ zur `Root Note` (`target = input2 + sidechainOffset + (midiNote - rootNote) + pitchOffset`). |
-| Multi-Res FFT Hop-Burst & 4-Stimmen-Dropouts — WP-85 ⬜ | WP-85 | Bei Quantum 128 und 4 Stimmen in `Multi-Res FFT` (4096 / OS 4x) keine Dropouts trotz ~53 % mittlerer DSP-Last (Einzelblock-Profil, Hop-Staggering, ggf. gemeinsame Analyse). |
+| Multi-Res FFT & Phase Vocoder: 4–8-Stimmen-Dropouts / Hop-Burst — WP-85 ⬜ | WP-85 | Bei Quantum 128 keine Dropouts in `Multi-Res FFT` (4 Stimmen, 4096/4x) und `Phase Vocoder` (8 Stimmen, 2048, Formant Preserve) durch Hop-Staggering und geteilte Analyse-FFT. |
+| High-Pitch- & Pfeif-Erkennung bis 4 kHz — WP-86 ⬜ | WP-86 | Oktavstabile Tonhöhenerkennung bis 4000 Hz (`Pitch Max` bis 4 kHz, verifiziert gegen die 3 Pfeif-WAVs), Default `1200 Hz` hält Gesangs-/Bass-Tests bit-identisch. |
 
 ## 6. Backlog/Später
 
@@ -1254,8 +1268,9 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-75 | Neural Formant Mapping (Hybride KI/DSP-Steuerung) | 🚧 (48-kHz-Durchstich hinter Build-Flag) | F3, F8 |
 | WP-76 | Neural Transient Trigger (Phase Vocoder Phase-Lock) | ⬜ | F3, F8 |
 | WP-80 | Cleanup und Namenskonventionen | ⬜ | F10, F12, F9 |
-| WP-81 | Diatonischer Harmonizer & MIDI-Akkorderkennung (WP-81a ✅, WP-81b ✅) | ✅️ | F3, Poly |
+| WP-81 | Diatonischer Harmonizer & MIDI-Akkorderkennung (WP-81a–e ✅, WP-81f ⬜) | ✅️ | F3, Poly |
 | WP-82 | Voice-Humanizing (Mikro-Timing) | ⬜ | Poly, Mix |
 | WP-83 | Multi-Out pro Stimme | ⬜ | DPF, Poly |
 | WP-84 | Sidechain-Anchored MIDI Chords (Input 2 + MIDI) | ⬜ | F3, Poly |
-| WP-85 | Multi-Res FFT 4-Stimmen-Dropouts / Hop-Burst | ⬜ | Multi-Res, RT |
+| WP-85 | Multi-Res FFT & Phase Vocoder: Hop-Burst & geteilte Analyse | ⬜ | Vocoder, Multi-Res, RT |
+| WP-86 | High-Pitch- & Pfeif-Erkennung bis 4 kHz | ⬜ | `pl_pitch_detect`, WP-62 |
