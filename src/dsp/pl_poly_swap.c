@@ -86,6 +86,9 @@ struct PL_PolySwap {
      * aktive Engine und fuer jeden Reconfigure-Build). Default: ungueltig. */
     _Atomic int    ovrValid[PL_MAX_VOICES];
     _Atomic float  ovrFactor[PL_MAX_VOICES];
+    /* WP-81d: Chor-Panning-Spiegel fuer Scale / MIDI Chord. */
+    _Atomic int    harmonyPanActive;
+    _Atomic float  harmonyPan[PL_MAX_VOICES];
     _Atomic float  detF0;   /* vom Audio-Thread geschrieben, beim Build gelesen */
     _Atomic int    detVoiced;
 
@@ -233,6 +236,17 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
             pl_poly_engine_set_voice_factor_override(e, v,
                 PL_POLY_LOAD_RLX(&s->ovrFactor[v]),
                 PL_POLY_LOAD_RLX(&s->ovrValid[v]));
+    }
+    /* WP-81d: Chor-Panning erben (Scale / MIDI Chord). */
+    {
+        int v;
+        float pans[PL_MAX_VOICES];
+        for (v = 0; v < PL_MAX_VOICES; ++v)
+            pans[v] = PL_POLY_LOAD_RLX(&s->harmonyPan[v]);
+        if (PL_POLY_LOAD_RLX(&s->harmonyPanActive) != 0)
+            pl_poly_engine_set_harmony_pans(e, PL_MAX_VOICES, pans);
+        else
+            pl_poly_engine_clear_harmony_pans(e);
     }
     pl_poly_engine_set_detected_f0(e, PL_POLY_LOAD_RLX(&s->detF0),
                                    PL_POLY_LOAD_RLX(&s->detVoiced));
@@ -490,12 +504,14 @@ PL_PolySwap* pl_poly_swap_create(void)
     s->lastPrimeChunk = 0;
     s->testFailBuilds = 0;
     s->buildCount = 0;
+    atomic_init(&s->harmonyPanActive, 0);
     for (v = 0; v < PL_MAX_VOICES; v++) {
         atomic_init(&s->voiceNote[v], -1);
         atomic_init(&s->voiceVelocity[v], 127);
         /* WP-46 Schritt 5: Override startet neutral (ungueltig). */
         atomic_init(&s->ovrValid[v], 0);
         atomic_init(&s->ovrFactor[v], 1.0f);
+        atomic_init(&s->harmonyPan[v], 0.0f);
     }
 
     return s;
@@ -1056,10 +1072,63 @@ void pl_poly_swap_clear_harmony_voices(PL_PolySwap* s)
         atomic_store_explicit(&s->voiceNote[v], -1, memory_order_relaxed);
         atomic_store_explicit(&s->voiceVelocity[v], 127,
                               memory_order_relaxed);
+        PL_POLY_STORE_RLX(&s->harmonyPan[v], 0.0f);
     }
+    PL_POLY_STORE_RLX(&s->harmonyPanActive, 0);
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL) {
+        pl_poly_engine_clear_harmony_voices(a);
+        pl_poly_engine_clear_harmony_pans(a);
+    }
+}
+
+void pl_poly_swap_set_harmony_pans(PL_PolySwap* s, int nVoices,
+                                   const float* pans)
+{
+    PL_PolyEngine* a;
+    int v;
+
+    if (s == NULL)
+        return;
+    if (pans == NULL)
+        nVoices = 0;
+    if (nVoices < 0)
+        nVoices = 0;
+    if (nVoices > PL_MAX_VOICES)
+        nVoices = PL_MAX_VOICES;
+
+    for (v = 0; v < PL_MAX_VOICES; ++v) {
+        float p = (v < nVoices) ? pans[v] : 0.0f;
+        if (!isfinite(p))
+            p = 0.0f;
+        if (p < -1.0f) p = -1.0f;
+        if (p >  1.0f) p =  1.0f;
+        PL_POLY_STORE_RLX(&s->harmonyPan[v], p);
+    }
+    PL_POLY_STORE_RLX(&s->harmonyPanActive, (nVoices > 0) ? 1 : 0);
+
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL) {
+        if (nVoices > 0)
+            pl_poly_engine_set_harmony_pans(a, nVoices, pans);
+        else
+            pl_poly_engine_clear_harmony_pans(a);
+    }
+}
+
+void pl_poly_swap_clear_harmony_pans(PL_PolySwap* s)
+{
+    PL_PolyEngine* a;
+    int v;
+
+    if (s == NULL)
+        return;
+    for (v = 0; v < PL_MAX_VOICES; ++v)
+        PL_POLY_STORE_RLX(&s->harmonyPan[v], 0.0f);
+    PL_POLY_STORE_RLX(&s->harmonyPanActive, 0);
     a = PL_POLY_ACTIVE_LOAD(s);
     if (a != NULL)
-        pl_poly_engine_clear_harmony_voices(a);
+        pl_poly_engine_clear_harmony_pans(a);
 }
 
 /* ------------------------------------------------------------------------- */

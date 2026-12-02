@@ -159,6 +159,11 @@ struct PL_PolyEngine {
     PL_ATOMIC_INT   mixMode;
     PL_ATOMIC_FLOAT dryWet;          /* 0..1 (1 = 100% wet) */
     PL_ATOMIC_FLOAT spread;          /* pro Block in refresh_pans gelesen */
+    /* WP-81d: Chor-Panning (Scale / MIDI Chord). Nur der Audio-Thread
+     * schreibt/liest diese Felder; 0 = pitch-basierte Verteilung wie bisher
+     * (MIDI Poly und alle Audio-Goldens bleiben bit-identisch). */
+    int   harmonyPanActive;
+    float harmonyPan[PL_MAX_VOICES];
     PL_ATOMIC_INT   refMode;
     float  a4;
     int    fixedReferenceNote; /* Fixed-Modus: Referenz-Note (Default 69) */
@@ -426,6 +431,25 @@ static void refresh_pans(PL_PolyEngine* eng, int nV)
     if (eng->nChannels < 2)
         return; /* Mono: Spread ohne Wirkung */
 
+    /* WP-81d: In Scale / MIDI Chord liefert die Harmony-Aufloesung bereits
+     * symmetrische, mittig verankerte Positionen. Der Bass bleibt dort
+     * centered (bzw. eng +-0.15), die Oberstimmen paaren sich L/R. MIDI Poly
+     * setzt harmonyPanActive nie und laeuft unveraendert unten durch. */
+    if (eng->harmonyPanActive != 0) {
+        const float spread = PL_ATOMIC_LOAD_RLX(&eng->spread);
+        for (v = 0; v < nV && v < PL_MAX_VOICES; v++) {
+            PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
+            float pos;
+            if (vo == NULL)
+                continue;
+            pos = eng->harmonyPan[v] * spread;
+            if (pos < -1.0f) pos = -1.0f;
+            if (pos >  1.0f) pos =  1.0f;
+            pl_voice_pool_set_pan_position(eng->pool, v, pos);
+        }
+        return;
+    }
+
     for (v = 0; v < nV && v < PL_MAX_VOICES; v++) {
         PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
         int sounding;
@@ -505,6 +529,12 @@ PL_PolyEngine* pl_poly_engine_create(void)
     PL_ATOMIC_STORE_RLX(&eng->mixMode, PL_MIX_SUM_1_OVER_N);
     PL_ATOMIC_STORE_RLX(&eng->dryWet, 1.0f);
     PL_ATOMIC_STORE_RLX(&eng->spread, 0.0f);
+    eng->harmonyPanActive = 0;
+    {
+        int v;
+        for (v = 0; v < PL_MAX_VOICES; ++v)
+            eng->harmonyPan[v] = 0.0f;
+    }
     PL_ATOMIC_STORE_RLX(&eng->refMode, PL_POLY_REF_FOLLOW_INPUT);
     PL_ATOMIC_STORE_RLX(&eng->uiBbHarmRms, 0.0f);
     PL_ATOMIC_STORE_RLX(&eng->uiBbPercRms, 0.0f);
@@ -1050,6 +1080,42 @@ void pl_poly_engine_clear_harmony_voices(PL_PolyEngine* eng)
         pl_voice_pool_release_slot(eng->pool, v);
         pl_voice_pool_set_factor_override(eng->pool, v, 1.0f, 0);
     }
+}
+
+void pl_poly_engine_set_harmony_pans(PL_PolyEngine* eng, int nVoices,
+                                     const float* pans)
+{
+    int v;
+
+    if (eng == NULL)
+        return;
+    for (v = 0; v < PL_MAX_VOICES; ++v)
+        eng->harmonyPan[v] = 0.0f;
+    if (pans != NULL && nVoices > 0) {
+        if (nVoices > PL_MAX_VOICES)
+            nVoices = PL_MAX_VOICES;
+        for (v = 0; v < nVoices; ++v) {
+            float p = pans[v];
+            if (!isfinite(p)) p = 0.0f;
+            if (p < -1.0f) p = -1.0f;
+            if (p >  1.0f) p =  1.0f;
+            eng->harmonyPan[v] = p;
+        }
+        eng->harmonyPanActive = 1;
+    } else {
+        eng->harmonyPanActive = 0;
+    }
+}
+
+void pl_poly_engine_clear_harmony_pans(PL_PolyEngine* eng)
+{
+    int v;
+
+    if (eng == NULL)
+        return;
+    for (v = 0; v < PL_MAX_VOICES; ++v)
+        eng->harmonyPan[v] = 0.0f;
+    eng->harmonyPanActive = 0;
 }
 
 void pl_poly_engine_set_voice_ceiling(PL_PolyEngine* eng, int ceiling)

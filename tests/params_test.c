@@ -50,7 +50,9 @@ static const char* const kExpectedIds[] = {
     "harmonyChordHold",
     /* WP-81c: Choir-Register und Snap/Pull, ausschliesslich am Ende. */
     "harmonyPullSec", "harmonyAvoidLead",
-    "harmonySlot1", "harmonySlot2", "harmonySlot3", "harmonySlot4"
+    "harmonySlot1", "harmonySlot2", "harmonySlot3", "harmonySlot4",
+    /* WP-81d: vier weitere Custom-Choir-Slots, ausschliesslich am Ende. */
+    "harmonySlot5", "harmonySlot6", "harmonySlot7", "harmonySlot8"
 };
 
 static int is_automatable(const char* id)
@@ -78,7 +80,11 @@ static int is_automatable(const char* id)
         || strcmp(id, "harmonySlot1") == 0
         || strcmp(id, "harmonySlot2") == 0
         || strcmp(id, "harmonySlot3") == 0
-        || strcmp(id, "harmonySlot4") == 0;
+        || strcmp(id, "harmonySlot4") == 0
+        || strcmp(id, "harmonySlot5") == 0
+        || strcmp(id, "harmonySlot6") == 0
+        || strcmp(id, "harmonySlot7") == 0
+        || strcmp(id, "harmonySlot8") == 0;
 }
 
 static int strings_equal(const char* const* a, int na,
@@ -121,8 +127,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 46);   /* WP-81a/81b/81c: elf Harmony-Parameter */
-    CHECK(pl_params_count() == 46);
+    CHECK(expectedCount == 50);   /* WP-81a/81b/81c/81d: 15 Harmony-Parameter */
+    CHECK(pl_params_count() == 50);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -142,7 +148,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 46);
+    CHECK((int)PL_PARAM_COUNT == 50);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {
@@ -325,11 +331,12 @@ int main(void)
 
         d = pl_params_find("harmonyVoicing");
         CHECK(d && d->type == PL_PARAM_CHOICE);
-        /* WP-81c: Indizes 0..9 unveraendert, 10..15 sind Choir-Voicings. */
-        CHECK(d && d->nChoices == 16 && d->def == 5.0 && d->automatable == 1);
+        /* WP-81c/81d: Indizes 0..9 unveraendert, 10..16 sind Choir-Voicings. */
+        CHECK(d && d->nChoices == 17 && d->def == 5.0 && d->automatable == 1);
         CHECK(d && strcmp(d->choices[5], "Triad Close") == 0);
         CHECK(d && strcmp(d->choices[10], "SATB Choir") == 0);
         CHECK(d && strcmp(d->choices[15], "Custom Choir") == 0);
+        CHECK(d && strcmp(d->choices[16], "Big Choir (8v)") == 0);
         CHECK(pl_params_index_of("harmonyVoicing") == PL_PARAM_HARMONY_VOICING);
 
         d = pl_params_find("harmonyTrack");
@@ -353,12 +360,14 @@ int main(void)
         CHECK(pl_params_index_of("harmonyAvoidLead") == PL_PARAM_HARMONY_AVOID_LEAD);
 
         {
-            static const char* const slotIds[4] = {
-                "harmonySlot1", "harmonySlot2", "harmonySlot3", "harmonySlot4"
+            static const char* const slotIds[8] = {
+                "harmonySlot1", "harmonySlot2", "harmonySlot3", "harmonySlot4",
+                "harmonySlot5", "harmonySlot6", "harmonySlot7", "harmonySlot8"
             };
-            static const double slotDefs[4] = { 1.0, 3.0, 4.0, 5.0 };
+            static const double slotDefs[8] = { 1.0, 3.0, 4.0, 5.0,
+                                                0.0, 0.0, 0.0, 0.0 };
             int k;
-            for (k = 0; k < 4; ++k) {
+            for (k = 0; k < 8; ++k) {
                 d = pl_params_find(slotIds[k]);
                 CHECK(d && d->type == PL_PARAM_CHOICE);
                 CHECK(d && d->nChoices == 9 && d->def == slotDefs[k]);

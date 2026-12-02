@@ -81,8 +81,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 46,
-          "PL_PARAM_COUNT == 46 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 50,
+          "PL_PARAM_COUNT == 50 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -137,7 +137,7 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 46 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 50 Parameter: symbol/name/min/max/def/hints/enumValues");
 
     check(std::strcmp(static_cast<const char*>(plugin.testGetState("phaseLockMode")), "1") == 0,
           "State phaseLockMode default '1'");
@@ -1066,11 +1066,107 @@ void testDpf10ChoirPull()
     check(lastUi.harmonyMask != 0, "Harmony-Maske gesetzt (DPF10)");
     check(lastUi.harmonyRoot == 0, "Harmony-Grundton C (DPF10)");
     check(choirVoices >= 4, "mindestens vier Choir-Stimmen (DPF10)");
-    check(bassInRange, "Bass-Stimme bleibt in E2..C3 (DPF10)");
+    check(bassInRange, "Bass-Stimme bleibt in G1..D3 (DPF10)");
     check(leadAvoided, "Avoid Lead haelt die Stimmen von A3 (DPF10)");
     printRtViolations();
     check(pl_rt_guard_violation_count() == 0,
           "0 RT-Guard-Verstoesse im Choir-Pfad (DPF10)");
+
+    /* WP-81d: Center-Bass bei 100 % Spread. Ein einzelner Bass-Slot muss auf
+     * L und R exakt denselben Pegel liefern (Dead Center). Dafuer wird das
+     * Eingangssignal identisch auf beide Kanaele gegeben. */
+    plugin.testSetParameter(PL_PARAM_HARMONY_VOICING, 15.0f); // Custom Choir
+    for (int k = 0; k < PL_HARMONY_MAX_CUSTOM_SLOTS; ++k)
+        plugin.testSetParameter(
+            static_cast<PL_ParamId>(PL_PARAM_HARMONY_SLOT_1 + k),
+            (k == 0) ? 1.0f : 0.0f);                          // Slot 1 = Bass
+    plugin.testSetParameter(PL_PARAM_SPREAD, 100.0f);
+    plugin.testSetParameter(PL_PARAM_MAX_VOICES, 8.0f);
+    for (int i = 0; i < 8; ++i)
+        plugin.testService();
+
+    double sumL = 0.0, sumR = 0.0;
+    phase = 0.0;
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("dpf10 center bass");
+    for (int b = 0; b < 240; ++b)
+    {
+        for (int i = 0; i < kBlock; ++i)
+        {
+            const float v = 0.30f * static_cast<float>(
+                std::sin(phase + inc * static_cast<double>(i)));
+            inL[static_cast<size_t>(i)] = v;
+            inR[static_cast<size_t>(i)] = v;
+        }
+        phase = std::fmod(phase + inc * static_cast<double>(kBlock), twoPi);
+        plugin.testRun(ip, op, kBlock, nullptr, 0, nullptr, 0, &nOut);
+        for (int i = 0; i < kBlock; ++i)
+        {
+            const double l = outL[static_cast<size_t>(i)];
+            const double r = outR[static_cast<size_t>(i)];
+            sumL += l * l;
+            sumR += r * r;
+        }
+    }
+    pl_rt_guard_exit();
+    {
+        const double n = 240.0 * static_cast<double>(kBlock);
+        const double rmsL = std::sqrt(sumL / n);
+        const double rmsR = std::sqrt(sumR / n);
+        std::printf("  INFO: center bass rmsL %.6f rmsR %.6f\n", rmsL, rmsR);
+        check(std::fabs(rmsL - rmsR) < 1e-4,
+              "Center-Bass bei 100 % Spread: L == R (DPF10)");
+        check(pl_rt_guard_violation_count() == 0,
+              "0 RT-Guard-Verstoesse beim Center-Bass (DPF10)");
+    }
+
+    /* WP-81d: Big Choir (8v) mit Max Voices = 8 laeuft endlich, nicht stumm
+     * und mit acht Stimmen. */
+    plugin.testSetParameter(PL_PARAM_HARMONY_VOICING, 16.0f); // Big Choir (8v)
+    for (int i = 0; i < 8; ++i)
+        plugin.testService();
+    bool bigFinite = true;
+    float bigPeak = 0.0f;
+    PL_UiState bigUi {};
+    phase = 0.0;
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("dpf10 big choir");
+    for (int b = 0; b < 240; ++b)
+    {
+        for (int i = 0; i < kBlock; ++i)
+        {
+            const float v = 0.30f * static_cast<float>(
+                std::sin(phase + inc * static_cast<double>(i)));
+            inL[static_cast<size_t>(i)] = v;
+            inR[static_cast<size_t>(i)] = v;
+        }
+        phase = std::fmod(phase + inc * static_cast<double>(kBlock), twoPi);
+        plugin.testRun(ip, op, kBlock, nullptr, 0, nullptr, 0, &nOut);
+        for (int i = 0; i < kBlock; ++i)
+        {
+            const float y = outL[static_cast<size_t>(i)];
+            if (!std::isfinite(y))
+                bigFinite = false;
+            bigPeak = std::max(bigPeak, std::fabs(y));
+        }
+        PL_UiState st {};
+        if (plugin.telemetry().getUi(st))
+            bigUi = st;
+    }
+    pl_rt_guard_exit();
+    {
+        int bigVoices = 0;
+        for (int v = 0; v < PL_MAX_VOICES; ++v)
+            if (bigUi.harmonyRole[v] != PL_HROLE_NONE)
+                ++bigVoices;
+        std::printf("  INFO: big choir peak %.5f voices %d\n",
+                    bigPeak, bigVoices);
+        check(bigFinite, "Big Choir (8v): Ausgang endlich (DPF10)");
+        check(bigPeak > 1e-4f, "Big Choir (8v): nicht stumm (DPF10)");
+        check(bigVoices == 8, "Big Choir (8v): acht Stimmen (DPF10)");
+        check(pl_rt_guard_violation_count() == 0,
+              "0 RT-Guard-Verstoesse im Grosschor (DPF10)");
+    }
 }
 
 } // namespace

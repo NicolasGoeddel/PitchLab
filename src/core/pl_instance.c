@@ -725,6 +725,10 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     case PL_PARAM_HARMONY_SLOT_2:
     case PL_PARAM_HARMONY_SLOT_3:
     case PL_PARAM_HARMONY_SLOT_4:
+    case PL_PARAM_HARMONY_SLOT_5:
+    case PL_PARAM_HARMONY_SLOT_6:
+    case PL_PARAM_HARMONY_SLOT_7:
+    case PL_PARAM_HARMONY_SLOT_8:
         break;
 
     case PL_PARAM_COUNT:
@@ -2099,6 +2103,7 @@ int pl_instance_process(PL_Instance* s,
     if (!harmonyScaleMode && !harmonyChordMode && s->harmonyHeld) {
         if (s->polySwap != NULL) {
             pl_poly_swap_clear_harmony_voices(s->polySwap);
+            pl_poly_swap_clear_harmony_pans(s->polySwap);
             /* Smooth-Fix: der 22-ms-Mindest-Glide gilt ausschliesslich in
              * den Harmonizer-Modi. Alle anderen Modi erhalten hier sofort
              * wieder exakt den Nutzer-Glide (bit-identisches Altverhalten). */
@@ -2347,7 +2352,7 @@ int pl_instance_process(PL_Instance* s,
         const float a4 = (bget(s, PL_PARAM_A4) > 0.0f)
                        ? bget(s, PL_PARAM_A4) : 440.0f;
         const float semis = block_semitones(s) + pl_bend_get_semis(&s->bend);
-        uint8_t slots[4];
+        uint8_t slots[PL_HARMONY_MAX_CUSTOM_SLOTS];
         PL_HarmonyConfig hcfg;
         int k, v, nApply;
         int harmonyReset = doPanic;
@@ -2356,7 +2361,7 @@ int pl_instance_process(PL_Instance* s,
         float inputMidiF;
         PL_ChordInfo chordInfo;
 
-        for (k = 0; k < 4; ++k) {
+        for (k = 0; k < PL_HARMONY_MAX_CUSTOM_SLOTS; ++k) {
             slots[k] = (uint8_t)pl_clamp(
                 (int)(bget(s, (PL_ParamId)(PL_PARAM_HARMONY_SLOT_1 + k))
                       + 0.5f), 0, PL_HSLOT_COUNT - 1);
@@ -2389,6 +2394,7 @@ int pl_instance_process(PL_Instance* s,
         if (harmonyReset) {
             pl_chord_detect_reset(&s->chordDetect);
             pl_poly_swap_clear_harmony_voices(s->polySwap);
+            pl_poly_swap_clear_harmony_pans(s->polySwap);
             pl_harmony_reset(&s->harmonyState);
             memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
             s->harmonyHeld = 0;
@@ -2451,6 +2457,8 @@ int pl_instance_process(PL_Instance* s,
             pl_poly_swap_set_harmony_voices(s->polySwap, nApply,
                                             s->lastHarmony.targetMidi,
                                             s->lastHarmony.factor);
+            pl_poly_swap_set_harmony_pans(s->polySwap, nApply,
+                                          s->lastHarmony.pan);
             s->harmonyHeld = 1;
 
             harmonyMaskNow = chordInfo.pcMask;
@@ -2500,7 +2508,7 @@ int pl_instance_process(PL_Instance* s,
         const float semis = block_semitones(s) + pl_bend_get_semis(&s->bend);
         const uint16_t mask = pl_harmony_scale_mask(key,
                                 (PL_HarmonyScale)scaleIdx);
-        uint8_t slots[4];
+        uint8_t slots[PL_HARMONY_MAX_CUSTOM_SLOTS];
         PL_HarmonyConfig hcfg;
         int k, v, nApply;
         int harmonyReset = doPanic;
@@ -2508,7 +2516,7 @@ int pl_instance_process(PL_Instance* s,
         int voicedNow;
         float inputMidiF;
 
-        for (k = 0; k < 4; ++k) {
+        for (k = 0; k < PL_HARMONY_MAX_CUSTOM_SLOTS; ++k) {
             slots[k] = (uint8_t)pl_clamp(
                 (int)(bget(s, (PL_ParamId)(PL_PARAM_HARMONY_SLOT_1 + k))
                       + 0.5f), 0, PL_HSLOT_COUNT - 1);
@@ -2533,6 +2541,7 @@ int pl_instance_process(PL_Instance* s,
         }
         if (harmonyReset) {
             pl_poly_swap_clear_harmony_voices(s->polySwap);
+            pl_poly_swap_clear_harmony_pans(s->polySwap);
             pl_harmony_reset(&s->harmonyState);
             memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
         }
@@ -2597,6 +2606,8 @@ int pl_instance_process(PL_Instance* s,
         pl_poly_swap_set_harmony_voices(s->polySwap, nApply,
                                         s->lastHarmony.targetMidi,
                                         s->lastHarmony.factor);
+        pl_poly_swap_set_harmony_pans(s->polySwap, nApply,
+                                      s->lastHarmony.pan);
         s->harmonyHeld = 1;
 
         harmonyMaskNow = mask;

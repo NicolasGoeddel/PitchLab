@@ -165,8 +165,10 @@ RichHelpText paramHelpText(int index)
                  "subtle doubling." };
     case PL_PARAM_SPREAD:
         return { "Spreads the voices across the stereo field by pitch.",
-                 "Low notes move left and high notes right, making chords "
-                 "easier to separate. It has no effect on a mono output." };
+                 "In MIDI Poly, low notes pan left and high notes right. In "
+                 "Scale / MIDI Chord modes, bass stays centered while upper "
+                 "choir voices spread symmetrically left and right. It has no "
+                 "effect on a mono output." };
     case PL_PARAM_VELOCITY_FLOOR:
         return { "Sets the quiet end of the MIDI-out velocity curve.",
                  "Notes below this level map to the softest velocity. Adjust it "
@@ -290,9 +292,13 @@ RichHelpText paramHelpText(int index)
     case PL_PARAM_HARMONY_SLOT_2:
     case PL_PARAM_HARMONY_SLOT_3:
     case PL_PARAM_HARMONY_SLOT_4:
+    case PL_PARAM_HARMONY_SLOT_5:
+    case PL_PARAM_HARMONY_SLOT_6:
+    case PL_PARAM_HARMONY_SLOT_7:
+    case PL_PARAM_HARMONY_SLOT_8:
         return { "Assigns a vocal register to this Custom Choir slot.",
-                 "Bass E2-C3, Baritone A2-F3, Tenor C3-A3, Alto G3-E4 and "
-                 "Soprano C4-C5 stay in their fixed ranges. Follow slots move "
+                 "Bass G1-D3, Baritone E2-A3, Tenor A2-F4, Alto F3-D5 and "
+                 "Soprano C4-F6 stay in their fixed ranges. Follow slots move "
                  "a third or fifth around the melody. Off leaves the slot "
                  "silent." };
     default:
@@ -608,7 +614,7 @@ bool PitchLabDpfUI::paramEnabled(int index) const
         return isOneOf(source, 2, 3) && ref == 2;
     case PL_PARAM_MAX_VOICES:
     case PL_PARAM_SPREAD:
-        return source == 3;
+        return isOneOf(source, 3, 4) || source == 5;
     case PL_PARAM_VELOCITY_DEPTH:
         return isOneOf(source, 2, 3);
     case PL_PARAM_BEND_RANGE:
@@ -2265,27 +2271,40 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
 
             /* Row 2: custom slot selector or a compact live role strip. */
             {
-                static const int kSlotParams[4] = {
+                static const int kSlotParams[PL_HARMONY_MAX_CUSTOM_SLOTS] = {
                     PL_PARAM_HARMONY_SLOT_1, PL_PARAM_HARMONY_SLOT_2,
-                    PL_PARAM_HARMONY_SLOT_3, PL_PARAM_HARMONY_SLOT_4
+                    PL_PARAM_HARMONY_SLOT_3, PL_PARAM_HARMONY_SLOT_4,
+                    PL_PARAM_HARMONY_SLOT_5, PL_PARAM_HARMONY_SLOT_6,
+                    PL_PARAM_HARMONY_SLOT_7, PL_PARAM_HARMONY_SLOT_8
                 };
                 const ImVec2 rowPos = ImGui::GetCursorScreenPos();
                 if (voicingNow == PL_HVOICE_CUSTOM_CHOIR)
                 {
+                    /* WP-81d: superkompaktes 2x4-Grid, damit alle acht
+                     * Custom-Slots plus Snap/Pull/Avoid ohne Scrollbalken
+                     * in die Karte passen. */
                     const float helpW = 16.0f;
                     const float slotGap = 4.0f;
+                    const float rowGap = 2.0f;
+                    const float slotH = 22.0f;
                     const float groupW = (cw - helpW - 3.0f * slotGap) / 4.0f;
-                    for (int i = 0; i < 4; ++i)
+                    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                                        ImVec2(6.0f, 2.5f));
+                    for (int i = 0; i < PL_HARMONY_MAX_CUSTOM_SLOTS; ++i)
                     {
+                        const int line = i / 4;
+                        const int col = i % 4;
                         const float x = rowPos.x
-                            + static_cast<float>(i) * (groupW + slotGap);
+                            + static_cast<float>(col) * (groupW + slotGap);
+                        const float y = rowPos.y
+                            + static_cast<float>(line) * (slotH + rowGap);
                         char tag[8];
                         std::snprintf(tag, sizeof(tag), "V%d", i + 1);
-                        text(dl, ImVec2(x, rowPos.y + 7.0f), t.textSecond,
-                             tag, 9.3f);
+                        text(dl, ImVec2(x, y + 3.0f), t.textSecond,
+                             tag, 9.0f);
                         const PL_ParamDesc* d = pl_params_at(kSlotParams[i]);
                         ImGui::PushID(kSlotParams[i]);
-                        ImGui::SetCursorScreenPos(ImVec2(x + 16.0f, rowPos.y));
+                        ImGui::SetCursorScreenPos(ImVec2(x + 16.0f, y));
                         ImGui::SetNextItemWidth(groupW - 16.0f);
                         int cur = static_cast<int>(values[kSlotParams[i]] + 0.5f);
                         if (cur < 0) cur = 0;
@@ -2298,14 +2317,18 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                                           static_cast<float>(cur));
                         ImGui::PopID();
                     }
+                    ImGui::PopStyleVar();
                     helpDotRich("##slotHelp",
-                        ImVec2(rowPos.x + cw - helpW + 2.0f, rowPos.y + 4.0f),
+                        ImVec2(rowPos.x + cw - helpW + 2.0f, rowPos.y + 2.0f),
                         "Vocal ranges",
                         "Each slot owns a fixed vocal register.",
-                        "Bass E2-C3 · Baritone A2-F3 · Tenor C3-A3 · "
-                        "Alto G3-E4 · Soprano C4-C5. Follow slots move a third "
+                        "Bass G1-D3 · Baritone E2-A3 · Tenor A2-F4 · "
+                        "Alto F3-D5 · Soprano C4-F6. Follow slots move a third "
                         "or fifth around the melody; Off leaves a slot silent.",
                         "Custom Choir", t.cyan);
+                    ImGui::SetCursorScreenPos(
+                        ImVec2(rowPos.x,
+                               rowPos.y + 2.0f * slotH + rowGap));
                 }
                 else
                 {
@@ -2334,15 +2357,30 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                     if (line[0] == '\0')
                         std::snprintf(line, sizeof(line),
                                       "No harmony voices yet - sing a note.");
+                    /* WP-81d: der Grosschor braucht acht Stimmen; sonst sieht
+                     * man sofort, warum nur ein Teil klingt. */
+                    {
+                        const int maxVNow = static_cast<int>(
+                            values[PL_PARAM_MAX_VOICES] + 0.5f);
+                        if (voicingNow == PL_HVOICE_BIG_CHOIR_8V
+                            && maxVNow < 8)
+                        {
+                            const size_t usedNow = std::strlen(line);
+                            std::snprintf(line + usedNow,
+                                          sizeof(line) - usedNow,
+                                          "  (%d/8 active - raise Max Voices "
+                                          "in Voices & Mix)", maxVNow);
+                        }
+                    }
                     ImGui::Dummy(ImVec2(cw, kControlH));
                     float fs = 9.5f;
                     if (textWidth(line, fs) > cw)
                         fs = 8.0f;
                     text(dl, ImVec2(rowPos.x, rowPos.y + 7.0f),
                          harmonyActive ? t.emerald : t.textSecond, line, fs);
+                    ImGui::SetCursorScreenPos(
+                        ImVec2(rowPos.x, rowPos.y + kRowPitch));
                 }
-                ImGui::SetCursorScreenPos(
-                    ImVec2(rowPos.x, rowPos.y + kRowPitch));
             }
 
             drawLabeledSlider("Pitch Snap", PL_PARAM_HARMONY_TRACK,
@@ -2519,7 +2557,7 @@ const char* PitchLabDpfUI::paramContextHint(int index) const
         return "Only when MIDI Tracking = Fixed Root";
     case PL_PARAM_MAX_VOICES:
     case PL_PARAM_SPREAD:
-        return "Only in MIDI Poly";
+        return "Only in MIDI Poly / Scale / MIDI Chord";
     case PL_PARAM_VELOCITY_DEPTH:
         return "Only in MIDI Mono / MIDI Poly";
     case PL_PARAM_BEND_RANGE:
@@ -2585,7 +2623,9 @@ void PitchLabDpfUI::drawHelpModal()
             PL_PARAM_HARMONY_CHORD_HOLD, PL_PARAM_HARMONY_PULL_SEC,
             PL_PARAM_HARMONY_AVOID_LEAD, PL_PARAM_HARMONY_SLOT_1,
             PL_PARAM_HARMONY_SLOT_2, PL_PARAM_HARMONY_SLOT_3,
-            PL_PARAM_HARMONY_SLOT_4
+            PL_PARAM_HARMONY_SLOT_4, PL_PARAM_HARMONY_SLOT_5,
+            PL_PARAM_HARMONY_SLOT_6, PL_PARAM_HARMONY_SLOT_7,
+            PL_PARAM_HARMONY_SLOT_8
         };
         static const int kVoicesIds[] = {
             PL_PARAM_PITCH_SOURCE, PL_PARAM_PITCH_REFERENCE,
@@ -2974,7 +3014,9 @@ void PitchLabDpfUI::buildUi()
      * shrink and become scrollable. Collapsed it keeps just its 42 px tab
      * strip, so the freed height goes straight to the stage. */
     constexpr float kDeckCollapsedH = 42.0f;
-    const float deckPreferred = 262.0f;
+    /* WP-81d: +14 px, damit das 2x4-Custom-Choir-Grid plus Snap/Pull/Avoid
+     * bei 1140x800 ohne Scrollbalken passt. */
+    const float deckPreferred = 276.0f;
     /* On short windows the parameter deck needs the height more than the
      * visualization: keep the harmony cards free of scrollbars at 760x640. */
     const float minStage = (win.y < 700.0f) ? 120.0f : 230.0f;

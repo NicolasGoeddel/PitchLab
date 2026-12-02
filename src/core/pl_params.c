@@ -32,12 +32,13 @@ static const char* const kHarmonyScaleChoices[] = {
     "Major Pentatonic", "Minor Pentatonic", "Blues"
 };
 static const char* const kHarmonyVoicingChoices[] = {
-    /* Indizes 0..9: Bestandsvertrag (WP-81a/81b). 10..15: WP-81c Choir. */
+    /* Indizes 0..9: Bestandsvertrag (WP-81a/81b). 10..15: WP-81c Choir.
+     * 16: WP-81d Grosschor. */
     "3rd Above", "3rd Below", "5th / Power", "Octave Bass",
     "3rd + 5th Above", "Triad Close", "Triad + Bass", "Triad Open",
     "4-Part 7th", "Cluster",
     "SATB Choir", "3 Tenors", "3 Altos", "Gospel SATB",
-    "Bass + Close", "Custom Choir"
+    "Bass + Close", "Custom Choir", "Big Choir (8v)"
 };
 /* WP-81c: Stimmlage je Custom-Choir-Slot (Reihenfolge = Choice-Index). */
 static const char* const kHarmonySlotChoices[] = {
@@ -309,9 +310,11 @@ static const PL_ParamDesc kParams[] = {
       "", "Scale used to snap and stack harmony voices in Scale pitch mode.", "Harmony" },
     [PL_PARAM_HARMONY_VOICING] =
     { "harmonyVoicing", "Voicing", PL_PARAM_CHOICE,
-      0.0, 15.0, 5.0, 1.0, 1, kHarmonyVoicingChoices, 16,
+      0.0, 16.0, 5.0, 1.0, 1, kHarmonyVoicingChoices, 17,
       "", "Fixed voice-role layout added above and below the sung note. "
-          "The choir presets use fixed vocal registers.", "Harmony" },
+          "The choir presets use fixed vocal registers; Big Choir (8v) "
+          "doubles bass, tenor, alto and soprano for a lush ensemble.",
+      "Harmony" },
     /* WP-81c: stufenloser Snap 0..100 %; 100 % = exakt gleichtemperiert,
      * 0 % = volles Follow Vibrato. Der fruehere Choice-Index 1 (Snap) ist
      * als 100 % nahtlos abgebildet. */
@@ -356,7 +359,24 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_HARMONY_SLOT_4] =
     { "harmonySlot4", "Voice 4", PL_PARAM_CHOICE,
       0.0, 8.0, 5.0, 1.0, 1, kHarmonySlotChoices, 9,
-      "", "Voice slot 4 of Custom Choir (default Soprano).", "Harmony" }
+      "", "Voice slot 4 of Custom Choir (default Soprano).", "Harmony" },
+    /* WP-81d: vier weitere Custom-Choir-Slots, Default Off. */
+    [PL_PARAM_HARMONY_SLOT_5] =
+    { "harmonySlot5", "Voice 5", PL_PARAM_CHOICE,
+      0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
+      "", "Voice slot 5 of Custom Choir (default Off).", "Harmony" },
+    [PL_PARAM_HARMONY_SLOT_6] =
+    { "harmonySlot6", "Voice 6", PL_PARAM_CHOICE,
+      0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
+      "", "Voice slot 6 of Custom Choir (default Off).", "Harmony" },
+    [PL_PARAM_HARMONY_SLOT_7] =
+    { "harmonySlot7", "Voice 7", PL_PARAM_CHOICE,
+      0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
+      "", "Voice slot 7 of Custom Choir (default Off).", "Harmony" },
+    [PL_PARAM_HARMONY_SLOT_8] =
+    { "harmonySlot8", "Voice 8", PL_PARAM_CHOICE,
+      0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
+      "", "Voice slot 8 of Custom Choir (default Off).", "Harmony" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -411,7 +431,11 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_HARMONY_SLOT_1]       = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HARMONY_SLOT_2]       = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HARMONY_SLOT_3]       = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_HARMONY_SLOT_4]       = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_HARMONY_SLOT_4]       = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SLOT_5]       = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SLOT_6]       = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SLOT_7]       = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SLOT_8]       = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

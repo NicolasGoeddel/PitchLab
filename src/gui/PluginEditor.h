@@ -59,8 +59,8 @@ private:
     /* WP-81a: diatonischer Skalen-Harmonizer. */
     juce::Label harmonyKeyLabel, harmonyScaleLabel, harmonyVoicingLabel,
                 harmonyTrackLabel, harmonyPullLabel;
-    /* WP-81c: vier freie Custom-Choir-Slots. */
-    juce::Label harmonySlotLabels[4];
+    /* WP-81c/81d: acht freie Custom-Choir-Slots. */
+    juce::Label harmonySlotLabels[8];
     juce::Label midiToggleLabel, bendLabel, pitchWheelLabel;
     juce::Label sourceLabel, referenceLabel;
     juce::Label fixedNoteLabel, glideLabel;
@@ -115,7 +115,8 @@ private:
     juce::ComboBox beatboxBypassBox;
     juce::ComboBox harmonyKeyBox, harmonyScaleBox, harmonyVoicingBox;
     juce::ComboBox harmonySlot1Box, harmonySlot2Box, harmonySlot3Box,
-                   harmonySlot4Box;
+                   harmonySlot4Box, harmonySlot5Box, harmonySlot6Box,
+                   harmonySlot7Box, harmonySlot8Box;
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ComboAttachment  = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
@@ -140,7 +141,7 @@ private:
     std::unique_ptr<SliderAttachment> harmonyPullAttachment;
     std::unique_ptr<ButtonAttachment> harmonyChordHoldAttachment;
     std::unique_ptr<ButtonAttachment> harmonyAvoidLeadAttachment;
-    std::unique_ptr<ComboAttachment>  harmonySlotAttachments[4];
+    std::unique_ptr<ComboAttachment>  harmonySlotAttachments[8];
     std::unique_ptr<SliderAttachment> formantShiftAttachment;
     std::unique_ptr<SliderAttachment> formantMixAttachment;
     std::unique_ptr<SliderAttachment> lpcOrderAttachment;

@@ -140,6 +140,13 @@ void pl_poly_swap_set_harmony_voices(PL_PolySwap* s, int nVoices,
  * (Moduswechsel). Audio-/Control-Thread, allokations-/lockfrei. */
 void pl_poly_swap_clear_harmony_voices(PL_PolySwap* s);
 
+/* WP-81d: mittig verankerte Chor-Positionen (Scale / MIDI Chord). Der Spiegel
+ * wird von neu gebauten Engines geerbt und sofort auf die aktive Engine
+ * angewandt. Audio-Thread, allokations-/lockfrei. */
+void pl_poly_swap_set_harmony_pans(PL_PolySwap* s, int nVoices,
+                                   const float* pans);
+void pl_poly_swap_clear_harmony_pans(PL_PolySwap* s);
+
 /* Note-Events (Audio-Thread, sample-genau). Pflegen zusaetzlich den
  * Noten-Spiegel fuer den Erhalt ueber einen Swap hinweg. */
 void pl_poly_swap_note_on(PL_PolySwap* s, int note, int velocity);

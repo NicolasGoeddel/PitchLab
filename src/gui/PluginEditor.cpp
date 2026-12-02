@@ -407,6 +407,35 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "Stimmfach dieses Slots fuer das Voicing 'Custom Choir'.");
     addAndMakeVisible(harmonySlot4Box);
 
+    /* WP-81d: vier weitere Slots fuer den achtstimmigen Grosschor. */
+    harmonySlotLabels[4].setText("V5", juce::dontSendNotification);
+    addAndMakeVisible(harmonySlotLabels[4]);
+    harmonySlot5Box.addItemList(descriptorChoiceItems("harmonySlot5"), 1);
+    harmonySlot5Box.setTooltip(
+        "Stimmfach dieses Slots fuer das Voicing 'Custom Choir'.");
+    addAndMakeVisible(harmonySlot5Box);
+
+    harmonySlotLabels[5].setText("V6", juce::dontSendNotification);
+    addAndMakeVisible(harmonySlotLabels[5]);
+    harmonySlot6Box.addItemList(descriptorChoiceItems("harmonySlot6"), 1);
+    harmonySlot6Box.setTooltip(
+        "Stimmfach dieses Slots fuer das Voicing 'Custom Choir'.");
+    addAndMakeVisible(harmonySlot6Box);
+
+    harmonySlotLabels[6].setText("V7", juce::dontSendNotification);
+    addAndMakeVisible(harmonySlotLabels[6]);
+    harmonySlot7Box.addItemList(descriptorChoiceItems("harmonySlot7"), 1);
+    harmonySlot7Box.setTooltip(
+        "Stimmfach dieses Slots fuer das Voicing 'Custom Choir'.");
+    addAndMakeVisible(harmonySlot7Box);
+
+    harmonySlotLabels[7].setText("V8", juce::dontSendNotification);
+    addAndMakeVisible(harmonySlotLabels[7]);
+    harmonySlot8Box.addItemList(descriptorChoiceItems("harmonySlot8"), 1);
+    harmonySlot8Box.setTooltip(
+        "Stimmfach dieses Slots fuer das Voicing 'Custom Choir'.");
+    addAndMakeVisible(harmonySlot8Box);
+
     /* WP-81b: haelt den erkannten MIDI-Akkord nach dem Loslassen. */
     harmonyChordHoldToggle.setButtonText("Chord Hold");
     harmonyChordHoldToggle.setTooltip(
@@ -605,6 +634,14 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         processorRef.parameters, "harmonySlot3", harmonySlot3Box);
     harmonySlotAttachments[3] = std::make_unique<ComboAttachment>(
         processorRef.parameters, "harmonySlot4", harmonySlot4Box);
+    harmonySlotAttachments[4] = std::make_unique<ComboAttachment>(
+        processorRef.parameters, "harmonySlot5", harmonySlot5Box);
+    harmonySlotAttachments[5] = std::make_unique<ComboAttachment>(
+        processorRef.parameters, "harmonySlot6", harmonySlot6Box);
+    harmonySlotAttachments[6] = std::make_unique<ComboAttachment>(
+        processorRef.parameters, "harmonySlot7", harmonySlot7Box);
+    harmonySlotAttachments[7] = std::make_unique<ComboAttachment>(
+        processorRef.parameters, "harmonySlot8", harmonySlot8Box);
     formantShiftAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantShiftRatio", formantShiftSlider);
     formantMixAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantMix", formantMixSlider);
     lpcOrderAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "lpcOrder", lpcOrderSlider);
@@ -889,19 +926,25 @@ void PluginEditor::resized()
         left.removeFromTop(gap);
     }
     {
-        juce::ComboBox* const slotBoxes[4] = {
+        juce::ComboBox* const slotBoxes[8] = {
             &harmonySlot1Box, &harmonySlot2Box, &harmonySlot3Box,
-            &harmonySlot4Box
+            &harmonySlot4Box, &harmonySlot5Box, &harmonySlot6Box,
+            &harmonySlot7Box, &harmonySlot8Box
         };
-        auto row = left.removeFromTop(26);
-        const int groupW = row.getWidth() / 4;
-        for (int i = 0; i < 4; ++i)
+        for (int line = 0; line < 2; ++line)
         {
-            harmonySlotLabels[i].setBounds(row.removeFromLeft(20));
-            slotBoxes[i]->setBounds(
-                row.removeFromLeft(juce::jmax(50, groupW - 24)));
-            if (i < 3)
-                row.removeFromLeft(6);
+            auto row = left.removeFromTop(24);
+            const int groupW = row.getWidth() / 4;
+            for (int i = 0; i < 4; ++i)
+            {
+                const int slot = line * 4 + i;
+                harmonySlotLabels[slot].setBounds(row.removeFromLeft(20));
+                slotBoxes[slot]->setBounds(
+                    row.removeFromLeft(juce::jmax(50, groupW - 24)));
+                if (i < 3)
+                    row.removeFromLeft(6);
+            }
+            left.removeFromTop(4);
         }
         left.removeFromTop(gap);
     }

@@ -38,7 +38,7 @@ beatboxBypass	choice	0	2	0	1	0	POLY_ENGINE	Off, DSP, Nicolas
 formantModel	choice	0	3	0	1	0	POLY_ENGINE	Classic LPC, Default, Nicolas, Nicolas V1
 harmonyKey	choice	0	11	0	1	1	POLY_ENGINE	C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B
 harmonyScale	choice	0	11	0	1	1	POLY_ENGINE	Major, Natural Minor, Harmonic Minor, Melodic Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Major Pentatonic, Minor Pentatonic, Blues
-harmonyVoicing	choice	0	15	5	1	1	POLY_ENGINE	3rd Above, 3rd Below, 5th / Power, Octave Bass, 3rd + 5th Above, Triad Close, Triad + Bass, Triad Open, 4-Part 7th, Cluster, SATB Choir, 3 Tenors, 3 Altos, Gospel SATB, Bass + Close, Custom Choir
+harmonyVoicing	choice	0	16	5	1	1	POLY_ENGINE	3rd Above, 3rd Below, 5th / Power, Octave Bass, 3rd + 5th Above, Triad Close, Triad + Bass, Triad Open, 4-Part 7th, Cluster, SATB Choir, 3 Tenors, 3 Altos, Gospel SATB, Bass + Close, Custom Choir, Big Choir (8v)
 harmonyTrack	float	0	100	100	1	1	POLY_ENGINE	-
 harmonyChordHold	bool	0	1	1	1	1	POLY_ENGINE	-
 harmonyPullSec	float	0	4	0	0.05	1	POLY_ENGINE	-
@@ -47,3 +47,7 @@ harmonySlot1	choice	0	8	1	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Sopr
 harmonySlot2	choice	0	8	3	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
 harmonySlot3	choice	0	8	4	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
 harmonySlot4	choice	0	8	5	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
+harmonySlot5	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
+harmonySlot6	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
+harmonySlot7	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
+harmonySlot8	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th

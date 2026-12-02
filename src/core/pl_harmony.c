@@ -81,8 +81,8 @@ static const PL_HarmonyPart kVoiceParts[PL_HVOICE_SATB_CHOIR][4] = {
 static const uint8_t kVoiceCount[PL_HVOICE_COUNT] = {
     1, 1, 1, 1, 2, 2, 3, 3, 4, 4,
     /* WP-81c Choir-Voicings: SATB, 3 Tenors, 3 Altos, Gospel, Bass+Close,
-     * Custom (maximal vier konfigurierbare Slots). */
-    4, 3, 3, 4, 3, 4
+     * Custom (maximal acht konfigurierbare Slots). WP-81d: Big Choir 8v. */
+    4, 3, 3, 4, 3, 4, 8
 };
 
 /* Akkord-Modus (WP-81b): 1 Schritt = naechster echter Akkordton. Ein
@@ -286,24 +286,36 @@ typedef struct {
     uint8_t role;
 } PL_RegisterSpec;
 
+/* WP-81d: reale Chor-/A-cappella-Spannen, natuerlich ueberlappend. Der Bass
+ * deckt (31..50) alle zwoelf Tonklassen mindestens einmal sauber unter D3 ab
+ * und muss daher nie eine Oktave hoch springen. */
 static const PL_RegisterSpec kRegisters[5] = {
-    { 40, 48, 44, PL_HROLE_BASS     },  /* Bass     E2..C3 */
-    { 45, 53, 49, PL_HROLE_BARITONE },  /* Bariton  A2..F3 */
-    { 48, 57, 52, PL_HROLE_TENOR    },  /* Tenor    C3..A3 */
-    { 55, 64, 59, PL_HROLE_ALTO     },  /* Alt      G3..E4 */
-    { 60, 72, 66, PL_HROLE_SOPRANO  }   /* Sopran   C4..C5 */
+    { 31, 50, 38, PL_HROLE_BASS     },  /* Bass     G1..D3 (D2) */
+    { 40, 57, 48, PL_HROLE_BARITONE },  /* Bariton  E2..A3 (C3) */
+    { 45, 65, 55, PL_HROLE_TENOR    },  /* Tenor    A2..F4 (G3) */
+    { 53, 74, 62, PL_HROLE_ALTO     },  /* Alt      F3..D5 (D4) */
+    { 60, 89, 72, PL_HROLE_SOPRANO  }   /* Sopran   C4..F6 (C5) */
 };
 
-/* Slot-Belegung der festen Choir-Voicings (Index = voicing - 10). */
-static const uint8_t kChoirSlotMap[6][4] = {
-    { PL_HSLOT_BASS, PL_HSLOT_TENOR, PL_HSLOT_ALTO, PL_HSLOT_SOPRANO },
-    { PL_HSLOT_TENOR, PL_HSLOT_TENOR, PL_HSLOT_TENOR, PL_HSLOT_OFF },
-    { PL_HSLOT_ALTO, PL_HSLOT_ALTO, PL_HSLOT_ALTO, PL_HSLOT_OFF },
-    { PL_HSLOT_BASS, PL_HSLOT_BARITONE, PL_HSLOT_ALTO,
-      PL_HSLOT_SOPRANO },
+/* Slot-Belegung der festen Choir-Voicings (Index = voicing - 10). Die letzte
+ * Zeile ist der achtstimmige Grosschor (WP-81d): 2x Bass, 2x Tenor,
+ * 2x Alto, 2x Soprano. */
+static const uint8_t kChoirSlotMap[7][PL_HARMONY_MAX_CUSTOM_SLOTS] = {
+    { PL_HSLOT_BASS, PL_HSLOT_TENOR, PL_HSLOT_ALTO, PL_HSLOT_SOPRANO,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF },
+    { PL_HSLOT_TENOR, PL_HSLOT_TENOR, PL_HSLOT_TENOR, PL_HSLOT_OFF,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF },
+    { PL_HSLOT_ALTO, PL_HSLOT_ALTO, PL_HSLOT_ALTO, PL_HSLOT_OFF,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF },
+    { PL_HSLOT_BASS, PL_HSLOT_BARITONE, PL_HSLOT_ALTO, PL_HSLOT_SOPRANO,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF },
     { PL_HSLOT_BASS, PL_HSLOT_FOLLOW_LOW_3RD, PL_HSLOT_FOLLOW_HIGH_3RD,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
       PL_HSLOT_OFF },
-    { PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF }
+    { PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF },
+    { PL_HSLOT_BASS, PL_HSLOT_BASS, PL_HSLOT_TENOR, PL_HSLOT_TENOR,
+      PL_HSLOT_ALTO, PL_HSLOT_ALTO, PL_HSLOT_SOPRANO, PL_HSLOT_SOPRANO }
 };
 
 void pl_harmony_init(PL_HarmonyState* st)
@@ -337,7 +349,7 @@ int pl_harmony_voicing_voice_count_ex(PL_HarmonyVoicing voicing,
         return (int)kVoiceCount[vi];
     if (customSlots == NULL)
         return 0;
-    for (i = 0; i < 4; ++i) {
+    for (i = 0; i < PL_HARMONY_MAX_CUSTOM_SLOTS; ++i) {
         if (customSlots[i] != PL_HSLOT_OFF
             && customSlots[i] < PL_HSLOT_COUNT)
             ++n;
@@ -359,22 +371,25 @@ static int register_index_for_slot(uint8_t slot)
 static int bass_candidate(int pc, int anchor, const int* used, int nUsed,
                           int* found)
 {
-    int lo = 40, hi = 48, pass, best = -1, bestScore = 0x7fffffff;
+    int lo = kRegisters[0].lo, hi = kRegisters[0].hi, pass;
+    int best = -1, bestScore = 0x7fffffff;
 
+    /* WP-81d: exakte Unisono-Dopplung ist im Grosschor ausdruecklich
+     * gewuenscht (zwei Baesse auf demselben Ton, gegenlaeufig gepannt).
+     * `used` wird daher bewusst nicht bestraft. */
+    (void)used;
+    (void)nUsed;
     for (pass = 0; pass < 2; ++pass) {
         int c;
         if (pass == 1) {
-            lo = 36;
-            hi = 52;
+            lo = kRegisters[0].lo - 7;
+            hi = kRegisters[0].hi + 7;
         }
         for (c = lo; c <= hi; ++c) {
-            int k, score;
+            int score;
             if (wrap_pc(c) != wrap_pc(pc))
                 continue;
             score = 2 * ((c >= anchor) ? (c - anchor) : (anchor - c));
-            for (k = 0; k < nUsed; ++k)
-                if (used[k] == c)
-                    score += 200;
             if (score < bestScore || (score == bestScore && c < best)) {
                 best = c;
                 bestScore = score;
@@ -386,7 +401,8 @@ static int bass_candidate(int pc, int anchor, const int* used, int nUsed,
     if (found != NULL)
         *found = (best >= 0);
     if (best < 0)
-        best = snap_to_pc(clamp_int(anchor, 36, 52), pc);
+        best = snap_to_pc(clamp_int(anchor, kRegisters[0].lo - 7,
+                                    kRegisters[0].hi + 7), pc);
     return best;
 }
 
@@ -459,15 +475,15 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
     int v, i;
 
     if (vi == PL_HVOICE_CUSTOM_CHOIR) {
-        for (i = 0; i < 4; ++i) {
+        for (i = 0; i < PL_HARMONY_MAX_CUSTOM_SLOTS; ++i) {
             const uint8_t s = cfg->customSlots[i];
             if (s != PL_HSLOT_OFF && s < PL_HSLOT_COUNT)
                 slots[slotCount++] = s;
         }
     } else {
         const int mapIdx = vi - PL_HVOICE_SATB_CHOIR;
-        if (mapIdx >= 0 && mapIdx < 6) {
-            for (i = 0; i < 4; ++i) {
+        if (mapIdx >= 0 && mapIdx < 7) {
+            for (i = 0; i < PL_HARMONY_MAX_CUSTOM_SLOTS; ++i) {
                 if (kChoirSlotMap[mapIdx][i] != PL_HSLOT_OFF)
                     slots[slotCount++] = kChoirSlotMap[mapIdx][i];
             }
@@ -516,8 +532,12 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
                 for (k = 0; k < nc; ++k) {
                     const int c = cand[k];
                     int score = 0;
-                    if (regLast >= 0 && c <= regLast)
-                        score += 15;
+                    /* WP-81d: Innerhalb eines Stimmfachs bleibt die Stimme
+                     * oberhalb der vorigen (sauberes Aufwaerts-Stapeln).
+                     * Dopplungen entstehen dadurch als Oktav-/Register-
+                     * Dopplung; die frueheren +200-Kollisionsstrafen sind
+                     * auf +40 gesenkt, damit 6..8 Oberstimmen nicht in
+                     * Extremoktaven getrieben werden. */
                     if (regLast >= 0 && c <= regLast)
                         continue;
                     if (st != NULL && st->prevVoiceMidi[v] >= 0)
@@ -525,17 +545,21 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
                                       ? (c - st->prevVoiceMidi[v])
                                       : (st->prevVoiceMidi[v] - c));
                     else if (regLast >= 0)
-                        score += 2 * ((c >= rs->center) ? (c - rs->center)
-                                                        : (rs->center - c));
+                        /* Naechste Stimme desselben Fachs: naechster Ton
+                         * oberhalb der vorigen, nicht der Fernste zum
+                         * Fach-Zentrum. Das haelt den Satz geschlossen,
+                         * auch wenn die Spanne (WP-81d) deutlich breiter
+                         * ist als in WP-81c. */
+                        score += 2 * (c - regLast);
                     else
                         score += c;   /* erster Lock: von unten stapeln */
                     if (used[v] >= 0 && used[v] == c)
-                        score += 200;
+                        score += 40;
                     {
                         int u;
                         for (u = 0; u < slotCount; ++u)
                             if (u != v && used[u] == c)
-                                score += 200;
+                                score += 40;
                     }
                     if ((usedUpperPcMask & PL_HB(wrap_pc(c))) != 0)
                         score += 20;
@@ -556,7 +580,7 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
                         int u;
                         for (u = 0; u < slotCount; ++u)
                             if (used[u] == c)
-                                score += 200;
+                                score += 40;
                         if (cfg->avoidLead != 0 && c == locked)
                             score += 60;
                         if (score < bestScore
@@ -596,6 +620,68 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
         used[v] = target;
         if (st != NULL)
             st->prevVoiceMidi[v] = target;
+    }
+}
+
+/*
+ * WP-81d: mittig verankerte Chor-Stereo-Position.
+ *
+ * Der Bass bleibt in der Mitte; bei zwei Baessen steht er eng gegenlaeufig
+ * (+-0.15), damit das Fundament zusammenhaelt. Die Oberstimmen werden in
+ * Slot-Reihenfolge zu symmetrischen L/R-Paaren gruppiert. Bei ungerader Zahl
+ * bleibt die hoechste Oberstimme mittig, die uebrigen Paare weiten sich von
+ * 0.55 bis 1.0. Alle Werte sind Einheitsbereich; die Poly-Engine skaliert
+ * mit `Stereo Spread`.
+ */
+static void compute_harmony_pans(PL_HarmonyResult* out)
+{
+    int bassPos[PL_MAX_VOICES];
+    int upperPos[PL_MAX_VOICES];
+    int nBass = 0, nUpper = 0, v, p;
+
+    for (v = 0; v < PL_MAX_VOICES; ++v)
+        out->pan[v] = 0.0f;
+    for (v = 0; v < out->nVoices && v < PL_MAX_VOICES; ++v) {
+        if (out->role[v] == PL_HROLE_BASS)
+            bassPos[nBass++] = v;
+        else
+            upperPos[nUpper++] = v;
+    }
+
+    for (v = 0; v < nBass; ++v) {
+        if (nBass == 1)
+            out->pan[bassPos[v]] = 0.0f;
+        else
+            out->pan[bassPos[v]] = -0.15f
+                + 0.30f * (float)v / (float)(nBass - 1);
+    }
+
+    if (nUpper == 0)
+        return;
+    if (nUpper == 1) {
+        out->pan[upperPos[0]] = 0.0f;
+        return;
+    }
+    if ((nUpper % 2) == 0) {
+        const int P = nUpper / 2;
+        for (p = 0; p < P; ++p) {
+            const float w = (P == 1)
+                ? 1.0f
+                : 0.45f + 0.55f * (float)p / (float)(P - 1);
+            out->pan[upperPos[2 * p]]     = -w;
+            out->pan[upperPos[2 * p + 1]] =  w;
+        }
+    } else {
+        const int P = (nUpper - 1) / 2;
+        /* Hoechste Oberstimme bleibt mittig (SATB: Sopran). */
+        out->pan[upperPos[nUpper - 1]] = 0.0f;
+        for (p = 0; p < P; ++p) {
+            const float w = (P == 1)
+                ? 0.90f
+                : 0.55f + 0.45f * (float)p / (float)(P - 1);
+            out->pan[upperPos[2 * p]]     = -w;
+            out->pan[upperPos[2 * p + 1]] =  w;
+        }
     }
 }
 
@@ -839,6 +925,7 @@ static void resolve_grid_impl(PL_HarmonyState* st,
     memset(out, 0, sizeof(*out));
     out->activeMask = cfg->gridMask;
     resolve_targets(st, inputMidiF, locked, cfg, dtMs, voiced, out);
+    compute_harmony_pans(out);
 }
 
 

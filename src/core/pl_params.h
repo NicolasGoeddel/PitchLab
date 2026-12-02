@@ -110,6 +110,12 @@ typedef enum {
     PL_PARAM_HARMONY_SLOT_2,
     PL_PARAM_HARMONY_SLOT_3,
     PL_PARAM_HARMONY_SLOT_4,
+    /* WP-81d: vier weitere Custom-Choir-Slots (gesamt 50 Parameter).
+     * Ausschliesslich am Ende; alle bestehenden IDs bleiben unveraendert. */
+    PL_PARAM_HARMONY_SLOT_5,
+    PL_PARAM_HARMONY_SLOT_6,
+    PL_PARAM_HARMONY_SLOT_7,
+    PL_PARAM_HARMONY_SLOT_8,
     PL_PARAM_COUNT
 } PL_ParamId;
 

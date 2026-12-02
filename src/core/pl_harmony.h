@@ -38,9 +38,13 @@ typedef enum {
     PL_HSCALE_COUNT
 } PL_HarmonyScale;
 
+/* Maximale Anzahl frei belegbarer Custom-Choir-Slots (WP-81d: von 4 auf 8). */
+#define PL_HARMONY_MAX_CUSTOM_SLOTS 8
+
 /* Musikalische Voicings. Reihenfolge = Choice-Index `harmonyVoicing`.
  * Die Indizes 0..9 sind der Bestandsvertrag (WP-81a/81b) und bleiben
- * unveraendert; 10..15 sind die Choir-Voicings aus WP-81c. */
+ * unveraendert; 10..15 sind die Choir-Voicings aus WP-81c, 16 ist der
+ * achtstimmige Grosschor aus WP-81d. */
 typedef enum {
     PL_HVOICE_THIRD_ABOVE = 0,
     PL_HVOICE_THIRD_BELOW,
@@ -58,6 +62,7 @@ typedef enum {
     PL_HVOICE_GOSPEL_SATB,
     PL_HVOICE_BASS_CLOSE,
     PL_HVOICE_CUSTOM_CHOIR,
+    PL_HVOICE_BIG_CHOIR_8V = 16,
     PL_HVOICE_COUNT
 } PL_HarmonyVoicing;
 
@@ -119,7 +124,7 @@ typedef struct {
     int               bassPc;         /* 0..11 oder -1 */
     int               isChordGrid;    /* 0 = Scale, 1 = MIDI Chord */
     PL_HarmonyVoicing voicing;
-    uint8_t           customSlots[4]; /* PL_HarmonySlotType fuer Custom Choir */
+    uint8_t           customSlots[PL_HARMONY_MAX_CUSTOM_SLOTS];
     float             snapPct;        /* 0..100 % (0 = Follow, 100 = Snap) */
     float             pullSec;        /* 0 = Aus, sonst Zeitkonstante (s) */
     int               avoidLead;      /* 1 = gesungene Note meiden */
@@ -131,6 +136,10 @@ typedef struct {
     int      targetMidi[PL_MAX_VOICES];  /* quantisierte Zielnote je Slot */
     float    factor[PL_MAX_VOICES];      /* Pitch-Faktor je Slot */
     uint8_t  role[PL_MAX_VOICES];        /* PL_HarmonyRole je Slot */
+    /* WP-81d: mittig verankerte Chor-Stereo-Position je Slot (-1..+1).
+     * Einheit ist bewusst unskaliert; die Poly-Engine multipliziert mit
+     * `Stereo Spread`. Bass steht mittig (bzw. eng +-0.15 bei zwei Baessen). */
+    float    pan[PL_MAX_VOICES];
     uint16_t activeMask;                 /* benutztes 12-Bit-Gitter */
 } PL_HarmonyResult;
 

@@ -186,6 +186,15 @@ void  pl_poly_engine_set_harmony_voices(PL_PolyEngine* eng, int nVoices,
  * (Moduswechsel). Kein Alloc, kein Lock. */
 void  pl_poly_engine_clear_harmony_voices(PL_PolyEngine* eng);
 
+/* WP-81d: mittig verankerte Chor-Positionen. `pans[v]` ist der Einheitswert
+ * (-1..+1) aus PL_HarmonyResult; die Engine skaliert ihn pro Block mit
+ * `Stereo Spread`. Nur fuer Scale / MIDI Chord; MIDI Poly bleibt unberuehrt
+ * (dort ist harmonyPanActive == 0 und es gilt exakt die pitch-basierte
+ * Verteilung). Kein Alloc, kein Lock, Audio-Thread. */
+void  pl_poly_engine_set_harmony_pans(PL_PolyEngine* eng, int nVoices,
+                                      const float* pans);
+void  pl_poly_engine_clear_harmony_pans(PL_PolyEngine* eng);
+
 /* --- Wirksame Stimmenbegrenzung (WP-46 Schritt 2) -------------------------
  * maxVoices bleibt der gewuenschte Parameterwert. Zusaetzlich laesst sich eine
  * harte Obergrenze setzen, damit die Ein-Stimmen-Modi (FREE/REFERENCE/

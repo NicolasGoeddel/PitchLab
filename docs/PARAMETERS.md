@@ -862,7 +862,7 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `formantModel` | choice | - | - | Classic LPC | nein | Classic LPC | POLY_ENGINE |
 | `harmonyKey` | choice | - | - | C | ja | C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B | POLY_ENGINE |
 | `harmonyScale` | choice | - | - | Major | ja | Major, Natural Minor, Harmonic Minor, Melodic Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Major Pentatonic, Minor Pentatonic, Blues | POLY_ENGINE |
-| `harmonyVoicing` | choice | - | - | Triad Close | ja | 3rd Above, 3rd Below, 5th / Power, Octave Bass, 3rd + 5th Above, Triad Close, Triad + Bass, Triad Open, 4-Part 7th, Cluster, SATB Choir, 3 Tenors, 3 Altos, Gospel SATB, Bass + Close, Custom Choir | POLY_ENGINE |
+| `harmonyVoicing` | choice | - | - | Triad Close | ja | 3rd Above, 3rd Below, 5th / Power, Octave Bass, 3rd + 5th Above, Triad Close, Triad + Bass, Triad Open, 4-Part 7th, Cluster, SATB Choir, 3 Tenors, 3 Altos, Gospel SATB, Bass + Close, Custom Choir, Big Choir (8v) | POLY_ENGINE |
 | `harmonyTrack` | float | 0.0 … 100.0 | 1.0 | 100.0 | ja | - | POLY_ENGINE |
 | `harmonyChordHold` | bool | - | - | true | ja | - | POLY_ENGINE |
 | `harmonyPullSec` | float | 0.0 … 4.0 | 0.05 | 0.0 | ja | - | POLY_ENGINE |
@@ -871,4 +871,8 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `harmonySlot2` | choice | - | - | Tenor | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
 | `harmonySlot3` | choice | - | - | Alto | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
 | `harmonySlot4` | choice | - | - | Soprano | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
+| `harmonySlot5` | choice | - | - | Off | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
+| `harmonySlot6` | choice | - | - | Off | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
+| `harmonySlot7` | choice | - | - | Off | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
+| `harmonySlot8` | choice | - | - | Off | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
 <!-- END GENERATED -->

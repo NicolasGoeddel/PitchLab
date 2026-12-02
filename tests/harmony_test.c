@@ -319,7 +319,7 @@ static void test_h8_glitch_rejection(void)
 static void resolve_cfg(PL_HarmonyState* st, float midi, uint16_t mask,
                         int rootPc, int bassPc, PL_HarmonyVoicing v,
                         int chordGrid, float snap, float pull, int avoid,
-                        const uint8_t slots[4], float dtMs,
+                        const uint8_t* slots, float dtMs,
                         PL_HarmonyResult* out)
 {
     PL_HarmonyConfig cfg;
@@ -334,7 +334,7 @@ static void resolve_cfg(PL_HarmonyState* st, float midi, uint16_t mask,
     cfg.avoidLead = avoid;
     cfg.maxVoices = PL_MAX_VOICES;
     if (slots != NULL)
-        memcpy(cfg.customSlots, slots, 4);
+        memcpy(cfg.customSlots, slots, PL_HARMONY_MAX_CUSTOM_SLOTS);
     pl_harmony_resolve_ex(st, midi, &cfg, dtMs, 1, out);
 }
 
@@ -365,17 +365,17 @@ static void test_h9_register_bass(void)
     CHECK(r.nVoices == 4);
     bassV = find_role(&r, PL_HROLE_BASS, &bassNote);
     CHECK(bassV >= 0);
-    CHECK(bassNote >= 40 && bassNote <= 48);
+    CHECK(bassNote >= 31 && bassNote <= 50);
     CHECK((bassNote % 12 + 12) % 12 == 0);
     firstBass = bassNote;
 
-    /* Melodie springt C3 -> G4: der Bass bleibt im E2..C3-Fach. */
+    /* Melodie springt C3 -> G4: der Bass bleibt im G1..D3-Fach. */
     resolve_cfg(&st, 67.0f, cMajor, 0, -1, PL_HVOICE_SATB_CHOIR, 0,
                 100.0f, 0.0f, 0, NULL, 100.0f, &r);
     CHECK(r.nVoices == 4);
     bassV = find_role(&r, PL_HROLE_BASS, &bassNote);
     CHECK(bassV >= 0);
-    CHECK(bassNote >= 40 && bassNote <= 48);
+    CHECK(bassNote >= 31 && bassNote <= 50);
     CHECK(bassNote == firstBass);
 
     /* Bass + Close: derselbe verankerte Bass. */
@@ -385,12 +385,12 @@ static void test_h9_register_bass(void)
     CHECK(r.nVoices == 3);
     bassV = find_role(&r, PL_HROLE_BASS, &bassNote);
     CHECK(bassV >= 0);
-    CHECK(bassNote >= 40 && bassNote <= 48);
+    CHECK(bassNote >= 31 && bassNote <= 50);
     resolve_cfg(&st, 67.0f, cMajor, 0, -1, PL_HVOICE_BASS_CLOSE, 0,
                 100.0f, 0.0f, 0, NULL, 100.0f, &r);
     bassV = find_role(&r, PL_HROLE_BASS, &bassNote);
     CHECK(bassV >= 0);
-    CHECK(bassNote >= 40 && bassNote <= 48);
+    CHECK(bassNote >= 31 && bassNote <= 50);
 }
 
 static void test_h10_three_tenors(void)
@@ -407,7 +407,7 @@ static void test_h10_three_tenors(void)
                 100.0f, 0.0f, 0, NULL, 100.0f, &r);
     CHECK(r.nVoices == 3);
     for (v = 0; v < 3; ++v) {
-        CHECK(r.targetMidi[v] >= 48 && r.targetMidi[v] <= 57);
+        CHECK(r.targetMidi[v] >= 45 && r.targetMidi[v] <= 65);
         CHECK((cTriad & (uint16_t)(1u << (r.targetMidi[v] % 12))) != 0);
         if (v > 0)
             CHECK(r.targetMidi[v - 1] < r.targetMidi[v]);
@@ -446,8 +446,9 @@ static void test_h11_avoid_lead(void)
 static void test_h12_custom_choir(void)
 {
     const uint16_t cTriad = (uint16_t)((1u << 0) | (1u << 4) | (1u << 7));
-    const uint8_t slots[4] = {
-        PL_HSLOT_BASS, PL_HSLOT_TENOR, PL_HSLOT_TENOR, PL_HSLOT_OFF
+    const uint8_t slots[PL_HARMONY_MAX_CUSTOM_SLOTS] = {
+        PL_HSLOT_BASS, PL_HSLOT_TENOR, PL_HSLOT_TENOR, PL_HSLOT_OFF,
+        PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF
     };
     PL_HarmonyState st;
     PL_HarmonyResult r;
@@ -461,10 +462,10 @@ static void test_h12_custom_choir(void)
     for (v = 0; v < r.nVoices; ++v) {
         if (r.role[v] == PL_HROLE_BASS) {
             ++nBass;
-            CHECK(r.targetMidi[v] >= 40 && r.targetMidi[v] <= 48);
+            CHECK(r.targetMidi[v] >= 31 && r.targetMidi[v] <= 50);
         } else if (r.role[v] == PL_HROLE_TENOR) {
             ++nTenor;
-            CHECK(r.targetMidi[v] >= 48 && r.targetMidi[v] <= 57);
+            CHECK(r.targetMidi[v] >= 45 && r.targetMidi[v] <= 65);
             if (t0 < 0)
                 t0 = r.targetMidi[v];
             else
@@ -542,6 +543,82 @@ static void test_h13_snap_pull(void)
     }
 }
 
+static void test_h14_big_choir_pan(void)
+{
+    const uint16_t cMajor = mask_bits(0, 2, 4, 5, 7, 9, 11);
+    const uint8_t slots[PL_HARMONY_MAX_CUSTOM_SLOTS] = {
+        PL_HSLOT_BASS, PL_HSLOT_TENOR, PL_HSLOT_ALTO, PL_HSLOT_SOPRANO,
+        PL_HSLOT_BASS, PL_HSLOT_TENOR, PL_HSLOT_OFF, PL_HSLOT_OFF
+    };
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    int v, nBass = 0, nTenor = 0, nAlto = 0, nSoprano = 0;
+    int bassV, tenorV, altoV, sopV;
+    float sum = 0.0f, maxSoprano = 0.0f, bassMax = 0.0f;
+
+    printf("H14 - Big Choir (8v), 8 Custom-Slots und Center-Bass-Panning\n");
+
+    pl_harmony_init(&st);
+    resolve_cfg(&st, 60.0f, cMajor, 0, -1, PL_HVOICE_BIG_CHOIR_8V, 0,
+                100.0f, 0.0f, 0, NULL, 100.0f, &r);
+    CHECK(r.nVoices == 8);
+    for (v = 0; v < r.nVoices; ++v) {
+        switch (r.role[v]) {
+        case PL_HROLE_BASS:
+            ++nBass;
+            CHECK(r.targetMidi[v] >= 31 && r.targetMidi[v] <= 50);
+            if (fabsf(r.pan[v]) > bassMax)
+                bassMax = fabsf(r.pan[v]);
+            break;
+        case PL_HROLE_TENOR:
+            ++nTenor;
+            CHECK(r.targetMidi[v] >= 45 && r.targetMidi[v] <= 65);
+            break;
+        case PL_HROLE_ALTO:
+            ++nAlto;
+            CHECK(r.targetMidi[v] >= 53 && r.targetMidi[v] <= 74);
+            break;
+        case PL_HROLE_SOPRANO:
+            ++nSoprano;
+            CHECK(r.targetMidi[v] >= 60 && r.targetMidi[v] <= 89);
+            if (fabsf(r.pan[v]) > maxSoprano)
+                maxSoprano = fabsf(r.pan[v]);
+            break;
+        default:
+            CHECK(0);
+            break;
+        }
+        sum += r.pan[v];
+    }
+    CHECK(nBass == 2 && nTenor == 2 && nAlto == 2 && nSoprano == 2);
+    CHECK(bassMax <= 0.16f);
+    CHECK(fabs((double)sum) < 1e-4);
+    CHECK(fabs((double)maxSoprano - 1.0) < 1e-4);
+
+    /* SATB: Bass mittig, Tenor/Alt gegenlaeufig, Sopran mittig. */
+    pl_harmony_init(&st);
+    resolve_cfg(&st, 60.0f, cMajor, 0, -1, PL_HVOICE_SATB_CHOIR, 0,
+                100.0f, 0.0f, 0, NULL, 100.0f, &r);
+    CHECK(r.nVoices == 4);
+    bassV  = find_role(&r, PL_HROLE_BASS, NULL);
+    tenorV = find_role(&r, PL_HROLE_TENOR, NULL);
+    altoV  = find_role(&r, PL_HROLE_ALTO, NULL);
+    sopV   = find_role(&r, PL_HROLE_SOPRANO, NULL);
+    CHECK(bassV >= 0 && tenorV >= 0 && altoV >= 0 && sopV >= 0);
+    if (bassV >= 0 && tenorV >= 0 && altoV >= 0 && sopV >= 0) {
+        CHECK(fabs((double)r.pan[bassV]) < 1e-6);
+        CHECK(close_enough(r.pan[tenorV], -0.90, 1e-4));
+        CHECK(close_enough(r.pan[altoV],   0.90, 1e-4));
+        CHECK(fabs((double)r.pan[sopV]) < 1e-6);
+    }
+
+    /* Custom Choir mit sechs aktiven Slots. */
+    pl_harmony_init(&st);
+    resolve_cfg(&st, 60.0f, cMajor, 0, -1, PL_HVOICE_CUSTOM_CHOIR, 0,
+                100.0f, 0.0f, 0, slots, 100.0f, &r);
+    CHECK(r.nVoices == 6);
+}
+
 int main(void)
 {
     printf("harmony_test: Start\n");
@@ -558,6 +635,7 @@ int main(void)
     test_h11_avoid_lead();
     test_h12_custom_choir();
     test_h13_snap_pull();
+    test_h14_big_choir_pan();
 
     if (g_failures == 0) {
         printf("harmony_test: PASS\n");
