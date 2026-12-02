@@ -444,7 +444,17 @@ target_compile_options(pl_harmony_test PRIVATE -Wall -Wextra)
 add_test(NAME harmony_test COMMAND pl_harmony_test)
 
 # ---------------------------------------------------------------------------
-# WP-20/WP-81a: Parameter-Deskriptor (39 Parameter, IDs, Ranges, Defaults,
+# WP-81b: Live-MIDI-Akkorderkennung + akkordbewusstes Voicing (C1-C4).
+# Reines C11, ohne Host. Standardlabel "core" (siehe Label-Zuweisung unten).
+# ---------------------------------------------------------------------------
+add_executable(pl_chord_detect_test chord_detect_test.c)
+
+target_link_libraries(pl_chord_detect_test PRIVATE pl_chord_detect pl_harmony m)
+target_compile_options(pl_chord_detect_test PRIVATE -Wall -Wextra)
+add_test(NAME chord_detect COMMAND pl_chord_detect_test)
+
+# ---------------------------------------------------------------------------
+# WP-20/WP-81a/81b: Parameter-Deskriptor (40 Parameter, IDs, Ranges, Defaults,
 # Automatisierbarkeit, Choice-Reihenfolgen, fftSize/oversampling-Abbildung).
 # Reines C, ohne JUCE. Standardlabel "core" (siehe Label-Zuweisung unten).
 # ---------------------------------------------------------------------------
@@ -519,7 +529,7 @@ if(PL_WITH_JUCE)
             COMMAND /bin/sh -c
                 "if [ ! -e \"$1\" ]; then echo \"SKIP: VST3-Artefakt fehlt: $1\"; exit 0; fi; exec \"$2\" \"$1\""
                 sh "${PL_VST3_ARTIFACT}" "$<TARGET_FILE:pl_vst3_param_probe>")
-        # 39 Deskriptor-Parameter + der vom Wrapper ergaenzte Bypass-Parameter.
+        # 40 Deskriptor-Parameter + der vom Wrapper ergaenzte Bypass-Parameter.
         set_tests_properties(vst3_param_probe PROPERTIES
             SKIP_REGULAR_EXPRESSION "SKIP:"
             PASS_REGULAR_EXPRESSION "Parameter total : 40"

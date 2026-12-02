@@ -341,6 +341,13 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "jede Harmoniestimme auf gleichtemperierte Noten.");
     addAndMakeVisible(harmonyTrackBox);
 
+    /* WP-81b: haelt den erkannten MIDI-Akkord nach dem Loslassen. */
+    harmonyChordHoldToggle.setButtonText("Chord Hold");
+    harmonyChordHoldToggle.setTooltip(
+        "Haelt den erkannten MIDI-Akkord nach dem Loslassen aller Tasten, "
+        "bis der naechste Akkord beginnt (Pitch Mode = MIDI Chord).");
+    addAndMakeVisible(harmonyChordHoldToggle);
+
     /* ---- MIDI ---- */
     midiToggleLabel.setText("MIDI Out", juce::dontSendNotification);
     addAndMakeVisible(midiToggleLabel);
@@ -521,6 +528,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     harmonyScaleAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "harmonyScale", harmonyScaleBox);
     harmonyVoicingAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "harmonyVoicing", harmonyVoicingBox);
     harmonyTrackAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "harmonyTrack", harmonyTrackBox);
+    harmonyChordHoldAttachment = std::make_unique<ButtonAttachment>(processorRef.parameters, "harmonyChordHold", harmonyChordHoldToggle);
     formantShiftAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantShiftRatio", formantShiftSlider);
     formantMixAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantMix", formantMixSlider);
     lpcOrderAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "lpcOrder", lpcOrderSlider);
@@ -798,6 +806,11 @@ void PluginEditor::resized()
     comboRow(left, harmonyScaleLabel, harmonyScaleBox, 170);
     comboRow(left, harmonyVoicingLabel, harmonyVoicingBox, 170);
     comboRow(left, harmonyTrackLabel, harmonyTrackBox, 150);
+    {
+        auto row = left.removeFromTop(26);
+        harmonyChordHoldToggle.setBounds(row.removeFromLeft(170));
+        left.removeFromTop(gap);
+    }
 
     /* MIDI */
     sectionHeader(left, midiSection);

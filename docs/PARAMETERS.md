@@ -69,7 +69,7 @@ NACH fixedReferenceNote (Attack-/Referenz-Task)
 ```
 
 Die verbleibenden Parameter sind die **echten Plugin-Parameter** aus
-`createParameterLayout()` (aktuell **31** Deskriptor-Parameter; der frühere
+`createParameterLayout()` (aktuell **40** Deskriptor-Parameter; der frühere
 `carrierLevel` wurde mit WP-25 entfernt) plus der von JUCE/VST3 automatisch
 ergänzte Bypass-Parameter.
 
@@ -834,7 +834,7 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `pitchThreshold` | float | 0.05 … 0.5 | 0.001 | 0.15 | nein | - | DETECTOR |
 | `midiOutEnabled` | bool | - | - | true | ja | - | MIDI_OUT |
 | `bendRange` | int | 1 … 24 | 1 | 2 | nein | - | FACTOR_RESOLVER |
-| `pitchSource` | choice | - | - | Free | nein | Free, Sidechain, MIDI Mono, MIDI Poly, Scale | FACTOR_RESOLVER |
+| `pitchSource` | choice | - | - | Free | nein | Free, Sidechain, MIDI Mono, MIDI Poly, Scale, MIDI Chord | FACTOR_RESOLVER |
 | `pitchReference` | choice | - | - | Target Note | nein | Target Note, Relative, Fixed Root | FACTOR_RESOLVER |
 | `glideMs` | float | 0.0 … 300.0 | 1.0 | 80.0 | ja | - | ENGINE |
 | `maxVoices` | int | 1 … 16 | 1 | 4 | nein | - | POLY_ENGINE |
@@ -864,4 +864,5 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `harmonyScale` | choice | - | - | Major | ja | Major, Natural Minor, Harmonic Minor, Melodic Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Major Pentatonic, Minor Pentatonic, Blues | POLY_ENGINE |
 | `harmonyVoicing` | choice | - | - | Triad Close | ja | 3rd Above, 3rd Below, 5th / Power, Octave Bass, 3rd + 5th Above, Triad Close, Triad + Bass, Triad Open, 4-Part 7th, Cluster | POLY_ENGINE |
 | `harmonyTrack` | choice | - | - | Snap to Note | ja | Follow Vibrato, Snap to Note | POLY_ENGINE |
+| `harmonyChordHold` | bool | - | - | true | ja | - | POLY_ENGINE |
 <!-- END GENERATED -->

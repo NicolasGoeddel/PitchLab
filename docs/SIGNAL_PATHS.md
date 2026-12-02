@@ -1,8 +1,8 @@
 # PitchLab — Signalpfade und Parameter-Wirkstellen
 
-**Stand nach WP-46 Schritt 6, ergänzt um den Modus `Scale` (WP-81a); dieses
-Dokument ist _nicht_ generiert und muss bei Routing-Änderungen manuell gepflegt
-werden (Generierung ist WP-51).**
+**Stand nach WP-46 Schritt 6, ergänzt um die Modi `Scale` (WP-81a) und
+`MIDI Chord` (WP-81b); dieses Dokument ist _nicht_ generiert und muss bei
+Routing-Änderungen manuell gepflegt werden (Generierung ist WP-51).**
 
 **Zweck:** Dieses Dokument zeigt auf einen Blick, welches Signal wohin fließt
 und **wo** die einzelnen Einstellungen wirken — getrennt nach Betriebsmodus.
@@ -34,7 +34,7 @@ nur noch Host-Buffer, MIDI und den Parameterblock.
 | `input_2` | Referenzsignal (Kanal 1) — **ausschließlich Steuersignal** |
 | `f0_1` / `f0_2` | erkannte Grundfrequenz von `input_1` / `input_2` |
 | `PL_Mix` | Dry/Wet-Mischung; **Wet-Gate** (10 ms Fade), Dry aus einem mono-Ring um `pl_latency_samples(fft)` verzögert |
-| Gate | wirkt **nur auf den Wet-Zweig**: FREE/`Scale` offen, `Input 2` = voiced, `MIDI_MONO`/`MIDI_POLY` = Note gehalten (aus dem Stimmen-Pool) |
+| Gate | wirkt **nur auf den Wet-Zweig**: FREE/`Scale`/`MIDI Chord` offen, `Input 2` = voiced, `MIDI_MONO`/`MIDI_POLY` = Note gehalten (aus dem Stimmen-Pool) |
 | Limiter | Peak-Limiter **−0,3 dBFS** am Ausgang (in `PL_Mix`) |
 
 ---
@@ -190,7 +190,7 @@ phasenrichtig stehen.
 
 | Parameter | Wirkt in | Wirkstelle | Wirkung |
 |---|---|---|---|
-| `pitchSource` | alle | Pfadwahl | `FREE`, `REFERENCE` (Input 2), `MIDI_MONO`, `MIDI_POLY`, `Scale` |
+| `pitchSource` | alle | Pfadwahl | `FREE`, `REFERENCE` (Input 2), `MIDI_MONO`, `MIDI_POLY`, `Scale`, `MIDI Chord` |
 | `pitchReference` | `MIDI_MONO`, `MIDI_POLY` | Poly-Noten-Faktor | Bezug der Noten-Faktorisierung: `Snap to Note`, `Follow Input`, `Fixed A4`; bei `FREE`/`REFERENCE` deaktiviert |
 | `pitchSemitones` | alle | Ziel-Faktor | globaler Halbton-Offset; in `FREE` direkter Regler, sonst zusätzlich |
 | `fixedReferenceNote` | nur `Fixed A4` | Poly-Noten-Faktor | Bezugsnote der festen Referenz, Default A4 |
@@ -198,8 +198,8 @@ phasenrichtig stehen.
 | `confidenceGate`, `pitchThreshold` | Detection | Detektor | Voiced-Gate und CMNDF-Schwelle (steuert u. a. `voiced` für das Gate in `Input 2`) |
 | `glideMs` | alle | Engine-Smoothing | Glättung bei Wechseln; Start/Attack wird gesnappt |
 | `bendRange` | `MIDI_MONO`, `MIDI_POLY` | `PL_Bend` | Halbton-Umfang des Pitch-Wheels |
-| `maxVoices` | `MIDI_POLY`, `Scale` | Poly-Engine | **Anzahl klingender Noten 1..16**; im Scale-Modus die harte Obergrenze der Rollen-Slots |
-| `voiceMix`, `spread` | `MIDI_POLY`, `Scale` | Poly-Engine | Pegelnormierung und Panning nach Tonhöhe |
+| `maxVoices` | `MIDI_POLY`, `Scale`, `MIDI Chord` | Poly-Engine | **Anzahl klingender Noten 1..16**; in den Harmonizer-Modi die harte Obergrenze der Rollen-Slots |
+| `voiceMix`, `spread` | `MIDI_POLY`, `Scale`, `MIDI Chord` | Poly-Engine | Pegelnormierung und Panning nach Tonhöhe |
 | `dryWet` | alle | `PL_Mix` | 0 = nur Dry, 100 = nur Wet; Dry wird **nie** gemutet |
 | `midiOutEnabled`, `velocityFloor`, `velocityCeiling` | MIDI-Out | `pl_midi_out` | Note/Bend-Ausgabe und Velocity-Kennlinie |
 | `fftSize`, `oversampling` | alle (auch `MIDI_POLY`) | Engine-Re-Init | Latenz und Klangauflösung |
@@ -213,8 +213,9 @@ phasenrichtig stehen.
 | `formantMix` | PSOLA, PSYNC, WSOLA, Multi-Res FFT | Pol-Dämpfung (`pl_lpc`) | Prägestärke 0..1 als Dämpfung der Polradien (kein Dry/Wet-Mix); dämpft den Formant-Rauschbauch |
 | `formantShiftRatio` | PSOLA, PSYNC, WSOLA, Multi-Res FFT | LPC-Synthese (`pl_lpc`) | 1.0 = Hülle bleibt stehen, 0.0 = wandert mit der Tonhöhe |
 | `harmonyKey`, `harmonyScale` | `Scale` | `pl_harmony` | Grundton und Skala (12 Skalen); das 12-Bit-Gitter rastet die erkannte Stimme und alle Rollen ein |
-| `harmonyVoicing` | `Scale` | `pl_harmony` | 10 feste Voicings; jeder Slot hat eine feste Rolle (Bass, -3rd, +3rd, +5th, ...) |
-| `harmonyTrack` | `Scale` | `pl_harmony` | `Follow Vibrato` (Faktor relativ zur gerasteten Note) oder `Quantized` (relativ zur exakten Eingangshöhe) |
+| `harmonyVoicing` | `Scale`, `MIDI Chord` | `pl_harmony` | 10 feste Voicings; jeder Slot hat eine feste Rolle (Bass, -3rd, +3rd, +5th, ...). Im Akkordmodus springt jeder Schritt zum nächsten echten Akkordton |
+| `harmonyTrack` | `Scale`, `MIDI Chord` | `pl_harmony` | `Follow Vibrato` (Faktor relativ zur gerasteten Note) oder `Snap to Note` (relativ zur exakten Eingangshöhe) |
+| `harmonyChordHold` | `MIDI Chord` | `pl_chord_detect` | `On` hält den erkannten Akkord nach dem Loslassen bis zum nächsten Akkord; `Off` gibt die Harmonien beim Loslassen klickfrei frei |
 
 ---
 
@@ -496,6 +497,49 @@ flowchart LR
     KC["Key / Scale"] -.-> H
     VO["Voicing"] -.-> H
     TR["Follow Vibrato / Quantized"] -.-> H
+    H --> PE["Poly-Engine<br/>feste Rollen-Slots<br/>Faktor-Override je Stimme"]
+    I1 --> PE
+    PE --> M["PL_Mix<br/>Gate offen<br/>Dry latenzkompensiert"]
+    DW["dryWet"] -.-> M
+    M --> L["Limiter -0.3 dBFS"] --> O["Audio Out"]
+    D --> MO["MIDI-Out"]
+```
+
+---
+
+## 8a. Modus `MIDI Chord` (WP-81b, Akkord-Harmonizer)
+
+`MIDI Chord` ist audio-getrieben wie `Scale`, nutzt aber das **gespielte
+MIDI** als Gitter. `input_1` läuft durch dieselbe Poly-Engine und denselben
+`PL_Mix`; das Wet-Gate bleibt offen, auch wenn gerade kein Akkord anliegt
+(Dry-Pfad unverändert).
+
+- **Erkennung:** `pl_chord_detect` sammelt Note-On/Off und CC64 in einem
+  **20-ms-Fenster** (bei ≥ 3 Tönen genügen 10 ms seit dem letzten Anschlag),
+  erkennt 24 Qualitäten inkl. `Cm`, `E7b5`, `m7b5`, `dim7`, `sus`, `add9`, `9`
+  und Slash-Akkorde (`C/E`). Der tiefste gespielte Ton wird zum Bass.
+- **Chord Hold:** `On` (Default) hält den letzten Akkord nach dem Loslassen
+  (auch ohne Sustain), bis der nächste Akkord beginnt. `Off` gibt die Rollen
+  beim Loslassen über die vorhandene 22-ms-Blende klickfrei frei.
+- **Voicing:** Ein Schritt bedeutet **nächster Akkordton** über/unter der
+  Melodie, nicht ein Skalenschritt. Ein Bass-Slot legt den Akkord-Bass
+  (`bassPc`, sonst `rootPc`) 5..17 Halbtöne unter die gesungene Note; Slash-
+  Akkorde setzen damit den geforderten Bass. Bei nur einer gehaltenen MIDI-Note
+  greifen Oktav-/Power-Intervalle als Rückfall.
+- **Anzeige:** `chordRootPc`, `chordBassPc`, `chordQuality`, `chordHeld` sowie
+  die bestehende `harmonyMask`/`harmonyRoot` werden als entspannte Atomics
+  veröffentlicht; Deck, Signal-Chain-Karte 3 und Piano-Roll zeigen den
+  Live-Akkord samt Tönen, Grundton und Slash-Bass.
+
+```mermaid
+flowchart LR
+    I1["input_1<br/>Gesang"] --> D["Hauptdetektor<br/>f0_1"]
+    MI["MIDI-In<br/>Noten, Sustain CC64"] --> CD["pl_chord_detect<br/>20-ms-Fenster<br/>24 Qualitäten"]
+    CD --> H["pl_harmony<br/>Akkordton-Schritte<br/>Bass 5..17 st unter Melodie"]
+    D --> H
+    VO["Voicing"] -.-> H
+    TR["Snap to Note / Follow Vibrato"] -.-> H
+    CH["Chord Hold"] -.-> CD
     H --> PE["Poly-Engine<br/>feste Rollen-Slots<br/>Faktor-Override je Stimme"]
     I1 --> PE
     PE --> M["PL_Mix<br/>Gate offen<br/>Dry latenzkompensiert"]

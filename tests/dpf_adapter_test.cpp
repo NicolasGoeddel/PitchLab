@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "PitchLabDpfPlugin.hpp"
+#include "pl_chord_detect.h"
 #include "pl_fft.h"
 #include "pl_harmony.h"
 #include "pl_lpc.h"
@@ -29,6 +30,23 @@ END_NAMESPACE_DISTRHO
 namespace {
 
 int g_failures = 0;
+
+void printRtViolations()
+{
+    const int n = pl_rt_guard_violation_count();
+    if (n <= 0)
+        return;
+    std::printf("  RT-GUARD: %d Verstoesse\n", n);
+    for (int i = 0; i < n; ++i)
+    {
+        const char* phase = nullptr;
+        const char* kind = nullptr;
+        if (pl_rt_guard_violation_at(i, &phase, &kind))
+            std::printf("    #%d %s (%s)\n", i,
+                        (phase != nullptr) ? phase : "?",
+                        (kind != nullptr) ? kind : "?");
+    }
+}
 
 void check(bool ok, const char* what)
 {
@@ -63,8 +81,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 39,
-          "PL_PARAM_COUNT == 39 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 40,
+          "PL_PARAM_COUNT == 40 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -119,7 +137,7 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 39 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 40 Parameter: symbol/name/min/max/def/hints/enumValues");
 
     check(std::strcmp(static_cast<const char*>(plugin.testGetState("phaseLockMode")), "1") == 0,
           "State phaseLockMode default '1'");
@@ -779,15 +797,191 @@ void testDpf8HarmonyLegato()
           "beide Harmony-Stimmen am Ende aktiv");
     check(lastUi.voiceNote[0] != 69 || lastUi.voiceNote[1] != 69,
           "Harmony-Noten folgen der Eingangstonhoehe");
+    printRtViolations();
     check(pl_rt_guard_violation_count() == 0,
           "0 RT-Guard-Verstoesse im Legato-Pfad");
+}
+
+// ---------------------------------------------------------------------------
+// DPF9 - MIDI Chord: E7b5 live erkannt, Wechsel zu Am klickfrei
+// ---------------------------------------------------------------------------
+void testDpf9MidiChord()
+{
+    std::printf("DPF9 - MIDI Chord: E7b5 -> Am klickfrei, 0 Priming-Dropouts\n");
+
+    PitchLabDpfPlugin plugin;
+    plugin.testPrepare(48000.0, kBlock);
+    plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 5.0f);      // MIDI Chord
+    plugin.testSetParameter(PL_PARAM_ENGINE_MOTOR, 3.0f);      // WSOLA
+    plugin.testSetParameter(PL_PARAM_HARMONY_VOICING, 6.0f);    // Triad + Bass
+    plugin.testSetParameter(PL_PARAM_HARMONY_TRACK, 1.0f);      // Snap to Note
+    plugin.testSetParameter(PL_PARAM_HARMONY_CHORD_HOLD, 1.0f); // On
+    plugin.testSetParameter(PL_PARAM_MAX_VOICES, 4.0f);
+    plugin.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+    plugin.testSetParameter(PL_PARAM_GLIDE_MS, 0.0f);
+    plugin.testSetParameter(PL_PARAM_PITCH_SEMITONES, 0.0f);
+
+    for (int i = 0; i < 8; ++i)
+        plugin.testService();
+
+    std::vector<float> inL(kBlock), inR(kBlock, 0.0f);
+    std::vector<float> outL(kBlock), outR(kBlock, 0.0f);
+    const float* ip[2] = { inL.data(), inR.data() };
+    float* op[2] = { outL.data(), outR.data() };
+    uint32_t nOut = 0;
+
+    const double twoPi = 2.0 * 3.14159265358979323846;
+    const double inc = twoPi * 329.627557 / 48000.0;   // E4
+    double phase = 0.0;
+    bool finiteOut = true;
+    bool voicesIntact = true;
+    float peakOut = 0.0f;
+    float prevSample = 0.0f;
+    float maxJump = 0.0f;
+    bool havePrev = false;
+    PL_UiState lastUi {};
+
+    auto noteEvent = [](MidiEvent& e, int note, bool on) {
+        e.frame = 0;
+        e.size = 3;
+        e.dataExt = nullptr;
+        e.data[0] = on ? 0x90 : 0x80;
+        e.data[1] = static_cast<uint8_t>(note & 0x7F);
+        e.data[2] = on ? 100 : 0;
+    };
+
+    auto renderBlock = [&](const MidiEvent* ev, uint32_t nEv, bool measureJump) {
+        for (int i = 0; i < kBlock; ++i)
+            inL[static_cast<size_t>(i)] = 0.30f * static_cast<float>(
+                std::sin(phase + inc * static_cast<double>(i)));
+        phase = std::fmod(phase + inc * static_cast<double>(kBlock), twoPi);
+
+        /* Kein service() innerhalb des RT-Guards: die Konfiguration steht
+         * bereits, der Audio-Pfad selbst muss allokationsfrei bleiben. */
+        plugin.testRun(ip, op, kBlock, ev, nEv, nullptr, 0, &nOut);
+
+        for (int i = 0; i < kBlock; ++i)
+        {
+            const float y = outL[static_cast<size_t>(i)];
+            if (!std::isfinite(y))
+                finiteOut = false;
+            peakOut = std::max(peakOut, std::fabs(y));
+            if (havePrev && measureJump)
+                maxJump = std::max(maxJump, std::fabs(y - prevSample));
+            prevSample = y;
+            havePrev = true;
+        }
+
+        PL_UiState st {};
+        if (plugin.telemetry().getUi(st))
+            lastUi = st;
+    };
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("dpf9 midi chord");
+
+    /* Engine warm-up without notes. */
+    for (int b = 0; b < 60; ++b)
+        renderBlock(nullptr, 0, false);
+
+    /* E7b5: E3, G#3, Bb3, D4. */
+    {
+        MidiEvent ev[4];
+        noteEvent(ev[0], 52, true);
+        noteEvent(ev[1], 56, true);
+        noteEvent(ev[2], 58, true);
+        noteEvent(ev[3], 62, true);
+        renderBlock(ev, 4, false);
+    }
+    for (int b = 0; b < 2; ++b)
+        renderBlock(nullptr, 0, false);
+
+    PL_UiState stE {};
+    plugin.telemetry().getUi(stE);
+    check(stE.chordRootPc == 4 && stE.chordQuality == PL_CHORD_7B5,
+          "E7b5 erkannt (Root E, Quality 7b5)");
+    check(stE.chordQuality == PL_CHORD_7B5,
+          "Quality ist PL_CHORD_7B5");
+
+    /* Warm-up der drei Harmonierollen auf den E7b5-Akkordtoenen. */
+    for (int b = 0; b < 240; ++b)
+        renderBlock(nullptr, 0, false);
+
+    PL_UiState stChord {};
+    plugin.telemetry().getUi(stChord);
+    const uint16_t e7b5Mask = stChord.harmonyMask;
+    int nonIdle = 0;
+    bool factorsFinite = true;
+    bool tonesInChord = true;
+    for (int v = 0; v < PL_MAX_VOICES; ++v)
+    {
+        if (v < 3
+            && (stChord.voiceState[v] == PL_VOICE_IDLE
+                || stChord.voiceState[v] == PL_VOICE_PRIMING))
+            voicesIntact = false;
+        if (stChord.voiceState[v] == PL_VOICE_IDLE
+            || stChord.voiceState[v] == PL_VOICE_PRIMING)
+            continue;
+        ++nonIdle;
+        if (!std::isfinite(stChord.voiceFactor[v]))
+            factorsFinite = false;
+        if (stChord.voiceNote[v] >= 0)
+        {
+            const int pc = stChord.voiceNote[v] % 12;
+            if ((e7b5Mask & (uint16_t)(1u << pc)) == 0)
+                tonesInChord = false;
+        }
+    }
+
+    check(nonIdle >= 3, "mindestens 3 klingende E7b5-Harmoniestimmen");
+    check(factorsFinite, "voiceFactor[] endlich (E7b5)");
+    check(tonesInChord, "alle Stimmen liegen auf E7b5-Akkordtoenen");
+    check(stChord.harmonyRoot == 4, "harmonyRoot == E (4)");
+
+    /* Live-Wechsel zu Am (A2, C3, E3); alte Toene loslassen, neue greifen. */
+    {
+        MidiEvent ev[7];
+        noteEvent(ev[0], 52, false);
+        noteEvent(ev[1], 56, false);
+        noteEvent(ev[2], 58, false);
+        noteEvent(ev[3], 62, false);
+        noteEvent(ev[4], 45, true);
+        noteEvent(ev[5], 48, true);
+        noteEvent(ev[6], 52, true);
+        renderBlock(ev, 7, true);
+    }
+    for (int b = 0; b < 60; ++b)
+        renderBlock(nullptr, 0, true);
+
+    PL_UiState stAm {};
+    plugin.telemetry().getUi(stAm);
+
+    pl_rt_guard_exit();
+
+    std::printf("  INFO: peak %.5f  maxJump %.5f  chord %d/%d/%d -> %d/%d/%d\n",
+                peakOut, maxJump,
+                stE.chordRootPc, static_cast<int>(stE.chordQuality),
+                static_cast<int>(stE.chordHeld),
+                stAm.chordRootPc, static_cast<int>(stAm.chordQuality),
+                static_cast<int>(stAm.chordHeld));
+
+    check(finiteOut, "Ausgang endlich (DPF9)");
+    check(peakOut > 1e-4f, "Ausgang nicht stumm (DPF9)");
+    check(maxJump < 0.15f, "kein harter Sample-Sprung beim E7b5->Am-Wechsel");
+    check(stAm.chordRootPc == 9 && stAm.chordQuality == PL_CHORD_MIN,
+          "Am erkannt (Root A, Quality min)");
+    check(stAm.chordHeld == 0, "Am ist live, nicht nur gehalten");
+    check(voicesIntact, "keine Harmony-Stimme faellt auf PRIMING/IDLE zurueck");
+    printRtViolations();
+    check(pl_rt_guard_violation_count() == 0,
+          "0 RT-Guard-Verstoesse im MIDI-Chord-Pfad");
 }
 
 } // namespace
 
 int main()
 {
-    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF8)\n\n");
+    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF9)\n\n");
 
     setDefaultsForConstruction();
 
@@ -799,6 +993,7 @@ int main()
     testDpf6AnalyzerStability();
     testDpf7HarmonyScale();
     testDpf8HarmonyLegato();
+    testDpf9MidiChord();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

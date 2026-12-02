@@ -1074,7 +1074,7 @@ durch, statt zeitlich verschmiert zu werden.
 
 ### M10 — Harmonizer, Humanizing & Multi-Out (Ideen-Backlog)
 
-#### WP-81 — Diatonischer Harmonizer & MIDI-Akkorderkennung 🚧
+#### WP-81 — Diatonischer Harmonizer & MIDI-Akkorderkennung ✅️
 `Bezug:` F3, Poly-Engine · `Abhängig:` WP-48, WP-41 · `Risiko:` mittel · `Live:` hoch
 **Ziel:** Automatische, musikalisch passende Harmoniestimmen rund um die gesungene Melodie — sowohl frei in einer gewählten Tonart (ohne MIDI) als auch gesteuert durch live erkannte MIDI-Akkorde.
 - **Skalen-/Tonart-Modus (ohne MIDI):** Grundton + Tonleiter (z. B. Dur, Moll, Modi) einstellbar; PitchLab berechnet rund um die erkannte Eingangstonhöhe (`f0`) automatisch diatonische Zieltonhöhen für aktive Stimmen.
@@ -1082,7 +1082,8 @@ durch, statt zeitlich verschmiert zu werden.
 - **Feste Stimmen-Rollen-Indizes:** Je nach Harmonie-Dichte werden musikalische Rollen konsistent festen Stimmen-Indizes zugeordnet (z. B. Bass immer Stimme 0, Terz immer Stimme 2 usw.) — ermöglicht stabiles Voice-Leading, Panorama-Verteilung und später konsistente Multi-Out-Zuordnung (`WP-83`).
 - **MIDI-Akkorderkennung:** Per MIDI eingespielte Akkorde werden über ein kurzes Sammelfenster (~15–30 ms gegen leicht versetzte Tastenanschläge) live erkannt (z. B. `Cm`, `E7b5`, Umkehrungen) und dienen als dynamisches Harmonie-Gerüst für die Stimmenberechnung statt starrer 1:1-Notenbindung.
 - **Klärungsbedarf vor der Planung:** Zusammenspiel mit bestehendem `MIDI Poly`-Direktspiel (als zusätzlicher Modus in `Pitch Mode`), Stimmführungsregeln (Voice-Leading bei Akkordwechseln), UI-Anzeige des erkannten Akkords.
-- **Stand (WP-81a):** Skalen-Modus `Scale` (12 Skalen, 10 Voicings, feste Rollen-Slots, 30-Cent-Hysterese, `Follow Vibrato`/`Quantized`) inklusive Harmony-Deck-Tab, Quick-Bar-Dropdown und Piano-Roll-Skalenhighlight umgesetzt. Offen bleibt **WP-81b** (MIDI-Akkorderkennung mit demselben 12-Bit-Gitter).
+- **Stand (WP-81a):** Skalen-Modus `Scale` (12 Skalen, 10 Voicings, feste Rollen-Slots, 30-Cent-Hysterese, `Follow Vibrato`/`Quantized`) inklusive Harmony-Deck-Tab, Quick-Bar-Dropdown und Piano-Roll-Skalenhighlight umgesetzt.
+- **Stand (WP-81b):** Live-MIDI-Akkorderkennung (`pl_chord_detect`, 20-ms-Sammelfenster, 24 Qualitäten inkl. `Cm`, `E7b5`, `m7b5`, `dim7`, `sus`, `add9`, `9`, Slash-Akkorde), `Pitch Mode = MIDI Chord` (Index 5), `Chord Hold` (gesamt 40 Parameter), akkordbewusstes Voicing mit Bass-Slot, Live-Akkordanzeige in Deck, Karte 3 und Piano-Roll sowie DPF1–DPF9 (inkl. klickfreiem `E7b5 → Am`).
 
 #### WP-82 — Voice-Humanizing (Mikro-Timing, Mikro-Detune & Stimmen-Charakter) ⬜
 `Bezug:` Poly-Engine, Mix · `Abhängig:` WP-48 · `Risiko:` niedrig · `Live:` mittel
@@ -1131,7 +1132,7 @@ durch, statt zeitlich verschmiert zu werden.
 | Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder) — WP-74 ⬜ | WP-74 | Beim Pitchen nach unten bleibt der Transienten-Punch erhalten und es rauscht nicht; beim Pitchen nach oben füllt der Vocoder die spektralen Lücken weich auf. Abhängig von WP-42 und WP-48; der nötige Latenzausgleich zwischen den Motoren ist vorher als Grundsatzentscheidung zu klären (siehe §7). |
 | Neural Formant Mapping (Hybride KI/DSP-Steuerung) — WP-75 ⬜ | WP-75 | Schnelle Tonsprünge beim Snap-to-Pitch von Akkorden klingen natürlicher, weil die Formant-Korrektur nicht starr arbeitet, sondern der biologischen Kehlkopf-Wanderung folgt. Abhängig von WP-61 und WP-62. |
 | Neural Transient Trigger (Phase Vocoder Phase-Lock) — WP-76 ⬜ | WP-76 | Schnelle Transienten (Konsonanten, Bass-Attacks) kommen knackig und sauber durch, statt zeitlich verschmiert zu werden. Abhängig von WP-45 (Phase Locking). |
-| Diatonischer Harmonizer & MIDI-Akkorderkennung — WP-81 ⬜ | WP-81 | Automatische Harmoniestimmen nach Tonart/Voicing (ohne MIDI) oder anhand live erkannter MIDI-Akkorde (z. B. `Cm`, `E7b5`) rund um die gesungene Melodie. |
+| Diatonischer Harmonizer & MIDI-Akkorderkennung — WP-81 ✅️ | WP-81 | Automatische Harmoniestimmen nach Tonart/Voicing (ohne MIDI) oder anhand live erkannter MIDI-Akkorde (z. B. `Cm`, `E7b5`) rund um die gesungene Melodie. |
 | Voice-Humanizing (Mikro-Timing) — WP-82 ⬜ | WP-82 | Pro Stimme einstellbarer oder zufällig verteilter Mikro-Timing-Versatz (und optional Mikro-Detune) für natürlichere, chorische Harmonien ohne Phasenstarrheit. |
 | Multi-Out pro Stimme — WP-83 ⬜ | WP-83 | Einzelausgänge pro Stimme (Main + Aux/Voice-Outs je nach Plugin-Format CLAP/VST3/LV2) zum getrennten Mischen und Effektieren einzelner Harmoniestimmen in der DAW (Priorität: später). |
 | Sidechain-Anchored MIDI Chords — WP-84 ⬜ | WP-84 | `Input 2` (z. B. Bass) + Sidechain-Offset dient als dynamischer Anker für `MIDI Poly`-Akkorde relativ zur `Root Note` (`target = input2 + sidechainOffset + (midiNote - rootNote) + pitchOffset`). |
@@ -1253,7 +1254,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-75 | Neural Formant Mapping (Hybride KI/DSP-Steuerung) | 🚧 (48-kHz-Durchstich hinter Build-Flag) | F3, F8 |
 | WP-76 | Neural Transient Trigger (Phase Vocoder Phase-Lock) | ⬜ | F3, F8 |
 | WP-80 | Cleanup und Namenskonventionen | ⬜ | F10, F12, F9 |
-| WP-81 | Diatonischer Harmonizer & MIDI-Akkorderkennung (WP-81a ✅, WP-81b ⬜) | 🚧 | F3, Poly |
+| WP-81 | Diatonischer Harmonizer & MIDI-Akkorderkennung (WP-81a ✅, WP-81b ✅) | ✅️ | F3, Poly |
 | WP-82 | Voice-Humanizing (Mikro-Timing) | ⬜ | Poly, Mix |
 | WP-83 | Multi-Out pro Stimme | ⬜ | DPF, Poly |
 | WP-84 | Sidechain-Anchored MIDI Chords (Input 2 + MIDI) | ⬜ | F3, Poly |

@@ -123,6 +123,31 @@ void pl_harmony_resolve_grid_dt(PL_HarmonyState* st,
                                 PL_HarmonyResult* out);
 
 /*
+ * Akkord-Modus (WP-81b): identische Zeit-/Entprellungslogik wie
+ * pl_harmony_resolve_grid_dt, aber das Gitter ist ein erkannter MIDI-Akkord.
+ *
+ *   - popcount(gridMask) >= 2: jeder Slot springt echte Akkordtoene ueber
+ *     oder unter der gesungenen Note an (1 Schritt = naechster Akkordton).
+ *     Ein Bass-Slot legt den Akkord-Bass (bassPc, sonst rootPc) 5..17
+ *     Halbtoene unter die Melodie.
+ *   - popcount(gridMask) == 1: Rueckfall auf Oktav-/Power-Intervalle, damit
+ *     eine einzelne gehaltene MIDI-Note nie blockiert.
+ *
+ * Der Skalenmodus (pl_harmony_resolve_grid_dt) bleibt bit-identisch.
+ */
+void pl_harmony_resolve_chord_dt(PL_HarmonyState* st,
+                                 float inputMidiF,
+                                 uint16_t gridMask,
+                                 int rootPc,
+                                 int bassPc,
+                                 PL_HarmonyVoicing voicing,
+                                 int quantizedTrack,
+                                 int maxVoices,
+                                 float dtMs,
+                                 int voiced,
+                                 PL_HarmonyResult* out);
+
+/*
  * Loest das Gitter in feste Rollen-Slots auf.
  *
  *   inputMidiF    : erkannte Eingangstonhoehe als Fraktonal-MIDI

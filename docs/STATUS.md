@@ -37,6 +37,44 @@ und [`PLAN_PACKAGE_WP81A_SMOOTH_FIX.md`](PLAN_PACKAGE_WP81A_SMOOTH_FIX.md)
 
 ---
 
+## Paket WP-81b — Live-MIDI-Akkorderkennung & Chord-Harmonizer (2026-12-02)
+
+Umsetzung von [`PLAN_PACKAGE_WP81B_MIDI_CHORD_HARMONIZER.md`](PLAN_PACKAGE_WP81B_MIDI_CHORD_HARMONIZER.md)
+auf `feat/package-wp81b-midi-chord-harmonizer` (Altmodi `0..4` und Audio-Goldens
+bit-identisch):
+
+- **C11-Detektor (`src/core/pl_chord_detect.{h,c}`):** 20-ms-Sammelfenster
+  (bei ≥ 3 Tönen 10 ms nach dem letzten Anschlag), 24 Qualitäten inkl. `Cm`,
+  `E7b5`, `m7b5`, `dim7`, `sus`, `add9`, `9`, Slash-Akkorde (`C/E`), CC64-
+  Sustain und `Chord Hold`; exakte Maskentreffer vor Teiltreffern (fehlende
+  Quinte), Grundstellung vor Umkehrung, sonst `CUSTOM` mit exaktem Gitter.
+- **Chord-Voicing (`pl_harmony`):** `pl_harmony_resolve_chord_dt` springt je
+  Slot zum nächsten echten Akkordton über/unter der Melodie; Bass-Slot legt den
+  Akkord-Bass (`bassPc`, sonst `rootPc`) 5..17 Halbtöne unter die Melodie.
+  Einzelnoten fallen auf Oktav-/Power-Intervalle zurück. Der Skalenpfad
+  (`pl_harmony_resolve_grid_dt`) bleibt unverändert (`H1–H8` PASS).
+- **Parameter & Integration:** `PL_SRC_HARMONY_CHORD = 5` (`"MIDI Chord"`),
+  `PL_PARAM_HARMONY_CHORD_HOLD` (BOOLEAN, Default `On`, gesamt 40 Parameter);
+  Router, `pl_mix`, `pl_factor_resolver`, `pl_instance` inkl. 22-ms-Mindest-
+  Glide und klickfreiem Release bei `Hold = Off`; additive UI-Telemetrie
+  `chordRootPc/chordBassPc/chordQuality/chordHeld`.
+- **DPF-UI:** Harmony-Tab zeigt bei `MIDI Chord` die `MIDI CHORD DETECTION`-
+  Karte mit `Chord Hold`, großem Live-Akkordsymbol, Tönen und 12-Noten-Streifen
+  (Grundton-Rahmen, Slash-Bass-Marke); Karte 3 zeigt `Chord · Symbol · n/m` und
+  `Hold ON/OFF`; Piano-Roll hebt Akkordtöne + Grundton hervor und zeigt
+  `E7b5 · Triad Close [· HOLD]`. Bei 760×640 kompakte, scrollbalkenfreie Karten.
+- **Tests:** `chord_detect` (`C1–C4`), `harmony_test` (`H1–H8`),
+  `DPF1–DPF9` (ASan/UBSan; DPF9: `E7b5` live erkannt, Wechsel zu `Am` mit
+  Max-Sprung 0,00800, drei Akkordtöne, 0 RT-Guard-Verstöße), `params_contract`
+  (40), `params_descriptor`, `parameters_doc_up_to_date`, `ui_param_coverage`,
+  `router`, `ab_null`, `offline_render`, `instance_render`,
+  `staccato_dynamics` und `make` (JUCE Release) PASS.
+- **Screenshots:** `tmp/wp81b_after/01_midi_chord_tab_waiting.png`,
+  `02_midi_chord_active_piano.png`, `03_compact_760.png` (eigenes `Xvfb :95`,
+  nur eigene PIDs beendet).
+
+---
+
 ## Paket I.3 & I.4 — Studio-Englisch, Live-Stimmenlinien, Ergonomie & Studio-Header (2026-12-02)
 
 Umsetzung von [`PLAN_PACKAGE_I3_UI_ENGLISH_UX.md`](PLAN_PACKAGE_I3_UI_ENGLISH_UX.md),

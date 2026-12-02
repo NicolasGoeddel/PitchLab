@@ -5,6 +5,7 @@
 
 #include "DpfTelemetryBridge.hpp"
 #include "DpfUiStyle.hpp"
+#include "pl_chord_detect.h"
 #include "pl_fft.h"
 #include "pl_lpc.h"
 #include "pl_params.h"
@@ -908,28 +909,64 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
     const Rect trr { trx, tlMin.y + 6.0f, trw,
                      (tlMax.y - 8.0f) - (tlMin.y + 6.0f) };
 
-    /* WP-81a: compact scale badge in the top-left of the timeline. */
-    if (ui.harmonyMask != 0)
+    /* WP-81a/WP-81b: compact harmony/chord badge top-left of the timeline. */
     {
-        const int keyIdx = static_cast<int>(host.vizParam(PL_PARAM_HARMONY_KEY)
-                                            + 0.5f);
-        const int scaleIdx = static_cast<int>(host.vizParam(PL_PARAM_HARMONY_SCALE)
-                                              + 0.5f);
+        const int pitchMode = static_cast<int>(
+            host.vizParam(PL_PARAM_PITCH_SOURCE) + 0.5f);
         const int voicingIdx = static_cast<int>(
             host.vizParam(PL_PARAM_HARMONY_VOICING) + 0.5f);
-        const char* keyName = pl_params_choice_label(PL_PARAM_HARMONY_KEY,
-                                                     keyIdx);
-        const char* scaleName = pl_params_choice_label(PL_PARAM_HARMONY_SCALE,
-                                                       scaleIdx);
         const char* voicingName = pl_params_choice_label(
             PL_PARAM_HARMONY_VOICING, voicingIdx);
-        char scaleBadge[96];
-        std::snprintf(scaleBadge, sizeof(scaleBadge), "%s %s · %s",
-                      (keyName != nullptr) ? keyName : "?",
-                      (scaleName != nullptr) ? scaleName : "?",
-                      (voicingName != nullptr) ? voicingName : "?");
-        badge(dl, ImVec2(trr.x + 8.0f, trr.y + 8.0f), scaleBadge, t.emerald,
-              ac(t.emerald, 0.14f), ac(t.emerald, 0.55f), 19.0f);
+
+        if (pitchMode == 5)
+        {
+            PL_ChordInfo ci {};
+            char sym[32] = {};
+            char chordBadge[128];
+            ci.valid = ui.harmonyMask != 0 && ui.chordRootPc >= 0
+                       && ui.chordRootPc <= 11;
+            ci.held = ui.chordHeld;
+            ci.rootPc = ui.chordRootPc;
+            ci.bassPc = ui.chordBassPc;
+            ci.quality = static_cast<PL_ChordQuality>(ui.chordQuality);
+            ci.pcMask = ui.harmonyMask;
+            if (ci.valid)
+            {
+                pl_chord_format_name(&ci, sym, sizeof(sym));
+                std::snprintf(chordBadge, sizeof(chordBadge), "%s · %s%s",
+                              sym,
+                              (voicingName != nullptr) ? voicingName : "?",
+                              ci.held ? " · HOLD" : "");
+                badge(dl, ImVec2(trr.x + 8.0f, trr.y + 8.0f), chordBadge,
+                      ci.held ? t.amber : t.emerald,
+                      ac(ci.held ? t.amber : t.emerald, 0.14f),
+                      ac(ci.held ? t.amber : t.emerald, 0.55f), 19.0f);
+            }
+            else
+            {
+                badge(dl, ImVec2(trr.x + 8.0f, trr.y + 8.0f),
+                      "MIDI Chord · Play chord...", t.textMuted,
+                      ac(t.textMuted, 0.10f), ac(t.textMuted, 0.45f), 19.0f);
+            }
+        }
+        else if (ui.harmonyMask != 0)
+        {
+            const int keyIdx = static_cast<int>(
+                host.vizParam(PL_PARAM_HARMONY_KEY) + 0.5f);
+            const int scaleIdx = static_cast<int>(
+                host.vizParam(PL_PARAM_HARMONY_SCALE) + 0.5f);
+            const char* keyName = pl_params_choice_label(PL_PARAM_HARMONY_KEY,
+                                                         keyIdx);
+            const char* scaleName = pl_params_choice_label(
+                PL_PARAM_HARMONY_SCALE, scaleIdx);
+            char scaleBadge[96];
+            std::snprintf(scaleBadge, sizeof(scaleBadge), "%s %s · %s",
+                          (keyName != nullptr) ? keyName : "?",
+                          (scaleName != nullptr) ? scaleName : "?",
+                          (voicingName != nullptr) ? voicingName : "?");
+            badge(dl, ImVec2(trr.x + 8.0f, trr.y + 8.0f), scaleBadge, t.emerald,
+                  ac(t.emerald, 0.14f), ac(t.emerald, 0.55f), 19.0f);
+        }
     }
 
     int firstC = ((loNote + 11) / 12) * 12;

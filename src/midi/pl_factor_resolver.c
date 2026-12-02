@@ -252,6 +252,7 @@ void pl_factor_resolver_setSource(PL_FactorResolver* r, int source)
         case PL_SRC_MIDI_MONO:
         case PL_SRC_MIDI_POLY:
         case PL_SRC_HARMONY_SCALE:
+        case PL_SRC_HARMONY_CHORD:
             r->source = source;
             break;
         default:
@@ -327,6 +328,7 @@ void pl_factor_resolver_resolve_block(PL_FactorResolver* r,
         case PL_SRC_MIDI_MONO:
         case PL_SRC_MIDI_POLY:
         case PL_SRC_HARMONY_SCALE:
+        case PL_SRC_HARMONY_CHORD:
             r->source = source;
             break;
         default:

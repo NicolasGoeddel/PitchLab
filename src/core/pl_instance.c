@@ -9,6 +9,7 @@
 #include "pl_instance.h"
 
 #include "pl_poly_swap.h"
+#include "pl_chord_detect.h"
 #include "pl_engine.h"
 #include "pl_pitch_detect.h"
 #include "pl_reference_track.h"
@@ -143,6 +144,9 @@ struct PL_Instance {
     PL_HarmonyState   harmonyState;
     PL_HarmonyResult  lastHarmony;
     int               harmonyHeld;
+    /* WP-81b: Live-MIDI-Akkorderkennung (nur Pitch Mode = MIDI Chord). */
+    PL_ChordDetect    chordDetect;
+    int               harmonyChordActive;   /* 1 = voriger Block war Chord */
 
     float* monoScratch;
     int    monoScratchCap;
@@ -214,6 +218,11 @@ struct PL_Instance {
     _Atomic int   uiHarmonyMask;
     _Atomic int   uiHarmonyRoot;
     _Atomic int   uiHarmonyRole[PL_MAX_VOICES];
+    /* WP-81b: Akkord-Telemetrie (nur MIDI Chord). */
+    _Atomic int   uiChordRootPc;
+    _Atomic int   uiChordBassPc;
+    _Atomic int   uiChordQuality;
+    _Atomic int   uiChordHeld;
     /* WP-DPF-UI: additive X-Ray-Telemetrie (nur entspannte Atomics). */
     _Atomic float uiBbHarmRms;
     _Atomic float uiBbPercRms;
@@ -377,7 +386,8 @@ static int mode_uses_poly_engine(int src)
 {
     return (src == PL_SRC_MIDI_POLY || src == PL_SRC_FREE
             || src == PL_SRC_MIDI_MONO || src == PL_SRC_REFERENCE
-            || src == PL_SRC_HARMONY_SCALE) ? 1 : 0;
+            || src == PL_SRC_HARMONY_SCALE
+            || src == PL_SRC_HARMONY_CHORD) ? 1 : 0;
 }
 
 /* Aktiver Quellmodus: wird ausschliesslich im Service gesetzt, sobald die
@@ -702,6 +712,7 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     case PL_PARAM_HARMONY_SCALE:
     case PL_PARAM_HARMONY_VOICING:
     case PL_PARAM_HARMONY_TRACK:
+    case PL_PARAM_HARMONY_CHORD_HOLD:
         break;
 
     case PL_PARAM_COUNT:
@@ -842,7 +853,7 @@ static int apply_requests(PL_Instance* s)
         if (seq != atomic_load_explicit(&r->appliedSeq, memory_order_relaxed)) {
             const int src =
                 pl_clamp(atomic_load_explicit(&r->a, memory_order_relaxed),
-                         PL_SRC_FREE, PL_SRC_HARMONY_SCALE);
+                         PL_SRC_FREE, PL_SRC_HARMONY_CHORD);
             if (s->polySwap != NULL) {
                 pl_poly_swap_set_enabled(s->polySwap,
                                          mode_uses_poly_engine(src));
@@ -867,9 +878,10 @@ static int apply_requests(PL_Instance* s)
                     pl_poly_swap_set_gate_override(s->polySwap,
                                                    PL_POLY_GATE_NEUTRAL);
                     pl_poly_swap_set_voice_ceiling(s->polySwap, 1);
-                } else if (src == PL_SRC_HARMONY_SCALE) {
-                    /* WP-81a: audio-getrieben wie FREE; das Wet-Gate bleibt
-                     * offen, die Stimmenzahl folgt dem Block-Snapshot. */
+                } else if (src == PL_SRC_HARMONY_SCALE
+                           || src == PL_SRC_HARMONY_CHORD) {
+                    /* WP-81a/WP-81b: audio-getrieben wie FREE; das Wet-Gate
+                     * bleibt offen, die Stimmenzahl folgt dem Snapshot. */
                     pl_poly_swap_set_gate_override(s->polySwap,
                                                    PL_POLY_GATE_FORCE_OPEN);
                     pl_poly_swap_set_voice_ceiling(s->polySwap, 0);
@@ -1031,6 +1043,12 @@ PL_Instance* pl_instance_create(void)
     pl_harmony_init(&s->harmonyState);
     memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
     s->harmonyHeld = 0;
+    pl_chord_detect_init(&s->chordDetect);
+    s->harmonyChordActive = 0;
+    atomic_init(&s->uiChordRootPc, -1);
+    atomic_init(&s->uiChordBassPc, -1);
+    atomic_init(&s->uiChordQuality, PL_CHORD_NONE);
+    atomic_init(&s->uiChordHeld, 0);
     atomic_init(&s->uiBbHarmRms, 0.0f);
     atomic_init(&s->uiBbPercRms, 0.0f);
     atomic_init(&s->uiLpcBurstGain, 1.0f);
@@ -1222,6 +1240,13 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     pl_harmony_reset(&s->harmonyState);
     memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
     s->harmonyHeld = 0;
+    pl_chord_detect_reset(&s->chordDetect);
+    s->harmonyChordActive = 0;
+    atomic_store_explicit(&s->uiChordRootPc, -1, memory_order_relaxed);
+    atomic_store_explicit(&s->uiChordBassPc, -1, memory_order_relaxed);
+    atomic_store_explicit(&s->uiChordQuality, PL_CHORD_NONE,
+                          memory_order_relaxed);
+    atomic_store_explicit(&s->uiChordHeld, 0, memory_order_relaxed);
     /* WP-46 Schritt 4 / WP-49: UI-Notenspiegel und Notenstapel des
      * MIDI_MONO-Polypfads. */
     s->monoPolyPlayedNote = -1;
@@ -1428,7 +1453,7 @@ void pl_instance_request_mode(PL_Instance* s, int source)
     if (s == NULL)
         return;
     req_set(s, PL_RQ_MODE,
-            pl_clamp(source, PL_SRC_FREE, PL_SRC_HARMONY_SCALE), 0);
+            pl_clamp(source, PL_SRC_FREE, PL_SRC_HARMONY_CHORD), 0);
 }
 
 /* WP-45 / Paket E.3: nur ein atomarer Wunsch; Anwendung in service().
@@ -1549,6 +1574,7 @@ static PL_FactorSource* select_factor_source(PL_Instance* s, int src)
     switch (src) {
         case PL_SRC_REFERENCE: return s->srcInput2;
         case PL_SRC_MIDI_POLY: return s->srcMidi;
+        case PL_SRC_HARMONY_CHORD: return s->srcMidi;
         case PL_SRC_MIDI_MONO:
             return (s->frame.reference == PL_REF_FIXED_A4)
                    ? s->srcFixed : s->srcMidi;
@@ -1717,6 +1743,7 @@ int pl_instance_process(PL_Instance* s,
     int polyMode;
     int monoPolyMode;
     int harmonyScaleMode;
+    int harmonyChordMode;
     int srcBlock;
     int detOnset = 0;
     int nSel = 0;
@@ -1724,6 +1751,10 @@ int pl_instance_process(PL_Instance* s,
     uint16_t harmonyMaskNow = 0;
     int harmonyRootNow = 0;
     uint8_t harmonyRolesNow[PL_MAX_VOICES] = { 0 };
+    int chordRootNow = -1;
+    int chordBassNow = -1;
+    int chordQualityNow = PL_CHORD_NONE;
+    int chordHeldNow = 0;
     PL_MidiInEvent sel[PL_INSTANCE_MAX_IN_EVENTS];
 
     if (nOutEvents != NULL)
@@ -2037,18 +2068,33 @@ int pl_instance_process(PL_Instance* s,
     harmonyScaleMode = s->blockPlan.engine_used
                        && (srcBlock == PL_SRC_HARMONY_SCALE)
                        && s->polySwap != NULL && s->polyPrepared;
+    harmonyChordMode = s->blockPlan.engine_used
+                       && (srcBlock == PL_SRC_HARMONY_CHORD)
+                       && s->polySwap != NULL && s->polyPrepared;
 
-    /* WP-81a: Harmonizer verlassen -> Rollen freigeben und Rastung loeschen. */
-    if (!harmonyScaleMode && s->harmonyHeld) {
+    /* WP-81b: Moduswechsel in/aus MIDI Chord verwirft den Event-Zustand des
+     * Detektors, damit keine Tasten aus einem frueheren Take nachklingen. */
+    if (harmonyChordMode && !s->harmonyChordActive) {
+        pl_chord_detect_reset(&s->chordDetect);
+        memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
+    } else if (!harmonyChordMode && s->harmonyChordActive) {
+        pl_chord_detect_reset(&s->chordDetect);
+    }
+    s->harmonyChordActive = harmonyChordMode;
+
+    /* WP-81a/WP-81b: Harmonizer verlassen -> Rollen freigeben, beide
+     * Gitter-Zustaende loeschen und den Nutzer-Glide wiederherstellen. */
+    if (!harmonyScaleMode && !harmonyChordMode && s->harmonyHeld) {
         if (s->polySwap != NULL) {
             pl_poly_swap_clear_harmony_voices(s->polySwap);
-            /* Smooth-Fix: der 22-ms-Mindest-Glide gilt ausschliesslich im
-             * Skalen-Harmonizer. Alle anderen Modi erhalten hier sofort
+            /* Smooth-Fix: der 22-ms-Mindest-Glide gilt ausschliesslich in
+             * den Harmonizer-Modi. Alle anderen Modi erhalten hier sofort
              * wieder exakt den Nutzer-Glide (bit-identisches Altverhalten). */
             pl_poly_swap_set_glide_ms(s->polySwap,
                                       bget(s, PL_PARAM_GLIDE_MS));
         }
         pl_harmony_reset(&s->harmonyState);
+        pl_chord_detect_reset(&s->chordDetect);
         memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
         s->harmonyHeld = 0;
     }
@@ -2265,6 +2311,135 @@ int pl_instance_process(PL_Instance* s,
                                   memory_order_relaxed);
         } else if (pl_bend_is_active(&s->bend)) {
             pl_poly_swap_snap_factors(s->polySwap);
+        }
+
+        run_held_poly_block(s, in, out, nOut, nSamples);
+    } else if (harmonyChordMode) {
+        /* WP-81b: akkordbewusster MIDI-Harmonizer.
+         *
+         * Die MIDI-Noten laufen ausschliesslich in den Akkorddetektor; die
+         * Harmonierollen bilden echte Akkordtoene um die gesungene Melodie.
+         * Ohne gueltigen Akkord werden die Rollen klickfrei freigegeben, der
+         * Dry-Pfad laeuft normal weiter. */
+        const int   voicing  = pl_clamp((int)(bget(s, PL_PARAM_HARMONY_VOICING)
+                                              + 0.5f), 0, 9);
+        const int   track    = pl_clamp((int)(bget(s, PL_PARAM_HARMONY_TRACK)
+                                              + 0.5f), 0, 1);
+        const int   maxVoices = pl_clamp((int)(bget(s, PL_PARAM_MAX_VOICES)
+                                              + 0.5f), 1, PL_MAX_VOICES);
+        const int   chordHold = bget(s, PL_PARAM_HARMONY_CHORD_HOLD) > 0.5f;
+        const float a4 = (bget(s, PL_PARAM_A4) > 0.0f)
+                       ? bget(s, PL_PARAM_A4) : 440.0f;
+        const float semis = block_semitones(s) + pl_bend_get_semis(&s->bend);
+        int k, v, nApply;
+        int harmonyReset = doPanic;
+        float dtMs;
+        int voicedNow;
+        float inputMidiF;
+        PL_ChordInfo chordInfo;
+
+        pl_poly_swap_set_dry_wet(s->polySwap,
+                                 bget(s, PL_PARAM_DRY_WET) * 0.01f);
+        pl_poly_swap_set_pitch_offset_semitones(s->polySwap, semis);
+
+        for (k = 0; k < nSel; ++k) {
+            if (sel[k].type == PL_MIDIIN_NOTE_ON)
+                pl_chord_detect_note_on(&s->chordDetect, sel[k].note);
+            else if (sel[k].type == PL_MIDIIN_NOTE_OFF)
+                pl_chord_detect_note_off(&s->chordDetect, sel[k].note);
+            else if (sel[k].type == PL_MIDIIN_SUSTAIN)
+                pl_chord_detect_sustain(&s->chordDetect,
+                                        sel[k].value >= 64 ? 1 : 0);
+            else if (sel[k].type == PL_MIDIIN_ALL_NOTES_OFF)
+                harmonyReset = 1;
+            else if (sel[k].type == PL_MIDIIN_MOD_WHEEL)
+                pl_poly_swap_set_mod_wheel(s->polySwap,
+                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+            else if (sel[k].type == PL_MIDIIN_CHANNEL_PRESSURE)
+                pl_poly_swap_set_channel_pressure(s->polySwap,
+                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+            else if (sel[k].type == PL_MIDIIN_POLY_AFTERTOUCH)
+                pl_poly_swap_set_poly_aftertouch(s->polySwap, sel[k].note,
+                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+        }
+        if (harmonyReset) {
+            pl_chord_detect_reset(&s->chordDetect);
+            pl_poly_swap_clear_harmony_voices(s->polySwap);
+            pl_harmony_reset(&s->harmonyState);
+            memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
+            s->harmonyHeld = 0;
+        }
+
+        /* Wie im Skalen-Harmonizer: 22-ms-Mindest-Glide gegen harte
+         * Faktor-Spruenge, auch wenn "Glide = 0 ms" eingestellt ist. */
+        {
+            const float userGlide = bget(s, PL_PARAM_GLIDE_MS);
+            const float effGlide = (userGlide < 22.0f) ? 22.0f : userGlide;
+            pl_poly_swap_set_glide_ms(s->polySwap, effGlide);
+        }
+
+        dtMs = (s->sampleRate > 0.0)
+            ? (1000.0f * (float)nSamples / (float)s->sampleRate) : 2.67f;
+        voicedNow = (s->frame.voiced && s->frame.f0 > 0.0f
+                     && isfinite(s->frame.f0)) ? 1 : 0;
+        if (voicedNow)
+            inputMidiF = 69.0f + 12.0f * log2f(s->frame.f0 / a4);
+        else if (s->harmonyState.initialized)
+            inputMidiF = (float)s->harmonyState.lockedMidi;
+        else
+            inputMidiF = 60.0f;
+
+        pl_chord_detect_tick(&s->chordDetect, dtMs, chordHold, &chordInfo);
+
+        if (chordInfo.valid && chordInfo.pcMask != 0) {
+            pl_harmony_resolve_chord_dt(&s->harmonyState, inputMidiF,
+                                        chordInfo.pcMask, chordInfo.rootPc,
+                                        chordInfo.bassPc,
+                                        (PL_HarmonyVoicing)voicing, track,
+                                        maxVoices, dtMs, voicedNow,
+                                        &s->lastHarmony);
+
+            if (!s->harmonyState.initialized) {
+                int nslot = pl_harmony_voicing_voice_count(
+                                (PL_HarmonyVoicing)voicing);
+                if (nslot > maxVoices) nslot = maxVoices;
+                if (nslot > PL_MAX_VOICES) nslot = PL_MAX_VOICES;
+                memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
+                s->lastHarmony.nVoices = nslot;
+                s->lastHarmony.activeMask = chordInfo.pcMask;
+                for (v = 0; v < nslot; ++v) {
+                    s->lastHarmony.targetMidi[v] = 69;
+                    s->lastHarmony.factor[v] = 1.0f;
+                    s->lastHarmony.role[v] = PL_HROLE_NONE;
+                }
+            }
+
+            nApply = s->lastHarmony.nVoices;
+            if (nApply > maxVoices) nApply = maxVoices;
+            if (nApply > PL_MAX_VOICES) nApply = PL_MAX_VOICES;
+            pl_poly_swap_set_harmony_voices(s->polySwap, nApply,
+                                            s->lastHarmony.targetMidi,
+                                            s->lastHarmony.factor);
+            s->harmonyHeld = 1;
+
+            harmonyMaskNow = chordInfo.pcMask;
+            harmonyRootNow = chordInfo.rootPc;
+            for (v = 0; v < PL_MAX_VOICES; ++v) {
+                harmonyRolesNow[v] = (v < nApply)
+                    ? s->lastHarmony.role[v] : (uint8_t)PL_HROLE_NONE;
+            }
+            chordRootNow = chordInfo.rootPc;
+            chordBassNow = chordInfo.bassPc;
+            chordQualityNow = (int)chordInfo.quality;
+            chordHeldNow = chordInfo.held;
+        } else {
+            /* Kein aktiver/gehaltener Akkord: Rollen klickfrei freigeben.
+             * Der Dry-Pfad laeuft ueber den normalen Poly-Block weiter. */
+            if (s->harmonyHeld) {
+                pl_poly_swap_clear_harmony_voices(s->polySwap);
+                s->harmonyHeld = 0;
+            }
+            memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
         }
 
         run_held_poly_block(s, in, out, nOut, nSamples);
@@ -2678,14 +2853,15 @@ int pl_instance_process(PL_Instance* s,
 
     /* ---- P5/P6: UI-Anzeige ---- */
     if (polyMode || freeMode || refPolyMode || monoPolyMode
-        || harmonyScaleMode) {
+        || harmonyScaleMode || harmonyChordMode) {
         int v;
         /* MIDI_POLY meldet wie bisher 1.0 (der Faktor steckt in den Stimmen).
          * FREE, REFERENCE und MIDI_MONO melden den tatsaechlich geglaetteten
          * Faktor der einen wirksamen Stimme - das ist der Wert, den der
          * Hoerer als Verschiebung hoert. */
         atomic_store_explicit(&s->uiEffectiveFactor,
-            (freeMode || refPolyMode || monoPolyMode || harmonyScaleMode)
+            (freeMode || refPolyMode || monoPolyMode || harmonyScaleMode
+             || harmonyChordMode)
                 ? pl_poly_swap_voice_smoothed_factor(s->polySwap, 0)
                 : 1.0f,
             memory_order_relaxed);
@@ -2739,6 +2915,15 @@ int pl_instance_process(PL_Instance* s,
                                   (int)harmonyRolesNow[v],
                                   memory_order_relaxed);
     }
+    /* WP-81b: Akkord-Telemetrie (nur MIDI-Chord-Modus, sonst -1/0). */
+    atomic_store_explicit(&s->uiChordRootPc, chordRootNow,
+                          memory_order_relaxed);
+    atomic_store_explicit(&s->uiChordBassPc, chordBassNow,
+                          memory_order_relaxed);
+    atomic_store_explicit(&s->uiChordQuality, chordQualityNow,
+                          memory_order_relaxed);
+    atomic_store_explicit(&s->uiChordHeld, chordHeldNow,
+                          memory_order_relaxed);
 
     return 0;
 }
@@ -3032,6 +3217,14 @@ void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
     for (v = 0; v < PL_MAX_VOICES; ++v)
         out->harmonyRole[v] = (uint8_t)atomic_load_explicit(
                                  &s->uiHarmonyRole[v], memory_order_relaxed);
+    out->chordRootPc       = atomic_load_explicit(&s->uiChordRootPc,
+                                                  memory_order_relaxed);
+    out->chordBassPc       = atomic_load_explicit(&s->uiChordBassPc,
+                                                  memory_order_relaxed);
+    out->chordQuality      = atomic_load_explicit(&s->uiChordQuality,
+                                                  memory_order_relaxed);
+    out->chordHeld         = atomic_load_explicit(&s->uiChordHeld,
+                                                  memory_order_relaxed);
 }
 
 int pl_instance_state_get(const PL_Instance* s, PL_InstanceState* out)
@@ -3281,7 +3474,7 @@ PL_StateResult pl_instance_state_load(PL_Instance* inst,
     block.generation = 0;
 
     if (haveEngine) {
-        if (engFft > 3u || engOs > 1u || engSrc > 3u)
+        if (engFft > 3u || engOs > 1u || engSrc > 5u)
             return PL_STATE_ERR_CORRUPT;
         block.value[PL_PARAM_FFT_SIZE]     = (float)engFft;
         block.value[PL_PARAM_OVERSAMPLING] = (float)engOs;

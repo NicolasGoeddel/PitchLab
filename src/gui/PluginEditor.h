@@ -93,6 +93,8 @@ private:
     juce::ComboBox motorBox, multiResShortBox;
 
     juce::ToggleButton midiToggle;
+    /* WP-81b: Chord Hold fuer den MIDI-Chord-Modus. */
+    juce::ToggleButton harmonyChordHoldToggle;
     juce::TextButton   multiResAutoButton;
 
     /* WP-45 / Paket E.3: Auswahl der Phase-Lock-Betriebsart
@@ -129,6 +131,7 @@ private:
     std::unique_ptr<ComboAttachment>  harmonyScaleAttachment;
     std::unique_ptr<ComboAttachment>  harmonyVoicingAttachment;
     std::unique_ptr<ComboAttachment>  harmonyTrackAttachment;
+    std::unique_ptr<ButtonAttachment> harmonyChordHoldAttachment;
     std::unique_ptr<SliderAttachment> formantShiftAttachment;
     std::unique_ptr<SliderAttachment> formantMixAttachment;
     std::unique_ptr<SliderAttachment> lpcOrderAttachment;

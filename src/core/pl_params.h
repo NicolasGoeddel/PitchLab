@@ -99,6 +99,9 @@ typedef enum {
     PL_PARAM_HARMONY_SCALE,
     PL_PARAM_HARMONY_VOICING,
     PL_PARAM_HARMONY_TRACK,
+    /* WP-81b: haelt den erkannten MIDI-Akkord nach dem Loslassen. Am Ende
+     * angehaengt; alle bestehenden IDs und Choice-Indizes bleiben unveraendert. */
+    PL_PARAM_HARMONY_CHORD_HOLD,
     PL_PARAM_COUNT
 } PL_ParamId;
 

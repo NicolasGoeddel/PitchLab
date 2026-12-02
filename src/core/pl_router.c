@@ -278,12 +278,27 @@ static PL_RouteMask legacy_midi(int poly)
     return m;
 }
 
+/* WP-81b MIDI Chord: Audio-getrieben wie FREE, aber MIDI-In liefert das
+ * Akkord-Gitter. Die Engine bleibt fuer alle Harmonierollen aktiv, das Gate
+ * ist offen (gate_from_notes = 0). MIDI-Out folgt der Detection von input_1. */
+static PL_RouteMask legacy_chord(void)
+{
+    return NODE(PL_NODE_INPUT1) | NODE(PL_NODE_DET1) | NODE(PL_NODE_MIDI_IN)
+         | NODE(PL_NODE_RESOLVER) | NODE(PL_NODE_ENGINE) | NODE(PL_NODE_MIX)
+         | NODE(PL_NODE_OUT) | NODE(PL_NODE_MIDI_OUT)
+         | EDGE(PL_EDGE_IN1_TO_DET1) | EDGE(PL_EDGE_IN1_TO_ENGINE)
+         | EDGE(PL_EDGE_MIDIIN_TO_RESOLVER) | EDGE(PL_EDGE_RESOLVER_TO_ENGINE)
+         | EDGE(PL_EDGE_ENGINE_TO_MIX) | EDGE(PL_EDGE_IN1_TO_MIX)
+         | EDGE(PL_EDGE_MIX_TO_OUT) | EDGE(PL_EDGE_DET1_TO_MIDIOUT);
+}
+
 PL_RouteMask pl_router_legacy_mask(int pitch_source)
 {
     switch (pitch_source) {
     case PL_SRC_REFERENCE:      return legacy_reference();
     case PL_SRC_MIDI_MONO:      return legacy_midi(0);
     case PL_SRC_MIDI_POLY:      return legacy_midi(1);
+    case PL_SRC_HARMONY_CHORD:  return legacy_chord();
     case PL_SRC_HARMONY_SCALE:  /* WP-81a: audio-getrieben wie FREE. */
     case PL_SRC_FREE:
     default:                    return legacy_free();

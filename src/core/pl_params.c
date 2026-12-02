@@ -18,7 +18,7 @@ static const char* const kFftSizeChoices[] =
 static const char* const kOversamplingChoices[] =
     { "4x", "8x" };
 static const char* const kPitchSourceChoices[] =
-    { "Free", "Sidechain", "MIDI Mono", "MIDI Poly", "Scale" };
+    { "Free", "Sidechain", "MIDI Mono", "MIDI Poly", "Scale", "MIDI Chord" };
 static const char* const kPitchReferenceChoices[] =
     { "Target Note", "Relative", "Fixed Root" };
 static const char* const kVoiceMixChoices[] =
@@ -160,8 +160,9 @@ static const PL_ParamDesc kParams[] = {
       "st", "Pitch-bend range of the MIDI out in semitones.", "MIDI" },
     [PL_PARAM_PITCH_SOURCE] =
     { "pitchSource", "Pitch Mode", PL_PARAM_CHOICE,
-      0.0, 4.0, 0.0, 1.0, 0, kPitchSourceChoices, 5,
-      "", "Pitch mode: Free / Sidechain / MIDI Mono / MIDI Poly / Scale.", "Pitch" },
+      0.0, 5.0, 0.0, 1.0, 0, kPitchSourceChoices, 6,
+      "", "Pitch mode: Free / Sidechain / MIDI Mono / MIDI Poly / Scale / "
+          "MIDI Chord.", "Pitch" },
     [PL_PARAM_PITCH_REFERENCE] =
     { "pitchReference", "MIDI Tracking", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kPitchReferenceChoices, 3,
@@ -308,7 +309,13 @@ static const PL_ParamDesc kParams[] = {
     { "harmonyTrack", "Voice Pitch", PL_PARAM_CHOICE,
       0.0, 1.0, 1.0, 1.0, 1, kHarmonyTrackChoices, 2,
       "", "Harmony tracking: Follow Vibrato keeps the singer's expression, "
-          "Snap to Note locks every voice to exact equal temperament.", "Harmony" }
+          "Snap to Note locks every voice to exact equal temperament.", "Harmony" },
+    /* WP-81b: haelt den erkannten MIDI-Akkord nach dem Loslassen aller Tasten. */
+    [PL_PARAM_HARMONY_CHORD_HOLD] =
+    { "harmonyChordHold", "Chord Hold", PL_PARAM_BOOL,
+      0.0, 1.0, 1.0, 1.0, 1, NULL, 0,
+      "", "Keeps the detected MIDI chord alive after the keys are released "
+          "until the next chord starts (MIDI Chord pitch mode).", "Harmony" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -356,7 +363,8 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_HARMONY_KEY]          = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HARMONY_SCALE]        = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HARMONY_VOICING]      = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_HARMONY_TRACK]        = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_HARMONY_TRACK]        = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_CHORD_HOLD]   = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

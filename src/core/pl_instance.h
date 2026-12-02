@@ -160,12 +160,19 @@ typedef struct {
     float aftertouchIn;              /* Channel/Poly-Aftertouch 0..1 */
     int   sustainIn;                 /* CC64: 0/1 */
     /* WP-81a: Live-Anzeige des Skalen-Harmonizers. `harmonyMask` ist das
-     * aktive 12-Bit-Pitch-Class-Gitter (0 = kein Scale-Modus), `harmonyRoot`
-     * die Grundton-Pitch-Class, `harmonyRole[v]` die feste Rolle je Slot.
-     * Rein additive Telemetrie (entspannte Atomics), kein DSP-Eingriff. */
+     * aktive 12-Bit-Pitch-Class-Gitter (0 = kein Scale-/Chord-Modus),
+     * `harmonyRoot` die Grundton-Pitch-Class, `harmonyRole[v]` die feste
+     * Rolle je Slot. Rein additive Telemetrie (entspannte Atomics). */
     uint16_t harmonyMask;
     uint8_t  harmonyRoot;
     uint8_t  harmonyRole[PL_MAX_VOICES];
+    /* WP-81b: Live-Anzeige des MIDI-Akkords (nur Pitch Mode = MIDI Chord).
+     * `chordRootPc`/`chordBassPc` = -1 wenn kein Akkord; `chordQuality` ist
+     * ein PL_ChordQuality-Wert, `chordHeld` = 1 bei Chord Hold. */
+    int      chordRootPc;
+    int      chordBassPc;
+    int      chordQuality;
+    int      chordHeld;
 } PL_UiState;
 
 /* WP-34: Kategorien verworfener Events (deterministischer Ueberlauf).

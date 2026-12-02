@@ -45,7 +45,9 @@ static const char* const kExpectedIds[] = {
     "beatboxBypass", /* Paket G */
     "formantModel",  /* Paket H */
     /* WP-81a: Skalen-Harmonizer, ausschliesslich am Ende. */
-    "harmonyKey", "harmonyScale", "harmonyVoicing", "harmonyTrack"
+    "harmonyKey", "harmonyScale", "harmonyVoicing", "harmonyTrack",
+    /* WP-81b: Chord Hold, ausschliesslich am Ende. */
+    "harmonyChordHold"
 };
 
 static int is_automatable(const char* id)
@@ -66,7 +68,8 @@ static int is_automatable(const char* id)
         || strcmp(id, "harmonyKey") == 0
         || strcmp(id, "harmonyScale") == 0
         || strcmp(id, "harmonyVoicing") == 0
-        || strcmp(id, "harmonyTrack") == 0;
+        || strcmp(id, "harmonyTrack") == 0
+        || strcmp(id, "harmonyChordHold") == 0;
 }
 
 static int strings_equal(const char* const* a, int na,
@@ -88,7 +91,7 @@ int main(void)
         { "1024", "2048", "4096", "8192" };
     static const char* const osampChoices[] = { "4x", "8x" };
     static const char* const sourceChoices[] =
-        { "Free", "Sidechain", "MIDI Mono", "MIDI Poly", "Scale" };
+        { "Free", "Sidechain", "MIDI Mono", "MIDI Poly", "Scale", "MIDI Chord" };
     static const char* const refChoices[] =
         { "Target Note", "Relative", "Fixed Root" };
     static const char* const mixChoices[] =
@@ -109,8 +112,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 39);   /* WP-81a: vier Harmony-Parameter ergaenzt */
-    CHECK(pl_params_count() == 39);
+    CHECK(expectedCount == 40);   /* WP-81a/81b: fuenf Harmony-Parameter */
+    CHECK(pl_params_count() == 40);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -130,7 +133,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 39);
+    CHECK((int)PL_PARAM_COUNT == 40);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {
@@ -192,9 +195,9 @@ int main(void)
         CHECK(d && d->def == 0.0);   /* Default 4 */
 
         d = pl_params_find("pitchSource");
-        CHECK(d && strings_equal(d->choices, d->nChoices, sourceChoices, 5));
+        CHECK(d && strings_equal(d->choices, d->nChoices, sourceChoices, 6));
         CHECK(d && d->def == 0.0);
-        CHECK(d && d->max == 4.0);
+        CHECK(d && d->max == 5.0);
 
         d = pl_params_find("pitchReference");
         CHECK(d && strings_equal(d->choices, d->nChoices, refChoices, 3));
