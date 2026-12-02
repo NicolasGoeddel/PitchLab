@@ -281,11 +281,12 @@ static PL_RouteMask legacy_midi(int poly)
 PL_RouteMask pl_router_legacy_mask(int pitch_source)
 {
     switch (pitch_source) {
-    case PL_SRC_REFERENCE: return legacy_reference();
-    case PL_SRC_MIDI_MONO: return legacy_midi(0);
-    case PL_SRC_MIDI_POLY: return legacy_midi(1);
+    case PL_SRC_REFERENCE:      return legacy_reference();
+    case PL_SRC_MIDI_MONO:      return legacy_midi(0);
+    case PL_SRC_MIDI_POLY:      return legacy_midi(1);
+    case PL_SRC_HARMONY_SCALE:  /* WP-81a: audio-getrieben wie FREE. */
     case PL_SRC_FREE:
-    default:               return legacy_free();
+    default:                    return legacy_free();
     }
 }
 

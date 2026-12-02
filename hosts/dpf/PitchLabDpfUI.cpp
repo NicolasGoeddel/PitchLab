@@ -21,6 +21,7 @@
 #include "DpfUiStyle.hpp"
 #include "pl_beatbox_sep.h"
 #include "pl_buildinfo.h"
+#include "pl_harmony.h"
 #include "pl_params.h"
 
 START_NAMESPACE_DISTRHO
@@ -50,9 +51,10 @@ const char* tabName(int tab)
     {
     case 0: return "Engine";
     case 1: return "Formant & Beatbox";
-    case 2: return "Voices & Mix";
-    case 3: return "MIDI & Expr";
-    case 4: return "Detection";
+    case 2: return "Harmony";
+    case 3: return "Voices & Mix";
+    case 4: return "MIDI & Expr";
+    case 5: return "Detection";
     default: return "Engine";
     }
 }
@@ -63,8 +65,9 @@ const char* tabHelpSummary(int tab)
     {
     case 0: return "Pitch engine, FFT window, Multi-Res and phase-lock.";
     case 1: return "Formant stage, LPC depth and beatbox pre-processing.";
-    case 2: return "Pitch mode, voice pool, glide and stereo mix.";
-    case 3: return "MIDI expression, aftertouch and audio-to-MIDI.";
+    case 2: return "Diatonic key, scale, voicing and voice tracking.";
+    case 3: return "Pitch mode, voice pool, glide and stereo mix.";
+    case 4: return "MIDI expression, aftertouch and audio-to-MIDI.";
     default: return "Pitch detection, gating and tracking.";
     }
 }
@@ -243,6 +246,26 @@ RichHelpText paramHelpText(int index)
         return { "Chooses the formant model used in Preserve mode.",
                  "Classic LPC is the built-in analysis; NN models add learned "
                  "detail. NN models lock the LPC order to 64." };
+    case PL_PARAM_HARMONY_KEY:
+        return { "Sets the root key of the diatonic Scale pitch mode.",
+                 "All harmony voices snap to this key and scale. Choose the "
+                 "key your song is in; the twelve-note strip shows the active "
+                 "scale tones instantly." };
+    case PL_PARAM_HARMONY_SCALE:
+        return { "Chooses the scale used for snapping and stacking voices.",
+                 "Major, minor modes, modal colours, pentatonics and blues. "
+                 "Every generated voice stays inside this scale, so chords "
+                 "sound intentional rather than random." };
+    case PL_PARAM_HARMONY_VOICING:
+        return { "Chooses the fixed roles added around the sung note.",
+                 "From a single third or fifth up to a four-part seventh chord "
+                 "or a tight cluster. Each role owns a fixed voice slot, so "
+                 "the harmony never reshuffles between notes." };
+    case PL_PARAM_HARMONY_TRACK:
+        return { "Chooses whether harmonies follow the singer's vibrato.",
+                 "Follow Vibrato keeps scoops and vibrato for a natural choir; "
+                 "Quantized locks every voice to exact equal temperament for a "
+                 "tight, produced sound." };
     default:
         return { "", "" };
     }
@@ -1291,11 +1314,24 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
         const char* srcName = choiceLabel(PL_PARAM_PITCH_SOURCE);
         const int maxV = static_cast<int>(values[PL_PARAM_MAX_VOICES] + 0.5f);
         const int act = haveUi_ ? ui_.activeVoices : 0;
-        std::snprintf(v2, sizeof(v2), "%s · %d/%d", srcName,
-                      (src == 3) ? act : (act > 0 ? 1 : 0), (src == 3) ? maxV : 1);
-        std::snprintf(s2, sizeof(s2), "Factor %.3fx · Glide %d ms",
-                      haveUi_ ? ui_.effectiveFactor : 1.0f,
-                      static_cast<int>(values[PL_PARAM_GLIDE_MS] + 0.5f));
+        if (src == 4)
+        {
+            std::snprintf(v2, sizeof(v2), "Scale · %s %s · %d/%d",
+                          choiceLabel(PL_PARAM_HARMONY_KEY),
+                          choiceLabel(PL_PARAM_HARMONY_SCALE), act, maxV);
+            std::snprintf(s2, sizeof(s2), "%s · Glide %d ms",
+                          choiceLabel(PL_PARAM_HARMONY_VOICING),
+                          static_cast<int>(values[PL_PARAM_GLIDE_MS] + 0.5f));
+        }
+        else
+        {
+            std::snprintf(v2, sizeof(v2), "%s · %d/%d", srcName,
+                          (src == 3) ? act : (act > 0 ? 1 : 0),
+                          (src == 3) ? maxV : 1);
+            std::snprintf(s2, sizeof(s2), "Factor %.3fx · Glide %d ms",
+                          haveUi_ ? ui_.effectiveFactor : 1.0f,
+                          static_cast<int>(values[PL_PARAM_GLIDE_MS] + 0.5f));
+        }
     }
 
     {
@@ -1422,7 +1458,9 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
 
         if (cardClicked && !toggleClicked)
         {
-            deckTab_ = targets[i];
+            const bool scaleMode =
+                static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f) == 4;
+            deckTab_ = (i == 2 && scaleMode) ? DeckHarmony : targets[i];
             chainActive_ = i;
             deckCollapsed_ = false;
         }
@@ -1470,21 +1508,24 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
                     rh.summary, rh.detail, meta, t.cyan);
     };
 
-    /* Pitch Source: four equal cells filling the column. */
+    /* Pitch Mode: dropdown straight from the descriptor (Free, Sidechain,
+     * MIDI Mono, MIDI Poly, Scale). Matches the neighbouring engine/beatbox
+     * combos and scales cleanly to a future MIDI Chord entry. */
     {
         const float w = avail * 0.20f;
         labelWithHelp("PITCH MODE", "qbHelpSource", PL_PARAM_PITCH_SOURCE,
                       nullptr);
+        const PL_ParamDesc* d = pl_params_at(PL_PARAM_PITCH_SOURCE);
         int cur = static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
-        if (cur < 0) cur = 0;
-        if (cur > 3) cur = 3;
-        static const char* const qbSources[4] =
-            { "Free", "Sidechain", "Mono", "Poly" };
-        static const char* const qbSourcesShort[4] =
-            { "Free", "Side", "Mono", "Poly" };
-        if (segmented("qbSource", ImVec2(x, ctrlY), ImVec2(w, ctrlH),
-                      narrow ? qbSourcesShort : qbSources, 4, &cur, t.cyan))
-            setParamValue(PL_PARAM_PITCH_SOURCE, static_cast<float>(cur));
+        if (d != nullptr)
+        {
+            if (cur < 0) cur = 0;
+            if (cur >= d->nChoices) cur = d->nChoices - 1;
+            ImGui::SetCursorScreenPos(ImVec2(x, ctrlY));
+            ImGui::SetNextItemWidth(w);
+            if (ImGui::Combo("##qbSource", &cur, d->choices, d->nChoices))
+                setParamValue(PL_PARAM_PITCH_SOURCE, static_cast<float>(cur));
+        }
         x += w;
     }
     sep();
@@ -1607,11 +1648,11 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
           3.0f, 1.0f);
 
     static const char* const tabs[DeckCount] = {
-        "Engine", "Formant & Beatbox", "Voices & Mix",
+        "Engine", "Formant & Beatbox", "Harmony", "Voices & Mix",
         "MIDI & Expr", "Detection"
     };
     static const char* const tabsShort[DeckCount] = {
-        "Engine", "Formant", "Voices", "MIDI", "Detection"
+        "Engine", "Formant", "Harmony", "Voices", "MIDI", "Detect"
     };
     const bool narrow = size.x < 980.0f;
 
@@ -1621,7 +1662,8 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
     for (int i = 0; i < DeckCount; ++i)
     {
         const char* const label = narrow ? tabsShort[i] : tabs[i];
-        const float w = textWidth(label, 11.0f) + 18.0f;
+        const float w = textWidth(label, narrow ? 10.0f : 11.0f)
+                      + (narrow ? 12.0f : 18.0f);
         ImGui::PushID(i);
         /* Active tab click toggles the deck; a different tab re-opens it. */
         if (segButton(dl, "##dt", ImVec2(x, ty), ImVec2(w, 26.0f), label,
@@ -1650,8 +1692,8 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
             std::snprintf(help, sizeof(help), "? Help");
         else
             std::snprintf(help, sizeof(help), "? Help: %s", tabName(deckTab_));
-        const char* const matrixLabel = narrow ? "Params (35)"
-                                               : "   Parameter Matrix (35)";
+        const char* const matrixLabel = narrow ? "Params (39)"
+                                               : "   Parameter Matrix (39)";
         const float iconW = narrow ? 0.0f : 18.0f;
         const float hw = textWidth(help, 10.5f) + 16.0f;
         const float mw = textWidth(matrixLabel, 10.5f, monoFont()) + 16.0f
@@ -1951,6 +1993,121 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
         return;
     }
 
+    if (deckTab_ == DeckHarmony)
+    {
+        const int srcNow = static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
+        const bool active = (srcNow == 4);
+        const int keyNow = static_cast<int>(values[PL_PARAM_HARMONY_KEY] + 0.5f);
+        const int scaleNow = static_cast<int>(values[PL_PARAM_HARMONY_SCALE] + 0.5f);
+        const uint16_t mask = pl_harmony_scale_mask(
+            keyNow, static_cast<PL_HarmonyScale>(scaleNow));
+
+        if (beginCard("##hmA", pos, ImVec2(w1, size.y), "Key & Scale",
+                      t.emerald, active ? "Active" : "Pitch Mode: Scale",
+                      active ? t.emerald : ac(t.textMuted, 0.75f)))
+        {
+            const float cw = cardContentWidth();
+            drawLabeledCombo("Key", PL_PARAM_HARMONY_KEY, t.emerald, cw);
+            drawLabeledCombo("Scale", PL_PARAM_HARMONY_SCALE, t.emerald, cw);
+
+            ImGui::Spacing();
+            ImGui::TextColored(toVec4(t.textMuted), "SCALE NOTES");
+            {
+                static const char* const noteNames[12] = {
+                    "C", "C#", "D", "Eb", "E", "F",
+                    "F#", "G", "Ab", "A", "Bb", "B"
+                };
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                const ImVec2 stripPos = ImGui::GetCursorScreenPos();
+                const float stripW = std::max(120.0f,
+                                              ImGui::GetContentRegionAvail().x);
+                const float cellH = 28.0f;
+                const float cellW = stripW / 12.0f;
+                ImGui::Dummy(ImVec2(stripW, cellH));
+                for (int i = 0; i < 12; ++i)
+                {
+                    const bool scaleTone = (mask & (uint16_t)(1u << i)) != 0;
+                    const bool isRoot = (i == ((keyNow % 12) + 12) % 12);
+                    const ImVec2 cmin(stripPos.x + static_cast<float>(i) * cellW,
+                                      stripPos.y);
+                    const ImVec2 cmax(cmin.x + cellW - 2.0f, cmin.y + cellH);
+                    dl->AddRectFilled(cmin, cmax,
+                        scaleTone ? ac(t.emerald, 0.26f) : t.bgInput, 2.0f);
+                    dl->AddRect(cmin, cmax,
+                        isRoot ? t.emerald : t.border, 2.0f, 0,
+                        isRoot ? 1.6f : 1.0f);
+                    const float tw = textWidth(noteNames[i], 9.0f, monoFont());
+                    text(dl, ImVec2(cmin.x + (cellW - tw) * 0.5f, cmin.y + 6.0f),
+                         scaleTone ? t.emerald : t.textMuted, noteNames[i],
+                         9.0f, monoFont());
+                }
+            }
+            ImGui::Spacing();
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
+            ImGui::TextColored(toVec4(active ? t.emerald : t.textMuted),
+                active ? "Active: harmonies follow the detected voice."
+                       : "Select Pitch Mode: Scale to activate the harmony "
+                         "voices. Key and scale stay editable for presets.");
+            ImGui::PopTextWrapPos();
+        }
+        endCard();
+
+        if (beginCard("##hmB", p2, ImVec2(w2, size.y), "Voicing & Feel",
+                      t.emerald, nullptr, t.emerald))
+        {
+            const float cw = cardContentWidth();
+            drawLabeledCombo("Voicing", PL_PARAM_HARMONY_VOICING,
+                             t.emerald, cw);
+            drawLabeledSegmented("Voice Pitch", PL_PARAM_HARMONY_TRACK,
+                                 t.emerald, cw);
+
+            ImGui::Spacing();
+            ImGui::TextColored(toVec4(t.textMuted), "ACTIVE VOICE ROLES");
+            {
+                char line[320];
+                size_t used = 0;
+                line[0] = '\0';
+                for (int v = 0; v < PL_MAX_VOICES; ++v)
+                {
+                    const int role = haveUi_ ? ui_.harmonyRole[v]
+                                             : PL_HROLE_NONE;
+                    if (role == PL_HROLE_NONE)
+                        continue;
+                    const int note = haveUi_ ? ui_.voiceNote[v] : -1;
+                    char nm[8] = "--";
+                    if (note >= 0 && note <= 127)
+                        noteName(note, nm, sizeof(nm));
+                    const char* roleShort = pl_harmony_role_short(
+                                                static_cast<uint8_t>(role));
+                    if (used > 0 && used + 4 < sizeof(line))
+                    {
+                        std::snprintf(line + used, sizeof(line) - used, " · ");
+                        used = std::strlen(line);
+                    }
+                    std::snprintf(line + used, sizeof(line) - used,
+                                  "S%d %s (%s)", v, roleShort, nm);
+                    used = std::strlen(line);
+                    if (used + 32 >= sizeof(line))
+                        break;
+                }
+                if (line[0] == '\0')
+                    std::snprintf(line, sizeof(line),
+                                  "No harmony voices yet - sing a note.");
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
+                ImGui::TextColored(toVec4(active ? t.emerald : t.textSecond),
+                                   "%s", line);
+                ImGui::Spacing();
+                ImGui::TextColored(toVec4(t.textMuted),
+                    "Dry/Wet mixes the original lead with the harmony voices. "
+                    "Follow Vibrato keeps scoops and vibrato; Quantized locks "
+                    "the stack to equal temperament.");
+                ImGui::PopTextWrapPos();
+            }
+        }
+        endCard();
+        return;
+    }
+
     if (deckTab_ == DeckVoices)
     {
         if (beginCard("##vmA", pos, ImVec2(w1, size.y), "Pitch Control & Glide",
@@ -2175,6 +2332,10 @@ void PitchLabDpfUI::drawHelpModal()
             PL_PARAM_FORMANT_MODE, PL_PARAM_FORMANT_MODEL, PL_PARAM_FORMANT_SHIFT,
             PL_PARAM_FORMANT_MIX, PL_PARAM_LPC_ORDER, PL_PARAM_BEATBOX_BYPASS
         };
+        static const int kHarmonyIds[] = {
+            PL_PARAM_HARMONY_KEY, PL_PARAM_HARMONY_SCALE,
+            PL_PARAM_HARMONY_VOICING, PL_PARAM_HARMONY_TRACK
+        };
         static const int kVoicesIds[] = {
             PL_PARAM_PITCH_SOURCE, PL_PARAM_PITCH_REFERENCE,
             PL_PARAM_FIXED_REFERENCE_NOTE, PL_PARAM_PITCH_SEMITONES,
@@ -2199,6 +2360,11 @@ void PitchLabDpfUI::drawHelpModal()
         {
             ids = kFormantIds;
             count = static_cast<int>(sizeof(kFormantIds) / sizeof(kFormantIds[0]));
+        }
+        else if (helpTab_ == DeckHarmony)
+        {
+            ids = kHarmonyIds;
+            count = static_cast<int>(sizeof(kHarmonyIds) / sizeof(kHarmonyIds[0]));
         }
         else if (helpTab_ == DeckVoices)
         {

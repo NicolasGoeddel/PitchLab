@@ -93,6 +93,12 @@ typedef enum {
     PL_PARAM_BEATBOX_BYPASS,
     /* Paket H: Formant-NN-Modell (0 = Nativ, 1..N = einkompilierte Modelle). */
     PL_PARAM_FORMANT_MODEL,
+    /* WP-81a: diatonischer Skalen-Harmonizer. Ausschliesslich am Ende
+     * angehaengt; bestehende IDs und Choice-Indizes 0..3 bleiben unveraendert. */
+    PL_PARAM_HARMONY_KEY,
+    PL_PARAM_HARMONY_SCALE,
+    PL_PARAM_HARMONY_VOICING,
+    PL_PARAM_HARMONY_TRACK,
     PL_PARAM_COUNT
 } PL_ParamId;
 

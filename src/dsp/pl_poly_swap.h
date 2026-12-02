@@ -129,6 +129,17 @@ void pl_poly_swap_set_voice_ceiling(PL_PolySwap* s, int ceiling);
 void pl_poly_swap_set_voice_factor_override(PL_PolySwap* s, int voice,
                                             float factor, int valid);
 
+/* WP-81a: Skalen-Harmonizer ueber den Swap-Layer. Setzt die festen Rollen-
+ * Slots der aktiven Engine, spiegelt die Overrides fuer kuenftige Builds und
+ * pflegt den Noten-Spiegel. Audio-Thread, allokations-/lockfrei. */
+void pl_poly_swap_set_harmony_voices(PL_PolySwap* s, int nVoices,
+                                     const int* targetNotes,
+                                     const float* factors);
+
+/* WP-81a: Harmonizer-Slots freigeben und alle Override-Spiegel neutralisieren
+ * (Moduswechsel). Audio-/Control-Thread, allokations-/lockfrei. */
+void pl_poly_swap_clear_harmony_voices(PL_PolySwap* s);
+
 /* Note-Events (Audio-Thread, sample-genau). Pflegen zusaetzlich den
  * Noten-Spiegel fuer den Erhalt ueber einen Swap hinweg. */
 void pl_poly_swap_note_on(PL_PolySwap* s, int note, int velocity);

@@ -834,7 +834,7 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `pitchThreshold` | float | 0.05 … 0.5 | 0.001 | 0.15 | nein | - | DETECTOR |
 | `midiOutEnabled` | bool | - | - | true | ja | - | MIDI_OUT |
 | `bendRange` | int | 1 … 24 | 1 | 2 | nein | - | FACTOR_RESOLVER |
-| `pitchSource` | choice | - | - | Free | nein | Free, Sidechain, MIDI Mono, MIDI Poly | FACTOR_RESOLVER |
+| `pitchSource` | choice | - | - | Free | nein | Free, Sidechain, MIDI Mono, MIDI Poly, Scale | FACTOR_RESOLVER |
 | `pitchReference` | choice | - | - | Target Note | nein | Target Note, Relative, Fixed Root | FACTOR_RESOLVER |
 | `glideMs` | float | 0.0 … 300.0 | 1.0 | 80.0 | ja | - | ENGINE |
 | `maxVoices` | int | 1 … 16 | 1 | 4 | nein | - | POLY_ENGINE |
@@ -860,4 +860,8 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `multiResSplitHz` | float | 400.0 … 4000.0 | 10.0 | 1400.0 | ja | - | POLY_ENGINE |
 | `beatboxBypass` | choice | - | - | Off | nein | Off, DSP | POLY_ENGINE |
 | `formantModel` | choice | - | - | Classic LPC | nein | Classic LPC | POLY_ENGINE |
+| `harmonyKey` | choice | - | - | C | ja | C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B | POLY_ENGINE |
+| `harmonyScale` | choice | - | - | Major | ja | Major, Natural Minor, Harmonic Minor, Melodic Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Major Pentatonic, Minor Pentatonic, Blues | POLY_ENGINE |
+| `harmonyVoicing` | choice | - | - | Triad Close | ja | 3rd Above, 3rd Below, 5th / Power, Octave Bass, 3rd + 5th Above, Triad Close, Triad + Bass, Triad Open, 4-Part 7th, Cluster | POLY_ENGINE |
+| `harmonyTrack` | choice | - | - | Follow Vibrato | ja | Follow Vibrato, Quantized | POLY_ENGINE |
 <!-- END GENERATED -->

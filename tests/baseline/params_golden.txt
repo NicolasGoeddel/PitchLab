@@ -10,7 +10,7 @@ confidenceGate	float	0	1	0.7	0.01	0	DETECTOR	-
 pitchThreshold	float	0.05	0.5	0.15	0.001	0	DETECTOR	-
 midiOutEnabled	bool	0	1	1	1	1	MIDI_OUT	-
 bendRange	int	1	24	2	1	0	FACTOR_RESOLVER	-
-pitchSource	choice	0	3	0	1	0	FACTOR_RESOLVER	Free, Sidechain, MIDI Mono, MIDI Poly
+pitchSource	choice	0	4	0	1	0	FACTOR_RESOLVER	Free, Sidechain, MIDI Mono, MIDI Poly, Scale
 pitchReference	choice	0	2	0	1	0	FACTOR_RESOLVER	Target Note, Relative, Fixed Root
 glideMs	float	0	300	80	1	1	ENGINE	-
 maxVoices	int	1	16	4	1	0	POLY_ENGINE	-
@@ -36,3 +36,7 @@ multiResShortFft	choice	0	3	0	1	0	POLY_ENGINE	Auto, 512, 1024, 2048
 multiResSplitHz	float	400	4000	1400	10	1	POLY_ENGINE	-
 beatboxBypass	choice	0	2	0	1	0	POLY_ENGINE	Off, DSP, Nicolas
 formantModel	choice	0	3	0	1	0	POLY_ENGINE	Classic LPC, Default, Nicolas, Nicolas V1
+harmonyKey	choice	0	11	0	1	1	POLY_ENGINE	C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B
+harmonyScale	choice	0	11	0	1	1	POLY_ENGINE	Major, Natural Minor, Harmonic Minor, Melodic Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Major Pentatonic, Minor Pentatonic, Blues
+harmonyVoicing	choice	0	9	5	1	1	POLY_ENGINE	3rd Above, 3rd Below, 5th / Power, Octave Bass, 3rd + 5th Above, Triad Close, Triad + Bass, Triad Open, 4-Part 7th, Cluster
+harmonyTrack	choice	0	1	0	1	1	POLY_ENGINE	Follow Vibrato, Quantized

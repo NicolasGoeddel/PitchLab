@@ -39,7 +39,8 @@ private:
     SpectrumAnalyzer analyzer;
 
     /* Abschnitts-Ueberschriften. */
-    juce::Label pitchSection, voicesSection, midiSection, detectionSection;
+    juce::Label pitchSection, voicesSection, harmonySection, midiSection,
+                detectionSection;
 
     juce::Label titleLabel;
     juce::Label pitchLabel, fftLabel, osampLabel;
@@ -55,6 +56,9 @@ private:
     juce::Label formantLabel;
     juce::Label formantModelLabel;
     juce::Label beatboxBypassLabel;
+    /* WP-81a: diatonischer Skalen-Harmonizer. */
+    juce::Label harmonyKeyLabel, harmonyScaleLabel, harmonyVoicingLabel,
+                harmonyTrackLabel;
     juce::Label midiToggleLabel, bendLabel, pitchWheelLabel;
     juce::Label sourceLabel, referenceLabel;
     juce::Label fixedNoteLabel, glideLabel;
@@ -102,6 +106,8 @@ private:
     juce::ComboBox formantBox;
     juce::ComboBox formantModelBox;
     juce::ComboBox beatboxBypassBox;
+    juce::ComboBox harmonyKeyBox, harmonyScaleBox, harmonyVoicingBox,
+                   harmonyTrackBox;
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ComboAttachment  = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
@@ -119,6 +125,10 @@ private:
     std::unique_ptr<ComboAttachment>  formantModeAttachment;
     std::unique_ptr<ComboAttachment>  formantModelAttachment;
     std::unique_ptr<ComboAttachment>  beatboxBypassAttachment;
+    std::unique_ptr<ComboAttachment>  harmonyKeyAttachment;
+    std::unique_ptr<ComboAttachment>  harmonyScaleAttachment;
+    std::unique_ptr<ComboAttachment>  harmonyVoicingAttachment;
+    std::unique_ptr<ComboAttachment>  harmonyTrackAttachment;
     std::unique_ptr<SliderAttachment> formantShiftAttachment;
     std::unique_ptr<SliderAttachment> formantMixAttachment;
     std::unique_ptr<SliderAttachment> lpcOrderAttachment;

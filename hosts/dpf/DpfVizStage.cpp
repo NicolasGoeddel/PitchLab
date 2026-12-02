@@ -813,13 +813,23 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         const float y1 = kbdMax.y - whiteH * static_cast<float>(i);
         const float y0 = y1 - whiteH;
         const bool act = activeNote(whiteNotes[i]);
+        const int pc = ((whiteNotes[i] % 12) + 12) % 12;
+        const bool scaleTone = ui.harmonyMask != 0
+            && (ui.harmonyMask & (uint16_t)(1u << pc)) != 0;
         ImU32 fill = act ? ac(t.emerald, 0.35f) : IM_COL32(0xE6, 0xED, 0xF3, 0x18);
-        if (ui.voiced && ui.note == whiteNotes[i])
+        if (!act && ui.voiced && ui.note == whiteNotes[i])
             fill = ac(t.cyan, 0.40f);
+        else if (!act && scaleTone)
+            fill = ac(t.emerald, 0.14f);
         dl->AddRectFilled(ImVec2(kbdMin.x + 1.0f, y0),
                           ImVec2(kbdMax.x - 1.0f, y1), fill, 1.0f);
         dl->AddLine(ImVec2(kbdMin.x, y0), ImVec2(kbdMax.x, y0),
                     ac(t.border, 0.9f), 1.0f);
+        /* WP-81a: subtle root dot on the scale highlight (never on an active
+         * played or voiced key). */
+        if (!act && scaleTone && pc == static_cast<int>(ui.harmonyRoot))
+            dl->AddCircleFilled(ImVec2(kbdMax.x - 6.0f, y0 + 5.0f), 2.0f,
+                                ac(t.emerald, 0.85f));
         if (whiteNotes[i] % 12 == 0)
         {
             char nm[8];
@@ -840,9 +850,14 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         const float bh = whiteH * 0.62f;
         const float bw = (kbdMax.x - kbdMin.x) * 0.62f;
         const bool act = activeNote(upper);
+        const int pc = ((upper % 12) + 12) % 12;
+        const bool scaleTone = ui.harmonyMask != 0
+            && (ui.harmonyMask & (uint16_t)(1u << pc)) != 0;
         ImU32 fill = act ? ac(t.emerald, 0.55f) : IM_COL32(0x0D, 0x11, 0x17, 0xFF);
-        if (ui.voiced && ui.note == upper)
+        if (!act && ui.voiced && ui.note == upper)
             fill = ac(t.cyan, 0.62f);
+        else if (!act && scaleTone)
+            fill = ac(t.emerald, 0.18f);
         dl->AddRectFilled(ImVec2(kbdMin.x + 1.0f, boundaryY - bh * 0.5f),
                           ImVec2(kbdMin.x + bw, boundaryY + bh * 0.5f),
                           fill, 2.0f);
@@ -892,6 +907,30 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
     const float trw = (tlMax.x - 10.0f) - trx;
     const Rect trr { trx, tlMin.y + 6.0f, trw,
                      (tlMax.y - 8.0f) - (tlMin.y + 6.0f) };
+
+    /* WP-81a: compact scale badge in the top-left of the timeline. */
+    if (ui.harmonyMask != 0)
+    {
+        const int keyIdx = static_cast<int>(host.vizParam(PL_PARAM_HARMONY_KEY)
+                                            + 0.5f);
+        const int scaleIdx = static_cast<int>(host.vizParam(PL_PARAM_HARMONY_SCALE)
+                                              + 0.5f);
+        const int voicingIdx = static_cast<int>(
+            host.vizParam(PL_PARAM_HARMONY_VOICING) + 0.5f);
+        const char* keyName = pl_params_choice_label(PL_PARAM_HARMONY_KEY,
+                                                     keyIdx);
+        const char* scaleName = pl_params_choice_label(PL_PARAM_HARMONY_SCALE,
+                                                       scaleIdx);
+        const char* voicingName = pl_params_choice_label(
+            PL_PARAM_HARMONY_VOICING, voicingIdx);
+        char scaleBadge[96];
+        std::snprintf(scaleBadge, sizeof(scaleBadge), "%s %s · %s",
+                      (keyName != nullptr) ? keyName : "?",
+                      (scaleName != nullptr) ? scaleName : "?",
+                      (voicingName != nullptr) ? voicingName : "?");
+        badge(dl, ImVec2(trr.x + 8.0f, trr.y + 8.0f), scaleBadge, t.emerald,
+              ac(t.emerald, 0.14f), ac(t.emerald, 0.55f), 19.0f);
+    }
 
     int firstC = ((loNote + 11) / 12) * 12;
     for (int note = firstC; note <= hiNote; note += 12)

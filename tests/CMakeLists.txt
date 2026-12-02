@@ -433,7 +433,18 @@ if(PL_PYTHON3)
 endif()
 
 # ---------------------------------------------------------------------------
-# WP-20: Parameter-Deskriptor (19 Parameter, IDs, Ranges, Defaults,
+# WP-81a: Diatonisches Harmonie-Modul (Skalen, Voicings, Hysterese,
+# Follow-Vibrato/Quantized, Randfaelle). Reines C11, ohne Host.
+# Standardlabel "core" (siehe Label-Zuweisung unten).
+# ---------------------------------------------------------------------------
+add_executable(pl_harmony_test harmony_test.c)
+
+target_link_libraries(pl_harmony_test PRIVATE pl_harmony m)
+target_compile_options(pl_harmony_test PRIVATE -Wall -Wextra)
+add_test(NAME harmony_test COMMAND pl_harmony_test)
+
+# ---------------------------------------------------------------------------
+# WP-20/WP-81a: Parameter-Deskriptor (39 Parameter, IDs, Ranges, Defaults,
 # Automatisierbarkeit, Choice-Reihenfolgen, fftSize/oversampling-Abbildung).
 # Reines C, ohne JUCE. Standardlabel "core" (siehe Label-Zuweisung unten).
 # ---------------------------------------------------------------------------
@@ -508,10 +519,10 @@ if(PL_WITH_JUCE)
             COMMAND /bin/sh -c
                 "if [ ! -e \"$1\" ]; then echo \"SKIP: VST3-Artefakt fehlt: $1\"; exit 0; fi; exec \"$2\" \"$1\""
                 sh "${PL_VST3_ARTIFACT}" "$<TARGET_FILE:pl_vst3_param_probe>")
-        # 35 Deskriptor-Parameter + der vom Wrapper ergaenzte Bypass-Parameter.
+        # 39 Deskriptor-Parameter + der vom Wrapper ergaenzte Bypass-Parameter.
         set_tests_properties(vst3_param_probe PROPERTIES
             SKIP_REGULAR_EXPRESSION "SKIP:"
-            PASS_REGULAR_EXPRESSION "Parameter total : 36"
+            PASS_REGULAR_EXPRESSION "Parameter total : 40"
             FAIL_REGULAR_EXPRESSION "davon MIDI CC    : [1-9][0-9]*")
     else()
         pl_add_skipped_test(vst3_param_probe

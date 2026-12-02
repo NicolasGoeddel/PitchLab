@@ -41,20 +41,23 @@ extern "C" {
 /* pitchSource
  *
  * Die Zahlenwerte entsprechen den Choice-Indizes der Parameterliste:
- *   0 FREE      : nur der pitchSemitones-Regler wirkt (Default)
- *   1 REFERENCE : Ziel-Faktor = f0(input_2)/f0(input_1), kein MIDI noetig;
- *                 der Ausgang bleibt hoerbar (input_1 wird verarbeitet)
- *   2 MIDI_MONO : gespielte Note bestimmt den Faktor (monophon)
- *   3 MIDI_POLY : Harmonisierung bis 16 Stimmen
+ *   0 FREE          : nur der pitchSemitones-Regler wirkt (Default)
+ *   1 REFERENCE     : Ziel-Faktor = f0(input_2)/f0(input_1), kein MIDI noetig;
+ *                     der Ausgang bleibt hoerbar (input_1 wird verarbeitet)
+ *   2 MIDI_MONO     : gespielte Note bestimmt den Faktor (monophon)
+ *   3 MIDI_POLY     : Harmonisierung bis 16 Stimmen
+ *   4 HARMONY_SCALE : diatonischer Skalen-Harmonizer aus der erkannten
+ *                     Eingangstonhoehe (WP-81a), audio-getrieben wie FREE
  *
  * Hinweis: REFERENCE liegt bewusst auf Index 1 (UI-Reihenfolge
  * FREE / Input 2 / MIDI_MONO / MIDI_POLY). Alte States werden in
  * setStateInformation() per pl_migrate_legacy_state() umgeschrieben. */
 typedef enum {
-    PL_SRC_FREE      = 0,
-    PL_SRC_REFERENCE = 1,
-    PL_SRC_MIDI_MONO = 2,
-    PL_SRC_MIDI_POLY = 3
+    PL_SRC_FREE           = 0,
+    PL_SRC_REFERENCE      = 1,
+    PL_SRC_MIDI_MONO      = 2,
+    PL_SRC_MIDI_POLY      = 3,
+    PL_SRC_HARMONY_SCALE  = 4
 } PL_PitchSource;
 
 /* pitchReference (neue, selbsterklaerende Semantik).

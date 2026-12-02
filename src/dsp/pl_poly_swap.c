@@ -999,6 +999,69 @@ void pl_poly_swap_set_voice_factor_override(PL_PolySwap* s, int voice,
     PL_POLY_STORE_RLX(&s->ovrValid[voice], valid);
 }
 
+void pl_poly_swap_set_harmony_voices(PL_PolySwap* s, int nVoices,
+                                     const int* targetNotes,
+                                     const float* factors)
+{
+    PL_PolyEngine* a;
+    int v, maxV;
+
+    if (s == NULL)
+        return;
+    if (targetNotes == NULL || factors == NULL)
+        nVoices = 0;
+    if (nVoices < 0)
+        nVoices = 0;
+    maxV = PL_POLY_LOAD_RLX(&s->maxVoices);
+    if (maxV > PL_MAX_VOICES) maxV = PL_MAX_VOICES;
+    if (nVoices > maxV)
+        nVoices = maxV;
+
+    for (v = 0; v < PL_MAX_VOICES; ++v) {
+        if (v < nVoices) {
+            const float f = factors[v];
+            PL_POLY_STORE_RLX(&s->ovrFactor[v], f);
+            PL_POLY_STORE_RLX(&s->ovrValid[v], 1);
+            atomic_store_explicit(&s->voiceNote[v],
+                (targetNotes[v] >= 0 && targetNotes[v] <= 127)
+                    ? targetNotes[v] : -1,
+                memory_order_relaxed);
+            atomic_store_explicit(&s->voiceVelocity[v], 127,
+                                  memory_order_relaxed);
+        } else {
+            PL_POLY_STORE_RLX(&s->ovrFactor[v], 1.0f);
+            PL_POLY_STORE_RLX(&s->ovrValid[v], 0);
+            atomic_store_explicit(&s->voiceNote[v], -1,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&s->voiceVelocity[v], 127,
+                                  memory_order_relaxed);
+        }
+    }
+
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL)
+        pl_poly_engine_set_harmony_voices(a, nVoices, targetNotes, factors);
+}
+
+void pl_poly_swap_clear_harmony_voices(PL_PolySwap* s)
+{
+    PL_PolyEngine* a;
+    int v;
+
+    if (s == NULL)
+        return;
+    for (v = 0; v < PL_MAX_VOICES; ++v) {
+        PL_POLY_STORE_RLX(&s->ovrFactor[v], 1.0f);
+        PL_POLY_STORE_RLX(&s->ovrValid[v], 0);
+        atomic_store_explicit(&s->voiceNote[v], -1, memory_order_relaxed);
+        atomic_store_explicit(&s->voiceVelocity[v], 127,
+                              memory_order_relaxed);
+    }
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL)
+        pl_poly_engine_clear_harmony_voices(a);
+}
+
 /* ------------------------------------------------------------------------- */
 /*                              Note-Events                                  */
 /* ------------------------------------------------------------------------- */

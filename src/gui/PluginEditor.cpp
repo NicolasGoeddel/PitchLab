@@ -72,6 +72,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     };
     styleSection(pitchSection, "Pitch");
     styleSection(voicesSection, "Voices");
+    styleSection(harmonySection, "Harmony");
     styleSection(midiSection, "MIDI");
     styleSection(detectionSection, "Detection");
 
@@ -311,6 +312,35 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "(+21 ms Latenz bei An; 0 ms und 0 % CPU bei Aus).");
     addAndMakeVisible(beatboxBypassBox);
 
+    /* WP-81a: Skalen-Harmonizer (Pitch Mode = Scale). */
+    harmonyKeyLabel.setText("Key", juce::dontSendNotification);
+    addAndMakeVisible(harmonyKeyLabel);
+    harmonyKeyBox.addItemList(descriptorChoiceItems("harmonyKey"), 1);
+    harmonyKeyBox.setTooltip("Grundton der Skala (C..B).");
+    addAndMakeVisible(harmonyKeyBox);
+
+    harmonyScaleLabel.setText("Scale", juce::dontSendNotification);
+    addAndMakeVisible(harmonyScaleLabel);
+    harmonyScaleBox.addItemList(descriptorChoiceItems("harmonyScale"), 1);
+    harmonyScaleBox.setTooltip(
+        "Skala fuer Rastung und diatonische Harmoniestimmen.");
+    addAndMakeVisible(harmonyScaleBox);
+
+    harmonyVoicingLabel.setText("Voicing", juce::dontSendNotification);
+    addAndMakeVisible(harmonyVoicingLabel);
+    harmonyVoicingBox.addItemList(descriptorChoiceItems("harmonyVoicing"), 1);
+    harmonyVoicingBox.setTooltip(
+        "Feste Rollen-Slots ober- und unterhalb der gesungenen Note.");
+    addAndMakeVisible(harmonyVoicingBox);
+
+    harmonyTrackLabel.setText("Voice Pitch", juce::dontSendNotification);
+    addAndMakeVisible(harmonyTrackLabel);
+    harmonyTrackBox.addItemList(descriptorChoiceItems("harmonyTrack"), 1);
+    harmonyTrackBox.setTooltip(
+        "Follow Vibrato behaelt die Intonation der Stimme, Quantized rastet "
+        "jede Harmoniestimme auf gleichtemperierte Noten.");
+    addAndMakeVisible(harmonyTrackBox);
+
     /* ---- MIDI ---- */
     midiToggleLabel.setText("MIDI Out", juce::dontSendNotification);
     addAndMakeVisible(midiToggleLabel);
@@ -487,6 +517,10 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     formantModeAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "formantMode", formantBox);
     formantModelAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "formantModel", formantModelBox);
     beatboxBypassAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "beatboxBypass", beatboxBypassBox);
+    harmonyKeyAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "harmonyKey", harmonyKeyBox);
+    harmonyScaleAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "harmonyScale", harmonyScaleBox);
+    harmonyVoicingAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "harmonyVoicing", harmonyVoicingBox);
+    harmonyTrackAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "harmonyTrack", harmonyTrackBox);
     formantShiftAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantShiftRatio", formantShiftSlider);
     formantMixAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantMix", formantMixSlider);
     lpcOrderAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "lpcOrder", lpcOrderSlider);
@@ -532,7 +566,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     /* WP-75: zwei Spalten - breiter statt hoeher. Links Regler, rechts
      * Analyzer + Status. Paket F.1c: Hoehe auf 1020 erweitert fuer die zwei
      * Multi-Res-Feinsteuerungszeilen ohne Ueberlappung. */
-    setSize(1000, 1050);
+    setSize(1000, 1170);
     startTimer(33);   /* ~30 Hz, gedrosseltes UI-Update */
 }
 
@@ -757,6 +791,13 @@ void PluginEditor::resized()
     comboRow(left, formantLabel, formantBox, 170);
     comboRow(left, formantModelLabel, formantModelBox, 170);
     comboRow(left, beatboxBypassLabel, beatboxBypassBox, 120);
+
+    /* WP-81a: Harmony */
+    sectionHeader(left, harmonySection);
+    comboRow(left, harmonyKeyLabel, harmonyKeyBox, 120);
+    comboRow(left, harmonyScaleLabel, harmonyScaleBox, 170);
+    comboRow(left, harmonyVoicingLabel, harmonyVoicingBox, 170);
+    comboRow(left, harmonyTrackLabel, harmonyTrackBox, 150);
 
     /* MIDI */
     sectionHeader(left, midiSection);

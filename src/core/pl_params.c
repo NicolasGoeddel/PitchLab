@@ -18,11 +18,26 @@ static const char* const kFftSizeChoices[] =
 static const char* const kOversamplingChoices[] =
     { "4x", "8x" };
 static const char* const kPitchSourceChoices[] =
-    { "Free", "Sidechain", "MIDI Mono", "MIDI Poly" };
+    { "Free", "Sidechain", "MIDI Mono", "MIDI Poly", "Scale" };
 static const char* const kPitchReferenceChoices[] =
     { "Target Note", "Relative", "Fixed Root" };
 static const char* const kVoiceMixChoices[] =
     { "1/N", "1/sqrt(N)", "Auto AGC" };
+/* WP-81a: diatonischer Skalen-Harmonizer. Indizes sind Vertrag. */
+static const char* const kHarmonyKeyChoices[] =
+    { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
+static const char* const kHarmonyScaleChoices[] = {
+    "Major", "Natural Minor", "Harmonic Minor", "Melodic Minor",
+    "Dorian", "Phrygian", "Lydian", "Mixolydian", "Locrian",
+    "Major Pentatonic", "Minor Pentatonic", "Blues"
+};
+static const char* const kHarmonyVoicingChoices[] = {
+    "3rd Above", "3rd Below", "5th / Power", "Octave Bass",
+    "3rd + 5th Above", "Triad Close", "Triad + Bass", "Triad Open",
+    "4-Part 7th", "Cluster"
+};
+static const char* const kHarmonyTrackChoices[] =
+    { "Follow Vibrato", "Quantized" };
 /* WP-48b: Reihenfolge = Motor-Enum (0 = Vocoder, 1 = PSOLA).
  * Dritter Eintrag (Index 2) = pitch-synchrone FFT-Engine.
  * Vierter Eintrag (Index 3) = WSOLA (Paket D).
@@ -145,8 +160,8 @@ static const PL_ParamDesc kParams[] = {
       "st", "Pitch-bend range of the MIDI out in semitones.", "MIDI" },
     [PL_PARAM_PITCH_SOURCE] =
     { "pitchSource", "Pitch Mode", PL_PARAM_CHOICE,
-      0.0, 3.0, 0.0, 1.0, 0, kPitchSourceChoices, 4,
-      "", "Pitch mode: Free / Sidechain / MIDI Mono / MIDI Poly.", "Pitch" },
+      0.0, 4.0, 0.0, 1.0, 0, kPitchSourceChoices, 5,
+      "", "Pitch mode: Free / Sidechain / MIDI Mono / MIDI Poly / Scale.", "Pitch" },
     [PL_PARAM_PITCH_REFERENCE] =
     { "pitchReference", "MIDI Tracking", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kPitchReferenceChoices, 3,
@@ -274,7 +289,26 @@ static const PL_ParamDesc kParams[] = {
       0.0, (double)PL_FNN_MODEL_COUNT, 0.0, 1.0, 0,
       kFormantModelChoices, 1 + PL_FNN_MODEL_COUNT,
       "", "Formant model: Classic LPC or a compiled NN model. "
-          "Active when `formantMode == Preserve`; switched by pointer only.", "Formant" }
+          "Active when `formantMode == Preserve`; switched by pointer only.", "Formant" },
+    /* WP-81a: diatonischer Skalen-Harmonizer. Vier Choice-Parameter,
+     * ausschliesslich am Ende; Defaults halten alle Altmodi bit-identisch. */
+    [PL_PARAM_HARMONY_KEY] =
+    { "harmonyKey", "Key", PL_PARAM_CHOICE,
+      0.0, 11.0, 0.0, 1.0, 1, kHarmonyKeyChoices, 12,
+      "", "Root key of the diatonic Scale pitch mode (C..B).", "Harmony" },
+    [PL_PARAM_HARMONY_SCALE] =
+    { "harmonyScale", "Scale", PL_PARAM_CHOICE,
+      0.0, 11.0, 0.0, 1.0, 1, kHarmonyScaleChoices, 12,
+      "", "Scale used to snap and stack harmony voices in Scale pitch mode.", "Harmony" },
+    [PL_PARAM_HARMONY_VOICING] =
+    { "harmonyVoicing", "Voicing", PL_PARAM_CHOICE,
+      0.0, 9.0, 5.0, 1.0, 1, kHarmonyVoicingChoices, 10,
+      "", "Fixed voice-role layout added above and below the sung note.", "Harmony" },
+    [PL_PARAM_HARMONY_TRACK] =
+    { "harmonyTrack", "Voice Pitch", PL_PARAM_CHOICE,
+      0.0, 1.0, 0.0, 1.0, 1, kHarmonyTrackChoices, 2,
+      "", "Harmony tracking: Follow Vibrato keeps the singer's expression, "
+          "Quantized locks every voice to equal temperament.", "Harmony" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -318,7 +352,11 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_MULTIRES_SHORT_FFT]   = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_MULTIRES_SPLIT_HZ]    = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_BEATBOX_BYPASS]       = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_FORMANT_MODEL]        = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_FORMANT_MODEL]        = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_KEY]          = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SCALE]        = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_VOICING]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_TRACK]        = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

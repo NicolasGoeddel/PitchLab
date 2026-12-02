@@ -43,7 +43,9 @@ static const char* const kExpectedIds[] = {
     "pitchWheelRange", "velocityDepth", "modDepthCents", "aftertouchMode", /* Paket M */
     "multiResShortFft", "multiResSplitHz", /* Paket F.1c */
     "beatboxBypass", /* Paket G */
-    "formantModel"   /* Paket H */
+    "formantModel",  /* Paket H */
+    /* WP-81a: Skalen-Harmonizer, ausschliesslich am Ende. */
+    "harmonyKey", "harmonyScale", "harmonyVoicing", "harmonyTrack"
 };
 
 static int is_automatable(const char* id)
@@ -60,7 +62,11 @@ static int is_automatable(const char* id)
         || strcmp(id, "trackingResponsiveness") == 0
         || strcmp(id, "velocityDepth") == 0
         || strcmp(id, "modDepthCents") == 0
-        || strcmp(id, "multiResSplitHz") == 0;
+        || strcmp(id, "multiResSplitHz") == 0
+        || strcmp(id, "harmonyKey") == 0
+        || strcmp(id, "harmonyScale") == 0
+        || strcmp(id, "harmonyVoicing") == 0
+        || strcmp(id, "harmonyTrack") == 0;
 }
 
 static int strings_equal(const char* const* a, int na,
@@ -82,7 +88,7 @@ int main(void)
         { "1024", "2048", "4096", "8192" };
     static const char* const osampChoices[] = { "4x", "8x" };
     static const char* const sourceChoices[] =
-        { "Free", "Sidechain", "MIDI Mono", "MIDI Poly" };
+        { "Free", "Sidechain", "MIDI Mono", "MIDI Poly", "Scale" };
     static const char* const refChoices[] =
         { "Target Note", "Relative", "Fixed Root" };
     static const char* const mixChoices[] =
@@ -103,8 +109,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 35);   /* Paket H: formantModel ergaenzt */
-    CHECK(pl_params_count() == 35);
+    CHECK(expectedCount == 39);   /* WP-81a: vier Harmony-Parameter ergaenzt */
+    CHECK(pl_params_count() == 39);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -124,7 +130,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 35);
+    CHECK((int)PL_PARAM_COUNT == 39);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {
@@ -186,8 +192,9 @@ int main(void)
         CHECK(d && d->def == 0.0);   /* Default 4 */
 
         d = pl_params_find("pitchSource");
-        CHECK(d && strings_equal(d->choices, d->nChoices, sourceChoices, 4));
+        CHECK(d && strings_equal(d->choices, d->nChoices, sourceChoices, 5));
         CHECK(d && d->def == 0.0);
+        CHECK(d && d->max == 4.0);
 
         d = pl_params_find("pitchReference");
         CHECK(d && strings_equal(d->choices, d->nChoices, refChoices, 3));
@@ -288,6 +295,34 @@ int main(void)
             CHECK(d && strcmp(d->choices[1], PL_FNN_MODEL_NAMES[0]) == 0);
         CHECK(d && d->def == 0.0 && d->automatable == 0);
         CHECK(pl_params_index_of("formantModel") == PL_PARAM_FORMANT_MODEL);
+
+        /* WP-81a: Skalen-Harmonizer (4 Choice-Parameter, alle automatisierbar). */
+        d = pl_params_find("harmonyKey");
+        CHECK(d && d->type == PL_PARAM_CHOICE);
+        CHECK(d && d->nChoices == 12 && d->def == 0.0 && d->automatable == 1);
+        CHECK(d && strcmp(d->choices[0], "C") == 0);
+        CHECK(d && strcmp(d->choices[11], "B") == 0);
+        CHECK(pl_params_index_of("harmonyKey") == PL_PARAM_HARMONY_KEY);
+
+        d = pl_params_find("harmonyScale");
+        CHECK(d && d->type == PL_PARAM_CHOICE);
+        CHECK(d && d->nChoices == 12 && d->def == 0.0 && d->automatable == 1);
+        CHECK(d && strcmp(d->choices[0], "Major") == 0);
+        CHECK(d && strcmp(d->choices[11], "Blues") == 0);
+        CHECK(pl_params_index_of("harmonyScale") == PL_PARAM_HARMONY_SCALE);
+
+        d = pl_params_find("harmonyVoicing");
+        CHECK(d && d->type == PL_PARAM_CHOICE);
+        CHECK(d && d->nChoices == 10 && d->def == 5.0 && d->automatable == 1);
+        CHECK(d && strcmp(d->choices[5], "Triad Close") == 0);
+        CHECK(pl_params_index_of("harmonyVoicing") == PL_PARAM_HARMONY_VOICING);
+
+        d = pl_params_find("harmonyTrack");
+        CHECK(d && d->type == PL_PARAM_CHOICE);
+        CHECK(d && d->nChoices == 2 && d->def == 0.0 && d->automatable == 1);
+        CHECK(d && strcmp(d->choices[0], "Follow Vibrato") == 0);
+        CHECK(d && strcmp(d->choices[1], "Quantized") == 0);
+        CHECK(pl_params_index_of("harmonyTrack") == PL_PARAM_HARMONY_TRACK);
     }
 
     /* --- maxVoices an PL_MAX_VOICES gebunden -------------------------- */
@@ -336,7 +371,7 @@ int main(void)
     /* --- Nicht-FFT-Choice: choice_value = (geklemmter) Index ----------- */
     {
         const PL_ParamDesc* d = pl_params_find("pitchSource");
-        for (i = 0; i < 4; ++i)
+        for (i = 0; i < 5; ++i)
             CHECK(pl_params_choice_value(d, i) == i);
         CHECK(pl_params_choice_value(NULL, 0) == -1);
     }

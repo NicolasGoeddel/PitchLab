@@ -7179,6 +7179,44 @@ Umgesetzt gemäß [PLAN_PACKAGE_E_PHASE_VOCODER_LOCKING.md](PLAN_PACKAGE_E_PHASE
 - **Plugin-Builds:** `make` (`NN=0`) und `make buildnn` (`NN=1`) **PASS** (VST3, LV2, Standalone).
 - **ASan/UBSan (`3/3 PASS`):** `phase_coherence`, `formant`, `package_e`.
 
+---
+
+## Paket WP-81a — Diatonischer Skalen-Harmonizer & Harmony-UI (`feat/package-wp81a-scale-harmonizer`)
+
+Umgesetzt gemäß [PLAN_PACKAGE_WP81A_SCALE_HARMONIZER.md](PLAN_PACKAGE_WP81A_SCALE_HARMONIZER.md):
+
+1. **Reiner C11-Kern `src/core/pl_harmony.{h,c}`:** 12 Skalen, 10 Voicings mit
+   festen Rollen-Slots, 30-Cent-Hysterese, `Follow Vibrato` vs. `Quantized`.
+   Die API arbeitet über ein generisches 12-Bit-Pitch-Class-Gitter (`gridMask`,
+   `rootPc`, `bassPc`), damit WP-81b erkannte MIDI-Akkorde ohne zweite
+   Voicing-Logik einspeisen kann.
+2. **Parameter & Routing:** `PL_SRC_HARMONY_SCALE = 4` hinter den bestehenden
+   Choice-Indizes; vier neue Parameter `harmonyKey`, `harmonyScale`,
+   `harmonyVoicing`, `harmonyTrack` ausschließlich am Ende von `PL_ParamId`
+   (gesamt 39). Der Router behandelt `Scale` wie `FREE` (audio-getrieben, Gate
+   offen); `pl_instance` liest die Harmony-Parameter blocklokal.
+3. **Multi-Voice-Anbindung:** `pl_poly_engine_set_harmony_voices` /
+   `pl_poly_swap_set_harmony_voices` aktivieren feste Slots klickfrei, schicken
+   überzählige Slots in die 20-ms-Release-Blende und räumen die
+   Override-Spiegel beim Moduswechsel auf.
+4. **DPF-UI:** Quick-Bar `PITCH MODE` als Deskriptor-Dropdown; neuer sechster
+   Deck-Tab `Harmony` mit `KEY & SCALE` (12-Noten-Streifen) und
+   `VOICING & FEEL` (Rollen-Anzeige); Karte 3 zeigt `Scale · Key Scale · n/m`;
+   der Piano-Roll färbt Skalentöne dezent und zeigt ein
+   `Key Scale · Voicing`-Badge.
+
+**Verifikation (WP-81a):**
+- `harmony_test` (H1–H5), `params_descriptor` (39), `params_contract`,
+  `parameters_doc_up_to_date`, `ui_param_coverage`, `router` **PASS**.
+- `ab_null`, `offline_render`, `instance_render`, `staccato_dynamics`,
+  `free_mode`, `reference_poly`, `unified_mode`, `instance`, `state` **PASS**
+  (keine Audio-Golden-Änderung).
+- `pl_dpf_adapter_test` **DPF1–DPF7 PASS** (inkl. Scale-End-to-End mit
+  `220 Hz A3`, A nat. Moll, `Triad + Bass`, 0 RT-Guard-Verstöße).
+- Headless-Screenshots in `tmp/wp81a_after/`: Harmony-Tab bei `1140×800`
+  ohne Scrollbalken, Live-Stimmen im Piano-Roll, Quick-Bar-Dropdown bei
+  `1140×800` und `760×640`, alle sechs Deck-Tabs bei `760×640`.
+
 
 
 

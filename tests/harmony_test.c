@@ -1,0 +1,252 @@
+/*
+ * PitchLab - Unit-Test fuer das diatonische Harmonie-Modul (WP-81a).
+ *
+ * Reines C11. Prueft Skalenmasken ueber alle 12 Tonarten, diatonisches
+ * Stepping/Voicing, 30-Cent-Hysterese, Follow-Vibrato vs. Quantized sowie
+ * Randfaelle (chromatische Eingaben, C0/C8, NaN/Inf).
+ */
+#include "pl_harmony.h"
+
+#include <math.h>
+#include <stdio.h>
+
+static int g_failures = 0;
+
+#define CHECK(cond)                                                        \
+    do {                                                                   \
+        if (!(cond)) {                                                     \
+            printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);       \
+            ++g_failures;                                                  \
+        }                                                                  \
+    } while (0)
+
+static int close_enough(double a, double b, double eps)
+{
+    return fabs(a - b) <= eps;
+}
+
+static uint16_t mask_bits6(int a, int b, int c, int d, int e, int f)
+{
+    uint16_t m = 0;
+    m |= (uint16_t)(1u << a);
+    m |= (uint16_t)(1u << b);
+    m |= (uint16_t)(1u << c);
+    m |= (uint16_t)(1u << d);
+    m |= (uint16_t)(1u << e);
+    m |= (uint16_t)(1u << f);
+    return m;
+}
+
+static uint16_t mask_bits(int a, int b, int c, int d, int e, int f, int g)
+{
+    return (uint16_t)(mask_bits6(a, b, c, d, e, f) | (uint16_t)(1u << g));
+}
+
+static void test_h1_scales(void)
+{
+    const uint16_t cMajor = mask_bits(0, 2, 4, 5, 7, 9, 11);
+    const uint16_t eHarmMin = mask_bits(0, 3, 4, 6, 7, 9, 11);
+    const uint16_t gBlues = mask_bits6(0, 1, 2, 5, 7, 10);
+    int key, s;
+
+    printf("H1 - Skalenmasken\n");
+    CHECK(pl_harmony_scale_mask(0, PL_HSCALE_MAJOR) == cMajor);
+    CHECK(pl_harmony_scale_mask(9, PL_HSCALE_NATURAL_MINOR) == cMajor);
+    CHECK(pl_harmony_scale_mask(4, PL_HSCALE_HARMONIC_MINOR) == eHarmMin);
+    CHECK(pl_harmony_scale_mask(2, PL_HSCALE_DORIAN) == cMajor);
+    CHECK(pl_harmony_scale_mask(7, PL_HSCALE_BLUES) == gBlues);
+
+    /* Jede Tonart/jede Skala enthaelt den Grundton; nie eine leere Maske. */
+    for (key = 0; key < 12; ++key) {
+        for (s = 0; s < PL_HSCALE_COUNT; ++s) {
+            const uint16_t m = pl_harmony_scale_mask(key, (PL_HarmonyScale)s);
+            CHECK(m != 0);
+            CHECK((m & (uint16_t)(1u << key)) != 0);
+        }
+    }
+    /* Klemmverhalten. */
+    CHECK(pl_harmony_scale_mask(-1, PL_HSCALE_MAJOR)
+          == pl_harmony_scale_mask(11, PL_HSCALE_MAJOR));
+    CHECK(pl_harmony_scale_mask(12, PL_HSCALE_MAJOR)
+          == pl_harmony_scale_mask(0, PL_HSCALE_MAJOR));
+    CHECK(pl_harmony_scale_mask(0, (PL_HarmonyScale)99)
+          == pl_harmony_scale_mask(0, PL_HSCALE_MAJOR));
+}
+
+static void resolve_single(float midi, PL_HarmonyVoicing v, int maxVoices,
+                           PL_HarmonyResult* out)
+{
+    PL_HarmonyState st;
+    pl_harmony_init(&st);
+    pl_harmony_resolve_grid(&st, midi, pl_harmony_scale_mask(0, PL_HSCALE_MAJOR),
+                            0, -1, v, 0, maxVoices, out);
+}
+
+static void test_h2_stepping(void)
+{
+    PL_HarmonyResult r;
+
+    printf("H2 - Diatonisches Stepping und Voicings\n");
+
+    resolve_single(60.0f, PL_HVOICE_THIRD_ABOVE, 4, &r);
+    CHECK(r.nVoices == 1);
+    CHECK(r.targetMidi[0] == 64);
+    CHECK(r.role[0] == PL_HROLE_HIGH_3RD);
+
+    resolve_single(62.0f, PL_HVOICE_THIRD_ABOVE, 4, &r);
+    CHECK(r.targetMidi[0] == 65);
+    resolve_single(64.0f, PL_HVOICE_THIRD_ABOVE, 4, &r);
+    CHECK(r.targetMidi[0] == 67);
+    resolve_single(65.0f, PL_HVOICE_THIRD_ABOVE, 4, &r);
+    CHECK(r.targetMidi[0] == 69);
+
+    resolve_single(60.0f, PL_HVOICE_TRIAD_BASS, 8, &r);
+    CHECK(r.nVoices == 3);
+    CHECK(r.role[0] == PL_HROLE_BASS);
+    CHECK(r.role[1] == PL_HROLE_LOW_3RD);
+    CHECK(r.role[2] == PL_HROLE_HIGH_3RD);
+    CHECK(r.targetMidi[0] == 48);   /* Oktavbass */
+    CHECK(r.targetMidi[1] == 57);   /* A3: zwei Schritte unter C4 */
+    CHECK(r.targetMidi[2] == 64);   /* E4: zwei Schritte ueber C4 */
+
+    /* maxVoices begrenzt die festen Slots. */
+    resolve_single(60.0f, PL_HVOICE_TRIAD_BASS, 2, &r);
+    CHECK(r.nVoices == 2);
+    CHECK(r.role[0] == PL_HROLE_BASS);
+    CHECK(r.role[1] == PL_HROLE_LOW_3RD);
+    resolve_single(60.0f, PL_HVOICE_FOUR_PART, 0, &r);
+    CHECK(r.nVoices == 0);
+
+    /* Rollen-Labels. */
+    CHECK(pl_harmony_role_short(PL_HROLE_BASS) != NULL);
+    CHECK(pl_harmony_role_short(PL_HROLE_LOW_3RD)[0] == '-');
+    CHECK(pl_harmony_role_short(PL_HROLE_HIGH_5TH)[0] == '+');
+}
+
+static void test_h3_hysteresis(void)
+{
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    const uint16_t mask = pl_harmony_scale_mask(0, PL_HSCALE_MAJOR);
+
+    printf("H3 - 30-Cent-Hysterese\n");
+    pl_harmony_init(&st);
+    pl_harmony_resolve_grid(&st, 60.0f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
+                            0, 4, &r);
+    CHECK(st.initialized == 1);
+    CHECK(st.lockedMidi == 60);
+
+    /* Vibrato +/-25 Cent um die gerastete Note darf nicht umschalten. */
+    pl_harmony_resolve_grid(&st, 60.25f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
+                            0, 4, &r);
+    CHECK(st.lockedMidi == 60);
+    pl_harmony_resolve_grid(&st, 59.75f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
+                            0, 4, &r);
+    CHECK(st.lockedMidi == 60);
+    pl_harmony_resolve_grid(&st, 60.60f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
+                            0, 4, &r);
+    CHECK(st.lockedMidi == 60);
+
+    /* Jenseits von 0.65 Halbton wird neu quantisiert. */
+    pl_harmony_resolve_grid(&st, 60.66f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
+                            0, 4, &r);
+    CHECK(st.lockedMidi == 61);
+    pl_harmony_resolve_grid(&st, 59.30f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
+                            0, 4, &r);
+    CHECK(st.lockedMidi == 59);
+}
+
+static void test_h4_tracking(void)
+{
+    PL_HarmonyState st;
+    PL_HarmonyResult follow, quant;
+    const uint16_t mask = pl_harmony_scale_mask(0, PL_HSCALE_MAJOR);
+    const double wantFollow = pow(2.0, 4.0 / 12.0);
+    const double wantQuant = pow(2.0, 3.8 / 12.0);
+
+    printf("H4 - Follow Vibrato vs. Quantized\n");
+    pl_harmony_init(&st);
+    pl_harmony_resolve_grid(&st, 60.2f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
+                            0, 4, &follow);
+    CHECK(follow.targetMidi[0] == 64);
+    CHECK(close_enough(follow.factor[0], wantFollow, 1e-5));
+    /* follow -> E4 + 20 Cent (Vibrato bleibt). */
+
+    pl_harmony_init(&st);
+    pl_harmony_resolve_grid(&st, 60.2f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
+                            1, 4, &quant);
+    CHECK(quant.targetMidi[0] == 64);
+    CHECK(close_enough(quant.factor[0], wantQuant, 1e-5));
+    /* quantized -> exaktes E4. */
+}
+
+static void test_h5_edges(void)
+{
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    const uint16_t mask = pl_harmony_scale_mask(0, PL_HSCALE_MAJOR);
+    int v, vi;
+
+    printf("H5 - Randfaelle (chromatisch, C0/C8, NaN/Inf)\n");
+
+    /* Chromatisch ausserhalb der Skala: Quantisierung faellt auf einen
+     * erlaubten Nachbarn (hier aufwaerts bei Gleichstand). */
+    pl_harmony_init(&st);
+    pl_harmony_resolve_grid(&st, 61.0f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
+                            0, 4, &r);
+    CHECK(r.nVoices == 1);
+    CHECK(r.targetMidi[0] == 65);
+
+    /* Extrem tief/hoch: Ziele bleiben in C0..C8, Faktoren endlich. */
+    for (vi = 0; vi < PL_HVOICE_COUNT; ++vi) {
+        pl_harmony_init(&st);
+        pl_harmony_resolve_grid(&st, -20.0f, mask, 0, -1,
+                                (PL_HarmonyVoicing)vi, 0, PL_MAX_VOICES, &r);
+        for (v = 0; v < r.nVoices; ++v) {
+            CHECK(r.targetMidi[v] >= 12 && r.targetMidi[v] <= 108);
+            CHECK(isfinite(r.factor[v]));
+            CHECK(r.factor[v] >= 0.25f && r.factor[v] <= 4.0f);
+        }
+        pl_harmony_init(&st);
+        pl_harmony_resolve_grid(&st, 140.0f, mask, 0, -1,
+                                (PL_HarmonyVoicing)vi, 0, PL_MAX_VOICES, &r);
+        for (v = 0; v < r.nVoices; ++v) {
+            CHECK(r.targetMidi[v] >= 12 && r.targetMidi[v] <= 108);
+            CHECK(isfinite(r.factor[v]));
+            CHECK(r.factor[v] >= 0.25f && r.factor[v] <= 4.0f);
+        }
+    }
+
+    /* NaN/Inf duerfen keinen unendlichen Zustand erzeugen. */
+    pl_harmony_init(&st);
+    pl_harmony_resolve_grid(&st, NAN, mask, 0, -1, PL_HVOICE_TRIAD_BASS,
+                            0, 8, &r);
+    CHECK(r.nVoices == 3);
+    for (v = 0; v < r.nVoices; ++v) {
+        CHECK(isfinite(r.factor[v]));
+        CHECK(r.factor[v] >= 0.25f && r.factor[v] <= 4.0f);
+    }
+    pl_harmony_resolve_grid(&st, INFINITY, mask, 0, -1, PL_HVOICE_TRIAD_BASS,
+                            0, 8, &r);
+    for (v = 0; v < r.nVoices; ++v) {
+        CHECK(isfinite(r.factor[v]));
+        CHECK(r.factor[v] >= 0.25f && r.factor[v] <= 4.0f);
+    }
+}
+
+int main(void)
+{
+    printf("harmony_test: Start\n");
+    test_h1_scales();
+    test_h2_stepping();
+    test_h3_hysteresis();
+    test_h4_tracking();
+    test_h5_edges();
+
+    if (g_failures == 0) {
+        printf("harmony_test: PASS\n");
+        return 0;
+    }
+    printf("harmony_test: FAIL (%d)\n", g_failures);
+    return 1;
+}

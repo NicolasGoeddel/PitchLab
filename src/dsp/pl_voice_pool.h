@@ -358,6 +358,20 @@ int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float 
  * Rueckgabe: Stimmen-Index oder -1. */
 int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor);
 
+/* WP-81a: slot-genaue Aktivierung fuer den Skalen-Harmonizer.
+ *
+ * Anders als note_on wird NICHT der naechste freie Slot gewaehlt, sondern
+ * genau `voice` (feste Rollen-Slots). Eine freie Stimme startet mit der
+ * vorhandenen Einblend-/Priming-Logik; eine ausklingende Stimme wird ohne
+ * neue Blende uebernommen (Gain bleibt stehen). Der Ziel-Faktor folgt bei
+ * einer Uebernahme der normalen Glide-Glaettung.
+ * Kein Alloc, kein Lock. Rueckgabe: Stimmen-Index oder -1. */
+int pl_voice_pool_activate_slot(PL_VoicePool* pool, int voice, int note,
+                                int velocity, float factor);
+
+/* WP-81a: eine einzelne Rolle in die 20-ms-Release-Blende schicken. */
+void pl_voice_pool_release_slot(PL_VoicePool* pool, int voice);
+
 /* Stimmen-Uebernahme ohne neue Stimme (WP-49, Ein-Stimmen-Modi).
  *
  * Anders als note_on startet dies KEINE neue Stimme und blendet NICHT ein:

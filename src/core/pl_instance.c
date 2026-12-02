@@ -138,6 +138,12 @@ struct PL_Instance {
     int  freeHeld;
     int  freeHeldNote;
 
+    /* WP-81a: diatonischer Skalen-Harmonizer. Nur der Audio-Thread liest/
+     * schreibt diese Felder; der UI-Zustand wird ueber Atomics gespiegelt. */
+    PL_HarmonyState   harmonyState;
+    PL_HarmonyResult  lastHarmony;
+    int               harmonyHeld;
+
     float* monoScratch;
     int    monoScratchCap;
     float* refScratch;
@@ -204,6 +210,10 @@ struct PL_Instance {
     _Atomic int   uiVoiceNote[PL_MAX_VOICES];
     _Atomic int   uiVoiceState[PL_MAX_VOICES];
     _Atomic float uiVoiceFactor[PL_MAX_VOICES];
+    /* WP-81a: Skalen-/Rollen-Telemetrie. */
+    _Atomic int   uiHarmonyMask;
+    _Atomic int   uiHarmonyRoot;
+    _Atomic int   uiHarmonyRole[PL_MAX_VOICES];
     /* WP-DPF-UI: additive X-Ray-Telemetrie (nur entspannte Atomics). */
     _Atomic float uiBbHarmRms;
     _Atomic float uiBbPercRms;
@@ -366,7 +376,8 @@ static void mono_stack_apply(PL_Instance* s, int velocity)
 static int mode_uses_poly_engine(int src)
 {
     return (src == PL_SRC_MIDI_POLY || src == PL_SRC_FREE
-            || src == PL_SRC_MIDI_MONO || src == PL_SRC_REFERENCE) ? 1 : 0;
+            || src == PL_SRC_MIDI_MONO || src == PL_SRC_REFERENCE
+            || src == PL_SRC_HARMONY_SCALE) ? 1 : 0;
 }
 
 /* Aktiver Quellmodus: wird ausschliesslich im Service gesetzt, sobald die
@@ -685,6 +696,14 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
                                            (int)(value + 0.5f));
         break;
 
+    /* WP-81a: Harmony-Parameter werden blocklokal aus dem Snapshot gelesen
+     * (kein Modulzustand, kein Reconfigure). Der Setter spiegelt nur. */
+    case PL_PARAM_HARMONY_KEY:
+    case PL_PARAM_HARMONY_SCALE:
+    case PL_PARAM_HARMONY_VOICING:
+    case PL_PARAM_HARMONY_TRACK:
+        break;
+
     case PL_PARAM_COUNT:
         break;
     }
@@ -823,7 +842,7 @@ static int apply_requests(PL_Instance* s)
         if (seq != atomic_load_explicit(&r->appliedSeq, memory_order_relaxed)) {
             const int src =
                 pl_clamp(atomic_load_explicit(&r->a, memory_order_relaxed),
-                         PL_SRC_FREE, PL_SRC_MIDI_POLY);
+                         PL_SRC_FREE, PL_SRC_HARMONY_SCALE);
             if (s->polySwap != NULL) {
                 pl_poly_swap_set_enabled(s->polySwap,
                                          mode_uses_poly_engine(src));
@@ -848,6 +867,12 @@ static int apply_requests(PL_Instance* s)
                     pl_poly_swap_set_gate_override(s->polySwap,
                                                    PL_POLY_GATE_NEUTRAL);
                     pl_poly_swap_set_voice_ceiling(s->polySwap, 1);
+                } else if (src == PL_SRC_HARMONY_SCALE) {
+                    /* WP-81a: audio-getrieben wie FREE; das Wet-Gate bleibt
+                     * offen, die Stimmenzahl folgt dem Block-Snapshot. */
+                    pl_poly_swap_set_gate_override(s->polySwap,
+                                                   PL_POLY_GATE_FORCE_OPEN);
+                    pl_poly_swap_set_voice_ceiling(s->polySwap, 0);
                 } else {
                     pl_poly_swap_set_gate_override(s->polySwap,
                                                    PL_POLY_GATE_NEUTRAL);
@@ -999,6 +1024,13 @@ PL_Instance* pl_instance_create(void)
         atomic_init(&s->uiVoiceState[i], PL_VOICE_IDLE);
         atomic_init(&s->uiVoiceFactor[i], 0.0f);
     }
+    atomic_init(&s->uiHarmonyMask, 0);
+    atomic_init(&s->uiHarmonyRoot, 0);
+    for (i = 0; i < PL_MAX_VOICES; ++i)
+        atomic_init(&s->uiHarmonyRole[i], PL_HROLE_NONE);
+    pl_harmony_init(&s->harmonyState);
+    memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
+    s->harmonyHeld = 0;
     atomic_init(&s->uiBbHarmRms, 0.0f);
     atomic_init(&s->uiBbPercRms, 0.0f);
     atomic_init(&s->uiLpcBurstGain, 1.0f);
@@ -1185,6 +1217,11 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
      * gesetzt (dieselbe Mechanik, nur ein Modus gleichzeitig aktiv). */
     s->freeHeld = 0;
     s->freeHeldNote = -1;
+    /* WP-81a: Harmonizer-Zustand gehoert zum Audio-Pfad und wird mit
+     * zurueckgesetzt (keine alte Rastung in einen neuen Take). */
+    pl_harmony_reset(&s->harmonyState);
+    memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
+    s->harmonyHeld = 0;
     /* WP-46 Schritt 4 / WP-49: UI-Notenspiegel und Notenstapel des
      * MIDI_MONO-Polypfads. */
     s->monoPolyPlayedNote = -1;
@@ -1391,7 +1428,7 @@ void pl_instance_request_mode(PL_Instance* s, int source)
     if (s == NULL)
         return;
     req_set(s, PL_RQ_MODE,
-            pl_clamp(source, PL_SRC_FREE, PL_SRC_MIDI_POLY), 0);
+            pl_clamp(source, PL_SRC_FREE, PL_SRC_HARMONY_SCALE), 0);
 }
 
 /* WP-45 / Paket E.3: nur ein atomarer Wunsch; Anwendung in service().
@@ -1679,10 +1716,14 @@ int pl_instance_process(PL_Instance* s,
     int refPolyMode;
     int polyMode;
     int monoPolyMode;
+    int harmonyScaleMode;
     int srcBlock;
     int detOnset = 0;
     int nSel = 0;
     int evDropped = 0;
+    uint16_t harmonyMaskNow = 0;
+    int harmonyRootNow = 0;
+    uint8_t harmonyRolesNow[PL_MAX_VOICES] = { 0 };
     PL_MidiInEvent sel[PL_INSTANCE_MAX_IN_EVENTS];
 
     if (nOutEvents != NULL)
@@ -1993,6 +2034,18 @@ int pl_instance_process(PL_Instance* s,
                && s->polySwap != NULL && s->polyPrepared;
     monoPolyMode = s->blockPlan.engine_used && (srcBlock == PL_SRC_MIDI_MONO)
                    && s->polySwap != NULL && s->polyPrepared;
+    harmonyScaleMode = s->blockPlan.engine_used
+                       && (srcBlock == PL_SRC_HARMONY_SCALE)
+                       && s->polySwap != NULL && s->polyPrepared;
+
+    /* WP-81a: Harmonizer verlassen -> Rollen freigeben und Rastung loeschen. */
+    if (!harmonyScaleMode && s->harmonyHeld) {
+        if (s->polySwap != NULL)
+            pl_poly_swap_clear_harmony_voices(s->polySwap);
+        pl_harmony_reset(&s->harmonyState);
+        memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
+        s->harmonyHeld = 0;
+    }
 
     /* FREE/REFERENCE verlassen: Haltenote loesen und die Referenz-Semantik des
      * Poly-Pfads wieder auf den (unveraenderten) Parameter stellen. Ohne
@@ -2206,6 +2259,95 @@ int pl_instance_process(PL_Instance* s,
                                   memory_order_relaxed);
         } else if (pl_bend_is_active(&s->bend)) {
             pl_poly_swap_snap_factors(s->polySwap);
+        }
+
+        run_held_poly_block(s, in, out, nOut, nSamples);
+    } else if (harmonyScaleMode) {
+        /* WP-81a: diatonischer Skalen-Harmonizer.
+         *
+         * Die Stimmen folgen der erkannten Eingangstonhoehe; beim kurzen
+         * Verlust der Stimme (Konsonant/Pause) bleibt die letzte Rastung
+         * stehen, damit die Harmonien nicht springen. CC1/Aftertouch wirken
+         * wie in FREE/REFERENCE auf alle Rollen. */
+        const int   key      = pl_clamp((int)(bget(s, PL_PARAM_HARMONY_KEY)
+                                              + 0.5f), 0, 11);
+        const int   scaleIdx = pl_clamp((int)(bget(s, PL_PARAM_HARMONY_SCALE)
+                                              + 0.5f), 0, 11);
+        const int   voicing  = pl_clamp((int)(bget(s, PL_PARAM_HARMONY_VOICING)
+                                              + 0.5f), 0, 9);
+        const int   track    = pl_clamp((int)(bget(s, PL_PARAM_HARMONY_TRACK)
+                                              + 0.5f), 0, 1);
+        const int   maxVoices = pl_clamp((int)(bget(s, PL_PARAM_MAX_VOICES)
+                                              + 0.5f), 1, PL_MAX_VOICES);
+        const float a4 = (bget(s, PL_PARAM_A4) > 0.0f)
+                       ? bget(s, PL_PARAM_A4) : 440.0f;
+        const float semis = block_semitones(s) + pl_bend_get_semis(&s->bend);
+        const uint16_t mask = pl_harmony_scale_mask(key,
+                                (PL_HarmonyScale)scaleIdx);
+        int k, v, nApply;
+        int harmonyReset = doPanic;
+
+        pl_poly_swap_set_dry_wet(s->polySwap,
+                                 bget(s, PL_PARAM_DRY_WET) * 0.01f);
+        pl_poly_swap_set_pitch_offset_semitones(s->polySwap, semis);
+
+        for (k = 0; k < nSel; ++k) {
+            if (sel[k].type == PL_MIDIIN_ALL_NOTES_OFF)
+                harmonyReset = 1;
+            else if (sel[k].type == PL_MIDIIN_MOD_WHEEL)
+                pl_poly_swap_set_mod_wheel(s->polySwap,
+                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+            else if (sel[k].type == PL_MIDIIN_CHANNEL_PRESSURE)
+                pl_poly_swap_set_channel_pressure(s->polySwap,
+                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+            else if (sel[k].type == PL_MIDIIN_POLY_AFTERTOUCH)
+                pl_poly_swap_set_poly_aftertouch(s->polySwap, sel[k].note,
+                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+        }
+        if (harmonyReset) {
+            pl_poly_swap_clear_harmony_voices(s->polySwap);
+            pl_harmony_reset(&s->harmonyState);
+            memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
+        }
+
+        if (s->frame.voiced && s->frame.f0 > 0.0f
+            && isfinite(s->frame.f0)) {
+            const float inputMidiF = 69.0f
+                + 12.0f * log2f(s->frame.f0 / a4);
+            pl_harmony_resolve_grid(&s->harmonyState, inputMidiF, mask,
+                                    key, -1, (PL_HarmonyVoicing)voicing,
+                                    track, maxVoices, &s->lastHarmony);
+        } else if (!s->harmonyState.initialized) {
+            /* Noch kein tonaler Eingang: neutrale 1.0-Faktoren auf den
+             * Rollen-Slots, damit die Anzeige steht und die Stimmen beim
+             * ersten Ton ohne Sprung uebernehmen. */
+            int nslot = pl_harmony_voicing_voice_count(
+                            (PL_HarmonyVoicing)voicing);
+            if (nslot > maxVoices) nslot = maxVoices;
+            if (nslot > PL_MAX_VOICES) nslot = PL_MAX_VOICES;
+            memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
+            s->lastHarmony.nVoices = nslot;
+            s->lastHarmony.activeMask = mask;
+            for (v = 0; v < nslot; ++v) {
+                s->lastHarmony.targetMidi[v] = 69;
+                s->lastHarmony.factor[v] = 1.0f;
+                s->lastHarmony.role[v] = PL_HROLE_NONE;
+            }
+        }
+
+        nApply = s->lastHarmony.nVoices;
+        if (nApply > maxVoices) nApply = maxVoices;
+        if (nApply > PL_MAX_VOICES) nApply = PL_MAX_VOICES;
+        pl_poly_swap_set_harmony_voices(s->polySwap, nApply,
+                                        s->lastHarmony.targetMidi,
+                                        s->lastHarmony.factor);
+        s->harmonyHeld = 1;
+
+        harmonyMaskNow = mask;
+        harmonyRootNow = key;
+        for (v = 0; v < PL_MAX_VOICES; ++v) {
+            harmonyRolesNow[v] = (v < nApply)
+                ? s->lastHarmony.role[v] : (uint8_t)PL_HROLE_NONE;
         }
 
         run_held_poly_block(s, in, out, nOut, nSamples);
@@ -2506,14 +2648,15 @@ int pl_instance_process(PL_Instance* s,
     s->absSample += nSamples;
 
     /* ---- P5/P6: UI-Anzeige ---- */
-    if (polyMode || freeMode || refPolyMode || monoPolyMode) {
+    if (polyMode || freeMode || refPolyMode || monoPolyMode
+        || harmonyScaleMode) {
         int v;
         /* MIDI_POLY meldet wie bisher 1.0 (der Faktor steckt in den Stimmen).
          * FREE, REFERENCE und MIDI_MONO melden den tatsaechlich geglaetteten
          * Faktor der einen wirksamen Stimme - das ist der Wert, den der
          * Hoerer als Verschiebung hoert. */
         atomic_store_explicit(&s->uiEffectiveFactor,
-            (freeMode || refPolyMode || monoPolyMode)
+            (freeMode || refPolyMode || monoPolyMode || harmonyScaleMode)
                 ? pl_poly_swap_voice_smoothed_factor(s->polySwap, 0)
                 : 1.0f,
             memory_order_relaxed);
@@ -2552,6 +2695,20 @@ int pl_instance_process(PL_Instance* s,
         atomic_store_explicit(&s->uiLpcBurstGain, 1.0f, memory_order_relaxed);
         atomic_store_explicit(&s->uiAgcGain, 1.0f, memory_order_relaxed);
         atomic_store_explicit(&s->uiTransientEnv, 0.0f, memory_order_relaxed);
+    }
+
+    /* WP-81a: Skalen-/Rollen-Telemetrie (entspannte Atomics, reine Anzeige).
+     * Ausserhalb des Scale-Modus bleiben Maske und Rollen null. */
+    atomic_store_explicit(&s->uiHarmonyMask, (int)harmonyMaskNow,
+                          memory_order_relaxed);
+    atomic_store_explicit(&s->uiHarmonyRoot, harmonyRootNow,
+                          memory_order_relaxed);
+    {
+        int v;
+        for (v = 0; v < PL_MAX_VOICES; ++v)
+            atomic_store_explicit(&s->uiHarmonyRole[v],
+                                  (int)harmonyRolesNow[v],
+                                  memory_order_relaxed);
     }
 
     return 0;
@@ -2839,6 +2996,13 @@ void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
     out->pitchWheelIn      = atomic_load_explicit(&s->uiPitchWheelIn, memory_order_relaxed);
     out->aftertouchIn      = atomic_load_explicit(&s->uiAftertouchIn, memory_order_relaxed);
     out->sustainIn         = atomic_load_explicit(&s->uiSustainIn, memory_order_relaxed);
+    out->harmonyMask       = (uint16_t)atomic_load_explicit(
+                                 &s->uiHarmonyMask, memory_order_relaxed);
+    out->harmonyRoot       = (uint8_t)atomic_load_explicit(
+                                 &s->uiHarmonyRoot, memory_order_relaxed);
+    for (v = 0; v < PL_MAX_VOICES; ++v)
+        out->harmonyRole[v] = (uint8_t)atomic_load_explicit(
+                                 &s->uiHarmonyRole[v], memory_order_relaxed);
 }
 
 int pl_instance_state_get(const PL_Instance* s, PL_InstanceState* out)

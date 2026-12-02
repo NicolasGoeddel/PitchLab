@@ -174,6 +174,18 @@ int   pl_poly_engine_get_gate_override(const PL_PolyEngine* eng);
 void  pl_poly_engine_set_voice_factor_override(PL_PolyEngine* eng, int voice,
                                                float factor, int valid);
 
+/* WP-81a: Skalen-Harmonizer. Feste Rollen-Slots 0..nVoices-1 bekommen Ziel-
+ * Note und Faktor; freie/ausklingende Slots werden klickfrei aktiviert,
+ * ueberzaehlige Slots in die 20-ms-Release-Blende geschickt. Kein Alloc,
+ * kein Lock; der Audio-Thread ruft dies pro Block auf. */
+void  pl_poly_engine_set_harmony_voices(PL_PolyEngine* eng, int nVoices,
+                                        const int* targetNotes,
+                                        const float* factors);
+
+/* WP-81a: alle Harmonizer-Slots freigeben und Overrides neutralisieren
+ * (Moduswechsel). Kein Alloc, kein Lock. */
+void  pl_poly_engine_clear_harmony_voices(PL_PolyEngine* eng);
+
 /* --- Wirksame Stimmenbegrenzung (WP-46 Schritt 2) -------------------------
  * maxVoices bleibt der gewuenschte Parameterwert. Zusaetzlich laesst sich eine
  * harte Obergrenze setzen, damit die Ein-Stimmen-Modi (FREE/REFERENCE/

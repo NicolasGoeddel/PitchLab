@@ -1308,6 +1308,95 @@ int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor)
     }
 }
 
+/* WP-81a: slot-genaue Aktivierung fuer feste Harmonie-Rollen. */
+int pl_voice_pool_activate_slot(PL_VoicePool* pool, int voice, int note,
+                                int velocity, float factor)
+{
+    PL_Voice* vo;
+    int maxV, vel, reuse;
+
+    if (pool == NULL || voice < 0 || voice >= PL_MAX_VOICES
+        || note < 0 || note > 127)
+        return -1;
+    maxV = pool_effective_max(pool);
+    if (voice >= maxV)
+        return -1;
+    if (!isfinite(factor) || factor <= 0.0f)
+        factor = 1.0f;
+    vel = (velocity < 1) ? 1 : (velocity > 127 ? 127 : velocity);
+
+    vo = &pool->voices[voice];
+
+    /* Idempotent: gleiche Note im gleichen Slot -> nur Ziel nachziehen. */
+    if ((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)
+        && vo->note == note) {
+        vo->factor = factor;
+        vo->pendingFactor = factor;
+        vo->velocity = vel;
+        return voice;
+    }
+    if (vo->state == PL_VOICE_STEALING && vo->pendingNote == note) {
+        vo->pendingFactor = factor;
+        vo->pendingVelocity = vel;
+        return voice;
+    }
+
+    reuse = (vo->state == PL_VOICE_RELEASING || vo->state == PL_VOICE_STEALING);
+
+    vo->note            = note;
+    vo->pendingNote     = -1;
+    vo->factor          = factor;
+    vo->pendingFactor   = factor;
+    vo->velocity        = vel;
+    vo->pendingVelocity = vel;
+    vo->polyAftertouch  = 0.0f;
+
+    if (!reuse) {
+        vo->gain = 0.0f;
+        vo->voiceAtCur = 0.0f;
+        vo->exprGainCur = 1.0f;
+        memset(vo->apX1, 0, sizeof(vo->apX1));
+        memset(vo->apY1, 0, sizeof(vo->apY1));
+        vo->startOrder = ++pool->orderCounter;
+        if (vo->ranSinceReset)
+            voice_reset_dsp_state(pool, vo, factor);
+        else
+            voice_reset_all_factors(vo, factor);
+
+        if (pool->primeSamples > 0 && vo->ranSinceReset) {
+            vo->state = PL_VOICE_PRIMING;
+            vo->primeRemaining = pool->primeSamples;
+        } else {
+            vo->state = PL_VOICE_ACTIVE;
+            vo->primeRemaining = 0;
+            vo->gainInc = vo->attackInc;
+        }
+    } else {
+        /* Ausklingende Stimme ohne neue Blende uebernehmen; der Faktor folgt
+         * der normalen Glide-Glaettung (kein harter Sprung). */
+        if (vo->gain < 0.0f) vo->gain = 0.0f;
+        if (vo->gain > 1.0f) vo->gain = 1.0f;
+        vo->state = PL_VOICE_ACTIVE;
+        vo->primeRemaining = 0;
+        vo->gainInc = vo->attackInc;
+    }
+    return voice;
+}
+
+void pl_voice_pool_release_slot(PL_VoicePool* pool, int voice)
+{
+    PL_Voice* vo;
+    if (pool == NULL || voice < 0 || voice >= PL_MAX_VOICES)
+        return;
+    vo = &pool->voices[voice];
+    if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING
+        || vo->state == PL_VOICE_STEALING) {
+        vo->pendingNote = -1;
+        vo->polyAftertouch = 0.0f;
+        vo->state = PL_VOICE_RELEASING;
+    }
+}
+
 /* Stimmen-Uebernahme (WP-49): siehe Header. Kein neues Einschwingen, kein
  * Fade-out - nur Note und Ziel-Faktor auf die laufende Stimme. */
 int pl_voice_pool_takeover_note(PL_VoicePool* pool, int note, float factor)

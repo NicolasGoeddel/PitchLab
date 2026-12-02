@@ -1,0 +1,126 @@
+/*
+ * PitchLab - diatonisches Harmonie-Modul (Paket WP-81a).
+ *
+ * Reines C11, keine Host-/JUCE-/DPF-Abhaengigkeit. Der Kern ist bewusst
+ * generisch ueber ein 12-Bit-Pitch-Class-Gitter (`gridMask`) gehalten, damit
+ * WP-81b spaeter erkannte MIDI-Akkorde in exakt dieselbe Stimmen-/Voicing-
+ * Logik einspeisen kann.
+ *
+ * Keine Allokation, kein Lock, kein Log. Der Zustand liegt vollstaendig im
+ * Aufrufer (`PL_HarmonyState`).
+ */
+#ifndef PL_HARMONY_H_INCLUDED
+#define PL_HARMONY_H_INCLUDED
+
+#include <stdint.h>
+
+#include "pl_voice_pool.h"   /* PL_MAX_VOICES */
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* 12 Musiktheorie-Skalen. Reihenfolge = Choice-Index des Parameters
+ * `harmonyScale`; die Indizes duerfen nicht umsortiert werden. */
+typedef enum {
+    PL_HSCALE_MAJOR = 0,
+    PL_HSCALE_NATURAL_MINOR,
+    PL_HSCALE_HARMONIC_MINOR,
+    PL_HSCALE_MELODIC_MINOR,
+    PL_HSCALE_DORIAN,
+    PL_HSCALE_PHRYGIAN,
+    PL_HSCALE_LYDIAN,
+    PL_HSCALE_MIXOLYDIAN,
+    PL_HSCALE_LOCRIAN,
+    PL_HSCALE_MAJOR_PENTATONIC,
+    PL_HSCALE_MINOR_PENTATONIC,
+    PL_HSCALE_BLUES,
+    PL_HSCALE_COUNT
+} PL_HarmonyScale;
+
+/* 10 musikalische Voicings. Reihenfolge = Choice-Index `harmonyVoicing`. */
+typedef enum {
+    PL_HVOICE_THIRD_ABOVE = 0,
+    PL_HVOICE_THIRD_BELOW,
+    PL_HVOICE_FIFTH,
+    PL_HVOICE_OCTAVE_BASS,
+    PL_HVOICE_THIRD_AND_FIFTH,
+    PL_HVOICE_TRIAD_CLOSE,
+    PL_HVOICE_TRIAD_BASS,
+    PL_HVOICE_TRIAD_OPEN,
+    PL_HVOICE_FOUR_PART,
+    PL_HVOICE_CLUSTER,
+    PL_HVOICE_COUNT
+} PL_HarmonyVoicing;
+
+/* Feste Rollen-Slots. Das Voicing legt je Slot Note und Rolle fest; ein
+ * Moduswechsel kann damit keine Stimme "umhaengen". */
+typedef enum {
+    PL_HROLE_NONE = 0,
+    PL_HROLE_BASS,
+    PL_HROLE_LOW_6TH,
+    PL_HROLE_LOW_3RD,
+    PL_HROLE_LOW_2ND,
+    PL_HROLE_HIGH_2ND,
+    PL_HROLE_HIGH_3RD,
+    PL_HROLE_HIGH_5TH,
+    PL_HROLE_HIGH_7TH,
+    PL_HROLE_OCTAVE_UP
+} PL_HarmonyRole;
+
+typedef struct {
+    int lockedMidi;     /* quantisierte Eingangsnote mit Hysterese (-1 = keine) */
+    int initialized;    /* 1, sobald lockedMidi einmal gesetzt wurde */
+} PL_HarmonyState;
+
+typedef struct {
+    int      nVoices;                    /* 0..PL_MAX_VOICES, auf maxVoices geklemmt */
+    int      targetMidi[PL_MAX_VOICES];  /* quantisierte Zielnote je Slot */
+    float    factor[PL_MAX_VOICES];      /* Pitch-Faktor je Slot */
+    uint8_t  role[PL_MAX_VOICES];        /* PL_HarmonyRole je Slot */
+    uint16_t activeMask;                 /* benutztes 12-Bit-Gitter */
+} PL_HarmonyResult;
+
+/* Skalenmaske relativ zu C=0, rotiert um keyRoot. keyRoot wird auf 0..11
+ * geklemmt, scale auf gueltige Indizes. Ergebnis ist nie 0. */
+uint16_t pl_harmony_scale_mask(int keyRoot, PL_HarmonyScale scale);
+
+/* Anzahl der festen Rollen-Slots eines Voicings (1..4). */
+int pl_harmony_voicing_voice_count(PL_HarmonyVoicing voicing);
+
+void pl_harmony_init(PL_HarmonyState* st);
+void pl_harmony_reset(PL_HarmonyState* st);
+
+/*
+ * Loest das Gitter in feste Rollen-Slots auf.
+ *
+ *   inputMidiF    : erkannte Eingangstonhoehe als Fraktonal-MIDI
+ *   gridMask      : 12-Bit-Pitch-Class-Gitter (Skala oder spaeter Akkord)
+ *   rootPc        : Grundton-Pitch-Class (0..11; im Skalenmodus der Key)
+ *   bassPc        : Bass-Pitch-Class fuer spaetere Slash-Akkorde (-1 = aus)
+ *   voicing       : PL_HarmonyVoicing
+ *   quantizedTrack: 0 = Follow Vibrato, 1 = Quantized
+ *   maxVoices     : harte Obergrenze der Slots
+ *
+ * Follow Vibrato rechnet den Faktor relativ zur quantisierten Note und haelt
+ * damit Vibrato/Scoops der Saengerstimme. Quantized rechnet relativ zur exakten
+ * Eingangshoehe und rastet jede Harmoniestimme auf gleichtemperierte Noten.
+ */
+void pl_harmony_resolve_grid(PL_HarmonyState* st,
+                             float inputMidiF,
+                             uint16_t gridMask,
+                             int rootPc,
+                             int bassPc,
+                             PL_HarmonyVoicing voicing,
+                             int quantizedTrack,
+                             int maxVoices,
+                             PL_HarmonyResult* out);
+
+/* Kurzlabel einer Rolle, z. B. "Bass", "-3rd", "+3rd", "+5th". */
+const char* pl_harmony_role_short(uint8_t role);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PL_HARMONY_H_INCLUDED */

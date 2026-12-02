@@ -1,5 +1,5 @@
 /*
- * PitchLab - DPF adapter tests (Package I): DPF1..DPF6.
+ * PitchLab - DPF adapter tests (Package I): DPF1..DPF7.
  *
  * Built only when PL_WITH_DPF=ON and PL_BUILD_TESTS=ON. The plugin class is
  * compiled with PL_DPF_TEST_HOOKS, which exposes deterministic prepare/run/
@@ -14,6 +14,7 @@
 
 #include "PitchLabDpfPlugin.hpp"
 #include "pl_fft.h"
+#include "pl_harmony.h"
 #include "pl_lpc.h"
 #include "pl_params.h"
 #include "pl_rt_guard.h"
@@ -62,8 +63,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 35,
-          "PL_PARAM_COUNT == 35 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 39,
+          "PL_PARAM_COUNT == 39 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -118,7 +119,7 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 35 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 39 Parameter: symbol/name/min/max/def/hints/enumValues");
 
     check(std::strcmp(static_cast<const char*>(plugin.testGetState("phaseLockMode")), "1") == 0,
           "State phaseLockMode default '1'");
@@ -554,11 +555,120 @@ void testDpf6AnalyzerStability()
     }
 }
 
+// ---------------------------------------------------------------------------
+// DPF7 - Scale-Harmonizer end-to-end (WP-81a)
+// ---------------------------------------------------------------------------
+void testDpf7HarmonyScale()
+{
+    std::printf("DPF7 - Scale-Harmonizer (A Nat. Minor, Triad + Bass)\n");
+
+    PitchLabDpfPlugin plugin;
+    plugin.testPrepare(48000.0, kBlock);
+    plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 4.0f);   // Scale
+    plugin.testSetParameter(PL_PARAM_HARMONY_KEY, 9.0f);    // A
+    plugin.testSetParameter(PL_PARAM_HARMONY_SCALE, 1.0f);  // Natural Minor
+    plugin.testSetParameter(PL_PARAM_HARMONY_VOICING, 6.0f);// Triad + Bass
+    plugin.testSetParameter(PL_PARAM_HARMONY_TRACK, 0.0f);  // Follow Vibrato
+    plugin.testSetParameter(PL_PARAM_MAX_VOICES, 8.0f);
+    plugin.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+    plugin.testSetParameter(PL_PARAM_PITCH_SEMITONES, 0.0f);
+
+    for (int i = 0; i < 6; ++i)
+        plugin.testService();
+
+    std::vector<float> inL(kBlock), inR(kBlock, 0.0f);
+    std::vector<float> outL(kBlock), outR(kBlock, 0.0f);
+    /* Continuous phase across blocks: restarting the sine at every block
+     * boundary would inject a strong 187.5 Hz (block-rate) component and the
+     * detector would lock to that instead of the 220 Hz test tone. */
+    double phase = 0.0;
+    const double phaseInc = 2.0 * 3.14159265358979323846 * 220.0 / 48000.0;
+
+    const float* ip[2] = { inL.data(), inR.data() };
+    float* op[2] = { outL.data(), outR.data() };
+    uint32_t nOut = 0;
+    float peakOut = 0.0f;
+    bool finiteOut = true;
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("dpf7 harmony");
+
+    for (int b = 0; b < 320; ++b)
+    {
+        for (int i = 0; i < kBlock; ++i)
+            inL[static_cast<size_t>(i)] = 0.30f * static_cast<float>(
+                std::sin(phase + phaseInc * static_cast<double>(i)));
+        phase = std::fmod(phase + phaseInc * static_cast<double>(kBlock),
+                          2.0 * 3.14159265358979323846);
+
+        plugin.testService();
+        plugin.testRun(ip, op, kBlock, nullptr, 0, nullptr, 0, &nOut);
+        for (int i = 0; i < kBlock; ++i)
+        {
+            const float y = outL[static_cast<size_t>(i)];
+            if (!std::isfinite(y)) finiteOut = false;
+            peakOut = std::max(peakOut, std::fabs(y));
+        }
+    }
+
+    pl_rt_guard_exit();
+
+    PL_UiState st {};
+    const bool haveUi = plugin.telemetry().getUi(st);
+    std::printf("  INFO: f0 %.2f Hz note %d voiced %d confidence %.3f\n",
+                st.f0, st.note, st.voiced, st.confidence);
+    check(haveUi, "PL_UiState lesbar (Scale)");
+    check(finiteOut, "Ausgang endlich (Scale)");
+    check(peakOut > 1e-4f, "Ausgang nicht stumm (Scale)");
+    check(st.harmonyMask != 0, "Harmony-Maske gesetzt");
+    check(st.harmonyRoot == 9, "Harmony-Grundton = A (9)");
+
+    /* A3 (57) mit Triad + Bass in A natuerlich Moll:
+     *   Bass       -> A2   (57-12)  = -12 st -> 0.5
+     *   Low 3rd    -> F3   (zwei diatonische Schritte abwaerts) = -4 st
+     *   High 3rd   -> C4   (zwei diatonische Schritte aufwaerts) = +3 st
+     * (Der Plan nennt -3/+3; in einer natuerlichen Mollskala ist die untere
+     * Terz von A aus F, also -4 Halbtoene. Diatonisches Stepping ist hier
+     * die verbindliche Semantik, siehe harmony_test H2.) */
+    const float wantBass = 0.5f;
+    const float wantLow  = std::pow(2.0f, -4.0f / 12.0f);
+    const float wantHigh = std::pow(2.0f,  3.0f / 12.0f);
+
+    bool sawBass = false, sawLow = false, sawHigh = false;
+    int nonIdle = 0;
+    bool factorsFinite = true;
+    for (int v = 0; v < PL_MAX_VOICES; ++v)
+    {
+        if (st.voiceState[v] == PL_VOICE_IDLE
+            || st.voiceState[v] == PL_VOICE_PRIMING)
+            continue;
+        ++nonIdle;
+        const float f = st.voiceFactor[v];
+        if (!std::isfinite(f)) factorsFinite = false;
+        std::printf("  INFO: voice %d note %d state %d factor %.5f\n",
+                    v, st.voiceNote[v], st.voiceState[v], f);
+        if (std::fabs(f - wantBass) < 1e-3f) sawBass = true;
+        if (std::fabs(f - wantLow)  < 1e-3f) sawLow  = true;
+        if (std::fabs(f - wantHigh) < 1e-3f) sawHigh = true;
+    }
+
+    check(nonIdle >= 3, "mindestens 3 aktive Harmony-Stimmen");
+    check(factorsFinite, "voiceFactor[] endlich");
+    check(sawBass, "Bass-Faktor 0.5 (-12 st)");
+    check(sawLow,  "Low-3rd-Faktor ~0.794 (-4 st, diatonisch)");
+    check(sawHigh, "High-3rd-Faktor ~1.189 (+3 st)");
+    check(st.harmonyRole[0] == PL_HROLE_BASS, "Slot 0 Rolle Bass");
+    check(st.harmonyRole[1] == PL_HROLE_LOW_3RD, "Slot 1 Rolle -3rd");
+    check(st.harmonyRole[2] == PL_HROLE_HIGH_3RD, "Slot 2 Rolle +3rd");
+    check(pl_rt_guard_violation_count() == 0,
+          "0 RT-Guard-Verstoesse im Scale-Pfad");
+}
+
 } // namespace
 
 int main()
 {
-    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF6)\n\n");
+    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF7)\n\n");
 
     setDefaultsForConstruction();
 
@@ -568,6 +678,7 @@ int main()
     testDpf4StateLifecycle();
     testDpf5PreviewTelemetry();
     testDpf6AnalyzerStability();
+    testDpf7HarmonyScale();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

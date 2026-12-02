@@ -1003,6 +1003,55 @@ void pl_poly_engine_set_voice_factor_override(PL_PolyEngine* eng, int voice,
     pl_voice_pool_set_factor_override(eng->pool, voice, factor, valid);
 }
 
+void pl_poly_engine_set_harmony_voices(PL_PolyEngine* eng, int nVoices,
+                                       const int* targetNotes,
+                                       const float* factors)
+{
+    int nV, v;
+
+    if (eng == NULL || eng->pool == NULL)
+        return;
+    nV = pl_voice_pool_get_effective_max_voices(eng->pool);
+    if (nV > PL_MAX_VOICES)
+        nV = PL_MAX_VOICES;
+    if (targetNotes == NULL || factors == NULL)
+        nVoices = 0;
+    if (nVoices < 0)
+        nVoices = 0;
+    if (nVoices > nV)
+        nVoices = nV;
+
+    for (v = 0; v < nV; ++v) {
+        PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
+        if (vo == NULL)
+            continue;
+        if (v < nVoices) {
+            const float f = factors[v];
+            pl_voice_pool_activate_slot(eng->pool, v, targetNotes[v], 127, f);
+            pl_voice_pool_set_factor_override(eng->pool, v, f, 1);
+        } else {
+            pl_voice_pool_release_slot(eng->pool, v);
+            if (vo->state == PL_VOICE_IDLE)
+                pl_voice_pool_set_factor_override(eng->pool, v, 1.0f, 0);
+        }
+    }
+}
+
+void pl_poly_engine_clear_harmony_voices(PL_PolyEngine* eng)
+{
+    int nV, v;
+
+    if (eng == NULL || eng->pool == NULL)
+        return;
+    nV = pl_voice_pool_get_effective_max_voices(eng->pool);
+    if (nV > PL_MAX_VOICES)
+        nV = PL_MAX_VOICES;
+    for (v = 0; v < nV; ++v) {
+        pl_voice_pool_release_slot(eng->pool, v);
+        pl_voice_pool_set_factor_override(eng->pool, v, 1.0f, 0);
+    }
+}
+
 void pl_poly_engine_set_voice_ceiling(PL_PolyEngine* eng, int ceiling)
 {
     if (eng != NULL)

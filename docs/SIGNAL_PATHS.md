@@ -1,7 +1,8 @@
 # PitchLab — Signalpfade und Parameter-Wirkstellen
 
-**Stand nach WP-46 Schritt 6; dieses Dokument ist _nicht_ generiert und muss bei
-Routing-Änderungen manuell gepflegt werden (Generierung ist WP-51).**
+**Stand nach WP-46 Schritt 6, ergänzt um den Modus `Scale` (WP-81a); dieses
+Dokument ist _nicht_ generiert und muss bei Routing-Änderungen manuell gepflegt
+werden (Generierung ist WP-51).**
 
 **Zweck:** Dieses Dokument zeigt auf einen Blick, welches Signal wohin fließt
 und **wo** die einzelnen Einstellungen wirken — getrennt nach Betriebsmodus.
@@ -33,7 +34,7 @@ nur noch Host-Buffer, MIDI und den Parameterblock.
 | `input_2` | Referenzsignal (Kanal 1) — **ausschließlich Steuersignal** |
 | `f0_1` / `f0_2` | erkannte Grundfrequenz von `input_1` / `input_2` |
 | `PL_Mix` | Dry/Wet-Mischung; **Wet-Gate** (10 ms Fade), Dry aus einem mono-Ring um `pl_latency_samples(fft)` verzögert |
-| Gate | wirkt **nur auf den Wet-Zweig**: FREE offen, `Input 2` = voiced, `MIDI_MONO`/`MIDI_POLY` = Note gehalten (aus dem Stimmen-Pool) |
+| Gate | wirkt **nur auf den Wet-Zweig**: FREE/`Scale` offen, `Input 2` = voiced, `MIDI_MONO`/`MIDI_POLY` = Note gehalten (aus dem Stimmen-Pool) |
 | Limiter | Peak-Limiter **−0,3 dBFS** am Ausgang (in `PL_Mix`) |
 
 ---
@@ -189,7 +190,7 @@ phasenrichtig stehen.
 
 | Parameter | Wirkt in | Wirkstelle | Wirkung |
 |---|---|---|---|
-| `pitchSource` | alle | Pfadwahl | `FREE`, `REFERENCE` (Input 2), `MIDI_MONO`, `MIDI_POLY` |
+| `pitchSource` | alle | Pfadwahl | `FREE`, `REFERENCE` (Input 2), `MIDI_MONO`, `MIDI_POLY`, `Scale` |
 | `pitchReference` | `MIDI_MONO`, `MIDI_POLY` | Poly-Noten-Faktor | Bezug der Noten-Faktorisierung: `Snap to Note`, `Follow Input`, `Fixed A4`; bei `FREE`/`REFERENCE` deaktiviert |
 | `pitchSemitones` | alle | Ziel-Faktor | globaler Halbton-Offset; in `FREE` direkter Regler, sonst zusätzlich |
 | `fixedReferenceNote` | nur `Fixed A4` | Poly-Noten-Faktor | Bezugsnote der festen Referenz, Default A4 |
@@ -197,8 +198,8 @@ phasenrichtig stehen.
 | `confidenceGate`, `pitchThreshold` | Detection | Detektor | Voiced-Gate und CMNDF-Schwelle (steuert u. a. `voiced` für das Gate in `Input 2`) |
 | `glideMs` | alle | Engine-Smoothing | Glättung bei Wechseln; Start/Attack wird gesnappt |
 | `bendRange` | `MIDI_MONO`, `MIDI_POLY` | `PL_Bend` | Halbton-Umfang des Pitch-Wheels |
-| `maxVoices` | `MIDI_POLY` | Poly-Engine | **Anzahl klingender Noten 1..8** (keine Carrier-Stimme mehr) |
-| `voiceMix`, `spread` | `MIDI_POLY` | Poly-Engine | Pegelnormierung und Panning nach Tonhöhe |
+| `maxVoices` | `MIDI_POLY`, `Scale` | Poly-Engine | **Anzahl klingender Noten 1..16**; im Scale-Modus die harte Obergrenze der Rollen-Slots |
+| `voiceMix`, `spread` | `MIDI_POLY`, `Scale` | Poly-Engine | Pegelnormierung und Panning nach Tonhöhe |
 | `dryWet` | alle | `PL_Mix` | 0 = nur Dry, 100 = nur Wet; Dry wird **nie** gemutet |
 | `midiOutEnabled`, `velocityFloor`, `velocityCeiling` | MIDI-Out | `pl_midi_out` | Note/Bend-Ausgabe und Velocity-Kennlinie |
 | `fftSize`, `oversampling` | alle (auch `MIDI_POLY`) | Engine-Re-Init | Latenz und Klangauflösung |
@@ -211,6 +212,9 @@ phasenrichtig stehen.
 | `beatboxBypass` | alle (Poly-Motoren) | `pl_beatbox_sep` (Vor-Stufe + Post-Mix) | `Aus` (Default, 0 ms Extra-Latenz, bit-identisch) / `Nativ` (DSP) / NN-Modell (teilt Mono-Eingang in `harm -> Motor+LPC` und `perc -> +0 dB` Post-Mix, `+1024` Samples @ ≤ 50 kHz via Poly-Swap nur bei Aus ↔ An) |
 | `formantMix` | PSOLA, PSYNC, WSOLA, Multi-Res FFT | Pol-Dämpfung (`pl_lpc`) | Prägestärke 0..1 als Dämpfung der Polradien (kein Dry/Wet-Mix); dämpft den Formant-Rauschbauch |
 | `formantShiftRatio` | PSOLA, PSYNC, WSOLA, Multi-Res FFT | LPC-Synthese (`pl_lpc`) | 1.0 = Hülle bleibt stehen, 0.0 = wandert mit der Tonhöhe |
+| `harmonyKey`, `harmonyScale` | `Scale` | `pl_harmony` | Grundton und Skala (12 Skalen); das 12-Bit-Gitter rastet die erkannte Stimme und alle Rollen ein |
+| `harmonyVoicing` | `Scale` | `pl_harmony` | 10 feste Voicings; jeder Slot hat eine feste Rolle (Bass, -3rd, +3rd, +5th, ...) |
+| `harmonyTrack` | `Scale` | `pl_harmony` | `Follow Vibrato` (Faktor relativ zur gerasteten Note) oder `Quantized` (relativ zur exakten Eingangshöhe) |
 
 ---
 
@@ -464,7 +468,45 @@ Eingang -> Hann-Fenster -> FFT(N)
   gebunden und damit Teil von Presets und Plugin-State. Die 20-ms-Umschaltblende
   bleibt erhalten; ein Modellwechsel tauscht nur den const-Gewichtszeiger.
 
-## 8. Diagnose in der UI
+## 8. Modus `Scale` (WP-81a, diatonischer Harmonizer)
+
+`Scale` ist audio-getrieben wie `FREE`: `input_1` läuft durch dieselbe
+Poly-Engine und denselben `PL_Mix`; das Wet-Gate ist offen. Es gibt **keine
+Notenquelle** — die Rollen folgen der **erkannten** Eingangstonhöhe.
+
+- **Rastung:** Die erkannte F0 wird in Fraktonal-MIDI umgerechnet
+  (`69 + 12·log2(f0/a4)`) und mit **30 Cent Hysterese** (±0,65 Halbton)
+  quantisiert; erst danach rastet sie auf das 12-Bit-Skalen-Gitter.
+- **Feste Rollen-Slots:** Das Voicing legt je Slot Zielnote und Rolle fest
+  (`Bass`, `-3rd`, `+3rd`, `+5th`, ...). Die Slots werden nicht umgehängt.
+- **Follow Vibrato** rechnet den Faktor relativ zur gerasteten Note
+  (`target − locked`), damit Vibrato, Scoops und Phrasierung erhalten bleiben.
+  **Quantized** rechnet relativ zur exakten Eingangshöhe und rastet jede Stimme
+  auf gleichtemperierte Noten.
+- **Konsonant/Pause:** Bleibt der Eingang kurz unvoiced, wird die letzte
+  Rastung gehalten; die Harmonien springen nicht.
+- **Anzeige:** `harmonyMask` (12-Bit), `harmonyRoot` und `harmonyRole[]` werden
+  als entspannte Atomics veröffentlicht; der Piano-Roll färbt Skalentöne dezent
+  ein, das Deck zeigt Key/Scale/Voicing und die aktiven Rollen.
+
+```mermaid
+flowchart LR
+    I1["input_1"] --> D["Hauptdetektor<br/>f0_1"]
+    D --> H["pl_harmony<br/>30-ct Hysterese<br/>Skalen-Gitter + Slots"]
+    KC["Key / Scale"] -.-> H
+    VO["Voicing"] -.-> H
+    TR["Follow Vibrato / Quantized"] -.-> H
+    H --> PE["Poly-Engine<br/>feste Rollen-Slots<br/>Faktor-Override je Stimme"]
+    I1 --> PE
+    PE --> M["PL_Mix<br/>Gate offen<br/>Dry latenzkompensiert"]
+    DW["dryWet"] -.-> M
+    M --> L["Limiter -0.3 dBFS"] --> O["Audio Out"]
+    D --> MO["MIDI-Out"]
+```
+
+---
+
+## 9. Diagnose in der UI
 
 Zwei feste, tabellarische Zeilen mit Monospace-Schrift, damit der Text nicht
 wandert. Die erste Zeile zeigt `input_1` (Hauptsignal), die zweite `input_2`

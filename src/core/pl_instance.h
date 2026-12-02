@@ -98,6 +98,7 @@
 #include "pl_factor_resolver.h"
 #include "pl_factor_source.h"
 #include "pl_voice_pool.h"
+#include "pl_harmony.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -158,6 +159,13 @@ typedef struct {
     float modWheelIn, pitchWheelIn;  /* CC1 0..1, Pitch-Wheel -1..+1 */
     float aftertouchIn;              /* Channel/Poly-Aftertouch 0..1 */
     int   sustainIn;                 /* CC64: 0/1 */
+    /* WP-81a: Live-Anzeige des Skalen-Harmonizers. `harmonyMask` ist das
+     * aktive 12-Bit-Pitch-Class-Gitter (0 = kein Scale-Modus), `harmonyRoot`
+     * die Grundton-Pitch-Class, `harmonyRole[v]` die feste Rolle je Slot.
+     * Rein additive Telemetrie (entspannte Atomics), kein DSP-Eingriff. */
+    uint16_t harmonyMask;
+    uint8_t  harmonyRoot;
+    uint8_t  harmonyRole[PL_MAX_VOICES];
 } PL_UiState;
 
 /* WP-34: Kategorien verworfener Events (deterministischer Ueberlauf).

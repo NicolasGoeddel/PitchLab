@@ -320,6 +320,27 @@ set_source_files_properties(
 )
 
 # ---------------------------------------------------------------------------
+# WP-81a: Diatonisches Harmonie-Modul als eigenstaendige C11-Bibliothek.
+# Reines C11, generisches 12-Bit-Pitch-Class-Gitter (WP-81b-faehig).
+# ---------------------------------------------------------------------------
+add_library(pl_harmony STATIC
+    src/core/pl_harmony.c
+)
+
+target_include_directories(pl_harmony
+PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/dsp
+)
+
+target_link_libraries(pl_harmony PUBLIC m)
+
+set_source_files_properties(
+    src/core/pl_harmony.c
+    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+)
+
+# ---------------------------------------------------------------------------
 # WP-20: Parameter-Deskriptor als eigenstaendige C-Bibliothek (ohne JUCE).
 # Reines C11, statische Tabelle als einzige Parameter-Wahrheit.
 # ---------------------------------------------------------------------------
@@ -347,7 +368,8 @@ add_library(pl_instance STATIC
     src/core/pl_router.c
 )
 
-target_link_libraries(pl_instance PUBLIC pl_dsp pl_analysis pl_midi pl_params pl_engine)
+target_link_libraries(pl_instance PUBLIC pl_dsp pl_analysis pl_midi pl_params
+                                      pl_harmony pl_engine)
 
 set_source_files_properties(
     src/core/pl_instance.c
@@ -360,7 +382,8 @@ set_source_files_properties(
 # pl_routing entsteht erst mit WP-43.
 # ---------------------------------------------------------------------------
 add_library(pl_core INTERFACE)
-target_link_libraries(pl_core INTERFACE pl_dsp pl_analysis pl_midi pl_params pl_instance pl_engine)
+target_link_libraries(pl_core INTERFACE pl_dsp pl_analysis pl_midi pl_params
+                                       pl_harmony pl_instance pl_engine)
 
 # ---------------------------------------------------------------------------
 # Paket I: DPF-Adapter (CLAP/LV2/VST3/Standalone) + Dear-ImGui-Shell.

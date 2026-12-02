@@ -148,7 +148,7 @@ static void buildMidiOut(const PL_MidiEvent& e, MidiEvent& me, uint32_t frame)
 // ---------------------------------------------------------------------------
 
 PitchLabDpfPlugin::PitchLabDpfPlugin()
-    : Plugin(PL_PARAM_COUNT, 0, 2)  // 35 parameters, 0 programs, 2 states
+    : Plugin(PL_PARAM_COUNT, 0, 2)  // 39 parameters, 0 programs, 2 states
 {
     instance = pl_instance_create();
 
