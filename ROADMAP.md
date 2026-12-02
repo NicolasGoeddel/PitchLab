@@ -1086,15 +1086,15 @@ durch, statt zeitlich verschmiert zu werden.
 - **Stand (WP-81b):** Live-MIDI-Akkorderkennung (`pl_chord_detect`, 20-ms-Sammelfenster, 24 Qualitäten inkl. `Cm`, `E7b5`, `m7b5`, `dim7`, `sus`, `add9`, `9`, Slash-Akkorde), `Pitch Mode = MIDI Chord` (Index 5), `Chord Hold` (gesamt 40 Parameter), akkordbewusstes Voicing mit Bass-Slot, Live-Akkordanzeige in Deck, Karte 3 und Piano-Roll sowie DPF1–DPF9 (inkl. klickfreiem `E7b5 → Am`).
 - **Stand (WP-81c–e):** Chor-Register (`Bass G1–D3` bis `Soprano C4–F6`), Ensemble-Presets inkl. `Big Choir (8v)` und 8-Slot-`Custom Choir`, mittig verankertes Bass-Panning + symmetrisches Oberstimmen-Panning, `Avoid Lead`, stufenloses `Pitch Snap (0..100 %)`, Hochpass-`Pitch Pull (0..4 s)`, automatisierbares `Choir Motion (0..100 %)`, Zero-Spike-Legato-Glide auf Zielnoten, konsonante Stufendreiklänge im `Scale`-Modus sowie internes Faktorfenster `-3..+4` Oktaven (51 Host-Parameter, `H1–H18` & `DPF1–DPF10b` grün).
 - **Nachpflege (WP-81f ✅️):** `Chord Hold` bleibt über DAW-Latenzwechsel (`deactivate`/`activate`/`prepare`) erhalten (Live-Tasten und All-Notes-Off/Moduswechsel löschen weiterhin); die `NN-k64`-Formantkurve zeichnet alle 64 Koeffizienten und ist bei `Classic LPC` abgeschaltet. `C5`/`DPF11` grün, `tests/baseline/` unverändert.
-- **Politur (WP-81g ✅️):** Host-Metadaten auf `Nicolas Göddel` / `AGPL-3.0-or-later` / `https://goeddel.net/plugins/pitchlab` (DPF + JUCE, `PitchLab.ttl` ohne `Zoo`); Fenstergröße, Stage-Tab, Deck-Tab und Deck-Collapse liegen als fünf zusätzliche hostlesbare DPF-States (`uiWidth`..`uiDeckCollapsed`, geklemmt) und werden beim Öffnen wiederhergestellt; `Src-k64`/`NN-k64` blenden in Stille und bei unvoicedem Material weich aus statt als eingefrorene Vokalform zu schweben. `DPF12` grün.
+- **Politur (WP-81g ✅️):** Host-Metadaten auf `Nicolas Göddel` / `AGPL-3.0-or-later` / `https://goeddel.net/plugins/pitchlab` (DPF + JUCE, `PitchLab.ttl` ohne `Zoo`); Fenstergröße, Stage-Tab, Deck-Tab und Deck-Collapse liegen als fünf zusätzliche hostlesbare DPF-States (`uiWidth`..`uiDeckCollapsed`, geklemmt) und werden beim Öffnen wiederhergestellt; `Src-k64`/`NN-k64` blenden in Stille und bei unvoicedem Material weich aus statt als eingefrorene Vokalform zu schweben. `DPF12` grün. *(Späterer Feinschliff ⬜: `Src-k64`/`NN-k64` zusätzlich auch dann ausblenden, wenn zwar ein stimmhaftes Signal anliegt, im Pool aber 0 aktive Stimmen laufen, z. B. `MIDI Poly`/`MIDI Chord` ohne Akkord.)*
 
-#### WP-82 — Voice-Humanizing (Mikro-Timing, Mikro-Detune & Stimmen-Charakter) ⬜
+#### WP-82 — Voice-Humanizing (Mikro-Timing, Mikro-Detune & Stimmen-Charakter) 🚧
 `Bezug:` Poly-Engine, Mix · `Abhängig:` WP-48 · `Risiko:` niedrig · `Live:` mittel
-**Ziel:** Mehrstimmige Harmonien klingen organischer und chorischer statt phasenstarr, durch feine zeitliche, tonhöhen- und artikulationsseitige Abweichungen je Stimme.
-- **Mikro-Timing-Versatz pro Stimme:** Vorallokierte kurze Delay-Line je Stimme (z. B. 0–30 ms), manuell einstellbar oder per Zufall/Seed deterministisch auf die Stimmen verteilt (analog zur bestehenden per-Voice-Modulationsvariation).
-- **Mikro-Detune & Drift:** Pro Stimme leicht unterschiedliches Mikro-Detune (wenige Cents) und dezenter langsamer Drift/Jitter für echten Chor-Charakter.
-- **Ausbaustufe „Stimmen-Charakter“ (Artikulation pro Note/Stimme):** Natürliche vokale Mikro-Gesten wie leichtes Anschleifen (Scoop-in) von unten mit winzigem Überschwinger + Selbstkorrektur am Tonanfang oder leicht verlängertes Halten mit sanftem Pitch-Abfall am Tonende — dezent pro Stimme, im Gesamtklang deutlich menschlicher.
-- **Klärungsbedarf vor der Planung:** Reine Verzögerung (0 ms Zusatzlatenz am Main-Out) vs. bidirektionaler Ahead/Behind-Versatz (erfordert festen Lookahead/Zusatzlatenz).
+**Ziel:** Mehrstimmige Harmonien klingen organischer und chorischer statt phasenstarr, durch feine zeitliche, tonhöhen- und artikulationsseitige Abweichungen je Stimme — kalibriert an realen Gesangsaufnahmen (`datasets/`).
+- **Mikro-Timing-Versatz pro Stimme:** Vorallokierte Mono-Delay-Line je Stimme (`0–30 ms`, 0 ms Zusatzlatenz auf Dry/Main), deterministisch über die Stimmen verteilt mit leichtem Onset-Jitter und klickfreiem Dual-Tap-Crossfade bei Notenwechsel.
+- **Organisches Mikro-Detune & 1/f-Drift:** Statischer Onset-Intonationsversatz + langsamer, stimmunabhängiger 1/f-artiger Stimm-Drift (`0–30 ct`, kalibriert an gemessenen ~4–14 ct RMS in `E4 Grace` / `Bah Staccato` / `Vowel A/E/O`).
+- **Onset-Scoop & Voice Dynamics:** Natürliches Anschleifen von unten (`-15..-55 ct`, 45–95 ms Einschwingzeit mit winzigem Überschwinger) auf Noten-/Akkord-Onsets plus dezente Pegelvariation pro Stimme (`±1,5 dB`).
+- **UI:** Eigener 7. Deck-Tab `Humanize` mit Master-Regler (`Default 0 %` → bit-identischer Bypass), vier Detail-Reglern, Quick-Presets (`Off / Tight Studio / Warm Choir / Gospel Loose`) und Live-Anzeige (`Δms` / `Δct`) pro Stimme.
 
 #### WP-83 — Multi-Out pro Stimme (Separate Voice Outputs) ⬜
 `Bezug:` DPF/Host-Adapter, Poly-Engine · `Abhängig:` WP-70 · `Risiko:` mittel · `Live:` mittel · *(Priorität: später)*
@@ -1134,6 +1134,13 @@ durch, statt zeitlich verschmiert zu werden.
 - **Referenz-Aufnahmen vorhanden:** `datasets/Nicolas Whistle.wav` (~516–3609 Hz), `datasets/Nicolas Whistle Glide.wav` (~375–3188 Hz), `datasets/Nicolas Whistle Fast Riff.wav` (~328–2438 Hz).
 - **Geplanter Ansatz (erst messen, dann ändern):** `Pitch Max` auf `500..4000 Hz` erweitern (Default bleibt `1200 Hz`, alle Alt-Tests bit-identisch), harte 1200-Hz-Kappung in `pl_pitch_detect.c` auflösen und für hohe `Pitch Max` (> 1200 Hz) einen kurzen Hochton-Suchpfad mit höherer interner Abtastrate (24 oder 48 kHz) gegen die drei Pfeif-WAVs verifizieren.
 
+#### WP-87 — MPE-Unterstützung (MIDI-In & MIDI-Out inkl. aller Harmoniestimmen) ⬜
+`Bezug:` `pl_midi`, Poly-Engine, Harmonizer · `Abhängig:` WP-46, WP-81 · `Risiko:` mittel · `Live:` hoch
+**Ziel:** Vollständige MIDI Polyphonic Expression (MPE) sowohl am Eingang als auch am Ausgang, um fließende Pitch-Bewegungen ohne enge Standard-Pitch-Bend-Grenzen zu steuern und mehrstimmige Harmonien direkt als MPE-MIDI an externe Synthesizer weiterzugeben.
+- **MPE-In:** Kanal-gebundene Noten auf MPE-Member-Kanälen (2..16) mit eigenem weitem Pitch-Bend pro Stimme (Standard ±48 st, konfigurierbar), Channel Pressure und CC74 (Slide/Timbre) pro Stimme statt globalem Pitch-Bend.
+- **MPE-Out:** Umschaltbarer MIDI-Out-Modus (`Mono Pitch` vs. `MPE All Voices`), der neben der erkannten Eingangs-Tonhöhe auch **alle generierten Harmonie-/Chorstimmen** (inkl. laufendem Pitch-Glide/Vibrato/Humanize-Drift) sauber auf eigenen MPE-Kanälen mit weitem Pitch-Bend ausgibt.
+- **Klärungsbedarf vor der Planung:** MPE-Zone (Lower Zone Kanal 1 Master / 2..16 Member), RPN-0-Pitch-Bend-Range-Handshake, Kanal-Allokation und Voice-Stealing bei 8 Stimmen.
+
 ## 5. Feature-Fahrplan
 
 | Nutzerstory | Pakete | Akzeptanzkriterium |
@@ -1152,6 +1159,7 @@ durch, statt zeitlich verschmiert zu werden.
 | Sidechain-Anchored MIDI Chords — WP-84 ⬜ | WP-84 | `Input 2` (z. B. Bass) + Sidechain-Offset dient als dynamischer Anker für `MIDI Poly`-Akkorde relativ zur `Root Note` (`target = input2 + sidechainOffset + (midiNote - rootNote) + pitchOffset`). |
 | Multi-Res FFT & Phase Vocoder: 4–8-Stimmen-Dropouts / Hop-Burst — WP-85 ⬜ | WP-85 | Bei Quantum 128 keine Dropouts in `Multi-Res FFT` (4 Stimmen, 4096/4x) und `Phase Vocoder` (8 Stimmen, 2048, Formant Preserve) durch Hop-Staggering und geteilte Analyse-FFT. |
 | High-Pitch- & Pfeif-Erkennung bis 4 kHz — WP-86 ⬜ | WP-86 | Oktavstabile Tonhöhenerkennung bis 4000 Hz (`Pitch Max` bis 4 kHz, verifiziert gegen die 3 Pfeif-WAVs), Default `1200 Hz` hält Gesangs-/Bass-Tests bit-identisch. |
+| MPE-Unterstützung (MIDI-In & MIDI-Out aller Stimmen) — WP-87 ⬜ | WP-87 | MPE-In (eigener weiter Pitch-Bend/CC74/Pressure pro Stimme) und optionaler MPE-Out für alle generierten Harmoniestimmen auf eigenen Member-Kanälen. |
 
 ## 6. Backlog/Später
 
@@ -1270,8 +1278,9 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-76 | Neural Transient Trigger (Phase Vocoder Phase-Lock) | ⬜ | F3, F8 |
 | WP-80 | Cleanup und Namenskonventionen | ⬜ | F10, F12, F9 |
 | WP-81 | Diatonischer Harmonizer & MIDI-Akkorderkennung (WP-81a–g ✅) | ✅️ | F3, Poly |
-| WP-82 | Voice-Humanizing (Mikro-Timing) | ⬜ | Poly, Mix |
+| WP-82 | Voice-Humanizing (Mikro-Timing, Drift, Onset-Scoop) | 🚧 | Poly, Mix |
 | WP-83 | Multi-Out pro Stimme | ⬜ | DPF, Poly |
 | WP-84 | Sidechain-Anchored MIDI Chords (Input 2 + MIDI) | ⬜ | F3, Poly |
 | WP-85 | Multi-Res FFT & Phase Vocoder: Hop-Burst & geteilte Analyse | ⬜ | Vocoder, Multi-Res, RT |
 | WP-86 | High-Pitch- & Pfeif-Erkennung bis 4 kHz | ⬜ | `pl_pitch_detect`, WP-62 |
+| WP-87 | MPE-Unterstützung (MIDI-In & MIDI-Out aller Stimmen) | ⬜ | `pl_midi`, Poly, WP-81 |
