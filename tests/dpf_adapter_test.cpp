@@ -733,7 +733,8 @@ void testDpf8HarmonyLegato()
                         std::sin(phase + inc * static_cast<double>(i)));
             phase = std::fmod(phase + inc * static_cast<double>(kBlock), twoPi);
 
-            plugin.testService();
+            /* Kein service() innerhalb des RT-Guards: die Konfiguration steht
+             * nach dem Warm-up, der Audio-Pfad muss allokationsfrei sein. */
             plugin.testRun(ip, op, kBlock, nullptr, 0, nullptr, 0, &nOut);
 
             for (int i = 0; i < kBlock; ++i)
