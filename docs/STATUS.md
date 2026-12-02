@@ -1,10 +1,46 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-12-01
+**Datum:** 2026-12-02
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
+
+---
+
+## Paket I.3 & I.4 — Studio-Englisch, Live-Stimmenlinien, Ergonomie & Studio-Header (2026-12-02)
+
+Umsetzung von [`PLAN_PACKAGE_I3_UI_ENGLISH_UX.md`](PLAN_PACKAGE_I3_UI_ENGLISH_UX.md),
+[`PLAN_PACKAGE_I4_UI_INTERACTION_VOICES.md`](PLAN_PACKAGE_I4_UI_INTERACTION_VOICES.md) und
+[`PLAN_PACKAGE_I4B_UI_POLISH_HEADER.md`](PLAN_PACKAGE_I4B_UI_POLISH_HEADER.md)
+(gemergt nach `main`, Audio-Goldens bit-identisch):
+
+- **Studio-Englisch & Parameter-Benennung (`f498c45`):** Einheitliche englische
+  DPF-Oberfläche und saubere Fachnamen direkt in `src/core/pl_params.c`
+  (`Pitch Mode`, `MIDI Tracking` mit `Target Note / Relative / Fixed Root`,
+  `Root Note`, `Voice Gain` mit `1/N / 1/sqrt(N) / Auto AGC`, `Pitch Engine`,
+  `Formant` mit `Off / Preserve / Flatten`, `Formant Lock / Depth`,
+  `Tuning (A4)`, `YIN Threshold`, `Tracking Smoothing`) bei 100 % unveränderten
+  IDs und Choice-Indizes; `tests/baseline/params_golden.txt` und
+  `docs/PARAMETERS.md` synchronisiert.
+- **Einklappbares Deck & Piano-Roll-Clipping (`f498c45`, `1de7c26`, `3cc5c03`):**
+  Unteres Deck per Chevron-Button oder Doppelklick/Erneut-Klick auf aktiven Tab
+  einklappbar (+214 px Bühnenhöhe); Piano-Roll clippt Out-of-Range-Töne sauber
+  ohne Rand-Clamping, zeigt individuelle Live-Stimmenlinien inkl. Modulation
+  über das neue additive Atomic-Array `PL_UiState.voiceFactor[]` plus 4 farbige
+  Layer-Pills (`In 1`, `In 2`, `MIDI`, `Voices`), korrigierte Scrollbar- und
+  Mausrad-Richtung sowie 1:1 Touch-Drag-Scroll.
+- **Bedien-Ergonomie, Quick-Helps & NN-LPC-Lock (`1de7c26`, `3cc5c03`):**
+  Doppelklick-Reset auf allen Slidern, Pfeiltasten-Steuerung (`Ctrl` fein,
+  `Shift` grob), klick- und tastatur-editierbare Zahlenfelder (inkl. Notennamen
+  und Wegklick-Commit), 380-px-formatierte `?`-Popovers statt `[SWAP]`/`[UI]`-
+  Badges, direkte `<Motor> Parameters`-Kartentitel, klick-außerhalb-schließende
+  Help-/Matrix-Modals mit `×` oben rechts (ohne Scroll-Leak) sowie harter
+  `LPC Order = 64 (NN)`-Lock bei aktivem NN-Formantmodell.
+- **Einheitlicher Studio-Header & DSP-Auslastung (`3cc5c03`):** Vier gleich
+  hohe 34-px-Kacheln (`SR | LATENCY | DSP | OUT`) inkl. echtzeitsicherer
+  Audio-Thread-DSP-Lastmessung (`steady_clock` + relaxed Atomic, 0 RT-Guard-
+  Verstöße).
 
 ---
 
