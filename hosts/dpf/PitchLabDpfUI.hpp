@@ -135,9 +135,17 @@ private:
     int  editBoxParam_ = -1;
     char editBoxBuf_[48] = {};
     bool editBoxJustOpened_ = false;
+    /* Paket I.4b: after a double-click reset the slider must not drag the
+     * value back while the mouse button is still held. This holds the reset
+     * parameter until the left button is released. */
+    int  sliderResetSuppressParam_ = -1;
     int  chainActive_ = 3;       /* Engine card initially highlighted */
     bool helpOpen_ = false;
     bool matrixOpen_ = false;
+    /* Paket I.4b: 1-frame guard so the opening click never dismisses the
+     * modal via the new click-outside handler. */
+    bool helpJustOpened_ = false;
+    bool matrixJustOpened_ = false;
     int  helpTab_ = DeckEngine;
 
     double swapFlashUntil_ = 0.0;

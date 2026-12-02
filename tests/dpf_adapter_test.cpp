@@ -225,6 +225,11 @@ void testDpf2AudioMidi()
     check(pl_rt_guard_violation_count() == 0,
           "0 RT-Guard-Verstoesse im Audio-Pfad");
 
+    /* Paket I.4b: the DSP-load telemetry must stay finite and non-negative. */
+    const float dspLoad = plugin.telemetry().getDspLoad();
+    check(std::isfinite(dspLoad) && dspLoad >= 0.0f,
+          "DSP-Last endlich und >= 0 (DPF2)");
+
     if (pl_rt_guard_mechanism_available() == 0)
         std::printf("  HINWEIS: RT-Guard ohne Trap gebaut (PL_RT_CHECK=OFF)\n");
 }
@@ -456,6 +461,11 @@ void testDpf5PreviewTelemetry()
     plugin.testService();
     check(pl_rt_guard_violation_count() == 0,
           "0 RT-Guard-Verstoesse (Preview + Telemetrie)");
+
+    /* Paket I.4b: DSP-load telemetry stays finite and non-negative. */
+    const float dspLoad = plugin.telemetry().getDspLoad();
+    check(std::isfinite(dspLoad) && dspLoad >= 0.0f,
+          "DSP-Last endlich und >= 0 (DPF5)");
 }
 
 // ---------------------------------------------------------------------------

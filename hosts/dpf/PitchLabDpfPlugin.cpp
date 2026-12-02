@@ -366,6 +366,7 @@ void PitchLabDpfPlugin::activate()
 
     {
         std::lock_guard<std::mutex> lock(controlMutex);
+        dspLoadSmoothed_ = 0.0f;
         prepareCore(sr, block);
     }
     startServiceThread();
@@ -383,6 +384,7 @@ void PitchLabDpfPlugin::sampleRateChanged(double newSampleRate)
     if (!(newSampleRate > 0.0))
         return;
     std::lock_guard<std::mutex> lock(controlMutex);
+    dspLoadSmoothed_ = 0.0f;
     sampleRate = newSampleRate;
     prepareCore(sampleRate, maxBlock);
 }
@@ -636,8 +638,34 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
 void PitchLabDpfPlugin::run(const float** inputs, float** outputs, uint32_t frames,
                             const MidiEvent* midiEvents, uint32_t midiEventCount)
 {
+    /* Paket I.4b: realtime-safe DSP load measurement, only while the editor is
+     * visible (zero overhead when closed). steady_clock uses the Linux vDSO
+     * (CLOCK_MONOTONIC), so this is allocation- and lock-free. */
+    const bool measure = bridge.isUiVisible() && frames > 0u;
+    const auto t0 = measure ? std::chrono::steady_clock::now()
+                            : std::chrono::steady_clock::time_point{};
+
     processCore(inputs, outputs, frames, midiEvents, midiEventCount,
                 &PitchLabDpfPlugin::sinkWriteMidi, this);
+
+    if (measure)
+    {
+        const auto t1 = std::chrono::steady_clock::now();
+        const double elapsedSec =
+            std::chrono::duration<double>(t1 - t0).count();
+        const double sr = std::max(8000.0, getSampleRate());
+        const double budgetSec = static_cast<double>(frames) / sr;
+        const float instPct = (budgetSec > 0.0)
+            ? static_cast<float>(
+                  std::min(200.0, 100.0 * elapsedSec / budgetSec))
+            : 0.0f;
+        /* Fast attack (~50 ms), calm release (~350 ms) so spikes are
+         * readable without flickering. */
+        const double tau = (instPct > dspLoadSmoothed_) ? 0.05 : 0.35;
+        const float alpha = static_cast<float>(1.0 - std::exp(-budgetSec / tau));
+        dspLoadSmoothed_ += (instPct - dspLoadSmoothed_) * alpha;
+        bridge.publishDspLoad(dspLoadSmoothed_);
+    }
 
     /* DPF documents setLatency() for the constructor, activate() and run();
      * run() is therefore the single reporting point. */

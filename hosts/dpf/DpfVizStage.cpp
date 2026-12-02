@@ -753,6 +753,17 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
 
     const float h = kbdMax.y - kbdMin.y;
 
+    /* The note height is fixed, so a taller stage reveals more notes instead
+     * of stretching the keyboard. 16 px per white key keeps the density of
+     * the two-octave view and grows steplessly: 24 semitones at 230 px,
+     * ~36 at 340 px. */
+    const int fullLo = 24, fullHi = 96;
+    const float kWhiteKeyPx = 16.0f;
+    int visibleSemis = static_cast<int>(std::lround(
+        (h * 12.0f / 7.0f) / kWhiteKeyPx));
+    visibleSemis = std::max(12, std::min(fullHi - fullLo, visibleSemis));
+    const int scrollSpan = std::max(1, (fullHi - fullLo) - visibleSemis);
+
     /* The visible pitch window is scrollable over C1..C7. The wheel and the
      * scrollbar on the right move the window, so the keyboard is not limited
      * to the current C3..C5 view. */
@@ -765,19 +776,15 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         && ImGui::IsMouseHoveringRect(ImVec2(pos.x, pos.y),
                                       ImVec2(pos.x + size.x, pos.y + size.y)))
     {
-        pitchScroll_ = clampf(pitchScroll_ - io.MouseWheel * 0.04f, 0.0f, 1.0f);
+        /* Paket I.4b: wheel UP moves toward higher notes; ~4 semitones per
+         * notch instead of the old, extremely slow 0.04 of the whole range. */
+        if (io.MouseWheel != 0.0f)
+        {
+            const float step = 4.0f / static_cast<float>(scrollSpan);
+            pitchScroll_ = clampf(pitchScroll_ + io.MouseWheel * step,
+                                  0.0f, 1.0f);
+        }
     }
-
-    /* The note height is fixed, so a taller stage reveals more notes instead
-     * of stretching the keyboard. 16 px per white key keeps the density of
-     * the two-octave view and grows steplessly: 24 semitones at 230 px,
-     * ~36 at 340 px. */
-    const int fullLo = 24, fullHi = 96;
-    const float kWhiteKeyPx = 16.0f;
-    int visibleSemis = static_cast<int>(std::lround(
-        (h * 12.0f / 7.0f) / kWhiteKeyPx));
-    visibleSemis = std::max(12, std::min(fullHi - fullLo, visibleSemis));
-    const int scrollSpan = std::max(1, (fullHi - fullLo) - visibleSemis);
     int loNote = fullLo + static_cast<int>(std::lround(
         clampf(pitchScroll_, 0.0f, 1.0f) * static_cast<float>(scrollSpan)));
     if (loNote > fullHi - visibleSemis)
@@ -1041,14 +1048,43 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
 
     dl->PopClipRect();
 
+    /* Paket I.4b: 1:1 drag-to-scroll directly on the Piano-Roll timeline.
+     * The keyboard (kbdMin..kbdMax) stays reserved for note auditioning and
+     * the scrollbar (sbMin..sbMax) remains the direct grab handle. */
+    ImGui::PushID("pitchTimelineDrag");
+    ImGui::SetCursorScreenPos(tlMin);
+    ImGui::InvisibleButton("##drag", ImVec2(tlMax.x - tlMin.x, h));
+    if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+    if (ImGui::IsItemActivated())
+    {
+        pitchDragStartY_ = io.MousePos.y;
+        pitchDragStartScroll_ = pitchScroll_;
+    }
+    if (ImGui::IsItemActive())
+    {
+        const float dy = io.MousePos.y - pitchDragStartY_;
+        const float pxPerSemi =
+            std::max(1.0f, trr.h / static_cast<float>(visibleSemis));
+        const float dSemis = dy / pxPerSemi;
+        /* Touch-scroll: dragging DOWN pulls the pitch roll down, revealing
+         * HIGHER notes. */
+        pitchScroll_ = clampf(pitchDragStartScroll_
+                              + dSemis / static_cast<float>(scrollSpan),
+                              0.0f, 1.0f);
+    }
+    ImGui::PopID();
+
     /* Vertical scrollbar for the visible C1..C7 pitch window. */
     {
         const float trackH = h;
         const float thumbH = std::max(24.0f,
             trackH * static_cast<float>(visibleSemis)
             / static_cast<float>(fullHi - fullLo));
+        /* Paket I.4b: thumb at the TOP for high notes (pitchScroll_ == 1),
+         * at the BOTTOM for low notes (pitchScroll_ == 0). */
         const float thumbY = sbMin.y
-            + (trackH - thumbH) * clampf(pitchScroll_, 0.0f, 1.0f);
+            + (trackH - thumbH) * (1.0f - clampf(pitchScroll_, 0.0f, 1.0f));
         panel(dl, sbMin, sbMax, t.bgInput, t.border, 3.0f, 1.0f);
         dl->AddRectFilled(ImVec2(sbMin.x + 2.0f, thumbY),
                           ImVec2(sbMax.x - 2.0f, thumbY + thumbH),
@@ -1061,7 +1097,7 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         {
             const float rel = (io.MousePos.y - sbMin.y - thumbH * 0.5f)
                             / std::max(1.0f, trackH - thumbH);
-            pitchScroll_ = clampf(rel, 0.0f, 1.0f);
+            pitchScroll_ = clampf(1.0f - rel, 0.0f, 1.0f);
         }
         ImGui::PopID();
     }

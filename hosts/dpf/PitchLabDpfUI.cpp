@@ -14,6 +14,9 @@
 #include "DistrhoUI.hpp"
 #include "OpenGL.hpp"
 #include "imgui_impl_opengl3.h"
+/* Paket I.4b: ClearActiveID() lives in the internal API; used to end a
+ * slider drag right after a double-click reset. */
+#include "imgui_internal.h"
 
 #include "DpfUiStyle.hpp"
 #include "pl_beatbox_sep.h"
@@ -633,13 +636,19 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
     drawParamLabel(index, rowPos, labelW);
 
     char shown[48] = {};
+    /* Paket I.4b: after a double-click reset the slider stays suppressed
+     * until the left mouse button is released, so the still-held drag cannot
+     * snap the value back to the cursor. */
+    const bool sliderSuppressed = (sliderResetSuppressParam_ == index);
     ImGui::SetCursorScreenPos(ImVec2(controlX, rowPos.y));
     ImGui::SetNextItemWidth(controlW);
     if (d->type == PL_PARAM_INT)
     {
         int v = lpcLocked ? 64 : static_cast<int>(std::lround(values[index]));
         if (ImGui::SliderInt("##v", &v, static_cast<int>(d->min),
-                             static_cast<int>(d->max), ""))
+                             static_cast<int>(d->max), "",
+                             ImGuiSliderFlags_NoInput)
+            && !sliderSuppressed)
         {
             setParamValue(index, static_cast<float>(v));
         }
@@ -658,7 +667,9 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
     {
         float v = values[index];
         if (ImGui::SliderFloat("##v", &v, static_cast<float>(d->min),
-                               static_cast<float>(d->max), ""))
+                               static_cast<float>(d->max), "",
+                               ImGuiSliderFlags_NoInput)
+            && !sliderSuppressed)
         {
             setParamValue(index, v);
         }
@@ -674,19 +685,26 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
     const bool activated = ImGui::IsItemActivated();
     const bool focused = ImGui::IsItemFocused();
     const bool deactivated = ImGui::IsItemDeactivatedAfterEdit();
+    const bool doubleClicked =
+        en
+        && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
+        && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
     if (activated || focused)
         focusedSliderParam_ = index;
-    if (activated)
+    /* The double-click path opens and closes its own host edit bracket, so the
+     * activation of the second click must not open a second one. */
+    if (activated && !doubleClicked)
         beginParamEdit(index);
-    if (deactivated)
+    if (deactivated && !doubleClicked)
         endParamEdit(index);
-    if (en && ImGui::IsItemHovered()
-        && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+    if (doubleClicked)
     {
         beginParamEdit(index);
         setParamValue(index, static_cast<float>(d->def));
         endParamEdit(index);
         focusedSliderParam_ = index;
+        sliderResetSuppressParam_ = index;
+        ImGui::ClearActiveID();
     }
     if (focusedSliderParam_ == index)
         dl->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
@@ -751,6 +769,7 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
     {
         ImGui::SetCursorScreenPos(bmin);
         ImGui::SetNextItemWidth(boxW);
+        const bool openedThisFrame = editBoxJustOpened_;
         if (editBoxJustOpened_)
         {
             ImGui::SetKeyboardFocusHere();
@@ -760,14 +779,21 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
             "##valedit", editBoxBuf_, sizeof(editBoxBuf_),
             ImGuiInputTextFlags_EnterReturnsTrue
                 | ImGuiInputTextFlags_AutoSelectAll);
-        const bool deactivatedEdit = ImGui::IsItemDeactivatedAfterEdit();
+        const bool deactivatedEdit = ImGui::IsItemDeactivated();
+        /* Paket I.4b: clicking the dark ImDrawList background outside the
+         * text field must commit the typed value and close the box. */
+        const bool clickedOutside =
+            !openedThisFrame
+            && !ImGui::IsItemHovered()
+            && (ImGui::IsMouseClicked(ImGuiMouseButton_Left)
+                || ImGui::IsMouseClicked(ImGuiMouseButton_Right));
         const bool escaped = ImGui::IsKeyPressed(ImGuiKey_Escape);
         if (escaped)
         {
             editBoxParam_ = -1;
             editBoxJustOpened_ = false;
         }
-        else if (submitted || deactivatedEdit)
+        else if (submitted || deactivatedEdit || clickedOutside)
         {
             float parsed = 0.0f;
             bool ok = false;
@@ -806,6 +832,8 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
                 endParamEdit(index);
             }
             editBoxParam_ = -1;
+            if (clickedOutside)
+                ImGui::ClearActiveID();
         }
     }
     else
@@ -1046,13 +1074,25 @@ void PitchLabDpfUI::drawHeader(ImVec2 pos, ImVec2 size)
           3.0f, 1.0f);
 
     /* Brand. */
-    const ImVec2 mark(pos.x + kBandPadX, pos.y + 10.0f);
+    const ImVec2 mark(pos.x + kBandPadX, pos.y + 11.0f);
     panel(dl, mark, ImVec2(mark.x + 28.0f, mark.y + 28.0f), ac(t.cyan, 0.12f),
           t.cyan, 3.0f, 1.0f);
     text(dl, ImVec2(mark.x + 8.0f, mark.y + 7.0f), t.cyan, "PL", 12.0f, monoFont());
     text(dl, ImVec2(mark.x + 38.0f, pos.y + 8.0f), t.text, "PitchLab", 15.0f);
-    text(dl, ImVec2(mark.x + 38.0f, pos.y + 27.0f), t.textSecond,
+    text(dl, ImVec2(mark.x + 38.0f, pos.y + 28.0f), t.textSecond,
          "Modular Realtime Pitch & Harmonizer Lab", 10.0f);
+
+    /* Paket I.4b: the build tag sits right next to the wordmark and is hidden
+     * on narrow windows so it never crowds the telemetry tiles. */
+    if (size.x >= 860.0f)
+    {
+        char build[64];
+        std::snprintf(build, sizeof(build), "v%s · %.8s", PL_BUILD_VERSION,
+                      PL_BUILD_GIT_HASH);
+        const float vx = mark.x + 38.0f + textWidth("PitchLab", 15.0f) + 10.0f;
+        text(dl, ImVec2(vx, pos.y + 12.0f), t.textMuted, build, 9.5f,
+             monoFont());
+    }
 
     const double sr = (plugin != nullptr) ? plugin->uiSampleRate() : 48000.0;
     const uint32_t lat = (plugin != nullptr) ? plugin->uiReportedLatency() : 0u;
@@ -1062,71 +1102,124 @@ void PitchLabDpfUI::drawHeader(ImVec2 pos, ImVec2 size)
     const double bbMs = (sr > 0.0) ? (1000.0 * static_cast<double>(bbSmp) / sr) : 0.0;
     const double engMs = std::max(0.0, totalMs - bbMs);
 
-    char srTxt[48];
-    char latTxt[128];
-    char latSub[96];
-    std::snprintf(srTxt, sizeof(srTxt), "SR %.1f kHz", sr / 1000.0);
-    std::snprintf(latTxt, sizeof(latTxt), "Latency %.1f ms", totalMs);
-    std::snprintf(latSub, sizeof(latSub), "(eng %.1f + bb %.1f ms)", engMs, bbMs);
+    /* Paket I.4b: uniform 34 px telemetry tiles, right to left:
+     * OUT | DSP | LATENCY | SR. */
+    const float tileY   = pos.y + 8.0f;
+    const float tileH   = 34.0f;
+    const float tileGap = 8.0f;
+    const float inner   = 10.0f;
+    float tx = pos.x + size.x - kBandPadX;
 
-    const float rightX = pos.x + size.x - kBandPadX;
-    float x = rightX;
-
-    if (size.x > 900.0f)
+    /* Tile 4 - OUT (stereo peak meter). */
     {
-        char build[96];
-        std::snprintf(build, sizeof(build), "v%s · %.8s%s", PL_BUILD_VERSION,
-                      PL_BUILD_GIT_HASH, PL_BUILD_GIT_DIRTY ? " dirty" : "");
-        textRight(dl, ImVec2(rightX, pos.y + 19.0f), t.textMuted, build, 9.5f,
-                  monoFont());
-        x = rightX - textWidth(build, 9.5f, monoFont()) - 14.0f;
-    }
-
-    /* Stereo OUT mini meter (peak is mono; draw both bars). */
-    {
+        const float w = 88.0f;
+        const ImVec2 mn(tx - w, tileY);
+        const ImVec2 mx(tx, tileY + tileH);
+        panel(dl, mn, mx, t.bgInput, t.border, 3.0f, 1.0f);
         const float peak = (plugin != nullptr)
             ? clampf(plugin->telemetry().getPeakOut(), 0.0f, 1.0f) : 0.0f;
-        const float mw = 52.0f;
-        text(dl, ImVec2(x - mw, pos.y + 9.0f), t.textMuted, "OUT", 9.0f, monoFont());
-        meter(dl, ImVec2(x - mw, pos.y + 23.0f), ImVec2(x - mw + mw - 2.0f, pos.y + 29.0f),
-              peak, t.emerald, t.bgInput, false);
-        meter(dl, ImVec2(x - mw, pos.y + 31.0f), ImVec2(x - mw + mw - 2.0f, pos.y + 37.0f),
-              peak, t.emerald, t.bgInput, false);
-        x -= mw + 12.0f;
+        const bool clip = peak > 0.98f;
+        char peakTxt[24];
+        if (peak <= 1.0e-5f)
+            std::snprintf(peakTxt, sizeof(peakTxt), "-inf");
+        else if (clip)
+            std::snprintf(peakTxt, sizeof(peakTxt), "CLIP");
+        else
+            std::snprintf(peakTxt, sizeof(peakTxt), "%.0f dB", linearToDb(peak));
+        text(dl, ImVec2(mn.x + inner, tileY + 4.0f), t.textMuted, "OUT",
+             8.5f, monoFont());
+        textRight(dl, ImVec2(mx.x - inner, tileY + 4.0f),
+                  clip ? t.rose : t.textMuted, peakTxt, 8.5f, monoFont());
+        const float barL = mn.x + inner;
+        const float barR = mx.x - inner;
+        meter(dl, ImVec2(barL, tileY + 18.0f), ImVec2(barR, tileY + 22.0f),
+              peak, clip ? t.rose : t.emerald, t.bgElevated, false);
+        meter(dl, ImVec2(barL, tileY + 24.0f), ImVec2(barR, tileY + 28.0f),
+              peak, clip ? t.rose : t.emerald, t.bgElevated, false);
+        tx -= w + tileGap;
     }
 
-    /* SWAP 15 ms flash. */
+    /* Tile 3 - DSP load with colour-coded bar. */
+    {
+        const float w = 92.0f;
+        const ImVec2 mn(tx - w, tileY);
+        const ImVec2 mx(tx, tileY + tileH);
+        panel(dl, mn, mx, t.bgInput, t.border, 3.0f, 1.0f);
+        const float pct = (plugin != nullptr)
+            ? clampf(plugin->telemetry().getDspLoad(), 0.0f, 999.0f) : 0.0f;
+        const ImU32 col = (pct > 80.0f) ? t.rose
+                        : ((pct >= 50.0f) ? t.amber : t.emerald);
+        char pctTxt[24];
+        std::snprintf(pctTxt, sizeof(pctTxt), "%.0f%%", pct);
+        text(dl, ImVec2(mn.x + inner, tileY + 4.0f), t.textMuted, "DSP",
+             8.5f, monoFont());
+        textRight(dl, ImVec2(mx.x - inner, tileY + 4.0f), col, pctTxt,
+                  9.5f, monoFont());
+        const float barL = mn.x + inner;
+        const float barR = mx.x - inner;
+        const float barY = tileY + 20.0f;
+        dl->AddRectFilled(ImVec2(barL, barY), ImVec2(barR, barY + 6.0f),
+                          t.bgElevated, 2.0f);
+        const float fillW = (barR - barL) * clampf(pct / 100.0f, 0.0f, 1.0f);
+        if (fillW > 0.5f)
+            dl->AddRectFilled(ImVec2(barL, barY),
+                              ImVec2(barL + fillW, barY + 6.0f), col, 2.0f);
+        if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(mn, mx))
+            ImGui::SetTooltip("Audio-thread CPU load relative to host buffer "
+                              "budget (green <50%%, amber 50-80%%, red >80%%).");
+        tx -= w + tileGap;
+    }
+
+    /* Tile 2 - LATENCY (engine + beatbox breakdown). */
+    {
+        const float w = 128.0f;
+        const ImVec2 mn(tx - w, tileY);
+        const ImVec2 mx(tx, tileY + tileH);
+        panel(dl, mn, mx, t.bgInput, t.border, 3.0f, 1.0f);
+        char split[32];
+        if (bb > 0)
+            std::snprintf(split, sizeof(split), "%.0f+%.0f", engMs, bbMs);
+        else
+            std::snprintf(split, sizeof(split), "%u smp", lat);
+        char totalTxt[32];
+        std::snprintf(totalTxt, sizeof(totalTxt), "%.1f ms", totalMs);
+        text(dl, ImVec2(mn.x + inner, tileY + 4.0f), t.textMuted, "LATENCY",
+             8.5f, monoFont());
+        textRight(dl, ImVec2(mx.x - inner, tileY + 4.0f), t.textMuted, split,
+                  8.5f, monoFont());
+        text(dl, ImVec2(mn.x + inner, tileY + 17.0f), t.text, totalTxt, 11.0f,
+             monoFont());
+        if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(mn, mx))
+            ImGui::SetTooltip("Total: %.1f ms (%u smp) — Engine %.1f ms + "
+                              "Beatbox %.1f ms", totalMs, lat, engMs, bbMs);
+        tx -= w + tileGap;
+    }
+
+    /* Tile 1 - SR. */
+    {
+        const float w = 86.0f;
+        const ImVec2 mn(tx - w, tileY);
+        const ImVec2 mx(tx, tileY + tileH);
+        panel(dl, mn, mx, t.bgInput, t.border, 3.0f, 1.0f);
+        char srTxt[32];
+        std::snprintf(srTxt, sizeof(srTxt), "%.1f kHz", sr / 1000.0);
+        text(dl, ImVec2(mn.x + inner, tileY + 4.0f), t.textMuted, "SR",
+             8.5f, monoFont());
+        text(dl, ImVec2(mn.x + inner, tileY + 17.0f), t.text, srTxt, 11.0f,
+             monoFont());
+        tx -= w;
+    }
+
+    /* Transient SWAP 15 ms flash, 8 px left of the SR tile. */
     if (nowSeconds() < swapFlashUntil_)
     {
         const float a = 0.55f + 0.45f * static_cast<float>(
             0.5 + 0.5 * std::sin(nowSeconds() * 22.0));
         const float bw = textWidth("SWAP 15 ms", 10.5f, monoFont()) + 10.0f;
-        const ImVec2 bmin(x - bw, pos.y + 13.0f);
+        const ImVec2 bmin(tx - tileGap - bw,
+                          tileY + (tileH - 22.0f) * 0.5f);
         badge(dl, bmin, "SWAP 15 ms", ac(t.amber, a), ac(t.amber, 0.16f),
               ac(t.amber, 0.55f), 22.0f);
-        x -= bw + 8.0f;
-    }
-
-    /* Latency pill: 32 px high so the two text rows have 4 px breathing room. */
-    {
-        const float w = std::max(textWidth(latTxt, 10.5f, monoFont()),
-                                 textWidth(latSub, 9.0f, monoFont())) + 20.0f;
-        const ImVec2 p(x - w, pos.y + 8.0f);
-        panel(dl, p, ImVec2(p.x + w, p.y + 32.0f), t.bgInput, t.border, 2.0f, 1.0f);
-        text(dl, ImVec2(p.x + 10.0f, p.y + 4.0f), t.text, latTxt, 10.5f,
-             monoFont());
-        text(dl, ImVec2(p.x + 10.0f, p.y + 18.0f), t.textMuted, latSub, 9.0f,
-             monoFont());
-        x -= w + 8.0f;
-    }
-
-    /* Sample-rate pill. */
-    {
-        const float w = textWidth(srTxt, 10.5f, monoFont()) + 20.0f;
-        const ImVec2 p(x - w, pos.y + 12.0f);
-        panel(dl, p, ImVec2(p.x + w, p.y + 24.0f), t.bgInput, t.border, 2.0f, 1.0f);
-        text(dl, ImVec2(p.x + 10.0f, p.y + 6.0f), t.textSecond, srTxt, 10.5f,
-             monoFont());
     }
 }
 
@@ -1605,7 +1698,10 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
         float bx = pos.x + size.x - kBandPadX - 28.0f - 6.0f - mw;
         if (segButton(dl, "##matrix", ImVec2(bx, ty), ImVec2(mw, 26.0f),
                       matrixLabel, false, t.cyan))
+        {
             matrixOpen_ = true;
+            matrixJustOpened_ = true;
+        }
         if (!narrow)
         {
             const float ix = bx + 8.0f;
@@ -1621,6 +1717,7 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
         {
             helpTab_ = deckTab_;
             helpOpen_ = true;
+            helpJustOpened_ = true;
         }
         ImGui::PopID();
     }
@@ -2036,6 +2133,11 @@ void PitchLabDpfUI::drawHelpModal()
     if (helpOpen_ && !ImGui::IsPopupOpen("Help##helpModal"))
         ImGui::OpenPopup("Help##helpModal");
 
+    /* Paket I.4b: one-frame guard so the opening click does not immediately
+     * count as a click outside the fresh modal. */
+    const bool justOpened = helpJustOpened_;
+    helpJustOpened_ = false;
+
     const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     const ImVec2 disp = ImGui::GetIO().DisplaySize;
     const float mw = std::min(600.0f, disp.x - 40.0f);
@@ -2045,18 +2147,19 @@ void PitchLabDpfUI::drawHelpModal()
     ImGui::PushStyleColor(ImGuiCol_PopupBg, toVec4(t.bgPanel));
     ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.borderStrong));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 16.0f));
-    if (ImGui::BeginPopupModal("Help##helpModal", nullptr,
-                               ImGuiWindowFlags_NoResize))
+    if (ImGui::BeginPopupModal("Help##helpModal", &helpOpen_,
+                               ImGuiWindowFlags_NoResize
+                                   | ImGuiWindowFlags_NoMove))
     {
         ImGui::TextColored(toVec4(t.cyan), "Help: %s", tabName(helpTab_));
         ImGui::TextColored(toVec4(t.textSecond), "%s", tabHelpSummary(helpTab_));
         ImGui::Dummy(ImVec2(0.0f, 4.0f));
         ImGui::Separator();
         ImGui::Dummy(ImVec2(0.0f, 6.0f));
-        /* Height is taken from the remaining space so the body never overlaps
-         * the Close button below it. */
+        /* Paket I.4b: the bottom Close button is gone, so the body reclaims
+         * that height and only keeps a clean 16 px bottom padding. */
         const float bodyH = std::max(120.0f,
-                                     ImGui::GetContentRegionAvail().y - 52.0f);
+                                     ImGui::GetContentRegionAvail().y - 16.0f);
         ImGui::BeginChild("##helpBody", ImVec2(0.0f, bodyH), false);
         /* Paket I.4: clean 12 px right gutter so cards never touch the
          * scrollbar. */
@@ -2223,8 +2326,19 @@ void PitchLabDpfUI::drawHelpModal()
         }
 
         ImGui::EndChild();
-        ImGui::Dummy(ImVec2(0.0f, 8.0f));
-        if (ImGui::Button("Close", ImVec2(140.0f, 28.0f)))
+
+        /* Paket I.4b: the title-bar × (p_open) plus click-outside and Escape
+         * close the modal; the old bottom Close button is removed. */
+        const ImVec2 wpos = ImGui::GetWindowPos();
+        const ImVec2 wsize = ImGui::GetWindowSize();
+        const bool clickedOutside =
+            !justOpened
+            && (ImGui::IsMouseClicked(ImGuiMouseButton_Left)
+                || ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+            && !ImGui::IsMouseHoveringRect(
+                   wpos, ImVec2(wpos.x + wsize.x, wpos.y + wsize.y), false);
+        const bool escaped = ImGui::IsKeyPressed(ImGuiKey_Escape);
+        if (!helpOpen_ || clickedOutside || escaped)
         {
             helpOpen_ = false;
             ImGui::CloseCurrentPopup();
@@ -2241,6 +2355,10 @@ void PitchLabDpfUI::drawMatrixModal()
     if (matrixOpen_ && !ImGui::IsPopupOpen("Parameter Matrix##matrixModal"))
         ImGui::OpenPopup("Parameter Matrix##matrixModal");
 
+    /* Paket I.4b: one-frame guard for the opening click. */
+    const bool justOpened = matrixJustOpened_;
+    matrixJustOpened_ = false;
+
     const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     const ImVec2 disp = ImGui::GetIO().DisplaySize;
     const float mw = std::min(880.0f, disp.x - 40.0f);
@@ -2250,8 +2368,9 @@ void PitchLabDpfUI::drawMatrixModal()
     ImGui::PushStyleColor(ImGuiCol_PopupBg, toVec4(t.bgPanel));
     ImGui::PushStyleColor(ImGuiCol_Border, toVec4(t.borderStrong));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 16.0f));
-    if (ImGui::BeginPopupModal("Parameter Matrix##matrixModal", nullptr,
-                               ImGuiWindowFlags_NoResize))
+    if (ImGui::BeginPopupModal("Parameter Matrix##matrixModal", &matrixOpen_,
+                               ImGuiWindowFlags_NoResize
+                                   | ImGuiWindowFlags_NoMove))
     {
         ImGui::TextColored(toVec4(t.cyan),
                            "Parameter Matrix (%d Host Parameters)", PL_PARAM_COUNT);
@@ -2267,8 +2386,9 @@ void PitchLabDpfUI::drawMatrixModal()
         }
         ImGui::Separator();
 
+        /* Paket I.4b: reclaimed Close-button height, clean bottom padding. */
         const float tableH = std::max(180.0f,
-                                      ImGui::GetContentRegionAvail().y - 48.0f);
+                                      ImGui::GetContentRegionAvail().y - 16.0f);
         if (ImGui::BeginTable("##matrix", 6,
                 ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                 ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp,
@@ -2331,8 +2451,18 @@ void PitchLabDpfUI::drawMatrixModal()
             ImGui::EndTable();
         }
 
-        ImGui::Dummy(ImVec2(0.0f, 8.0f));
-        if (ImGui::Button("Close", ImVec2(120.0f, 26.0f)))
+        /* Paket I.4b: × in the title bar, click-outside and Escape close the
+         * modal; no bottom Close button. */
+        const ImVec2 wpos = ImGui::GetWindowPos();
+        const ImVec2 wsize = ImGui::GetWindowSize();
+        const bool clickedOutside =
+            !justOpened
+            && (ImGui::IsMouseClicked(ImGuiMouseButton_Left)
+                || ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+            && !ImGui::IsMouseHoveringRect(
+                   wpos, ImVec2(wpos.x + wsize.x, wpos.y + wsize.y), false);
+        const bool escaped = ImGui::IsKeyPressed(ImGuiKey_Escape);
+        if (!matrixOpen_ || clickedOutside || escaped)
         {
             matrixOpen_ = false;
             ImGui::CloseCurrentPopup();
@@ -2349,6 +2479,11 @@ void PitchLabDpfUI::drawMatrixModal()
 void PitchLabDpfUI::buildUi()
 {
     ImGuiIO& io = ImGui::GetIO();
+
+    /* Paket I.4b: end the double-click reset suppression as soon as the mouse
+     * button is released. */
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        sliderResetSuppressParam_ = -1;
 
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(io.DisplaySize);
@@ -2402,7 +2537,7 @@ void PitchLabDpfUI::buildUi()
     dl->AddRectFilled(ImVec2(0.0f, 0.0f), win, t.bgOuter);
 
     const float pad = kOuterPad;
-    const float headerH = 48.0f;
+    const float headerH = 50.0f;
     const float chainH = 78.0f;
     const float quickH = 78.0f;
     const float gap = kSectionGap;

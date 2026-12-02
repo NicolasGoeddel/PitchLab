@@ -140,6 +140,8 @@ private:
     double sampleRate = 48000.0;
     uint32_t maxBlock = 512;
     bool prepared = false;
+    /* Paket I.4b: smoothed DSP load (audio thread only). */
+    float dspLoadSmoothed_ = 0.0f;
     std::vector<float> silentBuffer;
 
     DpfTelemetryBridge bridge;

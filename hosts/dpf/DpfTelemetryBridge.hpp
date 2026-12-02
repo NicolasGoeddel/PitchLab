@@ -50,6 +50,17 @@ public:
     float getPeakIn() const noexcept { return peakInDb.load(std::memory_order_relaxed); }
     float getPeakOut() const noexcept { return peakOutDb.load(std::memory_order_relaxed); }
 
+    /* Audio thread: publish the measured DSP load (percent of the host block
+     * budget). A single relaxed atomic store, allocation- and lock-free. */
+    void publishDspLoad(float pct) noexcept
+    {
+        dspLoadPct.store(pct, std::memory_order_relaxed);
+    }
+    float getDspLoad() const noexcept
+    {
+        return dspLoadPct.load(std::memory_order_relaxed);
+    }
+
     /* Audio thread: append mono samples to the analyzer ring (only when the
      * UI is visible). This is a plain overwrite ring; the UI reads a window
      * that ends well behind the write cursor. */
@@ -156,6 +167,7 @@ private:
     std::atomic<bool> uiVisible{false};
     std::atomic<float> peakInDb{0.0f};
     std::atomic<float> peakOutDb{0.0f};
+    std::atomic<float> dspLoadPct{0.0f};
 
     /* Single-producer ring: written only from the audio thread. */
     float ringIn[kRingCapacity]  = {};

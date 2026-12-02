@@ -164,6 +164,9 @@ private:
 
     /* Vertical pitch-axis scroll (0 = C1, 1 = C7). */
     float pitchScroll_ = 0.6667f;
+    /* Paket I.4b: 1:1 drag-to-scroll directly on the Piano-Roll timeline. */
+    float pitchDragStartY_      = 0.0f;
+    float pitchDragStartScroll_ = 0.5f;
 
     /* Spectrum split drag. */
     bool splitDragging_ = false;
