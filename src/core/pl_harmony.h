@@ -114,6 +114,12 @@ typedef struct {
     /* WP-81c: 1-Pol-Tiefpass der Stimmabweichung fuer Pitch Pull
      * (in Halbtoenen; 0 = eingerastet). */
     float slowDrift;
+    /* WP-81e: geglaettete ZIELNOTE je Slot (-1 = noch keine Note). Der
+     * 22-ms-Legato-Glide laeuft auf dieser Zieltonhoehe, NICHT auf dem
+     * Faktor: dadurch folgt der Faktor in jedem Block der LIVE-Eingangshoehe
+     * (kein Zacken bei Melodiespruengen), waehrend der Uebergang zwischen
+     * zwei Chornoten weiter 100 % klickfrei gleitet. */
+    float smoothTargetMidi[PL_MAX_VOICES];
 } PL_HarmonyState;
 
 /* Vollstaendige Aufloesungs-Konfiguration (WP-81c). Ersetzt die verstreuten
@@ -128,6 +134,12 @@ typedef struct {
     float             snapPct;        /* 0..100 % (0 = Follow, 100 = Snap) */
     float             pullSec;        /* 0 = Aus, sonst Zeitkonstante (s) */
     int               avoidLead;      /* 1 = gesungene Note meiden */
+    /* WP-81e: Nutzer-Glide in ms. Fuer den Legato-Glide der Zieltonhoehe
+     * gilt intern mindestens 22 ms; 0 = kein zusaetzlicher Faktor-Glide. */
+    float             glideMs;
+    /* WP-81e: 0 = ruhiges Pad, 100 = Oberstimmen wandern mit der Melodie.
+     * Der Bass bleibt immer in G1..D3 verankert. */
+    float             motionPct;
     int               maxVoices;
 } PL_HarmonyConfig;
 
@@ -185,9 +197,13 @@ void pl_harmony_resolve_ex(PL_HarmonyState* st,
  * kuerzere Onset-Zeit von ~24 ms. Dadurch loesen kurze Ansatz-Ueberschwinger
  * (Scoops) keinen falschen Harmonieschritt mehr aus.
  *
- * Solange ein Wechsel noch nicht entschieden ist (und solange `voiced == 0`
- * gilt), bleibt `*out` UNVERAENDERT: der Aufrufer behaelt die zuletzt
- * aufgeloesten Harmonien, es entsteht weder ein Aussetzer noch ein Sprung.
+ * WP-81e: Die Entprellung haelt AUSSCHLIESSLICH die Zielnoten
+ * (`targetMidi[]`, Rollen, Pans) zurueck. Bei `voiced == 1` und bereits
+ * klingenden Stimmen werden die Faktoren (`factor[]`) in JEDEM Block gegen
+ * die LIVE-Eingangshoehe neu gerechnet; der 22-ms-Legato-Glide wirkt nur auf
+ * die Zieltonhoehe (smoothTargetMidi), nie auf den Faktor. Ein Melodiesprung
+ * erzeugt dadurch keinen Zacken, der Uebergang zwischen zwei Chornoten
+ * bleibt klickfrei. Bei `voiced == 0` bleibt `*out` unveraendert.
  */
 void pl_harmony_resolve_grid_dt(PL_HarmonyState* st,
                                 float inputMidiF,

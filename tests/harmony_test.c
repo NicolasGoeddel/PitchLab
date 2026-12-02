@@ -199,7 +199,8 @@ static void test_h5_edges(void)
     CHECK(r.nVoices == 1);
     CHECK(r.targetMidi[0] == 65);
 
-    /* Extrem tief/hoch: Ziele bleiben in C0..C8, Faktoren endlich. */
+    /* Extrem tief/hoch: Ziele bleiben in C0..C8, Faktoren endlich.
+     * WP-81e: das interne Fenster ist -3..+4 Oktaven (0.125 .. 16.0). */
     for (vi = 0; vi < PL_HVOICE_COUNT; ++vi) {
         pl_harmony_init(&st);
         pl_harmony_resolve_grid(&st, -20.0f, mask, 0, -1,
@@ -207,7 +208,7 @@ static void test_h5_edges(void)
         for (v = 0; v < r.nVoices; ++v) {
             CHECK(r.targetMidi[v] >= 12 && r.targetMidi[v] <= 108);
             CHECK(isfinite(r.factor[v]));
-            CHECK(r.factor[v] >= 0.25f && r.factor[v] <= 4.0f);
+            CHECK(r.factor[v] >= 0.125f && r.factor[v] <= 16.0f);
         }
         pl_harmony_init(&st);
         pl_harmony_resolve_grid(&st, 140.0f, mask, 0, -1,
@@ -215,7 +216,7 @@ static void test_h5_edges(void)
         for (v = 0; v < r.nVoices; ++v) {
             CHECK(r.targetMidi[v] >= 12 && r.targetMidi[v] <= 108);
             CHECK(isfinite(r.factor[v]));
-            CHECK(r.factor[v] >= 0.25f && r.factor[v] <= 4.0f);
+            CHECK(r.factor[v] >= 0.125f && r.factor[v] <= 16.0f);
         }
     }
 
@@ -226,13 +227,13 @@ static void test_h5_edges(void)
     CHECK(r.nVoices == 3);
     for (v = 0; v < r.nVoices; ++v) {
         CHECK(isfinite(r.factor[v]));
-        CHECK(r.factor[v] >= 0.25f && r.factor[v] <= 4.0f);
+        CHECK(r.factor[v] >= 0.125f && r.factor[v] <= 16.0f);
     }
     pl_harmony_resolve_grid(&st, INFINITY, mask, 0, -1, PL_HVOICE_TRIAD_BASS,
                             0, 8, &r);
     for (v = 0; v < r.nVoices; ++v) {
         CHECK(isfinite(r.factor[v]));
-        CHECK(r.factor[v] >= 0.25f && r.factor[v] <= 4.0f);
+        CHECK(r.factor[v] >= 0.125f && r.factor[v] <= 16.0f);
     }
 }
 
@@ -369,14 +370,16 @@ static void test_h9_register_bass(void)
     CHECK((bassNote % 12 + 12) % 12 == 0);
     firstBass = bassNote;
 
-    /* Melodie springt C3 -> G4: der Bass bleibt im G1..D3-Fach. */
+    /* Melodie springt C3 -> G4: der Bass bleibt im G1..D3-Fach. WP-81e:
+     * Im Scale-Modus folgt er dem abgeleiteten Dreiklangs-Grundton (G). */
     resolve_cfg(&st, 67.0f, cMajor, 0, -1, PL_HVOICE_SATB_CHOIR, 0,
                 100.0f, 0.0f, 0, NULL, 100.0f, &r);
     CHECK(r.nVoices == 4);
     bassV = find_role(&r, PL_HROLE_BASS, &bassNote);
     CHECK(bassV >= 0);
     CHECK(bassNote >= 31 && bassNote <= 50);
-    CHECK(bassNote == firstBass);
+    CHECK(bassNote != firstBass);
+    CHECK(((bassNote % 12) + 12) % 12 == 7);   /* G */
 
     /* Bass + Close: derselbe verankerte Bass. */
     pl_harmony_init(&st);
@@ -619,6 +622,211 @@ static void test_h14_big_choir_pan(void)
     CHECK(r.nVoices == 6);
 }
 
+static int pc_of(int midi)
+{
+    return ((midi % 12) + 12) % 12;
+}
+
+/* WP-81e: Scale-Modus leitet aus der Melodie einen konsonanten
+ * Stufendreiklang ab (I, ii, iii, IV, V, vi; V statt vii-dim). */
+static void test_h15_scale_implied_triad(void)
+{
+    const uint16_t dMajor = mask_bits(2, 4, 6, 7, 9, 11, 1);
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    int v, n;
+
+    printf("H15 - Scale-Modus: abgeleiteter Stufendreiklang (Gospel SATB)\n");
+
+    /* D3 -> strikt D-Dur {D, F#, A}; kein E und kein C#. */
+    pl_harmony_init(&st);
+    resolve_cfg(&st, 50.0f, dMajor, 2, -1, PL_HVOICE_GOSPEL_SATB, 0,
+                100.0f, 0.0f, 0, NULL, 100.0f, &r);
+    CHECK(r.nVoices == 4);
+    for (v = 0; v < r.nVoices; ++v) {
+        const int pc = pc_of(r.targetMidi[v]);
+        CHECK(pc == 2 || pc == 6 || pc == 9);
+    }
+
+    /* G3 -> der ganze Chor wandert nach G-Dur {G, B, D}. */
+    resolve_cfg(&st, 55.0f, dMajor, 2, -1, PL_HVOICE_GOSPEL_SATB, 0,
+                100.0f, 0.0f, 0, NULL, 100.0f, &r);
+    n = r.nVoices;
+    CHECK(n == 4);
+    for (v = 0; v < n; ++v) {
+        const int pc = pc_of(r.targetMidi[v]);
+        CHECK(pc == 7 || pc == 11 || pc == 2);
+    }
+
+    /* 7. Stufe (C#4) -> Dominante A-Dur {A, C#, E}, kein C#dim. */
+    pl_harmony_init(&st);
+    resolve_cfg(&st, 61.0f, dMajor, 2, -1, PL_HVOICE_GOSPEL_SATB, 0,
+                100.0f, 0.0f, 0, NULL, 100.0f, &r);
+    n = r.nVoices;
+    CHECK(n == 4);
+    for (v = 0; v < n; ++v) {
+        const int pc = pc_of(r.targetMidi[v]);
+        CHECK(pc == 9 || pc == 1 || pc == 4);
+    }
+}
+
+/* WP-81e: Melodiesprung darf waehrend der 28-ms-Entprellung keinen
+ * Pitch-Zacken erzeugen; die Faktoren folgen der LIVE-Eingangshoehe. */
+static void test_h16_zero_spike(void)
+{
+    const uint16_t cTriad = (uint16_t)((1u << 0) | (1u << 4) | (1u << 7));
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    int targets[PL_MAX_VOICES];
+    int v, n, i;
+
+    printf("H16 - Kein Pitch-Zacken beim Melodiesprung (C4 -> E4)\n");
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.gridMask = cTriad;
+    cfg.rootPc = 0;
+    cfg.bassPc = -1;
+    cfg.isChordGrid = 1;
+    cfg.voicing = PL_HVOICE_SATB_CHOIR;
+    cfg.snapPct = 100.0f;
+    cfg.pullSec = 0.0f;
+    cfg.avoidLead = 0;
+    cfg.glideMs = 0.0f;
+    cfg.motionPct = 0.0f;
+    cfg.maxVoices = PL_MAX_VOICES;
+
+    pl_harmony_init(&st);
+    pl_harmony_resolve_ex(&st, 60.0f, &cfg, 100.0f, 1, &r);
+    CHECK(r.nVoices == 4);
+    n = r.nVoices;
+    for (v = 0; v < n; ++v)
+        targets[v] = r.targetMidi[v];
+
+    /* Block 1 (5.33 ms) liegt mitten in der 28-ms-Entprellung: die
+     * klingende Chornote darf nicht um 4 Halbtoene springen. */
+    pl_harmony_resolve_ex(&st, 64.0f, &cfg, 5.33f, 1, &r);
+    CHECK(st.lockedMidi == 60);
+    for (v = 0; v < n; ++v) {
+        const double outMidi = 64.0 + 12.0 * log2((double)r.factor[v]);
+        CHECK(fabs(outMidi - (double)targets[v]) < 0.05);
+    }
+
+    /* Bis zum Commit und danach: Ausgang == geglaettete Zielnote. */
+    for (i = 0; i < 20; ++i) {
+        pl_harmony_resolve_ex(&st, 64.0f, &cfg, 5.33f, 1, &r);
+        for (v = 0; v < n; ++v) {
+            const double outMidi = 64.0 + 12.0 * log2((double)r.factor[v]);
+            CHECK(fabs(outMidi - (double)st.smoothTargetMidi[v]) < 0.05);
+        }
+    }
+    CHECK(st.lockedMidi == 64);
+}
+
+/* WP-81e: internes Fenster -3..+4 Oktaven (0.125 .. 16.0). */
+static void test_h17_octave_range(void)
+{
+    const uint16_t cMajor = mask_bits(0, 2, 4, 5, 7, 9, 11);
+    const uint8_t sopOnly[PL_HARMONY_MAX_CUSTOM_SLOTS] = {
+        PL_HSLOT_SOPRANO, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+        PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF
+    };
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    int v, bassV = -1, bassNote = -1;
+
+    printf("H17 - -3..+4 Oktaven: Sopran C6 ueber C3 = 8.0x\n");
+
+    pl_harmony_init(&st);
+    /* Der Slot startet auf C6 (hoher Sopran) und soll dort bleiben. */
+    st.initialized = 1;
+    st.lockedMidi = 48;
+    st.prevVoiceMidi[0] = 84;
+    resolve_cfg(&st, 48.0f, cMajor, 0, -1, PL_HVOICE_CUSTOM_CHOIR, 0,
+                100.0f, 0.0f, 0, sopOnly, 100.0f, &r);
+    CHECK(r.nVoices == 1);
+    CHECK(r.targetMidi[0] == 84);
+    CHECK(close_enough((double)r.factor[0], 8.0, 1e-3));
+
+    /* Sehr hohe Saengerin: der Bass bleibt im Fach und im Faktor-Fenster. */
+    pl_harmony_init(&st);
+    resolve_cfg(&st, 84.0f, cMajor, 0, -1, PL_HVOICE_SATB_CHOIR, 0,
+                100.0f, 0.0f, 0, NULL, 100.0f, &r);
+    CHECK(r.nVoices == 4);
+    bassV = find_role(&r, PL_HROLE_BASS, &bassNote);
+    CHECK(bassV >= 0);
+    CHECK(bassNote >= 31 && bassNote <= 50);
+    for (v = 0; v < r.nVoices; ++v) {
+        CHECK(isfinite(r.factor[v]));
+        CHECK(r.factor[v] >= 0.125f && r.factor[v] <= 16.0f);
+    }
+}
+
+/* WP-81e: Choir Motion 0 % (Pad) vs. 100 % (Mitwandern). */
+static void test_h18_choir_motion(void)
+{
+    const uint16_t cTriad = (uint16_t)((1u << 0) | (1u << 4) | (1u << 7));
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    int t0 = -1, a0 = -1, s0 = -1, b0 = -1;
+    int t1 = -1, a1 = -1, s1 = -1, b1 = -1;
+
+    printf("H18 - Choir Motion 0 %% (statisch) vs. 100 %% (mitwandernd)\n");
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.gridMask = cTriad;
+    cfg.rootPc = 0;
+    cfg.bassPc = -1;
+    cfg.isChordGrid = 1;
+    cfg.voicing = PL_HVOICE_SATB_CHOIR;
+    cfg.snapPct = 100.0f;
+    cfg.pullSec = 0.0f;
+    cfg.avoidLead = 0;
+    cfg.glideMs = 0.0f;
+    cfg.maxVoices = PL_MAX_VOICES;
+
+    /* 0 %: Tenor/Alt halten ihre Toene beim Sprung C3 -> C5. */
+    cfg.motionPct = 0.0f;
+    pl_harmony_init(&st);
+    pl_harmony_resolve_ex(&st, 48.0f, &cfg, 100.0f, 1, &r);
+    CHECK(r.nVoices == 4);
+    (void)find_role(&r, PL_HROLE_TENOR, &t0);
+    (void)find_role(&r, PL_HROLE_ALTO, &a0);
+    (void)find_role(&r, PL_HROLE_SOPRANO, &s0);
+    (void)find_role(&r, PL_HROLE_BASS, &b0);
+    CHECK(t0 >= 0 && a0 >= 0 && s0 >= 0 && b0 >= 0);
+
+    pl_harmony_resolve_ex(&st, 72.0f, &cfg, 100.0f, 1, &r);
+    (void)find_role(&r, PL_HROLE_TENOR, &t1);
+    (void)find_role(&r, PL_HROLE_ALTO, &a1);
+    (void)find_role(&r, PL_HROLE_SOPRANO, &s1);
+    (void)find_role(&r, PL_HROLE_BASS, &b1);
+    CHECK(t1 == t0);
+    CHECK(a1 == a0);
+    CHECK(s1 == s0);
+    CHECK(b1 >= 31 && b1 <= 50);
+
+    /* 100 %: die Oberstimmen klettern mit, der Bass bleibt tief. */
+    cfg.motionPct = 100.0f;
+    pl_harmony_init(&st);
+    pl_harmony_resolve_ex(&st, 48.0f, &cfg, 100.0f, 1, &r);
+    (void)find_role(&r, PL_HROLE_TENOR, &t0);
+    (void)find_role(&r, PL_HROLE_ALTO, &a0);
+    (void)find_role(&r, PL_HROLE_SOPRANO, &s0);
+    (void)find_role(&r, PL_HROLE_BASS, &b0);
+
+    pl_harmony_resolve_ex(&st, 72.0f, &cfg, 100.0f, 1, &r);
+    (void)find_role(&r, PL_HROLE_TENOR, &t1);
+    (void)find_role(&r, PL_HROLE_ALTO, &a1);
+    (void)find_role(&r, PL_HROLE_SOPRANO, &s1);
+    (void)find_role(&r, PL_HROLE_BASS, &b1);
+    CHECK(t1 > t0);
+    CHECK(a1 > a0);
+    CHECK(s1 > s0);
+    CHECK(b1 >= 31 && b1 <= 50);
+}
+
 int main(void)
 {
     printf("harmony_test: Start\n");
@@ -636,6 +844,10 @@ int main(void)
     test_h12_custom_choir();
     test_h13_snap_pull();
     test_h14_big_choir_pan();
+    test_h15_scale_implied_triad();
+    test_h16_zero_spike();
+    test_h17_octave_range();
+    test_h18_choir_motion();
 
     if (g_failures == 0) {
         printf("harmony_test: PASS\n");

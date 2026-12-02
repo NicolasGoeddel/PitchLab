@@ -58,7 +58,7 @@ private:
     juce::Label beatboxBypassLabel;
     /* WP-81a: diatonischer Skalen-Harmonizer. */
     juce::Label harmonyKeyLabel, harmonyScaleLabel, harmonyVoicingLabel,
-                harmonyTrackLabel, harmonyPullLabel;
+                harmonyTrackLabel, harmonyPullLabel, harmonyMotionLabel;
     /* WP-81c/81d: acht freie Custom-Choir-Slots. */
     juce::Label harmonySlotLabels[8];
     juce::Label midiToggleLabel, bendLabel, pitchWheelLabel;
@@ -89,7 +89,7 @@ private:
     juce::Slider pitchWheelSlider, velocityDepthSlider, modDepthSlider;
     juce::Slider a4Slider, confidenceGateSlider, pitchThresholdSlider;
     juce::Slider pitchMinSlider, pitchMaxSlider, trackingSlider;
-    juce::Slider harmonyTrackSlider, harmonyPullSlider;
+    juce::Slider harmonyTrackSlider, harmonyPullSlider, harmonyMotionSlider;
 
     juce::ComboBox fftBox, osampBox, maxVoicesBox, voiceMixBox;
     juce::ComboBox bendBox, aftertouchBox, sourceBox, referenceBox, fixedNoteBox;
@@ -139,6 +139,7 @@ private:
     std::unique_ptr<ComboAttachment>  harmonyVoicingAttachment;
     std::unique_ptr<SliderAttachment> harmonyTrackAttachment;
     std::unique_ptr<SliderAttachment> harmonyPullAttachment;
+    std::unique_ptr<SliderAttachment> harmonyMotionAttachment;
     std::unique_ptr<ButtonAttachment> harmonyChordHoldAttachment;
     std::unique_ptr<ButtonAttachment> harmonyAvoidLeadAttachment;
     std::unique_ptr<ComboAttachment>  harmonySlotAttachments[8];

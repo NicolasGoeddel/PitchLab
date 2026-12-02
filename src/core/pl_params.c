@@ -376,7 +376,15 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_HARMONY_SLOT_8] =
     { "harmonySlot8", "Voice 8", PL_PARAM_CHOICE,
       0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
-      "", "Voice slot 8 of Custom Choir (default Off).", "Harmony" }
+      "", "Voice slot 8 of Custom Choir (default Off).", "Harmony" },
+    /* WP-81e: blendet zwischen ruhigem Pad und mitwandernden Oberstimmen;
+     * der Bass bleibt immer in G1..D3 verankert. */
+    [PL_PARAM_HARMONY_MOTION] =
+    { "harmonyMotion", "Choir Motion", PL_PARAM_FLOAT,
+      0.0, 100.0, 50.0, 1.0, 1, NULL, 0,
+      "%", "Blends between a calm pad (0 %) and upper choir voices that "
+           "follow the melody (100 %). The bass stays anchored in G1-D3.",
+      "Harmony" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -435,7 +443,8 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_HARMONY_SLOT_5]       = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HARMONY_SLOT_6]       = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HARMONY_SLOT_7]       = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_HARMONY_SLOT_8]       = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_HARMONY_SLOT_8]       = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_MOTION]       = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

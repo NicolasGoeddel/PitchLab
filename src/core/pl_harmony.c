@@ -297,6 +297,46 @@ static const PL_RegisterSpec kRegisters[5] = {
     { 60, 89, 72, PL_HROLE_SOPRANO  }   /* Sopran   C4..F6 (C5) */
 };
 
+/* WP-81e: natuerlicher Melodie-Versatz je Stimmfach, damit gestapelte
+ * Oberstimmen beim Mitwandern offen bleiben (Bass: fest verankert). */
+static const float kRegRelBias[5] = { 0.0f, -5.0f, 0.0f, 4.0f, 9.0f };
+
+/* WP-81e: Registerfenster um die gesungene Note. Nie weiter als -3..+4
+ * Oktaven entfernt, damit jeder Faktor innerhalb von
+ * PL_FACTOR_MIN (0.125) .. PL_FACTOR_MAX (16.0) bleibt. Ein leeres Fenster
+ * (extrem hohe/tiefe Eingabe) faellt auf die naechste Registerkante zurueck. */
+static void register_window(int lo, int hi, int locked, int* wLo, int* wHi)
+{
+    int a = lo, b = hi;
+    if (locked - 36 > a) a = locked - 36;
+    if (locked + 48 < b) b = locked + 48;
+    if (a > b)
+        a = b = clamp_int(locked - 36, lo, hi);
+    *wLo = a;
+    *wHi = b;
+}
+
+/* WP-81e: Im Scale-Modus leiten Register-Voicings aus der gesungenen Note
+ * einen konsonanten Stufendreiklang ab (I, ii, iii, IV, V, vi). Auf der
+ * Leitton-Stufe wird der verminderte Dreiklang durch die Dominante ersetzt
+ * (z. B. C#dim auf der 7. Stufe von D-Dur -> A-Dur mit C#). */
+static void implied_scale_triad(int locked, uint16_t scaleMask, int* rootPc,
+                                uint16_t* triadMask)
+{
+    int d0 = snap_to_mask(locked, scaleMask);
+    int d2 = step_degree(d0, scaleMask, +1, 2);
+    int d4 = step_degree(d0, scaleMask, +1, 4);
+
+    if ((d2 - d0) == 3 && (d4 - d0) == 6) {
+        d0 = step_degree(d0, scaleMask, -1, 2);
+        d2 = step_degree(d0, scaleMask, +1, 2);
+        d4 = step_degree(d0, scaleMask, +1, 4);
+    }
+    *rootPc = wrap_pc(d0);
+    *triadMask = (uint16_t)(PL_HB(wrap_pc(d0)) | PL_HB(wrap_pc(d2))
+                            | PL_HB(wrap_pc(d4)));
+}
+
 /* Slot-Belegung der festen Choir-Voicings (Index = voicing - 10). Die letzte
  * Zeile ist der achtstimmige Grosschor (WP-81d): 2x Bass, 2x Tenor,
  * 2x Alto, 2x Soprano. */
@@ -329,8 +369,10 @@ void pl_harmony_init(PL_HarmonyState* st)
     st->candHoldMs = 0.0f;
     st->unvoicedMs = 0.0f;
     st->onsetPending = 0;
-    for (v = 0; v < PL_MAX_VOICES; ++v)
+    for (v = 0; v < PL_MAX_VOICES; ++v) {
         st->prevVoiceMidi[v] = -1;
+        st->smoothTargetMidi[v] = -1.0f;
+    }
     st->slowDrift = 0.0f;
 }
 
@@ -365,25 +407,28 @@ static int register_index_for_slot(uint8_t slot)
     return -1;
 }
 
-/* Naechste Note der Pitch-Class `pc` in [lo, hi]; bevorzugt die Naehe zu
- * `anchor`, danach niedrigere Note. `used` verhindert exakte Kollisionen,
- * solange ein freier Kandidat existiert. */
-static int bass_candidate(int pc, int anchor, const int* used, int nUsed,
-                          int* found)
+/* Naechste Note der Pitch-Class `pc`; bevorzugt die Naehe zu `anchor`,
+ * danach niedrigere Note. WP-81e: zuerst im Fenster um die gesungene Note
+ * (maximal -3..+4 Oktaven), dann im vollen Bass-Fach, zuletzt geweitet.
+ * `used` verhindert exakte Kollisionen, solange ein freier Kandidat
+ * existiert. */
+static int bass_candidate(int pc, int anchor, int locked, int* found)
 {
-    int lo = kRegisters[0].lo, hi = kRegisters[0].hi, pass;
+    const int regLo = kRegisters[0].lo, regHi = kRegisters[0].hi;
+    int wLo, wHi, pass;
     int best = -1, bestScore = 0x7fffffff;
 
     /* WP-81d: exakte Unisono-Dopplung ist im Grosschor ausdruecklich
-     * gewuenscht (zwei Baesse auf demselben Ton, gegenlaeufig gepannt).
-     * `used` wird daher bewusst nicht bestraft. */
-    (void)used;
-    (void)nUsed;
-    for (pass = 0; pass < 2; ++pass) {
-        int c;
-        if (pass == 1) {
-            lo = kRegisters[0].lo - 7;
-            hi = kRegisters[0].hi + 7;
+     * gewuenscht (zwei Baesse auf demselben Ton, gegenlaeufig gepannt). */
+    register_window(regLo, regHi, locked, &wLo, &wHi);
+    for (pass = 0; pass < 3; ++pass) {
+        int lo = regLo, hi = regHi, c;
+        if (pass == 0) {
+            lo = wLo;
+            hi = wHi;
+        } else if (pass == 2) {
+            lo = regLo - 7;
+            hi = regHi + 7;
         }
         for (c = lo; c <= hi; ++c) {
             int score;
@@ -401,8 +446,7 @@ static int bass_candidate(int pc, int anchor, const int* used, int nUsed,
     if (found != NULL)
         *found = (best >= 0);
     if (best < 0)
-        best = snap_to_pc(clamp_int(anchor, kRegisters[0].lo - 7,
-                                    kRegisters[0].hi + 7), pc);
+        best = snap_to_pc(clamp_int(anchor, regLo - 7, regHi + 7), pc);
     return best;
 }
 
@@ -472,7 +516,25 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
     uint16_t usedUpperPcMask = 0;
     const int maxV = clamp_int(cfg->maxVoices, 0, PL_MAX_VOICES);
     const int vi = clamp_int((int)cfg->voicing, 0, PL_HVOICE_COUNT - 1);
+    /* WP-81e: Im Scale-Modus bekommen die Register-Voicings einen aus der
+     * Melodie abgeleiteten Stufendreiklang; im MIDI-Chord-Modus bleibt das
+     * gespielte Akkordgitter. */
+    uint16_t voiceMask = cfg->gridMask;
+    int voiceRootPc = (cfg->rootPc >= 0) ? cfg->rootPc : 0;
+    int voiceBassPc = cfg->bassPc;
+    float motion = cfg->motionPct * 0.01f;
+    float wStick, wCenter;
     int v, i;
+
+    if (motion < 0.0f)
+        motion = 0.0f;
+    if (motion > 1.0f)
+        motion = 1.0f;
+    /* Choir Motion: 0 % haelt die Stimmen extrem ruhig (Stickiness 2.0,
+     * Zentrums-Anziehung 0.25); 100 % laesst sie mit der Melodie wandern
+     * (Stickiness 0.30, Zentrums-Anziehung 2.5). */
+    wStick = 2.0f * (1.0f - 0.85f * motion);
+    wCenter = 0.25f + 2.25f * motion;
 
     if (vi == PL_HVOICE_CUSTOM_CHOIR) {
         for (i = 0; i < PL_HARMONY_MAX_CUSTOM_SLOTS; ++i) {
@@ -495,18 +557,24 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
     for (v = 0; v < PL_MAX_VOICES; ++v)
         used[v] = -1;
 
-    /* Pass 1: Bass-Register bleibt unabhaengig von der Melodie-Oktave. */
+    if (cfg->isChordGrid == 0 && slotCount > 0) {
+        implied_scale_triad(locked, cfg->gridMask, &voiceRootPc, &voiceMask);
+        voiceBassPc = voiceRootPc;
+    }
+
+    /* Pass 1: Bass-Register bleibt tief verankert (G1..D3), folgt aber im
+     * Scale-Modus dem Dreiklangs-Grundton. */
     for (v = 0; v < slotCount; ++v) {
         int target, found;
         if (slots[v] != PL_HSLOT_BASS)
             continue;
         {
-            const int pc = (cfg->bassPc >= 0) ? cfg->bassPc
-                          : ((cfg->rootPc >= 0) ? cfg->rootPc
-                                                : lowest_pc(cfg->gridMask));
+            const int pc = (voiceBassPc >= 0) ? voiceBassPc
+                          : ((voiceRootPc >= 0) ? voiceRootPc
+                                                : lowest_pc(voiceMask));
             const int anchor = (st != NULL && st->prevVoiceMidi[v] >= 0)
                 ? st->prevVoiceMidi[v] : 44;
-            target = bass_candidate(pc, anchor, used, slotCount, &found);
+            target = bass_candidate(pc, anchor, locked, &found);
         }
         target = clamp_int(target, 12, 108);
         out->targetMidi[v] = target;
@@ -521,51 +589,60 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
     for (i = 0; i < 4; ++i) {
         const int reg = i + 1;
         const PL_RegisterSpec* rs = &kRegisters[reg];
+        const float regRelBias = kRegRelBias[reg];
         int regLast = -1;
+        int wLo, wHi;
+        float melodyTarget, desiredCenter;
+
+        register_window(rs->lo, rs->hi, locked, &wLo, &wHi);
+        melodyTarget = (float)locked + regRelBias;
+        if (melodyTarget < (float)wLo)
+            melodyTarget = (float)wLo;
+        if (melodyTarget > (float)wHi)
+            melodyTarget = (float)wHi;
+        desiredCenter = (1.0f - motion) * (float)rs->center
+                      + motion * melodyTarget;
+
         for (v = 0; v < slotCount; ++v) {
             if (register_index_for_slot(slots[v]) != reg)
                 continue;
             {
-                int cand[64], nc, k, best = -1, bestScore = 0x7fffffff;
-                nc = collect_grid_candidates(cfg->gridMask, rs->lo, rs->hi,
-                                             cand, 64);
+                int cand[64], nc, k, best = -1;
+                float bestScore = 0.0f;
+                nc = collect_grid_candidates(voiceMask, wLo, wHi, cand, 64);
                 for (k = 0; k < nc; ++k) {
                     const int c = cand[k];
-                    int score = 0;
+                    float score = 0.0f;
                     /* WP-81d: Innerhalb eines Stimmfachs bleibt die Stimme
-                     * oberhalb der vorigen (sauberes Aufwaerts-Stapeln).
-                     * Dopplungen entstehen dadurch als Oktav-/Register-
-                     * Dopplung; die frueheren +200-Kollisionsstrafen sind
-                     * auf +40 gesenkt, damit 6..8 Oberstimmen nicht in
-                     * Extremoktaven getrieben werden. */
+                     * oberhalb der vorigen (sauberes Aufwaerts-Stapeln). */
                     if (regLast >= 0 && c <= regLast)
                         continue;
                     if (st != NULL && st->prevVoiceMidi[v] >= 0)
-                        score += 2 * ((c >= st->prevVoiceMidi[v])
+                        score += wStick * (float)((c >= st->prevVoiceMidi[v])
                                       ? (c - st->prevVoiceMidi[v])
                                       : (st->prevVoiceMidi[v] - c));
                     else if (regLast >= 0)
                         /* Naechste Stimme desselben Fachs: naechster Ton
                          * oberhalb der vorigen, nicht der Fernste zum
-                         * Fach-Zentrum. Das haelt den Satz geschlossen,
-                         * auch wenn die Spanne (WP-81d) deutlich breiter
-                         * ist als in WP-81c. */
-                        score += 2 * (c - regLast);
+                         * Fach-Zentrum. Das haelt den Satz geschlossen. */
+                        score += 2.0f * (float)(c - regLast);
                     else
-                        score += c;   /* erster Lock: von unten stapeln */
+                        score += (float)c;   /* erster Lock: von unten */
+                    score += wCenter * fabsf((float)c - desiredCenter);
                     if (used[v] >= 0 && used[v] == c)
-                        score += 40;
+                        score += 40.0f;
                     {
                         int u;
                         for (u = 0; u < slotCount; ++u)
                             if (u != v && used[u] == c)
-                                score += 40;
+                                score += 40.0f;
                     }
                     if ((usedUpperPcMask & PL_HB(wrap_pc(c))) != 0)
-                        score += 20;
+                        score += 20.0f;
                     if (cfg->avoidLead != 0 && c == locked)
-                        score += 60;
-                    if (score < bestScore || (score == bestScore && c < best)) {
+                        score += 60.0f;
+                    if (best < 0 || score < bestScore
+                        || (score == bestScore && c < best)) {
                         bestScore = score;
                         best = c;
                     }
@@ -575,15 +652,14 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
                      * aufweichen, aber die Kollisionsregeln behalten. */
                     for (k = 0; k < nc; ++k) {
                         const int c = cand[k];
-                        int score = 2 * ((c >= rs->center) ? (c - rs->center)
-                                                          : (rs->center - c));
+                        float score = 2.0f * fabsf((float)c - desiredCenter);
                         int u;
                         for (u = 0; u < slotCount; ++u)
                             if (used[u] == c)
-                                score += 40;
+                                score += 40.0f;
                         if (cfg->avoidLead != 0 && c == locked)
-                            score += 60;
-                        if (score < bestScore
+                            score += 60.0f;
+                        if (best < 0 || score < bestScore
                             || (score == bestScore && c < best)) {
                             bestScore = score;
                             best = c;
@@ -591,7 +667,7 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
                     }
                 }
                 if (best < 0)
-                    best = clamp_int(rs->center, 12, 108);
+                    best = clamp_int((int)(desiredCenter + 0.5f), 12, 108);
                 best = clamp_int(best, 12, 108);
                 out->targetMidi[v] = best;
                 out->role[v] = rs->role;
@@ -685,7 +761,8 @@ static void compute_harmony_pans(PL_HarmonyResult* out)
     }
 }
 
-/* Gemeinsame Aufloesung nach der Entprellung: Ziele, Rollen, Faktoren. */
+/* Gemeinsame Aufloesung nach der Entprellung: Ziele, Rollen, Stimmenzahl.
+ * Die Faktoren rechnet `apply_live_factors` in JEDEM klingenden Block neu. */
 static void resolve_targets(PL_HarmonyState* st, float inputMidiF, int locked,
                             const PL_HarmonyConfig* cfg, float dtMs, int voiced,
                             PL_HarmonyResult* out)
@@ -698,33 +775,11 @@ static void resolve_targets(PL_HarmonyState* st, float inputMidiF, int locked,
                                 && pc_popcount(cfg->gridMask) == 1;
     const int snapped = (cfg->gridMask != 0)
         ? snap_to_mask(locked, cfg->gridMask) : locked;
-    float dev, devAfterPull, keptDev, snap01;
     int v;
 
-    /* Pitch Snap/Pull: dev = Abweichung der Stimme von der gerasteten Note. */
-    dev = inputMidiF - (float)locked;
-    if (dev > 1.0f) dev = 1.0f;
-    if (dev < -1.0f) dev = -1.0f;
-    devAfterPull = dev;
-    if (cfg->pullSec > 0.02f && voiced && dtMs > 0.0f && st != NULL) {
-        const float dtSec = dtMs * 0.001f;
-        const float alpha = 1.0f - expf(-dtSec / cfg->pullSec);
-        if (st->slowDrift == 0.0f) {
-            /* Erster Block nach Onset/Notenwechsel: voller Ausdruck bleibt
-             * erhalten, der Filter startet erst im naechsten Block. */
-            if (dev != 0.0f)
-                st->slowDrift = dev * alpha;
-        } else {
-            st->slowDrift += (dev - st->slowDrift) * alpha;
-            devAfterPull = dev - st->slowDrift;
-        }
-    } else if (st != NULL) {
-        st->slowDrift = 0.0f;
-    }
-    snap01 = cfg->snapPct * 0.01f;
-    if (snap01 < 0.0f) snap01 = 0.0f;
-    if (snap01 > 1.0f) snap01 = 1.0f;
-    keptDev = devAfterPull * (1.0f - snap01);
+    (void)inputMidiF;
+    (void)dtMs;
+    (void)voiced;
 
     if (vi < PL_HVOICE_SATB_CHOIR) {
         const int nv = clamp_int((int)kVoiceCount[vi], 0, maxV);
@@ -793,15 +848,83 @@ static void resolve_targets(PL_HarmonyState* st, float inputMidiF, int locked,
     } else {
         resolve_choir_targets(st, locked, cfg, out);
     }
+}
 
-    for (v = 0; v < out->nVoices; ++v) {
-        const float semis = ((float)out->targetMidi[v] - inputMidiF) + keptDev;
-        float f = powf(2.0f, semis / 12.0f);
+/*
+ * WP-81e: Faktor in jedem klingenden Block gegen die LIVE-Eingangshoehe.
+ *
+ * Der >= 22-ms-Legato-Glide laeuft ausschliesslich auf der Zieltonhoehe
+ * (`st->smoothTargetMidi[]`), NIEMALS auf dem Faktor. Dadurch erzeugt ein
+ * Melodiesprung vor dem Entprell-Commit keinen Zacken (der Faktor folgt der
+ * neuen Eingangshoehe sofort, die klingende Chornote bleibt stehen), und der
+ * Wechsel zwischen zwei Chornoten gleitet trotzdem klickfrei.
+ */
+static void apply_live_factors(PL_HarmonyState* st, float inputMidiF,
+                               int locked, const PL_HarmonyConfig* cfg,
+                               float dtMs, PL_HarmonyResult* out)
+{
+    float dev, devAfterPull, keptDev, snap01;
+    const float effTargetGlideMs =
+        (cfg->glideMs > 22.0f) ? cfg->glideMs : 22.0f;
+    int v;
+
+    /* Pitch Snap/Pull: dev = Abweichung der Stimme von der gerasteten Note. */
+    dev = inputMidiF - (float)locked;
+    if (dev > 1.0f) dev = 1.0f;
+    if (dev < -1.0f) dev = -1.0f;
+    devAfterPull = dev;
+    if (cfg->pullSec > 0.02f && dtMs > 0.0f && st != NULL) {
+        const float dtSec = dtMs * 0.001f;
+        const float alpha = 1.0f - expf(-dtSec / cfg->pullSec);
+        if (st->slowDrift == 0.0f) {
+            /* Erster Block nach Onset/Notenwechsel: voller Ausdruck bleibt
+             * erhalten, der Filter startet erst im naechsten Block. */
+            if (dev != 0.0f)
+                st->slowDrift = dev * alpha;
+        } else {
+            st->slowDrift += (dev - st->slowDrift) * alpha;
+            devAfterPull = dev - st->slowDrift;
+        }
+    } else if (st != NULL) {
+        st->slowDrift = 0.0f;
+    }
+    snap01 = cfg->snapPct * 0.01f;
+    if (snap01 < 0.0f) snap01 = 0.0f;
+    if (snap01 > 1.0f) snap01 = 1.0f;
+    keptDev = devAfterPull * (1.0f - snap01);
+    /* Snap >= 99.5 %: strikt null Rest-Abweichung. Damit kann auch ein
+     * grosser Melodiesprung waehrend der Entprellung keinen Zacken bauen. */
+    if (snap01 >= 0.995f)
+        keptDev = 0.0f;
+
+    for (v = 0; v < out->nVoices && v < PL_MAX_VOICES; ++v) {
+        float smooth;
+        float semis, f;
+
+        if (st == NULL) {
+            smooth = (float)out->targetMidi[v];
+        } else {
+            if (st->smoothTargetMidi[v] < 0.0f || dtMs <= 0.0f) {
+                /* Kalter Start / neu belegter Slot: Ziel sofort setzen. */
+                st->smoothTargetMidi[v] = (float)out->targetMidi[v];
+            } else {
+                const float a = 1.0f - expf(-dtMs / effTargetGlideMs);
+                st->smoothTargetMidi[v] += ((float)out->targetMidi[v]
+                                            - st->smoothTargetMidi[v]) * a;
+            }
+            smooth = st->smoothTargetMidi[v];
+        }
+        semis = (smooth - inputMidiF) + keptDev;
+        f = powf(2.0f, semis / 12.0f);
         if (!isfinite(f))
             f = 1.0f;
-        if (f < 0.25f) f = 0.25f;
-        if (f > 4.0f)  f = 4.0f;
+        if (f < 0.125f) f = 0.125f;
+        if (f > 16.0f)  f = 16.0f;
         out->factor[v] = f;
+    }
+    if (st != NULL) {
+        for (v = out->nVoices; v < PL_MAX_VOICES; ++v)
+            st->smoothTargetMidi[v] = -1.0f;
     }
 }
 
@@ -911,21 +1034,31 @@ static void resolve_grid_impl(PL_HarmonyState* st,
             }
         }
 
-        /* Noch nicht entschieden -> letzte Harmonie stehen lassen. */
-        if (!commit)
+        /* WP-81e: Nur die ZIELNOTEN warten auf den Commit. Solange eine
+         * Harmonie klingt, laufen die Faktoren trotzdem in jedem Block gegen
+         * die LIVE-Eingangshoehe weiter (kein Zacken waehrend der 28 ms). */
+        if (!commit && !(st->initialized && out->nVoices > 0))
             return;
         locked = st->lockedMidi;
         /* Jede neue Note und jede frische Silbe startet 100 % konsonant. */
         if (!wasInitialized || wasOnset || locked != oldLocked)
             st->slowDrift = 0.0f;
+
+        if (commit) {
+            memset(out, 0, sizeof(*out));
+            out->activeMask = cfg->gridMask;
+            resolve_targets(st, inputMidiF, locked, cfg, dtMs, voiced, out);
+            compute_harmony_pans(out);
+        }
     } else {
         locked = isfinite(inputMidiF) ? (int)lroundf(inputMidiF) : 60;
+        memset(out, 0, sizeof(*out));
+        out->activeMask = cfg->gridMask;
+        resolve_targets(st, inputMidiF, locked, cfg, dtMs, voiced, out);
+        compute_harmony_pans(out);
     }
 
-    memset(out, 0, sizeof(*out));
-    out->activeMask = cfg->gridMask;
-    resolve_targets(st, inputMidiF, locked, cfg, dtMs, voiced, out);
-    compute_harmony_pans(out);
+    apply_live_factors(st, inputMidiF, locked, cfg, dtMs, out);
 }
 
 
@@ -950,6 +1083,10 @@ static void make_compat_config(PL_HarmonyConfig* cfg,
     cfg->bassPc = bassPc;
     cfg->isChordGrid = isChordGrid;
     cfg->voicing = voicing;
+    /* Einzelaufruf-Kompatibilitaet: kein zusaetzlicher Faktor-Glide und
+     * statisches Pad (Choir Motion 0 %), wie vor WP-81e. */
+    cfg->glideMs = 0.0f;
+    cfg->motionPct = 0.0f;
     cfg->snapPct = (quantizedTrack != 0) ? 100.0f : 0.0f;
     cfg->pullSec = 0.0f;
     cfg->avoidLead = 0;

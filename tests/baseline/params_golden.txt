@@ -51,3 +51,4 @@ harmonySlot5	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Sopr
 harmonySlot6	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
 harmonySlot7	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
 harmonySlot8	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
+harmonyMotion	float	0	100	50	1	1	POLY_ENGINE	-

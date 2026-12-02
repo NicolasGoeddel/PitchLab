@@ -350,6 +350,23 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "Harmoniestimme exakt auf gleichtemperierte Noten.");
     addAndMakeVisible(harmonyTrackSlider);
 
+    /* WP-81e: Choir Motion - ruhiges Pad (0 %) bis mitwandernde Oberstimmen. */
+    harmonyMotionLabel.setText("Choir Motion", juce::dontSendNotification);
+    addAndMakeVisible(harmonyMotionLabel);
+    configureHorizontalSlider(harmonyMotionSlider, 70);
+    harmonyMotionSlider.textFromValueFunction = [](double v) {
+        return juce::String(juce::roundToInt(v)) + " %";
+    };
+    harmonyMotionSlider.valueFromTextFunction = [](const juce::String& t) {
+        return t.getDoubleValue();
+    };
+    harmonyMotionSlider.setNumDecimalPlacesToDisplay(0);
+    harmonyMotionSlider.updateText();
+    harmonyMotionSlider.setTooltip(
+        "0 % haelt die Oberstimmen als ruhiges Pad, 100 % laesst sie mit der "
+        "Melodie wandern. Der Bass bleibt immer tief in G1-D3 verankert.");
+    addAndMakeVisible(harmonyMotionSlider);
+
     /* WP-81c: langsame Intonations-Schwerkraft, 0 = Off. */
     harmonyPullLabel.setText("Pitch Pull", juce::dontSendNotification);
     addAndMakeVisible(harmonyPullLabel);
@@ -624,6 +641,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     harmonyVoicingAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "harmonyVoicing", harmonyVoicingBox);
     harmonyTrackAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "harmonyTrack", harmonyTrackSlider);
     harmonyPullAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "harmonyPullSec", harmonyPullSlider);
+    harmonyMotionAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "harmonyMotion", harmonyMotionSlider);
     harmonyChordHoldAttachment = std::make_unique<ButtonAttachment>(processorRef.parameters, "harmonyChordHold", harmonyChordHoldToggle);
     harmonyAvoidLeadAttachment = std::make_unique<ButtonAttachment>(processorRef.parameters, "harmonyAvoidLead", harmonyAvoidLeadToggle);
     harmonySlotAttachments[0] = std::make_unique<ComboAttachment>(
@@ -920,6 +938,7 @@ void PluginEditor::resized()
     comboRow(left, harmonyVoicingLabel, harmonyVoicingBox, 170);
     sliderRow(left, harmonyTrackLabel, harmonyTrackSlider);
     sliderRow(left, harmonyPullLabel, harmonyPullSlider);
+    sliderRow(left, harmonyMotionLabel, harmonyMotionSlider);
     {
         auto row = left.removeFromTop(26);
         harmonyAvoidLeadToggle.setBounds(row.removeFromLeft(170));

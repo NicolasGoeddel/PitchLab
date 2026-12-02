@@ -116,6 +116,10 @@ typedef enum {
     PL_PARAM_HARMONY_SLOT_6,
     PL_PARAM_HARMONY_SLOT_7,
     PL_PARAM_HARMONY_SLOT_8,
+    /* WP-81e: Choir Motion (0..100 %), wie ruhig das Pad bzw. wie stark die
+     * Oberstimmen der Melodie folgen. Ausschliesslich am Ende (gesamt 51);
+     * alle bestehenden IDs, Bereiche und Choice-Indizes bleiben unveraendert. */
+    PL_PARAM_HARMONY_MOTION,
     PL_PARAM_COUNT
 } PL_ParamId;
 

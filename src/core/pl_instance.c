@@ -721,6 +721,7 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     case PL_PARAM_HARMONY_CHORD_HOLD:
     case PL_PARAM_HARMONY_PULL_SEC:
     case PL_PARAM_HARMONY_AVOID_LEAD:
+    case PL_PARAM_HARMONY_MOTION:
     case PL_PARAM_HARMONY_SLOT_1:
     case PL_PARAM_HARMONY_SLOT_2:
     case PL_PARAM_HARMONY_SLOT_3:
@@ -2348,6 +2349,8 @@ int pl_instance_process(PL_Instance* s,
         const int   avoidLead = bget(s, PL_PARAM_HARMONY_AVOID_LEAD) > 0.5f;
         const int   maxVoices = pl_clamp((int)(bget(s, PL_PARAM_MAX_VOICES)
                                               + 0.5f), 1, PL_MAX_VOICES);
+        const float motionPct = pl_clampf(bget(s, PL_PARAM_HARMONY_MOTION),
+                                          0.0f, 100.0f);
         const int   chordHold = bget(s, PL_PARAM_HARMONY_CHORD_HOLD) > 0.5f;
         const float a4 = (bget(s, PL_PARAM_A4) > 0.0f)
                        ? bget(s, PL_PARAM_A4) : 440.0f;
@@ -2400,13 +2403,11 @@ int pl_instance_process(PL_Instance* s,
             s->harmonyHeld = 0;
         }
 
-        /* Wie im Skalen-Harmonizer: 22-ms-Mindest-Glide gegen harte
-         * Faktor-Spruenge, auch wenn "Glide = 0 ms" eingestellt ist. */
-        {
-            const float userGlide = bget(s, PL_PARAM_GLIDE_MS);
-            const float effGlide = (userGlide < 22.0f) ? 22.0f : userGlide;
-            pl_poly_swap_set_glide_ms(s->polySwap, effGlide);
-        }
+        /* WP-81e: Der Engine-Glide steht im Harmony-Modus auf 0, weil der
+         * 22-ms-Legato-Glide jetzt auf der ZIELHoehe laeuft (pl_harmony).
+         * So folgt der Faktor der LIVE-Stimme ohne Zacken, und der Wechsel
+         * zwischen zwei Chornoten gleitet trotzdem klickfrei. */
+        pl_poly_swap_set_glide_ms(s->polySwap, 0.0f);
 
         dtMs = (s->sampleRate > 0.0)
             ? (1000.0f * (float)nSamples / (float)s->sampleRate) : 2.67f;
@@ -2432,6 +2433,8 @@ int pl_instance_process(PL_Instance* s,
             hcfg.snapPct = snapPct;
             hcfg.pullSec = pullSec;
             hcfg.avoidLead = avoidLead;
+            hcfg.glideMs = bget(s, PL_PARAM_GLIDE_MS);
+            hcfg.motionPct = motionPct;
             hcfg.maxVoices = maxVoices;
             pl_harmony_resolve_ex(&s->harmonyState, inputMidiF, &hcfg,
                                   dtMs, voicedNow, &s->lastHarmony);
@@ -2503,6 +2506,8 @@ int pl_instance_process(PL_Instance* s,
         const int   avoidLead = bget(s, PL_PARAM_HARMONY_AVOID_LEAD) > 0.5f;
         const int   maxVoices = pl_clamp((int)(bget(s, PL_PARAM_MAX_VOICES)
                                               + 0.5f), 1, PL_MAX_VOICES);
+        const float motionPct = pl_clampf(bget(s, PL_PARAM_HARMONY_MOTION),
+                                          0.0f, 100.0f);
         const float a4 = (bget(s, PL_PARAM_A4) > 0.0f)
                        ? bget(s, PL_PARAM_A4) : 440.0f;
         const float semis = block_semitones(s) + pl_bend_get_semis(&s->bend);
@@ -2546,15 +2551,12 @@ int pl_instance_process(PL_Instance* s,
             memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
         }
 
-        /* WP-81a Smooth-Fix: Mindest-Glide (22 ms) NUR im Skalen-Harmonizer,
-         * damit auch bei "Glide = 0 ms" kein harter Faktor-Sprung entsteht.
-         * Der Nutzerwert bleibt unveraendert gespeichert und wird beim
-         * Verlassen des Modus sofort wiederhergestellt (Cleanup oben). */
-        {
-            const float userGlide = bget(s, PL_PARAM_GLIDE_MS);
-            const float effGlide = (userGlide < 22.0f) ? 22.0f : userGlide;
-            pl_poly_swap_set_glide_ms(s->polySwap, effGlide);
-        }
+        /* WP-81e: kein Engine-Faktor-Glide im Harmony-Modus. Der Legato-
+         * Glide (>= 22 ms) laeuft auf der Zieltonhoehe in pl_harmony; die
+         * Faktoren folgen der LIVE-Stimme blockweise ohne Zacken. Beim
+         * Verlassen des Modus wird der Nutzer-Glide wiederhergestellt
+         * (Cleanup oben), damit die Altmodi 0..3 bit-identisch bleiben. */
+        pl_poly_swap_set_glide_ms(s->polySwap, 0.0f);
 
         /* Blockdauer (ms) und Stimmlage fuer die Noten-Entprellung. */
         dtMs = (s->sampleRate > 0.0)
@@ -2578,6 +2580,8 @@ int pl_instance_process(PL_Instance* s,
         hcfg.snapPct = snapPct;
         hcfg.pullSec = pullSec;
         hcfg.avoidLead = avoidLead;
+        hcfg.glideMs = bget(s, PL_PARAM_GLIDE_MS);
+        hcfg.motionPct = motionPct;
         hcfg.maxVoices = maxVoices;
         pl_harmony_resolve_ex(&s->harmonyState, inputMidiF, &hcfg, dtMs,
                               voicedNow, &s->lastHarmony);

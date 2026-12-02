@@ -52,7 +52,9 @@ static const char* const kExpectedIds[] = {
     "harmonyPullSec", "harmonyAvoidLead",
     "harmonySlot1", "harmonySlot2", "harmonySlot3", "harmonySlot4",
     /* WP-81d: vier weitere Custom-Choir-Slots, ausschliesslich am Ende. */
-    "harmonySlot5", "harmonySlot6", "harmonySlot7", "harmonySlot8"
+    "harmonySlot5", "harmonySlot6", "harmonySlot7", "harmonySlot8",
+    /* WP-81e: Choir Motion, ausschliesslich am Ende (gesamt 51). */
+    "harmonyMotion"
 };
 
 static int is_automatable(const char* id)
@@ -84,7 +86,8 @@ static int is_automatable(const char* id)
         || strcmp(id, "harmonySlot5") == 0
         || strcmp(id, "harmonySlot6") == 0
         || strcmp(id, "harmonySlot7") == 0
-        || strcmp(id, "harmonySlot8") == 0;
+        || strcmp(id, "harmonySlot8") == 0
+        || strcmp(id, "harmonyMotion") == 0;
 }
 
 static int strings_equal(const char* const* a, int na,
@@ -127,8 +130,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 50);   /* WP-81a/81b/81c/81d: 15 Harmony-Parameter */
-    CHECK(pl_params_count() == 50);
+    CHECK(expectedCount == 51);   /* WP-81a..81e: 16 Harmony-Parameter */
+    CHECK(pl_params_count() == 51);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -148,7 +151,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 50);
+    CHECK((int)PL_PARAM_COUNT == 51);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {
@@ -358,6 +361,14 @@ int main(void)
         CHECK(d && d->type == PL_PARAM_BOOL);
         CHECK(d && d->def == 0.0 && d->automatable == 1);
         CHECK(pl_params_index_of("harmonyAvoidLead") == PL_PARAM_HARMONY_AVOID_LEAD);
+
+        d = pl_params_find("harmonyMotion");
+        CHECK(d && d->type == PL_PARAM_FLOAT);
+        CHECK(d && d->min == 0.0 && d->max == 100.0 && d->def == 50.0);
+        CHECK(d && d->step == 1.0 && d->automatable == 1);
+        CHECK(d && strcmp(d->label, "Choir Motion") == 0);
+        CHECK(pl_params_index_of("harmonyMotion") == PL_PARAM_HARMONY_MOTION);
+        CHECK(pl_params_target(PL_PARAM_HARMONY_MOTION) == PL_TARGET_POLY_ENGINE);
 
         {
             static const char* const slotIds[8] = {

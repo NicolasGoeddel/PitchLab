@@ -288,6 +288,12 @@ RichHelpText paramHelpText(int index)
                  "On moves any choir voice that would land on the lead up or "
                  "down to the next scale or chord tone, so the melody stays "
                  "clearly separate from the choir." };
+    case PL_PARAM_HARMONY_MOTION:
+        return { "Blends between a calm pad and a choir that follows you.",
+                 "0 % holds the upper voices as a steady pad; 100 % lets "
+                 "baritone, tenor, alto and soprano move with the melody "
+                 "inside their vocal ranges. The bass always stays anchored "
+                 "deep in G1-D3." };
     case PL_PARAM_HARMONY_SLOT_1:
     case PL_PARAM_HARMONY_SLOT_2:
     case PL_PARAM_HARMONY_SLOT_3:
@@ -2387,6 +2393,8 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                               t.emerald, cw, "%.0f %%");
             drawLabeledSlider("Pitch Pull", PL_PARAM_HARMONY_PULL_SEC,
                               t.emerald, cw, "%.2f s");
+            drawLabeledSlider("Choir Motion", PL_PARAM_HARMONY_MOTION,
+                              t.emerald, cw, "%.0f %%");
             drawParamControl(PL_PARAM_HARMONY_AVOID_LEAD, t.emerald, cw);
         }
         endCard();
@@ -2621,7 +2629,8 @@ void PitchLabDpfUI::drawHelpModal()
             PL_PARAM_HARMONY_KEY, PL_PARAM_HARMONY_SCALE,
             PL_PARAM_HARMONY_VOICING, PL_PARAM_HARMONY_TRACK,
             PL_PARAM_HARMONY_CHORD_HOLD, PL_PARAM_HARMONY_PULL_SEC,
-            PL_PARAM_HARMONY_AVOID_LEAD, PL_PARAM_HARMONY_SLOT_1,
+            PL_PARAM_HARMONY_AVOID_LEAD, PL_PARAM_HARMONY_MOTION,
+            PL_PARAM_HARMONY_SLOT_1,
             PL_PARAM_HARMONY_SLOT_2, PL_PARAM_HARMONY_SLOT_3,
             PL_PARAM_HARMONY_SLOT_4, PL_PARAM_HARMONY_SLOT_5,
             PL_PARAM_HARMONY_SLOT_6, PL_PARAM_HARMONY_SLOT_7,
@@ -3014,9 +3023,10 @@ void PitchLabDpfUI::buildUi()
      * shrink and become scrollable. Collapsed it keeps just its 42 px tab
      * strip, so the freed height goes straight to the stage. */
     constexpr float kDeckCollapsedH = 42.0f;
-    /* WP-81d: +14 px, damit das 2x4-Custom-Choir-Grid plus Snap/Pull/Avoid
-     * bei 1140x800 ohne Scrollbalken passt. */
-    const float deckPreferred = 276.0f;
+    /* WP-81d: +14 px fuer das 2x4-Custom-Choir-Grid plus Snap/Pull/Avoid.
+     * WP-81e: +36 px fuer die zusaetzliche Choir-Motion-Zeile, damit alle
+     * sechs Deck-Tabs bei 1140x800 ohne Scrollbalken bleiben. */
+    const float deckPreferred = 312.0f;
     /* On short windows the parameter deck needs the height more than the
      * visualization: keep the harmony cards free of scrollbars at 760x640. */
     const float minStage = (win.y < 700.0f) ? 120.0f : 230.0f;

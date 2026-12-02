@@ -81,8 +81,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 50,
-          "PL_PARAM_COUNT == 50 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 51,
+          "PL_PARAM_COUNT == 51 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -137,7 +137,7 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 50 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 51 Parameter: symbol/name/min/max/def/hints/enumValues");
 
     check(std::strcmp(static_cast<const char*>(plugin.testGetState("phaseLockMode")), "1") == 0,
           "State phaseLockMode default '1'");
@@ -1167,6 +1167,118 @@ void testDpf10ChoirPull()
         check(pl_rt_guard_violation_count() == 0,
               "0 RT-Guard-Verstoesse im Grosschor (DPF10)");
     }
+
+}
+
+// ---------------------------------------------------------------------------
+// DPF10b - WP-81e Zero-Spike: C4 -> E4 ueber gehaltenem MIDI-Akkord
+// ---------------------------------------------------------------------------
+void testDpf10bZeroSpike()
+{
+    std::printf("DPF10b - Zero-Spike: C4 -> E4 ueber gehaltenem MIDI-Akkord\n");
+
+    PitchLabDpfPlugin plugin;
+    plugin.testPrepare(48000.0, kBlock);
+    plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 5.0f);      // MIDI Chord
+    plugin.testSetParameter(PL_PARAM_ENGINE_MOTOR, 3.0f);      // WSOLA
+    plugin.testSetParameter(PL_PARAM_HARMONY_VOICING, 10.0f);  // SATB Choir
+    plugin.testSetParameter(PL_PARAM_HARMONY_TRACK, 100.0f);   // Snap
+    plugin.testSetParameter(PL_PARAM_HARMONY_PULL_SEC, 0.0f);  // Off
+    plugin.testSetParameter(PL_PARAM_HARMONY_MOTION, 0.0f);    // Pad
+    plugin.testSetParameter(PL_PARAM_HARMONY_CHORD_HOLD, 1.0f);
+    plugin.testSetParameter(PL_PARAM_MAX_VOICES, 8.0f);
+    plugin.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+    plugin.testSetParameter(PL_PARAM_GLIDE_MS, 0.0f);
+    plugin.testSetParameter(PL_PARAM_PITCH_SEMITONES, 0.0f);
+    for (int i = 0; i < 8; ++i)
+        plugin.testService();
+
+    std::vector<float> inL(kBlock), inR(kBlock, 0.0f);
+    std::vector<float> outL(kBlock), outR(kBlock, 0.0f);
+    const float* ip[2] = { inL.data(), inR.data() };
+    float* op[2] = { outL.data(), outR.data() };
+    uint32_t nOut = 0;
+
+    const double twoPi = 2.0 * 3.14159265358979323846;
+    double phase = 0.0;
+
+    auto midiNote = [](MidiEvent& e, int note, bool on) {
+        e.frame = 0;
+        e.size = 3;
+        e.dataExt = nullptr;
+        e.data[0] = on ? 0x90 : 0x80;
+        e.data[1] = static_cast<uint8_t>(note & 0x7F);
+        e.data[2] = on ? 100 : 0;
+    };
+
+    auto renderFreq = [&](double f, const MidiEvent* ev, uint32_t nEv) {
+        const double incB = twoPi * f / 48000.0;
+        for (int i = 0; i < kBlock; ++i)
+            inL[static_cast<size_t>(i)] = 0.30f * static_cast<float>(
+                std::sin(phase + incB * static_cast<double>(i)));
+        phase = std::fmod(phase + incB * static_cast<double>(kBlock), twoPi);
+        plugin.testRun(ip, op, kBlock, ev, nEv, nullptr, 0, &nOut);
+    };
+
+    MidiEvent chordEv[4];
+    midiNote(chordEv[0], 48, true);
+    midiNote(chordEv[1], 52, true);
+    midiNote(chordEv[2], 55, true);
+    midiNote(chordEv[3], 60, true);
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("dpf10b zero spike");
+    /* Engine-/Detektor-Warm-up wie in DPF9, erst dann der Akkord. */
+    for (int b = 0; b < 60; ++b)
+        renderFreq(261.625565, nullptr, 0);
+    renderFreq(261.625565, chordEv, 4);          // C4 + gehaltener C-Dur-Akkord
+    for (int b = 0; b < 240; ++b)
+        renderFreq(261.625565, nullptr, 0);
+
+    PL_UiState before {};
+    plugin.telemetry().getUi(before);
+
+    /* 30 Bloecke (160 ms) nach dem Sprung: Der Detektor laeuft nach, der
+     * Entprell-Commit liegt bei 28 ms. In JEDEM dieser Bloecke muss
+     * f0 * voiceFactor die gehaltene Chornote treffen. Genau hier scheiterte
+     * die alte Architektur (eingefrorener Faktor = +4-st-Zacken). */
+    int checked = 0;
+    bool noSpike = true;
+    bool detectorCaughtUp = false;
+    for (int b = 0; b < 30; ++b)
+    {
+        renderFreq(329.627557, nullptr, 0);
+        PL_UiState st {};
+        plugin.telemetry().getUi(st);
+        if (st.f0 > 300.0f)
+            detectorCaughtUp = true;
+        for (int v = 0; v < PL_MAX_VOICES; ++v)
+        {
+            if (before.voiceState[v] != PL_VOICE_ACTIVE
+                || before.voiceNote[v] < 0)
+                continue;
+            if (st.voiceFactor[v] <= 0.0f)
+                continue;
+            if (b == 0)
+                ++checked;
+            const double targetHz = 440.0 * std::pow(2.0,
+                (static_cast<double>(before.voiceNote[v]) - 69.0) / 12.0);
+            const double heardHz = static_cast<double>(st.f0)
+                * static_cast<double>(st.voiceFactor[v]);
+            if (std::fabs(heardHz - targetHz) / targetHz >= 0.02)
+                noSpike = false;
+        }
+    }
+    pl_rt_guard_exit();
+
+    std::printf("  INFO: zero-spike checked %d voices (chord %d mask %u)\n",
+                checked, static_cast<int>(before.chordRootPc),
+                static_cast<unsigned>(before.harmonyMask));
+    check(checked >= 3, "mindestens drei aktive Chornoten (Zero-Spike)");
+    check(detectorCaughtUp, "Detektor folgt dem Sprung innerhalb von 160 ms");
+    check(noSpike, "Melodiesprung C4->E4: kein Pitch-Zacke (< 2 %)");
+    check(pl_rt_guard_violation_count() == 0,
+          "0 RT-Guard-Verstoesse im Zero-Spike-Pfad (DPF10b)");
 }
 
 } // namespace
@@ -1187,6 +1299,7 @@ int main()
     testDpf8HarmonyLegato();
     testDpf9MidiChord();
     testDpf10ChoirPull();
+    testDpf10bZeroSpike();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);
