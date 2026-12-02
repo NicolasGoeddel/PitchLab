@@ -147,6 +147,10 @@ struct PL_Instance {
     /* WP-81b: Live-MIDI-Akkorderkennung (nur Pitch Mode = MIDI Chord). */
     PL_ChordDetect    chordDetect;
     int               harmonyChordActive;   /* 1 = voriger Block war Chord */
+    /* WP-81f: Ein externer Panik-Wunsch (Transport/Bypass/State-Load) loescht
+     * einen gehaltenen Akkord; konfigurationsbedingte Panics (Engine-/Fenster-
+     * Wechsel, prepare) tun das nicht. */
+    _Atomic int       panicClearsChord;
 
     float* monoScratch;
     int    monoScratchCap;
@@ -1062,6 +1066,7 @@ PL_Instance* pl_instance_create(void)
     s->harmonyHeld = 0;
     pl_chord_detect_init(&s->chordDetect);
     s->harmonyChordActive = 0;
+    atomic_init(&s->panicClearsChord, 0);
     atomic_init(&s->uiChordRootPc, -1);
     atomic_init(&s->uiChordBassPc, -1);
     atomic_init(&s->uiChordQuality, PL_CHORD_NONE);
@@ -1257,13 +1262,41 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     pl_harmony_reset(&s->harmonyState);
     memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
     s->harmonyHeld = 0;
-    pl_chord_detect_reset(&s->chordDetect);
-    s->harmonyChordActive = 0;
-    atomic_store_explicit(&s->uiChordRootPc, -1, memory_order_relaxed);
-    atomic_store_explicit(&s->uiChordBassPc, -1, memory_order_relaxed);
-    atomic_store_explicit(&s->uiChordQuality, PL_CHORD_NONE,
-                          memory_order_relaxed);
-    atomic_store_explicit(&s->uiChordHeld, 0, memory_order_relaxed);
+    /* WP-81f: Ein gehaltener MIDI-Akkord ueberlebt einen Host-
+     * deactivate()/activate()-Zyklus (Latenzaenderung durch Motor- oder
+     * Fensterwechsel). Nur bei Pitch Mode == MIDI Chord und Chord Hold = On;
+     * All-Notes-Off, Chord Hold = Off und Moduswechsel loeschen ihn weiterhin
+     * (letzteres ueber den harmonyChordActive-Vergleich im Audio-Block). */
+    {
+        const int keepChord =
+            ((int)(pget(s, PL_PARAM_PITCH_SOURCE) + 0.5f)
+             == PL_SRC_HARMONY_CHORD)
+            && (pget(s, PL_PARAM_HARMONY_CHORD_HOLD) > 0.5f)
+            && s->chordDetect.committed.valid
+            && (s->chordDetect.committed.pcMask != 0);
+        if (keepChord) {
+            pl_chord_detect_reset_keep_held(&s->chordDetect, 1);
+            s->harmonyChordActive = 1;
+            atomic_store_explicit(&s->uiChordRootPc,
+                                  s->chordDetect.committed.rootPc,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&s->uiChordBassPc,
+                                  s->chordDetect.committed.bassPc,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&s->uiChordQuality,
+                                  (int)s->chordDetect.committed.quality,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&s->uiChordHeld, 1, memory_order_relaxed);
+        } else {
+            pl_chord_detect_reset(&s->chordDetect);
+            s->harmonyChordActive = 0;
+            atomic_store_explicit(&s->uiChordRootPc, -1, memory_order_relaxed);
+            atomic_store_explicit(&s->uiChordBassPc, -1, memory_order_relaxed);
+            atomic_store_explicit(&s->uiChordQuality, PL_CHORD_NONE,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&s->uiChordHeld, 0, memory_order_relaxed);
+        }
+    }
     /* WP-46 Schritt 4 / WP-49: UI-Notenspiegel und Notenstapel des
      * MIDI_MONO-Polypfads. */
     s->monoPolyPlayedNote = -1;
@@ -1574,6 +1607,10 @@ void pl_instance_request_panic(PL_Instance* s)
 {
     if (s == NULL)
         return;
+    /* WP-81f: Ein explizit angeforderter Panic (Transport/Bypass/State-Load)
+     * soll einen gehaltenen Akkord loeschen. Interne Reconfig-Panics laufen
+     * direkt ueber pl_midi_out_request_panic und setzen dieses Flag nicht. */
+    atomic_store_explicit(&s->panicClearsChord, 1, memory_order_relaxed);
     if (s->midiOut != NULL)
         pl_midi_out_request_panic(s->midiOut);
 }
@@ -1755,6 +1792,7 @@ int pl_instance_process(PL_Instance* s,
                         int* nOutEvents)
 {
     int doPanic;
+    int panicClearsChord;
     int freeMode;
     int refPolyMode;
     int polyMode;
@@ -1818,6 +1856,8 @@ int pl_instance_process(PL_Instance* s,
        Transport-/Bypass-Flanken ueber request_panic). ---- */
     doPanic = (s->midiOut != NULL)
               ? (pl_midi_out_take_panic(s->midiOut) != 0) : 0;
+    panicClearsChord = (int)atomic_exchange_explicit(&s->panicClearsChord, 0,
+                                                     memory_order_relaxed);
 
     /* WP-34: Deterministische Event-Auswahl bei Ueberlauf des Eingangspuffers.
      * Regulaer (nInEvents <= Kapazitaet) bleibt die Reihenfolge unveraendert -
@@ -2359,6 +2399,7 @@ int pl_instance_process(PL_Instance* s,
         PL_HarmonyConfig hcfg;
         int k, v, nApply;
         int harmonyReset = doPanic;
+        int explicitChordReset = 0;
         float dtMs;
         int voicedNow;
         float inputMidiF;
@@ -2382,8 +2423,10 @@ int pl_instance_process(PL_Instance* s,
             else if (sel[k].type == PL_MIDIIN_SUSTAIN)
                 pl_chord_detect_sustain(&s->chordDetect,
                                         sel[k].value >= 64 ? 1 : 0);
-            else if (sel[k].type == PL_MIDIIN_ALL_NOTES_OFF)
+            else if (sel[k].type == PL_MIDIIN_ALL_NOTES_OFF) {
                 harmonyReset = 1;
+                explicitChordReset = 1;
+            }
             else if (sel[k].type == PL_MIDIIN_MOD_WHEEL)
                 pl_poly_swap_set_mod_wheel(s->polySwap,
                     (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
@@ -2395,7 +2438,17 @@ int pl_instance_process(PL_Instance* s,
                     (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
         }
         if (harmonyReset) {
-            pl_chord_detect_reset(&s->chordDetect);
+            /* WP-81f: Nur ein explizites All-Notes-Off, ein externer Panic-
+             * Wunsch oder Chord Hold = Off verwirft den gehaltenen Akkord.
+             * Ein reconfig-bedingter Panic (Motor/Fenster/prepare) laesst ihn
+             * stehen; die Stimmen werden trotzdem neu aufgebaut. */
+            if (panicClearsChord || explicitChordReset || !chordHold)
+                pl_chord_detect_reset(&s->chordDetect);
+            else if (s->chordDetect.committed.valid
+                     && s->chordDetect.committed.pcMask != 0)
+                pl_chord_detect_reset_keep_held(&s->chordDetect, 1);
+            else
+                pl_chord_detect_reset(&s->chordDetect);
             pl_poly_swap_clear_harmony_voices(s->polySwap);
             pl_poly_swap_clear_harmony_pans(s->polySwap);
             pl_harmony_reset(&s->harmonyState);

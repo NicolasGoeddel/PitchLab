@@ -7,7 +7,9 @@
  *   C2  das 20-ms-Sammelfenster bei gestaffelten Note-Ons,
  *   C3  Chord Hold an/aus sowie CC64-Sustain,
  *   C4  akkordbewusstes Voicing in pl_harmony (echte Akkordton-Schritte,
- *       Slash-Bass).
+ *       Slash-Bass),
+ *   C5  pl_chord_detect_reset_keep_held() bewahrt einen gehaltenen Akkord
+ *       ueber einen Prepare-/Latenz-Neustart und loescht Live-Tasten.
  */
 #include "pl_chord_detect.h"
 #include "pl_harmony.h"
@@ -235,6 +237,61 @@ static void test_c4_chord_voicing(void)
     CHECK(r.targetMidi[0] != 60 && r.targetMidi[1] != 60);
 }
 
+static void test_c5_reset_keep_held(void)
+{
+    PL_ChordDetect cd;
+    PL_ChordInfo info;
+    static const int cMajor[] = { 60, 64, 67 };
+    int n;
+    int anyLive = 0;
+
+    printf("C5 - reset_keep_held (Latenz-Neustart)\n");
+
+    pl_chord_detect_init(&cd);
+    feed_chord(&cd, cMajor, 3, 1, &info);
+    CHECK(info.valid && !info.held);
+    pl_chord_detect_note_off(&cd, 60);
+    pl_chord_detect_note_off(&cd, 64);
+    pl_chord_detect_note_off(&cd, 67);
+    pl_chord_detect_tick(&cd, 25.0f, 1, &info);
+    CHECK(info.valid && info.held);
+    CHECK(info.quality == PL_CHORD_MAJ && info.rootPc == 0
+          && info.bassPc == 0 && info.pcMask == mask_of(cMajor, 3));
+
+    /* Put live physical / collection state back, then simulate the host
+     * deactivate()/activate() (latency change) reset. */
+    pl_chord_detect_note_on(&cd, 72);
+    pl_chord_detect_sustain(&cd, 1);
+    CHECK(cd.keyDown[72] && cd.sustainPedal && cd.pending);
+
+    pl_chord_detect_reset_keep_held(&cd, 1);
+    CHECK(cd.committed.valid && cd.committed.held == 1);
+    CHECK(cd.committed.quality == PL_CHORD_MAJ && cd.committed.rootPc == 0
+          && cd.committed.bassPc == 0
+          && cd.committed.pcMask == mask_of(cMajor, 3));
+    for (n = 0; n < 128; ++n)
+        if (cd.keyDown[n] || cd.sustained[n])
+            anyLive = 1;
+    CHECK(!anyLive);
+    CHECK(cd.sustainPedal == 0 && cd.pending == 0
+          && cd.collectMs == 0.0f && cd.sinceLastNoteMs == 0.0f);
+
+    /* The next tick with hold still reports the preserved chord. */
+    pl_chord_detect_tick(&cd, 25.0f, 1, &info);
+    CHECK(info.valid && info.held && info.quality == PL_CHORD_MAJ
+          && info.rootPc == 0 && info.bassPc == 0
+          && info.pcMask == mask_of(cMajor, 3));
+
+    /* holdEnabled == 0 performs a full reset (Chord Hold = Off). */
+    pl_chord_detect_reset_keep_held(&cd, 0);
+    CHECK(!cd.committed.valid && cd.committed.pcMask == 0
+          && cd.committed.rootPc == -1 && cd.committed.bassPc == -1
+          && cd.committed.quality == PL_CHORD_NONE);
+
+    /* NULL is a harmless no-op. */
+    pl_chord_detect_reset_keep_held(NULL, 1);
+}
+
 int main(void)
 {
     printf("chord_detect_test: Start\n");
@@ -242,6 +299,7 @@ int main(void)
     test_c2_collection_window();
     test_c3_hold_and_sustain();
     test_c4_chord_voicing();
+    test_c5_reset_keep_held();
 
     if (g_failures == 0) {
         printf("chord_detect_test: PASS\n");

@@ -176,6 +176,28 @@ void pl_chord_detect_reset(PL_ChordDetect* cd)
     pl_chord_detect_init(cd);
 }
 
+void pl_chord_detect_reset_keep_held(PL_ChordDetect* cd, int holdEnabled)
+{
+    PL_ChordInfo saved;
+
+    if (cd == NULL)
+        return;
+    if (!holdEnabled || !cd->committed.valid || cd->committed.pcMask == 0) {
+        pl_chord_detect_reset(cd);
+        return;
+    }
+
+    saved = cd->committed;
+    memset(cd->keyDown, 0, sizeof(cd->keyDown));
+    memset(cd->sustained, 0, sizeof(cd->sustained));
+    cd->sustainPedal = 0;
+    cd->pending = 0;
+    cd->collectMs = 0.0f;
+    cd->sinceLastNoteMs = 0.0f;
+    cd->committed = saved;
+    cd->committed.held = 1;
+}
+
 void pl_chord_detect_note_on(PL_ChordDetect* cd, int note)
 {
     if (cd == NULL || note < 0 || note > 127)

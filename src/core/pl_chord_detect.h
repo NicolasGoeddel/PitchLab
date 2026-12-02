@@ -70,6 +70,10 @@ typedef struct {
 
 void pl_chord_detect_init(PL_ChordDetect* cd);
 void pl_chord_detect_reset(PL_ChordDetect* cd);
+/* Clears live physical key/sustain/collection state (e.g. on host
+ * deactivate/activate after a latency change) while preserving a
+ * committed chord when holdEnabled != 0 (marking it as held = 1). */
+void pl_chord_detect_reset_keep_held(PL_ChordDetect* cd, int holdEnabled);
 void pl_chord_detect_note_on(PL_ChordDetect* cd, int note);
 void pl_chord_detect_note_off(PL_ChordDetect* cd, int note);
 void pl_chord_detect_sustain(PL_ChordDetect* cd, int down);

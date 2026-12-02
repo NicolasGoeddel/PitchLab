@@ -498,6 +498,12 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
     pool->sampleRate = (sampleRate > 0.0) ? sampleRate : 48000.0;
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
     pl_formant_nn_init(&pool->diagNn, pool->sampleRate, PL_FNN_SMOOTH_MS);
+    /* WP-81f: prepare() darf die Modellwahl der Diagnose nicht still auf
+     * Default (0) zuruecksetzen. Motor-/Fenster-/FFT-Wechsel bauen den Pool
+     * neu; die gewaehlte NN-Kurve muss danach dieselbe bleiben. */
+    pl_formant_nn_set_model(&pool->diagNn,
+                            (pool->formantModel > 0)
+                                ? (pool->formantModel - 1) : 0);
     pool->diagNnInit = 1;
     pool->diagNnTime = 0;
     pool->diagNnBlend = 1.0f;
@@ -1897,6 +1903,16 @@ int pl_voice_pool_compute_formant_nn_diag(PL_VoicePool* pool, const float* srcK,
         || nSrcK < PL_VP_NN_K_COUNT || maxNnK < PL_VP_NN_K_COUNT)
         return 0;
 
+    /* WP-81f: Classic LPC (Modell 0) hat keine NN-Kurve. Keine Inferenz und
+     * keine Koeffizienten liefern - sonst zeigt die UI in Classic dieselbe
+     * violette NN-k64-Kurve wie Default. */
+    if (pool->formantModel <= 0) {
+        int i;
+        for (i = 0; i < PL_VP_NN_K_COUNT && i < maxNnK; ++i)
+            nnK[i] = 0.0f;
+        return 0;
+    }
+
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
     {
         float pred[PL_VP_NN_K_COUNT];
@@ -1948,13 +1964,19 @@ int pl_voice_pool_get_formant_diag(PL_VoicePool* pool, float* srcK,
     int n = pl_voice_pool_get_formant_src_diag(pool, srcK, maxK, &fac,
                                                &lpcTime, &lpcActive);
 
-    if (nnK != NULL && maxK >= PL_VP_NN_K_COUNT && n >= PL_VP_NN_K_COUNT
-        && lpcActive) {
-        if (pl_voice_pool_compute_formant_nn_diag(pool, srcK, n, fac,
-                                                  lpcTime, lpcActive,
-                                                  nnK, maxK) > 0) {
-            if (factorOut != NULL)
-                *factorOut = fac;
+    if (nnK != NULL && maxK > 0) {
+        int i;
+        /* WP-81f: immer definiert zurueckgeben; ohne aktive NN-Kurve (Classic
+         * LPC, kein LPC, keine NN-Inferenz) bleibt nnK sauber genullt. */
+        for (i = 0; i < maxK && i < PL_VP_NN_K_COUNT; ++i)
+            nnK[i] = 0.0f;
+        if (maxK >= PL_VP_NN_K_COUNT && n >= PL_VP_NN_K_COUNT && lpcActive) {
+            if (pl_voice_pool_compute_formant_nn_diag(pool, srcK, n, fac,
+                                                      lpcTime, lpcActive,
+                                                      nnK, maxK) > 0) {
+                if (factorOut != NULL)
+                    *factorOut = fac;
+            }
         }
     }
     return n;

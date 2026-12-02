@@ -1,5 +1,5 @@
 /*
- * PitchLab - DPF adapter tests (Package I): DPF1..DPF10.
+ * PitchLab - DPF adapter tests (Package I): DPF1..DPF11.
  *
  * Built only when PL_WITH_DPF=ON and PL_BUILD_TESTS=ON. The plugin class is
  * compiled with PL_DPF_TEST_HOOKS, which exposes deterministic prepare/run/
@@ -1281,11 +1281,371 @@ void testDpf10bZeroSpike()
           "0 RT-Guard-Verstoesse im Zero-Spike-Pfad (DPF10b)");
 }
 
+// ---------------------------------------------------------------------------
+// DPF11 - WP-81f: Chord Hold across engine/prepare restart + full NN-k64
+// ---------------------------------------------------------------------------
+void testDpf11ChordHoldAndNn64()
+{
+    std::printf("DPF11 - Chord Hold ueber Neustart + NN-k64 (Classic/Default/Nicolas)\n");
+
+    /* ---- Part A: held chord survives engine/window + prepare restart ------ */
+    {
+        PitchLabDpfPlugin plugin;
+        plugin.testPrepare(48000.0, kBlock);
+        plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 5.0f);       // MIDI Chord
+        plugin.testSetParameter(PL_PARAM_ENGINE_MOTOR, 3.0f);       // WSOLA
+        plugin.testSetParameter(PL_PARAM_HARMONY_VOICING, 6.0f);    // Triad + Bass
+        plugin.testSetParameter(PL_PARAM_HARMONY_TRACK, 1.0f);      // Snap
+        plugin.testSetParameter(PL_PARAM_HARMONY_CHORD_HOLD, 1.0f); // On
+        plugin.testSetParameter(PL_PARAM_MAX_VOICES, 4.0f);
+        plugin.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+        plugin.testSetParameter(PL_PARAM_GLIDE_MS, 0.0f);
+        plugin.testSetParameter(PL_PARAM_PITCH_SEMITONES, 0.0f);
+        for (int i = 0; i < 8; ++i)
+            plugin.testService();
+
+        std::vector<float> inL(kBlock), inR(kBlock, 0.0f);
+        std::vector<float> outL(kBlock), outR(kBlock, 0.0f);
+        const float* ip[2] = { inL.data(), inR.data() };
+        float* op[2] = { outL.data(), outR.data() };
+        uint32_t nOut = 0;
+
+        const double twoPi = 2.0 * 3.14159265358979323846;
+        const double inc = twoPi * 261.625565 / 48000.0;   // sung C4
+        double phase = 0.0;
+        bool finiteOut = true;
+        float peakOut = 0.0f;
+        PL_UiState lastUi {};
+
+        auto noteEvent = [](MidiEvent& e, int note, bool on) {
+            e.frame = 0;
+            e.size = 3;
+            e.dataExt = nullptr;
+            e.data[0] = on ? 0x90 : 0x80;
+            e.data[1] = static_cast<uint8_t>(note & 0x7F);
+            e.data[2] = on ? 100 : 0;
+        };
+
+        auto renderBlock = [&](const MidiEvent* ev, uint32_t nEv) {
+            for (int i = 0; i < kBlock; ++i)
+                inL[static_cast<size_t>(i)] = 0.30f * static_cast<float>(
+                    std::sin(phase + inc * static_cast<double>(i)));
+            phase = std::fmod(phase + inc * static_cast<double>(kBlock),
+                              twoPi);
+            plugin.testRun(ip, op, kBlock, ev, nEv, nullptr, 0, &nOut);
+            for (int i = 0; i < kBlock; ++i) {
+                const float y = outL[static_cast<size_t>(i)];
+                if (!std::isfinite(y))
+                    finiteOut = false;
+                peakOut = std::max(peakOut, std::fabs(y));
+            }
+            PL_UiState st {};
+            if (plugin.telemetry().getUi(st))
+                lastUi = st;
+        };
+
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("dpf11 chord hold");
+
+        for (int b = 0; b < 60; ++b)
+            renderBlock(nullptr, 0);
+
+        /* C3/E3/G3 -> held C major. */
+        {
+            MidiEvent ev[3];
+            noteEvent(ev[0], 48, true);
+            noteEvent(ev[1], 52, true);
+            noteEvent(ev[2], 55, true);
+            renderBlock(ev, 3);
+        }
+        for (int b = 0; b < 40; ++b)
+            renderBlock(nullptr, 0);
+        {
+            MidiEvent ev[3];
+            noteEvent(ev[0], 48, false);
+            noteEvent(ev[1], 52, false);
+            noteEvent(ev[2], 55, false);
+            renderBlock(ev, 3);
+        }
+        for (int b = 0; b < 40; ++b)
+            renderBlock(nullptr, 0);
+
+        pl_rt_guard_exit();
+        plugin.telemetry().getUi(lastUi);
+        check(lastUi.chordRootPc == 0 && lastUi.chordQuality == PL_CHORD_MAJ
+                  && lastUi.chordHeld == 1,
+              "C-Dur gehalten vor dem Neustart");
+        printRtViolations();
+        check(pl_rt_guard_violation_count() == 0,
+              "0 RT-Guard-Verstoesse beim Aufbau (DPF11)");
+
+        /* Engine + Pitch-Sync Window change, then a full host
+         * deactivate()->activate() cycle via testPrepare (release+prepare). */
+        plugin.testSetParameter(PL_PARAM_ENGINE_MOTOR, 2.0f);    // PSYNC
+        plugin.testSetParameter(PL_PARAM_PSYNC_WINDOW_MS, 80.0f);
+        for (int i = 0; i < 4; ++i)
+            plugin.testService();
+
+        plugin.testPrepare(48000.0, kBlock);
+
+        PL_UiState afterPrep {};
+        plugin.telemetry().getUi(afterPrep);
+        check(afterPrep.chordRootPc == 0
+                  && afterPrep.chordQuality == PL_CHORD_MAJ
+                  && afterPrep.chordHeld == 1,
+              "gehaltener Akkord sofort nach release()+prepare() intakt");
+
+        for (int i = 0; i < 4; ++i)
+            plugin.testService();
+        finiteOut = true;
+        peakOut = 0.0f;
+
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("dpf11 chord hold restart");
+        for (int b = 0; b < 40; ++b)
+            renderBlock(nullptr, 0);
+        pl_rt_guard_exit();
+
+        plugin.telemetry().getUi(lastUi);
+        check(lastUi.chordRootPc == 0 && lastUi.chordQuality == PL_CHORD_MAJ
+                  && lastUi.chordHeld == 1,
+              "gehaltener Akkord bleibt ueber die Bloecke nach dem Neustart");
+        check(finiteOut && peakOut > 1e-4f,
+              "Harmoniestimmen liefern nach dem Neustart Ausgang");
+        {
+            int nonIdle = 0;
+            for (int v = 0; v < PL_MAX_VOICES; ++v)
+                if (lastUi.voiceState[v] != PL_VOICE_IDLE
+                    && lastUi.voiceState[v] != PL_VOICE_PRIMING)
+                    ++nonIdle;
+            check(nonIdle >= 2, "mindestens zwei Harmony-Stimmen aktiv");
+        }
+        printRtViolations();
+        check(pl_rt_guard_violation_count() == 0,
+              "0 RT-Guard-Verstoesse nach dem Neustart (DPF11)");
+
+        /* Explicit All-Notes-Off still clears the held chord. */
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("dpf11 chord hold all-notes-off");
+        {
+            MidiEvent ev {};
+            ev.frame = 0;
+            ev.size = 3;
+            ev.dataExt = nullptr;
+            ev.data[0] = 0xB0;
+            ev.data[1] = 123;   // All Notes Off
+            ev.data[2] = 0;
+            renderBlock(&ev, 1);
+        }
+        for (int b = 0; b < 6; ++b)
+            renderBlock(nullptr, 0);
+        pl_rt_guard_exit();
+        plugin.telemetry().getUi(lastUi);
+        check(lastUi.chordRootPc == -1
+                  && lastUi.chordQuality == PL_CHORD_NONE
+                  && lastUi.chordHeld == 0,
+              "All-Notes-Off loescht den gehaltenen Akkord");
+        printRtViolations();
+        check(pl_rt_guard_violation_count() == 0,
+              "0 RT-Guard-Verstoesse beim All-Notes-Off (DPF11)");
+
+        /* Re-establish a held chord, then switch Pitch Mode to Free: the
+         * mode change must clear it as well. */
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("dpf11 chord hold re-establish");
+        {
+            MidiEvent ev[3];
+            noteEvent(ev[0], 48, true);
+            noteEvent(ev[1], 52, true);
+            noteEvent(ev[2], 55, true);
+            renderBlock(ev, 3);
+        }
+        for (int b = 0; b < 40; ++b)
+            renderBlock(nullptr, 0);
+        {
+            MidiEvent ev[3];
+            noteEvent(ev[0], 48, false);
+            noteEvent(ev[1], 52, false);
+            noteEvent(ev[2], 55, false);
+            renderBlock(ev, 3);
+        }
+        for (int b = 0; b < 40; ++b)
+            renderBlock(nullptr, 0);
+        pl_rt_guard_exit();
+        plugin.telemetry().getUi(lastUi);
+        check(lastUi.chordRootPc == 0 && lastUi.chordHeld == 1,
+              "C-Dur erneut gehalten vor dem Moduswechsel");
+        printRtViolations();
+        check(pl_rt_guard_violation_count() == 0,
+              "0 RT-Guard-Verstoesse beim erneuten Halten (DPF11)");
+
+        plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 0.0f);   // Free
+        for (int i = 0; i < 6; ++i)
+            plugin.testService();
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("dpf11 chord mode switch");
+        for (int b = 0; b < 10; ++b)
+            renderBlock(nullptr, 0);
+        pl_rt_guard_exit();
+        plugin.telemetry().getUi(lastUi);
+        check(lastUi.chordRootPc == -1
+                  && lastUi.chordQuality == PL_CHORD_NONE,
+              "Moduswechsel zu Free loescht den gehaltenen Akkord");
+        printRtViolations();
+        check(pl_rt_guard_violation_count() == 0,
+              "0 RT-Guard-Verstoesse beim Moduswechsel (DPF11)");
+    }
+
+    /* ---- Part B: full 64-order NN diag, Classic LPC inactive -------------- */
+    {
+        PitchLabDpfPlugin plugin;
+        plugin.testPrepare(48000.0, kBlock);
+        plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 3.0f);   // MIDI_POLY
+        plugin.testSetParameter(PL_PARAM_ENGINE_MOTOR, 3.0f);   // WSOLA
+        plugin.testSetParameter(PL_PARAM_FORMANT_MODE, 1.0f);   // Preserve
+        plugin.testSetParameter(PL_PARAM_FORMANT_MODEL, 0.0f);  // Classic LPC
+        plugin.testSetParameter(PL_PARAM_MAX_VOICES, 4.0f);
+        plugin.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+        plugin.testSetParameter(PL_PARAM_GLIDE_MS, 0.0f);
+        plugin.testSetParameter(PL_PARAM_PITCH_SEMITONES, 0.0f);
+        for (int i = 0; i < 8; ++i)
+            plugin.testService();
+
+        std::vector<float> inL(kBlock), inR(kBlock, 0.0f);
+        std::vector<float> outL(kBlock), outR(kBlock, 0.0f);
+        const float* ip[2] = { inL.data(), inR.data() };
+        float* op[2] = { outL.data(), outR.data() };
+        uint32_t nOut = 0;
+
+        const double twoPi = 2.0 * 3.14159265358979323846;
+        const double inc = twoPi * 220.0 / 48000.0;   // A3
+        double phase = 0.0;
+
+        auto noteEvent = [](MidiEvent& e, int note, bool on) {
+            e.frame = 0;
+            e.size = 3;
+            e.dataExt = nullptr;
+            e.data[0] = on ? 0x90 : 0x80;
+            e.data[1] = static_cast<uint8_t>(note & 0x7F);
+            e.data[2] = on ? 100 : 0;
+        };
+
+        auto renderBlock = [&](const MidiEvent* ev, uint32_t nEv) {
+            for (int i = 0; i < kBlock; ++i)
+                inL[static_cast<size_t>(i)] = 0.30f * static_cast<float>(
+                    std::sin(phase + inc * static_cast<double>(i)));
+            phase = std::fmod(phase + inc * static_cast<double>(kBlock),
+                              twoPi);
+            plugin.testRun(ip, op, kBlock, ev, nEv, nullptr, 0, &nOut);
+        };
+
+        auto readDiag = [&](float* srcK, float* nnK) {
+            float fac = 1.0f;
+            std::memset(srcK, 0, sizeof(float) * 64);
+            std::memset(nnK, 0, sizeof(float) * 64);
+            const int n = plugin.telemetry().getFormantDiag(srcK, nnK, 64,
+                                                            &fac);
+            return n;
+        };
+
+        auto nonZeroCount = [](const float* k, int from, int to) {
+            int n = 0;
+            for (int i = from; i < to; ++i)
+                if (std::fabs(k[i]) > 1.0e-6f)
+                    ++n;
+            return n;
+        };
+
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("dpf11 nn classic");
+
+        for (int b = 0; b < 60; ++b)
+            renderBlock(nullptr, 0);
+        {
+            MidiEvent ev[1];
+            noteEvent(ev[0], 62, true);   // D4: A3 input -> +5 semitones
+            renderBlock(ev, 1);
+        }
+        for (int b = 0; b < 180; ++b)
+            renderBlock(nullptr, 0);
+        pl_rt_guard_exit();
+
+        float srcK[64];
+        float nnClassic[64];
+        const int nClassic = readDiag(srcK, nnClassic);
+        const int classicNz = nonZeroCount(nnClassic, 0, 64);
+        std::printf("  INFO: Classic LPC n=%d nnNonZero=%d\n",
+                    nClassic, classicNz);
+        check(nClassic == 64, "Classic LPC liefert 64 Quell-k");
+        check(classicNz == 0,
+              "Classic LPC: nnK vollstaendig Null (keine NN-Inferenz)");
+        printRtViolations();
+        check(pl_rt_guard_violation_count() == 0,
+              "0 RT-Guard-Verstoesse mit Classic LPC (DPF11)");
+
+        /* Model 1 = Default. */
+        plugin.testSetParameter(PL_PARAM_FORMANT_MODEL, 1.0f);
+        for (int i = 0; i < 4; ++i)
+            plugin.testService();
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("dpf11 nn default");
+        for (int b = 0; b < 120; ++b)
+            renderBlock(nullptr, 0);
+        pl_rt_guard_exit();
+
+        float nnDefault[64];
+        const int nDefault = readDiag(srcK, nnDefault);
+        const int defHighNz = nonZeroCount(nnDefault, 12, 64);
+        std::printf("  INFO: Default n=%d nn[12..63]NonZero=%d\n",
+                    nDefault, defHighNz);
+        check(nDefault == 64, "Default: 64 Quell-k");
+        check(defHighNz > 0,
+              "Default: nnK[12..63] enthaelt Energie (kein 12-Order-Limit)");
+        printRtViolations();
+        check(pl_rt_guard_violation_count() == 0,
+              "0 RT-Guard-Verstoesse mit Default-NN (DPF11)");
+
+        /* Model 2 = Nicolas, then an engine/prepare cycle. The NN diag model
+         * must survive prepare() and differ from Default. */
+        plugin.testSetParameter(PL_PARAM_FORMANT_MODEL, 2.0f);
+        for (int i = 0; i < 4; ++i)
+            plugin.testService();
+        plugin.testPrepare(48000.0, kBlock);
+        for (int i = 0; i < 8; ++i)
+            plugin.testService();
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("dpf11 nn nicolas");
+        {
+            MidiEvent ev[1];
+            noteEvent(ev[0], 62, true);   // note state is reset by prepare
+            renderBlock(ev, 1);
+        }
+        for (int b = 0; b < 120; ++b)
+            renderBlock(nullptr, 0);
+        pl_rt_guard_exit();
+
+        float nnNicolas[64];
+        const int nNicolas = readDiag(srcK, nnNicolas);
+        float maxDiff = 0.0f;
+        for (int i = 0; i < 64; ++i)
+            maxDiff = std::max(maxDiff,
+                               std::fabs(nnNicolas[i] - nnDefault[i]));
+        std::printf("  INFO: Nicolas n=%d maxDiffVsDefault=%.6f\n",
+                    nNicolas, maxDiff);
+        check(nNicolas == 64, "Nicolas: 64 Quell-k");
+        check(maxDiff > 1.0e-4f,
+              "Nicolas-Diagnose nach prepare() weicht von Default ab");
+        printRtViolations();
+        check(pl_rt_guard_violation_count() == 0,
+              "0 RT-Guard-Verstoesse in der NN-Diagnose (DPF11)");
+    }
+}
+
 } // namespace
 
 int main()
 {
-    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF10)\n\n");
+    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF11)\n\n");
 
     setDefaultsForConstruction();
 
@@ -1300,6 +1660,7 @@ int main()
     testDpf9MidiChord();
     testDpf10ChoirPull();
     testDpf10bZeroSpike();
+    testDpf11ChordHoldAndNn64();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

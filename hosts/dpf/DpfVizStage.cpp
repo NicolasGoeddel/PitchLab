@@ -413,6 +413,14 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState&)
         {
             const int fmode = static_cast<int>(
                 host.vizParam(PL_PARAM_FORMANT_MODE) + 0.5f);
+            const int fmodel = static_cast<int>(
+                host.vizParam(PL_PARAM_FORMANT_MODEL) + 0.5f);
+            /* WP-81f: The violet NN-k64 curve only exists for
+             * "Formant = Preserve" with an NN model > 0. Classic LPC must hide
+             * it immediately instead of freezing the last data. */
+            const bool nnCurveAllowed = (fmode == 1 && fmodel > 0);
+            if (!nnCurveAllowed)
+                nnSmInit_ = false;
             if (fmode != 0 && (showSrcK_ || showNnK_))
             {
                 float srcK[64] = {};
@@ -422,14 +430,19 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState&)
                 if (nk > 0)
                 {
                     bool nnValid = false;
-                    for (int i = 0; i < nk && i < 64; ++i)
-                        if (std::fabs(nnK[i]) > 1.0e-6f)
-                            nnValid = true;
+                    if (nnCurveAllowed)
+                    {
+                        for (int i = 0; i < nk && i < 64; ++i)
+                            if (std::fabs(nnK[i]) > 1.0e-6f)
+                                nnValid = true;
+                    }
+                    if (!nnValid)
+                        nnSmInit_ = false;
 
                     computeLpcEnvelopeDb(srcK, std::min(nk, 64), sr,
                                          envSrcRawDb_);
                     if (nnValid)
-                        computeLpcEnvelopeDb(nnK, std::min(nk, 12), sr,
+                        computeLpcEnvelopeDb(nnK, std::min(nk, 64), sr,
                                              envNnRawDb_);
 
                     /* One shared offset against the input spectrum so the
@@ -678,7 +691,15 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
         const float binsW = narrow ? 150.0f : 210.0f;
         const float binsLabelW = textWidth("FFT Bins:", 10.0f, monoFont()) + 6.0f;
         const char* const legend[4] = { "In", "Out", "Src-k64", "NN-k64" };
-        const ImU32 legendCol[4] = { t.blue, t.emerald, t.cyan, t.violet };
+        ImU32 legendCol[4] = { t.blue, t.emerald, t.cyan, t.violet };
+        const int fmode = static_cast<int>(
+            host.vizParam(PL_PARAM_FORMANT_MODE) + 0.5f);
+        const int fmodel = static_cast<int>(
+            host.vizParam(PL_PARAM_FORMANT_MODEL) + 0.5f);
+        /* WP-81f: keep the pill clickable and its layout stable, but mute it
+         * when the classic LPC path has no NN curve. */
+        if (!(fmode == 1 && fmodel > 0))
+            legendCol[3] = ac(t.violet, 0.35f);
         float legendW = 0.0f;
         for (int i = 0; i < 4; ++i)
             legendW += textWidth(legend[i], 9.5f) + 14.0f + 4.0f;
@@ -1277,13 +1298,15 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
          * against the input spectrum and smoothed in computeSpectra(). */
         const int fmode = static_cast<int>(
             host.vizParam(PL_PARAM_FORMANT_MODE) + 0.5f);
+        const int fmodel = static_cast<int>(
+            host.vizParam(PL_PARAM_FORMANT_MODEL) + 0.5f);
         if (fmode != 0 && (showSrcK_ || showNnK_))
         {
             if (showSrcK_)
                 drawSpectrumCurve(dl, envSrcSm_, specCurveBin0_,
                                   specCurveBin1_, specCurveFrac_, r,
                                   ac(t.textSecond, 0.85f), 1.3f, false);
-            if (showNnK_ && nnSmInit_ && fmode == 1)
+            if (showNnK_ && nnSmInit_ && fmode == 1 && fmodel > 0)
                 drawSpectrumCurve(dl, envNnSm_, specCurveBin0_,
                                   specCurveBin1_, specCurveFrac_, r,
                                   ac(t.violet, 0.95f), 1.6f, false);

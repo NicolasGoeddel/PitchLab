@@ -8,6 +8,35 @@
 
 ---
 
+## Paket WP-81f — Chord-Hold-Persistenz & volle NN-k64-Anzeige (2026-12-02)
+
+Umsetzung von [`PLAN_PACKAGE_WP81F_CHORD_HOLD_AND_NN_VIZ.md`](PLAN_PACKAGE_WP81F_CHORD_HOLD_AND_NN_VIZ.md)
+(keine Parameter-/Audio-Golden-Änderung, `tests/baseline/` unverändert):
+
+- **Chord Hold überlebt den Latenz-Neustart:** `pl_chord_detect_reset_keep_held()`
+  leert nur Live-Tasten/Sustain/Sammelfenster und bewahrt den gespielten Akkord.
+  `pl_instance_prepare()` nimmt ihn bei `Pitch Mode = MIDI Chord` und
+  `Chord Hold = On` mit, setzt die UI-Atomics direkt und verhindert, dass
+  reconfig-bedingte Panics (Motor-/Fenster-Wechsel, `prepare`) den Akkord
+  verwerfen. Externe Panics (Transport/Bypass/State-Load), explizites
+  All-Notes-Off, `Chord Hold = Off` und Moduswechsel löschen ihn weiterhin.
+- **NN-k64 vollständig:** `DpfVizStage` zeichnet die violette Kurve mit
+  `std::min(nk, 64)` statt 12; `Classic LPC (0)` schaltet Inferenz und Kurve
+  ab (keine eingefrorenen Altdaten), und `pl_voice_pool_prepare()` stellt das
+  gewählte Diagnose-NN-Modell wieder her.
+- **Tests:** `C5` in `tests/chord_detect_test.c`; `DPF11` in
+  `tests/dpf_adapter_test.cpp` (Chord Hold über WSOLA→PSYNC + Window 40→80 ms
+  und `release()+prepare()`, All-Notes-Off, Moduswechsel; NN-k64 Classic/Default/
+  Nicolas inkl. `prepare()`-Zyklus). `DPF1–DPF11` ohne RT-Guard-Verstoß.
+- **Verifikation:** `chord_detect`, `harmony_test`, `params_contract`,
+  `parameters_doc_up_to_date`, `ui_param_coverage`, `ab_null`,
+  `offline_render`, `instance_render`, `staccato_dynamics`; `make dpf`,
+  `make test-dpf` (ASan/UBSan) und `make` (JUCE Release) grün.
+- **Screenshots:** `tmp/wp81f_after/01_spectrum_classic_lpc.png` und
+  `tmp/wp81f_after/02_spectrum_default_nn64.png` (Xvfb `:95`).
+
+---
+
 ## Paket WP-81a — Diatonischer Skalen-Harmonizer & Harmony-UI (2026-12-02)
 
 Umsetzung von [`PLAN_PACKAGE_WP81A_SCALE_HARMONIZER.md`](PLAN_PACKAGE_WP81A_SCALE_HARMONIZER.md)
