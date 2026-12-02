@@ -38,7 +38,9 @@ typedef enum {
     PL_HSCALE_COUNT
 } PL_HarmonyScale;
 
-/* 10 musikalische Voicings. Reihenfolge = Choice-Index `harmonyVoicing`. */
+/* Musikalische Voicings. Reihenfolge = Choice-Index `harmonyVoicing`.
+ * Die Indizes 0..9 sind der Bestandsvertrag (WP-81a/81b) und bleiben
+ * unveraendert; 10..15 sind die Choir-Voicings aus WP-81c. */
 typedef enum {
     PL_HVOICE_THIRD_ABOVE = 0,
     PL_HVOICE_THIRD_BELOW,
@@ -50,11 +52,33 @@ typedef enum {
     PL_HVOICE_TRIAD_OPEN,
     PL_HVOICE_FOUR_PART,
     PL_HVOICE_CLUSTER,
+    PL_HVOICE_SATB_CHOIR = 10,
+    PL_HVOICE_THREE_TENORS,
+    PL_HVOICE_THREE_ALTOS,
+    PL_HVOICE_GOSPEL_SATB,
+    PL_HVOICE_BASS_CLOSE,
+    PL_HVOICE_CUSTOM_CHOIR,
     PL_HVOICE_COUNT
 } PL_HarmonyVoicing;
 
+/* Stimmfach eines Custom-Choir-Slots. Reihenfolge = Choice-Index der
+ * Parameter `harmonySlot1..4`; die Indizes sind Vertrag. */
+typedef enum {
+    PL_HSLOT_OFF = 0,
+    PL_HSLOT_BASS,
+    PL_HSLOT_BARITONE,
+    PL_HSLOT_TENOR,
+    PL_HSLOT_ALTO,
+    PL_HSLOT_SOPRANO,
+    PL_HSLOT_FOLLOW_LOW_3RD,
+    PL_HSLOT_FOLLOW_HIGH_3RD,
+    PL_HSLOT_FOLLOW_HIGH_5TH,
+    PL_HSLOT_COUNT
+} PL_HarmonySlotType;
+
 /* Feste Rollen-Slots. Das Voicing legt je Slot Note und Rolle fest; ein
- * Moduswechsel kann damit keine Stimme "umhaengen". */
+ * Moduswechsel kann damit keine Stimme "umhaengen". Bestehende Werte
+ * bleiben unveraendert, die Stimmfaecher (WP-81c) kommen am Ende dazu. */
 typedef enum {
     PL_HROLE_NONE = 0,
     PL_HROLE_BASS,
@@ -65,7 +89,11 @@ typedef enum {
     PL_HROLE_HIGH_3RD,
     PL_HROLE_HIGH_5TH,
     PL_HROLE_HIGH_7TH,
-    PL_HROLE_OCTAVE_UP
+    PL_HROLE_OCTAVE_UP,
+    PL_HROLE_BARITONE,
+    PL_HROLE_TENOR,
+    PL_HROLE_ALTO,
+    PL_HROLE_SOPRANO
 } PL_HarmonyRole;
 
 typedef struct {
@@ -75,7 +103,28 @@ typedef struct {
     float candHoldMs;     /* Zeit, die der Kandidat stabil anliegt (ms) */
     float unvoicedMs;     /* ununterbrochene stimmlose Zeit (Silbenpause) */
     int   onsetPending;   /* 1 direkt nach einer Pause (> 40 ms stimmlos) */
+    /* WP-81c: letzte Zielnote je Slot fuer Minimum-Motion-Voice-Leading
+     * (-1 = noch keine Note). Keine dynamische Allokation. */
+    int   prevVoiceMidi[PL_MAX_VOICES];
+    /* WP-81c: 1-Pol-Tiefpass der Stimmabweichung fuer Pitch Pull
+     * (in Halbtoenen; 0 = eingerastet). */
+    float slowDrift;
 } PL_HarmonyState;
+
+/* Vollstaendige Aufloesungs-Konfiguration (WP-81c). Ersetzt die verstreuten
+ * Einzelargumente und traegt die neuen Choir-Regler blocklokal. */
+typedef struct {
+    uint16_t          gridMask;       /* 12-Bit-Skala oder Akkord */
+    int               rootPc;         /* 0..11 */
+    int               bassPc;         /* 0..11 oder -1 */
+    int               isChordGrid;    /* 0 = Scale, 1 = MIDI Chord */
+    PL_HarmonyVoicing voicing;
+    uint8_t           customSlots[4]; /* PL_HarmonySlotType fuer Custom Choir */
+    float             snapPct;        /* 0..100 % (0 = Follow, 100 = Snap) */
+    float             pullSec;        /* 0 = Aus, sonst Zeitkonstante (s) */
+    int               avoidLead;      /* 1 = gesungene Note meiden */
+    int               maxVoices;
+} PL_HarmonyConfig;
 
 typedef struct {
     int      nVoices;                    /* 0..PL_MAX_VOICES, auf maxVoices geklemmt */
@@ -89,11 +138,32 @@ typedef struct {
  * geklemmt, scale auf gueltige Indizes. Ergebnis ist nie 0. */
 uint16_t pl_harmony_scale_mask(int keyRoot, PL_HarmonyScale scale);
 
-/* Anzahl der festen Rollen-Slots eines Voicings (1..4). */
+/* Anzahl der festen Rollen-Slots eines Voicings (1..4). Fuer
+ * PL_HVOICE_CUSTOM_CHOIR werden immer die vier konfigurierbaren Slots
+ * gemeldet; die tatsaechlich aktiven Slots liefert die `_ex`-Variante. */
 int pl_harmony_voicing_voice_count(PL_HarmonyVoicing voicing);
+
+/* Wie pl_harmony_voicing_voice_count, aber fuer Custom Choir werden
+ * PL_HSLOT_OFF-Slots uebersprungen. `customSlots` darf NULL sein. */
+int pl_harmony_voicing_voice_count_ex(PL_HarmonyVoicing voicing,
+                                      const uint8_t* customSlots);
 
 void pl_harmony_init(PL_HarmonyState* st);
 void pl_harmony_reset(PL_HarmonyState* st);
+
+/*
+ * WP-81c: vollstaendige Aufloesung mit Register-Voice-Leading, Avoid Lead,
+ * stufenlosem Pitch Snap und langsamem Pitch Pull.
+ *
+ * `cfg` darf nicht NULL sein. Fuer `st == NULL` wird ohne Zustand (und damit
+ * ohne Pull-Gedaechtnis) gerechnet; das ist nur fuer Einzelaufrufe gedacht.
+ */
+void pl_harmony_resolve_ex(PL_HarmonyState* st,
+                           float inputMidiF,
+                           const PL_HarmonyConfig* cfg,
+                           float dtMs,
+                           int voiced,
+                           PL_HarmonyResult* out);
 
 /*
  * Zeitbewusste Variante von pl_harmony_resolve_grid (WP-81a Smooth-Fix).

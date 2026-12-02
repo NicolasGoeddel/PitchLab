@@ -32,12 +32,18 @@ static const char* const kHarmonyScaleChoices[] = {
     "Major Pentatonic", "Minor Pentatonic", "Blues"
 };
 static const char* const kHarmonyVoicingChoices[] = {
+    /* Indizes 0..9: Bestandsvertrag (WP-81a/81b). 10..15: WP-81c Choir. */
     "3rd Above", "3rd Below", "5th / Power", "Octave Bass",
     "3rd + 5th Above", "Triad Close", "Triad + Bass", "Triad Open",
-    "4-Part 7th", "Cluster"
+    "4-Part 7th", "Cluster",
+    "SATB Choir", "3 Tenors", "3 Altos", "Gospel SATB",
+    "Bass + Close", "Custom Choir"
 };
-static const char* const kHarmonyTrackChoices[] =
-    { "Follow Vibrato", "Snap to Note" };
+/* WP-81c: Stimmlage je Custom-Choir-Slot (Reihenfolge = Choice-Index). */
+static const char* const kHarmonySlotChoices[] = {
+    "Off", "Bass", "Baritone", "Tenor", "Alto", "Soprano",
+    "Follow -3rd", "Follow +3rd", "Follow +5th"
+};
 /* WP-48b: Reihenfolge = Motor-Enum (0 = Vocoder, 1 = PSOLA).
  * Dritter Eintrag (Index 2) = pitch-synchrone FFT-Engine.
  * Vierter Eintrag (Index 3) = WSOLA (Paket D).
@@ -303,19 +309,54 @@ static const PL_ParamDesc kParams[] = {
       "", "Scale used to snap and stack harmony voices in Scale pitch mode.", "Harmony" },
     [PL_PARAM_HARMONY_VOICING] =
     { "harmonyVoicing", "Voicing", PL_PARAM_CHOICE,
-      0.0, 9.0, 5.0, 1.0, 1, kHarmonyVoicingChoices, 10,
-      "", "Fixed voice-role layout added above and below the sung note.", "Harmony" },
+      0.0, 15.0, 5.0, 1.0, 1, kHarmonyVoicingChoices, 16,
+      "", "Fixed voice-role layout added above and below the sung note. "
+          "The choir presets use fixed vocal registers.", "Harmony" },
+    /* WP-81c: stufenloser Snap 0..100 %; 100 % = exakt gleichtemperiert,
+     * 0 % = volles Follow Vibrato. Der fruehere Choice-Index 1 (Snap) ist
+     * als 100 % nahtlos abgebildet. */
     [PL_PARAM_HARMONY_TRACK] =
-    { "harmonyTrack", "Voice Pitch", PL_PARAM_CHOICE,
-      0.0, 1.0, 1.0, 1.0, 1, kHarmonyTrackChoices, 2,
-      "", "Harmony tracking: Follow Vibrato keeps the singer's expression, "
-          "Snap to Note locks every voice to exact equal temperament.", "Harmony" },
+    { "harmonyTrack", "Pitch Snap", PL_PARAM_FLOAT,
+      0.0, 100.0, 100.0, 1.0, 1, NULL, 0,
+      "%", "Continuous pitch snap: 0 % follows the singer's vibrato and "
+           "scoops, 100 % locks every harmony voice to equal temperament.",
+      "Harmony" },
     /* WP-81b: haelt den erkannten MIDI-Akkord nach dem Loslassen aller Tasten. */
     [PL_PARAM_HARMONY_CHORD_HOLD] =
     { "harmonyChordHold", "Chord Hold", PL_PARAM_BOOL,
       0.0, 1.0, 1.0, 1.0, 1, NULL, 0,
       "", "Keeps the detected MIDI chord alive after the keys are released "
-          "until the next chord starts (MIDI Chord pitch mode).", "Harmony" }
+          "until the next chord starts (MIDI Chord pitch mode).", "Harmony" },
+    /* WP-81c: langsame Intonations-Schwerkraft (0 = Off). */
+    [PL_PARAM_HARMONY_PULL_SEC] =
+    { "harmonyPullSec", "Pitch Pull", PL_PARAM_FLOAT,
+      0.0, 4.0, 0.0, 0.05, 1, NULL, 0,
+      "s", "Slow pitch gravity: 0 = off; 0.2..4 s is the pull time constant. "
+           "Fast vibrato passes, steady intonation drifts back to pitch.",
+      "Harmony" },
+    /* WP-81c: keine Harmoniestimme auf der gesungenen Lead-Note. */
+    [PL_PARAM_HARMONY_AVOID_LEAD] =
+    { "harmonyAvoidLead", "Avoid Lead", PL_PARAM_BOOL,
+      0.0, 1.0, 0.0, 1.0, 1, NULL, 0,
+      "", "Keeps every harmony voice off the sung lead note, so the choir "
+          "stays distinct from the melody.", "Harmony" },
+    /* WP-81c: vier frei belegbare Custom-Choir-Stimmen. */
+    [PL_PARAM_HARMONY_SLOT_1] =
+    { "harmonySlot1", "Voice 1", PL_PARAM_CHOICE,
+      0.0, 8.0, 1.0, 1.0, 1, kHarmonySlotChoices, 9,
+      "", "Voice slot 1 of Custom Choir (default Bass).", "Harmony" },
+    [PL_PARAM_HARMONY_SLOT_2] =
+    { "harmonySlot2", "Voice 2", PL_PARAM_CHOICE,
+      0.0, 8.0, 3.0, 1.0, 1, kHarmonySlotChoices, 9,
+      "", "Voice slot 2 of Custom Choir (default Tenor).", "Harmony" },
+    [PL_PARAM_HARMONY_SLOT_3] =
+    { "harmonySlot3", "Voice 3", PL_PARAM_CHOICE,
+      0.0, 8.0, 4.0, 1.0, 1, kHarmonySlotChoices, 9,
+      "", "Voice slot 3 of Custom Choir (default Alto).", "Harmony" },
+    [PL_PARAM_HARMONY_SLOT_4] =
+    { "harmonySlot4", "Voice 4", PL_PARAM_CHOICE,
+      0.0, 8.0, 5.0, 1.0, 1, kHarmonySlotChoices, 9,
+      "", "Voice slot 4 of Custom Choir (default Soprano).", "Harmony" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -364,7 +405,13 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_HARMONY_SCALE]        = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HARMONY_VOICING]      = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HARMONY_TRACK]        = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_HARMONY_CHORD_HOLD]   = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_HARMONY_CHORD_HOLD]   = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_PULL_SEC]     = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_AVOID_LEAD]   = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SLOT_1]       = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SLOT_2]       = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SLOT_3]       = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SLOT_4]       = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

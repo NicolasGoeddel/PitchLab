@@ -49,7 +49,7 @@ typedef struct {
 #define PL_HSTEP   ( 0 )
 #define PL_HOCTAVE ( 1 )
 
-static const PL_HarmonyPart kVoiceParts[PL_HVOICE_COUNT][4] = {
+static const PL_HarmonyPart kVoiceParts[PL_HVOICE_SATB_CHOIR][4] = {
     /* 3rd Above */
     { { PL_HSTEP,  +2, PL_HROLE_HIGH_3RD }, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } },
     /* 3rd Below */
@@ -78,8 +78,12 @@ static const PL_HarmonyPart kVoiceParts[PL_HVOICE_COUNT][4] = {
       { PL_HSTEP,  +1, PL_HROLE_HIGH_2ND }, { PL_HSTEP, +2, PL_HROLE_HIGH_3RD } }
 };
 
-static const uint8_t kVoiceCount[PL_HVOICE_COUNT] =
-    { 1, 1, 1, 1, 2, 2, 3, 3, 4, 4 };
+static const uint8_t kVoiceCount[PL_HVOICE_COUNT] = {
+    1, 1, 1, 1, 2, 2, 3, 3, 4, 4,
+    /* WP-81c Choir-Voicings: SATB, 3 Tenors, 3 Altos, Gospel, Bass+Close,
+     * Custom (maximal vier konfigurierbare Slots). */
+    4, 3, 3, 4, 3, 4
+};
 
 /* Akkord-Modus (WP-81b): 1 Schritt = naechster echter Akkordton. Ein
  * BASS-Slot legt den Akkord-Bass 5..17 Halbtoene unter die Melodie. */
@@ -92,7 +96,7 @@ typedef struct {
 #define PL_CSTEP ( 0 )
 #define PL_CBASS ( 1 )
 
-static const PL_ChordPart kChordParts[PL_HVOICE_COUNT][4] = {
+static const PL_ChordPart kChordParts[PL_HVOICE_SATB_CHOIR][4] = {
     /* 3rd Above */
     { { PL_CSTEP, +1, PL_HROLE_HIGH_3RD }, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } },
     /* 3rd Below */
@@ -274,8 +278,37 @@ static int chord_bass_below(int note, int pc)
 #define PL_HPAUSE_MS       40.0f  /* ab hier gilt die Silbe als unterbrochen */
 #define PL_HDEB_SEMIS       0.65f /* 30-Cent-Deadband/Hysterese */
 
+/* WP-81c: feste Stimmfach-Bereiche (MIDI, inklusive). */
+typedef struct {
+    int     lo;
+    int     hi;
+    int     center;
+    uint8_t role;
+} PL_RegisterSpec;
+
+static const PL_RegisterSpec kRegisters[5] = {
+    { 40, 48, 44, PL_HROLE_BASS     },  /* Bass     E2..C3 */
+    { 45, 53, 49, PL_HROLE_BARITONE },  /* Bariton  A2..F3 */
+    { 48, 57, 52, PL_HROLE_TENOR    },  /* Tenor    C3..A3 */
+    { 55, 64, 59, PL_HROLE_ALTO     },  /* Alt      G3..E4 */
+    { 60, 72, 66, PL_HROLE_SOPRANO  }   /* Sopran   C4..C5 */
+};
+
+/* Slot-Belegung der festen Choir-Voicings (Index = voicing - 10). */
+static const uint8_t kChoirSlotMap[6][4] = {
+    { PL_HSLOT_BASS, PL_HSLOT_TENOR, PL_HSLOT_ALTO, PL_HSLOT_SOPRANO },
+    { PL_HSLOT_TENOR, PL_HSLOT_TENOR, PL_HSLOT_TENOR, PL_HSLOT_OFF },
+    { PL_HSLOT_ALTO, PL_HSLOT_ALTO, PL_HSLOT_ALTO, PL_HSLOT_OFF },
+    { PL_HSLOT_BASS, PL_HSLOT_BARITONE, PL_HSLOT_ALTO,
+      PL_HSLOT_SOPRANO },
+    { PL_HSLOT_BASS, PL_HSLOT_FOLLOW_LOW_3RD, PL_HSLOT_FOLLOW_HIGH_3RD,
+      PL_HSLOT_OFF },
+    { PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF }
+};
+
 void pl_harmony_init(PL_HarmonyState* st)
 {
+    int v;
     if (st == NULL)
         return;
     st->lockedMidi = -1;
@@ -284,6 +317,9 @@ void pl_harmony_init(PL_HarmonyState* st)
     st->candHoldMs = 0.0f;
     st->unvoicedMs = 0.0f;
     st->onsetPending = 0;
+    for (v = 0; v < PL_MAX_VOICES; ++v)
+        st->prevVoiceMidi[v] = -1;
+    st->slowDrift = 0.0f;
 }
 
 void pl_harmony_reset(PL_HarmonyState* st)
@@ -291,9 +327,402 @@ void pl_harmony_reset(PL_HarmonyState* st)
     pl_harmony_init(st);
 }
 
+int pl_harmony_voicing_voice_count_ex(PL_HarmonyVoicing voicing,
+                                      const uint8_t* customSlots)
+{
+    const int vi = clamp_int((int)voicing, 0, PL_HVOICE_COUNT - 1);
+    int i, n = 0;
+
+    if (vi != PL_HVOICE_CUSTOM_CHOIR)
+        return (int)kVoiceCount[vi];
+    if (customSlots == NULL)
+        return 0;
+    for (i = 0; i < 4; ++i) {
+        if (customSlots[i] != PL_HSLOT_OFF
+            && customSlots[i] < PL_HSLOT_COUNT)
+            ++n;
+    }
+    return n;
+}
+
+/* Ist ein Slot ein festes Stimmfach (1..5)? Liefert 0-basierten Index. */
+static int register_index_for_slot(uint8_t slot)
+{
+    if (slot >= PL_HSLOT_BASS && slot <= PL_HSLOT_SOPRANO)
+        return (int)slot - 1;
+    return -1;
+}
+
+/* Naechste Note der Pitch-Class `pc` in [lo, hi]; bevorzugt die Naehe zu
+ * `anchor`, danach niedrigere Note. `used` verhindert exakte Kollisionen,
+ * solange ein freier Kandidat existiert. */
+static int bass_candidate(int pc, int anchor, const int* used, int nUsed,
+                          int* found)
+{
+    int lo = 40, hi = 48, pass, best = -1, bestScore = 0x7fffffff;
+
+    for (pass = 0; pass < 2; ++pass) {
+        int c;
+        if (pass == 1) {
+            lo = 36;
+            hi = 52;
+        }
+        for (c = lo; c <= hi; ++c) {
+            int k, score;
+            if (wrap_pc(c) != wrap_pc(pc))
+                continue;
+            score = 2 * ((c >= anchor) ? (c - anchor) : (anchor - c));
+            for (k = 0; k < nUsed; ++k)
+                if (used[k] == c)
+                    score += 200;
+            if (score < bestScore || (score == bestScore && c < best)) {
+                best = c;
+                bestScore = score;
+            }
+        }
+        if (best >= 0)
+            break;
+    }
+    if (found != NULL)
+        *found = (best >= 0);
+    if (best < 0)
+        best = snap_to_pc(clamp_int(anchor, 36, 52), pc);
+    return best;
+}
+
+/* Sammelt alle Gitter-Noten in [lo, hi]. Bleibt die Liste leer, wird der
+ * Bereich fuer sehr kleine Akkorde um drei Halbtoene geweitet. */
+static int collect_grid_candidates(uint16_t mask, int lo, int hi,
+                                   int* out, int cap)
+{
+    int c, n = 0;
+    for (c = lo; c <= hi && n < cap; ++c) {
+        if (mask == 0 || (mask & PL_HB(wrap_pc(c))) != 0)
+            out[n++] = c;
+    }
+    if (n == 0 && mask != 0) {
+        for (c = lo - 3; c <= hi + 3 && n < cap; ++c) {
+            if ((mask & PL_HB(wrap_pc(c))) != 0)
+                out[n++] = c;
+        }
+    }
+    if (n == 0) {
+        const int snap = snap_to_mask(clamp_int((lo + hi) / 2, 12, 108),
+                                      mask);
+        out[0] = clamp_int(snap, 12, 108);
+        n = 1;
+    }
+    return n;
+}
+
+/* Rollen der Follow-Slots. */
+static uint8_t follow_slot_role(uint8_t slot)
+{
+    switch (slot) {
+    case PL_HSLOT_FOLLOW_LOW_3RD:  return PL_HROLE_LOW_3RD;
+    case PL_HSLOT_FOLLOW_HIGH_3RD: return PL_HROLE_HIGH_3RD;
+    case PL_HSLOT_FOLLOW_HIGH_5TH: return PL_HROLE_HIGH_5TH;
+    default:                       return PL_HROLE_NONE;
+    }
+}
+
+/* Relative Follow-Note um `locked` herum, exakt wie WP-81a/81b. */
+static int follow_target(uint8_t slot, int locked, uint16_t mask,
+                         int isChordGrid)
+{
+    const int mag = (slot == PL_HSLOT_FOLLOW_HIGH_5TH) ? 4
+                  : (slot == PL_HSLOT_FOLLOW_LOW_3RD) ? 2 : 2;
+    const int dir = (slot == PL_HSLOT_FOLLOW_LOW_3RD) ? -1 : 1;
+    const int chordSteps = (slot == PL_HSLOT_FOLLOW_HIGH_5TH) ? 2 : 1;
+
+    if (isChordGrid && mask != 0) {
+        if (pc_popcount(mask) == 1) {
+            const int interval = (mag == 2) ? 7 : 12;
+            return locked + dir * interval;
+        }
+        return chord_step(locked, mask, dir, chordSteps);
+    }
+    return step_degree(snap_to_mask(locked, mask), mask, dir, mag);
+}
+
+/* WP-81c: Register- und Follow-Ziele. Schreibt targetMidi/role/nVoices. */
+static void resolve_choir_targets(PL_HarmonyState* st, int locked,
+                                  const PL_HarmonyConfig* cfg,
+                                  PL_HarmonyResult* out)
+{
+    uint8_t slots[PL_MAX_VOICES];
+    int slotCount = 0;
+    int used[PL_MAX_VOICES];
+    uint16_t usedUpperPcMask = 0;
+    const int maxV = clamp_int(cfg->maxVoices, 0, PL_MAX_VOICES);
+    const int vi = clamp_int((int)cfg->voicing, 0, PL_HVOICE_COUNT - 1);
+    int v, i;
+
+    if (vi == PL_HVOICE_CUSTOM_CHOIR) {
+        for (i = 0; i < 4; ++i) {
+            const uint8_t s = cfg->customSlots[i];
+            if (s != PL_HSLOT_OFF && s < PL_HSLOT_COUNT)
+                slots[slotCount++] = s;
+        }
+    } else {
+        const int mapIdx = vi - PL_HVOICE_SATB_CHOIR;
+        if (mapIdx >= 0 && mapIdx < 6) {
+            for (i = 0; i < 4; ++i) {
+                if (kChoirSlotMap[mapIdx][i] != PL_HSLOT_OFF)
+                    slots[slotCount++] = kChoirSlotMap[mapIdx][i];
+            }
+        }
+    }
+    if (slotCount > maxV)
+        slotCount = maxV;
+    out->nVoices = slotCount;
+    for (v = 0; v < PL_MAX_VOICES; ++v)
+        used[v] = -1;
+
+    /* Pass 1: Bass-Register bleibt unabhaengig von der Melodie-Oktave. */
+    for (v = 0; v < slotCount; ++v) {
+        int target, found;
+        if (slots[v] != PL_HSLOT_BASS)
+            continue;
+        {
+            const int pc = (cfg->bassPc >= 0) ? cfg->bassPc
+                          : ((cfg->rootPc >= 0) ? cfg->rootPc
+                                                : lowest_pc(cfg->gridMask));
+            const int anchor = (st != NULL && st->prevVoiceMidi[v] >= 0)
+                ? st->prevVoiceMidi[v] : 44;
+            target = bass_candidate(pc, anchor, used, slotCount, &found);
+        }
+        target = clamp_int(target, 12, 108);
+        out->targetMidi[v] = target;
+        out->role[v] = PL_HROLE_BASS;
+        used[v] = target;
+        if (st != NULL)
+            st->prevVoiceMidi[v] = target;
+    }
+
+    /* Pass 2: Bariton/Tenor/Alt/Sopran, tief nach hoch. Innerhalb gleicher
+     * Stimmfaecher werden die Stimmen sauber aufsteigend gestapelt. */
+    for (i = 0; i < 4; ++i) {
+        const int reg = i + 1;
+        const PL_RegisterSpec* rs = &kRegisters[reg];
+        int regLast = -1;
+        for (v = 0; v < slotCount; ++v) {
+            if (register_index_for_slot(slots[v]) != reg)
+                continue;
+            {
+                int cand[64], nc, k, best = -1, bestScore = 0x7fffffff;
+                nc = collect_grid_candidates(cfg->gridMask, rs->lo, rs->hi,
+                                             cand, 64);
+                for (k = 0; k < nc; ++k) {
+                    const int c = cand[k];
+                    int score = 0;
+                    if (regLast >= 0 && c <= regLast)
+                        score += 15;
+                    if (regLast >= 0 && c <= regLast)
+                        continue;
+                    if (st != NULL && st->prevVoiceMidi[v] >= 0)
+                        score += 2 * ((c >= st->prevVoiceMidi[v])
+                                      ? (c - st->prevVoiceMidi[v])
+                                      : (st->prevVoiceMidi[v] - c));
+                    else if (regLast >= 0)
+                        score += 2 * ((c >= rs->center) ? (c - rs->center)
+                                                        : (rs->center - c));
+                    else
+                        score += c;   /* erster Lock: von unten stapeln */
+                    if (used[v] >= 0 && used[v] == c)
+                        score += 200;
+                    {
+                        int u;
+                        for (u = 0; u < slotCount; ++u)
+                            if (u != v && used[u] == c)
+                                score += 200;
+                    }
+                    if ((usedUpperPcMask & PL_HB(wrap_pc(c))) != 0)
+                        score += 20;
+                    if (cfg->avoidLead != 0 && c == locked)
+                        score += 60;
+                    if (score < bestScore || (score == bestScore && c < best)) {
+                        bestScore = score;
+                        best = c;
+                    }
+                }
+                if (best < 0) {
+                    /* Kein Kandidat oberhalb der Unterstimme: Ordnung
+                     * aufweichen, aber die Kollisionsregeln behalten. */
+                    for (k = 0; k < nc; ++k) {
+                        const int c = cand[k];
+                        int score = 2 * ((c >= rs->center) ? (c - rs->center)
+                                                          : (rs->center - c));
+                        int u;
+                        for (u = 0; u < slotCount; ++u)
+                            if (used[u] == c)
+                                score += 200;
+                        if (cfg->avoidLead != 0 && c == locked)
+                            score += 60;
+                        if (score < bestScore
+                            || (score == bestScore && c < best)) {
+                            bestScore = score;
+                            best = c;
+                        }
+                    }
+                }
+                if (best < 0)
+                    best = clamp_int(rs->center, 12, 108);
+                best = clamp_int(best, 12, 108);
+                out->targetMidi[v] = best;
+                out->role[v] = rs->role;
+                used[v] = best;
+                regLast = best;
+                usedUpperPcMask |= PL_HB(wrap_pc(best));
+                if (st != NULL)
+                    st->prevVoiceMidi[v] = best;
+            }
+        }
+    }
+
+    /* Pass 3: Follow-Slots relativ um die gesungene Note. */
+    for (v = 0; v < slotCount; ++v) {
+        int target;
+        if (follow_slot_role(slots[v]) == PL_HROLE_NONE)
+            continue;
+        target = follow_target(slots[v], locked, cfg->gridMask,
+                               cfg->isChordGrid);
+        if (cfg->avoidLead != 0 && target == locked)
+            target = follow_target(slots[v], locked + 1, cfg->gridMask,
+                                   cfg->isChordGrid);
+        target = clamp_int(target, 12, 108);
+        out->targetMidi[v] = target;
+        out->role[v] = follow_slot_role(slots[v]);
+        used[v] = target;
+        if (st != NULL)
+            st->prevVoiceMidi[v] = target;
+    }
+}
+
+/* Gemeinsame Aufloesung nach der Entprellung: Ziele, Rollen, Faktoren. */
+static void resolve_targets(PL_HarmonyState* st, float inputMidiF, int locked,
+                            const PL_HarmonyConfig* cfg, float dtMs, int voiced,
+                            PL_HarmonyResult* out)
+{
+    const int vi = clamp_int((int)cfg->voicing, 0, PL_HVOICE_COUNT - 1);
+    const int maxV = clamp_int(cfg->maxVoices, 0, PL_MAX_VOICES);
+    const int chordMode = cfg->isChordGrid && cfg->gridMask != 0
+                          && pc_popcount(cfg->gridMask) >= 2;
+    const int singleChordNote = cfg->isChordGrid && cfg->gridMask != 0
+                                && pc_popcount(cfg->gridMask) == 1;
+    const int snapped = (cfg->gridMask != 0)
+        ? snap_to_mask(locked, cfg->gridMask) : locked;
+    float dev, devAfterPull, keptDev, snap01;
+    int v;
+
+    /* Pitch Snap/Pull: dev = Abweichung der Stimme von der gerasteten Note. */
+    dev = inputMidiF - (float)locked;
+    if (dev > 1.0f) dev = 1.0f;
+    if (dev < -1.0f) dev = -1.0f;
+    devAfterPull = dev;
+    if (cfg->pullSec > 0.02f && voiced && dtMs > 0.0f && st != NULL) {
+        const float dtSec = dtMs * 0.001f;
+        const float alpha = 1.0f - expf(-dtSec / cfg->pullSec);
+        if (st->slowDrift == 0.0f) {
+            /* Erster Block nach Onset/Notenwechsel: voller Ausdruck bleibt
+             * erhalten, der Filter startet erst im naechsten Block. */
+            if (dev != 0.0f)
+                st->slowDrift = dev * alpha;
+        } else {
+            st->slowDrift += (dev - st->slowDrift) * alpha;
+            devAfterPull = dev - st->slowDrift;
+        }
+    } else if (st != NULL) {
+        st->slowDrift = 0.0f;
+    }
+    snap01 = cfg->snapPct * 0.01f;
+    if (snap01 < 0.0f) snap01 = 0.0f;
+    if (snap01 > 1.0f) snap01 = 1.0f;
+    keptDev = devAfterPull * (1.0f - snap01);
+
+    if (vi < PL_HVOICE_SATB_CHOIR) {
+        const int nv = clamp_int((int)kVoiceCount[vi], 0, maxV);
+        out->nVoices = nv;
+        for (v = 0; v < nv; ++v) {
+            int target;
+            uint8_t role;
+            int nudge = 0;
+
+            if (chordMode) {
+                const PL_ChordPart* part = &kChordParts[vi][v];
+                const int bpc = (cfg->bassPc >= 0) ? cfg->bassPc
+                               : ((cfg->rootPc >= 0) ? cfg->rootPc
+                                                     : lowest_pc(cfg->gridMask));
+                role = part->role;
+                if (part->kind == PL_CBASS) {
+                    target = chord_bass_below(locked, bpc);
+                } else {
+                    target = chord_step(locked, cfg->gridMask,
+                                        (part->amount >= 0) ? 1 : -1,
+                                        (part->amount >= 0) ? part->amount
+                                                            : -part->amount);
+                    if (cfg->avoidLead != 0 && target == locked)
+                        nudge = (part->amount >= 0) ? 1 : -1;
+                }
+            } else if (singleChordNote) {
+                const PL_HarmonyPart* part = &kVoiceParts[vi][v];
+                role = part->role;
+                if (part->kind == PL_HOCTAVE) {
+                    target = locked + part->amount;
+                    if (cfg->bassPc >= 0 && part->role == PL_HROLE_BASS)
+                        target = snap_to_pc(target, cfg->bassPc);
+                } else {
+                    const int mag = (part->amount >= 0) ? part->amount
+                                                       : -part->amount;
+                    const int interval = (mag == 2) ? 7 : 12;
+                    target = locked + ((part->amount >= 0) ? interval
+                                                           : -interval);
+                }
+            } else {
+                const PL_HarmonyPart* part = &kVoiceParts[vi][v];
+                role = part->role;
+                if (part->kind == PL_HOCTAVE) {
+                    target = snapped + part->amount;
+                    if (cfg->bassPc >= 0 && part->role == PL_HROLE_BASS)
+                        target = snap_to_pc(target, cfg->bassPc);
+                } else {
+                    target = step_degree(snapped, cfg->gridMask,
+                                         (part->amount >= 0) ? 1 : -1,
+                                         (part->amount >= 0) ? part->amount
+                                                             : -part->amount);
+                    if (cfg->avoidLead != 0 && target == locked)
+                        nudge = (part->amount >= 0) ? 1 : -1;
+                }
+            }
+            if (nudge != 0) {
+                /* Einen Gitterschritt in die Richtung des Slots weiter. */
+                target = step_degree(snapped, cfg->gridMask, nudge, 1);
+            }
+            target = clamp_int(target, 12, 108);
+            out->targetMidi[v] = target;
+            out->role[v] = role;
+            if (st != NULL)
+                st->prevVoiceMidi[v] = target;
+        }
+    } else {
+        resolve_choir_targets(st, locked, cfg, out);
+    }
+
+    for (v = 0; v < out->nVoices; ++v) {
+        const float semis = ((float)out->targetMidi[v] - inputMidiF) + keptDev;
+        float f = powf(2.0f, semis / 12.0f);
+        if (!isfinite(f))
+            f = 1.0f;
+        if (f < 0.25f) f = 0.25f;
+        if (f > 4.0f)  f = 4.0f;
+        out->factor[v] = f;
+    }
+}
+
 /* Kandidatenzone nachfuehren: Frames innerhalb von 0.65 Halbtoenen um die
  * Kandidatennote zaehlen als dieselbe Zone und sammeln Haltezeit. */
-static void h_track_candidate(PL_HarmonyState* st, float inputMidiF, float dtMs)
+static void h_track_candidate(PL_HarmonyState* st, float inputMidiF,
+                              float dtMs)
 {
     if (st->candMidi < 0
         || fabsf(inputMidiF - (float)st->candMidi) > PL_HDEB_SEMIS) {
@@ -306,26 +735,15 @@ static void h_track_candidate(PL_HarmonyState* st, float inputMidiF, float dtMs)
 
 static void resolve_grid_impl(PL_HarmonyState* st,
                               float inputMidiF,
-                              uint16_t gridMask,
-                              int rootPc,
-                              int bassPc,
-                              PL_HarmonyVoicing voicing,
-                              int quantizedTrack,
-                              int maxVoices,
+                              const PL_HarmonyConfig* cfg,
                               float dtMs,
                               int voiced,
-                              int isChordGrid,
                               PL_HarmonyResult* out)
 {
-    int vi, v, nv, locked, snapped;
-    const int maxV = clamp_int(maxVoices, 0, PL_MAX_VOICES);
-    const int chordMode = isChordGrid && gridMask != 0
-                          && pc_popcount(gridMask) >= 2;
-    const int singleChordNote = isChordGrid && gridMask != 0
-                                && pc_popcount(gridMask) == 1;
-    int commit = 0;
+    int locked, commit = 0;
+    int wasOnset = 0, oldLocked = -1, wasInitialized = 0;
 
-    if (out == NULL)
+    if (out == NULL || cfg == NULL)
         return;
 
     if (!isfinite(dtMs) || dtMs < 0.0f)
@@ -355,6 +773,10 @@ static void resolve_grid_impl(PL_HarmonyState* st,
             else
                 inputMidiF = 60.0f;
         }
+
+        wasOnset = st->onsetPending;
+        oldLocked = st->lockedMidi;
+        wasInitialized = st->initialized;
 
         if (!st->initialized) {
             /* Erster Ton: Ansatz muss ~24 ms stabil sein, dann rastet die
@@ -407,81 +829,44 @@ static void resolve_grid_impl(PL_HarmonyState* st,
         if (!commit)
             return;
         locked = st->lockedMidi;
+        /* Jede neue Note und jede frische Silbe startet 100 % konsonant. */
+        if (!wasInitialized || wasOnset || locked != oldLocked)
+            st->slowDrift = 0.0f;
     } else {
         locked = isfinite(inputMidiF) ? (int)lroundf(inputMidiF) : 60;
     }
 
     memset(out, 0, sizeof(*out));
-    out->activeMask = gridMask;
+    out->activeMask = cfg->gridMask;
+    resolve_targets(st, inputMidiF, locked, cfg, dtMs, voiced, out);
+}
 
-    vi = clamp_int((int)voicing, 0, PL_HVOICE_COUNT - 1);
-    nv = clamp_int((int)kVoiceCount[vi], 0, maxV);
-    out->nVoices = nv;
 
-    snapped = (gridMask != 0) ? snap_to_mask(locked, gridMask) : locked;
+void pl_harmony_resolve_ex(PL_HarmonyState* st,
+                           float inputMidiF,
+                           const PL_HarmonyConfig* cfg,
+                           float dtMs,
+                           int voiced,
+                           PL_HarmonyResult* out)
+{
+    resolve_grid_impl(st, inputMidiF, cfg, dtMs, voiced, out);
+}
 
-    for (v = 0; v < nv; ++v) {
-        int target;
-        uint8_t role;
-
-        if (chordMode) {
-            const PL_ChordPart* part = &kChordParts[vi][v];
-            const int bpc = (bassPc >= 0) ? bassPc
-                           : ((rootPc >= 0) ? rootPc : lowest_pc(gridMask));
-            role = part->role;
-            if (part->kind == PL_CBASS) {
-                target = chord_bass_below(locked, bpc);
-            } else {
-                target = chord_step(locked, gridMask,
-                                    (part->amount >= 0) ? 1 : -1,
-                                    (part->amount >= 0) ? part->amount
-                                                        : -part->amount);
-            }
-        } else if (singleChordNote) {
-            const PL_HarmonyPart* part = &kVoiceParts[vi][v];
-            role = part->role;
-            if (part->kind == PL_HOCTAVE) {
-                target = locked + part->amount;
-                if (bassPc >= 0 && part->role == PL_HROLE_BASS)
-                    target = snap_to_pc(target, bassPc);
-            } else {
-                const int mag = (part->amount >= 0) ? part->amount
-                                                    : -part->amount;
-                const int interval = (mag == 2) ? 7 : 12;
-                target = locked + ((part->amount >= 0) ? interval
-                                                       : -interval);
-            }
-        } else {
-            const PL_HarmonyPart* part = &kVoiceParts[vi][v];
-            role = part->role;
-            if (part->kind == PL_HOCTAVE) {
-                target = snapped + part->amount;
-                if (bassPc >= 0 && part->role == PL_HROLE_BASS)
-                    target = snap_to_pc(target, bassPc);
-            } else {
-                target = step_degree(snapped, gridMask,
-                                     (part->amount >= 0) ? 1 : -1,
-                                     (part->amount >= 0) ? part->amount
-                                                         : -part->amount);
-            }
-        }
-
-        target = clamp_int(target, 12, 108);
-        out->targetMidi[v] = target;
-        out->role[v] = role;
-
-        {
-            const float semis = (quantizedTrack != 0)
-                ? ((float)target - inputMidiF)
-                : ((float)target - (float)locked);
-            float f = powf(2.0f, semis / 12.0f);
-            if (!isfinite(f))
-                f = 1.0f;
-            if (f < 0.25f) f = 0.25f;
-            if (f > 4.0f)  f = 4.0f;
-            out->factor[v] = f;
-        }
-    }
+static void make_compat_config(PL_HarmonyConfig* cfg,
+                               uint16_t gridMask, int rootPc, int bassPc,
+                               PL_HarmonyVoicing voicing, int quantizedTrack,
+                               int maxVoices, int isChordGrid)
+{
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->gridMask = gridMask;
+    cfg->rootPc = rootPc;
+    cfg->bassPc = bassPc;
+    cfg->isChordGrid = isChordGrid;
+    cfg->voicing = voicing;
+    cfg->snapPct = (quantizedTrack != 0) ? 100.0f : 0.0f;
+    cfg->pullSec = 0.0f;
+    cfg->avoidLead = 0;
+    cfg->maxVoices = maxVoices;
 }
 
 void pl_harmony_resolve_grid_dt(PL_HarmonyState* st,
@@ -496,8 +881,10 @@ void pl_harmony_resolve_grid_dt(PL_HarmonyState* st,
                                 int voiced,
                                 PL_HarmonyResult* out)
 {
-    resolve_grid_impl(st, inputMidiF, gridMask, rootPc, bassPc, voicing,
-                      quantizedTrack, maxVoices, dtMs, voiced, 0, out);
+    PL_HarmonyConfig cfg;
+    make_compat_config(&cfg, gridMask, rootPc, bassPc, voicing,
+                       quantizedTrack, maxVoices, 0);
+    resolve_grid_impl(st, inputMidiF, &cfg, dtMs, voiced, out);
 }
 
 void pl_harmony_resolve_chord_dt(PL_HarmonyState* st,
@@ -512,8 +899,10 @@ void pl_harmony_resolve_chord_dt(PL_HarmonyState* st,
                                  int voiced,
                                  PL_HarmonyResult* out)
 {
-    resolve_grid_impl(st, inputMidiF, gridMask, rootPc, bassPc, voicing,
-                      quantizedTrack, maxVoices, dtMs, voiced, 1, out);
+    PL_HarmonyConfig cfg;
+    make_compat_config(&cfg, gridMask, rootPc, bassPc, voicing,
+                       quantizedTrack, maxVoices, 1);
+    resolve_grid_impl(st, inputMidiF, &cfg, dtMs, voiced, out);
 }
 
 void pl_harmony_resolve_grid(PL_HarmonyState* st,
@@ -545,6 +934,10 @@ const char* pl_harmony_role_short(uint8_t role)
     case PL_HROLE_HIGH_5TH:  return "+5th";
     case PL_HROLE_HIGH_7TH:  return "+7th";
     case PL_HROLE_OCTAVE_UP: return "Oct+";
+    case PL_HROLE_BARITONE:  return "Bari";
+    case PL_HROLE_TENOR:     return "Tenor";
+    case PL_HROLE_ALTO:      return "Alto";
+    case PL_HROLE_SOPRANO:   return "Sopr";
     case PL_HROLE_NONE:
     default:                 return "-";
     }

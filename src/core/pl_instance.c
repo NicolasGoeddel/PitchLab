@@ -241,6 +241,12 @@ struct PL_Instance {
 
 static int pl_min(int a, int b) { return (a < b) ? a : b; }
 static int pl_max(int a, int b) { return (a > b) ? a : b; }
+static float pl_clampf(float v, float lo, float hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
 static int pl_clamp(int v, int lo, int hi)
 {
     if (v < lo) return lo;
@@ -713,6 +719,12 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     case PL_PARAM_HARMONY_VOICING:
     case PL_PARAM_HARMONY_TRACK:
     case PL_PARAM_HARMONY_CHORD_HOLD:
+    case PL_PARAM_HARMONY_PULL_SEC:
+    case PL_PARAM_HARMONY_AVOID_LEAD:
+    case PL_PARAM_HARMONY_SLOT_1:
+    case PL_PARAM_HARMONY_SLOT_2:
+    case PL_PARAM_HARMONY_SLOT_3:
+    case PL_PARAM_HARMONY_SLOT_4:
         break;
 
     case PL_PARAM_COUNT:
@@ -2322,21 +2334,33 @@ int pl_instance_process(PL_Instance* s,
          * Ohne gueltigen Akkord werden die Rollen klickfrei freigegeben, der
          * Dry-Pfad laeuft normal weiter. */
         const int   voicing  = pl_clamp((int)(bget(s, PL_PARAM_HARMONY_VOICING)
-                                              + 0.5f), 0, 9);
-        const int   track    = pl_clamp((int)(bget(s, PL_PARAM_HARMONY_TRACK)
-                                              + 0.5f), 0, 1);
+                                              + 0.5f), 0,
+                                        PL_HVOICE_COUNT - 1);
+        const float snapPct  = pl_clampf(bget(s, PL_PARAM_HARMONY_TRACK),
+                                         0.0f, 100.0f);
+        const float pullSec  = pl_clampf(bget(s, PL_PARAM_HARMONY_PULL_SEC),
+                                         0.0f, 4.0f);
+        const int   avoidLead = bget(s, PL_PARAM_HARMONY_AVOID_LEAD) > 0.5f;
         const int   maxVoices = pl_clamp((int)(bget(s, PL_PARAM_MAX_VOICES)
                                               + 0.5f), 1, PL_MAX_VOICES);
         const int   chordHold = bget(s, PL_PARAM_HARMONY_CHORD_HOLD) > 0.5f;
         const float a4 = (bget(s, PL_PARAM_A4) > 0.0f)
                        ? bget(s, PL_PARAM_A4) : 440.0f;
         const float semis = block_semitones(s) + pl_bend_get_semis(&s->bend);
+        uint8_t slots[4];
+        PL_HarmonyConfig hcfg;
         int k, v, nApply;
         int harmonyReset = doPanic;
         float dtMs;
         int voicedNow;
         float inputMidiF;
         PL_ChordInfo chordInfo;
+
+        for (k = 0; k < 4; ++k) {
+            slots[k] = (uint8_t)pl_clamp(
+                (int)(bget(s, (PL_ParamId)(PL_PARAM_HARMONY_SLOT_1 + k))
+                      + 0.5f), 0, PL_HSLOT_COUNT - 1);
+        }
 
         pl_poly_swap_set_dry_wet(s->polySwap,
                                  bget(s, PL_PARAM_DRY_WET) * 0.01f);
@@ -2392,16 +2416,23 @@ int pl_instance_process(PL_Instance* s,
         pl_chord_detect_tick(&s->chordDetect, dtMs, chordHold, &chordInfo);
 
         if (chordInfo.valid && chordInfo.pcMask != 0) {
-            pl_harmony_resolve_chord_dt(&s->harmonyState, inputMidiF,
-                                        chordInfo.pcMask, chordInfo.rootPc,
-                                        chordInfo.bassPc,
-                                        (PL_HarmonyVoicing)voicing, track,
-                                        maxVoices, dtMs, voicedNow,
-                                        &s->lastHarmony);
+            memset(&hcfg, 0, sizeof(hcfg));
+            hcfg.gridMask = chordInfo.pcMask;
+            hcfg.rootPc = chordInfo.rootPc;
+            hcfg.bassPc = chordInfo.bassPc;
+            hcfg.isChordGrid = 1;
+            hcfg.voicing = (PL_HarmonyVoicing)voicing;
+            memcpy(hcfg.customSlots, slots, sizeof(slots));
+            hcfg.snapPct = snapPct;
+            hcfg.pullSec = pullSec;
+            hcfg.avoidLead = avoidLead;
+            hcfg.maxVoices = maxVoices;
+            pl_harmony_resolve_ex(&s->harmonyState, inputMidiF, &hcfg,
+                                  dtMs, voicedNow, &s->lastHarmony);
 
             if (!s->harmonyState.initialized) {
-                int nslot = pl_harmony_voicing_voice_count(
-                                (PL_HarmonyVoicing)voicing);
+                int nslot = pl_harmony_voicing_voice_count_ex(
+                                (PL_HarmonyVoicing)voicing, slots);
                 if (nslot > maxVoices) nslot = maxVoices;
                 if (nslot > PL_MAX_VOICES) nslot = PL_MAX_VOICES;
                 memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
@@ -2455,9 +2486,13 @@ int pl_instance_process(PL_Instance* s,
         const int   scaleIdx = pl_clamp((int)(bget(s, PL_PARAM_HARMONY_SCALE)
                                               + 0.5f), 0, 11);
         const int   voicing  = pl_clamp((int)(bget(s, PL_PARAM_HARMONY_VOICING)
-                                              + 0.5f), 0, 9);
-        const int   track    = pl_clamp((int)(bget(s, PL_PARAM_HARMONY_TRACK)
-                                              + 0.5f), 0, 1);
+                                              + 0.5f), 0,
+                                        PL_HVOICE_COUNT - 1);
+        const float snapPct  = pl_clampf(bget(s, PL_PARAM_HARMONY_TRACK),
+                                         0.0f, 100.0f);
+        const float pullSec  = pl_clampf(bget(s, PL_PARAM_HARMONY_PULL_SEC),
+                                         0.0f, 4.0f);
+        const int   avoidLead = bget(s, PL_PARAM_HARMONY_AVOID_LEAD) > 0.5f;
         const int   maxVoices = pl_clamp((int)(bget(s, PL_PARAM_MAX_VOICES)
                                               + 0.5f), 1, PL_MAX_VOICES);
         const float a4 = (bget(s, PL_PARAM_A4) > 0.0f)
@@ -2465,11 +2500,19 @@ int pl_instance_process(PL_Instance* s,
         const float semis = block_semitones(s) + pl_bend_get_semis(&s->bend);
         const uint16_t mask = pl_harmony_scale_mask(key,
                                 (PL_HarmonyScale)scaleIdx);
+        uint8_t slots[4];
+        PL_HarmonyConfig hcfg;
         int k, v, nApply;
         int harmonyReset = doPanic;
         float dtMs;
         int voicedNow;
         float inputMidiF;
+
+        for (k = 0; k < 4; ++k) {
+            slots[k] = (uint8_t)pl_clamp(
+                (int)(bget(s, (PL_ParamId)(PL_PARAM_HARMONY_SLOT_1 + k))
+                      + 0.5f), 0, PL_HSLOT_COUNT - 1);
+        }
 
         pl_poly_swap_set_dry_wet(s->polySwap,
                                  bget(s, PL_PARAM_DRY_WET) * 0.01f);
@@ -2516,17 +2559,26 @@ int pl_instance_process(PL_Instance* s,
         else
             inputMidiF = 60.0f;
 
-        pl_harmony_resolve_grid_dt(&s->harmonyState, inputMidiF, mask,
-                                   key, -1, (PL_HarmonyVoicing)voicing,
-                                   track, maxVoices, dtMs, voicedNow,
-                                   &s->lastHarmony);
+        memset(&hcfg, 0, sizeof(hcfg));
+        hcfg.gridMask = mask;
+        hcfg.rootPc = key;
+        hcfg.bassPc = -1;
+        hcfg.isChordGrid = 0;
+        hcfg.voicing = (PL_HarmonyVoicing)voicing;
+        memcpy(hcfg.customSlots, slots, sizeof(slots));
+        hcfg.snapPct = snapPct;
+        hcfg.pullSec = pullSec;
+        hcfg.avoidLead = avoidLead;
+        hcfg.maxVoices = maxVoices;
+        pl_harmony_resolve_ex(&s->harmonyState, inputMidiF, &hcfg, dtMs,
+                              voicedNow, &s->lastHarmony);
 
         if (!s->harmonyState.initialized) {
             /* Noch keine stabile Note (Onset-Entprellung ~24 ms): neutrale
              * 1.0-Faktoren auf den Rollen-Slots, damit die Anzeige steht und
              * die Stimmen beim ersten Ton ohne Sprung uebernehmen. */
-            int nslot = pl_harmony_voicing_voice_count(
-                            (PL_HarmonyVoicing)voicing);
+            int nslot = pl_harmony_voicing_voice_count_ex(
+                            (PL_HarmonyVoicing)voicing, slots);
             if (nslot > maxVoices) nslot = maxVoices;
             if (nslot > PL_MAX_VOICES) nslot = PL_MAX_VOICES;
             memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));

@@ -58,7 +58,9 @@ private:
     juce::Label beatboxBypassLabel;
     /* WP-81a: diatonischer Skalen-Harmonizer. */
     juce::Label harmonyKeyLabel, harmonyScaleLabel, harmonyVoicingLabel,
-                harmonyTrackLabel;
+                harmonyTrackLabel, harmonyPullLabel;
+    /* WP-81c: vier freie Custom-Choir-Slots. */
+    juce::Label harmonySlotLabels[4];
     juce::Label midiToggleLabel, bendLabel, pitchWheelLabel;
     juce::Label sourceLabel, referenceLabel;
     juce::Label fixedNoteLabel, glideLabel;
@@ -87,6 +89,7 @@ private:
     juce::Slider pitchWheelSlider, velocityDepthSlider, modDepthSlider;
     juce::Slider a4Slider, confidenceGateSlider, pitchThresholdSlider;
     juce::Slider pitchMinSlider, pitchMaxSlider, trackingSlider;
+    juce::Slider harmonyTrackSlider, harmonyPullSlider;
 
     juce::ComboBox fftBox, osampBox, maxVoicesBox, voiceMixBox;
     juce::ComboBox bendBox, aftertouchBox, sourceBox, referenceBox, fixedNoteBox;
@@ -95,6 +98,8 @@ private:
     juce::ToggleButton midiToggle;
     /* WP-81b: Chord Hold fuer den MIDI-Chord-Modus. */
     juce::ToggleButton harmonyChordHoldToggle;
+    /* WP-81c: Avoid Lead. */
+    juce::ToggleButton harmonyAvoidLeadToggle;
     juce::TextButton   multiResAutoButton;
 
     /* WP-45 / Paket E.3: Auswahl der Phase-Lock-Betriebsart
@@ -108,8 +113,9 @@ private:
     juce::ComboBox formantBox;
     juce::ComboBox formantModelBox;
     juce::ComboBox beatboxBypassBox;
-    juce::ComboBox harmonyKeyBox, harmonyScaleBox, harmonyVoicingBox,
-                   harmonyTrackBox;
+    juce::ComboBox harmonyKeyBox, harmonyScaleBox, harmonyVoicingBox;
+    juce::ComboBox harmonySlot1Box, harmonySlot2Box, harmonySlot3Box,
+                   harmonySlot4Box;
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ComboAttachment  = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
@@ -130,8 +136,11 @@ private:
     std::unique_ptr<ComboAttachment>  harmonyKeyAttachment;
     std::unique_ptr<ComboAttachment>  harmonyScaleAttachment;
     std::unique_ptr<ComboAttachment>  harmonyVoicingAttachment;
-    std::unique_ptr<ComboAttachment>  harmonyTrackAttachment;
+    std::unique_ptr<SliderAttachment> harmonyTrackAttachment;
+    std::unique_ptr<SliderAttachment> harmonyPullAttachment;
     std::unique_ptr<ButtonAttachment> harmonyChordHoldAttachment;
+    std::unique_ptr<ButtonAttachment> harmonyAvoidLeadAttachment;
+    std::unique_ptr<ComboAttachment>  harmonySlotAttachments[4];
     std::unique_ptr<SliderAttachment> formantShiftAttachment;
     std::unique_ptr<SliderAttachment> formantMixAttachment;
     std::unique_ptr<SliderAttachment> lpcOrderAttachment;

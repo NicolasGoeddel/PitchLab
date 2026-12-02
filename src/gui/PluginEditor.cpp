@@ -333,13 +333,79 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "Feste Rollen-Slots ober- und unterhalb der gesungenen Note.");
     addAndMakeVisible(harmonyVoicingBox);
 
-    harmonyTrackLabel.setText("Voice Pitch", juce::dontSendNotification);
+    /* WP-81c: stufenloser Pitch Snap 0..100 %. */
+    harmonyTrackLabel.setText("Pitch Snap", juce::dontSendNotification);
     addAndMakeVisible(harmonyTrackLabel);
-    harmonyTrackBox.addItemList(descriptorChoiceItems("harmonyTrack"), 1);
-    harmonyTrackBox.setTooltip(
-        "Follow Vibrato behaelt die Intonation der Stimme, Quantized rastet "
-        "jede Harmoniestimme auf gleichtemperierte Noten.");
-    addAndMakeVisible(harmonyTrackBox);
+    configureHorizontalSlider(harmonyTrackSlider, 70);
+    harmonyTrackSlider.textFromValueFunction = [](double v) {
+        return juce::String(juce::roundToInt(v)) + " %";
+    };
+    harmonyTrackSlider.valueFromTextFunction = [](const juce::String& t) {
+        return t.getDoubleValue();
+    };
+    harmonyTrackSlider.setNumDecimalPlacesToDisplay(0);
+    harmonyTrackSlider.updateText();
+    harmonyTrackSlider.setTooltip(
+        "0 % folgt dem Vibrato und den Scoops der Stimme, 100 % rastet jede "
+        "Harmoniestimme exakt auf gleichtemperierte Noten.");
+    addAndMakeVisible(harmonyTrackSlider);
+
+    /* WP-81c: langsame Intonations-Schwerkraft, 0 = Off. */
+    harmonyPullLabel.setText("Pitch Pull", juce::dontSendNotification);
+    addAndMakeVisible(harmonyPullLabel);
+    configureHorizontalSlider(harmonyPullSlider, 70);
+    harmonyPullSlider.textFromValueFunction = [](double v) {
+        if (v < 0.02)
+            return juce::String("Off");
+        return juce::String(v, 2) + " s";
+    };
+    harmonyPullSlider.valueFromTextFunction = [](const juce::String& t) {
+        if (t.trim().startsWithIgnoreCase("off"))
+            return 0.0;
+        return t.getDoubleValue();
+    };
+    harmonyPullSlider.setNumDecimalPlacesToDisplay(2);
+    harmonyPullSlider.updateText();
+    harmonyPullSlider.setTooltip(
+        "Langsame Intonation-Schwerkraft: Off oder 0.2..4 s Zeitkonstante. "
+        "Schnelles Vibrato bleibt, stetige Abweichung zieht zur Note zurueck.");
+    addAndMakeVisible(harmonyPullSlider);
+
+    /* WP-81c: Avoid Lead. */
+    harmonyAvoidLeadToggle.setButtonText("Avoid Lead");
+    harmonyAvoidLeadToggle.setTooltip(
+        "Haelt jede Harmoniestimme von der gesungenen Lead-Note fern.");
+    addAndMakeVisible(harmonyAvoidLeadToggle);
+
+    /* WP-81c: vier freie Custom-Choir-Slots. Die IDs stehen bewusst als
+     * Literale hier, damit der Parameterabgleich sie statisch pruefen kann. */
+    harmonySlotLabels[0].setText("V1", juce::dontSendNotification);
+    addAndMakeVisible(harmonySlotLabels[0]);
+    harmonySlot1Box.addItemList(descriptorChoiceItems("harmonySlot1"), 1);
+    harmonySlot1Box.setTooltip(
+        "Stimmfach dieses Slots fuer das Voicing 'Custom Choir'.");
+    addAndMakeVisible(harmonySlot1Box);
+
+    harmonySlotLabels[1].setText("V2", juce::dontSendNotification);
+    addAndMakeVisible(harmonySlotLabels[1]);
+    harmonySlot2Box.addItemList(descriptorChoiceItems("harmonySlot2"), 1);
+    harmonySlot2Box.setTooltip(
+        "Stimmfach dieses Slots fuer das Voicing 'Custom Choir'.");
+    addAndMakeVisible(harmonySlot2Box);
+
+    harmonySlotLabels[2].setText("V3", juce::dontSendNotification);
+    addAndMakeVisible(harmonySlotLabels[2]);
+    harmonySlot3Box.addItemList(descriptorChoiceItems("harmonySlot3"), 1);
+    harmonySlot3Box.setTooltip(
+        "Stimmfach dieses Slots fuer das Voicing 'Custom Choir'.");
+    addAndMakeVisible(harmonySlot3Box);
+
+    harmonySlotLabels[3].setText("V4", juce::dontSendNotification);
+    addAndMakeVisible(harmonySlotLabels[3]);
+    harmonySlot4Box.addItemList(descriptorChoiceItems("harmonySlot4"), 1);
+    harmonySlot4Box.setTooltip(
+        "Stimmfach dieses Slots fuer das Voicing 'Custom Choir'.");
+    addAndMakeVisible(harmonySlot4Box);
 
     /* WP-81b: haelt den erkannten MIDI-Akkord nach dem Loslassen. */
     harmonyChordHoldToggle.setButtonText("Chord Hold");
@@ -527,8 +593,18 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     harmonyKeyAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "harmonyKey", harmonyKeyBox);
     harmonyScaleAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "harmonyScale", harmonyScaleBox);
     harmonyVoicingAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "harmonyVoicing", harmonyVoicingBox);
-    harmonyTrackAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "harmonyTrack", harmonyTrackBox);
+    harmonyTrackAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "harmonyTrack", harmonyTrackSlider);
+    harmonyPullAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "harmonyPullSec", harmonyPullSlider);
     harmonyChordHoldAttachment = std::make_unique<ButtonAttachment>(processorRef.parameters, "harmonyChordHold", harmonyChordHoldToggle);
+    harmonyAvoidLeadAttachment = std::make_unique<ButtonAttachment>(processorRef.parameters, "harmonyAvoidLead", harmonyAvoidLeadToggle);
+    harmonySlotAttachments[0] = std::make_unique<ComboAttachment>(
+        processorRef.parameters, "harmonySlot1", harmonySlot1Box);
+    harmonySlotAttachments[1] = std::make_unique<ComboAttachment>(
+        processorRef.parameters, "harmonySlot2", harmonySlot2Box);
+    harmonySlotAttachments[2] = std::make_unique<ComboAttachment>(
+        processorRef.parameters, "harmonySlot3", harmonySlot3Box);
+    harmonySlotAttachments[3] = std::make_unique<ComboAttachment>(
+        processorRef.parameters, "harmonySlot4", harmonySlot4Box);
     formantShiftAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantShiftRatio", formantShiftSlider);
     formantMixAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantMix", formantMixSlider);
     lpcOrderAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "lpcOrder", lpcOrderSlider);
@@ -800,12 +876,35 @@ void PluginEditor::resized()
     comboRow(left, formantModelLabel, formantModelBox, 170);
     comboRow(left, beatboxBypassLabel, beatboxBypassBox, 120);
 
-    /* WP-81a: Harmony */
+    /* WP-81a/81c: Harmony */
     sectionHeader(left, harmonySection);
     comboRow(left, harmonyKeyLabel, harmonyKeyBox, 120);
     comboRow(left, harmonyScaleLabel, harmonyScaleBox, 170);
     comboRow(left, harmonyVoicingLabel, harmonyVoicingBox, 170);
-    comboRow(left, harmonyTrackLabel, harmonyTrackBox, 150);
+    sliderRow(left, harmonyTrackLabel, harmonyTrackSlider);
+    sliderRow(left, harmonyPullLabel, harmonyPullSlider);
+    {
+        auto row = left.removeFromTop(26);
+        harmonyAvoidLeadToggle.setBounds(row.removeFromLeft(170));
+        left.removeFromTop(gap);
+    }
+    {
+        juce::ComboBox* const slotBoxes[4] = {
+            &harmonySlot1Box, &harmonySlot2Box, &harmonySlot3Box,
+            &harmonySlot4Box
+        };
+        auto row = left.removeFromTop(26);
+        const int groupW = row.getWidth() / 4;
+        for (int i = 0; i < 4; ++i)
+        {
+            harmonySlotLabels[i].setBounds(row.removeFromLeft(20));
+            slotBoxes[i]->setBounds(
+                row.removeFromLeft(juce::jmax(50, groupW - 24)));
+            if (i < 3)
+                row.removeFromLeft(6);
+        }
+        left.removeFromTop(gap);
+    }
     {
         auto row = left.removeFromTop(26);
         harmonyChordHoldToggle.setBounds(row.removeFromLeft(170));

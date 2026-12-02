@@ -1,5 +1,5 @@
 /*
- * PitchLab - DPF adapter tests (Package I): DPF1..DPF8.
+ * PitchLab - DPF adapter tests (Package I): DPF1..DPF10.
  *
  * Built only when PL_WITH_DPF=ON and PL_BUILD_TESTS=ON. The plugin class is
  * compiled with PL_DPF_TEST_HOOKS, which exposes deterministic prepare/run/
@@ -81,8 +81,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 40,
-          "PL_PARAM_COUNT == 40 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 46,
+          "PL_PARAM_COUNT == 46 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -137,7 +137,7 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 40 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 46 Parameter: symbol/name/min/max/def/hints/enumValues");
 
     check(std::strcmp(static_cast<const char*>(plugin.testGetState("phaseLockMode")), "1") == 0,
           "State phaseLockMode default '1'");
@@ -978,11 +978,106 @@ void testDpf9MidiChord()
           "0 RT-Guard-Verstoesse im MIDI-Chord-Pfad");
 }
 
+// ---------------------------------------------------------------------------
+// DPF10 - SATB Choir + Pitch Pull end-to-end (WP-81c)
+// ---------------------------------------------------------------------------
+void testDpf10ChoirPull()
+{
+    std::printf("DPF10 - SATB Choir + Pitch Pull (Scale, C Major)\n");
+
+    PitchLabDpfPlugin plugin;
+    plugin.testPrepare(48000.0, kBlock);
+    plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 4.0f);     // Scale
+    plugin.testSetParameter(PL_PARAM_ENGINE_MOTOR, 3.0f);     // WSOLA
+    plugin.testSetParameter(PL_PARAM_HARMONY_KEY, 0.0f);      // C
+    plugin.testSetParameter(PL_PARAM_HARMONY_SCALE, 0.0f);    // Major
+    plugin.testSetParameter(PL_PARAM_HARMONY_VOICING, 10.0f); // SATB Choir
+    plugin.testSetParameter(PL_PARAM_HARMONY_TRACK, 100.0f);  // Pitch Snap
+    plugin.testSetParameter(PL_PARAM_HARMONY_PULL_SEC, 1.0f); // 1 s pull
+    plugin.testSetParameter(PL_PARAM_HARMONY_AVOID_LEAD, 1.0f);
+    plugin.testSetParameter(PL_PARAM_MAX_VOICES, 8.0f);
+    plugin.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+    plugin.testSetParameter(PL_PARAM_GLIDE_MS, 0.0f);
+    plugin.testSetParameter(PL_PARAM_PITCH_SEMITONES, 0.0f);
+
+    for (int i = 0; i < 8; ++i)
+        plugin.testService();
+
+    std::vector<float> inL(kBlock), inR(kBlock, 0.0f);
+    std::vector<float> outL(kBlock), outR(kBlock, 0.0f);
+    const float* ip[2] = { inL.data(), inR.data() };
+    float* op[2] = { outL.data(), outR.data() };
+    uint32_t nOut = 0;
+
+    const double twoPi = 2.0 * 3.14159265358979323846;
+    const double inc = twoPi * 220.0 / 48000.0;   // A3
+    double phase = 0.0;
+    bool finiteOut = true;
+    float peakOut = 0.0f;
+    PL_UiState lastUi {};
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("dpf10 choir pull");
+
+    for (int b = 0; b < 360; ++b)
+    {
+        for (int i = 0; i < kBlock; ++i)
+            inL[static_cast<size_t>(i)] = 0.30f * static_cast<float>(
+                std::sin(phase + inc * static_cast<double>(i)));
+        phase = std::fmod(phase + inc * static_cast<double>(kBlock), twoPi);
+
+        plugin.testRun(ip, op, kBlock, nullptr, 0, nullptr, 0, &nOut);
+        for (int i = 0; i < kBlock; ++i)
+        {
+            const float y = outL[static_cast<size_t>(i)];
+            if (!std::isfinite(y))
+                finiteOut = false;
+            peakOut = std::max(peakOut, std::fabs(y));
+        }
+
+        PL_UiState st {};
+        if (plugin.telemetry().getUi(st))
+            lastUi = st;
+    }
+
+    pl_rt_guard_exit();
+
+    bool bassInRange = false;
+    bool leadAvoided = true;
+    int choirVoices = 0;
+    for (int v = 0; v < PL_MAX_VOICES; ++v)
+    {
+        if (lastUi.harmonyRole[v] == PL_HROLE_NONE)
+            continue;
+        ++choirVoices;
+        if (lastUi.harmonyRole[v] == PL_HROLE_BASS)
+        {
+            if (lastUi.voiceNote[v] >= 40 && lastUi.voiceNote[v] <= 48)
+                bassInRange = true;
+        }
+        if (lastUi.voiceNote[v] == 57)
+            leadAvoided = false;
+    }
+
+    std::printf("  INFO: peak %.5f  choir voices %d  mask %u\n",
+                peakOut, choirVoices, static_cast<unsigned>(lastUi.harmonyMask));
+    check(finiteOut, "Ausgang endlich (DPF10)");
+    check(peakOut > 1e-4f, "Ausgang nicht stumm (DPF10)");
+    check(lastUi.harmonyMask != 0, "Harmony-Maske gesetzt (DPF10)");
+    check(lastUi.harmonyRoot == 0, "Harmony-Grundton C (DPF10)");
+    check(choirVoices >= 4, "mindestens vier Choir-Stimmen (DPF10)");
+    check(bassInRange, "Bass-Stimme bleibt in E2..C3 (DPF10)");
+    check(leadAvoided, "Avoid Lead haelt die Stimmen von A3 (DPF10)");
+    printRtViolations();
+    check(pl_rt_guard_violation_count() == 0,
+          "0 RT-Guard-Verstoesse im Choir-Pfad (DPF10)");
+}
+
 } // namespace
 
 int main()
 {
-    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF9)\n\n");
+    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF10)\n\n");
 
     setDefaultsForConstruction();
 
@@ -995,6 +1090,7 @@ int main()
     testDpf7HarmonyScale();
     testDpf8HarmonyLegato();
     testDpf9MidiChord();
+    testDpf10ChoirPull();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

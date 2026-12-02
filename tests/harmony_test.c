@@ -9,6 +9,8 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 static int g_failures = 0;
 
@@ -313,6 +315,233 @@ static void test_h8_glitch_rejection(void)
     CHECK(st.lockedMidi == 60);
 }
 
+/* WP-81c: Hilfsaufruf mit vollstaendiger Konfiguration. */
+static void resolve_cfg(PL_HarmonyState* st, float midi, uint16_t mask,
+                        int rootPc, int bassPc, PL_HarmonyVoicing v,
+                        int chordGrid, float snap, float pull, int avoid,
+                        const uint8_t slots[4], float dtMs,
+                        PL_HarmonyResult* out)
+{
+    PL_HarmonyConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.gridMask = mask;
+    cfg.rootPc = rootPc;
+    cfg.bassPc = bassPc;
+    cfg.isChordGrid = chordGrid;
+    cfg.voicing = v;
+    cfg.snapPct = snap;
+    cfg.pullSec = pull;
+    cfg.avoidLead = avoid;
+    cfg.maxVoices = PL_MAX_VOICES;
+    if (slots != NULL)
+        memcpy(cfg.customSlots, slots, 4);
+    pl_harmony_resolve_ex(st, midi, &cfg, dtMs, 1, out);
+}
+
+static int find_role(const PL_HarmonyResult* r, uint8_t role, int* note)
+{
+    int v;
+    for (v = 0; v < r->nVoices; ++v) {
+        if (r->role[v] == role) {
+            if (note != NULL)
+                *note = r->targetMidi[v];
+            return v;
+        }
+    }
+    return -1;
+}
+
+static void test_h9_register_bass(void)
+{
+    const uint16_t cMajor = mask_bits(0, 2, 4, 5, 7, 9, 11);
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    int bassV = -1, bassNote = -1, firstBass = -1;
+
+    printf("H9 - Festes Bass-Register bleibt melodieunabhaengig\n");
+    pl_harmony_init(&st);
+    resolve_cfg(&st, 48.0f, cMajor, 0, -1, PL_HVOICE_SATB_CHOIR, 0,
+                100.0f, 0.0f, 0, NULL, 100.0f, &r);
+    CHECK(r.nVoices == 4);
+    bassV = find_role(&r, PL_HROLE_BASS, &bassNote);
+    CHECK(bassV >= 0);
+    CHECK(bassNote >= 40 && bassNote <= 48);
+    CHECK((bassNote % 12 + 12) % 12 == 0);
+    firstBass = bassNote;
+
+    /* Melodie springt C3 -> G4: der Bass bleibt im E2..C3-Fach. */
+    resolve_cfg(&st, 67.0f, cMajor, 0, -1, PL_HVOICE_SATB_CHOIR, 0,
+                100.0f, 0.0f, 0, NULL, 100.0f, &r);
+    CHECK(r.nVoices == 4);
+    bassV = find_role(&r, PL_HROLE_BASS, &bassNote);
+    CHECK(bassV >= 0);
+    CHECK(bassNote >= 40 && bassNote <= 48);
+    CHECK(bassNote == firstBass);
+
+    /* Bass + Close: derselbe verankerte Bass. */
+    pl_harmony_init(&st);
+    resolve_cfg(&st, 48.0f, cMajor, 0, -1, PL_HVOICE_BASS_CLOSE, 0,
+                100.0f, 0.0f, 0, NULL, 100.0f, &r);
+    CHECK(r.nVoices == 3);
+    bassV = find_role(&r, PL_HROLE_BASS, &bassNote);
+    CHECK(bassV >= 0);
+    CHECK(bassNote >= 40 && bassNote <= 48);
+    resolve_cfg(&st, 67.0f, cMajor, 0, -1, PL_HVOICE_BASS_CLOSE, 0,
+                100.0f, 0.0f, 0, NULL, 100.0f, &r);
+    bassV = find_role(&r, PL_HROLE_BASS, &bassNote);
+    CHECK(bassV >= 0);
+    CHECK(bassNote >= 40 && bassNote <= 48);
+}
+
+static void test_h10_three_tenors(void)
+{
+    const uint16_t cTriad = (uint16_t)((1u << 0) | (1u << 4) | (1u << 7));
+    const uint16_t fTriad = (uint16_t)((1u << 0) | (1u << 5) | (1u << 9));
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    int prev[3], v;
+
+    printf("H10 - 3 Tenors: distinkte Akkordtoene und Voice-Leading\n");
+    pl_harmony_init(&st);
+    resolve_cfg(&st, 60.0f, cTriad, 0, -1, PL_HVOICE_THREE_TENORS, 1,
+                100.0f, 0.0f, 0, NULL, 100.0f, &r);
+    CHECK(r.nVoices == 3);
+    for (v = 0; v < 3; ++v) {
+        CHECK(r.targetMidi[v] >= 48 && r.targetMidi[v] <= 57);
+        CHECK((cTriad & (uint16_t)(1u << (r.targetMidi[v] % 12))) != 0);
+        if (v > 0)
+            CHECK(r.targetMidi[v - 1] < r.targetMidi[v]);
+        prev[v] = r.targetMidi[v];
+    }
+
+    /* Wechsel auf F-Dur: minimale Bewegung, gemeinsamer Ton C bleibt. */
+    resolve_cfg(&st, 60.0f, fTriad, 5, -1, PL_HVOICE_THREE_TENORS, 1,
+                100.0f, 0.0f, 0, NULL, 100.0f, &r);
+    CHECK(r.nVoices == 3);
+    for (v = 0; v < 3; ++v) {
+        CHECK((fTriad & (uint16_t)(1u << (r.targetMidi[v] % 12))) != 0);
+        CHECK(abs(r.targetMidi[v] - prev[v]) <= 2);
+    }
+    CHECK(r.targetMidi[0] == prev[0]);   /* gemeinsamer Ton C3 */
+}
+
+static void test_h11_avoid_lead(void)
+{
+    const uint16_t cTriad = (uint16_t)((1u << 0) | (1u << 4) | (1u << 7));
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    int v;
+
+    printf("H11 - Avoid Lead haelt die Choir-Stimmen von der Melodie\n");
+    pl_harmony_init(&st);
+    resolve_cfg(&st, 60.0f, cTriad, 0, -1, PL_HVOICE_SATB_CHOIR, 1,
+                100.0f, 0.0f, 1, NULL, 100.0f, &r);
+    CHECK(r.nVoices == 4);
+    for (v = 0; v < r.nVoices; ++v) {
+        CHECK(r.targetMidi[v] != 60);
+        CHECK((cTriad & (uint16_t)(1u << (r.targetMidi[v] % 12))) != 0);
+    }
+}
+
+static void test_h12_custom_choir(void)
+{
+    const uint16_t cTriad = (uint16_t)((1u << 0) | (1u << 4) | (1u << 7));
+    const uint8_t slots[4] = {
+        PL_HSLOT_BASS, PL_HSLOT_TENOR, PL_HSLOT_TENOR, PL_HSLOT_OFF
+    };
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    int v, nBass = 0, nTenor = 0, t0 = -1, t1 = -1;
+
+    printf("H12 - Custom Choir: [Bass, Tenor, Tenor, Off]\n");
+    pl_harmony_init(&st);
+    resolve_cfg(&st, 60.0f, cTriad, 0, -1, PL_HVOICE_CUSTOM_CHOIR, 1,
+                100.0f, 0.0f, 0, slots, 100.0f, &r);
+    CHECK(r.nVoices == 3);
+    for (v = 0; v < r.nVoices; ++v) {
+        if (r.role[v] == PL_HROLE_BASS) {
+            ++nBass;
+            CHECK(r.targetMidi[v] >= 40 && r.targetMidi[v] <= 48);
+        } else if (r.role[v] == PL_HROLE_TENOR) {
+            ++nTenor;
+            CHECK(r.targetMidi[v] >= 48 && r.targetMidi[v] <= 57);
+            if (t0 < 0)
+                t0 = r.targetMidi[v];
+            else
+                t1 = r.targetMidi[v];
+        }
+    }
+    CHECK(nBass == 1);
+    CHECK(nTenor == 2);
+    CHECK(t0 >= 0 && t1 >= 0 && t0 != t1);
+}
+
+/* Abweichung des Faktors von der Zielnote in Halbtoenen. */
+static double kept_semitones(float factor, float input, int target)
+{
+    return 12.0 * log((double)factor) / log(2.0)
+         - ((double)target - (double)input);
+}
+
+static void test_h13_snap_pull(void)
+{
+    const uint16_t cMajor = mask_bits(0, 2, 4, 5, 7, 9, 11);
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    double kept;
+    int i;
+
+    printf("H13 - Pitch Snap Blend und Pitch Pull Gravity\n");
+
+    /* Snap 0/50/100 %: +30 Cent bleiben zu 100/50/0 % erhalten. */
+    pl_harmony_init(&st);
+    resolve_cfg(&st, 60.3f, cMajor, 0, -1, PL_HVOICE_THIRD_ABOVE, 0,
+                0.0f, 0.0f, 0, NULL, 100.0f, &r);
+    CHECK(r.targetMidi[0] == 64);
+    kept = kept_semitones(r.factor[0], 60.3f, 64);
+    CHECK(close_enough(kept, 0.3, 1e-3));
+
+    pl_harmony_init(&st);
+    resolve_cfg(&st, 60.3f, cMajor, 0, -1, PL_HVOICE_THIRD_ABOVE, 0,
+                50.0f, 0.0f, 0, NULL, 100.0f, &r);
+    kept = kept_semitones(r.factor[0], 60.3f, 64);
+    CHECK(close_enough(kept, 0.15, 1e-3));
+
+    pl_harmony_init(&st);
+    resolve_cfg(&st, 60.3f, cMajor, 0, -1, PL_HVOICE_THIRD_ABOVE, 0,
+                100.0f, 0.0f, 0, NULL, 100.0f, &r);
+    kept = kept_semitones(r.factor[0], 60.3f, 64);
+    CHECK(close_enough(kept, 0.0, 1e-3));
+
+    /* Pull 1 s: Ansatz folgt +30 ct, nach 3 s auf < 3 ct gezogen. */
+    pl_harmony_init(&st);
+    resolve_cfg(&st, 60.3f, cMajor, 0, -1, PL_HVOICE_THIRD_ABOVE, 0,
+                0.0f, 1.0f, 0, NULL, 100.0f, &r);
+    kept = kept_semitones(r.factor[0], 60.3f, 64);
+    CHECK(close_enough(kept, 0.3, 1e-3));
+    for (i = 0; i < 600; ++i)
+        resolve_cfg(&st, 60.3f, cMajor, 0, -1, PL_HVOICE_THIRD_ABOVE, 0,
+                    0.0f, 1.0f, 0, NULL, 5.33f, &r);
+    kept = kept_semitones(r.factor[0], 60.3f, 64);
+    CHECK(fabs(kept) < 0.03);
+
+    /* Nach dem Einziehen bleibt ein schnelles 6-Hz-Vibrato > 75 % erhalten. */
+    {
+        double mn = 1e9, mx = -1e9;
+        for (i = 0; i < 200; ++i) {
+            const double t = (double)i * 0.00533;
+            const float midi = (float)(60.3 + 0.2
+                               * sin(2.0 * 3.141592653589793 * 6.0 * t));
+            resolve_cfg(&st, midi, cMajor, 0, -1, PL_HVOICE_THIRD_ABOVE, 0,
+                        0.0f, 1.0f, 0, NULL, 5.33f, &r);
+            kept = kept_semitones(r.factor[0], midi, 64);
+            if (kept < mn) mn = kept;
+            if (kept > mx) mx = kept;
+        }
+        CHECK((mx - mn) * 0.5 > 0.15);
+    }
+}
+
 int main(void)
 {
     printf("harmony_test: Start\n");
@@ -324,6 +553,11 @@ int main(void)
     test_h6_onset_overshoot();
     test_h7_note_transition();
     test_h8_glitch_rejection();
+    test_h9_register_bass();
+    test_h10_three_tenors();
+    test_h11_avoid_lead();
+    test_h12_custom_choir();
+    test_h13_snap_pull();
 
     if (g_failures == 0) {
         printf("harmony_test: PASS\n");

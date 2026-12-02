@@ -102,6 +102,14 @@ typedef enum {
     /* WP-81b: haelt den erkannten MIDI-Akkord nach dem Loslassen. Am Ende
      * angehaengt; alle bestehenden IDs und Choice-Indizes bleiben unveraendert. */
     PL_PARAM_HARMONY_CHORD_HOLD,
+    /* WP-81c: Choir-Register, Pitch Pull, Avoid Lead und vier freie
+     * Custom-Choir-Slots. Ausschliesslich am Ende angehaengt (gesamt 46). */
+    PL_PARAM_HARMONY_PULL_SEC,
+    PL_PARAM_HARMONY_AVOID_LEAD,
+    PL_PARAM_HARMONY_SLOT_1,
+    PL_PARAM_HARMONY_SLOT_2,
+    PL_PARAM_HARMONY_SLOT_3,
+    PL_PARAM_HARMONY_SLOT_4,
     PL_PARAM_COUNT
 } PL_ParamId;
 

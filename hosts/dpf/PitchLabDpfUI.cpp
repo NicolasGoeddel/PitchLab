@@ -38,6 +38,10 @@ constexpr float kBandPadX   = 12.0f;
 constexpr float kBandPadY   = 8.0f;
 constexpr float kCardPadX   = 14.0f;
 constexpr float kCardPadY   = 10.0f;
+/* WP-81c: tighter deck row pitch so all five-row cards fit at 1140x800
+ * without scrollbars (5 x 29 = 145 px). */
+constexpr float kRowPitch   = 29.0f;
+constexpr float kControlH   = 24.0f;
 
 bool isOneOf(int v, int a, int b) { return v == a || v == b; }
 
@@ -263,15 +267,34 @@ RichHelpText paramHelpText(int index)
                  "or a tight cluster. Each role owns a fixed voice slot, so "
                  "the harmony never reshuffles between notes." };
     case PL_PARAM_HARMONY_TRACK:
-        return { "Chooses whether harmonies follow the singer's vibrato.",
-                 "Follow Vibrato keeps scoops and vibrato for a natural choir; "
-                 "Snap to Note locks every voice to exact equal temperament "
-                 "for a tight, produced sound." };
+        return { "Blends between the singer's expression and exact tuning.",
+                 "0 % follows vibrato and scoops for a natural choir; 100 % "
+                 "locks every voice to equal temperament for a tight, produced "
+                 "sound. 100 % is the old Snap to Note default." };
     case PL_PARAM_HARMONY_CHORD_HOLD:
         return { "Keeps the recognised MIDI chord after you release the keys.",
                  "On holds the last chord until the next one is played, so the "
                  "choir keeps singing through short gaps. Off releases the "
                  "harmony voices smoothly as soon as the chord ends." };
+    case PL_PARAM_HARMONY_PULL_SEC:
+        return { "Adds a slow intonation gravity toward the sung note.",
+                 "Off leaves every voice where it is. 0.2..4 s is the time "
+                 "constant: fast vibrato passes through almost untouched, while "
+                 "a steady sharp or flat drift is gently pulled back to pitch." };
+    case PL_PARAM_HARMONY_AVOID_LEAD:
+        return { "Keeps harmony voices off the sung lead note.",
+                 "On moves any choir voice that would land on the lead up or "
+                 "down to the next scale or chord tone, so the melody stays "
+                 "clearly separate from the choir." };
+    case PL_PARAM_HARMONY_SLOT_1:
+    case PL_PARAM_HARMONY_SLOT_2:
+    case PL_PARAM_HARMONY_SLOT_3:
+    case PL_PARAM_HARMONY_SLOT_4:
+        return { "Assigns a vocal register to this Custom Choir slot.",
+                 "Bass E2-C3, Baritone A2-F3, Tenor C3-A3, Alto G3-E4 and "
+                 "Soprano C4-C5 stay in their fixed ranges. Follow slots move "
+                 "a third or fifth around the melody. Off leaves the slot "
+                 "silent." };
     default:
         return { "", "" };
     }
@@ -702,7 +725,9 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
         {
             setParamValue(index, v);
         }
-        if (fmt != nullptr)
+        if (index == PL_PARAM_HARMONY_PULL_SEC && v < 0.02f)
+            std::snprintf(shown, sizeof(shown), "Off");
+        else if (fmt != nullptr)
             std::snprintf(shown, sizeof(shown), fmt, v);
         else if (d->unit != nullptr && d->unit[0] != '\0')
             std::snprintf(shown, sizeof(shown), "%.2f %s", v, d->unit);
@@ -793,7 +818,7 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
 
     /* Value box: either an active text field or the crisp read-only box. */
     const ImVec2 bmin(controlX + controlW + 6.0f, rowPos.y);
-    const ImVec2 bmax(bmin.x + boxW, bmin.y + 26.0f);
+    const ImVec2 bmax(bmin.x + boxW, bmin.y + kControlH);
     if (editBoxParam_ == index && en)
     {
         ImGui::SetCursorScreenPos(bmin);
@@ -875,7 +900,7 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
              en ? t.text : ac(t.text, 0.36f), shown, fs, monoFont());
 
         ImGui::SetCursorScreenPos(bmin);
-        ImGui::InvisibleButton("##valbtn", ImVec2(boxW, 26.0f));
+        ImGui::InvisibleButton("##valbtn", ImVec2(boxW, kControlH));
         const bool boxHovered = ImGui::IsItemHovered();
         if (boxHovered && en)
         {
@@ -896,7 +921,7 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
         }
     }
 
-    ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + 31.0f));
+    ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + kRowPitch));
     (void)label;
     ImGui::PopID();
     if (!en) ImGui::EndDisabled();
@@ -928,12 +953,12 @@ void PitchLabDpfUI::drawLabeledSegmented(const char* label, int index,
     if (cur < 0) cur = 0;
     if (cur >= count) cur = count - 1;
     if (segmented("##seg", ImVec2(controlX, rowPos.y),
-                  ImVec2(controlW, 26.0f), texts, count,
+                  ImVec2(controlW, kControlH), texts, count,
                   &cur, color, en))
     {
         setParamValue(index, static_cast<float>(cur));
     }
-    ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + 31.0f));
+    ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + kRowPitch));
     (void)label;
     ImGui::PopID();
     if (!en) ImGui::EndDisabled();
@@ -963,7 +988,7 @@ void PitchLabDpfUI::drawLabeledCombo(const char* label, int index, ImU32 color,
     if (cur >= d->nChoices) cur = d->nChoices - 1;
     if (ImGui::Combo("##c", &cur, d->choices, d->nChoices))
         setParamValue(index, static_cast<float>(cur));
-    ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + 31.0f));
+    ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + kRowPitch));
     (void)color;
     (void)label;
     ImGui::PopID();
@@ -1015,9 +1040,9 @@ void PitchLabDpfUI::drawParamControl(int index, ImU32 color, float width)
         const char* items[2] = { "Off", "On" };
         int cur = values[index] > 0.5f ? 1 : 0;
         if (segmented("##b", ImVec2(controlX, rowPos.y),
-                      ImVec2(controlW, 26.0f), items, 2, &cur, color, en))
+                      ImVec2(controlW, kControlH), items, 2, &cur, color, en))
             setParamValue(index, cur ? 1.0f : 0.0f);
-        ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + 31.0f));
+        ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + kRowPitch));
         ImGui::PopID();
         if (!en) ImGui::EndDisabled();
         return;
@@ -1719,8 +1744,13 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
             std::snprintf(help, sizeof(help), "? Help");
         else
             std::snprintf(help, sizeof(help), "? Help: %s", tabName(deckTab_));
-        const char* const matrixLabel = narrow ? "Params (39)"
-                                               : "   Parameter Matrix (39)";
+        char matrixLabel[64];
+        if (narrow)
+            std::snprintf(matrixLabel, sizeof(matrixLabel), "Params (%d)",
+                          PL_PARAM_COUNT);
+        else
+            std::snprintf(matrixLabel, sizeof(matrixLabel),
+                          "   Parameter Matrix (%d)", PL_PARAM_COUNT);
         const float iconW = narrow ? 0.0f : 18.0f;
         const float hw = textWidth(help, 10.5f) + 16.0f;
         const float mw = textWidth(matrixLabel, 10.5f, monoFont()) + 16.0f
@@ -1924,7 +1954,8 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                     {
                         if (plugin != nullptr) plugin->uiSetPhaseLock(cur);
                     }
-                    ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + 31.0f));
+                    ImGui::SetCursorScreenPos(ImVec2(rowPos.x,
+                                                     rowPos.y + kRowPitch));
                 }
 
                 if (motor == 4)
@@ -2225,16 +2256,58 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
         if (beginCard("##hmB", p2, ImVec2(w2, size.y), "Voicing & Feel",
                       t.emerald, nullptr, t.emerald))
         {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
             const float cw = cardContentWidth();
+            const int voicingNow = static_cast<int>(
+                values[PL_PARAM_HARMONY_VOICING] + 0.5f);
             drawLabeledCombo("Voicing", PL_PARAM_HARMONY_VOICING,
                              t.emerald, cw);
-            drawLabeledSegmented("Voice Pitch", PL_PARAM_HARMONY_TRACK,
-                                 t.emerald, cw);
 
-            if (!compactCard)
+            /* Row 2: custom slot selector or a compact live role strip. */
             {
-                ImGui::Spacing();
-                ImGui::TextColored(toVec4(t.textMuted), "ACTIVE VOICE ROLES");
+                static const int kSlotParams[4] = {
+                    PL_PARAM_HARMONY_SLOT_1, PL_PARAM_HARMONY_SLOT_2,
+                    PL_PARAM_HARMONY_SLOT_3, PL_PARAM_HARMONY_SLOT_4
+                };
+                const ImVec2 rowPos = ImGui::GetCursorScreenPos();
+                if (voicingNow == PL_HVOICE_CUSTOM_CHOIR)
+                {
+                    const float helpW = 16.0f;
+                    const float slotGap = 4.0f;
+                    const float groupW = (cw - helpW - 3.0f * slotGap) / 4.0f;
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        const float x = rowPos.x
+                            + static_cast<float>(i) * (groupW + slotGap);
+                        char tag[8];
+                        std::snprintf(tag, sizeof(tag), "V%d", i + 1);
+                        text(dl, ImVec2(x, rowPos.y + 7.0f), t.textSecond,
+                             tag, 9.3f);
+                        const PL_ParamDesc* d = pl_params_at(kSlotParams[i]);
+                        ImGui::PushID(kSlotParams[i]);
+                        ImGui::SetCursorScreenPos(ImVec2(x + 16.0f, rowPos.y));
+                        ImGui::SetNextItemWidth(groupW - 16.0f);
+                        int cur = static_cast<int>(values[kSlotParams[i]] + 0.5f);
+                        if (cur < 0) cur = 0;
+                        if (d != nullptr && cur >= d->nChoices)
+                            cur = d->nChoices - 1;
+                        if (d != nullptr && d->choices != nullptr
+                            && ImGui::Combo("##slot", &cur, d->choices,
+                                            d->nChoices))
+                            setParamValue(kSlotParams[i],
+                                          static_cast<float>(cur));
+                        ImGui::PopID();
+                    }
+                    helpDotRich("##slotHelp",
+                        ImVec2(rowPos.x + cw - helpW + 2.0f, rowPos.y + 4.0f),
+                        "Vocal ranges",
+                        "Each slot owns a fixed vocal register.",
+                        "Bass E2-C3 · Baritone A2-F3 · Tenor C3-A3 · "
+                        "Alto G3-E4 · Soprano C4-C5. Follow slots move a third "
+                        "or fifth around the melody; Off leaves a slot silent.",
+                        "Custom Choir", t.cyan);
+                }
+                else
                 {
                     char line[320];
                     size_t used = 0;
@@ -2251,33 +2324,32 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                             noteName(note, nm, sizeof(nm));
                         const char* roleShort = pl_harmony_role_short(
                                                     static_cast<uint8_t>(role));
-                        if (used > 0 && used + 4 < sizeof(line))
-                        {
-                            std::snprintf(line + used, sizeof(line) - used,
-                                          " · ");
-                            used = std::strlen(line);
-                        }
+                        const char* sep = (used > 0) ? " · " : "";
                         std::snprintf(line + used, sizeof(line) - used,
-                                      "S%d %s (%s)", v, roleShort, nm);
+                                      "%s%s (%s)", sep, roleShort, nm);
                         used = std::strlen(line);
-                        if (used + 32 >= sizeof(line))
+                        if (used + 24 >= sizeof(line))
                             break;
                     }
                     if (line[0] == '\0')
                         std::snprintf(line, sizeof(line),
                                       "No harmony voices yet - sing a note.");
-                    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
-                    ImGui::TextColored(toVec4(harmonyActive ? t.emerald
-                                                            : t.textSecond),
-                                       "%s", line);
-                    ImGui::Spacing();
-                    ImGui::TextColored(toVec4(t.textMuted),
-                        "Dry/Wet mixes the original lead with the harmony "
-                        "voices. Follow Vibrato keeps scoops and vibrato; Snap "
-                        "to Note locks the stack to equal temperament.");
-                    ImGui::PopTextWrapPos();
+                    ImGui::Dummy(ImVec2(cw, kControlH));
+                    float fs = 9.5f;
+                    if (textWidth(line, fs) > cw)
+                        fs = 8.0f;
+                    text(dl, ImVec2(rowPos.x, rowPos.y + 7.0f),
+                         harmonyActive ? t.emerald : t.textSecond, line, fs);
                 }
+                ImGui::SetCursorScreenPos(
+                    ImVec2(rowPos.x, rowPos.y + kRowPitch));
             }
+
+            drawLabeledSlider("Pitch Snap", PL_PARAM_HARMONY_TRACK,
+                              t.emerald, cw, "%.0f %%");
+            drawLabeledSlider("Pitch Pull", PL_PARAM_HARMONY_PULL_SEC,
+                              t.emerald, cw, "%.2f s");
+            drawParamControl(PL_PARAM_HARMONY_AVOID_LEAD, t.emerald, cw);
         }
         endCard();
         return;
@@ -2510,7 +2582,10 @@ void PitchLabDpfUI::drawHelpModal()
         static const int kHarmonyIds[] = {
             PL_PARAM_HARMONY_KEY, PL_PARAM_HARMONY_SCALE,
             PL_PARAM_HARMONY_VOICING, PL_PARAM_HARMONY_TRACK,
-            PL_PARAM_HARMONY_CHORD_HOLD
+            PL_PARAM_HARMONY_CHORD_HOLD, PL_PARAM_HARMONY_PULL_SEC,
+            PL_PARAM_HARMONY_AVOID_LEAD, PL_PARAM_HARMONY_SLOT_1,
+            PL_PARAM_HARMONY_SLOT_2, PL_PARAM_HARMONY_SLOT_3,
+            PL_PARAM_HARMONY_SLOT_4
         };
         static const int kVoicesIds[] = {
             PL_PARAM_PITCH_SOURCE, PL_PARAM_PITCH_REFERENCE,
@@ -2902,7 +2977,7 @@ void PitchLabDpfUI::buildUi()
     const float deckPreferred = 262.0f;
     /* On short windows the parameter deck needs the height more than the
      * visualization: keep the harmony cards free of scrollbars at 760x640. */
-    const float minStage = (win.y < 700.0f) ? 150.0f : 230.0f;
+    const float minStage = (win.y < 700.0f) ? 120.0f : 230.0f;
     float deckH;
     float stageH;
     if (deckCollapsed_)
