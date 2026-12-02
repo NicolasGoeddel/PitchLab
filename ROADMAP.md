@@ -1109,6 +1109,16 @@ durch, statt zeitlich verschmiert zu werden.
 - **Integration in den Parametervertrag:** Passt sauber als 4. Option in `MIDI Tracking` (`pitchReference`: `Sidechain Root`) plus separatem `Sidechain Offset`-Parameter (Halbtöne), wobei Detektor 2 (`det2`) zusätzlich in diesem MIDI-Modus aktiviert wird (`pl_router`).
 - **Klärungsbedarf vor der Planung:** Verhalten bei stummem `Input 2` (letzten Anker halten vs. Fallback auf `Root Note`), Zusammenspiel von globalem `Pitch Offset` und `Sidechain Offset`.
 
+#### WP-85 — Multi-Res FFT 4-Stimmen-Dropouts & Hop-Burst-Entzerrung ⬜
+`Bezug:` Multi-Res FFT, Poly-Engine, Echtzeit-Last · `Abhängig:` Paket F · `Risiko:` mittel · `Live:` hoch
+**Ziel:** `Multi-Res FFT` (4096 / OS 4x / High-Band Auto / Phase-Lock) läuft bei 4+ gleichzeitigen Stimmen und kleinem PipeWire-Quantum (128 Samples = 2,67 ms) ohne Dropouts.
+- **Gemeldeter Befund (2026-12-02):** Bei 4 Stimmen, Quantum 128, FFT 4096, OS 4x (8x interessanterweise weniger schlimm), Phase-Lock AN, High-Band Auto, Formant Aus (Bewahren verstärkt es) meldet die DSP-Anzeige ~53 %, es treten aber durchgängige Dropouts auf.
+- **Heißer Verdacht (vor Eingriff messen!):** Klassisches **Hop-Burst-Problem**: Alle 4 Stimmen zünden ihre `4096`-FFT (`hop = 1024`) phasengleich im selben 128-Sample-Block (7 Blöcke fast leer, jeder 8. Block > 100 % Budget → Xrun), während der geglättete DSP-Mittelwert nur ~53 % anzeigt.
+- **Mögliche Hebel (nach Einzelblock-Profil):**
+  1. **Hop-Phase der Stimmen versetzen (Staggering)** (`v * hop / maxVoices`), sodass maximal 1 statt 4 große FFTs im selben 128-Sample-Block landen (Peak-Last ÷ 4 ohne Zusatzlatenz).
+  2. Prüfen, ob gemeinsame Analyse-FFT / Multi-Res-Split-Filter redundante Arbeit pro Stimme sparen können.
+  3. Header-DSP-Anzeige auf Peak-Hold pro Block (statt nur Mittelwert) prüfen, damit Block-Spitzen sichtbar bleiben.
+
 ## 5. Feature-Fahrplan
 
 | Nutzerstory | Pakete | Akzeptanzkriterium |
@@ -1125,6 +1135,7 @@ durch, statt zeitlich verschmiert zu werden.
 | Voice-Humanizing (Mikro-Timing) — WP-82 ⬜ | WP-82 | Pro Stimme einstellbarer oder zufällig verteilter Mikro-Timing-Versatz (und optional Mikro-Detune) für natürlichere, chorische Harmonien ohne Phasenstarrheit. |
 | Multi-Out pro Stimme — WP-83 ⬜ | WP-83 | Einzelausgänge pro Stimme (Main + Aux/Voice-Outs je nach Plugin-Format CLAP/VST3/LV2) zum getrennten Mischen und Effektieren einzelner Harmoniestimmen in der DAW (Priorität: später). |
 | Sidechain-Anchored MIDI Chords — WP-84 ⬜ | WP-84 | `Input 2` (z. B. Bass) + Sidechain-Offset dient als dynamischer Anker für `MIDI Poly`-Akkorde relativ zur `Root Note` (`target = input2 + sidechainOffset + (midiNote - rootNote) + pitchOffset`). |
+| Multi-Res FFT Hop-Burst & 4-Stimmen-Dropouts — WP-85 ⬜ | WP-85 | Bei Quantum 128 und 4 Stimmen in `Multi-Res FFT` (4096 / OS 4x) keine Dropouts trotz ~53 % mittlerer DSP-Last (Einzelblock-Profil, Hop-Staggering, ggf. gemeinsame Analyse). |
 
 ## 6. Backlog/Später
 
@@ -1246,3 +1257,4 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-82 | Voice-Humanizing (Mikro-Timing) | ⬜ | Poly, Mix |
 | WP-83 | Multi-Out pro Stimme | ⬜ | DPF, Poly |
 | WP-84 | Sidechain-Anchored MIDI Chords (Input 2 + MIDI) | ⬜ | F3, Poly |
+| WP-85 | Multi-Res FFT 4-Stimmen-Dropouts / Hop-Burst | ⬜ | Multi-Res, RT |

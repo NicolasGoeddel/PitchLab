@@ -8,6 +8,35 @@
 
 ---
 
+## Paket WP-81a — Diatonischer Skalen-Harmonizer & Harmony-UI (2026-12-02)
+
+Umsetzung von [`PLAN_PACKAGE_WP81A_SCALE_HARMONIZER.md`](PLAN_PACKAGE_WP81A_SCALE_HARMONIZER.md)
+und [`PLAN_PACKAGE_WP81A_SMOOTH_FIX.md`](PLAN_PACKAGE_WP81A_SMOOTH_FIX.md)
+(gemergt nach `main`, alle bestehenden Modi `0..3` und Audio-Goldens bit-identisch):
+
+- **C11-Kern (`src/core/pl_harmony.{h,c}`):** 12 Skalen (`Major` .. `Blues`),
+  10 musikalische Voicings (`3rd Above` .. `Triad Open (Drop-2)` .. `4-Part 7th`
+  .. `Cluster`), feste Stimmen-Rollen-Slots, generisches 12-Bit-Pitch-Class-
+  Gitter (vorbereitet für `WP-81b` MIDI-Akkorderkennung), 30-Cent-Hysterese,
+  28-ms-Noten-Entprellung (24 ms nach Silbenpausen > 40 ms gegen Scoops) sowie
+  `Follow Vibrato` vs. `Snap to Note` (Default `Snap to Note`).
+- **Klickfreie Legato-Anbindung (`a73107f`, `538120a`):** `PL_SRC_HARMONY_SCALE = 4`
+  plus 4 neue Parameter (`harmonyKey`, `harmonyScale`, `harmonyVoicing`,
+  `harmonyTrack`, gesamt 39 Parameter). Aktive Harmonie-Slots werden bei
+  Notenwechsel in-place aktualisiert (kein `gain = 0`, kein DSP-Reset, kein
+  Re-Priming) mit 22-ms-Mindest-Glide exklusiv im Harmony-Modus.
+- **UI & Doku:** Quick-Bar `PITCH MODE` als Deskriptor-Dropdown, neuer 6.
+  Deck-Tab `Harmony` (`KEY & SCALE` mit 12-Noten-Streifen + `VOICING & FEEL`
+  mit Live-Rollen), Karte 3 Live-Anzeige, Piano-Roll Skalen-Markierung; JUCE-
+  Bindung, `params_golden.txt`, `PARAMETERS.md` und `SIGNAL_PATHS.md` synchron.
+- **Tests:** `harmony_test` (`H1–H8`), `DPF1–DPF8` (ASan/UBSan, inkl. klickfreiem
+  `C4→D4→E4`-Übergang bei `Glide = 0 ms`: Max-Sprung 0,00838 vs. 0,00825 steady,
+  0 RT-Guard-Verstöße), `params_contract`, `parameters_doc_up_to_date`,
+  `ui_param_coverage`, `ab_null`, `offline_render`, `instance_render`,
+  `staccato_dynamics` und JUCE-Release-Build alle PASS.
+
+---
+
 ## Paket I.3 & I.4 — Studio-Englisch, Live-Stimmenlinien, Ergonomie & Studio-Header (2026-12-02)
 
 Umsetzung von [`PLAN_PACKAGE_I3_UI_ENGLISH_UX.md`](PLAN_PACKAGE_I3_UI_ENGLISH_UX.md),
