@@ -1,5 +1,5 @@
 /*
- * PitchLab - DPF adapter tests (Package I): DPF1..DPF11.
+ * PitchLab - DPF adapter tests (Package I): DPF1..DPF12.
  *
  * Built only when PL_WITH_DPF=ON and PL_BUILD_TESTS=ON. The plugin class is
  * compiled with PL_DPF_TEST_HOOKS, which exposes deterministic prepare/run/
@@ -1641,11 +1641,113 @@ void testDpf11ChordHoldAndNn64()
     }
 }
 
+// ---------------------------------------------------------------------------
+// DPF12 - metadata + UI state roundtrip (WP-81g)
+// ---------------------------------------------------------------------------
+void testDpf12MetadataAndUiState()
+{
+    std::printf("DPF12 - Metadaten + UI-State\n");
+
+    PitchLabDpfPlugin plugin;
+
+    check(std::strcmp(plugin.testGetMaker(), "Nicolas Göddel") == 0,
+          "getMaker() == 'Nicolas Göddel'");
+    check(std::strcmp(plugin.testGetLicense(), "AGPL-3.0-or-later") == 0,
+          "getLicense() == 'AGPL-3.0-or-later'");
+    check(std::strcmp(plugin.testGetHomePage(),
+                      "https://goeddel.net/plugins/pitchlab") == 0,
+          "getHomePage() == 'https://goeddel.net/plugins/pitchlab'");
+
+    struct ExpectedState
+    {
+        const char* key;
+        const char* def;
+    };
+    const ExpectedState expected[7] = {
+        { "phaseLockMode", "1" },
+        { "schemaVersion", "1" },
+        { "uiWidth", "1140" },
+        { "uiHeight", "800" },
+        { "uiStageTab", "1" },
+        { "uiDeckTab", "0" },
+        { "uiDeckCollapsed", "0" },
+    };
+
+    bool keysOk = true;
+    for (uint32_t i = 0; i < 7; ++i)
+    {
+        State s;
+        plugin.testInitState(i, s);
+        const char* const key = static_cast<const char*>(s.key);
+        const char* const def = static_cast<const char*>(s.defaultValue);
+        if (key == nullptr || std::strcmp(key, expected[i].key) != 0)
+        {
+            std::printf("  INFO: initState(%u) key '%s'\n", i,
+                        (key != nullptr) ? key : "(null)");
+            keysOk = false;
+        }
+        if (def == nullptr || std::strcmp(def, expected[i].def) != 0)
+            keysOk = false;
+        if ((s.hints & kStateIsHostReadable) == 0)
+            keysOk = false;
+        const String curStr(plugin.testGetState(expected[i].key));
+        const char* const cur = static_cast<const char*>(curStr);
+        if (cur == nullptr || std::strcmp(cur, expected[i].def) != 0)
+            keysOk = false;
+    }
+    check(keysOk, "initState(0..6): 7 hostlesbare Keys mit Defaults");
+
+    State extra;
+    plugin.testInitState(7, extra);
+    check(static_cast<const char*>(extra.key)[0] == '\0',
+          "initState(7) leer (State-Count == 7)");
+
+    auto stateIs = [&plugin](const char* key, const char* want) {
+        const String curStr(plugin.testGetState(key));
+        const char* const cur = static_cast<const char*>(curStr);
+        return cur != nullptr && std::strcmp(cur, want) == 0;
+    };
+
+    plugin.testSetState("uiWidth", "920");
+    plugin.testSetState("uiHeight", "700");
+    plugin.testSetState("uiStageTab", "2");
+    plugin.testSetState("uiDeckTab", "4");
+    plugin.testSetState("uiDeckCollapsed", "1");
+    check(stateIs("uiWidth", "920") && stateIs("uiHeight", "700")
+              && stateIs("uiStageTab", "2") && stateIs("uiDeckTab", "4")
+              && stateIs("uiDeckCollapsed", "1"),
+          "setState/getState Roundtrip fuer alle 5 UI-Keys");
+    check(plugin.uiSavedWidth() == 920 && plugin.uiSavedHeight() == 700
+              && plugin.uiSavedStageTab() == 2 && plugin.uiSavedDeckTab() == 4
+              && plugin.uiSavedDeckCollapsed() == 1,
+          "uiSaved*-Getter spiegeln den gespeicherten Zustand");
+
+    plugin.testSetState("uiWidth", "100");
+    check(stateIs("uiWidth", "760"), "uiWidth 100 -> 760 geklemmt");
+    plugin.testSetState("uiWidth", "9999");
+    check(stateIs("uiWidth", "3840"), "uiWidth 9999 -> 3840 geklemmt");
+    plugin.testSetState("uiHeight", "50");
+    check(stateIs("uiHeight", "640"), "uiHeight 50 -> 640 geklemmt");
+    plugin.testSetState("uiHeight", "5000");
+    check(stateIs("uiHeight", "2160"), "uiHeight 5000 -> 2160 geklemmt");
+    plugin.testSetState("uiStageTab", "99");
+    check(stateIs("uiStageTab", "3"), "uiStageTab 99 -> 3 geklemmt");
+    plugin.testSetState("uiDeckTab", "-5");
+    check(stateIs("uiDeckTab", "0"), "uiDeckTab -5 -> 0 geklemmt");
+    plugin.testSetState("uiDeckCollapsed", "1");
+    check(stateIs("uiDeckCollapsed", "1"), "uiDeckCollapsed 1 -> 1");
+    plugin.testSetState("uiDeckCollapsed", "7");
+    check(stateIs("uiDeckCollapsed", "1"), "uiDeckCollapsed 7 -> 1 geklemmt");
+
+    /* The parameter contract is untouched by the state extension. */
+    check(PL_PARAM_COUNT == 51, "PL_PARAM_COUNT bleibt 51");
+}
+
 } // namespace
 
 int main()
 {
-    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF11)\n\n");
+    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF12)\n\n");
 
     setDefaultsForConstruction();
 
@@ -1661,6 +1763,7 @@ int main()
     testDpf10ChoirPull();
     testDpf10bZeroSpike();
     testDpf11ChordHoldAndNn64();
+    testDpf12MetadataAndUiState();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

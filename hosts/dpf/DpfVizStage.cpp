@@ -329,6 +329,16 @@ void DpfVizStage::decayToFloor(float alpha)
     }
 }
 
+/* WP-81g: a formant envelope that has decayed to the floor must not be drawn
+ * as a flat line glued to the bottom border. */
+bool DpfVizStage::envelopeVisible(const float* db) const
+{
+    for (int b = 0; b < kBins; ++b)
+        if (db[b] > kDbMin + 0.5f)
+            return true;
+    return false;
+}
+
 bool DpfVizStage::allAtFloor() const
 {
     for (int b = 0; b < kBins; ++b)
@@ -342,7 +352,7 @@ bool DpfVizStage::allAtFloor() const
     return true;
 }
 
-void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState&)
+void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
 {
     ensureFft();
     if (rfft_ == nullptr)
@@ -407,8 +417,13 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState&)
         }
 
         /* Formant envelopes: only on the spectrum tab, only with a formant
-         * mode that actually produces LPC coefficients (PSOLA/WSOLA). */
+         * mode that actually produces LPC coefficients (PSOLA/WSOLA) and only
+         * while a pitched voice is actually present. WP-81g: in silence or on
+         * unvoiced noise the frozen last vowel shape used to be re-calibrated
+         * against the live noise floor and floated up and down; the curves now
+         * fade out instead. */
         bool envValid = false;
+        const bool voiceActive = (ui.voiced != 0) && (ui.f0 > 0.0f);
         if (tab_ == TabSpectrum)
         {
             const int fmode = static_cast<int>(
@@ -421,7 +436,7 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState&)
             const bool nnCurveAllowed = (fmode == 1 && fmodel > 0);
             if (!nnCurveAllowed)
                 nnSmInit_ = false;
-            if (fmode != 0 && (showSrcK_ || showNnK_))
+            if (voiceActive && fmode != 0 && (showSrcK_ || showNnK_))
             {
                 float srcK[64] = {};
                 float nnK[64] = {};
@@ -1302,11 +1317,14 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
             host.vizParam(PL_PARAM_FORMANT_MODEL) + 0.5f);
         if (fmode != 0 && (showSrcK_ || showNnK_))
         {
-            if (showSrcK_)
+            /* WP-81g: once an envelope has decayed to the floor it is not
+             * drawn at all, so silence shows no flat ghost line. */
+            if (showSrcK_ && envelopeVisible(envSrcSm_))
                 drawSpectrumCurve(dl, envSrcSm_, specCurveBin0_,
                                   specCurveBin1_, specCurveFrac_, r,
                                   ac(t.textSecond, 0.85f), 1.3f, false);
-            if (showNnK_ && nnSmInit_ && fmode == 1 && fmodel > 0)
+            if (showNnK_ && nnSmInit_ && fmode == 1 && fmodel > 0
+                && envelopeVisible(envNnSm_))
                 drawSpectrumCurve(dl, envNnSm_, specCurveBin0_,
                                   specCurveBin1_, specCurveFrac_, r,
                                   ac(t.violet, 0.95f), 1.6f, false);

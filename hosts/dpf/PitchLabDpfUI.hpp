@@ -30,6 +30,9 @@ protected:
     void onDisplay() override;
     void uiIdle() override;
 
+    /* --- window resize (WP-81g: persist geometry) ----------------------- */
+    void onResize(const ResizeEvent& ev) override;
+
     /* --- input ---------------------------------------------------------- */
     bool onMouse(const MouseEvent& ev) override;
     bool onMotion(const MotionEvent& ev) override;
@@ -98,6 +101,12 @@ private:
     void setParamValue(int index, float value);
     void flashSwap();
 
+    /* WP-81g: UI state persistence (window size, stage tab, deck tab and
+     * deck collapse) via the host-readable plugin states. */
+    void applySavedUiState();
+    void persistUiState();
+    void applySavedWindowSize();
+
     void syncFromPlugin();
     void fetchPlugin();
     double nowSeconds() const;
@@ -151,6 +160,16 @@ private:
 
     double swapFlashUntil_ = 0.0;
     uint32_t lastReportedLatency_ = 0;
+
+    /* WP-81g: last values reported to / received from the host state.
+     * applyingHostState_ suppresses the save path while the size is being
+     * applied from stateChanged() or the constructor restore. */
+    int  savedW_ = DISTRHO_UI_DEFAULT_WIDTH;
+    int  savedH_ = DISTRHO_UI_DEFAULT_HEIGHT;
+    int  savedStageTab_ = 1;
+    int  savedDeckTab_ = 0;
+    int  savedDeckCollapsed_ = 0;
+    bool applyingHostState_ = false;
 
     PL_UiState ui_ {};
     bool haveUi_ = false;

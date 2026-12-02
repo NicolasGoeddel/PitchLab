@@ -42,6 +42,18 @@ public:
     float uiParameterValue(uint32_t index) const { return getParameterValue(index); }
     int uiPhaseLock() const noexcept { return phaseLockMode.load(std::memory_order_relaxed); }
     void uiSetPhaseLock(int mode) noexcept;
+
+    /* WP-81g: saved UI geometry / tab state. Read by the UI in its constructor
+     * when direct access is available (standalone / in-process hosts) and kept
+     * up to date by setState() from the host-provided session. */
+    int uiSavedWidth() const noexcept { return uiWidth_.load(std::memory_order_relaxed); }
+    int uiSavedHeight() const noexcept { return uiHeight_.load(std::memory_order_relaxed); }
+    int uiSavedStageTab() const noexcept { return uiStageTab_.load(std::memory_order_relaxed); }
+    int uiSavedDeckTab() const noexcept { return uiDeckTab_.load(std::memory_order_relaxed); }
+    int uiSavedDeckCollapsed() const noexcept
+    {
+        return uiDeckCollapsed_.load(std::memory_order_relaxed);
+    }
     uint32_t uiReportedLatency() const noexcept { return reportedLatency.load(std::memory_order_relaxed); }
     int uiCoreLatency() const noexcept { return (instance != nullptr) ? pl_instance_latency(instance) : 0; }
     double uiSampleRate() const noexcept { return sampleRate; }
@@ -62,13 +74,20 @@ public:
     String testGetState(const char* key) const { return getState(key); }
     void testSetState(const char* key, const char* value) { setState(key, value); }
     int  testCoreLatency() const { return uiCoreLatency(); }
+    const char* testGetMaker() const { return getMaker(); }
+    const char* testGetLicense() const { return getLicense(); }
+    const char* testGetHomePage() const { return getHomePage(); }
 #endif
 
 protected:
     /* --- DPF information ------------------------------------------------ */
     const char* getLabel() const override { return "pitchlab"; }
-    const char* getMaker() const override { return "Zoo"; }
-    const char* getLicense() const override { return "proprietary"; }
+    const char* getMaker() const override { return "Nicolas Göddel"; }
+    const char* getHomePage() const override
+    {
+        return "https://goeddel.net/plugins/pitchlab";
+    }
+    const char* getLicense() const override { return "AGPL-3.0-or-later"; }
     const char* getDescription() const override
     {
         return "Real-time polyphonic pitch shifter with reference input, "
@@ -126,6 +145,13 @@ private:
     std::atomic<uint32_t> blockGen{0};
     std::atomic<uint32_t> reportedLatency{0};
     std::atomic<int> phaseLockMode{1};
+
+    /* WP-81g UI state (host-readable, UI-only payload; no DSP effect). */
+    std::atomic<int> uiWidth_{1140};
+    std::atomic<int> uiHeight_{800};
+    std::atomic<int> uiStageTab_{1};       /* DpfVizStage::TabSpectrum */
+    std::atomic<int> uiDeckTab_{0};        /* DeckEngine */
+    std::atomic<int> uiDeckCollapsed_{0};
 
     /* Control-thread serialization: prepare/release vs. service(). run() is
      * intentionally NOT part of this mutex. */

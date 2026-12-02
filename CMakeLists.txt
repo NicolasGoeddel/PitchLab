@@ -452,8 +452,8 @@ endif()
 if(PL_WITH_JUCE AND PL_FORMATS)
     juce_add_plugin(pitchlab
         VERSION                     ${PROJECT_VERSION}
-        BUNDLE_ID                   org.zoo.pitchlab
-        COMPANY_NAME                "Zoo"
+        BUNDLE_ID                   net.goeddel.pitchlab
+        COMPANY_NAME                "Nicolas Göddel"
         IS_SYNTH                    FALSE
         NEEDS_MIDI_INPUT            TRUE
         NEEDS_MIDI_OUTPUT           TRUE
@@ -465,7 +465,7 @@ if(PL_WITH_JUCE AND PL_FORMATS)
         FORMATS                     ${PL_FORMATS}
         PRODUCT_NAME                "${PL_PLUGIN_NAME}"
         PLUGIN_NAME                 "${PL_PLUGIN_NAME}"
-        LV2URI                      "https://zoo.org/plugins/pitchlab"
+        LV2URI                      "https://goeddel.net/plugins/pitchlab"
         VST3_CATEGORIES             Fx
     )
 

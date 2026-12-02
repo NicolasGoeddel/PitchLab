@@ -50,6 +50,11 @@ float clampf(float v, float lo, float hi)
     return (v < lo) ? lo : ((v > hi) ? hi : v);
 }
 
+int clampi(int v, int lo, int hi)
+{
+    return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
+
 const char* tabName(int tab)
 {
     switch (tab)
@@ -441,6 +446,10 @@ PitchLabDpfUI::PitchLabDpfUI()
     lastFrameTime = nowSeconds();
     lastRepaintTime_ = lastFrameTime;
     fetchPlugin();
+    /* WP-81g: restore saved window size and tabs when the host hands us the
+     * plugin instance directly (standalone / in-process hosts). Hosts that
+     * deliver state later hit the stateChanged() path instead. */
+    applySavedUiState();
 }
 
 PitchLabDpfUI::~PitchLabDpfUI()
@@ -484,6 +493,101 @@ void PitchLabDpfUI::syncFromPlugin()
         return;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
         values[i] = plugin->uiParameterValue(static_cast<uint32_t>(i));
+}
+
+// ---------------------------------------------------------------------------
+// UI state persistence (WP-81g)
+// ---------------------------------------------------------------------------
+void PitchLabDpfUI::applySavedWindowSize()
+{
+    savedW_ = clampi(savedW_, 760, 3840);
+    savedH_ = clampi(savedH_, 640, 2160);
+
+    if (savedW_ == static_cast<int>(getWidth())
+        && savedH_ == static_cast<int>(getHeight()))
+        return;
+
+    /* The window resize round-trips through onResize(); the guard keeps that
+     * callback from reporting the host's own value straight back. */
+    applyingHostState_ = true;
+    setSize(static_cast<uint>(savedW_), static_cast<uint>(savedH_));
+    applyingHostState_ = false;
+}
+
+void PitchLabDpfUI::applySavedUiState()
+{
+    if (plugin == nullptr)
+        return;
+
+    savedW_ = plugin->uiSavedWidth();
+    savedH_ = plugin->uiSavedHeight();
+    savedStageTab_ = clampi(plugin->uiSavedStageTab(), 0, 3);
+    savedDeckTab_ = clampi(plugin->uiSavedDeckTab(), 0, 5);
+    savedDeckCollapsed_ = clampi(plugin->uiSavedDeckCollapsed(), 0, 1);
+
+    viz_.setTab(savedStageTab_);
+    deckTab_ = savedDeckTab_;
+    deckCollapsed_ = (savedDeckCollapsed_ != 0);
+
+    applySavedWindowSize();
+}
+
+void PitchLabDpfUI::persistUiState()
+{
+    if (plugin == nullptr || applyingHostState_)
+        return;
+
+    char buf[16];
+
+    const int stageTab = clampi(viz_.tab(), 0, 3);
+    if (stageTab != savedStageTab_)
+    {
+        savedStageTab_ = stageTab;
+        std::snprintf(buf, sizeof(buf), "%d", stageTab);
+        setState("uiStageTab", buf);
+    }
+
+    const int deckTab = clampi(deckTab_, 0, 5);
+    if (deckTab != savedDeckTab_)
+    {
+        savedDeckTab_ = deckTab;
+        std::snprintf(buf, sizeof(buf), "%d", deckTab);
+        setState("uiDeckTab", buf);
+    }
+
+    const int collapsed = deckCollapsed_ ? 1 : 0;
+    if (collapsed != savedDeckCollapsed_)
+    {
+        savedDeckCollapsed_ = collapsed;
+        std::snprintf(buf, sizeof(buf), "%d", collapsed);
+        setState("uiDeckCollapsed", buf);
+    }
+}
+
+void PitchLabDpfUI::onResize(const ResizeEvent& ev)
+{
+    UI::onResize(ev);
+
+    if (applyingHostState_)
+        return;
+    if (plugin == nullptr)
+        fetchPlugin();
+    if (plugin == nullptr)
+        return;
+
+    const int w = clampi(static_cast<int>(ev.size.getWidth()), 760, 3840);
+    const int h = clampi(static_cast<int>(ev.size.getHeight()), 640, 2160);
+    if (w == savedW_ && h == savedH_)
+        return;
+
+    savedW_ = w;
+    savedH_ = h;
+
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%d", w);
+    setState("uiWidth", buf);
+    std::snprintf(buf, sizeof(buf), "%d", h);
+    setState("uiHeight", buf);
 }
 
 double PitchLabDpfUI::nowSeconds() const
@@ -3102,6 +3206,10 @@ void PitchLabDpfUI::onDisplay()
 
     buildUi();
 
+    /* WP-81g: persist tab / deck-collapse changes made by the user this
+     * frame. Window size is reported from onResize() instead. */
+    persistUiState();
+
     ImGui::Render();
     if (ImDrawData* const drawData = ImGui::GetDrawData())
         ImGui_ImplOpenGL3_RenderDrawData(drawData);
@@ -3249,8 +3357,40 @@ void PitchLabDpfUI::parameterChanged(uint32_t index, float value)
 
 void PitchLabDpfUI::stateChanged(const char* key, const char* value)
 {
-    (void)key;
-    (void)value;
+    if (key == nullptr)
+        return;
+
+    const int parsed = (value != nullptr) ? std::atoi(value) : 0;
+
+    if (std::strcmp(key, "uiWidth") == 0)
+    {
+        savedW_ = clampi(parsed, 760, 3840);
+        applySavedWindowSize();
+    }
+    else if (std::strcmp(key, "uiHeight") == 0)
+    {
+        savedH_ = clampi(parsed, 640, 2160);
+        applySavedWindowSize();
+    }
+    else if (std::strcmp(key, "uiStageTab") == 0)
+    {
+        savedStageTab_ = clampi(parsed, 0, 3);
+        viz_.setTab(savedStageTab_);
+    }
+    else if (std::strcmp(key, "uiDeckTab") == 0)
+    {
+        savedDeckTab_ = clampi(parsed, 0, 5);
+        deckTab_ = savedDeckTab_;
+    }
+    else if (std::strcmp(key, "uiDeckCollapsed") == 0)
+    {
+        savedDeckCollapsed_ = clampi(parsed, 0, 1);
+        deckCollapsed_ = (savedDeckCollapsed_ != 0);
+    }
+    else
+        return;  /* parameter / schema states: nothing to apply here */
+
+    requestThrottledRepaint();
 }
 
 END_NAMESPACE_DISTRHO

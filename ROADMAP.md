@@ -1086,6 +1086,7 @@ durch, statt zeitlich verschmiert zu werden.
 - **Stand (WP-81b):** Live-MIDI-Akkorderkennung (`pl_chord_detect`, 20-ms-Sammelfenster, 24 Qualitäten inkl. `Cm`, `E7b5`, `m7b5`, `dim7`, `sus`, `add9`, `9`, Slash-Akkorde), `Pitch Mode = MIDI Chord` (Index 5), `Chord Hold` (gesamt 40 Parameter), akkordbewusstes Voicing mit Bass-Slot, Live-Akkordanzeige in Deck, Karte 3 und Piano-Roll sowie DPF1–DPF9 (inkl. klickfreiem `E7b5 → Am`).
 - **Stand (WP-81c–e):** Chor-Register (`Bass G1–D3` bis `Soprano C4–F6`), Ensemble-Presets inkl. `Big Choir (8v)` und 8-Slot-`Custom Choir`, mittig verankertes Bass-Panning + symmetrisches Oberstimmen-Panning, `Avoid Lead`, stufenloses `Pitch Snap (0..100 %)`, Hochpass-`Pitch Pull (0..4 s)`, automatisierbares `Choir Motion (0..100 %)`, Zero-Spike-Legato-Glide auf Zielnoten, konsonante Stufendreiklänge im `Scale`-Modus sowie internes Faktorfenster `-3..+4` Oktaven (51 Host-Parameter, `H1–H18` & `DPF1–DPF10b` grün).
 - **Nachpflege (WP-81f ✅️):** `Chord Hold` bleibt über DAW-Latenzwechsel (`deactivate`/`activate`/`prepare`) erhalten (Live-Tasten und All-Notes-Off/Moduswechsel löschen weiterhin); die `NN-k64`-Formantkurve zeichnet alle 64 Koeffizienten und ist bei `Classic LPC` abgeschaltet. `C5`/`DPF11` grün, `tests/baseline/` unverändert.
+- **Politur (WP-81g ✅️):** Host-Metadaten auf `Nicolas Göddel` / `AGPL-3.0-or-later` / `https://goeddel.net/plugins/pitchlab` (DPF + JUCE, `PitchLab.ttl` ohne `Zoo`); Fenstergröße, Stage-Tab, Deck-Tab und Deck-Collapse liegen als fünf zusätzliche hostlesbare DPF-States (`uiWidth`..`uiDeckCollapsed`, geklemmt) und werden beim Öffnen wiederhergestellt; `Src-k64`/`NN-k64` blenden in Stille und bei unvoicedem Material weich aus statt als eingefrorene Vokalform zu schweben. `DPF12` grün.
 
 #### WP-82 — Voice-Humanizing (Mikro-Timing, Mikro-Detune & Stimmen-Charakter) ⬜
 `Bezug:` Poly-Engine, Mix · `Abhängig:` WP-48 · `Risiko:` niedrig · `Live:` mittel
@@ -1268,7 +1269,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-75 | Neural Formant Mapping (Hybride KI/DSP-Steuerung) | 🚧 (48-kHz-Durchstich hinter Build-Flag) | F3, F8 |
 | WP-76 | Neural Transient Trigger (Phase Vocoder Phase-Lock) | ⬜ | F3, F8 |
 | WP-80 | Cleanup und Namenskonventionen | ⬜ | F10, F12, F9 |
-| WP-81 | Diatonischer Harmonizer & MIDI-Akkorderkennung (WP-81a–f ✅) | ✅️ | F3, Poly |
+| WP-81 | Diatonischer Harmonizer & MIDI-Akkorderkennung (WP-81a–g ✅) | ✅️ | F3, Poly |
 | WP-82 | Voice-Humanizing (Mikro-Timing) | ⬜ | Poly, Mix |
 | WP-83 | Multi-Out pro Stimme | ⬜ | DPF, Poly |
 | WP-84 | Sidechain-Anchored MIDI Chords (Input 2 + MIDI) | ⬜ | F3, Poly |

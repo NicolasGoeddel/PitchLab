@@ -148,7 +148,7 @@ static void buildMidiOut(const PL_MidiEvent& e, MidiEvent& me, uint32_t frame)
 // ---------------------------------------------------------------------------
 
 PitchLabDpfPlugin::PitchLabDpfPlugin()
-    : Plugin(PL_PARAM_COUNT, 0, 2)  // 46 parameters, 0 programs, 2 states
+    : Plugin(PL_PARAM_COUNT, 0, 7)  // 51 parameters, 0 programs, 7 states
 {
     instance = pl_instance_create();
 
@@ -266,21 +266,62 @@ void PitchLabDpfPlugin::initParameter(uint32_t index, Parameter& parameter)
 
 void PitchLabDpfPlugin::initState(uint32_t index, State& state)
 {
-    if (index == 0)
+    switch (index)
     {
+    case 0:
         state.key          = "phaseLockMode";
         state.defaultValue = "1";
         state.label        = "Phase-Lock Mode";
         state.description  = "0 = off, 1 = phase lock, 2 = region";
         state.hints        = kStateIsHostReadable;
-    }
-    else
-    {
+        break;
+    case 1:
         state.key          = "schemaVersion";
         state.defaultValue = "1";
         state.label        = "State Schema";
         state.description  = "PitchLab DPF state schema version";
         state.hints        = kStateIsHostReadable;
+        break;
+    /* WP-81g: UI-only payload, but host-readable/writable so the DAW saves and
+     * restores window size and tab selection with the session preset. */
+    case 2:
+        state.key          = "uiWidth";
+        state.defaultValue = "1140";
+        state.label        = "UI Width";
+        state.description  = "Editor width in px (760..3840)";
+        state.hints        = kStateIsHostReadable;
+        break;
+    case 3:
+        state.key          = "uiHeight";
+        state.defaultValue = "800";
+        state.label        = "UI Height";
+        state.description  = "Editor height in px (640..2160)";
+        state.hints        = kStateIsHostReadable;
+        break;
+    case 4:
+        state.key          = "uiStageTab";
+        state.defaultValue = "1";
+        state.label        = "UI Stage Tab";
+        state.description  = "Visualization tab (0 = Pitch, 1 = Spectrum, "
+                             "2 = Waterfall, 3 = X-Ray)";
+        state.hints        = kStateIsHostReadable;
+        break;
+    case 5:
+        state.key          = "uiDeckTab";
+        state.defaultValue = "0";
+        state.label        = "UI Deck Tab";
+        state.description  = "Parameter deck tab (0..5)";
+        state.hints        = kStateIsHostReadable;
+        break;
+    case 6:
+        state.key          = "uiDeckCollapsed";
+        state.defaultValue = "0";
+        state.label        = "UI Deck Collapsed";
+        state.description  = "Parameter deck collapsed to its tab strip";
+        state.hints        = kStateIsHostReadable;
+        break;
+    default:
+        break;
     }
 }
 
@@ -288,32 +329,72 @@ void PitchLabDpfPlugin::initState(uint32_t index, State& state)
 // State
 // ---------------------------------------------------------------------------
 
+namespace {
+
+int clampInt(int v, int lo, int hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+} // namespace
+
 String PitchLabDpfPlugin::getState(const char* key) const
 {
+    if (key == nullptr)
+        return String();
+
+    int value = 0;
     if (std::strcmp(key, "phaseLockMode") == 0)
-    {
-        char buf[16];
-        std::snprintf(buf, sizeof(buf), "%d", phaseLockMode.load(std::memory_order_relaxed));
-        return String(buf);
-    }
-    if (std::strcmp(key, "schemaVersion") == 0)
+        value = phaseLockMode.load(std::memory_order_relaxed);
+    else if (std::strcmp(key, "schemaVersion") == 0)
         return String("1");
-    return String();
+    else if (std::strcmp(key, "uiWidth") == 0)
+        value = uiWidth_.load(std::memory_order_relaxed);
+    else if (std::strcmp(key, "uiHeight") == 0)
+        value = uiHeight_.load(std::memory_order_relaxed);
+    else if (std::strcmp(key, "uiStageTab") == 0)
+        value = uiStageTab_.load(std::memory_order_relaxed);
+    else if (std::strcmp(key, "uiDeckTab") == 0)
+        value = uiDeckTab_.load(std::memory_order_relaxed);
+    else if (std::strcmp(key, "uiDeckCollapsed") == 0)
+        value = uiDeckCollapsed_.load(std::memory_order_relaxed);
+    else
+        return String();
+
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%d", value);
+    return String(buf);
 }
 
 void PitchLabDpfPlugin::setState(const char* key, const char* value)
 {
+    if (key == nullptr)
+        return;
+
+    const int parsed = (value != nullptr) ? std::atoi(value) : 0;
+
     if (std::strcmp(key, "phaseLockMode") == 0)
     {
-        int mode = (value != nullptr) ? std::atoi(value) : 1;
-        if (mode < 0) mode = 0;
-        if (mode > 2) mode = 2;
+        const int mode = clampInt((value != nullptr) ? parsed : 1, 0, 2);
         phaseLockMode.store(mode, std::memory_order_relaxed);
         if (instance != nullptr)
             pl_instance_set_phase_lock(instance, mode);
         requestServiceWake();
     }
-    /* schemaVersion is informational for this step; unknown keys are ignored. */
+    /* WP-81g: UI payload only - no service wake-up, no DSP effect. */
+    else if (std::strcmp(key, "uiWidth") == 0)
+        uiWidth_.store(clampInt(parsed, 760, 3840), std::memory_order_relaxed);
+    else if (std::strcmp(key, "uiHeight") == 0)
+        uiHeight_.store(clampInt(parsed, 640, 2160), std::memory_order_relaxed);
+    else if (std::strcmp(key, "uiStageTab") == 0)
+        uiStageTab_.store(clampInt(parsed, 0, 3), std::memory_order_relaxed);
+    else if (std::strcmp(key, "uiDeckTab") == 0)
+        uiDeckTab_.store(clampInt(parsed, 0, 5), std::memory_order_relaxed);
+    else if (std::strcmp(key, "uiDeckCollapsed") == 0)
+        uiDeckCollapsed_.store(clampInt(parsed, 0, 1), std::memory_order_relaxed);
+    /* schemaVersion is informational; unknown keys are ignored. */
 }
 
 // ---------------------------------------------------------------------------

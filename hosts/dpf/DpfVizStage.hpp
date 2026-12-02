@@ -91,6 +91,7 @@ private:
     void rebuildTables(double sr);
     void decayToFloor(float alpha);
     bool allAtFloor() const;
+    bool envelopeVisible(const float* db) const;
     void ensureWaterfallTexture();
     void uploadWaterfallColumn(DpfVizHost& host, int source);
     ImU32 waterfallColor(float db01) const;

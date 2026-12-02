@@ -8,6 +8,46 @@
 
 ---
 
+## Paket WP-81g — Metadaten, UI-Zustand & leiser Formant-Ausklang (2026-12-02)
+
+Umsetzung von [`PLAN_PACKAGE_WP81G_METADATA_UI_STATE_SILENCE.md`](PLAN_PACKAGE_WP81G_METADATA_UI_STATE_SILENCE.md)
+(keine Parameter-/Audio-Golden-Änderung, `src/` und `tests/baseline/` unverändert):
+
+- **Host-Metadaten:** DPF meldet `Nicolas Göddel` als Hersteller, `AGPL-3.0-or-later`
+  als Lizenz und `https://goeddel.net/plugins/pitchlab` als Homepage; die generierte
+  `PitchLab.ttl` enthält `foaf:name "Nicolas Göddel"`, `doap:license
+  <…/AGPL-3.0-or-later.html>` und **keinen** `Zoo`-Treffer. JUCE: `COMPANY_NAME`
+  `Nicolas Göddel`, `BUNDLE_ID net.goeddel.pitchlab`, `LV2URI
+  https://goeddel.net/plugins/pitchlab`. `PLUGIN_MANUFACTURER_CODE`, `PLUGIN_CODE`,
+  `DISTRHO_PLUGIN_BRAND`, `DISTRHO_PLUGIN_URI` und `DISTRHO_PLUGIN_CLAP_ID` bleiben
+  unverändert (Session-Kompatibilität).
+- **UI-Zustand im DPF-State:** State-Count 2 → 7 mit `uiWidth` (760..3840),
+  `uiHeight` (640..2160), `uiStageTab` (0..3), `uiDeckTab` (0..5) und
+  `uiDeckCollapsed` (0/1), alle hostlesbar, geklemmt in `setState`. Die UI
+  übernimmt sie im Konstruktor über die Direktzugriff-Getter und in
+  `stateChanged`; Fenstergröße wird in `onResize`, Tabs/Deck in jedem Frame
+  gespeichert. Ein `applyingHostState_`-Guard verhindert Rückkopplung
+  (`stateChanged → setSize → onResize → setState`).
+- **Leiser Formant-Ausklang:** `DpfVizStage` fragt die LPC-Diagnose nur noch ab,
+  solange `ui.voiced != 0 && ui.f0 > 0` gilt. In Stille/Unvoiced laufen
+  `Src-k64` und `NN-k64` weich auf den Boden (-90 dB) und werden ab
+  `-89.5 dB` gar nicht mehr gezeichnet — keine schwebende Vokalform mehr.
+- **Tests:** `DPF12` in `tests/dpf_adapter_test.cpp` (Maker/License/Homepage,
+  sieben Keys mit Defaults, Roundtrip und Klemmen von `uiWidth 100→760`,
+  `9999→3840`, `uiHeight 50→640`, `uiStageTab 99→3`, `uiDeckTab -5→0`,
+  `uiDeckCollapsed 7→1`, `PL_PARAM_COUNT` bleibt 51). `DPF1–DPF12` ohne
+  RT-Guard-Verstoß.
+- **Verifikation:** `make dpf`, `make test-dpf` (ASan/UBSan), `make` (JUCE
+  Release) sowie `params_contract`, `parameters_doc_up_to_date`,
+  `ui_param_coverage`, `chord_detect`, `harmony_test`, `ab_null`,
+  `offline_render`, `instance_render`, `staccato_dynamics`, `dpf_adapter` grün.
+  `make test` bleibt bei den drei dokumentierten Altbefunden (`psync_mod`,
+  `psola_shift`, `psola_mix`), `git diff main -- src/` ist leer.
+- **Screenshots:** `tmp/wp81g_after/01_spectrum_silence_faded.png`,
+  `02_spectrum_voiced_active.png`, `03_resized_collapsed_state.png` (Xvfb `:95`).
+
+---
+
 ## Paket WP-81f — Chord-Hold-Persistenz & volle NN-k64-Anzeige (2026-12-02)
 
 Umsetzung von [`PLAN_PACKAGE_WP81F_CHORD_HOLD_AND_NN_VIZ.md`](PLAN_PACKAGE_WP81F_CHORD_HOLD_AND_NN_VIZ.md)
