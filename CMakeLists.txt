@@ -207,6 +207,7 @@ add_library(pl_dsp STATIC
     src/dsp/pl_lpc.c
     src/dsp/pl_poly_engine.c
     src/dsp/pl_poly_swap.c
+    src/dsp/pl_humanize.c
     src/dsp/pl_output_gate.c
     third_party/md_malloc/md_malloc.c
 )

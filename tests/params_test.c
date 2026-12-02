@@ -53,8 +53,11 @@ static const char* const kExpectedIds[] = {
     "harmonySlot1", "harmonySlot2", "harmonySlot3", "harmonySlot4",
     /* WP-81d: vier weitere Custom-Choir-Slots, ausschliesslich am Ende. */
     "harmonySlot5", "harmonySlot6", "harmonySlot7", "harmonySlot8",
-    /* WP-81e: Choir Motion, ausschliesslich am Ende (gesamt 51). */
-    "harmonyMotion"
+    /* WP-81e: Choir Motion. */
+    "harmonyMotion",
+    /* WP-82: Voice-Humanizing, ausschliesslich am Ende (gesamt 56). */
+    "humanizeAmount", "humanizeTimingMs", "humanizeDetuneCents",
+    "humanizeScoop", "humanizeDynamics"
 };
 
 static int is_automatable(const char* id)
@@ -87,7 +90,12 @@ static int is_automatable(const char* id)
         || strcmp(id, "harmonySlot6") == 0
         || strcmp(id, "harmonySlot7") == 0
         || strcmp(id, "harmonySlot8") == 0
-        || strcmp(id, "harmonyMotion") == 0;
+        || strcmp(id, "harmonyMotion") == 0
+        || strcmp(id, "humanizeAmount") == 0
+        || strcmp(id, "humanizeTimingMs") == 0
+        || strcmp(id, "humanizeDetuneCents") == 0
+        || strcmp(id, "humanizeScoop") == 0
+        || strcmp(id, "humanizeDynamics") == 0;
 }
 
 static int strings_equal(const char* const* a, int na,
@@ -130,8 +138,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 51);   /* WP-81a..81e: 16 Harmony-Parameter */
-    CHECK(pl_params_count() == 51);
+    CHECK(expectedCount == 56);   /* WP-81a..82: Harmony + Humanize */
+    CHECK(pl_params_count() == 56);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -151,7 +159,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 51);
+    CHECK((int)PL_PARAM_COUNT == 56);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {

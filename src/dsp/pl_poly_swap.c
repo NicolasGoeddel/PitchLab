@@ -71,6 +71,13 @@ struct PL_PolySwap {
     _Atomic double formantShift; /* WP-62: 1.0=Erhalt, 0.0=wandert mit */
     _Atomic double formantMix;   /* WP-70a: Praegestaerke 0..1          */
     _Atomic int    lpcOrder;     /* WP-62-Rest: LPC-Ordnung 4..64       */
+    /* WP-82: Voice-Humanizing-Spiegel fuer die aktive Engine und jeden
+     * Reconfigure-Build. */
+    _Atomic float  humAmount;
+    _Atomic float  humTimingMs;
+    _Atomic float  humDetuneCents;
+    _Atomic float  humScoop;
+    _Atomic float  humDynamics;
     _Atomic float  pitchOffsetSemis;
     /* Paket M: MIDI-Expressivitaet (atomare Spiegel fuer aktive & neue Engines) */
     _Atomic float  velocityDepth;
@@ -218,6 +225,16 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     pl_poly_engine_set_formant_shift(e, PL_POLY_LOAD_RLX(&s->formantShift));
     /* WP-70a: Praegestaerke ebenfalls vererben. */
     pl_poly_engine_set_formant_mix(e, PL_POLY_LOAD_RLX(&s->formantMix));
+    /* WP-82: Humanizing-Einstellungen vererben. */
+    {
+        PL_HumanizeParams hp;
+        hp.amount      = PL_POLY_LOAD_RLX(&s->humAmount);
+        hp.timingMs    = PL_POLY_LOAD_RLX(&s->humTimingMs);
+        hp.detuneCents = PL_POLY_LOAD_RLX(&s->humDetuneCents);
+        hp.scoop       = PL_POLY_LOAD_RLX(&s->humScoop);
+        hp.dynamics    = PL_POLY_LOAD_RLX(&s->humDynamics);
+        pl_poly_engine_set_humanize(e, &hp);
+    }
     /* WP-62-Rest: LPC-Ordnung ebenfalls vererben. */
     pl_poly_engine_set_lpc_order(e, PL_POLY_LOAD_RLX(&s->lpcOrder));
     pl_poly_engine_set_pitch_offset_semitones(e, PL_POLY_LOAD_RLX(&s->pitchOffsetSemis));
@@ -459,6 +476,12 @@ PL_PolySwap* pl_poly_swap_create(void)
     PL_POLY_STORE_RLX(&s->formantShift, 1.0);
     PL_POLY_STORE_RLX(&s->formantMix, 1.0);
     PL_POLY_STORE_RLX(&s->lpcOrder, PL_LPC_ORDER);
+    /* WP-82: Defaults aus dem Deskriptor (amount = 0 -> bit-identisch). */
+    PL_POLY_STORE_RLX(&s->humAmount, 0.0f);
+    PL_POLY_STORE_RLX(&s->humTimingMs, 12.0f);
+    PL_POLY_STORE_RLX(&s->humDetuneCents, 10.0f);
+    PL_POLY_STORE_RLX(&s->humScoop, 0.35f);
+    PL_POLY_STORE_RLX(&s->humDynamics, 0.30f);
     PL_POLY_STORE_RLX(&s->pitchOffsetSemis, 0.0f);
     PL_POLY_STORE_RLX(&s->velocityDepth, 0.0f);
     PL_POLY_STORE_RLX(&s->modDepthCents, 50.0f);
@@ -836,6 +859,42 @@ double pl_poly_swap_get_formant_mix(const PL_PolySwap* s)
     if (s == NULL)
         return 1.0;
     return PL_POLY_LOAD_RLX(&((PL_PolySwap*)s)->formantMix);
+}
+
+/* --- WP-82: Voice-Humanizing ---------------------------------------------- */
+
+void pl_poly_swap_set_humanize(PL_PolySwap* s, const PL_HumanizeParams* p)
+{
+    PL_PolyEngine* a;
+    if (s == NULL || p == NULL)
+        return;
+    PL_POLY_STORE_RLX(&s->humAmount, p->amount);
+    PL_POLY_STORE_RLX(&s->humTimingMs, p->timingMs);
+    PL_POLY_STORE_RLX(&s->humDetuneCents, p->detuneCents);
+    PL_POLY_STORE_RLX(&s->humScoop, p->scoop);
+    PL_POLY_STORE_RLX(&s->humDynamics, p->dynamics);
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL)
+        pl_poly_engine_set_humanize(a, p);
+}
+
+void pl_poly_swap_get_humanize_telemetry(const PL_PolySwap* s,
+                                         float* outCents8,
+                                         float* outDelayMs8)
+{
+    PL_PolyEngine* a;
+    if (outCents8 == NULL || outDelayMs8 == NULL)
+        return;
+    a = (s != NULL) ? PL_POLY_ACTIVE_LOAD((PL_PolySwap*)s) : NULL;
+    if (a == NULL) {
+        int v;
+        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+            outCents8[v] = 0.0f;
+            outDelayMs8[v] = 0.0f;
+        }
+        return;
+    }
+    pl_poly_engine_get_humanize_telemetry(a, outCents8, outDelayMs8);
 }
 
 void pl_poly_swap_set_formant_model(PL_PolySwap* s, int modelIndex)

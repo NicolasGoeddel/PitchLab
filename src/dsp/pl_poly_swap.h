@@ -101,6 +101,15 @@ double pl_poly_swap_get_formant_shift(const PL_PolySwap* s);
 void   pl_poly_swap_set_formant_mix(PL_PolySwap* s, double mix);
 double pl_poly_swap_get_formant_mix(const PL_PolySwap* s);
 
+/* WP-82: Voice-Humanizing. Der Parameter-Spiegel wird atomar gefuehrt, sofort
+ * auf die aktive Engine angewandt und von jedem Reconfigure-Build geerbt.
+ * Jeder Thread, allokations-/lockfrei. */
+void pl_poly_swap_set_humanize(PL_PolySwap* s, const PL_HumanizeParams* p);
+/* Live-Telemetrie der aktiven Engine (0..7); reine Anzeige. */
+void pl_poly_swap_get_humanize_telemetry(const PL_PolySwap* s,
+                                         float* outCents8,
+                                         float* outDelayMs8);
+
 /* Paket H: Formant-NN-Modellwahl (0 = Nativ, >=1 = Modellindex + 1).
  * Reine Spiegel-/Zeigeroperation; wirkt sofort auf die aktive Engine und wird
  * von neu gebauten Engines geerbt. Keine Allokation, keine Latenzaenderung. */

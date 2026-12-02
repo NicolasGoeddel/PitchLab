@@ -218,6 +218,9 @@ struct PL_Instance {
     _Atomic int   uiVoiceNote[PL_MAX_VOICES];
     _Atomic int   uiVoiceState[PL_MAX_VOICES];
     _Atomic float uiVoiceFactor[PL_MAX_VOICES];
+    /* WP-82: Voice-Humanizing-Telemetrie je Stimme (0..7). */
+    _Atomic float uiVoiceHumCents[PL_HUMANIZE_MAX_VOICES];
+    _Atomic float uiVoiceHumDelayMs[PL_HUMANIZE_MAX_VOICES];
     /* WP-81a: Skalen-/Rollen-Telemetrie. */
     _Atomic int   uiHarmonyMask;
     _Atomic int   uiHarmonyRoot;
@@ -486,6 +489,27 @@ static int compute_latency(PL_Instance* s)
  * Die Modul-Setter (apply_parameter) spiegeln daher nur noch die
  * nicht-aufloesenden Ziele (Detektor, MIDI-Out, Poly-Swap). */
 
+/* WP-82: Die fuenf Humanize-Parameter bilden gemeinsam den Parameterblock der
+ * Humanize-Instanz. Jede Aenderung liest den vollstaendigen Satz aus dem
+ * atomaren Spiegel und spiegelt ihn ueber den Swap-Layer. Kein Lock. */
+static void apply_humanize_from_params(PL_Instance* s)
+{
+    PL_HumanizeParams hp;
+    if (s->polySwap == NULL)
+        return;
+    hp.amount      = pl_clampf(pget(s, PL_PARAM_HUMANIZE_AMOUNT), 0.0f, 100.0f)
+                     * 0.01f;
+    hp.timingMs    = pl_clampf(pget(s, PL_PARAM_HUMANIZE_TIMING_MS),
+                               0.0f, 30.0f);
+    hp.detuneCents = pl_clampf(pget(s, PL_PARAM_HUMANIZE_DETUNE_CENTS),
+                               0.0f, 30.0f);
+    hp.scoop       = pl_clampf(pget(s, PL_PARAM_HUMANIZE_SCOOP), 0.0f, 100.0f)
+                     * 0.01f;
+    hp.dynamics    = pl_clampf(pget(s, PL_PARAM_HUMANIZE_DYNAMICS),
+                               0.0f, 100.0f) * 0.01f;
+    pl_poly_swap_set_humanize(s->polySwap, &hp);
+}
+
 static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode)
 {
     const int live = (mode == PL_MODE_LIVE);
@@ -734,6 +758,15 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     case PL_PARAM_HARMONY_SLOT_6:
     case PL_PARAM_HARMONY_SLOT_7:
     case PL_PARAM_HARMONY_SLOT_8:
+        break;
+
+    /* WP-82: Voice-Humanizing (LIVE und RESYNC identisch; nur Spiegel). */
+    case PL_PARAM_HUMANIZE_AMOUNT:
+    case PL_PARAM_HUMANIZE_TIMING_MS:
+    case PL_PARAM_HUMANIZE_DETUNE_CENTS:
+    case PL_PARAM_HUMANIZE_SCOOP:
+    case PL_PARAM_HUMANIZE_DYNAMICS:
+        apply_humanize_from_params(s);
         break;
 
     case PL_PARAM_COUNT:
@@ -1057,6 +1090,10 @@ PL_Instance* pl_instance_create(void)
         atomic_init(&s->uiVoiceState[i], PL_VOICE_IDLE);
         atomic_init(&s->uiVoiceFactor[i], 0.0f);
     }
+    for (i = 0; i < PL_HUMANIZE_MAX_VOICES; ++i) {
+        atomic_init(&s->uiVoiceHumCents[i], 0.0f);
+        atomic_init(&s->uiVoiceHumDelayMs[i], 0.0f);
+    }
     atomic_init(&s->uiHarmonyMask, 0);
     atomic_init(&s->uiHarmonyRoot, 0);
     for (i = 0; i < PL_MAX_VOICES; ++i)
@@ -1365,6 +1402,12 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
             atomic_store_explicit(&s->uiVoiceState[v], PL_VOICE_IDLE,
                                   memory_order_relaxed);
             atomic_store_explicit(&s->uiVoiceFactor[v], 0.0f,
+                                  memory_order_relaxed);
+        }
+        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+            atomic_store_explicit(&s->uiVoiceHumCents[v], 0.0f,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&s->uiVoiceHumDelayMs[v], 0.0f,
                                   memory_order_relaxed);
         }
     }
@@ -2995,6 +3038,18 @@ int pl_instance_process(PL_Instance* s,
             atomic_store_explicit(&s->uiVoiceFactor[v],
                 pl_poly_swap_voice_factor(s->polySwap, v), memory_order_relaxed);
         }
+        /* WP-82: Humanize-Telemetrie je Stimme (reine Anzeige). */
+        {
+            float humCents[PL_HUMANIZE_MAX_VOICES];
+            float humDelay[PL_HUMANIZE_MAX_VOICES];
+            pl_poly_swap_get_humanize_telemetry(s->polySwap, humCents, humDelay);
+            for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+                atomic_store_explicit(&s->uiVoiceHumCents[v], humCents[v],
+                                      memory_order_relaxed);
+                atomic_store_explicit(&s->uiVoiceHumDelayMs[v], humDelay[v],
+                                      memory_order_relaxed);
+            }
+        }
         /* WP-DPF-UI: X-Ray-Telemetrie (nur Anzeige). */
         atomic_store_explicit(&s->uiBbHarmRms,
             pl_poly_swap_bb_harm_rms(s->polySwap), memory_order_relaxed);
@@ -3012,6 +3067,7 @@ int pl_instance_process(PL_Instance* s,
             monoPolyMode ? s->monoPolyPlayedNote : -1,
             memory_order_relaxed);
     } else {
+        int hv;
         /* Pool nicht bereit (Dry-Fallback): neutraler Faktor, keine Note. */
         atomic_store_explicit(&s->uiEffectiveFactor, 1.0f, memory_order_relaxed);
         atomic_store_explicit(&s->uiPlayedNote, -1, memory_order_relaxed);
@@ -3020,6 +3076,12 @@ int pl_instance_process(PL_Instance* s,
         atomic_store_explicit(&s->uiLpcBurstGain, 1.0f, memory_order_relaxed);
         atomic_store_explicit(&s->uiAgcGain, 1.0f, memory_order_relaxed);
         atomic_store_explicit(&s->uiTransientEnv, 0.0f, memory_order_relaxed);
+        for (hv = 0; hv < PL_HUMANIZE_MAX_VOICES; ++hv) {
+            atomic_store_explicit(&s->uiVoiceHumCents[hv], 0.0f,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&s->uiVoiceHumDelayMs[hv], 0.0f,
+                                  memory_order_relaxed);
+        }
     }
 
     /* WP-81a: Skalen-/Rollen-Telemetrie (entspannte Atomics, reine Anzeige).
@@ -3320,6 +3382,12 @@ void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
         out->voiceNote[v]  = atomic_load_explicit(&s->uiVoiceNote[v], memory_order_relaxed);
         out->voiceState[v] = atomic_load_explicit(&s->uiVoiceState[v], memory_order_relaxed);
         out->voiceFactor[v] = atomic_load_explicit(&s->uiVoiceFactor[v], memory_order_relaxed);
+    }
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+        out->voiceHumCents[v] = atomic_load_explicit(
+            &s->uiVoiceHumCents[v], memory_order_relaxed);
+        out->voiceHumDelayMs[v] = atomic_load_explicit(
+            &s->uiVoiceHumDelayMs[v], memory_order_relaxed);
     }
     out->bbHarmRms         = atomic_load_explicit(&s->uiBbHarmRms, memory_order_relaxed);
     out->bbPercRms         = atomic_load_explicit(&s->uiBbPercRms, memory_order_relaxed);

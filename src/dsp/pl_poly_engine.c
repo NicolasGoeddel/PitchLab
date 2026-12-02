@@ -164,6 +164,18 @@ struct PL_PolyEngine {
      * (MIDI Poly und alle Audio-Goldens bleiben bit-identisch). */
     int   harmonyPanActive;
     float harmonyPan[PL_MAX_VOICES];
+
+    /* WP-82: Voice-Humanizing. Die Instanz allokiert nur in create/prepare;
+     * der Audio-Thread liest die atomaren Param-Spiegel einmal pro Block. */
+    PL_Humanize* humanize;
+    PL_ATOMIC_FLOAT humAmount;
+    PL_ATOMIC_FLOAT humTimingMs;
+    PL_ATOMIC_FLOAT humDetuneCents;
+    PL_ATOMIC_FLOAT humScoop;
+    PL_ATOMIC_FLOAT humDynamics;
+    /* Onset-Erkennung fuer den Harmonizer (nur Audio-Thread). */
+    int   humPrevHarmonyNote[PL_MAX_VOICES];
+    int   humPrevHarmonyActive[PL_MAX_VOICES];
     PL_ATOMIC_INT   refMode;
     float  a4;
     int    fixedReferenceNote; /* Fixed-Modus: Referenz-Note (Default 69) */
@@ -386,7 +398,18 @@ static float voice_target_factor_note_v(const PL_PolyEngine* eng, int v,
                                         const PL_Voice* vo, int note,
                                         int* vibActiveOut)
 {
-    const float vibSemis = voice_vib_semis(eng, v, vo, vibActiveOut);
+    float vibSemis = voice_vib_semis(eng, v, vo, vibActiveOut);
+    /* WP-82: organischer Drift + Onset-Scoop wirken wie Vibrato auf den
+     * Faktor. Bei Bypass (amount = 0) ist humSemis exakt 0.0f; die Addition
+     * ist dann eine bit-identische Identitaet. */
+    {
+        const float humSemis = pl_humanize_voice_semis(eng->humanize, v);
+        if (humSemis != 0.0f) {
+            vibSemis += humSemis;
+            if (vibActiveOut != NULL)
+                *vibActiveOut = 1;
+        }
+    }
     if (vo != NULL && vo->factorOverrideValid)
         return poly_apply_offset_and_clamp_ex(eng, (double)vo->factorOverride,
                                               vibSemis);
@@ -506,8 +529,17 @@ PL_PolyEngine* pl_poly_engine_create(void)
         return NULL;
     }
 
+    eng->humanize = pl_humanize_create();
+    if (eng->humanize == NULL) {
+        pl_mix_destroy(&eng->mix);
+        pl_voice_pool_destroy(&eng->pool);
+        free(eng);
+        return NULL;
+    }
+
     eng->tb = pl_transient_bypass_create(48000.0, PL_POLY_FRAME_SIZE);
     if (eng->tb == NULL) {
+        pl_humanize_destroy(&eng->humanize);
         pl_mix_destroy(&eng->mix);
         pl_voice_pool_destroy(&eng->pool);
         free(eng);
@@ -532,9 +564,19 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->harmonyPanActive = 0;
     {
         int v;
-        for (v = 0; v < PL_MAX_VOICES; ++v)
+        for (v = 0; v < PL_MAX_VOICES; ++v) {
             eng->harmonyPan[v] = 0.0f;
+            eng->humPrevHarmonyNote[v] = -1;
+            eng->humPrevHarmonyActive[v] = 0;
+        }
     }
+    /* WP-82: Defaults exakt aus dem Parameter-Deskriptor (amount = 0 haelt
+     * den Audio-Pfad bit-identisch). */
+    PL_ATOMIC_STORE_RLX(&eng->humAmount, 0.0f);
+    PL_ATOMIC_STORE_RLX(&eng->humTimingMs, 12.0f);
+    PL_ATOMIC_STORE_RLX(&eng->humDetuneCents, 10.0f);
+    PL_ATOMIC_STORE_RLX(&eng->humScoop, 0.35f);
+    PL_ATOMIC_STORE_RLX(&eng->humDynamics, 0.30f);
     PL_ATOMIC_STORE_RLX(&eng->refMode, PL_POLY_REF_FOLLOW_INPUT);
     PL_ATOMIC_STORE_RLX(&eng->uiBbHarmRms, 0.0f);
     PL_ATOMIC_STORE_RLX(&eng->uiBbPercRms, 0.0f);
@@ -585,6 +627,8 @@ void pl_poly_engine_destroy(PL_PolyEngine** eng)
         pl_voice_pool_destroy(&(*eng)->pool);
     if ((*eng)->mix != NULL)
         pl_mix_destroy(&(*eng)->mix);
+    if ((*eng)->humanize != NULL)
+        pl_humanize_destroy(&(*eng)->humanize);
     if ((*eng)->tb != NULL)
         pl_transient_bypass_destroy(&(*eng)->tb);
     if ((*eng)->bbSep != NULL)
@@ -653,6 +697,9 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     pl_voice_pool_set_multires_split_hz(eng->pool,
                                         PL_ATOMIC_LOAD_RLX(&eng->multiResSplitHz));
     pl_voice_pool_prepare(eng->pool, eng->sampleRate, nChannels);
+    /* WP-82: Delay-Lines vorallokieren (Allokation nur hier). */
+    if (eng->humanize != NULL)
+        (void)pl_humanize_prepare(eng->humanize, eng->sampleRate);
     pl_voice_pool_set_spread(eng->pool, PL_ATOMIC_LOAD_RLX(&eng->spread));
     pl_voice_pool_set_glide_ms(eng->pool, eng->glideMs);
     /* WP-45: frisch gebaute Stimmen-Engines erben den Phase-Lock-Modus. */
@@ -682,6 +729,15 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     if (eng == NULL)
         return;
     pl_voice_pool_reset(eng->pool);
+    if (eng->humanize != NULL)
+        pl_humanize_reset(eng->humanize);
+    {
+        int v;
+        for (v = 0; v < PL_MAX_VOICES; ++v) {
+            eng->humPrevHarmonyNote[v] = -1;
+            eng->humPrevHarmonyActive[v] = 0;
+        }
+    }
     memset(eng->inFIFO, 0, sizeof(eng->inFIFO));
     memset(eng->voiceFrame, 0, sizeof(eng->voiceFrame));
     eng->fifoIdx = 0;
@@ -820,6 +876,22 @@ void pl_poly_engine_set_detected_f0_ex(PL_PolyEngine* eng, float f0,
         eng->detOctPend = 0;
         eng->attackSnap = 1;
         eng->periodSnap = 1;
+        /* WP-82: neu gesungene Noten (Scale/MIDI Chord/Free) bekommen einen
+         * frischen Onset-Scoop/Detune; nur bereits klingende Stimmen. */
+        if (eng->pool != NULL) {
+            int nV = pl_voice_pool_get_effective_max_voices(eng->pool);
+            int vv;
+            if (nV > PL_MAX_VOICES)
+                nV = PL_MAX_VOICES;
+            for (vv = 0; vv < nV; ++vv) {
+                const PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, vv);
+                if (vo != NULL
+                    && (vo->state == PL_VOICE_ACTIVE
+                        || vo->state == PL_VOICE_RELEASING
+                        || vo->state == PL_VOICE_PRIMING))
+                    pl_humanize_trigger_voice(eng->humanize, vv);
+            }
+        }
     } else {
         /* Oktav-/Ausreisser-Schutz: Sprung > ~1 Oktave erst nach mehreren
          * Frames uebernehmen. Ein einzelner Falsch-Frame aendert den Faktor so
@@ -1057,12 +1129,20 @@ void pl_poly_engine_set_harmony_voices(PL_PolyEngine* eng, int nVoices,
             continue;
         if (v < nVoices) {
             const float f = factors[v];
+            /* WP-82: neuer Onset ODER neuer Ziel-Ton -> Humanize neu ziehen. */
+            if (!eng->humPrevHarmonyActive[v]
+                || eng->humPrevHarmonyNote[v] != targetNotes[v])
+                pl_humanize_trigger_voice(eng->humanize, v);
             pl_voice_pool_activate_slot(eng->pool, v, targetNotes[v], 127, f);
             pl_voice_pool_set_factor_override(eng->pool, v, f, 1);
+            eng->humPrevHarmonyActive[v] = 1;
+            eng->humPrevHarmonyNote[v] = targetNotes[v];
         } else {
             pl_voice_pool_release_slot(eng->pool, v);
             if (vo->state == PL_VOICE_IDLE)
                 pl_voice_pool_set_factor_override(eng->pool, v, 1.0f, 0);
+            eng->humPrevHarmonyActive[v] = 0;
+            eng->humPrevHarmonyNote[v] = -1;
         }
     }
 }
@@ -1079,7 +1159,48 @@ void pl_poly_engine_clear_harmony_voices(PL_PolyEngine* eng)
     for (v = 0; v < nV; ++v) {
         pl_voice_pool_release_slot(eng->pool, v);
         pl_voice_pool_set_factor_override(eng->pool, v, 1.0f, 0);
+        eng->humPrevHarmonyActive[v] = 0;
+        eng->humPrevHarmonyNote[v] = -1;
     }
+}
+
+/* --- WP-82: Voice-Humanizing ---------------------------------------------- */
+
+void pl_poly_engine_set_humanize(PL_PolyEngine* eng,
+                                 const PL_HumanizeParams* p)
+{
+    if (eng == NULL)
+        return;
+    if (p == NULL) {
+        PL_ATOMIC_STORE_RLX(&eng->humAmount, 0.0f);
+        PL_ATOMIC_STORE_RLX(&eng->humTimingMs, 0.0f);
+        PL_ATOMIC_STORE_RLX(&eng->humDetuneCents, 0.0f);
+        PL_ATOMIC_STORE_RLX(&eng->humScoop, 0.0f);
+        PL_ATOMIC_STORE_RLX(&eng->humDynamics, 0.0f);
+        return;
+    }
+    PL_ATOMIC_STORE_RLX(&eng->humAmount, p->amount);
+    PL_ATOMIC_STORE_RLX(&eng->humTimingMs, p->timingMs);
+    PL_ATOMIC_STORE_RLX(&eng->humDetuneCents, p->detuneCents);
+    PL_ATOMIC_STORE_RLX(&eng->humScoop, p->scoop);
+    PL_ATOMIC_STORE_RLX(&eng->humDynamics, p->dynamics);
+}
+
+void pl_poly_engine_get_humanize_telemetry(const PL_PolyEngine* eng,
+                                           float* outCents8,
+                                           float* outDelayMs8)
+{
+    if (eng == NULL || eng->humanize == NULL) {
+        int v;
+        if (outCents8 == NULL || outDelayMs8 == NULL)
+            return;
+        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+            outCents8[v] = 0.0f;
+            outDelayMs8[v] = 0.0f;
+        }
+        return;
+    }
+    pl_humanize_get_telemetry(eng->humanize, outCents8, outDelayMs8);
 }
 
 void pl_poly_engine_set_harmony_pans(PL_PolyEngine* eng, int nVoices,
@@ -1259,11 +1380,16 @@ void pl_poly_engine_set_fft_size(PL_PolyEngine* eng, int fftSize, int osamp)
 
 int pl_poly_engine_note_on(PL_PolyEngine* eng, int note, int velocity)
 {
+    int v;
     if (eng == NULL || eng->pool == NULL)
         return -1;
     /* Stimmen-Index zurueckgeben (fuer den Noten-Spiegel im Swap-Layer). */
-    return pl_voice_pool_note_on_vel(eng->pool, note, velocity,
-                                     note_factor(eng, note));
+    v = pl_voice_pool_note_on_vel(eng->pool, note, velocity,
+                                  note_factor(eng, note));
+    /* WP-82: jeder neue Noten-Onset zieht Detune/Scoop/Delay/Mikro-Pegel neu. */
+    if (v >= 0)
+        pl_humanize_trigger_voice(eng->humanize, v);
+    return v;
 }
 
 void pl_poly_engine_note_off(PL_PolyEngine* eng, int note)
@@ -1345,6 +1471,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
     int s, ch, v;
     int nV;
     int gateWish;
+    int humActive = 0;
 
     if (eng == NULL || eng->pool == NULL || eng->mix == NULL || !eng->prepared)
         return;
@@ -1396,6 +1523,28 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 eng->modWheelCur = 0.0f;
         } else {
             eng->modWheelCur = modTgt;
+        }
+    }
+
+    /* WP-82: Parameter-Spiegel einmal pro Block uebernehmen und Drift/Scoop/
+     * Gain glatt fortschreiben. Bei amount <= 0 bleibt humActive 0 und der
+     * Sample-Pfad laeuft exakt wie bisher (bit-identischer Bypass). */
+    if (eng->humanize != NULL) {
+        PL_HumanizeParams hp;
+        hp.amount      = PL_ATOMIC_LOAD_RLX(&eng->humAmount);
+        hp.timingMs    = PL_ATOMIC_LOAD_RLX(&eng->humTimingMs);
+        hp.detuneCents = PL_ATOMIC_LOAD_RLX(&eng->humDetuneCents);
+        hp.scoop       = PL_ATOMIC_LOAD_RLX(&eng->humScoop);
+        hp.dynamics    = PL_ATOMIC_LOAD_RLX(&eng->humDynamics);
+        pl_humanize_set_params(eng->humanize, &hp);
+        humActive = (hp.amount > 1.0e-6f) ? 1 : 0;
+        if (humActive) {
+            uint8_t mask = 0u;
+            for (v = 0; v < nV && v < PL_HUMANIZE_MAX_VOICES; ++v) {
+                if (pl_voice_pool_voice_needs_process(eng->pool, v))
+                    mask |= (uint8_t)(1u << v);
+            }
+            pl_humanize_tick_frame(eng->humanize, nSamples, mask);
         }
     }
 
@@ -1507,9 +1656,20 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                Allpass-Update, kein Gain, keine Pan-Aktualisierung. */
             if (!pl_voice_pool_voice_needs_process(eng->pool, v))
                 continue;
-            for (ch = 0; ch < nCh; ch++)
-                wet[ch] += pl_voice_pool_voice_sample(eng->pool, v, ch,
-                                                      vo->outFIFO[0][eng->fifoIdx]);
+            {
+                const float vRaw0 = vo->outFIFO[0][eng->fifoIdx];
+                float vRaw = vRaw0;
+                /* WP-82: Nur bei aktivem Humanizing wird der Stimmen-Rohwert
+                 * durch die Delay-Line und den Mikro-Pegel gefuehrt. Bei
+                 * amount == 0 laeuft exakt der Originalausdruck. */
+                if (humActive) {
+                    vRaw = pl_humanize_process_sample(eng->humanize, v, vRaw0)
+                         * pl_humanize_voice_gain(eng->humanize, v);
+                }
+                for (ch = 0; ch < nCh; ch++)
+                    wet[ch] += pl_voice_pool_voice_sample(eng->pool, v, ch,
+                                                          vRaw);
+            }
         }
 
         /* Dry-Ring VOR dem Pegelabgleich fuettern, damit AUTO_AGC exakt den

@@ -384,7 +384,37 @@ static const PL_ParamDesc kParams[] = {
       0.0, 100.0, 50.0, 1.0, 1, NULL, 0,
       "%", "Blends between a calm pad (0 %) and upper choir voices that "
            "follow the melody (100 %). The bass stays anchored in G1-D3.",
-      "Harmony" }
+      "Harmony" },
+    /* WP-82: Voice-Humanizing. Ausschliesslich am Ende angehaengt (gesamt 56);
+     * Default 0 % haelt den Audio-Pfad bit-identisch (A/B-Null). */
+    [PL_PARAM_HUMANIZE_AMOUNT] =
+    { "humanizeAmount", "Humanize", PL_PARAM_FLOAT,
+      0.0, 100.0, 0.0, 1.0, 1, NULL, 0,
+      "%", "Master depth of the voice humanizer: 0 % is a bit-identical "
+           "bypass; higher values add micro-timing, drift, onset scoop and "
+           "voice dynamics.", "Humanize" },
+    [PL_PARAM_HUMANIZE_TIMING_MS] =
+    { "humanizeTimingMs", "Timing Spread", PL_PARAM_FLOAT,
+      0.0, 30.0, 12.0, 0.5, 1, NULL, 0,
+      "ms", "Maximum per-voice micro-timing lag (0..30 ms). Voice 0 stays "
+            "tighter so the bass anchors the chord.", "Humanize" },
+    [PL_PARAM_HUMANIZE_DETUNE_CENTS] =
+    { "humanizeDetuneCents", "Pitch Drift", PL_PARAM_FLOAT,
+      0.0, 30.0, 10.0, 0.5, 1, NULL, 0,
+      "ct", "Scale of the organic static intonation offset plus slow 1/f "
+            "vocal drift per voice (0..30 cents).", "Humanize" },
+    [PL_PARAM_HUMANIZE_SCOOP] =
+    { "humanizeScoop", "Onset Scoop", PL_PARAM_FLOAT,
+      0.0, 100.0, 35.0, 1.0, 1, NULL, 0,
+      "%", "Depth of the natural vocal onset scoop from below the target "
+           "pitch, with a subtle overshoot before settling (0..100 %).",
+      "Humanize" },
+    [PL_PARAM_HUMANIZE_DYNAMICS] =
+    { "humanizeDynamics", "Voice Dynamics", PL_PARAM_FLOAT,
+      0.0, 100.0, 30.0, 1.0, 1, NULL, 0,
+      "%", "Subtle per-voice level variation (up to +/-1.5 dB) so chords "
+           "breathe instead of staying perfectly static (0..100 %).",
+      "Humanize" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -444,7 +474,12 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_HARMONY_SLOT_6]       = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HARMONY_SLOT_7]       = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HARMONY_SLOT_8]       = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_HARMONY_MOTION]       = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_HARMONY_MOTION]       = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HUMANIZE_AMOUNT]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HUMANIZE_TIMING_MS]   = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HUMANIZE_DETUNE_CENTS]= PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HUMANIZE_SCOOP]       = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HUMANIZE_DYNAMICS]    = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

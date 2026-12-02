@@ -59,6 +59,7 @@ private:
         DeckEngine = 0,
         DeckFormant,
         DeckHarmony,   /* WP-81a */
+        DeckHumanize,  /* WP-82 */
         DeckVoices,
         DeckMidi,
         DeckDetection,

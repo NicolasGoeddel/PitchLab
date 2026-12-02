@@ -99,6 +99,7 @@
 #include "pl_factor_source.h"
 #include "pl_voice_pool.h"
 #include "pl_harmony.h"
+#include "pl_humanize.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -173,6 +174,10 @@ typedef struct {
     int      chordBassPc;
     int      chordQuality;
     int      chordHeld;
+    /* WP-82: Live-Telemetrie des Voice-Humanizers je Stimme (0..7):
+     * aktuelle Pitch-Abweichung in Cents und Mikro-Timing in ms. */
+    float    voiceHumCents[PL_HUMANIZE_MAX_VOICES];
+    float    voiceHumDelayMs[PL_HUMANIZE_MAX_VOICES];
 } PL_UiState;
 
 /* WP-34: Kategorien verworfener Events (deterministischer Ueberlauf).

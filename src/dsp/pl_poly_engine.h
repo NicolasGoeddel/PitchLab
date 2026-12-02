@@ -17,6 +17,7 @@
 #define PL_POLY_ENGINE_H_INCLUDED
 
 #include "pl_voice_pool.h"
+#include "pl_humanize.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -185,6 +186,16 @@ void  pl_poly_engine_set_harmony_voices(PL_PolyEngine* eng, int nVoices,
 /* WP-81a: alle Harmonizer-Slots freigeben und Overrides neutralisieren
  * (Moduswechsel). Kein Alloc, kein Lock. */
 void  pl_poly_engine_clear_harmony_voices(PL_PolyEngine* eng);
+
+/* WP-82: Voice-Humanizing (Mikro-Timing, Drift, Onset-Scoop, Dynamik).
+ * Atomarer Parameter-Spiegel; wird einmal pro Block in die Humanize-Instanz
+ * uebernommen. amount <= 0 haelt den Audio-Pfad bit-identisch. Kein Lock. */
+void  pl_poly_engine_set_humanize(PL_PolyEngine* eng,
+                                  const PL_HumanizeParams* p);
+/* Live-Telemetrie je Stimme (0..PL_HUMANIZE_MAX_VOICES-1), reine Anzeige. */
+void  pl_poly_engine_get_humanize_telemetry(const PL_PolyEngine* eng,
+                                            float* outCents8,
+                                            float* outDelayMs8);
 
 /* WP-81d: mittig verankerte Chor-Positionen. `pans[v]` ist der Einheitswert
  * (-1..+1) aus PL_HarmonyResult; die Engine skaliert ihn pro Block mit

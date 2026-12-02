@@ -62,9 +62,10 @@ const char* tabName(int tab)
     case 0: return "Engine";
     case 1: return "Formant & Beatbox";
     case 2: return "Harmony";
-    case 3: return "Voices & Mix";
-    case 4: return "MIDI & Expr";
-    case 5: return "Detection";
+    case 3: return "Humanize";
+    case 4: return "Voices & Mix";
+    case 5: return "MIDI & Expr";
+    case 6: return "Detection";
     default: return "Engine";
     }
 }
@@ -76,8 +77,9 @@ const char* tabHelpSummary(int tab)
     case 0: return "Pitch engine, FFT window, Multi-Res and phase-lock.";
     case 1: return "Formant stage, LPC depth and beatbox pre-processing.";
     case 2: return "Diatonic key, scale, voicing and voice tracking.";
-    case 3: return "Pitch mode, voice pool, glide and stereo mix.";
-    case 4: return "MIDI expression, aftertouch and audio-to-MIDI.";
+    case 3: return "Micro-timing, organic drift, onset scoop and voice dynamics.";
+    case 4: return "Pitch mode, voice pool, glide and stereo mix.";
+    case 5: return "MIDI expression, aftertouch and audio-to-MIDI.";
     default: return "Pitch detection, gating and tracking.";
     }
 }
@@ -312,6 +314,33 @@ RichHelpText paramHelpText(int index)
                  "Soprano C4-F6 stay in their fixed ranges. Follow slots move "
                  "a third or fifth around the melody. Off leaves the slot "
                  "silent." };
+    case PL_PARAM_HUMANIZE_AMOUNT:
+        return { "Sets how strongly the voices are humanized.",
+                 "0 % is a bit-identical bypass with zero extra main latency. "
+                 "Raising it adds micro-timing, slow pitch drift, an onset "
+                 "scoop and subtle level variation per voice, so chords sound "
+                 "like an ensemble instead of one frozen source." };
+    case PL_PARAM_HUMANIZE_TIMING_MS:
+        return { "Spreads the voices in time by up to 30 ms.",
+                 "Each voice gets a deterministic staggered lag with a little "
+                 "onset jitter. Voice 0 stays tighter so the bass anchors the "
+                 "chord, while upper voices bloom naturally. Changes crossfade "
+                 "over 25 ms, so re-triggering never clicks." };
+    case PL_PARAM_HUMANIZE_DETUNE_CENTS:
+        return { "Scales static intonation offset and slow vocal drift.",
+                 "Small values sound like a tight studio singer; larger values "
+                 "add the 4..14 cent wander measured on real voices. The drift "
+                 "is smooth and one-over-f-like, never a cheap LFO." };
+    case PL_PARAM_HUMANIZE_SCOOP:
+        return { "Sets how far voices scoop into the note from below.",
+                 "At each onset the pitch starts slightly flat and settles "
+                 "within 45..95 ms, with a tiny overshoot before locking. 0 % "
+                 "removes the scoop; 100 % gives a very expressive entry." };
+    case PL_PARAM_HUMANIZE_DYNAMICS:
+        return { "Adds a subtle level difference between voices.",
+                 "Up to +/-1.5 dB per voice, smoothed over 30 ms. It keeps "
+                 "the choir from sounding like a single static waveform and "
+                 "gives the chord a natural breathing quality." };
     default:
         return { "", "" };
     }
@@ -1816,11 +1845,11 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
           3.0f, 1.0f);
 
     static const char* const tabs[DeckCount] = {
-        "Engine", "Formant & Beatbox", "Harmony", "Voices & Mix",
+        "Engine", "Formant & Beatbox", "Harmony", "Humanize", "Voices & Mix",
         "MIDI & Expr", "Detection"
     };
     static const char* const tabsShort[DeckCount] = {
-        "Engine", "Formant", "Harmony", "Voices", "MIDI", "Detect"
+        "Engine", "Formant", "Harmony", "Human.", "Voices", "MIDI", "Detect"
     };
     const bool narrow = size.x < 980.0f;
 
@@ -2505,6 +2534,123 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
         return;
     }
 
+    if (deckTab_ == DeckHumanize)
+    {
+        const bool compactCard = (size.y < 190.0f);
+        static const float kPresets[4][5] = {
+            {  0.0f, 12.0f, 10.0f, 35.0f, 30.0f }, /* Off          */
+            { 40.0f,  8.0f,  6.0f, 20.0f, 20.0f }, /* Tight Studio */
+            { 65.0f, 15.0f, 11.0f, 40.0f, 35.0f }, /* Warm Choir   */
+            { 90.0f, 24.0f, 18.0f, 65.0f, 55.0f }  /* Gospel Loose */
+        };
+        static const char* const kPresetNames[4] = {
+            "Off", "Tight Studio", "Warm Choir", "Gospel Loose"
+        };
+
+        if (beginCard("##humA", pos, ImVec2(w1, size.y),
+                      "HUMANIZE & LIVE VOICES", t.amber, "ORGANIC", t.amber))
+        {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const float cw = cardContentWidth();
+            drawParamControl(PL_PARAM_HUMANIZE_AMOUNT, t.amber, cw);
+
+            /* Vier Studio-Presets: reine UI-Kurzwege, keine Host-Parameter. */
+            {
+                const ImVec2 rowPos = ImGui::GetCursorScreenPos();
+                const float pad = 4.0f;
+                const float bw = (cw - 3.0f * pad) / 4.0f;
+                ImGui::PushID("humPresets");
+                for (int i = 0; i < 4; ++i)
+                {
+                    ImGui::PushID(i);
+                    const ImVec2 bp(rowPos.x + static_cast<float>(i) * (bw + pad),
+                                    rowPos.y);
+                    if (segButton(dl, "##p", bp, ImVec2(bw, 22.0f),
+                                  kPresetNames[i], false, t.amber))
+                    {
+                        setParamValue(PL_PARAM_HUMANIZE_AMOUNT, kPresets[i][0]);
+                        setParamValue(PL_PARAM_HUMANIZE_TIMING_MS, kPresets[i][1]);
+                        setParamValue(PL_PARAM_HUMANIZE_DETUNE_CENTS, kPresets[i][2]);
+                        setParamValue(PL_PARAM_HUMANIZE_SCOOP, kPresets[i][3]);
+                        setParamValue(PL_PARAM_HUMANIZE_DYNAMICS, kPresets[i][4]);
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::PopID();
+                ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + 26.0f));
+            }
+
+            /* 2x4-Live-Streifen: Delta-ms und zentrierte Delta-ct-Leiste. */
+            {
+                const bool on = values[PL_PARAM_HUMANIZE_AMOUNT] > 0.5f;
+                const float pad = 4.0f;
+                const float cellW = (cw - 3.0f * pad) / 4.0f;
+                const float cellH = compactCard ? 24.0f : 28.0f;
+                const ImVec2 tp = ImGui::GetCursorScreenPos();
+                for (int i = 0; i < PL_HUMANIZE_MAX_VOICES; ++i)
+                {
+                    const int line = i / 4;
+                    const int col = i % 4;
+                    const ImVec2 cmin(tp.x + static_cast<float>(col) * (cellW + pad),
+                                      tp.y + static_cast<float>(line) * (cellH + 3.0f));
+                    const ImVec2 cmax(cmin.x + cellW, cmin.y + cellH);
+                    dl->AddRectFilled(cmin, cmax, t.bgInput, 2.0f);
+                    dl->AddRect(cmin, cmax, t.border, 2.0f, 0, 1.0f);
+
+                    const float delayMs = haveUi_ ? ui_.voiceHumDelayMs[i] : 0.0f;
+                    const float cents   = haveUi_ ? ui_.voiceHumCents[i] : 0.0f;
+                    char tag[24];
+                    std::snprintf(tag, sizeof(tag), "V%d %4.1f ms", i + 1,
+                                  static_cast<double>(delayMs));
+                    text(dl, ImVec2(cmin.x + 4.0f, cmin.y + 3.0f),
+                         on ? t.amber : t.textMuted, tag, 8.0f, monoFont());
+
+                    /* Zentrierte Cents-Leiste (-50..+50 ct). */
+                    const float midX = cmin.x + cellW * 0.5f;
+                    const float barY = cmax.y - 6.0f;
+                    const float norm = clampf(cents / 50.0f, -1.0f, 1.0f);
+                    const float halfW = (cellW - 12.0f) * 0.5f;
+                    dl->AddLine(ImVec2(midX, barY - 3.0f),
+                                ImVec2(midX, barY + 3.0f), t.borderStrong, 1.0f);
+                    const float barW = halfW * std::fabs(norm);
+                    if (barW > 0.5f)
+                    {
+                        if (norm < 0.0f)
+                            dl->AddRectFilled(ImVec2(midX - barW, barY - 1.5f),
+                                              ImVec2(midX, barY + 1.5f), t.cyan);
+                        else
+                            dl->AddRectFilled(ImVec2(midX, barY - 1.5f),
+                                              ImVec2(midX + barW, barY + 1.5f),
+                                              t.emerald);
+                    }
+                }
+                ImGui::Dummy(ImVec2(cw, 2.0f * cellH + 3.0f));
+            }
+        }
+        endCard();
+
+        if (beginCard("##humB", p2, ImVec2(w2, size.y),
+                      "VOCAL CHARACTER", t.amber, nullptr, t.amber))
+        {
+            const float cw = cardContentWidth();
+            drawLabeledSlider("Timing Spread", PL_PARAM_HUMANIZE_TIMING_MS,
+                              t.amber, cw, "%.1f ms");
+            drawLabeledSlider("Pitch Drift", PL_PARAM_HUMANIZE_DETUNE_CENTS,
+                              t.amber, cw, "%.1f ct");
+            drawLabeledSlider("Onset Scoop", PL_PARAM_HUMANIZE_SCOOP,
+                              t.amber, cw, "%.0f %%");
+            drawLabeledSlider("Voice Dynamics", PL_PARAM_HUMANIZE_DYNAMICS,
+                              t.amber, cw, "%.0f %%");
+            ImGui::Spacing();
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
+            ImGui::TextColored(toVec4(t.textMuted),
+                "0 ms extra main latency \xc2\xb7 organic 1/f drift & vocal scoop");
+            ImGui::PopTextWrapPos();
+        }
+        endCard();
+        return;
+    }
+
     if (deckTab_ == DeckVoices)
     {
         if (beginCard("##vmA", pos, ImVec2(w1, size.y), "Pitch Control & Glide",
@@ -2740,6 +2886,11 @@ void PitchLabDpfUI::drawHelpModal()
             PL_PARAM_HARMONY_SLOT_6, PL_PARAM_HARMONY_SLOT_7,
             PL_PARAM_HARMONY_SLOT_8
         };
+        static const int kHumanizeIds[] = {
+            PL_PARAM_HUMANIZE_AMOUNT, PL_PARAM_HUMANIZE_TIMING_MS,
+            PL_PARAM_HUMANIZE_DETUNE_CENTS, PL_PARAM_HUMANIZE_SCOOP,
+            PL_PARAM_HUMANIZE_DYNAMICS
+        };
         static const int kVoicesIds[] = {
             PL_PARAM_PITCH_SOURCE, PL_PARAM_PITCH_REFERENCE,
             PL_PARAM_FIXED_REFERENCE_NOTE, PL_PARAM_PITCH_SEMITONES,
@@ -2769,6 +2920,11 @@ void PitchLabDpfUI::drawHelpModal()
         {
             ids = kHarmonyIds;
             count = static_cast<int>(sizeof(kHarmonyIds) / sizeof(kHarmonyIds[0]));
+        }
+        else if (helpTab_ == DeckHumanize)
+        {
+            ids = kHumanizeIds;
+            count = static_cast<int>(sizeof(kHumanizeIds) / sizeof(kHumanizeIds[0]));
         }
         else if (helpTab_ == DeckVoices)
         {
@@ -3379,7 +3535,7 @@ void PitchLabDpfUI::stateChanged(const char* key, const char* value)
     }
     else if (std::strcmp(key, "uiDeckTab") == 0)
     {
-        savedDeckTab_ = clampi(parsed, 0, 5);
+        savedDeckTab_ = clampi(parsed, 0, 6);
         deckTab_ = savedDeckTab_;
     }
     else if (std::strcmp(key, "uiDeckCollapsed") == 0)

@@ -876,4 +876,9 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `harmonySlot7` | choice | - | - | Off | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
 | `harmonySlot8` | choice | - | - | Off | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
 | `harmonyMotion` | float | 0.0 … 100.0 | 1.0 | 50.0 | ja | - | POLY_ENGINE |
+| `humanizeAmount` | float | 0.0 … 100.0 | 1.0 | 0.0 | ja | - | POLY_ENGINE |
+| `humanizeTimingMs` | float | 0.0 … 30.0 | 0.5 | 12.0 | ja | - | POLY_ENGINE |
+| `humanizeDetuneCents` | float | 0.0 … 30.0 | 0.5 | 10.0 | ja | - | POLY_ENGINE |
+| `humanizeScoop` | float | 0.0 … 100.0 | 1.0 | 35.0 | ja | - | POLY_ENGINE |
+| `humanizeDynamics` | float | 0.0 … 100.0 | 1.0 | 30.0 | ja | - | POLY_ENGINE |
 <!-- END GENERATED -->

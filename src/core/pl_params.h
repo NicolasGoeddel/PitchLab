@@ -117,9 +117,18 @@ typedef enum {
     PL_PARAM_HARMONY_SLOT_7,
     PL_PARAM_HARMONY_SLOT_8,
     /* WP-81e: Choir Motion (0..100 %), wie ruhig das Pad bzw. wie stark die
-     * Oberstimmen der Melodie folgen. Ausschliesslich am Ende (gesamt 51);
-     * alle bestehenden IDs, Bereiche und Choice-Indizes bleiben unveraendert. */
+     * Oberstimmen der Melodie folgen. Ausschliesslich am Ende (nach WP-81e
+     * insgesamt 51); alle bestehenden IDs und Choice-Indizes bleiben
+     * unveraendert. */
     PL_PARAM_HARMONY_MOTION,
+    /* WP-82: Voice-Humanizing. Fuenf neue Parameter, ausschliesslich am Ende
+     * (gesamt 56); alle bestehenden IDs und Choice-Indizes bleiben unveraendert.
+     * Default 0 % haelt den Audio-Pfad bit-identisch. */
+    PL_PARAM_HUMANIZE_AMOUNT,
+    PL_PARAM_HUMANIZE_TIMING_MS,
+    PL_PARAM_HUMANIZE_DETUNE_CENTS,
+    PL_PARAM_HUMANIZE_SCOOP,
+    PL_PARAM_HUMANIZE_DYNAMICS,
     PL_PARAM_COUNT
 } PL_ParamId;
 

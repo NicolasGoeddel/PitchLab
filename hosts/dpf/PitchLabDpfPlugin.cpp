@@ -148,7 +148,7 @@ static void buildMidiOut(const PL_MidiEvent& e, MidiEvent& me, uint32_t frame)
 // ---------------------------------------------------------------------------
 
 PitchLabDpfPlugin::PitchLabDpfPlugin()
-    : Plugin(PL_PARAM_COUNT, 0, 7)  // 51 parameters, 0 programs, 7 states
+    : Plugin(PL_PARAM_COUNT, 0, 7)  // 56 parameters, 0 programs, 7 states
 {
     instance = pl_instance_create();
 
@@ -310,7 +310,7 @@ void PitchLabDpfPlugin::initState(uint32_t index, State& state)
         state.key          = "uiDeckTab";
         state.defaultValue = "0";
         state.label        = "UI Deck Tab";
-        state.description  = "Parameter deck tab (0..5)";
+        state.description  = "Parameter deck tab (0..6)";
         state.hints        = kStateIsHostReadable;
         break;
     case 6:
@@ -391,7 +391,7 @@ void PitchLabDpfPlugin::setState(const char* key, const char* value)
     else if (std::strcmp(key, "uiStageTab") == 0)
         uiStageTab_.store(clampInt(parsed, 0, 3), std::memory_order_relaxed);
     else if (std::strcmp(key, "uiDeckTab") == 0)
-        uiDeckTab_.store(clampInt(parsed, 0, 5), std::memory_order_relaxed);
+        uiDeckTab_.store(clampInt(parsed, 0, 6), std::memory_order_relaxed);
     else if (std::strcmp(key, "uiDeckCollapsed") == 0)
         uiDeckCollapsed_.store(clampInt(parsed, 0, 1), std::memory_order_relaxed);
     /* schemaVersion is informational; unknown keys are ignored. */

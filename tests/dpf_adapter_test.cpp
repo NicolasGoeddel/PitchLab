@@ -81,8 +81,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 51,
-          "PL_PARAM_COUNT == 51 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 56,
+          "PL_PARAM_COUNT == 56 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -137,7 +137,7 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 51 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 56 Parameter: symbol/name/min/max/def/hints/enumValues");
 
     check(std::strcmp(static_cast<const char*>(plugin.testGetState("phaseLockMode")), "1") == 0,
           "State phaseLockMode default '1'");
@@ -1734,20 +1734,176 @@ void testDpf12MetadataAndUiState()
     check(stateIs("uiStageTab", "3"), "uiStageTab 99 -> 3 geklemmt");
     plugin.testSetState("uiDeckTab", "-5");
     check(stateIs("uiDeckTab", "0"), "uiDeckTab -5 -> 0 geklemmt");
+    plugin.testSetState("uiDeckTab", "99");
+    check(stateIs("uiDeckTab", "6"), "uiDeckTab 99 -> 6 geklemmt (7 Decks)");
     plugin.testSetState("uiDeckCollapsed", "1");
     check(stateIs("uiDeckCollapsed", "1"), "uiDeckCollapsed 1 -> 1");
     plugin.testSetState("uiDeckCollapsed", "7");
     check(stateIs("uiDeckCollapsed", "1"), "uiDeckCollapsed 7 -> 1 geklemmt");
 
     /* The parameter contract is untouched by the state extension. */
-    check(PL_PARAM_COUNT == 51, "PL_PARAM_COUNT bleibt 51");
+    check(PL_PARAM_COUNT == 56, "PL_PARAM_COUNT ist 56 (WP-82)");
+}
+
+// ---------------------------------------------------------------------------
+// DPF13 - Voice Humanizing end-to-end (WP-82)
+// ---------------------------------------------------------------------------
+void testDpf13VoiceHumanizing()
+{
+    std::printf("DPF13 - Voice-Humanizing (0 %% vs 75 %%)\n");
+
+    constexpr int kBlocks = 240;
+    constexpr double kTwoPi = 6.283185307179586;
+
+    auto runCase = [&](float amount, std::vector<float>& out,
+                       PL_UiState& ui, float& maxJump) {
+        PitchLabDpfPlugin plugin;
+        plugin.testPrepare(48000.0, kBlock);
+        plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 5.0f);   // MIDI Chord
+        plugin.testSetParameter(PL_PARAM_ENGINE_MOTOR, 3.0f);   // WSOLA
+        plugin.testSetParameter(PL_PARAM_HARMONY_VOICING, 10.0f); // SATB Choir
+        plugin.testSetParameter(PL_PARAM_HARMONY_CHORD_HOLD, 1.0f);
+        plugin.testSetParameter(PL_PARAM_MAX_VOICES, 8.0f);
+        plugin.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+        plugin.testSetParameter(PL_PARAM_HUMANIZE_AMOUNT, amount);
+        plugin.testSetParameter(PL_PARAM_HUMANIZE_TIMING_MS, 18.0f);
+        plugin.testSetParameter(PL_PARAM_HUMANIZE_DETUNE_CENTS, 14.0f);
+        plugin.testSetParameter(PL_PARAM_HUMANIZE_SCOOP, 60.0f);
+        plugin.testSetParameter(PL_PARAM_HUMANIZE_DYNAMICS, 50.0f);
+        settle(plugin, 96);
+
+        std::vector<float> inL(kBlock), inR(kBlock, 0.0f);
+        std::vector<float> outL(kBlock), outR(kBlock);
+        const float* ip[2] = { inL.data(), inR.data() };
+        float* op[2] = { outL.data(), outR.data() };
+        uint32_t nOut = 0;
+
+        auto noteEvent = [](MidiEvent& e, int note, bool on) {
+            e.frame = 0;
+            e.size = 3;
+            e.dataExt = nullptr;
+            e.data[0] = on ? 0x90 : 0x80;
+            e.data[1] = static_cast<uint8_t>(note & 0x7F);
+            e.data[2] = on ? 100 : 0;
+        };
+
+        out.clear();
+        out.reserve(static_cast<size_t>(kBlocks) * static_cast<size_t>(kBlock));
+        const double inc = kTwoPi * 220.0 / 48000.0;
+        double phase = 0.0;
+        float prev = 0.0f;
+        bool havePrev = false;
+        maxJump = 0.0f;
+
+        pl_rt_guard_reset();
+        pl_rt_guard_enter((amount > 0.5f) ? "dpf13 humanize"
+                                          : "dpf13 bypass");
+
+        for (int b = 0; b < kBlocks; ++b)
+        {
+            for (int i = 0; i < kBlock; ++i)
+                inL[static_cast<size_t>(i)] = 0.30f * static_cast<float>(
+                    std::sin(phase + inc * static_cast<double>(i)));
+            phase = std::fmod(phase + inc * static_cast<double>(kBlock), kTwoPi);
+
+            MidiEvent ev[4];
+            uint32_t nEv = 0;
+            if (b == 0)
+            {
+                /* E7b5 wie DPF9: vier gehaltene Akkordtoene. */
+                noteEvent(ev[0], 52, true);
+                noteEvent(ev[1], 56, true);
+                noteEvent(ev[2], 58, true);
+                noteEvent(ev[3], 62, true);
+                nEv = 4;
+            }
+
+            plugin.testRun(ip, op, kBlock, ev, nEv, nullptr, 0, &nOut);
+            for (int i = 0; i < kBlock; ++i)
+            {
+                const float y = outL[static_cast<size_t>(i)];
+                out.push_back(y);
+                if (havePrev)
+                    maxJump = std::max(maxJump, std::fabs(y - prev));
+                prev = y;
+                havePrev = true;
+            }
+        }
+
+        pl_rt_guard_exit();
+        printRtViolations();
+        check(pl_rt_guard_violation_count() == 0,
+              (amount > 0.5f) ? "0 RT-Guard-Verstoesse bei Humanize 75 %"
+                              : "0 RT-Guard-Verstoesse bei Humanize 0 %");
+
+        PL_UiState st {};
+        if (plugin.telemetry().getUi(st))
+            ui = st;
+    };
+
+    std::vector<float> outBypass, outHuman;
+    PL_UiState uiBypass {}, uiHuman {};
+    float jumpBypass = 0.0f, jumpHuman = 0.0f;
+    runCase(0.0f, outBypass, uiBypass, jumpBypass);
+    runCase(75.0f, outHuman, uiHuman, jumpHuman);
+
+    check(outBypass.size() == outHuman.size(),
+          "gleiche Renderlaenge fuer 0 % und 75 %");
+
+    bool bypassTelemetryZero = true;
+    for (int v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v)
+    {
+        if (uiBypass.voiceHumDelayMs[v] != 0.0f
+            || uiBypass.voiceHumCents[v] != 0.0f)
+            bypassTelemetryZero = false;
+    }
+    check(bypassTelemetryZero,
+          "Humanize 0 %: voiceHumCents/DelayMs exakt 0 (Bypass)");
+
+    int active = 0, delayVoices = 0, centVoices = 0;
+    for (int v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v)
+    {
+        const int state = uiHuman.voiceState[v];
+        if (state == PL_VOICE_IDLE || state == PL_VOICE_PRIMING)
+            continue;
+        ++active;
+        if (std::fabs(uiHuman.voiceHumDelayMs[v]) > 0.05f)
+            ++delayVoices;
+        if (std::fabs(uiHuman.voiceHumCents[v]) > 0.01f)
+            ++centVoices;
+    }
+    std::printf("  INFO: active=%d delayVoices=%d centVoices=%d "
+                "maxJump=%.5f\n", active, delayVoices, centVoices,
+                static_cast<double>(jumpHuman));
+    check(active >= 2, "mindestens 2 klingende Stimmen (DPF13)");
+    check(delayVoices >= 2,
+          "Mikro-Timing-Telemetrie auf mehreren Stimmen ungleich 0");
+    check(centVoices >= 2,
+          "Drift-/Scoop-Telemetrie auf mehreren Stimmen ungleich 0");
+
+    double diffSq = 0.0;
+    bool finite = true;
+    const size_t n = std::min(outBypass.size(), outHuman.size());
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double d = static_cast<double>(outHuman[i]) - outBypass[i];
+        diffSq += d * d;
+        if (!std::isfinite(outHuman[i]))
+            finite = false;
+    }
+    const double diffRms = (n > 0) ? std::sqrt(diffSq / static_cast<double>(n))
+                                   : 0.0;
+    std::printf("  INFO: diffRms=%.6f\n", diffRms);
+    check(finite, "humanisierter Ausgang endlich (DPF13)");
+    check(diffRms > 1.0e-4, "Humanize 75 % klingt anders als 0 %");
+    check(jumpHuman < 0.25f, "klickfreier Ausgang (max. Sample-Sprung)");
 }
 
 } // namespace
 
 int main()
 {
-    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF12)\n\n");
+    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF13)\n\n");
 
     setDefaultsForConstruction();
 
@@ -1764,6 +1920,7 @@ int main()
     testDpf10bZeroSpike();
     testDpf11ChordHoldAndNn64();
     testDpf12MetadataAndUiState();
+    testDpf13VoiceHumanizing();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

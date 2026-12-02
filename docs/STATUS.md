@@ -8,6 +8,41 @@
 
 ---
 
+## Paket WP-82 — Voice-Humanizing (2026-12-02)
+
+Umsetzung von [`PLAN_PACKAGE_WP82_VOICE_HUMANIZING.md`](PLAN_PACKAGE_WP82_VOICE_HUMANIZING.md):
+
+- **DSP:** Neues reines C11-Modul [`src/dsp/pl_humanize.c`](../src/dsp/pl_humanize.c)
+  mit acht Stimmen, vorallokierten 35-ms-Delay-Lines, deterministischem PRNG,
+  klickfreiem 25-ms-Dual-Tap-Crossfade, statischem Onset-Detune + zweistufigem
+  langsamen 1/f-Drift, 2nd-Order-Onset-Scoop mit leichtem Überschwinger und
+  dezenter Stimm-Dynamik (±1,5 dB). Keine Allokation, kein Lock, kein Log im
+  Audio-Pfad; `humanizeAmount = 0 %` ist ein bit-identischer Bypass.
+- **Parameter:** Fünf neue automatisierbare FLOAT-Parameter ausschließlich am
+  Ende von `PL_ParamId` (`51 → 56`): `humanizeAmount` (0..100 %, Default 0),
+  `humanizeTimingMs` (0..30 ms, 12), `humanizeDetuneCents` (0..30 ct, 10),
+  `humanizeScoop` (0..100 %, 35), `humanizeDynamics` (0..100 %, 30).
+  `docs/PARAMETERS.md` und `tests/baseline/params_golden.txt` tragen genau
+  diese fünf angehängten Zeilen; alle Audio-Goldens bleiben unverändert.
+- **Integration:** `PL_PolyEngine` besitzt die Humanize-Instanz und triggert
+  sie bei Note-On, Harmony-Zielwechsel und Detektor-Onset; `PL_PolySwap`
+  spiegelt die Einstellungen für Reconfigure-Builds; `PL_Instance` wendet die
+  fünf Parameter in LIVE/RESYNC an und meldet `voiceHumCents[8]` /
+  `voiceHumDelayMs[8]` im `PL_UiState`.
+- **UI:** DPF hat den neuen 7. Deck-Tab `Humanize` (Tabs jetzt 0..6) mit
+  Master-Regler, Quick-Presets `Off / Tight Studio / Warm Choir / Gospel Loose`,
+  vier Detail-Reglern und 2×4-Live-Streifen (`Δms`/`Δct` je Stimme). Der
+  JUCE-Editor bindet alle fünf Parameter (`ui_param_coverage` 56/56).
+- **Verifikation:** `make dpf`, `make test-dpf` (ASan/UBSan, 0
+  RT-Guard-Verstöße, `DPF1–DPF13`), `make` (JUCE Release) sowie
+  `humanize_test` (HM1–HM5), `harmony_test`, `chord_detect`,
+  `params_descriptor`, `params_contract`, `parameters_doc_up_to_date`,
+  `ui_param_coverage`, `ab_null`, `offline_render`, `instance_render`,
+  `staccato_dynamics` und `dpf_adapter` grün.
+- **Screenshots:** `tmp/wp82_after/01_humanize_tab_1140.png` und
+  `tmp/wp82_after/02_humanize_tab_760.png` (eigenes `Xvfb :95`, nie
+  `:99..:106`).
+
 ## Paket WP-81g — Metadaten, UI-Zustand & leiser Formant-Ausklang (2026-12-02)
 
 Umsetzung von [`PLAN_PACKAGE_WP81G_METADATA_UI_STATE_SILENCE.md`](PLAN_PACKAGE_WP81G_METADATA_UI_STATE_SILENCE.md)

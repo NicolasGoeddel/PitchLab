@@ -444,6 +444,16 @@ target_compile_options(pl_harmony_test PRIVATE -Wall -Wextra)
 add_test(NAME harmony_test COMMAND pl_harmony_test)
 
 # ---------------------------------------------------------------------------
+# WP-82: Voice-Humanizing (HM1-HM5). Reines C11, ohne Host.
+# Standardlabel "core" (siehe Label-Zuweisung unten).
+# ---------------------------------------------------------------------------
+add_executable(pl_humanize_test humanize_test.c)
+
+target_link_libraries(pl_humanize_test PRIVATE pl_dsp m)
+target_compile_options(pl_humanize_test PRIVATE -Wall -Wextra)
+add_test(NAME humanize_test COMMAND pl_humanize_test)
+
+# ---------------------------------------------------------------------------
 # WP-81b: Live-MIDI-Akkorderkennung + akkordbewusstes Voicing (C1-C4).
 # Reines C11, ohne Host. Standardlabel "core" (siehe Label-Zuweisung unten).
 # ---------------------------------------------------------------------------

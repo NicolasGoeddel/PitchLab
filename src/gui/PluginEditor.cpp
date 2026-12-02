@@ -367,6 +367,56 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "Melodie wandern. Der Bass bleibt immer tief in G1-D3 verankert.");
     addAndMakeVisible(harmonyMotionSlider);
 
+    /* WP-82: Voice-Humanizing. Master 0 % = bit-identischer Bypass. */
+    humanizeAmountLabel.setText("Humanize (%)", juce::dontSendNotification);
+    addAndMakeVisible(humanizeAmountLabel);
+    configureHorizontalSlider(humanizeAmountSlider, 70);
+    humanizeAmountSlider.textFromValueFunction = [](double v) {
+        return juce::String(juce::roundToInt(v)) + " %";
+    };
+    humanizeAmountSlider.valueFromTextFunction = [](const juce::String& t) {
+        return t.getDoubleValue();
+    };
+    humanizeAmountSlider.setNumDecimalPlacesToDisplay(0);
+    humanizeAmountSlider.updateText();
+    humanizeAmountSlider.setTooltip(
+        "Master-Tiefe des Voice-Humanizers. 0 % ist ein bit-identischer "
+        "Bypass; hoehere Werte erzeugen Mikro-Timing, Drift, Onset-Scoop und "
+        "Stimm-Dynamik.");
+    addAndMakeVisible(humanizeAmountSlider);
+
+    humanizeTimingLabel.setText("Timing Spread (ms)", juce::dontSendNotification);
+    addAndMakeVisible(humanizeTimingLabel);
+    configureHorizontalSlider(humanizeTimingSlider, 70);
+    humanizeTimingSlider.setTooltip(
+        "Maximaler Mikro-Timing-Versatz je Stimme (0..30 ms). Stimme 0 bleibt "
+        "enger, damit der Bass den Akkord verankert.");
+    addAndMakeVisible(humanizeTimingSlider);
+
+    humanizeDriftLabel.setText("Pitch Drift (ct)", juce::dontSendNotification);
+    addAndMakeVisible(humanizeDriftLabel);
+    configureHorizontalSlider(humanizeDriftSlider, 70);
+    humanizeDriftSlider.setTooltip(
+        "Skala des statischen Intonationsversatzes und des langsamen "
+        "1/f-Stimm-Drifts je Stimme (0..30 Cent).");
+    addAndMakeVisible(humanizeDriftSlider);
+
+    humanizeScoopLabel.setText("Onset Scoop (%)", juce::dontSendNotification);
+    addAndMakeVisible(humanizeScoopLabel);
+    configureHorizontalSlider(humanizeScoopSlider, 70);
+    humanizeScoopSlider.setTooltip(
+        "Tiefe des natuerlichen Anschleifens von unten mit kleinem "
+        "Ueberschwinger vor dem Einrasten (0..100 %).");
+    addAndMakeVisible(humanizeScoopSlider);
+
+    humanizeDynamicsLabel.setText("Voice Dynamics (%)", juce::dontSendNotification);
+    addAndMakeVisible(humanizeDynamicsLabel);
+    configureHorizontalSlider(humanizeDynamicsSlider, 70);
+    humanizeDynamicsSlider.setTooltip(
+        "Dezente Pegelvariation je Stimme (bis +/-1.5 dB), damit Akkorde atmen "
+        "statt starr zu stehen (0..100 %).");
+    addAndMakeVisible(humanizeDynamicsSlider);
+
     /* WP-81c: langsame Intonations-Schwerkraft, 0 = Off. */
     harmonyPullLabel.setText("Pitch Pull", juce::dontSendNotification);
     addAndMakeVisible(harmonyPullLabel);
@@ -639,6 +689,16 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     harmonyKeyAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "harmonyKey", harmonyKeyBox);
     harmonyScaleAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "harmonyScale", harmonyScaleBox);
     harmonyVoicingAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "harmonyVoicing", harmonyVoicingBox);
+    humanizeAmountAttachment = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "humanizeAmount", humanizeAmountSlider);
+    humanizeTimingAttachment = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "humanizeTimingMs", humanizeTimingSlider);
+    humanizeDriftAttachment = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "humanizeDetuneCents", humanizeDriftSlider);
+    humanizeScoopAttachment = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "humanizeScoop", humanizeScoopSlider);
+    humanizeDynamicsAttachment = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "humanizeDynamics", humanizeDynamicsSlider);
     harmonyTrackAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "harmonyTrack", harmonyTrackSlider);
     harmonyPullAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "harmonyPullSec", harmonyPullSlider);
     harmonyMotionAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "harmonyMotion", harmonyMotionSlider);
@@ -705,7 +765,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     /* WP-75: zwei Spalten - breiter statt hoeher. Links Regler, rechts
      * Analyzer + Status. Paket F.1c: Hoehe auf 1020 erweitert fuer die zwei
      * Multi-Res-Feinsteuerungszeilen ohne Ueberlappung. */
-    setSize(1000, 1170);
+    setSize(1000, 1350);
     startTimer(33);   /* ~30 Hz, gedrosseltes UI-Update */
 }
 
@@ -972,6 +1032,13 @@ void PluginEditor::resized()
         harmonyChordHoldToggle.setBounds(row.removeFromLeft(170));
         left.removeFromTop(gap);
     }
+
+    /* WP-82: Voice-Humanizing. */
+    sliderRow(left, humanizeAmountLabel, humanizeAmountSlider);
+    sliderRow(left, humanizeTimingLabel, humanizeTimingSlider);
+    sliderRow(left, humanizeDriftLabel, humanizeDriftSlider);
+    sliderRow(left, humanizeScoopLabel, humanizeScoopSlider);
+    sliderRow(left, humanizeDynamicsLabel, humanizeDynamicsSlider);
 
     /* MIDI */
     sectionHeader(left, midiSection);

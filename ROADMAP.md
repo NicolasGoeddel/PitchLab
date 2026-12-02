@@ -1088,13 +1088,14 @@ durch, statt zeitlich verschmiert zu werden.
 - **Nachpflege (WP-81f ✅️):** `Chord Hold` bleibt über DAW-Latenzwechsel (`deactivate`/`activate`/`prepare`) erhalten (Live-Tasten und All-Notes-Off/Moduswechsel löschen weiterhin); die `NN-k64`-Formantkurve zeichnet alle 64 Koeffizienten und ist bei `Classic LPC` abgeschaltet. `C5`/`DPF11` grün, `tests/baseline/` unverändert.
 - **Politur (WP-81g ✅️):** Host-Metadaten auf `Nicolas Göddel` / `AGPL-3.0-or-later` / `https://goeddel.net/plugins/pitchlab` (DPF + JUCE, `PitchLab.ttl` ohne `Zoo`); Fenstergröße, Stage-Tab, Deck-Tab und Deck-Collapse liegen als fünf zusätzliche hostlesbare DPF-States (`uiWidth`..`uiDeckCollapsed`, geklemmt) und werden beim Öffnen wiederhergestellt; `Src-k64`/`NN-k64` blenden in Stille und bei unvoicedem Material weich aus statt als eingefrorene Vokalform zu schweben. `DPF12` grün. *(Späterer Feinschliff ⬜: `Src-k64`/`NN-k64` zusätzlich auch dann ausblenden, wenn zwar ein stimmhaftes Signal anliegt, im Pool aber 0 aktive Stimmen laufen, z. B. `MIDI Poly`/`MIDI Chord` ohne Akkord.)*
 
-#### WP-82 — Voice-Humanizing (Mikro-Timing, Mikro-Detune & Stimmen-Charakter) 🚧
+#### WP-82 — Voice-Humanizing (Mikro-Timing, Mikro-Detune & Stimmen-Charakter) ✅️
 `Bezug:` Poly-Engine, Mix · `Abhängig:` WP-48 · `Risiko:` niedrig · `Live:` mittel
 **Ziel:** Mehrstimmige Harmonien klingen organischer und chorischer statt phasenstarr, durch feine zeitliche, tonhöhen- und artikulationsseitige Abweichungen je Stimme — kalibriert an realen Gesangsaufnahmen (`datasets/`).
 - **Mikro-Timing-Versatz pro Stimme:** Vorallokierte Mono-Delay-Line je Stimme (`0–30 ms`, 0 ms Zusatzlatenz auf Dry/Main), deterministisch über die Stimmen verteilt mit leichtem Onset-Jitter und klickfreiem Dual-Tap-Crossfade bei Notenwechsel.
 - **Organisches Mikro-Detune & 1/f-Drift:** Statischer Onset-Intonationsversatz + langsamer, stimmunabhängiger 1/f-artiger Stimm-Drift (`0–30 ct`, kalibriert an gemessenen ~4–14 ct RMS in `E4 Grace` / `Bah Staccato` / `Vowel A/E/O`).
 - **Onset-Scoop & Voice Dynamics:** Natürliches Anschleifen von unten (`-15..-55 ct`, 45–95 ms Einschwingzeit mit winzigem Überschwinger) auf Noten-/Akkord-Onsets plus dezente Pegelvariation pro Stimme (`±1,5 dB`).
 - **UI:** Eigener 7. Deck-Tab `Humanize` mit Master-Regler (`Default 0 %` → bit-identischer Bypass), vier Detail-Reglern, Quick-Presets (`Off / Tight Studio / Warm Choir / Gospel Loose`) und Live-Anzeige (`Δms` / `Δct`) pro Stimme.
+- **Stand (WP-82 ✅️):** Reines C11-Modul `src/dsp/pl_humanize.c` (8 Stimmen, 35-ms-Delay-Lines, deterministischer PRNG, 25-ms-Dual-Tap-Crossfade, statisches Onset-Detune + zweistufiger 1/f-Drift, 2nd-Order-Scoop mit Überschwinger, ±1,5-dB-Stimm-Dynamik); fünf neue Parameter `humanizeAmount/TimingMs/DetuneCents/Scoop/Dynamics` ausschließlich am Ende (`51 → 56`, Default `0 %` = bit-identischer Bypass, Audio-Goldens unverändert); Verdrahtung in `PL_PolyEngine`/`PL_PolySwap`/`PL_Instance` inklusive `voiceHumCents[8]`/`voiceHumDelayMs[8]`-Telemetrie; DPF-Deck-Tab `Humanize` (7 Tabs, `uiDeckTab` 0..6) mit Presets und Live-Streifen; JUCE-Editor bindet alle fünf Parameter (`ui_param_coverage` 56/56). `HM1–HM5`, `DPF13` und der Pflicht-`ctest`-Block grün.
 
 #### WP-83 — Multi-Out pro Stimme (Separate Voice Outputs) ⬜
 `Bezug:` DPF/Host-Adapter, Poly-Engine · `Abhängig:` WP-70 · `Risiko:` mittel · `Live:` mittel · *(Priorität: später)*
@@ -1278,7 +1279,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-76 | Neural Transient Trigger (Phase Vocoder Phase-Lock) | ⬜ | F3, F8 |
 | WP-80 | Cleanup und Namenskonventionen | ⬜ | F10, F12, F9 |
 | WP-81 | Diatonischer Harmonizer & MIDI-Akkorderkennung (WP-81a–g ✅) | ✅️ | F3, Poly |
-| WP-82 | Voice-Humanizing (Mikro-Timing, Drift, Onset-Scoop) | 🚧 | Poly, Mix |
+| WP-82 | Voice-Humanizing (Mikro-Timing, Drift, Onset-Scoop) | ✅️ | Poly, Mix |
 | WP-83 | Multi-Out pro Stimme | ⬜ | DPF, Poly |
 | WP-84 | Sidechain-Anchored MIDI Chords (Input 2 + MIDI) | ⬜ | F3, Poly |
 | WP-85 | Multi-Res FFT & Phase Vocoder: Hop-Burst & geteilte Analyse | ⬜ | Vocoder, Multi-Res, RT |
