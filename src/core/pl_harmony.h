@@ -69,8 +69,12 @@ typedef enum {
 } PL_HarmonyRole;
 
 typedef struct {
-    int lockedMidi;     /* quantisierte Eingangsnote mit Hysterese (-1 = keine) */
-    int initialized;    /* 1, sobald lockedMidi einmal gesetzt wurde */
+    int   lockedMidi;     /* quantisierte Eingangsnote mit Hysterese (-1 = keine) */
+    int   initialized;    /* 1, sobald lockedMidi einmal gesetzt wurde */
+    int   candMidi;       /* Kandidat fuer einen Notenwechsel (-1 = keiner) */
+    float candHoldMs;     /* Zeit, die der Kandidat stabil anliegt (ms) */
+    float unvoicedMs;     /* ununterbrochene stimmlose Zeit (Silbenpause) */
+    int   onsetPending;   /* 1 direkt nach einer Pause (> 40 ms stimmlos) */
 } PL_HarmonyState;
 
 typedef struct {
@@ -92,6 +96,33 @@ void pl_harmony_init(PL_HarmonyState* st);
 void pl_harmony_reset(PL_HarmonyState* st);
 
 /*
+ * Zeitbewusste Variante von pl_harmony_resolve_grid (WP-81a Smooth-Fix).
+ *
+ *   dtMs          : Dauer des aktuellen Blocks in Millisekunden
+ *   voiced        : 1 = tonaler Eingang, 0 = stimmlos (Konsonant/Pause)
+ *
+ * Entprellung: ein Notenwechsel wird erst nach ~28 ms stabiler neuer Note
+ * uebernommen; direkt nach einer Silbenpause (> 40 ms stimmlos) gilt die
+ * kuerzere Onset-Zeit von ~24 ms. Dadurch loesen kurze Ansatz-Ueberschwinger
+ * (Scoops) keinen falschen Harmonieschritt mehr aus.
+ *
+ * Solange ein Wechsel noch nicht entschieden ist (und solange `voiced == 0`
+ * gilt), bleibt `*out` UNVERAENDERT: der Aufrufer behaelt die zuletzt
+ * aufgeloesten Harmonien, es entsteht weder ein Aussetzer noch ein Sprung.
+ */
+void pl_harmony_resolve_grid_dt(PL_HarmonyState* st,
+                                float inputMidiF,
+                                uint16_t gridMask,
+                                int rootPc,
+                                int bassPc,
+                                PL_HarmonyVoicing voicing,
+                                int quantizedTrack,
+                                int maxVoices,
+                                float dtMs,
+                                int voiced,
+                                PL_HarmonyResult* out);
+
+/*
  * Loest das Gitter in feste Rollen-Slots auf.
  *
  *   inputMidiF    : erkannte Eingangstonhoehe als Fraktonal-MIDI
@@ -99,12 +130,16 @@ void pl_harmony_reset(PL_HarmonyState* st);
  *   rootPc        : Grundton-Pitch-Class (0..11; im Skalenmodus der Key)
  *   bassPc        : Bass-Pitch-Class fuer spaetere Slash-Akkorde (-1 = aus)
  *   voicing       : PL_HarmonyVoicing
- *   quantizedTrack: 0 = Follow Vibrato, 1 = Quantized
+ *   quantizedTrack: 0 = Follow Vibrato, 1 = Snap to Note
  *   maxVoices     : harte Obergrenze der Slots
  *
  * Follow Vibrato rechnet den Faktor relativ zur quantisierten Note und haelt
- * damit Vibrato/Scoops der Saengerstimme. Quantized rechnet relativ zur exakten
- * Eingangshoehe und rastet jede Harmoniestimme auf gleichtemperierte Noten.
+ * damit Vibrato/Scoops der Saengerstimme. Snap to Note rechnet relativ zur
+ * exakten Eingangshoehe und rastet jede Harmoniestimme auf gleichtemperierte
+ * Noten.
+ *
+ * Diese Funktion ist ein duenner Wrapper (`dtMs = 100`, `voiced = 1`), damit
+ * bestehende Einzelaufruf-Tests (H1..H5) unveraendert sofort rasten.
  */
 void pl_harmony_resolve_grid(PL_HarmonyState* st,
                              float inputMidiF,

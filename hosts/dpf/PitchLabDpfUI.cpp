@@ -264,8 +264,8 @@ RichHelpText paramHelpText(int index)
     case PL_PARAM_HARMONY_TRACK:
         return { "Chooses whether harmonies follow the singer's vibrato.",
                  "Follow Vibrato keeps scoops and vibrato for a natural choir; "
-                 "Quantized locks every voice to exact equal temperament for a "
-                 "tight, produced sound." };
+                 "Snap to Note locks every voice to exact equal temperament "
+                 "for a tight, produced sound." };
     default:
         return { "", "" };
     }
@@ -2099,8 +2099,8 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                 ImGui::Spacing();
                 ImGui::TextColored(toVec4(t.textMuted),
                     "Dry/Wet mixes the original lead with the harmony voices. "
-                    "Follow Vibrato keeps scoops and vibrato; Quantized locks "
-                    "the stack to equal temperament.");
+                    "Follow Vibrato keeps scoops and vibrato; Snap to Note "
+                    "locks the stack to equal temperament.");
                 ImGui::PopTextWrapPos();
             }
         }

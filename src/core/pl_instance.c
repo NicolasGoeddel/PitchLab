@@ -2040,8 +2040,14 @@ int pl_instance_process(PL_Instance* s,
 
     /* WP-81a: Harmonizer verlassen -> Rollen freigeben und Rastung loeschen. */
     if (!harmonyScaleMode && s->harmonyHeld) {
-        if (s->polySwap != NULL)
+        if (s->polySwap != NULL) {
             pl_poly_swap_clear_harmony_voices(s->polySwap);
+            /* Smooth-Fix: der 22-ms-Mindest-Glide gilt ausschliesslich im
+             * Skalen-Harmonizer. Alle anderen Modi erhalten hier sofort
+             * wieder exakt den Nutzer-Glide (bit-identisches Altverhalten). */
+            pl_poly_swap_set_glide_ms(s->polySwap,
+                                      bget(s, PL_PARAM_GLIDE_MS));
+        }
         pl_harmony_reset(&s->harmonyState);
         memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
         s->harmonyHeld = 0;
@@ -2286,6 +2292,9 @@ int pl_instance_process(PL_Instance* s,
                                 (PL_HarmonyScale)scaleIdx);
         int k, v, nApply;
         int harmonyReset = doPanic;
+        float dtMs;
+        int voicedNow;
+        float inputMidiF;
 
         pl_poly_swap_set_dry_wet(s->polySwap,
                                  bget(s, PL_PARAM_DRY_WET) * 0.01f);
@@ -2310,17 +2319,37 @@ int pl_instance_process(PL_Instance* s,
             memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
         }
 
-        if (s->frame.voiced && s->frame.f0 > 0.0f
-            && isfinite(s->frame.f0)) {
-            const float inputMidiF = 69.0f
-                + 12.0f * log2f(s->frame.f0 / a4);
-            pl_harmony_resolve_grid(&s->harmonyState, inputMidiF, mask,
-                                    key, -1, (PL_HarmonyVoicing)voicing,
-                                    track, maxVoices, &s->lastHarmony);
-        } else if (!s->harmonyState.initialized) {
-            /* Noch kein tonaler Eingang: neutrale 1.0-Faktoren auf den
-             * Rollen-Slots, damit die Anzeige steht und die Stimmen beim
-             * ersten Ton ohne Sprung uebernehmen. */
+        /* WP-81a Smooth-Fix: Mindest-Glide (22 ms) NUR im Skalen-Harmonizer,
+         * damit auch bei "Glide = 0 ms" kein harter Faktor-Sprung entsteht.
+         * Der Nutzerwert bleibt unveraendert gespeichert und wird beim
+         * Verlassen des Modus sofort wiederhergestellt (Cleanup oben). */
+        {
+            const float userGlide = bget(s, PL_PARAM_GLIDE_MS);
+            const float effGlide = (userGlide < 22.0f) ? 22.0f : userGlide;
+            pl_poly_swap_set_glide_ms(s->polySwap, effGlide);
+        }
+
+        /* Blockdauer (ms) und Stimmlage fuer die Noten-Entprellung. */
+        dtMs = (s->sampleRate > 0.0)
+            ? (1000.0f * (float)nSamples / (float)s->sampleRate) : 2.67f;
+        voicedNow = (s->frame.voiced && s->frame.f0 > 0.0f
+                     && isfinite(s->frame.f0)) ? 1 : 0;
+        if (voicedNow)
+            inputMidiF = 69.0f + 12.0f * log2f(s->frame.f0 / a4);
+        else if (s->harmonyState.initialized)
+            inputMidiF = (float)s->harmonyState.lockedMidi;
+        else
+            inputMidiF = 60.0f;
+
+        pl_harmony_resolve_grid_dt(&s->harmonyState, inputMidiF, mask,
+                                   key, -1, (PL_HarmonyVoicing)voicing,
+                                   track, maxVoices, dtMs, voicedNow,
+                                   &s->lastHarmony);
+
+        if (!s->harmonyState.initialized) {
+            /* Noch keine stabile Note (Onset-Entprellung ~24 ms): neutrale
+             * 1.0-Faktoren auf den Rollen-Slots, damit die Anzeige steht und
+             * die Stimmen beim ersten Ton ohne Sprung uebernehmen. */
             int nslot = pl_harmony_voicing_voice_count(
                             (PL_HarmonyVoicing)voicing);
             if (nslot > maxVoices) nslot = maxVoices;

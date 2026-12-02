@@ -1,5 +1,5 @@
 /*
- * PitchLab - DPF adapter tests (Package I): DPF1..DPF7.
+ * PitchLab - DPF adapter tests (Package I): DPF1..DPF8.
  *
  * Built only when PL_WITH_DPF=ON and PL_BUILD_TESTS=ON. The plugin class is
  * compiled with PL_DPF_TEST_HOOKS, which exposes deterministic prepare/run/
@@ -664,11 +664,130 @@ void testDpf7HarmonyScale()
           "0 RT-Guard-Verstoesse im Scale-Pfad");
 }
 
+// ---------------------------------------------------------------------------
+// DPF8 - Klickfreier Legato-Uebergang bei Glide = 0 ms (WP-81a Smooth-Fix)
+// ---------------------------------------------------------------------------
+void testDpf8HarmonyLegato()
+{
+    std::printf("DPF8 - Scale-Harmonizer: klickfreier C4->D4->E4-Uebergang\n");
+
+    PitchLabDpfPlugin plugin;
+    plugin.testPrepare(48000.0, kBlock);
+    plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 4.0f);    // Scale
+    plugin.testSetParameter(PL_PARAM_ENGINE_MOTOR, 3.0f);    // WSOLA
+    plugin.testSetParameter(PL_PARAM_HARMONY_KEY, 0.0f);     // C
+    plugin.testSetParameter(PL_PARAM_HARMONY_SCALE, 0.0f);   // Major
+    plugin.testSetParameter(PL_PARAM_HARMONY_VOICING, 5.0f); // Triad Close
+    plugin.testSetParameter(PL_PARAM_HARMONY_TRACK, 1.0f);   // Snap to Note
+    plugin.testSetParameter(PL_PARAM_MAX_VOICES, 4.0f);
+    plugin.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+    plugin.testSetParameter(PL_PARAM_GLIDE_MS, 0.0f);        // harter Sprung ohne Fix
+    plugin.testSetParameter(PL_PARAM_PITCH_SEMITONES, 0.0f);
+
+    for (int i = 0; i < 6; ++i)
+        plugin.testService();
+
+    std::vector<float> inL(kBlock), inR(kBlock, 0.0f);
+    std::vector<float> outL(kBlock), outR(kBlock, 0.0f);
+    const float* ip[2] = { inL.data(), inR.data() };
+    float* op[2] = { outL.data(), outR.data() };
+    uint32_t nOut = 0;
+
+    const double twoPi = 2.0 * 3.14159265358979323846;
+    double phase = 0.0;
+
+    bool finiteOut = true;
+    bool voicesIntact = true;
+    float peakOut = 0.0f;
+    float prevSample = 0.0f;
+    bool havePrev = false;
+    float maxJumpSteady = 0.0f;
+    float maxJumpTrans = 0.0f;
+    PL_UiState lastUi {};
+
+    auto renderNote = [&](double f, int nBlocks, float* jumpSink) {
+        const double inc = twoPi * f / 48000.0;
+        for (int b = 0; b < nBlocks; ++b)
+        {
+            for (int i = 0; i < kBlock; ++i)
+                inL[static_cast<size_t>(i)] =
+                    0.30f * static_cast<float>(
+                        std::sin(phase + inc * static_cast<double>(i)));
+            phase = std::fmod(phase + inc * static_cast<double>(kBlock), twoPi);
+
+            plugin.testService();
+            plugin.testRun(ip, op, kBlock, nullptr, 0, nullptr, 0, &nOut);
+
+            for (int i = 0; i < kBlock; ++i)
+            {
+                const float y = outL[static_cast<size_t>(i)];
+                if (!std::isfinite(y))
+                    finiteOut = false;
+                peakOut = std::max(peakOut, std::fabs(y));
+                if (havePrev && jumpSink != nullptr)
+                    *jumpSink = std::max(*jumpSink, std::fabs(y - prevSample));
+                prevSample = y;
+                havePrev = true;
+            }
+
+            PL_UiState st {};
+            if (plugin.telemetry().getUi(st))
+            {
+                lastUi = st;
+                for (int v = 0; v < 2; ++v)
+                {
+                    if (st.voiceState[v] == PL_VOICE_PRIMING
+                        || st.voiceState[v] == PL_VOICE_IDLE)
+                        voicesIntact = false;
+                }
+            }
+        }
+    };
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("dpf8 harmony legato");
+
+    /* Warm-up: Rollen auf C4 einrasten und Priming abschliessen (~1.6 s). */
+    renderNote(261.625565, 300, nullptr);
+
+    /* Messphasen (200 ms = 38 x 5.33 ms): steady C4, dann C4->D4, D4->E4. */
+    voicesIntact = true;
+    renderNote(261.625565, 38, &maxJumpSteady);
+    renderNote(293.664768, 38, &maxJumpTrans);   // C4 -> D4
+    renderNote(329.627557, 38, &maxJumpTrans);   // D4 -> E4
+    /* Nachlauf auf E4: Harmonien sollen der Note folgen (nicht mehr 69). */
+    renderNote(329.627557, 76, &maxJumpSteady);
+
+    pl_rt_guard_exit();
+
+    const bool haveUi = plugin.telemetry().getUi(lastUi);
+
+    std::printf("  INFO: peak %.5f  maxJump steady %.5f  transition %.5f\n",
+                peakOut, maxJumpSteady, maxJumpTrans);
+    std::printf("  INFO: note %d/%d state %d/%d factor %.4f/%.4f\n",
+                lastUi.voiceNote[0], lastUi.voiceNote[1],
+                lastUi.voiceState[0], lastUi.voiceState[1],
+                lastUi.voiceFactor[0], lastUi.voiceFactor[1]);
+
+    check(haveUi, "PL_UiState lesbar (DPF8)");
+    check(finiteOut, "Ausgang endlich (DPF8)");
+    check(peakOut > 1e-4f, "Ausgang nicht stumm (DPF8)");
+    check(voicesIntact, "Stimmen 0/1 nie IDLE/PRIMING waehrend der Messung");
+    check(maxJumpTrans < 0.15f, "kein harter Sample-Sprung an den Uebergaengen");
+    check(lastUi.voiceState[0] == PL_VOICE_ACTIVE
+              && lastUi.voiceState[1] == PL_VOICE_ACTIVE,
+          "beide Harmony-Stimmen am Ende aktiv");
+    check(lastUi.voiceNote[0] != 69 || lastUi.voiceNote[1] != 69,
+          "Harmony-Noten folgen der Eingangstonhoehe");
+    check(pl_rt_guard_violation_count() == 0,
+          "0 RT-Guard-Verstoesse im Legato-Pfad");
+}
+
 } // namespace
 
 int main()
 {
-    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF7)\n\n");
+    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF8)\n\n");
 
     setDefaultsForConstruction();
 
@@ -679,6 +798,7 @@ int main()
     testDpf5PreviewTelemetry();
     testDpf6AnalyzerStability();
     testDpf7HarmonyScale();
+    testDpf8HarmonyLegato();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

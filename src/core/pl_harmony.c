@@ -178,12 +178,23 @@ static int step_degree(int note, uint16_t mask, int dir, int steps)
     return n;
 }
 
+/* Entprellzeiten und Toleranzen (Werte bewusst als benannte Konstanten:
+ * eine Aenderung wirkt hoerbar und ist eine Design-Entscheidung). */
+#define PL_HDEB_ONSET_MS   24.0f  /* frische Silbe: kuerzere Bestaetigung */
+#define PL_HDEB_STEP_MS    28.0f  /* Notenwechsel im Gesang */
+#define PL_HPAUSE_MS       40.0f  /* ab hier gilt die Silbe als unterbrochen */
+#define PL_HDEB_SEMIS       0.65f /* 30-Cent-Deadband/Hysterese */
+
 void pl_harmony_init(PL_HarmonyState* st)
 {
     if (st == NULL)
         return;
     st->lockedMidi = -1;
     st->initialized = 0;
+    st->candMidi = -1;
+    st->candHoldMs = 0.0f;
+    st->unvoicedMs = 0.0f;
+    st->onsetPending = 0;
 }
 
 void pl_harmony_reset(PL_HarmonyState* st)
@@ -191,48 +202,128 @@ void pl_harmony_reset(PL_HarmonyState* st)
     pl_harmony_init(st);
 }
 
-void pl_harmony_resolve_grid(PL_HarmonyState* st,
-                             float inputMidiF,
-                             uint16_t gridMask,
-                             int rootPc,
-                             int bassPc,
-                             PL_HarmonyVoicing voicing,
-                             int quantizedTrack,
-                             int maxVoices,
-                             PL_HarmonyResult* out)
+/* Kandidatenzone nachfuehren: Frames innerhalb von 0.65 Halbtoenen um die
+ * Kandidatennote zaehlen als dieselbe Zone und sammeln Haltezeit. */
+static void h_track_candidate(PL_HarmonyState* st, float inputMidiF, float dtMs)
+{
+    if (st->candMidi < 0
+        || fabsf(inputMidiF - (float)st->candMidi) > PL_HDEB_SEMIS) {
+        st->candMidi = (int)lroundf(inputMidiF);
+        st->candHoldMs = dtMs;
+    } else {
+        st->candHoldMs += dtMs;
+    }
+}
+
+void pl_harmony_resolve_grid_dt(PL_HarmonyState* st,
+                                float inputMidiF,
+                                uint16_t gridMask,
+                                int rootPc,
+                                int bassPc,
+                                PL_HarmonyVoicing voicing,
+                                int quantizedTrack,
+                                int maxVoices,
+                                float dtMs,
+                                int voiced,
+                                PL_HarmonyResult* out)
 {
     int vi, v, nv, locked, snapped;
     const int maxV = clamp_int(maxVoices, 0, PL_MAX_VOICES);
+    int commit = 0;
 
     if (out == NULL)
         return;
     (void)rootPc;   /* fuer WP-81b bereits Teil der Schnittstelle */
+
+    if (!isfinite(dtMs) || dtMs < 0.0f)
+        dtMs = 0.0f;
+
+    if (st != NULL) {
+        if (!voiced) {
+            /* Stimmlos: Silbenpause messen, Rastung aber NICHT veraendern
+             * (bisheriges Einfrieren waehrend Konsonanten/Pausen). `*out`
+             * bleibt unangetastet, damit der Aufrufer die letzte Harmonie
+             * weiterklingen laesst. */
+            st->unvoicedMs += dtMs;
+            if (st->unvoicedMs > 1000.0f)
+                st->unvoicedMs = 1000.0f;
+            if (st->unvoicedMs >= PL_HPAUSE_MS) {
+                st->onsetPending = 1;
+                st->candMidi = -1;
+                st->candHoldMs = 0.0f;
+            }
+            return;
+        }
+
+        st->unvoicedMs = 0.0f;
+        if (!isfinite(inputMidiF)) {
+            if (st->initialized)
+                inputMidiF = (float)st->lockedMidi;
+            else
+                inputMidiF = 60.0f;
+        }
+
+        if (!st->initialized) {
+            /* Erster Ton: Ansatz muss ~24 ms stabil sein, dann rastet die
+             * Note. Einzelaufrufe (dtMs >= 24) rasten sofort. */
+            h_track_candidate(st, inputMidiF, dtMs);
+            if (st->candHoldMs >= PL_HDEB_ONSET_MS
+                || dtMs >= PL_HDEB_ONSET_MS) {
+                st->lockedMidi = st->candMidi;
+                st->initialized = 1;
+                st->onsetPending = 0;
+                st->candMidi = -1;
+                st->candHoldMs = 0.0f;
+                commit = 1;
+            }
+        } else if (st->onsetPending) {
+            /* Frische Silbe nach Pause: gleiche Note wie vorher -> sofort
+             * weiter; neue Note erst nach ~24 ms stabiler Lage. */
+            if (fabsf(inputMidiF - (float)st->lockedMidi) <= PL_HDEB_SEMIS) {
+                st->onsetPending = 0;
+                st->candMidi = -1;
+                st->candHoldMs = 0.0f;
+                commit = 1;
+            } else {
+                h_track_candidate(st, inputMidiF, dtMs);
+                if (st->candHoldMs >= PL_HDEB_ONSET_MS) {
+                    st->lockedMidi = st->candMidi;
+                    st->onsetPending = 0;
+                    st->candMidi = -1;
+                    st->candHoldMs = 0.0f;
+                    commit = 1;
+                }
+            }
+        } else if (fabsf(inputMidiF - (float)st->lockedMidi) <= PL_HDEB_SEMIS) {
+            /* Innerhalb der 30-Cent-Hysterese: Rastung halten. */
+            st->candMidi = -1;
+            st->candHoldMs = 0.0f;
+            commit = 1;
+        } else {
+            /* Echter Notenwechsel: erst nach ~28 ms stabiler neuer Lage. */
+            h_track_candidate(st, inputMidiF, dtMs);
+            if (st->candHoldMs >= PL_HDEB_STEP_MS) {
+                st->lockedMidi = st->candMidi;
+                st->candMidi = -1;
+                st->candHoldMs = 0.0f;
+                commit = 1;
+            }
+        }
+
+        /* Noch nicht entschieden -> letzte Harmonie stehen lassen. */
+        if (!commit)
+            return;
+        locked = st->lockedMidi;
+    } else {
+        locked = isfinite(inputMidiF) ? (int)lroundf(inputMidiF) : 60;
+    }
+
     memset(out, 0, sizeof(*out));
     out->activeMask = gridMask;
 
     vi = clamp_int((int)voicing, 0, PL_HVOICE_COUNT - 1);
     nv = clamp_int((int)kVoiceCount[vi], 0, maxV);
     out->nVoices = nv;
-
-    if (!isfinite(inputMidiF)) {
-        if (st != NULL && st->initialized)
-            inputMidiF = (float)st->lockedMidi;
-        else
-            inputMidiF = 60.0f;
-    }
-
-    /* 30-Cent-Hysterese: erst > 0.65 Halbton Abstand quantisiert neu. */
-    if (st != NULL) {
-        if (!st->initialized) {
-            st->lockedMidi = (int)lroundf(inputMidiF);
-            st->initialized = 1;
-        } else if (fabsf(inputMidiF - (float)st->lockedMidi) > 0.65f) {
-            st->lockedMidi = (int)lroundf(inputMidiF);
-        }
-        locked = st->lockedMidi;
-    } else {
-        locked = (int)lroundf(inputMidiF);
-    }
 
     snapped = (gridMask != 0) ? snap_to_mask(locked, gridMask) : locked;
 
@@ -267,6 +358,23 @@ void pl_harmony_resolve_grid(PL_HarmonyState* st,
             out->factor[v] = f;
         }
     }
+}
+
+void pl_harmony_resolve_grid(PL_HarmonyState* st,
+                             float inputMidiF,
+                             uint16_t gridMask,
+                             int rootPc,
+                             int bassPc,
+                             PL_HarmonyVoicing voicing,
+                             int quantizedTrack,
+                             int maxVoices,
+                             PL_HarmonyResult* out)
+{
+    /* Einzelaufruf-Semantik: grosser Zeitschritt, immer tonal -> sofortige
+     * Rastung wie vor der Entprellung (H1..H5 bleiben bit-identisch). */
+    pl_harmony_resolve_grid_dt(st, inputMidiF, gridMask, rootPc, bassPc,
+                               voicing, quantizedTrack, maxVoices,
+                               100.0f, 1, out);
 }
 
 const char* pl_harmony_role_short(uint8_t role)

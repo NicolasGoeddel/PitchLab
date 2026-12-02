@@ -234,6 +234,85 @@ static void test_h5_edges(void)
     }
 }
 
+/* WP-81a Smooth-Fix: Zufuhr in Blockgroessen (256 Samples @ 48 kHz ~ 5.33 ms). */
+static void feed_dt(PL_HarmonyState* st, float midi, float dtMs, int voiced,
+                    int n, PL_HarmonyResult* out)
+{
+    int i;
+    for (i = 0; i < n; ++i)
+        pl_harmony_resolve_grid_dt(st, midi,
+                                   pl_harmony_scale_mask(0, PL_HSCALE_MAJOR),
+                                   0, -1, PL_HVOICE_THIRD_ABOVE, 0, 4,
+                                   dtMs, voiced, out);
+}
+
+static void test_h6_onset_overshoot(void)
+{
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+
+    printf("H6 - Onset-Entprellung (Ueberschwinger verworfen)\n");
+    pl_harmony_init(&st);
+    feed_dt(&st, 60.0f, 100.0f, 1, 1, &r);   /* C4 rasten */
+    CHECK(st.initialized == 1 && st.lockedMidi == 60);
+
+    /* 60 ms Silbenpause (12 x 5.33 ms). */
+    feed_dt(&st, 60.0f, 5.33f, 0, 12, &r);
+    CHECK(st.onsetPending == 1);
+    CHECK(st.lockedMidi == 60);
+
+    /* 16 ms C#4-Ueberschwinger am Ansatz (3 x 5.33 ms). */
+    feed_dt(&st, 61.0f, 5.33f, 1, 3, &r);
+    CHECK(st.lockedMidi == 60);
+
+    /* Danach stabile C4-Silbe: Ueberschwinger wird nie uebernommen. */
+    feed_dt(&st, 60.0f, 5.33f, 1, 10, &r);
+    CHECK(st.lockedMidi == 60);
+    CHECK(st.onsetPending == 0);
+}
+
+static void test_h7_note_transition(void)
+{
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    int i, commitBlock = -1;
+
+    printf("H7 - Notenwechsel erst nach 28 ms\n");
+    pl_harmony_init(&st);
+    feed_dt(&st, 60.0f, 100.0f, 1, 1, &r);   /* C4 rasten */
+    CHECK(st.lockedMidi == 60);
+
+    for (i = 0; i < 8; ++i) {
+        feed_dt(&st, 62.0f, 5.33f, 1, 1, &r);   /* D4 */
+        if (commitBlock < 0) {
+            if (st.lockedMidi == 62)
+                commitBlock = i;
+            else
+                CHECK(st.lockedMidi == 60);
+        }
+    }
+    /* Commit beim 6. Block: 6 x 5.33 ms = 32 ms >= 28 ms, davor < 28 ms. */
+    CHECK(commitBlock == 5);
+    CHECK(st.lockedMidi == 62);
+}
+
+static void test_h8_glitch_rejection(void)
+{
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+
+    printf("H8 - Kurzer Glitch mitten in der Note\n");
+    pl_harmony_init(&st);
+    feed_dt(&st, 60.0f, 100.0f, 1, 1, &r);   /* C4 rasten */
+    CHECK(st.lockedMidi == 60);
+
+    /* 16 ms E4-Spike (3 x 5.33 ms), dann zurueck auf C4. */
+    feed_dt(&st, 64.0f, 5.33f, 1, 3, &r);
+    CHECK(st.lockedMidi == 60);
+    feed_dt(&st, 60.0f, 5.33f, 1, 10, &r);
+    CHECK(st.lockedMidi == 60);
+}
+
 int main(void)
 {
     printf("harmony_test: Start\n");
@@ -242,6 +321,9 @@ int main(void)
     test_h3_hysteresis();
     test_h4_tracking();
     test_h5_edges();
+    test_h6_onset_overshoot();
+    test_h7_note_transition();
+    test_h8_glitch_rejection();
 
     if (g_failures == 0) {
         printf("harmony_test: PASS\n");

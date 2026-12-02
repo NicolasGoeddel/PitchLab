@@ -1327,12 +1327,18 @@ int pl_voice_pool_activate_slot(PL_VoicePool* pool, int voice, int note,
 
     vo = &pool->voices[voice];
 
-    /* Idempotent: gleiche Note im gleichen Slot -> nur Ziel nachziehen. */
-    if ((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)
-        && vo->note == note) {
-        vo->factor = factor;
-        vo->pendingFactor = factor;
-        vo->velocity = vel;
+    /* WP-81a Smooth-Fix: eine bereits klingende (oder vorbereitende) Rolle
+     * auch bei GEAENDERTER Zielnote in-place nachziehen. Kein gain-Reset, kein
+     * DSP-Ringpuffer-Reset, kein erneutes Priming: die Stimme bleibt hoerbar
+     * und der neue Faktor folgt der Glide-Glaettung. Ein harter Klick bzw.
+     * eine ~30-ms-Luecke beim diatonischen Notenwechsel entsteht so nicht. */
+    if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING) {
+        vo->note            = note;
+        vo->pendingNote     = -1;
+        vo->factor          = factor;
+        vo->pendingFactor   = factor;
+        vo->velocity        = vel;
+        vo->pendingVelocity = vel;
         return voice;
     }
     if (vo->state == PL_VOICE_STEALING && vo->pendingNote == note) {

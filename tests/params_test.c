@@ -319,9 +319,11 @@ int main(void)
 
         d = pl_params_find("harmonyTrack");
         CHECK(d && d->type == PL_PARAM_CHOICE);
-        CHECK(d && d->nChoices == 2 && d->def == 0.0 && d->automatable == 1);
+        /* WP-81a Smooth-Fix: "Snap to Note" heisst jetzt Choice 1 und ist der
+         * Default; die Indizes bleiben unveraendert (0 = Follow Vibrato). */
+        CHECK(d && d->nChoices == 2 && d->def == 1.0 && d->automatable == 1);
         CHECK(d && strcmp(d->choices[0], "Follow Vibrato") == 0);
-        CHECK(d && strcmp(d->choices[1], "Quantized") == 0);
+        CHECK(d && strcmp(d->choices[1], "Snap to Note") == 0);
         CHECK(pl_params_index_of("harmonyTrack") == PL_PARAM_HARMONY_TRACK);
     }
 

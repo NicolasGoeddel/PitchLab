@@ -39,4 +39,4 @@ formantModel	choice	0	3	0	1	0	POLY_ENGINE	Classic LPC, Default, Nicolas, Nicolas
 harmonyKey	choice	0	11	0	1	1	POLY_ENGINE	C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B
 harmonyScale	choice	0	11	0	1	1	POLY_ENGINE	Major, Natural Minor, Harmonic Minor, Melodic Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Major Pentatonic, Minor Pentatonic, Blues
 harmonyVoicing	choice	0	9	5	1	1	POLY_ENGINE	3rd Above, 3rd Below, 5th / Power, Octave Bass, 3rd + 5th Above, Triad Close, Triad + Bass, Triad Open, 4-Part 7th, Cluster
-harmonyTrack	choice	0	1	0	1	1	POLY_ENGINE	Follow Vibrato, Quantized
+harmonyTrack	choice	0	1	1	1	1	POLY_ENGINE	Follow Vibrato, Snap to Note

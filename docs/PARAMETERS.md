@@ -863,5 +863,5 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `harmonyKey` | choice | - | - | C | ja | C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B | POLY_ENGINE |
 | `harmonyScale` | choice | - | - | Major | ja | Major, Natural Minor, Harmonic Minor, Melodic Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Major Pentatonic, Minor Pentatonic, Blues | POLY_ENGINE |
 | `harmonyVoicing` | choice | - | - | Triad Close | ja | 3rd Above, 3rd Below, 5th / Power, Octave Bass, 3rd + 5th Above, Triad Close, Triad + Bass, Triad Open, 4-Part 7th, Cluster | POLY_ENGINE |
-| `harmonyTrack` | choice | - | - | Follow Vibrato | ja | Follow Vibrato, Quantized | POLY_ENGINE |
+| `harmonyTrack` | choice | - | - | Snap to Note | ja | Follow Vibrato, Snap to Note | POLY_ENGINE |
 <!-- END GENERATED -->

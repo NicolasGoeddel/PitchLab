@@ -37,7 +37,7 @@ static const char* const kHarmonyVoicingChoices[] = {
     "4-Part 7th", "Cluster"
 };
 static const char* const kHarmonyTrackChoices[] =
-    { "Follow Vibrato", "Quantized" };
+    { "Follow Vibrato", "Snap to Note" };
 /* WP-48b: Reihenfolge = Motor-Enum (0 = Vocoder, 1 = PSOLA).
  * Dritter Eintrag (Index 2) = pitch-synchrone FFT-Engine.
  * Vierter Eintrag (Index 3) = WSOLA (Paket D).
@@ -306,9 +306,9 @@ static const PL_ParamDesc kParams[] = {
       "", "Fixed voice-role layout added above and below the sung note.", "Harmony" },
     [PL_PARAM_HARMONY_TRACK] =
     { "harmonyTrack", "Voice Pitch", PL_PARAM_CHOICE,
-      0.0, 1.0, 0.0, 1.0, 1, kHarmonyTrackChoices, 2,
+      0.0, 1.0, 1.0, 1.0, 1, kHarmonyTrackChoices, 2,
       "", "Harmony tracking: Follow Vibrato keeps the singer's expression, "
-          "Quantized locks every voice to equal temperament.", "Harmony" }
+          "Snap to Note locks every voice to exact equal temperament.", "Harmony" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
