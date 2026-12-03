@@ -1156,6 +1156,13 @@ durch, statt zeitlich verschmiert zu werden.
 - **MPE-Out:** Umschaltbarer MIDI-Out-Modus (`Mono Pitch` vs. `MPE All Voices`), der neben der erkannten Eingangs-Tonhöhe auch **alle generierten Harmonie-/Chorstimmen** (inkl. laufendem Pitch-Glide/Vibrato/Humanize-Drift) sauber auf eigenen MPE-Kanälen mit weitem Pitch-Bend ausgibt.
 - **Klärungsbedarf vor der Planung:** MPE-Zone (Lower Zone Kanal 1 Master / 2..16 Member), RPN-0-Pitch-Bend-Range-Handshake, Kanal-Allokation und Voice-Stealing bei 8 Stimmen.
 
+#### WP-88 — SIMD-Performance: Vektorisierte Mathe (`WP-88a`) & SIMD-Real-FFT (`WP-88b`) 🚧
+`Bezug:` Performance §6, `pl_fft`, `sparta_pitch_shift`, `pl_formant` · `Abhängig:` WP-85 · `Risiko:` niedrig · `Live:` hoch
+**Ziel:** Deutlich mehr CPU-Reserve für 8-Stimmen-Chöre (`Vocoder 4096 / 8x` und `Multi-Res 8v / 8x` + Formant-/Beatbox-NN) durch eigenen, portablen C11-SIMD-Code (SSE2 + Laufzeit-AVX2/FMA-Dispatch, kein `-march=native`, kein `-ffast-math`, eigene AGPL-Lizenz).
+- **Step-0-Profil (`N=4096`, pro Hop):** Ohne Cepstrum entfallen ~52 % auf `pl_rfft` und ~41 % auf `atan2f`/`cosf`/`sinf`; mit Cepstrum-Formant entfallen ~44 % auf `pl_formant_estimate` (`logf`/`expf` + 2× `pl_rfft`), ~29 % auf Vocoder-`pl_rfft` und ~23 % auf `atan2f`/`cosf`/`sinf`.
+- **Teil A (`WP-88a`, `docs/PLAN_PACKAGE_WP88A_SIMD_MATH.md`):** Eigenes C11-SIMD-Mathemodul (`pl_simd_math.{h,c}`) für `cart_to_polar` (`sqrtf`+`atan2f`), `polar_to_cart` (`cosf`+`sinf`) sowie `logf`/`expf` im Cepstrum.
+- **Teil B (`WP-88b`, `docs/PLAN_PACKAGE_WP88B_SIMD_RFFT.md`):** Eigene C11-SIMD-Stockham-Radix-4-Real-FFT (`pl_fft_simd.{h,c}`) hinter `pl_rfft_*` für alle Zweierpotenzen (`64..16384`) — beschleunigt Vocoder, Multi-Res, Formant, Pitch-Sync, Beatbox-Bypass und Pitch-Detektor gleichzeitig.
+
 ## 5. Feature-Fahrplan
 
 | Nutzerstory | Pakete | Akzeptanzkriterium |
@@ -1175,6 +1182,7 @@ durch, statt zeitlich verschmiert zu werden.
 | Multi-Res FFT & Phase Vocoder: 4–8-Stimmen-Dropouts / Hop-Burst / Real-FFT — WP-85 ✅️ | WP-85 | Bei Quantum 128 keine Dropouts in `Multi-Res FFT` (4 Stimmen, 4096/4x) und `Phase Vocoder` (8 Stimmen, 2048, Formant Preserve): Hop-Staggering über das volle `[0 .. 7/8]`-Raster, reelle FFT im Vocoder (`pl_rfft`) und A/B-Null mit RMS-/Peak-Gate; offener Backlog: Rauschboden-Boost der Formant-Preserve-Maske (siehe §6). |
 | High-Pitch- & Pfeif-Erkennung bis 4 kHz — WP-86 ⬜ | WP-86 | Oktavstabile Tonhöhenerkennung bis 4000 Hz (`Pitch Max` bis 4 kHz, verifiziert gegen die 3 Pfeif-WAVs), Default `1200 Hz` hält Gesangs-/Bass-Tests bit-identisch. |
 | MPE-Unterstützung (MIDI-In & MIDI-Out aller Stimmen) — WP-87 ⬜ | WP-87 | MPE-In (eigener weiter Pitch-Bend/CC74/Pressure pro Stimme) und optionaler MPE-Out für alle generierten Harmoniestimmen auf eigenen Member-Kanälen. |
+| SIMD-Performance (Mathe + Real-FFT) — WP-88 🚧 | WP-88 | Portable C11-SIMD-Kerne (SSE2 + Laufzeit-AVX2/FMA, kein `-march=native`) für `atan2f`/`sincosf`/`logf`/`expf` (`WP-88a`) und Stockham-Radix-4-`pl_rfft` (`WP-88b`) — deutliche CPU-Senkung für 8-Stimmen-Chöre bei Quantum 128. |
 
 ## 6. Backlog/Später
 
@@ -1323,3 +1331,4 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-85 | Multi-Res FFT & Phase Vocoder: Hop-Burst & Real-FFT | ✅️ | Vocoder, Multi-Res, RT |
 | WP-86 | High-Pitch- & Pfeif-Erkennung bis 4 kHz | ⬜ | `pl_pitch_detect`, WP-62 |
 | WP-87 | MPE-Unterstützung (MIDI-In & MIDI-Out aller Stimmen) | ⬜ | `pl_midi`, Poly, WP-81 |
+| WP-88 | SIMD-Performance (Vektor-Mathe `88a` + SIMD-Real-FFT `88b`) | 🚧 | `pl_fft`, Vocoder, Multi-Res |
