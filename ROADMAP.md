@@ -1114,19 +1114,18 @@ durch, statt zeitlich verschmiert zu werden.
 - **Integration in den Parametervertrag:** Passt sauber als 4. Option in `MIDI Tracking` (`pitchReference`: `Sidechain Root`) plus separatem `Sidechain Offset`-Parameter (Halbtöne), wobei Detektor 2 (`det2`) zusätzlich in diesem MIDI-Modus aktiviert wird (`pl_router`).
 - **Klärungsbedarf vor der Planung:** Verhalten bei stummem `Input 2` (letzten Anker halten vs. Fallback auf `Root Note`), Zusammenspiel von globalem `Pitch Offset` und `Sidechain Offset`.
 
-#### WP-85 — Multi-Res FFT & Phase Vocoder: 4–8-Stimmen-Dropouts, Hop-Burst & geteilte Analyse ⬜
+#### WP-85 — Multi-Res FFT & Phase Vocoder: 4–8-Stimmen-Dropouts, Hop-Burst & Real-FFT 🚧
 `Bezug:` Multi-Res FFT, Phase Vocoder, Poly-Engine, Echtzeit-Last · `Abhängig:` Paket F · `Risiko:` mittel · `Live:` hoch
-**Ziel:** Sowohl `Multi-Res FFT` (4096 / OS 4x) als auch `Phase Vocoder` (FFT 2048, `Formant Preserve`, 8 Stimmen) laufen bei kleinem PipeWire-Quantum (128 Samples = 2,67 ms) ohne Dropouts.
-- **Gemeldete Befunde (2026-12-02):**
-  1. `Multi-Res FFT`: Bei 4 Stimmen, Quantum 128, FFT 4096, OS 4x (8x weniger schlimm), Phase-Lock AN, High-Band Auto, Formant Aus meldet die DSP-Anzeige ~53 %, es treten aber durchgängige Dropouts auf.
-  2. `Phase Vocoder`: Schafft bei `FFT 2048`, `Formant Preserve`, `Beatbox Bypass Off` keine 8 gleichzeitigen Stimmen (z. B. `Big Choir (8v)`).
-- **Ursachen (vor Eingriff per Einzelblock-Profil messen!):**
-  1. **Hop-Burst:** Alle aktiven Stimmen zünden ihre FFT-Frames phasengleich im selben 128-Sample-Block (Spitzenlast > 100 % Budget → Xrun, während der geglättete DSP-Mittelwert unauffällig wirkt).
-  2. **8× redundante Analyse im Phase Vocoder:** Jede `sparta_pitchShift`-Stimme berechnet dieselbe Vorwärts-Analyse-FFT und bei `Formant Preserve` zusätzlich zwei Cepstrum-FFTs pro Frame 8-mal identisch auf demselben Eingangssignal.
-- **Mögliche Hebel (nach Einzelblock-Profil):**
-  1. **Hop-Phase der Stimmen versetzen (Staggering)** (`v * hop / maxVoices`), sodass maximal 1 statt 4–8 große FFTs im selben 128-Sample-Block landen (Peak-Last ÷ N ohne Zusatzlatenz).
-  2. **Gemeinsame Analyse-FFT & Formant-Cepstrum** für alle Stimmen im `Phase Vocoder` (und ggf. Split-Filter in `Multi-Res FFT`), sodass pro Hop nur 1× analysiert und je Stimme nur noch Synthese-IFFT gerechnet wird.
-  3. Header-DSP-Anzeige auf Peak-Hold pro Block (statt nur Mittelwert) prüfen, damit Block-Spitzen sichtbar bleiben.
+**Ziel:** Sowohl `Multi-Res FFT` (4096 / OS 4x) als auch `Phase Vocoder` (FFT 2048/4096, `Formant Preserve`, 8 Stimmen) laufen bei kleinem PipeWire-Quantum (128 Samples = 2,67 ms) ohne Dropouts.
+- **Step-0-Messung (2026-12-03, Release `-O3`, 48 kHz, Quantum 128 = `2667 µs` Budget):**
+  - `Multi-Res 8v FFT=4096 OS=4x Formant=Off`: Mittel `17,2 %` (`460 µs`), **Peak `114,0 %` (`3040 µs`, Xrun!)** — Faktor **6,6×** Spitze/Mittel.
+  - `Multi-Res 8v FFT=4096 OS=4x Formant=Pres`: Mittel `24,3 %` (`649 µs`), **Peak `108,7 %` (`2898 µs`, 3 Xruns!)**.
+  - `Vocoder 8v FFT=2048 OS=4x Formant=Pres`: Mittel `13,8 %` (`367 µs`), p50 `1,6 %` (`44 µs`), **Peak `66,0 %` (`1759 µs`)** — Faktor **4,8×**.
+  - `Vocoder 8v FFT=4096 OS=4x Formant=Pres`: Mittel `13,5 %` (`359 µs`), p50 `1,6 %` (`44 µs`), **Peak `107,0 %` (`2853 µs`, 11 Xruns!)** — Faktor **7,9×**.
+- **Umsetzungsplan (`docs/PLAN_PACKAGE_WP85_HOP_STAGGER_AND_RFFT.md`):**
+  1. **Bit-reversed Hop-Staggering** (`slotOrder = {0,4,2,6,1,5,3,7}`) in `sparta_pitch_shift` + `pl_multires` + `pl_voice_pool` (exakt 0 Samples Latenzänderung, Stimme 0 bleibt `offset=0` → `ab_null` bit-identisch, Peak-Blocklast ÷ 4..7).
+  2. **Real-FFT (`pl_rfft`) im Formant-Cepstrum (`pl_formant.c`)** statt komplexer FFT auf reellem Log-Spektrum (halbiert Cepstrum-FFT-Kosten bei `Formant = Preserve/Flatten`).
+  3. **Peak-Hold-Attack in der Header-DSP-Anzeige** (`PitchLabDpfPlugin.cpp`), damit Einzelblock-Spitzen nicht länger hinter einem trägen 50-ms-Mittelwert verschwinden.
 
 #### WP-86 — High-Pitch- & Pfeif-Erkennung bis 4 kHz ⬜
 `Bezug:` `pl_pitch_detect`, `PL_PARAM_PITCH_MAX_HZ` · `Abhängig:` WP-62 · `Risiko:` mittel · `Live:` hoch
@@ -1282,6 +1281,6 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-82 | Voice-Humanizing (Mikro-Timing, Drift, Onset-Scoop) | ✅️ | Poly, Mix |
 | WP-83 | Multi-Out pro Stimme | ⬜ | DPF, Poly |
 | WP-84 | Sidechain-Anchored MIDI Chords (Input 2 + MIDI) | ⬜ | F3, Poly |
-| WP-85 | Multi-Res FFT & Phase Vocoder: Hop-Burst & geteilte Analyse | ⬜ | Vocoder, Multi-Res, RT |
+| WP-85 | Multi-Res FFT & Phase Vocoder: Hop-Burst & Real-FFT | 🚧 | Vocoder, Multi-Res, RT |
 | WP-86 | High-Pitch- & Pfeif-Erkennung bis 4 kHz | ⬜ | `pl_pitch_detect`, WP-62 |
 | WP-87 | MPE-Unterstützung (MIDI-In & MIDI-Out aller Stimmen) | ⬜ | `pl_midi`, Poly, WP-81 |
