@@ -879,6 +879,185 @@ static void test_h19_choir_melody_dip(void)
     CHECK(jumps == 0);
 }
 
+/* WP-91: klingende Harmonie-Tonhoehe aus Live-Eingang und Faktor. */
+static double out_pitch_midi(float inputMidiF, float factor)
+{
+    return (double)inputMidiF + 12.0 * log((double)factor) / log(2.0);
+}
+
+static void wp91_make_cfg(PL_HarmonyConfig* cfg, uint16_t mask, int chord,
+                          float snap, float glide, PL_HarmonyVoicing voicing)
+{
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->gridMask = mask;
+    cfg->rootPc = 0;
+    cfg->bassPc = -1;
+    cfg->isChordGrid = chord;
+    cfg->voicing = voicing;
+    cfg->snapPct = snap;
+    cfg->glideMs = glide;
+    cfg->maxVoices = PL_MAX_VOICES;
+}
+
+/* Direkter Notenwechsel (kein chromatischer Zwischenschritt). */
+static void wp91_direct_metrics(const PL_HarmonyConfig* cfg, float from,
+                                float to, double* dip, double* blockDrop,
+                                double* finalOut)
+{
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    const float dtMs = 2.67f;
+    double maxOut = -1.0e30, prev = 0.0;
+    int first = 1, i;
+
+    *dip = 0.0;
+    *blockDrop = 0.0;
+    pl_harmony_init(&st);
+    for (i = 0; i < 300; ++i)
+        pl_harmony_resolve_ex(&st, from, cfg, dtMs, 1, &r);
+    for (i = 0; i < 400; ++i) {
+        double o;
+        pl_harmony_resolve_ex(&st, to, cfg, dtMs, 1, &r);
+        o = out_pitch_midi(to, r.factor[0]);
+        if (first) {
+            maxOut = o;
+            first = 0;
+        } else {
+            if (o > maxOut) maxOut = o;
+            if (maxOut - o > *dip) *dip = maxOut - o;
+            if (prev - o > *blockDrop) *blockDrop = prev - o;
+        }
+        prev = o;
+    }
+    if (finalOut != NULL)
+        *finalOut = prev;
+}
+
+/* Langsames chromatisches Glissando D3 -> E4 (0,02 HT pro 2,67-ms-Block). */
+static void wp91_gliss_metrics(const PL_HarmonyConfig* cfg, double* dip,
+                               double* blockDrop)
+{
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    const float dtMs = 2.67f;
+    double maxOut = -1.0e30, prev = 0.0;
+    int first = 1, i;
+
+    *dip = 0.0;
+    *blockDrop = 0.0;
+    pl_harmony_init(&st);
+    for (i = 0; i < 300; ++i)
+        pl_harmony_resolve_ex(&st, 50.0f, cfg, dtMs, 1, &r);
+    for (i = 0; i <= 700; ++i) {
+        const float m = 50.0f + 0.02f * (float)i;
+        double o;
+        pl_harmony_resolve_ex(&st, m, cfg, dtMs, 1, &r);
+        o = out_pitch_midi(m, r.factor[0]);
+        if (first) {
+            maxOut = o;
+            first = 0;
+        } else {
+            if (o > maxOut) maxOut = o;
+            if (maxOut - o > *dip) *dip = maxOut - o;
+            if (prev - o > *blockDrop) *blockDrop = prev - o;
+        }
+        prev = o;
+    }
+}
+
+static void test_h20_wp91_scale_glide(void)
+{
+    const uint16_t cMajor = mask_bits(0, 2, 4, 5, 7, 9, 11);
+    const uint16_t cTriad = (uint16_t)((1u << 0) | (1u << 4) | (1u << 7));
+    PL_HarmonyConfig cfg;
+    double dip, blockDrop, finalOut, maxAbove, oldTarget;
+    int i, si, gi, committed;
+
+    printf("H20 - WP-91: Scale-Glide ohne Rueckwaerts-Schlenker\n");
+
+    /* 1) Gleiches diatonisches Intervall (Terz darunter bleibt -3 HT):
+     *    direkter Notenwechsel C4->D4 und F4->G4, Snap 0/50 %, Glide 0/80 ms. */
+    {
+        const float snaps[2] = { 0.0f, 50.0f };
+        const float glides[2] = { 0.0f, 80.0f };
+        for (si = 0; si < 2; ++si) {
+            for (gi = 0; gi < 2; ++gi) {
+                wp91_make_cfg(&cfg, cMajor, 0, snaps[si], glides[gi],
+                              PL_HVOICE_THIRD_BELOW);
+                wp91_direct_metrics(&cfg, 60.0f, 62.0f, &dip, &blockDrop, NULL);
+                CHECK(dip < 0.02 && blockDrop < 0.02);
+                wp91_direct_metrics(&cfg, 65.0f, 67.0f, &dip, &blockDrop, NULL);
+                CHECK(dip < 0.02 && blockDrop < 0.02);
+            }
+        }
+    }
+
+    /* 2) Volles C-Dur-Glissando D3 -> E4 inkl. Terzwechsel (-3 <-> -4 HT).
+     *    Der Intervallwechsel selbst verursacht einen kleinen, musikalisch
+     *    gewollten Hoehenversatz; entscheidend ist der verschwundene
+     *    instantane Sprung (vorher ~0.98 HT pro Block). */
+    wp91_make_cfg(&cfg, cMajor, 0, 0.0f, 0.0f, PL_HVOICE_THIRD_BELOW);
+    wp91_gliss_metrics(&cfg, &dip, &blockDrop);
+    printf("  (gliss snap 0/glide 0: dip %.3f, block %.3f)\n", dip, blockDrop);
+    CHECK(dip < 0.60 && blockDrop < 0.12);
+
+    wp91_make_cfg(&cfg, cMajor, 0, 0.0f, 80.0f, PL_HVOICE_THIRD_BELOW);
+    wp91_gliss_metrics(&cfg, &dip, &blockDrop);
+    printf("  (gliss snap 0/glide 80: dip %.3f, block %.3f)\n", dip, blockDrop);
+    CHECK(dip < 0.15 && blockDrop < 0.03);
+
+    wp91_make_cfg(&cfg, cMajor, 0, 50.0f, 0.0f, PL_HVOICE_THIRD_BELOW);
+    wp91_gliss_metrics(&cfg, &dip, &blockDrop);
+    printf("  (gliss snap 50/glide 0: dip %.3f, block %.3f)\n", dip, blockDrop);
+    CHECK(dip < 0.32 && blockDrop < 0.12);
+
+    wp91_make_cfg(&cfg, cMajor, 0, 50.0f, 80.0f, PL_HVOICE_THIRD_BELOW);
+    wp91_gliss_metrics(&cfg, &dip, &blockDrop);
+    printf("  (gliss snap 50/glide 80: dip %.3f, block %.3f)\n", dip, blockDrop);
+    CHECK(dip < 0.05 && blockDrop < 0.03);
+
+    /* 3) Weiter Melodiesprung C4 -> G4 mit Snap 100 %: kein Zacken, und die
+     *    Stimme landet exakt auf dem diatonischen Terz-Ziel E4. */
+    wp91_make_cfg(&cfg, cMajor, 0, 100.0f, 0.0f, PL_HVOICE_THIRD_BELOW);
+    wp91_direct_metrics(&cfg, 60.0f, 67.0f, &dip, &blockDrop, &finalOut);
+    printf("  (leap snap 100: dip %.3f, final %.3f)\n", dip, finalOut);
+    CHECK(dip < 0.05 && blockDrop < 0.05);
+    CHECK(close_enough(finalOut, 64.0, 1e-3));
+
+    /* 4) MIDI Chord unveraendert: die +-1-HT-Klemme bleibt aktiv, damit ein
+     *    weiter Sprung die statische Akkordstimme waehrend der Entprellung
+     *    nicht vom Akkord zieht. */
+    wp91_make_cfg(&cfg, cTriad, 1, 50.0f, 0.0f, PL_HVOICE_THIRD_BELOW);
+    {
+        PL_HarmonyState st;
+        PL_HarmonyResult r;
+        const float dtMs = 2.67f;
+        committed = 0;
+        maxAbove = -1.0e9;
+        pl_harmony_init(&st);
+        for (i = 0; i < 300; ++i)
+            pl_harmony_resolve_ex(&st, 60.0f, &cfg, dtMs, 1, &r);
+        oldTarget = (double)r.targetMidi[0];
+        for (i = 0; i < 300; ++i) {
+            double o;
+            pl_harmony_resolve_ex(&st, 67.0f, &cfg, dtMs, 1, &r);
+            if (st.lockedMidi == 60) {
+                o = out_pitch_midi(67.0f, r.factor[0]);
+                if (o - oldTarget > maxAbove)
+                    maxAbove = o - oldTarget;
+            } else {
+                committed = 1;
+            }
+        }
+        CHECK(committed == 1);
+        CHECK(maxAbove > 0.05);      /* Klemme greift (ohne Klemme ~3.5 HT) */
+        CHECK(maxAbove <= 1.05);     /* hoechstens +-1 HT */
+        CHECK(isfinite(r.factor[0]));
+        CHECK((cTriad & (uint16_t)(1u << (((r.targetMidi[0] % 12) + 12) % 12)))
+              != 0);
+    }
+}
+
 int main(void)
 {
     printf("harmony_test: Start\n");
@@ -901,6 +1080,7 @@ int main(void)
     test_h17_octave_range();
     test_h18_choir_motion();
     test_h19_choir_melody_dip();
+    test_h20_wp91_scale_glide();
 
     if (g_failures == 0) {
         printf("harmony_test: PASS\n");

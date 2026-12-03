@@ -8,6 +8,55 @@
 
 ---
 
+## WP-91 — Scale-Glide-Schlenker-Fix & Pitch-Min/Max-UI-Markierungen (2026-12-03) ✅️
+
+Umgesetzt auf `feat/package-wp91-harmony-glide-and-pitch-bounds-ui`.
+
+**Was sich beim Hören/Bedienen ändert:** Im `Scale`-Modus mit `Pitch Snap < 100 %`
+gleitet die Harmoniestimme an Tonstufen-Grenzen ohne das kurze Durchsacken
+(„Schlenker") — auch bei langsamen Glissandi und weiten Melodiesprüngen. Im
+DPF-Fenster zeigen `Pitch & Piano` (horizontal) und `Spectrum & Formant`
+(vertikal) die aktiven Erkennungsgrenzen `Pitch Min`/`Pitch Max` als dezente
+Linien mit leicht abgedunkelten Sperrbereichen; das kostet 0 % Audio-CPU und
+fängt keine Mausklicks ab.
+
+**Mechanik (kurz):**
+1. **Teil A — geglättete Bezugsnote:** `PL_HarmonyState` führt jetzt
+   `smoothLockedMidi`; sie läuft mit exakt derselben Einpol-Zeitkonstante wie
+   `smoothTargetMidi` (Minimum 22 ms). `dev = input − smoothLocked` springt bei
+   einem Rasterschritt nicht mehr hart. Im `Scale`-Modus bleibt `dev` bewusst
+   ungeklemmt (Glissando und Sprung tragen die Stimme sauber); im `MIDI Chord`
+   bleibt die ±1-Halbton-Klemme gegen statische Akkordstimmen. `Snap ≥ 99,5 %`
+   setzt`keptDev` weiterhin bit-identisch auf 0.
+2. **Teil B — Overlay:** `DpfVizStage::computePitchBounds()` wandelt
+   `Pitch Min/Max` mit A4-Referenz (Fallback 440 Hz) in Frakton-MIDI und
+   Log-Frequenz-Positionen, klemmt auf die sichtbare Achse und ordnet
+   vertauschte Grenzen. Beide Tabs zeichnen die Grenzen vor den Kurven; es
+   entstehen keine ImGui-Items, der Multi-Res-Split-Drag bleibt unberührt.
+
+**Messung Teil A** (`dtMs = 2,67`, Terz darunter, C-Dur; Wegwerf-Protokoll
+`tmp/proto_h20.c`):
+
+| Szenario | alt | neu |
+|---|---:|---:|
+| Direktwechsel C4→D4 / F4→G4 (gleiches Intervall, Snap 0/50 %, Glide 0/80) | 0,27–0,93 HT | **0,000 HT** |
+| Glissando D3→E4, Snap 0 %, Glide 0: Gesamt / pro Block | 0,98 / 0,98 HT | **0,538 / 0,094 HT** |
+| Glissando D3→E4, Snap 0 %, Glide 80: Gesamt / pro Block | 0,97 / 0,97 HT | **0,105 / 0,014 HT** |
+| Glissando D3→E4, Snap 50 %, Glide 0: Gesamt / pro Block | 0,49 / 0,49 HT | **0,268 / 0,047 HT** |
+| Glissando D3→E4, Snap 50 %, Glide 80: Gesamt / pro Block | 0,48 / 0,48 HT | **0,017 / 0,004 HT** |
+
+Die verbleibende Gesamt-Restsenke bei Glide 0 entsteht musikalisch durch den
+Intervallwechsel kleine ↔ große Terz (±1 HT); das 22-ms-Minimum bleibt
+unangetastet.
+
+**Gates:** `harmony_test` H20 (Direktwechsel < 0,02 HT, Glissando-Schwellen wie
+oben, Snap 100 % und `MIDI Chord` unverändert) sowie H1–H19 grün; `ab_null`,
+`offline_render`, `instance_render`, `router`, `factor_source` grün; `make dpf`
+(Release) baut; `dpf_adapter` und `dpf_viz` V1–V4 grün; ASan+UBSan für
+`pl_harmony_test` und `pl_dpf_viz_test` ohne Befund; `git diff -- tests/baseline/`
+leer; keine Host-Parameter geändert (`pl_params.*`, `PARAMETERS.md`,
+`params_golden.txt` unberührt).
+
 ## WP-90b — Pitch-adaptives Cepstrum für hohe Stimmen (2026-12-03) ✅️
 
 Umgesetzt gemäß [`PLAN_WP90B_ADAPTIVE_CEPSTRUM.md`](PLAN_WP90B_ADAPTIVE_CEPSTRUM.md)

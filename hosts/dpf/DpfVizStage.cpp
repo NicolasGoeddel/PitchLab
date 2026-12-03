@@ -134,6 +134,40 @@ void drawSpectrumCurve(ImDrawList* dl, const float* db,
 
 } // namespace
 
+/* WP-91: pure Pitch Min/Max geometry (see header). Clamps to the visible
+ * log-frequency axis, swaps reversed bounds and falls back to A4 = 440 Hz. */
+DpfVizStage::PitchBounds DpfVizStage::computePitchBounds(float minHz,
+                                                         float maxHz,
+                                                         float a4)
+{
+    PitchBounds pb {};
+    pb.valid = true;
+
+    if (!std::isfinite(a4) || a4 <= 0.0f)
+        a4 = 440.0f;
+    if (!std::isfinite(minHz))
+        minHz = kFMin;
+    if (!std::isfinite(maxHz))
+        maxHz = kFMax;
+    if (minHz > maxHz)
+    {
+        const float tmp = minHz;
+        minHz = maxHz;
+        maxHz = tmp;
+    }
+
+    pb.minHz = clampf(minHz, kFMin, kFMax);
+    pb.maxHz = clampf(maxHz, kFMin, kFMax);
+    if (pb.minHz > pb.maxHz)
+        pb.minHz = pb.maxHz;
+
+    pb.minMidi = 69.0f + 12.0f * std::log2(pb.minHz / a4);
+    pb.maxMidi = 69.0f + 12.0f * std::log2(pb.maxHz / a4);
+    pb.minFrac = std::log(pb.minHz / kFMin) / std::log(kFMax / kFMin);
+    pb.maxFrac = std::log(pb.maxHz / kFMin) / std::log(kFMax / kFMin);
+    return pb;
+}
+
 DpfVizStage::DpfVizStage()
 {
     for (int b = 0; b < kBins; ++b)
@@ -1147,6 +1181,48 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         return trr.y + (1.0f - tt) * trr.h;
     };
 
+    /* WP-91: Pitch Min/Max recognition bounds. Drawn first so every live
+     * curve sits on top; regions outside the detector window are softly
+     * dimmed. Only a hint, never an input target. */
+    {
+        const PitchBounds pb = computePitchBounds(
+            host.vizParam(PL_PARAM_PITCH_MIN_HZ),
+            host.vizParam(PL_PARAM_PITCH_MAX_HZ),
+            static_cast<float>(a4 > 0.0 ? a4 : 440.0));
+        const float yHi = midiValY(pb.maxMidi);   /* higher pitch -> smaller y */
+        const float yLo = midiValY(pb.minMidi);
+        const ImU32 dimCol = IM_COL32(0x00, 0x00, 0x00, 0x3A);
+        if (yHi > traceTop)
+        {
+            const float y1 = std::min(yHi, traceBottom);
+            if (y1 > traceTop)
+                dl->AddRectFilled(ImVec2(trr.x, traceTop),
+                                  ImVec2(trr.x + trr.w, y1), dimCol);
+        }
+        if (yLo < traceBottom)
+        {
+            const float y0 = std::max(yLo, traceTop);
+            if (y0 < traceBottom)
+                dl->AddRectFilled(ImVec2(trr.x, y0),
+                                  ImVec2(trr.x + trr.w, traceBottom), dimCol);
+        }
+        auto boundary = [&](float y, const char* label, float dy) {
+            if (y < traceTop || y > traceBottom)
+                return;
+            for (float x = trr.x; x < trr.x + trr.w; x += 14.0f)
+                dl->AddLine(ImVec2(x, y),
+                            ImVec2(std::min(x + 6.0f, trr.x + trr.w), y),
+                            ac(t.textMuted, 0.50f), 1.0f);
+            textRight(dl, ImVec2(trr.x + trr.w - 6.0f, y + dy),
+                      t.textSecond, label, 9.0f, monoFont());
+        };
+        char loLabel[32], hiLabel[32];
+        std::snprintf(loLabel, sizeof(loLabel), "Min %.0f Hz", pb.minHz);
+        std::snprintf(hiLabel, sizeof(hiLabel), "Max %.0f Hz", pb.maxHz);
+        boundary(yHi, hiLabel, -11.0f);   /* Max label above the line */
+        boundary(yLo, loLabel, 3.0f);     /* Min label below the line */
+    }
+
     /* Raw played MIDI keys as subtle amber steps (behind the live curves). */
     if (showPitchMidi_)
     {
@@ -1396,6 +1472,36 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
                       ac(t.amber, 0.16f), ac(t.amber, 0.55f), 18.0f);
             }
         }
+    }
+
+    /* WP-91: Pitch Min/Max recognition bounds on the log-f axis. Drawn
+     * behind the spectrum/formant curves and the Multi-Res handle. Adds no
+     * ImGui item, so it can never capture mouse input or the split drag. */
+    {
+        const PitchBounds pb = computePitchBounds(
+            host.vizParam(PL_PARAM_PITCH_MIN_HZ),
+            host.vizParam(PL_PARAM_PITCH_MAX_HZ),
+            host.vizParam(PL_PARAM_A4));
+        const float xLo = r.x + pb.minFrac * r.w;
+        const float xHi = r.x + pb.maxFrac * r.w;
+        const ImU32 dimCol = IM_COL32(0x00, 0x00, 0x00, 0x3A);
+        if (xLo > r.x + 0.5f)
+            dl->AddRectFilled(ImVec2(r.x, r.y), ImVec2(xLo, r.y + r.h), dimCol);
+        if (xHi < r.x + r.w - 0.5f)
+            dl->AddRectFilled(ImVec2(xHi, r.y), ImVec2(r.x + r.w, r.y + r.h),
+                              dimCol);
+        auto vBoundary = [&](float x, const char* label, float dx) {
+            if (x < r.x || x > r.x + r.w)
+                return;
+            for (float y = r.y; y < r.y + r.h; y += 14.0f)
+                dl->AddLine(ImVec2(x, y),
+                            ImVec2(x, std::min(y + 6.0f, r.y + r.h)),
+                            ac(t.textMuted, 0.50f), 1.0f);
+            text(dl, ImVec2(x + dx, r.y + 4.0f), t.textSecond, label, 9.0f,
+                 monoFont());
+        };
+        vBoundary(xLo, "Min", 3.0f);
+        vBoundary(xHi, "Max", -textWidth("Max", 9.0f, monoFont()) - 3.0f);
     }
 
     if (haveSpectrum_)

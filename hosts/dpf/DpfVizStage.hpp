@@ -54,6 +54,23 @@ public:
     int  tab() const { return tab_; }
     void setTab(int t);
 
+    /* WP-91: Pitch Min/Max overlay geometry. Pure function so the headless
+     * test can verify clamping, monotonicity and parameter tracking without a
+     * GL context. `minFrac`/`maxFrac` are log-frequency positions 0..1 over
+     * the spectrum x-axis (kFMin..kFMax); `minMidi`/`maxMidi` are fractional
+     * MIDI notes at the given A4 reference. A4 <= 0 falls back to 440 Hz. */
+    struct PitchBounds
+    {
+        bool  valid;
+        float minHz;
+        float maxHz;
+        float minMidi;
+        float maxMidi;
+        float minFrac;
+        float maxFrac;
+    };
+    static PitchBounds computePitchBounds(float minHz, float maxHz, float a4);
+
 private:
     struct PitchSample
     {

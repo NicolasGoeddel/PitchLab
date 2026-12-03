@@ -385,6 +385,7 @@ void pl_harmony_init(PL_HarmonyState* st)
         st->smoothTargetMidi[v] = -1.0f;
     }
     st->slowDrift = 0.0f;
+    st->smoothLockedMidi = -1.0f;
     st->prevGridMask = 0;
     st->prevBassPc = -1;
     st->prevRevoiceLocked = -1;
@@ -886,20 +887,47 @@ static void resolve_targets(PL_HarmonyState* st, float inputMidiF, int locked,
  * Melodiesprung vor dem Entprell-Commit keinen Zacken (der Faktor folgt der
  * neuen Eingangshoehe sofort, die klingende Chornote bleibt stehen), und der
  * Wechsel zwischen zwei Chornoten gleitet trotzdem klickfrei.
+ *
+ * WP-91: Auch die gerastete Bezugsnote laeuft mit derselben Zeitkonstante
+ * (`st->smoothLockedMidi`). Ein Skalenschritt aendert dann `inputMidiF -
+ * smoothLocked` nicht mehr schlagartig; der Rueckwaerts-Schlenker an jeder
+ * Tonstufen-Grenze verschwindet. Im Scale-Modus wird `dev` bewusst NICHT auf
+ * +-1 HT geklemmt, damit sowohl langsame Glissandi als auch weite Sprünge die
+ * Stimme sauber tragen. Im MIDI-Chord-Modus bleibt die +-1-HT-Klemme, damit
+ * statische Akkordstimmen waehrend der Entprellung nicht vom Akkord gezogen
+ * werden.
  */
 static void apply_live_factors(PL_HarmonyState* st, float inputMidiF,
                                int locked, const PL_HarmonyConfig* cfg,
                                float dtMs, PL_HarmonyResult* out)
 {
-    float dev, devAfterPull, keptDev, snap01;
+    float dev, devAfterPull, keptDev, snap01, smoothLocked;
     const float effTargetGlideMs =
         (cfg->glideMs > 22.0f) ? cfg->glideMs : 22.0f;
     int v;
 
-    /* Pitch Snap/Pull: dev = Abweichung der Stimme von der gerasteten Note. */
-    dev = inputMidiF - (float)locked;
-    if (dev > 1.0f) dev = 1.0f;
-    if (dev < -1.0f) dev = -1.0f;
+    /* WP-91: Bezugsnote mit exakt derselben Einpol-Glaettung wie das Ziel. */
+    if (st == NULL) {
+        smoothLocked = (float)locked;
+    } else {
+        if (st->smoothLockedMidi < 0.0f || dtMs <= 0.0f) {
+            /* Kalter Start: Bezugsnote sofort setzen. */
+            st->smoothLockedMidi = (float)locked;
+        } else {
+            const float a = 1.0f - expf(-dtMs / effTargetGlideMs);
+            st->smoothLockedMidi += ((float)locked - st->smoothLockedMidi) * a;
+        }
+        smoothLocked = st->smoothLockedMidi;
+    }
+
+    /* Pitch Snap/Pull: dev = Abweichung der Stimme von der Bezugsnote. */
+    dev = inputMidiF - smoothLocked;
+    if (cfg->isChordGrid != 0) {
+        /* MIDI Chord: grosse Melodiespruenge duerfen statische Akkord-
+         * stimmen waehrend der Entprellung nicht aus dem Akkord ziehen. */
+        if (dev > 1.0f) dev = 1.0f;
+        if (dev < -1.0f) dev = -1.0f;
+    }
     devAfterPull = dev;
     if (cfg->pullSec > 0.02f && dtMs > 0.0f && st != NULL) {
         const float dtSec = dtMs * 0.001f;

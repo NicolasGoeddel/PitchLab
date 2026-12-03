@@ -1181,12 +1181,13 @@ durch, statt zeitlich verschmiert zu werden.
 - **Gate:** `P7` (Glättung C4–A5 `< 3 dB`, Fallback-Bit-Identität, Deque-Bit-Identität, G4-End-to-End unter RT-Guard), `dpf_viz` V3/V3b, ASan/UBSan grün, `tests/baseline/` unverändert.
 - **Umgesetzt (2026-12-03, `feat/package-wp90b-adaptive-cepstrum`):** `pl_formant_set_f0()`/`pl_formant_get_f0()` mit adaptiver Geometrie und O(1)-Schnellpfad, vorallokierter O(N)-Deque-Max-Filter, `sparta_pitchShift_setDetectedF0()` plus Reset, Verdrahtung im Poly-Vocoder-Pfad und in `DpfVizStage`. Reale Stimmen (Scratch, N=4096): Tal-Einbruch `Chest 7,11→0,00`, `E4 32,65→3,62`, `Vowel A 36,02→2,49`, `G4 48,47→1,82`, `Head 45,54→6,67 dB`; `f0 = 0`/`Ignore` bit-identisch; `tests/baseline/` leer.
 
-#### WP-91 — Scale-Glide-Schlenker-Fix & Pitch-Min/Max-UI-Markierungen ⬜
+#### WP-91 — Scale-Glide-Schlenker-Fix & Pitch-Min/Max-UI-Markierungen ✅️
 `Bezug:` `pl_harmony`, `DpfVizStage` · `Abhängig:` WP-81e, WP-86, WP-89 · `Risiko:` niedrig · `Live:` hoch
 **Ziel:** Zwei kompakte Praxis-Verbesserungen ohne neue Host-Parameter:
 - **Teil A — Harmonizer-Glide ohne Schlenker (`pl_harmony.{h,c}`):** Bei `Pitch Snap < 100 %` im `Scale`-Modus gleitet die gerastete Bezugsnote (`smoothLockedMidi`) mit derselben Zeitkonstante wie `smoothTargetMidi`, statt hart zu springen. Dadurch verschwindet das kurze Durchsacken („Schlenker“) an jeder Tonstufen-Grenze — sowohl bei langsamen Glides als auch über Tonsprünge hinweg. `Snap = 100 %` und `MIDI Chord` (mit ±1-HT-Schutz) bleiben stabil.
 - **Teil B — Pitch-Min/Max-Markierungen (`DpfVizStage.cpp`):** Im `Pitch & Piano`-Tab (horizontal) und `Spectrum & Formant`-Tab (vertikal) werden die aktiven Erkennungsgrenzen `PL_PARAM_PITCH_MIN_HZ` und `PL_PARAM_PITCH_MAX_HZ` als dezente Linien plus leicht abgedunkelte Bereiche außerhalb des Erkennungsfensters eingezeichnet (0 % Audio-CPU).
 - **Gate:** Neue Tests in `harmony` (monotoner Scale-Glide ohne Rückwärts-Schlenker bei `Snap 0 %` & `50 %`, Sprung-Test, `Snap 100 %` / `Chord` unverändert) und `dpf_viz` (Grenzpositionen aus `PL_PARAM_PITCH_MIN_HZ`/`MAX_HZ`), ASan/UBSan grün, `tests/baseline/` unverändert.
+- **Umgesetzt (2026-12-03, `feat/package-wp91-harmony-glide-and-pitch-bounds-ui`):** `smoothLockedMidi` mit identischem 22-ms-Einpol-Filter wie `smoothTargetMidi`; Scale ohne `dev`-Klemme, MIDI Chord mit ±1-HT-Klemme, `Snap ≥ 99,5 %` bit-identisch. Direktwechsel gleiches Intervall **0,27–0,93 → 0,000 HT**; Glissando D3→E4 Snap 0/Glide 0 **0,98 → 0,538 HT** Gesamt bzw. **0,98 → 0,094 HT** pro Block, Snap 0/Glide 80 **0,97 → 0,105 / 0,014 HT**, Snap 50/Glide 0 **0,49 → 0,268 / 0,047 HT**, Snap 50/Glide 80 **0,48 → 0,017 / 0,004 HT**. `DpfVizStage` zeichnet `Pitch Min/Max` in beiden Tabs (0 % Audio-CPU, keine Maus-Items); headless `dpf_viz` V4 prüft Klemmen, Monotonie und Parameterfolge.
 
 ## 5. Feature-Fahrplan
 
@@ -1211,7 +1212,7 @@ durch, statt zeitlich verschmiert zu werden.
 | DPF Spectrum & Formant UI-Polish — WP-89 ✅️ | WP-89 | Split-Linie (Multi-Res) löst beim Loslassen und klebt nicht am Cursor (`vizBeginEdit`/`vizEndEdit` 1:1, höchstens ein `vizSetParam` pro Frame, sauberer Abschluss bei Motor-/Tabwechsel); `Src-k64`/`NN-k64` blenden bei `activeVoices == 0` weich aus, auch wenn das Mikrofon weitersingt; im Phase Vocoder zeichnet der Analyzer die Cepstrum-Hülle per UI-Thread-`pl_formant_estimate()` auf der vorhandenen 2048er-FFT (0 % Audio-CPU, keine NN-Kurve). Neuer headless Test `dpf_viz` (V1–V3), 0 DSP-/Latenz-/Golden-Änderungen. |
 | Phase-Vocoder-Formant beim Tiefpitchen — WP-90 ✅️ | WP-90 | Sauberer, voller Klang beim Nach-unten-Pitchen im Phase Vocoder (`Formant = Preserve`) ohne +80/+123-dB-Rauschboden-Verstärkung (Gewinn jetzt pegeltreu, `MAX_BOOST 500`), höhere Teilton-Schärfe auf realem Gesang (`M5 20,99 dB`) und stabile, nicht-bistabile Formant-Erhaltung (`1e-9` → `1,54e-5`). Tiefton-Regal gegen hohlen Bass, weiche harmonische Maske; `Ignore` bit-identisch. |
 | Pitch-adaptives Cepstrum für hohe Stimmen — WP-90b ✅️ | WP-90b | Automatische Anpassung von Cepstrum-Lifter und Max-Filter an `f0` ab ~140 Hz (kein neuer Parameter, bit-identischer Fallback bei `f0 = 0` / tiefen Stimmen), O(N)-Deque-Max-Filter und synchrone UI-Anzeige in `DpfVizStage`; schließt die 30–44-dB-Oberton-Täler bei C4/G4/Kopfstimme auf `< 4,0 dB` (real gemessen 0,0–6,7 dB je Frame). |
-| Harmonizer-Glide-Fix & Pitch-Min/Max-UI-Markierungen — WP-91 ⬜ | WP-91 | Schlenkerfreier Scale-Glide bei `Pitch Snap < 100 %` durch synchron geglättete Bezugsnote (`smoothLockedMidi`) sowie dezente `Pitch Min/Max`-Grenzlinien und Sperrbereichs-Abdunklung in Piano Roll & Spektrum (`DpfVizStage`). |
+| Harmonizer-Glide-Fix & Pitch-Min/Max-UI-Markierungen — WP-91 ✅️ | WP-91 | Schlenkerfreier Scale-Glide bei `Pitch Snap < 100 %` durch synchron geglättete Bezugsnote (`smoothLockedMidi`) sowie dezente `Pitch Min/Max`-Grenzlinien und Sperrbereichs-Abdunklung in Piano Roll & Spektrum (`DpfVizStage`). |
 
 ## 6. Backlog/Später
 
@@ -1382,4 +1383,4 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-89 | DPF Spectrum & Formant UI-Polish (Split-Drag, activeVoices-Fade, Cepstrum im Vocoder) | ✅️ | DPF-UI, Analyzer |
 | WP-90 | Phase-Vocoder-Formant beim Tiefpitchen (Rauschboden & Teilton-Schärfe) | ✅️ | `sparta_pitch_shift`, `pl_formant`, §6 |
 | WP-90b | Pitch-adaptiver Cepstrum-Lifter & O(N)-Max-Filter für hohe Stimmen | ✅️ | `pl_formant`, `sparta_pitch_shift`, `pl_poly_engine`, `DpfVizStage` |
-| WP-91 | Scale-Glide-Schlenker-Fix & Pitch-Min/Max-UI-Markierungen | ⬜ | `pl_harmony`, `DpfVizStage` |
+| WP-91 | Scale-Glide-Schlenker-Fix & Pitch-Min/Max-UI-Markierungen | ✅️ | `pl_harmony`, `DpfVizStage` |

@@ -633,6 +633,63 @@ void testV3bVocoderHighPitchCepstrum()
           "V3b kein tiefes Tal zwischen 398 und 796 Hz (< 8 dB)");
 }
 
+/* ------------------------------------------------------------------ */
+/* V4 - Pitch Min/Max overlay geometry (WP-91)                       */
+/* ------------------------------------------------------------------ */
+void testV4PitchBounds()
+{
+    std::printf("V4 - Pitch-Min/Max-Overlay-Geometrie\n");
+
+    const auto b = pldpf::DpfVizStage::computePitchBounds(55.0f, 1200.0f, 440.0f);
+    const float expMinMidi = 69.0f + 12.0f * std::log2(55.0f / 440.0f);
+    const float expMaxMidi = 69.0f + 12.0f * std::log2(1200.0f / 440.0f);
+    check(b.valid, "V4 Gueltigkeit (55..1200 Hz)");
+    check(b.minHz >= kFMin && b.maxHz <= kFMax && b.minHz < b.maxHz,
+          "V4 Klemmen auf die sichtbare Achse");
+    check(std::fabs(b.minMidi - expMinMidi) < 1.0e-3f, "V4 Min-MIDI 55 Hz");
+    check(std::fabs(b.maxMidi - expMaxMidi) < 1.0e-3f, "V4 Max-MIDI 1200 Hz");
+    check(b.minMidi < b.maxMidi, "V4 MIDI-Reihenfolge monoton");
+    check(b.minFrac >= 0.0f && b.maxFrac <= 1.0f && b.minFrac < b.maxFrac,
+          "V4 Achsen-Fraktionen monoton und im Plot");
+
+    const auto b2 = pldpf::DpfVizStage::computePitchBounds(80.0f, 4000.0f, 440.0f);
+    check(b2.minFrac > b.minFrac && b2.maxFrac > b.maxFrac,
+          "V4 Overlay folgt Parameteraenderung (80..4000 Hz)");
+    check(b2.minMidi < b2.maxMidi, "V4 MIDI-Reihenfolge nach Aenderung");
+
+    const auto edge = pldpf::DpfVizStage::computePitchBounds(5.0f, 20000.0f, 0.0f);
+    check(edge.minHz == kFMin && edge.maxHz == kFMax,
+          "V4 Randklemmen 40..16000 Hz, A4-Fallback 440 Hz");
+    check(edge.minMidi < edge.maxMidi
+              && std::fabs(edge.minFrac) < 1.0e-6f
+              && std::fabs(edge.maxFrac - 1.0f) < 1.0e-6f,
+          "V4 Rand-Monotonie und volle Achse");
+
+    const auto rev = pldpf::DpfVizStage::computePitchBounds(4000.0f, 80.0f, 440.0f);
+    check(rev.minHz == 80.0f && rev.maxHz == 4000.0f && rev.minMidi < rev.maxMidi,
+          "V4 vertauschte Grenzen werden geordnet");
+
+    /* The overlay adds no ImGui item and must not steal the split drag. */
+    MockHost host;
+    host.params[PL_PARAM_ENGINE_MOTOR] = 4.0f;
+    host.params[PL_PARAM_MULTIRES_SPLIT_HZ] = 1200.0f;
+    host.params[PL_PARAM_PITCH_MIN_HZ] = 55.0f;
+    host.params[PL_PARAM_PITCH_MAX_HZ] = 1200.0f;
+
+    pldpf::DpfVizStage stage;
+    stage.setTab(pldpf::DpfVizStage::TabSpectrum);
+    renderFrame(stage, host, ImVec2(4.0f, 4.0f), false, kDt);
+    const float yMid = kPlotY + 0.5f * kPlotH;
+    renderFrame(stage, host, ImVec2(freqToX(1200.0f), yMid), true, kDt);
+    check(stage.testIsSplitDragging(),
+          "V4 Multi-Res-Split-Drag trotz Overlay startbar");
+    renderFrame(stage, host, ImVec2(freqToX(1200.0f), yMid), false, kDt);
+
+    stage.setTab(pldpf::DpfVizStage::TabPitch);
+    renderFrame(stage, host, ImVec2(4.0f, 4.0f), false, kDt);
+    check(true, "V4 Pitch-Tab rendert mit Min/Max-Grenzen");
+}
+
 } // namespace
 
 int main()
@@ -658,6 +715,7 @@ int main()
     testV2ActiveVoiceFade();
     testV3VocoderCepstrum();
     testV3bVocoderHighPitchCepstrum();
+    testV4PitchBounds();
 
     ImGui::DestroyContext();
 

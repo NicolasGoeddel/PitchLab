@@ -120,6 +120,12 @@ typedef struct {
      * (kein Zacken bei Melodiespruengen), waehrend der Uebergang zwischen
      * zwei Chornoten weiter 100 % klickfrei gleitet. */
     float smoothTargetMidi[PL_MAX_VOICES];
+    /* WP-91: geglaettete gerastete Bezugsnote (-1 = noch keine Note). Sie
+     * laeuft mit exakt derselben Zeitkonstante wie smoothTargetMidi, damit
+     * `inputMidiF - smoothLockedMidi` bei einem Skalenschritt nicht hart
+     * springt. Dadurch entfaellt der Rueckwaerts-Schlenker an Tonstufen-
+     * Grenzen im Scale-Modus bei Pitch Snap < 100 %. */
+    float smoothLockedMidi;
     /* WP-82b: Gitter/Bass des zuletzt aufgeloesten Akkords. Ein Wechsel
      * (anderer Akkord) wird sofort umgesetzt; nur bei GLEICHEM Akkord haelt
      * der Timer einen kurzen Melodie-Revoice zurueck. */
