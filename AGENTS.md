@@ -57,6 +57,11 @@ Kern-DSP ist reines C11 ohne Host-Abhängigkeit.
 - Fachbegriffe bei erster Verwendung in einem Halbsatz erklären oder durch eine
   Alltagsanalogie ersetzen. Anglizismen nur mit kurzer Erläuterung (Beispiele:
   seqlock, in-place, deterministic, Golden/Referenzdatei).
+- Kontext und Denkmodell mitliefern: Der Nutzer hat solides technisches Grundwissen,
+  braucht aber bei tieferen DSP-/Systemthemen kurz das große Bild drumherum (was
+  passiert akustisch/physikalisch, welches Problem wird gelöst, warum ist der Wert
+  relevant?), bevor Zahlen, Schwellen oder Spezialbegriffe fallen. Lieber eine
+  anschauliche Analogie in zwei Sätzen als kommentarloses Fach-Stakkato.
 - Länge: auf eine Frage zuerst höchstens fünf Sätze Kernantwort, danach
   höchstens fünf Stichpunkte; Details nur auf Nachfrage. Keine Antwort, die
   länger als die Frage ist, ohne Grund (Sicherheitsrisiko, Abweichung,
