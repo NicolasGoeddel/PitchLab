@@ -1172,6 +1172,14 @@ durch, statt zeitlich verschmiert zu werden.
 - **Umgesetzt (2026-12-03, `feat/package-wp90-vocoder-formant-cleanup`):** (A) vorallokiertes Synthese-Regal `gFormantSynEnv` füllt beim Tieftransponieren den Bereich unter dem tiefsten echten Teilton bis höchstens −14 dB unter die Formantspitze (mit 80-Hz-Rolloff); (B) pegeltreuer, dimensionsloser Gewinn `g = ref/e` mit `MAX_BOOST = 500` (+54 dB), `QUIET_BOOST = 4` (+12 dB) und weicher Rauschboden-Blende bei −80 dB — kein `ref`-mitmultiplizierter Riesen-Boost mehr; (C) weiche harmonische Maske (`HARM_KNEE = 0,25`, −12 dB) blendet die Anhebung in den Teilton-Lücken aus und bei Faktor 1,0 exakt auf 1,0. `Formant = Ignore` bleibt bit-identisch (`P1`, `ab_null`).
 - **Messung (echter Gesang, `Formant = Preserve`, −5/−7/−12 HT):** `Nicolas E4 Grace` `<250 Hz` **−29,7 → −11,9 dB** (−12 HT), Flatness **−21,41 → −25,78 dB**; `Nicolas Vowel A` Flatness **−9,93 → −11,84 dB**, `<250 Hz` −12,1 → −11,6 dB; `Nicolas Chest Voice` `<250 Hz` −14,9 → −14,1 dB, Flatness −3,61 → −3,85 dB. `1e-9`-Störung: max `7,0e-5` (vorher bis `1,2e-4`). Synthetisch: `P2 −12 HT 28,9 ct` (125-ct-Ausnahme entfällt), `P4 M5 20,99 dB`, `P5 1,54e-5`, `P6 −8,04 dB`.
 
+#### WP-90b — Pitch-adaptiver Cepstrum-Lifter & O(N)-Max-Filter für hohe Stimmen ⬜
+`Bezug:` `pl_formant`, `sparta_pitch_shift`, `pl_poly_engine`, `DpfVizStage` (`docs/PLAN_WP90B_ADAPTIVE_CEPSTRUM.md`) · `Abhängig:` WP-89, WP-90 · `Risiko:` niedrig · `Live:` hoch
+**Ziel:** Bei höheren Stimmen (ab ca. D3 / ~140 Hz, z. B. C4, E4, G4, Kopfstimme) passt sich das Cepstrum-Glättungsfenster automatisch an den erkannten Grundton `f0` an (`lifter = min(5,33 ms, 0,75/f0)`, `peakWin = max(±70,3 Hz, ±0,55·f0)`), damit zwischen den weiter auseinanderliegenden Obertönen keine 30–44 dB tiefen Löcher in der Formant-Hüllkurve entstehen.
+- **Automatik mit stillem Fallback (kein neuer Parameter):** Bei `f0 = 0` (stimmlos, Akkorde/Polyphonie, ohne Detektor) und tiefen Stimmen (`≤ ~127 Hz`) bleibt die feste Geometrie **100 % bit-identisch** aktiv; UI (`DpfVizStage`) bekommt denselben Grundton wie die DSP-Engine.
+- **O(N)-Max-Filter:** Vorallokierter Monotonic-Deque ersetzt die naive `O(N·W)`-Schleife bit-identisch, sodass breitere Fenster bei hohen Stimmen ohne CPU-Aufschlag laufen.
+- **Vorab-Messung (`tmp/proto_wp90b`):** Tal-Einbruch zwischen Obertönen sinkt auf echtem Gesang von `13,3–43,7 dB` auf `1,4–4,2 dB` (synthetisch C4–A5 von `30,9–99,1 dB` auf `0,00 dB`).
+- **Gate:** `P7` (Glättung C4–A5 `< 3 dB`, Fallback-Bit-Identität, Deque-Bit-Identität, G4-End-to-End unter RT-Guard), `dpf_viz` V3/V3b, ASan/UBSan grün, `tests/baseline/` unverändert.
+
 ## 5. Feature-Fahrplan
 
 | Nutzerstory | Pakete | Akzeptanzkriterium |
@@ -1194,6 +1202,7 @@ durch, statt zeitlich verschmiert zu werden.
 | SIMD-Performance (Mathe + Real-FFT + LPC/NN/WSOLA) — WP-88 ✅️ | WP-88, WP-88a, WP-88b, WP-88c | Portable C11-SIMD-Kerne (SSE2 + Laufzeit-AVX2/FMA, kein `-march=native`) für `atan2f`/`sincosf`/`logf`/`expf` (`WP-88a`), Stockham-Radix-4/2-`pl_rfft` (`WP-88b`) sowie LPC-Autokorrelation/Dots, Formant-NN-Dense+tanh und WSOLA-Korrelation (`WP-88c`) — deutliche CPU-Senkung für 8-Stimmen-Chöre bei Quantum 128; FFT 4,1–5,3×, LPC/NN/WSOLA 2,3–12,6× schneller, alle Goldens unverändert. |
 | DPF Spectrum & Formant UI-Polish — WP-89 ✅️ | WP-89 | Split-Linie (Multi-Res) löst beim Loslassen und klebt nicht am Cursor (`vizBeginEdit`/`vizEndEdit` 1:1, höchstens ein `vizSetParam` pro Frame, sauberer Abschluss bei Motor-/Tabwechsel); `Src-k64`/`NN-k64` blenden bei `activeVoices == 0` weich aus, auch wenn das Mikrofon weitersingt; im Phase Vocoder zeichnet der Analyzer die Cepstrum-Hülle per UI-Thread-`pl_formant_estimate()` auf der vorhandenen 2048er-FFT (0 % Audio-CPU, keine NN-Kurve). Neuer headless Test `dpf_viz` (V1–V3), 0 DSP-/Latenz-/Golden-Änderungen. |
 | Phase-Vocoder-Formant beim Tiefpitchen — WP-90 ✅️ | WP-90 | Sauberer, voller Klang beim Nach-unten-Pitchen im Phase Vocoder (`Formant = Preserve`) ohne +80/+123-dB-Rauschboden-Verstärkung (Gewinn jetzt pegeltreu, `MAX_BOOST 500`), höhere Teilton-Schärfe auf realem Gesang (`M5 20,99 dB`) und stabile, nicht-bistabile Formant-Erhaltung (`1e-9` → `1,54e-5`). Tiefton-Regal gegen hohlen Bass, weiche harmonische Maske; `Ignore` bit-identisch. |
+| Pitch-adaptives Cepstrum für hohe Stimmen — WP-90b ⬜ | WP-90b | Automatische Anpassung von Cepstrum-Lifter und Max-Filter an `f0` ab ~140 Hz (kein neuer Parameter, bit-identischer Fallback bei `f0 = 0` / tiefen Stimmen), O(N)-Deque-Max-Filter und synchrone UI-Anzeige in `DpfVizStage`; schließt die 30–44-dB-Oberton-Täler bei C4/G4/Kopfstimme auf `< 4,5 dB`. |
 
 ## 6. Backlog/Später
 
@@ -1362,3 +1371,4 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-88 | SIMD-Performance (Vektor-Mathe `88a` ✅, SIMD-Real-FFT `88b` ✅, LPC/NN/WSOLA `88c` ✅) | ✅ | `pl_fft`, Vocoder, Multi-Res, LPC, Formant-NN, WSOLA |
 | WP-89 | DPF Spectrum & Formant UI-Polish (Split-Drag, activeVoices-Fade, Cepstrum im Vocoder) | ✅️ | DPF-UI, Analyzer |
 | WP-90 | Phase-Vocoder-Formant beim Tiefpitchen (Rauschboden & Teilton-Schärfe) | ✅️ | `sparta_pitch_shift`, `pl_formant`, §6 |
+| WP-90b | Pitch-adaptiver Cepstrum-Lifter & O(N)-Max-Filter für hohe Stimmen | ⬜ | `pl_formant`, `sparta_pitch_shift`, `pl_poly_engine`, `DpfVizStage` |
