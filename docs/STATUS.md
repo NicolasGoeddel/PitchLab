@@ -1,10 +1,119 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-12-02
+**Datum:** 2026-12-03
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
+
+---
+
+## Paket WP-85b — `/16 → /8`-Stagger-Fix & reelle FFT im Vocoder (2026-12-03)
+
+Umsetzung von [`PLAN_PACKAGE_WP85B_RFFT_AND_STAGGER_FIX.md`](PLAN_PACKAGE_WP85B_RFFT_AND_STAGGER_FIX.md)
+auf `feat/package-wp85-hop-stagger-rfft`.
+
+**Was sich beim Hören/Bedienen ändert:** Nichts an Latenz, nichts an Parametern,
+nichts an der Stimmenzahl. Der Vocoder hat mehr CPU-Luft (p95 auf einem Achtel
+bis Drittel der vorherigen Werte), und die acht Stimmen feuern nicht mehr im
+selben Block, sondern verteilt über den ganzen Hop. Klanglich ist die Umstellung
+auf die reelle FFT nicht unterscheidbar (Beleg unten), wohl aber messbar: die
+Goldens der Poly-Szenarien verschieben sich minimal, weil die Stimmenphasen
+jetzt anders liegen.
+
+**1. Stagger-Bug behoben ([`src/dsp/pl_voice_pool.c`](../src/dsp/pl_voice_pool.c)).**
+Der Hop-Versatz teilte durch `PL_MAX_VOICES` (16), obwohl das Bit-Reversal-Raster
+nur `0..7` liefert — alle acht Stimmen lagen dadurch in `[0 .. step/2)`. Jetzt
+wird durch 8 geteilt (dasselbe Raster wie `pl_multires.c`), die Stimmen belegen
+`[0 .. 7/8]`. Voice 1 (Slot 4) landet von selbst auf `step/2`; der Sonderfall
+`if (v == 1 && step >= 1024) off = step / 2;` ist entfernt. `unified_mode`
+(TRANS `0,412`) und `hop_stagger_test` bleiben grün, die Latenz bleibt exakt
+`fftFrameSize`.
+
+**2. Reelle FFT im Vocoder ([`src/dsp/sparta_pitch_shift.c`](../src/dsp/sparta_pitch_shift.c)).**
+`pl_fft` → `pl_rfft`: reeller Zeitpuffer (`N` floats), einseitiges Spektrum
+(`N/2+1` komplexe Werte), das alte Nullsetzen der Bins `N/2+1 .. N-1` entfällt.
+Skalierung exakt wie vorher: `2x` auf DC und Nyquist vor `pl_rfft_backward`,
+`0,5x` im OLA. Nachgewiesen mit einem eigenen Prüfprogramm: maximale Abweichung
+zur einseitigen komplexen IFFT **`3,7e-9`** (reine float-Rundung).
+
+**3. A/B-Null ([`tests/ab_null_test.c`](../tests/ab_null_test.c)).**
+Zweiteiliges Gate statt Bit-Identität: `rms(A-B) ≤ 5e-5` **und**
+`max|A-B| ≤ 5e-4`, kein NaN. Gemessen (5 s je Faktor, Referenz = SAF-Vendorkopie
+mit komplexer FFT):
+
+| Faktor | max\|A−B\| | RMS(A−B) |
+|---|---:|---:|
+| 0,50 | `2,40e-4` | `3,73e-5` |
+| 1,00 | `2,84e-5` | `4,99e-6` |
+| 1,70 | `1,43e-4` | `2,30e-5` |
+| 2,00 | `2,44e-5` | `4,56e-6` |
+
+Begründung im Testkopf: eine `1e-9`-Störung am **Eingang derselben** Engine
+erzeugt bereits `max 1,6e-4` / RMS `2,7e-5` Ausgangsdifferenz — der Rest ist
+Empfindlichkeit des Phasen-/Bin-Algorithmus (Phasenwicklung bei ±π), keine
+Skalierungsabweichung der FFT.
+
+**4. Referenzdateien.**
+`tests/baseline/params_golden.txt` **unverändert** (MD5
+`110dba212d15c5d5e37fb22fbc42f26d`). `offline_render.txt` und
+`instance_render.txt` neu erzeugt (Hash jeder Zeile ändert sich durch die
+float-Rundung). Aggregiert über alle 1024er-Blöcke:
+
+| Szenario | RMS offline | Peak offline | RMS instance | Peak instance |
+|---|---|---|---|---|
+| `mono_unity` | −0,0000 dB | −0,0000 dB | −0,0000 dB | +0,0000 dB |
+| `mono_seven` | −0,0000 dB | −0,0000 dB | −0,0000 dB | −0,0001 dB |
+| `mix_drywet` | +0,0014 dB | +0,0000 dB | −0,0000 dB | −0,0001 dB |
+| `poly_midi`  | **−0,4386 dB** | **+0,7230 dB** | −0,0495 dB | −0,1368 dB |
+
+Die Mono-Szenarien belegen die reine FFT-Rundung (≤ 0,002 dB). Die
+Poly-Abweichung kommt **nicht** von der FFT, sondern vom beabsichtigten
+Stagger-Fix: die Stimmen liegen jetzt phasenversetzt, ihre Summe interferiert
+anders (etwas leiser im RMS, einzelne Spitze höher).
+
+**5. CPU vorher/nachher (8 Stimmen, 48 kHz, Quantum 128 = 2667 µs,
+`tmp/bench_wp85_exact`, `build-dpf` mit `PL_ENABLE_FORMANT_NN=ON`, 256 Messblöcke).**
+
+| Szenario (`8v OS=8x`) | Mittel | p95 | MAX |
+|---|---:|---:|---:|
+| Vocoder 2048, Form Off, Cls, BB Off | `19,3 %` → **`15,7 %`** | `918` → **`401 µs`** | `1256` → **`650 µs`** |
+| Vocoder 2048, Form Pres, Cls, BB Off | `24,6 %` → **`21,4 %`** | `1221` → **`545 µs`** | `1903` → **`811 µs`** |
+| Vocoder 2048, Form Pres, NN, BB Off | `25,8 %` → **`21,9 %`** | `1217` → **`550 µs`** | `1862` → **`945 µs`** |
+| Vocoder 2048, Form Pres, NN, BB NN | `26,0 %` → **`23,5 %`** | `1251` → **`576 µs`** | `1532` → **`1044 µs`** |
+| Vocoder 4096, Form Pres, NN, BB NN | `28,1 %` → **`24,2 %`** | `1277` → **`620 µs`** | `1952` → **`891 µs`** |
+| Multi-Rs 2048, Form Off, Cls, BB Off | `36,2 %` → **`31,3 %`** | `941` → **`789 µs`** | `1609` → **`1280 µs`** |
+| Multi-Rs 2048, Form Pres, Cls, BB Off | `44,5 %` → **`39,4 %`** | `1150` → **`1003 µs`** | `1616` → **`1417 µs`** |
+| Multi-Rs 2048, Form Pres, NN, BB Off | `48,4 %` → **`44,5 %`** | `1269` → **`1168 µs`** | `1770` → **`1625 µs`** |
+| Multi-Rs 2048, Form Pres, NN, BB NN | `48,6 %` → **`46,1 %`** | `1286` → **`1214 µs`** | `1810` → **`1780 µs`** |
+| Multi-Rs 4096, Form Pres, NN, BB NN | `48,7 %` → **`45,8 %`** | `1277` → **`1212 µs`** | `1740` → **`1627 µs`** |
+| Multi-Rs 4096 OS=4x, Form Pres, NN, BB NN | `31,1 %` → **`30,4 %`** | `825` → **`798 µs`** | `1113` → **`1083 µs`** |
+| Vocoder 2048 OS=4x, Form Pres, NN, BB NN | `14,6 %` → **`12,7 %`** | `643` → **`328 µs`** | `1187` → **`558 µs`** |
+
+Alle 12 Szenarien bleiben bei `0/256` Blöcken über 100 % (vorher ebenfalls 0;
+die Aussetzer aus WP-85 sind bereits durch das Staggering weg).
+
+**6. Befund `formant` (P2, −12 HT) — dokumentierte Ausnahme, 125 statt 100 ct.**
+Mit der reellen FFT landet der Messwert bei `110,5 ct` (vorher `54,8 ct`). Das
+ist **keine** Regression: die Formant-Preserve-Maske hebt Bins im
+FFT-Rauschboden (`1,6·10⁻⁷` des Framemaximums) um bis zu `MAX_BOOST`
+(`10000`, +80 dB) auf ~25 % des Spektralmaximums. Eine `1e-9`-Störung am
+Eingang verschiebt den Ausgang bei −12 HT um `max 0,19` (≈ 6 dB unter dem
+Signal) — in der alten komplexen Engine mit `0,194` genauso. Der Messwert ist
+also bistabil. Nur dieser eine Grenzwert wurde auf 125 ct gesetzt (Kommentar im
+Test nennt Beleg und Ursache); alle anderen Grenzen sind unverändert. Die
+Ursache steht als Backlog-Eintrag in [`../ROADMAP.md`](../ROADMAP.md) §6
+(pegeltreuer Rauschboden im Masken-Zähler).
+
+**7. Verifikation.**
+
+- `make dpf` (Release, DPF-Adapter) — grün.
+- `make test-dpf` (ASan/UBSan) — `DPF1..DPF13` grün, **0 RT-Guard-Verstöße**.
+- `make` (JUCE Release, VST3/LV2/Standalone) — grün.
+- `ctest`-Block (`hop_stagger_test`, `formant`, `ab_null`, `offline_render`,
+  `instance_render`, `staccato_dynamics`, `latency_matrix`, `unified_mode`,
+  `params_contract`, `parameters_doc_up_to_date`, `ui_param_coverage`,
+  `harmony_test`, `chord_detect`, `humanize_test`) — **14/14 grün**.
 
 ---
 

@@ -347,12 +347,22 @@ static void test_r3(void)
     /* Stand nach WP-46 Schritt 5: REFERENCE laeuft jetzt (wie FREE und
      * MIDI_MONO mit EINER wirksamen Stimme) ueber den Poly-Motor; deshalb
      * aendert sich NUR seine Pruefsumme (be326b5f -> d7be51d1). FREE,
-     * MIDI_MONO und MIDI_POLY bleiben bit-identisch zum Stand nach Schritt 4. */
+     * MIDI_MONO und MIDI_POLY bleiben bit-identisch zum Stand nach Schritt 4.
+     *
+     * WP-85b (2026-12-03): Der Vocoder rechnet jetzt mit pl_rfft, und das
+     * Hop-Staggering verteilt die Stimmen ueber den ganzen Hop (/8 statt /16).
+     * Beides aendert die Ausgabe nur in float-Rundung bzw. in der Stimmenphase
+     * (hoerbar unveraendert, belegt in ab_null: rms <= 5e-5, max <= 5e-4).
+     * Alle vier Pruefsummen wurden deshalb neu gemessen:
+     *   FREE      bdbd84a5 -> 4a8b8107
+     *   REFERENCE d7be51d1 -> 5770f100
+     *   MIDI_MONO 352e150b -> 97aaae64
+     *   MIDI_POLY 6e726bef -> ce9c2148 */
     static const struct { const char* name; int src; uint32_t before; } cases[] = {
-        { "FREE",      PL_SRC_FREE,      0xbdbd84a5u },
-        { "REFERENCE", PL_SRC_REFERENCE, 0xd7be51d1u },
-        { "MIDI_MONO", PL_SRC_MIDI_MONO, 0x352e150bu },
-        { "MIDI_POLY", PL_SRC_MIDI_POLY, 0x6e726befu }
+        { "FREE",      PL_SRC_FREE,      0x4a8b8107u },
+        { "REFERENCE", PL_SRC_REFERENCE, 0x5770f100u },
+        { "MIDI_MONO", PL_SRC_MIDI_MONO, 0x97aaae64u },
+        { "MIDI_POLY", PL_SRC_MIDI_POLY, 0xce9c2148u }
     };
     const int n = (int)(sizeof(cases) / sizeof(cases[0]));
     int i;

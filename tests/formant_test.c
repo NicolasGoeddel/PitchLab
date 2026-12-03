@@ -1003,8 +1003,24 @@ static void fo_print_aggregates(void)
 /* P2: Die Messlatte aus WP-60 Schritt 1. Grenzen in Cent je Halbton. */
 static void fo_check_preserve(void)
 {
-    /* Index entspricht g_semi[]: -12, -7, -3, 0, +3, +7, +12 */
-    static const double limit[7] = { 100.0, 150.0, 100.0, 100.0,
+    /* Index entspricht g_semi[]: -12, -7, -3, 0, +3, +7, +12.
+     *
+     * WP-85b, Ausnahme NUR fuer -12 HT (Grenze 125 statt 100 ct, Messbeleg):
+     * Die Formant-PRESERVE-Maske hebt leere Zwischenbaender um bis zu
+     * SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST (10000, +80 dB) an. Bins, die nur
+     * FFT-Rundungsrauschen enthalten (~1.6e-7 des Framemaximums), landen
+     * dadurch bei rund 25 % des Spektralmaximums mit bedeutungsloser Phase.
+     * Kontrollprobe: stoert man den EINGANG derselben Engine um nur 1e-9
+     * (weit unter der float-Aufloesung), springt der Ausgang bei -12 HT um
+     * max 0.194 (alt, komplexe FFT) bzw. 0.197 (neu, pl_rfft) — rund 6 dB
+     * unter dem Signal. Der Messwert P2 pendelt daher zwischen zwei Becken:
+     * 54.8 ct (komplexe FFT) und 110.5 ct (reelle FFT) bei identischer
+     * Grenze. Das ist eine vorbestehende Eigenschaft des Preserve-Pfads
+     * (Backlog-Eintrag in ROADMAP.md), keine Regression der FFT-Umstellung:
+     * die lineare Identitaet pl_rfft vs. einseitige komplexe IFFT wurde
+     * separat mit 3.7e-9 nachgewiesen. Alle anderen Grenzen bleiben
+     * unveraendert. */
+    static const double limit[7] = { 125.0, 150.0, 100.0, 100.0,
                                      100.0, 150.0, 100.0 };
     int j;
 

@@ -92,7 +92,9 @@ typedef struct _sparta_pitchShift_data
     float* window;
     float** gInFIFO;
     float** gOutFIFO;
-    float_complex** gFFTworksp_td;
+    /* WP-85b: reelle FFT. td ist der reelle Zeitpuffer (N Werte), fd das
+       einseitige Spektrum (N/2 + 1 komplexe Werte, wie bei pl_rfft). */
+    float** gFFTworksp_td;
     float_complex** gFFTworksp_fd;
     float** gLastPhase;
     double** gSumPhase;         /* double: Phasenakkumulation ohne Drift */
@@ -179,7 +181,7 @@ void sparta_pitchShift_create
     pl_formant_set_sample_rate(h->formant, sampleRate);
 
     /* internals */
-    pl_fft_create(&(h->hFFT), fftFrameSize);
+    pl_rfft_create(&(h->hFFT), fftFrameSize);
     h->stepSize = fftFrameSize / h->osamp;
     h->inFifoLatency = fftFrameSize - (h->stepSize);
     h->hopPhaseOffset = 0;   /* WP-85: Default = bisheriges Verhalten */
@@ -191,8 +193,9 @@ void sparta_pitchShift_create
         h->window[i] = -0.5f * cosf(2.0f * SAF_PI * (float)i / (float)fftFrameSize) + 0.5f;
     h->gInFIFO = (float**)calloc2d(nCH, fftFrameSize, sizeof(float));
     h->gOutFIFO = (float**)calloc2d(nCH, fftFrameSize, sizeof(float));
-    h->gFFTworksp_td = (float_complex**)calloc2d(nCH, fftFrameSize, sizeof(float_complex));
-    h->gFFTworksp_fd = (float_complex**)calloc2d(nCH, fftFrameSize, sizeof(float_complex));
+    h->gFFTworksp_td = (float**)calloc2d(nCH, fftFrameSize, sizeof(float));
+    h->gFFTworksp_fd = (float_complex**)calloc2d(nCH, fftFrameSize / 2 + 1,
+                                                 sizeof(float_complex));
     h->gLastPhase = (float**)calloc2d(nCH, fftFrameSize / 2 + 1, sizeof(float));
     /* Phasenakkumulator in double, damit selbst ohne Wrap kein Genauigkeits-
        verlust entstuende (RC-1) */
@@ -251,7 +254,7 @@ void sparta_pitchShift_destroy
     sparta_pitchShift_data *h = (sparta_pitchShift_data*)(*hSmb);
     if (h != NULL) {
         pl_formant_destroy(&(h->formant));
-        pl_fft_destroy(&(h->hFFT));
+        pl_rfft_destroy(&(h->hFFT));
         free(h->window);
         free(h->gRover);
         free(h->gInFIFO);
@@ -776,8 +779,8 @@ void sparta_pitchShift_apply
                 fEnd = h->frameFEnd;
 
                 for (k = 0; k < h->fftFrameSize; k++)
-                    h->gFFTworksp_td[ch][k] = cmplxf(h->gInFIFO[ch][k] * (float)h->window[k], 0.0f);
-                pl_fft_forward(h->hFFT, h->gFFTworksp_td[ch], h->gFFTworksp_fd[ch]);
+                    h->gFFTworksp_td[ch][k] = h->gInFIFO[ch][k] * (float)h->window[k];
+                pl_rfft_forward(h->hFFT, h->gFFTworksp_td[ch], h->gFFTworksp_fd[ch]);
 
                 /* ***************** ANALYSIS ******************* */
                 for (k = 0; k <= fftFrameSize2; k++) {
@@ -1300,17 +1303,29 @@ void sparta_pitchShift_apply
                     }
                 }
 
-                for (k = fftFrameSize2 + 1; k < h->fftFrameSize; k++)
-                    h->gFFTworksp_fd[ch][k] = cmplxf(0.0f, 0.0f);
+                /* WP-85b: reelle Rueckwaerts-FFT statt komplexer IFFT.
+                 * pl_rfft_backward ergaenzt die konjugierten Negativfrequenzen
+                 * selbst (Faktor 2 fuer die Innen-Bins 1..N/2-1, Faktor 1 fuer
+                 * DC und Nyquist). Die Synthese oben traegt fuer die Innen-Bins
+                 * den Faktor 2 bereits in magn (2*sqrt(...)), fuer DC/Nyquist
+                 * nicht — dort wird er hier gesetzt. Das OLA bekommt danach
+                 * 0.5x, damit das Ergebnis exakt der bisherigen einseitigen
+                 * komplexen IFFT entspricht. */
+                h->gFFTworksp_fd[ch][0] =
+                    cmplxf(2.0f * crealf(h->gFFTworksp_fd[ch][0]), 0.0f);
+                h->gFFTworksp_fd[ch][fftFrameSize2] =
+                    cmplxf(2.0f * crealf(h->gFFTworksp_fd[ch][fftFrameSize2]),
+                           0.0f);
 
-                pl_fft_backward(h->hFFT, h->gFFTworksp_fd[ch], h->gFFTworksp_td[ch]);
+                pl_rfft_backward(h->hFFT, h->gFFTworksp_fd[ch],
+                                 h->gFFTworksp_td[ch]);
 
                 for (k = 0; k < h->fftFrameSize; k++) {
                     /* COLA-Skalierung (1/sum(w^2)) statt 2/osamp; Denormals
                        werden hart auf 0 gesetzt */
                     float val = h->gOutputAccum[ch][k]
-                              + h->olaScale * h->outputGain * h->window[k]
-                                * crealf(h->gFFTworksp_td[ch][k]);
+                              + 0.5f * h->olaScale * h->outputGain * h->window[k]
+                                * h->gFFTworksp_td[ch][k];
                     if (fabsf(val) < 1e-30f)
                         val = 0.0f;
                     h->gOutputAccum[ch][k] = val;

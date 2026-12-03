@@ -427,14 +427,19 @@ static void test_behavior_equal(void)
     {
         /* Stand nach WP-46 Schritt 3: FREE laeuft ueber den Poly-Motor; die
          * beiden Bloecke sind deshalb neue Ist-Werte. Die Faktor-Quellen-Logik
-         * selbst ist unveraendert (S1..S6). */
+         * selbst ist unveraendert (S1..S6).
+         *
+         * WP-85b (2026-12-03): Vocoder jetzt mit pl_rfft (float-Rundung) und
+         * Hop-Staggering /8 statt /16 (Stimmenphase). Hoerbar unveraendert
+         * (ab_null: rms <= 5e-5, max <= 5e-4), Pruefsummen neu gemessen:
+         *   f5abe837/4a75400d -> f6133884/79a33cdc */
         char buf[200];
         snprintf(buf, sizeof(buf),
-                 "mono_seven block=1024 hash=%08x/%08x erwartet=f5abe837/4a75400d "
-                 "(Stand nach WP-46 Schritt 3)",
+                 "mono_seven block=1024 hash=%08x/%08x erwartet=f6133884/79a33cdc "
+                 "(Stand nach WP-85b)",
                  h0, h1);
         ok = report("S7 Verhaltensgleichheit (vor/nach WP-40)",
-                    h0 == 0xf5abe837u && h1 == 0x4a75400du, buf);
+                    h0 == 0xf6133884u && h1 == 0x79a33cdcu, buf);
     }
     (void)ok;
 }

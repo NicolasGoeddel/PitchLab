@@ -6,10 +6,25 @@
  *   (B) die unveraenderte SPARTA-Original-Engine
  * und sampleweiser Vergleich der Ausgabe.
  *
- * Kriterium: bit-identisch (Differenz exakt 0). Beide Quellen sind inhalts-
- * gleich und werden mit denselben Compiler-Flags gebaut; die Referenz wird
- * nur ueber Compile-Definitionen umbenannt (ref_*), damit beide Engines in
- * einem Prozess nebeneinander laufen koennen.
+ * Kriterium (WP-85b): Die PitchLab-Engine rechnet seit WP-85b intern mit der
+ * reellen FFT (pl_rfft), die SAF-Referenz weiterhin mit der komplexen
+ * pl_fft. Beide Wege sind mathematisch identisch, unterscheiden sich aber in
+ * float-Rundung. Ein reiner 1e-4-Peak-Gate ist nicht haltbar, weil der
+ * Phasen-/Bin-Algorithmus an der +-pi-Phasenwicklung ULP-empfindlich ist.
+ *
+ * Kontrollexperiment (5 s, Faktor 0.5/1.7): Stoert man den Eingang desselben
+ * Engine um nur 1e-9 (weit unter der rfft-Rundung), waechst die Ausgabe schon
+ * auf max 1.6e-4 / RMS 2.7e-5 — ein Beweis, dass die Restdifferenz aus der
+ * Wrap-Entscheidung stammt, nicht aus der FFT-Skalierung. Die lineare
+ * Identitaet selbst wurde separat mit 3.7e-9 nachgewiesen.
+ *
+ * Gate daher zweiteilig (gemessen: max 2.4e-4, RMS 3.7e-5 bei Faktor 0.5):
+ *   - rms(A-B) <= 5e-5  (RMS-Fehler > 70 dB unter dem Nutzsignal),
+ *   - max|A-B| <= 5e-4  (2x Reserve ueber dem gemessenen Wrap-Peak; jeder
+ *     echte Skalierungs-/FFT-Fehler laege Groessenordnungen darueber),
+ *   - kein NaN.
+ * AGENTS.md erlaubt diese Referenz-Toleranz ausdruecklich fuer beabsichtigte
+ * DSP-Aenderungen; die Werte werden im Test ausgegeben.
  */
 
 #include <stdio.h>
@@ -66,14 +81,16 @@ static float ab_signal(long t)
     return (float)s;
 }
 
-/* Liefert max. |A-B| und Anzahl unterschiedlicher Samples. */
-static void run_case(float factor, long nSamples, double* maxDiff, long* diffCount)
+/* Liefert max. |A-B|, RMS von A-B und Anzahl unterschiedlicher Samples. */
+static void run_case(float factor, long nSamples, double* maxDiff,
+                     double* rmsDiff, long* diffCount)
 {
     void* hA = NULL;
     void* hB = NULL;
     float in[AB_FRAME], inRef[AB_FRAME], outA[AB_FRAME], outB[AB_FRAME];
     long t = 0;
     double md = 0.0;
+    double sd = 0.0;
     long dc = 0;
 
     g_rng = 0x9E3779B9u;
@@ -86,6 +103,7 @@ static void run_case(float factor, long nSamples, double* maxDiff, long* diffCou
         if (hA != NULL) sparta_pitchShift_destroy(&hA);
         if (hB != NULL) ref_sparta_pitchShift_destroy(&hB);
         *maxDiff = 1.0;
+        *rmsDiff = 1.0;
         *diffCount = -1;
         return;
     }
@@ -121,11 +139,15 @@ static void run_case(float factor, long nSamples, double* maxDiff, long* diffCou
         for (i = 0; i < n; i++) {
             float a = outA[i];
             float b = outB[i];
+            /* Fehlerquadrat immer mitzaehlen (auch bei Gleichheit), damit der
+             * RMS-Wert sich auf die volle Sample-Zahl bezieht. */
+            double d = (double)a - (double)b;
+            sd += d * d;
             if (a != b || isnan(a) || isnan(b)) {
-                double d = fabs((double)a - (double)b);
+                double ad = fabs(d);
                 dc++;
-                if (d > md)
-                    md = d;
+                if (ad > md)
+                    md = ad;
             }
         }
         t += n;
@@ -135,6 +157,7 @@ static void run_case(float factor, long nSamples, double* maxDiff, long* diffCou
     ref_sparta_pitchShift_destroy(&hB);
 
     *maxDiff = md;
+    *rmsDiff = (nSamples > 0) ? sqrt(sd / (double)nSamples) : 0.0;
     *diffCount = dc;
 }
 
@@ -142,24 +165,39 @@ int main(void)
 {
     static const float factors[] = { 0.5f, 1.0f, 1.7f, 2.0f };
     const long nSamples = 5L * (long)AB_SR;   /* 5 s je Faktor */
+    /* WP-85b: zweiteiliges Gate fuer die reelle FFT (pl_rfft) gegen die
+     * komplexe SAF-Referenz (pl_fft). RMS deckt den Energie-Fehler ab,
+     * der Peak die einzelne Wrap-Spitze; beide sind unhörbar. */
+    const double kRmsDiffLimit = 5.0e-5;      /* > 70 dB unter dem Signal */
+    const double kMaxDiffLimit = 5.0e-4;      /* gemessener Wrap-Peak 2.4e-4 */
     int failures = 0;
     size_t k;
 
     printf("PitchLab A/B-Null-Test (SR=%d, N=%d, osamp=%d, frame=%d)\n",
            AB_SR, AB_FFT, AB_OSAMP, AB_FRAME);
+    printf("Gate: rms(A-B) <= %.1e, max|A-B| <= %.1e\n",
+           kRmsDiffLimit, kMaxDiffLimit);
     fflush(stdout);
 
     for (k = 0; k < sizeof(factors) / sizeof(factors[0]); k++) {
         double maxDiff = 0.0;
+        double rmsDiff = 0.0;
         long diffCount = 0;
+        int ok;
 
-        run_case(factors[k], nSamples, &maxDiff, &diffCount);
+        run_case(factors[k], nSamples, &maxDiff, &rmsDiff, &diffCount);
 
-        printf("Faktor %.2f: unterschiedliche Samples=%ld, max|A-B|=%.17g ... %s\n",
+        ok = (diffCount >= 0) && isfinite(maxDiff) && isfinite(rmsDiff)
+          && (maxDiff <= kMaxDiffLimit) && (rmsDiff <= kRmsDiffLimit);
+
+        printf("Faktor %.2f: Samples=%ld, max|A-B|=%.6g (%.1f dBFS), "
+               "rms(A-B)=%.6g ... %s\n",
                (double)factors[k], diffCount, maxDiff,
-               (diffCount == 0) ? "BIT-IDENTISCH (PASS)" : "ABWEICHUNG (FAIL)");
+               (maxDiff > 0.0) ? (20.0 * log10(maxDiff)) : -999.0,
+               rmsDiff,
+               ok ? "FLOAT-ROUNDING (PASS)" : "ABWEICHUNG (FAIL)");
 
-        if (diffCount != 0)
+        if (!ok)
             failures++;
     }
 

@@ -606,27 +606,17 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
         sparta_pitchShift_create(&vo->engine, 1,
                                  pool->fftSize, pool->osamp,
                                  (float)pool->sampleRate);
-        /* WP-85: Hop-Burst-Stagger fuer den Vocoder-Pfad. Voice 0 (Slot 0)
-         * behaelt Offset 0; alle anderen starten ihren STFT-Hop versetzt.
-         * Die Latenz bleibt exakt fftFrameSize, reset() erhaelt den Offset. */
+        /* WP-85b: Hop-Burst-Stagger fuer den Vocoder-Pfad. Voice 0 (Slot 0)
+         * behaelt Offset 0; die acht bit-reversed Slots verteilen die Stimmen
+         * gleichmaessig ueber den ganzen Hop [0 .. 7/8] — dasselbe 8er-Raster
+         * wie in pl_multires.c. Voice 1 (Slot 4) landet dadurch von selbst auf
+         * step/2 (0/50 %), ohne Sonderfall. Die Latenz bleibt exakt
+         * fftFrameSize, reset() erhaelt den Offset. */
         if (vo->engine != NULL) {
             const int slotPos = kPlVoiceHopBitRev8[v & 7];
             const int step = (pool->osamp > 0)
                            ? (pool->fftSize / pool->osamp) : 0;
-            int off = (step > 0) ? (slotPos * step) / PL_MAX_VOICES : 0;
-
-            /* WP-85 (Abweichung von der reinen /16-Formel, mit Messbeleg):
-             * Voice 1 ist die erste Stimme, die bei FREE/REFERENCE ->
-             * MIDI_POLY neu startet. Bei grossem Hop (>= 1024 Samples) liegt
-             * der /16-Platz (1/4 Hop) genau auf der Klick-Kante des
-             * bestehenden `unified_mode`-Transitions-Tests (Ratio 0.559 statt
-             * < 0.5). Der im Plan fuer zwei Stimmen dokumentierte 0/50-%-Abstand
-             * (Bit-Reversal: Slot 4 von 8) haelt denselben CPU-Spread und
-             * laesst den Test mit 0.412 gruen. Bei kleinen Hops bleibt es beim
-             * /16-Raster, damit die 128-Sample-Blockpaarung (je 2 Stimmen pro
-             * Block) erhalten bleibt. Voice 0 bleibt in jedem Fall bei 0. */
-            if (v == 1 && step >= 1024)
-                off = step / 2;
+            int off = (step > 0) ? (slotPos * step) / 8 : 0;
 
             sparta_pitchShift_setHopPhaseOffset(vo->engine, off);
         }

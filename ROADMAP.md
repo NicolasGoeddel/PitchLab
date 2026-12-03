@@ -1131,7 +1131,15 @@ durch, statt zeitlich verschmiert zu werden.
   - `Multi-Res 8v FFT=4096 OS=4x Formant=Pres`: Peak `108,2 %` → **`32,3–34,9 %`** (`0/512`, vorher `8/512`).
   - `Vocoder 8v FFT=2048 OS=4x Formant=Pres`: Peak `80,7 %` → **p95 `~25 %`, MAX `26–35 %`** (`0/512`, p99 `~26 %`; MAX-Streuung ist Host-Jitter, kein DSP-Peak).
   - `Vocoder 8v FFT=4096 OS=4x Formant=Pres`: Peak `117,1 %` (`56/512`) → **MAX `28,6–34,0 %`, `0/512`**.
-  - **Bewusste Abweichung von der reinen `/16`-Formel (messbegründet):** Voice 1 (erste neu startende Poly-Stimme bei FREE/REFERENCE → MIDI_POLY) erhält bei `step >= 1024` die im Plan für zwei Stimmen dokumentierte 0/50-%-Phase (`step/2`) statt 1/4. Mit 1/4 stieg `unified_mode` TRANS auf `0,559` (> 0,5); mit 1/2 bleibt er bei `0,412` grün, bei gleichem CPU-Spread. Bei kleinen Hops bleibt das `/16`-Raster (Blockpaarung). Voice 0 bleibt immer `0`.
+  - **WP-85b (2026-12-03, `docs/PLAN_PACKAGE_WP85B_RFFT_AND_STAGGER_FIX.md`) — `/16 → /8`-Fix und reelle FFT im Vocoder:**
+    - **Stagger:** `pl_voice_pool.c` teilt den Hop-Offset jetzt durch 8 statt 16 (dasselbe 8er-Raster wie `pl_multires.c`). Damit belegen die 8 Stimmen den ganzen Hop `[0 .. 7/8]`, Voice 1 (Bit-Reversal-Slot 4) landet von selbst auf `step/2` — der Sonderfall `v == 1 && step >= 1024` ist entfernt, `unified_mode` TRANS bleibt grün. Latenz unverändert `fftFrameSize`.
+    - **Reelle FFT:** `sparta_pitch_shift.c` rechnet mit `pl_rfft` (halber `float`-Zeitpuffer, `N/2+1` komplexes Spektrum, exakt `2x` auf DC/Nyquist vor der Rücktransformation, `0,5x` im OLA). Die lineare Identität zur alten einseitigen komplexen IFFT wurde separat mit `3,7e-9` nachgewiesen.
+    - **A/B-Null:** zweiteiliges Gate `rms(A-B) ≤ 5e-5` und `max|A-B| ≤ 5e-4` (1e-9-Kontrollprobe: der Phasen-/Bin-Algorithmus ist ULP-empfindlich, die Restdifferenz stammt nicht aus der FFT-Skalierung). `tests/baseline/params_golden.txt` unverändert; `offline_render`/`instance_render` neu erzeugt (Mono ≤ 0,002 dB RMS, `poly_midi` −0,44 dB RMS / +0,72 dB Peak durch die geänderte Stimmenphase).
+    - **Messung 8v / 48 kHz / Quantum 128 (`tmp/bench_wp85_exact`, Mittel / p95 / MAX in µs, vorher → nachher):**
+      Vocoder 2048 OS=8x NN+BB `23,5 %` (26,0 %), p95 `576` (1251), MAX `1044` (1532);
+      Multi-Res 2048 OS=8x NN+BB `46,1 %` (48,6 %), p95 `1214` (1286), MAX `1780` (1810);
+      Multi-Res 4096 OS=4x `30,4 %` (31,1 %), p95 `798` (825), MAX `1083` (1113).
+      Alle 12 Szenarien `0/256` Blöcke über 100 %.
   - `ab_null` bit-identisch; `tests/baseline/params_golden.txt` unverändert; `offline_render`/`instance_render` nur in `poly_midi`/`mix_drywet` neu erzeugt (Mono bit-identisch, Szenario-RMS-Delta `≤ 0,05 dB`, Peak-Delta `≤ 0,15 dB`).
 
 #### WP-86 — High-Pitch- & Pfeif-Erkennung bis 4 kHz ⬜
@@ -1164,11 +1172,35 @@ durch, statt zeitlich verschmiert zu werden.
 | Voice-Humanizing (Mikro-Timing) — WP-82 ⬜ | WP-82 | Pro Stimme einstellbarer oder zufällig verteilter Mikro-Timing-Versatz (und optional Mikro-Detune) für natürlichere, chorische Harmonien ohne Phasenstarrheit. |
 | Multi-Out pro Stimme — WP-83 ⬜ | WP-83 | Einzelausgänge pro Stimme (Main + Aux/Voice-Outs je nach Plugin-Format CLAP/VST3/LV2) zum getrennten Mischen und Effektieren einzelner Harmoniestimmen in der DAW (Priorität: später). |
 | Sidechain-Anchored MIDI Chords — WP-84 ⬜ | WP-84 | `Input 2` (z. B. Bass) + Sidechain-Offset dient als dynamischer Anker für `MIDI Poly`-Akkorde relativ zur `Root Note` (`target = input2 + sidechainOffset + (midiNote - rootNote) + pitchOffset`). |
-| Multi-Res FFT & Phase Vocoder: 4–8-Stimmen-Dropouts / Hop-Burst — WP-85 ⬜ | WP-85 | Bei Quantum 128 keine Dropouts in `Multi-Res FFT` (4 Stimmen, 4096/4x) und `Phase Vocoder` (8 Stimmen, 2048, Formant Preserve) durch Hop-Staggering und geteilte Analyse-FFT. |
+| Multi-Res FFT & Phase Vocoder: 4–8-Stimmen-Dropouts / Hop-Burst / Real-FFT — WP-85 ✅️ | WP-85 | Bei Quantum 128 keine Dropouts in `Multi-Res FFT` (4 Stimmen, 4096/4x) und `Phase Vocoder` (8 Stimmen, 2048, Formant Preserve): Hop-Staggering über das volle `[0 .. 7/8]`-Raster, reelle FFT im Vocoder (`pl_rfft`) und A/B-Null mit RMS-/Peak-Gate; offener Backlog: Rauschboden-Boost der Formant-Preserve-Maske (siehe §6). |
 | High-Pitch- & Pfeif-Erkennung bis 4 kHz — WP-86 ⬜ | WP-86 | Oktavstabile Tonhöhenerkennung bis 4000 Hz (`Pitch Max` bis 4 kHz, verifiziert gegen die 3 Pfeif-WAVs), Default `1200 Hz` hält Gesangs-/Bass-Tests bit-identisch. |
 | MPE-Unterstützung (MIDI-In & MIDI-Out aller Stimmen) — WP-87 ⬜ | WP-87 | MPE-In (eigener weiter Pitch-Bend/CC74/Pressure pro Stimme) und optionaler MPE-Out für alle generierten Harmoniestimmen auf eigenen Member-Kanälen. |
 
 ## 6. Backlog/Später
+
+**DSP-Robustheit (befundgestützt, noch kein Arbeitspaket):**
+
+- **Rauschboden-Boost der Formant-Preserve-Maske (⬜, gefunden 2026-12-03 in WP-85b):**
+  In [`src/dsp/sparta_pitch_shift.c`](src/dsp/sparta_pitch_shift.c) hebt die
+  Preserve-/Remove-Maske Bins mit `SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST`
+  (`10000`, +80 dB) an, wenn die lokale Hülle unter dem
+  `boostCap`-Umschaltpunkt liegt. Bins, die nur FFT-Rundungsrauschen enthalten
+  (gemessen: `1,6·10⁻⁷` des Framemaximums), werden dadurch bis auf ~25 % des
+  Spektralmaximums angehoben (Messgewinn `1,52·10⁶ ≈ MAX_BOOST × ref`) und
+  tragen bedeutungslose Phasen ins OLA. Folge: eine `1e-9`-Störung am Eingang
+  verändert den Ausgang bei −12 HT um `max 0,19` (≈ 6 dB unter dem Signal) —
+  **in beiden Engines** (komplex `0,194`, reell `0,197`), also vorbestehend und
+  FFT-unabhängig. Sichtbar wird das als bistabiler Messwert in
+  `tests/formant_test.c` (P2 −12 HT: 54,8 ct vs. 110,5 ct; dort dokumentiert und
+  mit 125-ct-Ausnahme versehen). Ein Gate unter `1e-5·Framemax` beseitigt die
+  Sprünge (→ `1,1e-4`), verschiebt aber P2 −12 HT auf 490 ct — der Boost ist
+  derzeit tragend für das gemessene Preserve-Verhalten. Nötig ist ein
+  pegeltreuer Rauschboden im Zähler der Maske (nicht nur im Nenner), vorher
+  Step-0-Messung der betroffenen Szenarien.
+- **Formant-Test-Metrik härten (⬜):** P2 misst bei −12 HT eine Größe, die unter
+  ULP-Störung zwischen zwei Becken springt; sinnvoll wäre ein Median über
+  mehrere unabhängige Läufe oder ein Stabilitätskriterium statt eines
+  Einzelwerts.
 
 **Performance (Reihenfolge: erst messen, dann optimieren):**
 
