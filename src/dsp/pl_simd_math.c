@@ -1,0 +1,963 @@
+/*
+ * PitchLab - WP-88a: Portable Pure-C11 SIMD-Mathe
+ *
+ * Siehe pl_simd_math.h fuer die Schnittstelle. Diese Datei enthaelt
+ *   - einen portablen Skalar-Pfad (libm, immer vorhanden),
+ *   - einen 4-wide-SSE2-Pfad (x86-64-Baseline),
+ *   - einen 8-wide-AVX2+FMA-Pfad (nur per Laufzeit-Dispatch).
+ *
+ * Es wird KEIN `-march=native` und KEIN `-ffast-math` vorausgesetzt. Die
+ * AVX2-Funktionen tragen ihr eigenes target-Attribut; die Auswahl erfolgt
+ * einmalig ueber `__builtin_cpu_supports`. Alle Funktionen allokieren,
+ * sperren und loggen nicht.
+ */
+
+#include "pl_simd_math.h"
+
+#include <math.h>
+
+/* ------------------------------------------------------------------------- */
+/* Plattform-Auswahl                                                          */
+/* ------------------------------------------------------------------------- */
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+# define PL_SIMD_HAVE_X86 1
+# include <immintrin.h>
+#else
+# define PL_SIMD_HAVE_X86 0
+#endif
+
+#if PL_SIMD_HAVE_X86 && (defined(__x86_64__) || defined(_M_X64) || defined(__SSE2__))
+# define PL_SIMD_HAVE_SSE2 1
+#else
+# define PL_SIMD_HAVE_SSE2 0
+#endif
+
+#if PL_SIMD_HAVE_X86 && (defined(__GNUC__) || defined(__clang__))
+# define PL_SIMD_HAVE_CPU_DISPATCH 1
+#elif PL_SIMD_HAVE_X86
+# define PL_SIMD_HAVE_CPU_DISPATCH 0
+#else
+# define PL_SIMD_HAVE_CPU_DISPATCH 0
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+# define PL_SIMD_SSE2_FN  __attribute__((target("sse2")))
+# define PL_SIMD_AVX2_FN  __attribute__((target("avx2,fma")))
+#else
+# define PL_SIMD_SSE2_FN
+# define PL_SIMD_AVX2_FN
+#endif
+
+/* ------------------------------------------------------------------------- */
+/* Konstanten                                                                 */
+/* ------------------------------------------------------------------------- */
+
+#define PL_SIMD_MINPOS_F   (1.0e-30f)
+#define PL_SIMD_LN2_F      (0.69314718055994530942f)
+#define PL_SIMD_LOG2E_F    (1.44269504088896340736f)
+#define PL_SIMD_LN2_HI_F   (0.693359375f)          /* exakt in float */
+#define PL_SIMD_LN2_LO_F   (-2.12194440e-4f)
+
+/* ------------------------------------------------------------------------- */
+/* Portabler Skalar-Pfad (libm)                                               */
+/* ------------------------------------------------------------------------- */
+
+static void pl_simd_cart_one(float re, float im, float* outMag, float* outPhase)
+{
+    float m = 2.0f * sqrtf(re * re + im * im);
+    float p = atan2f(im, re);
+
+    if (!isfinite(m) || !isfinite(p)) {
+        m = 0.0f;
+        p = 0.0f;
+    }
+    *outMag = m;
+    *outPhase = p;
+}
+
+static void pl_simd_polar_one(float mag, float phase, float* outRe, float* outIm)
+{
+    if (!isfinite(mag))
+        mag = 0.0f;
+    if (!isfinite(phase))
+        phase = 0.0f;
+    *outRe = mag * cosf(phase);
+    *outIm = mag * sinf(phase);
+}
+
+static float pl_simd_log_one(float v, int idx, float logMin, float logMax)
+{
+    float l;
+
+    /* max(v, 1e-30) inkl. NaN -> 1e-30: `!(v > minpos)` faengt NaN mit ab. */
+    if (!(v > PL_SIMD_MINPOS_F))
+        v = PL_SIMD_MINPOS_F;
+    if (idx > 0)
+        v *= (float)idx;
+    l = logf(v);
+    if (!(l > logMin))
+        l = logMin;
+    if (l > logMax)
+        l = logMax;
+    return l;
+}
+
+static float pl_simd_exp_one(float l, int idx, float logMin, float logMax,
+                             float envMin)
+{
+    float e;
+
+    if (!(l > logMin))
+        l = logMin;   /* NaN und -Inf -> logMin */
+    if (l > logMax)
+        l = logMax;   /* +Inf -> logMax */
+    e = expf(l);
+    if (idx > 0)
+        e /= (float)idx;
+    if (!(e > envMin))
+        e = envMin;
+    return e;
+}
+
+static void pl_simd_cart_scalar(const float* in, int count,
+                                float* outMag, float* outPhase)
+{
+    int i;
+
+    for (i = 0; i < count; i++)
+        pl_simd_cart_one(in[2 * i], in[2 * i + 1], &outMag[i], &outPhase[i]);
+}
+
+static void pl_simd_polar_scalar(const float* mag, const float* phase,
+                                 int count, float* out)
+{
+    int i;
+
+    for (i = 0; i < count; i++)
+        pl_simd_polar_one(mag[i], phase[i], &out[2 * i], &out[2 * i + 1]);
+}
+
+static void pl_simd_log_slope_scalar(const float* mag, int count,
+                                     float logMin, float logMax, float* out)
+{
+    int i;
+
+    for (i = 0; i < count; i++)
+        out[i] = pl_simd_log_one(mag[i], i, logMin, logMax);
+}
+
+static float pl_simd_exp_unslope_scalar(const float* logEnv, int count,
+                                        float logMin, float logMax,
+                                        float envMin, float* out)
+{
+    float mx = 0.0f;
+    int i;
+
+    for (i = 0; i < count; i++) {
+        float e = pl_simd_exp_one(logEnv[i], i, logMin, logMax, envMin);
+
+        out[i] = e;
+        if (e > mx)
+            mx = e;
+    }
+    return mx;
+}
+
+/* ------------------------------------------------------------------------- */
+/* SSE2-Pfad (4-wide)                                                         */
+/* ------------------------------------------------------------------------- */
+
+#if PL_SIMD_HAVE_SSE2
+
+static __m128 pl_simd_sse2_select(__m128 mask, __m128 a, __m128 b)
+{
+    return _mm_or_ps(_mm_and_ps(mask, a), _mm_andnot_ps(mask, b));
+}
+
+static PL_SIMD_SSE2_FN __m128 pl_simd_sse2_atan_poly(__m128 x)
+{
+    const __m128 x2 = _mm_mul_ps(x, x);
+    __m128 p = _mm_set1_ps(-0.09090909090909091f); /* -1/11 */
+
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(0.1111111111111111f));
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(-0.14285714285714285f));
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(0.2f));
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(-0.33333333333333333f));
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(1.0f));
+    return _mm_mul_ps(x, p);
+}
+
+static PL_SIMD_SSE2_FN __m128 pl_simd_sse2_atan2(__m128 x, __m128 y, __m128 bad)
+{
+    const __m128 sign = _mm_set1_ps(-0.0f);
+    const __m128 one = _mm_set1_ps(1.0f);
+    const __m128 pi = _mm_set1_ps(3.14159265358979323846f);
+    const __m128 pio2 = _mm_set1_ps(1.57079632679489661923f);
+    const __m128 pio4 = _mm_set1_ps(0.78539816339744830962f);
+    const __m128 thr = _mm_set1_ps(0.41421356237309504880f);
+    const __m128 zero = _mm_setzero_ps();
+    const __m128 ax = _mm_andnot_ps(sign, x);
+    const __m128 ay = _mm_andnot_ps(sign, y);
+    const __m128 a = _mm_min_ps(ax, ay);
+    const __m128 b = _mm_max_ps(ax, ay);
+    __m128 z, res;
+
+    /* b == 0 kann nur bei 0/0 auftreten; dann r = 0 statt 0/0 = NaN.
+       Sonst bleibt der Quotient unverfaelscht (kein additives Epsilon). */
+    {
+        const __m128 r = pl_simd_sse2_select(_mm_cmpeq_ps(b, zero), zero,
+                                             _mm_div_ps(a, b));
+        const __m128 t = _mm_div_ps(_mm_sub_ps(r, one), _mm_add_ps(r, one));
+
+        z = pl_simd_sse2_select(_mm_cmpgt_ps(r, thr),
+                                _mm_add_ps(pio4,
+                                           pl_simd_sse2_atan_poly(t)),
+                                pl_simd_sse2_atan_poly(r));
+    }
+
+    z = pl_simd_sse2_select(_mm_cmpgt_ps(ay, ax), _mm_sub_ps(pio2, z), z);
+    res = pl_simd_sse2_select(_mm_cmplt_ps(x, zero), _mm_sub_ps(pi, z), z);
+    res = pl_simd_sse2_select(_mm_cmplt_ps(y, zero), _mm_sub_ps(zero, res), res);
+    return pl_simd_sse2_select(bad, zero, res);
+}
+
+static PL_SIMD_SSE2_FN __m128 pl_simd_sse2_sin_poly(__m128 x)
+{
+    const __m128 x2 = _mm_mul_ps(x, x);
+    __m128 p = _mm_set1_ps(-2.5052108385441720e-8f); /* -1/39916800 */
+
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(2.7557319223985893e-6f));
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(-1.9841269841269841e-4f));
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(8.3333333333333333e-3f));
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(-1.6666666666666667e-1f));
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(1.0f));
+    return _mm_mul_ps(x, p);
+}
+
+static PL_SIMD_SSE2_FN __m128 pl_simd_sse2_cos_poly(__m128 x)
+{
+    const __m128 x2 = _mm_mul_ps(x, x);
+    __m128 p = _mm_set1_ps(-2.7557319223985891e-7f); /* -1/3628800 */
+
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(2.4801587301587302e-5f));
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(-1.3888888888888889e-3f));
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(4.1666666666666667e-2f));
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(-0.5f));
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(1.0f));
+    return p;
+}
+
+/* Reduce 2 Zustaende in double: r = x - n*pi/2 mit n = round(x*2/pi). */
+static PL_SIMD_SSE2_FN void pl_simd_sse2_reduce2(__m128d x, __m128d* rOut,
+                                                 __m128i* nOut)
+{
+    const __m128d twoOverPi = _mm_set1_pd(0.63661977236758134308);
+    const __m128d pio2 = _mm_set1_pd(1.57079632679489661923);
+    const __m128d q = _mm_mul_pd(x, twoOverPi);
+    const __m128i n = _mm_cvtpd_epi32(q);          /* MXCSR: round-to-nearest */
+    const __m128d nd = _mm_cvtepi32_pd(n);
+
+    *rOut = _mm_sub_pd(x, _mm_mul_pd(nd, pio2));
+    *nOut = n;
+}
+
+static PL_SIMD_SSE2_FN __m128 pl_simd_sse2_log(__m128 v)
+{
+    const __m128i bits = _mm_castps_si128(v);
+    __m128i e = _mm_sub_epi32(_mm_srli_epi32(bits, 23), _mm_set1_epi32(127));
+    __m128i mb = _mm_or_si128(_mm_and_si128(bits, _mm_set1_epi32(0x007FFFFF)),
+                              _mm_set1_epi32(0x3F800000));
+    __m128 m = _mm_castsi128_ps(mb);
+    const __m128 mask = _mm_cmpgt_ps(m, _mm_set1_ps(1.4142135623730951f));
+    __m128 t, t2, p, l;
+
+    m = pl_simd_sse2_select(mask, _mm_mul_ps(m, _mm_set1_ps(0.5f)), m);
+    e = _mm_add_epi32(e, _mm_and_si128(_mm_castps_si128(mask), _mm_set1_epi32(1)));
+
+    t = _mm_div_ps(_mm_sub_ps(m, _mm_set1_ps(1.0f)),
+                   _mm_add_ps(m, _mm_set1_ps(1.0f)));
+    t2 = _mm_mul_ps(t, t);
+    p = _mm_set1_ps(0.09090909090909091f);
+    p = _mm_add_ps(_mm_mul_ps(p, t2), _mm_set1_ps(0.1111111111111111f));
+    p = _mm_add_ps(_mm_mul_ps(p, t2), _mm_set1_ps(0.14285714285714285f));
+    p = _mm_add_ps(_mm_mul_ps(p, t2), _mm_set1_ps(0.2f));
+    p = _mm_add_ps(_mm_mul_ps(p, t2), _mm_set1_ps(0.3333333333333333f));
+    p = _mm_add_ps(_mm_mul_ps(p, t2), _mm_set1_ps(1.0f));
+    p = _mm_mul_ps(_mm_mul_ps(t, p), _mm_set1_ps(2.0f));
+    l = _mm_add_ps(_mm_mul_ps(_mm_cvtepi32_ps(e), _mm_set1_ps(PL_SIMD_LN2_F)), p);
+    return l;
+}
+
+static PL_SIMD_SSE2_FN __m128 pl_simd_sse2_exp_poly(__m128 r)
+{
+    __m128 p = _mm_set1_ps(1.3888888888888889e-3f); /* 1/720 */
+
+    p = _mm_add_ps(_mm_mul_ps(p, r), _mm_set1_ps(8.3333333333333333e-3f));
+    p = _mm_add_ps(_mm_mul_ps(p, r), _mm_set1_ps(4.1666666666666667e-2f));
+    p = _mm_add_ps(_mm_mul_ps(p, r), _mm_set1_ps(1.6666666666666667e-1f));
+    p = _mm_add_ps(_mm_mul_ps(p, r), _mm_set1_ps(0.5f));
+    p = _mm_add_ps(_mm_mul_ps(p, r), _mm_set1_ps(1.0f));
+    p = _mm_add_ps(_mm_mul_ps(p, r), _mm_set1_ps(1.0f));
+    return p;
+}
+
+static PL_SIMD_SSE2_FN void pl_simd_cart_sse2(const float* in, int count,
+                                              float* outMag, float* outPhase)
+{
+    const __m128 sign = _mm_set1_ps(-0.0f);
+    const __m128 inf = _mm_set1_ps(INFINITY);
+    const __m128 two = _mm_set1_ps(2.0f);
+    const __m128 zero = _mm_setzero_ps();
+    int i = 0;
+
+    for (; i + 4 <= count; i += 4) {
+        const __m128 a = _mm_loadu_ps(in + 2 * i);
+        const __m128 b = _mm_loadu_ps(in + 2 * i + 4);
+        const __m128 re = _mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0));
+        const __m128 im = _mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1));
+        const __m128 are = _mm_andnot_ps(sign, re);
+        const __m128 aim = _mm_andnot_ps(sign, im);
+        const __m128 sq = _mm_add_ps(_mm_mul_ps(re, re), _mm_mul_ps(im, im));
+        __m128 mag = _mm_mul_ps(two, _mm_sqrt_ps(sq));
+        const __m128 bad = _mm_or_ps(
+            _mm_or_ps(_mm_cmpunord_ps(re, re), _mm_cmpeq_ps(are, inf)),
+            _mm_or_ps(_mm_cmpunord_ps(im, im), _mm_cmpeq_ps(aim, inf)));
+        __m128 phase;
+
+        mag = pl_simd_sse2_select(bad, zero, mag);
+        phase = pl_simd_sse2_atan2(re, im, bad);
+        _mm_storeu_ps(outMag + i, mag);
+        _mm_storeu_ps(outPhase + i, phase);
+    }
+    for (; i < count; i++)
+        pl_simd_cart_one(in[2 * i], in[2 * i + 1], &outMag[i], &outPhase[i]);
+}
+
+static PL_SIMD_SSE2_FN void pl_simd_polar_sse2(const float* mag,
+                                               const float* phase, int count,
+                                               float* out)
+{
+    const __m128 sign = _mm_set1_ps(-0.0f);
+    const __m128 inf = _mm_set1_ps(INFINITY);
+    const __m128 zero = _mm_setzero_ps();
+    int i = 0;
+
+    for (; i + 4 <= count; i += 4) {
+        __m128 ph = _mm_loadu_ps(phase + i);
+        __m128 mg = _mm_loadu_ps(mag + i);
+        const __m128 bad = _mm_or_ps(
+            _mm_or_ps(_mm_cmpunord_ps(ph, ph),
+                      _mm_cmpeq_ps(_mm_andnot_ps(sign, ph), inf)),
+            _mm_or_ps(_mm_cmpunord_ps(mg, mg),
+                      _mm_cmpeq_ps(_mm_andnot_ps(sign, mg), inf)));
+        __m128d rl, rh;
+        __m128i nl, nh, n4;
+        __m128 r, s, c, sinb, cosb, so, co, re, im;
+        __m128i q, onei, um, vm;
+
+        ph = pl_simd_sse2_select(bad, zero, ph);
+        mg = pl_simd_sse2_select(bad, zero, mg);
+
+        pl_simd_sse2_reduce2(_mm_cvtps_pd(ph), &rl, &nl);
+        pl_simd_sse2_reduce2(_mm_cvtps_pd(_mm_movehl_ps(ph, ph)), &rh, &nh);
+        r = _mm_movelh_ps(_mm_cvtpd_ps(rl), _mm_cvtpd_ps(rh));
+        n4 = _mm_unpacklo_epi64(nl, nh);
+
+        s = pl_simd_sse2_sin_poly(r);
+        c = pl_simd_sse2_cos_poly(r);
+
+        q = _mm_and_si128(n4, _mm_set1_epi32(3));
+        onei = _mm_set1_epi32(1);
+        um = _mm_cmpeq_epi32(_mm_and_si128(q, onei), onei);
+        vm = _mm_cmpeq_epi32(_mm_srli_epi32(q, 1), onei);
+
+        sinb = pl_simd_sse2_select(_mm_castsi128_ps(um), c, s);
+        cosb = pl_simd_sse2_select(_mm_castsi128_ps(um), s, c);
+        so = _mm_xor_ps(sinb, _mm_and_ps(_mm_castsi128_ps(vm), sign));
+        co = _mm_xor_ps(cosb,
+                        _mm_and_ps(_mm_castsi128_ps(_mm_xor_si128(um, vm)), sign));
+
+        re = _mm_mul_ps(mg, co);
+        im = _mm_mul_ps(mg, so);
+        _mm_storeu_ps(out + 2 * i, _mm_unpacklo_ps(re, im));
+        _mm_storeu_ps(out + 2 * i + 4, _mm_unpackhi_ps(re, im));
+    }
+    for (; i < count; i++)
+        pl_simd_polar_one(mag[i], phase[i], &out[2 * i], &out[2 * i + 1]);
+}
+
+static PL_SIMD_SSE2_FN void pl_simd_log_slope_sse2(const float* mag, int count,
+                                                   float logMin, float logMax,
+                                                   float* out)
+{
+    const __m128 minpos = _mm_set1_ps(PL_SIMD_MINPOS_F);
+    const __m128 lmin = _mm_set1_ps(logMin);
+    const __m128 lmax = _mm_set1_ps(logMax);
+    const __m128 one = _mm_set1_ps(1.0f);
+    const __m128i lane = _mm_setr_epi32(0, 1, 2, 3);
+    int i = 0;
+
+    for (; i + 4 <= count; i += 4) {
+        const __m128 kv = _mm_cvtepi32_ps(_mm_add_epi32(lane, _mm_set1_epi32(i)));
+        const __m128 mult = _mm_max_ps(kv, one);
+        __m128 v = _mm_mul_ps(_mm_loadu_ps(mag + i), mult);
+        __m128 l;
+
+        v = _mm_max_ps(v, minpos);        /* NaN -> minpos */
+        l = pl_simd_sse2_log(v);
+        l = _mm_max_ps(l, lmin);
+        l = _mm_min_ps(l, lmax);
+        _mm_storeu_ps(out + i, l);
+    }
+    for (; i < count; i++)
+        out[i] = pl_simd_log_one(mag[i], i, logMin, logMax);
+}
+
+static PL_SIMD_SSE2_FN float pl_simd_exp_unslope_sse2(const float* logEnv,
+                                                      int count, float logMin,
+                                                      float logMax, float envMin,
+                                                      float* out)
+{
+    const __m128 lmin = _mm_set1_ps(logMin);
+    const __m128 lmax = _mm_set1_ps(logMax);
+    const __m128 log2e = _mm_set1_ps(PL_SIMD_LOG2E_F);
+    const __m128 ln2hi = _mm_set1_ps(PL_SIMD_LN2_HI_F);
+    const __m128 ln2lo = _mm_set1_ps(PL_SIMD_LN2_LO_F);
+    const __m128 emin = _mm_set1_ps(envMin);
+    const __m128 one = _mm_set1_ps(1.0f);
+    const __m128i lane = _mm_setr_epi32(0, 1, 2, 3);
+    float mx = 0.0f;
+    int i = 0, j;
+
+    for (; i + 4 <= count; i += 4) {
+        __m128 l = _mm_loadu_ps(logEnv + i);
+        __m128 kf, r, e, div;
+        __m128i ki, eb;
+
+        l = _mm_max_ps(l, lmin);
+        l = _mm_min_ps(l, lmax);
+        kf = _mm_cvtepi32_ps(_mm_cvtps_epi32(_mm_mul_ps(l, log2e)));
+        r = _mm_sub_ps(l, _mm_mul_ps(kf, ln2hi));
+        r = _mm_sub_ps(r, _mm_mul_ps(kf, ln2lo));
+        e = pl_simd_sse2_exp_poly(r);
+        ki = _mm_cvttps_epi32(kf);
+        eb = _mm_slli_epi32(_mm_add_epi32(ki, _mm_set1_epi32(127)), 23);
+        e = _mm_mul_ps(e, _mm_castsi128_ps(eb));
+        div = _mm_max_ps(_mm_cvtepi32_ps(_mm_add_epi32(lane,
+                                                        _mm_set1_epi32(i))),
+                         one);
+        e = _mm_div_ps(e, div);
+        e = _mm_max_ps(e, emin);
+        _mm_storeu_ps(out + i, e);
+    }
+    for (j = i; j < count; j++)
+        out[j] = pl_simd_exp_one(logEnv[j], j, logMin, logMax, envMin);
+    for (j = 0; j < count; j++)
+        if (out[j] > mx)
+            mx = out[j];
+    return mx;
+}
+
+#endif /* PL_SIMD_HAVE_SSE2 */
+
+/* ------------------------------------------------------------------------- */
+/* AVX2+FMA-Pfad (8-wide)                                                     */
+/* ------------------------------------------------------------------------- */
+
+#if PL_SIMD_HAVE_CPU_DISPATCH
+
+static PL_SIMD_AVX2_FN __m256 pl_simd_avx2_atan_poly(__m256 x)
+{
+    const __m256 x2 = _mm256_mul_ps(x, x);
+    __m256 p = _mm256_set1_ps(-0.09090909090909091f);
+
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(0.1111111111111111f));
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(-0.14285714285714285f));
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(0.2f));
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(-0.33333333333333333f));
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(1.0f));
+    return _mm256_mul_ps(x, p);
+}
+
+static PL_SIMD_AVX2_FN __m256 pl_simd_avx2_atan2(__m256 x, __m256 y, __m256 bad)
+{
+    const __m256 sign = _mm256_set1_ps(-0.0f);
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256 pi = _mm256_set1_ps(3.14159265358979323846f);
+    const __m256 pio2 = _mm256_set1_ps(1.57079632679489661923f);
+    const __m256 pio4 = _mm256_set1_ps(0.78539816339744830962f);
+    const __m256 thr = _mm256_set1_ps(0.41421356237309504880f);
+    const __m256 zero = _mm256_setzero_ps();
+    const __m256 ax = _mm256_andnot_ps(sign, x);
+    const __m256 ay = _mm256_andnot_ps(sign, y);
+    const __m256 a = _mm256_min_ps(ax, ay);
+    const __m256 b = _mm256_max_ps(ax, ay);
+    __m256 z, res;
+
+    /* b == 0 kann nur bei 0/0 auftreten; dann r = 0 statt 0/0 = NaN. */
+    {
+        const __m256 r = _mm256_blendv_ps(_mm256_div_ps(a, b),
+                                          _mm256_setzero_ps(),
+                                          _mm256_cmp_ps(b, _mm256_setzero_ps(),
+                                                        _CMP_EQ_OQ));
+        const __m256 t = _mm256_div_ps(_mm256_sub_ps(r, one),
+                                       _mm256_add_ps(r, one));
+
+        z = _mm256_blendv_ps(pl_simd_avx2_atan_poly(r),
+                             _mm256_add_ps(pio4, pl_simd_avx2_atan_poly(t)),
+                             _mm256_cmp_ps(r, thr, _CMP_GT_OQ));
+    }
+
+    z = _mm256_blendv_ps(z, _mm256_sub_ps(pio2, z),
+                         _mm256_cmp_ps(ay, ax, _CMP_GT_OQ));
+    res = _mm256_blendv_ps(z, _mm256_sub_ps(pi, z),
+                           _mm256_cmp_ps(x, zero, _CMP_LT_OQ));
+    res = _mm256_blendv_ps(res, _mm256_sub_ps(zero, res),
+                           _mm256_cmp_ps(y, zero, _CMP_LT_OQ));
+    return _mm256_blendv_ps(res, zero, bad);
+}
+
+static PL_SIMD_AVX2_FN __m256 pl_simd_avx2_sin_poly(__m256 x)
+{
+    const __m256 x2 = _mm256_mul_ps(x, x);
+    __m256 p = _mm256_set1_ps(-2.5052108385441720e-8f);
+
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(2.7557319223985893e-6f));
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(-1.9841269841269841e-4f));
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(8.3333333333333333e-3f));
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(-1.6666666666666667e-1f));
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(1.0f));
+    return _mm256_mul_ps(x, p);
+}
+
+static PL_SIMD_AVX2_FN __m256 pl_simd_avx2_cos_poly(__m256 x)
+{
+    const __m256 x2 = _mm256_mul_ps(x, x);
+    __m256 p = _mm256_set1_ps(-2.7557319223985891e-7f);
+
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(2.4801587301587302e-5f));
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(-1.3888888888888889e-3f));
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(4.1666666666666667e-2f));
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(-0.5f));
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(1.0f));
+    return p;
+}
+
+static PL_SIMD_AVX2_FN void pl_simd_avx2_reduce4(__m256d x, __m256d* rOut,
+                                                __m128i* nOut)
+{
+    const __m256d twoOverPi = _mm256_set1_pd(0.63661977236758134308);
+    const __m256d pio2 = _mm256_set1_pd(1.57079632679489661923);
+    const __m256d q = _mm256_mul_pd(x, twoOverPi);
+    const __m128i n = _mm256_cvtpd_epi32(q);      /* MXCSR: round-to-nearest */
+    const __m256d nd = _mm256_cvtepi32_pd(n);
+
+    *rOut = _mm256_fnmadd_pd(nd, pio2, x);
+    *nOut = n;
+}
+
+static PL_SIMD_AVX2_FN __m256 pl_simd_avx2_log(__m256 v)
+{
+    const __m256i bits = _mm256_castps_si256(v);
+    __m256i e = _mm256_sub_epi32(_mm256_srli_epi32(bits, 23),
+                                 _mm256_set1_epi32(127));
+    __m256i mb = _mm256_or_si256(
+        _mm256_and_si256(bits, _mm256_set1_epi32(0x007FFFFF)),
+        _mm256_set1_epi32(0x3F800000));
+    __m256 m = _mm256_castsi256_ps(mb);
+    const __m256 mask = _mm256_cmp_ps(m, _mm256_set1_ps(1.4142135623730951f),
+                                      _CMP_GT_OQ);
+    __m256 t, t2, p;
+
+    m = _mm256_blendv_ps(m, _mm256_mul_ps(m, _mm256_set1_ps(0.5f)), mask);
+    e = _mm256_add_epi32(e, _mm256_and_si256(_mm256_castps_si256(mask),
+                                             _mm256_set1_epi32(1)));
+
+    t = _mm256_div_ps(_mm256_sub_ps(m, _mm256_set1_ps(1.0f)),
+                      _mm256_add_ps(m, _mm256_set1_ps(1.0f)));
+    t2 = _mm256_mul_ps(t, t);
+    p = _mm256_set1_ps(0.09090909090909091f);
+    p = _mm256_fmadd_ps(p, t2, _mm256_set1_ps(0.1111111111111111f));
+    p = _mm256_fmadd_ps(p, t2, _mm256_set1_ps(0.14285714285714285f));
+    p = _mm256_fmadd_ps(p, t2, _mm256_set1_ps(0.2f));
+    p = _mm256_fmadd_ps(p, t2, _mm256_set1_ps(0.3333333333333333f));
+    p = _mm256_fmadd_ps(p, t2, _mm256_set1_ps(1.0f));
+    p = _mm256_mul_ps(_mm256_mul_ps(t, p), _mm256_set1_ps(2.0f));
+    return _mm256_fmadd_ps(_mm256_cvtepi32_ps(e),
+                           _mm256_set1_ps(PL_SIMD_LN2_F), p);
+}
+
+static PL_SIMD_AVX2_FN __m256 pl_simd_avx2_exp_poly(__m256 r)
+{
+    __m256 p = _mm256_set1_ps(1.3888888888888889e-3f);
+
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(8.3333333333333333e-3f));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(4.1666666666666667e-2f));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(1.6666666666666667e-1f));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(0.5f));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(1.0f));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(1.0f));
+    return p;
+}
+
+static PL_SIMD_AVX2_FN void pl_simd_cart_avx2(const float* in, int count,
+                                              float* outMag, float* outPhase)
+{
+    const __m256 sign = _mm256_set1_ps(-0.0f);
+    const __m256 inf = _mm256_set1_ps(INFINITY);
+    const __m256 two = _mm256_set1_ps(2.0f);
+    const __m256 zero = _mm256_setzero_ps();
+    const __m256i perm = _mm256_setr_epi32(0, 1, 4, 5, 2, 3, 6, 7);
+    int i = 0;
+
+    for (; i + 8 <= count; i += 8) {
+        const __m256 v01 = _mm256_loadu_ps(in + 2 * i);
+        const __m256 v23 = _mm256_loadu_ps(in + 2 * i + 8);
+        const __m256 re = _mm256_shuffle_ps(v01, v23, _MM_SHUFFLE(2, 0, 2, 0));
+        const __m256 im = _mm256_shuffle_ps(v01, v23, _MM_SHUFFLE(3, 1, 3, 1));
+        const __m256 are = _mm256_andnot_ps(sign, re);
+        const __m256 aim = _mm256_andnot_ps(sign, im);
+        const __m256 sq = _mm256_add_ps(_mm256_mul_ps(re, re),
+                                        _mm256_mul_ps(im, im));
+        __m256 mag = _mm256_mul_ps(two, _mm256_sqrt_ps(sq));
+        const __m256 bad = _mm256_or_ps(
+            _mm256_or_ps(_mm256_cmp_ps(re, re, _CMP_UNORD_Q),
+                         _mm256_cmp_ps(are, inf, _CMP_EQ_OQ)),
+            _mm256_or_ps(_mm256_cmp_ps(im, im, _CMP_UNORD_Q),
+                         _mm256_cmp_ps(aim, inf, _CMP_EQ_OQ)));
+        __m256 phase;
+
+        mag = _mm256_blendv_ps(mag, zero, bad);
+        phase = pl_simd_avx2_atan2(re, im, bad);
+        mag = _mm256_permutevar8x32_ps(mag, perm);
+        phase = _mm256_permutevar8x32_ps(phase, perm);
+        _mm256_storeu_ps(outMag + i, mag);
+        _mm256_storeu_ps(outPhase + i, phase);
+    }
+    for (; i < count; i++)
+        pl_simd_cart_one(in[2 * i], in[2 * i + 1], &outMag[i], &outPhase[i]);
+}
+
+static PL_SIMD_AVX2_FN void pl_simd_polar_avx2(const float* mag,
+                                               const float* phase, int count,
+                                               float* out)
+{
+    const __m256 sign = _mm256_set1_ps(-0.0f);
+    const __m256 inf = _mm256_set1_ps(INFINITY);
+    const __m256 zero = _mm256_setzero_ps();
+    const __m256i onei = _mm256_set1_epi32(1);
+    int i = 0;
+
+    for (; i + 8 <= count; i += 8) {
+        __m256 ph = _mm256_loadu_ps(phase + i);
+        __m256 mg = _mm256_loadu_ps(mag + i);
+        const __m256 bad = _mm256_or_ps(
+            _mm256_or_ps(_mm256_cmp_ps(ph, ph, _CMP_UNORD_Q),
+                         _mm256_cmp_ps(_mm256_andnot_ps(sign, ph), inf,
+                                       _CMP_EQ_OQ)),
+            _mm256_or_ps(_mm256_cmp_ps(mg, mg, _CMP_UNORD_Q),
+                         _mm256_cmp_ps(_mm256_andnot_ps(sign, mg), inf,
+                                       _CMP_EQ_OQ)));
+        __m256d rl, rh;
+        __m128i nl, nh;
+        __m256i n8, q, um, vm;
+        __m256 r, s, c, sinb, cosb, so, co, re, im, lo, hi;
+
+        ph = _mm256_blendv_ps(ph, zero, bad);
+        mg = _mm256_blendv_ps(mg, zero, bad);
+
+        pl_simd_avx2_reduce4(_mm256_cvtps_pd(_mm256_castps256_ps128(ph)),
+                             &rl, &nl);
+        pl_simd_avx2_reduce4(_mm256_cvtps_pd(_mm256_extractf128_ps(ph, 1)),
+                             &rh, &nh);
+        r = _mm256_insertf128_ps(
+            _mm256_castps128_ps256(_mm256_cvtpd_ps(rl)),
+            _mm256_cvtpd_ps(rh), 1);
+        n8 = _mm256_inserti128_si256(_mm256_castsi128_si256(nl), nh, 1);
+
+        s = pl_simd_avx2_sin_poly(r);
+        c = pl_simd_avx2_cos_poly(r);
+
+        q = _mm256_and_si256(n8, _mm256_set1_epi32(3));
+        um = _mm256_cmpeq_epi32(_mm256_and_si256(q, onei), onei);
+        vm = _mm256_cmpeq_epi32(_mm256_srli_epi32(q, 1), onei);
+
+        sinb = _mm256_blendv_ps(s, c, _mm256_castsi256_ps(um));
+        cosb = _mm256_blendv_ps(c, s, _mm256_castsi256_ps(um));
+        so = _mm256_xor_ps(sinb,
+                           _mm256_and_ps(_mm256_castsi256_ps(vm), sign));
+        co = _mm256_xor_ps(cosb,
+                           _mm256_and_ps(_mm256_castsi256_ps(
+                                             _mm256_xor_si256(um, vm)), sign));
+
+        re = _mm256_mul_ps(mg, co);
+        im = _mm256_mul_ps(mg, so);
+        lo = _mm256_unpacklo_ps(re, im);
+        hi = _mm256_unpackhi_ps(re, im);
+        _mm256_storeu_ps(out + 2 * i,
+                         _mm256_permute2f128_ps(lo, hi, 0x20));
+        _mm256_storeu_ps(out + 2 * i + 8,
+                         _mm256_permute2f128_ps(lo, hi, 0x31));
+    }
+    for (; i < count; i++)
+        pl_simd_polar_one(mag[i], phase[i], &out[2 * i], &out[2 * i + 1]);
+}
+
+static PL_SIMD_AVX2_FN void pl_simd_log_slope_avx2(const float* mag, int count,
+                                                   float logMin, float logMax,
+                                                   float* out)
+{
+    const __m256 minpos = _mm256_set1_ps(PL_SIMD_MINPOS_F);
+    const __m256 lmin = _mm256_set1_ps(logMin);
+    const __m256 lmax = _mm256_set1_ps(logMax);
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    int i = 0;
+
+    for (; i + 8 <= count; i += 8) {
+        const __m256 kv = _mm256_cvtepi32_ps(
+            _mm256_add_epi32(lane, _mm256_set1_epi32(i)));
+        const __m256 mult = _mm256_max_ps(kv, one);
+        __m256 v = _mm256_mul_ps(_mm256_loadu_ps(mag + i), mult);
+        __m256 l;
+
+        v = _mm256_max_ps(v, minpos);
+        l = pl_simd_avx2_log(v);
+        l = _mm256_max_ps(l, lmin);
+        l = _mm256_min_ps(l, lmax);
+        _mm256_storeu_ps(out + i, l);
+    }
+    for (; i < count; i++)
+        out[i] = pl_simd_log_one(mag[i], i, logMin, logMax);
+}
+
+static PL_SIMD_AVX2_FN float pl_simd_exp_unslope_avx2(const float* logEnv,
+                                                      int count, float logMin,
+                                                      float logMax,
+                                                      float envMin, float* out)
+{
+    const __m256 lmin = _mm256_set1_ps(logMin);
+    const __m256 lmax = _mm256_set1_ps(logMax);
+    const __m256 log2e = _mm256_set1_ps(PL_SIMD_LOG2E_F);
+    const __m256 ln2hi = _mm256_set1_ps(PL_SIMD_LN2_HI_F);
+    const __m256 ln2lo = _mm256_set1_ps(PL_SIMD_LN2_LO_F);
+    const __m256 emin = _mm256_set1_ps(envMin);
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    const int rmode = _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC;
+    float mx = 0.0f;
+    int i = 0, j;
+
+    for (; i + 8 <= count; i += 8) {
+        __m256 l = _mm256_loadu_ps(logEnv + i);
+        __m256 kf, r, e, div;
+        __m256i ki, eb;
+
+        l = _mm256_max_ps(l, lmin);
+        l = _mm256_min_ps(l, lmax);
+        kf = _mm256_round_ps(_mm256_mul_ps(l, log2e), rmode);
+        r = _mm256_fnmadd_ps(kf, ln2hi, l);
+        r = _mm256_fnmadd_ps(kf, ln2lo, r);
+        e = pl_simd_avx2_exp_poly(r);
+        ki = _mm256_cvttps_epi32(kf);
+        eb = _mm256_slli_epi32(_mm256_add_epi32(ki, _mm256_set1_epi32(127)), 23);
+        e = _mm256_mul_ps(e, _mm256_castsi256_ps(eb));
+        div = _mm256_max_ps(
+            _mm256_cvtepi32_ps(_mm256_add_epi32(lane, _mm256_set1_epi32(i))),
+            one);
+        e = _mm256_div_ps(e, div);
+        e = _mm256_max_ps(e, emin);
+        _mm256_storeu_ps(out + i, e);
+    }
+    for (j = i; j < count; j++)
+        out[j] = pl_simd_exp_one(logEnv[j], j, logMin, logMax, envMin);
+    for (j = 0; j < count; j++)
+        if (out[j] > mx)
+            mx = out[j];
+    return mx;
+}
+
+#endif /* PL_SIMD_HAVE_CPU_DISPATCH */
+
+/* ------------------------------------------------------------------------- */
+/* Laufzeit-Dispatch (einmalig gecacht, atomar)                               */
+/* ------------------------------------------------------------------------- */
+
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) \
+    && !defined(__STDC_NO_ATOMICS__)
+# include <stdatomic.h>
+# define PL_SIMD_ATOMIC_INT _Atomic int
+# define PL_SIMD_LOAD(p)    atomic_load_explicit((p), memory_order_acquire)
+# define PL_SIMD_STORE(p,v) atomic_store_explicit((p), (v), memory_order_release)
+# define PL_SIMD_CAS(p,e,v) atomic_compare_exchange_strong_explicit( \
+                                (p), (e), (v), memory_order_release, \
+                                memory_order_acquire)
+#else
+# define PL_SIMD_ATOMIC_INT int
+# define PL_SIMD_LOAD(p)    (*(p))
+# define PL_SIMD_STORE(p,v) (*(p) = (v))
+# define PL_SIMD_CAS(p,e,v) ( (*(e) == *(p)) ? (*(p) = (v), 1) : (*(e) = *(p), 0) )
+#endif
+
+/* Interne Kodierung: 0 = Skalar, 1 = SSE2, 2 = AVX2.
+ * Cache-Variable: 0 = uninitialisiert, sonst Internwert + 1.
+ * Force-Variable: 0 = automatisch, sonst Internwert + 1. */
+static PL_SIMD_ATOMIC_INT g_pl_simd_cached = 0;
+static PL_SIMD_ATOMIC_INT g_pl_simd_forced = 0;
+
+static int pl_simd_detect_best(void)
+{
+#if PL_SIMD_HAVE_CPU_DISPATCH
+    __builtin_cpu_init();
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma"))
+        return 2;
+#endif
+#if PL_SIMD_HAVE_SSE2
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+static int pl_simd_current(void)
+{
+    int forced = PL_SIMD_LOAD(&g_pl_simd_forced);
+
+    if (forced != 0)
+        return forced - 1;
+
+    {
+        int cached = PL_SIMD_LOAD(&g_pl_simd_cached);
+
+        if (cached == 0) {
+            int expected = 0;
+            int value = pl_simd_detect_best() + 1;
+
+            if (!PL_SIMD_CAS(&g_pl_simd_cached, &expected, value))
+                cached = expected;
+            else
+                cached = value;
+        }
+        return cached - 1;
+    }
+}
+
+PL_SimdIsa pl_simd_active_isa(void)
+{
+    return (PL_SimdIsa)pl_simd_current();
+}
+
+PL_SimdIsa pl_simd_force_isa_for_test(int isa)
+{
+    int best = pl_simd_detect_best();
+    int want = -1; /* -1 = automatisch */
+
+    if (isa == (int)PL_SIMD_ISA_SCALAR)
+        want = 0;
+    else if (isa == (int)PL_SIMD_ISA_SSE2 && best >= 1)
+        want = 1;
+    else if (isa == (int)PL_SIMD_ISA_AVX2 && best >= 2)
+        want = 2;
+
+    PL_SIMD_STORE(&g_pl_simd_forced, want + 1);
+    return (PL_SimdIsa)pl_simd_current();
+}
+
+/* ------------------------------------------------------------------------- */
+/* Oeffentliche Batch-Funktionen                                              */
+/* ------------------------------------------------------------------------- */
+
+void pl_simd_cart_to_polar_2x(const float* interleavedReIm, int count,
+                              float* outMag2x, float* outPhase)
+{
+    if (interleavedReIm == NULL || outMag2x == NULL || outPhase == NULL
+        || count <= 0)
+        return;
+
+    switch (pl_simd_current()) {
+#if PL_SIMD_HAVE_CPU_DISPATCH
+    case 2:
+        pl_simd_cart_avx2(interleavedReIm, count, outMag2x, outPhase);
+        return;
+#endif
+#if PL_SIMD_HAVE_SSE2
+    case 1:
+        pl_simd_cart_sse2(interleavedReIm, count, outMag2x, outPhase);
+        return;
+#endif
+    default:
+        pl_simd_cart_scalar(interleavedReIm, count, outMag2x, outPhase);
+        return;
+    }
+}
+
+void pl_simd_polar_to_cart(const float* mag, const float* phase, int count,
+                           float* outInterleavedReIm)
+{
+    if (mag == NULL || phase == NULL || outInterleavedReIm == NULL || count <= 0)
+        return;
+
+    switch (pl_simd_current()) {
+#if PL_SIMD_HAVE_CPU_DISPATCH
+    case 2:
+        pl_simd_polar_avx2(mag, phase, count, outInterleavedReIm);
+        return;
+#endif
+#if PL_SIMD_HAVE_SSE2
+    case 1:
+        pl_simd_polar_sse2(mag, phase, count, outInterleavedReIm);
+        return;
+#endif
+    default:
+        pl_simd_polar_scalar(mag, phase, count, outInterleavedReIm);
+        return;
+    }
+}
+
+void pl_simd_formant_log_slope(const float* mag, int count,
+                               float logMin, float logMax, float* outLog)
+{
+    if (mag == NULL || outLog == NULL || count <= 0)
+        return;
+
+    switch (pl_simd_current()) {
+#if PL_SIMD_HAVE_CPU_DISPATCH
+    case 2:
+        pl_simd_log_slope_avx2(mag, count, logMin, logMax, outLog);
+        return;
+#endif
+#if PL_SIMD_HAVE_SSE2
+    case 1:
+        pl_simd_log_slope_sse2(mag, count, logMin, logMax, outLog);
+        return;
+#endif
+    default:
+        pl_simd_log_slope_scalar(mag, count, logMin, logMax, outLog);
+        return;
+    }
+}
+
+float pl_simd_formant_exp_unslope(const float* logEnv, int count,
+                                  float logMin, float logMax, float envMin,
+                                  float* outEnv)
+{
+    if (logEnv == NULL || outEnv == NULL || count <= 0)
+        return 0.0f;
+
+    switch (pl_simd_current()) {
+#if PL_SIMD_HAVE_CPU_DISPATCH
+    case 2:
+        return pl_simd_exp_unslope_avx2(logEnv, count, logMin, logMax, envMin,
+                                        outEnv);
+#endif
+#if PL_SIMD_HAVE_SSE2
+    case 1:
+        return pl_simd_exp_unslope_sse2(logEnv, count, logMin, logMax, envMin,
+                                        outEnv);
+#endif
+    default:
+        return pl_simd_exp_unslope_scalar(logEnv, count, logMin, logMax, envMin,
+                                          outEnv);
+    }
+}

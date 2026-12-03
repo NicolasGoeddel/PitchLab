@@ -45,6 +45,9 @@
  * allokiert ausschliesslich in create()/prepare(), im Audio-Pfad nur Rechnung. */
 #include "pl_formant.h"
 
+/* WP-88a: portables SIMD-Mathe-Modul (atan2f/sincosf), Laufzeit-Dispatch. */
+#include "pl_simd_math.h"
+
 /* WP-32b: Die Glaettungs-Zeitkonstante wird vom Control-Thread nur noch als
  * ATOMARER Wunsch hinterlegt und vom Audio-Thread am Blockanfang uebernommen
  * (blockgranular). So teilen sich beide Threads kein `double` mehr.
@@ -132,6 +135,12 @@ typedef struct _sparta_pitchShift_data
     float* bandGain;            /* Paket F: vorallokierte Bandmaske (N/2 + 1) */
     int bandMaskEnabled;        /* 0 = Aus (bit-identisch), 1 = aktiv */
 
+    /* WP-88a: gemeinsame Synthese-Arbeitspuffer (N/2 + 1). Der Kanal-Loop
+       laeuft sequenziell, daher genuegt ein Satz; vorallokiert, damit der
+       Audio-Pfad nie allokiert. */
+    float* gWorkPhase;
+    float* gWorkMag;
+
 } sparta_pitchShift_data;
 
 void sparta_pitchShift_create
@@ -174,6 +183,11 @@ void sparta_pitchShift_create
     h->bandGain = (float*)malloc1d((size_t)(fftFrameSize / 2 + 1) * sizeof(float));
     for (p = 0; p <= fftFrameSize / 2; p++)
         h->bandGain[p] = 1.0f;
+    /* WP-88a: SIMD-Synthese-Arbeitspuffer (je N/2 + 1 Werte). */
+    h->gWorkPhase = (float*)malloc1d((size_t)(fftFrameSize / 2 + 1)
+                                     * sizeof(float));
+    h->gWorkMag = (float*)malloc1d((size_t)(fftFrameSize / 2 + 1)
+                                   * sizeof(float));
 
     /* WP-60 / Paket E.4: Formant-Stufe vorallokieren und Samplerate setzen */
     h->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
@@ -282,6 +296,8 @@ void sparta_pitchShift_destroy
         free(h->gPrevEnergy);
         free(h->gTransientCooldown);
         free(h->bandGain);
+        free(h->gWorkPhase);
+        free(h->gWorkMag);
         free(h);
         h = NULL;
         *hSmb = NULL;
@@ -699,7 +715,7 @@ void sparta_pitchShift_apply
 )
 {
     sparta_pitchShift_data *h = (sparta_pitchShift_data*)(hSmb);
-    float magn, phase, tmp, real, imag;
+    float magn, phase, tmp;
     float freqPerBin, expct;
     int ch, i, k, fftFrameSize2;
     double fStart, fEnd;
@@ -783,13 +799,16 @@ void sparta_pitchShift_apply
                 pl_rfft_forward(h->hFFT, h->gFFTworksp_td[ch], h->gFFTworksp_fd[ch]);
 
                 /* ***************** ANALYSIS ******************* */
+                /* WP-88a: Betrag und Phase als ein SIMD-Batch aus dem
+                   komplexen Spektrum. Die Schleife rechnet nur noch
+                   Phasendifferenz, Unwrap und True-Frequency; sqrtf/atan2f
+                   entfallen hier vollstaendig. */
+                pl_simd_cart_to_polar_2x((const float*)h->gFFTworksp_fd[ch],
+                                         fftFrameSize2 + 1,
+                                         h->gAnaMagn[ch], h->gWorkPhase);
                 for (k = 0; k <= fftFrameSize2; k++) {
-                    real = crealf(h->gFFTworksp_fd[ch][k]);
-                    imag = cimagf(h->gFFTworksp_fd[ch][k]);
-
-                    /* compute magnitude and phase */
-                    magn = 2.0f * sqrtf(real * real + imag * imag);
-                    phase = atan2f(imag, real);
+                    magn = h->gAnaMagn[ch][k];
+                    phase = h->gWorkPhase[k];
 
                     /* NaN/Inf-Waechter: einen kaputten Bin nicht ins OLA tragen,
                        sondern als stille Phase behandeln */
@@ -1034,7 +1053,8 @@ void sparta_pitchShift_apply
                         h->gSumPhase[ch][k] = acc;
 
                         phase = (float)acc;
-                        h->gFFTworksp_fd[ch][k] = cmplxf(magn * cosf(phase), magn * sinf(phase));
+                        h->gWorkMag[k] = magn;
+                        h->gWorkPhase[k] = phase;
                     }
                 }
                 else if (isTransient) {
@@ -1054,7 +1074,8 @@ void sparta_pitchShift_apply
                             src = h->gGebietSrc[ch][k];
                             if (src < 0) {
                                 h->gSumPhase[ch][k] = 0.0;
-                                h->gFFTworksp_fd[ch][k] = cmplxf(0.0f, 0.0f);
+                                h->gWorkMag[k] = 0.0f;
+                                h->gWorkPhase[k] = 0.0f;
                                 continue;
                             }
                         } else {
@@ -1078,8 +1099,8 @@ void sparta_pitchShift_apply
                             magn *= fenv[k] * fenvInv;
 
                         phase = (float)resetPhase;
-                        h->gFFTworksp_fd[ch][k] = cmplxf(magn * cosf(phase),
-                                                         magn * sinf(phase));
+                        h->gWorkMag[k] = magn;
+                        h->gWorkPhase[k] = phase;
                     }
                     for (k = 0; k <= fftFrameSize2; k++) {
                         h->gPrevSynPhase[ch][k] = h->gSumPhase[ch][k];
@@ -1174,7 +1195,8 @@ void sparta_pitchShift_apply
                         if (h->phaseLockMode == SPARTA_PITCH_SHIFT_PHASE_LOCK_REGION) {
                             src = h->gGebietSrc[ch][k];
                             if (src < 0) {
-                                h->gFFTworksp_fd[ch][k] = cmplxf(0.0f, 0.0f);
+                                h->gWorkMag[k] = 0.0f;
+                                h->gWorkPhase[k] = 0.0f;
                                 continue;
                             }
                             peakB = h->gAnaLeader[ch][src];
@@ -1204,8 +1226,8 @@ void sparta_pitchShift_apply
                             if (fenv != NULL)
                                 magn *= fenv[k] * fenvInv;
 
-                            h->gFFTworksp_fd[ch][k] = cmplxf(magn * cosf(phase),
-                                                             magn * sinf(phase));
+                            h->gWorkMag[k] = magn;
+                            h->gWorkPhase[k] = phase;
                             continue;
                         }
 
@@ -1248,8 +1270,8 @@ void sparta_pitchShift_apply
                             }
                         }
 
-                        h->gFFTworksp_fd[ch][k] = cmplxf(magn * cosf(phase),
-                                                         magn * sinf(phase));
+                        h->gWorkMag[k] = magn;
+                        h->gWorkPhase[k] = phase;
                     }
 
                     /* Vorframe-Snapshot konsistent mit Pre-Formant gSynMagn */
@@ -1259,6 +1281,15 @@ void sparta_pitchShift_apply
                     }
                     h->gPrevSynValid[ch] = 1;
                 }
+
+                /* WP-88a: das fertige Synthesespektrum in EINEM Batch zurueck
+                   in kartesische Form. Alle vier Synthese-Zweige (Aus,
+                   Transient, Gebiet, Phase-Lock) haben ihre Betraege/Phasen
+                   vorher in die vorallokierten Arbeitspuffer geschrieben;
+                   cosf/sinf entfallen im Einzelbin-Pfad. */
+                pl_simd_polar_to_cart(h->gWorkMag, h->gWorkPhase,
+                                      fftFrameSize2 + 1,
+                                      (float*)h->gFFTworksp_fd[ch]);
 
                 /* WP-60: Pegelneutralitaet. Die Begradigung + Wiederanwendung
                  * kann den Pegel je nach Faktor um mehrere dB verschieben.

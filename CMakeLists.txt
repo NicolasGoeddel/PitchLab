@@ -192,6 +192,7 @@ target_link_libraries(pl_fft PUBLIC m)
 # ausschliesslich Includes und FFT-Aufrufnamen auf pl_fft_* umgestellt.
 # ---------------------------------------------------------------------------
 add_library(pl_dsp STATIC
+    src/dsp/pl_simd_math.c
     src/dsp/sparta_pitch_shift.c
     src/dsp/pitch_shifter_codec.c
     src/dsp/pl_latency.c
@@ -237,6 +238,7 @@ else()
 endif()
 
 set_source_files_properties(
+    src/dsp/pl_simd_math.c
     src/dsp/sparta_pitch_shift.c
     src/dsp/pitch_shifter_codec.c
     src/dsp/pl_formant.c

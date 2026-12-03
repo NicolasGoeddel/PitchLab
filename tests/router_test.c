@@ -357,12 +357,21 @@ static void test_r3(void)
      *   FREE      bdbd84a5 -> 4a8b8107
      *   REFERENCE d7be51d1 -> 5770f100
      *   MIDI_MONO 352e150b -> 97aaae64
-     *   MIDI_POLY 6e726bef -> ce9c2148 */
+     *   MIDI_POLY 6e726bef -> ce9c2148
+     *
+     * WP-88a (2026-12-03): atan2f/cosf/sinf laufen ueber den portablen
+     * SIMD-Kern (float-Polynome statt libm). Nur Rundungsaenderung;
+     * Gesamt-RMS/Peak der Render-Goldens liegt < 3e-6 dB zum WP-85b-Stand,
+     * der Worst-Block (near-silence, ca. -88 dBFS) bei 0.023 dB. Neu:
+     *   FREE      -> 0fd9dcda
+     *   REFERENCE -> 22391887
+     *   MIDI_MONO -> ead7fc99
+     *   MIDI_POLY -> 9a2d94c3 */
     static const struct { const char* name; int src; uint32_t before; } cases[] = {
-        { "FREE",      PL_SRC_FREE,      0x4a8b8107u },
-        { "REFERENCE", PL_SRC_REFERENCE, 0x5770f100u },
-        { "MIDI_MONO", PL_SRC_MIDI_MONO, 0x97aaae64u },
-        { "MIDI_POLY", PL_SRC_MIDI_POLY, 0xce9c2148u }
+        { "FREE",      PL_SRC_FREE,      0x0fd9dcdaU },
+        { "REFERENCE", PL_SRC_REFERENCE, 0x22391887U },
+        { "MIDI_MONO", PL_SRC_MIDI_MONO, 0xead7fc99U },
+        { "MIDI_POLY", PL_SRC_MIDI_POLY, 0x9a2d94c3U }
     };
     const int n = (int)(sizeof(cases) / sizeof(cases[0]));
     int i;

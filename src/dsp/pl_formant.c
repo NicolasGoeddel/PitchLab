@@ -10,6 +10,7 @@
 #include "pl_formant.h"
 
 #include "pl_fft.h"
+#include "pl_simd_math.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -37,6 +38,7 @@ struct PL_Formant {
     float**        peakEnv;    /* je Kanal N/2+1 Werte, Max-Filter der Betraege */
     float          envScale[PL_MAX_CHANNELS]; /* Maximum der Huelle je Kanal */
     float*         lifterW;    /* Gewichte 0..n2 (Cosinus-Flanke) */
+    float*         logBuf;     /* WP-88a: N/2+1 Log-/Exp-Zwischenpuffer */
 };
 
 /* ------------------------------------------------------------------ */
@@ -55,9 +57,11 @@ static void pl_formant_free_buffers(PL_Formant* f)
     free(f->tdBuf);
     free(f->fdBuf);
     free(f->lifterW);
+    free(f->logBuf);
     f->tdBuf = NULL;
     f->fdBuf = NULL;
     f->lifterW = NULL;
+    f->logBuf = NULL;
     if (f->env != NULL) {
         for (ch = 0; ch < f->nChannels; ch++)
             free(f->env[ch]);
@@ -167,10 +171,11 @@ int pl_formant_prepare(PL_Formant* f, int fftSize, int channels)
     /* Volle Obergrenze n2+1 vorallokieren, damit pl_formant_set_sample_rate()
      * spaeter ohne Allokation auskommt. */
     f->lifterW = (float*)malloc((size_t)(n2 + 1) * sizeof(float));
+    f->logBuf = (float*)malloc((size_t)(n2 + 1) * sizeof(float));
     f->env = (float**)calloc((size_t)channels, sizeof(float*));
     f->peakEnv = (float**)calloc((size_t)channels, sizeof(float*));
     if (f->tdBuf == NULL || f->fdBuf == NULL || f->lifterW == NULL
-        || f->env == NULL || f->peakEnv == NULL)
+        || f->logBuf == NULL || f->env == NULL || f->peakEnv == NULL)
         goto fail;
 
     for (ch = 0; ch < channels; ch++) {
@@ -350,30 +355,28 @@ void pl_formant_estimate(PL_Formant* f, int ch, const float* mag)
     }
 
     /* 1. Logarithmierter Betrag als reelles Spektrum (nur 0..N/2). Die reelle
-     *    Ruecktransformation ergibt ein reelles, gerades Cepstrum. */
+     *    Ruecktransformation ergibt ein reelles, gerades Cepstrum.
+     *
+     *    WP-88a: Die relative Log-Untergrenze (logFloor, -80 dB unter dem
+     *    Framemaximum) wird zuerst in env[] angewandt. Danach erledigt der
+     *    SIMD-Kern Neigungs-Multiplikation, logf und Clamp in einem Batch.
+     *    env[] wird im Schritt 5 ohnehin ueberschrieben, die Vorbelegung
+     *    veraendert das Ergebnis also nicht.
+     *
+     *    PRE-EMPHASIS (+6 dB/Oktave): Stimmsignale fallen mit rund 1/f ab.
+     *    Diese Neigung als Teil der Huelle zu schaetzen zieht den Berg nach
+     *    unten (der Lifter erfasst von der langsam verlaufenden 1/f-Kurve nur
+     *    einen Teil). Deshalb wird die Neigung VOR dem Logarithmieren
+     *    herausgerechnet (Multiplikation mit der Frequenz, hier dem
+     *    Bin-Index) und nach der Schaetzung wieder angewandt (Division). */
     for (k = 0; k <= n2; k++) {
-        float m = env[k];   /* Spitzen-Huellkurve aus Schritt 1a */
-        float l;
-
-        if (!(m > logFloor))
-            m = logFloor;
-        /* PRE-EMPHASIS (+6 dB/Oktave): Stimmsignale fallen mit rund 1/f ab.
-         * Diese Neigung als Teil der Huelle zu schaetzen zieht den Berg nach
-         * unten (der Lifter erfasst von der langsam verlaufenden 1/f-Kurve nur
-         * einen Teil). Deshalb wird die Neigung VOR dem Logarithmieren
-         * herausgerechnet (Multiplikation mit der Frequenz, hier dem
-         * Bin-Index) und nach der Schaetzung wieder angewandt (Division).
-         * Ergebnis: Das Cepstrum sieht eine flache, glockige Formantkontur,
-         * die Neigung selbst bleibt exakt erhalten statt geglaettet. */
-        if (k > 0)
-            m *= (float)k;
-        l = logf(m);
-        if (!(l > PL_FORMANT_LOG_MIN))
-            l = PL_FORMANT_LOG_MIN;
-        if (l > PL_FORMANT_LOG_MAX)
-            l = PL_FORMANT_LOG_MAX;
-        fd[k] = cmplxf(l, 0.0f);
+        if (!(env[k] > logFloor))
+            env[k] = logFloor;
     }
+    pl_simd_formant_log_slope(env, n2 + 1, PL_FORMANT_LOG_MIN,
+                              PL_FORMANT_LOG_MAX, f->logBuf);
+    for (k = 0; k <= n2; k++)
+        fd[k] = cmplxf(f->logBuf[k], 0.0f);
 
     /* Bin 0 traegt keine Formantinformation, ist im Log-Spektrum aber ein
      * riesiger Sprung: ein Audiosignal hat bei DC praktisch keine Energie
@@ -407,27 +410,13 @@ void pl_formant_estimate(PL_Formant* f, int ch, const float* mag)
     /* 5. exp -> lineare Magnitude. Der Realteil traegt die Huelle (der
      *    Imaginaerteil ist bei symmetrischem Cepstrum rund null); NaN/Inf
      *    werden auf die Untergrenze gelegt, damit der Bin nie vergiftet. */
-    envMax = 0.0f;
-    for (k = 0; k <= n2; k++) {
-        float l = crealf(fd[k]);
-        float e;
-
-        if (!isfinite(l))
-            l = PL_FORMANT_LOG_MIN;
-        if (l < PL_FORMANT_LOG_MIN)
-            l = PL_FORMANT_LOG_MIN;
-        if (l > PL_FORMANT_LOG_MAX)
-            l = PL_FORMANT_LOG_MAX;
-        e = expf(l);
-        /* Neigung zuruecknehmen (Gegenstueck zur Pre-Emphasis oben). */
-        if (k > 0)
-            e /= (float)k;
-        if (!(e > PL_FORMANT_ENV_MIN))
-            e = PL_FORMANT_ENV_MIN;
-        env[k] = e;
-        if (e > envMax)
-            envMax = e;
-    }
+    /* WP-88a: Realteil in den Zwischenpuffer, dann exp + Neigungs-Ruecknahme
+     * und das Maximum in einem SIMD-Batch. */
+    for (k = 0; k <= n2; k++)
+        f->logBuf[k] = crealf(fd[k]);
+    envMax = pl_simd_formant_exp_unslope(f->logBuf, n2 + 1, PL_FORMANT_LOG_MIN,
+                                         PL_FORMANT_LOG_MAX, PL_FORMANT_ENV_MIN,
+                                         env);
     /* Bin 0 traegt den Gleichanteil und ist fuer die Formantlage ohne
      * Bedeutung; er wird auf Bin 1 gesetzt, damit die Huelle am Rand stetig
      * beginnt (kein Sprung bei der Interpolation). */

@@ -484,6 +484,10 @@ static int render_write_baseline(const char* path,
             PL_RENDER_SEED_BASE);
     fprintf(f, "# Regenerieren (explizit): PL_UPDATE_BASELINES=1 "
                "./pl_offline_render_test\n");
+    fprintf(f, "# WP-88a (SIMD-Mathe atan2/sincos/log/exp): gegenueber WP-85b "
+               "RMS/Peak gesamt < 3e-6 dB,\n");
+    fprintf(f, "#   Worst-Block 0.023 dB bei ca. -88 dBFS (unhoerbar); "
+               "Hashe neu gemessen.\n");
     fprintf(f, "# Format: eine Zeile je Szenario x Blockgroesse x Block:\n");
     fprintf(f, "#   scenario=<name> block=<n> idx=<i> rms=<double> "
                "peak=<double> mean=<double> hash=<8 hex>\n");

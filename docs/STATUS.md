@@ -8,6 +8,80 @@
 
 ---
 
+## Paket WP-88a — Portable SIMD-Mathe (`atan2f`/`sincosf`/`logf`/`expf`) (2026-12-03) ✅️
+
+Umsetzung von [`PLAN_PACKAGE_WP88A_SIMD_MATH.md`](PLAN_PACKAGE_WP88A_SIMD_MATH.md)
+auf `feat/package-wp88a-simd-math`.
+
+**Was sich beim Hören/Bedienen ändert:** Nichts an Klangziel, Parametern, Latenz
+oder UI. Es wird nur schneller gerechnet — der Phase-Vocoder hat bei acht
+Stimmen und Quantum 128 deutlich mehr CPU-Luft, vor allem in Analyse und
+Synthese; die Formant-Stufe (Cepstrum) wird ebenfalls günstiger. Der Klang ist
+bis auf float-Rundung identisch (Beleg unten).
+
+**1. Neues Modul [`src/dsp/pl_simd_math.{h,c}`](../src/dsp/pl_simd_math.h).**
+Eigener C11-Code plus x86-Intrinsics, keine Fremdbibliothek. Drei Pfade:
+AVX2+FMA (8 Werte gleichzeitig), SSE2 (4 Werte, x86-64-Baseline) und portabler
+Skalar-Pfad. Die Auswahl passiert einmalig zur Laufzeit über
+`__builtin_cpu_supports("avx2")`/`("fma")` und wird atomar gecacht. Es gibt
+kein `-march=native` und kein `-ffast-math`; der AVX2-Code trägt sein
+`target`-Attribut selbst. `atan2f` nutzt eine Oktanten-Reduktion mit
+Minimax-Polynom, `sinf`/`cosf` reduzieren große Phasen in `double` (Cody-Waite-
+äquivalent) und werten danach gemeinsame Polynome aus; `logf`/`expf` arbeiten
+über IEEE-754-Exponent/Mantisse. Genauigkeit durchgehend ≤ 3e-6.
+
+**2. Verdrahtung.** In [`sparta_pitch_shift.c`](../src/dsp/sparta_pitch_shift.c)
+laufen Analyse (Betrag/Phase) und alle vier Synthese-Zweige (Aus, Transient,
+Gebiet, Phase-Lock) über je einen Batch-Aufruf; die Zwischenwerte liegen in
+zwei in `create()` vorallokierten Puffern (`gWorkMag`, `gWorkPhase`), damit der
+Audio-Thread weiterhin nicht allokiert. In [`pl_formant.c`](../src/dsp/pl_formant.c)
+ersetzt das Modul die `logf`-/`expf`-Schleifen der Cepstrum-Hüllkurve; die
+relative Log-Untergrenze (-80 dB unter dem Framemaximum) bleibt exakt erhalten.
+
+**3. Verifikation.**
+- Neuer Test `simd_math_test` (SM1–SM5, Label `core`): Vergleich Skalar/SSE2/
+  AVX2 gegen `libm` über alle Quadranten/Achsen, `0/0`, `1e-30`, `1e10`,
+  NaN/Inf, Phasen bis ±1e5 rad, Log/Exp-Randfälle, Rückstandslängen
+  (1/3/5/7/9/17/1025/2049) und RT-Guard (0 Allokationen). Grün.
+- Pflicht-ctest-Block: 16/16 grün (`simd_math_test`, `hop_stagger_test`,
+  `ab_null`, `formant`, `unified_mode`, `offline_render`, `instance_render`,
+  `staccato_dynamics`, `latency_matrix`, `params_contract`,
+  `parameters_doc_up_to_date`, `ui_param_coverage`, `dpf_adapter`,
+  `harmony_test`, `chord_detect`, `humanize_test`).
+- `make dpf`, `make test-dpf` (ASan/UBSan, DPF1–DPF13, 0 RT-Verstöße) und
+  `make` (JUCE Release) bauen; Artefakte VST3/LV2/Standalone vorhanden.
+  Unser DSP-Compile ist `-O3 -DNDEBUG -std=gnu11 -Wall -Wextra` (kein
+  `-march=native`, kein `-ffast-math`).
+
+**4. Messung (µs/Hop, gleicher Rechner, 3 Läufe, Median).**
+- N=2048: Analyse 13,65 → 4,67; Synthese 7,76 → 1,61; Cepstrum 36,94
+  (Step-0-Stand) → 28,8; Summe ohne Formant 47,8 → 32,2, mit Formant
+  76,7 → 60,9.
+- N=4096: Analyse 27,66 → 9,07; Synthese 16,03 → 3,34; Cepstrum 84,92
+  (Step-0) → 72,8; Summe ohne Formant 107,9 → 76,7, mit Formant 192,6 → 150,9.
+- `bench_wp85_exact`, 8 Stimmen/Quantum 128/48 kHz (mean): Vocoder 2048/8x
+  Form=Off 514 → 342–351 µs, Pres/Cls 656 → 473–480, Pres/NN 689 → 485–491,
+  Pres/NN+BB 694 → 530–532; Vocoder 4096/8x 750 → 614–630; Multi-Res 8v/8x
+  jeweils leicht schneller (z. B. 2048/NN 1184 → 1080–1108 µs). Einzelne
+  MAX-Ausreißer >100 % sind Host-Scheduling-Rauschen und wandern zwischen
+  Läufen; die Mittelwerte/p95 sind stabil.
+
+**5. Goldens (bewusst aktualisiert, `params_golden.txt` unverändert).**
+`offline_render.txt` und `instance_render.txt` neu erzeugt; Gesamt-RMS/Peak
+gegenüber WP-85b: offline < 3e-6 dB, instance < 1e-6 dB. Der jeweils schlechteste
+Einzelblock liegt bei 0,023 dB (offline, ca. -88 dBFS) bzw. 0,013 dB (instance,
+ca. -110 dBFS) und ist unhörbar; die Hashes sind entsprechend neu. `router` R3
+und `factor_source` S7 tragen neue Prüfsummen mit WP-88a-Kommentar.
+
+**6. Vorbestehende, unabhängige Testabweichungen.** `psync_mod`,
+`psola_shift` (S3) und `psola_mix` (M2) schlagen auf `main` (`74c5beb`) mit
+exakt denselben Werten fehl (in einem separaten Worktree verifiziert). Sie sind
+nicht durch WP-88a verursacht und bleiben unverändert.
+
+Nicht gepusht; der Commit liegt lokal auf `feat/package-wp88a-simd-math`.
+
+---
+
 ## Paket WP-85b — `/16 → /8`-Stagger-Fix & reelle FFT im Vocoder (2026-12-03)
 
 Umsetzung von [`PLAN_PACKAGE_WP85B_RFFT_AND_STAGGER_FIX.md`](PLAN_PACKAGE_WP85B_RFFT_AND_STAGGER_FIX.md)

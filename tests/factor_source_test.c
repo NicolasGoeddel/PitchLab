@@ -432,14 +432,18 @@ static void test_behavior_equal(void)
          * WP-85b (2026-12-03): Vocoder jetzt mit pl_rfft (float-Rundung) und
          * Hop-Staggering /8 statt /16 (Stimmenphase). Hoerbar unveraendert
          * (ab_null: rms <= 5e-5, max <= 5e-4), Pruefsummen neu gemessen:
-         *   f5abe837/4a75400d -> f6133884/79a33cdc */
+         *   f5abe837/4a75400d -> f6133884/79a33cdc
+         *
+         * WP-88a (2026-12-03): SIMD-Mathe (atan2/sincos/log/exp) statt libm;
+         * reine Rundungsaenderung (Gesamt-RMS/Peak < 3e-6 dB, Worst-Block
+         * 0.023 dB bei ca. -88 dBFS). Neu: 658dd828/443eab15. */
         char buf[200];
         snprintf(buf, sizeof(buf),
-                 "mono_seven block=1024 hash=%08x/%08x erwartet=f6133884/79a33cdc "
-                 "(Stand nach WP-85b)",
+                 "mono_seven block=1024 hash=%08x/%08x erwartet=658dd828/443eab15 "
+                 "(Stand nach WP-88a)",
                  h0, h1);
         ok = report("S7 Verhaltensgleichheit (vor/nach WP-40)",
-                    h0 == 0xf6133884u && h1 == 0x79a33cdcu, buf);
+                    h0 == 0x658dd828u && h1 == 0x443eab15u, buf);
     }
     (void)ok;
 }
