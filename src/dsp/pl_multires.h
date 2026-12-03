@@ -75,7 +75,16 @@ void pl_multires_voice_destroy(PL_MultiresVoice** v);
 /* Setzt alle internen Puffer und Delay-Ringe allokationsfrei zurueck. */
 void pl_multires_voice_reset(PL_MultiresVoice* v);
 
-/* Synchronisierte Parameter fuer beide Baender (Control- / Audio-Thread). */
+/* WP-85: Verteilt die STFT-Hop-Phase beider Baender ueber mehrere Stimmen.
+ *
+ * `slotIndex` ist der Stimmen-Slot (0..7 werden bit-reversed auf 0,4,2,6,1,5,
+ * 3,7 abgebildet), `nSlots` wird fuer die Aufruf-Symmetrie uebergeben und
+ * aendert das feste 8er-Raster nicht. Slot 0 behaelt Offset 0 in beiden
+ * Baendern (bit-identisch zum Einzelstimmen-Pfad). Die Latenz jedes Bandes
+ * bleibt exakt `fftLong` bzw. `fftShort` Samples; `shortDelay` bleibt damit
+ * unveraendert. Nur vom Control-Thread (prepare) aufrufen. */
+void  pl_multires_voice_set_hop_stagger(PL_MultiresVoice* v,
+                                        int slotIndex, int nSlots);
 void  pl_multires_voice_set_factor(PL_MultiresVoice* v, float factor);
 void  pl_multires_voice_reset_factor(PL_MultiresVoice* v, float factor);
 void  pl_multires_voice_set_glide_ms(PL_MultiresVoice* v, float glideMs);

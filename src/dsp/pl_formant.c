@@ -29,10 +29,10 @@ struct PL_Formant {
     int          peakWin;      /* effektive halbe Max-Filter-Breite in Bins */
     float        sampleRate;   /* Abtastrate fuer Zeit-/Frequenzskalierung */
     int          mode;         /* PL_FORMANT_* */
-    void*        hFFT;         /* FFT-Plan fuer die Laenge N */
+    void*        hRfft;        /* WP-85: reeller FFT-Plan der Laenge N */
 
-    float_complex* spareA;     /* N Werte: hin (logBetrag) und zurueck (logHuelle) */
-    float_complex* spareB;     /* N Werte: Cepstrum */
+    float*         tdBuf;      /* N Werte: Cepstrum (rueck) / Zeitbereich (hin) */
+    float_complex* fdBuf;      /* N/2+1 Werte: logBetrag bzw. logHuelle */
     float**        env;        /* je Kanal N/2+1 Werte, lineare Magnitude */
     float**        peakEnv;    /* je Kanal N/2+1 Werte, Max-Filter der Betraege */
     float          envScale[PL_MAX_CHANNELS]; /* Maximum der Huelle je Kanal */
@@ -50,13 +50,13 @@ static void pl_formant_free_buffers(PL_Formant* f)
 
     if (f == NULL)
         return;
-    if (f->hFFT != NULL)
-        pl_fft_destroy(&f->hFFT);
-    free(f->spareA);
-    free(f->spareB);
+    if (f->hRfft != NULL)
+        pl_rfft_destroy(&f->hRfft);
+    free(f->tdBuf);
+    free(f->fdBuf);
     free(f->lifterW);
-    f->spareA = NULL;
-    f->spareB = NULL;
+    f->tdBuf = NULL;
+    f->fdBuf = NULL;
     f->lifterW = NULL;
     if (f->env != NULL) {
         for (ch = 0; ch < f->nChannels; ch++)
@@ -153,19 +153,23 @@ int pl_formant_prepare(PL_Formant* f, int fftSize, int channels)
     if (!isfinite(f->sampleRate) || !(f->sampleRate > 0.0f))
         f->sampleRate = PL_FORMANT_DEFAULT_SR;
 
-    if (!pl_fft_create(&f->hFFT, fftSize))
+    /* WP-85: reelle FFT statt zwei voller komplexer FFTs. Das Log-Spektrum
+     * ist reell und gerade; pl_rfft_backward liefert direkt das reelle
+     * Cepstrum, pl_rfft_forward die reelle log-Huelle. Die 1/N-Skalierung der
+     * Ruecktransformation ist identisch zu pl_fft_backward (siehe pl_fft.c),
+     * daher bleibt die Huelle numerisch gleich. */
+    if (!pl_rfft_create(&f->hRfft, fftSize))
         goto fail;
 
-    f->spareA = (float_complex*)malloc((size_t)fftSize
-                                       * sizeof(float_complex));
-    f->spareB = (float_complex*)malloc((size_t)fftSize
-                                       * sizeof(float_complex));
+    f->tdBuf = (float*)malloc((size_t)fftSize * sizeof(float));
+    f->fdBuf = (float_complex*)malloc((size_t)(fftSize / 2 + 1)
+                                      * sizeof(float_complex));
     /* Volle Obergrenze n2+1 vorallokieren, damit pl_formant_set_sample_rate()
      * spaeter ohne Allokation auskommt. */
     f->lifterW = (float*)malloc((size_t)(n2 + 1) * sizeof(float));
     f->env = (float**)calloc((size_t)channels, sizeof(float*));
     f->peakEnv = (float**)calloc((size_t)channels, sizeof(float*));
-    if (f->spareA == NULL || f->spareB == NULL || f->lifterW == NULL
+    if (f->tdBuf == NULL || f->fdBuf == NULL || f->lifterW == NULL
         || f->env == NULL || f->peakEnv == NULL)
         goto fail;
 
@@ -278,22 +282,22 @@ int pl_formant_channels(const PL_Formant* f)
 
 void pl_formant_estimate(PL_Formant* f, int ch, const float* mag)
 {
-    float_complex* a;
-    float_complex* b;
+    float_complex* fd;
+    float* td;
     float* env;
     float envMax, floorVal, logFloor, magMax;
     int N, n2, k;
 
     if (f == NULL || mag == NULL || f->env == NULL
-        || f->spareA == NULL || f->spareB == NULL)
+        || f->tdBuf == NULL || f->fdBuf == NULL)
         return;
     if (ch < 0 || ch >= f->nChannels)
         return;
 
     N   = f->fftSize;
     n2  = N / 2;
-    a   = f->spareA;
-    b   = f->spareB;
+    fd  = f->fdBuf;
+    td  = f->tdBuf;
     env = f->env[ch];
 
     /* Relativer Logarithmus-Boden (-80 dB unter dem Framemaximum). Siehe
@@ -345,9 +349,8 @@ void pl_formant_estimate(PL_Formant* f, int ch, const float* mag)
         }
     }
 
-    /* 1. Logarithmierter Betrag, als HERMITESCHES Spektrum aufgebaut:
-     *    a[N-k] = a[k] fuer k = 1..N/2-1 (reell und gerade). Damit ist die
-     *    Ruecktransformation ein reelles Cepstrum. */
+    /* 1. Logarithmierter Betrag als reelles Spektrum (nur 0..N/2). Die reelle
+     *    Ruecktransformation ergibt ein reelles, gerades Cepstrum. */
     for (k = 0; k <= n2; k++) {
         float m = env[k];   /* Spitzen-Huellkurve aus Schritt 1a */
         float l;
@@ -369,9 +372,7 @@ void pl_formant_estimate(PL_Formant* f, int ch, const float* mag)
             l = PL_FORMANT_LOG_MIN;
         if (l > PL_FORMANT_LOG_MAX)
             l = PL_FORMANT_LOG_MAX;
-        a[k] = cmplxf(l, 0.0f);
-        if (k > 0 && k < n2)
-            a[N - k] = cmplxf(l, 0.0f);
+        fd[k] = cmplxf(l, 0.0f);
     }
 
     /* Bin 0 traegt keine Formantinformation, ist im Log-Spektrum aber ein
@@ -382,32 +383,33 @@ void pl_formant_estimate(PL_Formant* f, int ch, const float* mag)
      * anhebt - der geschaetzte Berg wandert dadurch nach unten. Bin 0 wird
      * deshalb auf den Wert von Bin 1 gesetzt; dort gibt es nichts zu bewahren. */
     if (n2 >= 1)
-        a[0] = a[1];
+        fd[0] = fd[1];
 
-    /* 2. Ruecktransformation der Laenge N -> Cepstrum (Adapter skaliert 1/N). */
-    pl_fft_backward(f->hFFT, a, b);
+    /* 2. Reelle Ruecktransformation -> reelles Cepstrum (Adapter skaliert 1/N,
+     *    exakt wie pl_fft_backward; siehe pl_fft.c). */
+    pl_rfft_backward(f->hRfft, fd, td);
 
     /* 3. Lifter: nur niedrige Quefrenzen behalten, mit weicher Flanke.
      *    Symmetrisch fuer +/-q, sonst wird die Vorwaertstransformation
-     *    komplex und die Huelle wellig. */
+     *    unsymmetrisch und die Huelle wellig. */
     for (k = 1; k <= f->lifterLen; k++) {
         const float w = f->lifterW[k];
 
-        b[k]         = cmplxf(crealf(b[k]) * w, 0.0f);
-        b[N - k]     = cmplxf(crealf(b[N - k]) * w, 0.0f);
+        td[k]     *= w;
+        td[N - k] *= w;
     }
     for (k = f->lifterLen + 1; k < N - f->lifterLen; k++)
-        b[k] = cmplxf(0.0f, 0.0f);
+        td[k] = 0.0f;
 
-    /* 4. Vorwaertstransformation -> logarithmierte Huelle je Bin. */
-    pl_fft_forward(f->hFFT, b, a);
+    /* 4. Reelle Vorwaertstransformation -> logarithmierte Huelle je Bin. */
+    pl_rfft_forward(f->hRfft, td, fd);
 
     /* 5. exp -> lineare Magnitude. Der Realteil traegt die Huelle (der
      *    Imaginaerteil ist bei symmetrischem Cepstrum rund null); NaN/Inf
      *    werden auf die Untergrenze gelegt, damit der Bin nie vergiftet. */
     envMax = 0.0f;
     for (k = 0; k <= n2; k++) {
-        float l = crealf(a[k]);
+        float l = crealf(fd[k]);
         float e;
 
         if (!isfinite(l))

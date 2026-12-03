@@ -349,8 +349,32 @@ void sparta_pitchShift_setOutputBandMask(void* hSmb,
                                          float fHiHz);
 
 /**
+ * WP-85: Verschiebt die START-PHASE des STFT-Hops innerhalb eines Hops.
+ *
+ * Der Wert `offsetSamples` liegt in `[0, stepSize - 1]` (stepSize =
+ * fftFrameSize / osamp) und wird auf diesen Bereich geklemmt. Mit offset > 0
+ * feuert die erste Analyse-FFT frueher, mehrere Stimmen verteilen ihre
+ * Rechenlast also ueber die Audio-Blöcke statt im selben Block zu "bursten".
+ *
+ * Die gemeldete Latenz bleibt EXAKT `fftFrameSize` Samples fuer jeden Offset
+ * (kein zusaetzliches Verzoegerungsglied); `offsetSamples = 0` ist bit-identisch
+ * zum bisherigen Verhalten (Default, Voice 0, ab_null).
+ *
+ * @param[in] hSmb          pitch shifter handle
+ * @param[in] offsetSamples Hop-Offset in Samples; wird geklemmt
+ *
+ * @note Nur vom Control-Thread (prepare/reset) aufrufen, nicht mitten im
+ *       Audio-Block. Der Offset bleibt ueber sparta_pitchShift_reset()
+ *       erhalten, damit reaktivierte Stimmen nicht wieder synchron bursten.
+ */
+void sparta_pitchShift_setHopPhaseOffset(void* hSmb, int offsetSamples);
+
+/**
  * Setzt alle internen FIFOs, Phasenakkumulatoren und Detektorzustaende
  * allokationsfrei auf 0 zurueck (z. B. beim Voice-Reset / Pfad-Wiederanlauf).
+ *
+ * WP-85: Der per sparta_pitchShift_setHopPhaseOffset() gesetzte Hop-Offset
+ * bleibt erhalten (gRover startet bei inFifoLatency + hopPhaseOffset).
  */
 void sparta_pitchShift_reset(void* hSmb);
 

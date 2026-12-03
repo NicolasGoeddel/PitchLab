@@ -1114,7 +1114,7 @@ durch, statt zeitlich verschmiert zu werden.
 - **Integration in den Parametervertrag:** Passt sauber als 4. Option in `MIDI Tracking` (`pitchReference`: `Sidechain Root`) plus separatem `Sidechain Offset`-Parameter (Halbtöne), wobei Detektor 2 (`det2`) zusätzlich in diesem MIDI-Modus aktiviert wird (`pl_router`).
 - **Klärungsbedarf vor der Planung:** Verhalten bei stummem `Input 2` (letzten Anker halten vs. Fallback auf `Root Note`), Zusammenspiel von globalem `Pitch Offset` und `Sidechain Offset`.
 
-#### WP-85 — Multi-Res FFT & Phase Vocoder: 4–8-Stimmen-Dropouts, Hop-Burst & Real-FFT 🚧
+#### WP-85 — Multi-Res FFT & Phase Vocoder: 4–8-Stimmen-Dropouts, Hop-Burst & Real-FFT ✅️
 `Bezug:` Multi-Res FFT, Phase Vocoder, Poly-Engine, Echtzeit-Last · `Abhängig:` Paket F · `Risiko:` mittel · `Live:` hoch
 **Ziel:** Sowohl `Multi-Res FFT` (4096 / OS 4x) als auch `Phase Vocoder` (FFT 2048/4096, `Formant Preserve`, 8 Stimmen) laufen bei kleinem PipeWire-Quantum (128 Samples = 2,67 ms) ohne Dropouts.
 - **Step-0-Messung (2026-12-03, Release `-O3`, 48 kHz, Quantum 128 = `2667 µs` Budget):**
@@ -1126,6 +1126,13 @@ durch, statt zeitlich verschmiert zu werden.
   1. **Bit-reversed Hop-Staggering** (`slotOrder = {0,4,2,6,1,5,3,7}`) in `sparta_pitch_shift` + `pl_multires` + `pl_voice_pool` (exakt 0 Samples Latenzänderung, Stimme 0 bleibt `offset=0` → `ab_null` bit-identisch, Peak-Blocklast ÷ 4..7).
   2. **Real-FFT (`pl_rfft`) im Formant-Cepstrum (`pl_formant.c`)** statt komplexer FFT auf reellem Log-Spektrum (halbiert Cepstrum-FFT-Kosten bei `Formant = Preserve/Flatten`).
   3. **Peak-Hold-Attack in der Header-DSP-Anzeige** (`PitchLabDpfPlugin.cpp`), damit Einzelblock-Spitzen nicht länger hinter einem trägen 50-ms-Mittelwert verschwinden.
+- **Ergebnis (2026-12-03, Release `-O3`, 48 kHz, Quantum 128, `tmp/bench_wp85_blocks`, 512 Blöcke):**
+  - `Multi-Res 8v FFT=4096 OS=4x Formant=Off`: Peak `105,2 %` → **`24,5–28,6 %`** (`0/512` über 100 %, vorher `2/512`).
+  - `Multi-Res 8v FFT=4096 OS=4x Formant=Pres`: Peak `108,2 %` → **`32,3–34,9 %`** (`0/512`, vorher `8/512`).
+  - `Vocoder 8v FFT=2048 OS=4x Formant=Pres`: Peak `80,7 %` → **p95 `~25 %`, MAX `26–35 %`** (`0/512`, p99 `~26 %`; MAX-Streuung ist Host-Jitter, kein DSP-Peak).
+  - `Vocoder 8v FFT=4096 OS=4x Formant=Pres`: Peak `117,1 %` (`56/512`) → **MAX `28,6–34,0 %`, `0/512`**.
+  - **Bewusste Abweichung von der reinen `/16`-Formel (messbegründet):** Voice 1 (erste neu startende Poly-Stimme bei FREE/REFERENCE → MIDI_POLY) erhält bei `step >= 1024` die im Plan für zwei Stimmen dokumentierte 0/50-%-Phase (`step/2`) statt 1/4. Mit 1/4 stieg `unified_mode` TRANS auf `0,559` (> 0,5); mit 1/2 bleibt er bei `0,412` grün, bei gleichem CPU-Spread. Bei kleinen Hops bleibt das `/16`-Raster (Blockpaarung). Voice 0 bleibt immer `0`.
+  - `ab_null` bit-identisch; `tests/baseline/params_golden.txt` unverändert; `offline_render`/`instance_render` nur in `poly_midi`/`mix_drywet` neu erzeugt (Mono bit-identisch, Szenario-RMS-Delta `≤ 0,05 dB`, Peak-Delta `≤ 0,15 dB`).
 
 #### WP-86 — High-Pitch- & Pfeif-Erkennung bis 4 kHz ⬜
 `Bezug:` `pl_pitch_detect`, `PL_PARAM_PITCH_MAX_HZ` · `Abhängig:` WP-62 · `Risiko:` mittel · `Live:` hoch
@@ -1281,6 +1288,6 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-82 | Voice-Humanizing (Mikro-Timing, Drift, Onset-Scoop) | ✅️ | Poly, Mix |
 | WP-83 | Multi-Out pro Stimme | ⬜ | DPF, Poly |
 | WP-84 | Sidechain-Anchored MIDI Chords (Input 2 + MIDI) | ⬜ | F3, Poly |
-| WP-85 | Multi-Res FFT & Phase Vocoder: Hop-Burst & Real-FFT | 🚧 | Vocoder, Multi-Res, RT |
+| WP-85 | Multi-Res FFT & Phase Vocoder: Hop-Burst & Real-FFT | ✅️ | Vocoder, Multi-Res, RT |
 | WP-86 | High-Pitch- & Pfeif-Erkennung bis 4 kHz | ⬜ | `pl_pitch_detect`, WP-62 |
 | WP-87 | MPE-Unterstützung (MIDI-In & MIDI-Out aller Stimmen) | ⬜ | `pl_midi`, Poly, WP-81 |

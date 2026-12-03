@@ -7393,3 +7393,48 @@ Umgesetzt gemäß [PLAN_PACKAGE_WP81A_SCALE_HARMONIZER.md](PLAN_PACKAGE_WP81A_SC
 
 
 
+
+---
+
+## Paket WP-85 — Hop-Burst-Staggering, Real-FFT-Cepstrum & Peak-DSP-Meter (`feat/package-wp85-hop-stagger-rfft`) ✅️
+
+Umgesetzt gemäß [PLAN_PACKAGE_WP85_HOP_STAGGER_AND_RFFT.md](PLAN_PACKAGE_WP85_HOP_STAGGER_AND_RFFT.md):
+
+1. **Hop-Staggering (0 Samples Latenzänderung):** `sparta_pitchShift_setHopPhaseOffset()`
+   (Offset bleibt über `reset()` erhalten), `pl_multires_voice_set_hop_stagger()`
+   (Long-/Short-Band, Bit-Reversal `{0,4,2,6,1,5,3,7}`) und Verdrahtung in
+   `pl_voice_pool_prepare()` für `engine`, `multires`, `multiresLpc`. Voice 0
+   bleibt exakt `offset = 0`; `ab_null` bleibt bit-identisch.
+2. **Real-FFT im Cepstrum:** `pl_formant_estimate()` nutzt jetzt
+   `pl_rfft_backward`/`pl_rfft_forward` statt zweier voller komplexer FFTs.
+   Die `1/N`-Skalierung ist identisch zu `pl_fft_backward`; der neue Test
+   `hop_stagger_test` belegt `< 1e-5` relative Abweichung zur komplexen
+   Referenz.
+3. **DSP-Meter:** sofortige Peak-Attack + 450-ms-Decay in
+   `hosts/dpf/PitchLabDpfPlugin.cpp`, damit Einzelblock-Spitzen sichtbar sind.
+
+**Bewusste, messbegründete Abweichung (Option 2):** Voice 1 erhält bei
+`step >= 1024` die im Plan für zwei Stimmen dokumentierte 1/2-Hop-Phase
+(`step/2`) statt 1/4. Mit 1/4 stieg `unified_mode` TRANS auf `0,559` (> 0,5);
+mit 1/2 bleibt er bei `0,412` grün, ohne CPU-Spread zu verlieren. Bei kleinen
+Hops bleibt das `/16`-Raster (2 Stimmen je 128-Sample-Block). Keine
+Test-Schwelle wurde angepasst.
+
+**Verifikation (WP-85):**
+- `ctest -L core`: `unified_mode` **PASS** (0,412); keine neuen Fehler.
+  Es bleiben ausschließlich die drei auf `f1b2c21` vorbestehenden Altlasten
+  (`psync_mod`, `psola_shift`, `psola_mix`).
+- Pflichtblock: `hop_stagger_test`, `formant`, `ab_null`, `offline_render`,
+  `instance_render`, `staccato_dynamics`, `latency_matrix`, `params_contract`,
+  `parameters_doc_up_to_date`, `ui_param_coverage`, `dpf_adapter`,
+  `harmony_test`, `chord_detect`, `humanize_test` **alle PASS**.
+- `make dpf` **PASS**, `make test-dpf` **DPF1–DPF13 PASS** (0 RT-Guard-Verstöße),
+  `make` (JUCE VST3/LV2/Standalone) **PASS**.
+- **CPU vorher → nachher (Quantum 128, 512 Blöcke):**
+  - Multi-Res 8v Off: `105,2 %` → `24,5–28,6 %` (0/512 über 100 %).
+  - Multi-Res 8v Pres: `108,2 %` → `32,3–34,9 %` (0/512).
+  - Vocoder 8v 2048 Pres: `80,7 %` → p95 `~25 %`, MAX `26–35 %` (0/512; MAX-Streuung = Host-Jitter).
+  - Vocoder 8v 4096 Pres: `117,1 %` (56/512) → MAX `28,6–34,0 %`, `0/512`.
+- **Goldens:** `tests/baseline/params_golden.txt` unverändert. `offline_render`
+  und `instance_render` nur für `poly_midi`/`mix_drywet` neu erzeugt; Mono-Zeilen
+  bit-identisch. Szenario-RMS-Delta ≤ `0,05 dB`, Peak-Delta ≤ `0,15 dB`.

@@ -666,6 +666,19 @@ pl_add_rt_guard(pl_formant_test)
 add_test(NAME formant COMMAND pl_formant_test)
 
 # ---------------------------------------------------------------------------
+# WP-85: Hop-Stagger-Latenzinvarianz + Real-FFT-Cepstrum.
+#   ST1 Zero-sample-Latenz fuer jeden Hop-Offset (0=Default bit-identisch)
+#   ST2 Reset erhaelt den Offset
+#   ST3 Multi-Res-Latenz fuer alle 8 bit-reversed Slots
+#   ST4 pl_rfft-Cepstrum == pl_fft-Referenz (< 1e-5 relativ)
+# Label core (Standard, siehe unten).
+# ---------------------------------------------------------------------------
+add_executable(pl_hop_stagger_test hop_stagger_test.c)
+target_link_libraries(pl_hop_stagger_test PRIVATE pl_dsp m)
+target_compile_options(pl_hop_stagger_test PRIVATE -Wall -Wextra)
+add_test(NAME hop_stagger_test COMMAND pl_hop_stagger_test)
+
+# ---------------------------------------------------------------------------
 # WP-42: Gemeinsamer Engine-Vertrag (PL_Engine) + Adapter fuer Codec/Poly/Swap.
 #   E1 Faehigkeiten und Latenz je Adapter (gegen die Modul-Getter),
 #   E2 Bit-Gleichheit Modul-Direktaufruf vs. Adapter (Codec/Poly/Swap),

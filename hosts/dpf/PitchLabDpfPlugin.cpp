@@ -740,11 +740,20 @@ void PitchLabDpfPlugin::run(const float** inputs, float** outputs, uint32_t fram
             ? static_cast<float>(
                   std::min(200.0, 100.0 * elapsedSec / budgetSec))
             : 0.0f;
-        /* Fast attack (~50 ms), calm release (~350 ms) so spikes are
-         * readable without flickering. */
-        const double tau = (instPct > dspLoadSmoothed_) ? 0.05 : 0.35;
-        const float alpha = static_cast<float>(1.0 - std::exp(-budgetSec / tau));
-        dspLoadSmoothed_ += (instPct - dspLoadSmoothed_) * alpha;
+        /* WP-85: instant peak attack, calm 450 ms release. A single block
+         * that exceeds the deadline (the one that actually causes a JACK /
+         * PipeWire Xrun) is visible immediately, while the release keeps the
+         * readout steady and flicker-free. */
+        if (instPct >= dspLoadSmoothed_)
+        {
+            dspLoadSmoothed_ = instPct;
+        }
+        else
+        {
+            const float alpha = static_cast<float>(
+                1.0 - std::exp(-budgetSec / 0.45));
+            dspLoadSmoothed_ += (instPct - dspLoadSmoothed_) * alpha;
+        }
         bridge.publishDspLoad(dspLoadSmoothed_);
     }
 

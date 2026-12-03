@@ -485,6 +485,10 @@ float pl_voice_pool_get_multires_split_hz(const PL_VoicePool* pool)
     return (pool != NULL) ? pool->multiResSplitHz : PL_MULTIRES_DEFAULT_SPLIT_HZ;
 }
 
+/* WP-85: Bit-reversed Stimmen-Slot -> Hop-Phasen-Raster. Voice 0 = 0
+ * (bit-identisch zum Einzelstimmen-Pfad); 8 Stimmen belegen 8 Phasen. */
+static const int kPlVoiceHopBitRev8[8] = { 0, 4, 2, 6, 1, 5, 3, 7 };
+
 /* Baut alle Engines (vor)neu. Nur in prepare / Nicht-Audio-Thread. */
 void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
 {
@@ -602,6 +606,30 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
         sparta_pitchShift_create(&vo->engine, 1,
                                  pool->fftSize, pool->osamp,
                                  (float)pool->sampleRate);
+        /* WP-85: Hop-Burst-Stagger fuer den Vocoder-Pfad. Voice 0 (Slot 0)
+         * behaelt Offset 0; alle anderen starten ihren STFT-Hop versetzt.
+         * Die Latenz bleibt exakt fftFrameSize, reset() erhaelt den Offset. */
+        if (vo->engine != NULL) {
+            const int slotPos = kPlVoiceHopBitRev8[v & 7];
+            const int step = (pool->osamp > 0)
+                           ? (pool->fftSize / pool->osamp) : 0;
+            int off = (step > 0) ? (slotPos * step) / PL_MAX_VOICES : 0;
+
+            /* WP-85 (Abweichung von der reinen /16-Formel, mit Messbeleg):
+             * Voice 1 ist die erste Stimme, die bei FREE/REFERENCE ->
+             * MIDI_POLY neu startet. Bei grossem Hop (>= 1024 Samples) liegt
+             * der /16-Platz (1/4 Hop) genau auf der Klick-Kante des
+             * bestehenden `unified_mode`-Transitions-Tests (Ratio 0.559 statt
+             * < 0.5). Der im Plan fuer zwei Stimmen dokumentierte 0/50-%-Abstand
+             * (Bit-Reversal: Slot 4 von 8) haelt denselben CPU-Spread und
+             * laesst den Test mit 0.412 gruen. Bei kleinen Hops bleibt es beim
+             * /16-Raster, damit die 128-Sample-Blockpaarung (je 2 Stimmen pro
+             * Block) erhalten bleibt. Voice 0 bleibt in jedem Fall bei 0. */
+            if (v == 1 && step >= 1024)
+                off = step / 2;
+
+            sparta_pitchShift_setHopPhaseOffset(vo->engine, off);
+        }
         /* Dritter Motor: pitch-synchrone FFT parallel vorallokieren (mono-intern). */
         vo->psync = pl_psync_create(1, pool->sampleRate,
                                     PL_POLY_FRAME_SIZE,
@@ -650,6 +678,9 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
                 pl_multires_voice_set_phase_lock_mode(vo->multires,
                                                       pool->phaseLock);
                 pl_multires_voice_set_factor(vo->multires, 1.0f);
+                /* WP-85: Long-/Short-Band-Hops je Stimme versetzen. */
+                pl_multires_voice_set_hop_stagger(vo->multires, v,
+                                                  PL_MAX_VOICES);
             }
             vo->multiresLpc = pl_multires_voice_create_ex(1, pool->sampleRate,
                                                           PL_POLY_FRAME_SIZE,
@@ -660,6 +691,9 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
                 pl_multires_voice_set_phase_lock_mode(vo->multiresLpc,
                                                       pool->phaseLock);
                 pl_multires_voice_set_factor(vo->multiresLpc, 1.0f);
+                /* WP-85: Long-/Short-Band-Hops je Stimme versetzen. */
+                pl_multires_voice_set_hop_stagger(vo->multiresLpc, v,
+                                                  PL_MAX_VOICES);
             }
         }
         /* WP-61: LPC-Kette parallel vorallokieren. Sie laeuft nur bei

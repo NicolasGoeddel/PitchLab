@@ -121,6 +121,9 @@ typedef struct _sparta_pitchShift_data
     int* gTransientCooldown;
     int* gRover;
     int stepSize, inFifoLatency;
+    /* WP-85: Startversatz der STFT-Hop-Phase in [0, stepSize - 1]. 0 =
+       bisheriges Verhalten (bit-identisch); bleibt ueber reset() erhalten. */
+    int hopPhaseOffset;
 
     float olaScale;             /* 1 / COLA-Summe von w^2 */
     float outputGain;           /* linearer Ausgangstrimm (Default 1.0) */
@@ -179,9 +182,10 @@ void sparta_pitchShift_create
     pl_fft_create(&(h->hFFT), fftFrameSize);
     h->stepSize = fftFrameSize / h->osamp;
     h->inFifoLatency = fftFrameSize - (h->stepSize);
+    h->hopPhaseOffset = 0;   /* WP-85: Default = bisheriges Verhalten */
     h->gRover = (int*)malloc1d(nCH * sizeof(int));
     for (i = 0; i < nCH; i++)
-        h->gRover[i] = h->inFifoLatency;
+        h->gRover[i] = h->inFifoLatency + h->hopPhaseOffset;
     h->window = (float*)malloc1d(fftFrameSize * sizeof(float));
     for (i = 0; i < fftFrameSize; i++)
         h->window[i] = -0.5f * cosf(2.0f * SAF_PI * (float)i / (float)fftFrameSize) + 0.5f;
@@ -1513,6 +1517,30 @@ void sparta_pitchShift_setOutputBandMask(void* hSmb,
     h->bandMaskEnabled = 1;
 }
 
+void sparta_pitchShift_setHopPhaseOffset(void* hSmb, int offsetSamples)
+{
+    sparta_pitchShift_data *h = (sparta_pitchShift_data*)(hSmb);
+    int ch;
+
+    if (h == NULL || h->gRover == NULL)
+        return;
+
+    if (h->stepSize <= 1) {
+        offsetSamples = 0;
+    } else {
+        if (offsetSamples < 0)
+            offsetSamples = 0;
+        if (offsetSamples > h->stepSize - 1)
+            offsetSamples = h->stepSize - 1;
+    }
+
+    h->hopPhaseOffset = offsetSamples;
+    /* Startphase sofort uebernehmen, damit auch ein noch nicht gelaufener
+       Zustand korrekt staggered. Die Latenz bleibt fftFrameSize. */
+    for (ch = 0; ch < h->nCH; ch++)
+        h->gRover[ch] = h->inFifoLatency + h->hopPhaseOffset;
+}
+
 void sparta_pitchShift_reset(void* hSmb)
 {
     sparta_pitchShift_data *h = (sparta_pitchShift_data*)(hSmb);
@@ -1523,7 +1551,9 @@ void sparta_pitchShift_reset(void* hSmb)
 
     n2 = h->fftFrameSize / 2;
     for (ch = 0; ch < h->nCH; ch++) {
-        h->gRover[ch] = h->inFifoLatency;
+        /* WP-85: Hop-Offset MUSS erhalten bleiben, sonst synchronisieren
+           reaktivierte Stimmen wieder auf denselben Block (Burst). */
+        h->gRover[ch] = h->inFifoLatency + h->hopPhaseOffset;
         memset(h->gInFIFO[ch], 0, (size_t)h->fftFrameSize * sizeof(float));
         memset(h->gOutFIFO[ch], 0, (size_t)h->fftFrameSize * sizeof(float));
         memset(h->gOutputAccum[ch], 0, (size_t)(2 * h->fftFrameSize) * sizeof(float));
