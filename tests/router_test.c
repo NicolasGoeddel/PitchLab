@@ -366,12 +366,21 @@ static void test_r3(void)
      *   FREE      -> 0fd9dcda
      *   REFERENCE -> 22391887
      *   MIDI_MONO -> ead7fc99
-     *   MIDI_POLY -> 9a2d94c3 */
+     *   MIDI_POLY -> 9a2d94c3
+     *
+     * WP-88b (2026-12-03): pl_rfft laeuft ueber die eigene SIMD-Real-FFT.
+     * Nur float-Rundung; Gesamt-RMS/Peak der Render-Goldens <= 2e-6 dB zum
+     * WP-88a-Stand, Worst-Block (near-silence, ca. -84 dBFS) bei 0.066 dB.
+     * Neu:
+     *   FREE      -> a801da19
+     *   REFERENCE -> ae922fd0
+     *   MIDI_MONO -> cbfda99d
+     *   MIDI_POLY -> f13334d8 */
     static const struct { const char* name; int src; uint32_t before; } cases[] = {
-        { "FREE",      PL_SRC_FREE,      0x0fd9dcdaU },
-        { "REFERENCE", PL_SRC_REFERENCE, 0x22391887U },
-        { "MIDI_MONO", PL_SRC_MIDI_MONO, 0xead7fc99U },
-        { "MIDI_POLY", PL_SRC_MIDI_POLY, 0x9a2d94c3U }
+        { "FREE",      PL_SRC_FREE,      0xa801da19U },
+        { "REFERENCE", PL_SRC_REFERENCE, 0xae922fd0U },
+        { "MIDI_MONO", PL_SRC_MIDI_MONO, 0xcbfda99dU },
+        { "MIDI_POLY", PL_SRC_MIDI_POLY, 0xf13334d8U }
     };
     const int n = (int)(sizeof(cases) / sizeof(cases[0]));
     int i;

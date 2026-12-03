@@ -436,14 +436,18 @@ static void test_behavior_equal(void)
          *
          * WP-88a (2026-12-03): SIMD-Mathe (atan2/sincos/log/exp) statt libm;
          * reine Rundungsaenderung (Gesamt-RMS/Peak < 3e-6 dB, Worst-Block
-         * 0.023 dB bei ca. -88 dBFS). Neu: 658dd828/443eab15. */
+         * 0.023 dB bei ca. -88 dBFS). Neu: 658dd828/443eab15.
+         *
+         * WP-88b (2026-12-03): pl_rfft als SIMD-Real-FFT; reine
+         * Rundungsaenderung (Gesamt-RMS/Peak <= 2e-6 dB, Worst-Block
+         * 0.066 dB bei ca. -84 dBFS). Neu: 665a29d7/05a86d14. */
         char buf[200];
         snprintf(buf, sizeof(buf),
-                 "mono_seven block=1024 hash=%08x/%08x erwartet=658dd828/443eab15 "
-                 "(Stand nach WP-88a)",
+                 "mono_seven block=1024 hash=%08x/%08x erwartet=665a29d7/05a86d14 "
+                 "(Stand nach WP-88b)",
                  h0, h1);
         ok = report("S7 Verhaltensgleichheit (vor/nach WP-40)",
-                    h0 == 0x658dd828u && h1 == 0x443eab15u, buf);
+                    h0 == 0x665a29d7u && h1 == 0x05a86d14u, buf);
     }
     (void)ok;
 }

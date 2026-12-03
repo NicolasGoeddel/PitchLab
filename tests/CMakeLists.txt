@@ -691,6 +691,20 @@ pl_add_rt_guard(pl_simd_math_test)
 add_test(NAME simd_math_test COMMAND pl_simd_math_test)
 
 # ---------------------------------------------------------------------------
+# WP-88b: Portable Pure-C11 SIMD-Real-FFT (Stockham Radix-4/2).
+#   FS1 Vorwaerts vs. KissFFT (N = 64..16384, SSE2 + AVX2),
+#   FS2 Rueckwaerts vs. KissFFT + 1/N-Roundtrip,
+#   FS3 Null/DC/Nyquist, N=300-Fallback, unausgerichtete Puffer,
+#   FS4 RT-Guard (0 Allokationen in forward/backward).
+# Label core (Standard, siehe unten).
+# ---------------------------------------------------------------------------
+add_executable(pl_fft_simd_test fft_simd_test.c)
+target_link_libraries(pl_fft_simd_test PRIVATE pl_dsp m)
+target_compile_options(pl_fft_simd_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_fft_simd_test)
+add_test(NAME fft_simd_test COMMAND pl_fft_simd_test)
+
+# ---------------------------------------------------------------------------
 # WP-42: Gemeinsamer Engine-Vertrag (PL_Engine) + Adapter fuer Codec/Poly/Swap.
 #   E1 Faehigkeiten und Latenz je Adapter (gegen die Modul-Getter),
 #   E2 Bit-Gleichheit Modul-Direktaufruf vs. Adapter (Codec/Poly/Swap),

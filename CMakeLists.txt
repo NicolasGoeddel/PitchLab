@@ -173,6 +173,7 @@ endif()
 # ---------------------------------------------------------------------------
 add_library(pl_fft STATIC
     src/dsp/pl_fft.c
+    src/dsp/pl_fft_simd.c
     third_party/kissfft/kiss_fft.c
     third_party/kissfft/kiss_fftr.c
 )

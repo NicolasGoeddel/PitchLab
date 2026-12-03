@@ -382,6 +382,10 @@ static int render_write_baseline(const char* path,
                "RMS/Peak gesamt < 1e-6 dB,\n");
     fprintf(f, "#   Worst-Block 0.013 dB bei ca. -110 dBFS (unhoerbar); "
                "Hashe neu gemessen.\n");
+    fprintf(f, "# WP-88b (eigene SIMD-RFFT): gegenueber WP-88a RMS/Peak gesamt "
+               "<= 2e-6 dB,\n");
+    fprintf(f, "#   Worst-Block 0.033 dB bei ca. -80 dBFS (unhoerbar); "
+               "Hashe neu gemessen.\n");
     fprintf(f, "# Format: eine Zeile je Szenario x Blockgroesse x Block:\n");
     fprintf(f, "#   scenario=<name> block=<n> idx=<i> rms=<double> "
                "peak=<double> mean=<double> hash=<8 hex>\n");

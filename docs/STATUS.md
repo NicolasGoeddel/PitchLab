@@ -8,6 +8,100 @@
 
 ---
 
+## Paket WP-88b — Eigene SIMD-Real-FFT (Stockham Radix-4/2) (2026-12-03) ✅️
+
+Umsetzung von [`PLAN_PACKAGE_WP88B_SIMD_RFFT.md`](PLAN_PACKAGE_WP88B_SIMD_RFFT.md)
+auf `feat/package-wp88b-simd-rfft`.
+
+**Was sich beim Hören/Bedienen ändert:** Nichts an Klangziel, Parametern, Latenz
+oder UI. Nur die reelle FFT — der rechenintensivste Baustein in Vocoder,
+Multi-Res, Formant-Cepstrum, Pitch-Sync, Beatbox-Bypass und Pitch-Detektor —
+läuft jetzt über eigenen C11-SIMD-Code. Die Ausgabe ändert sich ausschließlich
+in float-Rundung (Belege unten); acht Stimmen bei Quantum 128 haben deutlich
+mehr CPU-Luft.
+
+**1. Neues Modul [`src/dsp/pl_fft_simd.{h,c}`](../src/dsp/pl_fft_simd.h).**
+Eigene Stockham-Autosort-Real-FFT ohne Fremdbibliothek: Die N reellen Werte
+werden als N/2 komplexe Zahlenpaare (`x[2m] + i·x[2m+1]`) in zwei getrennten
+Feldern abgelegt (Split-Complex/SoA), dann läuft eine komplexe FFT der Länge
+N/2 mit Radix-4-Stufen (und einer abschließenden Radix-2-Stufe, wenn N/2 keine
+reine Viererpotenz ist), danach folgt die Rückpackung ins reelle Halbspektrum.
+Drei Pfade: AVX2+FMA (8 Werte gleichzeitig), SSE2 (4 Werte, x86-64-Baseline)
+und ein portabler Skalar-Pfad; die Auswahl passiert zur Laufzeit über
+`__builtin_cpu_supports("avx2")`/`("fma")`. Es gibt kein `-march=native` und
+kein `-ffast-math`; der AVX2-Code trägt sein `target`-Attribut selbst. Alle
+Twiddles und Arbeitspuffer (32-Byte-aligned) entstehen ausschließlich in
+`pl_rfft_create`; `forward`/`backward` allokieren, sperren und loggen nicht.
+Die Skalierung bleibt exakt: vorwärts unnormiert, rückwärts mit `1/N`.
+
+**2. Verdrahtung.** In [`pl_fft.c`](../src/dsp/pl_fft.c) erkennt
+`pl_rfft_create` Zweierpotenzen von 64 bis 16384 und legt dann einen
+SIMD-Plan an; alles andere (Nicht-Zweierpotenz, zu klein/groß, Nicht-x86)
+bleibt transparent bei KissFFT. `pl_fft_create` (komplexe FFT) ist unverändert.
+
+**3. Verifikation.**
+- Neuer Test `fft_simd_test` (FS1–FS4, Label `core`): Vorwärts/Rückwärts
+  gegen KissFFT für `N = 64..16384`, jeweils SSE2 und AVX2; worst relative
+  Abweichung `2,2e-7` (Grenze `2e-5`), `1/N`-Roundtrip `4,8e-7` (Grenze
+  `2e-6`), Null/DC/Nyquist, `N=300`-Fallback, unausgerichtete Puffer
+  (`td + 1`) und RT-Guard (0 Allokationen, auch im Fallback). Grün.
+- Derselbe Test zusätzlich im ASan/UBSan-Build (`build-dpf-test`): grün.
+- Pflicht-ctest-Block 20/20 grün (`fft_simd_test`, `simd_math_test`,
+  `hop_stagger_test`, `ab_null`, `formant`, `unified_mode`, `offline_render`,
+  `instance_render`, `staccato_dynamics`, `latency_matrix`, `params_contract`,
+  `parameters_doc_up_to_date`, `ui_param_coverage`, `harmony_test`,
+  `chord_detect`, `humanize_test`, `detection`, `deep_pitch`,
+  `detection_bench`, `beatbox_sep`); `dpf_adapter` grün in `build-dpf-test`.
+- `make dpf`, `make test-dpf` (ASan/UBSan, DPF1–DPF13, 0 RT-Verstöße) und
+  `make` (JUCE Release) bauen; Artefakte VST3/LV2/Standalone vorhanden.
+  Unser DSP-Compile bleibt ohne `-march=native`/`-ffast-math`.
+
+**4. Messung (`tmp/prof_vocoder_stages`, µs/Hop, 3 Läufe als Bereich,
+gleicher Rechner).**
+- N=1024: vorwärts `6,00–6,33 → 1,31–1,32`, rückwärts `5,99–6,26 → 1,34–1,38`
+  (ca. 4,5–4,8×).
+- N=2048: vorwärts `10,83–11,09 → 2,53–2,59`, rückwärts `10,79–11,76 →
+  2,62–2,72` (ca. 4,1–4,4×).
+- N=4096: vorwärts `27,82–28,25 → 5,32–5,68`, rückwärts `27,89–28,05 →
+  5,42–5,86` (ca. 4,8–5,3×).
+- `bench_wp85_exact` (8 Stimmen, 48 kHz, Quantum 128, Mittel in µs,
+  WP-85b → WP-88a → WP-88b):
+
+| Szenario | WP-85b | WP-88a | WP-88b |
+|---|---|---|---|
+| Vocoder 2048 OS=8x Form=Off | 415 | 342–351 | 250–259 |
+| Vocoder 2048 OS=8x Pres/Cls | 567 | 473–480 | 313–347 |
+| Vocoder 2048 OS=8x Pres/NN | 558 | 485–491 | 318–325 |
+| Vocoder 2048 OS=8x Pres/NN+BB | 578 | 530–532 | 342–346 |
+| Vocoder 4096 OS=8x Pres/NN+BB | 638 | 614–630 | 341–350 |
+| Multi-Res 2048 OS=8x Form=Off | 804 | 690–695 | 481–499 |
+| Multi-Res 2048 OS=8x Pres/Cls | 1023 | 927–969 | 712–758 |
+| Multi-Res 2048 OS=8x Pres/NN | 1184 | 1080–1108 | 819–839 |
+| Multi-Res 2048 OS=8x Pres/NN+BB | 1216 | 1117–1123 | 834–856 |
+| Multi-Res 4096 OS=8x Pres/NN+BB | 1223 | 1117–1159 | 840–848 |
+| Multi-Res 4096 OS=4x Pres/NN+BB | 808 | 781–783 | 604–622 |
+| Vocoder 2048 OS=4x Pres/NN+BB | 326 | 296–319 | 193–208 |
+
+Alle 12 Szenarien bleiben `0/256` Blöcke über 100 %.
+
+**5. Goldens (bewusst aktualisiert, `params_golden.txt` unverändert).**
+`offline_render.txt` und `instance_render.txt` neu erzeugt. Gesamt-RMS/Peak
+gegenüber WP-88a: offline `+0,000000 dB` RMS / `+0,000005 dB` Peak, instance
+`+0,000000 dB` / `+0,000002 dB`. Der jeweils schlechteste Einzelblock liegt
+bei 0,066 dB (offline, ca. -84 dBFS) bzw. 0,033 dB (instance, ca. -80 dBFS)
+und ist unhörbar; die Hashes sind entsprechend neu. `router` R3 (vier
+Prüfsummen) und `factor_source` S7 (zwei Prüfsummen) tragen neue Werte mit
+WP-88b-Kommentar.
+
+**6. Vorbestehende, unabhängige Testabweichungen.** `psync_mod`,
+`psola_shift` (S3) und `psola_mix` (M2) schlagen weiterhin mit exakt denselben
+Werten fehl; sie sind bereits im WP-88a-Abschnitt als vorbestehend auf `main`
+dokumentiert und nicht durch WP-88b verursacht.
+
+Nicht gepusht; der Commit liegt lokal auf `feat/package-wp88b-simd-rfft`.
+
+---
+
 ## Paket WP-88a — Portable SIMD-Mathe (`atan2f`/`sincosf`/`logf`/`expf`) (2026-12-03) ✅️
 
 Umsetzung von [`PLAN_PACKAGE_WP88A_SIMD_MATH.md`](PLAN_PACKAGE_WP88A_SIMD_MATH.md)
