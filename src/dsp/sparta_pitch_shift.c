@@ -141,6 +141,13 @@ typedef struct _sparta_pitchShift_data
     float* gWorkPhase;
     float* gWorkMag;
 
+    /* WP-90: Synthese-Huellkurve (N/2 + 1). Traegt die Analyse-Huelle plus
+       das Tiefton-Regal (Mechanismus A) und wird im Synthese-Schritt statt
+       der rohen Analyse-Huelle wieder angewandt. Vorallokiert in create(),
+       damit der Audio-Pfad nie allokiert; der Kanal-Loop laeuft sequenziell,
+       daher genuegt ein Satz. */
+    float* gFormantSynEnv;
+
 } sparta_pitchShift_data;
 
 void sparta_pitchShift_create
@@ -188,6 +195,9 @@ void sparta_pitchShift_create
                                      * sizeof(float));
     h->gWorkMag = (float*)malloc1d((size_t)(fftFrameSize / 2 + 1)
                                    * sizeof(float));
+    /* WP-90: Synthese-Huellkurve vorallokieren (Mechanismus A). */
+    h->gFormantSynEnv = (float*)calloc((size_t)(fftFrameSize / 2 + 1),
+                                       sizeof(float));
 
     /* WP-60 / Paket E.4: Formant-Stufe vorallokieren und Samplerate setzen */
     h->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
@@ -297,6 +307,7 @@ void sparta_pitchShift_destroy
         free(h->gTransientCooldown);
         free(h->bandGain);
         free(h->gWorkPhase);
+        free(h->gFormantSynEnv);
         free(h->gWorkMag);
         free(h);
         h = NULL;
@@ -884,10 +895,80 @@ void sparta_pitchShift_apply
                             anaEnergy += (double)h->gAnaMagn[ch][k]
                                        * (double)h->gAnaMagn[ch][k];
 
+                        /* WP-90 Mechanismus A: Synthese-Huellkurve aus der
+                         * Analyse-Huelle aufbauen. Analyse-Begradigung nutzt
+                         * weiter `env`; nur die Wiederanwendung (PRESERVE)
+                         * nutzt `gFormantSynEnv`. */
+                        if (h->gFormantSynEnv != NULL) {
+                            for (k = 0; k <= fftFrameSize2; k++)
+                                h->gFormantSynEnv[k] = env[k];
+
+                            /* Tiefton-Regal NUR beim Nach-unten-Pitchen:
+                             * Unterhalb des tiefsten echten Eingangsteiltons
+                             * besitzt der Analyseframe keine Information; die
+                             * Huelle faellt dort steil ab und wirkt bei der
+                             * Wiederanwendung wie ein Hochpass. Das Regal
+                             * fuellt diesen Bereich bis hoechstens -14 dB unter
+                             * die Formantspitze auf. */
+                            if (SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(h->formantMode)
+                                && fEnd < 1.0 && ref > PL_FORMANT_ENV_MIN) {
+                                int bFirst = -1;
+                                double lg = log2(fEnd);
+                                float downAmt;
+                                float shelf;
+
+                                /* Tiefsten echten Teilton-Peak suchen, BEVOR
+                                 * gAnaMagn begradigt wird. */
+                                for (k = 4; k < fftFrameSize2; k++) {
+                                    const float mk = h->gAnaMagn[ch][k];
+
+                                    if (mk >= ref * 0.015f
+                                        && mk >= h->gAnaMagn[ch][k - 1]
+                                        && mk >= h->gAnaMagn[ch][k + 1]) {
+                                        bFirst = k;
+                                        break;
+                                    }
+                                }
+
+                                downAmt = (float)(fabs(lg) / 0.25);
+                                if (downAmt > 1.0f)
+                                    downAmt = 1.0f;
+                                if (downAmt < 0.0f)
+                                    downAmt = 0.0f;
+                                shelf = 0.0f;
+                                if (bFirst >= 0) {
+                                    shelf = env[bFirst];
+                                    if (shelf > ref
+                                        * SPARTA_PITCH_SHIFT_FORMANT_SHELF_CAP_REL)
+                                        shelf = ref
+                                              * SPARTA_PITCH_SHIFT_FORMANT_SHELF_CAP_REL;
+                                }
+
+                                if (bFirst > 0) {
+                                    for (k = 1; k < bFirst; k++) {
+                                        const float fHz = (float)k * freqPerBin;
+                                        float roll = 1.0f;
+                                        float tgt;
+
+                                        /* sanfter Abfall unter 80 Hz gegen
+                                         * aufdringliches Dröhnen */
+                                        if (fHz < 80.0f)
+                                            roll = fHz / 80.0f;
+                                        tgt = shelf * roll;
+                                        if (h->gFormantSynEnv[k] < tgt) {
+                                            h->gFormantSynEnv[k] = env[k]
+                                                + (tgt - env[k]) * downAmt;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         for (k = 0; k <= fftFrameSize2; k++) {
-                            float e = env[k];
                             const float m = h->gAnaMagn[ch][k];
-                            float flat;
+                            float e = env[k];
+                            float g;
+                            float gMax;
 
                             /* Lokale Untergrenze: in den Luecken zwischen
                                den Teiltonen nie weiter als bis
@@ -904,28 +985,60 @@ void sparta_pitchShift_apply
                                 if (ef > e)
                                     e = ef;
                             }
-                            /* Zusaetzlich die Anhebung eines einzelnen Bins
-                               begrenzen. Die grosse Anhebung ist nur dort
-                               noetig (und dort unschaedlich), wo der ZIEL-Bin
-                               auf einem Formant liegt; sonst wuerden leere
-                               Quellbaender breitbandig hochgezogen und die
-                               Teilton-Schaerfe sinkt. */
+
+                            /* WP-90 Mechanismus B: pegeltreuer, dimensions-
+                             * loser Gewinn g = ref/e. Die Grenze `gMax` wirkt
+                             * direkt auf g (frueher auf m/e, womit `ref`
+                             * ungewollt mitmultipliziert wurde). */
                             {
                                 int kd = (int)((double)k * fEnd + 0.5);
-                                float boostCap;
 
                                 if (kd < 0)
                                     kd = 0;
                                 if (kd > fftFrameSize2)
                                     kd = fftFrameSize2;
-                                boostCap = (env[kd] > ref * 0.03f)
-                                         ? SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST
-                                         : SPARTA_PITCH_SHIFT_FORMANT_QUIET_BOOST;
-                                flat = (e > PL_FORMANT_ENV_MIN) ? (m / e) : m;
-                                if (flat > m * boostCap)
-                                    flat = m * boostCap;
+                                gMax = (h->formantMode
+                                        == SPARTA_PITCH_SHIFT_FORMANT_REMOVE)
+                                     ? SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST
+                                     : ((env[kd] > ref * 0.03f)
+                                        ? SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST
+                                        : SPARTA_PITCH_SHIFT_FORMANT_QUIET_BOOST);
                             }
-                            h->gAnaMagn[ch][k] = flat * ref;
+                            g = (e > PL_FORMANT_ENV_MIN) ? (ref / e) : 1.0f;
+                            if (g > gMax)
+                                g = gMax;
+
+                            if (g > 1.0f) {
+                                /* Weicher Rauschboden: reine FFT-Rundungs-
+                                 * reste (m << ref) werden nicht verstaerkt. */
+                                const float mFloor = ref
+                                    * SPARTA_PITCH_SHIFT_FORMANT_NOISE_FLOOR_REL;
+                                const float m2 = m * m;
+                                const float wNoise = m2
+                                    / (m2 + mFloor * mFloor + 1.0e-30f);
+
+                                /* Weiche harmonische Maske: an den Teilton-
+                                 * Spitzen volle Anhebung, in den Luecken
+                                 * ausgeblendet. Bei Faktor 1.0 exakt 1.0. */
+                                const float pk = (envPeak != NULL)
+                                               ? envPeak[k] : m;
+                                const float prom = (pk > PL_FORMANT_ENV_MIN)
+                                                 ? (m / pk) : 0.0f;
+                                const float p2 = prom * prom;
+                                const float hk2 = SPARTA_PITCH_SHIFT_FORMANT_HARM_KNEE
+                                                * SPARTA_PITCH_SHIFT_FORMANT_HARM_KNEE;
+                                const float wHarm = p2 / (p2 + hk2 + 1.0e-30f);
+                                float shiftAmt = (float)(fabs(log2(fEnd)) / 0.15);
+                                float wHarmEff;
+
+                                if (shiftAmt > 1.0f)
+                                    shiftAmt = 1.0f;
+                                if (shiftAmt < 0.0f)
+                                    shiftAmt = 0.0f;
+                                wHarmEff = 1.0f - shiftAmt * (1.0f - wHarm);
+                                g = 1.0f + (g - 1.0f) * wNoise * wHarmEff;
+                            }
+                            h->gAnaMagn[ch][k] = m * g;
                         }
                     }
                 }
@@ -943,8 +1056,15 @@ void sparta_pitchShift_apply
                 if (SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(h->formantMode)
                     && h->formant != NULL) {
                     const float ref = pl_formant_envelope_scale(h->formant, ch);
+                    const float* envNow = pl_formant_envelope(h->formant, ch);
 
-                    fenv = pl_formant_envelope(h->formant, ch);
+                    /* WP-90: Synthese nutzt die Regal-Huelle, falls vorhanden
+                     * (Mechanismus A); sonst exakt wie bisher die Analyse-
+                     * Huelle. Ohne aktuelle Huelle bleibt fenv NULL, damit
+                     * kein veralteter Puffer aus dem Vorframe angewandt wird. */
+                    fenv = (envNow != NULL && h->gFormantSynEnv != NULL)
+                         ? (const float*)h->gFormantSynEnv
+                         : envNow;
                     fenvInv = (ref > 0.0f) ? (1.0f / ref) : 1.0f;
                 }
 

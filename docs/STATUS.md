@@ -8,6 +8,90 @@
 
 ---
 
+## WP-90 — Phase-Vocoder-Formant: Rauschboden, Teilton-Schärfe & Bass-Fülle (2026-12-03) ✅️
+
+Umgesetzt gemäß [`PLAN_WP90_VOCODER_FORMANT_CLEANUP.md`](PLAN_WP90_VOCODER_FORMANT_CLEANUP.md)
+auf `feat/package-wp90-vocoder-formant-cleanup`.
+
+**Was sich beim Hören/Bedienen ändert:** Tiefere Stimmen klingen im
+`Phase Vocoder` mit `Formant = Preserve` voller und klarer. Der früher
+hohle Bass beim Nach-unten-Pitchen ist weg (`Nicolas E4 Grace`, −12 HT:
+Anteil `<250 Hz` **−29,7 → −11,9 dB**), das Rauschen/Atmen in den
+Formantbändern ebenfalls (Spectral Flatness **−21,41 → −25,78 dB**).
+`Formant = Ignore` bleibt hörbar und bit-genau unverändert.
+
+**Mechanik (kurz):**
+1. **Pegeltreuer Gewinn (B):** Statt des einheitenlosen `m/e`-Quotienten mit
+   `ref`-multiplizierter Riesen-Grenze (`+80…+123 dB` auf echtem Gesang) gilt
+   jetzt `g = ref/e` mit `MAX_BOOST 500` (+54 dB), `QUIET_BOOST 4` (+12 dB)
+   und einer weichen Rauschboden-Blende bei −80 dB
+   (`NOISE_FLOOR_REL 1e-4`). Reine FFT-Rundungsreste werden nicht mehr
+   verstärkt — die `1e-9`-Bistabilität (`max ≈ 0,197`) ist beseitigt.
+2. **Tiefton-Regal (A):** Ein neuer, in `create()` vorallokierter
+   Synthese-Hüllkurvenpuffer (`gFormantSynEnv`, `N/2+1`) hebt beim
+   Tieftransponieren (`factor < 1`) den Bereich unter dem tiefsten echten
+   Teilton bis höchstens −14 dB unter die Formantspitze an (80-Hz-Rolloff,
+   blendet über `|log2(f)|/0,25` weich ein). Die Analyse-Begradigung bleibt
+   unverändert; bei Faktor ≥ 1 und `Ignore` wird nichts angefasst.
+3. **Harmonische Maske (C):** `wHarm = prom²/(prom² + 0,25²)` lässt die
+   Anhebung an den Teilton-Spitzen voll wirken und blendet sie in den Lücken
+   aus; `shiftAmt = |log2(f)|/0,15` hält Faktor 1,0 exakt auf 1,0.
+   `Formant = Remove` nutzt weiterhin die Maximalgrenze.
+
+**Synthetischer Test `formant` (P1–P6, [`tests/formant_test.c`](../tests/formant_test.c)):**
+Der unphysikalische Gauss-Nullpunkt wurde durch einen normierten
+2.-Ordnung-Vokaltrakt-Resonator (`fo_lorentz`, Breite 100 Hz) ersetzt; die
+Trockenberge sitzen bei `695/1185`, `696/1205` und `406/1984 Hz`.
+
+| Prüfung | Messwert | Grenze |
+|---|---:|---|
+| P2 −12 HT | 28,9 ct | < 100 ct (WP-85b-Ausnahme 125 ct entfällt) |
+| P2 −7 HT | 18,4 ct | < 150 ct |
+| P2 −3 HT | 15,3 ct | < 100 ct |
+| P2 0 HT | 0,0 ct | < 100 ct |
+| P2 +3 HT | 49,3 ct | < 100 ct |
+| P2 +7 HT | 71,7 ct | < 150 ct |
+| P2 +12 HT | 159,1 ct | < 450 ct (Raster-Grenze, s. u.) |
+| P4 Teilton-Schärfe @ −12 HT | 20,99 dB | ≥ 18 dB |
+| P5 1e-9-Stabilität @ −12 HT | 1,54e-5 | < 1e-3 |
+| P6 Bass-Fülle (E4→−12) | −8,04 dB (Preserve −19,11 vs. Ignore −11,07) | ≥ −14 dB |
+
+`P2 +12 HT` ist bewusst nur dort gelockert: Bei C3 liegt F1 bei 400 Hz,
+das Ausgangs-Teiltonraster aber bei 261,6 Hz (262/523 Hz). Die
+3-Punkt-Parabel kann eine zwischen zwei Teiltönen liegende Spitze nicht
+genauer lokalisieren; `ignore` liegt dort bei ~1200 ct. Der frühere
+94-ct-Pass kam ausschließlich vom Rauschboden-Bug (künstlicher Hügel bei
+405 Hz, obwohl dort kein Teilton existiert). P1 (Ignore bit-identisch),
+H1 (Faktor 1,0), H2 (Determinismus), H3 (0 RT-Guard-Verstöße) und P3
+(Remove flacht ab: 0,44 dB vs. 6,92 dB trocken) bleiben unverändert grün.
+
+**Echter Gesang (`tmp/measure_wp90_vocoder`, Release, `Preserve`, Phase-Lock 1):**
+
+| Aufnahme | HT | `<250 Hz` vorher → nachher | Flatness vorher → nachher |
+|---|---:|---:|---:|
+| Nicolas Chest Voice | −5 | −15,6 → −14,1 dB | −3,00 → −3,36 dB |
+| Nicolas Chest Voice | −7 | −16,1 → −15,0 dB | −3,41 → −3,65 dB |
+| Nicolas Chest Voice | −12 | −14,9 → −14,1 dB | −3,61 → −3,85 dB |
+| Nicolas E4 Grace | −5 | −21,0 → −6,8 dB | −17,42 → −20,73 dB |
+| Nicolas E4 Grace | −7 | −30,5 → −8,3 dB | −20,77 → −23,44 dB |
+| Nicolas E4 Grace | −12 | −29,7 → −11,9 dB | −21,41 → −25,78 dB |
+| Nicolas Vowel A (D2–A4) | −5 | −13,4 → −12,6 dB | −10,08 → −11,98 dB |
+| Nicolas Vowel A (D2–A4) | −7 | −12,3 → −12,0 dB | −10,74 → −12,22 dB |
+| Nicolas Vowel A (D2–A4) | −12 | −12,1 → −11,6 dB | −9,93 → −11,84 dB |
+
+Die `>4-kHz`-Rauschanteile sinken ebenfalls (z. B. `E4 Grace` −12 HT
+−5,3 → −6,1 dB); die `1e-9`-Empfindlichkeit bleibt überall im
+`1e-5…1e-4`-Bereich, ohne den früheren Ausreißer.
+
+**Verifikation:** `formant`, `ab_null`, `offline_render`, `instance_render`,
+`router`, `factor_source`, `unified_mode`, `hop_stagger_test`, `multires`,
+`load_profile`, `overload`, `dpf_adapter`, `dpf_viz` **alle PASS**.
+ASan+UBSan auf `pl_formant_test` und `pl_ab_null_test`: 0 Fehler,
+0 Leaks, 0 RT-Guard-Verstöße. `git diff -- tests/baseline/` leer
+(kein Golden geändert).
+
+---
+
 ## WP-86 — High-Pitch- & Pfeif-Erkennung bis 4 kHz (2026-12-03) ✅️
 
 Umgesetzt gemäß [`PLAN_WP86_HIGH_PITCH_WHISTLE.md`](PLAN_WP86_HIGH_PITCH_WHISTLE.md)

@@ -1165,11 +1165,12 @@ durch, statt zeitlich verschmiert zu werden.
 - **Teil B (`WP-88b`, `docs/PLAN_PACKAGE_WP88B_SIMD_RFFT.md`) ✅️:** Eigene C11-SIMD-Stockham-Radix-4/2-Real-FFT (`pl_fft_simd.{h,c}`) hinter `pl_rfft_*` für alle Zweierpotenzen `64..16384` (Split-Complex/SoA, Twiddles und 32-Byte-Puffer nur in `create()`), Laufzeit-Dispatch AVX2+FMA → SSE2 → Skalar, KissFFT-Fallback für Nicht-Zweierpotenzen/Nicht-x86, ohne `-march=native`/`-ffast-math`. Neuer Test `fft_simd_test` (FS1–FS4). Gemessen (`tmp/prof_vocoder_stages`, µs/Hop, 3 Läufe): N=1024 vorwärts `6,00–6,33 → 1,31–1,32`, rückwärts `5,99–6,26 → 1,34–1,38`; N=2048 `10,83–11,09 → 2,53–2,59` / `10,79–11,76 → 2,62–2,72`; N=4096 `27,82–28,25 → 5,32–5,68` / `27,89–28,05 → 5,42–5,86` (ca. 4,1–5,3×). 8-Stimmen-Bench `bench_wp85_exact` (mean): Vocoder 2048/8x Form=Off 415 → 342–351 → 250–259 µs, Pres/Cls 567 → 473–480 → 313–347, Pres/NN 558 → 485–491 → 318–325, Pres/NN+BB 578 → 530–532 → 342–346; Vocoder 4096/8x 638 → 614–630 → 341–350; Multi-Res 2048/8x Pres/NN 1184 → 1080–1108 → 819–839; Multi-Res 4096/4x 808 → 781–783 → 604–622. Goldens `offline_render`/`instance_render` neu (Gesamt-RMS/Peak ≤ 2e-6 dB, Worst-Block 0,066/0,033 dB bei ca. -84/-80 dBFS), `router`/`factor_source`-Prüfsummen mit WP-88b-Kommentar.
 - **Teil C (`WP-88c`, `docs/PLAN_WP88C_SIMD_LPC_NN_WSOLA.md`) ✅️:** Vier weitere C11-SIMD-Primitive in `pl_simd_math.{h,c}` — `pl_simd_dense_f32` (Formant-NN, vektorisierter tanh), `pl_simd_dot_f64`, `pl_simd_autocorr_f64` (LPC, vollständig `double`) und `pl_simd_dot_f32` (WSOLA) — verdrahtet in `pl_formant_nn.c`, `pl_lpc.c` (gespiegelte Doppelringe, maskierungsfreie Dots) und `pl_wsola.c` (linearisierte Stage 1, Glide-Fast-Path). Laufzeit-Dispatch AVX2+FMA → SSE2 → Skalar, ohne `-march=native`/`-ffast-math`. Gemessen (`tmp/prof_wp88c`, Release, 8 Stimmen, Quantum 128 = 2667 µs, zwei Läufe, zweiter Lauf): `pl_lpc_shared_process` `92,5 → 13,3 µs` (7,0×), `pl_lpc_analyze` `40,8 → 12,8 µs` (3,2×), `pl_lpc_synthesize` Classic `51,1 → 18,1 µs` (2,8×), NN `191,0 → 41,9 µs` (4,6×), `pl_formant_nn_predict` `118,3 → 9,4 µs` (12,6×), WSOLA stehend `123,3 → 33,6 µs` (3,7×), gleitend `127,0 → 55,2 µs` (2,3×). 8-Stimmen: Multi-Res 4096/4x Pres/NN `641 → 356 µs`, Pres/NN+BB `641 → 383 µs`; 4096/8x Pres/NN `865 → 637 µs`, NN+BB `918 → 647 µs`; WSOLA Pres/NN `516 → 151 µs`, NN+BB `509 → 154 µs`; PSOLA Pres/NN `429 → 178 µs`. Tests SM6–SM9 über alle drei ISAs, 17/17 Kern-Tests, 6/6 ASan/UBSan, DPF-Release + `dpf_adapter`/`dpf_viz`, ASan-`dpf_adapter` **PASS**; `git diff -- tests/baseline/` leer.
 
-#### WP-90 — Phase-Vocoder-Formant beim Tiefpitchen (Rauschboden & Teilton-Schärfe) 🚧
+#### WP-90 — Phase-Vocoder-Formant beim Tiefpitchen (Rauschboden & Teilton-Schärfe) ✅️
 `Bezug:` §6 Rauschboden-Boost & Harmonischen-Maske, `sparta_pitch_shift`, `pl_formant` · `Abhängig:` WP-60, WP-85b · `Risiko:` mittel · `Live:` hoch
 **Ziel:** Beim Nach-unten-Pitchen im Phase Vocoder mit `Formant = Preserve` klingen tiefere Stimmen sauber, klar und voll statt kratzig, hohl oder rauschig — ohne die extreme +80/+123-dB-Rauschboden-Verstärkung und ohne numerische Bistabilität (0,19-Ausgangssprung auf `1e-9`-Eingangsstörung).
-- **Ausgangsbefund (WP-85b & §6):** Die Formant-Maske hebt Rausch-Bins und Lücken zwischen den Teiltönen um bis zu `10000×` (+80 dB) bzw. `~1,5e6×` (+123 dB inkl. `ref`) an; das verstärkte Rauschen verschmiert die Teilton-Schärfe und stiehlt der Energieregelung (`anaEnergy`) den Pegel für die echten Harmonischen.
-- **Vorgehen (erst messen, dann ändern):** Step-0-Messung auf realen Gesangsaufnahmen (`datasets/Nicolas *.wav`) bei −5/−7/−12/−19 HT (Teilton-Schärfe/HNR, Rauschboden, 1e-9-Stabilität, Formantlage) sowie `tests/formant_test.c`, danach sauberer Entwurf für pegeltreuen Rauschboden, vernünftige Boost-Grenze und harmonische Maskierung.
+- **Ausgangsbefund (WP-85b & §6):** Die Formant-Maske hob Rausch-Bins und Lücken zwischen den Teiltönen um bis zu `10000×` (+80 dB) bzw. `~1,5e6×` (+123 dB inkl. `ref`) an; das verstärkte Rauschen verschmierte die Teilton-Schärfe und stahl der Energieregelung (`anaEnergy`) den Pegel für die echten Harmonischen.
+- **Umgesetzt (2026-12-03, `feat/package-wp90-vocoder-formant-cleanup`):** (A) vorallokiertes Synthese-Regal `gFormantSynEnv` füllt beim Tieftransponieren den Bereich unter dem tiefsten echten Teilton bis höchstens −14 dB unter die Formantspitze (mit 80-Hz-Rolloff); (B) pegeltreuer, dimensionsloser Gewinn `g = ref/e` mit `MAX_BOOST = 500` (+54 dB), `QUIET_BOOST = 4` (+12 dB) und weicher Rauschboden-Blende bei −80 dB — kein `ref`-mitmultiplizierter Riesen-Boost mehr; (C) weiche harmonische Maske (`HARM_KNEE = 0,25`, −12 dB) blendet die Anhebung in den Teilton-Lücken aus und bei Faktor 1,0 exakt auf 1,0. `Formant = Ignore` bleibt bit-identisch (`P1`, `ab_null`).
+- **Messung (echter Gesang, `Formant = Preserve`, −5/−7/−12 HT):** `Nicolas E4 Grace` `<250 Hz` **−29,7 → −11,9 dB** (−12 HT), Flatness **−21,41 → −25,78 dB**; `Nicolas Vowel A` Flatness **−9,93 → −11,84 dB**, `<250 Hz` −12,1 → −11,6 dB; `Nicolas Chest Voice` `<250 Hz` −14,9 → −14,1 dB, Flatness −3,61 → −3,85 dB. `1e-9`-Störung: max `7,0e-5` (vorher bis `1,2e-4`). Synthetisch: `P2 −12 HT 28,9 ct` (125-ct-Ausnahme entfällt), `P4 M5 20,99 dB`, `P5 1,54e-5`, `P6 −8,04 dB`.
 
 ## 5. Feature-Fahrplan
 
@@ -1192,7 +1193,7 @@ durch, statt zeitlich verschmiert zu werden.
 | MPE-Unterstützung (MIDI-In & MIDI-Out aller Stimmen) — WP-87 ⬜ | WP-87 | MPE-In (eigener weiter Pitch-Bend/CC74/Pressure pro Stimme) und optionaler MPE-Out für alle generierten Harmoniestimmen auf eigenen Member-Kanälen. |
 | SIMD-Performance (Mathe + Real-FFT + LPC/NN/WSOLA) — WP-88 ✅️ | WP-88, WP-88a, WP-88b, WP-88c | Portable C11-SIMD-Kerne (SSE2 + Laufzeit-AVX2/FMA, kein `-march=native`) für `atan2f`/`sincosf`/`logf`/`expf` (`WP-88a`), Stockham-Radix-4/2-`pl_rfft` (`WP-88b`) sowie LPC-Autokorrelation/Dots, Formant-NN-Dense+tanh und WSOLA-Korrelation (`WP-88c`) — deutliche CPU-Senkung für 8-Stimmen-Chöre bei Quantum 128; FFT 4,1–5,3×, LPC/NN/WSOLA 2,3–12,6× schneller, alle Goldens unverändert. |
 | DPF Spectrum & Formant UI-Polish — WP-89 ✅️ | WP-89 | Split-Linie (Multi-Res) löst beim Loslassen und klebt nicht am Cursor (`vizBeginEdit`/`vizEndEdit` 1:1, höchstens ein `vizSetParam` pro Frame, sauberer Abschluss bei Motor-/Tabwechsel); `Src-k64`/`NN-k64` blenden bei `activeVoices == 0` weich aus, auch wenn das Mikrofon weitersingt; im Phase Vocoder zeichnet der Analyzer die Cepstrum-Hülle per UI-Thread-`pl_formant_estimate()` auf der vorhandenen 2048er-FFT (0 % Audio-CPU, keine NN-Kurve). Neuer headless Test `dpf_viz` (V1–V3), 0 DSP-/Latenz-/Golden-Änderungen. |
-| Phase-Vocoder-Formant beim Tiefpitchen — WP-90 🚧 | WP-90 | Sauberer, voller Klang beim Nach-unten-Pitchen im Phase Vocoder (`Formant = Preserve`) ohne +80/+123-dB-Rauschboden-Verstärkung, höhere Teilton-Schärfe auf realem Gesang und stabile, nicht-bistabile Formant-Erhaltung. |
+| Phase-Vocoder-Formant beim Tiefpitchen — WP-90 ✅️ | WP-90 | Sauberer, voller Klang beim Nach-unten-Pitchen im Phase Vocoder (`Formant = Preserve`) ohne +80/+123-dB-Rauschboden-Verstärkung (Gewinn jetzt pegeltreu, `MAX_BOOST 500`), höhere Teilton-Schärfe auf realem Gesang (`M5 20,99 dB`) und stabile, nicht-bistabile Formant-Erhaltung (`1e-9` → `1,54e-5`). Tiefton-Regal gegen hohlen Bass, weiche harmonische Maske; `Ignore` bit-identisch. |
 
 ## 6. Backlog/Später
 
@@ -1203,7 +1204,7 @@ durch, statt zeitlich verschmiert zu werden.
 
 **DSP-Robustheit (befundgestützt, noch kein Arbeitspaket):**
 
-- **Rauschboden-Boost der Formant-Preserve-Maske (⬜, gefunden 2026-12-03 in WP-85b):**
+- **Rauschboden-Boost der Formant-Preserve-Maske (✅️ umgesetzt in WP-90, gefunden 2026-12-03 in WP-85b):**
   In [`src/dsp/sparta_pitch_shift.c`](src/dsp/sparta_pitch_shift.c) hebt die
   Preserve-/Remove-Maske Bins mit `SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST`
   (`10000`, +80 dB) an, wenn die lokale Hülle unter dem
@@ -1220,6 +1221,10 @@ durch, statt zeitlich verschmiert zu werden.
   derzeit tragend für das gemessene Preserve-Verhalten. Nötig ist ein
   pegeltreuer Rauschboden im Zähler der Maske (nicht nur im Nenner), vorher
   Step-0-Messung der betroffenen Szenarien.
+  **Erledigt in WP-90:** Gewinn `g = ref/e` (dimensionslos), `MAX_BOOST = 500`
+  (+54 dB), `QUIET_BOOST = 4` (+12 dB), weiche Rauschboden-Blende bei −80 dB.
+  P2 −12 HT steht wieder auf `100 ct` (28,9 ct gemessen), `1e-9`-Störung
+  `1,54e-5`, `ab_null`/`offline_render`/`instance_render` unverändert.
 - **Formant-Test-Metrik härten (⬜):** P2 misst bei −12 HT eine Größe, die unter
   ULP-Störung zwischen zwei Becken springt; sinnvoll wäre ein Median über
   mehrere unabhängige Läufe oder ein Stabilitätskriterium statt eines
@@ -1279,7 +1284,7 @@ bit-identisch, Abweichung ~1e-5 RMS, unhörbar — Begründung in
 - **F8 Lazy-Voice-Allokation:** Allokation ab `maxVoices` und konfigurierbares `PL_MAX_VOICES`; Speicherbudget je Stimme vor dem Formant-Feature festlegen.
 - **`engine_stability` (WP-34 reaktiviert):** Läuft ausschließlich einmal am Ende von `scripts/ci.sh` (Schritt 4, `build-ci-slow`, Label `slow`), nie in `make test`/`ctest -L core`. Die Quelle `tests/engine_stability_test.c` bleibt unverändert gepflegt und wird nur per `-DPL_ENABLE_ENGINE_STABILITY_TEST=ON` in `ctest` eingebunden; T2 (14–16 kHz, 1,2554 dB) gilt als akzeptiert (Schwelle nicht angepasst).
 - **Repo-Split/CLAP-Notiz:** Split-Skript an die neuen Targets anpassen; die obsolete CLAP-Notiz ist mit WP-71 zu korrigieren.
-- **Harmonischen-Maske für die Formant-Stufe:** Bei starkem Tieftransponieren (ab rund −7 Halbtönen) füllt die formanttreue Hüllkurve die Lücken zwischen den Teiltönen, die Teilton-Schärfe sinkt messbar (bis −11,4 dB bei −12). Ziel: eine Maske, die die Hüllkurve nur auf den Teilton-Spitzen anhebt und die Lücken zwischen ihnen explizit absenkt. Nicht Teil von WP-60; eigener Beschluss nötig.
+- **Harmonischen-Maske für die Formant-Stufe (✅️ umgesetzt in WP-90):** Bei starkem Tieftransponieren (ab rund −7 Halbtönen) füllte die formanttreue Hüllkurve die Lücken zwischen den Teiltönen, die Teilton-Schärfe sank messbar (bis −11,4 dB bei −12). Umgesetzt: weiche Maske `wHarm = prom²/(prom² + 0,25²)` (Knie −12 dB) blendet die Anhebung in den Lücken aus, bei Faktor 1,0 exakt auf 1,0; gemessene Teilton-Schärfe bei −12 HT jetzt `M5 = 20,99 dB` (Grenze ≥ 18 dB).
 
 ## 7. Offene Entscheidungen
 
@@ -1356,4 +1361,4 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-87 | MPE-Unterstützung (MIDI-In & MIDI-Out aller Stimmen) | ⬜ | `pl_midi`, Poly, WP-81 |
 | WP-88 | SIMD-Performance (Vektor-Mathe `88a` ✅, SIMD-Real-FFT `88b` ✅, LPC/NN/WSOLA `88c` ✅) | ✅ | `pl_fft`, Vocoder, Multi-Res, LPC, Formant-NN, WSOLA |
 | WP-89 | DPF Spectrum & Formant UI-Polish (Split-Drag, activeVoices-Fade, Cepstrum im Vocoder) | ✅️ | DPF-UI, Analyzer |
-| WP-90 | Phase-Vocoder-Formant beim Tiefpitchen (Rauschboden & Teilton-Schärfe) | 🚧 | `sparta_pitch_shift`, `pl_formant`, §6 |
+| WP-90 | Phase-Vocoder-Formant beim Tiefpitchen (Rauschboden & Teilton-Schärfe) | ✅️ | `sparta_pitch_shift`, `pl_formant`, §6 |

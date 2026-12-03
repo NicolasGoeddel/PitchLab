@@ -130,27 +130,67 @@ extern "C" {
     ( (m) == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE )
 
 /**
- * Obergrenze der Anhebung eines einzelnen Bins beim Begradigen, als Faktor
- * auf den unbearbeiteten Betrag (10000 = +80 dB).
+ * Obergrenze der linearen Anhebung eines einzelnen Bins beim Begradigen,
+ * dimensionslos (500 = +54 dB relativ zum Eingangsbetrag).
  *
- * Warum so hoch: Beim Transponieren nach unten entsteht ein Formant aus dem
- * Quellband eine Oktave hoeher. Bei einer schmalen Quellhuellkurve liegt
- * dieses Band 80 dB und mehr unter der Spitze (das Testsignal bei -12:
- * F2=1200 Hz wird aus 2400 Hz aufgebaut). Mit der frueheren Grenze +20 dB
- * blieb der Berg dort aus; WP-60 maß 653 ct statt <150 ct.
+ * WP-90: Die fruehere Grenze `10000` war NICHT pegeltreu. Sie wirkte auf den
+ * dimensionslosen Quotienten `m/e`, waehrend die tatsaechliche Verstaerkung
+ * `ref/e` (also Grenze mal `ref`) betrug. Auf realem Gesang (`ref` bis ~575)
+ * wurde daraus ein Fehler von +123..+135 dB, der reines FFT-Rundungsrauschen
+ * hoerbar machte. Die Grenze gilt jetzt direkt fuer den dimensionslosen
+ * Gewinn `g = ref/e`; sie ist damit unabhaengig vom Signalpegel.
  *
- * Warum die Grenze trotzdem bleibt: In Baendern, deren Zielbin auf keinem
- * Formant liegt, gilt SPARTA_PITCH_SHIFT_FORMANT_QUIET_BOOST (+20 dB).
- * Zusammen mit PL_FORMANT_DIV_FLOOR_REL (lokale Grenze in den Teilton-
- * Luecken) und der Pegel-Normalisierung je Frame haelt das Pegel und
- * Teilton-Schaerfe im Rahmen. Der IGNORE-Pfad ruft all das nicht auf.
+ * Warum 500 (+54 dB): Beim Transponieren nach unten entsteht ein Formant aus
+ * dem Quellband eine Oktave hoeher. Bei einer schmalen Quellhuellkurve liegt
+ * dieses Band 45..54 dB unter der Spitze (reale Obertoene). 500 reicht, um
+ * F2 bei -12 HT aufzubauen, ohne Rundungsrauschen zu einem Rauschhuegel zu
+ * verstaerken.
  */
-#define SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST ( 10000.0f )
+#define SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST ( 500.0f )
 
-/* Anhebung in Baendern, deren ZIEL-Bin auf keinem Formant liegt (-20 dB).
- * Dort ist die starke Anhebung nicht noetig und wuerde nur die Luecken
- * zwischen den Teiltonen fuellen (Teilton-Schaerfe sinkt, Pegel steigt). */
-#define SPARTA_PITCH_SHIFT_FORMANT_QUIET_BOOST ( 10.0f )
+/* Anhebung in Baendern, deren ZIEL-Bin auf keinem Formant liegt, ebenfalls
+ * dimensionslos (4 = +12 dB). WP-90: frueher `10` auf einem ebenfalls
+ * falsch skalierten Quotienten; auf realem Gesang ergab das bis zu +75 dB
+ * und fuellte die Luecken zwischen den Teiltonen (Teilton-Schaerfe sank). */
+#define SPARTA_PITCH_SHIFT_FORMANT_QUIET_BOOST ( 4.0f )
+
+/**
+ * Rauschboden der Formant-Maske, relativ zum Huellkurven-Bezug `ref`
+ * (1e-4 = -80 dB).
+ *
+ * WP-90: Bins, die nur FFT-Rundungsrauschen enthalten (gemessen ~1e-7 des
+ * Framemaximums), wurden frueher ungebremst verstaerkt. Der weiche
+ * (`C^inf`) Faktor `wNoise = m^2 / (m^2 + (ref*REL)^2)` blendet die
+ * Anhebung fuer solche Bins auf 1.0 (keine Verstaerkung) aus, ohne eine
+ * harte Kante einzufuehren. Das beseitigt die numerische Bistabilitaet
+ * (0,197 Ausgangssprung bei 1e-9-Eingangsstoerung).
+ */
+#define SPARTA_PITCH_SHIFT_FORMANT_NOISE_FLOOR_REL ( 1.0e-4f )
+
+/**
+ * Knie der harmonischen Maske, relativ zum lokalen Teilton-Gipfel `envPeak`
+ * (0.25 = -12 dB).
+ *
+ * WP-90: Beim Tieftransponieren fuellte die Huelle die Luecken zwischen den
+ * Teiltonen. Der weiche Faktor `wHarm = prom^2 / (prom^2 + KNEE^2)` mit
+ * `prom = m/envPeak` laesst die Anhebung an den Teilton-Spitzen voll wirken
+ * und blendet sie in den Luecken aus. Ueber `shiftAmt` bei Faktor 1.0 exakt
+ * auf 1.0 (unveraendert) geglaettet.
+ */
+#define SPARTA_PITCH_SHIFT_FORMANT_HARM_KNEE ( 0.25f )
+
+/**
+ * Obergrenze des Tiefton-Regals (Mechanismus A), relativ zum Huellkurven-
+ * Bezug `ref` (0.20 = -14 dB).
+ *
+ * WP-90: Beim Nach-unten-Pitchen fehlen im Analyseframe die Teiltonen unter
+ * der Quell-Grundfrequenz; die Huelle faellt dort steil ab und wirkt beim
+ * Wiederanwenden wie ein Hochpass (duenn, hohl). Das Synthese-Regal hebt
+ * den Bereich unter dem tiefsten echten Teilton bis hoechstens -14 dB unter
+ * die Formantspitze an: voll und warm, ohne zu dröhnen. Nur bei
+ * `PRESERVE` und nur bei `factor < 1.0`.
+ */
+#define SPARTA_PITCH_SHIFT_FORMANT_SHELF_CAP_REL ( 0.20f )
 
 /** Default der Formant-Stufe: IGNORE (kein Eingriff, kein Rechenaufwand). */
 #define SPARTA_PITCH_SHIFT_FORMANT_DEFAULT \

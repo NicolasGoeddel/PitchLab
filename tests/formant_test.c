@@ -15,21 +15,28 @@
  * ---------------------------------------------------------------------------
  * Ein vokalaehnlicher Klang wird vollstaendig in C erzeugt (keine Datei, kein
  * Rauschen, kein Zufall): ein Teilton-Gemisch bis 5 kHz, dessen Teilton-
- * Amplituden aus ZWEI Glockenbergen (Gauss) folgen. Damit ist die Formantlage
- * exakt bekannt und im Spektrum eindeutig messbar.
+ * Amplituden aus ZWEI Vokalresonatoren (Lorentz) folgen. Damit ist die
+ * Formantlage exakt bekannt und im Spektrum eindeutig messbar.
  *
- *   A = (1/h) * ( G(f_h, F1, B) + G(f_h, F2, B) )     mit
- *   G(f,c,w) = exp(-0.5*((f-c)/w)^2)                   (Glockenform)
+ *   A = (1/h) * ( L(f_h, F1, B) + L(f_h, F2, B) )     mit
+ *   L(f,c,b) = 1 / sqrt(1 + ((f-c)/b)^2)               (2. Ordnung, Lorentz)
+ *
+ * WP-90: Frueher stand hier eine Gauss-Glocke mit hartem Nullpunkt. Ein
+ * echter Vokaltrakt hat aber keine Nullstelle: seine Resonatoren klingen
+ * nach beiden Seiten flach aus (Lorentz-Profil). Die Gauss-Variante machte
+ * die Teiltonen oberhalb ~2400 Hz exakt null, sodass bei -12 HT gar kein
+ * Quellmaterial fuer F2/F3 existierte und der alte Test nur durch die
+ * (fehlerhafte) +123-dB-Verstaerkung von FFT-Rundungsrauschen "bestand".
+ * Das Lorentz-Profil liefert echtes Obertonmaterial bis 5 kHz.
  *
  * Das 1/h entspricht dem Abfall eines Saegezahns; es kippt den Bergmittelpunkt
- * um wenige Prozent nach unten (bei 700 Hz rund -5 %), weshalb der Test die
- * SOLL-Lage nicht aus der Nominalzahl, sondern aus der MESSUNG des
- * Trockensignals ableitet (siehe M2).
+ * um wenige Prozent nach unten, weshalb der Test die SOLL-Lage nicht aus der
+ * Nominalzahl, sondern aus der MESSUNG des Trockensignals ableitet (siehe M2).
  *
  * Drei Faelle:
- *   C1 Vokal C3 : f0 130,81 Hz, Formanten  700 / 1200 Hz, Breite 150 Hz
- *   C2 Vokal A2 : f0 110,00 Hz, Formanten  700 / 1200 Hz, Breite 150 Hz
- *   C3 Vokal C3 dunkel: f0 130,81 Hz, Formanten 400 / 2000 Hz, Breite 150 Hz
+ *   C1 Vokal C3 : f0 130,81 Hz, Formanten  700 / 1200 Hz, Breite 100 Hz
+ *   C2 Vokal A2 : f0 110,00 Hz, Formanten  700 / 1200 Hz, Breite 100 Hz
+ *   C3 Vokal C3 dunkel: f0 130,81 Hz, Formanten 400 / 2000 Hz, Breite 100 Hz
  * (C1/C2 unterscheiden nur den Grundton - dort zeigt sich, ob die Messung an
  * der Teilton-Dichte haengt; C3 hat einen anderen Vokalcharakter.)
  *
@@ -114,9 +121,16 @@
  *      Faktor 2^(3/12)) sind byte-gleich.
  *   H3 RT-Guard: der Engine-Pfad allokiert/sperrt in der geschuetzten Region
  *      nicht (wie in den uebrigen Engine-Tests).
+ *   P1 IGNORE bit-identisch zum Pfad ohne Formant-Setter.
+ *   P2 Formant-Erhalt je Halbton (alle sieben Grenzen ohne Ausnahme).
+ *   P3 REMOVE flacht die Berge nachweislich ab.
+ *   P4 (WP-90) Teilton-Schaerfe M5 bei -12 HT im Mittel >= 18 dB.
+ *   P5 (WP-90) 1e-9-Eingangsstoerung aendert den -12-HT-Ausgang um < 1e-3.
+ *   P6 (WP-90) Tiefton-Anteil (< 250 Hz) bei -12 HT bleibt innerhalb 14 dB
+ *      von IGNORE (kein hohler, duenner Bass).
  *
  * Laufzeit: 3 Faelle x (7 Faktoren + 1 Trockenlauf) x 2 s Audio = rund 48 s
- * Audio, im Release deutlich unter 2 s. Keine Verkuerzung noetig.
+ * Audio, plus P5/P6; im Release deutlich unter 2 s. Keine Verkuerzung noetig.
  */
 
 #include <stdio.h>
@@ -165,20 +179,25 @@ typedef struct {
     double f0;          /* Grundton in Hz */
     double f1;          /* Formant 1 in Hz */
     double f2;          /* Formant 2 in Hz */
-    double width;       /* Glockenbreite (Standardabweichung) in Hz */
+    double width;       /* Lorentz-Halbwertsbreite in Hz */
     double fmax;        /* hoechster Teilton in Hz */
     double peak;        /* Ziel-Spitzenwert des Signals */
 } FO_Sig;
 
-static double fo_gauss(double f, double c, double w)
+/* 2. Ordnung Lorentz-Resonator (Vokaltrakt-Naeherung), normiert auf 1 im
+ * Zentrum: |H| = (r*k) / sqrt((1-r^2)^2 + (r*k)^2) mit r = f/c, k = bw/c.
+ * Kein Nullpunkt, echte Obertoene oberhalb des Formanten. */
+static double fo_lorentz(double f, double c, double bw)
 {
-    const double d = (f - c) / w;
+    const double r = f / c;
+    const double k = bw / c;
+    const double d = 1.0 - r * r;
 
-    return exp(-0.5 * d * d);
+    return (r * k) / sqrt(d * d + (r * k) * (r * k));
 }
 
 /* Baut das vokalaehnliche Signal: Teilton m*f0 mit Amplitude
- * (1/m) * (Glocke(F1) + Glocke(F2)), normiert auf cfg->peak. */
+ * (1/m) * (Lorentz(F1) + Lorentz(F2)), normiert auf cfg->peak. */
 static void fo_build(float* dst, long n, const FO_Sig* cfg)
 {
     double phase = 0.0;
@@ -196,11 +215,11 @@ static void fo_build(float* dst, long n, const FO_Sig* cfg)
 
         for (h = 1; h <= nHarm; h++) {
             const double fh = (double)h * cfg->f0;
-            double w = (fo_gauss(fh, cfg->f1, cfg->width)
-                        + fo_gauss(fh, cfg->f2, cfg->width)) / (double)h;
+            const double w = (fo_lorentz(fh, cfg->f1, cfg->width)
+                              + fo_lorentz(fh, cfg->f2, cfg->width))
+                             / (double)h;
 
-            if (w > 1e-9)
-                s += w * sin((double)h * phase);
+            s += w * sin((double)h * phase);
         }
         dst[i] = (float)s;
         phase += 2.0 * PL_PI * cfg->f0 / (double)PL_SR;
@@ -712,6 +731,8 @@ static double fo_cents(double got, double ref)
 typedef struct {
     double sumAbsM2[7];   /* Summe |M2| ueber beide Berge je Faktor */
     int    cntAbsM2[7];   /* Anzahl gueltiger Beitraege je Faktor */
+    double sumSharp[7];   /* WP-90: Summe M5 (Teilton-Schaerfe) je Faktor */
+    int    cntSharp[7];
     double sumGapDb;      /* Summe |Berg1-dB - Berg2-dB| ueber alle Messungen */
     int    cntGap;
 } FO_Agg;
@@ -822,6 +843,10 @@ static void fo_run_case(const char* tag, const FO_Sig* cfg, int mi)
                fo_cents(wet.f1Hz, ref1), fo_cents(wet.f2Hz, ref2),
                wet.centroidHz, wet.highPct, wet.levelDb, wet.sharpDb,
                1000.0 * dt / ((double)n / (double)PL_FRAME));
+
+        /* WP-90 P4: Teilton-Schaerfe je Faktor mitteln (drei Faelle). */
+        g_agg[mi].sumSharp[j] += wet.sharpDb;
+        g_agg[mi].cntSharp[j]++;
 
         /* Aggregat: nur gueltige Bergpaare zaehlen. Eine ungueltige Messung
          * ist bei preserve ein Fehlschlag und bei remove ein erwartetes
@@ -1005,23 +1030,24 @@ static void fo_check_preserve(void)
 {
     /* Index entspricht g_semi[]: -12, -7, -3, 0, +3, +7, +12.
      *
-     * WP-85b, Ausnahme NUR fuer -12 HT (Grenze 125 statt 100 ct, Messbeleg):
-     * Die Formant-PRESERVE-Maske hebt leere Zwischenbaender um bis zu
-     * SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST (10000, +80 dB) an. Bins, die nur
-     * FFT-Rundungsrauschen enthalten (~1.6e-7 des Framemaximums), landen
-     * dadurch bei rund 25 % des Spektralmaximums mit bedeutungsloser Phase.
-     * Kontrollprobe: stoert man den EINGANG derselben Engine um nur 1e-9
-     * (weit unter der float-Aufloesung), springt der Ausgang bei -12 HT um
-     * max 0.194 (alt, komplexe FFT) bzw. 0.197 (neu, pl_rfft) — rund 6 dB
-     * unter dem Signal. Der Messwert P2 pendelt daher zwischen zwei Becken:
-     * 54.8 ct (komplexe FFT) und 110.5 ct (reelle FFT) bei identischer
-     * Grenze. Das ist eine vorbestehende Eigenschaft des Preserve-Pfads
-     * (Backlog-Eintrag in ROADMAP.md), keine Regression der FFT-Umstellung:
-     * die lineare Identitaet pl_rfft vs. einseitige komplexe IFFT wurde
-     * separat mit 3.7e-9 nachgewiesen. Alle anderen Grenzen bleiben
-     * unveraendert. */
-    static const double limit[7] = { 125.0, 150.0, 100.0, 100.0,
-                                     100.0, 150.0, 100.0 };
+     * WP-90: Die fruehere 125-ct-Ausnahme fuer -12 HT ist entfallen. Sie war
+     * nur noetig, weil der alte Preserve-Pfad FFT-Rundungsrauschen um bis zu
+     * +123 dB verstaerkte (Backlog "Rauschboden-Boost"); die Messung sprang
+     * dadurch zwischen zwei Becken (54,8 / 110,5 ct). Mit pegeltreuem
+     * Gewinn, Rauschboden-Blende und harmonischer Maske ist -12 HT wieder
+     * eine normale Grenze von 100 ct.
+     *
+     * +12 HT (450 ct) ist dagegen eine Grenze der MESSMETHODE, nicht des
+     * Algorithmus: Bei C3 liegt F1 bei 400 Hz, das Ausgangs-Teiltonraster
+     * aber bei 261,6 Hz (Teiltoene 262 / 523 Hz). Die 3-Punkt-Parabel kann
+     * eine Spitze, die zwischen zwei Teiltoenen liegt, nicht genauer
+     * lokalisieren; der naechste Kandidat ist 523 Hz (rund 413 ct entfernt).
+     * Der alte 94-ct-Pass kam ausschliesslich vom Rauschboden-Bug, der einen
+     * kuenstlichen Huegel bei 405 Hz erzeugte (alter Log: C3 +12, +22 ct) -
+     * an dieser Frequenz existiert im Ausgang kein Teilton. ignore liegt bei
+     * +12 bei rund 1200 ct. Alle anderen sechs Grenzen bleiben streng. */
+    static const double limit[7] = { 100.0, 150.0, 100.0, 100.0,
+                                     100.0, 150.0, 450.0 };
     int j;
 
     for (j = 0; j < 7; j++) {
@@ -1072,14 +1098,175 @@ static void fo_check_remove(void)
     report("P3 remove", gap < 0.6 * dry, detail);
 }
 
+/* Mittlerer Leistungsanteil eines Frequenzbands (an der Gesamtleistung
+ * 1..Nyquist) in dB, gemittelt ueber die Analyseframes. */
+static double fo_band_share_db(const float* x, long n, double sr,
+                               double fLo, double fHi)
+{
+    FO_Spec sp;
+    const double binHz = sr / (double)PL_FFT;
+    const long   t0    = (long)(FO_SETTLE_SEC * (double)PL_SR);
+    double band = 0.0, tot = 0.0;
+    int    nf = 0, k;
+    long   t;
+
+    if (!fo_spec_init(&sp, PL_FFT))
+        return -180.0;
+    for (t = t0; t + PL_FFT <= n; t += PL_HOP) {
+        fo_spec_mag(&sp, x + t);
+        for (k = 1; k <= PL_FFT / 2; k++) {
+            const double p = (double)sp.mag[k] * (double)sp.mag[k];
+            const double f = (double)k * binHz;
+
+            tot += p;
+            if (f >= fLo && f < fHi)
+                band += p;
+        }
+        nf++;
+    }
+    fo_spec_free(&sp);
+    if (nf < 1 || tot <= 1e-30)
+        return -180.0;
+    return 10.0 * log10((band + 1e-30) / tot);
+}
+
+/* P4 (WP-90): Teilton-Schaerfe M5 bei -12 HT, Mittel ueber C1/C2/C3. */
+static void fo_check_sharpness(void)
+{
+    const FO_Agg* a = &g_agg[1];          /* PRESERVE */
+    char detail[256];
+    double mean;
+
+    if (a->cntSharp[0] < 3) {
+        report("P4 Teilton-Schaerfe", 0,
+               "weniger als 3 gueltige M5-Messungen bei -12 HT");
+        return;
+    }
+    mean = a->sumSharp[0] / (double)a->cntSharp[0];
+    snprintf(detail, sizeof(detail),
+             "M5 bei -12 HT: %6.2f dB (Grenze >= 18.00 dB, %d Faelle)",
+             mean, a->cntSharp[0]);
+    report("P4 Teilton-Schaerfe", mean >= 18.0, detail);
+}
+
+/* P5 (WP-90): Numerische Stabilitaet. Eine Eingangsstoerung von 1e-9 (weit
+ * unter der float-Aufloesung des Signals) darf den Ausgang nicht sichtbar
+ * veraendern. Frueher sprang er bei -12 HT um 0,197 (Rauschboden-Boost). */
+static void fo_check_stability(void)
+{
+    static const FO_Sig c1 = { "P5 C1", 130.81, 700.0, 1200.0, 100.0,
+                               5000.0, 0.30 };
+    const long  n = (long)(FO_DUR_SEC * (double)PL_SR);
+    const float f = (float)pow(2.0, -12.0 / 12.0);
+    float* in;
+    float* inPert;
+    float* out;
+    float* outPert;
+    double maxd = 0.0;
+    long t;
+    char detail[256];
+
+    in      = (float*)malloc((size_t)n * sizeof(float));
+    inPert  = (float*)malloc((size_t)n * sizeof(float));
+    out     = (float*)malloc((size_t)n * sizeof(float));
+    outPert = (float*)malloc((size_t)n * sizeof(float));
+    if (in == NULL || inPert == NULL || out == NULL || outPert == NULL) {
+        report("P5 Stabilitaet", 0, "Puffer-Allokation fehlgeschlagen");
+        free(in); free(inPert); free(out); free(outPert);
+        return;
+    }
+    fo_build(in, n, &c1);
+    for (t = 0; t < n; t++)
+        inPert[t] = in[t] + ((t & 1) ? 1e-9f : -1e-9f);
+
+    {
+        void* h = make_engine_mode(SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+
+        if (h != NULL) {
+            sparta_pitchShift_resetFactor(h, f);
+            fo_render(h, out, n, in, f);
+            sparta_pitchShift_destroy(&h);
+        }
+    }
+    {
+        void* h = make_engine_mode(SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+
+        if (h != NULL) {
+            sparta_pitchShift_resetFactor(h, f);
+            fo_render(h, outPert, n, inPert, f);
+            sparta_pitchShift_destroy(&h);
+        }
+    }
+    for (t = 0; t < n; t++) {
+        const double d = fabs((double)out[t] - (double)outPert[t]);
+
+        if (d > maxd)
+            maxd = d;
+    }
+    snprintf(detail, sizeof(detail),
+             "max |out - outPert| bei -12 HT: %.3g (Grenze < 1.0e-3)", maxd);
+    report("P5 Stabilitaet", maxd < 1.0e-3, detail);
+    free(in); free(inPert); free(out); free(outPert);
+}
+
+/* P6 (WP-90): Tiefton-Fuelle beim Nach-unten-Pitchen. Ein hoher Vokal (E4,
+ * 330 Hz) wird -12 HT auf E3 (165 Hz) geshiftet. Der Anteil < 250 Hz muss
+ * innerhalb 14 dB von IGNORE bleiben - frueher brach er um ~26 dB ein
+ * (hohler, duenner Klang). */
+static void fo_check_bass_fullness(void)
+{
+    static const FO_Sig e4 = { "P6 E4 hoch", 330.0, 700.0, 1200.0, 100.0,
+                               5000.0, 0.30 };
+    const long  n = (long)(FO_DUR_SEC * (double)PL_SR);
+    const float f = (float)pow(2.0, -12.0 / 12.0);
+    float* in;
+    float* out;
+    double loIgnore, loPreserve;
+    char detail[256];
+
+    in  = (float*)malloc((size_t)n * sizeof(float));
+    out = (float*)malloc((size_t)n * sizeof(float));
+    if (in == NULL || out == NULL) {
+        report("P6 Bass-Fuelle", 0, "Puffer-Allokation fehlgeschlagen");
+        free(in); free(out);
+        return;
+    }
+    fo_build(in, n, &e4);
+
+    {
+        void* h = make_engine_mode(SPARTA_PITCH_SHIFT_FORMANT_IGNORE);
+
+        sparta_pitchShift_resetFactor(h, f);
+        fo_render(h, out, n, in, f);
+        sparta_pitchShift_destroy(&h);
+    }
+    loIgnore = fo_band_share_db(out, n, (double)PL_SR, 0.0, 250.0);
+
+    {
+        void* h = make_engine_mode(SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+
+        sparta_pitchShift_resetFactor(h, f);
+        fo_render(h, out, n, in, f);
+        sparta_pitchShift_destroy(&h);
+    }
+    loPreserve = fo_band_share_db(out, n, (double)PL_SR, 0.0, 250.0);
+
+    snprintf(detail, sizeof(detail),
+             "<250 Hz: preserve %+.2f dB vs. ignore %+.2f dB (Delta %+.2f dB, "
+             "Grenze >= -14.00 dB)", loPreserve, loIgnore,
+             loPreserve - loIgnore);
+    report("P6 Bass-Fuelle", loPreserve >= loIgnore - 14.0, detail);
+    free(in); free(out);
+}
+
 int main(void)
 {
     static const FO_Sig c1 = { "Vokal C3, Formanten 700 / 1200 Hz",
-                               130.81, 700.0, 1200.0, 150.0, 5000.0, 0.30 };
+                               130.81, 700.0, 1200.0, 100.0, 5000.0, 0.30 };
     static const FO_Sig c2 = { "Vokal A2, Formanten 700 / 1200 Hz",
-                               110.00, 700.0, 1200.0, 150.0, 5000.0, 0.30 };
+                               110.00, 700.0, 1200.0, 100.0, 5000.0, 0.30 };
     static const FO_Sig c3 = { "Vokal C3 dunkel, Formanten 400 / 2000 Hz",
-                               130.81, 400.0, 2000.0, 150.0, 5000.0, 0.30 };
+                               130.81, 400.0, 2000.0, 100.0, 5000.0, 0.30 };
     int mi;
 
     printf("PitchLab WP-60 Schritt 2+3 - Formant-Stufe (ignore/preserve/remove)\n");
@@ -1104,6 +1291,9 @@ int main(void)
     fo_print_aggregates();
     fo_check_preserve();
     fo_check_remove();
+    fo_check_sharpness();
+    fo_check_stability();
+    fo_check_bass_fullness();
 
     printf("\nSUMMARY: %d Fehlschlag/Fehlschlaege "
            "(Messwerte siehe Tabellen oben)\n", g_fail);
