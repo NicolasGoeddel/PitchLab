@@ -1209,6 +1209,12 @@ durch, statt zeitlich verschmiert zu werden.
   ULP-Störung zwischen zwei Becken springt; sinnvoll wäre ein Median über
   mehrere unabhängige Läufe oder ein Stabilitätskriterium statt eines
   Einzelwerts.
+- **Cepstrum-Formanthülle im `Spectrum & Formant`-Analyzer (⬜, 2026-12-03):**
+  Wenn `Phase Vocoder` + `Formant` aktiv ist, bleiben `Src-k64`/`NN-k64` leer
+  (kein LPC-Pfad). Auf dem UI-Thread lässt sich `pl_formant_estimate()` mit
+  0 % Audio-CPU direkt auf der ohnehin berechneten 2048er-Eingangs-FFT
+  mitrechnen (~29 µs/Frame dank `WP-88a`) und als Cepstrum-Hüllkurve im
+  Analyzer einzeichnen.
 
 **Performance (Reihenfolge: erst messen, dann optimieren):**
 
