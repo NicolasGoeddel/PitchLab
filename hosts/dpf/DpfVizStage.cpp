@@ -887,14 +887,14 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
      * of stretching the keyboard. 16 px per white key keeps the density of
      * the two-octave view and grows steplessly: 24 semitones at 230 px,
      * ~36 at 340 px. */
-    const int fullLo = 24, fullHi = 96;
+    const int fullLo = 24, fullHi = 108;
     const float kWhiteKeyPx = 16.0f;
     int visibleSemis = static_cast<int>(std::lround(
         (h * 12.0f / 7.0f) / kWhiteKeyPx));
     visibleSemis = std::max(12, std::min(fullHi - fullLo, visibleSemis));
     const int scrollSpan = std::max(1, (fullHi - fullLo) - visibleSemis);
 
-    /* The visible pitch window is scrollable over C1..C7. The wheel and the
+    /* The visible pitch window is scrollable over C1..C8. The wheel and the
      * scrollbar on the right move the window, so the keyboard is not limited
      * to the current C3..C5 view. */
     ImGuiIO& io = ImGui::GetIO();
@@ -1280,7 +1280,7 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
     }
     ImGui::PopID();
 
-    /* Vertical scrollbar for the visible C1..C7 pitch window. */
+    /* Vertical scrollbar for the visible C1..C8 pitch window. */
     {
         const float trackH = h;
         const float thumbH = std::max(24.0f,

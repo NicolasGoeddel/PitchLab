@@ -59,6 +59,9 @@
 #define PL_F_SHORT_MIN_HZ      ( 55.0 ) /* untere Grenze kurzer Pfad  */
 #define PL_F_ULTRA_MIN_HZ      ( 120.0 )/* untere Grenze Ultrakurz    */
 #define PL_F_MAX_HZ            ( 1200.0 )
+#define PL_ANALYSIS_WIN_HIGH   ( 512 )   /* 10,67 ms @ 48 kHz (Hochton-Pfad) */
+#define PL_F_HIGH_MIN_HZ       ( 450.0 ) /* untere Grenze Hochton-Pfad */
+#define PL_F_HIGH_ABS_MAX_HZ   ( 4400.0 )/* 4000 * 1,1 Rand                  */
 #define PL_LOW_SPLIT_HZ        ( 100.0 )/* unterhalb -> langer Pfad    */
 #define PL_TAU_SMOOTH_SEC      ( 0.025 ) /* 1-Pol Glaettung (Noten/Pitch) */
 #define PL_TAU_FAST_SEC        ( 0.008 ) /* adaptiv bei grossen Spruengen */
@@ -128,6 +131,29 @@ struct PL_PitchDetector {
     float_complex* fftSpecA;
     float_complex* fftSpecB;
     double*        prefixSq;
+
+    /* WP-86: Hochton-/Pfeif-Pfad (~44,1..48 kHz). Getrennt vom 12-kHz-Pfad
+     * gefuettert und nur ausgewertet, wenn fMaxHz > PL_F_MAX_HZ. Bei
+     * fMaxHz <= 1200 Hz laufen weder Analyse noch Auswahl, damit alle
+     * bestehenden Pfade bit-identisch bleiben. */
+    int    decimHigh;
+    double fsHigh;
+    double highDecAcc;
+    int    highDecPhase;
+    int    winHigh;
+    int    tauMinHigh;
+    int    tauMaxHigh;
+    int    highBufLen;
+    int    nfftHigh;
+    double hpfHighB0, hpfHighB1, hpfHighB2, hpfHighA1, hpfHighA2;
+    double hpfHighZ1, hpfHighZ2;
+    float* highRing;
+    float* highWork;
+    long long highCount;
+    void*  fftHigh;
+    double* highDiff;
+    double* highCmndf;
+    double* highPowSpec;
 
     /* Glaettung */
     double smLog;          /* 1-Pol Zustand (Noten-/Pitch-Pfad) */
@@ -336,6 +362,7 @@ void pl_pitch_detect_destroy(PL_PitchDetector** d)
     pl_rfft_destroy(&(*d)->fftShort);
     pl_rfft_destroy(&(*d)->fftLong);
     pl_rfft_destroy(&(*d)->fftUltra);
+    pl_rfft_destroy(&(*d)->fftHigh);
     free((*d)->fftBufA);
     free((*d)->fftBufB);
     free((*d)->fftSpecA);
@@ -345,6 +372,11 @@ void pl_pitch_detect_destroy(PL_PitchDetector** d)
     free((*d)->work);
     free((*d)->diff);
     free((*d)->cmndf);
+    free((*d)->highRing);
+    free((*d)->highWork);
+    free((*d)->highDiff);
+    free((*d)->highCmndf);
+    free((*d)->highPowSpec);
     free(*d);
     *d = NULL;
 }
@@ -396,10 +428,30 @@ void pl_pitch_detect_prepare(PL_PitchDetector* d, double sampleRate)
     /* Ring muss das lange Fenster + groessten tau aufnehmen. */
     d->bufLen = d->winLong + d->tauMaxLong + 2;
 
+    /* WP-86: Geometrie des Hochton-Pfads (~44,1..48 kHz). Bei 88,2/96/192 kHz
+     * wird auf ~48 kHz heruntergemittelt (decimHigh = 2..4). */
+    {
+        int dH = (int)floor(sampleRate / 48000.0 + 0.5);
+        if (dH < 1)
+            dH = 1;
+        d->decimHigh = dH;
+        d->fsHigh = sampleRate / (double)dH;
+    }
+    d->winHigh = PL_ANALYSIS_WIN_HIGH;
+    d->tauMinHigh = (int)floor(d->fsHigh / PL_F_HIGH_ABS_MAX_HZ);
+    if (d->tauMinHigh < 2)
+        d->tauMinHigh = 2;
+    d->tauMaxHigh = (int)ceil(d->fsHigh / PL_F_HIGH_MIN_HZ);
+    if (d->tauMaxHigh <= d->tauMinHigh)
+        d->tauMaxHigh = d->tauMinHigh + 1;
+    d->highBufLen = d->winHigh + d->tauMaxHigh + 2;
+    d->nfftHigh = pl_next_pow2(d->winHigh + d->tauMaxHigh);
+
     /* Puffer (neu) allokieren - ausschliesslich hier, nie im Audio-Pfad. */
     pl_rfft_destroy(&d->fftShort);
     pl_rfft_destroy(&d->fftLong);
     pl_rfft_destroy(&d->fftUltra);
+    pl_rfft_destroy(&d->fftHigh);
     free(d->fftBufA);
     free(d->fftBufB);
     free(d->fftSpecA);
@@ -409,15 +461,37 @@ void pl_pitch_detect_prepare(PL_PitchDetector* d, double sampleRate)
     free(d->work);
     free(d->diff);
     free(d->cmndf);
+    free(d->highRing);
+    free(d->highWork);
+    free(d->highDiff);
+    free(d->highCmndf);
+    free(d->highPowSpec);
+    d->fftBufA = NULL;
+    d->fftBufB = NULL;
+    d->fftSpecA = NULL;
+    d->fftSpecB = NULL;
+    d->prefixSq = NULL;
+    d->ring = NULL;
+    d->work = NULL;
+    d->diff = NULL;
+    d->cmndf = NULL;
+    d->highRing = NULL;
+    d->highWork = NULL;
+    d->highDiff = NULL;
+    d->highCmndf = NULL;
+    d->highPowSpec = NULL;
     d->nfftShort = pl_next_pow2(d->win + d->tauMax);
     d->nfftLong  = pl_next_pow2(d->winLong + d->tauMaxLong);
     d->nfftUltra = pl_next_pow2(d->winUltra + d->tauMaxUltra);
     {
-        const int maxNfft = (d->nfftLong > d->nfftShort)
-                            ? d->nfftLong : d->nfftShort;
+        const int maxNfftCore = (d->nfftLong > d->nfftShort)
+                              ? d->nfftLong : d->nfftShort;
+        const int maxNfft = (maxNfftCore > d->nfftHigh)
+                          ? maxNfftCore : d->nfftHigh;
         pl_rfft_create(&d->fftShort, d->nfftShort);
         pl_rfft_create(&d->fftLong, d->nfftLong);
         pl_rfft_create(&d->fftUltra, d->nfftUltra);
+        pl_rfft_create(&d->fftHigh, d->nfftHigh);
         d->fftBufA  = (float*)calloc((size_t)maxNfft, sizeof(float));
         d->fftBufB  = (float*)calloc((size_t)maxNfft, sizeof(float));
         d->fftSpecA = (float_complex*)calloc((size_t)(maxNfft / 2 + 1),
@@ -430,6 +504,12 @@ void pl_pitch_detect_prepare(PL_PitchDetector* d, double sampleRate)
     d->work  = (float*)calloc((size_t)d->bufLen, sizeof(float));
     d->diff  = (double*)calloc((size_t)(d->tauMaxLong + 3), sizeof(double));
     d->cmndf = (double*)calloc((size_t)(d->tauMaxLong + 3), sizeof(double));
+    d->highRing  = (float*)calloc((size_t)d->highBufLen, sizeof(float));
+    d->highWork  = (float*)calloc((size_t)d->highBufLen, sizeof(float));
+    d->highDiff  = (double*)calloc((size_t)(d->tauMaxHigh + 3), sizeof(double));
+    d->highCmndf = (double*)calloc((size_t)(d->tauMaxHigh + 3), sizeof(double));
+    d->highPowSpec = (double*)calloc((size_t)(d->nfftHigh / 2 + 1),
+                                     sizeof(double));
 
     {
         double cutoff = 5000.0;
@@ -440,6 +520,24 @@ void pl_pitch_detect_prepare(PL_PitchDetector* d, double sampleRate)
     }
     pl_design_analysis_hpf(d);
     pl_update_analysis_lpf(d, PL_ATOMIC_LOAD_RLX(&d->fMaxHz));
+
+    /* WP-86: 120-Hz-2.-Ord.-Butterworth-Hochpass auf fsHigh (Atem-/DC-Thump). */
+    {
+        double fc = 120.0;
+        double w0, cs, sn, alpha, a0;
+        if (fc > 0.40 * d->fsHigh)
+            fc = 0.40 * d->fsHigh;
+        w0 = 2.0 * M_PI * fc / d->fsHigh;
+        cs = cos(w0);
+        sn = sin(w0);
+        alpha = sn / sqrt(2.0);
+        a0 = 1.0 + alpha;
+        d->hpfHighB0 = ((1.0 + cs) * 0.5) / a0;
+        d->hpfHighB1 = (-(1.0 + cs)) / a0;
+        d->hpfHighB2 = ((1.0 + cs) * 0.5) / a0;
+        d->hpfHighA1 = (-2.0 * cs) / a0;
+        d->hpfHighA2 = (1.0 - alpha) / a0;
+    }
 
     pl_pitch_detect_reset(d);
 }
@@ -465,6 +563,16 @@ void pl_pitch_detect_reset(PL_PitchDetector* d)
         memset(d->ring, 0, (size_t)d->bufLen * sizeof(float));
     if (d->work != NULL)
         memset(d->work, 0, (size_t)d->bufLen * sizeof(float));
+
+    d->highDecAcc = 0.0;
+    d->highDecPhase = 0;
+    d->hpfHighZ1 = 0.0;
+    d->hpfHighZ2 = 0.0;
+    d->highCount = 0;
+    if (d->highRing != NULL)
+        memset(d->highRing, 0, (size_t)d->highBufLen * sizeof(float));
+    if (d->highWork != NULL)
+        memset(d->highWork, 0, (size_t)d->highBufLen * sizeof(float));
 
     pl_pitch_detect_reset_stats(d);
 
@@ -535,8 +643,6 @@ void pl_pitch_detect_setMinHz(PL_PitchDetector* d, float minHz)
         minHz = 1.0f;
     maxHz = PL_ATOMIC_LOAD_RLX(&d->fMaxHz);
     if (!isfinite(maxHz) || maxHz <= minHz)
-        maxHz = minHz + 1.0f;
-    if (maxHz > 1200.0f && minHz >= maxHz)   /* Sicherheitsnetz */
         maxHz = minHz + 1.0f;
     PL_ATOMIC_STORE_RLX(&d->fMaxHz, maxHz);
     PL_ATOMIC_STORE_RLX(&d->fMinHz, minHz);
@@ -929,6 +1035,154 @@ static void pl_analyse_window(PL_PitchDetector* d,
     *outRms = rms;
 }
 
+/* Hochton-/Pfeif-Analyse (WP-86): YIN/CMNDF auf dem hochabgetasteten Signal.
+ * w[0..W-1] ist das Referenzfenster; w[W-1+tauMax] muss gueltig sein.
+ * Neben der Tonhoehe wird aus dem vor der Kreuzkorrelation gesicherten
+ * Leistungsspektrum der Anteil der Energie unterhalb 0.72*f0 (bezogen auf
+ * 60 Hz .. min(6000 Hz, 0.45*fsHigh)) berechnet. Ein echter Pfeifton hat dort
+ * praktisch keine Energie; ein oktavtief gelockter Vokal hat dort sehr viel,
+ * wodurch der Pfad Vokal-/Bass-Fehlsprünge zuverlaessig verwirft. */
+static void pl_analyse_high(PL_PitchDetector* d,
+                            const float* w, int W,
+                            int tauMin, int tauMax,
+                            double* outF0, double* outConf, double* outRms,
+                            double* outSubRatio)
+{
+    int i, tau, k;
+    double running = 0.0;
+    double bestVal;
+    int    tau0;
+    double tauRef;
+    double confidence;
+    double rms;
+    double f0raw = 0.0;
+    const int total = W + tauMax;
+    const int nfft = d->nfftHigh;
+    const int half = nfft / 2;
+    double E0;
+    double eSub = 0.0, eTot = 1e-18;
+
+    if (tauMin < 1)
+        tauMin = 1;
+    if (tauMin >= tauMax)
+        tauMin = (tauMax > 1) ? (tauMax - 1) : 1;
+
+    /* Prefix-Summe der Quadrate und RMS (VAD). */
+    d->prefixSq[0] = 0.0;
+    for (i = 0; i < total; i++) {
+        const double wi = (double)w[i];
+        d->prefixSq[i + 1] = d->prefixSq[i] + wi * wi;
+    }
+    E0 = d->prefixSq[W];
+    rms = sqrt(E0 / (double)W);
+
+    /* Kreuzkorrelation r[tau] = sum w[j] * w[j + tau] via rfft. */
+    memcpy(d->fftBufA, w, (size_t)W * sizeof(float));
+    if (W < nfft)
+        memset(d->fftBufA + W, 0, (size_t)(nfft - W) * sizeof(float));
+    memcpy(d->fftBufB, w, (size_t)total * sizeof(float));
+    if (total < nfft)
+        memset(d->fftBufB + total, 0, (size_t)(nfft - total) * sizeof(float));
+
+    pl_rfft_forward(d->fftHigh, d->fftBufA, d->fftSpecA);
+    pl_rfft_forward(d->fftHigh, d->fftBufB, d->fftSpecB);
+
+    /* Leistungsspektrum von bufA VOR der In-Place-Kreuzkorrelation sichern. */
+    for (k = 0; k <= half; k++) {
+        const float ar = crealf(d->fftSpecA[k]);
+        const float ai = cimagf(d->fftSpecA[k]);
+        const float br = crealf(d->fftSpecB[k]);
+        const float bi = cimagf(d->fftSpecB[k]);
+        d->highPowSpec[k] = (double)ar * ar + (double)ai * ai;
+        d->fftSpecA[k] = cmplxf(ar * br + ai * bi, ar * bi - ai * br);
+    }
+    pl_rfft_backward(d->fftHigh, d->fftSpecA, d->fftBufA);
+
+    /* Differenzfunktion d(tau) = E0 + Etau - 2 * r[tau]. */
+    d->highDiff[0] = 0.0;
+    for (tau = 1; tau <= tauMax; tau++) {
+        const double Etau = d->prefixSq[W + tau] - d->prefixSq[tau];
+        double val = E0 + Etau - 2.0 * (double)d->fftBufA[tau];
+        if (val < 0.0)
+            val = 0.0;
+        d->highDiff[tau] = val;
+    }
+
+    /* CMNDF. */
+    d->highCmndf[0] = 1.0;
+    for (tau = 1; tau <= tauMax; tau++) {
+        running += d->highDiff[tau];
+        d->highCmndf[tau] = (running > 1e-12)
+            ? (d->highDiff[tau] * (double)tau / running) : 1.0;
+    }
+
+    /* Erster lokales Minimum unterhalb der Schwelle (sonst globales Minimum). */
+    {
+        const double thr = (double)PL_ATOMIC_LOAD_RLX(&d->threshold);
+
+        tau = tauMin;
+        while (tau <= tauMax && d->highCmndf[tau] >= thr)
+            tau++;
+        if (tau > tauMax) {
+            tau0 = tauMin;
+            bestVal = d->highCmndf[tauMin];
+            for (tau = tauMin + 1; tau <= tauMax; tau++) {
+                if (d->highCmndf[tau] < bestVal) {
+                    bestVal = d->highCmndf[tau];
+                    tau0 = tau;
+                }
+            }
+        } else {
+            while (tau + 1 <= tauMax && d->highCmndf[tau + 1] < d->highCmndf[tau])
+                tau++;
+            tau0 = tau;
+        }
+    }
+
+    /* Parabolische Interpolation auf der unnormalisierten Differenzfunktion. */
+    tauRef = (double)tau0;
+    if (tau0 > tauMin && tau0 < tauMax) {
+        double a = d->highDiff[tau0 - 1];
+        double b = d->highDiff[tau0];
+        double c = d->highDiff[tau0 + 1];
+        double denom = (a - 2.0 * b + c);
+        if (fabs(denom) > 1e-12) {
+            double delta = 0.5 * (a - c) / denom;
+            if (isfinite(delta) && fabs(delta) <= 1.0)
+                tauRef = (double)tau0 + delta;
+        }
+    }
+
+    confidence = 1.0 - d->highCmndf[tau0];
+    if (!isfinite(confidence))
+        confidence = 0.0;
+    if (confidence < 0.0) confidence = 0.0;
+    if (confidence > 1.0) confidence = 1.0;
+
+    if (tauRef > 0.0 && isfinite(tauRef))
+        f0raw = d->fsHigh / tauRef;
+
+    /* Neben-Energie-Verhaeltnis E(60 Hz .. 0.72*f0) / E(60 Hz .. 6000 Hz). */
+    {
+        int bLo = (int)ceil(60.0 * (double)nfft / d->fsHigh);
+        int bSub = (int)floor(0.72 * f0raw * (double)nfft / d->fsHigh);
+        int bHi = (int)floor(6000.0 * (double)nfft / d->fsHigh);
+        if (bLo < 1) bLo = 1;
+        if (bHi > half) bHi = half;
+        if (bSub > bHi) bSub = bHi;
+        for (k = bLo; k <= bHi; k++) {
+            eTot += d->highPowSpec[k];
+            if (k <= bSub)
+                eSub += d->highPowSpec[k];
+        }
+    }
+    *outSubRatio = (E0 > 0.0 && eTot > 1e-18) ? (eSub / eTot) : 1.0;
+
+    *outF0 = f0raw;
+    *outConf = confidence;
+    *outRms = rms;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Analyse eines Frames: kurzer Pfad, bei Bedarf langer Pfad, dann Glaettung   */
 /* -------------------------------------------------------------------------- */
@@ -1133,6 +1387,76 @@ static void pl_analyse_frame(PL_PitchDetector* d)
             voiced = 0;
         }
 
+        /* WP-86: Hochton-/Pfeif-Pfad, ausschliesslich bei Pitch Max > 1200 Hz.
+         * Bei fMaxHz <= 1200 Hz laeuft hier kein Code; der 12-kHz-Pfad bleibt
+         * bit-identisch. Die Auswahl wirkt auf den rohen Kandidaten VOR dem
+         * Nutzer-Gate und vor Oktav-/Median-/Glaettungsstufe. */
+        if (hi > PL_F_MAX_HZ
+            && d->highRing != NULL && d->highWork != NULL
+            && d->fftHigh != NULL && d->highDiff != NULL
+            && d->highCmndf != NULL && d->highPowSpec != NULL
+            && d->highCount >= (long long)d->highBufLen)
+        {
+            int iH;
+            const long long startH = d->highCount - (long long)d->highBufLen;
+            int tauMinHighEff = d->tauMinHigh;
+            double f0H = 0.0, cH = 0.0, rH = 0.0, subRatio = 1.0;
+            const double gateVal = (double)PL_ATOMIC_LOAD_RLX(&d->gate);
+
+            /* Ring linearisieren: highWork[0] = aeltestes, [...] = neuestes. */
+            for (iH = 0; iH < d->highBufLen; iH++) {
+                int idxH = (int)((startH + (long long)iH)
+                                 % (long long)d->highBufLen);
+                float vH = d->highRing[idxH];
+                if (fabsf(vH) < 1e-20f)
+                    vH = 0.0f;
+                d->highWork[iH] = vH;
+            }
+
+            {
+                int tHiH = (int)floor(d->fsHigh / (hi * 1.15));
+                if (tHiH > tauMinHighEff)
+                    tauMinHighEff = tHiH;
+            }
+            if (tauMinHighEff >= d->tauMaxHigh)
+                tauMinHighEff = d->tauMaxHigh - 1;
+            if (tauMinHighEff < 1)
+                tauMinHighEff = 1;
+
+            pl_analyse_high(d, d->highWork, d->winHigh,
+                            tauMinHighEff, d->tauMaxHigh,
+                            &f0H, &cH, &rH, &subRatio);
+
+            if ((cH >= gateVal)
+                && (rH >= (double)d->rmsGate)
+                && isfinite(f0H)
+                && (f0H >= PL_F_HIGH_MIN_HZ)
+                && (f0H <= hi * 1.1)
+                && (f0H <= 0.45 * d->fsHigh)
+                && (subRatio < 0.15))
+            {
+                int takeHigh = 0;
+                if (!voiced) {
+                    if ((f0H > PL_F_MAX_HZ && subRatio < 0.15)
+                        || (subRatio < 0.10 && cH >= 0.80))
+                        takeHigh = 1;
+                } else if (f0H > PL_F_MAX_HZ * 0.95) {
+                    if (subRatio < 0.08 && cH >= 0.88)
+                        takeHigh = 1;
+                } else if (f0H > cand * 1.80) {
+                    if (subRatio < 0.05 && cH >= 0.93
+                        && cH > confidence + 0.02)
+                        takeHigh = 1;
+                }
+                if (takeHigh) {
+                    cand = f0H;
+                    confidence = cH;
+                    rms = rH;
+                    voiced = 1;
+                }
+            }
+        }
+
         /* WP-62-Rest: Nutzer-Suchbereich. Ein Kandidat ausserhalb [minHz, maxHz]
          * gilt als unvoiced (letzter gueltiger Wert wird gehalten), statt auf die
          * Grenze geklemmt zu werden. */
@@ -1312,6 +1636,41 @@ int pl_pitch_detect_process(PL_PitchDetector* d,
             x = 0.0f;
 
         y = pl_fir_step(d, x);
+
+        /* WP-86: hochabgetasteten Hochton-Pfad (~44,1..48 kHz) kontinuierlich
+         * fuettern, damit ein Live-Anheben von 1200 auf 4000 Hz sofort greift.
+         * Der 12-kHz-Pfad oben bleibt unberuehrt (eigene Puffer/Zustaende). */
+        if (d->highRing != NULL) {
+            double xh = (double)x;
+            int storeHigh = 0;
+            if (d->decimHigh <= 1) {
+                storeHigh = 1;
+            } else {
+                d->highDecAcc += xh;
+                if (++d->highDecPhase >= d->decimHigh) {
+                    xh = d->highDecAcc / (double)d->decimHigh;
+                    d->highDecAcc = 0.0;
+                    d->highDecPhase = 0;
+                    storeHigh = 1;
+                }
+            }
+            if (storeHigh) {
+                double yh = d->hpfHighB0 * xh + d->hpfHighZ1;
+                d->hpfHighZ1 = d->hpfHighB1 * xh - d->hpfHighA1 * yh
+                             + d->hpfHighZ2;
+                d->hpfHighZ2 = d->hpfHighB2 * xh - d->hpfHighA2 * yh;
+                if (fabs(d->hpfHighZ1) < 1e-20) d->hpfHighZ1 = 0.0;
+                if (fabs(d->hpfHighZ2) < 1e-20) d->hpfHighZ2 = 0.0;
+                {
+                    float vh = (float)yh;
+                    if (!isfinite(vh) || fabsf(vh) < 1e-20f)
+                        vh = 0.0f;
+                    d->highRing[(int)(d->highCount
+                                      % (long long)d->highBufLen)] = vh;
+                    d->highCount++;
+                }
+            }
+        }
 
         if (++d->decPhase >= d->decim) {
             double xd, yh, yl;

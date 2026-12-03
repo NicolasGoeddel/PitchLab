@@ -225,7 +225,7 @@ static const PL_ParamDesc kParams[] = {
       "Hz", "Lower limit of pitch detection.", "Detection" },
     [PL_PARAM_PITCH_MAX_HZ] =
     { "pitchMaxHz", "Pitch Max", PL_PARAM_FLOAT,
-      500.0, 2000.0, 1200.0, 1.0, 0, NULL, 0,
+      500.0, 4000.0, 1200.0, 1.0, 0, NULL, 0,
       "Hz", "Upper limit of pitch detection.", "Detection" },
     /* WP-62-Rest: LPC-Ordnung. Rekonfiguration, deshalb nicht automatisierbar. */
     [PL_PARAM_LPC_ORDER] =

@@ -670,7 +670,7 @@ wird im Test `psola_mix` (M8) weiter gemeldet, aber nicht mehr bewertet.
 
 | Feld | Wert |
 |---|---|
-| Bereich | 20 … 500 Hz bzw. 500 … 2000 Hz |
+| Bereich | 20 … 500 Hz bzw. 500 … 4000 Hz |
 | Default | 25 Hz bzw. 1200 Hz (bisheriges Verhalten) |
 | Schritt | 1 Hz |
 | Automatisierbar | nein |
@@ -685,6 +685,9 @@ bleiben; die beiden Regler sind eine zusätzliche Hülle über dem Ergebnis. Die
 Grenzen sichern sich gegenseitig ab: `min` wird auf höchstens `max − 1 Hz`
 angehoben, `max` auf mindestens `min + 1 Hz`. Ein Kandidat außerhalb des
 Bereichs wird **nicht** auf die Grenze geklemmt, sondern als unvoiced gewertet.
+Liegt `pitchMaxHz` über 1200 Hz, läuft zusätzlich ein hochabgetasteter
+Pfeif-/Hochton-Pfad (~44.1–48 kHz, 120-Hz-Hochpass, Neben-Energie-Prüfung);
+bei `pitchMaxHz ≤ 1200 Hz` bleibt der bisherige Pfad bit-identisch.
 
 ### `lpcOrder` — Ordnung des LPC-Analysefilters
 
@@ -847,7 +850,7 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `formantShiftRatio` | float | 0.0 … 100.0 | 1.0 | 100.0 | ja | - | POLY_ENGINE |
 | `formantMix` | float | 0.0 … 100.0 | 1.0 | 100.0 | ja | - | POLY_ENGINE |
 | `pitchMinHz` | float | 20.0 … 500.0 | 1.0 | 25.0 | nein | - | DETECTOR |
-| `pitchMaxHz` | float | 500.0 … 2000.0 | 1.0 | 1200.0 | nein | - | DETECTOR |
+| `pitchMaxHz` | float | 500.0 … 4000.0 | 1.0 | 1200.0 | nein | - | DETECTOR |
 | `lpcOrder` | int | 4 … 64 | 1 | 64 | nein | - | POLY_ENGINE |
 | `trackingResponsiveness` | float | 0.2 … 4.0 | 0.05 | 1.0 | ja | - | DETECTOR |
 | `formantMode` | choice | - | - | Off | nein | Off, Preserve, Flatten | POLY_ENGINE |

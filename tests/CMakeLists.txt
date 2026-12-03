@@ -1136,6 +1136,16 @@ target_compile_options(pl_bass_tracking_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_bass_tracking_test)
 add_test(NAME bass_tracking COMMAND pl_bass_tracking_test)
 
+# WP-86: Hochton-/Pfeif-Erkennung bis 4 kHz, rein synthetisch (keine
+# datasets/). HP1 Toene/Glide @44,1/48/96 kHz, HP2 Default-1200-Grenze und
+# Determinismus, HP3 Vokal-/Bass-Schutz, HP4 Rumpel-Immunitaet. RT-Guard
+# umschliesst jeden process()-Aufruf. Label core (siehe unten).
+add_executable(pl_high_pitch_test high_pitch_test.c)
+target_link_libraries(pl_high_pitch_test PRIVATE pl_analysis m)
+target_compile_options(pl_high_pitch_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_high_pitch_test)
+add_test(NAME high_pitch COMMAND pl_high_pitch_test)
+
 # Paket C: Formant-NN-Richtung, LPC-Kaltstart/Historie/Downshift,
 # 128-Sample-Latenzkorrektur, MIDI Note-On-Hygiene, +4-Oktaven-Bereich & RT-Guard.
 add_executable(pl_package_c_test package_c_test.c)

@@ -8,6 +8,76 @@
 
 ---
 
+## WP-86 — High-Pitch- & Pfeif-Erkennung bis 4 kHz (2026-12-03) ✅️
+
+Umgesetzt gemäß [`PLAN_WP86_HIGH_PITCH_WHISTLE.md`](PLAN_WP86_HIGH_PITCH_WHISTLE.md)
+auf `feat/package-wp86-high-pitch-whistle`.
+
+**Was sich beim Hören/Bedienen ändert:** `Pitch Max` reicht jetzt bis `4000 Hz`
+(Default unverändert `1200 Hz`). Oberhalb `1200 Hz` greift ein zweiter,
+hochabgetasteter Pfeif-Pfad; darunter bleibt der bisherige 12-kHz-Pfad mit
+**allen** Alt-Goldens bit-identisch. Die DPF-`Pitch & Piano`-Roll-Achse reicht
+bis `C8` (MIDI 108, 4186 Hz), die Startansicht bleibt um C3..C5 zentriert.
+
+**Mechanik (kurz):** Bei `pitchMaxHz > 1200` wird das Eingangssignal
+kontinuierlich auf ~44,1–48 kHz gehalten, mit einem 120-Hz-Hochpass von
+Atem-/Rumpelanteilen befreit und per YIN/CMNDF (512 Samples, 450–4400 Hz)
+untersucht. Eine Neben-Energie-Invariante (`E(60 Hz..0,72·f0) / E(60 Hz..6 kHz)`)
+verwirft Vokal-/Bass-Oberton-Locks. Die Auswahl wirkt vor Oktav-/Median-/
+Glättungsstufe; bei `pitchMaxHz ≤ 1200` läuft kein Hochton-Code.
+
+**Synthetischer Test `high_pitch` (HP1–HP4, [`tests/high_pitch_test.c`](../tests/high_pitch_test.c),
+Label `core`, RT-Guard):** `265` Checks, `0` Fehler.
+- HP1 Töne `1350/1800/2400/3100/3600/3950 Hz` (Sinus + Flötenklang
+  H1+0,15·H2) bei `44,1/48/96 kHz`: `≥ 95 %` voiced und `±15 Cent`, `0`
+  Oktavfehler, gültige MIDI-Noten bis `B7 (107)`.
+- HP1 Glide `600→3600→600 Hz` (16 s) bei `44,1/48/96 kHz`: `100 %` voiced,
+  `≥ 95 %` innerhalb `±50 Cent`, `0` Oktavabfälle.
+- HP2 `pitchMaxHz=1200`: `1800/3000 Hz` werden nicht als Hochton gemeldet;
+  `220 Hz` stabil (`±15 Cent`, MIDI 57) und bitgleich wiederholbar.
+- HP3 `110/220/392 Hz` mit starken Obertönen + `41,2 Hz` E1-Bass bei
+  `pitchMaxHz=4000`: `0` Fehlsprünge `> 1200 Hz`, Grundton `±20 Cent`.
+- HP4 `2800 Hz` (0,08) + `60 Hz` Rumpeln (0,12): hält `2800 Hz ±25 Cent`.
+
+**Real-WAV-Prüfstand (`tmp/verify_wp86_wavs.c`, echter `pl_pitch_detect`,
+`pitchMaxHz=4000`; Ground-Truth = kurzer 512-Sample-FFT-Peak auf derselben
+120-Hz-Hochpass-Basis wie der Plan-Prototyp):**
+
+| WAV | >1200-Frames | `f0` roh (`±50 ct`) | `f0Fast` | `f0` 4-Hop-komp. | Oktavfehler `>1200` |
+|---|---:|---:|---:|---:|---:|
+| `Nicolas Whistle.wav` | 696 | 98,0 % (682) | 97,7 % | 95,7 % | 0,3 % (2) |
+| `Nicolas Whistle Glide.wav` | 713 | 94,8 % (676) | 95,2 % | 95,1 % | 2,1 % (15) |
+| `Nicolas Whistle Fast Riff.wav` | 370 | 67,0 % (248) | 81,6 % | 76,8 % | 5,9 % (22) |
+
+**Einordnung Fast Riff:** Der Plan-Prototyp meldete `95,4 %` oberhalb 1200 Hz,
+weil er den **ungeglätteten** Hochton-Kandidaten maß. Der echte Detektor gibt
+die bewusst stabilisierte Noten-`f0` aus (Median-5 + 25 ms, plus
+Oktav-Kontinuitätsschutz); bei sehr kurzen Riff-Noten ist dieser Nachlauf
+vergleichbar mit der Notenlänge. `f0Fast` (Bend-Pfad, ohne Median-5) hebt die
+Quote auf `81,6 %`, zeitkompensiert um 4 Analyse-Hops (~21 ms) auf `76,8 %`.
+Die eigentliche WP-86-Fehlerklasse — das Oktav-Wegbrechen — ist beseitigt:
+Oktavfehler `>1200 Hz` liegen bei `0,3 / 2,1 / 5,9 %` statt zuvor bei `0 %`
+Treffern mit Hunderten Oktavabfällen. Die Glättungs-Zeitkonstanten wurden
+bewusst **nicht** verändert (stabile Gesangs-/MIDI-Ausgabe; für schnelle Riffs
+gibt es den Regler `trackingResponsiveness`).
+
+**Vokal-/Bass-Schutz (alle `pitchMaxHz=4000`, `0` Fehlsprünge `>1200 Hz`):**
+`Head Voice` (max 600 Hz), `Melisma` (351), `Amazing Grace` (347),
+`Chest Voice` (385), `G4 Many Overtones` (997), `Bass E1` (41),
+`Bass Fast Riff` (218).
+
+**Weitere Gates:** `deep_pitch`, `detection`, `bass_tracking`, `params_descriptor`,
+`params_contract`, `router`, `factor_source`, `analysis_load`, `load_profile`,
+`offline_render`, `instance_render`, `rt_guard` und `high_pitch` grün;
+DPF-Release + `dpf_adapter`/`dpf_viz` grün; ASan/UBSan (`high_pitch`,
+`detection`, `deep_pitch`, `bass_tracking`, `dpf_viz`) ohne Fehler/Leaks;
+`git diff -- tests/baseline/` zeigt **nur** die eine Zeile `pitchMaxHz`
+(`2000 → 4000`) in `params_golden.txt`. Drei bereits auf `main` fehlschlagende
+PSOLA/PSYNC-Tests (`psync_mod`, `psola_shift`, `psola_mix`) wurden im separaten
+Worktree auf `4439eab` identisch reproduziert (umgebungsabhängig, nicht WP-86).
+
+---
+
 ## Paket WP-88c — Portables C11-SIMD für LPC, Formant-NN und WSOLA (2026-12-03) ✅️
 
 Umgesetzt gemäß [`PLAN_WP88C_SIMD_LPC_NN_WSOLA.md`](PLAN_WP88C_SIMD_LPC_NN_WSOLA.md)

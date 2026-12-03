@@ -1142,12 +1142,13 @@ durch, statt zeitlich verschmiert zu werden.
       Alle 12 Szenarien `0/256` Blöcke über 100 %.
   - `ab_null` bit-identisch; `tests/baseline/params_golden.txt` unverändert; `offline_render`/`instance_render` nur in `poly_midi`/`mix_drywet` neu erzeugt (Mono bit-identisch, Szenario-RMS-Delta `≤ 0,05 dB`, Peak-Delta `≤ 0,15 dB`).
 
-#### WP-86 — High-Pitch- & Pfeif-Erkennung bis 4 kHz ⬜
+#### WP-86 — High-Pitch- & Pfeif-Erkennung bis 4 kHz ✅️
 `Bezug:` `pl_pitch_detect`, `PL_PARAM_PITCH_MAX_HZ` · `Abhängig:` WP-62 · `Risiko:` mittel · `Live:` hoch
 **Ziel:** Saubere, oktavstabile Tonhöhenerkennung auch beim Pfeifen und für sehr hohe Instrumente (bis ~3,6–4,0 kHz), ohne die bestehenden Gesangs-/Bass-Pfade (≤ 1200 Hz) zu verändern.
 - **Gemeldeter Befund (2026-12-02):** Trotz `Pitch Max = 2000 Hz` bricht die Erkennung beim Pfeifen ab ~1320 Hz abrupt eine Oktave (teils zwei Oktaven) nach unten weg (`~660 Hz` / `~330 Hz`). Ursache: `PL_F_MAX_HZ = 1200 Hz` ist in `pl_pitch_detect.c` fest verdrahtet (`tauMin = 10` Samples @ 12 kHz, harter Verwurf oberhalb `1320 Hz`), `Pitch Max` endet bei `2000 Hz`, und bei 12 kHz interner Rate bleiben oberhalb 2 kHz zu wenige Samples pro Periode.
 - **Referenz-Aufnahmen vorhanden:** `datasets/Nicolas Whistle.wav` (~516–3609 Hz), `datasets/Nicolas Whistle Glide.wav` (~375–3188 Hz), `datasets/Nicolas Whistle Fast Riff.wav` (~328–2438 Hz).
 - **Geplanter Ansatz (erst messen, dann ändern):** `Pitch Max` auf `500..4000 Hz` erweitern (Default bleibt `1200 Hz`, alle Alt-Tests bit-identisch), harte 1200-Hz-Kappung in `pl_pitch_detect.c` auflösen und für hohe `Pitch Max` (> 1200 Hz) einen kurzen Hochton-Suchpfad mit höherer interner Abtastrate (24 oder 48 kHz) gegen die drei Pfeif-WAVs verifizieren.
+- **Umgesetzt (`feat/package-wp86-high-pitch-whistle`, 2026-12-03) ✅️:** `Pitch Max` `500..4000 Hz` (Default `1200`, Default-Pfad bit-identisch); hochabgetasteter Pfeif-Pfad (~44,1–48 kHz, 120-Hz-HP, YIN + Neben-Energie-Invariante) nur bei `> 1200 Hz`; DPF-`Pitch & Piano` bis `C8`; neuer Test `high_pitch` (HP1–HP4, 265 Checks). Real-WAV (`pitchMaxHz=4000`, GT auf 120-Hz-HP, `>1200`): `Whistle` `98,0 %` roh / `f0Fast 97,7 %`, `Glide` `94,8 %` / `95,2 %`, `Fast Riff` `67,0 %` / `81,6 %`; Oktavfehler `>1200` `0,3 / 2,1 / 5,9 %`; alle 7 Vokal-/Bass-WAVs `0` Fehlsprünge. `Fast Riff` erreicht die Prototyp-Quote (`95,4 %` auf dem ungeglätteten Kandidaten) auf der bewusst geglätteten Noten-`f0` nicht; Details in `docs/STATUS.md`.
 
 #### WP-87 — MPE-Unterstützung (MIDI-In & MIDI-Out inkl. aller Harmoniestimmen) ⬜
 `Bezug:` `pl_midi`, Poly-Engine, Harmonizer · `Abhängig:` WP-46, WP-81 · `Risiko:` mittel · `Live:` hoch
@@ -1181,7 +1182,7 @@ durch, statt zeitlich verschmiert zu werden.
 | Multi-Out pro Stimme — WP-83 ⬜ | WP-83 | Einzelausgänge pro Stimme (Main + Aux/Voice-Outs je nach Plugin-Format CLAP/VST3/LV2) zum getrennten Mischen und Effektieren einzelner Harmoniestimmen in der DAW (Priorität: später). |
 | Sidechain-Anchored MIDI Chords — WP-84 ⬜ | WP-84 | `Input 2` (z. B. Bass) + Sidechain-Offset dient als dynamischer Anker für `MIDI Poly`-Akkorde relativ zur `Root Note` (`target = input2 + sidechainOffset + (midiNote - rootNote) + pitchOffset`). |
 | Multi-Res FFT & Phase Vocoder: 4–8-Stimmen-Dropouts / Hop-Burst / Real-FFT — WP-85 ✅️ | WP-85 | Bei Quantum 128 keine Dropouts in `Multi-Res FFT` (4 Stimmen, 4096/4x) und `Phase Vocoder` (8 Stimmen, 2048, Formant Preserve): Hop-Staggering über das volle `[0 .. 7/8]`-Raster, reelle FFT im Vocoder (`pl_rfft`) und A/B-Null mit RMS-/Peak-Gate; offener Backlog: Rauschboden-Boost der Formant-Preserve-Maske (siehe §6). |
-| High-Pitch- & Pfeif-Erkennung bis 4 kHz — WP-86 ⬜ | WP-86 | Oktavstabile Tonhöhenerkennung bis 4000 Hz (`Pitch Max` bis 4 kHz, verifiziert gegen die 3 Pfeif-WAVs), Default `1200 Hz` hält Gesangs-/Bass-Tests bit-identisch. |
+| High-Pitch- & Pfeif-Erkennung bis 4 kHz — WP-86 ✅️ | WP-86 | Oktavstabile Tonhöhenerkennung bis 4000 Hz (`Pitch Max` bis 4 kHz, verifiziert gegen die 3 Pfeif-WAVs), Default `1200 Hz` hält Gesangs-/Bass-Tests bit-identisch. |
 | MPE-Unterstützung (MIDI-In & MIDI-Out aller Stimmen) — WP-87 ⬜ | WP-87 | MPE-In (eigener weiter Pitch-Bend/CC74/Pressure pro Stimme) und optionaler MPE-Out für alle generierten Harmoniestimmen auf eigenen Member-Kanälen. |
 | SIMD-Performance (Mathe + Real-FFT + LPC/NN/WSOLA) — WP-88 ✅️ | WP-88, WP-88a, WP-88b, WP-88c | Portable C11-SIMD-Kerne (SSE2 + Laufzeit-AVX2/FMA, kein `-march=native`) für `atan2f`/`sincosf`/`logf`/`expf` (`WP-88a`), Stockham-Radix-4/2-`pl_rfft` (`WP-88b`) sowie LPC-Autokorrelation/Dots, Formant-NN-Dense+tanh und WSOLA-Korrelation (`WP-88c`) — deutliche CPU-Senkung für 8-Stimmen-Chöre bei Quantum 128; FFT 4,1–5,3×, LPC/NN/WSOLA 2,3–12,6× schneller, alle Goldens unverändert. |
 | DPF Spectrum & Formant UI-Polish — WP-89 ✅️ | WP-89 | Split-Linie (Multi-Res) löst beim Loslassen und klebt nicht am Cursor (`vizBeginEdit`/`vizEndEdit` 1:1, höchstens ein `vizSetParam` pro Frame, sauberer Abschluss bei Motor-/Tabwechsel); `Src-k64`/`NN-k64` blenden bei `activeVoices == 0` weich aus, auch wenn das Mikrofon weitersingt; im Phase Vocoder zeichnet der Analyzer die Cepstrum-Hülle per UI-Thread-`pl_formant_estimate()` auf der vorhandenen 2048er-FFT (0 % Audio-CPU, keine NN-Kurve). Neuer headless Test `dpf_viz` (V1–V3), 0 DSP-/Latenz-/Golden-Änderungen. |
@@ -1339,7 +1340,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-83 | Multi-Out pro Stimme | ⬜ | DPF, Poly |
 | WP-84 | Sidechain-Anchored MIDI Chords (Input 2 + MIDI) | ⬜ | F3, Poly |
 | WP-85 | Multi-Res FFT & Phase Vocoder: Hop-Burst & Real-FFT | ✅️ | Vocoder, Multi-Res, RT |
-| WP-86 | High-Pitch- & Pfeif-Erkennung bis 4 kHz | ⬜ | `pl_pitch_detect`, WP-62 |
+| WP-86 | High-Pitch- & Pfeif-Erkennung bis 4 kHz | ✅️ | `pl_pitch_detect`, WP-62 |
 | WP-87 | MPE-Unterstützung (MIDI-In & MIDI-Out aller Stimmen) | ⬜ | `pl_midi`, Poly, WP-81 |
 | WP-88 | SIMD-Performance (Vektor-Mathe `88a` ✅, SIMD-Real-FFT `88b` ✅, LPC/NN/WSOLA `88c` ✅) | ✅ | `pl_fft`, Vocoder, Multi-Res, LPC, Formant-NN, WSOLA |
 | WP-89 | DPF Spectrum & Formant UI-Polish (Split-Drag, activeVoices-Fade, Cepstrum im Vocoder) | ✅️ | DPF-UI, Analyzer |

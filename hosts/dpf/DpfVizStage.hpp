@@ -166,8 +166,8 @@ private:
     /* Preview keyboard state. */
     int  previewHeldNote_ = -1;
 
-    /* Vertical pitch-axis scroll (0 = C1, 1 = C7). */
-    float pitchScroll_ = 0.6667f;
+    /* Vertical pitch-axis scroll (0 = C1, 1 = C8). */
+    float pitchScroll_ = 0.50f;
     /* Paket I.4b: 1:1 drag-to-scroll directly on the Piano-Roll timeline. */
     float pitchDragStartY_      = 0.0f;
     float pitchDragStartScroll_ = 0.5f;
