@@ -8,6 +8,63 @@
 
 ---
 
+## WP-90b — Pitch-adaptives Cepstrum für hohe Stimmen (2026-12-03) ✅️
+
+Umgesetzt gemäß [`PLAN_WP90B_ADAPTIVE_CEPSTRUM.md`](PLAN_WP90B_ADAPTIVE_CEPSTRUM.md)
+auf `feat/package-wp90b-adaptive-cepstrum`.
+
+**Was sich beim Hören/Bedienen ändert:** Bei höheren Stimmen (ab ca. D3,
+~140 Hz, z. B. C4, E4, G4, Kopfstimme) ist die im DPF-Analyzer gezeichnete
+`Cepstrum`-Hüllkurve glatt statt kammartig. Die 30–44 dB tiefen Täler
+zwischen den Obertönen verschwinden, ohne dass ein neuer Parameter nötig ist.
+Bei stimmlosen Passagen, Akkorden ohne klaren Grundton, im `Ignore`-Modus
+und bei tiefen Stimmen bleibt die bisherige feste Geometrie **bit-identisch**.
+
+**Mechanik (kurz):**
+1. **Automatische Geometrie:** `pl_formant_set_f0()` leitet aus dem erkannten
+   Grundton `f0` einen kürzeren Cepstrum-Lifter (`min(5,333 ms, 0,75/f0)`,
+   Untergrenze 0,75 ms) und ein breiteres Max-Filter (`max(±70,3 Hz,
+   ±0,55·f0)`, Obergrenze 500 Hz) ab. `f0 ≤ 0`, `NaN` und tiefe Stimmen
+   fallen auf die feste Geometrie zurück; ein unveränderter `f0` kostet nur
+   einen Vergleich (O(1)-Schnellpfad). `pl_formant_reset()` setzt `f0 = 0`.
+2. **O(N)-Max-Filter:** Ein vorallokierter monotoner Deque ersetzt die naive
+   `O(N·W)`-Schleife und liefert **bit-identische** Werte (0 Abweichungen
+   für `W ∈ {6, 18, 41}`, inklusive Nullen, negativer Werte und `NaN`).
+3. **Verdrahtung:** Der Phase-Vocoder-Stimmenpfad reicht `eng->detF0` an die
+   Formant-Stufe weiter (`0,0` bei unvoiced), `sparta_pitchShift_reset()`
+   löscht den Grundton, und `DpfVizStage` setzt denselben `f0` für die
+   UI-Hülle — ohne Audio-CPU-Kosten.
+
+**Messung (Scratch `tmp/verify_wp90b.c`, reale Stimmen, N = 4096, 48 kHz):**
+Tal-Einbruch zwischen den ersten Obertönen, fest → adaptiv:
+
+| WAV | f0 | fest | adaptiv |
+|---|---:|---:|---:|
+| `Nicolas Chest Voice.wav` | 256,5 Hz | 7,11 dB | **0,00 dB** |
+| `Nicolas E4 Grace.wav` | 302,7 Hz | 32,65 dB | **3,62 dB** |
+| `Nicolas Vowel A (D2 to A4).wav` | 318,1 Hz | 36,02 dB | **2,49 dB** |
+| `Nicolas G4 Many Overtones.wav` | 391,0 Hz | 48,47 dB | **1,82 dB** |
+| `Nicolas Head Voice.wav` | 496,5 Hz | 45,54 dB | **6,67 dB** |
+
+End-to-End (Phase Vocoder, `Formant = Preserve`, −12 HT): Ausgabe finit,
+`Nicolas E4 Grace` RMS 0,0737 mit `<250 Hz`-Anteil **−4,0 → −16,5 dB**
+(Ignore/Preserve), `Nicolas G4 Many Overtones` RMS 0,1393 mit
+**−7,2 → −16,7 dB**; Flatness praktisch unverändert (0,0595/0,0566 bzw.
+0,0732/0,0761).
+
+**Gates:** `formant` P7a–P7d grün (Glättung C4–A5 < 3 dB, Fallback- und
+Deque-Bit-Identität, G4-End-to-End unter RT-Guard), `dpf_viz` V3/V3b grün,
+`ab_null`, `offline_render`, `instance_render`, `hop_stagger_test`,
+`multires`, `router`, `factor_source`, `load_profile`, `overload`,
+`dpf_adapter` grün; ASan+UBSan für `pl_formant_test` und `pl_dpf_viz_test` ohne
+Befund; `git diff -- tests/baseline/` leer.
+
+**Bekannter, nicht von WP-90b verursachter Befund:** `package_e` E4-trk
+FFT=2048 (`|F1err| 187,0 ct`, Grenze 180) schlägt **auf `main` exakt
+identisch** fehl (mit `main`-Quellen nachgestellt). Es ist ein
+vorbestehender Grenzfall, keine Folge dieser Änderung; die Schwelle wurde
+nicht angetastet.
+
 ## WP-90 — Phase-Vocoder-Formant: Rauschboden, Teilton-Schärfe & Bass-Fülle (2026-12-03) ✅️
 
 Umgesetzt gemäß [`PLAN_WP90_VOCODER_FORMANT_CLEANUP.md`](PLAN_WP90_VOCODER_FORMANT_CLEANUP.md)

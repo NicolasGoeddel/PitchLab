@@ -588,6 +588,51 @@ void testV3VocoderCepstrum()
           "V3 MIDI Poly ohne Note: Huelle ausgeblendet");
 }
 
+/* ------------------------------------------------------------------ */
+/* V3b - Phase Vocoder cepstrum at G4 (WP-90b)                        */
+/* ------------------------------------------------------------------ */
+void testV3bVocoderHighPitchCepstrum()
+{
+    std::printf("V3b - Phase-Vocoder Cepstrum bei G4 (398 Hz)\n");
+
+    InstanceRig rig;
+    rig.setParam(PL_PARAM_PITCH_SOURCE, 0.0f);   /* FREE */
+    rig.setParam(PL_PARAM_ENGINE_MOTOR, 0.0f);   /* Phase Vocoder */
+    rig.setParam(PL_PARAM_FORMANT_MODE, 1.0f);   /* Preserve */
+    rig.setParam(PL_PARAM_FORMANT_MODEL, 1.0f);
+    rig.setParam(PL_PARAM_DRY_WET, 100.0f);
+    rig.forceReady();
+
+    VowelSynth synth;
+    pushBlocks(rig, synth, 80, 398.0f, 800.0f, 150.0f, 4200.0f, 0.18f,
+               nullptr, 0);
+
+    pldpf::DpfVizStage stage;
+    stage.setTab(pldpf::DpfVizStage::TabSpectrum);
+
+    for (int f = 0; f < 20; ++f)
+    {
+        pushBlocks(rig, synth, 4, 398.0f, 800.0f, 150.0f, 4200.0f, 0.18f,
+                   nullptr, 0);
+        renderFrame(stage, rig.host, ImVec2(4.0f, 4.0f), false, kDt);
+    }
+
+    const PL_UiState ui = rig.ui();
+    check(ui.voiced != 0 && std::fabs(ui.f0 - 398.0f) < 20.0f,
+          "V3b Detection: voiced ~398 Hz");
+    check(stage.testSrcEnvelopeVisible(), "V3b Cepstrum-Huelle sichtbar");
+
+    const float* env = stage.testEnvSrcSm();
+    const float ePeak = env[binForHz(398.0f)];
+    const float eMid  = env[binForHz(597.0f)];
+    std::printf("  (V3b env 398 Hz %.1f dBFS, 597 Hz %.1f dBFS)\n",
+                static_cast<double>(ePeak), static_cast<double>(eMid));
+    check(std::isfinite(ePeak) && std::isfinite(eMid),
+          "V3b Huelle endlich");
+    check(ePeak - eMid < 8.0f,
+          "V3b kein tiefes Tal zwischen 398 und 796 Hz (< 8 dB)");
+}
+
 } // namespace
 
 int main()
@@ -612,6 +657,7 @@ int main()
     testV1SplitDrag();
     testV2ActiveVoiceFade();
     testV3VocoderCepstrum();
+    testV3bVocoderHighPitchCepstrum();
 
     ImGui::DestroyContext();
 

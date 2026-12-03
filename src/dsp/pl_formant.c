@@ -29,6 +29,7 @@ struct PL_Formant {
     int          lifterLen;    /* effektive Lifter-Grenze in Samples */
     int          peakWin;      /* effektive halbe Max-Filter-Breite in Bins */
     float        sampleRate;   /* Abtastrate fuer Zeit-/Frequenzskalierung */
+    float        f0Hz;         /* WP-90b: erkannter Grundton (0 = feste Geometrie) */
     int          mode;         /* PL_FORMANT_* */
     void*        hRfft;        /* WP-85: reeller FFT-Plan der Laenge N */
 
@@ -39,6 +40,7 @@ struct PL_Formant {
     float          envScale[PL_MAX_CHANNELS]; /* Maximum der Huelle je Kanal */
     float*         lifterW;    /* Gewichte 0..n2 (Cosinus-Flanke) */
     float*         logBuf;     /* WP-88a: N/2+1 Log-/Exp-Zwischenpuffer */
+    int*           maxDeque;   /* WP-90b: n2+1 Indizes fuer O(N)-Max-Filter */
 };
 
 /* ------------------------------------------------------------------ */
@@ -58,10 +60,12 @@ static void pl_formant_free_buffers(PL_Formant* f)
     free(f->fdBuf);
     free(f->lifterW);
     free(f->logBuf);
+    free(f->maxDeque);
     f->tdBuf = NULL;
     f->fdBuf = NULL;
     f->lifterW = NULL;
     f->logBuf = NULL;
+    f->maxDeque = NULL;
     if (f->env != NULL) {
         for (ch = 0; ch < f->nChannels; ch++)
             free(f->env[ch]);
@@ -98,12 +102,21 @@ static float pl_formant_lifter_weight(int k, int lifterLen)
                                   / (float)(lifterLen - half));
 }
 
-/* Berechnet lifterLen, peakWin und lifterW[0..lifterLen] aus fftSize und
- * sampleRate. Allokationsfrei (lifterW ist auf n2+1 vorallokiert). */
-static void pl_formant_update_geometry(PL_Formant* f)
+/* Berechnet lifterLen, peakWin und lifterW[0..lifterLen] aus fftSize,
+ * sampleRate und (WP-90b) dem erkannten Grundton f0Hz. Allokationsfrei
+ * (lifterW ist auf n2+1 vorallokiert).
+ *
+ * forceWeights = 1: lifterW immer neu berechnen (prepare/sample-rate).
+ * forceWeights = 0: nur wenn sich lifterLen aendert - das ist der O(1)-Pfad
+ * von pl_formant_set_f0() bei unveraenderter Geometrie. peakWin wird immer
+ * aktualisiert (reiner Skalar, keine Schleife). */
+static void pl_formant_update_geometry(PL_Formant* f, int forceWeights)
 {
     int n2, maxLifter, maxPeakWin, k;
+    int newLifterLen;
     float sr;
+    float lifterSec;
+    float peakHz;
 
     if (f == NULL || f->fftSize < 8)
         return;
@@ -114,18 +127,36 @@ static void pl_formant_update_geometry(PL_Formant* f)
         sr = PL_FORMANT_DEFAULT_SR;
     f->sampleRate = sr;
 
-    f->lifterLen = (int)lroundf(sr * PL_FORMANT_LIFTER_TIME_SEC);
+    /* WP-90b: feste Geometrie als Ausgangspunkt. Nur ein gueltiger,
+     * positiver Grundton darf Lifter und Max-Filter verkuerzen/verbreitern. */
+    lifterSec = PL_FORMANT_LIFTER_TIME_SEC;
+    peakHz    = PL_FORMANT_PEAK_WIN_HZ;
+    if (isfinite(f->f0Hz) && f->f0Hz > 0.0f) {
+        const float adaptLifter = PL_FORMANT_ADAPT_LIFTER_PERIOD / f->f0Hz;
+        const float adaptPeak   = PL_FORMANT_ADAPT_PEAK_RATIO * f->f0Hz;
+
+        if (adaptLifter < lifterSec)
+            lifterSec = adaptLifter;
+        if (lifterSec < PL_FORMANT_ADAPT_LIFTER_MIN_SEC)
+            lifterSec = PL_FORMANT_ADAPT_LIFTER_MIN_SEC;
+        if (adaptPeak > peakHz)
+            peakHz = adaptPeak;
+        if (peakHz > PL_FORMANT_ADAPT_PEAK_MAX_HZ)
+            peakHz = PL_FORMANT_ADAPT_PEAK_MAX_HZ;
+    }
+
+    newLifterLen = (int)lroundf(sr * lifterSec);
     maxLifter = f->fftSize / PL_FORMANT_LIFTER_MAX_DIV;
     if (maxLifter > n2)
         maxLifter = n2;
-    if (f->lifterLen > maxLifter)
-        f->lifterLen = maxLifter;
-    if (f->lifterLen < PL_FORMANT_LIFTER_MIN && PL_FORMANT_LIFTER_MIN <= maxLifter)
-        f->lifterLen = PL_FORMANT_LIFTER_MIN;
-    if (f->lifterLen < 1)
-        f->lifterLen = 1;
+    if (newLifterLen > maxLifter)
+        newLifterLen = maxLifter;
+    if (newLifterLen < PL_FORMANT_LIFTER_MIN && PL_FORMANT_LIFTER_MIN <= maxLifter)
+        newLifterLen = PL_FORMANT_LIFTER_MIN;
+    if (newLifterLen < 1)
+        newLifterLen = 1;
 
-    f->peakWin = (int)lroundf(PL_FORMANT_PEAK_WIN_HZ * (float)f->fftSize / sr);
+    f->peakWin = (int)lroundf(peakHz * (float)f->fftSize / sr);
     maxPeakWin = f->fftSize / 16;
     if (maxPeakWin < 1)
         maxPeakWin = 1;
@@ -134,9 +165,12 @@ static void pl_formant_update_geometry(PL_Formant* f)
     if (f->peakWin > maxPeakWin)
         f->peakWin = maxPeakWin;
 
-    if (f->lifterW != NULL) {
-        for (k = 0; k <= f->lifterLen; k++)
-            f->lifterW[k] = pl_formant_lifter_weight(k, f->lifterLen);
+    if (forceWeights || newLifterLen != f->lifterLen) {
+        f->lifterLen = newLifterLen;
+        if (f->lifterW != NULL) {
+            for (k = 0; k <= f->lifterLen; k++)
+                f->lifterW[k] = pl_formant_lifter_weight(k, f->lifterLen);
+        }
     }
 }
 
@@ -172,10 +206,13 @@ int pl_formant_prepare(PL_Formant* f, int fftSize, int channels)
      * spaeter ohne Allokation auskommt. */
     f->lifterW = (float*)malloc((size_t)(n2 + 1) * sizeof(float));
     f->logBuf = (float*)malloc((size_t)(n2 + 1) * sizeof(float));
+    /* WP-90b: Indexpuffer fuer den O(N)-Maximum-Filter, einmalig n2+1. */
+    f->maxDeque = (int*)malloc((size_t)(n2 + 1) * sizeof(int));
     f->env = (float**)calloc((size_t)channels, sizeof(float*));
     f->peakEnv = (float**)calloc((size_t)channels, sizeof(float*));
     if (f->tdBuf == NULL || f->fdBuf == NULL || f->lifterW == NULL
-        || f->logBuf == NULL || f->env == NULL || f->peakEnv == NULL)
+        || f->logBuf == NULL || f->maxDeque == NULL
+        || f->env == NULL || f->peakEnv == NULL)
         goto fail;
 
     for (ch = 0; ch < channels; ch++) {
@@ -185,7 +222,7 @@ int pl_formant_prepare(PL_Formant* f, int fftSize, int channels)
             goto fail;
     }
 
-    pl_formant_update_geometry(f);
+    pl_formant_update_geometry(f, 1);
     pl_formant_reset(f);
     return 1;
 
@@ -225,6 +262,10 @@ void pl_formant_reset(PL_Formant* f)
 
     if (f == NULL || f->env == NULL)
         return;
+    /* WP-90b: Ein Reset stellt die feste Geometrie wieder her; die naechste
+     * aktive Analyse ruft pl_formant_set_f0() erneut mit dem aktuellen f0. */
+    f->f0Hz = 0.0f;
+    pl_formant_update_geometry(f, 0);
     n2 = f->fftSize / 2;
     for (ch = 0; ch < f->nChannels; ch++) {
         for (k = 0; k <= n2; k++) {
@@ -258,7 +299,26 @@ void pl_formant_set_sample_rate(PL_Formant* f, float sampleRate)
         return;
     f->sampleRate = (isfinite(sampleRate) && sampleRate > 0.0f)
                   ? sampleRate : PL_FORMANT_DEFAULT_SR;
-    pl_formant_update_geometry(f);
+    pl_formant_update_geometry(f, 1);
+}
+
+void pl_formant_set_f0(PL_Formant* f, float f0Hz)
+{
+    float clean;
+
+    if (f == NULL)
+        return;
+    clean = (isfinite(f0Hz) && f0Hz > 0.0f) ? f0Hz : 0.0f;
+    /* O(1)-Schnellpfad: unveraenderter Grundton -> keine Neuberechnung. */
+    if (clean == f->f0Hz)
+        return;
+    f->f0Hz = clean;
+    pl_formant_update_geometry(f, 0);
+}
+
+float pl_formant_get_f0(const PL_Formant* f)
+{
+    return (f != NULL) ? f->f0Hz : 0.0f;
 }
 
 int pl_formant_lifter_len(const PL_Formant* f)
@@ -284,6 +344,14 @@ int pl_formant_channels(const PL_Formant* f)
 /* ------------------------------------------------------------------ */
 /*                        Huellkurven-Schaetzung                       */
 /* ------------------------------------------------------------------ */
+
+/* WP-90b: Alle Werte <= 0 sowie NaN werden als 0,0 behandelt. Das entspricht
+ * exakt dem Startwert 0,0 des naiven Max-Filters (auch dort gewinnt kein
+ * negativer oder NaN-Wert gegen 0,0). */
+static inline float pl_formant_clean_mag(float x)
+{
+    return (x > 0.0f) ? x : 0.0f;
+}
 
 void pl_formant_estimate(PL_Formant* f, int ch, const float* mag)
 {
@@ -331,26 +399,69 @@ void pl_formant_estimate(PL_Formant* f, int ch, const float* mag)
      * nichts Gueltiges). */
     {
         const int W = (f->peakWin >= 1) ? f->peakWin : 1;
+        int* const dq = f->maxDeque;
 
-        for (k = 0; k <= n2; k++) {
-            int j;
-            int lo = k - W;
-            int hi = k + W;
-            float mx = 0.0f;
+        if (dq != NULL) {
+            /* WP-90b: O(N)-Maximum-Filter mit monoton fallender Deque.
+             * Jeder Index wird hoechstens einmal eingefuegt und entfernt,
+             * also <= 2*(n2+1) Vergleiche unabhaengig von W. Puffer ist
+             * vorallokiert (n2+1), keine Allokation im Audio-Pfad. */
+            int head = 0;
+            int tail = 0;
+            int r;
+            const int initHi = (W < n2) ? W : n2;
 
-            if (lo < 0)
-                lo = 0;
-            if (hi > n2)
-                hi = n2;
-            for (j = lo; j <= hi; j++) {
-                if (mag[j] > mx)
-                    mx = mag[j];
+            for (r = 0; r <= initHi; r++) {
+                const float vr = pl_formant_clean_mag(mag[r]);
+
+                while (head < tail
+                       && pl_formant_clean_mag(mag[dq[tail - 1]]) <= vr)
+                    tail--;
+                dq[tail++] = r;
             }
-            env[k] = mx;
-            /* Dieselbe Spitzen-Huellkurve fuer die lokale Begrenzung der
-             * Begradigung aufbewahren (siehe pl_formant_peak_envelope). */
-            if (f->peakEnv != NULL && f->peakEnv[ch] != NULL)
-                f->peakEnv[ch][k] = mx;
+            for (k = 0; k <= n2; k++) {
+                const int hi = k + W;
+                const int lo = k - W;
+                float mx;
+
+                if (k > 0 && hi <= n2) {
+                    const float vhi = pl_formant_clean_mag(mag[hi]);
+
+                    while (head < tail
+                           && pl_formant_clean_mag(mag[dq[tail - 1]]) <= vhi)
+                        tail--;
+                    dq[tail++] = hi;
+                }
+                while (head < tail && dq[head] < lo)
+                    head++;
+                mx = (head < tail)
+                   ? pl_formant_clean_mag(mag[dq[head]]) : 0.0f;
+                env[k] = mx;
+                /* Dieselbe Spitzen-Huellkurve fuer die lokale Begrenzung der
+                 * Begradigung aufbewahren (siehe pl_formant_peak_envelope). */
+                if (f->peakEnv != NULL && f->peakEnv[ch] != NULL)
+                    f->peakEnv[ch][k] = mx;
+            }
+        } else {
+            /* Sicherheits-Fallback (prepare() liefert immer einen Puffer). */
+            for (k = 0; k <= n2; k++) {
+                int j;
+                int lo = k - W;
+                int hi = k + W;
+                float mx = 0.0f;
+
+                if (lo < 0)
+                    lo = 0;
+                if (hi > n2)
+                    hi = n2;
+                for (j = lo; j <= hi; j++) {
+                    if (mag[j] > mx)
+                        mx = mag[j];
+                }
+                env[k] = mx;
+                if (f->peakEnv != NULL && f->peakEnv[ch] != NULL)
+                    f->peakEnv[ch][k] = mx;
+            }
         }
     }
 

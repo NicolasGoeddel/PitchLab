@@ -141,6 +141,7 @@
 
 #include "sparta_pitch_shift.h"
 #include "pl_fft.h"
+#include "pl_formant.h"
 #include "pl_rt_guard.h"
 
 #define PL_SR      ( 48000 )
@@ -1259,6 +1260,445 @@ static void fo_check_bass_fullness(void)
     free(in); free(out);
 }
 
+/* ------------------------------------------------------------------ */
+/*   WP-90b P7 - pitch-adaptives Cepstrum & O(N)-Maximum-Filter       */
+/* ------------------------------------------------------------------ */
+
+/* Baut das 4096er-Hann-Betragsspektrum eines synthetischen Vokals. */
+static void fo_p7_mag(FO_Spec* sp, const FO_Sig* cfg)
+{
+    float* sig = (float*)malloc((size_t)PL_FFT * sizeof(float));
+
+    if (sig == NULL)
+        return;
+    fo_build(sig, (long)PL_FFT, cfg);
+    fo_spec_mag(sp, sig);
+    free(sig);
+}
+
+static double fo_p7_env_hz(const PL_Formant* f, double hz)
+{
+    const double binPos = hz * (double)pl_formant_fft_size(f)
+                              / (double)PL_SR;
+
+    return (double)pl_formant_envelope_at(f, 0, (float)binPos);
+}
+
+/* Groesster Einbruch der Huellkurve an den Mitten zwischen den Teiltonen
+ * h = 1..5 (bei fHi = (h+1)*f0 <= 3500 Hz), in dB. */
+static double fo_p7_valley_dip(const PL_Formant* f, double f0)
+{
+    double maxDip = 0.0;
+    int h;
+
+    for (h = 1; h <= 5; h++) {
+        const double fHi  = (double)(h + 1) * f0;
+        const double fMid = ((double)h + 0.5) * f0;
+        double e0, e1, eMid, dip;
+
+        if (fHi > 3500.0)
+            break;
+        e0   = fo_p7_env_hz(f, (double)h * f0);
+        e1   = fo_p7_env_hz(f, fHi);
+        eMid = fo_p7_env_hz(f, fMid);
+        if (!(e0 > 0.0) || !(e1 > 0.0) || !(eMid > 0.0))
+            continue;
+        /* Einbruch UNTER der Verbindungslinie der beiden Nachbarteiltonen
+         * (in dB). Das nimmt den natuerlichen Formant-Abfall heraus; uebrig
+         * bleibt genau das Teilton-kammartige "Zackental". */
+        dip = 0.5 * (20.0 * log10(e0) + 20.0 * log10(e1))
+            - 20.0 * log10(eMid);
+        if (dip > maxDip)
+            maxDip = dip;
+    }
+    return maxDip;
+}
+
+/* P7a: hohe Grundtoene muessen eine glatte Huellkurve bekommen, und die
+ * Geometrie muss mit f0 schrumpfen/wachsen (inkl. Klemmen bei 3000 Hz). */
+static void fo_check_adaptive_smoothness(void)
+{
+    static const double pitches[4]  = { 261.63, 392.00, 523.25, 880.00 };
+    static const int    expLifter[4] = { 138, 92, 69, 41 };
+    static const int    expPeak[4]   = { 12, 18, 25, 41 };
+    FO_Spec sp;
+    PL_Formant* f;
+    int i;
+
+    if (!fo_spec_init(&sp, PL_FFT)) {
+        report("P7a", 0, "Spektrum-Allokation fehlgeschlagen");
+        return;
+    }
+    f = pl_formant_create(PL_FFT, 1);
+    if (f == NULL) {
+        report("P7a", 0, "Formant-Allokation fehlgeschlagen");
+        fo_spec_free(&sp);
+        return;
+    }
+
+    for (i = 0; i < 4; i++) {
+        FO_Sig cfg;
+        double fixedDip, adaptDip;
+        char detail[256];
+
+        cfg.name = "P7a";
+        cfg.f0 = pitches[i];
+        cfg.f1 = 700.0;
+        cfg.f2 = 1200.0;
+        cfg.width = 100.0;
+        cfg.fmax = 5000.0;
+        cfg.peak = 0.30;
+        fo_p7_mag(&sp, &cfg);
+
+        pl_formant_set_f0(f, 0.0f);
+        pl_formant_estimate(f, 0, sp.mag);
+        fixedDip = fo_p7_valley_dip(f, pitches[i]);
+
+        pl_formant_set_f0(f, (float)pitches[i]);
+        pl_formant_estimate(f, 0, sp.mag);
+        adaptDip = fo_p7_valley_dip(f, pitches[i]);
+
+        snprintf(detail, sizeof(detail),
+                 "f0 %.2f Hz: fest %.2f dB -> adaptiv %.2f dB "
+                 "(lifter %d, peak %d)",
+                 pitches[i], fixedDip, adaptDip,
+                 pl_formant_lifter_len(f), pl_formant_peak_win(f));
+        report("P7a glatt", adaptDip < 3.0, detail);
+
+        snprintf(detail, sizeof(detail),
+                 "f0 %.2f Hz: lifter %d (Soll %d), peakWin %d (Soll %d)",
+                 pitches[i], pl_formant_lifter_len(f), expLifter[i],
+                 pl_formant_peak_win(f), expPeak[i]);
+        report("P7a Geometrie",
+               pl_formant_lifter_len(f) == expLifter[i]
+               && pl_formant_peak_win(f) == expPeak[i], detail);
+    }
+
+    pl_formant_set_f0(f, 3000.0f);
+    {
+        char detail[256];
+
+        snprintf(detail, sizeof(detail),
+                 "f0 3000 Hz: lifter %d (Soll 36), peakWin %d (Soll 43)",
+                 pl_formant_lifter_len(f), pl_formant_peak_win(f));
+        report("P7a Klemmen",
+               pl_formant_lifter_len(f) == 36
+               && pl_formant_peak_win(f) == 43, detail);
+    }
+
+    pl_formant_destroy(&f);
+    fo_spec_free(&sp);
+}
+
+/* P7b: f0 <= 0 / NaN / tiefe Stimme bleiben bit-identisch; reset stellt die
+ * feste Geometrie sauber wieder her. */
+static void fo_check_fallback_identity(void)
+{
+    static const float variants[4] = { 0.0f, -200.0f, 0.0f, 120.0f };
+    static const char* const vNames[4] = { "0", "-200", "NaN", "120" };
+    FO_Sig cfg = { "P7b", 261.63, 700.0, 1200.0, 100.0, 5000.0, 0.30 };
+    const int nBins = PL_FFT / 2 + 1;
+    FO_Spec sp;
+    PL_Formant* ref = NULL;
+    PL_Formant* f = NULL;
+    float* refEnv = NULL;
+    float* refPeak = NULL;
+    int i;
+
+    if (!fo_spec_init(&sp, PL_FFT)) {
+        report("P7b", 0, "Spektrum-Allokation fehlgeschlagen");
+        return;
+    }
+    fo_p7_mag(&sp, &cfg);
+    refEnv  = (float*)malloc((size_t)nBins * sizeof(float));
+    refPeak = (float*)malloc((size_t)nBins * sizeof(float));
+    ref = pl_formant_create(PL_FFT, 1);
+    f   = pl_formant_create(PL_FFT, 1);
+    if (refEnv == NULL || refPeak == NULL || ref == NULL || f == NULL) {
+        report("P7b", 0, "Allokation fehlgeschlagen");
+        goto done;
+    }
+
+    pl_formant_estimate(ref, 0, sp.mag);
+    memcpy(refEnv, pl_formant_envelope(ref, 0),
+           (size_t)nBins * sizeof(float));
+    memcpy(refPeak, pl_formant_peak_envelope(ref, 0),
+           (size_t)nBins * sizeof(float));
+
+    for (i = 0; i < 4; i++) {
+        float v = variants[i];
+        const char* name = vNames[i];
+        char detail[256];
+        int ok;
+
+        if (i == 2)
+            v = (float)NAN;
+        pl_formant_set_f0(f, v);
+        pl_formant_estimate(f, 0, sp.mag);
+        ok = memcmp(pl_formant_envelope(f, 0), refEnv,
+                    (size_t)nBins * sizeof(float)) == 0
+             && memcmp(pl_formant_peak_envelope(f, 0), refPeak,
+                       (size_t)nBins * sizeof(float)) == 0;
+        snprintf(detail, sizeof(detail),
+                 "f0 = %s: env/peakEnv bit-identisch zur festen Geometrie",
+                 name);
+        report("P7b Fallback", ok, detail);
+    }
+
+    pl_formant_set_f0(f, 400.0f);
+    pl_formant_reset(f);
+    {
+        char detail[256];
+
+        snprintf(detail, sizeof(detail),
+                 "nach reset: f0 %.1f (Soll 0), lifter %d (Soll 256), "
+                 "peakWin %d (Soll 6)",
+                 (double)pl_formant_get_f0(f), pl_formant_lifter_len(f),
+                 pl_formant_peak_win(f));
+        report("P7b Reset",
+               pl_formant_get_f0(f) == 0.0f
+               && pl_formant_lifter_len(f) == 256
+               && pl_formant_peak_win(f) == 6, detail);
+    }
+
+done:
+    pl_formant_destroy(&ref);
+    pl_formant_destroy(&f);
+    free(refEnv);
+    free(refPeak);
+    fo_spec_free(&sp);
+}
+
+/* Naives Max-Filter (Referenz fuer P7c). */
+static float fo_p7_naive_max(const float* mag, int n2, int W, int k)
+{
+    int j, lo = k - W, hi = k + W;
+    float mx = 0.0f;
+
+    if (lo < 0)
+        lo = 0;
+    if (hi > n2)
+        hi = n2;
+    for (j = lo; j <= hi; j++) {
+        if (mag[j] > mx)
+            mx = mag[j];
+    }
+    return mx;
+}
+
+/* P7c: O(N)-Deque-Max-Filter bit-identisch zum naiven Fenster. */
+static void fo_check_deque_identity(void)
+{
+    static const float pitches[3] = { 0.0f, 392.0f, 880.0f };
+    const int n2 = PL_FFT / 2;
+    PL_Formant* f;
+    float* mag;
+    int k, pi;
+
+    f = pl_formant_create(PL_FFT, 1);
+    mag = (float*)malloc((size_t)(n2 + 1) * sizeof(float));
+    if (f == NULL || mag == NULL) {
+        report("P7c", 0, "Allokation fehlgeschlagen");
+        pl_formant_destroy(&f);
+        free(mag);
+        return;
+    }
+
+    for (k = 0; k <= n2; k++) {
+        if ((k % 17) == 0)
+            mag[k] = (float)NAN;
+        else if ((k % 13) == 0)
+            mag[k] = -1.0f * (float)(k % 7 + 1);
+        else if ((k % 11) == 0)
+            mag[k] = 0.0f;
+        else
+            mag[k] = 0.001f * (float)k + 0.5f * sinf(0.37f * (float)k);
+    }
+
+    for (pi = 0; pi < 3; pi++) {
+        const float* pe;
+        int usedW, mismatches = 0;
+        char detail[256];
+
+        pl_formant_set_f0(f, pitches[pi]);
+        pl_formant_estimate(f, 0, mag);
+        pe = pl_formant_peak_envelope(f, 0);
+        usedW = pl_formant_peak_win(f);
+        for (k = 0; k <= n2; k++) {
+            const float naive = fo_p7_naive_max(mag, n2, usedW, k);
+
+            if (pe[k] != naive)
+                mismatches++;
+        }
+        snprintf(detail, sizeof(detail),
+                 "f0 %.0f Hz (W %d): %d Bit-Abweichungen (Soll 0)",
+                 (double)pitches[pi], usedW, mismatches);
+        report("P7c Deque", mismatches == 0, detail);
+    }
+
+    pl_formant_destroy(&f);
+    free(mag);
+}
+
+/* Render mit f0-Verlauf (uebt den Geometrie-Schnellpfad im Audio-Pfad). */
+static void fo_render_adaptive(void* h, float* out, long n, const float* in,
+                               float factor, float f0a, float f0b)
+{
+    float inb[PL_FRAME], outb[PL_FRAME];
+    long t = 0;
+
+    while (t < n) {
+        const long remain = n - t;
+        const int  m = (remain < PL_FRAME) ? (int)remain : PL_FRAME;
+        const float f0 = f0a + (f0b - f0a)
+                       * (float)((double)t / (double)n);
+        int i;
+
+        for (i = 0; i < m; i++)
+            inb[i] = in[t + i];
+        sparta_pitchShift_setDetectedF0(h, f0);
+        sparta_pitchShift_apply(h, factor, m, inb, outb);
+        for (i = 0; i < m; i++)
+            out[t + i] = outb[i];
+        t += m;
+    }
+}
+
+/* P7d: Vocoder-Formant-Preserve bei G4 (392 Hz) mit f0-Zufuhr. */
+static void fo_check_vocoder_adaptive(void)
+{
+    static const FO_Sig g4 = { "P7d G4", 392.0, 700.0, 1200.0, 100.0,
+                               5000.0, 0.30 };
+    static const double semis[2] = { -12.0, -7.0 };
+    const long n = (long)(FO_DUR_SEC * (double)PL_SR);
+    float* in = NULL;
+    float* out1 = NULL;
+    float* out2 = NULL;
+    int s;
+
+    in   = (float*)malloc((size_t)n * sizeof(float));
+    out1 = (float*)malloc((size_t)n * sizeof(float));
+    out2 = (float*)malloc((size_t)n * sizeof(float));
+    if (in == NULL || out1 == NULL || out2 == NULL) {
+        report("P7d", 0, "Allokation fehlgeschlagen");
+        goto done;
+    }
+    fo_build(in, n, &g4);
+
+    for (s = 0; s < 2; s++) {
+        const double factor = pow(2.0, semis[s] / 12.0);
+        void* h1 = make_engine_mode(SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+        void* h2 = make_engine_mode(SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+        char detail[256];
+
+        if (h1 == NULL || h2 == NULL) {
+            report("P7d", 0, "Engine-Allokation fehlgeschlagen");
+            if (h1 != NULL)
+                sparta_pitchShift_destroy(&h1);
+            if (h2 != NULL)
+                sparta_pitchShift_destroy(&h2);
+            continue;
+        }
+        sparta_pitchShift_setDetectedF0(h1, 392.0f);
+        sparta_pitchShift_setDetectedF0(h2, 392.0f);
+        sparta_pitchShift_resetFactor(h1, (float)factor);
+        sparta_pitchShift_resetFactor(h2, (float)factor);
+
+        pl_rt_guard_reset();
+        if (pl_rt_guard_mechanism_available()) {
+            snprintf(detail, sizeof(detail), "P7d %.0f HT", semis[s]);
+            pl_rt_guard_enter(detail);
+        }
+        fo_render_adaptive(h1, out1, n, in, (float)factor, 380.0f, 404.0f);
+        fo_render_adaptive(h2, out2, n, in, (float)factor, 380.0f, 404.0f);
+        if (pl_rt_guard_mechanism_available()) {
+            pl_rt_guard_exit();
+            snprintf(detail, sizeof(detail),
+                     "%.0f HT: %d Allokationen/Locks im Audio-Pfad",
+                     semis[s], pl_rt_guard_violation_count());
+            report("P7d RT-Guard",
+                   pl_rt_guard_violation_count() == 0, detail);
+        }
+
+        {
+            int finite = 1;
+            double sum = 0.0;
+            long i;
+
+            for (i = 0; i < n; i++) {
+                if (!isfinite(out1[i]))
+                    finite = 0;
+                sum += (double)out1[i] * (double)out1[i];
+            }
+            snprintf(detail, sizeof(detail),
+                     "%.0f HT: endlich=%d, RMS %.4f",
+                     semis[s], finite, sqrt(sum / (double)n));
+            report("P7d Signal",
+                   finite && sqrt(sum / (double)n) > 1.0e-5
+                   && sqrt(sum / (double)n) < 1.0, detail);
+        }
+
+        snprintf(detail, sizeof(detail),
+                 "%.0f HT: zwei Laeufe byte-gleich", semis[s]);
+        report("P7d Determinismus",
+               memcmp(out1, out2, (size_t)n * sizeof(float)) == 0, detail);
+
+        if (s == 0) {
+            FO_Spec spec;
+            const long off = (long)(FO_SETTLE_SEC * (double)PL_SR);
+
+            if (fo_spec_init(&spec, PL_FFT)) {
+                double sharp;
+
+                fo_spec_mag(&spec, out1 + off);
+                sharp = fo_sharpness(spec.mag, PL_FFT, &g4, factor);
+                snprintf(detail, sizeof(detail),
+                         "-12 HT: Teilton-Schaerfe M5 %.2f dB (Soll >= 18)",
+                         sharp);
+                report("P7d M5", sharp >= 18.0, detail);
+                fo_spec_free(&spec);
+            }
+        }
+
+
+        sparta_pitchShift_destroy(&h1);
+        sparta_pitchShift_destroy(&h2);
+
+        /* reset muss f0 auf 0 setzen. Isolierter Test mit zwei FRISCHEN
+         * Engines: nur A erhielt vor dem Reset einen Grundton. Ist der Reset
+         * sauber, rendern beide identisch (feste Geometrie). */
+        {
+            void* hA = make_engine_mode(SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+            void* hB = make_engine_mode(SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+
+            if (hA != NULL && hB != NULL) {
+                sparta_pitchShift_setDetectedF0(hA, 392.0f);
+                sparta_pitchShift_reset(hA);
+                sparta_pitchShift_reset(hB);
+                sparta_pitchShift_resetFactor(hA, (float)factor);
+                sparta_pitchShift_resetFactor(hB, (float)factor);
+                fo_render(hA, out1, n, in, (float)factor);
+                fo_render(hB, out2, n, in, (float)factor);
+                snprintf(detail, sizeof(detail),
+                         "%.0f HT: reset loescht f0 (frisch A mit, B ohne "
+                         "Grundton identisch)", semis[s]);
+                report("P7d Reset",
+                       memcmp(out1, out2, (size_t)n * sizeof(float)) == 0,
+                       detail);
+            }
+            if (hA != NULL)
+                sparta_pitchShift_destroy(&hA);
+            if (hB != NULL)
+                sparta_pitchShift_destroy(&hB);
+        }
+    }
+
+done:
+    free(in);
+    free(out1);
+    free(out2);
+}
+
 int main(void)
 {
     static const FO_Sig c1 = { "Vokal C3, Formanten 700 / 1200 Hz",
@@ -1294,6 +1734,12 @@ int main(void)
     fo_check_sharpness();
     fo_check_stability();
     fo_check_bass_fullness();
+
+    printf("\n--- WP-90b P7: pitch-adaptives Cepstrum ---\n");
+    fo_check_adaptive_smoothness();
+    fo_check_fallback_identity();
+    fo_check_deque_identity();
+    fo_check_vocoder_adaptive();
 
     printf("\nSUMMARY: %d Fehlschlag/Fehlschlaege "
            "(Messwerte siehe Tabellen oben)\n", g_fail);

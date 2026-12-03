@@ -1603,6 +1603,15 @@ int sparta_pitchShift_getFormantMode(void* hSmb)
     return h->formantMode;
 }
 
+void sparta_pitchShift_setDetectedF0(void* hSmb, float f0Hz)
+{
+    sparta_pitchShift_data *h = (sparta_pitchShift_data*)(hSmb);
+
+    if (h == NULL || h->formant == NULL)
+        return;
+    pl_formant_set_f0(h->formant, f0Hz);
+}
+
 double sparta_pitchShift_debug_maxAbsSumPhase(void* hSmb)
 {
     sparta_pitchShift_data *h = (sparta_pitchShift_data*)(hSmb);
@@ -1747,4 +1756,8 @@ void sparta_pitchShift_reset(void* hSmb)
     }
     h->lastPeakCount = 0;
     h->lastTransientCount = 0;
+    /* WP-90b: Reaktivierte Stimmen starten mit fester Geometrie, bis der
+     * naechste aktive Frame einen Grundton liefert. */
+    if (h->formant != NULL)
+        pl_formant_set_f0(h->formant, 0.0f);
 }

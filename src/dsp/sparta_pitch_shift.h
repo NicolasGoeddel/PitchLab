@@ -371,6 +371,13 @@ void sparta_pitchShift_setFormantMode(void* hSmb, int mode);
 int sparta_pitchShift_getFormantMode(void* hSmb);
 
 /**
+ * Uebergibt der internen Cepstrum-Formant-Stufe den erkannten Grundton f0
+ * in Hz (WP-90b). Werte <= 0 aktivieren die feste Geometrie (Fallback).
+ * Allokationsfrei, im Audio-Thread aufrufbar; bei FORMANT_IGNORE ohne Wirkung.
+ */
+void sparta_pitchShift_setDetectedF0(void* hSmb, float f0Hz);
+
+/**
  * Paket F: Optionale Ausgangsspektrum-Bandmaske (Post-Shift-Crossover).
  *   0 = AUS (bit-identisch zum bisherigen Phase Vocoder)
  *   1 = Tiefpass (1.0 bis fLoHz, Raised-Cosine-Flanke bis fHiHz, 0.0 darueber)

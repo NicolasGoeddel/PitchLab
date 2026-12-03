@@ -2851,6 +2851,13 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                                   1, PL_POLY_FRAME_SIZE);
                     }
                 } else {
+                    /* WP-90b: erkannten Grundton an die Cepstrum-Formant-Stufe
+                     * geben (pitch-adaptive Geometrie). 0,0 bei unvoiced ->
+                     * bit-identische feste Geometrie. */
+                    sparta_pitchShift_setDetectedF0(
+                        vo->engine,
+                        (eng->detVoiced && eng->detF0 > 0.0f)
+                            ? eng->detF0 : 0.0f);
                     sparta_pitchShift_apply(vo->engine, vo->factor,
                                             PL_POLY_FRAME_SIZE,
                                             (float*)voiceIn,

@@ -503,6 +503,11 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
                     ensureCepFormant(sr);
                     if (cepFormant_ != nullptr)
                     {
+                        /* WP-90b: keep the drawn cepstrum envelope 1:1 in
+                         * step with the DSP engine on high vocals. */
+                        pl_formant_set_f0(cepFormant_,
+                                          (ui.voiced != 0 && ui.f0 > 0.0f)
+                                              ? ui.f0 : 0.0f);
                         pl_formant_estimate(cepFormant_, 0, magIn);
                         const float* env = pl_formant_envelope(cepFormant_, 0);
                         if (env != nullptr)

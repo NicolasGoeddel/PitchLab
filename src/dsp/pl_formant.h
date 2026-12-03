@@ -119,6 +119,23 @@ extern "C" {
 #define PL_FORMANT_PEAK_WIN_HZ      ( 6.0f * 48000.0f / 4096.0f )
 
 /**
+ * Pitch-adaptive Cepstrum-Geometrie (WP-90b):
+ * Bei Grundtoenen oberhalb ~140 Hz sind die Teilton-Luecken breiter als
+ * +-70,3 Hz und die Periode kuerzer als 5,33 ms. Lifter und Max-Filter
+ * folgen dann automatisch dem Grundton f0:
+ *   lifterSec = clamp(min(PL_FORMANT_LIFTER_TIME_SEC, 0.75 / f0),
+ *                     PL_FORMANT_ADAPT_LIFTER_MIN_SEC, ...)
+ *   peakWinHz = clamp(max(PL_FORMANT_PEAK_WIN_HZ, 0.55 * f0),
+ *                     ..., PL_FORMANT_ADAPT_PEAK_MAX_HZ)
+ * Fuer f0 <= 0 (unvoiced, Akkorde, ohne Detektor) und tiefe Stimmen
+ * (<= ~127 Hz) bleibt die feste Geometrie bit-identisch aktiv.
+ */
+#define PL_FORMANT_ADAPT_LIFTER_PERIOD   ( 0.75f )
+#define PL_FORMANT_ADAPT_LIFTER_MIN_SEC  ( 36.0f / 48000.0f )  /* 0.75 ms (~1 kHz) */
+#define PL_FORMANT_ADAPT_PEAK_RATIO      ( 0.55f )
+#define PL_FORMANT_ADAPT_PEAK_MAX_HZ     ( 500.0f )
+
+/**
  * Absolute Untergrenze eines Betrags vor dem Logarithmieren. 1e-12
  * entspricht -240 dBFS und liegt weit unter allem Hoerbaren; sie faengt
  * echte Nullen (Digitalstille) und Denormals ab, damit log() endlich bleibt.
@@ -231,6 +248,18 @@ int pl_formant_get_mode(const PL_Formant* f);
  * Allokationsfrei (lifterW ist auf N/2+1 vorallokiert); jeder Thread/Prepare.
  */
 void pl_formant_set_sample_rate(PL_Formant* f, float sampleRate);
+
+/**
+ * Setzt den erkannten Grundton f0 in Hz fuer die pitch-adaptive
+ * Cepstrum-Geometrie (WP-90b). Werte <= 0 oder nicht-endlich stellen die
+ * feste Geometrie (5,333 ms / +-70,3 Hz) wieder her.
+ * Allokationsfrei, deterministisch, im Audio-Thread aufrufbar (O(1) wenn
+ * lifterLen unveraendert bleibt).
+ */
+void pl_formant_set_f0(PL_Formant* f, float f0Hz);
+
+/** Zuletzt gesetzter Grundton in Hz (0.0f = feste Geometrie). */
+float pl_formant_get_f0(const PL_Formant* f);
 
 /** Effektive Lifter-Laenge in Samples (5,333 ms, begrenzt). Diagnose/Test. */
 int pl_formant_lifter_len(const PL_Formant* f);
