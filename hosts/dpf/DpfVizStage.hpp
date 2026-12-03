@@ -15,6 +15,7 @@
 #include "pl_instance.h"
 
 class DpfTelemetryBridge;
+struct PL_Formant;
 
 namespace pldpf {
 
@@ -86,6 +87,8 @@ private:
     void pushHistory(const PL_UiState& ui, float percRms, float a4);
     void ensureFft();
     void computeSpectra(DpfVizHost& host, const PL_UiState& ui);
+    void ensureCepFormant(double sr);
+    void cancelSplitDrag(DpfVizHost& host);
     void computeLpcEnvelopeDb(const float* k, int order, double sr,
                               float* outBinsDb);
     void rebuildTables(double sr);
@@ -171,6 +174,26 @@ private:
 
     /* Spectrum split drag. */
     bool splitDragging_ = false;
+
+    /* WP-89: UI-thread cepstrum formant envelope for the Phase Vocoder. The
+     * DSP engine uses pl_formant (not LPC) on the vocoder motor, so the
+     * analyzer runs the same estimator on the already-available FFT frame.
+     * Strictly UI-thread, zero audio CPU. */
+    PL_Formant* cepFormant_ = nullptr;
+    double      cepFormantSr_ = -1.0;
+    int         lastEnvMotor_ = -1;
+
+#if defined(PL_DPF_TEST_HOOKS) && PL_DPF_TEST_HOOKS
+public:
+    /* Headless test inspection hooks (no effect in the shipped build). */
+    bool   testIsSplitDragging() const { return splitDragging_; }
+    bool   testSrcEnvelopeVisible() const { return envelopeVisible(envSrcSm_); }
+    bool   testNnEnvelopeVisible() const { return nnSmInit_ && envelopeVisible(envNnSm_); }
+    const float* testEnvSrcSm() const { return envSrcSm_; }
+    const float* testSpecInSm() const { return specInSm_; }
+    static constexpr int testFftSize() { return kFftSize; }
+    static constexpr int testBins() { return kBins; }
+#endif
 };
 
 } // namespace pldpf

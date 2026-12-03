@@ -7,6 +7,7 @@
 #include "DpfUiStyle.hpp"
 #include "pl_chord_detect.h"
 #include "pl_fft.h"
+#include "pl_formant.h"
 #include "pl_lpc.h"
 #include "pl_params.h"
 
@@ -152,6 +153,8 @@ DpfVizStage::~DpfVizStage()
 {
     if (rfft_ != nullptr)
         pl_rfft_destroy(&rfft_);
+    if (cepFormant_ != nullptr)
+        pl_formant_destroy(&cepFormant_);
     /* The GL context may already be gone when the UI object is destroyed;
      * leaking one small texture is safer than calling GL without a context. */
     tex_ = 0;
@@ -162,6 +165,33 @@ void DpfVizStage::setTab(int t)
     if (t < 0) t = 0;
     if (t >= TabCount) t = TabCount - 1;
     tab_ = t;
+}
+
+/* WP-89: release an open split-line host edit exactly once. Used both when
+ * the drag ends normally and when the line disappears (motor or tab change)
+ * mid-drag, so vizBeginEdit/vizEndEdit stay strictly paired. */
+void DpfVizStage::cancelSplitDrag(DpfVizHost& host)
+{
+    if (splitDragging_)
+    {
+        splitDragging_ = false;
+        host.vizEndEdit(PL_PARAM_MULTIRES_SPLIT_HZ);
+    }
+}
+
+/* WP-89: lazy UI-thread cepstrum estimator for the Phase Vocoder motor. */
+void DpfVizStage::ensureCepFormant(double sr)
+{
+    if (cepFormant_ == nullptr)
+    {
+        cepFormant_ = pl_formant_create(kFftSize, 1);
+        cepFormantSr_ = -1.0;
+    }
+    if (cepFormant_ != nullptr && sr != cepFormantSr_)
+    {
+        pl_formant_set_sample_rate(cepFormant_, static_cast<float>(sr));
+        cepFormantSr_ = sr;
+    }
 }
 
 void DpfVizStage::pushHistory(const PL_UiState& ui, float, float a4)
@@ -392,10 +422,16 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
         pl_rfft_forward(rfft_, fftOut_, specOut);
 
         const float norm = static_cast<float>(kFftSize) * 0.25f;
+        float magIn[kBins];
+        float magInMax = 0.0f;
         for (int b = 0; b < kBins; ++b)
         {
+            const float mIn = std::abs(specIn[b]);
+            magIn[b] = mIn;
+            if (mIn > magInMax)
+                magInMax = mIn;
             specInDb_[b] = static_cast<float>(20.0 * std::log10(
-                std::max(std::abs(specIn[b]) / norm, 1e-6f)));
+                std::max(mIn / norm, 1e-6f)));
             specOutDb_[b] = static_cast<float>(20.0 * std::log10(
                 std::max(std::abs(specOut[b]) / norm, 1e-6f)));
         }
@@ -416,14 +452,31 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
             }
         }
 
+        /* WP-89: the formant analyzer follows the active engine. The Phase
+         * Vocoder uses pl_formant (cepstrum), all other motors use LPC. A
+         * vocoder <-> non-vocoder switch invalidates the smoothers so the
+         * old curve never lingers. */
+        const int motor = static_cast<int>(
+            host.vizParam(PL_PARAM_ENGINE_MOTOR) + 0.5f);
+        const bool isVocoder = (motor == 0);
+        if (lastEnvMotor_ >= 0 && ((lastEnvMotor_ == 0) != isVocoder))
+        {
+            envSmoothInit_ = false;
+            nnSmInit_ = false;
+        }
+        lastEnvMotor_ = motor;
+
         /* Formant envelopes: only on the spectrum tab, only with a formant
-         * mode that actually produces LPC coefficients (PSOLA/WSOLA) and only
-         * while a pitched voice is actually present. WP-81g: in silence or on
-         * unvoiced noise the frozen last vowel shape used to be re-calibrated
-         * against the live noise floor and floated up and down; the curves now
-         * fade out instead. */
+         * mode that produces a curve, and only while a voice is actually
+         * active. WP-81g: in silence or on unvoiced noise the frozen last
+         * vowel shape used to be re-calibrated against the live noise floor
+         * and floated up and down; the curves now fade out instead. WP-89:
+         * requiring activeVoices > 0 also stops Src/NN floating as a ghost
+         * after all MIDI keys are released while the mic keeps singing. */
         bool envValid = false;
-        const bool voiceActive = (ui.voiced != 0) && (ui.f0 > 0.0f);
+        bool nnValid = false;
+        const bool voiceActive = (ui.voiced != 0) && (ui.f0 > 0.0f)
+                              && (ui.activeVoices > 0);
         if (tab_ == TabSpectrum)
         {
             const int fmode = static_cast<int>(
@@ -431,12 +484,42 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
             const int fmodel = static_cast<int>(
                 host.vizParam(PL_PARAM_FORMANT_MODEL) + 0.5f);
             /* WP-81f: The violet NN-k64 curve only exists for
-             * "Formant = Preserve" with an NN model > 0. Classic LPC must hide
-             * it immediately instead of freezing the last data. */
-            const bool nnCurveAllowed = (fmode == 1 && fmodel > 0);
+             * "Formant = Preserve" with an NN model > 0 on an LPC motor.
+             * Classic LPC / the vocoder must hide it immediately. */
+            const bool nnCurveAllowed = !isVocoder && (fmode == 1 && fmodel > 0);
             if (!nnCurveAllowed)
                 nnSmInit_ = false;
-            if (voiceActive && fmode != 0 && (showSrcK_ || showNnK_))
+
+            if (isVocoder)
+            {
+                /* Phase Vocoder: the engine runs the cepstrum formant stage,
+                 * not LPC. Estimate the same envelope on the UI thread from
+                 * the already-computed input frame (zero audio CPU). */
+                const bool cepActive = (fmode != 0) && showSrcK_
+                                     && (ui.activeVoices > 0)
+                                     && (magInMax / norm > 1.0e-4f);
+                if (cepActive)
+                {
+                    ensureCepFormant(sr);
+                    if (cepFormant_ != nullptr)
+                    {
+                        pl_formant_estimate(cepFormant_, 0, magIn);
+                        const float* env = pl_formant_envelope(cepFormant_, 0);
+                        if (env != nullptr)
+                        {
+                            for (int b = 0; b < kBins; ++b)
+                            {
+                                const float db = static_cast<float>(
+                                    20.0 * std::log10(
+                                        std::max(env[b] / norm, 1e-6f)));
+                                envSrcRawDb_[b] = clampf(db, kDbMin, kDbMax);
+                            }
+                            envValid = true;
+                        }
+                    }
+                }
+            }
+            else if (voiceActive && fmode != 0 && (showSrcK_ || showNnK_))
             {
                 float srcK[64] = {};
                 float nnK[64] = {};
@@ -444,7 +527,6 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
                 const int nk = tel->getFormantDiag(srcK, nnK, 64, &factor);
                 if (nk > 0)
                 {
-                    bool nnValid = false;
                     if (nnCurveAllowed)
                     {
                         for (int i = 0; i < nk && i < 64; ++i)
@@ -485,42 +567,46 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
                     }
 
                     envValid = true;
-                    if (!envSmoothInit_)
-                    {
-                        std::memcpy(envSrcSm_, envSrcRawDb_, sizeof(envSrcSm_));
-                        envSmoothInit_ = true;
-                    }
-                    else
-                    {
-                        for (int b = 0; b < kBins; ++b)
-                            envSrcSm_[b] += (envSrcRawDb_[b] - envSrcSm_[b])
-                                          * alpha;
-                    }
-                    if (nnValid)
-                    {
-                        if (!nnSmInit_)
-                        {
-                            std::memcpy(envNnSm_, envNnRawDb_,
-                                        sizeof(envNnSm_));
-                            nnSmInit_ = true;
-                        }
-                        else
-                        {
-                            for (int b = 0; b < kBins; ++b)
-                                envNnSm_[b] += (envNnRawDb_[b] - envNnSm_[b])
-                                             * alpha;
-                        }
-                    }
+                }
+            }
+
+            if (envValid)
+            {
+                if (!envSmoothInit_)
+                {
+                    std::memcpy(envSrcSm_, envSrcRawDb_, sizeof(envSrcSm_));
+                    envSmoothInit_ = true;
+                }
+                else
+                {
+                    for (int b = 0; b < kBins; ++b)
+                        envSrcSm_[b] += (envSrcRawDb_[b] - envSrcSm_[b])
+                                      * alpha;
+                }
+            }
+            if (nnValid)
+            {
+                if (!nnSmInit_)
+                {
+                    std::memcpy(envNnSm_, envNnRawDb_, sizeof(envNnSm_));
+                    nnSmInit_ = true;
+                }
+                else
+                {
+                    for (int b = 0; b < kBins; ++b)
+                        envNnSm_[b] += (envNnRawDb_[b] - envNnSm_[b]) * alpha;
                 }
             }
         }
         if (!envValid)
         {
             for (int b = 0; b < kBins; ++b)
-            {
                 envSrcSm_[b] += (kDbMin - envSrcSm_[b]) * alpha;
+        }
+        if (!nnValid)
+        {
+            for (int b = 0; b < kBins; ++b)
                 envNnSm_[b] += (kDbMin - envNnSm_[b]) * alpha;
-            }
         }
     }
     else if (!curvesAtFloor_ && now - lastAudioTime_ > 0.10)
@@ -705,15 +791,22 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
         const char* const bins[3] = { "Off", "Collisions", "All Bins" };
         const float binsW = narrow ? 150.0f : 210.0f;
         const float binsLabelW = textWidth("FFT Bins:", 10.0f, monoFont()) + 6.0f;
-        const char* const legend[4] = { "In", "Out", "Src-k64", "NN-k64" };
+        const int motor = static_cast<int>(
+            host.vizParam(PL_PARAM_ENGINE_MOTOR) + 0.5f);
+        const bool isVocoder = (motor == 0);
+        const char* const legend[4] = { "In", "Out",
+                                        isVocoder ? "Cepstrum" : "Src-k64",
+                                        "NN-k64" };
         ImU32 legendCol[4] = { t.blue, t.emerald, t.cyan, t.violet };
         const int fmode = static_cast<int>(
             host.vizParam(PL_PARAM_FORMANT_MODE) + 0.5f);
         const int fmodel = static_cast<int>(
             host.vizParam(PL_PARAM_FORMANT_MODEL) + 0.5f);
-        /* WP-81f: keep the pill clickable and its layout stable, but mute it
-         * when the classic LPC path has no NN curve. */
-        if (!(fmode == 1 && fmodel > 0))
+        /* WP-81f / WP-89: keep the pills clickable and their layout stable,
+         * but mute the curves that cannot be produced in the current mode. */
+        if (fmode == 0)
+            legendCol[2] = ac(t.cyan, 0.35f);
+        if (isVocoder || !(fmode == 1 && fmodel > 0))
             legendCol[3] = ac(t.violet, 0.35f);
         float legendW = 0.0f;
         for (int i = 0; i < 4; ++i)
@@ -1227,6 +1320,8 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
     const double sr = std::max(8000.0, host.vizSampleRate());
 
     computeSpectra(host, ui);
+    const int motor = static_cast<int>(
+        host.vizParam(PL_PARAM_ENGINE_MOTOR) + 0.5f);
 
     const Rect r { pos.x + 42.0f, pos.y + 14.0f, size.x - 42.0f - 18.0f,
                    size.y - 14.0f - 40.0f };
@@ -1268,7 +1363,6 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
             }
         }
 
-        const int motor = static_cast<int>(host.vizParam(PL_PARAM_ENGINE_MOTOR) + 0.5f);
         int nActive = nfft;
         if (motor == 4)
         {
@@ -1323,7 +1417,7 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
                 drawSpectrumCurve(dl, envSrcSm_, specCurveBin0_,
                                   specCurveBin1_, specCurveFrac_, r,
                                   ac(t.textSecond, 0.85f), 1.3f, false);
-            if (showNnK_ && nnSmInit_ && fmode == 1 && fmodel > 0
+            if (showNnK_ && nnSmInit_ && motor != 0 && fmode == 1 && fmodel > 0
                 && envelopeVisible(envNnSm_))
                 drawSpectrumCurve(dl, envNnSm_, specCurveBin0_,
                                   specCurveBin1_, specCurveFrac_, r,
@@ -1331,8 +1425,10 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         }
     }
 
-    /* Draggable Multi-Res split line. */
-    const int motor = static_cast<int>(host.vizParam(PL_PARAM_ENGINE_MOTOR) + 0.5f);
+    /* Draggable Multi-Res split line. WP-89: ImGui::InvisibleButton never
+     * calls MarkItemEdited(), so IsItemDeactivatedAfterEdit() can never fire.
+     * The drag therefore ends on release (item inactive / mouse up), and every
+     * exit path releases the host edit gesture exactly once. */
     if (motor == 4)
     {
         const float split = host.vizParam(PL_PARAM_MULTIRES_SPLIT_HZ);
@@ -1348,41 +1444,40 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         ImGui::PushID("splitLine");
         ImGui::SetCursorScreenPos(ImVec2(x - 8.0f, r.y));
         ImGui::InvisibleButton("##split", ImVec2(16.0f, r.h));
-        const bool hovered = ImGui::IsItemHovered();
-        const bool active  = ImGui::IsItemActive();
-        if (ImGui::IsItemActivated())
+        const bool hovered   = ImGui::IsItemHovered();
+        const bool active    = ImGui::IsItemActive();
+        const bool mouseDown = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+        if (hovered || active || splitDragging_)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        if (ImGui::IsItemActivated() && !splitDragging_)
         {
             splitDragging_ = true;
             host.vizBeginEdit(PL_PARAM_MULTIRES_SPLIT_HZ);
         }
-        if (ImGui::IsItemDeactivatedAfterEdit())
+        if (splitDragging_)
         {
-            splitDragging_ = false;
-            host.vizEndEdit(PL_PARAM_MULTIRES_SPLIT_HZ);
+            if (!active || !mouseDown || ImGui::IsItemDeactivated())
+            {
+                cancelSplitDrag(host);
+            }
+            else
+            {
+                const float mx = ImGui::GetIO().MousePos.x;
+                const float hz = xToFreq(mx, r);
+                host.vizSetParam(PL_PARAM_MULTIRES_SPLIT_HZ,
+                                 clampf(hz, 400.0f, 4000.0f));
+            }
         }
         ImGui::PopID();
 
-        if (hovered && ImGui::IsMouseDown(ImGuiMouseButton_Left) && active)
-        {
-            const float mx = ImGui::GetIO().MousePos.x;
-            const float hz = xToFreq(mx, r);
-            host.vizSetParam(PL_PARAM_MULTIRES_SPLIT_HZ,
-                             clampf(hz, 400.0f, 4000.0f));
-        }
-        if (splitDragging_)
-        {
-            const float mx = ImGui::GetIO().MousePos.x;
-            const float hz = xToFreq(mx, r);
-            host.vizSetParam(PL_PARAM_MULTIRES_SPLIT_HZ,
-                             clampf(hz, 400.0f, 4000.0f));
-        }
-
         char txt[64];
         std::snprintf(txt, sizeof(txt), "Split %.0f Hz (drag)", split);
-        const float tw = textWidth(txt, 10.5f, monoFont());
         badge(dl, ImVec2(x + 8.0f, r.y + r.h - 22.0f), txt, t.cyan,
               ac(t.cyan, 0.14f), ac(t.cyan, 0.55f), 17.0f);
-        (void)tw;
+    }
+    else
+    {
+        cancelSplitDrag(host);
     }
 
     /* Bottom axis + HUD. */
@@ -1743,6 +1838,11 @@ void DpfVizStage::draw(DpfVizHost& host, ImVec2 pos, ImVec2 size, float dt)
     const Theme& t = theme();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     lastDt_ = dt;
+
+    /* WP-89: leaving the spectrum tab mid-drag must not leave the host edit
+     * gesture open or the split line stuck to the cursor. */
+    if (tab_ != TabSpectrum)
+        cancelSplitDrag(host);
 
     panel(dl, pos, ImVec2(pos.x + size.x, pos.y + size.y), t.bgPlugin, t.border,
           4.0f, 1.0f);

@@ -1356,6 +1356,44 @@ if(PL_WITH_DPF)
 
     pl_add_rt_guard(pl_dpf_adapter_test)
     add_test(NAME dpf_adapter COMMAND pl_dpf_adapter_test)
+
+    # -----------------------------------------------------------------------
+    # WP-89: Headless-Test des Spectrum & Formant-Analyzers. Nutzt einen
+    # echten ImGui-Kontext, aber KEIN Fenster, KEIN GL, KEIN X11/Xvfb:
+    # CreateContext -> NewFrame -> draw -> Render. Label "core" (siehe unten).
+    # -----------------------------------------------------------------------
+    find_package(OpenGL REQUIRED)
+    add_executable(pl_dpf_viz_test
+        dpf_viz_test.cpp
+        "${CMAKE_SOURCE_DIR}/hosts/dpf/DpfVizStage.cpp"
+        "${CMAKE_SOURCE_DIR}/hosts/dpf/DpfUiStyle.cpp"
+    )
+
+    target_compile_definitions(pl_dpf_viz_test PRIVATE
+        PL_DPF_TEST_HOOKS=1
+    )
+    # imgui.cpp is compiled by pl_imgui with IMGUI_DISABLE_OBSOLETE_FUNCTIONS
+    # (three legacy ImGuiIO clipboard pointer fields removed). The test TU
+    # must see the same struct layout so IMGUI_CHECKVERSION() passes in Debug
+    # /ASan builds. DpfUiStyle.cpp is intentionally left without it because it
+    # still uses the ImGuiCol_NavHighlight alias and only touches early IO
+    # fields that precede the legacy block.
+    set_source_files_properties(dpf_viz_test.cpp
+        PROPERTIES COMPILE_DEFINITIONS IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+    if(PL_ENABLE_FORMANT_NN)
+        target_compile_definitions(pl_dpf_viz_test PRIVATE
+            PL_ENABLE_FORMANT_NN=1)
+    endif()
+
+    target_include_directories(pl_dpf_viz_test PRIVATE
+        "${CMAKE_SOURCE_DIR}/hosts/dpf"
+    )
+
+    target_compile_options(pl_dpf_viz_test PRIVATE -Wall -Wextra)
+    target_link_libraries(pl_dpf_viz_test PRIVATE
+        pl_imgui pl_core OpenGL::GL m Threads::Threads)
+
+    add_test(NAME dpf_viz COMMAND pl_dpf_viz_test)
 endif()
 
 # ---------------------------------------------------------------------------

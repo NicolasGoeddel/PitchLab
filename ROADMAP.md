@@ -1183,6 +1183,7 @@ durch, statt zeitlich verschmiert zu werden.
 | High-Pitch- & Pfeif-Erkennung bis 4 kHz — WP-86 ⬜ | WP-86 | Oktavstabile Tonhöhenerkennung bis 4000 Hz (`Pitch Max` bis 4 kHz, verifiziert gegen die 3 Pfeif-WAVs), Default `1200 Hz` hält Gesangs-/Bass-Tests bit-identisch. |
 | MPE-Unterstützung (MIDI-In & MIDI-Out aller Stimmen) — WP-87 ⬜ | WP-87 | MPE-In (eigener weiter Pitch-Bend/CC74/Pressure pro Stimme) und optionaler MPE-Out für alle generierten Harmoniestimmen auf eigenen Member-Kanälen. |
 | SIMD-Performance (Mathe + Real-FFT) — WP-88 ✅️ | WP-88, WP-88a, WP-88b | Portable C11-SIMD-Kerne (SSE2 + Laufzeit-AVX2/FMA, kein `-march=native`) für `atan2f`/`sincosf`/`logf`/`expf` (`WP-88a`) und Stockham-Radix-4/2-`pl_rfft` (`WP-88b`) — deutliche CPU-Senkung für 8-Stimmen-Chöre bei Quantum 128; FFT 4,1–5,3× schneller, Gesamt-RMS/Peak der Goldens ≤ 2e-6 dB. |
+| DPF Spectrum & Formant UI-Polish — WP-89 ✅️ | WP-89 | Split-Linie (Multi-Res) löst beim Loslassen und klebt nicht am Cursor (`vizBeginEdit`/`vizEndEdit` 1:1, höchstens ein `vizSetParam` pro Frame, sauberer Abschluss bei Motor-/Tabwechsel); `Src-k64`/`NN-k64` blenden bei `activeVoices == 0` weich aus, auch wenn das Mikrofon weitersingt; im Phase Vocoder zeichnet der Analyzer die Cepstrum-Hülle per UI-Thread-`pl_formant_estimate()` auf der vorhandenen 2048er-FFT (0 % Audio-CPU, keine NN-Kurve). Neuer headless Test `dpf_viz` (V1–V3), 0 DSP-/Latenz-/Golden-Änderungen. |
 
 ## 6. Backlog/Später
 
@@ -1209,12 +1210,14 @@ durch, statt zeitlich verschmiert zu werden.
   ULP-Störung zwischen zwei Becken springt; sinnvoll wäre ein Median über
   mehrere unabhängige Läufe oder ein Stabilitätskriterium statt eines
   Einzelwerts.
-- **Cepstrum-Formanthülle im `Spectrum & Formant`-Analyzer (⬜, 2026-12-03):**
+- **Cepstrum-Formanthülle im `Spectrum & Formant`-Analyzer (✅️, umgesetzt in WP-89):**
   Wenn `Phase Vocoder` + `Formant` aktiv ist, bleiben `Src-k64`/`NN-k64` leer
   (kein LPC-Pfad). Auf dem UI-Thread lässt sich `pl_formant_estimate()` mit
   0 % Audio-CPU direkt auf der ohnehin berechneten 2048er-Eingangs-FFT
   mitrechnen (~29 µs/Frame dank `WP-88a`) und als Cepstrum-Hüllkurve im
-  Analyzer einzeichnen.
+  Analyzer einzeichnen. Umgesetzt in WP-89: Die Hülle läuft im Vocoder über
+  den bestehenden `envSrcSm_`-Glättungs-/Fade-Pfad, das Legenden-Pill heißt
+  dort `Cepstrum`; die NN-Kurve bleibt im Vocoder aus.
 
 **Performance (Reihenfolge: erst messen, dann optimieren):**
 
@@ -1338,3 +1341,4 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-86 | High-Pitch- & Pfeif-Erkennung bis 4 kHz | ⬜ | `pl_pitch_detect`, WP-62 |
 | WP-87 | MPE-Unterstützung (MIDI-In & MIDI-Out aller Stimmen) | ⬜ | `pl_midi`, Poly, WP-81 |
 | WP-88 | SIMD-Performance (Vektor-Mathe `88a` ✅, SIMD-Real-FFT `88b` ✅) | ✅ | `pl_fft`, Vocoder, Multi-Res |
+| WP-89 | DPF Spectrum & Formant UI-Polish (Split-Drag, activeVoices-Fade, Cepstrum im Vocoder) | ✅️ | DPF-UI, Analyzer |

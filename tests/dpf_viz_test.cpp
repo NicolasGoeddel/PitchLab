@@ -1,0 +1,625 @@
+/*
+ * PitchLab - headless DPF visualization tests (WP-89): V1..V3.
+ *
+ * The test drives DpfVizStage with a real Dear ImGui context but WITHOUT any
+ * window, OpenGL context, X11 connection or Xvfb display:
+ *   ImGui::CreateContext() -> NewFrame() -> stage.draw() -> End() -> Render().
+ * All hit-testing, smoothing and curve logic runs exactly as in the plugin.
+ *
+ * V1  Multi-Res split line: drag starts one host edit, moves at most once per
+ *     frame, ends on release, never follows the cursor afterwards, and is
+ *     cancelled cleanly when the motor or tab changes mid-drag.
+ * V2  Src-k64 / NN-k64 envelopes are visible while a voice is active and fade
+ *     to the floor when activeVoices drops to 0 (even while still singing).
+ * V3  Phase Vocoder (motor 0) shows the UI-thread cepstrum envelope, hides the
+ *     NN curve, tracks the formant peak and fades in silence / Ignore mode.
+ *
+ * Built only when PL_WITH_DPF=ON and PL_BUILD_TESTS=ON.
+ */
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include "imgui.h"
+
+#include "DpfTelemetryBridge.hpp"
+#include "DpfUiStyle.hpp"
+#include "DpfVizStage.hpp"
+#include "pl_instance.h"
+#include "pl_params.h"
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool ok, const char* what)
+{
+    if (ok)
+    {
+        std::printf("  PASS: %s\n", what);
+    }
+    else
+    {
+        std::printf("  FAIL: %s\n", what);
+        ++g_failures;
+    }
+}
+
+constexpr float kPi = 3.14159265358979323846f;
+constexpr float kFMin = 40.0f;
+constexpr float kFMax = 16000.0f;
+constexpr int   kBlock = 256;
+constexpr float kDt = 1.0f / 60.0f;
+
+/* Plot geometry of drawSpectrum() for the 1280x720 stage used here:
+ * content = (10,48), csize = (1260,662)
+ * r = { 10+42, 48+14, 1260-42-18, 662-14-40 } = { 52, 62, 1200, 608 }. */
+constexpr float kPlotX = 52.0f;
+constexpr float kPlotW = 1200.0f;
+constexpr float kPlotY = 62.0f;
+constexpr float kPlotH = 608.0f;
+
+float freqToX(float hz)
+{
+    hz = std::max(kFMin, std::min(kFMax, hz));
+    return kPlotX
+         + std::log(hz / kFMin) / std::log(kFMax / kFMin) * kPlotW;
+}
+
+float xToFreq(float x)
+{
+    const float t = std::max(0.0f, std::min(1.0f, (x - kPlotX) / kPlotW));
+    return kFMin * std::pow(kFMax / kFMin, t);
+}
+
+/* ------------------------------------------------------------------ */
+/*                             Mock host                              */
+/* ------------------------------------------------------------------ */
+struct MockHost : pldpf::DpfVizHost
+{
+    DpfTelemetryBridge bridge;
+    float params[PL_PARAM_COUNT] = {};
+    int   beginEdits[PL_PARAM_COUNT] = {};
+    int   endEdits[PL_PARAM_COUNT] = {};
+    int   setCount = 0;   /* vizSetParam calls in the current frame */
+    double sr = 48000.0;
+
+    MockHost()
+    {
+        for (int i = 0; i < PL_PARAM_COUNT; ++i)
+        {
+            const PL_ParamDesc* const d = pl_params_at(i);
+            params[i] = (d != nullptr) ? static_cast<float>(d->def) : 0.0f;
+        }
+        bridge.setUiVisible(true);
+        bridge.bind(nullptr);
+    }
+
+    const DpfTelemetryBridge* vizTelemetry() const override { return &bridge; }
+    double vizSampleRate() const override { return sr; }
+    float vizParam(int index) const override
+    {
+        return (index >= 0 && index < PL_PARAM_COUNT) ? params[index] : 0.0f;
+    }
+    void vizSetParam(int index, float value) override
+    {
+        if (index >= 0 && index < PL_PARAM_COUNT)
+            params[index] = value;
+        ++setCount;
+    }
+    void vizBeginEdit(int index) override
+    {
+        if (index >= 0 && index < PL_PARAM_COUNT)
+            ++beginEdits[index];
+    }
+    void vizEndEdit(int index) override
+    {
+        if (index >= 0 && index < PL_PARAM_COUNT)
+            ++endEdits[index];
+    }
+    void vizPreviewNote(int, bool) override {}
+};
+
+/* ------------------------------------------------------------------ */
+/*                         Headless ImGui rig                         */
+/* ------------------------------------------------------------------ */
+void renderFrame(pldpf::DpfVizStage& stage, pldpf::DpfVizHost& host,
+                 ImVec2 mouse, bool mouseDown, float dt)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    io.DeltaTime = dt;
+    io.MousePos = mouse;
+    io.MouseDown[0] = mouseDown;
+
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(1280.0f, 720.0f));
+    ImGui::Begin("##viztest", nullptr,
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize
+                 | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar
+                 | ImGuiWindowFlags_NoScrollWithMouse
+                 | ImGuiWindowFlags_NoSavedSettings);
+    stage.draw(host, ImVec2(0.0f, 0.0f), ImVec2(1280.0f, 720.0f), dt);
+    ImGui::End();
+    ImGui::Render();
+}
+
+/* ------------------------------------------------------------------ */
+/*        Real core instance bound to the telemetry bridge            */
+/* ------------------------------------------------------------------ */
+struct InstanceRig
+{
+    PL_Instance* inst = nullptr;
+    PL_ParamBlock block = {};
+    MockHost host;
+
+    InstanceRig()
+    {
+        for (int i = 0; i < PL_PARAM_COUNT; ++i)
+        {
+            const PL_ParamDesc* const d = pl_params_at(i);
+            block.value[i] = (d != nullptr) ? static_cast<float>(d->def) : 0.0f;
+        }
+        block.generation = 1u;
+
+        inst = pl_instance_create();
+        if (inst != nullptr)
+        {
+            const int rc = pl_instance_prepare(inst, 48000.0, kBlock, 2, 2,
+                                               &block);
+            if (rc != 0)
+            {
+                std::printf("  FAIL: pl_instance_prepare rc=%d\n", rc);
+                ++g_failures;
+            }
+            host.bridge.bind(inst);
+            host.bridge.setUiVisible(true);
+        }
+    }
+
+    ~InstanceRig()
+    {
+        if (inst != nullptr)
+            pl_instance_destroy(&inst);
+    }
+
+    void setParam(int id, float value)
+    {
+        block.value[id] = value;
+        host.params[id] = value;
+        if (inst != nullptr)
+            pl_instance_set_param(inst, static_cast<PL_ParamId>(id), value);
+    }
+
+    void service() { if (inst != nullptr) pl_instance_service(inst); }
+
+    void serviceN(int n) { for (int i = 0; i < n; ++i) service(); }
+
+    /* Run the control thread until every requested reconfigure is active
+     * (last-wish-wins requests are applied one category per service call). */
+    void forceReady()
+    {
+        if (inst == nullptr)
+            return;
+        for (int i = 0; i < 400 && pl_instance_reconfigure_pending(inst); ++i)
+            service();
+        serviceN(8);
+    }
+
+    void processBlock(const float* in, int n,
+                      const PL_MidiInEvent* events, int nEvents)
+    {
+        if (inst == nullptr)
+            return;
+        float outL[kBlock] = {};
+        float outR[kBlock] = {};
+        const float* ip[2] = { in, in };
+        float* op[2] = { outL, outR };
+        PL_MidiOutEvent outEvents[PL_INSTANCE_MAX_OUT_EVENTS];
+        int nOut = 0;
+        pl_instance_begin_block(inst, &block);
+        pl_instance_process(inst, ip, op, 2, 2, n, events, nEvents,
+                            outEvents, PL_INSTANCE_MAX_OUT_EVENTS, &nOut);
+        /* UI thread sees exactly the samples the audio path produced. */
+        host.bridge.pushAnalysis(in, outL, static_cast<uint32_t>(n));
+    }
+
+    PL_UiState ui()
+    {
+        PL_UiState u {};
+        if (inst != nullptr)
+            pl_instance_get_ui(inst, &u);
+        return u;
+    }
+};
+
+/* Additive vowel-like signal: harmonic series with a formant resonance and an
+ * optional high-frequency roll-off. Phase-continuous across blocks. */
+struct VowelSynth
+{
+    double phase = 0.0;
+
+    void fill(float* dst, int n, float f0, float formantHz, float formantBw,
+              float hiCutHz, float amp)
+    {
+        const int maxH = std::max(1, static_cast<int>(6000.0f / f0));
+        double sumA = 0.0;
+        for (int h = 1; h <= maxH; ++h)
+        {
+            const double f = static_cast<double>(h) * f0;
+            double a = (1.0 / h)
+                     / (1.0 + std::pow((f - formantHz) / formantBw, 2.0));
+            if (hiCutHz > 0.0f)
+                a *= std::exp(-std::pow(f / hiCutHz, 2.0));
+            sumA += a;
+        }
+        const double gain = (sumA > 1.0e-9) ? (amp / (0.5 * sumA)) : 0.0;
+        for (int i = 0; i < n; ++i)
+        {
+            const double t = phase + static_cast<double>(i) * f0 / 48000.0;
+            double s = 0.0;
+            for (int h = 1; h <= maxH; ++h)
+            {
+                const double f = static_cast<double>(h) * f0;
+                double a = (1.0 / h)
+                         / (1.0 + std::pow((f - formantHz) / formantBw, 2.0));
+                if (hiCutHz > 0.0f)
+                    a *= std::exp(-std::pow(f / hiCutHz, 2.0));
+                s += a * std::sin(2.0 * M_PI * t * h);
+            }
+            dst[i] = static_cast<float>(s * gain);
+        }
+        phase += static_cast<double>(n) * f0 / 48000.0;
+        phase -= std::floor(phase);
+    }
+};
+
+void pushBlocks(InstanceRig& rig, VowelSynth& synth, int blocks,
+                float f0, float formantHz, float formantBw, float hiCutHz,
+                float amp, const PL_MidiInEvent* firstEvents, int nFirstEvents)
+{
+    float in[kBlock];
+    for (int b = 0; b < blocks; ++b)
+    {
+        synth.fill(in, kBlock, f0, formantHz, formantBw, hiCutHz, amp);
+        rig.service();
+        const bool first = (b == 0);
+        rig.processBlock(in, kBlock, first ? firstEvents : nullptr,
+                         first ? nFirstEvents : 0);
+    }
+}
+
+int binForHz(float hz) { return static_cast<int>(std::lround(hz * 2048.0f / 48000.0f)); }
+
+float bandMax(const float* db, int b0, int b1)
+{
+    float m = -1.0e9f;
+    for (int b = std::max(0, b0); b <= b1 && b < 1025; ++b)
+        m = std::max(m, db[b]);
+    return m;
+}
+
+/* ------------------------------------------------------------------ */
+/* V1 - Multi-Res split line drag & release                          */
+/* ------------------------------------------------------------------ */
+void testV1SplitDrag()
+{
+    std::printf("V1 - Multi-Res Split-Linie: Drag/Release\n");
+
+    MockHost host;
+    host.params[PL_PARAM_ENGINE_MOTOR] = 4.0f;           /* Multi-Res */
+    host.params[PL_PARAM_MULTIRES_SPLIT_HZ] = 1200.0f;
+
+    pldpf::DpfVizStage stage;
+    stage.setTab(pldpf::DpfVizStage::TabSpectrum);
+
+    const int splitId = static_cast<int>(PL_PARAM_MULTIRES_SPLIT_HZ);
+    const float yMid = kPlotY + 0.5f * kPlotH;
+    const float x1200 = freqToX(1200.0f);
+    const float x2400 = freqToX(2400.0f);
+
+    check(std::fabs(xToFreq(x1200) - 1200.0f) < 25.0f,
+          "V1 Plot-Geometrie (1200 Hz) konsistent");
+
+    /* Establish layout. */
+    renderFrame(stage, host, ImVec2(4.0f, 4.0f), false, kDt);
+    check(host.beginEdits[splitId] == 0 && host.endEdits[splitId] == 0,
+          "V1 neutraler Frame ohne Edit-Geste");
+
+    /* Press on the line. */
+    host.setCount = 0;
+    renderFrame(stage, host, ImVec2(x1200, yMid), true, kDt);
+    check(stage.testIsSplitDragging(), "V1 Druck startet Drag");
+    check(host.beginEdits[splitId] == 1, "V1 vizBeginEdit genau einmal");
+    check(host.endEdits[splitId] == 0, "V1 kein vizEndEdit waehrend Druck");
+    check(host.setCount <= 1, "V1 hoechstens ein vizSetParam im Druckframe");
+
+    /* Drag toward 2400 Hz over five frames. */
+    bool atMostOneSet = true;
+    for (int i = 1; i <= 5; ++i)
+    {
+        const float x = x1200 + (x2400 - x1200) * (static_cast<float>(i) / 5.0f);
+        host.setCount = 0;
+        renderFrame(stage, host, ImVec2(x, yMid), true, kDt);
+        if (host.setCount > 1)
+            atMostOneSet = false;
+    }
+    check(atMostOneSet, "V1 hoechstens ein vizSetParam pro Drag-Frame");
+    check(host.params[splitId] >= 1800.0f && host.params[splitId] <= 3200.0f,
+          "V1 Split wandert in Richtung 2400 Hz");
+    check(host.beginEdits[splitId] == 1, "V1 keine zweite Edit-Geste im Drag");
+
+    /* Release. */
+    renderFrame(stage, host, ImVec2(x2400, yMid), false, kDt);
+    check(!stage.testIsSplitDragging(), "V1 Release beendet den Drag");
+    check(host.endEdits[splitId] == 1, "V1 vizEndEdit genau einmal nach Release");
+
+    /* The old bug: the line stuck to the cursor. */
+    const float splitAfterRelease = host.params[splitId];
+    for (int i = 0; i < 5; ++i)
+        renderFrame(stage, host, ImVec2(freqToX(500.0f), yMid), false, kDt);
+    check(host.params[splitId] == splitAfterRelease,
+          "V1 Linie folgt der Maus nach Release NICHT mehr");
+
+    /* Second drag, then switch motor 4 -> 0 mid-drag. */
+    const float xNow = freqToX(host.params[splitId]);
+    renderFrame(stage, host, ImVec2(xNow, yMid), true, kDt);
+    check(stage.testIsSplitDragging(), "V1 zweiter Drag startet");
+    check(host.beginEdits[splitId] == 2, "V1 zweites vizBeginEdit");
+    host.params[PL_PARAM_ENGINE_MOTOR] = 0.0f;
+    renderFrame(stage, host, ImVec2(xNow, yMid), true, kDt);
+    check(!stage.testIsSplitDragging(), "V1 Motorwechsel beendet den Drag");
+    check(host.endEdits[splitId] == 2, "V1 vizEndEdit nach Motorwechsel");
+    renderFrame(stage, host, ImVec2(xNow, yMid), false, kDt);
+
+    /* Third drag, then switch tab mid-drag. */
+    host.params[PL_PARAM_ENGINE_MOTOR] = 4.0f;
+    const float xNow2 = freqToX(host.params[splitId]);
+    renderFrame(stage, host, ImVec2(xNow2, yMid), false, kDt);
+    renderFrame(stage, host, ImVec2(xNow2, yMid), true, kDt);
+    check(stage.testIsSplitDragging(), "V1 dritter Drag startet");
+    check(host.beginEdits[splitId] == 3, "V1 drittes vizBeginEdit");
+    stage.setTab(pldpf::DpfVizStage::TabPitch);
+    renderFrame(stage, host, ImVec2(xNow2, yMid), true, kDt);
+    check(!stage.testIsSplitDragging(), "V1 Tabwechsel beendet den Drag");
+    check(host.endEdits[splitId] == 3, "V1 vizEndEdit nach Tabwechsel");
+    renderFrame(stage, host, ImVec2(xNow2, yMid), false, kDt);
+
+    check(host.beginEdits[splitId] == host.endEdits[splitId],
+          "V1 vizBeginEdit/vizEndEdit strikt 1:1");
+}
+
+/* ------------------------------------------------------------------ */
+/* V2 - Src/NN envelopes follow activeVoices                         */
+/* ------------------------------------------------------------------ */
+void testV2ActiveVoiceFade()
+{
+    std::printf("V2 - Src-k64/NN-k64 Fade bei activeVoices == 0\n");
+
+    InstanceRig rig;
+    rig.setParam(PL_PARAM_PITCH_SOURCE, 3.0f);   /* MIDI Poly */
+    rig.setParam(PL_PARAM_ENGINE_MOTOR, 3.0f);   /* WSOLA */
+    rig.setParam(PL_PARAM_FORMANT_MODE, 1.0f);   /* Preserve */
+    rig.setParam(PL_PARAM_FORMANT_MODEL, 1.0f);  /* Default NN */
+    rig.setParam(PL_PARAM_DRY_WET, 100.0f);
+    rig.forceReady();
+
+    VowelSynth synth;
+    PL_MidiInEvent noteOn {};
+    noteOn.sampleOffset = 0;
+    noteOn.type = PL_MIDIIN_NOTE_ON;
+    noteOn.channel = 1;
+    noteOn.note = 64;
+    noteOn.velocity = 100;
+
+    /* Let the freshly swapped engine settle before pressing a key. */
+    pushBlocks(rig, synth, 20, 220.0f, 750.0f, 150.0f, 0.0f, 0.18f,
+               nullptr, 0);
+    pushBlocks(rig, synth, 90, 220.0f, 750.0f, 150.0f, 0.0f, 0.18f,
+               &noteOn, 1);
+
+    PL_UiState ui = rig.ui();
+    check(ui.activeVoices >= 1, "V2 Stimme aktiv nach Note-On");
+    check(ui.voiced != 0 && ui.f0 > 150.0f && ui.f0 < 320.0f,
+          "V2 Detection: voiced ~220 Hz");
+
+    pldpf::DpfVizStage stage;
+    stage.setTab(pldpf::DpfVizStage::TabSpectrum);
+
+    for (int f = 0; f < 12; ++f)
+    {
+        pushBlocks(rig, synth, 4, 220.0f, 750.0f, 150.0f, 0.0f, 0.18f,
+                   nullptr, 0);
+        renderFrame(stage, rig.host, ImVec2(4.0f, 4.0f), false, kDt);
+    }
+    check(stage.testSrcEnvelopeVisible(), "V2 Src-k64 sichtbar bei aktiver Stimme");
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    check(stage.testNnEnvelopeVisible(), "V2 NN-k64 sichtbar bei aktiver Stimme");
+#endif
+
+    /* Release all notes while the mic keeps singing. */
+    PL_MidiInEvent noteOff {};
+    noteOff.sampleOffset = 0;
+    noteOff.type = PL_MIDIIN_NOTE_OFF;
+    noteOff.channel = 1;
+    noteOff.note = 64;
+
+    bool drained = false;
+    for (int b = 0; b < 400 && !drained; ++b)
+    {
+        pushBlocks(rig, synth, 1, 220.0f, 750.0f, 150.0f, 0.0f, 0.18f,
+                   (b == 0) ? &noteOff : nullptr, (b == 0) ? 1 : 0);
+        if (rig.ui().activeVoices == 0)
+            drained = true;
+    }
+    check(drained, "V2 alle Stimmen abgebaut (activeVoices == 0)");
+    ui = rig.ui();
+    check(ui.voiced != 0 && ui.f0 > 0.0f,
+          "V2 Mikrofon singt weiter (voiced != 0)");
+
+    for (int f = 0; f < 90; ++f)
+    {
+        pushBlocks(rig, synth, 4, 220.0f, 750.0f, 150.0f, 0.0f, 0.18f,
+                   nullptr, 0);
+        renderFrame(stage, rig.host, ImVec2(4.0f, 4.0f), false, kDt);
+    }
+    check(!stage.testSrcEnvelopeVisible(),
+          "V2 Src-k64 weich auf den Boden ausgeblendet");
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    check(!stage.testNnEnvelopeVisible(),
+          "V2 NN-k64 weich auf den Boden ausgeblendet");
+#endif
+
+    /* FREE mode keeps exactly one voice and brings the curve back. */
+    rig.setParam(PL_PARAM_PITCH_SOURCE, 0.0f);
+    rig.forceReady();
+    for (int f = 0; f < 40; ++f)
+    {
+        pushBlocks(rig, synth, 4, 220.0f, 750.0f, 150.0f, 0.0f, 0.18f,
+                   nullptr, 0);
+        renderFrame(stage, rig.host, ImVec2(4.0f, 4.0f), false, kDt);
+    }
+    check(rig.ui().activeVoices >= 1, "V2 FREE-Modus: eine aktive Stimme");
+    check(stage.testSrcEnvelopeVisible(),
+          "V2 Src-k64 im FREE-Modus wieder sichtbar");
+}
+
+/* ------------------------------------------------------------------ */
+/* V3 - Phase Vocoder cepstrum envelope (UI thread)                  */
+/* ------------------------------------------------------------------ */
+void testV3VocoderCepstrum()
+{
+    std::printf("V3 - Phase-Vocoder Cepstrum-Huelle (UI-Thread)\n");
+
+    InstanceRig rig;
+    rig.setParam(PL_PARAM_PITCH_SOURCE, 0.0f);   /* FREE */
+    rig.setParam(PL_PARAM_ENGINE_MOTOR, 0.0f);   /* Phase Vocoder */
+    rig.setParam(PL_PARAM_FORMANT_MODE, 1.0f);   /* Preserve */
+    rig.setParam(PL_PARAM_FORMANT_MODEL, 1.0f);
+    rig.setParam(PL_PARAM_DRY_WET, 100.0f);
+    rig.forceReady();
+
+    VowelSynth synth;
+    pushBlocks(rig, synth, 60, 220.0f, 800.0f, 150.0f, 4200.0f, 0.18f,
+               nullptr, 0);
+    check(rig.ui().activeVoices >= 1, "V3 FREE-Modus: aktive Stimme");
+
+    pldpf::DpfVizStage stage;
+    stage.setTab(pldpf::DpfVizStage::TabSpectrum);
+
+    for (int f = 0; f < 12; ++f)
+    {
+        pushBlocks(rig, synth, 4, 220.0f, 800.0f, 150.0f, 4200.0f, 0.18f,
+                   nullptr, 0);
+        renderFrame(stage, rig.host, ImVec2(4.0f, 4.0f), false, kDt);
+    }
+
+    check(stage.testSrcEnvelopeVisible(), "V3 Cepstrum-Huelle sichtbar");
+    check(!stage.testNnEnvelopeVisible(), "V3 keine NN-Kurve im Vocoder");
+
+    const float* env = stage.testEnvSrcSm();
+    const float* spec = stage.testSpecInSm();
+    const int bLo = binForHz(600.0f);
+    const int bHi = binForHz(1000.0f);
+    const int bHighLo = binForHz(3500.0f);
+    const int bHighHi = binForHz(4500.0f);
+    const float envPeak = bandMax(env, bLo, bHi);
+    const float envHigh = bandMax(env, bHighLo, bHighHi);
+    const float specPeak = bandMax(spec, bLo, bHi);
+
+    std::printf("  (V3 envPeak %.1f dBFS, envHigh %.1f dBFS, specPeak %.1f dBFS)\n",
+                static_cast<double>(envPeak), static_cast<double>(envHigh),
+                static_cast<double>(specPeak));
+
+    check(std::isfinite(envPeak) && envPeak > -45.0f,
+          "V3 Formantspitze ~800 Hz endlich und > -45 dBFS");
+    check(envPeak - envHigh > 12.0f,
+          "V3 Formantspitze liegt > 12 dB ueber 4000 Hz");
+    check(std::fabs(envPeak - specPeak) <= 12.0f,
+          "V3 Cepstrum-Huelle folgt der Eingangsspitze (<= 12 dB)");
+
+    /* Remove / Flatten also runs the cepstrum estimator. */
+    rig.setParam(PL_PARAM_FORMANT_MODE, 2.0f);
+    rig.serviceN(4);
+    for (int f = 0; f < 10; ++f)
+    {
+        pushBlocks(rig, synth, 4, 220.0f, 800.0f, 150.0f, 4200.0f, 0.18f,
+                   nullptr, 0);
+        renderFrame(stage, rig.host, ImVec2(4.0f, 4.0f), false, kDt);
+    }
+    check(stage.testSrcEnvelopeVisible(), "V3 Remove: Cepstrum-Huelle sichtbar");
+
+    /* Ignore mode fades the envelope out. */
+    rig.setParam(PL_PARAM_FORMANT_MODE, 0.0f);
+    rig.serviceN(4);
+    for (int f = 0; f < 90; ++f)
+    {
+        pushBlocks(rig, synth, 4, 220.0f, 800.0f, 150.0f, 4200.0f, 0.18f,
+                   nullptr, 0);
+        renderFrame(stage, rig.host, ImVec2(4.0f, 4.0f), false, kDt);
+    }
+    check(!stage.testSrcEnvelopeVisible(), "V3 Ignore: Huelle ausgeblendet");
+
+    /* Preserve + silence fades the envelope out. */
+    rig.setParam(PL_PARAM_FORMANT_MODE, 1.0f);
+    rig.serviceN(4);
+    for (int f = 0; f < 90; ++f)
+    {
+        pushBlocks(rig, synth, 4, 220.0f, 800.0f, 150.0f, 4200.0f, 0.0f,
+                   nullptr, 0);
+        renderFrame(stage, rig.host, ImVec2(4.0f, 4.0f), false, kDt);
+    }
+    check(!stage.testSrcEnvelopeVisible(),
+          "V3 Stille: Huelle ausgeblendet (kein Geisterbild)");
+
+    /* MIDI Poly without a held note: activeVoices == 0, live signal. */
+    rig.setParam(PL_PARAM_PITCH_SOURCE, 3.0f);
+    rig.forceReady();
+    for (int f = 0; f < 90; ++f)
+    {
+        pushBlocks(rig, synth, 4, 220.0f, 800.0f, 150.0f, 4200.0f, 0.18f,
+                   nullptr, 0);
+        renderFrame(stage, rig.host, ImVec2(4.0f, 4.0f), false, kDt);
+    }
+    check(rig.ui().activeVoices == 0, "V3 MIDI Poly ohne Note: activeVoices == 0");
+    check(!stage.testSrcEnvelopeVisible(),
+          "V3 MIDI Poly ohne Note: Huelle ausgeblendet");
+}
+
+} // namespace
+
+int main()
+{
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1280.0f, 720.0f);
+    io.DeltaTime = kDt;
+    io.IniFilename = nullptr;
+    io.LogFilename = nullptr;
+
+    ImFont* const font = io.Fonts->AddFontDefault();
+    io.FontDefault = font;
+    unsigned char* pixels = nullptr;
+    int w = 0, h = 0;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+    pldpf::applyStyle();
+
+    std::printf("WP-89 DPF visualization tests (headless ImGui, no GL/X11)\n");
+
+    testV1SplitDrag();
+    testV2ActiveVoiceFade();
+    testV3VocoderCepstrum();
+
+    ImGui::DestroyContext();
+
+    if (g_failures != 0)
+    {
+        std::printf("%d check(s) FAILED\n", g_failures);
+        return 1;
+    }
+    std::printf("Alle WP-89 Viz-Checks erfolgreich\n");
+    return 0;
+}

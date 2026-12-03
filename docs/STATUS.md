@@ -8,6 +8,50 @@
 
 ---
 
+## Paket WP-89 — DPF Spectrum & Formant UI-Polish (2026-12-03) ✅️
+
+Umgesetzt gemäß [`PLAN_WP89_DPF_SPECTRUM_UI_POLISH.md`](PLAN_WP89_DPF_SPECTRUM_UI_POLISH.md)
+auf `feat/package-wp89-dpf-spectrum-polish`.
+
+**Was sich beim Bedienen/Hören ändert:** Drei reine Anzeige-/Bedienkorrekturen im
+`Spectrum & Formant`-Tab, ohne Änderung am Audio-Pfad, an Parametern, an der
+Latenz oder an den Audio-CPU-Kosten:
+
+1. **Split-Linie (Multi-Res):** Loslassen beendet den Drag zuverlässig; die
+   Linie klebt nicht mehr am Mauszeiger. Die Host-Edit-Geste ist strikt 1:1
+   (`vizBeginEdit`/`vizEndEdit`), `vizSetParam` läuft höchstens einmal pro
+   Frame. Tab- oder Motorwechsel mitten im Drag schließen die Geste sauber ab.
+2. **`Src-k64`/`NN-k64` bei `activeVoices == 0`:** Beide Kurven blenden weich
+   auf den Boden aus, auch wenn das Mikrofon weiter singt (`voiced != 0`,
+   `f0 > 0`). Kein eingefrorenes „Geister“-Vokalbild mehr.
+3. **Cepstrum-Hülle im Phase Vocoder:** Bei `Phase Vocoder` mit
+   `Formant = Preserve/Remove` läuft `pl_formant_estimate()` auf dem UI-Thread
+   auf der ohnehin berechneten 2048er-Eingangs-FFT (0 % Audio-CPU) und zeichnet
+   die Cepstrum-Hülle über den bestehenden Fade-Pfad. Das Legenden-Pill heißt
+   im Vocoder `Cepstrum`; die NN-Kurve bleibt dort aus.
+
+**Neuer headless Test `dpf_viz` (V1–V3):** echter ImGui-Kontext ohne Fenster,
+ohne GL, ohne X11/Xvfb (`ImGui::CreateContext()` → `NewFrame` → `draw` →
+`Render`), Mock-Host mit realer `DpfTelemetryBridge` an einer echten
+`PL_Instance`. 43 Checks, alle PASS:
+- V1: Split-Drag/Release, höchstens ein `vizSetParam` pro Frame, kein
+  Cursor-Kleben, saubere Abschlüsse bei Motor- und Tabwechsel.
+- V2: Stimme aktiv → beide Hüllen sichtbar; Note-Off bei weiterem Gesang →
+  beide Hüllen ausgeblendet; FREE → `Src-k64` wieder sichtbar.
+- V3: Cepstrum-Spitze ~800 Hz (`-18,3 dBFS`) endlich und > 12 dB über 4 kHz,
+  innerhalb 12 dB der Eingangsspitze (`-19,1 dBFS`); Remove sichtbar; Ignore,
+  Stille und `MIDI Poly` ohne Note blenden aus; keine NN-Kurve im Vocoder.
+
+**Verifikation:**
+- `cmake --build build-dpf` (`PL_WITH_JUCE=OFF`, `PL_WITH_DPF=ON`) **PASS**
+  (inkl. CLAP/LV2/VST3/Standalone).
+- `ctest -R "dpf_adapter|dpf_viz"` **PASS** (`dpf_adapter` 0,87 s,
+  `dpf_viz` 0,62 s); DPF-Adapter-Checks **DPF1–DPF13** unverändert.
+- ASan/UBSan (`build-dpf-asan`, Debug, `-O1`): `dpf_viz` **PASS** (1,60 s),
+  keine Sanitizer-Meldung.
+- `git diff -- tests/baseline/` **leer**; keine Änderung an `src/`,
+  `PitchLabDpfPlugin.cpp` oder `third_party/`. Keine Latenz-/Parameteränderung.
+
 ## Paket WP-88b — Eigene SIMD-Real-FFT (Stockham Radix-4/2) (2026-12-03) ✅️
 
 Umsetzung von [`PLAN_PACKAGE_WP88B_SIMD_RFFT.md`](PLAN_PACKAGE_WP88B_SIMD_RFFT.md)
