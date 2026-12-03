@@ -26,8 +26,18 @@ untersucht. Eine Neben-Energie-Invariante (`E(60 Hz..0,72·f0) / E(60 Hz..6 kHz)
 verwirft Vokal-/Bass-Oberton-Locks. Die Auswahl wirkt vor Oktav-/Median-/
 Glättungsstufe; bei `pitchMaxHz ≤ 1200` läuft kein Hochton-Code.
 
-**Synthetischer Test `high_pitch` (HP1–HP4, [`tests/high_pitch_test.c`](../tests/high_pitch_test.c),
-Label `core`, RT-Guard):** `265` Checks, `0` Fehler.
+**Live-Nachbesserung (2026-12-03, auf `1f5821e`):** Zwei reale Ausreißer aus
+Screenshots bei `pitchMaxHz=2638` behoben: (a) C6 (`1046,5 Hz`) rastete im
+12-kHz-Pfad gelegentlich auf `2*tau` (C5) ein; der Hochton-Zweig akzeptiert den
+echten C6 jetzt bei `subRatio < 0,06 && cH >= 0,88` (die unerreichbare
+`cH > confidence + 0,02`-Bedingung entfällt). (b) Ein leiser Atem-Tail nach
+tiefem G2 wurde im `!voiced`-Zweig sofort als C6 gewertet; jetzt gelten
+strengere Pfeif-Reinheit (`cH >= 0,88/0,90`), ein Leise-Tail-Schutz
+(`rH < 0,08·rmsSlow`) und eine 2-Frame-Bestätigung (`highPending`) beim Sprung
+aus tiefem Gesang. HP5/HP6 decken beide Fälle deterministisch ab.
+
+**Synthetischer Test `high_pitch` (HP1–HP6, [`tests/high_pitch_test.c`](../tests/high_pitch_test.c),
+Label `core`, RT-Guard):** `276` Checks, `0` Fehler.
 - HP1 Töne `1350/1800/2400/3100/3600/3950 Hz` (Sinus + Flötenklang
   H1+0,15·H2) bei `44,1/48/96 kHz`: `≥ 95 %` voiced und `±15 Cent`, `0`
   Oktavfehler, gültige MIDI-Noten bis `B7 (107)`.
@@ -38,6 +48,12 @@ Label `core`, RT-Guard):** `265` Checks, `0` Fehler.
 - HP3 `110/220/392 Hz` mit starken Obertönen + `41,2 Hz` E1-Bass bei
   `pitchMaxHz=4000`: `0` Fehlsprünge `> 1200 Hz`, Grundton `±20 Cent`.
 - HP4 `2800 Hz` (0,08) + `60 Hz` Rumpeln (0,12): hält `2800 Hz ±25 Cent`.
+- HP5 gehaltenes C6 (`1046,5 Hz`, Sinus + leichtes Rauschen) bei
+  `pitchMaxHz=2638`: `0` Frames `< 750 Hz` (kein C5-Ausreißer), `≥ 98 %`
+  innerhalb `±20 Cent`.
+- HP6 G2 (`98 Hz`) + 40 ms leiser Atem-Tail um C6 → echtes C6-Pfeifen
+  (`0,15`): `0` Sprünge `> 500 Hz` im Atem-Tail, danach Lock auf
+  `1046,5 Hz ±20 Cent`.
 
 **Real-WAV-Prüfstand (`tmp/verify_wp86_wavs.c`, echter `pl_pitch_detect`,
 `pitchMaxHz=4000`; Ground-Truth = kurzer 512-Sample-FFT-Peak auf derselben
@@ -45,26 +61,33 @@ Label `core`, RT-Guard):** `265` Checks, `0` Fehler.
 
 | WAV | >1200-Frames | `f0` roh (`±50 ct`) | `f0Fast` | `f0` 4-Hop-komp. | Oktavfehler `>1200` |
 |---|---:|---:|---:|---:|---:|
-| `Nicolas Whistle.wav` | 696 | 98,0 % (682) | 97,7 % | 95,7 % | 0,3 % (2) |
-| `Nicolas Whistle Glide.wav` | 713 | 94,8 % (676) | 95,2 % | 95,1 % | 2,1 % (15) |
-| `Nicolas Whistle Fast Riff.wav` | 370 | 67,0 % (248) | 81,6 % | 76,8 % | 5,9 % (22) |
+| `Nicolas Whistle.wav` | 696 | 95,8 % (667) | 95,3 % | 94,0 % | 2,2 % (15) |
+| `Nicolas Whistle Glide.wav` | 713 | 93,4 % (666) | 93,8 % | 93,7 % | 3,5 % (25) |
+| `Nicolas Whistle Fast Riff.wav` | 370 | 63,0 % (233) | 77,3 % | 73,8 % | 8,6 % (32) |
 
 **Einordnung Fast Riff:** Der Plan-Prototyp meldete `95,4 %` oberhalb 1200 Hz,
 weil er den **ungeglätteten** Hochton-Kandidaten maß. Der echte Detektor gibt
 die bewusst stabilisierte Noten-`f0` aus (Median-5 + 25 ms, plus
 Oktav-Kontinuitätsschutz); bei sehr kurzen Riff-Noten ist dieser Nachlauf
 vergleichbar mit der Notenlänge. `f0Fast` (Bend-Pfad, ohne Median-5) hebt die
-Quote auf `81,6 %`, zeitkompensiert um 4 Analyse-Hops (~21 ms) auf `76,8 %`.
+Quote auf `77,3 %`, zeitkompensiert um 4 Analyse-Hops (~21 ms) auf `73,8 %`.
 Die eigentliche WP-86-Fehlerklasse — das Oktav-Wegbrechen — ist beseitigt:
-Oktavfehler `>1200 Hz` liegen bei `0,3 / 2,1 / 5,9 %` statt zuvor bei `0 %`
-Treffern mit Hunderten Oktavabfällen. Die Glättungs-Zeitkonstanten wurden
-bewusst **nicht** verändert (stabile Gesangs-/MIDI-Ausgabe; für schnelle Riffs
-gibt es den Regler `trackingResponsiveness`).
+Oktavfehler `>1200 Hz` liegen bei `2,2 / 3,5 / 8,6 %` statt zuvor bei `0 %`
+Treffern mit Hunderten Oktavabfällen. Die strengere Rauschabgrenzung der
+Live-Nachbesserung kostet etwas Abdeckung gegenüber der ersten WP-86-Messung
+(Whistle 98,0 → 95,8 %, Glide 94,8 → 93,4 %, Fast Riff 67,0 → 63,0 %), hält
+aber `Whistle >1200` bei `≥ 95 %` und alle Schutz-WAVs bei `0` Fehlsprüngen.
+Die Glättungs-Zeitkonstanten wurden bewusst **nicht** verändert (stabile
+Gesangs-/MIDI-Ausgabe; für schnelle Riffs gibt es den Regler
+`trackingResponsiveness`).
 
 **Vokal-/Bass-Schutz (alle `pitchMaxHz=4000`, `0` Fehlsprünge `>1200 Hz`):**
-`Head Voice` (max 600 Hz), `Melisma` (351), `Amazing Grace` (347),
-`Chest Voice` (385), `G4 Many Overtones` (997), `Bass E1` (41),
-`Bass Fast Riff` (218).
+`Head Voice` (max 600 Hz), `Melisma` (351), `Amazing Grace` (617),
+`Chest Voice` (608), `G4 Many Overtones` (997), `Bass E1` (41),
+`Bass Fast Riff` (218). Die hohen `maxF0`-Werte auf `Head Voice`/`Amazing
+Grace` sind echte hohe Gesangsnoten: der Ground-Truth-Abgleich bestätigt
+`90/90` bzw. `82` Treffer mit `0` Oktavfehlern; nur `> 1200 Hz` wäre ein
+falscher Pfeif-Lock und bleibt überall `0`.
 
 **Weitere Gates:** `deep_pitch`, `detection`, `bass_tracking`, `params_descriptor`,
 `params_contract`, `router`, `factor_source`, `analysis_load`, `load_profile`,

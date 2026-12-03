@@ -167,6 +167,7 @@ struct PL_PitchDetector {
     int    medCount;
 
     int    octPending;
+    int    highPending;    /* WP-86: 2-Frame-Bestaetigung nach tiefem Gesang */
     int    prevVoiced;     /* Voiced-Zustand des VORHERIGEN Analyse-Frames */
 
     /* Diagnose-Zaehler des Analysepfads (allokationsfrei, atomar). */
@@ -584,6 +585,7 @@ void pl_pitch_detect_reset(PL_PitchDetector* d)
     d->medPos = 0;
     d->medCount = 0;
     d->octPending = 0;
+    d->highPending = 0;
     d->prevVoiced = 0;
     memset(d->medHist, 0, sizeof(d->medHist));
 
@@ -1249,6 +1251,7 @@ static void pl_analyse_frame(PL_PitchDetector* d)
         d->last.cents      = 0.0f;
         d->last.onset      = 0;
         /* Glaettungszustand bleibt erhalten (wie im regulaeren unvoiced-Zweig). */
+        d->highPending = 0;
         d->prevVoiced = 0;
         return;
     }
@@ -1437,23 +1440,67 @@ static void pl_analyse_frame(PL_PitchDetector* d)
             {
                 int takeHigh = 0;
                 if (!voiced) {
-                    if ((f0H > PL_F_MAX_HZ && subRatio < 0.15)
-                        || (subRatio < 0.10 && cH >= 0.80))
-                        takeHigh = 1;
+                    int candHigh = 0;
+                    /* Strenge Pfeif-Reinheit: echte Pfeiftoene liegen bei
+                     * cH 0,95..0,99 und praktisch ohne Neben-Energie. */
+                    if ((f0H > PL_F_MAX_HZ && subRatio < 0.10 && cH >= 0.88)
+                        || (subRatio < 0.08 && cH >= 0.90))
+                        candHigh = 1;
+                    /* Leise Atem-/Mundraum-Resonanz direkt nach lauterem
+                     * Gesang ist kein neuer Pfeifton. */
+                    if (candHigh && d->rmsSlow > 0.0
+                        && rH < 0.08 * d->rmsSlow)
+                        candHigh = 0;
+                    if (candHigh) {
+                        const int fromLowVoice = d->stableValid
+                                               && d->stableF0 < 450.0
+                                               && f0H > d->stableF0 * 2.5;
+                        if (fromLowVoice) {
+                            /* 2 Frames (~10,7 ms) bestaetigen, damit ein
+                             * leiser Atem-Tail nicht sofort 3,5 Oktaven hoch
+                             * schiesst; auf Frame 1 bleibt takeHigh = 0 und
+                             * highPending bleibt fuer den naechsten Frame
+                             * stehen. */
+                            if (++d->highPending >= 2)
+                                takeHigh = 1;
+                        } else {
+                            d->highPending = 0;
+                            takeHigh = 1;
+                        }
+                    } else {
+                        d->highPending = 0;
+                    }
                 } else if (f0H > PL_F_MAX_HZ * 0.95) {
+                    d->highPending = 0;
                     if (subRatio < 0.08 && cH >= 0.88)
                         takeHigh = 1;
                 } else if (f0H > cand * 1.80) {
-                    if (subRatio < 0.05 && cH >= 0.93
-                        && cH > confidence + 0.02)
+                    d->highPending = 0;
+                    /* Der tiefere 12-kHz-Kandidat ist bei < 6 % Energie
+                     * unterhalb 0,72*f0H physikalisch eine falsche
+                     * Subharmonische (C6 -> C5 bei halbzahliger Periode). */
+                    if (subRatio < 0.06 && cH >= 0.88)
                         takeHigh = 1;
+                } else {
+                    d->highPending = 0;
+                }
+                /* Leise Atem-/Mundraum-Resonanz direkt nach lauterem Gesang
+                 * auch dann verwerfen, wenn der 12-kHz-Pfad noch kurz voiced
+                 * ist (Fix 1 kann sonst im voiced-Zweig zuschlagen). */
+                if (takeHigh && d->rmsSlow > 0.0
+                    && rH < 0.08 * d->rmsSlow) {
+                    takeHigh = 0;
+                    d->highPending = 0;
                 }
                 if (takeHigh) {
                     cand = f0H;
                     confidence = cH;
                     rms = rH;
                     voiced = 1;
+                    d->highPending = 0;
                 }
+            } else {
+                d->highPending = 0;
             }
         }
 

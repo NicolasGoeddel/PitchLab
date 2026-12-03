@@ -16,6 +16,11 @@
  *        Hochton-Sprung (> 1200 Hz) und bleiben +-20 Cent am Grundton.
  *   HP4  Atem-/Rumpel-Immunitaet: 2800-Hz-Pfeifton (0,08) mit 60-Hz-Rumpeln
  *        (0,12) bleibt bei pitchMaxHz = 4000 Hz auf 2800 Hz (+-25 Cent).
+ *   HP5  Gehaltenes C6 (1046,5 Hz) bei pitchMaxHz = 2638 Hz: keine
+ *        C5-Oktavausreisser (0 Frames < 750 Hz), >= 98 % +-20 Cent.
+ *   HP6  G2-Gesang + leiser Atem-Tail bei C6 -> echtes C6-Pfeifen
+ *        (pitchMaxHz = 2638 Hz): 0 Hochton-Spruenge im Atem-Tail, danach
+ *        sauberer Lock auf 1046,5 Hz +-20 Cent.
  *
  * Der RT-Guard umschliesst jeden process()-Aufruf: der Analysepfad darf im
  * Audio-Thread weder allokieren noch freigeben. ctest-Name `high_pitch`,
@@ -24,6 +29,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <math.h>
 
@@ -503,6 +509,145 @@ static void hp4_rumble(void)
     free(frames);
 }
 
+/* Deterministisches, leichtes Rauschen (LCG) fuer realistische Signale. */
+static double hp_noise(uint32_t* state)
+{
+    *state = *state * 1664525u + 1013904223u;
+    return ((double)(*state >> 8) / 16777216.0) - 0.5;   /* -0,5 .. 0,5 */
+}
+
+/* ------------------------------------------------------------------------- */
+/* HP5: gehaltenes C6 bei pitchMaxHz = 2638 Hz (kein C5-Oktavausreisser)      */
+/* ------------------------------------------------------------------------- */
+static void hp5_c6_whistle(void)
+{
+    const int sr = 48000;
+    const int n = sr * 3 / 2;              /* 1,5 s */
+    const double f = 1046.5;
+    float* x = (float*)malloc((size_t)n * sizeof(float));
+    HpFrame* frames = (HpFrame*)malloc(sizeof(HpFrame) * HP_MAX_FRAMES);
+    uint32_t seed = 0x51A7u;
+    int nf, i;
+    int valid = 0, voiced = 0, under = 0, inTune = 0;
+    char what[128];
+
+    if (x == NULL || frames == NULL) {
+        free(x); free(frames);
+        hp_check(0, "HP5 Speicher");
+        return;
+    }
+
+    for (i = 0; i < n; i++) {
+        double t = (double)i / (double)sr;
+        x[i] = (float)(0.20 * sin(2.0 * M_PI * f * t)
+                       + 0.004 * hp_noise(&seed));
+    }
+
+    nf = hp_run(x, n, sr, 2638.0f, frames, HP_MAX_FRAMES);
+    hp_check(nf > 0, "HP5 Frames vorhanden");
+    if (nf > 0) {
+        for (i = 0; i < nf; i++) {
+            if (frames[i].hostPos < (int)(0.6 * (double)sr))
+                continue;
+            valid++;
+            if (!frames[i].voiced)
+                continue;
+            voiced++;
+            if (frames[i].f0 < 750.0f)
+                under++;
+            if (fabs(hp_cents((double)frames[i].f0, f)) <= 20.0)
+                inTune++;
+        }
+        snprintf(what, sizeof(what),
+                 "HP5 C6: voiced=%d/%d under750=%d inTune20=%d",
+                 voiced, valid, under, inTune);
+        hp_check(valid > 0, "HP5 gueltige Frames");
+        hp_check(voiced >= (int)(0.95 * (double)valid), what);
+        hp_check(under == 0, what);
+        hp_check(inTune >= (int)(0.98 * (double)voiced), what);
+    }
+
+    free(x);
+    free(frames);
+}
+
+/* ------------------------------------------------------------------------- */
+/* HP6: G2 + leiser Atem-Tail -> echtes C6-Pfeifen (pitchMaxHz = 2638 Hz)     */
+/* ------------------------------------------------------------------------- */
+static void hp6_breath_then_whistle(void)
+{
+    const int sr = 48000;
+    const int nG2 = (int)(0.8 * (double)sr);
+    const int nBr = (int)(0.04 * (double)sr);
+    const int nWh = (int)(0.5 * (double)sr);
+    const int n = nG2 + nBr + nWh;
+    const double fC6 = 1046.5;
+    float* x = (float*)malloc((size_t)n * sizeof(float));
+    HpFrame* frames = (HpFrame*)malloc(sizeof(HpFrame) * HP_MAX_FRAMES);
+    uint32_t seed = 0x2B6Du;
+    int nf, i;
+    int breathValid = 0, breathJump = 0;
+    int whValid = 0, whVoiced = 0, whInTune = 0;
+    int brStart = nG2, brEnd = nG2 + nBr;
+    int whEval = nG2 + nBr + (int)(0.06 * (double)sr);
+    char what[128];
+
+    if (x == NULL || frames == NULL) {
+        free(x); free(frames);
+        hp_check(0, "HP6 Speicher");
+        return;
+    }
+
+    /* 0,8 s obertonreiches G2 (98 Hz, Amp 0,25). */
+    hp_gen_harmonic(x, nG2, sr, 98.0, 30, 0.25);
+    /* 40 ms leises Atem-Zischen/Mundraum-Resonanz um C6. */
+    for (i = 0; i < nBr; i++) {
+        int idx = nG2 + i;
+        double t = (double)idx / (double)sr;
+        x[idx] = (float)(0.012 * sin(2.0 * M_PI * fC6 * t)
+                         + 0.003 * hp_noise(&seed));
+    }
+    /* 0,5 s echtes, deutliches C6-Pfeifen (Amp 0,15). */
+    for (i = 0; i < nWh; i++) {
+        int idx = nG2 + nBr + i;
+        double t = (double)idx / (double)sr;
+        x[idx] = (float)(0.15 * sin(2.0 * M_PI * fC6 * t)
+                         + 0.003 * hp_noise(&seed));
+    }
+
+    nf = hp_run(x, n, sr, 2638.0f, frames, HP_MAX_FRAMES);
+    hp_check(nf > 0, "HP6 Frames vorhanden");
+    if (nf > 0) {
+        for (i = 0; i < nf; i++) {
+            int hp = frames[i].hostPos;
+            if (hp >= brStart && hp < brEnd) {
+                breathValid++;
+                if (frames[i].voiced && frames[i].f0 > 500.0f)
+                    breathJump++;
+            }
+            if (hp >= whEval) {
+                whValid++;
+                if (!frames[i].voiced)
+                    continue;
+                whVoiced++;
+                if (fabs(hp_cents((double)frames[i].f0, fC6)) <= 20.0)
+                    whInTune++;
+            }
+        }
+        snprintf(what, sizeof(what),
+                 "HP6 Atem: frames=%d jump>500=%d | C6: voiced=%d/%d inTune20=%d",
+                 breathValid, breathJump, whVoiced, whValid, whInTune);
+        hp_check(breathValid > 0, "HP6 Atem-Frames vorhanden");
+        hp_check(breathJump == 0, what);
+        hp_check(whValid > 0, "HP6 Whistle-Frames vorhanden");
+        hp_check(whVoiced >= (int)(0.85 * (double)whValid), what);
+        hp_check(whInTune >= (int)(0.90 * (double)whVoiced), what);
+    }
+
+    free(x);
+    free(frames);
+}
+
 int main(void)
 {
     printf("WP-86 high-pitch test (synthetic, no datasets/)\n");
@@ -512,6 +657,8 @@ int main(void)
     hp2_default_range();
     hp3_vocal_bass_guard();
     hp4_rumble();
+    hp5_c6_whistle();
+    hp6_breath_then_whistle();
 
     printf("checks=%d fails=%d\n", g_checks, g_fails);
     if (g_fails != 0) {
