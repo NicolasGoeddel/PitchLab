@@ -5,6 +5,7 @@
  */
 
 #include "pl_wsola.h"
+#include "pl_simd_math.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -385,26 +386,67 @@ static long long wsola_find_best_start(const PL_WsolaVoice* v, long long nom,
     if (loD > hiD)
         return nom;
 
-    /* Stage 1: Coarse search (delta step 4, correlation step 4). */
+    /* Stage 1: Coarse search (delta step 4, correlation step 4).
+     * WP-88c: Template und Kandidaten werden einmal entlang des Rings
+     * linearisiert; die Korrelation laeuft dann als zusammenhaengendes
+     * SIMD-Dot. prefE (double) liefert die Kandidatenenergie driftfrei. */
     {
         long long dStart = (loD / 4) * 4;
         if (dStart < loD)
             dStart += 4;
-        for (d = dStart; d <= hiD; d += 4) {
-            const long long cStart = nom + d;
-            float dot = 0.0f, eC = 0.0f;
-            float dn, score;
-            for (k = 0; k < H; k += 4) {
-                const float tv = ring[(nat + k) & mask];
-                const float cv = ring[(cStart + k) & mask];
-                dot += tv * cv;
-                eC  += cv * cv;
-            }
-            dn = (float)d * invW;
-            score = dot / sqrtf(eT * eC + 1.0e-12f) - 0.01f * (dn * dn);
-            if (score > bestScore) {
-                bestScore = score;
-                bestCoarseD = d;
+        if (dStart <= hiD) {
+            const int nT = (H + 3) / 4;
+            const int nCand = (int)((hiD - dStart) / 4LL) + 1;
+
+            if (nT > 0 && nT <= 512 && nCand > 0 && nCand + nT - 1 <= 2560) {
+                float tpl[512];
+                float cand[2560];
+                double prefE[2561];
+                const int nTotal = nCand + nT - 1;
+                int m;
+
+                for (m = 0; m < nT; ++m)
+                    tpl[m] = ring[(nat + (long long)m * 4LL) & mask];
+                prefE[0] = 0.0;
+                for (m = 0; m < nTotal; ++m) {
+                    const float cv = ring[(nom + dStart + (long long)m * 4LL)
+                                          & mask];
+
+                    cand[m] = cv;
+                    prefE[m + 1] = prefE[m] + (double)cv * (double)cv;
+                }
+                for (m = 0; m < nCand; ++m) {
+                    const long long d = dStart + (long long)m * 4LL;
+                    const float dot = pl_simd_dot_f32(tpl, &cand[m], nT);
+                    const float eC = (float)(prefE[m + nT] - prefE[m]);
+                    const float dn = (float)d * invW;
+                    const float score = dot / sqrtf(eT * eC + 1.0e-12f)
+                                      - 0.01f * (dn * dn);
+
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestCoarseD = d;
+                    }
+                }
+            } else {
+                for (d = dStart; d <= hiD; d += 4) {
+                    const long long cStart = nom + d;
+                    float dot = 0.0f, eC = 0.0f;
+                    float dn, score;
+                    for (k = 0; k < H; k += 4) {
+                        const float tv = ring[(nat + k) & mask];
+                        const float cv = ring[(cStart + k) & mask];
+                        dot += tv * cv;
+                        eC  += cv * cv;
+                    }
+                    dn = (float)d * invW;
+                    score = dot / sqrtf(eT * eC + 1.0e-12f)
+                          - 0.01f * (dn * dn);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestCoarseD = d;
+                    }
+                }
             }
         }
     }
@@ -493,17 +535,22 @@ void pl_wsola_voice_process_with_ref(PL_WsolaVoice* v,
     if (nCh < 1)
         nCh = 1;
 
+    {
+        const double logTgt = (v->glideMs > 0.0)
+            ? log2(v->factorTarget) : 0.0;
+
     for (s = 0; s < nSamples; ++s) {
         double aaMix, effFactor;
         long long idx;
         double fr;
 
-        /* 1. Per-sample factor smoothing (log2 space, matching PSOLA). */
-        if (v->fresh || v->glideMs <= 0.0) {
+        /* 1. Per-sample factor smoothing (log2 space, matching PSOLA).
+         * WP-88c: bei stehendem Ziel entfaellt log2/exp2 komplett. */
+        if (v->fresh || v->glideMs <= 0.0
+            || fabs(v->factorCur - v->factorTarget) < 1.0e-12) {
             v->factorCur = v->factorTarget;
         } else {
             const double logCur = log2(v->factorCur);
-            const double logTgt = log2(v->factorTarget);
             v->factorCur = exp2(logCur + (logTgt - logCur) * v->factorCoef);
         }
 
@@ -584,6 +631,7 @@ void pl_wsola_voice_process_with_ref(PL_WsolaVoice* v,
         }
 
         v->tsmReadPos += v->factorCur;
+    }
     }
 }
 

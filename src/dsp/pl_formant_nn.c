@@ -9,6 +9,7 @@
 
 #include "pl_formant_nn.h"
 #include "pl_formant_weights.h"
+#include "pl_simd_math.h"
 
 #include <math.h>
 #include <stddef.h>   /* NULL */
@@ -52,18 +53,12 @@ void pl_formant_nn_set_model(PL_FormantNN* nn, int modelIndex)
 }
 
 /* Eine dichte Schicht: y[j] = b[j] + sum_i x[i] * w[i*nOut + j].
- * `w` liegt als [eingang][ausgang] (RTNeural-Konvention). */
+ * `w` liegt als [eingang][ausgang] (RTNeural-Konvention). Die Rechnung
+ * laeuft ueber den portablen SIMD-Pfad (WP-88c), inklusive tanh. */
 static void fnn_dense(const float* x, int nIn, const float* w, const float* b,
                       int nOut, float* y, int activate)
 {
-    int i, j;
-
-    for (j = 0; j < nOut; ++j) {
-        float acc = b[j];
-        for (i = 0; i < nIn; ++i)
-            acc += x[i] * w[(long)i * (long)nOut + (long)j];
-        y[j] = activate ? tanhf(acc) : acc;
-    }
+    pl_simd_dense_f32(x, nIn, w, b, nOut, y, activate);
 }
 
 void pl_formant_nn_init(PL_FormantNN* nn, double sampleRate, double tauMs)

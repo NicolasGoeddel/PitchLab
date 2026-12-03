@@ -10,6 +10,10 @@
  *   SM4  ISA-Paritaet (Skalar vs. SSE2 vs. AVX2) und Rueckstandslaengen
  *        (count = 1,3,5,7,9,17,1025,2049).
  *   SM5  RT-Guard: keine Allokation in den Batch-Aufrufen.
+ *   SM6  WP-88c: dichte Formant-NN-Schicht inkl. tanh fuer alle ISAs.
+ *   SM7  WP-88c: double-Skalarprodukt inkl. Randlaengen.
+ *   SM8  WP-88c: double-Autokorrelation (maxLag 1,3,5,17,64).
+ *   SM9  WP-88c: float-Skalarprodukt (WSOLA-Korrelation).
  *
  * Reines C11, keine Host-Abhaengigkeit. Label "core".
  */
@@ -22,6 +26,23 @@
 #include <stdlib.h>
 
 #define SM_N 4096
+#define SM_DENSE_MAX_IN  128
+#define SM_DENSE_MAX_OUT 128
+#define SM_D64_N         300
+#define SM_ACF_N         2048
+
+static float g_denseX[SM_DENSE_MAX_IN];
+static float g_denseW[SM_DENSE_MAX_IN * SM_DENSE_MAX_OUT];
+static float g_denseB[SM_DENSE_MAX_OUT];
+static float g_denseY[SM_DENSE_MAX_OUT];
+static float g_denseRef[SM_DENSE_MAX_OUT];
+static double g_d64a[SM_D64_N];
+static double g_d64b[SM_D64_N];
+static float g_f32a[SM_D64_N];
+static float g_f32b[SM_D64_N];
+static double g_acfX[SM_ACF_N];
+static double g_acfRef[65];
+static double g_acfOut[65];
 
 static float g_in[2 * SM_N];
 static float g_mag[SM_N];
@@ -375,6 +396,207 @@ static void sm4_tail(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* SM6: dichte Formant-NN-Schicht + tanh                                     */
+/* ------------------------------------------------------------------------- */
+
+static void sm6_dense_shape(int nIn, int nOut, int activate, PL_SimdIsa isa)
+{
+    int i, j;
+
+    for (i = 0; i < nIn; ++i)
+        g_denseX[i] = (sm_rand() * 2.0f - 1.0f) * 2.0f;
+    for (i = 0; i < nIn * nOut; ++i)
+        g_denseW[i] = (sm_rand() * 2.0f - 1.0f) * 0.2f;
+    for (j = 0; j < nOut; ++j)
+        g_denseB[j] = (sm_rand() * 2.0f - 1.0f) * 0.5f;
+
+    pl_simd_force_isa_for_test((int)PL_SIMD_ISA_SCALAR);
+    pl_simd_dense_f32(g_denseX, nIn, g_denseW, g_denseB, nOut,
+                      g_denseRef, activate);
+
+    if (!sm_isa(isa))
+        return;
+    pl_simd_dense_f32(g_denseX, nIn, g_denseW, g_denseB, nOut,
+                      g_denseY, activate);
+    for (j = 0; j < nOut; ++j) {
+        const float tol = activate
+            ? 3.0e-6f
+            : 2.0e-5f * (1.0f + fabsf(g_denseRef[j]));
+
+        sm_check(fabsf(g_denseY[j] - g_denseRef[j]) <= tol,
+                 "SM6 dense parity", (int)isa, j,
+                 g_denseY[j], g_denseRef[j]);
+        sm_check(isfinite(g_denseY[j]), "SM6 dense finite",
+                 (int)isa, j, g_denseY[j], 0.0);
+    }
+}
+
+static void sm6_dense(PL_SimdIsa isa)
+{
+    static const int shapes[][2] = {
+        { 65, 64 }, { 64, 128 }, { 128, 64 }, { 64, 64 },
+        { 13, 19 }, { 1, 1 }, { 7, 65 }, { 0, 64 }
+    };
+    const int nshapes = (int)(sizeof(shapes) / sizeof(shapes[0]));
+    int si;
+
+    for (si = 0; si < nshapes; ++si) {
+        sm6_dense_shape(shapes[si][0], shapes[si][1], 0, isa);
+        sm6_dense_shape(shapes[si][0], shapes[si][1], 1, isa);
+    }
+}
+
+static void sm6_tanh_edges(PL_SimdIsa isa)
+{
+    static const float xvals[8] = {
+        20.0f, -20.0f, 0.0f, 1.0e-40f,
+        NAN, INFINITY, -INFINITY, 0.5f
+    };
+    float expect[8] = {
+        1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 1.0f, -1.0f, 0.0f
+    };
+    float w[16], b[16], y[16];
+    int j, k;
+
+    for (k = 0; k < 16; ++k) {
+        w[k] = 1.0f;
+        b[k] = 0.0f;
+    }
+    for (j = 0; j < 8; ++j)
+        expect[j] = (j == 7) ? tanhf(0.5f) : expect[j];
+    if (!sm_isa(isa))
+        return;
+
+    /* nOut = 16 erzwingt den vektorisierten 4-/8-breiten tanh-Pfad. */
+    for (j = 0; j < 8; ++j) {
+        g_denseX[0] = xvals[j];
+        pl_simd_dense_f32(g_denseX, 1, w, b, 16, y, 1);
+        for (k = 0; k < 16; ++k) {
+            const float tol = (j == 2 || j == 4) ? 0.0f : 3.0e-6f;
+
+            sm_check(isfinite(y[k]), "SM6 tanh finite",
+                     (int)isa, j * 16 + k, y[k], 0.0);
+            sm_check(fabsf(y[k] - expect[j]) <= tol, "SM6 tanh edge",
+                     (int)isa, j * 16 + k, y[k], expect[j]);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* SM7: double-Skalarprodukt                                                 */
+/* ------------------------------------------------------------------------- */
+
+static void sm7_dot_f64(void)
+{
+    static const int counts[] = { 0, 1, 3, 4, 7, 15, 16, 63, 64, 65, 256, 257 };
+    const int ncounts = (int)(sizeof(counts) / sizeof(counts[0]));
+    PL_SimdIsa isas[3] = { PL_SIMD_ISA_SCALAR, PL_SIMD_ISA_SSE2,
+                           PL_SIMD_ISA_AVX2 };
+    int i, ci, ii;
+
+    for (i = 0; i < SM_D64_N; ++i) {
+        g_d64a[i] = (double)sm_rand() * 2.0 - 1.0;
+        g_d64b[i] = (double)sm_rand() * 2.0 - 1.0;
+    }
+
+    for (ci = 0; ci < ncounts; ++ci) {
+        const int n = counts[ci];
+        double ref;
+
+        pl_simd_force_isa_for_test((int)PL_SIMD_ISA_SCALAR);
+        ref = pl_simd_dot_f64(g_d64a, g_d64b, n);
+        for (ii = 0; ii < 3; ++ii) {
+            const PL_SimdIsa isa = isas[ii];
+            double got;
+
+            if (!sm_isa(isa))
+                continue;
+            got = pl_simd_dot_f64(g_d64a, g_d64b, n);
+            sm_check(fabs(got - ref) <= 1.0e-12, "SM7 dot f64",
+                     (int)isa, n, got, ref);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* SM8: double-Autokorrelation                                               */
+/* ------------------------------------------------------------------------- */
+
+static void sm8_autocorr_f64(void)
+{
+    static const int lags[] = { 64, 1, 3, 5, 17 };
+    const int nlags = (int)(sizeof(lags) / sizeof(lags[0]));
+    PL_SimdIsa isas[3] = { PL_SIMD_ISA_SCALAR, PL_SIMD_ISA_SSE2,
+                           PL_SIMD_ISA_AVX2 };
+    int i, li, ii, k;
+
+    for (i = 0; i < SM_ACF_N; ++i) {
+        const double t = (double)i / (double)SM_ACF_N;
+        const double win = 0.5 - 0.5 * cos(6.28318530717958647692 * t);
+
+        g_acfX[i] = win * (0.7 * sin(6.28318530717958647692 * 7.0 * t)
+                           + 0.3 * sin(6.28318530717958647692 * 23.0 * t))
+                  + 0.01 * ((double)sm_rand() * 2.0 - 1.0);
+    }
+
+    for (li = 0; li < nlags; ++li) {
+        const int maxLag = lags[li];
+
+        pl_simd_force_isa_for_test((int)PL_SIMD_ISA_SCALAR);
+        pl_simd_autocorr_f64(g_acfX, SM_ACF_N, maxLag, g_acfRef);
+        for (ii = 0; ii < 3; ++ii) {
+            const PL_SimdIsa isa = isas[ii];
+            const double tol = 1.0e-11 * (1.0 + fabs(g_acfRef[0]));
+
+            if (!sm_isa(isa))
+                continue;
+            pl_simd_autocorr_f64(g_acfX, SM_ACF_N, maxLag, g_acfOut);
+            for (k = 0; k <= maxLag; ++k)
+                sm_check(fabs(g_acfOut[k] - g_acfRef[k]) <= tol,
+                         "SM8 autocorr", (int)isa, k,
+                         g_acfOut[k], g_acfRef[k]);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* SM9: float-Skalarprodukt                                                  */
+/* ------------------------------------------------------------------------- */
+
+static void sm9_dot_f32(void)
+{
+    static const int counts[] = { 0, 1, 7, 8, 15, 16, 120, 127, 257 };
+    const int ncounts = (int)(sizeof(counts) / sizeof(counts[0]));
+    PL_SimdIsa isas[3] = { PL_SIMD_ISA_SCALAR, PL_SIMD_ISA_SSE2,
+                           PL_SIMD_ISA_AVX2 };
+    int i, ci, ii;
+
+    for (i = 0; i < SM_D64_N; ++i) {
+        g_f32a[i] = sm_rand() * 2.0f - 1.0f;
+        g_f32b[i] = sm_rand() * 2.0f - 1.0f;
+    }
+
+    for (ci = 0; ci < ncounts; ++ci) {
+        const int n = counts[ci];
+        float ref;
+
+        pl_simd_force_isa_for_test((int)PL_SIMD_ISA_SCALAR);
+        ref = pl_simd_dot_f32(g_f32a, g_f32b, n);
+        for (ii = 0; ii < 3; ++ii) {
+            const PL_SimdIsa isa = isas[ii];
+            const float tol = 5.0e-5f * (1.0f + fabsf(ref));
+            float got;
+
+            if (!sm_isa(isa))
+                continue;
+            got = pl_simd_dot_f32(g_f32a, g_f32b, n);
+            sm_check(fabsf(got - ref) <= tol, "SM9 dot f32",
+                     (int)isa, n, got, ref);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
 /* SM5: RT-Guard                                                             */
 /* ------------------------------------------------------------------------- */
 
@@ -392,6 +614,11 @@ static void sm5_rt_guard(void)
         g_in[2 * i + 1] = (float)(63 - i);
         g_mag[i] = 1.0f + (float)i;
         g_phase[i] = 0.01f * (float)i;
+        g_denseX[i] = 0.01f * (float)i;
+        g_denseB[i] = 0.001f * (float)i;
+        g_acfX[i] = 0.01 * (double)i;
+        g_f32a[i] = 0.01f * (float)i;
+        g_f32b[i] = 0.02f * (float)i;
     }
 
     pl_rt_guard_reset();
@@ -402,6 +629,10 @@ static void sm5_rt_guard(void)
                               27.631021115928547f, g_ref);
     (void)pl_simd_formant_exp_unslope(g_phase, 64, -27.631021115928547f,
                                       27.631021115928547f, 1.0e-9f, g_ref);
+    pl_simd_dense_f32(g_denseX, 64, g_denseW, g_denseB, 64, g_denseY, 1);
+    (void)pl_simd_dot_f64(g_acfX, g_acfX, 64);
+    pl_simd_autocorr_f64(g_acfX, 64, 17, g_acfOut);
+    (void)pl_simd_dot_f32(g_f32a, g_f32b, 64);
     pl_rt_guard_exit();
 
     sm_check(pl_rt_guard_violation_count() == 0, "SM5 RT allocation",
@@ -432,6 +663,16 @@ int main(void)
 
     sm4_tail();
     sm5_rt_guard();
+
+    sm6_dense(PL_SIMD_ISA_SCALAR);
+    sm6_dense(PL_SIMD_ISA_SSE2);
+    sm6_dense(PL_SIMD_ISA_AVX2);
+    sm6_tanh_edges(PL_SIMD_ISA_SCALAR);
+    sm6_tanh_edges(PL_SIMD_ISA_SSE2);
+    sm6_tanh_edges(PL_SIMD_ISA_AVX2);
+    sm7_dot_f64();
+    sm8_autocorr_f64();
+    sm9_dot_f32();
 
     pl_simd_force_isa_for_test(-1);
 

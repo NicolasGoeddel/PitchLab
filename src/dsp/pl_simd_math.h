@@ -65,6 +65,23 @@ float pl_simd_formant_exp_unslope(const float* logEnv, int count,
                                   float logMin, float logMax, float envMin,
                                   float* outEnv);
 
+/* WP-88c: dichte Schicht eines Formant-NN.
+ *   y[j] = b[j] + sum_{i=0}^{nIn-1} x[i] * w[i*nOut + j]
+ * `w` liegt zeilenweise als [nIn][nOut] vor. Bei applyTanh != 0 wird
+ * zusaetzlich tanhf() angewendet; NaN liefert dabei 0, +-Inf liefert +-1. */
+void pl_simd_dense_f32(const float* x, int nIn, const float* w, const float* b,
+                       int nOut, float* y, int applyTanh);
+
+/* WP-88c: Skalarprodukt in voller double-Genauigkeit. n <= 0 liefert 0.0. */
+double pl_simd_dot_f64(const double* a, const double* b, int n);
+
+/* WP-88c: Autokorrelation outAcf[k] = sum_{i=k}^{n-1} x[i]*x[i-k]
+ * fuer k = 0 .. maxLag, vollstaendig in double. */
+void pl_simd_autocorr_f64(const double* x, int n, int maxLag, double* outAcf);
+
+/* WP-88c: Skalarprodukt in float. n <= 0 liefert 0.0f. */
+float pl_simd_dot_f32(const float* a, const float* b, int n);
+
 #ifdef __cplusplus
 }
 #endif

@@ -120,6 +120,71 @@ static float pl_simd_exp_one(float l, int idx, float logMin, float logMax,
     return e;
 }
 
+/* WP-88c: tanh mit definierten Randwerten (NaN -> 0, +-Inf -> +-1). */
+static float pl_simd_tanh_one(float x)
+{
+    if (isnan(x))
+        return 0.0f;
+    if (isinf(x))
+        return (x > 0.0f) ? 1.0f : -1.0f;
+    return tanhf(x);
+}
+
+static void pl_simd_dense_scalar(const float* x, int nIn, const float* w,
+                                 const float* b, int nOut, float* y,
+                                 int applyTanh)
+{
+    int i, j;
+
+    for (j = 0; j < nOut; ++j)
+        y[j] = b[j];
+    for (i = 0; i < nIn; ++i) {
+        const float xi = x[i];
+        const float* wRow = w + (size_t)i * (size_t)nOut;
+
+        for (j = 0; j < nOut; ++j)
+            y[j] += xi * wRow[j];
+    }
+    if (applyTanh) {
+        for (j = 0; j < nOut; ++j)
+            y[j] = pl_simd_tanh_one(y[j]);
+    }
+}
+
+static double pl_simd_dot_f64_scalar(const double* a, const double* b, int n)
+{
+    double s = 0.0;
+    int i;
+
+    for (i = 0; i < n; ++i)
+        s += a[i] * b[i];
+    return s;
+}
+
+static void pl_simd_autocorr_scalar(const double* x, int n, int maxLag,
+                                    double* outAcf)
+{
+    int i, k;
+
+    for (k = 0; k <= maxLag; ++k) {
+        double s = 0.0;
+
+        for (i = k; i < n; ++i)
+            s += x[i] * x[i - k];
+        outAcf[k] = s;
+    }
+}
+
+static float pl_simd_dot_f32_scalar(const float* a, const float* b, int n)
+{
+    float s = 0.0f;
+    int i;
+
+    for (i = 0; i < n; ++i)
+        s += a[i] * b[i];
+    return s;
+}
+
 static void pl_simd_cart_scalar(const float* in, int count,
                                 float* outMag, float* outPhase)
 {
@@ -459,6 +524,198 @@ static PL_SIMD_SSE2_FN float pl_simd_exp_unslope_sse2(const float* logEnv,
     return mx;
 }
 
+/* WP-88c: exp ohne Clamp/Division, fuer den SSE2-tanh. */
+static PL_SIMD_SSE2_FN __m128 pl_simd_sse2_exp(__m128 l)
+{
+    const __m128 log2e = _mm_set1_ps(PL_SIMD_LOG2E_F);
+    const __m128 ln2hi = _mm_set1_ps(PL_SIMD_LN2_HI_F);
+    const __m128 ln2lo = _mm_set1_ps(PL_SIMD_LN2_LO_F);
+    const __m128 kf = _mm_cvtepi32_ps(_mm_cvtps_epi32(_mm_mul_ps(l, log2e)));
+    __m128 r = _mm_sub_ps(l, _mm_mul_ps(kf, ln2hi));
+    __m128 e;
+    __m128i eb;
+
+    r = _mm_sub_ps(r, _mm_mul_ps(kf, ln2lo));
+    e = pl_simd_sse2_exp_poly(r);
+    eb = _mm_slli_epi32(_mm_add_epi32(_mm_cvttps_epi32(kf),
+                                      _mm_set1_epi32(127)), 23);
+    return _mm_mul_ps(e, _mm_castsi128_ps(eb));
+}
+
+static PL_SIMD_SSE2_FN __m128 pl_simd_sse2_tanh(__m128 x)
+{
+    const __m128 sign = _mm_set1_ps(-0.0f);
+    const __m128 one = _mm_set1_ps(1.0f);
+    const __m128 zero = _mm_setzero_ps();
+    const __m128 ax = _mm_andnot_ps(sign, x);
+    const __m128 a = _mm_min_ps(ax, _mm_set1_ps(9.0f));
+    const __m128 x2 = _mm_mul_ps(x, x);
+    __m128 p = _mm_set1_ps(-1382.0f / 155925.0f);
+    __m128 small, e, large, r;
+
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(62.0f / 2835.0f));
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(-17.0f / 315.0f));
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(2.0f / 15.0f));
+    p = _mm_add_ps(_mm_mul_ps(p, x2), _mm_set1_ps(-1.0f / 3.0f));
+    p = _mm_add_ps(_mm_mul_ps(p, x2), one);
+    small = _mm_mul_ps(x, p);
+
+    e = pl_simd_sse2_exp(_mm_mul_ps(_mm_set1_ps(-2.0f), a));
+    large = _mm_div_ps(_mm_sub_ps(one, e), _mm_add_ps(one, e));
+    large = _mm_xor_ps(large, _mm_and_ps(x, sign));
+
+    r = pl_simd_sse2_select(_mm_cmplt_ps(a, _mm_set1_ps(0.5f)), small, large);
+    return pl_simd_sse2_select(_mm_cmpunord_ps(x, x), zero, r);
+}
+
+static PL_SIMD_SSE2_FN double pl_simd_sse2_hsum_pd(__m128d v)
+{
+    v = _mm_add_pd(v, _mm_unpackhi_pd(v, v));
+    return _mm_cvtsd_f64(v);
+}
+
+static PL_SIMD_SSE2_FN float pl_simd_sse2_hsum_ps(__m128 v)
+{
+    v = _mm_add_ps(v, _mm_movehl_ps(v, v));
+    v = _mm_add_ss(v, _mm_shuffle_ps(v, v, 1));
+    return _mm_cvtss_f32(v);
+}
+
+static PL_SIMD_SSE2_FN void pl_simd_dense_sse2(const float* x, int nIn,
+                                               const float* w, const float* b,
+                                               int nOut, float* y,
+                                               int applyTanh)
+{
+    int i, j = 0;
+
+    for (; j + 16 <= nOut; j += 16) {
+        __m128 acc0 = _mm_loadu_ps(b + j);
+        __m128 acc1 = _mm_loadu_ps(b + j + 4);
+        __m128 acc2 = _mm_loadu_ps(b + j + 8);
+        __m128 acc3 = _mm_loadu_ps(b + j + 12);
+
+        for (i = 0; i < nIn; ++i) {
+            const __m128 vx = _mm_set1_ps(x[i]);
+            const float* wRow = w + (size_t)i * (size_t)nOut + j;
+
+            acc0 = _mm_add_ps(acc0, _mm_mul_ps(vx, _mm_loadu_ps(wRow)));
+            acc1 = _mm_add_ps(acc1, _mm_mul_ps(vx, _mm_loadu_ps(wRow + 4)));
+            acc2 = _mm_add_ps(acc2, _mm_mul_ps(vx, _mm_loadu_ps(wRow + 8)));
+            acc3 = _mm_add_ps(acc3, _mm_mul_ps(vx, _mm_loadu_ps(wRow + 12)));
+        }
+        if (applyTanh) {
+            acc0 = pl_simd_sse2_tanh(acc0);
+            acc1 = pl_simd_sse2_tanh(acc1);
+            acc2 = pl_simd_sse2_tanh(acc2);
+            acc3 = pl_simd_sse2_tanh(acc3);
+        }
+        _mm_storeu_ps(y + j, acc0);
+        _mm_storeu_ps(y + j + 4, acc1);
+        _mm_storeu_ps(y + j + 8, acc2);
+        _mm_storeu_ps(y + j + 12, acc3);
+    }
+    for (; j + 4 <= nOut; j += 4) {
+        __m128 acc = _mm_loadu_ps(b + j);
+
+        for (i = 0; i < nIn; ++i) {
+            const __m128 vx = _mm_set1_ps(x[i]);
+            const float* wRow = w + (size_t)i * (size_t)nOut + j;
+
+            acc = _mm_add_ps(acc, _mm_mul_ps(vx, _mm_loadu_ps(wRow)));
+        }
+        if (applyTanh)
+            acc = pl_simd_sse2_tanh(acc);
+        _mm_storeu_ps(y + j, acc);
+    }
+    for (; j < nOut; ++j) {
+        float acc = b[j];
+
+        for (i = 0; i < nIn; ++i)
+            acc += x[i] * w[(size_t)i * (size_t)nOut + (size_t)j];
+        y[j] = applyTanh ? pl_simd_tanh_one(acc) : acc;
+    }
+}
+
+static PL_SIMD_SSE2_FN double pl_simd_dot_f64_sse2(const double* a,
+                                                   const double* b, int n)
+{
+    __m128d acc0 = _mm_setzero_pd();
+    __m128d acc1 = _mm_setzero_pd();
+    double s;
+    int i = 0;
+
+    for (; i + 4 <= n; i += 4) {
+        acc0 = _mm_add_pd(acc0, _mm_mul_pd(_mm_loadu_pd(a + i),
+                                           _mm_loadu_pd(b + i)));
+        acc1 = _mm_add_pd(acc1, _mm_mul_pd(_mm_loadu_pd(a + i + 2),
+                                           _mm_loadu_pd(b + i + 2)));
+    }
+    for (; i + 2 <= n; i += 2)
+        acc0 = _mm_add_pd(acc0, _mm_mul_pd(_mm_loadu_pd(a + i),
+                                           _mm_loadu_pd(b + i)));
+
+    s = pl_simd_sse2_hsum_pd(_mm_add_pd(acc0, acc1));
+    for (; i < n; ++i)
+        s += a[i] * b[i];
+    return s;
+}
+
+static PL_SIMD_SSE2_FN void pl_simd_autocorr_sse2(const double* x, int n,
+                                                  int maxLag, double* outAcf)
+{
+    int k = 0;
+
+    for (; k + 1 <= maxLag && k + 1 < n; k += 2) {
+        double s0 = x[k] * x[0];
+        __m128d acc0 = _mm_setzero_pd();
+        __m128d acc1 = _mm_setzero_pd();
+        double t0, t1;
+        int i = k + 1;
+
+        for (; i + 2 <= n; i += 2) {
+            const __m128d vx = _mm_loadu_pd(x + i);
+
+            acc0 = _mm_add_pd(acc0, _mm_mul_pd(vx, _mm_loadu_pd(x + i - k)));
+            acc1 = _mm_add_pd(acc1,
+                              _mm_mul_pd(vx, _mm_loadu_pd(x + i - k - 1)));
+        }
+        t0 = pl_simd_sse2_hsum_pd(acc0);
+        t1 = pl_simd_sse2_hsum_pd(acc1);
+        for (; i < n; ++i) {
+            t0 += x[i] * x[i - k];
+            t1 += x[i] * x[i - k - 1];
+        }
+        outAcf[k] = s0 + t0;
+        outAcf[k + 1] = t1;
+    }
+    for (; k <= maxLag; ++k)
+        outAcf[k] = (k < n) ? pl_simd_dot_f64_sse2(x + k, x, n - k) : 0.0;
+}
+
+static PL_SIMD_SSE2_FN float pl_simd_dot_f32_sse2(const float* a,
+                                                  const float* b, int n)
+{
+    __m128 acc0 = _mm_setzero_ps();
+    __m128 acc1 = _mm_setzero_ps();
+    float s;
+    int i = 0;
+
+    for (; i + 8 <= n; i += 8) {
+        acc0 = _mm_add_ps(acc0, _mm_mul_ps(_mm_loadu_ps(a + i),
+                                           _mm_loadu_ps(b + i)));
+        acc1 = _mm_add_ps(acc1, _mm_mul_ps(_mm_loadu_ps(a + i + 4),
+                                           _mm_loadu_ps(b + i + 4)));
+    }
+    for (; i + 4 <= n; i += 4)
+        acc0 = _mm_add_ps(acc0, _mm_mul_ps(_mm_loadu_ps(a + i),
+                                           _mm_loadu_ps(b + i)));
+
+    s = pl_simd_sse2_hsum_ps(_mm_add_ps(acc0, acc1));
+    for (; i < n; ++i)
+        s += a[i] * b[i];
+    return s;
+}
+
 #endif /* PL_SIMD_HAVE_SSE2 */
 
 /* ------------------------------------------------------------------------- */
@@ -778,6 +1035,219 @@ static PL_SIMD_AVX2_FN float pl_simd_exp_unslope_avx2(const float* logEnv,
     return mx;
 }
 
+/* WP-88c: exp ohne Clamp/Division, fuer den AVX2-tanh. */
+static PL_SIMD_AVX2_FN __m256 pl_simd_avx2_exp(__m256 l)
+{
+    const __m256 log2e = _mm256_set1_ps(PL_SIMD_LOG2E_F);
+    const __m256 ln2hi = _mm256_set1_ps(PL_SIMD_LN2_HI_F);
+    const __m256 ln2lo = _mm256_set1_ps(PL_SIMD_LN2_LO_F);
+    const int rmode = _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC;
+    const __m256 kf = _mm256_round_ps(_mm256_mul_ps(l, log2e), rmode);
+    __m256 r = _mm256_fnmadd_ps(kf, ln2hi, l);
+    __m256 e;
+    __m256i eb;
+
+    r = _mm256_fnmadd_ps(kf, ln2lo, r);
+    e = pl_simd_avx2_exp_poly(r);
+    eb = _mm256_slli_epi32(_mm256_add_epi32(_mm256_cvttps_epi32(kf),
+                                            _mm256_set1_epi32(127)), 23);
+    return _mm256_mul_ps(e, _mm256_castsi256_ps(eb));
+}
+
+static PL_SIMD_AVX2_FN __m256 pl_simd_avx2_tanh(__m256 x)
+{
+    const __m256 sign = _mm256_set1_ps(-0.0f);
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256 zero = _mm256_setzero_ps();
+    const __m256 ax = _mm256_andnot_ps(sign, x);
+    const __m256 a = _mm256_min_ps(ax, _mm256_set1_ps(9.0f));
+    const __m256 x2 = _mm256_mul_ps(x, x);
+    __m256 p = _mm256_set1_ps(-1382.0f / 155925.0f);
+    __m256 small, e, large, r;
+
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(62.0f / 2835.0f));
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(-17.0f / 315.0f));
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(2.0f / 15.0f));
+    p = _mm256_fmadd_ps(p, x2, _mm256_set1_ps(-1.0f / 3.0f));
+    p = _mm256_fmadd_ps(p, x2, one);
+    small = _mm256_mul_ps(x, p);
+
+    e = pl_simd_avx2_exp(_mm256_mul_ps(_mm256_set1_ps(-2.0f), a));
+    large = _mm256_div_ps(_mm256_sub_ps(one, e), _mm256_add_ps(one, e));
+    large = _mm256_xor_ps(large, _mm256_and_ps(x, sign));
+
+    r = _mm256_blendv_ps(large, small,
+                         _mm256_cmp_ps(a, _mm256_set1_ps(0.5f),
+                                       _CMP_LT_OQ));
+    return _mm256_blendv_ps(r, zero,
+                            _mm256_cmp_ps(x, x, _CMP_UNORD_Q));
+}
+
+static PL_SIMD_AVX2_FN double pl_simd_avx2_hsum_pd(__m256d v)
+{
+    __m128d s = _mm_add_pd(_mm256_castpd256_pd128(v),
+                           _mm256_extractf128_pd(v, 1));
+
+    s = _mm_add_pd(s, _mm_unpackhi_pd(s, s));
+    return _mm_cvtsd_f64(s);
+}
+
+static PL_SIMD_AVX2_FN float pl_simd_avx2_hsum_ps(__m256 v)
+{
+    __m128 s = _mm_add_ps(_mm256_castps256_ps128(v),
+                          _mm256_extractf128_ps(v, 1));
+
+    s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+    s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));
+    return _mm_cvtss_f32(s);
+}
+
+static PL_SIMD_AVX2_FN void pl_simd_dense_avx2(const float* x, int nIn,
+                                               const float* w, const float* b,
+                                               int nOut, float* y,
+                                               int applyTanh)
+{
+    int i, j = 0, t;
+
+    for (; j + 64 <= nOut; j += 64) {
+        __m256 acc[8];
+
+        for (t = 0; t < 8; ++t)
+            acc[t] = _mm256_loadu_ps(b + j + 8 * t);
+        for (i = 0; i < nIn; ++i) {
+            const __m256 vx = _mm256_set1_ps(x[i]);
+            const float* wRow = w + (size_t)i * (size_t)nOut + j;
+
+            for (t = 0; t < 8; ++t)
+                acc[t] = _mm256_fmadd_ps(vx, _mm256_loadu_ps(wRow + 8 * t),
+                                         acc[t]);
+        }
+        if (applyTanh)
+            for (t = 0; t < 8; ++t)
+                acc[t] = pl_simd_avx2_tanh(acc[t]);
+        for (t = 0; t < 8; ++t)
+            _mm256_storeu_ps(y + j + 8 * t, acc[t]);
+    }
+    for (; j + 8 <= nOut; j += 8) {
+        __m256 acc = _mm256_loadu_ps(b + j);
+
+        for (i = 0; i < nIn; ++i) {
+            const __m256 vx = _mm256_set1_ps(x[i]);
+            const float* wRow = w + (size_t)i * (size_t)nOut + j;
+
+            acc = _mm256_fmadd_ps(vx, _mm256_loadu_ps(wRow), acc);
+        }
+        if (applyTanh)
+            acc = pl_simd_avx2_tanh(acc);
+        _mm256_storeu_ps(y + j, acc);
+    }
+    for (; j < nOut; ++j) {
+        float acc = b[j];
+
+        for (i = 0; i < nIn; ++i)
+            acc += x[i] * w[(size_t)i * (size_t)nOut + (size_t)j];
+        y[j] = applyTanh ? pl_simd_tanh_one(acc) : acc;
+    }
+}
+
+static PL_SIMD_AVX2_FN double pl_simd_dot_f64_avx2(const double* a,
+                                                   const double* b, int n)
+{
+    __m256d acc0 = _mm256_setzero_pd();
+    __m256d acc1 = _mm256_setzero_pd();
+    __m256d acc2 = _mm256_setzero_pd();
+    __m256d acc3 = _mm256_setzero_pd();
+    double s;
+    int i = 0;
+
+    for (; i + 16 <= n; i += 16) {
+        acc0 = _mm256_fmadd_pd(_mm256_loadu_pd(a + i),
+                               _mm256_loadu_pd(b + i), acc0);
+        acc1 = _mm256_fmadd_pd(_mm256_loadu_pd(a + i + 4),
+                               _mm256_loadu_pd(b + i + 4), acc1);
+        acc2 = _mm256_fmadd_pd(_mm256_loadu_pd(a + i + 8),
+                               _mm256_loadu_pd(b + i + 8), acc2);
+        acc3 = _mm256_fmadd_pd(_mm256_loadu_pd(a + i + 12),
+                               _mm256_loadu_pd(b + i + 12), acc3);
+    }
+    for (; i + 4 <= n; i += 4)
+        acc0 = _mm256_fmadd_pd(_mm256_loadu_pd(a + i),
+                               _mm256_loadu_pd(b + i), acc0);
+
+    s = pl_simd_avx2_hsum_pd(
+        _mm256_add_pd(_mm256_add_pd(acc0, acc1), _mm256_add_pd(acc2, acc3)));
+    for (; i < n; ++i)
+        s += a[i] * b[i];
+    return s;
+}
+
+static PL_SIMD_AVX2_FN void pl_simd_autocorr_avx2(const double* x, int n,
+                                                  int maxLag, double* outAcf)
+{
+    int k = 0;
+
+    for (; k + 3 <= maxLag && k + 3 < n; k += 4) {
+        const double s0 = x[k] * x[0] + x[k + 1] * x[1] + x[k + 2] * x[2];
+        const double s1 = x[k + 1] * x[0] + x[k + 2] * x[1];
+        const double s2 = x[k + 2] * x[0];
+        __m256d acc0 = _mm256_setzero_pd();
+        __m256d acc1 = _mm256_setzero_pd();
+        __m256d acc2 = _mm256_setzero_pd();
+        __m256d acc3 = _mm256_setzero_pd();
+        double t0, t1, t2, t3;
+        int i = k + 3;
+
+        for (; i + 4 <= n; i += 4) {
+            const __m256d vx = _mm256_loadu_pd(x + i);
+
+            acc0 = _mm256_fmadd_pd(vx, _mm256_loadu_pd(x + i - k), acc0);
+            acc1 = _mm256_fmadd_pd(vx, _mm256_loadu_pd(x + i - k - 1), acc1);
+            acc2 = _mm256_fmadd_pd(vx, _mm256_loadu_pd(x + i - k - 2), acc2);
+            acc3 = _mm256_fmadd_pd(vx, _mm256_loadu_pd(x + i - k - 3), acc3);
+        }
+        t0 = pl_simd_avx2_hsum_pd(acc0) + s0;
+        t1 = pl_simd_avx2_hsum_pd(acc1) + s1;
+        t2 = pl_simd_avx2_hsum_pd(acc2) + s2;
+        t3 = pl_simd_avx2_hsum_pd(acc3);
+        for (; i < n; ++i) {
+            t0 += x[i] * x[i - k];
+            t1 += x[i] * x[i - k - 1];
+            t2 += x[i] * x[i - k - 2];
+            t3 += x[i] * x[i - k - 3];
+        }
+        outAcf[k] = t0;
+        outAcf[k + 1] = t1;
+        outAcf[k + 2] = t2;
+        outAcf[k + 3] = t3;
+    }
+    for (; k <= maxLag; ++k)
+        outAcf[k] = (k < n) ? pl_simd_dot_f64_avx2(x + k, x, n - k) : 0.0;
+}
+
+static PL_SIMD_AVX2_FN float pl_simd_dot_f32_avx2(const float* a,
+                                                  const float* b, int n)
+{
+    __m256 acc0 = _mm256_setzero_ps();
+    __m256 acc1 = _mm256_setzero_ps();
+    float s;
+    int i = 0;
+
+    for (; i + 16 <= n; i += 16) {
+        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i),
+                               _mm256_loadu_ps(b + i), acc0);
+        acc1 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 8),
+                               _mm256_loadu_ps(b + i + 8), acc1);
+    }
+    for (; i + 8 <= n; i += 8)
+        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i),
+                               _mm256_loadu_ps(b + i), acc0);
+
+    s = pl_simd_avx2_hsum_ps(_mm256_add_ps(acc0, acc1));
+    for (; i < n; ++i)
+        s += a[i] * b[i];
+    return s;
+}
+
 #endif /* PL_SIMD_HAVE_CPU_DISPATCH */
 
 /* ------------------------------------------------------------------------- */
@@ -959,5 +1429,96 @@ float pl_simd_formant_exp_unslope(const float* logEnv, int count,
     default:
         return pl_simd_exp_unslope_scalar(logEnv, count, logMin, logMax, envMin,
                                           outEnv);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* WP-88c: LPC-, Formant-NN- und WSOLA-Primitive                              */
+/* ------------------------------------------------------------------------- */
+
+void pl_simd_dense_f32(const float* x, int nIn, const float* w, const float* b,
+                       int nOut, float* y, int applyTanh)
+{
+    if (b == NULL || y == NULL || nOut <= 0)
+        return;
+    if (nIn < 0)
+        nIn = 0;
+    if (nIn > 0 && (x == NULL || w == NULL))
+        return;
+
+    switch (pl_simd_current()) {
+#if PL_SIMD_HAVE_CPU_DISPATCH
+    case 2:
+        pl_simd_dense_avx2(x, nIn, w, b, nOut, y, applyTanh);
+        return;
+#endif
+#if PL_SIMD_HAVE_SSE2
+    case 1:
+        pl_simd_dense_sse2(x, nIn, w, b, nOut, y, applyTanh);
+        return;
+#endif
+    default:
+        pl_simd_dense_scalar(x, nIn, w, b, nOut, y, applyTanh);
+        return;
+    }
+}
+
+double pl_simd_dot_f64(const double* a, const double* b, int n)
+{
+    if (a == NULL || b == NULL || n <= 0)
+        return 0.0;
+
+    switch (pl_simd_current()) {
+#if PL_SIMD_HAVE_CPU_DISPATCH
+    case 2:
+        return pl_simd_dot_f64_avx2(a, b, n);
+#endif
+#if PL_SIMD_HAVE_SSE2
+    case 1:
+        return pl_simd_dot_f64_sse2(a, b, n);
+#endif
+    default:
+        return pl_simd_dot_f64_scalar(a, b, n);
+    }
+}
+
+void pl_simd_autocorr_f64(const double* x, int n, int maxLag, double* outAcf)
+{
+    if (x == NULL || outAcf == NULL || n <= 0 || maxLag < 0)
+        return;
+
+    switch (pl_simd_current()) {
+#if PL_SIMD_HAVE_CPU_DISPATCH
+    case 2:
+        pl_simd_autocorr_avx2(x, n, maxLag, outAcf);
+        return;
+#endif
+#if PL_SIMD_HAVE_SSE2
+    case 1:
+        pl_simd_autocorr_sse2(x, n, maxLag, outAcf);
+        return;
+#endif
+    default:
+        pl_simd_autocorr_scalar(x, n, maxLag, outAcf);
+        return;
+    }
+}
+
+float pl_simd_dot_f32(const float* a, const float* b, int n)
+{
+    if (a == NULL || b == NULL || n <= 0)
+        return 0.0f;
+
+    switch (pl_simd_current()) {
+#if PL_SIMD_HAVE_CPU_DISPATCH
+    case 2:
+        return pl_simd_dot_f32_avx2(a, b, n);
+#endif
+#if PL_SIMD_HAVE_SSE2
+    case 1:
+        return pl_simd_dot_f32_sse2(a, b, n);
+#endif
+    default:
+        return pl_simd_dot_f32_scalar(a, b, n);
     }
 }

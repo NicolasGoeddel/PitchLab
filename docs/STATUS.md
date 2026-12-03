@@ -8,6 +8,93 @@
 
 ---
 
+## Paket WP-88c — Portables C11-SIMD für LPC, Formant-NN und WSOLA (2026-12-03) ✅️
+
+Umgesetzt gemäß [`PLAN_WP88C_SIMD_LPC_NN_WSOLA.md`](PLAN_WP88C_SIMD_LPC_NN_WSOLA.md)
+auf `feat/package-wp88c-simd-lpc-nn-wsola`.
+
+**Was sich beim Hören/Bedienen ändert:** Nichts an Klangziel, Parametern, Latenz
+oder UI. Vier neue, allokations-/sperr-/logfreie C11-SIMD-Primitive ersetzen die
+heißen Skalarschleifen in LPC (Autokorrelation, inverses FIR, Vorwärts-IIR,
+FIR-Formantpfad), Formant-NN (dichte Schichten inkl. tanh) und WSOLA
+(Stage-1-Korrelation, Faktor-Glättung). Dispatch läuft wie bei WP-88a/b zur
+Laufzeit über `pl_simd_active_isa()`: AVX2+FMA → SSE2 → portabler Skalar-Pfad.
+Kein `-march=native`, kein `-ffast-math`; LPC bleibt vollständig `double`.
+
+**Messung (`tmp/prof_wp88c`, Release `-O3 -DNDEBUG`, 48 kHz, Quantum 128 =
+2667 µs, 8 Stimmen, `PL_ENABLE_FORMANT_NN=ON`, keine `-march=native`-Flags;
+jeweils zwei Läufe, hier der zweite Lauf):**
+
+| Baustein (8× bzw. 1×) | Vorher | Nachher | Faktor |
+|---|---:|---:|---:|
+| `pl_lpc_shared_process` (1×, ord=64) | `92,5 µs` | `13,3 µs` | `7,0×` |
+| `pl_lpc_analyze` (8×, ord=64, FIR) | `40,8 µs` | `12,8 µs` | `3,2×` |
+| `pl_lpc_synthesize` Classic (8×, IIR) | `51,1 µs` | `18,1 µs` | `2,8×` |
+| `pl_lpc_synthesize` NN (8×, IIR+NN) | `191,0 µs` | `41,9 µs` | `4,6×` |
+| `pl_formant_nn_predict` (8×, 65-64-128-64-64) | `118,3 µs` | `9,4 µs` | `12,6×` |
+| `pl_wsola_voice_process` (8×, stehend) | `123,3 µs` | `33,6 µs` | `3,7×` |
+| `pl_wsola_voice_process` (8×, gleitend) | `127,0 µs` | `55,2 µs` | `2,3×` |
+| `pl_multires_voice_process` (8×, 4096/4x) | `229,9 µs` | `243,5 µs` | unverändert (Messrauschen) |
+| `pl_multires_voice_process` (8×, 4096/8x) | `436,0 µs` | `425,7 µs` | unverändert (Messrauschen) |
+
+| 8-Stimmen-Szenario | Vorher | Nachher |
+|---|---:|---:|
+| Multi-Res 4096/4x Form=Pres NN | `641 µs` (`24,1 %`) | `356 µs` (`13,3 %`) |
+| Multi-Res 4096/4x Form=Pres NN+BB | `641 µs` (`24,0 %`) | `383 µs` (`14,4 %`) |
+| Multi-Res 4096/8x Form=Pres NN | `865 µs` (`32,4 %`) | `637 µs` (`23,9 %`) |
+| Multi-Res 4096/8x Form=Pres NN+BB | `918 µs` (`34,4 %`) | `647 µs` (`24,3 %`) |
+| WSOLA Form=Pres NN | `516 µs` (`19,3 %`) | `151 µs` (`5,7 %`) |
+| WSOLA Form=Pres NN+BB | `509 µs` (`19,1 %`) | `154 µs` (`5,8 %`) |
+| PSOLA Form=Pres NN | `429 µs` (`16,1 %`) | `178 µs` (`6,7 %`) |
+
+**Umsetzung:**
+- [`src/dsp/pl_simd_math.{h,c}`](../src/dsp/pl_simd_math.h): `pl_simd_dense_f32`
+  (64/16/8/4-breite Spaltenkacheln, vektorisierter `tanh` mit NaN/Inf-Schutz),
+  `pl_simd_dot_f64` (4×YMM bzw. 2×XMM, horizontale Summe), `pl_simd_autocorr_f64`
+  (4-Lag- bzw. 2-Lag-Kachelung) und `pl_simd_dot_f32`.
+- [`src/dsp/pl_lpc.c`](../src/dsp/pl_lpc.c): `pl_simd_autocorr_f64` in beiden
+  Autokorrelationen; gespiegelte Doppelringe für `invState`/`fwdState`/`irHist`
+  sowie umgekehrte Koeffizientenfelder (`aRev`, `irRev`) für maskierungsfreie
+  SIMD-Dots in Analyse, IIR-Synthese und FIR-Formantpfad.
+- [`src/dsp/pl_formant_nn.c`](../src/dsp/pl_formant_nn.c): `fnn_dense` läuft
+  über `pl_simd_dense_f32`; Normalisierung, Skip-Verbindung, Clamping und
+  zeitbasierte Glättung bleiben unverändert.
+- [`src/dsp/pl_wsola.c`](../src/dsp/pl_wsola.c): Stage 1 linearisiert Template
+  und Kandidaten (Stack, keine Heap-Allokation) und korreliert per
+  `pl_simd_dot_f32`; `prefE` in `double` hält die Kandidatenenergie driftfrei.
+  Bei stehendem Ziel entfallen `log2`/`exp2` pro Sample.
+
+**Verifikation:**
+- `tests/simd_math_test.c`: neue SM6–SM9 über alle drei ISAs (`SCALAR`, `SSE2`,
+  `AVX2`) inkl. Randformen `0->64`, `1->1`, `7->65`, Längen `0/1/3/4/7/15/16/63/
+  64/65/256/257`, `maxLag 1/3/5/17/64`, tanh-Ränder `±20`, `0`, Subnormal,
+  NaN/Inf; SM5-RT-Guard deckt die neuen Primitive mit ab. **PASS**.
+  Direkte tanh-Genauigkeit über `[-20,20]`: max. Fehler `4,17e-7` für SSE2
+  und AVX2 (Anforderung `<= 2e-6`).
+- `PL_ENABLE_FORMANT_NN=ON`, `PL_WITH_JUCE=OFF`: vollständiger Build **PASS**;
+  `simd_math`, `formant_nn`, `lpc_tracking`, `lpc_inverse`, `lpc_jitter`,
+  `lpc_shared_debug`, `lpc_env`, `wsola`, `multires`, `offline_render`,
+  `instance_render`, `ab_null`, `router`, `factor_source`, `unified_mode`,
+  `hop_stagger`, `fft_simd` = **17/17 PASS**.
+- `ctest -R "simd_math|formant_nn|lpc_inverse|lpc_tracking|wsola|multires"`
+  unter ASan/UBSan (`build-asan`, `-O1`, `detect_leaks=1`) = **6/6 PASS**,
+  keine Sanitizer-Meldung, keine RT-Guard-Verstöße.
+- DPF-Release (`build-dpf`, `PL_WITH_DPF=ON`): kompletter Build inkl.
+  CLAP/LV2/VST3/Standalone **PASS**; `dpf_adapter` und `dpf_viz` **PASS**.
+  ASan/UBSan-DPF (`build-dpf-asan`): `dpf_adapter` **PASS**.
+- `git diff -- tests/baseline/` **leer**: `offline_render` und `instance_render`
+  bleiben bit-identisch, keine Golden-/Hash-Änderung. Keine Änderung an
+  `third_party/`, `datasets/`, `hosts/` oder `src/core/`.
+- Vollständige Core-Gruppe (`ctest -L core`, 94 Tests): `85 PASS`, `6 Skipped`,
+  `3` vorbestehende Fehlschläge (`psync_mod` mit 4 Befunden,
+  `psola_shift` S3 `+0,38 dB`, `psola_mix` M2 `1,8 dB`). Ein sauberer
+  `3069b65`-Worktree liefert exakt dieselben Werte; keine Regression durch
+  WP-88c.
+- Flag-Prüfung: `pl_simd_math.c`, `pl_wsola.c` und `pl_formant_nn.c` sind mit
+  `-Wall -Wextra` warnungsfrei; `pl_lpc.c` zeigt nur die zwei bereits auf `main`
+  vorhandenen `unused`-Warnungen in `lpc_smooth_reflection`. Kein
+  `-march=native`, kein `-ffast-math` in den Build-Flags.
+
 ## Paket WP-89 — DPF Spectrum & Formant UI-Polish (2026-12-03) ✅️
 
 Umgesetzt gemäß [`PLAN_WP89_DPF_SPECTRUM_UI_POLISH.md`](PLAN_WP89_DPF_SPECTRUM_UI_POLISH.md)

@@ -14,6 +14,7 @@
  */
 
 #include "pl_lpc.h"
+#include "pl_simd_math.h"
 
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
 #include "pl_formant_nn.h"   /* WP-75: neuronales Formant-Mapping */
@@ -161,9 +162,11 @@ struct PL_Lpc {
     float        nnOutK[PL_FNN_K_COUNT];
 #endif
 
-    /* Filterzustaende (Ringpuffer statt Shift-Schleife). */
-    double invState[2][PL_LPC_STATE_RING];  /* letzte Eingangssamples        */
-    double fwdState[2][PL_LPC_STATE_RING];  /* letzte Ausgangssamples        */
+    /* Filterzustaende (Ringpuffer statt Shift-Schleife). WP-88c: Die Ringe
+     * liegen doppelt (gespiegelt), damit ein zusammenhaengendes SIMD-Dot ohne
+     * Maskierung ueber die Wrap-Grenze lesen kann. */
+    double invState[2][2 * PL_LPC_STATE_RING]; /* letzte Eingangssamples     */
+    double fwdState[2][2 * PL_LPC_STATE_RING]; /* letzte Ausgangssamples     */
     int    invPos[2];
     int    fwdPos[2];
     double preState[2];                     /* x[n-1] fuer Pre-Emphasis      */
@@ -221,9 +224,10 @@ struct PL_Lpc {
 
     /* WP-62: Formant-Shift-Ratio (1.0 = Formanten bleiben). */
     double formantShift;
-    /* FIR-Pfad fuer ratio != 1 (Impulsantwort + Eingangshistorie). */
+    /* FIR-Pfad fuer ratio != 1 (Impulsantwort + Eingangshistorie).
+     * WP-88c: auch hier ein gespiegelter Doppelring fuer das SIMD-Dot. */
     double ir[PL_LPC_IR_TAPS];
-    double irHist[2][PL_LPC_IR_TAPS];
+    double irHist[2][2 * PL_LPC_IR_TAPS];
     int    irPos;
     /* Ungestauchte Impulsantwort als Zwischenschritt. */
     double irScratch[PL_LPC_IR_SCRATCH];
@@ -562,13 +566,8 @@ static int lpc_autocorrelation(PL_Lpc* l, int ch)
         return 0;
     }
 
-    for (k = 0; k <= l->order; ++k) {
-        double s = 0.0;
-        for (i = k; i < n; ++i)
-            s += l->tmp[i] * l->tmp[i - k];
-        /* WP-75: kein Lag-Window mehr - siehe Begruendung bei PL_LPC_WNC. */
-        l->acf[k] = s;
-    }
+    /* WP-75: kein Lag-Window mehr - siehe Begruendung bei PL_LPC_WNC. */
+    pl_simd_autocorr_f64(l->tmp, n, l->order, l->acf);
     l->acf[0] *= (1.0 + PL_LPC_WNC);
     l->acf[0] += PL_LPC_EPS;
     return 1;
@@ -730,13 +729,8 @@ static int lpc_shared_autocorrelation(PL_LpcShared* s, int ch)
             s->acf[k] = 0.0;
         return 0;
     }
-    for (k = 0; k <= s->order; ++k) {
-        double acc = 0.0;
-        for (i = k; i < n; ++i)
-            acc += s->tmp[i] * s->tmp[i - k];
-        /* WP-75: kein Lag-Window mehr - siehe Begruendung bei PL_LPC_WNC. */
-        s->acf[k] = acc;
-    }
+    /* WP-75: kein Lag-Window mehr - siehe Begruendung bei PL_LPC_WNC. */
+    pl_simd_autocorr_f64(s->tmp, n, s->order, s->acf);
     s->acf[0] *= (1.0 + PL_LPC_WNC);
     s->acf[0] += PL_LPC_EPS;
     return 1;
@@ -1663,8 +1657,17 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
         }
     }
 
-    /* Inverse Filterung mit dem Satz, der fuer diesen Block gilt. */
+    /* Inverse Filterung mit dem Satz, der fuer diesen Block gilt.
+     * WP-88c: ein gespiegeltes Koeffizienten-Array und ein zusammenhaengendes
+     * SIMD-Dot ersetzen die maskierte Einzelabfrage pro Tap. */
     {
+        const int ord = l->order;
+        double aRev[PL_LPC_ORDER];
+        int kk;
+
+        for (kk = 0; kk < ord; ++kk)
+            aRev[kk] = l->aCur[ord - kk];
+
         for (i = 0; i < nSamples; ++i) {
             for (ch = 0; ch < l->nChannels; ++ch) {
                 const float* src = (in != NULL)
@@ -1674,14 +1677,14 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                 const double x = raw - l->preAlpha * l->preState[ch];
                 double e = x;
                 int pos = l->invPos[ch];
-                int kk;
+                const int base = pos + (PL_LPC_STATE_RING - (ord - 1));
 
                 l->preState[ch] = raw;
 
-                for (kk = 1; kk <= l->order; ++kk)
-                    e -= l->aCur[kk] * l->invState[ch][(pos - (kk - 1)) & PL_LPC_STATE_MASK];
+                e -= pl_simd_dot_f64(aRev, &l->invState[ch][base], ord);
                 pos = (pos + 1) & PL_LPC_STATE_MASK;
                 l->invState[ch][pos] = x;
+                l->invState[ch][pos + PL_LPC_STATE_RING] = x;
                 l->invPos[ch] = pos;
 
                 /* Im gemeinsamen Modus fuehrt die shared-Instanz den Ring. */
@@ -1777,6 +1780,8 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                        float* const* out, int nChannels, int nSamples)
 {
     double a[PL_LPC_ORDER + 1];
+    double aRev[PL_LPC_ORDER];
+    double irRev[PL_LPC_IR_TAPS];
     long long tAna;
     double rmsInRef = 0.0;
     double gStart, gEnd;
@@ -1893,6 +1898,15 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
         useIr = 1;
     }
 
+    /* WP-88c: gespiegelte Koeffizienten fuer das SIMD-Dot. */
+    if (useIr) {
+        for (k = 0; k < PL_LPC_IR_TAPS; ++k)
+            irRev[k] = l->ir[PL_LPC_IR_TAPS - 1 - k];
+    } else {
+        for (k = 0; k < l->order; ++k)
+            aRev[k] = a[l->order - k];
+    }
+
     /* Paket S.2: Voraussetzungen fuer den Pegelregler, der JETZT erst nach dem
      * unskalierten Filterdurchlauf folgt (Hysterese fuer den -50-dBFS-Pausen-
      * Freeze und der Flankenschutz). */
@@ -1945,6 +1959,8 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                     lpc_apply_coefs_shared(l, a);
                 else
                     lpc_apply_coefs(l, a);
+                for (k = 0; k < l->order; ++k)
+                    aRev[k] = a[l->order - k];
             }
         }
 
@@ -1970,14 +1986,12 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
             }
 
             if (useIr) {
-                double acc = 0.0;
-                int idx = l->irPos;
+                double acc;
+                const int idx = l->irPos;
                 l->irHist[ch][idx] = e;
-                for (k = 0; k < PL_LPC_IR_TAPS; ++k) {
-                    acc += l->ir[k] * l->irHist[ch][idx];
-                    if (--idx < 0)
-                        idx += PL_LPC_IR_TAPS;
-                }
+                l->irHist[ch][idx + PL_LPC_IR_TAPS] = e;
+                acc = pl_simd_dot_f64(irRev, &l->irHist[ch][idx + 1],
+                                      PL_LPC_IR_TAPS);
                 if (!isfinite(acc))
                     acc = 0.0;
                 yout = acc * l->bweGain;
@@ -1985,15 +1999,16 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 double y = e;
                 double yo;
                 int pos = l->fwdPos[ch];
+                const int base = pos + (PL_LPC_STATE_RING - (l->order - 1));
 
-                for (k = 1; k <= l->order; ++k)
-                    y += a[k] * l->fwdState[ch][(pos - (k - 1)) & PL_LPC_STATE_MASK];
+                y += pl_simd_dot_f64(aRev, &l->fwdState[ch][base], l->order);
 
                 if (!isfinite(y) || fabs(y) > 1.0e6)
                     y = 0.0;
 
                 pos = (pos + 1) & PL_LPC_STATE_MASK;
                 l->fwdState[ch][pos] = y;
+                l->fwdState[ch][pos + PL_LPC_STATE_RING] = y;
                 l->fwdPos[ch] = pos;
 
                 yo = y * l->bweGain + l->preAlpha * l->deState[ch];
