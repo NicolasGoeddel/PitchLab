@@ -189,6 +189,10 @@ struct PL_PolyEngine {
     int    attackSnap;         /* 1 = naechster Block: Faktor sofort setzen */
     int    periodSnap;         /* 1 = naechster Block: PSOLA-Periode snappen */
     float  glideMs;
+    /* WP-92: Choir Tone (Wet-Bus-Shelves) und Portamento-Modus. */
+    PL_ATOMIC_FLOAT choirBassDb;
+    PL_ATOMIC_FLOAT choirAirDb;
+    int    portamentoMode;     /* PL_PORTAMENTO_* */
     int    phaseLock;          /* WP-45/E.3-Modus: 0=Aus, 1=Phase-Lock, 2=Gebiet */
     int    formantMode;        /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     int    formantModel;       /* Paket H: 0=Nativ, >=1=NN-Modell          */
@@ -600,6 +604,10 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->formantMix   = 1.0;
     eng->lpcOrder     = PL_LPC_ORDER;
     PL_ATOMIC_STORE_RLX(&eng->pitchOffsetSemis, 0.0f);
+    /* WP-92: Defaults = Bypass (0 dB) und Portamento Off. */
+    PL_ATOMIC_STORE_RLX(&eng->choirBassDb, 0.0f);
+    PL_ATOMIC_STORE_RLX(&eng->choirAirDb, 0.0f);
+    eng->portamentoMode = 0;
     PL_ATOMIC_STORE_RLX(&eng->velocityDepth, 0.0f);
     PL_ATOMIC_STORE_RLX(&eng->modDepthCents, 50.0f);
     PL_ATOMIC_STORE_RLX(&eng->aftertouchMode, PL_AFTERTOUCH_OFF);
@@ -663,6 +671,13 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
                        poly_latency(eng));
     if (eng->mix != NULL)
         pl_mix_set_dry_wet(eng->mix, PL_ATOMIC_LOAD_RLX(&eng->dryWet));
+    /* WP-92: Choir-Tone-Ziele erben (0 dB = exakter Bypass). */
+    if (eng->mix != NULL) {
+        pl_mix_set_choir_bass_db(eng->mix,
+                                 PL_ATOMIC_LOAD_RLX(&eng->choirBassDb));
+        pl_mix_set_choir_air_db(eng->mix,
+                                PL_ATOMIC_LOAD_RLX(&eng->choirAirDb));
+    }
     if (eng->tb != NULL) {
         pl_transient_bypass_prepare(eng->tb, eng->sampleRate,
                                     PL_POLY_FRAME_SIZE);
@@ -702,6 +717,8 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
         (void)pl_humanize_prepare(eng->humanize, eng->sampleRate);
     pl_voice_pool_set_spread(eng->pool, PL_ATOMIC_LOAD_RLX(&eng->spread));
     pl_voice_pool_set_glide_ms(eng->pool, eng->glideMs);
+    /* WP-92: Portamento-Modus an den vorbereiteten Pool vererben. */
+    pl_voice_pool_set_portamento_mode(eng->pool, eng->portamentoMode);
     /* WP-45: frisch gebaute Stimmen-Engines erben den Phase-Lock-Modus. */
     pl_voice_pool_set_phase_lock_mode(eng->pool, eng->phaseLock);
     /* WP-60: Formant-Betriebsart ebenfalls vererben. */
@@ -935,6 +952,49 @@ void pl_poly_engine_set_glide_ms(PL_PolyEngine* eng, float ms)
         return;
     eng->glideMs = ms;
     pl_voice_pool_set_glide_ms(eng->pool, ms);
+}
+
+/* WP-92: Choir Tone. Nur Spiegel + Weitergabe an PL_Mix (thread-safe). */
+void pl_poly_engine_set_choir_bass_db(PL_PolyEngine* eng, float db)
+{
+    if (eng == NULL)
+        return;
+    if (!isfinite(db))
+        db = 0.0f;
+    if (db < PL_MIX_CHOIR_MIN_DB) db = PL_MIX_CHOIR_MIN_DB;
+    if (db > PL_MIX_CHOIR_MAX_DB) db = PL_MIX_CHOIR_MAX_DB;
+    PL_ATOMIC_STORE_RLX(&eng->choirBassDb, db);
+    if (eng->mix != NULL)
+        pl_mix_set_choir_bass_db(eng->mix, db);
+}
+
+void pl_poly_engine_set_choir_air_db(PL_PolyEngine* eng, float db)
+{
+    if (eng == NULL)
+        return;
+    if (!isfinite(db))
+        db = 0.0f;
+    if (db < PL_MIX_CHOIR_MIN_DB) db = PL_MIX_CHOIR_MIN_DB;
+    if (db > PL_MIX_CHOIR_MAX_DB) db = PL_MIX_CHOIR_MAX_DB;
+    PL_ATOMIC_STORE_RLX(&eng->choirAirDb, db);
+    if (eng->mix != NULL)
+        pl_mix_set_choir_air_db(eng->mix, db);
+}
+
+void pl_poly_engine_set_portamento_mode(PL_PolyEngine* eng, int mode)
+{
+    if (eng == NULL)
+        return;
+    if (mode < PL_PORTAMENTO_OFF)    mode = PL_PORTAMENTO_OFF;
+    if (mode > PL_PORTAMENTO_ALWAYS) mode = PL_PORTAMENTO_ALWAYS;
+    eng->portamentoMode = mode;
+    if (eng->pool != NULL)
+        pl_voice_pool_set_portamento_mode(eng->pool, mode);
+}
+
+int pl_poly_engine_get_portamento_mode(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? eng->portamentoMode : PL_PORTAMENTO_OFF;
 }
 
 void pl_poly_engine_set_phase_lock_mode(PL_PolyEngine* eng, int mode)
@@ -1488,6 +1548,12 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
 
     /* Gate-Wunsch einmal pro Block lesen (atomar, kein Lock). */
     gateWish = PL_ATOMIC_LOAD_RLX(&eng->gateOverride);
+
+    /* WP-92: Alter der Portamento-History einmal pro Block fortschreiben
+     * (LEGATO-Fenster und 40-ms-Akkordcluster). Kein Lock, keine Allokation. */
+    if (eng->sampleRate > 0.0 && nSamples > 0)
+        pl_voice_pool_tick_recent(eng->pool,
+            (float)((double)nSamples * 1000.0 / eng->sampleRate));
 
     /* Multi-Res Split-Frequenz blockgranular auf den Voice-Pool uebertragen
      * (allokationsfrei; Frueh-Ausstieg im Pool bei unveraendertem Wert). */

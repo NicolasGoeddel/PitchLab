@@ -63,6 +63,12 @@ struct PL_VoicePool {
                                     * reaktivierte Stimme stumm durchlaufen
                                     * muss, bevor ihr Ausgang hoerbar wird. */
     float  glideMs;
+    /* WP-92: Portamento. Off = Bestandsverhalten (neue Noten snappen).
+     * Die Recent-History ist eine feste Tabelle, keine Allokation. */
+    int    portamentoMode;         /* PL_PORTAMENTO_* */
+    PL_RecentNote recent[PL_MAX_VOICES];
+    unsigned int usedActiveMask;   /* in diesem Cluster gepaarte Stimmen */
+    float  chordClusterAgeMs;      /* ms seit dem letzten Note-On */
     float  spread;
     int    phaseLock;              /* WP-45/E.3-Modus: 0=Aus, 1=Phase-Lock, 2=Gebiet */
     int    formantMode;            /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
@@ -326,6 +332,10 @@ PL_VoicePool* pl_voice_pool_create(void)
     pool->multiResShortFft = PL_MULTIRES_SHORT_AUTO;
     pool->multiResSplitHz  = PL_MULTIRES_DEFAULT_SPLIT_HZ;
     pool->glideMs    = 80.0f;
+    /* WP-92: Default Off -> identisches Verhalten wie vor dem Paket. */
+    pool->portamentoMode = PL_PORTAMENTO_OFF;
+    pool->usedActiveMask = 0u;
+    pool->chordClusterAgeMs = 0.0f;
     pool->spread     = 0.0f;
     pool->phaseLock  = SPARTA_PITCH_SHIFT_PHASE_LOCK_DEFAULT;
     pool->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
@@ -349,6 +359,8 @@ PL_VoicePool* pl_voice_pool_create(void)
         vo->pendingNote = -1;
         vo->factor = 1.0f;
         vo->pendingFactor = 1.0f;
+        vo->startFactor = 1.0f;
+        vo->pendingStartFactor = 1.0f;
         vo->appliedFactor = 1.0f;
         vo->factorOverride = 1.0f;
         vo->factorOverrideValid = 0;   /* WP-46 S5: Default neutral */
@@ -787,6 +799,8 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         vo->pendingNote = -1;
         vo->factor = 1.0f;
         vo->pendingFactor = 1.0f;
+        vo->startFactor = 1.0f;
+        vo->pendingStartFactor = 1.0f;
         vo->appliedFactor = 1.0f;
         vo->factorOverride = 1.0f;
         vo->factorOverrideValid = 0;
@@ -802,6 +816,13 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         vo->exprGainCur = 1.0f;
         voice_reset_dsp_state(pool, vo, 1.0f);
     }
+    /* WP-92: Recent-History beim Reset vollstaendig leeren. Ein Reset ist ein
+     * definierter Neuanfang; danach gibt es keine Glide-Quelle aus alten
+     * Noten (auch nicht im ALWAYS-Modus). */
+    memset(pool->recent, 0, sizeof(pool->recent));
+    pool->usedActiveMask = 0u;
+    pool->chordClusterAgeMs = 0.0f;
+
     /* Gemeinsamen Koeffizientenverlauf ebenfalls zuruecksetzen. */
     if (pool->lpcShared != NULL)
         pl_lpc_shared_reset(pool->lpcShared);
@@ -1153,6 +1174,220 @@ float pl_voice_pool_get_smoothed_factor(const PL_VoicePool* pool, int voice)
 }
 
 /* ------------------------------------------------------------------------- */
+/*                 WP-92: Portamento (Recent Notes, Startfaktor)             */
+/* ------------------------------------------------------------------------- */
+
+/* Aktueller, tatsaechlich geglaetteter Faktor einer Stimme; faellt auf den
+ * Zielwert zurueck, falls die Engine (noch) keinen brauchbaren Wert liefert. */
+static float pool_voice_current_factor(const PL_VoicePool* pool, int v)
+{
+    float f = pl_voice_pool_get_smoothed_factor(pool, v);
+    if (!isfinite(f) || f <= 0.0f)
+        f = pool->voices[v].factor;
+    if (!isfinite(f) || f <= 0.0f)
+        f = 1.0f;
+    return f;
+}
+
+/* Traegt eine losgelassene Note als Glide-Quelle ein. Vorhandener Eintrag
+ * derselben Note wird ersetzt, sonst ein freier Slot, sonst der aelteste.
+ * Feste Tabelle -> keine Allokation, kein Lock. */
+static void pool_recent_record(PL_VoicePool* pool, int note, float factor)
+{
+    int i, slot = -1;
+    float oldest = -1.0f;
+
+    if (pool == NULL || note < 0 || note > 127)
+        return;
+    if (!isfinite(factor) || factor <= 0.0f)
+        factor = 1.0f;
+
+    for (i = 0; i < PL_MAX_VOICES; ++i) {
+        if (pool->recent[i].valid && pool->recent[i].note == note) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        for (i = 0; i < PL_MAX_VOICES; ++i) {
+            if (!pool->recent[i].valid) {
+                slot = i;
+                break;
+            }
+        }
+    }
+    if (slot < 0) {
+        slot = 0;
+        for (i = 0; i < PL_MAX_VOICES; ++i) {
+            if (pool->recent[i].ageMs > oldest) {
+                oldest = pool->recent[i].ageMs;
+                slot = i;
+            }
+        }
+    }
+
+    pool->recent[slot].valid    = 1;
+    pool->recent[slot].note     = note;
+    pool->recent[slot].factor   = factor;
+    pool->recent[slot].ageMs    = 0.0f;
+    pool->recent[slot].consumed = 0;
+}
+
+/* Nach einer Pause (> 40 ms) beginnt ein neuer Akkord-Cluster: die
+ * Verbrauchsmarken werden zurueckgesetzt, damit der naechste Akkord wieder
+ * 1:1 gepaart wird (C-E-G -> F-A-C -> G-B-D). */
+static void pool_recent_new_cluster(PL_VoicePool* pool)
+{
+    int i;
+    if (pool == NULL)
+        return;
+    if (pool->chordClusterAgeMs <= PL_PORTAMENTO_CLUSTER_MS)
+        return;
+    for (i = 0; i < PL_MAX_VOICES; ++i)
+        pool->recent[i].consumed = 0;
+    pool->usedActiveMask = 0u;
+    pool->chordClusterAgeMs = 0.0f;
+}
+
+/* Lexikographischer Kandidatenvergleich: unverbraucht vor verbraucht, dann
+ * kleinster Notenabstand, dann kleinste Alterung, dann Typ (gehalten vor
+ * gerade losgelassen), dann kleinster Index (Determinismus). */
+static int pool_candidate_better(int consumed, int dist, float age, int kind,
+                                 int idx, int bestConsumed, int bestDist,
+                                 float bestAge, int bestKind, int bestIdx)
+{
+    if (bestIdx < 0)
+        return 1;
+    if (consumed != bestConsumed)
+        return consumed < bestConsumed;
+    if (dist != bestDist)
+        return dist < bestDist;
+    if (age < bestAge)
+        return 1;
+    if (age > bestAge)
+        return 0;
+    if (kind != bestKind)
+        return kind < bestKind;
+    return idx < bestIdx;
+}
+
+/* Naechstgelegene Portamento-Quelle fuer `newNote`. Liefert deren aktuellen
+ * Faktor (Startpunkt des Glides) oder `targetFactor` (kein Glide). Markiert
+ * die gewaehlte Quelle als verbraucht (1-to-1-Akkordpaarung). */
+static float pool_find_portamento_start_factor(PL_VoicePool* pool, int newNote,
+                                               float targetFactor)
+{
+    int v, i;
+    int mode;
+    int bestConsumed = 1;
+    int bestDist = 0;
+    int bestKind = 0;
+    int bestIdx = -1;
+    float bestAge = 0.0f;
+    float bestFactor = targetFactor;
+
+    if (pool == NULL || newNote < 0 || newNote > 127)
+        return targetFactor;
+    mode = pool->portamentoMode;
+    if (mode == PL_PORTAMENTO_OFF || pool->glideMs <= 0.0f)
+        return targetFactor;
+
+    /* (1) Gehaltene/klingende Stimmen (ausser der neuen Note selbst). */
+    for (v = 0; v < PL_MAX_VOICES; ++v) {
+        const PL_Voice* vo = &pool->voices[v];
+        int consumed, dist;
+        if (vo->state != PL_VOICE_ACTIVE && vo->state != PL_VOICE_PRIMING)
+            continue;
+        if (vo->note < 0 || vo->note == newNote)
+            continue;
+        dist = vo->note - newNote;
+        if (dist < 0)
+            dist = -dist;
+        consumed = (pool->usedActiveMask & (1u << v)) ? 1 : 0;
+        if (pool_candidate_better(consumed, dist, 0.0f, 0, v,
+                                  bestConsumed, bestDist, bestAge,
+                                  bestKind, bestIdx)) {
+            bestConsumed = consumed;
+            bestDist     = dist;
+            bestAge      = 0.0f;
+            bestKind     = 0;
+            bestIdx      = v;
+            bestFactor   = pool_voice_current_factor(pool, v);
+        }
+    }
+
+    /* (2) Kuerzlich losgelassene Noten. */
+    for (i = 0; i < PL_MAX_VOICES; ++i) {
+        const PL_RecentNote* rn = &pool->recent[i];
+        int consumed, dist;
+        if (!rn->valid || rn->note < 0 || rn->note > 127)
+            continue;
+        if (mode == PL_PORTAMENTO_LEGATO
+            && rn->ageMs > PL_PORTAMENTO_LEGATO_MS)
+            continue;
+        dist = rn->note - newNote;
+        if (dist < 0)
+            dist = -dist;
+        consumed = rn->consumed ? 1 : 0;
+        if (pool_candidate_better(consumed, dist, rn->ageMs, 1, i,
+                                  bestConsumed, bestDist, bestAge,
+                                  bestKind, bestIdx)) {
+            bestConsumed = consumed;
+            bestDist     = dist;
+            bestAge      = rn->ageMs;
+            bestKind     = 1;
+            bestIdx      = i;
+            bestFactor   = rn->factor;
+        }
+    }
+
+    if (bestIdx < 0)
+        return targetFactor;
+
+    if (bestKind == 0)
+        pool->usedActiveMask |= (1u << bestIdx);
+    else
+        pool->recent[bestIdx].consumed = 1;
+
+    if (!isfinite(bestFactor) || bestFactor <= 0.0f)
+        bestFactor = targetFactor;
+    return bestFactor;
+}
+
+void pl_voice_pool_set_portamento_mode(PL_VoicePool* pool, int mode)
+{
+    if (pool == NULL)
+        return;
+    if (mode < PL_PORTAMENTO_OFF)    mode = PL_PORTAMENTO_OFF;
+    if (mode > PL_PORTAMENTO_ALWAYS) mode = PL_PORTAMENTO_ALWAYS;
+    pool->portamentoMode = mode;
+}
+
+int pl_voice_pool_get_portamento_mode(const PL_VoicePool* pool)
+{
+    return (pool != NULL) ? pool->portamentoMode : PL_PORTAMENTO_OFF;
+}
+
+void pl_voice_pool_tick_recent(PL_VoicePool* pool, float dtMs)
+{
+    int i;
+    if (pool == NULL || !isfinite(dtMs) || !(dtMs > 0.0f))
+        return;
+
+    pool->chordClusterAgeMs += dtMs;
+    if (pool->chordClusterAgeMs > 1.0e6f)
+        pool->chordClusterAgeMs = 1.0e6f;
+
+    for (i = 0; i < PL_MAX_VOICES; ++i) {
+        if (!pool->recent[i].valid)
+            continue;
+        pool->recent[i].ageMs += dtMs;
+        if (pool->recent[i].ageMs > 1.0e6f)
+            pool->recent[i].ageMs = 1.0e6f;
+    }
+}
+
+/* ------------------------------------------------------------------------- */
 /*                          Stimmen-Allokation                               */
 /* ------------------------------------------------------------------------- */
 
@@ -1173,6 +1408,11 @@ int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float 
         return -1;
     maxV = pool_effective_max(pool);
     vel = (velocity < 1) ? 1 : (velocity > 127 ? 127 : velocity);
+
+    /* WP-92: Nach einer Pause beginnt ein neuer Akkord-Cluster; die
+     * Verbrauchsmarken der Glide-Quellen werden dann zurueckgesetzt. */
+    if (pool->portamentoMode != PL_PORTAMENTO_OFF)
+        pool_recent_new_cluster(pool);
 
     /* (a) gleiche Note bereits vorhanden -> wiederverwenden (kein Reset). */
     for (v = 0; v < maxV; v++) {
@@ -1206,10 +1446,17 @@ int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float 
 
     if (freeV >= 0) {
         PL_Voice* vo = &pool->voices[freeV];
+        /* WP-92: Startpunkt eines polyphonen Portamento-Glides. Ohne Modus
+         * oder ohne Kandidat ist das exakt `factor` (Bestandsverhalten). */
+        const float startFactor =
+            pool_find_portamento_start_factor(pool, note, factor);
+
         vo->note = note;
         vo->pendingNote = -1;
         vo->factor = factor;
         vo->pendingFactor = factor;
+        vo->startFactor = startFactor;
+        vo->pendingStartFactor = startFactor;
         vo->velocity = vel;
         vo->pendingVelocity = vel;
         vo->polyAftertouch = 0.0f;
@@ -1221,11 +1468,11 @@ int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float 
         /* Vorher benutzte Stimmen sauber zuruecksetzen, damit keine alten
          * PSOLA/PSYNC/LPC/Vocoder-Reste in das Priming-/Fade-Fenster lecken. */
         if (vo->ranSinceReset) {
-            voice_reset_dsp_state(pool, vo, factor);
+            voice_reset_dsp_state(pool, vo, startFactor);
         } else {
             memset(vo->apX1, 0, sizeof(vo->apX1));
             memset(vo->apY1, 0, sizeof(vo->apY1));
-            voice_reset_all_factors(vo, factor);
+            voice_reset_all_factors(vo, startFactor);
         }
         if (pool->primeSamples > 0 && vo->ranSinceReset) {
             vo->state = PL_VOICE_PRIMING;
@@ -1257,6 +1504,11 @@ int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float 
         PL_Voice* vo = &pool->voices[stealV];
         vo->pendingNote = note;
         vo->pendingFactor = factor;
+        /* WP-92: Auch beim Steal den Glide-Startpunkt bestimmen; gesetzt wird
+         * er erst, wenn die alte Stimme ausgeblendet ist (kein Vorlauf-Glide
+         * waehrend der 20-ms-Steal-Blende). Ohne Modus = pendingFactor. */
+        vo->pendingStartFactor =
+            pool_find_portamento_start_factor(pool, note, factor);
         vo->pendingVelocity = vel;
         vo->state = PL_VOICE_STEALING;         /* 20-ms-Fade-out, dann Uebernahme */
         vo->startOrder = ++pool->orderCounter; /* gilt als "neu" fuer weitere Steals */
@@ -1283,6 +1535,7 @@ int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor)
         if (vo->note == note
             && (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)) {
             vo->factor = factor;
+            vo->startFactor = factor;   /* WP-92: gehaltene Note snappt */
             return v;
         }
     }
@@ -1315,6 +1568,8 @@ int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor)
         vo->pendingNote   = -1;
         vo->factor        = factor;
         vo->pendingFactor = factor;
+        vo->startFactor   = factor;   /* WP-92: Snap, kein Portamento */
+        vo->pendingStartFactor = factor;
         vo->velocity      = 127;
         vo->pendingVelocity = 127;
         if (!reuse) {
@@ -1394,6 +1649,9 @@ int pl_voice_pool_activate_slot(PL_VoicePool* pool, int voice, int note,
         memset(vo->apX1, 0, sizeof(vo->apX1));
         memset(vo->apY1, 0, sizeof(vo->apY1));
         vo->startOrder = ++pool->orderCounter;
+        /* WP-92: Ein Rollenwechsel ist kein Portamento -> Start = Ziel. */
+        vo->startFactor = factor;
+        vo->pendingStartFactor = factor;
         if (vo->ranSinceReset)
             voice_reset_dsp_state(pool, vo, factor);
         else
@@ -1483,6 +1741,12 @@ int pl_voice_pool_takeover_note_vel(PL_VoicePool* pool, int note, int velocity,
              * (Hop); der Snap nimmt diese Hop-Verzoegerung aus dem
              * Spielgefuehl und aus der angezeigten Tonhoehe. */
             voice_reset_all_factors(vo, factor);
+            vo->startFactor = factor;       /* WP-92: keine Glide-Quelle */
+        } else {
+            /* WP-92: Bei laufendem Glide ist der aktuelle Ist-Faktor der
+             * Startpunkt. So kann ein spaeteres Priming-Ende den laufenden
+             * Glide nicht auf einen veralteten Startpunkt zuruecksetzen. */
+            vo->startFactor = pool_voice_current_factor(pool, v);
         }
         return v;
     }
@@ -1500,6 +1764,10 @@ void pl_voice_pool_note_off(PL_VoicePool* pool, int note)
         PL_Voice* vo = &pool->voices[v];
         if ((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)
             && vo->note == note) {
+            /* WP-92: Die losgelassene Note wird zur Glide-Quelle (LEGATO: bis
+             * 150 ms, ALWAYS: unbeschraenkt). Der Faktor ist der zuletzt
+             * gehoerte, nicht der Zielwert. */
+            pool_recent_record(pool, note, pool_voice_current_factor(pool, v));
             vo->state = PL_VOICE_RELEASING;
             vo->polyAftertouch = 0.0f;
             return;
@@ -1525,8 +1793,15 @@ void pl_voice_pool_all_off(PL_VoicePool* pool)
         vo->pendingNote = -1;
         vo->polyAftertouch = 0.0f;
         if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_STEALING
-            || vo->state == PL_VOICE_PRIMING)
+            || vo->state == PL_VOICE_PRIMING) {
+            /* WP-92: All-Notes-Off loescht die Recent-History NICHT, sondern
+             * traegt die klingenden Noten als Glide-Quellen ein. So bleibt
+             * ein "Always"-Glide nach einer Panik moeglich. */
+            if (vo->note >= 0 && vo->state != PL_VOICE_STEALING)
+                pool_recent_record(pool, vo->note,
+                                   pool_voice_current_factor(pool, v));
             vo->state = PL_VOICE_RELEASING;
+        }
     }
 }
 
@@ -1600,6 +1875,7 @@ void pl_voice_pool_snap_voice_factor(PL_VoicePool* pool, int voice, float factor
         && vo->state != PL_VOICE_PRIMING)
         return;
     vo->factor = factor;
+    vo->startFactor = factor;   /* WP-92: Snap = Start gleich Ziel */
     /* Sofortiger Faktor-Snap in der Engine (kein Glide). Nur die
        Amplituden-Warmup-Blende bleibt aktiv -> klickfrei. */
     voice_reset_all_factors(vo, factor);
@@ -1690,6 +1966,13 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                     vo->state = PL_VOICE_ACTIVE;
                     vo->gain = 0.0f;
                     vo->gainInc = pool->primeFadeInc;
+                    /* WP-92: Der stumme Vorlauf darf den Portamento-Glide
+                     * nicht "verbrauchen". Erst jetzt startet die Engine
+                     * exakt am Startfaktor und gleitet dann auf das Ziel.
+                     * Bei Start == Ziel bleibt der Aufruf aus (bit-identisch
+                     * zum Bestandsverhalten). */
+                    if (vo->startFactor != vo->factor)
+                        voice_reset_all_factors(vo, vo->startFactor);
                 }
                 break;
             case PL_VOICE_ACTIVE:
@@ -1717,6 +2000,7 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                     if (vo->pendingNote >= 0) {
                         vo->note = vo->pendingNote;
                         vo->factor = vo->pendingFactor;
+                        vo->startFactor = vo->pendingStartFactor;
                         vo->velocity = vo->pendingVelocity;
                         vo->pendingNote = -1;
                         vo->polyAftertouch = 0.0f;
@@ -1724,7 +2008,10 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                         vo->exprGainCur = compute_vel_gain(
                             vo->velocity,
                             PL_ATOMIC_LOAD_RLX(&pool->velocityDepth));
-                        voice_reset_dsp_state(pool, vo, vo->factor);
+                        /* WP-92: Start am Portamento-Startfaktor; Ziel steht
+                         * bereits in vo->factor -> Glide ab dem ersten
+                         * hoerbaren Sample. Ohne Modus sind beide gleich. */
+                        voice_reset_dsp_state(pool, vo, vo->startFactor);
                         vo->state = PL_VOICE_ACTIVE; /* Warmup startet bei 0 auf geleerten Puffern */
                         vo->primeRemaining = 0;
                         vo->gainInc = vo->attackInc;

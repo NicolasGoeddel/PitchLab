@@ -59,6 +59,24 @@ extern "C" {
 /** Steal-/Release-Blende: 20 ms. */
 #define PL_STEAL_MS          ( 20.0f )
 
+/** WP-92: Portamento-Betriebsarten (Parameter `portamentoMode`).
+ *  Die Zahlen sind Vertrag und muessen zu den Choice-Indizes im Deskriptor
+ *  passen. */
+#define PL_PORTAMENTO_OFF    ( 0 ) /* Default: neue Noten snappen sofort */
+#define PL_PORTAMENTO_LEGATO ( 1 ) /* Glide aus gehaltenen oder gerade
+                                    * losgelassenen Noten (<= 150 ms) */
+#define PL_PORTAMENTO_ALWAYS ( 2 ) /* Glide auch nach Pausen aus der zuletzt
+                                    * gespielten Note bzw. dem Akkord */
+
+/** WP-92: Zeitfenster, in dem eine losgelassene Note im LEGATO-Modus noch
+ *  als Glide-Quelle zaehlt. */
+#define PL_PORTAMENTO_LEGATO_MS   ( 150.0f )
+
+/** WP-92: Ab dieser Pause (ms) beginnt ein neuer Akkord-Cluster. Dann werden
+ *  die Verbrauchsmarken der Quellen zurueckgesetzt, damit der naechste
+ *  Akkord wieder 1:1 gepaart wird (C-E-G -> F-A-C -> G-B-D). */
+#define PL_PORTAMENTO_CLUSTER_MS  ( 40.0f )
+
 /** Zeitkonstante der Pan-Positions-Glaettung: ~100 ms (kein Springen beim
  *  Hinzukommen/Wegfallen eines Tons). */
 #define PL_PAN_SMOOTH_MS     ( 100.0f )
@@ -97,6 +115,16 @@ typedef enum {
                               * die Latenz (pl_latency_samples) durchgelaufen
                               * ist. Danach -> ACTIVE. */
 } PL_VoiceState;
+
+/** WP-92: zuletzt gespielte/losgelassene Note als Glide-Quelle.
+ *  Feste Tabelle in der Groesse des Stimmen-Pools, keine Allokation. */
+typedef struct {
+    int   valid;     /* 1 = Eintrag belegt */
+    int   note;      /* MIDI-Note 0..127 */
+    float factor;    /* zuletzt geglaetteter Faktor beim Loslassen */
+    float ageMs;     /* 0 beim Loslassen, waechst danach */
+    int   consumed;  /* 1 = in diesem Akkord-Cluster schon gepaart */
+} PL_RecentNote;
 
 /** Eine Stimme. */
 typedef struct {
@@ -140,6 +168,12 @@ typedef struct {
     int    pendingNote;                     /* Note nach Steal-Fade (-1 = keine) */
     float  factor;                          /* aktuell angewandter Ziel-Faktor */
     float  pendingFactor;                   /* Faktor fuer pendingNote */
+    /* WP-92: Startfaktor eines Portamento-Glides. Die DSP-Engine beginnt bei
+     * diesem Faktor und laeuft dann auf `factor` (Ziel). Beim Priming wird
+     * der Start erst am Ende des Primings gesetzt, damit die Stimme nicht
+     * schon waehrend des stummen Vorlaufs einen Teil des Glides verliert. */
+    float  startFactor;
+    float  pendingStartFactor;              /* Startfaktor fuer pendingNote */
     /* Paket I.4: exakt der zuletzt in die aktive Pitch-Engine geschriebene
      * Faktor (inkl. Pitch Mode, MIDI Tracking, Offset, Glide, Pitch-Wheel und
      * Pro-Stimme-Vibrato). Reine Telemetrie fuer die UI - kein Einfluss auf
@@ -289,6 +323,16 @@ int  pl_voice_pool_get_effective_max_voices(const PL_VoicePool* pool);
 
 /* Glide-Zeit (ms) an die Engine-Smoothing weiterreichen (Nicht-Audio-Pfad). */
 void pl_voice_pool_set_glide_ms(PL_VoicePool* pool, float ms);
+
+/* WP-92: Portamento-Betriebsart (PL_PORTAMENTO_OFF/LEGATO/ALWAYS). Der Wert
+ * wird geklemmt und gespiegelt; keine Allokation, kein Lock. Default OFF
+ * laesst das Bestandsverhalten (neue Noten snappen) bit-identisch. */
+void pl_voice_pool_set_portamento_mode(PL_VoicePool* pool, int mode);
+int  pl_voice_pool_get_portamento_mode(const PL_VoicePool* pool);
+
+/* WP-92: Alter der Recent-Note-History fortschreiben. Der Audio-Thread ruft
+ * dies einmal pro Block mit der Blockdauer in ms auf. Allokations-/lockfrei. */
+void pl_voice_pool_tick_recent(PL_VoicePool* pool, float dtMs);
 
 /* Experimentelle Betriebsart (WP-45): Identity Phase Locking aller
  * vorallokierten Stimmen-Engines: 0 = Aus, 1 = Phase-Lock, 2 = Gebiet

@@ -639,6 +639,17 @@ pl_add_rt_guard(pl_mix_test)
 add_test(NAME mix COMMAND pl_mix_test)
 
 # ---------------------------------------------------------------------------
+# WP-92: polyphones Portamento (PP1-PP5) gegen die Poly-Engine/Voice-Pool.
+# Prueft Off-Bit-Identitaet, 1-to-1-Akkordpaarung, Legato-Fenster vs. Always,
+# FREE-Glide und RT-Guard/Determinismus. ctest-Label "core".
+# ---------------------------------------------------------------------------
+add_executable(pl_poly_portamento_test poly_portamento_test.c)
+target_link_libraries(pl_poly_portamento_test PRIVATE pl_dsp m)
+target_compile_options(pl_poly_portamento_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_poly_portamento_test)
+add_test(NAME poly_portamento COMMAND pl_poly_portamento_test)
+
+# ---------------------------------------------------------------------------
 # WP-45 Schritt 1: Messtest fuer den Phasenkohaerenz-Fehler. KEIN DSP-Test,
 # sondern macht den Ist-Stand reproduzierbar (Faktorwechsel daempft den
 # Phasen-Vocoder). Direkt gegen die Engine (sparta_pitch_shift), nicht ueber

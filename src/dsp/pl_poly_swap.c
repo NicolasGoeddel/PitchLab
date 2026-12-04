@@ -14,6 +14,7 @@
 
 #include "pl_poly_swap.h"
 #include "pl_beatbox_sep.h"   /* Paket H: Modellanzahl fuer Beatbox-Modus */
+#include "pl_mix.h"           /* WP-92: Choir-Tone-Grenzen (dB) */
 #include "pl_latency.h"
 #include "pl_lpc.h"               /* WP-62-Rest: PL_LPC_ORDER */
 #include "pl_multires.h"          /* Paket F.1c: Short-FFT / Split-Hz Defaults */
@@ -65,6 +66,10 @@ struct PL_PolySwap {
     _Atomic float  a4;
     _Atomic int    fixedReferenceNote;
     _Atomic float  glideMs;
+    /* WP-92: Choir Tone (dB) und Portamento-Modus. */
+    _Atomic float  choirBassDb;
+    _Atomic float  choirAirDb;
+    _Atomic int    portamentoMode;
     _Atomic int    phaseLock;   /* WP-45/E.3-Modus: 0=Aus, 1=Phase-Lock, 2=Gebiet */
     _Atomic int    formantMode; /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     _Atomic int    formantModel; /* Paket H: 0=Nativ, >=1=NN-Modell     */
@@ -215,6 +220,11 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     pl_poly_engine_set_a4(e, PL_POLY_LOAD_RLX(&s->a4));
     pl_poly_engine_set_fixed_reference_note(e, PL_POLY_LOAD_RLX(&s->fixedReferenceNote));
     pl_poly_engine_set_glide_ms(e, PL_POLY_LOAD_RLX(&s->glideMs));
+    /* WP-92: Choir Tone und Portamento an jede neu gebaute Engine vererben. */
+    pl_poly_engine_set_choir_bass_db(e, PL_POLY_LOAD_RLX(&s->choirBassDb));
+    pl_poly_engine_set_choir_air_db(e, PL_POLY_LOAD_RLX(&s->choirAirDb));
+    pl_poly_engine_set_portamento_mode(e,
+                                       PL_POLY_LOAD_RLX(&s->portamentoMode));
     /* WP-45: frisch gebaute Engine erbt den Phase-Lock-Modus. */
     pl_poly_engine_set_phase_lock_mode(e, PL_POLY_LOAD_RLX(&s->phaseLock));
     /* WP-60: Formant-Betriebsart ebenfalls vererben. */
@@ -822,6 +832,70 @@ void pl_poly_swap_set_glide_ms(PL_PolySwap* s, float ms)
     PL_POLY_STORE_RLX(&s->glideMs, ms);
     { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
       if (a != NULL) pl_poly_engine_set_glide_ms(a, ms); }
+}
+
+/* --- WP-92: Choir Tone & Portamento --------------------------------------- */
+
+void pl_poly_swap_set_choir_bass_db(PL_PolySwap* s, float db)
+{
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return;
+    if (!isfinite(db))
+        db = 0.0f;
+    if (db < PL_MIX_CHOIR_MIN_DB) db = PL_MIX_CHOIR_MIN_DB;
+    if (db > PL_MIX_CHOIR_MAX_DB) db = PL_MIX_CHOIR_MAX_DB;
+    PL_POLY_STORE_RLX(&s->choirBassDb, db);
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL)
+        pl_poly_engine_set_choir_bass_db(a, db);
+}
+
+float pl_poly_swap_get_choir_bass_db(const PL_PolySwap* s)
+{
+    return (s != NULL) ? PL_POLY_LOAD_RLX(&((PL_PolySwap*)s)->choirBassDb)
+                       : 0.0f;
+}
+
+void pl_poly_swap_set_choir_air_db(PL_PolySwap* s, float db)
+{
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return;
+    if (!isfinite(db))
+        db = 0.0f;
+    if (db < PL_MIX_CHOIR_MIN_DB) db = PL_MIX_CHOIR_MIN_DB;
+    if (db > PL_MIX_CHOIR_MAX_DB) db = PL_MIX_CHOIR_MAX_DB;
+    PL_POLY_STORE_RLX(&s->choirAirDb, db);
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL)
+        pl_poly_engine_set_choir_air_db(a, db);
+}
+
+float pl_poly_swap_get_choir_air_db(const PL_PolySwap* s)
+{
+    return (s != NULL) ? PL_POLY_LOAD_RLX(&((PL_PolySwap*)s)->choirAirDb)
+                       : 0.0f;
+}
+
+void pl_poly_swap_set_portamento_mode(PL_PolySwap* s, int mode)
+{
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return;
+    if (mode < PL_PORTAMENTO_OFF)    mode = PL_PORTAMENTO_OFF;
+    if (mode > PL_PORTAMENTO_ALWAYS) mode = PL_PORTAMENTO_ALWAYS;
+    PL_POLY_STORE_RLX(&s->portamentoMode, mode);
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL)
+        pl_poly_engine_set_portamento_mode(a, mode);
+}
+
+int pl_poly_swap_get_portamento_mode(const PL_PolySwap* s)
+{
+    return (s != NULL)
+        ? PL_POLY_LOAD_RLX(&((PL_PolySwap*)s)->portamentoMode)
+        : PL_PORTAMENTO_OFF;
 }
 
 void pl_poly_swap_set_formant_shift(PL_PolySwap* s, double ratio)

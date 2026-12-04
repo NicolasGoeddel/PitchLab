@@ -57,3 +57,6 @@ humanizeTimingMs	float	0	30	12	0.5	1	POLY_ENGINE	-
 humanizeDetuneCents	float	0	30	10	0.5	1	POLY_ENGINE	-
 humanizeScoop	float	0	100	35	1	1	POLY_ENGINE	-
 humanizeDynamics	float	0	100	30	1	1	POLY_ENGINE	-
+choirBassDb	float	-12	12	0	0.1	1	POLY_ENGINE	-
+choirAirDb	float	-12	12	0	0.1	1	POLY_ENGINE	-
+portamentoMode	choice	0	2	0	1	0	POLY_ENGINE	Off, Legato, Always

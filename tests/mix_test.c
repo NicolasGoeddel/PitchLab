@@ -19,6 +19,11 @@
  *       zusaetzlich NaN/Inf/1e30-Injektion -> keine unendlichen Zustaende.
  *   M7  Tap-Wechsel 2176 -> 4224 -> 2176: Dry nach dem 15-ms-Uebergang exakt
  *       am neuen Tap, kein Sprung ueber der Klick-Schwelle.
+ *   M8  WP-92: Choir Bass/Air = 0 dB ist bit-identisch zum Bestand.
+ *   M9  WP-92: Low-Shelf @ 150 Hz (+/-6 dB), 60 Hz und 4 kHz.
+ *   M10 WP-92: High-Shelf @ 3500 Hz (-6/+6 dB), 10 kHz und 150 Hz.
+ *   M11 WP-92: nur Wet, 0 Samples Extra-Latenz, Sprung -12 -> +12 dB sauber,
+ *       RT-Guard mit aktiven Shelves.
  *
  * Zusaetzlich laeuft ein vollstaendiger Blockdurchlauf innerhalb von
  * pl_rt_guard_enter/exit: im Audio-Pfad darf NICHT allokiert werden.
@@ -679,6 +684,314 @@ static int test_m7(void)
 }
 
 /* ------------------------------------------------------------------ */
+/*                   WP-92: Choir Tone (M8-M11)                       */
+/* ------------------------------------------------------------------ */
+
+#define PL_T_LONG_N   ( 48000 )
+
+/* Pegel-Gewinn (dB) eines Sinus nach dem Wet-Bus-Shelf, gemessen nach dem
+ * Einschwingen (0.25 s .. 1.0 s) relativ zum Eingang. dryWet = 1. */
+static double measure_choir_gain(float freq, float bassDb, float airDb)
+{
+    static float dry[PL_T_LONG_N];
+    static float wet[PL_T_LONG_N];
+    static float out[PL_T_LONG_N];
+    PL_Mix* m;
+    int i, pos;
+    double inSq = 0.0, outSq = 0.0;
+
+    m = make_mix(0);
+    if (m == NULL)
+        return -1.0e9;
+    pl_mix_set_dry_wet(m, 1.0f);
+    pl_mix_set_choir_bass_db(m, bassDb);
+    pl_mix_set_choir_air_db(m, airDb);
+    pl_mix_reset(m);
+
+    memset(dry, 0, sizeof(dry));
+    fill_sine(wet, PL_T_LONG_N, freq, 0.1f);
+    memcpy(out, wet, sizeof(out));
+
+    pos = 0;
+    while (pos < PL_T_LONG_N) {
+        float* io[1];
+        int len = 64;
+        if (len > PL_T_LONG_N - pos)
+            len = PL_T_LONG_N - pos;
+        io[0] = out + pos;
+        pl_mix_process_block(m, dry + pos, io, 1, len, 1);
+        pos += len;
+    }
+    pl_mix_destroy(&m);
+
+    for (i = PL_T_SR / 4; i < PL_T_LONG_N; ++i) {
+        inSq  += (double)wet[i] * (double)wet[i];
+        outSq += (double)out[i] * (double)out[i];
+    }
+    if (inSq <= 0.0)
+        return -1.0e9;
+    return 10.0 * log10(outSq / inSq);
+}
+
+/* M8: 0 dB auf beiden Shelves ist 100 % bit-identisch zum Bestand. */
+static int test_m8(void)
+{
+    static float in[PL_T_N];
+    static float outA[PL_T_N], outB[PL_T_N];
+    static float chA[PL_T_N], chB[PL_T_N];
+    PL_Mix* a;
+    PL_Mix* b;
+    int failures = 0;
+    int same;
+
+    fill_noise(in, PL_T_N, PL_T_SEED ^ 0xA8A8u, 0.2f);
+    memcpy(outA, in, sizeof(outA));
+    memcpy(outB, in, sizeof(outB));
+    memcpy(chA, in, sizeof(chA));
+    memcpy(chB, in, sizeof(chB));
+
+    a = make_mix(0);
+    b = make_mix(0);
+    if (a == NULL || b == NULL) {
+        pl_mix_destroy(&a);
+        pl_mix_destroy(&b);
+        return 1;
+    }
+    pl_mix_set_dry_wet(a, 1.0f);
+    pl_mix_reset(a);
+
+    /* Aufrufer setzt ausdruecklich beide Shelves auf 0 dB. */
+    pl_mix_set_choir_bass_db(b, 0.0f);
+    pl_mix_set_choir_air_db(b, 0.0f);
+    pl_mix_set_dry_wet(b, 1.0f);
+    pl_mix_reset(b);
+
+    render(a, in, outA, chA, PL_T_N, 64, 1);
+    render(b, in, outB, chB, PL_T_N, 64, 1);
+    pl_mix_destroy(&a);
+    pl_mix_destroy(&b);
+
+    same = (memcmp(outA, outB, sizeof(outA)) == 0)
+        && (memcmp(chA, chB, sizeof(chA)) == 0);
+
+    {
+        char buf[160];
+        snprintf(buf, sizeof(buf),
+                 "Choir 0/0 dB bit-identisch (memcmp=%s)",
+                 same ? "gleich" : "ABWEICHUNG");
+        failures += report("M8", same, buf);
+    }
+    return failures;
+}
+
+/* M9: Low-Shelf @ 150 Hz (+/-6 dB). */
+static int test_m9(void)
+{
+    const double gBassUp = measure_choir_gain(60.0f, 6.0f, 0.0f);
+    const double gHigh   = measure_choir_gain(4000.0f, 6.0f, 0.0f);
+    const double gBassDn = measure_choir_gain(60.0f, -6.0f, 0.0f);
+    int failures = 0;
+    int ok = (gBassUp >= 5.5 && gBassUp <= 6.5)
+          && (fabs(gHigh) <= 0.3)
+          && (gBassDn <= -5.5 && gBassDn >= -6.5);
+
+    {
+        char buf[220];
+        snprintf(buf, sizeof(buf),
+                 "Low-Shelf: 60 Hz %+0.2f dB (Soll +6), 4 kHz %+0.2f dB "
+                 "(|.|<=0.3), 60 Hz %+0.2f dB (Soll -6)",
+                 gBassUp, gHigh, gBassDn);
+        failures += report("M9", ok, buf);
+    }
+    return failures;
+}
+
+/* M10: High-Shelf @ 3500 Hz (-6 / +6 dB). */
+static int test_m10(void)
+{
+    const double gHighDn = measure_choir_gain(10000.0f, 0.0f, -6.0f);
+    const double gLow    = measure_choir_gain(150.0f, 0.0f, -6.0f);
+    const double gHighUp = measure_choir_gain(10000.0f, 0.0f, 6.0f);
+    int failures = 0;
+    int ok = (gHighDn >= -6.5 && gHighDn <= -5.5)
+          && (fabs(gLow) <= 0.3)
+          && (gHighUp >= 5.5 && gHighUp <= 6.5);
+
+    {
+        char buf[220];
+        snprintf(buf, sizeof(buf),
+                 "High-Shelf: 10 kHz %+0.2f dB (Soll -6), 150 Hz %+0.2f dB "
+                 "(|.|<=0.3), 10 kHz %+0.2f dB (Soll +6)",
+                 gHighDn, gLow, gHighUp);
+        failures += report("M10", ok, buf);
+    }
+    return failures;
+}
+
+/* M11: Nur Wet, 0 Samples Extra-Latenz, Sprung ohne NaN/Inf, RT-Guard. */
+static int test_m11(void)
+{
+    static float in[PL_T_LONG_N];
+    static float out[PL_T_LONG_N];
+    static float ch2[PL_T_LONG_N];
+    int failures = 0;
+
+    /* (a) Dry bei dryWet = 0 bit-identisch, auch mit extremen Shelves. */
+    {
+        PL_Mix* m = make_mix(0);
+        int same = 0;
+        if (m != NULL) {
+            fill_noise(in, PL_T_LONG_N, PL_T_SEED ^ 0x0D0Du, 0.5f);
+            memcpy(out, in, sizeof(out));
+            pl_mix_set_dry_wet(m, 0.0f);
+            pl_mix_set_choir_bass_db(m, 12.0f);
+            pl_mix_set_choir_air_db(m, -12.0f);
+            pl_mix_reset(m);
+            render(m, in, out, ch2, PL_T_LONG_N, 128, 1);
+            pl_mix_destroy(&m);
+            same = (memcmp(out, in, sizeof(out)) == 0);
+        }
+        {
+            char buf[180];
+            snprintf(buf, sizeof(buf),
+                     "Dry bei 0 %% bit-identisch trotz +12/-12 dB (memcmp=%s)",
+                     same ? "gleich" : "ABWEICHUNG");
+            failures += report("M11a", same, buf);
+        }
+    }
+
+    /* (b) Impuls: erster Ausgang am selben Sample (0 Samples Extra-Latenz). */
+    {
+        static float imp[512];
+        static float outN[512], outS[512], chB[512];
+        int iN = -1, iS = -1, i;
+        PL_Mix* mn = make_mix(0);
+        PL_Mix* ms = make_mix(0);
+        int ok = 0;
+
+        fill_const(imp, 512, 0.0f);
+        imp[10] = 0.5f;
+        if (mn != NULL && ms != NULL) {
+            memcpy(outN, imp, sizeof(outN));
+            memcpy(outS, imp, sizeof(outS));
+            memcpy(chB, imp, sizeof(chB));
+            pl_mix_set_dry_wet(mn, 1.0f);
+            pl_mix_reset(mn);
+            pl_mix_set_dry_wet(ms, 1.0f);
+            pl_mix_set_choir_bass_db(ms, 12.0f);
+            pl_mix_set_choir_air_db(ms, -12.0f);
+            pl_mix_reset(ms);
+            render(mn, imp, outN, chB, 512, 64, 1);
+            render(ms, imp, outS, chB, 512, 64, 1);
+            for (i = 0; i < 512; ++i) {
+                if (iN < 0 && fabsf(outN[i]) > 1.0e-9f) iN = i;
+                if (iS < 0 && fabsf(outS[i]) > 1.0e-9f) iS = i;
+            }
+            ok = (iN == 10 && iS == 10);
+        }
+        pl_mix_destroy(&mn);
+        pl_mix_destroy(&ms);
+        {
+            char buf[200];
+            snprintf(buf, sizeof(buf),
+                     "Impuls-Latenz neutral=%d, Shelf=%d (Soll beide 10)",
+                     iN, iS);
+            failures += report("M11b", ok, buf);
+        }
+    }
+
+    /* (c) Sprung -12 -> +12 dB: finit, kein Blowup, Ceiling haelt. */
+    {
+        static float sig[PL_T_N];
+        static float dummy[PL_T_N];
+        PL_Mix* m = make_mix(0);
+        int i, finite = 1, pos;
+        double maxAbs = 0.0;
+        const double ceiling = 0.96606 + 1.0e-4;
+
+        fill_noise(sig, PL_T_N, PL_T_SEED ^ 0x5A5Au, 0.1f);
+        memcpy(out, sig, sizeof(sig));
+        if (m != NULL) {
+            pl_mix_set_dry_wet(m, 1.0f);
+            pl_mix_set_choir_bass_db(m, -12.0f);
+            pl_mix_set_choir_air_db(m, 12.0f);
+            pl_mix_reset(m);
+            pos = 0;
+            while (pos < PL_T_N) {
+                float* io[1];
+                int len = 64;
+                if (len > PL_T_N - pos)
+                    len = PL_T_N - pos;
+                if (pos == PL_T_N / 2) {
+                    pl_mix_set_choir_bass_db(m, 12.0f);
+                    pl_mix_set_choir_air_db(m, -12.0f);
+                }
+                io[0] = out + pos;
+                pl_mix_process_block(m, dummy + pos, io, 1, len, 1);
+                pos += len;
+            }
+            pl_mix_destroy(&m);
+            for (i = 0; i < PL_T_N; ++i) {
+                if (!isfinite(out[i]))
+                    finite = 0;
+                if (fabs((double)out[i]) > maxAbs)
+                    maxAbs = fabs((double)out[i]);
+            }
+        }
+        {
+            char buf[200];
+            int ok = finite && (maxAbs <= ceiling);
+            snprintf(buf, sizeof(buf),
+                     "dB-Sprung -12->+12: finit=%d, max|out|=%.5f (<=%.5f)",
+                     finite, maxAbs, ceiling);
+            failures += report("M11c", ok, buf);
+        }
+    }
+
+    /* (d) RT-Guard mit aktiven Shelves: keine Allokation im Audio-Pfad. */
+    {
+        static float sig[PL_T_N];
+        PL_Mix* m = make_mix(0);
+        int violations = 0;
+        if (m != NULL) {
+            fill_noise(sig, PL_T_N, PL_T_SEED ^ 0x77u, 0.3f);
+            memcpy(out, sig, sizeof(sig));
+            pl_mix_set_dry_wet(m, 0.5f);
+            pl_mix_set_choir_bass_db(m, 12.0f);
+            pl_mix_set_choir_air_db(m, -12.0f);
+            pl_mix_reset(m);
+
+            pl_rt_guard_reset();
+            pl_rt_guard_enter("pl_mix choir tone");
+            {
+                int pos = 0;
+                while (pos < PL_T_N) {
+                    float* io[2];
+                    int len = 64;
+                    if (len > PL_T_N - pos)
+                        len = PL_T_N - pos;
+                    io[0] = out + pos;
+                    io[1] = ch2 + pos;
+                    pl_mix_process_block(m, sig + pos, io, 2, len, 1);
+                    pos += len;
+                }
+            }
+            pl_rt_guard_exit();
+            violations = pl_rt_guard_violation_count();
+            pl_mix_destroy(&m);
+        }
+        {
+            char buf[180];
+            int ok = (violations == 0);
+            snprintf(buf, sizeof(buf),
+                     "Shelves im Audio-Pfad: %d Verstoss/Verstoesse", violations);
+            failures += report("M11d", ok, buf);
+        }
+    }
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
 /*                          RT-Guard-Durchlauf                        */
 /* ------------------------------------------------------------------ */
 
@@ -753,6 +1066,10 @@ int main(void)
     failures += test_m5();
     failures += test_m6();
     failures += test_m7();
+    failures += test_m8();
+    failures += test_m9();
+    failures += test_m10();
+    failures += test_m11();
     failures += test_rt_guard();
 
     if (failures == 0)

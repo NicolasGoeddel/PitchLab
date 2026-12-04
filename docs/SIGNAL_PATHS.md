@@ -34,6 +34,7 @@ nur noch Host-Buffer, MIDI und den Parameterblock.
 | `input_2` | Referenzsignal (Kanal 1) — **ausschließlich Steuersignal** |
 | `f0_1` / `f0_2` | erkannte Grundfrequenz von `input_1` / `input_2` |
 | `PL_Mix` | Dry/Wet-Mischung; **Wet-Gate** (10 ms Fade), Dry aus einem mono-Ring um `pl_latency_samples(fft)` verzögert |
+| Choir Tone | zwei RBJ-Shelves auf dem **Wet-Bus** (`Choir Bass` 150 Hz, `Choir Air` 3,5 kHz, je −12..+12 dB, Default 0 dB = exakter Bypass), vor der Dry/Wet-Mischung; Dry bleibt unberührt, 0 Samples Extra-Latenz |
 | Gate | wirkt **nur auf den Wet-Zweig**: FREE/`Scale`/`MIDI Chord` offen, `Input 2` = voiced, `MIDI_MONO`/`MIDI_POLY` = Note gehalten (aus dem Stimmen-Pool) |
 | Limiter | Peak-Limiter **−0,3 dBFS** am Ausgang (in `PL_Mix`) |
 
@@ -196,11 +197,13 @@ phasenrichtig stehen.
 | `fixedReferenceNote` | nur `Fixed A4` | Poly-Noten-Faktor | Bezugsnote der festen Referenz, Default A4 |
 | `a4` | Detection, `Fixed A4` | Detektor / Bezug | Kammerton |
 | `confidenceGate`, `pitchThreshold` | Detection | Detektor | Voiced-Gate und CMNDF-Schwelle (steuert u. a. `voiced` für das Gate in `Input 2`) |
-| `glideMs` | alle | Engine-Smoothing | Glättung bei Wechseln; Start/Attack wird gesnappt |
+| `glideMs` | alle | Engine-Smoothing | Glättung bei Wechseln (Zeitkonstante); Start/Attack wird gesnappt |
+| `portamentoMode` | `MIDI_MONO`, `MIDI_POLY` | Voice-Pool (`startFactor`) | `Off` (Default) snappt neue Noten; `Legato` gleitet aus gehaltenen/≤ 150 ms losgelassenen Noten; `Always` auch nach Pausen (Mono-Takeover eingeschlossen) |
 | `bendRange` | `MIDI_MONO`, `MIDI_POLY` | `PL_Bend` | Halbton-Umfang des Pitch-Wheels |
 | `maxVoices` | `MIDI_POLY`, `Scale`, `MIDI Chord` | Poly-Engine | **Anzahl klingender Noten 1..16**; in den Harmonizer-Modi die harte Obergrenze der Rollen-Slots |
 | `voiceMix`, `spread` | `MIDI_POLY`, `Scale`, `MIDI Chord` | Poly-Engine | Pegelnormierung und Panning nach Tonhöhe |
 | `dryWet` | alle | `PL_Mix` | 0 = nur Dry, 100 = nur Wet; Dry wird **nie** gemutet |
+| `choirBassDb`, `choirAirDb` | alle | `PL_Mix` (Wet-Bus) | Low-/High-Shelf auf dem Wet-Anteil; Default 0 dB = bit-identischer Bypass, keine Latenz |
 | `midiOutEnabled`, `velocityFloor`, `velocityCeiling` | MIDI-Out | `pl_midi_out` | Note/Bend-Ausgabe und Velocity-Kennlinie |
 | `fftSize`, `oversampling` | alle (auch `MIDI_POLY`) | Engine-Re-Init | Latenz und Klangauflösung |
 | `engineMotor` | alle | Poly-Motor | 0 = Phase Vocoder, 1 = PSOLA, 2 = Pitch-Sync FFT, 3 = WSOLA, 4 = Multi-Res FFT |

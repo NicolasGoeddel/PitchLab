@@ -67,6 +67,8 @@ private:
     juce::Label midiToggleLabel, bendLabel, pitchWheelLabel;
     juce::Label sourceLabel, referenceLabel;
     juce::Label fixedNoteLabel, glideLabel;
+    /* WP-92: Choir Tone und Portamento. */
+    juce::Label choirBassLabel, choirAirLabel, portamentoLabel;
     juce::Label velocityFloorLabel, velocityCeilingLabel;
     juce::Label velocityDepthLabel, modDepthLabel, aftertouchLabel;
     juce::Label a4Label, confidenceGateLabel, pitchThresholdLabel;
@@ -89,6 +91,8 @@ private:
     juce::Slider formantMixSlider;
     juce::Slider lpcOrderSlider;
     juce::Slider glideSlider, velocityFloorSlider, velocityCeilingSlider;
+    /* WP-92: Wet-Bus-Shelves. */
+    juce::Slider choirBassSlider, choirAirSlider;
     juce::Slider pitchWheelSlider, velocityDepthSlider, modDepthSlider;
     juce::Slider a4Slider, confidenceGateSlider, pitchThresholdSlider;
     juce::Slider pitchMinSlider, pitchMaxSlider, trackingSlider;
@@ -101,6 +105,8 @@ private:
     juce::ComboBox fftBox, osampBox, maxVoicesBox, voiceMixBox;
     juce::ComboBox bendBox, aftertouchBox, sourceBox, referenceBox, fixedNoteBox;
     juce::ComboBox motorBox, multiResShortBox;
+    /* WP-92: Portamento-Betriebsart (Off / Legato / Always). */
+    juce::ComboBox portamentoBox;
 
     juce::ToggleButton midiToggle;
     /* WP-81b: Chord Hold fuer den MIDI-Chord-Modus. */
@@ -173,6 +179,9 @@ private:
     std::unique_ptr<ComboAttachment>  referenceAttachment;
     std::unique_ptr<ComboAttachment>  fixedNoteAttachment;
     std::unique_ptr<SliderAttachment> glideAttachment;
+    std::unique_ptr<SliderAttachment> choirBassAttachment;
+    std::unique_ptr<SliderAttachment> choirAirAttachment;
+    std::unique_ptr<ComboAttachment>  portamentoAttachment;
     std::unique_ptr<SliderAttachment> velocityFloorAttachment;
     std::unique_ptr<SliderAttachment> velocityCeilingAttachment;
     std::unique_ptr<SliderAttachment> a4Attachment;

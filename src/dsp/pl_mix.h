@@ -62,6 +62,15 @@ extern "C" {
 /* Limiter-Ceiling: -0.3 dBFS (Linearwert in prepare(): ~0.96605). */
 #define PL_MIX_LIMIT_DB      (-0.3f)
 
+/* WP-92: Choir Tone auf dem Wet-Bus. Zwei RBJ-Shelves 2. Ordnung
+ * (S = 1, Butterworth-Flanke) formen NUR das Wet-Signal, bevor es in die
+ * Dry/Wet-Mischung geht. Damit bleibt der Dry-Pfad unberuehrt und es entsteht
+ * keine zusaetzliche Latenz. Die Eckfrequenzen sind fest. */
+#define PL_MIX_CHOIR_BASS_HZ  (150.0f)
+#define PL_MIX_CHOIR_AIR_HZ   (3500.0f)
+#define PL_MIX_CHOIR_MIN_DB   (-12.0f)
+#define PL_MIX_CHOIR_MAX_DB   (12.0f)
+
 /* Opaker Zustand. */
 typedef struct PL_Mix PL_Mix;
 
@@ -96,6 +105,15 @@ void    pl_mix_reset(PL_Mix* m);
 /* Pro Sample: aktualisiert Wet-Koeffizient und Wet-Gate. `gateOpen` != 0
  * oeffnet das Gate (Wet hoerbar), 0 schliesst es (Wet-Fade). Dry unberuehrt. */
 void    pl_mix_tick(PL_Mix* m, int gateOpen);
+
+/* WP-92: Choir Tone (Wet-Bus-Shelves). Die Setter sind thread-safe (atomares
+ * Ziel, Bereich auf -12..+12 dB geklemmt); die Glaettung (~15 ms, 1-Pol)
+ * laeuft im Audio-Pfad in pl_mix_tick(). Bei 0 dB ist der Filter exakt
+ * umgangen (keine Filter-Arithmetik, Zustand bleibt null, bit-identisch). */
+void    pl_mix_set_choir_bass_db(PL_Mix* m, float db);
+float   pl_mix_get_choir_bass_db(const PL_Mix* m);
+void    pl_mix_set_choir_air_db(PL_Mix* m, float db);
+float   pl_mix_get_choir_air_db(const PL_Mix* m);
 
 /* Pro Sample: schiebt das Rohsignal (mono) in den Dry-Ring und berechnet den
  * aktuell gueltigen (ggf. geblendeten) Dry-Tap fuer die Kanal-Mischung. */

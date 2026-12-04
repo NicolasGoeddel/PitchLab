@@ -88,6 +88,18 @@ void  pl_poly_engine_set_detected_f0_ex(PL_PolyEngine* eng, float f0,
                                         int voiced, int onset);
 void  pl_poly_engine_set_glide_ms(PL_PolyEngine* eng, float ms);
 
+/* WP-92: Choir Tone auf dem Wet-Bus (dB, -12..+12, Default 0 = Bypass).
+ * Die Werte werden gespiegelt und an die PL_Mix-Instanz weitergereicht; die
+ * Glaettung laeuft im Audio-Pfad. Keine Allokation, kein Lock. */
+void  pl_poly_engine_set_choir_bass_db(PL_PolyEngine* eng, float db);
+void  pl_poly_engine_set_choir_air_db(PL_PolyEngine* eng, float db);
+
+/* WP-92: Portamento-Betriebsart (PL_PORTAMENTO_OFF/LEGATO/ALWAYS). Wird
+ * gespiegelt und in prepare() an den Voice-Pool vererbt. Nur Control-Thread;
+ * keine Allokation, kein Lock. */
+void  pl_poly_engine_set_portamento_mode(PL_PolyEngine* eng, int mode);
+int   pl_poly_engine_get_portamento_mode(const PL_PolyEngine* eng);
+
 /* Betriebsart (WP-45 / Paket E.3): Identity Phase Locking aller
  * Stimmen-Engines dieses Verbunds: 0 = Aus, 1 = Phase-Lock, 2 = Gebiet.
  * Wird gespiegelt und in prepare() auf die vorallokierten Stimmen angewendet.

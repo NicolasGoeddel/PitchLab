@@ -1,12 +1,74 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-12-03
+**Datum:** 2026-12-04
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
 
 ---
+
+## WP-92 — Wet-Bus Choir Tone (Shelf-EQ) & Polyphones Portamento (2026-12-04) ✅️
+
+Umgesetzt gemäß [`PLAN_WP92_CHOIR_TONE_AND_POLY_PORTAMENTO.md`](PLAN_WP92_CHOIR_TONE_AND_POLY_PORTAMENTO.md)
+auf `feat/package-wp92-choir-tone-and-poly-portamento`.
+
+**Was sich beim Hören/Bedienen ändert:** Der Chor lässt sich jetzt im Mix
+form­en, ohne die Lead-Stimme anzufassen: `Choir Bass` (Low-Shelf bei 150 Hz)
+gibt Tiefe oder nimmt Dröhnen weg, `Choir Air` (High-Shelf bei 3,5 kHz) öffnet
+oder beruhigt die Höhen — beides ausschließlich auf dem Wet-Bus, ohne einen
+Sample Extra-Latenz, und bei 0 dB exakt wirkungslos. `MIDI Poly` spielt
+Akkordwechsel nicht mehr mit harten Tonhöhensprüngen: Mit `Portamento = Legato`
+gleitet bei einem Wechsel C‑Dur → F‑Dur der Ton C stehen, E→F und G→A gleiten
+über die eingestellte Glide-Zeit; `Always` gleitet auch nach Pausen aus der
+zuletzt gespielten Note (auch im Mono-Pfad). `Off` bleibt der Default und
+verhält sich wie bisher.
+
+**Mechanik (kurz):**
+1. **Choir Tone** in `pl_mix`: zwei RBJ-Shelves 2. Ordnung (S = 1) in
+   Transposed Direct Form II mit `double`-Zustand, 15-ms-Glättung der dB-Werte
+   und Koeffizienten-Neuberechnung nur bei echter Änderung (≥ 0,001 dB).
+   Unter `1e-4 dB` läuft kein Filter (Zustand bleibt null, bit-identisch).
+2. **Portamento** in `pl_voice_pool`: `PL_Voice.startFactor`/`pendingStartFactor`
+   starten die DSP-Engine am Quellton und lassen sie auf den Zielton laufen;
+   beim Priming wird der Start erst am Ende des stummen Vorlaufs gesetzt, damit
+   der Glide nicht schon unhörbar verpufft. Eine feste Recent-Table merkt sich
+   losgelassene Noten; gepaart wird nach Notenabstand (unverbraucht vor
+   verbraucht, dann Alter, dann Index), mit 150-ms-Legato-Fenster und
+   40-ms-Akkordcluster für 1:1-Wechsel. `Off` und `glideMs = 0` liefern exakt
+   den Ziel-Faktor.
+3. **WSOLA-Fix:** Dessen erster Frame setzte den Faktor bisher hart auf das Ziel
+   (`fresh`). Ein explizites `reset_factor(start)` setzt nun `factorFreshSnap = 0`;
+   nur die Korn-Suche bleibt „fresh“. Ohne Portamento ist das zahlenmäßig
+   identisch (Start = Ziel).
+
+**Messung:** `mix` M9/M10 messen 60 Hz `+5,84 dB` und 10 kHz `-5,95 dB`
+(Soll ±6 dB), 4 kHz bzw. 150 Hz bei `0,00 dB`; M8 und M11a sind memcmp-gleich,
+M11b zeigt 0 Samples Extra-Latenz, M11c/M11d bleiben finit bzw. ohne
+RT-Verstoß. `poly_portamento` PP2 zeigt für Vocoder und WSOLA denselben
+Startfaktor (F4 startet auf E4 `0,7492` → `0,7937`), PP3 trennt Legato (Snapp
+nach 300 ms) von Always (Start `0,5946` → `0,8843`), PP4 belegt FREE-Glide
+(80 ms weich, 0 ms sofort), PP5 ist byte-identisch und RT-frei.
+
+**Gates:** `mix`, `poly_portamento`, `params_contract`,
+`parameters_doc_up_to_date`, `ui_param_coverage` (59/59), `ab_null`,
+`offline_render`, `instance_render`, `router`, `factor_source`, `harmony_test`,
+`load_profile`, `overload` **PASS**; `make dpf` (Release) baut,
+`dpf_adapter` und `dpf_viz` **PASS**; `make` (JUCE VST3/LV2/Standalone) baut;
+ASan+UBSan für `pl_mix_test` und `pl_poly_portamento_test` ohne Befund;
+`git diff -- tests/baseline/offline_render.txt tests/baseline/instance_render.txt`
+ist leer.
+
+**Nebenwirkung/Begleitänderung:** Der Zustands-Blob im JUCE-Host wuchs mit dem
+59. Parameter über 256 Byte; `PluginProcessor::getStateInformation()` nutzt
+jetzt 512 Byte, sonst wäre der Kern-Zustand stillschweigend nicht mehr
+gespeichert worden. `tests/state_test.c` und `tests/params_test.c` wurden auf
+59 Parameter nachgezogen.
+
+**Vorbestehend, nicht durch WP-92 verursacht:** `psync_mod`, `psola_shift`,
+`psola_mix` und `package_e` schlagen identisch auch auf `main` fehl
+(Nachweis: eigener Worktree auf `main`, gleiche Konfiguration). Sie bleiben
+offen.
 
 ## WP-91 — Scale-Glide-Schlenker-Fix & Pitch-Min/Max-UI-Markierungen (2026-12-03) ✅️
 

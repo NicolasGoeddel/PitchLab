@@ -88,6 +88,10 @@ static const char* const kFormantModelChoices[] = {
 /* Paket M: Aftertouch-Ziel (0 = Aus, 1 = Lautstaerke, 2 = Vibrato). */
 static const char* const kAftertouchModeChoices[] =
     { "Off", "Gain", "Vibrato" };
+/* WP-92: Portamento-Betriebsart (0 = Aus, 1 = Legato, 2 = Always). Die
+ * Indizes sind Vertrag und duerfen nicht umsortiert werden. */
+static const char* const kPortamentoChoices[] =
+    { "Off", "Legato", "Always" };
 /* Paket F.1c: Multi-Res Hochband-FFT-Auswahl (0 = Auto, 1..3 = fest). */
 static const char* const kMultiResShortFftChoices[] =
     { "Auto", "512", "1024", "2048" };
@@ -414,7 +418,33 @@ static const PL_ParamDesc kParams[] = {
       0.0, 100.0, 30.0, 1.0, 1, NULL, 0,
       "%", "Subtle per-voice level variation (up to +/-1.5 dB) so chords "
            "breathe instead of staying perfectly static (0..100 %).",
-      "Humanize" }
+      "Humanize" },
+    /* WP-92: Choir Tone auf dem Wet-Bus (nur Wet, 0 Samples Extra-Latenz,
+     * Default 0 dB = bit-identischer Bypass). */
+    [PL_PARAM_CHOIR_BASS_DB] =
+    { "choirBassDb", "Choir Bass", PL_PARAM_FLOAT,
+      -12.0, 12.0, 0.0, 0.1, 1, NULL, 0,
+      "dB", "Low-shelf on the wet choir bus around 150 Hz: positive values "
+            "add body and weight, negative values thin the low end. Applied "
+            "before the dry/wet mix, so the dry signal is untouched.",
+      "Mix" },
+    [PL_PARAM_CHOIR_AIR_DB] =
+    { "choirAirDb", "Choir Air", PL_PARAM_FLOAT,
+      -12.0, 12.0, 0.0, 0.1, 1, NULL, 0,
+      "dB", "High-shelf on the wet choir bus around 3.5 kHz: positive values "
+            "add breath and presence, negative values soften the top. Applied "
+            "before the dry/wet mix, so the dry signal is untouched.",
+      "Mix" },
+    /* WP-92: Portamento fuer MIDI Mono/Poly. Default Off haelt die
+     * Audio-Referenzdateien bit-identisch. */
+    [PL_PARAM_PORTAMENTO_MODE] =
+    { "portamentoMode", "Portamento", PL_PARAM_CHOICE,
+      0.0, 2.0, 0.0, 1.0, 0, kPortamentoChoices, 3,
+      "", "Nearest-note portamento for MIDI Mono/Poly. Off snaps every new "
+          "note to its pitch. Legato glides from held or just-released notes "
+          "(up to 150 ms). Always also glides after pauses from the last "
+          "played note or chord.",
+      "Pitch" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -479,7 +509,10 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_HUMANIZE_TIMING_MS]   = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HUMANIZE_DETUNE_CENTS]= PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HUMANIZE_SCOOP]       = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_HUMANIZE_DYNAMICS]    = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_HUMANIZE_DYNAMICS]    = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_CHOIR_BASS_DB]        = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_CHOIR_AIR_DB]         = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_PORTAMENTO_MODE]      = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

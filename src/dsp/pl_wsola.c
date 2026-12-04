@@ -55,6 +55,11 @@ struct PL_WsolaVoice {
     double fadeGain;          /* 5-ms-Einblender nach Reset            */
     double fadeInc;
     int    fresh;
+    /* WP-92: Ein expliziter reset_factor(start) definiert den Startpunkt eines
+     * Glides. Der erstmalige "fresh"-Snap darf diesen Start nicht ueberschreiben
+     * (sonst springt WSOLA bei jedem Portamento sofort auf das Ziel). Die
+     * Korn-Suche (fresh) bleibt davon unberuehrt. */
+    int    factorFreshSnap;
     int    prepared;
 };
 
@@ -280,6 +285,7 @@ void pl_wsola_voice_reset(PL_WsolaVoice* v)
     v->factorCur    = 1.0;
     v->fadeGain     = 0.0;
     v->fresh        = 1;
+    v->factorFreshSnap = 1;
 }
 
 void pl_wsola_voice_prepare(PL_WsolaVoice* v, double sampleRate,
@@ -339,6 +345,9 @@ void pl_wsola_voice_reset_factor(PL_WsolaVoice* v, float factor)
         f = (double)PL_WSOLA_MAX_FACTOR;
     v->factorTarget = f;
     v->factorCur    = f;
+    /* WP-92: Der Faktor ist jetzt bewusst gesetzt; kein Fresh-Snap mehr. */
+    if (v->fresh)
+        v->factorFreshSnap = 0;
 }
 
 float pl_wsola_voice_smoothed_factor(const PL_WsolaVoice* v)
@@ -546,7 +555,7 @@ void pl_wsola_voice_process_with_ref(PL_WsolaVoice* v,
 
         /* 1. Per-sample factor smoothing (log2 space, matching PSOLA).
          * WP-88c: bei stehendem Ziel entfaellt log2/exp2 komplett. */
-        if (v->fresh || v->glideMs <= 0.0
+        if ((v->fresh && v->factorFreshSnap) || v->glideMs <= 0.0
             || fabs(v->factorCur - v->factorTarget) < 1.0e-12) {
             v->factorCur = v->factorTarget;
         } else {

@@ -69,6 +69,16 @@ void pl_poly_swap_set_detected_f0(PL_PolySwap* s, float f0, int voiced);
 void pl_poly_swap_set_detected_f0_ex(PL_PolySwap* s, float f0,
                                      int voiced, int onset);
 void pl_poly_swap_set_glide_ms(PL_PolySwap* s, float ms);
+
+/* WP-92: Choir Tone (Wet-Bus-Shelves, dB) und Portamento-Modus. Gespiegelt,
+ * damit jede neu gebaute Engine sie erbt; die aktive Engine bekommt sie
+ * sofort. Keine Allokation, kein Lock. */
+void  pl_poly_swap_set_choir_bass_db(PL_PolySwap* s, float db);
+float pl_poly_swap_get_choir_bass_db(const PL_PolySwap* s);
+void  pl_poly_swap_set_choir_air_db(PL_PolySwap* s, float db);
+float pl_poly_swap_get_choir_air_db(const PL_PolySwap* s);
+void  pl_poly_swap_set_portamento_mode(PL_PolySwap* s, int mode);
+int   pl_poly_swap_get_portamento_mode(const PL_PolySwap* s);
 void pl_poly_swap_set_pitch_offset_semitones(PL_PolySwap* s, float semitones);
 
 /* Paket M: MIDI-Expressivitaet (Velocity, Mod-Wheel-Vibrato, Aftertouch). */

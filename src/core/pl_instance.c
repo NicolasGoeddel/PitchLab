@@ -600,6 +600,24 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
         if (s->polySwap != NULL) pl_poly_swap_set_glide_ms(s->polySwap, value);
         break;
 
+    /* WP-92: Wet-Bus Choir Tone (dB) und Portamento-Art. Beides sind reine
+     * Spiegel an den Swap-Layer; die Glaettung/Anwendung laeuft im DSP. */
+    case PL_PARAM_CHOIR_BASS_DB:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_choir_bass_db(s->polySwap, value);
+        break;
+
+    case PL_PARAM_CHOIR_AIR_DB:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_choir_air_db(s->polySwap, value);
+        break;
+
+    case PL_PARAM_PORTAMENTO_MODE:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_portamento_mode(s->polySwap,
+                                             (int)(value + 0.5f));
+        break;
+
     case PL_PARAM_MAX_VOICES:
         /* WP-33: Wunsch; angewendet ausschliesslich in service(). */
         pl_instance_request_max_voices(s, (int)(value + 0.5f));
@@ -1246,6 +1264,11 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     apply_parameter_from_params(s, PL_PARAM_PITCH_SOURCE,    PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_PITCH_SEMITONES, PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_GLIDE_MS,        PL_MODE_RESYNC);
+    /* WP-92: Choir Tone und Portamento VOR dem ersten Engine-Build setzen,
+     * damit die Start-Engine sie bereits erbt. */
+    apply_parameter_from_params(s, PL_PARAM_CHOIR_BASS_DB,    PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_CHOIR_AIR_DB,     PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_PORTAMENTO_MODE,  PL_MODE_RESYNC);
     /* WP-48b: Motorwunsch vor dem ersten Build hinterlegen, damit die
      * Start-Engine bereits mit dem gewaehlten Motor gebaut wird. */
     apply_parameter_from_params(s, PL_PARAM_ENGINE_MOTOR,       PL_MODE_RESYNC);

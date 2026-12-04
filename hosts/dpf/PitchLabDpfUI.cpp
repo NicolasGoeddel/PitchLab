@@ -2681,6 +2681,8 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
             drawLabeledSlider("Pitch Offset", PL_PARAM_PITCH_SEMITONES,
                               t.cyan, cw, "%+.2f st");
             drawLabeledSlider("Glide", PL_PARAM_GLIDE_MS, t.emerald, cw, "%.0f ms");
+            /* WP-92: Portamento-Art direkt unter dem Glide-Regler. */
+            drawParamControl(PL_PARAM_PORTAMENTO_MODE, t.emerald, cw);
         }
         endCard();
 
@@ -2693,6 +2695,11 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
             drawLabeledSlider("Stereo Spread", PL_PARAM_SPREAD, t.emerald, cw,
                               "%.1f %%");
             drawLabeledSlider("Dry/Wet", PL_PARAM_DRY_WET, t.emerald, cw, "%.1f %%");
+            /* WP-92: Choir Tone (nur Wet-Bus, 0 ms Extra-Latenz). */
+            drawLabeledSlider("Choir Bass", PL_PARAM_CHOIR_BASS_DB, t.emerald,
+                              cw, "%+.1f dB");
+            drawLabeledSlider("Choir Air", PL_PARAM_CHOIR_AIR_DB, t.emerald,
+                              cw, "%+.1f dB");
         }
         endCard();
         return;
@@ -2816,6 +2823,11 @@ const char* PitchLabDpfUI::paramContextHint(int index) const
     case PL_PARAM_MAX_VOICES:
     case PL_PARAM_SPREAD:
         return "Only in MIDI Poly / Scale / MIDI Chord";
+    case PL_PARAM_PORTAMENTO_MODE:
+        return "Only when Glide > 0 ms";
+    case PL_PARAM_CHOIR_BASS_DB:
+    case PL_PARAM_CHOIR_AIR_DB:
+        return "Wet bus only - dry stays untouched";
     case PL_PARAM_VELOCITY_DEPTH:
         return "Only in MIDI Mono / MIDI Poly";
     case PL_PARAM_BEND_RANGE:
@@ -2894,8 +2906,10 @@ void PitchLabDpfUI::drawHelpModal()
         static const int kVoicesIds[] = {
             PL_PARAM_PITCH_SOURCE, PL_PARAM_PITCH_REFERENCE,
             PL_PARAM_FIXED_REFERENCE_NOTE, PL_PARAM_PITCH_SEMITONES,
-            PL_PARAM_GLIDE_MS, PL_PARAM_MAX_VOICES, PL_PARAM_VOICE_MIX,
-            PL_PARAM_SPREAD, PL_PARAM_DRY_WET
+            PL_PARAM_GLIDE_MS, PL_PARAM_PORTAMENTO_MODE,
+            PL_PARAM_MAX_VOICES, PL_PARAM_VOICE_MIX,
+            PL_PARAM_SPREAD, PL_PARAM_DRY_WET,
+            PL_PARAM_CHOIR_BASS_DB, PL_PARAM_CHOIR_AIR_DB
         };
         static const int kMidiIds[] = {
             PL_PARAM_PITCH_WHEEL_RANGE, PL_PARAM_VELOCITY_DEPTH,

@@ -129,6 +129,13 @@ typedef enum {
     PL_PARAM_HUMANIZE_DETUNE_CENTS,
     PL_PARAM_HUMANIZE_SCOOP,
     PL_PARAM_HUMANIZE_DYNAMICS,
+    /* WP-92: Choir Tone (zwei Wet-Bus-Shelves) und polyphones Portamento.
+     * Ausschliesslich am Ende angehaengt (gesamt 59); alle bestehenden IDs und
+     * Choice-Indizes bleiben unveraendert. Default 0 dB bzw. Off haelt die
+     * Audio-Referenzdateien bit-identisch. */
+    PL_PARAM_CHOIR_BASS_DB,
+    PL_PARAM_CHOIR_AIR_DB,
+    PL_PARAM_PORTAMENTO_MODE,
     PL_PARAM_COUNT
 } PL_ParamId;
 

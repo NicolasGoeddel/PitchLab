@@ -473,7 +473,9 @@ void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
        JUCE-Parameter und aeltere Sessions weiter funktionieren; sie entfaellt,
        sobald WP-70 den zweiten Host-Adapter bringt. */
     if (instance != nullptr) {
-        unsigned char blob[256];
+        /* WP-92: 59 Parameter (vorher 56) -> Blob passt nicht mehr in 256
+         * Byte. 512 Byte lassen auch kuenftige Parameter zu. */
+        unsigned char blob[512];
         const size_t blobSize =
             pl_instance_state_save(instance, blob, sizeof(blob));
         if (blobSize > 0) {

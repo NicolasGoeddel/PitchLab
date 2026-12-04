@@ -114,6 +114,28 @@ static float mix_sanitize(float v)
  * Grenze ist die zusaetzliche Garantie gegen Rundung/Ausreisser. */
 #define PL_MIX_HARD_CLIP         ( 1.0f )
 
+/* WP-92: Zeitkonstante der Choir-Tone-Glaettung (1-Pol), 15 ms. */
+#define PL_MIX_CHOIR_SMOOTH_MS   ( 0.015f )
+
+/* WP-92: Bypass-Schwelle. Unterhalb dieses Betrags (dB) laeuft der Shelf
+ * exakt gar nicht: kein Filter, kein Zustand, bit-identisch zum Bestand. */
+#define PL_MIX_CHOIR_BYPASS_DB   ( 1.0e-4f )
+
+/* WP-92: Denormal-Schwelle fuer den double-Filterzustand. */
+#define PL_MIX_SHELF_DENORM      ( 1.0e-30 )
+
+/* WP-92: ein RBJ-Shelf 2. Ordnung (S = 1) in Transposed Direct Form II.
+ * Der Zustand ist bewusst `double` (Filter-Rundung), die Koeffizienten werden
+ * nur bei echter dB-Aenderung neu berechnet. */
+typedef struct {
+    double b0, b1, b2;              /* normiert auf a0 = 1 */
+    double a1, a2;
+    double z1[PL_MIX_MAX_CH];
+    double z2[PL_MIX_MAX_CH];
+    float  coefDb;                  /* dB-Wert der aktuellen Koeffizienten */
+    int    active;                  /* 0 = exakter Bypass */
+} PL_MixShelf;
+
 /* ------------------------------------------------------------------------- */
 /*                                Zustand                                    */
 /* ------------------------------------------------------------------------- */
@@ -155,11 +177,155 @@ struct PL_Mix {
     float  limThresh;
     float  limRelCoef;
     float  limGain[PL_MIX_MAX_CH];
+
+    /* WP-92: Choir Tone. Die Ziele kommen thread-safe von aussen (atomar),
+     * geglaettet wird im Audio-Pfad (pl_mix_tick), gefiltert nur das Wet. */
+    PL_MixAtomicFloat choirBassTargetAtomic;
+    PL_MixAtomicFloat choirAirTargetAtomic;
+    float  choirCoef;               /* 1-Pol-Koeffizient (~15 ms) */
+    float  bassTargetDb;
+    float  bassCurDb;
+    float  airTargetDb;
+    float  airCurDb;
+    PL_MixShelf bassShelf;
+    PL_MixShelf airShelf;
 };
 
 /* ------------------------------------------------------------------------- */
-/*                                Helfer                                     */
+/*                      WP-92: Choir-Tone-Shelves                            */
 /* ------------------------------------------------------------------------- */
+
+static void mix_shelf_clear(PL_MixShelf* s)
+{
+    int ch;
+    s->b0 = 1.0;
+    s->b1 = 0.0;
+    s->b2 = 0.0;
+    s->a1 = 0.0;
+    s->a2 = 0.0;
+    s->coefDb = 0.0f;
+    s->active = 0;
+    for (ch = 0; ch < PL_MIX_MAX_CH; ++ch) {
+        s->z1[ch] = 0.0;
+        s->z2[ch] = 0.0;
+    }
+}
+
+/* Berechnet die RBJ-Koeffizienten (S = 1) und setzt den Bypass-Zustand.
+ * `highShelf` 0 = Low-Shelf, 1 = High-Shelf. Keine Allokation, kein Lock. */
+static void mix_shelf_set_db(PL_MixShelf* s, float db, float f0,
+                             double sampleRate, int highShelf)
+{
+    double A, w0, cw, sw, alpha, sqrtA;
+    double b0, b1, b2, a0, a1, a2;
+    int ch;
+
+    if (s == NULL)
+        return;
+    if (!isfinite((double)db))
+        db = 0.0f;
+    if (db < PL_MIX_CHOIR_MIN_DB) db = PL_MIX_CHOIR_MIN_DB;
+    if (db > PL_MIX_CHOIR_MAX_DB) db = PL_MIX_CHOIR_MAX_DB;
+    if (!(sampleRate > 0.0))
+        sampleRate = 48000.0;
+
+    /* Sicherheit bei niedrigen Sampleraten: Eckfrequenz unter 0.45 * fs. */
+    if ((double)f0 > 0.45 * sampleRate)
+        f0 = (float)(0.45 * sampleRate);
+    if (f0 <= 0.0f) {
+        mix_shelf_clear(s);
+        return;
+    }
+
+    A       = pow(10.0, (double)db / 40.0);
+    w0      = 2.0 * 3.14159265358979323846 * (double)f0 / sampleRate;
+    cw      = cos(w0);
+    sw      = sin(w0);
+    sqrtA   = sqrt(A);
+    /* Butterworth-Flanke (S = 1): alpha = sin(w0) / sqrt(2). */
+    alpha   = sw / 1.41421356237309504880;
+
+    if (highShelf) {
+        b0 =  A * ((A + 1.0) + (A - 1.0) * cw + 2.0 * sqrtA * alpha);
+        b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cw);
+        b2 =  A * ((A + 1.0) + (A - 1.0) * cw - 2.0 * sqrtA * alpha);
+        a0 =       (A + 1.0) - (A - 1.0) * cw + 2.0 * sqrtA * alpha;
+        a1 =  2.0 * ((A - 1.0) - (A + 1.0) * cw);
+        a2 =       (A + 1.0) - (A - 1.0) * cw - 2.0 * sqrtA * alpha;
+    } else {
+        b0 =  A * ((A + 1.0) - (A - 1.0) * cw + 2.0 * sqrtA * alpha);
+        b1 =  2.0 * A * ((A - 1.0) - (A + 1.0) * cw);
+        b2 =  A * ((A + 1.0) - (A - 1.0) * cw - 2.0 * sqrtA * alpha);
+        a0 =       (A + 1.0) + (A - 1.0) * cw + 2.0 * sqrtA * alpha;
+        a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cw);
+        a2 =       (A + 1.0) + (A - 1.0) * cw - 2.0 * sqrtA * alpha;
+    }
+
+    if (!isfinite(a0) || fabs(a0) < 1.0e-12) {
+        mix_shelf_clear(s);
+        return;
+    }
+
+    s->b0 = b0 / a0;
+    s->b1 = b1 / a0;
+    s->b2 = b2 / a0;
+    s->a1 = a1 / a0;
+    s->a2 = a2 / a0;
+    s->coefDb = db;
+    s->active = (fabsf(db) >= PL_MIX_CHOIR_BYPASS_DB) ? 1 : 0;
+    if (!s->active) {
+        for (ch = 0; ch < PL_MIX_MAX_CH; ++ch) {
+            s->z1[ch] = 0.0;
+            s->z2[ch] = 0.0;
+        }
+    }
+}
+
+/* Ein Sample durch das Shelf (TDF-II). Der Zustand wird gegen NaN/Inf und
+ * Denormals gesichert; im Fehlerfall bleibt der Filter neutral und sauber. */
+static double mix_shelf_process(PL_MixShelf* s, int ch, double x)
+{
+    double y, z1, z2;
+
+    y  = s->b0 * x + s->z1[ch];
+    z1 = s->b1 * x - s->a1 * y + s->z2[ch];
+    z2 = s->b2 * x - s->a2 * y;
+
+    if (!isfinite(y) || !isfinite(z1) || !isfinite(z2)) {
+        s->z1[ch] = 0.0;
+        s->z2[ch] = 0.0;
+        return 0.0;
+    }
+    if (fabs(z1) < PL_MIX_SHELF_DENORM) z1 = 0.0;
+    if (fabs(z2) < PL_MIX_SHELF_DENORM) z2 = 0.0;
+    s->z1[ch] = z1;
+    s->z2[ch] = z2;
+    return y;
+}
+
+/* Glaettet einen dB-Zielwert (~15 ms) und aktualisiert die Koeffizienten nur,
+ * wenn sich der Wert hoerbar relevant (>= 0.001 dB) geaendert hat. */
+static void mix_choir_smooth(PL_Mix* m, PL_MixShelf* s, float* curDb,
+                             float targetDb, float f0, int highShelf)
+{
+    float cur = *curDb;
+    float diff = targetDb - cur;
+
+    if (diff != 0.0f) {
+        cur += diff * m->choirCoef;
+        if (fabsf(targetDb - cur) < 1.0e-3f)
+            cur = targetDb;
+        *curDb = cur;
+    }
+    if (!isfinite(cur)) {
+        cur = targetDb;
+        *curDb = cur;
+    }
+
+    if (fabsf(cur - s->coefDb) >= 1.0e-3f
+        || (s->active && fabsf(cur) < PL_MIX_CHOIR_BYPASS_DB))
+        mix_shelf_set_db(s, cur, f0, m->sampleRate, highShelf);
+}
 
 static int mix_clamp_latency(int latencySamples)
 {
@@ -250,6 +416,17 @@ PL_Mix* pl_mix_create(void)
     m->gateGain   = 1.0f;
     m->prepared   = 0;
 
+    /* WP-92: Choir Tone neutral starten (0 dB = exakter Bypass). */
+    m->choirCoef    = 1.0f;
+    m->bassTargetDb = 0.0f;
+    m->bassCurDb    = 0.0f;
+    m->airTargetDb  = 0.0f;
+    m->airCurDb     = 0.0f;
+    mix_shelf_clear(&m->bassShelf);
+    mix_shelf_clear(&m->airShelf);
+    mix_store_f(&m->choirBassTargetAtomic, 0.0f);
+    mix_store_f(&m->choirAirTargetAtomic, 0.0f);
+
     mix_store_f(&m->wetTargetAtomic, 0.0f);
     mix_store_i(&m->latPending, 0);
     mix_store_i(&m->latPendingFlag, 0);
@@ -298,6 +475,10 @@ void pl_mix_prepare(PL_Mix* m, double sampleRate, int nChannels,
     if (m->gateStep <= 0.0f)
         m->gateStep = 1.0f;
 
+    /* WP-92: Glaettung der Choir-Tone-dB-Werte (~15 ms). */
+    m->choirCoef = (float)(1.0 - exp(-1.0 / ((double)PL_MIX_CHOIR_SMOOTH_MS
+                                             * sampleRate)));
+
     /* Limiter. */
     m->limThresh  = powf(10.0f, PL_MIX_LIMIT_DB / 20.0f);
     m->limRelCoef = (float)(1.0
@@ -340,6 +521,44 @@ void pl_mix_set_dry_wet(PL_Mix* m, float wet01)
     mix_store_f(&m->wetTargetAtomic, wet01);
 }
 
+/* WP-92: Choir-Tone-Ziele. Klemmen, NaN/Inf auf neutral, atomar ablegen;
+ * die Glaettung/Anwendung macht ausschliesslich der Audio-Pfad. */
+void pl_mix_set_choir_bass_db(PL_Mix* m, float db)
+{
+    if (m == NULL)
+        return;
+    if (!isfinite(db))
+        db = 0.0f;
+    if (db < PL_MIX_CHOIR_MIN_DB) db = PL_MIX_CHOIR_MIN_DB;
+    if (db > PL_MIX_CHOIR_MAX_DB) db = PL_MIX_CHOIR_MAX_DB;
+    mix_store_f(&m->choirBassTargetAtomic, db);
+}
+
+float pl_mix_get_choir_bass_db(const PL_Mix* m)
+{
+    if (m == NULL)
+        return 0.0f;
+    return mix_load_f((PL_MixAtomicFloat*)&m->choirBassTargetAtomic);
+}
+
+void pl_mix_set_choir_air_db(PL_Mix* m, float db)
+{
+    if (m == NULL)
+        return;
+    if (!isfinite(db))
+        db = 0.0f;
+    if (db < PL_MIX_CHOIR_MIN_DB) db = PL_MIX_CHOIR_MIN_DB;
+    if (db > PL_MIX_CHOIR_MAX_DB) db = PL_MIX_CHOIR_MAX_DB;
+    mix_store_f(&m->choirAirTargetAtomic, db);
+}
+
+float pl_mix_get_choir_air_db(const PL_Mix* m)
+{
+    if (m == NULL)
+        return 0.0f;
+    return mix_load_f((PL_MixAtomicFloat*)&m->choirAirTargetAtomic);
+}
+
 void pl_mix_reset(PL_Mix* m)
 {
     if (m == NULL)
@@ -353,6 +572,17 @@ void pl_mix_reset(PL_Mix* m)
 
     /* Wet-Glaettung springt auf das Ziel (Snap bei reset/prepare). */
     m->wetCoef = mix_load_f(&m->wetTargetAtomic);
+
+    /* WP-92: Choir Tone springt ebenfalls auf das Ziel und verwirft den
+     * Filterzustand (deterministischer Reset, keine Altlast im Ring). */
+    m->bassTargetDb = mix_load_f(&m->choirBassTargetAtomic);
+    m->bassCurDb    = m->bassTargetDb;
+    m->airTargetDb  = mix_load_f(&m->choirAirTargetAtomic);
+    m->airCurDb     = m->airTargetDb;
+    mix_shelf_set_db(&m->bassShelf, m->bassCurDb, PL_MIX_CHOIR_BASS_HZ,
+                     m->sampleRate, 0);
+    mix_shelf_set_db(&m->airShelf, m->airCurDb, PL_MIX_CHOIR_AIR_HZ,
+                     m->sampleRate, 1);
 
     /* Gate offen starten (kein Einblenden von Stille bei Reset). */
     m->gateGain = 1.0f;
@@ -416,6 +646,15 @@ void pl_mix_tick(PL_Mix* m, int gateOpen)
     if (fabsf(m->wetCoef) < PL_MIX_DENORMAL_EPS)
         m->wetCoef = 0.0f;
 
+    /* WP-92: Choir-Tone-Ziele uebernehmen und weich nachfuehren. Bei 0 dB
+     * bleibt der Filter exakt aus (kein Zustand, keine Arithmetik). */
+    m->bassTargetDb = mix_load_f(&m->choirBassTargetAtomic);
+    m->airTargetDb  = mix_load_f(&m->choirAirTargetAtomic);
+    mix_choir_smooth(m, &m->bassShelf, &m->bassCurDb, m->bassTargetDb,
+                     PL_MIX_CHOIR_BASS_HZ, 0);
+    mix_choir_smooth(m, &m->airShelf, &m->airCurDb, m->airTargetDb,
+                     PL_MIX_CHOIR_AIR_HZ, 1);
+
     /* Wet-Gate linear faden. Dry bleibt unberuehrt. */
     gtarget = (gateOpen != 0) ? 1.0f : 0.0f;
     if (m->gateGain < gtarget) {
@@ -448,6 +687,15 @@ float pl_mix_mix_ch(PL_Mix* m, int ch, float wet)
     if (ch < 0 || ch >= PL_MIX_MAX_CH)
         ch = 0;
 
+    wet = mix_sanitize(wet);
+
+    /* WP-92: Choir Tone formt ausschliesslich den Wet-Anteil, VOR der
+     * Dry/Wet-Mischung. Bei 0 dB laufen beide Zweige gar nicht (exakter
+     * Bypass, bit-identisch zum Bestand, keine zusaetzliche Latenz). */
+    if (m->bassShelf.active)
+        wet = (float)mix_shelf_process(&m->bassShelf, ch, (double)wet);
+    if (m->airShelf.active)
+        wet = (float)mix_shelf_process(&m->airShelf, ch, (double)wet);
     wet = mix_sanitize(wet);
 
     dry = m->curDry;
