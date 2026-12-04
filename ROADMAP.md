@@ -1189,6 +1189,13 @@ durch, statt zeitlich verschmiert zu werden.
 - **Gate:** Neue Tests in `harmony` (monotoner Scale-Glide ohne Rückwärts-Schlenker bei `Snap 0 %` & `50 %`, Sprung-Test, `Snap 100 %` / `Chord` unverändert) und `dpf_viz` (Grenzpositionen aus `PL_PARAM_PITCH_MIN_HZ`/`MAX_HZ`), ASan/UBSan grün, `tests/baseline/` unverändert.
 - **Umgesetzt (2026-12-03, `feat/package-wp91-harmony-glide-and-pitch-bounds-ui`):** `smoothLockedMidi` mit identischem 22-ms-Einpol-Filter wie `smoothTargetMidi`; Scale ohne `dev`-Klemme, MIDI Chord mit ±1-HT-Klemme, `Snap ≥ 99,5 %` bit-identisch. Direktwechsel gleiches Intervall **0,27–0,93 → 0,000 HT**; Glissando D3→E4 Snap 0/Glide 0 **0,98 → 0,538 HT** Gesamt bzw. **0,98 → 0,094 HT** pro Block, Snap 0/Glide 80 **0,97 → 0,105 / 0,014 HT**, Snap 50/Glide 0 **0,49 → 0,268 / 0,047 HT**, Snap 50/Glide 80 **0,48 → 0,017 / 0,004 HT**. `DpfVizStage` zeichnet `Pitch Min/Max` in beiden Tabs (0 % Audio-CPU, keine Maus-Items); headless `dpf_viz` V4 prüft Klemmen, Monotonie und Parameterfolge.
 
+#### WP-92 — Wet-Bus Choir Tone (Shelf-EQ) & Glide-Fix / Polyphones Portamento ⬜
+`Bezug:` `pl_mix`, `pl_voice_pool`, `pl_poly_engine`, `pl_params`, `PitchLabDpfUI` (`docs/PLAN_WP92_CHOIR_TONE_AND_POLY_PORTAMENTO.md`) · `Abhängig:` WP-24, WP-49, WP-71 · `Risiko:` niedrig · `Live:` hoch
+**Ziel:** Zwei praxisnahe Chor-/Spielbarkeits-Verbesserungen in einem Paket (3 neue Parameter am Tabellenende):
+- **Teil A — Choir Tone (Wet-Bus Shelf-EQ):** Zwei RBJ-Shelving-Biquads (`Choir Bass` Low-Shelf @ 150 Hz, `Choir Air` High-Shelf @ 3,5 kHz, je `−12..+12 dB`, Default `0,0 dB`) im `pl_mix` ausschließlich auf dem Wet-Bus (0 Samples Zusatzlatenz, Dry unberührt, exakter Bypass bei `0,0 dB`).
+- **Teil B — Glide-Fix & Polyphones Portamento:** Behebt das sofortige Faktor-Snapping neuer Stimmen in `pl_voice_pool_note_on_vel()` (`MIDI_POLY`) und ergänzt Nearest-Note-Portamento (`Portamento`: `Off` [Default] / `Legato` [≤ 150 ms] / `Always`) für fließende Akkord-Slides (z. B. C-Dur → F-Dur: C bleibt, E→F, G→A) über alle Motoren.
+- **Gate:** `mix` M8–M11, `poly_portamento` PP1–PP5, `params_contract` + `parameters_doc_up_to_date`, `dpf_adapter`/`dpf_viz`, ASan/UBSan grün; Audio-Goldens (`offline_render`/`instance_render`/`ab_null`) bit-identisch.
+
 ## 5. Feature-Fahrplan
 
 | Nutzerstory | Pakete | Akzeptanzkriterium |
@@ -1213,6 +1220,7 @@ durch, statt zeitlich verschmiert zu werden.
 | Phase-Vocoder-Formant beim Tiefpitchen — WP-90 ✅️ | WP-90 | Sauberer, voller Klang beim Nach-unten-Pitchen im Phase Vocoder (`Formant = Preserve`) ohne +80/+123-dB-Rauschboden-Verstärkung (Gewinn jetzt pegeltreu, `MAX_BOOST 500`), höhere Teilton-Schärfe auf realem Gesang (`M5 20,99 dB`) und stabile, nicht-bistabile Formant-Erhaltung (`1e-9` → `1,54e-5`). Tiefton-Regal gegen hohlen Bass, weiche harmonische Maske; `Ignore` bit-identisch. |
 | Pitch-adaptives Cepstrum für hohe Stimmen — WP-90b ✅️ | WP-90b | Automatische Anpassung von Cepstrum-Lifter und Max-Filter an `f0` ab ~140 Hz (kein neuer Parameter, bit-identischer Fallback bei `f0 = 0` / tiefen Stimmen), O(N)-Deque-Max-Filter und synchrone UI-Anzeige in `DpfVizStage`; schließt die 30–44-dB-Oberton-Täler bei C4/G4/Kopfstimme auf `< 4,0 dB` (real gemessen 0,0–6,7 dB je Frame). |
 | Harmonizer-Glide-Fix & Pitch-Min/Max-UI-Markierungen — WP-91 ✅️ | WP-91 | Schlenkerfreier Scale-Glide bei `Pitch Snap < 100 %` durch synchron geglättete Bezugsnote (`smoothLockedMidi`) sowie dezente `Pitch Min/Max`-Grenzlinien und Sperrbereichs-Abdunklung in Piano Roll & Spektrum (`DpfVizStage`). |
+| Wet-Bus Choir Tone & Polyphones Portamento — WP-92 ⬜ | WP-92 | Zwei Wet-Bus-Shelf-Biquads (`Choir Bass` @ 150 Hz, `Choir Air` @ 3,5 kHz, 0 Latenz, Bypass bei 0 dB) sowie Glide-Fix und Nearest-Note-Portamento (`Off / Legato / Always`) für fließende Akkord-Slides in `MIDI_POLY`/`MIDI_MONO`. |
 
 ## 6. Backlog/Später
 
@@ -1390,3 +1398,4 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-90 | Phase-Vocoder-Formant beim Tiefpitchen (Rauschboden & Teilton-Schärfe) | ✅️ | `sparta_pitch_shift`, `pl_formant`, §6 |
 | WP-90b | Pitch-adaptiver Cepstrum-Lifter & O(N)-Max-Filter für hohe Stimmen | ✅️ | `pl_formant`, `sparta_pitch_shift`, `pl_poly_engine`, `DpfVizStage` |
 | WP-91 | Scale-Glide-Schlenker-Fix & Pitch-Min/Max-UI-Markierungen | ✅️ | `pl_harmony`, `DpfVizStage` |
+| WP-92 | Wet-Bus Choir Tone (Shelf-EQ) & Glide-Fix / Polyphones Portamento | ⬜ | `pl_mix`, `pl_voice_pool`, `pl_params`, DPF-UI |
