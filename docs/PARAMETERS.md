@@ -839,7 +839,7 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `bendRange` | int | 1 … 24 | 1 | 2 | nein | - | FACTOR_RESOLVER |
 | `pitchSource` | choice | - | - | Free | nein | Free, Sidechain, MIDI Mono, MIDI Poly, Scale, MIDI Chord | FACTOR_RESOLVER |
 | `pitchReference` | choice | - | - | Target Note | nein | Target Note, Relative, Fixed Root | FACTOR_RESOLVER |
-| `glideMs` | float | 0.0 … 300.0 | 1.0 | 80.0 | ja | - | ENGINE |
+| `glideMs` | float | 0.0 … 3000.0 | 1.0 | 80.0 | ja | - | ENGINE |
 | `maxVoices` | int | 1 … 16 | 1 | 4 | nein | - | POLY_ENGINE |
 | `voiceMix` | choice | - | - | 1/N | nein | 1/N, 1/sqrt(N), Auto AGC | POLY_ENGINE |
 | `dryWet` | float | 0.0 … 100.0 | 0.1 | 100.0 | ja | - | POLY_ENGINE |

@@ -154,6 +154,11 @@ struct PL_PolyEngine {
     float  inFIFO[PL_MAX_CHANNELS][PL_POLY_FRAME_SIZE];
     int    fifoIdx;
     float  voiceFrame[PL_MAX_CHANNELS][PL_POLY_FRAME_SIZE]; /* Scratch pro Voice */
+    /* WP-92 (Follow-up): pro Frame berechneter, bereits geglaetteter
+     * Basis-Faktor je Stimme (Glide + Humanize/Vibrato). Die Motoren erhalten
+     * diesen Wert direkt, damit weder Glide noch Modulation nachglaettet oder
+     * gesnappt werden. */
+    float  frameFactor[PL_MAX_VOICES];
 
     /* Parameter */
     PL_ATOMIC_INT   mixMode;
@@ -428,6 +433,194 @@ static float voice_target_factor_v(const PL_PolyEngine* eng, int v,
                                       vibActiveOut);
 }
 
+/* WP-92 (Follow-up): Faktor-Berechnung fuer GEBROCHENE MIDI-Lagen. Die
+ * ganzzahligen Pfade (note_factor_ex) bleiben unveraendert; diese Variante
+ * interpoliert SNAP_TO_NOTE/FOLLOW_INPUT/FIXED_A4 stetig, damit der Glide
+ * zwischen zwei Noten ohne Sprung laeuft. */
+static float note_factor_float_ex(const PL_PolyEngine* eng, double midi,
+                                  float extraSemis)
+{
+    double f = 1.0;
+
+    if (!isfinite(midi) || midi < 0.0)
+        return 1.0f;
+
+    switch (PL_ATOMIC_LOAD_RLX(&eng->refMode)) {
+        case PL_POLY_REF_SNAP_TO_NOTE:
+            if (eng->detVoiced && eng->detF0 > 0.0f)
+                f = (440.0 * exp2((midi - 69.0) / 12.0))
+                    / (double)eng->detF0;
+            else
+                f = 1.0;
+            break;
+        case PL_POLY_REF_FOLLOW_INPUT:
+            if (eng->detVoiced && eng->detF0 > 0.0f) {
+                /* Bezug bleibt das naechste Notenraster (wie der ganzzahlige
+                 * Pfad); die gebrochene Lage gleitet stetig darueber. */
+                const double refNote = 69.0
+                    + floor(12.0 * log2((double)eng->detF0 / 440.0) + 0.5);
+                f = exp2((midi - refNote) / 12.0);
+            } else {
+                f = 1.0;
+            }
+            break;
+        case PL_POLY_REF_FIXED_A4:
+        default:
+            f = (440.0 / (double)(eng->a4 > 0.0f ? eng->a4 : 440.0f))
+                * exp2((midi - (double)eng->fixedReferenceNote) / 12.0);
+            break;
+    }
+
+    return poly_apply_offset_and_clamp_ex(eng, f, extraSemis);
+}
+
+/* Nur Modulation (Vibrato + Humanize) auf einen bereits bezogenen Faktor
+ * anwenden; der Halbton-Offset steckt dort schon drin. */
+static float poly_apply_extra_and_clamp(const PL_PolyEngine* eng, double f,
+                                        float extraSemis)
+{
+    if (isfinite(extraSemis) && extraSemis != 0.0f)
+        f *= exp2((double)extraSemis / 12.0);
+    if (!isfinite(f) || f <= 0.0)
+        f = 1.0;
+    if (f < (double)SPARTA_PITCH_SHIFT_MIN_FACTOR)
+        f = (double)SPARTA_PITCH_SHIFT_MIN_FACTOR;
+    if (f > (double)SPARTA_PITCH_SHIFT_MAX_FACTOR)
+        f = (double)SPARTA_PITCH_SHIFT_MAX_FACTOR;
+    return (float)f;
+}
+
+/* Vibrato- und Humanize-Anteil einer Stimme in Halbtoenen. */
+static float poly_voice_mod_semis(const PL_PolyEngine* eng, int v,
+                                  const PL_Voice* vo, int* vibActiveOut)
+{
+    float mod = voice_vib_semis(eng, v, vo, vibActiveOut);
+    mod += pl_humanize_voice_semis(eng->humanize, v);
+    return mod;
+}
+
+/* Aktueller Basis-Faktor einer Stimme (Glide-Lage oder FREE-Gleitwert) mit
+ * Modulation. Reine Berechnung, veraendert keinen Zustand. */
+static float poly_voice_effective_factor_now(const PL_PolyEngine* eng, int v,
+                                             const PL_Voice* vo)
+{
+    int vibActive = 0;
+    const float modSemis = poly_voice_mod_semis(eng, v, vo, &vibActive);
+
+    if (vo->glideCurMidi >= 0.0f)
+        return note_factor_float_ex(eng, (double)vo->glideCurMidi, modSemis);
+    return poly_apply_extra_and_clamp(eng, (double)vo->glideCurFactor,
+                                      modSemis);
+}
+
+/* Einmal pro PL_POLY_FRAME_SIZE: Glide-Lage fortschreiben und den Basis-Faktor
+ * fuer die Motoren berechnen. Bei aktiver Glide-/Modulationsbahn wird der
+ * Motor-Faktor gesnappt (die Glaettung kommt aus dieser Funktion); der alte
+ * Pfad bleibt unberuehrt, wenn nichts davon aktiv ist. */
+static void poly_update_frame_factors(PL_PolyEngine* eng, int nV)
+{
+    double dtMs;
+    int v;
+
+    if (eng == NULL || eng->pool == NULL || !(eng->sampleRate > 0.0))
+        return;
+    dtMs = (double)PL_POLY_FRAME_SIZE * 1000.0 / eng->sampleRate;
+
+    for (v = 0; v < nV && v < PL_MAX_VOICES; ++v) {
+        PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
+        float modSemis;
+        int vibActive = 0;
+        int glideActive;
+        float eff;
+
+        if (vo == NULL)
+            continue;
+
+        eng->frameFactor[v] = (isfinite(vo->factor) && vo->factor > 0.0f)
+                                  ? vo->factor : 1.0f;
+
+        if (!pl_voice_pool_voice_needs_process(eng->pool, v))
+            continue;
+
+        modSemis = poly_voice_mod_semis(eng, v, vo, &vibActive);
+        glideActive = (vo->glideCurMidi >= 0.0f);
+
+        if (glideActive) {
+            const int detOkNow = eng->detVoiced
+                || (PL_ATOMIC_LOAD_RLX(&eng->refMode) == PL_POLY_REF_FIXED_A4);
+            int snapped = 0;
+
+            /* Waehrend des Primings bleibt die Lage stehen; der stumme
+             * Vorlauf darf den hoerbaren Glide nicht verbrauchen. */
+            if (vo->state != PL_VOICE_PRIMING) {
+                if (eng->glideMs > 0.0f && dtMs > 0.0) {
+                    const float tgtMidi = (float)vo->note;
+                    const float alpha = (float)(1.0 - exp(-dtMs
+                        / (double)eng->glideMs));
+                    vo->glideCurMidi += (tgtMidi - vo->glideCurMidi) * alpha;
+                    if (fabsf(vo->glideCurMidi - tgtMidi) < 0.001f) {
+                        vo->glideCurMidi = tgtMidi;
+                        snapped = 1;
+                    }
+                } else {
+                    vo->glideCurMidi = (float)vo->note;
+                    snapped = 1;
+                }
+            }
+
+            if (!detOkNow) {
+                /* Detection kurz weg (Atempause): Lage halten statt auf 1.0
+                 * zu springen; der Glide setzt danach nahtlos fort. */
+                eff = vo->glideCurFactor;
+            } else {
+                eff = note_factor_float_ex(eng, (double)vo->glideCurMidi,
+                                           modSemis);
+                vo->glideCurFactor = eff;
+            }
+            eng->frameFactor[v] = eff;
+
+            if (vo->state == PL_VOICE_PRIMING) {
+                vo->appliedFactor = 0.0f;
+            } else {
+                pl_voice_pool_snap_dsp_factor(eng->pool, v, eff);
+                if (snapped) {
+                    /* Glide abgeschlossen: zurueck auf den normalen Pfad.
+                     * Der Wert ist identisch (gebrochene Lage == Zielnote),
+                     * danach uebernimmt wieder die Motor-Glaettung fuer
+                     * Offset-/Harmonie-Bewegungen. */
+                    vo->glideCurMidi = -1.0f;
+                    vo->glideCurFactor = vo->factor;
+                }
+            }
+            continue;
+        }
+
+        if (vibActive != 0 || modSemis != 0.0f) {
+            /* Nicht-MIDI/FREE-Glide: Basis weich auf das Noten-Ziel fuehren,
+             * Modulation danach aufsetzen. */
+            if (eng->glideMs > 0.0f && dtMs > 0.0) {
+                const float tgt = vo->factor;
+                const float alpha = (float)(1.0 - exp(-dtMs
+                    / (double)eng->glideMs));
+                vo->glideCurFactor += (tgt - vo->glideCurFactor) * alpha;
+                if (fabsf(tgt - vo->glideCurFactor) < 1.0e-4f * tgt)
+                    vo->glideCurFactor = tgt;
+            } else {
+                vo->glideCurFactor = vo->factor;
+            }
+            eff = poly_apply_extra_and_clamp(eng, (double)vo->glideCurFactor,
+                                             modSemis);
+            eng->frameFactor[v] = eff;
+
+            if (vo->state == PL_VOICE_PRIMING)
+                vo->appliedFactor = 0.0f;
+            else
+                pl_voice_pool_snap_dsp_factor(eng->pool, v, eff);
+            continue;
+        }
+    }
+}
+
 /* Halbton-Lage einer Stimme (12*log2(faktor)). Da alle Stimmen dasselbe
  * Eingangssignal pitch-shiften, ist der Faktor ein direktes Mass fuer die
  * Tonhoehe -> Verteilung in Halbtoenen (musikalisch gleichmaessig), nicht in
@@ -613,6 +806,11 @@ PL_PolyEngine* pl_poly_engine_create(void)
     PL_ATOMIC_STORE_RLX(&eng->aftertouchMode, PL_AFTERTOUCH_OFF);
     PL_ATOMIC_STORE_RLX(&eng->modWheelTarget, 0.0f);
     eng->modWheelCur = 0.0f;
+    {
+        int v;
+        for (v = 0; v < PL_MAX_VOICES; ++v)
+            eng->frameFactor[v] = 1.0f;
+    }
     reset_vibrato_lfo(eng);
     /* WP-46 Schritt 2: neutral = Gate weiterhin aus den Stimmen ableiten. */
     PL_ATOMIC_STORE_RLX(&eng->gateOverride, PL_POLY_GATE_NEUTRAL);
@@ -774,6 +972,11 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     /* Paket F.1a: Hardware-Mod-Wheel (CC1) ueber Audio-Resets/Transport-Neustarts
      * hinweg bewahren; modWheelCur springt ohne Verzoegerung auf das aktuelle Ziel. */
     eng->modWheelCur = PL_ATOMIC_LOAD_RLX(&eng->modWheelTarget);
+    {
+        int v;
+        for (v = 0; v < PL_MAX_VOICES; ++v)
+            eng->frameFactor[v] = 1.0f;
+    }
     reset_vibrato_lfo(eng);
     /* PL_Mix: Ring/Gate/Limiter zuruecksetzen; die Wet-Glaettung springt dabei
        auf das aktuelle dryWet-Ziel (kein Start-Glide). */
@@ -1634,9 +1837,23 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 || vo->state == PL_VOICE_PRIMING) {
                 int vibActive = 0;
                 const float tgt = voice_target_factor_v(eng, v, vo, &vibActive);
+                const float humSemis =
+                    pl_humanize_voice_semis(eng->humanize, v);
+                const int modActive = (vibActive != 0) || (humSemis != 0.0f);
+                const int glideActive = (vo->glideCurMidi >= 0.0f);
+
                 if (snapPeriod > 0.0f)
                     pl_voice_pool_snap_voice_period(eng->pool, v, snapPeriod);
-                if (eng->attackSnap) {
+
+                if (glideActive || modActive) {
+                    /* WP-92 (Follow-up): Die eigentliche Faktor-Glaettung
+                     * (Portamento bzw. FREE-Glide) und die Modulation laufen
+                     * EINMAL pro Frame in poly_update_frame_factors(); hier
+                     * wird nur das Noten-Ziel nachgefuehrt. Kein Snap durch
+                     * attackSnap/Humanize/Vibrato - das wuerde den Glide
+                     * toeten. */
+                    vo->factor = tgt;
+                } else if (eng->attackSnap) {
                     /* Attack (unvoiced -> voiced): Faktor SOFORT setzen (Snap),
                        damit die Glide nicht von unten hochfaehrt. */
                     pl_voice_pool_snap_voice_factor(eng->pool, v, tgt);
@@ -1644,19 +1861,24 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                     /* Ein gueltiger externer Override wird unabhaengig von der
                      * Detection nachgezogen (REFERENCE haelt selbst den letzten
                      * Wert); ohne Override gilt unveraendert die alte Bedingung
-                     * detOk -> bit-identisches Neutralverhalten. Bei aktivem
-                     * Vibrato snappen (wie Bend), damit glideMs das 5-6 Hz
-                     * Vibrato nicht daempft. */
-                    if (vibActive)
-                        pl_voice_pool_snap_voice_factor(eng->pool, v, tgt);
-                    else
-                        pl_voice_pool_set_voice_factor(eng->pool, v, tgt);
+                     * detOk -> bit-identisches Neutralverhalten. */
+                    pl_voice_pool_set_voice_factor(eng->pool, v, tgt);
                 }
-                /* Paket I.4: Telemetrie-Spiegel des tatsaechlich an die
-                 * Engine gegebenen Faktors (inkl. Vibrato/Offset). Priming
-                 * meldet 0, damit keine Stimme vorhoerbar wird. */
-                vo->appliedFactor = (vo->state == PL_VOICE_PRIMING)
-                                        ? 0.0f : vo->factor;
+                if (!glideActive && !modActive)
+                    vo->glideCurFactor = vo->factor;
+
+                /* Paket I.4: Telemetrie-Spiegel des live an die Engine
+                 * gegebenen Faktors. Priming meldet 0; bei Glide/Modulation
+                 * liegt der exakte Frame-Wert vor, sonst der Motor-Ist-Wert
+                 * (nicht mehr das gesprungene Ziel). */
+                if (vo->state == PL_VOICE_PRIMING)
+                    vo->appliedFactor = 0.0f;
+                else if (glideActive || modActive)
+                    vo->appliedFactor =
+                        poly_voice_effective_factor_now(eng, v, vo);
+                else
+                    vo->appliedFactor =
+                        pl_voice_pool_get_smoothed_factor(eng->pool, v);
             } else if (vo->state == PL_VOICE_STEALING && vo->pendingNote >= 0) {
                 vo->pendingFactor = voice_target_factor_note_v(eng, v, vo,
                                                                vo->pendingNote,
@@ -1981,8 +2203,12 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
 
             /* Alle vorallokierten Stimmen erhalten denselben Frame ->
                sample-genaue Synchronitaet und identische Latenz. */
+            /* WP-92 (Follow-up): EINE Basis-Glide je Frame, gebrochene
+             * MIDI-Lage + Live-Modulation. Muss VOR den Motoren laufen. */
+            poly_update_frame_factors(eng, nV);
             for (v = 0; v < nV; v++) {
                 PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
+                const float frameF = eng->frameFactor[v];
                 if (vo == NULL || vo->engine == NULL)
                     continue;
                 /* Reine IDLE-Stimmen rechnen KEINEN FFT-Frame (Hauptlast-
@@ -2036,14 +2262,14 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         if (needLpc) {
                             lpcIn[0] = voiceIn;
                             resid[0] = vo->lpcResid[0];
-                            pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)vo->factor);
+                            pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)frameF);
                             pl_lpc_set_nn_voiced(
                                 (PL_Lpc*)vo->lpc,
                                 (!eng->detSeen || eng->detVoiced != 0) ? 1 : 0);
                             pl_lpc_set_tracking_f0(
                                 (PL_Lpc*)vo->lpc,
                                 (eng->detVoiced && eng->detF0 > 0.0f)
-                                    ? (double)eng->detF0 * (double)vo->factor
+                                    ? (double)eng->detF0 * (double)frameF
                                     : 0.0);
                             pl_lpc_analyze((PL_Lpc*)vo->lpc, lpcIn, resid,
                                            1, PL_POLY_FRAME_SIZE);
@@ -2062,7 +2288,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                             if (!vo->directWasRun && vo->directHasRun) {
                                 pl_psola_voice_reset(vo->psola);
                                 pl_psola_voice_reset_factor(vo->psola,
-                                                            vo->factor);
+                                                            frameF);
                                 vo->directWarm = pl_psola_nominal_latency(
                                     eng->sampleRate);
                             }
@@ -2070,7 +2296,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                             pin[0]  = voiceIn;
                             pout[0] = eng->voiceFrame[0];
                             pl_psola_voice_set_period(vo->psola, period);
-                            pl_psola_voice_set_factor(vo->psola, vo->factor);
+                            pl_psola_voice_set_factor(vo->psola, frameF);
                             pl_psola_voice_process(vo->psola, pin, pout,
                                                    1, PL_POLY_FRAME_SIZE);
                         }
@@ -2129,7 +2355,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         if (lpcRun && !vo->lpcWasRun && vo->lpcHasRun) {
                             pl_psola_voice_reset(vo->psolaLpc);
                             pl_psola_voice_reset_factor(vo->psolaLpc,
-                                                        vo->factor);
+                                                        frameF);
                         }
                         vo->lpcWasRun = lpcRun;
                         if (lpcRun) {
@@ -2137,7 +2363,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                             resPin[0]  = vo->lpcResid[0];  /* e   */
                             resPout[0] = vo->lpcOut[0];    /* P(e) */
                             pl_psola_voice_set_period(vo->psolaLpc, period);
-                            pl_psola_voice_set_factor(vo->psolaLpc, vo->factor);
+                            pl_psola_voice_set_factor(vo->psolaLpc, frameF);
                             pl_psola_voice_process(vo->psolaLpc, resPin, resPout,
                                                    1, PL_POLY_FRAME_SIZE);
                             if (anyLess || vo->formantWarm > 0 || warmDone) {
@@ -2234,7 +2460,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         pin[0]  = voiceIn;
                         pout[0] = eng->voiceFrame[0];
                         pl_psola_voice_set_period(vo->psola, period);
-                        pl_psola_voice_set_factor(vo->psola, vo->factor);
+                        pl_psola_voice_set_factor(vo->psola, frameF);
                         pl_psola_voice_process(vo->psola, pin, pout,
                                                1, PL_POLY_FRAME_SIZE);
                     }
@@ -2278,14 +2504,14 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         if (needLpc) {
                             lpcIn[0] = voiceIn;
                             resid[0] = vo->lpcResid[0];
-                            pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)vo->factor);
+                            pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)frameF);
                             pl_lpc_set_nn_voiced(
                                 (PL_Lpc*)vo->lpc,
                                 (!eng->detSeen || eng->detVoiced != 0) ? 1 : 0);
                             pl_lpc_set_tracking_f0(
                                 (PL_Lpc*)vo->lpc,
                                 (eng->detVoiced && eng->detF0 > 0.0f)
-                                    ? (double)eng->detF0 * (double)vo->factor
+                                    ? (double)eng->detF0 * (double)frameF
                                     : 0.0);
                             pl_lpc_analyze((PL_Lpc*)vo->lpc, lpcIn, resid,
                                            1, PL_POLY_FRAME_SIZE);
@@ -2302,7 +2528,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                             if (!vo->directWasRun && vo->directHasRun) {
                                 pl_psync_reset((PL_Psync*)vo->psync);
                                 pl_psync_reset_factor((PL_Psync*)vo->psync,
-                                                      vo->factor);
+                                                      frameF);
                                 vo->directWarm = pl_psync_nominal_latency(
                                     eng->psyncWindowMs, eng->sampleRate);
                             }
@@ -2310,7 +2536,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                             pin[0]  = voiceIn;
                             pout[0] = eng->voiceFrame[0];
                             pl_psync_set_period((PL_Psync*)vo->psync, period);
-                            pl_psync_set_factor((PL_Psync*)vo->psync, vo->factor);
+                            pl_psync_set_factor((PL_Psync*)vo->psync, frameF);
                             pl_psync_process((PL_Psync*)vo->psync, pin, pout,
                                              1, PL_POLY_FRAME_SIZE);
                         }
@@ -2367,7 +2593,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         if (lpcRun && !vo->lpcWasRun && vo->lpcHasRun) {
                             pl_psync_reset((PL_Psync*)vo->psyncLpc);
                             pl_psync_reset_factor((PL_Psync*)vo->psyncLpc,
-                                                  vo->factor);
+                                                  frameF);
                         }
                         vo->lpcWasRun = lpcRun;
                         if (lpcRun) {
@@ -2375,7 +2601,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                             resPin[0]  = vo->lpcResid[0];  /* e   */
                             resPout[0] = vo->lpcOut[0];    /* P(e) */
                             pl_psync_set_period((PL_Psync*)vo->psyncLpc, period);
-                            pl_psync_set_factor((PL_Psync*)vo->psyncLpc, vo->factor);
+                            pl_psync_set_factor((PL_Psync*)vo->psyncLpc, frameF);
                             pl_psync_process((PL_Psync*)vo->psyncLpc,
                                              resPin, resPout,
                                              1, PL_POLY_FRAME_SIZE);
@@ -2469,7 +2695,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         pin[0]  = voiceIn;
                         pout[0] = eng->voiceFrame[0];
                         pl_psync_set_period((PL_Psync*)vo->psync, period);
-                        pl_psync_set_factor((PL_Psync*)vo->psync, vo->factor);
+                        pl_psync_set_factor((PL_Psync*)vo->psync, frameF);
                         pl_psync_process((PL_Psync*)vo->psync, pin, pout,
                                          1, PL_POLY_FRAME_SIZE);
                     }
@@ -2506,14 +2732,14 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         if (needLpc) {
                             lpcIn[0] = voiceIn;
                             resid[0] = vo->lpcResid[0];
-                            pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)vo->factor);
+                            pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)frameF);
                             pl_lpc_set_nn_voiced(
                                 (PL_Lpc*)vo->lpc,
                                 (!eng->detSeen || eng->detVoiced != 0) ? 1 : 0);
                             pl_lpc_set_tracking_f0(
                                 (PL_Lpc*)vo->lpc,
                                 (eng->detVoiced && eng->detF0 > 0.0f)
-                                    ? (double)eng->detF0 * (double)vo->factor
+                                    ? (double)eng->detF0 * (double)frameF
                                     : 0.0);
                             pl_lpc_analyze((PL_Lpc*)vo->lpc, lpcIn, resid,
                                            1, PL_POLY_FRAME_SIZE);
@@ -2529,14 +2755,14 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                             if (!vo->directWasRun && vo->directHasRun) {
                                 pl_wsola_voice_reset(vo->wsola);
                                 pl_wsola_voice_reset_factor(vo->wsola,
-                                                            vo->factor);
+                                                            frameF);
                                 vo->directWarm = pl_wsola_nominal_latency(
                                     eng->sampleRate);
                             }
                             vo->directHasRun = 1;
                             pin[0]  = voiceIn;
                             pout[0] = eng->voiceFrame[0];
-                            pl_wsola_voice_set_factor(vo->wsola, vo->factor);
+                            pl_wsola_voice_set_factor(vo->wsola, frameF);
                             pl_wsola_voice_process(vo->wsola, pin, pout,
                                                    1, PL_POLY_FRAME_SIZE);
                         }
@@ -2592,14 +2818,14 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         if (lpcRun && !vo->lpcWasRun && vo->lpcHasRun) {
                             pl_wsola_voice_reset(vo->wsolaLpc);
                             pl_wsola_voice_reset_factor(vo->wsolaLpc,
-                                                        vo->factor);
+                                                        frameF);
                         }
                         vo->lpcWasRun = lpcRun;
                         if (lpcRun) {
                             vo->lpcHasRun = 1;
                             resPin[0]  = vo->lpcResid[0];
                             resPout[0] = vo->lpcOut[0];
-                            pl_wsola_voice_set_factor(vo->wsolaLpc, vo->factor);
+                            pl_wsola_voice_set_factor(vo->wsolaLpc, frameF);
                             pl_wsola_voice_process_with_ref(
                                 vo->wsolaLpc, resPin, voiceIn, resPout,
                                 1, PL_POLY_FRAME_SIZE);
@@ -2690,7 +2916,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         vo->directWasRun = 1;
                         pin[0]  = voiceIn;
                         pout[0] = eng->voiceFrame[0];
-                        pl_wsola_voice_set_factor(vo->wsola, vo->factor);
+                        pl_wsola_voice_set_factor(vo->wsola, frameF);
                         pl_wsola_voice_process(vo->wsola, pin, pout,
                                                1, PL_POLY_FRAME_SIZE);
                     }
@@ -2727,14 +2953,14 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         if (needLpc) {
                             lpcIn[0] = voiceIn;
                             resid[0] = vo->lpcResid[0];
-                            pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)vo->factor);
+                            pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)frameF);
                             pl_lpc_set_nn_voiced(
                                 (PL_Lpc*)vo->lpc,
                                 (!eng->detSeen || eng->detVoiced != 0) ? 1 : 0);
                             pl_lpc_set_tracking_f0(
                                 (PL_Lpc*)vo->lpc,
                                 (eng->detVoiced && eng->detF0 > 0.0f)
-                                    ? (double)eng->detF0 * (double)vo->factor
+                                    ? (double)eng->detF0 * (double)frameF
                                     : 0.0);
                             pl_lpc_analyze((PL_Lpc*)vo->lpc, lpcIn, resid,
                                            1, PL_POLY_FRAME_SIZE);
@@ -2750,14 +2976,14 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                             if (!vo->directWasRun && vo->directHasRun) {
                                 pl_multires_voice_reset(vo->multires);
                                 pl_multires_voice_reset_factor(vo->multires,
-                                                               vo->factor);
+                                                               frameF);
                                 vo->directWarm = pl_multires_nominal_latency(
                                     eng->fftSize);
                             }
                             vo->directHasRun = 1;
                             pin[0]  = voiceIn;
                             pout[0] = eng->voiceFrame[0];
-                            pl_multires_voice_set_factor(vo->multires, vo->factor);
+                            pl_multires_voice_set_factor(vo->multires, frameF);
                             pl_multires_voice_process(vo->multires, pin, pout,
                                                       1, PL_POLY_FRAME_SIZE);
                         }
@@ -2813,7 +3039,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         if (lpcRun && !vo->lpcWasRun && vo->lpcHasRun) {
                             pl_multires_voice_reset(vo->multiresLpc);
                             pl_multires_voice_reset_factor(vo->multiresLpc,
-                                                           vo->factor);
+                                                           frameF);
                         }
                         vo->lpcWasRun = lpcRun;
                         if (lpcRun) {
@@ -2821,7 +3047,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                             resPin[0]  = vo->lpcResid[0];
                             resPout[0] = vo->lpcOut[0];
                             pl_multires_voice_set_factor(vo->multiresLpc,
-                                                         vo->factor);
+                                                         frameF);
                             pl_multires_voice_process(vo->multiresLpc,
                                                       resPin, resPout,
                                                       1, PL_POLY_FRAME_SIZE);
@@ -2912,7 +3138,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         vo->directWasRun = 1;
                         pin[0]  = voiceIn;
                         pout[0] = eng->voiceFrame[0];
-                        pl_multires_voice_set_factor(vo->multires, vo->factor);
+                        pl_multires_voice_set_factor(vo->multires, frameF);
                         pl_multires_voice_process(vo->multires, pin, pout,
                                                   1, PL_POLY_FRAME_SIZE);
                     }
@@ -2924,7 +3150,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                         vo->engine,
                         (eng->detVoiced && eng->detF0 > 0.0f)
                             ? eng->detF0 : 0.0f);
-                    sparta_pitchShift_apply(vo->engine, vo->factor,
+                    sparta_pitchShift_apply(vo->engine, frameF,
                                             PL_POLY_FRAME_SIZE,
                                             (float*)voiceIn,
                                             eng->voiceFrame[0]);
@@ -2938,6 +3164,21 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 PL_ATOMIC_ADD_RLX(&eng->ctrFrames, 1ull);
             }
         }
+    }
+
+    /* WP-92 (Follow-up): Live-Telemetrie NACH dem Block. Der Piano-Roll zeigt
+     * damit den tatsaechlich anliegenden (ggf. gleitenden) Faktor statt des
+     * gesprungenen Ziels; Idle/Priming/Stealing melden 0. */
+    for (v = 0; v < nV; v++) {
+        PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
+        if (vo == NULL)
+            continue;
+        if (vo->state == PL_VOICE_IDLE || vo->state == PL_VOICE_PRIMING
+            || vo->state == PL_VOICE_STEALING)
+            vo->appliedFactor = 0.0f;
+        else
+            vo->appliedFactor =
+                pl_voice_pool_get_smoothed_factor(eng->pool, v);
     }
 
     /* Pro-Stimme-Vibrato-LFO deterministisch um nSamples fortschreiben. */

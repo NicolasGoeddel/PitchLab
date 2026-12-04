@@ -153,9 +153,11 @@ RichHelpText paramHelpText(int index)
                  "intonation and Fixed Root compares against the root note. It "
                  "shapes how natural or robotic the harmony feels." };
     case PL_PARAM_GLIDE_MS:
-        return { "Sets how smoothly the voice slides between pitch changes.",
-                 "Higher values give a portamento vocal effect; zero steps "
-                 "instantly. It smooths note changes and manual pitch moves." };
+        return { "Sets how smoothly the voice slides, 0..3000 ms.",
+                 "It is the time constant for Portamento slides, Harmony "
+                 "moves and Free-mode pitch moves; 0 steps instantly. With "
+                 "Portamento Off, new MIDI notes still start on pitch, but "
+                 "manual pitch changes glide with this time." };
     case PL_PARAM_MAX_VOICES:
         return { "Limits how many notes can sound at the same time.",
                  "More voices allow richer chords but cost more CPU. Older "
@@ -341,6 +343,26 @@ RichHelpText paramHelpText(int index)
                  "Up to +/-1.5 dB per voice, smoothed over 30 ms. It keeps "
                  "the choir from sounding like a single static waveform and "
                  "gives the chord a natural breathing quality." };
+    case PL_PARAM_CHOIR_BASS_DB:
+        return { "Shapes the low end of the wet choir bus only.",
+                 "A 150 Hz low-shelf on the harmony signal; the dry lead "
+                 "stays untouched, 0 dB is an exact bypass and it adds zero "
+                 "latency. Boost for fuller low Phase-Vocoder voices, cut to "
+                 "remove mud from dense chords." };
+    case PL_PARAM_CHOIR_AIR_DB:
+        return { "Shapes the top end of the wet choir bus only.",
+                 "A 3.5 kHz high-shelf on the harmony signal; the dry lead "
+                 "stays untouched, 0 dB is an exact bypass and it adds zero "
+                 "latency. A gentle cut tucks WSOLA/PSOLA harmonies softly "
+                 "behind the dry lead, a boost adds shimmer." };
+    case PL_PARAM_PORTAMENTO_MODE:
+        return { "Chooses how MIDI notes slide into each other.",
+                 "Off: new MIDI Poly notes start on their target pitch. "
+                 "Legato: overlapping or tight chord changes (up to 150 ms) "
+                 "glide from the nearest previous note, so common tones stay "
+                 "put (C-E-G to C-F-A: C stays, E to F, G to A). Always: also "
+                 "glides from the last played note or chord after long pauses, "
+                 "in both MIDI Mono and MIDI Poly." };
     default:
         return { "", "" };
     }
@@ -863,10 +885,28 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
     else
     {
         float v = values[index];
-        if (ImGui::SliderFloat("##v", &v, static_cast<float>(d->min),
-                               static_cast<float>(d->max), "",
-                               ImGuiSliderFlags_NoInput)
-            && !sliderSuppressed)
+        if (index == PL_PARAM_GLIDE_MS)
+        {
+            /* WP-92: 0..3000 ms auf einer kubischen Kurve. 0..200 ms bleibt
+             * fein dosierbar, 3000 ms ist trotzdem in wenigen Zuegen
+             * erreichbar (kein Logarithmus, damit 0 ms exakt darstellbar
+             * bleibt). */
+            const float maxMs = static_cast<float>(d->max);
+            float t = (maxMs > 0.0f)
+                ? std::pow(std::max(0.0f, v) / maxMs, 1.0f / 3.0f) : 0.0f;
+            float tEdit = t;
+            if (ImGui::SliderFloat("##v", &tEdit, 0.0f, 1.0f, "",
+                                   ImGuiSliderFlags_NoInput)
+                && !sliderSuppressed)
+            {
+                setParamValue(index, maxMs * tEdit * tEdit * tEdit);
+            }
+            v = values[index];
+        }
+        else if (ImGui::SliderFloat("##v", &v, static_cast<float>(d->min),
+                                    static_cast<float>(d->max), "",
+                                    ImGuiSliderFlags_NoInput)
+                 && !sliderSuppressed)
         {
             setParamValue(index, v);
         }

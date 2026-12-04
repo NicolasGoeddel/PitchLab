@@ -70,6 +70,55 @@ gespeichert worden. `tests/state_test.c` und `tests/params_test.c` wurden auf
 (Nachweis: eigener Worktree auf `main`, gleiche Konfiguration). Sie bleiben
 offen.
 
+### WP-92 Follow-up — gemeinsame Basis-Glide vor Humanize/Vibrato (2026-12-04) ✅️
+
+**Was sich beim Hören/Bedienen ändert:** `Glide` wirkt jetzt auch dann, wenn
+Humanize oder Vibrato aktiv sind — vorher snappte der Faktor bei aktiver
+Modulation alle 32/128 Samples und der Portamento-Glide war unhörbar. `Glide`
+reicht nun bis 3000 ms, `Always` gleitet auch nach Pausen von mehreren Sekunden
+(inklusive stimmloser Atempause) vom zuletzt gespielten Akkord, und der
+Piano-Roll zeichnet den tatsächlich gleitenden Faktor statt des gesprungenen
+Ziels.
+
+**Mechanik (kurz):**
+1. `PL_Voice` führt `glideCurMidi` (gebrochene MIDI-Lage, −1 = inaktiv) und
+   `glideCurFactor` (FREE-/Nicht-MIDI-Glide). `poly_update_frame_factors()`
+   schiebt die Lage einmal pro 128-Sample-Frame mit einer Einpol-Zeitkonstante
+   auf die Zielnote, hält sie während `PL_VOICE_PRIMING` an und berechnet den
+   Basis-Faktor stetig aus `note_factor_float_ex()` (SNAP_TO_NOTE,
+   FOLLOW_INPUT, FIXED_A4). `attackSnap`, Humanize und Vibrato können sie nicht
+   mehr snappen; der effektive Faktor wird pro Frame per
+   `pl_voice_pool_snap_dsp_factor()` direkt an den Motor gegeben.
+2. `PL_RecentNote` speichert `curMidi`; Note-Off, Steal und Takeover tragen die
+   aktuelle Zwischenlage ein. `Always` filtert nie nach Alter, nur `Legato`
+   nutzt das 150-ms-Fenster; der 40-ms-Akkordcluster setzt `consumed` und
+   `usedActiveMask` zuverlässig zurück.
+3. PSOLA: `factorFreshSnap` verhindert den Erst-Frame-Snap nach explizitem
+   `reset_factor(start)`, `pl_psola_voice_set_glide_ms()` pflegt `factorCoef`
+   wie WSOLA (bis 3000 ms).
+4. `glideMs` max `3000`; DPF-Regler kubisch (0–200 ms fein, 3000 ms erreichbar),
+   JUCE übernimmt den Bereich aus dem Deskriptor. Beschreibungen für
+   `Choir Bass`, `Choir Air`, `Portamento` und `Glide` sind jetzt
+   musikerfreundlich (Wet-only, 0 dB = Bypass, 0 Latenz; Off/Legato/Always).
+
+**Messung (PP6–PP8):** Mit `Humanize = 100 %`, `glideMs = 1000` startet der
+Glide nach einem Block noch am Quellton (Poly `0,5916`, Mono `0,5944` statt
+Ziel `0,8909`), liegt nach 150 ms bei `1,02` bzw. `0,95` Halbton und erreicht
+nach mehreren Sekunden das Ziel (`0,8926` / `0,8893`). Nach 2,5 s Pause inkl.
+`detVoiced 0→1` starten Vocoder/WSOLA/PSOLA im Poly-Akkord exakt auf den
+Quellnoten (`0,7492`/`0,8909`) und gleiten über 500 ms (`+0,42`/`+0,79 st`)
+zum Ziel; im Mono-Pfad gleitet G4→A4 genauso. Die Piano-Roll-Telemetrie zeigt
+nach `0,7 × glideMs` 50 % Fortschritt (`0,7290` zwischen `0,5946` und `0,8909`).
+
+**Gates:** `mix`, `poly_portamento` PP1–PP8, `params_contract`,
+`parameters_doc_up_to_date`, `ui_param_coverage` (59/59), `ab_null`,
+`offline_render`, `instance_render`, `harmony_test`, `router`, `factor_source`,
+`load_profile`, `overload` **PASS**; `make dpf` + `dpf_adapter`/`dpf_viz`,
+`make` (JUCE); ASan+UBSan für `pl_poly_portamento_test` ohne Befund;
+`tests/baseline/offline_render.txt` und `instance_render.txt` unverändert.
+`psync_mod`, `psola_shift`, `psola_mix`, `package_e` bleiben die auf `main`
+reproduzierten Altlasten.
+
 ## WP-91 — Scale-Glide-Schlenker-Fix & Pitch-Min/Max-UI-Markierungen (2026-12-03) ✅️
 
 Umgesetzt auf `feat/package-wp91-harmony-glide-and-pitch-bounds-ui`.

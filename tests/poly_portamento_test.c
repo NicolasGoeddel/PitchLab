@@ -1,7 +1,7 @@
 /*
  * PitchLab - Tests fuer WP-92 Teil B: polyphones Portamento.
  *
- * Faelle PP1-PP5:
+ * Faelle PP1-PP8:
  *
  *   PP1  Off ist bit-identisch zum Bestand: ein Note-On startet sofort auf dem
  *        Ziel-Faktor (kein Glide).
@@ -193,7 +193,9 @@ static int test_pp2_motor(int motor, const char* name)
     f65  = factor_of(e, 65);
     f69  = factor_of(e, 69);
 
-    process_ms(e, 20.0f);
+    /* WP-92-Follow-up: Der Glide beginnt erst am Ende des Primings (die
+     * Stimme ist vorher stumm), also erst nach ~30-90 ms je Motor messen. */
+    process_ms(e, 150.0f);
     f65b = factor_of(e, 65);
     f69b = factor_of(e, 69);
 
@@ -444,16 +446,289 @@ static int test_pp5(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* PP6: Humanize + Glide (kein Snap durch Humanize/Vibrato)           */
+/* ------------------------------------------------------------------ */
+
+static void set_humanize(PL_PolyEngine* e, float amount, float detuneCt,
+                         float scoop)
+{
+    PL_HumanizeParams hp;
+    hp.amount      = amount;
+    hp.timingMs    = 12.0f;
+    hp.detuneCents = detuneCt;
+    hp.scoop       = scoop;
+    hp.dynamics    = 0.3f;
+    pl_poly_engine_set_humanize(e, &hp);
+}
+
+static float telemetry_for(PL_PolyEngine* e, int note)
+{
+    int v;
+    for (v = 0; v < PL_MAX_VOICES; ++v) {
+        if (pl_poly_engine_voice_note(e, v) == note)
+            return pl_poly_engine_voice_factor(e, v);
+    }
+    return -1.0f;
+}
+
+static double semis_between(float from, float to)
+{
+    if (!(from > 0.0f) || !(to > 0.0f))
+        return 0.0;
+    return 12.0 * log2((double)to / (double)from);
+}
+
+static int test_pp6_path(int monoPath, const char* label)
+{
+    PL_PolyEngine* e = make_engine(PL_VOICE_MOTOR_VOCODER,
+                                   PL_PORTAMENTO_ALWAYS, 1000.0f);
+    const float start = note_factor(60);
+    const float target = note_factor(67);
+    float fEarly, fMid, fEnd;
+    int ok = 0;
+
+    if (e == NULL)
+        return 1;
+    set_humanize(e, 1.0f, 15.0f, 0.5f);
+
+    g_phase = 0.0f;
+    trigger_note(e, 60, monoPath);
+    process_ms(e, 300.0f);
+
+    trigger_note(e, 67, monoPath);
+    process_blocks(e, 1, NULL, 0, NULL);      /* ~2,7 ms */
+    fEarly = factor_of(e, 67);
+    process_ms(e, 150.0f);
+    fMid = factor_of(e, 67);
+    /* glideMs ist eine Zeitkonstante: nach 1 s sind ~63 % erreicht, erst
+     * nach mehreren Sekunden steht der Ton am Ziel. */
+    process_ms(e, 5000.0f);
+    fEnd = factor_of(e, 67);
+    pl_poly_engine_destroy(&e);
+
+    /* Kein Ein-Block-Snap: frueh weit vom Ziel; Mitte deutlich zwischen
+     * Start und Ziel; Ende am Ziel (Humanize-Detune bleibt aktiv). */
+    ok = (fEarly > 0.0f)
+      && (fabsf(fEarly - target) > 0.02f)
+      && (semis_between(start, fMid) > 0.5)
+      && (semis_between(start, fMid) < 6.0)
+      && (fabsf(fEnd - target) < 0.03f);
+
+    {
+        char buf[260];
+        snprintf(buf, sizeof(buf),
+                 "%s (Humanize 100 %%): Start %.4f, frueh %.4f, 150 ms %.4f "
+                 "(%.2f st), Ende %.4f (Ziel %.4f)",
+                 label, (double)start, (double)fEarly, (double)fMid,
+                 semis_between(start, fMid), (double)fEnd, (double)target);
+        return report("PP6", ok, buf);
+    }
+}
+
+static int test_pp6(void)
+{
+    int failures = 0;
+    failures += test_pp6_path(0, "Poly/Note-On");
+    failures += test_pp6_path(1, "Mono/Takeover");
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
+/* PP7: Always nach 2,5 s Pause inkl. Vocal-Pause (alle Motoren)      */
+/* ------------------------------------------------------------------ */
+
+/* MIDI Mono ist monophon: nach der Pause wird der EINE letzte Ton (G4) zum
+ * Startpunkt des Glides auf A4. */
+static int pp7_mono_case(int motor, const char* motorName)
+{
+    PL_PolyEngine* e = make_engine(motor, PL_PORTAMENTO_ALWAYS, 1500.0f);
+    const float start = note_factor(67);
+    const float target = note_factor(69);
+    float f0, f1, fend;
+    int ok = 0;
+
+    if (e == NULL)
+        return 1;
+
+    g_phase = 0.0f;
+    pl_poly_engine_set_portamento_mode(e, PL_PORTAMENTO_OFF);
+    trigger_note(e, 67, 1);
+    process_ms(e, 400.0f);
+    pl_poly_engine_note_off(e, 67);
+
+    pl_poly_engine_set_detected_f0(e, 440.0f, 0);
+    process_ms(e, 2500.0f);
+    pl_poly_engine_set_detected_f0(e, 220.0f, 1);
+
+    pl_poly_engine_set_portamento_mode(e, PL_PORTAMENTO_ALWAYS);
+    trigger_note(e, 69, 1);
+
+    f0 = factor_of(e, 69);
+    process_ms(e, 500.0f);
+    f1 = factor_of(e, 69);
+    process_ms(e, 4000.0f);
+    fend = factor_of(e, 69);
+    pl_poly_engine_destroy(&e);
+
+    ok = (f0 > 0.0f && fabsf(f0 - start) < 0.02f)
+      && (semis_between(start, f1) > 0.05)
+      && (semis_between(start, f1) < 1.95)
+      && (fabsf(fend - target) < 0.03f);
+
+    {
+        char buf[300];
+        snprintf(buf, sizeof(buf),
+                 "%s (Mono): G4 %.4f -> %.4f -> %.4f (Soll %.4f -> %.4f)",
+                 motorName, (double)f0, (double)f1, (double)fend,
+                 (double)start, (double)target);
+        return report("PP7", ok, buf);
+    }
+}
+
+static int pp7_case(int motor, const char* motorName, int monoPath)
+{
+    PL_PolyEngine* e;
+    const float startF = note_factor(64);
+    const float targetF = note_factor(65);
+    const float startA = note_factor(67);
+    const float targetA = note_factor(69);
+    float fF0, fA0, fF1, fA1, fFend, fAend;
+    int ok = 0;
+
+    if (monoPath)
+        return pp7_mono_case(motor, motorName);
+
+    e = make_engine(motor, PL_PORTAMENTO_ALWAYS, 1500.0f);
+    if (e == NULL)
+        return 1;
+
+    g_phase = 0.0f;
+    /* Erster Akkord ohne Portamento, damit er exakt einschwingt. */
+    pl_poly_engine_set_portamento_mode(e, PL_PORTAMENTO_OFF);
+    trigger_note(e, 60, monoPath);
+    trigger_note(e, 64, monoPath);
+    trigger_note(e, 67, monoPath);
+    process_ms(e, 400.0f);
+
+    pl_poly_engine_note_off(e, 60);
+    pl_poly_engine_note_off(e, 64);
+    pl_poly_engine_note_off(e, 67);
+
+    /* 2,5 s Pause inklusive stimmlosem Abschnitt und Re-Onset (attackSnap). */
+    pl_poly_engine_set_detected_f0(e, 440.0f, 0);
+    process_ms(e, 2500.0f);
+    pl_poly_engine_set_detected_f0(e, 220.0f, 1);
+
+    pl_poly_engine_set_portamento_mode(e, PL_PORTAMENTO_ALWAYS);
+    trigger_note(e, 60, monoPath);
+    trigger_note(e, 65, monoPath);
+    trigger_note(e, 69, monoPath);
+
+    fF0 = factor_of(e, 65);
+    fA0 = factor_of(e, 69);
+
+    process_ms(e, 500.0f);
+    fF1 = factor_of(e, 65);
+    fA1 = factor_of(e, 69);
+
+    process_ms(e, 4000.0f);
+    fFend = factor_of(e, 65);
+    fAend = factor_of(e, 69);
+    pl_poly_engine_destroy(&e);
+
+    ok = (fF0 > 0.0f && fabsf(fF0 - startF) < 0.02f)
+      && (fA0 > 0.0f && fabsf(fA0 - startA) < 0.02f)
+      && (semis_between(startF, fF1) > 0.05)
+      && (semis_between(startF, fF1) < 0.95)
+      && (semis_between(startA, fA1) > 0.05)
+      && (semis_between(startA, fA1) < 1.95)
+      && (fabsf(fFend - targetF) < 0.03f)
+      && (fabsf(fAend - targetA) < 0.03f);
+
+    {
+        char buf[320];
+        snprintf(buf, sizeof(buf),
+                 "%s (%s): F %.4f->%.4f->%.4f (Soll %.4f->%.4f), "
+                 "A %.4f->%.4f->%.4f (Soll %.4f->%.4f)",
+                 motorName, monoPath ? "Mono" : "Poly",
+                 (double)fF0, (double)fF1, (double)fFend,
+                 (double)startF, (double)targetF,
+                 (double)fA0, (double)fA1, (double)fAend,
+                 (double)startA, (double)targetA);
+        return report("PP7", ok, buf);
+    }
+}
+
+static int test_pp7(void)
+{
+    int failures = 0;
+    failures += pp7_case(PL_VOICE_MOTOR_VOCODER, "Vocoder", 0);
+    failures += pp7_case(PL_VOICE_MOTOR_WSOLA, "WSOLA", 0);
+    failures += pp7_case(PL_VOICE_MOTOR_PSOLA, "PSOLA", 0);
+    failures += pp7_case(PL_VOICE_MOTOR_VOCODER, "Vocoder", 1);
+    failures += pp7_case(PL_VOICE_MOTOR_WSOLA, "WSOLA", 1);
+    failures += pp7_case(PL_VOICE_MOTOR_PSOLA, "PSOLA", 1);
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
+/* PP8: Piano-Roll-Telemetrie zeigt den Zwischenwert, nicht das Ziel  */
+/* ------------------------------------------------------------------ */
+
+static int test_pp8(void)
+{
+    PL_PolyEngine* e = make_engine(PL_VOICE_MOTOR_VOCODER,
+                                   PL_PORTAMENTO_ALWAYS, 1000.0f);
+    const float start = note_factor(60);
+    const float target = note_factor(67);
+    float f, progress;
+    int ok = 0;
+
+    if (e == NULL)
+        return 1;
+
+    g_phase = 0.0f;
+    pl_poly_engine_note_on(e, 60, 100);
+    process_ms(e, 300.0f);
+
+    pl_poly_engine_note_on(e, 67, 100);
+    process_ms(e, 700.0f);
+
+    f = telemetry_for(e, 67);
+    pl_poly_engine_destroy(&e);
+
+    progress = (semis_between(start, target) > 0.0)
+        ? semis_between(start, f) / semis_between(start, target) : 0.0;
+    ok = (f > 0.0f)
+      && (f > start + 0.01f)
+      && (f < target - 0.01f)
+      && (progress > 0.25 && progress < 0.75);
+
+    {
+        char buf[240];
+        snprintf(buf, sizeof(buf),
+                 "Telemetrie-Faktor %.4f (Start %.4f, Ziel %.4f, "
+                 "Fortschritt %.0f %%)",
+                 (double)f, (double)start, (double)target,
+                 progress * 100.0);
+        return report("PP8", ok, buf);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(void)
 {
-    printf("WP-92 Portamento-Tests (PP1-PP5), SR=%d Hz\n", PP_SR);
+    printf("WP-92 Portamento-Tests (PP1-PP8), SR=%d Hz\n", PP_SR);
 
     g_failures += test_pp1();
     g_failures += test_pp2();
     g_failures += test_pp3();
     g_failures += test_pp4();
     g_failures += test_pp5();
+    g_failures += test_pp6();
+    g_failures += test_pp7();
+    g_failures += test_pp8();
 
     if (g_failures == 0)
         printf("poly_portamento: ALLE Tests PASS\n");

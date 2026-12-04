@@ -120,7 +120,9 @@ typedef enum {
  *  Feste Tabelle in der Groesse des Stimmen-Pools, keine Allokation. */
 typedef struct {
     int   valid;     /* 1 = Eintrag belegt */
-    int   note;      /* MIDI-Note 0..127 */
+    int   note;      /* MIDI-Note 0..127 (Ziel der losgelassenen Stimme) */
+    float curMidi;   /* tatsaechlich gehoerte, gebrochene MIDI-Lage beim
+                      * Loslassen (mitten im Glide: der aktuelle Zwischenwert) */
     float factor;    /* zuletzt geglaetteter Faktor beim Loslassen */
     float ageMs;     /* 0 beim Loslassen, waechst danach */
     int   consumed;  /* 1 = in diesem Akkord-Cluster schon gepaart */
@@ -174,6 +176,15 @@ typedef struct {
      * schon waehrend des stummen Vorlaufs einen Teil des Glides verliert. */
     float  startFactor;
     float  pendingStartFactor;              /* Startfaktor fuer pendingNote */
+    /* WP-92 (Follow-up): EINE Basis-Glide vor Humanize/Vibrato. `glideCurMidi`
+     * ist die gebrochene MIDI-Lage der Stimme (-1 = kein Portamento aktiv);
+     * der Poly-Engine-Prozessor schiebt sie pro Frame Richtung `note` und
+     * berechnet daraus den Basis-Faktor. `glideCurFactor` haelt den zuletzt
+     * ausgegebenen Basis-Faktor (fuer FREE/Non-MIDI-Glide und als Haltewert,
+     * wenn die Detection kurz aussetzt). */
+    float  glideCurMidi;
+    float  glideCurFactor;
+    float  pendingGlideCurMidi;             /* Start-MIDI fuer pendingNote */
     /* Paket I.4: exakt der zuletzt in die aktive Pitch-Engine geschriebene
      * Faktor (inkl. Pitch Mode, MIDI Tracking, Offset, Glide, Pitch-Wheel und
      * Pro-Stimme-Vibrato). Reine Telemetrie fuer die UI - kein Einfluss auf
@@ -333,6 +344,13 @@ int  pl_voice_pool_get_portamento_mode(const PL_VoicePool* pool);
 /* WP-92: Alter der Recent-Note-History fortschreiben. Der Audio-Thread ruft
  * dies einmal pro Block mit der Blockdauer in ms auf. Allokations-/lockfrei. */
 void pl_voice_pool_tick_recent(PL_VoicePool* pool, float dtMs);
+
+/* WP-92 (Follow-up): Faktor der DSP-Engines einer Stimme SOFORT auf `factor`
+ * setzen, OHNE `vo->factor` (das Ziel der Notenmathematik) oder Note/State zu
+ * aendern. Damit kann die Poly-Engine den bereits geglaetteten Basis-Faktor
+ * pro Frame durchreichen, waehrend die Motor-interne Glaettung umgangen wird.
+ * Setzt auch `appliedFactor` (Telemetrie). Kein Alloc, kein Lock. */
+void pl_voice_pool_snap_dsp_factor(PL_VoicePool* pool, int voice, float factor);
 
 /* Experimentelle Betriebsart (WP-45): Identity Phase Locking aller
  * vorallokierten Stimmen-Engines: 0 = Aus, 1 = Phase-Lock, 2 = Gebiet

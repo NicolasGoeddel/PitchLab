@@ -103,6 +103,9 @@ struct PL_PsolaVoice {
     double fadeGain;         /* Einblender nach Reset                       */
     double fadeCoef;
     int    fresh;            /* 1 = erster Block nach Reset                 */
+    /* WP-92 (Follow-up): Ein explizites reset_factor(start) definiert den
+     * Startpunkt eines Glides; der Fresh-Snap darf ihn nicht ueberschreiben. */
+    int    factorFreshSnap;
 };
 
 int pl_psola_nominal_latency(double sampleRate)
@@ -326,6 +329,7 @@ void pl_psola_voice_reset(PL_PsolaVoice* v)
     v->unityHoldSamples = 0;
     v->fadeGain         = 0.0;
     v->fresh        = 1;
+    v->factorFreshSnap = 1;
 }
 
 void pl_psola_voice_prepare(PL_PsolaVoice* v, double sampleRate,
@@ -407,6 +411,10 @@ void pl_psola_voice_set_glide_ms(PL_PsolaVoice* v, float ms)
     if (m < 0.0)
         m = 0.0;
     v->glideMs = m;
+    /* WP-92: Koeffizient konsistent mit pl_wsola mitfuehren (0 = sofort). */
+    v->factorCoef = (m > 0.0)
+        ? 1.0 - exp(-1.0 / (m * 0.001 * v->sampleRate))
+        : 1.0;
 }
 
 void pl_psola_voice_reset_factor(PL_PsolaVoice* v, float factor)
@@ -421,6 +429,8 @@ void pl_psola_voice_reset_factor(PL_PsolaVoice* v, float factor)
         f = (double)PL_PSOLA_MAX_FACTOR;
     v->factorTarget = f;
     v->factorCur    = f;
+    /* WP-92: Der Faktor ist bewusst gesetzt; kein Fresh-Snap mehr. */
+    v->factorFreshSnap = 0;
 }
 
 float pl_psola_voice_smoothed_factor(const PL_PsolaVoice* v)
@@ -533,9 +543,12 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
             / (PL_PSOLA_PERIOD_TAU_MS * 0.001 * v->sampleRate));
         const int wasFresh = v->fresh;
 
-        /* Erster Block nach Reset: Zielfaktor sofort, nicht von 1.0 einlaufen. */
+        /* Erster Block nach Reset: Zielfaktor sofort, nicht von 1.0 einlaufen.
+         * WP-92: Nur wenn kein explizites reset_factor(start) vorliegt; sonst
+         * muss der Glide am gesetzten Start beginnen. */
         if (v->fresh) {
-            v->factorCur = v->factorTarget;
+            if (v->factorFreshSnap)
+                v->factorCur = v->factorTarget;
             if (v->periodTarget > 0.0)
                 v->periodCur = v->periodTarget;
             v->fresh = 0;
@@ -598,7 +611,7 @@ void pl_psola_voice_process(PL_PsolaVoice* v,
         }
 
         /* Faktor-Glaettung im log2-Raum entsprechend glideMs (0 = sofort). */
-        if (wasFresh || v->glideMs <= 0.0) {
+        if ((wasFresh && v->factorFreshSnap) || v->glideMs <= 0.0) {
             v->factorCur = v->factorTarget;
         } else {
             const double fCoef = 1.0 - exp(-(double)nSamples

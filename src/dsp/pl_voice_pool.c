@@ -361,6 +361,9 @@ PL_VoicePool* pl_voice_pool_create(void)
         vo->pendingFactor = 1.0f;
         vo->startFactor = 1.0f;
         vo->pendingStartFactor = 1.0f;
+        vo->glideCurMidi = -1.0f;
+        vo->glideCurFactor = 1.0f;
+        vo->pendingGlideCurMidi = -1.0f;
         vo->appliedFactor = 1.0f;
         vo->factorOverride = 1.0f;
         vo->factorOverrideValid = 0;   /* WP-46 S5: Default neutral */
@@ -801,6 +804,9 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         vo->pendingFactor = 1.0f;
         vo->startFactor = 1.0f;
         vo->pendingStartFactor = 1.0f;
+        vo->glideCurMidi = -1.0f;
+        vo->glideCurFactor = 1.0f;
+        vo->pendingGlideCurMidi = -1.0f;
         vo->appliedFactor = 1.0f;
         vo->factorOverride = 1.0f;
         vo->factorOverrideValid = 0;
@@ -1192,7 +1198,8 @@ static float pool_voice_current_factor(const PL_VoicePool* pool, int v)
 /* Traegt eine losgelassene Note als Glide-Quelle ein. Vorhandener Eintrag
  * derselben Note wird ersetzt, sonst ein freier Slot, sonst der aelteste.
  * Feste Tabelle -> keine Allokation, kein Lock. */
-static void pool_recent_record(PL_VoicePool* pool, int note, float factor)
+static void pool_recent_record(PL_VoicePool* pool, int note, float curMidi,
+                               float factor)
 {
     int i, slot = -1;
     float oldest = -1.0f;
@@ -1201,6 +1208,8 @@ static void pool_recent_record(PL_VoicePool* pool, int note, float factor)
         return;
     if (!isfinite(factor) || factor <= 0.0f)
         factor = 1.0f;
+    if (!isfinite(curMidi) || curMidi < 0.0f)
+        curMidi = (float)note;
 
     for (i = 0; i < PL_MAX_VOICES; ++i) {
         if (pool->recent[i].valid && pool->recent[i].note == note) {
@@ -1228,6 +1237,7 @@ static void pool_recent_record(PL_VoicePool* pool, int note, float factor)
 
     pool->recent[slot].valid    = 1;
     pool->recent[slot].note     = note;
+    pool->recent[slot].curMidi  = curMidi;
     pool->recent[slot].factor   = factor;
     pool->recent[slot].ageMs    = 0.0f;
     pool->recent[slot].consumed = 0;
@@ -1275,7 +1285,8 @@ static int pool_candidate_better(int consumed, int dist, float age, int kind,
  * Faktor (Startpunkt des Glides) oder `targetFactor` (kein Glide). Markiert
  * die gewaehlte Quelle als verbraucht (1-to-1-Akkordpaarung). */
 static float pool_find_portamento_start_factor(PL_VoicePool* pool, int newNote,
-                                               float targetFactor)
+                                               float targetFactor,
+                                               float* srcMidiOut)
 {
     int v, i;
     int mode;
@@ -1285,7 +1296,10 @@ static float pool_find_portamento_start_factor(PL_VoicePool* pool, int newNote,
     int bestIdx = -1;
     float bestAge = 0.0f;
     float bestFactor = targetFactor;
+    float bestMidi = -1.0f;
 
+    if (srcMidiOut != NULL)
+        *srcMidiOut = -1.0f;
     if (pool == NULL || newNote < 0 || newNote > 127)
         return targetFactor;
     mode = pool->portamentoMode;
@@ -1313,6 +1327,9 @@ static float pool_find_portamento_start_factor(PL_VoicePool* pool, int newNote,
             bestKind     = 0;
             bestIdx      = v;
             bestFactor   = pool_voice_current_factor(pool, v);
+            /* Mitten im Glide zaehlt die aktuelle Zwischenlage der Quelle. */
+            bestMidi     = (vo->glideCurMidi >= 0.0f)
+                               ? vo->glideCurMidi : (float)vo->note;
         }
     }
 
@@ -1338,11 +1355,15 @@ static float pool_find_portamento_start_factor(PL_VoicePool* pool, int newNote,
             bestKind     = 1;
             bestIdx      = i;
             bestFactor   = rn->factor;
+            bestMidi     = (rn->curMidi >= 0.0f) ? rn->curMidi
+                                                 : (float)rn->note;
         }
     }
 
     if (bestIdx < 0)
         return targetFactor;
+    if (srcMidiOut != NULL)
+        *srcMidiOut = bestMidi;
 
     if (bestKind == 0)
         pool->usedActiveMask |= (1u << bestIdx);
@@ -1446,10 +1467,11 @@ int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float 
 
     if (freeV >= 0) {
         PL_Voice* vo = &pool->voices[freeV];
+        float startMidi = -1.0f;
         /* WP-92: Startpunkt eines polyphonen Portamento-Glides. Ohne Modus
          * oder ohne Kandidat ist das exakt `factor` (Bestandsverhalten). */
         const float startFactor =
-            pool_find_portamento_start_factor(pool, note, factor);
+            pool_find_portamento_start_factor(pool, note, factor, &startMidi);
 
         vo->note = note;
         vo->pendingNote = -1;
@@ -1457,6 +1479,11 @@ int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float 
         vo->pendingFactor = factor;
         vo->startFactor = startFactor;
         vo->pendingStartFactor = startFactor;
+        /* Portamento: die Engine schiebt diese gebrochene MIDI-Lage pro Frame
+         * Richtung Ziel und rechnet daraus den Basis-Faktor. */
+        vo->glideCurMidi = startMidi;
+        vo->glideCurFactor = startFactor;
+        vo->pendingGlideCurMidi = startMidi;
         vo->velocity = vel;
         vo->pendingVelocity = vel;
         vo->polyAftertouch = 0.0f;
@@ -1502,13 +1529,23 @@ int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float 
 
     {
         PL_Voice* vo = &pool->voices[stealV];
+        float startMidi = -1.0f;
+        /* WP-92: Die verdraengte Note bleibt als Glide-Quelle erhalten
+         * (sie bekommt kein eigenes Note-Off). */
+        if (vo->note >= 0) {
+            pool_recent_record(pool, vo->note,
+                               (vo->glideCurMidi >= 0.0f)
+                                   ? vo->glideCurMidi : (float)vo->note,
+                               pool_voice_current_factor(pool, stealV));
+        }
         vo->pendingNote = note;
         vo->pendingFactor = factor;
         /* WP-92: Auch beim Steal den Glide-Startpunkt bestimmen; gesetzt wird
          * er erst, wenn die alte Stimme ausgeblendet ist (kein Vorlauf-Glide
          * waehrend der 20-ms-Steal-Blende). Ohne Modus = pendingFactor. */
         vo->pendingStartFactor =
-            pool_find_portamento_start_factor(pool, note, factor);
+            pool_find_portamento_start_factor(pool, note, factor, &startMidi);
+        vo->pendingGlideCurMidi = startMidi;
         vo->pendingVelocity = vel;
         vo->state = PL_VOICE_STEALING;         /* 20-ms-Fade-out, dann Uebernahme */
         vo->startOrder = ++pool->orderCounter; /* gilt als "neu" fuer weitere Steals */
@@ -1536,6 +1573,8 @@ int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor)
             && (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)) {
             vo->factor = factor;
             vo->startFactor = factor;   /* WP-92: gehaltene Note snappt */
+            vo->glideCurMidi = -1.0f;   /* FREE: kein Noten-Portamento */
+            vo->glideCurFactor = factor;
             return v;
         }
     }
@@ -1570,6 +1609,9 @@ int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor)
         vo->pendingFactor = factor;
         vo->startFactor   = factor;   /* WP-92: Snap, kein Portamento */
         vo->pendingStartFactor = factor;
+        vo->glideCurMidi  = -1.0f;
+        vo->glideCurFactor = factor;
+        vo->pendingGlideCurMidi = -1.0f;
         vo->velocity      = 127;
         vo->pendingVelocity = 127;
         if (!reuse) {
@@ -1622,6 +1664,9 @@ int pl_voice_pool_activate_slot(PL_VoicePool* pool, int voice, int note,
         vo->pendingNote     = -1;
         vo->factor          = factor;
         vo->pendingFactor   = factor;
+        /* Harmonizer-Rollen sind kein Noten-Portamento. */
+        vo->glideCurMidi    = -1.0f;
+        vo->glideCurFactor  = factor;
         vo->velocity        = vel;
         vo->pendingVelocity = vel;
         return voice;
@@ -1652,6 +1697,9 @@ int pl_voice_pool_activate_slot(PL_VoicePool* pool, int voice, int note,
         /* WP-92: Ein Rollenwechsel ist kein Portamento -> Start = Ziel. */
         vo->startFactor = factor;
         vo->pendingStartFactor = factor;
+        vo->glideCurMidi = -1.0f;
+        vo->glideCurFactor = factor;
+        vo->pendingGlideCurMidi = -1.0f;
         if (vo->ranSinceReset)
             voice_reset_dsp_state(pool, vo, factor);
         else
@@ -1710,9 +1758,20 @@ int pl_voice_pool_takeover_note_vel(PL_VoicePool* pool, int note, int velocity,
 
     for (v = 0; v < maxV; v++) {
         PL_Voice* vo = &pool->voices[v];
+        int   oldNote;
+        float oldMidi;
 
         if (vo->state == PL_VOICE_IDLE)
             continue;
+
+        /* WP-92: Die uebernommene Note bleibt als Glide-Quelle erhalten. */
+        oldNote = vo->note;
+        oldMidi = (vo->glideCurMidi >= 0.0f) ? vo->glideCurMidi
+                                             : (float)oldNote;
+        if (oldNote >= 0) {
+            pool_recent_record(pool, oldNote, oldMidi,
+                               pool_voice_current_factor(pool, v));
+        }
 
         /* Ausklingende Stimme (Note-Off bzw. Steal bereits eingeleitet):
          * ohne neue Blende uebernehmen. Der Gain bleibt, wo er ist, und
@@ -1742,11 +1801,23 @@ int pl_voice_pool_takeover_note_vel(PL_VoicePool* pool, int note, int velocity,
              * Spielgefuehl und aus der angezeigten Tonhoehe. */
             voice_reset_all_factors(vo, factor);
             vo->startFactor = factor;       /* WP-92: keine Glide-Quelle */
+            vo->glideCurMidi = -1.0f;
+            vo->glideCurFactor = factor;
         } else {
             /* WP-92: Bei laufendem Glide ist der aktuelle Ist-Faktor der
              * Startpunkt. So kann ein spaeteres Priming-Ende den laufenden
              * Glide nicht auf einen veralteten Startpunkt zuruecksetzen. */
             vo->startFactor = pool_voice_current_factor(pool, v);
+            /* Portamento (Mono-Legato): Quelllage ist die alte Note bzw. die
+             * laufende Zwischenlage der Stimme; die Engine schiebt sie pro
+             * Frame auf die neue Zielnote. */
+            if (pool->portamentoMode != PL_PORTAMENTO_OFF && oldNote >= 0) {
+                vo->glideCurMidi = oldMidi;
+                vo->glideCurFactor = vo->startFactor;
+            } else {
+                vo->glideCurMidi = -1.0f;
+                vo->glideCurFactor = vo->factor;
+            }
         }
         return v;
     }
@@ -1765,9 +1836,13 @@ void pl_voice_pool_note_off(PL_VoicePool* pool, int note)
         if ((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)
             && vo->note == note) {
             /* WP-92: Die losgelassene Note wird zur Glide-Quelle (LEGATO: bis
-             * 150 ms, ALWAYS: unbeschraenkt). Der Faktor ist der zuletzt
-             * gehoerte, nicht der Zielwert. */
-            pool_recent_record(pool, note, pool_voice_current_factor(pool, v));
+             * 150 ms, ALWAYS: unbeschraenkt). Gespeichert wird die tatsaechlich
+             * gehoerte Zwischenlage - ein Loslassen mitten im Glide setzt den
+             * naechsten Glide also nahtlos fort. */
+            pool_recent_record(pool, note,
+                               (vo->glideCurMidi >= 0.0f)
+                                   ? vo->glideCurMidi : (float)note,
+                               pool_voice_current_factor(pool, v));
             vo->state = PL_VOICE_RELEASING;
             vo->polyAftertouch = 0.0f;
             return;
@@ -1799,6 +1874,9 @@ void pl_voice_pool_all_off(PL_VoicePool* pool)
              * ein "Always"-Glide nach einer Panik moeglich. */
             if (vo->note >= 0 && vo->state != PL_VOICE_STEALING)
                 pool_recent_record(pool, vo->note,
+                                   (vo->glideCurMidi >= 0.0f)
+                                       ? vo->glideCurMidi
+                                       : (float)vo->note,
                                    pool_voice_current_factor(pool, v));
             vo->state = PL_VOICE_RELEASING;
         }
@@ -1876,10 +1954,30 @@ void pl_voice_pool_snap_voice_factor(PL_VoicePool* pool, int voice, float factor
         return;
     vo->factor = factor;
     vo->startFactor = factor;   /* WP-92: Snap = Start gleich Ziel */
+    vo->glideCurFactor = factor;
     /* Sofortiger Faktor-Snap in der Engine (kein Glide). Nur die
        Amplituden-Warmup-Blende bleibt aktiv -> klickfrei. */
     voice_reset_all_factors(vo, factor);
     /* voice_reset_all_factors setzt bereits appliedFactor = factor. */
+}
+
+/* WP-92 (Follow-up): Nur den DSP-Faktor setzen. `vo->factor` (Noten-Ziel) und
+ * `glideCurMidi` bleiben unangetastet; die Poly-Engine verwendet das pro Frame,
+ * um ihren bereits geglaetteten Basis-Faktor ohne Motor-Nachglaettung
+ * durchzureichen. Kein Alloc, kein Lock. */
+void pl_voice_pool_snap_dsp_factor(PL_VoicePool* pool, int voice, float factor)
+{
+    PL_Voice* vo;
+    int maxV;
+    if (pool == NULL || !isfinite(factor) || factor <= 0.0f)
+        return;
+    maxV = pool_effective_max(pool);
+    if (voice < 0 || voice >= maxV)
+        return;
+    vo = &pool->voices[voice];
+    if (vo->state == PL_VOICE_IDLE || vo->state == PL_VOICE_STEALING)
+        return;
+    voice_reset_all_factors(vo, factor);
 }
 
 void pl_voice_pool_snap_voice_period(PL_VoicePool* pool, int voice,
@@ -1988,6 +2086,7 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                     vo->gain = 0.0f;
                     vo->note = -1;
                     vo->pendingNote = -1;
+                    vo->glideCurMidi = -1.0f;
                     vo->polyAftertouch = 0.0f;
                     vo->voiceAtCur = 0.0f;
                     vo->state = PL_VOICE_IDLE;
@@ -2001,6 +2100,8 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                         vo->note = vo->pendingNote;
                         vo->factor = vo->pendingFactor;
                         vo->startFactor = vo->pendingStartFactor;
+                        vo->glideCurMidi = vo->pendingGlideCurMidi;
+                        vo->glideCurFactor = vo->pendingStartFactor;
                         vo->velocity = vo->pendingVelocity;
                         vo->pendingNote = -1;
                         vo->polyAftertouch = 0.0f;

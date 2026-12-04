@@ -180,8 +180,13 @@ static const PL_ParamDesc kParams[] = {
       "", "Reference semantics in the MIDI modes.", "Pitch" },
     [PL_PARAM_GLIDE_MS] =
     { "glideMs", "Glide", PL_PARAM_FLOAT,
-      0.0, 300.0, 80.0, 1.0, 1, NULL, 0,
-      "ms", "Glide time constant (0 = off).", "Pitch" },
+      0.0, 3000.0, 80.0, 1.0, 1, NULL, 0,
+      "ms", "Time constant of the pitch glide, 0..3000 ms (0 = instant). "
+            "It smooths note changes, Portamento slides, Harmony moves and "
+            "Free-mode pitch offset moves; a larger value gives a slower, "
+            "more vocal portamento. Portamento Off still snaps new MIDI "
+            "notes, but manual pitch moves glide with this time.",
+      "Pitch" },
     [PL_PARAM_MAX_VOICES] =
     { "maxVoices", "Max Voices", PL_PARAM_INT,
       1.0, 16.0, 4.0, 1.0, 0, NULL, 0,
@@ -424,26 +429,30 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_CHOIR_BASS_DB] =
     { "choirBassDb", "Choir Bass", PL_PARAM_FLOAT,
       -12.0, 12.0, 0.0, 0.1, 1, NULL, 0,
-      "dB", "Low-shelf on the wet choir bus around 150 Hz: positive values "
-            "add body and weight, negative values thin the low end. Applied "
-            "before the dry/wet mix, so the dry signal is untouched.",
+      "dB", "Low-shelf at 150 Hz on the wet choir bus only; the dry lead "
+            "stays untouched, 0 dB is an exact bypass and it adds zero "
+            "latency. Boost it for fuller low Phase-Vocoder voices, cut it to "
+            "remove mud from dense chords.",
       "Mix" },
     [PL_PARAM_CHOIR_AIR_DB] =
     { "choirAirDb", "Choir Air", PL_PARAM_FLOAT,
       -12.0, 12.0, 0.0, 0.1, 1, NULL, 0,
-      "dB", "High-shelf on the wet choir bus around 3.5 kHz: positive values "
-            "add breath and presence, negative values soften the top. Applied "
-            "before the dry/wet mix, so the dry signal is untouched.",
+      "dB", "High-shelf at 3.5 kHz on the wet choir bus only; the dry lead "
+            "stays untouched, 0 dB is an exact bypass and it adds zero "
+            "latency. A gentle cut tucks WSOLA/PSOLA harmonies softly behind "
+            "the dry lead, a boost adds shimmer to the top.",
       "Mix" },
     /* WP-92: Portamento fuer MIDI Mono/Poly. Default Off haelt die
      * Audio-Referenzdateien bit-identisch. */
     [PL_PARAM_PORTAMENTO_MODE] =
     { "portamentoMode", "Portamento", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kPortamentoChoices, 3,
-      "", "Nearest-note portamento for MIDI Mono/Poly. Off snaps every new "
-          "note to its pitch. Legato glides from held or just-released notes "
-          "(up to 150 ms). Always also glides after pauses from the last "
-          "played note or chord.",
+      "", "Nearest-note portamento for MIDI Mono and MIDI Poly. Off: every "
+          "new note starts directly on its target pitch. Legato: overlapping "
+          "or tight chord changes (up to 150 ms) glide from the nearest "
+          "previous note, so common tones stay put. Always: also glides from "
+          "the last played note or chord after long pauses, in both MIDI "
+          "Mono and MIDI Poly.",
       "Pitch" }
 };
 

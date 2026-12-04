@@ -593,6 +593,11 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     glideLabel.setText("Glide (ms)", juce::dontSendNotification);
     addAndMakeVisible(glideLabel);
     configureHorizontalSlider(glideSlider, 70);
+    glideSlider.setTooltip(
+        "Time constant of the pitch glide, 0-3000 ms (0 = instant). It shapes "
+        "Portamento slides, Harmony moves and Free-mode pitch moves. With "
+        "Portamento Off, new MIDI notes still start on pitch, but manual pitch "
+        "changes glide with this time.");
     addAndMakeVisible(glideSlider);
 
     /* WP-92: Portamento-Art (Off / Legato / Always). Die Choice-Reihenfolge
@@ -601,9 +606,10 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     addAndMakeVisible(portamentoLabel);
     portamentoBox.addItemList(descriptorChoiceItems("portamentoMode"), 1);
     portamentoBox.setTooltip(
-        "Nearest-note portamento for MIDI Mono/Poly. Off snaps every new note; "
-        "Legato glides from held or just-released notes (up to 150 ms); "
-        "Always also glides after pauses from the last played note or chord.");
+        "Nearest-note portamento for MIDI Mono/Poly. Off: every new note starts "
+        "on its target pitch. Legato: tight chord changes (up to 150 ms) glide "
+        "from the nearest previous note, so common tones stay put. Always: also "
+        "glides from the last played note or chord after long pauses.");
     addAndMakeVisible(portamentoBox);
 
     /* WP-92: Choir Tone auf dem Wet-Bus (nur Wet, 0 ms Extra-Latenz). */
@@ -611,16 +617,19 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     addAndMakeVisible(choirBassLabel);
     configureHorizontalSlider(choirBassSlider, 70);
     choirBassSlider.setTooltip(
-        "Low-shelf around 150 Hz on the wet choir bus. Positive adds body, "
-        "negative thins the low end. The dry signal is untouched.");
+        "150 Hz low-shelf on the wet choir bus only; the dry lead is untouched, "
+        "0 dB is an exact bypass and there is zero latency. Boost for fuller "
+        "low Phase-Vocoder voices, cut to remove mud from dense chords.");
     addAndMakeVisible(choirBassSlider);
 
     choirAirLabel.setText("Choir Air (dB)", juce::dontSendNotification);
     addAndMakeVisible(choirAirLabel);
     configureHorizontalSlider(choirAirSlider, 70);
     choirAirSlider.setTooltip(
-        "High-shelf around 3.5 kHz on the wet choir bus. Positive adds breath "
-        "and presence, negative softens the top. The dry signal is untouched.");
+        "3.5 kHz high-shelf on the wet choir bus only; the dry lead is "
+        "untouched, 0 dB is an exact bypass and there is zero latency. A gentle "
+        "cut tucks WSOLA/PSOLA harmonies softly behind the dry lead, a boost "
+        "adds shimmer.");
     addAndMakeVisible(choirAirSlider);
 
     velocityFloorLabel.setText("Velocity Floor", juce::dontSendNotification);
