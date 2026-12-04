@@ -154,10 +154,10 @@ RichHelpText paramHelpText(int index)
                  "shapes how natural or robotic the harmony feels." };
     case PL_PARAM_GLIDE_MS:
         return { "Sets how smoothly the voice slides, 0..3000 ms.",
-                 "It is the time constant for Portamento slides, Harmony "
-                 "moves and Free-mode pitch moves; 0 steps instantly. With "
-                 "Portamento Off, new MIDI notes still start on pitch, but "
-                 "manual pitch changes glide with this time." };
+                 "0 ms snaps instantaneously in every mode, including Scale "
+                 "and MIDI Chord. Values above 0 only glide when Portamento "
+                 "is Legato or Always; it shapes note slides, Harmony moves "
+                 "and Free-mode pitch moves." };
     case PL_PARAM_MAX_VOICES:
         return { "Limits how many notes can sound at the same time.",
                  "More voices allow richer chords but cost more CPU. Older "
@@ -356,13 +356,14 @@ RichHelpText paramHelpText(int index)
                  "latency. A gentle cut tucks WSOLA/PSOLA harmonies softly "
                  "behind the dry lead, a boost adds shimmer." };
     case PL_PARAM_PORTAMENTO_MODE:
-        return { "Chooses how MIDI notes slide into each other.",
-                 "Off: new MIDI Poly notes start on their target pitch. "
-                 "Legato: overlapping or tight chord changes (up to 150 ms) "
-                 "glide from the nearest previous note, so common tones stay "
-                 "put (C-E-G to C-F-A: C stays, E to F, G to A). Always: also "
-                 "glides from the last played note or chord after long pauses, "
-                 "in both MIDI Mono and MIDI Poly." };
+        return { "Chooses how notes and harmony targets slide.",
+                 "Applies to MIDI Mono, MIDI Poly, Scale and MIDI Chord. "
+                 "Off: every new note or harmony target starts on pitch. "
+                 "Legato: overlapping or tight changes (up to 150 ms) glide "
+                 "from the nearest previous note, so common tones stay put "
+                 "(C-E-G to C-F-A: C stays, E to F, G to A). Always: also "
+                 "glides after long pauses. In Scale and MIDI Chord a vocal "
+                 "pause over 150 ms resets Legato; Glide 0 ms still snaps." };
     default:
         return { "", "" };
     }

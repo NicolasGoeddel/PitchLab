@@ -283,6 +283,9 @@ static int chord_bass_below(int note, int pc)
 #define PL_HDEB_ONSET_MS   24.0f  /* frische Silbe: kuerzere Bestaetigung */
 #define PL_HDEB_STEP_MS    28.0f  /* Notenwechsel im Gesang */
 #define PL_HPAUSE_MS       40.0f  /* ab hier gilt die Silbe als unterbrochen */
+/* WP-92b: Pause, ab der `Portamento = Legato` den naechsten Commit snappt
+ * (entspricht PL_PORTAMENTO_LEGATO_MS im Voice-Pool). */
+#define PL_HPORTA_LEGATO_MS 150.0f
 #define PL_HDEB_SEMIS       0.65f /* 30-Cent-Deadband/Hysterese */
 /* WP-82b: Bei gleichem Akkord muss eine neue Melodienote im Choir-Register
  * diese Zeit stabil anliegen, bevor die Oberstimmen umgestellt werden. Ein
@@ -380,6 +383,7 @@ void pl_harmony_init(PL_HarmonyState* st)
     st->candHoldMs = 0.0f;
     st->unvoicedMs = 0.0f;
     st->onsetPending = 0;
+    st->snapAfterPause = 0;
     for (v = 0; v < PL_MAX_VOICES; ++v) {
         st->prevVoiceMidi[v] = -1;
         st->smoothTargetMidi[v] = -1.0f;
@@ -882,7 +886,7 @@ static void resolve_targets(PL_HarmonyState* st, float inputMidiF, int locked,
 /*
  * WP-81e: Faktor in jedem klingenden Block gegen die LIVE-Eingangshoehe.
  *
- * Der >= 22-ms-Legato-Glide laeuft ausschliesslich auf der Zieltonhoehe
+ * Der Glide laeuft ausschliesslich auf der Zieltonhoehe
  * (`st->smoothTargetMidi[]`), NIEMALS auf dem Faktor. Dadurch erzeugt ein
  * Melodiesprung vor dem Entprell-Commit keinen Zacken (der Faktor folgt der
  * neuen Eingangshoehe sofort, die klingende Chornote bleibt stehen), und der
@@ -892,26 +896,32 @@ static void resolve_targets(PL_HarmonyState* st, float inputMidiF, int locked,
  * (`st->smoothLockedMidi`). Ein Skalenschritt aendert dann `inputMidiF -
  * smoothLocked` nicht mehr schlagartig; der Rueckwaerts-Schlenker an jeder
  * Tonstufen-Grenze verschwindet. Im Scale-Modus wird `dev` bewusst NICHT auf
- * +-1 HT geklemmt, damit sowohl langsame Glissandi als auch weite Sprünge die
+ * +-1 HT geklemmt, damit sowohl langsame Glissandi als auch weite Spruenge die
  * Stimme sauber tragen. Im MIDI-Chord-Modus bleibt die +-1-HT-Klemme, damit
  * statische Akkordstimmen waehrend der Entprellung nicht vom Akkord gezogen
  * werden.
+ *
+ * WP-92b: `snapNow != 0`, `Portamento = Off` oder `glideMs <= 0` setzen Ziel-
+ * und Bezugsnote sofort (kein 22-ms-Minimum mehr). Nur ein aktives Portamento
+ * mit `glideMs > 0` glaettet mit genau dieser Zeitkonstante.
  */
 static void apply_live_factors(PL_HarmonyState* st, float inputMidiF,
                                int locked, const PL_HarmonyConfig* cfg,
-                               float dtMs, PL_HarmonyResult* out)
+                               float dtMs, int snapNow,
+                               PL_HarmonyResult* out)
 {
     float dev, devAfterPull, keptDev, snap01, smoothLocked;
-    const float effTargetGlideMs =
-        (cfg->glideMs > 22.0f) ? cfg->glideMs : 22.0f;
+    const int doSnap = (cfg->portamentoMode <= 0) || !(cfg->glideMs > 0.0f)
+                       || (snapNow != 0);
+    const float effTargetGlideMs = doSnap ? 0.0f : cfg->glideMs;
     int v;
 
     /* WP-91: Bezugsnote mit exakt derselben Einpol-Glaettung wie das Ziel. */
     if (st == NULL) {
         smoothLocked = (float)locked;
     } else {
-        if (st->smoothLockedMidi < 0.0f || dtMs <= 0.0f) {
-            /* Kalter Start: Bezugsnote sofort setzen. */
+        if (st->smoothLockedMidi < 0.0f || dtMs <= 0.0f || doSnap) {
+            /* Kalter Start bzw. Snap: Bezugsnote sofort setzen. */
             st->smoothLockedMidi = (float)locked;
         } else {
             const float a = 1.0f - expf(-dtMs / effTargetGlideMs);
@@ -960,8 +970,8 @@ static void apply_live_factors(PL_HarmonyState* st, float inputMidiF,
         if (st == NULL) {
             smooth = (float)out->targetMidi[v];
         } else {
-            if (st->smoothTargetMidi[v] < 0.0f || dtMs <= 0.0f) {
-                /* Kalter Start / neu belegter Slot: Ziel sofort setzen. */
+            if (st->smoothTargetMidi[v] < 0.0f || dtMs <= 0.0f || doSnap) {
+                /* Kalter Start / neu belegter Slot / Snap: Ziel sofort. */
                 st->smoothTargetMidi[v] = (float)out->targetMidi[v];
             } else {
                 const float a = 1.0f - expf(-dtMs / effTargetGlideMs);
@@ -1007,6 +1017,7 @@ static void resolve_grid_impl(PL_HarmonyState* st,
 {
     int locked, commit = 0;
     int wasOnset = 0, oldLocked = -1, wasInitialized = 0;
+    int snapNow = 1;
 
     if (out == NULL || cfg == NULL)
         return;
@@ -1023,12 +1034,27 @@ static void resolve_grid_impl(PL_HarmonyState* st,
             st->unvoicedMs += dtMs;
             if (st->unvoicedMs > 1000.0f)
                 st->unvoicedMs = 1000.0f;
+            if (st->unvoicedMs > PL_HPORTA_LEGATO_MS)
+                st->snapAfterPause = 1;
             if (st->unvoicedMs >= PL_HPAUSE_MS) {
                 st->onsetPending = 1;
                 st->candMidi = -1;
                 st->candHoldMs = 0.0f;
             }
             return;
+        }
+
+        /* WP-92b: Portamento-Semantik wie bei losgelassenen MIDI-Tasten.
+         * Off snappt immer; Legato snappt nur nach einer Pause > 150 ms;
+         * Always gleitet (bei glideMs > 0) auch nach langer Pause. */
+        if (cfg->portamentoMode <= 0) {
+            snapNow = 1;
+            st->snapAfterPause = 0;
+        } else if (cfg->portamentoMode == 1) {
+            snapNow = (st->snapAfterPause != 0) ? 1 : 0;
+        } else {
+            snapNow = 0;
+            st->snapAfterPause = 0;
         }
 
         st->unvoicedMs = 0.0f;
@@ -1146,6 +1172,10 @@ static void resolve_grid_impl(PL_HarmonyState* st,
                 compute_harmony_pans(out);
                 st->prevGridMask = cfg->gridMask;
                 st->prevBassPc = cfg->bassPc;
+                /* WP-92b: Erst nach dem Commit der neuen Phrase-Ziele ist der
+                 * Pause-Snap verbraucht (die 24-ms-Onset-Entprellung darf ihn
+                 * nicht vorher entwaffnen). */
+                st->snapAfterPause = 0;
             }
         }
     } else {
@@ -1154,9 +1184,10 @@ static void resolve_grid_impl(PL_HarmonyState* st,
         out->activeMask = cfg->gridMask;
         resolve_targets(st, inputMidiF, locked, cfg, dtMs, voiced, out);
         compute_harmony_pans(out);
+        snapNow = 1;
     }
 
-    apply_live_factors(st, inputMidiF, locked, cfg, dtMs, out);
+    apply_live_factors(st, inputMidiF, locked, cfg, dtMs, snapNow, out);
 }
 
 
@@ -1181,9 +1212,10 @@ static void make_compat_config(PL_HarmonyConfig* cfg,
     cfg->bassPc = bassPc;
     cfg->isChordGrid = isChordGrid;
     cfg->voicing = voicing;
-    /* Einzelaufruf-Kompatibilitaet: kein zusaetzlicher Faktor-Glide und
-     * statisches Pad (Choir Motion 0 %), wie vor WP-81e. */
+    /* Einzelaufruf-Kompatibilitaet: Glide 0 ms und Portamento Off (sofortiges
+     * Snappen, kein internes Minimum) sowie statisches Pad (Choir Motion 0 %). */
     cfg->glideMs = 0.0f;
+    cfg->portamentoMode = 0;
     cfg->motionPct = 0.0f;
     cfg->snapPct = (quantizedTrack != 0) ? 100.0f : 0.0f;
     cfg->pullSec = 0.0f;

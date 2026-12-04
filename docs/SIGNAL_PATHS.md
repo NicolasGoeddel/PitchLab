@@ -197,7 +197,7 @@ phasenrichtig stehen.
 | `fixedReferenceNote` | nur `Fixed A4` | Poly-Noten-Faktor | Bezugsnote der festen Referenz, Default A4 |
 | `a4` | Detection, `Fixed A4` | Detektor / Bezug | Kammerton |
 | `confidenceGate`, `pitchThreshold` | Detection | Detektor | Voiced-Gate und CMNDF-Schwelle (steuert u. a. `voiced` für das Gate in `Input 2`) |
-| `glideMs` | alle | Engine-Smoothing | Glättung bei Wechseln (Zeitkonstante); Start/Attack wird gesnappt |
+| `glideMs` | alle | Engine-/Harmony-Smoothing | Glättung bei Wechseln (Zeitkonstante, `0` = sofort); Start/Attack wird gesnappt. In `Scale`/`MIDI Chord` läuft der Glide in `pl_harmony` auf der Zielhöhe und folgt `portamentoMode` (0 ms keine Zusatz-Blende, kein 22-ms-Minimum) |
 | `portamentoMode` | `MIDI_MONO`, `MIDI_POLY` | Voice-Pool (`startFactor`) | `Off` (Default) snappt neue Noten; `Legato` gleitet aus gehaltenen/≤ 150 ms losgelassenen Noten; `Always` auch nach Pausen (Mono-Takeover eingeschlossen) |
 | `bendRange` | `MIDI_MONO`, `MIDI_POLY` | `PL_Bend` | Halbton-Umfang des Pitch-Wheels |
 | `maxVoices` | `MIDI_POLY`, `Scale`, `MIDI Chord` | Poly-Engine | **Anzahl klingender Noten 1..16**; in den Harmonizer-Modi die harte Obergrenze der Rollen-Slots |

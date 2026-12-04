@@ -594,10 +594,10 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     addAndMakeVisible(glideLabel);
     configureHorizontalSlider(glideSlider, 70);
     glideSlider.setTooltip(
-        "Time constant of the pitch glide, 0-3000 ms (0 = instant). It shapes "
-        "Portamento slides, Harmony moves and Free-mode pitch moves. With "
-        "Portamento Off, new MIDI notes still start on pitch, but manual pitch "
-        "changes glide with this time.");
+        "Time constant of the pitch glide, 0-3000 ms. 0 ms snaps "
+        "instantaneously in every mode, including Scale and MIDI Chord. Above "
+        "0 it only glides with Portamento Legato/Always; it shapes note "
+        "slides, Harmony moves and Free-mode pitch moves.");
     addAndMakeVisible(glideSlider);
 
     /* WP-92: Portamento-Art (Off / Legato / Always). Die Choice-Reihenfolge
@@ -606,10 +606,11 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     addAndMakeVisible(portamentoLabel);
     portamentoBox.addItemList(descriptorChoiceItems("portamentoMode"), 1);
     portamentoBox.setTooltip(
-        "Nearest-note portamento for MIDI Mono/Poly. Off: every new note starts "
-        "on its target pitch. Legato: tight chord changes (up to 150 ms) glide "
-        "from the nearest previous note, so common tones stay put. Always: also "
-        "glides from the last played note or chord after long pauses.");
+        "Applies to MIDI Mono, MIDI Poly, Scale and MIDI Chord. Off: every new "
+        "note or harmony target starts on pitch. Legato: tight changes (up to "
+        "150 ms) glide from the nearest previous note, so common tones stay "
+        "put. Always: also glides after long pauses. In Scale/MIDI Chord a "
+        "vocal pause over 150 ms resets Legato; Glide 0 ms still snaps.");
     addAndMakeVisible(portamentoBox);
 
     /* WP-92: Choir Tone auf dem Wet-Bus (nur Wet, 0 ms Extra-Latenz). */

@@ -119,6 +119,52 @@ nach `0,7 × glideMs` 50 % Fortschritt (`0,7290` zwischen `0,5946` und `0,8909`)
 `psync_mod`, `psola_shift`, `psola_mix`, `package_e` bleiben die auf `main`
 reproduzierten Altlasten.
 
+### WP-92b — Harmony Zero-Glide & Portamento in Scale/MIDI Chord (2026-12-04) ✅️
+
+**Was sich beim Hören/Bedienen ändert:** `Glide = 0 ms` snappt jetzt auch in
+`Scale` und `MIDI Chord` sofort — kein 22-ms-Minimum mehr, das große Chöre
+unnatürlich nachziehen ließ. `Portamento` (`Off / Legato / Always`) wirkt in
+allen vier Modi gleich: `Off` snappt jede neue Harmonie, `Legato` gleitet nur
+innerhalb einer Phrase (eine Gesangspause über 150 ms snappt wie das Loslassen
+aller MIDI-Tasten), `Always` gleitet auch nach langen Pausen. `Glide` bleibt
+0–3000 ms.
+
+**Mechanik (kurz):**
+1. `apply_live_factors()` rechnet die Zielzeitkonstante strikt aus
+   `cfg->glideMs` bzw. `snapNow`; `Portamento Off`, `glideMs <= 0` oder
+   `snapNow` setzen `smoothLockedMidi` und `smoothTargetMidi[]` im selben Block
+   auf das Ziel (die WP-91-Synchronität bleibt bei aktivem Glide erhalten).
+2. `PL_HarmonyState.snapAfterPause` wird bei `unvoicedMs > 150 ms` gesetzt. Im
+   `Legato`-Modus snappt der nächste Commit; das Flag wird erst nach dem
+   Revoice-Commit gelöscht, damit die 24-ms-Onset-Entprellung es nicht vorher
+   entwaffnet. `Always`/`Off` löschen es sofort.
+3. `PL_HarmonyConfig.portamentoMode` wird in `pl_instance` aus
+   `PL_PARAM_PORTAMENTO_MODE` gespeist (Scale- und Chord-Pfad). Der
+   Engine-Glide bleibt in beiden Modi 0 ms, weil `pl_harmony` die einzige
+   Glide-Quelle ist.
+4. Beschreibungen für `Glide`/`Portamento` dokumentieren die einheitliche
+   Semantik in Params, DPF-Hilfe und JUCE-Tooltips.
+
+**Messung (H21):** Snap-Fälle (`Glide 0 Always` und `Off` mit `Glide 500`)
+treffen die neue Harmonie im ersten committeten Block auf `< 0,001 st` und
+bleiben dort (kein 22-ms-Nachlauf). `Legato` mit `Glide 500` liegt 50 ms nach
+dem Commit zwischen altem und neuem Ziel (`> 0,5 st` Abstand, Fortschritt
+`0,05–0,5`), nach 267-ms-Pause snappt es auf `< 0,001 st`; `Always` startet
+nach 500-ms-Pause nahe dem alten Ziel (`< 0,5 st`) und erreicht das neue nach
+~5 s (`< 0,05 st`). End-to-End über `pl_instance`: Scale und MIDI Chord zeigen
+mit `Off` bereits nach 213 ms den Ziel-Faktor (`Δ < 0,005`), mit `Legato` noch
+einen Zwischenwert (`Δ > 0,005` zu beiden Enden); `Glide 0` verhält sich wie
+`Off`.
+
+**Gates:** `harmony_test` H1–H21, `poly_portamento`, `mix`,
+`params_contract`, `parameters_doc_up_to_date`, `ui_param_coverage` (59/59),
+`ab_null`, `offline_render`, `instance_render`, `router`, `factor_source`,
+`load_profile`, `overload` **PASS**; `make dpf` + `dpf_adapter`/`dpf_viz`,
+`make` (JUCE); ASan+UBSan für `pl_harmony_test` und
+`pl_poly_portamento_test` ohne Befund; `offline_render.txt` und
+`instance_render.txt` unverändert. Die vier Altlasten (`psync_mod`,
+`psola_shift`, `psola_mix`, `package_e`) bleiben unverändert offen.
+
 ## WP-91 — Scale-Glide-Schlenker-Fix & Pitch-Min/Max-UI-Markierungen (2026-12-03) ✅️
 
 Umgesetzt auf `feat/package-wp91-harmony-glide-and-pitch-bounds-ui`.

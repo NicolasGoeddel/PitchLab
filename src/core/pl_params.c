@@ -181,11 +181,11 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_GLIDE_MS] =
     { "glideMs", "Glide", PL_PARAM_FLOAT,
       0.0, 3000.0, 80.0, 1.0, 1, NULL, 0,
-      "ms", "Time constant of the pitch glide, 0..3000 ms (0 = instant). "
-            "It smooths note changes, Portamento slides, Harmony moves and "
-            "Free-mode pitch offset moves; a larger value gives a slower, "
-            "more vocal portamento. Portamento Off still snaps new MIDI "
-            "notes, but manual pitch moves glide with this time.",
+      "ms", "Time constant of the pitch glide, 0..3000 ms. 0 ms snaps "
+            "instantaneously in every mode, including Scale and MIDI Chord; "
+            "values above 0 only glide when Portamento is Legato or Always. "
+            "It shapes note slides, Harmony moves and Free-mode pitch offset "
+            "moves.",
       "Pitch" },
     [PL_PARAM_MAX_VOICES] =
     { "maxVoices", "Max Voices", PL_PARAM_INT,
@@ -447,12 +447,13 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_PORTAMENTO_MODE] =
     { "portamentoMode", "Portamento", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kPortamentoChoices, 3,
-      "", "Nearest-note portamento for MIDI Mono and MIDI Poly. Off: every "
-          "new note starts directly on its target pitch. Legato: overlapping "
-          "or tight chord changes (up to 150 ms) glide from the nearest "
-          "previous note, so common tones stay put. Always: also glides from "
-          "the last played note or chord after long pauses, in both MIDI "
-          "Mono and MIDI Poly.",
+      "", "Portamento applies consistently to MIDI Mono, MIDI Poly, Scale "
+          "and MIDI Chord. Off: every new note or harmony target starts "
+          "directly on pitch. Legato: overlapping or tight changes (up to "
+          "150 ms) glide from the nearest previous note, so common tones "
+          "stay put. Always: also glides after long pauses. In Scale and "
+          "MIDI Chord a vocal pause over 150 ms resets Legato like lifting "
+          "the MIDI keys; Glide 0 ms still snaps in every mode.",
       "Pitch" }
 };
 

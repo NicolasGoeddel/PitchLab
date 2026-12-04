@@ -439,7 +439,8 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(pl_harmony_test harmony_test.c)
 
-target_link_libraries(pl_harmony_test PRIVATE pl_harmony m)
+# WP-92b: H21e laeuft end-to-end durch pl_instance (Scale/MIDI Chord).
+target_link_libraries(pl_harmony_test PRIVATE pl_instance pl_harmony m)
 target_compile_options(pl_harmony_test PRIVATE -Wall -Wextra)
 add_test(NAME harmony_test COMMAND pl_harmony_test)
 

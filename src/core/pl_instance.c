@@ -2522,10 +2522,11 @@ int pl_instance_process(PL_Instance* s,
             s->harmonyHeld = 0;
         }
 
-        /* WP-81e: Der Engine-Glide steht im Harmony-Modus auf 0, weil der
-         * 22-ms-Legato-Glide jetzt auf der ZIELHoehe laeuft (pl_harmony).
-         * So folgt der Faktor der LIVE-Stimme ohne Zacken, und der Wechsel
-         * zwischen zwei Chornoten gleitet trotzdem klickfrei. */
+        /* WP-81e/WP-92b: Der Engine-Glide steht im Harmony-Modus auf 0, weil
+         * der Glide (Dauer = `glideMs`, gesteuert von `portamentoMode`) auf
+         * der ZIELHoehe in pl_harmony laeuft. So folgt der Faktor der
+         * LIVE-Stimme ohne Zacken, und der Wechsel zwischen zwei Chornoten
+         * gleitet mit exakt der Nutzer-Zeitkonstante. */
         pl_poly_swap_set_glide_ms(s->polySwap, 0.0f);
 
         dtMs = (s->sampleRate > 0.0)
@@ -2553,6 +2554,9 @@ int pl_instance_process(PL_Instance* s,
             hcfg.pullSec = pullSec;
             hcfg.avoidLead = avoidLead;
             hcfg.glideMs = bget(s, PL_PARAM_GLIDE_MS);
+            /* WP-92b: Portamento gilt auch fuer Scale/MIDI Chord. */
+            hcfg.portamentoMode =
+                (int)(bget(s, PL_PARAM_PORTAMENTO_MODE) + 0.5f);
             hcfg.motionPct = motionPct;
             hcfg.maxVoices = maxVoices;
             pl_harmony_resolve_ex(&s->harmonyState, inputMidiF, &hcfg,
@@ -2670,8 +2674,9 @@ int pl_instance_process(PL_Instance* s,
             memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
         }
 
-        /* WP-81e: kein Engine-Faktor-Glide im Harmony-Modus. Der Legato-
-         * Glide (>= 22 ms) laeuft auf der Zieltonhoehe in pl_harmony; die
+        /* WP-81e/WP-92b: kein Engine-Faktor-Glide im Harmony-Modus. Der
+         * Glide (Dauer = `glideMs`, 0 = sofort; gesteuert von
+         * `portamentoMode`) laeuft auf der Zieltonhoehe in pl_harmony; die
          * Faktoren folgen der LIVE-Stimme blockweise ohne Zacken. Beim
          * Verlassen des Modus wird der Nutzer-Glide wiederhergestellt
          * (Cleanup oben), damit die Altmodi 0..3 bit-identisch bleiben. */
@@ -2700,6 +2705,9 @@ int pl_instance_process(PL_Instance* s,
         hcfg.pullSec = pullSec;
         hcfg.avoidLead = avoidLead;
         hcfg.glideMs = bget(s, PL_PARAM_GLIDE_MS);
+        /* WP-92b: Portamento gilt auch fuer Scale/MIDI Chord. */
+        hcfg.portamentoMode =
+            (int)(bget(s, PL_PARAM_PORTAMENTO_MODE) + 0.5f);
         hcfg.motionPct = motionPct;
         hcfg.maxVoices = maxVoices;
         pl_harmony_resolve_ex(&s->harmonyState, inputMidiF, &hcfg, dtMs,

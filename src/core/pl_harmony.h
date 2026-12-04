@@ -108,6 +108,10 @@ typedef struct {
     float candHoldMs;     /* Zeit, die der Kandidat stabil anliegt (ms) */
     float unvoicedMs;     /* ununterbrochene stimmlose Zeit (Silbenpause) */
     int   onsetPending;   /* 1 direkt nach einer Pause (> 40 ms stimmlos) */
+    /* WP-92b: 1, sobald eine stimmlose Pause > 150 ms erkannt wurde. Im
+     * Modus `Legato` snappt der naechste Commit dann sofort (wie das
+     * Loslassen aller MIDI-Tasten); `Always` ignoriert das Flag. */
+    int   snapAfterPause;
     /* WP-81c: letzte Zielnote je Slot fuer Minimum-Motion-Voice-Leading
      * (-1 = noch keine Note). Keine dynamische Allokation. */
     int   prevVoiceMidi[PL_MAX_VOICES];
@@ -115,10 +119,11 @@ typedef struct {
      * (in Halbtoenen; 0 = eingerastet). */
     float slowDrift;
     /* WP-81e: geglaettete ZIELNOTE je Slot (-1 = noch keine Note). Der
-     * 22-ms-Legato-Glide laeuft auf dieser Zieltonhoehe, NICHT auf dem
-     * Faktor: dadurch folgt der Faktor in jedem Block der LIVE-Eingangshoehe
-     * (kein Zacken bei Melodiespruengen), waehrend der Uebergang zwischen
-     * zwei Chornoten weiter 100 % klickfrei gleitet. */
+     * Glide laeuft auf dieser Zieltonhoehe, NICHT auf dem Faktor: dadurch
+     * folgt der Faktor in jedem Block der LIVE-Eingangshoehe (kein Zacken bei
+     * Melodiespruengen), waehrend der Uebergang zwischen zwei Chornoten
+     * weiter klickfrei gleitet. WP-92b: Dauer = `cfg->glideMs`; 0 ms oder
+     * `Portamento = Off` snappt die Zieltonhoehe sofort. */
     float smoothTargetMidi[PL_MAX_VOICES];
     /* WP-91: geglaettete gerastete Bezugsnote (-1 = noch keine Note). Sie
      * laeuft mit exakt derselben Zeitkonstante wie smoothTargetMidi, damit
@@ -149,9 +154,12 @@ typedef struct {
     float             snapPct;        /* 0..100 % (0 = Follow, 100 = Snap) */
     float             pullSec;        /* 0 = Aus, sonst Zeitkonstante (s) */
     int               avoidLead;      /* 1 = gesungene Note meiden */
-    /* WP-81e: Nutzer-Glide in ms. Fuer den Legato-Glide der Zieltonhoehe
-     * gilt intern mindestens 22 ms; 0 = kein zusaetzlicher Faktor-Glide. */
+    /* WP-92b: Nutzer-Glide in ms (0..3000). 0 = sofort snappen, auch in
+     * Scale und MIDI Chord (kein internes Minimum mehr). */
     float             glideMs;
+    /* WP-92b: 0 = Off (snap), 1 = Legato (Glide nur ohne Pause > 150 ms),
+     * 2 = Always (immer gleiten). Werte entsprechen PL_PORTAMENTO_*. */
+    int               portamentoMode;
     /* WP-81e: 0 = ruhiges Pad, 100 = Oberstimmen wandern mit der Melodie.
      * Der Bass bleibt immer in G1..D3 verankert. */
     float             motionPct;
@@ -215,8 +223,9 @@ void pl_harmony_resolve_ex(PL_HarmonyState* st,
  * WP-81e: Die Entprellung haelt AUSSCHLIESSLICH die Zielnoten
  * (`targetMidi[]`, Rollen, Pans) zurueck. Bei `voiced == 1` und bereits
  * klingenden Stimmen werden die Faktoren (`factor[]`) in JEDEM Block gegen
- * die LIVE-Eingangshoehe neu gerechnet; der 22-ms-Legato-Glide wirkt nur auf
- * die Zieltonhoehe (smoothTargetMidi), nie auf den Faktor. Ein Melodiesprung
+ * die LIVE-Eingangshoehe neu gerechnet; der Glide (WP-92b: `cfg->glideMs`,
+ * gesteuert durch `cfg->portamentoMode`) wirkt nur auf die Zieltonhoehe
+ * (smoothTargetMidi), nie auf den Faktor. Ein Melodiesprung
  * erzeugt dadurch keinen Zacken, der Uebergang zwischen zwei Chornoten
  * bleibt klickfrei. Bei `voiced == 0` bleibt `*out` unveraendert.
  */
