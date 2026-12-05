@@ -1213,6 +1213,17 @@ durch, statt zeitlich verschmiert zu werden.
 - **Gate (Release):** `ctest -L core` nur mit den vorbestehenden Altlasten (`psync_mod`, `psola_shift`, `psola_mix`, `package_e`); `bass_tracking` (BT3, BT9), `package_d` (D11b 77,3 ms), `detection`, `deep_pitch`, `high_pitch`, `offline_render`, `instance_render` grün; neuer `pitch_octave_stability` OS1–OS8 (13/13) grün; ASan/TSan ohne neue Fehler (gleiche Menge wie auf `main`).
 - **Nachtrag WP-93b (`07fda7e`, 2026-12-05):** Subharmonik-Rettung unter `Pitch Min` (Track G: `110 Hz + Fry` bei `min = 61 Hz` bleibt stimmhaft auf `110 Hz`, echte `50-Hz`-Signale bleiben `unvoiced`), Erweiterung des Fry-Guards auf `25…120 Hz` und `−1/−2/−3` Oktaven mit `winLong`-Goertzel (Track H) sowie zustandslose Fry-Rettung `< 105 Hz` bei `H1/H2 < 0,35 && oddR < 0,72` (Track I2); Tracks I1/J nach Ablation verworfen. Tests erweitert auf OS6–OS8 (`pitch_octave_stability` 13/13 grün). Offene Randpunkte (`Pure Vocal Fry` häufiger oberton-stimmhaft, optionales Vocal-Fry-vs.-E-Bass-Profil) in `OPEN_TOPICS.md` überführt.
 
+#### WP-94 — DPF Preset System (JSON Storage, Header Bar, Modal & Factory Presets) ✅️
+`Bezug:` `hosts/dpf/DpfPresets`, `PitchLabDpfPlugin`, `PitchLabDpfUI`, `tests/dpf_presets_test.cpp` (`docs/PLAN_WP94_DPF_PRESETS.md`) · `Abhängig:` WP-89, WP-93b · `Risiko:` niedrig · `Live:` hoch
+**Ziel:** Presets im DPF-Adapter ohne JUCE: eine Kopfzeilen-Leiste mit `<`/`>`/`Save`/`+` und Änderungspunkt, ein zweispaltiges Preset-Fenster mit Info-Box und Aktionen sowie sechs einkompilierte Werk-Presets, die als JSON im XDG-Datenverzeichnis liegen.
+
+- **Umgesetzt (2026-12-05, `feat/wp94-dpf-presets`):**
+  - `DpfPresets.{hpp,cpp}`: lesbares JSON für alle 59 Deskriptor-Parameter plus `phaseLockMode`, `modifiedUtc`, `latencySamples`, `latencyMs` und `sampleRate`; `<charconv>`-Zahlen (locale-unabhängig), atomare `.tmp`-Schreibvorgänge, XDG-Pfad mit `HOME`-Fallback, case-insensitive Sortierung und `(N)`-Duplikate.
+  - `PitchLabDpfPlugin`: achter hostlesbarer State `activePreset` (Index 7) mit eigenem Mutex, der nie im Audio-/Service-Pfad genommen wird.
+  - `PitchLabDpfUI`: Preset-Leiste links von `SR`/`LATENCY`, Dirty-Vergleich über alle 59 Werte plus `phaseLockMode`, modales Erstellen/Umbenennen mit Live-Kollisionsprüfung, `Duplicate`/`Delete`/`OK`, 760-px-Layout ohne Überdeckung (Build-Tag/Untertitel ausgeblendet, `SWAP 15 ms` bei Platzmangel ausgelassen).
+  - Sechs Werk-Presets: `Init`, `Simple Mono Pitcher`, `Sidechain E-Bass +24st`, `MIDI Poly Synth`, `MIDI Chord Big Choir`, `Scale SATB & Beatbox`; bestehende Dateien werden nicht überschrieben, fehlende beim Start neu angelegt.
+- **Gate:** `make dpf`, `make test-dpf` (`dpf_adapter` DPF1–DPF13 inkl. State-Count 8), `dpf_presets` P1–P6 und `dpf_viz` **3/3** unter ASan/UBSan, Core-Regression ohne JUCE (`params_contract`, `parameters_doc_up_to_date`, `ui_param_coverage`, `offline_render`, `instance_render`) **5/5**; Screenshots `tmp/wp94_ui/01…05` visuell geprüft; `src/`, `third_party/`, `datasets/` und `tests/baseline/*` unverändert.
+
 ## 5. Feature-Fahrplan
 
 | Nutzerstory | Pakete | Akzeptanzkriterium |
@@ -1417,3 +1428,4 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-91 | Scale-Glide-Schlenker-Fix & Pitch-Min/Max-UI-Markierungen | ✅️ | `pl_harmony`, `DpfVizStage` |
 | WP-92 | Wet-Bus Choir Tone (Shelf-EQ) & Glide-Fix / Polyphones Portamento | ✅️ | `pl_mix`, `pl_voice_pool`, `pl_params`, DPF-UI |
 | WP-93 | Pitch-Erkennung: Oktav-Stabilität & künstlerische Vocal-Fry-Immunität (inkl. WP-93b ✅️) | ✅️ | `pl_pitch_detect`, WP-62, WP-86 |
+| WP-94 | DPF Preset System (JSON, Header-Bar, Modal, 6 Factory-Presets) | ✅️ | `hosts/dpf/DpfPresets`, `PitchLabDpfPlugin`, `PitchLabDpfUI` |

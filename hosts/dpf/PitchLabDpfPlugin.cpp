@@ -148,7 +148,7 @@ static void buildMidiOut(const PL_MidiEvent& e, MidiEvent& me, uint32_t frame)
 // ---------------------------------------------------------------------------
 
 PitchLabDpfPlugin::PitchLabDpfPlugin()
-    : Plugin(PL_PARAM_COUNT, 0, 7)  // 59 parameters, 0 programs, 7 states
+    : Plugin(PL_PARAM_COUNT, 0, 8)  // 59 parameters, 0 programs, 8 states
 {
     instance = pl_instance_create();
 
@@ -189,6 +189,12 @@ void PitchLabDpfPlugin::uiSetPhaseLock(int mode) noexcept
     if (instance != nullptr)
         pl_instance_set_phase_lock(instance, mode);
     requestServiceWake();
+}
+
+std::string PitchLabDpfPlugin::uiActivePreset() const
+{
+    std::lock_guard<std::mutex> lock(activePresetMutex_);
+    return activePreset_;
 }
 
 // ---------------------------------------------------------------------------
@@ -320,6 +326,13 @@ void PitchLabDpfPlugin::initState(uint32_t index, State& state)
         state.description  = "Parameter deck collapsed to its tab strip";
         state.hints        = kStateIsHostReadable;
         break;
+    case 7:
+        state.key          = "activePreset";
+        state.defaultValue = "";
+        state.label        = "Active Preset";
+        state.description  = "Currently selected preset name";
+        state.hints        = kStateIsHostReadable;
+        break;
     default:
         break;
     }
@@ -338,6 +351,30 @@ int clampInt(int v, int lo, int hi)
     return v;
 }
 
+bool isPresetSpace(char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+        || c == '\v' || c == '\f';
+}
+
+std::string trimPresetName(const char* value)
+{
+    if (value == nullptr)
+        return std::string();
+
+    std::string text(value);
+    std::size_t begin = 0;
+    std::size_t end = text.size();
+    while (begin < end && isPresetSpace(text[begin]))
+        ++begin;
+    while (end > begin && isPresetSpace(text[end - 1]))
+        --end;
+    text = text.substr(begin, end - begin);
+    if (text.size() > 255u)
+        text.resize(255u);
+    return text;
+}
+
 } // namespace
 
 String PitchLabDpfPlugin::getState(const char* key) const
@@ -350,6 +387,11 @@ String PitchLabDpfPlugin::getState(const char* key) const
         value = phaseLockMode.load(std::memory_order_relaxed);
     else if (std::strcmp(key, "schemaVersion") == 0)
         return String("1");
+    else if (std::strcmp(key, "activePreset") == 0)
+    {
+        std::lock_guard<std::mutex> lock(activePresetMutex_);
+        return String(activePreset_.c_str());
+    }
     else if (std::strcmp(key, "uiWidth") == 0)
         value = uiWidth_.load(std::memory_order_relaxed);
     else if (std::strcmp(key, "uiHeight") == 0)
@@ -382,6 +424,13 @@ void PitchLabDpfPlugin::setState(const char* key, const char* value)
         if (instance != nullptr)
             pl_instance_set_phase_lock(instance, mode);
         requestServiceWake();
+    }
+    else if (std::strcmp(key, "activePreset") == 0)
+    {
+        /* WP-94: host-readable name only. No service wake-up, no DSP effect;
+         * the mutex is never taken by the audio or service thread. */
+        std::lock_guard<std::mutex> lock(activePresetMutex_);
+        activePreset_ = trimPresetName(value);
     }
     /* WP-81g: UI payload only - no service wake-up, no DSP effect. */
     else if (std::strcmp(key, "uiWidth") == 0)

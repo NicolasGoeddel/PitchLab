@@ -10,6 +10,7 @@
 #include <complex>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "PitchLabDpfPlugin.hpp"
@@ -1663,7 +1664,7 @@ void testDpf12MetadataAndUiState()
         const char* key;
         const char* def;
     };
-    const ExpectedState expected[7] = {
+    const ExpectedState expected[8] = {
         { "phaseLockMode", "1" },
         { "schemaVersion", "1" },
         { "uiWidth", "1140" },
@@ -1671,10 +1672,11 @@ void testDpf12MetadataAndUiState()
         { "uiStageTab", "1" },
         { "uiDeckTab", "0" },
         { "uiDeckCollapsed", "0" },
+        { "activePreset", "" },
     };
 
     bool keysOk = true;
-    for (uint32_t i = 0; i < 7; ++i)
+    for (uint32_t i = 0; i < 8; ++i)
     {
         State s;
         plugin.testInitState(i, s);
@@ -1695,18 +1697,43 @@ void testDpf12MetadataAndUiState()
         if (cur == nullptr || std::strcmp(cur, expected[i].def) != 0)
             keysOk = false;
     }
-    check(keysOk, "initState(0..6): 7 hostlesbare Keys mit Defaults");
+    check(keysOk, "initState(0..7): 8 hostlesbare Keys mit Defaults");
 
     State extra;
-    plugin.testInitState(7, extra);
+    plugin.testInitState(8, extra);
     check(static_cast<const char*>(extra.key)[0] == '\0',
-          "initState(7) leer (State-Count == 7)");
+          "initState(8) leer (State-Count == 8)");
+
+    State activeState;
+    plugin.testInitState(7, activeState);
+    check(std::strcmp(static_cast<const char*>(activeState.key),
+                      "activePreset") == 0
+              && std::strcmp(static_cast<const char*>(activeState.label),
+                             "Active Preset") == 0
+              && (activeState.hints & kStateIsHostReadable) != 0,
+          "initState(7): activePreset, Label und hostlesbar");
 
     auto stateIs = [&plugin](const char* key, const char* want) {
         const String curStr(plugin.testGetState(key));
         const char* const cur = static_cast<const char*>(curStr);
         return cur != nullptr && std::strcmp(cur, want) == 0;
     };
+
+    plugin.testSetState("activePreset", "  MIDI Poly Synth  ");
+    check(stateIs("activePreset", "MIDI Poly Synth"),
+          "setState/getState activePreset Roundtrip (getrimmt)");
+    check(plugin.uiActivePreset() == "MIDI Poly Synth",
+          "uiActivePreset() spiegelt den aktiven Presetnamen");
+    plugin.testSetState("activePreset", "");
+    check(stateIs("activePreset", ""),
+          "setState activePreset '' setzt den Namen zurueck");
+    {
+        std::string longName(400, 'X');
+        plugin.testSetState("activePreset", longName.c_str());
+        check(plugin.uiActivePreset().size() == 255u,
+              "activePreset wird auf 255 Zeichen geklemmt");
+        plugin.testSetState("activePreset", "");
+    }
 
     plugin.testSetState("uiWidth", "920");
     plugin.testSetState("uiHeight", "700");

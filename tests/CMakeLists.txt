@@ -1391,6 +1391,24 @@ if(PL_WITH_DPF)
     add_test(NAME dpf_adapter COMMAND pl_dpf_adapter_test)
 
     # -----------------------------------------------------------------------
+    # WP-94: headless preset storage/JSON tests. No DPF runtime, no GL.
+    # -----------------------------------------------------------------------
+    add_executable(pl_dpf_presets_test
+        dpf_presets_test.cpp
+        "${CMAKE_SOURCE_DIR}/hosts/dpf/DpfPresets.cpp"
+    )
+
+    target_include_directories(pl_dpf_presets_test PRIVATE
+        "${CMAKE_SOURCE_DIR}/hosts/dpf"
+    )
+
+    target_compile_options(pl_dpf_presets_test PRIVATE -Wall -Wextra)
+    target_link_libraries(pl_dpf_presets_test PRIVATE
+        pl_core m Threads::Threads)
+
+    add_test(NAME dpf_presets COMMAND pl_dpf_presets_test)
+
+    # -----------------------------------------------------------------------
     # WP-89: Headless-Test des Spectrum & Formant-Analyzers. Nutzt einen
     # echten ImGui-Kontext, aber KEIN Fenster, KEIN GL, KEIN X11/Xvfb:
     # CreateContext -> NewFrame -> draw -> Render. Label "core" (siehe unten).

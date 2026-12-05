@@ -10,10 +10,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 #include "DistrhoUI.hpp"
 #include "imgui.h"
 
+#include "DpfPresets.hpp"
 #include "DpfVizStage.hpp"
 #include "PitchLabDpfPlugin.hpp"
 
@@ -74,6 +76,18 @@ private:
     void drawDeckTabContent(ImVec2 pos, ImVec2 size);
     void drawHelpModal();
     void drawMatrixModal();
+    void drawPresetsModal();
+
+    /* WP-94: preset bar / modal actions. All disk I/O stays on this
+     * UI/message thread; none of these are called from the audio path. */
+    bool isPresetDirty() const;
+    void activatePreset(int index);
+    void saveActivePreset();
+    void stepPreset(int delta);
+    void openPresetsModal(bool createMode, bool fromPlus);
+    void syncActivePresetFromPlugin();
+    int activePresetIndex() const;
+    const pldpf::DpfPreset* selectedPreset() const;
 
     /* Cards / parameter controls. */
     bool beginCard(const char* id, ImVec2 pos, ImVec2 size, const char* title,
@@ -153,6 +167,23 @@ private:
     int  chainActive_ = 3;       /* Engine card initially highlighted */
     bool helpOpen_ = false;
     bool matrixOpen_ = false;
+
+    /* WP-94: JSON-backed preset manager and header/modal state. */
+    enum PresetModalMode
+    {
+        ModalNormal = 0,
+        ModalCreate,
+        ModalRename
+    };
+    pldpf::DpfPresetManager presetMgr_;
+    std::string activePresetName_;
+    bool presetsOpen_ = false;
+    bool presetsJustOpened_ = false;
+    PresetModalMode presetModalSubMode_ = ModalNormal;
+    bool presetModalFocusInput_ = false;
+    bool presetModalOpenedFromPlus_ = false;
+    int presetModalSelected_ = -1;
+    char presetNameBuf_[128] = {};
     /* Paket I.4b: 1-frame guard so the opening click never dismisses the
      * modal via the new click-outside handler. */
     bool helpJustOpened_ = false;

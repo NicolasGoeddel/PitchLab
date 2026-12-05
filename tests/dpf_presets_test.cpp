@@ -1,0 +1,408 @@
+/*
+ * PitchLab - WP-94 DPF preset storage tests (P1..P6).
+ *
+ * Headless C++17 test for hosts/dpf/DpfPresets.{hpp,cpp}. Uses an isolated
+ * directory under tmp/, never the user's real XDG_DATA_HOME.
+ */
+#include <cmath>
+#include <clocale>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include <unistd.h>
+
+#include "DpfPresets.hpp"
+#include "pl_params.h"
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool ok, const char* what)
+{
+    if (ok)
+        std::printf("  PASS: %s\n", what);
+    else
+    {
+        std::printf("  FAIL: %s\n", what);
+        ++g_failures;
+    }
+}
+
+bool near(double a, double b, double eps = 1.0e-6)
+{
+    return std::fabs(a - b) <= eps;
+}
+
+void defaults(float* values)
+{
+    for (int i = 0; i < PL_PARAM_COUNT; ++i)
+    {
+        const PL_ParamDesc* const d = pl_params_at(i);
+        values[i] = (d != nullptr) ? static_cast<float>(d->def) : 0.0f;
+    }
+}
+
+void setP(float* values, PL_ParamId id, float value)
+{
+    values[static_cast<int>(id)] = value;
+}
+
+pldpf::DpfPresetMeta makeMeta()
+{
+    pldpf::DpfPresetMeta meta;
+    meta.modifiedUtc = "2026-12-05T17:15:00Z";
+    meta.latencySamples = 4224u;
+    meta.latencyMs = 88.0;
+    meta.sampleRate = 48000.0;
+    return meta;
+}
+
+void testP1FactorySeedingRecovery(const std::string& root)
+{
+    std::printf("P1 - Factory-Seeding & Wiederherstellung\n");
+
+    {
+        pldpf::DpfPresetManager mgr(root);
+        check(mgr.init(), "P1 init() legt Verzeichnis und Presets an");
+
+        std::vector<std::string> names;
+        for (const pldpf::DpfPreset& p : mgr.presets())
+            names.push_back(p.name);
+
+        const std::vector<std::string> expected = {
+            "Init",
+            "MIDI Chord Big Choir",
+            "MIDI Poly Synth",
+            "Scale SATB & Beatbox",
+            "Sidechain E-Bass +24st",
+            "Simple Mono Pitcher",
+        };
+        check(names == expected,
+              "P1 sechs Factory-Presets, case-insensitiv alphabetisch sortiert");
+
+        bool filesOk = true;
+        for (const pldpf::DpfPreset& p : mgr.presets())
+            if (p.filePath.empty() || !std::filesystem::exists(p.filePath))
+                filesOk = false;
+        check(filesOk, "P1 Factory-Presets liegen als .json auf der Platte");
+
+        float values[PL_PARAM_COUNT];
+        defaults(values);
+        setP(values, PL_PARAM_PITCH_SEMITONES, 12.0f);
+        check(mgr.saveOverwrite("Init", values, 1, makeMeta()),
+              "P1 Nutzeraenderung an Init speichern");
+
+        check(mgr.renamePreset("Simple Mono Pitcher", "Pitcher Custom"),
+              "P1 Factory-Preset umbenennen");
+    }
+
+    {
+        pldpf::DpfPresetManager mgr(root);
+        check(mgr.init(), "P1 zweiter init() auf demselben Verzeichnis");
+        check(mgr.presets().size() == 7,
+              "P1 6 Factory + 1 umbenannte Kopie nach dem Neustart");
+
+        const pldpf::DpfPreset* const init = mgr.findByName("Init");
+        check(init != nullptr
+                  && near(init->params[PL_PARAM_PITCH_SEMITONES], 12.0),
+              "P1 Nutzeraenderung an Init bleibt erhalten");
+
+        check(mgr.findByName("Simple Mono Pitcher") != nullptr,
+              "P1 geloeschtes/umbenanntes Factory-Preset wird neu erzeugt");
+        check(mgr.findByName("Pitcher Custom") != nullptr,
+              "P1 umbenannte Kopie bleibt erhalten");
+    }
+}
+
+void testP2Roundtrip(const std::string& root)
+{
+    std::printf("P2 - 59 Parameter + phaseLockMode + Meta Roundtrip\n");
+
+    float values[PL_PARAM_COUNT];
+    defaults(values);
+    setP(values, PL_PARAM_FFT_SIZE, 3.0f);
+    setP(values, PL_PARAM_OVERSAMPLING, 1.0f);
+    setP(values, PL_PARAM_FORMANT_MODE, 2.0f);
+    setP(values, PL_PARAM_LPC_ORDER, 12.0f);
+    setP(values, PL_PARAM_PSYNC_WINDOW_MS, 77.5f);
+    setP(values, PL_PARAM_PITCH_MIN_HZ, 35.5f);
+    setP(values, PL_PARAM_PITCH_MAX_HZ, 2345.0f);
+    setP(values, PL_PARAM_PITCH_SEMITONES, -7.25f);
+    setP(values, PL_PARAM_PITCH_THRESHOLD, 0.123f);
+    setP(values, PL_PARAM_DRY_WET, 42.5f);
+
+    const pldpf::DpfPresetMeta meta = makeMeta();
+
+    {
+        pldpf::DpfPresetManager mgr(root);
+        mgr.init();
+        check(mgr.saveAs("Roundtrip Test", values, 2, meta),
+              "P2 saveAs() schreibt alle Parameter und phaseLockMode 2");
+    }
+
+    pldpf::DpfPresetManager fresh(root);
+    fresh.init();
+    const pldpf::DpfPreset* const p = fresh.findByName("Roundtrip Test");
+    check(p != nullptr, "P2 frischer Manager findet das Preset wieder");
+    if (p == nullptr)
+        return;
+
+    bool paramsOk = true;
+    for (int i = 0; i < PL_PARAM_COUNT; ++i)
+        if (!near(p->params[i], values[i]))
+        {
+            std::printf("  INFO: param %d (%s) %.9f != %.9f\n", i,
+                        pl_params_at(i)->id, p->params[i], values[i]);
+            paramsOk = false;
+        }
+    check(paramsOk, "P2 alle 59 Parameter exakt zurueckgelesen");
+    check(p->phaseLockMode == 2, "P2 phaseLockMode == 2");
+
+    check(p->meta.modifiedUtc == meta.modifiedUtc,
+          "P2 modifiedUtc erhalten");
+    check(p->meta.latencySamples == meta.latencySamples,
+          "P2 latencySamples erhalten");
+    check(near(p->meta.latencyMs, meta.latencyMs),
+          "P2 latencyMs erhalten");
+    check(near(p->meta.sampleRate, meta.sampleRate),
+          "P2 sampleRate erhalten");
+}
+
+void testP3Locale(const std::string& root)
+{
+    std::printf("P3 - Locale-Unabhaengigkeit (Dezimalpunkt)\n");
+
+    const char* const oldLocale = std::setlocale(LC_NUMERIC, nullptr);
+    const std::string savedLocale = (oldLocale != nullptr) ? oldLocale : "C";
+    const char* const de = std::setlocale(LC_NUMERIC, "de_DE.UTF-8");
+    if (de == nullptr)
+        std::printf("  SKIP: de_DE.UTF-8 nicht installiert, teste trotzdem "
+                    "den Dezimalpunkt\n");
+
+    float values[PL_PARAM_COUNT];
+    defaults(values);
+    setP(values, PL_PARAM_DRY_WET, 42.5f);
+    setP(values, PL_PARAM_PITCH_THRESHOLD, 0.123f);
+
+    {
+        pldpf::DpfPresetManager mgr(root);
+        mgr.init();
+        check(mgr.saveAs("Locale Dots", values, 1, makeMeta()),
+              "P3 saveAs() unter gesetzter LC_NUMERIC");
+    }
+
+    std::string path;
+    {
+        pldpf::DpfPresetManager mgr(root);
+        mgr.init();
+        if (const pldpf::DpfPreset* const written = mgr.findByName("Locale Dots"))
+            path = written->filePath;
+    }
+
+    check(!path.empty(), "P3 Locale-Preset auf der Platte");
+    if (!path.empty())
+    {
+        std::ifstream in(path.c_str(), std::ios::binary);
+        std::string text((std::istreambuf_iterator<char>(in)),
+                         std::istreambuf_iterator<char>());
+        check(text.find("42.5") != std::string::npos,
+              "P3 JSON enthaelt 42.5 (Dezimalpunkt)");
+        check(text.find("42,5") == std::string::npos,
+              "P3 JSON enthaelt kein 42,5 (Komma)");
+    }
+
+    pldpf::DpfPresetManager fresh(root);
+    fresh.init();
+    const pldpf::DpfPreset* const p = fresh.findByName("Locale Dots");
+    check(p != nullptr && near(p->params[PL_PARAM_DRY_WET], 42.5f)
+              && near(p->params[PL_PARAM_PITCH_THRESHOLD], 0.123f),
+          "P3 Werte werden unter gesetzter Locale korrekt gelesen");
+
+    std::setlocale(LC_NUMERIC, savedLocale.c_str());
+}
+
+void testP4DuplicateNumbering(const std::string& root)
+{
+    std::printf("P4 - Duplicate-Nummerierung\n");
+
+    float values[PL_PARAM_COUNT];
+    defaults(values);
+
+    pldpf::DpfPresetManager mgr(root);
+    mgr.init();
+    check(mgr.saveAs("Foo", values, 1, makeMeta()),
+          "P4 Basis-Preset Foo angelegt");
+
+    std::string n1;
+    check(mgr.duplicatePreset("Foo", &n1) && n1 == "Foo (1)",
+          "P4 Foo -> Foo (1)");
+    std::string n2;
+    check(mgr.duplicatePreset("Foo (1)", &n2) && n2 == "Foo (2)",
+          "P4 Foo (1) -> Foo (2)");
+    std::string n3;
+    check(mgr.duplicatePreset("Foo (2)", &n3) && n3 == "Foo (3)",
+          "P4 Foo (2) -> Foo (3)");
+    std::string n4;
+    check(mgr.duplicatePreset("Foo (1)", &n4) && n4 == "Foo (4)",
+          "P4 belegte Nummern werden uebersprungen (Foo (4))");
+}
+
+void testP5RenameCollision(const std::string& root)
+{
+    std::printf("P5 - Rename-Kollision & Aufraeumen\n");
+
+    float values[PL_PARAM_COUNT];
+    defaults(values);
+
+    pldpf::DpfPresetManager mgr(root);
+    mgr.init();
+    check(mgr.saveAs("Alpha", values, 1, makeMeta()),
+          "P5 Alpha angelegt");
+    check(mgr.saveAs("Beta", values, 1, makeMeta()),
+          "P5 Beta angelegt");
+
+    check(!mgr.renamePreset("Alpha", "beta"),
+          "P5 Rename auf existierenden Namen (andere Gross-/Kleinschreibung) "
+          "schlaegt fehl");
+    check(mgr.findByName("Alpha") != nullptr && mgr.findByName("Beta") != nullptr,
+          "P5 Kein Preset wurde dabei ueberschrieben");
+
+    std::string oldPath;
+    if (const pldpf::DpfPreset* const alpha = mgr.findByName("Alpha"))
+        oldPath = alpha->filePath;
+
+    check(mgr.renamePreset("Alpha", "Gamma"),
+          "P5 Rename auf freien Namen gelingt");
+    check(mgr.findByName("Alpha") == nullptr
+              && mgr.findByName("Gamma") != nullptr,
+          "P5 Anzeigename ist umgezogen");
+    check(!oldPath.empty() && !std::filesystem::exists(oldPath),
+          "P5 alte .json wurde entfernt");
+    const pldpf::DpfPreset* const gamma = mgr.findByName("Gamma");
+    check(gamma != nullptr && std::filesystem::exists(gamma->filePath),
+          "P5 neue .json existiert");
+
+    check(!mgr.renamePreset("Gamma", "   "),
+          "P5 Rename auf leeren Namen schlaegt fehl");
+}
+
+void testP6DeleteAndForwardCompat(const std::string& root)
+{
+    std::printf("P6 - Delete & Vorwaertskompatibilitaet\n");
+
+    std::string gammaPath;
+    {
+        pldpf::DpfPresetManager mgr(root);
+        mgr.init();
+        if (const pldpf::DpfPreset* const gamma = mgr.findByName("Gamma"))
+            gammaPath = gamma->filePath;
+        check(!gammaPath.empty(), "P6 Gamma vor dem Loeschen vorhanden");
+        check(mgr.deletePreset("Gamma"), "P6 deletePreset() gelingt");
+        check(mgr.findByName("Gamma") == nullptr,
+              "P6 Preset ist aus der Liste verschwunden");
+        check(!gammaPath.empty() && !std::filesystem::exists(gammaPath),
+              "P6 .json wurde entfernt");
+    }
+
+    const std::string sparsePath = root + "/Sparse.json";
+    {
+        std::ofstream out(sparsePath.c_str(), std::ios::binary);
+        out << "{\n"
+               "  \"schemaVersion\": 1,\n"
+               "  \"name\": \"Sparse\",\n"
+               "  \"meta\": { \"modifiedUtc\": \"2026-12-05T17:15:00Z\","
+               " \"latencySamples\": 4224, \"latencyMs\": 88.0,"
+               " \"sampleRate\": 48000.0 },\n"
+               "  \"phaseLockMode\": 2,\n"
+               "  \"params\": { \"pitchSemitones\": 7.0,"
+               " \"fftSize\": 3, \"unknownFutureKey\": 123 }\n"
+               "}\n";
+    }
+
+    const std::string fallbackPath = root + "/Fallback.json";
+    {
+        std::ofstream out(fallbackPath.c_str(), std::ios::binary);
+        out << "{\n"
+               "  \"schemaVersion\": 999,\n"
+               "  \"params\": { \"pitchSemitones\": -3.0,"
+               " \"dryWet\": 55.0 }\n"
+               "}\n";
+    }
+
+    const std::string brokenPath = root + "/Broken.json";
+    {
+        std::ofstream out(brokenPath.c_str(), std::ios::binary);
+        out << "{ this is not valid json";
+    }
+
+    pldpf::DpfPresetManager mgr(root);
+    check(mgr.init(), "P6 init() ignoriert korrupte Dateien ohne Absturz");
+
+    const pldpf::DpfPreset* const sparse = mgr.findByName("Sparse");
+    check(sparse != nullptr, "P6 Sparse-JSON wird geladen");
+    if (sparse != nullptr)
+    {
+        check(near(sparse->params[PL_PARAM_PITCH_SEMITONES], 7.0),
+              "P6 bekannter Parameter aus Sparse-JSON");
+        check(near(sparse->params[PL_PARAM_FFT_SIZE], 3.0),
+              "P6 fftSize 3 aus Sparse-JSON");
+        check(near(sparse->params[PL_PARAM_DRY_WET],
+                   static_cast<float>(pl_params_at(PL_PARAM_DRY_WET)->def)),
+              "P6 fehlender Parameter nutzt Deskriptor-Default");
+        check(sparse->phaseLockMode == 2, "P6 phaseLockMode aus Sparse-JSON");
+        check(sparse->meta.latencySamples == 4224u,
+              "P6 Metadaten aus Sparse-JSON");
+    }
+
+    const pldpf::DpfPreset* const fallback = mgr.findByName("Fallback");
+    check(fallback != nullptr,
+          "P6 fehlender Name faellt auf den Dateinamen zurueck");
+    if (fallback != nullptr)
+    {
+        check(near(fallback->params[PL_PARAM_PITCH_SEMITONES], -3.0)
+                  && near(fallback->params[PL_PARAM_DRY_WET], 55.0),
+              "P6 unbekannte schemaVersion + Teil-Parameter laden sauber");
+    }
+
+    check(mgr.findByName("Broken") == nullptr,
+          "P6 korrupte JSON wird uebersprungen");
+}
+
+} // namespace
+
+int main()
+{
+    std::printf("PitchLab DPF-Preset-Tests (P1..P6)\n\n");
+
+    const std::string root = std::string("tmp/dpf_presets_test_")
+        + std::to_string(static_cast<long long>(getpid()));
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(root, ec);
+    if (ec)
+    {
+        std::printf("FAIL: Testverzeichnis %s nicht anlegbar\n", root.c_str());
+        return 1;
+    }
+
+    testP1FactorySeedingRecovery(root);
+    testP2Roundtrip(root);
+    testP3Locale(root);
+    testP4DuplicateNumbering(root);
+    testP5RenameCollision(root);
+    testP6DeleteAndForwardCompat(root);
+
+    std::filesystem::remove_all(root, ec);
+
+    std::printf("\n%s (%d Fehler)\n",
+                (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
+                g_failures);
+    return (g_failures == 0) ? 0 : 1;
+}

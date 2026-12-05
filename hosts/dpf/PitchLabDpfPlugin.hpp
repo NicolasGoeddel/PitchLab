@@ -20,6 +20,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -57,6 +58,11 @@ public:
     uint32_t uiReportedLatency() const noexcept { return reportedLatency.load(std::memory_order_relaxed); }
     int uiCoreLatency() const noexcept { return (instance != nullptr) ? pl_instance_latency(instance) : 0; }
     double uiSampleRate() const noexcept { return sampleRate; }
+
+    /* WP-94: active preset name for the UI (host-readable DPF state index 7).
+     * The mutex is only ever touched by getState/setState and this helper,
+     * never by run(), processCore() or serviceLoop(). */
+    std::string uiActivePreset() const;
 
 #ifdef PL_DPF_TEST_HOOKS
     /* Deterministic hooks for tests/dpf_adapter_test.cpp. In this build the
@@ -145,6 +151,11 @@ private:
     std::atomic<uint32_t> blockGen{0};
     std::atomic<uint32_t> reportedLatency{0};
     std::atomic<int> phaseLockMode{1};
+
+    /* WP-94: host-readable active preset name, guarded independently from the
+     * control/service mutexes. UI/message thread only. */
+    mutable std::mutex activePresetMutex_;
+    std::string activePreset_;
 
     /* WP-81g UI state (host-readable, UI-only payload; no DSP effect). */
     std::atomic<int> uiWidth_{1140};

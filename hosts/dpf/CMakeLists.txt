@@ -46,6 +46,7 @@ dpf_add_plugin(PitchLab
         PitchLabDpfPlugin.cpp
     FILES_UI
         PitchLabDpfUI.cpp
+        DpfPresets.cpp
         DpfUiStyle.cpp
         DpfVizStage.cpp
 )

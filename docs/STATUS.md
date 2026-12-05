@@ -8,6 +8,56 @@
 
 ---
 
+## WP-94 — DPF Preset System (JSON Storage, Header Bar, Modal & Factory Presets) (2026-12-05) ✅️
+
+Umgesetzt gemäß [`PLAN_WP94_DPF_PRESETS.md`](PLAN_WP94_DPF_PRESETS.md)
+auf `feat/wp94-dpf-presets`. Keine neuen Host-Parameter (weiterhin 59);
+`src/`, `third_party/`, `datasets/` und `tests/baseline/*` bleiben unverändert.
+
+**Was sich beim Bedienen ändert:** In der Kopfzeile sitzt links neben `SR`
+und `LATENCY` eine Preset-Leiste mit `<`, Name inklusive Änderungspunkt, `>`,
+`Save` und `+`. Ohne gewähltes Preset ist `Save` ausgegraut; `+` legt aus den
+aktuellen Einstellungen ein neues Preset an. Das Preset-Fenster zeigt links die
+alphabetisch sortierte Liste und rechts eine Info-Box mit den acht geforderten
+Werten (Pitch Mode, Offset, Pitch Engine, Formant, Beatbox Bypass, Dry/Wet,
+Humanize, Pitch Range) sowie `OK`, `New Preset`, `Rename`, `Duplicate` und
+`Delete`. Namen werden case-insensitiv geprüft; `Duplicate` nummeriert mit
+`(N)` und überspringt belegte Nummern. Sechs Werk-Presets (`Init`,
+`Simple Mono Pitcher`, `Sidechain E-Bass +24st`, `MIDI Poly Synth`,
+`MIDI Chord Big Choir`, `Scale SATB & Beatbox`) entstehen beim Start, wenn ihre
+`.json`-Datei fehlt; Nutzeränderungen an vorhandenen Dateien bleiben erhalten.
+
+**Mechanik (kurz):**
+1. `hosts/dpf/DpfPresets.{hpp,cpp}` serialisiert alle 59 Deskriptor-Parameter
+   plus `phaseLockMode` und Metadaten als lesbares JSON. Zahlen laufen über
+   `<charconv>`, damit ein europäisches `LC_NUMERIC` (Komma) niemals
+   Dezimalpunkte in der Datei zerstört.
+2. Ablage ist `$XDG_DATA_HOME/PitchLab/presets` (Fallback
+   `$HOME/.local/share/PitchLab/presets`); geschrieben wird atomar über eine
+   `.tmp`-Datei und `rename`.
+3. `activePreset` ist der achte hostlesbare DPF-State (Index 7). Sein Mutex
+   wird ausschließlich von `getState`/`setState`/`uiActivePreset()` berührt,
+   nie von `run()`, `processCore()` oder `serviceLoop()`.
+4. Der Änderungspunkt vergleicht alle 59 UI-Werte und `phaseLockMode` mit der
+   aktiven Datei; `pitchThreshold` wird über die feine `1e-4`-Schwelle erkannt.
+5. Unter 760 px werden Build-Tag und Untertitel ausgeblendet; die Preset-Leiste
+   schrumpft, und das `SWAP 15 ms`-Badge wird bei zu wenig Platz ausgelassen,
+   statt die Telemetrie-Kacheln zu überdecken.
+
+**Verifikation (2026-12-05):**
+- `make dpf` (CLAP/LV2/VST3/Standalone) **PASS**.
+- `make test-dpf` (ASan/UBSan): `dpf_adapter` **PASS** (DPF1–DPF13 inkl.
+  State-Count 8, `activePreset`-Roundtrip und 255-Zeichen-Klemmung).
+- `build-dpf-test`: `dpf_presets` P1–P6 **PASS** (Factory-Seeding/-Wiederherstellung,
+  59-Parameter-Roundtrip, Locale, Duplicate-Nummern, Rename-Kollision, Delete,
+  Vorwärtskompatibilität), `dpf_viz` **PASS**; `ctest -R "^(dpf_adapter|dpf_presets|dpf_viz)$"` **3/3**.
+- Core-Regression (`PL_WITH_JUCE=OFF`): `params_contract`,
+  `parameters_doc_up_to_date`, `ui_param_coverage`, `offline_render`,
+  `instance_render` **5/5 PASS**.
+- UI-Screenshots (Xvfb `:95`, isoliertes `XDG_DATA_HOME`): `tmp/wp94_ui/01_header_default.png`,
+  `02_header_active_dirty.png`, `03_modal_list_infobox.png`,
+  `04_modal_create_collision.png`, `05_narrow_760.png`; visuell geprüft.
+
 ## WP-93 — Pitch-Erkennung: Oktav-Stabilität & künstlerische Vocal-Fry-Immunität (2026-12-05) ✅️
 
 Umgesetzt gemäß [`PLAN_WP93_PITCH_OCTAVE_STABILITY.md`](PLAN_WP93_PITCH_OCTAVE_STABILITY.md)
