@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-05 · **Branch:** `main` (nach Merge von `WP-93` + `WP-93b`) · **Version:** `0.12.0`
+**Stand:** 2026-12-05 · **Branch:** `main` (nach Merge von `WP-94`) · **Version:** `0.12.0`
 
 Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und lokalem Merge eines Features nach `main` wird diese Datei aktualisiert: Erledigtes fliegt raus, offene Nebenbefunde, Trade-offs und Backlog-Punkte außerhalb des Features kommen hierher.
 
@@ -26,6 +26,11 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
   - `J` (1-Frame-Bestätigung bei marginalem Attack) bringt auf realen Datensätzen keinen belegten Gewinn und bremst Onsets.
 - **Lokale Mess-Artefakte:** `tmp/wp93_ablate*`, `tmp/wp93b/`, `tmp/pitch_probe_*`, `tmp/fry_vs_bass_probe*` liegen gitignoriert in `tmp/` und können jederzeit gelöscht werden.
 
+### WP-94 (`hosts/dpf`, DPF Preset System)
+- **Nur DPF-UI (bewusster Scope):** Das Preset-System (JSON unter `$XDG_DATA_HOME/PitchLab/presets`, 6 Werk-Presets, Header-Leiste, Preset-Modal, Host-State `activePreset`) ist ausschließlich für den DPF-Adapter umgesetzt; die veraltete JUCE-UI bleibt unberührt (siehe Backlog-Punkt „JUCE-Altlasten komplett ausbauen“).
+- **Test-Hinweis (`Makefile`):** `make test-dpf` führt gezielt `dpf_adapter` aus; `dpf_presets` (`tests/dpf_presets_test.cpp`) und `dpf_viz` laufen zusätzlich per `ctest` in `build-dpf-test` (bzw. unter `ctest -L core` bei `PL_WITH_DPF=ON`).
+- **Lokale UI-Artefakte:** `tmp/wp94_ui/` und `tmp/wp94_xdg/` liegen gitignoriert in `tmp/` und können jederzeit gelöscht werden.
+
 ---
 
 ## 3. Offene Backlog-Kandidaten (nächste mögliche Pakete)
@@ -46,6 +51,7 @@ Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6)
    - `WP-80` Cleanup und Namenskonventionen (`⬜`)
 6. **Cross-Platform-Portierung & GitHub-Actions-Release-Pipeline (`⬜`):** DPF-OpenGL-Einbindung ohne Linux-`<GL/gl.h>`, Windows/macOS-Kompatibilität und automatisierte Builds.
 7. **Formant-Test-Metrik (`P2 −12 HT`) härten (`⬜`):** Siehe `ROADMAP.md` § 6 (Median-/Stabilitätskriterium statt Einzelwert).
+8. **JUCE-Altlasten komplett ausbauen (`⬜`, Aufwand M–L):** JUCE wird für PitchLab nicht mehr gepflegt; `third_party/JUCE`, `src/PluginProcessor.*`, `src/gui/*`, `tests/vst3_param_probe*`, CMake-/Makefile-/CI-JUCE-Pfade sauber entfernen und `README.md`/`STATUS.md`/`ROADMAP.md` auf reinen DPF-+Core-Stand umstellen.
 
 ---
 
