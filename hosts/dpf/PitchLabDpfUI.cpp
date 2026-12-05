@@ -1651,44 +1651,87 @@ void PitchLabDpfUI::drawHeader(ImVec2 pos, ImVec2 size)
     const float presetW = clampf(availableW, 0.0f, 310.0f);
     if (presetW >= 120.0f)
     {
-        const float gap = 4.0f;
+        const float padX = 5.0f;
         const float arrowW = 24.0f;
-        const float saveW = 44.0f;
-        const float plusW = 26.0f;
-        const float nameW = std::max(32.0f, presetW
-            - (2.0f * arrowW + saveW + plusW + 4.0f * gap));
+        const float iconW = 28.0f;
+        const float plusW = 28.0f;
+        const float nameW = std::max(24.0f,
+            presetW - (2.0f * padX + 2.0f * arrowW + iconW + plusW));
 
-        float x = presetRight - (2.0f * arrowW + saveW + plusW + nameW
-                                 + 4.0f * gap);
-        const float boxTop = tileY;
-        const float boxBottom = tileY + tileH;
+        const float presetLeft = presetRight - presetW;
+        const float contentTop = tileY + 3.0f;
+        const float contentBottom = tileY + tileH - 3.0f;
+        const float contentH = contentBottom - contentTop;
+        const float centerY = tileY + tileH * 0.5f;
         const bool stepEnabled = !presetMgr_.presets().empty();
         const bool saveEnabled = !activePresetName_.empty()
             && presetMgr_.findByName(activePresetName_) != nullptr;
 
-        panel(dl, ImVec2(x, boxTop), ImVec2(x + arrowW, boxBottom),
+        /* One shared dark field for the whole preset strip. */
+        panel(dl, ImVec2(presetLeft, tileY),
+              ImVec2(presetRight, tileY + tileH),
               t.bgInput, t.border, 3.0f, 1.0f);
-        if (segButton(dl, "##presetPrev", ImVec2(x, boxTop),
-                      ImVec2(arrowW, tileH), "<", false, t.cyan,
-                      stepEnabled, "Previous preset"))
+
+        auto drawChevron = [&](float cx, bool left, ImU32 col) {
+            const float sx = left ? 3.8f : -3.8f;
+            const float ex = left ? -3.8f : 3.8f;
+            dl->AddLine(ImVec2(cx + sx, centerY - 4.5f),
+                        ImVec2(cx + ex, centerY), col, 1.8f);
+            dl->AddLine(ImVec2(cx + ex, centerY),
+                        ImVec2(cx + sx, centerY + 4.5f), col, 1.8f);
+        };
+
+        auto drawSaveGlyph = [&](float cx, ImU32 col) {
+            /* Download/save glyph: down arrow into a tray. */
+            dl->AddLine(ImVec2(cx, centerY - 7.0f),
+                        ImVec2(cx, centerY + 2.0f), col, 1.8f);
+            dl->AddLine(ImVec2(cx - 4.0f, centerY - 2.0f),
+                        ImVec2(cx, centerY + 2.0f), col, 1.8f);
+            dl->AddLine(ImVec2(cx + 4.0f, centerY - 2.0f),
+                        ImVec2(cx, centerY + 2.0f), col, 1.8f);
+            dl->AddLine(ImVec2(cx - 6.0f, centerY + 4.0f),
+                        ImVec2(cx - 6.0f, centerY + 8.0f), col, 1.8f);
+            dl->AddLine(ImVec2(cx - 6.0f, centerY + 8.0f),
+                        ImVec2(cx + 6.0f, centerY + 8.0f), col, 1.8f);
+            dl->AddLine(ImVec2(cx + 6.0f, centerY + 8.0f),
+                        ImVec2(cx + 6.0f, centerY + 4.0f), col, 1.8f);
+        };
+
+        auto hoverZone = [&](const char* id, float zx, float zw,
+                             bool enabled) -> bool {
+            ImGui::SetCursorScreenPos(ImVec2(zx, contentTop));
+            ImGui::InvisibleButton(id, ImVec2(zw, contentH));
+            const bool hovered = ImGui::IsItemHovered();
+            if (hovered && enabled)
+                dl->AddRectFilled(ImVec2(zx + 1.0f, contentTop + 1.0f),
+                                  ImVec2(zx + zw - 1.0f, contentBottom - 1.0f),
+                                  t.bgHover, 2.0f);
+            return hovered;
+        };
+
+        float zx = presetLeft + padX;
+
+        const bool prevHovered = hoverZone("##presetPrev", zx, arrowW,
+                                           stepEnabled);
+        drawChevron(zx + arrowW * 0.5f, true,
+                    (prevHovered && stepEnabled)
+                        ? t.cyan
+                        : (stepEnabled ? t.textSecond : ac(t.textMuted, 0.7f)));
+        if (prevHovered)
+            ImGui::SetTooltip("Previous preset");
+        if (stepEnabled && ImGui::IsItemClicked(ImGuiMouseButton_Left))
         {
             stepPreset(-1);
             requestThrottledRepaint();
         }
-        x += arrowW + gap;
+        zx += arrowW;
 
-        ImGui::SetCursorScreenPos(ImVec2(x, boxTop));
-        ImGui::InvisibleButton("##presetName", ImVec2(nameW, tileH));
-        const bool nameHovered = ImGui::IsItemHovered();
-        panel(dl, ImVec2(x, boxTop), ImVec2(x + nameW, boxBottom),
-              nameHovered ? t.bgHover : t.bgInput,
-              nameHovered ? t.borderStrong : t.border, 3.0f, 1.0f);
-
+        const bool nameHovered = hoverZone("##presetName", zx, nameW, true);
         const bool dirty = isPresetDirty();
         const std::string label = activePresetName_.empty()
             ? "No Preset" : activePresetName_;
         const float maxTextW = std::max(8.0f,
-            nameW - 16.0f - (dirty ? 10.0f : 0.0f));
+            nameW - 8.0f - (dirty ? 9.0f : 0.0f));
         std::string clipped = label;
         if (textWidth(clipped.c_str(), 11.0f, uiFont()) > maxTextW)
         {
@@ -1698,16 +1741,20 @@ void PitchLabDpfUI::drawHeader(ImVec2 pos, ImVec2 size)
                 clipped.pop_back();
             clipped += "...";
         }
-        const float textY = boxTop
-            + (tileH - 11.0f * 1.28f) * 0.5f - 0.5f;
-        dl->PushClipRect(ImVec2(x + 7.0f, boxTop + 2.0f),
-                         ImVec2(x + nameW - 5.0f, boxBottom - 2.0f), true);
-        text(dl, ImVec2(x + 8.0f, textY),
-             activePresetName_.empty() ? t.textMuted : t.text,
+        const float nameTextW = textWidth(clipped.c_str(), 11.0f, uiFont());
+        const float groupW = nameTextW + (dirty ? 9.0f : 0.0f);
+        const float groupLeft = zx + (nameW - groupW) * 0.5f;
+        const float textY = tileY + (tileH - 11.0f * 1.28f) * 0.5f - 0.5f;
+        dl->PushClipRect(ImVec2(zx + 3.0f, contentTop),
+                         ImVec2(zx + nameW - 3.0f, contentBottom), true);
+        text(dl, ImVec2(groupLeft, textY),
+             activePresetName_.empty()
+                 ? t.textMuted
+                 : (nameHovered ? t.cyan : t.text),
              clipped.c_str(), 11.0f, uiFont());
         dl->PopClipRect();
         if (dirty)
-            dl->AddCircleFilled(ImVec2(x + nameW - 9.0f, boxTop + tileH * 0.5f),
+            dl->AddCircleFilled(ImVec2(groupLeft + nameTextW + 5.0f, centerY),
                                 3.0f, t.amber, 12);
         if (nameHovered)
             ImGui::SetTooltip("Open Presets");
@@ -1716,37 +1763,52 @@ void PitchLabDpfUI::drawHeader(ImVec2 pos, ImVec2 size)
             openPresetsModal(false, false);
             requestThrottledRepaint();
         }
-        x += nameW + gap;
+        zx += nameW;
 
-        panel(dl, ImVec2(x, boxTop), ImVec2(x + arrowW, boxBottom),
-              t.bgInput, t.border, 3.0f, 1.0f);
-        if (segButton(dl, "##presetNext", ImVec2(x, boxTop),
-                      ImVec2(arrowW, tileH), ">", false, t.cyan,
-                      stepEnabled, "Next preset"))
+        const bool nextHovered = hoverZone("##presetNext", zx, arrowW,
+                                           stepEnabled);
+        drawChevron(zx + arrowW * 0.5f, false,
+                    (nextHovered && stepEnabled)
+                        ? t.cyan
+                        : (stepEnabled ? t.textSecond : ac(t.textMuted, 0.7f)));
+        if (nextHovered)
+            ImGui::SetTooltip("Next preset");
+        if (stepEnabled && ImGui::IsItemClicked(ImGuiMouseButton_Left))
         {
             stepPreset(1);
             requestThrottledRepaint();
         }
-        x += arrowW + gap;
+        zx += arrowW;
 
-        panel(dl, ImVec2(x, boxTop), ImVec2(x + saveW, boxBottom),
-              t.bgInput, t.border, 3.0f, 1.0f);
-        if (segButton(dl, "##presetSave", ImVec2(x, boxTop),
-                      ImVec2(saveW, tileH), "Save", false, t.cyan,
-                      saveEnabled, saveEnabled
-                          ? "Overwrite active preset"
-                          : "Select or create a preset first"))
+        const bool saveHovered = hoverZone("##presetSave", zx, iconW,
+                                           saveEnabled);
+        drawSaveGlyph(zx + iconW * 0.5f,
+                      (saveHovered && saveEnabled)
+                          ? t.cyan
+                          : (saveEnabled ? t.textSecond : ac(t.textMuted, 0.7f)));
+        if (saveHovered)
+            ImGui::SetTooltip("%s", saveEnabled
+                                        ? "Overwrite active preset"
+                                        : "Select or create a preset first");
+        if (saveEnabled && ImGui::IsItemClicked(ImGuiMouseButton_Left))
         {
             saveActivePreset();
             requestThrottledRepaint();
         }
-        x += saveW + gap;
+        zx += iconW;
 
-        panel(dl, ImVec2(x, boxTop), ImVec2(x + plusW, boxBottom),
-              t.bgInput, t.border, 3.0f, 1.0f);
-        if (segButton(dl, "##presetAdd", ImVec2(x, boxTop),
-                      ImVec2(plusW, tileH), "+", false, t.cyan, true,
-                      "Save current settings as new preset"))
+        const bool plusHovered = hoverZone("##presetAdd", zx, plusW, true);
+        {
+            const float cxp = zx + plusW * 0.5f;
+            const ImU32 pc = plusHovered ? t.cyan : t.textSecond;
+            dl->AddLine(ImVec2(cxp - 5.5f, centerY),
+                        ImVec2(cxp + 5.5f, centerY), pc, 2.6f);
+            dl->AddLine(ImVec2(cxp, centerY - 5.5f),
+                        ImVec2(cxp, centerY + 5.5f), pc, 2.6f);
+        }
+        if (plusHovered)
+            ImGui::SetTooltip("Save current settings as new preset");
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
         {
             openPresetsModal(true, true);
             requestThrottledRepaint();
