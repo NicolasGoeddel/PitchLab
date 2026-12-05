@@ -29,6 +29,7 @@ struct PL_HumanizeVoice {
     float tapFade;
 
     /* Organisches Detune. */
+    float staticNorm;
     float staticCents;
     float driftSlow;
     float driftMed;
@@ -41,6 +42,7 @@ struct PL_HumanizeVoice {
     int   scoopActive;
 
     /* Dezente Pegelvariation. */
+    float gainNormDb;
     float gainTarget;
     float gainCur;
 
@@ -195,6 +197,7 @@ void pl_humanize_reset(PL_Humanize* h)
         hv->tapOldSamp     = 0.0f;
         hv->tapCurSamp     = 0.0f;
         hv->tapFade        = 1.0f;
+        hv->staticNorm     = 0.0f;
         hv->staticCents    = 0.0f;
         hv->driftSlow      = 0.0f;
         hv->driftMed       = 0.0f;
@@ -203,6 +206,7 @@ void pl_humanize_reset(PL_Humanize* h)
         hv->scoopOmega     = 0.0f;
         hv->scoopZeta      = 0.75f;
         hv->scoopActive    = 0;
+        hv->gainNormDb     = 0.0f;
         hv->gainTarget     = 1.0f;
         hv->gainCur        = 1.0f;
         hv->lastTotalCents = 0.0f;
@@ -228,14 +232,16 @@ void pl_humanize_set_params(PL_Humanize* h, const PL_HumanizeParams* p)
 void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
 {
     PL_HumanizeVoice* v;
-    const float amount = hum_amount(h);
-    const float timing = hum_clampf(h->params.timingMs, 0.0f, 30.0f);
-    const float detune = hum_clampf(h->params.detuneCents, 0.0f, 30.0f);
-    const float scoop  = hum_clampf(h->params.scoop, 0.0f, 1.0f);
-    const float dyn    = hum_clampf(h->params.dynamics, 0.0f, 1.0f);
+    float amount, timing, detune, scoop, dyn;
 
     if (h == NULL || voice < 0 || voice >= PL_HUMANIZE_MAX_VOICES)
         return;
+
+    amount = hum_amount(h);
+    timing = hum_clampf(h->params.timingMs, 0.0f, 30.0f) * amount;
+    detune = hum_clampf(h->params.detuneCents, 0.0f, 30.0f) * amount;
+    scoop  = hum_clampf(h->params.scoop, 0.0f, 1.0f) * amount;
+    dyn    = hum_clampf(h->params.dynamics, 0.0f, 1.0f) * amount;
     v = &h->v[voice];
 
     if (amount <= 1.0e-6f) {
@@ -243,12 +249,14 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
         v->tapOldSamp     = 0.0f;
         v->tapCurSamp     = 0.0f;
         v->tapFade        = 1.0f;
+        v->staticNorm     = 0.0f;
         v->staticCents    = 0.0f;
         v->driftSlow      = 0.0f;
         v->driftMed       = 0.0f;
         v->scoopPos       = 0.0f;
         v->scoopVel       = 0.0f;
         v->scoopActive    = 0;
+        v->gainNormDb     = 0.0f;
         v->gainTarget     = 1.0f;
         v->gainCur        = 1.0f;
         v->lastTotalCents = 0.0f;
@@ -277,14 +285,15 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
     }
 
     /* Statisches Onset-Intonations-Detune: Summe dreier Uniformer (triangulaer
-     * um 0), skaliert auf 0.35 * detune. */
+     * um 0), skaliert auf 0.35 * effDetune. */
     {
         const float tri = (hum_rng_signed(v) + hum_rng_signed(v)
                            + hum_rng_signed(v)) * (1.0f / 3.0f);
-        v->staticCents = 0.35f * detune * tri;
+        v->staticNorm  = 0.35f * tri;
+        v->staticCents = detune * v->staticNorm;
     }
 
-    /* Onset-Scoop: Start bei -15..-55 ct (x Scoop-Tiefe), Einschwingzeit
+    /* Onset-Scoop: Start bei -15..-55 ct (x effScoop), Einschwingzeit
      * 45..95 ms mit leichtem Ueberschwinger (zeta < 1). */
     if (scoop > 0.0f) {
         const float depth = hum_clampf((15.0f + 40.0f * hum_rng_unit(v)) * scoop,
@@ -301,10 +310,10 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
         v->scoopActive = 0;
     }
 
-    /* Dezente Pegelvariation: +/-1.5 dB x Dynamics. */
+    /* Dezente Pegelvariation: +/-1.5 dB x effDynamics. */
+    v->gainNormDb = 1.5f * hum_rng_signed(v);
     if (dyn > 0.0f) {
-        const float db = 1.5f * dyn * hum_rng_signed(v);
-        v->gainTarget = powf(10.0f, db / 20.0f);
+        v->gainTarget = powf(10.0f, (v->gainNormDb * dyn) / 20.0f);
     } else {
         v->gainTarget = 1.0f;
     }
@@ -316,9 +325,7 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
 
 void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint8_t activeMask)
 {
-    const float amount = hum_amount(h);
-    const float detune = hum_clampf(h->params.detuneCents, 0.0f, 30.0f);
-    const float dyn    = hum_clampf(h->params.dynamics, 0.0f, 1.0f);
+    float amount, detune, dyn;
     float dt;
     float cSlow, cMed, cGain;
     float normSlow = 0.0f, normMed = 0.0f;
@@ -327,15 +334,21 @@ void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint8_t activeMask)
     if (h == NULL)
         return;
 
+    amount = hum_amount(h);
+    detune = hum_clampf(h->params.detuneCents, 0.0f, 30.0f) * amount;
+    dyn    = hum_clampf(h->params.dynamics, 0.0f, 1.0f) * amount;
+
     if (amount <= 1.0e-6f) {
         for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
             PL_HumanizeVoice* hv = &h->v[v];
+            hv->staticNorm     = 0.0f;
             hv->staticCents    = 0.0f;
             hv->driftSlow      = 0.0f;
             hv->driftMed       = 0.0f;
             hv->scoopPos       = 0.0f;
             hv->scoopVel       = 0.0f;
             hv->scoopActive    = 0;
+            hv->gainNormDb     = 0.0f;
             hv->gainTarget     = 1.0f;
             hv->gainCur        = 1.0f;
             hv->lastTotalCents = 0.0f;
@@ -371,31 +384,53 @@ void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint8_t activeMask)
             continue;
         }
 
+        /* Live-Skalierung des statischen Onset-Versatzes bei Amount-/Drift-Regelung. */
+        hv->staticCents = detune * hv->staticNorm;
+
         /* Zweistufiger 1/f-artiger Drift (lang + mittel). Die Gewichte 0.72
-         * und 0.31 ergeben zusammen ~0.45 * detune RMS bei std(u)=0.577. */
+         * und 0.31 ergeben zusammen ~0.45 * effDetune RMS bei std(u)=0.577. */
         hv->driftSlow += cSlow * (hum_rng_signed(hv) - hv->driftSlow);
         hv->driftMed  += cMed  * (hum_rng_signed(hv) - hv->driftMed);
         drift = detune * (0.72f * (hv->driftSlow * normSlow)
                           + 0.31f * (hv->driftMed * normMed));
         drift = hum_clampf(drift, -1.6f * detune, 1.6f * detune);
 
-        /* 2nd-Order-Scoop: halbimplizites Euler, stabil fuer die hier
-         * gewaehlten Frequenzen; harte Endbegrenzung gegen Ausreisser. */
+        /* 2nd-Order-Scoop: exakte analytische Fortschreibung der gedaempften
+         * Schwingung (x'' + 2*z*w*x' + w^2*x = 0). Unbedingt stabil und
+         * blockgroessen-invariant fuer beliebige dt (auch >= 512 Samples). */
         if (hv->scoopActive) {
             const float w = hv->scoopOmega;
-            const float z = hv->scoopZeta;
-            float acc = -w * w * hv->scoopPos - 2.0f * z * w * hv->scoopVel;
-            hv->scoopVel += acc * dt;
-            hv->scoopPos += hv->scoopVel * dt;
-            if (!isfinite(hv->scoopPos) || !isfinite(hv->scoopVel)) {
-                hv->scoopPos = 0.0f;
-                hv->scoopVel = 0.0f;
-            }
-            hv->scoopPos = hum_clampf(hv->scoopPos, -90.0f, 30.0f);
-            if (fabsf(hv->scoopPos) < 0.05f && fabsf(hv->scoopVel) < 1.0f) {
+            const float z = hum_clampf(hv->scoopZeta, 0.1f, 0.999f);
+            if (!(w > 0.0f) || !isfinite(w) || !isfinite(z)) {
                 hv->scoopPos = 0.0f;
                 hv->scoopVel = 0.0f;
                 hv->scoopActive = 0;
+            } else {
+                const float sigma = z * w;
+                const float wd    = w * sqrtf(1.0f - z * z);
+                const float decay = expf(-sigma * dt);
+                const float angle = wd * dt;
+                const float c     = cosf(angle);
+                const float s     = sinf(angle);
+                const float x0    = hv->scoopPos;
+                const float v0    = hv->scoopVel;
+                const float ratio = sigma / wd;
+                hv->scoopPos = decay * (x0 * (c + ratio * s) + (v0 / wd) * s);
+                hv->scoopVel = decay * (v0 * (c - ratio * s)
+                                        - ((w * w) / wd) * x0 * s);
+                if (!isfinite(hv->scoopPos) || !isfinite(hv->scoopVel)) {
+                    hv->scoopPos = 0.0f;
+                    hv->scoopVel = 0.0f;
+                    hv->scoopActive = 0;
+                } else {
+                    hv->scoopPos = hum_clampf(hv->scoopPos, -90.0f, 30.0f);
+                    if (fabsf(hv->scoopPos) < 0.05f
+                        && fabsf(hv->scoopVel) < 1.0f) {
+                        hv->scoopPos = 0.0f;
+                        hv->scoopVel = 0.0f;
+                        hv->scoopActive = 0;
+                    }
+                }
             }
         }
 
@@ -406,6 +441,7 @@ void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint8_t activeMask)
             if (fabsf(hv->gainCur - 1.0f) < 1.0e-4f)
                 hv->gainCur = 1.0f;
         } else {
+            hv->gainTarget = powf(10.0f, (hv->gainNormDb * dyn) / 20.0f);
             hv->gainCur += cGain * (hv->gainTarget - hv->gainCur);
             hv->gainCur = hum_clampf(hv->gainCur, 0.70f, 1.30f);
         }
@@ -529,7 +565,7 @@ void pl_humanize_get_telemetry(const PL_Humanize* h, float* outCents8,
     if (outCents8 == NULL || outDelayMs8 == NULL)
         return;
     for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
-        if (h == NULL) {
+        if (h == NULL || hum_amount(h) <= 1.0e-6f) {
             outCents8[v] = 0.0f;
             outDelayMs8[v] = 0.0f;
             continue;

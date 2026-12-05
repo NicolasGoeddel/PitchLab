@@ -308,6 +308,149 @@ static void test_hm5_gain_and_nan(void)
     pl_humanize_destroy(&h);
 }
 
+/* HM6: Onset-Scoop bleibt fuer grosse Blockgroessen stabil & block-invariant. */
+static void test_hm6_large_block_scoop_stability(void)
+{
+    static const int kBlocks[] = { 128, 256, 512, 1024, 2048, 4096 };
+    const int nBlocks = (int)(sizeof(kBlocks) / sizeof(kBlocks[0]));
+    int bi;
+
+    printf("HM6 - Scoop-Stabilitaet bei grossen Blockgroessen (128..4096)\n");
+    for (bi = 0; bi < nBlocks; ++bi) {
+        const int bs = kBlocks[bi];
+        PL_Humanize* h = pl_humanize_create();
+        PL_HumanizeParams p = params(1.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+        int trig, f;
+        int okBounds = 1, okSettle = 1;
+        const int steps300ms = (int)((0.300 * SR + (double)(bs - 1)) / (double)bs);
+
+        CHECK(h != NULL);
+        if (h == NULL)
+            continue;
+        CHECK(pl_humanize_prepare(h, SR) == 0);
+        pl_humanize_set_params(h, &p);
+
+        for (trig = 0; trig < 20; ++trig) {
+            pl_humanize_trigger_voice(h, 0);
+            for (f = 0; f < steps300ms; ++f) {
+                float c;
+                pl_humanize_tick_frame(h, bs, 0x01u);
+                c = pl_humanize_voice_semis(h, 0) * 100.0f;
+                if (!isfinite(c) || c < -66.0f || c > 8.0f)
+                    okBounds = 0;
+            }
+            if (fabsf(pl_humanize_voice_semis(h, 0) * 100.0f) > 0.25f)
+                okSettle = 0;
+        }
+        CHECK(okBounds);
+        CHECK(okSettle);
+        pl_humanize_destroy(&h);
+    }
+
+    /* Blockgroessen-Invarianz: 8 x 128 Samples == 1 x 1024 Samples. */
+    {
+        PL_Humanize* a = pl_humanize_create();
+        PL_Humanize* b = pl_humanize_create();
+        PL_HumanizeParams p = params(1.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+        int k;
+        float ca, cb;
+
+        CHECK(a != NULL && b != NULL);
+        if (a != NULL && b != NULL) {
+            CHECK(pl_humanize_prepare(a, SR) == 0);
+            CHECK(pl_humanize_prepare(b, SR) == 0);
+            pl_humanize_set_params(a, &p);
+            pl_humanize_set_params(b, &p);
+            pl_humanize_trigger_voice(a, 0);
+            pl_humanize_trigger_voice(b, 0);
+
+            for (k = 0; k < 8; ++k)
+                pl_humanize_tick_frame(a, 128, 0x01u);
+            pl_humanize_tick_frame(b, 1024, 0x01u);
+            ca = pl_humanize_voice_semis(a, 0) * 100.0f;
+            cb = pl_humanize_voice_semis(b, 0) * 100.0f;
+            printf("  INFO: 8x128=%.4f ct vs 1x1024=%.4f ct\n",
+                   (double)ca, (double)cb);
+            CHECK(fabsf(ca - cb) < 0.05f);
+        }
+        pl_humanize_destroy(&a);
+        pl_humanize_destroy(&b);
+    }
+}
+
+/* HM7: Master-Amount skaliert Timing, Drift, Scoop, Dynamics & Telemetrie. */
+static void test_hm7_amount_master_scaling(void)
+{
+    PL_Humanize* h01 = pl_humanize_create();
+    PL_Humanize* h50 = pl_humanize_create();
+    PL_Humanize* h100 = pl_humanize_create();
+    PL_HumanizeParams p01  = params(0.01f, 20.0f, 20.0f, 1.0f, 1.0f);
+    PL_HumanizeParams p50  = params(0.50f, 20.0f, 20.0f, 1.0f, 1.0f);
+    PL_HumanizeParams p100 = params(1.00f, 20.0f, 20.0f, 1.0f, 1.0f);
+    float c01[PL_HUMANIZE_MAX_VOICES], d01[PL_HUMANIZE_MAX_VOICES];
+    float c50[PL_HUMANIZE_MAX_VOICES], d50[PL_HUMANIZE_MAX_VOICES];
+    float c100[PL_HUMANIZE_MAX_VOICES], d100[PL_HUMANIZE_MAX_VOICES];
+    float maxAbsCents01 = 0.0f;
+    float maxGainDev01 = 0.0f;
+    int f;
+
+    printf("HM7 - Master-Amount-Skalierung (1%% / 50%% / 100%% + Bypass-Telemetrie)\n");
+    CHECK(h01 != NULL && h50 != NULL && h100 != NULL);
+    if (h01 == NULL || h50 == NULL || h100 == NULL) {
+        pl_humanize_destroy(&h01);
+        pl_humanize_destroy(&h50);
+        pl_humanize_destroy(&h100);
+        return;
+    }
+
+    CHECK(pl_humanize_prepare(h01, SR) == 0);
+    CHECK(pl_humanize_prepare(h50, SR) == 0);
+    CHECK(pl_humanize_prepare(h100, SR) == 0);
+    pl_humanize_set_params(h01, &p01);
+    pl_humanize_set_params(h50, &p50);
+    pl_humanize_set_params(h100, &p100);
+
+    pl_humanize_trigger_voice(h01, 1);
+    pl_humanize_trigger_voice(h50, 1);
+    pl_humanize_trigger_voice(h100, 1);
+
+    pl_humanize_get_telemetry(h01, c01, d01);
+    pl_humanize_get_telemetry(h50, c50, d50);
+    pl_humanize_get_telemetry(h100, c100, d100);
+
+    /* 50 % halbiert Start-Scoop/Static und Delay gegenueber 100 %. */
+    CHECK(fabsf(c50[1] - 0.5f * c100[1]) < 0.05f);
+    CHECK(fabsf(d50[1] - 0.5f * d100[1]) < 0.05f);
+    CHECK(d01[1] <= 0.25f);
+
+    /* Bei 1 % Amount und 512-Sample-Bloecken bleiben Pitch & Gain winzig. */
+    for (f = 0; f < 60; ++f) {
+        float c, gd;
+        pl_humanize_tick_frame(h01, 512, 0x02u);
+        c = fabsf(pl_humanize_voice_semis(h01, 1) * 100.0f);
+        gd = fabsf(pl_humanize_voice_gain(h01, 1) - 1.0f);
+        if (c > maxAbsCents01)
+            maxAbsCents01 = c;
+        if (gd > maxGainDev01)
+            maxGainDev01 = gd;
+    }
+    printf("  INFO: amount=1%% maxCents=%.3f ct maxGainDev=%.5f delay=%.3f ms\n",
+           (double)maxAbsCents01, (double)maxGainDev01, (double)d01[1]);
+    CHECK(maxAbsCents01 < 1.2f);
+    CHECK(maxGainDev01 < 0.005f);
+
+    /* Bypass-Telemetrie liefert sofort 0, auch ohne weiteren Tick. */
+    p100.amount = 0.0f;
+    pl_humanize_set_params(h100, &p100);
+    pl_humanize_get_telemetry(h100, c100, d100);
+    CHECK(c100[1] == 0.0f);
+    CHECK(d100[1] == 0.0f);
+
+    pl_humanize_destroy(&h01);
+    pl_humanize_destroy(&h50);
+    pl_humanize_destroy(&h100);
+}
+
 int main(void)
 {
     printf("humanize_test: Start\n");
@@ -316,7 +459,9 @@ int main(void)
     test_hm3_timing_and_crossfade();
     test_hm4_scoop_and_drift();
     test_hm5_gain_and_nan();
+    test_hm6_large_block_scoop_stability();
+    test_hm7_amount_master_scaling();
     printf("%s (%d Fehler)\n",
-           (g_failures == 0) ? "HM1..HM5 BESTANDEN" : "FEHLER", g_failures);
+           (g_failures == 0) ? "HM1..HM7 BESTANDEN" : "FEHLER", g_failures);
     return (g_failures == 0) ? 0 : 1;
 }
