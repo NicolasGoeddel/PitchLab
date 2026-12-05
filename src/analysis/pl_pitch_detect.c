@@ -67,6 +67,10 @@
 #define PL_TAU_FAST_SEC        ( 0.008 ) /* adaptiv bei grossen Spruengen */
 #define PL_TAU_BEND_SEC        ( 0.015 ) /* Bend-Pfad (Vibrato erhalten)   */
 #define PL_LARGE_JUMP_OCT      ( 0.1 )   /* ab hier schnelle Glaettung     */
+/* WP-93b: Verhaeltnis H1/Hm, unter dem ein tieferer Kandidat als
+ * Fry-Subharmonik (schwacher Grundton) gilt. Gemessen: echte tiefe
+ * Bass-/Vokaltoene >= 0.41 (E-Bass) bzw. >= 2.16 (Vokale), VFOO-Fry < 0.42. */
+#define PL_FRY_MAG_RATIO       ( 0.42 )
 
 struct PL_PitchDetector {
     /* Konfiguration */
@@ -1544,8 +1548,65 @@ static void pl_analyse_frame(PL_PitchDetector* d)
          * gilt als unvoiced (letzter gueltiger Wert wird gehalten), statt auf die
          * Grenze geklemmt zu werden. */
         if (voiced) {
+            /* WP-93b: Fry-Subharmonik unter Pitch Min ist kein unvoiced.
+             * Traegt der m-fache Wert die Energie (Fry) oder liegt er auf der
+             * stabilen Tonhoehe, wird der Kandidat angehoben. Ein echter
+             * 50-Hz-Ton/Saegezahn (H1/H2 ~ 1..2) bleibt unvoiced. */
+            if (lo > 0.0 && cand < lo) {
+                int m, rescued = 0;
+                for (m = 2; m <= 4 && !rescued; m++) {
+                    const double fUp = cand * (double)m;
+                    if (fUp < lo || (hi > 0.0 && fUp > hi))
+                        continue;
+                    {
+                        const double magF1 = pl_goertzel_mag(d->work, d->winLong,
+                                                             d->fsDec, cand);
+                        const double magFm = pl_goertzel_mag(d->work, d->winLong,
+                                                             d->fsDec, fUp);
+                        int take = (magF1 < PL_FRY_MAG_RATIO
+                                            * (magFm + 1.0e-12));
+                        if (!take && d->stableValid && haveLong) {
+                            const int tauUp = (int)(d->fsDec / fUp + 0.5);
+                            if (tauUp >= d->tauMin && tauUp <= d->tauMaxLong
+                                && fabs(12.0 * pl_log2(fUp / d->stableF0)) < 4.5
+                                && d->cmndf[tauUp] < 0.40)
+                                take = 1;
+                        }
+                        if (take) {
+                            cand = fUp;
+                            d->octPending = 0;
+                            rescued = 1;
+                        }
+                    }
+                }
+            }
             if ((lo > 0.0 && cand < lo) || (hi > 0.0 && cand > hi))
                 voiced = 0;
+        }
+
+        /* WP-93b: zustandslose Fry-Rettung bei tiefen Attack-/Halte-
+         * Kandidaten (< 105 Hz). Ein echter Bass/Vokal traegt seinen Grundton
+         * (H1/H2 > 0.41, oddR > 0.82); Fry hat fast nur den Oberton. */
+        if (voiced && cand < 105.0) {
+            const double H1 = pl_goertzel_mag(d->work, d->winLong, d->fsDec, cand);
+            const double H2 = pl_goertzel_mag(d->work, d->winLong, d->fsDec,
+                                              2.0 * cand);
+            const double H3 = pl_goertzel_mag(d->work, d->winLong, d->fsDec,
+                                              3.0 * cand);
+            const double h1h2 = H1 / (H2 + 1.0e-12);
+            const double oddR = hypot(H1, H3) / (H2 + 1.0e-12);
+            if (h1h2 < 0.35 && oddR < 0.72) {
+                double fUp = 0.0;
+                if (cand < 65.0 && H3 > H2 && 3.0 * cand <= hi
+                    && (lo <= 0.0 || 3.0 * cand >= lo))
+                    fUp = 3.0 * cand;
+                else if (2.0 * cand <= hi && (lo <= 0.0 || 2.0 * cand >= lo))
+                    fUp = 2.0 * cand;
+                if (fUp > 0.0) {
+                    cand = fUp;
+                    d->octPending = 0;
+                }
+            }
         }
     }
 
@@ -1600,18 +1661,30 @@ static void pl_analyse_frame(PL_PitchDetector* d)
          * Energie auf seiner eigenen Grundfrequenz (H1/H2 < 0.42), waehrend
          * ein echter Oktavschritt oder eine tiefe Bass-Note den Grundton
          * deutlich traegt (H1/H2 > 1.5). Der Fry wird daher auf der
-         * gesungenen Tonhoehe gehalten statt als Notenwechsel verbucht. */
+         * gesungenen Tonhoehe gehalten statt als Notenwechsel verbucht.
+         * WP-93b: gilt fuer 25..120 Hz und -1/-2/-3 Oktaven (Vocal Fry kann
+         * die Periode verdoppeln, verdreifachen oder vervierfachen); unter
+         * 100 Hz wird das lange Fenster fuer saubere Bins benutzt. */
         if (d->stableValid) {
             const double rmsRatioFry = (d->rmsSlow > 0.0)
                                      ? (rmsShort / d->rmsSlow) : 0.0;
-            if (cand >= 60.0 && rmsRatioFry < 1.5) {
+            if (cand >= PL_F_MIN_HZ * 0.9 && rmsRatioFry < 1.5) {
                 const double jumpCents = 1200.0 * pl_log2(cand / d->stableF0);
-                if (jumpCents > -1450.0 && jumpCents < -950.0) {
-                    const double magF1 = pl_goertzel_mag(ws, d->win, d->fsDec, cand);
-                    const double magF2 = pl_goertzel_mag(ws, d->win, d->fsDec,
-                                                         2.0 * cand);
-                    if (magF1 / (magF2 + 1.0e-12) < 0.42) {
-                        cand *= 2.0;
+                int fryM = 0;
+                if (jumpCents > -1450.0 && jumpCents < -950.0)
+                    fryM = 2;
+                else if (jumpCents > -2100.0 && jumpCents < -1700.0)
+                    fryM = 3;
+                else if (jumpCents > -2600.0 && jumpCents < -2200.0)
+                    fryM = 4;
+                if (fryM != 0) {
+                    const float* gx = (cand < 100.0) ? d->work : ws;
+                    const int gn = (cand < 100.0) ? d->winLong : d->win;
+                    const double magF1 = pl_goertzel_mag(gx, gn, d->fsDec, cand);
+                    const double magFm = pl_goertzel_mag(gx, gn, d->fsDec,
+                                                         cand * (double)fryM);
+                    if (magF1 < PL_FRY_MAG_RATIO * (magFm + 1.0e-12)) {
+                        cand *= (double)fryM;
                         d->octPending = 0;
                     }
                 }

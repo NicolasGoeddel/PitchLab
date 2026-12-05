@@ -1161,7 +1161,8 @@ add_test(NAME high_pitch COMMAND pl_high_pitch_test)
 # WP-93: Oktav-Stabilitaet, rein synthetisch (keine datasets/). OS1 gehaltene
 # E4/C4 mit Obertoenen bei Pitch Max 4000, OS2 Konsonanten-Burst mitten in der
 # Phrase, OS3 H2-dominanter Vokal, OS4 kuenstlerischer Vocal Fry vs. echter
-# Oktavschritt, OS5 RT-Guard. Label core (siehe unten).
+# Oktavschritt, OS6 Pitch-Min-Fry/50-Hz-Abgrenzung, OS7 Perioden-3/4-Fry,
+# OS8 Fry-Attack/Post-Pause-Spike, OS5 RT-Guard. Label core (siehe unten).
 add_executable(pl_pitch_octave_stability_test pitch_octave_stability_test.c)
 target_link_libraries(pl_pitch_octave_stability_test PRIVATE pl_analysis m)
 target_compile_options(pl_pitch_octave_stability_test PRIVATE -Wall -Wextra)
