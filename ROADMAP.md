@@ -1210,7 +1210,8 @@ durch, statt zeitlich verschmiert zu werden.
   - **Harmonische Vielfache statt nur einer Oktave:** Zwei-, Drei-, Vierfach-Sprünge werden 4 (Oktave) bzw. 5 Frames (Duodezim/Doppeloktave) gehalten; Legato-Plick bleibt ausgenommen.
   - **Vocal-Fry-Schutz:** Ein Sprung ~eine Oktave abwärts wird nur akzeptiert, wenn der tiefere Kandidat echten Grundton trägt (`H1/H2 >= 0,42`); Periodenverdopplung (`H1/H2 ~ 0,30`) bleibt auf der gesungenen Tonhöhe.
 - **Verworfene Ablations-Tracks (dokumentiert):** `tau0/2`-Erweiterung über 100 Hz (viele neue Sprünge: LOW `jump0` 52 → 79), `win`/`winLong`-Neuverhandlung (mehr Aussetzer), `winUltra`-Verschärfung (nur Einzelfall-Gewinn, `Bah Staccato Legato` `out` 6 → 14), 5-Frame-Bestätigung für reine Oktaven (`package_d` D11b 220→440: 82,7 ms > 80 ms).
-- **Gate (Release):** `ctest -L core` nur mit den vorbestehenden Altlasten (`psync_mod`, `psola_shift`, `psola_mix`, `package_e`); `bass_tracking` (BT3), `package_d` (D11b 77,3 ms), `detection`, `deep_pitch`, `high_pitch`, `offline_render`, `instance_render` grün; neuer `pitch_octave_stability` OS1–OS5 grün; ASan/TSan ohne neue Fehler (gleiche Menge wie auf `main`).
+- **Gate (Release):** `ctest -L core` nur mit den vorbestehenden Altlasten (`psync_mod`, `psola_shift`, `psola_mix`, `package_e`); `bass_tracking` (BT3, BT9), `package_d` (D11b 77,3 ms), `detection`, `deep_pitch`, `high_pitch`, `offline_render`, `instance_render` grün; neuer `pitch_octave_stability` OS1–OS8 (13/13) grün; ASan/TSan ohne neue Fehler (gleiche Menge wie auf `main`).
+- **Nachtrag WP-93b (`07fda7e`, 2026-12-05):** Subharmonik-Rettung unter `Pitch Min` (Track G: `110 Hz + Fry` bei `min = 61 Hz` bleibt stimmhaft auf `110 Hz`, echte `50-Hz`-Signale bleiben `unvoiced`), Erweiterung des Fry-Guards auf `25…120 Hz` und `−1/−2/−3` Oktaven mit `winLong`-Goertzel (Track H) sowie zustandslose Fry-Rettung `< 105 Hz` bei `H1/H2 < 0,35 && oddR < 0,72` (Track I2); Tracks I1/J nach Ablation verworfen. Tests erweitert auf OS6–OS8 (`pitch_octave_stability` 13/13 grün). Offene Randpunkte (`Pure Vocal Fry` häufiger oberton-stimmhaft, optionales Vocal-Fry-vs.-E-Bass-Profil) in `OPEN_TOPICS.md` überführt.
 
 ## 5. Feature-Fahrplan
 
@@ -1415,4 +1416,4 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-90b | Pitch-adaptiver Cepstrum-Lifter & O(N)-Max-Filter für hohe Stimmen | ✅️ | `pl_formant`, `sparta_pitch_shift`, `pl_poly_engine`, `DpfVizStage` |
 | WP-91 | Scale-Glide-Schlenker-Fix & Pitch-Min/Max-UI-Markierungen | ✅️ | `pl_harmony`, `DpfVizStage` |
 | WP-92 | Wet-Bus Choir Tone (Shelf-EQ) & Glide-Fix / Polyphones Portamento | ✅️ | `pl_mix`, `pl_voice_pool`, `pl_params`, DPF-UI |
-| WP-93 | Pitch-Erkennung: Oktav-Stabilität & künstlerische Vocal-Fry-Immunität | ✅️ | `pl_pitch_detect`, WP-62, WP-86 |
+| WP-93 | Pitch-Erkennung: Oktav-Stabilität & künstlerische Vocal-Fry-Immunität (inkl. WP-93b ✅️) | ✅️ | `pl_pitch_detect`, WP-62, WP-86 |

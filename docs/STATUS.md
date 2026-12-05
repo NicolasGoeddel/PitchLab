@@ -74,6 +74,32 @@ braucht mit der Vier-Frame-Oktavbestätigung 82,8 ms (Baseline 77,5 ms;
   Debug/-O1 sowie die Altlasten); **keine neuen** Sanitizer-Befunde, keine
   Race-/Speicherfehler im neuen Pfad.
 
+### Nachtrag WP-93b — Subharmonik-Rettung unter `Pitch Min` & Mehrfach-Fry (2026-12-05) ✅️
+
+Umgesetzt gemäß [`PLAN_WP93B_FRY_AND_RANGE_HARDENING.md`](PLAN_WP93B_FRY_AND_RANGE_HARDENING.md)
+auf `feat/package-wp93-pitch-octave-stability` (`07fda7e`), verifiziert gegen die
+drei neuen Aufnahmen (`Nicolas Vocal Fry On Off 2/3.wav`, `Nicolas Vocal Fry on attacks.wav`).
+
+- **Wirkung:** Fällt ein gesungener Ton durch künstlerischen Vocal Fry mit seiner
+  Subharmonik unter `Pitch Min` (z. B. `110 Hz + 55 Hz Fry` bei `Pitch Min = 61 Hz`),
+  bricht die Erkennung nicht mehr in `unvoiced` weg, sondern hebt den Kandidaten
+  zurück auf den gesungenen Grundton. Auch Periodenverdreifachung/-vervierfachung
+  (`−2/−3` Oktaven ab `25 Hz`) sowie Fry-Onsets `< 105 Hz` bleiben auf der
+  gesungenen Tonhöhe. Echte tiefe Töne (E-Bass, `50-Hz`-Sägezahn unter `61 Hz`)
+  bleiben unberührt.
+- **Mechanik:** Track G (Subharmonik-Rettung unter `minHz` via `H1/Hm < 0,42`
+  bzw. stabilem `cmndf`), Track H (Fry-Guard auf `25…120 Hz` und `−1/−2/−3`
+  Oktaven mit `winLong`-Goertzel `< 100 Hz`), Track I2 (zustandslose Fry-Rettung
+  `< 105 Hz` bei `H1/H2 < 0,35 && oddR < 0,72`). Verworfene Tracks aus Ablation:
+  `I1` (`BT2`-Legato 160 ms > 120 ms), `J` (kein Gewinn, bremst Onsets).
+- **Trade-offs (bewusst):** `Pure Vocal Fry` wird häufiger stimmhaft gemeldet
+  (`unvoiced` 80,8 % → 39,3 %), weil der Shifter eine definierte Oberton-Tonhöhe
+  braucht; `E-Bass A2→A1` steigt von 76 ms auf 119 ms (weiter `< 150 ms`).
+- **Verifikation:** `pitch_octave_stability` erweitert auf OS1–OS8 (**13/13 PASS**);
+  `build-core` (`ctest -L core`): 93/97 grün (ausschließlich die 4 Altlasten
+  `psync_mod`, `psola_shift`, `psola_mix`, `package_e`, 7 optionale Targets
+  übersprungen).
+
 ## WP-92 — Wet-Bus Choir Tone (Shelf-EQ) & Polyphones Portamento (2026-12-04) ✅️
 
 Umgesetzt gemäß [`PLAN_WP92_CHOIR_TONE_AND_POLY_PORTAMENTO.md`](PLAN_WP92_CHOIR_TONE_AND_POLY_PORTAMENTO.md)
