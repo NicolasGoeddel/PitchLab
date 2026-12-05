@@ -1,12 +1,78 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-12-04
+**Datum:** 2026-12-05
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
 
 ---
+
+## WP-93 — Pitch-Erkennung: Oktav-Stabilität & künstlerische Vocal-Fry-Immunität (2026-12-05) ✅️
+
+Umgesetzt gemäß [`PLAN_WP93_PITCH_OCTAVE_STABILITY.md`](PLAN_WP93_PITCH_OCTAVE_STABILITY.md)
+auf `feat/package-wp93-pitch-octave-stability`. Keine neuen Host-Parameter
+(weiterhin 59; `pl_params`, `PARAMETERS.md`, `params_golden.txt` unverändert).
+
+**Was sich beim Hören/Bedienen ändert:** Gehaltene Töne und Konsonanten
+springen nicht mehr sporadisch eine Oktave (oder Duodezim) daneben — weder bei
+`Pitch Max = 1200 Hz` noch bei angehobenem `Pitch Max` bis 4000 Hz. Ein
+künstlerischer Vocal Fry auf einem gesungenen Ton bleibt auf der gesungenen
+Tonhöhe, statt als Notenwechsel eine Oktave tiefer verbucht zu werden; ein
+echter Oktavschritt nach unten folgt weiterhin. Sehr hohe Pfeif- und
+Gesangstöne werden bei `Pitch Max > 1200 Hz` nicht mehr von einem falschen
+Hochton-Kandidaten verdrängt.
+
+**Mechanik (kurz):**
+1. Der Analyse-Tiefpass des 12-kHz-Pfads wird bei `PL_F_MAX_HZ` gekappt; der
+   Pfad erkennt dort ohnehin nichts, das weitere Öffnen ließ nur Obertöne zu.
+2. Der Hochton-Pfad übernimmt einen bereits sicher getroffenen 12-kHz-Vokal
+   nur noch bei echter Alias-Lage (oder im Pfeif-Ausklang).
+3. Ein deutlich saubereres `2·tau0`-Tal gilt ab 60 Hz als H2-dominanter Vokal
+   (`f0` statt `2·f0`); E-Bass bleibt darunter unangetastet.
+4. Kurze stimmlose Lücken (1–6 Frames) setzen den Phrasenzustand nicht mehr
+   zurück (kein Onset, Oktavschutz bleibt aktiv).
+5. Oktav-/Duodezim-/Doppeloktav-Sprünge werden 4 bzw. 5 Frames gehalten,
+   bevor sie als Notenwechsel gelten.
+6. Ein Abwärtssprung um ~eine Oktave bleibt auf der alten Tonhöhe, wenn der
+   tiefere Kandidat kaum Grundton trägt (`H1/H2 < 0,42`, Vocal Fry).
+
+**Messung `tmp/wp93_ablate` (Ablation, 2026-12-05, `61…1200 Hz` bzw. `25…4000 Hz`):**
+
+| Variante | LOW jump0 | LOW jumpGap | LOW drops1-3 | LOW out | HIGH jump0 | HIGH out | Fry-Hold | OS3 bad | BT3 err |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Baseline | 52 | 16 | 50 | 371 | 157 | 806 | 59,4 % | 243 | 0 |
+| +A | 52 | 16 | 50 | 371 | 59 | 440 | 59,4 % | 243 | 0 |
+| +B1 (verworfen) | 79 | 21 | 54 | 519 | 133 | 745 | 59,6 % | 243 | 0 |
+| +B2a (verworfen, Bass) | 60 | 16 | 50 | 418 | 157 | 783 | 59,2 % | 0 | 203 |
+| +C2 (verworfen) | 44 | 14 | 77 | 318 | 153 | 767 | 59,4 % | 243 | 0 |
+| +D | 54 | 7 | 50 | 365 | 157 | 808 | 59,4 % | 243 | 0 |
+| +E1 (verworfen) | 50 | 17 | 54 | 348 | 156 | 806 | 59,4 % | 243 | 0 |
+| +E2 | 34 | 16 | 51 | 324 | 90 | 683 | 59,4 % | 243 | 0 |
+| +F | 33 | 16 | 50 | 322 | 44 | 282 | 100 % | 243 | 0 |
+| **Final (A+B2f+D+E2+F)** | **22** | **8** | **51** | **299** | **25** | **197** | **100 %** | **0** | **0** |
+
+Bei `minHz = 25 Hz` (dieselben Dateien): `jump0` 58 → 27, `jumpGap` 20 → 10,
+`drops1-3` 56 → 57, `out` 409 → 330; `voiced` unverändert 84,5 %.
+Synthetisch unverändert: D1 ±0,05 ct, D2 0/2240 Oktavfehler, V1–V5 ±0,01 ct,
+BT1/BT3/BT2 0 Fehler, HP3/HP5/HP6 0 Hochton-Sprünge. Trade-off: 220→440
+braucht mit der Vier-Frame-Oktavbestätigung 82,8 ms (Baseline 77,5 ms;
+`package_d` D11b misst 77,3 ms ≤ 80 ms), `Bah Staccato Legato` `out` 6 → 19
+(Fry-Schutz hält wenige Attack-Frames), `drops1-3` 50 → 51 bzw. 12 → 14.
+
+**Verifikation (Release, 2026-12-05):**
+- `cmake -S . -B build-core -DPL_WITH_JUCE=OFF` + `ctest -L core`: neuer
+  `pitch_octave_stability` (OS1–OS5) **PASS**, `detection`, `deep_pitch`,
+  `bass_tracking`, `high_pitch`, `package_d`, `analysis_load`,
+  `offline_render`, `instance_render` **PASS**. Offen bleiben ausschließlich
+  die vorbestehenden Altlasten `psync_mod`, `psola_shift`, `psola_mix`,
+  `package_e`.
+- `make test`: identische Fehlermenge (nur die vier Altlasten), `offline_render`
+  und `instance_render` 100 %.
+- ASan/UBSan (`-O1`, `PL_RT_CHECK=OFF`) und TSan (`PL_RACE_STRESS=1`):
+  exakt dieselben Fehlschläge wie auf `main` (golden-hash-abhängige Tests unter
+  Debug/-O1 sowie die Altlasten); **keine neuen** Sanitizer-Befunde, keine
+  Race-/Speicherfehler im neuen Pfad.
 
 ## WP-92 — Wet-Bus Choir Tone (Shelf-EQ) & Polyphones Portamento (2026-12-04) ✅️
 

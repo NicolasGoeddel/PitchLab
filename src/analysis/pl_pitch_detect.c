@@ -169,6 +169,7 @@ struct PL_PitchDetector {
     int    octPending;
     int    highPending;    /* WP-86: 2-Frame-Bestaetigung nach tiefem Gesang */
     int    prevVoiced;     /* Voiced-Zustand des VORHERIGEN Analyse-Frames */
+    int    unvoicedRun;    /* WP-93: Anzahl zusammenhaengender unvoiced-Frames */
 
     /* Diagnose-Zaehler des Analysepfads (allokationsfrei, atomar). */
     PL_ATOMIC_ULL framesTotal;
@@ -587,6 +588,7 @@ void pl_pitch_detect_reset(PL_PitchDetector* d)
     d->octPending = 0;
     d->highPending = 0;
     d->prevVoiced = 0;
+    d->unvoicedRun = 0;
     memset(d->medHist, 0, sizeof(d->medHist));
 
     memset(&d->last, 0, sizeof(d->last));
@@ -949,19 +951,34 @@ static void pl_analyse_window(PL_PitchDetector* d,
                                           && (fabs(12.0 * pl_log2(fHalf / prevF0)) < 4.5);
                         cm2 = pl_cmndf_interp_min(d->cmndf, tau2, tauMin, tauMax);
                         if (aboveMin
-                            && cm2 < (nearPrev ? 0.24 : thr)
-                            && cm2 < cm0Cur * (nearPrev ? 1.6 : 1.15)) {
+                            && (cm2 < 0.08 || cm2 < (nearPrev ? 0.24 : thr))) {
                             const double magH1 = pl_goertzel_mag(w, W, d->fsDec, fHalf);
                             const double magH2 = pl_goertzel_mag(w, W, d->fsDec, fCand);
                             const double magH3 = pl_goertzel_mag(w, W, d->fsDec, 3.0 * fHalf);
                             const double oddRatio = hypot(magH1, magH3) / (magH2 + 1.0e-12);
-                            if (nearPrev) {
-                                if (oddRatio >= 0.055)
-                                    tau0 = tau2;
-                            } else {
-                                if (cm2 < thr && cm2 <= cm0Cur * 1.10 && oddRatio >= 0.25)
-                                    tau0 = tau2;
-                            }
+                            int takeHalfPeriod = 0;
+                            /* WP-93: Ist das 2*tau0-Tal deutlich sauberer als
+                             * das tau0-Tal und traegt der tiefere Kandidat
+                             * echte Energie auf f/2 (oddRatio weit ueber dem
+                             * Raster-Rauschboden ~0.001), dann ist tau0 die
+                             * halbe Periode eines H2-dominanten Vokals
+                             * (z. B. F1 auf 2*f0). Erst ab 60 Hz, damit der
+                             * E-Bass (B0/E1/A1 = 30,9/41,2/55 Hz), dessen
+                             * Obertoene ebenfalls bei 2*tau0 ein sauberes Tal
+                             * bilden, unangetastet bleibt. */
+                            if (fHalf >= 60.0
+                                && cm2 < 0.5 * cm0Cur && cm2 < 0.08
+                                && oddRatio >= 0.025)
+                                takeHalfPeriod = 1;
+                            else if (cm2 < (nearPrev ? 0.24 : thr)
+                                     && cm2 < cm0Cur * (nearPrev ? 1.6 : 1.15)
+                                     && ((nearPrev && oddRatio >= 0.055)
+                                         || (!nearPrev && cm2 < thr
+                                             && cm2 <= cm0Cur * 1.10
+                                             && oddRatio >= 0.25)))
+                                takeHalfPeriod = 1;
+                            if (takeHalfPeriod)
+                                tau0 = tau2;
                         }
                     }
                 }
@@ -1253,6 +1270,8 @@ static void pl_analyse_frame(PL_PitchDetector* d)
         /* Glaettungszustand bleibt erhalten (wie im regulaeren unvoiced-Zweig). */
         d->highPending = 0;
         d->prevVoiced = 0;
+        if (d->unvoicedRun < 1000000)
+            d->unvoicedRun++;
         return;
     }
 
@@ -1478,9 +1497,26 @@ static void pl_analyse_frame(PL_PitchDetector* d)
                     d->highPending = 0;
                     /* Der tiefere 12-kHz-Kandidat ist bei < 6 % Energie
                      * unterhalb 0,72*f0H physikalisch eine falsche
-                     * Subharmonische (C6 -> C5 bei halbzahliger Periode). */
-                    if (subRatio < 0.06 && cH >= 0.88)
-                        takeHigh = 1;
+                     * Subharmonische (C6 -> C5 bei halbzahliger Periode).
+                     * WP-93: Ein bereits sicher getroffener 12-kHz-Vokal
+                     * (Konfidenz 0,95..0,998) darf dafuer nicht durch einen
+                     * hoeheren Kandidaten ersetzt werden; echte Aliase haben
+                     * praktisch keine Energie unter 0,72*f0H (< 2,5 %). */
+                    {
+                        const int genuineAlias =
+                            (subRatio < 0.025 && cH >= 0.90)
+                            || (confidence < 0.90 && subRatio < 0.06
+                                && cH >= 0.88);
+                        /* Pfeif-Ausklang: der Hochton-Pfad haelt den bereits
+                         * getrackten Ton, waehrend der 12-kHz-Pfad noch die
+                         * f0/2-Alias meldet. */
+                        const int whistleTail = d->stableValid
+                            && d->stableF0 > PL_F_MAX_HZ * 0.95
+                            && fabs(12.0 * pl_log2(f0H / d->stableF0)) < 3.0
+                            && cH >= 0.78 && subRatio < 0.18;
+                        if (genuineAlias || whistleTail)
+                            takeHigh = 1;
+                    }
                 } else {
                     d->highPending = 0;
                 }
@@ -1525,8 +1561,15 @@ static void pl_analyse_frame(PL_PitchDetector* d)
          * ein echter Pluck-Onset im Legato (RMS-Sprung >= 1.85x + Tonhoehensprung).
          * Median- und Oktav-Historie werden zurueckgesetzt und der Wert ohne
          * Kontinuitaets-/Glaettungsverzoegerung uebernommen. */
-        const int rising = !d->prevVoiced;
+        int rising = !d->prevVoiced;
         int pluckOnset = 0;
+
+        /* WP-93: Kurze unvoiced-Luecken (1..6 Frames, ~32 ms durch Atem oder
+         * einen Konsonanten) sind kein Phrasenende. Der Zustand (stabile f0,
+         * Median-Historie) bleibt lebendig, und es wird kein Onset gesetzt,
+         * damit die Oktav-Sicherung der Engine nicht umgangen wird. */
+        if (rising && d->stableValid && d->unvoicedRun < 6)
+            rising = 0;
 
         if (!rising && d->stableValid && d->rmsSlow > 0.0) {
             double rmsRatio = rmsShort / d->rmsSlow;
@@ -1552,20 +1595,56 @@ static void pl_analyse_frame(PL_PitchDetector* d)
         }
         d->last.onset = (rising || pluckOnset) ? 1 : 0;
 
-        /* Oktav-Kontinuitaetspruefung: bei einem Sprung von ~1 Oktave wird
-           der kontinuitaetsnahe Kandidat verwendet, sofern der Sprung nicht
-           3 Frames lang anhaelt (dann ist er echt, z.B. Notenwechsel). */
+        /* WP-93: Kuenstlerischer Vocal Fry (Periodenverdopplung) auf einem
+         * gehaltenen Ton. Der scheinbar eine Oktave tiefere Kandidat hat kaum
+         * Energie auf seiner eigenen Grundfrequenz (H1/H2 < 0.42), waehrend
+         * ein echter Oktavschritt oder eine tiefe Bass-Note den Grundton
+         * deutlich traegt (H1/H2 > 1.5). Der Fry wird daher auf der
+         * gesungenen Tonhoehe gehalten statt als Notenwechsel verbucht. */
         if (d->stableValid) {
-            double cents = 1200.0 * pl_log2(cand / d->stableF0);
-            if (fabs(cents) > 950.0 && fabs(cents) < 1450.0) {
-                if (++d->octPending < 3) {
-                    if (cents > 0.0) cand *= 0.5;
-                    else             cand *= 2.0;
+            const double rmsRatioFry = (d->rmsSlow > 0.0)
+                                     ? (rmsShort / d->rmsSlow) : 0.0;
+            if (cand >= 60.0 && rmsRatioFry < 1.5) {
+                const double jumpCents = 1200.0 * pl_log2(cand / d->stableF0);
+                if (jumpCents > -1450.0 && jumpCents < -950.0) {
+                    const double magF1 = pl_goertzel_mag(ws, d->win, d->fsDec, cand);
+                    const double magF2 = pl_goertzel_mag(ws, d->win, d->fsDec,
+                                                         2.0 * cand);
+                    if (magF1 / (magF2 + 1.0e-12) < 0.42) {
+                        cand *= 2.0;
+                        d->octPending = 0;
+                    }
+                }
+            }
+        }
+
+        /* Oktav-Kontinuitaetspruefung (WP-93 erweitert): ein Sprung auf das
+         * Zwei-, Drei- oder Vierfache (bzw. den Kehrwert) wird 4 bzw. 5 Frames
+         * (~21..27 ms) gehalten, sofern er nicht als Legato-Plick bestaetigt ist.
+         * Das faengt Oktav- und Duodezim-Fehllocks auf Konsonanten und
+         * Ausklang-Tails ab; ein echter Notenwechsel setzt sich danach durch
+         * und uebernimmt den Glaettungszustand (keine Oszillation). */
+        if (d->stableValid) {
+            const double ratio = cand / d->stableF0;
+            const double inv   = (ratio > 1.0e-9) ? (1.0 / ratio) : 0.0;
+            int mult = 0;
+            if (ratio > 1.9 && ratio < 2.1)         mult = 2;
+            else if (ratio > 2.7 && ratio < 3.3)    mult = 3;
+            else if (ratio > 3.6 && ratio < 4.4)    mult = 4;
+            else if (inv > 1.9 && inv < 2.1)        mult = -2;
+            else if (inv > 2.7 && inv < 3.3)        mult = -3;
+            else if (inv > 3.6 && inv < 4.4)        mult = -4;
+
+            if (mult != 0 && !pluckOnset) {
+                /* Reine Oktaven brauchen 4 Frames (~21 ms); Duodezim- und
+                 * Doppeloktav-Spruenge 5 Frames, damit ein echter Oktav-
+                 * wechsel (220 -> 440 Hz) unter 80 ms bleibt. */
+                const int needFrames = (mult == 2 || mult == -2) ? 4 : 5;
+                if (++d->octPending < needFrames) {
+                    if (mult > 0) cand /= (double)mult;
+                    else          cand *= (double)(-mult);
                 } else {
-                    /* Neuer Oktavbereich 3 Frames bestaetigt: als echten
-                       Wechsel akzeptieren und Glaettungszustand umsetzen,
-                       damit der naechste Frame nicht erneut als Sprung
-                       gewertet wird (keine Oszillation). */
+                    /* Neuer Tonhoehenbereich nach 4 bzw. 5 Frames bestaetigt. */
                     double cl = pl_log2(cand);
                     int m;
                     d->octPending = 0;
@@ -1643,6 +1722,10 @@ static void pl_analyse_frame(PL_PitchDetector* d)
 
     /* Voiced-Zustand fuer die Fast-Attack-Erkennung im naechsten Frame. */
     d->prevVoiced = voiced;
+    if (voiced)
+        d->unvoicedRun = 0;
+    else if (d->unvoicedRun < 1000000)
+        d->unvoicedRun++;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1668,9 +1751,15 @@ int pl_pitch_detect_process(PL_PitchDetector* d,
         || d->fftSpecB == NULL || d->prefixSq == NULL)
         return 0;
 
-    /* Pitch-Max-gekoppelten Analyse-Tiefpass pro Block aktualisieren. */
+    /* Pitch-Max-gekoppelten Analyse-Tiefpass pro Block aktualisieren.
+     * WP-93: Der 12-kHz-Pfad erkennt nie oberhalb PL_F_MAX_HZ. Ein weiter
+     * geoeffneter Tiefpass liesse nur 2,6..5-kHz-Obertoene durch und
+     * verstaerkt Halbsample-Rasterfehler (z.B. 330 Hz -> 164 Hz). Bei
+     * maxHz <= 1200 ist die Kappung bit-identisch zum Bestand. */
     {
         float curMax = PL_ATOMIC_LOAD_RLX(&d->fMaxHz);
+        if (curMax > (float)PL_F_MAX_HZ)
+            curMax = (float)PL_F_MAX_HZ;
         if (fabsf(curMax - d->lpfLastMaxHz) > 0.5f)
             pl_update_analysis_lpf(d, curMax);
     }
