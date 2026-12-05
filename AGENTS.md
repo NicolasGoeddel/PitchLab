@@ -173,6 +173,13 @@ Hinweis: `make`/`make debug` benötigen die drei Plugin-Artefakte
   NICHT anpassen.
 
 ## Dokumentationspflicht
+- `OPEN_TOPICS.md` (Repo-Root): Zentrale Übergabe- und Themenliste für neue Chats.
+  - Für jedes neue Feature / Arbeitspaket wird ein **neuer Chat** gestartet, der
+    zu Beginn `OPEN_TOPICS.md` liest (zusammen mit `AGENTS.md`).
+  - Nach Abschluss und Merge eines Features nach `main` wird `OPEN_TOPICS.md`
+    verbindlich aktualisiert: erledigte Punkte entfernen/bereinigen und
+    offene Themen, Nebenbefunde, bewusste Trade-offs sowie bekannte Altlasten
+    (außerhalb des gerade abgeschlossenen Features) dort festhalten.
 - docs/STATUS.md: Meilenstein/Fortschritt.
 - docs/PARAMETERS.md: Bereich, Default, Automatisierbarkeit, Wirkstelle.
 - docs/SIGNAL_PATHS.md: Routing/Modus-Diagramm.
