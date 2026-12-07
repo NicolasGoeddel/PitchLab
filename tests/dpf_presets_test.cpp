@@ -123,7 +123,7 @@ void testP1FactorySeedingRecovery(const std::string& root)
 
 void testP2Roundtrip(const std::string& root)
 {
-    std::printf("P2 - 61 Parameter + phaseLockMode + Meta Roundtrip\n");
+    std::printf("P2 - 63 Parameter + phaseLockMode + Meta Roundtrip\n");
 
     float values[PL_PARAM_COUNT];
     defaults(values);
@@ -140,6 +140,9 @@ void testP2Roundtrip(const std::string& root)
     /* WP-95: die zwei neuen, ans Ende angehaengten Parameter mitroundtrip. */
     setP(values, PL_PARAM_DETECTION_PROFILE, 1.0f);
     setP(values, PL_PARAM_LEVEL_GATE_DB, -30.0f);
+    /* WP-96: Detector Sync und Wet Attack Swell mitroundtrip. */
+    setP(values, PL_PARAM_DETECTOR_SYNC_MS, 50.0f);
+    setP(values, PL_PARAM_WET_ATTACK_SWELL_MS, 20.0f);
 
     const pldpf::DpfPresetMeta meta = makeMeta();
 
@@ -165,11 +168,15 @@ void testP2Roundtrip(const std::string& root)
                         pl_params_at(i)->id, p->params[i], values[i]);
             paramsOk = false;
         }
-    check(paramsOk, "P2 alle 61 Parameter exakt zurueckgelesen");
+    check(paramsOk, "P2 alle 63 Parameter exakt zurueckgelesen");
     check(near(p->params[PL_PARAM_DETECTION_PROFILE], 1.0),
           "P2 detectionProfile == Bass zurueckgelesen");
     check(near(p->params[PL_PARAM_LEVEL_GATE_DB], -30.0),
           "P2 levelGateDb == -30 dBFS zurueckgelesen");
+    check(near(p->params[PL_PARAM_DETECTOR_SYNC_MS], 50.0),
+          "P2 detectorSyncMs == 50 ms zurueckgelesen");
+    check(near(p->params[PL_PARAM_WET_ATTACK_SWELL_MS], 20.0),
+          "P2 wetAttackSwellMs == 20 ms zurueckgelesen");
     check(p->phaseLockMode == 2, "P2 phaseLockMode == 2");
 
     check(p->meta.modifiedUtc == meta.modifiedUtc,
@@ -371,6 +378,14 @@ void testP6DeleteAndForwardCompat(const std::string& root)
         check(near(sparse->params[PL_PARAM_LEVEL_GATE_DB],
                    static_cast<float>(pl_params_at(PL_PARAM_LEVEL_GATE_DB)->def)),
               "P6 fehlendes levelGateDb nutzt Default (-66 dBFS)");
+        /* WP-96: altes Preset ohne die 2 neuen Schluessel faellt sauber auf
+         * 0 ms (Off) zurueck. */
+        check(near(sparse->params[PL_PARAM_DETECTOR_SYNC_MS],
+                   static_cast<float>(pl_params_at(PL_PARAM_DETECTOR_SYNC_MS)->def)),
+              "P6 fehlendes detectorSyncMs nutzt Default (0 ms)");
+        check(near(sparse->params[PL_PARAM_WET_ATTACK_SWELL_MS],
+                   static_cast<float>(pl_params_at(PL_PARAM_WET_ATTACK_SWELL_MS)->def)),
+              "P6 fehlendes wetAttackSwellMs nutzt Default (0 ms)");
         check(sparse->phaseLockMode == 2, "P6 phaseLockMode aus Sparse-JSON");
         check(sparse->meta.latencySamples == 4224u,
               "P6 Metadaten aus Sparse-JSON");

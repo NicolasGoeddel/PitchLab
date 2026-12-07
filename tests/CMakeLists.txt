@@ -631,6 +631,17 @@ pl_add_rt_guard(pl_poly_reinit_test)
 pl_add_rt_guard(pl_poly_test)
 
 # ---------------------------------------------------------------------------
+# WP-96: Detector Sync (Ziel-Latenz-Lookahead) und Wet Attack Swell.
+# DS1..DS7 inkl. Latenzquelle, Dry/Wet-Ausrichtung, Duck/Rampe, Swap und
+# RT-Guard/Determinismus. Reines C11, ctest-Label "core".
+# ---------------------------------------------------------------------------
+add_executable(pl_detector_sync_test detector_sync_test.c)
+target_link_libraries(pl_detector_sync_test PRIVATE pl_dsp m)
+target_compile_options(pl_detector_sync_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_detector_sync_test)
+add_test(NAME detector_sync COMMAND pl_detector_sync_test)
+
+# ---------------------------------------------------------------------------
 # WP-24 (S3): pl_mix-Modul (Dry/Wet, Dry-Ring, Wet-Gate, Limiter).
 # Tests M1-M7 + RT-Guard-Durchlauf. Noch KEINE Verdrahtung im Adapter.
 # ---------------------------------------------------------------------------

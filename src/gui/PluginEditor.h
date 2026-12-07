@@ -75,6 +75,8 @@ private:
     juce::Label pitchMinLabel, pitchMaxLabel, trackingLabel;
     /* WP-95: Detection-Profil und Eingangspegel-Gate. */
     juce::Label detectionProfileLabel, levelGateLabel;
+    /* WP-96: Detector Sync und Wet Attack Swell. */
+    juce::Label detectorSyncLabel, wetAttackSwellLabel;
 
     /* Monitoring. */
     juce::Label detectLabel, midiMonitorLabel, playedLabel, voiceListLabel;
@@ -100,6 +102,8 @@ private:
     juce::Slider pitchMinSlider, pitchMaxSlider, trackingSlider;
     /* WP-95: Eingangspegel-Gate (-66..-20 dBFS). */
     juce::Slider levelGateSlider;
+    /* WP-96: Detector Sync (0..80 ms) und Wet Attack Swell (0..60 ms). */
+    juce::Slider detectorSyncSlider, wetAttackSwellSlider;
     juce::Slider harmonyTrackSlider, harmonyPullSlider, harmonyMotionSlider;
     /* WP-82: Voice-Humanizing. */
     juce::Slider humanizeAmountSlider, humanizeTimingSlider,
@@ -196,6 +200,9 @@ private:
     /* WP-95. */
     std::unique_ptr<ComboAttachment>  detectionProfileAttachment;
     std::unique_ptr<SliderAttachment> levelGateAttachment;
+    /* WP-96. */
+    std::unique_ptr<SliderAttachment> detectorSyncAttachment;
+    std::unique_ptr<SliderAttachment> wetAttackSwellAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginEditor)
 };

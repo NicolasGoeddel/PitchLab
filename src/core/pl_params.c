@@ -470,7 +470,20 @@ static const PL_ParamDesc kParams[] = {
     { "levelGateDb", "Level Gate", PL_PARAM_FLOAT,
       -66.0, -20.0, -66.0, 0.5, 1, NULL, 0,
       "dBFS", "Minimum input level for pitch detection (-66 dBFS = legacy "
-              "default).", "Detection" }
+              "default).", "Detection" },
+    /* WP-96: Detector Sync (Ziel-Latenz-Lookahead, nicht automatisierbar) und
+     * Wet Attack Swell (0 Samples Extra-Latenz). Ausschliesslich am Ende. */
+    [PL_PARAM_DETECTOR_SYNC_MS] =
+    { "detectorSyncMs", "Detector Sync", PL_PARAM_FLOAT,
+      0.0, 80.0, 0.0, 1.0, 0, NULL, 0,
+      "ms", "Minimum target latency for detector-to-engine sync lookahead "
+            "(0 ms = Off). Adds delay only when motor latency is lower.",
+      "Detection" },
+    [PL_PARAM_WET_ATTACK_SWELL_MS] =
+    { "wetAttackSwellMs", "Wet Attack Swell", PL_PARAM_FLOAT,
+      0.0, 60.0, 0.0, 1.0, 1, NULL, 0,
+      "ms", "Soft wet-only swell after pitch-detector attack transitions "
+            "(0 ms = Off, 0 samples extra latency).", "Detection" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -540,7 +553,9 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_CHOIR_AIR_DB]         = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_PORTAMENTO_MODE]      = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_DETECTION_PROFILE]    = PL_TARGET_DETECTOR,
-    [PL_PARAM_LEVEL_GATE_DB]        = PL_TARGET_DETECTOR
+    [PL_PARAM_LEVEL_GATE_DB]        = PL_TARGET_DETECTOR,
+    [PL_PARAM_DETECTOR_SYNC_MS]     = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_WET_ATTACK_SWELL_MS]  = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

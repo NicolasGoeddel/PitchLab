@@ -702,6 +702,25 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "Pickup-Brummen, Bundgeraeusche und leise nachklingende Saiten.");
     addAndMakeVisible(levelGateSlider);
 
+    /* WP-96: Detector Sync (Ziel-Latenz-Lookahead) und Wet Attack Swell. */
+    detectorSyncLabel.setText("Detector Sync (ms)", juce::dontSendNotification);
+    addAndMakeVisible(detectorSyncLabel);
+    configureHorizontalSlider(detectorSyncSlider, 80);
+    detectorSyncSlider.setTooltip(
+        "Ziel-Latenz fuer den Detektor-Vorlauf (0..80 ms). Schnelle Motoren "
+        "(WSOLA/PSOLA) werden vorgezogen, bis der Detektor nachgezogen hat; "
+        "langsame Motoren bleiben unveraendert. 0 ms = Aus.");
+    addAndMakeVisible(detectorSyncSlider);
+
+    wetAttackSwellLabel.setText("Wet Attack Swell (ms)", juce::dontSendNotification);
+    addAndMakeVisible(wetAttackSwellLabel);
+    configureHorizontalSlider(wetAttackSwellSlider, 80);
+    wetAttackSwellSlider.setTooltip(
+        "Blendet nur den Wet-Bus nach Detektor-Uebergaengen weich ein "
+        "(0..60 ms, 0 Samples Extra-Latenz). Aktiv in Scale, MIDI Chord und "
+        "MIDI Mono/Poly ohne Fixed Root; Dry bleibt unberuehrt.");
+    addAndMakeVisible(wetAttackSwellSlider);
+
     /* ---- Monitoring ---- */
     detectLabel.setText("Detected: -", juce::dontSendNotification);
     detectLabel.setFont(juce::FontOptions(13.0f, juce::Font::plain));
@@ -809,6 +828,10 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         processorRef.parameters, "detectionProfile", detectionProfileBox);
     levelGateAttachment = std::make_unique<SliderAttachment>(
         processorRef.parameters, "levelGateDb", levelGateSlider);
+    detectorSyncAttachment = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "detectorSyncMs", detectorSyncSlider);
+    wetAttackSwellAttachment = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "wetAttackSwellMs", wetAttackSwellSlider);
 
     /* WP-45: Build-Info einmalig zusammensetzen (Message-Thread, keine
        Allokation im Audio-Pfad). Format: vX.Y.Z · <hash> · <Bauzeit> [· dirty]
@@ -1144,6 +1167,8 @@ void PluginEditor::resized()
     sliderRow(right, pitchMinLabel, pitchMinSlider);
     sliderRow(right, pitchMaxLabel, pitchMaxSlider);
     sliderRow(right, levelGateLabel, levelGateSlider);
+    sliderRow(right, detectorSyncLabel, detectorSyncSlider);
+    sliderRow(right, wetAttackSwellLabel, wetAttackSwellSlider);
     sliderRow(right, trackingLabel, trackingSlider);
 
     /* Monitoring */

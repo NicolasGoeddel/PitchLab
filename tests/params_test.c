@@ -61,7 +61,9 @@ static const char* const kExpectedIds[] = {
     /* WP-92: Choir Tone und Portamento, ausschliesslich am Ende (gesamt 59). */
     "choirBassDb", "choirAirDb", "portamentoMode",
     /* WP-95: Detection-Profil und Pegelgate, ausschliesslich am Ende. */
-    "detectionProfile", "levelGateDb"
+    "detectionProfile", "levelGateDb",
+    /* WP-96: Detector Sync und Wet Attack Swell, ausschliesslich am Ende. */
+    "detectorSyncMs", "wetAttackSwellMs"
 };
 
 static int is_automatable(const char* id)
@@ -102,7 +104,8 @@ static int is_automatable(const char* id)
         || strcmp(id, "humanizeDynamics") == 0
         || strcmp(id, "choirBassDb") == 0
         || strcmp(id, "choirAirDb") == 0
-        || strcmp(id, "levelGateDb") == 0;
+        || strcmp(id, "levelGateDb") == 0
+        || strcmp(id, "wetAttackSwellMs") == 0;
 }
 
 static int strings_equal(const char* const* a, int na,
@@ -145,8 +148,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 61);   /* WP-81a..92 + WP-95: Harmony/Humanize/Detect */
-    CHECK(pl_params_count() == 61);
+    CHECK(expectedCount == 63);   /* WP-81a..96: Harmony/Humanize/Detect */
+    CHECK(pl_params_count() == 63);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -166,7 +169,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 61);
+    CHECK((int)PL_PARAM_COUNT == 63);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {

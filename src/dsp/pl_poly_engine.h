@@ -37,6 +37,12 @@ typedef enum {
 #define PL_POLY_REF_FOLLOW_INPUT ( 1 )
 #define PL_POLY_REF_FIXED_A4     ( 2 )
 
+/* WP-96: Grenzen der beiden Detektor-Werkzeuge. Detector Sync ist ein
+ * Ziel-Latenz-Lookahead (0 = aus, 0..80 ms); Wet Attack Swell blendet nur den
+ * Wet-Bus weich ein (0 = aus, 0..60 ms, 0 Samples Extra-Latenz). */
+#define PL_POLY_SYNC_MAX_MS      ( 80.0f )
+#define PL_POLY_SWELL_MAX_MS     ( 60.0f )
+
 typedef struct PL_PolyEngine PL_PolyEngine;
 
 PL_PolyEngine* pl_poly_engine_create(void);
@@ -73,6 +79,24 @@ int  pl_poly_engine_get_beatbox_bypass(const PL_PolyEngine* eng);
  * FFT-Groesse und gemeldete Latenz fest. */
 void pl_poly_engine_set_psync_window_ms(PL_PolyEngine* eng, int windowMs);
 int  pl_poly_engine_get_psync_window_ms(const PL_PolyEngine* eng);
+
+/* WP-96 Teil A: Detector Sync (Ziel-Latenz-Lookahead).
+ * Verzoegert NUR das Mono-Sample, das in den internen Eingangs-FIFO geht, um
+ * max(0, Ziel-Samples - Motor-Grundlatenz), gedeckelt durch PL_MIX_MAX_LATENCY
+ * und den vorallokierten syncRing. Der Detektor liest weiter den unverzoegerten
+ * Eingang; die Gesamt-Latenz wird ausschliesslich ueber pl_poly_engine_get_latency
+ * (poly_latency) gemeldet. 0 ms = exakter Bypass. Vor prepare() setzen. */
+void  pl_poly_engine_set_detector_sync_ms(PL_PolyEngine* eng, float syncMs);
+float pl_poly_engine_get_detector_sync_ms(const PL_PolyEngine* eng);
+/* Wirksame (in prepare gecachte) Zusatzverzoegerung in Samples. */
+int   pl_poly_engine_get_sync_delay_samples(const PL_PolyEngine* eng);
+
+/* WP-96 Teil B: Wet Attack Swell (nur Wet-Bus, 0 Samples Extra-Latenz).
+ * Live atomar; 0 ms = exakter Bypass. `driven` ist der blockweise
+ * Detektor-Modus (Scale / MIDI Chord / MIDI Mono|Poly ohne Fixed Root). */
+void  pl_poly_engine_set_wet_attack_swell_ms(PL_PolyEngine* eng, float swellMs);
+float pl_poly_engine_get_wet_attack_swell_ms(const PL_PolyEngine* eng);
+void  pl_poly_engine_set_detector_driven(PL_PolyEngine* eng, int driven);
 
 void  pl_poly_engine_set_max_voices(PL_PolyEngine* eng, int maxVoices);
 void  pl_poly_engine_set_mix_mode(PL_PolyEngine* eng, int mode);

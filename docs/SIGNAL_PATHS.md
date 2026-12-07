@@ -168,6 +168,19 @@ flowchart LR
   `models/beatbox/`; der Wechsel Nativ ↔ Modell ist live (nur Zeiger/Index, kein
   Rebuild). Nur `Aus ↔ An` ist strukturell (Poly-Swap-Rebuild). Bei
   **`beatboxBypass = Aus`** (Default): `0 ms` Extra-Latenz, `0 %` CPU, bit-identisch.
+- **Detector Sync** (`detectorSyncMs` > 0): Nur das Mono-Sample, das in den
+  internen Eingangs-FIFO der Poly-Engine geht, wird um
+  `max(0, Ziel-Samples − Motor-Grundlatenz)` vorgezogen (Ringpuffer,
+  vorallokiert in `prepare()`). Der Detektor liest weiter den **unverzoegerten**
+  Eingang; `pl_mix`-Dry-Tap und `pl_instance_latency()` folgen automatisch der
+  einzigen Latenzquelle `poly_latency()`. Motor-Grundlatenz ≥ Ziel (z. B.
+  Phase Vocoder) ⇒ `0` Samples Extra-Latenz. `0 ms` = Aus, bit-identisch.
+- **Wet Attack Swell** (`wetAttackSwellMs` > 0, nur detektorgetriebene Modi:
+  `Scale`, `MIDI Chord`, `MIDI Mono/Poly` ohne Fixed Root): eine 4-ms-Duck-
+  Blende bei Stimmlosigkeit, Pluck oder Grain-Flush und eine Smoothstep-Rampe
+  ueber die eingestellte Swell-Zeit wirken **nur auf den Wet-Bus**, nach
+  Normierung/Beatbox-/Transient-Merge und **vor** `PL_Mix`. Dry bleibt
+  unberuehrt, `0` Samples Extra-Latenz; `0 ms` = Aus, bit-identisch.
 - Der Faktor wird hart auf **0.125 … 16.0** (−3 … +4 Oktaven) begrenzt. Wird geclampt, zeigt die
   Diagnose ein **Warndreieck**.
 
@@ -194,6 +207,8 @@ phasenrichtig stehen.
 | `pitchSource` | alle | Pfadwahl | `FREE`, `REFERENCE` (Input 2), `MIDI_MONO`, `MIDI_POLY`, `Scale`, `MIDI Chord` |
 | `pitchReference` | `MIDI_MONO`, `MIDI_POLY` | Poly-Noten-Faktor | Bezug der Noten-Faktorisierung: `Snap to Note`, `Follow Input`, `Fixed A4`; bei `FREE`/`REFERENCE` deaktiviert |
 | `pitchSemitones` | alle | Ziel-Faktor | globaler Halbton-Offset; in `FREE` direkter Regler, sonst zusätzlich |
+| `detectorSyncMs` | alle Poly-Modi | Eingangs-Lookahead vor `inFIFO` | 0..80 ms Ziel-Latenz; verzoegert nur das Motoreneingangssignal, Detektor und Dry bleiben unverzoegert; 0 = Off |
+| `wetAttackSwellMs` | `Scale`, `MIDI Chord`, `MIDI Mono/Poly` (nicht Fixed Root) | Wet-Bus vor `PL_Mix` | 0..60 ms weicher Swell nach Detektor-/Pluck-Uebergaengen, 0 Samples Extra-Latenz |
 | `fixedReferenceNote` | nur `Fixed A4` | Poly-Noten-Faktor | Bezugsnote der festen Referenz, Default A4 |
 | `a4` | Detection, `Fixed A4` | Detektor / Bezug | Kammerton |
 | `confidenceGate`, `pitchThreshold` | Detection | Detektor | Voiced-Gate und CMNDF-Schwelle (steuert u. a. `voiced` für das Gate in `Input 2`) |

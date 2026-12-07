@@ -153,6 +153,12 @@ struct PL_PolySwap {
     /* Dritter Motor: Fensterobergrenze (ms). Aenderung ist ebenfalls ein
      * Reconfigure-Wunsch, weil sie FFT-Groesse und Latenz festlegt. */
     _Atomic int psyncWindowMs;
+    /* WP-96 Teil A: Detector Sync (Ziel-Latenz-Lookahead). Latenzaenderung,
+     * daher Reconfigure-Wunsch. */
+    _Atomic float detectorSyncMs;
+    /* WP-96 Teil B: live-atomare Spiegel (kein Rebuild, keine Latenz). */
+    _Atomic float wetAttackSwellMs;
+    _Atomic int   detectorDriven;
     /* Paket F.1c: Multi-Res Short-FFT-Wahl (Reconfigure bei aktivem
      * Multi-Res-Motor) & Live-Split-Hz (ohne Rebuild). */
     _Atomic int   multiResShortFft;
@@ -223,6 +229,11 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     /* WP-92: Choir Tone und Portamento an jede neu gebaute Engine vererben. */
     pl_poly_engine_set_choir_bass_db(e, PL_POLY_LOAD_RLX(&s->choirBassDb));
     pl_poly_engine_set_choir_air_db(e, PL_POLY_LOAD_RLX(&s->choirAirDb));
+    /* WP-96 Teil B: live-atomare Spiegel erben (kein Rebuild). */
+    pl_poly_engine_set_wet_attack_swell_ms(
+        e, PL_POLY_LOAD_RLX(&s->wetAttackSwellMs));
+    pl_poly_engine_set_detector_driven(
+        e, PL_POLY_LOAD_RLX(&s->detectorDriven));
     pl_poly_engine_set_portamento_mode(e,
                                        PL_POLY_LOAD_RLX(&s->portamentoMode));
     /* WP-45: frisch gebaute Engine erbt den Phase-Lock-Modus. */
@@ -314,6 +325,10 @@ static PL_PolyEngine* build_engine(PL_PolySwap* s, int fft, int osamp,
         PL_POLY_LOAD_RLX(&s->multiResSplitHz));
     pl_poly_engine_set_beatbox_bypass(e,
         atomic_load_explicit(&s->beatboxBypass, memory_order_relaxed));
+    /* WP-96 Teil A: Detector Sync VOR prepare setzen (er legt den
+     * syncRing-Lookahead und die gemeldete Latenz der neuen Engine fest). */
+    pl_poly_engine_set_detector_sync_ms(e,
+        atomic_load_explicit(&s->detectorSyncMs, memory_order_relaxed));
     pl_poly_engine_prepare(e, s->sampleRate, s->nChannels, s->maxBlock);
     apply_params(s, e);          /* vor dem Noten-Trigger (Faktoren korrekt) */
 
@@ -513,6 +528,9 @@ PL_PolySwap* pl_poly_swap_create(void)
     atomic_init(&s->activeMotor, PL_VOICE_MOTOR_VOCODER);
     atomic_init(&s->pendingMotor, PL_VOICE_MOTOR_VOCODER);
     atomic_init(&s->psyncWindowMs, 40);
+    atomic_init(&s->detectorSyncMs, 0.0f);
+    atomic_init(&s->wetAttackSwellMs, 0.0f);
+    atomic_init(&s->detectorDriven, 0);
     atomic_init(&s->multiResShortFft, PL_MULTIRES_SHORT_AUTO);
     atomic_init(&s->multiResSplitHz, PL_MULTIRES_DEFAULT_SPLIT_HZ);
     atomic_init(&s->beatboxBypass, 0);
@@ -1524,6 +1542,74 @@ void pl_poly_swap_set_psync_window_ms(PL_PolySwap* s, int windowMs)
     atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
 }
 
+/* WP-96 Teil A: Detector Sync ist eine LATENZAENDERUNG und daher ein
+ * Reconfigure-Wunsch (kein Live-Setter). Der Service baut die neue Engine mit
+ * dem neuen syncDelaySamples; gemeldet wird die neue Latenz erst nach dem
+ * Priming/Crossfade (pl_poly_swap_get_latency liest die AKTIVE Engine). */
+void pl_poly_swap_set_detector_sync_ms(PL_PolySwap* s, float syncMs)
+{
+    float old;
+    if (s == NULL)
+        return;
+    if (!isfinite(syncMs) || syncMs < 0.0f)
+        syncMs = 0.0f;
+    if (syncMs > PL_POLY_SYNC_MAX_MS)
+        syncMs = PL_POLY_SYNC_MAX_MS;
+    if (syncMs <= 0.5f)
+        syncMs = 0.0f;
+    old = atomic_load_explicit(&s->detectorSyncMs, memory_order_relaxed);
+    if (fabsf(syncMs - old) <= 0.25f)
+        return;
+    atomic_store_explicit(&s->detectorSyncMs, syncMs, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
+}
+
+float pl_poly_swap_get_detector_sync_ms(const PL_PolySwap* s)
+{
+    return (s != NULL)
+        ? atomic_load_explicit(&((PL_PolySwap*)s)->detectorSyncMs,
+                               memory_order_relaxed)
+        : 0.0f;
+}
+
+/* WP-96 Teil B: Wet Attack Swell ist live-atomar (kein Rebuild, keine Latenz).
+ * Der Spiegel wird von jeder neu gebauten Engine geerbt; die aktive Engine
+ * erhaelt den Wert sofort. */
+void pl_poly_swap_set_wet_attack_swell_ms(PL_PolySwap* s, float swellMs)
+{
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return;
+    if (!isfinite(swellMs) || swellMs < 0.0f)
+        swellMs = 0.0f;
+    if (swellMs > PL_POLY_SWELL_MAX_MS)
+        swellMs = PL_POLY_SWELL_MAX_MS;
+    if (swellMs <= 0.5f)
+        swellMs = 0.0f;
+    PL_POLY_STORE_RLX(&s->wetAttackSwellMs, swellMs);
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL)
+        pl_poly_engine_set_wet_attack_swell_ms(a, swellMs);
+}
+
+float pl_poly_swap_get_wet_attack_swell_ms(const PL_PolySwap* s)
+{
+    return (s != NULL) ? PL_POLY_LOAD_RLX(&((PL_PolySwap*)s)->wetAttackSwellMs)
+                       : 0.0f;
+}
+
+void pl_poly_swap_set_detector_driven(PL_PolySwap* s, int driven)
+{
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return;
+    driven = driven ? 1 : 0;
+    PL_POLY_STORE_RLX(&s->detectorDriven, driven);
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL)
+        pl_poly_engine_set_detector_driven(a, driven);
+}
+
 void pl_poly_swap_set_multires_short_fft(PL_PolySwap* s, int shortChoice)
 {
     if (s == NULL)
@@ -1720,6 +1806,13 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
                 act, PL_POLY_LOAD_RLX(&s->fixedReferenceNote));
             pl_poly_engine_set_multires_split_hz(
                 act, PL_POLY_LOAD_RLX(&s->multiResSplitHz));
+            /* WP-96 Teil B: Live-Spiegel zusaetzlich blockweise nachziehen
+             * (der Setter wirkt sofort; dies deckt eine gerade aktivierte
+             * Engine im selben Block ab). */
+            pl_poly_engine_set_wet_attack_swell_ms(
+                act, PL_POLY_LOAD_RLX(&s->wetAttackSwellMs));
+            pl_poly_engine_set_detector_driven(
+                act, PL_POLY_LOAD_RLX(&s->detectorDriven));
             /* Paket H: Formant-Modell und Beatbox-Modus live spiegeln (nur
              * Zeiger/Index; kein Rebuild, keine Latenzaenderung). */
             pl_poly_engine_set_formant_model(

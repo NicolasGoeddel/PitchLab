@@ -376,6 +376,21 @@ RichHelpText paramHelpText(int index)
                  "At -66 dBFS almost everything is tracked. Raise it "
                  "(-40 to -30 dBFS) to ignore pickup hum, fret noise and "
                  "quiet ringing strings." };
+    case PL_PARAM_DETECTOR_SYNC_MS:
+        return { "Gives the pitch detector a head start before the motor.",
+                 "Sets a target latency (0..80 ms). Fast motors such as WSOLA "
+                 "or PSOLA are pre-delayed so their new note starts only after "
+                 "the detector has caught up, while the detector itself keeps "
+                 "reading the live input. Slow motors such as the Phase Vocoder "
+                 "already exceed the target and stay untouched, and Dry/Wet "
+                 "stay sample-aligned. 0 ms = Off." };
+    case PL_PARAM_WET_ATTACK_SWELL_MS:
+        return { "Blooms the wet voices in after detector transitions.",
+                 "On a pluck, a short grain flush or a brief unvoiced moment "
+                 "the wet harmony bus ducks smoothly and rises back over this "
+                 "time. It costs zero extra latency and never touches the dry "
+                 "lead. Active in Scale, MIDI Chord and MIDI Mono/Poly without "
+                 "Fixed Root; 0 ms = Off." };
     default:
         return { "", "" };
     }
@@ -730,6 +745,7 @@ bool PitchLabDpfUI::isStructural(int index) const
     case PL_PARAM_PSYNC_WINDOW_MS:
     case PL_PARAM_MULTIRES_SHORT_FFT:
     case PL_PARAM_BEATBOX_BYPASS:
+    case PL_PARAM_DETECTOR_SYNC_MS:
         return true;
     default:
         return false;
@@ -3210,6 +3226,11 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                           cw, "%.3f");
         drawLabeledSlider("Tracking Smoothing", PL_PARAM_TRACKING_RESPONSIVENESS,
                           t.cyan, cw, "%.2f x");
+        /* WP-96: Detector Sync (Latenz-Lookahead) und Wet Attack Swell. */
+        drawLabeledSlider("Detector Sync", PL_PARAM_DETECTOR_SYNC_MS, t.cyan,
+                          cw, "%.0f ms");
+        drawLabeledSlider("Wet Attack Swell", PL_PARAM_WET_ATTACK_SWELL_MS,
+                          t.cyan, cw, "%.0f ms");
     }
     endCard();
 }
@@ -3279,6 +3300,10 @@ const char* PitchLabDpfUI::paramContextHint(int index) const
     case PL_PARAM_CHOIR_BASS_DB:
     case PL_PARAM_CHOIR_AIR_DB:
         return "Wet bus only - dry stays untouched";
+    case PL_PARAM_DETECTOR_SYNC_MS:
+        return "Adds lookahead only when motor latency < target; 0 ms = Off";
+    case PL_PARAM_WET_ATTACK_SWELL_MS:
+        return "0 ms extra latency; active in detector-tracked modes";
     case PL_PARAM_VELOCITY_DEPTH:
         return "Only in MIDI Mono / MIDI Poly";
     case PL_PARAM_BEND_RANGE:
@@ -3372,7 +3397,8 @@ void PitchLabDpfUI::drawHelpModal()
             PL_PARAM_A4, PL_PARAM_PITCH_MIN_HZ, PL_PARAM_PITCH_MAX_HZ,
             PL_PARAM_CONFIDENCE_GATE, PL_PARAM_PITCH_THRESHOLD,
             PL_PARAM_TRACKING_RESPONSIVENESS, PL_PARAM_DETECTION_PROFILE,
-            PL_PARAM_LEVEL_GATE_DB
+            PL_PARAM_LEVEL_GATE_DB, PL_PARAM_DETECTOR_SYNC_MS,
+            PL_PARAM_WET_ATTACK_SWELL_MS
         };
 
         const int* ids = kEngineIds;

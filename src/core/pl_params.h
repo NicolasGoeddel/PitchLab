@@ -142,6 +142,12 @@ typedef enum {
      * Audio-Referenzdateien bit-identisch. */
     PL_PARAM_DETECTION_PROFILE,
     PL_PARAM_LEVEL_GATE_DB,
+    /* WP-96: Detector Sync (Ziel-Latenz-Lookahead) und Wet Attack Swell.
+     * Ausschliesslich am Ende angehaengt (gesamt 63); bestehende IDs und
+     * Choice-Indizes bleiben unveraendert. Default 0 ms haelt die
+     * Audio-Referenzdateien bit-identisch. */
+    PL_PARAM_DETECTOR_SYNC_MS,
+    PL_PARAM_WET_ATTACK_SWELL_MS,
     PL_PARAM_COUNT
 } PL_ParamId;
 

@@ -150,6 +150,16 @@ struct PL_PolyEngine {
     float           bbPerc[PL_POLY_FRAME_SIZE];
     float           bbPercFrame[PL_POLY_FRAME_SIZE];
 
+    /* WP-96 Teil A: Detector Sync (Ziel-Latenz-Lookahead). Vor prepare()
+     * gesetzt; syncDelaySamples wird in prepare() aus Ziel und Motorlatenz
+     * gecacht. Der Ring ist die einzige Allokation und liegt im Message-Thread. */
+    float     detectorSyncMs;
+    int       syncDelaySamples;
+    float*    syncRing;
+    int       syncRingLen;
+    int       syncRingMask;
+    long long syncWritePos;
+
     /* gemeinsamer Input-FIFO/Hop */
     float  inFIFO[PL_MAX_CHANNELS][PL_POLY_FRAME_SIZE];
     int    fifoIdx;
@@ -194,6 +204,20 @@ struct PL_PolyEngine {
     int    attackSnap;         /* 1 = naechster Block: Faktor sofort setzen */
     int    periodSnap;         /* 1 = naechster Block: PSOLA-Periode snappen */
     float  glideMs;
+    /* WP-96 Teil B: Wet Attack Swell (nur Wet-Bus, 0 Samples Extra-Latenz).
+     * Die beiden Parameter sind live-atomar; die Huellkurve laeuft rein im
+     * Audio-Thread und ist bei 0 ms / nicht-detektorgetrieben exakter Bypass. */
+    PL_ATOMIC_FLOAT wetAttackSwellMs;
+    PL_ATOMIC_INT   detectorDriven;
+    double swellPos;
+    double swellInFast;
+    double swellInSlow;
+    double swellFastCoef;
+    double swellSlowCoef;
+    int    swellPluckLeft;
+    int    swellFlushLeft;
+    int    swellPrevVoiced;
+    int    swellGotOnset;
     /* WP-92: Choir Tone (Wet-Bus-Shelves) und Portamento-Modus. */
     PL_ATOMIC_FLOAT choirBassDb;
     PL_ATOMIC_FLOAT choirAirDb;
@@ -277,7 +301,17 @@ static int poly_motor_delay(const PL_PolyEngine* eng)
     return fft;
 }
 
-static int poly_latency(const PL_PolyEngine* eng)
+/* WP-96: naechste Zweierpotenz >= v (mindestens 256). */
+static int poly_next_pow2(int v)
+{
+    int p = 256;
+    while (p < v)
+        p <<= 1;
+    return p;
+}
+
+/* Grundlatenz des Motors ohne Detector-Sync-Lookahead. */
+static int poly_base_latency(const PL_PolyEngine* eng)
 {
     int base;
     if (eng != NULL && (eng->motor == PL_VOICE_MOTOR_PSOLA
@@ -291,6 +325,36 @@ static int poly_latency(const PL_PolyEngine* eng)
     if (eng != NULL && eng->beatboxBypass != 0)
         base += pl_beatbox_sep_nominal_latency(eng->sampleRate);
     return base;
+}
+
+/* WP-96 Teil A: zusaetzliche Verzoegerung, damit die Motorlatenz die
+ * gewaehlte Ziel-Latenz erreicht. Nie negativ (schnelle Motoren bekommen
+ * Vorlauf, langsame wie der Phase Vocoder 0 Samples), gedeckelt durch
+ * PL_MIX_MAX_LATENCY und den vorallokierten syncRing. */
+static int poly_sync_delay_samples(const PL_PolyEngine* eng)
+{
+    int base, target, extra, maxExtra;
+    if (eng == NULL || !(eng->detectorSyncMs > 0.5f) || !(eng->sampleRate > 0.0))
+        return 0;
+    base = poly_base_latency(eng);
+    target = (int)llround((double)eng->detectorSyncMs * 0.001 * eng->sampleRate);
+    if (target <= base)
+        return 0;
+    extra = target - base;
+    maxExtra = PL_MIX_MAX_LATENCY - base;
+    if (maxExtra < 0)
+        maxExtra = 0;
+    if (extra > maxExtra)
+        extra = maxExtra;
+    if (eng->syncRingLen > 0 && extra >= eng->syncRingLen)
+        extra = eng->syncRingLen - 1;
+    return extra;
+}
+
+/* Einzige Latenzquelle der Engine: Grundlatenz + Sync-Lookahead. */
+static int poly_latency(const PL_PolyEngine* eng)
+{
+    return poly_base_latency(eng) + poly_sync_delay_samples(eng);
 }
 
 static void reset_vibrato_lfo(PL_PolyEngine* eng)
@@ -754,6 +818,24 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->osamp = PL_POLY_OSAMP;
     eng->psyncWindowMs = 40;
     eng->multiResShortFft = PL_MULTIRES_SHORT_AUTO;
+    /* WP-96: Detector Sync aus (0 ms = exakter Bypass); Ring erst in prepare. */
+    eng->detectorSyncMs = 0.0f;
+    eng->syncDelaySamples = 0;
+    eng->syncRing = NULL;
+    eng->syncRingLen = 0;
+    eng->syncRingMask = 0;
+    eng->syncWritePos = 0;
+    PL_ATOMIC_STORE_RLX(&eng->wetAttackSwellMs, 0.0f);
+    PL_ATOMIC_STORE_RLX(&eng->detectorDriven, 0);
+    eng->swellPos = 1.0;
+    eng->swellInFast = 0.0;
+    eng->swellInSlow = 0.0;
+    eng->swellFastCoef = 0.0;
+    eng->swellSlowCoef = 0.0;
+    eng->swellPluckLeft = 0;
+    eng->swellFlushLeft = 0;
+    eng->swellPrevVoiced = 0;
+    eng->swellGotOnset = 0;
     PL_ATOMIC_STORE_RLX(&eng->multiResSplitHz, PL_MULTIRES_DEFAULT_SPLIT_HZ);
     PL_ATOMIC_STORE_RLX(&eng->mixMode, PL_MIX_SUM_1_OVER_N);
     PL_ATOMIC_STORE_RLX(&eng->dryWet, 1.0f);
@@ -840,6 +922,7 @@ void pl_poly_engine_destroy(PL_PolyEngine** eng)
     if ((*eng)->bbSep != NULL)
         pl_beatbox_sep_destroy(&(*eng)->bbSep);
     free((*eng)->bbPercRing);
+    free((*eng)->syncRing);
     free(*eng);
     *eng = NULL;
 }
@@ -859,6 +942,41 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     eng->agcFastCoef = (float)(1.0 - exp(-1.0 / (0.020 * eng->sampleRate)));
     eng->agcRmsCoef  = (float)(1.0 - exp(-1.0 / (0.080 * eng->sampleRate)));
     eng->agcCoef     = (float)(1.0 - exp(-1.0 / (0.150 * eng->sampleRate)));
+
+    /* WP-96 Teil A: syncRing EINMAL vorallokieren (Allokation nur hier).
+     * Laenge = naechste Zweierpotenz >= ceil(80 ms * sr) + Reserve. Damit ist
+     * die maximal moegliche Zusatzverzoegerung immer im Ring abbildbar. */
+    if (eng->syncRing != NULL) {
+        free(eng->syncRing);
+        eng->syncRing = NULL;
+    }
+    {
+        const int need = (int)ceil((double)PL_POLY_SYNC_MAX_MS * 0.001
+                                   * eng->sampleRate) + 16;
+        const int len = poly_next_pow2(need);
+        eng->syncRing = (float*)calloc((size_t)len, sizeof(float));
+        if (eng->syncRing != NULL) {
+            eng->syncRingLen = len;
+            eng->syncRingMask = len - 1;
+        } else {
+            eng->syncRingLen = 0;
+            eng->syncRingMask = 0;
+        }
+    }
+    eng->syncWritePos = 0;
+    eng->syncDelaySamples = poly_sync_delay_samples(eng);
+
+    /* WP-96 Teil B: Huellkurven-Koeffizienten (5 ms schnell / 50 ms langsam)
+     * fuer die Pluck-Erkennung; Zustand startet offen (1.0). */
+    eng->swellFastCoef = 1.0 - exp(-1.0 / (0.005 * eng->sampleRate));
+    eng->swellSlowCoef = 1.0 - exp(-1.0 / (0.050 * eng->sampleRate));
+    eng->swellPos = 1.0;
+    eng->swellInFast = 0.0;
+    eng->swellInSlow = 0.0;
+    eng->swellPluckLeft = 0;
+    eng->swellFlushLeft = 0;
+    eng->swellPrevVoiced = 0;
+    eng->swellGotOnset = 0;
 
     /* Dry/Wet-Mischung (Dry-Ring, Wet-Gate, Limiter) auf die TATSAECHLICHE
        Wet-Gruppenlaufzeit (= gemeldete Latenz der konfigurierten FFT) auslegen.
@@ -989,6 +1107,17 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     if (eng->bbPercRing != NULL)
         memset(eng->bbPercRing, 0, (size_t)PL_BB_PERC_RING_SIZE * sizeof(float));
     eng->bbPercWritePos = 0;
+    /* WP-96: Sync-Ring und Swell-Huellkurve auf definierten Start setzen. */
+    if (eng->syncRing != NULL && eng->syncRingLen > 0)
+        memset(eng->syncRing, 0, (size_t)eng->syncRingLen * sizeof(float));
+    eng->syncWritePos = 0;
+    eng->swellPos = 1.0;
+    eng->swellInFast = 0.0;
+    eng->swellInSlow = 0.0;
+    eng->swellPluckLeft = 0;
+    eng->swellFlushLeft = 0;
+    eng->swellPrevVoiced = 0;
+    eng->swellGotOnset = 0;
     memset(eng->bbHarm, 0, sizeof(eng->bbHarm));
     memset(eng->bbPerc, 0, sizeof(eng->bbPerc));
     memset(eng->bbPercFrame, 0, sizeof(eng->bbPercFrame));
@@ -1069,6 +1198,25 @@ void pl_poly_engine_set_detected_f0_ex(PL_PolyEngine* eng, float f0,
         return;
 
     eng->detSeen = 1;
+
+    /* WP-96 Teil B: Uebergaenge fuer die Wet-Attack-Swell-Huellkurve
+     * beobachten (nur Zustandsbits, keine Audio-Arithmetik hier).
+     *  - Rueckkehr zu voiced: 12-ms-Grain-Flush (verdeckt WSOLA-Kornwechsel).
+     *  - expliziter Onset: Pluck-Hold vorbereiten und den Flush setzen;
+     *    `swellGotOnset` unterdrueckt die Pluck-Erkennung im selben Block. */
+    {
+        const int vNow = (voiced && isfinite(f0) && f0 > 0.0f) ? 1 : 0;
+        if (vNow) {
+            if (eng->swellPrevVoiced == 0)
+                eng->swellFlushLeft = (int)(0.012 * eng->sampleRate);
+            if (onset != 0) {
+                eng->swellPluckLeft = 0;
+                eng->swellFlushLeft = (int)(0.012 * eng->sampleRate);
+                eng->swellGotOnset = 1;
+            }
+        }
+        eng->swellPrevVoiced = vNow;
+    }
 
     /* Unvoiced / ungueltig: letzten Zustand halten (kein Clamp-Faktor).
      * Nach einer echten Pause (genug unvoiced-Frames) verfaellt die gemerkte
@@ -1568,6 +1716,58 @@ int pl_poly_engine_get_psync_window_ms(const PL_PolyEngine* eng)
     return (eng != NULL) ? eng->psyncWindowMs : 40;
 }
 
+/* WP-96 Teil A: Detector Sync. Vor prepare() setzen; prepare() cacht die
+ * wirksame Zusatzverzoegerung und legt die gemeldete Latenz (poly_latency)
+ * inklusive Lookahead fest. */
+void pl_poly_engine_set_detector_sync_ms(PL_PolyEngine* eng, float syncMs)
+{
+    if (eng == NULL)
+        return;
+    if (!isfinite(syncMs) || syncMs < 0.0f)
+        syncMs = 0.0f;
+    if (syncMs > PL_POLY_SYNC_MAX_MS)
+        syncMs = PL_POLY_SYNC_MAX_MS;
+    if (syncMs <= 0.5f)
+        syncMs = 0.0f;
+    eng->detectorSyncMs = syncMs;
+}
+
+float pl_poly_engine_get_detector_sync_ms(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? eng->detectorSyncMs : 0.0f;
+}
+
+int pl_poly_engine_get_sync_delay_samples(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? eng->syncDelaySamples : 0;
+}
+
+/* WP-96 Teil B: Wet Attack Swell (live atomar) und Detektor-Modus. */
+void pl_poly_engine_set_wet_attack_swell_ms(PL_PolyEngine* eng, float swellMs)
+{
+    if (eng == NULL)
+        return;
+    if (!isfinite(swellMs) || swellMs < 0.0f)
+        swellMs = 0.0f;
+    if (swellMs > PL_POLY_SWELL_MAX_MS)
+        swellMs = PL_POLY_SWELL_MAX_MS;
+    if (swellMs <= 0.5f)
+        swellMs = 0.0f;
+    PL_ATOMIC_STORE_RLX(&eng->wetAttackSwellMs, swellMs);
+}
+
+float pl_poly_engine_get_wet_attack_swell_ms(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? PL_ATOMIC_LOAD_RLX(&eng->wetAttackSwellMs) : 0.0f;
+}
+
+void pl_poly_engine_set_detector_driven(PL_PolyEngine* eng, int driven)
+{
+    if (eng == NULL)
+        return;
+    PL_ATOMIC_STORE_RLX(&eng->detectorDriven, driven ? 1 : 0);
+}
+
 void pl_poly_engine_set_multires_short_fft(PL_PolyEngine* eng, int shortChoice)
 {
     if (eng == NULL)
@@ -1738,6 +1938,10 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
     int nV;
     int gateWish;
     int humActive = 0;
+    int swellActive = 0;
+    double swellDuckStep = 0.0;
+    double swellRiseStep = 1.0;
+    int swellPluckHold = 0;
 
     if (eng == NULL || eng->pool == NULL || eng->mix == NULL || !eng->prepared)
         return;
@@ -1751,6 +1955,33 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
 
     /* Gate-Wunsch einmal pro Block lesen (atomar, kein Lock). */
     gateWish = PL_ATOMIC_LOAD_RLX(&eng->gateOverride);
+
+    /* WP-96 Teil B: Wet Attack Swell. Parameter einmal pro Block lesen; bei
+     * 0 ms oder nicht-detektorgetrieben exakt bypassen (Zustand offen, keine
+     * Arithmetik im Sample-Pfad -> bit-identisch zum Altverhalten). */
+    {
+        const float swellMs = PL_ATOMIC_LOAD_RLX(&eng->wetAttackSwellMs);
+        const int detDriven = PL_ATOMIC_LOAD_RLX(&eng->detectorDriven);
+        if (!(swellMs > 0.0f) || !detDriven || !(eng->sampleRate > 0.0)) {
+            eng->swellPos = 1.0;
+            eng->swellPluckLeft = 0;
+            eng->swellFlushLeft = 0;
+            eng->swellGotOnset = 0;
+            eng->swellInFast = 0.0;
+            eng->swellInSlow = 0.0;
+            swellActive = 0;
+        } else {
+            swellActive = 1;
+            swellDuckStep = 1.0 / (0.004 * eng->sampleRate);
+            swellRiseStep = 1.0
+                / ((double)swellMs * 0.001 * eng->sampleRate);
+            if (!isfinite(swellRiseStep) || swellRiseStep <= 0.0)
+                swellRiseStep = 1.0;
+            swellPluckHold = (int)(0.030 * eng->sampleRate);
+            if (swellPluckHold < 1)
+                swellPluckHold = 1;
+        }
+    }
 
     /* WP-92: Alter der Portamento-History einmal pro Block fortschreiben
      * (LEGATO-Fenster und 40-ms-Akkordcluster). Kein Lock, keine Allokation. */
@@ -1925,11 +2156,30 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             }
         }
 
-        /* Input aus dem Snapshot in den gemeinsamen Mono-FIFO laden. */
-        if (inValid & 1u)
+        /* Input aus dem Snapshot in den gemeinsamen Mono-FIFO laden.
+         * WP-96 Teil A: Bei aktivem Detector Sync wird NUR dieses Mono-Sample
+         * um syncDelaySamples verzoegert; Detektor und Dry-Push bleiben auf
+         * dem unverzoegerten Signal. Bei 0 ist der Zweig bit-identisch. */
+        if (eng->syncDelaySamples > 0 && eng->syncRing != NULL) {
+            float fifoSample = 0.0f;
+            int wIdx, rIdx;
+            if (inValid & 1u)
+                fifoSample = raw[0];
+            else if (nCh > 1 && (inValid & 2u))
+                fifoSample = raw[1];
+            wIdx = (int)(eng->syncWritePos & (long long)eng->syncRingMask);
+            rIdx = (int)((eng->syncWritePos
+                          - (long long)eng->syncDelaySamples)
+                         & (long long)eng->syncRingMask);
+            eng->syncRing[wIdx] = fifoSample;
+            fifoSample = eng->syncRing[rIdx];
+            eng->syncWritePos++;
+            eng->inFIFO[0][eng->fifoIdx] = fifoSample;
+        } else if (inValid & 1u) {
             eng->inFIFO[0][eng->fifoIdx] = raw[0];
-        else if (nCh > 1 && (inValid & 2u))
+        } else if (nCh > 1 && (inValid & 2u)) {
             eng->inFIFO[0][eng->fifoIdx] = raw[1];
+        }
 
         /* Envelope aller Stimmen um ein Sample fortschreiten. */
         pl_voice_pool_tick(eng->pool);
@@ -2021,7 +2271,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 eng->agcWasActive = activeNow;
 
                 if (tbE <= 0.05f && !bbPercBurst && activeNow
-                    && eng->wetRmsFast > actThrSq) {
+                    && eng->wetRmsFast > actThrSq
+                    && eng->swellPos >= 0.95) {
                     if (eng->agcHoldLeft > 0) {
                         eng->agcHoldLeft--;
                     } else {
@@ -2053,6 +2304,45 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             } else if (tbE > 0.0f && activeVoices > 0) {
                 for (ch = 0; ch < nCh; ch++)
                     wet[ch] = (1.0f - tbE) * wet[ch] + tbE * tbR;
+            }
+
+            /* WP-96 Teil B: optionaler, rein wet-seitiger Attack-Swell.
+             * Nur nach Normierung und Beatbox-/TB-Merge, VOR PL_Mix; der
+             * Dry-Anteil wird nie beruehrt. 4-ms-Duck bei Stimmlosigkeit,
+             * Pluck oder Grain-Flush, danach smoothstep-Rampe ueber die
+             * eingestellte Swell-Zeit. */
+            if (swellActive) {
+                const double sx = (double)((inValid & 1u) ? raw[0] : 0.0f);
+                const double sx2 = sx * sx;
+                int duck;
+                double shaped;
+
+                eng->swellInFast += eng->swellFastCoef
+                                  * (sx2 - eng->swellInFast);
+                eng->swellInSlow += eng->swellSlowCoef
+                                  * (sx2 - eng->swellInSlow);
+                if (eng->swellInFast < 1.0e-24) eng->swellInFast = 0.0;
+                if (eng->swellInSlow < 1.0e-24) eng->swellInSlow = 0.0;
+                if (eng->swellInFast > 4.0 * eng->swellInSlow
+                    && eng->swellInFast > 4.0e-4 && !eng->swellGotOnset) {
+                    eng->swellPluckLeft = swellPluckHold;
+                }
+                if (eng->swellPluckLeft > 0) eng->swellPluckLeft--;
+                if (eng->swellFlushLeft > 0) eng->swellFlushLeft--;
+                duck = (eng->detSeen && !eng->detVoiced)
+                    || (eng->swellPluckLeft > 0)
+                    || (eng->swellFlushLeft > 0);
+                if (duck) {
+                    eng->swellPos -= swellDuckStep;
+                    if (eng->swellPos < 0.0) eng->swellPos = 0.0;
+                } else {
+                    eng->swellPos += swellRiseStep;
+                    if (eng->swellPos > 1.0) eng->swellPos = 1.0;
+                }
+                shaped = eng->swellPos * eng->swellPos
+                       * (3.0 - 2.0 * eng->swellPos);
+                for (ch = 0; ch < nCh; ch++)
+                    wet[ch] *= (float)shaped;
             }
             (void)inSq;
         }
@@ -3191,6 +3481,9 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 eng->lfoPhase[v] = fmod(eng->lfoPhase[v], twoPi);
         }
     }
+
+    /* WP-96: Onset-Merker gilt nur fuer den gerade verarbeiteten Block. */
+    eng->swellGotOnset = 0;
 }
 
 /* ------------------------------------------------------------------------- */

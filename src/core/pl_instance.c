@@ -803,6 +803,18 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
             pl_pitch_detect_setRmsGateDb(s->refDetector, value);
         break;
 
+    /* WP-96: Detector Sync ist ein Reconfigure-Wunsch (Latenz!), Wet Attack
+     * Swell ein live-atomarer Spiegel. Beide laufen ueber den Poly-Swap. */
+    case PL_PARAM_DETECTOR_SYNC_MS:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_detector_sync_ms(s->polySwap, value);
+        break;
+
+    case PL_PARAM_WET_ATTACK_SWELL_MS:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_wet_attack_swell_ms(s->polySwap, value);
+        break;
+
     case PL_PARAM_COUNT:
         break;
     }
@@ -1288,6 +1300,10 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     /* WP-95: Detektionsprofil und Pegelgate vor dem ersten Frame setzen. */
     apply_parameter_from_params(s, PL_PARAM_DETECTION_PROFILE, PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_LEVEL_GATE_DB,     PL_MODE_RESYNC);
+    /* WP-96: Detector Sync VOR dem ersten Engine-Build (Latenz/Ring), Wet
+     * Attack Swell als Live-Spiegel. */
+    apply_parameter_from_params(s, PL_PARAM_DETECTOR_SYNC_MS,     PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_WET_ATTACK_SWELL_MS,  PL_MODE_RESYNC);
     /* WP-48b: Motorwunsch vor dem ersten Build hinterlegen, damit die
      * Start-Engine bereits mit dem gewaehlten Motor gebaut wird. */
     apply_parameter_from_params(s, PL_PARAM_ENGINE_MOTOR,       PL_MODE_RESYNC);
@@ -2186,9 +2202,20 @@ int pl_instance_process(PL_Instance* s,
     s->activeSource = select_factor_source(s, srcBlock);
     update_factor_value(s);
 
-    if (s->polySwap != NULL)
+    /* WP-96 Teil B: Wet Attack Swell wirkt nur dort, wo die Stimmen-Faktoren
+     * vom Detektor abhaengen: Scale, MIDI Chord und MIDI Mono/Poly ohne
+     * Fixed Root. Free/Sidechain und Fixed-Root bleiben unberuehrt. */
+    if (s->polySwap != NULL) {
+        const int refBlock = s->frame.reference;
+        const int detDriven =
+            (srcBlock == PL_SRC_HARMONY_SCALE
+             || srcBlock == PL_SRC_HARMONY_CHORD
+             || ((srcBlock == PL_SRC_MIDI_MONO || srcBlock == PL_SRC_MIDI_POLY)
+                 && refBlock != PL_REF_FIXED_A4)) ? 1 : 0;
+        pl_poly_swap_set_detector_driven(s->polySwap, detDriven);
         pl_poly_swap_set_detected_f0_ex(s->polySwap, s->frame.f0,
                                         s->frame.voiced, detOnset);
+    }
 
     /* WP-30.2: Modus-Dispatch ausschliesslich aus dem Block-Snapshot. Der
      * AKTIVE Modus (WP-33, pl_instance_active_mode) ist nur fuer

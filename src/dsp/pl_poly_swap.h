@@ -245,6 +245,20 @@ int  pl_poly_swap_desired_motor(const PL_PolySwap* s);      /* Wunsch */
  * Wunsch (FFT/Latenz folgen). Thread-sicher, allokationsfrei. */
 void pl_poly_swap_set_psync_window_ms(PL_PolySwap* s, int windowMs);
 
+/* WP-96 Teil A: Detector Sync (Ziel-Latenz-Lookahead, 0..80 ms).
+ * Aenderung der Latenz -> NICHT automatisierbar; sie laeuft als Reconfigure-
+ * Wunsch (desiredSeq++), die neue Engine wird geprimt und 15 ms klickfrei
+ * getauscht. Gemeldet wird die Latenz erst nach der Aktivierung. */
+void  pl_poly_swap_set_detector_sync_ms(PL_PolySwap* s, float syncMs);
+float pl_poly_swap_get_detector_sync_ms(const PL_PolySwap* s);
+
+/* WP-96 Teil B: Wet Attack Swell (0..60 ms, 0 Samples Extra-Latenz) und der
+ * blockweise Detektor-Modus. Beide sind live-atomare Spiegel (kein Rebuild,
+ * keine Latenzaenderung); neu gebaute Engines erben sie. */
+void  pl_poly_swap_set_wet_attack_swell_ms(PL_PolySwap* s, float swellMs);
+float pl_poly_swap_get_wet_attack_swell_ms(const PL_PolySwap* s);
+void  pl_poly_swap_set_detector_driven(PL_PolySwap* s, int driven);
+
 /* Paket F.1c: Multi-Res Short-FFT-Wahl (0=Auto, 1=512, 2=1024, 3=2048; triggert
  * Reconfigure-Rebuild nur bei aktivem/gewuenschtem Motor Multi-Res FFT) und
  * Split-Frequenz in Hz (400..4000, live ohne Rebuild). */

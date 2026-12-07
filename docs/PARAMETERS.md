@@ -889,4 +889,6 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `portamentoMode` | choice | - | - | Off | nein | Off, Legato, Always | POLY_ENGINE |
 | `detectionProfile` | choice | - | - | Vocal | nein | Vocal, Bass | DETECTOR |
 | `levelGateDb` | float | -66.0 … -20.0 | 0.5 | -66.0 | ja | - | DETECTOR |
+| `detectorSyncMs` | float | 0.0 … 80.0 | 1.0 | 0.0 | nein | - | POLY_ENGINE |
+| `wetAttackSwellMs` | float | 0.0 … 60.0 | 1.0 | 0.0 | ja | - | POLY_ENGINE |
 <!-- END GENERATED -->
