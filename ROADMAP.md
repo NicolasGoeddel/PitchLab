@@ -1224,6 +1224,17 @@ durch, statt zeitlich verschmiert zu werden.
   - Sechs Werk-Presets: `Init`, `Simple Mono Pitcher`, `Sidechain E-Bass +24st`, `MIDI Poly Synth`, `MIDI Chord Big Choir`, `Scale SATB & Beatbox`; bestehende Dateien werden nicht überschrieben, fehlende beim Start neu angelegt.
 - **Gate:** `make dpf`, `make test-dpf` (`dpf_adapter` DPF1–DPF13 inkl. State-Count 8), `dpf_presets` P1–P6 und `dpf_viz` **3/3** unter ASan/UBSan, Core-Regression ohne JUCE (`params_contract`, `parameters_doc_up_to_date`, `ui_param_coverage`, `offline_render`, `instance_render`) **5/5**; Screenshots `tmp/wp94_ui/01…05` visuell geprüft; `src/`, `third_party/`, `datasets/` und `tests/baseline/*` unverändert.
 
+#### WP-95 — Detection Profiles (`Vocal`/`Bass`), Level Gate & Detection Quick-Presets ✅️
+`Bezug:` `pl_pitch_detect`, `pl_params`, `pl_instance`, `PitchLabDpfUI` (`docs/PLAN_WP95_BASS_DETECTION_PROFILES.md`) · `Abhängig:` WP-93b, WP-94 · `Risiko:` niedrig · `Live:` hoch
+**Ziel:** Bass-Oktavsprünge (Anschlag-Suboktaven, falscher Attack-Sprung durch Zeitversatz und Abdämpf-Flageoletts) ohne Latenzverlust beseitigen, ohne den Vocal-Fry-/Whistle-Pfad zu beeinträchtigen.
+
+- **Umgesetzt (2026-12-07, `feat/package-wp95-bass-detection-profiles`):**
+  - Quelltreue Goertzel-Fensterausrichtung (`fromShortOnly = (!longOK && shortOK)`) in `src/analysis/pl_pitch_detect.c` für alle Profile.
+  - Zwei neue Host-Parameter am Ende des Deskriptors (gesamt **61**): `detectionProfile` (`Vocal` Default / `Bass`) und `levelGateDb` (`-66..-20 dBFS`, Default `-66 dBFS` exakt bit-identisch zu `0.0005f`), beide lockfrei atomar.
+  - `Bass`-Profil: deaktiviert Vocal-Fry-Rettungen (`E-Bass A2->A1` wieder ~76 ms), ergänzt Sub-Oktav-Pluck-Guard und bidirektionalen Abdämpf-Guard (`rmsShort < 0.55 * rmsSlow`).
+  - DPF-UI: 4 reine UI-Kurz-Presets (`Vocal`, `Bass`, `Whistle`, `Full`) nach Humanizer-Muster plus Profil- und Gate-Regler im `Detection`-Tab.
+- **Gate:** `BP1..BP7` (20/20), `params_contract`, `parameters_doc_up_to_date`, `ui_param_coverage` (61/61), `dpf_adapter`/`dpf_presets`/`dpf_viz` (3/3), ASan/UBSan/TSan ohne neue Befunde; Audio-Goldens (`offline_render.txt`, `instance_render.txt`) bit-identisch; `Bass Small Riff 1` 0 Fehlsprünge bei `38,1 ms` mittlerer Latenz; Vocal-Fry-Suite ohne Regression (`VFOO3` `15 -> 9`).
+
 ## 5. Feature-Fahrplan
 
 | Nutzerstory | Pakete | Akzeptanzkriterium |
@@ -1429,3 +1440,4 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-92 | Wet-Bus Choir Tone (Shelf-EQ) & Glide-Fix / Polyphones Portamento | ✅️ | `pl_mix`, `pl_voice_pool`, `pl_params`, DPF-UI |
 | WP-93 | Pitch-Erkennung: Oktav-Stabilität & künstlerische Vocal-Fry-Immunität (inkl. WP-93b ✅️) | ✅️ | `pl_pitch_detect`, WP-62, WP-86 |
 | WP-94 | DPF Preset System (JSON, Header-Bar, Modal, 6 Factory-Presets) | ✅️ | `hosts/dpf/DpfPresets`, `PitchLabDpfPlugin`, `PitchLabDpfUI` |
+| WP-95 | Detection Profiles (`Vocal`/`Bass`), Level Gate & Detection Quick-Presets | ✅️ | `pl_pitch_detect`, `pl_params`, `pl_instance`, `PitchLabDpfUI` |

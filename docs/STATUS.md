@@ -1,12 +1,69 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-12-05
+**Datum:** 2026-12-07
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
 
 ---
+
+## WP-95 — Detection Profiles (`Vocal`/`Bass`), Level Gate & Detection Quick-Presets (2026-12-07) ✅️
+
+Umgesetzt gemäß [`PLAN_WP95_BASS_DETECTION_PROFILES.md`](PLAN_WP95_BASS_DETECTION_PROFILES.md)
+auf `feat/package-wp95-bass-detection-profiles` (`255deb2e`). Zwei neue
+Host-Parameter am Ende des Deskriptors (gesamt **61**, `params_golden.txt` und
+[`PARAMETERS.md`](PARAMETERS.md) aktualisiert); Audio-Referenzen
+`offline_render.txt` und `instance_render.txt` bleiben **100 % bit-identisch**.
+
+**Was sich beim Hören/Bedienen ändert:** Im Detection-Tab lassen sich
+Erkennungsregeln gezielt zwischen **Vocal** (Default, mit vollem Vocal-Fry-
+und Melisma-Schutz) und **Bass** (ohne Vocal-Fry-Sonderregeln, dafür mit
+Anschlag- und Abdämpfschutz) umschalten. Ein neuer Regler **Level Gate**
+(`-66..-20 dBFS`, Default `-66 dBFS`) blendet leise Griffgeräusche, Brummen
+und mitschwingende Leersaiten aus. Vier reine UI-Kurz-Presets (`Vocal`,
+`Bass`, `Whistle`, `Full`) nach dem Humanizer-Muster setzen mit einem Klick
+alle Erkennungsregler (ohne `Tuning (A4)` oder andere Tabs anzufassen). Auf
+`datasets/Bass Small Riff 1.wav` verschwinden alle falschen Oktavsprünge
+(`10 -> 1` sameRun, nur noch die echt gespielten Wechsel B1→B2 und E1→E2),
+während die mittlere Anschlags-Latenz von `53,0 ms` auf `38,1 ms` sinkt
+(`E-Bass A2->A1` wieder `76–77 ms` statt `119 ms`).
+
+**Mechanik (kurz):**
+1. **Quelltreue Goertzel-Ausrichtung (immer aktiv):** Alle drei Vocal-Fry-
+   Obertonprüfungen in `src/analysis/pl_pitch_detect.c` lesen bei
+   `fromShortOnly = (!longOK && shortOK)` das frische 42,7-ms-Fenster statt
+   des 40,2 ms veralteten `d->work[0..1023]`.
+2. **Atomare Konfiguration:** `profile` (`PL_ATOMIC_INT`) und `rmsGate`
+   (`PL_ATOMIC_FLOAT`) sind lockfrei atomar; `<= -66 dBFS` bildet exakt das
+   bisherige lineare Gate `0.0005f` ab.
+3. **Bass-Profil (`PL_DETECT_PROFILE_BASS`):** Deaktiviert die drei
+   Vocal-Fry-Rettungen, ergänzt den Sub-Oktav-Pluck-Guard in
+   `pl_analyse_window()` (`cmH < 0.38`, `H1/H2 < 0.45`, `H3/H2 < 0.15` auf den
+   neuesten `W` Samples) und blockiert Oktavsprünge bei stark fallendem Pegel
+   ohne neuen Anschlag (`rmsShort < 0.55 * rmsSlow`).
+4. **DPF-UI & JUCE-Parität:** `Detection`-Deck (`hosts/dpf/PitchLabDpfUI.cpp`)
+   mit 4 Quick-Preset-Buttons, `Detection Profile` und `Level Gate` inkl.
+   Tooltips und Help-Modal; minimale Bindung in `src/gui/PluginEditor.*` für
+   `ui_param_coverage` (61/61).
+
+**Verifikation (2026-12-07):**
+- Core-Tests (`ctest -L core`): **93/97 PASS** (nur die 4 vorbestehenden
+  Altlasten `psync_mod`, `psola_shift`, `psola_mix`, `package_e`); neue
+  Unit-Tests `BP1..BP7` in `pitch_octave_stability` **20/20 PASS**;
+  `params_descriptor`, `params_contract`, `parameters_doc_up_to_date`,
+  `ui_param_coverage` (61/61) **PASS**.
+- Bit-Identität: `git diff -- tests/baseline/offline_render.txt tests/baseline/instance_render.txt` leer.
+- DPF: `make dpf` grün; `dpf_adapter`, `dpf_presets` (inkl. 61-Param-Roundtrip
+  und Rückwärtskompatibilität), `dpf_viz` **3/3 PASS**.
+- Real-Audio (`Bass`-Profil, 25..756 Hz): 11 Bass-WAVs `13/9/33` bei `-66 dBFS`
+  (`Riff 1` 38,1 ms Avg, `sameRun=1, gap=1`), `10/10/0` bei `-30 dBFS`; bekannte
+  Randnotiz bei `-36 dBFS`: 2 Frames (~10 ms) auf sehr leisem `Bass D2`-Onset
+  (`0` bei `-30 dBFS`). Vocal-Profil (`wp93_ablate` min=61): `M3 243/243`,
+  `M4a/M4b 225/225`, `VFOO2 out=2`, `VFOO3 out=9`, `VFAttack out=15`.
+- ASan/UBSan (`pitch_octave_stability`, `params`, `state`, `bass_tracking`):
+  **0 Befunde**. TSan: `pitch_octave_stability` **0 Warnungen**; `param_race`
+  ohne Befund in `pl_pitch_detect` / `profile` / `rmsGate`.
 
 ## WP-94 — DPF Preset System (JSON Storage, Header Bar, Modal & Factory Presets) (2026-12-05) ✅️
 
