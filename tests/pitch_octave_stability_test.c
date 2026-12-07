@@ -645,9 +645,414 @@ static void test_os8(void)
     }
 }
 
+/* -------------------------------------------------------------------------- */
+/* WP-95: Detection-Profile, Level Gate und Bass-Guards (BP1..BP7)             */
+/* -------------------------------------------------------------------------- */
+
+/* Wie os_run_gate, aber mit Profil und dBFS-Gate (gateDb <= -100 laesst den
+ * Default 0.0005f unangetastet). */
+static int wp95_run(const float* x, int n, int profile, float minHz,
+                    float maxHz, float gateDb, OsFrame* frames, int maxFrames)
+{
+    PL_PitchDetector* d = pl_pitch_detect_create();
+    int pos;
+    int count = 0;
+
+    if (d == NULL)
+        return -1;
+    pl_pitch_detect_prepare(d, (double)OS_SR);
+    pl_pitch_detect_setProfile(d, profile);
+    pl_pitch_detect_setMinHz(d, minHz);
+    pl_pitch_detect_setMaxHz(d, maxHz);
+    if (gateDb > -100.0f)
+        pl_pitch_detect_setRmsGateDb(d, gateDb);
+    pl_pitch_detect_reset(d);
+
+    for (pos = 0; pos + OS_BLOCK <= n; pos += OS_BLOCK) {
+        PL_PitchResult r;
+        int fp = 0;
+        memset(&r, 0, sizeof(r));
+        pl_rt_guard_enter("WP-95 BP process");
+        if (pl_pitch_detect_process(d, x + pos, OS_BLOCK, &r, &fp)) {
+            if (count < maxFrames) {
+                frames[count].voiced = r.voiced;
+                frames[count].f0     = r.f0;
+                frames[count].onset  = r.onset;
+                frames[count].pos    = pos + fp;
+                count++;
+            }
+        }
+        pl_rt_guard_exit();
+    }
+    g_rtViol += pl_rt_guard_violation_count();
+    pl_pitch_detect_destroy(&d);
+    return count;
+}
+
+/* Harmonische Summe H1..Hn mit frei waehlbaren Amplituden. */
+static void wp95_gen_harm(float* b, int n, long long s0, double f0,
+                          const double* amps, int nh)
+{
+    int i, k;
+    for (i = 0; i < n; i++) {
+        double t = (double)(s0 + i) / (double)OS_SR;
+        double v = 0.0;
+        for (k = 0; k < nh; k++)
+            v += amps[k] * sin(2.0 * M_PI * (double)(k + 1) * f0 * t);
+        b[i] = (float)v;
+    }
+}
+
+/* BP1: Source-matched Goertzel im Vocal-Profil auf einem frischen E2-Attack
+ * nach Stille. Kein falscher E3-Spike. */
+static void test_bp1(void)
+{
+    const int sil = (int)(0.20 * (double)OS_SR);
+    const int n = sil + (int)(0.60 * (double)OS_SR);
+    static const double amps[3] = { 1.00, 0.85, 0.35 };
+    float* buf = (float*)calloc((size_t)n, sizeof(float));
+    OsFrame* fr = (OsFrame*)malloc(sizeof(OsFrame) * OS_MAX_FR);
+    int nf, i, voiced = 0, good = 0, octUp = 0;
+    char detail[200];
+
+    if (buf == NULL || fr == NULL) {
+        free(buf);
+        free(fr);
+        return;
+    }
+    wp95_gen_harm(buf + sil, n - sil, sil, 82.4, amps, 3);
+    for (i = sil; i < n; i++)
+        buf[i] = (float)(0.18 * (double)buf[i]);
+
+    nf = wp95_run(buf, n, PL_DETECT_PROFILE_VOCAL, 25.0f, 756.0f, -66.0f,
+                  fr, OS_MAX_FR);
+    for (i = 0; i < nf; i++) {
+        if (fr[i].pos < sil || !fr[i].voiced)
+            continue;
+        voiced++;
+        if (fabs(os_cents((double)fr[i].f0, 82.4)) <= 150.0)
+            good++;
+        else if (fabs(os_cents((double)fr[i].f0, 164.8)) <= 150.0)
+            octUp++;
+    }
+    snprintf(detail, sizeof(detail),
+             "voiced=%d good=%d octUp=%d (Vocal E2 attack)", voiced, good, octUp);
+    os_check(nf > 0 && voiced > 0 && octUp == 0 && good == voiced,
+             "BP1 source-matched Goertzel (no E3 spike)", detail);
+    free(buf);
+    free(fr);
+}
+
+/* BP2: Schwacher Grundton (E1, H1/H2 = 0.25) im Bass-Profil. Der kurze Pfad
+ * (nur bis 55 Hz) sieht beim Attack zunaechst den starken 2. Oberton; der
+ * lange Pfad bestaetigt 41.2 Hz erst nach dem Fuellen seines Fensters.
+ * Geprueft wird daher (analog BT2): Konvergenz auf 41.2 Hz binnen 120 ms ab
+ * dem ersten stimmhaften Frame und danach 0 Oktavfehler im Steady-State. */
+static void test_bp2(void)
+{
+    const int sil = (int)(0.20 * (double)OS_SR);
+    const int n = sil + (int)(0.80 * (double)OS_SR);
+    static const double amps[3] = { 0.25, 1.00, 0.15 };
+    float* buf = (float*)calloc((size_t)n, sizeof(float));
+    OsFrame* fr = (OsFrame*)malloc(sizeof(OsFrame) * OS_MAX_FR);
+    int nf, i, steadyVoiced = 0, steadyGood = 0, steadyOctUp = 0;
+    double tOnset = -1.0, tHit = -1.0, convMs = -1.0;
+    char detail[220];
+
+    if (buf == NULL || fr == NULL) {
+        free(buf);
+        free(fr);
+        return;
+    }
+    wp95_gen_harm(buf + sil, n - sil, sil, 41.2, amps, 3);
+    for (i = sil; i < n; i++)
+        buf[i] = (float)(0.20 * (double)buf[i]);
+
+    nf = wp95_run(buf, n, PL_DETECT_PROFILE_BASS, 25.0f, 756.0f, -66.0f,
+                  fr, OS_MAX_FR);
+    for (i = 0; i < nf; i++) {
+        double t = (double)fr[i].pos / (double)OS_SR;
+        if (fr[i].pos < sil || !fr[i].voiced)
+            continue;
+        if (tOnset < 0.0)
+            tOnset = t;
+        if (tHit < 0.0 && fabs(os_cents((double)fr[i].f0, 41.2)) <= 100.0)
+            tHit = t;
+    }
+    if (tOnset >= 0.0 && tHit >= 0.0)
+        convMs = (tHit - tOnset) * 1000.0;
+
+    /* Steady-State: ab 120 ms nach dem ersten stimmhaften Frame. */
+    for (i = 0; i < nf; i++) {
+        double t = (double)fr[i].pos / (double)OS_SR;
+        if (fr[i].pos < sil || !fr[i].voiced)
+            continue;
+        if (tOnset < 0.0 || t < tOnset + 0.120)
+            continue;
+        steadyVoiced++;
+        if (fabs(os_cents((double)fr[i].f0, 41.2)) <= 100.0)
+            steadyGood++;
+        else if (fabs(os_cents((double)fr[i].f0, 82.4)) <= 100.0)
+            steadyOctUp++;
+    }
+    snprintf(detail, sizeof(detail),
+             "onset=%.0fms conv=%.0fms steady good=%d octUp=%d",
+             tOnset >= 0.0 ? tOnset * 1000.0 : -1.0, convMs,
+             steadyGood, steadyOctUp);
+    os_check(nf > 0 && tOnset >= 0.0 && tHit >= 0.0 && convMs <= 120.0
+                 && steadyVoiced > 0 && steadyOctUp == 0
+                 && steadyGood == steadyVoiced,
+             "BP2 weak-fundamental E1 converges <=120 ms, then 41.2 Hz",
+             detail);
+    free(buf);
+    free(fr);
+}
+
+/* BP3: Sub-Oktav-Pluck-Thump (55 Hz, 25 ms) auf einem A2 (110 Hz). Der
+ * Bass-Guard waehlt direkt 110 Hz, nie 55 Hz. */
+static void test_bp3(void)
+{
+    const int sil = (int)(0.15 * (double)OS_SR);
+    const int n = sil + (int)(0.70 * (double)OS_SR);
+    float* buf = (float*)calloc((size_t)n, sizeof(float));
+    OsFrame* fr = (OsFrame*)malloc(sizeof(OsFrame) * OS_MAX_FR);
+    int nf, i, voiced = 0, good = 0, low = 0;
+    char detail[200];
+
+    if (buf == NULL || fr == NULL) {
+        free(buf);
+        free(fr);
+        return;
+    }
+    for (i = sil; i < n; i++) {
+        double t = (double)(i - sil) / (double)OS_SR;
+        double v = 0.15 * (1.00 * sin(2.0 * M_PI * 110.0 * t)
+                         + 0.95 * sin(2.0 * M_PI * 220.0 * t)
+                         + 0.70 * sin(2.0 * M_PI * 330.0 * t));
+        v += 0.15 * 0.35 * exp(-t / 0.015) * sin(2.0 * M_PI * 55.0 * t);
+        buf[i] = (float)v;
+    }
+
+    nf = wp95_run(buf, n, PL_DETECT_PROFILE_BASS, 25.0f, 756.0f, -66.0f,
+                  fr, OS_MAX_FR);
+    for (i = 0; i < nf; i++) {
+        if (fr[i].pos < sil || !fr[i].voiced)
+            continue;
+        voiced++;
+        if (fabs(os_cents((double)fr[i].f0, 110.0)) <= 150.0)
+            good++;
+        else if (fabs(os_cents((double)fr[i].f0, 55.0)) <= 150.0)
+            low++;
+    }
+    snprintf(detail, sizeof(detail),
+             "voiced=%d good=%d at55=%d (A2 + 55 Hz thump)", voiced, good, low);
+    os_check(nf > 0 && voiced > 0 && low == 0 && good == voiced,
+             "BP3 sub-octave pluck-thump guard", detail);
+    free(buf);
+    free(fr);
+}
+
+/* BP4: Saitendaempfung / Flageolett: nach 110 Hz faellt nur noch ein leiser
+ * 220-Hz-Oberton. Der Bass-Guard haelt 110 Hz. */
+static void test_bp4(void)
+{
+    const int tA = (int)(0.30 * (double)OS_SR);
+    const int tB = (int)(0.12 * (double)OS_SR);
+    const int n = tA + tB;
+    float* buf = (float*)calloc((size_t)n, sizeof(float));
+    OsFrame* fr = (OsFrame*)malloc(sizeof(OsFrame) * OS_MAX_FR);
+    int nf, i, voiced = 0, good = 0, high = 0;
+    char detail[200];
+
+    if (buf == NULL || fr == NULL) {
+        free(buf);
+        free(fr);
+        return;
+    }
+    for (i = 0; i < tA; i++)
+        buf[i] = (float)(0.20 * sin(2.0 * M_PI * 110.0 * (double)i / OS_SR));
+    for (i = 0; i < tB; i++) {
+        double t = (double)i / (double)OS_SR;
+        buf[tA + i] = (float)(0.03 * exp(-t / 0.060)
+                              * sin(2.0 * M_PI * 220.0 * t));
+    }
+
+    nf = wp95_run(buf, n, PL_DETECT_PROFILE_BASS, 25.0f, 756.0f, -66.0f,
+                  fr, OS_MAX_FR);
+    for (i = 0; i < nf; i++) {
+        if (fr[i].pos < tA || !fr[i].voiced)
+            continue;
+        voiced++;
+        if (fabs(os_cents((double)fr[i].f0, 110.0)) <= 150.0)
+            good++;
+        else if (fabs(os_cents((double)fr[i].f0, 220.0)) <= 150.0)
+            high++;
+    }
+    snprintf(detail, sizeof(detail),
+             "tail voiced=%d hold110=%d at220=%d", voiced, good, high);
+    os_check(nf > 0 && voiced > 0 && high == 0 && good == voiced,
+             "BP4 string-damping flageolet guard", detail);
+    free(buf);
+    free(fr);
+}
+
+/* BP5: Schneller E-Bass A2 -> A1 Uebergang (110 -> 55 Hz) konvergiert im
+ * Bass-Profil binnen 90 ms ohne Aufwaerts-Fehllock. */
+static void test_bp5(void)
+{
+    const int tSw = (int)(0.40 * (double)OS_SR);
+    const int n = (int)(1.20 * (double)OS_SR);
+    static const double amps[3] = { 0.40, 0.85, 0.60 };
+    float* buf = (float*)calloc((size_t)n, sizeof(float));
+    OsFrame* fr = (OsFrame*)malloc(sizeof(OsFrame) * OS_MAX_FR);
+    int nf, i, upward = 0;
+    double phase = 0.0;
+    double tHit = -1.0;
+    char detail[200];
+
+    if (buf == NULL || fr == NULL) {
+        free(buf);
+        free(fr);
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        double f = (i < tSw) ? 110.0 : 55.0;
+        int k;
+        double v = 0.0;
+        phase += f / (double)OS_SR;
+        if (phase >= 1.0)
+            phase -= floor(phase);
+        for (k = 0; k < 3; k++)
+            v += amps[k] * sin(2.0 * M_PI * (double)(k + 1) * phase);
+        buf[i] = (float)(0.20 * v);
+    }
+
+    nf = wp95_run(buf, n, PL_DETECT_PROFILE_BASS, 25.0f, 600.0f, -66.0f,
+                  fr, OS_MAX_FR);
+    for (i = 0; i < nf; i++) {
+        double t = (double)fr[i].pos / (double)OS_SR;
+        if (fr[i].pos < tSw || !fr[i].voiced)
+            continue;
+        if (fr[i].f0 > 180.0f)
+            upward++;
+        if (tHit < 0.0 && fabs(os_cents((double)fr[i].f0, 55.0)) <= 150.0)
+            tHit = t;
+    }
+    snprintf(detail, sizeof(detail),
+             "hit=%+.0fms upward=%d (110 -> 55 Hz, Bass)",
+             (tHit >= 0.0) ? (tHit - (double)tSw / OS_SR) * 1000.0 : -999.0,
+             upward);
+    os_check(nf > 0 && tHit >= 0.0
+                 && (tHit - (double)tSw / (double)OS_SR) * 1000.0 <= 90.0
+                 && upward == 0,
+             "BP5 fast A2->A1 latency <= 90 ms", detail);
+    free(buf);
+    free(fr);
+}
+
+/* BP6: Level Gate. -66 dBFS ist bit-identisch zum Default; ein -35 dBFS-Signal
+ * ist bei -45 dBFS voiced und bei -30 dBFS unvoiced. */
+static void test_bp6(void)
+{
+    const int n = (int)(0.60 * (double)OS_SR);
+    float* buf = (float*)calloc((size_t)n, sizeof(float));
+    OsFrame* frDefault = (OsFrame*)malloc(sizeof(OsFrame) * OS_MAX_FR);
+    OsFrame* frGate = (OsFrame*)malloc(sizeof(OsFrame) * OS_MAX_FR);
+    OsFrame* frMid = (OsFrame*)malloc(sizeof(OsFrame) * OS_MAX_FR);
+    OsFrame* frLoud = (OsFrame*)malloc(sizeof(OsFrame) * OS_MAX_FR);
+    int nfD, nfG, nfMid, nfLoud, i;
+    int identical = 1, midVoiced = 0, loudVoiced = 0;
+    char detail[220];
+
+    if (buf == NULL || frDefault == NULL || frGate == NULL
+        || frMid == NULL || frLoud == NULL) {
+        free(buf); free(frDefault); free(frGate); free(frMid); free(frLoud);
+        return;
+    }
+    /* Teil A: Default (0.0005f) vs setRmsGateDb(-66.0) bit-identisch. */
+    for (i = 0; i < n; i++)
+        buf[i] = (float)(0.02 * sin(2.0 * M_PI * 110.0 * (double)i / OS_SR));
+    nfD = wp95_run(buf, n, PL_DETECT_PROFILE_VOCAL, 25.0f, 756.0f, -100.0f,
+                   frDefault, OS_MAX_FR);
+    nfG = wp95_run(buf, n, PL_DETECT_PROFILE_VOCAL, 25.0f, 756.0f, -66.0f,
+                   frGate, OS_MAX_FR);
+    if (nfD != nfG)
+        identical = 0;
+    for (i = 0; identical && i < nfD; i++) {
+        if (frDefault[i].voiced != frGate[i].voiced
+            || frDefault[i].f0 != frGate[i].f0)
+            identical = 0;
+    }
+
+    /* Teil B: -35 dBFS (amp ~0.0251) bei -45 voiced, bei -30 unvoiced. */
+    for (i = 0; i < n; i++)
+        buf[i] = (float)(0.0251 * sin(2.0 * M_PI * 110.0 * (double)i / OS_SR));
+    nfMid = wp95_run(buf, n, PL_DETECT_PROFILE_VOCAL, 25.0f, 756.0f, -45.0f,
+                     frMid, OS_MAX_FR);
+    nfLoud = wp95_run(buf, n, PL_DETECT_PROFILE_VOCAL, 25.0f, 756.0f, -30.0f,
+                      frLoud, OS_MAX_FR);
+    for (i = 0; i < nfMid; i++)
+        if (frMid[i].voiced)
+            midVoiced++;
+    for (i = 0; i < nfLoud; i++)
+        if (frLoud[i].voiced)
+            loudVoiced++;
+
+    snprintf(detail, sizeof(detail),
+             "identical=%d midVoiced=%d loudVoiced=%d", identical,
+             midVoiced, loudVoiced);
+    os_check(identical && midVoiced > 0 && loudVoiced == 0,
+             "BP6 Level Gate mapping and threshold", detail);
+    free(buf); free(frDefault); free(frGate); free(frMid); free(frLoud);
+}
+
+/* BP7: RT-Guard und Determinismus im Bass-Profil. */
+static void test_bp7(void)
+{
+    const int sil = (int)(0.15 * (double)OS_SR);
+    const int n = sil + (int)(0.70 * (double)OS_SR);
+    float* buf = (float*)calloc((size_t)n, sizeof(float));
+    OsFrame* fr1 = (OsFrame*)malloc(sizeof(OsFrame) * OS_MAX_FR);
+    OsFrame* fr2 = (OsFrame*)malloc(sizeof(OsFrame) * OS_MAX_FR);
+    int violBefore = pl_rt_guard_violation_count();
+    int violAfter;
+    int nf1, nf2, i, same = 1;
+    char detail[200];
+
+    if (buf == NULL || fr1 == NULL || fr2 == NULL) {
+        free(buf); free(fr1); free(fr2);
+        return;
+    }
+    for (i = sil; i < n; i++) {
+        double t = (double)(i - sil) / (double)OS_SR;
+        double v = 0.15 * (1.00 * sin(2.0 * M_PI * 110.0 * t)
+                         + 0.95 * sin(2.0 * M_PI * 220.0 * t)
+                         + 0.70 * sin(2.0 * M_PI * 330.0 * t));
+        v += 0.15 * 0.35 * exp(-t / 0.015) * sin(2.0 * M_PI * 55.0 * t);
+        buf[i] = (float)v;
+    }
+    nf1 = wp95_run(buf, n, PL_DETECT_PROFILE_BASS, 25.0f, 756.0f, -66.0f,
+                   fr1, OS_MAX_FR);
+    nf2 = wp95_run(buf, n, PL_DETECT_PROFILE_BASS, 25.0f, 756.0f, -66.0f,
+                   fr2, OS_MAX_FR);
+    violAfter = pl_rt_guard_violation_count();
+    if (nf1 != nf2)
+        same = 0;
+    for (i = 0; same && i < nf1; i++) {
+        if (fr1[i].voiced != fr2[i].voiced || fr1[i].f0 != fr2[i].f0
+            || fr1[i].onset != fr2[i].onset || fr1[i].pos != fr2[i].pos)
+            same = 0;
+    }
+    snprintf(detail, sizeof(detail),
+             "deterministic=%d rtViol delta=%d", same, violAfter - violBefore);
+    os_check(nf1 > 0 && same && violAfter == violBefore,
+             "BP7 RT-guard and determinism (Bass)", detail);
+    free(buf); free(fr1); free(fr2);
+}
+
 int main(void)
 {
-    printf("PitchLab WP-93 Oktav-Stabilitaets-Tests (OS1..OS8)\n");
+    printf("PitchLab WP-93/95 Oktav-Stabilitaets-Tests (OS1..OS8, BP1..BP7)\n");
 
     pl_rt_guard_reset();
     test_os1();
@@ -657,6 +1062,13 @@ int main(void)
     test_os6();
     test_os7();
     test_os8();
+    test_bp1();
+    test_bp2();
+    test_bp3();
+    test_bp4();
+    test_bp5();
+    test_bp6();
+    test_bp7();
 
     {
         char detail[200];

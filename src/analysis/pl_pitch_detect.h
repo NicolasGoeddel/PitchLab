@@ -55,7 +55,18 @@ void pl_pitch_detect_reset(PL_PitchDetector* d);
 void pl_pitch_detect_setA4(PL_PitchDetector* d, float a4Hz);
 void pl_pitch_detect_setConfidenceGate(PL_PitchDetector* d, float gate);   /* 0..1 */
 void pl_pitch_detect_setThreshold(PL_PitchDetector* d, float threshold);   /* CMNDF */
+/* WP-95: Beide RMS-Gate-Setter sind thread-safe (atomar). `setRmsGateDb`
+ * bildet gateDb <= -66.0 dBFS auf exakt das historische lineare Gate
+ * 0.0005f ab, damit der Default bit-identisch bleibt; sonst gilt
+ * powf(10, gateDb/20). */
 void pl_pitch_detect_setRmsGate(PL_PitchDetector* d, float rmsGate);       /* linear */
+void pl_pitch_detect_setRmsGateDb(PL_PitchDetector* d, float gateDb);      /* dBFS */
+
+/* WP-95: Quell-spezifisches Erkennungsprofil (Oktav-/Transientenregeln). */
+#define PL_DETECT_PROFILE_VOCAL ( 0 ) /* Default: Vocal-Fry-Immunitaet & Melisma */
+#define PL_DETECT_PROFILE_BASS  ( 1 ) /* E-Bass / gezupfte tiefe Instrumente */
+void pl_pitch_detect_setProfile(PL_PitchDetector* d, int profile);
+int  pl_pitch_detect_getProfile(const PL_PitchDetector* d);
 
 /* WP-62-Rest: Suchbereich der Tonhoehenerkennung in Hz.
  *

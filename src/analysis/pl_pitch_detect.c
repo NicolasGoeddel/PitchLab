@@ -32,6 +32,10 @@
 # define PL_ATOMIC_FLOAT           _Atomic float
 # define PL_ATOMIC_LOAD_RLX(p)     atomic_load_explicit((p), memory_order_relaxed)
 # define PL_ATOMIC_STORE_RLX(p, v) atomic_store_explicit((p), (v), memory_order_relaxed)
+/* WP-95: ganzzahlige Atomik fuer das Detektionsprofil (Control -> Audio). */
+# define PL_ATOMIC_INT             _Atomic int
+# define PL_ATOMIC_LOAD_INT(p)     atomic_load_explicit((p), memory_order_relaxed)
+# define PL_ATOMIC_STORE_INT(p, v) atomic_store_explicit((p), (v), memory_order_relaxed)
 # define PL_ATOMIC_ULL             _Atomic unsigned long long
 # define PL_ATOMIC_LOAD_ULL(p)     atomic_load_explicit((p), memory_order_relaxed)
 # define PL_ATOMIC_ADD_ULL(p, v)   atomic_fetch_add_explicit((p), (v), memory_order_relaxed)
@@ -40,6 +44,9 @@
 # define PL_ATOMIC_FLOAT           float
 # define PL_ATOMIC_LOAD_RLX(p)     (*(p))
 # define PL_ATOMIC_STORE_RLX(p, v) (*(p) = (v))
+# define PL_ATOMIC_INT             int
+# define PL_ATOMIC_LOAD_INT(p)     (*(p))
+# define PL_ATOMIC_STORE_INT(p, v) (*(p) = (v))
 # define PL_ATOMIC_ULL             unsigned long long
 # define PL_ATOMIC_LOAD_ULL(p)     (*(p))
 # define PL_ATOMIC_ADD_ULL(p, v)   (*(p) += (v))
@@ -84,7 +91,8 @@ struct PL_PitchDetector {
     PL_ATOMIC_FLOAT fMinHz;
     PL_ATOMIC_FLOAT fMaxHz;
     PL_ATOMIC_FLOAT resp;
-    float  rmsGate;
+    PL_ATOMIC_FLOAT rmsGate;        /* WP-95: atomar (Control -> Audio) */
+    PL_ATOMIC_INT   profile;        /* WP-95: Vocal/Bass, atomar */
 
     /* Geometrie */
     int    win;            /* kurzes Analysefenster */
@@ -345,7 +353,8 @@ PL_PitchDetector* pl_pitch_detect_create(void)
     PL_ATOMIC_STORE_RLX(&d->fMinHz, 25.0f);
     PL_ATOMIC_STORE_RLX(&d->fMaxHz, 1200.0f);
     PL_ATOMIC_STORE_RLX(&d->resp, 1.0f);
-    d->rmsGate   = 0.0005f;   /* ~ -66 dBFS */
+    PL_ATOMIC_STORE_RLX(&d->rmsGate, 0.0005f);   /* ~ -66 dBFS */
+    PL_ATOMIC_STORE_INT(&d->profile, PL_DETECT_PROFILE_VOCAL);
     d->win       = PL_ANALYSIS_WIN;
     d->winLong   = PL_ANALYSIS_WIN_LONG;
     d->winUltra  = PL_ANALYSIS_WIN_ULTRA;
@@ -637,7 +646,44 @@ void pl_pitch_detect_setRmsGate(PL_PitchDetector* d, float rmsGate)
         return;
     if (!isfinite(rmsGate) || rmsGate < 0.0f)
         rmsGate = 0.0f;
-    d->rmsGate = rmsGate;
+    PL_ATOMIC_STORE_RLX(&d->rmsGate, rmsGate);
+}
+
+/* WP-95: Arbeitsbereich in dBFS. <= -66 dBFS bildet exakt das fruehere
+ * lineare Gate 0.0005 ab (Bit-Identitaet der Audio-Referenzdateien). */
+void pl_pitch_detect_setRmsGateDb(PL_PitchDetector* d, float gateDb)
+{
+    if (d == NULL)
+        return;
+    if (!isfinite(gateDb) || gateDb <= -66.0f + 1.0e-4f) {
+        PL_ATOMIC_STORE_RLX(&d->rmsGate, 0.0005f);
+    } else {
+        float lin;
+        if (gateDb < -66.0f)
+            gateDb = -66.0f;
+        if (gateDb > 0.0f)
+            gateDb = 0.0f;
+        lin = powf(10.0f, gateDb / 20.0f);
+        PL_ATOMIC_STORE_RLX(&d->rmsGate, lin);
+    }
+}
+
+void pl_pitch_detect_setProfile(PL_PitchDetector* d, int profile)
+{
+    if (d == NULL)
+        return;
+    if (profile != PL_DETECT_PROFILE_BASS)
+        profile = PL_DETECT_PROFILE_VOCAL;
+    PL_ATOMIC_STORE_INT(&d->profile, profile);
+}
+
+int pl_pitch_detect_getProfile(const PL_PitchDetector* d)
+{
+    if (d == NULL)
+        return PL_DETECT_PROFILE_VOCAL;
+    /* Cast auf nicht-const: atomares Lesen verlangt einen nicht-qualifizierten
+     * Zeiger; der Wert wird ausschliesslich gelesen. */
+    return PL_ATOMIC_LOAD_INT((PL_ATOMIC_INT*)(void*)&d->profile);
 }
 
 /* WP-62-Rest: Untergrenze des Suchbereichs. Hebt eine zu grosse Grenze auf
@@ -754,7 +800,8 @@ static void pl_analyse_window(PL_PitchDetector* d,
                               const float* w, int W,
                               int tauMin, int tauMax,
                               double prevF0, double loHz,
-                              double* outF0, double* outConf, double* outRms)
+                              double* outF0, double* outConf, double* outRms,
+                              int isBass)
 {
     int i, tau, k;
     double running = 0.0;
@@ -1021,6 +1068,23 @@ static void pl_analyse_window(PL_PitchDetector* d,
                         && !(cm0Cur < 0.08 && cm0Cur < 0.55 * cmH)
                         && cmH <= cm0Cur * 2.5) {
                         tau0 = tauH;
+                    } else if (isBass && cmH < 0.38 && cmH <= cm0Cur * 2.2) {
+                        /* WP-95 Bass: Pluck-Thump-Suboktave. tau0 liegt eine
+                         * Oktave zu tief; auf den neuesten W Samples traegt
+                         * 2*fSub die Energie, waehrend H1 und H3 von fSub
+                         * schwach sind. Echte tiefe Bassnoten haben cmH > 1.0
+                         * und laufen nie in diesen Zweig. */
+                        const double fSub = d->fsDec / (double)tau0;
+                        const float* wNew = w + tauMax;
+                        const double g1 = pl_goertzel_mag(wNew, W, d->fsDec, fSub);
+                        const double g2 = pl_goertzel_mag(wNew, W, d->fsDec,
+                                                          2.0 * fSub);
+                        const double g3 = pl_goertzel_mag(wNew, W, d->fsDec,
+                                                          3.0 * fSub);
+                        if (g2 > 1.0e-12 && (g1 / g2) < 0.45
+                            && (g3 / g2) < 0.15) {
+                            tau0 = tauH;
+                        }
                     }
                 }
             }
@@ -1217,12 +1281,16 @@ static void pl_analyse_frame(PL_PitchDetector* d)
     int i;
     double f0S = 0.0, cS = 0.0, rS = 0.0;
     double f0L = 0.0, cL = 0.0, rL = 0.0;
-    int shortOK, longOK = 0, haveLong = 0;
+    int shortOK, longOK = 0, haveLong = 0, fromShortOnly = 0;
     double cand = 0.0, confidence, rms;
     int voiced;
     const float* ws;
     double eShort = 0.0, eLong = 0.0;
     double rmsShort, rmsLong;
+    /* WP-95: Parameter einmal pro Frame atomar laden (kein Float-Race). */
+    const double rmsGate = (double)PL_ATOMIC_LOAD_RLX(&d->rmsGate);
+    const int profile = PL_ATOMIC_LOAD_INT(&d->profile);
+    const int isBass = (profile == PL_DETECT_PROFILE_BASS);
 
     /* Ring linearisieren: work[0] = aeltestes, work[bufLen-1] = neuestes. */
     for (i = 0; i < d->bufLen; i++) {
@@ -1256,7 +1324,7 @@ static void pl_analyse_frame(PL_PitchDetector* d)
 
     PL_ATOMIC_ADD_ULL(&d->framesTotal, 1ull);
 
-    if (rmsShort < (double)d->rmsGate && rmsLong < (double)d->rmsGate) {
+    if (rmsShort < rmsGate && rmsLong < rmsGate) {
         double dt = (double)d->hop / d->fsDec;
         double alphaRms = 1.0 - exp(-dt / 0.060);
         PL_ATOMIC_ADD_ULL(&d->framesSkippedSilence, 1ull);
@@ -1299,10 +1367,10 @@ static void pl_analyse_frame(PL_PitchDetector* d)
         }
 
         pl_analyse_window(d, ws, d->win, tauMinShortEff, d->tauMax,
-                          prevF0Hint, lo, &f0S, &cS, &rS);
+                          prevF0Hint, lo, &f0S, &cS, &rS, isBass);
 
         shortOK = (cS >= (double)PL_ATOMIC_LOAD_RLX(&d->gate))
-               && (rS >= (double)d->rmsGate)
+               && (rS >= rmsGate)
                && isfinite(f0S)
                && (f0S >= PL_F_SHORT_MIN_HZ * 0.9)
                && (f0S <= PL_F_MAX_HZ * 1.1);
@@ -1319,7 +1387,7 @@ static void pl_analyse_frame(PL_PitchDetector* d)
                                     && cS < 0.85
                                     && fabs(12.0 * pl_log2(f0S / d->stableF0)) > 8.5;
             if ((!shortOK || uncleanOctJump)
-                && rmsShort >= 2.0 * (double)d->rmsGate
+                && rmsShort >= 2.0 * rmsGate
                 && ((d->prevVoiced && d->stableValid && d->stableF0 >= 140.0)
                     || lo >= 140.0)) {
                 const int uLen = d->winUltra + d->tauMaxUltra + 2;
@@ -1333,9 +1401,10 @@ static void pl_analyse_frame(PL_PitchDetector* d)
                         ? ((gateVal > 0.12) ? (gateVal - 0.12) : 0.0)
                         : gateVal;
                     pl_analyse_window(d, wu, d->winUltra, tauMinShortEff,
-                                      d->tauMaxUltra, prevF0Hint, lo, &f0U, &cU, &rU);
+                                      d->tauMaxUltra, prevF0Hint, lo, &f0U, &cU, &rU,
+                                      isBass);
                     if (cU >= gateEff
-                        && rU >= (double)d->rmsGate
+                        && rU >= rmsGate
                         && isfinite(f0U)
                         && f0U >= PL_F_ULTRA_MIN_HZ * 0.9
                         && f0U <= PL_F_MAX_HZ * 1.1) {
@@ -1363,16 +1432,23 @@ static void pl_analyse_frame(PL_PitchDetector* d)
         if ((lo < PL_LOW_SPLIT_HZ)
             && (!(shortOK && f0S >= PL_LOW_SPLIT_HZ) || mayBeBassHarmonic)) {
             pl_analyse_window(d, d->work, d->winLong,
-                              tauMinLongEff, d->tauMaxLong, prevF0Hint, lo, &f0L, &cL, &rL);
+                              tauMinLongEff, d->tauMaxLong, prevF0Hint, lo, &f0L, &cL, &rL,
+                              isBass);
             haveLong = 1;
         }
 
         longOK = haveLong
               && (cL >= (double)PL_ATOMIC_LOAD_RLX(&d->gate))
-              && (rL >= (double)d->rmsGate)
+              && (rL >= rmsGate)
               && isfinite(f0L)
               && (f0L >= PL_F_MIN_HZ * 0.9)
               && (f0L <= PL_F_MAX_HZ * 1.1);
+
+        /* WP-95 Part A: Kam der Kandidat ausschliesslich aus dem kurzen
+         * Fenster (langer Pfad nicht voiced)? Dann muessen die
+         * Vocal-Fry-Goertzel-Pruefungen das frische kurze Fenster lesen,
+         * nicht das 40,2 ms alte d->work[0..1023]. */
+        fromShortOnly = (!longOK && shortOK);
 
         /* Auswahl: kurzer Pfad fuer geringe Latenz, aber Bass-Subharmonik-Pruefung
          * gegen Oktav-/Duodezim-Lock beim Anschlag. */
@@ -1454,7 +1530,7 @@ static void pl_analyse_frame(PL_PitchDetector* d)
                             &f0H, &cH, &rH, &subRatio);
 
             if ((cH >= gateVal)
-                && (rH >= (double)d->rmsGate)
+                && (rH >= rmsGate)
                 && isfinite(f0H)
                 && (f0H >= PL_F_HIGH_MIN_HZ)
                 && (f0H <= hi * 1.1)
@@ -1552,16 +1628,19 @@ static void pl_analyse_frame(PL_PitchDetector* d)
              * Traegt der m-fache Wert die Energie (Fry) oder liegt er auf der
              * stabilen Tonhoehe, wird der Kandidat angehoben. Ein echter
              * 50-Hz-Ton/Saegezahn (H1/H2 ~ 1..2) bleibt unvoiced. */
-            if (lo > 0.0 && cand < lo) {
+            if (!isBass && lo > 0.0 && cand < lo) {
+                const int gNMin = fromShortOnly ? d->win : d->winLong;
+                const float* wG = fromShortOnly
+                    ? (d->work + (d->bufLen - d->win)) : d->work;
                 int m, rescued = 0;
                 for (m = 2; m <= 4 && !rescued; m++) {
                     const double fUp = cand * (double)m;
                     if (fUp < lo || (hi > 0.0 && fUp > hi))
                         continue;
                     {
-                        const double magF1 = pl_goertzel_mag(d->work, d->winLong,
+                        const double magF1 = pl_goertzel_mag(wG, gNMin,
                                                              d->fsDec, cand);
-                        const double magFm = pl_goertzel_mag(d->work, d->winLong,
+                        const double magFm = pl_goertzel_mag(wG, gNMin,
                                                              d->fsDec, fUp);
                         int take = (magF1 < PL_FRY_MAG_RATIO
                                             * (magFm + 1.0e-12));
@@ -1587,11 +1666,14 @@ static void pl_analyse_frame(PL_PitchDetector* d)
         /* WP-93b: zustandslose Fry-Rettung bei tiefen Attack-/Halte-
          * Kandidaten (< 105 Hz). Ein echter Bass/Vokal traegt seinen Grundton
          * (H1/H2 > 0.41, oddR > 0.82); Fry hat fast nur den Oberton. */
-        if (voiced && cand < 105.0) {
-            const double H1 = pl_goertzel_mag(d->work, d->winLong, d->fsDec, cand);
-            const double H2 = pl_goertzel_mag(d->work, d->winLong, d->fsDec,
+        if (!isBass && voiced && cand < 105.0) {
+            const int gN = fromShortOnly ? d->win : d->winLong;
+            const float* wG = fromShortOnly
+                ? (d->work + (d->bufLen - d->win)) : d->work;
+            const double H1 = pl_goertzel_mag(wG, gN, d->fsDec, cand);
+            const double H2 = pl_goertzel_mag(wG, gN, d->fsDec,
                                               2.0 * cand);
-            const double H3 = pl_goertzel_mag(d->work, d->winLong, d->fsDec,
+            const double H3 = pl_goertzel_mag(wG, gN, d->fsDec,
                                               3.0 * cand);
             const double h1h2 = H1 / (H2 + 1.0e-12);
             const double oddR = hypot(H1, H3) / (H2 + 1.0e-12);
@@ -1636,7 +1718,7 @@ static void pl_analyse_frame(PL_PitchDetector* d)
             double rmsRatio = rmsShort / d->rmsSlow;
             double jumpSemis = fabs(12.0 * pl_log2(cand / d->stableF0));
             if (rmsRatio >= 1.85
-                && rmsShort >= 4.0 * (double)d->rmsGate
+                && rmsShort >= 4.0 * rmsGate
                 && jumpSemis >= 0.8
                 && confidence >= 0.80) {
                 pluckOnset = 1;
@@ -1665,7 +1747,7 @@ static void pl_analyse_frame(PL_PitchDetector* d)
          * WP-93b: gilt fuer 25..120 Hz und -1/-2/-3 Oktaven (Vocal Fry kann
          * die Periode verdoppeln, verdreifachen oder vervierfachen); unter
          * 100 Hz wird das lange Fenster fuer saubere Bins benutzt. */
-        if (d->stableValid) {
+        if (!isBass && d->stableValid) {
             const double rmsRatioFry = (d->rmsSlow > 0.0)
                                      ? (rmsShort / d->rmsSlow) : 0.0;
             if (cand >= PL_F_MIN_HZ * 0.9 && rmsRatioFry < 1.5) {
@@ -1678,8 +1760,13 @@ static void pl_analyse_frame(PL_PitchDetector* d)
                 else if (jumpCents > -2600.0 && jumpCents < -2200.0)
                     fryM = 4;
                 if (fryM != 0) {
-                    const float* gx = (cand < 100.0) ? d->work : ws;
-                    const int gn = (cand < 100.0) ? d->winLong : d->win;
+                    /* WP-95 Part A: frisches kurzes Fenster, wenn der
+                     * Kandidat nur aus dem kurzen Pfad stammt; sonst wie
+                     * WP-93b das tiefe lange Fenster. */
+                    const int useShortH = fromShortOnly || (cand >= 100.0);
+                    const int gn = useShortH ? d->win : d->winLong;
+                    const float* gx = useShortH
+                        ? (d->work + (d->bufLen - d->win)) : d->work;
                     const double magF1 = pl_goertzel_mag(gx, gn, d->fsDec, cand);
                     const double magFm = pl_goertzel_mag(gx, gn, d->fsDec,
                                                          cand * (double)fryM);
@@ -1688,6 +1775,20 @@ static void pl_analyse_frame(PL_PitchDetector* d)
                         d->octPending = 0;
                     }
                 }
+            }
+        }
+
+        /* WP-95 Bass: Saitendaempfung. Bricht der Pegel ohne frischen Pluck
+         * scharf ein (< 0.55x der 60-ms-Huellkurve), duerfen weder
+         * Flageolett-Obertoene (+12/+19/+24 st) noch ausduennende Tails
+         * (-12 st) die Tonhoehe uebernehmen. Echte Oktavwechsel bei vollem
+         * Pegel (rmsShort/rmsSlow ~ 0.9..1.1) laufen ungehindert durch. */
+        if (isBass && d->stableValid && !pluckOnset && d->rmsSlow > 0.0
+            && rmsShort < 0.55 * d->rmsSlow) {
+            const double rJump = cand / d->stableF0;
+            if (rJump > 1.85 || rJump < 0.55) {
+                cand = d->stableF0;
+                d->octPending = 0;
             }
         }
 

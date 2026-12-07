@@ -60,3 +60,5 @@ humanizeDynamics	float	0	100	30	1	1	POLY_ENGINE	-
 choirBassDb	float	-12	12	0	0.1	1	POLY_ENGINE	-
 choirAirDb	float	-12	12	0	0.1	1	POLY_ENGINE	-
 portamentoMode	choice	0	2	0	1	0	POLY_ENGINE	Off, Legato, Always
+detectionProfile	choice	0	1	0	1	0	DETECTOR	Vocal, Bass
+levelGateDb	float	-66	-20	-66	0.5	1	DETECTOR	-

@@ -787,6 +787,22 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
         apply_humanize_from_params(s);
         break;
 
+    /* WP-95: Quellprofil und Eingangs-Pegelgate direkt an beide Detektoren
+     * (atomare Setter; kein Reconfigure, kein zusaetzlicher Zustand). */
+    case PL_PARAM_DETECTION_PROFILE:
+        if (s->detector != NULL)
+            pl_pitch_detect_setProfile(s->detector, (int)(value + 0.5f));
+        if (s->refDetector != NULL)
+            pl_pitch_detect_setProfile(s->refDetector, (int)(value + 0.5f));
+        break;
+
+    case PL_PARAM_LEVEL_GATE_DB:
+        if (s->detector != NULL)
+            pl_pitch_detect_setRmsGateDb(s->detector, value);
+        if (s->refDetector != NULL)
+            pl_pitch_detect_setRmsGateDb(s->refDetector, value);
+        break;
+
     case PL_PARAM_COUNT:
         break;
     }
@@ -1269,6 +1285,9 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     apply_parameter_from_params(s, PL_PARAM_CHOIR_BASS_DB,    PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_CHOIR_AIR_DB,     PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_PORTAMENTO_MODE,  PL_MODE_RESYNC);
+    /* WP-95: Detektionsprofil und Pegelgate vor dem ersten Frame setzen. */
+    apply_parameter_from_params(s, PL_PARAM_DETECTION_PROFILE, PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_LEVEL_GATE_DB,     PL_MODE_RESYNC);
     /* WP-48b: Motorwunsch vor dem ersten Build hinterlegen, damit die
      * Start-Engine bereits mit dem gewaehlten Motor gebaut wird. */
     apply_parameter_from_params(s, PL_PARAM_ENGINE_MOTOR,       PL_MODE_RESYNC);

@@ -59,7 +59,9 @@ static const char* const kExpectedIds[] = {
     "humanizeAmount", "humanizeTimingMs", "humanizeDetuneCents",
     "humanizeScoop", "humanizeDynamics",
     /* WP-92: Choir Tone und Portamento, ausschliesslich am Ende (gesamt 59). */
-    "choirBassDb", "choirAirDb", "portamentoMode"
+    "choirBassDb", "choirAirDb", "portamentoMode",
+    /* WP-95: Detection-Profil und Pegelgate, ausschliesslich am Ende. */
+    "detectionProfile", "levelGateDb"
 };
 
 static int is_automatable(const char* id)
@@ -99,7 +101,8 @@ static int is_automatable(const char* id)
         || strcmp(id, "humanizeScoop") == 0
         || strcmp(id, "humanizeDynamics") == 0
         || strcmp(id, "choirBassDb") == 0
-        || strcmp(id, "choirAirDb") == 0;
+        || strcmp(id, "choirAirDb") == 0
+        || strcmp(id, "levelGateDb") == 0;
 }
 
 static int strings_equal(const char* const* a, int na,
@@ -142,8 +145,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 59);   /* WP-81a..92: Harmony + Humanize + Choir */
-    CHECK(pl_params_count() == 59);
+    CHECK(expectedCount == 61);   /* WP-81a..92 + WP-95: Harmony/Humanize/Detect */
+    CHECK(pl_params_count() == 61);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -163,7 +166,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 59);
+    CHECK((int)PL_PARAM_COUNT == 61);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {
@@ -328,6 +331,24 @@ int main(void)
             CHECK(d && strcmp(d->choices[1], PL_FNN_MODEL_NAMES[0]) == 0);
         CHECK(d && d->def == 0.0 && d->automatable == 0);
         CHECK(pl_params_index_of("formantModel") == PL_PARAM_FORMANT_MODEL);
+
+        /* WP-95: Detection-Profil (Choice Vocal/Bass) und Pegelgate. */
+        d = pl_params_find("detectionProfile");
+        CHECK(d && d->type == PL_PARAM_CHOICE);
+        CHECK(d && d->nChoices == 2 && d->def == 0.0 && d->automatable == 0);
+        CHECK(d && strcmp(d->choices[0], "Vocal") == 0);
+        CHECK(d && strcmp(d->choices[1], "Bass") == 0);
+        CHECK(d && strcmp(d->label, "Detection Profile") == 0);
+        CHECK(pl_params_index_of("detectionProfile") == PL_PARAM_DETECTION_PROFILE);
+        CHECK(pl_params_target(PL_PARAM_DETECTION_PROFILE) == PL_TARGET_DETECTOR);
+
+        d = pl_params_find("levelGateDb");
+        CHECK(d && d->type == PL_PARAM_FLOAT);
+        CHECK(d && d->min == -66.0 && d->max == -20.0 && d->def == -66.0);
+        CHECK(d && d->step == 0.5 && d->automatable == 1);
+        CHECK(d && strcmp(d->label, "Level Gate") == 0);
+        CHECK(pl_params_index_of("levelGateDb") == PL_PARAM_LEVEL_GATE_DB);
+        CHECK(pl_params_target(PL_PARAM_LEVEL_GATE_DB) == PL_TARGET_DETECTOR);
 
         /* WP-81a: Skalen-Harmonizer (4 Choice-Parameter, alle automatisierbar). */
         d = pl_params_find("harmonyKey");

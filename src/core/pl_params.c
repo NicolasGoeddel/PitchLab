@@ -92,6 +92,9 @@ static const char* const kAftertouchModeChoices[] =
  * Indizes sind Vertrag und duerfen nicht umsortiert werden. */
 static const char* const kPortamentoChoices[] =
     { "Off", "Legato", "Always" };
+/* WP-95: Detektionsprofil (0 = Vocal, 1 = Bass). Indizes sind Vertrag. */
+static const char* const kDetectionProfileChoices[] =
+    { "Vocal", "Bass" };
 /* Paket F.1c: Multi-Res Hochband-FFT-Auswahl (0 = Auto, 1..3 = fest). */
 static const char* const kMultiResShortFftChoices[] =
     { "Auto", "512", "1024", "2048" };
@@ -454,7 +457,20 @@ static const PL_ParamDesc kParams[] = {
           "stay put. Always: also glides after long pauses. In Scale and "
           "MIDI Chord a vocal pause over 150 ms resets Legato like lifting "
           "the MIDI keys; Glide 0 ms still snaps in every mode.",
-      "Pitch" }
+      "Pitch" },
+    /* WP-95: Quellprofil des Detektors und Eingangs-Pegelgate. Beide
+     * ausschliesslich am Ende angehaengt; Default Vocal + -66 dBFS haelt die
+     * Audio-Referenzdateien bit-identisch. */
+    [PL_PARAM_DETECTION_PROFILE] =
+    { "detectionProfile", "Detection Profile", PL_PARAM_CHOICE,
+      0.0, 1.0, 0.0, 1.0, 0, kDetectionProfileChoices, 2,
+      "", "Pitch detector profile: Vocal (with vocal-fry guard) or Bass "
+          "(low-latency pluck & damping guard).", "Detection" },
+    [PL_PARAM_LEVEL_GATE_DB] =
+    { "levelGateDb", "Level Gate", PL_PARAM_FLOAT,
+      -66.0, -20.0, -66.0, 0.5, 1, NULL, 0,
+      "dBFS", "Minimum input level for pitch detection (-66 dBFS = legacy "
+              "default).", "Detection" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -522,7 +538,9 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_HUMANIZE_DYNAMICS]    = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_CHOIR_BASS_DB]        = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_CHOIR_AIR_DB]         = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_PORTAMENTO_MODE]      = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_PORTAMENTO_MODE]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_DETECTION_PROFILE]    = PL_TARGET_DETECTOR,
+    [PL_PARAM_LEVEL_GATE_DB]        = PL_TARGET_DETECTOR
 };
 
 int pl_params_count(void)

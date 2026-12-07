@@ -366,6 +366,16 @@ RichHelpText paramHelpText(int index)
                  "(C-E-G to C-F-A: C stays, E to F, G to A). Always: also "
                  "glides after long pauses. In Scale and MIDI Chord a vocal "
                  "pause over 150 ms resets Legato; Glide 0 ms still snaps." };
+    case PL_PARAM_DETECTION_PROFILE:
+        return { "Selects source-specific pitch detection rules.",
+                 "Vocal protects against vocal fry and fast melisma. Bass "
+                 "disables vocal-fry rescue for lower latency and guards "
+                 "against pluck-thump and string-damping octave jumps." };
+    case PL_PARAM_LEVEL_GATE_DB:
+        return { "Sets the minimum input loudness for pitch detection.",
+                 "At -66 dBFS almost everything is tracked. Raise it "
+                 "(-40 to -30 dBFS) to ignore pickup hum, fret noise and "
+                 "quiet ringing strings." };
     default:
         return { "", "" };
     }
@@ -3139,6 +3149,49 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                   "0 smp audio latency", t.cyan))
     {
         const float cw = cardContentWidth();
+
+        /* WP-95: vier Detection-Kurzpresets (reine UI-Kurzwege, keine
+         * zusaetzlichen Host-Parameter). Tuning (A4) bleibt unberuehrt. */
+        {
+            static const float kDetPresets[4][7] = {
+                /* profile, minHz, maxHz, gateDb, conf, yin, smoothing */
+                { 0.0f,  60.0f, 1200.0f, -66.0f, 0.70f, 0.15f, 1.00f }, /* Vocal   */
+                { 1.0f,  25.0f,  600.0f, -36.0f, 0.70f, 0.15f, 0.60f }, /* Bass    */
+                { 0.0f, 350.0f, 4000.0f, -54.0f, 0.70f, 0.15f, 0.80f }, /* Whistle */
+                { 0.0f,  25.0f, 1200.0f, -66.0f, 0.70f, 0.15f, 1.00f }  /* Full    */
+            };
+            static const char* const kDetPresetNames[4] = {
+                "Vocal", "Bass", "Whistle", "Full"
+            };
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const ImVec2 rowPos = ImGui::GetCursorScreenPos();
+            const float pad = 4.0f;
+            const float bw = (cw - 3.0f * pad) / 4.0f;
+            ImGui::PushID("detPresets");
+            for (int i = 0; i < 4; ++i)
+            {
+                ImGui::PushID(i);
+                const ImVec2 bp(rowPos.x + static_cast<float>(i) * (bw + pad),
+                                rowPos.y);
+                if (segButton(dl, "##p", bp, ImVec2(bw, 22.0f),
+                              kDetPresetNames[i], false, t.cyan))
+                {
+                    setParamValue(PL_PARAM_DETECTION_PROFILE, kDetPresets[i][0]);
+                    setParamValue(PL_PARAM_PITCH_MIN_HZ, kDetPresets[i][1]);
+                    setParamValue(PL_PARAM_PITCH_MAX_HZ, kDetPresets[i][2]);
+                    setParamValue(PL_PARAM_LEVEL_GATE_DB, kDetPresets[i][3]);
+                    setParamValue(PL_PARAM_CONFIDENCE_GATE, kDetPresets[i][4]);
+                    setParamValue(PL_PARAM_PITCH_THRESHOLD, kDetPresets[i][5]);
+                    setParamValue(PL_PARAM_TRACKING_RESPONSIVENESS,
+                                  kDetPresets[i][6]);
+                }
+                ImGui::PopID();
+            }
+            ImGui::PopID();
+            ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + 26.0f));
+        }
+
+        drawParamControl(PL_PARAM_DETECTION_PROFILE, t.cyan, cw);
         drawLabeledSlider("Tuning (A4)", PL_PARAM_A4, t.cyan, cw, "%.1f Hz");
         drawLabeledSlider("Pitch Min", PL_PARAM_PITCH_MIN_HZ, t.cyan, cw, "%.0f Hz");
         drawLabeledSlider("Pitch Max", PL_PARAM_PITCH_MAX_HZ, t.cyan, cw, "%.0f Hz");
@@ -3149,6 +3202,8 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                   "12 kHz internal", t.cyan))
     {
         const float cw = cardContentWidth();
+        drawLabeledSlider("Level Gate", PL_PARAM_LEVEL_GATE_DB, t.cyan,
+                          cw, "%.1f dBFS");
         drawLabeledSlider("Confidence Gate", PL_PARAM_CONFIDENCE_GATE, t.cyan,
                           cw, "%.2f");
         drawLabeledSlider("YIN Threshold", PL_PARAM_PITCH_THRESHOLD, t.cyan,
@@ -3316,7 +3371,8 @@ void PitchLabDpfUI::drawHelpModal()
         static const int kDetectIds[] = {
             PL_PARAM_A4, PL_PARAM_PITCH_MIN_HZ, PL_PARAM_PITCH_MAX_HZ,
             PL_PARAM_CONFIDENCE_GATE, PL_PARAM_PITCH_THRESHOLD,
-            PL_PARAM_TRACKING_RESPONSIVENESS
+            PL_PARAM_TRACKING_RESPONSIVENESS, PL_PARAM_DETECTION_PROFILE,
+            PL_PARAM_LEVEL_GATE_DB
         };
 
         const int* ids = kEngineIds;

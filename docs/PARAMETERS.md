@@ -887,4 +887,6 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `choirBassDb` | float | -12.0 … 12.0 | 0.1 | 0.0 | ja | - | POLY_ENGINE |
 | `choirAirDb` | float | -12.0 … 12.0 | 0.1 | 0.0 | ja | - | POLY_ENGINE |
 | `portamentoMode` | choice | - | - | Off | nein | Off, Legato, Always | POLY_ENGINE |
+| `detectionProfile` | choice | - | - | Vocal | nein | Vocal, Bass | DETECTOR |
+| `levelGateDb` | float | -66.0 … -20.0 | 0.5 | -66.0 | ja | - | DETECTOR |
 <!-- END GENERATED -->

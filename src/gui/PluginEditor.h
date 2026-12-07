@@ -73,6 +73,8 @@ private:
     juce::Label velocityDepthLabel, modDepthLabel, aftertouchLabel;
     juce::Label a4Label, confidenceGateLabel, pitchThresholdLabel;
     juce::Label pitchMinLabel, pitchMaxLabel, trackingLabel;
+    /* WP-95: Detection-Profil und Eingangspegel-Gate. */
+    juce::Label detectionProfileLabel, levelGateLabel;
 
     /* Monitoring. */
     juce::Label detectLabel, midiMonitorLabel, playedLabel, voiceListLabel;
@@ -96,6 +98,8 @@ private:
     juce::Slider pitchWheelSlider, velocityDepthSlider, modDepthSlider;
     juce::Slider a4Slider, confidenceGateSlider, pitchThresholdSlider;
     juce::Slider pitchMinSlider, pitchMaxSlider, trackingSlider;
+    /* WP-95: Eingangspegel-Gate (-66..-20 dBFS). */
+    juce::Slider levelGateSlider;
     juce::Slider harmonyTrackSlider, harmonyPullSlider, harmonyMotionSlider;
     /* WP-82: Voice-Humanizing. */
     juce::Slider humanizeAmountSlider, humanizeTimingSlider,
@@ -107,6 +111,8 @@ private:
     juce::ComboBox motorBox, multiResShortBox;
     /* WP-92: Portamento-Betriebsart (Off / Legato / Always). */
     juce::ComboBox portamentoBox;
+    /* WP-95: Detection-Profil (Vocal / Bass). */
+    juce::ComboBox detectionProfileBox;
 
     juce::ToggleButton midiToggle;
     /* WP-81b: Chord Hold fuer den MIDI-Chord-Modus. */
@@ -187,6 +193,9 @@ private:
     std::unique_ptr<SliderAttachment> a4Attachment;
     std::unique_ptr<SliderAttachment> confidenceGateAttachment;
     std::unique_ptr<SliderAttachment> pitchThresholdAttachment;
+    /* WP-95. */
+    std::unique_ptr<ComboAttachment>  detectionProfileAttachment;
+    std::unique_ptr<SliderAttachment> levelGateAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginEditor)
 };

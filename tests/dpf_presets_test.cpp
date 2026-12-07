@@ -123,7 +123,7 @@ void testP1FactorySeedingRecovery(const std::string& root)
 
 void testP2Roundtrip(const std::string& root)
 {
-    std::printf("P2 - 59 Parameter + phaseLockMode + Meta Roundtrip\n");
+    std::printf("P2 - 61 Parameter + phaseLockMode + Meta Roundtrip\n");
 
     float values[PL_PARAM_COUNT];
     defaults(values);
@@ -137,6 +137,9 @@ void testP2Roundtrip(const std::string& root)
     setP(values, PL_PARAM_PITCH_SEMITONES, -7.25f);
     setP(values, PL_PARAM_PITCH_THRESHOLD, 0.123f);
     setP(values, PL_PARAM_DRY_WET, 42.5f);
+    /* WP-95: die zwei neuen, ans Ende angehaengten Parameter mitroundtrip. */
+    setP(values, PL_PARAM_DETECTION_PROFILE, 1.0f);
+    setP(values, PL_PARAM_LEVEL_GATE_DB, -30.0f);
 
     const pldpf::DpfPresetMeta meta = makeMeta();
 
@@ -162,7 +165,11 @@ void testP2Roundtrip(const std::string& root)
                         pl_params_at(i)->id, p->params[i], values[i]);
             paramsOk = false;
         }
-    check(paramsOk, "P2 alle 59 Parameter exakt zurueckgelesen");
+    check(paramsOk, "P2 alle 61 Parameter exakt zurueckgelesen");
+    check(near(p->params[PL_PARAM_DETECTION_PROFILE], 1.0),
+          "P2 detectionProfile == Bass zurueckgelesen");
+    check(near(p->params[PL_PARAM_LEVEL_GATE_DB], -30.0),
+          "P2 levelGateDb == -30 dBFS zurueckgelesen");
     check(p->phaseLockMode == 2, "P2 phaseLockMode == 2");
 
     check(p->meta.modifiedUtc == meta.modifiedUtc,
@@ -356,6 +363,14 @@ void testP6DeleteAndForwardCompat(const std::string& root)
         check(near(sparse->params[PL_PARAM_DRY_WET],
                    static_cast<float>(pl_params_at(PL_PARAM_DRY_WET)->def)),
               "P6 fehlender Parameter nutzt Deskriptor-Default");
+        /* WP-95: altes Preset ohne die 2 neuen Schluessel faellt sauber auf
+         * Vocal (-66 dBFS) zurueck. */
+        check(near(sparse->params[PL_PARAM_DETECTION_PROFILE],
+                   static_cast<float>(pl_params_at(PL_PARAM_DETECTION_PROFILE)->def)),
+              "P6 fehlendes detectionProfile nutzt Default (Vocal)");
+        check(near(sparse->params[PL_PARAM_LEVEL_GATE_DB],
+                   static_cast<float>(pl_params_at(PL_PARAM_LEVEL_GATE_DB)->def)),
+              "P6 fehlendes levelGateDb nutzt Default (-66 dBFS)");
         check(sparse->phaseLockMode == 2, "P6 phaseLockMode aus Sparse-JSON");
         check(sparse->meta.latencySamples == 4224u,
               "P6 Metadaten aus Sparse-JSON");

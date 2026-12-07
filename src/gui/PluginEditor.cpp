@@ -684,6 +684,24 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "flinker. 1.0 entspricht dem bisherigen Verhalten.");
     addAndMakeVisible(trackingSlider);
 
+    /* WP-95: Detection-Profil und Eingangspegel-Gate. */
+    detectionProfileLabel.setText("Detection Profile", juce::dontSendNotification);
+    addAndMakeVisible(detectionProfileLabel);
+    detectionProfileBox.addItemList(descriptorChoiceItems("detectionProfile"), 1);
+    detectionProfileBox.setTooltip(
+        "Vocal schuetzt vor Vocal Fry und schnellem Melisma. Bass senkt die "
+        "Latenz und sichert Pluck-/Daempfungs-Oktavspruenge ab.");
+    addAndMakeVisible(detectionProfileBox);
+
+    levelGateLabel.setText("Level Gate (dBFS)", juce::dontSendNotification);
+    addAndMakeVisible(levelGateLabel);
+    configureHorizontalSlider(levelGateSlider, 80);
+    levelGateSlider.setTooltip(
+        "Mindestpegel fuer die Tonhoehenerkennung. -66 dBFS entspricht dem "
+        "bisherigen Verhalten; hoeher (-40..-30 dBFS) ignoriert "
+        "Pickup-Brummen, Bundgeraeusche und leise nachklingende Saiten.");
+    addAndMakeVisible(levelGateSlider);
+
     /* ---- Monitoring ---- */
     detectLabel.setText("Detected: -", juce::dontSendNotification);
     detectLabel.setFont(juce::FontOptions(13.0f, juce::Font::plain));
@@ -787,6 +805,10 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     a4Attachment = std::make_unique<SliderAttachment>(processorRef.parameters, "a4", a4Slider);
     confidenceGateAttachment  = std::make_unique<SliderAttachment>(processorRef.parameters, "confidenceGate", confidenceGateSlider);
     pitchThresholdAttachment  = std::make_unique<SliderAttachment>(processorRef.parameters, "pitchThreshold", pitchThresholdSlider);
+    detectionProfileAttachment = std::make_unique<ComboAttachment>(
+        processorRef.parameters, "detectionProfile", detectionProfileBox);
+    levelGateAttachment = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "levelGateDb", levelGateSlider);
 
     /* WP-45: Build-Info einmalig zusammensetzen (Message-Thread, keine
        Allokation im Audio-Pfad). Format: vX.Y.Z · <hash> · <Bauzeit> [· dirty]
@@ -1115,11 +1137,13 @@ void PluginEditor::resized()
 
     /* Detection */
     sectionHeader(right, detectionSection);
+    comboRow(right, detectionProfileLabel, detectionProfileBox, 120);
     sliderRow(right, a4Label, a4Slider);
     sliderRow(right, confidenceGateLabel, confidenceGateSlider);
     sliderRow(right, pitchThresholdLabel, pitchThresholdSlider);
     sliderRow(right, pitchMinLabel, pitchMinSlider);
     sliderRow(right, pitchMaxLabel, pitchMaxSlider);
+    sliderRow(right, levelGateLabel, levelGateSlider);
     sliderRow(right, trackingLabel, trackingSlider);
 
     /* Monitoring */
