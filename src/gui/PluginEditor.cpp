@@ -702,8 +702,18 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "Pickup-Brummen, Bundgeraeusche und leise nachklingende Saiten.");
     addAndMakeVisible(levelGateSlider);
 
+    /* WP-96b: Detector Sync (Off / Auto / Manual). */
+    detectorSyncModeLabel.setText("Detector Sync", juce::dontSendNotification);
+    addAndMakeVisible(detectorSyncModeLabel);
+    detectorSyncModeBox.addItemList(descriptorChoiceItems("detectorSyncMode"), 1);
+    detectorSyncModeBox.setTooltip(
+        "Off: kein Vorlauf. Auto leitet das Ziel aus Detection Profile und "
+        "Pitch Min ab und bleibt in Free / Fixed Root bei 0 ms. Manual nutzt "
+        "den Sync Target-Regler.");
+    addAndMakeVisible(detectorSyncModeBox);
+
     /* WP-96: Detector Sync (Ziel-Latenz-Lookahead) und Wet Attack Swell. */
-    detectorSyncLabel.setText("Detector Sync (ms)", juce::dontSendNotification);
+    detectorSyncLabel.setText("Sync Target (ms)", juce::dontSendNotification);
     addAndMakeVisible(detectorSyncLabel);
     configureHorizontalSlider(detectorSyncSlider, 80);
     detectorSyncSlider.setTooltip(
@@ -828,6 +838,8 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         processorRef.parameters, "detectionProfile", detectionProfileBox);
     levelGateAttachment = std::make_unique<SliderAttachment>(
         processorRef.parameters, "levelGateDb", levelGateSlider);
+    detectorSyncModeAttachment = std::make_unique<ComboAttachment>(
+        processorRef.parameters, "detectorSyncMode", detectorSyncModeBox);
     detectorSyncAttachment = std::make_unique<SliderAttachment>(
         processorRef.parameters, "detectorSyncMs", detectorSyncSlider);
     wetAttackSwellAttachment = std::make_unique<SliderAttachment>(
@@ -1167,6 +1179,7 @@ void PluginEditor::resized()
     sliderRow(right, pitchMinLabel, pitchMinSlider);
     sliderRow(right, pitchMaxLabel, pitchMaxSlider);
     sliderRow(right, levelGateLabel, levelGateSlider);
+    comboRow(right, detectorSyncModeLabel, detectorSyncModeBox, 120);
     sliderRow(right, detectorSyncLabel, detectorSyncSlider);
     sliderRow(right, wetAttackSwellLabel, wetAttackSwellSlider);
     sliderRow(right, trackingLabel, trackingSlider);

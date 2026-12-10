@@ -63,7 +63,9 @@ static const char* const kExpectedIds[] = {
     /* WP-95: Detection-Profil und Pegelgate, ausschliesslich am Ende. */
     "detectionProfile", "levelGateDb",
     /* WP-96: Detector Sync und Wet Attack Swell, ausschliesslich am Ende. */
-    "detectorSyncMs", "wetAttackSwellMs"
+    "detectorSyncMs", "wetAttackSwellMs",
+    /* WP-96b: Detector-Sync-Betriebsart, ausschliesslich am Ende. */
+    "detectorSyncMode"
 };
 
 static int is_automatable(const char* id)
@@ -148,8 +150,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 63);   /* WP-81a..96: Harmony/Humanize/Detect */
-    CHECK(pl_params_count() == 63);
+    CHECK(expectedCount == 64);   /* WP-81a..96b: Harmony/Humanize/Detect */
+    CHECK(pl_params_count() == 64);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -169,7 +171,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 63);
+    CHECK((int)PL_PARAM_COUNT == 64);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {

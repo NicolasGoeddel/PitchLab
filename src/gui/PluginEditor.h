@@ -76,7 +76,7 @@ private:
     /* WP-95: Detection-Profil und Eingangspegel-Gate. */
     juce::Label detectionProfileLabel, levelGateLabel;
     /* WP-96: Detector Sync und Wet Attack Swell. */
-    juce::Label detectorSyncLabel, wetAttackSwellLabel;
+    juce::Label detectorSyncModeLabel, detectorSyncLabel, wetAttackSwellLabel;
 
     /* Monitoring. */
     juce::Label detectLabel, midiMonitorLabel, playedLabel, voiceListLabel;
@@ -117,6 +117,8 @@ private:
     juce::ComboBox portamentoBox;
     /* WP-95: Detection-Profil (Vocal / Bass). */
     juce::ComboBox detectionProfileBox;
+    /* WP-96b: Detector Sync (Off / Auto / Manual). */
+    juce::ComboBox detectorSyncModeBox;
 
     juce::ToggleButton midiToggle;
     /* WP-81b: Chord Hold fuer den MIDI-Chord-Modus. */
@@ -201,6 +203,7 @@ private:
     std::unique_ptr<ComboAttachment>  detectionProfileAttachment;
     std::unique_ptr<SliderAttachment> levelGateAttachment;
     /* WP-96. */
+    std::unique_ptr<ComboAttachment>  detectorSyncModeAttachment;
     std::unique_ptr<SliderAttachment> detectorSyncAttachment;
     std::unique_ptr<SliderAttachment> wetAttackSwellAttachment;
 

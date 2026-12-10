@@ -148,6 +148,10 @@ typedef enum {
      * Audio-Referenzdateien bit-identisch. */
     PL_PARAM_DETECTOR_SYNC_MS,
     PL_PARAM_WET_ATTACK_SWELL_MS,
+    /* WP-96b: Betriebsart Off/Auto/Manual. Ausschliesslich am Ende (gesamt 64);
+     * die WP-96-Indizes 61/62 und alle bestehenden IDs bleiben unveraendert.
+     * Default Off haelt die Audio-Referenzdateien bit-identisch. */
+    PL_PARAM_DETECTOR_SYNC_MODE,
     PL_PARAM_COUNT
 } PL_ParamId;
 

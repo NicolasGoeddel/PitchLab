@@ -156,6 +156,10 @@ struct PL_PolySwap {
     /* WP-96 Teil A: Detector Sync (Ziel-Latenz-Lookahead). Latenzaenderung,
      * daher Reconfigure-Wunsch. */
     _Atomic float detectorSyncMs;
+    /* WP-96b: Modus, Auto-Ziel und Freigabe fuer den aktiven Modus. */
+    _Atomic int   detectorSyncMode;
+    _Atomic float detectorSyncAutoMs;
+    _Atomic int   syncActiveForMode;
     /* WP-96 Teil B: live-atomare Spiegel (kein Rebuild, keine Latenz). */
     _Atomic float wetAttackSwellMs;
     _Atomic int   detectorDriven;
@@ -325,10 +329,17 @@ static PL_PolyEngine* build_engine(PL_PolySwap* s, int fft, int osamp,
         PL_POLY_LOAD_RLX(&s->multiResSplitHz));
     pl_poly_engine_set_beatbox_bypass(e,
         atomic_load_explicit(&s->beatboxBypass, memory_order_relaxed));
-    /* WP-96 Teil A: Detector Sync VOR prepare setzen (er legt den
-     * syncRing-Lookahead und die gemeldete Latenz der neuen Engine fest). */
+    /* WP-96 Teil A/B: Detector Sync VOR prepare setzen (Betriebsart, Ziel und
+     * Modusfreigabe legen den syncRing-Lookahead und die gemeldete Latenz der
+     * neuen Engine fest). */
     pl_poly_engine_set_detector_sync_ms(e,
         atomic_load_explicit(&s->detectorSyncMs, memory_order_relaxed));
+    pl_poly_engine_set_detector_sync_mode(e,
+        atomic_load_explicit(&s->detectorSyncMode, memory_order_relaxed));
+    pl_poly_engine_set_detector_sync_auto_ms(e,
+        atomic_load_explicit(&s->detectorSyncAutoMs, memory_order_relaxed));
+    pl_poly_engine_set_sync_active_for_mode(e,
+        atomic_load_explicit(&s->syncActiveForMode, memory_order_relaxed));
     pl_poly_engine_prepare(e, s->sampleRate, s->nChannels, s->maxBlock);
     apply_params(s, e);          /* vor dem Noten-Trigger (Faktoren korrekt) */
 
@@ -529,6 +540,11 @@ PL_PolySwap* pl_poly_swap_create(void)
     atomic_init(&s->pendingMotor, PL_VOICE_MOTOR_VOCODER);
     atomic_init(&s->psyncWindowMs, 40);
     atomic_init(&s->detectorSyncMs, 0.0f);
+    atomic_init(&s->detectorSyncMode, PL_POLY_SYNC_OFF);
+    atomic_init(&s->detectorSyncAutoMs, 0.0f);
+    /* Direkt genutzte Swaps (Tests) sind freigegeben; PL_Instance setzt den
+     * Wert aus (Pitch Mode, Pitch Reference) explizit. */
+    atomic_init(&s->syncActiveForMode, 1);
     atomic_init(&s->wetAttackSwellMs, 0.0f);
     atomic_init(&s->detectorDriven, 0);
     atomic_init(&s->multiResShortFft, PL_MULTIRES_SHORT_AUTO);
@@ -1561,7 +1577,11 @@ void pl_poly_swap_set_detector_sync_ms(PL_PolySwap* s, float syncMs)
     if (fabsf(syncMs - old) <= 0.25f)
         return;
     atomic_store_explicit(&s->detectorSyncMs, syncMs, memory_order_relaxed);
-    atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
+    /* WP-96b: Der Manual-Regler wirkt nur im Modus MANUAL. In OFF/AUTO nie
+     * einen Rebuild ausloesen. */
+    if (atomic_load_explicit(&s->detectorSyncMode, memory_order_relaxed)
+        == PL_POLY_SYNC_MANUAL)
+        atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
 }
 
 float pl_poly_swap_get_detector_sync_ms(const PL_PolySwap* s)
@@ -1570,6 +1590,88 @@ float pl_poly_swap_get_detector_sync_ms(const PL_PolySwap* s)
         ? atomic_load_explicit(&((PL_PolySwap*)s)->detectorSyncMs,
                                memory_order_relaxed)
         : 0.0f;
+}
+
+/* WP-96b: Betriebsart wechseln. Der Modus bestimmt, ob und welches Ziel
+ * wirkt; jede Aenderung kann die wirksame Latenz aendern -> Rebuild. */
+void pl_poly_swap_set_detector_sync_mode(PL_PolySwap* s, int mode)
+{
+    int old;
+    if (s == NULL)
+        return;
+    if (mode < PL_POLY_SYNC_OFF)
+        mode = PL_POLY_SYNC_OFF;
+    if (mode > PL_POLY_SYNC_MANUAL)
+        mode = PL_POLY_SYNC_MANUAL;
+    old = atomic_load_explicit(&s->detectorSyncMode, memory_order_relaxed);
+    if (old == mode)
+        return;
+    atomic_store_explicit(&s->detectorSyncMode, mode, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
+}
+
+int pl_poly_swap_get_detector_sync_mode(const PL_PolySwap* s)
+{
+    return (s != NULL)
+        ? atomic_load_explicit(&((PL_PolySwap*)s)->detectorSyncMode,
+                               memory_order_relaxed)
+        : PL_POLY_SYNC_OFF;
+}
+
+/* WP-96b: Automatisches Ziel. Rebuild nur im AUTO-Modus und nur bei echter
+ * Aenderung (> 0.25 ms); reine Profil-/Pitch-Min-Wechsel in OFF/MANUAL bleiben
+ * damit rebuild-frei. */
+void pl_poly_swap_set_detector_sync_auto_ms(PL_PolySwap* s, float autoMs)
+{
+    float old;
+    if (s == NULL)
+        return;
+    if (!isfinite(autoMs) || autoMs < 0.0f)
+        autoMs = 0.0f;
+    if (autoMs > PL_POLY_SYNC_MAX_MS)
+        autoMs = PL_POLY_SYNC_MAX_MS;
+    if (autoMs <= 0.5f)
+        autoMs = 0.0f;
+    old = atomic_load_explicit(&s->detectorSyncAutoMs, memory_order_relaxed);
+    if (fabsf(autoMs - old) <= 0.25f)
+        return;
+    atomic_store_explicit(&s->detectorSyncAutoMs, autoMs, memory_order_relaxed);
+    if (atomic_load_explicit(&s->detectorSyncMode, memory_order_relaxed)
+        == PL_POLY_SYNC_AUTO)
+        atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
+}
+
+float pl_poly_swap_get_detector_sync_auto_ms(const PL_PolySwap* s)
+{
+    return (s != NULL)
+        ? atomic_load_explicit(&((PL_PolySwap*)s)->detectorSyncAutoMs,
+                               memory_order_relaxed)
+        : 0.0f;
+}
+
+/* WP-96b: Freigabe fuer den aktiven Modus. Nur ein Wechsel ausserhalb von OFF
+ * lohnt einen Rebuild; in OFF ist die Verzoegerung ohnehin 0. */
+void pl_poly_swap_set_sync_active_for_mode(PL_PolySwap* s, int active)
+{
+    int old;
+    if (s == NULL)
+        return;
+    active = active ? 1 : 0;
+    old = atomic_load_explicit(&s->syncActiveForMode, memory_order_relaxed);
+    if (old == active)
+        return;
+    atomic_store_explicit(&s->syncActiveForMode, active, memory_order_relaxed);
+    if (atomic_load_explicit(&s->detectorSyncMode, memory_order_relaxed)
+        != PL_POLY_SYNC_OFF)
+        atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
+}
+
+int pl_poly_swap_get_sync_active_for_mode(const PL_PolySwap* s)
+{
+    return (s != NULL)
+        ? atomic_load_explicit(&((PL_PolySwap*)s)->syncActiveForMode,
+                               memory_order_relaxed)
+        : 1;
 }
 
 /* WP-96 Teil B: Wet Attack Swell ist live-atomar (kein Rebuild, keine Latenz).

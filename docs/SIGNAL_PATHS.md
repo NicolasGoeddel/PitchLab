@@ -168,13 +168,20 @@ flowchart LR
   `models/beatbox/`; der Wechsel Nativ ↔ Modell ist live (nur Zeiger/Index, kein
   Rebuild). Nur `Aus ↔ An` ist strukturell (Poly-Swap-Rebuild). Bei
   **`beatboxBypass = Aus`** (Default): `0 ms` Extra-Latenz, `0 %` CPU, bit-identisch.
-- **Detector Sync** (`detectorSyncMs` > 0): Nur das Mono-Sample, das in den
-  internen Eingangs-FIFO der Poly-Engine geht, wird um
-  `max(0, Ziel-Samples − Motor-Grundlatenz)` vorgezogen (Ringpuffer,
-  vorallokiert in `prepare()`). Der Detektor liest weiter den **unverzoegerten**
-  Eingang; `pl_mix`-Dry-Tap und `pl_instance_latency()` folgen automatisch der
-  einzigen Latenzquelle `poly_latency()`. Motor-Grundlatenz ≥ Ziel (z. B.
-  Phase Vocoder) ⇒ `0` Samples Extra-Latenz. `0 ms` = Aus, bit-identisch.
+- **Detector Sync** (`detectorSyncMode`): `Off` (Default) ist bit-identisch.
+  `Manual` nutzt `detectorSyncMs` (0..80 ms), `Auto` leitet das Ziel aus
+  `Detection Profile` und `Pitch Min` ab (`pl_pitch_detect_nominal_sync_ms`:
+  35 ms hoch, 52 ms Gesang, 54 ms Bass/tief). In den Modi ohne Tonhoehenbezug
+  (`Free`, `MIDI Mono/Poly` mit `Fixed Root`) ist die wirksame Verzoegerung
+  immer `0`. Sonst wird nur das Mono-Sample, das in den internen Eingangs-FIFO
+  der Poly-Engine geht, um `max(0, Ziel-Samples − Motor-Grundlatenz)`
+  vorgezogen (Ringpuffer, vorallokiert in `prepare()`). Der Detektor liest
+  weiter den **unverzoegerten** Eingang; `pl_mix`-Dry-Tap und
+  `pl_instance_latency()` folgen automatisch der einzigen Latenzquelle
+  `poly_latency()`. Motor-Grundlatenz ≥ Ziel (z. B. Phase Vocoder) ⇒ `0`
+  Samples Extra-Latenz. Nur der Moduswechsel, ein geaendertes Auto-Ziel und
+  ein Freigabe-Wechsel ausserhalb von `Off` sind Rebuilds (15 ms Crossfade);
+  `Tracking Smoothing` und der unbenutzte Manual-Regler loesen keinen aus.
 - **Wet Attack Swell** (`wetAttackSwellMs` > 0, nur detektorgetriebene Modi:
   `Scale`, `MIDI Chord`, `MIDI Mono/Poly` ohne Fixed Root): eine 4-ms-Duck-
   Blende bei Stimmlosigkeit, Pluck oder Grain-Flush und eine Smoothstep-Rampe
@@ -207,7 +214,8 @@ phasenrichtig stehen.
 | `pitchSource` | alle | Pfadwahl | `FREE`, `REFERENCE` (Input 2), `MIDI_MONO`, `MIDI_POLY`, `Scale`, `MIDI Chord` |
 | `pitchReference` | `MIDI_MONO`, `MIDI_POLY` | Poly-Noten-Faktor | Bezug der Noten-Faktorisierung: `Snap to Note`, `Follow Input`, `Fixed A4`; bei `FREE`/`REFERENCE` deaktiviert |
 | `pitchSemitones` | alle | Ziel-Faktor | globaler Halbton-Offset; in `FREE` direkter Regler, sonst zusätzlich |
-| `detectorSyncMs` | alle Poly-Modi | Eingangs-Lookahead vor `inFIFO` | 0..80 ms Ziel-Latenz; verzoegert nur das Motoreneingangssignal, Detektor und Dry bleiben unverzoegert; 0 = Off |
+| `detectorSyncMode` | alle Poly-Modi | Betriebsart des Eingangs-Lookaheads | `Off` (Default, bit-identisch) / `Auto` (Ziel aus Profil + Pitch Min, 0 ms in `Free`/`Fixed Root`) / `Manual` |
+| `detectorSyncMs` | nur `Manual` | Eingangs-Lookahead vor `inFIFO` | 0..80 ms Ziel-Latenz (Default 54 ms, unbenutzt in `Off`/`Auto`); verzoegert nur das Motoreneingangssignal, Detektor und Dry bleiben unverzoegert |
 | `wetAttackSwellMs` | `Scale`, `MIDI Chord`, `MIDI Mono/Poly` (nicht Fixed Root) | Wet-Bus vor `PL_Mix` | 0..60 ms weicher Swell nach Detektor-/Pluck-Uebergaengen, 0 Samples Extra-Latenz |
 | `fixedReferenceNote` | nur `Fixed A4` | Poly-Noten-Faktor | Bezugsnote der festen Referenz, Default A4 |
 | `a4` | Detection, `Fixed A4` | Detektor / Bezug | Kammerton |

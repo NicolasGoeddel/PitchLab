@@ -24,8 +24,11 @@
 #include "pl_beatbox_sep.h"
 #include "pl_buildinfo.h"
 #include "pl_chord_detect.h"
+#include "pl_factor_resolver.h"
 #include "pl_harmony.h"
 #include "pl_params.h"
+#include "pl_pitch_detect.h"
+#include "pl_poly_engine.h"
 
 START_NAMESPACE_DISTRHO
 
@@ -376,14 +379,22 @@ RichHelpText paramHelpText(int index)
                  "At -66 dBFS almost everything is tracked. Raise it "
                  "(-40 to -30 dBFS) to ignore pickup hum, fret noise and "
                  "quiet ringing strings." };
+    case PL_PARAM_DETECTOR_SYNC_MODE:
+        return { "Chooses how the detector lookahead is set.",
+                 "Off adds no latency. Auto derives the target from Detection "
+                 "Profile and Pitch Min and drops to 0 ms in Free or Fixed "
+                 "Root, so modes without pitch detection never pay extra "
+                 "latency. Manual uses the Sync Target slider. Only the mode "
+                 "switch is structural and crossfades over 15 ms." };
     case PL_PARAM_DETECTOR_SYNC_MS:
-        return { "Gives the pitch detector a head start before the motor.",
-                 "Sets a target latency (0..80 ms). Fast motors such as WSOLA "
-                 "or PSOLA are pre-delayed so their new note starts only after "
-                 "the detector has caught up, while the detector itself keeps "
-                 "reading the live input. Slow motors such as the Phase Vocoder "
-                 "already exceed the target and stay untouched, and Dry/Wet "
-                 "stay sample-aligned. 0 ms = Off." };
+        return { "Manual detector lookahead target in milliseconds.",
+                 "Sets a target latency (0..80 ms), used only when Detector "
+                 "Sync is Manual. Fast motors such as WSOLA or PSOLA are "
+                 "pre-delayed so their new note starts only after the detector "
+                 "has caught up, while the detector itself keeps reading the "
+                 "live input. Slow motors such as the Phase Vocoder already "
+                 "exceed the target and stay untouched; Dry/Wet stay "
+                 "sample-aligned. Not automatable." };
     case PL_PARAM_WET_ATTACK_SWELL_MS:
         return { "Blooms the wet voices in after detector transitions.",
                  "On a pluck, a short grain flush or a brief unvoiced moment "
@@ -745,8 +756,12 @@ bool PitchLabDpfUI::isStructural(int index) const
     case PL_PARAM_PSYNC_WINDOW_MS:
     case PL_PARAM_MULTIRES_SHORT_FFT:
     case PL_PARAM_BEATBOX_BYPASS:
-    case PL_PARAM_DETECTOR_SYNC_MS:
+    case PL_PARAM_DETECTOR_SYNC_MODE:
         return true;
+    case PL_PARAM_DETECTOR_SYNC_MS:
+        /* Nur im Manual-Modus aendert der Regler die wirksame Latenz. */
+        return static_cast<int>(values[PL_PARAM_DETECTOR_SYNC_MODE] + 0.5f)
+               == PL_POLY_SYNC_MANUAL;
     default:
         return false;
     }
@@ -971,6 +986,9 @@ bool PitchLabDpfUI::paramEnabled(int index) const
     }
     case PL_PARAM_PITCH_REFERENCE:
         return isOneOf(source, 2, 3);
+    case PL_PARAM_DETECTOR_SYNC_MS:
+        return static_cast<int>(values[PL_PARAM_DETECTOR_SYNC_MODE] + 0.5f)
+               == PL_POLY_SYNC_MANUAL;
     case PL_PARAM_FIXED_REFERENCE_NOTE:
         return isOneOf(source, 2, 3) && ref == 2;
     case PL_PARAM_MAX_VOICES:
@@ -3226,9 +3244,44 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                           cw, "%.3f");
         drawLabeledSlider("Tracking Smoothing", PL_PARAM_TRACKING_RESPONSIVENESS,
                           t.cyan, cw, "%.2f x");
-        /* WP-96: Detector Sync (Latenz-Lookahead) und Wet Attack Swell. */
-        drawLabeledSlider("Detector Sync", PL_PARAM_DETECTOR_SYNC_MS, t.cyan,
-                          cw, "%.0f ms");
+        /* WP-96b: Detector Sync als 3-Wege-Wahl; der Ziel-Regler erscheint nur
+         * im Manual-Modus, im Auto-Modus steht dort eine Live-Statuszeile. */
+        drawParamControl(PL_PARAM_DETECTOR_SYNC_MODE, t.cyan, cw);
+        {
+            const int syncMode = static_cast<int>(
+                values[PL_PARAM_DETECTOR_SYNC_MODE] + 0.5f);
+            if (syncMode == PL_POLY_SYNC_MANUAL)
+            {
+                drawLabeledSlider("Sync Target", PL_PARAM_DETECTOR_SYNC_MS,
+                                  t.cyan, cw, "%.0f ms");
+            }
+            else if (syncMode == PL_POLY_SYNC_AUTO)
+            {
+                const int src = static_cast<int>(
+                    values[PL_PARAM_PITCH_SOURCE] + 0.5f);
+                const int ref = static_cast<int>(
+                    values[PL_PARAM_PITCH_REFERENCE] + 0.5f);
+                const bool detNeeded =
+                    !(src == PL_SRC_FREE
+                      || ((src == PL_SRC_MIDI_MONO
+                           || src == PL_SRC_MIDI_POLY)
+                          && ref == PL_REF_FIXED_A4));
+                char status[128];
+                if (!detNeeded)
+                    std::snprintf(status, sizeof(status),
+                                  "Auto: 0 ms (not needed in Free / Fixed Root)");
+                else
+                    std::snprintf(status, sizeof(status),
+                                  "Auto target: %.0f ms (0 ms extra if motor >= %.0f ms)",
+                                  static_cast<double>(pl_pitch_detect_nominal_sync_ms(
+                                      static_cast<int>(values[PL_PARAM_DETECTION_PROFILE] + 0.5f),
+                                      values[PL_PARAM_PITCH_MIN_HZ])),
+                                  static_cast<double>(pl_pitch_detect_nominal_sync_ms(
+                                      static_cast<int>(values[PL_PARAM_DETECTION_PROFILE] + 0.5f),
+                                      values[PL_PARAM_PITCH_MIN_HZ])));
+                ImGui::TextColored(toVec4(t.textSecond), "%s", status);
+            }
+        }
         drawLabeledSlider("Wet Attack Swell", PL_PARAM_WET_ATTACK_SWELL_MS,
                           t.cyan, cw, "%.0f ms");
     }
@@ -3300,8 +3353,10 @@ const char* PitchLabDpfUI::paramContextHint(int index) const
     case PL_PARAM_CHOIR_BASS_DB:
     case PL_PARAM_CHOIR_AIR_DB:
         return "Wet bus only - dry stays untouched";
+    case PL_PARAM_DETECTOR_SYNC_MODE:
+        return "Auto disables in Free / Fixed Root and on slow motors";
     case PL_PARAM_DETECTOR_SYNC_MS:
-        return "Adds lookahead only when motor latency < target; 0 ms = Off";
+        return "Only when Detector Sync = Manual";
     case PL_PARAM_WET_ATTACK_SWELL_MS:
         return "0 ms extra latency; active in detector-tracked modes";
     case PL_PARAM_VELOCITY_DEPTH:
@@ -3397,8 +3452,8 @@ void PitchLabDpfUI::drawHelpModal()
             PL_PARAM_A4, PL_PARAM_PITCH_MIN_HZ, PL_PARAM_PITCH_MAX_HZ,
             PL_PARAM_CONFIDENCE_GATE, PL_PARAM_PITCH_THRESHOLD,
             PL_PARAM_TRACKING_RESPONSIVENESS, PL_PARAM_DETECTION_PROFILE,
-            PL_PARAM_LEVEL_GATE_DB, PL_PARAM_DETECTOR_SYNC_MS,
-            PL_PARAM_WET_ATTACK_SWELL_MS
+            PL_PARAM_LEVEL_GATE_DB, PL_PARAM_DETECTOR_SYNC_MODE,
+            PL_PARAM_DETECTOR_SYNC_MS, PL_PARAM_WET_ATTACK_SWELL_MS
         };
 
         const int* ids = kEngineIds;

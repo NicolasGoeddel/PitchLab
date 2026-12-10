@@ -1,5 +1,5 @@
 /*
- * PitchLab - WP-96 Detector Sync & Wet Attack Swell (DS1..DS7).
+ * PitchLab - WP-96 Detector Sync & Wet Attack Swell (DS1..DS10).
  *
  * Reines C11, headless. Prueft:
  *   DS1  Neutral-Bit-Identitaet (0 ms / 0 ms) fuer WSOLA und Vocoder.
@@ -10,6 +10,9 @@
  *        AUTO_AGC eingefroren, im nicht-detektorgetriebenen Modus Bypass.
  *   DS6  Live-Rekonfiguration ueber pl_poly_swap (0 -> 50 -> 0 ms).
  *   DS7  RT-Guard (0 Allokationen/Locks) und Determinismus.
+ *   DS8  Auto-Ziel aus Profil/Pitch Min (analytisch + Instanz-Latenz).
+ *   DS9  Modusabhaengige 0 ms in Free / Fixed Root und Live-Uebergaenge.
+ *   DS10 Auto-Ziel folgt Profil/Pitch Min; Tracking Smoothing baut nicht neu.
  */
 
 #include <math.h>
@@ -21,6 +24,9 @@
 #include "pl_poly_swap.h"
 #include "pl_mix.h"
 #include "pl_rt_guard.h"
+#include "pl_instance.h"
+#include "pl_params.h"
+#include "pl_pitch_detect.h"
 
 #define DS_SR       ( 48000.0 )
 #define DS_BLOCK    ( 128 )
@@ -58,6 +64,10 @@ static PL_PolyEngine* make_engine(int motor, int syncMs, float swellMs,
     pl_poly_engine_set_dry_wet(e, dryWet01);
     pl_poly_engine_set_reference(e, PL_POLY_REF_SNAP_TO_NOTE);
     pl_poly_engine_set_glide_ms(e, 0.0f);
+    /* WP-96b: Der Manual-Regler wirkt nur im MANUAL-Modus. Direkte Engine-
+     * Tests mit ms > 0 setzen deshalb MANUAL (Modusfreigabe bleibt Default 1). */
+    pl_poly_engine_set_detector_sync_mode(
+        e, (syncMs > 0) ? PL_POLY_SYNC_MANUAL : PL_POLY_SYNC_OFF);
     pl_poly_engine_set_detector_sync_ms(e, (float)syncMs);
     pl_poly_engine_set_wet_attack_swell_ms(e, swellMs);
     pl_poly_engine_set_detector_driven(e, driven);
@@ -504,6 +514,8 @@ static void test_ds6(void)
 
     printf("\n-- DS6 Live-Rekonfiguration (0 -> 50 -> 0 ms) --\n");
     pl_poly_swap_set_motor(s, PL_VOICE_MOTOR_WSOLA);
+    /* WP-96b: 50 ms wirkt nur im MANUAL-Modus. */
+    pl_poly_swap_set_detector_sync_mode(s, PL_POLY_SYNC_MANUAL);
     pl_poly_swap_prepare(s, DS_SR, 1, DS_BLOCK, 4096, 4, 1);
     pl_poly_swap_set_enabled(s, 1);
     pl_poly_swap_set_dry_wet(s, 1.0f);
@@ -603,9 +615,234 @@ static void test_ds7(void)
     free(in); free(a); free(b);
 }
 
+/* ------------------------------------------------------------------ */
+/* DS8..DS10 - Mode-aware Auto/Manual ueber PL_Instance               */
+/* ------------------------------------------------------------------ */
+
+static void ds_block_defaults(PL_ParamBlock* b)
+{
+    int i;
+    memset(b, 0, sizeof(*b));
+    for (i = 0; i < PL_PARAM_COUNT; ++i) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        b->value[i] = (d != NULL) ? (float)d->def : 0.0f;
+    }
+}
+
+static PL_Instance* ds_make_instance(const PL_ParamBlock* b)
+{
+    PL_Instance* inst = pl_instance_create();
+    if (inst == NULL)
+        return NULL;
+    if (pl_instance_prepare(inst, DS_SR, DS_BLOCK, 1, 1, b) != 0) {
+        pl_instance_destroy(&inst);
+        return NULL;
+    }
+    return inst;
+}
+
+/* Treibt Build/Priming/Crossfade fuer eine feste Anzahl Bloecke. Der
+ * Block-Snapshot wird aus dem aktuellen Parameter-Spiegel gebaut, damit die
+ * modusabhaengige Poly-Aktivierung genauso laeuft wie im Host. */
+static void ds_pump(PL_Instance* inst, int blocks)
+{
+    const float* pin[1];
+    float* pout[1];
+    float inb[DS_BLOCK], outb[DS_BLOCK];
+    PL_MidiOutEvent outEv[4];
+    PL_InstanceState st;
+    PL_ParamBlock blk;
+    int i, guard, nOut;
+
+    for (i = 0; i < DS_BLOCK; ++i)
+        inb[i] = (float)(0.2 * sin(2.0 * DS_PI * 110.0 * (double)i / DS_SR));
+    pin[0] = inb;
+    pout[0] = outb;
+
+    for (guard = 0; guard < blocks; ++guard) {
+        pl_instance_state_get(inst, &st);
+        for (i = 0; i < PL_PARAM_COUNT; ++i)
+            blk.value[i] = st.param[i];
+        blk.generation = (unsigned)guard + 1u;
+        pl_instance_begin_block(inst, &blk);
+        nOut = 0;
+        pl_instance_process(inst, (const float* const*)pin, pout, 1, 1,
+                            DS_BLOCK, NULL, 0, outEv, 4, &nOut);
+        pl_instance_service(inst);
+    }
+}
+
+static int ds_near(float a, float b)
+{
+    return fabsf(a - b) < 0.001f;
+}
+
+static void test_ds8(void)
+{
+    PL_ParamBlock b;
+    PL_Instance* inst;
+    int lat;
+    char det[128];
+
+    printf("\n-- DS8 Auto-Ziel aus Profil/Pitch Min --\n");
+
+    check(ds_near(pl_pitch_detect_nominal_sync_ms(PL_DETECT_PROFILE_VOCAL, 60.0f),
+                  52.0f),
+          "DS8a Vocal 60 Hz -> 52 ms", NULL);
+    check(ds_near(pl_pitch_detect_nominal_sync_ms(PL_DETECT_PROFILE_BASS, 25.0f),
+                  54.0f),
+          "DS8b Bass 25 Hz -> 54 ms", NULL);
+    check(ds_near(pl_pitch_detect_nominal_sync_ms(PL_DETECT_PROFILE_VOCAL, 350.0f),
+                  35.0f),
+          "DS8c Vocal 350 Hz -> 35 ms", NULL);
+
+    /* WSOLA 48 kHz, Auto, Bass/25 Hz, Scale -> Ziel 54 ms = 2592. */
+    ds_block_defaults(&b);
+    b.value[PL_PARAM_ENGINE_MOTOR]      = 3.0f; /* WSOLA */
+    b.value[PL_PARAM_PITCH_SOURCE]      = (float)PL_SRC_HARMONY_SCALE;
+    b.value[PL_PARAM_DETECTION_PROFILE] = (float)PL_DETECT_PROFILE_BASS;
+    b.value[PL_PARAM_PITCH_MIN_HZ]      = 25.0f;
+    b.value[PL_PARAM_DETECTOR_SYNC_MODE]= (float)PL_POLY_SYNC_AUTO;
+    inst = ds_make_instance(&b);
+    if (inst == NULL) {
+        check(0, "DS8d Instanz angelegt", NULL);
+        return;
+    }
+    ds_pump(inst, 400);
+    lat = pl_instance_latency(inst);
+    snprintf(det, sizeof det, "WSOLA Auto Bass lat=%d", lat);
+    check(lat == 2592, "DS8d WSOLA Auto Bass 25 Hz -> 2592 (54 ms)", det);
+    pl_instance_destroy(&inst);
+
+    /* Phase Vocoder FFT=4096: Grundlatenz 4224 > Ziel -> 0 Extra-Samples. */
+    ds_block_defaults(&b);
+    b.value[PL_PARAM_ENGINE_MOTOR]      = 0.0f; /* Phase Vocoder */
+    b.value[PL_PARAM_FFT_SIZE]          = 2.0f; /* 4096 */
+    b.value[PL_PARAM_PITCH_SOURCE]      = (float)PL_SRC_HARMONY_SCALE;
+    b.value[PL_PARAM_DETECTION_PROFILE] = (float)PL_DETECT_PROFILE_BASS;
+    b.value[PL_PARAM_PITCH_MIN_HZ]      = 25.0f;
+    b.value[PL_PARAM_DETECTOR_SYNC_MODE]= (float)PL_POLY_SYNC_AUTO;
+    inst = ds_make_instance(&b);
+    if (inst == NULL) {
+        check(0, "DS8e Instanz angelegt", NULL);
+        return;
+    }
+    ds_pump(inst, 400);
+    lat = pl_instance_latency(inst);
+    snprintf(det, sizeof det, "Vocoder Auto Bass lat=%d", lat);
+    check(lat == 4224, "DS8e Vocoder FFT=4096 Auto -> 4224 (+0 Samples)", det);
+    pl_instance_destroy(&inst);
+}
+
+static void test_ds9(void)
+{
+    PL_ParamBlock b;
+    PL_Instance* inst;
+    int latFree, latScale, latFixed, latTarget, latBack;
+    char det[160];
+
+    printf("\n-- DS9 Modusabhaengige 0 ms in Free / Fixed Root --\n");
+
+    ds_block_defaults(&b);
+    b.value[PL_PARAM_ENGINE_MOTOR]      = 3.0f; /* WSOLA */
+    b.value[PL_PARAM_PITCH_SOURCE]      = (float)PL_SRC_FREE;
+    b.value[PL_PARAM_DETECTION_PROFILE] = (float)PL_DETECT_PROFILE_BASS;
+    b.value[PL_PARAM_PITCH_MIN_HZ]      = 25.0f;
+    b.value[PL_PARAM_DETECTOR_SYNC_MODE]= (float)PL_POLY_SYNC_AUTO;
+    inst = ds_make_instance(&b);
+    if (inst == NULL) {
+        check(0, "DS9 Instanz angelegt", NULL);
+        return;
+    }
+    ds_pump(inst, 400);
+    latFree = pl_instance_latency(inst);
+    check(latFree == 1400, "DS9a Free -> 1400 (0 ms Extra)", NULL);
+
+    pl_instance_set_param(inst, PL_PARAM_PITCH_SOURCE,
+                          (double)PL_SRC_HARMONY_SCALE);
+    ds_pump(inst, 400);
+    latScale = pl_instance_latency(inst);
+    check(latScale == 2592, "DS9b Scale -> 2592 (Auto Bass)", NULL);
+
+    pl_instance_set_param(inst, PL_PARAM_PITCH_SOURCE,
+                          (double)PL_SRC_MIDI_POLY);
+    pl_instance_set_param(inst, PL_PARAM_PITCH_REFERENCE,
+                          (double)PL_REF_FIXED_A4);
+    ds_pump(inst, 400);
+    latFixed = pl_instance_latency(inst);
+    check(latFixed == 1400, "DS9c MIDI Poly + Fixed Root -> 1400", NULL);
+
+    pl_instance_set_param(inst, PL_PARAM_PITCH_REFERENCE,
+                          (double)PL_REF_SNAP_TO_NOTE);
+    ds_pump(inst, 400);
+    latTarget = pl_instance_latency(inst);
+    check(latTarget == 2592, "DS9d MIDI Poly + Target Note -> 2592", NULL);
+
+    pl_instance_set_param(inst, PL_PARAM_PITCH_SOURCE, (double)PL_SRC_FREE);
+    ds_pump(inst, 400);
+    latBack = pl_instance_latency(inst);
+    snprintf(det, sizeof det, "free=%d scale=%d fixed=%d target=%d back=%d",
+             latFree, latScale, latFixed, latTarget, latBack);
+    check(latBack == 1400, "DS9e zurueck nach Free -> 1400", det);
+    pl_instance_destroy(&inst);
+}
+
+static void test_ds10(void)
+{
+    PL_ParamBlock b;
+    PL_Instance* inst;
+    PL_InstanceState st;
+    int latVocal, latBass, latTrack;
+    unsigned buildsBefore, buildsAfter;
+    char det[160];
+
+    printf("\n-- DS10 Auto folgt Profil/Pitch Min; Smoothing baut nicht neu --\n");
+
+    ds_block_defaults(&b);
+    b.value[PL_PARAM_ENGINE_MOTOR]      = 3.0f; /* WSOLA */
+    b.value[PL_PARAM_PITCH_SOURCE]      = (float)PL_SRC_HARMONY_SCALE;
+    b.value[PL_PARAM_DETECTION_PROFILE] = (float)PL_DETECT_PROFILE_VOCAL;
+    b.value[PL_PARAM_PITCH_MIN_HZ]      = 60.0f;
+    b.value[PL_PARAM_DETECTOR_SYNC_MODE]= (float)PL_POLY_SYNC_AUTO;
+    inst = ds_make_instance(&b);
+    if (inst == NULL) {
+        check(0, "DS10 Instanz angelegt", NULL);
+        return;
+    }
+    ds_pump(inst, 400);
+    latVocal = pl_instance_latency(inst);
+    check(latVocal == 2496, "DS10a Vocal Auto -> 2496 (52 ms)", NULL);
+
+    pl_instance_set_param(inst, PL_PARAM_DETECTION_PROFILE,
+                          (double)PL_DETECT_PROFILE_BASS);
+    pl_instance_set_param(inst, PL_PARAM_PITCH_MIN_HZ, 25.0);
+    ds_pump(inst, 400);
+    latBass = pl_instance_latency(inst);
+    check(latBass == 2592, "DS10b Profilwechsel -> 2592 (54 ms)", NULL);
+
+    pl_instance_state_get(inst, &st);
+    buildsBefore = st.polyBuildCount;
+    latTrack = pl_instance_latency(inst);
+
+    /* Tracking Smoothing ist automatisierbar und darf NIE einen Rebuild oder
+     * eine Latenzaenderung ausloesen. */
+    pl_instance_set_param(inst, PL_PARAM_TRACKING_RESPONSIVENESS, 2.5);
+    ds_pump(inst, 60);
+    pl_instance_state_get(inst, &st);
+    buildsAfter = st.polyBuildCount;
+    snprintf(det, sizeof det, "vocal=%d bass=%d builds %u->%u lat=%d->%d",
+             latVocal, latBass, buildsBefore, buildsAfter, latTrack,
+             pl_instance_latency(inst));
+    check(buildsAfter == buildsBefore,
+          "DS10c Tracking Smoothing loest keinen Rebuild aus", det);
+    check(pl_instance_latency(inst) == latTrack,
+          "DS10d Tracking Smoothing aendert die Latenz nicht", det);
+    pl_instance_destroy(&inst);
+}
+
 int main(void)
 {
-    printf("PitchLab WP-96 Detector Sync & Wet Attack Swell (DS1..DS7)\n");
+    printf("PitchLab WP-96 Detector Sync & Wet Attack Swell (DS1..DS10)\n");
     test_ds1();
     test_ds2();
     test_ds3();
@@ -613,6 +850,9 @@ int main(void)
     test_ds5();
     test_ds6();
     test_ds7();
+    test_ds8();
+    test_ds9();
+    test_ds10();
 
     printf("\n%s (%d Fehler)\n",
            (g_fail == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER", g_fail);

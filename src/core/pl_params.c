@@ -95,6 +95,9 @@ static const char* const kPortamentoChoices[] =
 /* WP-95: Detektionsprofil (0 = Vocal, 1 = Bass). Indizes sind Vertrag. */
 static const char* const kDetectionProfileChoices[] =
     { "Vocal", "Bass" };
+/* WP-96b: Detector Sync (0 = Off, 1 = Auto, 2 = Manual). Indizes sind Vertrag. */
+static const char* const kDetectorSyncModeChoices[] =
+    { "Off", "Auto", "Manual" };
 /* Paket F.1c: Multi-Res Hochband-FFT-Auswahl (0 = Auto, 1..3 = fest). */
 static const char* const kMultiResShortFftChoices[] =
     { "Auto", "512", "1024", "2048" };
@@ -474,16 +477,26 @@ static const PL_ParamDesc kParams[] = {
     /* WP-96: Detector Sync (Ziel-Latenz-Lookahead, nicht automatisierbar) und
      * Wet Attack Swell (0 Samples Extra-Latenz). Ausschliesslich am Ende. */
     [PL_PARAM_DETECTOR_SYNC_MS] =
-    { "detectorSyncMs", "Detector Sync", PL_PARAM_FLOAT,
-      0.0, 80.0, 0.0, 1.0, 0, NULL, 0,
-      "ms", "Minimum target latency for detector-to-engine sync lookahead "
-            "(0 ms = Off). Adds delay only when motor latency is lower.",
+    { "detectorSyncMs", "Sync Target", PL_PARAM_FLOAT,
+      0.0, 80.0, 54.0, 1.0, 0, NULL, 0,
+      "ms", "Manual target latency for detector-to-engine sync lookahead "
+            "(only when Detector Sync = Manual). Adds delay only when motor "
+            "latency is lower.",
       "Detection" },
     [PL_PARAM_WET_ATTACK_SWELL_MS] =
     { "wetAttackSwellMs", "Wet Attack Swell", PL_PARAM_FLOAT,
       0.0, 60.0, 0.0, 1.0, 1, NULL, 0,
       "ms", "Soft wet-only swell after pitch-detector attack transitions "
-            "(0 ms = Off, 0 samples extra latency).", "Detection" }
+            "(0 ms = Off, 0 samples extra latency).", "Detection" },
+    /* WP-96b: Betriebsart des Detector Sync. Auto leitet das Ziel aus Profil und
+     * Pitch Min ab und deaktiviert sich in Free / Fixed Root; Manual nutzt den
+     * Sync Target-Regler. Nicht automatisierbar (Latenz/Rebuild). */
+    [PL_PARAM_DETECTOR_SYNC_MODE] =
+    { "detectorSyncMode", "Detector Sync", PL_PARAM_CHOICE,
+      0.0, 2.0, 0.0, 1.0, 0, kDetectorSyncModeChoices, 3,
+      "", "Off disables the lookahead. Auto derives the target from Detection "
+          "Profile and Pitch Min and stays at 0 ms in Free or Fixed Root. "
+          "Manual uses the Sync Target slider.", "Detection" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -555,7 +568,8 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_DETECTION_PROFILE]    = PL_TARGET_DETECTOR,
     [PL_PARAM_LEVEL_GATE_DB]        = PL_TARGET_DETECTOR,
     [PL_PARAM_DETECTOR_SYNC_MS]     = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_WET_ATTACK_SWELL_MS]  = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_WET_ATTACK_SWELL_MS]  = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_DETECTOR_SYNC_MODE]   = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

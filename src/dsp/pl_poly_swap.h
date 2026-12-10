@@ -252,6 +252,18 @@ void pl_poly_swap_set_psync_window_ms(PL_PolySwap* s, int windowMs);
 void  pl_poly_swap_set_detector_sync_ms(PL_PolySwap* s, float syncMs);
 float pl_poly_swap_get_detector_sync_ms(const PL_PolySwap* s);
 
+/* WP-96b: Betriebsart (OFF/AUTO/MANUAL), automatisches Ziel und die
+ * modusabhaengige Freigabe. Alle drei spiegeln nur; ein Rebuild wird
+ * ausschliesslich dann angefordert, wenn sich die wirksame Ziel-Latenz
+ * aendern kann (Mode-Wechsel, Auto-Ziel im AUTO-Modus, Freigabe-Wechsel
+ * ausserhalb von OFF, Manual-Regler nur im MANUAL-Modus). */
+void  pl_poly_swap_set_detector_sync_mode(PL_PolySwap* s, int mode);
+int   pl_poly_swap_get_detector_sync_mode(const PL_PolySwap* s);
+void  pl_poly_swap_set_detector_sync_auto_ms(PL_PolySwap* s, float autoMs);
+float pl_poly_swap_get_detector_sync_auto_ms(const PL_PolySwap* s);
+void  pl_poly_swap_set_sync_active_for_mode(PL_PolySwap* s, int active);
+int   pl_poly_swap_get_sync_active_for_mode(const PL_PolySwap* s);
+
 /* WP-96 Teil B: Wet Attack Swell (0..60 ms, 0 Samples Extra-Latenz) und der
  * blockweise Detektor-Modus. Beide sind live-atomare Spiegel (kein Rebuild,
  * keine Latenzaenderung); neu gebaute Engines erben sie. */

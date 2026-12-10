@@ -489,6 +489,47 @@ static int compute_latency(PL_Instance* s)
  * Die Modul-Setter (apply_parameter) spiegeln daher nur noch die
  * nicht-aufloesenden Ziele (Detektor, MIDI-Out, Poly-Swap). */
 
+/* WP-96b: Auto-Ziel aus der nicht automatisierbaren Detektor-Geometrie
+ * (Detection Profile + Pitch Min). Reine Spiegel-Operation am Swap-Layer;
+ * einen Rebuild fordert der Swap nur im AUTO-Modus und nur bei echter
+ * Aenderung an. */
+static void sync_auto_target_from_params(PL_Instance* s)
+{
+    int profile;
+    float minHz;
+    if (s->polySwap == NULL)
+        return;
+    profile = (int)(pget(s, PL_PARAM_DETECTION_PROFILE) + 0.5f);
+    minHz = pget(s, PL_PARAM_PITCH_MIN_HZ);
+    pl_poly_swap_set_detector_sync_auto_ms(
+        s->polySwap, pl_pitch_detect_nominal_sync_ms(profile, minHz));
+}
+
+/* WP-96b: Nur Modi, die den Detektor wirklich brauchen, zahlen den Vorlauf.
+ * Free sowie MIDI Mono/Poly mit Fixed Root laufen ohne Tonhoehenbezug und
+ * bekommen exakt 0 ms Extra-Latenz. Sidechain/Scale/MIDI Chord/Target Note/
+ * Relative haengen dagegen vom erkannten f0 ab. */
+static int instance_sync_needed_for_mode(int src, int ref)
+{
+    if (src == PL_SRC_FREE)
+        return 0;
+    if ((src == PL_SRC_MIDI_MONO || src == PL_SRC_MIDI_POLY)
+        && ref == PL_REF_FIXED_A4)
+        return 0;
+    return 1;
+}
+
+static void sync_mode_activity_from_params(PL_Instance* s)
+{
+    int src, ref;
+    if (s->polySwap == NULL)
+        return;
+    src = (int)(pget(s, PL_PARAM_PITCH_SOURCE) + 0.5f);
+    ref = (int)(pget(s, PL_PARAM_PITCH_REFERENCE) + 0.5f);
+    pl_poly_swap_set_sync_active_for_mode(
+        s->polySwap, instance_sync_needed_for_mode(src, ref));
+}
+
 /* WP-82: Die fuenf Humanize-Parameter bilden gemeinsam den Parameterblock der
  * Humanize-Instanz. Jede Aenderung liest den vollstaendigen Satz aus dem
  * atomaren Spiegel und spiegelt ihn ueber den Swap-Layer. Kein Lock. */
@@ -583,6 +624,8 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
         /* WP-33: Modus-/Poly-Aktivierung nur als Wunsch; angewendet in
          * service() (set_enabled + Latch des aktiven Modus). */
         pl_instance_request_mode(s, src);
+        /* WP-96b: Free/Fixed Root schalten den Vorlauf automatisch ab. */
+        sync_mode_activity_from_params(s);
         if (live && s->midiOut != NULL)
             pl_midi_out_request_panic(s->midiOut);
         break;
@@ -593,6 +636,8 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
         const int ref = (int)(value + 0.5f);
         /* WP-32b: Resolver-Referenz kommt blocklokal aus dem Snapshot. */
         if (s->polySwap != NULL) pl_poly_swap_set_reference(s->polySwap, ref);
+        /* WP-96b: Fixed Root bei MIDI Mono/Poly schaltet den Vorlauf ab. */
+        sync_mode_activity_from_params(s);
         break;
     }
 
@@ -677,6 +722,8 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
             pl_pitch_detect_setMinHz(s->detector, value);
         if (s->refDetector != NULL)
             pl_pitch_detect_setMinHz(s->refDetector, value);
+        /* WP-96b: Pitch Min ist Teil der Fenstergeometrie -> Auto-Ziel neu. */
+        sync_auto_target_from_params(s);
         break;
 
     case PL_PARAM_PITCH_MAX_HZ:
@@ -794,6 +841,8 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
             pl_pitch_detect_setProfile(s->detector, (int)(value + 0.5f));
         if (s->refDetector != NULL)
             pl_pitch_detect_setProfile(s->refDetector, (int)(value + 0.5f));
+        /* WP-96b: Profil ist Teil der Fenstergeometrie -> Auto-Ziel neu. */
+        sync_auto_target_from_params(s);
         break;
 
     case PL_PARAM_LEVEL_GATE_DB:
@@ -804,7 +853,14 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
         break;
 
     /* WP-96: Detector Sync ist ein Reconfigure-Wunsch (Latenz!), Wet Attack
-     * Swell ein live-atomarer Spiegel. Beide laufen ueber den Poly-Swap. */
+     * Swell ein live-atomarer Spiegel. Beide laufen ueber den Poly-Swap.
+     * WP-96b: Die Betriebsart entscheidet, welches Ziel ueberhaupt wirkt. */
+    case PL_PARAM_DETECTOR_SYNC_MODE:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_detector_sync_mode(s->polySwap,
+                                                (int)(value + 0.5f));
+        break;
+
     case PL_PARAM_DETECTOR_SYNC_MS:
         if (s->polySwap != NULL)
             pl_poly_swap_set_detector_sync_ms(s->polySwap, value);
@@ -1301,9 +1357,14 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     apply_parameter_from_params(s, PL_PARAM_DETECTION_PROFILE, PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_LEVEL_GATE_DB,     PL_MODE_RESYNC);
     /* WP-96: Detector Sync VOR dem ersten Engine-Build (Latenz/Ring), Wet
-     * Attack Swell als Live-Spiegel. */
+     * Attack Swell als Live-Spiegel. WP-96b: Modus zuerst, damit der
+     * Auto-/Manual-Zielwert beim Build bereits feststeht; danach Auto-Ziel
+     * und Modusfreigabe aus den Parametern nachziehen. */
+    apply_parameter_from_params(s, PL_PARAM_DETECTOR_SYNC_MODE,   PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_DETECTOR_SYNC_MS,     PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_WET_ATTACK_SWELL_MS,  PL_MODE_RESYNC);
+    sync_auto_target_from_params(s);
+    sync_mode_activity_from_params(s);
     /* WP-48b: Motorwunsch vor dem ersten Build hinterlegen, damit die
      * Start-Engine bereits mit dem gewaehlten Motor gebaut wird. */
     apply_parameter_from_params(s, PL_PARAM_ENGINE_MOTOR,       PL_MODE_RESYNC);

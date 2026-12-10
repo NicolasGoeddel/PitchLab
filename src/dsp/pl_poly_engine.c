@@ -154,6 +154,9 @@ struct PL_PolyEngine {
      * gesetzt; syncDelaySamples wird in prepare() aus Ziel und Motorlatenz
      * gecacht. Der Ring ist die einzige Allokation und liegt im Message-Thread. */
     float     detectorSyncMs;
+    int       detectorSyncMode;      /* WP-96b: OFF / AUTO / MANUAL */
+    float     detectorSyncAutoMs;    /* WP-96b: Ziel aus der Detektor-Geometrie */
+    int       syncActiveForMode;     /* WP-96b: 0 in Free / Fixed Root */
     int       syncDelaySamples;
     float*    syncRing;
     int       syncRingLen;
@@ -327,17 +330,30 @@ static int poly_base_latency(const PL_PolyEngine* eng)
     return base;
 }
 
-/* WP-96 Teil A: zusaetzliche Verzoegerung, damit die Motorlatenz die
- * gewaehlte Ziel-Latenz erreicht. Nie negativ (schnelle Motoren bekommen
- * Vorlauf, langsame wie der Phase Vocoder 0 Samples), gedeckelt durch
- * PL_MIX_MAX_LATENCY und den vorallokierten syncRing. */
+/* WP-96 Teil A/B: zusaetzliche Verzoegerung, damit die Motorlatenz die
+ * gewaehlte Ziel-Latenz erreicht. Im Modus OFF sowie in Modi ohne
+ * Tonhoehenabhaengigkeit (Free, MIDI Mono/Poly + Fixed Root) ist sie exakt 0.
+ * Nie negativ (schnelle Motoren bekommen Vorlauf, langsame wie der Phase
+ * Vocoder 0 Samples), gedeckelt durch PL_MIX_MAX_LATENCY und den
+ * vorallokierten syncRing. */
 static int poly_sync_delay_samples(const PL_PolyEngine* eng)
 {
     int base, target, extra, maxExtra;
-    if (eng == NULL || !(eng->detectorSyncMs > 0.5f) || !(eng->sampleRate > 0.0))
+    float effMs = 0.0f;
+    if (eng == NULL || !(eng->sampleRate > 0.0))
+        return 0;
+    if (eng->detectorSyncMode == PL_POLY_SYNC_OFF)
+        return 0;
+    if (!eng->syncActiveForMode)
+        return 0; /* 0 ms in Free / Fixed Root! */
+    if (eng->detectorSyncMode == PL_POLY_SYNC_AUTO)
+        effMs = eng->detectorSyncAutoMs;
+    else
+        effMs = eng->detectorSyncMs;
+    if (!(effMs > 0.5f))
         return 0;
     base = poly_base_latency(eng);
-    target = (int)llround((double)eng->detectorSyncMs * 0.001 * eng->sampleRate);
+    target = (int)llround((double)effMs * 0.001 * eng->sampleRate);
     if (target <= base)
         return 0;
     extra = target - base;
@@ -818,8 +834,13 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->osamp = PL_POLY_OSAMP;
     eng->psyncWindowMs = 40;
     eng->multiResShortFft = PL_MULTIRES_SHORT_AUTO;
-    /* WP-96: Detector Sync aus (0 ms = exakter Bypass); Ring erst in prepare. */
+    /* WP-96: Detector Sync aus (0 ms = exakter Bypass); Ring erst in prepare.
+     * WP-96b: Direkt genutzte Engines (Tests) sind standardmaessig fuer den
+     * Modus freigegeben; PL_Instance/PL_PolySwap setzen den Wert explizit. */
     eng->detectorSyncMs = 0.0f;
+    eng->detectorSyncMode = PL_POLY_SYNC_OFF;
+    eng->detectorSyncAutoMs = 0.0f;
+    eng->syncActiveForMode = 1;
     eng->syncDelaySamples = 0;
     eng->syncRing = NULL;
     eng->syncRingLen = 0;
@@ -1735,6 +1756,53 @@ void pl_poly_engine_set_detector_sync_ms(PL_PolyEngine* eng, float syncMs)
 float pl_poly_engine_get_detector_sync_ms(const PL_PolyEngine* eng)
 {
     return (eng != NULL) ? eng->detectorSyncMs : 0.0f;
+}
+
+/* WP-96b: Betriebsart, automatisches Ziel und Freigabe fuer den Modus. */
+void pl_poly_engine_set_detector_sync_mode(PL_PolyEngine* eng, int mode)
+{
+    if (eng == NULL)
+        return;
+    if (mode < PL_POLY_SYNC_OFF)
+        mode = PL_POLY_SYNC_OFF;
+    if (mode > PL_POLY_SYNC_MANUAL)
+        mode = PL_POLY_SYNC_MANUAL;
+    eng->detectorSyncMode = mode;
+}
+
+int pl_poly_engine_get_detector_sync_mode(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? eng->detectorSyncMode : PL_POLY_SYNC_OFF;
+}
+
+void pl_poly_engine_set_detector_sync_auto_ms(PL_PolyEngine* eng, float autoMs)
+{
+    if (eng == NULL)
+        return;
+    if (!isfinite(autoMs) || autoMs < 0.0f)
+        autoMs = 0.0f;
+    if (autoMs > PL_POLY_SYNC_MAX_MS)
+        autoMs = PL_POLY_SYNC_MAX_MS;
+    if (autoMs <= 0.5f)
+        autoMs = 0.0f;
+    eng->detectorSyncAutoMs = autoMs;
+}
+
+float pl_poly_engine_get_detector_sync_auto_ms(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? eng->detectorSyncAutoMs : 0.0f;
+}
+
+void pl_poly_engine_set_sync_active_for_mode(PL_PolyEngine* eng, int active)
+{
+    if (eng == NULL)
+        return;
+    eng->syncActiveForMode = active ? 1 : 0;
+}
+
+int pl_poly_engine_get_sync_active_for_mode(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? eng->syncActiveForMode : 1;
 }
 
 int pl_poly_engine_get_sync_delay_samples(const PL_PolyEngine* eng)

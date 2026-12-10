@@ -79,6 +79,21 @@
  * Bass-/Vokaltoene >= 0.41 (E-Bass) bzw. >= 2.16 (Vokale), VFOO-Fry < 0.42. */
 #define PL_FRY_MAG_RATIO       ( 0.42 )
 
+/* WP-96b: Nominaler Sync-Zielwert aus der Detektor-Fenstergeometrie.
+ * Kurzfenster 42,7 ms + zwei Hops + FIR ergeben das 54-ms-Optimum fuer tiefe
+ * Basslagen; hohe Lagen sperren schneller (35 ms), der Standardpfad liegt bei
+ * 52 ms. Nur Profil und Pitch Min gehen ein - beide nicht automatisierbar. */
+float pl_pitch_detect_nominal_sync_ms(int profile, float minHz)
+{
+    if (!isfinite(minHz) || minHz <= 0.0f)
+        minHz = (float)PL_F_MIN_HZ;
+    if (minHz >= 250.0f)
+        return 35.0f;
+    if (profile == PL_DETECT_PROFILE_BASS || minHz < (float)PL_F_SHORT_MIN_HZ)
+        return 54.0f;
+    return 52.0f;
+}
+
 struct PL_PitchDetector {
     /* Konfiguration */
     double fs;

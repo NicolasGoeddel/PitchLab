@@ -636,7 +636,7 @@ pl_add_rt_guard(pl_poly_test)
 # RT-Guard/Determinismus. Reines C11, ctest-Label "core".
 # ---------------------------------------------------------------------------
 add_executable(pl_detector_sync_test detector_sync_test.c)
-target_link_libraries(pl_detector_sync_test PRIVATE pl_dsp m)
+target_link_libraries(pl_detector_sync_test PRIVATE pl_instance pl_dsp m)
 target_compile_options(pl_detector_sync_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_detector_sync_test)
 add_test(NAME detector_sync COMMAND pl_detector_sync_test)

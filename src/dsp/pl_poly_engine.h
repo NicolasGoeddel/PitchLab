@@ -43,6 +43,16 @@ typedef enum {
 #define PL_POLY_SYNC_MAX_MS      ( 80.0f )
 #define PL_POLY_SWELL_MAX_MS     ( 60.0f )
 
+/* WP-96b: Betriebsart des Detector Sync.
+ *   OFF    = kein Lookahead (bit-identischer Bypass)
+ *   AUTO   = Zielwert kommt aus der Detektor-Geometrie (detectorSyncAutoMs)
+ *   MANUAL = Zielwert kommt aus dem Regler (detectorSyncMs)
+ * In Modi ohne Tonhoehenabhaengigkeit (Free, MIDI Mono/Poly + Fixed Root) ist
+ * die wirksame Zusatzverzoegerung zusaetzlich immer 0. */
+#define PL_POLY_SYNC_OFF         ( 0 )
+#define PL_POLY_SYNC_AUTO        ( 1 )
+#define PL_POLY_SYNC_MANUAL      ( 2 )
+
 typedef struct PL_PolyEngine PL_PolyEngine;
 
 PL_PolyEngine* pl_poly_engine_create(void);
@@ -88,6 +98,15 @@ int  pl_poly_engine_get_psync_window_ms(const PL_PolyEngine* eng);
  * (poly_latency) gemeldet. 0 ms = exakter Bypass. Vor prepare() setzen. */
 void  pl_poly_engine_set_detector_sync_ms(PL_PolyEngine* eng, float syncMs);
 float pl_poly_engine_get_detector_sync_ms(const PL_PolyEngine* eng);
+/* WP-96b: Betriebsart (PL_POLY_SYNC_OFF/AUTO/MANUAL), automatisches Ziel und
+ * die modusabhaengige Freigabe (0 in Free / Fixed Root). Alle drei vor
+ * prepare() setzen; die wirksame Verzoegerung wird dort gecacht. */
+void  pl_poly_engine_set_detector_sync_mode(PL_PolyEngine* eng, int mode);
+int   pl_poly_engine_get_detector_sync_mode(const PL_PolyEngine* eng);
+void  pl_poly_engine_set_detector_sync_auto_ms(PL_PolyEngine* eng, float autoMs);
+float pl_poly_engine_get_detector_sync_auto_ms(const PL_PolyEngine* eng);
+void  pl_poly_engine_set_sync_active_for_mode(PL_PolyEngine* eng, int active);
+int   pl_poly_engine_get_sync_active_for_mode(const PL_PolyEngine* eng);
 /* Wirksame (in prepare gecachte) Zusatzverzoegerung in Samples. */
 int   pl_poly_engine_get_sync_delay_samples(const PL_PolyEngine* eng);
 

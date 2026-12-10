@@ -68,6 +68,11 @@ void pl_pitch_detect_setRmsGateDb(PL_PitchDetector* d, float gateDb);      /* dB
 void pl_pitch_detect_setProfile(PL_PitchDetector* d, int profile);
 int  pl_pitch_detect_getProfile(const PL_PitchDetector* d);
 
+/* WP-96b: Nominaler Detektor-Sync-Zielwert in ms, abgeleitet aus der
+ * Fenstergeometrie (Profil + Pitch Min). Rein deterministisch, ohne
+ * Allokation und ohne automatisierbare Parameter. */
+float pl_pitch_detect_nominal_sync_ms(int profile, float minHz);
+
 /* WP-62-Rest: Suchbereich der Tonhoehenerkennung in Hz.
  *
  * Die beiden Grenzen sichern sich gegenseitig ab: setMinHz hebt eine zu
