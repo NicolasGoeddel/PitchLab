@@ -1235,6 +1235,16 @@ durch, statt zeitlich verschmiert zu werden.
   - DPF-UI: 4 reine UI-Kurz-Presets (`Vocal`, `Bass`, `Whistle`, `Full`) nach Humanizer-Muster plus Profil- und Gate-Regler im `Detection`-Tab.
 - **Gate:** `BP1..BP7` (20/20), `params_contract`, `parameters_doc_up_to_date`, `ui_param_coverage` (61/61), `dpf_adapter`/`dpf_presets`/`dpf_viz` (3/3), ASan/UBSan/TSan ohne neue Befunde; Audio-Goldens (`offline_render.txt`, `instance_render.txt`) bit-identisch; `Bass Small Riff 1` 0 Fehlsprünge bei `38,1 ms` mittlerer Latenz; Vocal-Fry-Suite ohne Regression (`VFOO3` `15 -> 9`).
 
+#### WP-96 — Detector Sync (`Off`/`Auto`/`Manual`), Wet Attack Swell & Bass High-Note Subharmonic Guard (`WP-96` / `96b` / `96c`) ✅️
+`Bezug:` `pl_poly_engine`, `pl_pitch_detect`, `pl_instance`, `pl_params`, `PitchLabDpfUI` (`docs/PLAN_WP96*.md`) · `Abhängig:` WP-95 · `Risiko:` niedrig · `Live:` hoch
+**Ziel:** Anschlag-Pitch-Ausreißer in detektorabhängigen Harmonizer-Modi durch mode-bewussten Vorlauf (`Detector Sync`) und optionales `Wet Attack Swell` beseitigen sowie Subharmonik-Anschlag-Glitches bei höheren Basstönen (H2–Gis3) abfangen.
+
+- **Umgesetzt (2026-12-10, `feat/package-wp96-detector-sync-and-attack-swell`):**
+  - Drei neue Host-Parameter am Ende des Deskriptors (gesamt **64**): `detectorSyncMs` (`0..80 ms`, Default `54 ms`), `wetAttackSwellMs` (`0..60 ms`, Default `0 ms`) und `detectorSyncMode` (`Off`/`Auto`/`Manual`, Default `Off`).
+  - `Detector Sync = Auto` berechnet den Vorlauf aus `Detection Profile` und `Pitch Min`, liefert in nicht detektorgetriebenen Modi (`Free`, `Fixed Root`) automatisch `0 ms` und meldet die Latenz weiterhin ausschließlich über `poly_latency()`.
+  - `WP-96c`: Reverse-Subharmonik-Guard im `Bass`-Profil auf `m = 4, 3, 2` bis `300 Hz` erweitert (`!foundBelowThr`-geschützt für `m = 3, 4` und `cmH < 0,48`); `Vocal`-Profil 100 % unverändert.
+- **Gate:** `DS1..DS10`, `BP1..BP9` (`pitch_octave_stability` 22/22), `params_contract`, `parameters_doc_up_to_date`, `ui_param_coverage` (64/64), `dpf_adapter`/`dpf_presets`/`dpf_viz` (3/3), ASan/UBSan/TSan ohne neue Befunde; Audio-Goldens bit-identisch; `Bass High Notes.wav` **11 → 0** Glitches, `Bass Deep Slap` `same=0`, `Bass Small Riff 1` avg `37,5 ms` (`-36 dBFS`).
+
 ## 5. Feature-Fahrplan
 
 | Nutzerstory | Pakete | Akzeptanzkriterium |
@@ -1441,3 +1451,4 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-93 | Pitch-Erkennung: Oktav-Stabilität & künstlerische Vocal-Fry-Immunität (inkl. WP-93b ✅️) | ✅️ | `pl_pitch_detect`, WP-62, WP-86 |
 | WP-94 | DPF Preset System (JSON, Header-Bar, Modal, 6 Factory-Presets) | ✅️ | `hosts/dpf/DpfPresets`, `PitchLabDpfPlugin`, `PitchLabDpfUI` |
 | WP-95 | Detection Profiles (`Vocal`/`Bass`), Level Gate & Detection Quick-Presets | ✅️ | `pl_pitch_detect`, `pl_params`, `pl_instance`, `PitchLabDpfUI` |
+| WP-96 | Detector Sync (`Off`/`Auto`/`Manual`), Wet Attack Swell & Bass High-Note Guard (`96a–c`) | ✅️ | `pl_poly_engine`, `pl_pitch_detect`, `pl_params`, `pl_instance`, `PitchLabDpfUI` |

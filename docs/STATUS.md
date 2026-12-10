@@ -1,12 +1,36 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-12-07
+**Datum:** 2026-12-10
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
 
 ---
+
+## WP-96 / WP-96b / WP-96c — Detector Sync (`Off`/`Auto`/`Manual`), Wet Attack Swell & Bass High-Note Subharmonic Guard (2026-12-10) ✅️
+
+Umgesetzt gemäß [`PLAN_WP96_DETECTOR_SYNC_AND_ATTACK_SWELL.md`](PLAN_WP96_DETECTOR_SYNC_AND_ATTACK_SWELL.md),
+[`PLAN_WP96B_AUTO_DETECTOR_SYNC.md`](PLAN_WP96B_AUTO_DETECTOR_SYNC.md) und
+[`PLAN_WP96C_BASS_SUBHARMONIC_GUARD.md`](PLAN_WP96C_BASS_SUBHARMONIC_GUARD.md)
+auf `feat/package-wp96-detector-sync-and-attack-swell` (`06583fb`, `3a36c4d`, `2180941`). Drei neue
+Host-Parameter am Ende des Deskriptors (gesamt **64**, `params_golden.txt`,
+[`PARAMETERS.md`](PARAMETERS.md) und [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md) aktualisiert); Audio-Referenzen
+`offline_render.txt` und `instance_render.txt` bleiben **100 % bit-identisch**.
+
+**Was sich beim Hören/Bedienen ändert:** Schnelle Motoren wie WSOLA (~29 ms) liefen bisher der Tonhöhenerkennung (~38–55 ms auf Bass) voraus, sodass der erste Anschlag jeder neuen Note in detektorabhängigen Modi (`Scale`, `MIDI Chord`, `Target Note`, `Relative`) kurz mit dem alten Pitch-Faktor verschoben wurde. Mit **Detector Sync** (`Off` / `Auto` / `Manual`, Default `Off`) lässt sich das Motorsignal jetzt exakt um den fehlenden Vorlauf verzögern — im Modus **`Auto`** automatisch berechnet aus `Detection Profile` und `Pitch Min` und in Modi ohne Pitch-Detection (`Free`, `Fixed Root`) automatisch auf `0 ms`. Optional blendet **Wet Attack Swell** (`0..60 ms`, Default `0 ms`) bei `0 ms` Extra-Latenz nur den Wet-Anschlag weich ein. Zusätzlich beseitigt WP-96c im `Bass`-Profil die `-12`/`-19`-Halbton-Anschlag-Glitches bei höheren Basstönen (H2–Gis3, `datasets/Bass High Notes.wav`: **11 → 0**).
+
+**Mechanik (kurz):**
+1. **Detector Sync & Wet Attack Swell (WP-96):** Drei Parameter (`detectorSyncMs` Index 61 `0..80 ms` Default `54`, `wetAttackSwellMs` Index 62 `0..60 ms` Default `0`, `detectorSyncMode` Index 63 `Off`/`Auto`/`Manual` Default `Off`). Verzögert wird ausschließlich der Audio-Eingang der Poly-Stimmen (Dry-Pfad bleibt synchron über die einzige Latenzquelle `poly_latency()`). Rebuilds laufen nur bei realer Änderung der wirksamen Verzögerung; `Tracking Smoothing` löst keinen Rebuild aus.
+2. **Mode-aware Auto Sync (WP-96b):** `Auto` leitet das Vorlaufziel aus `Detection Profile` (`Vocal`/`Bass`) und `Pitch Min` ab; nicht detektorgetriebene Modi (`Free`, `MIDI Mono/Poly` mit `Fixed Root`) erhalten automatisch `0 ms` Extra-Latenz.
+3. **Bass High-Note Subharmonic Guard (WP-96c):** In `pl_analyse_window()` prüft der `Bass`-Zweig jetzt absteigend die Teiler `m = 4, 3, 2` für Kandidaten bis `300 Hz` per Goertzel-Check auf den neuesten `W` Samples. Die erweiterte Attack-Regel (`m = 3, 4` sowie `cmH < 0,48`) greift ausschließlich bei `!foundBelowThr` (YIN-Fallback ohne Tal unter der Schwelle), sodass saubere Ausklänge (`Bass Deep Slap`) unangetastet bleiben; der `Vocal`-Zweig bleibt 100 % unverändert.
+
+**Verifikation (2026-12-10):**
+- Core-Tests (`ctest -L core`): nur die 4 vorbestehenden Altlasten (`psync_mod`, `psola_shift`, `psola_mix`, `package_e`); `detector_sync` (`DS1..DS10`), `pitch_octave_stability` (`OS1..OS8`, `BP1..BP9` **22/22 PASS**), `params_descriptor`, `params_contract`, `parameters_doc_up_to_date`, `ui_param_coverage` (**64/64**), `latency_matrix`, `offline_render`, `instance_render` **PASS**.
+- Bit-Identität: `git diff main -- tests/baseline/offline_render.txt tests/baseline/instance_render.txt` **leer (0 Bytes)**.
+- DPF: `make dpf` + `dpf_adapter`, `dpf_presets`, `dpf_viz` **3/3 PASS**; JUCE-Release-Build inkl. `PluginEditor.cpp` baut.
+- Real-Audio: `Bass High Notes.wav` (`-36 dBFS`) **11 → 0** (`sameRun=0, shortGap=0`); 11 Bass-WAVs `-66`: `11/9/33` (Riff 1 `34,3 ms`), `-36`: `9/10/2` (Riff 1 `37,5 ms`), `-30`: `9/10/0` (Riff 1 `37,5 ms`), `Bass Deep Slap same=0`; `Auto`-Sync senkt `>1.5 st` Harmonizer-Fehler auf `Bass Small Riff 1` auf `1` und auf `Bass Slow Riff` auf `3`.
+- ASan/UBSan (`detector_sync`, `pitch_octave_stability`, `params`, `state`): **0 Fehler / 0 Lecks**; TSan (`detector_sync`, `pitch_octave_stability`): **0 Warnungen**; `param_race` ohne neue Befunde auf den neuen Sync-/Guard-Pfaden.
 
 ## WP-95 — Detection Profiles (`Vocal`/`Bass`), Level Gate & Detection Quick-Presets (2026-12-07) ✅️
 
