@@ -1051,21 +1051,38 @@ static void pl_analyse_window(PL_PitchDetector* d,
             }
         }
 
-        /* Umgekehrter Schutz gegen falsche Bass-Oktav-Halbierung (z. B. 55 Hz
-         * -> 27.5 Hz auf abklingenden Bass-Tails): ausschliesslich fuer tiefe
-         * Bass-Kandidaten (< 100 Hz) pruefen, ob bei tau0/2 ein sauberes
-         * periodisches Tal vorliegt (cmH < thr * 1.5 && cmH < 0.25). Ein
-         * sauberer Grundton wird nie fuer eine unsaubere Halbperiode
-         * verworfen (cmH <= cm0Cur * 2.5). */
-        if (tau0 >= 2 * tauMin && (d->fsDec / (double)tau0) < 100.0) {
-            int center = tau0 / 2;
-            int loH = (int)floor(0.94 * (double)center);
-            int hiH = (int)ceil(1.06 * (double)center);
-            int tauH, idxH, isLocalMinH;
-            double minValH, cmH, cm0Cur;
-            if (loH < tauMin) loH = tauMin;
-            if (hiH > tauMax) hiH = tauMax;
-            if (loH <= hiH) {
+        /* Umgekehrter Schutz gegen falsche Bass-Subharmonik: bei
+         * abklingenden Bass-Tails (55 Hz -> 27,5 Hz) und bei einem
+         * f0/2-/f0/3-Pluck-Thump auf einem hohen Bass-Attack (z. B.
+         * E3 164,8 Hz -> 54,9 Hz). Im Vocal-Profil bleibt ausschliesslich
+         * die bestehende m = 2-Pruefung (< 100 Hz, cmH < thr * 1.5 und
+         * cmH < 0.25) aktiv - bit-identisch. Im Bass-Profil wird zusaetzlich
+         * m = 3 und m = 4 geprueft (Kandidaten bis 300 Hz) und der Zweig
+         * ueber die neuesten W Samples per Goertzel verifiziert: tau0 ist nur
+         * dann zu tief, wenn der Kandidat selbst schwach ist und die
+         * Vielfachen m*fSub tragen (WP-96c). */
+        if (tau0 >= 2 * tauMin
+            && (d->fsDec / (double)tau0) < (isBass ? 300.0 : 100.0)) {
+            const double cm0Cur = pl_cmndf_interp_min(d->cmndf, tau0, tauMin,
+                                                      tauMax);
+            int corrected = 0;
+            int m;
+            /* Absteigend, damit die kuerzeste physikalisch gueltige Periode
+             * (der echte Grundton) gewinnt. */
+            for (m = isBass ? 4 : 2; m >= 2 && !corrected; m--) {
+                int center = isBass
+                                 ? (int)floor(0.5 + (double)tau0 / (double)m)
+                                 : tau0 / 2;
+                int loH = (int)floor(0.94 * (double)center);
+                int hiH = (int)ceil(1.06 * (double)center);
+                int tauH, idxH, isLocalMinH;
+                double minValH, cmH;
+                if (tau0 < m * tauMin)
+                    continue;
+                if (loH < tauMin) loH = tauMin;
+                if (hiH > tauMax) hiH = tauMax;
+                if (loH > hiH)
+                    continue;
                 tauH = loH;
                 minValH = d->cmndf[loH];
                 for (idxH = loH + 1; idxH <= hiH; idxH++) {
@@ -1076,29 +1093,56 @@ static void pl_analyse_window(PL_PitchDetector* d,
                 }
                 isLocalMinH = (tauH == tauMin || d->cmndf[tauH] <= d->cmndf[tauH - 1])
                            && (tauH == tauMax || d->cmndf[tauH] <= d->cmndf[tauH + 1]);
-                if (isLocalMinH) {
-                    cmH = pl_cmndf_interp_min(d->cmndf, tauH, tauMin, tauMax);
-                    cm0Cur = pl_cmndf_interp_min(d->cmndf, tau0, tauMin, tauMax);
-                    if (cmH < thr * 1.5 && cmH < 0.25
-                        && !(cm0Cur < 0.08 && cm0Cur < 0.55 * cmH)
-                        && cmH <= cm0Cur * 2.5) {
-                        tau0 = tauH;
-                    } else if (isBass && cmH < 0.38 && cmH <= cm0Cur * 2.2) {
-                        /* WP-95 Bass: Pluck-Thump-Suboktave. tau0 liegt eine
-                         * Oktave zu tief; auf den neuesten W Samples traegt
-                         * 2*fSub die Energie, waehrend H1 und H3 von fSub
-                         * schwach sind. Echte tiefe Bassnoten haben cmH > 1.0
-                         * und laufen nie in diesen Zweig. */
-                        const double fSub = d->fsDec / (double)tau0;
-                        const float* wNew = w + tauMax;
-                        const double g1 = pl_goertzel_mag(wNew, W, d->fsDec, fSub);
-                        const double g2 = pl_goertzel_mag(wNew, W, d->fsDec,
-                                                          2.0 * fSub);
-                        const double g3 = pl_goertzel_mag(wNew, W, d->fsDec,
-                                                          3.0 * fSub);
-                        if (g2 > 1.0e-12 && (g1 / g2) < 0.45
-                            && (g3 / g2) < 0.15) {
+                if (!isLocalMinH)
+                    continue;
+                cmH = pl_cmndf_interp_min(d->cmndf, tauH, tauMin, tauMax);
+                if (m == 2 && cmH < thr * 1.5 && cmH < 0.25
+                    && !(cm0Cur < 0.08 && cm0Cur < 0.55 * cmH)
+                    && cmH <= cm0Cur * 2.5) {
+                    /* Sauberes Tal bei tau0/2: Halbperiode. */
+                    tau0 = tauH;
+                    corrected = 1;
+                } else if (isBass
+                           && ((!foundBelowThr && cmH < 0.48)
+                               || (m == 2 && cmH < 0.38))
+                           && cmH <= cm0Cur * 2.5) {
+                    /* Goertzel-Verifikation auf den neuesten W Samples: nur
+                     * uebernehmen, wenn m*fSub die Energie traegt und die
+                     * nicht durch m teilbaren Teiltoene schwach sind. */
+                    const double fSub = d->fsDec / (double)tau0;
+                    const float* wNew = w + tauMax;
+                    const double gMain = pl_goertzel_mag(wNew, W, d->fsDec,
+                                                         (double)m * fSub);
+                    if (gMain > 1.0e-12) {
+                        const double g1 = pl_goertzel_mag(wNew, W, d->fsDec,
+                                                          fSub);
+                        int accept = 0;
+                        if (m == 2) {
+                            const double g3 = pl_goertzel_mag(wNew, W,
+                                                              d->fsDec,
+                                                              3.0 * fSub);
+                            accept = ((g1 / gMain) < 0.45)
+                                  && ((g3 / gMain) < 0.15);
+                        } else if (m == 3) {
+                            const double g2 = pl_goertzel_mag(wNew, W,
+                                                              d->fsDec,
+                                                              2.0 * fSub);
+                            accept = ((g1 / gMain) < 0.45)
+                                  && ((g2 / gMain) < 0.15);
+                        } else {
+                            const double g2 = pl_goertzel_mag(wNew, W,
+                                                              d->fsDec,
+                                                              2.0 * fSub);
+                            const double g3 = pl_goertzel_mag(wNew, W,
+                                                              d->fsDec,
+                                                              3.0 * fSub);
+                            accept = ((g1 / gMain) < 0.45)
+                                  && ((g2 / gMain) < 0.25)
+                                  && ((g3 / gMain) < 0.15);
+                        }
+                        if (accept) {
                             tau0 = tauH;
+                            corrected = 1;
                         }
                     }
                 }

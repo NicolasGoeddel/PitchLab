@@ -646,7 +646,7 @@ static void test_os8(void)
 }
 
 /* -------------------------------------------------------------------------- */
-/* WP-95: Detection-Profile, Level Gate und Bass-Guards (BP1..BP7)             */
+/* WP-95/WP-96c: Detection-Profile, Level Gate und Bass-Guards (BP1..BP9)      */
 /* -------------------------------------------------------------------------- */
 
 /* Wie os_run_gate, aber mit Profil und dBFS-Gate (gateDb <= -100 laesst den
@@ -1050,9 +1050,127 @@ static void test_bp7(void)
     free(buf); free(fr1); free(fr2);
 }
 
+/* BP8: Hochbass-Subharmonik auf dem Attack (WP-96c). Drei kurze Noten mit
+ * realistisch abklingendem Subharmonik-Thump (20 ms, Tau 10 ms): E3 + f0/3
+ * (54,9 Hz), G#3 + f0/2 (103,85 Hz, oberhalb der alten 100-Hz-Grenze) und
+ * C#3 + f0/2 (69,3 Hz). Der Thump startet mit Phasenversatz (cos) und die
+ * Note baut sich ueber 24 ms auf - so entsteht auf dem Attack-Frame das im
+ * Plan gemessene unreine tau_true-Tal (CMNDF 0,26..0,43), waehrend die
+ * neuesten W Samples bereits den Grundton tragen. Kein stimmhafter Frame
+ * darf auf der Subharmonik landen; alle stimmhaften Frames liegen innerhalb
+ * +-150 ct der gespielten Note. */
+static void test_bp8(void)
+{
+    static const double notes[3]  = { 164.8, 207.7, 138.6 };
+    static const int    divs[3]   = { 3, 2, 2 };
+    static const double thAmp[3]  = { 0.80, 0.50, 0.80 };
+    const int sil = (int)(0.15 * (double)OS_SR);
+    const int n = sil + (int)(0.40 * (double)OS_SR);
+    float* buf = (float*)calloc((size_t)n, sizeof(float));
+    OsFrame* fr = (OsFrame*)malloc(sizeof(OsFrame) * OS_MAX_FR);
+    int nf = 0, i, note, voiced = 0, good = 0, wrong = 0;
+    char detail[240];
+
+    if (buf == NULL || fr == NULL) {
+        free(buf);
+        free(fr);
+        return;
+    }
+    for (note = 0; note < 3; note++) {
+        const double f0 = notes[note];
+        const double fTh = f0 / (double)divs[note];
+        memset(buf, 0, (size_t)n * sizeof(float));
+        for (i = sil; i < n; i++) {
+            double t = (double)(i - sil) / (double)OS_SR;
+            double env = 1.0 - exp(-t / 0.024);
+            double v = 0.15 * env
+                     * (1.00 * sin(2.0 * M_PI * f0 * t)
+                      + 0.80 * sin(2.0 * M_PI * 2.0 * f0 * t)
+                      + 0.40 * sin(2.0 * M_PI * 3.0 * f0 * t));
+            v += 0.15 * thAmp[note] * exp(-t / 0.010)
+                 * sin(2.0 * M_PI * fTh * t + 0.5 * M_PI);
+            buf[i] = (float)v;
+        }
+        nf = wp95_run(buf, n, PL_DETECT_PROFILE_BASS, 25.0f, 600.0f, -66.0f,
+                      fr, OS_MAX_FR);
+        if (nf < 0)
+            continue;
+        for (i = 0; i < nf; i++) {
+            if (fr[i].pos < sil || !fr[i].voiced)
+                continue;
+            voiced++;
+            if (fabs(os_cents((double)fr[i].f0, f0)) <= 150.0)
+                good++;
+            else
+                wrong++;
+        }
+    }
+    snprintf(detail, sizeof(detail),
+             "voiced=%d good=%d wrong=%d (E3/G#3/C#3 + 20 ms thump)",
+             voiced, good, wrong);
+    os_check(nf > 0 && voiced > 0 && wrong == 0 && good == voiced,
+             "BP8 high-bass subharmonic attack guard", detail);
+    free(buf);
+    free(fr);
+}
+
+/* BP9: Steady-State-Immunitaet bei H3-dominantem Tiefbass (Modell
+ * "Bass Deep Slap"): D2 (73,4 Hz) mit schwachem Grundton (H1 = 0.25) und
+ * starkem 3. Oberton (H3 = 1.0) bleibt nach der Einschwingzeit (120 ms) auf
+ * 73,4 Hz; 0 Frames springen auf 220,2 Hz (3 * f0). */
+static void test_bp9(void)
+{
+    const double f0 = 73.4;
+    const int sil = (int)(0.15 * (double)OS_SR);
+    const int n = sil + (int)(0.60 * (double)OS_SR);
+    static const double amps[3] = { 0.25, 0.45, 1.00 };
+    float* buf = (float*)calloc((size_t)n, sizeof(float));
+    OsFrame* fr = (OsFrame*)malloc(sizeof(OsFrame) * OS_MAX_FR);
+    int nf = 0, i, steady = 0, good = 0, jump = 0;
+    double tOnset = -1.0;
+    char detail[220];
+
+    if (buf == NULL || fr == NULL) {
+        free(buf);
+        free(fr);
+        return;
+    }
+    wp95_gen_harm(buf + sil, n - sil, sil, f0, amps, 3);
+    for (i = sil; i < n; i++)
+        buf[i] = (float)(0.15 * (double)buf[i]);
+
+    nf = wp95_run(buf, n, PL_DETECT_PROFILE_BASS, 25.0f, 600.0f, -66.0f,
+                  fr, OS_MAX_FR);
+    for (i = 0; i < nf; i++) {
+        double t = (double)fr[i].pos / (double)OS_SR;
+        if (fr[i].pos < sil || !fr[i].voiced)
+            continue;
+        if (tOnset < 0.0)
+            tOnset = t;
+    }
+    for (i = 0; i < nf; i++) {
+        double t = (double)fr[i].pos / (double)OS_SR;
+        if (fr[i].pos < sil || !fr[i].voiced)
+            continue;
+        if (tOnset < 0.0 || t < tOnset + 0.120)
+            continue;
+        steady++;
+        if (fabs(os_cents((double)fr[i].f0, f0)) <= 100.0)
+            good++;
+        else if (fabs(os_cents((double)fr[i].f0, 3.0 * f0)) <= 100.0)
+            jump++;
+    }
+    snprintf(detail, sizeof(detail),
+             "steady=%d good=%d at220=%d (D2 H3-dominant)", steady, good, jump);
+    os_check(nf > 0 && steady > 0 && jump == 0 && good == steady,
+             "BP9 steady H3-dominant low bass stays on fundamental", detail);
+    free(buf);
+    free(fr);
+}
+
 int main(void)
 {
-    printf("PitchLab WP-93/95 Oktav-Stabilitaets-Tests (OS1..OS8, BP1..BP7)\n");
+    printf("PitchLab WP-93/95/96c Oktav-Stabilitaets-Tests (OS1..OS8, BP1..BP9)\n");
 
     pl_rt_guard_reset();
     test_os1();
@@ -1069,6 +1187,8 @@ int main(void)
     test_bp5();
     test_bp6();
     test_bp7();
+    test_bp8();
+    test_bp9();
 
     {
         char detail[200];
