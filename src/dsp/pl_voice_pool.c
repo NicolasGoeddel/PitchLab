@@ -1692,9 +1692,10 @@ int pl_voice_pool_activate_slot(PL_VoicePool* pool, int voice, int note,
         vo->pendingNote     = -1;
         vo->factor          = factor;
         vo->pendingFactor   = factor;
-        /* Harmonizer-Rollen sind kein Noten-Portamento. */
+        /* Harmonizer-Rollen sind kein Noten-Portamento. Der geglaettete
+         * Basis-Faktor (glideCurFactor) bleibt bewusst stehen: WP-99b laesst
+         * Offset-Aenderungen mit Glide laufen, statt sie zu snappen. */
         vo->glideCurMidi    = -1.0f;
-        vo->glideCurFactor  = factor;
         vo->velocity        = vel;
         vo->pendingVelocity = vel;
         return voice;

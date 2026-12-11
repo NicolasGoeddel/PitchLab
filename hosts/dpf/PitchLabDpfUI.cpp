@@ -1061,7 +1061,8 @@ bool PitchLabDpfUI::paramEnabled(int index) const
         return isOneOf(source, 2, 3) && ref == 2;
     case PL_PARAM_MAX_VOICES:
     case PL_PARAM_SPREAD:
-        return isOneOf(source, 3, 4) || source == 5;
+        return isOneOf(source, 3, 4)
+            || isOneOf(source, 5, PL_SRC_FIXED_STACK);
     case PL_PARAM_VELOCITY_DEPTH:
         return isOneOf(source, 2, 3);
     case PL_PARAM_BEND_RANGE:
@@ -2029,9 +2030,12 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
         }
         else
         {
+            /* WP-99b: Fixed Stack ist ebenfalls mehrstimmig. Ohne diese
+             * Ausnahme zeigte Karte 3 dort immer "1/1". */
+            const bool multiVoice = (src == 3 || src == PL_SRC_FIXED_STACK);
             std::snprintf(v2, sizeof(v2), "%s · %d/%d", srcName,
-                          (src == 3) ? act : (act > 0 ? 1 : 0),
-                          (src == 3) ? maxV : 1);
+                          multiVoice ? act : (act > 0 ? 1 : 0),
+                          multiVoice ? maxV : 1);
             std::snprintf(s2, sizeof(s2), "Factor %.3fx · Glide %d ms",
                           haveUi_ ? ui_.effectiveFactor : 1.0f,
                           static_cast<int>(values[PL_PARAM_GLIDE_MS] + 0.5f));
@@ -2851,58 +2855,229 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 const float cw = cardContentWidth();
                 const ImVec2 rowPos = ImGui::GetCursorScreenPos();
-                const float slotGap = 4.0f;
-                const float rowGap = 2.0f;
-                const float slotH = 22.0f;
-                const float tagW = 17.0f;
-                const float groupW = (cw - 3.0f * slotGap) / 4.0f;
-                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
-                                    ImVec2(6.0f, 2.5f));
+                /* WP-99b: Acht gestapelte Zeilen brauchen 166 px. Bei kurzen
+                 * Karten (z. B. 760x640) bleibt dafuer kein Platz; dann
+                 * automatisch 2 Spalten x 4 Zeilen (97 px) - ohne Scrollbalken
+                 * und ohne Clipping. */
+                const float availH = ImGui::GetContentRegionAvail().y;
+                const bool compactCard = (availH < 190.0f);
+
+                const float toggleW = 30.0f;
+                const float valueW  = 42.0f;
+                const float inGap   = 4.0f;
+                const float rowH    = compactCard ? 22.0f : 19.0f;
+                const float rowGap  = compactCard ? 3.0f : 2.0f;
+                const float colGap  = 8.0f;
+                const int   rows    = compactCard ? 4 : PL_STACK_MAX_SLOTS;
+                const float rowW    = compactCard
+                    ? (cw - colGap) * 0.5f : cw;
+                const ImGuiIO& io = ImGui::GetIO();
+                const bool anyPopup = ImGui::IsPopupOpen(
+                    nullptr, ImGuiPopupFlags_AnyPopupId
+                           | ImGuiPopupFlags_AnyPopupLevel);
+
                 for (int i = 0; i < PL_STACK_MAX_SLOTS; ++i)
                 {
-                    const int lineIdx = i / 4;
-                    const int col = i % 4;
+                    const int col = compactCard ? (i / rows) : 0;
+                    const int row = compactCard ? (i % rows) : i;
                     const float x = rowPos.x
-                        + static_cast<float>(col) * (groupW + slotGap);
+                        + static_cast<float>(col) * (rowW + colGap);
                     const float y = rowPos.y
-                        + static_cast<float>(lineIdx) * (slotH + rowGap);
-                    const bool active = offsets[i] > PL_STACK_SLOT_OFF;
+                        + static_cast<float>(row) * (rowH + rowGap);
+                    const int pid = PL_PARAM_STACK_SLOT_1 + i;
+                    const int curVal = clampi(offsets[i], PL_STACK_SLOT_OFF,
+                                              PL_STACK_SLOT_MAX_ST);
+                    const bool active = (curVal > PL_STACK_SLOT_OFF);
+                    if (active)
+                        stackLastActiveOffset_[i] = curVal;
+                    const int shownVal = active ? curVal
+                                                : stackLastActiveOffset_[i];
                     char tag[8];
-                    char preview[16];
+                    char valueText[16];
                     std::snprintf(tag, sizeof(tag), "V%d", i + 1);
-                    text(dl, ImVec2(x, y + 3.0f),
-                         active ? t.emerald : t.textMuted, tag, 9.0f);
-                    stackSlotLabel(offsets[i], preview, sizeof(preview));
-                    ImGui::PushID(PL_PARAM_STACK_SLOT_1 + i);
-                    ImGui::SetCursorScreenPos(ImVec2(x + tagW, y));
-                    ImGui::SetNextItemWidth(groupW - tagW);
-                    if (ImGui::BeginCombo("##stackSlot", preview))
+                    if (active)
+                        stackSlotLabel(curVal, valueText, sizeof(valueText));
+                    else
+                        std::snprintf(valueText, sizeof(valueText), "Off");
+
+                    ImGui::PushID(pid);
+
+                    /* --- V1..V8 On/Off-Toggle --------------------------- */
+                    ImGui::SetCursorScreenPos(ImVec2(x, y));
+                    ImGui::InvisibleButton("##tg", ImVec2(toggleW, rowH));
+                    const bool tgHovered = ImGui::IsItemHovered();
+                    if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
                     {
-                        for (int v = PL_STACK_SLOT_OFF;
-                             v <= PL_STACK_SLOT_MAX_ST; ++v)
-                        {
-                            char item[16];
-                            const bool sel = (v == offsets[i]);
-                            stackSlotLabel(v, item, sizeof(item));
-                            if (ImGui::Selectable(item, sel))
-                                setParamValue(PL_PARAM_STACK_SLOT_1 + i,
-                                              static_cast<float>(v));
-                            if (sel)
-                                ImGui::SetItemDefaultFocus();
-                        }
-                        ImGui::EndCombo();
+                        beginParamEdit(pid);
+                        setParamValue(pid, static_cast<float>(active
+                            ? PL_STACK_SLOT_OFF : stackLastActiveOffset_[i]));
+                        endParamEdit(pid);
                     }
+                    {
+                        const ImU32 tgBg = active ? ac(t.emerald, 0.20f)
+                                                  : t.bgInput;
+                        const ImU32 tgBorder = active ? t.emerald
+                            : (tgHovered ? t.borderStrong : t.border);
+                        panel(dl, ImVec2(x, y),
+                              ImVec2(x + toggleW, y + rowH),
+                              (tgHovered && !active) ? t.bgHover : tgBg,
+                              tgBorder, 2.0f, 1.0f);
+                        const float tagFs = 9.5f;
+                        const float tagFss = tagFs * 1.28f;
+                        const float tagTw = textWidth(tag, tagFs);
+                        text(dl, ImVec2(x + (toggleW - tagTw) * 0.5f,
+                                        y + (rowH - tagFss) * 0.5f - 0.5f),
+                             active ? t.emerald : t.textMuted, tag, tagFs);
+                    }
+
+                    /* --- bipolar Integer-Slider (-24..+24 st, 1-st-Raster) */
+                    const ImVec2 slMin(x + toggleW + inGap, y);
+                    const ImVec2 slMax(x + rowW - valueW - inGap, y + rowH);
+                    const float slW = std::max(12.0f, slMax.x - slMin.x);
+                    ImGui::SetCursorScreenPos(slMin);
+                    ImGui::InvisibleButton("##sl", ImVec2(slW, rowH));
+                    const bool slHovered = ImGui::IsItemHovered();
+                    const bool slClicked =
+                        ImGui::IsItemClicked(ImGuiMouseButton_Left);
+                    const bool slActive = ImGui::IsItemActive();
+                    const bool slDouble = slHovered
+                        && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                    if (ImGui::IsItemActivated())
+                        beginParamEdit(pid);
+                    if (ImGui::IsItemDeactivated())
+                        endParamEdit(pid);
+
+                    if (slDouble)
+                    {
+                        beginParamEdit(pid);
+                        setParamValue(pid, 0.0f);
+                        endParamEdit(pid);
+                        /* Der noch gehaltene Klick darf den Wert nicht sofort
+                         * wieder auf die Cursorposition ziehen. */
+                        sliderResetSuppressParam_ = pid;
+                    }
+                    else if ((slActive || slClicked)
+                             && sliderResetSuppressParam_ != pid)
+                    {
+                        const float t01 = clampf(
+                            (io.MousePos.x - slMin.x) / slW, 0.0f, 1.0f);
+                        const int nv = clampi(
+                            static_cast<int>(std::lround(
+                                -24.0 + static_cast<double>(t01) * 48.0)),
+                            PL_STACK_SLOT_MIN_ST, PL_STACK_SLOT_MAX_ST);
+                        if (nv != curVal)
+                            setParamValue(pid, static_cast<float>(nv));
+                    }
+
+                    /* Track, Mittelmarke bei 0 st und bipolarer Fuellstand. */
+                    {
+                        const float cy = y + rowH * 0.5f;
+                        const float trackTop = cy - 3.0f;
+                        const float trackBot = cy + 3.0f;
+                        const float cx = (slMin.x + slMax.x) * 0.5f;
+                        const float tx = slMin.x
+                            + (slMax.x - slMin.x)
+                              * ((static_cast<float>(shownVal)
+                                  - static_cast<float>(PL_STACK_SLOT_MIN_ST))
+                                 / 48.0f);
+                        panel(dl, ImVec2(slMin.x, trackTop),
+                              ImVec2(slMax.x, trackBot), t.bgInput, t.border,
+                              2.0f, 1.0f);
+                        if (active)
+                            dl->AddRectFilled(
+                                ImVec2(std::min(cx, tx), trackTop),
+                                ImVec2(std::max(cx, tx), trackBot),
+                                ac(t.emerald, 0.62f), 1.5f);
+                        else
+                            dl->AddRectFilled(
+                                ImVec2(std::min(cx, tx), trackTop),
+                                ImVec2(std::max(cx, tx), trackBot),
+                                ac(t.textMuted, 0.28f), 1.5f);
+                        dl->AddLine(ImVec2(cx, trackTop - 1.0f),
+                                    ImVec2(cx, trackBot + 1.0f),
+                                    ac(t.borderStrong, 0.95f), 1.0f);
+                        dl->AddCircleFilled(ImVec2(tx, cy),
+                                            active ? 4.0f : 3.2f,
+                                            active ? t.emerald
+                                                   : ac(t.textMuted, 0.75f),
+                                            16);
+                    }
+
+                    /* --- Wertbox ---------------------------------------- */
+                    {
+                        const float boxFs = 9.5f;
+                        const float boxFss = boxFs * 1.28f;
+                        text(dl, ImVec2(x + rowW - valueW + 2.0f,
+                                        y + (rowH - boxFss) * 0.5f - 0.5f),
+                             active ? t.text : t.textMuted,
+                             valueText, boxFs, monoFont());
+                    }
+
+                    /* --- Mausrad: +/-1 st auf der gehoverten Zeile ------ */
+                    if (!anyPopup && !ImGui::IsAnyItemActive()
+                        && io.MouseWheel != 0.0f
+                        && ImGui::IsMouseHoveringRect(
+                               ImVec2(x, y), ImVec2(x + rowW, y + rowH)))
+                    {
+                        const int delta = (io.MouseWheel > 0.0f) ? 1 : -1;
+                        int next = curVal;
+                        bool apply = false;
+                        if (active)
+                        {
+                            next = clampi(curVal + delta,
+                                          PL_STACK_SLOT_MIN_ST,
+                                          PL_STACK_SLOT_MAX_ST);
+                            apply = (next != curVal);
+                        }
+                        else if (delta > 0)
+                        {
+                            /* Hochscrollen aktiviert den zuletzt benutzten
+                             * Offset; runter laesst Off bewusst Off. */
+                            next = clampi(stackLastActiveOffset_[i],
+                                          PL_STACK_SLOT_MIN_ST,
+                                          PL_STACK_SLOT_MAX_ST);
+                            apply = true;
+                        }
+                        if (apply)
+                        {
+                            beginParamEdit(pid);
+                            setParamValue(pid, static_cast<float>(next));
+                            endParamEdit(pid);
+                        }
+                    }
+
                     ImGui::PopID();
                 }
-                ImGui::PopStyleVar();
-                ImGui::SetCursorScreenPos(ImVec2(
-                    rowPos.x, rowPos.y + 2.0f * slotH + rowGap + 4.0f));
-                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
-                ImGui::TextColored(toVec4(t.textMuted),
-                    "Off = silent. Repeated offsets double a voice (e.g. two "
-                    "0 st). Master Pitch and Pitch-Bend transpose the whole "
-                    "stack.");
-                ImGui::PopTextWrapPos();
+
+                const int totalRows = compactCard ? 4 : PL_STACK_MAX_SLOTS;
+                const float usedH = static_cast<float>(totalRows)
+                                  * (rowH + rowGap) - rowGap;
+                /* Hinweistext direkt in die Draw-Liste schreiben (kein
+                 * ImGui-Item): so entsteht garantiert kein Scrollbalken,
+                 * auch wenn die Karte exakt aufgeht. */
+                {
+                    const float textY = rowPos.y + usedH + 4.0f;
+                    const float textFs = 9.5f;
+                    const float lineH = textFs * 1.28f + 1.0f;
+                    text(dl, ImVec2(rowPos.x, textY), t.textMuted,
+                         "Off = silent. Repeated offsets double a voice "
+                         "(e.g. two 0 st).", textFs);
+                    if (compactCard)
+                    {
+                        text(dl, ImVec2(rowPos.x, textY + lineH), t.textMuted,
+                             "Mouse wheel steps 1 st.", textFs);
+                        text(dl, ImVec2(rowPos.x, textY + 2.0f * lineH),
+                             t.textMuted,
+                             "Master Pitch and Pitch-Bend transpose the stack.",
+                             textFs);
+                    }
+                    else
+                    {
+                        text(dl, ImVec2(rowPos.x, textY + lineH), t.textMuted,
+                             "Mouse wheel steps 1 st. Master Pitch and "
+                             "Pitch-Bend transpose the stack.", textFs);
+                    }
+                }
             }
             endCard();
             return;
@@ -4810,6 +4985,7 @@ bool PitchLabDpfUI::onMouse(const MouseEvent& ev)
 {
     if (context == nullptr) return false;
     ImGui::SetCurrentContext(context);
+    applyModifiers(ev.mod);
 
     int button = -1;
     if (ev.button == 1) button = 0;
@@ -4829,6 +5005,7 @@ bool PitchLabDpfUI::onMotion(const MotionEvent& ev)
 {
     if (context == nullptr) return false;
     ImGui::SetCurrentContext(context);
+    applyModifiers(ev.mod);
     ImGui::GetIO().AddMousePosEvent(static_cast<float>(ev.pos.getX()),
                                     static_cast<float>(ev.pos.getY()));
     requestThrottledRepaint();
@@ -4839,6 +5016,7 @@ bool PitchLabDpfUI::onScroll(const ScrollEvent& ev)
 {
     if (context == nullptr) return false;
     ImGui::SetCurrentContext(context);
+    applyModifiers(ev.mod);
     ImGuiIO& io = ImGui::GetIO();
     io.AddMousePosEvent(static_cast<float>(ev.pos.getX()),
                         static_cast<float>(ev.pos.getY()));

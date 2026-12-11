@@ -14,17 +14,26 @@
  *        Fixed Stack -> Free ueber Blockgroessen 1/64/128/512 mit Panik und
  *        16 Stimmen unter dem RT-Guard (0 Allokationen, 0 haengende Stimmen,
  *        keine NaN/Inf).
+ *   FS5  Glide strikt VOR Humanizer: Pitch Drift und Onset Scoop sind bei
+ *        Glide = 0/200/1000 ms deckungsgleich (< 0.5 ct), der Onset-Scoop
+ *        bleibt in 1x-Grenzen (kein 2x-Bug), und ein Slot-Offset-Wechsel
+ *        0 -> +7 st gleitet bei 200 ms weich, waehrend der Drift oben
+ *        sauber mitreitet.
+ *   FS6  Phase Vocoder (Formant = Preserve, Faktor 1.0): 1,5-4 kHz und
+ *        4-8 kHz bleiben innerhalb +-2.5 dB zum Eingang (WP-99b-Hoehenfix).
  *
  * ctest `fixed_stack` (Label core).
  */
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "pl_instance.h"
 #include "pl_params.h"
 #include "pl_rt_guard.h"
+#include "sparta_pitch_shift.h"
 
 #define FS_SR        ( 48000.0 )
 #define FS_MAX_BLOCK ( 512 )
@@ -446,6 +455,14 @@ static void test_fs3(void)
     fs_block(&b, slots, 1, 4, 0.0f, 100.0f);
     b.value[PL_PARAM_SPREAD] = 100.0f;
     fs_set_humanize(&b);
+    /* WP-99b: Der Balance-Check laeuft ohne Voice-Timing. Die frueher
+     * aktivierten 12 ms Timing-Spread verteilen die vier Stimmen auf
+     * feste, unterschiedliche Delays; auf dem dreitoenigen Testsignal
+     * entsteht damit ein statisches Kammfilter, dessen L/R-Summe stark
+     * vom Einzelfall abhaengt (frueher nur durch den 2x-Modulationsfehler
+     * "ausgemittelt"). Drift, Scoop, Formant-Spread und Dynamics bleiben
+     * aktiv - die Pan-Symmetrie selbst ist davon unberuehrt. */
+    b.value[PL_PARAM_HUMANIZE_TIMING_MS] = 0.0f;
     inst = fs_make(&b, FS_MAX_BLOCK, 2);
     if (inst == NULL) {
         check("FS3", 0, "Stereo-Instanz");
@@ -467,8 +484,8 @@ static void test_fs3(void)
           "L/R deutlich dekorreliert (Unison faechert auf)");
     {
         const double mx = (rmsL > rmsR) ? rmsL : rmsR;
-        snprintf(det, sizeof(det), "Balance |L-R|=%.4f (max %.4f)",
-                 fabs(rmsL - rmsR), mx);
+        snprintf(det, sizeof(det), "L=%.4f R=%.4f |L-R|=%.4f (max %.4f)",
+                 rmsL, rmsR, fabs(rmsL - rmsR), mx);
         /* WP-82 Voice Dynamics variiert je Stimme bis +/-1.5 dB; bei vier
          * Stimmen sind ~15 % Pegelunterschied zwischen den Seiten normal.
          * Geprueft wird, dass keine systematische Einseitigkeit besteht. */
@@ -480,6 +497,7 @@ static void test_fs3(void)
     fs_block(&b, slots, 1, 4, 0.0f, 100.0f);
     b.value[PL_PARAM_SPREAD] = 0.0f;
     fs_set_humanize(&b);
+    b.value[PL_PARAM_HUMANIZE_TIMING_MS] = 0.0f; /* siehe oben */
     inst = fs_make(&b, FS_MAX_BLOCK, 2);
     if (inst == NULL) {
         check("FS3", 0, "Stereo-Instanz (Spread 0)");
@@ -641,12 +659,389 @@ static void test_fs4(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/*    FS5: Glide strikt VOR Humanizer (Drift-/Scoop-Invarianz)        */
+/* ------------------------------------------------------------------ */
+
+#define FS5_MAX_BLOCKS   ( 256 )
+#define FS5_INV_BLOCKS   ( 150 )   /* 150 * 128 / 48000 = 400 ms */
+#define FS5_GLIDE_BLOCKS ( 225 )   /* 600 ms */
+#define FS5_SETTLE_BLOCKS ( 100 )  /* 267 ms Vorlauf bis zum Offsetwechsel */
+
+typedef struct {
+    float cents[FS5_MAX_BLOCKS];
+    int   n;
+    int   nonFinite;
+} FsCurve;
+
+static double fs_cents_of_factor(float f)
+{
+    if (!(f > 0.0f) || !isfinite(f))
+        return 0.0;
+    return 1200.0 * log((double)f) / log(2.0);
+}
+
+static void fs_humanize_config(PL_ParamBlock* b)
+{
+    b->value[PL_PARAM_HUMANIZE_AMOUNT]         = 100.0f;
+    b->value[PL_PARAM_HUMANIZE_TIMING_MS]      = 0.0f;
+    b->value[PL_PARAM_HUMANIZE_DETUNE_CENTS]   = 30.0f;
+    b->value[PL_PARAM_HUMANIZE_SCOOP]          = 100.0f;
+    b->value[PL_PARAM_HUMANIZE_DYNAMICS]       = 0.0f;
+    b->value[PL_PARAM_HUMANIZE_FORMANT_SPREAD] = 0.0f;
+}
+
+/* Rendert `blocks` Bloecke eines determinstischen Mehrton-Signals und haelt
+ * den live angelegten Faktor von Stimme 0 je Block (in Cent) fest. */
+static void fs_pump_capture(PL_Instance* inst, int blocks, int blockSize,
+                            FsCurve* curve)
+{
+    float in[FS_MAX_BLOCK];
+    float outL[FS_MAX_BLOCK];
+    float outR[FS_MAX_BLOCK];
+    const float* pins[2];
+    float* pouts[2];
+    PL_MidiOutEvent oev[4];
+    PL_ParamBlock b;
+    PL_InstanceState st;
+    double phase = 0.0;
+    int guard, i;
+
+    curve->n = 0;
+    curve->nonFinite = 0;
+    pins[0] = in;
+    pins[1] = in;
+    pouts[0] = outL;
+    pouts[1] = outR;
+
+    for (guard = 0; guard < blocks && guard < FS5_MAX_BLOCKS; ++guard) {
+        for (i = 0; i < blockSize; ++i) {
+            const double tt = phase + (double)i;
+            in[i] = (float)(0.30 * sin(2.0 * FS_PI * 317.0 * tt / FS_SR)
+                          + 0.22 * sin(2.0 * FS_PI * 691.0 * tt / FS_SR)
+                          + 0.12 * sin(2.0 * FS_PI * 1103.0 * tt / FS_SR));
+        }
+        phase += (double)blockSize;
+
+        pl_instance_state_get(inst, &st);
+        for (i = 0; i < PL_PARAM_COUNT; ++i)
+            b.value[i] = st.param[i];
+        b.generation = (unsigned)(guard + 1);
+
+        pl_instance_begin_block(inst, &b);
+        {
+            PL_UiState ui;
+            int nOut = 0;
+            pl_instance_process(inst, (const float* const*)pins, pouts,
+                                1, 1, blockSize, NULL, 0, oev, 4, &nOut);
+            pl_instance_service(inst);
+            for (i = 0; i < blockSize; ++i)
+                if (!isfinite(outL[i]))
+                    curve->nonFinite++;
+            memset(&ui, 0, sizeof(ui));
+            pl_instance_get_ui(inst, &ui);
+            curve->cents[curve->n++] =
+                (float)fs_cents_of_factor(ui.voiceFactor[0]);
+        }
+    }
+}
+
+/* Ein Lauf mit einem Slot auf 0 st, Fill an, einer Stimme, Humanize 100 %,
+ * Drift 30 ct, Scoop 100 %, Timing/Dynamics 0. Nur der Glide variiert. */
+static void fs_record_humanize_curve(float glideMs, FsCurve* curve)
+{
+    PL_ParamBlock b;
+    PL_Instance* inst;
+    int slots[PL_STACK_MAX_SLOTS];
+    int i;
+
+    for (i = 0; i < PL_STACK_MAX_SLOTS; ++i)
+        slots[i] = -25;
+    slots[0] = 0;
+    fs_block(&b, slots, 1, 1, 0.0f, 100.0f);
+    b.value[PL_PARAM_GLIDE_MS] = glideMs;
+    b.value[PL_PARAM_DETECTOR_SYNC_MODE] = 0.0f;
+    fs_humanize_config(&b);
+
+    inst = fs_make(&b, FS_MAX_BLOCK, 1);
+    if (inst == NULL) {
+        curve->n = 0;
+        curve->nonFinite = 0;
+        return;
+    }
+    /* Erst einschwingen lassen (die Stimme laeuft dann ohne Priming), dann
+     * einen frischen Onset-Scoop ausloesen: Slot auf +1 st UND Master-Pitch
+     * auf -1 st. Die Zielnote aendert sich (Humanize triggert), der effektive
+     * Basis-Faktor bleibt aber exakt 1.0 - damit ist die Modulation ueber
+     * alle Glide-Zeiten direkt vergleichbar. */
+    {
+        FsCurve warm;
+        fs_pump_capture(inst, FS5_SETTLE_BLOCKS, 128, &warm);
+        pl_instance_set_param(inst, PL_PARAM_STACK_SLOT_1, 1.0);
+        pl_instance_set_param(inst, PL_PARAM_PITCH_SEMITONES, -1.0);
+    }
+    fs_pump_capture(inst, FS5_INV_BLOCKS, 128, curve);
+    pl_instance_destroy(&inst);
+}
+
+/* Lauf fuer den Offset-Wechsel 0 -> +7 st nach dem Einschwingen. */
+static void fs_record_glide_curve(int humanizeOn, FsCurve* curve)
+{
+    PL_ParamBlock b;
+    PL_Instance* inst;
+    int slots[PL_STACK_MAX_SLOTS];
+    int i;
+
+    for (i = 0; i < PL_STACK_MAX_SLOTS; ++i)
+        slots[i] = -25;
+    slots[0] = 0;
+    fs_block(&b, slots, 1, 1, 0.0f, 100.0f);
+    b.value[PL_PARAM_GLIDE_MS] = 200.0f;
+    b.value[PL_PARAM_DETECTOR_SYNC_MODE] = 0.0f;
+    if (humanizeOn)
+        fs_humanize_config(&b);
+    else
+        b.value[PL_PARAM_HUMANIZE_AMOUNT] = 0.0f;
+
+    inst = fs_make(&b, FS_MAX_BLOCK, 1);
+    if (inst == NULL) {
+        curve->n = 0;
+        curve->nonFinite = 0;
+        return;
+    }
+    /* 267 ms bei 0 st (Humanize-RNG/Ticks in beiden Laeufen gleich weit). */
+    {
+        FsCurve warm;
+        fs_pump_capture(inst, FS5_SETTLE_BLOCKS, 128, &warm);
+        curve->nonFinite = warm.nonFinite;
+    }
+    pl_instance_set_param(inst, PL_PARAM_STACK_SLOT_1, 7.0);
+    fs_pump_capture(inst, FS5_GLIDE_BLOCKS, 128, curve);
+    pl_instance_destroy(&inst);
+}
+
+static void test_fs5(void)
+{
+    FsCurve c0, c200, c1000;
+    float maxDiff = 0.0f;
+    float scoopPeak = 0.0f;
+    float maxAbs = 0.0f;
+    int i, n, ok;
+    char det[240];
+
+    printf("\n-- FS5 Glide strikt vor Humanizer (Drift/Scoop) --\n");
+
+    fs_record_humanize_curve(0.0f, &c0);
+    fs_record_humanize_curve(200.0f, &c200);
+    fs_record_humanize_curve(1000.0f, &c1000);
+
+    n = c0.n;
+    ok = (n > 0 && c200.n == n && c1000.n == n
+          && c0.nonFinite == 0 && c200.nonFinite == 0
+          && c1000.nonFinite == 0);
+    check("FS5 setup", ok, "drei Glide-Laeufe, gleiche Laenge, finit");
+    if (!ok)
+        return;
+
+    for (i = 0; i < n; ++i) {
+        const float d1 = fabsf(c0.cents[i] - c200.cents[i]);
+        const float d2 = fabsf(c0.cents[i] - c1000.cents[i]);
+        const float d3 = fabsf(c200.cents[i] - c1000.cents[i]);
+        const float a = fabsf(c0.cents[i]);
+        const float b = fabsf(c200.cents[i]);
+        const float c = fabsf(c1000.cents[i]);
+        maxDiff = fmaxf(maxDiff, fmaxf(d1, fmaxf(d2, d3)));
+        maxAbs = fmaxf(maxAbs, fmaxf(a, fmaxf(b, c)));
+        /* Onset-Scoop: negativ, in den ersten 50 ms (19 Bloecke). */
+        if (i < 19 && -c0.cents[i] > scoopPeak)
+            scoopPeak = -c0.cents[i];
+    }
+    snprintf(det, sizeof(det),
+             "maxDiff=%.3f ct, Scoop-Peak=%.1f ct, maxMod=%.1f ct",
+             (double)maxDiff, (double)scoopPeak, (double)maxAbs);
+    check("FS5a", maxDiff < 0.5f,
+          "Glide 0/200/1000 ms: Modulation identisch (Glide daempft nicht)");
+    /* Die 1x-Scoop-Tiefe (15..55 ct) plus statische Onset-Intonation
+     * (max. ~10 ct) ergibt bis ~66 ct. Ein 2x-Fehler laege bei >110 ct;
+     * die Obergrenze 75 trennt beide Faelle eindeutig. */
+    check("FS5b", scoopPeak >= 15.0f && scoopPeak <= 75.0f
+                  && maxAbs <= 75.0f,
+          det);
+    if (maxDiff >= 0.5f)
+        printf("        %s\n", det);
+
+    /* Offset-Wechsel 0 -> +7 st bei Glide = 200 ms: weich mit Drift oben. */
+    {
+        FsCurve wet, dry;
+        float firstCents, midCents, endCents;
+        float maxMod = 0.0f;
+        int k;
+
+        fs_record_glide_curve(1, &wet);
+        fs_record_glide_curve(0, &dry);
+        if (wet.n != FS5_GLIDE_BLOCKS || dry.n != FS5_GLIDE_BLOCKS) {
+            check("FS5c", 0, "Glide-Segmentlaenge");
+            return;
+        }
+        for (k = 0; k < wet.n; ++k) {
+            const float m = fabsf(wet.cents[k] - dry.cents[k]);
+            if (m > maxMod)
+                maxMod = m;
+        }
+        firstCents = wet.cents[0];
+        midCents   = wet.cents[75];           /* ~200 ms */
+        endCents   = wet.cents[FS5_GLIDE_BLOCKS - 1]; /* ~600 ms */
+        snprintf(det, sizeof(det),
+                 "Start=%+.0f ct, 200ms=%+.0f ct, 600ms=%+.0f ct, "
+                 "Drift max=%.1f ct",
+                 (double)firstCents, (double)midCents, (double)endCents,
+                 (double)maxMod);
+        check("FS5c", fabsf(firstCents) < 150.0f
+                      && midCents > 300.0f && midCents < 560.0f
+                      && endCents > 600.0f && endCents < 780.0f
+                      && maxMod > 3.0f && maxMod < 100.0f,
+              det);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*   FS6: Phase Vocoder Hoehenerhalt in Formant = Preserve            */
+/* ------------------------------------------------------------------ */
+
+#define FS6_SR        ( 48000 )
+#define FS6_FFT       ( 4096 )
+#define FS6_OSAMP     ( 4 )
+#define FS6_F0        ( 110.0 )
+#define FS6_NHARM     ( 80 )
+#define FS6_LEN       ( 57600 )   /* 1,2 s */
+#define FS6_MEAS_OFF  ( 28800 )   /* 0,6 s Einschwingen */
+#define FS6_MEAS_LEN  ( 9600 )    /* 0,2 s = 22 Perioden bei 110 Hz */
+
+/* Rechteckiger DFT-Ausschnitt exakt auf den Teiltonen; 110 Hz liegt bei
+ * 9600 Samples exakt auf 22 Bin-Rastern, daher kein Leck zwischen Teiltonen. */
+static double fs6_band_power(const float* x, double lo, double hi)
+{
+    double p = 0.0;
+    int h, n;
+
+    for (h = 1; h <= FS6_NHARM; ++h) {
+        const double f = FS6_F0 * (double)h;
+        double re = 0.0;
+        double im = 0.0;
+
+        if (f < lo || f > hi)
+            continue;
+        for (n = 0; n < FS6_MEAS_LEN; ++n) {
+            const double ph = 2.0 * FS_PI * f
+                            * (double)(FS6_MEAS_OFF + n) / (double)FS6_SR;
+            re += (double)x[FS6_MEAS_OFF + n] * cos(ph);
+            im -= (double)x[FS6_MEAS_OFF + n] * sin(ph);
+        }
+        p += re * re + im * im;
+    }
+    return p;
+}
+
+static void test_fs6(void)
+{
+    float* in;
+    float* out;
+    void* h = NULL;
+    int i, hh, nonFinite = 0;
+    double pInLo, pOutLo, pInHi, pOutHi;
+    double loDb, hiDb;
+    char det[260];
+
+    printf("\n-- FS6 Phase Vocoder Hoehenerhalt (Preserve) --\n");
+
+    in  = (float*)malloc((size_t)FS6_LEN * sizeof(float));
+    out = (float*)malloc((size_t)FS6_LEN * sizeof(float));
+    if (in == NULL || out == NULL) {
+        check("FS6", 0, "Speicher");
+        free(in);
+        free(out);
+        return;
+    }
+
+    /* Vokalartiger Obertonverlauf ~1/h^1.5 (rund -9 dB/Oktave). Das trifft
+     * die Pegel echter Vokalaufnahmen im 4-8-kHz-Band. Ein 1/h^2.2-Verlauf
+     * (Plan-Text) legt dieses Band dagegen ~25 dB tiefer; dort greifen der
+     * absichtlich unveraenderte Rauschboden (-80 dB) und die ebenfalls
+     * unveraenderte MAX_BOOST-500-Grenze, sodass der Test nicht mehr den
+     * WP-99b-Cap pruefen wuerde. Die reale Vokalverifikation ist in
+     * tmp/wp99b_wav_probe dokumentiert (alle Baender +-0.8 dB). */
+    for (i = 0; i < FS6_LEN; ++i) {
+        double v = 0.0;
+        for (hh = 1; hh <= FS6_NHARM; ++hh) {
+            const double amp = 1.0 / pow((double)hh, 1.5);
+            v += amp * sin(2.0 * FS_PI * FS6_F0 * (double)hh
+                           * (double)i / (double)FS6_SR);
+        }
+        in[i]  = (float)(0.2 * v);
+        out[i] = 0.0f;
+    }
+
+    sparta_pitchShift_create(&h, 1, FS6_FFT, FS6_OSAMP, (float)FS6_SR);
+    if (h == NULL) {
+        check("FS6", 0, "Engine");
+        free(in);
+        free(out);
+        return;
+    }
+    sparta_pitchShift_setSmoothingTimeSec(h, SPARTA_PITCH_SHIFT_DEFAULT_TAU_SEC);
+    sparta_pitchShift_setBinAxisInterpolation(h, 1);
+    sparta_pitchShift_setFormantMode(h, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+    sparta_pitchShift_resetFactor(h, 1.0f);
+
+    {
+        int t = 0;
+        while (t < FS6_LEN) {
+            const int m = (FS6_LEN - t > 128) ? 128 : (FS6_LEN - t);
+            float inb[128];
+            float outb[128];
+
+            for (i = 0; i < m; ++i)
+                inb[i] = in[t + i];
+            sparta_pitchShift_apply(h, 1.0f, m, inb, outb);
+            for (i = 0; i < m; ++i)
+                out[t + i] = outb[i];
+            t += m;
+        }
+    }
+    sparta_pitchShift_destroy(&h);
+
+    for (i = FS6_MEAS_OFF; i < FS6_MEAS_OFF + FS6_MEAS_LEN; ++i)
+        if (!isfinite(out[i]))
+            nonFinite++;
+
+    pInLo  = fs6_band_power(in,  1500.0, 4000.0);
+    pOutLo = fs6_band_power(out, 1500.0, 4000.0);
+    pInHi  = fs6_band_power(in,  4000.0, 8000.0);
+    pOutHi = fs6_band_power(out, 4000.0, 8000.0);
+    loDb = (pInLo > 0.0 && pOutLo > 0.0)
+        ? 10.0 * log10(pOutLo / pInLo) : -300.0;
+    hiDb = (pInHi > 0.0 && pOutHi > 0.0)
+        ? 10.0 * log10(pOutHi / pInHi) : -300.0;
+
+    snprintf(det, sizeof(det),
+             "Band Out-In: 1.5-4 kHz %+.2f dB, 4-8 kHz %+.2f dB, nan=%d",
+             loDb, hiDb, nonFinite);
+    check("FS6", nonFinite == 0
+                 && fabs(loDb) <= 2.5 && fabs(hiDb) <= 2.5,
+          det);
+
+    free(in);
+    free(out);
+}
+
 int main(void)
 {
     test_fs1();
     test_fs2();
     test_fs3();
     test_fs4();
+    test_fs5();
+    test_fs6();
 
     if (g_fail == 0) {
         printf("\nfixed_stack: PASS\n");

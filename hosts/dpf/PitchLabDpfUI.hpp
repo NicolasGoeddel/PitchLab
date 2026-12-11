@@ -147,6 +147,9 @@ private:
     ImGuiContext* context = nullptr;
 
     float values[PL_PARAM_COUNT];
+    /* WP-99b: letzter aktiver Halbton-Offset je Fixed-Stack-Slot. So stellt
+     * ein Aus-/Einschalten des Vn-Toggles den vorherigen Wert wieder her. */
+    int stackLastActiveOffset_[PL_STACK_MAX_SLOTS] = { 0, 0, 0, 0, 0, 0, 0, 0 };
     uint lastModifiers = 0;
     double lastFrameTime = 0.0;
     double lastRepaintTime_ = 0.0;

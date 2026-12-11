@@ -1006,12 +1006,35 @@ void sparta_pitchShift_apply
                                     kd = 0;
                                 if (kd > fftFrameSize2)
                                     kd = fftFrameSize2;
-                                gMax = (h->formantMode
-                                        == SPARTA_PITCH_SHIFT_FORMANT_REMOVE)
-                                     ? SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST
-                                     : ((env[kd] > ref * 0.03f)
-                                        ? SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST
-                                        : SPARTA_PITCH_SHIFT_FORMANT_QUIET_BOOST);
+                                if (h->formantMode
+                                    == SPARTA_PITCH_SHIFT_FORMANT_REMOVE) {
+                                    gMax = SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST;
+                                } else {
+                                    const float* envDest =
+                                        (h->gFormantSynEnv != NULL)
+                                            ? (const float*)h->gFormantSynEnv
+                                            : env;
+                                    const float eDest = envDest[kd];
+                                    if (eDest > ref * 0.03f) {
+                                        gMax = SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST;
+                                    } else {
+                                        /* WP-99b: QUIET_BOOST (+12 dB) darf
+                                         * den NETTO-Gewinn g * (eDest / ref)
+                                         * begrenzen, nicht den Zwischenschritt
+                                         * g allein. Sonst verliert der Vocoder
+                                         * bei normalen Gesangshoehen
+                                         * (eDest/ref = -35..-50 dB) bis zu
+                                         * 35 dB Hoehen. */
+                                        const float denom = (eDest > ref * 1.0e-5f)
+                                            ? eDest : (ref * 1.0e-5f);
+                                        gMax = SPARTA_PITCH_SHIFT_FORMANT_QUIET_BOOST
+                                             * (ref / denom);
+                                        if (gMax < SPARTA_PITCH_SHIFT_FORMANT_QUIET_BOOST)
+                                            gMax = SPARTA_PITCH_SHIFT_FORMANT_QUIET_BOOST;
+                                        if (gMax > SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST)
+                                            gMax = SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST;
+                                    }
+                                }
                             }
                             g = (e > PL_FORMANT_ENV_MIN) ? (ref / e) : 1.0f;
                             if (g > gMax)

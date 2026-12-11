@@ -514,6 +514,18 @@ static float voice_target_factor_v(const PL_PolyEngine* eng, int v,
                                       vibActiveOut);
 }
 
+/* Unmoduliertes Basis-Faktor-Ziel einer Stimme (ohne Vibrato, ohne
+ * Humanizer). Dient als Glide-Ziel, damit Glide strikt VOR Humanizer und
+ * Vibrato laeuft (keine Daempfung von Pitch Drift / Onset Scoop). */
+static float voice_base_target_factor_v(const PL_PolyEngine* eng,
+                                        const PL_Voice* vo)
+{
+    if (vo != NULL && vo->factorOverrideValid)
+        return poly_apply_offset_and_clamp_ex(eng, (double)vo->factorOverride,
+                                              0.0f);
+    return note_factor_ex(eng, (vo != NULL) ? vo->note : -1, 0.0f);
+}
+
 /* WP-92 (Follow-up): Faktor-Berechnung fuer GEBROCHENE MIDI-Lagen. Die
  * ganzzahligen Pfade (note_factor_ex) bleiben unveraendert; diese Variante
  * interpoliert SNAP_TO_NOTE/FOLLOW_INPUT/FIXED_A4 stetig, damit der Glide
@@ -650,13 +662,19 @@ static void poly_update_frame_factors(PL_PolyEngine* eng, int nV)
             }
 
             if (!detOkNow) {
-                /* Detection kurz weg (Atempause): Lage halten statt auf 1.0
-                 * zu springen; der Glide setzt danach nahtlos fort. */
-                eff = vo->glideCurFactor;
+                /* Detection kurz weg (Atempause): unmodulierte Lage halten,
+                 * die Modulation aber weiterhin exakt einmal aufsetzen. */
+                eff = poly_apply_extra_and_clamp(eng,
+                                                 (double)vo->glideCurFactor,
+                                                 modSemis);
             } else {
                 eff = note_factor_float_ex(eng, (double)vo->glideCurMidi,
                                            modSemis);
-                vo->glideCurFactor = eff;
+                /* WP-99b: glideCurFactor bleibt IMMER unmoduliert. Nur so
+                 * kann spaeter (Snap-Ende, Atempause) keine veraltete
+                 * Modulation mehrfach aufaddiert werden. */
+                vo->glideCurFactor = note_factor_float_ex(
+                    eng, (double)vo->glideCurMidi, 0.0f);
             }
             eng->frameFactor[v] = eff;
 
@@ -679,6 +697,8 @@ static void poly_update_frame_factors(PL_PolyEngine* eng, int nV)
         if (vibActive != 0 || modSemis != 0.0f) {
             /* Nicht-MIDI/FREE-Glide: Basis weich auf das Noten-Ziel fuehren,
              * Modulation danach aufsetzen. */
+            if (vo->glideCurFactor <= 0.0f || !isfinite(vo->glideCurFactor))
+                vo->glideCurFactor = vo->factor;
             if (eng->glideMs > 0.0f && dtMs > 0.0) {
                 const float tgt = vo->factor;
                 const float alpha = (float)(1.0 - exp(-dtMs
@@ -2145,11 +2165,19 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_RELEASING
                 || vo->state == PL_VOICE_PRIMING) {
                 int vibActive = 0;
-                const float tgt = voice_target_factor_v(eng, v, vo, &vibActive);
                 const float humSemis =
                     pl_humanize_voice_semis(eng->humanize, v);
+                (void)voice_vib_semis(eng, v, vo, &vibActive);
                 const int modActive = (vibActive != 0) || (humSemis != 0.0f);
                 const int glideActive = (vo->glideCurMidi >= 0.0f);
+                /* WP-99b: Bei aktivem Glide/Modulationspfad ist `tgt` der
+                 * STRIKT unmodulierte Basis-Faktor. Vibrato und Humanizer
+                 * (Pitch Drift, Onset Scoop) setzt poly_update_frame_factors()
+                 * danach exakt einmal auf; Glide daempft sie nie. Ohne
+                 * Modulation ist der Wert bit-identisch zum Altpfad. */
+                const float tgt = (glideActive || modActive)
+                    ? voice_base_target_factor_v(eng, vo)
+                    : voice_target_factor_v(eng, v, vo, NULL);
 
                 if (snapPeriod > 0.0f)
                     pl_voice_pool_snap_voice_period(eng->pool, v, snapPeriod);
@@ -2158,9 +2186,9 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                     /* WP-92 (Follow-up): Die eigentliche Faktor-Glaettung
                      * (Portamento bzw. FREE-Glide) und die Modulation laufen
                      * EINMAL pro Frame in poly_update_frame_factors(); hier
-                     * wird nur das Noten-Ziel nachgefuehrt. Kein Snap durch
-                     * attackSnap/Humanize/Vibrato - das wuerde den Glide
-                     * toeten. */
+                     * wird nur das unmodulierte Noten-Ziel nachgefuehrt.
+                     * Kein Snap durch attackSnap/Humanize/Vibrato - das
+                     * wuerde den Glide toeten. */
                     vo->factor = tgt;
                 } else if (eng->attackSnap) {
                     /* Attack (unvoiced -> voiced): Faktor SOFORT setzen (Snap),
