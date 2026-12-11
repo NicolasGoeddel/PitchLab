@@ -163,6 +163,10 @@ typedef enum {
     PL_PARAM_REF_PITCH_MIN_HZ,
     PL_PARAM_REF_PITCH_MAX_HZ,
     PL_PARAM_REF_LEVEL_GATE_DB,
+    /* WP-98: Per-Stimme-Formantspreizung. Ausschliesslich am Ende (gesamt 71);
+     * alle bestehenden IDs und Choice-Indizes bleiben unveraendert. Default
+     * 0 % haelt jede Audio-Referenzdatei bit-identisch. */
+    PL_PARAM_HUMANIZE_FORMANT_SPREAD,
     PL_PARAM_COUNT
 } PL_ParamId;
 

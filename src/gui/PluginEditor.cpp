@@ -417,6 +417,16 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "statt starr zu stehen (0..100 %).");
     addAndMakeVisible(humanizeDynamicsSlider);
 
+    /* WP-98: per-Stimme-Formantspreizung (nur mit Formant Mode = Preserve). */
+    humanizeFormantSpreadLabel.setText("Formant Spread (%)",
+                                       juce::dontSendNotification);
+    addAndMakeVisible(humanizeFormantSpreadLabel);
+    configureHorizontalSlider(humanizeFormantSpreadSlider, 70);
+    humanizeFormantSpreadSlider.setTooltip(
+        "Pro-Stimme-Formantspreizung in Prozent (0..12 %). Braucht Formant "
+        "Mode: Preserve; 0 % ist ein bit-identischer Bypass.");
+    addAndMakeVisible(humanizeFormantSpreadSlider);
+
     /* WP-81c: langsame Intonations-Schwerkraft, 0 = Off. */
     harmonyPullLabel.setText("Pitch Pull", juce::dontSendNotification);
     addAndMakeVisible(harmonyPullLabel);
@@ -831,6 +841,9 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         processorRef.parameters, "humanizeScoop", humanizeScoopSlider);
     humanizeDynamicsAttachment = std::make_unique<SliderAttachment>(
         processorRef.parameters, "humanizeDynamics", humanizeDynamicsSlider);
+    humanizeFormantSpreadAttachment = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "humanizeFormantSpread",
+        humanizeFormantSpreadSlider);
     harmonyTrackAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "harmonyTrack", harmonyTrackSlider);
     harmonyPullAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "harmonyPullSec", harmonyPullSlider);
     harmonyMotionAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "harmonyMotion", harmonyMotionSlider);
@@ -1200,6 +1213,7 @@ void PluginEditor::resized()
     sliderRow(left, humanizeDriftLabel, humanizeDriftSlider);
     sliderRow(left, humanizeScoopLabel, humanizeScoopSlider);
     sliderRow(left, humanizeDynamicsLabel, humanizeDynamicsSlider);
+    sliderRow(left, humanizeFormantSpreadLabel, humanizeFormantSpreadSlider);
 
     /* MIDI */
     sectionHeader(left, midiSection);

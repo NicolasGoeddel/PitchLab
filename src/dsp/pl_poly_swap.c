@@ -83,6 +83,7 @@ struct PL_PolySwap {
     _Atomic float  humDetuneCents;
     _Atomic float  humScoop;
     _Atomic float  humDynamics;
+    _Atomic float  humFormantSpreadPct;
     _Atomic float  pitchOffsetSemis;
     /* Paket M: MIDI-Expressivitaet (atomare Spiegel fuer aktive & neue Engines) */
     _Atomic float  velocityDepth;
@@ -258,6 +259,8 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
         hp.detuneCents = PL_POLY_LOAD_RLX(&s->humDetuneCents);
         hp.scoop       = PL_POLY_LOAD_RLX(&s->humScoop);
         hp.dynamics    = PL_POLY_LOAD_RLX(&s->humDynamics);
+        hp.formantSpreadPct =
+            PL_POLY_LOAD_RLX(&s->humFormantSpreadPct);
         pl_poly_engine_set_humanize(e, &hp);
     }
     /* WP-62-Rest: LPC-Ordnung ebenfalls vererben. */
@@ -518,6 +521,7 @@ PL_PolySwap* pl_poly_swap_create(void)
     PL_POLY_STORE_RLX(&s->humDetuneCents, 10.0f);
     PL_POLY_STORE_RLX(&s->humScoop, 0.35f);
     PL_POLY_STORE_RLX(&s->humDynamics, 0.30f);
+    PL_POLY_STORE_RLX(&s->humFormantSpreadPct, 0.0f);
     PL_POLY_STORE_RLX(&s->pitchOffsetSemis, 0.0f);
     PL_POLY_STORE_RLX(&s->velocityDepth, 0.0f);
     PL_POLY_STORE_RLX(&s->modDepthCents, 50.0f);
@@ -981,6 +985,7 @@ void pl_poly_swap_set_humanize(PL_PolySwap* s, const PL_HumanizeParams* p)
     PL_POLY_STORE_RLX(&s->humDetuneCents, p->detuneCents);
     PL_POLY_STORE_RLX(&s->humScoop, p->scoop);
     PL_POLY_STORE_RLX(&s->humDynamics, p->dynamics);
+    PL_POLY_STORE_RLX(&s->humFormantSpreadPct, p->formantSpreadPct);
     a = PL_POLY_ACTIVE_LOAD(s);
     if (a != NULL)
         pl_poly_engine_set_humanize(a, p);
@@ -988,21 +993,25 @@ void pl_poly_swap_set_humanize(PL_PolySwap* s, const PL_HumanizeParams* p)
 
 void pl_poly_swap_get_humanize_telemetry(const PL_PolySwap* s,
                                          float* outCents8,
-                                         float* outDelayMs8)
+                                         float* outDelayMs8,
+                                         float* outFormantPct)
 {
     PL_PolyEngine* a;
-    if (outCents8 == NULL || outDelayMs8 == NULL)
-        return;
     a = (s != NULL) ? PL_POLY_ACTIVE_LOAD((PL_PolySwap*)s) : NULL;
     if (a == NULL) {
         int v;
         for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
-            outCents8[v] = 0.0f;
-            outDelayMs8[v] = 0.0f;
+            if (outCents8 != NULL)
+                outCents8[v] = 0.0f;
+            if (outDelayMs8 != NULL)
+                outDelayMs8[v] = 0.0f;
+            if (outFormantPct != NULL)
+                outFormantPct[v] = 0.0f;
         }
         return;
     }
-    pl_poly_engine_get_humanize_telemetry(a, outCents8, outDelayMs8);
+    pl_poly_engine_get_humanize_telemetry(a, outCents8, outDelayMs8,
+                                          outFormantPct);
 }
 
 void pl_poly_swap_set_formant_model(PL_PolySwap* s, int modelIndex)

@@ -178,6 +178,8 @@ typedef struct {
      * aktuelle Pitch-Abweichung in Cents und Mikro-Timing in ms. */
     float    voiceHumCents[PL_HUMANIZE_MAX_VOICES];
     float    voiceHumDelayMs[PL_HUMANIZE_MAX_VOICES];
+    /* WP-98: Formant-Versatz je Stimme in % (0.0 = aus). */
+    float    voiceHumFormantPct[PL_HUMANIZE_MAX_VOICES];
 } PL_UiState;
 
 /* WP-34: Kategorien verworfener Events (deterministischer Ueberlauf).

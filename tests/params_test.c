@@ -69,7 +69,9 @@ static const char* const kExpectedIds[] = {
     /* WP-97: umschaltbares Verfahren + Input-2-(Sidechain-)Konfiguration,
      * ausschliesslich am Ende (gesamt 70). */
     "pitchDetector", "refPitchDetector", "refDetectionProfile",
-    "refPitchMinHz", "refPitchMaxHz", "refLevelGateDb"
+    "refPitchMinHz", "refPitchMaxHz", "refLevelGateDb",
+    /* WP-98: Formant Spread, ausschliesslich am Ende (gesamt 71). */
+    "humanizeFormantSpread"
 };
 
 static int is_automatable(const char* id)
@@ -108,6 +110,7 @@ static int is_automatable(const char* id)
         || strcmp(id, "humanizeDetuneCents") == 0
         || strcmp(id, "humanizeScoop") == 0
         || strcmp(id, "humanizeDynamics") == 0
+        || strcmp(id, "humanizeFormantSpread") == 0
         || strcmp(id, "choirBassDb") == 0
         || strcmp(id, "choirAirDb") == 0
         || strcmp(id, "levelGateDb") == 0
@@ -155,9 +158,22 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 70);   /* WP-81a..97: Harmony/Humanize/Detect */
-    CHECK(pl_params_count() == 70);
+    CHECK(expectedCount == 71);   /* WP-81a..98: Harmony/Humanize/Detect */
+    CHECK(pl_params_count() == 71);
     CHECK(pl_params_count() == expectedCount);
+
+    /* WP-98: Metadaten des neuen Formant-Spread-Parameters. */
+    {
+        const PL_ParamDesc* d = pl_params_find("humanizeFormantSpread");
+        CHECK(d != NULL);
+        CHECK(d && d->type == PL_PARAM_FLOAT);
+        CHECK(d && d->min == 0.0 && d->max == 12.0 && d->def == 0.0);
+        CHECK(d && d->step == 0.5);
+        CHECK(d && d->automatable == 1);
+        CHECK(d && strcmp(d->label, "Formant Spread") == 0);
+        CHECK(pl_params_target(PL_PARAM_HUMANIZE_FORMANT_SPREAD)
+              == PL_TARGET_POLY_ENGINE);
+    }
 
     for (i = 0; i < expectedCount; ++i) {
         const PL_ParamDesc* d = pl_params_at(i);
@@ -176,7 +192,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 70);
+    CHECK((int)PL_PARAM_COUNT == 71);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {

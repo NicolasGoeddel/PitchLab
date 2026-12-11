@@ -82,8 +82,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 70,
-          "PL_PARAM_COUNT == 70 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 71,
+          "PL_PARAM_COUNT == 71 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -138,7 +138,13 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 70 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 71 Parameter: symbol/name/min/max/def/hints/enumValues");
+
+    /* WP-98: neuer Parameter an Index 70 (Roundtrip). */
+    plugin.testSetParameter(PL_PARAM_HUMANIZE_FORMANT_SPREAD, 4.5f);
+    check(std::fabs(plugin.testGetParameter(PL_PARAM_HUMANIZE_FORMANT_SPREAD)
+                    - 4.5f) < 1.0e-4f,
+          "DPF Parameter-Index 70 (humanizeFormantSpread) Roundtrip");
 
     check(std::strcmp(static_cast<const char*>(plugin.testGetState("phaseLockMode")), "1") == 0,
           "State phaseLockMode default '1'");
@@ -1769,7 +1775,7 @@ void testDpf12MetadataAndUiState()
     check(stateIs("uiDeckCollapsed", "1"), "uiDeckCollapsed 7 -> 1 geklemmt");
 
     /* The parameter contract is untouched by the state extension. */
-    check(PL_PARAM_COUNT == 70, "PL_PARAM_COUNT ist 70 (WP-97)");
+    check(PL_PARAM_COUNT == 71, "PL_PARAM_COUNT ist 71 (WP-98)");
 }
 
 // ---------------------------------------------------------------------------
@@ -1782,7 +1788,8 @@ void testDpf13VoiceHumanizing()
     constexpr int kBlocks = 240;
     constexpr double kTwoPi = 6.283185307179586;
 
-    auto runCase = [&](float amount, std::vector<float>& out,
+    auto runCase = [&](float amount, float formantSpread,
+                       std::vector<float>& out,
                        PL_UiState& ui, float& maxJump) {
         PitchLabDpfPlugin plugin;
         plugin.testPrepare(48000.0, kBlock);
@@ -1797,6 +1804,10 @@ void testDpf13VoiceHumanizing()
         plugin.testSetParameter(PL_PARAM_HUMANIZE_DETUNE_CENTS, 14.0f);
         plugin.testSetParameter(PL_PARAM_HUMANIZE_SCOOP, 60.0f);
         plugin.testSetParameter(PL_PARAM_HUMANIZE_DYNAMICS, 50.0f);
+        plugin.testSetParameter(PL_PARAM_HUMANIZE_FORMANT_SPREAD,
+                                formantSpread);
+        if (formantSpread > 0.01f)
+            plugin.testSetParameter(PL_PARAM_FORMANT_MODE, 1.0f); // Preserve
         settle(plugin, 96);
 
         std::vector<float> inL(kBlock), inR(kBlock, 0.0f);
@@ -1868,11 +1879,12 @@ void testDpf13VoiceHumanizing()
             ui = st;
     };
 
-    std::vector<float> outBypass, outHuman;
-    PL_UiState uiBypass {}, uiHuman {};
-    float jumpBypass = 0.0f, jumpHuman = 0.0f;
-    runCase(0.0f, outBypass, uiBypass, jumpBypass);
-    runCase(75.0f, outHuman, uiHuman, jumpHuman);
+    std::vector<float> outBypass, outHuman, outSpread;
+    PL_UiState uiBypass {}, uiHuman {}, uiSpread {};
+    float jumpBypass = 0.0f, jumpHuman = 0.0f, jumpSpread = 0.0f;
+    runCase(0.0f, 0.0f, outBypass, uiBypass, jumpBypass);
+    runCase(75.0f, 0.0f, outHuman, uiHuman, jumpHuman);
+    runCase(75.0f, 5.0f, outSpread, uiSpread, jumpSpread);
 
     check(outBypass.size() == outHuman.size(),
           "gleiche Renderlaenge fuer 0 % und 75 %");
@@ -1881,11 +1893,27 @@ void testDpf13VoiceHumanizing()
     for (int v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v)
     {
         if (uiBypass.voiceHumDelayMs[v] != 0.0f
-            || uiBypass.voiceHumCents[v] != 0.0f)
+            || uiBypass.voiceHumCents[v] != 0.0f
+            || uiBypass.voiceHumFormantPct[v] != 0.0f)
             bypassTelemetryZero = false;
     }
     check(bypassTelemetryZero,
-          "Humanize 0 %: voiceHumCents/DelayMs exakt 0 (Bypass)");
+          "Humanize 0 %: voiceHumCents/DelayMs/FormantPct exakt 0 (Bypass)");
+
+    /* WP-98: Formant-Spread-Telemetrie auf aktiven Stimmen. */
+    int formantVoices = 0;
+    for (int v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v)
+    {
+        const int state = uiSpread.voiceState[v];
+        if (state == PL_VOICE_IDLE || state == PL_VOICE_PRIMING)
+            continue;
+        if (std::fabs(uiSpread.voiceHumFormantPct[v]) > 0.05f)
+            ++formantVoices;
+    }
+    check(formantVoices >= 2,
+          "Formant-Spread-Telemetrie auf mehreren Stimmen ungleich 0");
+    check(jumpSpread < 0.25f,
+          "Formant Spread: klickfreier Ausgang (max. Sample-Sprung)");
 
     int active = 0, delayVoices = 0, centVoices = 0;
     for (int v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v)

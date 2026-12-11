@@ -191,6 +191,7 @@ struct PL_PolyEngine {
     PL_ATOMIC_FLOAT humDetuneCents;
     PL_ATOMIC_FLOAT humScoop;
     PL_ATOMIC_FLOAT humDynamics;
+    PL_ATOMIC_FLOAT humFormantSpreadPct;
     /* Onset-Erkennung fuer den Harmonizer (nur Audio-Thread). */
     int   humPrevHarmonyNote[PL_MAX_VOICES];
     int   humPrevHarmonyActive[PL_MAX_VOICES];
@@ -877,6 +878,7 @@ PL_PolyEngine* pl_poly_engine_create(void)
     PL_ATOMIC_STORE_RLX(&eng->humDetuneCents, 10.0f);
     PL_ATOMIC_STORE_RLX(&eng->humScoop, 0.35f);
     PL_ATOMIC_STORE_RLX(&eng->humDynamics, 0.30f);
+    PL_ATOMIC_STORE_RLX(&eng->humFormantSpreadPct, 0.0f);
     PL_ATOMIC_STORE_RLX(&eng->refMode, PL_POLY_REF_FOLLOW_INPUT);
     PL_ATOMIC_STORE_RLX(&eng->uiBbHarmRms, 0.0f);
     PL_ATOMIC_STORE_RLX(&eng->uiBbPercRms, 0.0f);
@@ -1612,6 +1614,7 @@ void pl_poly_engine_set_humanize(PL_PolyEngine* eng,
         PL_ATOMIC_STORE_RLX(&eng->humDetuneCents, 0.0f);
         PL_ATOMIC_STORE_RLX(&eng->humScoop, 0.0f);
         PL_ATOMIC_STORE_RLX(&eng->humDynamics, 0.0f);
+        PL_ATOMIC_STORE_RLX(&eng->humFormantSpreadPct, 0.0f);
         return;
     }
     PL_ATOMIC_STORE_RLX(&eng->humAmount, p->amount);
@@ -1619,23 +1622,28 @@ void pl_poly_engine_set_humanize(PL_PolyEngine* eng,
     PL_ATOMIC_STORE_RLX(&eng->humDetuneCents, p->detuneCents);
     PL_ATOMIC_STORE_RLX(&eng->humScoop, p->scoop);
     PL_ATOMIC_STORE_RLX(&eng->humDynamics, p->dynamics);
+    PL_ATOMIC_STORE_RLX(&eng->humFormantSpreadPct, p->formantSpreadPct);
 }
 
 void pl_poly_engine_get_humanize_telemetry(const PL_PolyEngine* eng,
                                            float* outCents8,
-                                           float* outDelayMs8)
+                                           float* outDelayMs8,
+                                           float* outFormantPct)
 {
     if (eng == NULL || eng->humanize == NULL) {
         int v;
-        if (outCents8 == NULL || outDelayMs8 == NULL)
-            return;
         for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
-            outCents8[v] = 0.0f;
-            outDelayMs8[v] = 0.0f;
+            if (outCents8 != NULL)
+                outCents8[v] = 0.0f;
+            if (outDelayMs8 != NULL)
+                outDelayMs8[v] = 0.0f;
+            if (outFormantPct != NULL)
+                outFormantPct[v] = 0.0f;
         }
         return;
     }
-    pl_humanize_get_telemetry(eng->humanize, outCents8, outDelayMs8);
+    pl_humanize_get_telemetry(eng->humanize, outCents8, outDelayMs8,
+                              outFormantPct);
 }
 
 void pl_poly_engine_set_harmony_pans(PL_PolyEngine* eng, int nVoices,
@@ -2107,13 +2115,15 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
         hp.detuneCents = PL_ATOMIC_LOAD_RLX(&eng->humDetuneCents);
         hp.scoop       = PL_ATOMIC_LOAD_RLX(&eng->humScoop);
         hp.dynamics    = PL_ATOMIC_LOAD_RLX(&eng->humDynamics);
+        hp.formantSpreadPct =
+            PL_ATOMIC_LOAD_RLX(&eng->humFormantSpreadPct);
         pl_humanize_set_params(eng->humanize, &hp);
         humActive = (hp.amount > 1.0e-6f) ? 1 : 0;
         if (humActive) {
-            uint8_t mask = 0u;
+            uint16_t mask = 0u;
             for (v = 0; v < nV && v < PL_HUMANIZE_MAX_VOICES; ++v) {
                 if (pl_voice_pool_voice_needs_process(eng->pool, v))
-                    mask |= (uint8_t)(1u << v);
+                    mask |= (uint16_t)(1u << v);
             }
             pl_humanize_tick_frame(eng->humanize, nSamples, mask);
         }
@@ -2574,6 +2584,19 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                    sich ueber ein Frame pro Hop selbst vor). */
                 if (!pl_voice_pool_voice_needs_process(eng->pool, v))
                     continue;
+
+                /* WP-98: Formant-Spreizung je Stimme an beide Pfade melden.
+                 * Ausserhalb der Humanize-Aktivierung immer exakt 1.0, damit
+                 * kein alter Versatz stehen bleibt. */
+                {
+                    const float fSpread = PL_ATOMIC_LOAD_RLX(
+                        &eng->humFormantSpreadPct);
+                    const float fScale = (humActive && fSpread > 1.0e-4f)
+                        ? pl_humanize_voice_formant_scale(eng->humanize, v)
+                        : 1.0f;
+                    pl_voice_pool_set_voice_formant_scale(eng->pool, v,
+                                                          fScale);
+                }
 
                 if (eng->motor == PL_VOICE_MOTOR_PSOLA && vo->psola != NULL) {
                     const float* pin[1];

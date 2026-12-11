@@ -183,6 +183,13 @@ void pl_lpc_set_factor(PL_Lpc* l, double factor);
 void pl_lpc_set_formant_shift(PL_Lpc* l, double ratio);
 double pl_lpc_get_formant_shift(const PL_Lpc* l);
 
+/* WP-98: Direkte, pitch-unabhaengige Formant-Skalierung (1.0 = neutral,
+ * bit-identisch; z. B. 0.88..1.12 fuer Formant-Humanizing). Bereich [0.5, 2.0].
+ * Reine Konfiguration, allokationsfrei; wirkt nur im IIR-Pfad (formantShift
+ * >= 0.999), sonst multiplikativ mit der Impulsantwort-Stauchung. */
+void   pl_lpc_set_formant_scale(PL_Lpc* l, double scale);
+double pl_lpc_get_formant_scale(const PL_Lpc* l);
+
 /* WP-DPF-UI (nur Diagnose): aktueller Attack-Burst-Schutzfaktor 0.02..1.0.
  * 1.0 = kein Eingriff. Reines Lesen eines Diagnosefelds, kein Audio-Pfad-
  * Aufruf, keine Verhaltensaenderung. */

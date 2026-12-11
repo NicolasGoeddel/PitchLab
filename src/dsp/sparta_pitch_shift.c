@@ -88,6 +88,7 @@ typedef struct _sparta_pitchShift_data
     int lastPeakCount;          /* Diagnose: Spitzen im letzten Frame (Kanal 0) */
     int lastTransientCount;     /* Paket E.2: Transienten-Resets (Kanal 0) */
     int formantMode;            /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
+    float formantScale;         /* WP-98: multiplikative Formant-Skalierung */
     PL_Formant* formant;        /* WP-60: Huellkurven-Schaetzer (vorallokiert) */
 
     /* internals */
@@ -148,6 +149,9 @@ typedef struct _sparta_pitchShift_data
        daher genuegt ein Satz. */
     float* gFormantSynEnv;
 
+    /* WP-98: vorgemappte Cepstrum-Huelle je Frame (N/2 + 1), vorallokiert. */
+    float* gFormantWarpedEnv;
+
 } sparta_pitchShift_data;
 
 void sparta_pitchShift_create
@@ -198,6 +202,10 @@ void sparta_pitchShift_create
     /* WP-90: Synthese-Huellkurve vorallokieren (Mechanismus A). */
     h->gFormantSynEnv = (float*)calloc((size_t)(fftFrameSize / 2 + 1),
                                        sizeof(float));
+    /* WP-98: vorgemappte Huelle (gleiche Laenge), Default neutral. */
+    h->gFormantWarpedEnv = (float*)calloc((size_t)(fftFrameSize / 2 + 1),
+                                          sizeof(float));
+    h->formantScale = 1.0f;
 
     /* WP-60 / Paket E.4: Formant-Stufe vorallokieren und Samplerate setzen */
     h->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
@@ -308,6 +316,7 @@ void sparta_pitchShift_destroy
         free(h->bandGain);
         free(h->gWorkPhase);
         free(h->gFormantSynEnv);
+        free(h->gFormantWarpedEnv);
         free(h->gWorkMag);
         free(h);
         h = NULL;
@@ -1068,6 +1077,29 @@ void sparta_pitchShift_apply
                     fenvInv = (ref > 0.0f) ? (1.0f / ref) : 1.0f;
                 }
 
+                /* WP-98: per-Stimme Formant-Skalierung der Huelle. Nur bei
+                 * PRESERVE (fenv != NULL) und scale != 1.0; sonst bit-identisch.
+                 * Alle 4 Synthese-Zweige konsumieren anschliessend `fenv`. */
+                if (fenv != NULL && h->gFormantWarpedEnv != NULL
+                    && fabsf(h->formantScale - 1.0f) > 1.0e-4f) {
+                    const float invScale = 1.0f / h->formantScale;
+                    int kk;
+                    for (kk = 0; kk <= fftFrameSize2; kk++) {
+                        const float pos = (float)kk * invScale;
+                        if (pos <= 0.0f) {
+                            h->gFormantWarpedEnv[kk] = fenv[0];
+                        } else if (pos >= (float)fftFrameSize2) {
+                            h->gFormantWarpedEnv[kk] = fenv[fftFrameSize2];
+                        } else {
+                            const int b0 = (int)pos;
+                            const float fr = pos - (float)b0;
+                            h->gFormantWarpedEnv[kk] =
+                                fenv[b0] + (fenv[b0 + 1] - fenv[b0]) * fr;
+                        }
+                    }
+                    fenv = (const float*)h->gFormantWarpedEnv;
+                }
+
                 /* ***************** PROCESSING ******************* */
                 /* this does the actual pitch shifting */
                 memset(h->gSynMagn[ch], 0, h->fftFrameSize * sizeof(float));
@@ -1601,6 +1633,26 @@ int sparta_pitchShift_getFormantMode(void* hSmb)
     if (h == NULL)
         return SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
     return h->formantMode;
+}
+
+void sparta_pitchShift_setFormantScale(void* hSmb, float scale)
+{
+    sparta_pitchShift_data *h = (sparta_pitchShift_data*)(hSmb);
+    if (h == NULL)
+        return;
+    if (!isfinite(scale))
+        scale = 1.0f;
+    if (scale < 0.5f)
+        scale = 0.5f;
+    if (scale > 2.0f)
+        scale = 2.0f;
+    h->formantScale = scale;
+}
+
+float sparta_pitchShift_getFormantScale(const void* hSmb)
+{
+    const sparta_pitchShift_data *h = (const sparta_pitchShift_data*)(hSmb);
+    return (h != NULL) ? h->formantScale : 1.0f;
 }
 
 void sparta_pitchShift_setDetectedF0(void* hSmb, float f0Hz)

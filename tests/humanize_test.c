@@ -23,7 +23,8 @@ static int g_failures = 0;
 #define SR ( 48000.0 )
 
 static PL_HumanizeParams params(float amount, float timingMs, float detune,
-                                float scoop, float dynamics)
+                                float scoop, float dynamics,
+                                float formantSpreadPct)
 {
     PL_HumanizeParams p;
     p.amount = amount;
@@ -31,6 +32,7 @@ static PL_HumanizeParams params(float amount, float timingMs, float detune,
     p.detuneCents = detune;
     p.scoop = scoop;
     p.dynamics = dynamics;
+    p.formantSpreadPct = formantSpreadPct;
     return p;
 }
 
@@ -48,12 +50,12 @@ static void test_hm1_bypass(void)
     CHECK(pl_humanize_prepare(h, SR) == 0);
 
     {
-        PL_HumanizeParams p = params(0.0f, 30.0f, 30.0f, 1.0f, 1.0f);
+        PL_HumanizeParams p = params(0.0f, 30.0f, 30.0f, 1.0f, 1.0f, 0.0f);
         pl_humanize_set_params(h, &p);
     }
     for (i = 0; i < PL_HUMANIZE_MAX_VOICES; ++i)
         pl_humanize_trigger_voice(h, i);
-    pl_humanize_tick_frame(h, 128, 0xFFu);
+    pl_humanize_tick_frame(h, 128, 0xFFFFu);
 
     for (i = 0; i < PL_HUMANIZE_MAX_VOICES; ++i) {
         CHECK(pl_humanize_voice_semis(h, i) == 0.0f);
@@ -80,7 +82,7 @@ static void test_hm2_determinism(void)
 {
     PL_Humanize* a = pl_humanize_create();
     PL_Humanize* b = pl_humanize_create();
-    PL_HumanizeParams p = params(0.9f, 25.0f, 18.0f, 0.8f, 0.7f);
+    PL_HumanizeParams p = params(0.9f, 25.0f, 18.0f, 0.8f, 0.7f, 0.0f);
     int block, i, v;
     int mismatch = 0;
 
@@ -105,8 +107,8 @@ static void test_hm2_determinism(void)
         float sa[PL_HUMANIZE_MAX_VOICES], sb[PL_HUMANIZE_MAX_VOICES];
         float ga[PL_HUMANIZE_MAX_VOICES], gb[PL_HUMANIZE_MAX_VOICES];
 
-        pl_humanize_tick_frame(a, 128, 0xFFu);
-        pl_humanize_tick_frame(b, 128, 0xFFu);
+        pl_humanize_tick_frame(a, 128, 0xFFFFu);
+        pl_humanize_tick_frame(b, 128, 0xFFFFu);
         for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
             sa[v] = pl_humanize_voice_semis(a, v);
             sb[v] = pl_humanize_voice_semis(b, v);
@@ -138,7 +140,7 @@ static void test_hm2_determinism(void)
 static void test_hm3_timing_and_crossfade(void)
 {
     PL_Humanize* h = pl_humanize_create();
-    PL_HumanizeParams p = params(1.0f, 20.0f, 0.0f, 0.0f, 0.0f);
+    PL_HumanizeParams p = params(1.0f, 20.0f, 0.0f, 0.0f, 0.0f, 0.0f);
     int v, i, n;
     int peakIdx[PL_HUMANIZE_MAX_VOICES];
     float delayMs[PL_HUMANIZE_MAX_VOICES];
@@ -227,7 +229,7 @@ static void test_hm3_timing_and_crossfade(void)
 static void test_hm4_scoop_and_drift(void)
 {
     PL_Humanize* h = pl_humanize_create();
-    PL_HumanizeParams p = params(1.0f, 0.0f, 20.0f, 1.0f, 0.0f);
+    PL_HumanizeParams p = params(1.0f, 0.0f, 20.0f, 1.0f, 0.0f, 0.0f);
     float initial = 0.0f;
     float at100ms = 0.0f;
     float finalSemis = 0.0f;
@@ -271,7 +273,7 @@ static void test_hm4_scoop_and_drift(void)
 static void test_hm5_gain_and_nan(void)
 {
     PL_Humanize* h = pl_humanize_create();
-    PL_HumanizeParams p = params(1.0f, 10.0f, 20.0f, 1.0f, 1.0f);
+    PL_HumanizeParams p = params(1.0f, 10.0f, 20.0f, 1.0f, 1.0f, 0.0f);
     int v, frame;
     int gainOk = 1;
     int finiteOk = 1;
@@ -286,7 +288,7 @@ static void test_hm5_gain_and_nan(void)
         pl_humanize_trigger_voice(h, v);
 
     for (frame = 0; frame < 120; ++frame) {
-        pl_humanize_tick_frame(h, 128, 0xFFu);
+        pl_humanize_tick_frame(h, 128, 0xFFFFu);
         for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
             const float g = pl_humanize_voice_gain(h, v);
             if (!(g >= 0.80f && g <= 1.25f))
@@ -319,7 +321,7 @@ static void test_hm6_large_block_scoop_stability(void)
     for (bi = 0; bi < nBlocks; ++bi) {
         const int bs = kBlocks[bi];
         PL_Humanize* h = pl_humanize_create();
-        PL_HumanizeParams p = params(1.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+        PL_HumanizeParams p = params(1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
         int trig, f;
         int okBounds = 1, okSettle = 1;
         const int steps300ms = (int)((0.300 * SR + (double)(bs - 1)) / (double)bs);
@@ -351,7 +353,7 @@ static void test_hm6_large_block_scoop_stability(void)
     {
         PL_Humanize* a = pl_humanize_create();
         PL_Humanize* b = pl_humanize_create();
-        PL_HumanizeParams p = params(1.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+        PL_HumanizeParams p = params(1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
         int k;
         float ca, cb;
 
@@ -384,9 +386,9 @@ static void test_hm7_amount_master_scaling(void)
     PL_Humanize* h01 = pl_humanize_create();
     PL_Humanize* h50 = pl_humanize_create();
     PL_Humanize* h100 = pl_humanize_create();
-    PL_HumanizeParams p01  = params(0.01f, 20.0f, 20.0f, 1.0f, 1.0f);
-    PL_HumanizeParams p50  = params(0.50f, 20.0f, 20.0f, 1.0f, 1.0f);
-    PL_HumanizeParams p100 = params(1.00f, 20.0f, 20.0f, 1.0f, 1.0f);
+    PL_HumanizeParams p01  = params(0.01f, 20.0f, 20.0f, 1.0f, 1.0f, 0.0f);
+    PL_HumanizeParams p50  = params(0.50f, 20.0f, 20.0f, 1.0f, 1.0f, 0.0f);
+    PL_HumanizeParams p100 = params(1.00f, 20.0f, 20.0f, 1.0f, 1.0f, 0.0f);
     float c01[PL_HUMANIZE_MAX_VOICES], d01[PL_HUMANIZE_MAX_VOICES];
     float c50[PL_HUMANIZE_MAX_VOICES], d50[PL_HUMANIZE_MAX_VOICES];
     float c100[PL_HUMANIZE_MAX_VOICES], d100[PL_HUMANIZE_MAX_VOICES];
@@ -414,9 +416,9 @@ static void test_hm7_amount_master_scaling(void)
     pl_humanize_trigger_voice(h50, 1);
     pl_humanize_trigger_voice(h100, 1);
 
-    pl_humanize_get_telemetry(h01, c01, d01);
-    pl_humanize_get_telemetry(h50, c50, d50);
-    pl_humanize_get_telemetry(h100, c100, d100);
+    pl_humanize_get_telemetry(h01, c01, d01, NULL);
+    pl_humanize_get_telemetry(h50, c50, d50, NULL);
+    pl_humanize_get_telemetry(h100, c100, d100, NULL);
 
     /* 50 % halbiert Start-Scoop/Static und Delay gegenueber 100 %. */
     CHECK(fabsf(c50[1] - 0.5f * c100[1]) < 0.05f);
@@ -442,13 +444,194 @@ static void test_hm7_amount_master_scaling(void)
     /* Bypass-Telemetrie liefert sofort 0, auch ohne weiteren Tick. */
     p100.amount = 0.0f;
     pl_humanize_set_params(h100, &p100);
-    pl_humanize_get_telemetry(h100, c100, d100);
+    pl_humanize_get_telemetry(h100, c100, d100, NULL);
     CHECK(c100[1] == 0.0f);
     CHECK(d100[1] == 0.0f);
 
     pl_humanize_destroy(&h01);
     pl_humanize_destroy(&h50);
     pl_humanize_destroy(&h100);
+}
+
+/* HM8: alle 16 Stimmen gleich behandelt, Voice 0 ohne Null-Anker. */
+static void test_hm8_16voice_equal_spread(void)
+{
+    PL_Humanize* h = pl_humanize_create();
+    PL_HumanizeParams p = params(1.0f, 20.0f, 0.0f, 0.0f, 0.0f, 8.0f);
+    float c[PL_HUMANIZE_MAX_VOICES];
+    float d[PL_HUMANIZE_MAX_VOICES];
+    float fp[PL_HUMANIZE_MAX_VOICES];
+    int keys[PL_HUMANIZE_MAX_VOICES];
+    int v, f, k, distinct = 0;
+    static const int prefixes[4] = { 2, 4, 8, 16 };
+    int pi;
+
+    printf("HM8 - 16-Stimmen-Spreizung (Voice 0 gleich behandelt)\n");
+    CHECK(h != NULL);
+    if (h == NULL)
+        return;
+    CHECK(pl_humanize_prepare(h, SR) == 0);
+    pl_humanize_set_params(h, &p);
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v)
+        pl_humanize_trigger_voice(h, v);
+
+    /* 160 ms: deutlich mehr als die 30-ms-Glaettung. */
+    for (f = 0; f < 60; ++f)
+        pl_humanize_tick_frame(h, 128, 0xFFFFu);
+    pl_humanize_get_telemetry(h, c, d, fp);
+
+    /* Voice 0 muss einen echten, nicht-trivialen Formant-Versatz haben. */
+    CHECK(fabsf(fp[0]) > 0.4f * 8.0f);
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+        const float sc = pl_humanize_voice_formant_scale(h, v);
+        CHECK(isfinite(fp[v]));
+        CHECK(fabsf(fp[v]) <= 8.01f);
+        CHECK(isfinite(sc));
+        CHECK(sc >= 0.85f && sc <= 1.15f);
+        CHECK(isfinite(c[v]));
+        CHECK(isfinite(d[v]));
+        keys[v] = (int)floorf(fp[v] * 4.0f + 0.5f);
+    }
+    /* Mindestens 6 unterscheidbare Formant-Ziele ueber die 16 Stimmen. */
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+        int seen = 0;
+        for (k = 0; k < v; ++k)
+            if (keys[k] == keys[v])
+                seen = 1;
+        if (!seen)
+            ++distinct;
+    }
+    printf("  INFO: v0 fp=%.3f%% distinct=%d\n",
+           (double)fp[0], distinct);
+    CHECK(distinct >= 6);
+
+    /* Praefix-Symmetrie um 0 %: N = 2, 4, 8, 16. */
+    for (pi = 0; pi < 4; ++pi) {
+        const int n = prefixes[pi];
+        float sum = 0.0f;
+        for (v = 0; v < n; ++v)
+            sum += fp[v];
+        sum /= (float)n;
+        CHECK(fabsf(sum) < 0.35f * 8.0f);
+    }
+
+    pl_humanize_destroy(&h);
+}
+
+/* HM9: Bypass exakt 1.0; ungetriggerte Free-Stimmen konvergieren glatt. */
+static void test_hm9_bypass_and_free_convergence(void)
+{
+    PL_Humanize* h = pl_humanize_create();
+    PL_HumanizeParams p = params(1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 5.0f);
+    float fp[PL_HUMANIZE_MAX_VOICES];
+    int v, f;
+
+    printf("HM9 - Formant-Bypass + Free-Mode-Konvergenz\n");
+    CHECK(h != NULL);
+    if (h == NULL)
+        return;
+    CHECK(pl_humanize_prepare(h, SR) == 0);
+    pl_humanize_set_params(h, &p);
+
+    /* KEIN Trigger: kontinuierliche Stimmen muessen trotzdem auseinanderlaufen. */
+    for (f = 0; f < 40; ++f)
+        pl_humanize_tick_frame(h, 128, 0xFFFFu);
+    pl_humanize_get_telemetry(h, NULL, NULL, fp);
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+        const float sc = pl_humanize_voice_formant_scale(h, v);
+        CHECK(isfinite(fp[v]));
+        CHECK(fabsf(fp[v]) <= 5.01f);
+        CHECK(isfinite(sc));
+        CHECK(sc >= 0.95f && sc <= 1.05f);
+    }
+    CHECK(fp[0] < 0.0f);
+    CHECK(fp[1] > 0.0f);
+    CHECK(pl_humanize_voice_formant_scale(h, 0) != 1.0f);
+
+    /* Zurueck auf 0 %: alles faehrt sauber auf exakt 1.0 zurueck. */
+    p.formantSpreadPct = 0.0f;
+    pl_humanize_set_params(h, &p);
+    for (f = 0; f < 150; ++f)
+        pl_humanize_tick_frame(h, 128, 0xFFFFu);
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v)
+        CHECK(pl_humanize_voice_formant_scale(h, v) == 1.0f);
+
+    /* amount = 0 ist ein exakter Bypass, auch bei Spread > 0. */
+    p.amount = 0.0f;
+    p.formantSpreadPct = 5.0f;
+    pl_humanize_set_params(h, &p);
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+        pl_humanize_trigger_voice(h, v);
+        CHECK(pl_humanize_voice_formant_scale(h, v) == 1.0f);
+    }
+    pl_humanize_tick_frame(h, 128, 0xFFFFu);
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v)
+        CHECK(pl_humanize_voice_formant_scale(h, v) == 1.0f);
+
+    pl_humanize_destroy(&h);
+}
+
+/* HM10: Determinismus und NaN/Inf-Sicherheit der Formant-Spreizung. */
+static void test_hm10_determinism_and_nan(void)
+{
+    PL_Humanize* a = pl_humanize_create();
+    PL_Humanize* b = pl_humanize_create();
+    PL_HumanizeParams p = params(1.0f, 12.0f, 8.0f, 0.5f, 0.4f, 6.0f);
+    float fa[PL_HUMANIZE_MAX_VOICES], fb[PL_HUMANIZE_MAX_VOICES];
+    int f, v, mismatch = 0, finiteOk = 1;
+
+    printf("HM10 - Formant-Determinismus + NaN/Inf\n");
+    CHECK(a != NULL && b != NULL);
+    if (a == NULL || b == NULL) {
+        pl_humanize_destroy(&a);
+        pl_humanize_destroy(&b);
+        return;
+    }
+    CHECK(pl_humanize_prepare(a, SR) == 0);
+    CHECK(pl_humanize_prepare(b, SR) == 0);
+    pl_humanize_set_params(a, &p);
+    pl_humanize_set_params(b, &p);
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+        pl_humanize_trigger_voice(a, v);
+        pl_humanize_trigger_voice(b, v);
+    }
+    for (f = 0; f < 50; ++f) {
+        pl_humanize_tick_frame(a, 128, 0xFFFFu);
+        pl_humanize_tick_frame(b, 128, 0xFFFFu);
+    }
+    pl_humanize_get_telemetry(a, NULL, NULL, fa);
+    pl_humanize_get_telemetry(b, NULL, NULL, fb);
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+        const float sa = pl_humanize_voice_formant_scale(a, v);
+        const float sb = pl_humanize_voice_formant_scale(b, v);
+        if (memcmp(&sa, &sb, sizeof(float)) != 0)
+            mismatch = 1;
+        if (memcmp(&fa[v], &fb[v], sizeof(float)) != 0)
+            mismatch = 1;
+    }
+    CHECK(mismatch == 0);
+
+    /* Extreme / nicht-finite Eingaben bleiben endlich und begrenzt. */
+    p.formantSpreadPct = NAN;
+    pl_humanize_set_params(a, &p);
+    pl_humanize_tick_frame(a, 128, 0xFFFFu);
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+        const float sc = pl_humanize_voice_formant_scale(a, v);
+        if (!isfinite(sc) || sc < 0.85f || sc > 1.15f)
+            finiteOk = 0;
+    }
+    p.formantSpreadPct = INFINITY;
+    pl_humanize_set_params(a, &p);
+    pl_humanize_tick_frame(a, 128, 0xFFFFu);
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+        const float sc = pl_humanize_voice_formant_scale(a, v);
+        if (!isfinite(sc) || sc < 0.85f || sc > 1.15f)
+            finiteOk = 0;
+    }
+    CHECK(finiteOk);
+
+    pl_humanize_destroy(&a);
+    pl_humanize_destroy(&b);
 }
 
 int main(void)
@@ -461,7 +644,10 @@ int main(void)
     test_hm5_gain_and_nan();
     test_hm6_large_block_scoop_stability();
     test_hm7_amount_master_scaling();
+    test_hm8_16voice_equal_spread();
+    test_hm9_bypass_and_free_convergence();
+    test_hm10_determinism_and_nan();
     printf("%s (%d Fehler)\n",
-           (g_failures == 0) ? "HM1..HM7 BESTANDEN" : "FEHLER", g_failures);
+           (g_failures == 0) ? "HM1..HM10 BESTANDEN" : "FEHLER", g_failures);
     return (g_failures == 0) ? 0 : 1;
 }

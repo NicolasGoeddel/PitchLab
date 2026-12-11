@@ -370,6 +370,12 @@ void sparta_pitchShift_setFormantMode(void* hSmb, int mode);
  */
 int sparta_pitchShift_getFormantMode(void* hSmb);
 
+/* WP-98: Multiplikative Formant-Skalierung der Cepstrum-Huellkurve (nur bei
+ * formantMode == PRESERVE). 1.0 = neutral (bit-identisch), >1 = heller/hoehere
+ * Formanten, <1 = dunkler/tiefere Formanten. Bereich [0.5, 2.0]. */
+void  sparta_pitchShift_setFormantScale(void* hSmb, float scale);
+float sparta_pitchShift_getFormantScale(const void* hSmb);
+
 /**
  * Uebergibt der internen Cepstrum-Formant-Stufe den erkannten Grundton f0
  * in Hz (WP-90b). Werte <= 0 aktivieren die feste Geometrie (Fallback).

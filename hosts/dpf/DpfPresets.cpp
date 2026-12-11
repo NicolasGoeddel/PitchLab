@@ -806,6 +806,7 @@ std::vector<DpfPreset> buildFactoryPresets()
         setParam(p, PL_PARAM_HUMANIZE_DETUNE_CENTS, 12.0);
         setParam(p, PL_PARAM_HUMANIZE_SCOOP, 40.0);
         setParam(p, PL_PARAM_HUMANIZE_DYNAMICS, 35.0);
+        setParam(p, PL_PARAM_HUMANIZE_FORMANT_SPREAD, 3.5);
         setParam(p, PL_PARAM_SPREAD, 70.0);
         setParam(p, PL_PARAM_GLIDE_MS, 80.0);
         setParam(p, PL_PARAM_PORTAMENTO_MODE, 1.0);
@@ -829,6 +830,7 @@ std::vector<DpfPreset> buildFactoryPresets()
         p.phaseLockMode = 1;
         setParam(p, PL_PARAM_FORMANT_MODE, 1.0);
         setParam(p, PL_PARAM_HUMANIZE_AMOUNT, 35.0);
+        setParam(p, PL_PARAM_HUMANIZE_FORMANT_SPREAD, 2.5);
         setParam(p, PL_PARAM_SPREAD, 55.0);
         setParam(p, PL_PARAM_GLIDE_MS, 60.0);
         setParam(p, PL_PARAM_PORTAMENTO_MODE, 1.0);

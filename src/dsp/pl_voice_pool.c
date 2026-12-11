@@ -727,6 +727,7 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
         /* WP-62: gespiegelte Formant-Shift-Ratio vererben. */
         if (vo->lpc != NULL) {
             pl_lpc_set_formant_shift((PL_Lpc*)vo->lpc, pool->formantShift);
+            pl_lpc_set_formant_scale((PL_Lpc*)vo->lpc, 1.0);
             /* WP-70a: Praegestaerke ebenfalls. */
             pl_lpc_set_formant_mix((PL_Lpc*)vo->lpc, pool->formantMix);
             /* WP-62-Rest: Ordnung ebenfalls (nur Schleifengrenzen). */
@@ -739,6 +740,8 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
             sparta_pitchShift_setPhaseLockMode(vo->engine, pool->phaseLock);
             /* WP-60: gespiegelte Formant-Betriebsart ebenfalls vererben. */
             sparta_pitchShift_setFormantMode(vo->engine, pool->formantMode);
+            /* WP-98: jede neue Stimme startet neutral. */
+            sparta_pitchShift_setFormantScale(vo->engine, 1.0f);
         }
         voice_apply_glide_ms(vo, pool->glideMs);
         voice_reset_all_factors(vo, 1.0f);
@@ -821,6 +824,11 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         vo->voiceAtCur = 0.0f;
         vo->exprGainCur = 1.0f;
         voice_reset_dsp_state(pool, vo, 1.0f);
+        /* WP-98: Formant-Spreizung ist Live-Parameter, kein Reset-Zustand. */
+        if (vo->engine != NULL)
+            sparta_pitchShift_setFormantScale(vo->engine, 1.0f);
+        if (vo->lpc != NULL)
+            pl_lpc_set_formant_scale((PL_Lpc*)vo->lpc, 1.0);
     }
     /* WP-92: Recent-History beim Reset vollstaendig leeren. Ein Reset ist ein
      * definierter Neuanfang; danach gibt es keine Glide-Quelle aus alten
@@ -1101,6 +1109,26 @@ void pl_voice_pool_set_formant_mix(PL_VoicePool* pool, double mix)
     for (v = 0; v < PL_MAX_VOICES; v++)
         if (pool->voices[v].lpc != NULL)
             pl_lpc_set_formant_mix((PL_Lpc*)pool->voices[v].lpc, mix);
+}
+
+/* WP-98: Pro-Stimme-Formant-Skalierung auf beide Pfade spiegeln. */
+void pl_voice_pool_set_voice_formant_scale(PL_VoicePool* pool, int voice,
+                                           float scale)
+{
+    PL_Voice* vo;
+
+    if (pool == NULL || voice < 0 || voice >= pool->maxVoices)
+        return;
+    if (!isfinite(scale))
+        scale = 1.0f;
+    if (scale < 0.5f) scale = 0.5f;
+    if (scale > 2.0f) scale = 2.0f;
+
+    vo = &pool->voices[voice];
+    if (vo->engine != NULL)
+        sparta_pitchShift_setFormantScale(vo->engine, scale);
+    if (vo->lpc != NULL)
+        pl_lpc_set_formant_scale((PL_Lpc*)vo->lpc, (double)scale);
 }
 
 /* WP-62-Rest: LPC-Ordnung. Kein Umbau; nur Schleifengrenzen in den bereits

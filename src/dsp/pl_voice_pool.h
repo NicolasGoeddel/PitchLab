@@ -378,6 +378,12 @@ void pl_voice_pool_set_formant_shift(PL_VoicePool* pool, double ratio);
 /* WP-70a: Praegestaerke der Formant-Stufe 0..1 (1.0 = Erhalt, 0.0 = neutral). */
 void pl_voice_pool_set_formant_mix(PL_VoicePool* pool, double mix);
 
+/* WP-98: Pro-Stimme-Formant-Skalierung (1.0 = neutral). Wirkt auf Vocoder
+ * (Cepstrum) und alle LPC-Motoren (PSOLA/PSYNC/WSOLA/MULTIRES). Bereich
+ * [0.5, 2.0]; allokationsfrei, Audio-Thread-tauglich. */
+void pl_voice_pool_set_voice_formant_scale(PL_VoicePool* pool, int voice,
+                                           float scale);
+
 /* WP-62-Rest: LPC-Ordnung (4..64, Default 64). Wirkt nur im LPC-Pfad. Kein
  * Umbau/keine Allokation - die LPC-Puffer sind auf die Maximalordnung
  * dimensioniert, `order` begrenzt nur die Schleifen. Nur Control-Thread. */

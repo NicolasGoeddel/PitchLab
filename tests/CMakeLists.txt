@@ -611,6 +611,14 @@ target_link_libraries(pl_rt_guard_test PRIVATE m)
 pl_add_rt_guard(pl_rt_guard_test)
 add_test(NAME rt_guard COMMAND pl_rt_guard_test)
 
+# WP-98: Per-Stimme-Formant-Humanizing (Vocoder-Cepstrum + SpecWarp512 +
+# alle 5 Motoren + 16 Stimmen, inkl. RT-Allokations-Nachweis).
+add_executable(pl_formant_humanize_test formant_humanize_test.c)
+target_link_libraries(pl_formant_humanize_test PRIVATE pl_dsp m)
+target_compile_options(pl_formant_humanize_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_formant_humanize_test)
+add_test(NAME formant_humanize COMMAND pl_formant_humanize_test)
+
 # Lastprofil: Blockgroessenmatrix, Konfigurationswechsel, Noten-/Bend-Sturm,
 # Ueberlast/NaN/Inf. Der simulierte Audio-Thread ist ein eigener pthread.
 find_package(Threads REQUIRED)

@@ -348,6 +348,10 @@ RichHelpText paramHelpText(int index)
                  "Up to +/-1.5 dB per voice, smoothed over 30 ms. It keeps "
                  "the choir from sounding like a single static waveform and "
                  "gives the chord a natural breathing quality." };
+    case PL_PARAM_HUMANIZE_FORMANT_SPREAD:
+        return { "Spreads formant frequencies per voice for distinct timbres.",
+                 "Spreads formant frequencies per voice (+/-%) for distinct "
+                 "choir timbres. Requires Formant Mode: Preserve." };
     case PL_PARAM_CHOIR_BASS_DB:
         return { "Shapes the low end of the wet choir bus only.",
                  "A 150 Hz low-shelf on the harmony signal; the dry lead "
@@ -3008,11 +3012,11 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
     if (deckTab_ == DeckHumanize)
     {
         const bool compactCard = (size.y < 190.0f);
-        static const float kPresets[4][5] = {
-            {  0.0f, 12.0f, 10.0f, 35.0f, 30.0f }, /* Off          */
-            { 40.0f,  8.0f,  6.0f, 20.0f, 20.0f }, /* Tight Studio */
-            { 65.0f, 15.0f, 11.0f, 40.0f, 35.0f }, /* Warm Choir   */
-            { 90.0f, 24.0f, 18.0f, 65.0f, 55.0f }  /* Gospel Loose */
+        static const float kPresets[4][6] = {
+            {  0.0f, 12.0f, 10.0f, 35.0f, 30.0f, 0.0f }, /* Off          */
+            { 40.0f,  8.0f,  6.0f, 20.0f, 20.0f, 2.0f }, /* Tight Studio */
+            { 65.0f, 15.0f, 11.0f, 40.0f, 35.0f, 3.5f }, /* Warm Choir   */
+            { 90.0f, 24.0f, 18.0f, 65.0f, 55.0f, 5.5f }  /* Gospel Loose */
         };
         static const char* const kPresetNames[4] = {
             "Off", "Tight Studio", "Warm Choir", "Gospel Loose"
@@ -3044,6 +3048,8 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                         setParamValue(PL_PARAM_HUMANIZE_DETUNE_CENTS, kPresets[i][2]);
                         setParamValue(PL_PARAM_HUMANIZE_SCOOP, kPresets[i][3]);
                         setParamValue(PL_PARAM_HUMANIZE_DYNAMICS, kPresets[i][4]);
+                        setParamValue(PL_PARAM_HUMANIZE_FORMANT_SPREAD,
+                                      kPresets[i][5]);
                     }
                     ImGui::PopID();
                 }
@@ -3051,14 +3057,17 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                 ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + 26.0f));
             }
 
-            /* 2x4-Live-Streifen: Delta-ms und zentrierte Delta-ct-Leiste. */
+            /* 2x4-Live-Streifen (bewusst nur 0..7, damit die Karte nicht
+             * vertikal ueberlaeuft): Delta-ms, optional Delta-% und ct-Leiste. */
             {
                 const bool on = values[PL_PARAM_HUMANIZE_AMOUNT] > 0.5f;
+                const bool showFormant =
+                    values[PL_PARAM_HUMANIZE_FORMANT_SPREAD] > 0.05f;
                 const float pad = 4.0f;
                 const float cellW = (cw - 3.0f * pad) / 4.0f;
                 const float cellH = compactCard ? 24.0f : 28.0f;
                 const ImVec2 tp = ImGui::GetCursorScreenPos();
-                for (int i = 0; i < PL_HUMANIZE_MAX_VOICES; ++i)
+                for (int i = 0; i < 8; ++i)
                 {
                     const int line = i / 4;
                     const int col = i % 4;
@@ -3070,9 +3079,16 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
 
                     const float delayMs = haveUi_ ? ui_.voiceHumDelayMs[i] : 0.0f;
                     const float cents   = haveUi_ ? ui_.voiceHumCents[i] : 0.0f;
-                    char tag[24];
-                    std::snprintf(tag, sizeof(tag), "V%d %4.1f ms", i + 1,
-                                  static_cast<double>(delayMs));
+                    const float fPct    = haveUi_
+                        ? ui_.voiceHumFormantPct[i] : 0.0f;
+                    char tag[32];
+                    if (on && showFormant)
+                        std::snprintf(tag, sizeof(tag), "V%d %4.1fms %+4.1f%%",
+                                      i + 1, static_cast<double>(delayMs),
+                                      static_cast<double>(fPct));
+                    else
+                        std::snprintf(tag, sizeof(tag), "V%d %4.1f ms", i + 1,
+                                      static_cast<double>(delayMs));
                     text(dl, ImVec2(cmin.x + 4.0f, cmin.y + 3.0f),
                          on ? t.amber : t.textMuted, tag, 8.0f, monoFont());
 
@@ -3112,10 +3128,25 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                               t.amber, cw, "%.0f %%");
             drawLabeledSlider("Voice Dynamics", PL_PARAM_HUMANIZE_DYNAMICS,
                               t.amber, cw, "%.0f %%");
+            drawLabeledSlider("Formant Spread",
+                              PL_PARAM_HUMANIZE_FORMANT_SPREAD,
+                              t.amber, cw, "%.1f %%");
             ImGui::Spacing();
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
-            ImGui::TextColored(toVec4(t.textMuted),
-                "0 ms extra main latency \xc2\xb7 organic 1/f drift & vocal scoop");
+            {
+                const bool formantOn =
+                    values[PL_PARAM_HUMANIZE_AMOUNT] > 0.5f
+                    && values[PL_PARAM_HUMANIZE_FORMANT_SPREAD] > 0.05f;
+                const int fMode =
+                    static_cast<int>(values[PL_PARAM_FORMANT_MODE] + 0.5f);
+                if (formantOn && fMode != 1)
+                    ImGui::TextColored(toVec4(t.amber),
+                        "Formant Spread requires Formant Mode: Preserve");
+                else
+                    ImGui::TextColored(toVec4(t.textMuted),
+                        "0 ms extra latency \xc2\xb7 organic 1/f drift, "
+                        "vocal scoop & formant spread");
+            }
             ImGui::PopTextWrapPos();
         }
         endCard();
@@ -3570,7 +3601,7 @@ void PitchLabDpfUI::drawHelpModal()
         static const int kHumanizeIds[] = {
             PL_PARAM_HUMANIZE_AMOUNT, PL_PARAM_HUMANIZE_TIMING_MS,
             PL_PARAM_HUMANIZE_DETUNE_CENTS, PL_PARAM_HUMANIZE_SCOOP,
-            PL_PARAM_HUMANIZE_DYNAMICS
+            PL_PARAM_HUMANIZE_DYNAMICS, PL_PARAM_HUMANIZE_FORMANT_SPREAD
         };
         static const int kVoicesIds[] = {
             PL_PARAM_PITCH_SOURCE, PL_PARAM_PITCH_REFERENCE,

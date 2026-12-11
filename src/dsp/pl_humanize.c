@@ -46,6 +46,11 @@ struct PL_HumanizeVoice {
     float gainTarget;
     float gainCur;
 
+    /* WP-98: symetrische Formant-Spreizung je Stimme. */
+    float formantNorm;       /* [-1, +1] Basis-Slot + Onset-Jitter */
+    float formantPctCur;     /* geglaetteter Versatz in % ([-12, +12]) */
+    float lastFormantPct;    /* UI-Telemetrie in % */
+
     /* Cache fuer lock-freie UI-Telemetrie. */
     float lastTotalCents;
     float lastDelayMs;
@@ -56,6 +61,15 @@ struct PL_Humanize {
     double sampleRate;
     int    fadeSamples;
     PL_HumanizeParams params;
+};
+
+/* WP-98: symetrisches 16-Stimmen-Basisraster, KEIN Anker bei 0 %.
+ * Jedes Praefix N = 2, 4, 8, 16 hat Mittelwert 0 und deckt [-1, +1] ab. */
+static const float kFormantBase16[PL_HUMANIZE_MAX_VOICES] = {
+    -0.750f, +0.750f, -0.250f, +0.250f,
+    -1.000f, +1.000f, -0.500f, +0.500f,
+    -0.875f, +0.875f, -0.375f, +0.375f,
+    -0.625f, +0.625f, -0.125f, +0.125f
 };
 
 /* --- Kleine Helfer -------------------------------------------------------- */
@@ -126,6 +140,10 @@ PL_Humanize* pl_humanize_create(void)
         h->v[v].gainCur    = 1.0f;
         h->v[v].gainTarget = 1.0f;
         h->v[v].tapFade    = 1.0f;
+        /* Vorbelegung fuer kontinuierliche Modi ohne Note-On (Free/Unison). */
+        h->v[v].formantNorm     = 0.75f * kFormantBase16[v];
+        h->v[v].formantPctCur   = 0.0f;
+        h->v[v].lastFormantPct  = 0.0f;
     }
     return h;
 }
@@ -209,6 +227,9 @@ void pl_humanize_reset(PL_Humanize* h)
         hv->gainNormDb     = 0.0f;
         hv->gainTarget     = 1.0f;
         hv->gainCur        = 1.0f;
+        hv->formantNorm    = 0.75f * kFormantBase16[v];
+        hv->formantPctCur  = 0.0f;
+        hv->lastFormantPct = 0.0f;
         hv->lastTotalCents = 0.0f;
         hv->lastDelayMs    = 0.0f;
     }
@@ -232,7 +253,7 @@ void pl_humanize_set_params(PL_Humanize* h, const PL_HumanizeParams* p)
 void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
 {
     PL_HumanizeVoice* v;
-    float amount, timing, detune, scoop, dyn;
+    float amount, timing, detune, scoop, dyn, formantSp;
 
     if (h == NULL || voice < 0 || voice >= PL_HUMANIZE_MAX_VOICES)
         return;
@@ -242,6 +263,7 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
     detune = hum_clampf(h->params.detuneCents, 0.0f, 30.0f) * amount;
     scoop  = hum_clampf(h->params.scoop, 0.0f, 1.0f) * amount;
     dyn    = hum_clampf(h->params.dynamics, 0.0f, 1.0f) * amount;
+    formantSp = hum_clampf(h->params.formantSpreadPct, 0.0f, 12.0f) * amount;
     v = &h->v[voice];
 
     if (amount <= 1.0e-6f) {
@@ -259,6 +281,8 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
         v->gainNormDb     = 0.0f;
         v->gainTarget     = 1.0f;
         v->gainCur        = 1.0f;
+        v->formantPctCur  = 0.0f;
+        v->lastFormantPct = 0.0f;
         v->lastTotalCents = 0.0f;
         v->lastDelayMs    = 0.0f;
         return;
@@ -267,7 +291,8 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
     /* Mikro-Timing: deterministisch gestaffelter Basis-Slot plus leichter
      * Onset-Jitter. Stimme 0 (Bass/Lead) bleibt halb so weit -> punchy. */
     {
-        const float base = (float)(((voice * 5 + 1) % 8)) / 7.0f;
+        const float base = (float)(((voice * 5 + 1) % PL_HUMANIZE_MAX_VOICES))
+                         / (float)(PL_HUMANIZE_MAX_VOICES - 1);
         float frac = 0.70f * base + 0.30f * hum_rng_unit(v);
         float targetSamp;
         float oldEff;
@@ -282,6 +307,18 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
         v->tapCurSamp = targetSamp;
         v->tapFade = 0.0f;
         v->lastDelayMs = targetSamp * 1000.0f / (float)h->sampleRate;
+    }
+
+    /* WP-98: Formant-Spreizung fuer ALLE Stimmen gleich behandeln.
+     * Basis-Slot steht bereits vorbelegt; pro Onset kommt etwas Jitter. */
+    if (formantSp <= 1.0e-6f) {
+        v->formantPctCur  = 0.0f;
+        v->lastFormantPct = 0.0f;
+        v->formantNorm    = 0.75f * kFormantBase16[voice];
+    } else {
+        v->formantNorm = hum_clampf(
+            0.75f * kFormantBase16[voice] + 0.25f * hum_rng_signed(v),
+            -1.0f, 1.0f);
     }
 
     /* Statisches Onset-Intonations-Detune: Summe dreier Uniformer (triangulaer
@@ -323,9 +360,9 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
 
 /* --- Frame-Tick ----------------------------------------------------------- */
 
-void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint8_t activeMask)
+void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint16_t activeMask)
 {
-    float amount, detune, dyn;
+    float amount, detune, dyn, fSpread;
     float dt;
     float cSlow, cMed, cGain;
     float normSlow = 0.0f, normMed = 0.0f;
@@ -337,6 +374,7 @@ void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint8_t activeMask)
     amount = hum_amount(h);
     detune = hum_clampf(h->params.detuneCents, 0.0f, 30.0f) * amount;
     dyn    = hum_clampf(h->params.dynamics, 0.0f, 1.0f) * amount;
+    fSpread = hum_clampf(h->params.formantSpreadPct, 0.0f, 12.0f) * amount;
 
     if (amount <= 1.0e-6f) {
         for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
@@ -351,6 +389,8 @@ void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint8_t activeMask)
             hv->gainNormDb     = 0.0f;
             hv->gainTarget     = 1.0f;
             hv->gainCur        = 1.0f;
+            hv->formantPctCur  = 0.0f;
+            hv->lastFormantPct = 0.0f;
             hv->lastTotalCents = 0.0f;
             hv->lastDelayMs    = 0.0f;
         }
@@ -378,11 +418,27 @@ void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint8_t activeMask)
         PL_HumanizeVoice* hv = &h->v[v];
         float drift;
 
-        if ((activeMask & (uint8_t)(1u << v)) == 0u) {
+        if ((activeMask & (uint16_t)(1u << v)) == 0u) {
             hv->lastTotalCents = 0.0f;
             hv->lastDelayMs = 0.0f;
+            hv->lastFormantPct = 0.0f;
             continue;
         }
+
+        /* WP-98: Formant-Spreizung mit 30-ms-Glaettung. Bei 0 % sauber auf
+         * 1.0 zurueckfahren (kein Haengenbleiben nach Parameterwechsel). */
+        if (fSpread <= 1.0e-4f) {
+            hv->formantPctCur += cGain * (0.0f - hv->formantPctCur);
+            if (fabsf(hv->formantPctCur) < 1.0e-3f)
+                hv->formantPctCur = 0.0f;
+        } else {
+            const float fTarget = fSpread * hv->formantNorm;
+            hv->formantPctCur += cGain * (fTarget - hv->formantPctCur);
+            hv->formantPctCur = hum_clampf(hv->formantPctCur, -12.0f, 12.0f);
+        }
+        if (!isfinite(hv->formantPctCur))
+            hv->formantPctCur = 0.0f;
+        hv->lastFormantPct = hv->formantPctCur;
 
         /* Live-Skalierung des statischen Onset-Versatzes bei Amount-/Drift-Regelung. */
         hv->staticCents = detune * hv->staticNorm;
@@ -488,6 +544,20 @@ float pl_humanize_voice_gain(const PL_Humanize* h, int voice)
     return g;
 }
 
+float pl_humanize_voice_formant_scale(const PL_Humanize* h, int voice)
+{
+    float pct;
+    if (h == NULL || voice < 0 || voice >= PL_HUMANIZE_MAX_VOICES)
+        return 1.0f;
+    if (hum_amount(h) <= 1.0e-6f
+        || hum_clampf(h->params.formantSpreadPct, 0.0f, 12.0f) <= 1.0e-4f)
+        return 1.0f;
+    pct = h->v[voice].formantPctCur;
+    if (!isfinite(pct) || fabsf(pct) < 1.0e-4f)
+        return 1.0f;
+    return hum_clampf(1.0f + pct * 0.01f, 0.85f, 1.15f);
+}
+
 /* Linear interpolierter Read bei ganzzahligem Delay `d` (Samples). */
 static float hum_read_delay(const PL_HumanizeVoice* v, float d)
 {
@@ -558,22 +628,30 @@ float pl_humanize_process_sample(PL_Humanize* h, int voice, float raw)
     return out;
 }
 
-void pl_humanize_get_telemetry(const PL_Humanize* h, float* outCents8,
-                               float* outDelayMs8)
+void pl_humanize_get_telemetry(const PL_Humanize* h, float* outCents,
+                               float* outDelayMs, float* outFormantPct)
 {
     int v;
-    if (outCents8 == NULL || outDelayMs8 == NULL)
-        return;
+    const int bypass = (h == NULL || hum_amount(h) <= 1.0e-6f);
     for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
-        if (h == NULL || hum_amount(h) <= 1.0e-6f) {
-            outCents8[v] = 0.0f;
-            outDelayMs8[v] = 0.0f;
+        if (bypass) {
+            if (outCents != NULL)
+                outCents[v] = 0.0f;
+            if (outDelayMs != NULL)
+                outDelayMs[v] = 0.0f;
+            if (outFormantPct != NULL)
+                outFormantPct[v] = 0.0f;
             continue;
         }
-        outCents8[v] = isfinite(h->v[v].lastTotalCents)
-                         ? h->v[v].lastTotalCents : 0.0f;
-        outDelayMs8[v] = isfinite(h->v[v].lastDelayMs)
-                           ? h->v[v].lastDelayMs : 0.0f;
+        if (outCents != NULL)
+            outCents[v] = isfinite(h->v[v].lastTotalCents)
+                            ? h->v[v].lastTotalCents : 0.0f;
+        if (outDelayMs != NULL)
+            outDelayMs[v] = isfinite(h->v[v].lastDelayMs)
+                              ? h->v[v].lastDelayMs : 0.0f;
+        if (outFormantPct != NULL)
+            outFormantPct[v] = isfinite(h->v[v].lastFormantPct)
+                                 ? h->v[v].lastFormantPct : 0.0f;
     }
 }
 

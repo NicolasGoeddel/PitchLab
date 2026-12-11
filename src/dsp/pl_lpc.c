@@ -15,6 +15,7 @@
 
 #include "pl_lpc.h"
 #include "pl_simd_math.h"
+#include "pl_fft.h"          /* WP-98: SpecWarp512 (reine C11-Fenster-FFT) */
 
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
 #include "pl_formant_nn.h"   /* WP-75: neuronales Formant-Mapping */
@@ -57,6 +58,12 @@ double pl_lpc_preemphasis_alpha(double sampleRate)
  * alpha-mal so lang sein (alpha <= 4 bei zwei Oktaven Up-Pitch und
  * formantShift = 0). 4*511+2 abgedeckt. */
 #define PL_LPC_IR_SCRATCH ( PL_LPC_IR_TAPS * 4 + 4 )
+
+/* WP-98: Spektral-Warp ueber die inverse Huellkurve |1/A|. 512 Punkte
+ * (Fensterlaenge) reichen fuer die Formantaufloesung und halten den
+ * Rechenaufwand bei ~5,6 us je Frame (Standard-SIMD-IIR, kein FIR). */
+#define PL_LPC_WARP_FFT_N  ( 512 )
+#define PL_LPC_WARP_FFT_N2 ( PL_LPC_WARP_FFT_N / 2 )
 
 /* WP-68: Zeitkonstante, mit der die Reflexionskoeffizienten geglaettet werden.
  * 50 ms daempft das Zittern der Pole (gemessen: Koeffizienten-Jitter 0,053 bei
@@ -224,6 +231,8 @@ struct PL_Lpc {
 
     /* WP-62: Formant-Shift-Ratio (1.0 = Formanten bleiben). */
     double formantShift;
+    /* WP-98: direkte Formant-Skalierung (1.0 = neutral), wirkt im IIR-Pfad. */
+    double formantScale;
     /* FIR-Pfad fuer ratio != 1 (Impulsantwort + Eingangshistorie).
      * WP-88c: auch hier ein gespiegelter Doppelring fuer das SIMD-Dot. */
     double ir[PL_LPC_IR_TAPS];
@@ -231,6 +240,13 @@ struct PL_Lpc {
     int    irPos;
     /* Ungestauchte Impulsantwort als Zwischenschritt. */
     double irScratch[PL_LPC_IR_SCRATCH];
+
+    /* WP-98: vorallokierter Spektral-Warp-Arbeitsbereich (nur create/prepare).
+     * warpRfft == NULL -> neutraler Fallback, nie Alloc im Audio-Pfad. */
+    void*          warpRfft;
+    float          warpTd[PL_LPC_WARP_FFT_N];
+    float_complex  warpFd[PL_LPC_WARP_FFT_N2 + 1];
+    float          warpSpec[PL_LPC_WARP_FFT_N2 + 1];
 
     /* WP-66: Tracking-Hochpass vor dem Forward-Filter. */
     double trackHz;                 /* gewuenschte Grenzfrequenz, 0 = aus     */
@@ -1044,6 +1060,10 @@ PL_Lpc* pl_lpc_create(int channels, double sampleRate, int maxBlock)
         free(l);
         return NULL;
     }
+    /* WP-98: 512-Punkt-RFFT fuer den Spektral-Warp. Schlaegt das fehl, bleibt
+     * warpRfft NULL und der Formant-Scale faellt sicher auf neutral zurueck. */
+    if (!pl_rfft_create(&l->warpRfft, PL_LPC_WARP_FFT_N))
+        l->warpRfft = NULL;
     return l;
 }
 
@@ -1052,6 +1072,7 @@ void pl_lpc_destroy(PL_Lpc** lp)
     if (lp == NULL || *lp == NULL)
         return;
     lpc_free_unshared_hist(*lp);
+    pl_rfft_destroy(&(*lp)->warpRfft);
     free((*lp)->win[0]);
     free((*lp)->win[1]);
     free((*lp)->synBuf[0]);
@@ -1096,6 +1117,8 @@ int pl_lpc_prepare(PL_Lpc* l, double sampleRate, int channels, int maxBlock)
     /* WP-62: Default ist Formant-Erhalt (Huelle bleibt stehen). Der Wert
      * ueberlebt pl_lpc_reset(), weil er ein Parameter ist, kein Zustand. */
     l->formantShift = 1.0;
+    /* WP-98: Parameter, kein Zustand -> ueberlebt pl_lpc_reset(). */
+    l->formantScale = 1.0;
     /* WP-75: NN-Variante ist ein Parameter, kein Zustand; Default aus. */
     l->nnEnabled = 0;
     l->nnModel = 0;
@@ -1359,6 +1382,22 @@ void pl_lpc_set_formant_shift(PL_Lpc* l, double ratio)
 double pl_lpc_get_formant_shift(const PL_Lpc* l)
 {
     return (l != NULL) ? l->formantShift : 1.0;
+}
+
+void pl_lpc_set_formant_scale(PL_Lpc* l, double scale)
+{
+    if (l == NULL)
+        return;
+    if (!isfinite(scale))
+        scale = 1.0;
+    if (scale < 0.5) scale = 0.5;
+    if (scale > 2.0) scale = 2.0;
+    l->formantScale = scale;
+}
+
+double pl_lpc_get_formant_scale(const PL_Lpc* l)
+{
+    return (l != NULL) ? l->formantScale : 1.0;
 }
 
 double pl_lpc_get_burst_gain(const PL_Lpc* l)
@@ -1775,6 +1814,117 @@ static void lpc_build_ir(PL_Lpc* l, const double* aIn, double alpha)
     l->ir[PL_LPC_IR_TAPS - 1] = 0.0;
 }
 
+/* ---- 2c. Spektral-Warp fuer WP-98 (SpecWarp512 -> Standard-IIR) --------- */
+/* Verschiebt die Huelle |1/A(e^jw)| um den Faktor beta: der Betrag wird an
+ * der Stelle k/beta gelesen, per Levinson-Durbin wieder zu einem stabilen
+ * Praediktor gemacht und der Anregungsgewinn energieangepasst. */
+static int lpc_spec_warp(PL_Lpc* l, const double* aIn, int order,
+                         double beta, double* aOut, double* outGain)
+{
+    double r[PL_LPC_ORDER + 1];
+    double tmp[PL_LPC_ORDER + 1];
+    double origSum = 0.0, warpSum = 0.0;
+    double err;
+    int k, i, j;
+
+    if (l == NULL || aIn == NULL || aOut == NULL || outGain == NULL
+        || l->warpRfft == NULL || !isfinite(beta) || !(beta > 0.0))
+        return 0;
+
+    memset(l->warpTd, 0, sizeof(l->warpTd));
+    l->warpTd[0] = 1.0f;
+    for (k = 1; k <= order && k < PL_LPC_WARP_FFT_N; ++k)
+        l->warpTd[k] = (float)(-aIn[k]);
+
+    pl_rfft_forward(l->warpRfft, l->warpTd, l->warpFd);
+
+    for (k = 0; k <= PL_LPC_WARP_FFT_N2; ++k) {
+        const float re = crealf(l->warpFd[k]);
+        const float im = cimagf(l->warpFd[k]);
+        float s = 1.0f / (re * re + im * im + 1.0e-8f);
+        if (!isfinite(s) || s < 0.0f)
+            s = 0.0f;
+        l->warpSpec[k] = s;
+    }
+    origSum = 0.5 * ((double)l->warpSpec[0]
+                     + (double)l->warpSpec[PL_LPC_WARP_FFT_N2]);
+    for (k = 1; k < PL_LPC_WARP_FFT_N2; ++k)
+        origSum += (double)l->warpSpec[k];
+
+    {
+        const float invBeta = (float)(1.0 / beta);
+        for (k = 0; k <= PL_LPC_WARP_FFT_N2; ++k) {
+            const float pos = (float)k * invBeta;
+            float val;
+            if (pos <= 0.0f) {
+                val = l->warpSpec[0];
+            } else if (pos >= (float)PL_LPC_WARP_FFT_N2) {
+                val = l->warpSpec[PL_LPC_WARP_FFT_N2];
+            } else {
+                const int b0 = (int)pos;
+                const float fr = pos - (float)b0;
+                val = l->warpSpec[b0]
+                    + (l->warpSpec[b0 + 1] - l->warpSpec[b0]) * fr;
+            }
+            l->warpFd[k] = cmplxf(val, 0.0f);
+        }
+    }
+    warpSum = 0.5 * ((double)crealf(l->warpFd[0])
+                     + (double)crealf(l->warpFd[PL_LPC_WARP_FFT_N2]));
+    for (k = 1; k < PL_LPC_WARP_FFT_N2; ++k)
+        warpSum += (double)crealf(l->warpFd[k]);
+
+    pl_rfft_backward(l->warpRfft, l->warpFd, l->warpTd);
+
+    for (k = 0; k <= order && k < PL_LPC_WARP_FFT_N; ++k)
+        r[k] = (double)l->warpTd[k];
+    if (!isfinite(r[0]) || !(r[0] > 1.0e-12))
+        return 0;
+    r[0] *= (1.0 + 1.0e-6);
+
+    /* Levinson-Durbin mit harter Reflexionsklemmung -> garantiert stabil. */
+    memset(aOut, 0, sizeof(double) * (size_t)(order + 1));
+    aOut[0] = 1.0;
+    err = r[0];
+    for (i = 1; i <= order; ++i) {
+        double acc = r[i];
+        double rc;
+        for (j = 1; j < i; ++j)
+            acc -= aOut[j] * r[i - j];
+        rc = acc / err;
+        if (!isfinite(rc)) {
+            aOut[0] = 1.0;
+            for (j = 1; j <= order; ++j)
+                aOut[j] = 0.0;
+            return 0;
+        }
+        if (rc > 0.995)  rc = 0.995;
+        if (rc < -0.995) rc = -0.995;
+        memcpy(tmp, aOut, sizeof(double) * (size_t)i);
+        aOut[i] = rc;
+        for (j = 1; j < i; ++j)
+            aOut[j] = tmp[j] - rc * tmp[i - j];
+        err *= (1.0 - rc * rc);
+        if (!(err > 1.0e-12)) {
+            for (j = i + 1; j <= order; ++j)
+                aOut[j] = 0.0;
+            break;
+        }
+    }
+
+    {
+        const double ratio = (warpSum > 1.0e-12 && origSum > 1.0e-12)
+                                ? (origSum / warpSum) : 1.0;
+        double g = sqrt((err > 1.0e-12 ? err : 1.0) * ratio);
+        if (!isfinite(g))
+            g = 1.0;
+        if (g < 0.25) g = 0.25;
+        if (g > 4.0)  g = 4.0;
+        *outGain = g;
+    }
+    return 1;
+}
+
 /* ---- 3. Forward-Filterung ---------------------------------------------- */
 void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                        float* const* out, int nChannels, int nSamples)
@@ -1785,7 +1935,7 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
     long long tAna;
     double rmsInRef = 0.0;
     double gStart, gEnd;
-    int i, ch, k, useIr = 0;
+    int i, ch, k, useIr = 0, useWarp = 0;
     int edgeSteep = 0;
 
     if (l == NULL || !l->prepared || out == NULL || nSamples <= 0)
@@ -1889,13 +2039,30 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
     if (l->formantShift < 0.999) {
         const double fr = (isfinite(l->factor) && l->factor > 0.0)
                               ? l->factor : 1.0;
-        double alpha = pow(fr, 1.0 - l->formantShift);
+        /* WP-98: direkte Formant-Skalierung komponiert mit der Stauchung. */
+        double alpha = pow(fr, 1.0 - l->formantShift) * l->formantScale;
         if (!isfinite(alpha) || alpha < 0.25)
             alpha = 0.25;
         if (alpha > 4.0)
             alpha = 4.0;
         lpc_build_ir(l, a, alpha);
         useIr = 1;
+    } else if (fabs(l->formantScale - 1.0) > 1.0e-4
+               && l->warpRfft != NULL) {
+        /* WP-98: SpecWarp512 im Standard-IIR-Pfad (kein FIR, kein Wechsel der
+         * Filtertopologie -> klickfrei beim Hochdrehen von 0 %). */
+        double aWarp[PL_LPC_ORDER + 1];
+        double wGain = 1.0;
+        if (lpc_spec_warp(l, a, l->order, l->formantScale, aWarp, &wGain)) {
+            for (k = 1; k <= l->order; ++k)
+                a[k] = aWarp[k];
+            l->bweGain *= wGain;
+            if (!isfinite(l->bweGain) || l->bweGain < 0.15)
+                l->bweGain = 0.15;
+            if (l->bweGain > 4.0)
+                l->bweGain = 4.0;
+            useWarp = 1;
+        }
     }
 
     /* WP-88c: gespiegelte Koeffizienten fuer das SIMD-Dot. */
@@ -1954,7 +2121,9 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
             const int changed = (l->shared != NULL)
                 ? lpc_sync_coefs_shared(l, tAna + i)
                 : lpc_sync_coefs(l, tAna + i);
-            if (changed && !l->nnEnabled) {
+            /* WP-98: im Warp-Pfad aRev NICHT mit ungewarpter Koeffizienten
+             * ueberschreiben, wenn delay % 128 != 0 mitten im Frame. */
+            if (changed && !l->nnEnabled && !useWarp) {
                 if (l->shared != NULL)
                     lpc_apply_coefs_shared(l, a);
                 else

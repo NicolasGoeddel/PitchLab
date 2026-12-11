@@ -24,15 +24,16 @@
 extern "C" {
 #endif
 
-#define PL_HUMANIZE_MAX_VOICES   ( 8 )
+#define PL_HUMANIZE_MAX_VOICES   ( 16 )
 #define PL_HUMANIZE_MAX_DELAY_MS ( 35.0f )
 
 typedef struct {
-    float amount;       /* 0..1   (Master; 0 = bit-identischer Bypass) */
-    float timingMs;     /* 0..30  ms maximaler Stimmen-Versatz         */
-    float detuneCents;  /* 0..30  ct organischer Drift/Detune           */
-    float scoop;        /* 0..1   Tiefe des Onset-Scoops               */
-    float dynamics;     /* 0..1   dezente Pegelvariation je Stimme      */
+    float amount;           /* 0..1   (Master; 0 = bit-identischer Bypass) */
+    float timingMs;         /* 0..30  ms maximaler Stimmen-Versatz         */
+    float detuneCents;      /* 0..30  ct organischer Drift/Detune           */
+    float scoop;            /* 0..1   Tiefe des Onset-Scoops               */
+    float dynamics;         /* 0..1   dezente Pegelvariation je Stimme      */
+    float formantSpreadPct; /* 0..12  % Pro-Stimme-Formantspreizung (WP-98) */
 } PL_HumanizeParams;
 
 typedef struct PL_HumanizeVoice PL_HumanizeVoice;
@@ -56,20 +57,26 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice);
 /* Ein Frame/Block fuer die aktiven Stimmen fortschreiben. `activeMask`
  * ist Bit v = Stimme v klingt. Bei amount <= 1e-6 wird sauber auf den
  * Bypass-Zustand zurueckgesetzt. */
-void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint8_t activeMask);
+void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint16_t activeMask);
 
 /* Pitch-Abweichung in Halbtoenen (0.0 bei Bypass). */
 float pl_humanize_voice_semis(const PL_Humanize* h, int voice);
 /* Pegel-Gain (1.0 bei Bypass). */
 float pl_humanize_voice_gain(const PL_Humanize* h, int voice);
 
+/* WP-98: Multiplikativer Formant-Faktor je Stimme (1.0 bei Bypass oder
+ * Spread = 0). Alle Stimmen 0..15 werden gleich behandelt (kein Anker). */
+float pl_humanize_voice_formant_scale(const PL_Humanize* h, int voice);
+
 /* Mikro-Timing auf ein Sample anwenden (Audio-Thread, allokationsfrei).
  * Bei Bypass wird raw unveraendert zurueckgegeben. */
 float pl_humanize_process_sample(PL_Humanize* h, int voice, float raw);
 
-/* Live-Telemetrie je Stimme (0..7). Arrays muessen 8 Eintraege fassen. */
-void pl_humanize_get_telemetry(const PL_Humanize* h, float* outCents8,
-                               float* outDelayMs8);
+/* Live-Telemetrie je Stimme (0..15). Arrays muessen
+ * PL_HUMANIZE_MAX_VOICES Eintraege fassen; jeder der drei Zeiger darf NULL
+ * sein (WP-98: dritter Zeiger = Formant-Versatz in %). */
+void pl_humanize_get_telemetry(const PL_Humanize* h, float* outCents,
+                               float* outDelayMs, float* outFormantPct);
 
 #ifdef __cplusplus
 }

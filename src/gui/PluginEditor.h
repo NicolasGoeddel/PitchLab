@@ -61,7 +61,8 @@ private:
                 harmonyTrackLabel, harmonyPullLabel, harmonyMotionLabel;
     /* WP-82: Voice-Humanizing. */
     juce::Label humanizeAmountLabel, humanizeTimingLabel, humanizeDriftLabel,
-                humanizeScoopLabel, humanizeDynamicsLabel;
+                humanizeScoopLabel, humanizeDynamicsLabel,
+                humanizeFormantSpreadLabel;
     /* WP-81c/81d: acht freie Custom-Choir-Slots. */
     juce::Label harmonySlotLabels[8];
     juce::Label midiToggleLabel, bendLabel, pitchWheelLabel;
@@ -114,7 +115,7 @@ private:
     /* WP-82: Voice-Humanizing. */
     juce::Slider humanizeAmountSlider, humanizeTimingSlider,
                  humanizeDriftSlider, humanizeScoopSlider,
-                 humanizeDynamicsSlider;
+                 humanizeDynamicsSlider, humanizeFormantSpreadSlider;
 
     juce::ComboBox fftBox, osampBox, maxVoicesBox, voiceMixBox;
     juce::ComboBox bendBox, aftertouchBox, sourceBox, referenceBox, fixedNoteBox;
@@ -180,6 +181,7 @@ private:
     std::unique_ptr<SliderAttachment> humanizeDriftAttachment;
     std::unique_ptr<SliderAttachment> humanizeScoopAttachment;
     std::unique_ptr<SliderAttachment> humanizeDynamicsAttachment;
+    std::unique_ptr<SliderAttachment> humanizeFormantSpreadAttachment;
     std::unique_ptr<ComboAttachment>  harmonySlotAttachments[8];
     std::unique_ptr<SliderAttachment> formantShiftAttachment;
     std::unique_ptr<SliderAttachment> formantMixAttachment;

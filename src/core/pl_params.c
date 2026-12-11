@@ -434,6 +434,13 @@ static const PL_ParamDesc kParams[] = {
       "%", "Subtle per-voice level variation (up to +/-1.5 dB) so chords "
            "breathe instead of staying perfectly static (0..100 %).",
       "Humanize" },
+    /* WP-98: Per-Stimme-Formantspreizung. Ausschliesslich am Ende (gesamt 71);
+     * Default 0 % ist ein bit-identischer Bypass. */
+    [PL_PARAM_HUMANIZE_FORMANT_SPREAD] =
+    { "humanizeFormantSpread", "Formant Spread", PL_PARAM_FLOAT,
+      0.0, 12.0, 0.0, 0.5, 1, NULL, 0,
+      "%", "Per-voice formant spread in percent (0 = off, active when "
+           "Formant Mode is Preserve).", "Humanize" },
     /* WP-92: Choir Tone auf dem Wet-Bus (nur Wet, 0 Samples Extra-Latenz,
      * Default 0 dB = bit-identischer Bypass). */
     [PL_PARAM_CHOIR_BASS_DB] =
@@ -597,6 +604,7 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_HUMANIZE_DETUNE_CENTS]= PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HUMANIZE_SCOOP]       = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HUMANIZE_DYNAMICS]    = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HUMANIZE_FORMANT_SPREAD] = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_CHOIR_BASS_DB]        = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_CHOIR_AIR_DB]         = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_PORTAMENTO_MODE]      = PL_TARGET_POLY_ENGINE,
