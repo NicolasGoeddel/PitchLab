@@ -168,10 +168,10 @@ typedef enum {
      * 0 % haelt jede Audio-Referenzdatei bit-identisch. */
     PL_PARAM_HUMANIZE_FORMANT_SPREAD,
     /* WP-99: Fixed Stack (Pitch Mode 6). Acht Halbton-Offsets plus der
-     * Fill-Schalter, ausschliesslich am Ende angehaengt (gesamt 80); alle
+     * Fill-Schalter; WP-99c ergaenzt den Attack-Retrigger (gesamt 81). Alle
      * bestehenden IDs und Choice-Indizes bleiben unveraendert. Defaults
-     * (Slot 1 = 0 st, Slots 2..8 = Off, Fill = On) halten jede bestehende
-     * Audio-Referenzdatei bit-identisch. */
+     * (Slot 1 = 0 st, Slots 2..8 = Off, Fill = On, Retrigger = 0 ms) halten
+     * jede bestehende Audio-Referenzdatei bit-identisch. */
     PL_PARAM_STACK_SLOT_1,
     PL_PARAM_STACK_SLOT_2,
     PL_PARAM_STACK_SLOT_3,
@@ -181,6 +181,11 @@ typedef enum {
     PL_PARAM_STACK_SLOT_7,
     PL_PARAM_STACK_SLOT_8,
     PL_PARAM_STACK_FILL,
+    /* WP-99c: Universeller Attack-Retrigger (0 = Off, 5..200 ms). Nach einer
+     * stimmlosen Pause von mindestens diesem Wert loest der naechste
+     * stimmhafte Einsatz den Humanizer erneut aus. Ausschliesslich am Ende
+     * angehaengt; 0 ms ist ein bit-identischer Bypass. */
+    PL_PARAM_HUMANIZE_RETRIGGER_MS,
     PL_PARAM_COUNT
 } PL_ParamId;
 

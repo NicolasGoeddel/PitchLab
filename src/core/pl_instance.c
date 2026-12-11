@@ -547,8 +547,8 @@ static void sync_mode_activity_from_params(PL_Instance* s)
         s->polySwap, instance_sync_needed_for_mode(src, ref));
 }
 
-/* WP-82: Die fuenf Humanize-Parameter bilden gemeinsam den Parameterblock der
- * Humanize-Instanz. Jede Aenderung liest den vollstaendigen Satz aus dem
+/* WP-82/WP-99c: Die Humanize-Parameter bilden gemeinsam den Parameterblock
+ * der Humanize-Instanz. Jede Aenderung liest den vollstaendigen Satz aus dem
  * atomaren Spiegel und spiegelt ihn ueber den Swap-Layer. Kein Lock. */
 static void apply_humanize_from_params(PL_Instance* s)
 {
@@ -566,7 +566,9 @@ static void apply_humanize_from_params(PL_Instance* s)
     hp.dynamics    = pl_clampf(pget(s, PL_PARAM_HUMANIZE_DYNAMICS),
                                0.0f, 100.0f) * 0.01f;
     hp.formantSpreadPct = pl_clampf(pget(s, PL_PARAM_HUMANIZE_FORMANT_SPREAD),
-                                    0.0f, 12.0f);
+                                    0.0f, 50.0f);
+    hp.retriggerMs = pl_clampf(pget(s, PL_PARAM_HUMANIZE_RETRIGGER_MS),
+                               0.0f, 200.0f);
     pl_poly_swap_set_humanize(s->polySwap, &hp);
 }
 
@@ -856,13 +858,15 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     case PL_PARAM_STACK_FILL:
         break;
 
-    /* WP-82: Voice-Humanizing (LIVE und RESYNC identisch; nur Spiegel). */
+    /* WP-82/WP-99c: Voice-Humanizing (LIVE und RESYNC identisch; nur
+     * Spiegel). */
     case PL_PARAM_HUMANIZE_AMOUNT:
     case PL_PARAM_HUMANIZE_TIMING_MS:
     case PL_PARAM_HUMANIZE_DETUNE_CENTS:
     case PL_PARAM_HUMANIZE_SCOOP:
     case PL_PARAM_HUMANIZE_DYNAMICS:
     case PL_PARAM_HUMANIZE_FORMANT_SPREAD:
+    case PL_PARAM_HUMANIZE_RETRIGGER_MS:
         apply_humanize_from_params(s);
         break;
 
@@ -1449,13 +1453,15 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     apply_parameter_from_params(s, PL_PARAM_MULTIRES_SPLIT_HZ,  PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_BEATBOX_BYPASS,     PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_FORMANT_MODEL,      PL_MODE_RESYNC);
-    /* WP-98: Humanize-Block (inkl. Formant Spread) vor dem ersten Build. */
+    /* WP-98/WP-99c: Humanize-Block (inkl. Formant Spread und Attack
+     * Retrigger) vor dem ersten Build. */
     apply_parameter_from_params(s, PL_PARAM_HUMANIZE_AMOUNT,        PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_HUMANIZE_TIMING_MS,     PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_HUMANIZE_DETUNE_CENTS,  PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_HUMANIZE_SCOOP,         PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_HUMANIZE_DYNAMICS,      PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_HUMANIZE_FORMANT_SPREAD,PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_HUMANIZE_RETRIGGER_MS,  PL_MODE_RESYNC);
 
     /* WP-33: Kanalzahl des Aufbaus als Anforderung hinterlegen und ALLE
      * Wuensche auf dem Control-Thread anwenden - so landet die Kanalzahl im

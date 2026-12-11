@@ -435,13 +435,14 @@ static const PL_ParamDesc kParams[] = {
       "%", "Subtle per-voice level variation (up to +/-1.5 dB) so chords "
            "breathe instead of staying perfectly static (0..100 %).",
       "Humanize" },
-    /* WP-98: Per-Stimme-Formantspreizung. Ausschliesslich am Ende (gesamt 71);
-     * Default 0 % ist ein bit-identischer Bypass. */
+    /* WP-98/WP-99c: Per-Stimme-Formantspreizung (0..50 %). Ausschliesslich
+     * am Ende (gesamt 71); Default 0 % ist ein bit-identischer Bypass. */
     [PL_PARAM_HUMANIZE_FORMANT_SPREAD] =
     { "humanizeFormantSpread", "Formant Spread", PL_PARAM_FLOAT,
-      0.0, 12.0, 0.0, 0.5, 1, NULL, 0,
-      "%", "Per-voice formant spread in percent (0 = off, active when "
-           "Formant Mode is Preserve).", "Humanize" },
+      0.0, 50.0, 0.0, 0.5, 1, NULL, 0,
+      "%", "Per-voice formant spread in percent (0..50 %, 0 = off; musically "
+           "symmetric scaling, active when Formant Mode is Preserve).",
+      "Humanize" },
     /* WP-99: Fixed Stack (Pitch Mode 6). Acht feste Halbton-Offsets und der
      * Fill-Schalter; ausschliesslich am Ende angehaengt (gesamt 80). Defaults
      * halten alle bestehenden Audio-Referenzdateien bit-identisch. */
@@ -490,6 +491,14 @@ static const PL_ParamDesc kParams[] = {
       0.0, 1.0, 1.0, 1.0, 1, NULL, 0,
       "", "Repeats active Fixed Stack slots round-robin up to Max Voices "
           "(1..16) for unison chorus or doubled stacks.", "Harmony" },
+    /* WP-99c: universeller Attack-Retrigger (0 = Off, 5..200 ms) fuer alle
+     * Pitch-Modi; 0 ms haelt den Audio-Pfad bit-identisch. */
+    [PL_PARAM_HUMANIZE_RETRIGGER_MS] =
+    { "humanizeRetriggerMs", "Attack Retrigger", PL_PARAM_FLOAT,
+      0.0, 200.0, 0.0, 5.0, 1, NULL, 0,
+      "ms", "Minimum unvoiced pause before a new voiced attack re-triggers "
+            "Humanize (0 = Off, 5..200 ms; works in all pitch modes at 0 ms "
+            "extra latency).", "Humanize" },
     /* WP-92: Choir Tone auf dem Wet-Bus (nur Wet, 0 Samples Extra-Latenz,
      * Default 0 dB = bit-identischer Bypass). */
     [PL_PARAM_CHOIR_BASS_DB] =
@@ -663,6 +672,7 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_STACK_SLOT_7]         = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_STACK_SLOT_8]         = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_STACK_FILL]           = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HUMANIZE_RETRIGGER_MS] = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_CHOIR_BASS_DB]        = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_CHOIR_AIR_DB]         = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_PORTAMENTO_MODE]      = PL_TARGET_POLY_ENGINE,

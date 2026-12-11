@@ -417,15 +417,32 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "statt starr zu stehen (0..100 %).");
     addAndMakeVisible(humanizeDynamicsSlider);
 
-    /* WP-98: per-Stimme-Formantspreizung (nur mit Formant Mode = Preserve). */
+    /* WP-98/WP-99c: per-Stimme-Formantspreizung (0..50 %, nur mit Formant
+     * Mode = Preserve) und universeller Attack-Retrigger. */
     humanizeFormantSpreadLabel.setText("Formant Spread (%)",
                                        juce::dontSendNotification);
     addAndMakeVisible(humanizeFormantSpreadLabel);
     configureHorizontalSlider(humanizeFormantSpreadSlider, 70);
     humanizeFormantSpreadSlider.setTooltip(
-        "Pro-Stimme-Formantspreizung in Prozent (0..12 %). Braucht Formant "
+        "Pro-Stimme-Formantspreizung in Prozent (0..50 %). Braucht Formant "
         "Mode: Preserve; 0 % ist ein bit-identischer Bypass.");
     addAndMakeVisible(humanizeFormantSpreadSlider);
+
+    humanizeRetriggerLabel.setText("Attack Retrigger (ms)",
+                                   juce::dontSendNotification);
+    addAndMakeVisible(humanizeRetriggerLabel);
+    configureHorizontalSlider(humanizeRetriggerSlider, 70);
+    humanizeRetriggerSlider.textFromValueFunction = [](double v) {
+        return (v < 0.5) ? juce::String("Off")
+                         : juce::String(juce::roundToInt(v)) + " ms";
+    };
+    humanizeRetriggerSlider.setNumDecimalPlacesToDisplay(0);
+    humanizeRetriggerSlider.updateText();
+    humanizeRetriggerSlider.setTooltip(
+        "Mindest-Stillepause, nach der ein neuer stimmhafter Einsatz den "
+        "Humanizer erneut ausloest (0 = Off, 5..200 ms). Wirkt in allen "
+        "Pitch-Modi ohne zusaetzliche Latenz.");
+    addAndMakeVisible(humanizeRetriggerSlider);
 
     /* WP-81c: langsame Intonations-Schwerkraft, 0 = Off. */
     harmonyPullLabel.setText("Pitch Pull", juce::dontSendNotification);
@@ -875,6 +892,9 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     humanizeFormantSpreadAttachment = std::make_unique<SliderAttachment>(
         processorRef.parameters, "humanizeFormantSpread",
         humanizeFormantSpreadSlider);
+    humanizeRetriggerAttachment = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "humanizeRetriggerMs",
+        humanizeRetriggerSlider);
     harmonyTrackAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "harmonyTrack", harmonyTrackSlider);
     harmonyPullAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "harmonyPullSec", harmonyPullSlider);
     harmonyMotionAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "harmonyMotion", harmonyMotionSlider);
@@ -1285,13 +1305,14 @@ void PluginEditor::resized()
         left.removeFromTop(gap);
     }
 
-    /* WP-82: Voice-Humanizing. */
+    /* WP-82/WP-99c: Voice-Humanizing. */
     sliderRow(left, humanizeAmountLabel, humanizeAmountSlider);
     sliderRow(left, humanizeTimingLabel, humanizeTimingSlider);
     sliderRow(left, humanizeDriftLabel, humanizeDriftSlider);
     sliderRow(left, humanizeScoopLabel, humanizeScoopSlider);
     sliderRow(left, humanizeDynamicsLabel, humanizeDynamicsSlider);
     sliderRow(left, humanizeFormantSpreadLabel, humanizeFormantSpreadSlider);
+    sliderRow(left, humanizeRetriggerLabel, humanizeRetriggerSlider);
 
     /* MIDI */
     sectionHeader(left, midiSection);

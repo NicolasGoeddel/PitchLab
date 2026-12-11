@@ -33,7 +33,11 @@ typedef struct {
     float detuneCents;      /* 0..30  ct organischer Drift/Detune           */
     float scoop;            /* 0..1   Tiefe des Onset-Scoops               */
     float dynamics;         /* 0..1   dezente Pegelvariation je Stimme      */
-    float formantSpreadPct; /* 0..12  % Pro-Stimme-Formantspreizung (WP-98) */
+    float formantSpreadPct; /* 0..50  % Pro-Stimme-Formantspreizung (WP-98) */
+    /* WP-99c: universeller Attack-Retrigger. 0 = Off (bit-identischer
+     * Bypass); 5..200 ms verlangen eine mindestens so lange stimmlose Pause,
+     * bevor der naechste stimmhafte Einsatz erneut ausloest. */
+    float retriggerMs;      /* 0..200 ms (0 = Off)                         */
 } PL_HumanizeParams;
 
 typedef struct PL_HumanizeVoice PL_HumanizeVoice;

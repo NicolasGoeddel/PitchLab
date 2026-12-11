@@ -60,10 +60,10 @@ private:
     /* WP-81a: diatonischer Skalen-Harmonizer. */
     juce::Label harmonyKeyLabel, harmonyScaleLabel, harmonyVoicingLabel,
                 harmonyTrackLabel, harmonyPullLabel, harmonyMotionLabel;
-    /* WP-82: Voice-Humanizing. */
+    /* WP-82/WP-99c: Voice-Humanizing. */
     juce::Label humanizeAmountLabel, humanizeTimingLabel, humanizeDriftLabel,
                 humanizeScoopLabel, humanizeDynamicsLabel,
-                humanizeFormantSpreadLabel;
+                humanizeFormantSpreadLabel, humanizeRetriggerLabel;
     /* WP-81c/81d: acht freie Custom-Choir-Slots. */
     juce::Label harmonySlotLabels[8];
     /* WP-99: Fixed-Stack-Slots und Fill-Schalter. */
@@ -116,10 +116,11 @@ private:
     /* WP-97: Sidechain-Suchbereich und -Pegelgate. */
     juce::Slider refPitchMinSlider, refPitchMaxSlider, refLevelGateSlider;
     juce::Slider harmonyTrackSlider, harmonyPullSlider, harmonyMotionSlider;
-    /* WP-82: Voice-Humanizing. */
+    /* WP-82/WP-99c: Voice-Humanizing. */
     juce::Slider humanizeAmountSlider, humanizeTimingSlider,
                  humanizeDriftSlider, humanizeScoopSlider,
-                 humanizeDynamicsSlider, humanizeFormantSpreadSlider;
+                 humanizeDynamicsSlider, humanizeFormantSpreadSlider,
+                 humanizeRetriggerSlider;
     /* WP-99: acht Halbton-Offsets (-25 = Off, -24..+24 st). Einzelne
      * Member (statt Array), damit die statische UI-Bindungspruefung die
      * Control-Variablen in den make_unique-Attachments erkennt. */
@@ -194,6 +195,7 @@ private:
     std::unique_ptr<SliderAttachment> humanizeScoopAttachment;
     std::unique_ptr<SliderAttachment> humanizeDynamicsAttachment;
     std::unique_ptr<SliderAttachment> humanizeFormantSpreadAttachment;
+    std::unique_ptr<SliderAttachment> humanizeRetriggerAttachment;
     std::unique_ptr<ComboAttachment>  harmonySlotAttachments[8];
     /* WP-99: Fixed-Stack-Bindungen. */
     std::unique_ptr<SliderAttachment> stackSlotAttachments[PL_STACK_MAX_SLOTS];

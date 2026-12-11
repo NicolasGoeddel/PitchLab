@@ -2,7 +2,7 @@
  * PitchLab - DPF Lab UI (Package I, Step 2).
  *
  * Five-zone layout from docs/UI/pitchlab_ui_prototype_dpf_nanovg_konzept.html:
- * header, interactive 6-card signal chain, 4-tab visualization stage,
+ * header, interactive 7-card signal chain, 4-tab visualization stage,
  * always-visible quick bar and contextual module deck.
  */
 #ifndef PL_DPF_UI_HPP_INCLUDED
@@ -150,6 +150,12 @@ private:
     /* WP-99b: letzter aktiver Halbton-Offset je Fixed-Stack-Slot. So stellt
      * ein Aus-/Einschalten des Vn-Toggles den vorherigen Wert wieder her. */
     int stackLastActiveOffset_[PL_STACK_MAX_SLOTS] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    /* WP-99c: letzte Humanize-Tiefe > 0, damit der Card-4-Toggle beim
+     * Einschalten den vorherigen Wert wiederherstellt (Default 50 %). */
+    float humanizeLastNonZero_ = 50.0f;
+    /* WP-99c: optionaler, engerer Zeilenabstand fuer dichte Karten
+     * (VOCAL CHARACTER mit sechs Slidern); 0 = Standard. */
+    float rowPitchOverride_ = 0.0f;
     uint lastModifiers = 0;
     double lastFrameTime = 0.0;
     double lastRepaintTime_ = 0.0;
@@ -169,7 +175,7 @@ private:
      * value back while the mouse button is still held. This holds the reset
      * parameter until the left button is released. */
     int  sliderResetSuppressParam_ = -1;
-    int  chainActive_ = 3;       /* Engine card initially highlighted */
+    int  chainActive_ = 4;       /* Pitch Engine card initially highlighted */
     bool helpOpen_ = false;
     bool matrixOpen_ = false;
 

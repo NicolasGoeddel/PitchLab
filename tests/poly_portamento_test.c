@@ -458,6 +458,8 @@ static void set_humanize(PL_PolyEngine* e, float amount, float detuneCt,
     hp.detuneCents = detuneCt;
     hp.scoop       = scoop;
     hp.dynamics    = 0.3f;
+    hp.formantSpreadPct = 0.0f;
+    hp.retriggerMs = 0.0f;
     pl_poly_engine_set_humanize(e, &hp);
 }
 

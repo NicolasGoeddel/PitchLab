@@ -30,8 +30,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "pl_humanize.h"
 #include "pl_instance.h"
 #include "pl_params.h"
+#include "pl_poly_engine.h"
 #include "pl_rt_guard.h"
 #include "sparta_pitch_shift.h"
 
@@ -1034,6 +1036,139 @@ static void test_fs6(void)
     free(out);
 }
 
+/* ------------------------------------------------------------------ */
+/*   FS7: Universal Attack Retrigger (WP-99c)                         */
+/* ------------------------------------------------------------------ */
+
+#define FS7_BLK ( 128 )
+
+static void fs7_humanize(PL_PolyEngine* e, float retriggerMs)
+{
+    PL_HumanizeParams hp;
+    hp.amount           = 1.0f;
+    hp.timingMs         = 0.0f;
+    hp.detuneCents      = 0.0f;
+    hp.scoop            = 1.0f;
+    hp.dynamics         = 0.0f;
+    hp.formantSpreadPct = 0.0f;
+    hp.retriggerMs      = retriggerMs;
+    pl_poly_engine_set_humanize(e, &hp);
+}
+
+static PL_PolyEngine* fs7_make(float retriggerMs)
+{
+    PL_PolyEngine* e = pl_poly_engine_create();
+    if (e == NULL)
+        return NULL;
+    pl_poly_engine_set_motor(e, PL_VOICE_MOTOR_WSOLA);
+    pl_poly_engine_set_reference(e, PL_POLY_REF_FIXED_A4);
+    pl_poly_engine_set_fixed_reference_note(e, 69);
+    pl_poly_engine_set_max_voices(e, 8);
+    pl_poly_engine_set_dry_wet(e, 1.0f);
+    pl_poly_engine_set_glide_ms(e, 0.0f);
+    pl_poly_engine_set_spread(e, 0.0f);
+    pl_poly_engine_set_gate_override(e, PL_POLY_GATE_FORCE_OPEN);
+    fs7_humanize(e, retriggerMs);
+    pl_poly_engine_prepare(e, FS_SR, 1, FS7_BLK);
+    return e;
+}
+
+/* Verarbeitet `blocks` Bloecke; `unvoiced != 0` liefert Stille und meldet
+ * stimmlos. Gibt die Telemetrie-Cents der uebergebenen Stimmen zurueck. */
+static void fs7_pump(PL_PolyEngine* e, int blocks, int unvoiced,
+                     const int* voices, int nVoices, float* outCents)
+{
+    float in[FS7_BLK];
+    float out[FS7_BLK];
+    const float* pin[1];
+    float* pout[1];
+    int b, i, v;
+    double phase = 0.0;
+
+    pin[0] = in;
+    pout[0] = out;
+    for (b = 0; b < blocks; ++b) {
+        for (i = 0; i < FS7_BLK; ++i) {
+            if (unvoiced)
+                in[i] = 0.0f;
+            else
+                in[i] = 0.30f * (float)sin(2.0 * FS_PI * 220.0
+                                           * (phase + (double)i) / FS_SR);
+        }
+        phase += (double)FS7_BLK;
+        pl_poly_engine_set_detected_f0(e, unvoiced ? 0.0f : 220.0f,
+                                       unvoiced ? 0 : 1);
+        pl_poly_engine_process(e, (const float* const*)pin,
+                               (float* const*)pout, 1, FS7_BLK);
+    }
+    if (outCents != NULL) {
+        float cents[PL_HUMANIZE_MAX_VOICES];
+        pl_poly_engine_get_humanize_telemetry(e, cents, NULL, NULL);
+        for (v = 0; v < nVoices; ++v) {
+            const int idx = voices[v];
+            outCents[v] = (idx >= 0 && idx < PL_HUMANIZE_MAX_VOICES)
+                              ? cents[idx] : 0.0f;
+        }
+    }
+}
+
+/* Baut 4 Stimmen auf, laesst den Onset-Scoop ausschwingen, misst die
+ * Cents nach `gapBlocks` stimmlosen Bloecken + einem stimmhaften Block. */
+static float fs7_min_cents_after_gap(float retriggerMs, int gapBlocks,
+                                     const int* notes, int nNotes)
+{
+    PL_PolyEngine* e = fs7_make(retriggerMs);
+    int voices[4] = { -1, -1, -1, -1 };
+    float cents[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    float minCents = 1.0e9f;
+    int v;
+
+    if (e == NULL)
+        return 1.0e9f;
+    for (v = 0; v < nNotes; ++v)
+        voices[v] = pl_poly_engine_note_on(e, notes[v], 100);
+
+    /* Einschwingen: 300 Bloecke = 800 ms, Scoop ist laengst bei 0 ct. */
+    fs7_pump(e, 300, 0, voices, nNotes, cents);
+    fs7_pump(e, gapBlocks, 1, voices, nNotes, NULL);
+    fs7_pump(e, 1, 0, voices, nNotes, cents);
+    for (v = 0; v < nNotes; ++v)
+        if (cents[v] < minCents)
+            minCents = cents[v];
+    pl_poly_engine_destroy(&e);
+    return minCents;
+}
+
+static void test_fs7(void)
+{
+    static const int unison[4] = { 60, 61, 62, 63 };
+    static const int chord[3]  = { 60, 64, 67 };
+    float shortGap, longGap, offGap, midiGap;
+    char det[220];
+
+    printf("\n-- FS7 Universal Attack Retrigger (0 = Off) --\n");
+
+    /* 11 Bloecke = 29.3 ms < 50 ms: kein Retrigger. */
+    shortGap = fs7_min_cents_after_gap(50.0f, 11, unison, 4);
+    snprintf(det, sizeof(det), "minCents=%.1f", (double)shortGap);
+    check("FS7a", shortGap > -5.0f, det);
+
+    /* 23 Bloecke = 61.3 ms >= 50 ms: frischer Scoop (< -10 ct). */
+    longGap = fs7_min_cents_after_gap(50.0f, 23, unison, 4);
+    snprintf(det, sizeof(det), "minCents=%.1f", (double)longGap);
+    check("FS7b", longGap < -10.0f, det);
+
+    /* Retrigger = 0 (Off): 40 Bloecke = 107 ms Pause -> kein Scoop. */
+    offGap = fs7_min_cents_after_gap(0.0f, 40, unison, 4);
+    snprintf(det, sizeof(det), "minCents=%.1f", (double)offGap);
+    check("FS7c", offGap > -5.0f, det);
+
+    /* MIDI Poly mit Fixed Root: auch gehaltene Akkordstimmen retriggern. */
+    midiGap = fs7_min_cents_after_gap(50.0f, 23, chord, 3);
+    snprintf(det, sizeof(det), "minCents=%.1f", (double)midiGap);
+    check("FS7d", midiGap < -10.0f, det);
+}
+
 int main(void)
 {
     test_fs1();
@@ -1042,6 +1177,7 @@ int main(void)
     test_fs4();
     test_fs5();
     test_fs6();
+    test_fs7();
 
     if (g_fail == 0) {
         printf("\nfixed_stack: PASS\n");

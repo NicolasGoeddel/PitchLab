@@ -1401,6 +1401,132 @@ static void test_h21_wp92b_harmony_portamento(void)
     h21_instance_checks();
 }
 
+/* ------------------------------------------------------------------ */
+/* H22 - WP-99c: kein Onset-Pitch-Zacken in Scale + Gospel SATB       */
+/* ------------------------------------------------------------------ */
+
+static void h22_make_cfg(PL_HarmonyConfig* cfg, float snap)
+{
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->gridMask = mask_bits(0, 2, 4, 5, 7, 9, 11); /* C-Dur */
+    cfg->rootPc = 0;
+    cfg->bassPc = -1;
+    cfg->isChordGrid = 0;                            /* Scale */
+    cfg->voicing = PL_HVOICE_GOSPEL_SATB;
+    cfg->snapPct = snap;
+    cfg->glideMs = 60.0f;
+    cfg->portamentoMode = 1;                         /* Legato */
+    cfg->maxVoices = PL_MAX_VOICES;
+}
+
+/* Frische Silbe nach 100-ms-Pause mit +-7-HT-Sprung. Waehrend der 24-ms-
+ * Onset-Entprellung (lockedMidi noch alt) darf keine Stimme ueber die
+ * Ziellage hinaus ausschlagen. */
+static void h22_pause_leap(int up, float snap)
+{
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    const float dtMs = 2.67f;
+    const float from = up ? 53.0f : 60.0f;
+    const float to = up ? 60.0f : 53.0f;
+    int oldT[PL_MAX_VOICES], newT[PL_MAX_VOICES];
+    float rec[PL_MAX_VOICES][48];
+    int recN[PL_MAX_VOICES];
+    int v, n = 0, i, blocks = 0;
+
+    for (v = 0; v < PL_MAX_VOICES; ++v)
+        recN[v] = 0;
+    h22_make_cfg(&cfg, snap);
+    pl_harmony_init(&st);
+    for (i = 0; i < 80; ++i)
+        pl_harmony_resolve_ex(&st, from, &cfg, dtMs, 1, &r);
+    n = r.nVoices;
+    for (v = 0; v < n; ++v)
+        oldT[v] = r.targetMidi[v];
+
+    /* 100 ms stimmlos -> onsetPending. */
+    for (i = 0; i < 40; ++i)
+        pl_harmony_resolve_ex(&st, from, &cfg, dtMs, 0, &r);
+    CHECK(st.onsetPending == 1);
+
+    /* Neue Note: waehrend der Entprellung Ausgangstonhoehen mitschreiben. */
+    for (i = 0; i < 40 && st.lockedMidi == (int)from; ++i) {
+        pl_harmony_resolve_ex(&st, to, &cfg, dtMs, 1, &r);
+        for (v = 0; v < n; ++v) {
+            if (blocks < 48 && recN[v] < 48)
+                rec[v][recN[v]++] = (float)out_pitch_midi(to, r.factor[v]);
+        }
+        ++blocks;
+    }
+    /* Nach dem Commit die neuen Ziele einsammeln. */
+    for (i = 0; i < 20; ++i)
+        pl_harmony_resolve_ex(&st, to, &cfg, dtMs, 1, &r);
+    CHECK(st.lockedMidi == (int)lroundf(to));
+    for (v = 0; v < n; ++v)
+        newT[v] = r.targetMidi[v];
+
+    /* Kein Ausschlag ueber max(alt, neu) + 0.5 HT bzw. unter min - 0.5 HT. */
+    {
+        int ok = 1;
+        for (v = 0; v < n; ++v) {
+            const float lo = (float)((oldT[v] < newT[v]) ? oldT[v] : newT[v])
+                             - 0.5f;
+            const float hi = (float)((oldT[v] > newT[v]) ? oldT[v] : newT[v])
+                             + 0.5f;
+            for (i = 0; i < recN[v]; ++i)
+                if (rec[v][i] < lo || rec[v][i] > hi)
+                    ok = 0;
+        }
+        CHECK(ok);
+        printf("  (%s-Leap snap %.0f%%: %d Debounce-Bloecke geprueft)\n",
+               up ? "Up" : "Down", (double)snap, blocks);
+    }
+}
+
+static void test_h22_scale_onset_no_spike(void)
+{
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    const float dtMs = 2.67f;
+    int oldT[PL_MAX_VOICES];
+    int v, n, i;
+
+    printf("H22 - WP-99c: Scale/Gospel SATB ohne Onset-Zacken\n");
+
+    h22_pause_leap(1, 50.0f);
+    h22_pause_leap(1, 85.0f);
+    h22_pause_leap(0, 50.0f);
+    h22_pause_leap(0, 85.0f);
+
+    /* Legato-Sprung C4 -> G4 ohne Pause: die +-1-HT-Klemme muss den
+     * Ausgang waehrend der 28-ms-Entprellung am alten Ziel halten. */
+    h22_make_cfg(&cfg, 50.0f);
+    pl_harmony_init(&st);
+    for (i = 0; i < 80; ++i)
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, dtMs, 1, &r);
+    n = r.nVoices;
+    for (v = 0; v < n; ++v)
+        oldT[v] = r.targetMidi[v];
+    {
+        int ok = 1, checked = 0;
+        for (i = 0; i < 40 && st.lockedMidi == 60; ++i) {
+            pl_harmony_resolve_ex(&st, 67.0f, &cfg, dtMs, 1, &r);
+            for (v = 0; v < n; ++v) {
+                const double out = out_pitch_midi(67.0f, r.factor[v]);
+                if (fabs(out - (double)oldT[v]) > 1.05)
+                    ok = 0;
+            }
+            ++checked;
+        }
+        CHECK(st.lockedMidi == 67);
+        CHECK(ok);
+        printf("  (Legato 60->67: %d Entprell-Bloecke, max +/-1.0 st)\n",
+               checked);
+    }
+}
+
 int main(void)
 {
     printf("harmony_test: Start\n");
@@ -1425,6 +1551,7 @@ int main(void)
     test_h19_choir_melody_dip();
     test_h20_wp91_scale_glide();
     test_h21_wp92b_harmony_portamento();
+    test_h22_scale_onset_no_spike();
 
     if (g_failures == 0) {
         printf("harmony_test: PASS\n");

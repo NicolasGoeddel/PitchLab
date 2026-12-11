@@ -1190,6 +1190,26 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
             }
             v = values[index];
         }
+        else if (index == PL_PARAM_HUMANIZE_FORMANT_SPREAD)
+        {
+            /* WP-99c: 0..50 % auf einer quadratischen Kurve. Die untere
+             * Slider-Haelfte deckt 0..12.5 % ab (feine Stimmregie), die obere
+             * Haelfte den experimentellen Bereich bis 50 %. Die gerundete
+             * 0.5-%-Rasterung haelt Wertebox und Host-Wert konsistent. */
+            const float maxPct = static_cast<float>(d->max);
+            float t = (maxPct > 0.0f)
+                ? std::sqrt(std::max(0.0f, std::min(v, maxPct)) / maxPct)
+                : 0.0f;
+            float tEdit = t;
+            if (ImGui::SliderFloat("##v", &tEdit, 0.0f, 1.0f, "",
+                                   ImGuiSliderFlags_NoInput)
+                && !sliderSuppressed)
+            {
+                const float pct = maxPct * tEdit * tEdit;
+                setParamValue(index, std::round(pct / 0.5f) * 0.5f);
+            }
+            v = values[index];
+        }
         else if (ImGui::SliderFloat("##v", &v, static_cast<float>(d->min),
                                     static_cast<float>(d->max), "",
                                     ImGuiSliderFlags_NoInput)
@@ -1199,6 +1219,10 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
         }
         if (index == PL_PARAM_HARMONY_PULL_SEC && v < 0.02f)
             std::snprintf(shown, sizeof(shown), "Off");
+        else if (index == PL_PARAM_HUMANIZE_RETRIGGER_MS && v < 0.5f)
+            std::snprintf(shown, sizeof(shown), "Off");
+        else if (index == PL_PARAM_HUMANIZE_RETRIGGER_MS)
+            std::snprintf(shown, sizeof(shown), "%.0f ms", v);
         else if (fmt != nullptr)
             std::snprintf(shown, sizeof(shown), fmt, v);
         else if (d->unit != nullptr && d->unit[0] != '\0')
@@ -1393,7 +1417,11 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
         }
     }
 
-    ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + kRowPitch));
+    {
+        const float rowPitch = (rowPitchOverride_ > 0.0f)
+            ? rowPitchOverride_ : kRowPitch;
+        ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + rowPitch));
+    }
     (void)label;
     ImGui::PopID();
     if (!en) ImGui::EndDisabled();
@@ -1941,31 +1969,72 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
     panel(dl, pos, ImVec2(pos.x + size.x, pos.y + size.y), t.bgChain, t.border,
           3.0f, 1.0f);
 
-    static const char* const titles[6] = {
-        "1. Input & Detect", "2. Beatbox Pre", "3. Pitch & Voices",
-        "4. Pitch Engine", "5. Formant", "6. Mix & Out"
+    /* WP-99c: sieben Karten. Die Humanize-Stufe sitzt jetzt an Index 3,
+     * Pitch Engine/Formant/Mix ruecken auf 4/5/6. */
+    static const char* const titles[7] = {
+        "1. Input & Detect", "2. Beatbox Pre", "3. Pitch & Harmony",
+        "4. Humanize", "5. Pitch Engine", "6. Formant", "7. Mix & Out"
     };
-    static const char* const titlesShort[6] = {
-        "1. In", "2. Beat", "3. Pitch", "4. Engine", "5. Form", "6. Mix"
+    static const char* const titlesShort[7] = {
+        "1. Input", "2. Beatbox", "3. Pitch", "4. Humanize",
+        "5. Engine", "6. Formant", "7. Mix"
     };
-    static const ImU32 colors[6] = {
+    static const ImU32 colors[7] = {
         IM_COL32(0x22, 0xD3, 0xEE, 255), IM_COL32(0xF5, 0x9E, 0x0B, 255),
-        IM_COL32(0x34, 0xD3, 0x99, 255), IM_COL32(0x22, 0xD3, 0xEE, 255),
-        IM_COL32(0xD9, 0x46, 0xEF, 255), IM_COL32(0x34, 0xD3, 0x99, 255)
+        IM_COL32(0x34, 0xD3, 0x99, 255), IM_COL32(0xF5, 0x9E, 0x0B, 255),
+        IM_COL32(0x22, 0xD3, 0xEE, 255), IM_COL32(0xD9, 0x46, 0xEF, 255),
+        IM_COL32(0x34, 0xD3, 0x99, 255)
     };
-    static const int targets[6] = {
-        DeckDetection, DeckFormant, DeckVoices, DeckEngine, DeckFormant, DeckVoices
+    static const int targets[7] = {
+        DeckDetection, DeckFormant, DeckVoices, DeckHumanize,
+        DeckEngine, DeckFormant, DeckVoices
     };
 
     const float gap = 6.0f;
-    const float innerX = pos.x + 6.0f;
     const float innerW = size.x - 12.0f;
-    const float cardW = (innerW - 5.0f * gap) / 6.0f;
-    const float cardH = size.y - 12.0f;
-    const bool compactChain = size.x < 900.0f;
+    const float minCardW = 136.0f;
+    const float needW = 7.0f * minCardW + 6.0f * gap;
+    const bool scrollStrip = (innerW < needW);
+    const float cardW = scrollStrip ? minCardW
+                                    : (innerW - 6.0f * gap) / 7.0f;
+    const bool compactChain = scrollStrip || (size.x < 900.0f);
 
-    char v0[32], s0[64], v1[32], s1[64], v2[40], s2[64];
-    char v3[40], s3[64], v4[40], s4[64], v5[32], s5[64];
+    /* At normal desktop widths all seven cards fit without a scrollbar. On
+     * narrow windows the same cards become a crisp horizontal scroll strip
+     * (vertical wheel is converted to horizontal scrolling). */
+    ImVec2 origin;
+    if (scrollStrip)
+    {
+        ImGui::SetCursorScreenPos(pos);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        ImGui::BeginChild("##signalChainScroll", ImVec2(size.x, size.y), false,
+                          ImGuiWindowFlags_HorizontalScrollbar
+                              | ImGuiWindowFlags_NoBackground);
+        ImGui::PopStyleVar();
+        dl = ImGui::GetWindowDrawList();
+        if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows))
+        {
+            const float wheel = ImGui::GetIO().MouseWheel;
+            if (wheel != 0.0f)
+                ImGui::SetScrollX(ImGui::GetScrollX() - wheel * 48.0f);
+        }
+        ImGui::SetCursorPos(ImVec2(6.0f, 6.0f));
+        origin = ImGui::GetCursorScreenPos();
+    }
+    else
+    {
+        ImGui::SetCursorScreenPos(ImVec2(pos.x + 6.0f, pos.y + 6.0f));
+        origin = ImGui::GetCursorScreenPos();
+    }
+    const float cardH = size.y - 12.0f
+        - (scrollStrip ? ImGui::GetStyle().ScrollbarSize : 0.0f);
+
+    const double humAmt = values[PL_PARAM_HUMANIZE_AMOUNT];
+    if (humAmt > 0.5)
+        humanizeLastNonZero_ = static_cast<float>(humAmt);
+
+    char v0[32], s0[64], v1[32], s1[64], v2[40], s2[64], v3[40], s3[64];
+    char v4[40], s4[64], v5[40], s5[64], v6[32], s6[64];
     char nm[8];
 
     if (haveUi_ && ui_.voiced)
@@ -2043,41 +2112,64 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
     }
 
     {
+        /* WP-99c: Humanize-Karte mit Schnell-Aus/Ein und kompakter
+         * Zusammenfassung von Formant Spread und Attack Retrigger. */
+        const double fmtPct = values[PL_PARAM_HUMANIZE_FORMANT_SPREAD];
+        const double retrigMs = values[PL_PARAM_HUMANIZE_RETRIGGER_MS];
+        if (humAmt > 0.5)
+        {
+            std::snprintf(v3, sizeof(v3), "%.0f %%", humAmt);
+            if (retrigMs > 0.5)
+                std::snprintf(s3, sizeof(s3), "Fmt %.0f%% · %.0f ms",
+                              fmtPct, retrigMs);
+            else
+                std::snprintf(s3, sizeof(s3), "Fmt %.0f%% · %.0f/%.0f",
+                              fmtPct, values[PL_PARAM_HUMANIZE_TIMING_MS],
+                              values[PL_PARAM_HUMANIZE_DETUNE_CENTS]);
+        }
+        else
+        {
+            std::snprintf(v3, sizeof(v3), "Off");
+            std::snprintf(s3, sizeof(s3), "Bypassed");
+        }
+    }
+
+    {
         const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
         const char* name = choiceLabel(PL_PARAM_ENGINE_MOTOR);
-        std::snprintf(v3, sizeof(v3), "%s", name);
+        std::snprintf(v4, sizeof(v4), "%s", name);
         if (motor == 4)
         {
             const int f = static_cast<int>(values[PL_PARAM_FFT_SIZE] + 0.5f);
             const int n = 1024 << (f < 0 ? 0 : (f > 3 ? 3 : f));
-            std::snprintf(s3, sizeof(s3), "N=%d · Split %.0f Hz", n,
+            std::snprintf(s4, sizeof(s4), "N=%d · Split %.0f Hz", n,
                           values[PL_PARAM_MULTIRES_SPLIT_HZ]);
         }
         else if (motor == 2)
-            std::snprintf(s3, sizeof(s3), "Window %.0f ms",
+            std::snprintf(s4, sizeof(s4), "Window %.0f ms",
                           values[PL_PARAM_PSYNC_WINDOW_MS]);
         else if (motor == 0)
         {
             const int f = static_cast<int>(values[PL_PARAM_FFT_SIZE] + 0.5f);
-            std::snprintf(s3, sizeof(s3), "N=%d · OS %dx", 1024 << (f < 0 ? 0 : (f > 3 ? 3 : f)),
+            std::snprintf(s4, sizeof(s4), "N=%d · OS %dx", 1024 << (f < 0 ? 0 : (f > 3 ? 3 : f)),
                           (values[PL_PARAM_OVERSAMPLING] > 0.5f) ? 8 : 4);
         }
         else
-            std::snprintf(s3, sizeof(s3), "Time-domain");
+            std::snprintf(s4, sizeof(s4), "Time-domain");
     }
 
     {
         const int fm = static_cast<int>(values[PL_PARAM_FORMANT_MODE] + 0.5f);
         const char* mode = choiceLabel(PL_PARAM_FORMANT_MODE);
-        std::snprintf(v4, sizeof(v4), "%s", mode);
+        std::snprintf(v5, sizeof(v5), "%s", mode);
         if (fm == 0)
-            std::snprintf(s4, sizeof(s4), "Bypassed");
+            std::snprintf(s5, sizeof(s5), "Bypassed");
         else
         {
             const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
             const char* model = (motor == 0) ? "Cepstrum"
                                              : choiceLabel(PL_PARAM_FORMANT_MODEL);
-            std::snprintf(s4, sizeof(s4), "Lock %d%% · Depth %d%% · %s",
+            std::snprintf(s5, sizeof(s5), "Lock %d%% · Depth %d%% · %s",
                           static_cast<int>(values[PL_PARAM_FORMANT_SHIFT] + 0.5f),
                           static_cast<int>(values[PL_PARAM_FORMANT_MIX] + 0.5f), model);
         }
@@ -2085,18 +2177,18 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
 
     {
         const double wet = values[PL_PARAM_DRY_WET];
-        std::snprintf(v5, sizeof(v5), "%.1f%% Wet", wet);
-        std::snprintf(s5, sizeof(s5), "%s · Spread %.0f%%",
+        std::snprintf(v6, sizeof(v6), "%.1f%% Wet", wet);
+        std::snprintf(s6, sizeof(s6), "%s · Spread %.0f%%",
                       choiceLabel(PL_PARAM_VOICE_MIX), values[PL_PARAM_SPREAD]);
     }
 
-    const char* vals[6] = { v0, v1, v2, v3, v4, v5 };
-    const char* subs[6] = { s0, s1, s2, s3, s4, s5 };
+    const char* vals[7] = { v0, v1, v2, v3, v4, v5, v6 };
+    const char* subs[7] = { s0, s1, s2, s3, s4, s5, s6 };
 
-    for (int i = 0; i < 6; ++i)
+    for (int i = 0; i < 7; ++i)
     {
-        const ImVec2 pmin(innerX + static_cast<float>(i) * (cardW + gap),
-                          pos.y + 6.0f);
+        const ImVec2 pmin(origin.x + static_cast<float>(i) * (cardW + gap),
+                          origin.y);
         const ImVec2 pmax(pmin.x + cardW, pmin.y + cardH);
         const bool active = (chainActive_ == i);
         dl->AddRectFilled(pmin, pmax, active ? t.bgElevated : t.bgPanel, 3.0f);
@@ -2105,12 +2197,12 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
             dl->AddRectFilled(ImVec2(pmin.x, pmin.y), ImVec2(pmax.x, pmin.y + 2.0f),
                               colors[i]);
 
-        const bool hasToggle = (i == 1 || i == 4);
+        const bool hasToggle = (i == 1 || i == 3 || i == 5);
         const ImVec2 togSize(42.0f, 18.0f);
         const ImVec2 togMin(pmax.x - 10.0f - togSize.x, pmin.y + 8.0f);
 
         /* Uniform inner padding; the right inset keeps text clear of the
-         * border and, for cards 1/4, of the toggle badge. */
+         * border and, for cards 1/3/5, of the toggle badge. */
         const float clipRight = hasToggle ? (togMin.x - 6.0f) : (pmax.x - 10.0f);
         dl->PushClipRect(ImVec2(pmin.x + 2.0f, pmin.y + 2.0f),
                          ImVec2(clipRight, pmax.y - 4.0f), true);
@@ -2154,7 +2246,22 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
             if (toggleClicked)
                 setParamValue(PL_PARAM_BEATBOX_BYPASS, on ? 0.0f : 1.0f);
         }
-        else if (i == 4)
+        else if (i == 3)
+        {
+            const bool on = values[PL_PARAM_HUMANIZE_AMOUNT] > 0.5f;
+            toggleClicked = segButton(dl, "##humTog", togMin, togSize,
+                on ? "ON" : "OFF", on, theme().amber);
+            if (toggleClicked)
+            {
+                if (on)
+                    setParamValue(PL_PARAM_HUMANIZE_AMOUNT, 0.0f);
+                else
+                    setParamValue(PL_PARAM_HUMANIZE_AMOUNT,
+                                  (humanizeLastNonZero_ > 0.5f)
+                                      ? humanizeLastNonZero_ : 50.0f);
+            }
+        }
+        else if (i == 5)
         {
             const bool on = values[PL_PARAM_FORMANT_MODE] > 0.5f;
             toggleClicked = segButton(dl, "##fmTog", togMin, togSize,
@@ -2168,12 +2275,16 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
         {
             const int srcNow =
                 static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
-            const bool harmonyMode = (srcNow == 4 || srcNow == 5);
+            const bool harmonyMode = (srcNow == 4 || srcNow == 5
+                                      || srcNow == PL_SRC_FIXED_STACK);
             deckTab_ = (i == 2 && harmonyMode) ? DeckHarmony : targets[i];
             chainActive_ = i;
             deckCollapsed_ = false;
         }
     }
+
+    if (scrollStrip)
+        ImGui::EndChild();
 }
 
 // ---------------------------------------------------------------------------
@@ -3412,11 +3523,11 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
     if (deckTab_ == DeckHumanize)
     {
         const bool compactCard = (size.y < 190.0f);
-        static const float kPresets[4][6] = {
-            {  0.0f, 12.0f, 10.0f, 35.0f, 30.0f, 0.0f }, /* Off          */
-            { 40.0f,  8.0f,  6.0f, 20.0f, 20.0f, 2.0f }, /* Tight Studio */
-            { 65.0f, 15.0f, 11.0f, 40.0f, 35.0f, 3.5f }, /* Warm Choir   */
-            { 90.0f, 24.0f, 18.0f, 65.0f, 55.0f, 5.5f }  /* Gospel Loose */
+        static const float kPresets[4][7] = {
+            {  0.0f, 12.0f, 10.0f, 35.0f, 30.0f,  0.0f,  0.0f }, /* Off          */
+            { 40.0f,  8.0f,  6.0f, 20.0f, 20.0f,  2.0f, 50.0f }, /* Tight Studio */
+            { 65.0f, 15.0f, 11.0f, 40.0f, 35.0f,  3.5f, 50.0f }, /* Warm Choir   */
+            { 90.0f, 24.0f, 18.0f, 65.0f, 55.0f,  5.5f, 40.0f }  /* Gospel Loose */
         };
         static const char* const kPresetNames[4] = {
             "Off", "Tight Studio", "Warm Choir", "Gospel Loose"
@@ -3450,6 +3561,8 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                         setParamValue(PL_PARAM_HUMANIZE_DYNAMICS, kPresets[i][4]);
                         setParamValue(PL_PARAM_HUMANIZE_FORMANT_SPREAD,
                                       kPresets[i][5]);
+                        setParamValue(PL_PARAM_HUMANIZE_RETRIGGER_MS,
+                                      kPresets[i][6]);
                     }
                     ImGui::PopID();
                 }
@@ -3520,6 +3633,11 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                       "VOCAL CHARACTER", t.amber, nullptr, t.amber))
         {
             const float cw = cardContentWidth();
+            /* WP-99c: sechs Slider muessen auch im kompakten 760x640-Deck
+             * ohne Clipping und ohne Scrollbar passen -> etwas engerer
+             * Zeilenabstand. Nur bei wirklich kurzem Deck (760x640), nicht
+             * beim normalen 1140x800-Deck. */
+            rowPitchOverride_ = (size.y < 240.0f) ? 22.0f : 25.0f;
             drawLabeledSlider("Timing Spread", PL_PARAM_HUMANIZE_TIMING_MS,
                               t.amber, cw, "%.1f ms");
             drawLabeledSlider("Pitch Drift", PL_PARAM_HUMANIZE_DETUNE_CENTS,
@@ -3531,6 +3649,10 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
             drawLabeledSlider("Formant Spread",
                               PL_PARAM_HUMANIZE_FORMANT_SPREAD,
                               t.amber, cw, "%.1f %%");
+            drawLabeledSlider("Attack Retrigger",
+                              PL_PARAM_HUMANIZE_RETRIGGER_MS,
+                              t.amber, cw, "%.0f ms");
+            rowPitchOverride_ = 0.0f;
             ImGui::Spacing();
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
             {
@@ -3544,8 +3666,7 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                         "Formant Spread requires Formant Mode: Preserve");
                 else
                     ImGui::TextColored(toVec4(t.textMuted),
-                        "0 ms extra latency \xc2\xb7 organic 1/f drift, "
-                        "vocal scoop & formant spread");
+                        "0 ms latency \xc2\xb7 1/f drift, scoop & formant spread");
             }
             ImGui::PopTextWrapPos();
         }
@@ -3880,6 +4001,13 @@ void PitchLabDpfUI::paramValueText(int index, char* out, std::size_t n) const
         }
         else
             std::snprintf(out, n, "%d", v);
+    }
+    else if (index == PL_PARAM_HUMANIZE_RETRIGGER_MS)
+    {
+        if (values[index] < 0.5f)
+            std::snprintf(out, n, "Off");
+        else
+            std::snprintf(out, n, "%.0f ms", values[index]);
     }
     else if (d->unit != nullptr && d->unit[0] != '\0')
         std::snprintf(out, n, "%.2f %s", values[index], d->unit);

@@ -884,7 +884,7 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `humanizeDetuneCents` | float | 0.0 … 30.0 | 0.5 | 10.0 | ja | - | POLY_ENGINE |
 | `humanizeScoop` | float | 0.0 … 100.0 | 1.0 | 35.0 | ja | - | POLY_ENGINE |
 | `humanizeDynamics` | float | 0.0 … 100.0 | 1.0 | 30.0 | ja | - | POLY_ENGINE |
-| `humanizeFormantSpread` | float | 0.0 … 12.0 | 0.5 | 0.0 | ja | - | POLY_ENGINE |
+| `humanizeFormantSpread` | float | 0.0 … 50.0 | 0.5 | 0.0 | ja | - | POLY_ENGINE |
 | `stackSlot1` | int | -25 … 24 | 1 | 0 | ja | - | POLY_ENGINE |
 | `stackSlot2` | int | -25 … 24 | 1 | -25 | ja | - | POLY_ENGINE |
 | `stackSlot3` | int | -25 … 24 | 1 | -25 | ja | - | POLY_ENGINE |
@@ -894,6 +894,7 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `stackSlot7` | int | -25 … 24 | 1 | -25 | ja | - | POLY_ENGINE |
 | `stackSlot8` | int | -25 … 24 | 1 | -25 | ja | - | POLY_ENGINE |
 | `stackFill` | bool | - | - | true | ja | - | POLY_ENGINE |
+| `humanizeRetriggerMs` | float | 0.0 … 200.0 | 5.0 | 0.0 | ja | - | POLY_ENGINE |
 | `choirBassDb` | float | -12.0 … 12.0 | 0.1 | 0.0 | ja | - | POLY_ENGINE |
 | `choirAirDb` | float | -12.0 … 12.0 | 0.1 | 0.0 | ja | - | POLY_ENGINE |
 | `portamentoMode` | choice | - | - | Off | nein | Off, Legato, Always | POLY_ENGINE |

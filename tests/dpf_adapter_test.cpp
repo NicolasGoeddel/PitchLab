@@ -82,8 +82,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 80,
-          "PL_PARAM_COUNT == 80 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 81,
+          "PL_PARAM_COUNT == 81 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -138,13 +138,19 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 80 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 81 Parameter: symbol/name/min/max/def/hints/enumValues");
 
-    /* WP-98: neuer Parameter an Index 70 (Roundtrip). */
-    plugin.testSetParameter(PL_PARAM_HUMANIZE_FORMANT_SPREAD, 4.5f);
+    /* WP-98/WP-99c: Parameter an Index 70 (Roundtrip, jetzt 0..50 %). */
+    plugin.testSetParameter(PL_PARAM_HUMANIZE_FORMANT_SPREAD, 35.0f);
     check(std::fabs(plugin.testGetParameter(PL_PARAM_HUMANIZE_FORMANT_SPREAD)
-                    - 4.5f) < 1.0e-4f,
+                    - 35.0f) < 1.0e-4f,
           "DPF Parameter-Index 70 (humanizeFormantSpread) Roundtrip");
+
+    /* WP-99c: neuer Attack-Retrigger an Index 80. */
+    plugin.testSetParameter(PL_PARAM_HUMANIZE_RETRIGGER_MS, 50.0f);
+    check(std::fabs(plugin.testGetParameter(PL_PARAM_HUMANIZE_RETRIGGER_MS)
+                    - 50.0f) < 1.0e-4f,
+          "DPF Parameter-Index 80 (humanizeRetriggerMs) Roundtrip");
 
     /* WP-99: Fixed Stack - Pitch Mode 6 plus die neun angehaengten
      * Parameter (Indizes 71..79) muessen unveraendert durchlaufen. */
@@ -1792,7 +1798,7 @@ void testDpf12MetadataAndUiState()
     check(stateIs("uiDeckCollapsed", "1"), "uiDeckCollapsed 7 -> 1 geklemmt");
 
     /* The parameter contract is untouched by the state extension. */
-    check(PL_PARAM_COUNT == 80, "PL_PARAM_COUNT ist 80 (WP-99)");
+    check(PL_PARAM_COUNT == 81, "PL_PARAM_COUNT ist 81 (WP-99c)");
 }
 
 // ---------------------------------------------------------------------------

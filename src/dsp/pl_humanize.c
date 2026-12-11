@@ -48,7 +48,7 @@ struct PL_HumanizeVoice {
 
     /* WP-98: symetrische Formant-Spreizung je Stimme. */
     float formantNorm;       /* [-1, +1] Basis-Slot + Onset-Jitter */
-    float formantPctCur;     /* geglaetteter Versatz in % ([-12, +12]) */
+    float formantPctCur;     /* geglaetteter Versatz in % ([-50, +50]) */
     float lastFormantPct;    /* UI-Telemetrie in % */
 
     /* Cache fuer lock-freie UI-Telemetrie. */
@@ -263,7 +263,7 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
     detune = hum_clampf(h->params.detuneCents, 0.0f, 30.0f) * amount;
     scoop  = hum_clampf(h->params.scoop, 0.0f, 1.0f) * amount;
     dyn    = hum_clampf(h->params.dynamics, 0.0f, 1.0f) * amount;
-    formantSp = hum_clampf(h->params.formantSpreadPct, 0.0f, 12.0f) * amount;
+    formantSp = hum_clampf(h->params.formantSpreadPct, 0.0f, 50.0f) * amount;
     v = &h->v[voice];
 
     if (amount <= 1.0e-6f) {
@@ -374,7 +374,7 @@ void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint16_t activeMask)
     amount = hum_amount(h);
     detune = hum_clampf(h->params.detuneCents, 0.0f, 30.0f) * amount;
     dyn    = hum_clampf(h->params.dynamics, 0.0f, 1.0f) * amount;
-    fSpread = hum_clampf(h->params.formantSpreadPct, 0.0f, 12.0f) * amount;
+    fSpread = hum_clampf(h->params.formantSpreadPct, 0.0f, 50.0f) * amount;
 
     if (amount <= 1.0e-6f) {
         for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
@@ -434,7 +434,7 @@ void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint16_t activeMask)
         } else {
             const float fTarget = fSpread * hv->formantNorm;
             hv->formantPctCur += cGain * (fTarget - hv->formantPctCur);
-            hv->formantPctCur = hum_clampf(hv->formantPctCur, -12.0f, 12.0f);
+            hv->formantPctCur = hum_clampf(hv->formantPctCur, -50.0f, 50.0f);
         }
         if (!isfinite(hv->formantPctCur))
             hv->formantPctCur = 0.0f;
@@ -550,12 +550,16 @@ float pl_humanize_voice_formant_scale(const PL_Humanize* h, int voice)
     if (h == NULL || voice < 0 || voice >= PL_HUMANIZE_MAX_VOICES)
         return 1.0f;
     if (hum_amount(h) <= 1.0e-6f
-        || hum_clampf(h->params.formantSpreadPct, 0.0f, 12.0f) <= 1.0e-4f)
+        || hum_clampf(h->params.formantSpreadPct, 0.0f, 50.0f) <= 1.0e-4f)
         return 1.0f;
     pct = h->v[voice].formantPctCur;
     if (!isfinite(pct) || fabsf(pct) < 1.0e-4f)
         return 1.0f;
-    return hum_clampf(1.0f + pct * 0.01f, 0.85f, 1.15f);
+    /* WP-99c: exakt tangenten-gematchte Exponentialkurve. Bei kleinen
+     * Prozentsaetzen ist exp(pct/100) fast identisch zu 1 + pct/100 (z. B.
+     * 4 % -> 0.9608/1.0408), bei +-50 % liefert sie musikalisch symmetrische
+     * +-8.66 Halbtoene (0.6065/1.6487) statt lopsided linearer Skalierung. */
+    return hum_clampf(expf(pct * 0.01f), 0.55f, 1.80f);
 }
 
 /* Linear interpolierter Read bei ganzzahligem Delay `d` (Samples). */

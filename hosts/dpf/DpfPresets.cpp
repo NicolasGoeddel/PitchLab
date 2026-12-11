@@ -860,7 +860,10 @@ std::vector<DpfPreset> buildFactoryPresets()
         setParam(p, PL_PARAM_HUMANIZE_DETUNE_CENTS, 11.0);
         setParam(p, PL_PARAM_HUMANIZE_SCOOP, 25.0);
         setParam(p, PL_PARAM_HUMANIZE_DYNAMICS, 30.0);
-        setParam(p, PL_PARAM_HUMANIZE_FORMANT_SPREAD, 4.0);
+        /* WP-99c: 6 % Formant Spread plus 50 ms Attack Retrigger machen den
+         * Chor schon beim ersten gesungenen Einsatz hoerbar breiter. */
+        setParam(p, PL_PARAM_HUMANIZE_FORMANT_SPREAD, 6.0);
+        setParam(p, PL_PARAM_HUMANIZE_RETRIGGER_MS, 50.0);
         setParam(p, PL_PARAM_SPREAD, 75.0);
         setParam(p, PL_PARAM_GLIDE_MS, 40.0);
         setParam(p, PL_PARAM_DRY_WET, 75.0);

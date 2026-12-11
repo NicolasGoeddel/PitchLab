@@ -124,7 +124,7 @@ void testP1FactorySeedingRecovery(const std::string& root)
 
 void testP2Roundtrip(const std::string& root)
 {
-    std::printf("P2 - 71 Parameter + phaseLockMode + Meta Roundtrip\n");
+    std::printf("P2 - 81 Parameter + phaseLockMode + Meta Roundtrip\n");
 
     float values[PL_PARAM_COUNT];
     defaults(values);
@@ -152,8 +152,9 @@ void testP2Roundtrip(const std::string& root)
     setP(values, PL_PARAM_REF_PITCH_MIN_HZ, 35.0f);
     setP(values, PL_PARAM_REF_PITCH_MAX_HZ, 600.0f);
     setP(values, PL_PARAM_REF_LEVEL_GATE_DB, -40.0f);
-    /* WP-98: Formant Spread roundtrip. */
+    /* WP-98/WP-99c: Formant Spread und Attack Retrigger roundtrip. */
     setP(values, PL_PARAM_HUMANIZE_FORMANT_SPREAD, 5.5f);
+    setP(values, PL_PARAM_HUMANIZE_RETRIGGER_MS, 55.0f);
 
     const pldpf::DpfPresetMeta meta = makeMeta();
 
@@ -179,7 +180,11 @@ void testP2Roundtrip(const std::string& root)
                         pl_params_at(i)->id, p->params[i], values[i]);
             paramsOk = false;
         }
-    check(paramsOk, "P2 alle 71 Parameter exakt zurueckgelesen");
+    check(paramsOk, "P2 alle 81 Parameter exakt zurueckgelesen");
+    check(near(p->params[PL_PARAM_HUMANIZE_FORMANT_SPREAD], 5.5),
+          "P2 humanizeFormantSpread == 5.5 % zurueckgelesen");
+    check(near(p->params[PL_PARAM_HUMANIZE_RETRIGGER_MS], 55.0),
+          "P2 humanizeRetriggerMs == 55 ms zurueckgelesen");
     check(near(p->params[PL_PARAM_PITCH_DETECTOR], 2.0),
           "P2 pitchDetector == MPM zurueckgelesen");
     check(near(p->params[PL_PARAM_REF_PITCH_DETECTOR], 1.0),
@@ -439,6 +444,9 @@ void testP6DeleteAndForwardCompat(const std::string& root)
               "P6 fehlende stackSlot2..8 nutzen Default (Off)");
         check(near(sparse->params[PL_PARAM_STACK_FILL], 1.0),
               "P6 fehlender stackFill nutzt Default (On)");
+        /* WP-99c: altes Preset ohne Retrigger faellt auf 0 ms = Off zurueck. */
+        check(near(sparse->params[PL_PARAM_HUMANIZE_RETRIGGER_MS], 0.0),
+              "P6 fehlender humanizeRetriggerMs nutzt Default (Off)");
         check(sparse->phaseLockMode == 2, "P6 phaseLockMode aus Sparse-JSON");
         check(sparse->meta.latencySamples == 4224u,
               "P6 Metadaten aus Sparse-JSON");

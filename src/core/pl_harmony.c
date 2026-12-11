@@ -901,13 +901,24 @@ static void resolve_targets(PL_HarmonyState* st, float inputMidiF, int locked,
  * statische Akkordstimmen waehrend der Entprellung nicht vom Akkord gezogen
  * werden.
  *
+ * WP-99c: Waehrend der 24-ms-Onset-Entprellung einer frischen Silbe nach
+ * Pause (`!commit && st->onsetPending != 0`) liegt `inputMidiF` bereits auf
+ * der NEUEN Note, `smoothLocked` aber absichtlich noch auf der alten. Ohne
+ * `freezeDev` wuerde dieser Sprung als Rest-Abweichung auf alle Stimmen
+ * addiert und als kurzer Pitch-Zacken hoerbar. `freezeDev` setzt `dev` daher
+ * exakt auf 0. Zusaetzlich gilt die +-1-HT-Klemme jetzt auch fuer
+ * Choir-Register im Scale-Modus (wie MIDI Chord), damit ein weiter Sprung
+ * waehrend der 28-ms-Entprellung die festen Stimmlagen nicht aus dem
+ * Register zieht. Parallele Glissandi (WP-91, nicht-choir) bleiben
+ * unveraendert.
+ *
  * WP-92b: `snapNow != 0`, `Portamento = Off` oder `glideMs <= 0` setzen Ziel-
  * und Bezugsnote sofort (kein 22-ms-Minimum mehr). Nur ein aktives Portamento
  * mit `glideMs > 0` glaettet mit genau dieser Zeitkonstante.
  */
 static void apply_live_factors(PL_HarmonyState* st, float inputMidiF,
                                int locked, const PL_HarmonyConfig* cfg,
-                               float dtMs, int snapNow,
+                               float dtMs, int snapNow, int freezeDev,
                                PL_HarmonyResult* out)
 {
     float dev, devAfterPull, keptDev, snap01, smoothLocked;
@@ -930,13 +941,21 @@ static void apply_live_factors(PL_HarmonyState* st, float inputMidiF,
         smoothLocked = st->smoothLockedMidi;
     }
 
-    /* Pitch Snap/Pull: dev = Abweichung der Stimme von der Bezugsnote. */
-    dev = inputMidiF - smoothLocked;
-    if (cfg->isChordGrid != 0) {
-        /* MIDI Chord: grosse Melodiespruenge duerfen statische Akkord-
-         * stimmen waehrend der Entprellung nicht aus dem Akkord ziehen. */
-        if (dev > 1.0f) dev = 1.0f;
-        if (dev < -1.0f) dev = -1.0f;
+    /* Pitch Snap/Pull: dev = Abweichung der Stimme von der Bezugsnote.
+     * WP-99c: Waehrend der Onset-Entprellung einer frischen Silbe ist der
+     * Melodiesprung noch nicht committet -> kein Vibrato-/Ausdrucksrest auf
+     * der alten Note. */
+    if (freezeDev != 0) {
+        dev = 0.0f;
+    } else {
+        dev = inputMidiF - smoothLocked;
+        if (cfg->isChordGrid != 0 || is_choir_voicing(cfg->voicing)) {
+            /* MIDI Chord und Choir-Register (auch im Scale-Modus): grosse
+             * Melodiespruenge duerfen statische Stimmen waehrend der
+             * Entprellung nicht aus dem Akkord/Register ziehen. */
+            if (dev > 1.0f) dev = 1.0f;
+            if (dev < -1.0f) dev = -1.0f;
+        }
     }
     devAfterPull = dev;
     if (cfg->pullSec > 0.02f && dtMs > 0.0f && st != NULL) {
@@ -1187,7 +1206,15 @@ static void resolve_grid_impl(PL_HarmonyState* st,
         snapNow = 1;
     }
 
-    apply_live_factors(st, inputMidiF, locked, cfg, dtMs, snapNow, out);
+    {
+        /* WP-99c: Onset-Entprellung nach einer Pause einfrieren, damit der
+         * bereits gesprungene `inputMidiF` nicht als Zacken auf alle Stimmen
+         * addiert wird. */
+        const int freezeDev = (!commit && st != NULL
+                               && st->onsetPending != 0) ? 1 : 0;
+        apply_live_factors(st, inputMidiF, locked, cfg, dtMs, snapNow,
+                           freezeDev, out);
+    }
 }
 
 

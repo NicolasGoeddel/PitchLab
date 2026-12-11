@@ -75,7 +75,10 @@ static const char* const kExpectedIds[] = {
     /* WP-99: Fixed Stack, ausschliesslich am Ende (gesamt 80). */
     "stackSlot1", "stackSlot2", "stackSlot3", "stackSlot4",
     "stackSlot5", "stackSlot6", "stackSlot7", "stackSlot8",
-    "stackFill"
+    "stackFill",
+    /* WP-99c: universeller Attack-Retrigger, ausschliesslich am Ende
+     * (gesamt 81). */
+    "humanizeRetriggerMs"
 };
 
 static int is_automatable(const char* id)
@@ -115,6 +118,7 @@ static int is_automatable(const char* id)
         || strcmp(id, "humanizeScoop") == 0
         || strcmp(id, "humanizeDynamics") == 0
         || strcmp(id, "humanizeFormantSpread") == 0
+        || strcmp(id, "humanizeRetriggerMs") == 0
         || strcmp(id, "stackSlot1") == 0
         || strcmp(id, "stackSlot2") == 0
         || strcmp(id, "stackSlot3") == 0
@@ -172,20 +176,36 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 80);   /* WP-81a..99: Harmony/Humanize/Detect/Stack */
-    CHECK(pl_params_count() == 80);
+    CHECK(expectedCount == 81);   /* WP-81a..99c: Harmony/Humanize/Detect/Stack */
+    CHECK(pl_params_count() == 81);
     CHECK(pl_params_count() == expectedCount);
 
-    /* WP-98: Metadaten des neuen Formant-Spread-Parameters. */
+    /* WP-98/WP-99c: Metadaten des Formant-Spread-Parameters (0..50 %). */
     {
         const PL_ParamDesc* d = pl_params_find("humanizeFormantSpread");
         CHECK(d != NULL);
         CHECK(d && d->type == PL_PARAM_FLOAT);
-        CHECK(d && d->min == 0.0 && d->max == 12.0 && d->def == 0.0);
+        CHECK(d && d->min == 0.0 && d->max == 50.0 && d->def == 0.0);
         CHECK(d && d->step == 0.5);
         CHECK(d && d->automatable == 1);
         CHECK(d && strcmp(d->label, "Formant Spread") == 0);
         CHECK(pl_params_target(PL_PARAM_HUMANIZE_FORMANT_SPREAD)
+              == PL_TARGET_POLY_ENGINE);
+    }
+
+    /* WP-99c: universeller Attack-Retrigger (Index 80). */
+    {
+        const PL_ParamDesc* d = pl_params_find("humanizeRetriggerMs");
+        CHECK(d != NULL);
+        CHECK(d && d->type == PL_PARAM_FLOAT);
+        CHECK(d && d->min == 0.0 && d->max == 200.0 && d->def == 0.0);
+        CHECK(d && d->step == 5.0);
+        CHECK(d && d->automatable == 1);
+        CHECK(d && strcmp(d->label, "Attack Retrigger") == 0);
+        CHECK(d && strcmp(d->unit, "ms") == 0);
+        CHECK(d && strcmp(d->uiGroup, "Humanize") == 0);
+        CHECK(pl_params_index_of("humanizeRetriggerMs") == 80);
+        CHECK(pl_params_target(PL_PARAM_HUMANIZE_RETRIGGER_MS)
               == PL_TARGET_POLY_ENGINE);
     }
 
@@ -235,7 +255,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 80);
+    CHECK((int)PL_PARAM_COUNT == 81);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {

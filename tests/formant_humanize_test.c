@@ -459,6 +459,46 @@ static void test_fh2_lpc(void)
         pl_lpc_destroy(&l);
     }
 
+    /* WP-99c: extremer Humanize-Bereich (Formant Spread 45 % -> Skalen
+     * 0.6376/1.5683) muss im SpecWarp512-Pfad endlich und begrenzt bleiben. */
+    {
+        PL_Lpc* l = pl_lpc_create(1, FH_SR, blk);
+        float* res = (float*)calloc((size_t)blk, sizeof(float));
+        int b;
+        int finite = 1;
+        double peak = 0.0;
+        pl_lpc_set_delay(l, 197);
+        for (b = 0; b < 240; ++b) {
+            const float* pin[1];
+            float* pres[1];
+            float* pout[1];
+            int i;
+            const double sc = (b < 80) ? exp(-0.45)
+                            : (b < 160) ? (exp(-0.45) + (exp(0.45) - exp(-0.45))
+                                          * (double)(b - 80) / 80.0)
+                            : exp(0.45);
+            pl_lpc_set_formant_scale(l, sc);
+            pin[0] = in + (size_t)(b % (nBlocks - 1)) * (size_t)blk;
+            pres[0] = res;
+            pout[0] = sweep;
+            pl_lpc_analyze(l, (const float* const*)pin,
+                           (float* const*)pres, 1, blk);
+            pl_lpc_synthesize(l, (const float* const*)pres,
+                              (float* const*)pout, 1, blk);
+            for (i = 0; i < blk; ++i) {
+                if (!isfinite(sweep[i]))
+                    finite = 0;
+                if (fabs((double)sweep[i]) > peak)
+                    peak = fabs((double)sweep[i]);
+            }
+        }
+        printf("  INFO: Extreme-45%% peak=%.3f\n", peak);
+        check(finite && peak < 20.0, "FH2g",
+              "Formant Spread 45 % (0.6376..1.5683) endlich und begrenzt");
+        free(res);
+        pl_lpc_destroy(&l);
+    }
+
 done:
     free(in); free(a); free(b); free(c); free(d); free(sweep);
 }
@@ -483,6 +523,7 @@ static void poly_setup(PL_PolyEngine* e, int motor, int formantMode,
     hp.scoop = 0.0f;
     hp.dynamics = 0.0f;
     hp.formantSpreadPct = spread;
+    hp.retriggerMs = 0.0f;
     pl_poly_engine_set_humanize(e, &hp);
     pl_poly_engine_prepare(e, FH_SR, 1, maxBlock);
 }
@@ -518,13 +559,14 @@ static void test_fh3_poly_all_motors(void)
     float* base = (float*)calloc((size_t)n, sizeof(float));
     float* noSpread = (float*)calloc((size_t)n, sizeof(float));
     float* spread = (float*)calloc((size_t)n, sizeof(float));
+    float* extreme = (float*)calloc((size_t)n, sizeof(float));
     float* offSpread = (float*)calloc((size_t)n, sizeof(float));
     float* baseOff = (float*)calloc((size_t)n, sizeof(float));
     int m;
 
-    printf("FH3 - alle 5 Motoren (0 %% bit-identisch, 5 %% hoerbar, Off inert)\n");
+    printf("FH3 - alle 5 Motoren (0 %% bit-identisch, 5/45 %% hoerbar, Off inert)\n");
     if (in == NULL || base == NULL || noSpread == NULL || spread == NULL
-        || offSpread == NULL || baseOff == NULL) {
+        || extreme == NULL || offSpread == NULL || baseOff == NULL) {
         check(0, "FH3", "Allokation fehlgeschlagen");
         goto done;
     }
@@ -541,6 +583,8 @@ static void test_fh3_poly_all_motors(void)
                     in, nBlocks, blk, noSpread);
         poly_render(m, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE, 1.0f, 5.0f,
                     in, nBlocks, blk, spread);
+        poly_render(m, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE, 1.0f, 45.0f,
+                    in, nBlocks, blk, extreme);
         poly_render(m, SPARTA_PITCH_SHIFT_FORMANT_IGNORE, 0.0f, 0.0f,
                     in, nBlocks, blk, baseOff);
         poly_render(m, SPARTA_PITCH_SHIFT_FORMANT_IGNORE, 1.0f, 5.0f,
@@ -565,11 +609,30 @@ static void test_fh3_poly_all_motors(void)
                  sqrt(df / (double)n));
         check(fin && differs && df > 1.0e-6 * (en + 1.0e-12),
               "FH3c", msg);
+
+        /* WP-99c: Formant Spread 45 % bleibt endlich und begrenzt; die
+         * Voiced-Engines (insb. Vocoder und WSOLA) liefern weiterhin
+         * hoerbaren Unterschied zur Basis. */
+        fin = 1;
+        differs = 0;
+        {
+            double peak = 0.0;
+            for (i = 0; i < n; ++i) {
+                if (!isfinite(extreme[i]))
+                    fin = 0;
+                if (fabs((double)extreme[i]) > peak)
+                    peak = fabs((double)extreme[i]);
+                if (memcmp(&extreme[i], &base[i], sizeof(float)) != 0)
+                    differs = 1;
+            }
+            snprintf(msg, sizeof(msg), "Motor %d: 45 %% peak=%.3f", m, peak);
+            check(fin && differs && peak < 20.0, "FH3d", msg);
+        }
     }
 
 done:
-    free(in); free(base); free(noSpread); free(spread); free(offSpread);
-    free(baseOff);
+    free(in); free(base); free(noSpread); free(spread); free(extreme);
+    free(offSpread); free(baseOff);
 }
 
 /* ------------------------------------------------------------------ */

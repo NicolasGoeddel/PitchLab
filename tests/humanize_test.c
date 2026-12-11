@@ -33,6 +33,7 @@ static PL_HumanizeParams params(float amount, float timingMs, float detune,
     p.scoop = scoop;
     p.dynamics = dynamics;
     p.formantSpreadPct = formantSpreadPct;
+    p.retriggerMs = 0.0f;
     return p;
 }
 
@@ -515,6 +516,42 @@ static void test_hm8_16voice_equal_spread(void)
         CHECK(fabsf(sum) < 0.35f * 8.0f);
     }
 
+    /* WP-99c: 50 % Extrembereich. Die Exponentialkurve muss musikalisch
+     * symmetrisch bleiben (ca. 0.6065 .. 1.6487), endlich sein und die
+     * Praefix-Mittelwerte um 0 halten. */
+    {
+        float minFp = 1.0e9f, maxFp = -1.0e9f;
+        p.formantSpreadPct = 50.0f;
+        pl_humanize_set_params(h, &p);
+        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v)
+            pl_humanize_trigger_voice(h, v);
+        for (f = 0; f < 120; ++f)
+            pl_humanize_tick_frame(h, 128, 0xFFFFu);
+        pl_humanize_get_telemetry(h, NULL, NULL, fp);
+        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+            const float sc = pl_humanize_voice_formant_scale(h, v);
+            CHECK(isfinite(fp[v]));
+            CHECK(fabsf(fp[v]) <= 50.01f);
+            CHECK(isfinite(sc));
+            CHECK(sc >= 0.55f && sc <= 1.80f);
+            if (fabsf(fp[v]) > 0.5f)
+                CHECK(fabsf(sc - expf(fp[v] * 0.01f)) <= 1.0e-4f);
+            if (fp[v] < minFp) minFp = fp[v];
+            if (fp[v] > maxFp) maxFp = fp[v];
+        }
+        printf("  INFO: 50 %% fp range %.2f .. %.2f\n",
+               (double)minFp, (double)maxFp);
+        CHECK(minFp <= -30.0f && maxFp >= 30.0f);
+        for (pi = 0; pi < 4; ++pi) {
+            const int n = prefixes[pi];
+            float sum = 0.0f;
+            for (v = 0; v < n; ++v)
+                sum += fp[v];
+            sum /= (float)n;
+            CHECK(fabsf(sum) < 0.35f * 50.0f);
+        }
+    }
+
     pl_humanize_destroy(&h);
 }
 
@@ -548,6 +585,17 @@ static void test_hm9_bypass_and_free_convergence(void)
     CHECK(fp[1] > 0.0f);
     CHECK(pl_humanize_voice_formant_scale(h, 0) != 1.0f);
 
+    /* WP-99c: 50 % Free-Modus bleibt endlich und im Exponentialfenster. */
+    p.formantSpreadPct = 50.0f;
+    pl_humanize_set_params(h, &p);
+    for (f = 0; f < 150; ++f)
+        pl_humanize_tick_frame(h, 128, 0xFFFFu);
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+        const float sc = pl_humanize_voice_formant_scale(h, v);
+        CHECK(isfinite(sc));
+        CHECK(sc >= 0.55f && sc <= 1.80f);
+    }
+
     /* Zurueck auf 0 %: alles faehrt sauber auf exakt 1.0 zurueck. */
     p.formantSpreadPct = 0.0f;
     pl_humanize_set_params(h, &p);
@@ -576,7 +624,7 @@ static void test_hm10_determinism_and_nan(void)
 {
     PL_Humanize* a = pl_humanize_create();
     PL_Humanize* b = pl_humanize_create();
-    PL_HumanizeParams p = params(1.0f, 12.0f, 8.0f, 0.5f, 0.4f, 6.0f);
+    PL_HumanizeParams p = params(1.0f, 12.0f, 8.0f, 0.5f, 0.4f, 50.0f);
     float fa[PL_HUMANIZE_MAX_VOICES], fb[PL_HUMANIZE_MAX_VOICES];
     int f, v, mismatch = 0, finiteOk = 1;
 
@@ -611,13 +659,21 @@ static void test_hm10_determinism_and_nan(void)
     }
     CHECK(mismatch == 0);
 
-    /* Extreme / nicht-finite Eingaben bleiben endlich und begrenzt. */
+    /* WP-99c: 0 % bleibt exakt 1.0, auch nach dem 50-%-Lauf. */
+    p.formantSpreadPct = 0.0f;
+    pl_humanize_set_params(a, &p);
+    for (f = 0; f < 150; ++f)
+        pl_humanize_tick_frame(a, 128, 0xFFFFu);
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v)
+        CHECK(pl_humanize_voice_formant_scale(a, v) == 1.0f);
+
+    /* Extreme / nicht-finite Eingaben bleiben endlich und im 50-%-Fenster. */
     p.formantSpreadPct = NAN;
     pl_humanize_set_params(a, &p);
     pl_humanize_tick_frame(a, 128, 0xFFFFu);
     for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
         const float sc = pl_humanize_voice_formant_scale(a, v);
-        if (!isfinite(sc) || sc < 0.85f || sc > 1.15f)
+        if (!isfinite(sc) || sc < 0.55f || sc > 1.80f)
             finiteOk = 0;
     }
     p.formantSpreadPct = INFINITY;
@@ -625,7 +681,7 @@ static void test_hm10_determinism_and_nan(void)
     pl_humanize_tick_frame(a, 128, 0xFFFFu);
     for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
         const float sc = pl_humanize_voice_formant_scale(a, v);
-        if (!isfinite(sc) || sc < 0.85f || sc > 1.15f)
+        if (!isfinite(sc) || sc < 0.55f || sc > 1.80f)
             finiteOk = 0;
     }
     CHECK(finiteOk);

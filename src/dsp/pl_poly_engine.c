@@ -183,8 +183,9 @@ struct PL_PolyEngine {
     int   harmonyPanActive;
     float harmonyPan[PL_MAX_VOICES];
 
-    /* WP-82: Voice-Humanizing. Die Instanz allokiert nur in create/prepare;
-     * der Audio-Thread liest die atomaren Param-Spiegel einmal pro Block. */
+    /* WP-82/WP-99c: Voice-Humanizing. Die Instanz allokiert nur in
+     * create/prepare; der Audio-Thread liest die atomaren Param-Spiegel
+     * einmal pro Block. */
     PL_Humanize* humanize;
     PL_ATOMIC_FLOAT humAmount;
     PL_ATOMIC_FLOAT humTimingMs;
@@ -192,6 +193,11 @@ struct PL_PolyEngine {
     PL_ATOMIC_FLOAT humScoop;
     PL_ATOMIC_FLOAT humDynamics;
     PL_ATOMIC_FLOAT humFormantSpreadPct;
+    PL_ATOMIC_FLOAT humRetriggerMs;
+    /* WP-99c: nur Audio-Thread; misst die stimmlose Pause fuer den
+     * universellen Attack-Retrigger (0 ms = Off). */
+    float humUnvoicedMs;
+    int   humWasVoiced;
     /* Onset-Erkennung fuer den Harmonizer (nur Audio-Thread). */
     int   humPrevHarmonyNote[PL_MAX_VOICES];
     int   humPrevHarmonyActive[PL_MAX_VOICES];
@@ -891,14 +897,17 @@ PL_PolyEngine* pl_poly_engine_create(void)
             eng->humPrevHarmonyActive[v] = 0;
         }
     }
-    /* WP-82: Defaults exakt aus dem Parameter-Deskriptor (amount = 0 haelt
-     * den Audio-Pfad bit-identisch). */
+    /* WP-82/WP-99c: Defaults exakt aus dem Parameter-Deskriptor (amount = 0
+     * haelt den Audio-Pfad bit-identisch; Retrigger 0 ms = Off). */
     PL_ATOMIC_STORE_RLX(&eng->humAmount, 0.0f);
     PL_ATOMIC_STORE_RLX(&eng->humTimingMs, 12.0f);
     PL_ATOMIC_STORE_RLX(&eng->humDetuneCents, 10.0f);
     PL_ATOMIC_STORE_RLX(&eng->humScoop, 0.35f);
     PL_ATOMIC_STORE_RLX(&eng->humDynamics, 0.30f);
     PL_ATOMIC_STORE_RLX(&eng->humFormantSpreadPct, 0.0f);
+    PL_ATOMIC_STORE_RLX(&eng->humRetriggerMs, 0.0f);
+    eng->humUnvoicedMs = 0.0f;
+    eng->humWasVoiced = 0;
     PL_ATOMIC_STORE_RLX(&eng->refMode, PL_POLY_REF_FOLLOW_INPUT);
     PL_ATOMIC_STORE_RLX(&eng->uiBbHarmRms, 0.0f);
     PL_ATOMIC_STORE_RLX(&eng->uiBbPercRms, 0.0f);
@@ -1107,6 +1116,9 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     pl_voice_pool_reset(eng->pool);
     if (eng->humanize != NULL)
         pl_humanize_reset(eng->humanize);
+    /* WP-99c: Retrigger-Pausenmessung bei jedem Audio-Neustart zuruecksetzen. */
+    eng->humUnvoicedMs = 0.0f;
+    eng->humWasVoiced = 0;
     {
         int v;
         for (v = 0; v < PL_MAX_VOICES; ++v) {
@@ -1621,7 +1633,7 @@ void pl_poly_engine_clear_harmony_voices(PL_PolyEngine* eng)
     }
 }
 
-/* --- WP-82: Voice-Humanizing ---------------------------------------------- */
+/* --- WP-82/WP-99c: Voice-Humanizing --------------------------------------- */
 
 void pl_poly_engine_set_humanize(PL_PolyEngine* eng,
                                  const PL_HumanizeParams* p)
@@ -1635,6 +1647,7 @@ void pl_poly_engine_set_humanize(PL_PolyEngine* eng,
         PL_ATOMIC_STORE_RLX(&eng->humScoop, 0.0f);
         PL_ATOMIC_STORE_RLX(&eng->humDynamics, 0.0f);
         PL_ATOMIC_STORE_RLX(&eng->humFormantSpreadPct, 0.0f);
+        PL_ATOMIC_STORE_RLX(&eng->humRetriggerMs, 0.0f);
         return;
     }
     PL_ATOMIC_STORE_RLX(&eng->humAmount, p->amount);
@@ -1643,6 +1656,7 @@ void pl_poly_engine_set_humanize(PL_PolyEngine* eng,
     PL_ATOMIC_STORE_RLX(&eng->humScoop, p->scoop);
     PL_ATOMIC_STORE_RLX(&eng->humDynamics, p->dynamics);
     PL_ATOMIC_STORE_RLX(&eng->humFormantSpreadPct, p->formantSpreadPct);
+    PL_ATOMIC_STORE_RLX(&eng->humRetriggerMs, p->retriggerMs);
 }
 
 void pl_poly_engine_get_humanize_telemetry(const PL_PolyEngine* eng,
@@ -2137,8 +2151,46 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
         hp.dynamics    = PL_ATOMIC_LOAD_RLX(&eng->humDynamics);
         hp.formantSpreadPct =
             PL_ATOMIC_LOAD_RLX(&eng->humFormantSpreadPct);
+        hp.retriggerMs = PL_ATOMIC_LOAD_RLX(&eng->humRetriggerMs);
         pl_humanize_set_params(eng->humanize, &hp);
         humActive = (hp.amount > 1.0e-6f) ? 1 : 0;
+        /* WP-99c: Universal Attack Retrigger. `eng->detVoiced` laeuft in allen
+         * sieben Pitch-Modi bereits mit 0 ms Extra-Latenz. Nach einer
+         * stimmlosen Pause >= retriggerMs loest der naechste stimmhafte Block
+         * fuer alle aktiven Stimmen einen frischen Onset-Scoop, Drift,
+         * Formant-Jitter und Timing-Crossfade aus - VOR dem Tick, damit die
+         * Modulation ab Sample 0 des Attacks wirkt. 0 ms = exakter Bypass. */
+        {
+            const float retrigMs =
+                PL_ATOMIC_LOAD_RLX(&eng->humRetriggerMs);
+            if (humActive && retrigMs > 0.5f && eng->sampleRate > 0.0
+                && nSamples > 0) {
+                const float blkMs = (float)((double)nSamples * 1000.0
+                                            / eng->sampleRate);
+                const int voicedNow = (eng->detVoiced != 0) ? 1 : 0;
+                if (!voicedNow) {
+                    eng->humUnvoicedMs += blkMs;
+                    if (eng->humUnvoicedMs > 1000.0f)
+                        eng->humUnvoicedMs = 1000.0f;
+                } else {
+                    if (!eng->humWasVoiced
+                        && eng->humUnvoicedMs >= retrigMs) {
+                        int hv;
+                        for (hv = 0;
+                             hv < nV && hv < PL_HUMANIZE_MAX_VOICES; ++hv) {
+                            if (pl_voice_pool_voice_needs_process(eng->pool,
+                                                                  hv))
+                                pl_humanize_trigger_voice(eng->humanize, hv);
+                        }
+                    }
+                    eng->humUnvoicedMs = 0.0f;
+                }
+                eng->humWasVoiced = voicedNow;
+            } else {
+                eng->humUnvoicedMs = 0.0f;
+                eng->humWasVoiced = (eng->detVoiced != 0) ? 1 : 0;
+            }
+        }
         if (humActive) {
             uint16_t mask = 0u;
             for (v = 0; v < nV && v < PL_HUMANIZE_MAX_VOICES; ++v) {

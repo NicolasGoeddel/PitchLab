@@ -71,7 +71,7 @@ refDetectionProfile	choice	0	1	0	1	0	DETECTOR	Vocal, Bass
 refPitchMinHz	float	20	500	25	1	0	DETECTOR	-
 refPitchMaxHz	float	500	4000	1200	1	0	DETECTOR	-
 refLevelGateDb	float	-66	-20	-66	0.5	1	DETECTOR	-
-humanizeFormantSpread	float	0	12	0	0.5	1	POLY_ENGINE	-
+humanizeFormantSpread	float	0	50	0	0.5	1	POLY_ENGINE	-
 stackSlot1	int	-25	24	0	1	1	POLY_ENGINE	-
 stackSlot2	int	-25	24	-25	1	1	POLY_ENGINE	-
 stackSlot3	int	-25	24	-25	1	1	POLY_ENGINE	-
@@ -81,3 +81,4 @@ stackSlot6	int	-25	24	-25	1	1	POLY_ENGINE	-
 stackSlot7	int	-25	24	-25	1	1	POLY_ENGINE	-
 stackSlot8	int	-25	24	-25	1	1	POLY_ENGINE	-
 stackFill	bool	0	1	1	1	1	POLY_ENGINE	-
+humanizeRetriggerMs	float	0	200	0	5	1	POLY_ENGINE	-
