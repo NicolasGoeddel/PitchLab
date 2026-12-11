@@ -226,6 +226,8 @@ struct PL_Instance {
     _Atomic float uiVoiceHumCents[PL_HUMANIZE_MAX_VOICES];
     _Atomic float uiVoiceHumDelayMs[PL_HUMANIZE_MAX_VOICES];
     _Atomic float uiVoiceHumFormantPct[PL_HUMANIZE_MAX_VOICES];
+    /* WP-99d: Voice-Dynamics-Gain (1.0 = neutral). */
+    _Atomic float uiVoiceHumGain[PL_HUMANIZE_MAX_VOICES];
     /* WP-81a: Skalen-/Rollen-Telemetrie. */
     _Atomic int   uiHarmonyMask;
     _Atomic int   uiHarmonyRoot;
@@ -1267,6 +1269,7 @@ PL_Instance* pl_instance_create(void)
         atomic_init(&s->uiVoiceHumCents[i], 0.0f);
         atomic_init(&s->uiVoiceHumDelayMs[i], 0.0f);
         atomic_init(&s->uiVoiceHumFormantPct[i], 0.0f);
+        atomic_init(&s->uiVoiceHumGain[i], 1.0f);
     }
     atomic_init(&s->uiHarmonyMask, 0);
     atomic_init(&s->uiHarmonyRoot, 0);
@@ -1620,6 +1623,8 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
             atomic_store_explicit(&s->uiVoiceHumDelayMs[v], 0.0f,
                                   memory_order_relaxed);
             atomic_store_explicit(&s->uiVoiceHumFormantPct[v], 0.0f,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&s->uiVoiceHumGain[v], 1.0f,
                                   memory_order_relaxed);
         }
     }
@@ -3436,13 +3441,14 @@ int pl_instance_process(PL_Instance* s,
             atomic_store_explicit(&s->uiVoiceFactor[v],
                 pl_poly_swap_voice_factor(s->polySwap, v), memory_order_relaxed);
         }
-        /* WP-82: Humanize-Telemetrie je Stimme (reine Anzeige). */
+        /* WP-82/WP-99d: Humanize-Telemetrie je Stimme (reine Anzeige). */
         {
             float humCents[PL_HUMANIZE_MAX_VOICES];
             float humDelay[PL_HUMANIZE_MAX_VOICES];
             float humFormant[PL_HUMANIZE_MAX_VOICES];
+            float humGain[PL_HUMANIZE_MAX_VOICES];
             pl_poly_swap_get_humanize_telemetry(s->polySwap, humCents, humDelay,
-                                                humFormant);
+                                                humFormant, humGain);
             for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
                 atomic_store_explicit(&s->uiVoiceHumCents[v], humCents[v],
                                       memory_order_relaxed);
@@ -3450,6 +3456,8 @@ int pl_instance_process(PL_Instance* s,
                                       memory_order_relaxed);
                 atomic_store_explicit(&s->uiVoiceHumFormantPct[v],
                                       humFormant[v], memory_order_relaxed);
+                atomic_store_explicit(&s->uiVoiceHumGain[v], humGain[v],
+                                      memory_order_relaxed);
             }
         }
         /* WP-DPF-UI: X-Ray-Telemetrie (nur Anzeige). */
@@ -3484,6 +3492,8 @@ int pl_instance_process(PL_Instance* s,
             atomic_store_explicit(&s->uiVoiceHumDelayMs[hv], 0.0f,
                                   memory_order_relaxed);
             atomic_store_explicit(&s->uiVoiceHumFormantPct[hv], 0.0f,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&s->uiVoiceHumGain[hv], 1.0f,
                                   memory_order_relaxed);
         }
     }
@@ -3794,6 +3804,8 @@ void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
             &s->uiVoiceHumDelayMs[v], memory_order_relaxed);
         out->voiceHumFormantPct[v] = atomic_load_explicit(
             &s->uiVoiceHumFormantPct[v], memory_order_relaxed);
+        out->voiceHumGain[v] = atomic_load_explicit(
+            &s->uiVoiceHumGain[v], memory_order_relaxed);
     }
     out->bbHarmRms         = atomic_load_explicit(&s->uiBbHarmRms, memory_order_relaxed);
     out->bbPercRms         = atomic_load_explicit(&s->uiBbPercRms, memory_order_relaxed);

@@ -1917,11 +1917,12 @@ void testDpf13VoiceHumanizing()
     {
         if (uiBypass.voiceHumDelayMs[v] != 0.0f
             || uiBypass.voiceHumCents[v] != 0.0f
-            || uiBypass.voiceHumFormantPct[v] != 0.0f)
+            || uiBypass.voiceHumFormantPct[v] != 0.0f
+            || uiBypass.voiceHumGain[v] != 1.0f)
             bypassTelemetryZero = false;
     }
     check(bypassTelemetryZero,
-          "Humanize 0 %: voiceHumCents/DelayMs/FormantPct exakt 0 (Bypass)");
+          "Humanize 0 %: voiceHumCents/DelayMs/FormantPct/Gain Bypass");
 
     /* WP-98: Formant-Spread-Telemetrie auf aktiven Stimmen. */
     int formantVoices = 0;
@@ -1938,7 +1939,7 @@ void testDpf13VoiceHumanizing()
     check(jumpSpread < 0.25f,
           "Formant Spread: klickfreier Ausgang (max. Sample-Sprung)");
 
-    int active = 0, delayVoices = 0, centVoices = 0;
+    int active = 0, delayVoices = 0, centVoices = 0, gainVoices = 0;
     for (int v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v)
     {
         const int state = uiHuman.voiceState[v];
@@ -1949,15 +1950,19 @@ void testDpf13VoiceHumanizing()
             ++delayVoices;
         if (std::fabs(uiHuman.voiceHumCents[v]) > 0.01f)
             ++centVoices;
+        if (std::fabs(uiHuman.voiceHumGain[v] - 1.0f) > 0.005f)
+            ++gainVoices;
     }
     std::printf("  INFO: active=%d delayVoices=%d centVoices=%d "
-                "maxJump=%.5f\n", active, delayVoices, centVoices,
-                static_cast<double>(jumpHuman));
+                "gainVoices=%d maxJump=%.5f\n", active, delayVoices,
+                centVoices, gainVoices, static_cast<double>(jumpHuman));
     check(active >= 2, "mindestens 2 klingende Stimmen (DPF13)");
     check(delayVoices >= 2,
           "Mikro-Timing-Telemetrie auf mehreren Stimmen ungleich 0");
     check(centVoices >= 2,
           "Drift-/Scoop-Telemetrie auf mehreren Stimmen ungleich 0");
+    check(gainVoices >= 2,
+          "Voice-Dynamics-Gain-Telemetrie auf mehreren Stimmen ungleich 1");
 
     double diffSq = 0.0;
     bool finite = true;

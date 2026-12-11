@@ -28,6 +28,17 @@ struct PL_HumanizeVoice {
     float tapCurSamp;
     float tapFade;
 
+    /* WP-99d: klickfreier Delay-Warmup + Live-Timing.
+     * timingFrac ist der deterministische Stimmen-Slot (0..1),
+     * pendingTargetSamp das gewuenschte Delay in Samples. delayFill zaehlt
+     * die zusammenhaengend geschriebenen Live-Samples im delayBuf, damit
+     * erst bei ausreichender Historie eingeblendet wird. wasActive trennt
+     * den kalten 0-%-Bypass vom warmen Humanize-Pfad. */
+    float timingFrac;
+    float pendingTargetSamp;
+    int   delayFill;
+    int   wasActive;
+
     /* Organisches Detune. */
     float staticNorm;
     float staticCents;
@@ -120,6 +131,27 @@ static float hum_effective_delay_samp(const PL_HumanizeVoice* v)
     return v->tapOldSamp + (v->tapCurSamp - v->tapOldSamp) * f;
 }
 
+/* WP-99d: deterministischer Stimmen-Slot ohne Jitter (Startwert fuer
+ * kontinuierliche Free-/Unison-Stimmen ohne Note-On). */
+static float hum_default_timing_frac(int voice)
+{
+    const float base = (float)(((voice * 5 + 1) % PL_HUMANIZE_MAX_VOICES))
+                     / (float)(PL_HUMANIZE_MAX_VOICES - 1);
+    float frac = 0.70f * base;
+    if (voice == 0)
+        frac *= 0.5f;
+    return hum_clampf(frac, 0.0f, 1.0f);
+}
+
+static float hum_timing_target_samp(const PL_Humanize* h,
+                                    const PL_HumanizeVoice* v,
+                                    float timingMs)
+{
+    float samp = timingMs * v->timingFrac * (float)h->sampleRate * 0.001f;
+    const float cap = (v->delayCap > 3) ? (float)(v->delayCap - 3) : 0.0f;
+    return hum_clampf(samp, 0.0f, cap);
+}
+
 /* --- Lifecycle ------------------------------------------------------------ */
 
 PL_Humanize* pl_humanize_create(void)
@@ -144,6 +176,10 @@ PL_Humanize* pl_humanize_create(void)
         h->v[v].formantNorm     = 0.75f * kFormantBase16[v];
         h->v[v].formantPctCur   = 0.0f;
         h->v[v].lastFormantPct  = 0.0f;
+        h->v[v].timingFrac      = hum_default_timing_frac(v);
+        h->v[v].pendingTargetSamp = 0.0f;
+        h->v[v].delayFill       = 0;
+        h->v[v].wasActive       = 0;
     }
     return h;
 }
@@ -232,6 +268,10 @@ void pl_humanize_reset(PL_Humanize* h)
         hv->lastFormantPct = 0.0f;
         hv->lastTotalCents = 0.0f;
         hv->lastDelayMs    = 0.0f;
+        hv->timingFrac     = hum_default_timing_frac(v);
+        hv->pendingTargetSamp = 0.0f;
+        hv->delayFill      = 0;
+        hv->wasActive      = 0;
     }
 }
 
@@ -268,9 +308,12 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
 
     if (amount <= 1.0e-6f) {
         /* Bypass: sauberer, neutraler Zustand (kein Crossfade noetig). */
-        v->tapOldSamp     = 0.0f;
-        v->tapCurSamp     = 0.0f;
-        v->tapFade        = 1.0f;
+        v->tapOldSamp        = 0.0f;
+        v->tapCurSamp        = 0.0f;
+        v->tapFade           = 1.0f;
+        v->pendingTargetSamp = 0.0f;
+        v->delayFill         = 0;
+        v->wasActive         = 0;
         v->staticNorm     = 0.0f;
         v->staticCents    = 0.0f;
         v->driftSlow      = 0.0f;
@@ -288,6 +331,20 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
         return;
     }
 
+    /* WP-99d: kalter Start bei 0 Samples (roher Knoten). Der Delay-Puffer
+     * fuellt sich im Sample-Pfad; erst bei ausreichender Historie blendet
+     * der 25-ms-Crossfade auf das Ziel-Delay ein. Ein Re-Trigger klingender
+     * Stimmen nutzt die bereits warme Historie. */
+    if (!v->wasActive) {
+        v->wasActive         = 1;
+        v->delayFill         = 0;
+        v->tapOldSamp        = 0.0f;
+        v->tapCurSamp        = 0.0f;
+        v->tapFade           = 1.0f;
+        v->pendingTargetSamp = 0.0f;
+        v->lastDelayMs       = 0.0f;
+    }
+
     /* Mikro-Timing: deterministisch gestaffelter Basis-Slot plus leichter
      * Onset-Jitter. Stimme 0 (Bass/Lead) bleibt halb so weit -> punchy. */
     {
@@ -295,18 +352,22 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
                          / (float)(PL_HUMANIZE_MAX_VOICES - 1);
         float frac = 0.70f * base + 0.30f * hum_rng_unit(v);
         float targetSamp;
-        float oldEff;
 
         if (voice == 0)
             frac *= 0.5f;
         frac = hum_clampf(frac, 0.0f, 1.0f);
-        targetSamp = timing * frac * (float)h->sampleRate * 0.001f;
+        v->timingFrac = frac;
+        targetSamp = hum_timing_target_samp(h, v, timing);
+        v->pendingTargetSamp = targetSamp;
 
-        oldEff = hum_effective_delay_samp(v);
-        v->tapOldSamp = oldEff;
-        v->tapCurSamp = targetSamp;
-        v->tapFade = 0.0f;
-        v->lastDelayMs = targetSamp * 1000.0f / (float)h->sampleRate;
+        if (v->delayFill >= (int)ceilf(targetSamp) + 2
+            && fabsf(targetSamp - v->tapCurSamp) > 0.5f) {
+            v->tapOldSamp = hum_effective_delay_samp(v);
+            v->tapCurSamp = targetSamp;
+            v->tapFade    = 0.0f;
+        }
+        v->lastDelayMs = hum_effective_delay_samp(v) * 1000.0f
+                       / (float)h->sampleRate;
     }
 
     /* WP-98: Formant-Spreizung fuer ALLE Stimmen gleich behandeln.
@@ -330,15 +391,18 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
         v->staticCents = detune * v->staticNorm;
     }
 
-    /* Onset-Scoop: Start bei -15..-55 ct (x effScoop), Einschwingzeit
-     * 45..95 ms mit leichtem Ueberschwinger (zeta < 1). */
+    /* WP-99d: ausdrucksstarker Onset-Scoop. Die progressive Kurve
+     * scoop * (0.35 + 0.65 * scoop) haelt mittlere Einstellungen natuerlich
+     * (~35 % bleibt ein dezenter Vokal-Scoop), waehrend 100 % bis zu zwei
+     * Halbtoene nach unten greift. Einschwingzeit 70..180 ms. */
     if (scoop > 0.0f) {
-        const float depth = hum_clampf((15.0f + 40.0f * hum_rng_unit(v)) * scoop,
-                                       0.0f, 65.0f);
-        const float settle = 0.045f + 0.050f * hum_rng_unit(v);
+        const float scCurve = scoop * (0.35f + 0.65f * scoop);
+        const float depth = hum_clampf(
+            (50.0f + 150.0f * hum_rng_unit(v)) * scCurve, 0.0f, 210.0f);
+        const float settle = 0.070f + 0.110f * hum_rng_unit(v);
         v->scoopPos    = -depth;
         v->scoopVel    = 0.0f;
-        v->scoopZeta   = 0.68f + 0.14f * hum_rng_unit(v);
+        v->scoopZeta   = 0.66f + 0.16f * hum_rng_unit(v);
         v->scoopOmega  = 4.0f / (v->scoopZeta * settle);
         v->scoopActive = (depth > 0.05f) ? 1 : 0;
     } else {
@@ -362,7 +426,7 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
 
 void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint16_t activeMask)
 {
-    float amount, detune, dyn, fSpread;
+    float amount, detune, dyn, fSpread, timing;
     float dt;
     float cSlow, cMed, cGain;
     float normSlow = 0.0f, normMed = 0.0f;
@@ -372,6 +436,7 @@ void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint16_t activeMask)
         return;
 
     amount = hum_amount(h);
+    timing = hum_clampf(h->params.timingMs, 0.0f, 30.0f) * amount;
     detune = hum_clampf(h->params.detuneCents, 0.0f, 30.0f) * amount;
     dyn    = hum_clampf(h->params.dynamics, 0.0f, 1.0f) * amount;
     fSpread = hum_clampf(h->params.formantSpreadPct, 0.0f, 50.0f) * amount;
@@ -379,6 +444,12 @@ void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint16_t activeMask)
     if (amount <= 1.0e-6f) {
         for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
             PL_HumanizeVoice* hv = &h->v[v];
+            hv->tapOldSamp        = 0.0f;
+            hv->tapCurSamp        = 0.0f;
+            hv->tapFade           = 1.0f;
+            hv->pendingTargetSamp = 0.0f;
+            hv->delayFill         = 0;
+            hv->wasActive         = 0;
             hv->staticNorm     = 0.0f;
             hv->staticCents    = 0.0f;
             hv->driftSlow      = 0.0f;
@@ -419,10 +490,45 @@ void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint16_t activeMask)
         float drift;
 
         if ((activeMask & (uint16_t)(1u << v)) == 0u) {
+            hv->tapOldSamp        = 0.0f;
+            hv->tapCurSamp        = 0.0f;
+            hv->tapFade           = 1.0f;
+            hv->pendingTargetSamp = 0.0f;
+            hv->delayFill         = 0;
+            hv->wasActive         = 0;
             hv->lastTotalCents = 0.0f;
             hv->lastDelayMs = 0.0f;
             hv->lastFormantPct = 0.0f;
             continue;
+        }
+
+        /* WP-99d: kalter Start bei 0 Samples und Live-Timing.
+         * Der Puffer fuellt sich im Sample-Pfad; der Crossfade startet erst
+         * bei ausreichender Historie. Wird `Timing Spread` live auf 0 ms
+         * gezogen, blendet das Delay sofort und klickfrei auf 0 zurueck. */
+        if (!hv->wasActive) {
+            hv->wasActive = 1;
+            hv->delayFill = 0;
+            hv->tapOldSamp = 0.0f;
+            hv->tapCurSamp = 0.0f;
+            hv->tapFade = 1.0f;
+            hv->pendingTargetSamp = 0.0f;
+            hv->lastDelayMs = 0.0f;
+        }
+        {
+            const float targetSamp = hum_timing_target_samp(h, hv, timing);
+            hv->pendingTargetSamp = targetSamp;
+            if (timing <= 1.0e-4f && hv->tapCurSamp > 0.0f) {
+                hv->tapOldSamp = hum_effective_delay_samp(hv);
+                hv->tapCurSamp = 0.0f;
+                hv->tapFade = 0.0f;
+            } else if (hv->delayFill >= (int)ceilf(targetSamp) + 2
+                       && fabsf(targetSamp - hv->tapCurSamp) > 0.5f
+                       && hv->tapFade >= 0.999f) {
+                hv->tapOldSamp = hum_effective_delay_samp(hv);
+                hv->tapCurSamp = targetSamp;
+                hv->tapFade = 0.0f;
+            }
         }
 
         /* WP-98: Formant-Spreizung mit 30-ms-Glaettung. Bei 0 % sauber auf
@@ -479,7 +585,8 @@ void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint16_t activeMask)
                     hv->scoopVel = 0.0f;
                     hv->scoopActive = 0;
                 } else {
-                    hv->scoopPos = hum_clampf(hv->scoopPos, -90.0f, 30.0f);
+                    /* WP-99d: Sicherheitsfenster fuer den tieferen Scoop. */
+                    hv->scoopPos = hum_clampf(hv->scoopPos, -240.0f, 50.0f);
                     if (fabsf(hv->scoopPos) < 0.05f
                         && fabsf(hv->scoopVel) < 1.0f) {
                         hv->scoopPos = 0.0f;
@@ -505,7 +612,7 @@ void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint16_t activeMask)
             hv->gainCur = 1.0f;
 
         hv->lastTotalCents = hv->staticCents + drift + hv->scoopPos;
-        hv->lastTotalCents = hum_clampf(hv->lastTotalCents, -250.0f, 250.0f);
+        hv->lastTotalCents = hum_clampf(hv->lastTotalCents, -350.0f, 350.0f);
         if (!isfinite(hv->lastTotalCents))
             hv->lastTotalCents = 0.0f;
 
@@ -596,8 +703,6 @@ float pl_humanize_process_sample(PL_Humanize* h, int voice, float raw)
         return raw;
     if (hum_amount(h) <= 1.0e-6f)
         return raw;
-    if (hum_clampf(h->params.timingMs, 0.0f, 30.0f) <= 1.0e-4f)
-        return raw;
 
     v = &h->v[voice];
     if (v->delayBuf == NULL || v->delayCap <= 1)
@@ -607,8 +712,32 @@ float pl_humanize_process_sample(PL_Humanize* h, int voice, float raw)
     if (fabsf(raw) < PL_HUM_DENORMAL_EPS)
         raw = 0.0f;
 
+    /* WP-99d: kalter Start bei Delay 0 (roher Knoten). Auch bei Timing = 0
+     * bleibt der Puffer warm, damit ein spaeterer Live-Sweep klickfrei
+     * einblenden kann. */
+    if (!v->wasActive) {
+        v->wasActive         = 1;
+        v->delayFill         = 0;
+        v->tapOldSamp        = 0.0f;
+        v->tapCurSamp        = 0.0f;
+        v->tapFade           = 1.0f;
+        v->pendingTargetSamp = 0.0f;
+    }
+
     /* Rohwert zuerst schreiben, damit Delay 0 den aktuellen Wert liest. */
     v->delayBuf[v->writePos] = raw;
+    if (v->delayFill < v->delayCap)
+        v->delayFill++;
+
+    /* Sobald genug zusammenhaengende Live-Historie vorhanden ist, startet
+     * der 25-ms-Crossfade vom aktuellen (0) auf das gewuenschte Delay. */
+    if (v->tapFade >= 1.0f
+        && fabsf(v->pendingTargetSamp - v->tapCurSamp) > 0.5f
+        && v->delayFill >= (int)ceilf(v->pendingTargetSamp) + 2) {
+        v->tapOldSamp = v->tapCurSamp;
+        v->tapCurSamp = v->pendingTargetSamp;
+        v->tapFade    = 0.0f;
+    }
 
     oldS = hum_read_delay(v, v->tapOldSamp);
     curS = hum_read_delay(v, v->tapCurSamp);
@@ -633,7 +762,8 @@ float pl_humanize_process_sample(PL_Humanize* h, int voice, float raw)
 }
 
 void pl_humanize_get_telemetry(const PL_Humanize* h, float* outCents,
-                               float* outDelayMs, float* outFormantPct)
+                               float* outDelayMs, float* outFormantPct,
+                               float* outGain)
 {
     int v;
     const int bypass = (h == NULL || hum_amount(h) <= 1.0e-6f);
@@ -645,6 +775,8 @@ void pl_humanize_get_telemetry(const PL_Humanize* h, float* outCents,
                 outDelayMs[v] = 0.0f;
             if (outFormantPct != NULL)
                 outFormantPct[v] = 0.0f;
+            if (outGain != NULL)
+                outGain[v] = 1.0f;
             continue;
         }
         if (outCents != NULL)
@@ -656,6 +788,10 @@ void pl_humanize_get_telemetry(const PL_Humanize* h, float* outCents,
         if (outFormantPct != NULL)
             outFormantPct[v] = isfinite(h->v[v].lastFormantPct)
                                  ? h->v[v].lastFormantPct : 0.0f;
+        if (outGain != NULL) {
+            const float g = h->v[v].gainCur;
+            outGain[v] = (isfinite(g) && g > 0.5f && g < 1.5f) ? g : 1.0f;
+        }
     }
 }
 

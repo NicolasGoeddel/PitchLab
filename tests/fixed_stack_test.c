@@ -863,11 +863,11 @@ static void test_fs5(void)
              (double)maxDiff, (double)scoopPeak, (double)maxAbs);
     check("FS5a", maxDiff < 0.5f,
           "Glide 0/200/1000 ms: Modulation identisch (Glide daempft nicht)");
-    /* Die 1x-Scoop-Tiefe (15..55 ct) plus statische Onset-Intonation
-     * (max. ~10 ct) ergibt bis ~66 ct. Ein 2x-Fehler laege bei >110 ct;
-     * die Obergrenze 75 trennt beide Faelle eindeutig. */
-    check("FS5b", scoopPeak >= 15.0f && scoopPeak <= 75.0f
-                  && maxAbs <= 75.0f,
+    /* WP-99d: 1x-Scoop bis -200 ct plus statische Onset-Intonation
+     * (max. ~10 ct) ergibt bis ~210 ct. Die Obergrenze 260 trennt den
+     * korrekten 1x-Pfad von einem 2x-Fehler (>400 ct) eindeutig. */
+    check("FS5b", scoopPeak >= 15.0f && scoopPeak <= 230.0f
+                  && maxAbs <= 260.0f,
           det);
     if (maxDiff >= 0.5f)
         printf("        %s\n", det);
@@ -898,10 +898,12 @@ static void test_fs5(void)
                  "Drift max=%.1f ct",
                  (double)firstCents, (double)midCents, (double)endCents,
                  (double)maxMod);
-        check("FS5c", fabsf(firstCents) < 150.0f
+        /* WP-99d: Der tiefere Onset-Scoop darf den Start nach unten ziehen
+         * und die Drift-Spanne vergroessern; die Glide-Ziele bleiben gleich. */
+        check("FS5c", fabsf(firstCents) < 260.0f
                       && midCents > 300.0f && midCents < 560.0f
                       && endCents > 600.0f && endCents < 780.0f
-                      && maxMod > 3.0f && maxMod < 100.0f,
+                      && maxMod > 3.0f && maxMod < 260.0f,
               det);
     }
 }
@@ -1103,7 +1105,7 @@ static void fs7_pump(PL_PolyEngine* e, int blocks, int unvoiced,
     }
     if (outCents != NULL) {
         float cents[PL_HUMANIZE_MAX_VOICES];
-        pl_poly_engine_get_humanize_telemetry(e, cents, NULL, NULL);
+        pl_poly_engine_get_humanize_telemetry(e, cents, NULL, NULL, NULL);
         for (v = 0; v < nVoices; ++v) {
             const int idx = voices[v];
             outCents[v] = (idx >= 0 && idx < PL_HUMANIZE_MAX_VOICES)

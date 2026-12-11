@@ -1662,7 +1662,8 @@ void pl_poly_engine_set_humanize(PL_PolyEngine* eng,
 void pl_poly_engine_get_humanize_telemetry(const PL_PolyEngine* eng,
                                            float* outCents8,
                                            float* outDelayMs8,
-                                           float* outFormantPct)
+                                           float* outFormantPct,
+                                           float* outGain)
 {
     if (eng == NULL || eng->humanize == NULL) {
         int v;
@@ -1673,11 +1674,13 @@ void pl_poly_engine_get_humanize_telemetry(const PL_PolyEngine* eng,
                 outDelayMs8[v] = 0.0f;
             if (outFormantPct != NULL)
                 outFormantPct[v] = 0.0f;
+            if (outGain != NULL)
+                outGain[v] = 1.0f;
         }
         return;
     }
     pl_humanize_get_telemetry(eng->humanize, outCents8, outDelayMs8,
-                              outFormantPct);
+                              outFormantPct, outGain);
 }
 
 void pl_poly_engine_set_harmony_pans(PL_PolyEngine* eng, int nVoices,

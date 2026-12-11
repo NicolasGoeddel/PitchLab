@@ -849,7 +849,9 @@ std::vector<DpfPreset> buildFactoryPresets()
                      -25.0);
         setParam(p, PL_PARAM_STACK_FILL, 1.0);
         setParam(p, PL_PARAM_MAX_VOICES, 6.0);
-        setParam(p, PL_PARAM_VOICE_MIX, 1.0);
+        /* WP-99d: 1/N-Mix haelt 6..16 kohaerente Unison-Stimmen pegelneutral
+         * (0 dB), auch wenn Humanize = 0 % ist. */
+        setParam(p, PL_PARAM_VOICE_MIX, 0.0);
         setParam(p, PL_PARAM_ENGINE_MOTOR, 0.0);
         setParam(p, PL_PARAM_FFT_SIZE, 2.0);
         setParam(p, PL_PARAM_OVERSAMPLING, 0.0);

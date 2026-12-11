@@ -999,7 +999,8 @@ void pl_poly_swap_set_humanize(PL_PolySwap* s, const PL_HumanizeParams* p)
 void pl_poly_swap_get_humanize_telemetry(const PL_PolySwap* s,
                                          float* outCents8,
                                          float* outDelayMs8,
-                                         float* outFormantPct)
+                                         float* outFormantPct,
+                                         float* outGain)
 {
     PL_PolyEngine* a;
     a = (s != NULL) ? PL_POLY_ACTIVE_LOAD((PL_PolySwap*)s) : NULL;
@@ -1012,11 +1013,13 @@ void pl_poly_swap_get_humanize_telemetry(const PL_PolySwap* s,
                 outDelayMs8[v] = 0.0f;
             if (outFormantPct != NULL)
                 outFormantPct[v] = 0.0f;
+            if (outGain != NULL)
+                outGain[v] = 1.0f;
         }
         return;
     }
     pl_poly_engine_get_humanize_telemetry(a, outCents8, outDelayMs8,
-                                          outFormantPct);
+                                          outFormantPct, outGain);
 }
 
 void pl_poly_swap_set_formant_model(PL_PolySwap* s, int modelIndex)

@@ -248,11 +248,13 @@ void  pl_poly_engine_clear_harmony_voices(PL_PolyEngine* eng);
 void  pl_poly_engine_set_humanize(PL_PolyEngine* eng,
                                   const PL_HumanizeParams* p);
 /* Live-Telemetrie je Stimme (0..PL_HUMANIZE_MAX_VOICES-1), reine Anzeige.
- * WP-98: dritter Zeiger (Formant-Versatz in %) ist optional (NULL erlaubt). */
+ * WP-98: dritter Zeiger (Formant-Versatz in %) ist optional (NULL erlaubt).
+ * WP-99d: vierter Zeiger (Voice-Dynamics-Gain, 1.0 bei Bypass) optional. */
 void  pl_poly_engine_get_humanize_telemetry(const PL_PolyEngine* eng,
                                             float* outCents8,
                                             float* outDelayMs8,
-                                            float* outFormantPct);
+                                            float* outFormantPct,
+                                            float* outGain);
 
 /* WP-81d: mittig verankerte Chor-Positionen. `pans[v]` ist der Einheitswert
  * (-1..+1) aus PL_HarmonyResult; die Engine skaliert ihn pro Block mit

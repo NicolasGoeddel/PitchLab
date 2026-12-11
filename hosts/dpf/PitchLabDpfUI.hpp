@@ -217,6 +217,14 @@ private:
     PL_UiState ui_ {};
     bool haveUi_ = false;
 
+    /* WP-99d: UI-only Bewegungs-Schweif der 16-Stimmen-Swarm-Anzeige.
+     * Reine Zeichenhistorie auf dem UI-Thread, kein Audio-Zugriff. */
+    static constexpr int kSwarmTrailLen = 10;
+    float swarmTrailX_[PL_HUMANIZE_MAX_VOICES][kSwarmTrailLen] = {};
+    float swarmTrailY_[PL_HUMANIZE_MAX_VOICES][kSwarmTrailLen] = {};
+    int   swarmTrailCount_[PL_HUMANIZE_MAX_VOICES] = {};
+    int   swarmTrailHead_[PL_HUMANIZE_MAX_VOICES] = {};
+
     pldpf::DpfVizStage viz_;
 
     DISTRHO_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PitchLabDpfUI)

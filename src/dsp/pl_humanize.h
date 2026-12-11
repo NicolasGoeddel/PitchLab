@@ -77,10 +77,12 @@ float pl_humanize_voice_formant_scale(const PL_Humanize* h, int voice);
 float pl_humanize_process_sample(PL_Humanize* h, int voice, float raw);
 
 /* Live-Telemetrie je Stimme (0..15). Arrays muessen
- * PL_HUMANIZE_MAX_VOICES Eintraege fassen; jeder der drei Zeiger darf NULL
- * sein (WP-98: dritter Zeiger = Formant-Versatz in %). */
+ * PL_HUMANIZE_MAX_VOICES Eintraege fassen; jeder der vier Zeiger darf NULL
+ * sein (WP-98: dritter Zeiger = Formant-Versatz in %; WP-99d: vierter Zeiger
+ * = Voice-Dynamics-Gain, exakt 1.0 bei Bypass). */
 void pl_humanize_get_telemetry(const PL_Humanize* h, float* outCents,
-                               float* outDelayMs, float* outFormantPct);
+                               float* outDelayMs, float* outFormantPct,
+                               float* outGain);
 
 #ifdef __cplusplus
 }

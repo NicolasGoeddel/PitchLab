@@ -88,6 +88,14 @@ void testP1FactorySeedingRecovery(const std::string& root)
         check(names == expected,
               "P1 sieben Factory-Presets, case-insensitiv alphabetisch sortiert");
 
+        /* WP-99d: Unison Vocal Chorus nutzt 1/N-Voice-Mix (0.0), damit
+         * 6..16 kohaerente Stimmen pegelneutral bleiben. */
+        const pldpf::DpfPreset* const unison =
+            mgr.findByName("Unison Vocal Chorus");
+        check(unison != nullptr
+                  && near(unison->params[PL_PARAM_VOICE_MIX], 0.0),
+              "P1 Unison Vocal Chorus: Voice Mix == 1/N (0.0)");
+
         bool filesOk = true;
         for (const pldpf::DpfPreset& p : mgr.presets())
             if (p.filePath.empty() || !std::filesystem::exists(p.filePath))

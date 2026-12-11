@@ -180,6 +180,8 @@ typedef struct {
     float    voiceHumDelayMs[PL_HUMANIZE_MAX_VOICES];
     /* WP-98: Formant-Versatz je Stimme in % (0.0 = aus). */
     float    voiceHumFormantPct[PL_HUMANIZE_MAX_VOICES];
+    /* WP-99d: Voice-Dynamics-Gain je Stimme (exakt 1.0 bei Bypass). */
+    float    voiceHumGain[PL_HUMANIZE_MAX_VOICES];
 } PL_UiState;
 
 /* WP-34: Kategorien verworfener Events (deterministischer Ueberlauf).

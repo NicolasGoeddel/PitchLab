@@ -59,8 +59,11 @@ static void test_hm1_bypass(void)
     pl_humanize_tick_frame(h, 128, 0xFFFFu);
 
     for (i = 0; i < PL_HUMANIZE_MAX_VOICES; ++i) {
+        float g[PL_HUMANIZE_MAX_VOICES];
         CHECK(pl_humanize_voice_semis(h, i) == 0.0f);
         CHECK(pl_humanize_voice_gain(h, i) == 1.0f);
+        pl_humanize_get_telemetry(h, NULL, NULL, NULL, g);
+        CHECK(g[i] == 1.0f);
     }
 
     x[0] = 0.0f;
@@ -150,7 +153,7 @@ static void test_hm3_timing_and_crossfade(void)
     float maxJump = 0.0f;
     float prev = 0.0f;
     int havePrev = 0;
-    const int preRoll = (int)(0.030 * SR);
+    const int preRoll = (int)(0.060 * SR);
 
     printf("HM3 - Mikro-Timing + klickfreier Crossfade\n");
     CHECK(h != NULL);
@@ -248,12 +251,12 @@ static void test_hm4_scoop_and_drift(void)
     /* Direkt nach dem Trigger muss der Scoop hoerbar von unten kommen. */
     CHECK(initial < -0.10f);
 
-    /* 128 Samples pro Frame ~ 2,67 ms -> 100 ms nach ~38 Frames. */
-    for (frame = 0; frame < 180; ++frame) {  /* ~480 ms */
+    /* 128 Samples pro Frame ~ 2,67 ms -> 600 ms nach ~225 Frames. */
+    for (frame = 0; frame < 225; ++frame) {  /* 600 ms */
         pl_humanize_tick_frame(h, 128, 0x01u);
         if (!isfinite(pl_humanize_voice_semis(h, 0)))
             allFinite = 0;
-        if (fabsf(pl_humanize_voice_semis(h, 0)) > 0.45f)
+        if (fabsf(pl_humanize_voice_semis(h, 0)) > 2.60f)
             allBounded = 0;
         if (frame == 37)
             at100ms = pl_humanize_voice_semis(h, 0);
@@ -305,6 +308,18 @@ static void test_hm5_gain_and_nan(void)
                 finiteOk = 0;
         }
     }
+    {
+        float telemGain[PL_HUMANIZE_MAX_VOICES];
+        int anyDeviation = 0;
+        pl_humanize_get_telemetry(h, NULL, NULL, NULL, telemGain);
+        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+            CHECK(isfinite(telemGain[v]));
+            CHECK(telemGain[v] >= 0.70f && telemGain[v] <= 1.30f);
+            if (fabsf(telemGain[v] - 1.0f) > 0.01f)
+                anyDeviation = 1;
+        }
+        CHECK(anyDeviation);
+    }
     CHECK(gainOk);
     CHECK(finiteOk);
 
@@ -325,7 +340,7 @@ static void test_hm6_large_block_scoop_stability(void)
         PL_HumanizeParams p = params(1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
         int trig, f;
         int okBounds = 1, okSettle = 1;
-        const int steps300ms = (int)((0.300 * SR + (double)(bs - 1)) / (double)bs);
+        const int steps600ms = (int)((0.600 * SR + (double)(bs - 1)) / (double)bs);
 
         CHECK(h != NULL);
         if (h == NULL)
@@ -335,11 +350,11 @@ static void test_hm6_large_block_scoop_stability(void)
 
         for (trig = 0; trig < 20; ++trig) {
             pl_humanize_trigger_voice(h, 0);
-            for (f = 0; f < steps300ms; ++f) {
+            for (f = 0; f < steps600ms; ++f) {
                 float c;
                 pl_humanize_tick_frame(h, bs, 0x01u);
                 c = pl_humanize_voice_semis(h, 0) * 100.0f;
-                if (!isfinite(c) || c < -66.0f || c > 8.0f)
+                if (!isfinite(c) || c < -220.0f || c > 45.0f)
                     okBounds = 0;
             }
             if (fabsf(pl_humanize_voice_semis(h, 0) * 100.0f) > 0.25f)
@@ -417,12 +432,15 @@ static void test_hm7_amount_master_scaling(void)
     pl_humanize_trigger_voice(h50, 1);
     pl_humanize_trigger_voice(h100, 1);
 
-    pl_humanize_get_telemetry(h01, c01, d01, NULL);
-    pl_humanize_get_telemetry(h50, c50, d50, NULL);
-    pl_humanize_get_telemetry(h100, c100, d100, NULL);
+    pl_humanize_get_telemetry(h01, c01, d01, NULL, NULL);
+    pl_humanize_get_telemetry(h50, c50, d50, NULL, NULL);
+    pl_humanize_get_telemetry(h100, c100, d100, NULL, NULL);
 
-    /* 50 % halbiert Start-Scoop/Static und Delay gegenueber 100 %. */
-    CHECK(fabsf(c50[1] - 0.5f * c100[1]) < 0.05f);
+    /* WP-99d: Die progressive Scoop-Kurve ist absichtlich nicht linear.
+     * 50 % Amount bleibt deutlich kleiner als 100 %, aber mehr als ein
+     * Viertel; das Delay skaliert weiterhin linear. */
+    CHECK(fabsf(c50[1]) < fabsf(c100[1]));
+    CHECK(fabsf(c50[1]) > 0.25f * fabsf(c100[1]));
     CHECK(fabsf(d50[1] - 0.5f * d100[1]) < 0.05f);
     CHECK(d01[1] <= 0.25f);
 
@@ -445,7 +463,7 @@ static void test_hm7_amount_master_scaling(void)
     /* Bypass-Telemetrie liefert sofort 0, auch ohne weiteren Tick. */
     p100.amount = 0.0f;
     pl_humanize_set_params(h100, &p100);
-    pl_humanize_get_telemetry(h100, c100, d100, NULL);
+    pl_humanize_get_telemetry(h100, c100, d100, NULL, NULL);
     CHECK(c100[1] == 0.0f);
     CHECK(d100[1] == 0.0f);
 
@@ -479,7 +497,7 @@ static void test_hm8_16voice_equal_spread(void)
     /* 160 ms: deutlich mehr als die 30-ms-Glaettung. */
     for (f = 0; f < 60; ++f)
         pl_humanize_tick_frame(h, 128, 0xFFFFu);
-    pl_humanize_get_telemetry(h, c, d, fp);
+    pl_humanize_get_telemetry(h, c, d, fp, NULL);
 
     /* Voice 0 muss einen echten, nicht-trivialen Formant-Versatz haben. */
     CHECK(fabsf(fp[0]) > 0.4f * 8.0f);
@@ -527,7 +545,7 @@ static void test_hm8_16voice_equal_spread(void)
             pl_humanize_trigger_voice(h, v);
         for (f = 0; f < 120; ++f)
             pl_humanize_tick_frame(h, 128, 0xFFFFu);
-        pl_humanize_get_telemetry(h, NULL, NULL, fp);
+        pl_humanize_get_telemetry(h, NULL, NULL, fp, NULL);
         for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
             const float sc = pl_humanize_voice_formant_scale(h, v);
             CHECK(isfinite(fp[v]));
@@ -573,7 +591,7 @@ static void test_hm9_bypass_and_free_convergence(void)
     /* KEIN Trigger: kontinuierliche Stimmen muessen trotzdem auseinanderlaufen. */
     for (f = 0; f < 40; ++f)
         pl_humanize_tick_frame(h, 128, 0xFFFFu);
-    pl_humanize_get_telemetry(h, NULL, NULL, fp);
+    pl_humanize_get_telemetry(h, NULL, NULL, fp, NULL);
     for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
         const float sc = pl_humanize_voice_formant_scale(h, v);
         CHECK(isfinite(fp[v]));
@@ -647,8 +665,8 @@ static void test_hm10_determinism_and_nan(void)
         pl_humanize_tick_frame(a, 128, 0xFFFFu);
         pl_humanize_tick_frame(b, 128, 0xFFFFu);
     }
-    pl_humanize_get_telemetry(a, NULL, NULL, fa);
-    pl_humanize_get_telemetry(b, NULL, NULL, fb);
+    pl_humanize_get_telemetry(a, NULL, NULL, fa, NULL);
+    pl_humanize_get_telemetry(b, NULL, NULL, fb, NULL);
     for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
         const float sa = pl_humanize_voice_formant_scale(a, v);
         const float sb = pl_humanize_voice_formant_scale(b, v);
@@ -690,6 +708,77 @@ static void test_hm10_determinism_and_nan(void)
     pl_humanize_destroy(&b);
 }
 
+/* HM11: klickfreie 0 % -> 80 %-Aktivierung mitten im Sinus und Live-Sweep
+ * von Timing Spread auf 0 ms. */
+static void test_hm11_clickfree_activation_and_live_timing(void)
+{
+    PL_Humanize* h = pl_humanize_create();
+    PL_HumanizeParams p = params(0.0f, 15.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    const int voice = 1;
+    const uint16_t mask = (uint16_t)(1u << voice);
+    int phase, b, i;
+    int havePrev = 0;
+    float prev = 0.0f;
+    float maxJump = 0.0f;
+    float delayAfterOn = 0.0f;
+    float delayAtEnd = 1.0f;
+    long sampleIndex = 0;
+
+    printf("HM11 - Klickfreie 0%%->80%%-Aktivierung + Live-Timing auf 0 ms\n");
+    CHECK(h != NULL);
+    if (h == NULL)
+        return;
+    CHECK(pl_humanize_prepare(h, SR) == 0);
+    pl_humanize_set_params(h, &p);
+
+    for (phase = 0; phase < 3; ++phase) {
+        int blocks;
+        if (phase == 1) {
+            p.amount = 0.8f;
+            p.timingMs = 15.0f;
+            pl_humanize_set_params(h, &p);
+        } else if (phase == 2) {
+            p.timingMs = 0.0f;
+            pl_humanize_set_params(h, &p);
+        }
+        blocks = (phase == 0) ? 4 : ((phase == 1) ? 24 : 16);
+        for (b = 0; b < blocks; ++b) {
+            pl_humanize_tick_frame(h, 128, mask);
+            for (i = 0; i < 128; ++i) {
+                const float in = 0.4f * sinf(2.0f * 3.14159265f * 220.0f
+                                             * (float)sampleIndex / 48000.0f);
+                const float y = pl_humanize_process_sample(h, voice, in);
+                if (havePrev) {
+                    const float j = fabsf(y - prev);
+                    if (j > maxJump)
+                        maxJump = j;
+                }
+                prev = y;
+                havePrev = 1;
+                ++sampleIndex;
+            }
+            if (phase == 1 && b == blocks - 1) {
+                float d[PL_HUMANIZE_MAX_VOICES];
+                pl_humanize_get_telemetry(h, NULL, d, NULL, NULL);
+                delayAfterOn = d[voice];
+            }
+        }
+    }
+
+    {
+        float d[PL_HUMANIZE_MAX_VOICES];
+        pl_humanize_get_telemetry(h, NULL, d, NULL, NULL);
+        delayAtEnd = d[voice];
+    }
+    printf("  INFO: maxJump=%.5f delayAfterOn=%.3f ms delayAtEnd=%.4f ms\n",
+           (double)maxJump, (double)delayAfterOn, (double)delayAtEnd);
+    CHECK(maxJump < 0.05f);
+    CHECK(delayAfterOn > 0.1f);
+    CHECK(delayAtEnd < 0.1f);
+
+    pl_humanize_destroy(&h);
+}
+
 int main(void)
 {
     printf("humanize_test: Start\n");
@@ -703,7 +792,8 @@ int main(void)
     test_hm8_16voice_equal_spread();
     test_hm9_bypass_and_free_convergence();
     test_hm10_determinism_and_nan();
+    test_hm11_clickfree_activation_and_live_timing();
     printf("%s (%d Fehler)\n",
-           (g_failures == 0) ? "HM1..HM10 BESTANDEN" : "FEHLER", g_failures);
+           (g_failures == 0) ? "HM1..HM11 BESTANDEN" : "FEHLER", g_failures);
     return (g_failures == 0) ? 0 : 1;
 }
