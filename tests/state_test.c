@@ -35,7 +35,7 @@
 #define PL_RBLOCK    ( 128 )
 #define PL_SEED      ( 0x1BADB002u )
 #define PL_PI        ( 3.14159265358979323846 )
-/* WP-92/95/96b: 64 Parameter -> Blob ist groesser als 256 Byte. */
+/* WP-92/95/96b/97: 70 Parameter -> Blob ist groesser als 256 Byte. */
 #define PL_BUF       ( 512 )
 
 static int g_fail = 0;

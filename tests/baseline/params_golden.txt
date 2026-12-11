@@ -65,3 +65,9 @@ levelGateDb	float	-66	-20	-66	0.5	1	DETECTOR	-
 detectorSyncMs	float	0	80	54	1	0	POLY_ENGINE	-
 wetAttackSwellMs	float	0	60	0	1	1	POLY_ENGINE	-
 detectorSyncMode	choice	0	2	0	1	0	POLY_ENGINE	Off, Auto, Manual
+pitchDetector	choice	0	2	0	1	0	DETECTOR	YIN, YIN Fast, MPM
+refPitchDetector	choice	0	2	0	1	0	DETECTOR	YIN, YIN Fast, MPM
+refDetectionProfile	choice	0	1	0	1	0	DETECTOR	Vocal, Bass
+refPitchMinHz	float	20	500	25	1	0	DETECTOR	-
+refPitchMaxHz	float	500	4000	1200	1	0	DETECTOR	-
+refLevelGateDb	float	-66	-20	-66	0.5	1	DETECTOR	-

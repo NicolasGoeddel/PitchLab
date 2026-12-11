@@ -642,6 +642,17 @@ pl_add_rt_guard(pl_detector_sync_test)
 add_test(NAME detector_sync COMMAND pl_detector_sync_test)
 
 # ---------------------------------------------------------------------------
+# WP-97: Switchable Pitch Detectors (YIN / YIN Fast / MPM) und getrennte
+# Input-1-/Input-2-Erkennung. Reines C11, ohne Host, deterministisch.
+# Standardlabel "core" (siehe Label-Zuweisung unten).
+# ---------------------------------------------------------------------------
+add_executable(pl_pitch_detectors_test pitch_detectors_test.c)
+target_link_libraries(pl_pitch_detectors_test PRIVATE pl_instance pl_dsp m)
+target_compile_options(pl_pitch_detectors_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_pitch_detectors_test)
+add_test(NAME pitch_detectors COMMAND pl_pitch_detectors_test)
+
+# ---------------------------------------------------------------------------
 # WP-24 (S3): pl_mix-Modul (Dry/Wet, Dry-Ring, Wet-Gate, Limiter).
 # Tests M1-M7 + RT-Guard-Durchlauf. Noch KEINE Verdrahtung im Adapter.
 # ---------------------------------------------------------------------------

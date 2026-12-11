@@ -82,8 +82,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 64,
-          "PL_PARAM_COUNT == 64 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 70,
+          "PL_PARAM_COUNT == 70 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -138,7 +138,7 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 64 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 70 Parameter: symbol/name/min/max/def/hints/enumValues");
 
     check(std::strcmp(static_cast<const char*>(plugin.testGetState("phaseLockMode")), "1") == 0,
           "State phaseLockMode default '1'");
@@ -1769,7 +1769,7 @@ void testDpf12MetadataAndUiState()
     check(stateIs("uiDeckCollapsed", "1"), "uiDeckCollapsed 7 -> 1 geklemmt");
 
     /* The parameter contract is untouched by the state extension. */
-    check(PL_PARAM_COUNT == 64, "PL_PARAM_COUNT ist 64 (WP-96b)");
+    check(PL_PARAM_COUNT == 70, "PL_PARAM_COUNT ist 70 (WP-97)");
 }
 
 // ---------------------------------------------------------------------------

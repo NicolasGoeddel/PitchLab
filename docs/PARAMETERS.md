@@ -892,4 +892,10 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `detectorSyncMs` | float | 0.0 … 80.0 | 1.0 | 54.0 | nein | - | POLY_ENGINE |
 | `wetAttackSwellMs` | float | 0.0 … 60.0 | 1.0 | 0.0 | ja | - | POLY_ENGINE |
 | `detectorSyncMode` | choice | - | - | Off | nein | Off, Auto, Manual | POLY_ENGINE |
+| `pitchDetector` | choice | - | - | YIN | nein | YIN, YIN Fast, MPM | DETECTOR |
+| `refPitchDetector` | choice | - | - | YIN | nein | YIN, YIN Fast, MPM | DETECTOR |
+| `refDetectionProfile` | choice | - | - | Vocal | nein | Vocal, Bass | DETECTOR |
+| `refPitchMinHz` | float | 20.0 … 500.0 | 1.0 | 25.0 | nein | - | DETECTOR |
+| `refPitchMaxHz` | float | 500.0 … 4000.0 | 1.0 | 1200.0 | nein | - | DETECTOR |
+| `refLevelGateDb` | float | -66.0 … -20.0 | 0.5 | -66.0 | ja | - | DETECTOR |
 <!-- END GENERATED -->

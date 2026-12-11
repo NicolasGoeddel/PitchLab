@@ -123,7 +123,7 @@ void testP1FactorySeedingRecovery(const std::string& root)
 
 void testP2Roundtrip(const std::string& root)
 {
-    std::printf("P2 - 64 Parameter + phaseLockMode + Meta Roundtrip\n");
+    std::printf("P2 - 70 Parameter + phaseLockMode + Meta Roundtrip\n");
 
     float values[PL_PARAM_COUNT];
     defaults(values);
@@ -144,6 +144,13 @@ void testP2Roundtrip(const std::string& root)
     setP(values, PL_PARAM_DETECTOR_SYNC_MS, 50.0f);
     setP(values, PL_PARAM_WET_ATTACK_SWELL_MS, 20.0f);
     setP(values, PL_PARAM_DETECTOR_SYNC_MODE, 2.0f);
+    /* WP-97: Detektor-Verfahren und getrennte Sidechain-Erkennung. */
+    setP(values, PL_PARAM_PITCH_DETECTOR, 2.0f);
+    setP(values, PL_PARAM_REF_PITCH_DETECTOR, 1.0f);
+    setP(values, PL_PARAM_REF_DETECTION_PROFILE, 1.0f);
+    setP(values, PL_PARAM_REF_PITCH_MIN_HZ, 35.0f);
+    setP(values, PL_PARAM_REF_PITCH_MAX_HZ, 600.0f);
+    setP(values, PL_PARAM_REF_LEVEL_GATE_DB, -40.0f);
 
     const pldpf::DpfPresetMeta meta = makeMeta();
 
@@ -169,7 +176,19 @@ void testP2Roundtrip(const std::string& root)
                         pl_params_at(i)->id, p->params[i], values[i]);
             paramsOk = false;
         }
-    check(paramsOk, "P2 alle 64 Parameter exakt zurueckgelesen");
+    check(paramsOk, "P2 alle 70 Parameter exakt zurueckgelesen");
+    check(near(p->params[PL_PARAM_PITCH_DETECTOR], 2.0),
+          "P2 pitchDetector == MPM zurueckgelesen");
+    check(near(p->params[PL_PARAM_REF_PITCH_DETECTOR], 1.0),
+          "P2 refPitchDetector == YIN Fast zurueckgelesen");
+    check(near(p->params[PL_PARAM_REF_DETECTION_PROFILE], 1.0),
+          "P2 refDetectionProfile == Bass zurueckgelesen");
+    check(near(p->params[PL_PARAM_REF_PITCH_MIN_HZ], 35.0),
+          "P2 refPitchMinHz == 35 Hz zurueckgelesen");
+    check(near(p->params[PL_PARAM_REF_PITCH_MAX_HZ], 600.0),
+          "P2 refPitchMaxHz == 600 Hz zurueckgelesen");
+    check(near(p->params[PL_PARAM_REF_LEVEL_GATE_DB], -40.0),
+          "P2 refLevelGateDb == -40 dBFS zurueckgelesen");
     check(near(p->params[PL_PARAM_DETECTION_PROFILE], 1.0),
           "P2 detectionProfile == Bass zurueckgelesen");
     check(near(p->params[PL_PARAM_LEVEL_GATE_DB], -30.0),
@@ -392,6 +411,22 @@ void testP6DeleteAndForwardCompat(const std::string& root)
         check(near(sparse->params[PL_PARAM_DETECTOR_SYNC_MODE],
                    static_cast<float>(pl_params_at(PL_PARAM_DETECTOR_SYNC_MODE)->def)),
               "P6 fehlendes detectorSyncMode nutzt Default (Off)");
+        /* WP-97: 64-Parameter-Altpresets fallen auf YIN/YIN/Vocal/25/1200/-66
+         * zurueck. */
+        check(near(sparse->params[PL_PARAM_PITCH_DETECTOR],
+                   static_cast<float>(pl_params_at(PL_PARAM_PITCH_DETECTOR)->def))
+              && near(sparse->params[PL_PARAM_REF_PITCH_DETECTOR],
+                   static_cast<float>(pl_params_at(PL_PARAM_REF_PITCH_DETECTOR)->def)),
+              "P6 fehlende Detektoren nutzen Default (YIN)");
+        check(near(sparse->params[PL_PARAM_REF_DETECTION_PROFILE],
+                   static_cast<float>(pl_params_at(PL_PARAM_REF_DETECTION_PROFILE)->def))
+              && near(sparse->params[PL_PARAM_REF_PITCH_MIN_HZ],
+                   static_cast<float>(pl_params_at(PL_PARAM_REF_PITCH_MIN_HZ)->def))
+              && near(sparse->params[PL_PARAM_REF_PITCH_MAX_HZ],
+                   static_cast<float>(pl_params_at(PL_PARAM_REF_PITCH_MAX_HZ)->def))
+              && near(sparse->params[PL_PARAM_REF_LEVEL_GATE_DB],
+                   static_cast<float>(pl_params_at(PL_PARAM_REF_LEVEL_GATE_DB)->def)),
+              "P6 fehlende Sidechain-Parameter nutzen Deskriptor-Defaults");
         check(sparse->phaseLockMode == 2, "P6 phaseLockMode aus Sparse-JSON");
         check(sparse->meta.latencySamples == 4224u,
               "P6 Metadaten aus Sparse-JSON");

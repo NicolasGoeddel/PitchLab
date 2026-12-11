@@ -168,10 +168,32 @@ flowchart LR
   `models/beatbox/`; der Wechsel Nativ ↔ Modell ist live (nur Zeiger/Index, kein
   Rebuild). Nur `Aus ↔ An` ist strukturell (Poly-Swap-Rebuild). Bei
   **`beatboxBypass = Aus`** (Default): `0 ms` Extra-Latenz, `0 %` CPU, bit-identisch.
+- **Umschaltbare Tonhoehen-Erkennung** (`pitchDetector` fuer Input 1,
+  `refPitchDetector` fuer Input 2/Sidechain, WP-97):
+  - `YIN` (Default, Index `0`): der bisherige vorwaerts verankerte
+    YIN/CMNDF-Pfad, **100 % bit-identisch** inklusive des langen RMS-Fensters
+    und der Fry-Goertzel-Fenster. Maximale Stabilitaet bei Konsonanten-Bursts
+    und Staccato-Klang.
+  - `YIN Fast` (Index `1`): rueckwaerts verankertes YIN (`wNew = w + tauMax`,
+    neueste W Samples als Referenz, neueste `rmsLong`/Goertzel-Fenster);
+    gleiche FFT-Kosten, aber ~16 ms weniger reale Bass-Latenz.
+  - `MPM` (Index `2`): McLeod Pitch Method / Type-II NSDF mit genau einer
+    Real-FFT pro Fenster und adaptiven 256/512/1024-Fenstern (niedrigste CPU,
+    schnellster Riff-/Hochton-Lock).
+  Alle drei teilen sich denselben Hochton-/Pfeifpfad, dieselben Profil-Guards
+  und dieselbe Glaettung. Getrennte Parameter (`pitchDetector`,
+  `detectionProfile`, `pitchMinHz`, `pitchMaxHz`, `levelGateDb` fuer Input 1;
+  `refPitchDetector`, `refDetectionProfile`, `refPitchMinHz`,
+  `refPitchMaxHz`, `refLevelGateDb` fuer Input 2) erlauben z. B. Gesang auf
+  Input 1 (`YIN`, `Vocal`, `60..1200 Hz`) und E-Bass auf Input 2
+  (`YIN Fast`/`MPM`, `Bass`, `25..600 Hz`) gleichzeitig.
 - **Detector Sync** (`detectorSyncMode`): `Off` (Default) ist bit-identisch.
   `Manual` nutzt `detectorSyncMs` (0..80 ms), `Auto` leitet das Ziel aus
-  `Detection Profile` und `Pitch Min` ab (`pl_pitch_detect_nominal_sync_ms`:
-  35 ms hoch, 52 ms Gesang, 54 ms Bass/tief). In den Modi ohne Tonhoehenbezug
+  Verfahren, `Detection Profile` und `Pitch Min` ab
+  (`pl_pitch_detect_nominal_sync_ms`):
+  `YIN` 35/52/54 ms, `YIN Fast` 28/44/40 ms, `MPM` 24/36/44 ms
+  (hoch / Gesang / Bass-tief). Im `Sidechain`-Modus gilt
+  `max(main, sidechain)`. In den Modi ohne Tonhoehenbezug
   (`Free`, `MIDI Mono/Poly` mit `Fixed Root`) ist die wirksame Verzoegerung
   immer `0`. Sonst wird nur das Mono-Sample, das in den internen Eingangs-FIFO
   der Poly-Engine geht, um `max(0, Ziel-Samples − Motor-Grundlatenz)`

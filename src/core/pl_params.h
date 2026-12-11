@@ -152,6 +152,17 @@ typedef enum {
      * die WP-96-Indizes 61/62 und alle bestehenden IDs bleiben unveraendert.
      * Default Off haelt die Audio-Referenzdateien bit-identisch. */
     PL_PARAM_DETECTOR_SYNC_MODE,
+    /* WP-97: Umschaltbare Tonhoehen-Erkennung und getrennte Input-1-/Input-2-
+     * (Sidechain-)Konfiguration. Ausschliesslich am Ende angehaengt (gesamt 70);
+     * alle bestehenden IDs und Choice-Indizes bleiben unveraendert. Defaults
+     * (YIN / Vocal / 25..1200 Hz / -66 dBFS) halten die Audio-Referenzdateien
+     * bit-identisch. */
+    PL_PARAM_PITCH_DETECTOR,
+    PL_PARAM_REF_PITCH_DETECTOR,
+    PL_PARAM_REF_DETECTION_PROFILE,
+    PL_PARAM_REF_PITCH_MIN_HZ,
+    PL_PARAM_REF_PITCH_MAX_HZ,
+    PL_PARAM_REF_LEVEL_GATE_DB,
     PL_PARAM_COUNT
 } PL_ParamId;
 

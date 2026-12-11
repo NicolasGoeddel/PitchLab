@@ -731,6 +731,53 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "MIDI Mono/Poly ohne Fixed Root; Dry bleibt unberuehrt.");
     addAndMakeVisible(wetAttackSwellSlider);
 
+    /* WP-97: umschaltbare Detektoren und getrennte Sidechain-Erkennung. */
+    pitchDetectorLabel.setText("Pitch Detector", juce::dontSendNotification);
+    addAndMakeVisible(pitchDetectorLabel);
+    pitchDetectorBox.addItemList(descriptorChoiceItems("pitchDetector"), 1);
+    pitchDetectorBox.setTooltip(
+        "YIN: Legacy (bit-identisch, robust gegen Konsonanten). YIN Fast: "
+        "rueckwaerts verankert, geringere Bass-Latenz. MPM: eine FFT, "
+        "schnellster Lock, niedrigste CPU.");
+    addAndMakeVisible(pitchDetectorBox);
+
+    refPitchDetectorLabel.setText("Sidechain Detector", juce::dontSendNotification);
+    addAndMakeVisible(refPitchDetectorLabel);
+    refPitchDetectorBox.addItemList(descriptorChoiceItems("refPitchDetector"), 1);
+    refPitchDetectorBox.setTooltip(
+        "Detektor-Verfahren fuer Input 2 (Sidechain): YIN, YIN Fast oder MPM.");
+    addAndMakeVisible(refPitchDetectorBox);
+
+    refDetectionProfileLabel.setText("Sidechain Profile", juce::dontSendNotification);
+    addAndMakeVisible(refDetectionProfileLabel);
+    refDetectionProfileBox.addItemList(
+        descriptorChoiceItems("refDetectionProfile"), 1);
+    refDetectionProfileBox.setTooltip(
+        "Erkennungsprofil fuer Input 2 (Sidechain): Vocal oder Bass.");
+    addAndMakeVisible(refDetectionProfileBox);
+
+    refPitchMinLabel.setText("Sidechain Pitch Min (Hz)", juce::dontSendNotification);
+    addAndMakeVisible(refPitchMinLabel);
+    configureHorizontalSlider(refPitchMinSlider, 70);
+    refPitchMinSlider.setTooltip(
+        "Untere Tonhoehengrenze fuer Input 2 (Sidechain).");
+    addAndMakeVisible(refPitchMinSlider);
+
+    refPitchMaxLabel.setText("Sidechain Pitch Max (Hz)", juce::dontSendNotification);
+    addAndMakeVisible(refPitchMaxLabel);
+    configureHorizontalSlider(refPitchMaxSlider, 70);
+    refPitchMaxSlider.setTooltip(
+        "Obere Tonhoehengrenze fuer Input 2 (Sidechain).");
+    addAndMakeVisible(refPitchMaxSlider);
+
+    refLevelGateLabel.setText("Sidechain Level Gate (dBFS)",
+                              juce::dontSendNotification);
+    addAndMakeVisible(refLevelGateLabel);
+    configureHorizontalSlider(refLevelGateSlider, 80);
+    refLevelGateSlider.setTooltip(
+        "Mindestpegel fuer die Input-2-(Sidechain-)Erkennung.");
+    addAndMakeVisible(refLevelGateSlider);
+
     /* ---- Monitoring ---- */
     detectLabel.setText("Detected: -", juce::dontSendNotification);
     detectLabel.setFont(juce::FontOptions(13.0f, juce::Font::plain));
@@ -844,6 +891,19 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         processorRef.parameters, "detectorSyncMs", detectorSyncSlider);
     wetAttackSwellAttachment = std::make_unique<SliderAttachment>(
         processorRef.parameters, "wetAttackSwellMs", wetAttackSwellSlider);
+    /* WP-97. */
+    pitchDetectorAttachment = std::make_unique<ComboAttachment>(
+        processorRef.parameters, "pitchDetector", pitchDetectorBox);
+    refPitchDetectorAttachment = std::make_unique<ComboAttachment>(
+        processorRef.parameters, "refPitchDetector", refPitchDetectorBox);
+    refDetectionProfileAttachment = std::make_unique<ComboAttachment>(
+        processorRef.parameters, "refDetectionProfile", refDetectionProfileBox);
+    refPitchMinAttachment = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "refPitchMinHz", refPitchMinSlider);
+    refPitchMaxAttachment = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "refPitchMaxHz", refPitchMaxSlider);
+    refLevelGateAttachment = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "refLevelGateDb", refLevelGateSlider);
 
     /* WP-45: Build-Info einmalig zusammensetzen (Message-Thread, keine
        Allokation im Audio-Pfad). Format: vX.Y.Z · <hash> · <Bauzeit> [· dirty]
@@ -1172,6 +1232,7 @@ void PluginEditor::resized()
 
     /* Detection */
     sectionHeader(right, detectionSection);
+    comboRow(right, pitchDetectorLabel, pitchDetectorBox, 120);
     comboRow(right, detectionProfileLabel, detectionProfileBox, 120);
     sliderRow(right, a4Label, a4Slider);
     sliderRow(right, confidenceGateLabel, confidenceGateSlider);
@@ -1179,6 +1240,11 @@ void PluginEditor::resized()
     sliderRow(right, pitchMinLabel, pitchMinSlider);
     sliderRow(right, pitchMaxLabel, pitchMaxSlider);
     sliderRow(right, levelGateLabel, levelGateSlider);
+    comboRow(right, refPitchDetectorLabel, refPitchDetectorBox, 120);
+    comboRow(right, refDetectionProfileLabel, refDetectionProfileBox, 120);
+    sliderRow(right, refPitchMinLabel, refPitchMinSlider);
+    sliderRow(right, refPitchMaxLabel, refPitchMaxSlider);
+    sliderRow(right, refLevelGateLabel, refLevelGateSlider);
     comboRow(right, detectorSyncModeLabel, detectorSyncModeBox, 120);
     sliderRow(right, detectorSyncLabel, detectorSyncSlider);
     sliderRow(right, wetAttackSwellLabel, wetAttackSwellSlider);

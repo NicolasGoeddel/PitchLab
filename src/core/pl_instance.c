@@ -489,20 +489,31 @@ static int compute_latency(PL_Instance* s)
  * Die Modul-Setter (apply_parameter) spiegeln daher nur noch die
  * nicht-aufloesenden Ziele (Detektor, MIDI-Out, Poly-Swap). */
 
-/* WP-96b: Auto-Ziel aus der nicht automatisierbaren Detektor-Geometrie
- * (Detection Profile + Pitch Min). Reine Spiegel-Operation am Swap-Layer;
+/* WP-97: Auto-Ziel aus der nicht automatisierbaren Detektor-Geometrie
+ * (Verfahren + Profil + Pitch Min). Reine Spiegel-Operation am Swap-Layer;
  * einen Rebuild fordert der Swap nur im AUTO-Modus und nur bei echter
- * Aenderung an. */
+ * Aenderung an. Im Sidechain-Modus gilt max(Main, Sidechain), weil beide
+ * Detektoren zugleich live liefern muessen. */
 static void sync_auto_target_from_params(PL_Instance* s)
 {
-    int profile;
-    float minHz;
+    int src, det, prof;
+    float minHz, targetMs;
     if (s->polySwap == NULL)
         return;
-    profile = (int)(pget(s, PL_PARAM_DETECTION_PROFILE) + 0.5f);
+    src   = (int)(pget(s, PL_PARAM_PITCH_SOURCE) + 0.5f);
+    det   = (int)(pget(s, PL_PARAM_PITCH_DETECTOR) + 0.5f);
+    prof  = (int)(pget(s, PL_PARAM_DETECTION_PROFILE) + 0.5f);
     minHz = pget(s, PL_PARAM_PITCH_MIN_HZ);
-    pl_poly_swap_set_detector_sync_auto_ms(
-        s->polySwap, pl_pitch_detect_nominal_sync_ms(profile, minHz));
+    targetMs = pl_pitch_detect_nominal_sync_ms(det, prof, minHz);
+    if (src == PL_SRC_REFERENCE) {
+        int rDet   = (int)(pget(s, PL_PARAM_REF_PITCH_DETECTOR) + 0.5f);
+        int rProf  = (int)(pget(s, PL_PARAM_REF_DETECTION_PROFILE) + 0.5f);
+        float rMin = pget(s, PL_PARAM_REF_PITCH_MIN_HZ);
+        float rMs  = pl_pitch_detect_nominal_sync_ms(rDet, rProf, rMin);
+        if (rMs > targetMs)
+            targetMs = rMs;
+    }
+    pl_poly_swap_set_detector_sync_auto_ms(s->polySwap, targetMs);
 }
 
 /* WP-96b: Nur Modi, die den Detektor wirklich brauchen, zahlen den Vorlauf.
@@ -624,8 +635,11 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
         /* WP-33: Modus-/Poly-Aktivierung nur als Wunsch; angewendet in
          * service() (set_enabled + Latch des aktiven Modus). */
         pl_instance_request_mode(s, src);
-        /* WP-96b: Free/Fixed Root schalten den Vorlauf automatisch ab. */
+        /* WP-96b: Free/Fixed Root schalten den Vorlauf automatisch ab.
+         * WP-97: Beim Wechsel in/aus Sidechain aendert sich das Auto-Ziel
+         * (max(Main, Sidechain)) - neu berechnen. */
         sync_mode_activity_from_params(s);
+        sync_auto_target_from_params(s);
         if (live && s->midiOut != NULL)
             pl_midi_out_request_panic(s->midiOut);
         break;
@@ -717,11 +731,10 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
         break;
 
     case PL_PARAM_PITCH_MIN_HZ:
-        /* WP-62-Rest: Detektor-Suchbereich, direkt (atomar). */
+        /* WP-62-Rest: Detektor-Suchbereich, direkt (atomar).
+         * WP-97: wirkt NUR auf Input 1 (Main); Input 2 hat eigene Parameter. */
         if (s->detector != NULL)
             pl_pitch_detect_setMinHz(s->detector, value);
-        if (s->refDetector != NULL)
-            pl_pitch_detect_setMinHz(s->refDetector, value);
         /* WP-96b: Pitch Min ist Teil der Fenstergeometrie -> Auto-Ziel neu. */
         sync_auto_target_from_params(s);
         break;
@@ -729,8 +742,6 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     case PL_PARAM_PITCH_MAX_HZ:
         if (s->detector != NULL)
             pl_pitch_detect_setMaxHz(s->detector, value);
-        if (s->refDetector != NULL)
-            pl_pitch_detect_setMaxHz(s->refDetector, value);
         break;
 
     case PL_PARAM_LPC_ORDER:
@@ -834,13 +845,12 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
         apply_humanize_from_params(s);
         break;
 
-    /* WP-95: Quellprofil und Eingangs-Pegelgate direkt an beide Detektoren
-     * (atomare Setter; kein Reconfigure, kein zusaetzlicher Zustand). */
+    /* WP-95: Quellprofil und Eingangs-Pegelgate direkt am Detektor
+     * (atomare Setter; kein Reconfigure, kein zusaetzlicher Zustand).
+     * WP-97: wirken NUR auf Input 1 (Main). Input 2 hat eigene REF_*-Parameter. */
     case PL_PARAM_DETECTION_PROFILE:
         if (s->detector != NULL)
             pl_pitch_detect_setProfile(s->detector, (int)(value + 0.5f));
-        if (s->refDetector != NULL)
-            pl_pitch_detect_setProfile(s->refDetector, (int)(value + 0.5f));
         /* WP-96b: Profil ist Teil der Fenstergeometrie -> Auto-Ziel neu. */
         sync_auto_target_from_params(s);
         break;
@@ -848,6 +858,40 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     case PL_PARAM_LEVEL_GATE_DB:
         if (s->detector != NULL)
             pl_pitch_detect_setRmsGateDb(s->detector, value);
+        break;
+
+    /* WP-97: Input 1 (Main) Detektor-Verfahren. */
+    case PL_PARAM_PITCH_DETECTOR:
+        if (s->detector != NULL)
+            pl_pitch_detect_setDetector(s->detector, (int)(value + 0.5f));
+        sync_auto_target_from_params(s);
+        break;
+
+    /* WP-97: getrennte Input-2-(Sidechain-)Konfiguration. */
+    case PL_PARAM_REF_PITCH_DETECTOR:
+        if (s->refDetector != NULL)
+            pl_pitch_detect_setDetector(s->refDetector, (int)(value + 0.5f));
+        sync_auto_target_from_params(s);
+        break;
+
+    case PL_PARAM_REF_DETECTION_PROFILE:
+        if (s->refDetector != NULL)
+            pl_pitch_detect_setProfile(s->refDetector, (int)(value + 0.5f));
+        sync_auto_target_from_params(s);
+        break;
+
+    case PL_PARAM_REF_PITCH_MIN_HZ:
+        if (s->refDetector != NULL)
+            pl_pitch_detect_setMinHz(s->refDetector, value);
+        sync_auto_target_from_params(s);
+        break;
+
+    case PL_PARAM_REF_PITCH_MAX_HZ:
+        if (s->refDetector != NULL)
+            pl_pitch_detect_setMaxHz(s->refDetector, value);
+        break;
+
+    case PL_PARAM_REF_LEVEL_GATE_DB:
         if (s->refDetector != NULL)
             pl_pitch_detect_setRmsGateDb(s->refDetector, value);
         break;
@@ -1363,6 +1407,14 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     apply_parameter_from_params(s, PL_PARAM_DETECTOR_SYNC_MODE,   PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_DETECTOR_SYNC_MS,     PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_WET_ATTACK_SWELL_MS,  PL_MODE_RESYNC);
+    /* WP-97: Verfahren und getrennte Input-2-Konfiguration vor dem ersten
+     * Frame setzen, danach das (Sidechain-bewusste) Auto-Ziel nachziehen. */
+    apply_parameter_from_params(s, PL_PARAM_PITCH_DETECTOR,        PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_REF_PITCH_DETECTOR,    PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_REF_DETECTION_PROFILE, PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_REF_PITCH_MIN_HZ,      PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_REF_PITCH_MAX_HZ,      PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_REF_LEVEL_GATE_DB,     PL_MODE_RESYNC);
     sync_auto_target_from_params(s);
     sync_mode_activity_from_params(s);
     /* WP-48b: Motorwunsch vor dem ersten Build hinterlegen, damit die

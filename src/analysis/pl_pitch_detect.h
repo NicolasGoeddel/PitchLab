@@ -68,10 +68,20 @@ void pl_pitch_detect_setRmsGateDb(PL_PitchDetector* d, float gateDb);      /* dB
 void pl_pitch_detect_setProfile(PL_PitchDetector* d, int profile);
 int  pl_pitch_detect_getProfile(const PL_PitchDetector* d);
 
-/* WP-96b: Nominaler Detektor-Sync-Zielwert in ms, abgeleitet aus der
- * Fenstergeometrie (Profil + Pitch Min). Rein deterministisch, ohne
- * Allokation und ohne automatisierbare Parameter. */
-float pl_pitch_detect_nominal_sync_ms(int profile, float minHz);
+/* WP-97 Option A: umschaltbares Tonhoehen-Erkennungsverfahren (lock-freie
+ * Atomik). YIN ist der Legacy-Pfad (vorwaerts verankert, bit-identisch),
+ * YIN Fast ist rueckwaerts verankert (neueste W Samples), MPM nutzt die
+ * Type-II-NSDF mit nur einer Real-FFT pro Fenster. */
+#define PL_DETECT_ALGO_YIN      ( 0 ) /* Default: Legacy-YIN/CMNDF (bit-identisch) */
+#define PL_DETECT_ALGO_YIN_FAST ( 1 ) /* Rueckwaerts verankertes YIN/CMNDF */
+#define PL_DETECT_ALGO_MPM      ( 2 ) /* McLeod Pitch Method (Type-II NSDF, 1 FFT) */
+void pl_pitch_detect_setDetector(PL_PitchDetector* d, int detector);
+int  pl_pitch_detect_getDetector(const PL_PitchDetector* d);
+
+/* WP-97 (erweitert WP-96b): Nominaler Sync-Zielwert in ms, abgeleitet aus
+ * der nicht automatisierbaren Detektor-Geometrie (Verfahren + Profil +
+ * Pitch Min). Rein deterministisch, ohne Allokation. */
+float pl_pitch_detect_nominal_sync_ms(int detector, int profile, float minHz);
 
 /* WP-62-Rest: Suchbereich der Tonhoehenerkennung in Hz.
  *

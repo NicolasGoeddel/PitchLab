@@ -751,6 +751,12 @@ std::vector<DpfPreset> buildFactoryPresets()
         setParam(p, PL_PARAM_PITCH_SEMITONES, 24.0);
         setParam(p, PL_PARAM_PITCH_MIN_HZ, 25.0);
         setParam(p, PL_PARAM_PITCH_MAX_HZ, 500.0);
+        /* WP-97: dedizierter Sidechain-Bass-Pfad (YIN Fast + Bass 25..600). */
+        setParam(p, PL_PARAM_REF_PITCH_DETECTOR, 1.0);
+        setParam(p, PL_PARAM_REF_DETECTION_PROFILE, 1.0);
+        setParam(p, PL_PARAM_REF_PITCH_MIN_HZ, 25.0);
+        setParam(p, PL_PARAM_REF_PITCH_MAX_HZ, 600.0);
+        setParam(p, PL_PARAM_REF_LEVEL_GATE_DB, -36.0);
         setParam(p, PL_PARAM_ENGINE_MOTOR, 0.0);
         setParam(p, PL_PARAM_FFT_SIZE, 2.0);
         setParam(p, PL_PARAM_OVERSAMPLING, 0.0);

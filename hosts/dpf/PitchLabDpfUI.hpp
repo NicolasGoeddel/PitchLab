@@ -154,6 +154,8 @@ private:
     bool repaintScheduled_ = false;
 
     int  deckTab_ = DeckEngine;
+    /* WP-97: Detection-Deck-Sub-Tab (0 = Input 1 Main, 1 = Input 2 Sidechain). */
+    int  detSubTab_ = 0;
     bool deckCollapsed_ = false; /* Deck reduced to its 42 px tab strip */
     /* Paket I.4: DAW-grade slider ergonomics. */
     int  focusedSliderParam_ = -1;

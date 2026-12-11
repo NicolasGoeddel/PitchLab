@@ -65,7 +65,11 @@ static const char* const kExpectedIds[] = {
     /* WP-96: Detector Sync und Wet Attack Swell, ausschliesslich am Ende. */
     "detectorSyncMs", "wetAttackSwellMs",
     /* WP-96b: Detector-Sync-Betriebsart, ausschliesslich am Ende. */
-    "detectorSyncMode"
+    "detectorSyncMode",
+    /* WP-97: umschaltbares Verfahren + Input-2-(Sidechain-)Konfiguration,
+     * ausschliesslich am Ende (gesamt 70). */
+    "pitchDetector", "refPitchDetector", "refDetectionProfile",
+    "refPitchMinHz", "refPitchMaxHz", "refLevelGateDb"
 };
 
 static int is_automatable(const char* id)
@@ -107,7 +111,8 @@ static int is_automatable(const char* id)
         || strcmp(id, "choirBassDb") == 0
         || strcmp(id, "choirAirDb") == 0
         || strcmp(id, "levelGateDb") == 0
-        || strcmp(id, "wetAttackSwellMs") == 0;
+        || strcmp(id, "wetAttackSwellMs") == 0
+        || strcmp(id, "refLevelGateDb") == 0;
 }
 
 static int strings_equal(const char* const* a, int na,
@@ -150,8 +155,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 64);   /* WP-81a..96b: Harmony/Humanize/Detect */
-    CHECK(pl_params_count() == 64);
+    CHECK(expectedCount == 70);   /* WP-81a..97: Harmony/Humanize/Detect */
+    CHECK(pl_params_count() == 70);
     CHECK(pl_params_count() == expectedCount);
 
     for (i = 0; i < expectedCount; ++i) {
@@ -171,7 +176,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 64);
+    CHECK((int)PL_PARAM_COUNT == 70);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {
@@ -354,6 +359,53 @@ int main(void)
         CHECK(d && strcmp(d->label, "Level Gate") == 0);
         CHECK(pl_params_index_of("levelGateDb") == PL_PARAM_LEVEL_GATE_DB);
         CHECK(pl_params_target(PL_PARAM_LEVEL_GATE_DB) == PL_TARGET_DETECTOR);
+
+        /* WP-97: umschaltbares Verfahren und getrennte Input-2-Parameter. */
+        {
+            static const char* const detIds[2] = {
+                "pitchDetector", "refPitchDetector"
+            };
+            int k;
+            for (k = 0; k < 2; ++k) {
+                d = pl_params_find(detIds[k]);
+                CHECK(d && d->type == PL_PARAM_CHOICE);
+                CHECK(d && d->nChoices == 3 && d->def == 0.0);
+                CHECK(d && d->max == 2.0);
+                CHECK(d && d->automatable == 0);
+                CHECK(d && strcmp(d->choices[0], "YIN") == 0);
+                CHECK(d && strcmp(d->choices[1], "YIN Fast") == 0);
+                CHECK(d && strcmp(d->choices[2], "MPM") == 0);
+                CHECK(pl_params_index_of(detIds[k])
+                      == (k == 0 ? PL_PARAM_PITCH_DETECTOR
+                                 : PL_PARAM_REF_PITCH_DETECTOR));
+            }
+            d = pl_params_find("refDetectionProfile");
+            CHECK(d && d->type == PL_PARAM_CHOICE);
+            CHECK(d && d->nChoices == 2 && d->def == 0.0 && d->automatable == 0);
+            CHECK(d && strcmp(d->choices[0], "Vocal") == 0);
+            CHECK(d && strcmp(d->choices[1], "Bass") == 0);
+            CHECK(pl_params_index_of("refDetectionProfile")
+                  == PL_PARAM_REF_DETECTION_PROFILE);
+
+            d = pl_params_find("refPitchMinHz");
+            CHECK(d && d->type == PL_PARAM_FLOAT);
+            CHECK(d && d->min == 20.0 && d->max == 500.0 && d->def == 25.0);
+            CHECK(d && d->automatable == 0);
+            CHECK(pl_params_index_of("refPitchMinHz") == PL_PARAM_REF_PITCH_MIN_HZ);
+
+            d = pl_params_find("refPitchMaxHz");
+            CHECK(d && d->type == PL_PARAM_FLOAT);
+            CHECK(d && d->min == 500.0 && d->max == 4000.0 && d->def == 1200.0);
+            CHECK(d && d->automatable == 0);
+            CHECK(pl_params_index_of("refPitchMaxHz") == PL_PARAM_REF_PITCH_MAX_HZ);
+
+            d = pl_params_find("refLevelGateDb");
+            CHECK(d && d->type == PL_PARAM_FLOAT);
+            CHECK(d && d->min == -66.0 && d->max == -20.0 && d->def == -66.0);
+            CHECK(d && d->step == 0.5 && d->automatable == 1);
+            CHECK(pl_params_index_of("refLevelGateDb") == PL_PARAM_REF_LEVEL_GATE_DB);
+            CHECK(pl_params_target(PL_PARAM_REF_LEVEL_GATE_DB) == PL_TARGET_DETECTOR);
+        }
 
         /* WP-81a: Skalen-Harmonizer (4 Choice-Parameter, alle automatisierbar). */
         d = pl_params_find("harmonyKey");

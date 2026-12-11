@@ -684,24 +684,55 @@ static void test_ds8(void)
     int lat;
     char det[128];
 
-    printf("\n-- DS8 Auto-Ziel aus Profil/Pitch Min --\n");
+    printf("\n-- DS8 Auto-Ziel aus Verfahren/Profil/Pitch Min --\n");
 
-    check(ds_near(pl_pitch_detect_nominal_sync_ms(PL_DETECT_PROFILE_VOCAL, 60.0f),
+    /* WP-97 Option A: Legacy-YIN behaelt die exakten WP-96b-Werte 35/54/52. */
+    check(ds_near(pl_pitch_detect_nominal_sync_ms(PL_DETECT_ALGO_YIN,
+                                                  PL_DETECT_PROFILE_VOCAL, 60.0f),
                   52.0f),
-          "DS8a Vocal 60 Hz -> 52 ms", NULL);
-    check(ds_near(pl_pitch_detect_nominal_sync_ms(PL_DETECT_PROFILE_BASS, 25.0f),
+          "DS8a YIN Vocal 60 Hz -> 52 ms", NULL);
+    check(ds_near(pl_pitch_detect_nominal_sync_ms(PL_DETECT_ALGO_YIN,
+                                                  PL_DETECT_PROFILE_BASS, 25.0f),
                   54.0f),
-          "DS8b Bass 25 Hz -> 54 ms", NULL);
-    check(ds_near(pl_pitch_detect_nominal_sync_ms(PL_DETECT_PROFILE_VOCAL, 350.0f),
+          "DS8b YIN Bass 25 Hz -> 54 ms", NULL);
+    check(ds_near(pl_pitch_detect_nominal_sync_ms(PL_DETECT_ALGO_YIN,
+                                                  PL_DETECT_PROFILE_VOCAL, 350.0f),
                   35.0f),
-          "DS8c Vocal 350 Hz -> 35 ms", NULL);
+          "DS8c YIN Vocal 350 Hz -> 35 ms", NULL);
+    /* WP-97: YIN Fast: 44/40/28 ms. */
+    check(ds_near(pl_pitch_detect_nominal_sync_ms(PL_DETECT_ALGO_YIN_FAST,
+                                                  PL_DETECT_PROFILE_VOCAL, 60.0f),
+                  44.0f),
+          "DS8f YIN Fast Vocal 60 Hz -> 44 ms", NULL);
+    check(ds_near(pl_pitch_detect_nominal_sync_ms(PL_DETECT_ALGO_YIN_FAST,
+                                                  PL_DETECT_PROFILE_BASS, 25.0f),
+                  40.0f),
+          "DS8g YIN Fast Bass 25 Hz -> 40 ms", NULL);
+    check(ds_near(pl_pitch_detect_nominal_sync_ms(PL_DETECT_ALGO_YIN_FAST,
+                                                  PL_DETECT_PROFILE_VOCAL, 350.0f),
+                  28.0f),
+          "DS8h YIN Fast Vocal 350 Hz -> 28 ms", NULL);
+    /* WP-97: MPM: 36/44/24 ms. */
+    check(ds_near(pl_pitch_detect_nominal_sync_ms(PL_DETECT_ALGO_MPM,
+                                                  PL_DETECT_PROFILE_VOCAL, 60.0f),
+                  36.0f),
+          "DS8i MPM Vocal 60 Hz -> 36 ms", NULL);
+    check(ds_near(pl_pitch_detect_nominal_sync_ms(PL_DETECT_ALGO_MPM,
+                                                  PL_DETECT_PROFILE_BASS, 25.0f),
+                  44.0f),
+          "DS8j MPM Bass 25 Hz -> 44 ms", NULL);
+    check(ds_near(pl_pitch_detect_nominal_sync_ms(PL_DETECT_ALGO_MPM,
+                                                  PL_DETECT_PROFILE_VOCAL, 350.0f),
+                  24.0f),
+          "DS8k MPM Vocal 350 Hz -> 24 ms", NULL);
 
-    /* WSOLA 48 kHz, Auto, Bass/25 Hz, Scale -> Ziel 54 ms = 2592. */
+    /* WSOLA 48 kHz, Auto, Bass/25 Hz, YIN -> Ziel 54 ms = 2592. */
     ds_block_defaults(&b);
     b.value[PL_PARAM_ENGINE_MOTOR]      = 3.0f; /* WSOLA */
     b.value[PL_PARAM_PITCH_SOURCE]      = (float)PL_SRC_HARMONY_SCALE;
     b.value[PL_PARAM_DETECTION_PROFILE] = (float)PL_DETECT_PROFILE_BASS;
     b.value[PL_PARAM_PITCH_MIN_HZ]      = 25.0f;
+    b.value[PL_PARAM_PITCH_DETECTOR]    = (float)PL_DETECT_ALGO_YIN;
     b.value[PL_PARAM_DETECTOR_SYNC_MODE]= (float)PL_POLY_SYNC_AUTO;
     inst = ds_make_instance(&b);
     if (inst == NULL) {
@@ -710,8 +741,26 @@ static void test_ds8(void)
     }
     ds_pump(inst, 400);
     lat = pl_instance_latency(inst);
-    snprintf(det, sizeof det, "WSOLA Auto Bass lat=%d", lat);
-    check(lat == 2592, "DS8d WSOLA Auto Bass 25 Hz -> 2592 (54 ms)", det);
+    snprintf(det, sizeof det, "WSOLA Auto Bass YIN lat=%d", lat);
+    check(lat == 2592, "DS8d WSOLA Auto Bass 25 Hz YIN -> 2592 (54 ms)", det);
+
+    /* Live-Umschaltung YIN -> YIN Fast -> MPM im Auto-Modus (Bass 25 Hz):
+     * YIN 54 ms = 2592, YIN Fast 40 ms = 1920, MPM 44 ms = 2112. */
+    pl_instance_set_param(inst, PL_PARAM_PITCH_DETECTOR,
+                          (double)PL_DETECT_ALGO_YIN_FAST);
+    ds_pump(inst, 400);
+    lat = pl_instance_latency(inst);
+    check(lat == 1920, "DS8l Umschaltung YIN Fast Auto Bass -> 1920 (40 ms)", NULL);
+    pl_instance_set_param(inst, PL_PARAM_PITCH_DETECTOR,
+                          (double)PL_DETECT_ALGO_MPM);
+    ds_pump(inst, 400);
+    lat = pl_instance_latency(inst);
+    check(lat == 2112, "DS8m Umschaltung MPM Auto Bass -> 2112 (44 ms)", NULL);
+    pl_instance_set_param(inst, PL_PARAM_PITCH_DETECTOR,
+                          (double)PL_DETECT_ALGO_YIN);
+    ds_pump(inst, 400);
+    lat = pl_instance_latency(inst);
+    check(lat == 2592, "DS8n Umschaltung zurueck auf YIN -> 2592 (54 ms)", NULL);
     pl_instance_destroy(&inst);
 
     /* Phase Vocoder FFT=4096: Grundlatenz 4224 > Ziel -> 0 Extra-Samples. */
@@ -762,7 +811,7 @@ static void test_ds9(void)
                           (double)PL_SRC_HARMONY_SCALE);
     ds_pump(inst, 400);
     latScale = pl_instance_latency(inst);
-    check(latScale == 2592, "DS9b Scale -> 2592 (Auto Bass)", NULL);
+    check(latScale == 2592, "DS9b Scale -> 2592 (Auto Bass YIN)", NULL);
 
     pl_instance_set_param(inst, PL_PARAM_PITCH_SOURCE,
                           (double)PL_SRC_MIDI_POLY);
@@ -811,14 +860,31 @@ static void test_ds10(void)
     }
     ds_pump(inst, 400);
     latVocal = pl_instance_latency(inst);
-    check(latVocal == 2496, "DS10a Vocal Auto -> 2496 (52 ms)", NULL);
+    check(latVocal == 2496, "DS10a Vocal Auto -> 2496 (52 ms YIN)", NULL);
+
+    /* WP-97: Live-Umschaltung YIN -> YIN Fast -> MPM bei Vocal/60 Hz. */
+    pl_instance_set_param(inst, PL_PARAM_PITCH_DETECTOR,
+                          (double)PL_DETECT_ALGO_YIN_FAST);
+    ds_pump(inst, 400);
+    check(pl_instance_latency(inst) == 2112,
+          "DS10e YIN Fast Vocal Auto -> 2112 (44 ms)", NULL);
+    pl_instance_set_param(inst, PL_PARAM_PITCH_DETECTOR,
+                          (double)PL_DETECT_ALGO_MPM);
+    ds_pump(inst, 400);
+    check(pl_instance_latency(inst) == 1728,
+          "DS10f MPM Vocal Auto -> 1728 (36 ms)", NULL);
+    pl_instance_set_param(inst, PL_PARAM_PITCH_DETECTOR,
+                          (double)PL_DETECT_ALGO_YIN);
+    ds_pump(inst, 400);
+    check(pl_instance_latency(inst) == 2496,
+          "DS10g zurueck auf YIN -> 2496 (52 ms)", NULL);
 
     pl_instance_set_param(inst, PL_PARAM_DETECTION_PROFILE,
                           (double)PL_DETECT_PROFILE_BASS);
     pl_instance_set_param(inst, PL_PARAM_PITCH_MIN_HZ, 25.0);
     ds_pump(inst, 400);
     latBass = pl_instance_latency(inst);
-    check(latBass == 2592, "DS10b Profilwechsel -> 2592 (54 ms)", NULL);
+    check(latBass == 2592, "DS10b Profilwechsel -> 2592 (54 ms YIN)", NULL);
 
     pl_instance_state_get(inst, &st);
     buildsBefore = st.polyBuildCount;

@@ -77,6 +77,10 @@ private:
     juce::Label detectionProfileLabel, levelGateLabel;
     /* WP-96: Detector Sync und Wet Attack Swell. */
     juce::Label detectorSyncModeLabel, detectorSyncLabel, wetAttackSwellLabel;
+    /* WP-97: umschaltbare Detektoren + getrennte Sidechain-Erkennung. */
+    juce::Label pitchDetectorLabel, refPitchDetectorLabel;
+    juce::Label refDetectionProfileLabel;
+    juce::Label refPitchMinLabel, refPitchMaxLabel, refLevelGateLabel;
 
     /* Monitoring. */
     juce::Label detectLabel, midiMonitorLabel, playedLabel, voiceListLabel;
@@ -104,6 +108,8 @@ private:
     juce::Slider levelGateSlider;
     /* WP-96: Detector Sync (0..80 ms) und Wet Attack Swell (0..60 ms). */
     juce::Slider detectorSyncSlider, wetAttackSwellSlider;
+    /* WP-97: Sidechain-Suchbereich und -Pegelgate. */
+    juce::Slider refPitchMinSlider, refPitchMaxSlider, refLevelGateSlider;
     juce::Slider harmonyTrackSlider, harmonyPullSlider, harmonyMotionSlider;
     /* WP-82: Voice-Humanizing. */
     juce::Slider humanizeAmountSlider, humanizeTimingSlider,
@@ -119,6 +125,8 @@ private:
     juce::ComboBox detectionProfileBox;
     /* WP-96b: Detector Sync (Off / Auto / Manual). */
     juce::ComboBox detectorSyncModeBox;
+    /* WP-97: Detektor-Verfahren (YIN / YIN Fast / MPM) und Sidechain-Profil. */
+    juce::ComboBox pitchDetectorBox, refPitchDetectorBox, refDetectionProfileBox;
 
     juce::ToggleButton midiToggle;
     /* WP-81b: Chord Hold fuer den MIDI-Chord-Modus. */
@@ -206,6 +214,13 @@ private:
     std::unique_ptr<ComboAttachment>  detectorSyncModeAttachment;
     std::unique_ptr<SliderAttachment> detectorSyncAttachment;
     std::unique_ptr<SliderAttachment> wetAttackSwellAttachment;
+    /* WP-97. */
+    std::unique_ptr<ComboAttachment>  pitchDetectorAttachment;
+    std::unique_ptr<ComboAttachment>  refPitchDetectorAttachment;
+    std::unique_ptr<ComboAttachment>  refDetectionProfileAttachment;
+    std::unique_ptr<SliderAttachment> refPitchMinAttachment;
+    std::unique_ptr<SliderAttachment> refPitchMaxAttachment;
+    std::unique_ptr<SliderAttachment> refLevelGateAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginEditor)
 };

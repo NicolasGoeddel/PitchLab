@@ -95,6 +95,10 @@ static const char* const kPortamentoChoices[] =
 /* WP-95: Detektionsprofil (0 = Vocal, 1 = Bass). Indizes sind Vertrag. */
 static const char* const kDetectionProfileChoices[] =
     { "Vocal", "Bass" };
+/* WP-97 Option A: umschaltbares Tonhoehen-Erkennungsverfahren
+ * (0 = YIN Legacy, 1 = YIN Fast, 2 = MPM). Indizes sind Vertrag. */
+static const char* const kPitchDetectorChoices[] =
+    { "YIN", "YIN Fast", "MPM" };
 /* WP-96b: Detector Sync (0 = Off, 1 = Auto, 2 = Manual). Indizes sind Vertrag. */
 static const char* const kDetectorSyncModeChoices[] =
     { "Off", "Auto", "Manual" };
@@ -496,7 +500,38 @@ static const PL_ParamDesc kParams[] = {
       0.0, 2.0, 0.0, 1.0, 0, kDetectorSyncModeChoices, 3,
       "", "Off disables the lookahead. Auto derives the target from Detection "
           "Profile and Pitch Min and stays at 0 ms in Free or Fixed Root. "
-          "Manual uses the Sync Target slider.", "Detection" }
+          "Manual uses the Sync Target slider.", "Detection" },
+    /* WP-97: Umschaltbare Tonhoehen-Erkennung und getrennte Input-1-/Input-2-
+     * (Sidechain-)Konfiguration. Ausschliesslich am Ende (gesamt 70). */
+    [PL_PARAM_PITCH_DETECTOR] =
+    { "pitchDetector", "Pitch Detector", PL_PARAM_CHOICE,
+      0.0, 2.0, 0.0, 1.0, 0, kPitchDetectorChoices, 3,
+      "", "Pitch detection algorithm for Input 1 (Main): YIN (legacy, "
+          "bit-identical), YIN Fast (backward-anchored, low bass latency) "
+          "or MPM (McLeod, one FFT per window, fastest lock).", "Detection" },
+    [PL_PARAM_REF_PITCH_DETECTOR] =
+    { "refPitchDetector", "Sidechain Detector", PL_PARAM_CHOICE,
+      0.0, 2.0, 0.0, 1.0, 0, kPitchDetectorChoices, 3,
+      "", "Pitch detection algorithm for Input 2 (Sidechain): YIN, "
+          "YIN Fast or MPM.", "Detection" },
+    [PL_PARAM_REF_DETECTION_PROFILE] =
+    { "refDetectionProfile", "Sidechain Profile", PL_PARAM_CHOICE,
+      0.0, 1.0, 0.0, 1.0, 0, kDetectionProfileChoices, 2,
+      "", "Detection profile of Input 2 (Sidechain): Vocal or Bass. Only "
+          "active in Sidechain pitch mode.", "Detection" },
+    [PL_PARAM_REF_PITCH_MIN_HZ] =
+    { "refPitchMinHz", "Sidechain Pitch Min", PL_PARAM_FLOAT,
+      20.0, 500.0, 25.0, 1.0, 0, NULL, 0,
+      "Hz", "Lower pitch limit of Input 2 (Sidechain) detection.", "Detection" },
+    [PL_PARAM_REF_PITCH_MAX_HZ] =
+    { "refPitchMaxHz", "Sidechain Pitch Max", PL_PARAM_FLOAT,
+      500.0, 4000.0, 1200.0, 1.0, 0, NULL, 0,
+      "Hz", "Upper pitch limit of Input 2 (Sidechain) detection.", "Detection" },
+    [PL_PARAM_REF_LEVEL_GATE_DB] =
+    { "refLevelGateDb", "Sidechain Level Gate", PL_PARAM_FLOAT,
+      -66.0, -20.0, -66.0, 0.5, 1, NULL, 0,
+      "dBFS", "Minimum input level for Input 2 (Sidechain) pitch detection.",
+      "Detection" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -569,7 +604,13 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_LEVEL_GATE_DB]        = PL_TARGET_DETECTOR,
     [PL_PARAM_DETECTOR_SYNC_MS]     = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_WET_ATTACK_SWELL_MS]  = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_DETECTOR_SYNC_MODE]   = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_DETECTOR_SYNC_MODE]   = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_PITCH_DETECTOR]       = PL_TARGET_DETECTOR,
+    [PL_PARAM_REF_PITCH_DETECTOR]   = PL_TARGET_DETECTOR,
+    [PL_PARAM_REF_DETECTION_PROFILE]= PL_TARGET_DETECTOR,
+    [PL_PARAM_REF_PITCH_MIN_HZ]     = PL_TARGET_DETECTOR,
+    [PL_PARAM_REF_PITCH_MAX_HZ]     = PL_TARGET_DETECTOR,
+    [PL_PARAM_REF_LEVEL_GATE_DB]    = PL_TARGET_DETECTOR
 };
 
 int pl_params_count(void)
