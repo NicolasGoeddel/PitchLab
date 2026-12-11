@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-11 · **Branch:** `main` (nach Merge von `WP-97`) · **Version:** `0.12.0`
+**Stand:** 2026-12-11 · **Branch:** `main` (nach Merge von `WP-98`) · **Version:** `0.12.0`
 
 Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und lokalem Merge eines Features nach `main` wird diese Datei aktualisiert: Erledigtes fliegt raus, offene Nebenbefunde, Trade-offs und Backlog-Punkte außerhalb des Features kommen hierher.
 
@@ -10,11 +10,16 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
 
 - **Rollenverteilung:** Dieser Chat analysiert, profiliert/misst in `tmp/`, schreibt englische Pläne (`docs/PLAN_*.md`), reviewt, aktualisiert Doku (`docs/STATUS.md`, `ROADMAP.md`, `OPEN_TOPICS.md`) und mergt lokal per Fast-Forward nach `main`. **DeepSeek** implementiert jeweils auf einem Feature-Branch (`feat/...`).
 - **Tabus:** Kein `git push` ohne ausdrückliche Nutzerfreigabe; kein `-march=native` / `-ffast-math`; `datasets/`, `third_party/`, `tests/baseline/*` und Xvfb `:99..:106` nicht anfassen; temporäre Messprogramme nur nach `tmp/`.
-- **Host-Parameter:** **70 Parameter** (`src/core/pl_params.c`, [`docs/PARAMETERS.md`](docs/PARAMETERS.md), `tests/baseline/params_golden.txt` aktuell; `offline_render`/`instance_render` unverändert bit-identisch).
+- **Host-Parameter:** **71 Parameter** (`src/core/pl_params.c`, [`docs/PARAMETERS.md`](docs/PARAMETERS.md), `tests/baseline/params_golden.txt` aktuell; `offline_render`/`instance_render` unverändert bit-identisch).
 
 ---
 
 ## 2. Offene Nebenbefunde & bewusste Trade-offs aus abgeschlossenen Paketen
+
+### WP-98 (`pl_humanize` / `sparta_pitch_shift` / `pl_lpc` / `hosts/dpf`, Formant-Humanizing pro Stimme & 16-Stimmen-Humanizer)
+- **Erledigt:** Neuer Parameter `humanizeFormantSpread` (`0..12 %`, Default `0 %`, Index 70, gesamt 71 Parameter) mit gleichberechtigter, symmetrischer Formant-Spreizung aller 16 Stimmen (kein Voice-0-Anker, `0 ms` Zusatzlatenz, ohne Pitch-Detection) in allen 5 Klangmotoren (Phase Vocoder per `gFormantWarpedEnv`; alle 4 LPC-Motoren per neuem `SpecWarp512` → Standard-SIMD-IIR, **6,7× schneller** als 512-Tap-FIR). Humanizer gleichzeitig auf **16 Stimmen** (`uint16_t activeMask`) erweitert.
+- **Praxis-Notiz:** Live-Hörtest des Formant-Humanizing im Unison-Betrieb erfolgt direkt mit **WP-99** (*Multi-Voice Free „Fixed Stack“ & Unison-Chorus*).
+- **Lokale Artefakte:** `tmp/wp98_bench*` und `tmp/wp98_ui/` liegen gitignoriert in `tmp/` und können jederzeit gelöscht werden.
 
 ### WP-97 (`pl_pitch_detect` / `pl_params` / `pl_instance` / `hosts/dpf`, Umschaltbare Pitch-Detektoren & getrennte Sidechain-Erkennung)
 - **Erledigt:** Drei lockfrei umschaltbare Verfahren — **`YIN`** (Default, 100 % bit-identischer Bestand), **`YIN Fast`** (rückwärts verankert, ~16,5 ms schnellerer Bass-Lock, `0` rohe `Bass High Notes`-Glitches) und **`MPM`** (1-FFT Type-II-NSDF, ~30–36 % weniger Kern-CPU, `19,4 ms` Riff-Lock, `0` badFirst) — plus vollständig getrennte Input-1-/Input-2-(Sidechain-)Parameter (64 → 70), detector-bewusstes `Detector Sync = Auto` und zwei Sub-Tabs im `Detection`-Deck. `BACF` (Cycfi-Q 1-Bit) wurde nach Phase-0-Messung verworfen (`E1`-Oktavierung vs. Voiced-Einbruch auf 47–54 %).
@@ -51,20 +56,19 @@ Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6)
 1. **Audio-Freeze / Spielbarer Vocal-Synth (`⬜`, Aufwand L):** Vokal/Ton einfrieren und unabhängig vom Live-Input per MIDI (inkl. Polyphonie) spielen (Zeitdomäne: Ringpuffer/Ping-Pong; Frequenzdomäne: Frame-Pool + HF-Phasenrandomisierung). *Vorab klären:* Trigger-Workflow (UI-Toggle, Sustain-Pedal/CC64) und Dry-Signal-Verhalten.
 2. **Separater Beatbox-Ausgang / Aux-Bus (`⬜`, Aufwand M):** Eigener Stereo-Ausgang nur für das per Beatbox-Bypass abgetrennte Signal (Vorstufe oder Teil von `WP-83`).
 3. **Piano-Roll Vertikal-Zoom / diskrete Oktav-Stufen (`⬜`, Aufwand S):** Zoom-Steuerung im `Pitch & Piano`-Tab (`DpfVizStage`), damit Gesang und Pfeifen bis C8 auf einen Blick sichtbar sind.
-4. **Multi-Voice Free („Fixed Stack“) & Unison-Chorus (`⬜`, Aufwand M, noch nicht in `ROADMAP.md`):**
-   - Neuer Pitch-Mode ohne Pitch-Detection-Abhängigkeit (0 ms Sync-Delay, ideal auch für E-Bass): bis zu `Max Voices` (1–8) Stimmen mit jeweils frei wählbarem ganzzahligem Halbton-Offset (`-24..+24 st`, auch mehrfach derselbe Offset möglich, z. B. `+7 / +12 / +24` als Octaver/Power-Stack).
-   - **Synergie Unison-Chorus:** Alle Stimmen auf `0 st` (`Unison`) + bestehender **Humanizer** (Timing, Pitch-Drift, Dynamics) + **Stereo Spread** + **Formant-Humanizing pro Stimme** (±2–5 % Formant-Spreizung) ergeben direkt einen organischen Multi-Voice-Chorus/Doubler.
-   - *UI-Vorschlag:* Im `Harmony`-Tab statt Tonart/Skala eine kompakte 8-Slot-Offset-Leiste (analog `HARMONY_SLOT_1..8`) plus 4 Kurz-Presets (`Unison/Chorus`, `Octaver`, `Power Stack`, `Organ`).
-5. **Formant-Humanizing pro Stimme (`⬜`, Aufwand S–M, noch nicht in `ROADMAP.md`):** Leichte pro-Stimme-Spreizung der Formantverschiebung (±2–5 %) im Chor- und Unison-Chorus-Betrieb (ideal kombinierbar mit Punkt 4).
-6. **Sidechain Formant Transfer / „Digital Talkbox“ (`⬜`, Aufwand M–L, noch nicht in `ROADMAP.md`):**
+4. **WP-99 — Multi-Voice Free („Fixed Stack“) & Unison-Chorus (`⬜`, Aufwand M, in Arbeit / Plan folgt):**
+   - Neuer Pitch-Mode `Fixed Stack` ohne Pitch-Detection-Abhängigkeit (`0 ms` Sync-Delay, ideal für Gesang, E-Bass, Gitarre, Synth): 8 individuelle Halbton-Slots (`Off` oder `-24..+24 st`) plus Schalter **`Fill to Max Voices`** (zyklisches Auffüllen bis `Max Voices` 1–16) und symmetrisches Stereo-Panning auch bei identischen Offsets (`0 st`).
+   - **Synergie Unison-Chorus:** Slot 1 = `0 st` + `Fill to Max Voices = On` + **Humanizer** (Timing, Pitch-Drift, Dynamics, WP-98 **Formant Spread**) + **Stereo Spread** → 1–16-stimmiger organischer Unison-Chorus/Doubler.
+   - *UI & Presets:* Im `Harmony`-Tab statt Tonart/Skala die 8 kompakten Offset-Slots + `Fill to Max Voices` + 5 Ein-Klick-Presets (`Unison`, `Octaver`, `Power`, `Organ`, `Clear`) + neues Factory-Preset `Unison Vocal Chorus`.
+5. **Sidechain Formant Transfer / „Digital Talkbox“ (`⬜`, Aufwand M–L, noch nicht in `ROADMAP.md`):**
    - **Pitch-** und **Formant-Übernahme** von `Input 2` (Sidechain) getrennt an-/abschaltbar machen.
    - *Prinzip (Source-Filter):* Hauptsignal (`Input 1`, z. B. verzerrte E-Gitarre oder Synth) per `Flatten` spektral glätten und mit der live aus `Input 2` (Gesang/Sprache) geschätzten LPC-/Cepstrum-Formanthülle filtern → Talkbox-/Vocoder-Effekt; `Formant Depth` regelt die Intensität.
-   - *Wichtige Leitplanken:* Bandbreiten-/Pol-Schutz und Pegel-Normierung gegen Resonanzspitzen bei komprimierten Gitarren; profitiert direkt von Punkt 7 (*Formant Depth & Shift* Kennlinie + Vocoder-Anbindung).
-7. **Formant Depth & Shift — Kennlinie, Phase-Vocoder-Anbindung & Spectrum-Analyzer (`⬜`, Aufwand S–M, noch nicht in `ROADMAP.md`):**
+   - *Wichtige Leitplanken:* Bandbreiten-/Pol-Schutz und Pegel-Normierung gegen Resonanzspitzen bei komprimierten Gitarren; profitiert direkt von Punkt 6 (*Formant Depth & Shift* Kennlinie + Vocoder-Anbindung).
+6. **Formant Depth & Shift — Kennlinie, Phase-Vocoder-Anbindung & Spectrum-Analyzer (`⬜`, Aufwand S–M, noch nicht in `ROADMAP.md`):**
    - *LPC-Kennlinie (`src/dsp/pl_lpc.c`):* `formantMix` wirkt derzeit linear auf den Polradius (`a[k] * mix^k`), wodurch sich fast die gesamte hörbare Wirkung in `95–100 %` drängt. Empfehlung: nichtlineare Kennlinie (z. B. hyperbolisch `g(t) = t / (t + α*(1 - t))` mit `α ≈ 0,015..0,02`), die den `95–100 %`-Bereich sauber auf `30–100 %` spreizt (`0 %` neutral und `100 %` Default bleiben exakt unverändert).
    - *Phase Vocoder (`src/dsp/sparta_pitch_shift.c`, `src/dsp/pl_voice_pool.c`):* `formantMix` (und `formantShift`) wirken dort bisher gar nicht; Empfehlung: `formantMix` in der Cepstrum-Hüllkurve direkt im Log-Spektrum (`logEnv * mix`, linear in dB) anbinden (und `formantShift` mitprüfen).
    - *Spectrum-Analyzer (`Spectrum & Formant`):* Die durch *Formant Depth* und *Formant Shift* veränderten Formant-Kurven auch live im Spectrum-Analyzer sichtbar machen (aktuell zeigt die Kurve keine Auswirkung dieser beiden Regler).
-8. **Weitere geplante `ROADMAP`-Pakete:**
+7. **Weitere geplante `ROADMAP`-Pakete:**
    - `WP-83` Multi-Out pro Stimme (`⬜`)
    - `WP-84` Sidechain-Anchored MIDI Chords (`⬜`)
    - `WP-87` MPE-Unterstützung (`⬜`)
@@ -72,9 +76,9 @@ Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6)
    - `WP-75` Neural Formant Mapping (`🚧`, 48-kHz-Durchstich hinter Build-Flag `PL_ENABLE_FORMANT_NN`)
    - `WP-76` Neural Transient Trigger (`⬜`)
    - `WP-80` Cleanup und Namenskonventionen (`⬜`)
-9. **Cross-Platform-Portierung & GitHub-Actions-Release-Pipeline (`⬜`):** DPF-OpenGL-Einbindung ohne Linux-`<GL/gl.h>`, Windows/macOS-Kompatibilität und automatisierte Builds.
-10. **Formant-Test-Metrik (`P2 −12 HT`) härten (`⬜`):** Siehe `ROADMAP.md` § 6 (Median-/Stabilitätskriterium statt Einzelwert).
-11. **JUCE-Altlasten komplett ausbauen (`⬜`, Aufwand M–L):** JUCE wird für PitchLab nicht mehr gepflegt; `third_party/JUCE`, `src/PluginProcessor.*`, `src/gui/*`, `tests/vst3_param_probe*`, CMake-/Makefile-/CI-JUCE-Pfade sauber entfernen und `README.md`/`STATUS.md`/`ROADMAP.md` auf reinen DPF-+Core-Stand umstellen.
+8. **Cross-Platform-Portierung & GitHub-Actions-Release-Pipeline (`⬜`):** DPF-OpenGL-Einbindung ohne Linux-`<GL/gl.h>`, Windows/macOS-Kompatibilität und automatisierte Builds.
+9. **Formant-Test-Metrik (`P2 −12 HT`) härten (`⬜`):** Siehe `ROADMAP.md` § 6 (Median-/Stabilitätskriterium statt Einzelwert).
+10. **JUCE-Altlasten komplett ausbauen (`⬜`, Aufwand M–L):** JUCE wird für PitchLab nicht mehr gepflegt; `third_party/JUCE`, `src/PluginProcessor.*`, `src/gui/*`, `tests/vst3_param_probe*`, CMake-/Makefile-/CI-JUCE-Pfade sauber entfernen und `README.md`/`STATUS.md`/`ROADMAP.md` auf reinen DPF-+Core-Stand umstellen.
 
 ---
 

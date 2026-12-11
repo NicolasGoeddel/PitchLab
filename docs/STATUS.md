@@ -8,6 +8,30 @@
 
 ---
 
+## WP-98 — Formant-Humanizing pro Stimme & 16-Stimmen-Humanizer (2026-12-11) ✅️
+
+Umgesetzt gemäß [`PLAN_WP98_FORMANT_HUMANIZING.md`](PLAN_WP98_FORMANT_HUMANIZING.md) auf
+`feat/package-wp98-formant-humanizing` (`bfa0091`). Ein neuer Host-Parameter am Ende des
+Deskriptors (gesamt **71**, `params_golden.txt` und [`PARAMETERS.md`](PARAMETERS.md) aktualisiert);
+Audio-Referenzen `offline_render.txt`, `instance_render.txt` und `latency_matrix.txt` bleiben
+**100 % bit-identisch**.
+
+**Was sich beim Hören/Bedienen ändert:** Im `Humanize`-Deck steuert der neue Regler **Formant Spread** (`0..12 %`, Default `0 %`, skaliert über `Humanize`) eine gleichberechtigte, symmetrische Formant-Spreizung über alle aktiven Stimmen (ohne Voice-0-Anker, da der Nutzer für die Originalstimme `Dry/Wet` nutzt). Dadurch klingen Chor- und künftige Unison-Chorus-Stimmen wie unterschiedliche Vokaltrakte statt wie Klone derselben Stimme — bei **0 ms Zusatzlatenz** und ohne Pitch-Detection-Abhängigkeit. Gleichzeitig wurde der gesamte Humanizer von 8 auf **16 Stimmen** erweitert (Vorbereitung für WP-99 *Multi-Voice Free & Unison-Chorus*). Wirkt in allen 5 Klangmotoren, sobald `Formant Mode = Preserve` aktiv ist (bei `Off` bleibt die Formant-Stufe komplett aus; die DPF-UI zeigt dann einen Amber-Hinweis).
+
+**Phase-0-Messung (`tmp/wp98_bench*.c`, 48 kHz, 128-Sample-Frame, LPC-Ordnung 64):**
+- **Phase Vocoder:** Lineare Interpolation der vorhandenen Cepstrum-Synthesehülle `gFormantSynEnv` in vorallokiertes `gFormantWarpedEnv` kostet nur `~0,38 µs/Frame` (`0,1 %` CPU @ 8v, `0,2 %` @ 16v); bestehende Energie-Normierung hält den Pegel neutral.
+- **LPC-Motoren (`PSOLA`, `PSYNC`, `WSOLA`, `MULTIRES`):** Der bestehende 512-Tap-FIR (`lpc_build_ir`) lag bei `37,36 µs/Frame` (`22,4 %` CPU @ 16v), ein per-Sample Bilinear-Allpass-IIR bei `17,66 µs/Frame` (`10,6 %` @ 16v). Das neu gewählte **`SpecWarp512` → Standard-SIMD-IIR** (512-Punkt-RFFT der Polhülle `|1/A|²`, lineare Frequenzskalierung, IRFFT → Autokorrelation → geklemmter Levinson-Durbin ±0,995 mit energieangepasstem Gain) benötigt nur **`5,57 µs/Frame`** (`1,7 %` CPU @ 8v / `3,3 %` @ 16v, **6,7× schneller** als FIR), garantiert strenge Stabilität und gleitet ohne Filtertopologie-Wechsel knackfrei durch `0 %`.
+
+**Mechanik (kurz):**
+1. **`src/dsp/pl_humanize.{h,c}`:** `PL_HUMANIZE_MAX_VOICES` `8 → 16`, `activeMask` `uint16_t`; symmetrisches 16-Stimmen-Raster `kFormantBase16` in `create()`/`reset()` vorbelegt (greift auch ohne Note-On in kontinuierlichen Modi), `±25 %` Onset-Jitter, 30-ms-Glättung, `pl_humanize_voice_formant_scale()` (exakt `1.0f` bei Bypass).
+2. **`src/dsp/sparta_pitch_shift.{h,c}` & `src/dsp/pl_lpc.{h,c}`:** `sparta_pitchShift_setFormantScale()` warpt `gFormantSynEnv` einmalig vor den 4 Synthese-Zweigen; `pl_lpc_set_formant_scale()` nutzt `SpecWarp512` im Standard-IIR-Zweig inkl. `!useWarp`-Guard gegen Mid-Block-Überschreiben von `aRev` bei `delay % 128 != 0` und komponiert mit `formantShift < 0.999`.
+3. **Parameter, UI & Presets:** `PL_PARAM_HUMANIZE_FORMANT_SPREAD` (`humanizeFormantSpread`, Index 70); DPF `Humanize`-Deck mit 5 Slidern, angepassten 4 Quick-Presets (`0 / 2 / 3,5 / 5,5 %`), unverändert kompakter 2×4-Live-Leiste inkl. `%`-Anzeige und `Preserve`-Hinweis; Factory-Presets `MIDI Chord Big Choir` (`3,5 %`) und `Scale SATB & Beatbox` (`2,5 %`); JUCE-Minimalbindung in `PluginEditor`.
+
+**Verifikation (2026-12-11):**
+- Core-Tests (`build-core`, `ctest -L core`): 96/100 grün (nur die 4 vorbestehenden Altlasten `psync_mod`, `psola_shift`, `psola_mix`, `package_e`); `humanize_test` (`HM1..HM10`), neuer Test `formant_humanize` (`FH1..FH4`, alle 5 Motoren + 16-Stimmen-RT-Check), `params_descriptor`, `params_contract`, `parameters_doc_up_to_date`, `ui_param_coverage` (**71/71**), `offline_render`, `instance_render`, `staccato_dynamics` **PASS**.
+- DPF: `make dpf` + `dpf_adapter` (ASan/UBSan), `dpf_presets`, `dpf_viz` **PASS**; UI-Screenshots (`tmp/wp98_ui/`, Xvfb `:95`) ohne Clipping/Überlappung geprüft.
+- ASan/UBSan (`humanize`, `formant_humanize`, `params_contract`, `dpf_adapter`) und TSan (`humanize`, `formant_humanize`): **0 Fehler / 0 Races**.
+
 ## WP-97 — Umschaltbare Pitch-Detektoren (`YIN` / `YIN Fast` / `MPM`) & getrennte Input-1-/Input-2-(Sidechain-)Erkennung (2026-12-11) ✅️
 
 Umgesetzt gemäß [`PLAN_WP97_SWITCHABLE_PITCH_DETECTORS.md`](PLAN_WP97_SWITCHABLE_PITCH_DETECTORS.md)
