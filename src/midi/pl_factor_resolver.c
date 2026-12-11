@@ -129,7 +129,11 @@ static void pl_fr_resolve(PL_FactorResolver* r)
 {
     float t;
 
-    if (r->source == PL_SRC_FREE) {
+    if (r->source == PL_SRC_FREE || r->source == PL_SRC_FIXED_STACK) {
+        /* WP-99: Fixed Stack ist audio-getrieben wie FREE. Der Faktor der
+         * gehaltenen Stimme kommt blockweise aus dem Master-Pitch-Offset;
+         * der Stimmenstapel selbst laeuft ueber die Override-Faktoren der
+         * Poly-Engine. */
         r->target = pl_fr_clamp(r->freeFactor);
         return;
     }
@@ -253,6 +257,7 @@ void pl_factor_resolver_setSource(PL_FactorResolver* r, int source)
         case PL_SRC_MIDI_POLY:
         case PL_SRC_HARMONY_SCALE:
         case PL_SRC_HARMONY_CHORD:
+        case PL_SRC_FIXED_STACK:
             r->source = source;
             break;
         default:
@@ -329,6 +334,7 @@ void pl_factor_resolver_resolve_block(PL_FactorResolver* r,
         case PL_SRC_MIDI_POLY:
         case PL_SRC_HARMONY_SCALE:
         case PL_SRC_HARMONY_CHORD:
+        case PL_SRC_FIXED_STACK:
             r->source = source;
             break;
         default:

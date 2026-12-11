@@ -71,7 +71,11 @@ static const char* const kExpectedIds[] = {
     "pitchDetector", "refPitchDetector", "refDetectionProfile",
     "refPitchMinHz", "refPitchMaxHz", "refLevelGateDb",
     /* WP-98: Formant Spread, ausschliesslich am Ende (gesamt 71). */
-    "humanizeFormantSpread"
+    "humanizeFormantSpread",
+    /* WP-99: Fixed Stack, ausschliesslich am Ende (gesamt 80). */
+    "stackSlot1", "stackSlot2", "stackSlot3", "stackSlot4",
+    "stackSlot5", "stackSlot6", "stackSlot7", "stackSlot8",
+    "stackFill"
 };
 
 static int is_automatable(const char* id)
@@ -111,6 +115,15 @@ static int is_automatable(const char* id)
         || strcmp(id, "humanizeScoop") == 0
         || strcmp(id, "humanizeDynamics") == 0
         || strcmp(id, "humanizeFormantSpread") == 0
+        || strcmp(id, "stackSlot1") == 0
+        || strcmp(id, "stackSlot2") == 0
+        || strcmp(id, "stackSlot3") == 0
+        || strcmp(id, "stackSlot4") == 0
+        || strcmp(id, "stackSlot5") == 0
+        || strcmp(id, "stackSlot6") == 0
+        || strcmp(id, "stackSlot7") == 0
+        || strcmp(id, "stackSlot8") == 0
+        || strcmp(id, "stackFill") == 0
         || strcmp(id, "choirBassDb") == 0
         || strcmp(id, "choirAirDb") == 0
         || strcmp(id, "levelGateDb") == 0
@@ -137,7 +150,8 @@ int main(void)
         { "1024", "2048", "4096", "8192" };
     static const char* const osampChoices[] = { "4x", "8x" };
     static const char* const sourceChoices[] =
-        { "Free", "Sidechain", "MIDI Mono", "MIDI Poly", "Scale", "MIDI Chord" };
+        { "Free", "Sidechain", "MIDI Mono", "MIDI Poly", "Scale", "MIDI Chord",
+          "Fixed Stack" };
     static const char* const refChoices[] =
         { "Target Note", "Relative", "Fixed Root" };
     static const char* const mixChoices[] =
@@ -158,8 +172,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 71);   /* WP-81a..98: Harmony/Humanize/Detect */
-    CHECK(pl_params_count() == 71);
+    CHECK(expectedCount == 80);   /* WP-81a..99: Harmony/Humanize/Detect/Stack */
+    CHECK(pl_params_count() == 80);
     CHECK(pl_params_count() == expectedCount);
 
     /* WP-98: Metadaten des neuen Formant-Spread-Parameters. */
@@ -173,6 +187,35 @@ int main(void)
         CHECK(d && strcmp(d->label, "Formant Spread") == 0);
         CHECK(pl_params_target(PL_PARAM_HUMANIZE_FORMANT_SPREAD)
               == PL_TARGET_POLY_ENGINE);
+    }
+
+    /* WP-99: Metadaten der acht Slot-Offsets und des Fill-Schalters. */
+    {
+        const PL_ParamDesc* d = pl_params_find("stackSlot1");
+        int k;
+        CHECK(d != NULL);
+        CHECK(d && d->type == PL_PARAM_INT);
+        CHECK(d && d->min == -25.0 && d->max == 24.0 && d->def == 0.0);
+        CHECK(d && d->step == 1.0 && d->automatable == 1);
+        CHECK(d && strcmp(d->label, "Stack 1") == 0);
+        CHECK(d && strcmp(d->unit, "st") == 0);
+        CHECK(pl_params_target(PL_PARAM_STACK_SLOT_1)
+              == PL_TARGET_POLY_ENGINE);
+        for (k = 2; k <= 8; ++k) {
+            const PL_ParamDesc* s = pl_params_at(PL_PARAM_STACK_SLOT_1 + k - 1);
+            char id[32];
+            snprintf(id, sizeof(id), "stackSlot%d", k);
+            CHECK(s != NULL);
+            CHECK(s && strcmp(s->id, id) == 0);
+            CHECK(s && s->def == -25.0);
+        }
+        d = pl_params_find("stackFill");
+        CHECK(d != NULL);
+        CHECK(d && d->type == PL_PARAM_BOOL);
+        CHECK(d && d->min == 0.0 && d->max == 1.0 && d->def == 1.0);
+        CHECK(d && d->automatable == 1);
+        CHECK(d && strcmp(d->label, "Fill to Max Voices") == 0);
+        CHECK(pl_params_target(PL_PARAM_STACK_FILL) == PL_TARGET_POLY_ENGINE);
     }
 
     for (i = 0; i < expectedCount; ++i) {
@@ -192,7 +235,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 71);
+    CHECK((int)PL_PARAM_COUNT == 80);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {
@@ -254,9 +297,10 @@ int main(void)
         CHECK(d && d->def == 0.0);   /* Default 4 */
 
         d = pl_params_find("pitchSource");
-        CHECK(d && strings_equal(d->choices, d->nChoices, sourceChoices, 6));
+        CHECK(d && strings_equal(d->choices, d->nChoices, sourceChoices, 7));
         CHECK(d && d->def == 0.0);
-        CHECK(d && d->max == 5.0);
+        CHECK(d && d->max == 6.0);
+        CHECK(d && strcmp(d->choices[6], "Fixed Stack") == 0);
 
         d = pl_params_find("pitchReference");
         CHECK(d && strings_equal(d->choices, d->nChoices, refChoices, 3));
@@ -544,7 +588,7 @@ int main(void)
     /* --- Nicht-FFT-Choice: choice_value = (geklemmter) Index ----------- */
     {
         const PL_ParamDesc* d = pl_params_find("pitchSource");
-        for (i = 0; i < 5; ++i)
+        for (i = 0; i < 7; ++i)
             CHECK(pl_params_choice_value(d, i) == i);
         CHECK(pl_params_choice_value(NULL, 0) == -1);
     }

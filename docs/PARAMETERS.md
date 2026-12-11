@@ -837,7 +837,7 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `pitchThreshold` | float | 0.05 … 0.5 | 0.001 | 0.15 | nein | - | DETECTOR |
 | `midiOutEnabled` | bool | - | - | true | ja | - | MIDI_OUT |
 | `bendRange` | int | 1 … 24 | 1 | 2 | nein | - | FACTOR_RESOLVER |
-| `pitchSource` | choice | - | - | Free | nein | Free, Sidechain, MIDI Mono, MIDI Poly, Scale, MIDI Chord | FACTOR_RESOLVER |
+| `pitchSource` | choice | - | - | Free | nein | Free, Sidechain, MIDI Mono, MIDI Poly, Scale, MIDI Chord, Fixed Stack | FACTOR_RESOLVER |
 | `pitchReference` | choice | - | - | Target Note | nein | Target Note, Relative, Fixed Root | FACTOR_RESOLVER |
 | `glideMs` | float | 0.0 … 3000.0 | 1.0 | 80.0 | ja | - | ENGINE |
 | `maxVoices` | int | 1 … 16 | 1 | 4 | nein | - | POLY_ENGINE |
@@ -885,6 +885,15 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `humanizeScoop` | float | 0.0 … 100.0 | 1.0 | 35.0 | ja | - | POLY_ENGINE |
 | `humanizeDynamics` | float | 0.0 … 100.0 | 1.0 | 30.0 | ja | - | POLY_ENGINE |
 | `humanizeFormantSpread` | float | 0.0 … 12.0 | 0.5 | 0.0 | ja | - | POLY_ENGINE |
+| `stackSlot1` | int | -25 … 24 | 1 | 0 | ja | - | POLY_ENGINE |
+| `stackSlot2` | int | -25 … 24 | 1 | -25 | ja | - | POLY_ENGINE |
+| `stackSlot3` | int | -25 … 24 | 1 | -25 | ja | - | POLY_ENGINE |
+| `stackSlot4` | int | -25 … 24 | 1 | -25 | ja | - | POLY_ENGINE |
+| `stackSlot5` | int | -25 … 24 | 1 | -25 | ja | - | POLY_ENGINE |
+| `stackSlot6` | int | -25 … 24 | 1 | -25 | ja | - | POLY_ENGINE |
+| `stackSlot7` | int | -25 … 24 | 1 | -25 | ja | - | POLY_ENGINE |
+| `stackSlot8` | int | -25 … 24 | 1 | -25 | ja | - | POLY_ENGINE |
+| `stackFill` | bool | - | - | true | ja | - | POLY_ENGINE |
 | `choirBassDb` | float | -12.0 … 12.0 | 0.1 | 0.0 | ja | - | POLY_ENGINE |
 | `choirAirDb` | float | -12.0 … 12.0 | 0.1 | 0.0 | ja | - | POLY_ENGINE |
 | `portamentoMode` | choice | - | - | Off | nein | Off, Legato, Always | POLY_ENGINE |

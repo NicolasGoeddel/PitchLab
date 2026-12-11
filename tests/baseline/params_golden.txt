@@ -10,7 +10,7 @@ confidenceGate	float	0	1	0.7	0.01	0	DETECTOR	-
 pitchThreshold	float	0.05	0.5	0.15	0.001	0	DETECTOR	-
 midiOutEnabled	bool	0	1	1	1	1	MIDI_OUT	-
 bendRange	int	1	24	2	1	0	FACTOR_RESOLVER	-
-pitchSource	choice	0	5	0	1	0	FACTOR_RESOLVER	Free, Sidechain, MIDI Mono, MIDI Poly, Scale, MIDI Chord
+pitchSource	choice	0	6	0	1	0	FACTOR_RESOLVER	Free, Sidechain, MIDI Mono, MIDI Poly, Scale, MIDI Chord, Fixed Stack
 pitchReference	choice	0	2	0	1	0	FACTOR_RESOLVER	Target Note, Relative, Fixed Root
 glideMs	float	0	3000	80	1	1	ENGINE	-
 maxVoices	int	1	16	4	1	0	POLY_ENGINE	-
@@ -72,3 +72,12 @@ refPitchMinHz	float	20	500	25	1	0	DETECTOR	-
 refPitchMaxHz	float	500	4000	1200	1	0	DETECTOR	-
 refLevelGateDb	float	-66	-20	-66	0.5	1	DETECTOR	-
 humanizeFormantSpread	float	0	12	0	0.5	1	POLY_ENGINE	-
+stackSlot1	int	-25	24	0	1	1	POLY_ENGINE	-
+stackSlot2	int	-25	24	-25	1	1	POLY_ENGINE	-
+stackSlot3	int	-25	24	-25	1	1	POLY_ENGINE	-
+stackSlot4	int	-25	24	-25	1	1	POLY_ENGINE	-
+stackSlot5	int	-25	24	-25	1	1	POLY_ENGINE	-
+stackSlot6	int	-25	24	-25	1	1	POLY_ENGINE	-
+stackSlot7	int	-25	24	-25	1	1	POLY_ENGINE	-
+stackSlot8	int	-25	24	-25	1	1	POLY_ENGINE	-
+stackFill	bool	0	1	1	1	1	POLY_ENGINE	-

@@ -182,15 +182,16 @@ static int test_m1(void)
     static float out0[PL_T_N];
     static float out1[PL_T_N];
     static const int blocks[4] = { 1, 64, 512, 1024 };
-    static const int sources[4] = {
-        PL_SRC_FREE, PL_SRC_REFERENCE, PL_SRC_MIDI_MONO, PL_SRC_MIDI_POLY
+    static const int sources[5] = {
+        PL_SRC_FREE, PL_SRC_REFERENCE, PL_SRC_MIDI_MONO, PL_SRC_MIDI_POLY,
+        PL_SRC_FIXED_STACK
     };
     double worst = 0.0;
     int failures = 0;
     int si;
     int bi;
 
-    for (si = 0; si < 4; si++) {
+    for (si = 0; si < 5; si++) {
         fill_noise(in, PL_T_N, PL_T_SEED ^ (uint32_t)(si * 0x9E3779B9u), 0.5f);
         memcpy(ref, in, sizeof(in));
 
@@ -238,7 +239,7 @@ static int test_m1(void)
     if (failures == 0) {
         char buf[128];
         snprintf(buf, sizeof(buf),
-                 "Dry==Eingang, beide Kanaele, 4 Quellen x 4 Bloecke, maxErr=%.3e",
+                 "Dry==Eingang, beide Kanaele, 5 Quellen x 4 Bloecke, maxErr=%.3e",
                  worst);
         failures += report("M1", 1, buf);
     }

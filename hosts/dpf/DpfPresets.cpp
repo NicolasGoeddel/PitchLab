@@ -838,6 +838,35 @@ std::vector<DpfPreset> buildFactoryPresets()
         finaliseFactoryMeta(p);
         out.emplace_back(std::move(p));
     }
+    {
+        /* WP-99: audition WP-98 + WP-99 in one click - a 6-voice unison
+         * chorus with humanize, formant spread and stereo width. */
+        DpfPreset p = makeFactoryPreset("Unison Vocal Chorus");
+        setParam(p, PL_PARAM_PITCH_SOURCE, 6.0);
+        setParam(p, PL_PARAM_STACK_SLOT_1, 0.0);
+        for (int i = 1; i < PL_STACK_MAX_SLOTS; ++i)
+            setParam(p, static_cast<PL_ParamId>(PL_PARAM_STACK_SLOT_1 + i),
+                     -25.0);
+        setParam(p, PL_PARAM_STACK_FILL, 1.0);
+        setParam(p, PL_PARAM_MAX_VOICES, 6.0);
+        setParam(p, PL_PARAM_VOICE_MIX, 1.0);
+        setParam(p, PL_PARAM_ENGINE_MOTOR, 0.0);
+        setParam(p, PL_PARAM_FFT_SIZE, 2.0);
+        setParam(p, PL_PARAM_OVERSAMPLING, 0.0);
+        p.phaseLockMode = 1;
+        setParam(p, PL_PARAM_FORMANT_MODE, 1.0);
+        setParam(p, PL_PARAM_HUMANIZE_AMOUNT, 55.0);
+        setParam(p, PL_PARAM_HUMANIZE_TIMING_MS, 14.0);
+        setParam(p, PL_PARAM_HUMANIZE_DETUNE_CENTS, 11.0);
+        setParam(p, PL_PARAM_HUMANIZE_SCOOP, 25.0);
+        setParam(p, PL_PARAM_HUMANIZE_DYNAMICS, 30.0);
+        setParam(p, PL_PARAM_HUMANIZE_FORMANT_SPREAD, 4.0);
+        setParam(p, PL_PARAM_SPREAD, 75.0);
+        setParam(p, PL_PARAM_GLIDE_MS, 40.0);
+        setParam(p, PL_PARAM_DRY_WET, 75.0);
+        finaliseFactoryMeta(p);
+        out.emplace_back(std::move(p));
+    }
 
     return out;
 }

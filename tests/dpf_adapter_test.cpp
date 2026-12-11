@@ -82,8 +82,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 71,
-          "PL_PARAM_COUNT == 71 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 80,
+          "PL_PARAM_COUNT == 80 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -138,13 +138,30 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 71 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 80 Parameter: symbol/name/min/max/def/hints/enumValues");
 
     /* WP-98: neuer Parameter an Index 70 (Roundtrip). */
     plugin.testSetParameter(PL_PARAM_HUMANIZE_FORMANT_SPREAD, 4.5f);
     check(std::fabs(plugin.testGetParameter(PL_PARAM_HUMANIZE_FORMANT_SPREAD)
                     - 4.5f) < 1.0e-4f,
           "DPF Parameter-Index 70 (humanizeFormantSpread) Roundtrip");
+
+    /* WP-99: Fixed Stack - Pitch Mode 6 plus die neun angehaengten
+     * Parameter (Indizes 71..79) muessen unveraendert durchlaufen. */
+    plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 6.0f);
+    check(std::fabs(plugin.testGetParameter(PL_PARAM_PITCH_SOURCE) - 6.0f)
+              < 1.0e-4f,
+          "DPF pitchSource Index 6 (Fixed Stack) Roundtrip");
+    plugin.testSetParameter(PL_PARAM_STACK_SLOT_1, -12.0f);
+    plugin.testSetParameter(PL_PARAM_STACK_SLOT_8, 24.0f);
+    plugin.testSetParameter(PL_PARAM_STACK_FILL, 0.0f);
+    check(std::fabs(plugin.testGetParameter(PL_PARAM_STACK_SLOT_1) + 12.0f)
+              < 1.0e-4f
+              && std::fabs(plugin.testGetParameter(PL_PARAM_STACK_SLOT_8)
+                           - 24.0f) < 1.0e-4f
+              && std::fabs(plugin.testGetParameter(PL_PARAM_STACK_FILL))
+                     < 1.0e-4f,
+          "DPF stackSlot1/stackSlot8/stackFill Roundtrip");
 
     check(std::strcmp(static_cast<const char*>(plugin.testGetState("phaseLockMode")), "1") == 0,
           "State phaseLockMode default '1'");
@@ -1775,7 +1792,7 @@ void testDpf12MetadataAndUiState()
     check(stateIs("uiDeckCollapsed", "1"), "uiDeckCollapsed 7 -> 1 geklemmt");
 
     /* The parameter contract is untouched by the state extension. */
-    check(PL_PARAM_COUNT == 71, "PL_PARAM_COUNT ist 71 (WP-98)");
+    check(PL_PARAM_COUNT == 80, "PL_PARAM_COUNT ist 80 (WP-99)");
 }
 
 // ---------------------------------------------------------------------------

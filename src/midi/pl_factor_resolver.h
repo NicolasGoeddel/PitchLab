@@ -51,6 +51,10 @@ extern "C" {
  *   5 HARMONY_CHORD : akkordbewusster Harmonizer (WP-81b); das MIDI-Gitter
  *                     kommt aus pl_chord_detect, die Stimmen bilden echte
  *                     Akkordtoene um die gesungene Melodie
+ *   6 FIXED_STACK   : WP-99. Freier Stimmenstapel mit festen Halbton-Offsets,
+ *                     audio-getrieben wie FREE und unabhaengig von jeder
+ *                     Tonhoehenerkennung (0 ms Detector-Sync, auch in Auto).
+ *                     Die Offsets kommen aus den stackSlot1..8-Parametern.
  *
  * Hinweis: REFERENCE liegt bewusst auf Index 1 (UI-Reihenfolge
  * FREE / Input 2 / MIDI_MONO / MIDI_POLY). Alte States werden in
@@ -61,7 +65,8 @@ typedef enum {
     PL_SRC_MIDI_MONO      = 2,
     PL_SRC_MIDI_POLY      = 3,
     PL_SRC_HARMONY_SCALE  = 4,
-    PL_SRC_HARMONY_CHORD  = 5
+    PL_SRC_HARMONY_CHORD  = 5,
+    PL_SRC_FIXED_STACK    = 6
 } PL_PitchSource;
 
 /* pitchReference (neue, selbsterklaerende Semantik).

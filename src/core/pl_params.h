@@ -167,8 +167,30 @@ typedef enum {
      * alle bestehenden IDs und Choice-Indizes bleiben unveraendert. Default
      * 0 % haelt jede Audio-Referenzdatei bit-identisch. */
     PL_PARAM_HUMANIZE_FORMANT_SPREAD,
+    /* WP-99: Fixed Stack (Pitch Mode 6). Acht Halbton-Offsets plus der
+     * Fill-Schalter, ausschliesslich am Ende angehaengt (gesamt 80); alle
+     * bestehenden IDs und Choice-Indizes bleiben unveraendert. Defaults
+     * (Slot 1 = 0 st, Slots 2..8 = Off, Fill = On) halten jede bestehende
+     * Audio-Referenzdatei bit-identisch. */
+    PL_PARAM_STACK_SLOT_1,
+    PL_PARAM_STACK_SLOT_2,
+    PL_PARAM_STACK_SLOT_3,
+    PL_PARAM_STACK_SLOT_4,
+    PL_PARAM_STACK_SLOT_5,
+    PL_PARAM_STACK_SLOT_6,
+    PL_PARAM_STACK_SLOT_7,
+    PL_PARAM_STACK_SLOT_8,
+    PL_PARAM_STACK_FILL,
     PL_PARAM_COUNT
 } PL_ParamId;
+
+/* WP-99: Fixed-Stack-Grenzen. "Off" ist bewusst -25 (ein Wert ausserhalb des
+ * musikalischen Bereichs -24..+24), damit jeder Slot-Wert ohne Zusatzfeld
+ * zwischen "still" und "klingt" unterscheidbar bleibt. */
+#define PL_STACK_MAX_SLOTS    ( 8 )
+#define PL_STACK_SLOT_OFF     ( -25 )
+#define PL_STACK_SLOT_MIN_ST  ( -24 )
+#define PL_STACK_SLOT_MAX_ST  ( 24 )
 
 /*
  * Primaeres Zielmodul eines Parameters. Viele Parameter wirken in mehrere

@@ -94,6 +94,8 @@ static void test_r1(void)
     const R1Case cases[] = {
         { "FREE gueltig",        pl_router_legacy_mask(PL_SRC_FREE),
           PL_ROUTE_OK, (PL_Edge)0, 0 },
+        { "FIXED_STACK gueltig", pl_router_legacy_mask(PL_SRC_FIXED_STACK),
+          PL_ROUTE_OK, (PL_Edge)0, 0 },
         { "REFERENCE gueltig",   pl_router_legacy_mask(PL_SRC_REFERENCE),
           PL_ROUTE_OK, (PL_Edge)0, 0 },
         { "MIDI gueltig",        pl_router_legacy_mask(PL_SRC_MIDI_MONO),
@@ -179,6 +181,9 @@ static void test_r2(void)
     report("R2", pl_router_validate(pl_router_legacy_mask(PL_SRC_FREE),
                                     &err) == PL_ROUTE_OK,
            "FREE-Maske gueltig");
+    report("R2", pl_router_validate(pl_router_legacy_mask(PL_SRC_FIXED_STACK),
+                                    &err) == PL_ROUTE_OK,
+           "FIXED_STACK-Maske gueltig");
     report("R2", pl_router_validate(pl_router_legacy_mask(PL_SRC_REFERENCE),
                                     &err) == PL_ROUTE_OK,
            "REFERENCE-Maske gueltig");
@@ -190,6 +195,10 @@ static void test_r2(void)
            "MIDI_POLY-Maske gueltig");
 
     check_plan("FREE",      PL_SRC_FREE,      1, 1, 0, 0, 0, 1,
+               PL_ROUTE_SLOT_FREE,   0);
+    /* WP-99: Fixed Stack ist audio-getrieben wie FREE (kein DET2, kein
+     * MIDI-In, kein Noten-Gate). */
+    check_plan("FIXED_STACK", PL_SRC_FIXED_STACK, 1, 1, 0, 0, 0, 1,
                PL_ROUTE_SLOT_FREE,   0);
     check_plan("REFERENCE", PL_SRC_REFERENCE, 1, 1, 1, 1, 0, 1,
                PL_ROUTE_SLOT_INPUT2, 0);

@@ -513,6 +513,37 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "Stimmfach dieses Slots fuer das Voicing 'Custom Choir'.");
     addAndMakeVisible(harmonySlot8Box);
 
+    /* WP-99: Fixed Stack - acht feste Halbton-Offsets plus Fill-Schalter.
+     * Die IDs stehen bewusst als Literale in den Attachments unten, damit
+     * der Parameterabgleich sie statisch pruefen kann. */
+    {
+        juce::Slider* const stackSliders[PL_STACK_MAX_SLOTS] = {
+            &stackSlot1Slider, &stackSlot2Slider, &stackSlot3Slider,
+            &stackSlot4Slider, &stackSlot5Slider, &stackSlot6Slider,
+            &stackSlot7Slider, &stackSlot8Slider
+        };
+        for (int i = 0; i < PL_STACK_MAX_SLOTS; ++i)
+        {
+            stackSlotLabels[i].setText("V" + juce::String(i + 1),
+                                       juce::dontSendNotification);
+            addAndMakeVisible(stackSlotLabels[i]);
+            configureHorizontalSlider(*stackSliders[i], 46);
+            stackSliders[i]->setNumDecimalPlacesToDisplay(0);
+            stackSliders[i]->setTooltip(
+                "Fester Halbton-Offset dieser Fixed-Stack-Stimme "
+                "(-25 = Off, -24..+24 st). Mehrfach gleiche Offsets erzeugen "
+                "einen Unison-Chorus.");
+            addAndMakeVisible(*stackSliders[i]);
+        }
+    }
+    stackFillLabel.setText("Fill to Max Voices", juce::dontSendNotification);
+    addAndMakeVisible(stackFillLabel);
+    stackFillToggle.setButtonText("Fill to Max Voices");
+    stackFillToggle.setTooltip(
+        "Wiederholt die aktiven Slots zyklisch bis Max Voices; Off spielt "
+        "genau die aktiven Slots.");
+    addAndMakeVisible(stackFillToggle);
+
     /* WP-81b: haelt den erkannten MIDI-Akkord nach dem Loslassen. */
     harmonyChordHoldToggle.setButtonText("Chord Hold");
     harmonyChordHoldToggle.setTooltip(
@@ -865,6 +896,24 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         processorRef.parameters, "harmonySlot7", harmonySlot7Box);
     harmonySlotAttachments[7] = std::make_unique<ComboAttachment>(
         processorRef.parameters, "harmonySlot8", harmonySlot8Box);
+    stackSlotAttachments[0] = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "stackSlot1", stackSlot1Slider);
+    stackSlotAttachments[1] = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "stackSlot2", stackSlot2Slider);
+    stackSlotAttachments[2] = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "stackSlot3", stackSlot3Slider);
+    stackSlotAttachments[3] = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "stackSlot4", stackSlot4Slider);
+    stackSlotAttachments[4] = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "stackSlot5", stackSlot5Slider);
+    stackSlotAttachments[5] = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "stackSlot6", stackSlot6Slider);
+    stackSlotAttachments[6] = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "stackSlot7", stackSlot7Slider);
+    stackSlotAttachments[7] = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "stackSlot8", stackSlot8Slider);
+    stackFillAttachment = std::make_unique<ButtonAttachment>(
+        processorRef.parameters, "stackFill", stackFillToggle);
     formantShiftAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantShiftRatio", formantShiftSlider);
     formantMixAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "formantMix", formantMixSlider);
     lpcOrderAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "lpcOrder", lpcOrderSlider);
@@ -1204,6 +1253,35 @@ void PluginEditor::resized()
     {
         auto row = left.removeFromTop(26);
         harmonyChordHoldToggle.setBounds(row.removeFromLeft(170));
+        left.removeFromTop(gap);
+    }
+    /* WP-99: Fixed-Stack-Slots (2x4) und Fill-Schalter. */
+    {
+        juce::Slider* const stackSliders[PL_STACK_MAX_SLOTS] = {
+            &stackSlot1Slider, &stackSlot2Slider, &stackSlot3Slider,
+            &stackSlot4Slider, &stackSlot5Slider, &stackSlot6Slider,
+            &stackSlot7Slider, &stackSlot8Slider
+        };
+        for (int line = 0; line < 2; ++line)
+        {
+            auto row = left.removeFromTop(24);
+            const int groupW = row.getWidth() / 4;
+            for (int i = 0; i < 4; ++i)
+            {
+                const int slot = line * 4 + i;
+                stackSlotLabels[slot].setBounds(row.removeFromLeft(20));
+                stackSliders[slot]->setBounds(
+                    row.removeFromLeft(juce::jmax(50, groupW - 24)));
+                if (i < 3)
+                    row.removeFromLeft(6);
+            }
+            left.removeFromTop(4);
+        }
+    }
+    {
+        auto row = left.removeFromTop(26);
+        stackFillLabel.setBounds(row.removeFromLeft(labelW));
+        stackFillToggle.setBounds(row.removeFromLeft(170));
         left.removeFromTop(gap);
     }
 

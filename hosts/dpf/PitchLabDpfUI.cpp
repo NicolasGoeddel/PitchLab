@@ -60,6 +60,19 @@ int clampi(int v, int lo, int hi)
     return (v < lo) ? lo : ((v > hi) ? hi : v);
 }
 
+/* WP-99: einheitliche Beschriftung eines Fixed-Stack-Slots. */
+void stackSlotLabel(int v, char* out, std::size_t n)
+{
+    if (out == nullptr || n == 0)
+        return;
+    if (v <= PL_STACK_SLOT_OFF)
+        std::snprintf(out, n, "Off");
+    else if (v == 0)
+        std::snprintf(out, n, "0 st");
+    else
+        std::snprintf(out, n, "%+d st", v);
+}
+
 const char* tabName(int tab)
 {
     switch (tab)
@@ -150,8 +163,9 @@ RichHelpText paramHelpText(int index)
     case PL_PARAM_PITCH_SOURCE:
         return { "Chooses how PitchLab decides the pitch of each voice.",
                  "Free uses the offset only, Sidechain follows input 2, MIDI "
-                 "Mono/Poly follow played notes, Scale follows a key, and MIDI "
-                 "Chord follows the chord you play." };
+                 "Mono/Poly follow played notes, Scale follows a key, MIDI "
+                 "Chord follows the chord you play, and Fixed Stack plays "
+                 "fixed semitone offsets with no pitch detection at all." };
     case PL_PARAM_PITCH_REFERENCE:
         return { "Chooses how played MIDI notes are mapped to pitch.",
                  "Target tunes exactly to the note, Relative keeps the input "
@@ -352,6 +366,25 @@ RichHelpText paramHelpText(int index)
         return { "Spreads formant frequencies per voice for distinct timbres.",
                  "Spreads formant frequencies per voice (+/-%) for distinct "
                  "choir timbres. Requires Formant Mode: Preserve." };
+    /* WP-99: Fixed Stack slots and Fill. */
+    case PL_PARAM_STACK_SLOT_1:
+    case PL_PARAM_STACK_SLOT_2:
+    case PL_PARAM_STACK_SLOT_3:
+    case PL_PARAM_STACK_SLOT_4:
+    case PL_PARAM_STACK_SLOT_5:
+    case PL_PARAM_STACK_SLOT_6:
+    case PL_PARAM_STACK_SLOT_7:
+    case PL_PARAM_STACK_SLOT_8:
+        return { "Sets one fixed semitone offset of the Fixed Stack.",
+                 "Off leaves the slot silent. -24..+24 transpose that voice "
+                 "relative to the input; repeated offsets are allowed, so "
+                 "several 0 st slots create a unison chorus. Master Pitch and "
+                 "Pitch Bend move all active slots together." };
+    case PL_PARAM_STACK_FILL:
+        return { "Repeats the active stack slots up to Max Voices.",
+                 "On cycles the active offsets round-robin until Max Voices "
+                 "sound, turning a single 0 st slot into an 8- or 16-voice "
+                 "unison chorus. Off plays exactly the active slots." };
     case PL_PARAM_CHOIR_BASS_DB:
         return { "Shapes the low end of the wet choir bus only.",
                  "A 150 Hz low-shelf on the harmony signal; the dry lead "
@@ -2676,12 +2709,204 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
         const int srcNow = static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
         const bool scaleMode = (srcNow == 4);
         const bool chordMode = (srcNow == 5);
+        const bool stackMode = (srcNow == PL_SRC_FIXED_STACK);
         const bool harmonyActive = scaleMode || chordMode;
         const bool compactCard = (size.y < 190.0f);
         const int keyNow = static_cast<int>(values[PL_PARAM_HARMONY_KEY] + 0.5f);
         const int scaleNow = static_cast<int>(values[PL_PARAM_HARMONY_SCALE] + 0.5f);
         const uint16_t mask = pl_harmony_scale_mask(
             keyNow, static_cast<PL_HarmonyScale>(scaleNow));
+
+        /* WP-99: Pitch Mode = Fixed Stack. Das Harmony-Deck wird zur
+         * Stapel-Ansicht: fuenf Ein-Klick-Presets, Fill-Schalter, Live-
+         * Stimmenanzeige und ein kompaktes 2x4-Slot-Raster. */
+        if (stackMode)
+        {
+            static const int kStackPresets[5][PL_STACK_MAX_SLOTS] = {
+                {   0, -25, -25, -25, -25, -25, -25, -25 }, /* Unison  */
+                { -12,   0,  12, -25, -25, -25, -25, -25 }, /* Octaver */
+                { -12,   0,   7,  12, -25, -25, -25, -25 }, /* Power   */
+                { -12,   0,   7,  12,  19,  24, -25, -25 }, /* Organ   */
+                {   0, -25, -25, -25, -25, -25, -25, -25 }  /* Clear   */
+            };
+            static const int kStackPresetFill[5] = { 1, 0, 0, 0, 0 };
+            static const char* const kStackPresetNames[5] = {
+                "Unison", "Octaver", "Power", "Organ", "Clear"
+            };
+            const bool fillOn = values[PL_PARAM_STACK_FILL] > 0.5f;
+            const int maxV = clampi(static_cast<int>(
+                std::lround(values[PL_PARAM_MAX_VOICES])), 1, PL_MAX_VOICES);
+            int offsets[PL_STACK_MAX_SLOTS];
+            int activeOffsets[PL_STACK_MAX_SLOTS];
+            int nAct = 0;
+            int nOut;
+            for (int i = 0; i < PL_STACK_MAX_SLOTS; ++i)
+                offsets[i] = static_cast<int>(
+                    std::lround(values[PL_PARAM_STACK_SLOT_1 + i]));
+            for (int i = 0; i < PL_STACK_MAX_SLOTS; ++i)
+                if (offsets[i] > PL_STACK_SLOT_OFF)
+                    activeOffsets[nAct++] = offsets[i];
+            nOut = (nAct == 0) ? 0
+                               : (fillOn ? maxV : std::min(nAct, maxV));
+
+            if (beginCard("##hmA", pos, ImVec2(w1, size.y),
+                          "FIXED STACK & PRESETS", t.emerald, "ACTIVE",
+                          t.emerald))
+            {
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                const float cw = cardContentWidth();
+
+                /* Fuenf Schnell-Presets: reine UI-Kurzwege (setzen alle acht
+                 * Slots plus Fill), keine Host-Parameter. */
+                {
+                    const ImVec2 rowPos = ImGui::GetCursorScreenPos();
+                    const float pad = 4.0f;
+                    const float bw = (cw - 4.0f * pad) / 5.0f;
+                    ImGui::PushID("stackPresets");
+                    for (int i = 0; i < 5; ++i)
+                    {
+                        ImGui::PushID(i);
+                        const ImVec2 bp(
+                            rowPos.x + static_cast<float>(i) * (bw + pad),
+                            rowPos.y);
+                        if (segButton(dl, "##p", bp, ImVec2(bw, 22.0f),
+                                      kStackPresetNames[i], false, t.emerald))
+                        {
+                            for (int k = 0; k < PL_STACK_MAX_SLOTS; ++k)
+                                setParamValue(PL_PARAM_STACK_SLOT_1 + k,
+                                    static_cast<float>(kStackPresets[i][k]));
+                            setParamValue(PL_PARAM_STACK_FILL,
+                                          kStackPresetFill[i] ? 1.0f : 0.0f);
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::PopID();
+                    ImGui::SetCursorScreenPos(
+                        ImVec2(rowPos.x, rowPos.y + 26.0f));
+                }
+
+                drawParamControl(PL_PARAM_STACK_FILL, t.emerald, cw);
+
+                /* Live-Stimmenanzeige: dieselbe Zaehllogik wie der
+                 * Audio-Thread (Fill-Repeat bzw. min(Slots, Max Voices)). */
+                {
+                    char line[192];
+                    if (nAct == 0)
+                    {
+                        std::snprintf(line, sizeof(line),
+                                      "All slots Off (wet silent)");
+                    }
+                    else if (nAct == 1)
+                    {
+                        char off[16];
+                        stackSlotLabel(offsets[0], off, sizeof(off));
+                        std::snprintf(line, sizeof(line),
+                                      "Active: %d / %d voices "
+                                      "(Fill from 1 slot: %s)",
+                                      nOut, maxV, off);
+                    }
+                    else
+                    {
+                        /* Nur die tatsaechlich klingenden Slots listen: bei
+                         * Fill zyklisch bis nOut, sonst die ersten nOut. */
+                        char list[96];
+                        size_t used = 0;
+                        int shown = 0;
+                        list[0] = '\0';
+                        for (int i = 0; i < nOut && shown < PL_STACK_MAX_SLOTS;
+                             ++i)
+                        {
+                            char one[16];
+                            const int st = fillOn
+                                ? activeOffsets[i % nAct] : activeOffsets[i];
+                            stackSlotLabel(st, one, sizeof(one));
+                            const char* sep = (used > 0) ? ", " : "";
+                            std::snprintf(list + used, sizeof(list) - used,
+                                          "%s%s", sep, one);
+                            used = std::strlen(list);
+                            ++shown;
+                            if (used + 16 >= sizeof(list))
+                                break;
+                        }
+                        std::snprintf(line, sizeof(line),
+                                      "Active: %d / %d voices (%s)",
+                                      nOut, maxV, list);
+                    }
+                    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
+                    ImGui::TextColored(toVec4((nAct > 0) ? t.emerald
+                                                         : t.textMuted),
+                                       "%s", line);
+                    ImGui::TextColored(toVec4(t.textMuted),
+                        "0 ms extra sync - combine with Humanize, Formant "
+                        "Spread & Stereo Spread");
+                    ImGui::PopTextWrapPos();
+                }
+            }
+            endCard();
+
+            if (beginCard("##hmB", p2, ImVec2(w2, size.y),
+                          "VOICE OFFSETS (-24..+24 st)", t.emerald, nullptr,
+                          t.emerald))
+            {
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                const float cw = cardContentWidth();
+                const ImVec2 rowPos = ImGui::GetCursorScreenPos();
+                const float slotGap = 4.0f;
+                const float rowGap = 2.0f;
+                const float slotH = 22.0f;
+                const float tagW = 17.0f;
+                const float groupW = (cw - 3.0f * slotGap) / 4.0f;
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                                    ImVec2(6.0f, 2.5f));
+                for (int i = 0; i < PL_STACK_MAX_SLOTS; ++i)
+                {
+                    const int lineIdx = i / 4;
+                    const int col = i % 4;
+                    const float x = rowPos.x
+                        + static_cast<float>(col) * (groupW + slotGap);
+                    const float y = rowPos.y
+                        + static_cast<float>(lineIdx) * (slotH + rowGap);
+                    const bool active = offsets[i] > PL_STACK_SLOT_OFF;
+                    char tag[8];
+                    char preview[16];
+                    std::snprintf(tag, sizeof(tag), "V%d", i + 1);
+                    text(dl, ImVec2(x, y + 3.0f),
+                         active ? t.emerald : t.textMuted, tag, 9.0f);
+                    stackSlotLabel(offsets[i], preview, sizeof(preview));
+                    ImGui::PushID(PL_PARAM_STACK_SLOT_1 + i);
+                    ImGui::SetCursorScreenPos(ImVec2(x + tagW, y));
+                    ImGui::SetNextItemWidth(groupW - tagW);
+                    if (ImGui::BeginCombo("##stackSlot", preview))
+                    {
+                        for (int v = PL_STACK_SLOT_OFF;
+                             v <= PL_STACK_SLOT_MAX_ST; ++v)
+                        {
+                            char item[16];
+                            const bool sel = (v == offsets[i]);
+                            stackSlotLabel(v, item, sizeof(item));
+                            if (ImGui::Selectable(item, sel))
+                                setParamValue(PL_PARAM_STACK_SLOT_1 + i,
+                                              static_cast<float>(v));
+                            if (sel)
+                                ImGui::SetItemDefaultFocus();
+                        }
+                        ImGui::EndCombo();
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::PopStyleVar();
+                ImGui::SetCursorScreenPos(ImVec2(
+                    rowPos.x, rowPos.y + 2.0f * slotH + rowGap + 4.0f));
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
+                ImGui::TextColored(toVec4(t.textMuted),
+                    "Off = silent. Repeated offsets double a voice (e.g. two "
+                    "0 st). Master Pitch and Pitch-Bend transpose the whole "
+                    "stack.");
+                ImGui::PopTextWrapPos();
+            }
+            endCard();
+            return;
+        }
 
         if (chordMode)
         {
@@ -3408,14 +3633,15 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                 const int ref = static_cast<int>(
                     values[PL_PARAM_PITCH_REFERENCE] + 0.5f);
                 const bool detNeeded =
-                    !(src == PL_SRC_FREE
+                    !(src == PL_SRC_FREE || src == PL_SRC_FIXED_STACK
                       || ((src == PL_SRC_MIDI_MONO
                            || src == PL_SRC_MIDI_POLY)
                           && ref == PL_REF_FIXED_A4));
                 char status[160];
                 if (!detNeeded)
                     std::snprintf(status, sizeof(status),
-                                  "Auto: 0 ms (not needed in Free / Fixed Root)");
+                                  "Auto: 0 ms (not needed in Free / Fixed "
+                                  "Stack / Fixed Root)");
                 else
                 {
                     const int det = static_cast<int>(
@@ -3510,7 +3736,17 @@ const char* PitchLabDpfUI::paramContextHint(int index) const
         return "Only when MIDI Tracking = Fixed Root";
     case PL_PARAM_MAX_VOICES:
     case PL_PARAM_SPREAD:
-        return "Only in MIDI Poly / Scale / MIDI Chord";
+        return "Only in MIDI Poly / Scale / MIDI Chord / Fixed Stack";
+    case PL_PARAM_STACK_SLOT_1:
+    case PL_PARAM_STACK_SLOT_2:
+    case PL_PARAM_STACK_SLOT_3:
+    case PL_PARAM_STACK_SLOT_4:
+    case PL_PARAM_STACK_SLOT_5:
+    case PL_PARAM_STACK_SLOT_6:
+    case PL_PARAM_STACK_SLOT_7:
+    case PL_PARAM_STACK_SLOT_8:
+    case PL_PARAM_STACK_FILL:
+        return "Only in Fixed Stack (Harmony deck)";
     case PL_PARAM_PORTAMENTO_MODE:
         return "Only when Glide > 0 ms";
     case PL_PARAM_CHOIR_BASS_DB:
@@ -3885,6 +4121,15 @@ void PitchLabDpfUI::drawMatrixModal()
                 else if (d->type == PL_PARAM_BOOL)
                     ImGui::TextColored(toVec4(t.text), "%s",
                                        values[i] > 0.5f ? "On" : "Off");
+                else if (d->type == PL_PARAM_INT
+                         && i >= PL_PARAM_STACK_SLOT_1
+                         && i <= PL_PARAM_STACK_SLOT_8)
+                {
+                    char slot[16];
+                    stackSlotLabel(static_cast<int>(
+                        std::lround(values[i])), slot, sizeof(slot));
+                    ImGui::TextColored(toVec4(t.text), "%s", slot);
+                }
                 else
                     ImGui::TextColored(toVec4(t.text), "%.2f", values[i]);
                 ImGui::TableSetColumnIndex(5);

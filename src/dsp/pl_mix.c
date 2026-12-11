@@ -792,6 +792,7 @@ int pl_mix_gate_target(int pitchSource, int voiced, int noteHeld)
         case PL_SRC_FREE:
         case PL_SRC_HARMONY_SCALE:  /* WP-81a: audio-getrieben, kein Noten-Gate */
         case PL_SRC_HARMONY_CHORD:  /* WP-81b: Akkordgitter, kein Noten-Gate */
+        case PL_SRC_FIXED_STACK:    /* WP-99: audio-getrieben, kein Noten-Gate */
             return 1;
         case PL_SRC_REFERENCE:
             return (voiced != 0) ? 1 : 0;

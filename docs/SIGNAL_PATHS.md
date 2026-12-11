@@ -1,8 +1,9 @@
 # PitchLab — Signalpfade und Parameter-Wirkstellen
 
-**Stand nach WP-46 Schritt 6, ergänzt um die Modi `Scale` (WP-81a) und
-`MIDI Chord` (WP-81b); dieses Dokument ist _nicht_ generiert und muss bei
-Routing-Änderungen manuell gepflegt werden (Generierung ist WP-51).**
+**Stand nach WP-46 Schritt 6, ergänzt um die Modi `Scale` (WP-81a),
+`MIDI Chord` (WP-81b) und `Fixed Stack` (WP-99); dieses Dokument ist _nicht_
+generiert und muss bei Routing-Änderungen manuell gepflegt werden (Generierung
+ist WP-51).**
 
 **Zweck:** Dieses Dokument zeigt auf einen Blick, welches Signal wohin fließt
 und **wo** die einzelnen Einstellungen wirken — getrennt nach Betriebsmodus.
@@ -35,7 +36,7 @@ nur noch Host-Buffer, MIDI und den Parameterblock.
 | `f0_1` / `f0_2` | erkannte Grundfrequenz von `input_1` / `input_2` |
 | `PL_Mix` | Dry/Wet-Mischung; **Wet-Gate** (10 ms Fade), Dry aus einem mono-Ring um `pl_latency_samples(fft)` verzögert |
 | Choir Tone | zwei RBJ-Shelves auf dem **Wet-Bus** (`Choir Bass` 150 Hz, `Choir Air` 3,5 kHz, je −12..+12 dB, Default 0 dB = exakter Bypass), vor der Dry/Wet-Mischung; Dry bleibt unberührt, 0 Samples Extra-Latenz |
-| Gate | wirkt **nur auf den Wet-Zweig**: FREE/`Scale`/`MIDI Chord` offen, `Input 2` = voiced, `MIDI_MONO`/`MIDI_POLY` = Note gehalten (aus dem Stimmen-Pool) |
+| Gate | wirkt **nur auf den Wet-Zweig**: FREE/`Scale`/`MIDI Chord`/`Fixed Stack` offen, `Input 2` = voiced, `MIDI_MONO`/`MIDI_POLY` = Note gehalten (aus dem Stimmen-Pool) |
 | Limiter | Peak-Limiter **−0,3 dBFS** am Ausgang (in `PL_Mix`) |
 
 ---
@@ -194,8 +195,8 @@ flowchart LR
   `YIN` 35/52/54 ms, `YIN Fast` 28/44/40 ms, `MPM` 24/36/44 ms
   (hoch / Gesang / Bass-tief). Im `Sidechain`-Modus gilt
   `max(main, sidechain)`. In den Modi ohne Tonhoehenbezug
-  (`Free`, `MIDI Mono/Poly` mit `Fixed Root`) ist die wirksame Verzoegerung
-  immer `0`. Sonst wird nur das Mono-Sample, das in den internen Eingangs-FIFO
+  (`Free`, `Fixed Stack`, `MIDI Mono/Poly` mit `Fixed Root`) ist die wirksame
+  Verzoegerung immer `0`. Sonst wird nur das Mono-Sample, das in den internen Eingangs-FIFO
   der Poly-Engine geht, um `max(0, Ziel-Samples − Motor-Grundlatenz)`
   vorgezogen (Ringpuffer, vorallokiert in `prepare()`). Der Detektor liest
   weiter den **unverzoegerten** Eingang; `pl_mix`-Dry-Tap und
@@ -233,20 +234,20 @@ phasenrichtig stehen.
 
 | Parameter | Wirkt in | Wirkstelle | Wirkung |
 |---|---|---|---|
-| `pitchSource` | alle | Pfadwahl | `FREE`, `REFERENCE` (Input 2), `MIDI_MONO`, `MIDI_POLY`, `Scale`, `MIDI Chord` |
+| `pitchSource` | alle | Pfadwahl | `FREE`, `REFERENCE` (Input 2), `MIDI_MONO`, `MIDI_POLY`, `Scale`, `MIDI Chord`, `Fixed Stack` |
 | `pitchReference` | `MIDI_MONO`, `MIDI_POLY` | Poly-Noten-Faktor | Bezug der Noten-Faktorisierung: `Snap to Note`, `Follow Input`, `Fixed A4`; bei `FREE`/`REFERENCE` deaktiviert |
 | `pitchSemitones` | alle | Ziel-Faktor | globaler Halbton-Offset; in `FREE` direkter Regler, sonst zusätzlich |
-| `detectorSyncMode` | alle Poly-Modi | Betriebsart des Eingangs-Lookaheads | `Off` (Default, bit-identisch) / `Auto` (Ziel aus Profil + Pitch Min, 0 ms in `Free`/`Fixed Root`) / `Manual` |
+| `detectorSyncMode` | alle Poly-Modi | Betriebsart des Eingangs-Lookaheads | `Off` (Default, bit-identisch) / `Auto` (Ziel aus Profil + Pitch Min, 0 ms in `Free`/`Fixed Stack`/`Fixed Root`) / `Manual` |
 | `detectorSyncMs` | nur `Manual` | Eingangs-Lookahead vor `inFIFO` | 0..80 ms Ziel-Latenz (Default 54 ms, unbenutzt in `Off`/`Auto`); verzoegert nur das Motoreneingangssignal, Detektor und Dry bleiben unverzoegert |
 | `wetAttackSwellMs` | `Scale`, `MIDI Chord`, `MIDI Mono/Poly` (nicht Fixed Root) | Wet-Bus vor `PL_Mix` | 0..60 ms weicher Swell nach Detektor-/Pluck-Uebergaengen, 0 Samples Extra-Latenz |
 | `fixedReferenceNote` | nur `Fixed A4` | Poly-Noten-Faktor | Bezugsnote der festen Referenz, Default A4 |
 | `a4` | Detection, `Fixed A4` | Detektor / Bezug | Kammerton |
 | `confidenceGate`, `pitchThreshold` | Detection | Detektor | Voiced-Gate und CMNDF-Schwelle (steuert u. a. `voiced` für das Gate in `Input 2`) |
-| `glideMs` | alle | Engine-/Harmony-Smoothing | Glättung bei Wechseln (Zeitkonstante, `0` = sofort); Start/Attack wird gesnappt. In `Scale`/`MIDI Chord` läuft der Glide in `pl_harmony` auf der Zielhöhe und folgt `portamentoMode` (0 ms keine Zusatz-Blende, kein 22-ms-Minimum) |
+| `glideMs` | alle | Engine-/Harmony-Smoothing | Glättung bei Wechseln (Zeitkonstante, `0` = sofort); Start/Attack wird gesnappt. In `Scale`/`MIDI Chord` läuft der Glide in `pl_harmony` auf der Zielhöhe und folgt `portamentoMode` (0 ms keine Zusatz-Blende, kein 22-ms-Minimum). In `Fixed Stack` glättet der Nutzer-Glide den Master-Offset aller Stapelstimmen gemeinsam |
 | `portamentoMode` | `MIDI_MONO`, `MIDI_POLY` | Voice-Pool (`startFactor`) | `Off` (Default) snappt neue Noten; `Legato` gleitet aus gehaltenen/≤ 150 ms losgelassenen Noten; `Always` auch nach Pausen (Mono-Takeover eingeschlossen) |
 | `bendRange` | `MIDI_MONO`, `MIDI_POLY` | `PL_Bend` | Halbton-Umfang des Pitch-Wheels |
-| `maxVoices` | `MIDI_POLY`, `Scale`, `MIDI Chord` | Poly-Engine | **Anzahl klingender Noten 1..16**; in den Harmonizer-Modi die harte Obergrenze der Rollen-Slots |
-| `voiceMix`, `spread` | `MIDI_POLY`, `Scale`, `MIDI Chord` | Poly-Engine | Pegelnormierung und Panning nach Tonhöhe |
+| `maxVoices` | `MIDI_POLY`, `Scale`, `MIDI Chord`, `Fixed Stack` | Poly-Engine | **Anzahl klingender Noten 1..16**; in den Harmonizer-Modi die harte Obergrenze der Rollen-Slots, in `Fixed Stack` die Stapel-Obergrenze (Fill-Repeat) |
+| `voiceMix`, `spread` | `MIDI_POLY`, `Scale`, `MIDI Chord`, `Fixed Stack` | Poly-Engine | Pegelnormierung und Panning nach Tonhöhe; in `Fixed Stack` skaliert `spread` die symmetrischen Stapel-Positionen (0 % = mono) |
 | `dryWet` | alle | `PL_Mix` | 0 = nur Dry, 100 = nur Wet; Dry wird **nie** gemutet |
 | `choirBassDb`, `choirAirDb` | alle | `PL_Mix` (Wet-Bus) | Low-/High-Shelf auf dem Wet-Anteil; Default 0 dB = bit-identischer Bypass, keine Latenz |
 | `midiOutEnabled`, `velocityFloor`, `velocityCeiling` | MIDI-Out | `pl_midi_out` | Note/Bend-Ausgabe und Velocity-Kennlinie |
@@ -594,6 +595,51 @@ flowchart LR
     DW["dryWet"] -.-> M
     M --> L["Limiter -0.3 dBFS"] --> O["Audio Out"]
     D --> MO["MIDI-Out"]
+```
+
+---
+
+## 8b. Modus `Fixed Stack` (WP-99, freier Stimmenstapel)
+
+`Fixed Stack` ist ein **audio-getriebener, freier Stimmenstapel** mit festen
+Halbton-Offsets und **ohne jede Tonhöhenerkennung**. `input_1` läuft durch
+dieselbe Poly-Engine und denselben `PL_Mix`; das Wet-Gate ist offen. Damit ist
+der Modus unabhängig vom Quellmaterial (Gesang, E-Bass, Gitarre, Synth) und
+kostet in `Detector Sync = Auto` **0 ms** zusätzliche Latenz.
+
+- **Acht Slots (`stackSlot1..8`):** Ganzzahl-Offsets `-25..+24`; `-25 = Off`,
+  `-24..+24` = Halbton-Offset relativ zum Eingang. Doppelte Offsets sind
+  erlaubt (z. B. mehrfach `0 st` für Unison oder `-12 / 0 / +12`).
+- **`stackFill` (`Fill to Max Voices`):** `On` wiederholt die aktiven Slots
+  zyklisch bis `maxVoices` (1..16). `Off` lässt genau
+  `min(aktive Slots, maxVoices)` Stimmen klingen. Default `On` mit
+  `stackSlot1 = 0` ergibt sofort einen `maxVoices`-großen Unison-Chorus.
+- **Transponierung:** `pitchSemitones` und Pitch-Bend verschieben **alle**
+  Stapelstimmen gemeinsam; `glideMs` glättet diesen Master-Offset (bei aktivem
+  Bend wird gesnappt). Mod-Wheel und Aftertouch wirken wie in `FREE`.
+- **Panning:** Die Stimmen werden stabil nach `(Offset, Slot-Index)` sortiert
+  und linear symmetrisch über `-1..+1` verteilt (`N = 1` exakt Mitte, für
+  `N ≥ 2` Mittelwert exakt 0). Unison-Stimmen fächern so gleichmäßig auf;
+  unterschiedliche Intervalle laufen von tief (links) nach hoch (rechts).
+  `spread` skaliert die Positionen (`0 %` = mono).
+- **Wet-Ausgang:** Sind alle acht Slots `Off`, verstummt der Wet-Zweig sauber;
+  der Dry-Zweig bleibt unverändert. Der DPF-Editor zeigt im `Harmony`-Deck die
+  Fixed-Stack-Ansicht mit fünf Schnell-Presets, Fill-Schalter und Lautstärke-
+  unabhängiger Live-Stimmenanzeige.
+
+```mermaid
+flowchart LR
+    I1["input_1"] --> PE["Poly-Engine<br/>Stimmen aus stackSlot1..8<br/>Faktor-Override je Stimme"]
+    SL["stackSlot1..8<br/>-25 = Off, -24..+24 st"] -.-> ST["resolve_fixed_stack<br/>Fill / min(Slots, maxVoices)"]
+    FL["stackFill"] -.-> ST
+    MV["maxVoices"] -.-> ST
+    ST --> PE
+    PS["pitchSemitones + Pitch-Bend"] -.-> PE
+    GL["glideMs"] -.-> PE
+    SP["spread"] -.-> PE
+    PE --> M["PL_Mix<br/>Gate offen<br/>Dry latenzkompensiert"]
+    DW["dryWet"] -.-> M
+    M --> L["Limiter -0.3 dBFS"] --> O["Audio Out"]
 ```
 
 ---

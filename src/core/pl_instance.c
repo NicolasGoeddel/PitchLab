@@ -147,6 +147,10 @@ struct PL_Instance {
     /* WP-81b: Live-MIDI-Akkorderkennung (nur Pitch Mode = MIDI Chord). */
     PL_ChordDetect    chordDetect;
     int               harmonyChordActive;   /* 1 = voriger Block war Chord */
+    /* WP-99: 1 = voriger Block lief in Fixed Stack. Dient der sauberen
+     * Uebergabe an/aus den Harmonizer-Modi (keine haengenden Stimmen,
+     * keine stehengebliebenen Pan-Positionen). */
+    int               prevFixedStack;
     /* WP-81f: Ein externer Panik-Wunsch (Transport/Bypass/State-Load) loescht
      * einen gehaltenen Akkord; konfigurationsbedingte Panics (Engine-/Fenster-
      * Wechsel, prepare) tun das nicht. */
@@ -401,7 +405,8 @@ static int mode_uses_poly_engine(int src)
     return (src == PL_SRC_MIDI_POLY || src == PL_SRC_FREE
             || src == PL_SRC_MIDI_MONO || src == PL_SRC_REFERENCE
             || src == PL_SRC_HARMONY_SCALE
-            || src == PL_SRC_HARMONY_CHORD) ? 1 : 0;
+            || src == PL_SRC_HARMONY_CHORD
+            || src == PL_SRC_FIXED_STACK) ? 1 : 0;
 }
 
 /* Aktiver Quellmodus: wird ausschliesslich im Service gesetzt, sobald die
@@ -523,7 +528,7 @@ static void sync_auto_target_from_params(PL_Instance* s)
  * Relative haengen dagegen vom erkannten f0 ab. */
 static int instance_sync_needed_for_mode(int src, int ref)
 {
-    if (src == PL_SRC_FREE)
+    if (src == PL_SRC_FREE || src == PL_SRC_FIXED_STACK)
         return 0;
     if ((src == PL_SRC_MIDI_MONO || src == PL_SRC_MIDI_POLY)
         && ref == PL_REF_FIXED_A4)
@@ -837,6 +842,18 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     case PL_PARAM_HARMONY_SLOT_6:
     case PL_PARAM_HARMONY_SLOT_7:
     case PL_PARAM_HARMONY_SLOT_8:
+    /* WP-99: Die Fixed-Stack-Slots und der Fill-Schalter werden ebenfalls
+     * blocklokal aus dem Snapshot gelesen (kein Modulzustand, kein
+     * Reconfigure; nur die Audio-Thread-Stimmenaufloesung nutzt sie). */
+    case PL_PARAM_STACK_SLOT_1:
+    case PL_PARAM_STACK_SLOT_2:
+    case PL_PARAM_STACK_SLOT_3:
+    case PL_PARAM_STACK_SLOT_4:
+    case PL_PARAM_STACK_SLOT_5:
+    case PL_PARAM_STACK_SLOT_6:
+    case PL_PARAM_STACK_SLOT_7:
+    case PL_PARAM_STACK_SLOT_8:
+    case PL_PARAM_STACK_FILL:
         break;
 
     /* WP-82: Voice-Humanizing (LIVE und RESYNC identisch; nur Spiegel). */
@@ -1057,7 +1074,7 @@ static int apply_requests(PL_Instance* s)
         if (seq != atomic_load_explicit(&r->appliedSeq, memory_order_relaxed)) {
             const int src =
                 pl_clamp(atomic_load_explicit(&r->a, memory_order_relaxed),
-                         PL_SRC_FREE, PL_SRC_HARMONY_CHORD);
+                         PL_SRC_FREE, PL_SRC_FIXED_STACK);
             if (s->polySwap != NULL) {
                 pl_poly_swap_set_enabled(s->polySwap,
                                          mode_uses_poly_engine(src));
@@ -1083,9 +1100,11 @@ static int apply_requests(PL_Instance* s)
                                                    PL_POLY_GATE_NEUTRAL);
                     pl_poly_swap_set_voice_ceiling(s->polySwap, 1);
                 } else if (src == PL_SRC_HARMONY_SCALE
-                           || src == PL_SRC_HARMONY_CHORD) {
-                    /* WP-81a/WP-81b: audio-getrieben wie FREE; das Wet-Gate
-                     * bleibt offen, die Stimmenzahl folgt dem Snapshot. */
+                           || src == PL_SRC_HARMONY_CHORD
+                           || src == PL_SRC_FIXED_STACK) {
+                    /* WP-81a/WP-81b/WP-99: audio-getrieben wie FREE; das
+                     * Wet-Gate bleibt offen, die Stimmenzahl folgt dem
+                     * Snapshot (Fixed Stack: Max Voices 1..16). */
                     pl_poly_swap_set_gate_override(s->polySwap,
                                                    PL_POLY_GATE_FORCE_OPEN);
                     pl_poly_swap_set_voice_ceiling(s->polySwap, 0);
@@ -1254,6 +1273,7 @@ PL_Instance* pl_instance_create(void)
     s->harmonyHeld = 0;
     pl_chord_detect_init(&s->chordDetect);
     s->harmonyChordActive = 0;
+    s->prevFixedStack = 0;
     atomic_init(&s->panicClearsChord, 0);
     atomic_init(&s->uiChordRootPc, -1);
     atomic_init(&s->uiChordBassPc, -1);
@@ -1522,6 +1542,7 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     s->monoPolyPlayedNote = -1;
     s->monoStackCount = 0;
     s->monoStackActivePrev = 0;
+    s->prevFixedStack = 0;
 
     {
         if (s->resolver != NULL)
@@ -1731,7 +1752,7 @@ void pl_instance_request_mode(PL_Instance* s, int source)
     if (s == NULL)
         return;
     req_set(s, PL_RQ_MODE,
-            pl_clamp(source, PL_SRC_FREE, PL_SRC_HARMONY_CHORD), 0);
+            pl_clamp(source, PL_SRC_FREE, PL_SRC_FIXED_STACK), 0);
 }
 
 /* WP-45 / Paket E.3: nur ein atomarer Wunsch; Anwendung in service().
@@ -1958,6 +1979,85 @@ static void run_dry_fallback(const float* const* in, float* const* out,
     }
 }
 
+/* WP-99: Fixed-Stack-Aufloesung.
+ *
+ * Reine Rechnung im Audio-Thread, ausschliesslich Stack-Speicher, keine
+ * Allokation. Aus den acht Slot-Offsets wird die klingende Stimmenliste:
+ *   - fillToMax != 0: aktive Slots zyklisch bis maxVoices wiederholen.
+ *   - sonst: genau min(aktiveSlots, maxVoices) Stimmen.
+ * Die Pan-Positionen sind symmetrisch ueber -1..+1 verteilt und stabil nach
+ * (Offset, Slot-Index) sortiert: identische Unison-Stimmen faechern gleich-
+ * maessig auf, unterschiedliche Intervalle laufen von tief (links) nach hoch
+ * (rechts). Rueckgabe: Anzahl aktiver Stimmen (0 = alle Slots Off -> Wet
+ * bleibt still). */
+static int resolve_fixed_stack(const int slots8[PL_STACK_MAX_SLOTS],
+                               int fillToMax, int maxVoices,
+                               int outOffsets[PL_MAX_VOICES],
+                               int outNotes[PL_MAX_VOICES],
+                               float outFactors[PL_MAX_VOICES],
+                               float outPans[PL_MAX_VOICES])
+{
+    int active[PL_STACK_MAX_SLOTS];
+    int order[PL_MAX_VOICES];
+    int nAct = 0;
+    int nOut, k, v;
+
+    if (maxVoices < 1) maxVoices = 1;
+    if (maxVoices > PL_MAX_VOICES) maxVoices = PL_MAX_VOICES;
+
+    for (k = 0; k < PL_STACK_MAX_SLOTS; ++k) {
+        int st = slots8[k];
+        if (st <= PL_STACK_SLOT_OFF)
+            continue;
+        if (st < PL_STACK_SLOT_MIN_ST) st = PL_STACK_SLOT_MIN_ST;
+        if (st > PL_STACK_SLOT_MAX_ST) st = PL_STACK_SLOT_MAX_ST;
+        active[nAct++] = st;
+    }
+    if (nAct == 0)
+        return 0;
+
+    if (fillToMax != 0 && maxVoices > nAct)
+        nOut = maxVoices;
+    else
+        nOut = (nAct < maxVoices) ? nAct : maxVoices;
+
+    for (v = 0; v < nOut; ++v) {
+        const int st = (fillToMax != 0) ? active[v % nAct] : active[v];
+        outOffsets[v] = st;
+        outNotes[v]   = pl_clamp(60 + st, 0, 127);
+        outFactors[v] = exp2f((float)st / 12.0f);
+    }
+
+    /* Stabile Einfuege-Sortierung (hoechstens 16 Elemente) nach
+     * (Offset, Slot-Index): gleiche Offsets behalten ihre Reihenfolge. */
+    for (v = 0; v < nOut; ++v)
+        order[v] = v;
+    for (v = 1; v < nOut; ++v) {
+        const int idx = order[v];
+        int j = v - 1;
+        while (j >= 0) {
+            const int a = order[j];
+            const int before = (outOffsets[a] < outOffsets[idx])
+                || (outOffsets[a] == outOffsets[idx] && a < idx);
+            if (before)
+                break;
+            order[j + 1] = order[j];
+            --j;
+        }
+        order[j + 1] = idx;
+    }
+
+    if (nOut == 1) {
+        outPans[0] = 0.0f;
+    } else {
+        for (v = 0; v < nOut; ++v) {
+            const int slot = order[v];
+            outPans[slot] = -1.0f + 2.0f * (float)v / (float)(nOut - 1);
+        }
+    }
+    return nOut;
+}
+
 /* WP-46 Schritt 3/5: Audioblock fuer die gehaltene Poly-Stimme (FREE und
  * REFERENCE).
  *
@@ -2027,6 +2127,7 @@ int pl_instance_process(PL_Instance* s,
     int monoPolyMode;
     int harmonyScaleMode;
     int harmonyChordMode;
+    int fixedStackMode;
     int srcBlock;
     int detOnset = 0;
     int nSel = 0;
@@ -2367,6 +2468,9 @@ int pl_instance_process(PL_Instance* s,
     harmonyChordMode = s->blockPlan.engine_used
                        && (srcBlock == PL_SRC_HARMONY_CHORD)
                        && s->polySwap != NULL && s->polyPrepared;
+    fixedStackMode = s->blockPlan.engine_used
+                     && (srcBlock == PL_SRC_FIXED_STACK)
+                     && s->polySwap != NULL && s->polyPrepared;
 
     /* WP-81b: Moduswechsel in/aus MIDI Chord verwirft den Event-Zustand des
      * Detektors, damit keine Tasten aus einem frueheren Take nachklingen. */
@@ -2378,9 +2482,27 @@ int pl_instance_process(PL_Instance* s,
     }
     s->harmonyChordActive = harmonyChordMode;
 
-    /* WP-81a/WP-81b: Harmonizer verlassen -> Rollen freigeben, beide
-     * Gitter-Zustaende loeschen und den Nutzer-Glide wiederherstellen. */
-    if (!harmonyScaleMode && !harmonyChordMode && s->harmonyHeld) {
+    /* WP-99: Uebergang zwischen Fixed Stack und den Harmonizer-Modi sauber
+     * trennen. Bei einem Wechsel werden die alten Rollen-/Stapel-Stimmen und
+     * Pan-Positionen sofort freigegeben; der Zielzweig baut denselben Block
+     * frisch auf. So bleibt weder eine Haltenote noch eine veraltete
+     * Stereo-Position stehen. */
+    if (fixedStackMode != s->prevFixedStack && s->harmonyHeld) {
+        if (s->polySwap != NULL) {
+            pl_poly_swap_clear_harmony_voices(s->polySwap);
+            pl_poly_swap_clear_harmony_pans(s->polySwap);
+        }
+        pl_harmony_reset(&s->harmonyState);
+        pl_chord_detect_reset(&s->chordDetect);
+        memset(&s->lastHarmony, 0, sizeof(s->lastHarmony));
+        s->harmonyHeld = 0;
+    }
+    s->prevFixedStack = fixedStackMode;
+
+    /* WP-81a/WP-81b/WP-99: Harmonizer/Stack verlassen -> Rollen freigeben,
+     * beide Gitter-Zustaende loeschen und den Nutzer-Glide wiederherstellen. */
+    if (!harmonyScaleMode && !harmonyChordMode && !fixedStackMode
+        && s->harmonyHeld) {
         if (s->polySwap != NULL) {
             pl_poly_swap_clear_harmony_voices(s->polySwap);
             pl_poly_swap_clear_harmony_pans(s->polySwap);
@@ -2922,6 +3044,72 @@ int pl_instance_process(PL_Instance* s,
         }
 
         run_held_poly_block(s, in, out, nOut, nSamples);
+    } else if (fixedStackMode) {
+        /* WP-99: Fixed Stack - freier Stimmenstapel mit festen Halbton-
+         * Offsets, audio-getrieben wie FREE und ohne jeden Bezug zur
+         * Tonhoehenerkennung. Master-Pitch und Pitch-Bend transponieren
+         * alle Stimmen gemeinsam; Glide wirkt auf den Master-Offset. */
+        const int maxVoices = pl_clamp((int)(bget(s, PL_PARAM_MAX_VOICES)
+                                             + 0.5f), 1, PL_MAX_VOICES);
+        const int fillToMax = bget(s, PL_PARAM_STACK_FILL) > 0.5f;
+        const float semis = block_semitones(s) + pl_bend_get_semis(&s->bend);
+        int slots8[PL_STACK_MAX_SLOTS];
+        int stackOffsets[PL_MAX_VOICES];
+        int stackNotes[PL_MAX_VOICES];
+        float stackFactors[PL_MAX_VOICES];
+        float stackPans[PL_MAX_VOICES];
+        int k, nApply;
+        int stackReset = doPanic;
+
+        /* Negative Offsets brauchen echtes Runden: (int)(-25 + 0.5) waere
+         * in C -24 (Trunkierung Richtung Null) und wuerde "Off" aktiv machen. */
+        for (k = 0; k < PL_STACK_MAX_SLOTS; ++k)
+            slots8[k] = (int)floorf(
+                bget(s, (PL_ParamId)(PL_PARAM_STACK_SLOT_1 + k)) + 0.5f);
+
+        pl_poly_swap_set_dry_wet(s->polySwap,
+                                 bget(s, PL_PARAM_DRY_WET) * 0.01f);
+        pl_poly_swap_set_pitch_offset_semitones(s->polySwap, semis);
+        pl_poly_swap_set_glide_ms(s->polySwap, bget(s, PL_PARAM_GLIDE_MS));
+
+        /* Panik/All-Notes-Off + Mod-Wheel/Aftertouch wie in FREE. */
+        for (k = 0; k < nSel; ++k) {
+            if (sel[k].type == PL_MIDIIN_ALL_NOTES_OFF)
+                stackReset = 1;
+            else if (sel[k].type == PL_MIDIIN_MOD_WHEEL)
+                pl_poly_swap_set_mod_wheel(s->polySwap,
+                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+            else if (sel[k].type == PL_MIDIIN_CHANNEL_PRESSURE)
+                pl_poly_swap_set_channel_pressure(s->polySwap,
+                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+            else if (sel[k].type == PL_MIDIIN_POLY_AFTERTOUCH)
+                pl_poly_swap_set_poly_aftertouch(s->polySwap, sel[k].note,
+                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+        }
+        if (stackReset) {
+            pl_poly_swap_clear_harmony_voices(s->polySwap);
+            pl_poly_swap_clear_harmony_pans(s->polySwap);
+            s->harmonyHeld = 0;
+        }
+
+        nApply = resolve_fixed_stack(slots8, fillToMax, maxVoices,
+                                     stackOffsets, stackNotes,
+                                     stackFactors, stackPans);
+        if (nApply > 0) {
+            pl_poly_swap_set_harmony_voices(s->polySwap, nApply,
+                                            stackNotes, stackFactors);
+            pl_poly_swap_set_harmony_pans(s->polySwap, nApply, stackPans);
+            if (pl_bend_is_active(&s->bend))
+                pl_poly_swap_snap_factors(s->polySwap);
+            s->harmonyHeld = 1;
+        } else if (s->harmonyHeld) {
+            /* Alle acht Slots Off: Wet-Bus sauber verstummen lassen. */
+            pl_poly_swap_clear_harmony_voices(s->polySwap);
+            pl_poly_swap_clear_harmony_pans(s->polySwap);
+            s->harmonyHeld = 0;
+        }
+
+        run_held_poly_block(s, in, out, nOut, nSamples);
     } else if (polyMode || monoPolyMode) {
         struct PolyEv { int off; int type; int note; int vel; };
         struct PolyEv pev[PL_INSTANCE_MAX_IN_EVENTS];
@@ -3220,7 +3408,7 @@ int pl_instance_process(PL_Instance* s,
 
     /* ---- P5/P6: UI-Anzeige ---- */
     if (polyMode || freeMode || refPolyMode || monoPolyMode
-        || harmonyScaleMode || harmonyChordMode) {
+        || harmonyScaleMode || harmonyChordMode || fixedStackMode) {
         int v;
         /* MIDI_POLY meldet wie bisher 1.0 (der Faktor steckt in den Stimmen).
          * FREE, REFERENCE und MIDI_MONO melden den tatsaechlich geglaetteten
@@ -3228,7 +3416,7 @@ int pl_instance_process(PL_Instance* s,
          * Hoerer als Verschiebung hoert. */
         atomic_store_explicit(&s->uiEffectiveFactor,
             (freeMode || refPolyMode || monoPolyMode || harmonyScaleMode
-             || harmonyChordMode)
+             || harmonyChordMode || fixedStackMode)
                 ? pl_poly_swap_voice_smoothed_factor(s->polySwap, 0)
                 : 1.0f,
             memory_order_relaxed);

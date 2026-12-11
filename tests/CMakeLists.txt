@@ -619,6 +619,17 @@ target_compile_options(pl_formant_humanize_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_formant_humanize_test)
 add_test(NAME formant_humanize COMMAND pl_formant_humanize_test)
 
+# ---------------------------------------------------------------------------
+# WP-99: Multi-Voice Free ("Fixed Stack") & Unison-Chorus. FS1..FS4 decken
+# 0-ms-Detektor-Sync, Slot-/Fill-Logik, symmetrisches Stereo-Panning und die
+# Modusuebergaenge inklusive RT-Allokationsnachweis ab.
+# ---------------------------------------------------------------------------
+add_executable(pl_fixed_stack_test fixed_stack_test.c)
+target_link_libraries(pl_fixed_stack_test PRIVATE pl_instance pl_dsp m)
+target_compile_options(pl_fixed_stack_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_fixed_stack_test)
+add_test(NAME fixed_stack COMMAND pl_fixed_stack_test)
+
 # Lastprofil: Blockgroessenmatrix, Konfigurationswechsel, Noten-/Bend-Sturm,
 # Ueberlast/NaN/Inf. Der simulierte Audio-Thread ist ein eigener pthread.
 find_package(Threads REQUIRED)

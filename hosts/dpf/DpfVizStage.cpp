@@ -1117,6 +1117,43 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
                       ac(t.textMuted, 0.10f), ac(t.textMuted, 0.45f), 19.0f);
             }
         }
+        else if (pitchMode == PL_SRC_FIXED_STACK)
+        {
+            /* WP-99: Fixed Stack badge - voice count from the same Fill/
+             * min(Slots, Max Voices) rule as the audio path. */
+            int nAct = 0;
+            bool allZero = true;
+            int maxV = static_cast<int>(std::lround(
+                static_cast<double>(host.vizParam(PL_PARAM_MAX_VOICES))));
+            const bool fill = host.vizParam(PL_PARAM_STACK_FILL) > 0.5f;
+            char stackBadge[64];
+            if (maxV < 1) maxV = 1;
+            if (maxV > PL_MAX_VOICES) maxV = PL_MAX_VOICES;
+            for (int i = 0; i < PL_STACK_MAX_SLOTS; ++i)
+            {
+                const int st = static_cast<int>(std::lround(
+                    static_cast<double>(
+                        host.vizParam(PL_PARAM_STACK_SLOT_1 + i))));
+                if (st <= PL_STACK_SLOT_OFF)
+                    continue;
+                ++nAct;
+                if (st != 0)
+                    allZero = false;
+            }
+            {
+                const int nOut = (nAct == 0) ? 0
+                    : (fill ? maxV : std::min(nAct, maxV));
+                std::snprintf(stackBadge, sizeof(stackBadge),
+                              (nAct > 0 && allZero)
+                                  ? "Fixed Stack · Unison (%dv)"
+                                  : "Fixed Stack · %dv",
+                              nOut);
+            }
+            badge(dl, ImVec2(trr.x + 8.0f, trr.y + 8.0f), stackBadge,
+                  (nAct > 0) ? t.emerald : t.textMuted,
+                  ac((nAct > 0) ? t.emerald : t.textMuted, 0.14f),
+                  ac((nAct > 0) ? t.emerald : t.textMuted, 0.55f), 19.0f);
+        }
         else if (ui.harmonyMask != 0)
         {
             const int keyIdx = static_cast<int>(

@@ -18,7 +18,8 @@ static const char* const kFftSizeChoices[] =
 static const char* const kOversamplingChoices[] =
     { "4x", "8x" };
 static const char* const kPitchSourceChoices[] =
-    { "Free", "Sidechain", "MIDI Mono", "MIDI Poly", "Scale", "MIDI Chord" };
+    { "Free", "Sidechain", "MIDI Mono", "MIDI Poly", "Scale", "MIDI Chord",
+      "Fixed Stack" };
 static const char* const kPitchReferenceChoices[] =
     { "Target Note", "Relative", "Fixed Root" };
 static const char* const kVoiceMixChoices[] =
@@ -181,9 +182,9 @@ static const PL_ParamDesc kParams[] = {
       "st", "Pitch-bend range of the MIDI out in semitones.", "MIDI" },
     [PL_PARAM_PITCH_SOURCE] =
     { "pitchSource", "Pitch Mode", PL_PARAM_CHOICE,
-      0.0, 5.0, 0.0, 1.0, 0, kPitchSourceChoices, 6,
+      0.0, 6.0, 0.0, 1.0, 0, kPitchSourceChoices, 7,
       "", "Pitch mode: Free / Sidechain / MIDI Mono / MIDI Poly / Scale / "
-          "MIDI Chord.", "Pitch" },
+          "MIDI Chord / Fixed Stack.", "Pitch" },
     [PL_PARAM_PITCH_REFERENCE] =
     { "pitchReference", "MIDI Tracking", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kPitchReferenceChoices, 3,
@@ -441,6 +442,54 @@ static const PL_ParamDesc kParams[] = {
       0.0, 12.0, 0.0, 0.5, 1, NULL, 0,
       "%", "Per-voice formant spread in percent (0 = off, active when "
            "Formant Mode is Preserve).", "Humanize" },
+    /* WP-99: Fixed Stack (Pitch Mode 6). Acht feste Halbton-Offsets und der
+     * Fill-Schalter; ausschliesslich am Ende angehaengt (gesamt 80). Defaults
+     * halten alle bestehenden Audio-Referenzdateien bit-identisch. */
+    [PL_PARAM_STACK_SLOT_1] =
+    { "stackSlot1", "Stack 1", PL_PARAM_INT,
+      -25.0, 24.0, 0.0, 1.0, 1, NULL, 0,
+      "st", "Fixed Stack voice 1 semitone offset (-25 = Off, -24..+24 st; "
+            "default 0 st).", "Harmony" },
+    [PL_PARAM_STACK_SLOT_2] =
+    { "stackSlot2", "Stack 2", PL_PARAM_INT,
+      -25.0, 24.0, -25.0, 1.0, 1, NULL, 0,
+      "st", "Fixed Stack voice 2 semitone offset (-25 = Off, -24..+24 st; "
+            "default Off).", "Harmony" },
+    [PL_PARAM_STACK_SLOT_3] =
+    { "stackSlot3", "Stack 3", PL_PARAM_INT,
+      -25.0, 24.0, -25.0, 1.0, 1, NULL, 0,
+      "st", "Fixed Stack voice 3 semitone offset (-25 = Off, -24..+24 st; "
+            "default Off).", "Harmony" },
+    [PL_PARAM_STACK_SLOT_4] =
+    { "stackSlot4", "Stack 4", PL_PARAM_INT,
+      -25.0, 24.0, -25.0, 1.0, 1, NULL, 0,
+      "st", "Fixed Stack voice 4 semitone offset (-25 = Off, -24..+24 st; "
+            "default Off).", "Harmony" },
+    [PL_PARAM_STACK_SLOT_5] =
+    { "stackSlot5", "Stack 5", PL_PARAM_INT,
+      -25.0, 24.0, -25.0, 1.0, 1, NULL, 0,
+      "st", "Fixed Stack voice 5 semitone offset (-25 = Off, -24..+24 st; "
+            "default Off).", "Harmony" },
+    [PL_PARAM_STACK_SLOT_6] =
+    { "stackSlot6", "Stack 6", PL_PARAM_INT,
+      -25.0, 24.0, -25.0, 1.0, 1, NULL, 0,
+      "st", "Fixed Stack voice 6 semitone offset (-25 = Off, -24..+24 st; "
+            "default Off).", "Harmony" },
+    [PL_PARAM_STACK_SLOT_7] =
+    { "stackSlot7", "Stack 7", PL_PARAM_INT,
+      -25.0, 24.0, -25.0, 1.0, 1, NULL, 0,
+      "st", "Fixed Stack voice 7 semitone offset (-25 = Off, -24..+24 st; "
+            "default Off).", "Harmony" },
+    [PL_PARAM_STACK_SLOT_8] =
+    { "stackSlot8", "Stack 8", PL_PARAM_INT,
+      -25.0, 24.0, -25.0, 1.0, 1, NULL, 0,
+      "st", "Fixed Stack voice 8 semitone offset (-25 = Off, -24..+24 st; "
+            "default Off).", "Harmony" },
+    [PL_PARAM_STACK_FILL] =
+    { "stackFill", "Fill to Max Voices", PL_PARAM_BOOL,
+      0.0, 1.0, 1.0, 1.0, 1, NULL, 0,
+      "", "Repeats active Fixed Stack slots round-robin up to Max Voices "
+          "(1..16) for unison chorus or doubled stacks.", "Harmony" },
     /* WP-92: Choir Tone auf dem Wet-Bus (nur Wet, 0 Samples Extra-Latenz,
      * Default 0 dB = bit-identischer Bypass). */
     [PL_PARAM_CHOIR_BASS_DB] =
@@ -605,6 +654,15 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_HUMANIZE_SCOOP]       = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HUMANIZE_DYNAMICS]    = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_HUMANIZE_FORMANT_SPREAD] = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_STACK_SLOT_1]         = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_STACK_SLOT_2]         = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_STACK_SLOT_3]         = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_STACK_SLOT_4]         = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_STACK_SLOT_5]         = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_STACK_SLOT_6]         = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_STACK_SLOT_7]         = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_STACK_SLOT_8]         = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_STACK_FILL]           = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_CHOIR_BASS_DB]        = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_CHOIR_AIR_DB]         = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_PORTAMENTO_MODE]      = PL_TARGET_POLY_ENGINE,

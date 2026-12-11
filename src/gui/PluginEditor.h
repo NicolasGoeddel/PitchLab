@@ -14,6 +14,7 @@
 
 #include <JuceHeader.h>
 
+#include "core/pl_params.h"   /* WP-99: PL_STACK_MAX_SLOTS */
 #include "SpectrumAnalyzer.h"
 
 class PluginProcessor;
@@ -65,6 +66,9 @@ private:
                 humanizeFormantSpreadLabel;
     /* WP-81c/81d: acht freie Custom-Choir-Slots. */
     juce::Label harmonySlotLabels[8];
+    /* WP-99: Fixed-Stack-Slots und Fill-Schalter. */
+    juce::Label stackSlotLabels[PL_STACK_MAX_SLOTS];
+    juce::Label stackFillLabel;
     juce::Label midiToggleLabel, bendLabel, pitchWheelLabel;
     juce::Label sourceLabel, referenceLabel;
     juce::Label fixedNoteLabel, glideLabel;
@@ -116,6 +120,12 @@ private:
     juce::Slider humanizeAmountSlider, humanizeTimingSlider,
                  humanizeDriftSlider, humanizeScoopSlider,
                  humanizeDynamicsSlider, humanizeFormantSpreadSlider;
+    /* WP-99: acht Halbton-Offsets (-25 = Off, -24..+24 st). Einzelne
+     * Member (statt Array), damit die statische UI-Bindungspruefung die
+     * Control-Variablen in den make_unique-Attachments erkennt. */
+    juce::Slider stackSlot1Slider, stackSlot2Slider, stackSlot3Slider,
+                 stackSlot4Slider, stackSlot5Slider, stackSlot6Slider,
+                 stackSlot7Slider, stackSlot8Slider;
 
     juce::ComboBox fftBox, osampBox, maxVoicesBox, voiceMixBox;
     juce::ComboBox bendBox, aftertouchBox, sourceBox, referenceBox, fixedNoteBox;
@@ -130,6 +140,8 @@ private:
     juce::ComboBox pitchDetectorBox, refPitchDetectorBox, refDetectionProfileBox;
 
     juce::ToggleButton midiToggle;
+    /* WP-99: Fill to Max Voices. */
+    juce::ToggleButton stackFillToggle;
     /* WP-81b: Chord Hold fuer den MIDI-Chord-Modus. */
     juce::ToggleButton harmonyChordHoldToggle;
     /* WP-81c: Avoid Lead. */
@@ -183,6 +195,9 @@ private:
     std::unique_ptr<SliderAttachment> humanizeDynamicsAttachment;
     std::unique_ptr<SliderAttachment> humanizeFormantSpreadAttachment;
     std::unique_ptr<ComboAttachment>  harmonySlotAttachments[8];
+    /* WP-99: Fixed-Stack-Bindungen. */
+    std::unique_ptr<SliderAttachment> stackSlotAttachments[PL_STACK_MAX_SLOTS];
+    std::unique_ptr<ButtonAttachment> stackFillAttachment;
     std::unique_ptr<SliderAttachment> formantShiftAttachment;
     std::unique_ptr<SliderAttachment> formantMixAttachment;
     std::unique_ptr<SliderAttachment> lpcOrderAttachment;

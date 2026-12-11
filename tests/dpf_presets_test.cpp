@@ -83,9 +83,10 @@ void testP1FactorySeedingRecovery(const std::string& root)
             "Scale SATB & Beatbox",
             "Sidechain E-Bass +24st",
             "Simple Mono Pitcher",
+            "Unison Vocal Chorus",
         };
         check(names == expected,
-              "P1 sechs Factory-Presets, case-insensitiv alphabetisch sortiert");
+              "P1 sieben Factory-Presets, case-insensitiv alphabetisch sortiert");
 
         bool filesOk = true;
         for (const pldpf::DpfPreset& p : mgr.presets())
@@ -106,8 +107,8 @@ void testP1FactorySeedingRecovery(const std::string& root)
     {
         pldpf::DpfPresetManager mgr(root);
         check(mgr.init(), "P1 zweiter init() auf demselben Verzeichnis");
-        check(mgr.presets().size() == 7,
-              "P1 6 Factory + 1 umbenannte Kopie nach dem Neustart");
+        check(mgr.presets().size() == 8,
+              "P1 7 Factory + 1 umbenannte Kopie nach dem Neustart");
 
         const pldpf::DpfPreset* const init = mgr.findByName("Init");
         check(init != nullptr
@@ -429,6 +430,15 @@ void testP6DeleteAndForwardCompat(const std::string& root)
               && near(sparse->params[PL_PARAM_REF_LEVEL_GATE_DB],
                    static_cast<float>(pl_params_at(PL_PARAM_REF_LEVEL_GATE_DB)->def)),
               "P6 fehlende Sidechain-Parameter nutzen Deskriptor-Defaults");
+        /* WP-99: altes 71-Parameter-Preset ohne Fixed-Stack-Schluessel faellt
+         * auf Slot 1 = 0 st, Slots 2..8 = Off und Fill = On zurueck. */
+        check(near(sparse->params[PL_PARAM_STACK_SLOT_1], 0.0),
+              "P6 fehlender stackSlot1 nutzt Default (0 st)");
+        check(near(sparse->params[PL_PARAM_STACK_SLOT_2], -25.0)
+                  && near(sparse->params[PL_PARAM_STACK_SLOT_8], -25.0),
+              "P6 fehlende stackSlot2..8 nutzen Default (Off)");
+        check(near(sparse->params[PL_PARAM_STACK_FILL], 1.0),
+              "P6 fehlender stackFill nutzt Default (On)");
         check(sparse->phaseLockMode == 2, "P6 phaseLockMode aus Sparse-JSON");
         check(sparse->meta.latencySamples == 4224u,
               "P6 Metadaten aus Sparse-JSON");

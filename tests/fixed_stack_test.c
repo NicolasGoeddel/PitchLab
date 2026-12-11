@@ -1,0 +1,657 @@
+/*
+ * PitchLab - WP-99 Multi-Voice Free ("Fixed Stack") & Unison-Chorus.
+ *
+ * Reines C11, headless. Prueft:
+ *   FS1  Zero-Latency & Detection-Free: Fixed Stack liefert in
+ *        Detector Sync = Auto exakt 0 ms Extra-Latenz (identisch zu Free),
+ *        und zwar fuer Vocal- wie Bass-Profil. Ein inharmonisches
+ *        Mehrton-Signal wird trotzdem sauber verarbeitet (Faktor 1.0).
+ *   FS2  Slot-Offsets, Fill to Max Voices, Master-Transpose und "alle Slots
+ *        Off" (Wet bleibt still, keine NaN/Inf).
+ *   FS3  Symmetrische Stereo-Spreizung im Unison (L/R beide aktiv,
+ *        dekorreliert, ausbalanciert); Spread = 0 % kollabiert exakt mono.
+ *   FS4  Moduswechsel Free -> Fixed Stack -> Scale -> MIDI Poly ->
+ *        Fixed Stack -> Free ueber Blockgroessen 1/64/128/512 mit Panik und
+ *        16 Stimmen unter dem RT-Guard (0 Allokationen, 0 haengende Stimmen,
+ *        keine NaN/Inf).
+ *
+ * ctest `fixed_stack` (Label core).
+ */
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "pl_instance.h"
+#include "pl_params.h"
+#include "pl_rt_guard.h"
+
+#define FS_SR        ( 48000.0 )
+#define FS_MAX_BLOCK ( 512 )
+#define FS_PI        ( 3.14159265358979323846 )
+
+static int g_fail = 0;
+
+static int check(const char* tag, int ok, const char* detail)
+{
+    printf("[%s] %s%s%s\n", ok ? "PASS" : "FAIL", tag,
+           detail != NULL ? " : " : "", detail != NULL ? detail : "");
+    if (!ok)
+        g_fail++;
+    return ok;
+}
+
+/* ------------------------------------------------------------------ */
+/*                          Block-Helfer                              */
+/* ------------------------------------------------------------------ */
+
+static void fs_defaults(PL_ParamBlock* b)
+{
+    int i;
+    for (i = 0; i < PL_PARAM_COUNT; ++i) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        b->value[i] = (d != NULL) ? (float)d->def : 0.0f;
+    }
+    b->generation = 0;
+}
+
+/* Fixed-Stack-Block: acht Offsets (-25 = Off), Fill-Schalter, Max Voices,
+ * Master-Transpose und Dry/Wet. Glide 0 haelt die Faktoren sofort stehen. */
+static void fs_block(PL_ParamBlock* b, const int slots[PL_STACK_MAX_SLOTS],
+                     int fill, int maxVoices, float semis, float dryWet)
+{
+    int i;
+    fs_defaults(b);
+    b->value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_FIXED_STACK;
+    b->value[PL_PARAM_FFT_SIZE]     = 0.0f;      /* 1024 */
+    b->value[PL_PARAM_OVERSAMPLING] = 0.0f;      /* 4x */
+    b->value[PL_PARAM_GLIDE_MS]     = 0.0f;
+    b->value[PL_PARAM_DRY_WET]      = dryWet;
+    b->value[PL_PARAM_PITCH_SEMITONES] = semis;
+    b->value[PL_PARAM_MAX_VOICES]   = (float)maxVoices;
+    b->value[PL_PARAM_STACK_FILL]   = (float)fill;
+    for (i = 0; i < PL_STACK_MAX_SLOTS; ++i)
+        b->value[PL_PARAM_STACK_SLOT_1 + i] = (float)slots[i];
+}
+
+/* ------------------------------------------------------------------ */
+/*                         Render-Harness                             */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    double sumL2;
+    double sumR2;
+    double sumSum2;
+    double sumDiff2;
+    float  peakAbs;
+    long   samples;
+    int    nonFinite;
+} FsMeasure;
+
+static void measure_reset(FsMeasure* m)
+{
+    memset(m, 0, sizeof(*m));
+}
+
+/* Rendert `blocks` Bloecke eines deterministischen, inharmonischen
+ * Mehrton-Signals. `events` gilt nur fuer den ersten Block (Offsets relativ
+ * zum Block). `measureFromBlock` = erster Block, ab dem gemessen wird
+ * (-1 = gar nicht messen). */
+static void fs_pump(PL_Instance* inst, int blocks, int blockSize,
+                    int channels, const PL_MidiInEvent* events, int nEvents,
+                    int measureFromBlock, FsMeasure* m)
+{
+    float in[FS_MAX_BLOCK];
+    float outL[FS_MAX_BLOCK];
+    float outR[FS_MAX_BLOCK];
+    const float* pins[2];
+    float* pouts[2];
+    PL_MidiOutEvent oev[4];
+    PL_ParamBlock b;
+    PL_InstanceState st;
+    double phase = 0.0;
+    int guard, i;
+
+    memset(outL, 0, sizeof(outL));
+    memset(outR, 0, sizeof(outR));
+    pins[0] = in;
+    pins[1] = in;
+    pouts[0] = outL;
+    pouts[1] = outR;
+
+    for (guard = 0; guard < blocks; ++guard) {
+        for (i = 0; i < blockSize; ++i) {
+            const double t = phase + (double)i;
+            in[i] = (float)(0.30 * sin(2.0 * FS_PI * 317.0 * t / FS_SR)
+                          + 0.22 * sin(2.0 * FS_PI * 691.0 * t / FS_SR)
+                          + 0.12 * sin(2.0 * FS_PI * 1103.0 * t / FS_SR));
+        }
+        phase += (double)blockSize;
+
+        pl_instance_state_get(inst, &st);
+        for (i = 0; i < PL_PARAM_COUNT; ++i)
+            b.value[i] = st.param[i];
+        b.generation = (unsigned)guard + 1u;
+
+        pl_instance_begin_block(inst, &b);
+        {
+            int nOut = 0;
+            pl_instance_process(inst, (const float* const*)pins, pouts,
+                                channels, channels, blockSize,
+                                (guard == 0) ? events : NULL,
+                                (guard == 0) ? nEvents : 0,
+                                oev, 4, &nOut);
+        }
+        pl_instance_service(inst);
+
+        for (i = 0; i < blockSize; ++i) {
+            if (!isfinite(outL[i]) || !isfinite(outR[i]))
+                m->nonFinite++;
+        }
+        if (measureFromBlock >= 0 && guard >= measureFromBlock) {
+            for (i = 0; i < blockSize; ++i) {
+                const double l = (double)outL[i];
+                const double r = (double)outR[i];
+                const double s = l + r;
+                const double d = l - r;
+                float a = fabsf(outL[i]);
+                if (fabsf(outR[i]) > a)
+                    a = fabsf(outR[i]);
+                if (a > m->peakAbs)
+                    m->peakAbs = a;
+                m->sumL2 += l * l;
+                m->sumR2 += r * r;
+                m->sumSum2 += s * s;
+                m->sumDiff2 += d * d;
+                m->samples++;
+            }
+        }
+    }
+}
+
+static double fs_rms(double sumSq, long n)
+{
+    return (n > 0) ? sqrt(sumSq / (double)n) : 0.0;
+}
+
+static PL_Instance* fs_make(const PL_ParamBlock* b, int maxBlock, int channels)
+{
+    PL_Instance* s = pl_instance_create();
+    if (s == NULL)
+        return NULL;
+    if (pl_instance_prepare(s, FS_SR, maxBlock, channels, channels, b) != 0) {
+        pl_instance_destroy(&s);
+        return NULL;
+    }
+    /* Max Voices ist ein Reconfig-Wunsch; auf dem Control-Thread sofort
+     * anwenden, damit schon der erste Audioblock die Zielgrenze sieht. */
+    pl_instance_set_param(s, PL_PARAM_MAX_VOICES, b->value[PL_PARAM_MAX_VOICES]);
+    pl_instance_service(s);
+    return s;
+}
+
+/* Anzahl der Stimmen mit aktivem Faktor und sortierte Faktorliste. */
+static int fs_collect_factors(const PL_UiState* ui, float out[PL_MAX_VOICES])
+{
+    int v, n = 0;
+    for (v = 0; v < PL_MAX_VOICES; ++v) {
+        if (ui->voiceFactor[v] > 0.0f)
+            out[n++] = ui->voiceFactor[v];
+    }
+    /* Aufsteigend sortieren (Einfuege-Sort, max. 16 Elemente). */
+    for (v = 1; v < n; ++v) {
+        const float key = out[v];
+        int j = v - 1;
+        while (j >= 0 && out[j] > key) {
+            out[j + 1] = out[j];
+            --j;
+        }
+        out[j + 1] = key;
+    }
+    return n;
+}
+
+static int fs_factors_match(const float* got, int n, const float* want, int nw)
+{
+    int i;
+    if (n != nw)
+        return 0;
+    for (i = 0; i < n; ++i) {
+        const float den = (want[i] > 1.0f) ? want[i] : 1.0f;
+        if (fabsf(got[i] - want[i]) / den > 2.0e-3f)
+            return 0;
+    }
+    return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/*                 FS1: Zero-Latency & Detection-Free                 */
+/* ------------------------------------------------------------------ */
+
+static void test_fs1(void)
+{
+    PL_ParamBlock b;
+    PL_Instance* freeInst;
+    PL_Instance* stackVocal;
+    PL_Instance* stackBass;
+    PL_UiState ui;
+    FsMeasure m;
+    int slots[PL_STACK_MAX_SLOTS] = { 0, -25, -25, -25, -25, -25, -25, -25 };
+    int latFree, latVocal, latBass;
+    char det[200];
+
+    printf("\n-- FS1 Zero-Latency & Detection-Free --\n");
+
+    /* Free-Referenz: WSOLA, Auto-Bass -> 1400 Samples (0 ms Extra). */
+    fs_defaults(&b);
+    b.value[PL_PARAM_PITCH_SOURCE]       = (float)PL_SRC_FREE;
+    b.value[PL_PARAM_ENGINE_MOTOR]       = 3.0f;   /* WSOLA */
+    b.value[PL_PARAM_DETECTION_PROFILE]  = 1.0f;   /* Bass */
+    b.value[PL_PARAM_PITCH_MIN_HZ]       = 25.0f;
+    b.value[PL_PARAM_DETECTOR_SYNC_MODE] = 1.0f;   /* Auto */
+    b.value[PL_PARAM_DRY_WET]            = 100.0f;
+    b.value[PL_PARAM_GLIDE_MS]           = 0.0f;
+    freeInst = fs_make(&b, FS_MAX_BLOCK, 1);
+    if (freeInst == NULL) {
+        check("FS1", 0, "Free-Instanz");
+        return;
+    }
+    measure_reset(&m);
+    fs_pump(freeInst, 200, 128, 1, NULL, 0, -1, &m);
+    latFree = pl_instance_latency(freeInst);
+
+    /* Fixed Stack mit Vocal-Profil: Auto darf NICHTS addieren. */
+    fs_block(&b, slots, 1, 4, 0.0f, 100.0f);
+    b.value[PL_PARAM_ENGINE_MOTOR]       = 3.0f;   /* WSOLA */
+    b.value[PL_PARAM_DETECTION_PROFILE]  = 0.0f;   /* Vocal (52 ms nominal) */
+    b.value[PL_PARAM_PITCH_MIN_HZ]       = 60.0f;
+    b.value[PL_PARAM_DETECTOR_SYNC_MODE] = 1.0f;   /* Auto */
+    stackVocal = fs_make(&b, FS_MAX_BLOCK, 1);
+    if (stackVocal == NULL) {
+        check("FS1", 0, "Fixed-Stack-Instanz (Vocal)");
+        pl_instance_destroy(&freeInst);
+        return;
+    }
+    measure_reset(&m);
+    fs_pump(stackVocal, 240, 128, 1, NULL, 0, 160, &m);
+    latVocal = pl_instance_latency(stackVocal);
+    memset(&ui, 0, sizeof(ui));
+    pl_instance_get_ui(stackVocal, &ui);
+
+    snprintf(det, sizeof(det),
+             "lat free=%d stack(vocal)=%d, factor=%.6f, rms=%.4f, nan=%d",
+             latFree, latVocal, (double)ui.effectiveFactor,
+             fs_rms(m.sumL2, m.samples), m.nonFinite);
+    check("FS1a", latVocal == latFree && latVocal == 1400,
+          "Fixed Stack Vocal Auto = Free (0 ms Extra)");
+    printf("        %s\n", det);
+    check("FS1b", fabsf(ui.effectiveFactor - 1.0f) <= 1.0e-4f,
+          "inharmonisches Signal: Faktor bleibt 1.0 (detektionsfrei)");
+    check("FS1c", fs_rms(m.sumL2, m.samples) > 0.02 && m.nonFinite == 0,
+          "Wet-Ausgang klingt und ist finit");
+
+    /* Bass-Profil: gleiche 0 ms, obwohl YIN Bass 54 ms nominal waere. */
+    fs_block(&b, slots, 1, 4, 0.0f, 100.0f);
+    b.value[PL_PARAM_ENGINE_MOTOR]       = 3.0f;
+    b.value[PL_PARAM_DETECTION_PROFILE]  = 1.0f;   /* Bass */
+    b.value[PL_PARAM_PITCH_MIN_HZ]       = 25.0f;
+    b.value[PL_PARAM_DETECTOR_SYNC_MODE] = 1.0f;
+    stackBass = fs_make(&b, FS_MAX_BLOCK, 1);
+    if (stackBass == NULL) {
+        check("FS1", 0, "Fixed-Stack-Instanz (Bass)");
+        pl_instance_destroy(&freeInst);
+        pl_instance_destroy(&stackVocal);
+        return;
+    }
+    measure_reset(&m);
+    fs_pump(stackBass, 400, 128, 1, NULL, 0, -1, &m);
+    latBass = pl_instance_latency(stackBass);
+    snprintf(det, sizeof(det), "lat Bass=%d (Vocal=%d, Free=%d)",
+             latBass, latVocal, latFree);
+    check("FS1d", latBass == 1400 && latBass == latFree,
+          "Profilwechsel aendert die Latenz nicht");
+
+    pl_instance_destroy(&stackBass);
+    pl_instance_destroy(&stackVocal);
+    pl_instance_destroy(&freeInst);
+}
+
+/* ------------------------------------------------------------------ */
+/*       FS2: Slots, Fill, Master-Transpose und "alle Slots Off"      */
+/* ------------------------------------------------------------------ */
+
+static void fs_run_config(const char* tag,
+                          const int slots[PL_STACK_MAX_SLOTS],
+                          int fill, int maxVoices, float semis,
+                          int wantCount, const float* wantFactors,
+                          int measureSilence)
+{
+    PL_ParamBlock b;
+    PL_Instance* inst;
+    PL_UiState ui;
+    FsMeasure m;
+    float got[PL_MAX_VOICES];
+    int n;
+    char det[220];
+
+    fs_block(&b, slots, fill, maxVoices, semis, 100.0f);
+    inst = fs_make(&b, FS_MAX_BLOCK, 1);
+    if (inst == NULL) {
+        check(tag, 0, "Instanz");
+        return;
+    }
+    measure_reset(&m);
+    fs_pump(inst, 320, 128, 1, NULL, 0, 300, &m);
+    memset(&ui, 0, sizeof(ui));
+    pl_instance_get_ui(inst, &ui);
+    n = fs_collect_factors(&ui, got);
+
+    snprintf(det, sizeof(det), "voices=%d (Soll %d), active=%d",
+             n, wantCount, ui.activeVoices);
+    check(tag, n == wantCount && fs_factors_match(got, n,
+                                                  wantFactors, wantCount),
+          det);
+    check(tag, m.nonFinite == 0, "keine NaN/Inf");
+
+    if (measureSilence) {
+        const double rms = fs_rms(m.sumL2, m.samples);
+        snprintf(det, sizeof(det), "Wet-RMS=%.3e, Peak=%.3e", rms,
+                 (double)m.peakAbs);
+        check(tag, rms < 1.0e-6 && ui.activeVoices == 0,
+              "alle Slots Off -> Wet bleibt still");
+    }
+    pl_instance_destroy(&inst);
+}
+
+static void test_fs2(void)
+{
+    static const float octaver[3]   = { 0.5f, 1.0f, 2.0f };
+    static const float none[1]      = { 0.0f };
+    static const float unison8[8]   = { 1.0f, 1.0f, 1.0f, 1.0f,
+                                        1.0f, 1.0f, 1.0f, 1.0f };
+    static const float unison16[16] = { 1.0f, 1.0f, 1.0f, 1.0f,
+                                        1.0f, 1.0f, 1.0f, 1.0f,
+                                        1.0f, 1.0f, 1.0f, 1.0f,
+                                        1.0f, 1.0f, 1.0f, 1.0f };
+    float rr[6];
+    float master[3];
+    float transposed[3];
+    int slots[PL_STACK_MAX_SLOTS];
+    int i;
+
+    printf("\n-- FS2 Slot-Offsets, Fill, Master-Transpose, All-Off --\n");
+
+    /* Octaver: -12, 0, +12, Fill aus, Max 8 -> genau 3 Stimmen. */
+    for (i = 0; i < PL_STACK_MAX_SLOTS; ++i) slots[i] = -25;
+    slots[0] = -12; slots[1] = 0; slots[2] = 12;
+    fs_run_config("FS2a", slots, 0, 8, 0.0f, 3, octaver, 0);
+
+    /* Unison: 0 st, Fill an, Max 8 und 16. */
+    for (i = 0; i < PL_STACK_MAX_SLOTS; ++i) slots[i] = -25;
+    slots[0] = 0;
+    fs_run_config("FS2b", slots, 1, 8, 0.0f, 8, unison8, 0);
+    fs_run_config("FS2c", slots, 1, 16, 0.0f, 16, unison16, 0);
+
+    /* Round-Robin: 0, +12, Fill an, Max 6 -> 3x 1.0 und 3x 2.0. */
+    for (i = 0; i < 6; ++i)
+        rr[i] = (i < 3) ? 1.0f : 2.0f;
+    for (i = 0; i < PL_STACK_MAX_SLOTS; ++i) slots[i] = -25;
+    slots[0] = 0; slots[1] = 12;
+    fs_run_config("FS2d", slots, 1, 6, 0.0f, 6, rr, 0);
+
+    /* Master-Transpose +5 st auf Octaver: alle Faktoren x 2^(5/12). */
+    master[0] = 0.5f * 1.3348398542f;
+    master[1] = 1.0f * 1.3348398542f;
+    master[2] = 2.0f * 1.3348398542f;
+    (void)transposed;
+    for (i = 0; i < PL_STACK_MAX_SLOTS; ++i) slots[i] = -25;
+    slots[0] = -12; slots[1] = 0; slots[2] = 12;
+    fs_run_config("FS2e", slots, 0, 8, 5.0f, 3, master, 0);
+
+    /* Alle acht Slots Off: Wet bleibt still (Dry/Wet = 100 %). */
+    for (i = 0; i < PL_STACK_MAX_SLOTS; ++i) slots[i] = -25;
+    fs_run_config("FS2f", slots, 1, 8, 0.0f, 0, none, 1);
+}
+
+/* ------------------------------------------------------------------ */
+/*              FS3: Symmetrische Stereo-Spreizung                    */
+/* ------------------------------------------------------------------ */
+
+static void fs_set_humanize(PL_ParamBlock* b)
+{
+    b->value[PL_PARAM_HUMANIZE_AMOUNT]        = 60.0f;
+    b->value[PL_PARAM_HUMANIZE_TIMING_MS]     = 12.0f;
+    b->value[PL_PARAM_HUMANIZE_DETUNE_CENTS]  = 10.0f;
+    b->value[PL_PARAM_HUMANIZE_SCOOP]         = 35.0f;
+    b->value[PL_PARAM_HUMANIZE_DYNAMICS]      = 30.0f;
+    b->value[PL_PARAM_HUMANIZE_FORMANT_SPREAD]= 4.0f;
+    b->value[PL_PARAM_FORMANT_MODE]           = 1.0f;   /* Preserve */
+}
+
+static void test_fs3(void)
+{
+    int slots[PL_STACK_MAX_SLOTS];
+    PL_ParamBlock b;
+    PL_Instance* inst;
+    FsMeasure m;
+    double rmsL, rmsR, rmsSum, rmsDiff;
+    char det[220];
+    int i;
+
+    printf("\n-- FS3 Symmetrische Stereo-Spreizung --\n");
+
+    for (i = 0; i < PL_STACK_MAX_SLOTS; ++i) slots[i] = -25;
+    slots[0] = 0;
+
+    fs_block(&b, slots, 1, 4, 0.0f, 100.0f);
+    b.value[PL_PARAM_SPREAD] = 100.0f;
+    fs_set_humanize(&b);
+    inst = fs_make(&b, FS_MAX_BLOCK, 2);
+    if (inst == NULL) {
+        check("FS3", 0, "Stereo-Instanz");
+        return;
+    }
+    measure_reset(&m);
+    fs_pump(inst, 520, 128, 2, NULL, 0, 400, &m);
+    rmsL   = fs_rms(m.sumL2, m.samples);
+    rmsR   = fs_rms(m.sumR2, m.samples);
+    rmsSum = fs_rms(m.sumSum2, m.samples);
+    rmsDiff= fs_rms(m.sumDiff2, m.samples);
+
+    snprintf(det, sizeof(det),
+             "L=%.4f R=%.4f sum=%.4f diff=%.4f nan=%d",
+             rmsL, rmsR, rmsSum, rmsDiff, m.nonFinite);
+    check("FS3a", rmsL > 1.0e-4 && rmsR > 1.0e-4 && m.nonFinite == 0,
+          "beide Kanaele klingen, finit");
+    check("FS3b", rmsDiff > 0.05 * rmsSum,
+          "L/R deutlich dekorreliert (Unison faechert auf)");
+    {
+        const double mx = (rmsL > rmsR) ? rmsL : rmsR;
+        snprintf(det, sizeof(det), "Balance |L-R|=%.4f (max %.4f)",
+                 fabs(rmsL - rmsR), mx);
+        /* WP-82 Voice Dynamics variiert je Stimme bis +/-1.5 dB; bei vier
+         * Stimmen sind ~15 % Pegelunterschied zwischen den Seiten normal.
+         * Geprueft wird, dass keine systematische Einseitigkeit besteht. */
+        check("FS3c", fabs(rmsL - rmsR) <= 0.20 * mx, det);
+    }
+    pl_instance_destroy(&inst);
+
+    /* Spread = 0 %: identisches Mono-Collapse auf beiden Kanaelen. */
+    fs_block(&b, slots, 1, 4, 0.0f, 100.0f);
+    b.value[PL_PARAM_SPREAD] = 0.0f;
+    fs_set_humanize(&b);
+    inst = fs_make(&b, FS_MAX_BLOCK, 2);
+    if (inst == NULL) {
+        check("FS3", 0, "Stereo-Instanz (Spread 0)");
+        return;
+    }
+    measure_reset(&m);
+    fs_pump(inst, 320, 128, 2, NULL, 0, 250, &m);
+    snprintf(det, sizeof(det), "diff=%.3e sum=%.4f",
+             fs_rms(m.sumDiff2, m.samples), fs_rms(m.sumSum2, m.samples));
+    check("FS3d", fs_rms(m.sumDiff2, m.samples) <= 1.0e-7
+                  && fs_rms(m.sumSum2, m.samples) > 1.0e-4,
+          "Spread 0 % -> exakt mono (L == R)");
+    pl_instance_destroy(&inst);
+}
+
+/* ------------------------------------------------------------------ */
+/*             FS4: Moduswechsel, Panik & RT-Guard                    */
+/* ------------------------------------------------------------------ */
+
+static int fs_all_finite(const FsMeasure* m)
+{
+    return m->nonFinite == 0;
+}
+
+static void test_fs4(void)
+{
+    static const int blockSizes[4] = { 1, 64, 128, 512 };
+    int slots[PL_STACK_MAX_SLOTS];
+    PL_ParamBlock b;
+    int bi;
+    int i;
+
+    printf("\n-- FS4 Moduswechsel & RT-Guard --\n");
+
+    for (i = 0; i < PL_STACK_MAX_SLOTS; ++i) slots[i] = -25;
+    slots[0] = 0;
+
+    for (bi = 0; bi < 4; ++bi) {
+        const int bs = blockSizes[bi];
+        PL_Instance* inst;
+        PL_UiState ui;
+        FsMeasure m;
+        PL_MidiInEvent ev[2];
+        char tag[32];
+        char det[220];
+        int ok = 1;
+
+        fs_block(&b, slots, 1, 16, 0.0f, 100.0f);
+        fs_set_humanize(&b);
+        inst = fs_make(&b, FS_MAX_BLOCK, 2);
+        if (inst == NULL) {
+            check("FS4", 0, "Instanz");
+            return;
+        }
+
+        /* Free -> Fixed Stack. */
+        pl_instance_set_param(inst, PL_PARAM_PITCH_SOURCE, PL_SRC_FREE);
+        measure_reset(&m);
+        fs_pump(inst, 24, bs, 2, NULL, 0, -1, &m);
+        pl_instance_set_param(inst, PL_PARAM_PITCH_SOURCE,
+                              PL_SRC_FIXED_STACK);
+        fs_pump(inst, 40, bs, 2, NULL, 0, -1, &m);
+        memset(&ui, 0, sizeof(ui));
+        pl_instance_get_ui(inst, &ui);
+        if (ui.activeVoices != 16)
+            ok = 0;
+
+        /* Fixed Stack -> Scale (Panik: alle Stimmen frei). */
+        memset(ev, 0, sizeof(ev));
+        ev[0].type = PL_MIDIIN_ALL_NOTES_OFF;
+        ev[0].sampleOffset = 0;
+        pl_instance_set_param(inst, PL_PARAM_PITCH_SOURCE,
+                              PL_SRC_HARMONY_SCALE);
+        fs_pump(inst, 50, bs, 2, ev, 1, -1, &m);
+
+        /* Scale -> MIDI Poly -> Panik -> Fixed Stack -> Free. */
+        pl_instance_set_param(inst, PL_PARAM_PITCH_SOURCE, PL_SRC_MIDI_POLY);
+        ev[0].type = PL_MIDIIN_NOTE_ON;
+        ev[0].note = 60;
+        ev[0].velocity = 100;
+        fs_pump(inst, 20, bs, 2, ev, 1, -1, &m);
+        ev[0].type = PL_MIDIIN_ALL_NOTES_OFF;
+        fs_pump(inst, 10, bs, 2, ev, 1, -1, &m);
+
+        pl_instance_set_param(inst, PL_PARAM_PITCH_SOURCE,
+                              PL_SRC_FIXED_STACK);
+        fs_pump(inst, 40, bs, 2, NULL, 0, -1, &m);
+        memset(&ui, 0, sizeof(ui));
+        pl_instance_get_ui(inst, &ui);
+        if (ui.activeVoices != 16)
+            ok = 0;
+
+        pl_instance_set_param(inst, PL_PARAM_PITCH_SOURCE, PL_SRC_FREE);
+        fs_pump(inst, 40, bs, 2, NULL, 0, -1, &m);
+        memset(&ui, 0, sizeof(ui));
+        pl_instance_get_ui(inst, &ui);
+        if (ui.activeVoices != 1)
+            ok = 0;
+
+        if (!fs_all_finite(&m))
+            ok = 0;
+
+        snprintf(tag, sizeof(tag), "FS4[%d]", bs);
+        snprintf(det, sizeof(det), "16v->Scale/Poly->16v->Free, nan=%d",
+                 m.nonFinite);
+        check(tag, ok, det);
+        pl_instance_destroy(&inst);
+    }
+
+    /* RT-Guard: 16-Stimmen-Unison + WP-98 unter process()/begin_block(). */
+    {
+        PL_Instance* inst;
+        PL_ParamBlock blk;
+        PL_InstanceState st;
+        char det[220];
+        int guard;
+        int violations = -1;
+
+        fs_block(&b, slots, 1, 16, 0.0f, 100.0f);
+        fs_set_humanize(&b);
+        inst = fs_make(&b, FS_MAX_BLOCK, 2);
+        if (inst == NULL) {
+            check("FS4 RT", 0, "Instanz");
+            return;
+        }
+
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("fixed_stack 16v");
+        for (guard = 0; guard < 40; ++guard) {
+            float in[128];
+            float outL[128];
+            float outR[128];
+            const float* pins[2];
+            float* pouts[2];
+            PL_MidiOutEvent oev[4];
+            int nOut = 0;
+            for (i = 0; i < 128; ++i)
+                in[i] = (float)(0.3 * sin(2.0 * FS_PI * 220.0
+                                          * (double)(guard * 128 + i) / FS_SR));
+            pins[0] = in; pins[1] = in;
+            pouts[0] = outL; pouts[1] = outR;
+
+            pl_instance_state_get(inst, &st);
+            for (i = 0; i < PL_PARAM_COUNT; ++i)
+                blk.value[i] = st.param[i];
+            blk.generation = (unsigned)guard + 1u;
+            pl_instance_begin_block(inst, &blk);
+            pl_instance_process(inst, (const float* const*)pins, pouts,
+                                2, 2, 128, NULL, 0, oev, 4, &nOut);
+            pl_instance_service(inst);
+        }
+        pl_rt_guard_exit();
+        violations = pl_rt_guard_violation_count();
+
+        snprintf(det, sizeof(det), "violations=%d mechanism=%s",
+                 violations, pl_rt_guard_mechanism_name());
+        check("FS4 RT", violations == 0, det);
+        pl_instance_destroy(&inst);
+    }
+}
+
+int main(void)
+{
+    test_fs1();
+    test_fs2();
+    test_fs3();
+    test_fs4();
+
+    if (g_fail == 0) {
+        printf("\nfixed_stack: PASS\n");
+        return 0;
+    }
+    printf("\nfixed_stack: FAIL (%d Befund(e))\n", g_fail);
+    return 1;
+}

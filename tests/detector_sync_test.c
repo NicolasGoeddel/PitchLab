@@ -790,7 +790,7 @@ static void test_ds9(void)
     int latFree, latScale, latFixed, latTarget, latBack;
     char det[160];
 
-    printf("\n-- DS9 Modusabhaengige 0 ms in Free / Fixed Root --\n");
+    printf("\n-- DS9 Modusabhaengige 0 ms in Free / Fixed Root / Fixed Stack --\n");
 
     ds_block_defaults(&b);
     b.value[PL_PARAM_ENGINE_MOTOR]      = 3.0f; /* WSOLA */
@@ -826,6 +826,17 @@ static void test_ds9(void)
     ds_pump(inst, 400);
     latTarget = pl_instance_latency(inst);
     check(latTarget == 2592, "DS9d MIDI Poly + Target Note -> 2592", NULL);
+
+    /* WP-99: Fixed Stack ist audio-getrieben und braucht keinen Detektor ->
+     * Auto liefert exakt 0 ms Extra-Latenz, auch im Bass-Profil. */
+    pl_instance_set_param(inst, PL_PARAM_PITCH_SOURCE,
+                          (double)PL_SRC_FIXED_STACK);
+    ds_pump(inst, 400);
+    {
+        const int latStack = pl_instance_latency(inst);
+        snprintf(det, sizeof det, "Fixed Stack Auto Bass lat=%d", latStack);
+        check(latStack == 1400, "DS9f Fixed Stack -> 1400 (0 ms Extra)", det);
+    }
 
     pl_instance_set_param(inst, PL_PARAM_PITCH_SOURCE, (double)PL_SRC_FREE);
     ds_pump(inst, 400);

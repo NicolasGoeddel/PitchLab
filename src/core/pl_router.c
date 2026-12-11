@@ -300,6 +300,7 @@ PL_RouteMask pl_router_legacy_mask(int pitch_source)
     case PL_SRC_MIDI_POLY:      return legacy_midi(1);
     case PL_SRC_HARMONY_CHORD:  return legacy_chord();
     case PL_SRC_HARMONY_SCALE:  /* WP-81a: audio-getrieben wie FREE. */
+    case PL_SRC_FIXED_STACK:    /* WP-99: audio-getrieben wie FREE. */
     case PL_SRC_FREE:
     default:                    return legacy_free();
     }
