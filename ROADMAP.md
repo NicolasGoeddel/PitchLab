@@ -1245,6 +1245,16 @@ durch, statt zeitlich verschmiert zu werden.
   - `WP-96c`: Reverse-Subharmonik-Guard im `Bass`-Profil auf `m = 4, 3, 2` bis `300 Hz` erweitert (`!foundBelowThr`-geschützt für `m = 3, 4` und `cmH < 0,48`); `Vocal`-Profil 100 % unverändert.
 - **Gate:** `DS1..DS10`, `BP1..BP9` (`pitch_octave_stability` 22/22), `params_contract`, `parameters_doc_up_to_date`, `ui_param_coverage` (64/64), `dpf_adapter`/`dpf_presets`/`dpf_viz` (3/3), ASan/UBSan/TSan ohne neue Befunde; Audio-Goldens bit-identisch; `Bass High Notes.wav` **11 → 0** Glitches, `Bass Deep Slap` `same=0`, `Bass Small Riff 1` avg `37,5 ms` (`-36 dBFS`).
 
+#### WP-97 — Umschaltbare Pitch-Detektoren (`YIN` / `YIN Fast` / `MPM`) & getrennte Input-1-/Input-2-Erkennung ✅️
+`Bezug:` `pl_pitch_detect`, `pl_params`, `pl_instance`, `PitchLabDpfUI`, `DpfPresets` (`docs/PLAN_WP97_SWITCHABLE_PITCH_DETECTORS.md`) · `Abhängig:` WP-95, WP-96b, WP-88b · `Risiko:` niedrig · `Live:` hoch
+**Ziel:** Umschaltbare Tonhöhenerkennung analog zu den Pitch-Motoren sowie vollständig getrennte Erkennungseinstellungen für Input 1 (Main) und Input 2 (Sidechain).
+
+- **Umgesetzt (2026-12-11, `feat/package-wp97-switchable-pitch-detectors`, Option A):**
+  - Drei lockfrei umschaltbare Verfahren auf den vorallokierten Puffern (`0` extra Heap-Allokationen): **`YIN`** (Default, 100 % bit-identischer Bestand), **`YIN Fast`** (rückwärts verankert, ~16,5 ms schnellerer Bass-Lock, `0` rohe `Bass High Notes`-Glitches) und **`MPM`** (Type-II-NSDF, 1 SIMD-Real-FFT, adaptives `256/512/1024`-Fenster, ~30–36 % geringere Kern-CPU, schnellster Riff-/Whistle-Lock). `BACF` nach Phase-0-Messung verworfen (`E1`-Oktavierung vs. Voiced-Einbruch auf 47–54 %).
+  - Sechs neue Parameter am Deskriptor-Ende (gesamt **70**): `pitchDetector`, `refPitchDetector`, `refDetectionProfile`, `refPitchMinHz`, `refPitchMaxHz`, `refLevelGateDb`; `Detector Sync = Auto` kennt alle drei Verfahren (`YIN` `35/54/52`, `YIN Fast` `28/40/44`, `MPM` `24/44/36 ms`) und nutzt im Sidechain-Modus `max(Main, Sidechain)`.
+  - DPF-UI: Sub-Tabs `Input 1 (Main)` | `Input 2 (Sidechain)` im `Detection`-Deck mit eigenen Quick-Presets, `Copy from Input 1` und dynamischem Label (`YIN Threshold` / `MPM Sensitivity`); Factory-Preset `Sidechain E-Bass +24st` auf `YIN Fast` + `Bass`.
+- **Gate:** `pitch_detectors` (`PD1..PD6`), `detector_sync` (`DS1..DS10`), `pitch_octave_stability`, `staccato_dynamics`, `psola_formant_switch`, `params_contract`, `parameters_doc_up_to_date`, `ui_param_coverage` (70/70), `dpf_adapter`/`dpf_presets`/`dpf_viz` (3/3), ASan/UBSan/TSan ohne neue Befunde; `offline_render.txt` & `instance_render.txt` 100 % bit-identisch; Real-Audio `YIN Fast` `Riff 1` **22,6 ms** / `High Notes` **0**, `MPM` `Riff 1` **19,4 ms** (`0` badFirst).
+
 ## 5. Feature-Fahrplan
 
 | Nutzerstory | Pakete | Akzeptanzkriterium |
@@ -1452,3 +1462,4 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-94 | DPF Preset System (JSON, Header-Bar, Modal, 6 Factory-Presets) | ✅️ | `hosts/dpf/DpfPresets`, `PitchLabDpfPlugin`, `PitchLabDpfUI` |
 | WP-95 | Detection Profiles (`Vocal`/`Bass`), Level Gate & Detection Quick-Presets | ✅️ | `pl_pitch_detect`, `pl_params`, `pl_instance`, `PitchLabDpfUI` |
 | WP-96 | Detector Sync (`Off`/`Auto`/`Manual`), Wet Attack Swell & Bass High-Note Guard (`96a–c`) | ✅️ | `pl_poly_engine`, `pl_pitch_detect`, `pl_params`, `pl_instance`, `PitchLabDpfUI` |
+| WP-97 | Umschaltbare Pitch-Detektoren (`YIN` / `YIN Fast` / `MPM`) & Sidechain-Detection-Tabs | ✅️ | `pl_pitch_detect`, `pl_params`, `pl_instance`, `PitchLabDpfUI`, `DpfPresets` |

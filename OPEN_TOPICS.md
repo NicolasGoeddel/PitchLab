@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-10 · **Branch:** `main` (nach Merge von `WP-96` / `WP-96b` / `WP-96c`) · **Version:** `0.12.0`
+**Stand:** 2026-12-11 · **Branch:** `main` (nach Merge von `WP-97`) · **Version:** `0.12.0`
 
 Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und lokalem Merge eines Features nach `main` wird diese Datei aktualisiert: Erledigtes fliegt raus, offene Nebenbefunde, Trade-offs und Backlog-Punkte außerhalb des Features kommen hierher.
 
@@ -10,15 +10,21 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
 
 - **Rollenverteilung:** Dieser Chat analysiert, profiliert/misst in `tmp/`, schreibt englische Pläne (`docs/PLAN_*.md`), reviewt, aktualisiert Doku (`docs/STATUS.md`, `ROADMAP.md`, `OPEN_TOPICS.md`) und mergt lokal per Fast-Forward nach `main`. **DeepSeek** implementiert jeweils auf einem Feature-Branch (`feat/...`).
 - **Tabus:** Kein `git push` ohne ausdrückliche Nutzerfreigabe; kein `-march=native` / `-ffast-math`; `datasets/`, `third_party/`, `tests/baseline/*` und Xvfb `:99..:106` nicht anfassen; temporäre Messprogramme nur nach `tmp/`.
-- **Host-Parameter:** **64 Parameter** (`src/core/pl_params.c`, [`docs/PARAMETERS.md`](docs/PARAMETERS.md), `tests/baseline/params_golden.txt` aktuell; `offline_render`/`instance_render` unverändert bit-identisch).
+- **Host-Parameter:** **70 Parameter** (`src/core/pl_params.c`, [`docs/PARAMETERS.md`](docs/PARAMETERS.md), `tests/baseline/params_golden.txt` aktuell; `offline_render`/`instance_render` unverändert bit-identisch).
 
 ---
 
 ## 2. Offene Nebenbefunde & bewusste Trade-offs aus abgeschlossenen Paketen
 
+### WP-97 (`pl_pitch_detect` / `pl_params` / `pl_instance` / `hosts/dpf`, Umschaltbare Pitch-Detektoren & getrennte Sidechain-Erkennung)
+- **Erledigt:** Drei lockfrei umschaltbare Verfahren — **`YIN`** (Default, 100 % bit-identischer Bestand), **`YIN Fast`** (rückwärts verankert, ~16,5 ms schnellerer Bass-Lock, `0` rohe `Bass High Notes`-Glitches) und **`MPM`** (1-FFT Type-II-NSDF, ~30–36 % weniger Kern-CPU, `19,4 ms` Riff-Lock, `0` badFirst) — plus vollständig getrennte Input-1-/Input-2-(Sidechain-)Parameter (64 → 70), detector-bewusstes `Detector Sync = Auto` und zwei Sub-Tabs im `Detection`-Deck. `BACF` (Cycfi-Q 1-Bit) wurde nach Phase-0-Messung verworfen (`E1`-Oktavierung vs. Voiced-Einbruch auf 47–54 %).
+- **Praxis-Notizen (2026-12-11):**
+  - *Bass-Ausklang & `Level Gate`:* Im `Bass`-Quick-Preset steht `Level Gate` auf `-36 dBFS` (schützt vor Pickup-Brummen/Mitschwingen); bei unverstärkten oder dynamisch abklingenden Bässen kann der Ausklang nach ~1 s darunter fallen — Abhilfe ist `Level Gate` etwas absenken (z. B. `-45..-54 dBFS`) oder ein vorgeschalteter Bass-Kompressor.
+  - *Sidechain live:* Der neue `Input 2 (Sidechain)`-Sub-Tab ist per Unit-Tests (`PD4`, `PD6`) abgesichert, aber vom Nutzer noch nicht live im DAW-Setup ausprobiert; eventuelle Praxis-Nachjustierungen folgen bei Bedarf.
+- **Lokale Mess-Artefakte:** `tmp/wp97_*` liegen gitignoriert in `tmp/` und können jederzeit gelöscht werden.
+
 ### WP-96 / WP-96b / WP-96c (`pl_poly_engine` / `pl_pitch_detect` / `hosts/dpf`, Detector Sync, Wet Attack Swell & Bass High-Note Subharmonic Guard)
-- **Erledigt:** Mode-bewusster **Detector Sync** (`Off`/`Auto`/`Manual`, Default `Off`, `0 ms` in `Free`/`Fixed Root`), optionales **Wet Attack Swell** (`0..60 ms`, `0 ms` Extra-Latenz) und `m = 2, 3, 4`-Subharmonik-Guard bis `300 Hz` im `Bass`-Profil (`Bass High Notes.wav`: **11 → 0** Glitches, `Bass Deep Slap`: `0`, `Bass Small Riff 1`: `37,5 ms` Avg).
-- **Hörbefund & Übergabe in den nächsten Chat:** Mit `Detector Sync = Auto` sind verbleibende kurze YIN-Ausreißer beim Bass-Spielen praktisch nicht mehr hörbar; in der rohen Pitch-Anzeige bleiben punktuell noch kleine YIN-Glitches. Genau das motiviert den beschlossenen nächsten Schwerpunkt (Backlog-Punkt 4: **Umschaltbare Pitch-Detektoren** — Offline-Vergleich `MPM/NSDF`, `BACF/Cycfi-Q` und rückwärts-verankertes YIN in `tmp/`, danach wählbare Detektoren analog zu den Pitch-Motoren).
+- **Erledigt:** Mode-bewusster **Detector Sync** (`Off`/`Auto`/`Manual`, Default `Off`, `0 ms` in `Free`/`Fixed Root`), optionales **Wet Attack Swell** (`0..60 ms`, `0 ms` Extra-Latenz) und `m = 2, 3, 4`-Subharmonik-Guard bis `300 Hz` im `Bass`-Profil (`Bass High Notes.wav`: **11 → 0** Glitches, `Bass Deep Slap`: `0`, `Bass Small Riff 1`: `37,5 ms` Avg; in WP-97 mit `YIN Fast` auf `22,6 ms` / `MPM` auf `19,4 ms` weiter gesenkt).
 - **Lokale Mess-Artefakte:** `tmp/wp96*`, `tmp/bass_high_*`, `tmp/test_high_bass_*`, `tmp/check_*`, `tmp/deepslap_*` liegen gitignoriert in `tmp/` und können jederzeit gelöscht werden.
 
 ### WP-95 (`pl_pitch_detect` / `hosts/dpf`, Detection Profiles `Vocal`/`Bass`, Level Gate & Quick-Presets)
@@ -45,27 +51,20 @@ Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6)
 1. **Audio-Freeze / Spielbarer Vocal-Synth (`⬜`, Aufwand L):** Vokal/Ton einfrieren und unabhängig vom Live-Input per MIDI (inkl. Polyphonie) spielen (Zeitdomäne: Ringpuffer/Ping-Pong; Frequenzdomäne: Frame-Pool + HF-Phasenrandomisierung). *Vorab klären:* Trigger-Workflow (UI-Toggle, Sustain-Pedal/CC64) und Dry-Signal-Verhalten.
 2. **Separater Beatbox-Ausgang / Aux-Bus (`⬜`, Aufwand M):** Eigener Stereo-Ausgang nur für das per Beatbox-Bypass abgetrennte Signal (Vorstufe oder Teil von `WP-83`).
 3. **Piano-Roll Vertikal-Zoom / diskrete Oktav-Stufen (`⬜`, Aufwand S):** Zoom-Steuerung im `Pitch & Piano`-Tab (`DpfVizStage`), damit Gesang und Pfeifen bis C8 auf einen Blick sichtbar sind.
-4. **Umschaltbare Pitch-Detektoren (YIN / MPM-NSDF / BACF) (`⬜`, Aufwand M–L, fester Beschluss — nächster Chat!):**
-   - Analog zu den wählbaren Pitch-Motoren (WSOLA, PSOLA, Phase Vocoder, …) soll PitchLab künftig mehrere auswählbare **Pitch-Detektoren** anbieten (eigener Detektor-Slot / Umschalter im Detection-Deck), damit je nach Instrument (E-Bass, E-Gitarre, Gesang, Pfeifen) der physikalisch beste Detektor gewählt werden kann.
-   - **Geplanter Einstieg im nächsten Chat (erst isolierte Offline-Evaluierung in `tmp/` gegen alle 12 Bass-WAVs inkl. `Bass High Notes.wav`, `Bass Small Riff 1.wav`, `Bass Deep Slap.wav`, plus Vocal/Whistle-Regression):**
-     1. **MPM (McLeod Pitch Method / NSDF):** Energie-normierte Autokorrelation (`2·r(τ)/(E0+Eτ)`) auf der bestehenden SIMD-Real-FFT mit relativem Key-Maximum-Peak-Picking (erste starke Periode statt fester CMNDF-Schwelle — löst Attack-Pegelrampen konstruktiv).
-     2. **BACF (Bitstream Autocorrelation — Cycfi-Q-Ansatz):** Peak-gefilterter 1-Bit-Bitstream + `XOR`/`POPCNT`-Autokorrelation (sehr niedrige CPU-Last und potenziell deutlich geringere Latenz bei Zupfinstrumenten; besonders auf schwachen Grundton bei `B0`/`E1` und `Deep Slap` prüfen).
-     3. **YIN-Fenster-Optimierung:** Vergleich mit rückwärts am neuesten Sample verankertem YIN (`w[tauMax..]` als Basis) und früherer Nutzung des vorhandenen Ultrakurz-Fensters ab ~120 Hz.
-   - **Bewertungskriterien vor Kern-Integration:** Anschlag-Glitches, mittlere Detektionslatenz (ms) auf tiefen und hohen Lagen, Stabilität im leisen Ausklang (`Bass Deep Slap`), Verhalten bei schwachem Grundton (`B0`/`E1`) sowie CPU-Aufwand.
-5. **Multi-Voice Free („Fixed Stack“) & Unison-Chorus (`⬜`, Aufwand M, noch nicht in `ROADMAP.md`):**
+4. **Multi-Voice Free („Fixed Stack“) & Unison-Chorus (`⬜`, Aufwand M, noch nicht in `ROADMAP.md`):**
    - Neuer Pitch-Mode ohne Pitch-Detection-Abhängigkeit (0 ms Sync-Delay, ideal auch für E-Bass): bis zu `Max Voices` (1–8) Stimmen mit jeweils frei wählbarem ganzzahligem Halbton-Offset (`-24..+24 st`, auch mehrfach derselbe Offset möglich, z. B. `+7 / +12 / +24` als Octaver/Power-Stack).
    - **Synergie Unison-Chorus:** Alle Stimmen auf `0 st` (`Unison`) + bestehender **Humanizer** (Timing, Pitch-Drift, Dynamics) + **Stereo Spread** + **Formant-Humanizing pro Stimme** (±2–5 % Formant-Spreizung) ergeben direkt einen organischen Multi-Voice-Chorus/Doubler.
    - *UI-Vorschlag:* Im `Harmony`-Tab statt Tonart/Skala eine kompakte 8-Slot-Offset-Leiste (analog `HARMONY_SLOT_1..8`) plus 4 Kurz-Presets (`Unison/Chorus`, `Octaver`, `Power Stack`, `Organ`).
-6. **Formant-Humanizing pro Stimme (`⬜`, Aufwand S–M, noch nicht in `ROADMAP.md`):** Leichte pro-Stimme-Spreizung der Formantverschiebung (±2–5 %) im Chor- und Unison-Chorus-Betrieb (ideal kombinierbar mit Punkt 5).
-7. **Sidechain Formant Transfer / „Digital Talkbox“ (`⬜`, Aufwand M–L, noch nicht in `ROADMAP.md`):**
+5. **Formant-Humanizing pro Stimme (`⬜`, Aufwand S–M, noch nicht in `ROADMAP.md`):** Leichte pro-Stimme-Spreizung der Formantverschiebung (±2–5 %) im Chor- und Unison-Chorus-Betrieb (ideal kombinierbar mit Punkt 4).
+6. **Sidechain Formant Transfer / „Digital Talkbox“ (`⬜`, Aufwand M–L, noch nicht in `ROADMAP.md`):**
    - **Pitch-** und **Formant-Übernahme** von `Input 2` (Sidechain) getrennt an-/abschaltbar machen.
    - *Prinzip (Source-Filter):* Hauptsignal (`Input 1`, z. B. verzerrte E-Gitarre oder Synth) per `Flatten` spektral glätten und mit der live aus `Input 2` (Gesang/Sprache) geschätzten LPC-/Cepstrum-Formanthülle filtern → Talkbox-/Vocoder-Effekt; `Formant Depth` regelt die Intensität.
-   - *Wichtige Leitplanken:* Bandbreiten-/Pol-Schutz und Pegel-Normierung gegen Resonanzspitzen bei komprimierten Gitarren; profitiert direkt von Punkt 8 (*Formant Depth & Shift* Kennlinie + Vocoder-Anbindung).
-8. **Formant Depth & Shift — Kennlinie, Phase-Vocoder-Anbindung & Spectrum-Analyzer (`⬜`, Aufwand S–M, noch nicht in `ROADMAP.md`):**
+   - *Wichtige Leitplanken:* Bandbreiten-/Pol-Schutz und Pegel-Normierung gegen Resonanzspitzen bei komprimierten Gitarren; profitiert direkt von Punkt 7 (*Formant Depth & Shift* Kennlinie + Vocoder-Anbindung).
+7. **Formant Depth & Shift — Kennlinie, Phase-Vocoder-Anbindung & Spectrum-Analyzer (`⬜`, Aufwand S–M, noch nicht in `ROADMAP.md`):**
    - *LPC-Kennlinie (`src/dsp/pl_lpc.c`):* `formantMix` wirkt derzeit linear auf den Polradius (`a[k] * mix^k`), wodurch sich fast die gesamte hörbare Wirkung in `95–100 %` drängt. Empfehlung: nichtlineare Kennlinie (z. B. hyperbolisch `g(t) = t / (t + α*(1 - t))` mit `α ≈ 0,015..0,02`), die den `95–100 %`-Bereich sauber auf `30–100 %` spreizt (`0 %` neutral und `100 %` Default bleiben exakt unverändert).
    - *Phase Vocoder (`src/dsp/sparta_pitch_shift.c`, `src/dsp/pl_voice_pool.c`):* `formantMix` (und `formantShift`) wirken dort bisher gar nicht; Empfehlung: `formantMix` in der Cepstrum-Hüllkurve direkt im Log-Spektrum (`logEnv * mix`, linear in dB) anbinden (und `formantShift` mitprüfen).
    - *Spectrum-Analyzer (`Spectrum & Formant`):* Die durch *Formant Depth* und *Formant Shift* veränderten Formant-Kurven auch live im Spectrum-Analyzer sichtbar machen (aktuell zeigt die Kurve keine Auswirkung dieser beiden Regler).
-9. **Weitere geplante `ROADMAP`-Pakete:**
+8. **Weitere geplante `ROADMAP`-Pakete:**
    - `WP-83` Multi-Out pro Stimme (`⬜`)
    - `WP-84` Sidechain-Anchored MIDI Chords (`⬜`)
    - `WP-87` MPE-Unterstützung (`⬜`)
@@ -73,9 +72,9 @@ Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6)
    - `WP-75` Neural Formant Mapping (`🚧`, 48-kHz-Durchstich hinter Build-Flag `PL_ENABLE_FORMANT_NN`)
    - `WP-76` Neural Transient Trigger (`⬜`)
    - `WP-80` Cleanup und Namenskonventionen (`⬜`)
-10. **Cross-Platform-Portierung & GitHub-Actions-Release-Pipeline (`⬜`):** DPF-OpenGL-Einbindung ohne Linux-`<GL/gl.h>`, Windows/macOS-Kompatibilität und automatisierte Builds.
-11. **Formant-Test-Metrik (`P2 −12 HT`) härten (`⬜`):** Siehe `ROADMAP.md` § 6 (Median-/Stabilitätskriterium statt Einzelwert).
-12. **JUCE-Altlasten komplett ausbauen (`⬜`, Aufwand M–L):** JUCE wird für PitchLab nicht mehr gepflegt; `third_party/JUCE`, `src/PluginProcessor.*`, `src/gui/*`, `tests/vst3_param_probe*`, CMake-/Makefile-/CI-JUCE-Pfade sauber entfernen und `README.md`/`STATUS.md`/`ROADMAP.md` auf reinen DPF-+Core-Stand umstellen.
+9. **Cross-Platform-Portierung & GitHub-Actions-Release-Pipeline (`⬜`):** DPF-OpenGL-Einbindung ohne Linux-`<GL/gl.h>`, Windows/macOS-Kompatibilität und automatisierte Builds.
+10. **Formant-Test-Metrik (`P2 −12 HT`) härten (`⬜`):** Siehe `ROADMAP.md` § 6 (Median-/Stabilitätskriterium statt Einzelwert).
+11. **JUCE-Altlasten komplett ausbauen (`⬜`, Aufwand M–L):** JUCE wird für PitchLab nicht mehr gepflegt; `third_party/JUCE`, `src/PluginProcessor.*`, `src/gui/*`, `tests/vst3_param_probe*`, CMake-/Makefile-/CI-JUCE-Pfade sauber entfernen und `README.md`/`STATUS.md`/`ROADMAP.md` auf reinen DPF-+Core-Stand umstellen.
 
 ---
 

@@ -1,12 +1,39 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-12-10
+**Datum:** 2026-12-11
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
 
 ---
+
+## WP-97 — Umschaltbare Pitch-Detektoren (`YIN` / `YIN Fast` / `MPM`) & getrennte Input-1-/Input-2-(Sidechain-)Erkennung (2026-12-11) ✅️
+
+Umgesetzt gemäß [`PLAN_WP97_SWITCHABLE_PITCH_DETECTORS.md`](PLAN_WP97_SWITCHABLE_PITCH_DETECTORS.md)
+(Option A) auf `feat/package-wp97-switchable-pitch-detectors` (`ce08c04`). Sechs neue Host-Parameter am
+Ende des Deskriptors (gesamt **70**, `params_golden.txt`, [`PARAMETERS.md`](PARAMETERS.md) und
+[`SIGNAL_PATHS.md`](SIGNAL_PATHS.md) aktualisiert); Audio-Referenzen `offline_render.txt` und
+`instance_render.txt` bleiben **100 % bit-identisch**.
+
+**Was sich beim Hören/Bedienen ändert:** Im `Detection`-Deck lässt sich die Tonhöhenerkennung jetzt analog zu den Pitch-Motoren pro Eingang zwischen drei Verfahren umschalten: **`YIN`** (Default, 100 % bit-identischer Bestand für maximale Stabilität bei Gesang, harten Konsonanten und Staccato), **`YIN Fast`** (rückwärts verankertes YIN, ~16,5 ms schnelleres Einrasten auf E-Bass und `0` rohe Glitches auf `Bass High Notes`) und **`MPM`** (McLeod Pitch Method / NSDF mit nur einer Real-FFT, ~30–36 % geringere Kern-CPU, schnellstes Einrasten auf Riffs/Hochtönen und sauberstes Whistle-Tracking). Über die beiden neuen Sub-Tabs **`Input 1 (Main)`** und **`Input 2 (Sidechain)`** bekommen Main und Sidechain jeweils eigene Einstellungen für Verfahren, Profil (`Vocal`/`Bass`), Suchbereich (`Pitch Min/Max`) und `Level Gate` inkl. eigener Quick-Presets und `Copy from Input 1`, sodass Gesang auf Input 1 und E-Bass auf Input 2 gleichzeitig sauber laufen. `Detector Sync = Auto` kennt die gemessenen Zielwerte aller drei Verfahren (`YIN`: `35/54/52 ms`, `YIN Fast`: `28/40/44 ms`, `MPM`: `24/44/36 ms`; im Sidechain-Modus `max(Main, Sidechain)`).
+
+**Phase-0-Evaluierung & verworfene Option (`tmp/wp97_bench*.c`):**
+- `BACF` (Cycfi-Q 1-Bit-Bitstream-Autokorrelation) wurde gegen alle 12 Bass- und 7 Vocal-WAVs gemessen und begründet **verworfen**: Bei niedriger Hysterese oktaviert `Bass E1` (63–89 falsche Frames), bei hoher Hysterese bricht die Bass-Voiced-Abdeckung von ~70 % auf 47–54 % ein (>100 Aussetzer, bis 137 ms Latenz), und unsere SIMD-Real-FFT macht `MPM` gleichzeitig sogar schneller als `BACF`.
+- `YIN Fast` ersetzte zunächst `YIN` direkt, löste dabei aber echte Regressionen im Gesangs-/Staccato-Pfad aus (`OS2` 26-ms-Konsonanten-Burst: 48 ms unvoiced + Onset + 7 Glitches; `staccato_dynamics S2b`: `3,82 dB` statt `1,81 dB` Dip; `BP8`; `psola_formant_switch S2`). Die Trennung in `YIN` (Default) + `YIN Fast` erhält alle vier Gates ohne Schwellenänderung.
+
+**Mechanik (kurz):**
+1. **Drei Verfahren auf denselben vorallokierten Puffern (`src/analysis/pl_pitch_detect.{h,c}`):** `PL_DETECT_ALGO_YIN` (`0`, unverändert), `PL_DETECT_ALGO_YIN_FAST` (`1`, Referenz auf `w + tauMax`, `rmsLong` & Goertzel auf neuesten Samples) und `PL_DETECT_ALGO_MPM` (`2`, Type-II-NSDF mit 1 Real-FFT und 3-Stufen-Fenster `256/512/1024`, `kCutoff = clamp(1 - 2/3 * threshold, 0.70, 0.98)` → `0,900` bei Default `0,15`). 0 zusätzliche Heap-Allokationen; lockfrei atomarer Wechsel im Audio-Pfad.
+2. **6 neue Parameter & Sidechain-Entkopplung (`src/core/pl_params.{h,c}`, `src/core/pl_instance.c`):** Indizes `64..69` (`pitchDetector`, `refPitchDetector`, `refDetectionProfile`, `refPitchMinHz`, `refPitchMaxHz`, `refLevelGateDb`); `s->detector` und `s->refDetector` sind für Verfahren/Profil/Min/Max/Gate sauber entkoppelt, `sync_auto_target_from_params()` berücksichtigt Verfahren und Sidechain-Maximum.
+3. **DPF-UI, Presets & JUCE-Parität (`hosts/dpf/PitchLabDpfUI.{hpp,cpp}`, `DpfPresets.cpp`, `src/gui/PluginEditor.*`):** Sub-Tabs `Input 1 (Main)` | `Input 2 (Sidechain)`, dynamisches Label `YIN Threshold` / `MPM Sensitivity`, Factory-Preset `Sidechain E-Bass +24st` auf `YIN Fast` + `Bass 25..600 Hz / -36 dBFS`; Alt-Presets (64 Parameter) laden mit sicheren Defaults.
+
+**Verifikation (2026-12-11):**
+- Core-Tests (`build-core`, `ctest -L core`): nur die 4 vorbestehenden Altlasten (`psync_mod`, `psola_shift`, `psola_mix`, `package_e`); neuer Test `pitch_detectors` (`PD1..PD6`) sowie `detector_sync` (`DS1..DS10`), `pitch_octave_stability` (`OS1..OS8`, `BP1..BP9`), `staccato_dynamics`, `psola_formant_switch`, `params_descriptor`, `params_contract`, `parameters_doc_up_to_date`, `ui_param_coverage` (**70/70**), `router`, `state`, `offline_render`, `instance_render` **PASS**.
+- Bit-Identität: `git diff main -- tests/baseline/offline_render.txt tests/baseline/instance_render.txt` **leer (0 Bytes)**; in `tests/baseline/` ändert sich ausschließlich `params_golden.txt` (+6 Zeilen).
+- DPF: `make dpf` + `dpf_adapter`, `dpf_presets`, `dpf_viz` **3/3 PASS**.
+- Real-Audio (Produktions-Library, `tmp/wp97_real_verify.c`): `YIN Fast` `Bass Small Riff 1` **22,6 ms** Ø (1 badFirst), `Bass High Notes` `0` Glitches, `Bass Deep Slap` `0` Glitches, `B0..G2` `0` falsche Frames; `MPM` `Bass Small Riff 1` **19,4 ms** Ø (`0` badFirst), `B0..G2` `0` falsche Frames.
+- ASan/UBSan (`pitch_detectors`, `detector_sync`, `pitch_octave_stability`, `params`, `state`, `dpf_adapter`, `dpf_presets`): **0 Fehler / 0 Lecks**; TSan (`PL_RACE_STRESS=1`): keine neue WP-97-Race-Klasse (nur vorbestehende `main`-Altlasten).
+- Praxis-Hörtest (Nutzer, 2026-12-11): E-Bass im Harmonizer spielt deutlich besser und stabiler; bei leisen Ausklängen muss je nach Bass-Pegel ggf. `Level Gate` etwas niedriger gestellt (oder ein Kompressor vor PitchLab genutzt) werden. Sidechain live noch ungetestet (per Unit-Test `PD4`/`PD6` abgedeckt).
 
 ## WP-96 / WP-96b / WP-96c — Detector Sync (`Off`/`Auto`/`Manual`), Wet Attack Swell & Bass High-Note Subharmonic Guard (2026-12-10) ✅️
 
