@@ -209,6 +209,10 @@ struct PL_PolyEngine {
     float  a4;
     int    fixedReferenceNote; /* Fixed-Modus: Referenz-Note (Default 69) */
     float  detF0;
+    /* WP-100b: detF0 des vorigen Blocks. Erkennt eine echte Live-Aenderung
+     * der Detektor-Tonhoehe, damit `Target Note`/`Relative` den Faktor sofort
+     * nachziehen (ohne Glide-Verzoegerung). */
+    float  prevDetF0;
     int    detVoiced;
     int    detSeen;            /* 1, sobald set_detected_f0 mindestens einmal kam */
     float  heldDetF0;          /* zuletzt akzeptierte plausible f0 */
@@ -616,6 +620,23 @@ static float poly_voice_effective_factor_now(const PL_PolyEngine* eng, int v,
                                       modSemis);
 }
 
+/* WP-100b: Detektor-getriebenes MIDI-Tracking (Target Note / Relative), bei
+ * dem der Pitch-Faktor durch die live detektierte f0 teilt (ohne externe
+ * factorOverride-Modi wie Sidechain / Scale / MIDI Chord / Fixed Stack).
+ * Hier steuert `Glide` ausschliesslich das MIDI-Portamento
+ * (`vo->glideCurMidi`) und die Pitch-Offset-Glaettung, NIEMALS das
+ * Nachziehen der live Gesangskompensation (fn / f0) oder den Ansatz von 1.0
+ * herunter. */
+static int poly_is_det_midi_voice(const PL_PolyEngine* eng,
+                                  const PL_Voice* vo)
+{
+    const int ref = PL_ATOMIC_LOAD_RLX(&eng->refMode);
+    if (vo == NULL || vo->factorOverrideValid)
+        return 0;
+    return (ref == PL_POLY_REF_SNAP_TO_NOTE
+            || ref == PL_POLY_REF_FOLLOW_INPUT) ? 1 : 0;
+}
+
 /* Einmal pro PL_POLY_FRAME_SIZE: Glide-Lage fortschreiben und den Basis-Faktor
  * fuer die Motoren berechnen. Bei aktiver Glide-/Modulationsbahn wird der
  * Motor-Faktor gesnappt (die Glaettung kommt aus dieser Funktion); der alte
@@ -705,19 +726,26 @@ static void poly_update_frame_factors(PL_PolyEngine* eng, int nV)
         }
 
         if (vibActive != 0 || modSemis != 0.0f) {
+            const int detOkNow = eng->detVoiced
+                || (PL_ATOMIC_LOAD_RLX(&eng->refMode) == PL_POLY_REF_FIXED_A4)
+                || vo->factorOverrideValid;
             /* Nicht-MIDI/FREE-Glide: Basis weich auf das Noten-Ziel fuehren,
-             * Modulation danach aufsetzen. */
+             * Modulation danach aufsetzen.
+             * WP-100b: In stimmlosen Pausen (detOkNow == 0) wird die letzte
+             * gueltige Basis-Lage GEHALTEN statt auf 1.0 zu driften. */
             if (vo->glideCurFactor <= 0.0f || !isfinite(vo->glideCurFactor))
                 vo->glideCurFactor = vo->factor;
-            if (eng->glideMs > 0.0f && dtMs > 0.0) {
-                const float tgt = vo->factor;
-                const float alpha = (float)(1.0 - exp(-dtMs
-                    / (double)eng->glideMs));
-                vo->glideCurFactor += (tgt - vo->glideCurFactor) * alpha;
-                if (fabsf(tgt - vo->glideCurFactor) < 1.0e-4f * tgt)
-                    vo->glideCurFactor = tgt;
-            } else {
-                vo->glideCurFactor = vo->factor;
+            if (detOkNow) {
+                if (eng->glideMs > 0.0f && dtMs > 0.0) {
+                    const float tgt = vo->factor;
+                    const float alpha = (float)(1.0 - exp(-dtMs
+                        / (double)eng->glideMs));
+                    vo->glideCurFactor += (tgt - vo->glideCurFactor) * alpha;
+                    if (fabsf(tgt - vo->glideCurFactor) < 1.0e-4f * tgt)
+                        vo->glideCurFactor = tgt;
+                } else {
+                    vo->glideCurFactor = vo->factor;
+                }
             }
             eff = poly_apply_extra_and_clamp(eng, (double)vo->glideCurFactor,
                                              modSemis);
@@ -1007,6 +1035,7 @@ PL_PolyEngine* pl_poly_engine_create(void)
     eng->a4 = 440.0f;
     eng->fixedReferenceNote = 69;   /* A4 */
     eng->detF0 = 0.0f;
+    eng->prevDetF0 = 0.0f;          /* WP-100b */
     eng->detVoiced = 0;
     eng->heldDetF0 = 0.0f;
     eng->heldDetValid = 0;
@@ -1223,6 +1252,10 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     memset(eng->inFIFO, 0, sizeof(eng->inFIFO));
     memset(eng->voiceFrame, 0, sizeof(eng->voiceFrame));
     eng->fifoIdx = 0;
+    /* WP-100b: Nur der Block-Vergleichswert wird verworfen; f0/voiced selbst
+     * bleiben ueber einen Reset erhalten (Audio-Neustart, kein neuer
+     * Analyse-Bezug). */
+    eng->prevDetF0 = 0.0f;
     /* Der Detection-Zustand (f0/voiced) bleibt ueber einen Reset erhalten:
        Reset ist ein Audio-Neustart, kein neuer Analyse-Bezug. */
     eng->agcGain = 1.0f;
@@ -2368,10 +2401,24 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
 
     /* Faktoren der klingenden Noten nachziehen (Tracking). Ohne gueltige
      * Detection wird der Faktor GEHALTEN (kein Neuberechnen aus A4/Clamp).
-     * Im Fixed-Modus (detektionsunabhaengig) immer aktualisieren. */
+     * Im Fixed-Modus (detektionsunabhaengig) immer aktualisieren.
+     * WP-100b: In `Target Note`/`Relative` zieht eine echte Live-Aenderung
+     * von detF0 den Faktor SOFORT nach - unabhaengig von `Glide`, das nur
+     * noch das MIDI-Portamento steuert. */
     {
         const int detOk = eng->detVoiced
             || (PL_ATOMIC_LOAD_RLX(&eng->refMode) == PL_POLY_REF_FIXED_A4);
+        /* WP-100b: erst ab dem zweiten stimmhaften Block (prevDetF0 > 0) und
+         * nur bei relevanter Aenderung (> 0,5 ct, skaleninvariant: 0.00029
+         * relativ). Die 1e-5-Schwelle aus dem Plan feuerte auf Detektor-
+         * Rundungsrauschen und erzeugte Motor-Reset-Dips (staccato S2b).
+         * Beim ersten Ansatz uebernimmt attackSnap; in offline_render ist
+         * detF0 konstant -> detF0Changed bleibt 0, Referenz bit-identisch. */
+        const int detF0Changed = (eng->detVoiced && eng->detF0 > 0.0f
+            && isfinite(eng->detF0)
+            && eng->prevDetF0 > 0.0f
+            && fabsf(eng->detF0 - eng->prevDetF0)
+                   > 0.00029f * eng->prevDetF0) ? 1 : 0;
         const float snapPeriod = (eng->periodSnap && eng->detVoiced
                                   && eng->detF0 > 0.0f)
             ? (float)(eng->sampleRate / (double)eng->detF0) : 0.0f;
@@ -2387,6 +2434,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 (void)voice_vib_semis(eng, v, vo, &vibActive);
                 const int modActive = (vibActive != 0) || (humSemis != 0.0f);
                 const int glideActive = (vo->glideCurMidi >= 0.0f);
+                const int detMidi = poly_is_det_midi_voice(eng, vo);
                 /* WP-99b: Bei aktivem Glide/Modulationspfad ist `tgt` der
                  * STRIKT unmodulierte Basis-Faktor. Vibrato und Humanizer
                  * (Pitch Drift, Onset Scoop) setzt poly_update_frame_factors()
@@ -2399,17 +2447,50 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 if (snapPeriod > 0.0f)
                     pl_voice_pool_snap_voice_period(eng->pool, v, snapPeriod);
 
-                if (glideActive || modActive) {
-                    /* WP-92 (Follow-up): Die eigentliche Faktor-Glaettung
-                     * (Portamento bzw. FREE-Glide) und die Modulation laufen
-                     * EINMAL pro Frame in poly_update_frame_factors(); hier
-                     * wird nur das unmodulierte Noten-Ziel nachgefuehrt.
+                if (!vo->factorOverrideValid && !detOk) {
+                    /* WP-100b: stimmlose Pause. Faktor, Startfaktor und
+                     * Glide-Lage bleiben unangetastet; der letzte gueltige
+                     * Stand wird gehalten statt auf 1.0 zu driften. */
+                    if (vo->state == PL_VOICE_PRIMING)
+                        vo->appliedFactor = 0.0f;
+                    else if (glideActive || modActive)
+                        vo->appliedFactor =
+                            poly_voice_effective_factor_now(eng, v, vo);
+                    else
+                        vo->appliedFactor =
+                            pl_voice_pool_get_smoothed_factor(eng->pool, v);
+                    continue;
+                }
+
+                if (glideActive) {
+                    /* WP-92 (Follow-up): Die eigentliche Portamento-Glaettung
+                     * laeuft EINMAL pro Frame in poly_update_frame_factors();
+                     * hier wird nur das unmodulierte Noten-Ziel nachgefuehrt.
                      * Kein Snap durch attackSnap/Humanize/Vibrato - das
-                     * wuerde den Glide toeten. */
+                     * wuerde den Glide toeten. WP-100b: Beim Ansatz bleibt
+                     * die MIDI-Glide-Position erhalten, nur die Basis wird
+                     * sofort auf die aktuelle detF0 gezogen. */
                     vo->factor = tgt;
-                } else if (eng->attackSnap) {
-                    /* Attack (unvoiced -> voiced): Faktor SOFORT setzen (Snap),
-                       damit die Glide nicht von unten hochfaehrt. */
+                    if (eng->attackSnap)
+                        vo->glideCurFactor = note_factor_float_ex(
+                            eng, (double)vo->glideCurMidi, 0.0f);
+                } else if (modActive) {
+                    /* WP-100b: Live-Kompensation und Ansatz snappen sofort;
+                     * das MIDI-Portamento selbst laeuft ueber glideCurMidi. */
+                    vo->factor = tgt;
+                    if (eng->attackSnap || (detMidi && detF0Changed)) {
+                        /* CRITICAL: startFactor mitziehen, sonst snappt das
+                         * Priming-Ende im Pool zurueck auf 1.0. */
+                        vo->startFactor = tgt;
+                        vo->glideCurFactor = tgt;
+                        if (vo->state != PL_VOICE_PRIMING)
+                            pl_voice_pool_snap_dsp_factor(
+                                eng->pool, v,
+                                poly_voice_effective_factor_now(eng, v, vo));
+                    }
+                } else if (eng->attackSnap || (detMidi && detF0Changed)) {
+                    /* Attack oder relevante detF0-Aenderung: Faktor SOFORT
+                     * setzen (Snap). `Glide` bleibt reines Noten-Portamento. */
                     pl_voice_pool_snap_voice_factor(eng->pool, v, tgt);
                 } else if (vo->factorOverrideValid || detOk) {
                     /* Ein gueltiger externer Override wird unabhaengig von der
@@ -2417,9 +2498,8 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                      * Wert); ohne Override gilt unveraendert die alte Bedingung
                      * detOk -> bit-identisches Neutralverhalten. */
                     pl_voice_pool_set_voice_factor(eng->pool, v, tgt);
-                }
-                if (!glideActive && !modActive)
                     vo->glideCurFactor = vo->factor;
+                }
 
                 /* Paket I.4: Telemetrie-Spiegel des live an die Engine
                  * gegebenen Faktors. Priming meldet 0; bei Glide/Modulation
@@ -2442,6 +2522,14 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 vo->appliedFactor = 0.0f;
             }
         }
+        /* WP-100b: Basis fuer den Block-Vergleich merken. Nur gueltige,
+         * stimmhafte Werte; in Pausen bleibt der letzte stimmhafte Block
+         * stehen (der Ansatz danach uebernimmt attackSnap). Ein bedingtes
+         * Nachfuehren erst beim Snap wurde gemessen und verworfen: auf einem
+         * steady Ton sammelt sich Detektor-Drift an und periodische
+         * Motor-Resets erzeugen Dips (staccato S1/S2b). */
+        if (eng->detVoiced && eng->detF0 > 0.0f && isfinite(eng->detF0))
+            eng->prevDetF0 = eng->detF0;
         if (eng->attackSnap)
             eng->attackSnap = 0;
         if (eng->periodSnap)

@@ -1,7 +1,7 @@
 /*
  * PitchLab - Tests fuer WP-92 Teil B: polyphones Portamento.
  *
- * Faelle PP1-PP8:
+ * Faelle PP1-PP11:
  *
  *   PP1  Off ist bit-identisch zum Bestand: ein Note-On startet sofort auf dem
  *        Ziel-Faktor (kein Glide).
@@ -15,6 +15,16 @@
  *        steht mit glideMs = 0 ms sofort.
  *   PP5  RT-Guard (keine Allokation im Audio-Pfad) und Determinismus
  *        (zwei Laeufe byte-identisch).
+ *   PP6  Humanize + Portamento: kein Ein-Block-Snap des Glides.
+ *   PP7  Always nach 2,5 s Pause inkl. Vocal-Pause (alle Motoren).
+ *   PP8  Piano-Roll-Telemetrie zeigt den Zwischenwert, nicht das Ziel.
+ *   PP9  Screenshot-Reproducer: Target Note + Humanize 65 % + Glide 481 ms +
+ *        Portamento Always + Unison 3x (WSOLA/Vocoder): Ansatz nahe Ziel,
+ *        stimmlose Pause haelt den Faktor, Re-Attack lockt sofort.
+ *   PP10 Glide ist in Target Note von der Live-detF0 entkoppelt (Humanize
+ *        0 % und 65 %): Sprung 220 -> 330 Hz wirkt in EINEM Block.
+ *   PP11 Echtes MIDI-Portamento gleitet in Target Note + Humanize weiterhin
+ *        ueber die Glide-Zeit und bleibt auf live detF0 kompensiert.
  *
  * Die Faktoren werden ueber die Engine-Telemetrie gemessen
  * (pl_poly_engine_voice_smoothed_factor), nicht ueber Audio-Analyse. Das ist
@@ -718,10 +728,313 @@ static int test_pp8(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* PP9: Screenshot-Reproducer (Target Note, Humanize, Glide, Unison)  */
+/* ------------------------------------------------------------------ */
+
+/* Engine mit Detektor-Referenz (Target Note), optional Unison. */
+static PL_PolyEngine* make_engine_det(int motor, int portamento, float glideMs,
+                                      int unisonMode, int maxVoices)
+{
+    PL_PolyEngine* e = pl_poly_engine_create();
+    if (e == NULL)
+        return NULL;
+    pl_poly_engine_set_motor(e, motor);
+    pl_poly_engine_set_reference(e, PL_POLY_REF_SNAP_TO_NOTE);
+    pl_poly_engine_set_a4(e, 440.0f);
+    pl_poly_engine_set_max_voices(e, maxVoices);
+    pl_poly_engine_set_glide_ms(e, glideMs);
+    pl_poly_engine_set_portamento_mode(e, portamento);
+    pl_poly_engine_set_unison_mode(e, unisonMode, 0);
+    pl_poly_engine_prepare(e, (double)PP_SR, 2, PP_MAX_BLOCK);
+    return e;
+}
+
+/* Wartet blockweise, bis die Stimme einer Note nicht mehr PRIMING ist
+ * (stummer Vorlauf des Motors), hoechstens maxBlocks. */
+static void process_until_active(PL_PolyEngine* e, int note, int maxBlocks)
+{
+    int b;
+    for (b = 0; b < maxBlocks; ++b) {
+        int v, active = 0;
+        for (v = 0; v < PL_MAX_VOICES; ++v) {
+            if (pl_poly_engine_voice_note(e, v) == note
+                && pl_poly_engine_voice_state(e, v) == PL_VOICE_ACTIVE) {
+                active = 1;
+                break;
+            }
+        }
+        if (active)
+            return;
+        process_blocks(e, 1, NULL, 0, NULL);
+    }
+}
+
+/* Halbton-Lage, die ein gegebener Faktor bei aktueller detF0 erzeugt. */
+static double midi_of_factor(float factor, double f0)
+{
+    if (!(factor > 0.0f) || !(f0 > 0.0))
+        return -1.0;
+    return 69.0 + 12.0 * log2((double)factor * f0 / 440.0);
+}
+
+/* Misst ueber alle klingenden Stimmen einer Note den groessten Abstand zum
+ * Soll-Faktor fn/f0 und den kleinsten Abstand zu 1.0. */
+static int measure_note(PL_PolyEngine* e, int note, double f0,
+                        float* maxErr, float* minDistToOne)
+{
+    const double fn = 440.0 * exp2(((double)note - 69.0) / 12.0);
+    const float target = (float)(fn / f0);
+    int v, found = 0;
+
+    *maxErr = 0.0f;
+    *minDistToOne = 1.0e9f;
+    for (v = 0; v < PL_MAX_VOICES; ++v) {
+        float f, d;
+        if (pl_poly_engine_voice_note(e, v) != note)
+            continue;
+        if (pl_poly_engine_voice_state(e, v) == PL_VOICE_IDLE
+            || pl_poly_engine_voice_state(e, v) == PL_VOICE_STEALING)
+            continue;
+        f = pl_poly_engine_voice_factor(e, v);
+        if (!(f > 0.0f))
+            continue;
+        found = 1;
+        d = fabsf(f - target);
+        if (d > *maxErr)
+            *maxErr = d;
+        d = fabsf(f - 1.0f);
+        if (d < *minDistToOne)
+            *minDistToOne = d;
+    }
+    return found;
+}
+
+static int pp9_case(int motor, const char* motorName)
+{
+    PL_PolyEngine* e = make_engine_det(motor, PL_PORTAMENTO_ALWAYS, 481.0f,
+                                       PL_UNISON_3X, 12);
+    static const int chord[3] = { 48, 51, 55 }; /* C3, D#3, G3 */
+    float worstOn = 0.0f, worstHold = 0.0f, worstRe = 0.0f;
+    float nearestOneOn = 1.0e9f;
+    int ok = 1, i;
+
+    if (e == NULL)
+        return 1;
+    set_humanize(e, 0.65f, 15.0f, 0.35f);
+
+    g_phase = 0.0f;
+    pl_poly_engine_set_detected_f0(e, 0.0f, 0);
+    for (i = 0; i < 3; ++i)
+        pl_poly_engine_note_on(e, chord[i], 100);
+    /* Der Akkord steht, der Sänger schweigt. Portamento Always paart die
+     * ersten Akkordtoene untereinander; mit 481 ms Zeitkonstante braucht das
+     * ~8 Tau, bis die Lage exakt einrastet (sonst misst man in Schritt 1
+     * noch den akkordinternen Glide statt des Vocal-Ansatzes). */
+    process_ms(e, 6000.0f);
+
+    /* 1) Ansatz auf B3: EIN Block muss bereits am Ziel sein. */
+    pl_poly_engine_set_detected_f0(e, 246.94f, 1);
+    process_blocks(e, 1, NULL, 0, NULL);
+    for (i = 0; i < 3; ++i) {
+        float err = 0.0f, dOne = 0.0f;
+        if (!measure_note(e, chord[i], 246.94, &err, &dOne)) {
+            ok = 0;
+            continue;
+        }
+        if (err > worstOn)
+            worstOn = err;
+        if (dOne < nearestOneOn)
+            nearestOneOn = dOne;
+    }
+    /* Kein Voice naeher als 0.10 am Ziel -> 1.0 (Roh-Tonhoehe) ist bei
+     * allen drei Zielen automatisch ausgeschlossen. */
+    ok = ok && (worstOn <= 0.10f);
+
+    /* 2) Stimmlose Pause (300 ms): Faktor HALTEN, nicht Richtung 1.0 driften. */
+    pl_poly_engine_set_detected_f0(e, 0.0f, 0);
+    process_ms(e, 300.0f);
+    for (i = 0; i < 3; ++i) {
+        float err = 0.0f, dOne = 0.0f;
+        if (!measure_note(e, chord[i], 246.94, &err, &dOne)) {
+            ok = 0;
+            continue;
+        }
+        if (err > worstHold)
+            worstHold = err;
+        (void)dOne;
+    }
+    ok = ok && (worstHold <= 0.10f);
+
+    /* 3) Re-Attack auf A3: wieder EIN Block, kein Abwaerts-Swoop. */
+    pl_poly_engine_set_detected_f0(e, 220.0f, 1);
+    process_blocks(e, 1, NULL, 0, NULL);
+    for (i = 0; i < 3; ++i) {
+        float err = 0.0f, dOne = 0.0f;
+        if (!measure_note(e, chord[i], 220.0, &err, &dOne)) {
+            ok = 0;
+            continue;
+        }
+        if (err > worstRe)
+            worstRe = err;
+        (void)dOne;
+    }
+    ok = ok && (worstRe <= 0.10f);
+    pl_poly_engine_destroy(&e);
+
+    {
+        char buf[320];
+        snprintf(buf, sizeof(buf),
+                 "%s: B3-Ansatz max %.3f (%s), Pause max %.3f, A3-Re-Attack "
+                 "max %.3f, naechster 1.0-Wert %.3f",
+                 motorName, (double)worstOn,
+                 (nearestOneOn > 0.20f) ? "nicht 1.0" : "NAHE 1.0",
+                 (double)worstHold, (double)worstRe, (double)nearestOneOn);
+        return report("PP9", ok, buf);
+    }
+}
+
+static int test_pp9(void)
+{
+    int failures = 0;
+    failures += pp9_case(PL_VOICE_MOTOR_VOCODER, "Vocoder");
+    failures += pp9_case(PL_VOICE_MOTOR_WSOLA, "WSOLA");
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
+/* PP10: Glide entkoppelt von Live-detF0 (Target Note)                */
+/* ------------------------------------------------------------------ */
+
+static int pp10_case(float humanize, const char* label)
+{
+    PL_PolyEngine* e = make_engine_det(PL_VOICE_MOTOR_VOCODER,
+                                       PL_PORTAMENTO_ALWAYS, 1000.0f,
+                                       PL_UNISON_OFF, 8);
+    const int note = 48; /* C3 */
+    float fBefore, fAfter;
+    double mBefore, mAfter, errCt;
+    const double tolCt = (humanize > 0.0f) ? 30.0 : 2.0;
+    int ok = 0;
+
+    if (e == NULL)
+        return 1;
+    if (humanize > 0.0f)
+        set_humanize(e, humanize, 15.0f, 0.35f);
+
+    g_phase = 0.0f;
+    pl_poly_engine_set_detected_f0(e, 220.0f, 1);
+    pl_poly_engine_note_on(e, note, 100);
+    process_ms(e, 100.0f);
+
+    fBefore = factor_of(e, note);
+    pl_poly_engine_set_detected_f0(e, 330.0f, 1);
+    process_blocks(e, 1, NULL, 0, NULL);   /* ~2,7 ms */
+    fAfter = factor_of(e, note);
+
+    mBefore = midi_of_factor(fBefore, 220.0);
+    mAfter  = midi_of_factor(fAfter, 330.0);
+    errCt   = fabs(mAfter - 48.0) * 100.0;
+
+    ok = (fBefore > 0.0f) && (fAfter > 0.0f)
+      && (fabs(mBefore - 48.0) < 0.15)
+      && (errCt < tolCt);
+    pl_poly_engine_destroy(&e);
+
+    {
+        char buf[300];
+        snprintf(buf, sizeof(buf),
+                 "%s: vorher %.4f (%.1f ct vom Ziel), nach Sprung 220->330 Hz "
+                 "%.4f (%.2f ct Abweichung, Toleranz %.0f ct)",
+                 label, (double)fBefore, fabs(mBefore - 48.0) * 100.0,
+                 (double)fAfter, errCt, tolCt);
+        return report("PP10", ok, buf);
+    }
+}
+
+static int test_pp10(void)
+{
+    int failures = 0;
+    failures += pp10_case(0.0f, "Humanize 0 %");
+    failures += pp10_case(0.65f, "Humanize 65 %");
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
+/* PP11: Echtes MIDI-Portamento gleitet weiterhin ueber Glide-Zeit    */
+/* ------------------------------------------------------------------ */
+
+static int test_pp11(void)
+{
+    PL_PolyEngine* e = make_engine_det(PL_VOICE_MOTOR_VOCODER,
+                                       PL_PORTAMENTO_ALWAYS, 500.0f,
+                                       PL_UNISON_OFF, 8);
+    float f0, fMid, fEnd;
+    double m0, mMid, mEnd;
+    int ok = 0;
+
+    if (e == NULL)
+        return 1;
+    set_humanize(e, 0.65f, 15.0f, 0.35f);
+
+    g_phase = 0.0f;
+    /* Erster Akkord ohne Portamento (wie PP7), damit E3 exakt auf 52 steht
+     * und der anschliessende Glide messbar bei E3 startet; erst der Wechsel
+     * laeuft mit Portamento Always. */
+    pl_poly_engine_set_portamento_mode(e, PL_PORTAMENTO_OFF);
+    pl_poly_engine_set_detected_f0(e, 246.94f, 1);
+    pl_poly_engine_note_on(e, 48, 100);    /* C3 */
+    pl_poly_engine_note_on(e, 52, 100);    /* E3 */
+    pl_poly_engine_note_on(e, 55, 100);    /* G3 */
+    process_ms(e, 200.0f);
+
+    pl_poly_engine_note_off(e, 48);
+    pl_poly_engine_note_off(e, 52);
+    pl_poly_engine_note_off(e, 55);
+    process_ms(e, 30.0f);
+
+    pl_poly_engine_set_portamento_mode(e, PL_PORTAMENTO_ALWAYS);
+    pl_poly_engine_note_on(e, 53, 100);    /* F3, Startpunkt E3 (52) */
+    pl_poly_engine_note_on(e, 57, 100);    /* A3 */
+    pl_poly_engine_note_on(e, 60, 100);    /* C4 */
+
+    f0 = factor_of(e, 53);
+    m0 = midi_of_factor(f0, 246.94);
+
+    /* Der stumme Priming-Vorlauf darf den hoerbaren Glide nicht verbrauchen;
+     * die 150-ms-Marke gilt daher ab dem ersten klingenden Block. */
+    process_until_active(e, 53, 60);
+    process_ms(e, 75.0f);
+    /* Sänger bewegt sich mitten im Glide: Kompensation muss folgen. */
+    pl_poly_engine_set_detected_f0(e, 261.63f, 1);
+    process_ms(e, 75.0f);
+    fMid = factor_of(e, 53);
+    mMid = midi_of_factor(fMid, 261.63);
+
+    process_ms(e, 4000.0f);
+    fEnd = factor_of(e, 53);
+    mEnd = midi_of_factor(fEnd, 261.63);
+    pl_poly_engine_destroy(&e);
+
+    ok = (f0 > 0.0f) && (fMid > 0.0f) && (fEnd > 0.0f)
+      && (fabs(m0 - 52.0) < 0.15)
+      && (mMid > 52.10) && (mMid < 53.0)
+      && (fabs(mEnd - 53.0) < 0.20);
+
+    {
+        char buf[320];
+        snprintf(buf, sizeof(buf),
+                 "F3: Start %.2f (Soll ~52), 150 ms %.2f, Ende %.2f "
+                 "(Soll 53, live detF0 261,63 Hz)",
+                 m0, mMid, mEnd);
+        return report("PP11", ok, buf);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(void)
 {
-    printf("WP-92 Portamento-Tests (PP1-PP8), SR=%d Hz\n", PP_SR);
+    printf("WP-92/WP-100b Portamento-Tests (PP1-PP11), SR=%d Hz\n", PP_SR);
 
     g_failures += test_pp1();
     g_failures += test_pp2();
@@ -731,6 +1044,9 @@ int main(void)
     g_failures += test_pp6();
     g_failures += test_pp7();
     g_failures += test_pp8();
+    g_failures += test_pp9();
+    g_failures += test_pp10();
+    g_failures += test_pp11();
 
     if (g_failures == 0)
         printf("poly_portamento: ALLE Tests PASS\n");
