@@ -1361,6 +1361,9 @@ static float pool_find_portamento_start_factor(PL_VoicePool* pool, int newNote,
     float bestAge = 0.0f;
     float bestFactor = targetFactor;
     float bestMidi = -1.0f;
+    /* WP-100d: Alter des juengsten Quell-Clusters (0 = gehaltener Akkord,
+     * sonst Minimum aus recent[]) - aeltere Geister werden gefiltert. */
+    float minSourceAge = -1.0f;
 
     if (srcMidiOut != NULL)
         *srcMidiOut = -1.0f;
@@ -1385,7 +1388,12 @@ static float pool_find_portamento_start_factor(PL_VoicePool* pool, int newNote,
          * Geschwister, keine vorher gehaltenen Portamento-Quellen. */
         if (vo->activeAgeMs < PL_PORTAMENTO_CLUSTER_MS)
             continue;
-        if (vo->note < 0 || vo->note == newNote)
+        if (vo->note < 0)
+            continue;
+        /* WP-100d: Ein gehaltener Akkord (auch wenn er die neue Note selbst
+         * enthaelt) ist der juengste Quell-Cluster. */
+        minSourceAge = 0.0f;
+        if (vo->note == newNote)
             continue;
         dist = vo->note - newNote;
         if (dist < 0)
@@ -1406,6 +1414,18 @@ static float pool_find_portamento_start_factor(PL_VoicePool* pool, int newNote,
         }
     }
 
+    /* WP-100d: Ohne gehaltene Quelle bestimmt der zuletzt losgelassene Akkord
+     * (kleinstes recent[]-Alter) den juengsten Quell-Cluster. */
+    if (minSourceAge < 0.0f) {
+        for (i = 0; i < PL_MAX_VOICES; ++i) {
+            const PL_RecentNote* rn = &pool->recent[i];
+            if (!rn->valid || rn->note < 0 || rn->note > 127)
+                continue;
+            if (minSourceAge < 0.0f || rn->ageMs < minSourceAge)
+                minSourceAge = rn->ageMs;
+        }
+    }
+
     /* (2) Kuerzlich losgelassene Noten. */
     for (i = 0; i < PL_MAX_VOICES; ++i) {
         const PL_RecentNote* rn = &pool->recent[i];
@@ -1419,6 +1439,13 @@ static float pool_find_portamento_start_factor(PL_VoicePool* pool, int newNote,
             continue;
         if (mode > 0 && mode < PL_PORTAMENTO_ALWAYS
             && rn->ageMs > (float)mode)
+            continue;
+        /* WP-100d: Nur der juengste Quell-Cluster (gehaltene Stimmen oder der
+         * zuletzt losgelassene Akkord innerhalb von 40 ms) darf als Portamento-
+         * Quelle dienen. Verhindert, dass alte Geister aus frueheren Takten
+         * mit dist==0 das Gleiten in Akkord-Schleifen und Melodien verhindern. */
+        if (minSourceAge >= 0.0f
+            && rn->ageMs > minSourceAge + PL_PORTAMENTO_CLUSTER_MS)
             continue;
         dist = rn->note - newNote;
         if (dist < 0)

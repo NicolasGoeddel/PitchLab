@@ -25,6 +25,8 @@
  *        0 % und 65 %): Sprung 220 -> 330 Hz wirkt in EINEM Block.
  *   PP11 Echtes MIDI-Portamento gleitet in Target Note + Humanize weiterhin
  *        ueber die Glide-Zeit und bleibt auf live detF0 kompensiert.
+ *   PP15 Latest-Release-Cluster-Filter: nach Akkord-Schleifen/Pendeln wird nur
+ *        der zuletzt losgelassene Akkord als Quelle genutzt (keine Geister).
  *   PP12 Akkord-Geschwister-Schutz: gestaffelte Akkordtoene gliden NICHT
  *        auseinander; ein >= 40 ms gehaltener Bass bleibt Glide-Quelle.
  *   PP13 Kontinuierliches Legato-Fenster (Off/Overlap/50/300/Always) fuer
@@ -1410,11 +1412,213 @@ static int test_pp14(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* PP15: Latest-Release-Cluster-Filter (keine recent[]-Geister)        */
+/* ------------------------------------------------------------------ */
+
+static void pp15_chord_on(PL_PolyEngine* e, const int* notes, int n)
+{
+    int k;
+    for (k = 0; k < n; ++k) {
+        pl_poly_engine_note_on(e, notes[k], 100);
+        if (k + 1 < n)
+            process_ms(e, 5.0f);       /* Staffelung < 40 ms */
+    }
+}
+
+static void pp15_chord_off(PL_PolyEngine* e, const int* notes, int n)
+{
+    int k;
+    for (k = 0; k < n; ++k)
+        pl_poly_engine_note_off(e, notes[k]);
+}
+
+static double pp15_dist_from_target(float f, int note)
+{
+    return fabs(semis_between(f, note_factor(note)));
+}
+
+/* PP15a: 4-Akkord-Schleife C-E-G -> F-A-C -> G-B-D -> C-E-G (2 Durchlaeufe)
+ * in Always, Glide 775 ms, Unison 2x, WSOLA + Target Note. Beim Rueckweg
+ * muessen C3/E3 aus G-Dur und im 2. Durchlauf F3/A3 aus C-Dur gleiten -
+ * NICHT aus ihren eigenen Geistern (dist == 0). */
+static int pp15a_case(void)
+{
+    static const int cMaj[3] = { 48, 52, 55 };
+    static const int fMaj[3] = { 53, 57, 60 };
+    static const int gMaj[3] = { 55, 59, 62 };
+    PL_PolyEngine* e = make_engine_det(PL_VOICE_MOTOR_WSOLA,
+                                       PL_PORTAMENTO_ALWAYS, 775.0f,
+                                       PL_UNISON_2X, 12);
+    float c3s, e3s, c3m, e3m, c3e, e3e, f3s, a3s, f3e, a3e;
+    int ok1, ok2;
+
+    if (e == NULL)
+        return 1;
+
+    g_phase = 0.0f;
+    /* Target Note: A4-Detektion 440 Hz -> Ziel-Faktor == note_factor(note). */
+    pl_poly_engine_set_detected_f0(e, 440.0f, 1);
+
+    /* Durchlauf 1: C -> F -> G, je 300 ms halten, 50 ms Pause. */
+    pp15_chord_on(e, cMaj, 3); process_ms(e, 300.0f);
+    pp15_chord_off(e, cMaj, 3); process_ms(e, 50.0f);
+    pp15_chord_on(e, fMaj, 3); process_ms(e, 300.0f);
+    pp15_chord_off(e, fMaj, 3); process_ms(e, 50.0f);
+    pp15_chord_on(e, gMaj, 3); process_ms(e, 300.0f);
+    pp15_chord_off(e, gMaj, 3); process_ms(e, 50.0f);
+
+    /* Rueckkehr zu C: bewegte Toene C3 (aus G3) und E3 (aus G3/B3). */
+    pp15_chord_on(e, cMaj, 3);
+    c3s = factor_of(e, 48);
+    e3s = factor_of(e, 52);
+    process_ms(e, 150.0f);
+    c3m = factor_of(e, 48);
+    e3m = factor_of(e, 52);
+    process_ms(e, 2350.0f);
+    c3e = factor_of(e, 48);
+    e3e = factor_of(e, 52);
+
+    /* Durchlauf 2: C -> F. F3/A3 duerfen NICHT in die alten F-A-C-Geister. */
+    pp15_chord_off(e, cMaj, 3); process_ms(e, 50.0f);
+    pp15_chord_on(e, fMaj, 3);
+    f3s = factor_of(e, 53);
+    a3s = factor_of(e, 57);
+    process_ms(e, 2500.0f);
+    f3e = factor_of(e, 53);
+    a3e = factor_of(e, 57);
+    pl_poly_engine_destroy(&e);
+
+    ok1 = (c3s > 0.0f && e3s > 0.0f)
+       && (pp15_dist_from_target(c3s, 48) >= 0.5)
+       && (pp15_dist_from_target(e3s, 52) >= 0.5)
+       && (pp15_dist_from_target(c3m, 48)
+             < pp15_dist_from_target(c3s, 48) - 0.1)
+       && (pp15_dist_from_target(e3m, 52)
+             < pp15_dist_from_target(e3s, 52) - 0.1)
+       && (pp15_dist_from_target(c3e, 48) < 0.4)
+       && (pp15_dist_from_target(e3e, 52) < 0.4);
+    ok2 = (f3s > 0.0f && a3s > 0.0f)
+       && (pp15_dist_from_target(f3s, 53) >= 0.5)
+       && (pp15_dist_from_target(a3s, 57) >= 0.5)
+       && (pp15_dist_from_target(f3e, 53) < 0.4)
+       && (pp15_dist_from_target(a3e, 57) < 0.4);
+
+    {
+        char buf[320];
+        snprintf(buf, sizeof(buf),
+                 "G->C: C3 %.1f st/E3 %.1f st (Start), F->C %.1f/%.1f st "
+                 "(2. Lauf), Ziel erreicht %.2f/%.2f st",
+                 pp15_dist_from_target(c3s, 48),
+                 pp15_dist_from_target(e3s, 52),
+                 pp15_dist_from_target(f3s, 53),
+                 pp15_dist_from_target(a3s, 57),
+                 pp15_dist_from_target(f3e, 53),
+                 pp15_dist_from_target(a3e, 57));
+        return report("PP15a", ok1 && ok2, buf);
+    }
+}
+
+/* PP15b: Ueberlappende Akkord-Schleife F-A-C -> C-E-G -> F-A-C (Always).
+ * Beim Halten von C-E-G muss das neue F aus dem gehaltenen E gleiten, nicht
+ * aus dem alten F aus recent[]. */
+static int pp15b_case(void)
+{
+    static const int fMaj[3] = { 53, 57, 60 };
+    static const int cMaj[3] = { 48, 52, 55 };
+    PL_PolyEngine* e = make_engine_uni(PL_PORTAMENTO_ALWAYS, 775.0f,
+                                       PL_UNISON_OFF, 8);
+    float fs, as;
+    int ok;
+
+    if (e == NULL)
+        return 1;
+
+    g_phase = 0.0f;
+    pp15_chord_on(e, fMaj, 3); process_ms(e, 300.0f);
+    pp15_chord_off(e, fMaj, 3); process_ms(e, 50.0f);
+
+    pp15_chord_on(e, cMaj, 3); process_ms(e, 300.0f);
+    /* F-A-C druecken, waehrend C-E-G noch gehalten wird. */
+    pp15_chord_on(e, fMaj, 3);
+    fs = factor_of(e, 53);
+    as = factor_of(e, 57);
+    pl_poly_engine_destroy(&e);
+
+    ok = (fs > 0.0f && as > 0.0f)
+      && (pp15_dist_from_target(fs, 53) >= 0.5)
+      && (pp15_dist_from_target(as, 57) >= 0.5);
+
+    {
+        char buf[240];
+        snprintf(buf, sizeof(buf),
+                 "F aus gehaltenem E: F3 %.1f st, A3 %.1f st vom Ziel "
+                 "(nicht 0 = Geist)", pp15_dist_from_target(fs, 53),
+                 pp15_dist_from_target(as, 57));
+        return report("PP15b", ok, buf);
+    }
+}
+
+/* PP15c: Einzelnoten-Pendel C4 -> E4 -> C4 (Always, MIDI Poly). Rueckkehr
+ * muss aus E4 gleiten, nicht aus dem alten C4-Geist. */
+static int pp15c_case(void)
+{
+    /* Glide 300 ms: E4 erreicht vor dem Loslassen gut die Haelfte seines Weges,
+     * sodass die Rueckkehr sichtbar (>= 0.5 st) aus E4 statt aus dem alten C4
+     * gleitet. Der Geist-Bug wuerde mit dist==0 auf 0 st snappen. */
+    PL_PolyEngine* e = make_engine_uni(PL_PORTAMENTO_ALWAYS, 300.0f,
+                                       PL_UNISON_OFF, 8);
+    float fstart, fmid, fend;
+    int ok;
+
+    if (e == NULL)
+        return 1;
+
+    g_phase = 0.0f;
+    pl_poly_engine_note_on(e, 60, 100); process_ms(e, 200.0f);
+    pl_poly_engine_note_off(e, 60);     process_ms(e, 60.0f);
+    pl_poly_engine_note_on(e, 64, 100); process_ms(e, 200.0f);
+    pl_poly_engine_note_off(e, 64);     process_ms(e, 60.0f);
+
+    pl_poly_engine_note_on(e, 60, 100);
+    fstart = factor_of(e, 60);
+    process_ms(e, 150.0f);
+    fmid = factor_of(e, 60);
+    process_ms(e, 2350.0f);
+    fend = factor_of(e, 60);
+    pl_poly_engine_destroy(&e);
+
+    ok = (fstart > 0.0f)
+      && (pp15_dist_from_target(fstart, 60) >= 0.5)
+      && (pp15_dist_from_target(fmid, 60)
+            < pp15_dist_from_target(fstart, 60) - 0.1)
+      && (pp15_dist_from_target(fend, 60) < 0.3);
+
+    {
+        char buf[220];
+        snprintf(buf, sizeof(buf),
+                 "C4 rueck aus E4: Start %.1f st, 150 ms %.1f st, Ende %.2f st",
+                 pp15_dist_from_target(fstart, 60),
+                 pp15_dist_from_target(fmid, 60),
+                 pp15_dist_from_target(fend, 60));
+        return report("PP15c", ok, buf);
+    }
+}
+
+static int test_pp15(void)
+{
+    int failures = 0;
+    failures += pp15a_case();
+    failures += pp15b_case();
+    failures += pp15c_case();
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(void)
 {
-    printf("WP-92/WP-100b/WP-100c Portamento-Tests (PP1-PP14), SR=%d Hz\n",
-           PP_SR);
+    printf("WP-92/WP-100b/WP-100c/WP-100d Portamento-Tests (PP1-PP15), "
+           "SR=%d Hz\n", PP_SR);
 
     g_failures += test_pp1();
     g_failures += test_pp2();
@@ -1430,6 +1634,7 @@ int main(void)
     g_failures += test_pp12();
     g_failures += test_pp13();
     g_failures += test_pp14();
+    g_failures += test_pp15();
 
     if (g_failures == 0)
         printf("poly_portamento: ALLE Tests PASS\n");
