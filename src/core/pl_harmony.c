@@ -777,9 +777,7 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
                 continue;
             iv = wrap_pc(pc - voiceRootPc);
             pcs[nPc] = pc;
-            pens[nPc] = (cfg->chordQuality == PL_CHORD_CUSTOM
-                         || cfg->chordQuality == PL_CHORD_NONE
-                         || cfg->chordQuality <= 0)
+            pens[nPc] = (cfg->chordQuality == PL_CHORD_CUSTOM)
                 ? 15 : (int)chord_tone_penalty(iv, cfg->chordQuality);
             ++nPc;
         }
@@ -877,6 +875,13 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
                                                 (float)wHis[0]);
                 const float md = (float)p - melTarget;
                 u += m * 1.2f * rs->motionScale * md * md;
+                if (regIds[0] == 0 && !cfg->explicitBass
+                    && prevNotes[0] >= 0 && fabsf(leadStep) >= 2.0f) {
+                    const int dpv = p - prevNotes[0];
+                    if (dpv * (int)leadStep < 0
+                        && (dpv < 0 ? -dpv : dpv) <= 5)
+                        u -= 2.5f * m;
+                }
             }
             {
                 const float x = ud / rs->halfSpan;
@@ -979,7 +984,7 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
                                 else if (gap >= 1 && gap < 7) pw += 28.0f;
                                 else if (gap >= 7) pw += 8.0f;
                             } else {
-                                const int sameUpper = (regIds[i] >= 1
+                                const int sameUpper = (regIds[i] == regIds[rn]
                                                        && regIds[rn] >= 1);
                                 if (gap == 0)
                                     pw += sameUpper ? 7.5f : 5.5f;
@@ -1463,11 +1468,16 @@ static void resolve_grid_impl(PL_HarmonyState* st,
             locked = (st->choirAnchorNote >= 0) ? st->choirAnchorNote
                    : ((st->lockedMidi >= 0) ? st->lockedMidi : 60);
             commit = anchorCommit;
-            /* Frische Silbe: sobald der Anker steht (oder die Note gleich
-             * bleibt), ist der Onset vorbei. */
-            if (st->onsetPending
-                && (anchorCommit
-                    || fabsf(inputMidiF - (float)locked) <= PL_HDEB_SEMIS)) {
+            /* Ein bereits stabiler Anker (ohne offenen Silben-Onset) ist
+             * sofort freigegeben, damit ein neuer/wiederholter Akkord nach
+             * Chord-Hold-Off-Pause auch auf demselben Gesangston sofort
+             * loest (out->nVoices == 0). */
+            if (st->choirAnchorInit && !st->onsetPending) {
+                commit = 1;
+            } else if (st->onsetPending
+                       && (anchorCommit
+                           || fabsf(inputMidiF - (float)locked)
+                              <= PL_HDEB_SEMIS)) {
                 st->onsetPending = 0;
                 commit = 1;
             }

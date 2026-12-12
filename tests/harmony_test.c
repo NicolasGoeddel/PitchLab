@@ -1989,6 +1989,159 @@ static void test_h27_rt_guard(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* H28 - WP-102: Chord Hold = Off Re-Entry auf demselben Gesangston    */
+/* ------------------------------------------------------------------ */
+
+static void test_h28_chord_hold_off_reentry(void)
+{
+    enum { BLK = 256 };
+    const uint16_t cTriad = (uint16_t)((1u << 0) | (1u << 4) | (1u << 7));
+    PL_HarmonyState st;
+    PL_HarmonyConfig cfg;
+    PL_HarmonyResult r;
+    int i;
+
+    printf("H28 - Chord Hold = Off: Wiedereinstieg auf demselben Gesangston\n");
+
+    /* 1) Modul-Ebene: nach genulltem Resultat (Chord-Pause) muss derselbe
+     *    Akkord auf demselben stabilen C4 sofort wieder Stimmen liefern. */
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.gridMask = cTriad;
+    cfg.rootPc = 0;
+    cfg.bassPc = 0;
+    cfg.isChordGrid = 1;
+    cfg.voicing = PL_HVOICE_GOSPEL_SATB;
+    cfg.snapPct = 100.0f;
+    cfg.motionPct = 50.0f;
+    cfg.maxVoices = PL_MAX_VOICES;
+
+    pl_harmony_init(&st);
+    memset(&r, 0, sizeof(r));
+    for (i = 0; i < 15; ++i)
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, 5.33f, 1, &r);
+    CHECK(r.nVoices == 4);
+
+    /* Akkord losgelassen -> pl_instance nullt lastHarmony und meldet Gap. */
+    memset(&r, 0, sizeof(r));
+    for (i = 0; i < 20; ++i)
+        pl_harmony_notify_chord_gap(&st, 5.33f, PL_PORTAMENTO_LEGATO);
+
+    /* Derselbe Akkord erneut gegriffen, Gesang bleibt unveraendert auf C4. */
+    pl_harmony_resolve_ex(&st, 60.0f, &cfg, 5.33f, 1, &r);
+    CHECK(r.nVoices == 4);
+
+    /* 2) End-to-End ueber pl_instance mit Chord Hold = Off. */
+    {
+        PL_Instance* s;
+        PL_ParamBlock b;
+        PL_UiState ui;
+        PL_MidiInEvent onC[3], offC[3], onF[3];
+        static float in[BLK], inR[BLK], o0[BLK], o1[BLK];
+        const float* ip[2];
+        float* op[2];
+        double phase = 0.0;
+        int block;
+
+        ip[0] = in; ip[1] = inR;
+        op[0] = o0; op[1] = o1;
+        memset(inR, 0, sizeof(inR));
+
+        for (i = 0; i < PL_PARAM_COUNT; ++i) {
+            const PL_ParamDesc* d = pl_params_at(i);
+            b.value[i] = (d != NULL) ? (float)d->def : 0.0f;
+        }
+        b.generation = 0;
+        b.value[PL_PARAM_PITCH_SOURCE] = 5.0f;                 /* MIDI Chord */
+        b.value[PL_PARAM_HARMONY_VOICING] = (float)PL_HVOICE_GOSPEL_SATB;
+        b.value[PL_PARAM_HARMONY_TRACK] = 100.0f;
+        b.value[PL_PARAM_HARMONY_MOTION] = 50.0f;
+        b.value[PL_PARAM_HARMONY_CHORD_HOLD] = 0.0f;           /* Hold = Off */
+        b.value[PL_PARAM_MAX_VOICES] = 8.0f;
+        b.value[PL_PARAM_A4] = 440.0f;
+
+        memset(onC, 0, sizeof(onC));
+        memset(offC, 0, sizeof(offC));
+        memset(onF, 0, sizeof(onF));
+        for (i = 0; i < 3; ++i) {
+            onC[i].type = PL_MIDIIN_NOTE_ON;
+            onC[i].channel = 1;
+            onC[i].note = (i == 0) ? 60 : (i == 1 ? 64 : 67);
+            onC[i].velocity = 100;
+            offC[i].type = PL_MIDIIN_NOTE_OFF;
+            offC[i].channel = 1;
+            offC[i].note = onC[i].note;
+            onF[i].type = PL_MIDIIN_NOTE_ON;
+            onF[i].channel = 1;
+            onF[i].note = (i == 0) ? 53 : (i == 1 ? 57 : 60);
+            onF[i].velocity = 100;
+        }
+
+        s = pl_instance_create();
+        CHECK(s != NULL);
+        if (s != NULL) {
+            CHECK(pl_instance_prepare(s, 48000, BLK, 2, 2, &b) == 0);
+
+            /* Warmup auf C4, dann C-E-G druecken. */
+            for (block = 0; block < 40; ++block) {
+                h21_inst_sine(in, BLK, 261.625565f, &phase);
+                pl_instance_begin_block(s, &b);
+                pl_instance_process(s, ip, op, 2, 2, BLK,
+                                    (block == 10) ? onC : NULL,
+                                    (block == 10) ? 3 : 0, NULL, 0, NULL);
+            }
+            pl_instance_get_ui(s, &ui);
+            CHECK(ui.chordRootPc == 0);
+            CHECK(ui.activeVoices >= 4);
+
+            /* Tasten loslassen, C4 durchgehend weiter singen (> 40 ms Hold). */
+            for (block = 0; block < 45; ++block) {
+                h21_inst_sine(in, BLK, 261.625565f, &phase);
+                pl_instance_begin_block(s, &b);
+                pl_instance_process(s, ip, op, 2, 2, BLK,
+                                    (block == 0) ? offC : NULL,
+                                    (block == 0) ? 3 : 0, NULL, 0, NULL);
+            }
+            pl_instance_get_ui(s, &ui);
+            CHECK(ui.chordRootPc == -1);
+            CHECK(ui.activeVoices == 0);
+
+            /* C-E-G erneut greifen, weiter exakt C4 singen -> Stimmen starten! */
+            for (block = 0; block < 30; ++block) {
+                h21_inst_sine(in, BLK, 261.625565f, &phase);
+                pl_instance_begin_block(s, &b);
+                pl_instance_process(s, ip, op, 2, 2, BLK,
+                                    (block == 0) ? onC : NULL,
+                                    (block == 0) ? 3 : 0, NULL, 0, NULL);
+            }
+            pl_instance_get_ui(s, &ui);
+            CHECK(ui.chordRootPc == 0);
+            CHECK(ui.activeVoices >= 4);
+
+            /* Nochmal loslassen, dann F-A-C auf demselben C4 greifen. */
+            for (block = 0; block < 45; ++block) {
+                h21_inst_sine(in, BLK, 261.625565f, &phase);
+                pl_instance_begin_block(s, &b);
+                pl_instance_process(s, ip, op, 2, 2, BLK,
+                                    (block == 0) ? offC : NULL,
+                                    (block == 0) ? 3 : 0, NULL, 0, NULL);
+            }
+            for (block = 0; block < 30; ++block) {
+                h21_inst_sine(in, BLK, 261.625565f, &phase);
+                pl_instance_begin_block(s, &b);
+                pl_instance_process(s, ip, op, 2, 2, BLK,
+                                    (block == 0) ? onF : NULL,
+                                    (block == 0) ? 3 : 0, NULL, 0, NULL);
+            }
+            pl_instance_get_ui(s, &ui);
+            CHECK(ui.chordRootPc == 5);
+            CHECK(ui.activeVoices >= 4);
+
+            pl_instance_destroy(&s);
+        }
+    }
+}
+
 int main(void)
 {
     printf("harmony_test: Start\n");
@@ -2019,6 +2172,7 @@ int main(void)
     test_h25_choir_motion_continuous();
     test_h26_dual_bass_spacing();
     test_h27_rt_guard();
+    test_h28_chord_hold_off_reentry();
 
     if (g_failures == 0) {
         printf("harmony_test: PASS\n");
