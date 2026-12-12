@@ -897,7 +897,7 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `humanizeRetriggerMs` | float | 0.0 … 200.0 | 5.0 | 0.0 | ja | - | POLY_ENGINE |
 | `choirBassDb` | float | -12.0 … 12.0 | 0.1 | 0.0 | ja | - | POLY_ENGINE |
 | `choirAirDb` | float | -12.0 … 12.0 | 0.1 | 0.0 | ja | - | POLY_ENGINE |
-| `portamentoMode` | choice | - | - | Off | nein | Off, Legato, Always | POLY_ENGINE |
+| `portamentoMode` | int | -1 … 501 | 1 | -1 | nein | - | POLY_ENGINE |
 | `detectionProfile` | choice | - | - | Vocal | nein | Vocal, Bass | DETECTOR |
 | `levelGateDb` | float | -66.0 … -20.0 | 0.5 | -66.0 | ja | - | DETECTOR |
 | `detectorSyncMs` | float | 0.0 … 80.0 | 1.0 | 54.0 | nein | - | POLY_ENGINE |

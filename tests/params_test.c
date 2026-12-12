@@ -462,6 +462,15 @@ int main(void)
         CHECK(pl_params_index_of("levelGateDb") == PL_PARAM_LEVEL_GATE_DB);
         CHECK(pl_params_target(PL_PARAM_LEVEL_GATE_DB) == PL_TARGET_DETECTOR);
 
+        /* WP-100c: Portamento ist jetzt ein stetiger INT-Slider -1..501 mit
+         * Default -1 (Off); kein Choice mehr. */
+        d = pl_params_find("portamentoMode");
+        CHECK(d && d->type == PL_PARAM_INT);
+        CHECK(d && d->min == -1.0 && d->max == 501.0 && d->def == -1.0);
+        CHECK(d && d->step == 1.0 && d->automatable == 0);
+        CHECK(d && d->nChoices == 0 && d->choices == NULL);
+        CHECK(pl_params_index_of("portamentoMode") == PL_PARAM_PORTAMENTO_MODE);
+
         /* WP-97: umschaltbares Verfahren und getrennte Input-2-Parameter. */
         {
             static const char* const detIds[2] = {

@@ -112,6 +112,11 @@ typedef struct {
      * Modus `Legato` snappt der naechste Commit dann sofort (wie das
      * Loslassen aller MIDI-Tasten); `Always` ignoriert das Flag. */
     int   snapAfterPause;
+    /* WP-100c: Zeit (ms) ohne gueltigen MIDI-Akkord. Im MIDI-Chord-Modus mit
+     * Chord Hold = Off zaehlt diese Akkord-Pause wie eine Stimmpause: sobald
+     * sie das Portamento-Legato-Fenster ueberschreitet, snappt der naechste
+     * Akkord (snapAfterPause = 1). */
+    float chordGapMs;
     /* WP-81c: letzte Zielnote je Slot fuer Minimum-Motion-Voice-Leading
      * (-1 = noch keine Note). Keine dynamische Allokation. */
     int   prevVoiceMidi[PL_MAX_VOICES];
@@ -194,6 +199,11 @@ int pl_harmony_voicing_voice_count_ex(PL_HarmonyVoicing voicing,
 
 void pl_harmony_init(PL_HarmonyState* st);
 void pl_harmony_reset(PL_HarmonyState* st);
+
+/* WP-100c: Im MIDI-Chord-Modus aufrufen, solange kein gueltiger Akkord
+ * anliegt. Zaehlt die Akkord-Pause wie eine Stimmpause fuer Legato. */
+void pl_harmony_notify_chord_gap(PL_HarmonyState* st, float dtMs,
+                                 int portamentoMode);
 
 /*
  * WP-81c: vollstaendige Aufloesung mit Register-Voice-Leading, Avoid Lead,

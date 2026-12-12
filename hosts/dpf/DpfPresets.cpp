@@ -553,7 +553,7 @@ std::string serialisePreset(const DpfPreset& preset)
     std::string json;
     json.reserve(8192);
     json += "{\n";
-    json += "  \"schemaVersion\": 1,\n";
+    json += "  \"schemaVersion\": 2,\n";
     json += "  \"name\": ";
     appendEscapedString(json, preset.name);
     json += ",\n";
@@ -621,6 +621,13 @@ bool loadPresetFile(const std::string& path, DpfPreset& out)
     }
     preset.phaseLockMode = 1;
 
+    /* WP-100c: schemaVersion 1 speicherte portamentoMode als Choice 0/1/2.
+     * Version 2 nutzt den stufenlosen ms-Bereich -1..501. */
+    int schemaVersion = 1;
+    if (const JsonValue* const sv = root.find("schemaVersion"))
+        if (sv->type == JsonValue::Number)
+            schemaVersion = static_cast<int>(std::lround(sv->number));
+
     const JsonValue* const metaValue = root.find("meta");
     if (metaValue != nullptr && metaValue->type == JsonValue::Object)
     {
@@ -669,6 +676,17 @@ bool loadPresetFile(const std::string& path, DpfPreset& out)
                 if (d->type == PL_PARAM_INT || d->type == PL_PARAM_CHOICE
                     || d->type == PL_PARAM_BOOL)
                     value = static_cast<double>(std::lround(value));
+                if (index == static_cast<int>(PL_PARAM_PORTAMENTO_MODE)
+                    && schemaVersion < 2)
+                {
+                    /* Legacy-Choice 0/1/2 verlustfrei auf die ms-Skala. */
+                    if (value < 0.5)
+                        value = -1.0;      /* Off */
+                    else if (value < 1.5)
+                        value = 150.0;     /* Legato 150 ms */
+                    else
+                        value = 501.0;     /* Always */
+                }
                 preset.params[index] = static_cast<float>(value);
             }
         }
@@ -740,7 +758,7 @@ std::vector<DpfPreset> buildFactoryPresets()
         setParam(p, PL_PARAM_PITCH_MIN_HZ, 60.0);
         setParam(p, PL_PARAM_PITCH_MAX_HZ, 1200.0);
         setParam(p, PL_PARAM_GLIDE_MS, 40.0);
-        setParam(p, PL_PARAM_PORTAMENTO_MODE, 1.0);
+        setParam(p, PL_PARAM_PORTAMENTO_MODE, 150.0);
         setParam(p, PL_PARAM_DRY_WET, 100.0);
         finaliseFactoryMeta(p);
         out.emplace_back(std::move(p));
@@ -764,7 +782,7 @@ std::vector<DpfPreset> buildFactoryPresets()
         setParam(p, PL_PARAM_FORMANT_MODE, 0.0);
         setParam(p, PL_PARAM_MAX_VOICES, 1.0);
         setParam(p, PL_PARAM_GLIDE_MS, 30.0);
-        setParam(p, PL_PARAM_PORTAMENTO_MODE, 1.0);
+        setParam(p, PL_PARAM_PORTAMENTO_MODE, 150.0);
         setParam(p, PL_PARAM_DRY_WET, 100.0);
         finaliseFactoryMeta(p);
         out.emplace_back(std::move(p));
@@ -781,7 +799,7 @@ std::vector<DpfPreset> buildFactoryPresets()
         p.phaseLockMode = 1;
         setParam(p, PL_PARAM_FORMANT_MODE, 1.0);
         setParam(p, PL_PARAM_GLIDE_MS, 60.0);
-        setParam(p, PL_PARAM_PORTAMENTO_MODE, 1.0);
+        setParam(p, PL_PARAM_PORTAMENTO_MODE, 150.0);
         setParam(p, PL_PARAM_SPREAD, 45.0);
         setParam(p, PL_PARAM_DRY_WET, 100.0);
         finaliseFactoryMeta(p);
@@ -809,7 +827,7 @@ std::vector<DpfPreset> buildFactoryPresets()
         setParam(p, PL_PARAM_HUMANIZE_FORMANT_SPREAD, 3.5);
         setParam(p, PL_PARAM_SPREAD, 70.0);
         setParam(p, PL_PARAM_GLIDE_MS, 80.0);
-        setParam(p, PL_PARAM_PORTAMENTO_MODE, 1.0);
+        setParam(p, PL_PARAM_PORTAMENTO_MODE, 150.0);
         setParam(p, PL_PARAM_DRY_WET, 100.0);
         finaliseFactoryMeta(p);
         out.emplace_back(std::move(p));
@@ -833,7 +851,7 @@ std::vector<DpfPreset> buildFactoryPresets()
         setParam(p, PL_PARAM_HUMANIZE_FORMANT_SPREAD, 2.5);
         setParam(p, PL_PARAM_SPREAD, 55.0);
         setParam(p, PL_PARAM_GLIDE_MS, 60.0);
-        setParam(p, PL_PARAM_PORTAMENTO_MODE, 1.0);
+        setParam(p, PL_PARAM_PORTAMENTO_MODE, 150.0);
         setParam(p, PL_PARAM_DRY_WET, 100.0);
         finaliseFactoryMeta(p);
         out.emplace_back(std::move(p));

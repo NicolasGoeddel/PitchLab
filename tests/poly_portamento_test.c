@@ -25,6 +25,11 @@
  *        0 % und 65 %): Sprung 220 -> 330 Hz wirkt in EINEM Block.
  *   PP11 Echtes MIDI-Portamento gleitet in Target Note + Humanize weiterhin
  *        ueber die Glide-Zeit und bleibt auf live detF0 kompensiert.
+ *   PP12 Akkord-Geschwister-Schutz: gestaffelte Akkordtoene gliden NICHT
+ *        auseinander; ein >= 40 ms gehaltener Bass bleibt Glide-Quelle.
+ *   PP13 Kontinuierliches Legato-Fenster (Off/Overlap/50/300/Always) fuer
+ *        Luecken 0/30/100/400 ms in MIDI Poly und MIDI Mono.
+ *   PP14 MIDI-Chord-Akkordpause (Chord Hold Off) zaehlt wie eine Stimmpause.
  *
  * Die Faktoren werden ueber die Engine-Telemetrie gemessen
  * (pl_poly_engine_voice_smoothed_factor), nicht ueber Audio-Analyse. Das ist
@@ -37,6 +42,7 @@
 
 #include "pl_poly_engine.h"
 #include "pl_rt_guard.h"
+#include "pl_instance.h"   /* PP14: MIDI-Chord-Akkordpause end-to-end */
 
 #define PP_SR          ( 48000 )
 #define PP_BLOCK       ( 128 )
@@ -1031,10 +1037,384 @@ static int test_pp11(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* PP12: Same-Chord-Sibling-Fix (kein Selbst-Glide im Akkord)          */
+/* ------------------------------------------------------------------ */
+
+/* Engine mit FIXED_A4-Referenz und optionalem Unison. */
+static PL_PolyEngine* make_engine_uni(int portamento, float glideMs,
+                                      int unisonMode, int maxVoices)
+{
+    PL_PolyEngine* e = pl_poly_engine_create();
+    if (e == NULL)
+        return NULL;
+    pl_poly_engine_set_motor(e, PL_VOICE_MOTOR_VOCODER);
+    pl_poly_engine_set_reference(e, PL_POLY_REF_FIXED_A4);
+    pl_poly_engine_set_a4(e, 440.0f);
+    pl_poly_engine_set_fixed_reference_note(e, PP_NOTE_A4);
+    pl_poly_engine_set_max_voices(e, maxVoices);
+    pl_poly_engine_set_glide_ms(e, glideMs);
+    pl_poly_engine_set_portamento_mode(e, portamento);
+    pl_poly_engine_set_unison_mode(e, unisonMode, 0);
+    pl_poly_engine_prepare(e, (double)PP_SR, 2, PP_MAX_BLOCK);
+    return e;
+}
+
+static int pp12_far(float f, float target)
+{
+    return (f > 0.0f) && (fabsf(f - target) > 2.0e-3f);
+}
+
+static int pp12_unison_case(int unisonMode, const char* label, int afterPause)
+{
+    PL_PolyEngine* e = make_engine_uni(PL_PORTAMENTO_LEGATO, 500.0f,
+                                       unisonMode, 12);
+    const int notes[3] = { 48, 52, 55 };
+    int k, ok = 1;
+
+    if (e == NULL)
+        return 1;
+
+    g_phase = 0.0f;
+    if (afterPause) {
+        /* Alter Akkord, dann 300 ms Pause (> Legato-Fenster 150 ms). */
+        pl_poly_engine_note_on(e, 48, 100);
+        pl_poly_engine_note_on(e, 52, 100);
+        pl_poly_engine_note_on(e, 55, 100);
+        process_ms(e, 300.0f);
+        pl_poly_engine_note_off(e, 48);
+        pl_poly_engine_note_off(e, 52);
+        pl_poly_engine_note_off(e, 55);
+        process_ms(e, 300.0f);
+    }
+
+    /* Neuer Akkord gestaffelt (0/10/20 ms): Geschwister duerfen einander
+     * NICHT als Portamento-Quelle nutzen -> alle drei stehen auf dem Ziel. */
+    pl_poly_engine_note_on(e, notes[0], 100);
+    process_ms(e, 10.0f);
+    pl_poly_engine_note_on(e, notes[1], 100);
+    process_ms(e, 10.0f);
+    pl_poly_engine_note_on(e, notes[2], 100);
+
+    for (k = 0; k < 3; ++k) {
+        const float f = factor_of(e, notes[k]);
+        if (pp12_far(f, note_factor(notes[k])))
+            ok = 0;
+    }
+    pl_poly_engine_destroy(&e);
+
+    {
+        char buf[200];
+        snprintf(buf, sizeof(buf),
+                 "%s %s: Akkord C-E-G sofort auf Ziel (%s)",
+                 label, afterPause ? "nach 300 ms Pause" : "kalt",
+                 ok ? "kein Selbst-Glide" : "SELBST-GLIDE!");
+        return report("PP12", ok, buf);
+    }
+}
+
+static int pp12_held_bass_case(int unisonMode, const char* label)
+{
+    PL_PolyEngine* e = make_engine_uni(PL_PORTAMENTO_LEGATO, 500.0f,
+                                       unisonMode, 12);
+    float fStart, fMid;
+    int ok = 1;
+
+    if (e == NULL)
+        return 1;
+
+    g_phase = 0.0f;
+    pl_poly_engine_note_on(e, 48, 100);   /* C3 halten */
+    process_ms(e, 200.0f);                /* >= 40 ms -> echte Quelle */
+
+    pl_poly_engine_note_on(e, 52, 100);   /* E3 legato dazu */
+    fStart = factor_of(e, 52);
+    process_ms(e, 300.0f);
+    fMid = factor_of(e, 52);
+    pl_poly_engine_destroy(&e);
+
+    /* E3 startet sauber auf C3 und gleitet dann Richtung Ziel. */
+    ok = (fStart > 0.0f) && (fabsf(fStart - note_factor(48)) < 5.0e-3f)
+      && (fMid > note_factor(48) + 1.0e-3f)
+      && (fMid < note_factor(52) - 1.0e-3f);
+
+    {
+        char buf[200];
+        snprintf(buf, sizeof(buf),
+                 "%s: E3 Start %.4f (C3 %.4f), 300 ms %.4f (Ziel %.4f)",
+                 label, (double)fStart, (double)note_factor(48),
+                 (double)fMid, (double)note_factor(52));
+        return report("PP12", ok, buf);
+    }
+}
+
+static int test_pp12(void)
+{
+    int failures = 0;
+    failures += pp12_unison_case(PL_UNISON_OFF, "Unison Off", 0);
+    failures += pp12_unison_case(PL_UNISON_3X, "Unison 3x", 0);
+    failures += pp12_unison_case(PL_UNISON_OFF, "Unison Off", 1);
+    failures += pp12_unison_case(PL_UNISON_3X, "Unison 3x", 1);
+    failures += pp12_held_bass_case(PL_UNISON_OFF, "Held Bass Off");
+    failures += pp12_held_bass_case(PL_UNISON_3X, "Held Bass 3x");
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
+/* PP13: Kontinuierliches Legato-Fenster (Off/Overlap/50/300/Always)   */
+/* ------------------------------------------------------------------ */
+
+static int pp13_expect_glide(int mode, int overlap, float gapMs)
+{
+    if (mode < 0)
+        return 0;                   /* Off: nie */
+    if (overlap)
+        return 1;                   /* echte Ueberlappung: glide */
+    if (mode == 0)
+        return 0;                   /* Overlap nach Loslassen: snap */
+    if (mode >= 501)
+        return 1;                   /* Always */
+    return (gapMs <= (float)mode) ? 1 : 0;
+}
+
+static int pp13_case(int mode, int monoPath, float gapMs, int overlap,
+                     const char* label)
+{
+    PL_PolyEngine* e = make_engine(PL_VOICE_MOTOR_VOCODER, mode, 500.0f);
+    const float target = note_factor(67);
+    const float start = note_factor(60);
+    const int expectGlide = pp13_expect_glide(mode, overlap, gapMs);
+    float f;
+    int ok = 1;
+
+    if (e == NULL)
+        return 1;
+
+    g_phase = 0.0f;
+    trigger_note(e, 60, monoPath);
+    process_ms(e, 200.0f);              /* Altnote > 40 ms (echte Quelle) */
+
+    if (!overlap) {
+        pl_poly_engine_note_off(e, 60);
+        process_ms(e, gapMs);
+    }
+    trigger_note(e, 67, monoPath);
+    process_ms(e, 450.0f);
+    f = factor_of(e, 67);
+    pl_poly_engine_destroy(&e);
+
+    if (expectGlide)
+        ok = (f > start + 1.0e-3f) && (f < target - 1.0e-3f);
+    else
+        ok = (f > 0.0f) && (fabsf(f - target) < 2.0e-2f);
+
+    {
+        char buf[240];
+        snprintf(buf, sizeof(buf),
+                 "%s %s: %s %.4f (Start %.4f, Ziel %.4f, %s)",
+                 label, monoPath ? "Mono" : "Poly",
+                 expectGlide ? "Glide" : "Snap",
+                 (double)f, (double)start, (double)target,
+                 overlap ? "Overlap" : "Gap");
+        return report("PP13", ok, buf);
+    }
+}
+
+static int test_pp13(void)
+{
+    int failures = 0;
+
+    /* MIDI Poly: alle Modi und Luecken inkl. echter 0-ms-Ueberlappung. */
+    failures += pp13_case(PL_PORTAMENTO_OFF, 0, 0.0f, 1, "Off");
+    failures += pp13_case(PL_PORTAMENTO_OFF, 0, 30.0f, 0, "Off");
+    failures += pp13_case(PL_PORTAMENTO_OVERLAP, 0, 0.0f, 1, "Overlap");
+    failures += pp13_case(PL_PORTAMENTO_OVERLAP, 0, 30.0f, 0, "Overlap");
+    failures += pp13_case(50, 0, 30.0f, 0, "Legato 50");
+    failures += pp13_case(50, 0, 100.0f, 0, "Legato 50");
+    failures += pp13_case(300, 0, 100.0f, 0, "Legato 300");
+    failures += pp13_case(300, 0, 400.0f, 0, "Legato 300");
+    failures += pp13_case(PL_PORTAMENTO_ALWAYS, 0, 400.0f, 0, "Always");
+
+    /* MIDI Mono: Overlap (0 ms) in beiden Pfaden + kontinuierliches Fenster. */
+    failures += pp13_case(PL_PORTAMENTO_OVERLAP, 1, 0.0f, 1, "Overlap");
+    failures += pp13_case(PL_PORTAMENTO_OVERLAP, 1, 30.0f, 0, "Overlap");
+    failures += pp13_case(PL_PORTAMENTO_OFF, 1, 30.0f, 0, "Off");
+    failures += pp13_case(50, 1, 30.0f, 0, "Legato 50");
+    failures += pp13_case(50, 1, 100.0f, 0, "Legato 50");
+    failures += pp13_case(300, 1, 100.0f, 0, "Legato 300");
+    failures += pp13_case(300, 1, 400.0f, 0, "Legato 300");
+    failures += pp13_case(PL_PORTAMENTO_ALWAYS, 1, 400.0f, 0, "Always");
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
+/* PP14: MIDI-Chord-Akkordpause zaehlt wie eine Stimmpause            */
+/* ------------------------------------------------------------------ */
+
+#define PP14_BLK 256
+
+static void pp14_sine(float* buf, int n, float freq, double* phase)
+{
+    int i;
+    for (i = 0; i < n; ++i) {
+        *phase += 2.0 * PP_PI * (double)freq / (double)PP_SR;
+        if (*phase > 2.0 * PP_PI)
+            *phase -= 2.0 * PP_PI;
+        buf[i] = 0.25f * (float)sin(*phase);
+    }
+}
+
+static void pp14_ev(PL_MidiInEvent* ev, int type, int note)
+{
+    memset(ev, 0, sizeof(*ev));
+    ev->type = type;
+    ev->channel = 1;
+    ev->note = note;
+    ev->velocity = (type == PL_MIDIIN_NOTE_ON) ? 100 : 0;
+}
+
+/* Rueckgabe 1 = Messung gelungen. offBlocks = Akkordpause in Bloecken
+ * (5.33 ms @ 48 kHz). */
+static int pp14_run(int portamento, int offBlocks, float* fBefore,
+                    float* fCommit, float* fLate)
+{
+    PL_Instance* s;
+    PL_ParamBlock b;
+    PL_MidiInEvent onC[3], offC[3], onF[3];
+    PL_UiState ui;
+    float in[PP14_BLK], o0[PP14_BLK], o1[PP14_BLK];
+    const float* ip[2];
+    float* op[2];
+    double phase = 0.0;
+    int i, block;
+    static float inR[PP14_BLK];
+
+    if (fBefore == NULL || fCommit == NULL || fLate == NULL)
+        return 0;
+    for (i = 0; i < PL_PARAM_COUNT; ++i) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        b.value[i] = (d != NULL) ? (float)d->def : 0.0f;
+    }
+    b.generation = 0;
+    b.value[PL_PARAM_PITCH_SOURCE] = 5.0f;           /* MIDI Chord */
+    b.value[PL_PARAM_HARMONY_VOICING] = (float)PL_HVOICE_TRIAD_CLOSE;
+    b.value[PL_PARAM_HARMONY_TRACK] = 100.0f;
+    b.value[PL_PARAM_HARMONY_CHORD_HOLD] = 0.0f;     /* Chord Hold = Off */
+    b.value[PL_PARAM_GLIDE_MS] = 500.0f;
+    b.value[PL_PARAM_PORTAMENTO_MODE] = (float)portamento;
+    b.value[PL_PARAM_A4] = 440.0f;
+    b.value[PL_PARAM_MAX_VOICES] = 8.0f;
+
+    s = pl_instance_create();
+    if (s == NULL)
+        return 0;
+    if (pl_instance_prepare(s, PP_SR, PP14_BLK, 2, 2, &b) != 0) {
+        pl_instance_destroy(&s);
+        return 0;
+    }
+
+    pp14_ev(&onC[0], PL_MIDIIN_NOTE_ON, 60);
+    pp14_ev(&onC[1], PL_MIDIIN_NOTE_ON, 64);
+    pp14_ev(&onC[2], PL_MIDIIN_NOTE_ON, 67);
+    pp14_ev(&offC[0], PL_MIDIIN_NOTE_OFF, 60);
+    pp14_ev(&offC[1], PL_MIDIIN_NOTE_OFF, 64);
+    pp14_ev(&offC[2], PL_MIDIIN_NOTE_OFF, 67);
+    pp14_ev(&onF[0], PL_MIDIIN_NOTE_ON, 65);
+    pp14_ev(&onF[1], PL_MIDIIN_NOTE_ON, 69);
+    pp14_ev(&onF[2], PL_MIDIIN_NOTE_ON, 72);
+
+    ip[0] = in; ip[1] = inR;
+    op[0] = o0; op[1] = o1;
+
+    /* Phase A: C-Dur halten, C4 singen. */
+    for (block = 0; block < 80; ++block) {
+        pp14_sine(in, PP14_BLK, 261.625565f, &phase);
+        pl_instance_begin_block(s, &b);
+        pl_instance_process(s, ip, op, 2, 2, PP14_BLK,
+                            (block < 10) ? onC : NULL,
+                            (block < 10) ? 3 : 0, NULL, 0, NULL);
+    }
+    pl_instance_get_ui(s, &ui);
+    *fBefore = ui.voiceFactor[0];
+
+    /* Phase B: Tasten loslassen, weiter C4 singen -> Akkordpause waechst. */
+    pp14_sine(in, PP14_BLK, 261.625565f, &phase);
+    pl_instance_begin_block(s, &b);
+    pl_instance_process(s, ip, op, 2, 2, PP14_BLK, offC, 3, NULL, 0, NULL);
+    for (block = 1; block < offBlocks; ++block) {
+        pp14_sine(in, PP14_BLK, 261.625565f, &phase);
+        pl_instance_begin_block(s, &b);
+        pl_instance_process(s, ip, op, 2, 2, PP14_BLK, NULL, 0, NULL, 0, NULL);
+    }
+
+    /* Phase C: F-Dur spielen, WEITER C4 singen. Nur so unterscheiden sich die
+     * Harmonie-Faktoren von C-Dur (transponierter Akkord + Melodie ergaebe
+     * sonst identische Intervalle). */
+    for (block = 0; block < 40; ++block) {
+        pp14_sine(in, PP14_BLK, 261.625565f, &phase);
+        pl_instance_begin_block(s, &b);
+        pl_instance_process(s, ip, op, 2, 2, PP14_BLK,
+                            (block < 10) ? onF : NULL,
+                            (block < 10) ? 3 : 0, NULL, 0, NULL);
+    }
+    pl_instance_get_ui(s, &ui);
+    *fCommit = ui.voiceFactor[0];
+
+    for (block = 0; block < 300; ++block) {
+        pp14_sine(in, PP14_BLK, 261.625565f, &phase);
+        pl_instance_begin_block(s, &b);
+        pl_instance_process(s, ip, op, 2, 2, PP14_BLK, NULL, 0, NULL, 0, NULL);
+    }
+    pl_instance_get_ui(s, &ui);
+    *fLate = ui.voiceFactor[0];
+
+    pl_instance_destroy(&s);
+    return (*fBefore > 0.0f && *fCommit > 0.0f && *fLate > 0.0f) ? 1 : 0;
+}
+
+static int pp14_case(int portamento, int offBlocks, int expectGlide,
+                     const char* label)
+{
+    float before = 0.0f, commit = 0.0f, late = 0.0f;
+    int ok, result;
+
+    result = pp14_run(portamento, offBlocks, &before, &commit, &late);
+    ok = result;
+    if (result) {
+        if (expectGlide) {
+            ok = (fabs((double)commit - (double)late) > 0.005)
+              && (fabs((double)commit - (double)before) > 0.005);
+        } else {
+            ok = (fabs((double)commit - (double)late) < 0.005)
+              && (fabs((double)late - (double)before) > 0.01);
+        }
+    }
+
+    {
+        char buf[260];
+        snprintf(buf, sizeof(buf),
+                 "%s: %s before %.4f, 213 ms %.4f, late %.4f (run=%d)",
+                 label, expectGlide ? "Glide" : "Snap",
+                 (double)before, (double)commit, (double)late, result);
+        return report("PP14", ok, buf);
+    }
+}
+
+static int test_pp14(void)
+{
+    int failures = 0;
+    /* 5.33 ms/Block: 250 ms ~ 47 Bloecke, 30 ms ~ 6 Bloecke. */
+    failures += pp14_case(100, 47, 0, "Chord 100 ms, 250 ms Pause");
+    failures += pp14_case(100, 6, 1, "Chord 100 ms, 30 ms Pause");
+    failures += pp14_case(PL_PORTAMENTO_ALWAYS, 47, 1, "Chord Always, 250 ms");
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(void)
 {
-    printf("WP-92/WP-100b Portamento-Tests (PP1-PP11), SR=%d Hz\n", PP_SR);
+    printf("WP-92/WP-100b/WP-100c Portamento-Tests (PP1-PP14), SR=%d Hz\n",
+           PP_SR);
 
     g_failures += test_pp1();
     g_failures += test_pp2();
@@ -1047,6 +1427,9 @@ int main(void)
     g_failures += test_pp9();
     g_failures += test_pp10();
     g_failures += test_pp11();
+    g_failures += test_pp12();
+    g_failures += test_pp13();
+    g_failures += test_pp14();
 
     if (g_failures == 0)
         printf("poly_portamento: ALLE Tests PASS\n");

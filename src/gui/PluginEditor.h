@@ -134,8 +134,8 @@ private:
     juce::ComboBox voiceUnisonBox;
     juce::ComboBox bendBox, aftertouchBox, sourceBox, referenceBox, fixedNoteBox;
     juce::ComboBox motorBox, multiResShortBox;
-    /* WP-92: Portamento-Betriebsart (Off / Legato / Always). */
-    juce::ComboBox portamentoBox;
+    /* WP-92/WP-100c: Portamento als stufenloser ms-Slider (-1..501). */
+    juce::Slider portamentoSlider;
     /* WP-95: Detection-Profil (Vocal / Bass). */
     juce::ComboBox detectionProfileBox;
     /* WP-96b: Detector Sync (Off / Auto / Manual). */
@@ -224,7 +224,7 @@ private:
     std::unique_ptr<SliderAttachment> glideAttachment;
     std::unique_ptr<SliderAttachment> choirBassAttachment;
     std::unique_ptr<SliderAttachment> choirAirAttachment;
-    std::unique_ptr<ComboAttachment>  portamentoAttachment;
+    std::unique_ptr<SliderAttachment> portamentoAttachment;
     std::unique_ptr<SliderAttachment> velocityFloorAttachment;
     std::unique_ptr<SliderAttachment> velocityCeilingAttachment;
     std::unique_ptr<SliderAttachment> a4Attachment;

@@ -1054,7 +1054,7 @@ PL_PolyEngine* pl_poly_engine_create(void)
     /* WP-92: Defaults = Bypass (0 dB) und Portamento Off. */
     PL_ATOMIC_STORE_RLX(&eng->choirBassDb, 0.0f);
     PL_ATOMIC_STORE_RLX(&eng->choirAirDb, 0.0f);
-    eng->portamentoMode = 0;
+    eng->portamentoMode = PL_PORTAMENTO_OFF;
     PL_ATOMIC_STORE_RLX(&eng->velocityDepth, 0.0f);
     PL_ATOMIC_STORE_RLX(&eng->modDepthCents, 50.0f);
     PL_ATOMIC_STORE_RLX(&eng->aftertouchMode, PL_AFTERTOUCH_OFF);

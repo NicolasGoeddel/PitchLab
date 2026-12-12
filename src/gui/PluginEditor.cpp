@@ -669,18 +669,20 @@ PluginEditor::PluginEditor(PluginProcessor& p)
         "slides, Harmony moves and Free-mode pitch moves.");
     addAndMakeVisible(glideSlider);
 
-    /* WP-92: Portamento-Art (Off / Legato / Always). Die Choice-Reihenfolge
-       kommt aus dem Deskriptor; Default Off haelt MIDI Poly bit-identisch. */
+    /* WP-92/WP-100c: Portamento als stufenloser ms-Slider (-1..501, Default
+       -1 = Off), der exakt den Deskriptor-Parameter bindet. */
     portamentoLabel.setText("Portamento", juce::dontSendNotification);
     addAndMakeVisible(portamentoLabel);
-    portamentoBox.addItemList(descriptorChoiceItems("portamentoMode"), 1);
-    portamentoBox.setTooltip(
-        "Applies to MIDI Mono, MIDI Poly, Scale and MIDI Chord. Off: every new "
-        "note or harmony target starts on pitch. Legato: tight changes (up to "
-        "150 ms) glide from the nearest previous note, so common tones stay "
-        "put. Always: also glides after long pauses. In Scale/MIDI Chord a "
-        "vocal pause over 150 ms resets Legato; Glide 0 ms still snaps.");
-    addAndMakeVisible(portamentoBox);
+    configureHorizontalSlider(portamentoSlider, 70);
+    portamentoSlider.setNumDecimalPlacesToDisplay(0);
+    portamentoSlider.setTooltip(
+        "One slider covers MIDI Mono, MIDI Poly, Scale and MIDI Chord. Off: "
+        "every new note or harmony target starts on pitch. Overlap (0 ms): "
+        "slides only while the previous key is still held. Legato 1..500 ms: "
+        "also slides from a key you just released within that gap. Always: "
+        "slides even after a long pause. In Scale/MIDI Chord a vocal or chord "
+        "pause longer than the window resets the slide; Glide 0 ms still snaps.");
+    addAndMakeVisible(portamentoSlider);
 
     /* WP-92: Choir Tone auf dem Wet-Bus (nur Wet, 0 ms Extra-Latenz). */
     choirBassLabel.setText("Choir Bass (dB)", juce::dontSendNotification);
@@ -965,8 +967,8 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     referenceAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "pitchReference", referenceBox);
     fixedNoteAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "fixedReferenceNote", fixedNoteBox);
     glideAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "glideMs", glideSlider);
-    portamentoAttachment = std::make_unique<ComboAttachment>(
-        processorRef.parameters, "portamentoMode", portamentoBox);
+    portamentoAttachment = std::make_unique<SliderAttachment>(
+        processorRef.parameters, "portamentoMode", portamentoSlider);
     choirBassAttachment = std::make_unique<SliderAttachment>(
         processorRef.parameters, "choirBassDb", choirBassSlider);
     choirAirAttachment = std::make_unique<SliderAttachment>(
@@ -1342,7 +1344,7 @@ void PluginEditor::resized()
     comboRow(left, referenceLabel, referenceBox, 170);
     comboRow(left, fixedNoteLabel, fixedNoteBox, 170);
     sliderRow(left, glideLabel, glideSlider);
-    comboRow(left, portamentoLabel, portamentoBox, 120);
+    sliderRow(left, portamentoLabel, portamentoSlider);
     sliderRow(left, choirBassLabel, choirBassSlider);
     sliderRow(left, choirAirLabel, choirAirSlider);
     sliderRow(left, velocityDepthLabel, velocityDepthSlider);

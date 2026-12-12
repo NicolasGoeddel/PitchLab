@@ -89,10 +89,6 @@ static const char* const kFormantModelChoices[] = {
 /* Paket M: Aftertouch-Ziel (0 = Aus, 1 = Lautstaerke, 2 = Vibrato). */
 static const char* const kAftertouchModeChoices[] =
     { "Off", "Gain", "Vibrato" };
-/* WP-92: Portamento-Betriebsart (0 = Aus, 1 = Legato, 2 = Always). Die
- * Indizes sind Vertrag und duerfen nicht umsortiert werden. */
-static const char* const kPortamentoChoices[] =
-    { "Off", "Legato", "Always" };
 /* WP-95: Detektionsprofil (0 = Vocal, 1 = Bass). Indizes sind Vertrag. */
 static const char* const kDetectionProfileChoices[] =
     { "Vocal", "Bass" };
@@ -199,9 +195,10 @@ static const PL_ParamDesc kParams[] = {
       0.0, 3000.0, 80.0, 1.0, 1, NULL, 0,
       "ms", "Time constant of the pitch glide, 0..3000 ms. 0 ms snaps "
             "instantaneously in every mode, including Scale and MIDI Chord; "
-            "values above 0 only glide when Portamento is Legato or Always. "
-            "It shapes note slides, Harmony moves and Free-mode pitch offset "
-            "moves.",
+            "values above 0 only glide when Portamento is Overlap, Legato or "
+            "Always. It shapes note slides, Harmony moves and Free-mode pitch "
+            "offset moves; in Target Note/Relative the live vocal pitch "
+            "tracking locks immediately instead of dragging behind Glide.",
       "Pitch" },
     [PL_PARAM_MAX_VOICES] =
     { "maxVoices", "Max Voices", PL_PARAM_INT,
@@ -522,18 +519,16 @@ static const PL_ParamDesc kParams[] = {
             "latency. A gentle cut tucks WSOLA/PSOLA harmonies softly behind "
             "the dry lead, a boost adds shimmer to the top.",
       "Mix" },
-    /* WP-92: Portamento fuer MIDI Mono/Poly. Default Off haelt die
-     * Audio-Referenzdateien bit-identisch. */
+    /* WP-92 / WP-100c: Portamento fuer MIDI Mono/Poly/Scale/Chord.
+     * Continuously variable integer slider -1..501. Default Off (-1) haelt
+     * die Audio-Referenzdateien bit-identisch. */
     [PL_PARAM_PORTAMENTO_MODE] =
-    { "portamentoMode", "Portamento", PL_PARAM_CHOICE,
-      0.0, 2.0, 0.0, 1.0, 0, kPortamentoChoices, 3,
-      "", "Portamento applies consistently to MIDI Mono, MIDI Poly, Scale "
-          "and MIDI Chord. Off: every new note or harmony target starts "
-          "directly on pitch. Legato: overlapping or tight changes (up to "
-          "150 ms) glide from the nearest previous note, so common tones "
-          "stay put. Always: also glides after long pauses. In Scale and "
-          "MIDI Chord a vocal pause over 150 ms resets Legato like lifting "
-          "the MIDI keys; Glide 0 ms still snaps in every mode.",
+    { "portamentoMode", "Portamento", PL_PARAM_INT,
+      -1.0, 501.0, -1.0, 1.0, 0, NULL, 0,
+      "ms", "Portamento gap tolerance across MIDI Mono, MIDI Poly, Scale and "
+            "MIDI Chord: -1 = Off (always snap), 0 = Overlap (0 ms gap, "
+            "overlapping keys only), 1..500 ms = Legato gap/pause window, "
+            "501 = Always (glide after any pause).",
       "Pitch" },
     /* WP-95: Quellprofil des Detektors und Eingangs-Pegelgate. Beide
      * ausschliesslich am Ende angehaengt; Default Vocal + -66 dBFS haelt die

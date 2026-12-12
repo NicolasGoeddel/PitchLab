@@ -60,22 +60,22 @@ extern "C" {
 /** Steal-/Release-Blende: 20 ms. */
 #define PL_STEAL_MS          ( 20.0f )
 
-/** WP-92: Portamento-Betriebsarten (Parameter `portamentoMode`).
- *  Die Zahlen sind Vertrag und muessen zu den Choice-Indizes im Deskriptor
- *  passen. */
-#define PL_PORTAMENTO_OFF    ( 0 ) /* Default: neue Noten snappen sofort */
-#define PL_PORTAMENTO_LEGATO ( 1 ) /* Glide aus gehaltenen oder gerade
-                                    * losgelassenen Noten (<= 150 ms) */
-#define PL_PORTAMENTO_ALWAYS ( 2 ) /* Glide auch nach Pausen aus der zuletzt
-                                    * gespielten Note bzw. dem Akkord */
+/** WP-92 / WP-100c: Portamento-Parameter (`portamentoMode`, Ganzzahl -1..501):
+ *   -1       = Off (Default: neue Noten snappen sofort, bit-identischer Bestand)
+ *    0       = Overlap (0 ms Luecke: gleitet nur bei echt ueberlappenden Tasten)
+ *    1..500  = Legato-Lueckentoleranz in ms (Note-Off -> Note-On bzw. Pause)
+ *   501      = Always (gleitet auch nach beliebig langen Pausen) */
+#define PL_PORTAMENTO_OFF         ( -1 )
+#define PL_PORTAMENTO_OVERLAP     ( 0 )
+#define PL_PORTAMENTO_LEGATO_MAX  ( 500 )
+#define PL_PORTAMENTO_ALWAYS      ( 501 )
 
-/** WP-92: Zeitfenster, in dem eine losgelassene Note im LEGATO-Modus noch
- *  als Glide-Quelle zaehlt. */
+/** Standard-Legato-Fenster (150 ms) - zugleich Komfort-Alias fuer Presets/Tests. */
+#define PL_PORTAMENTO_LEGATO      ( 150 )
 #define PL_PORTAMENTO_LEGATO_MS   ( 150.0f )
 
-/** WP-92: Ab dieser Pause (ms) beginnt ein neuer Akkord-Cluster. Dann werden
- *  die Verbrauchsmarken der Quellen zurueckgesetzt, damit der naechste
- *  Akkord wieder 1:1 gepaart wird (C-E-G -> F-A-C -> G-B-D). */
+/** Akkord-Anschlag-Cluster (40 ms): Toene innerhalb dieses Fensters gelten als
+ *  Geschwister desselben Akkords (keine Portamento-Quelle fuereinander). */
 #define PL_PORTAMENTO_CLUSTER_MS  ( 40.0f )
 
 /* WP-100: Voice-Unison-Betriebsarten (Vertrag = Choice-Indizes von
@@ -285,6 +285,12 @@ typedef struct {
      float  polyAftertouch;    /* 0..1 Polyphonic Key Pressure */
      float  voiceAtCur;        /* 0..1 geglaetteter Aftertouch (tau ~20 ms) */
      float  exprGainCur;       /* geglaetteter Ausdrucks-Gain (tau ~18 ms) */
+     /* WP-100c: Alter der aktiven Stimme (ms seit Note-On/Steal-Uebernahme)
+      * fuer den Akkord-Geschwister-Schutz (< 40 ms = gleicher Akkord, keine
+      * Portamento-Quelle), sowie Zeit seit Eintritt in PL_VOICE_RELEASING (ms)
+      * fuer exakte Overlap-/Kurz-Luecken-Pruefung bei MIDI-Mono-Takeover. */
+     float  activeAgeMs;
+     float  releaseAgeMs;
  } PL_Voice;
 
 typedef struct PL_VoicePool PL_VoicePool;

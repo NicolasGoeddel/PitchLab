@@ -616,6 +616,8 @@ PL_PolySwap* pl_poly_swap_create(void)
     atomic_init(&s->harmonyPanActive, 0);
     atomic_init(&s->unisonMode, PL_UNISON_OFF);
     atomic_init(&s->unisonMonoMode, 0);
+    /* WP-100c: Portamento-Default ist Off (-1), NICHT 0 (Overlap). */
+    atomic_init(&s->portamentoMode, PL_PORTAMENTO_OFF);
     for (v = 0; v < PL_MAX_VOICES; v++) {
         atomic_init(&s->voiceNote[v], -1);
         atomic_init(&s->voiceVelocity[v], 127);

@@ -384,6 +384,7 @@ void pl_harmony_init(PL_HarmonyState* st)
     st->unvoicedMs = 0.0f;
     st->onsetPending = 0;
     st->snapAfterPause = 0;
+    st->chordGapMs = 0.0f;
     for (v = 0; v < PL_MAX_VOICES; ++v) {
         st->prevVoiceMidi[v] = -1;
         st->smoothTargetMidi[v] = -1.0f;
@@ -399,6 +400,23 @@ void pl_harmony_init(PL_HarmonyState* st)
 void pl_harmony_reset(PL_HarmonyState* st)
 {
     pl_harmony_init(st);
+}
+
+/* WP-100c: Akkord-Pause im MIDI-Chord-Modus (Chord Hold = Off) wie eine
+ * Stimmpause behandeln. Solange kein gueltiger Akkord anliegt, waechst die
+ * Pause; sobald sie das Legato-Fenster (portamentoMode ms) ueberschreitet,
+ * snappt der naechste Akkord. Always (501) und Off (-1) setzen kein Flag. */
+void pl_harmony_notify_chord_gap(PL_HarmonyState* st, float dtMs,
+                                 int portamentoMode)
+{
+    if (st == NULL || !isfinite(dtMs) || !(dtMs > 0.0f))
+        return;
+    st->chordGapMs += dtMs;
+    if (st->chordGapMs > 10000.0f)
+        st->chordGapMs = 10000.0f;
+    if (portamentoMode >= 0 && portamentoMode < PL_PORTAMENTO_ALWAYS
+        && st->chordGapMs > (float)portamentoMode)
+        st->snapAfterPause = 1;
 }
 
 int pl_harmony_voicing_voice_count_ex(PL_HarmonyVoicing voicing,
@@ -922,7 +940,7 @@ static void apply_live_factors(PL_HarmonyState* st, float inputMidiF,
                                PL_HarmonyResult* out)
 {
     float dev, devAfterPull, keptDev, snap01, smoothLocked;
-    const int doSnap = (cfg->portamentoMode <= 0) || !(cfg->glideMs > 0.0f)
+    const int doSnap = (cfg->portamentoMode < 0) || !(cfg->glideMs > 0.0f)
                        || (snapNow != 0);
     const float effTargetGlideMs = doSnap ? 0.0f : cfg->glideMs;
     int v;
@@ -1053,7 +1071,11 @@ static void resolve_grid_impl(PL_HarmonyState* st,
             st->unvoicedMs += dtMs;
             if (st->unvoicedMs > 1000.0f)
                 st->unvoicedMs = 1000.0f;
-            if (st->unvoicedMs > PL_HPORTA_LEGATO_MS)
+            /* WP-100c: Pause gegen das LIVE-Fenster (portamentoMode ms) pruefen.
+             * Bei Overlap (0) genuegt bereits ein stimmloser Block. */
+            if (cfg->portamentoMode >= 0
+                && cfg->portamentoMode < PL_PORTAMENTO_ALWAYS
+                && st->unvoicedMs > (float)cfg->portamentoMode)
                 st->snapAfterPause = 1;
             if (st->unvoicedMs >= PL_HPAUSE_MS) {
                 st->onsetPending = 1;
@@ -1063,17 +1085,22 @@ static void resolve_grid_impl(PL_HarmonyState* st,
             return;
         }
 
-        /* WP-92b: Portamento-Semantik wie bei losgelassenen MIDI-Tasten.
-         * Off snappt immer; Legato snappt nur nach einer Pause > 150 ms;
-         * Always gleitet (bei glideMs > 0) auch nach langer Pause. */
-        if (cfg->portamentoMode <= 0) {
+        /* WP-100c: Portamento-Semantik wie bei losgelassenen MIDI-Tasten.
+         * Off (-1) snappt immer; 0..500 prueft die Pause gegen das Fenster;
+         * Always (501) gleitet (bei glideMs > 0) auch nach langer Pause. */
+        st->chordGapMs = 0.0f;      /* gueltiger Akkord/Skalen-Frame laeuft */
+        if (cfg->portamentoMode < 0) {
             snapNow = 1;
             st->snapAfterPause = 0;
-        } else if (cfg->portamentoMode == 1) {
-            snapNow = (st->snapAfterPause != 0) ? 1 : 0;
-        } else {
+        } else if (cfg->portamentoMode >= PL_PORTAMENTO_ALWAYS) {
             snapNow = 0;
             st->snapAfterPause = 0;
+        } else {
+            /* 0..500 ms Legato-Fenster: auch den aktuellen unvoicedMs pruefen,
+             * falls der Nutzer den Regler waehrend der Pause enger gestellt hat. */
+            if (st->unvoicedMs > (float)cfg->portamentoMode)
+                st->snapAfterPause = 1;
+            snapNow = (st->snapAfterPause != 0) ? 1 : 0;
         }
 
         st->unvoicedMs = 0.0f;
@@ -1242,7 +1269,7 @@ static void make_compat_config(PL_HarmonyConfig* cfg,
     /* Einzelaufruf-Kompatibilitaet: Glide 0 ms und Portamento Off (sofortiges
      * Snappen, kein internes Minimum) sowie statisches Pad (Choir Motion 0 %). */
     cfg->glideMs = 0.0f;
-    cfg->portamentoMode = 0;
+    cfg->portamentoMode = PL_PORTAMENTO_OFF;
     cfg->motionPct = 0.0f;
     cfg->snapPct = (quantizedTrack != 0) ? 100.0f : 0.0f;
     cfg->pullSec = 0.0f;

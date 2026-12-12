@@ -481,11 +481,64 @@ void testP6DeleteAndForwardCompat(const std::string& root)
           "P6 korrupte JSON wird uebersprungen");
 }
 
+/* WP-100c: schemaVersion 2 roundtrip (-1/0/75/501) und Migration von
+ * schemaVersion 1 (Legacy-Choice 0/1/2 -> -1/150/501). */
+void testP7PortamentoMigration(const std::string& root)
+{
+    std::printf("P7 - WP-100c Portamento-Migration & Roundtrip\n");
+
+    const float v2Values[4] = { -1.0f, 0.0f, 75.0f, 501.0f };
+    for (int k = 0; k < 4; ++k)
+    {
+        float values[PL_PARAM_COUNT];
+        defaults(values);
+        setP(values, PL_PARAM_PORTAMENTO_MODE, v2Values[k]);
+        const std::string name = "Porta V2 " + std::to_string(k);
+        {
+            pldpf::DpfPresetManager mgr(root);
+            mgr.init();
+            check(mgr.saveAs(name, values, 1, makeMeta()),
+                  "P7 schemaVersion 2 Preset gespeichert");
+        }
+        pldpf::DpfPresetManager fresh(root);
+        fresh.init();
+        const pldpf::DpfPreset* const p = fresh.findByName(name);
+        check(p != nullptr
+                  && near(p->params[PL_PARAM_PORTAMENTO_MODE], v2Values[k]),
+              "P7 schemaVersion 2 portamentoMode exakt zurueckgelesen");
+    }
+
+    const float legacyIn[3] = { 0.0f, 1.0f, 2.0f };
+    const float legacyOut[3] = { -1.0f, 150.0f, 501.0f };
+    for (int k = 0; k < 3; ++k)
+    {
+        const std::string nm = "Legacy Porta " + std::to_string(k);
+        const std::string path = root + "/" + nm + ".json";
+        std::ofstream out(path.c_str(), std::ios::binary);
+        out << "{\n"
+               "  \"schemaVersion\": 1,\n"
+               "  \"name\": \"" << nm << "\",\n"
+               "  \"params\": { \"portamentoMode\": " << legacyIn[k] << " }\n"
+               "}\n";
+    }
+
+    pldpf::DpfPresetManager mgr(root);
+    mgr.init();
+    for (int k = 0; k < 3; ++k)
+    {
+        const std::string nm = "Legacy Porta " + std::to_string(k);
+        const pldpf::DpfPreset* const p = mgr.findByName(nm);
+        check(p != nullptr
+                  && near(p->params[PL_PARAM_PORTAMENTO_MODE], legacyOut[k]),
+              "P7 schemaVersion 1 portamentoMode migriert (0->-1, 1->150, 2->501)");
+    }
+}
+
 } // namespace
 
 int main()
 {
-    std::printf("PitchLab DPF-Preset-Tests (P1..P6)\n\n");
+    std::printf("PitchLab DPF-Preset-Tests (P1..P7)\n\n");
 
     const std::string root = std::string("tmp/dpf_presets_test_")
         + std::to_string(static_cast<long long>(getpid()));
@@ -504,6 +557,7 @@ int main()
     testP4DuplicateNumbering(root);
     testP5RenameCollision(root);
     testP6DeleteAndForwardCompat(root);
+    testP7PortamentoMigration(root);
 
     std::filesystem::remove_all(root, ec);
 

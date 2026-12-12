@@ -409,6 +409,8 @@ PL_VoicePool* pl_voice_pool_create(void)
         vo->polyAftertouch = 0.0f;
         vo->voiceAtCur = 0.0f;
         vo->exprGainCur = 1.0f;
+        vo->activeAgeMs = 0.0f;
+        vo->releaseAgeMs = 0.0f;
     }
     pan_center_all(pool);
     return pool;
@@ -848,6 +850,8 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         vo->polyAftertouch = 0.0f;
         vo->voiceAtCur = 0.0f;
         vo->exprGainCur = 1.0f;
+        vo->activeAgeMs = 0.0f;
+        vo->releaseAgeMs = 0.0f;
         voice_reset_dsp_state(pool, vo, 1.0f);
         /* WP-98: Formant-Spreizung ist Live-Parameter, kein Reset-Zustand. */
         if (vo->engine != NULL)
@@ -1363,7 +1367,7 @@ static float pool_find_portamento_start_factor(PL_VoicePool* pool, int newNote,
     if (pool == NULL || newNote < 0 || newNote > 127)
         return targetFactor;
     mode = pool->portamentoMode;
-    if (mode == PL_PORTAMENTO_OFF || pool->glideMs <= 0.0f)
+    if (mode < 0 || pool->glideMs <= 0.0f)
         return targetFactor;
 
     /* (1) Gehaltene/klingende Stimmen (ausser der neuen Note selbst). */
@@ -1376,6 +1380,10 @@ static float pool_find_portamento_start_factor(PL_VoicePool* pool, int newNote,
          * als EINE Quelle, niemals als K Duplikate. In Off (1x) ist isClone
          * immer 0 -> exakt das Bestandsverhalten. */
         if (vo->isClone)
+            continue;
+        /* WP-100c: Stimmen aus demselben Akkord-Anschlag (< 40 ms alt) sind
+         * Geschwister, keine vorher gehaltenen Portamento-Quellen. */
+        if (vo->activeAgeMs < PL_PORTAMENTO_CLUSTER_MS)
             continue;
         if (vo->note < 0 || vo->note == newNote)
             continue;
@@ -1404,8 +1412,13 @@ static float pool_find_portamento_start_factor(PL_VoicePool* pool, int newNote,
         int consumed, dist;
         if (!rn->valid || rn->note < 0 || rn->note > 127)
             continue;
-        if (mode == PL_PORTAMENTO_LEGATO
-            && rn->ageMs > PL_PORTAMENTO_LEGATO_MS)
+        /* WP-100c: Overlap (0 ms) gleitet NUR bei echter Ueberlappung, nie aus
+         * einer bereits losgelassenen Note. 1..500 ms prueft die exakte Luecke,
+         * Always (501) akzeptiert jede Pause. */
+        if (mode == PL_PORTAMENTO_OVERLAP)
+            continue;
+        if (mode > 0 && mode < PL_PORTAMENTO_ALWAYS
+            && rn->ageMs > (float)mode)
             continue;
         dist = rn->note - newNote;
         if (dist < 0)
@@ -1465,6 +1478,16 @@ void pl_voice_pool_tick_recent(PL_VoicePool* pool, float dtMs)
         pool->chordClusterAgeMs = 1.0e6f;
 
     for (i = 0; i < PL_MAX_VOICES; ++i) {
+        PL_Voice* vo = &pool->voices[i];
+        if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING) {
+            vo->activeAgeMs += dtMs;
+            if (vo->activeAgeMs > 1.0e6f)
+                vo->activeAgeMs = 1.0e6f;
+        } else if (vo->state == PL_VOICE_RELEASING) {
+            vo->releaseAgeMs += dtMs;
+            if (vo->releaseAgeMs > 1.0e6f)
+                vo->releaseAgeMs = 1.0e6f;
+        }
         if (!pool->recent[i].valid)
             continue;
         pool->recent[i].ageMs += dtMs;
@@ -1497,7 +1520,7 @@ int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float 
 
     /* WP-92: Nach einer Pause beginnt ein neuer Akkord-Cluster; die
      * Verbrauchsmarken der Glide-Quellen werden dann zurueckgesetzt. */
-    if (pool->portamentoMode != PL_PORTAMENTO_OFF)
+    if (pool->portamentoMode >= 0)
         pool_recent_new_cluster(pool);
 
     /* (a) gleiche Note bereits vorhanden -> wiederverwenden (kein Reset). */
@@ -1555,6 +1578,8 @@ int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float 
         vo->voiceAtCur = 0.0f;
         vo->exprGainCur = compute_vel_gain(
             vel, PL_ATOMIC_LOAD_RLX(&pool->velocityDepth));
+        vo->activeAgeMs = 0.0f;                /* WP-100c: frisch geboren */
+        vo->releaseAgeMs = 0.0f;
         vo->gain = 0.0f;                       /* Attack-Blende startet bei 0 */
         vo->startOrder = ++pool->orderCounter;
         /* Vorher benutzte Stimmen sauber zuruecksetzen, damit keine alten
@@ -1868,6 +1893,8 @@ static int pool_assign_slot(PL_VoicePool* pool, int slot, int note, int vel,
         vo->voiceAtCur = 0.0f;
         vo->exprGainCur = compute_vel_gain(
             vel, PL_ATOMIC_LOAD_RLX(&pool->velocityDepth));
+        vo->activeAgeMs = 0.0f;                /* WP-100c: frisch geboren */
+        vo->releaseAgeMs = 0.0f;
         vo->gain = 0.0f;
         vo->startOrder = ++pool->orderCounter;
         vo->isClone = isClone;
@@ -1950,7 +1977,7 @@ int pl_voice_pool_note_on_unison(PL_VoicePool* pool, int note, int velocity,
     maxV = pool_effective_max(pool);
     vel = (velocity < 1) ? 1 : (velocity > 127 ? 127 : velocity);
 
-    if (pool->portamentoMode != PL_PORTAMENTO_OFF)
+    if (pool->portamentoMode >= 0)
         pool_recent_new_cluster(pool);
 
     /* Doppelte Note-On derselben Taste verdoppelt die Stimmen NICHT. */
@@ -2114,6 +2141,21 @@ int pl_voice_pool_takeover_unison_vel(PL_VoicePool* pool, int note,
         int   oldNote = vo->note;
         float oldMidi = (vo->glideCurMidi >= 0.0f)
                             ? vo->glideCurMidi : (float)oldNote;
+        /* WP-100c: Portamento nur bei echter Ueberlappung; aus einer gerade
+         * losgelassenen Stimme nur innerhalb des gewaehlten ms-Fensters. */
+        const int wasReleasing = (vo->state == PL_VOICE_RELEASING);
+        const float oldReleaseAgeMs = vo->releaseAgeMs;
+        int allowPortamento;
+
+        if (pool->portamentoMode < 0)
+            allowPortamento = 0;
+        else if (pool->portamentoMode >= PL_PORTAMENTO_ALWAYS)
+            allowPortamento = 1;
+        else if (wasReleasing)
+            allowPortamento = (pool->portamentoMode > 0
+                && oldReleaseAgeMs <= (float)pool->portamentoMode) ? 1 : 0;
+        else
+            allowPortamento = 1;
 
         if (vo->state == PL_VOICE_RELEASING
             || vo->state == PL_VOICE_STEALING) {
@@ -2144,7 +2186,7 @@ int pl_voice_pool_takeover_unison_vel(PL_VoicePool* pool, int note,
             vo->glideCurFactor = factor;
         } else {
             vo->startFactor = pool_voice_current_factor(pool, idx);
-            if (pool->portamentoMode != PL_PORTAMENTO_OFF && oldNote >= 0) {
+            if (allowPortamento && oldNote >= 0) {
                 vo->glideCurMidi = oldMidi;
                 vo->glideCurFactor = vo->startFactor;
             } else {
@@ -2162,6 +2204,7 @@ int pl_voice_pool_takeover_unison_vel(PL_VoicePool* pool, int note,
         PL_Voice* vo = &pool->voices[order[v]];
         vo->pendingNote = -1;
         vo->polyAftertouch = 0.0f;
+        vo->releaseAgeMs = 0.0f;
         vo->state = PL_VOICE_RELEASING;
     }
 
@@ -2238,6 +2281,7 @@ uint16_t pl_voice_pool_reconcile_unison(PL_VoicePool* pool, float dtMs,
             if (vo->isClone
                 && (vo->state == PL_VOICE_ACTIVE
                     || vo->state == PL_VOICE_PRIMING)) {
+                vo->releaseAgeMs = 0.0f;
                 vo->state = PL_VOICE_RELEASING;
                 vo->polyAftertouch = 0.0f;
             }
@@ -2373,6 +2417,7 @@ uint16_t pl_voice_pool_reconcile_unison(PL_VoicePool* pool, float dtMs,
                 pool->voices[best].pendingIsClone = 0;
                 pool->voices[best].pendingUnisonRank = 0;
             } else {
+                pool->voices[best].releaseAgeMs = 0.0f;
                 pool->voices[best].state = PL_VOICE_RELEASING;
                 pool->voices[best].polyAftertouch = 0.0f;
             }
@@ -2620,6 +2665,7 @@ void pl_voice_pool_release_slot(PL_VoicePool* pool, int voice)
         || vo->state == PL_VOICE_STEALING) {
         vo->pendingNote = -1;
         vo->polyAftertouch = 0.0f;
+        vo->releaseAgeMs = 0.0f;
         vo->state = PL_VOICE_RELEASING;
     }
 }
@@ -2645,6 +2691,9 @@ int pl_voice_pool_takeover_note_vel(PL_VoicePool* pool, int note, int velocity,
         PL_Voice* vo = &pool->voices[v];
         int   oldNote;
         float oldMidi;
+        int   wasReleasing;
+        float oldReleaseAgeMs;
+        int   allowPortamento;
 
         if (vo->state == PL_VOICE_IDLE)
             continue;
@@ -2657,6 +2706,21 @@ int pl_voice_pool_takeover_note_vel(PL_VoicePool* pool, int note, int velocity,
             pool_recent_record(pool, oldNote, oldMidi,
                                pool_voice_current_factor(pool, v));
         }
+
+        /* WP-100c: echte Ueberlappung (ACTIVE/PRIMING) gleitet immer; aus
+         * einer gerade losgelassenen Stimme (RELEASING) nur im ms-Fenster;
+         * Off (-1) nie und Overlap (0) nie aus einer losgelassenen Note. */
+        wasReleasing = (vo->state == PL_VOICE_RELEASING);
+        oldReleaseAgeMs = vo->releaseAgeMs;
+        if (pool->portamentoMode < 0)
+            allowPortamento = 0;
+        else if (pool->portamentoMode >= PL_PORTAMENTO_ALWAYS)
+            allowPortamento = 1;
+        else if (wasReleasing)
+            allowPortamento = (pool->portamentoMode > 0
+                && oldReleaseAgeMs <= (float)pool->portamentoMode) ? 1 : 0;
+        else
+            allowPortamento = 1;
 
         /* Ausklingende Stimme (Note-Off bzw. Steal bereits eingeleitet):
          * ohne neue Blende uebernehmen. Der Gain bleibt, wo er ist, und
@@ -2696,7 +2760,7 @@ int pl_voice_pool_takeover_note_vel(PL_VoicePool* pool, int note, int velocity,
             /* Portamento (Mono-Legato): Quelllage ist die alte Note bzw. die
              * laufende Zwischenlage der Stimme; die Engine schiebt sie pro
              * Frame auf die neue Zielnote. */
-            if (pool->portamentoMode != PL_PORTAMENTO_OFF && oldNote >= 0) {
+            if (allowPortamento && oldNote >= 0) {
                 vo->glideCurMidi = oldMidi;
                 vo->glideCurFactor = vo->startFactor;
             } else {
@@ -2732,6 +2796,7 @@ void pl_voice_pool_note_off(PL_VoicePool* pool, int note)
                                    (vo->glideCurMidi >= 0.0f)
                                        ? vo->glideCurMidi : (float)note,
                                    pool_voice_current_factor(pool, v));
+            vo->releaseAgeMs = 0.0f;
             vo->state = PL_VOICE_RELEASING;
             vo->polyAftertouch = 0.0f;
         } else if (vo->state == PL_VOICE_STEALING
@@ -2774,6 +2839,7 @@ void pl_voice_pool_all_off(PL_VoicePool* pool)
                                        ? vo->glideCurMidi
                                        : (float)vo->note,
                                    pool_voice_current_factor(pool, v));
+            vo->releaseAgeMs = 0.0f;
             vo->state = PL_VOICE_RELEASING;
         }
     }
@@ -2926,6 +2992,8 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
             vo->pendingIsClone = 0;
             vo->unisonRank    = 0;
             vo->pendingUnisonRank = 0;
+            vo->activeAgeMs   = 0.0f;
+            vo->releaseAgeMs  = 0.0f;
         }
     }
 
@@ -2994,6 +3062,8 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                     vo->pendingIsClone = 0;
                     vo->unisonRank = 0;
                     vo->pendingUnisonRank = 0;
+                    vo->activeAgeMs = 0.0f;
+                    vo->releaseAgeMs = 0.0f;
                 }
                 break;
             case PL_VOICE_STEALING:
@@ -3025,6 +3095,8 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                         vo->state = PL_VOICE_ACTIVE; /* Warmup startet bei 0 auf geleerten Puffern */
                         vo->primeRemaining = 0;
                         vo->gainInc = vo->attackInc;
+                        vo->activeAgeMs = 0.0f;   /* WP-100c: neuer Ton */
+                        vo->releaseAgeMs = 0.0f;
                     } else {
                         vo->note = -1;
                         vo->polyAftertouch = 0.0f;
@@ -3034,6 +3106,8 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                         vo->pendingIsClone = 0;
                         vo->unisonRank = 0;
                         vo->pendingUnisonRank = 0;
+                        vo->activeAgeMs = 0.0f;
+                        vo->releaseAgeMs = 0.0f;
                     }
                 }
                 break;

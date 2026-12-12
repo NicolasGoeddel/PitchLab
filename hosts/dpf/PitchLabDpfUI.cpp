@@ -408,14 +408,16 @@ RichHelpText paramHelpText(int index)
                  "latency. A gentle cut tucks WSOLA/PSOLA harmonies softly "
                  "behind the dry lead, a boost adds shimmer." };
     case PL_PARAM_PORTAMENTO_MODE:
-        return { "Chooses how notes and harmony targets slide.",
-                 "Applies to MIDI Mono, MIDI Poly, Scale and MIDI Chord. "
-                 "Off: every new note or harmony target starts on pitch. "
-                 "Legato: overlapping or tight changes (up to 150 ms) glide "
-                 "from the nearest previous note, so common tones stay put "
-                 "(C-E-G to C-F-A: C stays, E to F, G to A). Always: also "
-                 "glides after long pauses. In Scale and MIDI Chord a vocal "
-                 "pause over 150 ms resets Legato; Glide 0 ms still snaps." };
+        return { "How far a note gap may be and still slide, from Off to Always.",
+                 "One slider covers MIDI Mono, MIDI Poly, Scale and MIDI "
+                 "Chord. Off: every new note or harmony target starts on "
+                 "pitch. Overlap (0 ms): slides only when the previous key is "
+                 "still held. Legato 1..500 ms: also slides from a key you "
+                 "just released within that gap, so common tones stay put "
+                 "(C-E-G to C-F-A: C stays, E to F, G to A). Always: slides "
+                 "even after a long pause. In Scale and MIDI Chord a vocal or "
+                 "chord pause longer than the window resets the slide; Glide "
+                 "0 ms still snaps in every mode." };
     case PL_PARAM_DETECTION_PROFILE:
         return { "Selects source-specific pitch detection rules.",
                  "Vocal protects against vocal fry and fast melisma. Bass "
@@ -1163,7 +1165,51 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
     const bool sliderSuppressed = (sliderResetSuppressParam_ == index);
     ImGui::SetCursorScreenPos(ImVec2(controlX, rowPos.y));
     ImGui::SetNextItemWidth(controlW);
-    if (d->type == PL_PARAM_INT)
+    if (d->type == PL_PARAM_INT && index == PL_PARAM_PORTAMENTO_MODE)
+    {
+        /* WP-100c: stufenloser Portamento-Slider -1..501 auf quadratischer
+         * Kurve. Die untere Haelfte deckt 0..125 ms fein ab, der rechte
+         * Anschlag ist Always. min/max kommen aus dem Deskriptor. */
+        int v = static_cast<int>(std::lround(values[index]));
+        if (v < -1) v = -1;
+        if (v > 501) v = 501;
+        float t;
+        if (v <= -1)
+            t = 0.0f;
+        else if (v >= 501)
+            t = 1.0f;
+        else
+            t = 0.02f + 0.96f * std::sqrt(static_cast<float>(v) / 500.0f);
+        float tEdit = t;
+        if (ImGui::SliderFloat("##v", &tEdit, 0.0f, 1.0f, "",
+                               ImGuiSliderFlags_NoInput)
+            && !sliderSuppressed)
+        {
+            int nv;
+            if (tEdit <= 0.015f)
+                nv = -1;
+            else if (tEdit >= 0.985f)
+                nv = 501;
+            else
+            {
+                const float u = clampf((tEdit - 0.02f) / 0.96f, 0.0f, 1.0f);
+                const int raw = static_cast<int>(
+                    std::lround(500.0f * u * u));
+                nv = (raw < 0) ? 0 : (raw > 500 ? 500 : raw);
+            }
+            setParamValue(index, static_cast<float>(nv));
+        }
+        v = static_cast<int>(std::lround(values[index]));
+        if (v <= -1)
+            std::snprintf(shown, sizeof(shown), "Off");
+        else if (v == 0)
+            std::snprintf(shown, sizeof(shown), "Overlap (0 ms)");
+        else if (v <= 500)
+            std::snprintf(shown, sizeof(shown), "Legato %d ms", v);
+        else
+            std::snprintf(shown, sizeof(shown), "Always");
+    }
+    else if (d->type == PL_PARAM_INT)
     {
         int v = lpcLocked ? 64 : static_cast<int>(std::lround(values[index]));
         if (ImGui::SliderInt("##v", &v, static_cast<int>(d->min),
@@ -1405,8 +1451,15 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
     {
         panel(dl, bmin, bmax, t.bgInput,
               en ? t.border : ac(t.border, 0.5f), 3.0f, 1.0f);
-        const float fs = 9.5f;
-        const float tw = textWidth(shown, fs, monoFont());
+        /* WP-100c: shrink the value text if it would clip ("Overlap (0 ms)"),
+         * so the Portamento labels never overlap the box edge. */
+        float fs = 9.5f;
+        float tw = textWidth(shown, fs, monoFont());
+        while (tw > boxW - 6.0f && fs > 7.0f)
+        {
+            fs -= 0.5f;
+            tw = textWidth(shown, fs, monoFont());
+        }
         text(dl, ImVec2(bmin.x + (boxW - tw) * 0.5f, bmin.y + 6.0f),
              en ? t.text : ac(t.text, 0.36f), shown, fs, monoFont());
 
@@ -3854,8 +3907,9 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
             drawLabeledSlider("Pitch Offset", PL_PARAM_PITCH_SEMITONES,
                               t.cyan, cw, "%+.2f st");
             drawLabeledSlider("Glide", PL_PARAM_GLIDE_MS, t.emerald, cw, "%.0f ms");
-            /* WP-92: Portamento-Art direkt unter dem Glide-Regler. */
-            drawParamControl(PL_PARAM_PORTAMENTO_MODE, t.emerald, cw);
+            /* WP-92/WP-100c: Portamento als stufenloser ms-Slider. */
+            drawLabeledSlider("Portamento", PL_PARAM_PORTAMENTO_MODE,
+                              t.emerald, cw);
         }
         endCard();
 
@@ -4171,6 +4225,17 @@ void PitchLabDpfUI::paramValueText(int index, char* out, std::size_t n) const
             char nm[8];
             noteName(v, nm, sizeof(nm));
             std::snprintf(out, n, "%s (%d)", nm, v);
+        }
+        else if (index == PL_PARAM_PORTAMENTO_MODE)
+        {
+            if (v <= -1)
+                std::snprintf(out, n, "Off");
+            else if (v == 0)
+                std::snprintf(out, n, "Overlap (0 ms)");
+            else if (v <= 500)
+                std::snprintf(out, n, "Legato %d ms", v);
+            else
+                std::snprintf(out, n, "Always");
         }
         else
             std::snprintf(out, n, "%d", v);

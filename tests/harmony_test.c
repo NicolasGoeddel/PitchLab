@@ -987,7 +987,10 @@ static void test_h20_wp91_scale_glide(void)
     {
         const float snaps[2] = { 0.0f, 50.0f };
         const float glides[2] = { 0.0f, 80.0f };
-        const int modes[2][2] = { { 0, 2 }, { 1, 2 } };  /* Off/Always, Legato/Always */
+        const int modes[2][2] = {
+            { PL_PORTAMENTO_OFF, PL_PORTAMENTO_ALWAYS },   /* Off/Always */
+            { PL_PORTAMENTO_LEGATO, PL_PORTAMENTO_ALWAYS } /* Legato/Always */
+        };
         for (si = 0; si < 2; ++si) {
             for (gi = 0; gi < 2; ++gi) {
                 for (mi = 0; mi < 2; ++mi) {
@@ -1008,34 +1011,40 @@ static void test_h20_wp91_scale_glide(void)
      *    instantane Sprung (vorher ~0.98 HT pro Block). */
     /* WP-92b: Glide 0 + Off snappt (der Intervallwechsel darf springen);
      * die weichen Schwellen gelten fuer Portamento Legato mit 22/80 ms. */
-    wp91_make_cfg(&cfg, cMajor, 0, 0.0f, 0.0f, 0, PL_HVOICE_THIRD_BELOW);
+    wp91_make_cfg(&cfg, cMajor, 0, 0.0f, 0.0f, PL_PORTAMENTO_OFF,
+                  PL_HVOICE_THIRD_BELOW);
     wp91_gliss_metrics(&cfg, &dip, &blockDrop);
     printf("  (gliss snap 0/glide 0 Off: dip %.3f, block %.3f)\n", dip, blockDrop);
     CHECK(blockDrop > 0.50);   /* bewusstes Snappen bei Glide 0 */
 
-    wp91_make_cfg(&cfg, cMajor, 0, 0.0f, 22.0f, 1, PL_HVOICE_THIRD_BELOW);
+    wp91_make_cfg(&cfg, cMajor, 0, 0.0f, 22.0f, PL_PORTAMENTO_LEGATO,
+                  PL_HVOICE_THIRD_BELOW);
     wp91_gliss_metrics(&cfg, &dip, &blockDrop);
     printf("  (gliss snap 0/glide 22 Legato: dip %.3f, block %.3f)\n", dip, blockDrop);
     CHECK(dip < 0.60 && blockDrop < 0.12);
 
-    wp91_make_cfg(&cfg, cMajor, 0, 0.0f, 80.0f, 1, PL_HVOICE_THIRD_BELOW);
+    wp91_make_cfg(&cfg, cMajor, 0, 0.0f, 80.0f, PL_PORTAMENTO_LEGATO,
+                  PL_HVOICE_THIRD_BELOW);
     wp91_gliss_metrics(&cfg, &dip, &blockDrop);
     printf("  (gliss snap 0/glide 80 Legato: dip %.3f, block %.3f)\n", dip, blockDrop);
     CHECK(dip < 0.15 && blockDrop < 0.03);
 
-    wp91_make_cfg(&cfg, cMajor, 0, 50.0f, 22.0f, 1, PL_HVOICE_THIRD_BELOW);
+    wp91_make_cfg(&cfg, cMajor, 0, 50.0f, 22.0f, PL_PORTAMENTO_LEGATO,
+                  PL_HVOICE_THIRD_BELOW);
     wp91_gliss_metrics(&cfg, &dip, &blockDrop);
     printf("  (gliss snap 50/glide 22 Legato: dip %.3f, block %.3f)\n", dip, blockDrop);
     CHECK(dip < 0.35 && blockDrop < 0.12);
 
-    wp91_make_cfg(&cfg, cMajor, 0, 50.0f, 80.0f, 1, PL_HVOICE_THIRD_BELOW);
+    wp91_make_cfg(&cfg, cMajor, 0, 50.0f, 80.0f, PL_PORTAMENTO_LEGATO,
+                  PL_HVOICE_THIRD_BELOW);
     wp91_gliss_metrics(&cfg, &dip, &blockDrop);
     printf("  (gliss snap 50/glide 80 Legato: dip %.3f, block %.3f)\n", dip, blockDrop);
     CHECK(dip < 0.05 && blockDrop < 0.03);
 
     /* 3) Weiter Melodiesprung C4 -> G4 mit Snap 100 %: kein Zacken, und die
      *    Stimme landet exakt auf dem diatonischen Terz-Ziel E4. */
-    wp91_make_cfg(&cfg, cMajor, 0, 100.0f, 0.0f, 2, PL_HVOICE_THIRD_BELOW);
+    wp91_make_cfg(&cfg, cMajor, 0, 100.0f, 0.0f, PL_PORTAMENTO_ALWAYS,
+                  PL_HVOICE_THIRD_BELOW);
     wp91_direct_metrics(&cfg, 60.0f, 67.0f, &dip, &blockDrop, &finalOut);
     printf("  (leap snap 100: dip %.3f, final %.3f)\n", dip, finalOut);
     CHECK(dip < 0.05 && blockDrop < 0.05);
@@ -1044,7 +1053,8 @@ static void test_h20_wp91_scale_glide(void)
     /* 4) MIDI Chord unveraendert: die +-1-HT-Klemme bleibt aktiv, damit ein
      *    weiter Sprung die statische Akkordstimme waehrend der Entprellung
      *    nicht vom Akkord zieht. */
-    wp91_make_cfg(&cfg, cTriad, 1, 50.0f, 0.0f, 0, PL_HVOICE_THIRD_BELOW);
+    wp91_make_cfg(&cfg, cTriad, 1, 50.0f, 0.0f, PL_PORTAMENTO_OFF,
+                  PL_HVOICE_THIRD_BELOW);
     {
         PL_HarmonyState st;
         PL_HarmonyResult r;
@@ -1171,7 +1181,7 @@ static void h21_glide_case(int chord, int withPause)
     PL_HarmonyResult r;
     double oldTarget, newTarget, atCommit, at50, frac;
 
-    h21_make_cfg(&cfg, chord, 500.0f, 1);
+    h21_make_cfg(&cfg, chord, 500.0f, PL_PORTAMENTO_LEGATO);
     pl_harmony_init(&st);
     h21_settle(&st, &cfg, 60.0f, &r);
     oldTarget = h21_out(&r, 60.0f);
@@ -1214,7 +1224,7 @@ static void h21_always_case(int chord)
     double oldTarget, newTarget, atCommit, at50, atEnd, frac;
     int i;
 
-    h21_make_cfg(&cfg, chord, 500.0f, 2);
+    h21_make_cfg(&cfg, chord, 500.0f, PL_PORTAMENTO_ALWAYS);
     pl_harmony_init(&st);
     h21_settle(&st, &cfg, 60.0f, &r);
     oldTarget = h21_out(&r, 60.0f);
@@ -1359,7 +1369,8 @@ static void h21_instance_checks(void)
         float before = 0.0f, commit = 0.0f, late = 0.0f;
 
         /* Portamento Off + Glide 500: nach 213 ms schon auf dem Ziel. */
-        ok = h21_inst_case(srcs[si], 500.0f, 0, &before, &commit, &late);
+        ok = h21_inst_case(srcs[si], 500.0f, PL_PORTAMENTO_OFF,
+                           &before, &commit, &late);
         printf("  (inst src=%d Off: ok=%d before %.4f 213ms %.4f late %.4f)\n",
                srcs[si], ok, (double)before, (double)commit, (double)late);
         CHECK(ok);
@@ -1369,7 +1380,8 @@ static void h21_instance_checks(void)
         }
 
         /* Legato + Glide 500: nach 213 ms noch zwischen alt und neu. */
-        ok = h21_inst_case(srcs[si], 500.0f, 1, &before, &commit, &late);
+        ok = h21_inst_case(srcs[si], 500.0f, PL_PORTAMENTO_LEGATO,
+                           &before, &commit, &late);
         printf("  (inst src=%d Legato: ok=%d before %.4f 213ms %.4f late %.4f)\n",
                srcs[si], ok, (double)before, (double)commit, (double)late);
         CHECK(ok);
@@ -1379,24 +1391,63 @@ static void h21_instance_checks(void)
         }
 
         /* Glide 0: wie Off (sofort, kein 22-ms-Minimum). */
-        ok = h21_inst_case(srcs[si], 0.0f, 2, &before, &commit, &late);
+        ok = h21_inst_case(srcs[si], 0.0f, PL_PORTAMENTO_ALWAYS,
+                           &before, &commit, &late);
         CHECK(ok);
         if (ok)
             CHECK(fabs((double)commit - (double)late) < 0.005);
     }
 }
 
+/* WP-100c: stufenloses Legato-Fenster - 32 ms Pause glidet bei 50 ms,
+ * 107 ms Pause snappt. */
+static void h21_custom_window_case(int chord)
+{
+    PL_HarmonyConfig cfg;
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    double oldTarget, newTarget, atCommit;
+    int i;
+
+    h21_make_cfg(&cfg, chord, 500.0f, 50);
+    pl_harmony_init(&st);
+    h21_settle(&st, &cfg, 60.0f, &r);
+    oldTarget = h21_out(&r, 60.0f);
+    for (i = 0; i < 12; ++i)            /* ~32 ms < 50 ms */
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, 2.67f, 0, &r);
+    if (!h21_until_commit(&st, &cfg, 67.0f, &r)) {
+        CHECK(0);
+        return;
+    }
+    atCommit = h21_out(&r, 67.0f);
+    CHECK(fabs(atCommit - oldTarget) < 0.5);   /* 32 ms < 50 -> glide */
+
+    h21_make_cfg(&cfg, chord, 500.0f, 50);
+    pl_harmony_init(&st);
+    h21_settle(&st, &cfg, 60.0f, &r);
+    for (i = 0; i < 40; ++i)            /* ~107 ms > 50 ms */
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, 2.67f, 0, &r);
+    if (!h21_until_commit(&st, &cfg, 67.0f, &r)) {
+        CHECK(0);
+        return;
+    }
+    newTarget = (double)r.targetMidi[0];
+    atCommit = h21_out(&r, 67.0f);
+    CHECK(fabs(atCommit - newTarget) < 0.001); /* > 50 ms -> Snap */
+}
+
 static void test_h21_wp92b_harmony_portamento(void)
 {
     int chord;
 
-    printf("H21 - WP-92b: Glide 0 snappt, Portamento in Scale/Chord\n");
+    printf("H21 - WP-92b/WP-100c: Glide 0 snappt, Portamento in Scale/Chord\n");
     for (chord = 0; chord < 2; ++chord) {
-        h21_snap_case(chord, 0.0f, 2);      /* Glide 0 + Always */
-        h21_snap_case(chord, 500.0f, 0);    /* Off ignoriert Glide 500 */
+        h21_snap_case(chord, 0.0f, PL_PORTAMENTO_ALWAYS);  /* Glide 0 + Always */
+        h21_snap_case(chord, 500.0f, PL_PORTAMENTO_OFF);   /* Off ignoriert Glide */
         h21_glide_case(chord, 0);           /* Legato, durchgehend */
         h21_glide_case(chord, 1);           /* Legato, 267-ms-Pause -> Snap */
         h21_always_case(chord);             /* Always, 500-ms-Pause -> Glide */
+        h21_custom_window_case(chord);      /* 50-ms-Fenster: 32 ms/107 ms */
     }
     h21_instance_checks();
 }
@@ -1415,7 +1466,7 @@ static void h22_make_cfg(PL_HarmonyConfig* cfg, float snap)
     cfg->voicing = PL_HVOICE_GOSPEL_SATB;
     cfg->snapPct = snap;
     cfg->glideMs = 60.0f;
-    cfg->portamentoMode = 1;                         /* Legato */
+    cfg->portamentoMode = PL_PORTAMENTO_LEGATO;      /* Legato */
     cfg->maxVoices = PL_MAX_VOICES;
 }
 

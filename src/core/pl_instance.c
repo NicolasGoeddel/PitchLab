@@ -684,9 +684,11 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
         break;
 
     case PL_PARAM_PORTAMENTO_MODE:
+        /* WP-100c: floorf, NICHT truncate: PL_PORTAMENTO_OFF ist -1, und
+         * (int)(-1.0f + 0.5f) wuerde zu 0 (Overlap) abgeschnitten. */
         if (s->polySwap != NULL)
             pl_poly_swap_set_portamento_mode(s->polySwap,
-                                             (int)(value + 0.5f));
+                                             (int)floorf(value + 0.5f));
         break;
 
     case PL_PARAM_MAX_VOICES:
@@ -2961,9 +2963,10 @@ int pl_instance_process(PL_Instance* s,
             hcfg.pullSec = pullSec;
             hcfg.avoidLead = avoidLead;
             hcfg.glideMs = bget(s, PL_PARAM_GLIDE_MS);
-            /* WP-92b: Portamento gilt auch fuer Scale/MIDI Chord. */
+            /* WP-92b/WP-100c: Portamento gilt auch fuer Scale/MIDI Chord.
+             * floorf wegen negativem Off-Wert (-1). */
             hcfg.portamentoMode =
-                (int)(bget(s, PL_PARAM_PORTAMENTO_MODE) + 0.5f);
+                (int)floorf(bget(s, PL_PARAM_PORTAMENTO_MODE) + 0.5f);
             hcfg.motionPct = motionPct;
             hcfg.maxVoices = maxVoices;
             pl_harmony_resolve_ex(&s->harmonyState, inputMidiF, &hcfg,
@@ -3015,7 +3018,11 @@ int pl_instance_process(PL_Instance* s,
             chordHeldNow = chordInfo.held;
         } else {
             /* Kein aktiver/gehaltener Akkord: Rollen klickfrei freigeben.
-             * Der Dry-Pfad laeuft ueber den normalen Poly-Block weiter. */
+             * Der Dry-Pfad laeuft ueber den normalen Poly-Block weiter.
+             * WP-100c: Die Akkord-Pause zaehlt wie eine Stimmpause - nach
+             * Ueberschreiten des Legato-Fensters snappt der naechste Akkord. */
+            pl_harmony_notify_chord_gap(&s->harmonyState, dtMs,
+                (int)floorf(bget(s, PL_PARAM_PORTAMENTO_MODE) + 0.5f));
             if (s->harmonyHeld) {
                 pl_poly_swap_clear_harmony_voices(s->polySwap);
                 s->harmonyHeld = 0;
@@ -3121,9 +3128,10 @@ int pl_instance_process(PL_Instance* s,
         hcfg.pullSec = pullSec;
         hcfg.avoidLead = avoidLead;
         hcfg.glideMs = bget(s, PL_PARAM_GLIDE_MS);
-        /* WP-92b: Portamento gilt auch fuer Scale/MIDI Chord. */
+        /* WP-92b/WP-100c: Portamento gilt auch fuer Scale/MIDI Chord.
+         * floorf wegen negativem Off-Wert (-1). */
         hcfg.portamentoMode =
-            (int)(bget(s, PL_PARAM_PORTAMENTO_MODE) + 0.5f);
+            (int)floorf(bget(s, PL_PARAM_PORTAMENTO_MODE) + 0.5f);
         hcfg.motionPct = motionPct;
         hcfg.maxVoices = maxVoices;
         pl_harmony_resolve_ex(&s->harmonyState, inputMidiF, &hcfg, dtMs,

@@ -88,6 +88,13 @@ namespace
         else if (id == "bendRange" || id == "pitchWheelRange")
             attrs = attrs.withStringFromValueFunction([](int v, int) {
                 return juce::String(v) + " st"; });
+        else if (id == "portamentoMode")
+            attrs = attrs.withStringFromValueFunction([](int v, int) {
+                if (v <= -1) return juce::String("Off");
+                if (v == 0)  return juce::String("Overlap (0 ms)");
+                if (v <= 500) return juce::String("Legato ") + juce::String(v)
+                                     + " ms";
+                return juce::String("Always"); });
         return attrs;
     }
 

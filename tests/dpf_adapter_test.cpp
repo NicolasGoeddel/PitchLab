@@ -169,6 +169,20 @@ void testDpf1Parameters()
                      < 1.0e-4f,
           "DPF stackSlot1/stackSlot8/stackFill Roundtrip");
 
+    /* WP-100c: Portamento ist ein stetiger Integer-Parameter -1..501. */
+    {
+        Parameter p;
+        plugin.testInitParameter(PL_PARAM_PORTAMENTO_MODE, p);
+        check(near(p.ranges.min, -1.0f) && near(p.ranges.max, 501.0f)
+                  && near(p.ranges.def, -1.0f)
+                  && (p.hints & kParameterIsInteger) != 0,
+              "DPF portamentoMode int -1..501, default -1");
+        plugin.testSetParameter(PL_PARAM_PORTAMENTO_MODE, 75.0f);
+        check(std::fabs(plugin.testGetParameter(PL_PARAM_PORTAMENTO_MODE)
+                        - 75.0f) < 1.0e-4f,
+              "DPF portamentoMode 75 ms Roundtrip");
+    }
+
     check(std::strcmp(static_cast<const char*>(plugin.testGetState("phaseLockMode")), "1") == 0,
           "State phaseLockMode default '1'");
     check(std::strcmp(static_cast<const char*>(plugin.testGetState("schemaVersion")), "1") == 0,
