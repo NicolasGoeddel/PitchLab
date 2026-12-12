@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-12 · **Branch:** `main` (nach Merge von `WP-101b`) · **Version:** `0.12.0`
+**Stand:** 2026-12-12 · **Branch:** `main` (nach Merge von `WP-102`) · **Version:** `0.12.0`
 
 Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und lokalem Merge eines Features nach `main` wird diese Datei aktualisiert: Erledigtes fliegt raus, offene Nebenbefunde, Trade-offs und Backlog-Punkte außerhalb des Features kommen hierher.
 
@@ -15,6 +15,11 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
 ---
 
 ## 2. Offene Nebenbefunde & bewusste Trade-offs aus abgeschlossenen Paketen
+
+### WP-102 (`pl_chord_detect` / `pl_harmony` / `pl_instance`, Stabiler Chor-Harmonizer: MIDI-Debouncing + Overlap-Filter, Vibrato-fester Lead-Anker & Bitmask-DP Voice-Leading)
+- **Erledigt:** Zeitstempel-basierter MIDI-Chord-Debouncer (`SETTLING 28 ms`, `MAX_WAIT 45 ms`, `RELEASE_HOLD 40 ms` Staccato-Brücke bei `Chord Hold = Off`, `OVERLAP_FRESH 65 ms`, `OVERLAP_CONFIRM 150 ms` inkl. `Fmaj7`-Nachzug und stillem `explicitBass`-Flag für Slash/Tiefbass ≥ 12 HT); Vibrato-/Schiefgesang-fester Lead-Anker (`100 ms` Vibrato-Filter + `±0,70 HT` Totband + `40/65 ms` Sprung-Schnellpfad + `6 s` `lead_ema`, **0 Sprünge** bis `+45 ct ±65 ct` / `±80 ct` in `MIDI Chord` & `Scale`); ereignisgesteuerter Bitmask-DP Voice-Leading-Solver auf PitchLabs Stimmfächern (`G1..D3`..`C4..F6`) mit weichem Unisono, stufenlosem `Choir Motion` (`0/50/100 %`), Bass-Gegenbewegung, Doppel-Bass-Oktavspreizung (8/12 Tonarten `12 HT`, 4/12 Unisono) und `Chord Hold = Off`-Wiedereinstieg auf unverändertem Gesangston (`C1–C11`, `H1–H28` inkl. 0 RT-Guard-Verstöße, `dpf_adapter`/`dpf_presets`/`dpf_viz` 3/3 PASS; Nutzer-Praxistest bestätigt). **0 neue Parameter** (82), **0 ms Zusatzlatenz**, alle Baselines unverändert.
+- **Bewusster Trade-off (`pl_chord_detect.c`):** Die großzügigen Debounce-Konstanten (`28 ms` Settle / `45 ms` Max-Wait / `40 ms` Release-Hold) priorisieren hohe Spiel-Ruhe und Staccato-Brücken gegenüber minimaler Umschaltzeit; bei Bedarf lassen sie sich später zentral in `src/core/pl_chord_detect.c` verkleinern.
+- **Lokale Artefakte:** `tmp/wp102_harmony_*` liegen gitignoriert in `tmp/` und können jederzeit gelöscht werden.
 
 ### WP-101 (inkl. WP-101b, `pl_lpc` / `sparta_pitch_shift` / `pl_voice_pool` / `pl_poly_engine` / `DpfVizStage` / `PitchLabDpfUI`, Formant Depth & Shift, Live-Analyzer & MIDI-Poly-Onset-Anti-Click)
 - **Erledigt:** Hyperbolische LPC-Kennlinie `pl_lpc_mix_curve(t)` (`α = 0,025`, MAE 3,6–4,4 % statt 43 % linear, Glättung im Regler-Raum `t`, exakte Endpunkte `0,0`/`1,0`) + `pl_lpc_reset()`-Fix (erhält `formantMix` über Resets/Preset-Loads); Phase-Vocoder-Anbindung für `Formant Depth` (dB-linear `ref·(env/ref)^mix`, `Preserve` & `Flatten`) und `Formant Shift` (`fEnd^(1 − ratio)·formantScale` in `gFormantWarpedEnv`, `Preserve`, `100/100` bit-identisch); Live-Analyzer mit grauer Quelle (`Src-k64`/`Cepstrum`), violetter Wirk-Kurve (`Target`/`NN-k64`) und halbtransparentem Multi-Voice-Formant-Korridor (`0 %` Audio-CPU, `0` neue Atomics); UI-Label `"Formant Depth"` + Ausgrauung von `"Formant Shift"` bei `Flatten`; **WP-101b:** Live-Signal-gegatete `4 ms` Halbkosinus-Eingangsblende (`PL_VOICE_IN_FADE_MS = 4.0f`, `prevFramePeak > 1e-4f`, `0 ms` Extra-Latenz, alle 5 Motoren, Kaltstart/Sample-0-Impulse bit-identisch) + fehlender `sparta_pitchShift_reset()` in `voice_reset_dsp_state()` (`FastRetrig` `4,94× → 1,08×`, `Steal` `2,26× → 0,94×`, `poly` P4 `0,3522 < 0,5`; `FDS1–FDS6`, `MO1–MO5`, `dpf_viz V1–V5` PASS; Nutzer-Praxistest bestätigt).
@@ -64,23 +69,20 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
 
 ## 3. Offene Backlog-Kandidaten (nächste mögliche Pakete)
 
-**Vereinbarte Reihenfolge (Nutzer, 2026-12-12):** Als Nächstes **Punkt 1 (Gezieltes Architektur- & Code-Refactoring)**; zudem neu vorgemerkt: **Punkt 2 (Echtzeit-Harmonisierungsalgorithmus / Choir-Voicing & Choir Motion)**. Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6):
+**Vereinbarte Reihenfolge (Nutzer, 2026-12-12):** Als Nächstes **Punkt 1 (Gezieltes Architektur- & Code-Refactoring)**. Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6):
 
 1. **Gezieltes Architektur- & Code-Refactoring (`⬜`, Aufwand M pro Teilpaket, klangneutral, nächster geplanter Schritt):** Keine Grundsatz-Neuschreibung, sondern zwei kleine, test- und golden-abgesicherte Aufräum-Pakete:
    - *DSP-Entschlackung (`src/dsp/pl_poly_engine.c`, `src/dsp/pl_lpc.c`, `src/core/pl_instance.c`):* Vierfach duplizierten LPC-Vorlauf-/Blend-Code in `pl_poly_engine.c` (~4.190 Zeilen) in gemeinsame Helfer bündeln, tote Alt-Pfade entfernen, zentrale DSP-Konstanten/Schutzschichten gebündelt dokumentieren und die vorbestehenden Test-Altlasten (`psync_mod`, `psola_shift`, `psola_mix`, `package_e`, `package_d` D9-WSOLA) sauber aufklären.
    - *UI-Aufteilung (`hosts/dpf/PitchLabDpfUI.cpp`, ~5.490 Zeilen):* Rein strukturell pro Tab/Deck (`Engine`, `Formant & Beatbox`, `Harmony`, `Humanize`, `Voices & Mix`, `MIDI & Expr`, `Detection`, Signal-Kette) in übersichtliche Teil-Dateien zerlegen (0 Verhaltensänderung).
-2. **Echtzeit-Harmonisierungsalgorithmus / Choir-Voicing & `Choir Motion` überarbeiten (`⬜`, Aufwand M, Nutzer-Fund 2026-12-12, noch nicht in `ROADMAP.md`):**
-   - *Befund (`src/core/pl_harmony.c` `resolve_choir_targets`):* Extreme Kollisions-Strafen (`+40` für gleiches MIDI-Unisono zwischen Stimmfächern wie Alt/Sopran, `+20` für doppelte Tonklasse in Oberstimmen) blockieren die Stimmführung so stark, dass `Choir Motion` kaum Wirkung zeigt und Stimmen beim Wegfallen einer Sperre plötzlich um Quinten oder Oktaven springen (z. B. Sopran-Oktav-Jojo bei Legato-Einzeltönen im `MIDI Chord`-Modus mit `Gospel SATB`).
-   - *Ziel:* Musikalische, weichere Voice-Leading-Gewichtung (kontrolliertes Unisono zwischen benachbarten Registern erlauben wie in echten Chören, spürbare & kontinuierliche `Choir Motion`-Wirkung, keine überraschenden Oktav-Abstürze bei 1–2-Tasten-Legato-Übergängen).
-3. **Sidechain Formant Transfer / „Digital Talkbox“ (`⬜`, Aufwand M–L, profitiert direkt von WP-101, noch nicht in `ROADMAP.md`):**
+2. **Sidechain Formant Transfer / „Digital Talkbox“ (`⬜`, Aufwand M–L, profitiert direkt von WP-101, noch nicht in `ROADMAP.md`):**
    - **Pitch-** und **Formant-Übernahme** von `Input 2` (Sidechain) getrennt an-/abschaltbar machen.
    - *Prinzip (Source-Filter):* Hauptsignal (`Input 1`, z. B. verzerrte E-Gitarre oder Synth) per `Flatten` spektral glätten und mit der live aus `Input 2` (Gesang/Sprache) geschätzten LPC-/Cepstrum-Formanthülle filtern → Talkbox-/Vocoder-Effekt; `Formant Depth` regelt die Intensität.
    - *Wichtige Leitplanken:* Bandbreiten-/Pol-Schutz und Pegel-Normierung gegen Resonanzspitzen bei komprimierten Gitarren.
-4. **Audio-Freeze / Spielbarer Vocal-Synth (`⬜`, Aufwand L):** Vokal/Ton einfrieren und unabhängig vom Live-Input per MIDI (inkl. Polyphonie) spielen (Zeitdomäne: Ringpuffer/Ping-Pong; Frequenzdomäne: Frame-Pool + HF-Phasenrandomisierung). *Vorab klären:* Trigger-Workflow (UI-Toggle, Sustain-Pedal/CC64) und Dry-Signal-Verhalten.
-5. **Separater Beatbox-Ausgang / Aux-Bus (`⬜`, Aufwand M):** Eigener Stereo-Ausgang nur für das per Beatbox-Bypass abgetrennte Signal (Vorstufe oder Teil von `WP-83`).
-6. **Piano-Roll Vertikal-Zoom / diskrete Oktav-Stufen (`⬜`, Aufwand S):** Zoom-Steuerung im `Pitch & Piano`-Tab (`DpfVizStage`), damit Gesang und Pfeifen bis C8 auf einen Blick sichtbar sind.
-7. **UI-Vereinfachung / „Perform vs. Lab“-Ansicht (`⬜`, Aufwand M, Nutzer-Notiz 2026-12-12):** Mit 82 Parametern wächst die Komplexität der Oberfläche; perspektivisch (ggf. mit externem Feedback nach Open-Source-Release) eine schlanke Perform-Ansicht (~10–15 Hauptregler) neben der vollen Labor-Ansicht prüfen.
-8. **Weitere geplante `ROADMAP`-Pakete:**
+3. **Audio-Freeze / Spielbarer Vocal-Synth (`⬜`, Aufwand L):** Vokal/Ton einfrieren und unabhängig vom Live-Input per MIDI (inkl. Polyphonie) spielen (Zeitdomäne: Ringpuffer/Ping-Pong; Frequenzdomäne: Frame-Pool + HF-Phasenrandomisierung). *Vorab klären:* Trigger-Workflow (UI-Toggle, Sustain-Pedal/CC64) und Dry-Signal-Verhalten.
+4. **Separater Beatbox-Ausgang / Aux-Bus (`⬜`, Aufwand M):** Eigener Stereo-Ausgang nur für das per Beatbox-Bypass abgetrennte Signal (Vorstufe oder Teil von `WP-83`).
+5. **Piano-Roll Vertikal-Zoom / diskrete Oktav-Stufen (`⬜`, Aufwand S):** Zoom-Steuerung im `Pitch & Piano`-Tab (`DpfVizStage`), damit Gesang und Pfeifen bis C8 auf einen Blick sichtbar sind.
+6. **UI-Vereinfachung / „Perform vs. Lab“-Ansicht (`⬜`, Aufwand M, Nutzer-Notiz 2026-12-12):** Mit 82 Parametern wächst die Komplexität der Oberfläche; perspektivisch (ggf. mit externem Feedback nach Open-Source-Release) eine schlanke Perform-Ansicht (~10–15 Hauptregler) neben der vollen Labor-Ansicht prüfen.
+7. **Weitere geplante `ROADMAP`-Pakete:**
    - `WP-83` Multi-Out pro Stimme (`⬜`)
    - `WP-84` Sidechain-Anchored MIDI Chords (`⬜`)
    - `WP-87` MPE-Unterstützung (`⬜`)
@@ -88,9 +90,9 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
    - `WP-75` Neural Formant Mapping (`🚧`, 48-kHz-Durchstich hinter Build-Flag `PL_ENABLE_FORMANT_NN`)
    - `WP-76` Neural Transient Trigger (`⬜`)
    - `WP-80` Cleanup und Namenskonventionen (`⬜`)
-9. **Cross-Platform-Portierung & GitHub-Actions-Release-Pipeline (`⬜`):** DPF-OpenGL-Einbindung ohne Linux-`<GL/gl.h>`, Windows/macOS-Kompatibilität und automatisierte Builds.
-10. **Formant-Test-Metrik (`P2 −12 HT`) härten (`⬜`):** Siehe `ROADMAP.md` § 6 (Median-/Stabilitätskriterium statt Einzelwert).
-11. **JUCE-Altlasten komplett ausbauen (`⬜`, Aufwand M–L):** JUCE wird für PitchLab nicht mehr gepflegt; `third_party/JUCE`, `src/PluginProcessor.*`, `src/gui/*`, `tests/vst3_param_probe*`, CMake-/Makefile-/CI-JUCE-Pfade sauber entfernen und `README.md`/`STATUS.md`/`ROADMAP.md` auf reinen DPF-+Core-Stand umstellen.
+8. **Cross-Platform-Portierung & GitHub-Actions-Release-Pipeline (`⬜`):** DPF-OpenGL-Einbindung ohne Linux-`<GL/gl.h>`, Windows/macOS-Kompatibilität und automatisierte Builds.
+9. **Formant-Test-Metrik (`P2 −12 HT`) härten (`⬜`):** Siehe `ROADMAP.md` § 6 (Median-/Stabilitätskriterium statt Einzelwert).
+10. **JUCE-Altlasten komplett ausbauen (`⬜`, Aufwand M–L):** JUCE wird für PitchLab nicht mehr gepflegt; `third_party/JUCE`, `src/PluginProcessor.*`, `src/gui/*`, `tests/vst3_param_probe*`, CMake-/Makefile-/CI-JUCE-Pfade sauber entfernen und `README.md`/`STATUS.md`/`ROADMAP.md` auf reinen DPF-+Core-Stand umstellen.
 
 ---
 
