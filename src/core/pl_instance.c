@@ -2958,6 +2958,9 @@ int pl_instance_process(PL_Instance* s,
             hcfg.bassPc = chordInfo.bassPc;
             hcfg.isChordGrid = 1;
             hcfg.voicing = (PL_HarmonyVoicing)voicing;
+            /* WP-102: Qualitaet und expliziter Bass fuer das DP-Voice-Leading. */
+            hcfg.chordQuality = (int)chordInfo.quality;
+            hcfg.explicitBass = chordInfo.explicitBass;
             memcpy(hcfg.customSlots, slots, sizeof(slots));
             hcfg.snapPct = snapPct;
             hcfg.pullSec = pullSec;

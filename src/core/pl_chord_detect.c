@@ -9,11 +9,12 @@
 #include <string.h>
 
 #define PL_CB(k) ((uint16_t)(1u << (k)))
-#define PL_COLLECT_WINDOW_MS 20.0f
-#define PL_STAGGER_SETTLE_MS 10.0f
-/* WP-82b: waehrend eines Akkordwechsels darf ein 1- oder 2-Noten-Fragment
- * den bereits stehenden Akkord erst nach dieser laengeren Frist ersetzen. */
-#define PL_PARTIAL_TRANSITION_MS 45.0f
+/* WP-102: grosszuegige, vom Nutzer freigegebene Entprellzeiten. */
+#define PL_CHORD_SETTLE_MS          28.0  /* Ruhe nach dem letzten Event */
+#define PL_CHORD_MAX_WAIT_MS        45.0  /* harte Obergrenze ab Burst-Start */
+#define PL_CHORD_RELEASE_HOLD_MS    40.0  /* Staccato-Bruecke bei Hold = Off */
+#define PL_OVERLAP_FRESH_WINDOW_MS  65.0  /* Frisch-Fenster relativ zu tNewest */
+#define PL_OVERLAP_CONFIRM_MS      150.0  /* Recheck fuer bewusst gehaltene Altnoten */
 
 typedef struct {
     PL_ChordQuality quality;
@@ -144,24 +145,143 @@ static void detect_quality(uint16_t mask, int bassPc,
     }
 }
 
-static int active_count(const PL_ChordDetect* cd, uint16_t* maskOut,
-                        int* lowestOut)
+/* WP-102: Abstand zweier Pitch-Classes in Halbtoenen (0..6). */
+static int pc_dist(int a, int b)
 {
-    int n, count = 0;
+    int d = wrap_pc(a) - wrap_pc(b);
+    if (d < 0) d = -d;
+    if (d > 6) d = 12 - d;
+    return d;
+}
+
+/* WP-102: Startet/verlaengert das Settling-Fenster. */
+static void begin_settling(PL_ChordDetect* cd)
+{
+    if (cd->state != PL_CHORD_STATE_SETTLING)
+        cd->burstStartMs = cd->nowMs;
+    cd->state = PL_CHORD_STATE_SETTLING;
+    cd->settleDeadlineMs = cd->nowMs + PL_CHORD_SETTLE_MS;
+    if (cd->settleDeadlineMs > cd->burstStartMs + PL_CHORD_MAX_WAIT_MS)
+        cd->settleDeadlineMs = cd->burstStartMs + PL_CHORD_MAX_WAIT_MS;
+    cd->releaseDeadlineMs = -1.0;
+    cd->pending = 1;
+}
+
+static void clear_committed(PL_ChordDetect* cd)
+{
+    cd->committed.valid = 0;
+    cd->committed.held = 0;
+    cd->committed.pcMask = 0;
+    cd->committed.rootPc = -1;
+    cd->committed.bassPc = -1;
+    cd->committed.quality = PL_CHORD_NONE;
+    cd->committed.explicitBass = 0;
+}
+
+/*
+ * WP-102: Ermittelt aus den aktiven Tasten den (ggf. gefilterten) Akkord und
+ * committed ihn. `runOverlapFilter` unterdrueckt Ueberlapp-Altnoten des
+ * vorigen Akkords, damit ein gestaffelter Wechsel nicht als Mischcluster
+ * kleben bleibt.
+ */
+static void commit_chord(PL_ChordDetect* cd, int runOverlapFilter)
+{
+    uint8_t fresh[128];
     uint16_t mask = 0;
-    int lowest = -1;
+    int lowest = -1, secondLowest = -1;
+    int n, freshCount = 0, oldCount = 0, anySuppressed = 0;
+    int root = -1;
+    int bassPc;
+    PL_ChordQuality q = PL_CHORD_NONE;
+    double tNewest = -1.0;
 
     for (n = 0; n < 128; ++n) {
-        if (cd->keyDown[n] || cd->sustained[n]) {
-            ++count;
-            mask |= PL_CB(wrap_pc(n));
-            if (lowest < 0)
-                lowest = n;
-        }
+        fresh[n] = 0;
+        if ((cd->keyDown[n] || cd->sustained[n])
+            && cd->pressMs[n] > tNewest)
+            tNewest = cd->pressMs[n];
     }
-    if (maskOut != NULL) *maskOut = mask;
-    if (lowestOut != NULL) *lowestOut = lowest;
-    return count;
+
+    if (runOverlapFilter && tNewest >= 0.0) {
+        int old[128];
+        for (n = 0; n < 128; ++n) {
+            old[n] = 0;
+            if (!(cd->keyDown[n] || cd->sustained[n]))
+                continue;
+            if (tNewest - cd->pressMs[n] <= PL_OVERLAP_FRESH_WINDOW_MS) {
+                fresh[n] = 1;
+                ++freshCount;
+            } else if (cd->inPrevCommitted[n]) {
+                old[n] = 1;
+                ++oldCount;
+            }
+        }
+        if (oldCount > 0 && freshCount >= 3) {
+            /* Fall A: klarer neuer Akkord (>= 3 frische Toene). */
+            for (n = 0; n < 128; ++n)
+                if (old[n]) { cd->suppressedOld[n] = 1; ++anySuppressed; }
+        } else if (oldCount > 0 && freshCount == 2) {
+            /* Fall B: nur die kleine Sekunde zur frischen Quinte/None
+             * unterdruecken, gemeinsame Toene (Terz/None) bleiben. */
+            for (n = 0; n < 128; ++n) {
+                int f, collision = 0;
+                if (!old[n])
+                    continue;
+                for (f = 0; f < 128; ++f)
+                    if (fresh[f] && pc_dist(n, f) == 1)
+                        collision = 1;
+                if (collision) {
+                    cd->suppressedOld[n] = 1;
+                    ++anySuppressed;
+                }
+            }
+        }
+        cd->overlapRecheckMs = anySuppressed
+            ? (tNewest + PL_OVERLAP_CONFIRM_MS) : -1.0;
+    }
+
+    for (n = 0; n < 128; ++n) {
+        if (!(cd->keyDown[n] || cd->sustained[n]))
+            continue;
+        if (cd->suppressedOld[n])
+            continue;
+        mask |= PL_CB(wrap_pc(n));
+        if (lowest < 0)
+            lowest = n;
+        else if (n > lowest && secondLowest < 0)
+            secondLowest = n;
+    }
+
+    if (mask == 0) {
+        /* Alle Toene unterdrueckt (Sonderfall): alten Akkord stehen lassen. */
+        cd->state = PL_CHORD_STATE_COMMITTED;
+        cd->pending = 0;
+        return;
+    }
+
+    bassPc = wrap_pc(lowest);
+    detect_quality(mask, bassPc, &root, &q);
+
+    memset(cd->inPrevCommitted, 0, sizeof(cd->inPrevCommitted));
+    for (n = 0; n < 128; ++n) {
+        if (!(cd->keyDown[n] || cd->sustained[n]))
+            continue;
+        if (cd->suppressedOld[n])
+            continue;
+        cd->inPrevCommitted[n] = 1;
+    }
+
+    cd->committed.valid = 1;
+    cd->committed.held = 0;
+    cd->committed.rootPc = root;
+    cd->committed.bassPc = bassPc;
+    cd->committed.quality = q;
+    cd->committed.pcMask = mask;
+    cd->committed.explicitBass =
+        (bassPc != root)
+        || (secondLowest >= 0 && (secondLowest - lowest) >= 12);
+    cd->state = PL_CHORD_STATE_COMMITTED;
+    cd->pending = 0;
 }
 
 void pl_chord_detect_init(PL_ChordDetect* cd)
@@ -172,6 +292,11 @@ void pl_chord_detect_init(PL_ChordDetect* cd)
     cd->committed.rootPc = -1;
     cd->committed.bassPc = -1;
     cd->committed.quality = PL_CHORD_NONE;
+    cd->state = PL_CHORD_STATE_IDLE;
+    cd->burstStartMs = -1.0;
+    cd->settleDeadlineMs = -1.0;
+    cd->releaseDeadlineMs = -1.0;
+    cd->overlapRecheckMs = -1.0;
 }
 
 void pl_chord_detect_reset(PL_ChordDetect* cd)
@@ -193,10 +318,18 @@ void pl_chord_detect_reset_keep_held(PL_ChordDetect* cd, int holdEnabled)
     saved = cd->committed;
     memset(cd->keyDown, 0, sizeof(cd->keyDown));
     memset(cd->sustained, 0, sizeof(cd->sustained));
+    memset(cd->inPrevCommitted, 0, sizeof(cd->inPrevCommitted));
+    memset(cd->suppressedOld, 0, sizeof(cd->suppressedOld));
+    memset(cd->pressMs, 0, sizeof(cd->pressMs));
     cd->sustainPedal = 0;
     cd->pending = 0;
     cd->collectMs = 0.0f;
     cd->sinceLastNoteMs = 0.0f;
+    cd->dirtyRelease = 0;
+    cd->overlapRecheckMs = -1.0;
+    cd->releaseDeadlineMs = -1.0;
+    cd->settleDeadlineMs = -1.0;
+    cd->state = PL_CHORD_STATE_COMMITTED;
     cd->committed = saved;
     cd->committed.held = 1;
 }
@@ -205,14 +338,12 @@ void pl_chord_detect_note_on(PL_ChordDetect* cd, int note)
 {
     if (cd == NULL || note < 0 || note > 127)
         return;
-    if (!cd->pending) {
-        /* Neues Sammelfenster ab der ersten Note des Akkords. */
-        cd->collectMs = 0.0f;
-        cd->pending = 1;
-    }
     cd->keyDown[note] = 1;
     cd->sustained[note] = 0;
-    cd->sinceLastNoteMs = 0.0f;
+    cd->suppressedOld[note] = 0;
+    cd->pressMs[note] = cd->nowMs;
+    cd->dirtyRelease = 0;
+    begin_settling(cd);
 }
 
 void pl_chord_detect_note_off(PL_ChordDetect* cd, int note)
@@ -220,16 +351,18 @@ void pl_chord_detect_note_off(PL_ChordDetect* cd, int note)
     if (cd == NULL || note < 0 || note > 127)
         return;
     cd->keyDown[note] = 0;
-    if (cd->sustainPedal)
+    if (cd->sustainPedal) {
         cd->sustained[note] = 1;
-    else
-        cd->sustained[note] = 0;
-    /* WP-82b: Beim Wechsel die alte Taste erst loesen, dann den neuen Akkord
-     * greifen. Solange gesammelt wird, wartet die Erkennung nach jedem
-     * Note-Off erneut die Stagger-Settle-Zeit ab, statt einen Ueberlapp
-     * aus altem und neuem Akkord zu committen. */
-    if (cd->pending)
-        cd->sinceLastNoteMs = 0.0f;
+        return;
+    }
+    cd->sustained[note] = 0;
+    /* Zero-Jitter: ein bereits unterdrueckter Ueberlapp-Ton loest keine neue
+     * Sammelphase aus. */
+    if (cd->suppressedOld[note]) {
+        cd->suppressedOld[note] = 0;
+        return;
+    }
+    cd->dirtyRelease = 1;
 }
 
 void pl_chord_detect_sustain(PL_ChordDetect* cd, int down)
@@ -241,17 +374,13 @@ void pl_chord_detect_sustain(PL_ChordDetect* cd, int down)
     if (!cd->sustainPedal) {
         for (n = 0; n < 128; ++n)
             cd->sustained[n] = 0;
+        cd->dirtyRelease = 1;
     }
 }
 
 void pl_chord_detect_tick(PL_ChordDetect* cd, float dtMs, int holdEnabled,
                           PL_ChordInfo* out)
 {
-    uint16_t mask = 0;
-    int lowest = -1;
-    int count;
-    int bassPc = -1;
-
     if (out == NULL)
         return;
     if (cd == NULL) {
@@ -265,67 +394,82 @@ void pl_chord_detect_tick(PL_ChordDetect* cd, float dtMs, int holdEnabled,
     if (!(dtMs > 0.0f) || dtMs > 1000.0f)
         dtMs = 0.0f;
 
-    count = active_count(cd, &mask, &lowest);
-    if (lowest >= 0)
-        bassPc = wrap_pc(lowest);
-
-    if (count > 0) {
-        if (!cd->pending && cd->committed.valid
-            && cd->committed.pcMask != mask) {
-            /* WP-82b: Hebt der Spieler beim Akkordwechsel nur Finger
-             * (`mask` ist echte Teilmenge des stehenden Akkords), bleibt der
-             * committete Akkord stehen. Erst ein Note-On startet die neue
-             * Sammlung; so entstehen keine 1-/2-Noten-Zwischenakkorde. */
-            const int onlyLifting =
-                (holdEnabled != 0)
-                && ((mask & (uint16_t)(~cd->committed.pcMask)) == 0);
-            if (!onlyLifting) {
-                /* Teilweises Loslassen/Neu-Greifen ohne Note-On: neu sammeln,
-                 * damit kein veralteter Akkord stehen bleibt. */
-                cd->pending = 1;
-                cd->collectMs = 0.0f;
-                cd->sinceLastNoteMs = 0.0f;
-            }
+    /* 1) Anstehende Release-Auswertung mit dem LIVE-holdEnabled. */
+    if (cd->dirtyRelease) {
+        int n, count = 0, anyNew = 0;
+        uint16_t mask = 0;
+        cd->dirtyRelease = 0;
+        for (n = 0; n < 128; ++n) {
+            if (!(cd->keyDown[n] || cd->sustained[n]))
+                continue;
+            if (cd->suppressedOld[n])
+                continue;
+            ++count;
+            mask |= PL_CB(wrap_pc(n));
+            if (!cd->inPrevCommitted[n])
+                anyNew = 1;
         }
-
-        if (cd->pending) {
-            const int partial = cd->committed.valid && pc_count(mask) < 3;
-            const float windowMs = partial ? PL_PARTIAL_TRANSITION_MS
-                                           : PL_COLLECT_WINDOW_MS;
-            cd->collectMs += dtMs;
-            cd->sinceLastNoteMs += dtMs;
-            if (cd->collectMs >= windowMs
-                || (pc_count(mask) >= 3
-                    && cd->sinceLastNoteMs >= PL_STAGGER_SETTLE_MS)) {
-                int root = -1;
-                PL_ChordQuality q = PL_CHORD_NONE;
-                detect_quality(mask, bassPc, &root, &q);
-                cd->committed.valid = 1;
-                cd->committed.held = 0;
-                cd->committed.rootPc = root;
-                cd->committed.bassPc = bassPc;
-                cd->committed.quality = q;
-                cd->committed.pcMask = mask;
+        if (count == 0) {
+            if (holdEnabled && cd->committed.valid) {
+                cd->state = PL_CHORD_STATE_COMMITTED;
+                cd->committed.held = 1;
                 cd->pending = 0;
-                cd->collectMs = 0.0f;
+                cd->overlapRecheckMs = -1.0;
+            } else if (cd->committed.valid) {
+                cd->state = PL_CHORD_STATE_RELEASE_HOLD;
+                cd->releaseDeadlineMs = cd->nowMs + PL_CHORD_RELEASE_HOLD_MS;
+                cd->pending = 0;
+                cd->overlapRecheckMs = -1.0;
+            } else {
+                cd->state = PL_CHORD_STATE_IDLE;
+                cd->pending = 0;
             }
-        }
-    } else {
-        cd->pending = 0;
-        cd->collectMs = 0.0f;
-        cd->sinceLastNoteMs = 0.0f;
-        if (holdEnabled && cd->committed.valid) {
-            cd->committed.held = 1;
         } else {
-            cd->committed.valid = 0;
-            cd->committed.held = 0;
-            cd->committed.pcMask = 0;
-            cd->committed.rootPc = -1;
-            cd->committed.bassPc = -1;
-            cd->committed.quality = PL_CHORD_NONE;
+            /* Pure-Finger-Lift-Schutz: waehrend eines Wechsels nur Finger
+             * heben (keine neue Note) bricht den stehenden Akkord nicht ab.
+             * Ein bewusstes Herabheben auf einen gueltigen Dreiklang
+             * (pc_count >= 3) sammelt dagegen weiter. */
+            if (!(holdEnabled && cd->committed.valid && !anyNew
+                  && pc_count(mask) < 3))
+                begin_settling(cd);
         }
     }
 
+    cd->nowMs += (double)dtMs;
+
+    /* 2) Settling-Fenster abgelaufen -> commit mit Overlap-Filter. */
+    if (cd->state == PL_CHORD_STATE_SETTLING
+        && cd->nowMs >= cd->settleDeadlineMs - 1e-6)
+        commit_chord(cd, 1);
+
+    /* 3) Spaeteren Overlap-Recheck ausfuehren (bewusst gehaltene Altnoten). */
+    if (cd->overlapRecheckMs >= 0.0
+        && cd->nowMs >= cd->overlapRecheckMs - 1e-6) {
+        int n, any = 0;
+        cd->overlapRecheckMs = -1.0;
+        for (n = 0; n < 128; ++n) {
+            if (cd->suppressedOld[n] && (cd->keyDown[n] || cd->sustained[n])) {
+                cd->suppressedOld[n] = 0;
+                any = 1;
+            }
+        }
+        if (any)
+            commit_chord(cd, 0);
+    }
+
+    /* 4) Release-Hold aufloesen. */
+    if (cd->state == PL_CHORD_STATE_RELEASE_HOLD) {
+        if (holdEnabled && cd->committed.valid) {
+            cd->state = PL_CHORD_STATE_COMMITTED;
+            cd->committed.held = 1;
+            cd->releaseDeadlineMs = -1.0;
+        } else if (cd->nowMs >= cd->releaseDeadlineMs - 1e-6) {
+            clear_committed(cd);
+            cd->state = PL_CHORD_STATE_IDLE;
+        }
+    }
+
+    cd->pending = (cd->state == PL_CHORD_STATE_SETTLING) ? 1 : 0;
     *out = cd->committed;
 }
 

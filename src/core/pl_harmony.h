@@ -145,6 +145,26 @@ typedef struct {
      * die stabile Haltezeit einer neuen Melodienote. */
     int      prevRevoiceLocked;
     float    revoiceHoldMs;
+
+    /* WP-102: Vibrato-/Schiefgesang-fester Lead-Anker fuer Choir-Voicings. */
+    int      choirAnchorNote;       /* -1 = uninitialisiert */
+    int      choirPrevAnchorUsed;   /* Anker beim letzten DP-Lauf (lead_step) */
+    int      choirCandNote;         /* -1 = keiner */
+    float    choirCandAgeMs;
+    float    choirVibSmooth;        /* 100-ms-Tiefpass gegen 4..7 Hz Vibrato */
+    float    choirLeadEma;          /* 6-s-Melodie-Zentrum fuer Choir Motion */
+    int      choirAnchorInit;
+    /* WP-102: Event-Trigger-Zustand - DP laeuft nur bei echter Aenderung. */
+    int      dpHasSolved;
+    uint16_t dpLastMask;
+    int      dpLastRootPc;
+    int      dpLastBassPc;
+    int      dpLastExplicitBass;
+    int      dpLastVoicing;
+    uint8_t  dpLastCustomSlots[PL_HARMONY_MAX_CUSTOM_SLOTS];
+    int      dpLastAvoidLead;
+    float    dpLastMotionPct;
+    int      dpLastMaxVoices;
 } PL_HarmonyState;
 
 /* Vollstaendige Aufloesungs-Konfiguration (WP-81c). Ersetzt die verstreuten
@@ -159,6 +179,10 @@ typedef struct {
     float             snapPct;        /* 0..100 % (0 = Follow, 100 = Snap) */
     float             pullSec;        /* 0 = Aus, sonst Zeitkonstante (s) */
     int               avoidLead;      /* 1 = gesungene Note meiden */
+    /* WP-102: Akkord-Qualitaet (PL_ChordQuality) und expliziter Bass. Beide
+     * optional; 0 = aus Maske/Grundton ableiten. */
+    int               chordQuality;
+    int               explicitBass;
     /* WP-92b: Nutzer-Glide in ms (0..3000). 0 = sofort snappen, auch in
      * Scale und MIDI Chord (kein internes Minimum mehr). */
     float             glideMs;

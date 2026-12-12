@@ -56,16 +56,39 @@ typedef struct {
     int             bassPc;     /* 0..11 tiefste gespielte Pitch-Class (-1 = aus) */
     PL_ChordQuality quality;
     uint16_t        pcMask;     /* 12-Bit-Pitch-Class-Maske des Akkords */
+    int             explicitBass; /* WP-102: 1 = Slash-Akkord (bassPc != rootPc)
+                                   * oder abgesetzter Tiefbass (>= 12 HT unter
+                                   * dem naechsten gespielten Ton). */
 } PL_ChordInfo;
+
+/* WP-102: Entprell-Zustand des Akkorddetektors. */
+typedef enum {
+    PL_CHORD_STATE_IDLE = 0,
+    PL_CHORD_STATE_SETTLING,
+    PL_CHORD_STATE_COMMITTED,
+    PL_CHORD_STATE_RELEASE_HOLD
+} PL_ChordDebounceState;
 
 typedef struct {
     uint8_t      keyDown[128];
     uint8_t      sustained[128];
     int          sustainPedal;
     int          pending;          /* 1, solange das Sammelfenster laeuft */
-    float        collectMs;        /* ms seit der ersten Note des neuen Akkords */
-    float        sinceLastNoteMs;  /* ms seit dem letzten Note-On */
+    float        collectMs;        /* Altfeld (Kompatibilitaet, ungenutzt) */
+    float        sinceLastNoteMs;  /* Altfeld (Kompatibilitaet, ungenutzt) */
     PL_ChordInfo committed;        /* aktuell aktiver/gehaltener Akkord */
+
+    /* WP-102: MIDI-Debouncer & Overlap-Filter. */
+    PL_ChordDebounceState state;
+    double       nowMs;            /* aufsummierte Blockzeit (dtMs) */
+    uint8_t      inPrevCommitted[128]; /* Mitglieder des letzten Commits */
+    uint8_t      suppressedOld[128];   /* unterdrueckte Ueberlapp-Altnoten */
+    double       pressMs[128];         /* Note-On-Zeit je Taste */
+    double       burstStartMs;         /* Beginn des aktuellen Sammelbursts */
+    double       settleDeadlineMs;
+    double       releaseDeadlineMs;
+    double       overlapRecheckMs;     /* < 0.0 = inaktiv */
+    int          dirtyRelease;         /* Release-Auswertung ausstehend */
 } PL_ChordDetect;
 
 void pl_chord_detect_init(PL_ChordDetect* cd);

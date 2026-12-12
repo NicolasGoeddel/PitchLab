@@ -42,7 +42,8 @@ static void feed_chord(PL_ChordDetect* cd, const int* notes, int n,
     int i;
     for (i = 0; i < n; ++i)
         pl_chord_detect_note_on(cd, notes[i]);
-    pl_chord_detect_tick(cd, 25.0f, hold, out);
+    /* WP-102: 30 ms > PL_CHORD_SETTLE_MS (28 ms). */
+    pl_chord_detect_tick(cd, 30.0f, hold, out);
 }
 
 static void expect_chord(const int* notes, int n, PL_ChordQuality q,
@@ -114,7 +115,7 @@ static void test_c2_collection_window(void)
     PL_ChordDetect cd;
     PL_ChordInfo info;
 
-    printf("C2 - 20-ms-Sammelfenster (gestaffelte Note-Ons)\n");
+    printf("C2 - WP-102: Settling 28 ms / Max-Wait 45 ms (Staffelung)\n");
     pl_chord_detect_init(&cd);
 
     pl_chord_detect_note_on(&cd, 52);          /* E3 @ 0 ms */
@@ -128,15 +129,20 @@ static void test_c2_collection_window(void)
     pl_chord_detect_tick(&cd, 1.0f, 1, &info);
     CHECK(!info.valid);
 
-    pl_chord_detect_note_on(&cd, 58);          /* Bb3 @ 13 ms */
+    pl_chord_detect_note_on(&cd, 58);          /* Bb3 @ 8 ms */
     pl_chord_detect_tick(&cd, 1.0f, 1, &info);
     CHECK(!info.valid);
 
-    pl_chord_detect_note_on(&cd, 62);          /* D4 @ 18 ms */
+    pl_chord_detect_note_on(&cd, 62);          /* D4 @ 9 ms */
     pl_chord_detect_tick(&cd, 1.0f, 1, &info);
     CHECK(!info.valid);                        /* 1 ms nach letzter Note: warten */
 
-    pl_chord_detect_tick(&cd, 9.0f, 1, &info); /* 10 ms seit letzter Note */
+    /* 25 ms spaeter (34 ms, vor Settle-Ende): weiter pending. */
+    pl_chord_detect_tick(&cd, 25.0f, 1, &info);
+    CHECK(!info.valid);
+
+    /* Bei 45 ms (Max-Wait) steht E7b5 sauber. */
+    pl_chord_detect_tick(&cd, 10.0f, 1, &info);
     CHECK(info.valid);
     CHECK(info.quality == PL_CHORD_7B5);
     CHECK(info.rootPc == 4);
@@ -168,7 +174,7 @@ static void test_c3_hold_and_sustain(void)
     CHECK(info.valid && !info.held);
     CHECK(info.rootPc == 2 && info.quality == PL_CHORD_MIN);
 
-    /* Hold aus: Loslassen loescht den Akkord. */
+    /* Hold aus: 40-ms-Staccato-Bruecke haelt den Akkord, danach loescht er. */
     pl_chord_detect_init(&cd);
     feed_chord(&cd, cMajor, 3, 0, &info);
     CHECK(info.valid);
@@ -176,7 +182,9 @@ static void test_c3_hold_and_sustain(void)
     pl_chord_detect_note_off(&cd, 64);
     pl_chord_detect_note_off(&cd, 67);
     pl_chord_detect_tick(&cd, 25.0f, 0, &info);
-    CHECK(!info.valid);
+    CHECK(info.valid);                       /* noch in der Release-Hold-Bruecke */
+    pl_chord_detect_tick(&cd, 45.0f, 0, &info);
+    CHECK(!info.valid);                      /* nach 40 ms sauber geloescht */
 
     /* Sustain haelt die Toene auch ohne Chord Hold. */
     pl_chord_detect_init(&cd);
@@ -190,6 +198,8 @@ static void test_c3_hold_and_sustain(void)
     CHECK(info.valid && info.pcMask == mask_of(cMajor, 3));
     pl_chord_detect_sustain(&cd, 0);
     pl_chord_detect_tick(&cd, 25.0f, 0, &info);
+    CHECK(info.valid);                       /* Release-Hold-Bruecke */
+    pl_chord_detect_tick(&cd, 45.0f, 0, &info);
     CHECK(!info.valid);
 }
 
@@ -334,11 +344,207 @@ static void test_c6_transition_no_garbage(void)
     CHECK(info.quality == PL_CHORD_MAJ && info.rootPc == 0
           && info.pcMask == cMask);
 
-    /* Settle-Zeit nach dem letzten Note-Off: direkt G/B. */
-    pl_chord_detect_tick(&cd, 10.0f, 1, &info);
+    /* Settle-Zeit (30 ms) nach dem letzten Note-Off: direkt G/B. */
+    pl_chord_detect_tick(&cd, 30.0f, 1, &info);
     CHECK(info.valid && info.quality == PL_CHORD_MAJ);
     CHECK(info.rootPc == 7 && info.bassPc == 11);
     CHECK(info.pcMask == gMask);
+}
+
+/* WP-102 C7: schlampiger E -> F-Wechsel mit 25 ms Tastenueberlapp darf weder
+ * auf dem Mischcluster kleben noch Zwischenakkorde committen. */
+static void test_c7_sloppy_overlap(void)
+{
+    PL_ChordDetect cd;
+    PL_ChordInfo info;
+    static const int eMaj[] = { 52, 56, 59 };   /* E3 G#3 B3 */
+    static const int fMaj[] = { 53, 57, 60 };   /* F3 A3 C4 */
+    uint16_t last;
+    int changes = 0, i;
+
+    printf("C7 - Sloppy E -> F Ueberlapp (25 ms)\n");
+
+    pl_chord_detect_init(&cd);
+    feed_chord(&cd, eMaj, 3, 1, &info);
+    CHECK(info.valid && info.rootPc == 4 && info.quality == PL_CHORD_MAJ);
+    pl_chord_detect_tick(&cd, 470.0f, 1, &info);  /* 500 ms gehalten */
+    last = info.pcMask;
+
+    /* F-A-C ueber 15 ms staffeln, waehrend E-G#-B noch liegen. */
+    pl_chord_detect_note_on(&cd, 53);
+    pl_chord_detect_tick(&cd, 5.0f, 1, &info);
+    pl_chord_detect_note_on(&cd, 57);
+    pl_chord_detect_tick(&cd, 5.0f, 1, &info);
+    pl_chord_detect_note_on(&cd, 60);
+    pl_chord_detect_tick(&cd, 5.0f, 1, &info);
+
+    /* Alte Tasten 25 ms spaeter loslassen. */
+    pl_chord_detect_note_off(&cd, 52);
+    pl_chord_detect_note_off(&cd, 56);
+    pl_chord_detect_note_off(&cd, 59);
+    pl_chord_detect_tick(&cd, 25.0f, 1, &info);
+
+    for (i = 0; i < 40; ++i) {
+        pl_chord_detect_tick(&cd, 5.0f, 1, &info);
+        if (info.pcMask != last) {
+            ++changes;
+            last = info.pcMask;
+            CHECK(info.rootPc == 5);
+            CHECK(info.quality == PL_CHORD_MAJ);
+        }
+    }
+    CHECK(changes == 1);              /* direkt F, kein E? / Fmaj7-Zwischenstand */
+    CHECK(info.pcMask == mask_of(fMaj, 3));
+}
+
+/* WP-102 C8: gemeinsamer Ton C bleibt, klebendes E neben frischem F wird
+ * sofort unterdrueckt -> direkter F/C-Wechsel ohne Fmaj7/C-Haenger. */
+static void test_c8_common_tone(void)
+{
+    PL_ChordDetect cd;
+    PL_ChordInfo info;
+    static const int cMaj[] = { 60, 64, 67 };   /* C4 E4 G4 */
+    static const int fOverC[] = { 60, 65, 69 }; /* C4 F4 A4 */
+    uint16_t last;
+    int changes = 0, i;
+
+    printf("C8 - Gemeinsamer Ton C, klebendes E (C -> F/C)\n");
+
+    pl_chord_detect_init(&cd);
+    feed_chord(&cd, cMaj, 3, 1, &info);
+    CHECK(info.valid && info.rootPc == 0 && info.quality == PL_CHORD_MAJ);
+    pl_chord_detect_tick(&cd, 470.0f, 1, &info);
+    last = info.pcMask;
+
+    /* G loslassen, F und A greifen, C und E bleiben liegen. */
+    pl_chord_detect_note_off(&cd, 67);
+    pl_chord_detect_note_on(&cd, 65);
+    pl_chord_detect_tick(&cd, 5.0f, 1, &info);
+    pl_chord_detect_note_on(&cd, 69);
+
+    /* E bleibt noch ~100 ms kleben (vor dem 150-ms-Recheck). */
+    for (i = 0; i < 20; ++i) {
+        pl_chord_detect_tick(&cd, 5.0f, 1, &info);
+        if (info.pcMask != last) {
+            ++changes;
+            last = info.pcMask;
+        }
+    }
+    CHECK(changes == 1);
+    CHECK(info.valid);
+    CHECK(info.rootPc == 5 && info.quality == PL_CHORD_MAJ);
+    CHECK(info.bassPc == 0);
+    CHECK(info.pcMask == mask_of(fOverC, 3));
+}
+
+/* WP-102 C9: bewusst gehaltenes E (vorher E-Dur-Bass) wird zunaechst
+ * unterdrueckt und nach 150 ms sauber als Fmaj7/E nachgereicht. */
+static void test_c9_intentional_maj7(void)
+{
+    PL_ChordDetect cd;
+    PL_ChordInfo info;
+    static const int eMaj[] = { 52, 56, 59 };   /* E3 G#3 B3 */
+    static const int fMaj[] = { 53, 57, 60 };   /* F3 A3 C4 */
+    static const int fmaj7OverE[] = { 52, 53, 57, 60 };
+    int i, sawF = 0, sawFmaj7 = 0;
+
+    printf("C9 - Bewusst gehaltenes E (Fmaj7/E nach 150 ms)\n");
+
+    pl_chord_detect_init(&cd);
+    feed_chord(&cd, eMaj, 3, 1, &info);
+    CHECK(info.valid && info.rootPc == 4);
+    pl_chord_detect_tick(&cd, 470.0f, 1, &info);
+
+    /* G#/B loslassen, F-A-C greifen, E bleibt absichtlich liegen. */
+    pl_chord_detect_note_off(&cd, 56);
+    pl_chord_detect_note_off(&cd, 59);
+    pl_chord_detect_note_on(&cd, 53);
+    pl_chord_detect_tick(&cd, 5.0f, 1, &info);
+    pl_chord_detect_note_on(&cd, 57);
+    pl_chord_detect_tick(&cd, 5.0f, 1, &info);
+    pl_chord_detect_note_on(&cd, 60);
+
+    for (i = 0; i < 60; ++i) {
+        pl_chord_detect_tick(&cd, 5.0f, 1, &info);
+        if (info.valid && info.pcMask == mask_of(fMaj, 3))
+            sawF = 1;
+        if (info.valid && info.pcMask == mask_of(fmaj7OverE, 4)) {
+            sawFmaj7 = 1;
+            CHECK(info.rootPc == 5);
+            CHECK(info.quality == PL_CHORD_MAJ7);
+            CHECK(info.bassPc == 4);
+            CHECK(info.explicitBass == 1);
+        }
+    }
+    CHECK(sawF);
+    CHECK(sawFmaj7);
+}
+
+/* WP-102 C10: 25-ms-Staccato-Luecke bei Hold = Off wird ueberbrueckt. */
+static void test_c10_staccato_bridge(void)
+{
+    PL_ChordDetect cd;
+    PL_ChordInfo info;
+    static const int cMaj[] = { 60, 64, 67 };
+    static const int fMaj[] = { 53, 57, 60 };
+
+    printf("C10 - Staccato-Bruecke (Chord Hold = Off)\n");
+
+    pl_chord_detect_init(&cd);
+    feed_chord(&cd, cMaj, 3, 0, &info);
+    CHECK(info.valid && info.rootPc == 0);
+
+    pl_chord_detect_note_off(&cd, 60);
+    pl_chord_detect_note_off(&cd, 64);
+    pl_chord_detect_note_off(&cd, 67);
+    pl_chord_detect_tick(&cd, 25.0f, 0, &info);
+    CHECK(info.valid);                 /* kein Drop auf IDLE */
+
+    /* Noch innerhalb der Bruecke F-A-C greifen. */
+    pl_chord_detect_note_on(&cd, 53);
+    pl_chord_detect_note_on(&cd, 57);
+    pl_chord_detect_note_on(&cd, 60);
+    pl_chord_detect_tick(&cd, 30.0f, 0, &info);
+    CHECK(info.valid && info.rootPc == 5 && info.quality == PL_CHORD_MAJ);
+    CHECK(info.pcMask == mask_of(fMaj, 3));
+
+    /* 45 ms mit 0 Tasten loeschen sauber. */
+    pl_chord_detect_note_off(&cd, 53);
+    pl_chord_detect_note_off(&cd, 57);
+    pl_chord_detect_note_off(&cd, 60);
+    pl_chord_detect_tick(&cd, 25.0f, 0, &info);
+    CHECK(info.valid);
+    pl_chord_detect_tick(&cd, 45.0f, 0, &info);
+    CHECK(!info.valid);
+}
+
+/* WP-102 C11: expliziter Tieftbass vs. normaler Dreiklang vs. Slash. */
+static void test_c11_explicit_bass(void)
+{
+    PL_ChordDetect cd;
+    PL_ChordInfo info;
+    static const int deepC[] = { 24, 36, 40, 43 };  /* C1 + C2-E2-G2 */
+    static const int triad[] = { 48, 52, 55 };      /* C3-E3-G3 */
+    static const int slashCe[] = { 64, 72, 67 };    /* E4-C5-G4 */
+    char sym[16];
+
+    printf("C11 - Expliziter Tieftbass (explicitBass)\n");
+
+    pl_chord_detect_init(&cd);
+    feed_chord(&cd, deepC, 4, 1, &info);
+    CHECK(info.valid);
+    CHECK(info.rootPc == 0 && info.bassPc == 0);
+    CHECK(info.explicitBass == 1);
+    pl_chord_format_name(&info, sym, sizeof(sym));
+    CHECK(strcmp(sym, "C") == 0);
+
+    pl_chord_detect_init(&cd);
+    feed_chord(&cd, triad, 3, 1, &info);
+    CHECK(info.valid && info.explicitBass == 0);
+
+    pl_chord_detect_init(&cd);
+    feed_chord(&cd, slashCe, 3, 1, &info);
+    CHECK(info.valid && info.explicitBass == 1);
 }
 
 int main(void)
@@ -350,6 +556,11 @@ int main(void)
     test_c4_chord_voicing();
     test_c5_reset_keep_held();
     test_c6_transition_no_garbage();
+    test_c7_sloppy_overlap();
+    test_c8_common_tone();
+    test_c9_intentional_maj7();
+    test_c10_staccato_bridge();
+    test_c11_explicit_bass();
 
     if (g_failures == 0) {
         printf("chord_detect_test: PASS\n");

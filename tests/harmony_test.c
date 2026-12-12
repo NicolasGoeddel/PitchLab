@@ -6,8 +6,10 @@
  * Randfaelle (chromatische Eingaben, C0/C8, NaN/Inf).
  */
 #include "pl_harmony.h"
+#include "pl_chord_detect.h"   /* WP-102: PL_ChordQuality */
 #include "pl_instance.h"
 #include "pl_params.h"
+#include "pl_rt_guard.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1578,6 +1580,415 @@ static void test_h22_scale_onset_no_spike(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* WP-102 H23-H27                                                     */
+/* ------------------------------------------------------------------ */
+
+static void h23_make_cfg(PL_HarmonyConfig* cfg, uint16_t mask, int root,
+                         int bass, int quality, float motion, int avoid,
+                         int explicitBass)
+{
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->gridMask = mask;
+    cfg->rootPc = root;
+    cfg->bassPc = bass;
+    cfg->isChordGrid = 1;
+    cfg->voicing = PL_HVOICE_GOSPEL_SATB;
+    cfg->snapPct = 100.0f;
+    cfg->motionPct = motion;
+    cfg->avoidLead = avoid;
+    cfg->chordQuality = quality;
+    cfg->explicitBass = explicitBass;
+    cfg->maxVoices = PL_MAX_VOICES;
+}
+
+static int h23_all_notes_ok(const PL_HarmonyResult* r, uint16_t mask)
+{
+    int v;
+    int ok = (r->nVoices == 4);
+    for (v = 0; v < r->nVoices; ++v) {
+        if (r->targetMidi[v] < 12 || r->targetMidi[v] > 108)
+            ok = 0;
+        if ((mask & (uint16_t)(1u << pc_of(r->targetMidi[v]))) == 0)
+            ok = 0;
+    }
+    return ok;
+}
+
+static void test_h23_gospel_progression(void)
+{
+    static const uint16_t chords[7] = {
+        (uint16_t)((1u << 0) | (1u << 4) | (1u << 7)),   /* C  */
+        (uint16_t)((1u << 5) | (1u << 9) | (1u << 0)),   /* F  */
+        (uint16_t)((1u << 7) | (1u << 11) | (1u << 2)),  /* G  */
+        (uint16_t)((1u << 0) | (1u << 4) | (1u << 7)),   /* C  */
+        (uint16_t)((1u << 4) | (1u << 8) | (1u << 11)),  /* E  */
+        (uint16_t)((1u << 5) | (1u << 9) | (1u << 0)),   /* F  */
+        (uint16_t)((1u << 4) | (1u << 8) | (1u << 11))   /* E  */
+    };
+    static const int roots[7] = { 0, 5, 7, 0, 4, 5, 4 };
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    int prev[PL_MAX_VOICES];
+    int ci, v, crossings = 0, bigJumps = 0, missing = 0;
+
+    printf("H23 - Gospel SATB: C-F-G-C-E-F-E ohne Kreuzungen\n");
+
+    pl_harmony_init(&st);
+    for (ci = 0; ci < 7; ++ci) {
+        h23_make_cfg(&cfg, chords[ci], roots[ci], roots[ci],
+                     PL_CHORD_MAJ, 50.0f, 0, 0);
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, 100.0f, 1, &r);
+        if (!h23_all_notes_ok(&r, chords[ci]))
+            ++missing;
+        for (v = 1; v < r.nVoices; ++v)
+            if (r.targetMidi[v] <= r.targetMidi[v - 1])
+                ++crossings;
+        if (ci > 0) {
+            for (v = 1; v < r.nVoices; ++v)
+                if (abs(r.targetMidi[v] - prev[v]) > 4)
+                    ++bigJumps;
+        }
+        /* Grundton und Terz muessen im Satz vorkommen. */
+        {
+            int hasRoot = 0, hasThird = 0;
+            const int third = (roots[ci] + 4) % 12;
+            for (v = 0; v < r.nVoices; ++v) {
+                if (pc_of(r.targetMidi[v]) == roots[ci]) hasRoot = 1;
+                if (pc_of(r.targetMidi[v]) == third) hasThird = 1;
+            }
+            if (!hasRoot || !hasThird)
+                ++missing;
+        }
+        for (v = 0; v < r.nVoices; ++v)
+            prev[v] = r.targetMidi[v];
+    }
+    CHECK(crossings == 0);
+    CHECK(bigJumps == 0);
+    CHECK(missing == 0);
+
+    /* 1- und 2-Noten-Eingaben: gueltige, kreu­zungsfreie Toene. */
+    {
+        const uint16_t one = (uint16_t)(1u << 0);
+        const uint16_t two = (uint16_t)((1u << 0) | (1u << 7));
+        PL_HarmonyConfig c2;
+        pl_harmony_init(&st);
+        h23_make_cfg(&c2, one, 0, 0, PL_CHORD_NOTE, 30.0f, 0, 0);
+        pl_harmony_resolve_ex(&st, 60.0f, &c2, 100.0f, 1, &r);
+        CHECK(h23_all_notes_ok(&r, one));
+        for (v = 1; v < r.nVoices; ++v)
+            CHECK(r.targetMidi[v] >= r.targetMidi[v - 1]);
+        pl_harmony_init(&st);
+        h23_make_cfg(&c2, two, 0, 0, PL_CHORD_5, 30.0f, 0, 0);
+        pl_harmony_resolve_ex(&st, 60.0f, &c2, 100.0f, 1, &r);
+        CHECK(h23_all_notes_ok(&r, two));
+        for (v = 1; v < r.nVoices; ++v)
+            CHECK(r.targetMidi[v] >= r.targetMidi[v - 1]);
+    }
+}
+
+static void h24_vibrato_case(const char* tag, int chord, float center,
+                             float amp, float hz, float motion, int avoid)
+{
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    int prev[PL_MAX_VOICES];
+    int i, v, n, switches = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.gridMask = chord ? (uint16_t)((1u << 0) | (1u << 4) | (1u << 7))
+                         : mask_bits(0, 2, 4, 5, 7, 9, 11);
+    cfg.rootPc = 0;
+    cfg.bassPc = chord ? 0 : -1;
+    cfg.isChordGrid = chord;
+    cfg.voicing = PL_HVOICE_SATB_CHOIR;
+    cfg.snapPct = 100.0f;
+    cfg.motionPct = motion;
+    cfg.avoidLead = avoid;
+    cfg.chordQuality = PL_CHORD_MAJ;
+    cfg.maxVoices = PL_MAX_VOICES;
+
+    pl_harmony_init(&st);
+    for (i = 0; i < 75; ++i)   /* ~200 ms einschwingen */
+        pl_harmony_resolve_ex(&st, center, &cfg, 2.67f, 1, &r);
+    n = r.nVoices;
+    for (v = 0; v < n; ++v)
+        prev[v] = r.targetMidi[v];
+    for (i = 0; i < 1200; ++i) {   /* 3 s */
+        const double t = (double)i * 0.00267;
+        const float m = center
+            + amp * (float)sin(2.0 * 3.141592653589793 * (double)hz * t);
+        int ch = 0;
+        pl_harmony_resolve_ex(&st, m, &cfg, 2.67f, 1, &r);
+        for (v = 0; v < n; ++v)
+            if (r.targetMidi[v] != prev[v])
+                ch = 1;
+        if (ch) {
+            ++switches;
+            for (v = 0; v < n; ++v)
+                prev[v] = r.targetMidi[v];
+        }
+    }
+    CHECK(switches == 0);
+    printf("  (%s: %d Umschaltungen, Anker %d)\n", tag, switches,
+           st.choirAnchorNote);
+}
+
+static void h24_step_case(float target)
+{
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    int prev[PL_MAX_VOICES];
+    int i, v, n, changes = 0, ghosts = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.gridMask = mask_bits(0, 2, 4, 5, 7, 9, 11);
+    cfg.rootPc = 0;
+    cfg.bassPc = -1;
+    cfg.isChordGrid = 0;
+    cfg.voicing = PL_HVOICE_SATB_CHOIR;
+    cfg.snapPct = 100.0f;
+    cfg.chordQuality = PL_CHORD_MAJ;
+    cfg.maxVoices = PL_MAX_VOICES;
+    pl_harmony_init(&st);
+    for (i = 0; i < 100; ++i)
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, 2.67f, 1, &r);
+    n = r.nVoices;
+    for (v = 0; v < n; ++v)
+        prev[v] = r.targetMidi[v];
+    for (i = 0; i < 200; ++i) {
+        int ch = 0;
+        pl_harmony_resolve_ex(&st, target, &cfg, 2.67f, 1, &r);
+        if (r.nVoices != n)
+            ghosts = 1;
+        for (v = 0; v < n; ++v)
+            if (r.targetMidi[v] != prev[v])
+                ch = 1;
+        if (ch) {
+            ++changes;
+            for (v = 0; v < n; ++v)
+                prev[v] = r.targetMidi[v];
+        }
+    }
+    CHECK(changes == 1);
+    CHECK(ghosts == 0);
+    CHECK(st.choirAnchorNote == (int)lroundf(target));
+}
+
+static void test_h24_vibrato_immunity(void)
+{
+    printf("H24 - Vibrato-/Schiefgesang-Immunitaet\n");
+    h24_vibrato_case("MIDI Chord +-55ct @5.5Hz", 1, 60.0f, 0.55f, 5.5f,
+                     100.0f, 0);
+    h24_vibrato_case("Scale +35ct +-55ct @5.5Hz", 0, 60.35f, 0.55f, 5.5f,
+                     50.0f, 0);
+    h24_vibrato_case("Scale +45ct +-65ct @4.5Hz avoid", 0, 60.45f, 0.65f,
+                     4.5f, 100.0f, 1);
+    h24_vibrato_case("Scale +-80ct @4.5Hz", 0, 60.0f, 0.80f, 4.5f, 0.0f, 0);
+
+    h24_step_case(61.0f);
+    h24_step_case(62.0f);
+    h24_step_case(67.0f);
+}
+
+static void h25_measure(float motion, int explicitBass, int* b0, int* b1,
+                        int* upperDelta)
+{
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    int a[PL_MAX_VOICES], v;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.gridMask = (uint16_t)((1u << 0) | (1u << 4) | (1u << 7));
+    cfg.rootPc = 0;
+    cfg.bassPc = 0;
+    cfg.isChordGrid = 1;
+    cfg.voicing = PL_HVOICE_SATB_CHOIR;
+    cfg.snapPct = 100.0f;
+    cfg.motionPct = motion;
+    cfg.chordQuality = PL_CHORD_MAJ;
+    cfg.explicitBass = explicitBass;
+    cfg.maxVoices = PL_MAX_VOICES;
+
+    pl_harmony_init(&st);
+    pl_harmony_resolve_ex(&st, 60.0f, &cfg, 100.0f, 1, &r);
+    for (v = 0; v < r.nVoices; ++v)
+        a[v] = r.targetMidi[v];
+    pl_harmony_resolve_ex(&st, 67.0f, &cfg, 100.0f, 1, &r);
+    *b0 = a[0];
+    *b1 = r.targetMidi[0];
+    *upperDelta = 0;
+    for (v = 1; v < r.nVoices; ++v)
+        *upperDelta += r.targetMidi[v] - a[v];
+}
+
+static void test_h25_choir_motion_continuous(void)
+{
+    int b0, b1, up0, up50, up100;
+
+    printf("H25 - Stufenloses Choir Motion 0/50/100 %%\n");
+
+    h25_measure(0.0f, 0, &b0, &b1, &up0);
+    CHECK(b1 == b0);            /* Bass bleibt */
+    CHECK(up0 == 0);            /* nichts bewegt sich */
+
+    h25_measure(50.0f, 0, &b0, &b1, &up50);
+    CHECK(b1 == b0);            /* Bass verankert */
+    CHECK(up50 > 0);            /* Oberstimmen steigen */
+
+    h25_measure(100.0f, 0, &b0, &b1, &up100);
+    CHECK(up100 > up50);        /* staerkeres Mitwandern */
+    CHECK(b1 >= 31 && b1 <= 50);
+    CHECK(abs(b1 - b0) <= 12);  /* Bass wandert hoechstens eine Oktave */
+
+    /* explicitBass: Bass bleibt auf dem Akkordgrundton. */
+    h25_measure(100.0f, 1, &b0, &b1, &up100);
+    CHECK(pc_of(b1) == 0);
+    CHECK(b1 >= 31 && b1 <= 50);
+}
+
+static void test_h26_dual_bass_spacing(void)
+{
+    static const int octaveKeys[8] = { 7, 8, 9, 10, 11, 0, 1, 2 };
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    int key, k, muddy = 0;
+    int octaveOk = 1, unisonOk = 1, pcOk = 1, rangeOk = 1;
+
+    printf("H26 - Dual-Bass-Abstand (Big Choir 8v, alle 12 Tonarten)\n");
+
+    for (key = 0; key < 12; ++key) {
+        uint16_t m = (uint16_t)((1u << key) | (1u << ((key + 4) % 12))
+                                | (1u << ((key + 7) % 12)));
+        int b1, b2, gap, isOctaveKey = 0;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.gridMask = m;
+        cfg.rootPc = key;
+        cfg.bassPc = key;
+        cfg.isChordGrid = 1;
+        cfg.voicing = PL_HVOICE_BIG_CHOIR_8V;
+        cfg.snapPct = 100.0f;
+        cfg.chordQuality = PL_CHORD_MAJ;
+        cfg.explicitBass = 1;
+        cfg.maxVoices = PL_MAX_VOICES;
+        pl_harmony_init(&st);
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, 100.0f, 1, &r);
+        b1 = r.targetMidi[0];
+        b2 = r.targetMidi[1];
+        gap = b2 - b1;
+        if (pc_of(b1) != key || pc_of(b2) != key)
+            pcOk = 0;
+        if (b1 < 31 || b1 > 50 || b2 < 31 || b2 > 50)
+            rangeOk = 0;
+        if (gap != 0 && gap != 12)
+            muddy = 1;
+        for (k = 0; k < 8; ++k)
+            if (octaveKeys[k] == key)
+                isOctaveKey = 1;
+        if (isOctaveKey && gap != 12)
+            octaveOk = 0;
+        if (!isOctaveKey && gap != 0)
+            unisonOk = 0;
+        printf("  (key %2d: Bass1 %d, Bass2 %d, gap %d)\n", key, b1, b2, gap);
+    }
+    CHECK(pcOk);
+    CHECK(rangeOk);
+    CHECK(muddy == 0);
+    CHECK(octaveOk);
+    CHECK(unisonOk);
+}
+
+static void test_h27_rt_guard(void)
+{
+    enum { BLK = 256 };
+    static float inR[BLK];
+    PL_Instance* s;
+    PL_ParamBlock b;
+    float in[BLK], o0[BLK], o1[BLK];
+    const float* ip[2];
+    float* op[2];
+    PL_MidiInEvent ev[8];
+    double phase = 0.0;
+    int src, i, block, viol;
+
+    printf("H27 - RT-Guard: keine Allokation/Locks im Harmony-Pfad\n");
+
+    ip[0] = in;
+    ip[1] = inR;
+    op[0] = o0;
+    op[1] = o1;
+
+    for (src = 4; src <= 5; ++src) {
+        for (i = 0; i < PL_PARAM_COUNT; ++i) {
+            const PL_ParamDesc* d = pl_params_at(i);
+            b.value[i] = (d != NULL) ? (float)d->def : 0.0f;
+        }
+        b.generation = 0;
+        b.value[PL_PARAM_PITCH_SOURCE] = (float)src;
+        b.value[PL_PARAM_HARMONY_KEY] = 0.0f;
+        b.value[PL_PARAM_HARMONY_SCALE] = 0.0f;
+        b.value[PL_PARAM_HARMONY_VOICING] = (float)PL_HVOICE_GOSPEL_SATB;
+        b.value[PL_PARAM_HARMONY_TRACK] = 100.0f;
+        b.value[PL_PARAM_HARMONY_MOTION] = 50.0f;
+        b.value[PL_PARAM_HARMONY_CHORD_HOLD] = 1.0f;
+        b.value[PL_PARAM_GLIDE_MS] = 80.0f;
+        b.value[PL_PARAM_PORTAMENTO_MODE] = (float)PL_PORTAMENTO_LEGATO;
+        b.value[PL_PARAM_MAX_VOICES] = 8.0f;
+        b.value[PL_PARAM_A4] = 440.0f;
+
+        s = pl_instance_create();
+        CHECK(s != NULL);
+        if (s == NULL)
+            continue;
+        CHECK(pl_instance_prepare(s, 48000, BLK, 2, 2, &b) == 0);
+
+        memset(ev, 0, sizeof(ev));
+        for (i = 0; i < 3; ++i) {
+            ev[i].type = PL_MIDIIN_NOTE_ON;
+            ev[i].channel = 1;
+            ev[i].note = (i == 0) ? 60 : (i == 1 ? 64 : 67);
+            ev[i].velocity = 100;
+        }
+
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("wp102 harmony");
+        for (block = 0; block < 240; ++block) {
+            const double t = (double)block * (double)BLK / 48000.0;
+            const float f = 261.625565f
+                * (float)(1.0 + 0.02 * sin(2.0 * 3.141592653589793 * 5.0 * t));
+            h21_inst_sine(in, BLK, f, &phase);
+            pl_instance_begin_block(s, &b);
+            if (src == 5 && block >= 0 && block < 3)
+                pl_instance_process(s, ip, op, 2, 2, BLK, &ev[block], 1,
+                                    NULL, 0, NULL);
+            else if (src == 5 && block == 60) {
+                PL_MidiInEvent off[3];
+                memset(off, 0, sizeof(off));
+                for (i = 0; i < 3; ++i) {
+                    off[i].type = PL_MIDIIN_NOTE_OFF;
+                    off[i].channel = 1;
+                    off[i].note = (i == 0) ? 60 : (i == 1 ? 64 : 67);
+                }
+                pl_instance_process(s, ip, op, 2, 2, BLK, off, 3, NULL, 0,
+                                    NULL);
+            } else
+                pl_instance_process(s, ip, op, 2, 2, BLK, NULL, 0, NULL, 0,
+                                    NULL);
+        }
+        pl_rt_guard_exit();
+        viol = pl_rt_guard_violation_count();
+        printf("  (src=%d: %d Verstoesse, Mechanismus %s)\n", src, viol,
+               pl_rt_guard_mechanism_name());
+        CHECK(viol == 0);
+        pl_instance_destroy(&s);
+    }
+}
+
 int main(void)
 {
     printf("harmony_test: Start\n");
@@ -1603,6 +2014,11 @@ int main(void)
     test_h20_wp91_scale_glide();
     test_h21_wp92b_harmony_portamento();
     test_h22_scale_onset_no_spike();
+    test_h23_gospel_progression();
+    test_h24_vibrato_immunity();
+    test_h25_choir_motion_continuous();
+    test_h26_dual_bass_spacing();
+    test_h27_rt_guard();
 
     if (g_failures == 0) {
         printf("harmony_test: PASS\n");

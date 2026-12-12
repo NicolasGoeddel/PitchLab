@@ -938,7 +938,9 @@ void testDpf9MidiChord()
         noteEvent(ev[3], 62, true);
         renderBlock(ev, 4, false);
     }
-    for (int b = 0; b < 2; ++b)
+    /* WP-102: nach den 4 Note-Ons mindestens 28 ms Settling abwarten
+     * (7 Bloecke a 5.33 ms = 37.3 ms, vorher 2 Bloecke = 16 ms). */
+    for (int b = 0; b < 6; ++b)
         renderBlock(nullptr, 0, false);
 
     PL_UiState stE {};
