@@ -3,12 +3,16 @@
  *
  * Reines C11, ohne Host. Prueft:
  *   FH1  Phase-Vocoder-Cepstrum-Formant-Scale (bit-identisch bei 1.0,
- *        +/-8 % Lage, RMS-Neutralitaet).
+ *        +/-8 % Lage, RMS-Neutralitaet). FH1f: Pitch 1.68 + Scale 1.50 im
+ *        REGION-Modus bleibt endlich und begrenzt (WP-99e).
  *   FH2  PL_Lpc SpecWarp512 (bit-identisch bei 1.0, +/-8 % Lage, Stabilitaet
  *        und klickfreier Sweep bei delay = 197).
  *   FH3  alle 5 Motoren in der PL_PolyEngine (0 % bit-identisch, 5 % messbar
  *        anders, Formant Mode Off bit-identisch).
  *   FH4  16 Stimmen, Blockgroessen 1/64/128/512, 0 RT-Allokationen.
+ *   FH5  Hochton-Vokalgleite (f0 330 -> 750 Hz) als WSOLA/MIDI-Poly-C4 mit
+ *        Gospel Loose: kein Limiter-Treffer, kein Pumpen, 0 RT-Allokationen
+ *        (WP-99e LPC-Stabilitaet).
  *
  * Messgroesse: Lage des spektralen Huellkurven-Maximums im jeweiligen
  * Formantband (FFT + Glattung + parabolische Interpolation), nicht die Lage
@@ -27,6 +31,9 @@
 #include "pl_poly_engine.h"
 #include "sparta_pitch_shift.h"
 #include "pl_rt_guard.h"
+/* WP-99e: FH5 laeuft durch die volle Instanz (MIDI Poly + Humanizer). */
+#include "pl_instance.h"
+#include "pl_params.h"
 
 #define FH_SR    ( 48000.0 )
 #define FH_PI    ( 3.14159265358979323846 )
@@ -285,6 +292,30 @@ static void run_sparta(float scale, int useScale, const float* in,
     sparta_pitchShift_destroy(&h);
 }
 
+/* WP-99e FH1f: Pitch 1.68 + Formant-Scale 1.50 im REGION-Modus. Die
+ * gewarpte Huellkurve wird hier EINMAL pro Frame gebaut und sowohl fuer die
+ * Analyse-Grenze (gMax) als auch fuer die Synthese verwendet. */
+static void run_sparta_region(float factor, float scale, const float* in,
+                              int nSamples, float* out)
+{
+    void* h = NULL;
+    int pos = 0;
+
+    sparta_pitchShift_create(&h, 1, 4096, 4, (float)FH_SR);
+    sparta_pitchShift_setFormantMode(h, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+    sparta_pitchShift_setDetectedF0(h, 110.0f);
+    sparta_pitchShift_setFormantScale(h, scale);
+    sparta_pitchShift_setPhaseLockMode(h, SPARTA_PITCH_SHIFT_PHASE_LOCK_REGION);
+    while (pos < nSamples) {
+        int nb = nSamples - pos;
+        if (nb > 256)
+            nb = 256;
+        sparta_pitchShift_apply(h, factor, nb, (float*)(in + pos), out + pos);
+        pos += nb;
+    }
+    sparta_pitchShift_destroy(&h);
+}
+
 static void test_fh1_vocoder(void)
 {
     const int n = (int)(1.6 * FH_SR);
@@ -335,6 +366,38 @@ static void test_fh1_vocoder(void)
         printf("  INFO: RMS 0.92 -> %+.2f dB, 1.08 -> %+.2f dB\n", dbC, dbD);
         check(fabs(dbC) <= 1.5 && fabs(dbD) <= 1.5,
               "FH1e", "RMS bleibt innerhalb +/-1.5 dB");
+    }
+
+    /* WP-99e FH1f: breite Warpung + starker Up-Shift im REGION-Modus.
+     * Vorher zog die gMax-Grenze gegen die UNgewarpte Huelle; jetzt laufen
+     * Ziel-Huelle und Bin-Achse konsistent, der Ausgang bleibt begrenzt. */
+    {
+        float* e = (float*)calloc((size_t)n, sizeof(float));
+        double inPeak = 0.0, outPeak = 0.0;
+        int i;
+        char det[160];
+
+        if (e == NULL) {
+            check(0, "FH1f", "Allokation fehlgeschlagen");
+            goto done;
+        }
+        for (i = 0; i < n; ++i) {
+            const double a = fabs((double)in[i]);
+            if (a > inPeak)
+                inPeak = a;
+        }
+        run_sparta_region(1.68f, 1.50f, in, n, e);
+        for (i = 0; i < n; ++i) {
+            const double a = fabs((double)e[i]);
+            if (a > outPeak)
+                outPeak = a;
+        }
+        snprintf(det, sizeof(det), "inPk=%.3f outPk=%.3f (Grenze %.3f)",
+                 inPeak, outPeak, 1.8 * inPeak);
+        check(all_finite(e, n) && outPeak < 1.8 * inPeak
+              && outPeak < 1.0e3,
+              "FH1f", det);
+        free(e);
     }
 
 done:
@@ -699,6 +762,253 @@ static void test_fh4_16_voices(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/*   FH5: Hochton-Gleite durch die volle Instanz (WP-99e)             */
+/* ------------------------------------------------------------------ */
+
+#define FH5_BLK    ( 128 )
+#define FH5_LEN    ( 120000 )   /* 2,5 s @ 48 kHz */
+#define FH5_SETTLE ( 200 )      /* 533 ms Vorlauf (in Bloecken) */
+/* WP-99e: Messfenster fuer das Pumpen. 2400 Samples = 50 ms = 13 C4-Perioden
+ * (C4 = 183 Samples). Einzelne 128-Sample-Bloecke sind kuerzer als eine
+ * Periode und tragen keinen Pegel. Gemessen wird das Verhaeltnis
+ * outRms/inRms, damit die EIGEN-Schwankung der Eingangsgleite (Teilton-
+ * verteilung wandert durch die festen Formanten) herausfaellt. */
+#define FH5_WIN    ( 2400 )
+
+typedef struct {
+    double peak;
+    int    over80;
+    double ratioMinDb;
+    double ratioMaxDb;
+    int    ratioWins;
+    double agcMax;
+    double burstMin;
+    int    nonFinite;
+} Fh5Measure;
+
+/* Realistischer Kopfstimm-Vokal: f0 gleitet 330 -> 750 Hz, drei Formanten
+ * (730/1090/2440 Hz) formen die Teiltonamplituden. Spitze auf 0.25 normiert. */
+static void fh5_glide(float* dst, int n)
+{
+    double phase = 0.0;
+    double peak = 0.0;
+    int i, k;
+
+    for (i = 0; i < n; ++i) {
+        const double t = (double)i / (double)n;
+        const double f0 = 330.0 * pow(750.0 / 330.0, t);
+        double v = 0.0;
+
+        for (k = 1; k <= 40; ++k) {
+            const double fk = f0 * (double)k;
+            double amp;
+            if (fk > 0.45 * FH_SR)
+                break;
+            amp = 0.02
+                + 1.0 / (1.0 + ((fk - 730.0) / 90.0) * ((fk - 730.0) / 90.0))
+                + 0.70 / (1.0 + ((fk - 1090.0) / 110.0)
+                                   * ((fk - 1090.0) / 110.0))
+                + 0.50 / (1.0 + ((fk - 2440.0) / 200.0)
+                                   * ((fk - 2440.0) / 200.0));
+            v += amp * sin(phase * (double)k);
+        }
+        dst[i] = (float)v;
+        if (fabs(v) > peak)
+            peak = fabs(v);
+        phase += 2.0 * FH_PI * f0 / FH_SR;
+    }
+    if (peak > 1.0e-12) {
+        const float g = (float)(0.25 / peak);
+        for (i = 0; i < n; ++i)
+            dst[i] *= g;
+    }
+}
+
+static void fh5_defaults(PL_ParamBlock* b)
+{
+    int i;
+    for (i = 0; i < PL_PARAM_COUNT; ++i) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        b->value[i] = (d != NULL) ? (float)d->def : 0.0f;
+    }
+    b->generation = 0;
+}
+
+/* Exakte Nutzer-Konfiguration: WSOLA, MIDI Poly C4, Formant Preserve,
+ * Gospel Loose, Voice Mix Auto AGC, Dry/Wet 75 %. */
+static void fh5_params(PL_ParamBlock* b, int model, float spreadPct)
+{
+    fh5_defaults(b);
+    b->value[PL_PARAM_PITCH_SOURCE]  = (float)PL_SRC_MIDI_POLY;
+    b->value[PL_PARAM_ENGINE_MOTOR]  = (float)PL_VOICE_MOTOR_WSOLA;
+    b->value[PL_PARAM_FORMANT_MODE]  = 1.0f;   /* Preserve */
+    b->value[PL_PARAM_FORMANT_MODEL] = (float)model;
+    b->value[PL_PARAM_VOICE_MIX]     = 2.0f;   /* Auto AGC */
+    b->value[PL_PARAM_DRY_WET]       = 75.0f;
+    b->value[PL_PARAM_MAX_VOICES]    = 1.0f;
+    b->value[PL_PARAM_HUMANIZE_AMOUNT]         = 90.0f;
+    b->value[PL_PARAM_HUMANIZE_TIMING_MS]      = 24.0f;
+    b->value[PL_PARAM_HUMANIZE_DETUNE_CENTS]   = 18.0f;
+    b->value[PL_PARAM_HUMANIZE_SCOOP]          = 65.0f;
+    b->value[PL_PARAM_HUMANIZE_DYNAMICS]       = 55.0f;
+    b->value[PL_PARAM_HUMANIZE_FORMANT_SPREAD] = spreadPct;
+    b->value[PL_PARAM_HUMANIZE_RETRIGGER_MS]   = 40.0f;
+}
+
+static void fh5_render(int model, float spreadPct, Fh5Measure* m)
+{
+    PL_ParamBlock b;
+    PL_Instance* inst;
+    PL_MidiInEvent ev;
+    PL_InstanceState st;
+    static float glide[FH5_LEN];
+    float in[FH5_BLK];
+    float outL[FH5_BLK];
+    const float* pins[1];
+    float* pouts[1];
+    const int nBlocks = FH5_LEN / FH5_BLK;
+    int blk, i;
+    /* 50-ms-Fenster: Ein- und Ausgangsenergie getrennt sammeln. */
+    long winStart = 0;
+    int winCount = 0;
+    double winInSq = 0.0, winOutSq = 0.0;
+
+    memset(m, 0, sizeof(*m));
+    m->ratioMinDb = 1.0e30;
+    m->ratioMaxDb = -1.0e30;
+    m->burstMin = 1.0;
+    fh5_glide(glide, FH5_LEN);
+
+    fh5_params(&b, model, spreadPct);
+    inst = pl_instance_create();
+    if (inst == NULL) {
+        m->nonFinite = 1;
+        return;
+    }
+    if (pl_instance_prepare(inst, FH_SR, FH5_BLK, 1, 1, &b) != 0) {
+        pl_instance_destroy(&inst);
+        m->nonFinite = 1;
+        return;
+    }
+    pl_instance_set_param(inst, PL_PARAM_MAX_VOICES, 1.0f);
+    pl_instance_service(inst);
+
+    pins[0] = in;
+    pouts[0] = outL;
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = PL_MIDIIN_NOTE_ON;
+    ev.channel = 1;
+    ev.note = 60;                       /* MIDI Poly C4 */
+    ev.velocity = 100;
+    ev.sampleOffset = 0;
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("fh5 glide");
+    for (blk = 0; blk < nBlocks; ++blk) {
+        for (i = 0; i < FH5_BLK; ++i)
+            in[i] = glide[blk * FH5_BLK + i];
+
+        pl_instance_state_get(inst, &st);
+        for (i = 0; i < PL_PARAM_COUNT; ++i)
+            b.value[i] = st.param[i];
+        b.generation = (unsigned)(blk + 1);
+
+        pl_instance_begin_block(inst, &b);
+        {
+            PL_MidiOutEvent oev[4];
+            int nOut = 0;
+            pl_instance_process(inst, (const float* const*)pins, pouts,
+                                1, 1, FH5_BLK, (blk == 0) ? &ev : NULL,
+                                (blk == 0) ? 1 : 0, oev, 4, &nOut);
+        }
+        pl_instance_service(inst);
+
+        for (i = 0; i < FH5_BLK; ++i) {
+            const float a = fabsf(outL[i]);
+
+            if (!isfinite(outL[i]))
+                m->nonFinite++;
+            if ((double)a > m->peak)
+                m->peak = (double)a;
+            if (a >= 0.80f)
+                m->over80++;
+
+            winInSq  += (double)in[i] * (double)in[i];
+            winOutSq += (double)outL[i] * (double)outL[i];
+            ++winCount;
+            if (winCount >= FH5_WIN) {
+                const double inRms  = sqrt(winInSq / (double)winCount);
+                const double outRms = sqrt(winOutSq / (double)winCount);
+
+                if (winStart >= (long)FH5_SETTLE * FH5_BLK
+                    && inRms > 1.0e-4 && outRms > 1.0e-7) {
+                    const double rDb = 20.0 * log10(outRms / inRms);
+
+                    if (rDb < m->ratioMinDb)
+                        m->ratioMinDb = rDb;
+                    if (rDb > m->ratioMaxDb)
+                        m->ratioMaxDb = rDb;
+                    ++m->ratioWins;
+                }
+                winInSq = winOutSq = 0.0;
+                winCount = 0;
+                winStart += FH5_WIN;
+            }
+        }
+        if (blk >= FH5_SETTLE) {
+            PL_UiState ui;
+
+            memset(&ui, 0, sizeof(ui));
+            pl_instance_get_ui(inst, &ui);
+            if (isfinite(ui.agcGain) && (double)ui.agcGain > m->agcMax)
+                m->agcMax = (double)ui.agcGain;
+            if (isfinite(ui.lpcBurstGain)
+                && (double)ui.lpcBurstGain < m->burstMin)
+                m->burstMin = (double)ui.lpcBurstGain;
+        }
+    }
+    pl_rt_guard_exit();
+    pl_instance_destroy(&inst);
+}
+
+static void fh5_case(int model, float spreadPct)
+{
+    Fh5Measure m;
+    char det[220];
+    double pumpDb = 1.0e9;
+
+    fh5_render(model, spreadPct, &m);
+    if (m.ratioWins > 0)
+        pumpDb = m.ratioMaxDb - m.ratioMinDb;
+    snprintf(det, sizeof(det),
+             "model=%d spread=%.1f%% peak=%.3f >=0.80:%d "
+             "pump=%.2f dB (out/in %+.2f..%+.2f, %d Fenster) "
+             "agc=%.2f burst=%.3f nan=%d",
+             model, (double)spreadPct, m.peak, m.over80,
+             pumpDb, m.ratioMinDb, m.ratioMaxDb, m.ratioWins,
+             m.agcMax, m.burstMin, m.nonFinite);
+    printf("  INFO: FH5 %s\n", det);
+    check(m.nonFinite == 0 && m.peak < 0.65 && m.over80 == 0, "FH5a", det);
+    check(m.ratioWins > 0 && pumpDb < 6.0 && m.agcMax < 1.65
+          && m.burstMin >= 0.60,
+          "FH5b", det);
+    check(pl_rt_guard_violation_count() == 0, "FH5c", det);
+}
+
+static void test_fh5_high_pitch_glide(void)
+{
+    printf("FH5 - Hochton-Vokalgleite (f0 330->750 Hz), WSOLA/MIDI-Poly-C4\n");
+
+    fh5_case(0, 5.5f);
+    fh5_case(0, 0.0f);
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    fh5_case(1, 5.5f);
+    fh5_case(1, 0.0f);
+#endif
+}
+
 int main(void)
 {
     printf("formant_humanize_test: Start\n");
@@ -706,7 +1016,8 @@ int main(void)
     test_fh2_lpc();
     test_fh3_poly_all_motors();
     test_fh4_16_voices();
+    test_fh5_high_pitch_glide();
     printf("%s (%d Fehler)\n",
-           (g_fail == 0) ? "FH1..FH4 BESTANDEN" : "FEHLER", g_fail);
+           (g_fail == 0) ? "FH1..FH5 BESTANDEN" : "FEHLER", g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

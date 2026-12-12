@@ -750,6 +750,9 @@ void sparta_pitchShift_apply
      * Pegel-Normalisierung im Synthese-Schritt; 0 = keine Formant-Stufe). */
     double anaEnergy;
     int isTransient;
+    /* WP-99e: 1 = gFormantWarpedEnv wurde in diesem Frame bereits gebaut und
+     * gilt fuer Analyse-Grenze UND Synthese (keine zweite Warp-Schleife). */
+    int warpedReady;
 
     /* WP-32b: blockgranulare Anwendung der Glaettungs-Zeitkonstante. Der
      * Control-Thread schreibt nur `smoothingTauPending`; hier (Audio-Thread)
@@ -878,6 +881,7 @@ void sparta_pitchShift_apply
                    Bei IGNORE wird der Block vollstaendig uebersprungen: kein
                    zusaetzlicher FFT, kein zusaetzlicher Rechenschritt. */
                 anaEnergy = 0.0;
+                warpedReady = 0;
                 if (h->formantMode != SPARTA_PITCH_SHIFT_FORMANT_IGNORE
                     && h->formant != NULL) {
                     const float* env = NULL;
@@ -973,6 +977,38 @@ void sparta_pitchShift_apply
                             }
                         }
 
+                        /* WP-99e: gewarpte Huellkurve EINMAL pro Frame bauen -
+                         * VOR der Begradigungs-Schleife. Sie dient danach zwei
+                         * Stellen: der gMax-Grenze im Analyse-Gewinn (sonst
+                         * wurde gegen die UNgewarpte Ziel-Huelle begrenzt und
+                         * breite Warps liefen ins Leere) und der Synthese.
+                         * Quelle ist dieselbe wie in der Synthese:
+                         * gFormantSynEnv (falls vorhanden), sonst env. */
+                        if (h->gFormantWarpedEnv != NULL
+                            && fabsf(h->formantScale - 1.0f) > 1.0e-4f) {
+                            const float* src =
+                                (h->gFormantSynEnv != NULL)
+                                    ? (const float*)h->gFormantSynEnv : env;
+                            const float invScale = 1.0f / h->formantScale;
+                            int kk;
+
+                            for (kk = 0; kk <= fftFrameSize2; kk++) {
+                                const float pos = (float)kk * invScale;
+                                if (pos <= 0.0f) {
+                                    h->gFormantWarpedEnv[kk] = src[0];
+                                } else if (pos >= (float)fftFrameSize2) {
+                                    h->gFormantWarpedEnv[kk] =
+                                        src[fftFrameSize2];
+                                } else {
+                                    const int b0 = (int)pos;
+                                    const float fr = pos - (float)b0;
+                                    h->gFormantWarpedEnv[kk] = src[b0]
+                                        + (src[b0 + 1] - src[b0]) * fr;
+                                }
+                            }
+                            warpedReady = 1;
+                        }
+
                         for (k = 0; k <= fftFrameSize2; k++) {
                             const float m = h->gAnaMagn[ch][k];
                             float e = env[k];
@@ -1000,7 +1036,21 @@ void sparta_pitchShift_apply
                              * direkt auf g (frueher auf m/e, womit `ref`
                              * ungewollt mitmultipliziert wurde). */
                             {
-                                int kd = (int)((double)k * fEnd + 0.5);
+                                int kd;
+
+                                /* WP-99e: die Ziel-Huelle am selben
+                                 * (interpolierten) Bin-Achsen-Ziel lesen, an
+                                 * dem die Synthese den Teilton platziert. Vorher
+                                 * wurde mit dem konstanten fEnd indiziert und
+                                 * die Formant-Warpung dabei ignoriert. */
+                                {
+                                    double fkCap = fEnd;
+                                    if (h->binAxisInterp)
+                                        fkCap = fStart + (fEnd - fStart)
+                                                * (double)k
+                                                / (double)fftFrameSize2;
+                                    kd = (int)((double)k * fkCap + 0.5);
+                                }
 
                                 if (kd < 0)
                                     kd = 0;
@@ -1010,10 +1060,14 @@ void sparta_pitchShift_apply
                                     == SPARTA_PITCH_SHIFT_FORMANT_REMOVE) {
                                     gMax = SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST;
                                 } else {
+                                    /* WP-99e: gewarpte Huelle, wenn aktiv. */
                                     const float* envDest =
-                                        (h->gFormantSynEnv != NULL)
-                                            ? (const float*)h->gFormantSynEnv
-                                            : env;
+                                        (warpedReady
+                                         && h->gFormantWarpedEnv != NULL)
+                                            ? (const float*)h->gFormantWarpedEnv
+                                            : ((h->gFormantSynEnv != NULL)
+                                                ? (const float*)h->gFormantSynEnv
+                                                : env);
                                     const float eDest = envDest[kd];
                                     if (eDest > ref * 0.03f) {
                                         gMax = SPARTA_PITCH_SHIFT_FORMANT_MAX_BOOST;
@@ -1100,26 +1154,12 @@ void sparta_pitchShift_apply
                     fenvInv = (ref > 0.0f) ? (1.0f / ref) : 1.0f;
                 }
 
-                /* WP-98: per-Stimme Formant-Skalierung der Huelle. Nur bei
-                 * PRESERVE (fenv != NULL) und scale != 1.0; sonst bit-identisch.
-                 * Alle 4 Synthese-Zweige konsumieren anschliessend `fenv`. */
-                if (fenv != NULL && h->gFormantWarpedEnv != NULL
-                    && fabsf(h->formantScale - 1.0f) > 1.0e-4f) {
-                    const float invScale = 1.0f / h->formantScale;
-                    int kk;
-                    for (kk = 0; kk <= fftFrameSize2; kk++) {
-                        const float pos = (float)kk * invScale;
-                        if (pos <= 0.0f) {
-                            h->gFormantWarpedEnv[kk] = fenv[0];
-                        } else if (pos >= (float)fftFrameSize2) {
-                            h->gFormantWarpedEnv[kk] = fenv[fftFrameSize2];
-                        } else {
-                            const int b0 = (int)pos;
-                            const float fr = pos - (float)b0;
-                            h->gFormantWarpedEnv[kk] =
-                                fenv[b0] + (fenv[b0 + 1] - fenv[b0]) * fr;
-                        }
-                    }
+                /* WP-98/WP-99e: per-Stimme Formant-Skalierung der Huelle.
+                 * Die gewarpte Kurve wurde bereits vor der Analyse-
+                 * Begradigung in diesem Frame gebaut (warpedReady) und wird
+                 * hier nur uebernommen - kein zweiter Warp-Durchlauf. */
+                if (fenv != NULL && warpedReady
+                    && h->gFormantWarpedEnv != NULL) {
                     fenv = (const float*)h->gFormantWarpedEnv;
                 }
 

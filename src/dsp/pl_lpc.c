@@ -233,6 +233,16 @@ struct PL_Lpc {
     double formantShift;
     /* WP-98: direkte Formant-Skalierung (1.0 = neutral), wirkt im IIR-Pfad. */
     double formantScale;
+    /* WP-99e: geglaetteter Spektral-Warp. kWarpCur haelt die
+     * Reflexionskoeffizienten des gewarpten Praediktors, damit
+     * lpc_spec_warp() den Satz nicht mehr blockweise hart in aRev
+     * umschaltet (Umschalt-Transienten auf Nadelpolen). */
+    double kWarpCur[PL_LPC_ORDER + 1];
+    double warpGainCur;
+    int    kWarpValid;
+    /* WP-99e: geschaetzte Quell-f0 (f0Out / factor). Treibt den
+     * Hochton-Zuschlag der Bandwidth Expansion. */
+    double sourceF0Hz;
     /* FIR-Pfad fuer ratio != 1 (Impulsantwort + Eingangshistorie).
      * WP-88c: auch hier ein gespiegelter Doppelring fuer das SIMD-Dot. */
     double ir[PL_LPC_IR_TAPS];
@@ -1186,6 +1196,11 @@ void pl_lpc_reset(PL_Lpc* l)
     l->gamma    = 1.0;
     l->gammaCur = 1.0;
     l->bweGain  = 1.0;
+    /* WP-99e: Warp-Glaettung und Quell-f0 sind Zustand, kein Parameter. */
+    l->sourceF0Hz  = 0.0;
+    l->kWarpValid  = 0;
+    l->warpGainCur = 1.0;
+    memset(l->kWarpCur, 0, sizeof(l->kWarpCur));
     l->formantMix = 1.0;
     l->mixCur     = 1.0;
     l->coefIdx  = -1;
@@ -1347,25 +1362,65 @@ void pl_lpc_match_level(PL_Lpc* l, double directRms, double pathRms)
     l->gainActive = 1;
 }
 
-void pl_lpc_set_factor(PL_Lpc* l, double factor)
+/* WP-99e: Bandwidth Expansion jetzt SYMMETRISCH und hochtonabhaengig.
+ *
+ * Vorher galt g = 1 - 0.02*(factor-1): Bei Down-Pitch (factor < 1) wurde g
+ * auf 1.0 geklemmt, also NULL Daempfung - genau dort entstehen bei hoher
+ * Quell-f0 Nadelpole (gemessen: Synthese-Gipfel +51..+63 dB), die beim
+ * Durchsweepen der Harmonischen instabil werden. Jetzt zaehlen beide
+ * Richtungen (|log2(factor)|) und zusaetzlich ein flacher Formant-Warp als
+ * Daempfungsgrund, plus ein kleiner Hochton-Zuschlag: Quellstimmen ueber
+ * 220 Hz klingen mit deutlich schmaleren Polen, dort liegt der Gipfel am
+ * hoechsten. Bei factor == 1 und neutralem Warp bleibt g exakt 1.0, damit
+ * die inverse Kette bit-gleich bleibt (lpc_inverse_test). */
+static void lpc_update_gamma(PL_Lpc* l)
 {
     double g;
+    const double shiftOct = fabs(log2(l->factor));
+    const double warpOct  = (l->formantScale > 0.0)
+                            ? fabs(log2(l->formantScale)) : 0.0;
+    double f0Bonus = 0.0;
+
+    if (l->sourceF0Hz > 220.0) {
+        double t = (l->sourceF0Hz - 220.0) / 380.0;
+        if (t > 1.0)
+            t = 1.0;
+        f0Bonus = 0.012 * t;
+    }
+
+    if (shiftOct <= 0.01 && (warpOct <= 0.001 || f0Bonus <= 0.0)) {
+        g = PL_LPC_BWE_BASE;
+    } else {
+        const double actOct = (shiftOct > warpOct) ? shiftOct : warpOct;
+        double ramp = (actOct - 0.01) / 0.14;
+
+        if (ramp < 0.0)
+            ramp = 0.0;
+        if (ramp > 1.0)
+            ramp = 1.0;
+        g = PL_LPC_BWE_BASE - (0.008 + f0Bonus) * ramp - 0.012 * shiftOct;
+    }
+    if (g > 1.0)
+        g = 1.0;
+    if (g < PL_LPC_BWE_MIN)
+        g = PL_LPC_BWE_MIN;
+    l->gamma = g;
+}
+
+void pl_lpc_set_factor(PL_Lpc* l, double factor)
+{
     if (l == NULL)
         return;
     if (!(factor > 0.0) || !isfinite(factor))
         factor = 1.0;
     l->factor = factor;
-    /* WP-68: Bandwidth Expansion wirkt IMMER - auch ohne Pitch-Verschiebung.
-         * Grund: Die LPC-Analyse bildet bei gehaltenen Vokalen mit Atem- oder
-         * Rauschanteil sehr scharfe Pole aus, und die springen von Block zu Block
-         * (gemessen: Koeffizienten-Jitter 0,053 bei 2 % Rauschen gegen 0,0003
-         * ohne). Ein gedämpfter Polsatz ist weniger empfindlich und klingt weicher.
-         * Up-Pitch weitet zusaetzlich auf, weil dort die Harmonischen weiter
-         * auseinanderliegen. */
-        g = PL_LPC_BWE_BASE - PL_LPC_BWE_SLOPE * (factor - 1.0);
-        if (g > 1.0) g = 1.0;
-        if (g < PL_LPC_BWE_MIN) g = PL_LPC_BWE_MIN;
-        l->gamma = g;
+    /* WP-68/WP-99e: Bandwidth Expansion wirkt IMMER - auch ohne
+     * Pitch-Verschiebung: Die LPC-Analyse bildet bei gehaltenen Vokalen mit
+     * Atem-/Rauschanteil sehr scharfe Pole aus, und die springen von Block zu
+     * Block (gemessen: Koeffizienten-Jitter 0,053 bei 2 % Rauschen gegen
+     * 0,0003 ohne). Die Ziel-Daempfung folgt jetzt symmetrisch aus |log2| von
+     * Pitch-Faktor und Formant-Warp (lpc_update_gamma). */
+    lpc_update_gamma(l);
 }
 
 void pl_lpc_set_formant_shift(PL_Lpc* l, double ratio)
@@ -1393,6 +1448,9 @@ void pl_lpc_set_formant_scale(PL_Lpc* l, double scale)
     if (scale < 0.5) scale = 0.5;
     if (scale > 2.0) scale = 2.0;
     l->formantScale = scale;
+    /* WP-99e: Warp weitet die Huellkurve und damit die Pole -> Daempfung
+     * mitfuehren. */
+    lpc_update_gamma(l);
 }
 
 double pl_lpc_get_formant_scale(const PL_Lpc* l)
@@ -1480,9 +1538,15 @@ void pl_lpc_set_tracking_f0(PL_Lpc* l, double f0OutHz)
         return;
     if (!isfinite(f0OutHz) || f0OutHz <= 0.0) {
         l->trackHz = 0.0;
+        l->sourceF0Hz = 0.0;
+        lpc_update_gamma(l);
         return;
     }
     l->trackHz = PL_LPC_TRACK_RATIO * f0OutHz;
+    /* WP-99e: Quell-f0 (vor dem Pitch-Shift) fuer den Hochton-Zuschlag der
+     * Bandwidth Expansion. */
+    l->sourceF0Hz = (l->factor > 0.05) ? (f0OutHz / l->factor) : 0.0;
+    lpc_update_gamma(l);
 }
 
 /* Koeffizienten nur bei relevanter Aenderung neu rechnen (spart cos/sin und
@@ -1593,12 +1657,18 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
     if (nChannels < 1)
         nChannels = 1;
 
-    /* Die Bandwidth Expansion und die Praegestaerke werden mit 20 ms
-     * nachgefuehrt, damit ein Parameterwechsel die Pole nicht sprunghaft
-     * verschiebt. */
+    /* Die Bandwidth Expansion und die Praegestaerke werden nachgefuehrt,
+     * damit ein Parameterwechsel die Pole nicht sprunghaft verschiebt.
+     * WP-99e: Die Daempfung greift ASYMMETRISCH - nach UNTEN (mehr Daempfung,
+     * z. B. Note-On, Pitch-Sprung) mit 3 ms, damit die Nadelpole waehrend der
+     * ersten Attack-Millisekunden gar nicht erst aufschwingen; nach OBEN
+     * (weniger Daempfung) weiterhin weich mit 20 ms. */
     {
+        const double gTau = (l->gamma < l->gammaCur) ? 0.003 : 0.020;
         const double gCoef = 1.0 - exp(-(double)nSamples
-                                       / (0.020 * l->sampleRate));
+                                       / (gTau * l->sampleRate));
+        const double mixCoef = 1.0 - exp(-(double)nSamples
+                                         / (0.020 * l->sampleRate));
         l->gammaCur += (l->gamma - l->gammaCur) * gCoef;
         if (fabs(l->gammaCur - l->gamma) < 1.0e-6)
             l->gammaCur = l->gamma;
@@ -1607,7 +1677,7 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
          * Parameterwechsel. */
         {
             const double mixTarget = l->formantMix;
-            l->mixCur += (mixTarget - l->mixCur) * gCoef;
+            l->mixCur += (mixTarget - l->mixCur) * mixCoef;
             if (fabs(l->mixCur - mixTarget) < 1.0e-6)
                 l->mixCur = mixTarget;
         }
@@ -1819,10 +1889,12 @@ static void lpc_build_ir(PL_Lpc* l, const double* aIn, double alpha)
  * der Stelle k/beta gelesen, per Levinson-Durbin wieder zu einem stabilen
  * Praediktor gemacht und der Anregungsgewinn energieangepasst. */
 static int lpc_spec_warp(PL_Lpc* l, const double* aIn, int order,
-                         double beta, double* aOut, double* outGain)
+                         double beta, int nSamples,
+                         double* aOut, double* outGain)
 {
     double r[PL_LPC_ORDER + 1];
     double tmp[PL_LPC_ORDER + 1];
+    double kNew[PL_LPC_ORDER + 1];
     double origSum = 0.0, warpSum = 0.0;
     double err;
     int k, i, j;
@@ -1838,10 +1910,14 @@ static int lpc_spec_warp(PL_Lpc* l, const double* aIn, int order,
 
     pl_rfft_forward(l->warpRfft, l->warpTd, l->warpFd);
 
+    /* WP-99e: Boden 1e-6 statt 1e-8. Auf Nadelpolen (+60 dB) rutschte die
+     * Inversion sonst in eine praktisch singulaere Toeplitz-Matrix und der
+     * Levinson-Schritt lieferte Ausreisser-Reflexionen. 1e-6 laesst weiterhin
+     * 60 dB Dynamik zu. */
     for (k = 0; k <= PL_LPC_WARP_FFT_N2; ++k) {
         const float re = crealf(l->warpFd[k]);
         const float im = cimagf(l->warpFd[k]);
-        float s = 1.0f / (re * re + im * im + 1.0e-8f);
+        float s = 1.0f / (re * re + im * im + 1.0e-6f);
         if (!isfinite(s) || s < 0.0f)
             s = 0.0f;
         l->warpSpec[k] = s;
@@ -1882,9 +1958,14 @@ static int lpc_spec_warp(PL_Lpc* l, const double* aIn, int order,
         return 0;
     r[0] *= (1.0 + 1.0e-6);
 
-    /* Levinson-Durbin mit harter Reflexionsklemmung -> garantiert stabil. */
+    /* Levinson-Durbin mit harter Reflexionsklemmung -> garantiert stabil.
+     * WP-99e: Klemmung jetzt bei +-0.992 (vorher 0.995) und die Koeffizienten
+     * werden als Reflexionen in kNew gesammelt, weil der Satz anschliessend
+     * geglaettet und aus den Reflexionen neu aufgebaut wird. */
     memset(aOut, 0, sizeof(double) * (size_t)(order + 1));
     aOut[0] = 1.0;
+    for (i = 0; i <= order; ++i)
+        kNew[i] = 0.0;
     err = r[0];
     for (i = 1; i <= order; ++i) {
         double acc = r[i];
@@ -1898,8 +1979,9 @@ static int lpc_spec_warp(PL_Lpc* l, const double* aIn, int order,
                 aOut[j] = 0.0;
             return 0;
         }
-        if (rc > 0.995)  rc = 0.995;
-        if (rc < -0.995) rc = -0.995;
+        if (rc > 0.992)  rc = 0.992;
+        if (rc < -0.992) rc = -0.992;
+        kNew[i] = rc;
         memcpy(tmp, aOut, sizeof(double) * (size_t)i);
         aOut[i] = rc;
         for (j = 1; j < i; ++j)
@@ -1907,7 +1989,7 @@ static int lpc_spec_warp(PL_Lpc* l, const double* aIn, int order,
         err *= (1.0 - rc * rc);
         if (!(err > 1.0e-12)) {
             for (j = i + 1; j <= order; ++j)
-                aOut[j] = 0.0;
+                kNew[j] = 0.0;
             break;
         }
     }
@@ -1916,11 +1998,36 @@ static int lpc_spec_warp(PL_Lpc* l, const double* aIn, int order,
         const double ratio = (warpSum > 1.0e-12 && origSum > 1.0e-12)
                                 ? (origSum / warpSum) : 1.0;
         double g = sqrt((err > 1.0e-12 ? err : 1.0) * ratio);
+        double alpha;
+
         if (!isfinite(g))
             g = 1.0;
-        if (g < 0.25) g = 0.25;
-        if (g > 4.0)  g = 4.0;
-        *outGain = g;
+        /* WP-99e: Gewinnfenster [0.35, 2.5] statt [0.25, 4.0]. */
+        if (g < 0.35) g = 0.35;
+        if (g > 2.5)  g = 2.5;
+
+        /* WP-99e: 25-ms-EMA auf Reflexionen und Gewinn. Vorher schrieb jeder
+         * 128-Sample-Block einen voellig neuen Polsatz in den laufenden
+         * IIR-Zustand - bei 2.67 ms Blockabstand ist das ein Sprung, der die
+         * Filterhistorie schlagartig falsch gewichtet (Umschalt-Transient). */
+        alpha = (l->sampleRate > 0.0 && nSamples > 0)
+                    ? 1.0 - exp(-(double)nSamples / (0.025 * l->sampleRate))
+                    : 1.0;
+        if (alpha < 0.0) alpha = 0.0;
+        if (alpha > 1.0) alpha = 1.0;
+        if (!l->kWarpValid) {
+            l->kWarpCur[0] = 1.0;
+            for (i = 1; i <= order; ++i)
+                l->kWarpCur[i] = kNew[i];
+            l->warpGainCur = g;
+            l->kWarpValid = 1;
+        } else {
+            for (i = 1; i <= order; ++i)
+                l->kWarpCur[i] += (kNew[i] - l->kWarpCur[i]) * alpha;
+            l->warpGainCur += (g - l->warpGainCur) * alpha;
+        }
+        lpc_from_reflection(l->kWarpCur, aOut, order);
+        *outGain = l->warpGainCur;
     }
     return 1;
 }
@@ -1935,6 +2042,8 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
     long long tAna;
     double rmsInRef = 0.0;
     double gStart, gEnd;
+    /* WP-99e: burstGain-Rampe getrennt von der gainCur-Rampe fuehren. */
+    double bStartVal = 1.0, bEndVal = 1.0;
     int i, ch, k, useIr = 0, useWarp = 0;
     int edgeSteep = 0;
 
@@ -2053,7 +2162,8 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
          * Filtertopologie -> klickfrei beim Hochdrehen von 0 %). */
         double aWarp[PL_LPC_ORDER + 1];
         double wGain = 1.0;
-        if (lpc_spec_warp(l, a, l->order, l->formantScale, aWarp, &wGain)) {
+        if (lpc_spec_warp(l, a, l->order, l->formantScale, nSamples,
+                          aWarp, &wGain)) {
             for (k = 1; k <= l->order; ++k)
                 a[k] = aWarp[k];
             l->bweGain *= wGain;
@@ -2063,6 +2173,12 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 l->bweGain = 4.0;
             useWarp = 1;
         }
+    } else {
+        /* WP-99e: Warp inaktiv -> beim Wiedereinschalten wieder vom aktuellen
+         * Huellkurven-Satz starten (sonst springt die Glaettung aus einem
+         * veralteten Polsatz). */
+        l->kWarpValid  = 0;
+        l->warpGainCur = 1.0;
     }
 
     /* WP-88c: gespiegelte Koeffizienten fuer das SIMD-Dot. */
@@ -2283,28 +2399,58 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                     l->onsetHoldLeft = (l->onsetHoldLeft > nSamples)
                         ? (l->onsetHoldLeft - nSamples) : 0;
                 l->gainCur = gEnd;
-                /* Gesamtverstaerkung (gainCur * burstGain) ueber den Block
-                 * C0-stetig von gStart*bgStart nach gEnd*burstGain rampen. */
-                gStart *= bgStart;
-                gEnd   *= l->burstGain;
+                /* WP-99e: gainCur und burstGain getrennt in Pass 2 rampen.
+                 * Die alte Kopplung (gStart*bgStart -> gEnd*bgEnd) verteilte
+                 * einen Burst-Abfall auf den ganzen 128-Sample-Block, sodass
+                 * die ersten ~1,3 ms des Resonanzspitzen-Blocks mit 50..100 %
+                 * Verstaerkung durchgingen. */
+                bStartVal = bgStart;
+                bEndVal   = l->burstGain;
             }
         }
         l->rmsInPrev = rmsInRef;
         l->accOut = 0.0;
     }
 
-    /* ---- Pass 2: gStart -> gEnd sample-genau anwenden (klickfrei) ---- */
+    /* ---- Pass 2: gStart -> gEnd sample-genau anwenden (klickfrei) ----
+     * WP-99e: Der burstGain-Abfall (bEndVal < bStartVal) laeuft jetzt in
+     * 8 Samples (~0,17 ms @ 48 kHz) herunter und haelt dann; die Erholung
+     * laeuft wie bisher weich ueber den ganzen Block. Damit erreicht die
+     * Daempfung die Resonanzspitze, bevor sie hoerbar wird, ohne dass die
+     * Blende selbst klickt (C0-stetig, 8 Samples). */
     {
+        const int attackN = (nSamples < 8) ? nSamples : 8;
+        const int isDrop = (bEndVal < bStartVal) ? 1 : 0;
+
         for (i = 0; i < nSamples; ++i) {
-            const double gSample = (nSamples > 1)
-                ? gStart + (gEnd - gStart) * ((double)(i + 1) / (double)nSamples)
-                : gEnd;
-            for (ch = 0; ch < l->nChannels; ++ch) {
-                double scaled = l->synBuf[ch][i] * gSample;
-                if (!isfinite(scaled))
-                    scaled = 0.0;
-                if (out[ch] != NULL)
-                    out[ch][i] = (float)scaled;
+            const double t = (nSamples > 1)
+                ? ((double)(i + 1) / (double)nSamples) : 1.0;
+            const double gGain = (nSamples > 1) ? gStart + (gEnd - gStart) * t
+                                                : gEnd;
+            double bgSample;
+
+            if (isDrop) {
+                if (attackN > 1 && i < attackN)
+                    bgSample = bStartVal
+                             + (bEndVal - bStartVal)
+                               * ((double)(i + 1) / (double)attackN);
+                else
+                    bgSample = bEndVal;
+            } else {
+                bgSample = (nSamples > 1)
+                    ? bStartVal + (bEndVal - bStartVal) * t
+                    : bEndVal;
+            }
+
+            {
+                const double gSample = gGain * bgSample;
+                for (ch = 0; ch < l->nChannels; ++ch) {
+                    double scaled = l->synBuf[ch][i] * gSample;
+                    if (!isfinite(scaled))
+                        scaled = 0.0;
+                    if (out[ch] != NULL)
+                        out[ch][i] = (float)scaled;
+                }
             }
         }
     }

@@ -1295,29 +1295,16 @@ void pl_poly_engine_set_detected_f0_ex(PL_PolyEngine* eng, float f0,
 
     if (onset != 0) {
         /* Expliziter Attack-/Pluck-Onset vom Detektor: Oktavschutz umgehen
-         * und sowohl Faktor als auch PSOLA-Periode sofort snappen. */
+         * und sowohl Faktor als auch PSOLA-Periode sofort snappen.
+         * WP-99e: Die frueheren WP-82/WP-82b-Humanize-Trigger sind hier
+         * ENTFERNT. Sie ignorierten `humRetriggerMs` und loesten bei jedem
+         * gesungenen Attack einen Onset-Scoop aus, obwohl
+         * "Attack Retrigger = Off" gewaehlt war. Humanize-Trigger entstehen
+         * jetzt ausschliesslich bei MIDI-Note-On, Harmonie-Zielwechsel und
+         * (bei humRetriggerMs > 0.5f) im universellen Retrigger-Pfad. */
         eng->detOctPend = 0;
         eng->attackSnap = 1;
         eng->periodSnap = 1;
-        /* WP-82: neu gesungene Noten (Scale/MIDI Chord/Free) bekommen einen
-         * frischen Onset-Scoop/Detune; nur bereits klingende Stimmen.
-         * WP-82b: Nur beim Uebergang aus einer stimmlosen Pause. Wackelt der
-         * Detektor mitten in einer gehaltenen Phrase, wird kein Scoop neu
-         * ausgeloest; Note-On und Harmonie-Zielwechsel triggern weiterhin. */
-        if (!eng->detVoiced && eng->pool != NULL) {
-            int nV = pl_voice_pool_get_effective_max_voices(eng->pool);
-            int vv;
-            if (nV > PL_MAX_VOICES)
-                nV = PL_MAX_VOICES;
-            for (vv = 0; vv < nV; ++vv) {
-                const PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, vv);
-                if (vo != NULL
-                    && (vo->state == PL_VOICE_ACTIVE
-                        || vo->state == PL_VOICE_RELEASING
-                        || vo->state == PL_VOICE_PRIMING))
-                    pl_humanize_trigger_voice(eng->humanize, vv);
-            }
-        }
     } else {
         /* Oktav-/Ausreisser-Schutz: Sprung > ~1 Oktave erst nach mehreren
          * Frames uebernehmen. Ein einzelner Falsch-Frame aendert den Faktor so
@@ -1574,6 +1561,28 @@ void pl_poly_engine_set_voice_factor_override(PL_PolyEngine* eng, int voice,
     pl_voice_pool_set_factor_override(eng->pool, voice, factor, valid);
 }
 
+/* WP-99e: Trigger in set_harmony_voices koennen VOR dem ersten
+ * pl_poly_engine_process() laufen (Fixed-Stack-Slots werden im ersten Block
+ * aktiviert). Dann hat der process()-Pfad die Humanize-Einstellungen noch
+ * nicht auf die Humanize-Instanz gespiegelt, und der Onset-Zug liefe mit
+ * den Defaults (amount = 0). Daher hier vor dem Trigger einmal spiegeln -
+ * audio-thread-tauglich (nur Atomik-Lesen + float-Kopien, keine Allokation). */
+static void hum_params_sync(PL_PolyEngine* eng)
+{
+    PL_HumanizeParams hp;
+
+    if (eng == NULL || eng->humanize == NULL)
+        return;
+    hp.amount      = PL_ATOMIC_LOAD_RLX(&eng->humAmount);
+    hp.timingMs    = PL_ATOMIC_LOAD_RLX(&eng->humTimingMs);
+    hp.detuneCents = PL_ATOMIC_LOAD_RLX(&eng->humDetuneCents);
+    hp.scoop       = PL_ATOMIC_LOAD_RLX(&eng->humScoop);
+    hp.dynamics    = PL_ATOMIC_LOAD_RLX(&eng->humDynamics);
+    hp.formantSpreadPct = PL_ATOMIC_LOAD_RLX(&eng->humFormantSpreadPct);
+    hp.retriggerMs = PL_ATOMIC_LOAD_RLX(&eng->humRetriggerMs);
+    pl_humanize_set_params(eng->humanize, &hp);
+}
+
 void pl_poly_engine_set_harmony_voices(PL_PolyEngine* eng, int nVoices,
                                        const int* targetNotes,
                                        const float* factors)
@@ -1582,6 +1591,7 @@ void pl_poly_engine_set_harmony_voices(PL_PolyEngine* eng, int nVoices,
 
     if (eng == NULL || eng->pool == NULL)
         return;
+    hum_params_sync(eng);
     nV = pl_voice_pool_get_effective_max_voices(eng->pool);
     if (nV > PL_MAX_VOICES)
         nV = PL_MAX_VOICES;

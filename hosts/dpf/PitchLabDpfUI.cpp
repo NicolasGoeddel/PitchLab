@@ -3589,8 +3589,10 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
 
                 const float padL = 14.0f;
                 const float padR = 10.0f;
-                const float padT = 10.0f;
-                const float padB = 14.0f;
+                /* WP-99e: etwas mehr Innenabstand oben/unten, damit die
+                 * groesseren Legenden-Labels nicht in die Punktwolke ragen. */
+                const float padT = compactCard ? 13.0f : 16.0f;
+                const float padB = compactCard ? 15.0f : 18.0f;
                 const float x0 = cmin.x + padL;
                 const float xMax = std::max(x0 + 20.0f, cmax.x - padR);
                 const float yTop = cmin.y + padT;
@@ -3627,32 +3629,47 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
                         ++activeCount;
                 }
 
-                /* Mikro-Legende: keine Zahlen, nur die vier Dimensionen. */
-                text(dl, ImVec2(x0 + 3.0f, cmin.y + 3.0f), t.textMuted,
-                     "SWARM", 7.0f, monoFont());
+                /* Mikro-Legende: keine Zahlen, nur die vier Dimensionen.
+                 * WP-99e: groessere Schrift (9,5 px, kompakt 8,5 px), damit
+                 * die Achsen-Labels auf 1140x800 UND 760x640 lesbar sind. */
                 {
-                    const float lx = x0 + 44.0f;
-                    const float ly = cmin.y + 6.0f;
-                    dl->AddCircleFilled(ImVec2(lx, ly), 2.2f, t.cyan);
-                    text(dl, ImVec2(lx + 5.0f, cmin.y + 2.5f), t.textMuted,
-                         "-Fmt", 7.0f, monoFont());
-                    dl->AddCircleFilled(ImVec2(lx + 30.0f, ly), 2.2f,
-                                        t.violet);
-                    text(dl, ImVec2(lx + 35.0f, cmin.y + 2.5f), t.textMuted,
-                         "+Fmt", 7.0f, monoFont());
-                }
-                if (activeCount > 0)
-                {
-                    char pill[16];
-                    std::snprintf(pill, sizeof(pill), "%dv", activeCount);
-                    textRight(dl, ImVec2(xMax - 2.0f, cmin.y + 3.0f),
-                              on ? t.emerald : t.textMuted, pill, 7.5f,
+                    const float fs = compactCard ? 8.5f : 9.5f;
+                    const float fsPill = compactCard ? 9.0f : 10.0f;
+                    const float ly = cmin.y + (compactCard ? 6.5f : 7.5f);
+
+                    text(dl, ImVec2(x0 + 3.0f, cmin.y + 3.0f), t.textMuted,
+                         "SWARM", fs, monoFont());
+                    {
+                        const float lx = x0 + (compactCard ? 46.0f : 52.0f);
+                        dl->AddCircleFilled(ImVec2(lx, ly), 2.8f, t.cyan);
+                        text(dl, ImVec2(lx + 6.0f, cmin.y + 2.5f),
+                             t.textMuted, "-Fmt", fs, monoFont());
+                        dl->AddCircleFilled(
+                            ImVec2(lx + (compactCard ? 36.0f : 42.0f), ly),
+                            2.8f, t.violet);
+                        text(dl,
+                             ImVec2(lx + (compactCard ? 36.0f : 42.0f) + 6.0f,
+                                    cmin.y + 2.5f),
+                             t.textMuted, "+Fmt", fs, monoFont());
+                    }
+                    if (activeCount > 0)
+                    {
+                        char pill[16];
+                        std::snprintf(pill, sizeof(pill), "%dv", activeCount);
+                        textRight(dl, ImVec2(xMax - 2.0f, cmin.y + 3.0f),
+                                  on ? t.emerald : t.textMuted, pill, fsPill,
+                                  monoFont());
+                    }
+                    text(dl,
+                         ImVec2(cmin.x + 4.0f,
+                                cmax.y - (compactCard ? 12.5f : 14.0f)),
+                         t.textMuted, "0 ms", fs, monoFont());
+                    textRight(dl,
+                              ImVec2(cmax.x - 4.0f,
+                                     cmax.y - (compactCard ? 12.5f : 14.0f)),
+                              t.textMuted, "Delay \xe2\x86\x92", fs,
                               monoFont());
                 }
-                text(dl, ImVec2(cmin.x + 4.0f, cmax.y - 11.0f), t.textMuted,
-                     "0 ms", 7.0f, monoFont());
-                textRight(dl, ImVec2(cmax.x - 4.0f, cmax.y - 11.0f),
-                          t.textMuted, "Delay \xe2\x86\x92", 7.0f, monoFont());
 
                 for (int v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v)
                 {

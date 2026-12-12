@@ -471,7 +471,11 @@ static void test_fs3(void)
         return;
     }
     measure_reset(&m);
-    fs_pump(inst, 520, 128, 2, NULL, 0, 400, &m);
+    /* WP-99e: 2,67 s Messfenster (statt 320 ms). Die +-10-ct-Verstimmung
+     * erzeugt auf dem 3-Sinus-Signal eine langsame L/R-Schwebung; erst
+     * ueber mehrere Schwebungsperioden mittelt sich die Pan-Symmetrie
+     * sauber aus. Das Gate (<= 20 % Pegelunterschied) bleibt unveraendert. */
+    fs_pump(inst, 1400, 128, 2, NULL, 0, 400, &m);
     rmsL   = fs_rms(m.sumL2, m.samples);
     rmsR   = fs_rms(m.sumR2, m.samples);
     rmsSum = fs_rms(m.sumSum2, m.samples);
@@ -1114,6 +1118,37 @@ static void fs7_pump(PL_PolyEngine* e, int blocks, int unvoiced,
     }
 }
 
+/* WP-99e FS7e: EIN stimmhafter Block, der einen expliziten Attack-Onset
+ * meldet (wie pl_instance.c es bei einem echten Einsatz tut). So laeuft der
+ * Detektor-Pfad, den der fruehere WP-82-Loop missbraucht hat. */
+static void fs7_pump_onset(PL_PolyEngine* e, const int* voices, int nVoices,
+                           float* outCents)
+{
+    float in[FS7_BLK];
+    float out[FS7_BLK];
+    const float* pin[1];
+    float* pout[1];
+    int i, v;
+
+    pin[0] = in;
+    pout[0] = out;
+    for (i = 0; i < FS7_BLK; ++i)
+        in[i] = 0.30f * (float)sin(2.0 * FS_PI * 220.0
+                                   * (double)i / FS_SR);
+    pl_poly_engine_set_detected_f0_ex(e, 220.0f, 1, 1);
+    pl_poly_engine_process(e, (const float* const*)pin,
+                           (float* const*)pout, 1, FS7_BLK);
+    if (outCents != NULL) {
+        float cents[PL_HUMANIZE_MAX_VOICES];
+        pl_poly_engine_get_humanize_telemetry(e, cents, NULL, NULL, NULL);
+        for (v = 0; v < nVoices; ++v) {
+            const int idx = voices[v];
+            outCents[v] = (idx >= 0 && idx < PL_HUMANIZE_MAX_VOICES)
+                              ? cents[idx] : 0.0f;
+        }
+    }
+}
+
 /* Baut 4 Stimmen auf, laesst den Onset-Scoop ausschwingen, misst die
  * Cents nach `gapBlocks` stimmlosen Bloecken + einem stimmhaften Block. */
 static float fs7_min_cents_after_gap(float retriggerMs, int gapBlocks,
@@ -1141,11 +1176,36 @@ static float fs7_min_cents_after_gap(float retriggerMs, int gapBlocks,
     return minCents;
 }
 
+/* WP-99e FS7e: identischer Aufbau, aber der Wiedereinsatz meldet onset = 1. */
+static float fs7e_min_cents_onset(float retriggerMs, int gapBlocks,
+                                  const int* notes, int nNotes)
+{
+    PL_PolyEngine* e = fs7_make(retriggerMs);
+    int voices[4] = { -1, -1, -1, -1 };
+    float cents[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    float minCents = 1.0e9f;
+    int v;
+
+    if (e == NULL)
+        return 1.0e9f;
+    for (v = 0; v < nNotes; ++v)
+        voices[v] = pl_poly_engine_note_on(e, notes[v], 100);
+
+    fs7_pump(e, 300, 0, voices, nNotes, cents);
+    fs7_pump(e, gapBlocks, 1, voices, nNotes, NULL);
+    fs7_pump_onset(e, voices, nNotes, cents);
+    for (v = 0; v < nNotes; ++v)
+        if (cents[v] < minCents)
+            minCents = cents[v];
+    pl_poly_engine_destroy(&e);
+    return minCents;
+}
+
 static void test_fs7(void)
 {
     static const int unison[4] = { 60, 61, 62, 63 };
     static const int chord[3]  = { 60, 64, 67 };
-    float shortGap, longGap, offGap, midiGap;
+    float shortGap, longGap, offGap, midiGap, onsetOff;
     char det[220];
 
     printf("\n-- FS7 Universal Attack Retrigger (0 = Off) --\n");
@@ -1169,6 +1229,13 @@ static void test_fs7(void)
     midiGap = fs7_min_cents_after_gap(50.0f, 23, chord, 3);
     snprintf(det, sizeof(det), "minCents=%.1f", (double)midiGap);
     check("FS7d", midiGap < -10.0f, det);
+
+    /* WP-99e FS7e: "Attack Retrigger = Off" + expliziter onset = 1 nach
+     * 107 ms Pause darf NICHT retriggern (der fruehere WP-82-Loop tat es). */
+    onsetOff = fs7e_min_cents_onset(0.0f, 40, unison, 4);
+    snprintf(det, sizeof(det), "onset=1, minCents=%.1f",
+             (double)onsetOff);
+    check("FS7e", onsetOff > -5.0f, det);
 }
 
 int main(void)
