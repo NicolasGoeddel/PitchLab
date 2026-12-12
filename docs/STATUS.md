@@ -8,6 +8,20 @@
 
 ---
 
+## WP-101 — Formant Depth & Shift: LPC-Kennlinie, Phase-Vocoder-Anbindung & Live-Spectrum-Analyzer (2026-12-12) ✅️
+
+Umgesetzt gemäß [`PLAN_WP101_FORMANT_DEPTH_SHIFT_AND_VIZ.md`](PLAN_WP101_FORMANT_DEPTH_SHIFT_AND_VIZ.md) auf
+`feat/package-wp101-formant-depth-shift-viz` (`a681a13`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (weiterhin **82**, `src/core/pl_params.c` und `tests/baseline/params_golden.txt` unberührt), **0 ms Zusatzlatenz**; alle Audio-Referenzen (`offline_render.txt`, `instance_render.txt`, `ab_null`, `latency_matrix.txt`, `router` R3, `staccato_dynamics`) bleiben bei Default (`100 % / 100 %`) **100 % bit-identisch**.
+
+**Was sich beim Hören, Bedienen und Sehen ändert:**
+1. **Gleichmäßige LPC-Kennlinie (`α = 0,025`) & `pl_lpc_reset()`-Fix (`src/dsp/pl_lpc.{h,c}`):** Der gemeinsame C11-Helfer `pl_lpc_mix_curve(t) = t / (t + 0,025·(1 − t))` (Phase-0-kalibriert an echten/synthetischen Vokalen in `tmp/wp101_phase0*.c`: Ø-Abweichung zur Idealgeraden **3,6–4,4 %** statt 43 % linear) spreizt die hörbare Formant-Wirkung gleichmäßig über `0..100 %` (50 % ≈ halber Kontrast, Glättung im Regler-Raum `t`, exakte Endpunkte `0,0` und `1,0`). Gleichzeitig behoben: `pl_lpc_reset()` überschreibt `formantMix` nicht mehr mit `1,0`, sodass gespeicherte Presets mit `Formant Depth < 100 %` über DAW-Start/Stopp erhalten bleiben.
+2. **Phase-Vocoder-Anbindung (`src/dsp/sparta_pitch_shift.{h,c}`, `src/dsp/pl_voice_pool.c`):** `Formant Depth` skaliert die Cepstrum-Hüllkurve in Analyse und Synthese direkt linear in dB (`ref·(env/ref)^mix`, ~11 µs/Hop = `0,42 %` Kern-CPU @ 8 Stimmen; `0 %` neutraler Fast-Path, `100 %` bit-identischer Bypass) in `Preserve` und `Flatten`. `Formant Shift` komponiert multiplikativ (`fEnd^(1 − ratio)·formantScale`) in den bestehenden Hüllkurven-Warp `gFormantWarpedEnv` in `Preserve`.
+3. **Live-Analyzer (`hosts/dpf/DpfVizStage.{hpp,cpp}`) & UI-Schliff (`hosts/dpf/PitchLabDpfUI.cpp`):** Im `Spectrum & Formant`-Tab zeigt die graue Kurve (`Src-k64` / `Cepstrum`) weiter die unveränderte Quelle, während der violette 4. Slot (`Target` bzw. `NN-k64` bei aktivem NN-Modell) in **allen 5 Motoren** live die effektiv angewandte Formanthülle inkl. `Depth`, `Shift`, `Flatten` und NN anzeigt. Bei aktivem `Formant Spread` oder mehrstimmigem `Formant Shift` öffnet sich zusätzlich ein halbtransparenter violetter **Multi-Voice-Formant-Korridor** (`0 %` Audio-CPU, `0` neue Atomics). Im `Formant`-Deck heißt der Regler nun einheitlich `Formant Depth`, `Formant Shift` wird bei `Flatten` ausgegraut, und das Karten-Badge unterscheidet `Cepstrum` vs. `Shared LPC / NN`.
+
+**Verifikation (2026-12-12):**
+- Core (`build-core`, `PL_WITH_JUCE=OFF`): `formant_depth_shift` (`FDS1–FDS6`: u. a. `g(0,5) = 0,975610`, PSOLA-Mitte 54 %, Vocoder-Mitte 65 % `Preserve` / 50 % `Flatten`, RMS-Verhältnis `1,17`, `0` Allokationen / `0` Locks im RT-Guard) sowie `ab_null`, `latency_matrix`, `offline_render`, `instance_render`, `core_include_hygiene`, `params_contract`, `parameters_doc_up_to_date`, `router`, `staccato_dynamics` alle **PASS** (98/103 Core-Tests grün, nur die 5 vorbestehenden Altlasten unverändert).
+- DPF (`make dpf`, `build-dpf-test`): `dpf_adapter`, `dpf_presets`, `dpf_viz` (`V1–V5`, inkl. Korridor-Breite `15,8 dB`) alle **PASS**; Nutzer-Praxistest bestätigt (2026-12-12).
+
 ## WP-100 (inkl. WP-100b–d) — Unison-Doubling & Voice-Fill, Glide/Target-Note-Trennung, stufenloser Portamento-Slider & Recent-Cluster-Fix (2026-12-12) ✅️
 
 Umgesetzt gemäß [`PLAN_WP100_UNISON_DOUBLING_AND_VOICE_FILL.md`](PLAN_WP100_UNISON_DOUBLING_AND_VOICE_FILL.md),

@@ -570,7 +570,7 @@ Grenzen (Stand WP-48b):
 - Akkorde und Sprache sind im PSOLA-Motor hörbar, aber noch nicht
   „release-reif“ abgestimmt; die Messungen stehen in `docs/STATUS.md`.
 
-## 8b. `formantShiftRatio` — Formant-Erhalt im PSOLA-Motor (WP-62)
+## 8b. `formantShiftRatio` — Formant-Mitwanderung / Formant Shift (WP-62 / WP-101)
 
 | Feld | Wert |
 |---|---|
@@ -578,8 +578,8 @@ Grenzen (Stand WP-48b):
 | Default | 100 % (Hülle bleibt stehen) |
 | Schritt | 1 % |
 | Automatisierbar | ja |
-| Wirkstelle | `pl_lpc` (Forward-Filter im PSOLA-Pfad), gespiegelt über `pl_poly_swap` |
-| Vorbedingung | Motor `PSOLA` **und** Formant-Stufe `bewahren` |
+| Wirkstelle | `pl_lpc` (alle 4 LPC-Motoren) **und** `sparta_pitch_shift` (Phase Vocoder, WP-101), gespiegelt über `pl_poly_swap` |
+| Vorbedingung | Formant-Stufe `Preserve` (alle 5 Motoren; im Modus `Flatten` ausgegraut) |
 
 **Was der Hörer merkt:** Bei 100 % behält die Stimme ihre Anatomie — ein
 tief gepitchter Bass bleibt ein Bass, eine hoch gepitchte Stimme klingt nicht
@@ -599,14 +599,17 @@ h'(n) = h(alpha * n)
 Eine Stauchung um `alpha` verschiebt jeden Resonanzpol von `F` nach `alpha·F`.
 Bei 100 % ist `alpha = 1`; dann läuft weiter der billigere rekursive Filter
 (IIR). Erst unter 100 % wird der FIR-Zweig eingeschaltet (512 Multiplikationen
-pro Sample und Kanal, nur dann).
+pro Sample und Kanal, nur dann). Im **Phase Vocoder** (WP-101) komponiert
+derselbe Faktor `Pitchfaktor^(1 − Ratio/100)` multiplikativ mit `Formant Spread`
+direkt in die bestehende Cepstrum-Hüllkurven-Streckung (`gFormantWarpedEnv`,
+`0 ms` Zusatzlatenz, bit-identischer Bypass bei `100 %`).
 
 **Grenzen:** Umschalten während eines klingenden Tons kann kurz klicken, weil
 die Eingangshistorie des FIR-Zweigs mit Nullen beginnt. Die Hochpass-Grenze
 (75 Hz) wandert mit der Stauchung mit. Messwerte und Testkriterien stehen in
 `docs/STATUS.md` (WP-62) und in `tests/psola_shift_test.c`.
 
-## 8c. `formantMix` — Prägestärke der Formant-Stufe (WP-70a)
+## 8c. `formantMix` — Prägestärke / Formant Depth (WP-70a / WP-101)
 
 | Feld | Wert |
 |---|---|
@@ -614,25 +617,32 @@ die Eingangshistorie des FIR-Zweigs mit Nullen beginnt. Die Hochpass-Grenze
 | Default | 100 % (voller Formant-Erhalt) |
 | Schritt | 1 % |
 | Automatisierbar | ja |
-| Wirkstelle | `pl_lpc` (Polradien des Forward-Filters), gespiegelt über `pl_poly_swap` |
-| Vorbedingung | Motor `PSOLA` **und** Formant-Stufe `bewahren` |
+| Wirkstelle | `pl_lpc` (Polradien, alle 4 LPC-Motoren) **und** `sparta_pitch_shift` (Cepstrum-Hülle, Phase Vocoder, WP-101), gespiegelt über `pl_poly_swap` |
+| Vorbedingung | Formant-Stufe `Preserve` oder `Flatten` (alle 5 Motoren) |
 
 **Was der Hörer merkt:** Der Formant-Erhalt kann bei starkem Up-Pitch in den
 Lücken zwischen den Obertönen einen breiten Rauschbauch aufreißen (Atem- und
 Restaural treffen die Resonanzen voll, die Harmonischen nur teilweise). Dieser
 Regler stellt ein, wie stark die Stufe überhaupt prägt: 100 % = volle
-Stimmfärbung, 0 % = Stufe neutral, das Signal geht unverändert durch.
+Stimmfärbung (bzw. volle Glättung im Modus `Flatten`), 0 % = Stufe neutral, das
+Signal geht unverändert durch.
 
-**Mechanismus:** Kein Dry/Wet-Mix, sondern eine **Pol-Dämpfung**:
-
-```
-a_k_neu = a_k * (gamma * mix)^k
-```
-
-Bei `mix = 0` verschwinden alle Pole (A(z) = 1). Weil nur **ein** Pfad
-existiert, gibt es keine Gruppenlaufzeit-Differenz zwischen „trocken" und
-„nass" — also kein Kammfilter, keine zusätzliche Latenz. Der Übergang wird mit
-20 ms geglättet.
+**Mechanismus (WP-101):**
+- **LPC-Motoren (`PSOLA`, `PSYNC`, `WSOLA`, `Multi-Res`):** Kein Dry/Wet-Mix,
+  sondern eine **Pol-Dämpfung über die hyperbolische Kennlinie** `pl_lpc_mix_curve(t)`:
+  ```
+  g(t)    = t / (t + 0.025 * (1 - t))    (t = formantMix / 100)
+  a_k_neu = a_k * (gamma * g(t))^k
+  ```
+  Durch `g(t)` (Phase-0-kalibriert an echten/synthetischen Vokalen, Ø-Abweichung
+  zur Idealgeraden 3,6–4,4 % statt 43 % linear) verteilt sich die hörbare Wirkung
+  gleichmäßig über den gesamten Regelweg `0..100 %` (`50 %` ≈ halber dB-Kontrast),
+  während `0 %` exakt `0,0` (neutral) und `100 %` exakt `1,0` (bit-identisch)
+  bleiben. Die 20-ms-Glättung läuft im Regler-Raum `t`; `formantMix` bleibt seit
+  WP-101 über `pl_lpc_reset()` erhalten.
+- **Phase Vocoder:** Skaliert die Cepstrum-Hüllkurve in Analyse und Synthese
+  direkt linear in dB (`ref * (env / ref)^t`). Bei `100 %` läuft der unveränderte
+  Bypass, bei `0 %` der neutrale Fast-Path (`0 ms` Zusatzlatenz).
 
 **Messung** (`psola_mix`, 120-Hz-Stimme mit 2 % Atemanteil, +12 HT):
 
