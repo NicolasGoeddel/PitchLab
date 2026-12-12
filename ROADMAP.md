@@ -1464,4 +1464,4 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-96 | Detector Sync (`Off`/`Auto`/`Manual`), Wet Attack Swell & Bass High-Note Guard (`96a–c`) | ✅️ | `pl_poly_engine`, `pl_pitch_detect`, `pl_params`, `pl_instance`, `PitchLabDpfUI` |
 | WP-97 | Umschaltbare Pitch-Detektoren (`YIN` / `YIN Fast` / `MPM`) & Sidechain-Detection-Tabs | ✅️ | `pl_pitch_detect`, `pl_params`, `pl_instance`, `PitchLabDpfUI`, `DpfPresets` |
 | WP-98 | Formant-Humanizing pro Stimme (`SpecWarp512` + Cepstrum) & 16-Stimmen-Humanizer | ✅️ | `pl_humanize`, `pl_lpc`, `sparta_pitch_shift`, `pl_poly_engine`, `PitchLabDpfUI` |
-| WP-99 | Multi-Voice Free („Fixed Stack“) & Unison-Chorus (8 Slots + `Fill to Max Voices`) | ⬜ | `pl_instance`, `pl_router`, `pl_params`, `pl_poly_engine`, `PitchLabDpfUI`, `DpfPresets` |
+| WP-99 | Multi-Voice Free („Fixed Stack“) & Unison-Chorus, Expressives Humanizing, 7-Karten-Signalkette & Hochton-LPC-Stabilität (`99a–e`) | ✅️ | `pl_instance`, `pl_router`, `pl_params`, `pl_poly_engine`, `pl_humanize`, `pl_lpc`, `sparta_pitch_shift`, `PitchLabDpfUI`, `DpfPresets` |

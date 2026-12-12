@@ -1,12 +1,39 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-12-11
+**Datum:** 2026-12-12
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
 
 ---
+
+## WP-99 (inkl. WP-99b–e) — Multi-Voice Free („Fixed Stack“), Expressives Humanizing, 7-Karten-Signalkette & Hochton-LPC-Stabilität (2026-12-12) ✅️
+
+Umgesetzt gemäß [`PLAN_WP99_MULTI_VOICE_FREE_UNISON.md`](PLAN_WP99_MULTI_VOICE_FREE_UNISON.md),
+[`PLAN_WP99B_POLISH_AND_FIXES.md`](PLAN_WP99B_POLISH_AND_FIXES.md),
+[`PLAN_WP99C_EXPRESSIVE_HUMANIZE_AND_SIGNAL_CHAIN.md`](PLAN_WP99C_EXPRESSIVE_HUMANIZE_AND_SIGNAL_CHAIN.md),
+[`PLAN_WP99D_HUMANIZE_POLISH_AND_SWARM_VIZ.md`](PLAN_WP99D_HUMANIZE_POLISH_AND_SWARM_VIZ.md) und
+[`PLAN_WP99E_LPC_STABILITY_AND_POLISH.md`](PLAN_WP99E_LPC_STABILITY_AND_POLISH.md) auf
+`feat/package-wp99-multi-voice-free-unison` (`63693ee`, `7f9210f`, `9989a81`, `51a2aab`, `0a42a57`; per Fast-Forward nach `main` gemergt). Zehn neue Host-Parameter am Ende des Deskriptors (gesamt **81**, `params_golden.txt`, [`PARAMETERS.md`](PARAMETERS.md) und [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md) aktualisiert); Audio-Referenzen `offline_render.txt`, `instance_render.txt`, `ab_null` und `latency_matrix.txt` bleiben **100 % bit-identisch**.
+
+**Was sich beim Hören/Bedienen ändert:**
+1. **Neuer Pitch-Mode `Fixed Stack` (`PL_SRC_FIXED_STACK = 6`, 0 ms Detector-Sync):** Acht individuelle Halbton-Slots (`stackSlot1..8`, `-25 = Off`, `-24..+24 st`) plus **`Fill to Max Voices`** (`stackFill`, zyklisches Auffüllen bis `Max Voices` 1–16) und symmetrisches Stereo-Panning auch bei identischen Offsets (`0 st`). Ermöglicht einen organischen 1–16-stimmigen Unison-Chorus/Doubler sowie Oktaver-/Power-/Organ-Stacks völlig ohne Tonhöhenerkennung (`0 ms` Extra-Latenz in `Detector Sync = Auto`). DPF-`Harmony`-Deck mit 8 vertikalen Halbton-Slidern + `V1..V8`-Toggles + Mausrad-Steuerung (2×4-Kompakt-Fallback), 5 Schnell-Presets (`Unison`, `Octaver`, `Power`, `Organ`, `Clear`) und Factory-Preset **`Unison Vocal Chorus`** (`Voice Mix = 1/N`).
+2. **Expressives & klickfreies Humanizing (WP-99b/c/d/e):**
+   - `Humanize` wirkt strikt **nach** dem `Glide` (kein Dämpfen von Drift/Scoop durch Glide, keine versehentliche 2×-Modulation bei `Glide = 0 ms`).
+   - Klickfreies Live-Einschalten (`0 % → >0 %`, Puffer-Vorlauf vor 25-ms-Crossfade) und klickfreies Live-Ziehen von `Timing Spread`.
+   - **`Formant Spread`** erweitert auf `0..50 %` (`expf(pct/100)`, geclampt `0.55..1.80`, quadratische UI-Kennlinie für feine Dosierung unten und Extremwerte oben); **`Onset Scoop`** progressiv bis `-50..-200 ct` (`70..180 ms`).
+   - Neuer universeller Parameter **`Attack Retrigger`** (`humanizeRetriggerMs`, Index 80, `0 = Off`, `5..200 ms`, `0 ms` Extra-Latenz) löst in allen 7 Modi nach einer stimmlosen Pause einen frischen Scoop/Drift/Formant-Jitter aus; Alt-WP-82-Onset-Trigger entfernt, sodass `Off` wirklich nie retriggert.
+   - Neuer **16-Voice-Swarm-Canvas** im `Humanize`-Deck (X = Timing, Y + 10-Frame-Schweif = Drift + Scoop, Punktgröße = Dynamics, Farbe = Formant Spread, gut lesbare `9,5–10 px`-Labels).
+3. **7-Karten-Signalkette & UI-Fixes:** Obere Signalkette um `Humanize` (inkl. Schnell-ON/OFF) auf 7 Karten erweitert, bei schmalen Fenstern (`760×640`) horizontal per Mausrad scrollbar; verklemmter `Ctrl`/`Shift`-Modifier (`±2,4 st`-Regler-Bug) und Scale-/Choir-Onset-Zacken (`pl_harmony.c`) behoben.
+4. **Hochton-Formant-Stabilität (LPC + Phase Vocoder, WP-99b/e):**
+   - **LPC (`WSOLA`/`PSOLA`/`PSYNC`/`MultiRes`, Classic & NN):** Symmetrische + hochtonabhängige Pol-Dämpfung (`lpc_update_gamma`, 3 ms abwärts / 20 ms aufwärts; `PL_LPC_BWE_BASE = 1.00` unverändert für exakte Inverse bei Faktor 1,0), gehärteter/geglätteter `SpecWarp512` (`1e-6`-Boden, `±0,992`, 25-ms-EMA) und schnelle 8-Sample-Attack-Rampe für `burstGain`-Drops beseitigen die `+45..+63 dB` Nadelpol-Ausbrüche und das AGC-Pumpen beim Runterpitchen hoher Stimmen (z. B. E5–G5 → C4).
+   - **Phase Vocoder:** Netto-Boost-bezogene Höhen-Klemme (`gMax`) mit konsistentem `gFormantWarpedEnv` + `binAxisInterp` erhält Gesangshöhen (`4–8 kHz`: `-0,69 dB` statt `-25..-35 dB` Verlust) ohne Warp-Spitzen.
+
+**Verifikation (2026-12-12):**
+- Core-Build ohne JUCE (`build-core`): **0 Warnungen**; alle 18 Pflicht-CTests **PASS** (inkl. neuer Test-Suite `fixed_stack` `FS1..FS7/FS7e`, `formant_humanize` `FH1..FH5`, `humanize_test` `HM1..HM11`, `lpc_inverse` `-93,1 dB`, `lpc_env`, `lpc_jitter`, `psola_formant`, `staccato_dynamics` `S1..S9`, `formant`, `harmony`, `detector_sync`, `params_descriptor`, `params_contract`, `parameters_doc_up_to_date`, `offline_render`, `instance_render`).
+- Echte DAW-Problemaufnahme (`datasets/Nicolas Vocal Glide up.wav`, WSOLA + Gospel Loose + MIDI Poly C4 + Auto AGC): Peak **`1,299` → `0,449`**, Samples `>= 0,50`: **`2910` → `0`**, `minBurst`: `0,067` → **`0,873`**, `Auto AGC`: `0,85..2,00` → **`1,16..1,38`**; `Formant NN=1`: `outPk = 0,436`, `>= 0,50: 0`. Praxis-Hörtest (Nutzer, 2026-12-12): Problem komplett verschwunden.
+- Parameter-Vertrag & UI: `ui_param_coverage.py` **81/81 PASS**; DPF `make dpf` + `dpf_adapter` (ASan/UBSan) + `dpf_presets` + `dpf_viz` **PASS**; ASan/UBSan & TSan auf `formant_humanize`, `fixed_stack`, `humanize_test`, `lpc_inverse`, `staccato_dynamics` **0 Fehler / 0 Races**; Xvfb-`:95`-Screenshots (`tmp/wp99*_ui/`) bei `1140×800` und `760×640` ohne Clipping/Überlappung geprüft.
 
 ## WP-98 — Formant-Humanizing pro Stimme & 16-Stimmen-Humanizer (2026-12-11) ✅️
 
