@@ -132,6 +132,163 @@ void drawSpectrumCurve(ImDrawList* dl, const float* db,
     dl->AddPolyline(pts, steps + 1, color, 0, thickness);
 }
 
+/* WP-101: translucent Multi-Voice Formant Corridor (lower/upper edge). */
+void drawSpectrumBand(ImDrawList* dl, const float* loDb, const float* hiDb,
+                      const float* bin0, const float* bin1,
+                      const float* frac, Rect r, ImU32 color)
+{
+    const int steps = 280;
+    ImVec2 lo[281];
+    ImVec2 hi[281];
+    for (int i = 0; i <= steps; ++i)
+    {
+        const float t = static_cast<float>(i) / static_cast<float>(steps);
+        const int b0 = static_cast<int>(bin0[i]);
+        const int b1 = static_cast<int>(bin1[i]);
+        const float loV = loDb[b0] + (loDb[b1] - loDb[b0]) * frac[i];
+        const float hiV = hiDb[b0] + (hiDb[b1] - hiDb[b0]) * frac[i];
+        const float x = r.x + t * r.w;
+        lo[i] = ImVec2(x, dbToY(loV, r));
+        hi[i] = ImVec2(x, dbToY(hiV, r));
+    }
+    const ImU32 fillCol = ac(color, 0.14f);
+    const ImU32 edgeCol = ac(color, 0.30f);
+    for (int i = 0; i < steps; ++i)
+        dl->AddQuadFilled(lo[i], hi[i], hi[i + 1], lo[i + 1], fillCol);
+    dl->AddPolyline(lo, steps + 1, edgeCol, 0, 0.8f);
+    dl->AddPolyline(hi, steps + 1, edgeCol, 0, 0.8f);
+}
+
+/* WP-101: shared UI-bin grid (same size as DpfVizStage::kBins). */
+constexpr int kVizBins = 1025;
+
+/* Resample a dB envelope in the log-frequency domain. `alpha` > 1 moves the
+ * peaks up, < 1 down; clamped to the same [0.25, 4.0] range as the DSP. */
+void warpEnvelopeDb(const float* srcDb, float alpha, float* dstDb)
+{
+    alpha = clampf(alpha, 0.25f, 4.0f);
+    const float inv = 1.0f / alpha;
+    for (int b = 0; b < kVizBins; ++b)
+    {
+        const float pos = static_cast<float>(b) * inv;
+        if (pos <= 0.0f)
+        {
+            dstDb[b] = srcDb[0];
+        }
+        else if (pos >= static_cast<float>(kVizBins - 1))
+        {
+            dstDb[b] = srcDb[kVizBins - 1];
+        }
+        else
+        {
+            const int b0 = static_cast<int>(pos);
+            const float fr = pos - static_cast<float>(b0);
+            dstDb[b] = srcDb[b0] + (srcDb[b0 + 1] - srcDb[b0]) * fr;
+        }
+    }
+}
+
+/* Mean level of an envelope over 100..5000 Hz (bin grid from `sr`). */
+float bandMeanDb(const float* db, double sr)
+{
+    const float binHz = static_cast<float>(sr)
+                      / (2.0f * static_cast<float>(kVizBins - 1));
+    double sum = 0.0;
+    int cnt = 0;
+    for (int b = 1; b < kVizBins; ++b)
+    {
+        const float f = static_cast<float>(b) * binHz;
+        if (f < 100.0f || f > 5000.0f)
+            continue;
+        sum += static_cast<double>(db[b]);
+        ++cnt;
+    }
+    return (cnt > 0) ? static_cast<float>(sum / static_cast<double>(cnt)) : 0.0f;
+}
+
+/* WP-101: geometric warp range over all active voices, covering the global
+ * Formant Shift and the per-voice Humanizer Formant Spread. Pure UI math. */
+void computeVoiceWarpRange(const PL_UiState& ui, int fmode, float formantShift,
+                           float humAmt, float humSpreadPct,
+                           float fallbackFactor,
+                           float* outCenter, float* outMin, float* outMax)
+{
+    if (fmode == 2)
+    {
+        *outCenter = 1.0f;
+        *outMin = 1.0f;
+        *outMax = 1.0f;
+        return;
+    }
+
+    float minA = 1.0e9f;
+    float maxA = 0.0f;
+    double logSum = 0.0;
+    int n = 0;
+    for (int v = 0; v < PL_MAX_VOICES; ++v)
+    {
+        if (ui.voiceState[v] == PL_VOICE_IDLE || !(ui.voiceFactor[v] > 0.0f))
+            continue;
+        const float fac = ui.voiceFactor[v];
+        const float shiftAlpha = (formantShift < 0.9999f)
+            ? std::pow(fac, 1.0f - formantShift) : 1.0f;
+        const float spreadScale =
+            (v < PL_HUMANIZE_MAX_VOICES && humAmt > 1.0e-4f
+             && humSpreadPct > 1.0e-4f)
+                ? (1.0f + 0.01f * ui.voiceHumFormantPct[v]) : 1.0f;
+        const float a = clampf(shiftAlpha * spreadScale, 0.25f, 4.0f);
+        if (a < minA)
+            minA = a;
+        if (a > maxA)
+            maxA = a;
+        logSum += std::log(static_cast<double>(a));
+        ++n;
+    }
+
+    if (n == 0)
+    {
+        const float shiftAlpha = std::pow(fallbackFactor, 1.0f - formantShift);
+        const float a = clampf(shiftAlpha, 0.25f, 4.0f);
+        *outCenter = a;
+        *outMin = a;
+        *outMax = a;
+        return;
+    }
+
+    *outMin = minA;
+    *outMax = maxA;
+    *outCenter = std::exp(static_cast<float>(logSum / static_cast<double>(n)));
+}
+
+/* Sample five geometric warp points between minA and maxA and take the
+ * bin-wise min/max around the center curve. */
+void buildFormantCorridor(const float* baseDb, float minA, float maxA,
+                          const float* centerDb, float* loDb, float* hiDb)
+{
+    float warped[kVizBins];
+    for (int b = 0; b < kVizBins; ++b)
+    {
+        loDb[b] = 1.0e9f;
+        hiDb[b] = -1.0e9f;
+    }
+    for (int s = 0; s <= 4; ++s)
+    {
+        const float a = minA * std::pow(maxA / minA,
+                                        static_cast<float>(s) / 4.0f);
+        warpEnvelopeDb(baseDb, a, warped);
+        for (int b = 0; b < kVizBins; ++b)
+        {
+            loDb[b] = std::min(loDb[b], warped[b]);
+            hiDb[b] = std::max(hiDb[b], warped[b]);
+        }
+    }
+    for (int b = 0; b < kVizBins; ++b)
+    {
+        loDb[b] = std::min(loDb[b], centerDb[b]);
+        hiDb[b] = std::max(hiDb[b], centerDb[b]);
+    }
+}
+
 } // namespace
 
 /* WP-91: pure Pitch Min/Max geometry (see header). Clamps to the visible
@@ -177,9 +334,13 @@ DpfVizStage::DpfVizStage()
         specInSm_[b] = kDbMin;
         specOutSm_[b] = kDbMin;
         envSrcRawDb_[b] = kDbMin;
-        envNnRawDb_[b] = kDbMin;
         envSrcSm_[b] = kDbMin;
-        envNnSm_[b] = kDbMin;
+        envTargetRawDb_[b] = kDbMin;
+        envTargetSm_[b] = kDbMin;
+        envBandLoRawDb_[b] = kDbMin;
+        envBandHiRawDb_[b] = kDbMin;
+        envBandLoSm_[b] = kDbMin;
+        envBandHiSm_[b] = kDbMin;
     }
 }
 
@@ -345,6 +506,7 @@ void DpfVizStage::rebuildTables(double sr)
 }
 
 void DpfVizStage::computeLpcEnvelopeDb(const float* k, int order, double sr,
+                                       float mixEff, float deemphWeight,
                                        float* outBinsDb)
 {
     if (k == nullptr || outBinsDb == nullptr || sr <= 0.0)
@@ -366,10 +528,17 @@ void DpfVizStage::computeLpcEnvelopeDb(const float* k, int order, double sr,
         std::memcpy(cur, nxt, sizeof(float) * static_cast<size_t>(order + 1));
     }
 
+    /* WP-101: pole damping with the same mix curve as the audio path. */
     float work[kFftSize] = {};
     work[0] = 1.0f;
-    for (int i = 1; i <= order; ++i)
-        work[i] = -cur[i];
+    {
+        float gk = mixEff;
+        for (int i = 1; i <= order; ++i)
+        {
+            work[i] = -cur[i] * gk;
+            gk *= mixEff;
+        }
+    }
 
     float_complex spec[kBins];
     pl_rfft_forward(rfft_, work, spec);
@@ -377,7 +546,7 @@ void DpfVizStage::computeLpcEnvelopeDb(const float* k, int order, double sr,
     for (int b = 0; b < kBins; ++b)
     {
         const float mag = std::max(std::abs(spec[b]), 1.0e-12f);
-        const float db = -20.0f * std::log10(mag) - deemphDb_[b];
+        const float db = -20.0f * std::log10(mag) - deemphWeight * deemphDb_[b];
         outBinsDb[b] = clampf(db, -120.0f, 60.0f);
     }
 }
@@ -389,8 +558,11 @@ void DpfVizStage::decayToFloor(float alpha)
         specInSm_[b] += (kDbMin - specInSm_[b]) * alpha;
         specOutSm_[b] += (kDbMin - specOutSm_[b]) * alpha;
         envSrcSm_[b] += (kDbMin - envSrcSm_[b]) * alpha;
-        envNnSm_[b] += (kDbMin - envNnSm_[b]) * alpha;
+        envTargetSm_[b] += (kDbMin - envTargetSm_[b]) * alpha;
+        envBandLoSm_[b] += (kDbMin - envBandLoSm_[b]) * alpha;
+        envBandHiSm_[b] += (kDbMin - envBandHiSm_[b]) * alpha;
     }
+    bandSmActive_ = false;
 }
 
 /* WP-81g: a formant envelope that has decayed to the floor must not be drawn
@@ -410,7 +582,7 @@ bool DpfVizStage::allAtFloor() const
         if (std::fabs(specInSm_[b] - kDbMin) > 0.1f
             || std::fabs(specOutSm_[b] - kDbMin) > 0.1f
             || std::fabs(envSrcSm_[b] - kDbMin) > 0.1f
-            || std::fabs(envNnSm_[b] - kDbMin) > 0.1f)
+            || std::fabs(envTargetSm_[b] - kDbMin) > 0.1f)
             return false;
     }
     return true;
@@ -496,7 +668,8 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
         if (lastEnvMotor_ >= 0 && ((lastEnvMotor_ == 0) != isVocoder))
         {
             envSmoothInit_ = false;
-            nnSmInit_ = false;
+            targetSmInit_ = false;
+            bandSmActive_ = false;
         }
         lastEnvMotor_ = motor;
 
@@ -508,7 +681,10 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
          * requiring activeVoices > 0 also stops Src/NN floating as a ghost
          * after all MIDI keys are released while the mic keeps singing. */
         bool envValid = false;
+        bool targetValid = false;
         bool nnValid = false;
+        bool corridorThisFrame = false;
+        nnActive_ = false;
         const bool voiceActive = (ui.voiced != 0) && (ui.f0 > 0.0f)
                               && (ui.activeVoices > 0);
         if (tab_ == TabSpectrum)
@@ -517,19 +693,36 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
                 host.vizParam(PL_PARAM_FORMANT_MODE) + 0.5f);
             const int fmodel = static_cast<int>(
                 host.vizParam(PL_PARAM_FORMANT_MODEL) + 0.5f);
+            const float mix = clampf(host.vizParam(PL_PARAM_FORMANT_MIX) * 0.01f,
+                                     0.0f, 1.0f);
+            const float shift = clampf(host.vizParam(PL_PARAM_FORMANT_SHIFT) * 0.01f,
+                                       0.0f, 1.0f);
+            const float humAmt = clampf(
+                host.vizParam(PL_PARAM_HUMANIZE_AMOUNT) * 0.01f, 0.0f, 1.0f);
+            const float humSpreadPct = clampf(
+                host.vizParam(PL_PARAM_HUMANIZE_FORMANT_SPREAD), 0.0f, 50.0f);
             /* WP-81f: The violet NN-k64 curve only exists for
-             * "Formant = Preserve" with an NN model > 0 on an LPC motor.
-             * Classic LPC / the vocoder must hide it immediately. */
+             * "Formant = Preserve" with an NN model > 0 on an LPC motor. */
             const bool nnCurveAllowed = !isVocoder && (fmode == 1 && fmodel > 0);
-            if (!nnCurveAllowed)
-                nnSmInit_ = false;
+            const float fallbackFactor = (ui.effectiveFactor > 0.0f)
+                ? ui.effectiveFactor : 1.0f;
+            float centerA = 1.0f;
+            float minA = 1.0f;
+            float maxA = 1.0f;
+            float baseTgt[kBins];
+
+            computeVoiceWarpRange(ui, fmode, shift, humAmt, humSpreadPct,
+                                  fallbackFactor, &centerA, &minA, &maxA);
+            const bool corridorWanted = (fmode == 1) && (mix > 0.01f)
+                                     && ((maxA - minA) > 0.005f);
 
             if (isVocoder)
             {
                 /* Phase Vocoder: the engine runs the cepstrum formant stage,
                  * not LPC. Estimate the same envelope on the UI thread from
                  * the already-computed input frame (zero audio CPU). */
-                const bool cepActive = (fmode != 0) && showSrcK_
+                const bool cepActive = (fmode != 0)
+                                     && (showSrcK_ || showNnK_)
                                      && (ui.activeVoices > 0)
                                      && (magInMax / norm > 1.0e-4f);
                 if (cepActive)
@@ -554,6 +747,38 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
                                 envSrcRawDb_[b] = clampf(db, kDbMin, kDbMax);
                             }
                             envValid = true;
+
+                            /* WP-101: violet Target curve = effective applied
+                             * cepstrum envelope after Formant Depth & Shift. */
+                            const float srcMean = bandMeanDb(envSrcRawDb_, sr);
+                            if (fmode == 1)
+                            {
+                                for (int b = 0; b < kBins; ++b)
+                                    baseTgt[b] = clampf(
+                                        srcMean + mix * (envSrcRawDb_[b]
+                                                         - srcMean),
+                                        kDbMin, kDbMax);
+                                warpEnvelopeDb(baseTgt, centerA, envTargetRawDb_);
+                                targetValid = true;
+                                if (corridorWanted)
+                                {
+                                    buildFormantCorridor(baseTgt, minA, maxA,
+                                                         envTargetRawDb_,
+                                                         envBandLoRawDb_,
+                                                         envBandHiRawDb_);
+                                    corridorThisFrame = true;
+                                }
+                            }
+                            else
+                            {
+                                const float rem = 1.0f - mix;
+                                for (int b = 0; b < kBins; ++b)
+                                    envTargetRawDb_[b] = clampf(
+                                        srcMean + rem * (envSrcRawDb_[b]
+                                                         - srcMean),
+                                        kDbMin, kDbMax);
+                                targetValid = true;
+                            }
                         }
                     }
                 }
@@ -572,14 +797,10 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
                             if (std::fabs(nnK[i]) > 1.0e-6f)
                                 nnValid = true;
                     }
-                    if (!nnValid)
-                        nnSmInit_ = false;
 
-                    computeLpcEnvelopeDb(srcK, std::min(nk, 64), sr,
+                    const int order = std::min(nk, 64);
+                    computeLpcEnvelopeDb(srcK, order, sr, 1.0f, 1.0f,
                                          envSrcRawDb_);
-                    if (nnValid)
-                        computeLpcEnvelopeDb(nnK, std::min(nk, 64), sr,
-                                             envNnRawDb_);
 
                     /* One shared offset against the input spectrum so the
                      * Src vs NN level difference stays visible. */
@@ -599,13 +820,52 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
                     const float off = (cnt > 0)
                         ? static_cast<float>(sum / cnt) : 0.0f;
                     for (int b = 0; b < kBins; ++b)
-                    {
                         envSrcRawDb_[b] += off;
-                        if (nnValid)
-                            envNnRawDb_[b] += off;
-                    }
 
                     envValid = true;
+
+                    /* WP-101: effective applied curve in the LPC path. */
+                    const bool useNn = nnCurveAllowed && nnValid;
+                    const float* baseK = useNn ? nnK : srcK;
+                    const float srcMean = bandMeanDb(envSrcRawDb_, sr);
+                    if (fmode == 1)
+                    {
+                        const float mixEff = static_cast<float>(
+                            pl_lpc_mix_curve(static_cast<double>(mix)));
+                        computeLpcEnvelopeDb(baseK, order, sr, mixEff, mix,
+                                             baseTgt);
+                        const float tgtMean = bandMeanDb(baseTgt, sr);
+                        const float levelShift = useNn
+                            ? (off * mix + (srcMean - tgtMean) * (1.0f - mix))
+                            : (srcMean - tgtMean);
+                        for (int b = 0; b < kBins; ++b)
+                            baseTgt[b] += levelShift;
+                        warpEnvelopeDb(baseTgt, centerA, envTargetRawDb_);
+                        targetValid = true;
+                        nnActive_ = useNn;
+                        if (corridorWanted)
+                        {
+                            buildFormantCorridor(baseTgt, minA, maxA,
+                                                 envTargetRawDb_,
+                                                 envBandLoRawDb_,
+                                                 envBandHiRawDb_);
+                            corridorThisFrame = true;
+                        }
+                    }
+                    else /* fmode == 2 (Flatten) */
+                    {
+                        const float remMix = 1.0f - mix;
+                        const float remEff = static_cast<float>(
+                            pl_lpc_mix_curve(static_cast<double>(remMix)));
+                        computeLpcEnvelopeDb(srcK, order, sr, remEff, remMix,
+                                             envTargetRawDb_);
+                        const float tgtMean = bandMeanDb(envTargetRawDb_, sr);
+                        const float levelShift = srcMean - tgtMean;
+                        for (int b = 0; b < kBins; ++b)
+                            envTargetRawDb_[b] += levelShift;
+                        targetValid = true;
+                    }
+                    (void)factor;
                 }
             }
 
@@ -623,29 +883,65 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
                                       * alpha;
                 }
             }
-            if (nnValid)
+
+            /* WP-101: violet Target curve smoothing (same 1-pole as Src). */
+            if (targetValid)
             {
-                if (!nnSmInit_)
+                if (!targetSmInit_)
                 {
-                    std::memcpy(envNnSm_, envNnRawDb_, sizeof(envNnSm_));
-                    nnSmInit_ = true;
+                    std::memcpy(envTargetSm_, envTargetRawDb_,
+                                sizeof(envTargetSm_));
+                    targetSmInit_ = true;
                 }
                 else
                 {
                     for (int b = 0; b < kBins; ++b)
-                        envNnSm_[b] += (envNnRawDb_[b] - envNnSm_[b]) * alpha;
+                        envTargetSm_[b] += (envTargetRawDb_[b] - envTargetSm_[b])
+                                         * alpha;
                 }
+            }
+            else
+            {
+                for (int b = 0; b < kBins; ++b)
+                    envTargetSm_[b] += (kDbMin - envTargetSm_[b]) * alpha;
+            }
+
+            /* WP-101: Multi-Voice Formant Corridor smoothing. */
+            if (corridorThisFrame)
+            {
+                if (!bandSmActive_)
+                {
+                    std::memcpy(envBandLoSm_, envBandLoRawDb_,
+                                sizeof(envBandLoSm_));
+                    std::memcpy(envBandHiSm_, envBandHiRawDb_,
+                                sizeof(envBandHiSm_));
+                    bandSmActive_ = true;
+                }
+                else
+                {
+                    for (int b = 0; b < kBins; ++b)
+                    {
+                        envBandLoSm_[b] += (envBandLoRawDb_[b] - envBandLoSm_[b])
+                                         * alpha;
+                        envBandHiSm_[b] += (envBandHiRawDb_[b] - envBandHiSm_[b])
+                                         * alpha;
+                    }
+                }
+            }
+            else
+            {
+                for (int b = 0; b < kBins; ++b)
+                {
+                    envBandLoSm_[b] += (kDbMin - envBandLoSm_[b]) * alpha;
+                    envBandHiSm_[b] += (kDbMin - envBandHiSm_[b]) * alpha;
+                }
+                bandSmActive_ = false;
             }
         }
         if (!envValid)
         {
             for (int b = 0; b < kBins; ++b)
                 envSrcSm_[b] += (kDbMin - envSrcSm_[b]) * alpha;
-        }
-        if (!nnValid)
-        {
-            for (int b = 0; b < kBins; ++b)
-                envNnSm_[b] += (kDbMin - envNnSm_[b]) * alpha;
         }
     }
     else if (!curvesAtFloor_ && now - lastAudioTime_ > 0.10)
@@ -833,19 +1129,22 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
         const int motor = static_cast<int>(
             host.vizParam(PL_PARAM_ENGINE_MOTOR) + 0.5f);
         const bool isVocoder = (motor == 0);
-        const char* const legend[4] = { "In", "Out",
-                                        isVocoder ? "Cepstrum" : "Src-k64",
-                                        "NN-k64" };
-        ImU32 legendCol[4] = { t.blue, t.emerald, t.cyan, t.violet };
         const int fmode = static_cast<int>(
             host.vizParam(PL_PARAM_FORMANT_MODE) + 0.5f);
         const int fmodel = static_cast<int>(
             host.vizParam(PL_PARAM_FORMANT_MODEL) + 0.5f);
-        /* WP-81f / WP-89: keep the pills clickable and their layout stable,
-         * but mute the curves that cannot be produced in the current mode. */
+        /* WP-101: pill 4 is NN-k64 on an active LPC NN model, otherwise the
+         * effective applied Target curve (active in every engine). */
+        const bool nnLabel = !isVocoder && (fmode == 1 && fmodel > 0);
+        const char* const legend[4] = { "In", "Out",
+                                        isVocoder ? "Cepstrum" : "Src-k64",
+                                        nnLabel ? "NN-k64" : "Target" };
+        ImU32 legendCol[4] = { t.blue, t.emerald, t.cyan, t.violet };
+        /* WP-81f / WP-89 / WP-101: keep the pills clickable and their layout
+         * stable, but mute the curves that cannot be produced. */
         if (fmode == 0)
             legendCol[2] = ac(t.cyan, 0.35f);
-        if (isVocoder || !(fmode == 1 && fmodel > 0))
+        if (fmode == 0)
             legendCol[3] = ac(t.violet, 0.35f);
         float legendW = 0.0f;
         for (int i = 0; i < 4; ++i)
@@ -1577,8 +1876,6 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
          * against the input spectrum and smoothed in computeSpectra(). */
         const int fmode = static_cast<int>(
             host.vizParam(PL_PARAM_FORMANT_MODE) + 0.5f);
-        const int fmodel = static_cast<int>(
-            host.vizParam(PL_PARAM_FORMANT_MODEL) + 0.5f);
         if (fmode != 0 && (showSrcK_ || showNnK_))
         {
             /* WP-81g: once an envelope has decayed to the floor it is not
@@ -1587,11 +1884,18 @@ void DpfVizStage::drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size,
                 drawSpectrumCurve(dl, envSrcSm_, specCurveBin0_,
                                   specCurveBin1_, specCurveFrac_, r,
                                   ac(t.textSecond, 0.85f), 1.3f, false);
-            if (showNnK_ && nnSmInit_ && motor != 0 && fmode == 1 && fmodel > 0
-                && envelopeVisible(envNnSm_))
-                drawSpectrumCurve(dl, envNnSm_, specCurveBin0_,
+            if (showNnK_ && targetSmInit_ && envelopeVisible(envTargetSm_))
+            {
+                /* WP-101: translucent Multi-Voice Formant Corridor behind the
+                 * crisp violet Target curve. */
+                if (bandSmActive_ && envelopeVisible(envBandHiSm_))
+                    drawSpectrumBand(dl, envBandLoSm_, envBandHiSm_,
+                                     specCurveBin0_, specCurveBin1_,
+                                     specCurveFrac_, r, t.violet);
+                drawSpectrumCurve(dl, envTargetSm_, specCurveBin0_,
                                   specCurveBin1_, specCurveFrac_, r,
                                   ac(t.violet, 0.95f), 1.6f, false);
+            }
         }
     }
 

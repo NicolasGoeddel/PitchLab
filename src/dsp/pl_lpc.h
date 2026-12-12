@@ -214,6 +214,15 @@ double pl_lpc_get_burst_gain(const PL_Lpc* l);
 void   pl_lpc_set_formant_mix(PL_Lpc* l, double mix);
 double pl_lpc_get_formant_mix(const PL_Lpc* l);
 
+/* WP-101: Hyperbolische Kennlinie fuer Formant Depth (Phase-0-kalibriert an
+ * PSOLA+LPC Preserve/Flatten, MAE 3,6..4,4 %):
+ *   g(t) = t / (t + alpha * (1 - t)),  alpha = 0.025.
+ * Exakte Endpunkte: g(0) == 0.0 (neutral), g(1) == 1.0 (bit-identisch).
+ * Gemeinsam genutzt von pl_lpc.c (Audio-Pfad) und DpfVizStage.cpp (Analyzer). */
+#define PL_LPC_MIX_CURVE_ALPHA ( 0.025 )
+
+double pl_lpc_mix_curve(double mix);
+
 /*
  * WP-75: neuronales Formant-Mapping zu-/abschalten (Choice "bewahren (NN)").
  *

@@ -765,6 +765,11 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
             sparta_pitchShift_setFormantMode(vo->engine, pool->formantMode);
             /* WP-98: jede neue Stimme startet neutral. */
             sparta_pitchShift_setFormantScale(vo->engine, 1.0f);
+            /* WP-101: Formant Depth & Shift auch in den Phase Vocoder. */
+            sparta_pitchShift_setFormantShift(vo->engine,
+                                              (float)pool->formantShift);
+            sparta_pitchShift_setFormantMix(vo->engine,
+                                            (float)pool->formantMix);
         }
         voice_apply_glide_ms(vo, pool->glideMs);
         voice_reset_all_factors(vo, 1.0f);
@@ -1125,9 +1130,14 @@ void pl_voice_pool_set_formant_shift(PL_VoicePool* pool, double ratio)
     if (ratio < 0.0) ratio = 0.0;
     if (ratio > 1.0) ratio = 1.0;
     pool->formantShift = ratio;
-    for (v = 0; v < PL_MAX_VOICES; v++)
+    for (v = 0; v < PL_MAX_VOICES; v++) {
         if (pool->voices[v].lpc != NULL)
             pl_lpc_set_formant_shift((PL_Lpc*)pool->voices[v].lpc, ratio);
+        /* WP-101: derselbe Wert im Phase Vocoder. */
+        if (pool->voices[v].engine != NULL)
+            sparta_pitchShift_setFormantShift(pool->voices[v].engine,
+                                              (float)ratio);
+    }
 }
 
 /* WP-70a: Praegestaerke der Formant-Stufe (1.0 = voller Erhalt, 0.0 = neutral). */
@@ -1142,9 +1152,14 @@ void pl_voice_pool_set_formant_mix(PL_VoicePool* pool, double mix)
     if (mix < 0.0) mix = 0.0;
     if (mix > 1.0) mix = 1.0;
     pool->formantMix = mix;
-    for (v = 0; v < PL_MAX_VOICES; v++)
+    for (v = 0; v < PL_MAX_VOICES; v++) {
         if (pool->voices[v].lpc != NULL)
             pl_lpc_set_formant_mix((PL_Lpc*)pool->voices[v].lpc, mix);
+        /* WP-101: derselbe Wert im Phase Vocoder. */
+        if (pool->voices[v].engine != NULL)
+            sparta_pitchShift_setFormantMix(pool->voices[v].engine,
+                                            (float)mix);
+    }
 }
 
 /* WP-98: Pro-Stimme-Formant-Skalierung auf beide Pfade spiegeln. */

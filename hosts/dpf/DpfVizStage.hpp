@@ -107,6 +107,7 @@ private:
     void ensureCepFormant(double sr);
     void cancelSplitDrag(DpfVizHost& host);
     void computeLpcEnvelopeDb(const float* k, int order, double sr,
+                              float mixEff, float deemphWeight,
                               float* outBinsDb);
     void rebuildTables(double sr);
     void decayToFloor(float alpha);
@@ -147,13 +148,21 @@ private:
     float  specInSm_[kBins] = {};
     float  specOutSm_[kBins] = {};
     float  envSrcRawDb_[kBins] = {};
-    float  envNnRawDb_[kBins] = {};
     float  envSrcSm_[kBins] = {};
-    float  envNnSm_[kBins] = {};
+    /* WP-101: effektive angewandte Formant-Huelle (violette Target-Kurve) und
+     * der Multi-Voice-Formant-Korridor (untere/obere Kante). Rein UI-Thread. */
+    float  envTargetRawDb_[kBins] = {};
+    float  envTargetSm_[kBins] = {};
+    float  envBandLoRawDb_[kBins] = {};
+    float  envBandHiRawDb_[kBins] = {};
+    float  envBandLoSm_[kBins] = {};
+    float  envBandHiSm_[kBins] = {};
     bool   haveSpectrum_ = false;
     bool   specSmoothInit_ = false;
     bool   envSmoothInit_ = false;
-    bool   nnSmInit_ = false;
+    bool   targetSmInit_ = false;
+    bool   bandSmActive_ = false;
+    bool   nnActive_ = false;
 
     /* Precomputed tables (rebuilt only when the sample rate changes). */
     float  deemphDb_[kBins] = {};
@@ -205,9 +214,24 @@ public:
     /* Headless test inspection hooks (no effect in the shipped build). */
     bool   testIsSplitDragging() const { return splitDragging_; }
     bool   testSrcEnvelopeVisible() const { return envelopeVisible(envSrcSm_); }
-    bool   testNnEnvelopeVisible() const { return nnSmInit_ && envelopeVisible(envNnSm_); }
+    bool   testNnEnvelopeVisible() const
+    {
+        return nnActive_ && targetSmInit_ && envelopeVisible(envTargetSm_);
+    }
     const float* testEnvSrcSm() const { return envSrcSm_; }
     const float* testSpecInSm() const { return specInSm_; }
+    /* WP-101: Target-Kurve und Formant-Korridor (nur Test). */
+    bool   testTargetEnvelopeVisible() const
+    {
+        return targetSmInit_ && envelopeVisible(envTargetSm_);
+    }
+    const float* testEnvTargetSm() const { return envTargetSm_; }
+    bool   testSpreadBandVisible() const
+    {
+        return bandSmActive_ && envelopeVisible(envBandHiSm_);
+    }
+    const float* testEnvBandLoSm() const { return envBandLoSm_; }
+    const float* testEnvBandHiSm() const { return envBandHiSm_; }
     static constexpr int testFftSize() { return kFftSize; }
     static constexpr int testBins() { return kBins; }
 #endif

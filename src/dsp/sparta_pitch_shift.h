@@ -376,6 +376,18 @@ int sparta_pitchShift_getFormantMode(void* hSmb);
 void  sparta_pitchShift_setFormantScale(void* hSmb, float scale);
 float sparta_pitchShift_getFormantScale(const void* hSmb);
 
+/* WP-101: Formant-Shift-Ratio im Phase Vocoder (nur bei PRESERVE).
+ * 1.0 = Huelle bleibt stehen (bit-identisch), 0.0 = wandert mit der Tonhoehe.
+ * Bereich [0.0, 1.0], komponiert multiplikativ mit formantScale. */
+void  sparta_pitchShift_setFormantShift(void* hSmb, float ratio);
+float sparta_pitchShift_getFormantShift(const void* hSmb);
+
+/* WP-101: Praegestaerke (Formant Depth) im Phase Vocoder (PRESERVE & REMOVE).
+ * 1.0 = volle Huelle (bit-identisch), 0.0 = neutral. Skaliert die
+ * Cepstrum-Huelle linear in dB: ref * (env / ref)^mix. Bereich [0.0, 1.0]. */
+void  sparta_pitchShift_setFormantMix(void* hSmb, float mix);
+float sparta_pitchShift_getFormantMix(const void* hSmb);
+
 /**
  * Uebergibt der internen Cepstrum-Formant-Stufe den erkannten Grundton f0
  * in Hz (WP-90b). Werte <= 0 aktivieren die feste Geometrie (Fallback).

@@ -1053,6 +1053,7 @@ bool PitchLabDpfUI::paramEnabled(int index) const
     case PL_PARAM_FORMANT_MODEL:
         return fMode == 1 && motor != 0;
     case PL_PARAM_FORMANT_SHIFT:
+        return fMode == 1; /* Only when Formant = Preserve */
     case PL_PARAM_FORMANT_MIX:
         return fMode != 0;
     case PL_PARAM_LPC_ORDER:
@@ -2862,15 +2863,17 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
 
     if (deckTab_ == DeckFormant)
     {
+        const int motor = static_cast<int>(
+            values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
         if (beginCard("##fmA", pos, ImVec2(w1, size.y), "Formant Stage", t.violet,
-                      "Shared LPC / NN", t.violet))
+                      (motor == 0) ? "Cepstrum" : "Shared LPC / NN", t.violet))
         {
             const float cw = cardContentWidth();
             drawLabeledSegmented("Formant Mode", PL_PARAM_FORMANT_MODE, t.violet, cw);
             drawLabeledCombo("Formant Model", PL_PARAM_FORMANT_MODEL, t.violet, cw);
             drawLabeledSlider("Formant Shift", PL_PARAM_FORMANT_SHIFT, t.violet,
                               cw, "%.0f %%");
-            drawLabeledSlider("Formant Amount", PL_PARAM_FORMANT_MIX, t.violet,
+            drawLabeledSlider("Formant Depth", PL_PARAM_FORMANT_MIX, t.violet,
                               cw, "%.0f %%");
             drawLabeledSlider("LPC Order", PL_PARAM_LPC_ORDER, t.violet, cw);
         }
@@ -4268,6 +4271,7 @@ const char* PitchLabDpfUI::paramContextHint(int index) const
     case PL_PARAM_FORMANT_MODEL:
         return "Only when Formant = Preserve (non-vocoder)";
     case PL_PARAM_FORMANT_SHIFT:
+        return "Only when Formant = Preserve";
     case PL_PARAM_FORMANT_MIX:
     case PL_PARAM_LPC_ORDER:
         return "Only when Formant != Off";

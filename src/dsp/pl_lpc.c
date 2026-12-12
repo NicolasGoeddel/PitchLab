@@ -721,11 +721,11 @@ static void lpc_apply_coefs_shared(PL_Lpc* l, double* aOut)
         return;
     }
     base = (l->sharedCoefIdx >= 0) ? s->aHist[l->sharedCoefIdx] : s->aCur;
-    gk = l->gammaCur * l->mixCur;
+    gk = l->gammaCur * pl_lpc_mix_curve(l->mixCur);
     aOut[0] = 1.0;
     for (k = 1; k <= l->order; ++k) {
         aOut[k] = base[k] * gk;
-        gk *= l->gammaCur * l->mixCur;
+        gk *= l->gammaCur * pl_lpc_mix_curve(l->mixCur);
     }
     l->bweGain = 1.0;
 }
@@ -1127,6 +1127,9 @@ int pl_lpc_prepare(PL_Lpc* l, double sampleRate, int channels, int maxBlock)
     /* WP-62: Default ist Formant-Erhalt (Huelle bleibt stehen). Der Wert
      * ueberlebt pl_lpc_reset(), weil er ein Parameter ist, kein Zustand. */
     l->formantShift = 1.0;
+    /* WP-101: Praegestaerke ist ebenfalls ein Parameter (Default 100 %) und
+     * ueberlebt pl_lpc_reset(). */
+    l->formantMix = 1.0;
     /* WP-98: Parameter, kein Zustand -> ueberlebt pl_lpc_reset(). */
     l->formantScale = 1.0;
     /* WP-75: NN-Variante ist ein Parameter, kein Zustand; Default aus. */
@@ -1201,8 +1204,15 @@ void pl_lpc_reset(PL_Lpc* l)
     l->kWarpValid  = 0;
     l->warpGainCur = 1.0;
     memset(l->kWarpCur, 0, sizeof(l->kWarpCur));
-    l->formantMix = 1.0;
-    l->mixCur     = 1.0;
+    /* WP-101: formantMix ist ein Parameter (wie formantShift) und wird hier
+     * NICHT zurueckgesetzt. Der Glaettungszustand folgt dem Parameter. */
+    l->mixCur = l->formantMix;
+    if (!isfinite(l->mixCur))
+        l->mixCur = 1.0;
+    else if (l->mixCur < 0.0)
+        l->mixCur = 0.0;
+    else if (l->mixCur > 1.0)
+        l->mixCur = 1.0;
     l->coefIdx  = -1;
     l->sharedCoefIdx = -1;
     for (i = 0; i <= PL_LPC_ORDER; ++i)
@@ -1488,6 +1498,16 @@ double pl_lpc_get_formant_mix(const PL_Lpc* l)
     return (l != NULL) ? l->formantMix : 1.0;
 }
 
+/* WP-101: Hyperbolische Kennlinie fuer Formant Depth. Exakte Endpunkte. */
+double pl_lpc_mix_curve(double mix)
+{
+    if (!isfinite(mix) || mix >= 1.0)
+        return 1.0;
+    if (mix <= 0.0)
+        return 0.0;
+    return mix / (mix + PL_LPC_MIX_CURVE_ALPHA * (1.0 - mix));
+}
+
 void pl_lpc_set_nn_enabled(PL_Lpc* l, int enabled)
 {
     if (l == NULL)
@@ -1688,7 +1708,7 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
          * (ungedaempfter Satz aus shared->aCur, mit stimmenspezifischer BWE/Mix).
          * Die NN-Verschiebung 1/A_nn(z) wird erst bei pl_lpc_synthesize() auf
          * dem zeitrichtigen Satz angewendet! */
-        const double gkBase = l->gammaCur * l->mixCur;
+        const double gkBase = l->gammaCur * pl_lpc_mix_curve(l->mixCur);
         double gk = gkBase;
         int k2;
         const double* aBase = l->shared->aCur;
@@ -1742,10 +1762,10 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                          * aufhebt. */
                         lpc_from_reflection(l->kCur, aSm, l->order);
 
-                        gk = l->gammaCur * l->mixCur;
+                        gk = l->gammaCur * pl_lpc_mix_curve(l->mixCur);
                         for (k2 = 1; k2 <= l->order; ++k2) {
                             aSm[k2] *= gk;
-                            gk *= l->gammaCur * l->mixCur;
+                            gk *= l->gammaCur * pl_lpc_mix_curve(l->mixCur);
                         }
 
                         memcpy(l->aPrev, l->aCur,
@@ -2073,7 +2093,7 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 && l->shared->kValidHist[l->sharedCoefIdx]) {
                 double kTgt[PL_LPC_ORDER + 1];
                 double aNn[PL_LPC_ORDER + 1];
-                const double gkBase = l->gammaCur * l->mixCur;
+                const double gkBase = l->gammaCur * pl_lpc_mix_curve(l->mixCur);
                 double gk = gkBase;
                 double eSrc, eTgt, gRatio;
                 int k2;
@@ -2112,7 +2132,7 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 && l->kValidHist != NULL && l->kValidHist[l->coefIdx]) {
                 double kTgt[PL_LPC_ORDER + 1];
                 double aNn[PL_LPC_ORDER + 1];
-                const double gkBase = l->gammaCur * l->mixCur;
+                const double gkBase = l->gammaCur * pl_lpc_mix_curve(l->mixCur);
                 double gk = gkBase;
                 double eSrc, eTgt, gRatio;
                 int k2;

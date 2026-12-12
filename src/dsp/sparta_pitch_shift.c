@@ -89,6 +89,8 @@ typedef struct _sparta_pitchShift_data
     int lastTransientCount;     /* Paket E.2: Transienten-Resets (Kanal 0) */
     int formantMode;            /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     float formantScale;         /* WP-98: multiplikative Formant-Skalierung */
+    float formantShift;         /* WP-101: 1.0=bleibt stehen, 0.0=wandert mit */
+    float formantMix;           /* WP-101: 1.0=voll, 0.0=neutral (dB-linear)  */
     PL_Formant* formant;        /* WP-60: Huellkurven-Schaetzer (vorallokiert) */
 
     /* internals */
@@ -206,6 +208,9 @@ void sparta_pitchShift_create
     h->gFormantWarpedEnv = (float*)calloc((size_t)(fftFrameSize / 2 + 1),
                                           sizeof(float));
     h->formantScale = 1.0f;
+    /* WP-101: Defaults halten den Pfad bit-identisch zum Bestand. */
+    h->formantShift = 1.0f;
+    h->formantMix   = 1.0f;
 
     /* WP-60 / Paket E.4: Formant-Stufe vorallokieren und Samplerate setzen */
     h->formantMode = SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
@@ -817,6 +822,13 @@ void sparta_pitchShift_apply
                 fStart = h->frameFStart;
                 fEnd = h->frameFEnd;
 
+                /* WP-101: Formant-Parameter einmal je Hop als Frame-Snapshot
+                 * lesen (kein String-Lookup, keine Allokation im Audio-Pfad). */
+                const float fMix   = h->formantMix;
+                const float fShift = h->formantShift;
+                const int   mixNeutral = (fMix <= 1.0e-4f) ? 1 : 0;
+                const int   mixScaled  = (!mixNeutral && fMix < 0.9999f) ? 1 : 0;
+
                 for (k = 0; k < h->fftFrameSize; k++)
                     h->gFFTworksp_td[ch][k] = h->gInFIFO[ch][k] * (float)h->window[k];
                 pl_rfft_forward(h->hFFT, h->gFFTworksp_td[ch], h->gFFTworksp_fd[ch]);
@@ -882,7 +894,11 @@ void sparta_pitchShift_apply
                    zusaetzlicher FFT, kein zusaetzlicher Rechenschritt. */
                 anaEnergy = 0.0;
                 warpedReady = 0;
-                if (h->formantMode != SPARTA_PITCH_SHIFT_FORMANT_IGNORE
+                /* WP-101: Formant Depth == 0 % ist exakt neutral (wie IGNORE):
+                 * keine Begradigung, keine Wiederanwendung, keine
+                 * Energie-Normierung, kein logf/expf. */
+                if (!mixNeutral
+                    && h->formantMode != SPARTA_PITCH_SHIFT_FORMANT_IGNORE
                     && h->formant != NULL) {
                     const float* env = NULL;
                     const float* envPeak = NULL;
@@ -948,6 +964,10 @@ void sparta_pitchShift_apply
                                     downAmt = 1.0f;
                                 if (downAmt < 0.0f)
                                     downAmt = 0.0f;
+                                /* WP-101: Formant Shift 0 % laesst die Huelle
+                                 * mit der Tonhoehe wandern -> kein kuenstliches
+                                 * Tiefton-Regal. Bei 100 % exakt unveraendert. */
+                                downAmt *= fShift;
                                 shelf = 0.0f;
                                 if (bFirst >= 0) {
                                     shelf = env[bFirst];
@@ -975,6 +995,22 @@ void sparta_pitchShift_apply
                                     }
                                 }
                             }
+
+                            /* WP-101: Formant Depth skaliert die
+                             * Synthese-Huelle linear in dB um den Bezug `ref`.
+                             * 100 % (mixScaled == 0) laesst sie bit-identisch. */
+                            if (mixScaled && ref > PL_FORMANT_ENV_MIN) {
+                                const float invRef = 1.0f / ref;
+                                int kr;
+
+                                for (kr = 0; kr <= fftFrameSize2; kr++) {
+                                    float r = h->gFormantSynEnv[kr] * invRef;
+                                    if (!(r > 1.0e-8f))
+                                        r = 1.0e-8f;
+                                    h->gFormantSynEnv[kr] =
+                                        ref * expf(fMix * logf(r));
+                                }
+                            }
                         }
 
                         /* WP-99e: gewarpte Huellkurve EINMAL pro Frame bauen -
@@ -984,29 +1020,50 @@ void sparta_pitchShift_apply
                          * breite Warps liefen ins Leere) und der Synthese.
                          * Quelle ist dieselbe wie in der Synthese:
                          * gFormantSynEnv (falls vorhanden), sonst env. */
-                        if (h->gFormantWarpedEnv != NULL
-                            && fabsf(h->formantScale - 1.0f) > 1.0e-4f) {
-                            const float* src =
-                                (h->gFormantSynEnv != NULL)
-                                    ? (const float*)h->gFormantSynEnv : env;
-                            const float invScale = 1.0f / h->formantScale;
+                        {
+                            /* WP-101: Formant Shift komponiert multiplikativ
+                             * mit formantScale in den Warp-Faktor. Bei
+                             * Shift 100 % und Scale 1.0 bleibt effScale == 1.0
+                             * und die Kurve wird gar nicht erst gebaut
+                             * (bit-identisch zum Bestand). */
+                            float effScale = h->formantScale;
+                            const float* src;
                             int kk;
 
-                            for (kk = 0; kk <= fftFrameSize2; kk++) {
-                                const float pos = (float)kk * invScale;
-                                if (pos <= 0.0f) {
-                                    h->gFormantWarpedEnv[kk] = src[0];
-                                } else if (pos >= (float)fftFrameSize2) {
-                                    h->gFormantWarpedEnv[kk] =
-                                        src[fftFrameSize2];
-                                } else {
-                                    const int b0 = (int)pos;
-                                    const float fr = pos - (float)b0;
-                                    h->gFormantWarpedEnv[kk] = src[b0]
-                                        + (src[b0 + 1] - src[b0]) * fr;
-                                }
+                            if (SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(h->formantMode)
+                                && fShift < 0.9999f) {
+                                const double fr = (isfinite(fEnd) && fEnd > 0.0)
+                                    ? fEnd : 1.0;
+                                effScale = (float)(pow(fr, 1.0 - (double)fShift)
+                                                   * (double)h->formantScale);
                             }
-                            warpedReady = 1;
+                            if (!isfinite(effScale) || effScale < 0.25f)
+                                effScale = 0.25f;
+                            if (effScale > 4.0f)
+                                effScale = 4.0f;
+
+                            src = (h->gFormantSynEnv != NULL)
+                                ? (const float*)h->gFormantSynEnv : env;
+                            if (h->gFormantWarpedEnv != NULL
+                                && fabsf(effScale - 1.0f) > 1.0e-4f) {
+                                const float invScale = 1.0f / effScale;
+
+                                for (kk = 0; kk <= fftFrameSize2; kk++) {
+                                    const float pos = (float)kk * invScale;
+                                    if (pos <= 0.0f) {
+                                        h->gFormantWarpedEnv[kk] = src[0];
+                                    } else if (pos >= (float)fftFrameSize2) {
+                                        h->gFormantWarpedEnv[kk] =
+                                            src[fftFrameSize2];
+                                    } else {
+                                        const int b0 = (int)pos;
+                                        const float fr = pos - (float)b0;
+                                        h->gFormantWarpedEnv[kk] = src[b0]
+                                            + (src[b0 + 1] - src[b0]) * fr;
+                                    }
+                                }
+                                warpedReady = 1;
+                            }
                         }
 
                         for (k = 0; k <= fftFrameSize2; k++) {
@@ -1014,6 +1071,15 @@ void sparta_pitchShift_apply
                             float e = env[k];
                             float g;
                             float gMax;
+
+                            /* WP-101: Analyse-Begradigung mit derselben
+                             * dB-linearen Formant-Depth-Kurve. */
+                            if (mixScaled && ref > PL_FORMANT_ENV_MIN) {
+                                float r = e / ref;
+                                if (!(r > 1.0e-8f))
+                                    r = 1.0e-8f;
+                                e = ref * expf(fMix * logf(r));
+                            }
 
                             /* Lokale Untergrenze: in den Luecken zwischen
                                den Teiltonen nie weiter als bis
@@ -1139,7 +1205,8 @@ void sparta_pitchShift_apply
                  * nichts multipliziert. */
                 fenv = NULL;
                 fenvInv = 1.0f;
-                if (SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(h->formantMode)
+                if (!mixNeutral
+                    && SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(h->formantMode)
                     && h->formant != NULL) {
                     const float ref = pl_formant_envelope_scale(h->formant, ch);
                     const float* envNow = pl_formant_envelope(h->formant, ch);
@@ -1716,6 +1783,46 @@ float sparta_pitchShift_getFormantScale(const void* hSmb)
 {
     const sparta_pitchShift_data *h = (const sparta_pitchShift_data*)(hSmb);
     return (h != NULL) ? h->formantScale : 1.0f;
+}
+
+void sparta_pitchShift_setFormantShift(void* hSmb, float ratio)
+{
+    sparta_pitchShift_data *h = (sparta_pitchShift_data*)(hSmb);
+    if (h == NULL)
+        return;
+    if (!isfinite(ratio))
+        ratio = 1.0f;
+    if (ratio < 0.0f)
+        ratio = 0.0f;
+    if (ratio > 1.0f)
+        ratio = 1.0f;
+    h->formantShift = ratio;
+}
+
+float sparta_pitchShift_getFormantShift(const void* hSmb)
+{
+    const sparta_pitchShift_data *h = (const sparta_pitchShift_data*)(hSmb);
+    return (h != NULL) ? h->formantShift : 1.0f;
+}
+
+void sparta_pitchShift_setFormantMix(void* hSmb, float mix)
+{
+    sparta_pitchShift_data *h = (sparta_pitchShift_data*)(hSmb);
+    if (h == NULL)
+        return;
+    if (!isfinite(mix))
+        mix = 1.0f;
+    if (mix < 0.0f)
+        mix = 0.0f;
+    if (mix > 1.0f)
+        mix = 1.0f;
+    h->formantMix = mix;
+}
+
+float sparta_pitchShift_getFormantMix(const void* hSmb)
+{
+    const sparta_pitchShift_data *h = (const sparta_pitchShift_data*)(hSmb);
+    return (h != NULL) ? h->formantMix : 1.0f;
 }
 
 void sparta_pitchShift_setDetectedF0(void* hSmb, float f0Hz)

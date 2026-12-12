@@ -1269,6 +1269,17 @@ endif()
 pl_add_rt_guard(pl_staccato_dynamics_test)
 add_test(NAME staccato_dynamics COMMAND pl_staccato_dynamics_test)
 
+# WP-101: Formant Depth & Shift (LPC-Kennlinie, Reset-Erhalt, Phase-Vocoder-
+# Tiefe/Shift, Default-Bit-Identitaet, RT-Guard). Reines C11.
+add_executable(pl_formant_depth_shift_test formant_depth_shift_test.c)
+target_link_libraries(pl_formant_depth_shift_test PRIVATE pl_instance pl_dsp m)
+target_compile_options(pl_formant_depth_shift_test PRIVATE -Wall -Wextra)
+if(PL_ENABLE_FORMANT_NN)
+    target_compile_definitions(pl_formant_depth_shift_test PRIVATE PL_ENABLE_FORMANT_NN=1)
+endif()
+pl_add_rt_guard(pl_formant_depth_shift_test)
+add_test(NAME formant_depth_shift COMMAND pl_formant_depth_shift_test)
+
 # Paket F: 2-Band Multi-Resolution FFT Engine (Einzeltest MR1..MR5 & Integration F1..F5).
 add_executable(pl_multires_test multires_test.c)
 target_link_libraries(pl_multires_test PRIVATE pl_dsp m)

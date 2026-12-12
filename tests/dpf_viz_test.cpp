@@ -13,6 +13,9 @@
  *     to the floor when activeVoices drops to 0 (even while still singing).
  * V3  Phase Vocoder (motor 0) shows the UI-thread cepstrum envelope, hides the
  *     NN curve, tracks the formant peak and fades in silence / Ignore mode.
+ * V4  Pitch Min/Max overlay geometry.
+ * V5  WP-101: live Formant Depth/Shift Target curve and the multi-voice
+ *     Formant Corridor (LPC and Phase Vocoder).
  *
  * Built only when PL_WITH_DPF=ON and PL_BUILD_TESTS=ON.
  */
@@ -240,6 +243,20 @@ struct InstanceRig
 struct VowelSynth
 {
     double phase = 0.0;
+    /* WP-101 (V5): true = flat harmonic amplitudes (no 1/h tilt), so the LPC
+     * envelope's global maximum is the formant hump itself. Default false
+     * keeps V1..V4 bit-identical. */
+    bool flatTilt = false;
+
+    double harmAmp(int h, double f, float formantHz, float formantBw,
+                   float hiCutHz) const
+    {
+        double a = (flatTilt ? 1.0 : (1.0 / static_cast<double>(h)))
+                 / (1.0 + std::pow((f - formantHz) / formantBw, 2.0));
+        if (hiCutHz > 0.0f)
+            a *= std::exp(-std::pow(f / hiCutHz, 2.0));
+        return a;
+    }
 
     void fill(float* dst, int n, float f0, float formantHz, float formantBw,
               float hiCutHz, float amp)
@@ -247,14 +264,8 @@ struct VowelSynth
         const int maxH = std::max(1, static_cast<int>(6000.0f / f0));
         double sumA = 0.0;
         for (int h = 1; h <= maxH; ++h)
-        {
-            const double f = static_cast<double>(h) * f0;
-            double a = (1.0 / h)
-                     / (1.0 + std::pow((f - formantHz) / formantBw, 2.0));
-            if (hiCutHz > 0.0f)
-                a *= std::exp(-std::pow(f / hiCutHz, 2.0));
-            sumA += a;
-        }
+            sumA += harmAmp(h, static_cast<double>(h) * f0, formantHz,
+                            formantBw, hiCutHz);
         const double gain = (sumA > 1.0e-9) ? (amp / (0.5 * sumA)) : 0.0;
         for (int i = 0; i < n; ++i)
         {
@@ -263,11 +274,8 @@ struct VowelSynth
             for (int h = 1; h <= maxH; ++h)
             {
                 const double f = static_cast<double>(h) * f0;
-                double a = (1.0 / h)
-                         / (1.0 + std::pow((f - formantHz) / formantBw, 2.0));
-                if (hiCutHz > 0.0f)
-                    a *= std::exp(-std::pow(f / hiCutHz, 2.0));
-                s += a * std::sin(2.0 * M_PI * t * h);
+                s += harmAmp(h, f, formantHz, formantBw, hiCutHz)
+                   * std::sin(2.0 * M_PI * t * h);
             }
             dst[i] = static_cast<float>(s * gain);
         }
@@ -299,6 +307,76 @@ float bandMax(const float* db, int b0, int b1)
     for (int b = std::max(0, b0); b <= b1 && b < 1025; ++b)
         m = std::max(m, db[b]);
     return m;
+}
+
+/* WP-101: standard deviation of a curve inside a frequency band (dB). */
+float bandStd(const float* db, float loHz, float hiHz)
+{
+    const int b0 = binForHz(loHz);
+    const int b1 = binForHz(hiHz);
+    double mean = 0.0;
+    int n = 0;
+    for (int b = std::max(0, b0); b <= b1 && b < 1025; ++b)
+    {
+        mean += static_cast<double>(db[b]);
+        ++n;
+    }
+    if (n <= 1)
+        return 0.0f;
+    mean /= static_cast<double>(n);
+    double var = 0.0;
+    for (int b = std::max(0, b0); b <= b1 && b < 1025; ++b)
+    {
+        const double d = static_cast<double>(db[b]) - mean;
+        var += d * d;
+    }
+    return static_cast<float>(std::sqrt(var / static_cast<double>(n)));
+}
+
+/* WP-101: frequency of the highest bin inside a band. */
+float peakHzInBand(const float* db, float loHz, float hiHz)
+{
+    const int b0 = binForHz(loHz);
+    const int b1 = binForHz(hiHz);
+    float best = -1.0e9f;
+    int bestB = b0;
+    for (int b = std::max(0, b0); b <= b1 && b < 1025; ++b)
+    {
+        if (db[b] > best)
+        {
+            best = db[b];
+            bestB = b;
+        }
+    }
+    return static_cast<float>(bestB) * 48000.0f / 2048.0f;
+}
+
+/* Mean absolute curve difference, 150..4500 Hz (Target vs Src check). */
+float meanAbsDiff(const float* a, const float* b, float loHz, float hiHz)
+{
+    const int b0 = binForHz(loHz);
+    const int b1 = binForHz(hiHz);
+    double sum = 0.0;
+    int n = 0;
+    for (int i = std::max(0, b0); i <= b1 && i < 1025; ++i)
+    {
+        sum += std::fabs(static_cast<double>(a[i]) - static_cast<double>(b[i]));
+        ++n;
+    }
+    return (n > 0) ? static_cast<float>(sum / static_cast<double>(n)) : 0.0f;
+}
+
+/* Push audio and render the stage until the 100 ms smoothers have settled. */
+void settleFrames(pldpf::DpfVizStage& stage, InstanceRig& rig,
+                  VowelSynth& synth, int frames, float f0, float formantHz,
+                  float formantBw, float hiCutHz, float amp)
+{
+    for (int f = 0; f < frames; ++f)
+    {
+        pushBlocks(rig, synth, 4, f0, formantHz, formantBw, hiCutHz, amp,
+                   nullptr, 0);
+        renderFrame(stage, rig.host, ImVec2(4.0f, 4.0f), false, kDt);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -690,6 +768,269 @@ void testV4PitchBounds()
     check(true, "V4 Pitch-Tab rendert mit Min/Max-Grenzen");
 }
 
+/* ------------------------------------------------------------------ */
+/* V5 - Live Formant Depth, Shift & Multi-Voice Corridor (WP-101)     */
+/* ------------------------------------------------------------------ */
+void testV5FormantDepthShiftAndCorridor()
+{
+    std::printf("V5 - Target-Kurve, Formant Depth/Shift & Korridor\n");
+
+    /* ---- V5a: LPC (PSOLA), +7 st ---- */
+    {
+        InstanceRig rig;
+        rig.setParam(PL_PARAM_PITCH_SOURCE, 0.0f);   /* FREE */
+        rig.setParam(PL_PARAM_ENGINE_MOTOR, 1.0f);   /* PSOLA */
+        rig.setParam(PL_PARAM_PITCH_SEMITONES, 7.0f);
+        rig.setParam(PL_PARAM_FORMANT_MODE, 1.0f);   /* Preserve */
+        rig.setParam(PL_PARAM_FORMANT_MIX, 100.0f);
+        rig.setParam(PL_PARAM_FORMANT_SHIFT, 100.0f);
+        rig.setParam(PL_PARAM_DRY_WET, 100.0f);
+        rig.forceReady();
+
+        VowelSynth synth;
+        synth.flatTilt = true;   /* formant hump is the envelope maximum */
+        pushBlocks(rig, synth, 40, 220.0f, 800.0f, 150.0f, 0.0f, 0.18f,
+                   nullptr, 0);
+
+        pldpf::DpfVizStage stage;
+        stage.setTab(pldpf::DpfVizStage::TabSpectrum);
+        settleFrames(stage, rig, synth, 30, 220.0f, 800.0f, 150.0f, 0.0f,
+                     0.18f);
+
+        check(stage.testTargetEnvelopeVisible(), "V5a Target sichtbar (LPC)");
+        check(!stage.testSpreadBandVisible(),
+              "V5c Einzelstimme ohne Spread: kein Korridor");
+
+        float t100[1025] = {};
+        float s100[1025] = {};
+        std::memcpy(t100, stage.testEnvTargetSm(), sizeof(t100));
+        std::memcpy(s100, stage.testEnvSrcSm(), sizeof(s100));
+
+        rig.setParam(PL_PARAM_FORMANT_MIX, 20.0f);
+        rig.serviceN(4);
+        settleFrames(stage, rig, synth, 30, 220.0f, 800.0f, 150.0f, 0.0f,
+                     0.18f);
+        float t20[1025] = {};
+        std::memcpy(t20, stage.testEnvTargetSm(), sizeof(t20));
+
+        rig.setParam(PL_PARAM_FORMANT_MIX, 0.0f);
+        rig.serviceN(4);
+        settleFrames(stage, rig, synth, 30, 220.0f, 800.0f, 150.0f, 0.0f,
+                     0.18f);
+        float t0[1025] = {};
+        std::memcpy(t0, stage.testEnvTargetSm(), sizeof(t0));
+
+        const float std100 = bandStd(t100, 150.0f, 4500.0f);
+        const float std20  = bandStd(t20, 150.0f, 4500.0f);
+        const float std0   = bandStd(t0, 150.0f, 4500.0f);
+        const float srcNow = bandStd(stage.testEnvSrcSm(), 150.0f, 4500.0f);
+        std::printf("  (V5a Depth 100/20/0 std = %.1f/%.1f/%.1f, Src %.1f dB)\n",
+                    static_cast<double>(std100), static_cast<double>(std20),
+                    static_cast<double>(std0), static_cast<double>(srcNow));
+        check(std100 > std20 + 1.0f && std20 > std0 + 1.0f,
+              "V5a Depth 100->20->0 senkt Target-Dynamik strikt");
+        check(std::fabs(srcNow - bandStd(s100, 150.0f, 4500.0f)) < 2.0f,
+              "V5a Src-k64 bleibt beim Depth-Sweep unveraendert");
+
+        /* Shift sweep at Depth 100 %: Target peak moves up, Src stays. */
+        rig.setParam(PL_PARAM_FORMANT_MIX, 100.0f);
+        rig.setParam(PL_PARAM_FORMANT_SHIFT, 100.0f);
+        rig.serviceN(4);
+        settleFrames(stage, rig, synth, 30, 220.0f, 800.0f, 150.0f, 0.0f,
+                     0.18f);
+        const float tShift100 = peakHzInBand(stage.testEnvTargetSm(), 400.0f,
+                                             1800.0f);
+        const float sShift100 = peakHzInBand(stage.testEnvSrcSm(), 400.0f,
+                                             1800.0f);
+
+        rig.setParam(PL_PARAM_FORMANT_SHIFT, 0.0f);
+        rig.serviceN(4);
+        settleFrames(stage, rig, synth, 30, 220.0f, 800.0f, 150.0f, 0.0f,
+                     0.18f);
+        const float tShift0 = peakHzInBand(stage.testEnvTargetSm(), 400.0f,
+                                           1800.0f);
+        const float sShift0 = peakHzInBand(stage.testEnvSrcSm(), 400.0f,
+                                           1800.0f);
+        std::printf("  (V5a Target-Spitze Shift 100/0 %% = %.0f/%.0f Hz, "
+                    "Src %.0f/%.0f Hz)\n",
+                    static_cast<double>(tShift100),
+                    static_cast<double>(tShift0),
+                    static_cast<double>(sShift100),
+                    static_cast<double>(sShift0));
+        check(tShift0 > tShift100 + 250.0f,
+              "V5a Shift 100->0 verschiebt Target-Spitze nach oben (> 250 Hz)");
+        /* The Src curve is the measured input envelope and must not follow
+         * the Shift; its absolute hump sits slightly below 800 Hz because the
+         * LPC envelope still carries the glottal tilt. */
+        check(std::fabs(sShift100 - sShift0) < 50.0f
+                  && sShift100 > 400.0f && sShift100 < 1000.0f,
+              "V5a Src-k64-Spitze bleibt beim Shift-Sweep verankert");
+
+        /* Flatten: Depth 100 % -> flat, Depth 0 % -> matches Src. */
+        rig.setParam(PL_PARAM_FORMANT_MODE, 2.0f);   /* Flatten */
+        rig.setParam(PL_PARAM_FORMANT_SHIFT, 100.0f);
+        rig.setParam(PL_PARAM_FORMANT_MIX, 100.0f);
+        rig.serviceN(4);
+        settleFrames(stage, rig, synth, 30, 220.0f, 800.0f, 150.0f, 0.0f,
+                     0.18f);
+        const float flat100 = bandStd(stage.testEnvTargetSm(), 150.0f, 4500.0f);
+
+        rig.setParam(PL_PARAM_FORMANT_MIX, 0.0f);
+        rig.serviceN(4);
+        settleFrames(stage, rig, synth, 30, 220.0f, 800.0f, 150.0f, 0.0f,
+                     0.18f);
+        const float flatDiff = meanAbsDiff(stage.testEnvTargetSm(),
+                                           stage.testEnvSrcSm(),
+                                           150.0f, 4500.0f);
+        std::printf("  (V5a Flatten Depth 100 %% std = %.1f dB, Depth 0 %% "
+                    "Diff zu Src = %.1f dB)\n",
+                    static_cast<double>(flat100),
+                    static_cast<double>(flatDiff));
+        check(flat100 < 2.0f, "V5a Flatten Depth 100 % ist nahezu flach");
+        check(flatDiff < 2.0f, "V5a Flatten Depth 0 % entspricht Src-k64");
+    }
+
+    /* ---- V5b: Phase Vocoder, +7 st ---- */
+    {
+        InstanceRig rig;
+        rig.setParam(PL_PARAM_PITCH_SOURCE, 0.0f);   /* FREE */
+        rig.setParam(PL_PARAM_ENGINE_MOTOR, 0.0f);   /* Phase Vocoder */
+        rig.setParam(PL_PARAM_PITCH_SEMITONES, 7.0f);
+        rig.setParam(PL_PARAM_FORMANT_MODE, 1.0f);   /* Preserve */
+        rig.setParam(PL_PARAM_FORMANT_MIX, 100.0f);
+        rig.setParam(PL_PARAM_FORMANT_SHIFT, 100.0f);
+        rig.setParam(PL_PARAM_DRY_WET, 100.0f);
+        rig.forceReady();
+
+        VowelSynth synth;
+        pushBlocks(rig, synth, 60, 220.0f, 800.0f, 150.0f, 0.0f, 0.18f,
+                   nullptr, 0);
+
+        pldpf::DpfVizStage stage;
+        stage.setTab(pldpf::DpfVizStage::TabSpectrum);
+        settleFrames(stage, rig, synth, 30, 220.0f, 800.0f, 150.0f, 0.0f,
+                     0.18f);
+
+        check(stage.testTargetEnvelopeVisible(), "V5b Target sichtbar (Vocoder)");
+        check(!stage.testNnEnvelopeVisible(),
+              "V5b keine NN-Kurve im Vocoder");
+
+        float t100[1025] = {};
+        std::memcpy(t100, stage.testEnvTargetSm(), sizeof(t100));
+
+        rig.setParam(PL_PARAM_FORMANT_MIX, 20.0f);
+        rig.serviceN(4);
+        settleFrames(stage, rig, synth, 30, 220.0f, 800.0f, 150.0f, 0.0f,
+                     0.18f);
+        float t20[1025] = {};
+        std::memcpy(t20, stage.testEnvTargetSm(), sizeof(t20));
+
+        rig.setParam(PL_PARAM_FORMANT_MIX, 0.0f);
+        rig.serviceN(4);
+        settleFrames(stage, rig, synth, 30, 220.0f, 800.0f, 150.0f, 0.0f,
+                     0.18f);
+        float t0[1025] = {};
+        std::memcpy(t0, stage.testEnvTargetSm(), sizeof(t0));
+
+        const float std100 = bandStd(t100, 150.0f, 4500.0f);
+        const float std20  = bandStd(t20, 150.0f, 4500.0f);
+        const float std0   = bandStd(t0, 150.0f, 4500.0f);
+        std::printf("  (V5b Depth 100/20/0 std = %.1f/%.1f/%.1f dB)\n",
+                    static_cast<double>(std100), static_cast<double>(std20),
+                    static_cast<double>(std0));
+        check(std100 > std20 + 1.0f && std20 > std0 + 1.0f,
+              "V5b Depth 100->20->0 senkt Target-Dynamik strikt");
+
+        /* Shift sweep: Target peak moves, Cepstrum stays anchored. */
+        rig.setParam(PL_PARAM_FORMANT_MIX, 100.0f);
+        rig.setParam(PL_PARAM_FORMANT_SHIFT, 100.0f);
+        rig.serviceN(4);
+        settleFrames(stage, rig, synth, 30, 220.0f, 800.0f, 150.0f, 0.0f,
+                     0.18f);
+        const float tShift100 = peakHzInBand(stage.testEnvTargetSm(), 400.0f,
+                                             1800.0f);
+        const float cep100 = peakHzInBand(stage.testEnvSrcSm(), 400.0f,
+                                          1800.0f);
+
+        rig.setParam(PL_PARAM_FORMANT_SHIFT, 0.0f);
+        rig.serviceN(4);
+        settleFrames(stage, rig, synth, 30, 220.0f, 800.0f, 150.0f, 0.0f,
+                     0.18f);
+        const float tShift0 = peakHzInBand(stage.testEnvTargetSm(), 400.0f,
+                                           1800.0f);
+        const float cep0 = peakHzInBand(stage.testEnvSrcSm(), 400.0f, 1800.0f);
+        std::printf("  (V5b Target-Spitze Shift 100/0 %% = %.0f/%.0f Hz, "
+                    "Cepstrum %.0f/%.0f Hz)\n",
+                    static_cast<double>(tShift100),
+                    static_cast<double>(tShift0),
+                    static_cast<double>(cep100), static_cast<double>(cep0));
+        check(tShift0 > tShift100 + 200.0f,
+              "V5b Shift 100->0 verschiebt Target-Spitze nach oben");
+        check(std::fabs(cep100 - cep0) < 120.0f,
+              "V5b Cepstrum-Huelle bleibt verankert");
+    }
+
+    /* ---- V5c: Multi-Voice Formant Corridor (MIDI Poly + Humanize) ---- */
+    {
+        InstanceRig rig;
+        rig.setParam(PL_PARAM_PITCH_SOURCE, 3.0f);      /* MIDI Poly */
+        rig.setParam(PL_PARAM_ENGINE_MOTOR, 3.0f);      /* WSOLA/LPC */
+        rig.setParam(PL_PARAM_FORMANT_MODE, 1.0f);      /* Preserve */
+        rig.setParam(PL_PARAM_FORMANT_MIX, 100.0f);
+        rig.setParam(PL_PARAM_FORMANT_SHIFT, 100.0f);
+        rig.setParam(PL_PARAM_HUMANIZE_AMOUNT, 100.0f);
+        rig.setParam(PL_PARAM_HUMANIZE_FORMANT_SPREAD, 25.0f);
+        rig.setParam(PL_PARAM_DRY_WET, 100.0f);
+        rig.forceReady();
+
+        PL_MidiInEvent notes[3] = {};
+        const int noteNums[3] = { 60, 64, 67 };
+        for (int i = 0; i < 3; ++i)
+        {
+            notes[i].sampleOffset = 0;
+            notes[i].type = PL_MIDIIN_NOTE_ON;
+            notes[i].channel = 1;
+            notes[i].note = noteNums[i];
+            notes[i].velocity = 100;
+        }
+
+        VowelSynth synth;
+        pushBlocks(rig, synth, 30, 220.0f, 800.0f, 150.0f, 0.0f, 0.18f,
+                   nullptr, 0);
+        pushBlocks(rig, synth, 90, 220.0f, 800.0f, 150.0f, 0.0f, 0.18f,
+                   notes, 3);
+
+        pldpf::DpfVizStage stage;
+        stage.setTab(pldpf::DpfVizStage::TabSpectrum);
+        settleFrames(stage, rig, synth, 40, 220.0f, 800.0f, 150.0f, 0.0f,
+                     0.18f);
+
+        const PL_UiState ui = rig.ui();
+        check(ui.activeVoices >= 2, "V5c mehrere Stimmen aktiv");
+
+        bool spreadVisible = stage.testSpreadBandVisible();
+        float width = 0.0f;
+        if (spreadVisible)
+            for (int b = binForHz(100.0f); b <= binForHz(4500.0f); ++b)
+                width = std::max(width,
+                                 stage.testEnvBandHiSm()[b]
+                                     - stage.testEnvBandLoSm()[b]);
+        std::printf("  (V5c Korridor sichtbar = %d, Breite = %.1f dB)\n",
+                    spreadVisible ? 1 : 0, static_cast<double>(width));
+        check(spreadVisible,
+              "V5c Multi-Voice + Spread: Korridor sichtbar");
+        check(width > 2.0f, "V5c Korridor messbar breit (> 2 dB)");
+        if (spreadVisible)
+        {
+            bool ordered = true;
+            for (int b = binForHz(100.0f); b <= binForHz(4500.0f); ++b)
+                if (stage.testEnvBandHiSm()[b] < stage.testEnvBandLoSm()[b])
+                    ordered = false;
+            check(ordered, "V5c Korridor oben >= unten ueber alle Bins");
+        }
+    }
+}
+
 } // namespace
 
 int main()
@@ -716,6 +1057,7 @@ int main()
     testV3VocoderCepstrum();
     testV3bVocoderHighPitchCepstrum();
     testV4PitchBounds();
+    testV5FormantDepthShiftAndCorridor();
 
     ImGui::DestroyContext();
 
