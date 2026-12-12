@@ -341,7 +341,10 @@ static double click_max_ratio(const float* x, long n)
         for (j = a; j <= i; j++)
             s += (double)x[j] * (double)x[j];
         rms = sqrt(s / (double)(i - a + 1));
-        if (rms > 1e-9) {
+        /* WP-101b: Rausch-Gate nur fuer hörbare Pegel. 1e-5 (-100 dBFS) statt
+         * 1e-9 (-180 dBFS); im Denormal-Bereich ist "dd/rms" bedeutungslos
+         * und kein Klick. Die Klick-Schwelle 0.5 bleibt unveraendert. */
+        if (rms > 1e-5) {
             ratio = dd / rms;
             if (ratio > maxRatio)
                 maxRatio = ratio;

@@ -57,6 +57,12 @@ extern "C" {
  *  85-ms-Kaltstart-Blende und ohne zusaetzliche hoerbare Ansprache). */
 #define PL_PRIME_FADE_MS     ( 10.0f )
 
+/** WP-101b: kurze Eingangs-Einblendung (4 ms Halbkosinus) fuer jede frisch
+ *  gestartete oder zurueckgesetzte Stimme. Verhindert die harte Sprungkante
+ *  0 -> Live-Signal in frisch genullten Motor-Puffern/AA-Filtern (0 ms
+ *  Zusatzlatenz, motor- und formantunabhaengig). */
+#define PL_VOICE_IN_FADE_MS  ( 4.0f )
+
 /** Steal-/Release-Blende: 20 ms. */
 #define PL_STEAL_MS          ( 20.0f )
 
@@ -291,6 +297,10 @@ typedef struct {
       * fuer exakte Overlap-/Kurz-Luecken-Pruefung bei MIDI-Mono-Takeover. */
      float  activeAgeMs;
      float  releaseAgeMs;
+     /* WP-101b: Eingangs-Einblendzaehler (0..inFadeLen Samples; inFadePos >=
+      * inFadeLen = durchgelaufen, 0 % Dauer-CPU). */
+     int    inFadePos;
+     int    inFadeLen;
  } PL_Voice;
 
 typedef struct PL_VoicePool PL_VoicePool;

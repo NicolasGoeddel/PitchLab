@@ -266,8 +266,17 @@ static void voice_reset_dsp_state(const PL_VoicePool* pool, PL_Voice* vo,
         pl_multires_voice_reset(vo->multires);
     if (vo->multiresLpc != NULL)
         pl_multires_voice_reset(vo->multiresLpc);
+    /* WP-101b: auch der Phase Vocoder wird zurueckgesetzt. Sonst kollidiert
+     * bei schnellem Re-Trigger/Steal der alte gInFIFO-/gOutputAccum-Zustand
+     * mit der neuen Note (Klick). reset() ist allokations- und lockfrei und
+     * erhaelt Hop-Offset sowie Formant-Einstellungen. */
+    if (vo->engine != NULL)
+        sparta_pitchShift_reset(vo->engine);
     if (vo->lpc != NULL)
         pl_lpc_reset((PL_Lpc*)vo->lpc);
+
+    /* WP-101b: Eingangsblende neu scharf schalten. */
+    vo->inFadePos = 0;
 
     vo->directWasRun = 0;
     vo->directHasRun = 0;
@@ -777,6 +786,15 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
         vo->attackInc  = 1.0f / (float)(PL_WARMUP_MS * 0.001 * pool->sampleRate);
         vo->gainInc    = vo->attackInc;
         vo->releaseInc = 1.0f / (float)(PL_STEAL_MS  * 0.001 * pool->sampleRate);
+        /* WP-101b: Laenge der Eingangs-Einblendung (2 ms, mindestens 1 Sample). */
+        {
+            int fadeLen = (int)lround((double)PL_VOICE_IN_FADE_MS * 0.001
+                                      * pool->sampleRate);
+            if (fadeLen < 1)
+                fadeLen = 1;
+            vo->inFadeLen = fadeLen;
+            vo->inFadePos = 0;
+        }
         memset(vo->outFIFO, 0, sizeof(vo->outFIFO));
         memset(vo->apX1, 0, sizeof(vo->apX1));
         memset(vo->apY1, 0, sizeof(vo->apY1));
@@ -1632,6 +1650,8 @@ int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float 
             memset(vo->apX1, 0, sizeof(vo->apX1));
             memset(vo->apY1, 0, sizeof(vo->apY1));
             voice_reset_all_factors(vo, startFactor);
+            /* WP-101b: frische Stimme -> Eingangsblende scharf schalten. */
+            vo->inFadePos = 0;
         }
         if (pool->primeSamples > 0 && vo->ranSinceReset) {
             vo->state = PL_VOICE_PRIMING;
@@ -1949,6 +1969,8 @@ static int pool_assign_slot(PL_VoicePool* pool, int slot, int note, int vel,
             memset(vo->apX1, 0, sizeof(vo->apX1));
             memset(vo->apY1, 0, sizeof(vo->apY1));
             voice_reset_all_factors(vo, startFactor);
+            /* WP-101b: frischer Slot -> Eingangsblende scharf schalten. */
+            vo->inFadePos = 0;
         }
         if (pool->primeSamples > 0 && vo->ranSinceReset) {
             vo->state = PL_VOICE_PRIMING;
@@ -2674,8 +2696,11 @@ int pl_voice_pool_activate_slot(PL_VoicePool* pool, int voice, int note,
         vo->pendingGlideCurMidi = -1.0f;
         if (vo->ranSinceReset)
             voice_reset_dsp_state(pool, vo, factor);
-        else
+        else {
             voice_reset_all_factors(vo, factor);
+            /* WP-101b: frische Harmoniestimme -> Eingangsblende scharf. */
+            vo->inFadePos = 0;
+        }
 
         if (pool->primeSamples > 0 && vo->ranSinceReset) {
             vo->state = PL_VOICE_PRIMING;

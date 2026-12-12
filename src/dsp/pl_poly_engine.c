@@ -166,6 +166,11 @@ struct PL_PolyEngine {
     /* gemeinsamer Input-FIFO/Hop */
     float  inFIFO[PL_MAX_CHANNELS][PL_POLY_FRAME_SIZE];
     int    fifoIdx;
+    /* WP-101b: Spitzenwert des zuletzt verarbeiteten 128-Sample-Frames
+     * (ungeblendeter Eingang). Entscheidet, ob eine frisch gestartete Stimme
+     * mitten im Live-Signal (-> 4-ms-Eingangsblende) oder aus der Stille
+     * heraus (-> keine Blende noetig, Sprung 0) startet. */
+    float  prevFramePeak;
     float  voiceFrame[PL_MAX_CHANNELS][PL_POLY_FRAME_SIZE]; /* Scratch pro Voice */
     /* WP-92 (Follow-up): pro Frame berechneter, bereits geglaetteter
      * Basis-Faktor je Stimme (Glide + Humanize/Vibrato). Die Motoren erhalten
@@ -1109,6 +1114,7 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     if (nChannels > PL_MAX_CHANNELS) nChannels = PL_MAX_CHANNELS;
     eng->sampleRate = (sampleRate > 0.0) ? sampleRate : 48000.0;
     eng->nChannels = nChannels;
+    eng->prevFramePeak = 0.0f;
 
     /* AGC-Koeffizienten: 20 ms Aktivitaets-Gate, 80 ms RMS-Folger, 150 ms Gain. */
     eng->agcFastCoef = (float)(1.0 - exp(-1.0 / (0.020 * eng->sampleRate)));
@@ -1252,6 +1258,7 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     memset(eng->inFIFO, 0, sizeof(eng->inFIFO));
     memset(eng->voiceFrame, 0, sizeof(eng->voiceFrame));
     eng->fifoIdx = 0;
+    eng->prevFramePeak = 0.0f;
     /* WP-100b: Nur der Block-Vergleichswert wird verworfen; f0/voiced selbst
      * bleiben ueber einen Reset erhalten (Audio-Neustart, kein neuer
      * Analyse-Bezug). */
@@ -2934,6 +2941,43 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                 if (!pl_voice_pool_voice_needs_process(eng->pool, v))
                     continue;
 
+                /* WP-101b: 4-ms-Halbkosinus-Eingangsblende fuer frisch
+                 * gestartete/zurueckgesetzte Stimmen. 0 ms Zusatzlatenz,
+                 * 0 % Dauer-CPU nach 4 ms. Die gemeinsame LPC-Analyse oben
+                 * laeuft bewusst weiter auf dem ungeblendeten Eingang.
+                 *
+                 * Nur bei LIVE-Signal scharf schalten: Lag im vorigen Frame
+                 * kein Signal (Kaltstart, Sample-0-Impuls, Taste vor dem
+                 * Gesang), gibt es keinen 0->Signal-Sprung; die Blende wird
+                 * sofort als durchgelaufen markiert. Das erhaelt die
+                 * Bit-Identitaet aller Stille-Start-/Impuls-Tests. */
+                const float* vIn = voiceIn;
+                float vInFadeBuf[PL_POLY_FRAME_SIZE];
+                if (vo->inFadeLen > 0 && vo->inFadePos == 0
+                    && eng->prevFramePeak <= 1.0e-4f) {
+                    /* Kein 0->Signal-Sprung im vorigen Frame: Kaltstart aus
+                     * der Stille (oder Sample-0-Impuls). Die Blende waere hier
+                     * wirkungslos und wuerde nur die Flanke des ersten Frames
+                     * versteilern. */
+                    vo->inFadePos = vo->inFadeLen;
+                }
+                if (vo->inFadeLen > 0 && vo->inFadePos < vo->inFadeLen) {
+                    const int flen = vo->inFadeLen;
+                    int fi;
+                    for (fi = 0; fi < PL_POLY_FRAME_SIZE; ++fi) {
+                        if (vo->inFadePos < flen) {
+                            const float ph = (float)vo->inFadePos / (float)flen;
+                            const float w = 0.5f - 0.5f
+                                * cosf(3.14159265358979323846f * ph);
+                            vInFadeBuf[fi] = voiceIn[fi] * w;
+                            vo->inFadePos++;
+                        } else {
+                            vInFadeBuf[fi] = voiceIn[fi];
+                        }
+                    }
+                    vIn = vInFadeBuf;
+                }
+
                 /* WP-98: Formant-Spreizung je Stimme an beide Pfade melden.
                  * Ausserhalb der Humanize-Aktivierung immer exakt 1.0, damit
                  * kein alter Versatz stehen bleibt. */
@@ -2990,7 +3034,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                   || (vo->formantBlend < 1.0f);
                         lpcReady = 0;
                         if (needLpc) {
-                            lpcIn[0] = voiceIn;
+                            lpcIn[0] = vIn;
                             resid[0] = vo->lpcResid[0];
                             pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)frameF);
                             pl_lpc_set_nn_voiced(
@@ -3023,7 +3067,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                     eng->sampleRate);
                             }
                             vo->directHasRun = 1;
-                            pin[0]  = voiceIn;
+                            pin[0]  = vIn;
                             pout[0] = eng->voiceFrame[0];
                             pl_psola_voice_set_period(vo->psola, period);
                             pl_psola_voice_set_factor(vo->psola, frameF);
@@ -3128,7 +3172,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                                          / vo->warmPathRms;
                                     dirRms = (float)poly_frame_rms(
                                         directRun ? eng->voiceFrame[0]
-                                                  : voiceIn,
+                                                  : vIn,
                                         PL_POLY_FRAME_SIZE);
                                     gain = vo->removeGain;
                                     if (gain < 1.0f) gain = 1.0f;
@@ -3138,7 +3182,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                     && (vo->formantWarm > 0 || warmDone)) {
                                     const float dRms = (float)poly_frame_rms(
                                         directRun ? eng->voiceFrame[0]
-                                                  : voiceIn,
+                                                  : vIn,
                                         PL_POLY_FRAME_SIZE);
                                     const float pRms = (float)poly_frame_rms(
                                         blendSrc[0], PL_POLY_FRAME_SIZE);
@@ -3187,7 +3231,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                     } else {
                         vo->directHasRun = 1;
                         vo->directWasRun = 1;
-                        pin[0]  = voiceIn;
+                        pin[0]  = vIn;
                         pout[0] = eng->voiceFrame[0];
                         pl_psola_voice_set_period(vo->psola, period);
                         pl_psola_voice_set_factor(vo->psola, frameF);
@@ -3232,7 +3276,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                   || (vo->formantBlend < 1.0f);
                         lpcReady = 0;
                         if (needLpc) {
-                            lpcIn[0] = voiceIn;
+                            lpcIn[0] = vIn;
                             resid[0] = vo->lpcResid[0];
                             pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)frameF);
                             pl_lpc_set_nn_voiced(
@@ -3263,7 +3307,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                     eng->psyncWindowMs, eng->sampleRate);
                             }
                             vo->directHasRun = 1;
-                            pin[0]  = voiceIn;
+                            pin[0]  = vIn;
                             pout[0] = eng->voiceFrame[0];
                             pl_psync_set_period((PL_Psync*)vo->psync, period);
                             pl_psync_set_factor((PL_Psync*)vo->psync, frameF);
@@ -3364,7 +3408,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                                          / vo->warmPathRms;
                                     dirRms = (float)poly_frame_rms(
                                         directRun ? eng->voiceFrame[0]
-                                                  : voiceIn,
+                                                  : vIn,
                                         PL_POLY_FRAME_SIZE);
                                     gain = vo->removeGain;
                                     if (gain < 1.0f) gain = 1.0f;
@@ -3374,7 +3418,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                     && (vo->formantWarm > 0 || warmDone)) {
                                     const float dRms = (float)poly_frame_rms(
                                         directRun ? eng->voiceFrame[0]
-                                                  : voiceIn,
+                                                  : vIn,
                                         PL_POLY_FRAME_SIZE);
                                     const float pRms = (float)poly_frame_rms(
                                         blendSrc[0], PL_POLY_FRAME_SIZE);
@@ -3422,7 +3466,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                     } else {
                         vo->directHasRun = 1;
                         vo->directWasRun = 1;
-                        pin[0]  = voiceIn;
+                        pin[0]  = vIn;
                         pout[0] = eng->voiceFrame[0];
                         pl_psync_set_period((PL_Psync*)vo->psync, period);
                         pl_psync_set_factor((PL_Psync*)vo->psync, frameF);
@@ -3460,7 +3504,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                   || (vo->formantBlend < 1.0f);
                         lpcReady = 0;
                         if (needLpc) {
-                            lpcIn[0] = voiceIn;
+                            lpcIn[0] = vIn;
                             resid[0] = vo->lpcResid[0];
                             pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)frameF);
                             pl_lpc_set_nn_voiced(
@@ -3490,7 +3534,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                     eng->sampleRate);
                             }
                             vo->directHasRun = 1;
-                            pin[0]  = voiceIn;
+                            pin[0]  = vIn;
                             pout[0] = eng->voiceFrame[0];
                             pl_wsola_voice_set_factor(vo->wsola, frameF);
                             pl_wsola_voice_process(vo->wsola, pin, pout,
@@ -3557,7 +3601,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                             resPout[0] = vo->lpcOut[0];
                             pl_wsola_voice_set_factor(vo->wsolaLpc, frameF);
                             pl_wsola_voice_process_with_ref(
-                                vo->wsolaLpc, resPin, voiceIn, resPout,
+                                vo->wsolaLpc, resPin, vIn, resPout,
                                 1, PL_POLY_FRAME_SIZE);
                             if (anyLess || vo->formantWarm > 0 || warmDone) {
                                 const int usePreserve = modePreserve
@@ -3588,7 +3632,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                                          / vo->warmPathRms;
                                     dirRms = (float)poly_frame_rms(
                                         directRun ? eng->voiceFrame[0]
-                                                  : voiceIn,
+                                                  : vIn,
                                         PL_POLY_FRAME_SIZE);
                                     gain = vo->removeGain;
                                     if (gain < 1.0f) gain = 1.0f;
@@ -3598,7 +3642,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                     && (vo->formantWarm > 0 || warmDone)) {
                                     const float dRms = (float)poly_frame_rms(
                                         directRun ? eng->voiceFrame[0]
-                                                  : voiceIn,
+                                                  : vIn,
                                         PL_POLY_FRAME_SIZE);
                                     const float pRms = (float)poly_frame_rms(
                                         blendSrc[0], PL_POLY_FRAME_SIZE);
@@ -3644,7 +3688,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                     } else {
                         vo->directHasRun = 1;
                         vo->directWasRun = 1;
-                        pin[0]  = voiceIn;
+                        pin[0]  = vIn;
                         pout[0] = eng->voiceFrame[0];
                         pl_wsola_voice_set_factor(vo->wsola, frameF);
                         pl_wsola_voice_process(vo->wsola, pin, pout,
@@ -3681,7 +3725,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                   || (vo->formantBlend < 1.0f);
                         lpcReady = 0;
                         if (needLpc) {
-                            lpcIn[0] = voiceIn;
+                            lpcIn[0] = vIn;
                             resid[0] = vo->lpcResid[0];
                             pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)frameF);
                             pl_lpc_set_nn_voiced(
@@ -3711,7 +3755,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                     eng->fftSize);
                             }
                             vo->directHasRun = 1;
-                            pin[0]  = voiceIn;
+                            pin[0]  = vIn;
                             pout[0] = eng->voiceFrame[0];
                             pl_multires_voice_set_factor(vo->multires, frameF);
                             pl_multires_voice_process(vo->multires, pin, pout,
@@ -3810,7 +3854,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                                          / vo->warmPathRms;
                                     dirRms = (float)poly_frame_rms(
                                         directRun ? eng->voiceFrame[0]
-                                                  : voiceIn,
+                                                  : vIn,
                                         PL_POLY_FRAME_SIZE);
                                     gain = vo->removeGain;
                                     if (gain < 1.0f) gain = 1.0f;
@@ -3820,7 +3864,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                                     && (vo->formantWarm > 0 || warmDone)) {
                                     const float dRms = (float)poly_frame_rms(
                                         directRun ? eng->voiceFrame[0]
-                                                  : voiceIn,
+                                                  : vIn,
                                         PL_POLY_FRAME_SIZE);
                                     const float pRms = (float)poly_frame_rms(
                                         blendSrc[0], PL_POLY_FRAME_SIZE);
@@ -3866,7 +3910,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                     } else {
                         vo->directHasRun = 1;
                         vo->directWasRun = 1;
-                        pin[0]  = voiceIn;
+                        pin[0]  = vIn;
                         pout[0] = eng->voiceFrame[0];
                         pl_multires_voice_set_factor(vo->multires, frameF);
                         pl_multires_voice_process(vo->multires, pin, pout,
@@ -3882,7 +3926,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                             ? eng->detF0 : 0.0f);
                     sparta_pitchShift_apply(vo->engine, frameF,
                                             PL_POLY_FRAME_SIZE,
-                                            (float*)voiceIn,
+                                            (float*)vIn,
                                             eng->voiceFrame[0]);
                 }
 
@@ -3892,6 +3936,19 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
                  * dieser Stimme braucht Priming (veraltete Puffer). */
                 vo->ranSinceReset = 1;
                 PL_ATOMIC_ADD_RLX(&eng->ctrFrames, 1ull);
+            }
+
+            /* WP-101b: Spitzenwert des ungeblendeten Eingangs dieses Frames
+             * fuer die Startentscheidung der naechsten Stimme merken. */
+            {
+                float peak = 0.0f;
+                int pi;
+                for (pi = 0; pi < PL_POLY_FRAME_SIZE; ++pi) {
+                    const float a = fabsf(voiceIn[pi]);
+                    if (a > peak)
+                        peak = a;
+                }
+                eng->prevFramePeak = peak;
             }
         }
     }
