@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-12 · **Branch:** `main` (nach Merge von `WP-101`) · **Version:** `0.12.0`
+**Stand:** 2026-12-12 · **Branch:** `main` (nach Merge von `WP-101b`) · **Version:** `0.12.0`
 
 Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und lokalem Merge eines Features nach `main` wird diese Datei aktualisiert: Erledigtes fliegt raus, offene Nebenbefunde, Trade-offs und Backlog-Punkte außerhalb des Features kommen hierher.
 
@@ -10,16 +10,15 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
 
 - **Rollenverteilung:** Dieser Chat analysiert, profiliert/misst in `tmp/`, schreibt englische Pläne (`docs/PLAN_*.md`), reviewt, aktualisiert Doku (`docs/STATUS.md`, `ROADMAP.md`, `OPEN_TOPICS.md`) und mergt lokal per Fast-Forward nach `main`. **DeepSeek** implementiert jeweils auf einem Feature-Branch (`feat/...`).
 - **Tabus:** Kein `git push` ohne ausdrückliche Nutzerfreigabe; kein `-march=native` / `-ffast-math`; `datasets/`, `third_party/`, `tests/baseline/*` und Xvfb `:99..:106` nicht anfassen; temporäre Messprogramme nur nach `tmp/`.
-- **Host-Parameter:** **82 Parameter** (`src/core/pl_params.c`, [`docs/PARAMETERS.md`](docs/PARAMETERS.md), `tests/baseline/params_golden.txt` aktuell; `portamentoMode` Index 58 als stufenloser Int-Slider `-1..501` mit JSON-Preset-Migration `schemaVersion 1 → 2`; `offline_render`/`instance_render`/`ab_null`/`latency_matrix`/`router` R3 unverändert bit-identisch).
+- **Host-Parameter:** **82 Parameter** (`src/core/pl_params.c`, [`docs/PARAMETERS.md`](docs/PARAMETERS.md), `tests/baseline/params_golden.txt` aktuell; `portamentoMode` Index 58 als stufenloser Int-Slider `-1..501` mit JSON-Preset-Migration `schemaVersion 1 → 2`; `ab_null`/`latency_matrix`/`router` R3 unverändert bit-identisch; `offline_render.txt`/`instance_render.txt` in `WP-101b` gezielt für Mid-Signal-`poly_midi`/`mix_drywet` aktualisiert, Mono-Zeilen bit-identisch).
 
 ---
 
 ## 2. Offene Nebenbefunde & bewusste Trade-offs aus abgeschlossenen Paketen
 
-### WP-101 (`pl_lpc` / `sparta_pitch_shift` / `pl_voice_pool` / `DpfVizStage` / `PitchLabDpfUI`, Formant Depth & Shift — Kennlinie, Phase-Vocoder-Anbindung & Spectrum-Analyzer)
-- **Erledigt:** Hyperbolische LPC-Kennlinie `pl_lpc_mix_curve(t)` (`α = 0,025`, MAE 3,6–4,4 % statt 43 % linear, Glättung im Regler-Raum `t`, exakte Endpunkte `0,0`/`1,0`) + `pl_lpc_reset()`-Fix (erhält `formantMix` über Resets/Preset-Loads); Phase-Vocoder-Anbindung für `Formant Depth` (dB-linear `ref·(env/ref)^mix`, `Preserve` & `Flatten`) und `Formant Shift` (`fEnd^(1 − ratio)·formantScale` in `gFormantWarpedEnv`, `Preserve`, `100/100` bit-identisch); Live-Analyzer mit grauer Quelle (`Src-k64`/`Cepstrum`), violetter Wirk-Kurve (`Target`/`NN-k64`) und halbtransparentem Multi-Voice-Formant-Korridor (`0 %` Audio-CPU, `0` neue Atomics); UI-Label `"Formant Depth"` + Ausgrauung von `"Formant Shift"` bei `Flatten` (`FDS1–FDS6`, `dpf_viz V1–V5` PASS; Nutzer-Praxistest bestätigt).
-- **Direkter Folge-Fund (WP-101b in Arbeit):** Beim Praxis-Test in `MIDI Poly` (laufender Gesang + MIDI-Tasten) fiel ein kurzer ~1-ms-Onset-Knackser auf (WSOLA stärker, Phase Vocoder etwas schwächer, unabhängig von Formant-Modus; Ursache: Sprungkante `0 → Live-Wellenberg` beim Einspeisen in frisch genullte Stimmenpuffer/Filter + ggf. Hochlaufen der Ausgangsblende während der stummen Latenz). Wird direkt als kleines Fix-Paket vermessen und behoben.
-- **Lokale Artefakte:** `tmp/wp101_phase0*` liegen gitignoriert in `tmp/` und können jederzeit gelöscht werden.
+### WP-101 (inkl. WP-101b, `pl_lpc` / `sparta_pitch_shift` / `pl_voice_pool` / `pl_poly_engine` / `DpfVizStage` / `PitchLabDpfUI`, Formant Depth & Shift, Live-Analyzer & MIDI-Poly-Onset-Anti-Click)
+- **Erledigt:** Hyperbolische LPC-Kennlinie `pl_lpc_mix_curve(t)` (`α = 0,025`, MAE 3,6–4,4 % statt 43 % linear, Glättung im Regler-Raum `t`, exakte Endpunkte `0,0`/`1,0`) + `pl_lpc_reset()`-Fix (erhält `formantMix` über Resets/Preset-Loads); Phase-Vocoder-Anbindung für `Formant Depth` (dB-linear `ref·(env/ref)^mix`, `Preserve` & `Flatten`) und `Formant Shift` (`fEnd^(1 − ratio)·formantScale` in `gFormantWarpedEnv`, `Preserve`, `100/100` bit-identisch); Live-Analyzer mit grauer Quelle (`Src-k64`/`Cepstrum`), violetter Wirk-Kurve (`Target`/`NN-k64`) und halbtransparentem Multi-Voice-Formant-Korridor (`0 %` Audio-CPU, `0` neue Atomics); UI-Label `"Formant Depth"` + Ausgrauung von `"Formant Shift"` bei `Flatten`; **WP-101b:** Live-Signal-gegatete `4 ms` Halbkosinus-Eingangsblende (`PL_VOICE_IN_FADE_MS = 4.0f`, `prevFramePeak > 1e-4f`, `0 ms` Extra-Latenz, alle 5 Motoren, Kaltstart/Sample-0-Impulse bit-identisch) + fehlender `sparta_pitchShift_reset()` in `voice_reset_dsp_state()` (`FastRetrig` `4,94× → 1,08×`, `Steal` `2,26× → 0,94×`, `poly` P4 `0,3522 < 0,5`; `FDS1–FDS6`, `MO1–MO5`, `dpf_viz V1–V5` PASS; Nutzer-Praxistest bestätigt).
+- **Lokale Artefakte:** `tmp/wp101*` liegen gitignoriert in `tmp/` und können jederzeit gelöscht werden.
 
 ### WP-100 (inkl. WP-100b–d, `pl_voice_pool` / `pl_poly_engine` / `pl_poly_swap` / `pl_harmony` / `pl_instance` / `hosts/dpf`, Unison-Doubling & Voice-Fill, Glide/Target-Note-Trennung, stufenloser Portamento-Slider & Recent-Cluster-Fix)
 - **Erledigt:** Neuer Parameter **`voiceUnison`** (Index 81, gesamt 82, `Off (1x)` / `2x` / `3x` / `4x` / `Fill`, `0 ms` Extra-Latenz, Default `Off (1x)` 100 % bit-identisch) für `MIDI Poly`, `MIDI Mono`, `Scale` und `MIDI Chord` inkl. Clone-First Stealing, `40 ms` Fill-Entprellung, symmetrischem Unison-/Chor-Panning, klickfreiem Mono-Legato-Takeover und Live-Abbau; `Humanize`-Attack-Snap-Fix + Trennung von `Glide` und Live-`Target Note`/`Relative`-Tracking (`0,5 ct` Snap-Schwelle, unbedingtes `prevDetF0`-Update); stufenloser quadratischer **`Portamento`**-Slider (`-1 = Off`, `0 = Overlap`, `1..500 ms = Legato`, `501 = Always`, JSON-Preset-Migration `schemaVersion 1 → 2`), Akkord-Geschwister-Schutz (`< 40 ms`), `MIDI Chord`-Pausenzählung und Jüngster-Quell-Cluster-Filter (`minSourceAge + 40 ms`) gegen `recent[]`-Geister in Akkord-Schleifen (`VU1..VU10`, `PP1..PP15` PASS; Nutzer-Praxistest bestätigt).
@@ -65,20 +64,23 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
 
 ## 3. Offene Backlog-Kandidaten (nächste mögliche Pakete)
 
-**Vereinbarte Reihenfolge (Nutzer, 2026-12-12):** Als Nächstes **WP-101b (MIDI-Poly-Onset-Knackser, 1–2 ms Abrundung)**, danach **Punkt 1 (Gezieltes Architektur- & Code-Refactoring)**. Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6):
+**Vereinbarte Reihenfolge (Nutzer, 2026-12-12):** Als Nächstes **Punkt 1 (Gezieltes Architektur- & Code-Refactoring)**; zudem neu vorgemerkt: **Punkt 2 (Echtzeit-Harmonisierungsalgorithmus / Choir-Voicing & Choir Motion)**. Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6):
 
-1. **Gezieltes Architektur- & Code-Refactoring (`⬜`, Aufwand M pro Teilpaket, klangneutral, direkt nach WP-101b geplant):** Keine Grundsatz-Neuschreibung, sondern zwei kleine, test- und golden-abgesicherte Aufräum-Pakete:
-   - *DSP-Entschlackung (`src/dsp/pl_poly_engine.c`, `src/dsp/pl_lpc.c`, `src/core/pl_instance.c`):* Vierfach duplizierten LPC-Vorlauf-/Blend-Code in `pl_poly_engine.c` (~4.090 Zeilen) in gemeinsame Helfer bündeln, tote Alt-Pfade entfernen, zentrale DSP-Konstanten/Schutzschichten gebündelt dokumentieren und die vorbestehenden Test-Altlasten (`psync_mod`, `psola_shift`, `psola_mix`, `package_e`, `package_d` D9-WSOLA) sauber aufklären.
-   - *UI-Aufteilung (`hosts/dpf/PitchLabDpfUI.cpp`, ~5.485 Zeilen):* Rein strukturell pro Tab/Deck (`Engine`, `Formant & Beatbox`, `Harmony`, `Humanize`, `Voices & Mix`, `MIDI & Expr`, `Detection`, Signal-Kette) in übersichtliche Teil-Dateien zerlegen (0 Verhaltensänderung).
-2. **Sidechain Formant Transfer / „Digital Talkbox“ (`⬜`, Aufwand M–L, profitiert direkt von WP-101, noch nicht in `ROADMAP.md`):**
+1. **Gezieltes Architektur- & Code-Refactoring (`⬜`, Aufwand M pro Teilpaket, klangneutral, nächster geplanter Schritt):** Keine Grundsatz-Neuschreibung, sondern zwei kleine, test- und golden-abgesicherte Aufräum-Pakete:
+   - *DSP-Entschlackung (`src/dsp/pl_poly_engine.c`, `src/dsp/pl_lpc.c`, `src/core/pl_instance.c`):* Vierfach duplizierten LPC-Vorlauf-/Blend-Code in `pl_poly_engine.c` (~4.190 Zeilen) in gemeinsame Helfer bündeln, tote Alt-Pfade entfernen, zentrale DSP-Konstanten/Schutzschichten gebündelt dokumentieren und die vorbestehenden Test-Altlasten (`psync_mod`, `psola_shift`, `psola_mix`, `package_e`, `package_d` D9-WSOLA) sauber aufklären.
+   - *UI-Aufteilung (`hosts/dpf/PitchLabDpfUI.cpp`, ~5.490 Zeilen):* Rein strukturell pro Tab/Deck (`Engine`, `Formant & Beatbox`, `Harmony`, `Humanize`, `Voices & Mix`, `MIDI & Expr`, `Detection`, Signal-Kette) in übersichtliche Teil-Dateien zerlegen (0 Verhaltensänderung).
+2. **Echtzeit-Harmonisierungsalgorithmus / Choir-Voicing & `Choir Motion` überarbeiten (`⬜`, Aufwand M, Nutzer-Fund 2026-12-12, noch nicht in `ROADMAP.md`):**
+   - *Befund (`src/core/pl_harmony.c` `resolve_choir_targets`):* Extreme Kollisions-Strafen (`+40` für gleiches MIDI-Unisono zwischen Stimmfächern wie Alt/Sopran, `+20` für doppelte Tonklasse in Oberstimmen) blockieren die Stimmführung so stark, dass `Choir Motion` kaum Wirkung zeigt und Stimmen beim Wegfallen einer Sperre plötzlich um Quinten oder Oktaven springen (z. B. Sopran-Oktav-Jojo bei Legato-Einzeltönen im `MIDI Chord`-Modus mit `Gospel SATB`).
+   - *Ziel:* Musikalische, weichere Voice-Leading-Gewichtung (kontrolliertes Unisono zwischen benachbarten Registern erlauben wie in echten Chören, spürbare & kontinuierliche `Choir Motion`-Wirkung, keine überraschenden Oktav-Abstürze bei 1–2-Tasten-Legato-Übergängen).
+3. **Sidechain Formant Transfer / „Digital Talkbox“ (`⬜`, Aufwand M–L, profitiert direkt von WP-101, noch nicht in `ROADMAP.md`):**
    - **Pitch-** und **Formant-Übernahme** von `Input 2` (Sidechain) getrennt an-/abschaltbar machen.
    - *Prinzip (Source-Filter):* Hauptsignal (`Input 1`, z. B. verzerrte E-Gitarre oder Synth) per `Flatten` spektral glätten und mit der live aus `Input 2` (Gesang/Sprache) geschätzten LPC-/Cepstrum-Formanthülle filtern → Talkbox-/Vocoder-Effekt; `Formant Depth` regelt die Intensität.
    - *Wichtige Leitplanken:* Bandbreiten-/Pol-Schutz und Pegel-Normierung gegen Resonanzspitzen bei komprimierten Gitarren.
-3. **Audio-Freeze / Spielbarer Vocal-Synth (`⬜`, Aufwand L):** Vokal/Ton einfrieren und unabhängig vom Live-Input per MIDI (inkl. Polyphonie) spielen (Zeitdomäne: Ringpuffer/Ping-Pong; Frequenzdomäne: Frame-Pool + HF-Phasenrandomisierung). *Vorab klären:* Trigger-Workflow (UI-Toggle, Sustain-Pedal/CC64) und Dry-Signal-Verhalten.
-4. **Separater Beatbox-Ausgang / Aux-Bus (`⬜`, Aufwand M):** Eigener Stereo-Ausgang nur für das per Beatbox-Bypass abgetrennte Signal (Vorstufe oder Teil von `WP-83`).
-5. **Piano-Roll Vertikal-Zoom / diskrete Oktav-Stufen (`⬜`, Aufwand S):** Zoom-Steuerung im `Pitch & Piano`-Tab (`DpfVizStage`), damit Gesang und Pfeifen bis C8 auf einen Blick sichtbar sind.
-6. **UI-Vereinfachung / „Perform vs. Lab“-Ansicht (`⬜`, Aufwand M, Nutzer-Notiz 2026-12-12):** Mit 82 Parametern wächst die Komplexität der Oberfläche; perspektivisch (ggf. mit externem Feedback nach Open-Source-Release) eine schlanke Perform-Ansicht (~10–15 Hauptregler) neben der vollen Labor-Ansicht prüfen.
-7. **Weitere geplante `ROADMAP`-Pakete:**
+4. **Audio-Freeze / Spielbarer Vocal-Synth (`⬜`, Aufwand L):** Vokal/Ton einfrieren und unabhängig vom Live-Input per MIDI (inkl. Polyphonie) spielen (Zeitdomäne: Ringpuffer/Ping-Pong; Frequenzdomäne: Frame-Pool + HF-Phasenrandomisierung). *Vorab klären:* Trigger-Workflow (UI-Toggle, Sustain-Pedal/CC64) und Dry-Signal-Verhalten.
+5. **Separater Beatbox-Ausgang / Aux-Bus (`⬜`, Aufwand M):** Eigener Stereo-Ausgang nur für das per Beatbox-Bypass abgetrennte Signal (Vorstufe oder Teil von `WP-83`).
+6. **Piano-Roll Vertikal-Zoom / diskrete Oktav-Stufen (`⬜`, Aufwand S):** Zoom-Steuerung im `Pitch & Piano`-Tab (`DpfVizStage`), damit Gesang und Pfeifen bis C8 auf einen Blick sichtbar sind.
+7. **UI-Vereinfachung / „Perform vs. Lab“-Ansicht (`⬜`, Aufwand M, Nutzer-Notiz 2026-12-12):** Mit 82 Parametern wächst die Komplexität der Oberfläche; perspektivisch (ggf. mit externem Feedback nach Open-Source-Release) eine schlanke Perform-Ansicht (~10–15 Hauptregler) neben der vollen Labor-Ansicht prüfen.
+8. **Weitere geplante `ROADMAP`-Pakete:**
    - `WP-83` Multi-Out pro Stimme (`⬜`)
    - `WP-84` Sidechain-Anchored MIDI Chords (`⬜`)
    - `WP-87` MPE-Unterstützung (`⬜`)
@@ -86,9 +88,9 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
    - `WP-75` Neural Formant Mapping (`🚧`, 48-kHz-Durchstich hinter Build-Flag `PL_ENABLE_FORMANT_NN`)
    - `WP-76` Neural Transient Trigger (`⬜`)
    - `WP-80` Cleanup und Namenskonventionen (`⬜`)
-8. **Cross-Platform-Portierung & GitHub-Actions-Release-Pipeline (`⬜`):** DPF-OpenGL-Einbindung ohne Linux-`<GL/gl.h>`, Windows/macOS-Kompatibilität und automatisierte Builds.
-9. **Formant-Test-Metrik (`P2 −12 HT`) härten (`⬜`):** Siehe `ROADMAP.md` § 6 (Median-/Stabilitätskriterium statt Einzelwert).
-10. **JUCE-Altlasten komplett ausbauen (`⬜`, Aufwand M–L):** JUCE wird für PitchLab nicht mehr gepflegt; `third_party/JUCE`, `src/PluginProcessor.*`, `src/gui/*`, `tests/vst3_param_probe*`, CMake-/Makefile-/CI-JUCE-Pfade sauber entfernen und `README.md`/`STATUS.md`/`ROADMAP.md` auf reinen DPF-+Core-Stand umstellen.
+9. **Cross-Platform-Portierung & GitHub-Actions-Release-Pipeline (`⬜`):** DPF-OpenGL-Einbindung ohne Linux-`<GL/gl.h>`, Windows/macOS-Kompatibilität und automatisierte Builds.
+10. **Formant-Test-Metrik (`P2 −12 HT`) härten (`⬜`):** Siehe `ROADMAP.md` § 6 (Median-/Stabilitätskriterium statt Einzelwert).
+11. **JUCE-Altlasten komplett ausbauen (`⬜`, Aufwand M–L):** JUCE wird für PitchLab nicht mehr gepflegt; `third_party/JUCE`, `src/PluginProcessor.*`, `src/gui/*`, `tests/vst3_param_probe*`, CMake-/Makefile-/CI-JUCE-Pfade sauber entfernen und `README.md`/`STATUS.md`/`ROADMAP.md` auf reinen DPF-+Core-Stand umstellen.
 
 ---
 
