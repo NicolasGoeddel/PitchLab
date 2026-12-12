@@ -1085,6 +1085,14 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
             host.vizParam(PL_PARAM_HARMONY_VOICING) + 0.5f);
         const char* voicingName = pl_params_choice_label(
             PL_PARAM_HARMONY_VOICING, voicingIdx);
+        /* WP-100: kompakter Unison-Tag fuer die Harmony-/Poly-Badges. */
+        const int uMode = static_cast<int>(
+            host.vizParam(PL_PARAM_VOICE_UNISON) + 0.5f);
+        char uTag[12];
+        uTag[0] = '\0';
+        if (uMode > 0)
+            std::snprintf(uTag, sizeof(uTag), (uMode == PL_UNISON_FILL)
+                              ? " · Fill" : " · %dx", uMode + 1);
 
         if (pitchMode == 5)
         {
@@ -1101,10 +1109,10 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
             if (ci.valid)
             {
                 pl_chord_format_name(&ci, sym, sizeof(sym));
-                std::snprintf(chordBadge, sizeof(chordBadge), "%s · %s%s",
+                std::snprintf(chordBadge, sizeof(chordBadge), "%s · %s%s%s",
                               sym,
                               (voicingName != nullptr) ? voicingName : "?",
-                              ci.held ? " · HOLD" : "");
+                              ci.held ? " · HOLD" : "", uTag);
                 badge(dl, ImVec2(trr.x + 8.0f, trr.y + 8.0f), chordBadge,
                       ci.held ? t.amber : t.emerald,
                       ac(ci.held ? t.amber : t.emerald, 0.14f),
@@ -1154,6 +1162,20 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
                   ac((nAct > 0) ? t.emerald : t.textMuted, 0.14f),
                   ac((nAct > 0) ? t.emerald : t.textMuted, 0.55f), 19.0f);
         }
+        else if (uMode > 0 && (pitchMode == 2 || pitchMode == 3))
+        {
+            /* WP-100: MIDI Mono/Poly mit aktivem Unison/ Voice Fill. */
+            char uniBadge[48];
+            if (uMode == PL_UNISON_FILL)
+                std::snprintf(uniBadge, sizeof(uniBadge), "%s · Voice Fill",
+                              (pitchMode == 2) ? "MIDI Mono" : "MIDI Poly");
+            else
+                std::snprintf(uniBadge, sizeof(uniBadge), "%s · Unison %dx",
+                              (pitchMode == 2) ? "MIDI Mono" : "MIDI Poly",
+                              uMode + 1);
+            badge(dl, ImVec2(trr.x + 8.0f, trr.y + 8.0f), uniBadge, t.emerald,
+                  ac(t.emerald, 0.14f), ac(t.emerald, 0.55f), 19.0f);
+        }
         else if (ui.harmonyMask != 0)
         {
             const int keyIdx = static_cast<int>(
@@ -1164,11 +1186,11 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
                                                          keyIdx);
             const char* scaleName = pl_params_choice_label(
                 PL_PARAM_HARMONY_SCALE, scaleIdx);
-            char scaleBadge[96];
-            std::snprintf(scaleBadge, sizeof(scaleBadge), "%s %s · %s",
+            char scaleBadge[112];
+            std::snprintf(scaleBadge, sizeof(scaleBadge), "%s %s · %s%s",
                           (keyName != nullptr) ? keyName : "?",
                           (scaleName != nullptr) ? scaleName : "?",
-                          (voicingName != nullptr) ? voicingName : "?");
+                          (voicingName != nullptr) ? voicingName : "?", uTag);
             badge(dl, ImVec2(trr.x + 8.0f, trr.y + 8.0f), scaleBadge, t.emerald,
                   ac(t.emerald, 0.14f), ac(t.emerald, 0.55f), 19.0f);
         }

@@ -103,6 +103,11 @@ static const char* const kPitchDetectorChoices[] =
 /* WP-96b: Detector Sync (0 = Off, 1 = Auto, 2 = Manual). Indizes sind Vertrag. */
 static const char* const kDetectorSyncModeChoices[] =
     { "Off", "Auto", "Manual" };
+/* WP-100: Voice-Unison-Betriebsarten. Reihenfolge = Choice-Indizes von
+ * PL_PARAM_VOICE_UNISON (Vertrag); Default 0 = Off (1x). */
+static const char* const kVoiceUnisonChoices[] = {
+    "Off (1x)", "2x", "3x", "4x", "Fill"
+};
 /* Paket F.1c: Multi-Res Hochband-FFT-Auswahl (0 = Auto, 1..3 = fest). */
 static const char* const kMultiResShortFftChoices[] =
     { "Auto", "512", "1024", "2048" };
@@ -596,7 +601,17 @@ static const PL_ParamDesc kParams[] = {
     { "refLevelGateDb", "Sidechain Level Gate", PL_PARAM_FLOAT,
       -66.0, -20.0, -66.0, 0.5, 1, NULL, 0,
       "dBFS", "Minimum input level for Input 2 (Sidechain) pitch detection.",
-      "Detection" }
+      "Detection" },
+    /* WP-100: Voice Unison / adaptive Voice-Fill. Ausschliesslich am Ende
+     * angehaengt (gesamt 82); Default 0 = Off (1x) ist ein bit-identischer
+     * Bypass. */
+    [PL_PARAM_VOICE_UNISON] =
+    { "voiceUnison", "Voice Unison", PL_PARAM_CHOICE,
+      0.0, 4.0, 0.0, 1.0, 1, kVoiceUnisonChoices, 5,
+      "", "Doubles active notes or harmony voices up to Max Voices in MIDI "
+          "Poly, MIDI Mono, Scale and MIDI Chord (Off 1x, fixed 2x/3x/4x, or "
+          "adaptive Fill with clone-first stealing; 0 ms extra latency).",
+      "Mix" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -686,7 +701,8 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_REF_DETECTION_PROFILE]= PL_TARGET_DETECTOR,
     [PL_PARAM_REF_PITCH_MIN_HZ]     = PL_TARGET_DETECTOR,
     [PL_PARAM_REF_PITCH_MAX_HZ]     = PL_TARGET_DETECTOR,
-    [PL_PARAM_REF_LEVEL_GATE_DB]    = PL_TARGET_DETECTOR
+    [PL_PARAM_REF_LEVEL_GATE_DB]    = PL_TARGET_DETECTOR,
+    [PL_PARAM_VOICE_UNISON]         = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

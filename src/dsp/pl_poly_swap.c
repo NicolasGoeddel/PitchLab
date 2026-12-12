@@ -103,6 +103,11 @@ struct PL_PolySwap {
     /* WP-81d: Chor-Panning-Spiegel fuer Scale / MIDI Chord. */
     _Atomic int    harmonyPanActive;
     _Atomic float  harmonyPan[PL_MAX_VOICES];
+    /* WP-100: Unison-Spiegel und Clone-Kennung je Stimme (nur fuer die
+     * Notenwiederherstellung beim Reconfigure-Neuaufbau). */
+    _Atomic int    unisonMode;
+    _Atomic int    unisonMonoMode;
+    _Atomic int    voiceIsClone[PL_MAX_VOICES];
     _Atomic float  detF0;   /* vom Audio-Thread geschrieben, beim Build gelesen */
     _Atomic int    detVoiced;
 
@@ -295,6 +300,9 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
         else
             pl_poly_engine_clear_harmony_pans(e);
     }
+    /* WP-100: Unison-Betriebsart an jede neu gebaute Engine vererben. */
+    pl_poly_engine_set_unison_mode(e, PL_POLY_LOAD_RLX(&s->unisonMode),
+                                   PL_POLY_LOAD_RLX(&s->unisonMonoMode));
     pl_poly_engine_set_detected_f0(e, PL_POLY_LOAD_RLX(&s->detF0),
                                    PL_POLY_LOAD_RLX(&s->detVoiced));
     pl_poly_engine_set_multires_split_hz(e,
@@ -349,12 +357,38 @@ static PL_PolyEngine* build_engine(PL_PolySwap* s, int fft, int osamp,
     apply_params(s, e);          /* vor dem Noten-Trigger (Faktoren korrekt) */
 
     {
+        int mode = PL_POLY_LOAD_RLX(&s->unisonMode);
         int maxV = PL_POLY_LOAD_RLX(&s->maxVoices);
-        for (v = 0; v < maxV && v < PL_MAX_VOICES; v++) {
-            int note = atomic_load_explicit(&s->voiceNote[v], memory_order_relaxed);
-            int vel  = atomic_load_explicit(&s->voiceVelocity[v], memory_order_relaxed);
-            if (note >= 0)
+        if (mode == PL_UNISON_OFF) {
+            /* Exakt der Bestandsweg (1x). */
+            for (v = 0; v < maxV && v < PL_MAX_VOICES; v++) {
+                int note = atomic_load_explicit(&s->voiceNote[v],
+                                                memory_order_relaxed);
+                int vel  = atomic_load_explicit(&s->voiceVelocity[v],
+                                                memory_order_relaxed);
+                if (note >= 0)
+                    pl_poly_engine_note_on(e, note, vel > 0 ? vel : 100);
+            }
+        } else {
+            /* WP-100: nur Primaernoten deduplizieren; der Reconciler baut die
+             * Kopien sofort passend zur Betriebsart auf. */
+            uint8_t seen[128];
+            memset(seen, 0, sizeof(seen));
+            for (v = 0; v < maxV && v < PL_MAX_VOICES; v++) {
+                int note = atomic_load_explicit(&s->voiceNote[v],
+                                                memory_order_relaxed);
+                int vel  = atomic_load_explicit(&s->voiceVelocity[v],
+                                                memory_order_relaxed);
+                int clone = atomic_load_explicit(&s->voiceIsClone[v],
+                                                 memory_order_relaxed);
+                if (note < 0 || clone)
+                    continue;
+                if (seen[note & 127])
+                    continue;
+                seen[note & 127] = 1;
                 pl_poly_engine_note_on(e, note, vel > 0 ? vel : 100);
+            }
+            pl_poly_engine_reconcile_unison_now(e);
         }
     }
     return e;
@@ -580,9 +614,12 @@ PL_PolySwap* pl_poly_swap_create(void)
     s->testFailBuilds = 0;
     s->buildCount = 0;
     atomic_init(&s->harmonyPanActive, 0);
+    atomic_init(&s->unisonMode, PL_UNISON_OFF);
+    atomic_init(&s->unisonMonoMode, 0);
     for (v = 0; v < PL_MAX_VOICES; v++) {
         atomic_init(&s->voiceNote[v], -1);
         atomic_init(&s->voiceVelocity[v], 127);
+        atomic_init(&s->voiceIsClone[v], 0);
         /* WP-46 Schritt 5: Override startet neutral (ungueltig). */
         atomic_init(&s->ovrValid[v], 0);
         atomic_init(&s->ovrFactor[v], 1.0f);
@@ -938,6 +975,47 @@ int pl_poly_swap_get_portamento_mode(const PL_PolySwap* s)
     return (s != NULL)
         ? PL_POLY_LOAD_RLX(&((PL_PolySwap*)s)->portamentoMode)
         : PL_PORTAMENTO_OFF;
+}
+
+/* WP-100: Unison-Betriebsart spiegeln und an die aktive Engine weiterreichen. */
+void pl_poly_swap_set_unison_mode(PL_PolySwap* s, int mode, int monoMode)
+{
+    PL_PolyEngine* a;
+    if (s == NULL)
+        return;
+    if (mode < PL_UNISON_OFF) mode = PL_UNISON_OFF;
+    if (mode > PL_UNISON_MAX) mode = PL_UNISON_MAX;
+    PL_POLY_STORE_RLX(&s->unisonMode, mode);
+    PL_POLY_STORE_RLX(&s->unisonMonoMode, (monoMode != 0) ? 1 : 0);
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL)
+        pl_poly_engine_set_unison_mode(a, mode, monoMode);
+}
+
+int pl_poly_swap_get_unison_mode(const PL_PolySwap* s)
+{
+    return (s != NULL) ? PL_POLY_LOAD_RLX(&((PL_PolySwap*)s)->unisonMode)
+                       : PL_UNISON_OFF;
+}
+
+/* Noten-/Clone-Spiegel fuer den Reconfigure-Neuaufbau. Nur im Unison-Betrieb
+ * benutzt; in Off (1x) bleibt exakt das bisherige Spiegelverhalten. */
+static void sync_voice_mirror(PL_PolySwap* s, const PL_PolyEngine* a)
+{
+    int v;
+    if (s == NULL || a == NULL)
+        return;
+    for (v = 0; v < PL_MAX_VOICES; ++v) {
+        int note = -1, clone = 0;
+        if (pl_poly_engine_voice_state(a, v) == PL_VOICE_ACTIVE
+            || pl_poly_engine_voice_state(a, v) == PL_VOICE_PRIMING) {
+            note = pl_poly_engine_voice_note(a, v);
+            clone = pl_poly_engine_voice_is_clone(a, v);
+        }
+        atomic_store_explicit(&s->voiceNote[v], note, memory_order_relaxed);
+        atomic_store_explicit(&s->voiceIsClone[v], clone,
+                              memory_order_relaxed);
+    }
 }
 
 void pl_poly_swap_set_formant_shift(PL_PolySwap* s, double ratio)
@@ -2012,6 +2090,10 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
     if (s->fading == NULL) {
         PL_PolyEngine* act = PL_POLY_ACTIVE_LOAD(s);
         pl_poly_engine_process(act, in, out, nCh, nSamples);
+        /* WP-100: Nur im Unison-Betrieb den Clone-Spiegel nachziehen; in
+         * Off (1x) bleibt das Bestandsverhalten unveraendert. */
+        if (PL_POLY_LOAD_RLX(&s->unisonMode) != PL_UNISON_OFF)
+            sync_voice_mirror(s, act);
         return;
     }
 
@@ -2074,8 +2156,16 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
                                            nSamples - pos);
                 }
             }
+            if (PL_POLY_LOAD_RLX(&s->unisonMode) != PL_UNISON_OFF) {
+                PL_PolyEngine* act = PL_POLY_ACTIVE_LOAD(s);
+                sync_voice_mirror(s, act);
+            }
             return;
         }
+    }
+    if (PL_POLY_LOAD_RLX(&s->unisonMode) != PL_UNISON_OFF) {
+        PL_PolyEngine* act = PL_POLY_ACTIVE_LOAD(s);
+        sync_voice_mirror(s, act);
     }
 }
 

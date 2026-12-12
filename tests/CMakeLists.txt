@@ -631,6 +631,18 @@ target_compile_options(pl_fixed_stack_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_fixed_stack_test)
 add_test(NAME fixed_stack COMMAND pl_fixed_stack_test)
 
+# ---------------------------------------------------------------------------
+# WP-100: Unison-Doubling & Adaptive Voice-Fill (VU1..VU10): Off-Bit-Identitaet,
+# feste 2x/3x/4x, Clone-First-Stealing, Fill-Debounce, Mono-Legato,
+# Harmonizer-Expansion, Portamento-Paarung, Reconfigure-Swap, Humanize-Kopien
+# und RT-/Stress-Nachweis.
+# ---------------------------------------------------------------------------
+add_executable(pl_voice_unison_test voice_unison_test.c)
+target_link_libraries(pl_voice_unison_test PRIVATE pl_instance pl_dsp m)
+target_compile_options(pl_voice_unison_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_voice_unison_test)
+add_test(NAME voice_unison COMMAND pl_voice_unison_test)
+
 # Lastprofil: Blockgroessenmatrix, Konfigurationswechsel, Noten-/Bend-Sturm,
 # Ueberlast/NaN/Inf. Der simulierte Audio-Thread ist ein eigener pthread.
 find_package(Threads REQUIRED)

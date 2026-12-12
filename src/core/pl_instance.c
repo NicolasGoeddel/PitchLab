@@ -846,6 +846,9 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     case PL_PARAM_HARMONY_SLOT_6:
     case PL_PARAM_HARMONY_SLOT_7:
     case PL_PARAM_HARMONY_SLOT_8:
+    /* WP-100: Voice Unison wird ebenfalls blocklokal aus dem Snapshot
+     * gelesen (kein Modulzustand, kein Reconfigure). */
+    case PL_PARAM_VOICE_UNISON:
     /* WP-99: Die Fixed-Stack-Slots und der Fill-Schalter werden ebenfalls
      * blocklokal aus dem Snapshot gelesen (kein Modulzustand, kein
      * Reconfigure; nur die Audio-Thread-Stimmenaufloesung nutzt sie). */
@@ -1101,10 +1104,16 @@ static int apply_requests(PL_Instance* s)
                      * Gate neutral (aus den gehaltenen Noten, wie im
                      * Poly-Pfad), harte Obergrenze 1 - kein Motortausch
                      * zwischen MIDI_MONO und MIDI_POLY, nur die Grenze
-                     * unterscheidet sich. */
+                     * unterscheidet sich. WP-100: mit Voice Unison aktiv
+                     * entfaellt die Ein-Stimmen-Grenze (maxVoices gilt). */
+                    const int uMode = pl_clamp(
+                        (int)(pget(s, PL_PARAM_VOICE_UNISON) + 0.5f),
+                        PL_UNISON_OFF, PL_UNISON_MAX);
                     pl_poly_swap_set_gate_override(s->polySwap,
                                                    PL_POLY_GATE_NEUTRAL);
-                    pl_poly_swap_set_voice_ceiling(s->polySwap, 1);
+                    pl_poly_swap_set_voice_ceiling(s->polySwap,
+                                                   (uMode == PL_UNISON_OFF)
+                                                       ? 1 : 0);
                 } else if (src == PL_SRC_HARMONY_SCALE
                            || src == PL_SRC_HARMONY_CHORD
                            || src == PL_SRC_FIXED_STACK) {
@@ -2069,6 +2078,74 @@ static int resolve_fixed_stack(const int slots8[PL_STACK_MAX_SLOTS],
     return nOut;
 }
 
+/* WP-100: Unison-Erweiterung der Harmonizer-Aufloesung (Scale / MIDI Chord).
+ *
+ * Reine Stack-Arbeit, keine Allokation. Die Basis-Rollen bleiben IMMER in den
+ * Slots 0..nBase-1; Kopien fuellen die Slots danach, damit ein Live-Wechsel
+ * von Voice Unison keine bestehende Harmoniestimme verschiebt. Das Panning
+ * bleibt choebalanced: einstimmige Voicings faechern voll [-1..+1], der Bass
+ * eines mehrstimmigen Satzes bleibt eng um die Mitte, Oberstimmen paaren sich
+ * symmetrisch um ihre Basisposition. */
+static int expand_harmony_unison(const PL_HarmonyResult* base,
+                                 int unisonMode, int maxVoices,
+                                 int outNotes[PL_MAX_VOICES],
+                                 float outFactors[PL_MAX_VOICES],
+                                 float outPans[PL_MAX_VOICES],
+                                 uint8_t outRoles[PL_MAX_VOICES])
+{
+    int nBase, nOut, v, b;
+    int cnt[PL_MAX_VOICES];
+
+    if (base == NULL)
+        return 0;
+    if (maxVoices < 1) maxVoices = 1;
+    if (maxVoices > PL_MAX_VOICES) maxVoices = PL_MAX_VOICES;
+    nBase = pl_min(base->nVoices, maxVoices);
+    if (nBase <= 0)
+        return 0;
+
+    /* Exakter Bypass: Off (1x) ist bit-identisch zum Bestand. */
+    if (unisonMode == PL_UNISON_OFF) {
+        for (v = 0; v < nBase; ++v) {
+            outNotes[v]   = base->targetMidi[v];
+            outFactors[v] = base->factor[v];
+            outPans[v]    = base->pan[v];
+            outRoles[v]   = base->role[v];
+        }
+        return nBase;
+    }
+
+    if (unisonMode == PL_UNISON_FILL)
+        nOut = maxVoices;
+    else
+        nOut = pl_min(nBase * (unisonMode + 1), maxVoices);
+
+    for (v = 0; v < nOut; ++v) {
+        b = v % nBase;
+        outNotes[v]   = base->targetMidi[b];
+        outFactors[v] = base->factor[b];
+        outRoles[v]   = base->role[b];
+    }
+    for (b = 0; b < nBase; ++b)
+        cnt[b] = (b < nOut) ? ((nOut - 1 - b) / nBase + 1) : 0;
+
+    for (v = 0; v < nOut; ++v) {
+        const int r = v / nBase;
+        b = v % nBase;
+        if (cnt[b] <= 1) {
+            outPans[v] = base->pan[b];
+        } else if (nBase == 1) {
+            outPans[v] = -1.0f + 2.0f * (float)r / (float)(cnt[0] - 1);
+        } else if (base->role[b] == PL_HROLE_BASS) {
+            outPans[v] = -0.25f + 0.50f * (float)r / (float)(cnt[b] - 1);
+        } else {
+            outPans[v] = base->pan[b] * 0.70f
+                       + (-0.30f + 0.60f * (float)r / (float)(cnt[b] - 1));
+        }
+    }
+    return nOut;
+}
+
 /* WP-46 Schritt 3/5: Audioblock fuer die gehaltene Poly-Stimme (FREE und
  * REFERENCE).
  *
@@ -2482,6 +2559,30 @@ int pl_instance_process(PL_Instance* s,
     fixedStackMode = s->blockPlan.engine_used
                      && (srcBlock == PL_SRC_FIXED_STACK)
                      && s->polySwap != NULL && s->polyPrepared;
+    /* WP-100: Voice Unison blocklokal aus dem Snapshot (keine Allokation,
+     * kein Lock). */
+    {
+        const int unisonMode = pl_clamp(
+            (int)(bget(s, PL_PARAM_VOICE_UNISON) + 0.5f),
+            PL_UNISON_OFF, PL_UNISON_MAX);
+        if (s->polySwap != NULL) {
+            /* Nur die Modi, die die Poly-Engine selbst betreiben, nutzen
+             * Unison; Fixed Stack behaelt seinen eigenen Fill-Schalter. */
+            pl_poly_swap_set_unison_mode(
+                s->polySwap,
+                (polyMode || monoPolyMode) ? unisonMode : PL_UNISON_OFF,
+                monoPolyMode ? 1 : 0);
+            if (monoPolyMode) {
+                if (unisonMode != PL_UNISON_OFF) {
+                    pl_poly_swap_set_voice_ceiling(s->polySwap, 0);
+                } else if (pl_poly_swap_active_voices(s->polySwap) <= 1) {
+                    /* Erst wenn die Kopien sauber ausgeblendet sind, kehrt die
+                     * Ein-Stimmen-Grenze zurueck (kein harter Klick). */
+                    pl_poly_swap_set_voice_ceiling(s->polySwap, 1);
+                }
+            }
+        }
+    }
 
     /* WP-81b: Moduswechsel in/aus MIDI Chord verwirft den Event-Zustand des
      * Detektors, damit keine Tasten aus einem frueheren Take nachklingen. */
@@ -2883,22 +2984,31 @@ int pl_instance_process(PL_Instance* s,
                 }
             }
 
-            nApply = s->lastHarmony.nVoices;
-            if (nApply > maxVoices) nApply = maxVoices;
-            if (nApply > PL_MAX_VOICES) nApply = PL_MAX_VOICES;
-            pl_poly_swap_set_harmony_voices(s->polySwap, nApply,
-                                            s->lastHarmony.targetMidi,
-                                            s->lastHarmony.factor);
-            pl_poly_swap_set_harmony_pans(s->polySwap, nApply,
-                                          s->lastHarmony.pan);
-            s->harmonyHeld = 1;
+            {
+                int uNotes[PL_MAX_VOICES];
+                float uFactors[PL_MAX_VOICES];
+                float uPans[PL_MAX_VOICES];
+                uint8_t uRoles[PL_MAX_VOICES];
+                const int uMode = pl_clamp(
+                    (int)(bget(s, PL_PARAM_VOICE_UNISON) + 0.5f),
+                    PL_UNISON_OFF, PL_UNISON_MAX);
+                nApply = expand_harmony_unison(&s->lastHarmony, uMode,
+                                               maxVoices, uNotes, uFactors,
+                                               uPans, uRoles);
+                if (nApply > maxVoices) nApply = maxVoices;
+                if (nApply > PL_MAX_VOICES) nApply = PL_MAX_VOICES;
+                pl_poly_swap_set_harmony_voices(s->polySwap, nApply,
+                                                uNotes, uFactors);
+                pl_poly_swap_set_harmony_pans(s->polySwap, nApply, uPans);
+                s->harmonyHeld = 1;
+                for (v = 0; v < PL_MAX_VOICES; ++v) {
+                    harmonyRolesNow[v] = (v < nApply)
+                        ? uRoles[v] : (uint8_t)PL_HROLE_NONE;
+                }
+            }
 
             harmonyMaskNow = chordInfo.pcMask;
             harmonyRootNow = chordInfo.rootPc;
-            for (v = 0; v < PL_MAX_VOICES; ++v) {
-                harmonyRolesNow[v] = (v < nApply)
-                    ? s->lastHarmony.role[v] : (uint8_t)PL_HROLE_NONE;
-            }
             chordRootNow = chordInfo.rootPc;
             chordBassNow = chordInfo.bassPc;
             chordQualityNow = (int)chordInfo.quality;
@@ -3037,22 +3147,31 @@ int pl_instance_process(PL_Instance* s,
             }
         }
 
-        nApply = s->lastHarmony.nVoices;
-        if (nApply > maxVoices) nApply = maxVoices;
-        if (nApply > PL_MAX_VOICES) nApply = PL_MAX_VOICES;
-        pl_poly_swap_set_harmony_voices(s->polySwap, nApply,
-                                        s->lastHarmony.targetMidi,
-                                        s->lastHarmony.factor);
-        pl_poly_swap_set_harmony_pans(s->polySwap, nApply,
-                                      s->lastHarmony.pan);
-        s->harmonyHeld = 1;
+        {
+            int uNotes[PL_MAX_VOICES];
+            float uFactors[PL_MAX_VOICES];
+            float uPans[PL_MAX_VOICES];
+            uint8_t uRoles[PL_MAX_VOICES];
+            const int uMode = pl_clamp(
+                (int)(bget(s, PL_PARAM_VOICE_UNISON) + 0.5f),
+                PL_UNISON_OFF, PL_UNISON_MAX);
+            nApply = expand_harmony_unison(&s->lastHarmony, uMode,
+                                           maxVoices, uNotes, uFactors,
+                                           uPans, uRoles);
+            if (nApply > maxVoices) nApply = maxVoices;
+            if (nApply > PL_MAX_VOICES) nApply = PL_MAX_VOICES;
+            pl_poly_swap_set_harmony_voices(s->polySwap, nApply,
+                                            uNotes, uFactors);
+            pl_poly_swap_set_harmony_pans(s->polySwap, nApply, uPans);
+            s->harmonyHeld = 1;
+            for (v = 0; v < PL_MAX_VOICES; ++v) {
+                harmonyRolesNow[v] = (v < nApply)
+                    ? uRoles[v] : (uint8_t)PL_HROLE_NONE;
+            }
+        }
 
         harmonyMaskNow = mask;
         harmonyRootNow = key;
-        for (v = 0; v < PL_MAX_VOICES; ++v) {
-            harmonyRolesNow[v] = (v < nApply)
-                ? s->lastHarmony.role[v] : (uint8_t)PL_HROLE_NONE;
-        }
 
         run_held_poly_block(s, in, out, nOut, nSamples);
     } else if (fixedStackMode) {

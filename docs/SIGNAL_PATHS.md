@@ -247,6 +247,7 @@ phasenrichtig stehen.
 | `portamentoMode` | `MIDI_MONO`, `MIDI_POLY` | Voice-Pool (`startFactor`) | `Off` (Default) snappt neue Noten; `Legato` gleitet aus gehaltenen/≤ 150 ms losgelassenen Noten; `Always` auch nach Pausen (Mono-Takeover eingeschlossen) |
 | `bendRange` | `MIDI_MONO`, `MIDI_POLY` | `PL_Bend` | Halbton-Umfang des Pitch-Wheels |
 | `maxVoices` | `MIDI_POLY`, `Scale`, `MIDI Chord`, `Fixed Stack` | Poly-Engine | **Anzahl klingender Noten 1..16**; in den Harmonizer-Modi die harte Obergrenze der Rollen-Slots, in `Fixed Stack` die Stapel-Obergrenze (Fill-Repeat) |
+| `voiceUnison` | `MIDI_POLY`, `MIDI_MONO`, `Scale`, `MIDI Chord` | Voice-Pool / Harmonizer-Auflösung | `Off (1x)` (Default, bit-identisch), feste `2x/3x/4x` pro Note bzw. Basis-Harmoniestimme oder adaptives `Fill` bis `maxVoices`; 0 ms Extra-Latenz, Clone-First-Stealing. Ohne Wirkung in `Free`, `Sidechain` und `Fixed Stack` (dort gilt `stackFill`) |
 | `voiceMix`, `spread` | `MIDI_POLY`, `Scale`, `MIDI Chord`, `Fixed Stack` | Poly-Engine | Pegelnormierung und Panning nach Tonhöhe; in `Fixed Stack` skaliert `spread` die symmetrischen Stapel-Positionen (0 % = mono) |
 | `dryWet` | alle | `PL_Mix` | 0 = nur Dry, 100 = nur Wet; Dry wird **nie** gemutet |
 | `choirBassDb`, `choirAirDb` | alle | `PL_Mix` (Wet-Bus) | Low-/High-Shelf auf dem Wet-Anteil; Default 0 dB = bit-identischer Bypass, keine Latenz |
@@ -640,6 +641,44 @@ flowchart LR
     PE --> M["PL_Mix<br/>Gate offen<br/>Dry latenzkompensiert"]
     DW["dryWet"] -.-> M
     M --> L["Limiter -0.3 dBFS"] --> O["Audio Out"]
+```
+
+---
+
+## 8c. Voice Unison & adaptives Voice-Fill (WP-100)
+
+`voiceUnison` vervielfacht die klingenden Stimmen, ohne Latenz oder einen
+Engine-Neuaufbau zu kosten. Die Basis bleibt immer erhalten:
+
+- **`Off (1x)`** (Default) ist der Bestandspfad und bit-identisch; jeder Aufruf
+  läuft durch die frühere Ein-Stimmen-Logik.
+- **`2x/3x/4x`** gibt jeder gedrückten MIDI-Note (`MIDI Poly`) bzw. jeder
+  Mono-Linie (`MIDI Mono`) `K` Stimmen. In `Scale`/`MIDI Chord` werden die
+  aufgelösten Basis-Harmoniestimmen in den Slots `0..nBase-1` verdoppelt; die
+  Kopien liegen dahinter, damit ein Live-Wechsel keine Basisrolle verschiebt.
+- **`Fill`** verteilt in `MIDI Poly` die freien Slots nach einer 40-ms-
+  Entprellung gleichmäßig auf die gehaltenen Tasten. In `MIDI Mono` startet
+  eine Note sofort mit `maxVoices` Stimmen.
+- **Clone-First-Stealing:** Eine neue Taste verdrängt zuerst eine Kopie oder
+  eine ausklingende Stimme, nie eine gehaltene Basisnote. Ein kurzer
+  Akkordwechsel während des Loslassens reißt dadurch keinen Akkordton ab.
+- **`MIDI Mono` Legato:** Der Wechsel übernimmt alle aktiven Unison-Stimmen
+  in-place und lässt sie gemeinsam gleiten (`glideMs` + `portamentoMode`).
+  Wird `voiceUnison` live abgesenkt, blenden die überzähligen Kopien über
+  20 ms aus; die Ein-Stimmen-Grenze kehrt erst danach zurück.
+- **Panning:** eine einzelne Tonhöhe fächert linear `-1..+1` auf (Mittelwert
+  exakt 0); bei Akkorden bleibt jede Notengruppe um ihre Tonhöhen-Position
+  zentriert. `spread` skaliert wie bisher.
+
+```mermaid
+flowchart LR
+    N["MIDI-Note-On"] --> UP["pl_voice_pool_note_on_unison"]
+    UP --> P["Primärstimme<br/>isClone = 0"]
+    UP --> K["K-1 Kopien<br/>isClone = 1, unisonRank"]
+    K --> RC["pl_voice_pool_reconcile_unison<br/>40-ms-Debounce, Fill/Top-up"]
+    P --> RC
+    RC --> H["Harmonize / Formant Spread / Pan"]
+    H --> PE["Poly-Engine<br/>maxVoices"]
 ```
 
 ---

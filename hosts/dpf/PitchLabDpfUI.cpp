@@ -385,6 +385,16 @@ RichHelpText paramHelpText(int index)
                  "On cycles the active offsets round-robin until Max Voices "
                  "sound, turning a single 0 st slot into an 8- or 16-voice "
                  "unison chorus. Off plays exactly the active slots." };
+    /* WP-100: Voice Unison / adaptives Voice-Fill. */
+    case PL_PARAM_VOICE_UNISON:
+        return { "Doubles notes or harmony voices up to Max Voices.",
+                 "Off (1x) is the bit-identical single-voice sound. 2x/3x/4x "
+                 "give every MIDI note or harmony part that many voices; Fill "
+                 "spreads the free slots evenly and tops up after a short "
+                 "debounce. A new key steals a copy first, never a held chord "
+                 "note. Works in MIDI Poly, MIDI Mono, Scale and MIDI Chord, "
+                 "adds 0 ms latency. Pair it with Humanize, Formant Spread, "
+                 "Stereo Spread and the 1/N voice mix." };
     case PL_PARAM_CHOIR_BASS_DB:
         return { "Shapes the low end of the wet choir bus only.",
                  "A 150 Hz low-shelf on the harmony signal; the dry lead "
@@ -1063,6 +1073,11 @@ bool PitchLabDpfUI::paramEnabled(int index) const
     case PL_PARAM_SPREAD:
         return isOneOf(source, 3, 4)
             || isOneOf(source, 5, PL_SRC_FIXED_STACK);
+    case PL_PARAM_VOICE_UNISON:
+        /* WP-100: nur in den vier Modi mit Poly-Stimmen (MIDI Mono 2,
+         * MIDI Poly 3, Scale 4, MIDI Chord 5); Fixed Stack behaelt seinen
+         * eigenen Fill-Schalter. */
+        return source >= 2 && source <= 5;
     case PL_PARAM_VELOCITY_DEPTH:
         return isOneOf(source, 2, 3);
     case PL_PARAM_BEND_RANGE:
@@ -2068,6 +2083,14 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
         const char* srcName = choiceLabel(PL_PARAM_PITCH_SOURCE);
         const int maxV = static_cast<int>(values[PL_PARAM_MAX_VOICES] + 0.5f);
         const int act = haveUi_ ? ui_.activeVoices : 0;
+        /* WP-100: kompakter Unison-Tag fuer Karte 3. */
+        const int uMode =
+            static_cast<int>(values[PL_PARAM_VOICE_UNISON] + 0.5f);
+        char uTag[12];
+        uTag[0] = '\0';
+        if (uMode > 0 && src >= 2 && src <= 5)
+            std::snprintf(uTag, sizeof(uTag), (uMode == PL_UNISON_FILL)
+                              ? " \xc2\xb7 Fill" : " \xc2\xb7 %dx", uMode + 1);
         if (src == 5)
         {
             PL_ChordInfo ci {};
@@ -2083,28 +2106,34 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
             if (sym[0] == '\0')
                 std::snprintf(sym, sizeof(sym), "Wait");
             std::snprintf(v2, sizeof(v2), "Chord · %s · %d/%d", sym, act, maxV);
-            std::snprintf(s2, sizeof(s2), "%s · Hold %s",
+            std::snprintf(s2, sizeof(s2), "%s · Hold %s%s",
                           choiceLabel(PL_PARAM_HARMONY_VOICING),
                           (values[PL_PARAM_HARMONY_CHORD_HOLD] > 0.5f)
-                              ? "ON" : "OFF");
+                              ? "ON" : "OFF", uTag);
         }
         else if (src == 4)
         {
             std::snprintf(v2, sizeof(v2), "Scale · %s %s · %d/%d",
                           choiceLabel(PL_PARAM_HARMONY_KEY),
                           choiceLabel(PL_PARAM_HARMONY_SCALE), act, maxV);
-            std::snprintf(s2, sizeof(s2), "%s · Glide %d ms",
+            std::snprintf(s2, sizeof(s2), "%s · Glide %d ms%s",
                           choiceLabel(PL_PARAM_HARMONY_VOICING),
-                          static_cast<int>(values[PL_PARAM_GLIDE_MS] + 0.5f));
+                          static_cast<int>(values[PL_PARAM_GLIDE_MS] + 0.5f),
+                          uTag);
         }
         else
         {
-            /* WP-99b: Fixed Stack ist ebenfalls mehrstimmig. Ohne diese
-             * Ausnahme zeigte Karte 3 dort immer "1/1". */
-            const bool multiVoice = (src == 3 || src == PL_SRC_FIXED_STACK);
-            std::snprintf(v2, sizeof(v2), "%s · %d/%d", srcName,
+            /* WP-99b: Fixed Stack ist ebenfalls mehrstimmig. WP-100: MIDI Mono
+             * zeigt mit aktivem Unison den echten Stimmenzaehler statt "1/1". */
+            const bool multiVoice = (src == 3 || src == PL_SRC_FIXED_STACK
+                                     || (src == 2 && uMode > 0));
+            const char* modeName = srcName;
+            if (compactChain && src == 2) modeName = "Mono";
+            else if (compactChain && src == 3) modeName = "Poly";
+            std::snprintf(v2, sizeof(v2), "%s · %d/%d%s", modeName,
                           multiVoice ? act : (act > 0 ? 1 : 0),
-                          multiVoice ? maxV : 1);
+                          multiVoice ? maxV : 1,
+                          (src == 2 || src == 3) ? uTag : "");
             std::snprintf(s2, sizeof(s2), "Factor %.3fx · Glide %d ms",
                           haveUi_ ? ui_.effectiveFactor : 1.0f,
                           static_cast<int>(values[PL_PARAM_GLIDE_MS] + 0.5f));
@@ -3830,11 +3859,34 @@ void PitchLabDpfUI::drawDeckTabContent(ImVec2 pos, ImVec2 size)
         }
         endCard();
 
+        /* WP-100: Badge zeigt den aktiven Unison-Zustand des Pitch-Modus. */
+        const int uniMode =
+            static_cast<int>(values[PL_PARAM_VOICE_UNISON] + 0.5f);
+        const int uniSrc =
+            static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
+        char uniBadge[32];
+        const char* uniBadgeText = "Latency-compensated Dry";
+        if (uniMode > 0 && uniSrc == PL_SRC_FIXED_STACK)
+            uniBadgeText = "Fixed Stack uses Stack Fill";
+        else if (uniMode > 0 && uniSrc >= 2 && uniSrc <= 5)
+        {
+            std::snprintf(uniBadge, sizeof(uniBadge), (uniMode == PL_UNISON_FILL)
+                              ? "Voice Fill" : "Unison %dx", uniMode + 1);
+            uniBadgeText = uniBadge;
+        }
+
         if (beginCard("##vmB", p2, ImVec2(w2, size.y), "Voice Pool & Stereo Mix",
-                      t.emerald, "Latency-compensated Dry", t.emerald))
+                      t.emerald, uniBadgeText, t.emerald))
         {
             const float cw = cardContentWidth();
             drawLabeledSlider("Max Voices", PL_PARAM_MAX_VOICES, t.emerald, cw);
+            /* WP-100: Voice Unison als kompaktes 5-Wege-Segment. */
+            {
+                static const char* const shortUnison[5] =
+                    { "1x", "2x", "3x", "4x", "Fill" };
+                drawLabeledSegmented("Voice Unison", PL_PARAM_VOICE_UNISON,
+                                     t.emerald, cw, shortUnison, 5);
+            }
             drawParamControl(PL_PARAM_VOICE_MIX, t.emerald, cw);
             drawLabeledSlider("Stereo Spread", PL_PARAM_SPREAD, t.emerald, cw,
                               "%.1f %%");
@@ -4161,6 +4213,8 @@ const char* PitchLabDpfUI::paramContextHint(int index) const
     case PL_PARAM_MAX_VOICES:
     case PL_PARAM_SPREAD:
         return "Only in MIDI Poly / Scale / MIDI Chord / Fixed Stack";
+    case PL_PARAM_VOICE_UNISON:
+        return "Only in MIDI Poly / MIDI Mono / Scale / MIDI Chord";
     case PL_PARAM_STACK_SLOT_1:
     case PL_PARAM_STACK_SLOT_2:
     case PL_PARAM_STACK_SLOT_3:
@@ -4267,7 +4321,7 @@ void PitchLabDpfUI::drawHelpModal()
             PL_PARAM_PITCH_SOURCE, PL_PARAM_PITCH_REFERENCE,
             PL_PARAM_FIXED_REFERENCE_NOTE, PL_PARAM_PITCH_SEMITONES,
             PL_PARAM_GLIDE_MS, PL_PARAM_PORTAMENTO_MODE,
-            PL_PARAM_MAX_VOICES, PL_PARAM_VOICE_MIX,
+            PL_PARAM_MAX_VOICES, PL_PARAM_VOICE_UNISON, PL_PARAM_VOICE_MIX,
             PL_PARAM_SPREAD, PL_PARAM_DRY_WET,
             PL_PARAM_CHOIR_BASS_DB, PL_PARAM_CHOIR_AIR_DB
         };

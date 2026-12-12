@@ -82,8 +82,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 81,
-          "PL_PARAM_COUNT == 81 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 82,
+          "PL_PARAM_COUNT == 82 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -138,7 +138,7 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 81 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 82 Parameter: symbol/name/min/max/def/hints/enumValues");
 
     /* WP-98/WP-99c: Parameter an Index 70 (Roundtrip, jetzt 0..50 %). */
     plugin.testSetParameter(PL_PARAM_HUMANIZE_FORMANT_SPREAD, 35.0f);
@@ -1798,7 +1798,7 @@ void testDpf12MetadataAndUiState()
     check(stateIs("uiDeckCollapsed", "1"), "uiDeckCollapsed 7 -> 1 geklemmt");
 
     /* The parameter contract is untouched by the state extension. */
-    check(PL_PARAM_COUNT == 81, "PL_PARAM_COUNT ist 81 (WP-99c)");
+    check(PL_PARAM_COUNT == 82, "PL_PARAM_COUNT ist 82 (WP-100)");
 }
 
 // ---------------------------------------------------------------------------
@@ -1982,11 +1982,80 @@ void testDpf13VoiceHumanizing()
     check(jumpHuman < 0.25f, "klickfreier Ausgang (max. Sample-Sprung)");
 }
 
+// ---------------------------------------------------------------------------
+// DPF14 - Voice Unison end-to-end (WP-100)
+// ---------------------------------------------------------------------------
+void testDpf14VoiceUnison()
+{
+    std::printf("DPF14 - Voice Unison (WP-100)\n");
+
+    PitchLabDpfPlugin plugin;
+    plugin.testPrepare(48000.0, kBlock);
+    plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 3.0f);  // MIDI_POLY
+    plugin.testSetParameter(PL_PARAM_MAX_VOICES, 8.0f);
+    plugin.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+    plugin.testSetParameter(PL_PARAM_FORMANT_MODE, 0.0f);
+    plugin.testSetParameter(PL_PARAM_VOICE_UNISON, 3.0f);  // 4x
+    settle(plugin, 96);
+
+    std::vector<float> inL(kBlock, 0.0f), inR(kBlock, 0.0f);
+    std::vector<float> outL(kBlock, 0.0f), outR(kBlock, 0.0f);
+    const float* ip[2] = { inL.data(), inR.data() };
+    float* op[2] = { outL.data(), outR.data() };
+    uint32_t nOut = 0;
+    const double twoPi = 6.28318530717958647692;
+    const double inc = twoPi * 220.0 / 48000.0;
+    double phase = 0.0;
+
+    auto run = [&](int blocks, MidiEvent* ev, uint32_t nEv) {
+        for (int b = 0; b < blocks; ++b)
+        {
+            for (int i = 0; i < kBlock; ++i)
+                inL[static_cast<size_t>(i)] = 0.30f * static_cast<float>(
+                    std::sin(phase + inc * static_cast<double>(i)));
+            phase = std::fmod(phase + inc * static_cast<double>(kBlock),
+                              twoPi);
+            plugin.testRun(ip, op, kBlock, (b == 0) ? ev : nullptr,
+                           (b == 0) ? nEv : 0u, nullptr, 0, &nOut);
+        }
+    };
+
+    MidiEvent on {};
+    on.frame = 0; on.size = 3; on.dataExt = nullptr;
+    on.data[0] = 0x90; on.data[1] = 60; on.data[2] = 100;
+    run(60, &on, 1);
+
+    PL_UiState st {};
+    plugin.telemetry().getUi(st);
+    check(st.activeVoices >= 4, "MIDI Poly 4x startet >= 4 Stimmen (WP-100)");
+
+    /* Live auf Off (1x): Kopien blenden aus, eine Stimme bleibt. */
+    plugin.testSetParameter(PL_PARAM_VOICE_UNISON, 0.0f);
+    run(80, nullptr, 0);
+    plugin.telemetry().getUi(st);
+    check(st.activeVoices <= 1, "Off (1x) reduziert auf eine Stimme");
+
+    MidiEvent off {};
+    off.frame = 0; off.size = 3; off.dataExt = nullptr;
+    off.data[0] = 0x80; off.data[1] = 60; off.data[2] = 0;
+    run(160, &off, 1);
+    plugin.telemetry().getUi(st);
+    check(st.activeVoices == 0, "Note-Off raeumt alle Stimmen (WP-100)");
+
+    /* MIDI Mono 4x. */
+    plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 2.0f);  // MIDI_MONO
+    plugin.testSetParameter(PL_PARAM_VOICE_UNISON, 3.0f);  // 4x
+    settle(plugin, 96);
+    run(60, &on, 1);
+    plugin.telemetry().getUi(st);
+    check(st.activeVoices >= 4, "MIDI Mono 4x startet >= 4 Stimmen (WP-100)");
+}
+
 } // namespace
 
 int main()
 {
-    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF13)\n\n");
+    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF14)\n\n");
 
     setDefaultsForConstruction();
 
@@ -2004,6 +2073,7 @@ int main()
     testDpf11ChordHoldAndNn64();
     testDpf12MetadataAndUiState();
     testDpf13VoiceHumanizing();
+    testDpf14VoiceUnison();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

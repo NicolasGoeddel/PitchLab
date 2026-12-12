@@ -126,6 +126,17 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     voiceMixBox.addItemList(descriptorChoiceItems("voiceMix"), 1);
     addAndMakeVisible(voiceMixBox);
 
+    /* WP-100: Voice Unison / adaptives Voice-Fill. Choice-Reihenfolge kommt
+       aus dem Deskriptor (Off 1x / 2x / 3x / 4x / Fill). */
+    voiceUnisonLabel.setText("Voice Unison", juce::dontSendNotification);
+    addAndMakeVisible(voiceUnisonLabel);
+    voiceUnisonBox.addItemList(descriptorChoiceItems("voiceUnison"), 1);
+    voiceUnisonBox.setTooltip(
+        "Verdoppelt Noten bzw. Harmoniestimmen bis Max Voices: fest 2x/3x/4x "
+        "oder adaptives Fill (MIDI Poly, MIDI Mono, Scale, MIDI Chord). "
+        "Off (1x) ist bit-identisch und kostet 0 ms Extra-Latenz.");
+    addAndMakeVisible(voiceUnisonBox);
+
     /* WP-48b: Klangmotor der Poly-Engine. Choice-Reihenfolge == Motor 0/1
        (Phase Vocoder, PSOLA) und kommt aus dem Deskriptor. Beim Umschalten
        baut der Kern die Engine im Hintergrund neu, blendet ueber und meldet
@@ -869,6 +880,8 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     osampAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "oversampling", osampBox);
     maxVoicesAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "maxVoices", maxVoicesBox);
     voiceMixAttachment  = std::make_unique<ComboAttachment>(processorRef.parameters, "voiceMix", voiceMixBox);
+    voiceUnisonAttachment = std::make_unique<ComboAttachment>(
+        processorRef.parameters, "voiceUnison", voiceUnisonBox);
     motorAttachment     = std::make_unique<ComboAttachment>(processorRef.parameters, "engineMotor", motorBox);
     psyncWindowAttachment = std::make_unique<SliderAttachment>(processorRef.parameters, "psyncWindowMs", psyncWindowSlider);
     multiResShortAttachment = std::make_unique<ComboAttachment>(processorRef.parameters, "multiResShortFft", multiResShortBox);
@@ -1213,6 +1226,7 @@ void PluginEditor::resized()
     sectionHeader(left, voicesSection);
     comboRow(left, maxVoicesLabel, maxVoicesBox, 80);
     comboRow(left, voiceMixLabel, voiceMixBox, 170);
+    comboRow(left, voiceUnisonLabel, voiceUnisonBox, 110);
     comboRow(left, motorLabel, motorBox, 150);
     sliderRow(left, psyncWindowLabel, psyncWindowSlider);
     {

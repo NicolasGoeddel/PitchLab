@@ -909,4 +909,5 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `refPitchMinHz` | float | 20.0 … 500.0 | 1.0 | 25.0 | nein | - | DETECTOR |
 | `refPitchMaxHz` | float | 500.0 … 4000.0 | 1.0 | 1200.0 | nein | - | DETECTOR |
 | `refLevelGateDb` | float | -66.0 … -20.0 | 0.5 | -66.0 | ja | - | DETECTOR |
+| `voiceUnison` | choice | - | - | Off (1x) | ja | Off (1x), 2x, 3x, 4x, Fill | POLY_ENGINE |
 <!-- END GENERATED -->

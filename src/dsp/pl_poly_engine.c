@@ -182,6 +182,10 @@ struct PL_PolyEngine {
      * (MIDI Poly und alle Audio-Goldens bleiben bit-identisch). */
     int   harmonyPanActive;
     float harmonyPan[PL_MAX_VOICES];
+    /* WP-100: Unison-Spiegel. Control-Thread setzt, Audio-Thread liest.
+     * unisonMonoMode = 1, wenn MIDI Mono die Unison-Stimmen sofort starten soll. */
+    PL_ATOMIC_INT unisonMode;
+    PL_ATOMIC_INT unisonMonoMode;
 
     /* WP-82/WP-99c: Voice-Humanizing. Die Instanz allokiert nur in
      * create/prepare; der Audio-Thread liest die atomaren Param-Spiegel
@@ -800,12 +804,97 @@ static void refresh_pans(PL_PolyEngine* eng, int nV)
         else { if (s < smin) smin = s; if (s > smax) smax = s; }
     }
 
-    for (i = 0; i < count; i++) {
-        float pos = 0.0f;
-        if (count > 1 && (smax - smin) > 1e-4f)
-            pos = 2.0f * (semi[i] - smin) / (smax - smin) - 1.0f; /* -1..1 */
-        pos *= PL_ATOMIC_LOAD_RLX(&eng->spread);
-        pl_voice_pool_set_pan_position(eng->pool, idx[i], pos);
+    {
+        const float spread = PL_ATOMIC_LOAD_RLX(&eng->spread);
+        const int unisonOn =
+            (PL_ATOMIC_LOAD_RLX(&eng->unisonMode) != PL_UNISON_OFF);
+
+        if (!unisonOn) {
+            /* Exakt die Bestandsformel (Off 1x bleibt bit-identisch). */
+            for (i = 0; i < count; i++) {
+                float pos = 0.0f;
+                if (count > 1 && (smax - smin) > 1e-4f)
+                    pos = 2.0f * (semi[i] - smin) / (smax - smin) - 1.0f;
+                pos *= spread;
+                pl_voice_pool_set_pan_position(eng->pool, idx[i], pos);
+            }
+        } else if (count > 1) {
+            if ((smax - smin) <= 1e-4f) {
+                /* Eine Tonhoehe (Mono-Unison oder ein gehaltener Akkordton):
+                 * symmetrische lineare Faecherung nach Unison-Rang. */
+                int ord[PL_MAX_VOICES];
+                for (i = 0; i < count; i++)
+                    ord[i] = i;
+                for (i = 1; i < count; i++) {
+                    int t = ord[i];
+                    int j = i - 1;
+                    while (j >= 0) {
+                        const PL_Voice* a = pl_voice_pool_get_voice(
+                            eng->pool, idx[ord[j]]);
+                        const PL_Voice* b = pl_voice_pool_get_voice(
+                            eng->pool, idx[t]);
+                        const int ra = (a != NULL) ? a->unisonRank : 0;
+                        const int rb = (b != NULL) ? b->unisonRank : 0;
+                        if (ra < rb || (ra == rb && idx[ord[j]] < idx[t]))
+                            break;
+                        ord[j + 1] = ord[j];
+                        --j;
+                    }
+                    ord[j + 1] = t;
+                }
+                for (i = 0; i < count; i++) {
+                    float pos = -1.0f + 2.0f * (float)i / (float)(count - 1);
+                    pos *= spread;
+                    pl_voice_pool_set_pan_position(eng->pool, idx[ord[i]],
+                                                   pos);
+                }
+            } else {
+                /* Mehrere Tonhoehen: jede Notengruppe faechert symmetrisch um
+                 * ihre Tonhoehen-Position; Bass/Chorbalance bleibt erhalten. */
+                for (i = 0; i < count; i++) {
+                    const PL_Voice* vi =
+                        pl_voice_pool_get_voice(eng->pool, idx[i]);
+                    const int noteI = (vi != NULL) ? vi->note : -1;
+                    const int rankI = (vi != NULL) ? vi->unisonRank : 0;
+                    int groupCount = 0, r = 0, j;
+                    float basePos, pos;
+                    for (j = 0; j < count; j++) {
+                        const PL_Voice* vj = pl_voice_pool_get_voice(
+                            eng->pool, idx[j]);
+                        if (vj != NULL && vj->note == noteI)
+                            ++groupCount;
+                    }
+                    for (j = 0; j < count; j++) {
+                        const PL_Voice* vj;
+                        int rankJ;
+                        if (j == i)
+                            continue;
+                        vj = pl_voice_pool_get_voice(eng->pool, idx[j]);
+                        if (vj == NULL || vj->note != noteI)
+                            continue;
+                        rankJ = vj->unisonRank;
+                        if (rankJ < rankI
+                            || (rankJ == rankI && idx[j] < idx[i]))
+                            ++r;
+                    }
+                    basePos = 2.0f * (semi[i] - smin) / (smax - smin) - 1.0f;
+                    if (groupCount <= 1)
+                        pos = basePos;
+                    else
+                        pos = basePos * 0.70f
+                            + (-0.30f + 0.60f * (float)r
+                                            / (float)(groupCount - 1));
+                    pos *= spread;
+                    if (pos < -1.0f) pos = -1.0f;
+                    if (pos >  1.0f) pos =  1.0f;
+                    pl_voice_pool_set_pan_position(eng->pool, idx[i], pos);
+                }
+            }
+        } else {
+            /* count <= 1: exakt mittig (kein Sprung). */
+            for (i = 0; i < count; i++)
+                pl_voice_pool_set_pan_position(eng->pool, idx[i], 0.0f);
+        }
     }
 }
 
@@ -889,6 +978,8 @@ PL_PolyEngine* pl_poly_engine_create(void)
     PL_ATOMIC_STORE_RLX(&eng->dryWet, 1.0f);
     PL_ATOMIC_STORE_RLX(&eng->spread, 0.0f);
     eng->harmonyPanActive = 0;
+    PL_ATOMIC_STORE_RLX(&eng->unisonMode, PL_UNISON_OFF);
+    PL_ATOMIC_STORE_RLX(&eng->unisonMonoMode, 0);
     {
         int v;
         for (v = 0; v < PL_MAX_VOICES; ++v) {
@@ -1084,6 +1175,9 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     if (eng->humanize != NULL)
         (void)pl_humanize_prepare(eng->humanize, eng->sampleRate);
     pl_voice_pool_set_spread(eng->pool, PL_ATOMIC_LOAD_RLX(&eng->spread));
+    /* WP-100: Unison-Spiegel an den vorbereiteten Pool vererben. */
+    pl_voice_pool_set_unison_mode(eng->pool,
+                                  PL_ATOMIC_LOAD_RLX(&eng->unisonMode));
     pl_voice_pool_set_glide_ms(eng->pool, eng->glideMs);
     /* WP-92: Portamento-Modus an den vorbereiteten Pool vererben. */
     pl_voice_pool_set_portamento_mode(eng->pool, eng->portamentoMode);
@@ -1388,6 +1482,50 @@ void pl_poly_engine_set_portamento_mode(PL_PolyEngine* eng, int mode)
 int pl_poly_engine_get_portamento_mode(const PL_PolyEngine* eng)
 {
     return (eng != NULL) ? eng->portamentoMode : PL_PORTAMENTO_OFF;
+}
+
+/* WP-100: Unison-Betriebsart spiegeln und an den Voice-Pool weiterreichen.
+ * Clamp auf PL_UNISON_OFF..PL_UNISON_MAX; keine Allokation, kein Lock. */
+void pl_poly_engine_set_unison_mode(PL_PolyEngine* eng, int mode, int monoMode)
+{
+    if (eng == NULL)
+        return;
+    if (mode < PL_UNISON_OFF) mode = PL_UNISON_OFF;
+    if (mode > PL_UNISON_MAX) mode = PL_UNISON_MAX;
+    PL_ATOMIC_STORE_RLX(&eng->unisonMode, mode);
+    PL_ATOMIC_STORE_RLX(&eng->unisonMonoMode, (monoMode != 0) ? 1 : 0);
+    pl_voice_pool_set_unison_mode(eng->pool, mode);
+}
+
+int pl_poly_engine_get_unison_mode(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? PL_ATOMIC_LOAD_RLX(&eng->unisonMode)
+                         : PL_UNISON_OFF;
+}
+
+void pl_poly_engine_reconcile_unison_now(PL_PolyEngine* eng)
+{
+    uint16_t trigMask;
+    int hv;
+    if (eng == NULL || eng->pool == NULL)
+        return;
+    trigMask = pl_voice_pool_reconcile_unison(
+        eng->pool, 0.0f,
+        PL_ATOMIC_LOAD_RLX(&eng->unisonMonoMode), 1);
+    if (trigMask != 0u && eng->humanize != NULL) {
+        for (hv = 0; hv < PL_HUMANIZE_MAX_VOICES && hv < PL_MAX_VOICES; ++hv)
+            if (trigMask & (uint16_t)(1u << hv))
+                pl_humanize_trigger_voice(eng->humanize, hv);
+    }
+}
+
+int pl_poly_engine_voice_is_clone(const PL_PolyEngine* eng, int v)
+{
+    const PL_Voice* vo;
+    if (eng == NULL || eng->pool == NULL || v < 0 || v >= PL_MAX_VOICES)
+        return 0;
+    vo = pl_voice_pool_get_voice((PL_VoicePool*)eng->pool, v);
+    return (vo != NULL) ? vo->isClone : 0;
 }
 
 void pl_poly_engine_set_phase_lock_mode(PL_PolyEngine* eng, int mode)
@@ -1969,15 +2107,21 @@ void pl_poly_engine_set_fft_size(PL_PolyEngine* eng, int fftSize, int osamp)
 
 int pl_poly_engine_note_on(PL_PolyEngine* eng, int note, int velocity)
 {
-    int v;
+    int v, hv;
+    uint16_t trigMask = 0u;
     if (eng == NULL || eng->pool == NULL)
         return -1;
     /* Stimmen-Index zurueckgeben (fuer den Noten-Spiegel im Swap-Layer). */
-    v = pl_voice_pool_note_on_vel(eng->pool, note, velocity,
-                                  note_factor(eng, note));
-    /* WP-82: jeder neue Noten-Onset zieht Detune/Scoop/Delay/Mikro-Pegel neu. */
-    if (v >= 0)
-        pl_humanize_trigger_voice(eng->humanize, v);
+    v = pl_voice_pool_note_on_unison(eng->pool, note, velocity,
+                                     note_factor(eng, note),
+                                     PL_ATOMIC_LOAD_RLX(&eng->unisonMonoMode),
+                                     &trigMask);
+    /* WP-82: jeder neue Noten-Onset zieht Detune/Scoop/Delay/Mikro-Pegel neu.
+     * WP-100: auch jede neu gestartete Unison-Kopie; in Off (1x) ist die Maske
+     * exakt (1u << v), also bit-identisch zum Bestand. */
+    for (hv = 0; hv < PL_HUMANIZE_MAX_VOICES && hv < PL_MAX_VOICES; ++hv)
+        if (trigMask & (uint16_t)(1u << hv))
+            pl_humanize_trigger_voice(eng->humanize, hv);
     return v;
 }
 
@@ -2015,10 +2159,18 @@ int pl_poly_engine_note_takeover(PL_PolyEngine* eng, int note)
 
 int pl_poly_engine_note_takeover_vel(PL_PolyEngine* eng, int note, int velocity)
 {
+    int hv;
+    uint16_t trigMask = 0u;
     if (eng == NULL || eng->pool == NULL)
         return -1;
-    return pl_voice_pool_takeover_note_vel(eng->pool, note, velocity,
-                                           note_factor(eng, note));
+    {
+        const int v = pl_voice_pool_takeover_unison_vel(
+            eng->pool, note, velocity, note_factor(eng, note), &trigMask);
+        for (hv = 0; hv < PL_HUMANIZE_MAX_VOICES && hv < PL_MAX_VOICES; ++hv)
+            if (trigMask & (uint16_t)(1u << hv))
+                pl_humanize_trigger_voice(eng->humanize, hv);
+        return v;
+    }
 }
 
 void pl_poly_engine_snap_factors(PL_PolyEngine* eng)
@@ -2294,6 +2446,22 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             eng->attackSnap = 0;
         if (eng->periodSnap)
             eng->periodSnap = 0;
+    }
+
+    /* WP-100: Unison-Reconciler (Fill und Top-up). Laeuft nur ohne
+     * Harmony-Panning (MIDI Poly / MIDI Mono) und ist in Off (1x) O(1). */
+    if (eng->harmonyPanActive == 0) {
+        const float dtMs = (eng->sampleRate > 0.0)
+            ? (1000.0f * (float)nSamples / (float)eng->sampleRate) : 2.67f;
+        const uint16_t trigMask = pl_voice_pool_reconcile_unison(
+            eng->pool, dtMs, PL_ATOMIC_LOAD_RLX(&eng->unisonMonoMode), 0);
+        if (trigMask != 0u && eng->humanize != NULL) {
+            int hv;
+            for (hv = 0; hv < PL_HUMANIZE_MAX_VOICES && hv < PL_MAX_VOICES;
+                 ++hv)
+                if (trigMask & (uint16_t)(1u << hv))
+                    pl_humanize_trigger_voice(eng->humanize, hv);
+        }
     }
 
     /* Pan-Positionen pro Block nach Tonhoehe neu verteilen (der Pool glaettet

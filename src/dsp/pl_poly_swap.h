@@ -79,6 +79,11 @@ void  pl_poly_swap_set_choir_air_db(PL_PolySwap* s, float db);
 float pl_poly_swap_get_choir_air_db(const PL_PolySwap* s);
 void  pl_poly_swap_set_portamento_mode(PL_PolySwap* s, int mode);
 int   pl_poly_swap_get_portamento_mode(const PL_PolySwap* s);
+
+/* WP-100: Voice-Unison / Voice-Fill spiegeln und an die aktive Engine
+ * weiterreichen. `monoMode` = 1 in MIDI Mono. Allokations-/lockfrei. */
+void  pl_poly_swap_set_unison_mode(PL_PolySwap* s, int mode, int monoMode);
+int   pl_poly_swap_get_unison_mode(const PL_PolySwap* s);
 void pl_poly_swap_set_pitch_offset_semitones(PL_PolySwap* s, float semitones);
 
 /* Paket M: MIDI-Expressivitaet (Velocity, Mod-Wheel-Vibrato, Aftertouch). */

@@ -78,7 +78,9 @@ static const char* const kExpectedIds[] = {
     "stackFill",
     /* WP-99c: universeller Attack-Retrigger, ausschliesslich am Ende
      * (gesamt 81). */
-    "humanizeRetriggerMs"
+    "humanizeRetriggerMs",
+    /* WP-100: Voice Unison / Voice-Fill, ausschliesslich am Ende (gesamt 82). */
+    "voiceUnison"
 };
 
 static int is_automatable(const char* id)
@@ -132,7 +134,8 @@ static int is_automatable(const char* id)
         || strcmp(id, "choirAirDb") == 0
         || strcmp(id, "levelGateDb") == 0
         || strcmp(id, "wetAttackSwellMs") == 0
-        || strcmp(id, "refLevelGateDb") == 0;
+        || strcmp(id, "refLevelGateDb") == 0
+        || strcmp(id, "voiceUnison") == 0;
 }
 
 static int strings_equal(const char* const* a, int na,
@@ -176,8 +179,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 81);   /* WP-81a..99c: Harmony/Humanize/Detect/Stack */
-    CHECK(pl_params_count() == 81);
+    CHECK(expectedCount == 82);   /* WP-81a..WP-100 */
+    CHECK(pl_params_count() == 82);
     CHECK(pl_params_count() == expectedCount);
 
     /* WP-98/WP-99c: Metadaten des Formant-Spread-Parameters (0..50 %). */
@@ -191,6 +194,25 @@ int main(void)
         CHECK(d && strcmp(d->label, "Formant Spread") == 0);
         CHECK(pl_params_target(PL_PARAM_HUMANIZE_FORMANT_SPREAD)
               == PL_TARGET_POLY_ENGINE);
+    }
+
+    /* WP-100: Voice Unison (Index 81, Default Off 1x = bit-identisch). */
+    {
+        static const char* const uniChoices[] =
+            { "Off (1x)", "2x", "3x", "4x", "Fill" };
+        const PL_ParamDesc* d = pl_params_find("voiceUnison");
+        CHECK(d != NULL);
+        CHECK(d && d->type == PL_PARAM_CHOICE);
+        CHECK(d && d->min == 0.0 && d->max == 4.0 && d->def == 0.0);
+        CHECK(d && d->step == 1.0 && d->automatable == 1);
+        CHECK(d && strcmp(d->label, "Voice Unison") == 0);
+        CHECK(d && strcmp(d->uiGroup, "Mix") == 0);
+        CHECK(d && strings_equal(d->choices, d->nChoices, uniChoices, 5));
+        CHECK(pl_params_index_of("voiceUnison") == 81);
+        CHECK(pl_params_choice_label(PL_PARAM_VOICE_UNISON, 4) != NULL
+              && strcmp(pl_params_choice_label(PL_PARAM_VOICE_UNISON, 4),
+                        "Fill") == 0);
+        CHECK(pl_params_target(PL_PARAM_VOICE_UNISON) == PL_TARGET_POLY_ENGINE);
     }
 
     /* WP-99c: universeller Attack-Retrigger (Index 80). */
@@ -255,7 +277,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 81);
+    CHECK((int)PL_PARAM_COUNT == 82);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {

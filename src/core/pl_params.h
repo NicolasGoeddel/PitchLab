@@ -186,6 +186,10 @@ typedef enum {
      * stimmhafte Einsatz den Humanizer erneut aus. Ausschliesslich am Ende
      * angehaengt; 0 ms ist ein bit-identischer Bypass. */
     PL_PARAM_HUMANIZE_RETRIGGER_MS,
+    /* WP-100: Unison-Doubling & Voice-Fill fuer MIDI Poly, MIDI Mono, Scale
+     * und MIDI Chord. Ausschliesslich am Ende angehaengt (gesamt 82); Default
+     * 0 = Off (1x) haelt jede Audio-Referenzdatei 100 % bit-identisch. */
+    PL_PARAM_VOICE_UNISON,
     PL_PARAM_COUNT
 } PL_ParamId;
 

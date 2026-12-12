@@ -29,6 +29,7 @@
 #include "pl_wsola.h"   /* Paket D: WSOLA-Voice-Motor */
 #include "pl_multires.h"/* Paket F: 2-Band Multi-Resolution FFT */
 #include "pl_lpc.h"     /* gemeinsame LPC-Analyse (PL_LpcShared) */
+#include <stdint.h>     /* WP-100: uint16_t Trigger-Masken */
 
 #ifdef __cplusplus
 extern "C" {
@@ -76,6 +77,18 @@ extern "C" {
  *  die Verbrauchsmarken der Quellen zurueckgesetzt, damit der naechste
  *  Akkord wieder 1:1 gepaart wird (C-E-G -> F-A-C -> G-B-D). */
 #define PL_PORTAMENTO_CLUSTER_MS  ( 40.0f )
+
+/* WP-100: Voice-Unison-Betriebsarten (Vertrag = Choice-Indizes von
+ * PL_PARAM_VOICE_UNISON). */
+#define PL_UNISON_OFF   ( 0 ) /* Default: 1x, 100 % bit-identischer Bestand */
+#define PL_UNISON_2X    ( 1 ) /* Fester Faktor 2x pro Note / Harmoniestimme */
+#define PL_UNISON_3X    ( 2 ) /* Fester Faktor 3x pro Note / Harmoniestimme */
+#define PL_UNISON_4X    ( 3 ) /* Fester Faktor 4x pro Note / Harmoniestimme */
+#define PL_UNISON_FILL  ( 4 ) /* Adaptives Auffuellen bis Max Voices        */
+#define PL_UNISON_MAX   ( 4 )
+
+/* Entprellzeit (ms) fuer adaptives Voice-Fill / Nachfuellen in MIDI Poly. */
+#define PL_UNISON_FILL_DEBOUNCE_MS ( 40.0f )
 
 /** Zeitkonstante der Pan-Positions-Glaettung: ~100 ms (kein Springen beim
  *  Hinzukommen/Wegfallen eines Tons). */
@@ -214,6 +227,14 @@ typedef struct {
     float  attackInc;                       /* Gain-Inkrement pro Sample */
     float  releaseInc;                      /* Gain-Dekrement pro Sample */
     unsigned long long startOrder;          /* fuer Oldest-Steal */
+    /* WP-100: Unison-Doubling & Clone-First Stealing.
+     *   isClone    : 0 = Primaerstimme (echte gedrueckte Taste), 1 = Unison-Kopie.
+     *   unisonRank : 0 = Primaerstimme, 1..PL_MAX_VOICES-1 = Kopien-Rang innerhalb
+     *                derselben MIDI-Note (fuer symmetrisches Panning & Steal-Folge). */
+    int    isClone;
+    int    pendingIsClone;
+    int    unisonRank;
+    int    pendingUnisonRank;
     /* deterministische Dekorrelation: 1. Ordnung Allpass (kein Latenzversatz) */
     float  apCoef;
     float  apX1[PL_MAX_CHANNELS];
@@ -462,6 +483,33 @@ int pl_voice_pool_takeover_note_vel(PL_VoicePool* pool, int note, int velocity,
 
 /* Note-Off: zugehoerige Stimme in die Release-Blende. */
 void pl_voice_pool_note_off(PL_VoicePool* pool, int note);
+
+/* ------------------------------------------------------------------------- */
+/* WP-100: Unison-Doubling & adaptives Voice-Fill                            */
+/* ------------------------------------------------------------------------- */
+/* Betriebsart 0..PL_UNISON_MAX; geklemmt, allokations-/lockfrei. */
+void pl_voice_pool_set_unison_mode(PL_VoicePool* pool, int mode);
+int  pl_voice_pool_get_unison_mode(const PL_VoicePool* pool);
+
+/* Note-On mit optionalem Unison-Doubling. Im Modus PL_UNISON_OFF exakt
+ * pl_voice_pool_note_on_vel(); `triggeredMaskOut` erhaelt dann nur das Bit der
+ * Primaerstimme. Sonst werden bis zu K Stimmen (Primaer + K-1 Kopien) gestartet
+ * (MIDI Mono sofort; MIDI Poly fix sofort, Fill erst nach der Entprellung). */
+int  pl_voice_pool_note_on_unison(PL_VoicePool* pool, int note, int velocity,
+                                  float factor, int monoMode,
+                                  uint16_t* triggeredMaskOut);
+
+/* Uebernahme (MIDI-Mono-Legato) fuer alle aktiven Unison-Stimmen. Im Modus
+ * PL_UNISON_OFF exakt pl_voice_pool_takeover_note_vel(). */
+int  pl_voice_pool_takeover_unison_vel(PL_VoicePool* pool, int note,
+                                       int velocity, float factor,
+                                       uint16_t* triggeredMaskOut);
+
+/* Gleicht die Stimmenverteilung an die aktuelle Betriebsart an (Fill bzw.
+ * 2x..4x). Laeuft einmal pro Block; O(1) im Ruhezustand und in Off (1x).
+ * Rueckgabe: Bitmaske neu gestarteter Stimmen (0 = nichts passiert). */
+uint16_t pl_voice_pool_reconcile_unison(PL_VoicePool* pool, float dtMs,
+                                        int monoMode, int forceNow);
 
 /* Alle Noten aus (Pool wird still). */
 void pl_voice_pool_all_off(PL_VoicePool* pool);

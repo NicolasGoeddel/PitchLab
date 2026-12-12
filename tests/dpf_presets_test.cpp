@@ -132,7 +132,7 @@ void testP1FactorySeedingRecovery(const std::string& root)
 
 void testP2Roundtrip(const std::string& root)
 {
-    std::printf("P2 - 81 Parameter + phaseLockMode + Meta Roundtrip\n");
+    std::printf("P2 - 82 Parameter + phaseLockMode + Meta Roundtrip\n");
 
     float values[PL_PARAM_COUNT];
     defaults(values);
@@ -163,6 +163,8 @@ void testP2Roundtrip(const std::string& root)
     /* WP-98/WP-99c: Formant Spread und Attack Retrigger roundtrip. */
     setP(values, PL_PARAM_HUMANIZE_FORMANT_SPREAD, 5.5f);
     setP(values, PL_PARAM_HUMANIZE_RETRIGGER_MS, 55.0f);
+    /* WP-100: Voice Unison roundtrip. */
+    setP(values, PL_PARAM_VOICE_UNISON, 4.0f);
 
     const pldpf::DpfPresetMeta meta = makeMeta();
 
@@ -188,7 +190,9 @@ void testP2Roundtrip(const std::string& root)
                         pl_params_at(i)->id, p->params[i], values[i]);
             paramsOk = false;
         }
-    check(paramsOk, "P2 alle 81 Parameter exakt zurueckgelesen");
+    check(paramsOk, "P2 alle 82 Parameter exakt zurueckgelesen");
+    check(near(p->params[PL_PARAM_VOICE_UNISON], 4.0),
+          "P2 voiceUnison == Fill zurueckgelesen");
     check(near(p->params[PL_PARAM_HUMANIZE_FORMANT_SPREAD], 5.5),
           "P2 humanizeFormantSpread == 5.5 % zurueckgelesen");
     check(near(p->params[PL_PARAM_HUMANIZE_RETRIGGER_MS], 55.0),
@@ -455,6 +459,9 @@ void testP6DeleteAndForwardCompat(const std::string& root)
         /* WP-99c: altes Preset ohne Retrigger faellt auf 0 ms = Off zurueck. */
         check(near(sparse->params[PL_PARAM_HUMANIZE_RETRIGGER_MS], 0.0),
               "P6 fehlender humanizeRetriggerMs nutzt Default (Off)");
+        /* WP-100: 81-Parameter-Altpreset ohne voiceUnison faellt auf Off 1x. */
+        check(near(sparse->params[PL_PARAM_VOICE_UNISON], 0.0),
+              "P6 fehlendes voiceUnison nutzt Default (Off 1x)");
         check(sparse->phaseLockMode == 2, "P6 phaseLockMode aus Sparse-JSON");
         check(sparse->meta.latencySamples == 4224u,
               "P6 Metadaten aus Sparse-JSON");

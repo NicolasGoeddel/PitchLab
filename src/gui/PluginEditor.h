@@ -45,7 +45,8 @@ private:
 
     juce::Label titleLabel;
     juce::Label pitchLabel, fftLabel, osampLabel;
-    juce::Label maxVoicesLabel, voiceMixLabel, dryWetLabel, spreadLabel;
+    juce::Label maxVoicesLabel, voiceMixLabel, voiceUnisonLabel,
+                dryWetLabel, spreadLabel;
     juce::Label motorLabel;
     juce::Label psyncWindowLabel;
     juce::Label multiResShortLabel;
@@ -129,6 +130,8 @@ private:
                  stackSlot7Slider, stackSlot8Slider;
 
     juce::ComboBox fftBox, osampBox, maxVoicesBox, voiceMixBox;
+    /* WP-100: Voice Unison (Off 1x / 2x / 3x / 4x / Fill). */
+    juce::ComboBox voiceUnisonBox;
     juce::ComboBox bendBox, aftertouchBox, sourceBox, referenceBox, fixedNoteBox;
     juce::ComboBox motorBox, multiResShortBox;
     /* WP-92: Portamento-Betriebsart (Off / Legato / Always). */
@@ -174,6 +177,7 @@ private:
     std::unique_ptr<ComboAttachment>  osampAttachment;
     std::unique_ptr<ComboAttachment>  maxVoicesAttachment;
     std::unique_ptr<ComboAttachment>  voiceMixAttachment;
+    std::unique_ptr<ComboAttachment>  voiceUnisonAttachment;
     std::unique_ptr<ComboAttachment>  motorAttachment;
     std::unique_ptr<SliderAttachment> psyncWindowAttachment;
     std::unique_ptr<ComboAttachment>  multiResShortAttachment;

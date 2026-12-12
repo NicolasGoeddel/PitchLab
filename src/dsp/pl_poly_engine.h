@@ -143,6 +143,17 @@ void  pl_poly_engine_set_choir_air_db(PL_PolyEngine* eng, float db);
 void  pl_poly_engine_set_portamento_mode(PL_PolyEngine* eng, int mode);
 int   pl_poly_engine_get_portamento_mode(const PL_PolyEngine* eng);
 
+/* WP-100: Voice-Unison / adaptives Voice-Fill. `monoMode` = 1 fuer MIDI Mono
+ * (Kopien sofort starten), 0 fuer MIDI Poly (Fill wartet die Entprellung ab).
+ * Spiegel + Weitergabe an den Voice-Pool; allokations-/lockfrei. */
+void  pl_poly_engine_set_unison_mode(PL_PolyEngine* eng, int mode,
+                                     int monoMode);
+int   pl_poly_engine_get_unison_mode(const PL_PolyEngine* eng);
+/* Sofortiger Abgleich (forceNow = 1), z.B. beim Reconfigure-Neuaufbau. */
+void  pl_poly_engine_reconcile_unison_now(PL_PolyEngine* eng);
+/* 1, wenn die Stimme eine Unison-Kopie ist. Diagnose/Tests. */
+int   pl_poly_engine_voice_is_clone(const PL_PolyEngine* eng, int v);
+
 /* Betriebsart (WP-45 / Paket E.3): Identity Phase Locking aller
  * Stimmen-Engines dieses Verbunds: 0 = Aus, 1 = Phase-Lock, 2 = Gebiet.
  * Wird gespiegelt und in prepare() auf die vorallokierten Stimmen angewendet.
