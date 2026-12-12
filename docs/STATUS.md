@@ -8,6 +8,32 @@
 
 ---
 
+## WP-100 (inkl. WP-100b–d) — Unison-Doubling & Voice-Fill, Glide/Target-Note-Trennung, stufenloser Portamento-Slider & Recent-Cluster-Fix (2026-12-12) ✅️
+
+Umgesetzt gemäß [`PLAN_WP100_UNISON_DOUBLING_AND_VOICE_FILL.md`](PLAN_WP100_UNISON_DOUBLING_AND_VOICE_FILL.md),
+[`PLAN_WP100B_GLIDE_PORTAMENTO_CLEANUP.md`](PLAN_WP100B_GLIDE_PORTAMENTO_CLEANUP.md),
+[`PLAN_WP100C_CONTINUOUS_PORTAMENTO_AND_LEGATO_FIX.md`](PLAN_WP100C_CONTINUOUS_PORTAMENTO_AND_LEGATO_FIX.md) und
+[`PLAN_WP100D_PORTAMENTO_RECENT_CLUSTER_FIX.md`](PLAN_WP100D_PORTAMENTO_RECENT_CLUSTER_FIX.md) auf
+`feat/package-wp100-unison-doubling-and-voice-fill` (`2ce2e60`, `bdfc271`, `4fa8f4b`, `1b1439c`; per Fast-Forward nach `main` gemergt). Ein neuer Host-Parameter am Ende des Deskriptors (`voiceUnison`, Index 81, gesamt **82**) sowie Umstellung von `portamentoMode` (Index 58) auf stufenlosen Ganzzahl-Regler `-1..501` inkl. verlustfreier Preset-Migration (`schemaVersion 1 → 2`); `params_golden.txt`, [`PARAMETERS.md`](PARAMETERS.md) und [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md) aktualisiert. Alle Audio-Referenzen (`offline_render.txt`, `instance_render.txt`, `ab_null`, `latency_matrix.txt` und `router` R3) bleiben **100 % bit-identisch**.
+
+**Was sich beim Hören/Bedienen ändert:**
+1. **Neuer Parameter `Voice Unison` (`PL_PARAM_VOICE_UNISON`, Index 81, `0 ms` Extra-Latenz, kein Rebuild):** Fünf Stufen — **`Off (1x)`** (Default, 100 % bit-identisch), **`2x`**, **`3x`**, **`4x`** und **`Fill`** — direkt unter `Max Voices` in `Voices & Mix`, mit aktivem Badge in Signalkette und Piano-Roll.
+   - **`MIDI Poly`:** Feste `2x/3x/4x`-Verdopplung je gedrückter Taste mit symmetrischer Stereo-Fächerung, unabhängigem Humanize/Formant-Spread und ruhigen Übergängen durch **Clone-First Stealing** (eine neue Taste verdrängt zuerst Kopien, nie eine gehaltene Akkordnote). Im Modus **`Fill`** starten gedrückte Tasten sofort (`0 ms`), und freie Slots füllen nach `40 ms` Entprellzeit gleichmäßig bis `Max Voices` (`1..16`) auf.
+   - **`MIDI Mono`:** Einzeltöne klingen als voller `2x/3x/4x`- oder `Fill`-Unison-Lead; Legato-Wechsel übernehmen alle laufenden Kopien in-place (ohne 20-ms-Schnitt und ohne 85-ms-Neuanschlag), Live-Runterschalten blendet überzählige Kopien weich über 20 ms aus.
+   - **`Scale` & `MIDI Chord`:** Zyklische Erweiterung (`round-robin`), bei der Basis-Rollen fest in Slots `0..nBase-1` bleiben; Bass-Kopien bleiben im Mehrstimmen-Chor mittig verankert (`±25 %`), Oberstimmen fächern symmetrisch.
+2. **`Humanize` Attack-Snap & klare Trennung von `Glide` vs. `Target Note` (WP-100b):** Stimmlose Pausen (Atmen, Konsonanten, Beatbox) halten bei aktivem `Humanize` den letzten gültigen Faktor statt auf `1,0` zurückzudriften; beim Stimmansatz greift `attackSnap` wieder sofort (inkl. `startFactor`-Nachführung im Priming). In `Target Note` und `Relative` kompensiert die Live-Erkennung ab `0,5 ct` Änderung pro Block (`0,00029` relativ, unbedingtes `prevDetF0`-Update ohne Staccato-Dips) sofort statt über `Glide` nachzuziehen — `Glide` steuert dort sauber das Noten-Portamento.
+3. **Stufenloser `Portamento`-Slider & Legato-Bugfixes (WP-100c/d):**
+   - `portamentoMode` (`-1..501`) ersetzt die drei Buttons durch einen durchgängigen, quadratisch skalierten Regler: **`Off`** (`-1`, Default), **`Overlap (0 ms)`** (`0`, nur echt überlappende Tasten), **`Legato 1..500 ms`** (fein bis `125 ms` in der unteren Hälfte) und **`Always`** (`501`). JSON-Presets mit `schemaVersion 1` migrieren verlustfrei (`0 → -1`, `1 → 150`, `2 → 501`), die 5 Factory-Presets stehen auf `150 ms`.
+   - **Akkord-Geschwister-Schutz (`activeAgeMs < 40 ms`):** Töne desselben Akkord-Anschlags gleiten nach einer Pause nicht mehr auseinander.
+   - **`MIDI Chord`-Pause:** Lücken ohne gehaltenen MIDI-Akkord zählen im `MIDI Chord`-Modus (ohne `Chord Hold`) genauso für Legato wie Gesangspausen.
+   - **Jüngster Quell-Cluster (WP-100d):** `pool_find_portamento_start_factor()` berücksichtigt nur noch aktuell gehaltene Primärstimmen bzw. den zuletzt losgelassenen Akkord (`minSourceAge + 40 ms`), sodass alte Geister-Noten (`dist == 0`) aus früheren Takten Akkord-Schleifen (`C → F → G → C`) und Melodien nicht mehr blockieren.
+
+**Verifikation (2026-12-12):**
+- Core-Build ohne JUCE (`build-core`): **0 Warnungen**; alle 19 Pflicht-CTests **PASS** (inkl. neuer Suite `voice_unison` `VU1..VU10`, erweitertem `poly_portamento` `PP1..PP15` mit A/B-Beleg für `PP15`, `harmony_test`, `mono_play`, `fixed_stack`, `unified_mode`, `free_mode`, `formant_humanize`, `humanize_test`, `staccato_dynamics` `S1 1,65 dB / S2b 2,02 dB`, `detector_sync`, `router`, `state`, `params_descriptor`, `params_contract`, `parameters_doc_up_to_date`, `offline_render`, `instance_render`, `overload`).
+- Parametervertrag, DPF & JUCE: `ui_param_coverage.py` **82/82 PASS**; `make dpf` + `dpf_adapter` (ASan/UBSan) + `dpf_presets` (v1→v2 Migration + v2 Roundtrip) + `dpf_viz` **3/3 PASS**; JUCE Release `make` grün.
+- Sanitizers: ASan/UBSan & TSan auf `poly_portamento`, `voice_unison`, `harmony_test`, `unified_mode`, `dpf_adapter`: **0 Fehler / 0 Leaks / 0 Data Races**.
+- UI-Screenshots (Xvfb `:95`, `tmp/wp100_ui/` & `tmp/wp100c_ui/`) bei `1140×800` und `760×640` ohne Clipping/Überlappung geprüft; Praxis-Hörtest (Nutzer, 2026-12-12): Unison, Glide, Legato und Akkord-Schleifen wie gewünscht.
+
 ## WP-99 (inkl. WP-99b–e) — Multi-Voice Free („Fixed Stack“), Expressives Humanizing, 7-Karten-Signalkette & Hochton-LPC-Stabilität (2026-12-12) ✅️
 
 Umgesetzt gemäß [`PLAN_WP99_MULTI_VOICE_FREE_UNISON.md`](PLAN_WP99_MULTI_VOICE_FREE_UNISON.md),
