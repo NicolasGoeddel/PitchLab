@@ -8,6 +8,22 @@
 
 ---
 
+## WP-108 — Formant-Attack-Sweep & Glottis-Bypass-Knacks behoben (2026-12-13) ✅️
+
+Umgesetzt gemäß [`PLAN_WP108_FORMANT_ATTACK_SWEEP.md`](PLAN_WP108_FORMANT_ATTACK_SWEEP.md) auf `feat/package-wp108-formant-attack-sweep` (`35b397f`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (weiterhin **82**; `src/core/pl_params.c`, `docs/PARAMETERS.md` und `tests/baseline/params_golden.txt` unberührt), **0 ms Zusatzlatenz**, **~0 % Zusatz-CPU**, **0 aufgeweichte Testschwellen**; sämtliche Audio- und Latenz-Baselines (`ab_null`, `latency_matrix.txt`, `offline_render.txt`, `instance_render.txt`) bleiben **100 % bit-identisch**.
+
+**Ursachen & was sich beim Hören und Messen ändert:**
+1. **Formant-Attack-Sweep beseitigt (`src/dsp/pl_lpc.c`, sowohl geteilter als auch ungeteilter Analysepfad):**
+   - *Pausen-Freeze (`PL_LPC_PAUSE_FREEZE_RMS = 0,005` ≈ −46 dBFS, Boden `0,0005` bei leisen Signalen `< 0,006`):* Raum-/Mikrofonrauschen in Sprech- und Gesangspausen (−67 bis −52 dBFS) überschreibt die gespeicherte Formanthülle `kCur` nicht mehr Richtung flach/hell.
+   - *Sauberer Einsatz-Detektor & qualifizierter Sofort-Sprung:* `lpc_onset_track_block()` prüft die 3,5×-Pegelflanke nun gegen die 20-ms-EMA `rmsIn` statt gegen den Einzelblock (tiefe 70–130-Hz-Glottispulse lösen keinen Dauer-Onset mehr aus). Der zuvor wirkungslos verworfene `snapNextEst` greift gezielt nach `512` Samples (`10,7 ms` @ 48 kHz), sobald echte Attack-Energie im Fenster liegt, flankiert von `14 ms` Einsatz-Glättung über `80 ms` (danach wieder ruhige `50 ms`).
+   - *Rechtslastiges 75-%-Analysefenster (`lpc_fill_hamming`, weiterhin 2048 Samples):* Verschiebt den Fensterschwerpunkt von `21,3 ms` auf `~12,8 ms` bei voller Bass-Auflösung und 100 % paarigem Eingangs-/Ausgangsfilter (`lpc_inverse` weiterhin `-90 dB`; ein in Phase 0 getesteter Synthese-Vorgriff aus der Motor-Latenz wurde verworfen, weil er `S3a`/`S5`-Resonanzüberschwinger erzeugte).
+2. **Glottis-Attack-Knacks beseitigt (`src/dsp/pl_transient_bypass.c`, 1 Zeile):**
+   - Anhebung der unvoiced `Cue-B`-Hochtonschwelle von `0,38` auf **`0,45`** (`hfRatio > 0.45f`). Verhindert, dass kräftige tiefe Glottis-Einsätze vor dem Pitch-Lock bzw. im Free-Modus (`hfRatio ≈ 0,41`) den internen Transienten-Bypass für `14 ms` auf das ungepitchte Rohsignal umschalten (`Ah1`-Spitze `0,596 → 0,462` / `0,458`, `max4ms` `8,05/6,24 → 1,51/1,88 dB`; *Bah Staccato* Peak `0,754 → 0,564`), während echte Plosive und Zischlaute (`Taa` `31,1 dB`, `Saa` `20,0 dB`, *German Vocal Line 1* `15,8 → 15,9 dB`, Peak `0,81 → 0,76`) sowie `S5-Pres-Att` und `D4a/D4b` vollständig erhalten bleiben.
+
+**Verifikation (2026-12-13):**
+- **Real-Audio (`datasets/Nicolas Vocal A2 hard attack.wav`, +12 HT, 100 % Wet):** WSOLA Classic `0–30 / 30–120 ms / Spitze`: **`+7,55 / +9,36 / +12,40 dB → +0,24 / +1,01 / +4,09 dB`**; WSOLA Cepstrum: **`+4,85 / +4,31 / +7,91 dB → +0,08 / +0,57 / +4,93 dB`**; PSOLA/PSYNC `30–120 ms`: **`+9,35 / +9,70 → +1,38 / +1,25 dB`**; synthetischer −58-dBFS-Pause→A2-Attack: **`+6,58 dB (120 ms) → +0,09 dB (0 ms)`**. Hörtest durch Nutzer bestätigt.
+- **Test-Gate:** `make test` **108/108 PASS** (inkl. neuer synthetischer RT-Guard-Suite `lpc_attack_sweep` `AS1..AS5` in `tests/lpc_attack_sweep_test.c`, `lpc_inverse`, `lpc_jitter`, `lpc_env`, `lpc_cepstrum`, `staccato_dynamics`, `psync_mod`, `package_d`, `psola_formant`, `ab_null`, `latency_matrix`, `offline_render`, `instance_render`, `params_contract`, `ui_param_coverage` 82/82); `make` **0 Warnungen** (CLAP/LV2/VST3/Standalone); `make test-dpf` **3/3 PASS** unter ASan/UBSan; ASan/UBSan **11/11** und TSan **2/2** auf den betroffenen Pfaden ohne Befund.
+
 ## WP-107 — Vollständiger JUCE-Ausbau & DPF-Parameter-Coverage (`82/82`) (2026-12-13) ✅️
 
 Umgesetzt gemäß [`PLAN_WP107_REMOVE_JUCE.md`](PLAN_WP107_REMOVE_JUCE.md) auf `feat/package-wp107-remove-juce` (`11d20c1` + Abschluss-Polish; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (weiterhin **82**), **0 ms Zusatzlatenz**, **0 DSP-Änderungen**; sämtliche Audio-Baselines (`ab_null`, `latency_matrix.txt`, `offline_render.txt`, `instance_render.txt`, `params_golden.txt`) sowie `LICENSE` bleiben **100 % unverändert** (netto **−3.944 Zeilen** Altlast entfernt).

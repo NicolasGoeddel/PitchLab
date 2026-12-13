@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-13 · **Branch:** `main` (reines DPF + C11, `make test` 107/107 grün, `make test-dpf` 3/3 grün) · **Version:** `0.12.0`
+**Stand:** 2026-12-13 · **Branch:** `main` (reines DPF + C11, `make test` 108/108 grün, `make test-dpf` 3/3 grün) · **Version:** `0.12.0`
 
 Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und Merge eines Features nach `main` fliegt Erledigtes hier raus — die vollständige Historie steht in [`docs/STATUS.md`](docs/STATUS.md) und [`ROADMAP.md`](ROADMAP.md).
 
@@ -16,25 +16,21 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 
 ## 2. Offene Backlog-Kandidaten
 
-**Nächster vereinbarter Schritt:** Punkt 1 in einem neuen Chat. Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6).
+**Nächster Schritt:** Auswahl aus den offenen Kandidaten unten im neuen Chat. Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6).
 
-1. **Formant-Attack-Sweep bei harten tiefen Einsätzen beheben (`⬜`, Aufwand S–M, nächster Schritt):**
-   - *Symptom:* Im Chor (z. B. `Scale C Major`, `Custom Choir` bis Sopran/`+5th`, `Humanize Off`, `Glide 0 ms`, `Formant Preserve`, unabhängig vom Formant-Modell) entsteht bei druckvollen tiefen „Ahh“-Attacks (`A2`, leicht knarrend) ein künstlicher Filtersweep von oben nach unten; `Beatbox Bypass` mildert ihn spürbar.
-   - *Drei belegte Ursachen in `src/dsp/pl_lpc.c`:* (a) Pausen-Mikrofonrauschen (`> 1e-10`) überschreibt `kCur` laufend Richtung flach/hell, (b) `snapNextEst` nach tiefer Stille wird in `lpc_smooth_reflection()` verworfen und mit `36–50 ms` Zeitkonstante (~100–150 ms Einschwingzeit) geglättet, (c) das `2048`-Sample-Hamming-Fenster (`42,7 ms`) hinkt mit seinem Schwerpunkt `~21,3 ms` hinterher — die erste hochgepitchte Glottis-Welle trifft auf ein noch „offenes“ Vor-Attack-Filter.
-   - *Ansatz (erst messen, kein pauschaler Tiefpass wegen Konsonanten „S/T/F“):* LPC-Update-Noise-Gate/Freeze in Pausen, echter `snapNextEst` nach Stille + Prüfung Fenster-Zeitversatz (`~21 ms` aus bestehender Motor-Latenz `delay`, `0 ms` Zusatzlatenz).
-2. **Sidechain Formant Transfer / „Digital Talkbox“ (`⬜`, Aufwand M–L, noch nicht in `ROADMAP.md`):**
+1. **Sidechain Formant Transfer / „Digital Talkbox“ (`⬜`, Aufwand M–L, noch nicht in `ROADMAP.md`):**
    - **Pitch-** und **Formant-Übernahme** von `Input 2` (Sidechain) getrennt schaltbar machen: `Input 1` (z. B. E-Gitarre/Synth) per `Flatten` spektral glätten und mit der live aus `Input 2` (Gesang/Sprache) geschätzten LPC-/Cepstrum-Formanthülle filtern (`Formant Depth` regelt die Intensität; Bandbreiten-/Pol-Schutz und Pegel-Normierung gegen Resonanzspitzen beachten).
-3. **Audio-Freeze / Spielbarer Vocal-Synth (`⬜`, Aufwand L):** Vokal/Ton einfrieren und unabhängig vom Live-Input per MIDI (inkl. Polyphonie) spielen. *Vorab klären:* Trigger-Workflow (UI-Toggle, Sustain-Pedal/CC64) und Dry-Signal-Verhalten.
-4. **Separater Beatbox-Ausgang / Aux-Bus (`⬜`, Aufwand M):** Eigener Stereo-Ausgang nur für das per Beatbox-Bypass abgetrennte Signal (Vorstufe oder Teil von `WP-83`).
-5. **Piano-Roll Vertikal-Zoom / diskrete Oktav-Stufen (`⬜`, Aufwand S):** Zoom-Steuerung im `Pitch & Piano`-Tab (`DpfVizStage`), damit Gesang und Pfeifen bis C8 gut lesbar sind.
-6. **UI-Vereinfachung / „Perform vs. Lab“-Ansicht (`⬜`, Aufwand M):** Schlanke Perform-Ansicht (~10–15 Hauptregler) neben der vollen 82-Parameter-Labor-Ansicht (ggf. nach externem Feedback).
-7. **NN-Neutraining auf Cepstrum-LPC-Features (`⬜`, Perspektive zu `WP-75`):** Einheitliche Cepstrum-LPC-Features (`k1..k64`) könnten WSOLA/PSOLA (`Cepstrum LPC`) und Phase Vocoder (via `|1/A(ω)|`) aus einem gemeinsamen Modellformat bedienen.
-8. **Weitere geplante `ROADMAP`-Pakete:**
+2. **Audio-Freeze / Spielbarer Vocal-Synth (`⬜`, Aufwand L):** Vokal/Ton einfrieren und unabhängig vom Live-Input per MIDI (inkl. Polyphonie) spielen. *Vorab klären:* Trigger-Workflow (UI-Toggle, Sustain-Pedal/CC64) und Dry-Signal-Verhalten.
+3. **Separater Beatbox-Ausgang / Aux-Bus (`⬜`, Aufwand M):** Eigener Stereo-Ausgang nur für das per Beatbox-Bypass abgetrennte Signal (Vorstufe oder Teil von `WP-83`).
+4. **Piano-Roll Vertikal-Zoom / diskrete Oktav-Stufen (`⬜`, Aufwand S):** Zoom-Steuerung im `Pitch & Piano`-Tab (`DpfVizStage`), damit Gesang und Pfeifen bis C8 gut lesbar sind.
+5. **UI-Vereinfachung / „Perform vs. Lab“-Ansicht (`⬜`, Aufwand M):** Schlanke Perform-Ansicht (~10–15 Hauptregler) neben der vollen 82-Parameter-Labor-Ansicht (ggf. nach externem Feedback).
+6. **NN-Neutraining auf Cepstrum-LPC-Features (`⬜`, Perspektive zu `WP-75`):** Einheitliche Cepstrum-LPC-Features (`k1..k64`) könnten WSOLA/PSOLA (`Cepstrum LPC`) und Phase Vocoder (via `|1/A(ω)|`) aus einem gemeinsamen Modellformat bedienen.
+7. **Weitere geplante `ROADMAP`-Pakete:**
    - `WP-83` Multi-Out pro Stimme (`⬜`), `WP-84` Sidechain-Anchored MIDI Chords (`⬜`), `WP-87` MPE-Unterstützung (`⬜`)
    - `WP-74` Smart Auto-Engine Routing (`⬜`, Grundsatzentscheidung zum Latenzausgleich nötig)
    - `WP-75` Neural Formant Mapping (`🚧`), `WP-76` Neural Transient Trigger (`⬜`), `WP-80` Cleanup & Namenskonventionen (`⬜`)
-9. **Cross-Platform-Portierung & GitHub-Actions-Release-Pipeline (`⬜`):** DPF-OpenGL ohne Linux-`<GL/gl.h>`, Windows/macOS-Builds und automatisierte Releases.
-10. **Formant-Test-Metrik (`P2 −12 HT`) härten (`⬜`):** Median-/Stabilitätskriterium statt Einzelwert (siehe `ROADMAP.md` § 6).
+8. **Cross-Platform-Portierung & GitHub-Actions-Release-Pipeline (`⬜`):** DPF-OpenGL ohne Linux-`<GL/gl.h>`, Windows/macOS-Builds und automatisierte Releases.
+9. **Formant-Test-Metrik (`P2 −12 HT`) härten (`⬜`):** Median-/Stabilitätskriterium statt Einzelwert (siehe `ROADMAP.md` § 6).
 
 ---
 
@@ -46,10 +42,12 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
   - `pl_poly_engine.c`: `detF0`-Sofort-Snap-Schwelle `0,5 ct` mit unbedingtem `prevDetF0`-Update (feinere Schwellen lösten auf gehaltenen Tönen periodische Motor-Resets aus).
   - `pl_voice_pool.c`: Allpass-Dekorrelation (`0.22..0.88`) für bit-identische `MIDI Poly`-Referenzen unverändert.
   - `pl_pitch_detect.c`: `Bass`-Quick-Preset nutzt `-36 dBFS` `Level Gate` (Kompromiss zwischen Ausklang und Pickup-Brummen; bei sehr unruhigen Pickups `-30 dBFS`, bei langem Ausklang `-45..-54 dBFS`).
+  - `pl_lpc.c` & `pl_transient_bypass.c` (`WP-108`): `-46 dBFS` Pausen-Freeze (`0,005`), `512`-Sample-Snap-Verzögerung (`10,7 ms` @ 48 kHz), `14 ms / 80 ms` Attack-Glättung, paariges 75-%-Rechtsfenster und `Cue-B hfRatio > 0,45` (`0,50/0,55` lässt `S5-Pres-Att` auf `0,966` kippen).
 - **Bereits vermessene und verworfene Ideen (nicht wiederholen):**
   - *Biquad-Allpass-Phasendispersion für WSOLA-Weichheit:* im Chor unhörbar (stattdessen `Cepstrum LPC` umgesetzt).
   - *`BACF` (Cycfi-Q 1-Bit) als Pitch-Detektor:* Oktavierung vs. Voiced-Einbruch auf 47–54 % (stattdessen `YIN Fast` & `MPM`).
   - *`I1` (Stimmlos-Lücken `> 32 ms` brücken) & `J` (1-Frame-Attack-Bestätigung):* brachen `BT2`-Legato bzw. bremsten Onsets ohne Gewinn.
+  - *LPC-Synthese-Vorgriff (`t - delay + 512..1024`) & blinder Sofort-Snap am 1. Block (`WP-108` Phase 0):* Synthese-Vorgriff bricht Analyse-/Synthese-Paarigkeit (`S5-Pres-Att +4,6 dB`, `S3a +3,5 dB`); Sofort-Snap am 1. Block schnappt auf 94 % Pausenrauschen (stattdessen 75-%-Rechtsfenster + `10,7 ms`-Snap).
 - **Optionale, zurückgestellte Code-Lesbarkeit (keine Dringlichkeit):** Zerlegung von `pl_lpc_synthesize`, Zusammenführung Scale/Chord-Harmony-Block und Zerlegung von `pl_instance_process` (aus `WP-105`).
 
 ---
