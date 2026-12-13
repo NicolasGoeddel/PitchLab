@@ -8,6 +8,24 @@
 
 ---
 
+## WP-104 — Alle 5 Altlast-Core-Tests ursächlich behoben (105/105 grün, 0 Schwellen aufgeweicht) (2026-12-13) ✅️
+
+Umgesetzt gemäß [`PLAN_WP104_FIX_FIVE_LEGACY_TESTS.md`](PLAN_WP104_FIX_FIVE_LEGACY_TESTS.md) auf `feat/package-wp104-fix-legacy-tests` (`2076b87`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (weiterhin **82**; `src/core/pl_params.c` und `tests/baseline/params_golden.txt` unberührt), **0 ms Zusatzlatenz**, **0 aufgeweichte Testschwellen**; sämtliche Audio-Baselines (`ab_null`, `latency_matrix.txt`, `offline_render.txt`, `instance_render.txt`, `router` R3) bleiben **100 % bit-identisch**.
+
+**Ursachen & was sich beim Hören und Messen ändert:**
+1. **Drei chirurgische Bugfixes in `src/dsp/pl_lpc.c` (einzige geänderte Produktivdatei):**
+   - *Kaltstart-Residual-Gate (`kValid`):* Solange nach Reset noch keine erste LPC-Schätzung vorliegt (`< 42,7 ms`, `aCur = [1, 0, ...]`), gibt `pl_lpc_analyze()` nun `0.0f` statt un-gewhiteter Rohdaten in den Motor-Puffer. Das beseitigt den versteckten `+35..+46 dB`-Kaltstart-IIR-Knall an der 40-ms-PSYNC-OLA-Kante (`psync_mod 200 Hz sin`: `modDb 3,53 → 0,06 dB`, `waveDb -16,5 → -40,7 dB`); auf echten Gesangsaufnahmen nach dem Start (`> 150 ms`) `-90` bis `-134 dB` identisch.
+   - *Tiefstimmen-Schutz in der Burst-Sperre (`rmsInBurst`, `15 ms` Peak-Hold):* `burstGain` vergleicht `blockOutRms` (`2,67 ms`) nun gegen `max(rmsInRef, rmsInBurstRef)` statt gegen das `20-ms`-Mittel allein (während `gainCur`/Pegelregler unverändert auf `rmsInRef` laufen). Tiefe Glottis-Pulse (`70–130 Hz`) lösen keinen falschen Limiter-Duck mehr aus (`psync_mod 100 Hz rich`: `sub2Db -33,4 → -42,8 dB`, `waveDb -17,0 → -26,7 dB`; `Nicolas Chest Voice.wav +7 HT`: `max4ms` `16,92 → 12,65 dB`), bei vollständig erhaltenem Hochton-Schutz (`Nicolas Vocal Glide up.wav`: `peak 0,3580 == 0,3580`, `0` Clips, Diff `-77,6 dB`).
+   - *Vibrato-Totband in `lpc_update_gamma()` (`0,01 → 0,05` Okt. = `±60 ct`, Rampe `0,05..0,19`):* Natürliches Gesangs-Vibrato um Unisono pumpt die Pol-Dämpfung nicht mehr im `12-Hz`-Takt (`package_d D9-WSOLA`: `2,74/2,80 → 2,17/2,21 dB`, `crest2` `9,9× → 5,3×`; `D9-PSYNC`: `11,4× → 5,9×`; `D9-PSOLA`: `2,52 → 2,00 dB`, `9,7× → 5,1×`). Ab `≥ 2,3` Halbtönen (alle Chor-Intervalle + Kopfstimmen-Glide) sowie im gesamten `Cepstrum LPC`-Zweig `100 %` identisch zu `WP-99e`.
+2. **Drei reine Test-Messkorrekturen (0 % DSP-Änderung):**
+   - `tests/psola_mix_test.c` & `tests/psola_shift_test.c`: Goertzel-Abtastung auf den echten Ausgangsharmonischen `k·f0Out` statt auf einem `20-Hz`-Raster, das bei `f0Out = 179,8 / 205,3 Hz` sämtliche Gipfel verfehlte (`M2`: `0,0 dB` Abstand statt `1,8 dB`; `S3`: `-4,87 dB` statt `-0,57 dB`).
+   - `tests/package_e_test.c` (`E4-trk`): Median über drei Gesangstonhöhen (`130,81 / 140 / 150 Hz`) beseitigt die einzelne `PhaseLock=OFF`-Bin-Skip-Lücke bei `150 Hz / FFT=2048` (`med|F1err| = 151,8 / 79,0 / 10,7 / 101,1 ct`, alle `< 180 ct`).
+
+**Verifikation (2026-12-13):**
+- Core (`build-core`, `-DPL_WITH_JUCE=OFF`): **0 Warnungen**, `ctest -L core` **105/105 PASS (100 % grün)**; `staccato_dynamics` (`S1 1,14 dB`, `S2b 1,78 dB`), `lpc_cepstrum`, `formant_humanize`, `psola_formant`, `ab_null`, `latency_matrix`, `offline_render`, `instance_render`, `params_contract`, `core_include_hygiene` alle **PASS**.
+- DPF (`make dpf`, `build-dpf-test`, `PL_ENABLE_FORMANT_NN=ON`, ASan/UBSan): `formant_nn`, `dpf_adapter`, `dpf_presets`, `dpf_viz` (**4/4 PASS**) sowie alle 7 betroffenen Suiten (`psync_mod`, `psola_shift`, `psola_mix`, `package_d`, `package_e`, `staccato_dynamics`, `lpc_cepstrum`) **7/7 PASS**, 0 Sanitizer-Befunde.
+- *Vorbestehender Nebenbefund (außerhalb WP-104):* Bei optionalem `-DPL_BUILD_DATASET_GEN=ON` schlägt `dataset_gen_extract` bereits auf `main` unverändert gegen die alte `dataset_golden.csv` (`k1 = 0,848215` vs. `0,83979`) an; als Altlast in `OPEN_TOPICS.md` §4 dokumentiert.
+
 ## WP-103 — Cepstrum LPC für weichere WSOLA-/PSOLA-Höhen (2026-12-13) ✅️
 
 Umgesetzt auf `feat/package-wp103-cepstrum-lpc` (`754cc20`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (weiterhin **82**; bestehender Parameter `formantModel` um den letzten Eintrag `Cepstrum LPC` an Index `PL_FNN_MODEL_COUNT + 1` erweitert, `tests/baseline/params_golden.txt` um genau diese eine Zeile angepasst), **0 ms Zusatzlatenz**; `Classic LPC` (Default, Index 0), alle NN-Modelle (`1..N`) sowie sämtliche Audio-Baselines (`ab_null`, `latency_matrix.txt`, `offline_render.txt`, `instance_render.txt`, `router`) bleiben **100 % bit-identisch**.

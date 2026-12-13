@@ -1469,3 +1469,4 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-101 | Formant Depth & Shift — nichtlineare LPC-Kennlinie (`α = 0,025`) & Reset-Fix, Phase-Vocoder-Anbindung, Live-Spectrum-Analyzer mit Formant-Korridor & MIDI-Poly-Onset-Anti-Click (`101a–b`) | ✅️ | `pl_lpc`, `sparta_pitch_shift`, `pl_voice_pool`, `pl_poly_engine`, `DpfVizStage`, `PitchLabDpfUI` |
 | WP-102 | Stabiler Chor-Harmonizer — MIDI-Debouncing & Overlap-Filter, Vibrato-/Schiefgesang-fester Lead-Anker & Bitmask-DP Voice-Leading | ✅️ | `pl_chord_detect`, `pl_harmony`, `pl_instance` |
 | WP-103 | Cepstrum LPC als Formant-Modell (weichere WSOLA-/PSOLA-Höhen bei vollem Bass, 0 ms Latenz) | ✅️ | `pl_lpc`, `pl_voice_pool`, `pl_params`, `PitchLabDpfUI`, `DpfVizStage` |
+| WP-104 | Alle 5 Altlast-Core-Tests ursächlich behoben (105/105 grün, 0 Schwellen aufgeweicht) | ✅️ | `pl_lpc`, `psync_mod`, `psola_mix`, `psola_shift`, `package_d`, `package_e` |

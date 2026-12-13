@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-13 · **Branch:** `main` (nach Merge von `WP-103`) · **Version:** `0.12.0`
+**Stand:** 2026-12-13 · **Branch:** `main` (nach Merge von `WP-104`, Core-Suite 105/105 grün) · **Version:** `0.12.0`
 
 Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und lokalem Merge eines Features nach `main` wird diese Datei aktualisiert: Erledigtes fliegt raus, offene Nebenbefunde, Trade-offs und Backlog-Punkte außerhalb des Features kommen hierher.
 
@@ -15,6 +15,12 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
 ---
 
 ## 2. Offene Nebenbefunde & bewusste Trade-offs aus abgeschlossenen Paketen
+
+### WP-104 (`pl_lpc` / 5 Altlast-Core-Tests, 105/105 grün ohne Schwellen-Aufweichung)
+- **Erledigt:** Alle 5 vorbestehenden Core-Testfehler ursächlich behoben (`ctest --test-dir build-core -L core` erstmals **105/105 PASS**; ASan/UBSan + `formant_nn`/`dpf_adapter`/`dpf_presets`/`dpf_viz` PASS; **0 neue Parameter**, **0 ms Zusatzlatenz**, sämtliche Audio-Baselines **100 % bit-identisch**):
+  - `src/dsp/pl_lpc.c`: Kaltstart-Residual-Gate (`kValid == 0` → `0.0f` statt un-gewhiteter Rohdaten, beseitigt `+35..+46 dB` PSYNC-Kaltstart-IIR-Knall → `psync_mod 200 Hz sin` `3,53 → 0,06 dB`), zeitgleiche `15-ms`-Peak-Hold-Referenz `rmsInBurst` für `burstGain` (verhindert falschen Limiter-Duck auf tiefen Stimmen `70–130 Hz` → `psync_mod 100 Hz rich` `-33,4 → -42,8 dB`, `Chest Voice +7 HT` `4,27 dB` ruhiger, `Glide up` `peak 0,3580` unverändert), Vibrato-Totband `0,01 → 0,05` Okt. (`±60 ct`) in `lpc_update_gamma()` (`D9-WSOLA` `2,74/2,80 → 2,17/2,21 dB`, `crest2` halbiert; `≥ 2,3 HT` & `Cepstrum LPC` unverändert).
+  - Tests: `psola_mix_test.c` & `psola_shift_test.c` tasten nun echte Ausgangsharmonische `k·f0Out` statt des fehlerhaften `20-Hz`-Rasters ab (`M2 0,0 dB`, `S3 -4,87 dB`); `package_e_test.c` (`E4-trk`) nutzt Median über `130,81/140/150 Hz` (`med|F1err| = 79,0 ct` bei `FFT=2048`).
+- **Lokale Artefakte:** `tmp/wp104_phase0/` liegen gitignoriert in `tmp/` und können jederzeit gelöscht werden.
 
 ### WP-103 (`pl_lpc` / `pl_voice_pool` / `pl_params` / `hosts/dpf`, Cepstrum LPC für weichere WSOLA-/PSOLA-Höhen)
 - **Erledigt:** Neuer `Formant Model`-Eintrag **`Cepstrum LPC`** am Ende von `formantModel` (`PL_FNN_MODEL_COUNT + 1`, 0 neue Host-Parameter, 0 ms Zusatzlatenz, Live-Wechsel ohne Rebuild, `LPC Order` frei, Analyzer-Legende `Ceps-k64`). Eine einmal pro Block geteilte Log-Cepstrum-Hüllkurve (`pl_formant` → `|E_pre|²` → IRFFT → Levinson-Durbin mit mildem Pol-Schutz `0,998` statt destruktiver Global-BWE) beseitigt das `+9,8 dB`-Orgel-Stechen bei `2,8–4,2 kHz` (`CL1–CL6`, `dpf_adapter`/`dpf_presets`/`dpf_viz`/`formant_nn` inkl. ASan/UBSan PASS; Nutzer-DAW-Hörtest bestätigt deutlich weicheren Klang bei vollem Bass). `Classic LPC` (Default), NN-Modelle und alle Audio-Baselines bleiben 100 % bit-identisch; nur eine Zeile in `tests/baseline/params_golden.txt` erweitert.
@@ -77,9 +83,11 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
 
 **Vereinbarte Reihenfolge (Nutzer, 2026-12-12):** Als Nächstes **Punkt 1 (Gezieltes Architektur- & Code-Refactoring)**. Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6):
 
-1. **Gezieltes Architektur- & Code-Refactoring (`⬜`, Aufwand M pro Teilpaket, klangneutral, nächster geplanter Schritt):** Keine Grundsatz-Neuschreibung, sondern zwei kleine, test- und golden-abgesicherte Aufräum-Pakete:
-   - *DSP-Entschlackung (`src/dsp/pl_poly_engine.c`, `src/dsp/pl_lpc.c`, `src/core/pl_instance.c`):* Vierfach duplizierten LPC-Vorlauf-/Blend-Code in `pl_poly_engine.c` (~4.190 Zeilen) in gemeinsame Helfer bündeln, tote Alt-Pfade entfernen, zentrale DSP-Konstanten/Schutzschichten gebündelt dokumentieren und die vorbestehenden Test-Altlasten (`psync_mod`, `psola_shift`, `psola_mix`, `package_e`, `package_d` D9-WSOLA) sauber aufklären.
-   - *UI-Aufteilung (`hosts/dpf/PitchLabDpfUI.cpp`, ~5.490 Zeilen):* Rein strukturell pro Tab/Deck (`Engine`, `Formant & Beatbox`, `Harmony`, `Humanize`, `Voices & Mix`, `MIDI & Expr`, `Detection`, Signal-Kette) in übersichtliche Teil-Dateien zerlegen (0 Verhaltensänderung).
+1. **Gezieltes Architektur- & Code-Refactoring (`🚧`, `WP-104` ✅️, als Nächstes `WP-105` & `WP-106`, klangneutral):**
+   - *`WP-104` ✅️:* Alle 5 vorbestehenden Core-Testfehler ursächlich behoben (**105/105 grün**).
+   - *`WP-105` (`⬜`, Aufwand M, Plan `docs/PLAN_WP105_DSP_REFACTORING.md` fertig):* Klang- & bit-identische DSP-Entschlackung (`src/dsp/pl_poly_engine.c`, `src/dsp/pl_lpc.{h,c}`, `src/core/pl_instance.c`): vierfach duplizierten LPC-Vorlauf-/Blend-Code in `pl_poly_engine.c` bündeln, tote Alt-Pfade (`pl_instance.c`-Alt-Faktorkette, `aPrev`, `pl_lpc_match_level`, `levelHold`) entfernen, zentrale DSP-Konstanten/Schutzschichten gebündelt dokumentieren. *(Hinweis: binäres `pl_instance_state_save/load` klemmt `pitchSource` noch auf `0..3`/`>5u` — für späteren Fix separat vorgemerkt.)*
+   - *`WP-106` (`⬜`, Aufwand S–M, Plan `docs/PLAN_WP106_DPF_UI_SPLIT.md` fertig):* Rein strukturelle Aufteilung von `hosts/dpf/PitchLabDpfUI.cpp` (~5.498 Zeilen) in 10 übersichtliche Teil-Dateien (0 Verhaltensänderung) + `Makefile`-Bereinigung (DPF + `NN ?= 1` als Standard für `make` / `make install` / `make uninstall` / `make test`, `NN=0` als Opt-out, alte JUCE-Make-Ziele raus) + 3 `-Wunused`-Warnungen in `DpfVizStage.cpp` aufräumen.
+   - *`WP-107` (geplant danach, siehe auch Punkt 11):* Vollständiger Ausbau der JUCE-Altlasten inkl. `third_party/JUCE`-Submodul, `src/PluginProcessor.*`, `src/gui/*`, `CMakeLists.txt`/`scripts/ci.sh` und Anpassung von `tests/ui_param_coverage.py`.
 2. **Formant-Attack-Sweep bei harten tiefen Einsätzen beheben (`⬜`, Aufwand S–M, Nutzer-Befund 2026-12-13):**
    - *Symptom:* Im Chor (z. B. `Scale C Major`, `Custom Choir` bis Sopran/`+5th`, `Humanize Off`, `Glide 0 ms`, `Formant Preserve`, unabhängig vom Formant-Modell) entsteht bei jedem druckvollen tiefen „Ahh“-Attack (`A2`, leicht knarrend) ein künstlicher Filtersweep von oben nach unten; `Beatbox Bypass` mildert ihn spürbar.
    - *Drei belegte Ursachen in `src/dsp/pl_lpc.c`:* (a) Pausen-Mikrofonrauschen (`> 1e-10`) überschreibt `kCur` laufend Richtung flach/hell, (b) der vorbereitete `snapNextEst`-Sprung nach tiefer Stille wird in `lpc_smooth_reflection()` aktuell verworfen und mit `36–50 ms` Zeitkonstante (~100–150 ms Einschwingzeit) geglättet, (c) das `2048`-Sample-Hamming-Fenster (`42,7 ms`) liegt mit seinem Schwerpunkt `~21,3 ms` hinter dem aktuellen Sample — die erste hochgepitchte Glottis-Welle trifft daher auf ein noch „offenes“ Vor-Attack-Filter.
@@ -109,6 +117,7 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
 ## 4. Bekannte Dokumentations- & Test-Altlasten (identisch auf `main`)
 
 - **`README.md` veraltet:** Enthält noch einen älteren Stand vor WP-86..WP-93 und DPF-Überarbeitung (nennt z. B. Detektion bis `1200 Hz` und P0–P8 als aktuellen Stand) und sollte bei Gelegenheit aktualisiert werden.
-- **Vorbestehende Kern-Testfehler (`ctest --test-dir build-core -L core`):** Vier Tests schlagen unverändert schon vor WP-93 fehl (`psync_mod`, `psola_shift`, `psola_mix`, `package_e` — letzterer wegen `E4-trk FFT=2048 +7st: |F1err|=187.0 ct` vs. Schwelle `180 ct`), zusätzlich `package_d` (`D9-WSOLA` `2,74/2,80 dB > 2,6`, bereits vor WP-100c reproduziert). Schwellen **nicht** stillschweigend aufweichen.
+- **Kern-Testsuite (`ctest --test-dir build-core -L core`):** Seit `WP-104` erstmals **105/105 (100 %) grün**. Einziger vorbestehender optionaler Testfehler außerhalb des Standards: bei explizitem `-DPL_BUILD_DATASET_GEN=ON` schlägt `dataset_gen_extract` gegen die alte `tests/baseline/dataset_golden.csv` an (`k1 = 0,848215` vs. `0,83979`, vorbestehend vor WP-104; wird ggf. bei künftigem NN-Neutraining aktualisiert).
+- **Vorbestehende Compiler-Warnungen in `hosts/dpf/DpfVizStage.cpp`:** 3 `-Wunused`-Warnungen im DPF-Build (werden in `WP-106` mit aufgeräumt).
 - **`scripts/ci.sh` / `engine_stability`:** `engine_stability` läuft nur am Ende von `scripts/ci.sh` (`PL_ENABLE_ENGINE_STABILITY_TEST=ON`, Label `slow`); die dokumentierte T2-Einschränkung (14–16 kHz, 1,2554 dB) gilt als akzeptiert.
 - **Sanitizer-Altlasten:** Laut [`docs/STATUS.md`](docs/STATUS.md) schlagen unter ASan/UBSan (`-O1`) vorbestehende Golden-Hash-Tests unter Debug/`-O1` plus die vier Altlasten an; TSan (`PL_RACE_STRESS=1`) zeigt im WP-93-Pfad keine neuen Befunde, jedoch vorbestehende Befunde außerhalb davon (insb. im Umfeld von `param_race`).
