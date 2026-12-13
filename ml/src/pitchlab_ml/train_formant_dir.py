@@ -80,7 +80,7 @@ def _find_dataset_gen(root: Path, log: _Log) -> Path:
     log(f"[formant-dir] pl_dataset_gen fehlt; baue in {build_dir} ...")
     subprocess.run(
         ["cmake", "-S", str(root), "-B", str(build_dir),
-         "-DCMAKE_BUILD_TYPE=Release", "-DPL_WITH_JUCE=OFF",
+         "-DCMAKE_BUILD_TYPE=Release", "-DPL_WITH_DPF=OFF",
          "-DPL_BUILD_DATASET_GEN=ON"],
         check=True,
     )

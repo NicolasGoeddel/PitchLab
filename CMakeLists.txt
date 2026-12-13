@@ -23,18 +23,15 @@ set(PL_PLUGIN_NAME "PitchLab" CACHE STRING "Plugin- und Produktname")
 
 # ---------------------------------------------------------------------------
 # WP-10: Build-Optionen. Der C-Kern ist host-unabhaengig konfigurierbar und
-# baubar; JUCE und die Plugin-Formate sind unabhaengig waehlbar.
+# baubar; der DPF-Adapter ist separat waehlbar.
 # ---------------------------------------------------------------------------
 
-# PL_WITH_JUCE: schaltet add_subdirectory(JUCE), das Plugin-Target, den Editor
-# und vst3_param_probe. Bei OFF sind pl_core und die C-Tests ohne JUCE-Quellen
-# konfigurierbar und baubar.
-option(PL_WITH_JUCE "JUCE-Adapter, Editor und Plugin-Targets bauen" ON)
-
-# PL_WITH_DPF: DISTRHO-Plugin-Framework-Adapter unter hosts/dpf (Paket I).
-# Default OFF, damit ein Build ohne DPF-Submodule (make / make test / CI)
-# unveraendert bleibt. Formate entsprechen den dpf_add_plugin-Zielnamen.
-option(PL_WITH_DPF "DPF-Adapter bauen (CLAP/LV2/VST3/Standalone)" OFF)
+# PL_WITH_DPF: DISTRHO-Plugin-Framework-Adapter unter hosts/dpf.
+# Default ON: ein gewoehnlicher Build erzeugt das PitchLab-Plugin
+# (CLAP/LV2/VST3/Standalone) aus dem C11-Kern. Ein reiner Kern-Build ohne
+# DPF/OpenGL uebergibt explizit -DPL_WITH_DPF=OFF. Formate entsprechen den
+# dpf_add_plugin-Zielnamen.
+option(PL_WITH_DPF "DPF-Adapter bauen (CLAP/LV2/VST3/Standalone)" ON)
 set(PL_DPF_FORMATS "clap;lv2;vst3;jack" CACHE STRING
     "DPF-Plugin-Formate (dpf_add_plugin TARGETS)")
 
@@ -50,13 +47,8 @@ option(PL_BUILD_AB_NULL_TEST "Referenz-Builds (SAF/SPARTA) fuer den A/B-Null-Tes
 # bleibt bit-identisch zum Bestand; A/B-Vergleich = zwei Builds.
 option(PL_ENABLE_FORMANT_NN "Neuronales Formant-Mapping (WP-75) im LPC-Pfad aktivieren" OFF)
 
-# PL_FORMATS: speist FORMATS von juce_add_plugin. Leere Liste => kein
-# Plugin-Target, der Kern baut weiterhin.
-set(PL_FORMATS "VST3;LV2;Standalone" CACHE STRING
-    "Plugin-Formate (juce_add_plugin FORMATS); leer = kein Plugin-Target")
-
 # DPF + Dear ImGui als git-Submodule unter third_party. Abweichende Pfade
-# sind ueber -DDPF_PATH=... / -DIMGUI_PATH=... moeglich (analog zu JUCE_PATH).
+# sind ueber -DDPF_PATH=... / -DIMGUI_PATH=... moeglich.
 set(DPF_PATH   "${CMAKE_CURRENT_SOURCE_DIR}/third_party/DPF"   CACHE PATH "Pfad zu DPF")
 set(IMGUI_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui" CACHE PATH "Pfad zu Dear ImGui")
 
@@ -149,14 +141,9 @@ if(PL_BUILD_GIT_DIRTY)
 endif()
 message(STATUS "PitchLab build info: v${PL_BUILD_VERSION} ${PL_BUILD_GIT_HASH}${_pl_dirty_suffix} ${PL_BUILD_TIMESTAMP}")
 
-# JUCE-Pfad. Default ist das eingebundene git-Submodul unter third_party/JUCE
-# (gepinnt auf 8.0.12), damit das Projekt ohne externe SDK-Pfade konfigurierbar
-# ist. Ein abweichender Pfad kann ueber -DJUCE_PATH=... gesetzt werden.
-set(JUCE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/JUCE" CACHE PATH "Pfad zu JUCE")
-
-# Python3 wird fuer den LV2-Post-Build-Schritt und fuer die Quelltext-Tests
-# (ui_param_coverage, core_include_hygiene) benoetigt. Unabhaengig von JUCE
-# ermitteln, damit die Kern-Tests auch mit PL_WITH_JUCE=OFF laufen.
+# Python3 wird fuer die Quelltext-Tests (ui_param_coverage,
+# core_include_hygiene, parameters_doc_up_to_date) benoetigt. Unabhaengig vom
+# Host-Adapter ermitteln, damit der reine Kern-Build (PL_WITH_DPF=OFF) laeuft.
 find_program(PL_PYTHON3 NAMES python3 python)
 
 # ---------------------------------------------------------------------------
@@ -164,9 +151,6 @@ find_program(PL_PYTHON3 NAMES python3 python)
 # SAF_PERFORMANCE_LIB, kein openblas/lapacke. Die FFT kommt aus der
 # vendorten KissFFT-Kopie ueber den lokalen Adapter pl_fft.c.
 # ---------------------------------------------------------------------------
-if(PL_WITH_JUCE)
-    add_subdirectory("${JUCE_PATH}" "${CMAKE_BINARY_DIR}/JUCE")
-endif()
 
 # ---------------------------------------------------------------------------
 # Reelle/komplexe FFT als gemeinsame reine C11-Bibliothek (pl_dsp + pl_analysis).
@@ -188,7 +172,7 @@ PUBLIC
 target_link_libraries(pl_fft PUBLIC m)
 
 # ---------------------------------------------------------------------------
-# DSP-Kern als reine C-Bibliothek (ohne JUCE, ohne GUI).
+# DSP-Kern als reine C-Bibliothek (ohne Host, ohne GUI).
 # Die Engine-/Codec-Quellen sind Kopien aus SPARTA; gegenueber P1 wurden
 # ausschliesslich Includes und FFT-Aufrufnamen auf pl_fft_* umgestellt.
 # ---------------------------------------------------------------------------
@@ -249,7 +233,7 @@ set_source_files_properties(
 )
 
 # ---------------------------------------------------------------------------
-# P3: Analyse-Module als eigenstaendige C-Bibliothek (ohne JUCE).
+# P3: Analyse-Module als eigenstaendige C-Bibliothek (ohne Host).
 # Reiner Analysepfad: greift NICHT in den Audio-Pfad ein.
 # Hinweis: pl_analysis enthaelt seit WP-10 KEINE MIDI-Quellen mehr.
 # ---------------------------------------------------------------------------
@@ -272,7 +256,7 @@ set_source_files_properties(
 )
 
 # ---------------------------------------------------------------------------
-# P4/P5: MIDI-Module als eigene C-Bibliothek (ohne JUCE).
+# P4/P5: MIDI-Module als eigene C-Bibliothek (ohne Host).
 # pl_midi_out.h inkludiert pl_pitch_detect.h, daher oeffentlich gegen
 # pl_analysis linken (Header aus src/analysis werden von pl_midi gebraucht).
 # ---------------------------------------------------------------------------
@@ -363,7 +347,7 @@ set_source_files_properties(
 )
 
 # ---------------------------------------------------------------------------
-# WP-20: Parameter-Deskriptor als eigenstaendige C-Bibliothek (ohne JUCE).
+# WP-20: Parameter-Deskriptor als eigenstaendige C-Bibliothek (ohne Host).
 # Reines C11, statische Tabelle als einzige Parameter-Wahrheit.
 # ---------------------------------------------------------------------------
 add_library(pl_params STATIC
@@ -381,9 +365,9 @@ set_source_files_properties(
 )
 
 # ---------------------------------------------------------------------------
-# WP-30.1: Host-neutrale Instanz (Orchestrierung aus PluginProcessor.cpp).
-# Reines C11; bindet Parameter, DSP, Analyse und MIDI zusammen. Der JUCE-
-# Adapter wird zum Uebersetzer.
+# WP-30.1: Host-neutrale Instanz (die Orchestrierung selbst).
+# Reines C11; bindet Parameter, DSP, Analyse und MIDI zusammen. Die
+# Host-Adapter (hosts/dpf) werden zu reinen Uebersetzern.
 # ---------------------------------------------------------------------------
 add_library(pl_instance STATIC
     src/core/pl_instance.c
@@ -410,7 +394,7 @@ target_link_libraries(pl_core INTERFACE pl_dsp pl_analysis pl_midi pl_params
 
 # ---------------------------------------------------------------------------
 # Paket I: DPF-Adapter (CLAP/LV2/VST3/Standalone) + Dear-ImGui-Shell.
-# Nur bei PL_WITH_DPF=ON; der C-Kern und die JUCE-Targets bleiben unberuehrt.
+# Nur bei PL_WITH_DPF=ON; der C-Kern baut in jedem Fall.
 # ---------------------------------------------------------------------------
 if(PL_WITH_DPF)
     add_subdirectory(hosts/dpf)
@@ -419,7 +403,7 @@ endif()
 # ---------------------------------------------------------------------------
 # WP-75: Offline-Dataset-Generator (Feature-Extraktion / Target-Definition).
 # Default AUS, damit `make` und `make test` unveraendert bleiben. Baut ohne
-# JUCE (PL_WITH_JUCE=OFF) und ohne neue Abhaengigkeiten.
+# Host-Adapter (PL_WITH_DPF=OFF) und ohne neue Abhaengigkeiten.
 # ---------------------------------------------------------------------------
 option(PL_BUILD_DATASET_GEN "Offline-Dataset-Generator (tools/) bauen" OFF)
 
@@ -448,98 +432,6 @@ if(PL_BUILD_DATASET_GEN)
         Threads::Threads
     )
     target_compile_options(pl_dataset_gen PRIVATE -Wall -Wextra)
-endif()
-
-# ---------------------------------------------------------------------------
-# Plugin (nur mit JUCE und mindestens einem Format)
-# ---------------------------------------------------------------------------
-if(PL_WITH_JUCE AND PL_FORMATS)
-    juce_add_plugin(pitchlab
-        VERSION                     ${PROJECT_VERSION}
-        BUNDLE_ID                   net.goeddel.pitchlab
-        COMPANY_NAME                "Nicolas Göddel"
-        IS_SYNTH                    FALSE
-        NEEDS_MIDI_INPUT            TRUE
-        NEEDS_MIDI_OUTPUT           TRUE
-        IS_MIDI_EFFECT              FALSE
-        EDITOR_WANTS_KEYBOARD_FOCUS FALSE
-        COPY_PLUGIN_AFTER_BUILD     FALSE
-        PLUGIN_MANUFACTURER_CODE    Plab
-        PLUGIN_CODE                 PitL
-        FORMATS                     ${PL_FORMATS}
-        PRODUCT_NAME                "${PL_PLUGIN_NAME}"
-        PLUGIN_NAME                 "${PL_PLUGIN_NAME}"
-        LV2URI                      "https://goeddel.net/plugins/pitchlab"
-        VST3_CATEGORIES             Fx
-    )
-
-    # -----------------------------------------------------------------------
-    # LV2: Einheiten deklarieren. Der JUCE-LV2-Wrapper schreibt fuer Parameter-
-    # objekte keine units:unit; dieser Post-Build-Schritt ergaenzt idempotent
-    # `units:unit units:semitone12TET` fuer plug:pitchSemitones. (carrierLevel
-    # wurde mit WP-25 entfernt; der Patch ist fuer nicht vorhandene Parameter
-    # ein No-op.) Wertebereiche stammen direkt aus den Parametern. Der Schritt
-    # laeuft nur, wenn LV2 tatsaechlich in PL_FORMATS enthalten ist (und das
-    # Target existiert).
-    # -----------------------------------------------------------------------
-    if(PL_PYTHON3 AND "LV2" IN_LIST PL_FORMATS AND TARGET pitchlab_LV2)
-        add_custom_command(TARGET pitchlab_LV2 POST_BUILD
-            COMMAND "${PL_PYTHON3}"
-                    "${CMAKE_CURRENT_SOURCE_DIR}/scripts/patch_lv2_units.py"
-                    "$<TARGET_FILE_DIR:pitchlab_LV2>/dsp.ttl"
-            COMMENT "LV2 dsp.ttl: units:unit fuer pitchSemitones/carrierLevel deklarieren"
-            VERBATIM)
-    endif()
-
-    juce_generate_juce_header(pitchlab)
-
-    target_sources(pitchlab
-    PRIVATE
-        src/PluginProcessor.h
-        src/PluginProcessor.cpp
-        src/gui/PluginEditor.h
-        src/gui/PluginEditor.cpp
-        src/gui/SpectrumAnalyzer.h
-        src/gui/SpectrumAnalyzer.cpp
-    )
-
-    # WP-20 Teil B: applyParameter() schaltet bewusst ohne `default:` ueber
-    # PL_ParamId. -Wswitch nur fuer diese TU (nicht die JUCE-Module), damit ein
-    # nicht behandelter Parameter als Warnung sichtbar wird.
-    set_source_files_properties(src/PluginProcessor.cpp
-        PROPERTIES COMPILE_OPTIONS "-Wswitch")
-
-    target_include_directories(pitchlab
-    PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/gui
-        ${PL_BUILDINFO_DIR}
-    )
-
-    target_compile_definitions(pitchlab
-    PUBLIC
-        JUCE_WEB_BROWSER=0
-        JUCE_USE_CURL=0
-        JUCE_VST3_CAN_REPLACE_VST2=0
-        JucePlugin_AAXDisableDefaultSettingsChunks=1
-        # MIDI-Learn ist nicht gewuenscht: JUCE erzeugt im VST3-Wrapper sonst
-        # 16*128 = 2048 zusaetzliche "MIDI CC <ch>|<cc>"-Parameter
-        # (initialiseMidiControllerMappings()). Abschalten -> nur echte
-        # Plugin-Parameter bleiben uebrig (siehe docs/PARAMETERS.md).
-        JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0
-    )
-
-    target_link_libraries(pitchlab
-    PRIVATE
-        pl_core
-        juce::juce_audio_plugin_client
-        juce::juce_audio_utils
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_lto_flags
-    )
-elseif(PL_WITH_JUCE AND NOT PL_FORMATS)
-    message(STATUS
-        "PL_FORMATS ist leer: kein Plugin-Target; der C-Kern (pl_core) baut weiterhin.")
 endif()
 
 # ---------------------------------------------------------------------------

@@ -20,8 +20,9 @@ entfernt; das Modul `pitch_shifter_*`/`sparta_pitch_shift_*` bleibt als
 Die **Orchestrierung** (Modus-Dispatch, Gate-Ziel, Dry/Wet-Verteilung, Latenz,
 Reconfiguration) ist host-neutral in
 [`src/core/pl_instance.c`](../src/core/pl_instance.c) gebündelt; der
-JUCE-Adapter in [`src/PluginProcessor.cpp`](../src/PluginProcessor.cpp) übersetzt
-nur noch Host-Buffer, MIDI und den Parameterblock.
+DPF-Adapter in
+[`hosts/dpf/PitchLabDpfPlugin.cpp`](../hosts/dpf/PitchLabDpfPlugin.cpp)
+übersetzt nur noch Host-Buffer, MIDI und den Parameterblock.
 
 ---
 

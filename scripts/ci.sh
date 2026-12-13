@@ -8,19 +8,21 @@
 # Verzeichnisse wie build/ oder build-test/ werden weder gelesen noch geloescht.
 #
 # Schritte:
-#   1) build-ci-core : -DPL_WITH_JUCE=OFF -DPL_BUILD_TESTS=ON
-#                      + ctest -L core      (Testgruppe "core", ohne JUCE)
-#   2) build-ci-test : -DPL_WITH_JUCE=ON  -DPL_BUILD_TESTS=ON
-#                      + ctest -L core, und falls die A/B-Null-Referenzquellen
+#   1) build-ci-core : -DPL_WITH_DPF=OFF -DPL_BUILD_TESTS=ON
+#                      + ctest -L core   (Testgruppe "core", reiner C11-Kern)
+#   2) build-ci-test : -DPL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=ON
+#                      -DPL_BUILD_TESTS=ON
+#                      + ctest -L core (inkl. dpf_adapter/dpf_presets/dpf_viz,
+#                        formant_nn), und falls die A/B-Null-Referenzquellen
 #                        (SAF + SPARTA-Vendorkopie) vorhanden sind, ctest -L ref
-#   3) Sanitizer (ohne JUCE, damit die Laufzeit vertretbar bleibt) — MIT
+#   3) Sanitizer (reiner Kern, damit die Laufzeit vertretbar bleibt) — MIT
 #      Referenzquellen (PL_BUILD_AB_NULL_TEST bleibt auf Default ON):
 #      build-ci-asan : ASan/UBSan + ctest -L core (und -L ref, falls vorhanden)
 #      build-ci-tsan : TSan + PL_RACE_STRESS=1 (Race-Stresstest ist jetzt Teil
 #                      des Gates; WP-32b: 0 erwartete data races)
 #                      + ctest -L core (und -L ref, falls vorhanden)
 #   4) engine_stability (WP-34): EINMALIGER, langsamer Langlauf (T1-T7).
-#      Eigenes Build-Verzeichnis build-ci-slow ohne JUCE, nur das eine Target
+#      Eigenes Build-Verzeichnis build-ci-slow ohne DPF, nur das eine Target
 #      + `ctest -R engine_stability`. Laeuft NIEMALS in make test / ctest -L core
 #      (Label "slow"); nur hier am ENDE des vollen CI-Laufs.
 #
@@ -53,7 +55,7 @@ Aufruf:
 
 Optionen:
   --fast            Nur Schritt 1 ausfuehren (build-core + ctest -L core).
-                    Ueberspringt Schritt 2 (voller Test-Build mit JUCE),
+                    Ueberspringt Schritt 2 (voller Test-Build mit DPF),
                     Schritt 3 (Sanitizer) und Schritt 4 (engine_stability).
   --no-sanitizers   Schritt 3 (ASan/UBSan und TSan) ueberspringen; Schritt 1,
                     2 und 4 laufen normal.
@@ -62,12 +64,13 @@ Optionen:
   -h, --help        Diese Hilfe anzeigen und beenden.
 
 Schritte:
-  1  build-ci-core  (-DPL_WITH_JUCE=OFF -DPL_BUILD_TESTS=ON) + ctest -L core
-  2  build-ci-test  (-DPL_WITH_JUCE=ON  -DPL_BUILD_TESTS=ON) + ctest -L core
-                    optional ctest -L ref (nur mit Referenzquellen)
+  1  build-ci-core  (-DPL_WITH_DPF=OFF -DPL_BUILD_TESTS=ON) + ctest -L core
+  2  build-ci-test  (-DPL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=ON
+                     -DPL_BUILD_TESTS=ON) + ctest -L core
+                     optional ctest -L ref (nur mit Referenzquellen)
   3  build-ci-asan (ASan/UBSan) und build-ci-tsan (TSan), jeweils ctest -L core
      und (bei vorhandenen Referenzquellen) ctest -L ref
-  4  build-ci-slow  (engine_stability, ohne JUCE) + ctest -R engine_stability
+  4  build-ci-slow  (engine_stability, ohne DPF) + ctest -R engine_stability
      (einmalig, langsam; NICHT Teil von make test / ctest -L core)
 
 Umgebungsvariablen:
@@ -181,7 +184,7 @@ run_step() {
 step_core() {
     "$CMAKE_BIN" -S "$ROOT" -B "$CORE_DIR" \
         -DCMAKE_BUILD_TYPE=Release \
-        -DPL_WITH_JUCE=OFF \
+        -DPL_WITH_DPF=OFF \
         -DPL_BUILD_TESTS=ON
     "$CMAKE_BIN" --build "$CORE_DIR" --parallel ${PARALLEL_JOBS}
     "$CTEST_BIN" --test-dir "$CORE_DIR" -L core --output-on-failure
@@ -190,7 +193,8 @@ step_core() {
 step_full() {
     "$CMAKE_BIN" -S "$ROOT" -B "$TEST_DIR" \
         -DCMAKE_BUILD_TYPE=Release \
-        -DPL_WITH_JUCE=ON \
+        -DPL_WITH_DPF=ON \
+        -DPL_ENABLE_FORMANT_NN=ON \
         -DPL_BUILD_TESTS=ON
     "$CMAKE_BIN" --build "$TEST_DIR" --parallel ${PARALLEL_JOBS}
     "$CTEST_BIN" --test-dir "$TEST_DIR" -L core --output-on-failure
@@ -213,7 +217,7 @@ step_full() {
 step_asan() {
     "$CMAKE_BIN" -S "$ROOT" -B "$ASAN_DIR" \
         -DCMAKE_BUILD_TYPE=Debug \
-        -DPL_WITH_JUCE=OFF \
+        -DPL_WITH_DPF=OFF \
         -DPL_BUILD_TESTS=ON \
         -DPL_BUILD_AB_NULL_TEST=ON \
         -DPL_RT_CHECK=OFF \
@@ -236,7 +240,7 @@ step_tsan() {
     export PL_RACE_STRESS
     "$CMAKE_BIN" -S "$ROOT" -B "$TSAN_DIR" \
         -DCMAKE_BUILD_TYPE=Debug \
-        -DPL_WITH_JUCE=OFF \
+        -DPL_WITH_DPF=OFF \
         -DPL_BUILD_TESTS=ON \
         -DPL_BUILD_AB_NULL_TEST=ON \
         -DPL_RT_CHECK=OFF \
@@ -252,7 +256,7 @@ step_tsan() {
 }
 
 # WP-34: engine_stability laeuft GENAU EINMAL am Ende des vollen CI-Laufs.
-# Eigenes Verzeichnis ohne JUCE; nur das eine Target bauen und gezielt per
+# Eigenes Verzeichnis ohne DPF; nur das eine Target bauen und gezielt per
 # `ctest -R engine_stability` ausfuehren. Das Test-Label ist "slow", damit
 # `ctest -L core` (und damit make test) diesen Langlauf NIE enthaelt.
 # PL_BUILD_AB_NULL_TEST=OFF haelt den Slow-Build schlank (keine SAF-Quellen).
@@ -260,7 +264,7 @@ step_slow() {
     _log="$SLOW_DIR/engine_stability.log"
     "$CMAKE_BIN" -S "$ROOT" -B "$SLOW_DIR" \
         -DCMAKE_BUILD_TYPE=Release \
-        -DPL_WITH_JUCE=OFF \
+        -DPL_WITH_DPF=OFF \
         -DPL_BUILD_TESTS=ON \
         -DPL_BUILD_AB_NULL_TEST=OFF \
         -DPL_ENABLE_ENGINE_STABILITY_TEST=ON
@@ -301,10 +305,10 @@ printf 'PitchLab CI: root=%s\n' "$ROOT"
 printf '  cmake=%s  ctest=%s  jobs=%s  fast=%s  sanitizers=%s\n' \
     "$CMAKE_BIN" "$CTEST_BIN" "${JOBS:-native}" "$FAST" "$NO_SANITIZERS"
 
-run_step "Schritt 1: build-core (PL_WITH_JUCE=OFF) + ctest -L core" step_core
+run_step "Schritt 1: build-core (PL_WITH_DPF=OFF) + ctest -L core" step_core
 
 if [ "$FAST" -eq 0 ]; then
-    run_step "Schritt 2: build-test (PL_WITH_JUCE=ON) + ctest -L core/ref" step_full
+    run_step "Schritt 2: build-test (PL_WITH_DPF=ON) + ctest -L core/ref" step_full
 else
     printf '\n(--fast) Schritt 2 und 3 werden uebersprungen.\n'
 fi

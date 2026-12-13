@@ -157,7 +157,7 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# P3: Detection-Tests D1-D5 (gegen pl_analysis, ohne JUCE/SAF).
+# P3: Detection-Tests D1-D5 (gegen pl_analysis, ohne Host/SAF).
 # ---------------------------------------------------------------------------
 add_executable(pl_detection_test detection_test.c)
 
@@ -411,8 +411,9 @@ target_compile_options(pl_detection_bench PRIVATE -Wall -Wextra)
 add_test(NAME detection_bench COMMAND pl_detection_bench)
 
 # ---------------------------------------------------------------------------
-# U1: UI-Parameterabgleich (registrierte Parameter vs. Editor-Controls).
-# Reiner Quelltext-Abgleich, kein Build-Artefakt noetig.
+# U1: UI-Parameterabgleich (registrierte Parameter vs. DPF-UI-Controls).
+# Reiner Quelltext-Abgleich der DPF-UI-Dateien unter hosts/dpf, kein
+# Build-Artefakt noetig.
 # ---------------------------------------------------------------------------
 if(PL_PYTHON3)
     add_test(NAME ui_param_coverage
@@ -422,9 +423,9 @@ endif()
 
 # ---------------------------------------------------------------------------
 # WP-10: Include-Grenzen der Core-Module mechanisch pruefen. Der Check
-# verifiziert, dass src/dsp, src/analysis und src/midi keine JUCE-/DPF-
-# /Host-SDK-Includes enthalten und nur .c/.h sind (keine C++-Konstrukte).
-# Laeuft unabhaengig von PL_WITH_JUCE.
+# verifiziert, dass src/dsp, src/analysis und src/midi keine Host-/DPF-
+# /SDK-Includes enthalten und nur .c/.h sind (keine C++-Konstrukte).
+# Laeuft unabhaengig von PL_WITH_DPF (reiner Kern-Build).
 # ---------------------------------------------------------------------------
 if(PL_PYTHON3)
     add_test(NAME core_include_hygiene
@@ -467,7 +468,7 @@ add_test(NAME chord_detect COMMAND pl_chord_detect_test)
 # ---------------------------------------------------------------------------
 # WP-20/WP-81a/81b: Parameter-Deskriptor (40 Parameter, IDs, Ranges, Defaults,
 # Automatisierbarkeit, Choice-Reihenfolgen, fftSize/oversampling-Abbildung).
-# Reines C, ohne JUCE. Standardlabel "core" (siehe Label-Zuweisung unten).
+# Reines C, ohne Host. Standardlabel "core" (siehe Label-Zuweisung unten).
 # ---------------------------------------------------------------------------
 add_executable(pl_params_test params_test.c)
 
@@ -498,57 +499,6 @@ if(PL_PYTHON3)
         COMMAND "${PL_PYTHON3}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/gen_parameters_doc.py"
                 --check)
-endif()
-
-# ---------------------------------------------------------------------------
-# VST3-Parameter-Probe (Nachweis: keine 2048 MIDI-CC-Parameter mehr).
-# Nur mit JUCE. Kein ctest-Eintrag, da ein gebautes VST3-Artefakt uebergeben
-# werden muss:
-#   pl_vst3_param_probe <pfad/zu/PitchLab.vst3>
-# ---------------------------------------------------------------------------
-if(PL_WITH_JUCE)
-    juce_add_console_app(pl_vst3_param_probe PRODUCT_NAME "pl_vst3_param_probe")
-
-    target_sources(pl_vst3_param_probe PRIVATE vst3_param_probe.cpp)
-
-    target_compile_definitions(pl_vst3_param_probe
-    PRIVATE
-        JUCE_PLUGINHOST_VST3=1
-        JUCE_PLUGINHOST_LV2=0
-        JUCE_WEB_BROWSER=0
-        JUCE_USE_CURL=0
-    )
-
-    target_link_libraries(pl_vst3_param_probe
-    PRIVATE
-        juce::juce_audio_processors
-        juce::juce_audio_utils
-        juce::juce_recommended_config_flags
-    )
-
-    # -----------------------------------------------------------------------
-    # WP-21/WP-25: Probe als Gate-Eintrag. Erwartet 22 Host-Parameter (21
-    # Deskriptor-Parameter + automatischer Bypass) und 0 MIDI-CC-Parameter.
-    # Ist das VST3-Artefakt (noch) nicht vorhanden oder die Umgebung headless
-    # nicht lauffaehig, endet der Test mit SKIP statt hart fehlzuschlagen.
-    # -----------------------------------------------------------------------
-    if("VST3" IN_LIST PL_FORMATS AND TARGET pitchlab_VST3)
-        set(PL_VST3_ARTIFACT
-            "${CMAKE_BINARY_DIR}/pitchlab_artefacts/$<CONFIG>/VST3/${PL_PLUGIN_NAME}.vst3")
-
-        add_test(NAME vst3_param_probe
-            COMMAND /bin/sh -c
-                "if [ ! -e \"$1\" ]; then echo \"SKIP: VST3-Artefakt fehlt: $1\"; exit 0; fi; exec \"$2\" \"$1\""
-                sh "${PL_VST3_ARTIFACT}" "$<TARGET_FILE:pl_vst3_param_probe>")
-        # 40 Deskriptor-Parameter + der vom Wrapper ergaenzte Bypass-Parameter.
-        set_tests_properties(vst3_param_probe PROPERTIES
-            SKIP_REGULAR_EXPRESSION "SKIP:"
-            PASS_REGULAR_EXPRESSION "Parameter total : 40"
-            FAIL_REGULAR_EXPRESSION "davon MIDI CC    : [1-9][0-9]*")
-    else()
-        pl_add_skipped_test(vst3_param_probe
-            "kein VST3-Format/Target in diesem Build")
-    endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -882,68 +832,6 @@ add_executable(pl_state_test state_test.c)
 target_link_libraries(pl_state_test PRIVATE pl_instance m)
 target_compile_options(pl_state_test PRIVATE -Wall -Wextra)
 add_test(NAME state COMMAND pl_state_test)
-
-# ---------------------------------------------------------------------------
-# WP-31 (JUCE-gebundener Teil): Host-Seite des Zustandsschemas.
-#
-# Prueft ohne Host und ohne Display den XML-Transport des PITCHLAB_STATE-Blobs,
-# den Legacy-Fallback (Schema 1/2 ohne Blob, u. a. pitchReference), die
-# Anwendung auf die APVTS-Werte und die Fehlerflanken im Adapter:
-#   H1 Roundtrip, H2 Legacy ohne Blob, H3 Schema-1/2-Migration,
-#   H4 korrupter Blob (kein Teil-Load), H5 fremder Knoten, H6 Blob-Vorrang.
-# Bindet PluginProcessor.cpp/PluginEditor.cpp direkt (wie vst3_param_probe).
-# Nur mit JUCE; ohne JUCE wird der Test SICHTBAR uebersprungen (SKIP:, Exit 0),
-# nicht still weggelassen.
-# ---------------------------------------------------------------------------
-if(PL_WITH_JUCE)
-    juce_add_console_app(pl_state_host_test PRODUCT_NAME "pl_state_host_test")
-
-    target_sources(pl_state_host_test
-    PRIVATE
-        state_host_test.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/../src/PluginProcessor.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/../src/gui/PluginEditor.cpp
-        # Der Editor haelt einen SpectrumAnalyzer (WP-75 Etappe 1); ohne diese
-        # Quelle linkt das Target nicht.
-        ${CMAKE_CURRENT_SOURCE_DIR}/../src/gui/SpectrumAnalyzer.cpp
-    )
-
-    target_include_directories(pl_state_host_test
-    PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/../src
-        ${CMAKE_CURRENT_SOURCE_DIR}/../src/gui
-        ${CMAKE_CURRENT_SOURCE_DIR}/../src/core
-        ${PL_BUILDINFO_DIR}   # WP-45: generierter pl_buildinfo.h fuer den Editor
-    )
-
-    # JucePlugin_* wird sonst von juce_add_plugin erzeugt; hier manuell, weil
-    # PluginProcessor/Editor diese Makros direkt verwenden.
-    target_compile_definitions(pl_state_host_test
-    PRIVATE
-        JUCE_WEB_BROWSER=0
-        JUCE_USE_CURL=0
-        JucePlugin_Name="PitchLab"
-        JucePlugin_VersionString="0.12.0"
-        JucePlugin_VersionCode=0x000C00
-        PL_STATE_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
-    )
-
-    target_link_libraries(pl_state_host_test
-    PRIVATE
-        pl_core
-        juce::juce_audio_processors
-        juce::juce_audio_utils
-        juce::juce_recommended_config_flags
-    )
-
-    juce_generate_juce_header(pl_state_host_test)
-
-    add_test(NAME state_host COMMAND pl_state_host_test)
-    set_tests_properties(state_host PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
-else()
-    pl_add_skipped_test(state_host
-        "PL_WITH_JUCE=OFF (JUCE-gebundener Adapter-Test)")
-endif()
 
 # ---------------------------------------------------------------------------
 # WP-32c: Race-Nachweis. Treibt pl_instance mit einem echten Audio-Thread
@@ -1550,12 +1438,12 @@ endif()
 #          brauchen: ab_null und latency_matrix. Sie tragen beide Labels, damit
 #          ein Lauf mit Referenzquellen sie unter "core" mit prueft.
 #
-#   ctest -L core  laeuft immer (auch mit PL_WITH_JUCE=OFF, ohne Referenzquellen).
+#   ctest -L core  laeuft immer (auch mit PL_WITH_DPF=OFF, ohne Referenzquellen).
 #   ctest -L ref   sinnvoll nur, wenn die Referenzquellen vorhanden sind
 #                  (PL_BUILD_AB_NULL_TEST=ON und SAF/SPARTA vorhanden).
 #
 # Die Zuordnung ist dynamisch (ueber die tatsaechlich registrierten Tests),
-# damit PL_WITH_JUCE, PL_PYTHON3 und PL_ENABLE_ENGINE_STABILITY_TEST keine
+# damit PL_WITH_DPF, PL_PYTHON3 und PL_ENABLE_ENGINE_STABILITY_TEST keine
 # Label-Waisen hinterlassen. engine_stability erhaelt bei Aktivierung "core".
 # ---------------------------------------------------------------------------
 get_property(PL_CTEST_TESTS DIRECTORY PROPERTY TESTS)

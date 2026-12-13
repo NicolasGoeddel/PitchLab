@@ -30,8 +30,8 @@
 # unter build-dg/datasets (durch build*/ in .gitignore unversioniert) und nicht
 # neben oder ausserhalb des Repos. PITCHLAB_DATASETS bleibt ueberschreibbar.
 #
-# Fehlt der Extractor, baut dieses Skript ihn einmalig ohne JUCE
-# (CMake-Option PL_WITH_JUCE=OFF) in build-dsgen/ und nutzt ihn danach.
+# Fehlt der Extractor, baut dieses Skript ihn einmalig ohne DPF/Host
+# (CMake-Option PL_WITH_DPF=OFF) in build-dsgen/ und nutzt ihn danach.
 #
 # Erzeugte Dateien im Arbeitsverzeichnis:
 #   VocalSet_48000/   VocalSet_96000/   (resampelte Baeume, gleiche Struktur)
@@ -61,7 +61,7 @@ UMGEBUNGSVARIABLEN:
                      liegt im Repo-Baum und ist per build*/ unversioniert)
   PL_DATASET_GEN     Pfad zum Extractor pl_dataset_gen (Default: Auto-Suche in
                      build-dsgen/, build-core/, build/; fehlt er, wird er
-                     einmalig ohne JUCE in build-dsgen/ gebaut)
+                     einmalig ohne DPF/Host in build-dsgen/ gebaut)
   JOBS               Parallele Worker (Default: Kerne-1)
 
 VORAUSSETZUNGEN:
@@ -136,9 +136,9 @@ if [ -z "$TOOL" ] || [ ! -x "$TOOL" ]; then
         exit 1
     fi
     DSGEN_BUILD="$REPO_ROOT/build-dsgen"
-    echo ">> Extractor fehlt -> baue pl_dataset_gen ohne JUCE in $DSGEN_BUILD"
+    echo ">> Extractor fehlt -> baue pl_dataset_gen ohne DPF/Host in $DSGEN_BUILD"
     cmake -S "$REPO_ROOT" -B "$DSGEN_BUILD" \
-          -DCMAKE_BUILD_TYPE=Release -DPL_WITH_JUCE=OFF \
+          -DCMAKE_BUILD_TYPE=Release -DPL_WITH_DPF=OFF \
           -DPL_BUILD_DATASET_GEN=ON
     cmake --build "$DSGEN_BUILD" --parallel
     TOOL="$DSGEN_BUILD/pl_dataset_gen"

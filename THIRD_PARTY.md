@@ -1,15 +1,17 @@
 # Third-Party-Komponenten
 
-Dieses Projekt steht insgesamt unter **AGPLv3** (siehe [`LICENSE`](LICENSE)). Die
-folgenden Komponenten werden verwendet oder als Quellcode übernommen. Die
-jeweiligen Copyright- und Lizenzhinweise in den Quelldateien bleiben
-unverändert.
+Dieses Projekt steht insgesamt unter **AGPLv3** (siehe [`LICENSE`](LICENSE)); die
+verwendeten Fremdkomponenten (ISC, MIT, BSD-3-Clause, WOL) sind mit dieser Lizenz
+kompatibel. Die folgenden Komponenten werden verwendet oder als Quellcode
+übernommen. Die jeweiligen Copyright- und Lizenzhinweise in den Quelldateien
+bleiben unverändert.
 
 ## 1. Verwendete Komponenten (Lizenzübersicht)
 
 | Komponente | Lizenz | Copyright-Inhaber | Quelle | Was übernommen / verwendet |
 |---|---|---|---|---|
-| JUCE 8.0.12 | **AGPLv3 oder kommerziell** | Raw Material Software Limited / JUCE | `third_party/JUCE` (git-Submodul, gepinnt auf 8.0.12), `LICENSE.md` | GUI, Plugin-Wrapper, Audio-Busse, Parameter. JUCE 8 bietet **kein** GPLv3-Angebot; daher ist das Gesamtprojekt AGPLv3. |
+| DISTRHO Plugin Framework (DPF) | **ISC** | DISTRHO / falkTX | `third_party/DPF` (git-Submodul, Zweig `main`) | Host-Adapter für CLAP, LV2, VST3 und Standalone (`hosts/dpf`) inklusive Plugin-Beschreibung, Parametern, State und OpenGL-Fenster. Ersetzt den früheren JUCE-Wrapper vollständig. |
+| Dear ImGui | **MIT** | Omar Cornut und Mitwirkende | `third_party/imgui` (git-Submodul) | Sofortmodus-GUI der DPF-Bedienoberfläche (`hosts/dpf`). Wird nur im Host-Adapter gebaut, nie im C11-Kern. |
 | Spatial Audio Framework (`saf_utility_pitch`) Original | **ISC** | Leo McCormack | `third_party/Spatial_Audio_Framework` (git-Submodul), `framework/modules/saf_utilities/saf_utility_pitch.c` | Vorlage für die Pitch-Shift-Engine. Die im Projekt verwendete Fassung ist die gehärtete SPARTA-Kopie. SAF wird nur als Test-Referenz-Backend gebaut. |
 | Bernsee / SMB Pitch-Shifting-Vorlage | **WOL** (Wide Open License) | Stephan M. Bernsee (1999–2015) | http://blogs.zynaptiq.com/bernsee/pitch-shifting-using-the-ft/ | Algorithmische Vorlage (`sparta_pitch_shift.c`). Der vollständige WOL-Block inkl. Zynaptiq-Link steht unverändert im Dateikopf. WOL verlangt Copyright *und* Lizenz in allen Quellkopien. |
 | KissFFT | **BSD-3-Clause** | Mark Borgerding, KissFFT contributors | Kopiert aus `../SDKs/Spatial_Audio_Framework/framework/resources/kissFFT/` nach `third_party/kissfft/` (inkl. `COPYING.txt`) | FFT-Backend. Seit P2 **vendored** (`kiss_fft.c/.h`, `kiss_fftr.c/.h`, `_kiss_fft_guts.h`, `COPYING.txt`) und über den lokalen Adapter `src/dsp/pl_fft.c` eingebunden. Kein SAF-Link mehr. |
@@ -64,10 +66,10 @@ kompatibel (MIT ist permissiv), es ändert sich nichts an der Weitergabe.
   Vendorkopie unter `third_party/sparta_pitch_shifter/`, damit der Test-Build
   ohne externes SPARTA-Checkout konfigurierbar ist.
 
-## 4. JUCE-AGPL-Hinweis
+## 4. Weitergabe von Binaries
 
-JUCE 8.0.12 wird ausschließlich unter **AGPLv3 oder kommerziell** angeboten
-(siehe `third_party/JUCE/LICENSE.md`). Das Gesamtprojekt ist daher AGPLv3
-(vollständiger Text in [`LICENSE`](LICENSE)). Bei Weitergabe von Binaries muss
-der vollständige Corresponding Source verfügbar gemacht werden. Die
-AGPLv3-Referenz ist im README und in `docs/RELEASE.md` dokumentiert.
+Das Gesamtprojekt steht unter **AGPLv3** (vollständiger Text in
+[`LICENSE`](LICENSE)). Bei Weitergabe von Binaries muss der vollständige
+Corresponding Source verfügbar gemacht werden. Die Lizenzangabe ist im README
+und in `docs/RELEASE.md` dokumentiert; die Plugin-Metadaten (LV2/VST3/CLAP)
+nennen `AGPL-3.0-or-later`.

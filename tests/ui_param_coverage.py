@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""PitchLab - Parameterabgleich (Deskriptor vs. Doku vs. Editor).
+"""PitchLab - Parameterabgleich (Deskriptor vs. Doku vs. DPF-UI).
 
 Quelle der Parameter-Wahrheit ist seit WP-20 der Deskriptor in
-``src/core/pl_params.c`` (statische Tabelle ``kParams``); ``createParameterLayout()``
-erzeugt das JUCE-Layout daraus. Geprueft wird fuer jeden Deskriptor-Eintrag:
+``src/core/pl_params.c`` (statische Tabelle ``kParams``). Die DPF-UI unter
+``hosts/dpf`` zeichnet ihre Regler direkt aus diesem Deskriptor. Geprueft wird
+fuer jeden Deskriptor-Eintrag:
 
 * Bereich, Schrittweite und Default gegen die maschinenlesbare Tabelle in
   ``docs/PARAMETERS.md`` (Abschnitt "Parameter-Referenz"),
-* Automatisierbarkeit (``withAutomatable(false)`` im Code) gegen die Doku,
-* Choice-Reihenfolge im Code gegen die Editor-Strings und die Doku,
+* Automatisierbarkeit im Code gegen die Doku,
+* Choice-Reihenfolge im Code gegen die Doku (die DPF-Widgets lesen die Liste
+  zur Laufzeit aus dem Deskriptor, sind also per Konstruktion kanonisch),
 * Vollstaendigkeit in beide Richtungen (Code ohne Doku, Doku ohne Code),
-* sowie die Bindung an ein UI-Control im Editor (bisherige U1-Pruefung).
+* sowie die Bindung an ein UI-Control in der DPF-UI (U1-Pruefung).
 
 Exit-Code 0 nur ohne Befund. Jeder nicht automatisch pruefbare Punkt wird als
 eigener Befund "nicht pruefbar" mit Grund gemeldet (kein stilles Ueberspringen).
@@ -22,11 +24,24 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, ".."))
-SRC = os.path.join(ROOT, "src")
 
-PARAMS_C = os.path.join(SRC, "core", "pl_params.c")
-EDITOR = os.path.join(SRC, "gui", "PluginEditor.cpp")
+PARAMS_C = os.path.join(ROOT, "src", "core", "pl_params.c")
+PARAMS_H = os.path.join(ROOT, "src", "core", "pl_params.h")
 DOCS = os.path.join(ROOT, "docs", "PARAMETERS.md")
+
+# Die DPF-UI ist seit WP-106 in fokussierte Renderdateien geteilt. Nur diese
+# sechs Dateien enthalten aktive Control-Bindungen; Help- und Preset-Dateien
+# werden bewusst nicht gescannt.
+DPF_UI_DIR = os.path.join(ROOT, "hosts", "dpf")
+DPF_UI_FILES = [
+    os.path.join(DPF_UI_DIR, "PitchLabDpfUIControls.cpp"),
+    os.path.join(DPF_UI_DIR, "PitchLabDpfUIChrome.cpp"),
+    os.path.join(DPF_UI_DIR, "PitchLabDpfUIDeckCore.cpp"),
+    os.path.join(DPF_UI_DIR, "PitchLabDpfUIDeckHarmony.cpp"),
+    os.path.join(DPF_UI_DIR, "PitchLabDpfUIDeckHumanize.cpp"),
+    os.path.join(DPF_UI_DIR, "PitchLabDpfUIDeckDetection.cpp"),
+]
+DPF_CONTROL_SOURCE = os.path.join(DPF_UI_DIR, "PitchLabDpfUIControls.cpp")
 
 # Marker des generierten Abschnitts in docs/PARAMETERS.md. Der Abschnitt wird
 # von scripts/gen_parameters_doc.py erzeugt (WP-21); diese Marker sind auch
@@ -181,13 +196,30 @@ def _iter_struct_entries(body):
     return entries
 
 
+def _iter_designated_entries(body):
+    """Liefert ``(Enum-Symbol, Rumpf)`` je ``[PL_PARAM_X] = { ... }``.
+
+    Der Designator steht in ``kParams`` VOR der Initialisierungsliste; nur so
+    laesst sich das Enum-Symbol eindeutig einem Tabelleneintrag zuordnen.
+    """
+    body = _strip_comments(body)
+    out = []
+    for m in re.finditer(r"\[\s*(PL_PARAM_\w+)\s*\]\s*=\s*\{", body):
+        open_idx = m.end() - 1
+        end = find_matching(body, open_idx, "{", "}")
+        if end < 0:
+            break
+        out.append((m.group(1), body[open_idx + 1:end]))
+    return out
+
+
 def parse_code_params(text, choice_arrays):
     """Liest die kanonische Deskriptor-Tabelle ``kParams`` aus pl_params.c."""
     body = _extract_array_body(text, "kParams")
     params = []
     if body is None:
         return params
-    for entry in _iter_struct_entries(body):
+    for enum_sym, entry in _iter_designated_entries(body):
         fields = split_top_level(entry)
         if len(fields) < 10:
             continue
@@ -199,6 +231,7 @@ def parse_code_params(text, choice_arrays):
         auto_raw = fields[7].strip()
         param = {
             "id": pid,
+            "enum": enum_sym,
             "type": type_short,
             "automatable": auto_raw not in ("0", "false", "PL_FALSE"),
             "min": _parse_number(fields[3]),
@@ -223,34 +256,219 @@ def parse_code_params(text, choice_arrays):
     return params
 
 
-def parse_editor(text):
-    """Liefert (Bindungen id->control, Item-Listen control->[...],
-    Deskriptor-Listen control->parameter-id).
+# ---------------------------------------------------------------------------
+# DPF-UI-Scan (WP-107). Quelle sind die Renderdateien unter hosts/dpf.
+# ---------------------------------------------------------------------------
 
-    ``descriptor_items`` erfasst Controls, deren Eintraege direkt aus dem
-    Deskriptor stammen (``addItemList(descriptorChoiceItems("id"), 1)``, WP-21).
-    Deren Choice-Reihenfolge ist per Konstruktion identisch zur Code-Wahrheit.
+# Muster A: direkter Drawer-Aufruf mit PL_PARAM_-Symbol (66 Parameter).
+DPF_PATTERN_A = [
+    ("drawParamControl",
+     re.compile(r"drawParamControl\s*\(\s*(PL_PARAM_\w+)")),
+    ("drawLabeledSlider",
+     re.compile(r"drawLabeledSlider\s*\([^;]*?,\s*(PL_PARAM_\w+)", re.S)),
+    ("drawLabeledSegmented",
+     re.compile(r"drawLabeledSegmented\s*\([^;]*?,\s*(PL_PARAM_\w+)", re.S)),
+    ("drawLabeledCombo",
+     re.compile(r"drawLabeledCombo\s*\([^;]*?,\s*(PL_PARAM_\w+)", re.S)),
+]
+
+# Muster B: statische Parameter-ID-Tabellen (z. B. kSlotParams[]), die in
+# einem Control-Aufruf verwendet werden.
+DPF_TABLE_DEF = re.compile(
+    r"static\s+const\s+int\s+(\w+)\s*\[[^\]]*\]\s*=\s*\{([^}]*)\}", re.S)
+
+# Muster C: indizierte Schleifen ueber zusammenhaengende Enum-Eintraege
+# (z. B. PL_PARAM_STACK_SLOT_1 + i).
+DPF_INDEX_LOOP = re.compile(r"\b(PL_PARAM_[A-Z0-9_]+?)_1\s*\+")
+
+# Aufruf, der eine Parameter-ID-Tabelle tatsaechlich an ein Control bindet.
+DPF_CONTROL_CALL = re.compile(
+    r"(?:setParamValue|pl_params_at|ImGui::\w+)\s*\([^;]*\b")
+
+# Symbole, die wie Parameter aussehen, aber Typen/Zaehler des Deskriptors sind.
+NON_PARAM_SYMBOLS = {
+    "PL_PARAM_FLOAT", "PL_PARAM_INT", "PL_PARAM_CHOICE", "PL_PARAM_BOOL",
+    "PL_PARAM_COUNT",
+}
+
+# Kompakte Choice-Beschriftungen in der DPF-UI: Array -> Parameter-Symbol.
+COMPACT_LABEL_PARAM = {
+    "qbFormant": "PL_PARAM_FORMANT_MODE",
+}
+
+CHAR_LABEL_ARRAY = re.compile(
+    r"static\s+const\s+char\s*\*\s*const\s+(\w+)\s*\[\s*(\d*)\s*\]\s*=\s*"
+    r"\{([^}]*)\}", re.S)
+
+
+def parse_stack_slot_count(header_text):
+    """Liest PL_STACK_MAX_SLOTS aus pl_params.h (Fallback: None)."""
+    m = re.search(r"#define\s+PL_STACK_MAX_SLOTS\s*\(\s*(\d+)\s*\)",
+                  header_text)
+    return int(m.group(1)) if m else None
+
+
+def parse_dpf_bindings(texts, enum_to_id, slot_count, findings):
+    """Liefert ``{id: (widget, datei)}`` der DPF-UI-Control-Bindungen.
+
+    Erkannt werden die drei realen Bindungsmuster der DPF-UI:
+      A) direkte Drawer-Aufrufe mit ``PL_PARAM_*``-Symbol,
+      B) statische Parameter-ID-Tabellen in einem Control-Aufruf,
+      C) indizierte Schleifen ``PL_PARAM_<PREFIX>_1 + i``.
+    Jedes gefundene Symbol wird ueber ``enum_to_id`` auf die kanonische
+    String-ID zurueckgefuehrt; unbekannte Symbole werden als Befund gemeldet.
     """
+    found = []
+
+    for path, text in texts.items():
+        fname = os.path.basename(path)
+
+        for widget, pat in DPF_PATTERN_A:
+            for sym in pat.findall(text):
+                found.append((sym, widget, fname))
+
+        for m in DPF_TABLE_DEF.finditer(text):
+            name, body = m.group(1), m.group(2)
+            syms = re.findall(r"PL_PARAM_\w+", body)
+            if not syms:
+                continue
+            tokens = [tok.strip() for tok in body.split(",") if tok.strip()]
+            if not all(tok.startswith("PL_PARAM_") for tok in tokens):
+                continue
+            rest = text[m.end():]
+            if not DPF_CONTROL_CALL.search(rest):
+                continue
+            if not re.search(
+                    r"(?:setParamValue|pl_params_at|ImGui::\w+)\s*\([^;]*\b%s\b"
+                    % re.escape(name), rest):
+                continue
+            for sym in syms:
+                found.append((sym, "table:" + name, fname))
+
+        for m in DPF_INDEX_LOOP.finditer(text):
+            prefix = m.group(1)
+            if slot_count is None:
+                findings.append(
+                    "%s: indizierte Parameter-Schleife '%s_1 + ...' nicht "
+                    "pruefbar - PL_STACK_MAX_SLOTS in src/core/pl_params.h "
+                    "nicht gefunden" % (fname, prefix))
+                continue
+            missing = ["%s_%d" % (prefix, i + 1)
+                       for i in range(slot_count)
+                       if "%s_%d" % (prefix, i + 1) not in enum_to_id]
+            if missing:
+                findings.append(
+                    "%s: indizierte Parameter-Schleife '%s_1 + ...' deckt "
+                    "%d Eintraege ab, im Deskriptor fehlen: %s"
+                    % (fname, prefix, slot_count, ", ".join(missing)))
+                continue
+            for i in range(slot_count):
+                found.append(("%s_%d" % (prefix, i + 1),
+                              "index-loop:%s" % prefix, fname))
+
     bindings = {}
-    pat = re.compile(
-        r'std::make_unique<\s*(\w+)\s*>\s*\(\s*processorRef\.parameters\s*,'
-        r'\s*"([^"]+)"\s*,\s*(\w+)\s*\)')
-    for ctl_type, pid, ctl_var in pat.findall(text):
-        bindings[pid] = (ctl_type, ctl_var)
+    for sym, widget, fname in found:
+        if sym in NON_PARAM_SYMBOLS:
+            continue
+        pid = enum_to_id.get(sym)
+        if pid is None:
+            msg = ("DPF-UI: unbekanntes Parameter-Symbol '%s' (%s, %s)"
+                   % (sym, fname, widget))
+            if msg not in findings:
+                findings.append(msg)
+            continue
+        bindings.setdefault(pid, (widget, fname))
+    return bindings
 
-    items = {}
-    ipat = re.compile(
-        r"\b(\w+)\s*\.addItemList\s*\(\s*juce::StringArray\s*\{([^}]*)\}")
-    for ctl_var, body in ipat.findall(text):
-        items[ctl_var] = re.findall(r'"([^"]*)"', body)
 
-    descriptor_items = {}
-    dpat = re.compile(
-        r'\b(\w+)\s*\.addItemList\s*\(\s*descriptorChoiceItems\s*\(\s*'
-        r'"([^"]+)"\s*\)')
-    for ctl_var, pid in dpat.findall(text):
-        descriptor_items[ctl_var] = pid
-    return bindings, items, descriptor_items
+def check_descriptor_driven_choices(control_text, findings):
+    """Prueft, dass die DPF-Widgets ihre Choice-Liste aus dem Deskriptor lesen.
+
+    Nur dann ist die Choice-Reihenfolge der UI per Konstruktion identisch zur
+    Code-Wahrheit. Zusaetzlich werden kompakte Label-Arrays in ihrer Laenge
+    gegen die Deskriptor-Choices geprueft.
+    """
+    for func, needle in (
+            ("drawLabeledCombo", "d->choices"),
+            ("drawLabeledSegmented", "d->choices"),
+            ("drawParamControl", "drawLabeledSegmented"),
+            ("drawParamControl", "drawLabeledCombo"),
+            ("drawParamControl", "drawLabeledSlider")):
+        sig = "void PitchLabDpfUI::%s(" % func
+        start = control_text.find(sig)
+        if start < 0:
+            findings.append(
+                "DPF-UI: Pflicht-Widget '%s' in PitchLabDpfUIControls.cpp "
+                "nicht gefunden" % func)
+            continue
+        brace = control_text.find("{", start)
+        end = find_matching(control_text, brace, "{", "}")
+        if brace < 0 or end < 0:
+            findings.append(
+                "DPF-UI: Rumpf von '%s' nicht lesbar" % func)
+            continue
+        if needle not in control_text[brace:end]:
+            findings.append(
+                "DPF-UI: '%s' liest '%s' nicht - Choice-Reihenfolge waere "
+                "nicht deskriptor-kanonisch" % (func, needle))
+
+
+def check_compact_label_arrays(texts, choices_by_id, findings):
+    """Prueft kompakte Label-Arrays gegen die Laenge der Deskriptor-Choices."""
+    for path, text in texts.items():
+        fname = os.path.basename(path)
+        arrays = {}
+        for m in CHAR_LABEL_ARRAY.finditer(text):
+            name = m.group(1)
+            declared = m.group(2)
+            items = re.findall(r'"([^"]*)"', m.group(3))
+            arrays[name] = (int(declared) if declared else len(items),
+                            len(items))
+
+        # drawLabeledSegmented(label, index, color, width, items, count):
+        # Wird ein eigenes kompaktes Label-Array uebergeben, müssen dessen
+        # Laenge und der uebergebene count zur Deskriptor-Choice-Liste passen.
+        for m in re.finditer(
+                r"drawLabeledSegmented\s*\(([^;]*?)\)\s*;", text, re.S):
+            args = split_top_level(m.group(1))
+            if len(args) < 6:
+                continue
+            sym = args[1].strip()
+            arr = args[4].strip()
+            cnt_raw = args[5].strip()
+            if not re.match(r"^PL_PARAM_\w+$", sym) or arr not in arrays:
+                continue
+            choices = choices_by_id.get(sym)
+            if choices is None:
+                findings.append(
+                    "%s: kompaktes Label-Array fuer unbekannten Parameter %s"
+                    % (fname, sym))
+                continue
+            declared, items = arrays[arr]
+            cnt = _parse_number(cnt_raw)
+            if (declared != len(choices) or items != len(choices)
+                    or cnt is None or int(round(cnt)) != len(choices)):
+                findings.append(
+                    "%s: kompaktes Label-Array '%s' (%d deklariert / %d "
+                    "gefuellt, count=%s) passt nicht zu %s mit %d Choices"
+                    % (fname, arr, declared, items, cnt_raw, sym,
+                       len(choices)))
+
+        for name, (declared, items) in arrays.items():
+            sym = COMPACT_LABEL_PARAM.get(name)
+            if sym is None:
+                continue
+            choices = choices_by_id.get(sym)
+            if choices is None:
+                findings.append(
+                    "%s: kompaktes Label-Array '%s' verweist auf unbekannten "
+                    "Parameter %s" % (fname, name, sym))
+                continue
+            if declared != len(choices) or items != len(choices):
+                findings.append(
+                    "%s: kompaktes Label-Array '%s' hat %d deklarierte / %d "
+                    "gefuellte Eintraege, Deskriptor '%s' hat %d Choices"
+                    % (fname, name, declared, items, sym, len(choices)))
 
 
 def parse_doc_table(doc_text):
@@ -326,7 +544,10 @@ def _fmt_choices(items):
 def main():
     try:
         params_text = read(PARAMS_C)
-        ed_text = read(EDITOR)
+        params_h_text = read(PARAMS_H)
+        control_text = read(DPF_CONTROL_SOURCE)
+        ui_texts = {path: _strip_comments(read(path))
+                    for path in DPF_UI_FILES}
         doc_text = read(DOCS)
     except OSError as e:
         print("FEHLER: %s" % e)
@@ -334,13 +555,20 @@ def main():
 
     choice_arrays = parse_choice_arrays(params_text)
     code_params = parse_code_params(params_text, choice_arrays)
-    bindings, editor_items, descriptor_items = parse_editor(ed_text)
     doc_rows = parse_doc_table(doc_text)
 
     findings = []
 
+    enum_to_id = {p["enum"]: p["id"] for p in code_params}
+    choices_by_symbol = {p["enum"]: p["choices"] for p in code_params
+                         if p["type"] == "choice"}
+    slot_count = parse_stack_slot_count(params_h_text)
+    bindings = parse_dpf_bindings(ui_texts, enum_to_id, slot_count, findings)
+    check_descriptor_driven_choices(control_text, findings)
+    check_compact_label_arrays(ui_texts, choices_by_symbol, findings)
+
     if not code_params:
-        findings.append("Code: keine Parameter in createParameterLayout() gefunden")
+        findings.append("Code: keine Parameter in kParams gefunden")
 
     if doc_rows is None:
         findings.append(
@@ -490,43 +718,22 @@ def main():
                                p["choices"][idx] if idx < len(p["choices"]) else "<fehlt>",
                                doc_choices[idx] if idx < len(doc_choices) else "<fehlt>"))
 
-            # Choice-Reihenfolge: Code vs. Editor
-            binding = bindings.get(pid)
-            if binding is None:
+            # Choice-Reihenfolge: Code vs. DPF-UI
+            # Die DPF-Widgets holen die Liste zur Laufzeit aus dem Deskriptor
+            # (pl_params_at(index)->choices / d->nChoices); die Reihenfolge ist
+            # damit per Konstruktion identisch. Geprueft wird nur, dass ein
+            # Control gebunden ist (check_descriptor_driven_choices belegt,
+            # dass die Widgets wirklich aus d->choices lesen).
+            if pid not in bindings:
                 findings.append(
-                    "%s: Choice-Reihenfolge nicht pruefbar - kein UI-Control "
-                    "gebunden" % pid)
-            else:
-                ctl_var = binding[1]
-                if ctl_var in descriptor_items:
-                    # Die Liste stammt direkt aus dem Deskriptor (WP-21).
-                    if descriptor_items[ctl_var] != pid:
-                        findings.append(
-                            "%s: Editor-Liste fuer UI-Control '%s' stammt aus "
-                            "dem Deskriptor-Parameter '%s' statt '%s'"
-                            % (pid, ctl_var, descriptor_items[ctl_var], pid))
-                else:
-                    ed_choices = editor_items.get(ctl_var)
-                    if ed_choices is None:
-                        findings.append(
-                            "%s: Choice-Reihenfolge nicht pruefbar - fuer UI-Control "
-                            "'%s' keine statische addItemList-Reihenfolge gefunden "
-                            "(dynamisch aufgebaut?)" % (pid, ctl_var))
-                    else:
-                        idx = _first_diff(p["choices"], ed_choices)
-                        if idx >= 0:
-                            findings.append(
-                                "%s: Choice-Reihenfolge Code vs. Editor weicht am "
-                                "Index %d ab (Code='%s', Editor='%s')"
-                                % (pid, idx,
-                                   p["choices"][idx] if idx < len(p["choices"]) else "<fehlt>",
-                                   ed_choices[idx] if idx < len(ed_choices) else "<fehlt>"))
+                    "%s: Choice-Reihenfolge nicht pruefbar - kein DPF-UI-"
+                    "Control gebunden" % pid)
 
     # --- UI-Bindung (U1) --------------------------------------------------
     for p in code_params:
         if p["id"] not in bindings:
             findings.append(
-                "Parameter '%s': kein UI-Control im Editor gebunden"
+                "Parameter '%s': kein DPF-UI-Control gebunden"
                 % p["id"])
     for pid in bindings:
         if pid not in code_by_id:
@@ -534,7 +741,8 @@ def main():
                 "UI-Bindung '%s' ohne zugehoerigen Code-Parameter" % pid)
 
     # --- Ausgabe ----------------------------------------------------------
-    print("PitchLab Parameterabgleich (Code <-> docs/PARAMETERS.md <-> Editor)")
+    print("PitchLab Parameterabgleich "
+          "(Code <-> docs/PARAMETERS.md <-> DPF-UI)")
     print("Code-Parameter      : %d" % len(code_params))
     print("Doku-Eintraege      : %d" % len(doc_rows))
     print("UI-Bindungen        : %d" % len(bindings))

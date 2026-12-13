@@ -1,8 +1,8 @@
 # AGENTS.md — PitchLab
 
 ## Projekt
-JUCE- und (geplant) DPF-basiertes Echtzeit-Pitch-Shift-Plugin.
-Kern-DSP ist reines C11 ohne Host-Abhängigkeit.
+DPF-basiertes Echtzeit-Pitch-Shift-Plugin (CLAP/LV2/VST3/Standalone) mit
+Dear-ImGui-Oberfläche. Kern-DSP ist reines C11 ohne Host-Abhängigkeit.
 
 ## Auftragsklärung (verbindlich)
 - Auf eine **Frage** wird nur geantwortet. Keine Umsetzung, kein Sub-Task, kein Tool-Aufruf, der Dateien ändert.
@@ -76,20 +76,36 @@ Kern-DSP ist reines C11 ohne Host-Abhängigkeit.
   Zusammenfassung, die der Orchestrator weiterreicht.
 
 ## Build
-Voraussetzung: CMake >= 3.22, C/C++17-Compiler, JUCE-Quellen. JUCE liegt als
-git-Submodul unter `third_party/JUCE` (gepinnt auf 8.0.12) und wird mit
-`git submodule update --init --recursive` geholt; ein abweichender Pfad ist
-über `-DJUCE_PATH=...` möglich.
+Voraussetzung: CMake >= 3.22, C/C++17-Compiler sowie die Submodule `DPF` und
+`Dear ImGui` unter `third_party/DPF` und `third_party/imgui`. Beide werden mit
+`git submodule update --init --recursive` geholt; abweichende Pfade sind über
+`-DDPF_PATH=...` / `-DIMGUI_PATH=...` möglich.
 
 - Release:        make
+                  (DPF Release-Build nach `build-dpf/`; erzeugt die vier
+                   Artefakte CLAP, LV2, VST3 und Standalone)
 - Debug:          make debug
+                  (eigenes Verzeichnis `build-dpf-debug`)
 - Tests:          make test
-                  (setzt `-DPL_BUILD_TESTS=ON`, Build-Verzeichnis `build-test`, ruft `ctest`)
+                  (setzt `-DPL_BUILD_TESTS=ON`, Build-Verzeichnis `build-core`,
+                   ruft `ctest -L core`; enthält die DPF-Tests, weil `PL_WITH_DPF`
+                   Default `ON` ist)
+                  NN=0 schaltet das neuronale Formant-Mapping ab
+                  (`make NN=0`, `make test NN=0`); Default ist `NN=1`.
                   `engine_stability` ist NICHT enthalten (Label `slow`, Target hinter
                   `PL_ENABLE_ENGINE_STABILITY_TEST` Default `OFF`); der Langlauf läuft
                   ausschließlich einmal am Ende von `scripts/ci.sh` (Schritt 4).
+- DPF-Tests:      make test-dpf
+                  (`dpf_adapter`, `dpf_presets`, `dpf_viz` unter ASan/UBSan)
+- Install:        make install / make uninstall
+                  (CLAP/VST3/LV2/Standalone nach `$(DESTDIR)$(INSTALL_*)`)
 - Direkt:         cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
                   cmake --build build --parallel
+                  (`PL_WITH_DPF` ist Default `ON`; ergibt dasselbe Plugin-Ziel)
+- Core ohne Host (WP-10): cmake -S . -B build-core -DPL_WITH_DPF=OFF -DPL_BUILD_TESTS=ON
+                  cmake --build build-core --parallel
+                  (Bei `OFF` entfallen `hosts/dpf`, OpenGL und Dear ImGui;
+                   `pl_core` und die C-Tests bauen ohne Host-Abhängigkeit.)
 - Tests direkt:   cmake -S . -B build-test -DCMAKE_BUILD_TYPE=Release -DPL_BUILD_TESTS=ON
                   cmake --build build-test --parallel
                   ctest --test-dir build-test --output-on-failure
@@ -99,38 +115,38 @@ git-Submodul unter `third_party/JUCE` (gepinnt auf 8.0.12) und wird mit
                   TSan:       `-DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -g -O1"`
                               `-DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"`
                   (jeweils zusätzlich `-DPL_BUILD_TESTS=ON`, Debug-Build)
-- Core ohne Host (WP-10): cmake -S . -B build-core -DPL_WITH_JUCE=OFF
-                  cmake --build build-core --parallel
-                  (Default `PL_WITH_JUCE=ON`. Bei `OFF` entfallen
-                   `add_subdirectory(JUCE)`, Plugin/Editor/`vst3_param_probe`;
-                   `pl_core` und die C-Tests bauen ohne JUCE-Quellen.)
 - Testgruppen (WP-11): ctest --test-dir build-test -L core   (alle Tests ohne
                   Referenzquellen; laeuft immer), -L ref       (ab_null und
                   latency_matrix; nur mit SAF/`pl_dsp_ref` sinnvoll).
 - CI (WP-11/WP-34): ./scripts/ci.sh [--fast] [--no-sanitizers] [--jobs N]
                   (build-ci-core/-test/-asan/-tsan/-slow; Banner + Dauer je Schritt,
                    Exitcode 1 mit Schrittname bei Fehlschlag)
+                  Schritt 1/3/4 bauen den reinen Kern (`-DPL_WITH_DPF=OFF`),
+                  Schritt 2 den vollen DPF-Adapter (`-DPL_WITH_DPF=ON`).
                   Schritt 4 (build-ci-slow) baut NUR `pl_engine_stability_test`
-                  (`-DPL_ENABLE_ENGINE_STABILITY_TEST=ON`, ohne JUCE) und ruft
+                  (`-DPL_ENABLE_ENGINE_STABILITY_TEST=ON`, ohne DPF) und ruft
                   `ctest -R engine_stability`; `--fast` überspringt ihn.
                   Die dokumentierte T2-Einschränkung (14–16 kHz, 1,2554 dB) gilt
                   als akzeptiert; jede ANDERE Abweichung lässt den Schritt scheitern.
 
 ### Optionen (WP-10)
-- `PL_WITH_JUCE` (Default `ON`): schaltet `add_subdirectory(JUCE)` und alle
-  JUCE-Targets (Plugin, Editor, `vst3_param_probe`). Bei `OFF` bauen nur
-  `pl_core`/`pl_dsp`/`pl_analysis`/`pl_midi` und die C-Tests.
-- `PL_FORMATS` (Default `VST3;LV2;Standalone`): speist `FORMATS` von
-  `juce_add_plugin`. Leere Liste ⇒ kein Plugin-Target, der Kern baut weiter.
-  Der LV2-Patchschritt (`scripts/patch_lv2_units.py`) läuft nur bei `LV2`
-  in den Formaten.
+- `PL_WITH_DPF` (Default `ON`): schaltet den DPF-Adapter (`hosts/dpf`,
+  CLAP/LV2/VST3/Standalone + Dear ImGui). Bei `OFF` bauen nur
+  `pl_core`/`pl_dsp`/`pl_analysis`/`pl_midi` und die C-Tests — ohne
+  DPF/OpenGL/ImGui.
+- `PL_DPF_FORMATS` (Default `clap;lv2;vst3;jack`): speist `TARGETS` von
+  `dpf_add_plugin`; `jack` ist der Standalone-Build.
+- `DPF_PATH` / `IMGUI_PATH` (Default `third_party/DPF` / `third_party/imgui`):
+  abweichende Submodul-Pfade.
+- `PL_ENABLE_FORMANT_NN` (Default `OFF`): schaltet das neuronale
+  Formant-Mapping im LPC-Pfad; `make`/`make test` setzen es über `NN` (Default `1`).
 - `PL_BUILD_AB_NULL_TEST` (Default `ON`): gated die Referenz-Builds
   (SAF-Vendorkopie, `pl_dsp_ref`). Bei `OFF` bauen `ab_null` und
   `latency_matrix` nicht und skippen in `ctest` sichtbar (Exitcode 0).
-- `PL_WITH_DPF` (Default `OFF`): schaltet den DPF-Adapter (`hosts/dpf`, CLAP/LV2/VST3/Standalone + Dear ImGui) ein; baut auch mit `PL_WITH_JUCE=OFF` (`make dpf`, `make test-dpf`, `make install-dpf`).
 
-Hinweis: `make`/`make debug` benötigen die drei Plugin-Artefakte
-(VST3/LV2/Standalone) und prüfen deren Vorhandensein.
+Hinweis: `make`/`make debug` benötigen die vier Plugin-Artefakte
+(CLAP/LV2/VST3/Standalone) unter `build-dpf/bin/` und prüfen deren
+Vorhandensein.
 
 ## Temporäre Arbeitsdateien
 - Messprogramme, Prototypen, Einmal-Skripte, Zwischenergebnisse und kompilierte
@@ -142,9 +158,9 @@ Hinweis: `make`/`make debug` benötigen die drei Plugin-Artefakte
 
 ## Schichtregeln
 - src/core, src/dsp, src/analysis, src/midi: NUR C11. Keine Includes aus
-  JUCE, DPF, Host-SDKs. Keine C++-Features, keine Exceptions, kein RTTI.
+  DPF, Dear ImGui, Host-SDKs. Keine C++-Features, keine Exceptions, kein RTTI.
 - Öffentliche Symbole mit Präfix `pl_`; neue Dateien `pl_<modul>.{c,h}`.
-- Host-spezifischer Code ausschließlich unter hosts/juce und hosts/dpf.
+- Host-spezifischer Code ausschließlich unter hosts/dpf.
 - Neue Parameter zuerst im Parameter-Deskriptor, dann UI und Doku daraus.
 
 ## Realtime-Regeln (Audio-Thread)
@@ -190,7 +206,7 @@ Hinweis: `make`/`make debug` benötigen die drei Plugin-Artefakte
 
 ## Verboten
 - Kein `add_subdirectory` im SPARTA-Root; ../SDKs nicht verändern.
-- Keine neuen JUCE-Abhängigkeiten in Core-Modulen.
+- Keine Host-/DPF-/ImGui-Abhängigkeiten in Core-Modulen.
 - Kein Threshold-Tuning, um Tests grün zu machen.
 - Keine Änderung der Parameter-IDs oder Choice-Indizes ohne Migration.
 - Keine Commits von build*/, Binaries oder Editor-Temp-Dateien.

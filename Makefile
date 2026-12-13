@@ -1,8 +1,7 @@
 # PitchLab - Komfort-Wrapper um CMake (KEIN Ersatz fuer das CMakeLists.txt).
 #
 # PitchLab wird ausschliesslich als DPF-Plugin (CLAP/LV2/VST3/Standalone) mit
-# C11-Kern gebaut. JUCE ist nicht mehr Teil des Builds (der komplette
-# JUCE-Ausbau inkl. Submodul folgt in WP-107).
+# C11-Kern gebaut.
 #
 # Ziele:
 #   make / make build   Release-Build nach $(DPF_BUILD_DIR) (Default build-dpf)
@@ -66,7 +65,7 @@ build: _check_dpf_submodules _check_build_dir
 	@echo ">> DPF Release-Build (BUILD_TYPE=$(BUILD_TYPE), NN=$(NN), DIR=$(DPF_BUILD_DIR))"
 	$(CMAKE) -S "$(CURDIR)" -B "$(DPF_BUILD_DIR)" \
 		-DCMAKE_BUILD_TYPE="$(BUILD_TYPE)" \
-		-DPL_WITH_JUCE=OFF -DPL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=$(NN) \
+		-DPL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=$(NN) \
 		-DDPF_PATH="$(DPF_PATH)" -DIMGUI_PATH="$(IMGUI_PATH)"
 	$(CMAKE) --build "$(DPF_BUILD_DIR)" --parallel
 	@$(MAKE) --no-print-directory _check_artefacts
@@ -83,7 +82,7 @@ test: _check_dpf_submodules _check_build_dir
 	@echo ">> DPF Test-Build + ctest -L core (DIR=$(CORE_TEST_DIR), NN=$(NN))"
 	$(CMAKE) -S "$(CURDIR)" -B "$(CORE_TEST_DIR)" \
 		-DCMAKE_BUILD_TYPE="$(BUILD_TYPE)" \
-		-DPL_WITH_JUCE=OFF -DPL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=$(NN) \
+		-DPL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=$(NN) \
 		-DPL_BUILD_TESTS=ON \
 		-DDPF_PATH="$(DPF_PATH)" -DIMGUI_PATH="$(IMGUI_PATH)"
 	$(CMAKE) --build "$(CORE_TEST_DIR)" --parallel
@@ -173,7 +172,7 @@ test-dpf: _check_dpf_submodules
 	@echo ">> DPF-Test-Build + ctest unter ASan/UBSan (DIR=$(DPF_TEST_DIR), NN=$(NN))"
 	$(CMAKE) -S "$(CURDIR)" -B "$(DPF_TEST_DIR)" \
 		-DCMAKE_BUILD_TYPE=Debug \
-		-DPL_WITH_JUCE=OFF -DPL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=$(NN) \
+		-DPL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=$(NN) \
 		-DPL_BUILD_TESTS=ON \
 		-DPL_RT_CHECK=OFF \
 		-DCMAKE_C_FLAGS="$(DPF_SAN_FLAGS)" \
@@ -205,7 +204,7 @@ distclean: clean
 # Hilfe
 # --------------------------------------------------------------------------
 help:
-	@echo "PitchLab Makefile - DPF-first (JUCE wird in WP-107 komplett entfernt):"
+	@echo "PitchLab Makefile - DPF-first (C11-Kern + DPF, ohne Fremd-Framework):"
 	@echo "  make / make build   DPF Release-Build (CLAP, LV2, VST3, Standalone) -> $(DPF_BUILD_DIR)/"
 	@echo "  make NN=0           wie build, aber ohne neuronales Formant-Mapping"
 	@echo "  make debug          Debug-Build -> build-dpf-debug/"

@@ -1,18 +1,19 @@
 # PitchLab
 
-Eigenständiges JUCE-Audio-Plugin, das die im SPARTA-Projekt entwickelte
-Pitch-Shift-Engine (FFT-Phasen-Vocoder, Bernsee/SMB-Vorlage) als schlankes
-1–2-Kanal-Plugin bereitstellt. Es ist der Regressions- und Ausgangspunkt für
-die spätere Standalone-Version.
+Eigenständiges Audio-Plugin (CLAP, LV2, VST3, Standalone), das die im
+SPARTA-Projekt entwickelte Pitch-Shift-Engine (FFT-Phasen-Vocoder,
+Bernsee/SMB-Vorlage) als schlankes 1–2-Kanal-Plugin bereitstellt. Es ist der
+Regressions- und Ausgangspunkt für die spätere Standalone-Version.
 
 ## Schichtung
 
 Der klangliche Kern ist host-neutral und in reinem C11 gehalten
 (`src/dsp`, `src/analysis`, `src/midi`, `src/core/pl_params.c` und
-`src/core/pl_instance.c`); er lässt sich ohne JUCE bauen und testen
-(`-DPL_WITH_JUCE=OFF`). JUCE ist ausschließlich **Adapter**: `PluginProcessor`
-übersetzt Host-Buffer, MIDI und Parameterblöcke an die `pl_instance`-API, und
-der Editor rendert die UI. Die gesamte Orchestrierung (Modus-Dispatch,
+`src/core/pl_instance.c`); er lässt sich ohne Host-Adapter bauen und testen
+(`-DPL_WITH_DPF=OFF`). Der DPF-Adapter unter `hosts/dpf` (DISTRHO Plugin
+Framework + Dear ImGui) ist ausschließlich **Übersetzer**: er reicht
+Host-Buffer, MIDI und Parameterblöcke an die `pl_instance`-API weiter und
+zeichnet die Oberfläche. Die gesamte Orchestrierung (Modus-Dispatch,
 Gate-Ziel, Dry/Wet-Verteilung, Latenz, Reconfiguration) liegt in
 `src/core/pl_instance.c`.
 
@@ -295,27 +296,24 @@ Dry/Wet phasenrichtig bleibt.
 4. **MIDI-Out ist bei Effekt-Plugins host-abhängig.** Carla/Reaper/Bitwig
    routen zuverlässig; Ardour teils eingeschränkt. Der MIDI-Out-Port muss im
    Patchbay **manuell** verbunden werden.
-5. **Kein CLAP, kein VST2** in v1 (Carla lädt VST3/LV2).
+5. **Kein VST2** (VST3, LV2, CLAP und Standalone werden angeboten).
 
 ## Formate
 
-**JUCE-Build (Standard):** `VST3`, `LV2` und `Standalone`.
-`COPY_PLUGIN_AFTER_BUILD` ist bewusst `FALSE`, damit Builds nicht ungefragt nach
-`~/.vst3` installieren; Carla und Tests laden direkt aus dem Build-Ordner.
-
-**DPF-Adapter (`make dpf`, Paket I):** `CLAP`, `LV2`, `VST3` und
-`Standalone` (JACK/native) aus demselben C11-Kern, **ohne JUCE**. Artefakte
+Ein Build, vier Formate: **CLAP**, **LV2**, **VST3** und **Standalone**
+(JACK/nativ) aus demselben C11-Kern, ohne Fremd-Framework. Die Artefakte
 liegen unter `build-dpf/bin/` (`PitchLab.clap`, `PitchLab.lv2`,
-`PitchLab.vst3`, `PitchLab`). CLAP gibt es nur in diesem Build.
+`PitchLab.vst3`, `PitchLab`). Die Formate sind über `PL_DPF_FORMATS`
+wählbar.
 
 ## Build
 
-Voraussetzung: CMake >= 3.22, ein C/C++17-Compiler sowie die JUCE-Quellen.
-JUCE liegt als git-Submodul unter `third_party/JUCE` (gepinnt auf 8.0.12),
-abrufbar mit `git submodule update --init --recursive`; ein abweichender Pfad
-ist über `-DJUCE_PATH=...` möglich. **Kein SAF, kein
-OpenBLAS und kein LAPACKE** — die FFT stammt aus der vendorten KissFFT-Kopie
-(`third_party/kissfft/`) über `src/dsp/pl_fft.c`.
+Voraussetzung: CMake >= 3.22, ein C/C++17-Compiler sowie die Submodule
+`third_party/DPF` und `third_party/imgui` (`git submodule update --init
+--recursive`); abweichende Pfade sind über `-DDPF_PATH=...` und
+`-DIMGUI_PATH=...` möglich. **Kein SAF, kein OpenBLAS und kein LAPACKE** —
+die FFT stammt aus der vendorten KissFFT-Kopie (`third_party/kissfft/`) über
+`src/dsp/pl_fft.c`.
 
 ### Komfort: Makefile
 
@@ -324,39 +322,37 @@ kein Ersatz dafür):
 
 ```sh
 cd pitchlab
-make                 # Release-Build (VST3, LV2, Standalone) -> build/
-make debug           # Debug-Build -> build-debug/
-make test            # Build mit PL_BUILD_TESTS=ON + ctest
-make dpf             # DPF-Adapter (CLAP/LV2/VST3/Standalone) ohne JUCE -> build-dpf/
-make test-dpf        # DPF-Adapter-Tests + C-Tests in build-dpf-test/
-make install         # nach $(DESTDIR)$PREFIX/{.vst3,.lv2,.local/bin}
-make install-dpf     # DPF-Artefakte nach $(DESTDIR)$PREFIX/{.clap,.vst3,.lv2,.local/bin}
-make uninstall        # entfernt genau diese Artefakte
-make clean           # baut build/, build-debug/, build-test/, build-dpf*/ ab
+make                 # Release-Build (CLAP, LV2, VST3, Standalone) -> build-dpf/
+make NN=0            # wie make, ohne neuronales Formant-Mapping
+make debug           # Debug-Build -> build-dpf-debug/
+make test            # Build mit PL_BUILD_TESTS=ON + ctest -L core (build-core/)
+make test-dpf        # dpf_adapter, dpf_presets, dpf_viz unter ASan/UBSan
+make install         # nach $(DESTDIR)$PREFIX/{.clap,.vst3,.lv2,.local/bin}
+make uninstall       # entfernt genau diese Artefakte
+make clean           # baut build-dpf*/ und build-core/ ab (build-dg/ bleibt)
 make help            # Übersicht
 ```
 
 `make install` berücksichtigt `HOME`/`PREFIX` sowie `DESTDIR` (z. B.
-`make install DESTDIR=$(mktemp -d)`), `JUCE_PATH`, `BUILD_TYPE` und
-`INSTALL_VST3`/`INSTALL_LV2`/`INSTALL_BIN` sind oben im Makefile
-konfigurierbar. **Der JUCE-Build erzeugt kein CLAP** (JUCE 8.0.12 kann es
-nicht); CLAP kommt ausschließlich aus `make dpf`.
+`make install DESTDIR=$(mktemp -d)`); `BUILD_TYPE`, `DPF_BUILD_DIR` und
+`INSTALL_CLAP`/`INSTALL_VST3`/`INSTALL_LV2`/`INSTALL_BIN` sind oben im Makefile
+konfigurierbar. Alle vier Formate kommen aus demselben DPF-Build; ein
+separates Framework ist nicht nötig.
 
-### DPF-Adapter (Paket I)
+### DPF-Adapter und Submodule
 
 DPF und Dear ImGui liegen als gepinnte git-Submodule unter
 `third_party/DPF` und `third_party/imgui`:
 
 ```sh
 git submodule update --init --recursive   # inkl. DPF->pugl
-make dpf
-make install-dpf        # optional; ersetzt ggf. vorhandene JUCE-VST3/LV2
+make
+make install          # optional
 ```
 
-Abweichende Pfade: `-DDPF_PATH=...` und `-DIMGUI_PATH=...` (analog
-`-DJUCE_PATH=...`). Der DPF-Build ist vollständig JUCE-frei
-(`-DPL_WITH_JUCE=OFF -DPL_WITH_DPF=ON`). `make test-dpf` baut und startet
-`dpf_adapter` (DPF1–DPF4) plus die Core-Tests.
+Abweichende Pfade: `-DDPF_PATH=...` und `-DIMGUI_PATH=...`.
+`make test-dpf` baut und startet `dpf_adapter`, `dpf_presets` und `dpf_viz`
+unter ASan/UBSan.
 
 Äquivalent ohne Makefile:
 
@@ -370,8 +366,8 @@ cmake --build build-test --parallel
 ctest --test-dir build-test --output-on-failure
 ```
 
-Die Artefakte liegen unter `build/pitchlab_artefacts/Release/`
-(`VST3/`, `LV2/`, `Standalone/`).
+Die Artefakte liegen unter `build-dpf/bin/` (`PitchLab.clap`,
+`PitchLab.lv2`, `PitchLab.vst3`, `PitchLab`).
 
 Zur Konfigurationszeit schreibt CMake automatisch eine Build-Info
 (`build*/generated/pl_buildinfo.h`, nicht eingecheckt) mit Version,
@@ -389,29 +385,28 @@ gelangt nicht in die Plugin-Artefakte.
 
 | Option | Default | Wirkung |
 |---|---|---|
-| `PL_WITH_JUCE` | `ON` | Schaltet `add_subdirectory(JUCE)` und alle JUCE-Targets (Plugin, Editor, `vst3_param_probe`). Bei `OFF` bauen nur der C-Kern (`pl_core`/`pl_dsp`/`pl_analysis`/`pl_midi`) und die C-Tests — ohne JUCE-Quellen. |
-| `PL_FORMATS` | `VST3;LV2;Standalone` | Speist `FORMATS` von `juce_add_plugin`. Leere Liste ⇒ kein Plugin-Target, der Kern baut weiter. Der LV2-Patchschritt läuft nur, wenn `LV2` enthalten ist. |
 | `PL_BUILD_AB_NULL_TEST` | `ON` | Gated die Referenz-Builds (SAF-Vendorkopie, `pl_dsp_ref`). Bei `OFF` bauen `ab_null`/`latency_matrix` nicht und skippen in `ctest` sichtbar (Exitcode 0). |
-| `PL_WITH_DPF` | `OFF` | Baut den DPF-Adapter unter `hosts/dpf` (CLAP/LV2/VST3/Standalone) und die Dear-ImGui-Shell, ohne JUCE. Benötigt die Submodule `third_party/DPF` und `third_party/imgui`. |
+| `PL_WITH_DPF` | `ON` | Baut den DPF-Adapter unter `hosts/dpf` (CLAP/LV2/VST3/Standalone) und die Dear-ImGui-Shell. Bei `OFF` bauen nur der C-Kern (`pl_core`/`pl_dsp`/`pl_analysis`/`pl_midi`) und die C-Tests — ohne DPF/OpenGL/ImGui. |
 | `PL_DPF_FORMATS` | `clap;lv2;vst3;jack` | `dpf_add_plugin(TARGETS ...)`. `jack` ist der Standalone-Build. |
 | `DPF_PATH` / `IMGUI_PATH` | `third_party/DPF`, `third_party/imgui` | Abweichende Submodul-Pfade. |
 
 ```sh
-# Kern ohne Host (keine JUCE-Quellen nötig)
-cmake -S . -B build-core -DPL_WITH_JUCE=OFF -DPL_BUILD_TESTS=ON
+# reiner C11-Kern ohne Host-Adapter (keine DPF-/ImGui-Quellen nötig)
+cmake -S . -B build-core -DPL_WITH_DPF=OFF -DPL_BUILD_TESTS=ON
 cmake --build build-core --parallel
 ctest --test-dir build-core --output-on-failure
 
-# nur VST3, ohne LV2-Patchschritt
-cmake -S . -B build-vst3 -DPL_FORMATS=VST3
+# nur CLAP und VST3
+cmake -S . -B build -DPL_DPF_FORMATS="clap;vst3"
 
 # ohne Referenzquellen (ab_null/latency_matrix skippen sichtbar)
-cmake -S . -B build-core -DPL_WITH_JUCE=OFF -DPL_BUILD_TESTS=ON -DPL_BUILD_AB_NULL_TEST=OFF
+cmake -S . -B build-core -DPL_WITH_DPF=OFF -DPL_BUILD_TESTS=ON -DPL_BUILD_AB_NULL_TEST=OFF
 ```
 
 Der Include-Grenzen-Check `core_include_hygiene` (ctest) prüft mechanisch, dass
-`src/dsp`, `src/analysis` und `src/midi` frei von JUCE-/DPF-/Host-SDK-Includes
-sind und nur aus `.c`/`.h` bestehen. Er läuft auch mit `PL_WITH_JUCE=OFF`.
+`src/core`, `src/dsp`, `src/analysis` und `src/midi` frei von Host-, DPF- und
+ImGui-Includes sind und nur aus `.c`/`.h` bestehen. Er läuft auch mit
+`PL_WITH_DPF=OFF`.
 
 ## Tests
 
@@ -458,7 +453,7 @@ Enthalten (alle an `ctest` angebunden):
 
 ### CI / Testgruppen
 
-Die ctest-Einträge tragen Labels (auch mit `PL_WITH_JUCE=OFF`):
+Die ctest-Einträge tragen Labels (auch mit `PL_WITH_DPF=OFF`):
 
 | Label | Inhalt | Aufruf |
 |---|---|---|
@@ -481,11 +476,12 @@ scripts/ci.sh --jobs 8        # parallele Build-Jobs
 scripts/ci.sh --help          # Optionen im Detail
 ```
 
-Schritt 1 baut `build-ci-core` (`PL_WITH_JUCE=OFF`), Schritt 2 `build-ci-test`
-(`PL_WITH_JUCE=ON`, zusätzlich `ctest -L ref` falls Referenzquellen vorhanden),
-Schritt 3 die core-only Sanitizer-Builds `build-ci-asan`/`build-ci-tsan`.
+Schritt 1 baut `build-ci-core` (`PL_WITH_DPF=OFF`), Schritt 2 `build-ci-test`
+(`PL_WITH_DPF=ON -DPL_ENABLE_FORMANT_NN=ON`, zusätzlich `ctest -L ref` falls
+Referenzquellen vorhanden), Schritt 3 die kernel-only Sanitizer-Builds
+`build-ci-asan`/`build-ci-tsan`.
 **Schritt 4** (`build-ci-slow`, `-DPL_ENABLE_ENGINE_STABILITY_TEST=ON`, ohne
-JUCE) baut **nur** `pl_engine_stability_test` und ruft `ctest -R engine_stability`
+DPF) baut **nur** `pl_engine_stability_test` und ruft `ctest -R engine_stability`
 — der einmalige, langsame Langlauf (T1–T7). Er läuft ausschließlich hier am
 Ende, nie in `make test`/`ctest -L core` (Label `slow`). Die dokumentierte
 T2-Einschränkung (14–16 kHz, 1,2554 dB) wird als akzeptiert gewertet; jede
@@ -529,10 +525,10 @@ Installation vorgenommen). Der Nutzer kann Level 10 selbst ausführen:
 
 ```sh
 pluginval --strictness-level 10 --validate \
-  pitchlab/build/pitchlab_artefacts/Release/VST3/PitchLab.vst3
+  pitchlab/build-dpf/bin/PitchLab.vst3
 
 pluginval --strictness-level 10 --validate \
-  pitchlab/build/pitchlab_artefacts/Release/LV2/PitchLab.lv2
+  pitchlab/build-dpf/bin/PitchLab.lv2
 ```
 
 Headless/CI: zusätzlich `--skip-gui-tests`. Details:
@@ -576,8 +572,9 @@ Das Plugin ist als autarker Ordner angelegt (eigene `CMakeLists.txt`, eigenes
   -b pitchlab-standalone` aus, legt das Remote an, pusht und beschreibt die
   Nacharbeiten. **Nicht selbst ausführen** im Rahmen der QA.
 - Bereits erledigt (vor dem Split):
-  - **JUCE als Git-Submodul** unter `third_party/JUCE`, gepinnt auf `8.0.12`;
-    `JUCE_PATH`-Default in [`CMakeLists.txt`](CMakeLists.txt:25) zeigt dorthin.
+  - **DPF und Dear ImGui als Git-Submodule** unter `third_party/DPF` und
+    `third_party/imgui` (Pfade über `-DDPF_PATH=...` / `-DIMGUI_PATH=...`
+    überschreibbar).
   - **SAF als Git-Submodul** unter `third_party/Spatial_Audio_Framework` (nur
     Test-Referenz für den A/B-Null-Test).
   - **SPARTA-Referenz-DSP** als byte-gleiche Vendorkopie unter
@@ -596,27 +593,23 @@ einer Stelle** geändert: `PL_PLUGIN_NAME` in
 
 | Stelle | Ort | Anmerkung |
 |---|---|---|
-| Produktname | `PRODUCT_NAME` / `PLUGIN_NAME` (aus `PL_PLUGIN_NAME`) | Artefaktnamen, Fenstertitel (`JucePlugin_Name`) |
-| Bundle-ID | `BUNDLE_ID org.zoo.pitchlab` | separat in [`CMakeLists.txt`](CMakeLists.txt:96) |
-| Plugin-Code (4 Zeichen) | `PLUGIN_CODE PitL` | separat, [`CMakeLists.txt`](CMakeLists.txt:105) |
-| Hersteller-Code | `PLUGIN_MANUFACTURER_CODE Plab` | separat, [`CMakeLists.txt`](CMakeLists.txt:104) |
-| LV2-URI | `LV2URI` | separat, [`CMakeLists.txt`](CMakeLists.txt:109) |
-| Fenstertitel | `JucePlugin_Name` | folgt automatisch aus dem Produktnamen |
+| Produktname | `PL_PLUGIN_NAME` in [`CMakeLists.txt`](CMakeLists.txt:22) | Artefaktnamen, Fenstertitel |
+| Plugin-Name/-Hersteller | `hosts/dpf/DistrhoPluginInfo.h` | `DISTRHO_PLUGIN_NAME`, `DISTRHO_PLUGIN_BRAND` |
+| Plugin-/Hersteller-ID | `hosts/dpf/DistrhoPluginInfo.h` | `DISTRHO_PLUGIN_URI`, `DISTRHO_PLUGIN_BRAND_ID`/`DISTRHO_PLUGIN_UNIQUE_ID` |
 | README | diese Datei | Titel, Beispiele |
 | CMake-Projektname | `project(pitchlab ...)` | optional |
 
-> Hinweis: Für einen sauberen Carla-Cache nach Umbenennung `PLUGIN_CODE` und
-> `LV2URI` ändern (eindeutige IDs), damit Carla das Plugin neu scannt.
+> Hinweis: Für einen sauberen Carla-Cache nach Umbenennung die Plugin-URI und
+> die Unique-ID in `hosts/dpf/DistrhoPluginInfo.h` ändern (eindeutige IDs),
+> damit Carla das Plugin neu scannt.
 
 ## Lizenz
 
-**AGPLv3** (vollständiger Text in [`LICENSE`](LICENSE)). Begründung: JUCE
-8.0.12 ist ausschließlich unter AGPLv3 oder kommerziell lizenziert (siehe
-`../SDKs/JUCE/LICENSE.md`). Die übrigen Komponenten (SPARTA GPLv3 (Repo),
-DSP-Engine/Codec ISC, SAF ISC, KissFFT BSD-3, Bernsee-Vorlage WOL, md_malloc
-MIT) sind mit AGPLv3 kompatibel. Details und Datei-Inventur:
-[`THIRD_PARTY.md`](THIRD_PARTY.md).
+**AGPLv3** (vollständiger Text in [`LICENSE`](LICENSE)). Die verwendeten
+Komponenten (SPARTA GPLv3 (Repo), DSP-Engine/Codec ISC, SAF ISC, KissFFT
+BSD-3, Bernsee-Vorlage WOL, md_malloc MIT, DPF ISC, Dear ImGui MIT) sind mit
+AGPLv3 kompatibel. Details und Datei-Inventur: [`THIRD_PARTY.md`](THIRD_PARTY.md).
 
-Da JUCE unter AGPLv3 steht, muss bei Weitergabe von Binaries der vollständige
-Corresponding Source verfügbar gemacht werden. Die Version wird in der
-UI-Versionszeile (`Ver <JucePlugin_VersionString>`) angezeigt.
+Bei Weitergabe von Binaries muss der vollständige Corresponding Source
+verfügbar gemacht werden. Die Version wird in der UI-Versionszeile
+(`Ver <Version>`) angezeigt.

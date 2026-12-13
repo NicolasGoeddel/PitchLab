@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """WP-10: Mechanischer Include-Grenzen-Check fuer die Core-Module.
 
-Prueft die Quellen von src/dsp, src/analysis und src/midi auf:
+Prueft die Quellen von src/core, src/dsp, src/analysis und src/midi auf:
   * ausschliesslich .c/.h-Dateien (kein C++ erzwungen),
-  * keine Includes auf JUCE, JuceHeader.h, DPF (DistrhoPlugin*/DPF) oder
-    Host-SDKs.
+  * keine Includes auf DPF (DistrhoPlugin*/DPF), Dear ImGui oder Host-SDKs.
 
 Bei jedem Befund wird Datei und Zeile genannt; der Exitcode ist 1. Ohne
 Befund ist der Exitcode 0. Der Check ist bewusst billig (Heuristik) und wird
 als ctest-Eintrag `core_include_hygiene` registriert. Er laeuft unabhaengig
-von PL_WITH_JUCE.
+von PL_WITH_DPF.
 """
 
 import os
