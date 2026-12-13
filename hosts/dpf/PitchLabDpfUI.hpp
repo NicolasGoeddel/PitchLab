@@ -127,6 +127,7 @@ private:
      * deck collapse) via the host-readable plugin states. */
     void applySavedUiState();
     void persistUiState();
+    void scheduleSavedWindowRestore();
     void applySavedWindowSize();
 
     void syncFromPlugin();
@@ -213,13 +214,16 @@ private:
 
     /* WP-81g: last values reported to / received from the host state.
      * applyingHostState_ suppresses the save path while the size is being
-     * applied from stateChanged() or the constructor restore. */
+     * applied from stateChanged() or deferred startup restore.
+     * pendingWindowRestoreTicks_ defers setSize() until UIExporter is live
+     * and the host's initial resize pass has settled (CLAP/VST3/LV2). */
     int  savedW_ = DISTRHO_UI_DEFAULT_WIDTH;
     int  savedH_ = DISTRHO_UI_DEFAULT_HEIGHT;
     int  savedStageTab_ = 1;
     int  savedDeckTab_ = 0;
     int  savedDeckCollapsed_ = 0;
     bool applyingHostState_ = false;
+    int  pendingWindowRestoreTicks_ = 0;
 
     PL_UiState ui_ {};
     bool haveUi_ = false;

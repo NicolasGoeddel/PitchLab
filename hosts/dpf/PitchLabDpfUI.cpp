@@ -129,6 +129,32 @@ void PitchLabDpfUI::syncFromPlugin()
 // ---------------------------------------------------------------------------
 // UI state persistence (WP-81g)
 // ---------------------------------------------------------------------------
+void PitchLabDpfUI::scheduleSavedWindowRestore()
+{
+    savedW_ = clampi(savedW_, 760, 3840);
+    savedH_ = clampi(savedH_, 640, 2160);
+
+    if (savedW_ == static_cast<int>(getWidth())
+        && savedH_ == static_cast<int>(getHeight()))
+    {
+        pendingWindowRestoreTicks_ = 0;
+        return;
+    }
+
+    /* Defer setSize() by two uiIdle() ticks:
+     * 1. During construction UIExporter is still initializing
+     *    (uiData->initializing == true, ClapUI::fUI == nullptr), so an
+     *    immediate setSize() only resizes the child view without notifying
+     *    the host via CLAP request_resize / VST3 resize_view.
+     * 2. In VST3, UIVst3::doIdleStuff() clears fIsResizingFromHost after
+     *    the first uiIdle() tick; firing on the second tick avoids having
+     *    resize_view() dropped as a host-resize collision.
+     * 3. Paired stateChanged("uiWidth"/"uiHeight") calls coalesce into a
+     *    single resize request, and any initial host 1140x800 onResize()
+     *    cannot overwrite savedW_/savedH_ while this counter is > 0. */
+    pendingWindowRestoreTicks_ = 2;
+}
+
 void PitchLabDpfUI::applySavedWindowSize()
 {
     savedW_ = clampi(savedW_, 760, 3840);
@@ -150,10 +176,10 @@ void PitchLabDpfUI::applySavedUiState()
     if (plugin == nullptr)
         return;
 
-    savedW_ = plugin->uiSavedWidth();
-    savedH_ = plugin->uiSavedHeight();
+    savedW_ = clampi(plugin->uiSavedWidth(), 760, 3840);
+    savedH_ = clampi(plugin->uiSavedHeight(), 640, 2160);
     savedStageTab_ = clampi(plugin->uiSavedStageTab(), 0, 3);
-    savedDeckTab_ = clampi(plugin->uiSavedDeckTab(), 0, 5);
+    savedDeckTab_ = clampi(plugin->uiSavedDeckTab(), 0, DeckCount - 1);
     savedDeckCollapsed_ = clampi(plugin->uiSavedDeckCollapsed(), 0, 1);
 
     viz_.setTab(savedStageTab_);
@@ -161,7 +187,7 @@ void PitchLabDpfUI::applySavedUiState()
     deckCollapsed_ = (savedDeckCollapsed_ != 0);
 
     syncActivePresetFromPlugin();
-    applySavedWindowSize();
+    scheduleSavedWindowRestore();
 }
 
 void PitchLabDpfUI::persistUiState()
@@ -179,7 +205,7 @@ void PitchLabDpfUI::persistUiState()
         setState("uiStageTab", buf);
     }
 
-    const int deckTab = clampi(deckTab_, 0, 5);
+    const int deckTab = clampi(deckTab_, 0, DeckCount - 1);
     if (deckTab != savedDeckTab_)
     {
         savedDeckTab_ = deckTab;
@@ -200,7 +226,7 @@ void PitchLabDpfUI::onResize(const ResizeEvent& ev)
 {
     UI::onResize(ev);
 
-    if (applyingHostState_)
+    if (applyingHostState_ || pendingWindowRestoreTicks_ > 0)
         return;
     if (plugin == nullptr)
         fetchPlugin();
@@ -503,6 +529,12 @@ void PitchLabDpfUI::onDisplay()
 
 void PitchLabDpfUI::uiIdle()
 {
+    if (pendingWindowRestoreTicks_ > 0)
+    {
+        --pendingWindowRestoreTicks_;
+        if (pendingWindowRestoreTicks_ == 0)
+            applySavedWindowSize();
+    }
     requestThrottledRepaint();
 }
 
@@ -662,12 +694,12 @@ void PitchLabDpfUI::stateChanged(const char* key, const char* value)
     if (std::strcmp(key, "uiWidth") == 0)
     {
         savedW_ = clampi(parsed, 760, 3840);
-        applySavedWindowSize();
+        scheduleSavedWindowRestore();
     }
     else if (std::strcmp(key, "uiHeight") == 0)
     {
         savedH_ = clampi(parsed, 640, 2160);
-        applySavedWindowSize();
+        scheduleSavedWindowRestore();
     }
     else if (std::strcmp(key, "uiStageTab") == 0)
     {
@@ -676,7 +708,7 @@ void PitchLabDpfUI::stateChanged(const char* key, const char* value)
     }
     else if (std::strcmp(key, "uiDeckTab") == 0)
     {
-        savedDeckTab_ = clampi(parsed, 0, 6);
+        savedDeckTab_ = clampi(parsed, 0, DeckCount - 1);
         deckTab_ = savedDeckTab_;
     }
     else if (std::strcmp(key, "uiDeckCollapsed") == 0)
