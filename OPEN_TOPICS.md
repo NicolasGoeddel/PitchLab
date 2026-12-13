@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-12 · **Branch:** `main` (nach Merge von `WP-102`) · **Version:** `0.12.0`
+**Stand:** 2026-12-13 · **Branch:** `main` (nach Merge von `WP-103`) · **Version:** `0.12.0`
 
 Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und lokalem Merge eines Features nach `main` wird diese Datei aktualisiert: Erledigtes fliegt raus, offene Nebenbefunde, Trade-offs und Backlog-Punkte außerhalb des Features kommen hierher.
 
@@ -10,11 +10,17 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
 
 - **Rollenverteilung:** Dieser Chat analysiert, profiliert/misst in `tmp/`, schreibt englische Pläne (`docs/PLAN_*.md`), reviewt, aktualisiert Doku (`docs/STATUS.md`, `ROADMAP.md`, `OPEN_TOPICS.md`) und mergt lokal per Fast-Forward nach `main`. **DeepSeek** implementiert jeweils auf einem Feature-Branch (`feat/...`).
 - **Tabus:** Kein `git push` ohne ausdrückliche Nutzerfreigabe; kein `-march=native` / `-ffast-math`; `datasets/`, `third_party/`, `tests/baseline/*` und Xvfb `:99..:106` nicht anfassen; temporäre Messprogramme nur nach `tmp/`.
-- **Host-Parameter:** **82 Parameter** (`src/core/pl_params.c`, [`docs/PARAMETERS.md`](docs/PARAMETERS.md), `tests/baseline/params_golden.txt` aktuell; `portamentoMode` Index 58 als stufenloser Int-Slider `-1..501` mit JSON-Preset-Migration `schemaVersion 1 → 2`; `ab_null`/`latency_matrix`/`router` R3 unverändert bit-identisch; `offline_render.txt`/`instance_render.txt` in `WP-101b` gezielt für Mid-Signal-`poly_midi`/`mix_drywet` aktualisiert, Mono-Zeilen bit-identisch).
+- **Host-Parameter:** **82 Parameter** (`src/core/pl_params.c`, [`docs/PARAMETERS.md`](docs/PARAMETERS.md), `tests/baseline/params_golden.txt` aktuell; `formantModel` enthält am Ende den Choice `Cepstrum LPC` an Index `PL_FNN_MODEL_COUNT + 1`; `portamentoMode` Index 58 als stufenloser Int-Slider `-1..501` mit JSON-Preset-Migration `schemaVersion 1 → 2`; `ab_null`/`latency_matrix`/`router` R3 unverändert bit-identisch; `offline_render.txt`/`instance_render.txt` in `WP-101b` gezielt für Mid-Signal-`poly_midi`/`mix_drywet` aktualisiert, Mono-Zeilen bit-identisch).
 
 ---
 
 ## 2. Offene Nebenbefunde & bewusste Trade-offs aus abgeschlossenen Paketen
+
+### WP-103 (`pl_lpc` / `pl_voice_pool` / `pl_params` / `hosts/dpf`, Cepstrum LPC für weichere WSOLA-/PSOLA-Höhen)
+- **Erledigt:** Neuer `Formant Model`-Eintrag **`Cepstrum LPC`** am Ende von `formantModel` (`PL_FNN_MODEL_COUNT + 1`, 0 neue Host-Parameter, 0 ms Zusatzlatenz, Live-Wechsel ohne Rebuild, `LPC Order` frei, Analyzer-Legende `Ceps-k64`). Eine einmal pro Block geteilte Log-Cepstrum-Hüllkurve (`pl_formant` → `|E_pre|²` → IRFFT → Levinson-Durbin mit mildem Pol-Schutz `0,998` statt destruktiver Global-BWE) beseitigt das `+9,8 dB`-Orgel-Stechen bei `2,8–4,2 kHz` (`CL1–CL6`, `dpf_adapter`/`dpf_presets`/`dpf_viz`/`formant_nn` inkl. ASan/UBSan PASS; Nutzer-DAW-Hörtest bestätigt deutlich weicheren Klang bei vollem Bass). `Classic LPC` (Default), NN-Modelle und alle Audio-Baselines bleiben 100 % bit-identisch; nur eine Zeile in `tests/baseline/params_golden.txt` erweitert.
+- **Verworfene Spur zur Erinnerung:** Reine Biquad-Allpass-Phasendispersion (`feat/package-wp103-voice-softness`, ungemergter Alt-Branch) senkte zwar den Crest-Faktor, war aber im Live-Chor mit Humanizer praktisch unhörbar und wurde verworfen.
+- **Spätere Perspektive (vertieft bei Bedarf):** Ein künftiges Neutraining der Formant-NN-Modelle auf Cepstrum-LPC-Features (`k1..k64`) könnte gleichzeitig sowohl WSOLA/PSOLA (Cepstrum LPC) als auch den Phase Vocoder (via `|1/A(ω)|`-Zielhülle) mit einem einzigen gemeinsamen Modellformat bedienen.
+- **Lokale Artefakte:** `tmp/wsola_soft_eval/` liegen gitignoriert in `tmp/` und können jederzeit gelöscht werden.
 
 ### WP-102 (`pl_chord_detect` / `pl_harmony` / `pl_instance`, Stabiler Chor-Harmonizer: MIDI-Debouncing + Overlap-Filter, Vibrato-fester Lead-Anker & Bitmask-DP Voice-Leading)
 - **Erledigt:** Zeitstempel-basierter MIDI-Chord-Debouncer (`SETTLING 28 ms`, `MAX_WAIT 45 ms`, `RELEASE_HOLD 40 ms` Staccato-Brücke bei `Chord Hold = Off`, `OVERLAP_FRESH 65 ms`, `OVERLAP_CONFIRM 150 ms` inkl. `Fmaj7`-Nachzug und stillem `explicitBass`-Flag für Slash/Tiefbass ≥ 12 HT); Vibrato-/Schiefgesang-fester Lead-Anker (`100 ms` Vibrato-Filter + `±0,70 HT` Totband + `40/65 ms` Sprung-Schnellpfad + `6 s` `lead_ema`, **0 Sprünge** bis `+45 ct ±65 ct` / `±80 ct` in `MIDI Chord` & `Scale`); ereignisgesteuerter Bitmask-DP Voice-Leading-Solver auf PitchLabs Stimmfächern (`G1..D3`..`C4..F6`) mit weichem Unisono, stufenlosem `Choir Motion` (`0/50/100 %`), Bass-Gegenbewegung, Doppel-Bass-Oktavspreizung (8/12 Tonarten `12 HT`, 4/12 Unisono) und `Chord Hold = Off`-Wiedereinstieg auf unverändertem Gesangston (`C1–C11`, `H1–H28` inkl. 0 RT-Guard-Verstöße, `dpf_adapter`/`dpf_presets`/`dpf_viz` 3/3 PASS; Nutzer-Praxistest bestätigt). **0 neue Parameter** (82), **0 ms Zusatzlatenz**, alle Baselines unverändert.

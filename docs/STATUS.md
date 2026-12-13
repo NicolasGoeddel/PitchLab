@@ -1,12 +1,25 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-12-12
+**Datum:** 2026-12-13
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
 
 ---
+
+## WP-103 — Cepstrum LPC für weichere WSOLA-/PSOLA-Höhen (2026-12-13) ✅️
+
+Umgesetzt auf `feat/package-wp103-cepstrum-lpc` (`754cc20`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (weiterhin **82**; bestehender Parameter `formantModel` um den letzten Eintrag `Cepstrum LPC` an Index `PL_FNN_MODEL_COUNT + 1` erweitert, `tests/baseline/params_golden.txt` um genau diese eine Zeile angepasst), **0 ms Zusatzlatenz**; `Classic LPC` (Default, Index 0), alle NN-Modelle (`1..N`) sowie sämtliche Audio-Baselines (`ab_null`, `latency_matrix.txt`, `offline_render.txt`, `instance_render.txt`, `router`) bleiben **100 % bit-identisch**.
+
+**Ursachenanalyse & was sich beim Hören und Bedienen ändert:**
+1. **Echte Ursache des „Orgel-Stechens“ bei WSOLA/PSOLA:** Eine reine Allpass-Phasendispersion (vorheriger verworfener Prototyp `feat/package-wp103-voice-softness`) senkte zwar den Crest-Faktor, blieb aber bei aktivem Humanizer im Live-Hörtest praktisch unhörbar. Spektralmessungen (`tmp/wsola_soft_eval/`) zeigten den wahren Verursacher in `pl_lpc.c`: die globale `gamma^k`-Pol-Dämpfung (`0,9815^64 = 0,30`) flachte Formant-Täler und Höhen um `+5..+9 dB` ab und ließ bei `+7 HT` eine `+9,8 dB`-Spitze um `2,8–4,2 kHz` stehen.
+2. **Gemeinsame Cepstrum-LPC-Analyse (`src/dsp/pl_lpc.{h,c}`, `src/dsp/pl_voice_pool.{h,c}`):** Einmal zentral pro Block für alle Chorstimmen (`PL_LpcCepsWork`, ~32 KiB vorallokiert, 0 Allok./Locks im Audio-Thread) schätzt PitchLabs eigene tonhöhenangepasste Log-Cepstrum-Hüllkurve (`pl_formant`), wandelt `|E_pre|²` per IRFFT in eine glatte Autokorrelation um und löst Levinson-Durbin mit sanftem Pol-Schutz (`gamma = 0,998` nur bei Shift/Warp, statt grober Global-BWE) auf das bestehende 64-Tap-SIMD-Filter. Ergebnis: weiche, Phase-Vocoder-nahe Höhen bei vollem, druckvollem Bass und voller WSOLA-Effizienz.
+3. **UI & Live-Analyzer (`src/core/pl_params.c`, `hosts/dpf/PitchLabDpfUI.cpp`, `hosts/dpf/DpfVizStage.cpp`, `docs/PARAMETERS.md`):** Unter `Formant & Beatbox → Formant Model` live und klickfrei umschaltbar (`Classic LPC` ↔ `Cepstrum LPC`, `LPC Order` bleibt frei wählbar); die Analyzer-Legende zeigt `Ceps-k64` + `Target` ohne falsche NN-Kurve.
+
+**Verifikation (2026-12-13):**
+- Core (`build-core`, `PL_WITH_JUCE=OFF`): neue Suite `lpc_cepstrum` (`CL1–CL6`: `0` RT-Guard-Verstöße, `0 ms` Zusatzlatenz, WSOLA `+7 HT` `2,8–4,2 kHz` Tal `-10,6 dB` sauberer `-29,9 → -40,5 dB`, Kopfstimmen-Glide `330→750 Hz` stabil `pk = 0,153`, Live-Switch klickfrei `max|dy| = 0,0037`), `params_descriptor`, `params_contract`, `ab_null`, `latency_matrix`, `offline_render`, `instance_render`, `ui_param_coverage.py` (**82/82 PASS, 0 Befunde**) alle **PASS** (100/105 Core-Tests grün, nur die 5 vorbestehenden Altlasten unverändert).
+- DPF (`make dpf`, `PL_ENABLE_FORMANT_NN=ON`, sowie ASan/UBSan in `build-dpf-test`): `lpc_cepstrum`, `formant_nn`, `dpf_adapter`, `dpf_presets`, `dpf_viz` alle **PASS**; ausgiebiger Live-DAW-Hörtest (Nutzer, 2026-12-13) bestätigt deutlich besseres, weicheres Klangbild gegenüber `Classic LPC`.
 
 ## WP-102 — Stabiler Chor-Harmonizer: MIDI-Debouncing & Overlap-Filter, Vibrato-/Schiefgesang-fester Lead-Anker & Bitmask-DP Voice-Leading (2026-12-12) ✅️
 
