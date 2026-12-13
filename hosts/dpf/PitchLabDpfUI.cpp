@@ -279,8 +279,9 @@ RichHelpText paramHelpText(int index)
                  "gain. It adds about 21 ms latency while active." };
     case PL_PARAM_FORMANT_MODEL:
         return { "Chooses the formant model used in Preserve mode.",
-                 "Classic LPC is the built-in analysis; NN models add learned "
-                 "detail. NN models lock the LPC order to 64." };
+                 "Classic LPC is the built-in analysis; Cepstrum LPC uses the "
+                 "smooth Phase-Vocoder log envelope for softer highs with full "
+                 "bass; NN models add learned detail (locking LPC order to 64)." };
     case PL_PARAM_HARMONY_KEY:
         return { "Sets the root key of the diatonic Scale pitch mode.",
                  "All harmony voices snap to this key and scale. Choose the "
@@ -1059,9 +1060,13 @@ bool PitchLabDpfUI::paramEnabled(int index) const
     case PL_PARAM_LPC_ORDER:
     {
         const int fModel = static_cast<int>(values[PL_PARAM_FORMANT_MODEL] + 0.5f);
+        const PL_ParamDesc* fmDesc = pl_params_at(PL_PARAM_FORMANT_MODEL);
+        const int cepsIdx = (fmDesc != nullptr && fmDesc->nChoices > 1)
+                                ? (fmDesc->nChoices - 1) : -1;
+        const bool isNn = (fModel > 0 && fModel != cepsIdx);
         if (fMode == 0 || motor == 0)
             return false;
-        if (fMode == 1 && fModel > 0)
+        if (fMode == 1 && isNn)
             return false; /* Locked to 64 while an NN formant model is active. */
         return true;
     }
@@ -1145,9 +1150,13 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
      * to 64. */
     const int fmtMode = static_cast<int>(values[PL_PARAM_FORMANT_MODE] + 0.5f);
     const int fmtModel = static_cast<int>(values[PL_PARAM_FORMANT_MODEL] + 0.5f);
+    const PL_ParamDesc* fmDesc = pl_params_at(PL_PARAM_FORMANT_MODEL);
+    const int cepsIdx = (fmDesc != nullptr && fmDesc->nChoices > 1)
+                            ? (fmDesc->nChoices - 1) : -1;
+    const bool isNn = (fmtModel > 0 && fmtModel != cepsIdx);
     const int motor = static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
     const bool lpcLocked = (index == PL_PARAM_LPC_ORDER) && fmtMode == 1
-                           && fmtModel > 0 && motor != 0;
+                           && isNn && motor != 0;
     if (!en) ImGui::BeginDisabled();
 
     ImGui::PushID(index);

@@ -57,8 +57,9 @@ static const char* const kEngineMotorChoices[] =
  * Die fruehere NN-Variante ist das separate Feld `formantModel`. */
 static const char* const kFormantModeChoices[] =
     { "Off", "Preserve", "Flatten" };
-/* Paket H: Formant-Modellwahl. 0 = Nativ, danach alle einkompilierten
- * Modellnamen (in beiden Builds identisch -> portable Presets). */
+/* Paket H / WP-103: Formant-Modellwahl. 0 = Classic LPC, 1..PL_FNN_MODEL_COUNT
+ * = einkompilierte NN-Modelle, letzter Eintrag (PL_FNN_MODEL_COUNT + 1) =
+ * Cepstrum LPC (in beiden Builds identisch -> portable Presets). */
 static const char* const kFormantModelChoices[] = {
     "Classic LPC",
 #if PL_FNN_MODEL_COUNT > 0
@@ -85,6 +86,7 @@ static const char* const kFormantModelChoices[] = {
 #if PL_FNN_MODEL_COUNT > 7
     PL_FNN_NAME_7,
 #endif
+    "Cepstrum LPC",
 };
 /* Paket M: Aftertouch-Ziel (0 = Aus, 1 = Lautstaerke, 2 = Vibrato). */
 static const char* const kAftertouchModeChoices[] =
@@ -313,13 +315,15 @@ static const PL_ParamDesc kParams[] = {
       "", "Realtime beatbox/vocal separation: Off / DSP / NN model. "
           "Kicks, snares and hi-hats pass through unpitched at +0 dB "
           "(+21 ms latency when on).", "Engine" },
-    /* Paket H: Formant-NN-Modellwahl; 0 = Nativ (klassische LPC-Kette). */
+    /* Paket H / WP-103: Formant-Modellwahl; 0 = Classic LPC,
+     * 1..PL_FNN_MODEL_COUNT = NN-Modelle, PL_FNN_MODEL_COUNT + 1 = Cepstrum LPC. */
     [PL_PARAM_FORMANT_MODEL] =
     { "formantModel", "Formant Model", PL_PARAM_CHOICE,
-      0.0, (double)PL_FNN_MODEL_COUNT, 0.0, 1.0, 0,
-      kFormantModelChoices, 1 + PL_FNN_MODEL_COUNT,
-      "", "Formant model: Classic LPC or a compiled NN model. "
-          "Active when `formantMode == Preserve`; switched by pointer only.", "Formant" },
+      0.0, (double)(PL_FNN_MODEL_COUNT + 1), 0.0, 1.0, 0,
+      kFormantModelChoices, 2 + PL_FNN_MODEL_COUNT,
+      "", "Formant model: Classic LPC, a compiled NN model, or Cepstrum LPC "
+          "(smooth Phase-Vocoder-like log envelope with tight bass). "
+          "Active when `formantMode == Preserve`; switched live without rebuild.", "Formant" },
     /* WP-81a: diatonischer Skalen-Harmonizer. Vier Choice-Parameter,
      * ausschliesslich am Ende; Defaults halten alle Altmodi bit-identisch. */
     [PL_PARAM_HARMONY_KEY] =

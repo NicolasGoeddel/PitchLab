@@ -1374,6 +1374,18 @@ target_compile_options(pl_lpc_env_test PRIVATE -Wall -Wextra)
 add_test(NAME lpc_env COMMAND pl_lpc_env_test)
 
 # ---------------------------------------------------------------------------
+# WP-103: Cepstrum LPC (smooth Phase-Vocoder log envelope -> min-phase LPC).
+# Verifies bit-identity of Classic LPC, 0 ms latency, upper-mid spike
+# suppression on up-shift, high-tone glide stability, click-free live switch,
+# determinism, and 0 RT-Guard audio-thread violations.
+# ---------------------------------------------------------------------------
+add_executable(pl_lpc_cepstrum_test lpc_cepstrum_test.c)
+target_link_libraries(pl_lpc_cepstrum_test PRIVATE pl_core m)
+target_compile_options(pl_lpc_cepstrum_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_lpc_cepstrum_test)
+add_test(NAME lpc_cepstrum COMMAND pl_lpc_cepstrum_test)
+
+# ---------------------------------------------------------------------------
 # Paket M: MIDI-Expressivitaet (Velocity Depth, organisches Mod-Wheel-Vibrato,
 # Aftertouch Aus/Lautstaerke/Vibrato, unabhaengiges Pitch-Wheel in allen 4
 # Modi) & 16-Stimmen-Polyphonie (inkl. RT-Guard).

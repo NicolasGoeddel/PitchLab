@@ -795,22 +795,24 @@ NN-Modelle aus `models/beatbox/` (aktuell `Nicolas`); `Nativ` ↔ Modell ist ein
 Live-Wechsel ohne Rebuild und ohne Latenzsprung. Nur `Aus` ↔ An baut über
 Poly-Swap neu.
 
-## 8g. `formantModel` — Formant-NN-Modellwahl (Paket H)
+## 8g. `formantModel` — Formant-Modellwahl (Paket H / WP-103)
 
 | Feld | Wert |
 |---|---|
-| Bereich | Auswahl: `Nativ` (0), `1..N` = einkompilierte Formant-Modelle |
-| Default | `Nativ` (0) |
+| Bereich | Auswahl: `Classic LPC` (0), `1..N` = einkompilierte NN-Modelle, `N+1` = `Cepstrum LPC` |
+| Default | `Classic LPC` (0) |
 | Schritt | 1 (Choice) |
 | Automatisierbar | nein |
-| Wirkstelle | `pl_voice_pool_set_formant_model` → `pl_lpc` je Stimme + Analyzer-Kurve |
+| Wirkstelle | `pl_voice_pool_set_formant_model` → `pl_lpc` je Stimme + gemeinsame Analyse + Analyzer-Kurve |
 
-**Was der Hörer merkt:** `Nativ` nutzt die klassische LPC-Kette. Ab Index 1
-übernimmt das gewählte neuronale Modell die Formantverschiebung, sobald
-`formantMode = Bewahren` aktiv ist. Der Wechsel tauscht nur einen const-Zeiger
-(0 Extra-CPU/RAM) und läuft klickfrei über die vorhandene Glättung. Modelle
-kommen aus `models/formant/`; der Anzeigename ist der Dateiname (`_` →
-Leerzeichen, `Default` zuerst).
+**Was der Hörer merkt:** `Classic LPC` nutzt die klassische Zeitbereichs-LPC-Kette.
+`1..N` schaltet auf ein neuronales Formant-Modell (aus `models/formant/`).
+`Cepstrum LPC` (letzter Eintrag) schätzt einmal geteilt für alle Stimmen dieselbe
+glatte, tonhöhenangepasste Log-Cepstrum-Hüllkurve wie der Phase Vocoder (`pl_formant`),
+rechnet sie per IRFFT und Levinson-Durbin in ein stabiles Minimalphasen-LPC-Filter um
+und vermeidet damit sowohl Nadelpole als auch die grobe `gamma^k`-Hochtonaufweitung –
+für weichere Höhen und straffen Bass bei 0 ms Zusatzlatenz in WSOLA/PSOLA. Der Wechsel
+läuft live ohne Rebuild.
 
 ---
 
@@ -872,7 +874,7 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `multiResShortFft` | choice | - | - | Auto | nein | Auto, 512, 1024, 2048 | POLY_ENGINE |
 | `multiResSplitHz` | float | 400.0 … 4000.0 | 10.0 | 1400.0 | ja | - | POLY_ENGINE |
 | `beatboxBypass` | choice | - | - | Off | nein | Off, DSP | POLY_ENGINE |
-| `formantModel` | choice | - | - | Classic LPC | nein | Classic LPC | POLY_ENGINE |
+| `formantModel` | choice | - | - | Classic LPC | nein | Classic LPC, Cepstrum LPC | POLY_ENGINE |
 | `harmonyKey` | choice | - | - | C | ja | C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B | POLY_ENGINE |
 | `harmonyScale` | choice | - | - | Major | ja | Major, Natural Minor, Harmonic Minor, Melodic Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Major Pentatonic, Minor Pentatonic, Blues | POLY_ENGINE |
 | `harmonyVoicing` | choice | - | - | Triad Close | ja | 3rd Above, 3rd Below, 5th / Power, Octave Bass, 3rd + 5th Above, Triad Close, Triad + Bass, Triad Open, 4-Part 7th, Cluster, SATB Choir, 3 Tenors, 3 Altos, Gospel SATB, Bass + Close, Custom Choir, Big Choir (8v) | POLY_ENGINE |

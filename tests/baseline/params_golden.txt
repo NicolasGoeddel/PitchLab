@@ -35,7 +35,7 @@ aftertouchMode	choice	0	2	0	1	0	POLY_ENGINE	Off, Gain, Vibrato
 multiResShortFft	choice	0	3	0	1	0	POLY_ENGINE	Auto, 512, 1024, 2048
 multiResSplitHz	float	400	4000	1400	10	1	POLY_ENGINE	-
 beatboxBypass	choice	0	2	0	1	0	POLY_ENGINE	Off, DSP, Nicolas
-formantModel	choice	0	3	0	1	0	POLY_ENGINE	Classic LPC, Default, Nicolas, Nicolas V1
+formantModel	choice	0	4	0	1	0	POLY_ENGINE	Classic LPC, Default, Nicolas, Nicolas V1, Cepstrum LPC
 harmonyKey	choice	0	11	0	1	1	POLY_ENGINE	C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B
 harmonyScale	choice	0	11	0	1	1	POLY_ENGINE	Major, Natural Minor, Harmonic Minor, Melodic Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Major Pentatonic, Minor Pentatonic, Blues
 harmonyVoicing	choice	0	16	5	1	1	POLY_ENGINE	3rd Above, 3rd Below, 5th / Power, Octave Bass, 3rd + 5th Above, Triad Close, Triad + Bass, Triad Open, 4-Part 7th, Cluster, SATB Choir, 3 Tenors, 3 Altos, Gospel SATB, Bass + Close, Custom Choir, Big Choir (8v)

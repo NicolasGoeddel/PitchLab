@@ -16,6 +16,8 @@
 
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
 #include "pl_formant_nn.h"   /* WP-75: Fallback-Vorhersage fuer die Anzeige */
+#else
+#include "pl_formant_weights.h" /* WP-103: nur PL_FNN_MODEL_COUNT (ohne Gewichte) */
 #endif
 
 #include <stdlib.h>
@@ -135,12 +137,41 @@ static int pool_effective_max(const PL_VoicePool* pool)
  * kalibriert und brauchen den vollen Vektor; sobald im Preserve-Modus ein
  * NN-Modell aktiv ist, wird hart auf 64 gesperrt. Classic LPC (Modell 0)
  * respektiert weiterhin die Nutzer-Ordnung 4..64. */
+/* WP-103: Anzahl der NN-Modelle in der Choice-Tabelle (0 = Classic LPC,
+ * 1..nnCount = NN-Modelle, nnCount + 1 = Cepstrum LPC). */
+static int voice_pool_nn_model_count(void)
+{
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    return pl_formant_nn_model_count();
+#else
+    return PL_FNN_MODEL_COUNT;
+#endif
+}
+
+static int voice_pool_is_nn_model(int modelIdx)
+{
+    return (modelIdx >= 1 && modelIdx <= voice_pool_nn_model_count()) ? 1 : 0;
+}
+
+static int voice_pool_is_cepstrum_model(int modelIdx)
+{
+    return (modelIdx == voice_pool_nn_model_count() + 1) ? 1 : 0;
+}
+
+int pl_voice_pool_formant_cepstrum_index(void)
+{
+    return voice_pool_nn_model_count() + 1;
+}
+
+/* Paket I.4: wirksame LPC-Ordnung. Bei aktivem Formant-NN-Modell ist das
+ * Eingangs-k fest auf 64 trainiert - der Regler wird dann auf PL_LPC_ORDER
+ * hochgezogen (Classic LPC und Cepstrum LPC folgen der gewaehlten Ordnung). */
 static int voice_pool_effective_lpc_order(const PL_VoicePool* pool)
 {
     if (pool == NULL)
         return PL_LPC_ORDER;
     if (pool->formantMode == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE
-        && pool->formantModel > 0)
+        && voice_pool_is_nn_model(pool->formantModel))
         return PL_LPC_ORDER;
     return pool->lpcOrder;
 }
@@ -553,7 +584,7 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
      * Default (0) zuruecksetzen. Motor-/Fenster-/FFT-Wechsel bauen den Pool
      * neu; die gewaehlte NN-Kurve muss danach dieselbe bleiben. */
     pl_formant_nn_set_model(&pool->diagNn,
-                            (pool->formantModel > 0)
+                            voice_pool_is_nn_model(pool->formantModel)
                                 ? (pool->formantModel - 1) : 0);
     pool->diagNnInit = 1;
     pool->diagNnTime = 0;
@@ -824,6 +855,10 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
                                      pool->lpcShared);
     }
 
+    /* WP-103: gespeicherte Formant-Modellwahl (Classic / NN / Cepstrum LPC)
+     * auch auf frisch angelegte LPC-Instanzen uebertragen. */
+    pl_voice_pool_set_formant_model(pool, pool->formantModel);
+
     pl_voice_pool_reset(pool);
     pan_center_all(pool);
 }
@@ -1090,34 +1125,40 @@ void pl_voice_pool_set_formant_model(PL_VoicePool* pool, int modelIndex)
 {
     int v;
     int nnEnabled = 0;
+    int cepsEnabled = 0;
     int idx = modelIndex;
+    const int cepsIdx = voice_pool_nn_model_count() + 1;
 
     if (pool == NULL)
         return;
     if (idx < 0)
         idx = 0;
+    if (idx == cepsIdx) {
+        cepsEnabled = 1;
+    } else if (idx > 0) {
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
-    if (idx > 0) {
-        const int count = pl_formant_nn_model_count();
-        if (idx > count)
-            idx = 0;             /* nicht einkompiliert -> Nativ */
+        if (idx > voice_pool_nn_model_count())
+            idx = 0;             /* ungueltig -> Classic LPC */
         else
             nnEnabled = 1;
-    }
 #else
-    idx = 0;                     /* kein NN im Build -> Nativ */
+        idx = 0;                 /* kein NN im Build -> Classic LPC */
 #endif
+    }
     pool->formantModel = idx;
+    if (pool->lpcShared != NULL)
+        pl_lpc_shared_set_cepstrum_enabled(pool->lpcShared, cepsEnabled);
     for (v = 0; v < PL_MAX_VOICES; v++) {
         if (pool->voices[v].lpc != NULL) {
             PL_Lpc* lpc = (PL_Lpc*)pool->voices[v].lpc;
-            pl_lpc_set_nn_model(lpc, (idx > 0) ? idx - 1 : 0);
+            pl_lpc_set_nn_model(lpc, nnEnabled ? (idx - 1) : 0);
             pl_lpc_set_nn_enabled(lpc, nnEnabled);
+            pl_lpc_set_cepstrum_enabled(lpc, cepsEnabled);
         }
     }
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
     if (pool->diagNnInit)
-        pl_formant_nn_set_model(&pool->diagNn, (idx > 0) ? idx - 1 : 0);
+        pl_formant_nn_set_model(&pool->diagNn, nnEnabled ? (idx - 1) : 0);
 #endif
     /* Paket I.4: NN-Modellwechsel zieht die wirksame Ordnung sofort nach. */
     {
@@ -3369,10 +3410,8 @@ int pl_voice_pool_compute_formant_nn_diag(PL_VoicePool* pool, const float* srcK,
         || nSrcK < PL_VP_NN_K_COUNT || maxNnK < PL_VP_NN_K_COUNT)
         return 0;
 
-    /* WP-81f: Classic LPC (Modell 0) hat keine NN-Kurve. Keine Inferenz und
-     * keine Koeffizienten liefern - sonst zeigt die UI in Classic dieselbe
-     * violette NN-k64-Kurve wie Default. */
-    if (pool->formantModel <= 0) {
+    /* WP-81f / WP-103: Classic LPC (0) und Cepstrum LPC haben keine NN-Kurve. */
+    if (!voice_pool_is_nn_model(pool->formantModel)) {
         int i;
         for (i = 0; i < PL_VP_NN_K_COUNT && i < maxNnK; ++i)
             nnK[i] = 0.0f;

@@ -701,9 +701,15 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
                 host.vizParam(PL_PARAM_HUMANIZE_AMOUNT) * 0.01f, 0.0f, 1.0f);
             const float humSpreadPct = clampf(
                 host.vizParam(PL_PARAM_HUMANIZE_FORMANT_SPREAD), 0.0f, 50.0f);
-            /* WP-81f: The violet NN-k64 curve only exists for
-             * "Formant = Preserve" with an NN model > 0 on an LPC motor. */
-            const bool nnCurveAllowed = !isVocoder && (fmode == 1 && fmodel > 0);
+            /* WP-81f / WP-103: The violet NN-k64 curve only exists for
+             * "Formant = Preserve" with an NN model (excluding Classic LPC
+             * at 0 and Cepstrum LPC at the last choice index). */
+            const PL_ParamDesc* fmDesc = pl_params_at(PL_PARAM_FORMANT_MODEL);
+            const int cepsIdx = (fmDesc != nullptr && fmDesc->nChoices > 1)
+                                    ? (fmDesc->nChoices - 1) : -1;
+            const bool nnCurveAllowed = !isVocoder
+                                      && (fmode == 1 && fmodel > 0
+                                          && fmodel != cepsIdx);
             const float fallbackFactor = (ui.effectiveFactor > 0.0f)
                 ? ui.effectiveFactor : 1.0f;
             float centerA = 1.0f;
@@ -1133,12 +1139,20 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
             host.vizParam(PL_PARAM_FORMANT_MODE) + 0.5f);
         const int fmodel = static_cast<int>(
             host.vizParam(PL_PARAM_FORMANT_MODEL) + 0.5f);
-        /* WP-101: pill 4 is NN-k64 on an active LPC NN model, otherwise the
-         * effective applied Target curve (active in every engine). */
-        const bool nnLabel = !isVocoder && (fmode == 1 && fmodel > 0);
-        const char* const legend[4] = { "In", "Out",
-                                        isVocoder ? "Cepstrum" : "Src-k64",
-                                        nnLabel ? "NN-k64" : "Target" };
+        /* WP-101 / WP-103: pill 4 is NN-k64 on an active LPC NN model,
+         * otherwise the effective applied Target curve. Pill 3 distinguishes
+         * Cepstrum LPC (Ceps-k64) from Classic LPC (Src-k64). */
+        const PL_ParamDesc* fmDesc = pl_params_at(PL_PARAM_FORMANT_MODEL);
+        const int cepsIdx = (fmDesc != nullptr && fmDesc->nChoices > 1)
+                                ? (fmDesc->nChoices - 1) : -1;
+        const bool isCepsLpc = !isVocoder && (fmode == 1 && fmodel == cepsIdx);
+        const bool nnLabel = !isVocoder && (fmode == 1 && fmodel > 0
+                                            && fmodel != cepsIdx);
+        const char* const legend[4] = {
+            "In", "Out",
+            isVocoder ? "Cepstrum" : (isCepsLpc ? "Ceps-k64" : "Src-k64"),
+            nnLabel ? "NN-k64" : "Target"
+        };
         ImU32 legendCol[4] = { t.blue, t.emerald, t.cyan, t.violet };
         /* WP-81f / WP-89 / WP-101: keep the pills clickable and their layout
          * stable, but mute the curves that cannot be produced. */

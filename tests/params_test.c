@@ -434,13 +434,15 @@ int main(void)
         CHECK(d && d->def == 0.0 && d->automatable == 0);
         CHECK(pl_params_index_of("beatboxBypass") == PL_PARAM_BEATBOX_BYPASS);
 
-        /* Paket H: Formant-Modellauswahl = Nativ, alle Formant-Modelle. */
+        /* Paket H / WP-103: Formant-Modellauswahl = Classic LPC, alle NN-Modelle,
+         * Cepstrum LPC. */
         d = pl_params_find("formantModel");
         CHECK(d && d->type == PL_PARAM_CHOICE);
-        CHECK(d && d->nChoices == 1 + PL_FNN_MODEL_COUNT);
+        CHECK(d && d->nChoices == 2 + PL_FNN_MODEL_COUNT);
         CHECK(d && strcmp(d->choices[0], "Classic LPC") == 0);
         if (PL_FNN_MODEL_COUNT > 0)
             CHECK(d && strcmp(d->choices[1], PL_FNN_MODEL_NAMES[0]) == 0);
+        CHECK(d && strcmp(d->choices[1 + PL_FNN_MODEL_COUNT], "Cepstrum LPC") == 0);
         CHECK(d && d->def == 0.0 && d->automatable == 0);
         CHECK(pl_params_index_of("formantModel") == PL_PARAM_FORMANT_MODEL);
 

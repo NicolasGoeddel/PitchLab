@@ -16,6 +16,7 @@
 #include "pl_lpc.h"
 #include "pl_simd_math.h"
 #include "pl_fft.h"          /* WP-98: SpecWarp512 (reine C11-Fenster-FFT) */
+#include "pl_formant.h"      /* WP-103: Cepstrum-Huelle fuer Cepstrum LPC */
 
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
 #include "pl_formant_nn.h"   /* WP-75: neuronales Formant-Mapping */
@@ -100,6 +101,203 @@ double pl_lpc_preemphasis_alpha(double sampleRate)
  * Verhindert Hochregeln auf Zimmer-/Mikrofonrauschen zwischen Staccato-Silben. */
 #define PL_LPC_GAIN_ACTIVE_RMS ( 0.003 )
 
+/* WP-103: vorallokierter Arbeitsbereich fuer die Cepstrum-geführte
+ * Autokorrelation (nur in create/prepare/attach_shared allokiert, nie im
+ * Audio-Pfad). Im 16-Stimmen-Chor existiert genau eine Instanz in PL_LpcShared. */
+typedef struct {
+    void*         rfft;
+    PL_Formant*   formant;
+    double        sampleRate;
+    float         preH[PL_LPC_WIN_SAMPLES / 2 + 1];
+    float         invPreH[PL_LPC_WIN_SAMPLES / 2 + 1];
+    float         td[PL_LPC_WIN_SAMPLES];
+    float_complex fd[PL_LPC_WIN_SAMPLES / 2 + 1];
+    float         rawMag[PL_LPC_WIN_SAMPLES / 2 + 1];
+    float         env[PL_LPC_WIN_SAMPLES / 2 + 1];
+} PL_LpcCepsWork;
+
+/* WP-103: Konstanten der Cepstrum-LPC-Stufe (gemessen auf E4/G4/Glide).
+ * Da die Cepstrum-Lifterung Nadelpole bereits vor der Levinson-Loesung
+ * ausschliesst, genuegt bei Shift ein sanftes gamma = 0,998 (statt 0,975). */
+#define PL_LPC_CEPS_GAMMA         ( 0.998 )
+#define PL_LPC_CEPS_SHELF_CAP_REL ( 0.35f )
+#define PL_LPC_CEPS_ROLL_HZ       ( 55.0 )
+#define PL_LPC_CEPS_FLOOR_REL     ( 1.8e-3 )
+#define PL_LPC_CEPS_WNC           ( 1.0e-5 )
+
+static PL_LpcCepsWork* lpc_ceps_create(double sampleRate)
+{
+    PL_LpcCepsWork* w;
+    const int n = PL_LPC_WIN_SAMPLES;
+    const int n2 = n / 2;
+    double sr = (sampleRate > 0.0 && isfinite(sampleRate)) ? sampleRate : 48000.0;
+    double preAlpha = pl_lpc_preemphasis_alpha(sr);
+    int k;
+
+    w = (PL_LpcCepsWork*)calloc(1, sizeof(*w));
+    if (w == NULL)
+        return NULL;
+    if (!pl_rfft_create(&w->rfft, n)) {
+        free(w);
+        return NULL;
+    }
+    w->formant = pl_formant_create(n, 1);
+    if (w->formant == NULL) {
+        pl_rfft_destroy(&w->rfft);
+        free(w);
+        return NULL;
+    }
+    pl_formant_set_sample_rate(w->formant, (float)sr);
+    w->sampleRate = sr;
+
+    /* Pre-Emphasis-Betragsgang |1 - preAlpha * e^(-jw)| einmalig vorberechnen
+     * (spart alle cos/sqrt im Audio-Pfad). */
+    for (k = 0; k <= n2; ++k) {
+        const double om = 2.0 * PL_LPC_PI * (double)k / (double)n;
+        double h = sqrt(1.0 + preAlpha * preAlpha - 2.0 * preAlpha * cos(om));
+        if (h < 1.0e-4)
+            h = 1.0e-4;
+        w->preH[k]    = (float)h;
+        w->invPreH[k] = (float)(1.0 / h);
+    }
+    return w;
+}
+
+static void lpc_ceps_destroy(PL_LpcCepsWork** wp)
+{
+    if (wp == NULL || *wp == NULL)
+        return;
+    pl_rfft_destroy(&(*wp)->rfft);
+    pl_formant_destroy(&(*wp)->formant);
+    free(*wp);
+    *wp = NULL;
+}
+
+static void lpc_ceps_update_sr(PL_LpcCepsWork* w, double sampleRate)
+{
+    const int n = PL_LPC_WIN_SAMPLES;
+    const int n2 = n / 2;
+    double sr = (sampleRate > 0.0 && isfinite(sampleRate)) ? sampleRate : 48000.0;
+    double preAlpha;
+    int k;
+
+    if (w == NULL || w->sampleRate == sr)
+        return;
+    w->sampleRate = sr;
+    if (w->formant != NULL)
+        pl_formant_set_sample_rate(w->formant, (float)sr);
+    preAlpha = pl_lpc_preemphasis_alpha(sr);
+    for (k = 0; k <= n2; ++k) {
+        const double om = 2.0 * PL_LPC_PI * (double)k / (double)n;
+        double h = sqrt(1.0 + preAlpha * preAlpha - 2.0 * preAlpha * cos(om));
+        if (h < 1.0e-4)
+            h = 1.0e-4;
+        w->preH[k]    = (float)h;
+        w->invPreH[k] = (float)(1.0 / h);
+    }
+}
+
+/* Schreibt die aus der pitch-adaptiven Cepstrum-Huelle abgeleitete
+ * Autokorrelation in `acf[0..order]`. Allokationsfrei, Audio-Thread-sicher. */
+static void lpc_ceps_refine_acf(PL_LpcCepsWork* w, const double* tmp,
+                                int n, int order, double sampleRate,
+                                double* acf)
+{
+    const int nFft = PL_LPC_WIN_SAMPLES;
+    const int n2   = nFft / 2;
+    const double sr = (sampleRate > 0.0 && isfinite(sampleRate))
+                        ? sampleRate : 48000.0;
+    const double df = sr / (double)nFft;
+    const float* fenv;
+    float rawMagMax = 0.0f;
+    float ref;
+    int k, bFirst = -1;
+
+    if (w == NULL || w->rfft == NULL || w->formant == NULL || tmp == NULL || acf == NULL)
+        return;
+
+    for (k = 0; k < nFft; ++k)
+        w->td[k] = (k < n) ? (float)tmp[k] : 0.0f;
+    pl_rfft_forward(w->rfft, w->td, w->fd);
+
+    /* Betragsspektrum im Rohbereich (Pre-Emphasis herausgerechnet), damit
+     * pl_formant exakt dieselbe Huelle schaetzt wie im Phase Vocoder. */
+    for (k = 0; k <= n2; ++k) {
+        const float re = crealf(w->fd[k]);
+        const float im = cimagf(w->fd[k]);
+        const float rm = sqrtf(re * re + im * im) * w->invPreH[k];
+        w->rawMag[k] = rm;
+        if (k >= 2 && rm > rawMagMax)
+            rawMagMax = rm;
+    }
+    if (!(rawMagMax > 1.0e-9f))
+        return;
+
+    /* Tiefsten echten Teilton-Peak (>= 60 Hz) fuer pitch-adaptive Geometrie
+     * (WP-90b) und kontrolliertes Tiefton-Regal finden. */
+    for (k = 3; k < n2; ++k) {
+        if ((double)k * df < 60.0)
+            continue;
+        if (w->rawMag[k] >= rawMagMax * 0.04f
+            && w->rawMag[k] >= w->rawMag[k - 1]
+            && w->rawMag[k] >= w->rawMag[k + 1]) {
+            bFirst = k;
+            break;
+        }
+    }
+
+    pl_formant_set_f0(w->formant,
+                      (bFirst > 0) ? (float)((double)bFirst * df) : 0.0f);
+    pl_formant_estimate(w->formant, 0, w->rawMag);
+    fenv = pl_formant_envelope(w->formant, 0);
+    if (fenv == NULL)
+        return;
+
+    ref = pl_formant_envelope_scale(w->formant, 0);
+    for (k = 0; k <= n2; ++k)
+        w->env[k] = fenv[k];
+
+    /* Kontrolliertes Tiefton-Regal unter dem tiefsten Teilton: haelt den
+     * Bass straff und voll, verhindert aber das 50-Hz-De-Emphasis-Droehnen. */
+    if (bFirst > 1 && ref > 1.0e-9f) {
+        float shelf = w->env[bFirst];
+        const float cap = ref * PL_LPC_CEPS_SHELF_CAP_REL;
+        if (shelf > cap)
+            shelf = cap;
+        for (k = 0; k < bFirst; ++k) {
+            const double fHz = (double)k * df;
+            const float roll = (fHz < PL_LPC_CEPS_ROLL_HZ)
+                               ? (float)(fHz / PL_LPC_CEPS_ROLL_HZ) : 1.0f;
+            float tgt = shelf * roll;
+            if (tgt < ref * 1.0e-4f)
+                tgt = ref * 1.0e-4f;
+            w->env[k] = tgt;
+        }
+    }
+
+    /* Huelle zurueck in den Pre-Emphasis-Raum ueberfuehren, damit 1/A * DeEmph
+     * exakt der rohen Cepstrum-Huelle entspricht; |E_pre|^2 -> IRFFT -> ACF. */
+    {
+        const double flBase = (double)ref * PL_LPC_CEPS_FLOOR_REL;
+        for (k = 0; k <= n2; ++k) {
+            double e = (double)w->env[k];
+            double ePre;
+            if (e < flBase)
+                e = flBase;
+            ePre = e * (double)w->preH[k];
+            w->fd[k] = cmplxf((float)(ePre * ePre), 0.0f);
+        }
+    }
+
+    pl_rfft_backward(w->rfft, w->fd, w->td);
+    if (isfinite(w->td[0]) && w->td[0] > 1.0e-18f) {
+        for (k = 0; k <= order; ++k)
+            acf[k] = (double)w->td[k];
+        acf[0] *= (1.0 + PL_LPC_CEPS_WNC);
+        acf[0] += PL_LPC_EPS;
+    }
+}
+
 struct PL_Lpc {
     double sampleRate;
     int    nChannels;
@@ -155,6 +353,8 @@ struct PL_Lpc {
     /* WP-75: 1 = Netzvorhersage anwenden (Choice "bewahren (NN)").
      * Reine Konfiguration, im Control-Thread gesetzt. */
     int    nnEnabled;
+    /* WP-103: 1 = Cepstrum-geführte LPC-Huelle (Choice "Cepstrum LPC"). */
+    int    cepstrumEnabled;
     /* Paket H: gewaehltes Formant-NN-Modell (Index in PL_FNN_MODELS). */
     int    nnModel;
     /* Paket D.3: Voiced-Gate fuer NN-Korrektur (1 = aktiv, 0 = weich -> Source). */
@@ -270,6 +470,9 @@ struct PL_Lpc {
     double acf[PL_LPC_ORDER + 1];
     double tmp[PL_LPC_WIN_SAMPLES];
     double hamming[PL_LPC_WIN_SAMPLES];
+    /* WP-103: vorallokierter Cepstrum-Arbeitsbereich (nur ungeteilt; bei
+     * shared != NULL freigegeben, damit genau eine Instanz im Pool liegt). */
+    PL_LpcCepsWork* ceps;
 };
 
 /* ------------------------------------------------------------------------- */
@@ -321,6 +524,9 @@ struct PL_LpcShared {
     double acf[PL_LPC_ORDER + 1];
     double tmp[PL_LPC_WIN_SAMPLES];
     double hamming[PL_LPC_WIN_SAMPLES];
+    /* WP-103: Cepstrum-LPC fuer die gemeinsame Analyse (einmal pro Pool). */
+    int    cepstrumEnabled;
+    PL_LpcCepsWork* ceps;
 };
 
 static int lpc_clamp_int(int v, int lo, int hi)
@@ -596,6 +802,8 @@ static int lpc_autocorrelation(PL_Lpc* l, int ch)
     pl_simd_autocorr_f64(l->tmp, n, l->order, l->acf);
     l->acf[0] *= (1.0 + PL_LPC_WNC);
     l->acf[0] += PL_LPC_EPS;
+    if (l->cepstrumEnabled && l->ceps != NULL)
+        lpc_ceps_refine_acf(l->ceps, l->tmp, n, l->order, l->sampleRate, l->acf);
     return 1;
 }
 
@@ -759,6 +967,8 @@ static int lpc_shared_autocorrelation(PL_LpcShared* s, int ch)
     pl_simd_autocorr_f64(s->tmp, n, s->order, s->acf);
     s->acf[0] *= (1.0 + PL_LPC_WNC);
     s->acf[0] += PL_LPC_EPS;
+    if (s->cepstrumEnabled && s->ceps != NULL)
+        lpc_ceps_refine_acf(s->ceps, s->tmp, n, s->order, s->sampleRate, s->acf);
     return 1;
 }
 
@@ -789,6 +999,7 @@ void pl_lpc_shared_destroy(PL_LpcShared** sp)
 {
     if (sp == NULL || *sp == NULL)
         return;
+    lpc_ceps_destroy(&(*sp)->ceps);
     free((*sp)->win[0]);
     free((*sp)->win[1]);
     free(*sp);
@@ -834,6 +1045,10 @@ int pl_lpc_shared_prepare(PL_LpcShared* s, double sampleRate, int channels,
         s->hamming[ch] = 0.54 - 0.46 * cos(2.0 * PL_LPC_PI * (double)ch
                                            / (double)(PL_LPC_WIN_SAMPLES - 1));
     }
+    if (s->ceps == NULL)
+        s->ceps = lpc_ceps_create(sampleRate);
+    else
+        lpc_ceps_update_sr(s->ceps, sampleRate);
     s->prepared = 1;
     pl_lpc_shared_reset(s);
     return 1;
@@ -1036,6 +1251,7 @@ static void lpc_free_unshared_hist(PL_Lpc* l)
     l->rmsHist = NULL;
     l->kValidHist = NULL;
     l->histTime = NULL;
+    lpc_ceps_destroy(&l->ceps);
 }
 
 static int lpc_alloc_unshared_hist(PL_Lpc* l)
@@ -1043,8 +1259,13 @@ static int lpc_alloc_unshared_hist(PL_Lpc* l)
     if (l == NULL)
         return 0;
     if (l->aHist != NULL && l->kHist != NULL && l->rmsHist != NULL
-        && l->kValidHist != NULL && l->histTime != NULL)
+        && l->kValidHist != NULL && l->histTime != NULL) {
+        if (l->ceps == NULL)
+            l->ceps = lpc_ceps_create(l->sampleRate);
+        else
+            lpc_ceps_update_sr(l->ceps, l->sampleRate);
         return 1;
+    }
     lpc_free_unshared_hist(l);
     l->aHist = (double (*)[PL_LPC_ORDER + 1])calloc(
         PL_LPC_HISTORY, sizeof(*l->aHist));
@@ -1058,6 +1279,7 @@ static int lpc_alloc_unshared_hist(PL_Lpc* l)
         lpc_free_unshared_hist(l);
         return 0;
     }
+    l->ceps = lpc_ceps_create(l->sampleRate);
     return 1;
 }
 
@@ -1134,6 +1356,7 @@ int pl_lpc_prepare(PL_Lpc* l, double sampleRate, int channels, int maxBlock)
     l->formantScale = 1.0;
     /* WP-75: NN-Variante ist ein Parameter, kein Zustand; Default aus. */
     l->nnEnabled = 0;
+    l->cepstrumEnabled = 0;
     l->nnModel = 0;
 
     if (l->shared == NULL && !lpc_alloc_unshared_hist(l)) {
@@ -1398,7 +1621,12 @@ static void lpc_update_gamma(PL_Lpc* l)
         f0Bonus = 0.012 * t;
     }
 
-    if (shiftOct <= 0.01 && (warpOct <= 0.001 || f0Bonus <= 0.0)) {
+    if (l->cepstrumEnabled) {
+        /* WP-103: Cepstrum-Lifterung beseitigt Nadelpole bereits in der
+         * Analyse -> nur sanftes Sicherheits-gamma (kein globales Aufweiten
+         * der Vokal-Taeler und oberen Hoehen). */
+        g = (shiftOct > 0.01 || warpOct > 0.001) ? PL_LPC_CEPS_GAMMA : 1.0;
+    } else if (shiftOct <= 0.01 && (warpOct <= 0.001 || f0Bonus <= 0.0)) {
         g = PL_LPC_BWE_BASE;
     } else {
         const double actOct = (shiftOct > warpOct) ? shiftOct : warpOct;
@@ -1518,6 +1746,31 @@ void pl_lpc_set_nn_enabled(PL_Lpc* l, int enabled)
 int pl_lpc_get_nn_enabled(const PL_Lpc* l)
 {
     return (l != NULL) ? l->nnEnabled : 0;
+}
+
+void pl_lpc_set_cepstrum_enabled(PL_Lpc* l, int enabled)
+{
+    if (l == NULL)
+        return;
+    l->cepstrumEnabled = (enabled != 0) ? 1 : 0;
+    lpc_update_gamma(l);
+}
+
+int pl_lpc_get_cepstrum_enabled(const PL_Lpc* l)
+{
+    return (l != NULL) ? l->cepstrumEnabled : 0;
+}
+
+void pl_lpc_shared_set_cepstrum_enabled(PL_LpcShared* s, int enabled)
+{
+    if (s == NULL)
+        return;
+    s->cepstrumEnabled = (enabled != 0) ? 1 : 0;
+}
+
+int pl_lpc_shared_get_cepstrum_enabled(const PL_LpcShared* s)
+{
+    return (s != NULL) ? s->cepstrumEnabled : 0;
 }
 
 void pl_lpc_set_nn_model(PL_Lpc* l, int modelIndex)

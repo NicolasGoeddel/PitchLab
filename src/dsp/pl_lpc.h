@@ -312,6 +312,16 @@ int  pl_lpc_shared_window_full(const PL_LpcShared* s);
 /* 1 = die letzte Schaetzung fand Signal, 0 = still/entartet. */
 int  pl_lpc_shared_last_active(const PL_LpcShared* s);
 
+/* WP-103: Cepstrum-geführte LPC-Hüllkurve (glatte log-dB-Cepstrum-Huelle via
+ * pl_formant -> |E|^2 -> IRFFT -> Levinson-Durbin -> 64-Tap-Minimalphasen-
+ * Filter). Vermeidet Nadelpole und die dadurch noetige globale gamma^k-
+ * Aufweitung im Hochton. 0 = Classic LPC (Default, 100 % bit-identisch),
+ * 1 = Cepstrum LPC. Kein Alloc/Lock im Audio-Pfad; ueberlebt reset(). */
+void pl_lpc_set_cepstrum_enabled(PL_Lpc* l, int enabled);
+int  pl_lpc_get_cepstrum_enabled(const PL_Lpc* l);
+void pl_lpc_shared_set_cepstrum_enabled(PL_LpcShared* s, int enabled);
+int  pl_lpc_shared_get_cepstrum_enabled(const PL_LpcShared* s);
+
 /* Stimme an den gemeinsamen Verlauf anhaengen (shared == NULL loest). */
 void pl_lpc_attach_shared(PL_Lpc* l, PL_LpcShared* shared);
 /* Verzoegerung dieser Stimme (Samples). Fuer die Zusicherung im Test, dass
