@@ -64,24 +64,30 @@ static double goertzel(const float* x, int from, int len, double hz)
     return sqrt(s1 * s1 + s2 * s2 - c * s1 * s2) / (double)len;
 }
 
+/* WP-104: Auf den ECHTEN Ausgangsharmonischen k * f0Out messen. Das alte
+ * 20-Hz-Raster verfehlte bei f0Out = 179,8 Hz JEDEN Gipfel um 1..2,2 Hz
+ * (2..4,5 Bins) und mass statt Signal nur Nebenkeulen-Auslauf (-76 dB). */
 static double band_peak_db(const float* x, int from, int len,
-                           double lo, double hi)
+                           double lo, double hi, double f0Out)
 {
-    double best = -200.0, hz;
-    for (hz = lo; hz <= hi; hz += 20.0) {
+    double best = -200.0;
+    int k;
+    for (k = 1; (double)k * f0Out <= hi; ++k) {
+        const double hz = (double)k * f0Out;
         const double a = goertzel(x, from, len, hz);
         const double db = 20.0 * log10(a + 1.0e-12);
-        if (db > best)
+        if (hz >= lo && db > best)
             best = db;
     }
     return best;
 }
 
 /* Berg im Formantband gegen das Hoehenband. */
-static double formant_ratio(const float* x, int from, int len)
+static double formant_ratio(const float* x, int from, int len, double semis)
 {
-    return band_peak_db(x, from, len, 800.0, 1400.0)
-         - band_peak_db(x, from, len, 1700.0, 2600.0);
+    const double f0Out = PM_F0 * pow(2.0, semis / 12.0);
+    return band_peak_db(x, from, len, 800.0, 1400.0, f0Out)
+         - band_peak_db(x, from, len, 1700.0, 2600.0, f0Out);
 }
 
 static double rms_of(const float* x, int from, int to)
@@ -203,11 +209,11 @@ int main(void)
      * die Lage, fuer die das Bandmass kalibriert ist (psola_formant). */
     make_voice(in, 0.0);
     render(in, out, 1, 1.0, 7.0, 0);
-    ratio1 = formant_ratio(out, from, len);
+    ratio1 = formant_ratio(out, from, len, 7.0);
     render(in, out, 1, 0.0, 7.0, 0);
-    ratio0 = formant_ratio(out, from, len);
+    ratio0 = formant_ratio(out, from, len, 7.0);
     render(in, out, 0, 1.0, 7.0, 0);
-    ratioIgnore = formant_ratio(out, from, len);
+    ratioIgnore = formant_ratio(out, from, len, 7.0);
     printf("  Band-Ratio: mix 100%% = %+.1f dB, mix 0%% = %+.1f dB, "
            "ohne Stufe = %+.1f dB\n", ratio1, ratio0, ratioIgnore);
 
@@ -302,7 +308,7 @@ int main(void)
     make_voice(in, 0.0);
     render(in, out, 1, 1.0, 5.0, 0);
     {
-        const double r5 = formant_ratio(out, from, len);
+        const double r5 = formant_ratio(out, from, len, 5.0);
         snprintf(detail, sizeof(detail),
                  "Band-Ratio bei +5 HT: %+.1f dB (Auto-Faktor 1,0 -> "
                  "unveraendert)", r5);

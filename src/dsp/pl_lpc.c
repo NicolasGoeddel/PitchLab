@@ -326,6 +326,8 @@ struct PL_Lpc {
     double       (*aHist)[PL_LPC_ORDER + 1];
     double       (*kHist)[PL_LPC_ORDER + 1];
     double*        rmsHist;
+    /* WP-104: zeitgleiche 15-ms-Peak-Hold-Huelle fuer die Burst-Referenz. */
+    double*        rmsBurstHist;
     unsigned char* kValidHist;
     long long*     histTime;
     int    histPos;
@@ -394,6 +396,9 @@ struct PL_Lpc {
      * Gemessen waren es 6 dB Verlust (WP-61), deshalb wird das Verhaeltnis
      * Eingangs- zu Ausgangspegel langsam nachgefuehrt. */
     double rmsIn;
+    /* WP-104: 15-ms-Peak-Hold der Block-RMS als Burst-Referenz (Glottis-
+     * Pulse auf tiefen Stimmen sollen keinen falschen Limiter ausloesen). */
+    double rmsInBurst;
     double rmsInPrev;
     double rmsInPeak;
     double rmsOut;
@@ -512,10 +517,13 @@ struct PL_LpcShared {
     double        aHist[PL_LPC_HISTORY][PL_LPC_ORDER + 1];
     double        kHist[PL_LPC_HISTORY][PL_LPC_ORDER + 1];
     double        rmsHist[PL_LPC_HISTORY];
+    /* WP-104: zeitgleiche 15-ms-Peak-Hold-Huelle (siehe PL_Lpc). */
+    double        rmsBurstHist[PL_LPC_HISTORY];
     unsigned char kValidHist[PL_LPC_HISTORY];
     long long     histTime[PL_LPC_HISTORY];
     int           histPos;
     double        rmsIn;
+    double        rmsInBurst;
 
     long long tAbs;
     int    updLeft;
@@ -813,11 +821,13 @@ static void lpc_store_coefs(PL_Lpc* l, const double* a, const double* k,
 {
     const int pos = l->histPos;
     if (l->aHist == NULL || l->kHist == NULL || l->rmsHist == NULL
-        || l->kValidHist == NULL || l->histTime == NULL)
+        || l->rmsBurstHist == NULL || l->kValidHist == NULL
+        || l->histTime == NULL)
         return;
     memcpy(l->aHist[pos], a, sizeof(double) * (PL_LPC_ORDER + 1));
     memcpy(l->kHist[pos], k, sizeof(double) * (PL_LPC_ORDER + 1));
     l->rmsHist[pos] = rmsIn;
+    l->rmsBurstHist[pos] = l->rmsInBurst;
     l->kValidHist[pos] = (unsigned char)(kValid ? 1 : 0);
     l->histTime[pos] = l->tAbs;
     l->histPos = (pos + 1) % PL_LPC_HISTORY;
@@ -978,6 +988,7 @@ static void lpc_shared_store(PL_LpcShared* s, const double* a)
     memcpy(s->aHist[pos], a, sizeof(double) * (PL_LPC_ORDER + 1));
     memcpy(s->kHist[pos], s->kCur, sizeof(double) * (PL_LPC_ORDER + 1));
     s->rmsHist[pos] = s->rmsIn;
+    s->rmsBurstHist[pos] = s->rmsInBurst;
     s->kValidHist[pos] = (unsigned char)(s->kValid ? 1 : 0);
     s->histTime[pos] = s->tAbs;
     s->histPos = (pos + 1) % PL_LPC_HISTORY;
@@ -1077,6 +1088,7 @@ void pl_lpc_shared_reset(PL_LpcShared* s)
     s->wasDeepSilence = 1;
     s->snapNextEst = 0;
     s->rmsIn  = 0.0;
+    s->rmsInBurst = 0.0;
     for (i = 0; i < PL_LPC_HISTORY; ++i) {
         int j;
         for (j = 0; j <= PL_LPC_ORDER; ++j) {
@@ -1084,6 +1096,7 @@ void pl_lpc_shared_reset(PL_LpcShared* s)
             s->kHist[i][j] = 0.0;
         }
         s->rmsHist[i] = 0.0;
+        s->rmsBurstHist[i] = 0.0;
         s->kValidHist[i] = 0;
         s->histTime[i] = -1;
     }
@@ -1161,6 +1174,11 @@ void pl_lpc_shared_process(PL_LpcShared* s, const float* const* in,
     {
         double blockRms = 0.0;
         const double cIn = 1.0 - exp(-(double)nSamples / (0.020 * s->sampleRate));
+        /* WP-104: 15-ms-Peak-Hold parallel zu rmsIn. Ein Glottis-Puls auf
+         * 70..130 Hz ist innerhalb eines 2,67-ms-Blocks legitim 2,2..2,5x
+         * lauter als der 20-ms-Mittelwert; die Burst-Sperre soll nur echte
+         * Pegelspruenge gegen die KUERZLICH gehoerte Spitze pruefen. */
+        const double cPk = 1.0 - exp(-(double)nSamples / (0.015 * s->sampleRate));
         if (in != NULL && in[0] != NULL) {
             double acc = 0.0;
             for (i = 0; i < nSamples; ++i)
@@ -1173,6 +1191,10 @@ void pl_lpc_shared_process(PL_LpcShared* s, const float* const* in,
         } else {
             s->rmsIn += (0.0 - s->rmsIn) * cIn;
         }
+        if (blockRms > s->rmsInBurst)
+            s->rmsInBurst = blockRms;
+        else
+            s->rmsInBurst += (blockRms - s->rmsInBurst) * cPk;
         lpc_onset_track_block(blockRms, s->sampleRate,
                               &s->kOnsetBoostLeft, &s->rmsPrevBlock,
                               &s->wasQuiet, &s->wasDeepSilence,
@@ -1244,11 +1266,13 @@ static void lpc_free_unshared_hist(PL_Lpc* l)
     free(l->aHist);
     free(l->kHist);
     free(l->rmsHist);
+    free(l->rmsBurstHist);
     free(l->kValidHist);
     free(l->histTime);
     l->aHist = NULL;
     l->kHist = NULL;
     l->rmsHist = NULL;
+    l->rmsBurstHist = NULL;
     l->kValidHist = NULL;
     l->histTime = NULL;
     lpc_ceps_destroy(&l->ceps);
@@ -1259,7 +1283,8 @@ static int lpc_alloc_unshared_hist(PL_Lpc* l)
     if (l == NULL)
         return 0;
     if (l->aHist != NULL && l->kHist != NULL && l->rmsHist != NULL
-        && l->kValidHist != NULL && l->histTime != NULL) {
+        && l->rmsBurstHist != NULL && l->kValidHist != NULL
+        && l->histTime != NULL) {
         if (l->ceps == NULL)
             l->ceps = lpc_ceps_create(l->sampleRate);
         else
@@ -1272,10 +1297,12 @@ static int lpc_alloc_unshared_hist(PL_Lpc* l)
     l->kHist = (double (*)[PL_LPC_ORDER + 1])calloc(
         PL_LPC_HISTORY, sizeof(*l->kHist));
     l->rmsHist = (double*)calloc(PL_LPC_HISTORY, sizeof(double));
+    l->rmsBurstHist = (double*)calloc(PL_LPC_HISTORY, sizeof(double));
     l->kValidHist = (unsigned char*)calloc(PL_LPC_HISTORY, sizeof(unsigned char));
     l->histTime = (long long*)calloc(PL_LPC_HISTORY, sizeof(long long));
     if (l->aHist == NULL || l->kHist == NULL || l->rmsHist == NULL
-        || l->kValidHist == NULL || l->histTime == NULL) {
+        || l->rmsBurstHist == NULL || l->kValidHist == NULL
+        || l->histTime == NULL) {
         lpc_free_unshared_hist(l);
         return 0;
     }
@@ -1408,6 +1435,7 @@ void pl_lpc_reset(PL_Lpc* l)
         l->deState[ch]  = 0.0;
     }
     l->rmsIn     = 0.0;
+    l->rmsInBurst = 0.0;
     l->rmsInPrev = 0.0;
     l->rmsInPeak = 0.0;
     l->rmsOut    = 0.0;
@@ -1469,11 +1497,13 @@ void pl_lpc_reset(PL_Lpc* l)
     for (i = 0; i < 2; ++i)
         memset(l->irHist[i], 0, sizeof(l->irHist[i]));
     if (l->aHist != NULL && l->kHist != NULL && l->rmsHist != NULL
-        && l->kValidHist != NULL && l->histTime != NULL) {
+        && l->rmsBurstHist != NULL && l->kValidHist != NULL
+        && l->histTime != NULL) {
         for (i = 0; i < PL_LPC_HISTORY; ++i) {
             lpc_identity(l->aHist[i]);
             lpc_identity(l->kHist[i]);
             l->rmsHist[i] = 0.0;
+            l->rmsBurstHist[i] = 0.0;
             l->kValidHist[i] = 0;
             l->histTime[i] = -1;
         }
@@ -1626,11 +1656,15 @@ static void lpc_update_gamma(PL_Lpc* l)
          * Analyse -> nur sanftes Sicherheits-gamma (kein globales Aufweiten
          * der Vokal-Taeler und oberen Hoehen). */
         g = (shiftOct > 0.01 || warpOct > 0.001) ? PL_LPC_CEPS_GAMMA : 1.0;
-    } else if (shiftOct <= 0.01 && (warpOct <= 0.001 || f0Bonus <= 0.0)) {
+    } else if (shiftOct <= 0.05 && (warpOct <= 0.001 || f0Bonus <= 0.0)) {
+        /* WP-104: Totband bis +-60 ct. Natuerliches Vibrato (z. B. 392 Hz
+         * +-55 ct @ 6 Hz um Unisono) kreuzte die alte 12-ct-Schwelle 12x pro
+         * Sekunde und liess die Pol-Daempfung im Vibrato-Takt pumpen. */
         g = PL_LPC_BWE_BASE;
     } else {
-        const double actOct = (shiftOct > warpOct) ? shiftOct : warpOct;
-        double ramp = (actOct - 0.01) / 0.14;
+        const double shiftEff = (shiftOct > 0.05) ? (shiftOct - 0.05) : 0.0;
+        const double actOct = (shiftEff > warpOct) ? shiftEff : warpOct;
+        double ramp = actOct / 0.14;
 
         if (ramp < 0.0)
             ramp = 0.0;
@@ -1977,6 +2011,8 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
         {
             double blockRms = 0.0;
             const double cIn = 1.0 - exp(-(double)nSamples / (0.020 * l->sampleRate));
+            /* WP-104: 15-ms-Peak-Hold (siehe pl_lpc_shared_process). */
+            const double cPk = 1.0 - exp(-(double)nSamples / (0.015 * l->sampleRate));
             if (in != NULL && in[0] != NULL) {
                 double acc = 0.0;
                 for (k = 0; k < nSamples; ++k)
@@ -1989,6 +2025,10 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
             } else {
                 l->rmsIn += (0.0 - l->rmsIn) * cIn;
             }
+            if (blockRms > l->rmsInBurst)
+                l->rmsInBurst = blockRms;
+            else
+                l->rmsInBurst += (blockRms - l->rmsInBurst) * cPk;
             lpc_onset_track_block(blockRms, l->sampleRate,
                                   &l->kOnsetBoostLeft, &l->rmsPrevBlock,
                                   &l->wasQuiet, &l->wasDeepSilence,
@@ -2046,6 +2086,13 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
         const int ord = l->order;
         double aRev[PL_LPC_ORDER];
         int kk;
+        /* WP-104: Solange noch kein gueltiger Satz existiert (Kaltstart nach
+         * Reset, aCur = [1, 0, ...]), darf der Residual NICHT das rohe Signal
+         * sein. PSYNCs 40-ms-OLA-Fenster kreuzt sonst Sample 2048 und schiebt
+         * un-gewhitete Rohdaten in den frisch scharfen 1/A(z)-Filter
+         * (gemessen: +35..+46 dB Ausreisser, ~0,8 s Nachklingen). */
+        const int haveEstimate = (l->shared != NULL) ? l->shared->kValid
+                                                     : l->kValid;
 
         for (kk = 0; kk < ord; ++kk)
             aRev[kk] = l->aCur[ord - kk];
@@ -2076,7 +2123,7 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                 if (!isfinite(e))
                     e = 0.0;
                 if (residual[ch] != NULL)
-                    residual[ch][i] = (float)e;
+                    residual[ch][i] = haveEstimate ? (float)e : 0.0f;
             }
             if (l->shared == NULL) {
                 l->winPos = (l->winPos + 1) % PL_LPC_WIN_SAMPLES;
@@ -2314,6 +2361,8 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
     double irRev[PL_LPC_IR_TAPS];
     long long tAna;
     double rmsInRef = 0.0;
+    /* WP-104: zeitgleiche 15-ms-Peak-Hold-Referenz fuer die Burst-Sperre. */
+    double rmsInBurstRef = 0.0;
     double gStart, gEnd;
     /* WP-99e: burstGain-Rampe getrennt von der gainCur-Rampe fuehren. */
     double bStartVal = 1.0, bEndVal = 1.0;
@@ -2339,8 +2388,11 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
         if (l->shared != NULL) {
             tAna = pl_lpc_shared_time(l->shared) - (long long)l->delay;
             (void)lpc_sync_coefs_shared(l, tAna);
-            if (l->sharedCoefIdx >= 0)
+            if (l->sharedCoefIdx >= 0) {
                 rmsInRef = l->shared->rmsHist[l->sharedCoefIdx];
+                rmsInBurstRef =
+                    l->shared->rmsBurstHist[l->sharedCoefIdx];
+            }
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
             if (l->nnEnabled && l->sharedCoefIdx >= 0
                 && l->shared->kValidHist[l->sharedCoefIdx]) {
@@ -2378,8 +2430,11 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
         } else {
             tAna = l->tAbs - (long long)l->delay;
             (void)lpc_sync_coefs(l, tAna);
-            if (l->coefIdx >= 0 && l->rmsHist != NULL)
+            if (l->coefIdx >= 0 && l->rmsHist != NULL) {
                 rmsInRef = l->rmsHist[l->coefIdx];
+                if (l->rmsBurstHist != NULL)
+                    rmsInBurstRef = l->rmsBurstHist[l->coefIdx];
+            }
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
             if (l->nnEnabled && l->coefIdx >= 0 && l->kHist != NULL
                 && l->kValidHist != NULL && l->kValidHist[l->coefIdx]) {
@@ -2648,10 +2703,17 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
              * weich (12 ms) wieder erholt. */
             {
                 const double bgStart = l->burstGain;
+                /* WP-104: Referenz ist die lautere der beiden Hüllen. Die
+                 * 20-ms-Mittelung (rmsInRef) bleibt fuer gainCur/Level-Regel
+                 * unveraendert; nur die Burst-Sperre prueft gegen die
+                 * 15-ms-Spitze, damit ein einzelner Glottis-Puls keinen
+                 * Limiter-Duck (f0/2-Subharmonik) ausloest. */
+                const double burstRef = (rmsInBurstRef > rmsInRef)
+                    ? rmsInBurstRef : rmsInRef;
                 double need = 1.0;
-                if (rmsInRef > 1.0e-5 && blockOutRms * gStart > 2.0 * rmsInRef
+                if (burstRef > 1.0e-5 && blockOutRms * gStart > 2.0 * burstRef
                     && gStart > 1.0e-9) {
-                    need = (2.0 * rmsInRef) / (blockOutRms * gStart);
+                    need = (2.0 * burstRef) / (blockOutRms * gStart);
                     if (need < 0.02) need = 0.02;
                     if (need > 1.0)  need = 1.0;
                 }

@@ -70,13 +70,22 @@ static double goertzel(const float* x, int from, int len, double hz)
     return sqrt(s1 * s1 + s2 * s2 - c * s1 * s2) / (double)len;
 }
 
-/* Bandenergie in dB (Summe der Betraege, 20-Hz-Raster). */
+/* Bandenergie in dB (Summe der Betraege, echte Ausgangs-Harmonische).
+ * WP-104: Das alte 20-Hz-Raster traf bei f0Out = 205,3 Hz die einzige
+ * Harmonische im Band (k = 5, 1026,3 Hz) um 6,3 Hz daneben und mass nur den
+ * numerischen Rauschboden (-107 dB statt der realen -67,6 dB). */
 static double band_energy_db(const float* x, int from, int len,
                              double lo, double hi)
 {
-    double acc = 0.0, hz;
-    for (hz = lo; hz <= hi; hz += 20.0) {
-        const double a = goertzel(x, from, len, hz);
+    const double f0Out = PS_F0 * pow(2.0, PS_SEMITONES / 12.0);
+    double acc = 0.0;
+    int k;
+    for (k = 1; (double)k * f0Out <= hi; ++k) {
+        const double hz = (double)k * f0Out;
+        double a;
+        if (hz < lo)
+            continue;
+        a = goertzel(x, from, len, hz);
         acc += a * a;
     }
     return 10.0 * log10(acc + 1.0e-18);
