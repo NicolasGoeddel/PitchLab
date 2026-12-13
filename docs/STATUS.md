@@ -8,6 +8,20 @@
 
 ---
 
+## WP-106 — Strukturelle DPF-UI-Aufteilung & DPF-first `Makefile` (`NN ?= 1`) (2026-12-13) ✅️
+
+Umgesetzt gemäß [`PLAN_WP106_DPF_UI_SPLIT.md`](PLAN_WP106_DPF_UI_SPLIT.md) auf `feat/package-wp106-dpf-ui-split` (`5af9e5b`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (weiterhin **82**), **0 DSP-/Core-/Test-/Baseline-Änderungen** (`git diff -- src/ tests/ docs/PARAMETERS.md` leer), **0 Verhaltens- oder Layout-Änderungen**.
+
+**Was strukturell aufgeräumt wurde:**
+1. **DPF-UI zerlegt (`hosts/dpf/PitchLabDpfUI.cpp`, `5.498 → ~650` Zeilen + 8 fokussierte `.cpp`-Dateien + `PitchLabDpfUIInternal.hpp`):** Saubere Trennung nach Lebenszyklus (`PitchLabDpfUI.cpp`), Controls/Cards (`PitchLabDpfUIControls.cpp`), Chrome/Signalkette/QuickBar (`PitchLabDpfUIChrome.cpp`), Decks (`DeckCore`, `DeckHarmony`, `DeckHumanize`, `DeckDetection`), Presets (`PitchLabDpfUIPresets.cpp`) und Hilfetexten/Modals (`PitchLabDpfUIHelp.cpp`); neue Quellen in `hosts/dpf/CMakeLists.txt` (`FILES_UI`), ungenutztes `kBandPadY` entfernt.
+2. **Warnungsfreier DPF-Build:** Die 3 vorbestehenden `-Wunused`-Warnungen (`rectMin`/`rectMax`) in `hosts/dpf/DpfVizStage.cpp` entfernt — alle eigenen Projektquellen kompilieren mit **0 Warnungen**.
+3. **DPF-first `Makefile` (`NN ?= 1`):** `make` / `make build` / `make debug` / `make install` / `make uninstall` / `make test` bauen und installieren jetzt standardmäßig das DPF-Plugin (CLAP, LV2, VST3, Standalone) inkl. neuronalem Formant-Mapping (`NN=0` als Opt-out); alte JUCE-Make-Ziele sind entfernt, `dpf`/`install-dpf` bleiben als Aliase, `make clean` schützt `build-dg/` (VocalSet-/ML-Daten).
+
+**Verifikation (2026-12-13):**
+- `make` (`NN=1`) und `make NN=0 DPF_BUILD_DIR=tmp/wp106_nonn`: **0 Warnungen** aus Projektquellen; `make install` / `make uninstall` im Staging (`DESTDIR=tmp/wp106_stage`) für alle 4 Artefakte verifiziert.
+- `make test`: **108/108 PASS** (Core + DPF, 6 erwartete Skips); `make test-dpf` unter ASan/UBSan: `dpf_adapter`, `dpf_presets`, `dpf_viz` **3/3 PASS**.
+- Headless-Smoke-Render auf Xvfb `:95` (`1140×800` und `760×640`, `tmp/wp106_ui/`): pixelgleiches Layout, sauberer Start/Exit.
+
 ## WP-105 — Klang- & bit-identische DSP-Entschlackung (`pl_poly_engine`, `pl_lpc`, `pl_instance`) (2026-12-13) ✅️
 
 Umgesetzt gemäß [`PLAN_WP105_DSP_REFACTORING.md`](PLAN_WP105_DSP_REFACTORING.md) auf `feat/package-wp105-dsp-refactoring` (`29ed8fc`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (weiterhin **82**), **0 ms Zusatzlatenz**, **0 geänderte DSP-Konstanten oder Schwellen**; sämtliche Audio-Baselines (`ab_null`, `latency_matrix.txt`, `offline_render.txt`, `instance_render.txt`, `params_golden.txt`, `router` R3) bleiben **100 % bit-identisch** (netto **−704 Zeilen Produktivcode** in `src/`).
