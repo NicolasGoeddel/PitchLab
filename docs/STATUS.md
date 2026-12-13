@@ -8,6 +8,21 @@
 
 ---
 
+## WP-107 — Vollständiger JUCE-Ausbau & DPF-Parameter-Coverage (`82/82`) (2026-12-13) ✅️
+
+Umgesetzt gemäß [`PLAN_WP107_REMOVE_JUCE.md`](PLAN_WP107_REMOVE_JUCE.md) auf `feat/package-wp107-remove-juce` (`11d20c1` + Abschluss-Polish; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (weiterhin **82**), **0 ms Zusatzlatenz**, **0 DSP-Änderungen**; sämtliche Audio-Baselines (`ab_null`, `latency_matrix.txt`, `offline_render.txt`, `instance_render.txt`, `params_golden.txt`) sowie `LICENSE` bleiben **100 % unverändert** (netto **−3.944 Zeilen** Altlast entfernt).
+
+**Was aufgeräumt und umgestellt wurde:**
+1. **JUCE restlos entfernt:** Submodul `third_party/JUCE` (inkl. `.gitmodules` & `.git/modules/third_party/JUCE`), `src/PluginProcessor.{h,cpp}`, `src/gui/*`, `tests/vst3_param_probe.cpp`, `tests/state_host_test.cpp`, die 3 nur dort genutzten APVTS-XML-Fixtures in `tests/data/*`, `scripts/patch_lv2_units.py` und das veraltete Monorepo-Split-Skript `scripts/split_to_own_repo.sh` entfernt.
+2. **Eindimensionales DPF-+C11-Buildsystem:** `CMakeLists.txt` setzt `PL_WITH_DPF` nun standardmäßig auf `ON` (`-DPL_WITH_DPF=OFF` für den nackten C11-Kern); `PL_WITH_JUCE`, `PL_FORMATS`, `JUCE_PATH` und `juce_add_plugin` sind weg. `Makefile`, `tests/CMakeLists.txt`, `scripts/ci.sh`, `tools/build_datasets.sh` und `ml/src/pitchlab_ml/train_formant_dir.py` nutzen einheitlich `PL_WITH_DPF`.
+3. **DPF-UI Parameter-Coverage (`tests/ui_param_coverage.py`):** Prüft nun die 6 echten DPF-Renderdateien unter `hosts/dpf/` (direkte Widget-Aufrufe, statische Parameter-ID-Tabellen, indizierte Enum-Schleifen + Kompakt-Label-Längen) gegen `src/core/pl_params.c` und `docs/PARAMETERS.md` (**82/82 PASS**, `0` Befunde; alle Parser-Exporte für `scripts/gen_parameters_doc.py` kompatibel erhalten).
+4. **Doku & Abschluss-Polish:** `THIRD_PARTY.md` führt jetzt DPF (`ISC`) und Dear ImGui (`MIT`) statt JUCE; `AGENTS.md`, `README.md` und `docs/SIGNAL_PATHS.md` auf reinen DPF-Workflow aktualisiert; fehlender Hilfetext für `Attack Retrigger` (`PL_PARAM_HUMANIZE_RETRIGGER_MS`) in `hosts/dpf/PitchLabDpfUIHelp.cpp` ergänzt (**82/82**); binäres `pl_instance_state_save/load` in `src/core/pl_instance.c` auf alle 7 Pitch-Modi (`0..PL_SRC_FIXED_STACK`) erweitert inkl. Test `S2d` in `tests/state_test.c`.
+
+**Verifikation (2026-12-13):**
+- `git submodule status`: nur noch `DPF`, `Spatial_Audio_Framework`, `imgui`; `0` JUCE-Build-Reste im Repo.
+- Reiner Kern (`-DPL_WITH_DPF=OFF`): **0 Warnungen**, `104/104` Core-Tests PASS; `./scripts/ci.sh --fast` PASS.
+- DPF (`make` `NN=1` & `NN=0`): **0 Projekt-Warnungen**, je 4 Artefakte (CLAP, LV2, VST3, Standalone); `make test` **107/107 PASS** (inkl. `state` `S2d`, `ui_param_coverage` **82/82**, `parameters_doc_up_to_date`, `core_include_hygiene`, `dpf_adapter`, `dpf_presets`, `dpf_viz`); `make test-dpf` **3/3 PASS** unter ASan/UBSan.
+
 ## WP-106 — Strukturelle DPF-UI-Aufteilung & DPF-first `Makefile` (`NN ?= 1`) (2026-12-13) ✅️
 
 Umgesetzt gemäß [`PLAN_WP106_DPF_UI_SPLIT.md`](PLAN_WP106_DPF_UI_SPLIT.md) auf `feat/package-wp106-dpf-ui-split` (`5af9e5b`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (weiterhin **82**), **0 DSP-/Core-/Test-/Baseline-Änderungen** (`git diff -- src/ tests/ docs/PARAMETERS.md` leer), **0 Verhaltens- oder Layout-Änderungen**.

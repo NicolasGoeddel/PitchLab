@@ -328,6 +328,12 @@ RichHelpText paramHelpText(int index)
         return { "Spreads formant frequencies per voice for distinct timbres.",
                  "Spreads formant frequencies per voice (+/-%) for distinct "
                  "choir timbres. Requires Formant Mode: Preserve." };
+    case PL_PARAM_HUMANIZE_RETRIGGER_MS:
+        return { "Re-triggers onset scoop and drift after an unvoiced pause.",
+                 "0 ms (Off) never retriggers on singing pauses. Values from "
+                 "5..200 ms set how long the input must stay unvoiced before "
+                 "the next voiced attack starts a fresh onset scoop, drift "
+                 "and formant jitter in all pitch modes (0 ms extra latency)." };
     /* WP-99: Fixed Stack slots and Fill. */
     case PL_PARAM_STACK_SLOT_1:
     case PL_PARAM_STACK_SLOT_2:
@@ -562,7 +568,8 @@ void PitchLabDpfUI::drawHelpModal()
         static const int kHumanizeIds[] = {
             PL_PARAM_HUMANIZE_AMOUNT, PL_PARAM_HUMANIZE_TIMING_MS,
             PL_PARAM_HUMANIZE_DETUNE_CENTS, PL_PARAM_HUMANIZE_SCOOP,
-            PL_PARAM_HUMANIZE_DYNAMICS, PL_PARAM_HUMANIZE_FORMANT_SPREAD
+            PL_PARAM_HUMANIZE_DYNAMICS, PL_PARAM_HUMANIZE_FORMANT_SPREAD,
+            PL_PARAM_HUMANIZE_RETRIGGER_MS
         };
         static const int kVoicesIds[] = {
             PL_PARAM_PITCH_SOURCE, PL_PARAM_PITCH_REFERENCE,

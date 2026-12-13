@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-13 · **Branch:** `main` (nach Merge von `WP-106`, Core+DPF 108/108 grün) · **Version:** `0.12.0`
+**Stand:** 2026-12-13 · **Branch:** `main` (nach Merge von `WP-107`, reines DPF + C11, Core+DPF 107/107 grün) · **Version:** `0.12.0`
 
 Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und lokalem Merge eines Features nach `main` wird diese Datei aktualisiert: Erledigtes fliegt raus, offene Nebenbefunde, Trade-offs und Backlog-Punkte außerhalb des Features kommen hierher.
 
@@ -15,6 +15,9 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
 ---
 
 ## 2. Offene Nebenbefunde & bewusste Trade-offs aus abgeschlossenen Paketen
+
+### WP-107 (Vollständiger JUCE-Ausbau, DPF-Parameter-Coverage `82/82` & Aufräum-Abschluss)
+- **Erledigt:** JUCE 8.0.12 restlos entfernt (`third_party/JUCE`-Submodul, `src/PluginProcessor.*`, `src/gui/*`, `tests/vst3_param_probe.cpp`, `tests/state_host_test.cpp`, `tests/data/*`, `scripts/patch_lv2_units.py`, `scripts/split_to_own_repo.sh`; netto ~−4.000 Zeilen Altlast). `CMakeLists.txt` hat `PL_WITH_DPF` als Default `ON` (`-DPL_WITH_DPF=OFF` für reinen C11-Kern); `Makefile`, `scripts/ci.sh`, `tools/build_datasets.sh` und `ml/src/pitchlab_ml/train_formant_dir.py` auf `PL_WITH_DPF` umgestellt; `tests/ui_param_coverage.py` prüft jetzt live alle `82/82` Parameter in der DPF-UI (`hosts/dpf/PitchLabDpfUI*.cpp`); `THIRD_PARTY.md` (+ DPF/ImGui), `AGENTS.md`, `README.md` und `docs/SIGNAL_PATHS.md` aktualisiert (`LICENSE` unberührt). Zusätzlich ergänzt: fehlender Hilfetext für `Attack Retrigger` in `PitchLabDpfUIHelp.cpp` (`82/82`) und binäres `pl_instance_state_save/load` für alle 7 Pitch-Modi (`0..PL_SRC_FIXED_STACK`, Test `S2d` in `tests/state_test.c`). Außerdem 41 alte `build-*`-Ordner (~4,8 GiB) aufgeräumt (`build-dg/` 21 GiB sicher erhalten). Verifiziert: `make` (`NN=1` & `NN=0`) 0 Projekt-Warnungen, `make test` **107/107 PASS**, `make test-dpf` **3/3 PASS** (ASan/UBSan), `./scripts/ci.sh --fast` PASS.
 
 ### WP-106 (`hosts/dpf` / `Makefile`, Strukturelle DPF-UI-Aufteilung & DPF-first `Makefile`)
 - **Erledigt:** `hosts/dpf/PitchLabDpfUI.cpp` (5.498 Zeilen) rein strukturell in 9 fokussierte `.cpp`-Dateien plus `PitchLabDpfUIInternal.hpp` zerlegt (`hosts/dpf/CMakeLists.txt` `FILES_UI` erweitert, 0 Verhaltens-/Layout-/DSP-Änderungen); 3 vorbestehende `-Wunused`-Warnungen in `DpfVizStage.cpp` beseitigt (**0 Warnungen** in eigenen Projektquellen); `Makefile` auf DPF-first + `NN ?= 1` umgestellt (`make` / `make install` / `make uninstall` / `make test`, `NN=0` als Opt-out, JUCE-Make-Ziele entfernt, `dpf`/`install-dpf` als Aliase, `build-dg/` geschützt). Verifiziert mit `make` (`NN=1` & `NN=0`), `make install`/`uninstall` (Stage), `make test` (**108/108 PASS**), `make test-dpf` (**3/3 PASS** ASan/UBSan) und Xvfb-Smoke-Screenshots (`1140×800`, `760×640`).
@@ -89,23 +92,21 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
 
 ## 3. Offene Backlog-Kandidaten (nächste mögliche Pakete)
 
-**Vereinbarte Reihenfolge (Nutzer, 2026-12-12):** Als Nächstes **Punkt 1 (Gezieltes Architektur- & Code-Refactoring)**. Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6):
+**Vereinbarte Reihenfolge (Nutzer, 2026-12-13):** Refactoring & JUCE-Ausbau (`WP-104`–`WP-107`) sind abgeschlossen. Als Nächstes **Punkt 1 (Formant-Attack-Sweep bei harten tiefen Einsätzen)** in einem neuen Chat. Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6):
 
-1. **JUCE-Altlasten komplett ausbauen (`WP-107`, `⬜`, Aufwand M–L, direkter Anschluss an `WP-106`):** JUCE wird für PitchLab nicht mehr gepflegt und ist aus dem `Makefile` bereits entfernt. Vollständiger Ausbau von `third_party/JUCE` (Submodul), `src/PluginProcessor.*`, `src/gui/*`, `tests/vst3_param_probe*`, `CMakeLists.txt`/`scripts/ci.sh`-JUCE-Pfaden, Umstellung von `tests/ui_param_coverage.py` auf DPF sowie Aktualisierung von `README.md`/`AGENTS.md`. *(Optional dabei: Aufräumen der ~38 alten `build-*`-Ordner außer `build-dg/`.)*
-   - *Hinweis aus `WP-105`:* Binäres `pl_instance_state_save/load` klemmt `pitchSource` noch auf `0..3`/`>5u` (DPF nutzt JSON-Presets; bei Bedarf separat in `state_test.c` nachziehen).
-2. **Formant-Attack-Sweep bei harten tiefen Einsätzen beheben (`⬜`, Aufwand S–M, Nutzer-Befund 2026-12-13):**
+1. **Formant-Attack-Sweep bei harten tiefen Einsätzen beheben (`⬜`, Aufwand S–M, Nutzer-Befund 2026-12-13, nächster geplanter Schritt):**
    - *Symptom:* Im Chor (z. B. `Scale C Major`, `Custom Choir` bis Sopran/`+5th`, `Humanize Off`, `Glide 0 ms`, `Formant Preserve`, unabhängig vom Formant-Modell) entsteht bei jedem druckvollen tiefen „Ahh“-Attack (`A2`, leicht knarrend) ein künstlicher Filtersweep von oben nach unten; `Beatbox Bypass` mildert ihn spürbar.
    - *Drei belegte Ursachen in `src/dsp/pl_lpc.c`:* (a) Pausen-Mikrofonrauschen (`> 1e-10`) überschreibt `kCur` laufend Richtung flach/hell, (b) der vorbereitete `snapNextEst`-Sprung nach tiefer Stille wird in `lpc_smooth_reflection()` aktuell verworfen und mit `36–50 ms` Zeitkonstante (~100–150 ms Einschwingzeit) geglättet, (c) das `2048`-Sample-Hamming-Fenster (`42,7 ms`) liegt mit seinem Schwerpunkt `~21,3 ms` hinter dem aktuellen Sample — die erste hochgepitchte Glottis-Welle trifft daher auf ein noch „offenes“ Vor-Attack-Filter.
    - *Geplanter Ansatz (erst messen, kein pauschaler Tiefpass, der Konsonanten „S/T/F“ dumpf macht):* LPC-Update-Noise-Gate/Freeze in Pausen, echter `snapNextEst` nach Stille + Prüfung Fenster-Zeitversatz (`~21 ms` Lookahead-Abgleich aus bestehender Motor-Latenz `delay`, `0 ms` Zusatzlatenz).
-3. **Sidechain Formant Transfer / „Digital Talkbox“ (`⬜`, Aufwand M–L, profitiert direkt von WP-101, noch nicht in `ROADMAP.md`):**
+2. **Sidechain Formant Transfer / „Digital Talkbox“ (`⬜`, Aufwand M–L, profitiert direkt von WP-101, noch nicht in `ROADMAP.md`):**
    - **Pitch-** und **Formant-Übernahme** von `Input 2` (Sidechain) getrennt an-/abschaltbar machen.
    - *Prinzip (Source-Filter):* Hauptsignal (`Input 1`, z. B. verzerrte E-Gitarre oder Synth) per `Flatten` spektral glätten und mit der live aus `Input 2` (Gesang/Sprache) geschätzten LPC-/Cepstrum-Formanthülle filtern → Talkbox-/Vocoder-Effekt; `Formant Depth` regelt die Intensität.
    - *Wichtige Leitplanken:* Bandbreiten-/Pol-Schutz und Pegel-Normierung gegen Resonanzspitzen bei komprimierten Gitarren.
-4. **Audio-Freeze / Spielbarer Vocal-Synth (`⬜`, Aufwand L):** Vokal/Ton einfrieren und unabhängig vom Live-Input per MIDI (inkl. Polyphonie) spielen (Zeitdomäne: Ringpuffer/Ping-Pong; Frequenzdomäne: Frame-Pool + HF-Phasenrandomisierung). *Vorab klären:* Trigger-Workflow (UI-Toggle, Sustain-Pedal/CC64) und Dry-Signal-Verhalten.
-5. **Separater Beatbox-Ausgang / Aux-Bus (`⬜`, Aufwand M):** Eigener Stereo-Ausgang nur für das per Beatbox-Bypass abgetrennte Signal (Vorstufe oder Teil von `WP-83`).
-6. **Piano-Roll Vertikal-Zoom / diskrete Oktav-Stufen (`⬜`, Aufwand S):** Zoom-Steuerung im `Pitch & Piano`-Tab (`DpfVizStage`), damit Gesang und Pfeifen bis C8 auf einen Blick sichtbar sind.
-7. **UI-Vereinfachung / „Perform vs. Lab“-Ansicht (`⬜`, Aufwand M, Nutzer-Notiz 2026-12-12):** Mit 82 Parametern wächst die Komplexität der Oberfläche; perspektivisch (ggf. mit externem Feedback nach Open-Source-Release) eine schlanke Perform-Ansicht (~10–15 Hauptregler) neben der vollen Labor-Ansicht prüfen.
-8. **Weitere geplante `ROADMAP`-Pakete:**
+3. **Audio-Freeze / Spielbarer Vocal-Synth (`⬜`, Aufwand L):** Vokal/Ton einfrieren und unabhängig vom Live-Input per MIDI (inkl. Polyphonie) spielen (Zeitdomäne: Ringpuffer/Ping-Pong; Frequenzdomäne: Frame-Pool + HF-Phasenrandomisierung). *Vorab klären:* Trigger-Workflow (UI-Toggle, Sustain-Pedal/CC64) und Dry-Signal-Verhalten.
+4. **Separater Beatbox-Ausgang / Aux-Bus (`⬜`, Aufwand M):** Eigener Stereo-Ausgang nur für das per Beatbox-Bypass abgetrennte Signal (Vorstufe oder Teil von `WP-83`).
+5. **Piano-Roll Vertikal-Zoom / diskrete Oktav-Stufen (`⬜`, Aufwand S):** Zoom-Steuerung im `Pitch & Piano`-Tab (`DpfVizStage`), damit Gesang und Pfeifen bis C8 auf einen Blick sichtbar sind.
+6. **UI-Vereinfachung / „Perform vs. Lab“-Ansicht (`⬜`, Aufwand M, Nutzer-Notiz 2026-12-12):** Mit 82 Parametern wächst die Komplexität der Oberfläche; perspektivisch (ggf. mit externem Feedback nach Open-Source-Release) eine schlanke Perform-Ansicht (~10–15 Hauptregler) neben der vollen Labor-Ansicht prüfen.
+7. **Weitere geplante `ROADMAP`-Pakete:**
    - `WP-83` Multi-Out pro Stimme (`⬜`)
    - `WP-84` Sidechain-Anchored MIDI Chords (`⬜`)
    - `WP-87` MPE-Unterstützung (`⬜`)
@@ -113,14 +114,14 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
    - `WP-75` Neural Formant Mapping (`🚧`, 48-kHz-Durchstich hinter Build-Flag `PL_ENABLE_FORMANT_NN`)
    - `WP-76` Neural Transient Trigger (`⬜`)
    - `WP-80` Cleanup und Namenskonventionen (`⬜`)
-9. **Cross-Platform-Portierung & GitHub-Actions-Release-Pipeline (`⬜`):** DPF-OpenGL-Einbindung ohne Linux-`<GL/gl.h>`, Windows/macOS-Kompatibilität und automatisierte Builds.
-10. **Formant-Test-Metrik (`P2 −12 HT`) härten (`⬜`):** Siehe `ROADMAP.md` § 6 (Median-/Stabilitätskriterium statt Einzelwert).
+8. **Cross-Platform-Portierung & GitHub-Actions-Release-Pipeline (`⬜`):** DPF-OpenGL-Einbindung ohne Linux-`<GL/gl.h>`, Windows/macOS-Kompatibilität und automatisierte Builds.
+9. **Formant-Test-Metrik (`P2 −12 HT`) härten (`⬜`):** Siehe `ROADMAP.md` § 6 (Median-/Stabilitätskriterium statt Einzelwert).
 
 ---
 
 ## 4. Bekannte Dokumentations- & Test-Altlasten (identisch auf `main`)
 
 - **`README.md` veraltet:** Enthält noch einen älteren Stand vor WP-86..WP-93 und DPF-Überarbeitung (nennt z. B. Detektion bis `1200 Hz` und P0–P8 als aktuellen Stand) und sollte bei Gelegenheit aktualisiert werden.
-- **Kern- & DPF-Testsuite (`make test`):** Seit `WP-104`/`WP-106` **108/108 (100 %) grün** (`0` Projekt-Warnungen). Einziger vorbestehender optionaler Testfehler außerhalb des Standards: bei explizitem `-DPL_BUILD_DATASET_GEN=ON` schlägt `dataset_gen_extract` gegen die alte `tests/baseline/dataset_golden.csv` an (`k1 = 0,848215` vs. `0,83979`, vorbestehend vor WP-104; wird ggf. bei künftigem NN-Neutraining aktualisiert).
+- **Kern- & DPF-Testsuite (`make test`):** Seit `WP-104`/`WP-107` **107/107 (100 %) grün** (`0` Projekt-Warnungen, inkl. `ui_param_coverage` `82/82` auf DPF und `state` `S2d`). Einziger vorbestehender optionaler Testfehler außerhalb des Standards: bei explizitem `-DPL_BUILD_DATASET_GEN=ON` schlägt `dataset_gen_extract` gegen die alte `tests/baseline/dataset_golden.csv` an (`k1 = 0,848215` vs. `0,83979`, vorbestehend vor WP-104; wird ggf. bei künftigem NN-Neutraining aktualisiert).
 - **`scripts/ci.sh` / `engine_stability`:** `engine_stability` läuft nur am Ende von `scripts/ci.sh` (`PL_ENABLE_ENGINE_STABILITY_TEST=ON`, Label `slow`); die dokumentierte T2-Einschränkung (14–16 kHz, 1,2554 dB) gilt als akzeptiert.
 - **Sanitizer-Altlasten:** Laut [`docs/STATUS.md`](docs/STATUS.md) schlagen unter ASan/UBSan (`-O1`) vorbestehende Golden-Hash-Tests unter Debug/`-O1` plus die vier Altlasten an; TSan (`PL_RACE_STRESS=1`) zeigt im WP-93-Pfad keine neuen Befunde, jedoch vorbestehende Befunde außerhalb davon (insb. im Umfeld von `param_race`).

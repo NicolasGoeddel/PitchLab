@@ -1472,3 +1472,4 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-104 | Alle 5 Altlast-Core-Tests ursächlich behoben (105/105 grün, 0 Schwellen aufgeweicht) | ✅️ | `pl_lpc`, `psync_mod`, `psola_mix`, `psola_shift`, `package_d`, `package_e` |
 | WP-105 | Klang- & bit-identische DSP-Entschlackung (`pl_poly_engine`, `pl_lpc`, `pl_instance`, −704 Zeilen) | ✅️ | `pl_poly_engine`, `pl_lpc`, `pl_instance` |
 | WP-106 | Strukturelle DPF-UI-Aufteilung (9 `.cpp` + Internal-Header, 0 Warnungen) & DPF-first `Makefile` (`NN ?= 1`) | ✅️ | `hosts/dpf`, `Makefile` |
+| WP-107 | Vollständiger JUCE-Ausbau (Submodul, Alt-Adapter/-UI/-Tests entfernt, `PL_WITH_DPF` Default `ON`, `ui_param_coverage` auf DPF `82/82`, Hilfe & State `0..6` komplettiert) | ✅️ | `CMakeLists.txt`, `Makefile`, `scripts/ci.sh`, `tests/ui_param_coverage.py`, `hosts/dpf`, `pl_instance` |

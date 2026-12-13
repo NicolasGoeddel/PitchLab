@@ -261,6 +261,40 @@ int main(void)
         pl_instance_destroy(&b);
     }
 
+    /* ---------------- S2d: Alle 7 Pitch-Modi inkl. Fixed Stack (6) ------ */
+    {
+        PL_Instance* a;
+        PL_Instance* b;
+        PL_ParamBlock cfg, def;
+        float pb[PL_PARAM_COUNT];
+        PL_InstanceState sb;
+        unsigned char blob[PL_BUF];
+        size_t blobSize;
+
+        block_defaults(&cfg);
+        cfg.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_FIXED_STACK; /* 6 */
+        a = pl_instance_create();
+        pl_instance_prepare(a, PL_SR, PL_MAXBLOCK, 1, 1, &cfg);
+        blobSize = pl_instance_state_save(a, blob, sizeof(blob));
+
+        b = pl_instance_create();
+        block_defaults(&def);
+        pl_instance_prepare(b, PL_SR, PL_MAXBLOCK, 1, 1, &def);
+        memset(&sb, 0, sizeof(sb));
+        {
+            PL_StateResult r = pl_instance_state_load(b, blob, blobSize);
+            snapshot_params(b, pb);
+            pl_instance_state_get(b, &sb);
+            report("S2d",
+                   r == PL_STATE_OK
+                   && sb.source == PL_SRC_FIXED_STACK
+                   && (int)(pb[PL_PARAM_PITCH_SOURCE] + 0.5f) == PL_SRC_FIXED_STACK,
+                   "Fixed Stack (pitchSource=6) ueberlebt save/load");
+        }
+        pl_instance_destroy(&a);
+        pl_instance_destroy(&b);
+    }
+
     /* ---------------- S3: Version ---------------- */
     {
         PL_ParamBlock def;

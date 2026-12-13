@@ -561,30 +561,6 @@ Für den vollständigen Audio-/MIDI-Test mit laufender JACK-/PipeWire-Session
 5. Der LV2-Manifest deklariert Audio-I/O, MIDI-In/Out-Atomports und
    `lv2:latency` (Tabelle in [`docs/STATUS.md`](docs/STATUS.md)).
 
-## Umzug in ein eigenes Repo
-
-Das Plugin ist als autarker Ordner angelegt (eigene `CMakeLists.txt`, eigenes
-`LICENSE`, **kein** `add_subdirectory` im SPARTA-Root). Der Umzug ist
-**vorbereitet, aber nicht ausgeführt**:
-
-- Skript: [`scripts/split_to_own_repo.sh`](scripts/split_to_own_repo.sh)
-  (ausführbar, mit erklärendem Header). Es führt `git subtree split --prefix=pitchlab
-  -b pitchlab-standalone` aus, legt das Remote an, pusht und beschreibt die
-  Nacharbeiten. **Nicht selbst ausführen** im Rahmen der QA.
-- Bereits erledigt (vor dem Split):
-  - **DPF und Dear ImGui als Git-Submodule** unter `third_party/DPF` und
-    `third_party/imgui` (Pfade über `-DDPF_PATH=...` / `-DIMGUI_PATH=...`
-    überschreibbar).
-  - **SAF als Git-Submodul** unter `third_party/Spatial_Audio_Framework` (nur
-    Test-Referenz für den A/B-Null-Test).
-  - **SPARTA-Referenz-DSP** als byte-gleiche Vendorkopie unter
-    `third_party/sparta_pitch_shifter/`.
-- Verbleibende manuelle Schritte (Kurzfassung):
-  1. `git subtree split --prefix=pitchlab -b pitchlab-standalone`
-  2. Neues Remote anlegen und `git push <remote> pitchlab-standalone:main`
-  3. `.gitmodules` prüfen/ergänzen; Submodule per
-     `git submodule update --init --recursive` holen.
-
 ### Endgültiger Projektname
 
 Der Endname ist **noch offen** (Platzhalter `PitchLab`). Er wird **an genau

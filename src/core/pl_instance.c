@@ -3970,7 +3970,7 @@ size_t pl_instance_state_save(const PL_Instance* inst, void* dst, size_t cap)
             0, 1);
         const int src = pl_clamp((int)(atomic_load_explicit(
             &inst->param[PL_PARAM_PITCH_SOURCE], memory_order_relaxed) + 0.5f),
-            0, 3);
+            0, PL_SRC_FIXED_STACK);
         st_wr_u16(p + pos,     (unsigned)fftIdx);
         st_wr_u16(p + pos + 2, (unsigned)osIdx);
         st_wr_u16(p + pos + 4, (unsigned)src);
@@ -4064,7 +4064,7 @@ PL_StateResult pl_instance_state_load(PL_Instance* inst,
     block.generation = 0;
 
     if (haveEngine) {
-        if (engFft > 3u || engOs > 1u || engSrc > 5u)
+        if (engFft > 3u || engOs > 1u || engSrc > (unsigned)PL_SRC_FIXED_STACK)
             return PL_STATE_ERR_CORRUPT;
         block.value[PL_PARAM_FFT_SIZE]     = (float)engFft;
         block.value[PL_PARAM_OVERSAMPLING] = (float)engOs;
