@@ -91,25 +91,11 @@ struct PL_Instance {
     PL_AnalysisFrame  frame;
     unsigned          blockCounter;
 
-    /* WP-40: genau eine aktive Quelle je Block (pitchSource-Schalter). */
-    PL_FactorSource*  srcFree;
-    PL_FactorSource*  srcInput2;
-    PL_FactorSource*  srcMidi;
-    PL_FactorSource*  srcFixed;
-    PL_FactorSource*  activeSource;
-    PL_FactorValue    activeValue;
-
-    /* WP-41: komponierbare Faktor-Kette. Die bestehenden pitchSource-Modi
-     * werden als Ein-Slot-Ketten abgebildet; weitere Kompositionen sind
-     * vorbereitet, aber noch nicht per Parameter erreichbar. */
-    PL_FactorChain*   factorChain;
-
     PL_PitchDetector* detector;
     PL_MidiOut*       midiOut;
     PL_MidiDelay*     midiDelay;
     PL_PitchDetector* refDetector;
     PL_ReferenceTrack* refTrack;
-    PL_FactorResolver* resolver;
     PL_Bend           bend;
 
     int  polyKeyDown[128];
@@ -404,23 +390,59 @@ static void mono_stack_apply(PL_Instance* s, int velocity)
  * Damit ist kein Modus mehr auf dem Mono-Codec. */
 static int mode_uses_poly_engine(int src)
 {
-    return (src == PL_SRC_MIDI_POLY || src == PL_SRC_FREE
-            || src == PL_SRC_MIDI_MONO || src == PL_SRC_REFERENCE
-            || src == PL_SRC_HARMONY_SCALE
-            || src == PL_SRC_HARMONY_CHORD
-            || src == PL_SRC_FIXED_STACK) ? 1 : 0;
+    /* WP-46: Alle sieben Pitch-Modi laufen ueber den Poly-Motor. Der Wert
+     * bleibt als benannte Funktion erhalten, damit die Aufrufstelle lesbar
+     * bleibt; das Ergebnis ist seit WP-46 konstant 1. */
+    (void)src;
+    return 1;
 }
 
-/* Aktiver Quellmodus: wird ausschliesslich im Service gesetzt, sobald die
- * Kategorie MODE tatsaechlich angewendet wurde (WP-33). Frueher kam dieser
- * Wert direkt aus dem Setter (Wunsch) - die Latenz folgte damit bereits vor
- * der Aktivierung. Liefert 1, wenn der AKTIVE Modus den Poly-Motor nutzt
- * (MIDI_POLY, MIDI_MONO oder FREE). */
-static int active_is_poly(const PL_Instance* s)
+/* WP-105: gemeinsames Leeren der Poly-Tasten-/Sustain-Spiegel. */
+static void instance_clear_poly_keys(PL_Instance* s)
 {
-    return mode_uses_poly_engine(
-        atomic_load_explicit(&s->req[PL_RQ_MODE].activeA,
-                             memory_order_relaxed));
+    int n;
+    for (n = 0; n < 128; ++n) {
+        s->polyKeyDown[n] = 0;
+        s->polySustained[n] = 0;
+    }
+}
+
+/* WP-105: gemeinsames Rucksetzen der Humanize-UI-Atomics. */
+static void instance_reset_ui_humanize_atomics(PL_Instance* s)
+{
+    int v;
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+        atomic_store_explicit(&s->uiVoiceHumCents[v], 0.0f,
+                              memory_order_relaxed);
+        atomic_store_explicit(&s->uiVoiceHumDelayMs[v], 0.0f,
+                              memory_order_relaxed);
+        atomic_store_explicit(&s->uiVoiceHumFormantPct[v], 0.0f,
+                              memory_order_relaxed);
+        atomic_store_explicit(&s->uiVoiceHumGain[v], 1.0f,
+                              memory_order_relaxed);
+    }
+}
+
+/* WP-105: Mod-Wheel/Channel-Pressure/Poly-Aftertouch an die Stimmen
+ * weitergeben. Rueckgabe 1 = Event war eine dieser drei Arten. */
+static int instance_forward_midi_expr(PL_Instance* s, const PL_MidiInEvent* e)
+{
+    if (e->type == PL_MIDIIN_MOD_WHEEL) {
+        pl_poly_swap_set_mod_wheel(s->polySwap,
+            (float)pl_clamp(e->value, 0, 127) / 127.0f);
+        return 1;
+    }
+    if (e->type == PL_MIDIIN_CHANNEL_PRESSURE) {
+        pl_poly_swap_set_channel_pressure(s->polySwap,
+            (float)pl_clamp(e->value, 0, 127) / 127.0f);
+        return 1;
+    }
+    if (e->type == PL_MIDIIN_POLY_AFTERTOUCH) {
+        pl_poly_swap_set_poly_aftertouch(s->polySwap, e->note,
+            (float)pl_clamp(e->value, 0, 127) / 127.0f);
+        return 1;
+    }
+    return 0;
 }
 
 /* 1, solange der Wunsch einer Kategorie noch nicht uebernommen ist. */
@@ -1225,16 +1247,6 @@ PL_Instance* pl_instance_create(void)
     s->refTrack    = pl_reference_track_create();
     s->midiOut     = pl_midi_out_create();
     s->midiDelay   = pl_midi_delay_create(2048);
-    s->resolver    = pl_factor_resolver_create();
-    s->srcFree     = pl_factor_source_free();
-    s->srcInput2   = pl_factor_source_input2();
-    s->srcMidi     = pl_factor_source_midi();
-    s->srcFixed    = pl_factor_source_fixed();
-    s->factorChain = pl_factor_chain_create();
-    s->activeSource = s->srcFree;
-    s->activeValue.valid = 1;
-    s->activeValue.semitones = 0.0f;
-    s->activeValue.factor = 1.0f;
     s->polySwap    = pl_poly_swap_create();
 
     /* WP-42/WP-46 Schritt 6: Der Adapter haelt nur einen Fremdzeiger und wird
@@ -1276,12 +1288,7 @@ PL_Instance* pl_instance_create(void)
         atomic_init(&s->uiVoiceState[i], PL_VOICE_IDLE);
         atomic_init(&s->uiVoiceFactor[i], 0.0f);
     }
-    for (i = 0; i < PL_HUMANIZE_MAX_VOICES; ++i) {
-        atomic_init(&s->uiVoiceHumCents[i], 0.0f);
-        atomic_init(&s->uiVoiceHumDelayMs[i], 0.0f);
-        atomic_init(&s->uiVoiceHumFormantPct[i], 0.0f);
-        atomic_init(&s->uiVoiceHumGain[i], 1.0f);
-    }
+    instance_reset_ui_humanize_atomics(s);
     atomic_init(&s->uiHarmonyMask, 0);
     atomic_init(&s->uiHarmonyRoot, 0);
     for (i = 0; i < PL_MAX_VOICES; ++i)
@@ -1359,14 +1366,6 @@ void pl_instance_destroy(PL_Instance** inst)
     pl_reference_track_destroy(&s->refTrack);
     pl_midi_out_destroy(&s->midiOut);
     pl_midi_delay_destroy(&s->midiDelay);
-    pl_factor_resolver_destroy(&s->resolver);
-    pl_factor_source_destroy(&s->srcFree);
-    pl_factor_source_destroy(&s->srcInput2);
-    pl_factor_source_destroy(&s->srcMidi);
-    pl_factor_source_destroy(&s->srcFixed);
-    pl_factor_chain_destroy(&s->factorChain);
-    s->activeSource = NULL;
-
     /* WP-42: Adapter zuerst freigeben (View auf polySwap), dann das Modul. */
     if (s->swapEngine != NULL)
         pl_engine_destroy(s->swapEngine);
@@ -1504,13 +1503,7 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     if (s->midiDelay != NULL)
         pl_midi_delay_clear(s->midiDelay);
 
-    {
-        int n;
-        for (n = 0; n < 128; ++n) {
-            s->polyKeyDown[n]   = 0;
-            s->polySustained[n] = 0;
-        }
-    }
+    instance_clear_poly_keys(s);
     s->polySounding = 0;
     s->polySustainDown = 0;
     /* WP-46 Schritt 3/5: Haltenote wird beim ersten FREE-/REFERENCE-Block neu
@@ -1565,22 +1558,10 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     s->prevFixedStack = 0;
 
     {
-        if (s->resolver != NULL)
-            pl_factor_resolver_reset(s->resolver);
-        /* WP-40: Analyse-Transport und Faktor-Quellen zuruecksetzen. */
         memset(&s->frame, 0, sizeof(s->frame));
         s->frame.midiNote = -1;
         s->frame.playedNote = -1;
         s->blockCounter = 0;
-        s->activeSource = s->srcFree;
-        s->activeValue.valid = 1;
-        s->activeValue.semitones = 0.0f;
-        s->activeValue.factor = 1.0f;
-        pl_factor_chain_clear(s->factorChain);
-        pl_factor_source_reset(s->srcFree);
-        pl_factor_source_reset(s->srcInput2);
-        pl_factor_source_reset(s->srcMidi);
-        pl_factor_source_reset(s->srcFixed);
         pl_bend_init(&s->bend, sampleRate);
 
         /* 2. RESYNC-Durchlauf: alle Live-Werte spiegeln. */
@@ -1628,16 +1609,7 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
             atomic_store_explicit(&s->uiVoiceFactor[v], 0.0f,
                                   memory_order_relaxed);
         }
-        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
-            atomic_store_explicit(&s->uiVoiceHumCents[v], 0.0f,
-                                  memory_order_relaxed);
-            atomic_store_explicit(&s->uiVoiceHumDelayMs[v], 0.0f,
-                                  memory_order_relaxed);
-            atomic_store_explicit(&s->uiVoiceHumFormantPct[v], 0.0f,
-                                  memory_order_relaxed);
-            atomic_store_explicit(&s->uiVoiceHumGain[v], 1.0f,
-                                  memory_order_relaxed);
-        }
+        instance_reset_ui_humanize_atomics(s);
     }
     atomic_store_explicit(&s->uiBbHarmRms, 0.0f, memory_order_relaxed);
     atomic_store_explicit(&s->uiBbPercRms, 0.0f, memory_order_relaxed);
@@ -1889,61 +1861,6 @@ void pl_instance_request_panic(PL_Instance* s)
 /* ------------------------------------------------------------------ */
 /*                            Audio-Pfad                              */
 /* ------------------------------------------------------------------ */
-
-/* WP-40: aktive Quelle anhand des pitchSource-Schalters (und der
- * Referenz-Semantik fuer Fixed A4). MIDI_POLY waehlt die MIDI-Quelle, damit
- * der Detektions-/Oktavschutz-Zustand wie bisher warm bleibt; das Ergebnis
- * geht im Poly-Pfad nicht in den Faktor ein. */
-static PL_FactorSource* select_factor_source(PL_Instance* s, int src)
-{
-    switch (src) {
-        case PL_SRC_REFERENCE: return s->srcInput2;
-        case PL_SRC_MIDI_POLY: return s->srcMidi;
-        case PL_SRC_HARMONY_CHORD: return s->srcMidi;
-        case PL_SRC_MIDI_MONO:
-            return (s->frame.reference == PL_REF_FIXED_A4)
-                   ? s->srcFixed : s->srcMidi;
-        case PL_SRC_FREE:
-        default:               return s->srcFree;
-    }
-}
-
-/* WP-40/WP-41: Frame mit der aktiven Note fuellen und die aktive Quelle ueber
- * die Faktor-Kette auswerten. `valid == 0` laesst den letzten Faktor stehen
- * (kein Update).
- *
- * Die bestehenden pitchSource-Modi sind Ein-Slot-Ketten: genau ein aktiver
- * OFFSET-Slot, dessen Quellen-Faktor unveraendert durchgereicht wird (siehe
- * pl_factor_chain.h). FREE traegt seinen Halbton-Wert als Slot-Parameter, die
- * uebrigen Quellen ignorieren ihn. Damit bleiben alle Altmodi bit-identisch. */
-static void update_factor_value(PL_Instance* s)
-{
-    PL_FactorSlot slot;
-    PL_FactorResult r;
-
-    s->frame.playedNote = (s->resolver != NULL)
-        ? pl_factor_resolver_getActiveNote(s->resolver) : -1;
-
-    if (s->factorChain == NULL || s->activeSource == NULL)
-        return;
-
-    slot.source    = s->activeSource;
-    slot.kind      = PL_SLOT_OFFSET;
-    slot.semitones = (s->activeSource == s->srcFree)
-                     ? block_semitones(s) : 0.0f;
-
-    pl_factor_chain_clear(s->factorChain);
-    if (pl_factor_chain_set_slot(s->factorChain, 0, &slot)
-        != PL_FACTOR_CHAIN_OK)
-        return;
-
-    r = pl_factor_chain_eval(s->factorChain, &s->frame);
-    if (r.valid) {
-        s->activeValue.valid     = 1;
-        s->activeValue.factor    = r.factor;
-        s->activeValue.semitones = r.semitones;
-    }
-}
 
 /* WP-42: Audio-Aufruf ausschliesslich ueber den Engine-Vertrag. Der Adapter
  * reicht 1:1 an das jeweilige Modul weiter - hier findet KEINE eigene Logik
@@ -2514,12 +2431,6 @@ int pl_instance_process(PL_Instance* s,
         }
     }
 
-    /* WP-40: aktive Quelle waehlen und den Blockfaktor aus dem Frame
-     * berechnen. Poly nutzt den Faktor nicht, haelt aber den Detektions-
-     * zustand der MIDI-Quelle warm (wie bisher der gemeinsame Resolver). */
-    s->activeSource = select_factor_source(s, srcBlock);
-    update_factor_value(s);
-
     /* WP-96 Teil B: Wet Attack Swell wirkt nur dort, wo die Stimmen-Faktoren
      * vom Detektor abhaengen: Scale, MIDI Chord und MIDI Mono/Poly ohne
      * Fixed Root. Free/Sidechain und Fixed-Root bleiben unberuehrt. */
@@ -2771,15 +2682,9 @@ int pl_instance_process(PL_Instance* s,
         for (k = 0; k < nSel; ++k) {
             if (sel[k].type == PL_MIDIIN_ALL_NOTES_OFF)
                 freeReset = 1;
-            else if (sel[k].type == PL_MIDIIN_MOD_WHEEL)
-                pl_poly_swap_set_mod_wheel(s->polySwap,
-                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
-            else if (sel[k].type == PL_MIDIIN_CHANNEL_PRESSURE)
-                pl_poly_swap_set_channel_pressure(s->polySwap,
-                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
-            else if (sel[k].type == PL_MIDIIN_POLY_AFTERTOUCH)
-                pl_poly_swap_set_poly_aftertouch(s->polySwap, sel[k].note,
-                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+            else if (instance_forward_midi_expr(s, &sel[k])) {
+                /* Mod-Wheel/Aftertouch an die Stimmen weitergegeben. */
+            }
         }
         if (freeReset) {
             pl_poly_swap_all_notes_off(s->polySwap);
@@ -2815,15 +2720,9 @@ int pl_instance_process(PL_Instance* s,
         for (k = 0; k < nSel; ++k) {
             if (sel[k].type == PL_MIDIIN_ALL_NOTES_OFF)
                 refReset = 1;
-            else if (sel[k].type == PL_MIDIIN_MOD_WHEEL)
-                pl_poly_swap_set_mod_wheel(s->polySwap,
-                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
-            else if (sel[k].type == PL_MIDIIN_CHANNEL_PRESSURE)
-                pl_poly_swap_set_channel_pressure(s->polySwap,
-                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
-            else if (sel[k].type == PL_MIDIIN_POLY_AFTERTOUCH)
-                pl_poly_swap_set_poly_aftertouch(s->polySwap, sel[k].note,
-                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+            else if (instance_forward_midi_expr(s, &sel[k])) {
+                /* Mod-Wheel/Aftertouch an die Stimmen weitergegeben. */
+            }
         }
         if (refReset) {
             pl_poly_swap_all_notes_off(s->polySwap);
@@ -2902,15 +2801,9 @@ int pl_instance_process(PL_Instance* s,
                 harmonyReset = 1;
                 explicitChordReset = 1;
             }
-            else if (sel[k].type == PL_MIDIIN_MOD_WHEEL)
-                pl_poly_swap_set_mod_wheel(s->polySwap,
-                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
-            else if (sel[k].type == PL_MIDIIN_CHANNEL_PRESSURE)
-                pl_poly_swap_set_channel_pressure(s->polySwap,
-                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
-            else if (sel[k].type == PL_MIDIIN_POLY_AFTERTOUCH)
-                pl_poly_swap_set_poly_aftertouch(s->polySwap, sel[k].note,
-                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+            else if (instance_forward_midi_expr(s, &sel[k])) {
+                /* Mod-Wheel/Aftertouch an die Stimmen weitergegeben. */
+            }
         }
         if (harmonyReset) {
             /* WP-81f: Nur ein explizites All-Notes-Off, ein externer Panic-
@@ -3083,15 +2976,9 @@ int pl_instance_process(PL_Instance* s,
         for (k = 0; k < nSel; ++k) {
             if (sel[k].type == PL_MIDIIN_ALL_NOTES_OFF)
                 harmonyReset = 1;
-            else if (sel[k].type == PL_MIDIIN_MOD_WHEEL)
-                pl_poly_swap_set_mod_wheel(s->polySwap,
-                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
-            else if (sel[k].type == PL_MIDIIN_CHANNEL_PRESSURE)
-                pl_poly_swap_set_channel_pressure(s->polySwap,
-                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
-            else if (sel[k].type == PL_MIDIIN_POLY_AFTERTOUCH)
-                pl_poly_swap_set_poly_aftertouch(s->polySwap, sel[k].note,
-                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+            else if (instance_forward_midi_expr(s, &sel[k])) {
+                /* Mod-Wheel/Aftertouch an die Stimmen weitergegeben. */
+            }
         }
         if (harmonyReset) {
             pl_poly_swap_clear_harmony_voices(s->polySwap);
@@ -3217,15 +3104,9 @@ int pl_instance_process(PL_Instance* s,
         for (k = 0; k < nSel; ++k) {
             if (sel[k].type == PL_MIDIIN_ALL_NOTES_OFF)
                 stackReset = 1;
-            else if (sel[k].type == PL_MIDIIN_MOD_WHEEL)
-                pl_poly_swap_set_mod_wheel(s->polySwap,
-                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
-            else if (sel[k].type == PL_MIDIIN_CHANNEL_PRESSURE)
-                pl_poly_swap_set_channel_pressure(s->polySwap,
-                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
-            else if (sel[k].type == PL_MIDIIN_POLY_AFTERTOUCH)
-                pl_poly_swap_set_poly_aftertouch(s->polySwap, sel[k].note,
-                    (float)pl_clamp(sel[k].value, 0, 127) / 127.0f);
+            else if (instance_forward_midi_expr(s, &sel[k])) {
+                /* Mod-Wheel/Aftertouch an die Stimmen weitergegeben. */
+            }
         }
         if (stackReset) {
             pl_poly_swap_clear_harmony_voices(s->polySwap);
@@ -3397,13 +3278,9 @@ int pl_instance_process(PL_Instance* s,
                     } else {
                         /* Panik/All-Notes-Off: Stapel leeren, Stimme stumm -
                          * der naechste Ton ist danach wieder spielbar. */
-                        int n;
                         pl_poly_swap_all_notes_off(s->polySwap);
                         pl_bend_reset(&s->bend);
-                        for (n = 0; n < 128; ++n) {
-                            s->polyKeyDown[n] = 0;
-                            s->polySustained[n] = 0;
-                        }
+                        instance_clear_poly_keys(s);
                         mono_stack_clear(s);
                         s->monoPolyPlayedNote = -1;
                     }
@@ -3451,13 +3328,9 @@ int pl_instance_process(PL_Instance* s,
                     }
                     s->polySustainDown = on;
                 } else {
-                    int n;
                     pl_poly_swap_all_notes_off(s->polySwap);
                     pl_bend_reset(&s->bend);
-                    for (n = 0; n < 128; ++n) {
-                        s->polyKeyDown[n] = 0;
-                        s->polySustained[n] = 0;
-                    }
+                    instance_clear_poly_keys(s);
                     s->polySounding = 0;
                 }
             }
@@ -3512,13 +3385,9 @@ int pl_instance_process(PL_Instance* s,
      * die MIDI-Out-Note; ohne diesen Schritt koennten im Poly-Modus Stimmen
      * klingen, deren Note-On/Off verworfen wurde. */
     if (evDropped > 0 && s->polySwap != NULL) {
-        int n;
         pl_poly_swap_all_notes_off(s->polySwap);
         pl_bend_reset(&s->bend);
-        for (n = 0; n < 128; ++n) {
-            s->polyKeyDown[n] = 0;
-            s->polySustained[n] = 0;
-        }
+        instance_clear_poly_keys(s);
         s->polySounding = 0;
         s->polySustainDown = 0;
         /* WP-49: Bei Event-Verlust ist der Notenstapel des Ein-Stimmen-Modus
@@ -3607,7 +3476,6 @@ int pl_instance_process(PL_Instance* s,
             monoPolyMode ? s->monoPolyPlayedNote : -1,
             memory_order_relaxed);
     } else {
-        int hv;
         /* Pool nicht bereit (Dry-Fallback): neutraler Faktor, keine Note. */
         atomic_store_explicit(&s->uiEffectiveFactor, 1.0f, memory_order_relaxed);
         atomic_store_explicit(&s->uiPlayedNote, -1, memory_order_relaxed);
@@ -3616,16 +3484,7 @@ int pl_instance_process(PL_Instance* s,
         atomic_store_explicit(&s->uiLpcBurstGain, 1.0f, memory_order_relaxed);
         atomic_store_explicit(&s->uiAgcGain, 1.0f, memory_order_relaxed);
         atomic_store_explicit(&s->uiTransientEnv, 0.0f, memory_order_relaxed);
-        for (hv = 0; hv < PL_HUMANIZE_MAX_VOICES; ++hv) {
-            atomic_store_explicit(&s->uiVoiceHumCents[hv], 0.0f,
-                                  memory_order_relaxed);
-            atomic_store_explicit(&s->uiVoiceHumDelayMs[hv], 0.0f,
-                                  memory_order_relaxed);
-            atomic_store_explicit(&s->uiVoiceHumFormantPct[hv], 0.0f,
-                                  memory_order_relaxed);
-            atomic_store_explicit(&s->uiVoiceHumGain[hv], 1.0f,
-                                  memory_order_relaxed);
-        }
+        instance_reset_ui_humanize_atomics(s);
     }
 
     /* WP-81a: Skalen-/Rollen-Telemetrie (entspannte Atomics, reine Anzeige).
@@ -3778,15 +3637,10 @@ int pl_instance_pending_engine(const PL_Instance* s)
 
 int pl_instance_pending_channels(const PL_Instance* s)
 {
-    int wish;
-    if (s == NULL || !s->prepared)
-        return 0;
-    if (active_is_poly(s))
-        return 0;   /* im Poly-Modus bleibt ein Kanalwunsch latent */
-    wish = atomic_load_explicit(&s->req[PL_RQ_CHANNELS].a, memory_order_relaxed);
-    if (wish < 1)
-        return 0;
-    return (wish != pl_instance_active_channels(s)) ? 1 : 0;
+    (void)s;
+    /* WP-46: Alle Modi laufen ueber den Poly-Motor; ein Kanalwunsch bleibt
+     * dort latent (kein Mono-Codec mehr, der umgebaut werden muesste). */
+    return 0;
 }
 
 int pl_instance_pending_max_voices(const PL_Instance* s)

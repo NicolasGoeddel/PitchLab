@@ -262,7 +262,7 @@ typedef struct {
      /* Fix (WP-72): Pegel-Einmessung waehrend des Vorlaufs. Direktpfad- und
       * LPC-Pfad-RMS schwanken mit dem Korn-Raster, deshalb werden sie als
       * gleitender Mittelwert ueber den ganzen Vorlauf gefuehrt und am Ende
-      * einmal an pl_lpc_match_level uebergeben (Blende startet pegelgleich).
+      * einmal als Referenz uebernommen (Blende startet pegelgleich).
       * Nur waehrend formantWarm > 0 gepflegt, sonst unbenutzt. Kein Alloc. */
      float  warmInRms;
      float  warmPathRms;
