@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-13 · **Branch:** `main` (nach Merge von `WP-104`, Core-Suite 105/105 grün) · **Version:** `0.12.0`
+**Stand:** 2026-12-13 · **Branch:** `main` (nach Merge von `WP-105`, Core-Suite 105/105 grün) · **Version:** `0.12.0`
 
 Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und lokalem Merge eines Features nach `main` wird diese Datei aktualisiert: Erledigtes fliegt raus, offene Nebenbefunde, Trade-offs und Backlog-Punkte außerhalb des Features kommen hierher.
 
@@ -15,6 +15,10 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
 ---
 
 ## 2. Offene Nebenbefunde & bewusste Trade-offs aus abgeschlossenen Paketen
+
+### WP-105 (`pl_poly_engine` / `pl_lpc` / `pl_instance`, Klang- & bit-identische DSP-Entschlackung)
+- **Erledigt:** Netto **−704 Zeilen Produktivcode** ohne jede Klang- oder Baseline-Änderung (`105/105` Core-Tests PASS, `tests/baseline/*` leerer Diff, `ui_param_coverage.py` 82/82 PASS, DPF `3/3` PASS, ASan/UBSan `8/8` + TSan `7/7` sauber): 4× kopierter LPC-Vorlauf-/Blend-Code in `pl_poly_engine.c` über `PL_PolyMotorOps` vereinheitlicht + Hauptschleife in Helfer gegliedert; in `pl_lpc.{h,c}` 10 Schutzschichten zentral dokumentiert, tote Felder/APIs (`aPrev`, `levelHold`, `pl_lpc_set_level_hold`, `pl_lpc_match_level`, `PL_LPC_TRACK_OFF_LOG2`) entfernt und gemeinsame Helfer extrahiert; in `pl_instance.c` tote Pre-WP-46-Faktorkette aus dem Audio-Thread entfernt sowie MIDI-Expr-, Key-Clear- und UI-Atomic-Reset-Duplikate gebündelt.
+- **Bewusst zurückgestellt (optional später):** Reine Lesbarkeits-Zerlegung von `pl_lpc_synthesize`, Zusammenführung Scale/Chord-Harmony-Block und Zerlegung von `pl_instance_process` (ohne Dringlichkeit).
 
 ### WP-104 (`pl_lpc` / 5 Altlast-Core-Tests, 105/105 grün ohne Schwellen-Aufweichung)
 - **Erledigt:** Alle 5 vorbestehenden Core-Testfehler ursächlich behoben (`ctest --test-dir build-core -L core` erstmals **105/105 PASS**; ASan/UBSan + `formant_nn`/`dpf_adapter`/`dpf_presets`/`dpf_viz` PASS; **0 neue Parameter**, **0 ms Zusatzlatenz**, sämtliche Audio-Baselines **100 % bit-identisch**):
@@ -83,9 +87,9 @@ Dieses Dokument ist der Einstiegspunkt für jeden neuen Feature-Chat (ergänzend
 
 **Vereinbarte Reihenfolge (Nutzer, 2026-12-12):** Als Nächstes **Punkt 1 (Gezieltes Architektur- & Code-Refactoring)**. Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6):
 
-1. **Gezieltes Architektur- & Code-Refactoring (`🚧`, `WP-104` ✅️, als Nächstes `WP-105` & `WP-106`, klangneutral):**
+1. **Gezieltes Architektur- & Code-Refactoring (`🚧`, `WP-104` ✅️, `WP-105` ✅️, als Nächstes `WP-106`, klangneutral):**
    - *`WP-104` ✅️:* Alle 5 vorbestehenden Core-Testfehler ursächlich behoben (**105/105 grün**).
-   - *`WP-105` (`⬜`, Aufwand M, Plan `docs/PLAN_WP105_DSP_REFACTORING.md` fertig):* Klang- & bit-identische DSP-Entschlackung (`src/dsp/pl_poly_engine.c`, `src/dsp/pl_lpc.{h,c}`, `src/core/pl_instance.c`): vierfach duplizierten LPC-Vorlauf-/Blend-Code in `pl_poly_engine.c` bündeln, tote Alt-Pfade (`pl_instance.c`-Alt-Faktorkette, `aPrev`, `pl_lpc_match_level`, `levelHold`) entfernen, zentrale DSP-Konstanten/Schutzschichten gebündelt dokumentieren. *(Hinweis: binäres `pl_instance_state_save/load` klemmt `pitchSource` noch auf `0..3`/`>5u` — für späteren Fix separat vorgemerkt.)*
+   - *`WP-105` ✅️:* Klang- & bit-identische DSP-Entschlackung (`pl_poly_engine.c`, `pl_lpc.{h,c}`, `pl_instance.c`, netto −704 Zeilen, 105/105 grün, ASan/TSan sauber). *(Hinweis: binäres `pl_instance_state_save/load` klemmt `pitchSource` noch auf `0..3`/`>5u` — für späteren Fix separat vorgemerkt.)*
    - *`WP-106` (`⬜`, Aufwand S–M, Plan `docs/PLAN_WP106_DPF_UI_SPLIT.md` fertig):* Rein strukturelle Aufteilung von `hosts/dpf/PitchLabDpfUI.cpp` (~5.498 Zeilen) in 10 übersichtliche Teil-Dateien (0 Verhaltensänderung) + `Makefile`-Bereinigung (DPF + `NN ?= 1` als Standard für `make` / `make install` / `make uninstall` / `make test`, `NN=0` als Opt-out, alte JUCE-Make-Ziele raus) + 3 `-Wunused`-Warnungen in `DpfVizStage.cpp` aufräumen.
    - *`WP-107` (geplant danach, siehe auch Punkt 11):* Vollständiger Ausbau der JUCE-Altlasten inkl. `third_party/JUCE`-Submodul, `src/PluginProcessor.*`, `src/gui/*`, `CMakeLists.txt`/`scripts/ci.sh` und Anpassung von `tests/ui_param_coverage.py`.
 2. **Formant-Attack-Sweep bei harten tiefen Einsätzen beheben (`⬜`, Aufwand S–M, Nutzer-Befund 2026-12-13):**

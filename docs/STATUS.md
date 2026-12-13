@@ -8,6 +8,20 @@
 
 ---
 
+## WP-105 — Klang- & bit-identische DSP-Entschlackung (`pl_poly_engine`, `pl_lpc`, `pl_instance`) (2026-12-13) ✅️
+
+Umgesetzt gemäß [`PLAN_WP105_DSP_REFACTORING.md`](PLAN_WP105_DSP_REFACTORING.md) auf `feat/package-wp105-dsp-refactoring` (`29ed8fc`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (weiterhin **82**), **0 ms Zusatzlatenz**, **0 geänderte DSP-Konstanten oder Schwellen**; sämtliche Audio-Baselines (`ab_null`, `latency_matrix.txt`, `offline_render.txt`, `instance_render.txt`, `params_golden.txt`, `router` R3) bleiben **100 % bit-identisch** (netto **−704 Zeilen Produktivcode** in `src/`).
+
+**Was strukturell aufgeräumt wurde (0 % Klangänderung):**
+1. **`src/dsp/pl_poly_engine.c` (`4.151 → 3.653` Zeilen):** Die vierfach kopierte LPC-Vorlauf-/Überblend-/Remove-Gain-Steuerung (PSOLA, PSYNC, WSOLA inkl. `pl_wsola_voice_process_with_ref`, MultiRes) wurde über einen `PL_PolyMotorOps`-Adapter in eine gemeinsame Funktion `poly_process_voice_lpc_motor()` zusammengeführt; die Block-Hauptschleife wurde in übersichtliche statische Helfer gegliedert; tote Makros (`PL_LIMIT_DB`, `PL_SQRT2`), `inSq` und veraltete Kommentare entfielen.
+2. **`src/dsp/pl_lpc.{h,c}`:** Alle 10 DSP-Schutzschichten und Konstanten gebündelt am Dateikopf dokumentiert; tote Felder/APIs (`aPrev`, `levelHold`, `pl_lpc_set_level_hold`, `pl_lpc_match_level`, `PL_LPC_TRACK_OFF_LOG2`) entfernt; gemeinsame Helfer für Hamming-Fenster, Cepstrum-Pre-Emphasis-LUT, Autokorrelation, Pol-Dämpfung und History-Cursor extrahiert. (`snapNextEst` blieb vereinbarungsgemäß unberührt für den kommenden Formant-Attack-Sweep-Fix.)
+3. **`src/core/pl_instance.c` (`4.224 → 4.078` Zeilen):** Tote Pre-WP-46-Mono-Faktorkette (`srcFree`/`srcInput2`/`srcMidi`/`srcFixed`/`factorChain`/`resolver`/`activeValue`, lief bislang in jedem Audio-Block leer mit) entfernt; `mode_uses_poly_engine()` vereinfacht; Duplikate für MIDI-Ausdrucks-Weiterleitung (`instance_forward_midi_expr`), Poly-Tasten-Reset (`instance_clear_poly_keys`) und Humanize-UI-Atomics (`instance_reset_ui_humanize_atomics`) gebündelt. *(Bewusst zurückgestellt zur Wahrung strikter Bit-Identität: Zerlegung von `pl_lpc_synthesize`, Zusammenführung des Scale/Chord-Harmony-Blocks und Zerlegung von `pl_instance_process`.)*
+
+**Verifikation (2026-12-13):**
+- Core (`build-core`, `-DPL_WITH_JUCE=OFF`): **0 Warnungen**, `ctest -L core` **105/105 PASS**; `tests/baseline/*` unverändert (`git diff` leer); `tests/ui_param_coverage.py` **82/82 PASS**.
+- DPF (`make dpf`, `build-dpf-test`, `PL_ENABLE_FORMANT_NN=ON`): `dpf_adapter`, `dpf_presets`, `dpf_viz` **3/3 PASS**.
+- Sanitizers: ASan/UBSan (`harmony_test`, `voice_unison`, `poly_portamento`, `psync_mod`, `package_d`, `staccato_dynamics`, `lpc_cepstrum`, `formant_nn`) **8/8 PASS** (0 Fehler/Leaks); TSan (`7/7` Core-Suiten) **PASS** (0 neue Data Races).
+
 ## WP-104 — Alle 5 Altlast-Core-Tests ursächlich behoben (105/105 grün, 0 Schwellen aufgeweicht) (2026-12-13) ✅️
 
 Umgesetzt gemäß [`PLAN_WP104_FIX_FIVE_LEGACY_TESTS.md`](PLAN_WP104_FIX_FIVE_LEGACY_TESTS.md) auf `feat/package-wp104-fix-legacy-tests` (`2076b87`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (weiterhin **82**; `src/core/pl_params.c` und `tests/baseline/params_golden.txt` unberührt), **0 ms Zusatzlatenz**, **0 aufgeweichte Testschwellen**; sämtliche Audio-Baselines (`ab_null`, `latency_matrix.txt`, `offline_render.txt`, `instance_render.txt`, `router` R3) bleiben **100 % bit-identisch**.

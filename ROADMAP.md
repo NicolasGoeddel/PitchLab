@@ -1470,3 +1470,4 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-102 | Stabiler Chor-Harmonizer — MIDI-Debouncing & Overlap-Filter, Vibrato-/Schiefgesang-fester Lead-Anker & Bitmask-DP Voice-Leading | ✅️ | `pl_chord_detect`, `pl_harmony`, `pl_instance` |
 | WP-103 | Cepstrum LPC als Formant-Modell (weichere WSOLA-/PSOLA-Höhen bei vollem Bass, 0 ms Latenz) | ✅️ | `pl_lpc`, `pl_voice_pool`, `pl_params`, `PitchLabDpfUI`, `DpfVizStage` |
 | WP-104 | Alle 5 Altlast-Core-Tests ursächlich behoben (105/105 grün, 0 Schwellen aufgeweicht) | ✅️ | `pl_lpc`, `psync_mod`, `psola_mix`, `psola_shift`, `package_d`, `package_e` |
+| WP-105 | Klang- & bit-identische DSP-Entschlackung (`pl_poly_engine`, `pl_lpc`, `pl_instance`, −704 Zeilen) | ✅️ | `pl_poly_engine`, `pl_lpc`, `pl_instance` |
