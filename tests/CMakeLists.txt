@@ -1160,6 +1160,18 @@ endif()
 pl_add_rt_guard(pl_staccato_dynamics_test)
 add_test(NAME staccato_dynamics COMMAND pl_staccato_dynamics_test)
 
+# WP-108: Formant-Attack-Sweep & Glottal-Bypass-Click (AS1..AS5).
+# 100 % synthetisch, deterministisch, RT-Guard geprueft; reines C11.
+add_executable(pl_lpc_attack_sweep_test lpc_attack_sweep_test.c)
+target_link_libraries(pl_lpc_attack_sweep_test
+    PRIVATE pl_instance pl_dsp pl_fft m)
+target_compile_options(pl_lpc_attack_sweep_test PRIVATE -Wall -Wextra)
+if(PL_ENABLE_FORMANT_NN)
+    target_compile_definitions(pl_lpc_attack_sweep_test PRIVATE PL_ENABLE_FORMANT_NN=1)
+endif()
+pl_add_rt_guard(pl_lpc_attack_sweep_test)
+add_test(NAME lpc_attack_sweep COMMAND pl_lpc_attack_sweep_test)
+
 # WP-101: Formant Depth & Shift (LPC-Kennlinie, Reset-Erhalt, Phase-Vocoder-
 # Tiefe/Shift, Default-Bit-Identitaet, RT-Guard). Reines C11.
 add_executable(pl_formant_depth_shift_test formant_depth_shift_test.c)

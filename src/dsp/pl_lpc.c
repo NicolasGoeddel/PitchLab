@@ -41,10 +41,12 @@
  *     PL_LPC_CEPS_ROLL_HZ 55, PL_LPC_CEPS_FLOOR_REL 1.8e-3,
  *     PL_LPC_CEPS_WNC 1e-5; Grundton-Untergrenze 60 Hz / 0.04,
  *     Shelf-Untergrenze 1e-4, Pre-Emphasis-Betragsgang-Untergrenze 1e-4.
- *  3) Reflexions-Glaettung & Onset-Boost
- *     PL_LPC_KSMOOTH_MS 50, PL_LPC_KSMOOTH_ONSET_MS 36,
- *     PL_LPC_ONSET_BOOST_SEC 0.045; Stille -55 dBFS (0.0018),
- *     Aktiv-Grenze -50 dBFS (0.003), Onset-Trigger 0.004 / 3.5x.
+ *  3) Reflexions-Glaettung & Onset-Boost (WP-108)
+ *     PL_LPC_KSMOOTH_MS 50, PL_LPC_KSMOOTH_ONSET_MS 14,
+ *     PL_LPC_ONSET_BOOST_SEC 0.080, qualifizierter Snap nach 512 Samples;
+ *     Pausen-Freeze -46 dBFS (0.005), Stille -55 dBFS (0.0018),
+ *     Aktiv-Grenze -50 dBFS (0.003), Onset-Trigger 0.004 / 3.5x gegen die
+ *     20-ms-EMA rmsIn, Quiet-Floor 0.0005 bei rmsInPeak < 0.006.
  *  4) Adaptive Bandwidth Expansion (symmetric + hochtonabhaengig)
  *     PL_LPC_BWE_BASE 1.00, PL_LPC_BWE_SLOPE 0.02, PL_LPC_BWE_MIN 0.95;
  *     Quell-f0 > 220 Hz, WP-104-Rampe 0.05..0.19, 3 ms ab / 20 ms auf.
@@ -109,11 +111,14 @@ double pl_lpc_preemphasis_alpha(double sampleRate)
 /* WP-68: Zeitkonstante, mit der die Reflexionskoeffizienten geglaettet werden.
  * 50 ms daempft das Zittern der Pole (gemessen: Koeffizienten-Jitter 0,053 bei
  * 2 % Rauschen im Vokal gegen 0,0003 ohne), ohne Vokalwechsel zu verschmieren. */
-#define PL_LPC_KSMOOTH_MS       ( 50.0 )
-/* Paket F.1b: Flanke/Einsatz-Glaettung fuer flinke Formant-Ansprache bei
- * Woertern wie "Hi" (waehrend des ~45-ms-Onset-Fensters). */
-#define PL_LPC_KSMOOTH_ONSET_MS ( 36.0 )
-#define PL_LPC_ONSET_BOOST_SEC  ( 0.045 )
+#define PL_LPC_KSMOOTH_MS        ( 50.0 )
+/* WP-108: Fast attack smoothing (14 ms over 80 ms) + qualified onset snap
+ * after 10.7 ms (512 samples @ 48 kHz) once real attack energy enters the
+ * analysis window, plus -46 dBFS pause-freeze against room-noise drift. */
+#define PL_LPC_KSMOOTH_ONSET_MS  ( 14.0 )
+#define PL_LPC_ONSET_BOOST_SEC   ( 0.080 )
+#define PL_LPC_PAUSE_FREEZE_RMS  ( 0.005 )
+#define PL_LPC_SNAP_DELAY_SEC    ( 512.0 / 48000.0 )
 
 /* WP-66: Abstand des Tracking-Hochpasses zur gepitchten Grundfrequenz.
  * 0,85 laesst etwas Sicherheitsabstand, damit die Grundfrequenz selbst und
@@ -384,6 +389,9 @@ struct PL_Lpc {
     int    wasQuiet;
     int    wasDeepSilence;
     int    snapNextEst;
+    /* WP-108: aktueller Block-RMS und Alter des letzten Onsets (Samples). */
+    double blockRmsCur;
+    int    onsetAge;
 
     /* WP-75: 1 = Netzvorhersage anwenden (Choice "bewahren (NN)").
      * Reine Konfiguration, im Control-Thread gesetzt. */
@@ -542,6 +550,10 @@ struct PL_LpcShared {
     int    wasQuiet;
     int    wasDeepSilence;
     int    snapNextEst;
+    /* WP-108: Block-RMS, Onset-Alter und Spitzenpegel fuer den Pausen-Freeze. */
+    double blockRmsCur;
+    int    onsetAge;
+    double rmsInPeak;
     double aCur[PL_LPC_ORDER + 1];
 
     /* Koeffizienten-Historie mit Zeitstempel, Reflexionskoeffizienten und Eingangs-RMS. */
@@ -588,34 +600,58 @@ static void lpc_identity(double* a)
         a[k] = 0.0;
 }
 
-/* Paket F.1b: Block-Einsatzdetektor fuer beschleunigte k-Glaettung (~8 ms
- * waehrend eines 45-ms-Einsatzfensters nach Pause, Pegelsprung oder
- * stimmlos->stimmhaft-Wechsel). */
-static void lpc_onset_track_block(double blockRms, double sampleRate,
-                                  int* kOnsetBoostLeft, double* rmsPrevBlock,
+/* WP-108: Freeze LPC reflection updates during silence/room-noise pauses so
+ * microphone noise (-67..-52 dBFS) does not flatten kCur before the next
+ * vocal onset. Never blocks the initial cold-start estimate (!kValid) and
+ * preserves a -66 dBFS floor for quiet synthetic signals (rmsInPeak < 0.006). */
+static int lpc_is_paused(double blockRms, double rmsIn,
+                         double rmsInPeak, int kValid)
+{
+    const double gate = (rmsInPeak < 0.006) ? 0.0005 : PL_LPC_PAUSE_FREEZE_RMS;
+    const double lvl  = (blockRms > rmsIn) ? blockRms : rmsIn;
+    if (!kValid)
+        return 0;
+    return (lvl < gate) ? 1 : 0;
+}
+
+/* Paket F.1b / WP-108: Block-Einsatzdetektor fuer beschleunigte k-Glaettung
+ * (~8 ms waehrend eines 80-ms-Einsatzfensters nach Pause, Pegelsprung oder
+ * stimmlos->stimmhaft-Wechsel). Der Vergleich laeuft gegen die 20-ms-EMA
+ * rmsIn statt gegen den Einzelblock, damit tiefe Glottispulse auf ruhigen
+ * 70..130-Hz-Stimmen nicht jeden Periodenblock als neuen Onset werten. */
+static void lpc_onset_track_block(double blockRms, double rmsIn,
+                                  int nSamples, double sampleRate,
+                                  int* kOnsetBoostLeft,
+                                  double* rmsPrevBlock,
                                   int* wasQuiet, int* wasDeepSilence,
-                                  int* snapNextEst)
+                                  int* snapNextEst, int* onsetAge)
 {
     const int boostSamples = (int)(PL_LPC_ONSET_BOOST_SEC * sampleRate);
 
     if (blockRms < 0.0018) /* < -55 dBFS: tiefe Stille */
         *wasDeepSilence = 1;
-    if (blockRms < PL_LPC_GAIN_ACTIVE_RMS) /* < -50 dBFS */
+    if (rmsIn < PL_LPC_GAIN_ACTIVE_RMS) /* < -50 dBFS (20 ms EMA) */
         *wasQuiet = 1;
 
     if (blockRms >= 0.004) {
         if (*wasQuiet) {
             if (*kOnsetBoostLeft < boostSamples)
                 *kOnsetBoostLeft = boostSamples;
-            if (*wasDeepSilence) {
-                *snapNextEst = 1;
-                *wasDeepSilence = 0;
-            }
+            *snapNextEst = 1;
+            *wasDeepSilence = 0;
             *wasQuiet = 0;
-        } else if (*rmsPrevBlock > 0.0 && blockRms > 3.5 * (*rmsPrevBlock)) {
+            *onsetAge = 0;
+        } else if (rmsIn > 0.0 && blockRms > 3.5 * rmsIn) {
+            /* Compare against 20 ms EMA rmsIn (not single-block rmsPrevBlock)
+             * so steady 70..130 Hz glottal pulses do not re-trigger every period. */
             if (*kOnsetBoostLeft < boostSamples)
                 *kOnsetBoostLeft = boostSamples;
+            *onsetAge = 0;
+        } else if (*onsetAge >= 0 && *onsetAge < PL_LPC_WIN_SAMPLES * 2) {
+            *onsetAge += (nSamples > 0) ? nSamples : PL_LPC_UPDATE_SAMPLES;
         }
+    } else {
+        *onsetAge = -1;
     }
     *rmsPrevBlock = blockRms;
 }
@@ -623,7 +659,8 @@ static void lpc_onset_track_block(double blockRms, double sampleRate,
 static void lpc_smooth_reflection(double* kCur, int* kValid,
                                   const double* kNew, int order,
                                   double sampleRate,
-                                  int* kOnsetBoostLeft, int* snapNextEst)
+                                  int* kOnsetBoostLeft, int* snapNextEst,
+                                  int onsetAge)
 {
     double smoothMs = PL_LPC_KSMOOTH_MS;
     double c;
@@ -636,7 +673,18 @@ static void lpc_smooth_reflection(double* kCur, int* kValid,
         *snapNextEst = 0;
         return;
     }
-    *snapNextEst = 0;
+
+    if (*snapNextEst) {
+        const int snapDelay = (int)(PL_LPC_SNAP_DELAY_SEC * sampleRate + 0.5);
+        if (onsetAge >= snapDelay) {
+            for (k2 = 1; k2 <= order; ++k2)
+                kCur[k2] = kNew[k2];
+            *snapNextEst = 0;
+            return;
+        }
+        /* Keep snapNextEst armed until real attack energy fills the window;
+         * fall through to fast onset smoothing in the meantime. */
+    }
 
     if (*kOnsetBoostLeft > 0)
         smoothMs = PL_LPC_KSMOOTH_ONSET_MS;
@@ -1044,12 +1092,22 @@ void pl_lpc_shared_destroy(PL_LpcShared** sp)
     *sp = NULL;
 }
 
+/* WP-108: Right-weighted 75 %-peak raised-cosine window (Hamming 0.08
+ * pedestal). Keeps full 2048-sample bass resolution and exact analyze/
+ * synthesize pairing while shifting window center of gravity from ~21.3 ms
+ * to ~12.8 ms behind the write head (0 ms extra latency, 0 % extra CPU). */
 static void lpc_fill_hamming(double* dst, int n)
 {
-    int ch;
-    for (ch = 0; ch < n; ++ch)
-        dst[ch] = 0.54 - 0.46 * cos(2.0 * PL_LPC_PI * (double)ch
-                                    / (double)(n - 1));
+    const int peak = (n * 3) / 4;
+    int i;
+    for (i = 0; i < n; ++i) {
+        double t;
+        if (i <= peak)
+            t = (peak > 0) ? ((double)i / (double)peak) : 1.0;
+        else
+            t = (n - 1 > peak) ? ((double)(n - 1 - i) / (double)(n - 1 - peak)) : 0.0;
+        dst[i] = 0.08 + 0.92 * 0.5 * (1.0 - cos(PL_LPC_PI * t));
+    }
 }
 
 int pl_lpc_shared_prepare(PL_LpcShared* s, double sampleRate, int channels,
@@ -1118,8 +1176,11 @@ void pl_lpc_shared_reset(PL_LpcShared* s)
     s->wasQuiet = 1;
     s->wasDeepSilence = 1;
     s->snapNextEst = 0;
+    s->blockRmsCur = 0.0;
+    s->onsetAge = -1;
     s->rmsIn  = 0.0;
     s->rmsInBurst = 0.0;
+    s->rmsInPeak = 0.0;
     for (i = 0; i < PL_LPC_HISTORY; ++i) {
         int j;
         for (j = 0; j <= PL_LPC_ORDER; ++j) {
@@ -1226,10 +1287,13 @@ void pl_lpc_shared_process(PL_LpcShared* s, const float* const* in,
             s->rmsInBurst = blockRms;
         else
             s->rmsInBurst += (blockRms - s->rmsInBurst) * cPk;
-        lpc_onset_track_block(blockRms, s->sampleRate,
+        if (blockRms > s->rmsInPeak)
+            s->rmsInPeak = blockRms;
+        s->blockRmsCur = blockRms;
+        lpc_onset_track_block(blockRms, s->rmsIn, nSamples, s->sampleRate,
                               &s->kOnsetBoostLeft, &s->rmsPrevBlock,
                               &s->wasQuiet, &s->wasDeepSilence,
-                              &s->snapNextEst);
+                              &s->snapNextEst, &s->onsetAge);
     }
 
     /* Schaetzung VOR dem Schreiben des aktuellen Frames - exakt die Reihenfolge
@@ -1237,23 +1301,32 @@ void pl_lpc_shared_process(PL_LpcShared* s, const float* const* in,
      * Hoerbild bit-gleich bleiben. */
     if (s->updLeft <= 0) {
         int active = 0;
-        for (ch = 0; ch < s->nChannels; ++ch) {
-            if (lpc_shared_autocorrelation(s, ch)) {
-                double aNew[PL_LPC_ORDER + 1];
-                double kNew[PL_LPC_ORDER + 1];
-                if (lpc_levinson(s->acf, aNew, s->order, kNew)) {
-                    double aSm[PL_LPC_ORDER + 1];
-                    lpc_smooth_reflection(s->kCur, &s->kValid, kNew, s->order,
-                                          s->sampleRate,
-                                          &s->kOnsetBoostLeft, &s->snapNextEst);
-                    /* UNGEDAEMPFT speichern; die Bandwidth Expansion und die
-                     * Praegestaerke wendet jede Stimme beim Abgreifen an. */
-                    lpc_from_reflection(s->kCur, aSm, s->order);
-                    memcpy(s->aCur, aSm,
-                           sizeof(double) * (PL_LPC_ORDER + 1));
-                    active = 1;
+        const int paused = lpc_is_paused(s->blockRmsCur, s->rmsIn,
+                                         s->rmsInPeak, s->kValid);
+        if (!paused) {
+            for (ch = 0; ch < s->nChannels; ++ch) {
+                if (lpc_shared_autocorrelation(s, ch)) {
+                    double aNew[PL_LPC_ORDER + 1];
+                    double kNew[PL_LPC_ORDER + 1];
+                    if (lpc_levinson(s->acf, aNew, s->order, kNew)) {
+                        double aSm[PL_LPC_ORDER + 1];
+                        lpc_smooth_reflection(s->kCur, &s->kValid, kNew,
+                                              s->order, s->sampleRate,
+                                              &s->kOnsetBoostLeft,
+                                              &s->snapNextEst, s->onsetAge);
+                        /* UNGEDAEMPFT speichern; die Bandwidth Expansion und die
+                         * Praegestaerke wendet jede Stimme beim Abgreifen an. */
+                        lpc_from_reflection(s->kCur, aSm, s->order);
+                        memcpy(s->aCur, aSm,
+                               sizeof(double) * (PL_LPC_ORDER + 1));
+                        active = 1;
+                    }
                 }
             }
+        } else {
+            /* Pausen-Freeze: kCur/aCur bleiben unveraendert; der Zeitstempel
+             * laeuft trotzdem weiter (der Ring bleibt zusammenhaengend). */
+            active = s->lastActive;
         }
         if (s->kOnsetBoostLeft > 0) {
             s->kOnsetBoostLeft = (s->kOnsetBoostLeft > PL_LPC_UPDATE_SAMPLES)
@@ -1499,6 +1572,8 @@ void pl_lpc_reset(PL_Lpc* l)
     l->wasQuiet = 1;
     l->wasDeepSilence = 1;
     l->snapNextEst = 0;
+    l->blockRmsCur = 0.0;
+    l->onsetAge = -1;
     l->nnVoiced = 1;
     l->nnBlend  = 1.0;
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
@@ -2010,41 +2085,52 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                 l->rmsInBurst = blockRms;
             else
                 l->rmsInBurst += (blockRms - l->rmsInBurst) * cPk;
-            lpc_onset_track_block(blockRms, l->sampleRate,
+            if (blockRms > l->rmsInPeak)
+                l->rmsInPeak = blockRms;
+            l->blockRmsCur = blockRms;
+            lpc_onset_track_block(blockRms, l->rmsIn, nSamples, l->sampleRate,
                                   &l->kOnsetBoostLeft, &l->rmsPrevBlock,
                                   &l->wasQuiet, &l->wasDeepSilence,
-                                  &l->snapNextEst);
+                                  &l->snapNextEst, &l->onsetAge);
         }
 
         if (l->updLeft <= 0) {
             int active = 0;
-            for (ch = 0; ch < l->nChannels; ++ch) {
-                if (lpc_autocorrelation(l, ch)) {
-                    double aNew[PL_LPC_ORDER + 1];
-                    double kNew[PL_LPC_ORDER + 1];
-                    if (lpc_levinson(l->acf, aNew, l->order, kNew)) {
-                        double aSm[PL_LPC_ORDER + 1];
+            const int paused = lpc_is_paused(l->blockRmsCur, l->rmsIn,
+                                             l->rmsInPeak, l->kValid);
+            if (!paused) {
+                for (ch = 0; ch < l->nChannels; ++ch) {
+                    if (lpc_autocorrelation(l, ch)) {
+                        double aNew[PL_LPC_ORDER + 1];
+                        double kNew[PL_LPC_ORDER + 1];
+                        if (lpc_levinson(l->acf, aNew, l->order, kNew)) {
+                            double aSm[PL_LPC_ORDER + 1];
 
-                        lpc_smooth_reflection(l->kCur, &l->kValid, kNew, l->order,
-                                              l->sampleRate,
-                                              &l->kOnsetBoostLeft, &l->snapNextEst);
-                        /* Whitening stets aus den geglaetteten QUELL-Koeffizienten
-                         * (A_src); NN-Ziel 1/A_nn wird erst in pl_lpc_synthesize()
-                         * erzeugt, damit sich A_nn im ungeteilten Pfad nicht selbst
-                         * aufhebt. */
-                        lpc_from_reflection(l->kCur, aSm, l->order);
+                            lpc_smooth_reflection(l->kCur, &l->kValid, kNew,
+                                                  l->order, l->sampleRate,
+                                                  &l->kOnsetBoostLeft,
+                                                  &l->snapNextEst, l->onsetAge);
+                            /* Whitening stets aus den geglaetteten QUELL-Koeffizienten
+                             * (A_src); NN-Ziel 1/A_nn wird erst in pl_lpc_synthesize()
+                             * erzeugt, damit sich A_nn im ungeteilten Pfad nicht selbst
+                             * aufhebt. */
+                            lpc_from_reflection(l->kCur, aSm, l->order);
 
-                        {
-                            const double gkBase = l->gammaCur
-                                * pl_lpc_mix_curve(l->mixCur);
-                            lpc_damp_coefs(aSm, aSm, l->order, gkBase);
+                            {
+                                const double gkBase = l->gammaCur
+                                    * pl_lpc_mix_curve(l->mixCur);
+                                lpc_damp_coefs(aSm, aSm, l->order, gkBase);
+                            }
+
+                            memcpy(l->aCur, aSm,
+                                   sizeof(double) * (PL_LPC_ORDER + 1));
+                            active = 1;
                         }
-
-                        memcpy(l->aCur, aSm,
-                               sizeof(double) * (PL_LPC_ORDER + 1));
-                        active = 1;
                     }
                 }
+            } else {
+                /* Pausen-Freeze: Koeffizienten unveraendert, Zeitstempel laeuft. */
+                active = l->lastActive;
             }
             if (l->kOnsetBoostLeft > 0) {
                 l->kOnsetBoostLeft = (l->kOnsetBoostLeft > PL_LPC_UPDATE_SAMPLES)

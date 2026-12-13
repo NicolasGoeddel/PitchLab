@@ -218,11 +218,13 @@ int pl_transient_bypass_push(PL_TransientBypass* tb,
 
     if (tb->holdLeft <= 0 && tb->cooldownLeft <= 0) {
         const float refSlow = (tb->slowRms > 0.004f) ? tb->slowRms : 0.004f;
-        /* Paket S.2: echte HF-Energie verlangen (kein ungeschuetzter
-         * fullRms > 5*refSlow-Bypass auf tieffrequenten Staccato-Vokalen). */
+        /* Paket S.2 + WP-108: echte HF-Energie verlangen (> 0.45 statt 0.38),
+         * damit tiefe Glottis-Attacks vor dem Pitch-Lock (z. B. A2 "Ah" mit
+         * hfRatio ~ 0.41) keinen 14-ms-Rohsignal-Knacks ausloesen, waehrend
+         * echte Plosive ("T"/"D", hfRatio >= 0.60) und S5 ("Hi") erhalten bleiben. */
         if (fullRms > 0.015f
             && fullRms > 3.2f * refSlow
-            && hfRatio > 0.38f
+            && hfRatio > 0.45f
             && (!detVoiced || hfRatio > 0.55f)) {
             tb->holdLeft     = tb->holdSamples;
             tb->cooldownLeft = tb->holdSamples + tb->cooldownSamples;
