@@ -82,9 +82,6 @@ float dbToY(float db, Rect r)
     return r.y + r.h * (1.0f - t);
 }
 
-ImVec2 rectMin(ImVec2 p, ImVec2 s) { return p; }
-ImVec2 rectMax(ImVec2 p, ImVec2 s) { return ImVec2(p.x + s.x, p.y + s.y); }
-
 void drawMeterRow(ImDrawList* dl, ImVec2 pos, float width, const char* label,
                   const char* value, float v01, ImU32 color)
 {

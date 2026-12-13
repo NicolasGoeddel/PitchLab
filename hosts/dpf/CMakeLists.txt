@@ -46,6 +46,14 @@ dpf_add_plugin(PitchLab
         PitchLabDpfPlugin.cpp
     FILES_UI
         PitchLabDpfUI.cpp
+        PitchLabDpfUIControls.cpp
+        PitchLabDpfUIChrome.cpp
+        PitchLabDpfUIDeckCore.cpp
+        PitchLabDpfUIDeckHarmony.cpp
+        PitchLabDpfUIDeckHumanize.cpp
+        PitchLabDpfUIDeckDetection.cpp
+        PitchLabDpfUIPresets.cpp
+        PitchLabDpfUIHelp.cpp
         DpfPresets.cpp
         DpfUiStyle.cpp
         DpfVizStage.cpp

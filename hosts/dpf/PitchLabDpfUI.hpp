@@ -73,7 +73,14 @@ private:
     void drawChain(ImVec2 pos, ImVec2 size);
     void drawQuickBar(ImVec2 pos, ImVec2 size);
     void drawDeck(ImVec2 pos, ImVec2 size);
-    void drawDeckTabContent(ImVec2 pos, ImVec2 size);
+    /* WP-106: per-tab deck drawers (formerly one drawDeckTabContent()). */
+    void drawDeckEngine(ImVec2 pos, ImVec2 size);
+    void drawDeckFormant(ImVec2 pos, ImVec2 size);
+    void drawDeckHarmony(ImVec2 pos, ImVec2 size);
+    void drawDeckHumanize(ImVec2 pos, ImVec2 size);
+    void drawDeckVoices(ImVec2 pos, ImVec2 size);
+    void drawDeckMidi(ImVec2 pos, ImVec2 size);
+    void drawDeckDetection(ImVec2 pos, ImVec2 size);
     void drawHelpModal();
     void drawMatrixModal();
     void drawPresetsModal();
