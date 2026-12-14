@@ -957,7 +957,7 @@ keine Änderung bestehender Parameter-IDs.
 
 ### M8 — Cleanup und Namenskonventionen
 
-#### WP-80 — Typen, Präfixe, Modul-Split, Doku-Drift
+#### WP-80 — Typen, Präfixe, Modul-Split, Doku-Drift (Pre-1.0.0-Cleanup) ⬜
 `Bezug:` F10, F12, F9 · `Abhängig:` WP-70 · `Risiko:` niedrig · `Live:` mittel
 **Ziel:** Der Kern ist konsistent benannt und frei von historischem Ballast.
 - `pl_types.h` von FFT und Allokator trennen; SAF-Dialekt durch `pl_*` ersetzen.
@@ -994,8 +994,8 @@ kein Produktivcode geändert.
   wäre ein Median-Filter **nur auf dem UI-Wert** möglich — ohne Eingriff in den Klangpfad
   und damit ohne Latenzfolge.
 
-#### WP-74 — Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder) ⬜
-`Bezug:` F3, F8 · `Abhängig:` WP-42 (Engine-Schnittstelle), WP-48 (PSOLA-Motor) · `Risiko:` hoch · `Live:` hoch
+#### WP-74 — Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder) ❌ verworfen
+`Bezug:` F3, F8 · `Abhängig:` WP-42 (Engine-Schnittstelle), WP-48 (PSOLA-Motor) · `Status:` **verworfen (2026-12-14)** — obsolet seit WSOLA + Cepstrum LPC (`WP-103`/`WP-111`/`WP-112`), da die Motoren heute jeweils eigenständig in beide Richtungen sauber arbeiten und kein latenzkritischer Automatik-Umschalter mehr benötigt wird.
 **Ziel:** Beim Pitchen nach unten bleibt der Transienten-Punch erhalten und es
 rauscht nicht; beim Pitchen nach oben füllt der Vocoder die spektralen Lücken weich
 auf, statt zu zischeln — in beide Richtungen also der jeweils passende Sound.
@@ -1054,23 +1054,11 @@ Kehlkopf-Wanderung folgt.
   als zusätzliches Input-Feature geben. Nur vermerkt, damit die Frage nicht
   verloren geht — keine Entscheidung, kein neues Arbeitspaket.
 
-#### WP-76 — Neural Transient Trigger (Phase Vocoder Phase-Lock) ⬜
-`Bezug:` F3, F8; Phase-Locking WP-45 · `Abhängig:` WP-45 (Phase Locking) · `Risiko:` hoch · `Live:` mittel
-**Ziel:** Schnelle Transienten (Konsonanten, Bass-Attacks) kommen knackig und sauber
-durch, statt zeitlich verschmiert zu werden.
-- **Hintergrund:** Der Phase Vocoder verschmiert schnelle Transienten (Konsonanten,
-  Bass-Attacks) zeitlich, da die vertikale Phasen-Kohärenz durch das horizontale
-  Frequenz-Shifting zerrissen wird (Phase Smearing).
-- **Mechanismus:** Ein zweites winziges neuronales Netz (MLP) überwacht die
-  FFT-Magnituden-Bins auf typische Transienten-Muster. Erkennt das Netz einen
-  Anschlag, triggert es punktgenau für diesen einen Block einen „Phase Reset"
-  (Erzwingung der Phasen-Kohärenz auf 0) im Phase Vocoder, um den transienten Attack
-  sauber und knackig durchzulassen.
-- **Klärungsbedarf vor der Planung:** Wie bei WP-75 bricht ein neuronales Netz im
-  Kern die Schichtregel („NUR C11"). Zu klären: Modellformat und Inferenz in C11
-  (Export als Konstanten-Tabelle), Modellgröße und Rechenlast pro Block, Lizenz von
-  `RTNeural`/`tract`, sowie wie das Netz trainiert und geprüft wird. Keine neue
-  Abhängigkeit ohne diese Klärung.
+#### WP-76 — Phase-Vocoder-Transienten-Schärfung (DSP Phase-Reset / Transienten-Bypass) ⬜
+`Bezug:` F3, F8; Phase-Locking WP-45 · `Abhängig:` WP-45 (Phase Locking) · `Risiko:` gering–mittel · `Live:` hoch
+**Ziel:** Schnelle Transienten (harte Plosive `p, t, k`, Bass-Attacks) kommen auch im Phase Vocoder knackig und sauber durch, statt zeitlich verschmiert zu werden.
+- **Hintergrund:** Der Phase Vocoder verschmiert schnelle Transienten zeitlich, weil das bestehende Phase-Lock (`Region`) nur tonale Spitzen verriegelt, aber keinen Transienten-Phasen-Reset auslöst (und der Transienten-Bypass im Vocoder bislang inaktiv ist).
+- **Mechanismus (verschlankt 2026-12-14, DSP statt NN):** Klassischer Spektral-Flux-Transienten-Detektor für punktgenauen Phase-Reset im Phase Vocoder und/oder Kopplung an den vorhandenen `LowGuard`-Transienten-Bypass (`pl_transient_bypass.c`, 0 ms Zusatzlatenz, direkt messbar an `datasets/speech/3a–3c`). Kein schweres neuronales Netz nötig.
 
 ### M10 — Harmonizer, Humanizing & Multi-Out (Ideen-Backlog)
 
@@ -1441,10 +1429,10 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-70 | DPF-Adapter | ✅ | F1, F2, F9 |
 | WP-71 | DPF-UI und Format-Notizen | ✅ | Review §3a |
 | WP-73 | Robusteres Pitch-Tracking (Median-Filter) | ✅️ (gemessen, kein Handlungsbedarf) | F3 |
-| WP-74 | Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder) | ⬜ | F3, F8 |
-| WP-75 | Neural Formant Mapping (Hybride KI/DSP-Steuerung) | 🚧 (48-kHz-Durchstich hinter Build-Flag) | F3, F8 |
-| WP-76 | Neural Transient Trigger (Phase Vocoder Phase-Lock) | ⬜ | F3, F8 |
-| WP-80 | Cleanup und Namenskonventionen | ⬜ | F10, F12, F9 |
+| WP-74 | Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder) | ❌ verworfen (obsolet seit WSOLA + Cepstrum LPC) | F3, F8 |
+| WP-75 | Neural Formant Mapping (Hybride KI/DSP-Steuerung; Neutraining auf Cepstrum LPC & 44,1/96 kHz offen) | 🚧 (48-kHz-Durchstich aktiv) | F3, F8 |
+| WP-76 | Phase-Vocoder-Transienten-Schärfung (DSP Phase-Reset / Transienten-Bypass statt NN) | ⬜ | F3, F8 |
+| WP-80 | Cleanup und Namenskonventionen (gebündelt als Pre-1.0.0-Paket) | ⬜ | F10, F12, F9 |
 | WP-81 | Diatonischer Harmonizer & MIDI-Akkorderkennung (WP-81a–g ✅) | ✅️ | F3, Poly |
 | WP-82 | Voice-Humanizing (Mikro-Timing, Drift, Onset-Scoop) | ✅️ | Poly, Mix |
 | WP-83 | Multi-Out pro Stimme | ⬜ | DPF, Poly |
