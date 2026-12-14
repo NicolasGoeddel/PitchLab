@@ -1709,7 +1709,7 @@ void testDpf12MetadataAndUiState()
         const char* key;
         const char* def;
     };
-    const ExpectedState expected[8] = {
+    const ExpectedState expected[9] = {
         { "phaseLockMode", "1" },
         { "schemaVersion", "1" },
         { "uiWidth", "1140" },
@@ -1718,10 +1718,11 @@ void testDpf12MetadataAndUiState()
         { "uiDeckTab", "0" },
         { "uiDeckCollapsed", "0" },
         { "activePreset", "" },
+        { "uiPitchZoom", "0" },
     };
 
     bool keysOk = true;
-    for (uint32_t i = 0; i < 8; ++i)
+    for (uint32_t i = 0; i < 9; ++i)
     {
         State s;
         plugin.testInitState(i, s);
@@ -1742,12 +1743,21 @@ void testDpf12MetadataAndUiState()
         if (cur == nullptr || std::strcmp(cur, expected[i].def) != 0)
             keysOk = false;
     }
-    check(keysOk, "initState(0..7): 8 hostlesbare Keys mit Defaults");
+    check(keysOk, "initState(0..8): 9 hostlesbare Keys mit Defaults");
 
     State extra;
-    plugin.testInitState(8, extra);
+    plugin.testInitState(9, extra);
     check(static_cast<const char*>(extra.key)[0] == '\0',
-          "initState(8) leer (State-Count == 8)");
+          "initState(9) leer (State-Count == 9)");
+
+    State zoomState;
+    plugin.testInitState(8, zoomState);
+    check(std::strcmp(static_cast<const char*>(zoomState.key),
+                      "uiPitchZoom") == 0
+              && std::strcmp(static_cast<const char*>(zoomState.label),
+                             "UI Pitch Zoom") == 0
+              && (zoomState.hints & kStateIsHostReadable) != 0,
+          "initState(8): uiPitchZoom, Label und hostlesbar");
 
     State activeState;
     plugin.testInitState(7, activeState);
@@ -1812,6 +1822,17 @@ void testDpf12MetadataAndUiState()
     check(stateIs("uiDeckCollapsed", "1"), "uiDeckCollapsed 1 -> 1");
     plugin.testSetState("uiDeckCollapsed", "7");
     check(stateIs("uiDeckCollapsed", "1"), "uiDeckCollapsed 7 -> 1 geklemmt");
+
+    /* WP-109: piano-roll zoom state roundtrip & clamping. */
+    plugin.testSetState("uiPitchZoom", "3");
+    check(stateIs("uiPitchZoom", "3") && plugin.uiSavedPitchZoom() == 3,
+          "uiPitchZoom 3 -> 3 (Roundtrip + Getter)");
+    plugin.testSetState("uiPitchZoom", "-2");
+    check(stateIs("uiPitchZoom", "0") && plugin.uiSavedPitchZoom() == 0,
+          "uiPitchZoom -2 -> 0 geklemmt (Fit)");
+    plugin.testSetState("uiPitchZoom", "99");
+    check(stateIs("uiPitchZoom", "5") && plugin.uiSavedPitchZoom() == 5,
+          "uiPitchZoom 99 -> 5 geklemmt (Full)");
 
     /* The parameter contract is untouched by the state extension. */
     check(PL_PARAM_COUNT == 82, "PL_PARAM_COUNT ist 82 (WP-100)");

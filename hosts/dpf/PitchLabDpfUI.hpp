@@ -222,6 +222,7 @@ private:
     int  savedStageTab_ = 1;
     int  savedDeckTab_ = 0;
     int  savedDeckCollapsed_ = 0;
+    int  savedPitchZoom_ = 0;  /* WP-109: DpfVizStage::PitchZoomFit */
     bool applyingHostState_ = false;
     int  pendingWindowRestoreTicks_ = 0;
 

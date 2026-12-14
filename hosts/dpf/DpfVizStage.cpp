@@ -56,13 +56,6 @@ struct Rect
     float x, y, w, h;
 };
 
-float noteToY(double midi, Rect r, int lo, int hi)
-{
-    const double t = (midi - static_cast<double>(lo))
-                   / static_cast<double>(std::max(1, hi - lo));
-    return r.y + (1.0f - clampf(static_cast<float>(t), 0.0f, 1.0f)) * r.h;
-}
-
 float freqToX(float hz, Rect r)
 {
     const float t = std::log(clampf(hz, kFMin, kFMax) / kFMin)
@@ -321,6 +314,276 @@ DpfVizStage::PitchBounds DpfVizStage::computePitchBounds(float minHz,
     pb.maxFrac = std::log(pb.maxHz / kFMin) / std::log(kFMax / kFMin);
     return pb;
 }
+
+/* ------------------------------------------------------------------ */
+/*           WP-109: Piano-Roll vertical zoom & Auto-Fit               */
+/* ------------------------------------------------------------------ */
+float DpfVizStage::pitchZoomSpanSemis(int mode)
+{
+    switch (mode)
+    {
+    case PitchZoom1Oct: return 12.0f;
+    case PitchZoom2Oct: return 24.0f;
+    case PitchZoom3Oct: return 36.0f;
+    case PitchZoom4Oct: return 48.0f;
+    case PitchZoomFull: return kPitchFullSpan;
+    default:            return 24.0f;
+    }
+}
+
+int DpfVizStage::nearestPitchZoomStep(float spanSemis)
+{
+    int best = PitchZoom1Oct;
+    float bestDist = std::fabs(spanSemis - pitchZoomSpanSemis(best));
+    for (int m = static_cast<int>(PitchZoom1Oct) + 1;
+         m <= static_cast<int>(PitchZoomFull); ++m)
+    {
+        const float dist = std::fabs(spanSemis - pitchZoomSpanSemis(m));
+        if (dist < bestDist)
+        {
+            bestDist = dist;
+            best = m;
+        }
+    }
+    return best;
+}
+
+DpfVizStage::PitchFitTarget DpfVizStage::computePitchFitTarget(
+    bool hasData, float dataMinMidi, float dataMaxMidi, bool hasLiveData,
+    float liveCenterMidi, float timelineHeightPx, float currentLo,
+    float currentHi)
+{
+    constexpr float kFitPadSemis = 2.5f;
+    constexpr float kFitMinSpanSemis = 12.0f;
+    constexpr float kFitMaxPxPerSemi = 16.0f;
+    constexpr float kFitMinPxPerSemi = 1.0f;
+
+    const float hPx = std::max(1.0f, timelineHeightPx);
+    /* Readability floor: at least 1 px per semitone in Fit mode. */
+    const float maxSpan = clampf(std::floor(hPx / kFitMinPxPerSemi),
+                                 kFitMinSpanSemis, kPitchFullSpan);
+    /* No over-zoom on a single note: at most 16 px per semitone. */
+    const float minSpan = clampf(std::max(kFitMinSpanSemis,
+                                          hPx / kFitMaxPxPerSemi),
+                                 kFitMinSpanSemis, maxSpan);
+
+    PitchFitTarget tgt {};
+    tgt.valid = hasData;
+    tgt.minSpan = minSpan;
+    tgt.maxSpan = maxSpan;
+
+    if (!hasData)
+    {
+        /* Hold the current viewport (silence) instead of jumping to C3..C5. */
+        const float center = 0.5f * (currentLo + currentHi);
+        const float span = clampf(currentHi - currentLo, minSpan, maxSpan);
+        const float lo = clampf(center - 0.5f * span, kPitchFullLo,
+                                kPitchFullHi - span);
+        tgt.loMidi = lo;
+        tgt.hiMidi = lo + span;
+        return tgt;
+    }
+
+    const float dMin = clampf(dataMinMidi, kPitchFullLo, kPitchFullHi);
+    const float dMax = clampf(dataMaxMidi, dMin, kPitchFullHi);
+    const float wantSpan = (dMax - dMin) + 2.0f * kFitPadSemis;
+    const float span = clampf(wantSpan, minSpan, maxSpan);
+    /* When the notes do not fit the readability floor, follow the newest
+     * sample instead of the middle of the whole 6 s window. */
+    const float center = (wantSpan > maxSpan && hasLiveData)
+        ? clampf(liveCenterMidi, kPitchFullLo, kPitchFullHi)
+        : 0.5f * (dMin + dMax);
+    const float lo = clampf(center - 0.5f * span, kPitchFullLo,
+                            kPitchFullHi - span);
+    tgt.loMidi = lo;
+    tgt.hiMidi = lo + span;
+    return tgt;
+}
+
+void DpfVizStage::stepPitchFitViewport(float targetLo, float targetHi,
+                                       float minSpan, float maxSpan, float dt,
+                                       float* ioLo, float* ioHi)
+{
+    constexpr float kFitExpandTauSec = 0.12f;
+    constexpr float kFitShrinkTauSec = 0.80f;
+    constexpr float kFitDeadbandSemis = 0.50f;
+
+    const float safeDt = clampf(dt, 0.0f, 0.25f);
+    const float aExpand = (safeDt > 0.0f)
+        ? (1.0f - std::exp(-safeDt / kFitExpandTauSec)) : 0.0f;
+    const float aShrink = (safeDt > 0.0f)
+        ? (1.0f - std::exp(-safeDt / kFitShrinkTauSec)) : 0.0f;
+
+    float lo = *ioLo;
+    float hi = *ioHi;
+
+    /* Asymmetric per-edge damping: catch new notes fast, release old
+     * extremes calmly with an inward deadband against vibrato chatter. */
+    if (targetLo < lo)
+        lo += (targetLo - lo) * aExpand;      /* expanding down - fast */
+    else if (targetLo - lo > kFitDeadbandSemis)
+        lo += (targetLo - lo) * aShrink;      /* shrinking up - calm */
+
+    if (targetHi > hi)
+        hi += (targetHi - hi) * aExpand;      /* expanding up - fast */
+    else if (hi - targetHi > kFitDeadbandSemis)
+        hi += (targetHi - hi) * aShrink;      /* shrinking down - calm */
+
+    lo = clampf(lo, kPitchFullLo, kPitchFullHi - minSpan);
+    hi = clampf(hi, kPitchFullLo + minSpan, kPitchFullHi);
+
+    if (hi - lo > maxSpan)
+    {
+        const float tc = 0.5f * (targetLo + targetHi);
+        lo = clampf(tc - 0.5f * maxSpan, kPitchFullLo,
+                    kPitchFullHi - maxSpan);
+        hi = lo + maxSpan;
+    }
+    else if (hi - lo < minSpan)
+    {
+        const float cc = 0.5f * (lo + hi);
+        lo = clampf(cc - 0.5f * minSpan, kPitchFullLo,
+                    kPitchFullHi - minSpan);
+        hi = lo + minSpan;
+    }
+
+    *ioLo = lo;
+    *ioHi = hi;
+}
+
+void DpfVizStage::syncPitchScrollFromView()
+{
+    const float span = clampf(pitchViewHi_ - pitchViewLo_, 1.0f,
+                              kPitchFullSpan);
+    const float scrollSpan = kPitchFullSpan - span;
+    pitchScroll_ = (scrollSpan > 1.0e-4f)
+        ? clampf((pitchViewLo_ - kPitchFullLo) / scrollSpan, 0.0f, 1.0f)
+        : 0.5f;
+}
+
+void DpfVizStage::applyPitchScrollToView()
+{
+    if (pitchZoomMode_ == PitchZoomFit)
+        return;
+    const float span = pitchZoomSpanSemis(pitchZoomMode_);
+    const float scrollSpan = std::max(0.0f, kPitchFullSpan - span);
+    pitchViewLo_ = kPitchFullLo + clampf(pitchScroll_, 0.0f, 1.0f) * scrollSpan;
+    pitchViewHi_ = pitchViewLo_ + span;
+}
+
+void DpfVizStage::setPitchZoomMode(int mode)
+{
+    if (mode < 0)
+        mode = 0;
+    if (mode >= static_cast<int>(PitchZoomCount))
+        mode = static_cast<int>(PitchZoomCount) - 1;
+    if (mode == pitchZoomMode_)
+        return;
+    pitchZoomMode_ = mode;
+    if (mode == PitchZoomFit)
+        return;
+
+    /* Keep the current centre when switching into a fixed step. */
+    const float center = 0.5f * (pitchViewLo_ + pitchViewHi_);
+    const float span = pitchZoomSpanSemis(mode);
+    pitchViewLo_ = clampf(center - 0.5f * span, kPitchFullLo,
+                          kPitchFullHi - span);
+    pitchViewHi_ = pitchViewLo_ + span;
+    syncPitchScrollFromView();
+}
+
+void DpfVizStage::disengagePitchFit()
+{
+    if (pitchZoomMode_ != PitchZoomFit)
+        return;
+    setPitchZoomMode(nearestPitchZoomStep(pitchViewHi_ - pitchViewLo_));
+}
+
+void DpfVizStage::stepPitchZoom(int dir, float anchorNorm01)
+{
+    if (dir == 0)
+        return;
+    const float anchor = clampf(anchorNorm01, 0.0f, 1.0f);
+    const float oldSpan = std::max(1.0f, pitchViewHi_ - pitchViewLo_);
+    const float anchorMidi = pitchViewLo_ + anchor * oldSpan;
+
+    int targetMode = pitchZoomMode_;
+    if (pitchZoomMode_ == PitchZoomFit)
+    {
+        /* Leaving Fit picks the next narrower (dir > 0) or wider (dir < 0)
+         * discrete step relative to the live span. */
+        if (dir > 0)
+        {
+            targetMode = static_cast<int>(PitchZoom1Oct);
+            for (int m = static_cast<int>(PitchZoomFull);
+                 m >= static_cast<int>(PitchZoom1Oct); --m)
+            {
+                if (pitchZoomSpanSemis(m) < oldSpan - 0.5f)
+                {
+                    targetMode = m;
+                    break;
+                }
+            }
+        }
+        else
+        {
+            targetMode = static_cast<int>(PitchZoomFull);
+            for (int m = static_cast<int>(PitchZoom1Oct);
+                 m <= static_cast<int>(PitchZoomFull); ++m)
+            {
+                if (pitchZoomSpanSemis(m) > oldSpan + 0.5f)
+                {
+                    targetMode = m;
+                    break;
+                }
+            }
+        }
+    }
+    else
+    {
+        targetMode = std::max<int>(static_cast<int>(PitchZoom1Oct),
+                                   std::min<int>(static_cast<int>(PitchZoomFull),
+                                                 pitchZoomMode_ - dir));
+    }
+
+    const float newSpan = pitchZoomSpanSemis(targetMode);
+    pitchZoomMode_ = targetMode;
+    pitchViewLo_ = clampf(anchorMidi - anchor * newSpan, kPitchFullLo,
+                          kPitchFullHi - newSpan);
+    pitchViewHi_ = pitchViewLo_ + newSpan;
+    syncPitchScrollFromView();
+}
+
+#if defined(PL_DPF_TEST_HOOKS) && PL_DPF_TEST_HOOKS
+/* WP-109: push one synthetic Pitch-Roll history sample from a headless test.
+ * Bypasses the audio ring so pure geometry checks need no PL_Instance. */
+void DpfVizStage::testPushPitchSample(float inF0, bool voiced, float refF0,
+                                      bool refActive, int midiNote0,
+                                      float voiceOutMidi0, float a4)
+{
+    (void)a4;
+    PitchSample s {};
+    s.inF0 = inF0;
+    s.confidence = 1.0f;
+    s.voiced = voiced ? 1 : 0;
+    s.refF0 = refF0;
+    s.refActive = refActive ? 1 : 0;
+    for (int v = 0; v < 16; ++v)
+    {
+        s.voiceMidi[v] = -1.0f;
+        s.midiNote[v] = -1;
+        s.voiceOutMidi[v] = -1.0f;
+    }
+    if (midiNote0 >= 0)
+        s.midiNote[0] = static_cast<int8_t>(midiNote0);
+    s.voiceOutMidi[0] = voiceOutMidi0;
+    s.percHit = 0;
+    hist_[histWrite_] = s;
+    histWrite_ = (histWrite_ + 1) % kHistoryCapacity;
+    if (histCount_ < kHistoryCapacity)
+        ++histCount_;
+}
+#endif
 
 DpfVizStage::DpfVizStage()
 {
@@ -1079,6 +1342,7 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
         x += w + 2.0f;
     }
     ImGui::PopID();
+    const float tabsEndX = x;
 
     /* Subtle divider under the 40 px header band. */
     dl->AddLine(ImVec2(pos.x + 1.0f, pos.y + 40.0f),
@@ -1090,7 +1354,8 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
     if (tab_ == TabPitch)
     {
         /* Paket I.4: four coloured layer toggles (same pill style as the
-         * Spectrum tab), followed by the muted history hint on the left. */
+         * Spectrum tab). WP-109: a compact zoom stepper plus the Fit toggle
+         * sits directly to their left. */
         const char* const labels[4] = { "In 1", "In 2", "MIDI", "Voices" };
         const ImU32 cols[4] = { t.cyan, t.blue, t.amber, t.emerald };
         bool* states[4] = { &showPitchIn1_, &showPitchIn2_,
@@ -1098,18 +1363,86 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
         float pillsW = 0.0f;
         for (int i = 0; i < 4; ++i)
             pillsW += textWidth(labels[i], 9.5f) + 14.0f + 4.0f;
-        float lx = right - pillsW;
-        if (lx < pos.x + 12.0f)
-            lx = pos.x + 12.0f;
+
+        const float minusW = 22.0f;
+        const float readoutW = 48.0f;
+        const float plusW = 22.0f;
+        const float fitW = textWidth("Fit", 9.5f) + 14.0f;
+        const float zoomW = minusW + 2.0f + readoutW + 2.0f + plusW + 4.0f
+                          + fitW;
+        const float zx = std::max(tabsEndX + 8.0f,
+                                  right - pillsW - 10.0f - zoomW);
+
+        ImGui::PushID("pitchZoom");
+        float bx = zx;
+        if (segButton(dl, "##zoomOut", ImVec2(bx, pos.y + 9.0f),
+                      ImVec2(minusW, 22.0f), "-", false, t.cyan,
+                      pitchZoomMode_ != PitchZoomFull,
+                      "Zoom out (more octaves, Ctrl+Wheel)"))
+            stepPitchZoom(-1, 0.5f);
+        bx += minusW + 2.0f;
+
+        const ImVec2 rmin(bx, pos.y + 9.0f);
+        const ImVec2 rmax(bx + readoutW, pos.y + 31.0f);
+        panel(dl, rmin, rmax, t.bgInput, t.border, 3.0f, 1.0f);
+        char zbuf[16];
+        ImU32 zcol = t.text;
+        if (pitchZoomMode_ == PitchZoomFit)
+        {
+            std::snprintf(zbuf, sizeof(zbuf), "%.1f Oct",
+                          (pitchViewHi_ - pitchViewLo_) / 12.0f);
+            zcol = t.textSecond;
+        }
+        else if (pitchZoomMode_ == PitchZoomFull)
+        {
+            std::snprintf(zbuf, sizeof(zbuf), "Full");
+        }
+        else
+        {
+            std::snprintf(zbuf, sizeof(zbuf), "%d Oct", pitchZoomMode_);
+        }
+        const float ztw = textWidth(zbuf, 9.5f, monoFont());
+        text(dl, ImVec2(rmin.x + 0.5f * (readoutW - ztw), rmin.y + 5.0f),
+             zcol, zbuf, 9.5f, monoFont());
+        bx += readoutW + 2.0f;
+
+        if (segButton(dl, "##zoomIn", ImVec2(bx, pos.y + 9.0f),
+                      ImVec2(plusW, 22.0f), "+", false, t.cyan,
+                      pitchZoomMode_ != PitchZoom1Oct,
+                      "Zoom in (fewer octaves, Ctrl+Wheel)"))
+            stepPitchZoom(1, 0.5f);
+        bx += plusW + 4.0f;
+
+        if (segButton(dl, "##fit", ImVec2(bx, pos.y + 9.0f),
+                      ImVec2(fitW, 22.0f), "Fit",
+                      pitchZoomMode_ == PitchZoomFit, t.cyan, true,
+                      "Auto-Fit zoom & scroll to visible notes"))
+        {
+            if (pitchZoomMode_ == PitchZoomFit)
+            {
+                disengagePitchFit();
+            }
+            else
+            {
+                /* Re-engaging Fit glides on from the current view. */
+                pitchZoomMode_ = PitchZoomFit;
+                pitchFitInitialized_ = true;
+            }
+        }
+        ImGui::PopID();
 
         if (!narrow)
         {
             const char* const hint = "6 s History · Clickable keyboard";
-            const float tw = textWidth(hint, 10.0f, monoFont());
-            if (lx - tw - 12.0f > pos.x + 12.0f)
-                text(dl, ImVec2(lx - tw - 12.0f, pos.y + 14.0f),
+            const float hintTw = textWidth(hint, 10.0f, monoFont());
+            if (zx - hintTw - 12.0f > tabsEndX + 8.0f)
+                text(dl, ImVec2(zx - hintTw - 12.0f, pos.y + 14.0f),
                      t.textMuted, hint, 10.0f, monoFont());
         }
+
+        float lx = zx + zoomW + 10.0f;
+        if (lx < pos.x + 12.0f)
+            lx = pos.x + 12.0f;
 
         ImGui::PushID("pitchLayers");
         for (int i = 0; i < 4; ++i)
@@ -1232,20 +1565,14 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
 
     const float h = kbdMax.y - kbdMin.y;
 
-    /* The note height is fixed, so a taller stage reveals more notes instead
-     * of stretching the keyboard. 16 px per white key keeps the density of
-     * the two-octave view and grows steplessly: 24 semitones at 230 px,
-     * ~36 at 340 px. */
-    const int fullLo = 24, fullHi = 108;
-    const float kWhiteKeyPx = 16.0f;
-    int visibleSemis = static_cast<int>(std::lround(
-        (h * 12.0f / 7.0f) / kWhiteKeyPx));
-    visibleSemis = std::max(12, std::min(fullHi - fullLo, visibleSemis));
-    const int scrollSpan = std::max(1, (fullHi - fullLo) - visibleSemis);
+    /* WP-109: the timeline inner rect is computed up front so the Auto-Fit
+     * geometry already knows the available pixel height (trr.h). */
+    const Rect trr { tlMin.x + 30.0f, tlMin.y + 6.0f,
+                     (tlMax.x - 10.0f) - (tlMin.x + 30.0f),
+                     (tlMax.y - 8.0f) - (tlMin.y + 6.0f) };
 
     /* The visible pitch window is scrollable over C1..C8. The wheel and the
-     * scrollbar on the right move the window, so the keyboard is not limited
-     * to the current C3..C5 view. */
+     * scrollbar on the right move the window, Ctrl+Wheel steps the zoom. */
     ImGuiIO& io = ImGui::GetIO();
     /* Paket I.4: never let the wheel inside a modal (Help / Parameter Matrix)
      * or any combo popup scroll the Piano-Roll underneath. */
@@ -1255,27 +1582,135 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         && ImGui::IsMouseHoveringRect(ImVec2(pos.x, pos.y),
                                       ImVec2(pos.x + size.x, pos.y + size.y)))
     {
-        /* Paket I.4b: wheel UP moves toward higher notes; ~4 semitones per
-         * notch instead of the old, extremely slow 0.04 of the whole range. */
         if (io.MouseWheel != 0.0f)
         {
-            const float step = 4.0f / static_cast<float>(scrollSpan);
-            pitchScroll_ = clampf(pitchScroll_ + io.MouseWheel * step,
-                                  0.0f, 1.0f);
+            if (io.KeyCtrl)
+            {
+                /* Anchor the discrete zoom step on the pitch under the
+                 * cursor so the note under the mouse does not jump. */
+                const float anchor = clampf(
+                    (trr.y + trr.h - io.MousePos.y) / std::max(1.0f, trr.h),
+                    0.0f, 1.0f);
+                stepPitchZoom(io.MouseWheel > 0.0f ? 1 : -1, anchor);
+            }
+            else
+            {
+                /* Paket I.4b: wheel UP moves toward higher notes; ~4
+                 * semitones per notch. The first notch leaves Auto-Fit. */
+                if (pitchZoomMode_ == PitchZoomFit)
+                    disengagePitchFit();
+                const float span = pitchZoomSpanSemis(pitchZoomMode_);
+                pitchViewLo_ = clampf(pitchViewLo_ + io.MouseWheel * 4.0f,
+                                      kPitchFullLo, kPitchFullHi - span);
+                pitchViewHi_ = pitchViewLo_ + span;
+                syncPitchScrollFromView();
+            }
         }
     }
-    int loNote = fullLo + static_cast<int>(std::lround(
-        clampf(pitchScroll_, 0.0f, 1.0f) * static_cast<float>(scrollSpan)));
-    if (loNote > fullHi - visibleSemis)
-        loNote = fullHi - visibleSemis;
-    int hiNote = loNote + visibleSemis;
 
-    int whiteNotes[64];
-    int nWhite = 0;
-    for (int n = loNote; n <= hiNote && nWhite < 64; ++n)
-        if (isWhiteKey(n))
-            whiteNotes[nWhite++] = n;
-    const float whiteH = h / static_cast<float>(nWhite);
+    /* WP-109: update the vertical viewport - live Auto-Fit over the enabled
+     * layers, or the exact span of the selected discrete step. */
+    const double a4Val = host.vizParam(PL_PARAM_A4);
+    const double a4 = (a4Val > 0.0) ? a4Val : 440.0;
+    const int n = std::min(histCount_, 360);
+
+    auto histAt = [&](int ageFromNewest) -> const PitchSample& {
+        int idx = (histWrite_ - 1 - ageFromNewest + kHistoryCapacity * 2)
+                % kHistoryCapacity;
+        return hist_[idx];
+    };
+
+    if (pitchZoomMode_ == PitchZoomFit)
+    {
+        bool hasData = false;
+        bool hasLiveData = false;
+        float dataMin = 0.0f, dataMax = 0.0f;
+        float liveMin = 0.0f, liveMax = 0.0f;
+        for (int k = 0; k < n; ++k)
+        {
+            const PitchSample& s = histAt(k);
+            auto consider = [&](float m) {
+                if (!std::isfinite(m))
+                    return;
+                const float cm = clampf(m, kPitchFullLo, kPitchFullHi);
+                if (!hasData)
+                {
+                    dataMin = dataMax = cm;
+                    hasData = true;
+                }
+                else
+                {
+                    dataMin = std::min(dataMin, cm);
+                    dataMax = std::max(dataMax, cm);
+                }
+                if (k == 0)
+                {
+                    if (!hasLiveData)
+                    {
+                        liveMin = liveMax = cm;
+                        hasLiveData = true;
+                    }
+                    else
+                    {
+                        liveMin = std::min(liveMin, cm);
+                        liveMax = std::max(liveMax, cm);
+                    }
+                }
+            };
+            if (showPitchIn1_ && s.voiced && s.inF0 > 0.0f)
+                consider(static_cast<float>(hzToMidi(s.inF0, a4)));
+            if (showPitchIn2_ && s.refActive && s.refF0 > 0.0f)
+                consider(static_cast<float>(hzToMidi(s.refF0, a4)));
+            if (showPitchMidi_)
+                for (int v = 0; v < 16; ++v)
+                    if (s.midiNote[v] >= 0)
+                        consider(static_cast<float>(s.midiNote[v]));
+            if (showPitchVoices_)
+                for (int v = 0; v < 16; ++v)
+                    if (s.voiceOutMidi[v] >= 0.0f)
+                        consider(s.voiceOutMidi[v]);
+        }
+
+        const PitchFitTarget tgt = computePitchFitTarget(
+            hasData, dataMin, dataMax, hasLiveData,
+            0.5f * (liveMin + liveMax), trr.h, pitchViewLo_, pitchViewHi_);
+        if (hasData && !pitchFitInitialized_)
+        {
+            /* First active note after startup snaps cleanly into frame. */
+            pitchViewLo_ = tgt.loMidi;
+            pitchViewHi_ = tgt.hiMidi;
+            pitchFitInitialized_ = true;
+        }
+        else
+        {
+            stepPitchFitViewport(tgt.loMidi, tgt.hiMidi, tgt.minSpan,
+                                 tgt.maxSpan, lastDt_, &pitchViewLo_,
+                                 &pitchViewHi_);
+        }
+        syncPitchScrollFromView();
+    }
+    else
+    {
+        const float span = pitchZoomSpanSemis(pitchZoomMode_);
+        pitchViewLo_ = clampf(pitchViewLo_, kPitchFullLo, kPitchFullHi - span);
+        pitchViewHi_ = pitchViewLo_ + span;
+        syncPitchScrollFromView();
+    }
+
+    const float viewLo = pitchViewLo_;
+    const float viewHi = pitchViewHi_;
+    const float viewSpan = std::max(1.0f, viewHi - viewLo);
+
+    /* WP-109: one continuous fractional-MIDI -> Y mapping shared by the
+     * keyboard and the timeline, so every trace aligns 1:1 with its key.
+     * Unclamped on purpose: a trace that leaves the visible window is cut by
+     * the clip rect instead of being flattened onto the border. */
+    auto midiValY = [&](float m) {
+        return trr.y + (1.0f - (m - viewLo) / viewSpan) * trr.h;
+    };
+    auto midiY = [&](double hz) {
+        return midiValY(static_cast<float>(hzToMidi(hz, a4)));
+    };
 
     auto activeNote = [&](int note) {
         if (ui.voiced && ui.note == note)
@@ -1286,17 +1721,48 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         return false;
     };
 
+    /* WP-109: white-key lower/upper semitone offsets per pitch class. The
+     * keys tile the continuous axis, so the keyboard stays glued to the
+     * timeline at every zoom level. */
+    auto whiteOffsets = [](int pc, float* loOff, float* hiOff) {
+        switch (pc)
+        {
+        case 0:  *loOff = -0.5f; *hiOff = 1.0f;  break;  /* C */
+        case 2:  *loOff = -1.0f; *hiOff = 1.0f;  break;  /* D */
+        case 4:  *loOff = -1.0f; *hiOff = 0.5f;  break;  /* E */
+        case 5:  *loOff = -0.5f; *hiOff = 1.0f;  break;  /* F */
+        case 7:  *loOff = -1.0f; *hiOff = 1.0f;  break;  /* G */
+        case 9:  *loOff = -1.0f; *hiOff = 1.0f;  break;  /* A */
+        case 11: *loOff = -1.0f; *hiOff = 0.5f;  break;  /* B */
+        default: *loOff = -0.5f; *hiOff = 0.5f;  break;
+        }
+    };
+
+    /* Octave labels thin out automatically when zoomed to 4..7 octaves so
+     * they never overlap on the keyboard or the timeline margin. */
+    const float octH = (12.0f / viewSpan) * trr.h;
+    const int octLabelStride = (octH >= 16.0f) ? 1 : ((octH >= 9.0f) ? 2 : 3);
+    const int kbdNoteLo = std::max(24, static_cast<int>(std::floor(viewLo)) - 2);
+    const int kbdNoteHi = std::min(108, static_cast<int>(std::ceil(viewHi)) + 2);
+
+    dl->PushClipRect(ImVec2(kbdMin.x + 1.0f, kbdMin.y + 1.0f),
+                     ImVec2(kbdMax.x - 1.0f, kbdMax.y - 1.0f), true);
+
     /* White keys. */
-    for (int i = 0; i < nWhite; ++i)
+    for (int note = kbdNoteLo; note <= kbdNoteHi; ++note)
     {
-        const float y1 = kbdMax.y - whiteH * static_cast<float>(i);
-        const float y0 = y1 - whiteH;
-        const bool act = activeNote(whiteNotes[i]);
-        const int pc = ((whiteNotes[i] % 12) + 12) % 12;
+        if (!isWhiteKey(note))
+            continue;
+        const int pc = ((note % 12) + 12) % 12;
+        float loOff = 0.0f, hiOff = 0.0f;
+        whiteOffsets(pc, &loOff, &hiOff);
+        const float y0 = midiValY(static_cast<float>(note) + hiOff);
+        const float y1 = midiValY(static_cast<float>(note) + loOff);
+        const bool act = activeNote(note);
         const bool scaleTone = ui.harmonyMask != 0
             && (ui.harmonyMask & (uint16_t)(1u << pc)) != 0;
         ImU32 fill = act ? ac(t.emerald, 0.35f) : IM_COL32(0xE6, 0xED, 0xF3, 0x18);
-        if (!act && ui.voiced && ui.note == whiteNotes[i])
+        if (!act && ui.voiced && ui.note == note)
             fill = ac(t.cyan, 0.40f);
         else if (!act && scaleTone)
             fill = ac(t.emerald, 0.14f);
@@ -1305,45 +1771,44 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         dl->AddLine(ImVec2(kbdMin.x, y0), ImVec2(kbdMax.x, y0),
                     ac(t.border, 0.9f), 1.0f);
         /* WP-81a: subtle root dot on the scale highlight (never on an active
-         * played or voiced key). */
-        if (!act && scaleTone && pc == static_cast<int>(ui.harmonyRoot))
+         * played or voiced key, and only when the key is tall enough). */
+        if (!act && scaleTone && pc == static_cast<int>(ui.harmonyRoot)
+            && (y1 - y0) >= 7.0f)
             dl->AddCircleFilled(ImVec2(kbdMax.x - 6.0f, y0 + 5.0f), 2.0f,
                                 ac(t.emerald, 0.85f));
-        if (whiteNotes[i] % 12 == 0)
+        if (note % 12 == 0 && ((note / 12) % octLabelStride) == 0)
         {
             char nm[8];
-            noteName(whiteNotes[i], nm, sizeof(nm));
+            noteName(note, nm, sizeof(nm));
             text(dl, ImVec2(kbdMin.x + 4.0f, y0 + 2.0f), t.textMuted, nm,
                  9.5f, monoFont());
         }
     }
 
-    /* Black keys. */
-    for (int i = 0; i < nWhite; ++i)
+    /* Black keys (same continuous mapping, drawn on top of the white row). */
+    for (int note = kbdNoteLo; note <= kbdNoteHi; ++note)
     {
-        const int note = whiteNotes[i];
-        const int upper = note + 1;
-        if (upper > hiNote || isWhiteKey(upper))
+        if (isWhiteKey(note))
             continue;
-        const float boundaryY = kbdMax.y - whiteH * static_cast<float>(i + 1);
-        const float bh = whiteH * 0.62f;
-        const float bw = (kbdMax.x - kbdMin.x) * 0.62f;
-        const bool act = activeNote(upper);
-        const int pc = ((upper % 12) + 12) % 12;
+        const float y0 = midiValY(static_cast<float>(note) + 0.42f);
+        const float y1 = midiValY(static_cast<float>(note) - 0.42f);
+        const float bw = 0.62f * kbdW;
+        const bool act = activeNote(note);
+        const int pc = ((note % 12) + 12) % 12;
         const bool scaleTone = ui.harmonyMask != 0
             && (ui.harmonyMask & (uint16_t)(1u << pc)) != 0;
         ImU32 fill = act ? ac(t.emerald, 0.55f) : IM_COL32(0x0D, 0x11, 0x17, 0xFF);
-        if (!act && ui.voiced && ui.note == upper)
+        if (!act && ui.voiced && ui.note == note)
             fill = ac(t.cyan, 0.62f);
         else if (!act && scaleTone)
             fill = ac(t.emerald, 0.18f);
-        dl->AddRectFilled(ImVec2(kbdMin.x + 1.0f, boundaryY - bh * 0.5f),
-                          ImVec2(kbdMin.x + bw, boundaryY + bh * 0.5f),
-                          fill, 2.0f);
-        dl->AddRect(ImVec2(kbdMin.x + 1.0f, boundaryY - bh * 0.5f),
-                    ImVec2(kbdMin.x + bw, boundaryY + bh * 0.5f),
-                    t.border, 2.0f, 0, 1.0f);
+        dl->AddRectFilled(ImVec2(kbdMin.x + 1.0f, y0),
+                          ImVec2(kbdMin.x + bw, y1), fill, 2.0f);
+        dl->AddRect(ImVec2(kbdMin.x + 1.0f, y0),
+                    ImVec2(kbdMin.x + bw, y1), t.border, 2.0f, 0, 1.0f);
     }
+
+    dl->PopClipRect();
 
     /* Interactive keyboard: click/hold auditions a note. */
     ImGui::PushID("pianoKeys");
@@ -1356,16 +1821,42 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
     int clickedNote = -1;
     if (held || (hovered && ImGui::IsMouseDown(ImGuiMouseButton_Left)))
     {
-        const ImVec2 mp = ImGui::GetIO().MousePos;
-        int wi = static_cast<int>((kbdMax.y - mp.y) / whiteH);
-        wi = std::max(0, std::min(nWhite - 1, wi));
-        clickedNote = whiteNotes[wi];
-        const float boundaryY = kbdMax.y - whiteH * static_cast<float>(wi + 1);
-        const int upper = whiteNotes[wi] + 1;
-        if (upper <= hiNote && !isWhiteKey(upper)
-            && mp.x < kbdMin.x + (kbdMax.x - kbdMin.x) * 0.62f
-            && std::fabs(mp.y - boundaryY) < whiteH * 0.32f)
-            clickedNote = upper;
+        const ImVec2 mp = io.MousePos;
+        /* Same continuous mapping as the drawing above. */
+        const float hoverMidi = clampf(
+            viewLo + (1.0f - (mp.y - trr.y) / std::max(1.0f, trr.h)) * viewSpan,
+            kPitchFullLo, kPitchFullHi);
+        /* Left part of the keyboard: prefer a black key close to the cursor. */
+        if (mp.x < kbdMin.x + (kbdMax.x - kbdMin.x) * 0.62f)
+        {
+            const int ni = static_cast<int>(std::lround(hoverMidi));
+            for (int dc = -1; dc <= 1 && clickedNote < 0; ++dc)
+            {
+                const int cand = ni + dc;
+                if (cand < 24 || cand > 108 || isWhiteKey(cand))
+                    continue;
+                if (std::fabs(hoverMidi - static_cast<float>(cand)) <= 0.45f)
+                    clickedNote = cand;
+            }
+        }
+        /* Otherwise the white key whose span contains the cursor. */
+        if (clickedNote < 0)
+        {
+            for (int note = 24; note <= 108; ++note)
+            {
+                if (!isWhiteKey(note))
+                    continue;
+                float loOff = 0.0f, hiOff = 0.0f;
+                whiteOffsets(((note % 12) + 12) % 12, &loOff, &hiOff);
+                const float keyLo = static_cast<float>(note) + loOff;
+                const float keyHi = static_cast<float>(note) + hiOff;
+                if (hoverMidi >= keyLo && hoverMidi <= keyHi)
+                {
+                    clickedNote = note;
+                    break;
+                }
+            }
+        }
     }
 
     if (held && clickedNote >= 0 && clickedNote != previewHeldNote_)
@@ -1380,12 +1871,6 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         host.vizPreviewNote(previewHeldNote_, false);
         previewHeldNote_ = -1;
     }
-
-    /* Timeline. */
-    const float trx = tlMin.x + 30.0f;
-    const float trw = (tlMax.x - 10.0f) - trx;
-    const Rect trr { trx, tlMin.y + 6.0f, trw,
-                     (tlMax.y - 8.0f) - (tlMin.y + 6.0f) };
 
     /* WP-81a/WP-81b: compact harmony/chord badge top-left of the timeline. */
     {
@@ -1506,49 +1991,35 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         }
     }
 
-    int firstC = ((loNote + 11) / 12) * 12;
-    for (int note = firstC; note <= hiNote; note += 12)
+    /* WP-109: octave grid from the shared continuous mapping; the left-margin
+     * labels use the same thinning stride as the keyboard labels. */
+    for (int note = 24; note <= 108; note += 12)
     {
-        const float y = static_cast<float>(noteToY(note, trr, loNote, hiNote));
+        if (static_cast<float>(note) < viewLo - 0.5f
+            || static_cast<float>(note) > viewHi + 0.5f)
+            continue;
+        const float y = midiValY(static_cast<float>(note));
+        if (y < trr.y || y > trr.y + trr.h)
+            continue;
         dl->AddLine(ImVec2(trr.x, y), ImVec2(trr.x + trr.w, y),
                     ac(t.border, 0.55f), 1.0f);
+        if (((note / 12) % octLabelStride) != 0)
+            continue;
+        const float labelY = y - 5.5f;
+        if (labelY < tlMin.y + 2.0f || labelY > tlMax.y - 10.0f)
+            continue;
         char nm[8];
         noteName(note, nm, sizeof(nm));
-        text(dl, ImVec2(tlMin.x + 4.0f, y - 6.0f), t.textMuted, nm, 9.0f,
+        text(dl, ImVec2(tlMin.x + 4.0f, labelY), t.textMuted, nm, 9.0f,
              monoFont());
     }
 
-    const double a4 = host.vizParam(PL_PARAM_A4);
-    const int n = std::min(histCount_, 360);
     const float xStep = trr.w / 359.0f;
-
-    auto histAt = [&](int ageFromNewest) -> const PitchSample& {
-        int idx = (histWrite_ - 1 - ageFromNewest + kHistoryCapacity * 2)
-                % kHistoryCapacity;
-        return hist_[idx];
-    };
-
-    /* Unclamped on purpose: a trace that leaves the visible pitch window is
-     * cut by the clip rect below instead of being flattened onto the border. */
-    auto midiY = [&](double hz) {
-        const double m = hzToMidi(hz, a4 > 0.0 ? a4 : 440.0);
-        const float tt = static_cast<float>(
-            (m - static_cast<double>(loNote))
-            / static_cast<double>(std::max(1, hiNote - loNote)));
-        return trr.y + (1.0f - tt) * trr.h;
-    };
 
     const float traceTop = trr.y;
     const float traceBottom = trr.y + trr.h;
     dl->PushClipRect(ImVec2(trr.x, trr.y),
                      ImVec2(trr.x + trr.w, trr.y + trr.h), true);
-
-    /* Numeric fractional-MIDI -> Y mapping (for the continuous voice lines). */
-    auto midiValY = [&](float m) {
-        const float tt = (m - static_cast<float>(loNote))
-                       / static_cast<float>(std::max(1, hiNote - loNote));
-        return trr.y + (1.0f - tt) * trr.h;
-    };
 
     /* WP-91: Pitch Min/Max recognition bounds. Drawn first so every live
      * curve sits on top; regions outside the detector window are softly
@@ -1713,29 +2184,33 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
     if (ImGui::IsItemActivated())
     {
+        /* WP-109: manual dragging leaves Auto-Fit and locks onto the nearest
+         * discrete step before the 1:1 scroll is applied. */
+        if (pitchZoomMode_ == PitchZoomFit)
+            disengagePitchFit();
         pitchDragStartY_ = io.MousePos.y;
-        pitchDragStartScroll_ = pitchScroll_;
+        pitchDragStartLo_ = pitchViewLo_;
     }
     if (ImGui::IsItemActive())
     {
-        const float dy = io.MousePos.y - pitchDragStartY_;
-        const float pxPerSemi =
-            std::max(1.0f, trr.h / static_cast<float>(visibleSemis));
-        const float dSemis = dy / pxPerSemi;
+        const float span = pitchZoomSpanSemis(pitchZoomMode_);
+        const float pxPerSemi = std::max(0.5f, trr.h / span);
+        const float dSemis = (io.MousePos.y - pitchDragStartY_) / pxPerSemi;
         /* Touch-scroll: dragging DOWN pulls the pitch roll down, revealing
          * HIGHER notes. */
-        pitchScroll_ = clampf(pitchDragStartScroll_
-                              + dSemis / static_cast<float>(scrollSpan),
-                              0.0f, 1.0f);
+        pitchViewLo_ = clampf(pitchDragStartLo_ + dSemis, kPitchFullLo,
+                              kPitchFullHi - span);
+        pitchViewHi_ = pitchViewLo_ + span;
+        syncPitchScrollFromView();
     }
     ImGui::PopID();
 
     /* Vertical scrollbar for the visible C1..C8 pitch window. */
     {
         const float trackH = h;
+        const float sbSpan = std::max(1.0f, pitchViewHi_ - pitchViewLo_);
         const float thumbH = std::max(24.0f,
-            trackH * static_cast<float>(visibleSemis)
-            / static_cast<float>(fullHi - fullLo));
+            trackH * (sbSpan / kPitchFullSpan));
         /* Paket I.4b: thumb at the TOP for high notes (pitchScroll_ == 1),
          * at the BOTTOM for low notes (pitchScroll_ == 0). */
         const float thumbY = sbMin.y
@@ -1748,11 +2223,25 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         ImGui::PushID("pitchScrollbar");
         ImGui::SetCursorScreenPos(sbMin);
         ImGui::InvisibleButton("##track", ImVec2(sbW, trackH));
+        if (ImGui::IsItemActivated() && pitchZoomMode_ == PitchZoomFit)
+            disengagePitchFit();
         if (ImGui::IsItemActive())
         {
-            const float rel = (io.MousePos.y - sbMin.y - thumbH * 0.5f)
-                            / std::max(1.0f, trackH - thumbH);
-            pitchScroll_ = clampf(1.0f - rel, 0.0f, 1.0f);
+            if (pitchZoomMode_ == PitchZoomFit)
+                disengagePitchFit();
+            /* Fixed steps re-measure their own thumb: Fit may have switched
+             * to a wider step on the very same frame. */
+            const float stepSpan = pitchZoomSpanSemis(pitchZoomMode_);
+            const float stepThumbH = std::max(24.0f,
+                trackH * (stepSpan / kPitchFullSpan));
+            if (trackH > stepThumbH + 0.5f)
+            {
+                const float rel = (io.MousePos.y - sbMin.y
+                                   - stepThumbH * 0.5f)
+                                / std::max(1.0f, trackH - stepThumbH);
+                pitchScroll_ = clampf(1.0f - rel, 0.0f, 1.0f);
+                applyPitchScrollToView();
+            }
         }
         ImGui::PopID();
     }

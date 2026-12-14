@@ -181,8 +181,11 @@ void PitchLabDpfUI::applySavedUiState()
     savedStageTab_ = clampi(plugin->uiSavedStageTab(), 0, 3);
     savedDeckTab_ = clampi(plugin->uiSavedDeckTab(), 0, DeckCount - 1);
     savedDeckCollapsed_ = clampi(plugin->uiSavedDeckCollapsed(), 0, 1);
+    savedPitchZoom_ = clampi(plugin->uiSavedPitchZoom(), 0,
+                             pldpf::DpfVizStage::PitchZoomCount - 1);
 
     viz_.setTab(savedStageTab_);
+    viz_.setPitchZoomMode(savedPitchZoom_);
     deckTab_ = savedDeckTab_;
     deckCollapsed_ = (savedDeckCollapsed_ != 0);
 
@@ -219,6 +222,16 @@ void PitchLabDpfUI::persistUiState()
         savedDeckCollapsed_ = collapsed;
         std::snprintf(buf, sizeof(buf), "%d", collapsed);
         setState("uiDeckCollapsed", buf);
+    }
+
+    /* WP-109: persist the Piano-Roll zoom mode (UI-only, host-readable). */
+    const int pitchZoom = clampi(viz_.pitchZoomMode(), 0,
+                                 pldpf::DpfVizStage::PitchZoomCount - 1);
+    if (pitchZoom != savedPitchZoom_)
+    {
+        savedPitchZoom_ = pitchZoom;
+        std::snprintf(buf, sizeof(buf), "%d", pitchZoom);
+        setState("uiPitchZoom", buf);
     }
 }
 
@@ -715,6 +728,12 @@ void PitchLabDpfUI::stateChanged(const char* key, const char* value)
     {
         savedDeckCollapsed_ = clampi(parsed, 0, 1);
         deckCollapsed_ = (savedDeckCollapsed_ != 0);
+    }
+    else if (std::strcmp(key, "uiPitchZoom") == 0)
+    {
+        savedPitchZoom_ = clampi(parsed, 0,
+                                 pldpf::DpfVizStage::PitchZoomCount - 1);
+        viz_.setPitchZoomMode(savedPitchZoom_);
     }
     else
         return;  /* parameter / schema states: nothing to apply here */

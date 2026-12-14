@@ -55,6 +55,12 @@ public:
     {
         return uiDeckCollapsed_.load(std::memory_order_relaxed);
     }
+    /* WP-109: Piano-Roll vertical zoom mode (0 = Fit, 1..4 = 1..4 Oct,
+     * 5 = Full); host-readable UI-only state, no DSP effect. */
+    int uiSavedPitchZoom() const noexcept
+    {
+        return uiPitchZoom_.load(std::memory_order_relaxed);
+    }
     uint32_t uiReportedLatency() const noexcept { return reportedLatency.load(std::memory_order_relaxed); }
     int uiCoreLatency() const noexcept { return (instance != nullptr) ? pl_instance_latency(instance) : 0; }
     double uiSampleRate() const noexcept { return sampleRate; }
@@ -163,6 +169,7 @@ private:
     std::atomic<int> uiStageTab_{1};       /* DpfVizStage::TabSpectrum */
     std::atomic<int> uiDeckTab_{0};        /* DeckEngine */
     std::atomic<int> uiDeckCollapsed_{0};
+    std::atomic<int> uiPitchZoom_{0};      /* DpfVizStage::PitchZoomFit */
 
     /* Control-thread serialization: prepare/release vs. service(). run() is
      * intentionally NOT part of this mutex. */

@@ -71,6 +71,56 @@ public:
     };
     static PitchBounds computePitchBounds(float minHz, float maxHz, float a4);
 
+    /* WP-109: Piano-Roll vertical zoom - five discrete octave steps plus the
+     * live Auto-Fit mode. Pure UI state: no DSP effect, no host parameter. */
+    enum PitchZoomMode
+    {
+        PitchZoomFit = 0,
+        PitchZoom1Oct,
+        PitchZoom2Oct,
+        PitchZoom3Oct,
+        PitchZoom4Oct,
+        PitchZoomFull,
+        PitchZoomCount
+    };
+
+    static constexpr float kPitchFullLo   = 24.0f;   /* C1 */
+    static constexpr float kPitchFullHi   = 108.0f;  /* C8 */
+    static constexpr float kPitchFullSpan = kPitchFullHi - kPitchFullLo; /* 84 */
+
+    int  pitchZoomMode() const { return pitchZoomMode_; }
+    void setPitchZoomMode(int mode);
+
+    static float pitchZoomSpanSemis(int mode);
+    static int   nearestPitchZoomStep(float spanSemis);
+
+    /* WP-109: pure Auto-Fit geometry. `hasData` is false while the visible
+     * history holds no enabled layer note; the viewport then keeps its centre
+     * and is only clamped into [minSpan, maxSpan]. */
+    struct PitchFitTarget
+    {
+        bool  valid;
+        float loMidi;
+        float hiMidi;
+        float minSpan;
+        float maxSpan;
+    };
+    static PitchFitTarget computePitchFitTarget(bool hasData,
+                                                float dataMinMidi,
+                                                float dataMaxMidi,
+                                                bool hasLiveData,
+                                                float liveCenterMidi,
+                                                float timelineHeightPx,
+                                                float currentLo,
+                                                float currentHi);
+
+    /* WP-109: asymmetric per-edge damping (fast expansion, slow contraction
+     * with an inward deadband). Writes the new viewport bounds in place. */
+    static void stepPitchFitViewport(float targetLo, float targetHi,
+                                     float minSpan, float maxSpan,
+                                     float dt,
+                                     float* ioLo, float* ioHi);
+
 private:
     struct PitchSample
     {
@@ -100,6 +150,14 @@ private:
     void drawSpectrum(DpfVizHost& host, ImVec2 pos, ImVec2 size, const PL_UiState& ui);
     void drawWaterfall(DpfVizHost& host, ImVec2 pos, ImVec2 size, const PL_UiState& ui);
     void drawXray(DpfVizHost& host, ImVec2 pos, ImVec2 size, const PL_UiState& ui);
+
+    /* WP-109: discretely step the vertical zoom around a normalized anchor
+     * (0 = lowest visible pitch, 1 = highest), and turn Fit off on manual
+     * navigation input. */
+    void stepPitchZoom(int dir, float anchorNorm01);
+    void disengagePitchFit();
+    void syncPitchScrollFromView();
+    void applyPitchScrollToView();
 
     void pushHistory(const PL_UiState& ui, float percRms, float a4);
     void ensureFft();
@@ -192,11 +250,19 @@ private:
     /* Preview keyboard state. */
     int  previewHeldNote_ = -1;
 
-    /* Vertical pitch-axis scroll (0 = C1, 1 = C8). */
-    float pitchScroll_ = 0.50f;
-    /* Paket I.4b: 1:1 drag-to-scroll directly on the Piano-Roll timeline. */
-    float pitchDragStartY_      = 0.0f;
-    float pitchDragStartScroll_ = 0.5f;
+    /* WP-109: vertical pitch viewport in fractional MIDI notes. The piano
+     * keyboard and the timeline share these continuous bounds; pitchScroll_
+     * (0 = C1, 1 = C8) mirrors them for the scrollbar. */
+    int   pitchZoomMode_       = PitchZoomFit;
+    float pitchViewLo_         = 48.0f;  /* C3 initial startup viewport */
+    float pitchViewHi_         = 72.0f;  /* C5 initial startup viewport */
+    bool  pitchFitInitialized_ = false;
+    float pitchScroll_         = 0.40f;  /* synchronized with pitchViewLo_ */
+    /* Paket I.4b/WP-109: 1:1 drag-to-scroll directly on the Piano-Roll
+     * timeline. The start edge is stored in semitones so the drag stays exact
+     * right after a Fit -> fixed-step switch. */
+    float pitchDragStartY_     = 0.0f;
+    float pitchDragStartLo_    = 48.0f;
 
     /* Spectrum split drag. */
     bool splitDragging_ = false;
@@ -234,6 +300,21 @@ public:
     const float* testEnvBandHiSm() const { return envBandHiSm_; }
     static constexpr int testFftSize() { return kFftSize; }
     static constexpr int testBins() { return kBins; }
+    /* WP-109: Piano-Roll zoom inspection / injection hooks. */
+    float testPitchViewLo() const { return pitchViewLo_; }
+    float testPitchViewHi() const { return pitchViewHi_; }
+    bool  testPitchFitInitialized() const { return pitchFitInitialized_; }
+    void  testSetPitchLayers(bool in1, bool in2, bool midi, bool voices)
+    {
+        showPitchIn1_ = in1;
+        showPitchIn2_ = in2;
+        showPitchMidi_ = midi;
+        showPitchVoices_ = voices;
+    }
+    void  testPushPitchSample(float inF0, bool voiced,
+                              float refF0, bool refActive,
+                              int midiNote0, float voiceOutMidi0,
+                              float a4 = 440.0f);
 #endif
 };
 

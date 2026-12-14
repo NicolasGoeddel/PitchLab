@@ -16,6 +16,8 @@
  * V4  Pitch Min/Max overlay geometry.
  * V5  WP-101: live Formant Depth/Shift Target curve and the multi-voice
  *     Formant Corridor (LPC and Phase Vocoder).
+ * V6  WP-109: Piano-Roll vertical zoom, Auto-Fit math, asymmetric damping
+ *     and the headless header controls (V6a..V6c).
  *
  * Built only when PL_WITH_DPF=ON and PL_BUILD_TESTS=ON.
  */
@@ -128,13 +130,17 @@ struct MockHost : pldpf::DpfVizHost
 /* ------------------------------------------------------------------ */
 /*                         Headless ImGui rig                         */
 /* ------------------------------------------------------------------ */
-void renderFrame(pldpf::DpfVizStage& stage, pldpf::DpfVizHost& host,
-                 ImVec2 mouse, bool mouseDown, float dt)
+void renderFrameSized(pldpf::DpfVizStage& stage, pldpf::DpfVizHost& host,
+                      ImVec2 mouse, bool mouseDown, float dt,
+                      float stageW, float stageH,
+                      float wheel = 0.0f, bool ctrl = false)
 {
     ImGuiIO& io = ImGui::GetIO();
     io.DeltaTime = dt;
     io.MousePos = mouse;
     io.MouseDown[0] = mouseDown;
+    io.MouseWheel = wheel;
+    io.AddKeyEvent(ImGuiMod_Ctrl, ctrl);
 
     ImGui::NewFrame();
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
@@ -144,9 +150,44 @@ void renderFrame(pldpf::DpfVizStage& stage, pldpf::DpfVizHost& host,
                  | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar
                  | ImGuiWindowFlags_NoScrollWithMouse
                  | ImGuiWindowFlags_NoSavedSettings);
-    stage.draw(host, ImVec2(0.0f, 0.0f), ImVec2(1280.0f, 720.0f), dt);
+    stage.draw(host, ImVec2(0.0f, 0.0f), ImVec2(stageW, stageH), dt);
     ImGui::End();
     ImGui::Render();
+}
+
+void renderFrame(pldpf::DpfVizStage& stage, pldpf::DpfVizHost& host,
+                 ImVec2 mouse, bool mouseDown, float dt)
+{
+    renderFrameSized(stage, host, mouse, mouseDown, dt, 1280.0f, 720.0f);
+}
+
+/* WP-109: center of the "Fit" pill in the Pitch & Piano stage header, using
+ * the same layout math as DpfVizStage::drawStageHeader(). */
+ImVec2 pitchZoomFitPillCenter(float stageW)
+{
+    const bool narrow = stageW < 900.0f;
+    const char* const tabs[4] = {
+        narrow ? "Pitch" : "Pitch & Piano",
+        narrow ? "Spectrum" : "Spectrum & Formant",
+        "Waterfall",
+        narrow ? "X-Ray" : "Engine X-Ray"
+    };
+    float tabsEndX = 12.0f;
+    for (int i = 0; i < 4; ++i)
+        tabsEndX += pldpf::textWidth(tabs[i], 11.5f, pldpf::uiFont()) + 18.0f
+                  + 2.0f;
+
+    const char* const labels[4] = { "In 1", "In 2", "MIDI", "Voices" };
+    float pillsW = 0.0f;
+    for (int i = 0; i < 4; ++i)
+        pillsW += pldpf::textWidth(labels[i], 9.5f) + 14.0f + 4.0f;
+
+    const float right = stageW - 12.0f;
+    const float fitW = pldpf::textWidth("Fit", 9.5f) + 14.0f;
+    const float zoomW = 22.0f + 2.0f + 48.0f + 2.0f + 22.0f + 4.0f + fitW;
+    const float zx = std::max(tabsEndX + 8.0f,
+                              right - pillsW - 10.0f - zoomW);
+    return ImVec2(zx + zoomW - 0.5f * fitW, 9.0f + 11.0f);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1031,6 +1072,301 @@ void testV5FormantDepthShiftAndCorridor()
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* V6 - Piano-Roll vertical zoom & Auto-Fit (WP-109)                 */
+/* ------------------------------------------------------------------ */
+void testV6aPitchFitTarget()
+{
+    std::printf("V6a - Auto-Fit Zielgeometrie (computePitchFitTarget)\n");
+
+    /* Single held note A4 (69) on a normal 168 px timeline. */
+    const auto t1 = pldpf::DpfVizStage::computePitchFitTarget(
+        true, 69.0f, 69.0f, true, 69.0f, 168.0f, 48.0f, 72.0f);
+    check(t1.valid && t1.minSpan == 12.0f && t1.maxSpan == 84.0f,
+          "V6a 168 px: minSpan 12, maxSpan 84");
+    check(std::fabs((t1.hiMidi - t1.loMidi) - 12.0f) < 1.0e-4f
+              && std::fabs(0.5f * (t1.loMidi + t1.hiMidi) - 69.0f) < 1.0e-3f,
+          "V6a Einzelnote A4: 12 Halbtoene um 69 zentriert");
+
+    /* Tall collapsed-deck timeline (480 px): no giant keys (> 16 px/semi). */
+    const auto t2 = pldpf::DpfVizStage::computePitchFitTarget(
+        true, 69.0f, 69.0f, true, 69.0f, 480.0f, 48.0f, 72.0f);
+    check(t2.minSpan == 30.0f
+              && std::fabs((t2.hiMidi - t2.loMidi) - 30.0f) < 1.0e-4f,
+          "V6a 480 px: minSpan 30 (<= 16 px/Halbton)");
+
+    /* Wide spread (C2..C7) on a compact 48 px timeline: pixel floor caps at
+     * 48 semitones and the live centre wins. */
+    const auto t3 = pldpf::DpfVizStage::computePitchFitTarget(
+        true, 36.0f, 96.0f, true, 60.0f, 48.0f, 48.0f, 72.0f);
+    check(t3.maxSpan == 48.0f
+              && std::fabs((t3.hiMidi - t3.loMidi) - 48.0f) < 1.0e-4f,
+          "V6a 48 px: maxSpan 48 (>= 1 px/Halbton)");
+    check(std::fabs(0.5f * (t3.loMidi + t3.hiMidi) - 60.0f) < 1.0e-3f,
+          "V6a Live-Daten: Zentrum folgt liveCenterMidi");
+
+    /* Full C1..C8 spread on a default 168 px timeline fits all 84 semitones. */
+    const auto t4 = pldpf::DpfVizStage::computePitchFitTarget(
+        true, 24.0f, 108.0f, false, 0.0f, 168.0f, 48.0f, 72.0f);
+    check(std::fabs((t4.hiMidi - t4.loMidi) - 84.0f) < 1.0e-4f
+              && std::fabs(t4.loMidi - 24.0f) < 1.0e-3f
+              && std::fabs(t4.hiMidi - 108.0f) < 1.0e-3f,
+          "V6a C1..C8 auf 168 px: alle 84 Halbtoene (2 px/Halbton)");
+
+    /* Out-of-range pitches clamp cleanly into [24, 108]. */
+    const auto t5 = pldpf::DpfVizStage::computePitchFitTarget(
+        true, 10.0f, 120.0f, false, 0.0f, 168.0f, 48.0f, 72.0f);
+    check(t5.loMidi >= 24.0f - 1.0e-4f && t5.hiMidi <= 108.0f + 1.0e-4f
+              && std::fabs((t5.hiMidi - t5.loMidi) - 84.0f) < 1.0e-4f,
+          "V6a MIDI 10/120: sauber auf [24,108] geklemmt");
+
+    /* Empty history holds the current viewport instead of jumping to C3..C5. */
+    const auto t6 = pldpf::DpfVizStage::computePitchFitTarget(
+        false, 0.0f, 0.0f, false, 0.0f, 168.0f, 50.0f, 74.0f);
+    check(!t6.valid && std::fabs(t6.loMidi - 50.0f) < 1.0e-4f
+              && std::fabs(t6.hiMidi - 74.0f) < 1.0e-4f,
+          "V6a leere History: Viewport bleibt stehen");
+
+    /* Extreme height never inverts minSpan/maxSpan. */
+    const auto t7 = pldpf::DpfVizStage::computePitchFitTarget(
+        true, 60.0f, 60.0f, true, 60.0f, 10000.0f, 48.0f, 72.0f);
+    check(t7.minSpan <= t7.maxSpan && t7.maxSpan <= 84.0f,
+          "V6a minSpan <= maxSpan <= 84 auch bei sehr hoher Timeline");
+}
+
+void testV6bPitchFitDamping()
+{
+    std::printf("V6b - Auto-Fit: asymmetrische Daempfung\n");
+
+    /* Expanding outward to catch new notes is fast. */
+    {
+        float lo = 60.0f, hi = 72.0f;
+        pldpf::DpfVizStage::stepPitchFitViewport(48.0f, 84.0f, 12.0f, 84.0f,
+                                                 0.15f, &lo, &hi);
+        const float frac = (60.0f - lo) / 12.0f;
+        std::printf("  (V6b expand lo %.2f hi %.2f fraktion %.2f)\n",
+                    static_cast<double>(lo), static_cast<double>(hi),
+                    static_cast<double>(frac));
+        check(frac > 0.50f,
+              "V6b Oeffnen: > 50 % der Strecke in 0,15 s");
+    }
+
+    /* Contracting inward after old extremes scroll off is calm. */
+    {
+        float lo = 48.0f, hi = 84.0f;
+        pldpf::DpfVizStage::stepPitchFitViewport(60.0f, 72.0f, 12.0f, 84.0f,
+                                                 0.15f, &lo, &hi);
+        const float frac = (lo - 48.0f) / 12.0f;
+        std::printf("  (V6b shrink lo %.2f hi %.2f fraktion %.2f)\n",
+                    static_cast<double>(lo), static_cast<double>(hi),
+                    static_cast<double>(frac));
+        check(frac > 0.0f && frac < 0.25f,
+              "V6b Schliessen: < 25 % der Strecke in 0,15 s");
+    }
+
+    /* Inward deadband ignores sub-0.5-semitone vibrato chatter. */
+    {
+        float lo = 60.0f, hi = 72.0f;
+        pldpf::DpfVizStage::stepPitchFitViewport(60.3f, 71.7f, 12.0f, 84.0f,
+                                                 0.5f, &lo, &hi);
+        check(std::fabs(lo - 60.0f) < 1.0e-5f
+                  && std::fabs(hi - 72.0f) < 1.0e-5f,
+              "V6b Deadband 0,5 Halbton ignoriert Zittern");
+    }
+
+    /* Invariants on every step: finite, inside [24,108], span in range. */
+    {
+        float lo = 48.0f, hi = 72.0f;
+        const float minSpan = 30.0f;
+        const float maxSpan = 48.0f;
+        bool okRange = true;
+        bool okSpan = true;
+        bool okFinite = true;
+        for (int i = 0; i < 400; ++i)
+        {
+            const float tlo = (i % 3 == 0) ? 20.0f
+                            : ((i % 3 == 1) ? 60.0f : 100.0f);
+            const float thi = tlo + ((i % 2 == 0) ? 10.0f : 40.0f);
+            pldpf::DpfVizStage::stepPitchFitViewport(
+                tlo, thi, minSpan, maxSpan, 1.0f / 60.0f, &lo, &hi);
+            if (!std::isfinite(lo) || !std::isfinite(hi))
+                okFinite = false;
+            if (lo < 24.0f - 1.0e-4f || hi > 108.0f + 1.0e-4f)
+                okRange = false;
+            if (hi - lo < minSpan - 1.0e-3f
+                || hi - lo > maxSpan + 1.0e-3f)
+                okSpan = false;
+        }
+        check(okFinite, "V6b Viewport bleibt in jedem Schritt endlich");
+        check(okRange, "V6b Grenzen [24,108] werden nie verletzt");
+        check(okSpan, "V6b Spanne bleibt in [minSpan,maxSpan]");
+    }
+}
+
+void testV6cPitchRollZoomHeadless()
+{
+    std::printf("V6c - Piano-Roll Zoom/Auto-Fit (headless ImGui)\n");
+
+    /* Default mode is Fit; startup view rests calmly around C3..C5. */
+    {
+        MockHost host;
+        pldpf::DpfVizStage stage;
+        stage.setTab(pldpf::DpfVizStage::TabPitch);
+        check(stage.pitchZoomMode() == pldpf::DpfVizStage::PitchZoomFit,
+              "V6c Default ist PitchZoomFit");
+        check(!stage.testPitchFitInitialized(),
+              "V6c Fit startet uninitialisiert");
+        renderFrame(stage, host, ImVec2(4.0f, 4.0f), false, kDt);
+        const float lo = stage.testPitchViewLo();
+        const float hi = stage.testPitchViewHi();
+        std::printf("  (V6c Start %.2f..%.2f)\n", static_cast<double>(lo),
+                    static_cast<double>(hi));
+        check(stage.pitchZoomMode() == pldpf::DpfVizStage::PitchZoomFit
+                  && std::fabs(0.5f * (lo + hi) - 60.0f) < 0.5f
+                  && lo <= 48.0f && hi >= 72.0f,
+              "V6c Startansicht ruht um C3..C5 (Zentrum C4)");
+    }
+
+    /* High whistle (C7 ~2093 Hz) snaps into frame and stays there. */
+    {
+        MockHost host;
+        pldpf::DpfVizStage stage;
+        stage.setTab(pldpf::DpfVizStage::TabPitch);
+        for (int i = 0; i < 60; ++i)
+            stage.testPushPitchSample(2093.0f, true, 0.0f, false, -1, -1.0f);
+        renderFrame(stage, host, ImVec2(4.0f, 4.0f), false, kDt);
+        check(stage.testPitchFitInitialized(),
+              "V6c Fit initialisiert am ersten aktiven Ton");
+        check(stage.testPitchViewLo() <= 96.0f
+                  && stage.testPitchViewHi() >= 96.0f,
+              "V6c Auto-Fit rahmt C7 (96) sauber ein");
+        for (int f = 0; f < 30; ++f)
+            renderFrame(stage, host, ImVec2(4.0f, 4.0f), false, kDt);
+        check(stage.testPitchViewLo() <= 96.0f
+                  && stage.testPitchViewHi() >= 96.0f,
+              "V6c C7 bleibt nach Folge-Frames im Bild");
+    }
+
+    /* Disabled In 1 layer is ignored; MIDI C2 and Voice C3 are framed. */
+    {
+        MockHost host;
+        pldpf::DpfVizStage stage;
+        stage.setTab(pldpf::DpfVizStage::TabPitch);
+        stage.testSetPitchLayers(false, false, true, true);
+        for (int i = 0; i < 40; ++i)
+            stage.testPushPitchSample(2093.0f, true, 0.0f, false, -1, -1.0f);
+        for (int i = 0; i < 40; ++i)
+            stage.testPushPitchSample(0.0f, false, 0.0f, false, 36, 48.0f);
+        renderFrame(stage, host, ImVec2(4.0f, 4.0f), false, kDt);
+        for (int f = 0; f < 30; ++f)
+            renderFrame(stage, host, ImVec2(4.0f, 4.0f), false, kDt);
+        const float lo = stage.testPitchViewLo();
+        const float hi = stage.testPitchViewHi();
+        std::printf("  (V6c MIDI/Voices %.2f..%.2f)\n", static_cast<double>(lo),
+                    static_cast<double>(hi));
+        check(lo <= 36.0f && hi >= 48.0f,
+              "V6c sichtbare MIDI-/Voice-Noten im Bild");
+        check(hi < 96.0f,
+              "V6c deaktivierte In-1-Lage (C7) wird ignoriert");
+    }
+
+    /* Fixed Full step on a compact 740x120 stage is not pixel-floor capped. */
+    {
+        MockHost host;
+        pldpf::DpfVizStage stage;
+        stage.setTab(pldpf::DpfVizStage::TabPitch);
+        stage.setPitchZoomMode(pldpf::DpfVizStage::PitchZoomFull);
+        renderFrameSized(stage, host, ImVec2(4.0f, 4.0f), false, kDt,
+                         740.0f, 120.0f);
+        check(std::fabs(stage.testPitchViewLo() - 24.0f) < 1.0e-3f
+                  && std::fabs(stage.testPitchViewHi() - 108.0f) < 1.0e-3f,
+              "V6c Full auf 740x120 zeigt alle 84 Halbtoene");
+    }
+
+    /* Plain wheel while Fit disengages into a fixed step and scrolls. */
+    {
+        MockHost host;
+        pldpf::DpfVizStage stage;
+        stage.setTab(pldpf::DpfVizStage::TabPitch);
+        renderFrame(stage, host, ImVec2(640.0f, 300.0f), false, kDt);
+        const float loBefore = stage.testPitchViewLo();
+        renderFrameSized(stage, host, ImVec2(640.0f, 300.0f), false, kDt,
+                         1280.0f, 720.0f, 1.0f, false);
+        check(stage.pitchZoomMode() != pldpf::DpfVizStage::PitchZoomFit,
+              "V6c Mausrad ohne Ctrl beendet Fit");
+        const float span = pldpf::DpfVizStage::pitchZoomSpanSemis(
+            stage.pitchZoomMode());
+        check(std::fabs((stage.testPitchViewHi() - stage.testPitchViewLo())
+                        - span) < 1.0e-3f,
+              "V6c fixe Stufe passt zur sichtbaren Spanne");
+        check(stage.testPitchViewLo() > loBefore,
+              "V6c Mausrad scrollt zu hoeheren Noten");
+    }
+
+    /* Ctrl+Wheel steps Full -> 4 -> 3 -> 2 -> 1 and back, always finite. */
+    {
+        MockHost host;
+        pldpf::DpfVizStage stage;
+        stage.setTab(pldpf::DpfVizStage::TabPitch);
+        stage.setPitchZoomMode(pldpf::DpfVizStage::PitchZoomFull);
+        renderFrame(stage, host, ImVec2(640.0f, 300.0f), false, kDt);
+        const int expectIn[4] = {
+            pldpf::DpfVizStage::PitchZoom4Oct,
+            pldpf::DpfVizStage::PitchZoom3Oct,
+            pldpf::DpfVizStage::PitchZoom2Oct,
+            pldpf::DpfVizStage::PitchZoom1Oct
+        };
+        const int expectOut[4] = {
+            pldpf::DpfVizStage::PitchZoom2Oct,
+            pldpf::DpfVizStage::PitchZoom3Oct,
+            pldpf::DpfVizStage::PitchZoom4Oct,
+            pldpf::DpfVizStage::PitchZoomFull
+        };
+        bool inOk = true;
+        bool outOk = true;
+        bool finite = true;
+        for (int i = 0; i < 4; ++i)
+        {
+            renderFrameSized(stage, host, ImVec2(640.0f, 300.0f), false, kDt,
+                             1280.0f, 720.0f, 1.0f, true);
+            if (stage.pitchZoomMode() != expectIn[i])
+                inOk = false;
+            if (!std::isfinite(stage.testPitchViewLo())
+                || !std::isfinite(stage.testPitchViewHi()))
+                finite = false;
+        }
+        check(inOk, "V6c Ctrl+Rad aufwaerts: Full -> 4 -> 3 -> 2 -> 1");
+        for (int i = 0; i < 4; ++i)
+        {
+            renderFrameSized(stage, host, ImVec2(640.0f, 300.0f), false, kDt,
+                             1280.0f, 720.0f, -1.0f, true);
+            if (stage.pitchZoomMode() != expectOut[i])
+                outOk = false;
+            if (!std::isfinite(stage.testPitchViewLo())
+                || !std::isfinite(stage.testPitchViewHi()))
+                finite = false;
+        }
+        check(outOk, "V6c Ctrl+Rad abwaerts: 1 -> 2 -> 3 -> 4 -> Full");
+        check(finite, "V6c Viewport bleibt endlich (kein NaN)");
+    }
+
+    /* Clicking the Fit pill re-enables PitchZoomFit without a jump. */
+    {
+        MockHost host;
+        pldpf::DpfVizStage stage;
+        stage.setTab(pldpf::DpfVizStage::TabPitch);
+        stage.setPitchZoomMode(pldpf::DpfVizStage::PitchZoom3Oct);
+        const ImVec2 pill = pitchZoomFitPillCenter(1280.0f);
+        renderFrame(stage, host, pill, false, kDt);
+        renderFrame(stage, host, pill, true, kDt);
+        renderFrame(stage, host, pill, false, kDt);
+        check(stage.pitchZoomMode() == pldpf::DpfVizStage::PitchZoomFit,
+              "V6c Klick auf Fit schaltet Auto-Fit wieder ein");
+        check(stage.testPitchFitInitialized(),
+              "V6c Fit uebernimmt die aktuelle Ansicht (kein Sprung)");
+    }
+}
+
 } // namespace
 
 int main()
@@ -1058,6 +1394,9 @@ int main()
     testV3bVocoderHighPitchCepstrum();
     testV4PitchBounds();
     testV5FormantDepthShiftAndCorridor();
+    testV6aPitchFitTarget();
+    testV6bPitchFitDamping();
+    testV6cPitchRollZoomHeadless();
 
     ImGui::DestroyContext();
 

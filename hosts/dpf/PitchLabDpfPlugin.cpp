@@ -148,7 +148,7 @@ static void buildMidiOut(const PL_MidiEvent& e, MidiEvent& me, uint32_t frame)
 // ---------------------------------------------------------------------------
 
 PitchLabDpfPlugin::PitchLabDpfPlugin()
-    : Plugin(PL_PARAM_COUNT, 0, 8)  // 70 parameters, 0 programs, 8 states
+    : Plugin(PL_PARAM_COUNT, 0, 9)  // 70 parameters, 0 programs, 9 states
 {
     instance = pl_instance_create();
 
@@ -333,6 +333,15 @@ void PitchLabDpfPlugin::initState(uint32_t index, State& state)
         state.description  = "Currently selected preset name";
         state.hints        = kStateIsHostReadable;
         break;
+    /* WP-109: UI-only piano-roll zoom mode, host-readable/writable so the
+     * DAW restores the vertical zoom with the session. */
+    case 8:
+        state.key          = "uiPitchZoom";
+        state.defaultValue = "0";
+        state.label        = "UI Pitch Zoom";
+        state.description  = "Piano-Roll vertical zoom (0 = Fit, 1..4 = 1..4 Oct, 5 = Full)";
+        state.hints        = kStateIsHostReadable;
+        break;
     default:
         break;
     }
@@ -402,6 +411,8 @@ String PitchLabDpfPlugin::getState(const char* key) const
         value = uiDeckTab_.load(std::memory_order_relaxed);
     else if (std::strcmp(key, "uiDeckCollapsed") == 0)
         value = uiDeckCollapsed_.load(std::memory_order_relaxed);
+    else if (std::strcmp(key, "uiPitchZoom") == 0)
+        value = uiPitchZoom_.load(std::memory_order_relaxed);
     else
         return String();
 
@@ -443,6 +454,10 @@ void PitchLabDpfPlugin::setState(const char* key, const char* value)
         uiDeckTab_.store(clampInt(parsed, 0, 6), std::memory_order_relaxed);
     else if (std::strcmp(key, "uiDeckCollapsed") == 0)
         uiDeckCollapsed_.store(clampInt(parsed, 0, 1), std::memory_order_relaxed);
+    /* WP-109: piano-roll zoom (0 = Fit, 1..4 = 1..4 Oct, 5 = Full). UI-only,
+     * no service wake-up, no DSP effect. */
+    else if (std::strcmp(key, "uiPitchZoom") == 0)
+        uiPitchZoom_.store(clampInt(parsed, 0, 5), std::memory_order_relaxed);
     /* schemaVersion is informational; unknown keys are ignored. */
 }
 
