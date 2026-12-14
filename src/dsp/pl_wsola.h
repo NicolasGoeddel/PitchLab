@@ -63,6 +63,18 @@ void  pl_wsola_voice_set_glide_ms(PL_WsolaVoice* v, float ms);
 void  pl_wsola_voice_reset_factor(PL_WsolaVoice* v, float factor);
 float pl_wsola_voice_smoothed_factor(const PL_WsolaVoice* v);
 
+/* WP-112: Returns 1 if voice `v` and unison leader `ref` have drifted out of
+ * WSOLA TSM phase (> 0.5 samples read-phase offset or different grain start)
+ * while sharing the same buffer geometry. Read-only, O(1), audio-thread safe. */
+int pl_wsola_voice_phase_differs(const PL_WsolaVoice* v,
+                                 const PL_WsolaVoice* ref);
+
+/* WP-112: Copies WSOLA TSM phase & AA state from unison leader `ref` into `v`
+ * (called at the end of a raised-cosine crossfade when output == leader ->
+ * 0-step, click-free re-lock). All buffers preallocated; zero allocs. */
+void pl_wsola_voice_copy_phase_from(PL_WsolaVoice* v,
+                                    const PL_WsolaVoice* ref);
+
 /* Blockverarbeitung (Audio-Thread, allokations-/lock-/logfrei). */
 void pl_wsola_voice_process(PL_WsolaVoice* v,
                             const float* const* in, float* const* out,

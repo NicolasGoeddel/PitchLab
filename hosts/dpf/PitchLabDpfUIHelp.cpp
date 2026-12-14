@@ -144,9 +144,11 @@ RichHelpText paramHelpText(int index)
                  "notes are stolen gracefully when the limit is reached." };
     case PL_PARAM_VOICE_MIX:
         return { "Chooses how the voices are summed in level.",
-                 "1/N stays level-neutral for chords, 1/sqrt(N) is louder, and "
-                 "Auto AGC follows the input loudness. It changes gain, not "
-                 "tuning." };
+                 "1/N is phase-coherent headroom: it stays level-neutral for "
+                 "coherent chords but gets quieter on decorrelated 16-voice "
+                 "engines. 1/sqrt(N) keeps constant power for decorrelated "
+                 "choruses and unison. Auto AGC matches the dry loudness "
+                 "automatically. It changes gain, not tuning." };
     case PL_PARAM_DRY_WET:
         return { "Blends the untouched input with the pitch-shifted signal.",
                  "At 100 % you hear only the shifted voices, at 0 % only the "

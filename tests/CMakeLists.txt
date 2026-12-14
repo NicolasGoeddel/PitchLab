@@ -1308,6 +1308,16 @@ pl_add_rt_guard(pl_lpc_speech_formant_test)
 add_test(NAME lpc_speech_formant COMMAND pl_lpc_speech_formant_test)
 
 # ---------------------------------------------------------------------------
+# WP-112: Multi-Voice Transient-Bypass Level Coupling & WSOLA Unison Phase
+# Resync (UB1..UB5). Reine synthetische Signale, Label core.
+# ---------------------------------------------------------------------------
+add_executable(pl_unison_bypass_phase_test unison_bypass_phase_test.c)
+target_link_libraries(pl_unison_bypass_phase_test PRIVATE pl_instance pl_dsp m)
+target_compile_options(pl_unison_bypass_phase_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_unison_bypass_phase_test)
+add_test(NAME unison_bypass_phase COMMAND pl_unison_bypass_phase_test)
+
+# ---------------------------------------------------------------------------
 # Paket M: MIDI-Expressivitaet (Velocity Depth, organisches Mod-Wheel-Vibrato,
 # Aftertouch Aus/Lautstaerke/Vibrato, unabhaengiges Pitch-Wheel in allen 4
 # Modi) & 16-Stimmen-Polyphonie (inkl. RT-Guard).

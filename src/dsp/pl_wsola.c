@@ -373,6 +373,58 @@ float pl_wsola_voice_smoothed_factor(const PL_WsolaVoice* v)
     return (v != NULL) ? (float)v->factorCur : 1.0f;
 }
 
+int pl_wsola_voice_phase_differs(const PL_WsolaVoice* v,
+                                 const PL_WsolaVoice* ref)
+{
+    double pV, pR;
+    if (v == NULL || ref == NULL || v == ref
+        || !v->prepared || !ref->prepared
+        || v->hopLen != ref->hopLen
+        || v->tsmRingLen != ref->tsmRingLen
+        || v->inWritePos != ref->inWritePos)
+        return 0;
+    pV = v->tsmReadPos - (double)v->tsmWritePos;
+    pR = ref->tsmReadPos - (double)ref->tsmWritePos;
+    if (fabs(pV - pR) > 0.5)
+        return 1;
+    if (v->prevGrainStart != ref->prevGrainStart)
+        return 1;
+    return 0;
+}
+
+void pl_wsola_voice_copy_phase_from(PL_WsolaVoice* v,
+                                    const PL_WsolaVoice* ref)
+{
+    int ch;
+    if (v == NULL || ref == NULL || v == ref
+        || !v->prepared || !ref->prepared
+        || v->nChannels != ref->nChannels
+        || v->tsmRingLen != ref->tsmRingLen
+        || v->hopLen != ref->hopLen)
+        return;
+    for (ch = 0; ch < v->nChannels && ch < 2; ++ch) {
+        if (v->tsmRing[ch] != NULL && ref->tsmRing[ch] != NULL)
+            memcpy(v->tsmRing[ch], ref->tsmRing[ch],
+                   (size_t)v->tsmRingLen * sizeof(float));
+        if (v->overlapTail[ch] != NULL && ref->overlapTail[ch] != NULL)
+            memcpy(v->overlapTail[ch], ref->overlapTail[ch],
+                   (size_t)v->hopLen * sizeof(float));
+    }
+    v->tsmWritePos    = ref->tsmWritePos;
+    v->tsmReadPos     = ref->tsmReadPos;
+    v->prevGrainStart = ref->prevGrainStart;
+    v->factorCur      = ref->factorCur;
+    v->aaLastFactor   = ref->aaLastFactor;
+    memcpy(v->aaB0, ref->aaB0, sizeof(v->aaB0));
+    memcpy(v->aaB1, ref->aaB1, sizeof(v->aaB1));
+    memcpy(v->aaB2, ref->aaB2, sizeof(v->aaB2));
+    memcpy(v->aaA1, ref->aaA1, sizeof(v->aaA1));
+    memcpy(v->aaA2, ref->aaA2, sizeof(v->aaA2));
+    memcpy(v->aaZ1, ref->aaZ1, sizeof(v->aaZ1));
+    memcpy(v->aaZ2, ref->aaZ2, sizeof(v->aaZ2));
+    v->fresh = ref->fresh;
+}
+
 static long long wsola_find_best_start(const PL_WsolaVoice* v, long long nom,
                                        int useRef)
 {

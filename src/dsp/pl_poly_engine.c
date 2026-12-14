@@ -94,6 +94,12 @@ static double poly_frame_rms(const float* x, int n)
  * verschwindet. Beide Quellen liegen mit derselben PSOLA-Latenz an. */
 #define PL_POLY_FORMANT_BLEND_MS ( 20.0 )
 
+/* WP-112: WSOLA-Unison-Phasen-Resync. 15 Frames * 128 / 48000 = 40 ms
+ * Beruhigungszeit, damit kurze Vibrato-/Drift-Nulldurchgaenge nie
+ * faelschlich ausloesen; Crossfade 512 Samples = 10.7 ms @ 48 kHz. */
+#define PL_POLY_WSOLA_RESYNC_MATCH_FRAMES ( 15 )
+#define PL_POLY_WSOLA_RESYNC_SAMPLES      ( 512 )
+
 /* Fix (WP-48/WP-72): Vorlauf des Forward-Filters vor dem Einblenden. Die Kette
  * (De-Emphasis + 75-Hz-Hochpass + Praediktor) hat beim Kaltstart eine
  * niederfrequente Einschwing-Transiente (Integrator-/Hochpass-Zustand bei 0).
@@ -139,6 +145,14 @@ struct PL_PolyEngine {
     float  tbRaw[PL_POLY_FRAME_SIZE];
     float  tbEnv[PL_POLY_FRAME_SIZE];
     int    tbActive;
+    /* WP-112: Multi-Voice-Pegelnachfuehrung fuer den Transienten-Bypass
+     * (bei gsum <= 1.01f exakt 1.0 -> 100 % bit-identisch fuer 1-Stimmen-Tests). */
+    float  tbDryRmsSq;
+    float  tbWetRmsSq;
+    float  tbGainCur;
+    float  tbRmsCoef;   /* tau = 60 ms (per-sample) */
+    float  tbGainCoef;  /* tau = 30 ms (per-sample) */
+    int    tbRmsPrimed;
 
     /* Paket G: schaltbare Echtzeit-Beatbox-/Gesangs-Trennung vor den Stimmen. */
     int             beatboxBypass;
@@ -184,6 +198,13 @@ struct PL_PolyEngine {
      * diesen Wert direkt, damit weder Glide noch Modulation nachglaettet oder
      * gesnappt werden. */
     float  frameFactor[PL_MAX_VOICES];
+    /* WP-112: WSOLA Unison Phase-Resync (nur aktiv wenn >=2 aktive Stimmen
+     * denselben Pitch-Faktor >= 40 ms teilen und auseinander gedriftet sind). */
+    int   wsolaMatchFrames[PL_MAX_VOICES];   /* consecutive frames matching leader factor */
+    int   wsolaResyncLeader[PL_MAX_VOICES];  /* leader voice index (-1 = idle) */
+    int   wsolaResyncPos[PL_MAX_VOICES];     /* sample progress [0..512] */
+    float wsolaLeaderBuf[PL_MAX_VOICES][PL_POLY_FRAME_SIZE];
+    int   wsolaLeaderValid[PL_MAX_VOICES];   /* 0 = none, 1 = LPC, 2 = direct */
 
     /* Parameter */
     PL_ATOMIC_INT   mixMode;
@@ -1085,10 +1106,23 @@ PL_PolyEngine* pl_poly_engine_create(void)
     PL_ATOMIC_STORE_RLX(&eng->aftertouchMode, PL_AFTERTOUCH_OFF);
     PL_ATOMIC_STORE_RLX(&eng->modWheelTarget, 0.0f);
     eng->modWheelCur = 0.0f;
+    eng->tbDryRmsSq = 0.0f;
+    eng->tbWetRmsSq = 0.0f;
+    eng->tbGainCur  = 1.0f;
+    eng->tbRmsCoef  = 0.0f;
+    eng->tbGainCoef = 0.0f;
+    eng->tbRmsPrimed = 0;
     {
         int v;
-        for (v = 0; v < PL_MAX_VOICES; ++v)
+        for (v = 0; v < PL_MAX_VOICES; ++v) {
             eng->frameFactor[v] = 1.0f;
+            eng->wsolaMatchFrames[v] = 0;
+            eng->wsolaResyncLeader[v] = -1;
+            eng->wsolaResyncPos[v] = 0;
+            eng->wsolaLeaderValid[v] = 0;
+            memset(eng->wsolaLeaderBuf[v], 0,
+                   sizeof(eng->wsolaLeaderBuf[v]));
+        }
     }
     reset_vibrato_lfo(eng);
     /* WP-46 Schritt 2: neutral = Gate weiterhin aus den Stimmen ableiten. */
@@ -1141,6 +1175,13 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     eng->agcFastCoef = (float)(1.0 - exp(-1.0 / (0.020 * eng->sampleRate)));
     eng->agcRmsCoef  = (float)(1.0 - exp(-1.0 / (0.080 * eng->sampleRate)));
     eng->agcCoef     = (float)(1.0 - exp(-1.0 / (0.150 * eng->sampleRate)));
+    /* WP-112: Transient-Bypass-Pegelnachfuehrung (60 ms RMS / 30 ms Gain). */
+    eng->tbRmsCoef  = (float)(1.0 - exp(-1.0 / (0.060 * eng->sampleRate)));
+    eng->tbGainCoef = (float)(1.0 - exp(-1.0 / (0.030 * eng->sampleRate)));
+    eng->tbDryRmsSq  = 0.0f;
+    eng->tbWetRmsSq  = 0.0f;
+    eng->tbGainCur   = 1.0f;
+    eng->tbRmsPrimed = 0;
 
     /* WP-96 Teil A: syncRing EINMAL vorallokieren (Allokation nur hier).
      * Laenge = naechste Zweierpotenz >= ceil(80 ms * sr) + Reserve. Damit ist
@@ -1330,14 +1371,25 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     memset(eng->tbRaw, 0, sizeof(eng->tbRaw));
     memset(eng->tbEnv, 0, sizeof(eng->tbEnv));
     eng->tbActive = 0;
+    eng->tbDryRmsSq = 0.0f;
+    eng->tbWetRmsSq = 0.0f;
+    eng->tbGainCur  = 1.0f;
+    eng->tbRmsPrimed = 0;
     eng->periodSnap = 0;
     /* Paket F.1a: Hardware-Mod-Wheel (CC1) ueber Audio-Resets/Transport-Neustarts
      * hinweg bewahren; modWheelCur springt ohne Verzoegerung auf das aktuelle Ziel. */
     eng->modWheelCur = PL_ATOMIC_LOAD_RLX(&eng->modWheelTarget);
     {
         int v;
-        for (v = 0; v < PL_MAX_VOICES; ++v)
+        for (v = 0; v < PL_MAX_VOICES; ++v) {
             eng->frameFactor[v] = 1.0f;
+            eng->wsolaMatchFrames[v] = 0;
+            eng->wsolaResyncLeader[v] = -1;
+            eng->wsolaResyncPos[v] = 0;
+            eng->wsolaLeaderValid[v] = 0;
+            memset(eng->wsolaLeaderBuf[v], 0,
+                   sizeof(eng->wsolaLeaderBuf[v]));
+        }
     }
     reset_vibrato_lfo(eng);
     /* PL_Mix: Ring/Gate/Limiter zuruecksetzen; die Wet-Glaettung springt dabei
@@ -2471,12 +2523,134 @@ static void motor_lpc_multires(void* h, float period, float frameF,
                               PL_POLY_FRAME_SIZE);
 }
 
+/* WP-112: WSOLA-Unison-Phasen-Resync. Helfer sind reichweiten-/allokationsfrei
+ * und laufen nur beim WSOLA-Motor mit >= 2 Stimmen auf demselben Faktor. */
+static int poly_wsola_resync_path_tag(const PL_PolyEngine* eng,
+                                      const PL_Voice* vo)
+{
+    const int preserve = SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(eng->formantMode);
+    const int remove = (eng->formantMode == SPARTA_PITCH_SHIFT_FORMANT_REMOVE);
+    if ((preserve || remove) && vo->lpc != NULL && vo->wsolaLpc != NULL)
+        return 1;
+    if (vo->wsola != NULL)
+        return 2;
+    return 0;
+}
+
+static void poly_wsola_resync_reset_voice(PL_PolyEngine* eng, int v)
+{
+    eng->wsolaMatchFrames[v] = 0;
+    eng->wsolaResyncLeader[v] = -1;
+    eng->wsolaResyncPos[v] = 0;
+}
+
+static void poly_wsola_resync_prepare(PL_PolyEngine* eng, int v,
+                                      int pathTag, PL_WsolaVoice* wv)
+{
+    const float fv = eng->frameFactor[v];
+    int u = -1;
+    int i;
+    PL_Voice* voU;
+    PL_WsolaVoice* wr;
+    if (wv == NULL)
+        return;
+    for (i = 0; i < v; ++i) {
+        if (!pl_voice_pool_voice_needs_process(eng->pool, i))
+            continue;
+        if (eng->wsolaLeaderValid[i] != pathTag)
+            continue;
+        if (fabsf(fv - eng->frameFactor[i]) < 1.0e-5f) {
+            u = i;
+            break;
+        }
+    }
+    if (u < 0) {
+        poly_wsola_resync_reset_voice(eng, v);
+        return;
+    }
+    if (eng->wsolaResyncLeader[v] != u) {
+        voU = pl_voice_pool_get_voice(eng->pool, u);
+        if (voU == NULL)
+            return;
+        wr = (pathTag == 1) ? voU->wsolaLpc : voU->wsola;
+        if (wr == NULL)
+            return;
+        /* Cancel any stale crossfade if the leader changed. */
+        eng->wsolaResyncPos[v] = 0;
+        if (pl_wsola_voice_phase_differs(wv, wr)) {
+            eng->wsolaMatchFrames[v]++;
+            if (eng->wsolaMatchFrames[v]
+                >= PL_POLY_WSOLA_RESYNC_MATCH_FRAMES) {
+                eng->wsolaResyncLeader[v] = u;
+                eng->wsolaResyncPos[v] = 0;
+            }
+        } else {
+            eng->wsolaMatchFrames[v] = 0;
+        }
+    }
+}
+
+static void poly_wsola_resync_save_apply(PL_PolyEngine* eng, int v,
+                                         float* buf, int pathTag)
+{
+    int u, j;
+    if (v < 0 || v >= PL_MAX_VOICES || buf == NULL)
+        return;
+    memcpy(eng->wsolaLeaderBuf[v], buf,
+           (size_t)PL_POLY_FRAME_SIZE * sizeof(float));
+    eng->wsolaLeaderValid[v] = pathTag;
+    u = eng->wsolaResyncLeader[v];
+    if (u < 0 || u >= v || u >= PL_MAX_VOICES)
+        return;
+    for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {
+        const int rp = eng->wsolaResyncPos[v];
+        const float ph = (rp < PL_POLY_WSOLA_RESYNC_SAMPLES)
+            ? ((float)rp / (float)PL_POLY_WSOLA_RESYNC_SAMPLES) : 1.0f;
+        const float w = 0.5f - 0.5f
+            * cosf(3.14159265358979323846f * ph);
+        buf[j] = (1.0f - w) * buf[j] + w * eng->wsolaLeaderBuf[u][j];
+        if (eng->wsolaResyncPos[v] < PL_POLY_WSOLA_RESYNC_SAMPLES)
+            eng->wsolaResyncPos[v]++;
+    }
+    if (eng->wsolaResyncPos[v] >= PL_POLY_WSOLA_RESYNC_SAMPLES) {
+        PL_Voice* voV = pl_voice_pool_get_voice(eng->pool, v);
+        PL_Voice* voU = pl_voice_pool_get_voice(eng->pool, u);
+        PL_WsolaVoice* wv = NULL;
+        PL_WsolaVoice* wr = NULL;
+        if (voV != NULL)
+            wv = (pathTag == 1) ? voV->wsolaLpc : voV->wsola;
+        if (voU != NULL)
+            wr = (pathTag == 1) ? voU->wsolaLpc : voU->wsola;
+        if (wv != NULL && wr != NULL)
+            pl_wsola_voice_copy_phase_from(wv, wr);
+        eng->wsolaResyncLeader[v] = -1;
+        eng->wsolaResyncPos[v] = 0;
+        eng->wsolaMatchFrames[v] = 0;
+    }
+}
+
+/* Nach dem WSOLA-Frame: erst vergleichen/zaehlen (beide Stimmen haben den
+ * aktuellen Frame jetzt verarbeitet), dann Leaderpuffer sichern und ggf.
+ * ueberblenden. */
+static void poly_wsola_resync_after_output(PL_PolyEngine* eng, int v,
+                                           PL_Voice* vo, int pathTag,
+                                           float* buf)
+{
+    PL_WsolaVoice* wv = (pathTag == 1) ? vo->wsolaLpc : vo->wsola;
+    poly_wsola_resync_prepare(eng, v, pathTag, wv);
+    poly_wsola_resync_save_apply(eng, v, buf, pathTag);
+}
+
 static void poly_process_voice_lpc_motor(PL_PolyEngine* eng, PL_Voice* vo,
                                          const PL_PolyMotorOps* ops,
                                          const float* vIn, float frameF,
                                          float period, int voiceIdx,
                                          int nActiveVoices)
 {
+    int wsolaTag = 0;
+    if (eng->motor == PL_VOICE_MOTOR_WSOLA
+        && voiceIdx >= 0 && voiceIdx < PL_MAX_VOICES)
+        wsolaTag = poly_wsola_resync_path_tag(eng, vo);
     if (vo->lpc != NULL && ops->lpcHandle != NULL) {
         const float* lpcIn[1];
         float* resid[1];
@@ -2540,6 +2714,9 @@ static void poly_process_voice_lpc_motor(PL_PolyEngine* eng, PL_Voice* vo,
             vo->directHasRun = 1;
             ops->processDirect(ops->directHandle, period, frameF, vIn,
                                eng->voiceFrame[0]);
+            if (wsolaTag == 2)
+                poly_wsola_resync_after_output(eng, voiceIdx, vo, 2,
+                                               eng->voiceFrame[0]);
         }
         vo->directWasRun = directRun;
 
@@ -2601,6 +2778,9 @@ static void poly_process_voice_lpc_motor(PL_PolyEngine* eng, PL_Voice* vo,
             vo->lpcHasRun = 1;
             ops->processLpc(ops->lpcHandle, period, frameF,
                             vo->lpcResid[0], vIn, vo->lpcOut[0]);
+            if (wsolaTag == 1)
+                poly_wsola_resync_after_output(eng, voiceIdx, vo, 1,
+                                               vo->lpcOut[0]);
             if (anyLess || vo->formantWarm > 0 || warmDone) {
                 /* WP-110: Voice Character wirkt in Formant Preserve und Flat
                  * (Remove) auf dem gepitchten Residuum, VOR der
@@ -2732,6 +2912,9 @@ static void poly_process_voice_lpc_motor(PL_PolyEngine* eng, PL_Voice* vo,
     vo->directWasRun = 1;
     ops->processDirect(ops->directHandle, period, frameF, vIn,
                        eng->voiceFrame[0]);
+    if (wsolaTag == 2)
+        poly_wsola_resync_after_output(eng, voiceIdx, vo, 2,
+                                       eng->voiceFrame[0]);
 }
 
 /* --- Stage-1-Helfer: Blockvorbereitung, Zaehler, Humanize, Tracking ----- */
@@ -2987,6 +3170,28 @@ static void poly_track_voice_factors(PL_PolyEngine* eng, int nV)
 
 /* --- Stage-1-Helfer: Sample-AGC/Swell und Frame-Verarbeitung ------------- */
 
+/* WP-112: Prueft, ob alle aktiven Stimmen aktuell denselben Pitch-Faktor
+ * teilen (Unison). Fuer den Kaltstart-Zweig der Transienten-Pegelnachfuehrung:
+ * nur dort ist die 1/sqrt(N)-Annahme gerechtfertigt; Akkorde mit bewusst
+ * verschiedenen Faktoren behalten im Transienten-only-Kaltstart Unity. */
+static int poly_active_factors_uniform(const PL_PolyEngine* eng)
+{
+    float f0 = 0.0f;
+    int seen = 0;
+    int v;
+    for (v = 0; v < PL_MAX_VOICES; ++v) {
+        if (!pl_voice_pool_voice_needs_process(eng->pool, v))
+            continue;
+        if (!seen) {
+            f0 = eng->frameFactor[v];
+            seen = 1;
+        } else if (fabsf(eng->frameFactor[v] - f0) >= 1.0e-5f) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static void poly_mix_sample_agc_swell(PL_PolyEngine* eng, int nCh, float* wet,
                                       const float* raw, unsigned inValid,
                                       int gateWish, float* wetSq,
@@ -2996,6 +3201,7 @@ static void poly_mix_sample_agc_swell(PL_PolyEngine* eng, int nCh, float* wet,
 {
     int ch;
     float wetSqLocal = 0.0f;
+    float tbScale = 1.0f;
     (void)ch;
         const float dryMono = (inValid & 1u) ? raw[0] : 0.0f;
         const int activeVoices = pl_voice_pool_active_count(eng->pool);
@@ -3074,6 +3280,56 @@ static void poly_mix_sample_agc_swell(PL_PolyEngine* eng, int nCh, float* wet,
         for (ch = 0; ch < nCh; ch++)
             wet[ch] *= norm;
 
+        /* WP-112: Multi-Voice-Pegelnachfuehrung fuer den Transienten-Bypass.
+         * Bei 1 Stimme (gsum <= 1.01) exakt 1.0 und Zustand neutral: der
+         * Ausgang bleibt 100 % bit-identisch. Bei mehreren Stimmen folgt der
+         * Bypass dem stimmhaften Wet/Dry-RMS-Verhaeltnis nach der
+         * Normierung, damit Zischlaute bei dekorrelierten Stimmen nicht um
+         * +6..+16 dB herausspringen. */
+        if (gsum <= 1.01f) {
+            eng->tbGainCur  = 1.0f;
+            eng->tbRmsPrimed = 0;
+            tbScale = 1.0f;
+        } else if (!bbActive && eng->motor != PL_VOICE_MOTOR_VOCODER) {
+            const float dryD = (eng->mix != NULL)
+                ? pl_mix_last_dry(eng->mix) : dryMono;
+            const float drySq = dryD * dryD;
+            const float postWetSq = wetSqLocal * norm * norm;
+
+            if (tbE <= 0.05f && drySq > 9.0e-6f && postWetSq > 1.0e-8f
+                && eng->swellPos >= 0.95) {
+                if (!eng->tbRmsPrimed) {
+                    eng->tbDryRmsSq  = drySq;
+                    eng->tbWetRmsSq  = postWetSq;
+                    eng->tbRmsPrimed = 1;
+                } else {
+                    eng->tbDryRmsSq += eng->tbRmsCoef
+                                     * (drySq - eng->tbDryRmsSq);
+                    eng->tbWetRmsSq += eng->tbRmsCoef
+                                     * (postWetSq - eng->tbWetRmsSq);
+                }
+            }
+            if (eng->tbRmsPrimed) {
+                float tgt = sqrtf(eng->tbWetRmsSq
+                                  / (eng->tbDryRmsSq + 1.0e-12f));
+                if (!isfinite(tgt)) tgt = 1.0f;
+                if (tgt < 0.125f) tgt = 0.125f; /* -18 dB floor */
+                if (tgt > 1.25f)  tgt = 1.25f;  /* +2 dB cap */
+                eng->tbGainCur += eng->tbGainCoef * (tgt - eng->tbGainCur);
+                if (!isfinite(eng->tbGainCur)) eng->tbGainCur = 1.0f;
+                tbScale = eng->tbGainCur;
+            } else {
+                const int mm = PL_ATOMIC_LOAD_RLX(&eng->mixMode);
+                tbScale = (mm == PL_MIX_SUM_1_OVER_N)
+                    ? (1.0f / sqrtf(gsum)) : 1.0f;
+                if (tbE > 0.0f && mm == PL_MIX_SUM_1_OVER_N
+                    && !poly_active_factors_uniform(eng))
+                    tbScale = 1.0f;
+                if (tbScale < 0.125f) tbScale = 0.125f;
+                eng->tbGainCur = tbScale;
+            }
+        }
+
         /* Paket G / Paket S.3: Bei Beatbox-Bypass perkussiven Anteil
          * latenzausgerichtet mit +0 dB Unity nach dem Stimmen-Mix
          * beimischen; sonst ggf. klassischen Transienten-Bypass. */
@@ -3081,8 +3337,9 @@ static void poly_mix_sample_agc_swell(PL_PolyEngine* eng, int nCh, float* wet,
             for (ch = 0; ch < nCh; ch++)
                 wet[ch] += bbP;
         } else if (tbE > 0.0f && activeVoices > 0) {
+            const float tbScaled = tbR * tbScale;
             for (ch = 0; ch < nCh; ch++)
-                wet[ch] = (1.0f - tbE) * wet[ch] + tbE * tbR;
+                wet[ch] = (1.0f - tbE) * wet[ch] + tbE * tbScaled;
         }
 
         /* WP-96 Teil B: optionaler, rein wet-seitiger Attack-Swell.
@@ -3311,6 +3568,9 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
             if (nActiveVoices < 1)
                 nActiveVoices = 1;
         }
+        /* WP-112: pro Frame die gueltigen Post-WSOLA-Leaderpuffer leeren. */
+        for (v = 0; v < PL_MAX_VOICES; ++v)
+            eng->wsolaLeaderValid[v] = 0;
         for (v = 0; v < nV; v++) {
             PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
             const float frameF = eng->frameFactor[v];

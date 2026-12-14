@@ -310,12 +310,22 @@ void PitchLabDpfUI::drawDeckHumanize(ImVec2 pos, ImVec2 size)
                 static_cast<int>(values[PL_PARAM_FORMANT_MODE] + 0.5f);
             const int motor =
                 static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
+            const int pitchSource =
+                static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
+            const bool scoopHint = pitchSource == PL_SRC_FIXED_STACK
+                && humOn && values[PL_PARAM_HUMANIZE_SCOOP] > 0.5f
+                && values[PL_PARAM_HUMANIZE_RETRIGGER_MS] < 0.5f;
             if (spreadOn && fMode != 1)
                 ImGui::TextColored(toVec4(t.amber),
                     "Formant Spread requires Formant Mode: Preserve");
             else if (charOn && (fMode == 0 || motor == 0))
                 ImGui::TextColored(toVec4(t.amber),
                     "Voice Character requires Formant Preserve/Flat (LPC)");
+            else if (scoopHint)
+                ImGui::TextColored(toVec4(t.amber),
+                    "Tip: Fixed Stack voices run continuously — raise "
+                    "Attack Retrigger (> 0 ms) so Onset Scoop re-fires on "
+                    "new syllables.");
         }
         ImGui::PopTextWrapPos();
     }
