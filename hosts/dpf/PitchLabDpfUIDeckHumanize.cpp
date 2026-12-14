@@ -43,11 +43,11 @@ void PitchLabDpfUI::drawDeckHumanize(ImVec2 pos, ImVec2 size)
     const ImVec2 p2(pos.x + w1 + gap, pos.y);
 
     const bool compactCard = (size.y < 190.0f);
-    static const float kPresets[4][7] = {
-        {  0.0f, 12.0f, 10.0f, 35.0f, 30.0f,  0.0f,  0.0f }, /* Off          */
-        { 40.0f,  8.0f,  6.0f, 20.0f, 20.0f,  2.0f, 50.0f }, /* Tight Studio */
-        { 65.0f, 15.0f, 11.0f, 40.0f, 35.0f,  3.5f, 50.0f }, /* Warm Choir   */
-        { 90.0f, 24.0f, 18.0f, 65.0f, 55.0f,  5.5f, 40.0f }  /* Gospel Loose */
+    static const float kPresets[4][8] = {
+        {  0.0f, 12.0f, 10.0f, 35.0f, 30.0f,  0.0f,  0.0f,  0.0f }, /* Off          */
+        { 40.0f,  8.0f,  6.0f, 20.0f, 20.0f,  2.0f, 50.0f, 25.0f }, /* Tight Studio */
+        { 65.0f, 15.0f, 11.0f, 40.0f, 35.0f,  3.5f, 50.0f, 55.0f }, /* Warm Choir   */
+        { 90.0f, 24.0f, 18.0f, 65.0f, 55.0f,  5.5f, 40.0f, 80.0f }  /* Gospel Loose */
     };
     static const char* const kPresetNames[4] = {
         "Off", "Tight Studio", "Warm Choir", "Gospel Loose"
@@ -83,6 +83,8 @@ void PitchLabDpfUI::drawDeckHumanize(ImVec2 pos, ImVec2 size)
                                   kPresets[i][5]);
                     setParamValue(PL_PARAM_HUMANIZE_RETRIGGER_MS,
                                   kPresets[i][6]);
+                    setParamValue(PL_PARAM_VOICE_CHARACTER,
+                                  kPresets[i][7]);
                 }
                 ImGui::PopID();
             }
@@ -271,14 +273,14 @@ void PitchLabDpfUI::drawDeckHumanize(ImVec2 pos, ImVec2 size)
     endCard();
 
     if (beginCard("##humB", p2, ImVec2(w2, size.y),
-                  "VOCAL CHARACTER", t.amber, nullptr, t.amber))
+                  "VOCAL CHARACTER", t.amber, "0 ms latency", t.textMuted))
     {
         const float cw = cardContentWidth();
-        /* WP-99c: sechs Slider muessen auch im kompakten 760x640-Deck
+        /* WP-110b: sieben Slider muessen auch im kompakten 760x640-Deck
          * ohne Clipping und ohne Scrollbar passen -> etwas engerer
          * Zeilenabstand. Nur bei wirklich kurzem Deck (760x640), nicht
          * beim normalen 1140x800-Deck. */
-        rowPitchOverride_ = (size.y < 240.0f) ? 22.0f : 25.0f;
+        rowPitchOverride_ = (size.y < 240.0f) ? 20.0f : 23.0f;
         drawLabeledSlider("Timing Spread", PL_PARAM_HUMANIZE_TIMING_MS,
                           t.amber, cw, "%.1f ms");
         drawLabeledSlider("Pitch Drift", PL_PARAM_HUMANIZE_DETUNE_CENTS,
@@ -290,6 +292,8 @@ void PitchLabDpfUI::drawDeckHumanize(ImVec2 pos, ImVec2 size)
         drawLabeledSlider("Formant Spread",
                           PL_PARAM_HUMANIZE_FORMANT_SPREAD,
                           t.amber, cw, "%.1f %%");
+        drawLabeledSlider("Voice Character", PL_PARAM_VOICE_CHARACTER,
+                          t.amber, cw, "%.0f %%");
         drawLabeledSlider("Attack Retrigger",
                           PL_PARAM_HUMANIZE_RETRIGGER_MS,
                           t.amber, cw, "%.0f ms");
@@ -297,17 +301,21 @@ void PitchLabDpfUI::drawDeckHumanize(ImVec2 pos, ImVec2 size)
         ImGui::Spacing();
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cw);
         {
-            const bool formantOn =
-                values[PL_PARAM_HUMANIZE_AMOUNT] > 0.5f
-                && values[PL_PARAM_HUMANIZE_FORMANT_SPREAD] > 0.05f;
+            const bool humOn = values[PL_PARAM_HUMANIZE_AMOUNT] > 0.5f;
+            const bool spreadOn =
+                humOn && values[PL_PARAM_HUMANIZE_FORMANT_SPREAD] > 0.05f;
+            const bool charOn =
+                humOn && values[PL_PARAM_VOICE_CHARACTER] > 0.5f;
             const int fMode =
                 static_cast<int>(values[PL_PARAM_FORMANT_MODE] + 0.5f);
-            if (formantOn && fMode != 1)
+            const int motor =
+                static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
+            if (spreadOn && fMode != 1)
                 ImGui::TextColored(toVec4(t.amber),
                     "Formant Spread requires Formant Mode: Preserve");
-            else
-                ImGui::TextColored(toVec4(t.textMuted),
-                    "0 ms latency \xc2\xb7 1/f drift, scoop & formant spread");
+            else if (charOn && (fMode == 0 || motor == 0))
+                ImGui::TextColored(toVec4(t.amber),
+                    "Voice Character requires Formant Preserve/Flat (LPC)");
         }
         ImGui::PopTextWrapPos();
     }

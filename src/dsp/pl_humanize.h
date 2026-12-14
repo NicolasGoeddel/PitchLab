@@ -38,7 +38,19 @@ typedef struct {
      * Bypass); 5..200 ms verlangen eine mindestens so lange stimmlose Pause,
      * bevor der naechste stimmhafte Einsatz erneut ausloest. */
     float retriggerMs;      /* 0..200 ms (0 = Off)                         */
+    /* WP-110b: Voice Character (0..100 %) im Humanizer. Wird mit `amount`
+     * verkoppelt (effChar = amount * voiceCharacterPct/100) und liefert die
+     * per-Stimme-deterministischen Residual-Koordinaten fuer pl_voice_char. */
+    float voiceCharacterPct;
 } PL_HumanizeParams;
+
+/* WP-110b: Geglaettete Pro-Stimme-Charakterwerte fuer den Residual-Shaper.
+ * Alle drei Werte sind bereits mit effChar skaliert und exakt 0 bei Bypass. */
+typedef struct {
+    float tiltNorm;   /* [-1, +1] * effChar (0.0 at bypass) */
+    float breathAmt;  /* [ 0, +1] * effChar (0.0 at bypass) */
+    float gritAmt;    /* [ 0, +1] * effChar (0.0 at bypass) */
+} PL_HumanizeChar;
 
 typedef struct PL_HumanizeVoice PL_HumanizeVoice;
 typedef struct PL_Humanize PL_Humanize;
@@ -71,6 +83,15 @@ float pl_humanize_voice_gain(const PL_Humanize* h, int voice);
 /* WP-98: Multiplikativer Formant-Faktor je Stimme (1.0 bei Bypass oder
  * Spread = 0). Alle Stimmen 0..15 werden gleich behandelt (kein Anker). */
 float pl_humanize_voice_formant_scale(const PL_Humanize* h, int voice);
+
+/* WP-110b: Geglaettete Pro-Stimme-Charakterwerte (exakt 0 bei Bypass
+ * oder voiceCharacterPct <= 0). Audio-Thread, allokationsfrei. */
+void pl_humanize_voice_char(const PL_Humanize* h, int voice,
+                            PL_HumanizeChar* out);
+
+/* WP-110b: Deterministische 16-Slot-Basis-Tilt-Norm [-1..+1] (Mittelwert 0
+ * fuer N = 2, 4, 8, 16) fuer die UI-Analyzer-Vorschau (0 % Audio-CPU). */
+float pl_humanize_char_base_tilt_norm(int slot);
 
 /* Mikro-Timing auf ein Sample anwenden (Audio-Thread, allokationsfrei).
  * Bei Bypass wird raw unveraendert zurueckgegeben. */

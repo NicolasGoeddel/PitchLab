@@ -34,6 +34,7 @@ static PL_HumanizeParams params(float amount, float timingMs, float detune,
     p.dynamics = dynamics;
     p.formantSpreadPct = formantSpreadPct;
     p.retriggerMs = 0.0f;
+    p.voiceCharacterPct = 0.0f;
     return p;
 }
 

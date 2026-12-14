@@ -1058,6 +1058,7 @@ static void fs7_humanize(PL_PolyEngine* e, float retriggerMs)
     hp.dynamics         = 0.0f;
     hp.formantSpreadPct = 0.0f;
     hp.retriggerMs      = retriggerMs;
+    hp.voiceCharacterPct = 0.0f;
     pl_poly_engine_set_humanize(e, &hp);
 }
 

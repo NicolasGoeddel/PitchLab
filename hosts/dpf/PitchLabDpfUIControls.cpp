@@ -112,6 +112,10 @@ bool PitchLabDpfUI::paramEnabled(int index) const
         return fMode == 1; /* Only when Formant = Preserve */
     case PL_PARAM_FORMANT_MIX:
         return fMode != 0;
+    case PL_PARAM_VOICE_CHARACTER:
+        /* WP-110: active in Formant Preserve and Flat (Remove) on all four
+         * LPC motors; disabled with Formant = Off or Phase Vocoder. */
+        return fMode != 0 && motor != 0;
     case PL_PARAM_LPC_ORDER:
     {
         const int fModel = static_cast<int>(values[PL_PARAM_FORMANT_MODEL] + 0.5f);
@@ -209,6 +213,13 @@ void PitchLabDpfUI::paramValueText(int index, char* out, std::size_t n) const
         else
             std::snprintf(out, n, "%.0f ms", values[index]);
     }
+    else if (index == PL_PARAM_VOICE_CHARACTER)
+    {
+        if (values[index] < 0.5f)
+            std::snprintf(out, n, "Off");
+        else
+            std::snprintf(out, n, "%.0f %%", values[index]);
+    }
     else if (d->unit != nullptr && d->unit[0] != '\0')
         std::snprintf(out, n, "%.2f %s", values[index], d->unit);
     else
@@ -234,6 +245,8 @@ const char* PitchLabDpfUI::paramContextHint(int index) const
     case PL_PARAM_FORMANT_MIX:
     case PL_PARAM_LPC_ORDER:
         return "Only when Formant != Off";
+    case PL_PARAM_VOICE_CHARACTER:
+        return "Only when Formant != Off (non-vocoder)";
     case PL_PARAM_PITCH_REFERENCE:
         return "Only in MIDI Mono / MIDI Poly";
     case PL_PARAM_FIXED_REFERENCE_NOTE:
@@ -468,6 +481,13 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
             std::snprintf(shown, sizeof(shown), "Off");
         else if (index == PL_PARAM_HUMANIZE_RETRIGGER_MS)
             std::snprintf(shown, sizeof(shown), "%.0f ms", v);
+        else if (index == PL_PARAM_VOICE_CHARACTER)
+        {
+            if (v < 0.5f)
+                std::snprintf(shown, sizeof(shown), "Off");
+            else
+                std::snprintf(shown, sizeof(shown), "%.0f %%", v);
+        }
         else if (fmt != nullptr)
             std::snprintf(shown, sizeof(shown), fmt, v);
         else if (d->unit != nullptr && d->unit[0] != '\0')

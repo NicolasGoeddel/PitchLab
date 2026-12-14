@@ -191,6 +191,7 @@ add_library(pl_dsp STATIC
     src/dsp/pl_transient_bypass.c
     src/dsp/pl_beatbox_sep.c
     src/dsp/pl_lpc.c
+    src/dsp/pl_voice_char.c
     src/dsp/pl_poly_engine.c
     src/dsp/pl_poly_swap.c
     src/dsp/pl_humanize.c

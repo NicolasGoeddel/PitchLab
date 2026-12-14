@@ -415,6 +415,21 @@ float meanAbsDiff(const float* a, const float* b, float loHz, float hiHz)
     return (n > 0) ? static_cast<float>(sum / static_cast<double>(n)) : 0.0f;
 }
 
+/* Mean curve level in a frequency band (dB). */
+float bandMean(const float* db, float loHz, float hiHz)
+{
+    const int b0 = binForHz(loHz);
+    const int b1 = binForHz(hiHz);
+    double sum = 0.0;
+    int n = 0;
+    for (int b = std::max(0, b0); b <= b1 && b < 1025; ++b)
+    {
+        sum += static_cast<double>(db[b]);
+        ++n;
+    }
+    return (n > 0) ? static_cast<float>(sum / static_cast<double>(n)) : 0.0f;
+}
+
 /* Push audio and render the stage until the 100 ms smoothers have settled. */
 void settleFrames(pldpf::DpfVizStage& stage, InstanceRig& rig,
                   VowelSynth& synth, int frames, float f0, float formantHz,
@@ -1081,6 +1096,90 @@ void testV5FormantDepthShiftAndCorridor()
 }
 
 /* ------------------------------------------------------------------ */
+/* V7 - Voice Character tilt in the Flat target (WP-110)             */
+/* ------------------------------------------------------------------ */
+void testV7VoiceCharacterTiltFlat()
+{
+    std::printf("V7 - Voice Character Tilt im Flat-Target (WSOLA)\n");
+
+    auto renderTarget = [](float semis, float vcPct, float humPct,
+                           float* outTarget) -> bool
+    {
+        InstanceRig rig;
+        rig.setParam(PL_PARAM_PITCH_SOURCE, 0.0f);   /* FREE */
+        rig.setParam(PL_PARAM_ENGINE_MOTOR, 3.0f);   /* WSOLA */
+        rig.setParam(PL_PARAM_PITCH_SEMITONES, semis);
+        rig.setParam(PL_PARAM_FORMANT_MODE, 2.0f);   /* Flat */
+        rig.setParam(PL_PARAM_FORMANT_MIX, 100.0f);
+        rig.setParam(PL_PARAM_FORMANT_SHIFT, 100.0f);
+        rig.setParam(PL_PARAM_DRY_WET, 100.0f);
+        rig.setParam(PL_PARAM_HUMANIZE_AMOUNT, humPct);
+        rig.setParam(PL_PARAM_VOICE_CHARACTER, vcPct);
+        rig.forceReady();
+
+        VowelSynth synth;
+        pushBlocks(rig, synth, 40, 220.0f, 800.0f, 150.0f, 0.0f, 0.18f,
+                   nullptr, 0);
+        pldpf::DpfVizStage stage;
+        stage.setTab(pldpf::DpfVizStage::TabSpectrum);
+        settleFrames(stage, rig, synth, 30, 220.0f, 800.0f, 150.0f, 0.0f,
+                     0.18f);
+        if (!stage.testTargetEnvelopeVisible())
+            return false;
+        std::memcpy(outTarget, stage.testEnvTargetSm(),
+                    sizeof(float) * 1025u);
+        return true;
+    };
+
+    float tH0[1025] = {};
+    float tH100[1025] = {};
+    float tL0[1025] = {};
+    float tL100[1025] = {};
+    float tHumOff[1025] = {};
+    const bool visH0 = renderTarget(12.0f, 0.0f, 100.0f, tH0);
+    const bool visH100 = renderTarget(12.0f, 100.0f, 100.0f, tH100);
+    const bool visL0 = renderTarget(-12.0f, 0.0f, 100.0f, tL0);
+    const bool visL100 = renderTarget(-12.0f, 100.0f, 100.0f, tL100);
+    /* WP-110b: Humanize Amount = 0 % koppelt Voice Character ab. */
+    const bool visHumOff = renderTarget(12.0f, 100.0f, 0.0f, tHumOff);
+    check(visH0 && visH100 && visL0 && visL100 && visHumOff,
+          "V7 Target in Flat sichtbar (0 % und 100 %)");
+
+    float dH[1025] = {};
+    float dL[1025] = {};
+    for (int b = 0; b < 1025; ++b)
+    {
+        dH[b] = tH100[b] - tH0[b];
+        dL[b] = tL100[b] - tL0[b];
+    }
+    const float flatStd = bandStd(tH0, 150.0f, 4500.0f);
+    const float downDelta = bandMean(dH, 2500.0f, 5000.0f)
+                          - bandMean(dH, 150.0f, 400.0f);
+    const float upDelta = bandMean(dL, 2500.0f, 5000.0f)
+                        - bandMean(dL, 150.0f, 400.0f);
+    std::printf("  (V7 Flat 0%% std = %.2f dB | +12st tilt = %+.2f dB | "
+                "-12st tilt = %+.2f dB)\n",
+                static_cast<double>(flatStd),
+                static_cast<double>(downDelta),
+                static_cast<double>(upDelta));
+    float humOffMaxDiff = 0.0f;
+    for (int b = 0; b < 1025; ++b)
+        humOffMaxDiff = std::max(humOffMaxDiff,
+                                 std::fabs(tHumOff[b] - tH0[b]));
+    const float humOffStd = bandStd(tHumOff, 150.0f, 4500.0f);
+    std::printf("  (V7 Humanize=0/VC=100: std = %.2f dB, maxDiff = %.3f dB)\n",
+                static_cast<double>(humOffStd),
+                static_cast<double>(humOffMaxDiff));
+    check(flatStd < 2.0f, "V7 Flat 0 % Target ist flach");
+    check(downDelta < -2.0f,
+          "V7 hoher Ziel-F0: Target tiltet sichtbar nach unten");
+    check(upDelta > 1.0f,
+          "V7 tiefer Ziel-F0: Target tiltet sichtbar nach oben");
+    check(humOffStd < 2.0f && humOffMaxDiff < 0.05f,
+          "V7 Humanize=0 %: Voice Character hat keinen Tilt");
+}
+
+/* ------------------------------------------------------------------ */
 /* V6 - Piano-Roll vertical zoom & Auto-Fit (WP-109)                 */
 /* ------------------------------------------------------------------ */
 void testV6aPitchFitTarget()
@@ -1402,6 +1501,7 @@ int main()
     testV3bVocoderHighPitchCepstrum();
     testV4PitchBounds();
     testV5FormantDepthShiftAndCorridor();
+    testV7VoiceCharacterTiltFlat();
     testV6aPitchFitTarget();
     testV6bPitchFitDamping();
     testV6cPitchRollZoomHeadless();

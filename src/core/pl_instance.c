@@ -593,6 +593,8 @@ static void apply_humanize_from_params(PL_Instance* s)
                                     0.0f, 50.0f);
     hp.retriggerMs = pl_clampf(pget(s, PL_PARAM_HUMANIZE_RETRIGGER_MS),
                                0.0f, 200.0f);
+    hp.voiceCharacterPct = pl_clampf(pget(s, PL_PARAM_VOICE_CHARACTER),
+                                     0.0f, 100.0f);
     pl_poly_swap_set_humanize(s->polySwap, &hp);
 }
 
@@ -896,6 +898,9 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     case PL_PARAM_HUMANIZE_DYNAMICS:
     case PL_PARAM_HUMANIZE_FORMANT_SPREAD:
     case PL_PARAM_HUMANIZE_RETRIGGER_MS:
+    /* WP-110b: Voice Character laeuft jetzt ueber denselben Humanizer-Pfad
+     * (Humanize Amount * Voice Character), wie Formant Spread. */
+    case PL_PARAM_VOICE_CHARACTER:
         apply_humanize_from_params(s);
         break;
 
@@ -1475,6 +1480,8 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     apply_parameter_from_params(s, PL_PARAM_HUMANIZE_DYNAMICS,      PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_HUMANIZE_FORMANT_SPREAD,PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_HUMANIZE_RETRIGGER_MS,  PL_MODE_RESYNC);
+    /* WP-110b: Voice Character vor dem ersten Build spiegeln. */
+    apply_parameter_from_params(s, PL_PARAM_VOICE_CHARACTER,        PL_MODE_RESYNC);
 
     /* WP-33: Kanalzahl des Aufbaus als Anforderung hinterlegen und ALLE
      * Wuensche auf dem Control-Thread anwenden - so landet die Kanalzahl im

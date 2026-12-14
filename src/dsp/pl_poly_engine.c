@@ -19,6 +19,7 @@
 #include "pl_transient_bypass.h" /* Paket D: Unvoiced-/Transienten-Bypass */
 #include "pl_beatbox_sep.h"      /* Paket G: Echtzeit-Beatbox-/Gesangs-Trennung */
 #include "pl_lpc.h"      /* WP-61: Anregung/Klangkoerper (Formant-Erhalt) */
+#include "pl_voice_char.h" /* WP-110: Residual-Timbre-Shaping */
 
 #include <stdlib.h>
 #include <string.h>
@@ -198,6 +199,9 @@ struct PL_PolyEngine {
     PL_ATOMIC_FLOAT humDynamics;
     PL_ATOMIC_FLOAT humFormantSpreadPct;
     PL_ATOMIC_FLOAT humRetriggerMs;
+    /* WP-110b: Voice Character laeuft ueber den Humanizer-Spiegel
+     * (effChar = Humanize Amount * Voice Character). */
+    PL_ATOMIC_FLOAT humVoiceCharPct;
     /* WP-99c: nur Audio-Thread; misst die stimmlose Pause fuer den
      * universellen Attack-Retrigger (0 ms = Off). */
     float humUnvoicedMs;
@@ -246,6 +250,12 @@ struct PL_PolyEngine {
     double formantShift;       /* WP-62: 1.0=Erhalt, 0.0=wandert mit */
     double formantMix;         /* WP-70a: Praegestaerke 0..1          */
     int    lpcOrder;           /* WP-62-Rest: LPC-Ordnung 4..64       */
+    /* WP-110b: Voice Character. Der Live-Parameter laeuft ueber
+     * humVoiceCharPct; je Stimme ein eigener Residual-Shaper.
+     * voiceCharWasActive dient dem sauberen Reset beim Rueckwechsel auf
+     * 0 % (bit-identischer Bypass). */
+    PL_VoiceChar voiceChar[PL_MAX_VOICES];
+    int          voiceCharWasActive[PL_MAX_VOICES];
     PL_ATOMIC_FLOAT pitchOffsetSemis; /* globaler Halbton-Offset (alle Noten) */
     /* Paket M: MIDI-Expressivitaet */
     PL_ATOMIC_FLOAT velocityDepth;    /* 0..1 */
@@ -1025,6 +1035,7 @@ PL_PolyEngine* pl_poly_engine_create(void)
     PL_ATOMIC_STORE_RLX(&eng->humDynamics, 0.30f);
     PL_ATOMIC_STORE_RLX(&eng->humFormantSpreadPct, 0.0f);
     PL_ATOMIC_STORE_RLX(&eng->humRetriggerMs, 0.0f);
+    PL_ATOMIC_STORE_RLX(&eng->humVoiceCharPct, 0.0f);
     eng->humUnvoicedMs = 0.0f;
     eng->humWasVoiced = 0;
     PL_ATOMIC_STORE_RLX(&eng->refMode, PL_POLY_REF_FOLLOW_INPUT);
@@ -1228,6 +1239,14 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
                                      PL_ATOMIC_LOAD_RLX(&eng->velocityDepth));
     pl_voice_pool_set_aftertouch_mode(eng->pool,
                                       PL_ATOMIC_LOAD_RLX(&eng->aftertouchMode));
+    /* WP-110: Residual-Shaper je Stimme mit Samplerate/Slot konfigurieren. */
+    {
+        int v;
+        for (v = 0; v < PL_MAX_VOICES; ++v) {
+            pl_voice_char_prepare(&eng->voiceChar[v], v, eng->sampleRate);
+            eng->voiceCharWasActive[v] = 0;
+        }
+    }
 
     pl_poly_engine_reset(eng);
     eng->prepared = 1;
@@ -1240,6 +1259,13 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     pl_voice_pool_reset(eng->pool);
     if (eng->humanize != NULL)
         pl_humanize_reset(eng->humanize);
+    {
+        int v;
+        for (v = 0; v < PL_MAX_VOICES; ++v) {
+            pl_voice_char_reset(&eng->voiceChar[v]);
+            eng->voiceCharWasActive[v] = 0;
+        }
+    }
     /* WP-99c: Retrigger-Pausenmessung bei jedem Audio-Neustart zuruecksetzen. */
     eng->humUnvoicedMs = 0.0f;
     eng->humWasVoiced = 0;
@@ -1753,6 +1779,7 @@ static void hum_params_sync(PL_PolyEngine* eng)
     hp.dynamics    = PL_ATOMIC_LOAD_RLX(&eng->humDynamics);
     hp.formantSpreadPct = PL_ATOMIC_LOAD_RLX(&eng->humFormantSpreadPct);
     hp.retriggerMs = PL_ATOMIC_LOAD_RLX(&eng->humRetriggerMs);
+    hp.voiceCharacterPct = PL_ATOMIC_LOAD_RLX(&eng->humVoiceCharPct);
     pl_humanize_set_params(eng->humanize, &hp);
 }
 
@@ -1831,6 +1858,7 @@ void pl_poly_engine_set_humanize(PL_PolyEngine* eng,
         PL_ATOMIC_STORE_RLX(&eng->humDynamics, 0.0f);
         PL_ATOMIC_STORE_RLX(&eng->humFormantSpreadPct, 0.0f);
         PL_ATOMIC_STORE_RLX(&eng->humRetriggerMs, 0.0f);
+        PL_ATOMIC_STORE_RLX(&eng->humVoiceCharPct, 0.0f);
         return;
     }
     PL_ATOMIC_STORE_RLX(&eng->humAmount, p->amount);
@@ -1840,6 +1868,13 @@ void pl_poly_engine_set_humanize(PL_PolyEngine* eng,
     PL_ATOMIC_STORE_RLX(&eng->humDynamics, p->dynamics);
     PL_ATOMIC_STORE_RLX(&eng->humFormantSpreadPct, p->formantSpreadPct);
     PL_ATOMIC_STORE_RLX(&eng->humRetriggerMs, p->retriggerMs);
+    {
+        float vc = isfinite(p->voiceCharacterPct) ? p->voiceCharacterPct
+                                                  : 0.0f;
+        if (vc < 0.0f) vc = 0.0f;
+        if (vc > 100.0f) vc = 100.0f;
+        PL_ATOMIC_STORE_RLX(&eng->humVoiceCharPct, vc);
+    }
 }
 
 void pl_poly_engine_get_humanize_telemetry(const PL_PolyEngine* eng,
@@ -2387,7 +2422,8 @@ static void motor_lpc_multires(void* h, float period, float frameF,
 static void poly_process_voice_lpc_motor(PL_PolyEngine* eng, PL_Voice* vo,
                                          const PL_PolyMotorOps* ops,
                                          const float* vIn, float frameF,
-                                         float period)
+                                         float period, int voiceIdx,
+                                         int nActiveVoices)
 {
     if (vo->lpc != NULL && ops->lpcHandle != NULL) {
         const float* lpcIn[1];
@@ -2506,6 +2542,53 @@ static void poly_process_voice_lpc_motor(PL_PolyEngine* eng, PL_Voice* vo,
             ops->processLpc(ops->lpcHandle, period, frameF,
                             vo->lpcResid[0], vIn, vo->lpcOut[0]);
             if (anyLess || vo->formantWarm > 0 || warmDone) {
+                /* WP-110: Voice Character wirkt in Formant Preserve und Flat
+                 * (Remove) auf dem gepitchten Residuum, VOR der
+                 * Vokaltrakt-Filterung. Bei 0 % oder Formant = Off bleibt der
+                 * Pfad bit-identisch unberuehrt. */
+                {
+                    const float humAmt =
+                        PL_ATOMIC_LOAD_RLX(&eng->humAmount);
+                    const float vcPct =
+                        PL_ATOMIC_LOAD_RLX(&eng->humVoiceCharPct);
+                    const float effVc = humAmt * (vcPct * 0.01f);
+                    const int vcSlotOk =
+                        (voiceIdx >= 0 && voiceIdx < PL_MAX_VOICES);
+                    const int vcModeActive = modePreserve || modeRemove;
+                    const int vcActive =
+                        (effVc > 1.0e-5f && vcSlotOk && vcModeActive) ? 1 : 0;
+                    if (vcSlotOk) {
+                        if (vcActive) {
+                            if (!eng->voiceCharWasActive[voiceIdx])
+                                pl_voice_char_reset(
+                                    &eng->voiceChar[voiceIdx]);
+                            float targetF0 = 220.0f * frameF;
+                            if (eng->detVoiced && eng->detF0 > 20.0f) {
+                                targetF0 = eng->detF0 * frameF;
+                            } else if (vo->note >= 0 && vo->note <= 127) {
+                                targetF0 = 440.0f * powf(2.0f,
+                                    ((float)vo->note - 69.0f) / 12.0f);
+                            }
+                            const int vcVoiced =
+                                (!eng->detSeen || eng->detVoiced != 0) ? 1 : 0;
+                            PL_HumanizeChar hc = { 0.0f, 0.0f, 0.0f };
+                            if (eng->humanize != NULL) {
+                                pl_humanize_voice_char(eng->humanize,
+                                                       voiceIdx, &hc);
+                            }
+                            pl_voice_char_process(
+                                &eng->voiceChar[voiceIdx],
+                                vo->lpcOut[0], PL_POLY_FRAME_SIZE,
+                                effVc, targetF0, vcVoiced,
+                                nActiveVoices,
+                                hc.tiltNorm, hc.breathAmt, hc.gritAmt);
+                            eng->voiceCharWasActive[voiceIdx] = 1;
+                        } else if (eng->voiceCharWasActive[voiceIdx]) {
+                            pl_voice_char_reset(&eng->voiceChar[voiceIdx]);
+                            eng->voiceCharWasActive[voiceIdx] = 0;
+                        }
+                    }
+                }
                 const int usePreserve = modePreserve
                     || (!modeActive
                         && SPARTA_PITCH_SHIFT_FORMANT_PRESERVES(
@@ -2654,6 +2737,7 @@ static int poly_step_block_humanize(PL_PolyEngine* eng, int nV,
         hp.formantSpreadPct =
             PL_ATOMIC_LOAD_RLX(&eng->humFormantSpreadPct);
         hp.retriggerMs = PL_ATOMIC_LOAD_RLX(&eng->humRetriggerMs);
+        hp.voiceCharacterPct = PL_ATOMIC_LOAD_RLX(&eng->humVoiceCharPct);
         pl_humanize_set_params(eng->humanize, &hp);
         humActive = (hp.amount > 1.0e-6f) ? 1 : 0;
         /* WP-99c: Universal Attack Retrigger. `eng->detVoiced` laeuft in allen
@@ -2985,6 +3069,7 @@ static void poly_mix_sample_agc_swell(PL_PolyEngine* eng, int nCh, float* wet,
 static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
 {
     int v;
+    int nActiveVoices = 1;
     (void)v;
         const float* voiceIn = eng->inFIFO[0];
         eng->fifoIdx = 0;
@@ -3075,7 +3160,8 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
                         continue;
                     if (!pl_voice_pool_voice_needs_process(eng->pool, vv))
                         continue;
-                    if (modePreserve || vv_vo->formantWarm != 0
+                    if (modePreserve || modeRemove
+                        || vv_vo->formantWarm != 0
                         || vv_vo->formantBlend < 1.0f) {
                         anyNeed = 1;
                         break;
@@ -3100,6 +3186,17 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
         /* WP-92 (Follow-up): EINE Basis-Glide je Frame, gebrochene
          * MIDI-Lage + Live-Modulation. Muss VOR den Motoren laufen. */
         poly_update_frame_factors(eng, nV);
+        /* WP-110: aktive Stimmenzahl fuer die sanfte Hauch-Skalierung. */
+        nActiveVoices = 0;
+        {
+            int ca;
+            for (ca = 0; ca < nV; ca++) {
+                if (pl_voice_pool_voice_needs_process(eng->pool, ca))
+                    nActiveVoices++;
+            }
+            if (nActiveVoices < 1)
+                nActiveVoices = 1;
+        }
         for (v = 0; v < nV; v++) {
             PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
             const float frameF = eng->frameFactor[v];
@@ -3172,7 +3269,7 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
                 if (eng->detVoiced && eng->detF0 > 0.0f)
                     period = (float)(eng->sampleRate / (double)eng->detF0);
                 poly_process_voice_lpc_motor(eng, vo, &ops, vIn, frameF,
-                                             period);
+                                             period, v, nActiveVoices);
             } else if (eng->motor == PL_VOICE_MOTOR_PSYNC
                        && vo->psync != NULL) {
                 PL_PolyMotorOps ops;
@@ -3185,7 +3282,7 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
                 if (eng->detVoiced && eng->detF0 > 0.0f)
                     period = (float)(eng->sampleRate / (double)eng->detF0);
                 poly_process_voice_lpc_motor(eng, vo, &ops, vIn, frameF,
-                                             period);
+                                             period, v, nActiveVoices);
             } else if (eng->motor == PL_VOICE_MOTOR_WSOLA
                        && vo->wsola != NULL) {
                 PL_PolyMotorOps ops;
@@ -3195,7 +3292,7 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
                 ops.processDirect = motor_direct_wsola;
                 ops.processLpc    = motor_lpc_wsola;
                 poly_process_voice_lpc_motor(eng, vo, &ops, vIn, frameF,
-                                             0.0f);
+                                             0.0f, v, nActiveVoices);
             } else if (eng->motor == PL_VOICE_MOTOR_MULTIRES
                        && vo->multires != NULL) {
                 PL_PolyMotorOps ops;
@@ -3205,7 +3302,7 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
                 ops.processDirect = motor_direct_multires;
                 ops.processLpc    = motor_lpc_multires;
                 poly_process_voice_lpc_motor(eng, vo, &ops, vIn, frameF,
-                                             0.0f);
+                                             0.0f, v, nActiveVoices);
             } else {
                 /* WP-90b: erkannten Grundton an die Cepstrum-Formant-Stufe
                  * geben (pitch-adaptive Geometrie). 0,0 bei unvoiced ->

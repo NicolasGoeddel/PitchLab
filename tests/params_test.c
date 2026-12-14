@@ -80,7 +80,9 @@ static const char* const kExpectedIds[] = {
      * (gesamt 81). */
     "humanizeRetriggerMs",
     /* WP-100: Voice Unison / Voice-Fill, ausschliesslich am Ende (gesamt 82). */
-    "voiceUnison"
+    "voiceUnison",
+    /* WP-110: Voice Character, ausschliesslich am Ende (gesamt 83). */
+    "voiceCharacter"
 };
 
 static int is_automatable(const char* id)
@@ -135,7 +137,8 @@ static int is_automatable(const char* id)
         || strcmp(id, "levelGateDb") == 0
         || strcmp(id, "wetAttackSwellMs") == 0
         || strcmp(id, "refLevelGateDb") == 0
-        || strcmp(id, "voiceUnison") == 0;
+        || strcmp(id, "voiceUnison") == 0
+        || strcmp(id, "voiceCharacter") == 0;
 }
 
 static int strings_equal(const char* const* a, int na,
@@ -179,8 +182,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 82);   /* WP-81a..WP-100 */
-    CHECK(pl_params_count() == 82);
+    CHECK(expectedCount == 83);   /* WP-81a..WP-110 */
+    CHECK(pl_params_count() == 83);
     CHECK(pl_params_count() == expectedCount);
 
     /* WP-98/WP-99c: Metadaten des Formant-Spread-Parameters (0..50 %). */
@@ -213,6 +216,22 @@ int main(void)
               && strcmp(pl_params_choice_label(PL_PARAM_VOICE_UNISON, 4),
                         "Fill") == 0);
         CHECK(pl_params_target(PL_PARAM_VOICE_UNISON) == PL_TARGET_POLY_ENGINE);
+    }
+
+    /* WP-110b: Voice Character (Index 82, Default 0 % = bit-identisch). */
+    {
+        const PL_ParamDesc* d = pl_params_find("voiceCharacter");
+        CHECK(d != NULL);
+        CHECK(d && d->type == PL_PARAM_FLOAT);
+        CHECK(d && d->min == 0.0 && d->max == 100.0 && d->def == 0.0);
+        CHECK(d && d->step == 1.0 && d->automatable == 1);
+        CHECK(d && strcmp(d->label, "Voice Character") == 0);
+        CHECK(d && strcmp(d->unit, "%") == 0);
+        CHECK(d && strcmp(d->uiGroup, "Humanize") == 0);
+        CHECK(d && d->choices == NULL && d->nChoices == 0);
+        CHECK(pl_params_index_of("voiceCharacter") == 82);
+        CHECK(pl_params_target(PL_PARAM_VOICE_CHARACTER)
+              == PL_TARGET_POLY_ENGINE);
     }
 
     /* WP-99c: universeller Attack-Retrigger (Index 80). */
@@ -277,7 +296,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 82);
+    CHECK((int)PL_PARAM_COUNT == 83);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {

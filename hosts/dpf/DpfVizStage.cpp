@@ -10,6 +10,8 @@
 #include "pl_formant.h"
 #include "pl_lpc.h"
 #include "pl_params.h"
+#include "pl_humanize.h"
+#include "pl_voice_char.h"
 
 #if !defined(GL_GLEXT_PROTOTYPES)
 # define GL_GLEXT_PROTOTYPES
@@ -959,6 +961,9 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
                                        0.0f, 1.0f);
             const float humAmt = clampf(
                 host.vizParam(PL_PARAM_HUMANIZE_AMOUNT) * 0.01f, 0.0f, 1.0f);
+            const float vcAmt = clampf(
+                host.vizParam(PL_PARAM_VOICE_CHARACTER) * 0.01f, 0.0f, 1.0f);
+            const float effVc = humAmt * vcAmt;
             const float humSpreadPct = clampf(
                 host.vizParam(PL_PARAM_HUMANIZE_FORMANT_SPREAD), 0.0f, 50.0f);
             /* WP-81f / WP-103: The violet NN-k64 curve only exists for
@@ -1132,6 +1137,83 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
                         targetValid = true;
                     }
                     (void)factor;
+                }
+                /* WP-110b: Voice Character tilt in the LPC target curve (both
+                 * Preserve and Flat), coupled to Humanize Amount
+                 * (effVc = humAmt * vcAmt). Pure UI math from the same
+                 * keytracking/base-slot formula as the audio path. */
+                if (targetValid && effVc > 0.001f)
+                {
+                    float tilts[PL_VOICE_CHAR_MAX_VOICES];
+                    int nTilt = 0;
+                    float sumTilt = 0.0f;
+                    for (int v = 0; v < PL_VOICE_CHAR_MAX_VOICES; ++v)
+                    {
+                        if (ui.voiceState[v] == PL_VOICE_IDLE
+                            || !(ui.voiceFactor[v] > 0.0f))
+                            continue;
+                        const float vf0 = (ui.f0 > 0.0f)
+                            ? ui.f0 * ui.voiceFactor[v] : 0.0f;
+                        tilts[nTilt++] = pl_voice_char_tilt_db(
+                            effVc, vf0,
+                            pl_humanize_char_base_tilt_norm(v) * effVc);
+                        sumTilt += tilts[nTilt - 1];
+                    }
+                    if (nTilt == 0)
+                    {
+                        const float vf0 = (ui.f0 > 0.0f)
+                            ? ui.f0 * fallbackFactor : 0.0f;
+                        tilts[0] = pl_voice_char_tilt_db(
+                            effVc, vf0,
+                            pl_humanize_char_base_tilt_norm(0) * effVc);
+                        nTilt = 1;
+                        sumTilt = tilts[0];
+                    }
+                    float minTilt = tilts[0];
+                    float maxTilt = tilts[0];
+                    for (int i = 1; i < nTilt; ++i)
+                    {
+                        minTilt = std::min(minTilt, tilts[i]);
+                        maxTilt = std::max(maxTilt, tilts[i]);
+                    }
+                    const float avgTilt = sumTilt / static_cast<float>(nTilt);
+                    const bool tiltSpread = (maxTilt - minTilt) > 0.5f;
+                    for (int b = 0; b < kBins; ++b)
+                    {
+                        const float freqHz = static_cast<float>(b)
+                                           * static_cast<float>(sr)
+                                           / static_cast<float>(kFftSize);
+                        const float avgMag = pl_voice_char_tilt_mag_db(
+                            avgTilt, freqHz, sr);
+                        const float baseTgt = envTargetRawDb_[b];
+                        envTargetRawDb_[b] = clampf(baseTgt + avgMag,
+                                                    kDbMin, kDbMax);
+                        if (tiltSpread)
+                        {
+                            const float minMag = pl_voice_char_tilt_mag_db(
+                                minTilt, freqHz, sr);
+                            const float maxMag = pl_voice_char_tilt_mag_db(
+                                maxTilt, freqHz, sr);
+                            if (corridorThisFrame)
+                            {
+                                envBandLoRawDb_[b] = clampf(
+                                    envBandLoRawDb_[b] + minMag,
+                                    kDbMin, kDbMax);
+                                envBandHiRawDb_[b] = clampf(
+                                    envBandHiRawDb_[b] + maxMag,
+                                    kDbMin, kDbMax);
+                            }
+                            else
+                            {
+                                envBandLoRawDb_[b] = clampf(
+                                    baseTgt + minMag, kDbMin, kDbMax);
+                                envBandHiRawDb_[b] = clampf(
+                                    baseTgt + maxMag, kDbMin, kDbMax);
+                            }
+                        }
+                    }
+                    if (tiltSpread)
+                        corridorThisFrame = true;
                 }
             }
 

@@ -116,7 +116,7 @@ double pl_poly_swap_get_formant_shift(const PL_PolySwap* s);
 void   pl_poly_swap_set_formant_mix(PL_PolySwap* s, double mix);
 double pl_poly_swap_get_formant_mix(const PL_PolySwap* s);
 
-/* WP-82: Voice-Humanizing. Der Parameter-Spiegel wird atomar gefuehrt, sofort
+/* WP-82/WP-110b: Voice-Humanizing. Der Parameter-Spiegel wird atomar gefuehrt, sofort
  * auf die aktive Engine angewandt und von jedem Reconfigure-Build geerbt.
  * Jeder Thread, allokations-/lockfrei. */
 void pl_poly_swap_set_humanize(PL_PolySwap* s, const PL_HumanizeParams* p);

@@ -82,8 +82,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 82,
-          "PL_PARAM_COUNT == 82 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 83,
+          "PL_PARAM_COUNT == 83 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -138,7 +138,7 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 82 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 83 Parameter: symbol/name/min/max/def/hints/enumValues");
 
     /* WP-98/WP-99c: Parameter an Index 70 (Roundtrip, jetzt 0..50 %). */
     plugin.testSetParameter(PL_PARAM_HUMANIZE_FORMANT_SPREAD, 35.0f);
@@ -181,6 +181,16 @@ void testDpf1Parameters()
         check(std::fabs(plugin.testGetParameter(PL_PARAM_PORTAMENTO_MODE)
                         - 75.0f) < 1.0e-4f,
               "DPF portamentoMode 75 ms Roundtrip");
+    }
+
+    /* WP-110: Voice Character an Index 82, 0..100 %, Default 0 %. */
+    {
+        check(pl_params_index_of("voiceCharacter") == 82,
+              "DPF voiceCharacter descriptor index 82");
+        plugin.testSetParameter(PL_PARAM_VOICE_CHARACTER, 42.0f);
+        check(std::fabs(plugin.testGetParameter(PL_PARAM_VOICE_CHARACTER)
+                        - 42.0f) < 1.0e-4f,
+              "DPF Parameter-Index 82 (voiceCharacter) Roundtrip");
     }
 
     check(std::strcmp(static_cast<const char*>(plugin.testGetState("phaseLockMode")), "1") == 0,
@@ -1835,7 +1845,7 @@ void testDpf12MetadataAndUiState()
           "uiPitchZoom 99 -> 5 geklemmt (Full)");
 
     /* The parameter contract is untouched by the state extension. */
-    check(PL_PARAM_COUNT == 82, "PL_PARAM_COUNT ist 82 (WP-100)");
+    check(PL_PARAM_COUNT == 83, "PL_PARAM_COUNT ist 83 (WP-110)");
 }
 
 // ---------------------------------------------------------------------------

@@ -190,6 +190,9 @@ typedef enum {
      * und MIDI Chord. Ausschliesslich am Ende angehaengt (gesamt 82); Default
      * 0 = Off (1x) haelt jede Audio-Referenzdatei 100 % bit-identisch. */
     PL_PARAM_VOICE_UNISON,
+    /* WP-110: Voice Character (Residual-Timbre-Shaping). Ausschliesslich am
+     * Ende angehaengt (gesamt 83); Default 0 % ist ein bit-identischer Bypass. */
+    PL_PARAM_VOICE_CHARACTER,
     PL_PARAM_COUNT
 } PL_ParamId;
 

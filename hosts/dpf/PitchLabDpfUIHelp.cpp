@@ -363,6 +363,19 @@ RichHelpText paramHelpText(int index)
                  "note. Works in MIDI Poly, MIDI Mono, Scale and MIDI Chord, "
                  "adds 0 ms latency. Pair it with Humanize, Formant Spread, "
                  "Stereo Spread and the 1/N voice mix." };
+    /* WP-110b: Voice Character im Humanizer (per-Stimme + Registerbias). */
+    case PL_PARAM_VOICE_CHARACTER:
+        return { "Per-voice singer timbre inside the Humanizer.",
+                 "Coupled to Humanize Amount (effect = Humanize Amount x "
+                 "Voice Character), it draws deterministic per-voice random "
+                 "tilt, breath and chest grit, so Unison and Fixed Stack fan "
+                 "out into distinct singers instead of one doubled timbre. "
+                 "On top comes a register bias: basses get a firmer gritty "
+                 "glottal tilt and subtle fry, sopranos a rounder tilt plus a "
+                 "voiced-gated 2-6.5 kHz air band. Active in Formant Preserve "
+                 "and Flat on WSOLA, PSOLA, Pitch-Sync FFT and Multi-Res FFT, "
+                 "adds 0 ms latency; 0 % (or Humanize Amount 0 %, or Formant "
+                 "Off) is a bit-identical bypass." };
     case PL_PARAM_CHOIR_BASS_DB:
         return { "Shapes the low end of the wet choir bus only.",
                  "A 150 Hz low-shelf on the harmony signal; the dry lead "
@@ -569,7 +582,7 @@ void PitchLabDpfUI::drawHelpModal()
             PL_PARAM_HUMANIZE_AMOUNT, PL_PARAM_HUMANIZE_TIMING_MS,
             PL_PARAM_HUMANIZE_DETUNE_CENTS, PL_PARAM_HUMANIZE_SCOOP,
             PL_PARAM_HUMANIZE_DYNAMICS, PL_PARAM_HUMANIZE_FORMANT_SPREAD,
-            PL_PARAM_HUMANIZE_RETRIGGER_MS
+            PL_PARAM_VOICE_CHARACTER, PL_PARAM_HUMANIZE_RETRIGGER_MS
         };
         static const int kVoicesIds[] = {
             PL_PARAM_PITCH_SOURCE, PL_PARAM_PITCH_REFERENCE,

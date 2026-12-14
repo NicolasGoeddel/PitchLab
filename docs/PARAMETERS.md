@@ -922,4 +922,14 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `refPitchMaxHz` | float | 500.0 … 4000.0 | 1.0 | 1200.0 | nein | - | DETECTOR |
 | `refLevelGateDb` | float | -66.0 … -20.0 | 0.5 | -66.0 | ja | - | DETECTOR |
 | `voiceUnison` | choice | - | - | Off (1x) | ja | Off (1x), 2x, 3x, 4x, Fill | POLY_ENGINE |
+| `voiceCharacter` | float | 0.0 … 100.0 | 1.0 | 0.0 | ja | - | POLY_ENGINE |
 <!-- END GENERATED -->
+
+`voiceCharacter` lebt im **Humanize**-Deck (Karte `VOCAL CHARACTER`) und ist an
+`Humanize Amount` gekoppelt (`effChar = Humanize Amount × Voice Character`).
+Der Humanizer liefert je Stimme deterministisch zufällige, 35 ms geglättete
+Tilt-/Hauch-/Grit-Koordinaten (sichtbar auch in `Unison` und `Fixed Stack`),
+darüber liegt der Register-Bias (festere, grittige Bässe; weichere, luftige
+Soprane). Aktiv in `Formant = Preserve` und `Flat` auf WSOLA, PSOLA,
+Pitch-Sync FFT und Multi-Res FFT; `0 %` (oder `Humanize Amount = 0 %` oder
+`Formant = Off`) ist ein bit-identischer Bypass, 0 ms Extra-Latenz.

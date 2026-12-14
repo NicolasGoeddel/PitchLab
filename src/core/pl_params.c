@@ -610,7 +610,18 @@ static const PL_ParamDesc kParams[] = {
       "", "Doubles active notes or harmony voices up to Max Voices in MIDI "
           "Poly, MIDI Mono, Scale and MIDI Chord (Off 1x, fixed 2x/3x/4x, or "
           "adaptive Fill with clone-first stealing; 0 ms extra latency).",
-      "Mix" }
+      "Mix" },
+    /* WP-110: Voice Character (Residual-Timbre-Shaping), ausschliesslich am
+     * Ende (gesamt 83); Default 0 % = bit-identischer Bypass. */
+    [PL_PARAM_VOICE_CHARACTER] =
+    { "voiceCharacter", "Voice Character", PL_PARAM_FLOAT,
+      0.0, 100.0, 0.0, 1.0, 1, NULL, 0,
+      "%", "Per-voice residual timbre in the Humanizer (coupled to Humanize "
+           "Amount; 0 % = bit-identical bypass): randomized singer variance "
+           "(great for Unison & Fixed Stack) plus register bias (firmer gritty "
+           "basses, softer airy sopranos). Active in Formant Preserve & Flat "
+           "on LPC engines, 0 ms latency.",
+      "Humanize" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -701,7 +712,8 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_REF_PITCH_MIN_HZ]     = PL_TARGET_DETECTOR,
     [PL_PARAM_REF_PITCH_MAX_HZ]     = PL_TARGET_DETECTOR,
     [PL_PARAM_REF_LEVEL_GATE_DB]    = PL_TARGET_DETECTOR,
-    [PL_PARAM_VOICE_UNISON]         = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_VOICE_UNISON]         = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_VOICE_CHARACTER]      = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

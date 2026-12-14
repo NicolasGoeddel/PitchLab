@@ -587,6 +587,7 @@ static void poly_setup(PL_PolyEngine* e, int motor, int formantMode,
     hp.dynamics = 0.0f;
     hp.formantSpreadPct = spread;
     hp.retriggerMs = 0.0f;
+    hp.voiceCharacterPct = 0.0f;
     pl_poly_engine_set_humanize(e, &hp);
     pl_poly_engine_prepare(e, FH_SR, 1, maxBlock);
 }

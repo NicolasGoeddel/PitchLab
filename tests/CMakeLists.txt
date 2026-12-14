@@ -596,6 +596,18 @@ target_compile_options(pl_voice_unison_test PRIVATE -Wall -Wextra)
 pl_add_rt_guard(pl_voice_unison_test)
 add_test(NAME voice_unison COMMAND pl_voice_unison_test)
 
+# ---------------------------------------------------------------------------
+# WP-110: Voice Character (Residual-Timbre-Shaping fuer LPC-Motoren).
+# VC1 exakter Bypass, VC2 Bass/Sopran-Richtung, VC3 Preserve+Flat ohne
+# Zusatzlatenz, VC4 16-Stimmen-Skalierung/Determinismus, VC5 Stress/Toggle/
+# Motorwechsel inkl. RT-Allokationsnachweis. Reines C11, Label "core".
+# ---------------------------------------------------------------------------
+add_executable(pl_voice_character_test voice_character_test.c)
+target_link_libraries(pl_voice_character_test PRIVATE pl_instance pl_dsp m)
+target_compile_options(pl_voice_character_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_voice_character_test)
+add_test(NAME voice_character COMMAND pl_voice_character_test)
+
 # Lastprofil: Blockgroessenmatrix, Konfigurationswechsel, Noten-/Bend-Sturm,
 # Ueberlast/NaN/Inf. Der simulierte Audio-Thread ist ein eigener pthread.
 find_package(Threads REQUIRED)
