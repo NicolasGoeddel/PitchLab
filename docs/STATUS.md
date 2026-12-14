@@ -8,6 +8,27 @@
 
 ---
 
+## WP-111 — Speech-Grade Cepstrum-LPC Formant Tracking, Low-Band Voicing Guard & Optional +6,7 ms Formant Lookahead (2026-12-14) ✅️
+
+Umgesetzt gemäß [`PLAN_WP111_SPEECH_FORMANTS.md`](PLAN_WP111_SPEECH_FORMANTS.md) auf `feat/wp111-speech-formants` (`95e6944`; per Fast-Forward nach `main` gemergt). **1 neuer Host-Parameter** (`formantLookahead`, Index `83`, `PL_PARAM_BOOL`, Default `Off`, nicht automatisierbar; gesamt **84**; `tests/baseline/params_golden.txt` um genau diese eine Zeile ergänzt, alle Audio-/Latenz-Baselines und `sparta_pitch_shift.c` unberührt), **0 ms Zusatzlatenz im Default** (`+6,7 ms` = `320` Samples @ 48 kHz optional auf allen 4 LPC-Motoren, `0 ms` im Phase Vocoder), **~0–1 %** Mehr-CPU, Classic LPC & NN-Modelle bei `Lookahead = Off` 100 % bit-identisch.
+
+**Was sich beim Hören und Bedienen ändert:**
+1. **Fehlergesteuerte Cepstrum-LPC-Hüllennachführung & adaptives Kurzfenster (`src/dsp/pl_lpc.{h,c}`):**
+   - Beseitigt das „Mickey-Mouse“-Einschwingen auf schnellen stimmhaften Formantwechseln (z. B. `Jajajaja`, CV-Übergänge, Nasale): statt starrer `50-ms`-Glättung regelt Cepstrum LPC die Zeitkonstante anhand des laufenden Hüllen-Abstands (`200–6000 Hz`, `1,8..5,0 dB`) stufenlos von `30 ms` (ruhiger Gesang/Bass, volles `2048`-Fenster) bis `1,5 ms` (`1,0 ms` mit Lookahead) samt rechtsbündigem `1024`-Sample-Kurzfenster.
+   - Beim Up-Pitch entfällt die `-9-dB`-Tieftonkappe (analog Phase Vocoder), der interne `f0`-Deckel (`450 Hz`) schützt den Lifter auf Frikativen, und `PL_LPC_CEPS_FLOOR_REL = 3e-4` / `PL_LPC_CEPS_GAMMA = 0,999` erhalten tiefe Täler.
+2. **Faktor-exaktes WSOLA-Delay & 850-Hz-Voicing-Guard (`src/dsp/pl_wsola.{h,c}`, `src/dsp/pl_transient_bypass.c`):**
+   - `pl_wsola_effective_delay()` gleicht den beim 2×-Up-Pitch gemessenen `−9,1-ms`-Versatz (`836` statt `1272` Samples @ 48 kHz) für Synthese-Hülle und Transienten-Bypass aus (`pl_wsola_nominal_latency()` unverändert).
+   - Ein 1-Pol-`850-Hz`-Tiefpass-Wächter (`PL_TB_LF_GUARD_CUES = 0,65`, `PL_TB_LF_CANCEL_HLD = 0,80`, kalibriert gegen `staccato_dynamics` `S5-Pres-Att` `pk = 0,860`) verhindert ungepitchte Wortanfänge im Transienten-Bypass.
+3. **Optionaler `+6,7-ms`-Formant-Lookahead (`PL_PARAM_FORMANT_LOOKAHEAD`, `pl_poly_engine`, `pl_poly_swap`, `pl_voice_pool`, `pl_instance`, `hosts/dpf/`):**
+   - Zentriert das `68-%`-Kurzfenster direkt auf das entzerrte Audio (+`320` Samples @ 48 kHz über vorallokierten Delay-Ring, Klick-freier Poly-Swap), schaltbar in der `Formant Stage`-Karte der DPF-UI.
+
+**Verifikation (2026-12-14, realer `95e6944`-Build über alle 13 Sprachdateien `datasets/speech/` bei `+12 HT`):**
+- **Spektralhüllen-MAE (`0,2–6 kHz`):** WSOLA Cepstrum LPC sinkt von `5,36 dB` auf **`2,92 dB`** (`0 ms`, `Jajajaja` `5,76 → 2,98 dB`) bzw. **`2,55 dB`** (`+6,7 ms`, `Jajajaja` `2,58 dB`, `sch/s` `2,27 dB`, Plosive `2,46 dB`); PSOLA Cepstrum LPC sinkt von `5,33 dB` auf **`3,14 dB`** (`0 ms`) bzw. **`2,45 dB`** (`+6,7 ms` bei nur `24,7 ms` Latenz — schlägt Phase-Vocoder-Referenz `2,46 dB` bei `88,0 ms`).
+- `make test` (`NN=1` & `NN=0`): **110/110 PASS** (inkl. neuem `lpc_speech_formant` SF1–SF5, `staccato_dynamics`, `lpc_attack_sweep`, `lpc_cepstrum`, `params`, `ui_param_coverage` `84/84`).
+- `make test-dpf`: **3/3 PASS** unter ASan/UBSan; `make`: Release-Build mit **0 Warnungen**; Live-Hörtest durch Nutzer bestätigt.
+
+---
+
 ## WP-110 — Voice Character (Residual-Timbre-Shaping im Humanizer) (2026-12-14) ✅️
 
 Umgesetzt gemäß [`PLAN_WP110_VOICE_CHARACTER.md`](PLAN_WP110_VOICE_CHARACTER.md) und [`PLAN_WP110B_HUMANIZE_VOICE_CHARACTER.md`](PLAN_WP110B_HUMANIZE_VOICE_CHARACTER.md) auf `feat/wp110-voice-character` (`606e6e9`; per Fast-Forward nach `main` gemergt). **1 neuer Host-Parameter** (`voiceCharacter`, Index `82`, `0..100 %`, Default `0 %`, automatisierbar; gesamt **83**; `tests/baseline/params_golden.txt` um genau diese eine Zeile ergänzt, alle Audio-Baselines und `sparta_pitch_shift.c` unberührt), **0 ms Zusatzlatenz**, **~0,74 %** CPU-Anteil @ 16 Stimmen / 128 Samples, **0 % CPU & bit-identischer Bypass** bei `0 %` bzw. `Humanize = 0 %` oder `Formant = Off`.
