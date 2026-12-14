@@ -8,6 +8,26 @@
 
 ---
 
+## WP-112 — Multi-Voice Transient-Bypass Level Coupling & WSOLA Unison Phase Resync (2026-12-14) ✅️
+
+Umgesetzt gemäß [`PLAN_WP112_UNISON_BYPASS_PHASE.md`](PLAN_WP112_UNISON_BYPASS_PHASE.md) auf `feat/wp112-unison-bypass-phase` (`4b9d0fa`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`84` unverändert; alle Dateien unter `tests/baseline/` 100 % unverändert), **0 ms Zusatzlatenz**, **~0 %** Dauer-CPU; 1-Stimmen-Pfad (`gsum <= 1,01`) sowie ungedriftete Unison-/Akkord-Pfade bleiben 100 % bit-identisch.
+
+**Was sich beim Hören und Bedienen ändert:**
+1. **Mehrstimmen-Pegelkopplung des Transienten-Bypass (`src/dsp/pl_poly_engine.c`):**
+   - Bei `gsum > 1,01` (Mehrstimmen-/Chor-/Unison-Betrieb auf den vier LPC-Motoren, ohne Beatbox-Bypass) skaliert ein pausengefrorener Wet/Dry-RMS-Tracker (`60 ms` RMS / `30 ms` Gain, Bereich `[0,125..1,25]`; Unison-Kaltstart `1/sqrt(gsum)` bei `1/N`) den Transienten-Bypass auf den realen Wet-Bus-Pegel.
+   - Beseitigt die `+6,6..+16,0 dB` zu lauten Zischlaute unter `1/N` auf dekorrelierten 16-Stimmen-Motoren (`Multi-Res FFT`: `+13,70 → +2,94 dB`, `Pitch-Sync FFT`: `+6,64 → +0,90 dB`, `WSOLA +15 ct Drift`: `+13,75 → +3,67 dB`, `WSOLA +15 ms Timing`: `+15,96 → +5,69 dB`).
+2. **Klickfreier WSOLA-Unison-Phasen-Resync (`src/dsp/pl_wsola.{h,c}`, `src/dsp/pl_poly_engine.c`):**
+   - Teilen aktive WSOLA-Stimmen mindestens `40 ms` (`15` Frames) wieder denselben Pitch-Faktor (`< 1e-5`) und liegen phasenversetzt (`pl_wsola_voice_phase_differs`), blenden sie über `512` Samples (`10,7 ms`, Halbkosinus) vor `Voice Character` und `pl_lpc_synthesize` weich auf die Führungsstimme über und übernehmen deren TSM-Phasenzustand (`pl_wsola_voice_copy_phase_from`).
+   - Behebt den dauerhaften Pegelabfall und statischen Kammfilter nach Zurückdrehen von `Pitch Drift` auf `0,0 ct` (3× `Jajajaja`, WSOLA 16× Unison `+9 HT`: `1/N` `−11,63 → +0,04 dB`, `1/√N` `−7,70 → +0,02 dB`, `Auto AGC` `−0,47 → +0,08 dB`).
+3. **UI-Hinweise (`hosts/dpf/PitchLabDpfUIDeckHumanize.cpp`, `PitchLabDpfUIHelp.cpp`):**
+   - Kontext-Hinweis im Humanize-Deck bei `Fixed Stack` + `Onset Scoop > 0 %` + `Attack Retrigger = 0 ms`; klarere Hilfe zu `1/N`, `1/√N` und `Auto AGC`.
+
+**Verifikation (2026-12-14):**
+- `make test` (`NN=1` & `NN=0`): **111/111 PASS** (inkl. neuem `unison_bypass_phase` UB1–UB5, `staccato_dynamics`, `lpc_speech_formant`, `fixed_stack`, `humanize_test`, `ui_param_coverage` `84/84`).
+- `make test-dpf`: **3/3 PASS** unter ASan/UBSan; `make`: Release-Build mit **0 Warnungen**; `git diff -- tests/baseline/` leer; Live-Hörtest durch Nutzer bestätigt.
+
+---
+
 ## WP-111 — Speech-Grade Cepstrum-LPC Formant Tracking, Low-Band Voicing Guard & Optional +6,7 ms Formant Lookahead (2026-12-14) ✅️
 
 Umgesetzt gemäß [`PLAN_WP111_SPEECH_FORMANTS.md`](PLAN_WP111_SPEECH_FORMANTS.md) auf `feat/wp111-speech-formants` (`95e6944`; per Fast-Forward nach `main` gemergt). **1 neuer Host-Parameter** (`formantLookahead`, Index `83`, `PL_PARAM_BOOL`, Default `Off`, nicht automatisierbar; gesamt **84**; `tests/baseline/params_golden.txt` um genau diese eine Zeile ergänzt, alle Audio-/Latenz-Baselines und `sparta_pitch_shift.c` unberührt), **0 ms Zusatzlatenz im Default** (`+6,7 ms` = `320` Samples @ 48 kHz optional auf allen 4 LPC-Motoren, `0 ms` im Phase Vocoder), **~0–1 %** Mehr-CPU, Classic LPC & NN-Modelle bei `Lookahead = Off` 100 % bit-identisch.

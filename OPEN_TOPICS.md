@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-14 · **Branch:** `main` (reines DPF + C11, `make test` 110/110 grün, `make test-dpf` 3/3 grün) · **Version:** `0.12.0`
+**Stand:** 2026-12-14 · **Branch:** `main` (reines DPF + C11, `make test` 111/111 grün, `make test-dpf` 3/3 grün) · **Version:** `0.12.0`
 
 Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und Merge eines Features nach `main` fliegt Erledigtes hier raus — die vollständige Historie steht in [`docs/STATUS.md`](docs/STATUS.md) und [`ROADMAP.md`](ROADMAP.md).
 
@@ -42,6 +42,7 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
   - `pl_voice_pool.c`: Allpass-Dekorrelation (`0.22..0.88`) für bit-identische `MIDI Poly`-Referenzen unverändert.
   - `pl_pitch_detect.c`: `Bass`-Quick-Preset nutzt `-36 dBFS` `Level Gate` (Kompromiss zwischen Ausklang und Pickup-Brummen; bei sehr unruhigen Pickups `-30 dBFS`, bei langem Ausklang `-45..-54 dBFS`).
   - `pl_lpc.c` & `pl_transient_bypass.c` (`WP-108` / `WP-111`): `-46 dBFS` Pausen-Freeze (`0,005`), `512`-Sample-Snap-Verzögerung (`10,7 ms` @ 48 kHz), `14 ms / 80 ms` Attack-Glättung, paariges 75-%-Rechtsfenster (Classic LPC), fehlergesteuerte Cepstrum-LPC-Glättung (`30 → 1,5/1,0 ms`, `1,8..5,0 dB`, adaptives `1024`-Kurzfenster, `gamma 0,999`, `floor 3e-4`, Up-Pitch ohne Tieftonkappe), optionaler `+6,7 ms` Lookahead (`320` Samples @ 48 kHz), `Cue-B hfRatio > 0,45` und `850-Hz`-LowGuard (`PL_TB_LF_GUARD_CUES = 0,65`, `PL_TB_LF_CANCEL_HLD = 0,80` — engere Werte `0,40/0,38` ließen `S5-Pres-Att` „Hi“ auf `0,966` kippen).
+  - `pl_poly_engine.c` & `pl_wsola.c` (`WP-112`): Mehrstimmen-Transienten-Bypass-Pegelkopplung greift strikt ab `gsum > 1,01` (1-Stimmen-Pfad `tbScale = 1,0` bit-identisch); im Kaltstart gilt `1/sqrt(gsum)` nur bei Unison-Faktoren (hält den 4-Stimmen-Akkord-Impulstest `S3b` in `staccato_dynamics` sauber über `peakVal > 0,3`). WSOLA-Unison-Phasen-Resync wartet `15` Frames (`40 ms`) auf identische Faktoren (`< 1e-5`) und blendet vor `Voice Character`/LPC über `512` Samples (`10,7 ms`) klickfrei ein.
   - `pl_voice_char.c` & `pl_humanize.c` (`WP-110`): Brust-Grit läuft über De-Emphasis → `tanh` → `2,5-kHz`-Delta-LPF → Re-Emphasis (verhindert Pre-Emphasis-Knistern); Atem liegt im Luftband `2,0–6,5 kHz`; eigener `vcRng` in `pl_humanize.c` hält `v->rng` aller bestehenden Humanizer-Tests bit-identisch. Bewusst nur auf den 4 LPC-Motoren (`Preserve` & `Flat`), nicht im `Phase Vocoder` (kein Zeitbereichs-Residuum).
 - **Bereits vermessene und verworfene Ideen (nicht wiederholen):**
   - *Biquad-Allpass-Phasendispersion für WSOLA-Weichheit:* im Chor unhörbar (stattdessen `Cepstrum LPC` umgesetzt).
