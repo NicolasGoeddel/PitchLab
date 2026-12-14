@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-13 · **Branch:** `main` (reines DPF + C11, `make test` 108/108 grün, `make test-dpf` 3/3 grün) · **Version:** `0.12.0`
+**Stand:** 2026-12-14 · **Branch:** `main` (reines DPF + C11, `make test` 108/108 grün, `make test-dpf` 3/3 grün) · **Version:** `0.12.0`
 
 Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und Merge eines Features nach `main` fliegt Erledigtes hier raus — die vollständige Historie steht in [`docs/STATUS.md`](docs/STATUS.md) und [`ROADMAP.md`](ROADMAP.md).
 
@@ -22,15 +22,14 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
    - **Pitch-** und **Formant-Übernahme** von `Input 2` (Sidechain) getrennt schaltbar machen: `Input 1` (z. B. E-Gitarre/Synth) per `Flatten` spektral glätten und mit der live aus `Input 2` (Gesang/Sprache) geschätzten LPC-/Cepstrum-Formanthülle filtern (`Formant Depth` regelt die Intensität; Bandbreiten-/Pol-Schutz und Pegel-Normierung gegen Resonanzspitzen beachten).
 2. **Audio-Freeze / Spielbarer Vocal-Synth (`⬜`, Aufwand L):** Vokal/Ton einfrieren und unabhängig vom Live-Input per MIDI (inkl. Polyphonie) spielen. *Vorab klären:* Trigger-Workflow (UI-Toggle, Sustain-Pedal/CC64) und Dry-Signal-Verhalten.
 3. **Separater Beatbox-Ausgang / Aux-Bus (`⬜`, Aufwand M):** Eigener Stereo-Ausgang nur für das per Beatbox-Bypass abgetrennte Signal (Vorstufe oder Teil von `WP-83`).
-4. **Piano-Roll Vertikal-Zoom / diskrete Oktav-Stufen (`⬜`, Aufwand S):** Zoom-Steuerung im `Pitch & Piano`-Tab (`DpfVizStage`), damit Gesang und Pfeifen bis C8 gut lesbar sind.
-5. **UI-Vereinfachung / „Perform vs. Lab“-Ansicht (`⬜`, Aufwand M):** Schlanke Perform-Ansicht (~10–15 Hauptregler) neben der vollen 82-Parameter-Labor-Ansicht (ggf. nach externem Feedback).
-6. **NN-Neutraining auf Cepstrum-LPC-Features (`⬜`, Perspektive zu `WP-75`):** Einheitliche Cepstrum-LPC-Features (`k1..k64`) könnten WSOLA/PSOLA (`Cepstrum LPC`) und Phase Vocoder (via `|1/A(ω)|`) aus einem gemeinsamen Modellformat bedienen.
-7. **Weitere geplante `ROADMAP`-Pakete:**
+4. **UI-Vereinfachung / „Perform vs. Lab“-Ansicht (`⬜`, Aufwand M):** Schlanke Perform-Ansicht (~10–15 Hauptregler) neben der vollen 82-Parameter-Labor-Ansicht (ggf. nach externem Feedback).
+5. **NN-Neutraining auf Cepstrum-LPC-Features (`⬜`, Perspektive zu `WP-75`):** Einheitliche Cepstrum-LPC-Features (`k1..k64`) könnten WSOLA/PSOLA (`Cepstrum LPC`) und Phase Vocoder (via `|1/A(ω)|`) aus einem gemeinsamen Modellformat bedienen.
+6. **Weitere geplante `ROADMAP`-Pakete:**
    - `WP-83` Multi-Out pro Stimme (`⬜`), `WP-84` Sidechain-Anchored MIDI Chords (`⬜`), `WP-87` MPE-Unterstützung (`⬜`)
    - `WP-74` Smart Auto-Engine Routing (`⬜`, Grundsatzentscheidung zum Latenzausgleich nötig)
    - `WP-75` Neural Formant Mapping (`🚧`), `WP-76` Neural Transient Trigger (`⬜`), `WP-80` Cleanup & Namenskonventionen (`⬜`)
-8. **Cross-Platform-Portierung & GitHub-Actions-Release-Pipeline (`⬜`):** DPF-OpenGL ohne Linux-`<GL/gl.h>`, Windows/macOS-Builds und automatisierte Releases.
-9. **Formant-Test-Metrik (`P2 −12 HT`) härten (`⬜`):** Median-/Stabilitätskriterium statt Einzelwert (siehe `ROADMAP.md` § 6).
+7. **Cross-Platform-Portierung & GitHub-Actions-Release-Pipeline (`⬜`):** DPF-OpenGL ohne Linux-`<GL/gl.h>`, Windows/macOS-Builds und automatisierte Releases.
+8. **Formant-Test-Metrik (`P2 −12 HT`) härten (`⬜`):** Median-/Stabilitätskriterium statt Einzelwert (siehe `ROADMAP.md` § 6).
 
 ---
 

@@ -1,12 +1,33 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-12-13
+**Datum:** 2026-12-14
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
 
 ---
+
+## WP-109 — Piano-Roll Vertikal-Zoom & Auto-Fit (2026-12-14) ✅️
+
+Umgesetzt gemäß [`PLAN_WP109_PIANO_ROLL_ZOOM.md`](PLAN_WP109_PIANO_ROLL_ZOOM.md) auf `feat/wp109-piano-roll-zoom` (`23f0cf2` + UI-Polish `c8cf686`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (weiterhin **82**; `src/core/`, `src/dsp/`, `src/analysis/`, `src/midi/`, `docs/PARAMETERS.md` und alle Baselines unberührt), **0 ms Zusatzlatenz**, **0 % Audio-CPU**.
+
+**Was sich beim Bedienen und Sehen ändert:**
+1. **Zoom-Kapsel im `Pitch & Piano`-Header (`hosts/dpf/DpfVizStage.cpp`):**
+   - Rechts im Header, klar per `Zoom:`-Label, eigener 26-px-Dark-Lab-Kapsel und vertikaler Trennlinie (`18 px` Abstand) von den vier Layer-Pills (`In 1`, `In 2`, `MIDI`, `Voices`) abgesetzt: **`[ − | Anzeige | + | Fit ]`**.
+   - **Fünf feste Oktav-Stufen** (`1 Oct`, `2 Oct`, `3 Oct`, `4 Oct`, `Full` = 7 Oktaven `C1..C8`) plus **Auto-Fit (`Fit`, Standard bei neuen Instanzen)**. `Strg + Mausrad` zoomt stufig um die Tonhöhe unter dem Mauszeiger; normales Mausrad, Timeline-Ziehen oder Scrollbar beenden `Fit` sofort und rasten auf die nächstpassende feste Stufe ein.
+2. **Auto-Fit mit Schutzgrenzen & ruhiger Kamera (`DpfVizStage::{computePitchFitTarget, stepPitchFitViewport}`):**
+   - Rahmt alle sichtbaren Spuren der letzten 6 Sekunden aus den aktuell eingeschalteten Layern (`In 1`, `In 2`, `MIDI`, `Voices`) mit **±2,5 Halbtönen** Rand ein (Detektor-Grenzen `Pitch Min/Max` bleiben außen vor).
+   - *Min/Max-Grenzen:* mindestens **12 Halbtöne** und max. **16 px/Halbton** gegen überdimensionierte Tasten auf hohen Fenstern; mindestens **1,0 px/Halbton** im `Fit`-Modus bei sehr schmalen Fenstern (feste Stufen wie `Full` bleiben unbeschränkt).
+   - *Asymmetrische Dämpfung:* schnelles Öffnen (`0,12 s`) beim Einfangen neuer Spitzen, ruhiges Zurückzoomen (`0,80 s`) mit `0,5`-Halbton-Totzone gegen Vibrato-Pumpen; in Spielpausen (> 6 s Stille) bleibt der letzte Ausschnitt stehen.
+3. **Deckungsgleiche Klaviatur & Projekt-Speicherung:**
+   - Klaviatur und Timeline nutzen dieselbe kontinuierliche Halbton-Abbildung (kein ganzzahliges Springen beim Auto-Fit-Gleiten); Oktav-Labels (`C1..C8`) dünnen bei 4–7 Oktaven automatisch aus (Stride 1/2/3).
+   - Neuer hostlesbarer UI-only DPF-State **`uiPitchZoom`** (Index `8`, Default `"0"` = `Fit`, geklemmt `0..5`) in `PitchLabDpfPlugin.{hpp,cpp}` und `PitchLabDpfUI.{hpp,cpp}` (kein `requestServiceWake()`, kein Audio-Thread-Zugriff).
+
+**Verifikation (2026-12-14):**
+- `make test`: **108/108 PASS** (inkl. `dpf_adapter` State-Count `9` & `uiPitchZoom`-Roundtrip/Clamping, `dpf_viz` V1–V6c, `ui_param_coverage` 82/82).
+- `make test-dpf`: **3/3 PASS** unter ASan/UBSan (`dpf_adapter`, `dpf_presets`, `dpf_viz` inkl. V6a–V6c).
+- `make`: Release-Build mit **0 Warnungen**, alle 4 Artefakte (CLAP, LV2, VST3, Standalone) erstellt; Praxis-Check durch Nutzer bestätigt.
 
 ## WP-108 — Formant-Attack-Sweep & Glottis-Bypass-Knacks behoben (2026-12-13) ✅️
 
