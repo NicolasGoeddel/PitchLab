@@ -1054,11 +1054,10 @@ Kehlkopf-Wanderung folgt.
   als zusätzliches Input-Feature geben. Nur vermerkt, damit die Frage nicht
   verloren geht — keine Entscheidung, kein neues Arbeitspaket.
 
-#### WP-76 — Phase-Vocoder-Transienten-Schärfung (DSP Phase-Reset / Transienten-Bypass) ⬜
+#### WP-76 — Phase-Vocoder-Transienten-Schärfung (DSP Phase-Reset / Transienten-Bypass) ✅️
 `Bezug:` F3, F8; Phase-Locking WP-45 · `Abhängig:` WP-45 (Phase Locking) · `Risiko:` gering–mittel · `Live:` hoch
 **Ziel:** Schnelle Transienten (harte Plosive `p, t, k`, Bass-Attacks) kommen auch im Phase Vocoder knackig und sauber durch, statt zeitlich verschmiert zu werden.
-- **Hintergrund:** Der Phase Vocoder verschmiert schnelle Transienten zeitlich, weil das bestehende Phase-Lock (`Region`) nur tonale Spitzen verriegelt, aber keinen Transienten-Phasen-Reset auslöst (und der Transienten-Bypass im Vocoder bislang inaktiv ist).
-- **Mechanismus (verschlankt 2026-12-14, DSP statt NN):** Klassischer Spektral-Flux-Transienten-Detektor für punktgenauen Phase-Reset im Phase Vocoder und/oder Kopplung an den vorhandenen `LowGuard`-Transienten-Bypass (`pl_transient_bypass.c`, 0 ms Zusatzlatenz, direkt messbar an `datasets/speech/3a–3c`). Kein schweres neuronales Netz nötig.
+- **Umgesetzt (`feat/wp76-vocoder-transient-sharpening`, `603f1d9`, 2026-12-14) ✅️:** Option A (`LowGuard`-Transienten-Bypass + `WP-112`-Mehrstimmen-Pegelkopplung + Auto-AGC-Hold für `PL_VOICE_MOTOR_VOCODER`, exakte `fftSize`-Ausrichtung) + Option B (kausale Früherkennung im unverfensterten `gInFIFO` über 256-Sample-Subblöcke mit `1,8×`-Flanken-Gate und Warmup-Schutz, Multi-Hop-Positionsverfolgung, True-Time-Phasenreset `gLastPhase[k]` + Linearphasen-Fallback `-2π·k·transPos/N` auf leisen Bins, lückenlose lineare Magnituden-Interpolation im `Phase-Lock`-Transientenpfad). **0 neue Parameter**, **0 ms Zusatzlatenz**, `Phase-Lock = Aus` (`ab_null`) und alle Baselines unter `tests/baseline/` unverändert; `vocoder_transients` (`VT1–VT6`), `multires` (`MR3` HF-Messkorrektur `1,5 kHz`), `make test` (`112/112` `NN=1`/`NN=0`), `make test-dpf` (`3/3`) und Live-Hörtest grün.
 
 ### M10 — Harmonizer, Humanizing & Multi-Out (Ideen-Backlog)
 
@@ -1254,7 +1253,7 @@ Kehlkopf-Wanderung folgt.
 | Robusteres Pitch-Tracking (Median-Filter) — WP-73 ✅️ | WP-73 | Vor der Umsetzung gemessen und als nicht nötig erkannt: Geister-Oktaven fängt die bestehende Oktav-Kontinuitätsstufe ab, kein Produktivcode geändert. Offen bleibt nur eine optionale Median-Glättung des reinen UI-Werts (⬜, ohne Klang- und Latenzfolge). |
 | Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder) — WP-74 ⬜ | WP-74 | Beim Pitchen nach unten bleibt der Transienten-Punch erhalten und es rauscht nicht; beim Pitchen nach oben füllt der Vocoder die spektralen Lücken weich auf. Abhängig von WP-42 und WP-48; der nötige Latenzausgleich zwischen den Motoren ist vorher als Grundsatzentscheidung zu klären (siehe §7). |
 | Neural Formant Mapping (Hybride KI/DSP-Steuerung) — WP-75 ⬜ | WP-75 | Schnelle Tonsprünge beim Snap-to-Pitch von Akkorden klingen natürlicher, weil die Formant-Korrektur nicht starr arbeitet, sondern der biologischen Kehlkopf-Wanderung folgt. Abhängig von WP-61 und WP-62. |
-| Neural Transient Trigger (Phase Vocoder Phase-Lock) — WP-76 ⬜ | WP-76 | Schnelle Transienten (Konsonanten, Bass-Attacks) kommen knackig und sauber durch, statt zeitlich verschmiert zu werden. Abhängig von WP-45 (Phase Locking). |
+| Phase-Vocoder-Transienten-Schärfung (`LowGuard`-Bypass + True-Time Phase-Reset) — WP-76 ✅️ | WP-76 | Harte Plosive, Zischlaute und Bass-Slaps bleiben im Phase Vocoder knackig ohne `-49 dB`-Doppel-Echo (`0 ms` Zusatzlatenz, `0` neue Parameter, `Phase-Lock = Aus` bit-identisch). |
 | Diatonischer Harmonizer & MIDI-Akkorderkennung — WP-81 ✅️ | WP-81 | Automatische Harmoniestimmen nach Tonart/Voicing (ohne MIDI) oder anhand live erkannter MIDI-Akkorde (z. B. `Cm`, `E7b5`) rund um die gesungene Melodie. |
 | Voice-Humanizing (Mikro-Timing) — WP-82 ⬜ | WP-82 | Pro Stimme einstellbarer oder zufällig verteilter Mikro-Timing-Versatz (und optional Mikro-Detune) für natürlichere, chorische Harmonien ohne Phasenstarrheit. |
 | Multi-Out pro Stimme — WP-83 ⬜ | WP-83 | Einzelausgänge pro Stimme (Main + Aux/Voice-Outs je nach Plugin-Format CLAP/VST3/LV2) zum getrennten Mischen und Effektieren einzelner Harmoniestimmen in der DAW (Priorität: später). |
@@ -1431,7 +1430,7 @@ Status: `✅️` = fertig (Paket vollständig umgesetzt und Gate erfüllt), `�
 | WP-73 | Robusteres Pitch-Tracking (Median-Filter) | ✅️ (gemessen, kein Handlungsbedarf) | F3 |
 | WP-74 | Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder) | ❌ verworfen (obsolet seit WSOLA + Cepstrum LPC) | F3, F8 |
 | WP-75 | Neural Formant Mapping (Hybride KI/DSP-Steuerung; Neutraining auf Cepstrum LPC & 44,1/96 kHz offen) | 🚧 (48-kHz-Durchstich aktiv) | F3, F8 |
-| WP-76 | Phase-Vocoder-Transienten-Schärfung (DSP Phase-Reset / Transienten-Bypass statt NN) | ⬜ | F3, F8 |
+| WP-76 | Phase-Vocoder-Transienten-Schärfung (`LowGuard`-Bypass + True-Time Multi-Hop Phase-Reset) | ✅️ | F3, F8 |
 | WP-80 | Cleanup und Namenskonventionen (gebündelt als Pre-1.0.0-Paket) | ⬜ | F10, F12, F9 |
 | WP-81 | Diatonischer Harmonizer & MIDI-Akkorderkennung (WP-81a–g ✅) | ✅️ | F3, Poly |
 | WP-82 | Voice-Humanizing (Mikro-Timing, Drift, Onset-Scoop) | ✅️ | Poly, Mix |

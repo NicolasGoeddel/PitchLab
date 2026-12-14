@@ -8,6 +8,27 @@
 
 ---
 
+## WP-76 — Phase-Vocoder-Transienten-Schärfung (`LowGuard`-Bypass + True-Time Multi-Hop Phase-Reset) (2026-12-14) ✅️
+
+Umgesetzt gemäß [`PLAN_WP76_VOCODER_TRANSIENT_SHARPENING.md`](PLAN_WP76_VOCODER_TRANSIENT_SHARPENING.md) auf `feat/wp76-vocoder-transient-sharpening` (`603f1d9`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`84` unverändert), **0 ms Zusatzlatenz**, **~0 %** Dauer-CPU; `Phase-Lock = Aus` (`ab_null`) sowie sämtliche Referenzdateien unter `tests/baseline/` (`offline_render.txt`, `instance_render.txt`, `latency_matrix.txt`, `params_golden.txt`) bleiben **100 % unverändert**.
+
+**Was sich beim Hören und Messen ändert:**
+1. **`LowGuard`-Transienten-Bypass + Mehrstimmen-Pegelkopplung für den Phase Vocoder (`src/dsp/pl_poly_engine.c`, `src/dsp/pl_transient_bypass.h`, `docs/SIGNAL_PATHS.md`):**
+   - Schaltet den gemeinsamen, sample-genauen `LowGuard`-Transienten-Bypass (`motorDelay == fftSize`, `0` Samples Versatz über FFT `1024..8192`, `4x/8x`, alle Hop-Offsets) inkl. `WP-112`-Mehrstimmen-Pegelkopplung (`8v 1/N`-Überschuss `+0,28 dB`) und `Auto AGC`-Einsatz-Hold für alle fünf Motoren frei (die beiden LPC-only-Guards bleiben unangetastet).
+   - Stimmlose Zischlaute (`2a_Sibilant` HF `> 2,5 kHz`: `-4,51 → -1,06 dB`, `2b`: `-4,55 → -2,15 dB`) und Plosive (`3a–3c`) bleiben klar und ungepitcht, bei `0,0 %` Stimmhaft-Leck auf `Jajajaja` und `A2 hard attack`.
+2. **Frühe Zeitbereichs-Verfolgung & True-Time-Phasenreset (`src/dsp/sparta_pitch_shift.c`, aktiv bei `Phase-Lock` & `Region`):**
+   - Kausale Früherkennung im unverfensterten `gInFIFO`-Rechtsrand (`256`-Sample-Subblöcke mit `1,8×`-Flanken-Gate und `gPrevSynValid`-Warmup gegen sanfte Fade-ins und Vibrato-Fehltrigger) verfolgt die exakte Transienten-Position über Ein-, Mittel- und Auslaufhop (beseitigt die bisherige E.2-Selbstsperre durch 45-ms-Cooldown am Fensterrand).
+   - True-Time-Phasenreset (`gLastPhase[k]` am Ziel-Bin + analytischer Linearphasen-Fallback `-2π·k·transPos/N` auf leisen Bins `< 1,5 %`) statt `1/f`-zeitverzerrter Quell-Bin-Phase; lückenlose lineare Magnituden-Interpolation im `Phase-Lock`-Transientenpfad beseitigt das `-49,6 dB`-Loch und Doppel-Echo bei Up-Pitch.
+   - Reale Audio-Werte (`FFT 4096`, `Formant = Preserve`, `+12 HT`, `PL=FULL → FULL+TB`): `Bass Deep Slap` Pre-Echo `-17,87 → -25,11 dB` / Peak `-6,14 → +0,63 dB`, `Bass High Slap` `-18,39 → -23,79 dB` / `-6,21 → -0,28 dB`, `Bah Staccato` `-25,69 → -30,29 dB` / `-5,78 → -0,84 dB`, `3c` `-21,76 → -24,76 dB` / `-5,61 → -2,55 dB`; Nicht-Oktav-Burst+Ton (`+7/−5 HT`) `|F0-Fehler| ≤ 0,12 ct`.
+3. **Messkorrektur in `tests/multires_test.c` (`MR3 Part B`):**
+   - Durch die 13-dB-Verbesserung von `PV4096` (`-15,36/-13,28 → -28,83/-26,25 dB`) dominierte der durchlaufende `110–440-Hz`-Bass-Drone das Vor-Fenster. Ein `1,5-kHz`-Butterworth-Hochpass im Test misst wieder das echte `3,2-kHz`-Pluck-Vor-Echo (`+5 HT`: `PV -35,86` vs. `MR -41,19 dB`, Diff `5,33 dB > 4,0 dB`; `-5 HT`: `PV -27,21` vs. `MR -29,91 dB < -28,0 dB` und `<= PV`).
+
+**Verifikation (2026-12-14):**
+- `make test` (`NN=1` & `NN=0`): **112/112 PASS** (inkl. neuer Suite `vocoder_transients` `VT1–VT6`, `package_e`, `multires`, `unison_bypass_phase`, `staccato_dynamics`, `ab_null`, `offline_render`, `instance_render`, `ui_param_coverage` `84/84`).
+- `make test-dpf`: **3/3 PASS** unter ASan/UBSan; ASan/UBSan auf `vocoder_transients`, `package_e`, `multires`, `unison_bypass_phase` **4/4 PASS** (0 Fehler/Leaks); `make` Release-Build mit **0 Warnungen**; Live-Hörtest (2048 FFT) durch Nutzer bestätigt.
+
+---
+
 ## WP-112 — Multi-Voice Transient-Bypass Level Coupling & WSOLA Unison Phase Resync (2026-12-14) ✅️
 
 Umgesetzt gemäß [`PLAN_WP112_UNISON_BYPASS_PHASE.md`](PLAN_WP112_UNISON_BYPASS_PHASE.md) auf `feat/wp112-unison-bypass-phase` (`4b9d0fa`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`84` unverändert; alle Dateien unter `tests/baseline/` 100 % unverändert), **0 ms Zusatzlatenz**, **~0 %** Dauer-CPU; 1-Stimmen-Pfad (`gsum <= 1,01`) sowie ungedriftete Unison-/Akkord-Pfade bleiben 100 % bit-identisch.
