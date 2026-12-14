@@ -154,6 +154,13 @@ typedef struct _sparta_pitchShift_data
     /* WP-98: vorgemappte Cepstrum-Huelle je Frame (N/2 + 1), vorallokiert. */
     float* gFormantWarpedEnv;
 
+    /* WP-76: early unwindowed time-domain transient tracker in gInFIFO[ch] */
+    float* gTdRmsEma;      /* slow 60-ms RMS envelope per channel */
+    float* gTdPrevSubRms;  /* previous 256-sample sub-block RMS (slope gate) */
+    int*   gTdCooldown;    /* refractory cooldown in samples (~45 ms) */
+    int*   gTdTransPos;    /* active transient sample index inside gInFIFO [0..N-1], -1 = none */
+    int*   gTdPrimed;      /* 0 until first sub-block primes EMA */
+
 } sparta_pitchShift_data;
 
 void sparta_pitchShift_create
@@ -267,6 +274,14 @@ void sparta_pitchShift_create
     h->gRmsEma = (float*)calloc((size_t)nCH, sizeof(float));
     h->gPrevEnergy = (float*)calloc((size_t)nCH, sizeof(float));
     h->gTransientCooldown = (int*)calloc((size_t)nCH, sizeof(int));
+    /* WP-76: Zeitbereichs-Transientenverfolgung (pro Kanal, vorallokiert). */
+    h->gTdRmsEma = (float*)calloc((size_t)nCH, sizeof(float));
+    h->gTdPrevSubRms = (float*)calloc((size_t)nCH, sizeof(float));
+    h->gTdCooldown = (int*)calloc((size_t)nCH, sizeof(int));
+    h->gTdTransPos = (int*)calloc((size_t)nCH, sizeof(int));
+    h->gTdPrimed = (int*)calloc((size_t)nCH, sizeof(int));
+    for (i = 0; i < nCH; i++)
+        h->gTdTransPos[i] = -1;
 
     /* COLA-Normierung: Mittelwert von sum_j w^2(p + j*hop) ueber p = 0..hop-1.
        Ersetzt das hart verdrahtete 2/osamp (RC-5, behebt den -2.5 dB Fehler). */
@@ -318,6 +333,11 @@ void sparta_pitchShift_destroy
         free(h->gRmsEma);
         free(h->gPrevEnergy);
         free(h->gTransientCooldown);
+        free(h->gTdRmsEma);
+        free(h->gTdPrevSubRms);
+        free(h->gTdCooldown);
+        free(h->gTdTransPos);
+        free(h->gTdPrimed);
         free(h->bandGain);
         free(h->gWorkPhase);
         free(h->gFormantSynEnv);
@@ -713,8 +733,6 @@ static int pl_sparta_detect_transient(sparta_pitchShift_data* h, int ch, int n2)
         && normFlux > 0.28f) {
         triggered = 1;
         h->gTransientCooldown[ch] = cooldownHops;
-        if (ch == 0)
-            h->lastTransientCount++;
     }
 
     h->gFluxEma[ch] += alpha * ((float)flux - h->gFluxEma[ch]);
@@ -728,6 +746,118 @@ static int pl_sparta_detect_transient(sparta_pitchShift_data* h, int ch, int n2)
         h->gPrevEnergy[ch] = 0.0f;
 
     return triggered;
+}
+
+/* WP-76: Kausale Zeitbereichs-Transientenverfolgung im ungefensterten
+ * gInFIFO[ch]. Scannt nur den neu angekommenen Hop in 256-Sample-Blöcken,
+ * findet den exakten Sample-Peak und haelt die Position ueber Ein-, Mittel-
+ * und Ausgangshop phasenkohaerent. Zaehlt Transienten-Ereignisse zentral
+ * (inkl. Spektralflux-Fallback), damit beide Detektoren denselben Attack
+ * nicht doppelt zaehlen. Rueckgabe: 1 wenn ein aktiver Transient im
+ * aktuellen Fenster liegt. Reines C11, keine Allokation, keine Sperre. */
+static int pl_sparta_track_td_transient(sparta_pitchShift_data* h, int ch,
+                                        int specFluxTriggered)
+{
+    const int N = h->fftFrameSize;
+    const int step = h->stepSize;
+    const int startNew = N - step;
+    /* 256-Sample-Blöcke: überbrücken mindestens eine Periode typischer
+       Stimmen (>=110 Hz), damit die RMS eines sanften Fade-Ins nicht durch
+       die Wellenformphase um >1,8x zwischen Blöcken schwankt. Der Peak-
+       Index bleibt samplegenau im enthaltenen Block. */
+    const int sub = 256;
+    const float sr = (h->sampleRate > 1.0f) ? h->sampleRate : 48000.0f;
+    const float coef = 1.0f - expf(-(float)sub / (0.060f * sr));
+    int cdSamples = (int)(0.045f * sr);
+    int p;
+    int tdNewEvent = 0;
+    int fluxNewEvent = 0;
+
+    if (cdSamples < step)
+        cdSamples = step;
+
+    /* Position des laufenden Transienten mit dem FIFO-Shift mitfuehren. */
+    if (h->gTdTransPos[ch] >= 0)
+        h->gTdTransPos[ch] -= step;
+    if (h->gTdTransPos[ch] < 0)
+        h->gTdTransPos[ch] = -1;
+
+    for (p = startNew; p < N; p += sub) {
+        int m = (p + sub <= N) ? sub : (N - p);
+        double e = 0.0;
+        float pk = 0.0f;
+        int pkIdx = p;
+        int q;
+        float rms;
+
+        for (q = p; q < p + m; ++q) {
+            float x = h->gInFIFO[ch][q];
+            if (!isfinite(x))
+                x = 0.0f;
+            e += (double)x * (double)x;
+            if (fabsf(x) > pk) {
+                pk = fabsf(x);
+                pkIdx = q;
+            }
+        }
+        rms = sqrtf((float)(e / (double)m));
+        if (!isfinite(rms))
+            rms = 0.0f;
+
+        /* Warmup: ersten Block nur als Referenz setzen (kein Fehltrigger). */
+        if (!h->gTdPrimed[ch]) {
+            h->gTdRmsEma[ch] = rms;
+            h->gTdPrevSubRms[ch] = rms;
+            h->gTdPrimed[ch] = 1;
+            continue;
+        }
+
+        if (h->gTdCooldown[ch] > 0)
+            h->gTdCooldown[ch] -= m;
+
+        if (h->gPrevSynValid[ch] != 0
+            && h->gTdCooldown[ch] <= 0
+            && rms > 0.008f
+            && rms > 3.5f * (h->gTdRmsEma[ch] + 0.004f)
+            && rms > 1.8f * (h->gTdPrevSubRms[ch] + 0.003f)) {
+            h->gTdTransPos[ch] = pkIdx;
+            h->gTdCooldown[ch] = cdSamples;
+            tdNewEvent = 1;
+        }
+
+        h->gTdPrevSubRms[ch] = rms;
+        h->gTdRmsEma[ch] += coef * (rms - h->gTdRmsEma[ch]);
+        if (!isfinite(h->gTdRmsEma[ch]))
+            h->gTdRmsEma[ch] = 0.0f;
+    }
+
+    /* Rueckfall auf den Spektralflux, wenn der Zeitbereichs-Slope-Gate den
+     * Einsatz nicht sieht (z. B. HF-Transient in lautem Tiefton-Drone). */
+    if (specFluxTriggered != 0 && h->gTdTransPos[ch] < 0) {
+        float pk = 0.0f;
+        int pkIdx = N / 2;
+        const int lo = N / 4;
+        const int hi = (3 * N) / 4;
+        for (p = lo; p < hi; ++p) {
+            float x = h->gInFIFO[ch][p];
+            float a;
+            if (!isfinite(x))
+                x = 0.0f;
+            a = fabsf(x);
+            if (a > pk) {
+                pk = a;
+                pkIdx = p;
+            }
+        }
+        h->gTdTransPos[ch] = pkIdx;
+        fluxNewEvent = 1;
+    }
+
+    if (ch == 0 && (tdNewEvent || fluxNewEvent))
+        h->lastTransientCount++;
+
+    return (h->gTdTransPos[ch] >= 0
+            && h->gTdTransPos[ch] < h->fftFrameSize) ? 1 : 0;
 }
 
 void sparta_pitchShift_apply
@@ -877,10 +1007,13 @@ void sparta_pitchShift_apply
                 }
 
                 /* Paket E.2: Transienten-Detektor auf dem ROHEN Betragsspektrum
-                 * (vor der Formant-Begradigung). */
-                isTransient = (h->phaseLockMode != SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF)
-                    ? pl_sparta_detect_transient(h, ch, fftFrameSize2)
-                    : 0;
+                 * (vor der Formant-Begradigung). WP-76: dazu die fruehe
+                 * Zeitbereichsverfolgung im ungefensterten gInFIFO. */
+                isTransient = 0;
+                if (h->phaseLockMode != SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF) {
+                    isTransient = pl_sparta_detect_transient(h, ch, fftFrameSize2);
+                    isTransient = pl_sparta_track_td_transient(h, ch, isTransient);
+                }
 
                 /* ************** WP-60: FORMANT-STUFE *************
                    Einmal je Hop und Kanal die Spektralhuellkurve schaetzen und
@@ -1295,6 +1428,11 @@ void sparta_pitchShift_apply
                     h->gPrevSynValid[ch] = 0;
                     h->gPrevAnaValid[ch] = 0;
                     h->gTransientCooldown[ch] = 0;
+                    h->gTdRmsEma[ch] = 0.0f;
+                    h->gTdPrevSubRms[ch] = 0.0f;
+                    h->gTdCooldown[ch] = 0;
+                    h->gTdTransPos[ch] = -1;
+                    h->gTdPrimed[ch] = 0;
 
                     /* Bisheriger Pfad, unveraendert: jeder Bin fuehrt seine
                        Phase eigenstaendig weiter (bit-identisch bei AUS). */
@@ -1340,39 +1478,72 @@ void sparta_pitchShift_apply
                     }
                 }
                 else if (isTransient) {
-                    /* Paket E.2: Vertikale Phasenkohaerenz auf Fenstermitte N/2.
-                       Jedes aktive Synthese-Bin richtet seine Phase direkt an
-                       der Analyse-Phase der zugehoerigen Quelle (inkl.
-                       Fenstermitten-Paritaet (src - k) * pi) aus. */
+                    /* WP-76: True-Time-Phasenreset. Die Phase wird am exakten
+                       Sample-Zeitpunkt des Transienten im Fenster ausgerichtet
+                       (nicht mehr 1/f-verzerrt ueber die Quell-Bin-Phase).
+                       Bei leisen Analyse-Bins analytische lineare Phase, damit
+                       auch Nicht-Oktav-Verschiebungen (+7/-5 HT) kohaerent
+                       bleiben. Betraege im FULL-Modus lueckenfrei interpoliert
+                       (kein Odd-Bin-Null-Muster / N/2-Spiegelecho). */
+                    const float* rawMag =
+                        (h->gPrevAnaMagn != NULL && h->gPrevAnaMagn[ch] != NULL)
+                        ? h->gPrevAnaMagn[ch] : h->gAnaMagn[ch];
+                    float maxRawMag = 0.0f;
+                    int transPos = h->gTdTransPos[ch];
+
+                    if (transPos < 0 || transPos >= h->fftFrameSize)
+                        transPos = -1;
+
+                    for (k = 0; k <= fftFrameSize2; k++) {
+                        if (rawMag[k] > maxRawMag)
+                            maxRawMag = rawMag[k];
+                    }
+
                     if (h->phaseLockMode != SPARTA_PITCH_SHIFT_PHASE_LOCK_REGION)
                         pl_sparta_assign_regions(h, ch, fftFrameSize2);
 
                     for (k = 0; k <= fftFrameSize2; k++) {
-                        int src;
                         double resetPhase;
 
-                        magn = h->gSynMagn[ch][k];
                         if (h->phaseLockMode == SPARTA_PITCH_SHIFT_PHASE_LOCK_REGION) {
-                            src = h->gGebietSrc[ch][k];
+                            int src = h->gGebietSrc[ch][k];
                             if (src < 0) {
                                 h->gSumPhase[ch][k] = 0.0;
                                 h->gWorkMag[k] = 0.0f;
                                 h->gWorkPhase[k] = 0.0f;
                                 continue;
                             }
+                            magn = h->gSynMagn[ch][k];
                         } else {
                             double fk = pl_sparta_bin_factor(h, k, fftFrameSize2,
                                                              fStart, fEnd);
-                            src = (int)round((double)k / fk);
-                            if (src < 0)
-                                src = 0;
-                            if (src > fftFrameSize2)
-                                src = fftFrameSize2;
+                            double srcPos = (double)k / fk;
+                            if (srcPos >= 0.0
+                                && srcPos <= (double)fftFrameSize2) {
+                                int b0 = (int)floor(srcPos);
+                                double fr = srcPos - (double)b0;
+                                int b1 = (b0 < fftFrameSize2) ? (b0 + 1) : b0;
+                                magn = (float)((double)h->gAnaMagn[ch][b0]
+                                               * (1.0 - fr)
+                                             + (double)h->gAnaMagn[ch][b1] * fr);
+                                if (anaEnergy <= 0.0)
+                                    magn /= sqrtf((float)fk);
+                            } else {
+                                magn = 0.0f;
+                            }
+                            h->gSynMagn[ch][k] = magn;
                         }
 
-                        resetPhase = pl_sparta_wrap_phase(
-                            (double)h->gLastPhase[ch][src]
-                            + ((((src - k) & 1) != 0) ? SAF_PId : 0.0));
+                        if (transPos >= 0
+                            && rawMag[k] < 0.015f * maxRawMag) {
+                            double linPh = -2.0 * SAF_PId * (double)k
+                                         * (double)transPos
+                                         / (double)h->fftFrameSize;
+                            resetPhase = pl_sparta_wrap_phase(linPh);
+                        } else {
+                            resetPhase = pl_sparta_wrap_phase(
+                                (double)h->gLastPhase[ch][k]);
+                        }
                         if (!isfinite(resetPhase))
                             resetPhase = 0.0;
                         h->gSumPhase[ch][k] = resetPhase;
@@ -1975,6 +2146,11 @@ void sparta_pitchShift_reset(void* hSmb)
         h->gRmsEma[ch] = 0.0f;
         h->gPrevEnergy[ch] = 0.0f;
         h->gTransientCooldown[ch] = 0;
+        h->gTdRmsEma[ch] = 0.0f;
+        h->gTdPrevSubRms[ch] = 0.0f;
+        h->gTdCooldown[ch] = 0;
+        h->gTdTransPos[ch] = -1;
+        h->gTdPrimed[ch] = 0;
     }
     h->lastPeakCount = 0;
     h->lastTransientCount = 0;

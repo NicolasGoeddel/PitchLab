@@ -4,8 +4,8 @@
  * ZWECK
  *   Gemeinsame, latenzausgerichtete Erkennung und 1:1-Ueberblendung von
  *   stimmlosen Konsonanten/Zischlauten (s, f, sh, h) sowie harten Plosiv-/
- *   Pick-/Slap-Transienten (t, k, p, Bass-Slap) fuer PSOLA, WSOLA und
- *   Pitch-Sync FFT (nicht fuer Phase Vocoder).
+ *   Pick-/Slap-Transienten (t, k, p, Bass-Slap) fuer alle fuenf Motoren
+ *   (Phase Vocoder, PSOLA, Pitch-Sync FFT, WSOLA und Multi-Res FFT).
  *
  *   Laeuft EINMAL pro 128-Sample-Hop in PL_PolyEngine auf inFIFO[0]. Durch den
  *   gemeinsamen Verzoegerungsring (motorDelaySamples) und 2 ms Lookahead

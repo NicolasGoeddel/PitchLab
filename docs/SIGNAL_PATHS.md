@@ -153,7 +153,7 @@ flowchart LR
   `N - N_short`-Ringpuffer sample-genau ausgerichtet. Die gemeldete Latenz
   entspricht `pl_latency_samples(fftSize) = 128 + N` (identisch zum Phase Vocoder);
   `Phase-Lock` (`0/1/2`) und `glideMs` wirken synchron auf beide Bänder.
-- Für **PSOLA, Pitch-Sync FFT, WSOLA und Multi-Res FFT** (nicht Phase Vocoder) läuft nach
+- Für **alle fünf Motoren** (Phase Vocoder, PSOLA, Pitch-Sync FFT, WSOLA und Multi-Res FFT) läuft nach
   Motor + LPC-Formantstufe ein gemeinsamer, latenzausgerichteter
   **Unvoiced-/Transienten-Bypass** (`pl_transient_bypass`): stimmlose
   Frikative (`s, f, sh, h`) und harte Plosiv-/Pick-/Slap-Transienten werden

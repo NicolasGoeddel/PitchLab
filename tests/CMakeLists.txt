@@ -1318,6 +1318,18 @@ pl_add_rt_guard(pl_unison_bypass_phase_test)
 add_test(NAME unison_bypass_phase COMMAND pl_unison_bypass_phase_test)
 
 # ---------------------------------------------------------------------------
+# WP-76: Phase-Vocoder Transient Sharpening (VT1..VT6). Reine synthetische
+# Signale: Impuls-Delay, 3-ms-Burst Schaerfe/Echo, Nicht-Oktav Burst+Tone,
+# Vibrato-Fehltrigger, LowGuard-Bypass im Vocoder, RT-Guard/Mehrkanal.
+# ---------------------------------------------------------------------------
+add_executable(pl_vocoder_transients_test vocoder_transients_test.c)
+target_link_libraries(pl_vocoder_transients_test
+    PRIVATE pl_instance pl_dsp pl_analysis m)
+target_compile_options(pl_vocoder_transients_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_vocoder_transients_test)
+add_test(NAME vocoder_transients COMMAND pl_vocoder_transients_test)
+
+# ---------------------------------------------------------------------------
 # Paket M: MIDI-Expressivitaet (Velocity Depth, organisches Mod-Wheel-Vibrato,
 # Aftertouch Aus/Lautstaerke/Vibrato, unabhaengiges Pitch-Wheel in allen 4
 # Modi) & 16-Stimmen-Polyphonie (inkl. RT-Guard).

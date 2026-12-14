@@ -3207,8 +3207,7 @@ static void poly_mix_sample_agc_swell(PL_PolyEngine* eng, int nCh, float* wet,
         const int activeVoices = pl_voice_pool_active_count(eng->pool);
         const int bbActive = (eng->beatboxBypass != 0 && eng->bbSep != NULL);
         const float bbP = bbActive ? eng->bbPercFrame[eng->fifoIdx] : 0.0f;
-        const float tbE = (!bbActive && eng->tbActive
-                           && eng->motor != PL_VOICE_MOTOR_VOCODER)
+        const float tbE = (!bbActive && eng->tbActive)
             ? eng->tbEnv[eng->fifoIdx] : 0.0f;
         const float tbR = (tbE > 0.0f) ? eng->tbRaw[eng->fifoIdx] : 0.0f;
         float gsum = pl_voice_pool_gain_sum(eng->pool);
@@ -3249,8 +3248,7 @@ static void poly_mix_sample_agc_swell(PL_PolyEngine* eng, int nCh, float* wet,
             eng->wetRmsFast += eng->agcFastCoef * (wetNormSq - eng->wetRmsFast);
             activeNow = (gsum >= 0.5f && eng->inRmsFast > actThrSq) ? 1 : 0;
 
-            if (activeNow && !eng->agcWasActive
-                && eng->motor != PL_VOICE_MOTOR_VOCODER) {
+            if (activeNow && !eng->agcWasActive) {
                 eng->agcHoldLeft = (int)(0.020 * eng->sampleRate);
             }
             eng->agcWasActive = activeNow;
@@ -3290,7 +3288,7 @@ static void poly_mix_sample_agc_swell(PL_PolyEngine* eng, int nCh, float* wet,
             eng->tbGainCur  = 1.0f;
             eng->tbRmsPrimed = 0;
             tbScale = 1.0f;
-        } else if (!bbActive && eng->motor != PL_VOICE_MOTOR_VOCODER) {
+        } else if (!bbActive) {
             const float dryD = (eng->mix != NULL)
                 ? pl_mix_last_dry(eng->mix) : dryMono;
             const float drySq = dryD * dryD;
@@ -3419,7 +3417,7 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
             }
             voiceIn = eng->bbHarm;
             eng->tbActive = 0;
-        } else if (eng->tb != NULL && eng->motor != PL_VOICE_MOTOR_VOCODER) {
+        } else if (eng->tb != NULL) {
             int motorDelay;
             if (eng->motor == PL_VOICE_MOTOR_WSOLA) {
                 float minF = 1.0f;
