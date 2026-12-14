@@ -183,11 +183,19 @@ ImVec2 pitchZoomFitPillCenter(float stageW)
         pillsW += pldpf::textWidth(labels[i], 9.5f) + 14.0f + 4.0f;
 
     const float right = stageW - 12.0f;
+    const float minusW = 22.0f;
+    const float readoutW = 50.0f;
+    const float plusW = 22.0f;
     const float fitW = pldpf::textWidth("Fit", 9.5f) + 14.0f;
-    const float zoomW = 22.0f + 2.0f + 48.0f + 2.0f + 22.0f + 4.0f + fitW;
-    const float zx = std::max(tabsEndX + 8.0f,
-                              right - pillsW - 10.0f - zoomW);
-    return ImVec2(zx + zoomW - 0.5f * fitW, 9.0f + 11.0f);
+    const float capsuleW = minusW + readoutW + plusW + fitW;
+    const float zoomLabelW = pldpf::textWidth("Zoom:", 10.0f, pldpf::monoFont())
+                           + 6.0f;
+    const float sepGap = 18.0f;
+    const float groupW = zoomLabelW + capsuleW + sepGap + pillsW;
+    const float gx = std::max(tabsEndX + 8.0f, right - groupW);
+    const float cx = gx + zoomLabelW;
+    return ImVec2(cx + minusW + readoutW + plusW + 0.5f * fitW,
+                  7.0f + 13.0f);
 }
 
 /* ------------------------------------------------------------------ */

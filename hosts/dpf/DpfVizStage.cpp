@@ -1364,27 +1364,39 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
         for (int i = 0; i < 4; ++i)
             pillsW += textWidth(labels[i], 9.5f) + 14.0f + 4.0f;
 
+        /* WP-109 polish: one grouped capsule around [- | readout | + | Fit]
+         * with a "Zoom:" prefix and a crisp separator before the layer pills,
+         * matching the "FFT Bins:" / "Source:" Dark-Lab header style. */
+        const float capY = pos.y + 7.0f;
+        const float capH = 26.0f;
         const float minusW = 22.0f;
-        const float readoutW = 48.0f;
+        const float readoutW = 50.0f;
         const float plusW = 22.0f;
         const float fitW = textWidth("Fit", 9.5f) + 14.0f;
-        const float zoomW = minusW + 2.0f + readoutW + 2.0f + plusW + 4.0f
-                          + fitW;
-        const float zx = std::max(tabsEndX + 8.0f,
-                                  right - pillsW - 10.0f - zoomW);
+        const float capsuleW = minusW + readoutW + plusW + fitW;
+        const float zoomLabelW = textWidth("Zoom:", 10.0f, monoFont()) + 6.0f;
+        const float sepGap = 18.0f;
+        const float groupW = zoomLabelW + capsuleW + sepGap + pillsW;
+        const float gx = std::max(tabsEndX + 8.0f, right - groupW);
+        const float cx = gx + zoomLabelW;
+
+        text(dl, ImVec2(gx, pos.y + 14.0f), t.textMuted, "Zoom:", 10.0f,
+             monoFont());
+
+        const ImVec2 cmin(cx, capY);
+        const ImVec2 cmax(cx + capsuleW, capY + capH);
+        dl->AddRectFilled(cmin, cmax, t.bgInput, 3.0f);
 
         ImGui::PushID("pitchZoom");
-        float bx = zx;
-        if (segButton(dl, "##zoomOut", ImVec2(bx, pos.y + 9.0f),
-                      ImVec2(minusW, 22.0f), "-", false, t.cyan,
+        float bx = cx;
+        if (segButton(dl, "##zoomOut", ImVec2(bx, capY),
+                      ImVec2(minusW, capH), "-", false, t.cyan,
                       pitchZoomMode_ != PitchZoomFull,
                       "Zoom out (more octaves, Ctrl+Wheel)"))
             stepPitchZoom(-1, 0.5f);
-        bx += minusW + 2.0f;
+        bx += minusW;
 
-        const ImVec2 rmin(bx, pos.y + 9.0f);
-        const ImVec2 rmax(bx + readoutW, pos.y + 31.0f);
-        panel(dl, rmin, rmax, t.bgInput, t.border, 3.0f, 1.0f);
+        /* Readout sits seamlessly inside the capsule (no inner box). */
         char zbuf[16];
         ImU32 zcol = t.text;
         if (pitchZoomMode_ == PitchZoomFit)
@@ -1402,19 +1414,19 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
             std::snprintf(zbuf, sizeof(zbuf), "%d Oct", pitchZoomMode_);
         }
         const float ztw = textWidth(zbuf, 9.5f, monoFont());
-        text(dl, ImVec2(rmin.x + 0.5f * (readoutW - ztw), rmin.y + 5.0f),
+        text(dl, ImVec2(bx + 0.5f * (readoutW - ztw), capY + 7.0f),
              zcol, zbuf, 9.5f, monoFont());
-        bx += readoutW + 2.0f;
+        bx += readoutW;
 
-        if (segButton(dl, "##zoomIn", ImVec2(bx, pos.y + 9.0f),
-                      ImVec2(plusW, 22.0f), "+", false, t.cyan,
+        if (segButton(dl, "##zoomIn", ImVec2(bx, capY),
+                      ImVec2(plusW, capH), "+", false, t.cyan,
                       pitchZoomMode_ != PitchZoom1Oct,
                       "Zoom in (fewer octaves, Ctrl+Wheel)"))
             stepPitchZoom(1, 0.5f);
-        bx += plusW + 4.0f;
+        bx += plusW;
 
-        if (segButton(dl, "##fit", ImVec2(bx, pos.y + 9.0f),
-                      ImVec2(fitW, 22.0f), "Fit",
+        if (segButton(dl, "##fit", ImVec2(bx, capY),
+                      ImVec2(fitW, capH), "Fit",
                       pitchZoomMode_ == PitchZoomFit, t.cyan, true,
                       "Auto-Fit zoom & scroll to visible notes"))
         {
@@ -1431,16 +1443,35 @@ void DpfVizStage::drawStageHeader(DpfVizHost& host, ImVec2 pos, ImVec2 size)
         }
         ImGui::PopID();
 
+        /* Thin inner cell dividers, then the crisp outer capsule outline on
+         * top so the active Fit highlight never eats the border. */
+        const float divTop = pos.y + 10.0f;
+        const float divBot = pos.y + 30.0f;
+        dl->AddLine(ImVec2(cx + minusW, divTop),
+                    ImVec2(cx + minusW, divBot), t.border, 1.0f);
+        dl->AddLine(ImVec2(cx + minusW + readoutW, divTop),
+                    ImVec2(cx + minusW + readoutW, divBot), t.border, 1.0f);
+        dl->AddLine(ImVec2(cx + minusW + readoutW + plusW, divTop),
+                    ImVec2(cx + minusW + readoutW + plusW, divBot),
+                    t.border, 1.0f);
+        dl->AddRect(cmin, cmax, t.border, 3.0f, 0, 1.0f);
+
+        /* Clear vertical separator between the Zoom capsule and the layer
+         * legend pills, centered in the 18 px gap. */
+        dl->AddLine(ImVec2(cx + capsuleW + 9.0f, divTop),
+                    ImVec2(cx + capsuleW + 9.0f, divBot),
+                    ac(t.borderStrong, 0.85f), 1.0f);
+
         if (!narrow)
         {
             const char* const hint = "6 s History · Clickable keyboard";
             const float hintTw = textWidth(hint, 10.0f, monoFont());
-            if (zx - hintTw - 12.0f > tabsEndX + 8.0f)
-                text(dl, ImVec2(zx - hintTw - 12.0f, pos.y + 14.0f),
+            if (gx - hintTw - 12.0f > tabsEndX + 8.0f)
+                text(dl, ImVec2(gx - hintTw - 12.0f, pos.y + 14.0f),
                      t.textMuted, hint, 10.0f, monoFont());
         }
 
-        float lx = zx + zoomW + 10.0f;
+        float lx = cx + capsuleW + sepGap;
         if (lx < pos.x + 12.0f)
             lx = pos.x + 12.0f;
 
