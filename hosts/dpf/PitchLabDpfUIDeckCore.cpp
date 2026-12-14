@@ -215,6 +215,14 @@ void PitchLabDpfUI::drawDeckFormant(ImVec2 pos, ImVec2 size)
         drawLabeledSlider("Formant Depth", PL_PARAM_FORMANT_MIX, t.violet,
                           cw, "%.0f %%");
         drawLabeledSlider("LPC Order", PL_PARAM_LPC_ORDER, t.violet, cw);
+        drawParamControl(PL_PARAM_FORMANT_LOOKAHEAD, t.violet, cw);
+        {
+            const bool lookOn = values[PL_PARAM_FORMANT_LOOKAHEAD] > 0.5f;
+            ImGui::Spacing();
+            ImGui::TextColored(toVec4(t.textMuted), "%s",
+                (lookOn && motor != 0) ? "+6.7 ms centered LPC lookahead"
+                                       : "0 ms extra latency");
+        }
     }
     endCard();
 

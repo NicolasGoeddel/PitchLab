@@ -854,6 +854,13 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
                                            (int)(value + 0.5f));
         break;
 
+    case PL_PARAM_FORMANT_LOOKAHEAD:
+        /* WP-111: Latenzaenderung -> Poly-Swap-Rebuild (klickfrei). */
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_formant_lookahead(s->polySwap,
+                                               (value >= 0.5f) ? 1 : 0);
+        break;
+
     /* WP-81a: Harmony-Parameter werden blocklokal aus dem Snapshot gelesen
      * (kein Modulzustand, kein Reconfigure). Der Setter spiegelt nur. */
     case PL_PARAM_HARMONY_KEY:
@@ -1471,6 +1478,7 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     apply_parameter_from_params(s, PL_PARAM_MULTIRES_SPLIT_HZ,  PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_BEATBOX_BYPASS,     PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_FORMANT_MODEL,      PL_MODE_RESYNC);
+    apply_parameter_from_params(s, PL_PARAM_FORMANT_LOOKAHEAD,  PL_MODE_RESYNC);
     /* WP-98/WP-99c: Humanize-Block (inkl. Formant Spread und Attack
      * Retrigger) vor dem ersten Build. */
     apply_parameter_from_params(s, PL_PARAM_HUMANIZE_AMOUNT,        PL_MODE_RESYNC);

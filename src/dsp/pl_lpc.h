@@ -322,6 +322,26 @@ int  pl_lpc_get_cepstrum_enabled(const PL_Lpc* l);
 void pl_lpc_shared_set_cepstrum_enabled(PL_LpcShared* s, int enabled);
 int  pl_lpc_shared_get_cepstrum_enabled(const PL_LpcShared* s);
 
+/* WP-111: Nominal centered-whitening lookahead in samples (~6.67 ms = 320 @
+ * 48 kHz). Single source of truth used by pl_poly_engine (delay ring +
+ * latency reporting) and pl_lpc (centered 68 %-peak short window alignment).
+ * Pure math, no alloc. */
+int pl_lpc_lookahead_samples(double sampleRate);
+
+/* WP-111: Inform LPC/LpcShared whether centered lookahead is active (0 =
+ * 75 %-peak zero-latency window, 1 = 68 %-peak window aligned to +6.67 ms
+ * lookahead). Survives reset(). No allocation in audio thread. */
+void pl_lpc_set_lookahead_enabled(PL_Lpc* l, int enabled);
+int  pl_lpc_get_lookahead_enabled(const PL_Lpc* l);
+void pl_lpc_shared_set_lookahead_enabled(PL_LpcShared* s, int enabled);
+int  pl_lpc_shared_get_lookahead_enabled(const PL_LpcShared* s);
+
+/* WP-111: Inform PL_LpcShared whether any active voice is pitching downward
+ * (factor < 0.995). When 0 (unison / up-pitch), Cepstrum LPC skips the
+ * -9 dB low-frequency shelf cap (matching Phase Vocoder). Default 1
+ * (down-pitch safe). Audio-thread safe, O(1). */
+void pl_lpc_shared_set_allow_low_shelf(PL_LpcShared* s, int allow);
+
 /* Stimme an den gemeinsamen Verlauf anhaengen (shared == NULL loest). */
 void pl_lpc_attach_shared(PL_Lpc* l, PL_LpcShared* shared);
 /* Verzoegerung dieser Stimme (Samples). Fuer die Zusicherung im Test, dass

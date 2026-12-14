@@ -20,6 +20,10 @@
 #define PL_TB_PREFADE_SEC  ( 0.004 )
 #define PL_TB_ATTACK_SEC   ( 0.004 )
 #define PL_TB_RELEASE_SEC  ( 0.008 )
+/* WP-111: Low-Band-Voicing-Guard (1-Pol-LP @ 850 Hz). */
+#define PL_TB_LP_VOICE_HZ   ( 850.0 )
+#define PL_TB_LF_GUARD_CUES ( 0.65f )
+#define PL_TB_LF_CANCEL_HLD ( 0.80f )
 
 struct PL_TransientBypass {
     double sampleRate;
@@ -36,6 +40,9 @@ struct PL_TransientBypass {
     float  hpX1;
     float  hpY1;
     float  prevX;
+    /* WP-111: 1-Pol-LP fuer den Low-Band-Voicing-Guard. */
+    float  lpA;
+    float  lpY1;
 
     /* Cue-B Huellkurven-Folger */
     float  slowRms;
@@ -65,6 +72,7 @@ static void tb_update_rates(PL_TransientBypass* tb, double sr, int maxBlock)
     k = tan(PL_TB_PI * PL_TB_HP_HZ / sr);
     tb->hpB0 = (float)(1.0 / (1.0 + k));
     tb->hpA1 = (float)((1.0 - k) / (1.0 + k));
+    tb->lpA = (float)(1.0 - exp(-2.0 * PL_TB_PI * PL_TB_LP_VOICE_HZ / sr));
 
     blockRef = tb->maxBlock;
     tb->slowCoef = (float)(1.0 - exp(-(double)blockRef / (PL_TB_SLOW_TAU_SEC * sr)));
@@ -136,6 +144,7 @@ void pl_transient_bypass_reset(PL_TransientBypass* tb)
     tb->hpX1         = 0.0f;
     tb->hpY1         = 0.0f;
     tb->prevX        = 0.0f;
+    tb->lpY1         = 0.0f;
     tb->slowRms      = 0.0f;
     tb->holdLeft     = 0;
     tb->cooldownLeft = 0;
@@ -160,9 +169,9 @@ int pl_transient_bypass_push(PL_TransientBypass* tb,
                              float* rawOut, float* envOut)
 {
     int i;
-    double sumFull = 0.0, sumHf = 0.0;
+    double sumFull = 0.0, sumHf = 0.0, sumLf = 0.0;
     int crossings = 0;
-    float fullRms, hfRms, hfRatio, zcr, srScale, gate;
+    float fullRms, hfRms, hfRatio, lfRatio, zcr, srScale, gate;
     int cueA, cueB;
     int delay, lookahead;
     int anyEnv = 0;
@@ -190,9 +199,14 @@ int pl_transient_bypass_push(PL_TransientBypass* tb,
         const float y = tb->hpB0 * (x - tb->hpX1) + tb->hpA1 * tb->hpY1;
         tb->hpX1 = x;
         tb->hpY1 = (fabsf(y) < 1.0e-20f) ? 0.0f : y;
+        /* WP-111: 1-Pol-LP @ 850 Hz fuer den Low-Band-Voicing-Guard. */
+        tb->lpY1 += tb->lpA * (x - tb->lpY1);
+        if (fabsf(tb->lpY1) < 1.0e-20f)
+            tb->lpY1 = 0.0f;
 
         sumFull += (double)x * (double)x;
         sumHf   += (double)tb->hpY1 * (double)tb->hpY1;
+        sumLf   += (double)tb->lpY1 * (double)tb->lpY1;
         if ((x >= 0.0f) != (tb->prevX >= 0.0f))
             crossings++;
         tb->prevX = x;
@@ -200,14 +214,19 @@ int pl_transient_bypass_push(PL_TransientBypass* tb,
 
     fullRms = (float)sqrt(sumFull / (double)nSamples);
     hfRms   = (float)sqrt(sumHf   / (double)nSamples);
+    lfRatio = (float)sqrt(sumLf / (double)nSamples) / (fullRms + 1.0e-9f);
     hfRatio = hfRms / (fullRms + 1.0e-9f);
     zcr     = (float)crossings / (float)nSamples;
     srScale = 48000.0f / (float)tb->sampleRate;
 
-    /* Cue A: stimmlose Frikative / Zischlaute / Beatbox-HiHat (s, sh, f, h). */
+    /* Cue A: stimmlose Frikative / Zischlaute / Beatbox-HiHat (s, sh, f, h).
+     * WP-111: starker LF-Anteil (stimmhafter Vokal) sperrt Cue A; extrem
+     * zischende Hochton-Bursts (Hi-Hat) bleiben ausgenommen. */
     cueA = (fullRms > 0.002f)
         && (hfRatio > 0.65f)
         && (zcr > 0.14f * srScale)
+        && (lfRatio < PL_TB_LF_GUARD_CUES
+            || (hfRatio > 0.85f && zcr > 0.24f * srScale))
         && (!detVoiced || (hfRatio > 0.80f && zcr > 0.22f * srScale));
 
     /* Cue B: harter Plosiv- / Pick- / Slap-Transienten-Einsatz. */
@@ -225,11 +244,16 @@ int pl_transient_bypass_push(PL_TransientBypass* tb,
         if (fullRms > 0.015f
             && fullRms > 3.2f * refSlow
             && hfRatio > 0.45f
+            && lfRatio < PL_TB_LF_GUARD_CUES
             && (!detVoiced || hfRatio > 0.55f)) {
             tb->holdLeft     = tb->holdSamples;
             tb->cooldownLeft = tb->holdSamples + tb->cooldownSamples;
         }
     }
+    /* WP-111: sobald ein stimmhafter Vokal beginnt, die Cue-B-Haltezeit
+     * sofort beenden (kein 14-ms-Rohsignal-Leck). */
+    if (tb->holdLeft > 0 && lfRatio > PL_TB_LF_CANCEL_HLD)
+        tb->holdLeft = 0;
     cueB = (tb->holdLeft > 0);
 
     {

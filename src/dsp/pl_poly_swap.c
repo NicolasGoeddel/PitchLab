@@ -181,6 +181,9 @@ struct PL_PolySwap {
     _Atomic int   activeBeatboxBypass;
     _Atomic int   pendingBeatboxBypass;
     int           primingBeatboxBypass;
+    /* WP-111: optionaler LPC-Lookahead (Latenzaenderung -> Rebuild). */
+    _Atomic int   formantLookahead;
+    _Atomic int   activeFormantLookahead;
 
     /* Wunsch-Zustand (thread-sicher) vs. gebauter Zustand (Message-Thread).
      * desiredSeq waechst monoton; pending == (desiredSeq != builtSeq).
@@ -346,6 +349,9 @@ static PL_PolyEngine* build_engine(PL_PolySwap* s, int fft, int osamp,
         PL_POLY_LOAD_RLX(&s->multiResSplitHz));
     pl_poly_engine_set_beatbox_bypass(e,
         atomic_load_explicit(&s->beatboxBypass, memory_order_relaxed));
+    /* WP-111: Lookahead VOR prepare setzen (Delay-Ring + Latenz). */
+    pl_poly_engine_set_formant_lookahead(e,
+        atomic_load_explicit(&s->formantLookahead, memory_order_relaxed));
     /* WP-96 Teil A/B: Detector Sync VOR prepare setzen (Betriebsart, Ziel und
      * Modusfreigabe legen den syncRing-Lookahead und die gemeldete Latenz der
      * neuen Engine fest). */
@@ -599,6 +605,8 @@ PL_PolySwap* pl_poly_swap_create(void)
     atomic_init(&s->beatboxBypass, 0);
     atomic_init(&s->activeBeatboxBypass, 0);
     atomic_init(&s->pendingBeatboxBypass, 0);
+    atomic_init(&s->formantLookahead, 0);
+    atomic_init(&s->activeFormantLookahead, 0);
     atomic_init(&s->desiredSeq, 0u);
     atomic_init(&s->builtSeq, 0u);
     atomic_init(&s->activeFft, s->targetFft);
@@ -776,6 +784,9 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
                                                 memory_order_relaxed) ? 1 : 0;
             atomic_store(&s->activeBeatboxBypass, bb);
             atomic_store(&s->pendingBeatboxBypass, bb);
+            atomic_store(&s->activeFormantLookahead,
+                atomic_load_explicit(&s->formantLookahead,
+                                     memory_order_relaxed) ? 1 : 0);
         }
 
         {
@@ -1890,6 +1901,28 @@ int pl_poly_swap_get_beatbox_bypass(const PL_PolySwap* s)
         : 0;
 }
 
+void pl_poly_swap_set_formant_lookahead(PL_PolySwap* s, int enabled)
+{
+    int on = enabled ? 1 : 0;
+    int old;
+    if (s == NULL)
+        return;
+    old = atomic_load_explicit(&s->formantLookahead, memory_order_relaxed);
+    if (old == on)
+        return;
+    atomic_store_explicit(&s->formantLookahead, on, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s->desiredSeq, 1u, memory_order_release);
+}
+
+int pl_poly_swap_get_formant_lookahead(const PL_PolySwap* s)
+{
+    return (s != NULL)
+        ? atomic_load_explicit(
+              &((PL_PolySwap*)s)->activeFormantLookahead,
+              memory_order_acquire)
+        : 0;
+}
+
 int pl_poly_swap_get_motor(const PL_PolySwap* s)
 {
     return (s != NULL)
@@ -2080,6 +2113,9 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
                 atomic_store_explicit(&s->activeBeatboxBypass,
                                       s->primingBeatboxBypass,
                                       memory_order_release);
+                atomic_store_explicit(&s->activeFormantLookahead,
+                    pl_poly_engine_get_formant_lookahead(s->priming) ? 1 : 0,
+                    memory_order_release);
                 s->fading  = PL_POLY_ACTIVE_LOAD(s);
                 s->fadeLen = s->fadeSamples;
                 s->fadePos = 0;

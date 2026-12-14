@@ -82,7 +82,9 @@ static const char* const kExpectedIds[] = {
     /* WP-100: Voice Unison / Voice-Fill, ausschliesslich am Ende (gesamt 82). */
     "voiceUnison",
     /* WP-110: Voice Character, ausschliesslich am Ende (gesamt 83). */
-    "voiceCharacter"
+    "voiceCharacter",
+    /* WP-111: Formant Lookahead, ausschliesslich am Ende (gesamt 84). */
+    "formantLookahead"
 };
 
 static int is_automatable(const char* id)
@@ -182,8 +184,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 83);   /* WP-81a..WP-110 */
-    CHECK(pl_params_count() == 83);
+    CHECK(expectedCount == 84);   /* WP-81a..WP-111 */
+    CHECK(pl_params_count() == 84);
     CHECK(pl_params_count() == expectedCount);
 
     /* WP-98/WP-99c: Metadaten des Formant-Spread-Parameters (0..50 %). */
@@ -231,6 +233,21 @@ int main(void)
         CHECK(d && d->choices == NULL && d->nChoices == 0);
         CHECK(pl_params_index_of("voiceCharacter") == 82);
         CHECK(pl_params_target(PL_PARAM_VOICE_CHARACTER)
+              == PL_TARGET_POLY_ENGINE);
+    }
+
+    /* WP-111: Formant Lookahead (Index 83, Bool, Default Off, nicht autom.). */
+    {
+        const PL_ParamDesc* d = pl_params_find("formantLookahead");
+        CHECK(d != NULL);
+        CHECK(d && d->type == PL_PARAM_BOOL);
+        CHECK(d && d->min == 0.0 && d->max == 1.0 && d->def == 0.0);
+        CHECK(d && d->step == 1.0 && d->automatable == 0);
+        CHECK(d && strcmp(d->label, "Formant Lookahead") == 0);
+        CHECK(d && strcmp(d->uiGroup, "Formant") == 0);
+        CHECK(d && d->choices == NULL && d->nChoices == 0);
+        CHECK(pl_params_index_of("formantLookahead") == 83);
+        CHECK(pl_params_target(PL_PARAM_FORMANT_LOOKAHEAD)
               == PL_TARGET_POLY_ENGINE);
     }
 
@@ -296,7 +313,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 83);
+    CHECK((int)PL_PARAM_COUNT == 84);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {

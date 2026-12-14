@@ -685,6 +685,43 @@ flowchart LR
 
 ---
 
+## 8d. Formant Lookahead & Low-Band Voicing Guard (WP-111)
+
+Zwei Verbesserungen der Sprach-Formanttreue liegen vollständig im bestehenden
+Wet-Pfad und ändern bei `formantLookahead = Off` weder Latenz noch Referenzen:
+
+- **Low-Band Voicing Guard** (`pl_transient_bypass`): Ein 1-Pol-Tiefpass bei
+  850 Hz misst den niederfrequenten Energieanteil je 128-Sample-Block. Starke
+  LF-Energie sperrt Cue A/Cue B (kein Rohsignal-Leck bei stimmhaftem
+  Wortanfang) und beendet eine laufende Cue-B-Haltezeit sofort beim
+  Vokaleinsatz. Extrem zischende Hochton-Bursts (Hi-Hat) bleiben ausgenommen.
+  Reine 0-ms-Erkennung, keine zusätzliche Latenz, kein neuer Puffer außer zwei
+  skalaren Filterzuständen.
+- **Optionaler +6,7-ms-Lookahead** (`formantLookahead`): Bei `On` läuft die
+  gemeinsame Cepstrum-LPC-Analyse weiter auf dem unverzögerten Eingang,
+  während die vier LPC-Motoren (WSOLA, PSOLA, Pitch-Sync FFT, Multi-Res FFT)
+  ein um `pl_lpc_lookahead_samples()` (320 @ 48 kHz) verzögertes Signal
+  erhalten. Dadurch sieht die Analyse das zukünftige Fenster um das
+  auszugebende Sample (zentrierte 68-%-Fensterspitze) und reagiert schneller
+  auf Formantübergänge. Der Delay-Ring wird nur bei `On` allokiert; die
+  Latenz meldet ausschließlich `poly_base_latency()` (+320 Samples), der
+  Phase Vocoder ignoriert den Schalter (0 Samples). Zusätzlich folgt der
+  LPC-Koeffizienten-Zeitbezug bei WSOLA-Up-Pitch dem faktorabhängigen
+  effektiven Gruppenverzug (`pl_wsola_effective_delay`), während die
+  gemeldete Host-Latenz unverändert die Nominal-Latenz bleibt.
+
+```mermaid
+flowchart LR
+    IN["Eingang (voiceIn)"] --> TB["Transient Bypass<br/>+ 850-Hz-LF-Guard"]
+    IN --> LPC["Gemeinsame LPC-Analyse<br/>(unverzögert)"]
+    TB --> VOICE["Stimmen-/Motorenpfad"]
+    LPC -. Koeffizienten .-> VOICE
+    IN --> DLY["Lookahead-Ring<br/>nur bei formantLookahead = On"]
+    DLY --> VOICE
+```
+
+---
+
 ## 9. Diagnose in der UI
 
 Zwei feste, tabellarische Zeilen mit Monospace-Schrift, damit der Text nicht

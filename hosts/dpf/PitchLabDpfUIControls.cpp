@@ -116,6 +116,9 @@ bool PitchLabDpfUI::paramEnabled(int index) const
         /* WP-110: active in Formant Preserve and Flat (Remove) on all four
          * LPC motors; disabled with Formant = Off or Phase Vocoder. */
         return fMode != 0 && motor != 0;
+    case PL_PARAM_FORMANT_LOOKAHEAD:
+        /* WP-111: active on all four LPC motors when Formant Preserve/Flat. */
+        return fMode != 0 && motor != 0;
     case PL_PARAM_LPC_ORDER:
     {
         const int fModel = static_cast<int>(values[PL_PARAM_FORMANT_MODEL] + 0.5f);
@@ -246,6 +249,7 @@ const char* PitchLabDpfUI::paramContextHint(int index) const
     case PL_PARAM_LPC_ORDER:
         return "Only when Formant != Off";
     case PL_PARAM_VOICE_CHARACTER:
+    case PL_PARAM_FORMANT_LOOKAHEAD:
         return "Only when Formant != Off (non-vocoder)";
     case PL_PARAM_PITCH_REFERENCE:
         return "Only in MIDI Mono / MIDI Poly";

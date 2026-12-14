@@ -140,6 +140,12 @@ int  pl_poly_swap_get_formant_model(const PL_PolySwap* s);
 void pl_poly_swap_set_lpc_order(PL_PolySwap* s, int order);
 int  pl_poly_swap_get_lpc_order(const PL_PolySwap* s);
 
+/* WP-111: optionaler zentrierter LPC-Lookahead (+6,7 ms auf den vier
+ * LPC-Motoren; 0 ms auf Phase Vocoder). Latenzaenderung -> Reconfigure-Wunsch
+ * (desiredSeq++), neue Engine wird geprimt und klickfrei getauscht. */
+void pl_poly_swap_set_formant_lookahead(PL_PolySwap* s, int enabled);
+int  pl_poly_swap_get_formant_lookahead(const PL_PolySwap* s);
+
 /* Gate-Wunsch und wirksame Stimmen-Obergrenze (WP-46 Schritt 2) auf die
  * aktive Engine und den Spiegel fuer kuenftige Builds. Nur Control-Thread
  * (service()/prepare); atomar. */

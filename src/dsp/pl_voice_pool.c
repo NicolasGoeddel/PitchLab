@@ -78,6 +78,7 @@ struct PL_VoicePool {
     int    phaseLock;              /* WP-45/E.3-Modus: 0=Aus, 1=Phase-Lock, 2=Gebiet */
     int    formantMode;            /* WP-60: 0=Ignore, 1=Preserve, 2=Remove */
     int    formantModel;           /* Paket H: 0=Nativ, >=1=NN-Modell       */
+    int    formantLookahead;       /* WP-111: optionaler +6,7-ms-Lookahead  */
     double formantShift;           /* WP-62: 1.0=Erhalt, 0.0=wandert mit */
     double formantMix;             /* WP-70a: Praegestaerke 0..1          */
 #if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
@@ -858,6 +859,8 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
     /* WP-103: gespeicherte Formant-Modellwahl (Classic / NN / Cepstrum LPC)
      * auch auf frisch angelegte LPC-Instanzen uebertragen. */
     pl_voice_pool_set_formant_model(pool, pool->formantModel);
+    /* WP-111: Lookahead-Flag auf gemeinsame und Stimmen-LPC-Instanzen. */
+    pl_voice_pool_set_formant_lookahead(pool, pool->formantLookahead);
 
     pl_voice_pool_reset(pool);
     pan_center_all(pool);
@@ -1174,6 +1177,29 @@ void pl_voice_pool_set_formant_model(PL_VoicePool* pool, int modelIndex)
 int pl_voice_pool_get_formant_model(const PL_VoicePool* pool)
 {
     return (pool != NULL) ? pool->formantModel : 0;
+}
+
+/* WP-111: optionaler zentrierter LPC-Lookahead. Reine Konfiguration,
+ * allokationsfrei; wirkt auf gemeinsame Analyse und alle Stimmen. */
+void pl_voice_pool_set_formant_lookahead(PL_VoicePool* pool, int enabled)
+{
+    int v;
+    const int on = enabled ? 1 : 0;
+
+    if (pool == NULL)
+        return;
+    pool->formantLookahead = on;
+    if (pool->lpcShared != NULL)
+        pl_lpc_shared_set_lookahead_enabled(pool->lpcShared, on);
+    for (v = 0; v < PL_MAX_VOICES; v++) {
+        if (pool->voices[v].lpc != NULL)
+            pl_lpc_set_lookahead_enabled((PL_Lpc*)pool->voices[v].lpc, on);
+    }
+}
+
+int pl_voice_pool_get_formant_lookahead(const PL_VoicePool* pool)
+{
+    return (pool != NULL) ? pool->formantLookahead : 0;
 }
 
 /* WP-62: Formant-Shift-Ratio (1.0 = Huelle bleibt, 0.0 = wandert mit der

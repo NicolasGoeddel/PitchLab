@@ -1298,6 +1298,16 @@ pl_add_rt_guard(pl_lpc_cepstrum_test)
 add_test(NAME lpc_cepstrum COMMAND pl_lpc_cepstrum_test)
 
 # ---------------------------------------------------------------------------
+# WP-111: Speech-grade Cepstrum-LPC formant tracking, Low-Band Voicing Guard
+# and optional +6.7 ms Formant Lookahead (SF1..SF5, synthetic, fast).
+# ---------------------------------------------------------------------------
+add_executable(pl_lpc_speech_formant_test lpc_speech_formant_test.c)
+target_link_libraries(pl_lpc_speech_formant_test PRIVATE pl_core m)
+target_compile_options(pl_lpc_speech_formant_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_lpc_speech_formant_test)
+add_test(NAME lpc_speech_formant COMMAND pl_lpc_speech_formant_test)
+
+# ---------------------------------------------------------------------------
 # Paket M: MIDI-Expressivitaet (Velocity Depth, organisches Mod-Wheel-Vibrato,
 # Aftertouch Aus/Lautstaerke/Vibrato, unabhaengiges Pitch-Wheel in allen 4
 # Modi) & 16-Stimmen-Polyphonie (inkl. RT-Guard).
@@ -1379,6 +1389,10 @@ if(PL_WITH_DPF)
         DISTRHO_PLUGIN_TARGET_STATIC=1
         PL_DPF_TEST_HOOKS=1
     )
+    if(PL_ENABLE_FORMANT_NN)
+        target_compile_definitions(pl_dpf_adapter_test PRIVATE
+            PL_ENABLE_FORMANT_NN=1)
+    endif()
 
     target_include_directories(pl_dpf_adapter_test PRIVATE
         "${CMAKE_SOURCE_DIR}/hosts/dpf"

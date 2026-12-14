@@ -37,6 +37,13 @@ typedef struct PL_WsolaVoice PL_WsolaVoice;
  * Zusammen mit PL_POLY_FRAME_SIZE (128) ergibt das 1400 Samples (29.2 ms). */
 int pl_wsola_nominal_latency(double sampleRate);
 
+/* WP-111: Effective audio group delay of WSOLA as a function of pitch factor.
+ * At factor <= 1.02 returns pl_wsola_nominal_latency(sampleRate) unchanged.
+ * For up-pitch (1.02..2.0+), WSOLA's NCC template tracks the causal boundary
+ * (inWritePos - 2*H), shifting actual delay smoothly down to ~836 samples
+ * @ 48 kHz (17.4 ms vs 26.5 ms nominal). Pure math, audio-thread safe. */
+int pl_wsola_effective_delay(double sampleRate, double factor);
+
 /* Erzeugt eine Streaming-Voice. nChannels 1..2, maxBlock > 0. */
 PL_WsolaVoice* pl_wsola_voice_create(int nChannels, double sampleRate,
                                      int maxBlock);

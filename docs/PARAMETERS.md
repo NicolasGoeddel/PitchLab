@@ -923,6 +923,7 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `refLevelGateDb` | float | -66.0 … -20.0 | 0.5 | -66.0 | ja | - | DETECTOR |
 | `voiceUnison` | choice | - | - | Off (1x) | ja | Off (1x), 2x, 3x, 4x, Fill | POLY_ENGINE |
 | `voiceCharacter` | float | 0.0 … 100.0 | 1.0 | 0.0 | ja | - | POLY_ENGINE |
+| `formantLookahead` | bool | - | - | false | nein | - | POLY_ENGINE |
 <!-- END GENERATED -->
 
 `voiceCharacter` lebt im **Humanize**-Deck (Karte `VOCAL CHARACTER`) und ist an
@@ -933,3 +934,11 @@ darüber liegt der Register-Bias (festere, grittige Bässe; weichere, luftige
 Soprane). Aktiv in `Formant = Preserve` und `Flat` auf WSOLA, PSOLA,
 Pitch-Sync FFT und Multi-Res FFT; `0 %` (oder `Humanize Amount = 0 %` oder
 `Formant = Off`) ist ein bit-identischer Bypass, 0 ms Extra-Latenz.
+
+`formantLookahead` (Karte `FORMANT STAGE`) zentriert die LPC-Formantanalyse
+auf das zu verschiebende Audio. `Off` (Default) bleibt bei **0 ms**
+Zusatzlatenz und 100 % bit-identischen Referenzen. `On` ergänzt auf WSOLA,
+PSOLA, Pitch-Sync FFT und Multi-Res FFT **+6,7 ms** (320 Samples @ 48 kHz,
+samplerate-skaliert) für präzise Formanten bei schnellen Sprachübergängen;
+im Phase Vocoder bleibt der Schalter wirkungslos (0 ms). Der Wechsel ist
+nicht automatisierbar und läuft klickfrei über den Poly-Swap.

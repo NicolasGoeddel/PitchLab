@@ -99,6 +99,24 @@ int pl_wsola_nominal_latency(double sampleRate)
     return halfL + wSearch;
 }
 
+int pl_wsola_effective_delay(double sampleRate, double factor)
+{
+    const int nom = pl_wsola_nominal_latency(sampleRate);
+    int upDelay;
+    double t;
+    if (!(sampleRate > 0.0) || !isfinite(sampleRate))
+        sampleRate = 48000.0;
+    if (!isfinite(factor) || factor <= 1.02)
+        return nom;
+    upDelay = (int)lround(836.0 * (sampleRate / 48000.0));
+    if (upDelay > nom)
+        upDelay = nom;
+    t = (factor - 1.02) / (2.0 - 1.02);
+    if (t > 1.0)
+        t = 1.0;
+    return (int)lround((double)nom + ((double)upDelay - (double)nom) * t);
+}
+
 static void wsola_update_aa_filter(PL_WsolaVoice* v, double effFactor)
 {
     static const double qStages[2] = { 0.541196100146197, 1.3065629648763766 };

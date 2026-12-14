@@ -27,6 +27,9 @@
 
 #define PL_BB_PERC_RING_SIZE ( 32768 )
 #define PL_BB_PERC_RING_MASK ( PL_BB_PERC_RING_SIZE - 1 )
+/* WP-111: fester Delay-Ring fuer den optionalen LPC-Lookahead. */
+#define PL_POLY_LPC_LOOK_RING ( 4096 )
+#define PL_POLY_LPC_LOOK_MASK ( PL_POLY_LPC_LOOK_RING - 1 )
 
 /* Klasse-2-Atomik (WP-32a): Parameter, die vom Control-Thread gesetzt und im
  * Audio-Thread gelesen werden. Relaxed genuegt. Das Mischmodus-Feld wird im
@@ -145,6 +148,14 @@ struct PL_PolyEngine {
     float           bbHarm[PL_POLY_FRAME_SIZE];
     float           bbPerc[PL_POLY_FRAME_SIZE];
     float           bbPercFrame[PL_POLY_FRAME_SIZE];
+
+    /* WP-111: optionaler zentrierter LPC-Lookahead (+6,7 ms) auf den vier
+     * LPC-Motoren; Delay-Ring nur bei lpcLookSamples > 0 allokiert. */
+    int    formantLookahead;
+    int    lpcLookSamples;
+    float* lpcLookRing;
+    int    lpcLookPos;
+    float  lpcLookAudio[PL_POLY_FRAME_SIZE];
 
     /* WP-96 Teil A: Detector Sync (Ziel-Latenz-Lookahead). Vor prepare()
      * gesetzt; syncDelaySamples wird in prepare() aus Ziel und Motorlatenz
@@ -352,6 +363,9 @@ static int poly_base_latency(const PL_PolyEngine* eng)
     }
     if (eng != NULL && eng->beatboxBypass != 0)
         base += pl_beatbox_sep_nominal_latency(eng->sampleRate);
+    /* WP-111: einzige Quelle fuer die Lookahead-Zusatzlatenz (+6,7 ms). */
+    if (eng != NULL && eng->lpcLookSamples > 0)
+        base += eng->lpcLookSamples;
     return base;
 }
 
@@ -1106,6 +1120,7 @@ void pl_poly_engine_destroy(PL_PolyEngine** eng)
         pl_beatbox_sep_destroy(&(*eng)->bbSep);
     free((*eng)->bbPercRing);
     free((*eng)->syncRing);
+    free((*eng)->lpcLookRing);
     free(*eng);
     *eng = NULL;
 }
@@ -1147,6 +1162,23 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
             eng->syncRingMask = 0;
         }
     }
+    /* WP-111: Lookahead-Ring nur auf den vier LPC-Motoren allokieren.
+     * Reihenfolge VOR syncDelaySamples/Mix, damit poly_base_latency() die
+     * Lookahead-Zusatzlatenz bereits enthaelt. */
+    if (eng->lpcLookRing != NULL) {
+        free(eng->lpcLookRing);
+        eng->lpcLookRing = NULL;
+    }
+    eng->lpcLookSamples = (eng->formantLookahead != 0
+                           && eng->motor != PL_VOICE_MOTOR_VOCODER)
+        ? pl_lpc_lookahead_samples(eng->sampleRate) : 0;
+    if (eng->lpcLookSamples > 0) {
+        eng->lpcLookRing = (float*)calloc((size_t)PL_POLY_LPC_LOOK_RING,
+                                          sizeof(float));
+        if (eng->lpcLookRing == NULL)
+            eng->lpcLookSamples = 0;
+    }
+    eng->lpcLookPos = 0;
     eng->syncWritePos = 0;
     eng->syncDelaySamples = poly_sync_delay_samples(eng);
 
@@ -1211,6 +1243,8 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     pl_voice_pool_set_multires_short_fft(eng->pool, eng->multiResShortFft);
     pl_voice_pool_set_multires_split_hz(eng->pool,
                                         PL_ATOMIC_LOAD_RLX(&eng->multiResSplitHz));
+    /* WP-111: Lookahead-Flag vor dem Pool-Aufbau spiegeln. */
+    pl_voice_pool_set_formant_lookahead(eng->pool, eng->formantLookahead);
     pl_voice_pool_prepare(eng->pool, eng->sampleRate, nChannels);
     /* WP-82: Delay-Lines vorallokieren (Allokation nur hier). */
     if (eng->humanize != NULL)
@@ -1321,6 +1355,12 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     if (eng->syncRing != NULL && eng->syncRingLen > 0)
         memset(eng->syncRing, 0, (size_t)eng->syncRingLen * sizeof(float));
     eng->syncWritePos = 0;
+    /* WP-111: Lookahead-Ring und Frame-Puffer auf Null. */
+    if (eng->lpcLookRing != NULL)
+        memset(eng->lpcLookRing, 0,
+               (size_t)PL_POLY_LPC_LOOK_RING * sizeof(float));
+    eng->lpcLookPos = 0;
+    memset(eng->lpcLookAudio, 0, sizeof(eng->lpcLookAudio));
     eng->swellPos = 1.0;
     eng->swellInFast = 0.0;
     eng->swellInSlow = 0.0;
@@ -1611,6 +1651,18 @@ void pl_poly_engine_set_formant_mode(PL_PolyEngine* eng, int mode)
         mode = SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX;
     eng->formantMode = mode;
     pl_voice_pool_set_formant_mode(eng->pool, eng->formantMode);
+}
+
+void pl_poly_engine_set_formant_lookahead(PL_PolyEngine* eng, int enabled)
+{
+    if (eng == NULL)
+        return;
+    eng->formantLookahead = enabled ? 1 : 0;
+}
+
+int pl_poly_engine_get_formant_lookahead(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? eng->formantLookahead : 0;
 }
 
 void pl_poly_engine_set_formant_model(PL_PolyEngine* eng, int modelIndex)
@@ -2451,6 +2503,14 @@ static void poly_process_voice_lpc_motor(PL_PolyEngine* eng, PL_Voice* vo,
         if (needLpc) {
             lpcIn[0] = vIn;
             resid[0] = vo->lpcResid[0];
+            /* WP-111/H2: WSOLA-Gruppenlaufzeit ist faktorabhaengig; der
+             * Koeffizienten-Zeitbezug folgt dem effektiven Delay. Bei
+             * frameF <= 1.02 identisch zur Nominal-Latenz. */
+            if (eng->motor == PL_VOICE_MOTOR_WSOLA) {
+                pl_lpc_set_delay((PL_Lpc*)vo->lpc,
+                    pl_wsola_effective_delay(eng->sampleRate,
+                                             (double)frameF));
+            }
             pl_lpc_set_factor((PL_Lpc*)vo->lpc, (double)frameF);
             pl_lpc_set_nn_voiced(
                 (PL_Lpc*)vo->lpc,
@@ -3072,7 +3132,12 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
     int nActiveVoices = 1;
     (void)v;
         const float* voiceIn = eng->inFIFO[0];
+        const float* voiceAudio = voiceIn;
         eng->fifoIdx = 0;
+        /* WP-111: Basis-Faktoren VOR Transient-Bypass/LPC/Stimmen
+         * aktualisieren, damit minActiveFactor und allowLowShelf den
+         * aktuellen Frame sehen (keine Seiteneffekte auf die Audiofolge). */
+        poly_update_frame_factors(eng, nV);
 
         /* Paket G: Beatbox-/Gesangs-Trennung VOR LPC und allen Stimmen;
          * bei Aktivierung pausiert der alte Transienten-Bypass. */
@@ -3098,7 +3163,25 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
             voiceIn = eng->bbHarm;
             eng->tbActive = 0;
         } else if (eng->tb != NULL && eng->motor != PL_VOICE_MOTOR_VOCODER) {
-            int motorDelay = poly_motor_delay(eng);
+            int motorDelay;
+            if (eng->motor == PL_VOICE_MOTOR_WSOLA) {
+                float minF = 1.0f;
+                int vv, any = 0;
+                for (vv = 0; vv < nV; vv++) {
+                    if (!pl_voice_pool_voice_needs_process(eng->pool, vv))
+                        continue;
+                    any = 1;
+                    if (eng->frameFactor[vv] < minF)
+                        minF = eng->frameFactor[vv];
+                }
+                if (!any)
+                    minF = 1.0f;
+                motorDelay = pl_wsola_effective_delay(eng->sampleRate,
+                                                      (double)minF);
+            } else {
+                motorDelay = poly_motor_delay(eng);
+            }
+            motorDelay += eng->lpcLookSamples;
             pl_transient_bypass_set_enabled(
                 eng->tb, PL_ATOMIC_LOAD_RLX(&eng->tbEnabled));
             eng->tbActive = pl_transient_bypass_push(
@@ -3150,30 +3233,64 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
             /* Im Phase Vocoder wird keine LPC-Analyse benoetigt (er nutzt
              * Cepstrum auf der UI/Engine); Analyse-Last dort sparen. */
             if (lpcShared != NULL
-                && eng->motor != PL_VOICE_MOTOR_VOCODER
-                && (modePreserve || modeRemove)) {
-                int anyNeed = 0;
+                && eng->motor != PL_VOICE_MOTOR_VOCODER) {
+                /* WP-111: Low-Shelf nur bei Down-Pitch/unisono (0 bei
+                 * Up-Pitch, damit der -9-dB-Deckel entfaellt). */
+                int anyActive = 0;
+                int allowShelf = 0;
                 int vv;
                 for (vv = 0; vv < nV; vv++) {
-                    PL_Voice* vv_vo = pl_voice_pool_get_voice(eng->pool, vv);
-                    if (vv_vo == NULL)
-                        continue;
                     if (!pl_voice_pool_voice_needs_process(eng->pool, vv))
                         continue;
-                    if (modePreserve || modeRemove
-                        || vv_vo->formantWarm != 0
-                        || vv_vo->formantBlend < 1.0f) {
-                        anyNeed = 1;
-                        break;
+                    anyActive = 1;
+                    if (eng->frameFactor[vv] < 0.995f)
+                        allowShelf = 1;
+                }
+                if (!anyActive)
+                    allowShelf = 1;
+                pl_lpc_shared_set_allow_low_shelf(lpcShared, allowShelf);
+                if (modePreserve || modeRemove) {
+                    int anyNeed = 0;
+                    for (vv = 0; vv < nV; vv++) {
+                        PL_Voice* vv_vo =
+                            pl_voice_pool_get_voice(eng->pool, vv);
+                        if (vv_vo == NULL)
+                            continue;
+                        if (!pl_voice_pool_voice_needs_process(eng->pool, vv))
+                            continue;
+                        if (modePreserve || modeRemove
+                            || vv_vo->formantWarm != 0
+                            || vv_vo->formantBlend < 1.0f) {
+                            anyNeed = 1;
+                            break;
+                        }
+                    }
+                    if (anyNeed) {
+                        const float* sin[1];
+                        sin[0] = voiceIn;
+                        pl_lpc_shared_process(lpcShared, sin, 1,
+                                              PL_POLY_FRAME_SIZE);
                     }
                 }
-                if (anyNeed) {
-                    const float* sin[1];
-                    sin[0] = voiceIn;
-                    pl_lpc_shared_process(lpcShared, sin, 1,
-                                          PL_POLY_FRAME_SIZE);
-                }
             }
+        }
+
+        /* WP-111: optionaler +6,7-ms-Lookahead fuer die Stimmen: Analyse
+         * laeuft auf dem unverzoegerten voiceIn, Motoren sehen das um
+         * lpcLookSamples verzoegerte Signal. Bei 0 bit-identisch (kein Copy). */
+        if (eng->lpcLookSamples > 0 && eng->lpcLookRing != NULL) {
+            const int L = eng->lpcLookSamples;
+            int j;
+            for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {
+                const int wIdx = eng->lpcLookPos & PL_POLY_LPC_LOOK_MASK;
+                const int rIdx = (eng->lpcLookPos - L) & PL_POLY_LPC_LOOK_MASK;
+                const float inS = voiceIn[j];
+                eng->lpcLookRing[wIdx] = inS;
+                eng->lpcLookAudio[j] = eng->lpcLookRing[rIdx];
+                eng->lpcLookPos = (eng->lpcLookPos + 1)
+                                  & PL_POLY_LPC_LOOK_MASK;
+            }
+            voiceAudio = eng->lpcLookAudio;
         }
 
         {
@@ -3183,9 +3300,6 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
 
         /* Alle vorallokierten Stimmen erhalten denselben Frame ->
            sample-genaue Synchronitaet und identische Latenz. */
-        /* WP-92 (Follow-up): EINE Basis-Glide je Frame, gebrochene
-         * MIDI-Lage + Live-Modulation. Muss VOR den Motoren laufen. */
-        poly_update_frame_factors(eng, nV);
         /* WP-110: aktive Stimmenzahl fuer die sanfte Hauch-Skalierung. */
         nActiveVoices = 0;
         {
@@ -3218,7 +3332,7 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
              * Gesang), gibt es keinen 0->Signal-Sprung; die Blende wird
              * sofort als durchgelaufen markiert. Das erhaelt die
              * Bit-Identitaet aller Stille-Start-/Impuls-Tests. */
-            const float* vIn = voiceIn;
+            const float* vIn = voiceAudio;
             float vInFadeBuf[PL_POLY_FRAME_SIZE];
             if (vo->inFadeLen > 0 && vo->inFadePos == 0
                 && eng->prevFramePeak <= 1.0e-4f) {
@@ -3236,10 +3350,10 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
                         const float ph = (float)vo->inFadePos / (float)flen;
                         const float w = 0.5f - 0.5f
                             * cosf(3.14159265358979323846f * ph);
-                        vInFadeBuf[fi] = voiceIn[fi] * w;
+                        vInFadeBuf[fi] = voiceAudio[fi] * w;
                         vo->inFadePos++;
                     } else {
-                        vInFadeBuf[fi] = voiceIn[fi];
+                        vInFadeBuf[fi] = voiceAudio[fi];
                     }
                 }
                 vIn = vInFadeBuf;

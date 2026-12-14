@@ -82,8 +82,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 83,
-          "PL_PARAM_COUNT == 83 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 84,
+          "PL_PARAM_COUNT == 84 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -138,7 +138,7 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 83 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 84 Parameter: symbol/name/min/max/def/hints/enumValues");
 
     /* WP-98/WP-99c: Parameter an Index 70 (Roundtrip, jetzt 0..50 %). */
     plugin.testSetParameter(PL_PARAM_HUMANIZE_FORMANT_SPREAD, 35.0f);
@@ -1639,6 +1639,7 @@ void testDpf11ChordHoldAndNn64()
         check(pl_rt_guard_violation_count() == 0,
               "0 RT-Guard-Verstoesse mit Classic LPC (DPF11)");
 
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
         /* Model 1 = Default. */
         plugin.testSetParameter(PL_PARAM_FORMANT_MODEL, 1.0f);
         for (int i = 0; i < 4; ++i)
@@ -1694,6 +1695,13 @@ void testDpf11ChordHoldAndNn64()
         printRtViolations();
         check(pl_rt_guard_violation_count() == 0,
               "0 RT-Guard-Verstoesse in der NN-Diagnose (DPF11)");
+#else
+        /* PL_ENABLE_FORMANT_NN=OFF: NN-Modelle fallen auf Classic LPC
+         * zurueck (kein NN-Diagnosepfad vorhanden); die NN-spezifischen
+         * Erwartungen gelten nur im NN-Build. */
+        (void)readDiag;
+        (void)nonZeroCount;
+#endif
     }
 }
 
@@ -1845,7 +1853,7 @@ void testDpf12MetadataAndUiState()
           "uiPitchZoom 99 -> 5 geklemmt (Full)");
 
     /* The parameter contract is untouched by the state extension. */
-    check(PL_PARAM_COUNT == 83, "PL_PARAM_COUNT ist 83 (WP-110)");
+    check(PL_PARAM_COUNT == 84, "PL_PARAM_COUNT ist 84 (WP-111)");
 }
 
 // ---------------------------------------------------------------------------

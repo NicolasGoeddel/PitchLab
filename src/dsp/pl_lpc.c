@@ -36,10 +36,14 @@
  *     PL_LPC_WNC 1e-4 (White-Noise-Correction), PL_LPC_EPS 1e-10,
  *     PL_LPC_MAX_COEF 10.0, Reflexionsklemmung |k| <= 0.999,
  *     Mindestenergie 1e-9 (sonst Identitaet).
- *  2) Cepstrum-LPC (WP-103)
- *     PL_LPC_CEPS_GAMMA 0.998, PL_LPC_CEPS_SHELF_CAP_REL 0.35,
- *     PL_LPC_CEPS_ROLL_HZ 55, PL_LPC_CEPS_FLOOR_REL 1.8e-3,
- *     PL_LPC_CEPS_WNC 1e-5; Grundton-Untergrenze 60 Hz / 0.04,
+ *  2) Cepstrum-LPC (WP-103/WP-111)
+ *     PL_LPC_CEPS_GAMMA 0.999, PL_LPC_CEPS_SHELF_CAP_REL 0.35,
+ *     PL_LPC_CEPS_ROLL_HZ 55, PL_LPC_CEPS_FLOOR_REL 3.0e-4,
+ *     PL_LPC_CEPS_WNC 1e-5, PL_LPC_CEPS_MAX_F0_HZ 450,
+ *     PL_LPC_CEPS_SMOOTH_STEADY_MS 30, PL_LPC_CEPS_SMOOTH_FAST_0MS 1.5,
+ *     PL_LPC_CEPS_SMOOTH_FAST_LA 1.0, PL_LPC_CEPS_ERR_LO_DB 1.8,
+ *     PL_LPC_CEPS_ERR_HI_DB 5.0, PL_LPC_CEPS_SHORT_WIN 1024,
+ *     PL_LPC_LOOKAHEAD_SEC 320/48000; Grundton-Untergrenze 60 Hz / 0.04,
  *     Shelf-Untergrenze 1e-4, Pre-Emphasis-Betragsgang-Untergrenze 1e-4.
  *  3) Reflexions-Glaettung & Onset-Boost (WP-108)
  *     PL_LPC_KSMOOTH_MS 50, PL_LPC_KSMOOTH_ONSET_MS 14,
@@ -157,16 +161,45 @@ typedef struct {
     float_complex fd[PL_LPC_WIN_SAMPLES / 2 + 1];
     float         rawMag[PL_LPC_WIN_SAMPLES / 2 + 1];
     float         env[PL_LPC_WIN_SAMPLES / 2 + 1];
+    /* WP-111: Fehlergesteuerte Cepstrum-Glaettung (vorallokiert). */
+    float         envCurDb[PL_LPC_WIN_SAMPLES / 2 + 1];
+    float         envNewDb[PL_LPC_WIN_SAMPLES / 2 + 1];
+    int           envCurValid;
+    double        lastErrDb;
+    double        lastSmoothC;
 } PL_LpcCepsWork;
 
-/* WP-103: Konstanten der Cepstrum-LPC-Stufe (gemessen auf E4/G4/Glide).
- * Da die Cepstrum-Lifterung Nadelpole bereits vor der Levinson-Loesung
- * ausschliesst, genuegt bei Shift ein sanftes gamma = 0,998 (statt 0,975). */
-#define PL_LPC_CEPS_GAMMA         ( 0.998 )
-#define PL_LPC_CEPS_SHELF_CAP_REL ( 0.35f )
-#define PL_LPC_CEPS_ROLL_HZ       ( 55.0 )
-#define PL_LPC_CEPS_FLOOR_REL     ( 1.8e-3 )
-#define PL_LPC_CEPS_WNC           ( 1.0e-5 )
+/* WP-103/WP-111: Konstanten der Cepstrum-LPC-Stufe (gemessen auf E4/G4/Glide
+ * und am Sprachkorpus). Da die Cepstrum-Lifterung Nadelpole bereits vor der
+ * Levinson-Loesung ausschliesst, genuegt bei Shift ein sanftes gamma = 0,999
+ * (statt 0,975). Die adaptive 1024-Sample-Kurzfenster-Glaettung greift nur
+ * bei Cepstrum LPC und hohem Huellen-Fehler (Formantbewegung). */
+#define PL_LPC_CEPS_GAMMA            ( 0.999 )
+#define PL_LPC_CEPS_SHELF_CAP_REL    ( 0.35f )
+#define PL_LPC_CEPS_ROLL_HZ          ( 55.0 )
+#define PL_LPC_CEPS_FLOOR_REL        ( 3.0e-4 )
+#define PL_LPC_CEPS_WNC              ( 1.0e-5 )
+#define PL_LPC_CEPS_MAX_F0_HZ        ( 450.0f )
+#define PL_LPC_CEPS_SMOOTH_STEADY_MS ( 30.0 )
+#define PL_LPC_CEPS_SMOOTH_FAST_0MS  ( 1.5 )
+#define PL_LPC_CEPS_SMOOTH_FAST_LA   ( 1.0 )
+#define PL_LPC_CEPS_ERR_LO_DB        ( 1.8 )
+#define PL_LPC_CEPS_ERR_HI_DB        ( 5.0 )
+#define PL_LPC_CEPS_SHORT_WIN        ( 1024 )
+#define PL_LPC_LOOKAHEAD_SEC         ( 320.0 / 48000.0 )
+
+/* WP-111: Nominaler Lookahead in Samples (~6,67 ms @ 48 kHz). Reine Mathematik,
+ * keine Allokation; einzige Wahrheit fuer Delay-Ring und Latenz. */
+int pl_lpc_lookahead_samples(double sampleRate)
+{
+    int n;
+    if (!(sampleRate > 0.0) || !isfinite(sampleRate))
+        sampleRate = 48000.0;
+    n = (int)lround(sampleRate * PL_LPC_LOOKAHEAD_SEC);
+    if (n < 64) n = 64;
+    if (n > 2048) n = 2048;
+    return n;
+}
 
 /* Pre-Emphasis-Betragsgang |1 - preAlpha * e^(-jw)| einmalig vorberechnen
  * (spart alle cos/sqrt im Audio-Pfad). Gemeinsam genutzt von create und
@@ -236,11 +269,37 @@ static void lpc_ceps_update_sr(PL_LpcCepsWork* w, double sampleRate)
     lpc_ceps_build_preemph_lut(w, sr);
 }
 
+/* WP-111: Setzt den Cepstrum-Arbeitsbereich auf den Reset-Zustand zurueck. */
+static void lpc_ceps_reset(PL_LpcCepsWork* w)
+{
+    if (w == NULL)
+        return;
+    memset(w->envCurDb, 0, sizeof(w->envCurDb));
+    memset(w->envNewDb, 0, sizeof(w->envNewDb));
+    w->envCurValid = 0;
+    w->lastErrDb = 0.0;
+    w->lastSmoothC = 1.0;
+    if (w->formant != NULL)
+        pl_formant_reset(w->formant);
+}
+
+/* WP-111: Bandgrenzen 200..6000 Hz als FFT-Bin-Index. */
+static void lpc_ceps_band_bins(int n2, double df, int* lo, int* hi)
+{
+    int kLo = (int)ceil(200.0 / df);
+    int kHi = (int)floor(6000.0 / df);
+    if (kLo < 0) kLo = 0;
+    if (kHi > n2) kHi = n2;
+    if (kHi < kLo) kHi = kLo;
+    *lo = kLo;
+    *hi = kHi;
+}
+
 /* Schreibt die aus der pitch-adaptiven Cepstrum-Huelle abgeleitete
  * Autokorrelation in `acf[0..order]`. Allokationsfrei, Audio-Thread-sicher. */
 static void lpc_ceps_refine_acf(PL_LpcCepsWork* w, const double* tmp,
                                 int n, int order, double sampleRate,
-                                double* acf)
+                                double* acf, int allowLowShelf)
 {
     const int nFft = PL_LPC_WIN_SAMPLES;
     const int n2   = nFft / 2;
@@ -285,8 +344,14 @@ static void lpc_ceps_refine_acf(PL_LpcCepsWork* w, const double* tmp,
         }
     }
 
-    pl_formant_set_f0(w->formant,
-                      (bFirst > 0) ? (float)((double)bFirst * df) : 0.0f);
+    /* WP-111: f0 auf 450 Hz begrenzen, damit Frikative den Lifter nicht
+     * kollabieren lassen. */
+    {
+        float f0Est = (bFirst > 0) ? (float)((double)bFirst * df) : 0.0f;
+        if (f0Est > PL_LPC_CEPS_MAX_F0_HZ)
+            f0Est = 0.0f;
+        pl_formant_set_f0(w->formant, f0Est);
+    }
     pl_formant_estimate(w->formant, 0, w->rawMag);
     fenv = pl_formant_envelope(w->formant, 0);
     if (fenv == NULL)
@@ -297,8 +362,10 @@ static void lpc_ceps_refine_acf(PL_LpcCepsWork* w, const double* tmp,
         w->env[k] = fenv[k];
 
     /* Kontrolliertes Tiefton-Regal unter dem tiefsten Teilton: haelt den
-     * Bass straff und voll, verhindert aber das 50-Hz-De-Emphasis-Droehnen. */
-    if (bFirst > 1 && ref > 1.0e-9f) {
+     * Bass straff und voll, verhindert aber das 50-Hz-De-Emphasis-Droehnen.
+     * WP-111: nur bei Down-Pitch/unisono (allowLowShelf); beim Up-Pitch
+     * entfaellt der -9-dB-Deckel wie im Phase Vocoder. */
+    if (allowLowShelf && bFirst > 1 && ref > 1.0e-9f) {
         float shelf = w->env[bFirst];
         const float cap = ref * PL_LPC_CEPS_SHELF_CAP_REL;
         if (shelf > cap)
@@ -311,6 +378,39 @@ static void lpc_ceps_refine_acf(PL_LpcCepsWork* w, const double* tmp,
             if (tgt < ref * 1.0e-4f)
                 tgt = ref * 1.0e-4f;
             w->env[k] = tgt;
+        }
+    }
+
+    /* WP-111: normierte (mean-zero) dB-Huelle im Band 200..6000 Hz und
+     * Huellen-Fehler gegen den letzten gueltigen Stand. */
+    {
+        const double refd = (ref > 1.0e-12f) ? (double)ref : 1.0;
+        double mean = 0.0;
+        int kLo, kHi, cnt;
+        lpc_ceps_band_bins(n2, df, &kLo, &kHi);
+        for (k = 0; k <= n2; ++k) {
+            double e = (double)w->env[k] / refd;
+            if (e < 1.0e-4)
+                e = 1.0e-4;
+            w->envNewDb[k] = (float)(20.0 * log10(e));
+        }
+        cnt = kHi - kLo + 1;
+        if (cnt < 1) cnt = 1;
+        for (k = kLo; k <= kHi; ++k)
+            mean += (double)w->envNewDb[k];
+        mean /= (double)cnt;
+        for (k = 0; k <= n2; ++k)
+            w->envNewDb[k] = (float)((double)w->envNewDb[k] - mean);
+        if (w->envCurValid) {
+            double sum = 0.0;
+            for (k = kLo; k <= kHi; ++k) {
+                const double d = (double)w->envNewDb[k]
+                               - (double)w->envCurDb[k];
+                sum += d * d;
+            }
+            w->lastErrDb = sqrt(sum / (double)cnt);
+        } else {
+            w->lastErrDb = 0.0;
         }
     }
 
@@ -398,6 +498,10 @@ struct PL_Lpc {
     int    nnEnabled;
     /* WP-103: 1 = Cepstrum-geführte LPC-Huelle (Choice "Cepstrum LPC"). */
     int    cepstrumEnabled;
+    /* WP-111: 1 = zentrierter Lookahead aktiv (ueberlebt reset()). */
+    int    lookaheadEnabled;
+    double hammingShort0[PL_LPC_WIN_SAMPLES];
+    double hammingShortLA[PL_LPC_WIN_SAMPLES];
     /* Paket H: gewaehltes Formant-NN-Modell (Index in PL_FNN_MODELS). */
     int    nnModel;
     /* Paket D.3: Voiced-Gate fuer NN-Korrektur (1 = aktiv, 0 = weich -> Source). */
@@ -575,6 +679,11 @@ struct PL_LpcShared {
     double acf[PL_LPC_ORDER + 1];
     double tmp[PL_LPC_WIN_SAMPLES];
     double hamming[PL_LPC_WIN_SAMPLES];
+    /* WP-111: adaptive Kurzfenster fuer Cepstrum LPC. */
+    double hammingShort0[PL_LPC_WIN_SAMPLES];
+    double hammingShortLA[PL_LPC_WIN_SAMPLES];
+    int    lookaheadEnabled;
+    int    allowLowShelf;
     /* WP-103: Cepstrum-LPC fuer die gemeinsame Analyse (einmal pro Pool). */
     int    cepstrumEnabled;
     PL_LpcCepsWork* ceps;
@@ -692,6 +801,67 @@ static void lpc_smooth_reflection(double* kCur, int* kValid,
     c = 1.0 - exp(-(double)PL_LPC_UPDATE_SAMPLES / (smoothMs * 0.001 * sampleRate));
     for (k2 = 1; k2 <= order; ++k2)
         kCur[k2] += (kNew[k2] - kCur[k2]) * c;
+}
+
+/* WP-111: Fehlergesteuerte Reflexions-Glaettung fuer Cepstrum LPC.
+ * Bei ruhigen Vokalen bleibt die Zeitkonstante bei 30 ms; steigt der
+ * Huellen-Fehler (schnelle Formantbewegung), rampt sie logarithmisch auf
+ * 1,5 ms (Lookahead aus) bzw. 1,0 ms (Lookahead an) herunter. Die
+ * dB-Huellkurve wird mit exakt demselben Koeffizienten nachgefuehrt. */
+static void lpc_smooth_reflection_ceps(double* kCur, int* kValid,
+                                       const double* kNew, int order,
+                                       double sampleRate,
+                                       PL_LpcCepsWork* ceps,
+                                       int lookaheadEnabled)
+{
+    double t, fastMs, tauMs, c;
+    int k2;
+
+    if (ceps == NULL)
+        return;
+    if (!(*kValid)) {
+        for (k2 = 0; k2 <= order; ++k2)
+            kCur[k2] = kNew[k2];
+        *kValid = 1;
+        memcpy(ceps->envCurDb, ceps->envNewDb, sizeof(ceps->envCurDb));
+        ceps->envCurValid = 1;
+        ceps->lastSmoothC = 1.0;
+        return;
+    }
+
+    t = (ceps->lastErrDb - PL_LPC_CEPS_ERR_LO_DB)
+        / (PL_LPC_CEPS_ERR_HI_DB - PL_LPC_CEPS_ERR_LO_DB);
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    fastMs = lookaheadEnabled ? PL_LPC_CEPS_SMOOTH_FAST_LA
+                              : PL_LPC_CEPS_SMOOTH_FAST_0MS;
+    tauMs = exp(log(PL_LPC_CEPS_SMOOTH_STEADY_MS) * (1.0 - t)
+                + log(fastMs) * t);
+    c = 1.0 - exp(-(double)PL_LPC_UPDATE_SAMPLES
+                  / (tauMs * 0.001 * sampleRate));
+    for (k2 = 1; k2 <= order; ++k2)
+        kCur[k2] += (kNew[k2] - kCur[k2]) * c;
+
+    {
+        const int nFft = PL_LPC_WIN_SAMPLES;
+        const int n2 = nFft / 2;
+        const double sr = (sampleRate > 0.0 && isfinite(sampleRate))
+                            ? sampleRate : 48000.0;
+        const double df = sr / (double)nFft;
+        int kLo, kHi, k;
+        lpc_ceps_band_bins(n2, df, &kLo, &kHi);
+        if (!ceps->envCurValid) {
+            memcpy(ceps->envCurDb, ceps->envNewDb, sizeof(ceps->envCurDb));
+            ceps->envCurValid = 1;
+        } else {
+            for (k = kLo; k <= kHi; ++k) {
+                ceps->envCurDb[k] += (float)(
+                    ((double)ceps->envNewDb[k] - (double)ceps->envCurDb[k])
+                    * c);
+            }
+        }
+    }
+    ceps->lastSmoothC = c;
 }
 
 /* ---- Levinson-Durbin --------------------------------------------------- */
@@ -882,14 +1052,31 @@ static double lpc_window_fill(const float* winCh, const double* hamming,
 /* SIMD-Autokorrelation plus WNC/EPS und optional Cepstrum-Verfeinerung. */
 static void lpc_autocorr_tail(int order, double* acf, int cepstrumEnabled,
                               PL_LpcCepsWork* ceps, double sampleRate,
-                              const double* tmp)
+                              const double* tmp, int allowLowShelf)
 {
     pl_simd_autocorr_f64(tmp, PL_LPC_WIN_SAMPLES, order, acf);
     acf[0] *= (1.0 + PL_LPC_WNC);
     acf[0] += PL_LPC_EPS;
     if (cepstrumEnabled && ceps != NULL)
         lpc_ceps_refine_acf(ceps, tmp, PL_LPC_WIN_SAMPLES, order,
-                            sampleRate, acf);
+                            sampleRate, acf, allowLowShelf);
+}
+
+/* WP-111: Adaptive Fensterwahl nur fuer Cepstrum LPC. Classic LPC und NN
+ * Modelle (cepstrumEnabled == 0) verwenden unveraendert `hamming`. */
+static const double* lpc_ceps_select_window(int cepstrumEnabled,
+                                            const PL_LpcCepsWork* ceps,
+                                            const double* hamming,
+                                            const double* hammingShort0,
+                                            const double* hammingShortLA,
+                                            int lookaheadEnabled)
+{
+    if (cepstrumEnabled && ceps != NULL
+        && ceps->envCurValid
+        && ceps->lastErrDb >= PL_LPC_CEPS_ERR_LO_DB) {
+        return lookaheadEnabled ? hammingShortLA : hammingShort0;
+    }
+    return hamming;
 }
 
 /* Daempft einen Praediktor-Satz mit gk, gk^2, ... (gemeinsame BWE/Mix-Kette).
@@ -908,7 +1095,10 @@ static void lpc_damp_coefs(const double* aIn, double* aOut, int order,
 /* ---- Autokorrelation des gefensterten Analyseblocks -------------------- */
 static int lpc_autocorrelation(PL_Lpc* l, int ch)
 {
-    double energy = lpc_window_fill(l->win[ch], l->hamming, l->winPos, l->tmp);
+    const double* win = lpc_ceps_select_window(
+        l->cepstrumEnabled, l->ceps, l->hamming,
+        l->hammingShort0, l->hammingShortLA, l->lookaheadEnabled);
+    double energy = lpc_window_fill(l->win[ch], win, l->winPos, l->tmp);
     int k;
 
     /* Fix (WP-48): erst schaetzen, wenn der Ring mindestens einen vollen
@@ -923,7 +1113,8 @@ static int lpc_autocorrelation(PL_Lpc* l, int ch)
 
     /* WP-75: kein Lag-Window mehr - siehe Begruendung bei PL_LPC_WNC. */
     lpc_autocorr_tail(l->order, l->acf, l->cepstrumEnabled, l->ceps,
-                      l->sampleRate, l->tmp);
+                      l->sampleRate, l->tmp,
+                      (l->factor < 0.995) ? 1 : 0);
     return 1;
 }
 
@@ -1042,7 +1233,10 @@ static void lpc_apply_coefs_shared(PL_Lpc* l, double* aOut)
 /* ---- Gemeinsame Analyse: Autokorrelation und Speichern ----------------- */
 static int lpc_shared_autocorrelation(PL_LpcShared* s, int ch)
 {
-    double energy = lpc_window_fill(s->win[ch], s->hamming, s->winPos,
+    const double* win = lpc_ceps_select_window(
+        s->cepstrumEnabled, s->ceps, s->hamming,
+        s->hammingShort0, s->hammingShortLA, s->lookaheadEnabled);
+    double energy = lpc_window_fill(s->win[ch], win, s->winPos,
                                     s->tmp);
     int k;
 
@@ -1053,7 +1247,7 @@ static int lpc_shared_autocorrelation(PL_LpcShared* s, int ch)
     }
     /* WP-75: kein Lag-Window mehr - siehe Begruendung bei PL_LPC_WNC. */
     lpc_autocorr_tail(s->order, s->acf, s->cepstrumEnabled, s->ceps,
-                      s->sampleRate, s->tmp);
+                      s->sampleRate, s->tmp, s->allowLowShelf);
     return 1;
 }
 
@@ -1110,6 +1304,33 @@ static void lpc_fill_hamming(double* dst, int n)
     }
 }
 
+/* WP-111: Rechtsbuendiges Kurzfenster (winLen Samples) innerhalb eines
+ * totalN-Feldes, Null vor der Fensterflanke; Spitze bei peakFrac. */
+static void lpc_fill_window_right(double* dst, int totalN, int winLen,
+                                  double peakFrac)
+{
+    int i;
+    int peak;
+    if (dst == NULL || totalN <= 0 || winLen <= 0 || winLen > totalN)
+        return;
+    for (i = 0; i < totalN - winLen; ++i)
+        dst[i] = 0.0;
+    peak = (int)((double)winLen * peakFrac);
+    if (peak < 0) peak = 0;
+    if (peak > winLen - 1) peak = winLen - 1;
+    for (i = 0; i < winLen; ++i) {
+        double t;
+        if (i <= peak)
+            t = (peak > 0) ? ((double)i / (double)peak) : 1.0;
+        else
+            t = (winLen - 1 > peak)
+                ? ((double)(winLen - 1 - i) / (double)(winLen - 1 - peak))
+                : 0.0;
+        dst[totalN - winLen + i] =
+            0.08 + 0.92 * 0.5 * (1.0 - cos(PL_LPC_PI * t));
+    }
+}
+
 int pl_lpc_shared_prepare(PL_LpcShared* s, double sampleRate, int channels,
                           int maxBlock)
 {
@@ -1146,6 +1367,10 @@ int pl_lpc_shared_prepare(PL_LpcShared* s, double sampleRate, int channels,
         }
     }
     lpc_fill_hamming(s->hamming, PL_LPC_WIN_SAMPLES);
+    lpc_fill_window_right(s->hammingShort0, PL_LPC_WIN_SAMPLES,
+                          PL_LPC_CEPS_SHORT_WIN, 0.75);
+    lpc_fill_window_right(s->hammingShortLA, PL_LPC_WIN_SAMPLES,
+                          PL_LPC_CEPS_SHORT_WIN, 0.68);
     if (s->ceps == NULL)
         s->ceps = lpc_ceps_create(sampleRate);
     else
@@ -1198,6 +1423,9 @@ void pl_lpc_shared_reset(PL_LpcShared* s)
     s->tAbs    = 0;
     s->updLeft = PL_LPC_WIN_SAMPLES;
     s->lastActive = 0;
+    /* WP-111: Lookahead-Flag ueberlebt reset(); Low-Shelf-Default down-safe. */
+    s->allowLowShelf = 1;
+    lpc_ceps_reset(s->ceps);
 }
 
 void pl_lpc_shared_set_order(PL_LpcShared* s, int order)
@@ -1310,10 +1538,17 @@ void pl_lpc_shared_process(PL_LpcShared* s, const float* const* in,
                     double kNew[PL_LPC_ORDER + 1];
                     if (lpc_levinson(s->acf, aNew, s->order, kNew)) {
                         double aSm[PL_LPC_ORDER + 1];
-                        lpc_smooth_reflection(s->kCur, &s->kValid, kNew,
-                                              s->order, s->sampleRate,
-                                              &s->kOnsetBoostLeft,
-                                              &s->snapNextEst, s->onsetAge);
+                        if (s->cepstrumEnabled && s->ceps != NULL) {
+                            lpc_smooth_reflection_ceps(
+                                s->kCur, &s->kValid, kNew, s->order,
+                                s->sampleRate, s->ceps, s->lookaheadEnabled);
+                        } else {
+                            lpc_smooth_reflection(
+                                s->kCur, &s->kValid, kNew,
+                                s->order, s->sampleRate,
+                                &s->kOnsetBoostLeft,
+                                &s->snapNextEst, s->onsetAge);
+                        }
                         /* UNGEDAEMPFT speichern; die Bandwidth Expansion und die
                          * Praegestaerke wendet jede Stimme beim Abgreifen an. */
                         lpc_from_reflection(s->kCur, aSm, s->order);
@@ -1509,6 +1744,10 @@ int pl_lpc_prepare(PL_Lpc* l, double sampleRate, int channels, int maxBlock)
         }
     }
     lpc_fill_hamming(l->hamming, PL_LPC_WIN_SAMPLES);
+    lpc_fill_window_right(l->hammingShort0, PL_LPC_WIN_SAMPLES,
+                          PL_LPC_CEPS_SHORT_WIN, 0.75);
+    lpc_fill_window_right(l->hammingShortLA, PL_LPC_WIN_SAMPLES,
+                          PL_LPC_CEPS_SHORT_WIN, 0.68);
 
     l->prepared = 1;
     pl_lpc_reset(l);
@@ -1619,6 +1858,7 @@ void pl_lpc_reset(PL_Lpc* l)
      * prueft zusaetzlich winFill (Guertel und Hosentraeger). */
     l->updLeft    = PL_LPC_WIN_SAMPLES;
     l->lastActive = 0;
+    lpc_ceps_reset(l->ceps);
 }
 
 void pl_lpc_set_delay(PL_Lpc* l, int delaySamples)
@@ -1868,6 +2108,37 @@ int pl_lpc_shared_get_cepstrum_enabled(const PL_LpcShared* s)
     return (s != NULL) ? s->cepstrumEnabled : 0;
 }
 
+void pl_lpc_set_lookahead_enabled(PL_Lpc* l, int enabled)
+{
+    if (l == NULL)
+        return;
+    l->lookaheadEnabled = (enabled != 0) ? 1 : 0;
+}
+
+int pl_lpc_get_lookahead_enabled(const PL_Lpc* l)
+{
+    return (l != NULL) ? l->lookaheadEnabled : 0;
+}
+
+void pl_lpc_shared_set_lookahead_enabled(PL_LpcShared* s, int enabled)
+{
+    if (s == NULL)
+        return;
+    s->lookaheadEnabled = (enabled != 0) ? 1 : 0;
+}
+
+int pl_lpc_shared_get_lookahead_enabled(const PL_LpcShared* s)
+{
+    return (s != NULL) ? s->lookaheadEnabled : 0;
+}
+
+void pl_lpc_shared_set_allow_low_shelf(PL_LpcShared* s, int allow)
+{
+    if (s == NULL)
+        return;
+    s->allowLowShelf = (allow != 0) ? 1 : 0;
+}
+
 void pl_lpc_set_nn_model(PL_Lpc* l, int modelIndex)
 {
     if (l == NULL)
@@ -2106,10 +2377,18 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                         if (lpc_levinson(l->acf, aNew, l->order, kNew)) {
                             double aSm[PL_LPC_ORDER + 1];
 
-                            lpc_smooth_reflection(l->kCur, &l->kValid, kNew,
-                                                  l->order, l->sampleRate,
-                                                  &l->kOnsetBoostLeft,
-                                                  &l->snapNextEst, l->onsetAge);
+                            if (l->cepstrumEnabled && l->ceps != NULL) {
+                                lpc_smooth_reflection_ceps(
+                                    l->kCur, &l->kValid, kNew, l->order,
+                                    l->sampleRate, l->ceps,
+                                    l->lookaheadEnabled);
+                            } else {
+                                lpc_smooth_reflection(
+                                    l->kCur, &l->kValid, kNew,
+                                    l->order, l->sampleRate,
+                                    &l->kOnsetBoostLeft,
+                                    &l->snapNextEst, l->onsetAge);
+                            }
                             /* Whitening stets aus den geglaetteten QUELL-Koeffizienten
                              * (A_src); NN-Ziel 1/A_nn wird erst in pl_lpc_synthesize()
                              * erzeugt, damit sich A_nn im ungeteilten Pfad nicht selbst

@@ -193,6 +193,10 @@ typedef enum {
     /* WP-110: Voice Character (Residual-Timbre-Shaping). Ausschliesslich am
      * Ende angehaengt (gesamt 83); Default 0 % ist ein bit-identischer Bypass. */
     PL_PARAM_VOICE_CHARACTER,
+    /* WP-111: optionaler zentrierter Whitening-Lookahead (+6,7 ms @ 48 kHz)
+     * fuer die vier LPC-Motoren. Ausschliesslich am Ende angehaengt (gesamt
+     * 84); Default 0 (Off) haelt Latenz und Referenzen bit-identisch. */
+    PL_PARAM_FORMANT_LOOKAHEAD,
     PL_PARAM_COUNT
 } PL_ParamId;
 

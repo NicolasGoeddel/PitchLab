@@ -170,6 +170,12 @@ void  pl_poly_engine_set_formant_mode(PL_PolyEngine* eng, int mode);
 void pl_poly_engine_set_formant_model(PL_PolyEngine* eng, int modelIndex);
 int  pl_poly_engine_get_formant_model(const PL_PolyEngine* eng);
 
+/* WP-111: optionaler zentrierter LPC-Lookahead (+6,7 ms) auf den vier
+ * LPC-Motoren (0 ms/ignoriert im Phase Vocoder). Strukturelle Konfiguration:
+ * VOR prepare() setzen; ein Wechsel laeuft ueber den Poly-Swap-Rebuild. */
+void pl_poly_engine_set_formant_lookahead(PL_PolyEngine* eng, int enabled);
+int  pl_poly_engine_get_formant_lookahead(const PL_PolyEngine* eng);
+
 /* WP-62: Formant-Shift-Ratio 0..1 im LPC-Pfad. 1.0 = Huelle bleibt stehen
  * (Formant-Erhalt), 0.0 = sie wandert mit der Tonhoehe. Wird gespiegelt und
  * in prepare() angewendet. Nur Control-Thread. */

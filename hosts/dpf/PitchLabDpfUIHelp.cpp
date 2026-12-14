@@ -243,6 +243,12 @@ RichHelpText paramHelpText(int index)
                  "Classic LPC is the built-in analysis; Cepstrum LPC uses the "
                  "smooth Phase-Vocoder log envelope for softer highs with full "
                  "bass; NN models add learned detail (locking LPC order to 64)." };
+    case PL_PARAM_FORMANT_LOOKAHEAD:
+        return { "Centers LPC formant analysis on the audio (+6.7 ms).",
+                 "Adds a centered whitening lookahead on WSOLA, PSOLA, "
+                 "Pitch-Sync FFT and Multi-Res FFT for crisp rapid speech "
+                 "formants. Off = 0 ms extra latency; ignored by Phase "
+                 "Vocoder." };
     case PL_PARAM_HARMONY_KEY:
         return { "Sets the root key of the diatonic Scale pitch mode.",
                  "All harmony voices snap to this key and scale. Choose the "
@@ -565,7 +571,8 @@ void PitchLabDpfUI::drawHelpModal()
         };
         static const int kFormantIds[] = {
             PL_PARAM_FORMANT_MODE, PL_PARAM_FORMANT_MODEL, PL_PARAM_FORMANT_SHIFT,
-            PL_PARAM_FORMANT_MIX, PL_PARAM_LPC_ORDER, PL_PARAM_BEATBOX_BYPASS
+            PL_PARAM_FORMANT_MIX, PL_PARAM_LPC_ORDER, PL_PARAM_FORMANT_LOOKAHEAD,
+            PL_PARAM_BEATBOX_BYPASS
         };
         static const int kHarmonyIds[] = {
             PL_PARAM_HARMONY_KEY, PL_PARAM_HARMONY_SCALE,

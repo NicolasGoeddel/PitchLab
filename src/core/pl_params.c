@@ -621,7 +621,17 @@ static const PL_ParamDesc kParams[] = {
            "(great for Unison & Fixed Stack) plus register bias (firmer gritty "
            "basses, softer airy sopranos). Active in Formant Preserve & Flat "
            "on LPC engines, 0 ms latency.",
-      "Humanize" }
+      "Humanize" },
+    /* WP-111: optionaler zentrierter Whitening-Lookahead (+6,7 ms @ 48 kHz)
+     * fuer die vier LPC-Motoren. Default 0 (Aus) haelt Latenz und Referenzen
+     * bit-identisch. Nicht automatisierbar (Latenzwechsel via Poly-Swap). */
+    [PL_PARAM_FORMANT_LOOKAHEAD] =
+    { "formantLookahead", "Formant Lookahead", PL_PARAM_BOOL,
+      0.0, 1.0, 0.0, 1.0, 0, NULL, 0,
+      "", "Centers LPC formant analysis on the audio (+6.7 ms latency on "
+          "WSOLA/PSOLA/Pitch-Sync/Multi-Res; 0 ms on Phase Vocoder) for "
+          "zero-lag speech formant preservation. Off = 0 ms extra latency.",
+      "Formant" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -713,7 +723,8 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_REF_PITCH_MAX_HZ]     = PL_TARGET_DETECTOR,
     [PL_PARAM_REF_LEVEL_GATE_DB]    = PL_TARGET_DETECTOR,
     [PL_PARAM_VOICE_UNISON]         = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_VOICE_CHARACTER]      = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_VOICE_CHARACTER]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_FORMANT_LOOKAHEAD]    = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

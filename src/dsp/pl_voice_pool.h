@@ -409,6 +409,12 @@ void pl_voice_pool_set_formant_model(PL_VoicePool* pool, int modelIndex);
 int  pl_voice_pool_get_formant_model(const PL_VoicePool* pool);
 int  pl_voice_pool_formant_cepstrum_index(void);
 
+/* WP-111: optionaler zentrierter LPC-Lookahead (+6,7 ms). Reine
+ * Konfiguration, allokationsfrei; wirkt auf die gemeinsame Analyse und alle
+ * Stimmen-LPC-Instanzen. Ueberlebt prepare(). */
+void pl_voice_pool_set_formant_lookahead(PL_VoicePool* pool, int enabled);
+int  pl_voice_pool_get_formant_lookahead(const PL_VoicePool* pool);
+
 /* WP-62: Formant-Shift-Ratio 0..1 (1.0 = Huelle bleibt stehen, 0.0 = sie
  * wandert mit der Tonhoehe). Wirkt nur im LPC-Pfad (formantMode PRESERVE). */
 void pl_voice_pool_set_formant_shift(PL_VoicePool* pool, double ratio);
