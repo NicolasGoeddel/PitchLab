@@ -8,6 +8,27 @@
 
 ---
 
+## WP-110 — Voice Character (Residual-Timbre-Shaping im Humanizer) (2026-12-14) ✅️
+
+Umgesetzt gemäß [`PLAN_WP110_VOICE_CHARACTER.md`](PLAN_WP110_VOICE_CHARACTER.md) und [`PLAN_WP110B_HUMANIZE_VOICE_CHARACTER.md`](PLAN_WP110B_HUMANIZE_VOICE_CHARACTER.md) auf `feat/wp110-voice-character` (`606e6e9`; per Fast-Forward nach `main` gemergt). **1 neuer Host-Parameter** (`voiceCharacter`, Index `82`, `0..100 %`, Default `0 %`, automatisierbar; gesamt **83**; `tests/baseline/params_golden.txt` um genau diese eine Zeile ergänzt, alle Audio-Baselines und `sparta_pitch_shift.c` unberührt), **0 ms Zusatzlatenz**, **~0,74 %** CPU-Anteil @ 16 Stimmen / 128 Samples, **0 % CPU & bit-identischer Bypass** bei `0 %` bzw. `Humanize = 0 %` oder `Formant = Off`.
+
+**Was sich beim Hören, Bedienen und Sehen ändert:**
+1. **Residual-Timbre-Shaping direkt vor der Formant-Synthese (`src/dsp/pl_voice_char.{h,c}`, `src/dsp/pl_poly_engine.c`):**
+   - Greift an einer gemeinsamen Wirkstelle für alle vier LPC-Motoren (**WSOLA, PSOLA, Pitch-Sync FFT, Multi-Res FFT**) direkt auf dem bereits gepitchten Residuum — aktiv in **`Formant = Preserve`** (Vokaltrakt liegt sauber über Tilt, Brust-Kern und Hauch) sowie in **`Formant = Flat`** (Wirkung direkt auf dem flachen Residuum hör- und sichtbar); bei `Formant = Off` und `Phase Vocoder` deaktiviert.
+   - **Vier Bausteine:** (1) bilinearer 1-Pol-Glottis-Tilt um `800 Hz` (`±7,5 dB` Pro-Stimme-Spanne + Register-Bias `+5 dB` Bass / `−11 dB` Sopran), (2) warmer asymmetrischer Brust-Grit im de-emphasierten Raum mit `2,5-kHz`-Tiefpass nur auf der Sättigungsdifferenz (warme Brust-Obertöne ohne HF-Knistern/DC), (3) dezentes Bass-Knarren (`f0/2`-AM bis `18 %` unterhalb `~147 Hz`), (4) stimmhaft-gegateter Hauch im Luftband `2,0–6,5 kHz` (`N^-0.25`-Skalierung gegen Zischteppich).
+2. **Pro-Stimme-Zufallscharakter im Humanizer (`src/dsp/pl_humanize.{h,c}`, `src/core/pl_instance.c`, `src/dsp/pl_poly_swap.{h,c}`):**
+   - Gekoppelt an `Humanize Amount × Voice Character` (wie `Formant Spread`), mit dekorrelierten 16-Slot-Basistabellen, Onset-/Retrigger-Jitter über einen **eigenen deterministischen `vcRng`** (alle bestehenden Humanizer-Tests bleiben 100 % bit-identisch) und weicher `35-ms`-Glättung.
+3. **DPF-UI & Spectrum-Analyzer (`hosts/dpf/PitchLabDpfUIDeckHumanize.cpp`, `PitchLabDpfUIControls.cpp`, `PitchLabDpfUIHelp.cpp`, `DpfVizStage.cpp`):**
+   - `Voice Character`-Regler in der `VOCAL CHARACTER`-Karte des Humanize-Decks (direkt unter `Formant Spread`), `0 ms latency` kompakt als Header-Badge rechts neben dem Kartentitel, integriert in die 4 Humanize-Quick-Presets (`Off 0 %`, `Tight Studio 25 %`, `Warm Choir 55 %`, `Gospel Loose 80 %`).
+   - Der `Spectrum & Formant`-Analyzer zeigt die Glottis-Tilt-Kurve samt Mehrstimmen-Tilt-Fächer (inkl. Unison/Fixed Stack) in `Preserve` und `Flat` live bei `0 %` Audio-CPU.
+
+**Verifikation (2026-12-14):**
+- `make test`: **109/109 PASS** (inkl. neuem `voice_character` VC1–VC6, `humanize_test`, `formant_humanize`, `fixed_stack`, `params`, `ui_param_coverage` `83/83`).
+- `make test-dpf`: **3/3 PASS** unter ASan/UBSan (`dpf_adapter` 83 Parameter, `dpf_presets`, `dpf_viz` inkl. V7 `Flat`-Tilt-Prüfung).
+- `make`: Release-Build mit **0 Warnungen**, alle 4 Artefakte (CLAP, LV2, VST3, Standalone) erstellt; Live-Hörtest durch Nutzer bestätigt.
+
+---
+
 ## WP-109 — Piano-Roll Vertikal-Zoom & Auto-Fit (2026-12-14) ✅️
 
 Umgesetzt gemäß [`PLAN_WP109_PIANO_ROLL_ZOOM.md`](PLAN_WP109_PIANO_ROLL_ZOOM.md) auf `feat/wp109-piano-roll-zoom` (`23f0cf2` + UI-Polish `c8cf686`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (weiterhin **82**; `src/core/`, `src/dsp/`, `src/analysis/`, `src/midi/`, `docs/PARAMETERS.md` und alle Baselines unberührt), **0 ms Zusatzlatenz**, **0 % Audio-CPU**.

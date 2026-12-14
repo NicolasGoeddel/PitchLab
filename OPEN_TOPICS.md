@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-14 · **Branch:** `main` (reines DPF + C11, `make test` 108/108 grün, `make test-dpf` 3/3 grün) · **Version:** `0.12.0`
+**Stand:** 2026-12-14 · **Branch:** `main` (reines DPF + C11, `make test` 109/109 grün, `make test-dpf` 3/3 grün) · **Version:** `0.12.0`
 
 Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und Merge eines Features nach `main` fliegt Erledigtes hier raus — die vollständige Historie steht in [`docs/STATUS.md`](docs/STATUS.md) und [`ROADMAP.md`](ROADMAP.md).
 
@@ -10,7 +10,7 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 
 - **Rollenverteilung:** Dieser Chat analysiert, misst in `tmp/`, schreibt englische Pläne (`docs/PLAN_*.md`), reviewt, pflegt Doku (`docs/STATUS.md`, `ROADMAP.md`, `OPEN_TOPICS.md`) und mergt lokal per Fast-Forward nach `main`. **DeepSeek** implementiert auf einem Feature-Branch (`feat/...`).
 - **Tabus:** Kein `git push` ohne ausdrückliche Nutzerfreigabe; kein `-march=native` / `-ffast-math`; `datasets/`, `build-dg/`, `third_party/`, `tests/baseline/*` und Xvfb `:99..:106` nicht anfassen; temporäre Skripte/Messprogramme nur nach `tmp/`.
-- **Aktueller Vertrag:** **82 Host-Parameter** (`src/core/pl_params.c`, [`docs/PARAMETERS.md`](docs/PARAMETERS.md), `tests/baseline/params_golden.txt`, `ui_param_coverage.py` 82/82 auf DPF-UI).
+- **Aktueller Vertrag:** **83 Host-Parameter** (`src/core/pl_params.c`, [`docs/PARAMETERS.md`](docs/PARAMETERS.md), `tests/baseline/params_golden.txt`, `ui_param_coverage.py` 83/83 auf DPF-UI).
 
 ---
 
@@ -22,7 +22,7 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
    - **Pitch-** und **Formant-Übernahme** von `Input 2` (Sidechain) getrennt schaltbar machen: `Input 1` (z. B. E-Gitarre/Synth) per `Flatten` spektral glätten und mit der live aus `Input 2` (Gesang/Sprache) geschätzten LPC-/Cepstrum-Formanthülle filtern (`Formant Depth` regelt die Intensität; Bandbreiten-/Pol-Schutz und Pegel-Normierung gegen Resonanzspitzen beachten).
 2. **Audio-Freeze / Spielbarer Vocal-Synth (`⬜`, Aufwand L):** Vokal/Ton einfrieren und unabhängig vom Live-Input per MIDI (inkl. Polyphonie) spielen. *Vorab klären:* Trigger-Workflow (UI-Toggle, Sustain-Pedal/CC64) und Dry-Signal-Verhalten.
 3. **Separater Beatbox-Ausgang / Aux-Bus (`⬜`, Aufwand M):** Eigener Stereo-Ausgang nur für das per Beatbox-Bypass abgetrennte Signal (Vorstufe oder Teil von `WP-83`).
-4. **UI-Vereinfachung / „Perform vs. Lab“-Ansicht (`⬜`, Aufwand M):** Schlanke Perform-Ansicht (~10–15 Hauptregler) neben der vollen 82-Parameter-Labor-Ansicht (ggf. nach externem Feedback).
+4. **UI-Vereinfachung / „Perform vs. Lab“-Ansicht (`⬜`, Aufwand M):** Schlanke Perform-Ansicht (~10–15 Hauptregler) neben der vollen 83-Parameter-Labor-Ansicht (ggf. nach externem Feedback).
 5. **NN-Neutraining auf Cepstrum-LPC-Features (`⬜`, Perspektive zu `WP-75`):** Einheitliche Cepstrum-LPC-Features (`k1..k64`) könnten WSOLA/PSOLA (`Cepstrum LPC`) und Phase Vocoder (via `|1/A(ω)|`) aus einem gemeinsamen Modellformat bedienen.
 6. **Weitere geplante `ROADMAP`-Pakete:**
    - `WP-83` Multi-Out pro Stimme (`⬜`), `WP-84` Sidechain-Anchored MIDI Chords (`⬜`), `WP-87` MPE-Unterstützung (`⬜`)
@@ -42,6 +42,7 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
   - `pl_voice_pool.c`: Allpass-Dekorrelation (`0.22..0.88`) für bit-identische `MIDI Poly`-Referenzen unverändert.
   - `pl_pitch_detect.c`: `Bass`-Quick-Preset nutzt `-36 dBFS` `Level Gate` (Kompromiss zwischen Ausklang und Pickup-Brummen; bei sehr unruhigen Pickups `-30 dBFS`, bei langem Ausklang `-45..-54 dBFS`).
   - `pl_lpc.c` & `pl_transient_bypass.c` (`WP-108`): `-46 dBFS` Pausen-Freeze (`0,005`), `512`-Sample-Snap-Verzögerung (`10,7 ms` @ 48 kHz), `14 ms / 80 ms` Attack-Glättung, paariges 75-%-Rechtsfenster und `Cue-B hfRatio > 0,45` (`0,50/0,55` lässt `S5-Pres-Att` auf `0,966` kippen).
+  - `pl_voice_char.c` & `pl_humanize.c` (`WP-110`): Brust-Grit läuft über De-Emphasis → `tanh` → `2,5-kHz`-Delta-LPF → Re-Emphasis (verhindert Pre-Emphasis-Knistern); Atem liegt im Luftband `2,0–6,5 kHz`; eigener `vcRng` in `pl_humanize.c` hält `v->rng` aller bestehenden Humanizer-Tests bit-identisch. Bewusst nur auf den 4 LPC-Motoren (`Preserve` & `Flat`), nicht im `Phase Vocoder` (kein Zeitbereichs-Residuum).
 - **Bereits vermessene und verworfene Ideen (nicht wiederholen):**
   - *Biquad-Allpass-Phasendispersion für WSOLA-Weichheit:* im Chor unhörbar (stattdessen `Cepstrum LPC` umgesetzt).
   - *`BACF` (Cycfi-Q 1-Bit) als Pitch-Detektor:* Oktavierung vs. Voiced-Einbruch auf 47–54 % (stattdessen `YIN Fast` & `MPM`).
