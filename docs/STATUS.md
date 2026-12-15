@@ -1,10 +1,29 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-12-14
+**Datum:** 2026-12-15
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
+
+---
+
+## WP-113 — `Voice Character` im Phase Vocoder (Spektral-Tilt & Pre-Formant-Hauch + Post-OLA-Grit/Fry) (2026-12-15) ✅️
+
+Umgesetzt gemäß [`PLAN_WP113_VOCODER_VOICE_CHARACTER.md`](PLAN_WP113_VOCODER_VOICE_CHARACTER.md) auf `feat/wp113-vocoder-voice-character` (`395382f` + UI-Freischaltung; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`84` unverändert; alle Dateien unter `tests/baseline/` 100 % unverändert), **0 ms Zusatzlatenz**, **0,00 %** CPU & bit-identischer Bypass bei `0 %` / `Humanize = 0 %` / `Formant = Off`, **+2,07 %** bei 16 Stimmen Vollausbau (`10,95 → 13,02 %`, Quantum 128); alle 4 LPC-Motoren (`pl_voice_char_process`) und `Multi-Res FFT` bleiben 100 % bit-identisch.
+
+**Was sich beim Hören, Bedienen und Sehen ändert:**
+1. **Spektraler Glottis-Tilt & Pre-Formant-Luftband-Hauch (`src/dsp/sparta_pitch_shift.{h,c}`):**
+   - Vorallokierte Kosinus- und Luftband-LUTs (`2,0–6,5 kHz`, 2-Pol-HPF × 1-Pol-LPF, L2-normiert) prägen im Phase Vocoder (`Formant = Preserve` & `Flat`) den exakten 800-Hz-Glottis-Tilt ohne Trigonometrie in der Bin-Schleife auf und mischen stimmhaft-gegateten Hauch (`kAir = 0,42`, unkorrelierte komplexe Zufallsphase pro Stimmen-Slot, `N^-0,25`-skaliert) **vor** der Cepstrum-Formanthülle (`fenv`) und **vor** der Energie-Normierung bei.
+   - Dunkle Vokale (`Vowel U`: `ΔAir −2,11 dB` vs. WSOLA `−2,15 dB`) formen den Hauch realistisch mit; `Vowel A +12 HT` (`ΔAir −1,14 dB`, Air-Flatness `+7,95 dB`) und `16× Unison` (`ΔRMS +0,05 dB`, `4,70 dB` Slot-Spreizung) bleiben pegelneutral und ohne Zischteppich.
+2. **Post-OLA-Brust-Grit & Bass-Fry (`src/dsp/pl_voice_char.{h,c}`, `src/dsp/pl_poly_engine.c`):**
+   - Gemeinsamer Helfer `pl_voice_char_breath_gain()` als einzige Wahrheit für alle fünf Motoren; neuer Zeitbereichs-Pfad `pl_voice_char_process_post_audio()` ergänzt auf dem de-emphasierten Vocoder-Ausgang asymmetrisches `tanh` mit 20-Hz-DC-Blocker + 2,5-kHz-Delta-Tiefpass sowie `f0/2`-Fry unter ~147 Hz (`Chest Voice −7 HT`: `ΔLow −2,28 dB`, `ΔAir +0,91 dB`, `DC 1,8e-4`, 0 Clips).
+3. **DPF-UI, Live-Analyzer & Doku (`hosts/dpf/`, `src/core/pl_params.c`, `docs/PARAMETERS.md`, `docs/SIGNAL_PATHS.md`):**
+   - `Voice Character`-Regler im Humanize-Deck auch beim Phase Vocoder aktiv (nur noch bei `Formant = Off` ausgegraut), `(LPC)`-Hinweis entfernt, `Spectrum & Formant`-Analyzer zeichnet den Tilt-Fächer jetzt für alle 5 Motoren live (`0 %` Audio-CPU).
+
+**Verifikation (2026-12-15):**
+- `make test` (`NN=1` & `NN=0`): **112/112 PASS** (inkl. erweitertem `voice_character` `VC1–VC10`, `ab_null`, `offline_render`, `instance_render`, `vocoder_transients`, `multires`, `parameters_doc_up_to_date`, `ui_param_coverage` `84/84`).
+- `make test-dpf`: **3/3 PASS** unter ASan/UBSan (inkl. neuem `V8` Vocoder-Tilt in `dpf_viz`); ASan/UBSan auf `voice_character`, `humanize_test`, `formant_humanize`, `vocoder_transients` **4/4 PASS** (0 Fehler/Leaks); `make` Release-Build mit **0 Warnungen**; `git diff -- tests/baseline/` leer; Live-Hörtest durch Nutzer bestätigt.
 
 ---
 

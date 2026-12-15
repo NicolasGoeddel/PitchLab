@@ -931,9 +931,10 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 Der Humanizer liefert je Stimme deterministisch zufällige, 35 ms geglättete
 Tilt-/Hauch-/Grit-Koordinaten (sichtbar auch in `Unison` und `Fixed Stack`),
 darüber liegt der Register-Bias (festere, grittige Bässe; weichere, luftige
-Soprane). Aktiv in `Formant = Preserve` und `Flat` auf WSOLA, PSOLA,
-Pitch-Sync FFT und Multi-Res FFT; `0 %` (oder `Humanize Amount = 0 %` oder
-`Formant = Off`) ist ein bit-identischer Bypass, 0 ms Extra-Latenz.
+Soprane). Aktiv in `Formant = Preserve` und `Flat` auf allen fünf Motoren
+(Phase Vocoder, WSOLA, PSOLA, Pitch-Sync FFT und Multi-Res FFT); `0 %` (oder
+`Humanize Amount = 0 %` oder `Formant = Off`) ist ein bit-identischer Bypass,
+0 ms Extra-Latenz.
 
 `formantLookahead` (Karte `FORMANT STAGE`) zentriert die LPC-Formantanalyse
 auf das zu verschiebende Audio. `Off` (Default) bleibt bei **0 ms**

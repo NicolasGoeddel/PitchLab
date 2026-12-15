@@ -113,9 +113,9 @@ bool PitchLabDpfUI::paramEnabled(int index) const
     case PL_PARAM_FORMANT_MIX:
         return fMode != 0;
     case PL_PARAM_VOICE_CHARACTER:
-        /* WP-110: active in Formant Preserve and Flat (Remove) on all four
-         * LPC motors; disabled with Formant = Off or Phase Vocoder. */
-        return fMode != 0 && motor != 0;
+        /* WP-113: active in Formant Preserve and Flat (Remove) on all five
+         * engines (including Phase Vocoder); disabled only with Formant = Off. */
+        return fMode != 0;
     case PL_PARAM_FORMANT_LOOKAHEAD:
         /* WP-111: active on all four LPC motors when Formant Preserve/Flat. */
         return fMode != 0 && motor != 0;
@@ -247,8 +247,8 @@ const char* PitchLabDpfUI::paramContextHint(int index) const
         return "Only when Formant = Preserve";
     case PL_PARAM_FORMANT_MIX:
     case PL_PARAM_LPC_ORDER:
-        return "Only when Formant != Off";
     case PL_PARAM_VOICE_CHARACTER:
+        return "Only when Formant != Off";
     case PL_PARAM_FORMANT_LOOKAHEAD:
         return "Only when Formant != Off (non-vocoder)";
     case PL_PARAM_PITCH_REFERENCE:
