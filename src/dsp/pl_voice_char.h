@@ -60,6 +60,10 @@ typedef struct {
     float    rePreX1;
     float    voicedEnv;
     double   f0Phase;     /* [0..2) for f0/2 sub-period AM and f0 breath AM */
+
+    /* WP-113: 20-Hz DC blocker for post-OLA asymmetric grit on Phase Vocoder */
+    float    dcX1;
+    float    dcY1;
 } PL_VoiceChar;
 
 /* Configure coefficients & deterministic slot seed/phase (Control/prepare). */
@@ -90,6 +94,23 @@ void pl_voice_char_process(PL_VoiceChar* vc,
                            float randTiltNorm,
                            float randBreathAmt,
                            float randGritAmt);
+
+/* Shared single source of truth for air-band breath gain (WP-110 / WP-113).
+ * Pure math, no state, audio-thread safe. */
+float pl_voice_char_breath_gain(float effAmount01, float targetF0Hz,
+                                int nActiveVoices, float randBreathAmt);
+
+/* WP-113: Post-OLA time-domain Bass-Grit (< 2.5 kHz, DC-blocked) and
+ * Bass-Fry (f0/2 AM < ~147 Hz) for the Phase Vocoder output (already
+ * de-emphasized audio; Tilt & Pre-Formant Air run inside sparta_pitchShift).
+ * effAmount01 <= 1e-6f -> immediate exact bit-identical no-op bypass. */
+void pl_voice_char_process_post_audio(PL_VoiceChar* vc,
+                                      float* audio,
+                                      int nSamples,
+                                      float effAmount01,
+                                      float targetF0Hz,
+                                      int voiced,
+                                      float randGritAmt);
 
 /* Analytical target glottal tilt in dB (shared truth between DSP and UI
  * Spectrum Analyzer, 0 % audio CPU).

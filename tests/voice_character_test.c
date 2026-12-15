@@ -19,6 +19,7 @@
 #include "pl_voice_char.h"
 #include "pl_lpc.h"
 #include "pl_fft.h"
+#include "sparta_pitch_shift.h"
 #include "support/pl_rt_guard.h"
 
 #define VC_PI   ( 3.14159265358979323846 )
@@ -121,6 +122,63 @@ static double band_density_db(const float* x, int s0, int s1, double sr,
     const double nBins = (fHi > fLo) ? (fHi - fLo) / df : 1.0;
     return band_db(x, s0, s1, sr, fLo, fHi)
          - 10.0 * log10((nBins > 1.0) ? nBins : 1.0);
+}
+
+/* Spektrale Flachheit (geometrisches/arithmetisches Mittel) in dB, <= 0.
+ * Ein tonaler Obertonkamm ist stark negativ; eingefuegtes Luftband-Rauschen
+ * fuellt die Luecken und hebt die Flachheit an. */
+static double band_flatness_db(const float* x, int s0, int s1, double sr,
+                               double fLo, double fHi)
+{
+    const int N = 4096;
+    const int N2 = N / 2;
+    void* fft = NULL;
+    float* td = (float*)calloc((size_t)N, sizeof(float));
+    float_complex* fd = (float_complex*)calloc((size_t)(N2 + 1),
+                                               sizeof(float_complex));
+    double* psd = (double*)calloc((size_t)(N2 + 1), sizeof(double));
+    const double df = sr / (double)N;
+    int pos, i, nFr = 0, nb = 0;
+    double logSum = 0.0, linSum = 0.0;
+    double gm, am;
+
+    if (td == NULL || fd == NULL || psd == NULL) {
+        free(td); free(fd); free(psd);
+        return -200.0;
+    }
+    pl_rfft_create(&fft, N);
+    for (pos = s0; pos + N <= s1; pos += 1024) {
+        for (i = 0; i < N; ++i)
+            td[i] = (float)((double)x[pos + i] * 0.5
+                    * (1.0 - cos(2.0 * VC_PI * (double)i / (double)N)));
+        pl_rfft_forward(fft, td, fd);
+        for (i = 0; i <= N2; ++i) {
+            const double re = (double)crealf(fd[i]);
+            const double im = (double)cimagf(fd[i]);
+            psd[i] += re * re + im * im;
+        }
+        nFr++;
+    }
+    if (nFr <= 0)
+        nFr = 1;
+    for (i = 1; i <= N2; ++i) {
+        const double f = (double)i * df;
+        if (f >= fLo && f < fHi) {
+            double p = psd[i] / (double)nFr;
+            if (p < 1.0e-30)
+                p = 1.0e-30;
+            logSum += log(p);
+            linSum += p;
+            nb++;
+        }
+    }
+    pl_rfft_destroy(&fft);
+    free(td); free(fd); free(psd);
+    if (nb < 2 || linSum <= 0.0)
+        return -200.0;
+    gm = exp(logSum / (double)nb);
+    am = linSum / (double)nb;
+    return 10.0 * log10((gm + 1.0e-30) / (am + 1.0e-30));
 }
 
 static void make_bass_pulse(float* buf, int n, double sr)
@@ -414,15 +472,16 @@ static void test_vc2_registers(void)
 /* PL_Instance-Render-Helfer fuer VC1/VC3/VC4/VC5                     */
 /* ------------------------------------------------------------------ */
 typedef struct {
-    int   motor;
-    int   formantMode;
-    int   formantModel;
-    float voiceCharacterPct;
-    float humanizePct;
-    int   maxVoices;
-    int   stackFill;
-    int   slots[PL_STACK_MAX_SLOTS];
-    int   settleServices;
+    int    motor;
+    int    formantMode;
+    int    formantModel;
+    float  voiceCharacterPct;
+    float  humanizePct;
+    int    maxVoices;
+    int    stackFill;
+    int    slots[PL_STACK_MAX_SLOTS];
+    int    settleServices;
+    double sampleRate;
 } VcCfg;
 
 static void vc_default_cfg(VcCfg* c)
@@ -444,6 +503,7 @@ static void vc_default_cfg(VcCfg* c)
     c->slots[1] = 0;
     c->slots[2] = 12;
     c->settleServices = 16;
+    c->sampleRate = VC_SR;
 }
 
 static void vc_cfg_block(const VcCfg* c, PL_ParamBlock* b)
@@ -475,7 +535,7 @@ static PL_Instance* vc_make_instance(const VcCfg* c)
     if (s == NULL)
         return NULL;
     vc_cfg_block(c, &b);
-    if (pl_instance_prepare(s, VC_SR, VC_IBLK, 2, 2, &b) != 0) {
+    if (pl_instance_prepare(s, c->sampleRate, VC_IBLK, 2, 2, &b) != 0) {
         pl_instance_destroy(&s);
         return NULL;
     }
@@ -1130,6 +1190,596 @@ static void test_vc5_stress(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* VC7 - Phase Vocoder Bit-Identischer Bypass & Multi-Res Isolation   */
+/* ------------------------------------------------------------------ */
+static void test_vc7_vocoder_bypass(void)
+{
+    enum { N = VC_SR_I * 3 / 2 }; /* 1.5 s */
+    static float in[N];
+    static float a[N], b[N], off0[N], off100[N];
+    static float mr0[N], mr100[N], mr100b[N];
+    VcCfg c;
+    double mx = 0.0;
+    int lat0 = -1, lat1 = -1;
+    char det[240];
+
+    make_voice_signal(in, N, 220.0, VC_SR);
+
+    /* Phase Vocoder (Preserve & Flat) bei 0 %: deterministisch identisch. */
+    {
+        int fm;
+        for (fm = 1; fm <= 2; ++fm) {
+            vc_default_cfg(&c);
+            c.motor = PL_VOICE_MOTOR_VOCODER;
+            c.formantMode = fm;
+            c.formantModel = 0;
+            c.voiceCharacterPct = 0.0f;
+            vc_render_cfg(in, a, N, &c, &lat0);
+            vc_render_cfg(in, b, N, &c, &lat1);
+            cmp_float_bufs(a, b, N, &mx);
+            snprintf(det, sizeof(det),
+                     "mode=%d maxDiff=%.6g lat0=%d lat1=%d",
+                     fm, mx, lat0, lat1);
+            check(fm == 1 ? "VC7a vocoder 0% deterministic Preserve"
+                          : "VC7b vocoder 0% deterministic Flat",
+                  mx == 0.0 && lat0 == lat1, det);
+        }
+    }
+
+    /* Humanize Amount = 0 % koppelt Voice Character komplett ab:
+     * VC=100 == VC=0 (jeweils mit Humanize=0). */
+    vc_default_cfg(&c);
+    c.motor = PL_VOICE_MOTOR_VOCODER;
+    c.formantMode = 1;
+    c.humanizePct = 0.0f;
+    c.voiceCharacterPct = 0.0f;
+    vc_render_cfg(in, a, N, &c, NULL);
+    c.voiceCharacterPct = 100.0f;
+    vc_render_cfg(in, b, N, &c, NULL);
+    cmp_float_bufs(a, b, N, &mx);
+    snprintf(det, sizeof(det), "vocoder Humanize=0 VC=100 maxDiff=%.6g", mx);
+    check("VC7c vocoder Humanize=0 bypass", mx == 0.0, det);
+
+    /* Formant = Off schaltet komplett ab, auch im Phase Vocoder. */
+    vc_default_cfg(&c);
+    c.motor = PL_VOICE_MOTOR_VOCODER;
+    c.formantMode = 0;
+    c.voiceCharacterPct = 0.0f;
+    vc_render_cfg(in, off0, N, &c, NULL);
+    c.voiceCharacterPct = 100.0f;
+    vc_render_cfg(in, off100, N, &c, NULL);
+    cmp_float_bufs(off0, off100, N, &mx);
+    snprintf(det, sizeof(det), "vocoder Formant=Off VC=100 maxDiff=%.6g", mx);
+    check("VC7d vocoder Formant=Off bypass", mx == 0.0, det);
+
+    /* Multi-Res FFT (Preserve, VC=100 %): LPC-Residuum-Pfad bleibt aktiv,
+     * deterministisch und begrenzt; der interne sparta_pitchShift bleibt
+     * unberuehrt (Default AUS, keine Doppel-Anwendung). */
+    {
+        int i, bad = 0, clips = 0;
+        double diffSq = 0.0, refSq = 0.0, effect;
+        float peak = 0.0f;
+        const int from = (int)(0.7 * VC_SR);
+        const int len = N - from;
+
+        vc_default_cfg(&c);
+        c.motor = PL_VOICE_MOTOR_MULTIRES;
+        c.formantMode = 1;
+        c.formantModel = pl_voice_pool_formant_cepstrum_index();
+        c.voiceCharacterPct = 0.0f;
+        vc_render_cfg(in, mr0, N, &c, NULL);
+        c.voiceCharacterPct = 100.0f;
+        vc_render_cfg(in, mr100, N, &c, NULL);
+        vc_render_cfg(in, mr100b, N, &c, NULL);
+        for (i = from; i < N; ++i) {
+            const double d = (double)mr100[i] - (double)mr0[i];
+            if (!isfinite(mr100[i])) bad++;
+            if (fabsf(mr100[i]) > peak) peak = fabsf(mr100[i]);
+            if (fabsf(mr100[i]) >= 0.999f) clips++;
+            diffSq += d * d;
+            refSq += (double)mr0[i] * (double)mr0[i];
+        }
+        effect = sqrt(diffSq / (double)len)
+               / (sqrt(refSq / (double)len) + 1.0e-12);
+        snprintf(det, sizeof(det),
+                 "effect=%.5f peak=%.3f clips=%d bad=%d deterministic=%d",
+                 effect, peak, clips, bad,
+                 memcmp(mr100, mr100b, sizeof(mr100)) == 0);
+        check("VC7e Multi-Res Preserve VC=100 isolated",
+              bad == 0 && clips == 0 && peak <= 1.0f
+              && effect > 1.0e-4
+              && memcmp(mr100, mr100b, sizeof(mr100)) == 0, det);
+    }
+
+    /* Direkte sparta-Pruefung: Default (offen) == explizit 0 %, und >0 %
+     * aendert das Ergebnis. Belegt Default-AUS fuer Multi-Res-Engines. */
+    {
+        enum { ND = VC_SR_I / 2 };
+        static float din[ND], d0[ND], d1[ND], d2[ND];
+        void* h0 = NULL;
+        void* h1 = NULL;
+        void* h2 = NULL;
+        int pos;
+
+        make_voice_signal(din, ND, 220.0, VC_SR);
+        sparta_pitchShift_create(&h0, 1, 2048, 4, (float)VC_SR);
+        sparta_pitchShift_create(&h1, 1, 2048, 4, (float)VC_SR);
+        sparta_pitchShift_create(&h2, 1, 2048, 4, (float)VC_SR);
+        if (h0 == NULL || h1 == NULL || h2 == NULL) {
+            check("VC7f sparta isolation setup", 0, "create failed");
+        } else {
+            const float tilt = pl_voice_char_tilt_db(1.0f, 440.0f, 0.0f);
+            const float breath = pl_voice_char_breath_gain(1.0f, 440.0f,
+                                                           1, 0.0f);
+            void* hs[3];
+            int hi;
+            hs[0] = h0; hs[1] = h1; hs[2] = h2;
+            for (hi = 0; hi < 3; ++hi) {
+                sparta_pitchShift_setFormantMode(
+                    hs[hi], SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+                sparta_pitchShift_setSmoothingTimeSec(hs[hi], 0.0);
+                sparta_pitchShift_resetFactor(hs[hi], 2.0f);
+                sparta_pitchShift_setDetectedF0(hs[hi], 220.0f);
+            }
+            for (pos = 0; pos + VC_BLK <= ND; pos += VC_BLK) {
+                sparta_pitchShift_setVoiceChar(h1, 0.0f, 0.0f, 0.0f, 0, 0u);
+                sparta_pitchShift_setVoiceChar(h2, 1.0f, tilt, breath, 1,
+                                               0x9E3779B9u);
+                sparta_pitchShift_apply(h0, 2.0f, VC_BLK, din + pos,
+                                        d0 + pos);
+                sparta_pitchShift_apply(h1, 2.0f, VC_BLK, din + pos,
+                                        d1 + pos);
+                sparta_pitchShift_apply(h2, 2.0f, VC_BLK, din + pos,
+                                        d2 + pos);
+            }
+            cmp_float_bufs(d0, d2, ND, &mx);
+            check("VC7f sparta default OFF == explicit 0%",
+                  memcmp(d0, d1, sizeof(d0)) == 0,
+                  "default and setVoiceChar(0) bit-identical");
+            check("VC7g sparta VC>0 changes output", mx > 0.0,
+                  "setVoiceChar(1%) changes rendered audio");
+        }
+        if (h0 != NULL) sparta_pitchShift_destroy(&h0);
+        if (h1 != NULL) sparta_pitchShift_destroy(&h1);
+        if (h2 != NULL) sparta_pitchShift_destroy(&h2);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* VC8 - Phase Vocoder Tilt & Pre-Formant Air-Band (Preserve/Flat)    */
+/* ------------------------------------------------------------------ */
+static void test_vc8_vocoder_spectral(void)
+{
+    enum { N = VC_SR_I * 3 / 2 }; /* 1.5 s */
+    static float in[N], ref[N], out[N];
+    static float sop0[N], sop100[N], bas0[N], bas100[N];
+    static float zero[N];
+    VcCfg c;
+    const int from = (int)(0.7 * VC_SR);
+    const int len = N - from;
+    int fm;
+
+    make_voice_signal(in, N, 220.0, VC_SR);
+
+    /* Sopran (+12 st): messbare Wirkung, 0 Klicks, 0 ms Zusatzlatenz,
+     * in Preserve und Flat. */
+    for (fm = 1; fm <= 2; ++fm) {
+        int lat0 = -1, lat100 = -1, i, bad = 0, clips = 0;
+        double diffSq = 0.0, refSq = 0.0, diffDb;
+        float peak = 0.0f;
+        char tag[64], det[240];
+
+        vc_default_cfg(&c);
+        c.motor = PL_VOICE_MOTOR_VOCODER;
+        c.formantMode = fm;
+        c.maxVoices = 1;
+        c.slots[0] = 12;
+        c.slots[1] = PL_STACK_SLOT_OFF;
+        c.slots[2] = PL_STACK_SLOT_OFF;
+        c.voiceCharacterPct = 0.0f;
+        vc_render_cfg(in, ref, N, &c, &lat0);
+        c.voiceCharacterPct = 100.0f;
+        vc_render_cfg(in, out, N, &c, &lat100);
+        for (i = from; i < N; ++i) {
+            const double r = (double)ref[i];
+            const double o = (double)out[i];
+            const double d = o - r;
+            if (!isfinite(out[i]) || !isfinite(ref[i])) bad++;
+            if (fabsf(out[i]) > peak) peak = fabsf(out[i]);
+            if (fabsf(out[i]) >= 0.999f) clips++;
+            diffSq += d * d;
+            refSq += r * r;
+        }
+        diffDb = 20.0 * log10((sqrt(diffSq / (double)len) + 1.0e-12)
+                              / (sqrt(refSq / (double)len) + 1.0e-12));
+        snprintf(tag, sizeof(tag), "VC8%c vocoder %s",
+                 (fm == 1) ? 'a' : 'b',
+                 (fm == 1) ? "Preserve" : "Flat");
+        snprintf(det, sizeof(det),
+                 "diff=%+.1f dB peak=%.3f clips=%d bad=%d lat0=%d lat100=%d",
+                 diffDb, peak, clips, bad, lat0, lat100);
+        check(tag, bad == 0 && clips == 0 && peak <= 1.0f
+              && diffDb > -25.0 && diffDb < 12.0
+              && lat0 == lat100 && lat0 > 0, det);
+    }
+
+    /* Register-Richtung (Flat): hoher Ziel-F0 tiltet nach unten, tiefer
+     * Ziel-F0 nach oben. */
+    {
+        int k;
+        double sBal0, sBal100, bBal0, bBal100;
+        double sopTiltDiff, bassTiltDiff;
+        char det[240];
+        for (k = 0; k < 2; ++k) {
+            VcCfg ck;
+            float* r0 = (k == 0) ? sop0 : bas0;
+            float* r100 = (k == 0) ? sop100 : bas100;
+            vc_default_cfg(&ck);
+            ck.motor = PL_VOICE_MOTOR_VOCODER;
+            ck.formantMode = 2; /* Flat */
+            ck.maxVoices = 1;
+            ck.slots[0] = (k == 0) ? 12 : -12;
+            ck.slots[1] = PL_STACK_SLOT_OFF;
+            ck.slots[2] = PL_STACK_SLOT_OFF;
+            ck.voiceCharacterPct = 0.0f;
+            vc_render_cfg(in, r0, N, &ck, NULL);
+            ck.voiceCharacterPct = 100.0f;
+            vc_render_cfg(in, r100, N, &ck, NULL);
+        }
+        sBal0 = band_db(sop0, from, N, VC_SR, 2500.0, 5000.0)
+              - band_db(sop0, from, N, VC_SR, 150.0, 400.0);
+        sBal100 = band_db(sop100, from, N, VC_SR, 2500.0, 5000.0)
+                - band_db(sop100, from, N, VC_SR, 150.0, 400.0);
+        bBal0 = band_db(bas0, from, N, VC_SR, 2500.0, 5000.0)
+              - band_db(bas0, from, N, VC_SR, 150.0, 400.0);
+        bBal100 = band_db(bas100, from, N, VC_SR, 2500.0, 5000.0)
+                - band_db(bas100, from, N, VC_SR, 150.0, 400.0);
+        sopTiltDiff = sBal100 - sBal0;
+        bassTiltDiff = bBal100 - bBal0;
+        snprintf(det, sizeof(det),
+                 "soprano=%+.2f dB bass=%+.2f dB (bass-soprano=%+.2f dB)",
+                 sopTiltDiff, bassTiltDiff, bassTiltDiff - sopTiltDiff);
+        check("VC8c register tilt direction",
+              bassTiltDiff > sopTiltDiff + 3.0, det);
+    }
+
+    /* Voiced-gated Luftband: Stille erzeugt kein Rauschen; stimmhafter
+     * Sopran hebt die Flachheit im 2-6,5-kHz-Band an. */
+    {
+        double tailRms;
+        double flat0, flat100;
+        char det[240];
+        VcCfg cz;
+
+        memset(zero, 0, sizeof(zero));
+        vc_default_cfg(&cz);
+        cz.motor = PL_VOICE_MOTOR_VOCODER;
+        cz.formantMode = 1;
+        cz.maxVoices = 1;
+        cz.slots[0] = 12;
+        cz.slots[1] = PL_STACK_SLOT_OFF;
+        cz.slots[2] = PL_STACK_SLOT_OFF;
+        cz.voiceCharacterPct = 100.0f;
+        vc_render_cfg(zero, out, N, &cz, NULL);
+        tailRms = rms_of(out + N / 2, N - N / 2);
+        snprintf(det, sizeof(det), "silence tail RMS=%.3e", tailRms);
+        check("VC8d vocoder silence no hiss", tailRms < 1.0e-4, det);
+
+        flat0 = band_flatness_db(sop0, from, N, VC_SR, 2000.0, 6500.0);
+        flat100 = band_flatness_db(sop100, from, N, VC_SR, 2000.0, 6500.0);
+        snprintf(det, sizeof(det),
+                 "air flatness 2-6.5k: VC0=%.2f dB VC100=%.2f dB (%+.2f dB)",
+                 flat0, flat100, flat100 - flat0);
+        check("VC8e vocoder air-band flatness rises",
+              flat100 > flat0 + 0.2, det);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* VC9 - Post-OLA Bass Grit/Fry & DC/HF Safety, 16V Unison Spread     */
+/* ------------------------------------------------------------------ */
+static void test_vc9_post_and_unison(void)
+{
+    enum { N = VC_SR_I }; /* 1 s */
+    static float in[N], out[N];
+    PL_VoiceChar vc;
+    int i, bad = 0;
+    double peak = 0.0;
+    char det[260];
+
+    /* --- Post-OLA Grit direkt auf 100-Hz-Sinus --- */
+    for (i = 0; i < N; ++i)
+        in[i] = (float)(0.30 * sin(2.0 * VC_PI * 100.0 * (double)i / VC_SR));
+
+    memcpy(out, in, sizeof(out));
+    pl_voice_char_prepare(&vc, 0, VC_SR);
+    pl_voice_char_process_post_audio(&vc, out, N, 0.0f, 100.0f, 1, 0.0f);
+    check("VC9a post_audio 0% exact no-op",
+          memcmp(in, out, sizeof(out)) == 0, "memcmp == 0");
+
+    memcpy(out, in, sizeof(out));
+    pl_voice_char_prepare(&vc, 1, VC_SR);
+    pl_voice_char_process_post_audio(&vc, out, N, 1.0e-7f, 100.0f, 1, 0.0f);
+    check("VC9a2 post_audio tiny no-op",
+          memcmp(in, out, sizeof(out)) == 0, "amount 1e-7 memcmp == 0");
+
+    memcpy(out, in, sizeof(out));
+    pl_voice_char_prepare(&vc, 0, VC_SR);
+    {
+        int pos;
+        for (pos = 0; pos + VC_BLK <= N; pos += VC_BLK)
+            pl_voice_char_process_post_audio(&vc, out + pos, VC_BLK,
+                                             1.0f, 100.0f, 1, 0.0f);
+    }
+    for (i = 0; i < N; ++i) {
+        if (!isfinite(out[i])) bad++;
+        if (fabs((double)out[i]) > peak) peak = fabs((double)out[i]);
+    }
+    {
+        const int s0 = (int)(0.4 * VC_SR);
+        const int len = N - s0;
+        const double h1 = dft_mag(out + s0, len, VC_SR, 100.0) + 1.0e-12;
+        const double h2 = dft_mag(out + s0, len, VC_SR, 200.0);
+        const double h3 = dft_mag(out + s0, len, VC_SR, 300.0);
+        double mean = 0.0, dc, hfRel;
+        int k;
+        for (k = s0; k < N; ++k)
+            mean += (double)out[k];
+        mean /= (double)len;
+        dc = fabs(mean);
+        hfRel = band_db(out, s0, N, VC_SR, 6500.0, 23000.0)
+              - band_db(out, s0, N, VC_SR, 50.0, 150.0);
+        snprintf(det, sizeof(det),
+                 "H2/H1=%.4f H3/H1=%.4f DC=%.2e HFrel=%+.1f dB peak=%.3f bad=%d",
+                 h2 / h1, h3 / h1, dc, hfRel, peak, bad);
+        check("VC9b post_audio grit harmonics",
+              bad == 0 && (h2 > 0.002 * h1 || h3 > 0.02 * h1), det);
+        check("VC9c post_audio DC/HF safety",
+              bad == 0 && dc < 1.0e-3 && hfRel < -45.0, det);
+    }
+
+    /* --- 16-voice Unison: per-Slot-Spreizung (direkt ueber sparta) --- */
+    {
+        enum { NS = VC_SR_I / 2 }; /* 0.5 s */
+        static float vin[NS], vout[NS];
+        PL_HumanizeParams hp;
+        PL_Humanize* h = pl_humanize_create();
+        const float factor = powf(2.0f, 7.0f / 12.0f);
+        const float targetF0 = 220.0f * factor;
+        double minBal = 1.0e9, maxBal = -1.0e9;
+        int v, badS = 0;
+        char det2[240];
+
+        make_voice_signal(vin, NS, 220.0, VC_SR);
+        memset(&hp, 0, sizeof(hp));
+        hp.amount = 1.0f;
+        hp.voiceCharacterPct = 100.0f;
+        if (h == NULL) {
+            check("VC9d 16V slot spread setup", 0, "humanize create");
+        } else {
+            pl_humanize_set_params(h, &hp);
+            pl_humanize_prepare(h, VC_SR);
+            for (v = 0; v < 16; ++v)
+                pl_humanize_trigger_voice(h, v);
+            for (i = 0; i < 200; ++i)
+                pl_humanize_tick_frame(h, VC_BLK, 0xFFFFu);
+            for (v = 0; v < 16; ++v) {
+                PL_HumanizeChar hc;
+                void* eng = NULL;
+                float tiltDb, breathGain;
+                uint32_t seed;
+                int pos;
+                double bal;
+
+                pl_humanize_voice_char(h, v, &hc);
+                sparta_pitchShift_create(&eng, 1, PL_POLY_FFT_SIZE,
+                                         PL_POLY_OSAMP, (float)VC_SR);
+                if (eng == NULL) {
+                    badS++;
+                    continue;
+                }
+                sparta_pitchShift_setFormantMode(
+                    eng, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
+                sparta_pitchShift_setSmoothingTimeSec(eng, 0.0);
+                sparta_pitchShift_resetFactor(eng, factor);
+                sparta_pitchShift_setDetectedF0(eng, 220.0f);
+                tiltDb = pl_voice_char_tilt_db(1.0f, targetF0, hc.tiltNorm);
+                breathGain = pl_voice_char_breath_gain(
+                    1.0f, targetF0, 16, hc.breathAmt);
+                seed = 0x9E3779B9u ^ (uint32_t)(v + 1) * 0x85EBCA6Bu;
+                for (pos = 0; pos + VC_BLK <= NS; pos += VC_BLK) {
+                    sparta_pitchShift_setVoiceChar(
+                        eng, 1.0f, tiltDb, breathGain, 1, seed);
+                    sparta_pitchShift_apply(eng, factor, VC_BLK,
+                                            vin + pos, vout + pos);
+                }
+                for (i = 0; i < NS; ++i)
+                    if (!isfinite(vout[i]))
+                        badS++;
+                bal = band_db(vout, NS / 2, NS, VC_SR, 2500.0, 5000.0)
+                    - band_db(vout, NS / 2, NS, VC_SR, 150.0, 400.0);
+                if (bal < minBal) minBal = bal;
+                if (bal > maxBal) maxBal = bal;
+                sparta_pitchShift_destroy(&eng);
+            }
+            snprintf(det2, sizeof(det2),
+                     "slot balance %.2f..%.2f dB (spread %.2f dB) bad=%d",
+                     minBal, maxBal, maxBal - minBal, badS);
+            check("VC9d 16V per-slot spectral spread",
+                  badS == 0 && (maxBal - minBal) > 1.5, det2);
+            pl_humanize_destroy(&h);
+        }
+    }
+
+    /* --- 16-voice Unison ueber PL_Instance: RMS gebunden --- */
+    {
+        enum { NU = VC_SR_I }; /* 1 s */
+        static float uin[NU], u0[NU], u100[NU];
+        VcCfg c;
+        double r0, r100, deltaDb;
+        float peakT = 0.0f;
+        int iT, badT = 0, clipsT = 0;
+
+        make_voice_signal(uin, NU, 220.0, VC_SR);
+        vc_default_cfg(&c);
+        c.motor = PL_VOICE_MOTOR_VOCODER;
+        c.formantMode = 1;
+        c.maxVoices = 16;
+        c.stackFill = 1;
+        c.slots[0] = 7;
+        c.slots[1] = PL_STACK_SLOT_OFF;
+        c.slots[2] = PL_STACK_SLOT_OFF;
+        c.voiceCharacterPct = 0.0f;
+        vc_render_cfg(uin, u0, NU, &c, NULL);
+        c.voiceCharacterPct = 100.0f;
+        vc_render_cfg(uin, u100, NU, &c, NULL);
+        for (iT = NU / 4; iT < NU; ++iT) {
+            if (!isfinite(u100[iT])) badT++;
+            if (fabsf(u100[iT]) > peakT) peakT = fabsf(u100[iT]);
+            if (fabsf(u100[iT]) >= 0.999f) clipsT++;
+        }
+        r0 = rms_of(u0 + NU / 4, NU - NU / 4);
+        r100 = rms_of(u100 + NU / 4, NU - NU / 4);
+        deltaDb = 20.0 * log10((r100 + 1.0e-12) / (r0 + 1.0e-12));
+        snprintf(det, sizeof(det),
+                 "rms0=%.4f rms100=%.4f delta=%+.2f dB peak=%.3f "
+                 "clips=%d bad=%d", r0, r100, deltaDb, peakT, clipsT, badT);
+        check("VC9e 16V vocoder total RMS bounded",
+              badT == 0 && clipsT == 0 && fabs(deltaDb) < 3.0, det);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* VC10 - Phase Vocoder Live-Toggle, Multi-SR & RT-Guard               */
+/* ------------------------------------------------------------------ */
+static void test_vc10_live_multisr(void)
+{
+    /* Live-Toggle 0<->100 % und Formant Off<->Preserve<->Flat mit RT-Guard. */
+    {
+        enum { N = VC_SR_I * 5 / 2 }; /* 2.5 s */
+        static float in[N];
+        VcCfg c;
+        PL_Instance* s;
+        int pos, bi = 0, i, bad = 0, violations = -1;
+        float peak = 0.0f;
+        PL_ParamBlock b;
+        PL_InstanceState st;
+        PL_MidiOutEvent oev[4];
+        char det[220];
+
+        make_voice_signal(in, N, 220.0, VC_SR);
+        vc_default_cfg(&c);
+        c.motor = PL_VOICE_MOTOR_VOCODER;
+        c.formantMode = 1;
+        c.voiceCharacterPct = 0.0f;
+        s = vc_make_instance(&c);
+        if (s == NULL) {
+            check("VC10a vocoder live toggle", 0, "instance");
+        } else {
+            pl_rt_guard_reset();
+            pl_rt_guard_enter("wp113 vocoder voice character live toggle");
+            for (pos = 0; pos + VC_IBLK <= N; pos += VC_IBLK, ++bi) {
+                float outL[VC_IBLK], outR[VC_IBLK];
+                const float* ip[2];
+                float* op[2];
+                int nOutEv = 0;
+
+                if (bi == 40)
+                    pl_instance_set_param(s, PL_PARAM_VOICE_CHARACTER, 100.0);
+                if (bi == 100)
+                    pl_instance_set_param(s, PL_PARAM_VOICE_CHARACTER, 0.0);
+                if (bi == 140)
+                    pl_instance_set_param(s, PL_PARAM_FORMANT_MODE, 0.0);
+                if (bi == 190)
+                    pl_instance_set_param(s, PL_PARAM_FORMANT_MODE, 1.0);
+                if (bi == 240)
+                    pl_instance_set_param(s, PL_PARAM_FORMANT_MODE, 2.0);
+                if (bi == 290)
+                    pl_instance_set_param(s, PL_PARAM_VOICE_CHARACTER, 100.0);
+                if (bi == 340)
+                    pl_instance_set_param(s, PL_PARAM_FORMANT_MODE, 0.0);
+                if (bi == 390)
+                    pl_instance_set_param(s, PL_PARAM_VOICE_CHARACTER, 0.0);
+
+                ip[0] = in + pos; ip[1] = in + pos;
+                op[0] = outL; op[1] = outR;
+                pl_instance_state_get(s, &st);
+                for (i = 0; i < PL_PARAM_COUNT; ++i)
+                    b.value[i] = st.param[i];
+                b.generation = (unsigned)(bi + 1);
+                pl_instance_begin_block(s, &b);
+                pl_instance_process(s, (const float* const*)ip, op, 2, 2,
+                                    VC_IBLK, NULL, 0, oev, 4, &nOutEv);
+                for (i = 0; i < VC_IBLK; ++i) {
+                    const float a = fabsf(outL[i]);
+                    if (!isfinite(outL[i]) || !isfinite(outR[i]))
+                        bad++;
+                    if (a > peak)
+                        peak = a;
+                }
+                pl_instance_service(s);
+            }
+            pl_rt_guard_exit();
+            violations = pl_rt_guard_violation_count();
+            snprintf(det, sizeof(det),
+                     "bad=%d peak=%.3f rtViol=%d", bad, peak, violations);
+            check("VC10a vocoder live toggle",
+                  bad == 0 && peak <= 1.0f && violations == 0, det);
+            pl_instance_destroy(&s);
+        }
+    }
+
+    /* Sampleraten 44.1 / 48 / 96 kHz. */
+    {
+        static const double rates[3] = { 44100.0, 48000.0, 96000.0 };
+        int ri;
+        char tag[48], det[200];
+        for (ri = 0; ri < 3; ++ri) {
+            const double sr = rates[ri];
+            const int n = (int)(sr * 0.5);
+            float* in = (float*)calloc((size_t)n, sizeof(float));
+            float* r0 = (float*)calloc((size_t)n, sizeof(float));
+            float* r1 = (float*)calloc((size_t)n, sizeof(float));
+            VcCfg c;
+            int lat0 = -1, lat100 = -1, i, bad = 0, clips = 0;
+            float peak = 0.0f;
+            double mx = 0.0;
+            if (in == NULL || r0 == NULL || r1 == NULL) {
+                free(in); free(r0); free(r1);
+                check("VC10b multi-SR alloc", 0, "calloc");
+                continue;
+            }
+            make_voice_signal(in, n, 220.0, sr);
+            vc_default_cfg(&c);
+            c.sampleRate = sr;
+            c.motor = PL_VOICE_MOTOR_VOCODER;
+            c.formantMode = 1;
+            c.maxVoices = 1;
+            c.slots[0] = 12;
+            c.slots[1] = PL_STACK_SLOT_OFF;
+            c.slots[2] = PL_STACK_SLOT_OFF;
+            c.voiceCharacterPct = 0.0f;
+            vc_render_cfg(in, r0, n, &c, &lat0);
+            c.voiceCharacterPct = 100.0f;
+            vc_render_cfg(in, r1, n, &c, &lat100);
+            for (i = n / 2; i < n; ++i) {
+                if (!isfinite(r1[i])) bad++;
+                if (fabsf(r1[i]) > peak) peak = fabsf(r1[i]);
+                if (fabsf(r1[i]) >= 0.999f) clips++;
+            }
+            cmp_float_bufs(r0, r1, n, &mx);
+            snprintf(tag, sizeof(tag), "VC10b vocoder SR %.0f", sr);
+            snprintf(det, sizeof(det),
+                     "maxDiff=%.5f peak=%.3f clips=%d bad=%d lat=%d/%d",
+                     mx, peak, clips, bad, lat0, lat100);
+            check(tag, bad == 0 && clips == 0 && peak <= 1.0f
+                  && mx > 0.0 && lat0 == lat100, det);
+            free(in); free(r0); free(r1);
+        }
+    }
+}
+
 int main(void)
 {
     printf("voice_character_test: Start (WP-110b)\n");
@@ -1140,6 +1790,10 @@ int main(void)
     test_vc4_multivoice();
     test_vc5_stress();
     test_vc6_unison_diff();
+    test_vc7_vocoder_bypass();
+    test_vc8_vocoder_spectral();
+    test_vc9_post_and_unison();
+    test_vc10_live_multisr();
     if (g_fail != 0) {
         printf("voice_character_test: %d FAIL\n", g_fail);
         return 1;

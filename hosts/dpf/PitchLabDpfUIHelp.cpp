@@ -381,8 +381,9 @@ RichHelpText paramHelpText(int index)
                  "On top comes a register bias: basses get a firmer gritty "
                  "glottal tilt and subtle fry, sopranos a rounder tilt plus a "
                  "voiced-gated 2-6.5 kHz air band. Active in Formant Preserve "
-                 "and Flat on WSOLA, PSOLA, Pitch-Sync FFT and Multi-Res FFT, "
-                 "adds 0 ms latency; 0 % (or Humanize Amount 0 %, or Formant "
+                 "and Flat across all 5 engines (Phase Vocoder, WSOLA, PSOLA, "
+                 "Pitch-Sync FFT and Multi-Res FFT), adds 0 ms latency; "
+                 "0 % (or Humanize Amount 0 %, or Formant "
                  "Off) is a bit-identical bypass." };
     case PL_PARAM_CHOIR_BASS_DB:
         return { "Shapes the low end of the wet choir bus only.",

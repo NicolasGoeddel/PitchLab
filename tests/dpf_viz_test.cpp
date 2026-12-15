@@ -1180,6 +1180,91 @@ void testV7VoiceCharacterTiltFlat()
 }
 
 /* ------------------------------------------------------------------ */
+/* V8 - Voice Character tilt in the Phase Vocoder target (WP-113)    */
+/* ------------------------------------------------------------------ */
+void testV8VoiceCharacterTiltVocoder()
+{
+    std::printf("V8 - Voice Character Tilt im Phase-Vocoder-Target\n");
+
+    auto renderTarget = [](float semis, float vcPct, float humPct,
+                           float fmode, float* outTarget) -> bool
+    {
+        InstanceRig rig;
+        rig.setParam(PL_PARAM_PITCH_SOURCE, 0.0f);   /* FREE */
+        rig.setParam(PL_PARAM_ENGINE_MOTOR, 0.0f);   /* Phase Vocoder */
+        rig.setParam(PL_PARAM_PITCH_SEMITONES, semis);
+        rig.setParam(PL_PARAM_FORMANT_MODE, fmode);  /* 1 Preserve, 2 Flat */
+        rig.setParam(PL_PARAM_FORMANT_MIX, 100.0f);
+        rig.setParam(PL_PARAM_FORMANT_SHIFT, 100.0f);
+        rig.setParam(PL_PARAM_DRY_WET, 100.0f);
+        rig.setParam(PL_PARAM_HUMANIZE_AMOUNT, humPct);
+        rig.setParam(PL_PARAM_VOICE_CHARACTER, vcPct);
+        rig.forceReady();
+
+        VowelSynth synth;
+        pushBlocks(rig, synth, 40, 220.0f, 800.0f, 150.0f, 0.0f, 0.18f,
+                   nullptr, 0);
+        pldpf::DpfVizStage stage;
+        stage.setTab(pldpf::DpfVizStage::TabSpectrum);
+        settleFrames(stage, rig, synth, 30, 220.0f, 800.0f, 150.0f, 0.0f,
+                     0.18f);
+        if (!stage.testTargetEnvelopeVisible())
+            return false;
+        std::memcpy(outTarget, stage.testEnvTargetSm(),
+                    sizeof(float) * 1025u);
+        return true;
+    };
+
+    const float modes[2] = { 2.0f, 1.0f };  /* Flat, Preserve */
+    const char* names[2] = { "Flat", "Preserve" };
+    for (int k = 0; k < 2; ++k)
+    {
+        float tH0[1025] = {};
+        float tH100[1025] = {};
+        float tL0[1025] = {};
+        float tL100[1025] = {};
+        float tHumOff[1025] = {};
+        const bool visH0 = renderTarget(12.0f, 0.0f, 100.0f, modes[k], tH0);
+        const bool visH100 = renderTarget(12.0f, 100.0f, 100.0f, modes[k],
+                                          tH100);
+        const bool visL0 = renderTarget(-12.0f, 0.0f, 100.0f, modes[k], tL0);
+        const bool visL100 = renderTarget(-12.0f, 100.0f, 100.0f, modes[k],
+                                          tL100);
+        const bool visHumOff = renderTarget(12.0f, 100.0f, 0.0f, modes[k],
+                                            tHumOff);
+        check(visH0 && visH100 && visL0 && visL100 && visHumOff,
+              "V8 Target im Phase Vocoder sichtbar (0 % und 100 %)");
+
+        float dH[1025] = {};
+        float dL[1025] = {};
+        for (int b = 0; b < 1025; ++b)
+        {
+            dH[b] = tH100[b] - tH0[b];
+            dL[b] = tL100[b] - tL0[b];
+        }
+        const float downDelta = bandMean(dH, 2500.0f, 5000.0f)
+                              - bandMean(dH, 150.0f, 400.0f);
+        const float upDelta = bandMean(dL, 2500.0f, 5000.0f)
+                            - bandMean(dL, 150.0f, 400.0f);
+        float humOffMaxDiff = 0.0f;
+        for (int b = 0; b < 1025; ++b)
+            humOffMaxDiff = std::max(humOffMaxDiff,
+                                     std::fabs(tHumOff[b] - tH0[b]));
+        std::printf("  (V8 %s: +12st tilt = %+.2f dB | -12st tilt = %+.2f dB "
+                    "| Humanize=0 maxDiff = %.3f dB)\n",
+                    names[k], static_cast<double>(downDelta),
+                    static_cast<double>(upDelta),
+                    static_cast<double>(humOffMaxDiff));
+        check(downDelta < -2.0f,
+              "V8 hoher Ziel-F0: Phase-Vocoder-Target tiltet nach unten");
+        check(upDelta > 1.0f,
+              "V8 tiefer Ziel-F0: Phase-Vocoder-Target tiltet nach oben");
+        check(humOffMaxDiff < 0.05f,
+              "V8 Humanize=0 %: Voice Character hat keinen Tilt");
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* V6 - Piano-Roll vertical zoom & Auto-Fit (WP-109)                 */
 /* ------------------------------------------------------------------ */
 void testV6aPitchFitTarget()
@@ -1502,6 +1587,7 @@ int main()
     testV4PitchBounds();
     testV5FormantDepthShiftAndCorridor();
     testV7VoiceCharacterTiltFlat();
+    testV8VoiceCharacterTiltVocoder();
     testV6aPitchFitTarget();
     testV6bPitchFitDamping();
     testV6cPitchRollZoomHeadless();

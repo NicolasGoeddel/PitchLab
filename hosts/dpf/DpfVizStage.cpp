@@ -1138,11 +1138,12 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
                     }
                     (void)factor;
                 }
-                /* WP-110b: Voice Character tilt in the LPC target curve (both
-                 * Preserve and Flat), coupled to Humanize Amount
-                 * (effVc = humAmt * vcAmt). Pure UI math from the same
-                 * keytracking/base-slot formula as the audio path. */
-                if (targetValid && effVc > 0.001f)
+            }
+            /* WP-110b: Voice Character tilt in the target curve (all 5
+             * engines, Preserve and Flat), coupled to Humanize Amount
+             * (effVc = humAmt * vcAmt). Pure UI math from the same
+             * keytracking/base-slot formula as the audio path. */
+            if (targetValid && effVc > 0.001f)
                 {
                     float tilts[PL_VOICE_CHAR_MAX_VOICES];
                     int nTilt = 0;
@@ -1214,7 +1215,6 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
                     }
                     if (tiltSpread)
                         corridorThisFrame = true;
-                }
             }
 
             if (envValid)

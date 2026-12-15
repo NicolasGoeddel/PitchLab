@@ -48,6 +48,10 @@
 /* WP-88a: portables SIMD-Mathe-Modul (atan2f/sincosf), Laufzeit-Dispatch. */
 #include "pl_simd_math.h"
 
+/* WP-113: Voice Character im Phase Vocoder (Phase-0 kalibriert gegen WSOLA
+ * WP-110). 0.42 = Luftband-Anteil relativ zur Frame-Energie. */
+#define PL_SPARTA_VC_K_AIR ( 0.42f )
+
 /* WP-32b: Die Glaettungs-Zeitkonstante wird vom Control-Thread nur noch als
  * ATOMARER Wunsch hinterlegt und vom Audio-Thread am Blockanfang uebernommen
  * (blockgranular). So teilen sich beide Threads kein `double` mehr.
@@ -161,6 +165,21 @@ typedef struct _sparta_pitchShift_data
     int*   gTdTransPos;    /* active transient sample index inside gInFIFO [0..N-1], -1 = none */
     int*   gTdPrimed;      /* 0 until first sub-block primes EMA */
 
+    /* WP-113: Spectral Voice Character (vorallokierte LUTs, Default AUS). */
+    float*   gCosBin;        /* cos(2*pi*k / N), Laenge N/2 + 1 */
+    float*   gAirBandShape;  /* normiertes Luftband 2,0..6,5 kHz, sum(W^2)=1 */
+    double   vcTiltK;        /* tan(pi * 800 / sr) */
+    float    vcEffAmount;    /* 0 = bit-identischer Bypass */
+    float    vcTiltTargetDb; /* Ziel-Tilt in dB (aus pl_voice_char_tilt_db) */
+    float    vcTiltCurDb;    /* 20-ms-geglaetteter Tilt */
+    float    vcBreathGain;   /* Ziel-Hauch (aus pl_voice_char_breath_gain) */
+    float    vcVoicedEnv;    /* 12-ms/20-ms-Voiced-Gate */
+    int      vcVoiced;       /* 1 = voiced, 0 = unvoiced */
+    uint32_t vcRng;          /* deterministischer xorshift32 */
+    uint32_t vcSeedInit;     /* Start-Seed pro Stimmen-Slot */
+    int      vcAirLoBin;     /* erster aktiver Luftband-Bin (W > 1e-4) */
+    int      vcAirHiBin;     /* letzter aktiver Luftband-Bin (W > 1e-4) */
+
 } sparta_pitchShift_data;
 
 void sparta_pitchShift_create
@@ -174,7 +193,7 @@ void sparta_pitchShift_create
 {
     sparta_pitchShift_data* h;
     int i, p, j;
-    double olaNorm;
+    double olaNorm, sr, sumW2;
 
     /* Genullte Allocation: kein latenter Muell in den Zustandsgroessen */
     *hSmb = calloc(1, sizeof(sparta_pitchShift_data));
@@ -208,6 +227,44 @@ void sparta_pitchShift_create
                                      * sizeof(float));
     h->gWorkMag = (float*)malloc1d((size_t)(fftFrameSize / 2 + 1)
                                    * sizeof(float));
+    /* WP-113: Spectral Voice Character LUTs (vorallokiert, Default AUS). */
+    h->gCosBin = (float*)malloc1d((size_t)(fftFrameSize / 2 + 1)
+                                  * sizeof(float));
+    h->gAirBandShape = (float*)calloc((size_t)(fftFrameSize / 2 + 1),
+                                      sizeof(float));
+    sr = (sampleRate > 0.0f && isfinite(sampleRate))
+       ? (double)sampleRate : 48000.0;
+    h->vcTiltK = tan(SAF_PId * 800.0 / sr);
+    for (p = 0; p <= fftFrameSize / 2; p++)
+        h->gCosBin[p] = (float)cos(2.0 * SAF_PId * (double)p
+                                   / (double)fftFrameSize);
+    sumW2 = 0.0;
+    for (p = 1; p <= fftFrameSize / 2; p++) {
+        const double fHz = (double)p * sr / (double)fftFrameSize;
+        const double hp = 1.0 / sqrt(1.0 + pow(2000.0 / fHz, 4.0));
+        const double lp = 1.0 / sqrt(1.0
+            + (fHz / 6500.0) * (fHz / 6500.0));
+        const double shape = hp * lp;
+        h->gAirBandShape[p] = (float)shape;
+        sumW2 += shape * shape;
+    }
+    if (sumW2 > 1.0e-30) {
+        const double invNorm = 1.0 / sqrt(sumW2);
+        for (p = 1; p <= fftFrameSize / 2; p++)
+            h->gAirBandShape[p] = (float)(h->gAirBandShape[p] * invNorm);
+    }
+    h->vcAirLoBin = 0;
+    h->vcAirHiBin = -1;
+    for (p = 1; p <= fftFrameSize / 2; p++) {
+        if (h->gAirBandShape[p] > 1.0e-4f) {
+            if (h->vcAirHiBin < 0)
+                h->vcAirLoBin = p;
+            h->vcAirHiBin = p;
+        }
+    }
+    h->vcSeedInit = 0x9E3779B9u;
+    h->vcRng = h->vcSeedInit;
+    h->vcEffAmount = 0.0f;
     /* WP-90: Synthese-Huellkurve vorallokieren (Mechanismus A). */
     h->gFormantSynEnv = (float*)calloc((size_t)(fftFrameSize / 2 + 1),
                                        sizeof(float));
@@ -343,6 +400,8 @@ void sparta_pitchShift_destroy
         free(h->gFormantSynEnv);
         free(h->gFormantWarpedEnv);
         free(h->gWorkMag);
+        free(h->gCosBin);
+        free(h->gAirBandShape);
         free(h);
         h = NULL;
         *hSmb = NULL;
@@ -858,6 +917,19 @@ static int pl_sparta_track_td_transient(sparta_pitchShift_data* h, int ch,
 
     return (h->gTdTransPos[ch] >= 0
             && h->gTdTransPos[ch] < h->fftFrameSize) ? 1 : 0;
+}
+
+/* WP-113: deterministischer xorshift32 in [-1, +1] fuer das Luftband. */
+static float pl_sparta_vc_rand(uint32_t* st)
+{
+    uint32_t x = *st;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    if (x == 0u)
+        x = 0x9E3779B9u;
+    *st = x;
+    return ((float)(x >> 8) * (1.0f / 8388608.0f)) - 1.0f;
 }
 
 void sparta_pitchShift_apply
@@ -1735,6 +1807,84 @@ void sparta_pitchShift_apply
                     h->gPrevSynValid[ch] = 1;
                 }
 
+                /* WP-113: Spectral Voice Character. Glottis-Tilt VOR
+                 * polar->cart, Pre-Formant-Luftband danach. Bei
+                 * vcEffAmount == 0 laeuft exakt der bisherige Pfad. */
+                const int vcOn = (h->formantMode
+                                  != SPARTA_PITCH_SHIFT_FORMANT_IGNORE
+                                  && h->vcEffAmount > 1.0e-6f) ? 1 : 0;
+                double vcFlatEnergy = 0.0;
+                if (!vcOn) {
+                    if (ch == 0
+                        && (h->vcTiltCurDb != 0.0f
+                            || h->vcVoicedEnv != 0.0f)) {
+                        h->vcTiltCurDb = 0.0f;
+                        h->vcVoicedEnv = 0.0f;
+                    }
+                } else {
+                    if (ch == 0) {
+                        const double hopSec = (h->sampleRate > 0.0f)
+                            ? ((double)h->stepSize / (double)h->sampleRate)
+                            : 0.01;
+                        double tiltCoef = 1.0 - exp(-hopSec / 0.020);
+                        const float vTgt =
+                            (h->vcVoiced != 0) ? 1.0f : 0.0f;
+                        float vCoef;
+                        if (tiltCoef < 0.0)
+                            tiltCoef = 0.0;
+                        if (tiltCoef > 1.0)
+                            tiltCoef = 1.0;
+                        h->vcTiltCurDb += (float)(
+                            (double)(h->vcTiltTargetDb - h->vcTiltCurDb)
+                            * tiltCoef);
+                        if (!isfinite(h->vcTiltCurDb))
+                            h->vcTiltCurDb = 0.0f;
+                        vCoef = (vTgt > h->vcVoicedEnv)
+                            ? (float)(1.0 - exp(-hopSec / 0.012))
+                            : (float)(1.0 - exp(-hopSec / 0.020));
+                        if (vCoef < 0.0f)
+                            vCoef = 0.0f;
+                        if (vCoef > 1.0f)
+                            vCoef = 1.0f;
+                        h->vcVoicedEnv += (vTgt - h->vcVoicedEnv) * vCoef;
+                        if (!isfinite(h->vcVoicedEnv))
+                            h->vcVoicedEnv = 0.0f;
+                        if (h->vcVoicedEnv < 0.0f)
+                            h->vcVoicedEnv = 0.0f;
+                        if (h->vcVoicedEnv > 1.0f)
+                            h->vcVoicedEnv = 1.0f;
+                    }
+                    if (fabsf(h->vcTiltCurDb) > 1.0e-3f
+                        && h->gCosBin != NULL) {
+                        const double gTilt = pow(10.0,
+                            (double)h->vcTiltCurDb / 40.0);
+                        const double K = h->vcTiltK;
+                        const double a0 = 1.0 + gTilt * K;
+                        const double b0 = (gTilt + K) / a0;
+                        const double b1 = (K - gTilt) / a0;
+                        const double a1 = (gTilt * K - 1.0) / a0;
+                        const double num0 = b0 * b0 + b1 * b1;
+                        const double num1 = 2.0 * b0 * b1;
+                        const double den0 = 1.0 + a1 * a1;
+                        const double den1 = 2.0 * a1;
+                        for (k = 0; k <= fftFrameSize2; k++) {
+                            const double cs = (double)h->gCosBin[k];
+                            double mag2 = (num0 + num1 * cs)
+                                        / (den0 + den1 * cs + 1.0e-30);
+                            if (mag2 < 0.0)
+                                mag2 = 0.0;
+                            h->gWorkMag[k] *= (float)sqrt(mag2);
+                        }
+                    }
+                    if (h->vcBreathGain > 1.0e-5f
+                        && h->vcVoicedEnv > 1.0e-4f) {
+                        for (k = 1; k <= fftFrameSize2; k++) {
+                            const double m = (double)h->gSynMagn[ch][k];
+                            vcFlatEnergy += m * m;
+                        }
+                    }
+                }
+
                 /* WP-88a: das fertige Synthesespektrum in EINEM Batch zurueck
                    in kartesische Form. Alle vier Synthese-Zweige (Aus,
                    Transient, Gebiet, Phase-Lock) haben ihre Betraege/Phasen
@@ -1743,6 +1893,34 @@ void sparta_pitchShift_apply
                 pl_simd_polar_to_cart(h->gWorkMag, h->gWorkPhase,
                                       fftFrameSize2 + 1,
                                       (float*)h->gFFTworksp_fd[ch]);
+
+                /* WP-113: Pre-Formant-Luftband-Hauch NACH polar->cart und VOR
+                 * der anaEnergy-Normierung. Umgeht den Glottis-Tilt absichtlich
+                 * (wie in pl_voice_char.c) und wird bei Preserve von fenv
+                 * geformt. */
+                if (vcOn && h->vcBreathGain > 1.0e-5f
+                    && h->vcVoicedEnv > 1.0e-4f
+                    && isfinite(vcFlatEnergy)
+                    && vcFlatEnergy > 1.0e-10
+                    && h->gAirBandShape != NULL
+                    && h->vcAirHiBin >= h->vcAirLoBin) {
+                    const float airRms = sqrtf((float)vcFlatEnergy)
+                        * h->vcBreathGain * h->vcVoicedEnv
+                        * PL_SPARTA_VC_K_AIR * 1.2247449f;
+                    for (k = h->vcAirLoBin; k <= h->vcAirHiBin; ++k) {
+                        float nMag = airRms * h->gAirBandShape[k];
+                        float u, v, re, im;
+                        if (fenv != NULL)
+                            nMag *= fenv[k] * fenvInv;
+                        if (!(nMag > 0.0f) || !isfinite(nMag))
+                            continue;
+                        u = pl_sparta_vc_rand(&h->vcRng);
+                        v = pl_sparta_vc_rand(&h->vcRng);
+                        re = crealf(h->gFFTworksp_fd[ch][k]) + nMag * u;
+                        im = cimagf(h->gFFTworksp_fd[ch][k]) + nMag * v;
+                        h->gFFTworksp_fd[ch][k] = cmplxf(re, im);
+                    }
+                }
 
                 /* WP-60: Pegelneutralitaet. Die Begradigung + Wiederanwendung
                  * kann den Pegel je nach Faktor um mehrere dB verschieben.
@@ -1934,6 +2112,46 @@ int sparta_pitchShift_getFormantMode(void* hSmb)
     if (h == NULL)
         return SPARTA_PITCH_SHIFT_FORMANT_DEFAULT;
     return h->formantMode;
+}
+
+void sparta_pitchShift_setVoiceChar(void* hSmb,
+                                    float effAmount01,
+                                    float tiltDb,
+                                    float breathGain,
+                                    int voiced,
+                                    uint32_t slotSeed)
+{
+    sparta_pitchShift_data *h = (sparta_pitchShift_data*)(hSmb);
+    if (h == NULL)
+        return;
+    if (!isfinite(effAmount01))
+        effAmount01 = 0.0f;
+    if (effAmount01 < 0.0f)
+        effAmount01 = 0.0f;
+    if (effAmount01 > 1.0f)
+        effAmount01 = 1.0f;
+    if (!isfinite(tiltDb))
+        tiltDb = 0.0f;
+    if (tiltDb < -18.0f)
+        tiltDb = -18.0f;
+    if (tiltDb > 14.0f)
+        tiltDb = 14.0f;
+    if (!isfinite(breathGain))
+        breathGain = 0.0f;
+    if (breathGain < 0.0f)
+        breathGain = 0.0f;
+    if (breathGain > 0.90f)
+        breathGain = 0.90f;
+    h->vcEffAmount = effAmount01;
+    h->vcTiltTargetDb = tiltDb;
+    h->vcBreathGain = breathGain;
+    h->vcVoiced = voiced ? 1 : 0;
+    /* CRITICAL: Seed nur EINMAL pro Stimmen-Slot binden; niemals pro Block
+     * neu setzen (sonst wuerde das Rauschen jedes Frames identisch starten). */
+    if (slotSeed != 0u && slotSeed != h->vcSeedInit) {
+        h->vcSeedInit = slotSeed;
+        h->vcRng = slotSeed;
+    }
 }
 
 void sparta_pitchShift_setFormantScale(void* hSmb, float scale)
@@ -2154,6 +2372,11 @@ void sparta_pitchShift_reset(void* hSmb)
     }
     h->lastPeakCount = 0;
     h->lastTransientCount = 0;
+    /* WP-113: geglaettete Character-Zustaende loesen; vcSeedInit bleibt
+     * erhalten, damit reaktivierte Stimmen dekorreliert bleiben. */
+    h->vcTiltCurDb = 0.0f;
+    h->vcVoicedEnv = 0.0f;
+    h->vcRng = h->vcSeedInit;
     /* WP-90b: Reaktivierte Stimmen starten mit fester Geometrie, bis der
      * naechste aktive Frame einen Grundton liefert. */
     if (h->formant != NULL)

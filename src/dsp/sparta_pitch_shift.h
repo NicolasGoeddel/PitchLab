@@ -29,6 +29,7 @@
 #ifndef SPARTA_PITCH_SHIFT_H_INCLUDED
 #define SPARTA_PITCH_SHIFT_H_INCLUDED
 
+#include <stdint.h>
 #include "pl_compat.h"
 
 #ifdef __cplusplus
@@ -369,6 +370,20 @@ void sparta_pitchShift_setFormantMode(void* hSmb, int mode);
  * Liefert die zuletzt gesetzte Formant-Betriebsart (0..2).
  */
 int sparta_pitchShift_getFormantMode(void* hSmb);
+
+/* WP-113: Spectral Voice Character (800 Hz glottal tilt + pre-formant
+ * 2.0-6.5 kHz air-band breath) for Phase Vocoder.
+ * Default effAmount01 = 0.0f is an exact bit-identical bypass (keeps
+ * ab_null and Multi-Res FFT completely untouched). Active only when
+ * formantMode != IGNORE. slotSeed != 0 binds the deterministic PRNG
+ * seed once (never re-seeds on repeated identical calls). Audio-thread
+ * safe, O(1), zero allocations. */
+void sparta_pitchShift_setVoiceChar(void* hSmb,
+                                    float effAmount01,
+                                    float tiltDb,
+                                    float breathGain,
+                                    int voiced,
+                                    uint32_t slotSeed);
 
 /* WP-98: Multiplikative Formant-Skalierung der Cepstrum-Huellkurve (nur bei
  * formantMode == PRESERVE). 1.0 = neutral (bit-identisch), >1 = heller/hoehere

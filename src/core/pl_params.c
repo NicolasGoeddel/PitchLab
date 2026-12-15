@@ -620,7 +620,7 @@ static const PL_ParamDesc kParams[] = {
            "Amount; 0 % = bit-identical bypass): randomized singer variance "
            "(great for Unison & Fixed Stack) plus register bias (firmer gritty "
            "basses, softer airy sopranos). Active in Formant Preserve & Flat "
-           "on LPC engines, 0 ms latency.",
+           "across all 5 engines, 0 ms latency.",
       "Humanize" },
     /* WP-111: optionaler zentrierter Whitening-Lookahead (+6,7 ms @ 48 kHz)
      * fuer die vier LPC-Motoren. Default 0 (Aus) haelt Latenz und Referenzen

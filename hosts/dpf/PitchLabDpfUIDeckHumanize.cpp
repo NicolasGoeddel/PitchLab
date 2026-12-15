@@ -308,8 +308,6 @@ void PitchLabDpfUI::drawDeckHumanize(ImVec2 pos, ImVec2 size)
                 humOn && values[PL_PARAM_VOICE_CHARACTER] > 0.5f;
             const int fMode =
                 static_cast<int>(values[PL_PARAM_FORMANT_MODE] + 0.5f);
-            const int motor =
-                static_cast<int>(values[PL_PARAM_ENGINE_MOTOR] + 0.5f);
             const int pitchSource =
                 static_cast<int>(values[PL_PARAM_PITCH_SOURCE] + 0.5f);
             const bool scoopHint = pitchSource == PL_SRC_FIXED_STACK
@@ -318,9 +316,9 @@ void PitchLabDpfUI::drawDeckHumanize(ImVec2 pos, ImVec2 size)
             if (spreadOn && fMode != 1)
                 ImGui::TextColored(toVec4(t.amber),
                     "Formant Spread requires Formant Mode: Preserve");
-            else if (charOn && (fMode == 0 || motor == 0))
+            else if (charOn && fMode == 0)
                 ImGui::TextColored(toVec4(t.amber),
-                    "Voice Character requires Formant Preserve/Flat (LPC)");
+                    "Voice Character requires Formant Preserve/Flat");
             else if (scoopHint)
                 ImGui::TextColored(toVec4(t.amber),
                     "Tip: Fixed Stack voices run continuously — raise "

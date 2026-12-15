@@ -111,6 +111,27 @@ float pl_voice_char_tilt_mag_db(float tiltDb, float freqHz, double sampleRate)
     return (float)(10.0 * log10(mag2 + 1.0e-30));
 }
 
+float pl_voice_char_breath_gain(float effAmount01, float targetF0Hz,
+                                int nActiveVoices, float randBreathAmt)
+{
+    float midi, wHigh, rnd, activeNorm;
+
+    if (!isfinite(effAmount01) || !(effAmount01 > 0.0f))
+        return 0.0f;
+    if (effAmount01 > 1.0f)
+        effAmount01 = 1.0f;
+    midi = vc_midi_from_f0(targetF0Hz);
+    wHigh = vc_smoothstepf(58.0f, 69.0f, midi);
+    rnd = isfinite(randBreathAmt) ? vc_clampf(randBreathAmt, 0.0f, 1.0f)
+                                  : 0.0f;
+    activeNorm = powf((float)((nActiveVoices > 1) ? nActiveVoices : 1),
+                      -0.25f);
+    return vc_clampf(
+        (effAmount01 * wHigh * 0.65f
+         + rnd * (0.50f + 0.50f * wHigh)) * 0.58f * activeNorm,
+        0.0f, 0.90f);
+}
+
 /* Denormale/NaN-Sicherung fuer gespeicherte Filter-/Huellzustaende. */
 static inline float vc_clean(float s)
 {
@@ -205,9 +226,9 @@ void pl_voice_char_process(PL_VoiceChar* vc,
                            float randBreathAmt,
                            float randGritAmt)
 {
-    float midi, wLow, wFry, wHigh;
+    float midi, wLow, wFry;
     float tiltTargetDb, gritAmt, fryDepthTarget;
-    float activeNorm, breathGain;
+    float breathGain;
     float rndTilt, rndBreath, rndGrit;
     float tiltCoef, tB0, tB1, tA1;
     double gTilt, K, a0;
@@ -244,8 +265,6 @@ void pl_voice_char_process(PL_VoiceChar* vc,
     wLow  = 1.0f - vc_smoothstepf(43.0f, 54.0f, midi);
     /* Knarren/Fry: G2..D3 (43..50), ~98..147 Hz */
     wFry  = 1.0f - vc_smoothstepf(43.0f, 50.0f, midi);
-    /* Hoch: ansteigend ab Bb3 (58 / 233 Hz), voll ab A4 (69 / 440 Hz) */
-    wHigh = vc_smoothstepf(58.0f, 69.0f, midi);
 
     /* Zielwerte pro Block */
     tiltTargetDb = vc_tilt_target_db(effAmount01, targetF0Hz, rndTilt);
@@ -260,14 +279,10 @@ void pl_voice_char_process(PL_VoiceChar* vc,
 
     /* Sanfte Anti-Zisch-Skalierung: die Stimmenmischung skaliert bereits
      * 1/sqrt(N); zusaetzliches N^-0.25 daempft den Gesamt-Hauch bei 16
-     * Stimmen um ~3 dB, ohne ihn unhoerbar zu machen. */
-    activeNorm = powf((float)((nActiveVoices > 1) ? nActiveVoices : 1),
-                      -0.25f);
-    breathGain = vc_clampf(
-        (effAmount01 * wHigh * 0.65f
-            + rndBreath * (0.50f + 0.50f * wHigh))
-            * 0.58f * activeNorm,
-        0.0f, 0.90f);
+     * Stimmen um ~3 dB, ohne ihn unhoerbar zu machen. Gemeinsame Formel mit
+     * dem Phase Vocoder (pl_voice_char_breath_gain). */
+    breathGain = pl_voice_char_breath_gain(effAmount01, targetF0Hz,
+                                           nActiveVoices, rndBreath);
 
     /* Glottis-Tilt sanft nachfuehren (~20 ms) + Bilinear-Koeffizienten */
     tiltCoef = 1.0f - expf(-(float)nSamples / (0.020f * (float)vc->sr));
@@ -439,4 +454,145 @@ void pl_voice_char_process(PL_VoiceChar* vc,
     vc->voicedEnv = vc_clean(vEnv);
     vc->f0Phase = isfinite(ph) ? ph : 0.0;
     vc->rng = rng;
+}
+
+void pl_voice_char_process_post_audio(PL_VoiceChar* vc,
+                                      float* audio,
+                                      int nSamples,
+                                      float effAmount01,
+                                      float targetF0Hz,
+                                      int voiced,
+                                      float randGritAmt)
+{
+    float midi, wLow, wFry;
+    float gritAmt, fryDepthTarget;
+    float rndGrit;
+    int doGrit, doFry;
+    float satDrive, satBias, satOff, sech2, satComp, satMix;
+    float rmsCoef, vAtkCoef, vRelCoef, satLpCoef, dcR;
+    float satLp, dcX1, dcY1, rmsSq, vEnv, vTgt;
+    double phaseInc, ph;
+    int i;
+
+    if (vc == NULL || audio == NULL || nSamples <= 0)
+        return;
+    if (!isfinite(effAmount01) || !(effAmount01 > 1.0e-6f))
+        return; /* exakter, bit-identischer Bypass */
+    if (effAmount01 > 1.0f)
+        effAmount01 = 1.0f;
+
+    rndGrit = isfinite(randGritAmt) ? vc_clampf(randGritAmt, 0.0f, 1.0f)
+                                    : 0.0f;
+
+    midi = vc_midi_from_f0(targetF0Hz);
+    wLow = 1.0f - vc_smoothstepf(43.0f, 54.0f, midi);
+    wFry = 1.0f - vc_smoothstepf(43.0f, 50.0f, midi);
+
+    gritAmt = vc_clampf(
+        effAmount01 * wLow * 0.65f + rndGrit * (0.55f + 0.45f * wLow),
+        0.0f, 1.35f);
+    fryDepthTarget = vc_clampf(
+        wFry * (0.08f * effAmount01 + 0.10f * rndGrit),
+        0.0f, 0.18f);
+
+    doGrit = (gritAmt > 1.0e-4f) ? 1 : 0;
+    doFry = (fryDepthTarget > 1.0e-4f) ? 1 : 0;
+    if (!doGrit && !doFry)
+        return;
+
+    satDrive = 0.55f + 0.70f * gritAmt;
+    satBias  = 0.28f * gritAmt;
+    satOff   = doGrit ? tanhf(satDrive * satBias) : 0.0f;
+    sech2    = 1.0f - satOff * satOff;
+    satComp  = doGrit ? (1.0f / (satDrive * sech2 + 1.0e-5f)) : 1.0f;
+    satMix   = vc_clampf(gritAmt * 0.55f, 0.0f, 0.65f);
+
+    rmsCoef   = 1.0f - expf(-1.0f / (0.025f * (float)vc->sr));
+    vAtkCoef  = 1.0f - expf(-1.0f / (0.012f * (float)vc->sr));
+    vRelCoef  = 1.0f - expf(-1.0f / (0.020f * (float)vc->sr));
+    satLpCoef = 1.0f - expf(-2.0f * (float)PL_VC_PI * 2500.0f
+                            / (float)vc->sr);
+    dcR       = expf(-2.0f * (float)PL_VC_PI * 20.0f / (float)vc->sr);
+    vTgt      = voiced ? 1.0f : 0.0f;
+    phaseInc  = (isfinite(targetF0Hz) && targetF0Hz > 30.0f
+                 && targetF0Hz < 2000.0f)
+              ? ((double)targetF0Hz / vc->sr)
+              : (120.0 / vc->sr);
+
+    satLp = vc->satLpState;
+    dcX1  = vc->dcX1;
+    dcY1  = vc->dcY1;
+    rmsSq = vc->rmsSqEnv;
+    vEnv  = vc->voicedEnv;
+    ph    = vc->f0Phase;
+
+    for (i = 0; i < nSamples; ++i) {
+        float x = audio[i];
+        float y, rms, vCoef;
+
+        if (!isfinite(x))
+            x = 0.0f;
+
+        rmsSq += (x * x - rmsSq) * rmsCoef;
+        if (!isfinite(rmsSq) || rmsSq < 0.0f)
+            rmsSq = 0.0f;
+        vCoef = (vTgt > vEnv) ? vAtkCoef : vRelCoef;
+        vEnv += (vTgt - vEnv) * vCoef;
+        if (vEnv < 0.0f) vEnv = 0.0f;
+        if (vEnv > 1.0f) vEnv = 1.0f;
+        rms = sqrtf(rmsSq + 1.0e-10f);
+
+        ph += phaseInc;
+        if (ph >= 2.0)
+            ph -= 2.0;
+        else if (ph < 0.0)
+            ph += 2.0;
+
+        y = x;
+
+        /* Bass-Grit: RMS-normiertes, asymmetrisches tanh direkt auf dem
+         * de-emphasierten Audiosignal, danach 20-Hz-DC-Blocker und 2.5-kHz-
+         * 1-Pol-LPF auf der nichtlinearen Differenz. */
+        if (doGrit) {
+            float satDelta = 0.0f;
+            if (vEnv > 1.0e-4f) {
+                const float invRms = 1.0f / (rms + 1.0e-4f);
+                const float u = vc_clampf(x * invRms, -6.0f, 6.0f);
+                const float s = (tanhf(satDrive * (u + satBias)) - satOff)
+                              * satComp;
+                const float deSat = s * (rms + 1.0e-4f);
+                satDelta = deSat - x;
+            }
+            {
+                const float dc = satDelta - dcX1 + dcR * dcY1;
+                dcX1 = satDelta;
+                dcY1 = dc;
+                satLp += (dc - satLp) * satLpCoef;
+            }
+            if (!isfinite(satLp))
+                satLp = 0.0f;
+            if (vEnv > 1.0e-4f)
+                y += (satMix * vEnv) * satLp;
+        }
+
+        /* Bass-Fry: energiekompensierte f0/2-AM, klickfrei. */
+        if (doFry && vEnv > 1.0e-4f) {
+            const float d = fryDepthTarget * vEnv;
+            const float mod = 1.0f - d * 0.5f
+                            * (1.0f - cosf((float)(PL_VC_PI * ph)));
+            const float norm = 1.0f / (1.0f - 0.5f * d);
+            y *= mod * norm;
+        }
+
+        if (!isfinite(y))
+            y = 0.0f;
+        audio[i] = y;
+    }
+
+    vc->satLpState = vc_clean(satLp);
+    vc->dcX1 = vc_clean(dcX1);
+    vc->dcY1 = vc_clean(dcY1);
+    vc->rmsSqEnv = vc_clean(rmsSq);
+    vc->voicedEnv = vc_clean(vEnv);
+    vc->f0Phase = isfinite(ph) ? ph : 0.0;
 }

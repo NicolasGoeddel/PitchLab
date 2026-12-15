@@ -3683,10 +3683,73 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
                     vo->engine,
                     (eng->detVoiced && eng->detF0 > 0.0f)
                         ? eng->detF0 : 0.0f);
-                sparta_pitchShift_apply(vo->engine, frameF,
-                                        PL_POLY_FRAME_SIZE,
-                                        (float*)vIn,
-                                        eng->voiceFrame[0]);
+                /* WP-113: Voice Character im Phase Vocoder. Effektstaerke
+                 * exakt wie im LPC-Residual-Pfad (Humanize Amount * Voice
+                 * Character), nur bei Formant Preserve/Flat. Bei 0 % bleibt
+                 * jede Stufe ein bit-identischer Bypass. */
+                {
+                    const float humAmt =
+                        PL_ATOMIC_LOAD_RLX(&eng->humAmount);
+                    const float vcPct =
+                        PL_ATOMIC_LOAD_RLX(&eng->humVoiceCharPct);
+                    const float effVc = humAmt * (vcPct * 0.01f);
+                    const int vcSlotOk =
+                        (v >= 0 && v < PL_MAX_VOICES);
+                    const int vcModeActive =
+                        (eng->formantMode
+                             == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE
+                         || eng->formantMode
+                             == SPARTA_PITCH_SHIFT_FORMANT_REMOVE);
+                    const int vcActive =
+                        (effVc > 1.0e-5f && vcSlotOk && vcModeActive) ? 1 : 0;
+                    if (vcActive) {
+                        float targetF0 = 220.0f * frameF;
+                        int vcVoiced;
+                        PL_HumanizeChar hc = { 0.0f, 0.0f, 0.0f };
+                        float tiltDb, breathGain;
+                        uint32_t slotSeed;
+
+                        if (!eng->voiceCharWasActive[v])
+                            pl_voice_char_reset(&eng->voiceChar[v]);
+                        if (eng->detVoiced && eng->detF0 > 20.0f) {
+                            targetF0 = eng->detF0 * frameF;
+                        } else if (vo->note >= 0 && vo->note <= 127) {
+                            targetF0 = 440.0f * powf(2.0f,
+                                ((float)vo->note - 69.0f) / 12.0f);
+                        }
+                        vcVoiced =
+                            (!eng->detSeen || eng->detVoiced != 0) ? 1 : 0;
+                        if (eng->humanize != NULL)
+                            pl_humanize_voice_char(eng->humanize, v, &hc);
+                        tiltDb = pl_voice_char_tilt_db(effVc, targetF0,
+                                                       hc.tiltNorm);
+                        breathGain = pl_voice_char_breath_gain(
+                            effVc, targetF0, nActiveVoices, hc.breathAmt);
+                        slotSeed = 0x9E3779B9u
+                            ^ (uint32_t)(v + 1) * 0x85EBCA6Bu;
+                        sparta_pitchShift_setVoiceChar(
+                            vo->engine, effVc, tiltDb, breathGain,
+                            vcVoiced, slotSeed);
+                        sparta_pitchShift_apply(
+                            vo->engine, frameF, PL_POLY_FRAME_SIZE,
+                            (float*)vIn, eng->voiceFrame[0]);
+                        pl_voice_char_process_post_audio(
+                            &eng->voiceChar[v], eng->voiceFrame[0],
+                            PL_POLY_FRAME_SIZE, effVc, targetF0,
+                            vcVoiced, hc.gritAmt);
+                        eng->voiceCharWasActive[v] = 1;
+                    } else {
+                        sparta_pitchShift_setVoiceChar(
+                            vo->engine, 0.0f, 0.0f, 0.0f, 0, 0u);
+                        if (vcSlotOk && eng->voiceCharWasActive[v]) {
+                            pl_voice_char_reset(&eng->voiceChar[v]);
+                            eng->voiceCharWasActive[v] = 0;
+                        }
+                        sparta_pitchShift_apply(
+                            vo->engine, frameF, PL_POLY_FRAME_SIZE,
+                            (float*)vIn, eng->voiceFrame[0]);
+                    }
+                }
             }
 
             memcpy(vo->outFIFO[0], eng->voiceFrame[0],
