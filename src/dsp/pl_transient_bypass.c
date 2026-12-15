@@ -222,7 +222,8 @@ int pl_transient_bypass_push(PL_TransientBypass* tb,
     /* Cue A: stimmlose Frikative / Zischlaute / Beatbox-HiHat (s, sh, f, h).
      * WP-111: starker LF-Anteil (stimmhafter Vokal) sperrt Cue A; extrem
      * zischende Hochton-Bursts (Hi-Hat) bleiben ausgenommen. */
-    cueA = (fullRms > 0.002f)
+    cueA = (fullRms > 0.005f)
+        && (fullRms > 0.04f * tb->slowRms)
         && (hfRatio > 0.65f)
         && (zcr > 0.14f * srScale)
         && (lfRatio < PL_TB_LF_GUARD_CUES

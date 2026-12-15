@@ -215,6 +215,14 @@ struct PL_PitchDetector {
     int    prevVoiced;     /* Voiced-Zustand des VORHERIGEN Analyse-Frames */
     int    unvoicedRun;    /* WP-93: Anzahl zusammenhaengender unvoiced-Frames */
 
+    /* WP-115: lightweight full-rate sibilant/fricative guard (4 flops/sample). */
+    float  sibHpB0, sibHpA1, sibHpX1, sibHpY1;
+    float  sibLpA, sibLpY1, sibPrevX;
+    double sibSumFull, sibSumHf, sibSumLf;
+    int    sibCross, sibCount;
+    float  sibHfRatio, sibLfRatio, sibZcr;
+    int    sibValid;
+
     /* Diagnose-Zaehler des Analysepfads (allokationsfrei, atomar). */
     PL_ATOMIC_ULL framesTotal;
     PL_ATOMIC_ULL framesSkippedSilence;
@@ -366,6 +374,15 @@ static float pl_fir_step(PL_PitchDetector* d, float x)
     return y;
 }
 
+static void pl_pitch_update_sib_filters(PL_PitchDetector* d)
+{
+    const double sr = (d->fs > 0.0) ? d->fs : 48000.0;
+    const double kHp = tan(M_PI * 2200.0 / sr);
+    d->sibHpB0 = (float)(1.0 / (1.0 + kHp));
+    d->sibHpA1 = (float)((1.0 - kHp) / (1.0 + kHp));
+    d->sibLpA  = (float)(1.0 - exp(-2.0 * M_PI * 850.0 / sr));
+}
+
 /* -------------------------------------------------------------------------- */
 /* Lifecycle                                                                  */
 /* -------------------------------------------------------------------------- */
@@ -379,6 +396,7 @@ PL_PitchDetector* pl_pitch_detect_create(void)
     d->fs        = 48000.0;
     d->decim     = 4;
     d->fsDec     = 12000.0;
+    pl_pitch_update_sib_filters(d);
     PL_ATOMIC_STORE_RLX(&d->a4, 440.0f);
     PL_ATOMIC_STORE_RLX(&d->gate, 0.7f);
     PL_ATOMIC_STORE_RLX(&d->threshold, 0.15f);
@@ -440,6 +458,7 @@ void pl_pitch_detect_prepare(PL_PitchDetector* d, double sampleRate)
     if (!(sampleRate > 8000.0) || !isfinite(sampleRate))
         sampleRate = 48000.0;
     d->fs = sampleRate;
+    pl_pitch_update_sib_filters(d);
 
     /* Dezimationsfaktor: Ziel ~12 kHz (4 @48k, 8 @96k). */
     d2 = (int)floor(sampleRate / 12000.0 + 0.5);
@@ -639,6 +658,10 @@ void pl_pitch_detect_reset(PL_PitchDetector* d)
     d->highPending = 0;
     d->prevVoiced = 0;
     d->unvoicedRun = 0;
+    d->sibHpX1 = 0.0f; d->sibHpY1 = 0.0f; d->sibLpY1 = 0.0f; d->sibPrevX = 0.0f;
+    d->sibSumFull = 0.0; d->sibSumHf = 0.0; d->sibSumLf = 0.0;
+    d->sibCross = 0; d->sibCount = 0;
+    d->sibHfRatio = 0.0f; d->sibLfRatio = 1.0f; d->sibZcr = 0.0f; d->sibValid = 0;
     memset(d->medHist, 0, sizeof(d->medHist));
 
     memset(&d->last, 0, sizeof(d->last));
@@ -1772,19 +1795,26 @@ static void pl_analyse_frame(PL_PitchDetector* d)
                                         && d->stableF0 >= 140.0
                                         && cS < 0.85
                                         && fabs(12.0 * pl_log2(f0S / d->stableF0)) > 8.5;
-                if ((!shortOK || uncleanOctJump)
+                const int coldHighCheck = !isBass && shortOK && !d->prevVoiced
+                                       && cS < 0.85 && f0S > 400.0
+                                       && rmsShort >= 4.0 * rmsGate && rmsShort >= 0.04;
+                const int coldAttackRescue = !isBass && !shortOK && !d->prevVoiced
+                                          && rmsShort >= 4.0 * rmsGate && rmsShort >= 0.08;
+                if ((!shortOK || uncleanOctJump || coldHighCheck)
                     && rmsShort >= 2.0 * rmsGate
                     && ((d->prevVoiced && d->stableValid && d->stableF0 >= 140.0)
-                        || lo >= 140.0)) {
+                        || lo >= 140.0 || coldAttackRescue || coldHighCheck)) {
                     const int uLen = d->winUltra + d->tauMaxUltra + 2;
                     if (uLen <= d->bufLen && d->tauMaxUltra > tauMinShortEff) {
                         const float* wu = d->work + (d->bufLen - uLen);
                         double f0U = 0.0, cU = 0.0, rU = 0.0;
                         const int contLoud = d->prevVoiced && d->rmsSlow > 0.0
                                           && rmsShort >= 0.4 * d->rmsSlow;
-                        const double gateEff = contLoud
-                            ? ((gateVal > 0.12) ? (gateVal - 0.12) : 0.0)
-                            : gateVal;
+                        const double coldGate = (gateVal > 0.85) ? gateVal : 0.85;
+                        const double gateEff = coldAttackRescue ? coldGate
+                            : (contLoud
+                                ? ((gateVal > 0.12) ? (gateVal - 0.12) : 0.0)
+                                : gateVal);
                         pl_analyse_window(d, wu, d->winUltra, tauMinShortEff,
                                           d->tauMaxUltra, prevF0Hint, lo, &f0U, &cU, &rU,
                                           isBass, backward);
@@ -1796,7 +1826,10 @@ static void pl_analyse_frame(PL_PitchDetector* d)
                             if (!shortOK
                                 || (uncleanOctJump
                                     && fabs(12.0 * pl_log2(f0U / d->stableF0)) < 4.5
-                                    && cU > cS + 0.03)) {
+                                    && cU > cS + 0.03)
+                                || (coldHighCheck
+                                    && fabs(12.0 * pl_log2(f0S / f0U) - 12.0) < 2.5
+                                    && cU > cS + 0.08)) {
                                 f0S = f0U;
                                 cS  = cU;
                                 rS  = rU;
@@ -2089,6 +2122,23 @@ static void pl_analyse_frame(PL_PitchDetector* d)
                 }
             }
         }
+
+        /* WP-115: Fast unvoiced sibilant cutoff. If the newest full-rate hop is
+         * overwhelmingly high-frequency unvoiced fricative noise, drop voiced
+         * immediately instead of waiting 80-117 ms for the stale vowel to scroll
+         * out of the decimated window. Thresholds (0.88 / 0.38 / 0.30) stay
+         * strictly above narrowband 5-kHz UB1 test noise (zcr ~ 0.264) and well
+         * above bright sung vowels (hfR <= 0.78, zcr <= 0.17); disabled for Bass
+         * profile and whistle range (hi > PL_F_MAX_HZ). */
+        if (voiced && !isBass && hi <= PL_F_MAX_HZ && d->sibValid) {
+            const float srScale = 48000.0f
+                                / (float)((d->fs > 0.0) ? d->fs : 48000.0);
+            if (d->sibHfRatio > 0.88f && d->sibLfRatio < 0.38f
+                && d->sibZcr > 0.30f * srScale) {
+                voiced = 0;
+                confidence = 0.0;
+            }
+        }
     }
 
     d->last.confidence = (float)confidence;
@@ -2349,6 +2399,22 @@ int pl_pitch_detect_process(PL_PitchDetector* d,
 
         y = pl_fir_step(d, x);
 
+        {
+            const float yhSib = d->sibHpB0 * (x - d->sibHpX1) + d->sibHpA1 * d->sibHpY1;
+            d->sibHpX1 = x;
+            d->sibHpY1 = (fabsf(yhSib) < 1.0e-20f) ? 0.0f : yhSib;
+            d->sibLpY1 += d->sibLpA * (x - d->sibLpY1);
+            if (fabsf(d->sibLpY1) < 1.0e-20f)
+                d->sibLpY1 = 0.0f;
+            d->sibSumFull += (double)x * (double)x;
+            d->sibSumHf   += (double)d->sibHpY1 * (double)d->sibHpY1;
+            d->sibSumLf   += (double)d->sibLpY1 * (double)d->sibLpY1;
+            if ((x >= 0.0f) != (d->sibPrevX >= 0.0f))
+                d->sibCross++;
+            d->sibPrevX = x;
+            d->sibCount++;
+        }
+
         /* WP-86: hochabgetasteten Hochton-Pfad (~44,1..48 kHz) kontinuierlich
          * fuettern, damit ein Live-Anheben von 1200 auf 4000 Hz sofort greift.
          * Der 12-kHz-Pfad oben bleibt unberuehrt (eigene Puffer/Zustaende). */
@@ -2416,6 +2482,18 @@ int pl_pitch_detect_process(PL_PitchDetector* d,
 
             if (d->decCount >= (long long)d->bufLen
                 && (d->decCount - d->lastAnalysis) >= (long long)d->hop) {
+                if (d->sibCount > 0) {
+                    const double fullR = sqrt(d->sibSumFull / (double)d->sibCount);
+                    d->sibHfRatio = (float)(sqrt(d->sibSumHf / (double)d->sibCount) / (fullR + 1.0e-9));
+                    d->sibLfRatio = (float)(sqrt(d->sibSumLf / (double)d->sibCount) / (fullR + 1.0e-9));
+                    d->sibZcr     = (float)d->sibCross / (float)d->sibCount;
+                    d->sibValid   = (fullR > 0.002);
+                    d->sibSumFull = 0.0;
+                    d->sibSumHf   = 0.0;
+                    d->sibSumLf   = 0.0;
+                    d->sibCross   = 0;
+                    d->sibCount   = 0;
+                }
                 d->lastAnalysis = d->decCount;
                 pl_analyse_frame(d);
                 produced = 1;

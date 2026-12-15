@@ -2668,13 +2668,31 @@ static int lpc_spec_warp(PL_Lpc* l, const double* aIn, int order,
         if (g < 0.35) g = 0.35;
         if (g > 2.5)  g = 2.5;
 
-        /* WP-99e: 25-ms-EMA auf Reflexionen und Gewinn. Vorher schrieb jeder
-         * 128-Sample-Block einen voellig neuen Polsatz in den laufenden
-         * IIR-Zustand - bei 2.67 ms Blockabstand ist das ein Sprung, der die
-         * Filterhistorie schlagartig falsch gewichtet (Umschalt-Transient). */
-        alpha = (l->sampleRate > 0.0 && nSamples > 0)
-                    ? 1.0 - exp(-(double)nSamples / (0.025 * l->sampleRate))
-                    : 1.0;
+        /* WP-99e + WP-115: Keep 25 ms EMA on steady vowels and smooth glides
+         * (preserving WP-99e zero-spike stability on Nicolas Vocal Glide up.wav),
+         * while accelerating smoothly down to 3 ms on large spectral jumps
+         * (e.g. sibilant -> vowel) in Cepstrum LPC so a sibilant high-pass filter
+         * cannot linger 50 ms into the next vowel. Classic LPC stays bit-identical. */
+        {
+            double tau = 0.025;
+            if (l->cepstrumEnabled && l->kWarpValid) {
+                const int mN = (order < 16) ? order : 16;
+                double sumDiff = 0.0;
+                for (i = 1; i <= mN; ++i)
+                    sumDiff += fabs(kNew[i] - l->kWarpCur[i]);
+                {
+                    const double meanDiff = (mN > 0) ? (sumDiff / (double)mN) : 0.0;
+                    if (meanDiff > 0.04) {
+                        double frac = (meanDiff - 0.04) / 0.12;
+                        if (frac > 1.0) frac = 1.0;
+                        tau = 0.025 + (0.003 - 0.025) * frac;
+                    }
+                }
+            }
+            alpha = (l->sampleRate > 0.0 && nSamples > 0)
+                        ? 1.0 - exp(-(double)nSamples / (tau * l->sampleRate))
+                        : 1.0;
+        }
         if (alpha < 0.0) alpha = 0.0;
         if (alpha > 1.0) alpha = 1.0;
         if (!l->kWarpValid) {

@@ -36,6 +36,11 @@ struct PL_WsolaVoice {
     float* refRing;         /* optionaler Referenzring fuer NCC      */
     float* tsmRing[2];      /* TSM-Zwischenring                      */
     float* overlapTail[2];  /* zweiter Halbblock [hopLen]            */
+    /* WP-115: adaptive Tief-Downpitch-Kornlaenge + OLA-Fenstersumme. */
+    float*    tsmWsum;         /* OLA window sum ring [tsmRingLen]      */
+    long long tsmClearPos;     /* next ring position to zero-clear ahead */
+    long long firstFullTsmPos; /* first TSM index with overlapping grains */
+    int       lastHopLen;      /* hop length used by previous grain      */
 
     /* 4.-Ordnung Butterworth-Anti-Aliasing-Tiefpass fuer factor > 1.02. */
     double aaB0[2], aaB1[2], aaB2[2], aaA1[2], aaA2[2];
@@ -168,6 +173,8 @@ static void wsola_free_buffers(PL_WsolaVoice* v)
     v->win = NULL;
     free(v->refRing);
     v->refRing = NULL;
+    free(v->tsmWsum);
+    v->tsmWsum = NULL;
     for (ch = 0; ch < 2; ++ch) {
         free(v->inRing[ch]);
         free(v->tsmRing[ch]);
@@ -219,7 +226,8 @@ static int wsola_alloc(PL_WsolaVoice* v, int nChannels, double sampleRate,
 
     v->win = (float*)calloc((size_t)v->winLen, sizeof(float));
     v->refRing = (float*)calloc((size_t)v->inRingLen, sizeof(float));
-    if (v->win == NULL || v->refRing == NULL) {
+    v->tsmWsum = (float*)calloc((size_t)v->tsmRingLen, sizeof(float));
+    if (v->win == NULL || v->refRing == NULL || v->tsmWsum == NULL) {
         wsola_free_buffers(v);
         v->prepared = 0;
         return -1;
@@ -290,6 +298,11 @@ void pl_wsola_voice_reset(PL_WsolaVoice* v)
     }
     if (v->refRing != NULL)
         memset(v->refRing, 0, (size_t)v->inRingLen * sizeof(float));
+    if (v->tsmWsum != NULL)
+        memset(v->tsmWsum, 0, (size_t)v->tsmRingLen * sizeof(float));
+    v->tsmClearPos     = 0;
+    v->firstFullTsmPos = 0;
+    v->lastHopLen      = v->hopLen;
     memset(v->aaZ1, 0, sizeof(v->aaZ1));
     memset(v->aaZ2, 0, sizeof(v->aaZ2));
     v->aaLastFactor = 0.0;
@@ -410,6 +423,12 @@ void pl_wsola_voice_copy_phase_from(PL_WsolaVoice* v,
             memcpy(v->overlapTail[ch], ref->overlapTail[ch],
                    (size_t)v->hopLen * sizeof(float));
     }
+    if (v->tsmWsum != NULL && ref->tsmWsum != NULL)
+        memcpy(v->tsmWsum, ref->tsmWsum,
+               (size_t)v->tsmRingLen * sizeof(float));
+    v->tsmClearPos     = ref->tsmClearPos;
+    v->firstFullTsmPos = ref->firstFullTsmPos;
+    v->lastHopLen      = ref->lastHopLen;
     v->tsmWritePos    = ref->tsmWritePos;
     v->tsmReadPos     = ref->tsmReadPos;
     v->prevGrainStart = ref->prevGrainStart;
@@ -426,14 +445,14 @@ void pl_wsola_voice_copy_phase_from(PL_WsolaVoice* v,
 }
 
 static long long wsola_find_best_start(const PL_WsolaVoice* v, long long nom,
-                                       int useRef)
+                                       int useRef, int hTpl, int lCur)
 {
     const float* ring = (useRef && v->refRing != NULL) ? v->refRing : v->inRing[0];
     const int mask = v->inMask;
-    const int H = v->hopLen;
-    const int L = v->winLen;
+    const int H = hTpl;
+    const int L = lCur;
     const int W = v->wSearch;
-    const long long nat = v->prevGrainStart + (long long)H;
+    const long long nat = v->prevGrainStart + (long long)v->lastHopLen;
     const float invW = (W > 0) ? (1.0f / (float)W) : 0.0f;
 
     long long minValid = v->inWritePos - (long long)v->inRingLen + 4;
@@ -569,33 +588,85 @@ static long long wsola_find_best_start(const PL_WsolaVoice* v, long long nom,
 
 static void wsola_produce_frame(PL_WsolaVoice* v, int useRef)
 {
-    const int H = v->hopLen;
     const int inMask = v->inMask;
     const int tsmMask = v->tsmMask;
-    const float* win = v->win;
+    const int Hnom = v->hopLen;
+    const int Lnom = v->winLen;
+    int hCur = Hnom;
+    int lCur = Lnom;
+    int hTpl;
     double targetAna;
     long long nom, bestStart;
+    long long clearStart, clearEnd, p;
     int ch, k;
 
-    targetAna = (double)(v->inWritePos - 1 - (long long)v->nominalLatency)
+    /* WP-115: Adaptive synthesis hop & grain length for deep down-pitch
+     * (factor < 0.40, > 15.9 st down, e.g. Gospel SATB Bass/Baritone at
+     * 0.20..0.36). Keeps all >= -15 st paths 100 % bit-identical to main,
+     * and ramps smoothly over [0.40 -> 0.28] to H_s = Hnom * factor so
+     * the output grain hop stays ~10-12.5 ms instead of stretching to 50 ms. */
+    if (v->factorCur < 0.40) {
+        int hMin = (int)(0.0025 * v->sampleRate + 0.5); /* 2.5 ms -> L_min = 5 ms */
+        double t = (0.40 - v->factorCur) / (0.40 - 0.28);
+        double hTarget;
+        if (t > 1.0) t = 1.0;
+        if (hMin < 32) hMin = 32;
+        if (hMin > Hnom) hMin = Hnom;
+        hTarget = (double)Hnom * (1.0 - t + t * v->factorCur);
+        hCur = (int)lround(hTarget);
+        hCur = wsola_clamp_int(hCur, hMin, Hnom);
+        lCur = 2 * hCur;
+        if (lCur > Lnom) lCur = Lnom;
+    }
+    hTpl = (hCur < v->lastHopLen) ? hCur : v->lastHopLen;
+    if (hTpl < 32) hTpl = 32;
+
+    /* Center-aligned analysis target: grain center stays aligned with
+     * nominalLatency across all hCur (strictly causal because
+     * Hnom - hCur + lCur = Hnom + hCur <= Lnom). */
+    targetAna = (double)(v->inWritePos - 1 - (long long)v->nominalLatency
+                         + (long long)(Hnom - hCur))
               + ((double)v->tsmWritePos - v->tsmReadPos) / v->factorCur;
     nom = llround(targetAna);
-    bestStart = wsola_find_best_start(v, nom, useRef);
+    bestStart = wsola_find_best_start(v, nom, useRef, hTpl, lCur);
+
+    if (v->tsmWritePos == 0)
+        v->firstFullTsmPos = (long long)hCur;
+
+    clearStart = v->tsmClearPos;
+    clearEnd = v->tsmWritePos + (long long)lCur;
+    if (clearEnd < clearStart)
+        clearEnd = clearStart;
+    for (p = clearStart; p < clearEnd; ++p) {
+        const int pos = (int)(p & (long long)tsmMask);
+        if (v->tsmWsum != NULL)
+            v->tsmWsum[pos] = 0.0f;
+        for (ch = 0; ch < v->nChannels; ++ch) {
+            if (v->tsmRing[ch] != NULL)
+                v->tsmRing[ch][pos] = 0.0f;
+        }
+    }
+    v->tsmClearPos = clearEnd;
 
     for (ch = 0; ch < v->nChannels; ++ch) {
         const float* inR = v->inRing[ch];
         float* tsmR = v->tsmRing[ch];
-        float* tail = v->overlapTail[ch];
-        for (k = 0; k < H; ++k) {
-            const float s0 = inR[(bestStart + k) & inMask];
-            const float s1 = inR[(bestStart + H + k) & inMask];
-            tsmR[(v->tsmWritePos + k) & tsmMask] = tail[k] + win[k] * s0;
-            tail[k] = win[H + k] * s1;
+        for (k = 0; k < lCur; ++k) {
+            const float w = (lCur == Lnom)
+                ? v->win[k]
+                : (float)(0.5 * (1.0 - cos(2.0 * PL_WSOLA_PI * (double)k
+                                             / (double)lCur)));
+            const int pos = (int)((v->tsmWritePos + (long long)k)
+                                  & (long long)tsmMask);
+            tsmR[pos] += w * inR[(bestStart + k) & inMask];
+            if (ch == 0 && v->tsmWsum != NULL)
+                v->tsmWsum[pos] += w;
         }
     }
 
     v->prevGrainStart = bestStart;
-    v->tsmWritePos += (long long)H;
+    v->lastHopLen = hCur;
+    v->tsmWritePos += (long long)hCur;
 }
 
 void pl_wsola_voice_process_with_ref(PL_WsolaVoice* v,
@@ -695,11 +766,32 @@ void pl_wsola_voice_process_with_ref(PL_WsolaVoice* v,
         for (ch = 0; ch < nChannels; ++ch) {
             const int srcCh = (ch < v->nChannels) ? ch : 0;
             const float* tsmR = v->tsmRing[srcCh];
+            const float* wsum = v->tsmWsum;
             const int mask = v->tsmMask;
-            const double y0 = (double)tsmR[(idx - 1) & mask];
-            const double y1 = (double)tsmR[idx & mask];
-            const double y2 = (double)tsmR[(idx + 1) & mask];
-            const double y3 = (double)tsmR[(idx + 2) & mask];
+            const long long p0 = idx - 1;
+            const long long p1 = idx;
+            const long long p2 = idx + 1;
+            const long long p3 = idx + 2;
+            const float w0 = (wsum != NULL) ? wsum[p0 & mask] : 1.0f;
+            const float w1 = (wsum != NULL) ? wsum[p1 & mask] : 1.0f;
+            const float w2 = (wsum != NULL) ? wsum[p2 & mask] : 1.0f;
+            const float w3 = (wsum != NULL) ? wsum[p3 & mask] : 1.0f;
+            const double y0 = (p0 >= v->firstFullTsmPos && w0 > 1.0e-3f
+                               && fabsf(w0 - 1.0f) > 1.0e-6f)
+                ? ((double)tsmR[p0 & mask] / (double)w0)
+                : (double)tsmR[p0 & mask];
+            const double y1 = (p1 >= v->firstFullTsmPos && w1 > 1.0e-3f
+                               && fabsf(w1 - 1.0f) > 1.0e-6f)
+                ? ((double)tsmR[p1 & mask] / (double)w1)
+                : (double)tsmR[p1 & mask];
+            const double y2 = (p2 >= v->firstFullTsmPos && w2 > 1.0e-3f
+                               && fabsf(w2 - 1.0f) > 1.0e-6f)
+                ? ((double)tsmR[p2 & mask] / (double)w2)
+                : (double)tsmR[p2 & mask];
+            const double y3 = (p3 >= v->firstFullTsmPos && w3 > 1.0e-3f
+                               && fabsf(w3 - 1.0f) > 1.0e-6f)
+                ? ((double)tsmR[p3 & mask] / (double)w3)
+                : (double)tsmR[p3 & mask];
             const double a0 = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3;
             const double a1 =        y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
             const double a2 = -0.5 * y0 + 0.5 * y2;

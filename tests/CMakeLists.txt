@@ -1350,6 +1350,17 @@ pl_add_rt_guard(pl_freeze_test)
 add_test(NAME freeze_test COMMAND pl_freeze_test)
 
 # ---------------------------------------------------------------------------
+# WP-115: Hard-Attack Voiced/Bypass Polish, Deep-Downpitch WSOLA &
+# Adaptive Formant-Spread Smoothing (HA1..HA6). Self-contained synthetic
+# signals, no datasets/ dependency, RT-Guard verified.
+# ---------------------------------------------------------------------------
+add_executable(pl_hard_attack_deep_pitch_test hard_attack_deep_pitch_test.c)
+target_link_libraries(pl_hard_attack_deep_pitch_test PRIVATE pl_core m)
+target_compile_options(pl_hard_attack_deep_pitch_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_hard_attack_deep_pitch_test)
+add_test(NAME hard_attack_deep_pitch COMMAND pl_hard_attack_deep_pitch_test)
+
+# ---------------------------------------------------------------------------
 # WP-75: Neuronale Formant-Inferenz (Clamp, Determinsmus, Glaettung,
 # Allokationsfreiheit). Haengt am selben Schalter wie das Modul; bei OFF
 # erscheint ein sichtbarer SKIP.
