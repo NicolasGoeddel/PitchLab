@@ -141,7 +141,10 @@ typedef enum {
     PL_ENV_ATTACK  = 1,
     PL_ENV_DECAY   = 2,
     PL_ENV_SUSTAIN = 3,
-    PL_ENV_RELEASE = 4
+    PL_ENV_RELEASE = 4,
+    /* WP-114d: 15-ms-Klickfrei-Dip vor erneutem Attack bei Noten-/Akkord-
+     * Wechsel (nur MIDI Chord/Scale mit aktivem ADSR). */
+    PL_ENV_RETRIGGER_DIP = 5
 } PL_EnvStage;
 
 /** WP-92: zuletzt gespielte/losgelassene Note als Glide-Quelle.
@@ -365,9 +368,17 @@ void pl_voice_pool_set_env_adsr(PL_VoicePool* pool, float attackMs,
                                 float decayMs, float sustainPct,
                                 float releaseMs);
 
-/* WP-114c: erlaubt die Per-Voice-ADSR zusaetzlich fuer MIDI-Chord-Slots.
- * Default 0 (Scale/Fixed Stack/Free/Sidechain bleiben unveraendert). */
+/* WP-114c/WP-114d: erlaubt die Per-Voice-ADSR fuer Harmony-Slots
+ * (MIDI Chord und Scale). Default 0 (Fixed Stack/Free/Sidechain bleiben
+ * unveraendert). */
 void pl_voice_pool_set_harmony_env_enabled(PL_VoicePool* pool, int enabled);
+
+/* WP-114d: startet fuer die in `slotMask` markierten, bereits klingenden
+ * Harmony-Slots einen klickfreien Re-Attack (15-ms-Dip, dann Attack) oder bei
+ * sehr kurzem Attack einen 5-ms-Anticlick. Bei Default-ADSR oder deaktiviertem
+ * Harmony-Env ein sofortiger No-Op (bit-identisch). Kein Alloc, kein Lock. */
+void pl_voice_pool_retrigger_harmony_slots(PL_VoicePool* pool,
+                                           uint16_t slotMask);
 
 /* Paket M: Velocity-Tiefe (0..1), Aftertouch-Modus (PL_AftertouchMode),
  * Channel Pressure (0..1) und Polyphonic Aftertouch (note, 0..1). Alle

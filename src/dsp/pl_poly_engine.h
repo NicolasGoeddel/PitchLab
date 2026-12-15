@@ -209,9 +209,16 @@ void  pl_poly_engine_set_env_adsr(PL_PolyEngine* eng, float attackMs,
                                   float decayMs, float sustainPct,
                                   float releaseMs);
 
-/* WP-114c: enable per-voice ADSR for MIDI Chord slots (0 in Scale/Fixed
- * Stack/Free/Sidechain). Mirrored for rebuilds, allocation-/lock-free. */
+/* WP-114c/WP-114d: enable per-voice ADSR for Harmony slots (MIDI Chord and
+ * Scale; 0 in Fixed Stack/Free/Sidechain). Mirrored for rebuilds,
+ * allocation-/lock-free. */
 void  pl_poly_engine_set_harmony_env_enabled(PL_PolyEngine* eng, int enabled);
+
+/* WP-114d: klickfreier ADSR-Re-Attack auf den markierten, bereits klingenden
+ * Harmony-Slots (MIDI Chord/Scale). No-Op bei Default-ADSR oder deaktiviertem
+ * Harmony-Env; kein Alloc, kein Lock. */
+void  pl_poly_engine_retrigger_harmony_slots(PL_PolyEngine* eng,
+                                             uint16_t slotMask);
 
 /* WP-114: override the mono stream pushed into the dry delay ring for the
  * next process() call (live microphone while the wet engine processes the

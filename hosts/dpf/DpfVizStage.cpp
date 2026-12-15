@@ -570,6 +570,8 @@ void DpfVizStage::testPushPitchSample(float inF0, bool voiced, float refF0,
     s.voiced = voiced ? 1 : 0;
     s.refF0 = refF0;
     s.refActive = refActive ? 1 : 0;
+    s.freezeF0 = 0.0f;
+    s.freezeActive = 0u;
     for (int v = 0; v < 16; ++v)
     {
         s.voiceMidi[v] = -1.0f;
@@ -584,6 +586,40 @@ void DpfVizStage::testPushPitchSample(float inF0, bool voiced, float refF0,
     histWrite_ = (histWrite_ + 1) % kHistoryCapacity;
     if (histCount_ < kHistoryCapacity)
         ++histCount_;
+}
+
+/* WP-114d: exercise the real pushHistory() fallback from a synthetic UI
+ * snapshot (frozen source while the live mic is silent). */
+void DpfVizStage::testPushHistoryFromUi(const PL_UiState& ui, float a4)
+{
+    pushHistory(ui, 0.0f, a4);
+}
+
+float DpfVizStage::testLastVoiceOutMidi(int v) const
+{
+    if (histCount_ <= 0 || v < 0 || v >= 16)
+        return -1.0f;
+    const PitchSample& s =
+        hist_[(histWrite_ - 1 + kHistoryCapacity) % kHistoryCapacity];
+    return s.voiceOutMidi[v];
+}
+
+float DpfVizStage::testLastFreezeF0() const
+{
+    if (histCount_ <= 0)
+        return 0.0f;
+    const PitchSample& s =
+        hist_[(histWrite_ - 1 + kHistoryCapacity) % kHistoryCapacity];
+    return s.freezeActive ? s.freezeF0 : 0.0f;
+}
+
+int DpfVizStage::testLastFreezeActive() const
+{
+    if (histCount_ <= 0)
+        return 0;
+    const PitchSample& s =
+        hist_[(histWrite_ - 1 + kHistoryCapacity) % kHistoryCapacity];
+    return static_cast<int>(s.freezeActive);
 }
 #endif
 
@@ -660,6 +696,18 @@ void DpfVizStage::pushHistory(const PL_UiState& ui, float, float a4)
     s.refF0 = ui.refF0;
     s.refActive = ui.refActive;
     s.voiceActive = ui.activeVoices;
+    /* WP-114d: with Freeze active the motor runs the frozen loop, so every
+     * audible voice is anchored to the captured source pitch even when the
+     * live mic is silent or singing a different note (Live Input follow). */
+    const bool frozenSource = (ui.freezeState == PL_FREEZE_STATE_FROZEN
+                               && ui.freezeCapturedF0 > 20.0f);
+    const double srcF0 = frozenSource
+        ? static_cast<double>(ui.freezeCapturedF0)
+        : static_cast<double>(ui.f0);
+    const bool srcVoiced = frozenSource
+        || (ui.voiced != 0 && ui.f0 > 0.0f);
+    s.freezeF0 = frozenSource ? ui.freezeCapturedF0 : 0.0f;
+    s.freezeActive = frozenSource ? 1u : 0u;
     const double a4d = (a4 > 0.0f) ? static_cast<double>(a4) : 440.0;
     for (int v = 0; v < 16; ++v)
     {
@@ -672,13 +720,13 @@ void DpfVizStage::pushHistory(const PL_UiState& ui, float, float a4)
             s.midiNote[v] = static_cast<int8_t>(ui.voiceNote[v]);
         }
         /* Paket I.4: true continuous output pitch, including glide, pitch
-         * wheel and per-voice vibrato. */
-        if (ui.voiced && ui.f0 > 0.0f && ui.voiceFactor[v] > 0.0f
+         * wheel and per-voice vibrato. WP-114d: anchored to the frozen source
+         * when Freeze is active. */
+        if (srcVoiced && srcF0 > 0.0 && ui.voiceFactor[v] > 0.0f
             && ui.voiceState[v] != PL_VOICE_IDLE
             && ui.voiceState[v] != PL_VOICE_PRIMING)
             s.voiceOutMidi[v] = static_cast<float>(hzToMidi(
-                static_cast<double>(ui.f0) * static_cast<double>(ui.voiceFactor[v]),
-                a4d));
+                srcF0 * static_cast<double>(ui.voiceFactor[v]), a4d));
     }
 
     const Theme& t = theme();
@@ -947,8 +995,16 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
         bool nnValid = false;
         bool corridorThisFrame = false;
         nnActive_ = false;
-        const bool voiceActive = (ui.voiced != 0) && (ui.f0 > 0.0f)
+        /* WP-114d: frozen loop keeps voices, spectrum curves and markers
+         * active even with a silent live mic (Pitch Follow = Live Input). */
+        const bool frozenSource = (ui.freezeState == PL_FREEZE_STATE_FROZEN
+                                   && ui.freezeCapturedF0 > 20.0f);
+        const bool voiceActive = (frozenSource
+                                  || (ui.voiced != 0 && ui.f0 > 0.0f))
                               && (ui.activeVoices > 0);
+        const float effSrcF0 = frozenSource
+            ? ui.freezeCapturedF0
+            : ((ui.voiced != 0 && ui.f0 > 0.0f) ? ui.f0 : 0.0f);
         if (tab_ == TabSpectrum)
         {
             const int fmode = static_cast<int>(
@@ -1003,9 +1059,7 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
                     {
                         /* WP-90b: keep the drawn cepstrum envelope 1:1 in
                          * step with the DSP engine on high vocals. */
-                        pl_formant_set_f0(cepFormant_,
-                                          (ui.voiced != 0 && ui.f0 > 0.0f)
-                                              ? ui.f0 : 0.0f);
+                        pl_formant_set_f0(cepFormant_, effSrcF0);
                         pl_formant_estimate(cepFormant_, 0, magIn);
                         const float* env = pl_formant_envelope(cepFormant_, 0);
                         if (env != nullptr)
@@ -1153,8 +1207,8 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
                         if (ui.voiceState[v] == PL_VOICE_IDLE
                             || !(ui.voiceFactor[v] > 0.0f))
                             continue;
-                        const float vf0 = (ui.f0 > 0.0f)
-                            ? ui.f0 * ui.voiceFactor[v] : 0.0f;
+                        const float vf0 = (effSrcF0 > 0.0f)
+                            ? effSrcF0 * ui.voiceFactor[v] : 0.0f;
                         tilts[nTilt++] = pl_voice_char_tilt_db(
                             effVc, vf0,
                             pl_humanize_char_base_tilt_norm(v) * effVc);
@@ -1162,8 +1216,8 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
                     }
                     if (nTilt == 0)
                     {
-                        const float vf0 = (ui.f0 > 0.0f)
-                            ? ui.f0 * fallbackFactor : 0.0f;
+                        const float vf0 = (effSrcF0 > 0.0f)
+                            ? effSrcF0 * fallbackFactor : 0.0f;
                         tilts[0] = pl_voice_char_tilt_db(
                             effVc, vf0,
                             pl_humanize_char_base_tilt_norm(0) * effVc);
@@ -1772,6 +1826,8 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
             };
             if (showPitchIn1_ && s.voiced && s.inF0 > 0.0f)
                 consider(static_cast<float>(hzToMidi(s.inF0, a4)));
+            if (s.freezeActive && s.freezeF0 > 20.0f)
+                consider(static_cast<float>(hzToMidi(s.freezeF0, a4)));
             if (showPitchIn2_ && s.refActive && s.refF0 > 0.0f)
                 consider(static_cast<float>(hzToMidi(s.refF0, a4)));
             if (showPitchMidi_)
@@ -2242,6 +2298,51 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
         }
     }
 
+    /* WP-114d: frozen source pitch as its own frost-coloured dashed track,
+     * alongside the live mic line and the shifted output voices. */
+    {
+        const ImU32 frostCol = IM_COL32(148, 226, 255, 220);
+        auto dashLine = [&](float xa, float xb, float y) {
+            if (xb < xa)
+                std::swap(xa, xb);
+            const float dash = 5.0f;
+            const float gap = 3.0f;
+            for (float x = xa; x < xb; x += dash + gap)
+            {
+                const float xe = std::min(x + dash, xb);
+                dl->AddLine(ImVec2(x, y), ImVec2(xe, y), frostCol, 1.8f);
+            }
+        };
+        int k = 0;
+        while (k < n)
+        {
+            const PitchSample& s = histAt(k);
+            if (!s.freezeActive || s.freezeF0 <= 20.0f)
+            {
+                ++k;
+                continue;
+            }
+            int kEnd = k;
+            while (kEnd + 1 < n)
+            {
+                const PitchSample& sn = histAt(kEnd + 1);
+                if (!sn.freezeActive || sn.freezeF0 <= 20.0f)
+                    break;
+                if (std::fabs(sn.freezeF0 - s.freezeF0) > s.freezeF0 * 0.002f)
+                    break;
+                ++kEnd;
+            }
+            const float xR = trr.x + trr.w - static_cast<float>(k) * xStep;
+            const float xL = (kEnd == k)
+                ? (xR - xStep)
+                : (trr.x + trr.w - static_cast<float>(kEnd) * xStep);
+            const float y = midiY(s.freezeF0);
+            if (y >= traceTop - 2.0f && y <= traceBottom + 2.0f)
+                dashLine(xL, xR, y);
+            k = kEnd + 1;
+        }
+    }
+
     /* Live per-voice continuous output lines (Emerald/Mint/Teal family). */
     if (showPitchVoices_)
     {
@@ -2271,6 +2372,29 @@ void DpfVizStage::drawPitch(DpfVizHost& host, ImVec2 pos, ImVec2 size,
                 const float x1 = x0 + xStep;
                 dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), col, 1.8f);
             }
+        }
+    }
+
+    /* WP-114d: compact right-edge FRZ <Note> tag for the active frozen source. */
+    if (n > 0)
+    {
+        const PitchSample& newest = histAt(0);
+        if (newest.freezeActive && newest.freezeF0 > 20.0f)
+        {
+            const int note = static_cast<int>(
+                std::lround(hzToMidi(newest.freezeF0, a4)));
+            char nm[8];
+            noteName(note, nm, sizeof(nm));
+            char tag[32];
+            std::snprintf(tag, sizeof(tag), "FRZ %s", nm);
+            const float tw = textWidth(tag, 10.5f, monoFont()) + 10.0f;
+            const float y = midiY(newest.freezeF0);
+            const float ty = clampf(y - 9.0f, trr.y + 2.0f,
+                                    trr.y + trr.h - 20.0f);
+            badge(dl, ImVec2(trr.x + trr.w - tw - 4.0f, ty), tag,
+                  IM_COL32(176, 236, 255, 255),
+                  IM_COL32(148, 226, 255, 44),
+                  IM_COL32(148, 226, 255, 170), 18.0f);
         }
     }
 

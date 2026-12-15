@@ -129,6 +129,9 @@ private:
         int   voiced;
         float refF0;
         int   refActive;
+        /* WP-114d: eingefrorene Quell-f0 fuer die eigene Frost-Linie. */
+        float freezeF0;
+        uint8_t freezeActive;
         float voiceMidi[16];
         /* Paket I.4: rohe gespielte MIDI-Note je Stimme (-1 = leer) und der
          * tatsaechliche kontinuierliche Ausgangs-Pitch in Frakton-MIDI
@@ -315,6 +318,12 @@ public:
                               float refF0, bool refActive,
                               int midiNote0, float voiceOutMidi0,
                               float a4 = 440.0f);
+    /* WP-114d: drive pushHistory() from a synthetic PL_UiState and inspect the
+     * newest stored sample (Piano-Roll freeze fallback). */
+    void  testPushHistoryFromUi(const PL_UiState& ui, float a4 = 440.0f);
+    float testLastVoiceOutMidi(int v) const;
+    float testLastFreezeF0() const;
+    int   testLastFreezeActive() const;
 #endif
 };
 

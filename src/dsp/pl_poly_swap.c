@@ -1326,6 +1326,16 @@ void pl_poly_swap_set_harmony_env_enabled(PL_PolySwap* s, int enabled)
         pl_poly_engine_set_harmony_env_enabled(pend, enabled);
 }
 
+void pl_poly_swap_retrigger_harmony_slots(PL_PolySwap* s, uint16_t slotMask)
+{
+    PL_PolyEngine* a;
+    if (s == NULL || slotMask == 0u)
+        return;
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL)
+        pl_poly_engine_retrigger_harmony_slots(a, slotMask);
+}
+
 void pl_poly_swap_set_dry_override(PL_PolySwap* s, const float* dryMono,
                                    int nSamples)
 {

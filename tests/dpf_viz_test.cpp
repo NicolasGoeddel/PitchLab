@@ -1265,6 +1265,50 @@ void testV8VoiceCharacterTiltVocoder()
 }
 
 /* ------------------------------------------------------------------ */
+/* V9 - Piano-Roll Freeze Visualization (WP-114d)                     */
+/* ------------------------------------------------------------------ */
+void testV9FreezePianoRoll()
+{
+    std::printf("V9 - Piano-Roll Freeze: eingefrorene Quelle + Output-Track\n");
+
+    pldpf::DpfVizStage stage;
+    MockHost host;
+    stage.setTab(pldpf::DpfVizStage::TabPitch);
+
+    PL_UiState ui {};
+    ui.freezeState = PL_FREEZE_STATE_FROZEN;
+    ui.freezeCapturedF0 = 220.0f;   /* A3 */
+    ui.f0 = 0.0f;
+    ui.voiced = 0;                  /* silent live mic */
+    ui.activeVoices = 1;
+    ui.voiceState[0] = PL_VOICE_ACTIVE;
+    ui.voiceNote[0] = 57;
+    ui.voiceFactor[0] = 1.5f;       /* 220 Hz * 1.5 = 330 Hz (E4) */
+
+    stage.testPushHistoryFromUi(ui, 440.0f);
+    check(stage.testLastFreezeActive() == 1,
+          "V9 Freeze aktiv wird erfasst");
+    check(std::fabs(stage.testLastFreezeF0() - 220.0f) < 0.01f,
+          "V9 Freeze-Quellton 220 Hz (A3) gespeichert");
+    const float outMidi = stage.testLastVoiceOutMidi(0);
+    check(std::fabs(outMidi - 64.0f) < 0.05f,
+          "V9 Ausgabe-Track 330 Hz (E4) trotz stillem Live-Mikro");
+
+    /* Exercise the draw path with a dt below the 60 Hz history sampler. */
+    renderFrame(stage, host, ImVec2(4.0f, 4.0f), false, 0.005f);
+    check(stage.testLastFreezeActive() == 1
+              && std::fabs(stage.testLastVoiceOutMidi(0) - 64.0f) < 0.05f,
+          "V9 Draw-Pfad zeichnet Frost-Linie und 330-Hz-Voice-Track");
+
+    /* Live In singing another pitch must not move the audible output track. */
+    ui.voiced = 1;
+    ui.f0 = 440.0f;
+    stage.testPushHistoryFromUi(ui, 440.0f);
+    check(std::fabs(stage.testLastVoiceOutMidi(0) - 64.0f) < 0.05f,
+          "V9 Live-In-Gesang aendert den gehoerten Freeze-Output nicht");
+}
+
+/* ------------------------------------------------------------------ */
 /* V6 - Piano-Roll vertical zoom & Auto-Fit (WP-109)                 */
 /* ------------------------------------------------------------------ */
 void testV6aPitchFitTarget()
@@ -1588,6 +1632,7 @@ int main()
     testV5FormantDepthShiftAndCorridor();
     testV7VoiceCharacterTiltFlat();
     testV8VoiceCharacterTiltVocoder();
+    testV9FreezePianoRoll();
     testV6aPitchFitTarget();
     testV6bPitchFitDamping();
     testV6cPitchRollZoomHeadless();

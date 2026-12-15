@@ -1898,6 +1898,14 @@ void pl_poly_engine_set_harmony_env_enabled(PL_PolyEngine* eng, int enabled)
         pl_voice_pool_set_harmony_env_enabled(eng->pool, enabled ? 1 : 0);
 }
 
+void pl_poly_engine_retrigger_harmony_slots(PL_PolyEngine* eng,
+                                            uint16_t slotMask)
+{
+    if (eng == NULL || eng->pool == NULL)
+        return;
+    pl_voice_pool_retrigger_harmony_slots(eng->pool, slotMask);
+}
+
 void pl_poly_engine_set_dry_override(PL_PolyEngine* eng,
                                       const float* dryMono, int nSamples)
 {

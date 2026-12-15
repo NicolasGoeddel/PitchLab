@@ -209,6 +209,13 @@ static void voice_env_active_step(PL_VoicePool* pool, PL_Voice* vo)
     const float sustain = pool->envSustain01;
 
     switch (vo->envStage) {
+    case PL_ENV_RETRIGGER_DIP:
+        vo->gain -= vo->envRelStep;
+        if (vo->gain <= 0.0f) {
+            vo->gain = 0.0f;
+            vo->envStage = PL_ENV_ATTACK;
+        }
+        break;
     case PL_ENV_ATTACK:
         if (pool->envCachedA > 0.5f) {
             vo->gain += pool->envAttackInc;
@@ -276,6 +283,46 @@ static void voice_begin_release(PL_VoicePool* pool, PL_Voice* vo)
         vo->envRelStep = (vo->gain > 0.0f)
             ? (float)((double)vo->gain / totalSamples) : 0.0f;
     }
+}
+
+/* WP-114d: startet einen klickfreien Re-Attack auf einer bereits klingenden
+ * Harmony-Stimme. Pitch/Faktor bleiben unberuehrt, damit Glide weiterlaeuft. */
+static void voice_trigger_harmony_reattack(const PL_VoicePool* pool,
+                                           PL_Voice* vo)
+{
+    const float aMs =
+        PL_ATOMIC_LOAD_RLX(&((PL_VoicePool*)pool)->envAttackMs);
+    const double sr = (pool->sampleRate > 0.0) ? pool->sampleRate : 48000.0;
+
+    if (vo == NULL)
+        return;
+    vo->isHeldVoice = 0;
+    vo->pendingIsHeldVoice = 0;
+    if (aMs > 0.5f) {
+        const double attackMs = (aMs > 5.0f) ? (double)aMs : 5.0;
+        double attackSamples = attackMs * 0.001 * sr;
+        float attackInc = (float)(1.0 / ((attackSamples > 1.0)
+                                          ? attackSamples : 1.0));
+        if (vo->gain <= 0.05f) {
+            /* Already faded out (e.g. Sustain = 0 %): attack immediately,
+             * no dip delay. */
+            vo->envStage = PL_ENV_ATTACK;
+            vo->gainInc = attackInc;
+        } else {
+            /* 15 ms smooth dip to 0.0, then attack from 0.0. */
+            const double dipSamples = 0.015 * sr;
+            vo->envStage = PL_ENV_RETRIGGER_DIP;
+            vo->envRelStep = (dipSamples > 1.0)
+                ? (float)((double)vo->gain / dipSamples) : vo->gain;
+            vo->gainInc = attackInc;
+        }
+    } else {
+        /* Percussive/plucked synth (Attack <= 0.5 ms): fast 5 ms anti-click
+         * ramp from the current level up to 1.0, then Decay/Sustain. */
+        vo->envStage = PL_ENV_ATTACK;
+        vo->gainInc = (float)(1.0 / (0.005 * sr));
+    }
+    vo->envRelStart = 0.0f;
 }
 
 /* Wirksame Stimmenzahl: der gewuenschte Parameterwert maxVoices, zusaetzlich
@@ -3064,6 +3111,26 @@ int pl_voice_pool_activate_slot(PL_VoicePool* pool, int voice, int note,
         vo->gainInc = vo->attackInc;
     }
     return voice;
+}
+
+void pl_voice_pool_retrigger_harmony_slots(PL_VoicePool* pool,
+                                           uint16_t slotMask)
+{
+    int v;
+
+    if (pool == NULL || slotMask == 0u)
+        return;
+    if (PL_ATOMIC_LOAD_RLX(&pool->harmonyEnvEnabled) == 0
+        || pool_env_is_default(pool))
+        return;
+    for (v = 0; v < PL_MAX_VOICES; ++v) {
+        PL_Voice* vo;
+        if ((slotMask & (uint16_t)(1u << v)) == 0u)
+            continue;
+        vo = &pool->voices[v];
+        if (vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)
+            voice_trigger_harmony_reattack(pool, vo);
+    }
 }
 
 void pl_voice_pool_release_slot(PL_VoicePool* pool, int voice)

@@ -15,6 +15,9 @@
  *   F11 Live-In silence fallback in MIDI Chord + Wet Attack Swell.
  *   F12 Click-free live Loop Crossfade sweep and Freeze Mode switching.
  *   F13 MIDI Chord ADSR attack/release, Scale isolation, default bypass.
+ *   F14 MIDI Chord legato C -> F/C retrigger (held bass, Sustain = 0 %).
+ *   F15 Live-In note-change retrigger (Attack 300 ms, Sustain 100 %) +
+ *       per-voice 15-ms dip timing, skip-dip path, default bit-identity.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -1797,6 +1800,366 @@ static void test_f13_chord_adsr(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* F14: MIDI Chord legato C -> F/C retrigger with Sustain = 0 %        */
+/* ------------------------------------------------------------------ */
+static void test_f14_chord_legato_retrigger(void)
+{
+    PL_ParamBlock b;
+    PL_Instance* s;
+    PL_UiState ui;
+    PL_MidiInEvent onC[3], change[4];
+    double phase = 0.0;
+    float inbuf[256], outbuf[256];
+    int bi, k, ok = 1;
+    int noteBefore = -1, noteAfter = -1;
+    double rmsBefore = 0.0, peakAfter = 0.0, rmsTail = 0.0;
+
+    block_defaults(&b);
+    b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_HARMONY_CHORD;
+    b.value[PL_PARAM_HARMONY_CHORD_HOLD] = 1.0f;
+    b.value[PL_PARAM_MAX_VOICES] = 4.0f;
+    b.value[PL_PARAM_DRY_WET] = 100.0f;
+    b.value[PL_PARAM_ENV_ATTACK_MS] = 100.0f;
+    b.value[PL_PARAM_ENV_DECAY_MS] = 100.0f;
+    b.value[PL_PARAM_ENV_SUSTAIN_PCT] = 0.0f;
+    b.value[PL_PARAM_ENV_RELEASE_MS] = 20.0f;
+    b.value[PL_PARAM_FREEZE_MODE] = (float)PL_FREEZE_MODE_SMOOTH_PAD;
+    b.value[PL_PARAM_FREEZE_AUTO_LEVEL] = 0.0f;
+    b.value[PL_PARAM_FREEZE_PITCH_FOLLOW] = 0.0f;
+    b.value[PL_PARAM_FREEZE_ACTIVE] = 0.0f;
+    /* Single BASS role: C and F/C share the same held C bass note, so only
+     * the committed chord change itself can re-trigger the slot. */
+    b.value[PL_PARAM_HARMONY_VOICING] = (float)PL_HVOICE_CUSTOM_CHOIR;
+    for (k = 0; k < PL_HARMONY_MAX_CUSTOM_SLOTS; ++k)
+        b.value[PL_PARAM_HARMONY_SLOT_1 + k] = (float)PL_HSLOT_OFF;
+    b.value[PL_PARAM_HARMONY_SLOT_1] = (float)PL_HSLOT_BASS;
+
+    onC[0] = mk_midi(PL_MIDIIN_NOTE_ON, 48, 100, 0);  /* C3 */
+    onC[1] = mk_midi(PL_MIDIIN_NOTE_ON, 52, 100, 0);  /* E3 */
+    onC[2] = mk_midi(PL_MIDIIN_NOTE_ON, 55, 100, 0);  /* G3 */
+    change[0] = mk_midi(PL_MIDIIN_NOTE_OFF, 52, 0, 0); /* E3 off */
+    change[1] = mk_midi(PL_MIDIIN_NOTE_OFF, 55, 0, 0); /* G3 off */
+    change[2] = mk_midi(PL_MIDIIN_NOTE_ON, 53, 100, 0);/* F3 */
+    change[3] = mk_midi(PL_MIDIIN_NOTE_ON, 57, 100, 0);/* A3, C3 held */
+
+    s = pl_instance_create();
+    if (s == NULL || pl_instance_prepare(s, FT_SR, 256, 2, 2, &b) != 0) {
+        if (s != NULL) pl_instance_destroy(&s);
+        check(0, "F14", "instance create failed");
+        return;
+    }
+
+    /* Capture 220 Hz vowel, then run with a silent live mic. */
+    b.value[PL_PARAM_FREEZE_ACTIVE] = 1.0f;
+    for (bi = 0; bi < 60; ++bi) {
+        gen_vowel(inbuf, 256, FT_SR, 220.0, 0.4f, &phase);
+        inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+    }
+    b.value[PL_PARAM_FREEZE_ACTIVE] = 0.0f;
+    for (bi = 0; bi < 6; ++bi) {
+        memset(inbuf, 0, sizeof(inbuf));
+        inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+    }
+
+    /* C chord: attack + decay to complete silence (Sustain = 0 %). */
+    for (bi = 0; bi < 130; ++bi) {
+        memset(inbuf, 0, sizeof(inbuf));
+        inst_block(s, &b, inbuf, outbuf, 256,
+                   (bi == 0) ? onC : NULL, (bi == 0) ? 3 : 0);
+        if (bi >= 110)
+            rmsBefore = (rmsBefore * (bi - 110)
+                         + rms_of(outbuf, 256)) / (bi - 110 + 1);
+    }
+    get_ui_state(s, &ui);
+    for (k = 0; k < PL_MAX_VOICES; ++k) {
+        if (ui.voiceState[k] != PL_VOICE_IDLE && ui.voiceNote[k] >= 0) {
+            noteBefore = ui.voiceNote[k];
+            break;
+        }
+    }
+    ok = ok && (noteBefore >= 0);
+    ok = ok && (rmsBefore < 1e-3);
+
+    /* Legato C -> F/C keeping C3 held. The unchanged bass slot must
+     * re-trigger because the committed chord changed. */
+    for (bi = 0; bi < 60; ++bi) {
+        memset(inbuf, 0, sizeof(inbuf));
+        inst_block(s, &b, inbuf, outbuf, 256,
+                   (bi == 0) ? change : NULL, (bi == 0) ? 4 : 0);
+        {
+            const double br = rms_of(outbuf, 256);
+            if (br > peakAfter)
+                peakAfter = br;
+        }
+    }
+    get_ui_state(s, &ui);
+    for (k = 0; k < PL_MAX_VOICES; ++k) {
+        if (ui.voiceState[k] != PL_VOICE_IDLE && ui.voiceNote[k] >= 0) {
+            noteAfter = ui.voiceNote[k];
+            break;
+        }
+    }
+    ok = ok && (noteAfter >= 0);
+    ok = ok && (noteAfter == noteBefore);
+
+    /* Decay back to silence (Sustain = 0 %). */
+    for (bi = 0; bi < 130; ++bi) {
+        memset(inbuf, 0, sizeof(inbuf));
+        inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+        if (bi >= 110)
+            rmsTail = (rmsTail * (bi - 110)
+                       + rms_of(outbuf, 256)) / (bi - 110 + 1);
+    }
+    ok = ok && (peakAfter > 0.05);
+    ok = ok && (rmsTail < 1e-3);
+
+    {
+        char detail[220];
+        snprintf(detail, sizeof(detail),
+                 "C->F/C legato (bass note %d->%d): rmsBefore=%.5f "
+                 "peakAfter=%.3f rmsTail=%.5f",
+                 noteBefore, noteAfter, rmsBefore, peakAfter, rmsTail);
+        check(ok, "F14", detail);
+    }
+    pl_instance_destroy(&s);
+}
+
+/* ------------------------------------------------------------------ */
+/* F15: Live-In note-change retrigger (Attack 300 ms, Sustain 100 %)   */
+/* ------------------------------------------------------------------ */
+static void test_f15_live_note_retrigger(void)
+{
+    int ok = 1;
+
+    /* Direct pool timing: 15 ms dip to 0.0, then 300 ms attack. */
+    {
+        PL_VoicePool* p = pl_voice_pool_create();
+        PL_Voice* vo;
+        int v;
+        float factorBefore, glideBefore;
+        ok = ok && (p != NULL);
+        if (p != NULL) {
+            pl_voice_pool_prepare(p, FT_SR, 1);
+            pl_voice_pool_set_max_voices(p, 4);
+            pl_voice_pool_set_env_adsr(p, 300.0f, 0.0f, 100.0f, 20.0f);
+            pl_voice_pool_set_harmony_env_enabled(p, 1);
+            v = pl_voice_pool_activate_slot(p, 0, 60, 127, 1.0f);
+            vo = (v >= 0) ? pl_voice_pool_get_voice(p, v) : NULL;
+            ok = ok && (vo != NULL);
+            if (vo != NULL) {
+                tick_pool(p, (int)(0.360 * FT_SR));
+                ok = ok && (vo->gain > 0.99f);
+                factorBefore = vo->factor;
+                glideBefore = vo->glideCurFactor;
+                pl_voice_pool_retrigger_harmony_slots(p, 1u);
+                ok = ok && (vo->envStage == PL_ENV_RETRIGGER_DIP);
+                ok = ok && (vo->factor == factorBefore);
+                ok = ok && (vo->glideCurFactor == glideBefore);
+
+                tick_pool(p, (int)(0.0075 * FT_SR));
+                ok = ok && (vo->envStage == PL_ENV_RETRIGGER_DIP);
+                ok = ok && (vo->gain > 0.30f && vo->gain < 0.70f);
+
+                tick_pool(p, (int)(0.0085 * FT_SR));
+                ok = ok && (vo->envStage == PL_ENV_ATTACK);
+                ok = ok && (vo->gain < 0.05f);
+
+                tick_pool(p, (int)(0.050 * FT_SR));
+                ok = ok && (vo->gain > 0.05f && vo->gain < 0.40f);
+
+                tick_pool(p, (int)(0.350 * FT_SR));
+                ok = ok && (vo->gain > 0.85f);
+            }
+            pl_voice_pool_destroy(&p);
+        }
+    }
+
+    /* Already faded out (gain <= 0.05): straight into Attack, no dip. */
+    {
+        PL_VoicePool* p = pl_voice_pool_create();
+        PL_Voice* vo;
+        int v;
+        ok = ok && (p != NULL);
+        if (p != NULL) {
+            pl_voice_pool_prepare(p, FT_SR, 1);
+            pl_voice_pool_set_max_voices(p, 4);
+            pl_voice_pool_set_env_adsr(p, 300.0f, 0.0f, 0.0f, 20.0f);
+            pl_voice_pool_set_harmony_env_enabled(p, 1);
+            v = pl_voice_pool_activate_slot(p, 0, 60, 127, 1.0f);
+            vo = (v >= 0) ? pl_voice_pool_get_voice(p, v) : NULL;
+            ok = ok && (vo != NULL);
+            if (vo != NULL) {
+                tick_pool(p, (int)(0.700 * FT_SR));
+                ok = ok && (vo->gain <= 0.05f);
+                pl_voice_pool_retrigger_harmony_slots(p, 1u);
+                ok = ok && (vo->envStage == PL_ENV_ATTACK);
+                ok = ok && (vo->gain <= 0.05f);
+            }
+            pl_voice_pool_destroy(&p);
+        }
+    }
+
+    /* Very short attack (<= 0.5 ms): 5-ms anti-click ramp, no dip stage. */
+    {
+        PL_VoicePool* p = pl_voice_pool_create();
+        PL_Voice* vo;
+        int v;
+        ok = ok && (p != NULL);
+        if (p != NULL) {
+            pl_voice_pool_prepare(p, FT_SR, 1);
+            pl_voice_pool_set_max_voices(p, 4);
+            pl_voice_pool_set_env_adsr(p, 0.0f, 100.0f, 50.0f, 20.0f);
+            pl_voice_pool_set_harmony_env_enabled(p, 1);
+            v = pl_voice_pool_activate_slot(p, 0, 60, 127, 1.0f);
+            vo = (v >= 0) ? pl_voice_pool_get_voice(p, v) : NULL;
+            ok = ok && (vo != NULL);
+            if (vo != NULL) {
+                tick_pool(p, (int)(0.300 * FT_SR));
+                pl_voice_pool_retrigger_harmony_slots(p, 1u);
+                ok = ok && (vo->envStage == PL_ENV_ATTACK);
+                ok = ok && (vo->gainInc > 0.0f);
+            }
+            pl_voice_pool_destroy(&p);
+        }
+    }
+
+    /* Default ADSR 0/0/100/20 must stay bit-identical (retrigger no-op). */
+    {
+        PL_VoicePool* p0 = pl_voice_pool_create();
+        PL_VoicePool* p1 = pl_voice_pool_create();
+        PL_Voice* v0;
+        PL_Voice* v1;
+        ok = ok && (p0 != NULL && p1 != NULL);
+        if (p0 != NULL && p1 != NULL) {
+            pl_voice_pool_prepare(p0, FT_SR, 1);
+            pl_voice_pool_prepare(p1, FT_SR, 1);
+            pl_voice_pool_set_harmony_env_enabled(p0, 0);
+            pl_voice_pool_set_harmony_env_enabled(p1, 1);
+            (void)pl_voice_pool_activate_slot(p0, 0, 60, 127, 1.0f);
+            (void)pl_voice_pool_activate_slot(p1, 0, 60, 127, 1.0f);
+            tick_pool(p0, (int)(0.100 * FT_SR));
+            tick_pool(p1, (int)(0.100 * FT_SR));
+            pl_voice_pool_retrigger_harmony_slots(p0, 1u);
+            pl_voice_pool_retrigger_harmony_slots(p1, 1u);
+            tick_pool(p0, (int)(0.050 * FT_SR));
+            tick_pool(p1, (int)(0.050 * FT_SR));
+            v0 = pl_voice_pool_get_voice(p0, 0);
+            v1 = pl_voice_pool_get_voice(p1, 0);
+            ok = ok && (v0 != NULL && v1 != NULL);
+            if (v0 != NULL && v1 != NULL) {
+                ok = ok && (v0->envStage == v1->envStage);
+                ok = ok && (v0->gain == v1->gain);
+            }
+        }
+        if (p0 != NULL) pl_voice_pool_destroy(&p0);
+        if (p1 != NULL) pl_voice_pool_destroy(&p1);
+    }
+
+    /* Instance wiring: Scale + Freeze Live In, live pitch steps 220 -> 330 Hz
+     * at Attack = 300 ms / Sustain = 100 %. The changed slot must dip and
+     * swell back up. */
+    {
+        PL_ParamBlock b;
+        PL_Instance* s;
+        PL_UiState ui;
+        double phase = 0.0;
+        float inbuf[256], outbuf[256];
+        int bi, k;
+        int noteBefore = -1, noteAfter = -1;
+        double baselineRms = 0.0, minRms = 1.0e9, tailRms = 0.0;
+
+        block_defaults(&b);
+        b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_HARMONY_SCALE;
+        b.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_SNAP_TO_NOTE;
+        b.value[PL_PARAM_HARMONY_KEY] = 0.0f;
+        b.value[PL_PARAM_HARMONY_SCALE] = 0.0f;
+        b.value[PL_PARAM_HARMONY_VOICING] = (float)PL_HVOICE_THIRD_ABOVE;
+        b.value[PL_PARAM_MAX_VOICES] = 4.0f;
+        b.value[PL_PARAM_DRY_WET] = 100.0f;
+        b.value[PL_PARAM_ENV_ATTACK_MS] = 300.0f;
+        b.value[PL_PARAM_ENV_DECAY_MS] = 0.0f;
+        b.value[PL_PARAM_ENV_SUSTAIN_PCT] = 100.0f;
+        b.value[PL_PARAM_ENV_RELEASE_MS] = 20.0f;
+        b.value[PL_PARAM_FREEZE_MODE] = (float)PL_FREEZE_MODE_SMOOTH_PAD;
+        b.value[PL_PARAM_FREEZE_AUTO_LEVEL] = 0.0f;
+        b.value[PL_PARAM_FREEZE_PITCH_FOLLOW] = 1.0f;
+        b.value[PL_PARAM_FREEZE_ACTIVE] = 0.0f;
+
+        s = pl_instance_create();
+        ok = ok && (s != NULL);
+        if (s != NULL) {
+            ok = ok && (pl_instance_prepare(s, FT_SR, 256, 2, 2, &b) == 0);
+
+            b.value[PL_PARAM_FREEZE_ACTIVE] = 1.0f;
+            for (bi = 0; bi < 60; ++bi) {
+                gen_sine(inbuf, 256, FT_SR, 220.0, 0.4f, &phase);
+                inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+            }
+            b.value[PL_PARAM_FREEZE_ACTIVE] = 0.0f;
+            for (bi = 0; bi < 6; ++bi) {
+                gen_sine(inbuf, 256, FT_SR, 220.0, 0.4f, &phase);
+                inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+            }
+
+            /* Silent live mic: frozen loop holds 220 Hz, voices swell to 1.0. */
+            for (bi = 0; bi < 90; ++bi) {
+                memset(inbuf, 0, sizeof(inbuf));
+                inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+                if (bi >= 80)
+                    baselineRms += rms_of(outbuf, 256) / 10.0;
+            }
+            get_ui_state(s, &ui);
+            for (k = 0; k < PL_MAX_VOICES; ++k) {
+                if (ui.voiceState[k] != PL_VOICE_IDLE
+                    && ui.voiceNote[k] >= 0) {
+                    noteBefore = ui.voiceNote[k];
+                    break;
+                }
+            }
+            ok = ok && (baselineRms > 0.01);
+
+            /* Live pitch steps 220 -> 330 Hz: changed slot re-attacks. */
+            for (bi = 0; bi < 160; ++bi) {
+                double br;
+                gen_sine(inbuf, 256, FT_SR, 330.0, 0.4f, &phase);
+                inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+                br = rms_of(outbuf, 256);
+                if (bi < 110 && br < minRms)
+                    minRms = br;
+                if (bi >= 140)
+                    tailRms += br / 20.0;
+            }
+            get_ui_state(s, &ui);
+            for (k = 0; k < PL_MAX_VOICES; ++k) {
+                if (ui.voiceState[k] != PL_VOICE_IDLE
+                    && ui.voiceNote[k] >= 0) {
+                    noteAfter = ui.voiceNote[k];
+                    break;
+                }
+            }
+            ok = ok && (noteAfter >= 0 && noteAfter != noteBefore);
+            ok = ok && (minRms < 0.35 * baselineRms);
+            ok = ok && (tailRms > 0.60 * baselineRms);
+
+            {
+                char detail[220];
+                snprintf(detail, sizeof(detail),
+                         "Scale Live-In note %d->%d: base=%.4f dip=%.4f "
+                         "tail=%.4f",
+                         noteBefore, noteAfter, baselineRms, minRms, tailRms);
+                check(ok, "F15", detail);
+            }
+            pl_instance_destroy(&s);
+            return;
+        }
+    }
+
+    check(ok, "F15",
+          "Live-In note-change retrigger 15ms dip + 300ms attack, "
+          "skip-dip, default ADSR bit-identical");
+}
+
+/* ------------------------------------------------------------------ */
 int main(void)
 {
     printf("freeze_test: Start (WP-114c)\n");
@@ -1813,6 +2176,8 @@ int main(void)
     test_f11_live_in_silence_fallback();
     test_f12_click_free_reconfig();
     test_f13_chord_adsr();
+    test_f14_chord_legato_retrigger();
+    test_f15_live_note_retrigger();
 
     if (g_failures == 0) {
         printf("freeze_test: PASS\n");

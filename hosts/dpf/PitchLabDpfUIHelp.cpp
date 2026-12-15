@@ -521,18 +521,20 @@ RichHelpText paramHelpText(int index)
                  "short tap clears). CC1 (mod wheel), CC64 (sustain) and "
                  "CC120/123 (panic) keep their dedicated roles." };
     case PL_PARAM_ENV_ATTACK_MS:
-        return { "Sets the per-voice ADSR attack time for MIDI notes and chords.",
+        return { "Sets the per-voice ADSR attack time for MIDI notes and harmony.",
                  "0 ms keeps the fast anti-click ramp. Longer values swell each "
-                 "new MIDI Mono or MIDI Poly note, and each MIDI Chord "
-                 "activation from silence or release (with Chord Hold = Off), "
-                 "smoothly. Already-active legato chord changes keep sounding "
-                 "and only update their pitch. Free, Scale and Fixed Stack held "
-                 "voices stay unaffected." };
+                 "new MIDI Mono or MIDI Poly note, and each MIDI Chord or Scale "
+                 "harmony voice when its note or chord changes. Voices already "
+                 "sounding dip softly for 15 ms before the new attack, so "
+                 "legato chord changes and live melody steps stay click-free. "
+                 "Default 0 / 0 / 100 / 20 ms stays bit-identical to the old "
+                 "anti-click behaviour; Free, Sidechain and Fixed Stack stay "
+                 "unaffected." };
     case PL_PARAM_ENV_DECAY_MS:
         return { "Sets the per-voice ADSR decay time.",
                  "After the attack the voice glides from full level down to the "
                  "Sustain level over this time. 0 ms disables decay; it shapes "
-                 "MIDI Mono/Poly notes and MIDI Chord activations only." };
+                 "MIDI Mono/Poly notes and MIDI Chord / Scale harmony voices." };
     case PL_PARAM_ENV_SUSTAIN_PCT:
         return { "Sets the held level of the per-voice ADSR.",
                  "100 % keeps the note at full level. Lower values let the "

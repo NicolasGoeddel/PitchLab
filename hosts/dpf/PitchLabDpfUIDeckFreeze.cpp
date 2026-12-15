@@ -501,7 +501,7 @@ void PitchLabDpfUI::drawDeckFreeze(ImVec2 pos, ImVec2 size)
 
     /* -------- Right card: per-voice MIDI & chord envelope -------------- */
     if (beginCard("##frB", p2, ImVec2(w2, size.y),
-                  "Voice Envelope (ADSR)", t.violet, "MIDI & Chord", t.violet))
+                  "Voice Envelope (ADSR)", t.violet, "MIDI & Harm.", t.violet))
     {
         const float cw = cardContentWidth();
         ImDrawList* dl = ImGui::GetWindowDrawList();

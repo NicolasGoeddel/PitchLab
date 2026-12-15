@@ -269,7 +269,7 @@ flowchart LR
     DET -. "liveF0 / capturedF0<br/>Faktor-Kompensation" .-> ENG
     ENG --> MIX --> OUT["Audio Out"]
     MI["MIDI: CC64 / Freeze-CC / UI-Hold"] -.-> FR
-    ADSR["Per-Voice-ADSR<br/>(MIDI Mono / MIDI Poly / MIDI Chord)"] -.-> ENG
+    ADSR["Per-Voice-ADSR<br/>(MIDI Mono/Poly, MIDI Chord, Scale)"] -.-> ENG
 ```
 
 ---
@@ -313,7 +313,7 @@ flowchart LR
 | `harmonyChordHold` | `MIDI Chord` | `pl_chord_detect` | `On` hält den erkannten Akkord nach dem Loslassen bis zum nächsten Akkord; `Off` gibt die Harmonien beim Loslassen klickfrei frei |
 | `freezeActive`, `freezeMode`, `freezePitchFollow`, `freezeXfadePct`, `freezeAutoLevel` | alle | `PL_Freeze` (Vor-Stufe) + `PL_Instance` Pitch-Follow | Hold-to-Sample (≥ 180 ms, 8-s-Auto-Commit), drei Loop-Modi (Smooth Pad / Phase Loop / Ping-Pong), energiererhaltendes Crossfade in % der Loop-Länge, Auto-Level −18 dBFS, 0 ms Extra-Latenz; `Off` = bit-identischer Bypass; Dry bleibt live; `Live Input` kompensiert die Motorfaktoren gegen die erfasste Quell-f0 |
 | `sustainMode`, `freezeMidiCc` | alle | `PL_Instance` Trigger-Routing | CC64-Rolle `Hold Notes` / `Freeze` (gleiche Hold-to-Sample-Logik) und optionaler eigener Freeze-CC; im Freeze-Modus wird CC64 konsumiert und hält keine MIDI-Noten |
-| `envAttackMs`, `envDecayMs`, `envSustainPct`, `envReleaseMs` | `MIDI_MONO`, `MIDI_POLY`, `MIDI Chord` | `PL_VoicePool` pro Stimme | ADSR für MIDI-Noten und `MIDI Chord`-Aktivierungen aus Stille/Release (`Chord Hold = Off`; Default `0/0/100/20 ms` = bit-identisch); Legato-Akkordwechsel triggern keinen neuen Attack, gehaltene Stimmen aus `Free`/`Scale`/`Fixed Stack` bleiben unberührt, Steal bleibt 20 ms; UI-Kurve strikt proportional in ms |
+| `envAttackMs`, `envDecayMs`, `envSustainPct`, `envReleaseMs` | `MIDI_MONO`, `MIDI_POLY`, `MIDI Chord`, `Scale` | `PL_VoicePool` pro Stimme | ADSR für MIDI-Noten, `MIDI Chord` und `Scale`; Re-Attack bei Zielnoten-Wechsel je Slot und in `MIDI Chord` bei jedem committeten Akkordwechsel (auch gehaltene Töne, 15-ms-Dip vor neuem Attack, Pitch/Glide unberührt); Default `0/0/100/20 ms` = bit-identisch; `Free`/`Sidechain`/`Fixed Stack` unberührt, Steal bleibt 20 ms; UI-Kurve strikt proportional in ms |
 
 ---
 
@@ -620,10 +620,13 @@ MIDI** als Gitter. `input_1` läuft durch dieselbe Poly-Engine und denselben
   (auch ohne Sustain), bis der nächste Akkord beginnt. `Off` gibt die Rollen
   beim Loslassen klickfrei frei (mit aktivem ADSR über `Env Release`, sonst
   über die vorhandene 22-ms-Blende).
-- **ADSR:** `MIDI Chord` nutzt die Per-Voice-ADSR (`Env Attack/Decay/Sustain/
-  Release`) für Einsätze aus der Stille oder aus der Release-Phase
-  (`Chord Hold = Off`); Legato-Akkordwechsel ziehen nur die Tonhöhe nach, ohne
-  den Attack neu zu starten. `Scale` und `Fixed Stack` bleiben unberührt.
+- **ADSR:** `MIDI Chord` und `Scale` nutzen die Per-Voice-ADSR (`Env Attack/
+  Decay/Sustain/Release`). Ein committeter Akkordwechsel löst in `MIDI Chord`
+  alle aktiven Slots neu aus (auch gehaltene Töne wie der Bass in `C → F/C`,
+  damit der neue Akkord auch bei `Sustain = 0 %` einsetzt); in beiden Modi
+  löst außerdem jeder Slot mit geänderter Zielnote (Live Input / Choir Motion)
+  einen eigenen 15-ms-Dip mit anschließendem Attack aus, ohne Pitch/Glide
+  zurückzusetzen. `Fixed Stack` bleibt unberührt.
 - **Voicing:** Ein Schritt bedeutet **nächster Akkordton** über/unter der
   Melodie, nicht ein Skalenschritt. Ein Bass-Slot legt den Akkord-Bass
   (`bassPc`, sonst `rootPc`) 5..17 Halbtöne unter die gesungene Note; Slash-
