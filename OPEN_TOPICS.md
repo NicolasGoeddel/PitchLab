@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-15 · **Branch:** `main` (reines DPF + C11, `make test` 112/112 grün, `make test-dpf` 3/3 grün) · **Version:** `0.12.0`
+**Stand:** 2026-12-15 · **Branch:** `main` (reines DPF + C11, `make test` 113/113 grün, `make test-dpf` 3/3 grün) · **Version:** `0.12.0`
 
 Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und Merge eines Features nach `main` fliegt Erledigtes hier raus — die vollständige Historie steht in [`docs/STATUS.md`](docs/STATUS.md) und [`ROADMAP.md`](ROADMAP.md).
 
@@ -10,7 +10,7 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 
 - **Rollenverteilung:** Dieser Chat analysiert, misst in `tmp/`, schreibt englische Pläne (`docs/PLAN_*.md`), reviewt, pflegt Doku (`docs/STATUS.md`, `ROADMAP.md`, `OPEN_TOPICS.md`) und mergt lokal per Fast-Forward nach `main`. **DeepSeek** implementiert auf einem Feature-Branch (`feat/...`).
 - **Tabus:** Kein `git push` ohne ausdrückliche Nutzerfreigabe; kein `-march=native` / `-ffast-math`; `datasets/`, `build-dg/`, `third_party/`, `tests/baseline/*` und Xvfb `:99..:106` nicht anfassen; temporäre Skripte/Messprogramme nur nach `tmp/`.
-- **Aktueller Vertrag:** **84 Host-Parameter** (`src/core/pl_params.c`, [`docs/PARAMETERS.md`](docs/PARAMETERS.md), `tests/baseline/params_golden.txt`, `ui_param_coverage.py` 84/84 auf DPF-UI).
+- **Aktueller Vertrag:** **95 Host-Parameter** (`src/core/pl_params.c`, [`docs/PARAMETERS.md`](docs/PARAMETERS.md), `tests/baseline/params_golden.txt`, `ui_param_coverage.py` 95/95 auf DPF-UI).
 
 ---
 
@@ -22,12 +22,13 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
    - Bestehende 48-kHz-NN-Formantmodelle auf dem neuen `Cepstrum LPC`-Feature-Pfad (`WP-103`/`WP-111`) neu trainieren und auf Samplerate-Unabhängigkeit (44,1 / 48 / 96 kHz) erweitern; einheitliche Cepstrum-LPC-Features (`k1..k64`) könnten WSOLA/PSOLA und Phase Vocoder (via `|1/A(ω)|`) aus einem gemeinsamen Modellformat bedienen.
 2. **Sidechain Formant Transfer / „Digital Talkbox“ (`⬜`, Aufwand M–L, noch nicht in `ROADMAP.md`):**
    - **Pitch-** und **Formant-Übernahme** von `Input 2` (Sidechain) getrennt schaltbar machen: `Input 1` (z. B. E-Gitarre/Synth) per `Flatten` spektral glätten und mit der live aus `Input 2` (Gesang/Sprache) geschätzten LPC-/Cepstrum-Formanthülle filtern (`Formant Depth` regelt die Intensität; Bandbreiten-/Pol-Schutz und Pegel-Normierung gegen Resonanzspitzen beachten).
-3. **Audio-Freeze / Spielbarer Vocal-Synth (`⬜`, Aufwand L):** Vokal/Ton einfrieren und unabhängig vom Live-Input per MIDI (inkl. Polyphonie) spielen. *Vorab klären:* Trigger-Workflow (UI-Toggle, Sustain-Pedal/CC64) und Dry-Signal-Verhalten.
-4. **Separater Beatbox-Ausgang / Aux-Bus (`⬜`, Aufwand M):** Eigener Stereo-Ausgang nur für das per Beatbox-Bypass abgetrennte Signal (Vorstufe oder Teil von `WP-83`).
-5. **UI-Vereinfachung / „Perform vs. Lab“-Ansicht (`⬜`, Aufwand M):** Schlanke Perform-Ansicht (~10–15 Hauptregler) neben der vollen 84-Parameter-Labor-Ansicht (ggf. nach externem Feedback).
-6. **Weitere geplante `ROADMAP`-Pakete:**
+3. **Kleiner Bugfix `MIDI Chord` — `Chord Hold On → Off` (`⬜`, Aufwand XS):** Beim Umschalten von `Chord Hold` von `On` auf `Off` bleibt ein aktuell gehaltener Akkord bislang aktiv, bis eine weitere MIDI-Note gespielt wird; gewünscht ist das sofortige klickfreie Ausblenden des gehaltenen Akkords direkt beim Abschalten (falls aktuell keine Tasten/Sustain gedrückt sind).
+4. **Audio-Freeze Stufe 2 (optional, `⬜`, Aufwand M–XL):** Geparkte Erweiterungen auf Basis von `WP-114`: **Vokal-Morph** (`Slot A ↔ B` per Regler/Mod-Wheel) sowie ggf. polyphoner **3-Teile-Silben-Sampler („Ba-aaah“: Attack + Sustain-Loop + Release pro Stimme)**; zudem mögliche Kombination aus Freeze + Sidechain Formant Transfer („Digital Talkbox“).
+5. **Separater Beatbox-Ausgang / Aux-Bus (`⬜`, Aufwand M):** Eigener Stereo-Ausgang nur für das per Beatbox-Bypass abgetrennte Signal (Vorstufe oder Teil von `WP-83`).
+6. **UI-Vereinfachung / „Perform vs. Lab“-Ansicht (`⬜`, Aufwand M):** Schlanke Perform-Ansicht (~10–15 Hauptregler) neben der vollen 95-Parameter-Labor-Ansicht (ggf. nach externem Feedback).
+7. **Weitere geplante `ROADMAP`-Pakete:**
    - `WP-83` Multi-Out pro Stimme (`⬜`), `WP-84` Sidechain-Anchored MIDI Chords (`⬜`), `WP-87` MPE-Unterstützung (`⬜`)
-7. **Pre-1.0.0-Cleanup & Release-Vorbereitung (`⬜`, Aufwand M):**
+8. **Pre-1.0.0-Cleanup & Release-Vorbereitung (`⬜`, Aufwand M):**
    - Gebündeltes Aufräumpaket vor Version `1.0.0`: `WP-80` (Namenskonventionen/`SAF_`-Reste/Include-Bereinigung), optionale Code-Lesbarkeit aus `WP-105` (`pl_lpc_synthesize`, `pl_instance_process`), `README.md`-Aktualisierung, Cross-Platform-Portierung (DPF-OpenGL ohne Linux-`<GL/gl.h>`, Windows/macOS-Builds, GitHub-Actions-Release-Pipeline) und Härtung der Formant-Test-Metrik (`P2 −12 HT`, siehe `ROADMAP.md` § 6).
 
 ---
@@ -44,7 +45,9 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
   - `pl_poly_engine.c` & `pl_wsola.c` (`WP-112`): Mehrstimmen-Transienten-Bypass-Pegelkopplung greift strikt ab `gsum > 1,01` (1-Stimmen-Pfad `tbScale = 1,0` bit-identisch); im Kaltstart gilt `1/sqrt(gsum)` nur bei Unison-Faktoren (hält den 4-Stimmen-Akkord-Impulstest `S3b` in `staccato_dynamics` sauber über `peakVal > 0,3`). WSOLA-Unison-Phasen-Resync wartet `15` Frames (`40 ms`) auf identische Faktoren (`< 1e-5`) und blendet vor `Voice Character`/LPC über `512` Samples (`10,7 ms`) klickfrei ein.
   - `pl_voice_char.c`, `pl_humanize.c` & `sparta_pitch_shift.c` (`WP-110` / `WP-113`): Aktiv auf allen fünf Motoren (`Preserve` & `Flat`); gemeinsamer `pl_voice_char_breath_gain`-Helfer, eigener `vcRng` in `pl_humanize.c` hält bestehende Humanizer-Tests bit-identisch. Auf den 4 LPC-Motoren läuft Brust-Grit über De-Emphasis → `tanh` → `2,5-kHz`-Delta-LPF → Re-Emphasis; im Phase Vocoder laufen 800-Hz-Tilt (Kosinus-LUT) und Pre-Formant-Luftband-Hauch (`2,0–6,5 kHz`, `kAir = 0,42`, umgeht den Tilt, wird in `Preserve` durch `fenv` geformt) im Spektrum vor der Energie-Normierung sowie Post-OLA-Grit (20-Hz-DC-Blocker + 2,5-kHz-Delta-LPF) & `f0/2`-Fry im Zeitbereich (`Multi-Res FFT` über Default-AUS strikt isoliert).
   - `sparta_pitch_shift.c` & `pl_poly_engine.c` (`WP-76`): `LowGuard`-Transienten-Bypass inkl. `WP-112`-Pegelkopplung greift jetzt für alle 5 Motoren (inkl. Phase Vocoder bei `motorDelay == fftSize`); frühe TD-Transientenverfolgung nutzt `256`-Sample-Subblöcke (`1,8×`-Flanken-Gate + `gPrevSynValid`-Warmup gegen 50-ms-Fade-in-/Vibrato-Fehltrigger), True-Time-Phase `gLastPhase[k]` + Linearphasen-Fallback (`< 1,5 %` Roh-Max) und lückenlose Magnituden-Interpolation im `Phase-Lock`-Transientenpfad (`Phase-Lock = Aus` bleibt bit-identisch).
+  - `pl_freeze.c`, `pl_voice_pool.c` & `pl_instance.c` (`WP-114`): Vorschalt-Freeze nutzt 8-s-Double-Buffer-Zeigertausch (`0 ms` Latenz, `0` `memcpy`), einheitliche Hold-to-Sample-Schwelle `180 ms` (`< 180 ms` löscht bzw. ist live No-op), mitten-ausgerichtete Korrelation + energie-exaktes Crossfade (`1/sqrt(hO² + hI² + 2ρ·hO·hI)`), `Smooth Pad`-Körner (`25..90 ms` Hop + Pro-Korn-RMS) und `15 ms` Übergangs-Crossfade bei Live-Änderungen; `MIDI Chord`/`Scale`-ADSR re-triggert strikt pro Slot bei geänderter Zielnote (kein All-Slots-Retrigger auf `chordChanged`, sonst stottern gerollte Akkorde).
 - **Bereits vermessene und verworfene Ideen (nicht wiederholen):**
+  - *Audio-Freeze: Overdub-Looping, Sample-Export im Preset & Retro-Sekunden-Capture (`WP-114`):* bewusst ausgeschlossen (gehört in externe Looper/Sampler bzw. braucht wenn überhaupt Beat-Sync statt starrer Sekunden).
   - *`WP-74` Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder):* obsolet seit WSOLA + Cepstrum LPC (`WP-103`/`WP-111`/`WP-112`) — die Motoren tragen heute jeweils eigenständig beide Richtungen ohne latenzkritischen Umschalter.
   - *Biquad-Allpass-Phasendispersion für WSOLA-Weichheit:* im Chor unhörbar (stattdessen `Cepstrum LPC` umgesetzt).
   - *`BACF` (Cycfi-Q 1-Bit) als Pitch-Detektor:* Oktavierung vs. Voiced-Einbruch auf 47–54 % (stattdessen `YIN Fast` & `MPM`).

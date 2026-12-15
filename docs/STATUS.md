@@ -8,6 +8,31 @@
 
 ---
 
+## WP-114 — Audio Freeze / Spielbarer Vocal-Synth & Per-Voice-ADSR (2026-12-15) ✅️
+
+Umgesetzt gemäß [`PLAN_WP114_AUDIO_FREEZE.md`](PLAN_WP114_AUDIO_FREEZE.md), [`PLAN_WP114B_FREEZE_POLISH.md`](PLAN_WP114B_FREEZE_POLISH.md), [`PLAN_WP114C_FREEZE_FIXES.md`](PLAN_WP114C_FREEZE_FIXES.md) und [`PLAN_WP114D_PIANOROLL_AND_HARMONY_ADSR.md`](PLAN_WP114D_PIANOROLL_AND_HARMONY_ADSR.md) auf `feat/wp114-audio-freeze` (`9251510..f4a7c28`; per Fast-Forward nach `main` gemergt). **11 neue Host-Parameter** (`84 → 95`, ausschließlich am Ende von `PL_ParamId` angehängt; nur diese 11 Zeilen in `tests/baseline/params_golden.txt` ergänzt, sämtliche Audio-/Latenz-Baselines bleiben 100 % unverändert), **0 ms Zusatzlatenz**, **100 % bit-identischer Bypass** bei Default-Werten, kompatibel mit allen 5 Pitch-Motoren, allen 7 Modi, Formanten, `Voice Character` und Humanizer.
+
+**Was sich beim Hören, Bedienen und Sehen ändert:**
+1. **Vorschalt-Audio-Freeze (`src/dsp/pl_freeze.{h,c}`, `src/core/pl_instance.c`, `pl_poly_engine`, `pl_poly_swap`):**
+   - Doppelt gepufferter, vorallokierter 8-Sekunden-Ringpuffer mit `O(1)`-Zeigertausch bei Aufnahme-Ende (0 Heap-Allokationen, 0 `memcpy`-Spitzen im Audio-Thread) und `0 ms` Zusatzlatenz.
+   - **Einheitliche Hold-to-Sample-Geste** über alle 4 Quellen (DAW-Parameter `Freeze`, QuickBar-/Deck-Button, `Sustain Pedal (CC64)` bei `Sustain = Freeze` sowie optionaler `Freeze MIDI CC 1..119`): Halten `≥ 180 ms` sampelt bis max. `8,0 s` (Auto-Commit), Loslassen friert ein & loopt nahtlos; kurzer Tipp `< 180 ms` löscht den Freeze (im Live-Betrieb wirkungslos); nochmaliges Halten sampelt direkt neu.
+   - **Drei nahtlose Loop-Modi** mit mitten-ausgerichteter Phasen-Korrelation, energie-exakter Crossfade-Gewichtung (`0 dB` Pegelfehler für jede Korrelation `ρ`) und 15-ms-Übergangsblende bei Live-Änderungen von `Loop Crossfade (2..50 %)` oder Modus: **`Smooth Pad`** (Default; WSOLA-artige wandernde überlappende Körner + Pro-Korn-RMS-Ausgleich, halbiert Real-Vocal-RMS-Schwankung), **`Phase Loop`** (Vorwärts-Loop für Phrasen) und **`Ping-Pong`** (phasen-ausgerichtete Vorwärts↔Rückwärts-Übergänge).
+   - **Auto Level** normiert leise wie laute Aufnahmen automatisch auf `−18 dBFS` RMS (mit `−54 dBFS`-Stille-Schutz und `−1 dBFS`-Peak-Deckel). **Live-Dry** bleibt über den Dry-Override in `PL_Mix` jederzeit frei zum Drübersingen.
+   - **`Pitch Follow` (`Frozen` / `Live Input`):** Bei `Live Input` folgt der Harmonizer weiter der live gesungenen Melodie (inkl. Stille-Fallback auf die letzte erkannte bzw. eingefrorene Tonhöhe) und kompensiert die Motorfaktoren gegen die aufgenommene Quell-`f0`.
+2. **Per-Voice-ADSR (`src/dsp/pl_voice_pool.{h,c}`, `pl_poly_engine`, `pl_poly_swap`, `pl_instance`):**
+   - `Env Attack (0..2000 ms)`, `Env Decay (0..2000 ms)`, `Env Sustain (0..100 %)` und `Env Release (20..4000 ms)` formen `MIDI Mono`, `MIDI Poly`, `MIDI Chord` und `Scale` (Default `0 / 0 / 100 % / 20 ms` = bit-identischer Bypass; `Free`/`Sidechain`/`Fixed Stack` unberührt; Voice-Stealing bleibt bei `20 ms`).
+   - In `MIDI Chord` und `Scale` löst jeder Slot mit geänderter Zielnote (Akkordwechsel, `Live Input`, `Choir Motion`) klickfrei neu aus (`15 ms` weicher Dip + neuer Attack ohne Pitch-/Glide-Reset), während gehaltene bzw. gerollt angeschlagene Töne ruhig durchlaufen.
+3. **DPF-UI & Piano-Roll-Visualisierung (`hosts/dpf/PitchLabDpfUIDeckFreeze.cpp`, `PitchLabDpfUIChrome.cpp`, `PitchLabDpfUIDeckCore.cpp`, `DpfVizStage.{hpp,cpp}`):**
+   - Kompakter `FREEZE`-Hold-Button direkt neben dem `Pitch`/`Offset`-Regler in der QuickBar, Status-Badge auf der `Input`-Signalkettenkarte, neues scrollbarfreies Deck **`Freeze & Env`** (Index `7`) mit 128-Bin-Live-Waveform samt Playhead-Cursor(n), 3-Wege-Buttonband (`Smooth Pad | Phase Loop | Ping-Pong`) und streng millisekundenproportionaler ADSR-Kurve sowie `Sustain Pedal (CC64)` + `Freeze MIDI CC` im `MIDI & Expr`-Deck.
+   - `Pitch & Piano` zeigt alle hörbaren Stimmen auch bei `Freeze + Live In` (inkl. stillem Live-Mikro) an ihrer realen Ausgabetonhöhe und zeichnet die eingefrorene Quelle als eigene gestrichelte Frost-Linie mit `FRZ <Note>`-Badge; `Spectrum & Formant` bleibt dabei aktiv.
+
+**Verifikation (2026-12-15):**
+- `make`: Release-Build (CLAP, LV2, VST3, Standalone) mit **0 Warnungen**.
+- `make test`: **113/113 PASS** (inkl. neuer Suite `freeze_test` `F1–F15`, `params_contract`, `parameters_doc_up_to_date`, `ui_param_coverage` **95/95**, `ab_null`, `offline_render`, `instance_render`).
+- `make test-dpf`: **3/3 PASS** unter ASan/UBSan (`dpf_adapter` 95 Parameter, `dpf_presets`, `dpf_viz` inkl. neuem `V9` Freeze-Piano-Roll); ASan/UBSan & TSan auf `pl_freeze_test`: **PASS** (0 Befunde); Praxis- und DAW-Hörtest durch Nutzer bestätigt.
+
+---
+
 ## WP-113 — `Voice Character` im Phase Vocoder (Spektral-Tilt & Pre-Formant-Hauch + Post-OLA-Grit/Fry) (2026-12-15) ✅️
 
 Umgesetzt gemäß [`PLAN_WP113_VOCODER_VOICE_CHARACTER.md`](PLAN_WP113_VOCODER_VOICE_CHARACTER.md) auf `feat/wp113-vocoder-voice-character` (`395382f` + UI-Freischaltung; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`84` unverändert; alle Dateien unter `tests/baseline/` 100 % unverändert), **0 ms Zusatzlatenz**, **0,00 %** CPU & bit-identischer Bypass bei `0 %` / `Humanize = 0 %` / `Formant = Off`, **+2,07 %** bei 16 Stimmen Vollausbau (`10,95 → 13,02 %`, Quantum 128); alle 4 LPC-Motoren (`pl_voice_char_process`) und `Multi-Res FFT` bleiben 100 % bit-identisch.
