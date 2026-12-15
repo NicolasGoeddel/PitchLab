@@ -134,14 +134,10 @@ struct PL_Instance {
     /* WP-81b: Live-MIDI-Akkorderkennung (nur Pitch Mode = MIDI Chord). */
     PL_ChordDetect    chordDetect;
     int               harmonyChordActive;   /* 1 = voriger Block war Chord */
-    /* WP-114d: Per-Voice-ADSR-Retrigger bei Noten-/Akkordwechsel in
+    /* WP-114d: Per-Voice-ADSR-Retrigger bei Zielnoten-Wechsel je Slot in
      * MIDI Chord und Scale. Nur Audio-Thread. */
     int               prevHarmonyNotes[PL_MAX_VOICES];
     int               prevHarmonyCount;
-    int               prevChordRootPc;
-    int               prevChordBassPc;
-    int               prevChordQuality;
-    uint16_t          prevChordMask;
     /* WP-99: 1 = voriger Block lief in Fixed Stack. Dient der sauberen
      * Uebergabe an/aus den Harmonizer-Modi (keine haengenden Stimmen,
      * keine stehengebliebenen Pan-Positionen). */
@@ -461,10 +457,6 @@ static void instance_reset_harmony_prev(PL_Instance* s)
     s->prevHarmonyCount = 0;
     for (i = 0; i < PL_MAX_VOICES; ++i)
         s->prevHarmonyNotes[i] = -1;
-    s->prevChordRootPc = -1;
-    s->prevChordBassPc = -1;
-    s->prevChordQuality = -1;
-    s->prevChordMask = 0;
 }
 
 /* WP-105: gemeinsames Rucksetzen der Humanize-UI-Atomics. */
@@ -2996,12 +2988,6 @@ int pl_instance_process(PL_Instance* s,
     }
     s->harmonyChordActive = harmonyChordMode;
     /* WP-114d: Verlassen der Harmony-Modi verwirft den Vorzustand. */
-    if (!harmonyChordMode) {
-        s->prevChordRootPc = -1;
-        s->prevChordBassPc = -1;
-        s->prevChordQuality = -1;
-        s->prevChordMask = 0;
-    }
     if (!harmonyScaleMode && !harmonyChordMode) {
         int pv;
         s->prevHarmonyCount = 0;
@@ -3419,27 +3405,18 @@ int pl_instance_process(PL_Instance* s,
                 }
                 pl_poly_swap_set_harmony_voices(s->polySwap, nApply,
                                                 uNotes, uFactors);
-                /* WP-114d: ADSR-Re-Attack bei Akkordwechsel (alle aktiven
-                 * Slots, auch gehaltener Bass) oder wenn ein bereits aktiver
-                 * Slot seine Zielnote wechselt (Live Input / Choir Motion). */
+                /* WP-114d: Reiner Pro-Stimme-ADSR-Re-Attack: nur bereits
+                 * aktive Slots, deren Zielnote sich aendert (Akkordwechsel,
+                 * Live Input / Choir Motion), triggern neu. Gehaltene oder
+                 * gerollt angeschlagene Toene laufen ruhig durch. */
                 {
                     uint16_t retriggerMask = 0u;
-                    const int chordChanged = (s->prevHarmonyCount > 0)
-                        && (chordInfo.pcMask != s->prevChordMask
-                            || chordInfo.rootPc != s->prevChordRootPc
-                            || chordInfo.bassPc != s->prevChordBassPc
-                            || (int)chordInfo.quality != s->prevChordQuality);
                     int rv;
-                    if (chordChanged) {
-                        for (rv = 0; rv < nApply; ++rv)
+                    for (rv = 0; rv < nApply; ++rv) {
+                        if (rv < s->prevHarmonyCount
+                            && s->prevHarmonyNotes[rv] >= 0
+                            && uNotes[rv] != s->prevHarmonyNotes[rv])
                             retriggerMask |= (uint16_t)(1u << rv);
-                    } else {
-                        for (rv = 0; rv < nApply; ++rv) {
-                            if (rv < s->prevHarmonyCount
-                                && s->prevHarmonyNotes[rv] >= 0
-                                && uNotes[rv] != s->prevHarmonyNotes[rv])
-                                retriggerMask |= (uint16_t)(1u << rv);
-                        }
                     }
                     if (retriggerMask != 0u)
                         pl_poly_swap_retrigger_harmony_slots(s->polySwap,
@@ -3448,10 +3425,6 @@ int pl_instance_process(PL_Instance* s,
                     for (rv = 0; rv < PL_MAX_VOICES; ++rv)
                         s->prevHarmonyNotes[rv] =
                             (rv < nApply) ? uNotes[rv] : -1;
-                    s->prevChordRootPc = chordInfo.rootPc;
-                    s->prevChordBassPc = chordInfo.bassPc;
-                    s->prevChordQuality = (int)chordInfo.quality;
-                    s->prevChordMask = chordInfo.pcMask;
                 }
                 pl_poly_swap_set_harmony_pans(s->polySwap, nApply, uPans);
                 s->harmonyHeld = 1;

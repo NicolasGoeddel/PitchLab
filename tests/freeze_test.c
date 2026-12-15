@@ -1800,7 +1800,8 @@ static void test_f13_chord_adsr(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* F14: MIDI Chord legato C -> F/C retrigger with Sustain = 0 %        */
+/* F14: MIDI Chord per-slot retrigger (changed notes re-attack,        */
+/*      unchanged held/rolled notes stay calm)                         */
 /* ------------------------------------------------------------------ */
 static void test_f14_chord_legato_retrigger(void)
 {
@@ -1811,8 +1812,10 @@ static void test_f14_chord_legato_retrigger(void)
     double phase = 0.0;
     float inbuf[256], outbuf[256];
     int bi, k, ok = 1;
-    int noteBefore = -1, noteAfter = -1;
-    double rmsBefore = 0.0, peakAfter = 0.0, rmsTail = 0.0;
+    int bassBefore = -1, bassAfter = -1;
+    int upperBefore = -1, upperAfter = -1;
+    double bassRmsBefore = 0.0, bassPeakAfter = 0.0;
+    double upperRmsBefore = 0.0, upperPeakAfter = 0.0, upperTail = 0.0;
 
     block_defaults(&b);
     b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_HARMONY_CHORD;
@@ -1827,12 +1830,9 @@ static void test_f14_chord_legato_retrigger(void)
     b.value[PL_PARAM_FREEZE_AUTO_LEVEL] = 0.0f;
     b.value[PL_PARAM_FREEZE_PITCH_FOLLOW] = 0.0f;
     b.value[PL_PARAM_FREEZE_ACTIVE] = 0.0f;
-    /* Single BASS role: C and F/C share the same held C bass note, so only
-     * the committed chord change itself can re-trigger the slot. */
     b.value[PL_PARAM_HARMONY_VOICING] = (float)PL_HVOICE_CUSTOM_CHOIR;
     for (k = 0; k < PL_HARMONY_MAX_CUSTOM_SLOTS; ++k)
         b.value[PL_PARAM_HARMONY_SLOT_1 + k] = (float)PL_HSLOT_OFF;
-    b.value[PL_PARAM_HARMONY_SLOT_1] = (float)PL_HSLOT_BASS;
 
     onC[0] = mk_midi(PL_MIDIIN_NOTE_ON, 48, 100, 0);  /* C3 */
     onC[1] = mk_midi(PL_MIDIIN_NOTE_ON, 52, 100, 0);  /* E3 */
@@ -1842,14 +1842,15 @@ static void test_f14_chord_legato_retrigger(void)
     change[2] = mk_midi(PL_MIDIIN_NOTE_ON, 53, 100, 0);/* F3 */
     change[3] = mk_midi(PL_MIDIIN_NOTE_ON, 57, 100, 0);/* A3, C3 held */
 
+    /* Part A: Unchanged held BASS slot in C -> F/C must NOT re-trigger
+     * (prevents rolled-chord stuttering). */
+    b.value[PL_PARAM_HARMONY_SLOT_1] = (float)PL_HSLOT_BASS;
     s = pl_instance_create();
     if (s == NULL || pl_instance_prepare(s, FT_SR, 256, 2, 2, &b) != 0) {
         if (s != NULL) pl_instance_destroy(&s);
-        check(0, "F14", "instance create failed");
+        check(0, "F14", "instance create failed (part A)");
         return;
     }
-
-    /* Capture 220 Hz vowel, then run with a silent live mic. */
     b.value[PL_PARAM_FREEZE_ACTIVE] = 1.0f;
     for (bi = 0; bi < 60; ++bi) {
         gen_vowel(inbuf, 256, FT_SR, 220.0, 0.4f, &phase);
@@ -1860,65 +1861,109 @@ static void test_f14_chord_legato_retrigger(void)
         memset(inbuf, 0, sizeof(inbuf));
         inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
     }
-
-    /* C chord: attack + decay to complete silence (Sustain = 0 %). */
     for (bi = 0; bi < 130; ++bi) {
         memset(inbuf, 0, sizeof(inbuf));
         inst_block(s, &b, inbuf, outbuf, 256,
                    (bi == 0) ? onC : NULL, (bi == 0) ? 3 : 0);
         if (bi >= 110)
-            rmsBefore = (rmsBefore * (bi - 110)
-                         + rms_of(outbuf, 256)) / (bi - 110 + 1);
+            bassRmsBefore = (bassRmsBefore * (bi - 110)
+                             + rms_of(outbuf, 256)) / (bi - 110 + 1);
     }
     get_ui_state(s, &ui);
     for (k = 0; k < PL_MAX_VOICES; ++k) {
         if (ui.voiceState[k] != PL_VOICE_IDLE && ui.voiceNote[k] >= 0) {
-            noteBefore = ui.voiceNote[k];
+            bassBefore = ui.voiceNote[k];
             break;
         }
     }
-    ok = ok && (noteBefore >= 0);
-    ok = ok && (rmsBefore < 1e-3);
-
-    /* Legato C -> F/C keeping C3 held. The unchanged bass slot must
-     * re-trigger because the committed chord changed. */
     for (bi = 0; bi < 60; ++bi) {
+        const double br = (memset(inbuf, 0, sizeof(inbuf)),
+                           inst_block(s, &b, inbuf, outbuf, 256,
+                                      (bi == 0) ? change : NULL,
+                                      (bi == 0) ? 4 : 0),
+                           rms_of(outbuf, 256));
+        if (br > bassPeakAfter)
+            bassPeakAfter = br;
+    }
+    get_ui_state(s, &ui);
+    for (k = 0; k < PL_MAX_VOICES; ++k) {
+        if (ui.voiceState[k] != PL_VOICE_IDLE && ui.voiceNote[k] >= 0) {
+            bassAfter = ui.voiceNote[k];
+            break;
+        }
+    }
+    ok = ok && (bassBefore >= 0 && bassAfter == bassBefore);
+    ok = ok && (bassRmsBefore < 1e-3 && bassPeakAfter < 1e-3);
+    pl_instance_destroy(&s);
+
+    /* Part B: Changed upper harmony slot (+5th: E4->F4 above A3) in C -> F/C
+     * DOES re-trigger cleanly even at Sustain = 0 %, then decays to silence. */
+    b.value[PL_PARAM_HARMONY_SLOT_1] = (float)PL_HSLOT_FOLLOW_HIGH_5TH;
+    phase = 0.0;
+    s = pl_instance_create();
+    if (s == NULL || pl_instance_prepare(s, FT_SR, 256, 2, 2, &b) != 0) {
+        if (s != NULL) pl_instance_destroy(&s);
+        check(0, "F14", "instance create failed (part B)");
+        return;
+    }
+    b.value[PL_PARAM_FREEZE_ACTIVE] = 1.0f;
+    for (bi = 0; bi < 60; ++bi) {
+        gen_vowel(inbuf, 256, FT_SR, 220.0, 0.4f, &phase);
+        inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+    }
+    b.value[PL_PARAM_FREEZE_ACTIVE] = 0.0f;
+    for (bi = 0; bi < 6; ++bi) {
+        memset(inbuf, 0, sizeof(inbuf));
+        inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+    }
+    for (bi = 0; bi < 130; ++bi) {
+        memset(inbuf, 0, sizeof(inbuf));
+        inst_block(s, &b, inbuf, outbuf, 256,
+                   (bi == 0) ? onC : NULL, (bi == 0) ? 3 : 0);
+        if (bi >= 110)
+            upperRmsBefore = (upperRmsBefore * (bi - 110)
+                              + rms_of(outbuf, 256)) / (bi - 110 + 1);
+    }
+    get_ui_state(s, &ui);
+    for (k = 0; k < PL_MAX_VOICES; ++k) {
+        if (ui.voiceState[k] != PL_VOICE_IDLE && ui.voiceNote[k] >= 0) {
+            upperBefore = ui.voiceNote[k];
+            break;
+        }
+    }
+    for (bi = 0; bi < 60; ++bi) {
+        double br;
         memset(inbuf, 0, sizeof(inbuf));
         inst_block(s, &b, inbuf, outbuf, 256,
                    (bi == 0) ? change : NULL, (bi == 0) ? 4 : 0);
-        {
-            const double br = rms_of(outbuf, 256);
-            if (br > peakAfter)
-                peakAfter = br;
-        }
+        br = rms_of(outbuf, 256);
+        if (br > upperPeakAfter)
+            upperPeakAfter = br;
     }
     get_ui_state(s, &ui);
     for (k = 0; k < PL_MAX_VOICES; ++k) {
         if (ui.voiceState[k] != PL_VOICE_IDLE && ui.voiceNote[k] >= 0) {
-            noteAfter = ui.voiceNote[k];
+            upperAfter = ui.voiceNote[k];
             break;
         }
     }
-    ok = ok && (noteAfter >= 0);
-    ok = ok && (noteAfter == noteBefore);
-
-    /* Decay back to silence (Sustain = 0 %). */
     for (bi = 0; bi < 130; ++bi) {
         memset(inbuf, 0, sizeof(inbuf));
         inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
         if (bi >= 110)
-            rmsTail = (rmsTail * (bi - 110)
-                       + rms_of(outbuf, 256)) / (bi - 110 + 1);
+            upperTail = (upperTail * (bi - 110)
+                         + rms_of(outbuf, 256)) / (bi - 110 + 1);
     }
-    ok = ok && (peakAfter > 0.05);
-    ok = ok && (rmsTail < 1e-3);
+    ok = ok && (upperBefore >= 0 && upperAfter >= 0 && upperAfter != upperBefore);
+    ok = ok && (upperRmsBefore < 1e-3 && upperPeakAfter > 0.05 && upperTail < 1e-3);
 
     {
-        char detail[220];
+        char detail[240];
         snprintf(detail, sizeof(detail),
-                 "C->F/C legato (bass note %d->%d): rmsBefore=%.5f "
-                 "peakAfter=%.3f rmsTail=%.5f",
-                 noteBefore, noteAfter, rmsBefore, peakAfter, rmsTail);
+                 "C->F/C per-slot: held bass %d->%d peak=%.5f (calm), "
+                 "moved slot %d->%d peak=%.3f tail=%.5f",
+                 bassBefore, bassAfter, bassPeakAfter,
+                 upperBefore, upperAfter, upperPeakAfter, upperTail);
         check(ok, "F14", detail);
     }
     pl_instance_destroy(&s);

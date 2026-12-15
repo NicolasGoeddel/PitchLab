@@ -524,12 +524,11 @@ RichHelpText paramHelpText(int index)
         return { "Sets the per-voice ADSR attack time for MIDI notes and harmony.",
                  "0 ms keeps the fast anti-click ramp. Longer values swell each "
                  "new MIDI Mono or MIDI Poly note, and each MIDI Chord or Scale "
-                 "harmony voice when its note or chord changes. Voices already "
-                 "sounding dip softly for 15 ms before the new attack, so "
-                 "legato chord changes and live melody steps stay click-free. "
-                 "Default 0 / 0 / 100 / 20 ms stays bit-identical to the old "
-                 "anti-click behaviour; Free, Sidechain and Fixed Stack stay "
-                 "unaffected." };
+                 "harmony voice whenever its target note changes. Voices already "
+                 "sounding dip softly for 15 ms before the new attack while "
+                 "unchanged held or rolled notes stay calm. Default "
+                 "0 / 0 / 100 / 20 ms stays bit-identical to the old anti-click "
+                 "behaviour; Free, Sidechain and Fixed Stack stay unaffected." };
     case PL_PARAM_ENV_DECAY_MS:
         return { "Sets the per-voice ADSR decay time.",
                  "After the attack the voice glides from full level down to the "

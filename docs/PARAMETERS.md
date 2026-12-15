@@ -994,16 +994,15 @@ bleibt der Signalweg 100 % bit-identisch.
   Hold-to-Sample-Logik; CC1, CC64 und CC120/123 behalten ihre Rollen.
 - `envAttackMs`, `envDecayMs`, `envSustainPct`, `envReleaseMs` bilden eine
   Per-Voice-ADSR für **MIDI-Noten** (`MIDI Mono` / `MIDI Poly`) sowie für
-  **`MIDI Chord`- und `Scale`-Stimmen**. In `MIDI Chord` löst ein
-  committeter Akkordwechsel alle aktiven Slots neu aus (auch gehaltene
-  Töne wie der Bass in `C → F/C`, damit der Akkord auch bei `Sustain = 0 %`
-  vollständig einsetzt); in `MIDI Chord` und `Scale` löst außerdem jeder
-  Slot, dessen Zielnote sich ändert (Live Input / Choir Motion), einen
-  eigenen Re-Attack aus. Ein bereits klingender Slot fährt dafür 15 ms
-  weich auf `0` und startet dann den neuen Attack (Pitch/Glide bleiben
-  unberührt); bei `Attack ≤ 0,5 ms` blendet eine 5-ms-Anticlick-Rampe
-  direkt auf `1`. Default `0 / 0 / 100 / 20 ms` ist bit-identisch zum alten
-  Anticlick-Verhalten. Gehaltene Stimmen aus `Free`, `Sidechain` und
-  `Fixed Stack` bleiben unberührt, Voice-Stealing nutzt weiterhin die
-  schnellen 20 ms. Die ADSR-Kurve im Deck ist strikt proportional in
-  Millisekunden (Attack = 0 ms springt am linken Rand senkrecht auf 100 %).
+  **`MIDI Chord`- und `Scale`-Stimmen**. In `MIDI Chord` und `Scale` löst
+  jeder bereits aktive Slot, dessen Zielnote sich ändert (Akkordwechsel,
+  Live Input / Choir Motion), einen eigenen Re-Attack aus; unveränderte bzw.
+  gerollt angeschlagene Töne laufen ruhig durch. Ein bereits klingender Slot
+  fährt dafür 15 ms weich auf `0` und startet dann den neuen Attack
+  (Pitch/Glide bleiben unberührt); bei `Attack ≤ 0,5 ms` blendet eine
+  5-ms-Anticlick-Rampe direkt auf `1`. Default `0 / 0 / 100 / 20 ms` ist
+  bit-identisch zum alten Anticlick-Verhalten. Gehaltene Stimmen aus `Free`,
+  `Sidechain` und `Fixed Stack` bleiben unberührt, Voice-Stealing nutzt
+  weiterhin die schnellen 20 ms. Die ADSR-Kurve im Deck ist strikt
+  proportional in Millisekunden (Attack = 0 ms springt am linken Rand
+  senkrecht auf 100 %).
