@@ -365,6 +365,10 @@ void pl_voice_pool_set_env_adsr(PL_VoicePool* pool, float attackMs,
                                 float decayMs, float sustainPct,
                                 float releaseMs);
 
+/* WP-114c: erlaubt die Per-Voice-ADSR zusaetzlich fuer MIDI-Chord-Slots.
+ * Default 0 (Scale/Fixed Stack/Free/Sidechain bleiben unveraendert). */
+void pl_voice_pool_set_harmony_env_enabled(PL_VoicePool* pool, int enabled);
+
 /* Paket M: Velocity-Tiefe (0..1), Aftertouch-Modus (PL_AftertouchMode),
  * Channel Pressure (0..1) und Polyphonic Aftertouch (note, 0..1). Alle
  * Setter sind allokations- und lockfrei. */

@@ -1,5 +1,5 @@
 /*
- * PitchLab - WP-114 / WP-114b Audio Freeze & Playback ADSR tests.
+ * PitchLab - WP-114 / WP-114b / WP-114c Audio Freeze & Playback ADSR tests.
  *
  * Pure C11, host-neutral. Covers:
  *   F1  Bit-identical bypass at default settings.
@@ -12,6 +12,9 @@
  *   F8  Pitch Follow = Live Input in Scale mode.
  *   F9  Per-voice ADSR timing, default bypass and held-voice isolation.
  *   F10 Waveform 128-bin preview + multi-SR / block-size RT stress.
+ *   F11 Live-In silence fallback in MIDI Chord + Wet Attack Swell.
+ *   F12 Click-free live Loop Crossfade sweep and Freeze Mode switching.
+ *   F13 MIDI Chord ADSR attack/release, Scale isolation, default bypass.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -1406,9 +1409,397 @@ static void test_f10_waveform_and_stress(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* F11: Live-In silence fallback in MIDI Chord + Wet Attack Swell      */
+/* ------------------------------------------------------------------ */
+static float mean_active_voice_note(const PL_UiState* ui, int* countOut)
+{
+    float sum = 0.0f;
+    int v, n = 0;
+    for (v = 0; v < PL_MAX_VOICES; ++v) {
+        if (ui->voiceState[v] != PL_VOICE_IDLE && ui->voiceNote[v] >= 0) {
+            sum += (float)ui->voiceNote[v];
+            n++;
+        }
+    }
+    if (countOut != NULL)
+        *countOut = n;
+    return (n > 0) ? (sum / (float)n) : 0.0f;
+}
+
+static void test_f11_live_in_silence_fallback(void)
+{
+    PL_ParamBlock b;
+    PL_Instance* s;
+    PL_UiState ui;
+    PL_MidiInEvent onC[3];
+    double phase = 0.0;
+    float inbuf[256], outbuf[256];
+    int ok = 1, bi, k;
+    int nBefore = 0, nAfter = 0;
+    float meanBefore = 0.0f, meanAfter = 0.0f;
+    double rmsChord, rmsAfter;
+
+    block_defaults(&b);
+    b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_HARMONY_CHORD;
+    b.value[PL_PARAM_HARMONY_CHORD_HOLD] = 1.0f;
+    b.value[PL_PARAM_MAX_VOICES] = 4.0f;
+    b.value[PL_PARAM_DRY_WET] = 100.0f;
+    b.value[PL_PARAM_FREEZE_MODE] = (float)PL_FREEZE_MODE_SMOOTH_PAD;
+    b.value[PL_PARAM_FREEZE_AUTO_LEVEL] = 0.0f;
+    b.value[PL_PARAM_FREEZE_PITCH_FOLLOW] = 1.0f;   /* Live Input */
+    b.value[PL_PARAM_WET_ATTACK_SWELL_MS] = 30.0f;
+    b.value[PL_PARAM_FREEZE_ACTIVE] = 0.0f;
+
+    memset(onC, 0, sizeof(onC));
+    for (k = 0; k < 3; ++k) {
+        onC[k].type = PL_MIDIIN_NOTE_ON;
+        onC[k].channel = 1;
+        onC[k].note = (k == 0) ? 60 : ((k == 1) ? 64 : 67);
+        onC[k].velocity = 100;
+    }
+
+    s = pl_instance_create();
+    if (s == NULL || pl_instance_prepare(s, FT_SR, 256, 2, 2, &b) != 0) {
+        if (s != NULL) pl_instance_destroy(&s);
+        check(0, "F11", "instance create failed");
+        return;
+    }
+
+    /* Capture 220 Hz vowel (~320 ms), commit, then run with silent live mic. */
+    b.value[PL_PARAM_FREEZE_ACTIVE] = 1.0f;
+    for (bi = 0; bi < 60; ++bi) {
+        gen_vowel(inbuf, 256, FT_SR, 220.0, 0.4f, &phase);
+        inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+    }
+    b.value[PL_PARAM_FREEZE_ACTIVE] = 0.0f;
+    for (bi = 0; bi < 6; ++bi) {
+        memset(inbuf, 0, sizeof(inbuf));
+        inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+    }
+    get_ui_state(s, &ui);
+    ok = ok && (ui.freezeState == PL_FREEZE_STATE_FROZEN);
+    ok = ok && (ui.freezeCapturedF0 > 180.0f
+                && ui.freezeCapturedF0 < 270.0f);
+
+    /* C-major chord with complete silence on input 1: Wet must stay strong. */
+    {
+        static float chordOut[64 * 256];
+        for (bi = 0; bi < 80; ++bi) {
+            memset(inbuf, 0, sizeof(inbuf));
+            inst_block(s, &b, inbuf, outbuf, 256,
+                       (bi == 0) ? onC : NULL, (bi == 0) ? 3 : 0);
+            if (bi >= 40)
+                memcpy(chordOut + (bi - 40) * 256, outbuf,
+                       (size_t)256 * sizeof(float));
+        }
+        ok = ok && all_finite(chordOut, 40 * 256);
+        rmsChord = rms_of(chordOut, 40 * 256);
+        ok = ok && (rmsChord > 0.002);
+        get_ui_state(s, &ui);
+        meanBefore = mean_active_voice_note(&ui, &nBefore);
+        ok = ok && (nBefore > 0);
+        ok = ok && (ui.chordRootPc == 0);
+    }
+
+    /* Live 330 Hz (E4) singing: chord harmonies shift up smoothly. */
+    {
+        static float followOut[64 * 256];
+        for (bi = 0; bi < 160; ++bi) {
+            gen_sine(inbuf, 256, FT_SR, 330.0, 0.4f, &phase);
+            inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+            if (bi >= 96)
+                memcpy(followOut + (bi - 96) * 256, outbuf,
+                       (size_t)256 * sizeof(float));
+        }
+        ok = ok && all_finite(followOut, 64 * 256);
+        rmsAfter = rms_of(followOut, 64 * 256);
+        ok = ok && (rmsAfter > 0.002);
+        get_ui_state(s, &ui);
+        meanAfter = mean_active_voice_note(&ui, &nAfter);
+        ok = ok && (nAfter > 0);
+        ok = ok && (meanAfter > meanBefore + 4.0f);
+    }
+
+    {
+        char detail[220];
+        snprintf(detail, sizeof(detail),
+                 "silent-chord rms=%.4f (voices=%d mean=%.1f) -> "
+                 "live-E4 rms=%.4f (voices=%d mean=%.1f)",
+                 rmsChord, nBefore, (double)meanBefore,
+                 rmsAfter, nAfter, (double)meanAfter);
+        check(ok, "F11", detail);
+    }
+    pl_instance_destroy(&s);
+}
+
+/* ------------------------------------------------------------------ */
+/* F12: click-free live Loop Crossfade sweep + Freeze Mode switch      */
+/* ------------------------------------------------------------------ */
+static void test_f12_click_free_reconfig(void)
+{
+    static float out[320 * 128];
+    PL_Freeze* f = pl_freeze_create();
+    float in[128];
+    int ok = (f != NULL);
+    int bi, k;
+    float prev = 0.0f, maxJump = 0.0f;
+    int havePrev = 0;
+    double sumSq = 0.0;
+
+    if (f == NULL) {
+        check(0, "F12", "create failed");
+        return;
+    }
+    ok = ok && (pl_freeze_prepare(f, FT_SR) == 0);
+    pl_freeze_set_mode(f, PL_FREEZE_MODE_SMOOTH_PAD);
+    pl_freeze_set_xfade_pct(f, PL_FREEZE_XFADE_PCT_DEFAULT);
+    pl_freeze_set_auto_level(f, 0);
+    freeze_capture_direct(f, FT_SR, 0.30, 128, 1, 220.0, 0.30f);
+    ok = ok && (pl_freeze_get_state(f) == PL_FREEZE_STATE_FROZEN);
+
+    memset(in, 0, sizeof(in));
+    for (bi = 0; bi < 320; ++bi) {
+        int modeSel = (bi / 80) % 4;
+        int mode = (modeSel == 0) ? PL_FREEZE_MODE_SMOOTH_PAD
+                 : ((modeSel == 1) ? PL_FREEZE_MODE_PHASE_LOOP
+                 : ((modeSel == 2) ? PL_FREEZE_MODE_PING_PONG
+                                   : PL_FREEZE_MODE_SMOOTH_PAD));
+        static const float pctz[3] = { 5.0f, 45.0f, 10.0f };
+        pl_freeze_set_mode(f, mode);
+        pl_freeze_set_xfade_pct(f, pctz[bi % 3]);
+        (void)pl_freeze_process(f, in, out + bi * 128, 128);
+        for (k = 0; k < 128; ++k) {
+            const float y = out[bi * 128 + k];
+            if (!isfinite(y))
+                ok = 0;
+            if (havePrev) {
+                const float jump = fabsf(y - prev);
+                if (jump > maxJump)
+                    maxJump = jump;
+            }
+            prev = y;
+            havePrev = 1;
+            sumSq += (double)y * (double)y;
+        }
+    }
+    {
+        const double rms = sqrt(sumSq / (double)(320 * 128));
+        ok = ok && (rms > 0.01);
+        ok = ok && (maxJump < 0.15f);
+        {
+            char detail[160];
+            snprintf(detail, sizeof(detail),
+                     "xfade 5/45/10%% every block, modes %s, maxJump=%.4f, "
+                     "rms=%.4f", "Pad/Phase/PingPong/Pad", (double)maxJump,
+                     rms);
+            check(ok, "F12", detail);
+        }
+    }
+    pl_freeze_destroy(&f);
+}
+
+/* ------------------------------------------------------------------ */
+/* F13: MIDI Chord ADSR attack/release, Scale isolation, default bypass*/
+/* ------------------------------------------------------------------ */
+static void test_f13_chord_adsr(void)
+{
+    int ok = 1;
+
+    /* Direct voice-pool path used by MIDI Chord slots. */
+    {
+        PL_VoicePool* p = pl_voice_pool_create();
+        PL_Voice* vo;
+        int v;
+        ok = ok && (p != NULL);
+        if (p != NULL) {
+            pl_voice_pool_prepare(p, FT_SR, 1);
+            pl_voice_pool_set_max_voices(p, 4);
+            pl_voice_pool_set_env_adsr(p, 300.0f, 0.0f, 100.0f, 400.0f);
+            pl_voice_pool_set_harmony_env_enabled(p, 1);
+            v = pl_voice_pool_activate_slot(p, 0, 60, 127, 1.0f);
+            ok = ok && (v == 0);
+            vo = (v >= 0) ? pl_voice_pool_get_voice(p, v) : NULL;
+            ok = ok && (vo != NULL);
+            if (vo != NULL) {
+                ok = ok && (vo->state == PL_VOICE_ACTIVE);
+                ok = ok && (vo->envStage == PL_ENV_ATTACK);
+                ok = ok && (vo->isHeldVoice == 0);
+                ok = ok && (vo->gain == 0.0f);
+
+                tick_pool(p, (int)(0.030 * FT_SR));
+                ok = ok && (vo->envStage == PL_ENV_ATTACK);
+                ok = ok && (vo->gain > 0.0f && vo->gain < 0.25f);
+
+                tick_pool(p, (int)(0.370 * FT_SR));
+                ok = ok && (vo->gain > 0.85f);
+
+                /* Legato chord change: no gain/ADSR reset. */
+                {
+                    const float gBefore = vo->gain;
+                    const int stBefore = vo->envStage;
+                    (void)pl_voice_pool_activate_slot(p, 0, 64, 127,
+                                                      1.122f);
+                    ok = ok && (vo->gain == gBefore);
+                    ok = ok && (vo->envStage == stBefore);
+                    ok = ok && (vo->isHeldVoice == 0);
+                }
+
+                pl_voice_pool_release_slot(p, 0);
+                ok = ok && (vo->state == PL_VOICE_RELEASING);
+                ok = ok && (vo->envStage == PL_ENV_RELEASE);
+
+                tick_pool(p, (int)(0.150 * FT_SR));
+                ok = ok && (vo->state == PL_VOICE_RELEASING);
+                ok = ok && (vo->gain > 0.05f);
+
+                tick_pool(p, (int)(0.400 * FT_SR));
+                ok = ok && (vo->state == PL_VOICE_IDLE);
+                ok = ok && (vo->gain == 0.0f);
+            }
+            pl_voice_pool_destroy(&p);
+        }
+    }
+
+    /* Scale / other modes (flag 0) remain on the legacy held-voice path. */
+    {
+        PL_VoicePool* p = pl_voice_pool_create();
+        PL_Voice* vo;
+        int v;
+        ok = ok && (p != NULL);
+        if (p != NULL) {
+            pl_voice_pool_prepare(p, FT_SR, 1);
+            pl_voice_pool_set_env_adsr(p, 300.0f, 0.0f, 100.0f, 400.0f);
+            pl_voice_pool_set_harmony_env_enabled(p, 0);
+            v = pl_voice_pool_activate_slot(p, 0, 60, 127, 1.0f);
+            ok = ok && (v == 0);
+            vo = (v >= 0) ? pl_voice_pool_get_voice(p, v) : NULL;
+            ok = ok && (vo != NULL);
+            if (vo != NULL) {
+                ok = ok && (vo->isHeldVoice == 1);
+                ok = ok && (vo->envStage == PL_ENV_LEGACY);
+                tick_pool(p, (int)(0.030 * FT_SR));
+                ok = ok && (vo->gain > 0.25f);
+                tick_pool(p, (int)(0.120 * FT_SR));
+                ok = ok && (vo->gain == 1.0f);
+                pl_voice_pool_release_slot(p, 0);
+                ok = ok && (vo->envStage == PL_ENV_LEGACY);
+                tick_pool(p, (int)(0.050 * FT_SR));
+                ok = ok && (vo->state == PL_VOICE_IDLE);
+            }
+            pl_voice_pool_destroy(&p);
+        }
+    }
+
+    /* Default 0/0/100/20 ms stays bit-identical even with the flag set. */
+    {
+        PL_VoicePool* p0 = pl_voice_pool_create();
+        PL_VoicePool* p1 = pl_voice_pool_create();
+        PL_Voice* v0;
+        PL_Voice* v1;
+        ok = ok && (p0 != NULL && p1 != NULL);
+        if (p0 != NULL && p1 != NULL) {
+            pl_voice_pool_prepare(p0, FT_SR, 1);
+            pl_voice_pool_prepare(p1, FT_SR, 1);
+            pl_voice_pool_set_harmony_env_enabled(p0, 0);
+            pl_voice_pool_set_harmony_env_enabled(p1, 1);
+            (void)pl_voice_pool_activate_slot(p0, 0, 60, 127, 1.0f);
+            (void)pl_voice_pool_activate_slot(p1, 0, 60, 127, 1.0f);
+            v0 = pl_voice_pool_get_voice(p0, 0);
+            v1 = pl_voice_pool_get_voice(p1, 0);
+            ok = ok && (v0 != NULL && v1 != NULL);
+            if (v0 != NULL && v1 != NULL) {
+                ok = ok && (v0->envStage == PL_ENV_LEGACY);
+                ok = ok && (v1->envStage == PL_ENV_LEGACY);
+                ok = ok && (v0->isHeldVoice == v1->isHeldVoice);
+                tick_pool(p0, (int)(0.050 * FT_SR));
+                tick_pool(p1, (int)(0.050 * FT_SR));
+                ok = ok && (v0->state == v1->state);
+                ok = ok && (v0->gain == v1->gain);
+                pl_voice_pool_release_slot(p0, 0);
+                pl_voice_pool_release_slot(p1, 0);
+                tick_pool(p0, (int)(0.030 * FT_SR));
+                tick_pool(p1, (int)(0.030 * FT_SR));
+                ok = ok && (v0->state == v1->state);
+                ok = ok && (v0->gain == v1->gain);
+            }
+        }
+        if (p0 != NULL) pl_voice_pool_destroy(&p0);
+        if (p1 != NULL) pl_voice_pool_destroy(&p1);
+    }
+
+    /* Instance wiring: MIDI Chord with Chord Hold = Off releases over the
+     * ADSR release time instead of returning to idle after 20 ms. */
+    {
+        PL_ParamBlock b;
+        PL_Instance* s;
+        PL_UiState ui;
+        PL_MidiInEvent onC[3], offC[3];
+        double phase = 0.0;
+        float inbuf[256], outbuf[256];
+        int bi, k;
+        block_defaults(&b);
+        b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_HARMONY_CHORD;
+        b.value[PL_PARAM_HARMONY_CHORD_HOLD] = 0.0f;   /* Chord Hold = Off */
+        b.value[PL_PARAM_MAX_VOICES] = 4.0f;
+        b.value[PL_PARAM_DRY_WET] = 100.0f;
+        b.value[PL_PARAM_ENV_ATTACK_MS] = 300.0f;
+        b.value[PL_PARAM_ENV_DECAY_MS] = 0.0f;
+        b.value[PL_PARAM_ENV_SUSTAIN_PCT] = 100.0f;
+        b.value[PL_PARAM_ENV_RELEASE_MS] = 400.0f;
+
+        memset(onC, 0, sizeof(onC));
+        memset(offC, 0, sizeof(offC));
+        for (k = 0; k < 3; ++k) {
+            onC[k].type = PL_MIDIIN_NOTE_ON;
+            onC[k].channel = 1;
+            onC[k].note = (k == 0) ? 60 : ((k == 1) ? 64 : 67);
+            onC[k].velocity = 100;
+            offC[k].type = PL_MIDIIN_NOTE_OFF;
+            offC[k].channel = 1;
+            offC[k].note = onC[k].note;
+        }
+
+        s = pl_instance_create();
+        ok = ok && (s != NULL);
+        if (s != NULL) {
+            ok = ok && (pl_instance_prepare(s, FT_SR, 256, 2, 2, &b) == 0);
+            for (bi = 0; bi < 20; ++bi) {
+                gen_sine(inbuf, 256, FT_SR, 220.0, 0.4f, &phase);
+                inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+            }
+            for (bi = 0; bi < 90; ++bi) {
+                gen_sine(inbuf, 256, FT_SR, 220.0, 0.4f, &phase);
+                inst_block(s, &b, inbuf, outbuf, 256,
+                           (bi == 0) ? onC : NULL, (bi == 0) ? 3 : 0);
+            }
+            get_ui_state(s, &ui);
+            ok = ok && (ui.activeVoices > 0);
+            for (bi = 0; bi < 30; ++bi) {
+                gen_sine(inbuf, 256, FT_SR, 220.0, 0.4f, &phase);
+                inst_block(s, &b, inbuf, outbuf, 256,
+                           (bi == 0) ? offC : NULL, (bi == 0) ? 3 : 0);
+            }
+            get_ui_state(s, &ui);
+            ok = ok && (ui.activeVoices > 0);
+            for (bi = 0; bi < 90; ++bi) {
+                gen_sine(inbuf, 256, FT_SR, 220.0, 0.4f, &phase);
+                inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+            }
+            get_ui_state(s, &ui);
+            ok = ok && (ui.activeVoices == 0);
+            pl_instance_destroy(&s);
+        }
+    }
+
+    check(ok, "F13",
+          "MIDI Chord A~300ms/D~400ms, legato hold, Scale legacy, "
+          "default 0/0/100/20 bit-identical");
+}
+
+/* ------------------------------------------------------------------ */
 int main(void)
 {
-    printf("freeze_test: Start (WP-114b)\n");
+    printf("freeze_test: Start (WP-114c)\n");
     test_f1_bypass();
     test_f2_smooth_pad();
     test_f3_phase_loop();
@@ -1419,6 +1810,9 @@ int main(void)
     test_f8_pitch_follow();
     test_f9_adsr();
     test_f10_waveform_and_stress();
+    test_f11_live_in_silence_fallback();
+    test_f12_click_free_reconfig();
+    test_f13_chord_adsr();
 
     if (g_failures == 0) {
         printf("freeze_test: PASS\n");

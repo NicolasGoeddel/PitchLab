@@ -90,6 +90,12 @@ PitchLabDpfUI::~PitchLabDpfUI()
         frameTimerRegistered_ = false;
     }
 
+    if (plugin != nullptr && freezeHoldActive_)
+    {
+        plugin->uiSetFreezeHold(false);
+        freezeHoldActive_ = false;
+    }
+
     if (plugin != nullptr)
         plugin->telemetry().setUiVisible(false);
 
@@ -370,6 +376,10 @@ void PitchLabDpfUI::buildUi()
 {
     ImGuiIO& io = ImGui::GetIO();
 
+    /* WP-114c: accumulate the Freeze hold state across QuickBar and deck so
+     * an open Freeze & Env deck can never cancel a QuickBar hold. */
+    freezeHoldFrame_ = false;
+
     /* Paket I.4b: end the double-click reset suppression as soon as the mouse
      * button is released. */
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
@@ -481,6 +491,12 @@ void PitchLabDpfUI::buildUi()
     drawDeck(ImVec2(pad, y), ImVec2(w, deckCollapsed_
                                         ? std::max(kDeckCollapsedH, bottom - y)
                                         : std::max(100.0f, bottom - y)));
+
+    if (plugin != nullptr && freezeHoldFrame_ != freezeHoldActive_)
+    {
+        plugin->uiSetFreezeHold(freezeHoldFrame_);
+        freezeHoldActive_ = freezeHoldFrame_;
+    }
 
     drawHelpModal();
     drawMatrixModal();

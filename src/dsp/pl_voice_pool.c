@@ -122,6 +122,7 @@ struct PL_VoicePool {
     PL_ATOMIC_FLOAT envSustainPct;
     PL_ATOMIC_FLOAT envReleaseMs;
     PL_ATOMIC_INT   envGen;
+    PL_ATOMIC_INT   harmonyEnvEnabled;
     unsigned        envSeenGen;
     int             envIsDefault;
     float           envCachedA, envCachedD, envCachedS, envCachedR;
@@ -572,6 +573,7 @@ PL_VoicePool* pl_voice_pool_create(void)
     PL_ATOMIC_STORE_RLX(&pool->envSustainPct, 100.0f);
     PL_ATOMIC_STORE_RLX(&pool->envReleaseMs, 20.0f);
     PL_ATOMIC_STORE_RLX(&pool->envGen, 1);
+    PL_ATOMIC_STORE_RLX(&pool->harmonyEnvEnabled, 0);
     pool->envSeenGen = 0u;
     pool->envIsDefault = 1;
     pool->envCachedA = 0.0f;
@@ -1201,6 +1203,13 @@ void pl_voice_pool_set_env_adsr(PL_VoicePool* pool, float attackMs,
     PL_ATOMIC_STORE_RLX(&pool->envReleaseMs, releaseMs);
     if (changed)
         PL_ATOMIC_ADD_RLX(&pool->envGen, 1);
+}
+
+void pl_voice_pool_set_harmony_env_enabled(PL_VoicePool* pool, int enabled)
+{
+    if (pool == NULL)
+        return;
+    PL_ATOMIC_STORE_RLX(&pool->harmonyEnvEnabled, enabled ? 1 : 0);
 }
 
 void pl_voice_pool_set_velocity_depth(PL_VoicePool* pool, float depth01)
@@ -2950,7 +2959,7 @@ int pl_voice_pool_activate_slot(PL_VoicePool* pool, int voice, int note,
                                 int velocity, float factor)
 {
     PL_Voice* vo;
-    int maxV, vel, reuse;
+    int maxV, vel, reuse, useAdsr;
 
     if (pool == NULL || voice < 0 || voice >= PL_MAX_VOICES
         || note < 0 || note > 127)
@@ -2963,6 +2972,8 @@ int pl_voice_pool_activate_slot(PL_VoicePool* pool, int voice, int note,
     vel = (velocity < 1) ? 1 : (velocity > 127 ? 127 : velocity);
 
     vo = &pool->voices[voice];
+    useAdsr = (PL_ATOMIC_LOAD_RLX(&pool->harmonyEnvEnabled) != 0
+               && !pool_env_is_default(pool)) ? 1 : 0;
 
     /* WP-81a Smooth-Fix: eine bereits klingende (oder vorbereitende) Rolle
      * auch bei GEAENDERTER Zielnote in-place nachziehen. Kein gain-Reset, kein
@@ -2980,14 +2991,22 @@ int pl_voice_pool_activate_slot(PL_VoicePool* pool, int voice, int note,
         vo->glideCurMidi    = -1.0f;
         vo->velocity        = vel;
         vo->pendingVelocity = vel;
-        vo->isHeldVoice     = 1;
-        vo->envStage        = PL_ENV_LEGACY;
+        /* WP-114c: Legato-Akkordwechsel lassen Gain und ADSR-Stadium stehen.
+         * Beim Wechsel von Legacy auf ADSR bleibt die laufende Stimme auf
+         * Sustain-Niveau statt auf 0 zurueckzufallen. */
+        vo->isHeldVoice     = useAdsr ? 0 : 1;
+        if (useAdsr) {
+            if (vo->envStage == PL_ENV_LEGACY)
+                vo->envStage = PL_ENV_SUSTAIN;
+        } else {
+            vo->envStage = PL_ENV_LEGACY;
+        }
         return voice;
     }
     if (vo->state == PL_VOICE_STEALING && vo->pendingNote == note) {
         vo->pendingFactor = factor;
         vo->pendingVelocity = vel;
-        vo->pendingIsHeldVoice = 1;
+        vo->pendingIsHeldVoice = useAdsr ? 0 : 1;
         return voice;
     }
 
@@ -3000,9 +3019,9 @@ int pl_voice_pool_activate_slot(PL_VoicePool* pool, int voice, int note,
     vo->velocity        = vel;
     vo->pendingVelocity = vel;
     vo->polyAftertouch  = 0.0f;
-    vo->isHeldVoice     = 1;
-    vo->pendingIsHeldVoice = 1;
-    vo->envStage        = PL_ENV_LEGACY;
+    vo->isHeldVoice     = useAdsr ? 0 : 1;
+    vo->pendingIsHeldVoice = useAdsr ? 0 : 1;
+    vo->envStage        = useAdsr ? PL_ENV_ATTACK : PL_ENV_LEGACY;
     vo->envRelStart     = 0.0f;
     vo->envRelStep      = 0.0f;
 

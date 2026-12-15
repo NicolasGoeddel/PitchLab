@@ -99,6 +99,10 @@ void pl_poly_swap_set_poly_aftertouch(PL_PolySwap* s, int note, float val01);
 void pl_poly_swap_set_env_adsr(PL_PolySwap* s, float attackMs, float decayMs,
                                float sustainPct, float releaseMs);
 
+/* WP-114c: per-voice ADSR for MIDI Chord slots (0 elsewhere). Lock-free
+ * atomic mirror, inherited by rebuilds, no rebuild triggered. */
+void pl_poly_swap_set_harmony_env_enabled(PL_PolySwap* s, int enabled);
+
 /* WP-114: live microphone stream for the Dry delay ring of the next
  * pl_poly_swap_process() call (frozen stream stays on the wet path). */
 void pl_poly_swap_set_dry_override(PL_PolySwap* s, const float* dryMono,

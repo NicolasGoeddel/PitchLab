@@ -178,6 +178,8 @@ private:
     bool deckCollapsed_ = false; /* Deck reduced to its 42 px tab strip */
     /* WP-114: Quick-Bar hold-to-record button state (Phrase Hold Rec). */
     bool freezeHoldActive_ = false;
+    /* WP-114c: per-frame OR of QuickBar and Freeze-deck hold buttons. */
+    bool freezeHoldFrame_ = false;
     /* Paket I.4: DAW-grade slider ergonomics. */
     int  focusedSliderParam_ = -1;
     int  editBoxParam_ = -1;

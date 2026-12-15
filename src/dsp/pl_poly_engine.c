@@ -301,6 +301,7 @@ struct PL_PolyEngine {
     PL_ATOMIC_FLOAT envDecayMs;
     PL_ATOMIC_FLOAT envSustainPct;
     PL_ATOMIC_FLOAT envReleaseMs;
+    PL_ATOMIC_INT   harmonyEnvEnabled;
     const float*    dryOverride;
     int             dryOverrideLen;
     /* WP-46 Schritt 2: Gate-Wunsch von aussen (0 neutral, 1 offen, 2 zu).
@@ -1117,6 +1118,7 @@ PL_PolyEngine* pl_poly_engine_create(void)
     PL_ATOMIC_STORE_RLX(&eng->envDecayMs, 0.0f);
     PL_ATOMIC_STORE_RLX(&eng->envSustainPct, 100.0f);
     PL_ATOMIC_STORE_RLX(&eng->envReleaseMs, 20.0f);
+    PL_ATOMIC_STORE_RLX(&eng->harmonyEnvEnabled, 0);
     eng->dryOverride = NULL;
     eng->dryOverrideLen = 0;
     eng->tbDryRmsSq = 0.0f;
@@ -1305,6 +1307,8 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
         PL_ATOMIC_LOAD_RLX(&eng->envDecayMs),
         PL_ATOMIC_LOAD_RLX(&eng->envSustainPct),
         PL_ATOMIC_LOAD_RLX(&eng->envReleaseMs));
+    pl_voice_pool_set_harmony_env_enabled(eng->pool,
+        PL_ATOMIC_LOAD_RLX(&eng->harmonyEnvEnabled));
     eng->dryOverride = NULL;
     eng->dryOverrideLen = 0;
     /* WP-82: Delay-Lines vorallokieren (Allokation nur hier). */
@@ -1883,6 +1887,15 @@ void pl_poly_engine_set_env_adsr(PL_PolyEngine* eng, float attackMs,
     if (eng->pool != NULL)
         pl_voice_pool_set_env_adsr(eng->pool, attackMs, decayMs,
                                    sustainPct, releaseMs);
+}
+
+void pl_poly_engine_set_harmony_env_enabled(PL_PolyEngine* eng, int enabled)
+{
+    if (eng == NULL)
+        return;
+    PL_ATOMIC_STORE_RLX(&eng->harmonyEnvEnabled, enabled ? 1 : 0);
+    if (eng->pool != NULL)
+        pl_voice_pool_set_harmony_env_enabled(eng->pool, enabled ? 1 : 0);
 }
 
 void pl_poly_engine_set_dry_override(PL_PolyEngine* eng,

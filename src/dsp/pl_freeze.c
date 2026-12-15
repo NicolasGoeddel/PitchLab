@@ -94,6 +94,13 @@ struct PL_Freeze {
     float  ppHiCorr;
     float  ppLoCorr;
 
+    /* WP-114c: zero-allocation 15-ms transition crossfade when Loop
+     * Crossfade or Freeze Mode changes while frozen (reads playBuf). */
+    int    reFadeTotal;
+    int    reFadePos;
+    int    reOldPos;
+    int    reOldDir;
+
     /* Hold-to-sample bookkeeping. */
     long long recStartAbs;
     int       recLen;
@@ -440,6 +447,56 @@ static void freeze_build_waveform(PL_Freeze* f)
 /*                    Playback geometry setup                         */
 /* ------------------------------------------------------------------ */
 
+/* WP-114c: exact playback cursor of the active mode, used as the outgoing
+ * stream of the transition crossfade. `safeOut` is 1 only outside the
+ * crossfade seam of the current geometry, so an in-place update is click-free. */
+static void freeze_capture_cursor(const PL_Freeze* f, int mode,
+                                  int* posOut, int* dirOut,
+                                  int* stateOut, int* safeOut)
+{
+    int pos = 0, dir = 1, state = -1, safe = 0;
+
+    if (mode == PL_FREEZE_MODE_PHASE_LOOP) {
+        pos = f->playPhase;
+        dir = 1;
+        state = 0;
+        safe = (f->effPeriod > 0
+                && pos >= 0 && pos < f->effPeriod - f->xfLen) ? 1 : 0;
+    } else if (mode == PL_FREEZE_MODE_PING_PONG) {
+        if (f->ppState == 0) {
+            pos = f->ppPos;
+            dir = 1;
+            state = 0;
+            safe = (pos >= 0 && pos < f->ppHiFwdStart) ? 1 : 0;
+        } else if (f->ppState == 1) {
+            pos = f->ppHiFwdStart + f->ppStep;
+            dir = 1;
+            state = 1;
+            safe = 0;
+        } else if (f->ppState == 2) {
+            pos = f->ppPos;
+            dir = -1;
+            state = 2;
+            safe = (pos > f->ppLoRevStart && pos < f->ppHiFwdStart) ? 1 : 0;
+        } else {
+            pos = f->ppLoRevStart - f->ppStep;
+            dir = -1;
+            state = 3;
+            safe = 0;
+        }
+    } else {
+        const int inG = (f->padHop > 0 && f->padAge[0] < f->padHop) ? 0 : 1;
+        pos = f->padStart[inG] + f->padAge[inG];
+        dir = 1;
+        state = 0;
+        safe = 1;
+    }
+    if (posOut != NULL) *posOut = pos;
+    if (dirOut != NULL) *dirOut = dir;
+    if (stateOut != NULL) *stateOut = state;
+    if (safeOut != NULL) *safeOut = safe;
+}
+
 static void freeze_setup_smooth_pad(PL_Freeze* f)
 {
     const int len = f->loopLen;
@@ -498,7 +555,7 @@ static void freeze_setup_smooth_pad(PL_Freeze* f)
     f->playPos2 = 0.0f;
 }
 
-static void freeze_setup_phase_loop(PL_Freeze* f)
+static void freeze_setup_phase_loop(PL_Freeze* f, int preservePos)
 {
     const int len = f->loopLen;
     int xf = (int)llround((double)(f->xfadePct * 0.01f) * (double)len);
@@ -576,12 +633,20 @@ static void freeze_setup_phase_loop(PL_Freeze* f)
         f->effPeriod = eff;
     }
     f->loopCorr = bestC;
-    f->playPhase = 0;
-    f->playPos01 = 0.0f;
+    if (preservePos >= 0 && f->effPeriod > 0
+        && preservePos < f->effPeriod - f->xfLen) {
+        f->playPhase = preservePos;
+        f->playPos01 = freeze_clampf(
+            (float)preservePos / (float)f->effPeriod, 0.0f, 1.0f);
+    } else {
+        f->playPhase = 0;
+        f->playPos01 = 0.0f;
+    }
     f->playPos2 = -1.0f;
 }
 
-static void freeze_setup_pingpong(PL_Freeze* f)
+static void freeze_setup_pingpong(PL_Freeze* f, int preserveState,
+                                  int preservePos)
 {
     const int len = f->loopLen;
     int xf = (int)llround((double)(f->xfadePct * 0.01f) * (double)len);
@@ -670,20 +735,63 @@ static void freeze_setup_pingpong(PL_Freeze* f)
     f->ppState = 0;
     f->ppPos = bestLoFwd;
     f->ppStep = 0;
+    if (preserveState == 0 && preservePos >= 0
+        && preservePos < f->ppHiFwdStart) {
+        f->ppState = 0;
+        f->ppPos = preservePos;
+    } else if (preserveState == 2 && preservePos > f->ppLoRevStart
+               && preservePos < len
+               && preservePos <= f->ppHiRevStart - f->ppXfLen) {
+        f->ppState = 2;
+        f->ppPos = preservePos;
+    }
     f->playPos01 = (len > 0)
-        ? freeze_clampf((float)bestLoFwd / (float)len, 0.0f, 1.0f)
+        ? freeze_clampf((float)f->ppPos / (float)len, 0.0f, 1.0f)
         : 0.0f;
     f->playPos2 = -1.0f;
 }
 
-static void freeze_setup_playback(PL_Freeze* f)
+static void freeze_setup_playback(PL_Freeze* f, int preserveMode,
+                                  int preservePos, int preserveState,
+                                  int preserveSafe)
 {
+    const int preserve = (preserveMode == f->mode && preserveSafe) ? 1 : 0;
     if (f->mode == PL_FREEZE_MODE_PHASE_LOOP)
-        freeze_setup_phase_loop(f);
+        freeze_setup_phase_loop(f, preserve ? preservePos : -1);
     else if (f->mode == PL_FREEZE_MODE_PING_PONG)
-        freeze_setup_pingpong(f);
+        freeze_setup_pingpong(f, preserve ? preserveState : -1,
+                              preserve ? preservePos : -1);
     else
         freeze_setup_smooth_pad(f);
+}
+
+/* WP-114c: start a click-free live reconfiguration. The outgoing stream keeps
+ * running from the captured cursor while the new geometry fades in over 15 ms.
+ * If already mid-fade the ongoing outgoing cursor is not reset. */
+static void freeze_begin_smooth_reconfig(PL_Freeze* f, int oldMode)
+{
+    int curPos = 0, curDir = 1, curState = -1, oldSafe = 0;
+
+    if (f == NULL || !f->prepared || f->state != PL_FREEZE_STATE_FROZEN
+        || f->loopLen <= 0)
+        return;
+    freeze_capture_cursor(f, oldMode, &curPos, &curDir, &curState, &oldSafe);
+    curPos = freeze_clampi(curPos, 0, f->loopLen - 1);
+    if (f->reFadeTotal == 0) {
+        int fade = (int)llround(0.015 * f->sampleRate);
+        int maxFade = f->loopLen / 2;
+        if (maxFade < 1)
+            maxFade = 1;
+        if (fade < 64)
+            fade = 64;
+        if (fade > maxFade)
+            fade = maxFade;
+        f->reOldPos = curPos;
+        f->reOldDir = (curDir < 0) ? -1 : 1;
+        f->reFadeTotal = fade;
+        f->reFadePos = 0;
+    }
+    freeze_setup_playback(f, oldMode, curPos, curState, oldSafe);
 }
 
 /* ------------------------------------------------------------------ */
@@ -964,7 +1072,11 @@ static void freeze_commit_loop(PL_Freeze* f, long long startAbs, int len)
     f->mixEnv = 0.0f;
     f->recLen = 0;
     f->wasFrozenBeforeRec = 0;
-    freeze_setup_playback(f);
+    f->reFadeTotal = 0;
+    f->reFadePos = 0;
+    f->reOldPos = 0;
+    f->reOldDir = 1;
+    freeze_setup_playback(f, -1, -1, -1, 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1028,6 +1140,10 @@ void pl_freeze_reset(PL_Freeze* f)
     f->recLen = 0;
     f->recWaveLastBin = -1;
     f->mixEnv = 0.0f;
+    f->reFadeTotal = 0;
+    f->reFadePos = 0;
+    f->reOldPos = 0;
+    f->reOldDir = 1;
     f->loopRms = 0.0f;
     f->loopPeak = 0.0f;
     f->computedNormGain = 1.0f;
@@ -1109,14 +1225,16 @@ int pl_freeze_prepare(PL_Freeze* f, double sampleRate)
 
 void pl_freeze_set_mode(PL_Freeze* f, int mode)
 {
+    int oldMode;
     if (f == NULL)
         return;
     mode = freeze_clampi(mode, 0, PL_FREEZE_MODE_COUNT - 1);
+    oldMode = f->mode;
     if (mode == f->mode)
         return;
     f->mode = mode;
     if (f->prepared && f->state == PL_FREEZE_STATE_FROZEN && f->loopLen > 0)
-        freeze_setup_playback(f);
+        freeze_begin_smooth_reconfig(f, oldMode);
 }
 
 void pl_freeze_set_xfade_pct(PL_Freeze* f, float pct)
@@ -1131,7 +1249,7 @@ void pl_freeze_set_xfade_pct(PL_Freeze* f, float pct)
         return;
     f->xfadePct = pct;
     if (f->prepared && f->state == PL_FREEZE_STATE_FROZEN && f->loopLen > 0)
-        freeze_setup_playback(f);
+        freeze_begin_smooth_reconfig(f, f->mode);
 }
 
 void pl_freeze_set_auto_level(PL_Freeze* f, int enabled)
@@ -1191,6 +1309,10 @@ void pl_freeze_unfreeze(PL_Freeze* f)
     f->wasFrozenBeforeRec = 0;
     f->playPos01 = 0.0f;
     f->playPos2 = -1.0f;
+    f->reFadeTotal = 0;
+    f->reFadePos = 0;
+    f->reOldPos = 0;
+    f->reOldDir = 1;
     freeze_clear_wave(f);
     /* mixEnv fades to 0 over PL_FREEZE_ENGAGE_XFADE_MS in process(); after
      * that the loop metadata is cleared and UI getters report neutral values
@@ -1304,6 +1426,29 @@ int pl_freeze_process(PL_Freeze* f, const float* liveIn, float* wetOut,
         else
             frozen = freeze_play_smooth_pad(f);
         frozen = freeze_out_sanitize(frozen);
+
+        /* WP-114c: 15-ms transition crossfade after a live Loop Crossfade or
+         * Freeze Mode change. The outgoing stream reads from playBuf. */
+        if (f->reFadeTotal > 0 && f->loopLen > 0) {
+            const int oldIdx = freeze_clampi(f->reOldPos, 0,
+                                             f->loopLen - 1);
+            const float oldS = freeze_loop_at(f, oldIdx);
+            const float u = freeze_clampf(
+                (float)f->reFadePos / (float)f->reFadeTotal, 0.0f, 1.0f);
+            float wOut, wIn;
+            freeze_energy_xfade(u, 0.5f, &wOut, &wIn);
+            frozen = oldS * wOut + frozen * wIn;
+            f->reOldPos += f->reOldDir;
+            if (f->reOldPos >= f->loopLen)
+                f->reOldPos = 0;
+            else if (f->reOldPos < 0)
+                f->reOldPos = f->loopLen - 1;
+            f->reFadePos++;
+            if (f->reFadePos >= f->reFadeTotal) {
+                f->reFadeTotal = 0;
+                f->reFadePos = 0;
+            }
+        }
 
         /* Smooth 20-ms slew of the auto-level gain. */
         {

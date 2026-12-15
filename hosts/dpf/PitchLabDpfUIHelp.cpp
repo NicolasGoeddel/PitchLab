@@ -521,16 +521,18 @@ RichHelpText paramHelpText(int index)
                  "short tap clears). CC1 (mod wheel), CC64 (sustain) and "
                  "CC120/123 (panic) keep their dedicated roles." };
     case PL_PARAM_ENV_ATTACK_MS:
-        return { "Sets the per-voice ADSR attack time for MIDI notes.",
+        return { "Sets the per-voice ADSR attack time for MIDI notes and chords.",
                  "0 ms keeps the fast anti-click ramp. Longer values swell each "
-                 "new MIDI note smoothly from silence. Only MIDI Mono and MIDI "
-                 "Poly notes are shaped; Free, Scale, MIDI Chord and Fixed "
-                 "Stack held voices stay unaffected." };
+                 "new MIDI Mono or MIDI Poly note, and each MIDI Chord "
+                 "activation from silence or release (with Chord Hold = Off), "
+                 "smoothly. Already-active legato chord changes keep sounding "
+                 "and only update their pitch. Free, Scale and Fixed Stack held "
+                 "voices stay unaffected." };
     case PL_PARAM_ENV_DECAY_MS:
         return { "Sets the per-voice ADSR decay time.",
                  "After the attack the voice glides from full level down to the "
                  "Sustain level over this time. 0 ms disables decay; it shapes "
-                 "MIDI notes only." };
+                 "MIDI Mono/Poly notes and MIDI Chord activations only." };
     case PL_PARAM_ENV_SUSTAIN_PCT:
         return { "Sets the held level of the per-voice ADSR.",
                  "100 % keeps the note at full level. Lower values let the "
@@ -541,8 +543,9 @@ RichHelpText paramHelpText(int index)
         return { "Sets the per-voice release time after Note Off.",
                  "The voice fades from its current level to silence over this "
                  "time before returning to idle. 20 ms matches the legacy "
-                 "anti-click release; voice stealing always uses the fast 20 ms "
-                 "fade." };
+                 "anti-click release; MIDI Chord release follows Env Release "
+                 "with Chord Hold = Off. Voice stealing always uses the fast "
+                 "20 ms fade." };
     default:
         return { "", "" };
     }

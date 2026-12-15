@@ -839,11 +839,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
         ImGui::InvisibleButton("##qbFreeze", bsz);
         const bool hovered = ImGui::IsItemHovered();
         const bool held = ImGui::IsItemActive();
-        if (plugin != nullptr && held != freezeHoldActive_)
-        {
-            plugin->uiSetFreezeHold(held);
-            freezeHoldActive_ = held;
-        }
+        freezeHoldFrame_ = freezeHoldFrame_ || held;
 
         char label[24];
         ImU32 col = t.textSecond;

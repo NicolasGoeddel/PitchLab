@@ -2888,12 +2888,10 @@ int pl_instance_process(PL_Instance* s,
                  && refBlock != PL_REF_FIXED_A4)) ? 1 : 0;
         float polyDetF0 = s->frame.f0;
         int polyDetVoiced = s->frame.voiced ? 1 : 0;
-        if (freezeFollowLive
-            && (srcBlock == PL_SRC_MIDI_POLY
-                || srcBlock == PL_SRC_MIDI_MONO)
-            && refBlock != PL_REF_FIXED_A4) {
-            /* Concert-pitch MIDI notes divide by the frozen source's actual
-             * pitch, not by the live microphone. */
+        if (freezeFollowLive) {
+            /* Der Motor erhaelt immer den durchgehend stimmhaften
+             * Freeze-Loop bei der erfassten Quell-f0 - auch bei stillem
+             * Live-Mikrofon (kein Voiced-Einbruch im Swell/Motor). */
             polyDetF0 = s->freezeCapturedF0;
             polyDetVoiced = 1;
         }
@@ -2928,6 +2926,10 @@ int pl_instance_process(PL_Instance* s,
     fixedStackMode = s->blockPlan.engine_used
                      && (srcBlock == PL_SRC_FIXED_STACK)
                      && s->polySwap != NULL && s->polyPrepared;
+    /* WP-114c: Per-Voice-ADSR gilt ausschliesslich im MIDI Chord. */
+    if (s->polySwap != NULL)
+        pl_poly_swap_set_harmony_env_enabled(s->polySwap,
+                                             harmonyChordMode ? 1 : 0);
     /* WP-114: Beim Verlassen einer CC64-Freeze-Rolle keine per Sustain
      * haengenden Noten stehen lassen. */
     if (sustainReleaseNeeded) {
@@ -3298,12 +3300,19 @@ int pl_instance_process(PL_Instance* s,
             ? (1000.0f * (float)nSamples / (float)s->sampleRate) : 2.67f;
         voicedNow = (s->frame.voiced && s->frame.f0 > 0.0f
                      && isfinite(s->frame.f0)) ? 1 : 0;
-        if (voicedNow)
+        if (!voicedNow && freezeFollowLive != 0) {
+            float fallbackF0 = s->freezeLiveLastF0;
+            if (!(fallbackF0 > 20.0f) || !isfinite(fallbackF0))
+                fallbackF0 = s->freezeCapturedF0;
+            inputMidiF = 69.0f + 12.0f * log2f(fallbackF0 / a4);
+            voicedNow = 1;
+        } else if (voicedNow) {
             inputMidiF = 69.0f + 12.0f * log2f(s->frame.f0 / a4);
-        else if (s->harmonyState.initialized)
+        } else if (s->harmonyState.initialized) {
             inputMidiF = (float)s->harmonyState.lockedMidi;
-        else
+        } else {
             inputMidiF = 60.0f;
+        }
 
         pl_chord_detect_tick(&s->chordDetect, dtMs, chordHold, &chordInfo);
 
@@ -3471,12 +3480,19 @@ int pl_instance_process(PL_Instance* s,
             ? (1000.0f * (float)nSamples / (float)s->sampleRate) : 2.67f;
         voicedNow = (s->frame.voiced && s->frame.f0 > 0.0f
                      && isfinite(s->frame.f0)) ? 1 : 0;
-        if (voicedNow)
+        if (!voicedNow && freezeFollowLive != 0) {
+            float fallbackF0 = s->freezeLiveLastF0;
+            if (!(fallbackF0 > 20.0f) || !isfinite(fallbackF0))
+                fallbackF0 = s->freezeCapturedF0;
+            inputMidiF = 69.0f + 12.0f * log2f(fallbackF0 / a4);
+            voicedNow = 1;
+        } else if (voicedNow) {
             inputMidiF = 69.0f + 12.0f * log2f(s->frame.f0 / a4);
-        else if (s->harmonyState.initialized)
+        } else if (s->harmonyState.initialized) {
             inputMidiF = (float)s->harmonyState.lockedMidi;
-        else
+        } else {
             inputMidiF = 60.0f;
+        }
 
         memset(&hcfg, 0, sizeof(hcfg));
         hcfg.gridMask = mask;

@@ -99,6 +99,7 @@ struct PL_PolySwap {
     _Atomic float  envDecayMs;
     _Atomic float  envSustainPct;
     _Atomic float  envReleaseMs;
+    _Atomic int    harmonyEnvEnabled;
     const float*   dryOverride;
     int            dryOverrideLen;
     /* WP-46 Schritt 2/3: Gate-Wunsch und wirksame Stimmen-Obergrenze als
@@ -297,6 +298,8 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
         PL_POLY_LOAD_RLX(&s->envDecayMs),
         PL_POLY_LOAD_RLX(&s->envSustainPct),
         PL_POLY_LOAD_RLX(&s->envReleaseMs));
+    pl_poly_engine_set_harmony_env_enabled(
+        e, PL_POLY_LOAD_RLX(&s->harmonyEnvEnabled));
     /* WP-46 Schritt 2/3: Gate-Wunsch und Stimmen-Obergrenze vererben. */
     pl_poly_engine_set_gate_override(e, PL_POLY_LOAD_RLX(&s->gateOverride));
     pl_poly_engine_set_voice_ceiling(e, PL_POLY_LOAD_RLX(&s->voiceCeiling));
@@ -593,6 +596,7 @@ PL_PolySwap* pl_poly_swap_create(void)
     PL_POLY_STORE_RLX(&s->envDecayMs, 0.0f);
     PL_POLY_STORE_RLX(&s->envSustainPct, 100.0f);
     PL_POLY_STORE_RLX(&s->envReleaseMs, 20.0f);
+    PL_POLY_STORE_RLX(&s->harmonyEnvEnabled, 0);
     s->dryOverride = NULL;
     s->dryOverrideLen = 0;
     PL_POLY_STORE_RLX(&s->gateOverride, PL_POLY_GATE_NEUTRAL);
@@ -1304,6 +1308,22 @@ void pl_poly_swap_set_env_adsr(PL_PolySwap* s, float attackMs, float decayMs,
     if (pend != NULL)
         pl_poly_engine_set_env_adsr(pend, attackMs, decayMs, sustainPct,
                                     releaseMs);
+}
+
+void pl_poly_swap_set_harmony_env_enabled(PL_PolySwap* s, int enabled)
+{
+    PL_PolyEngine* a;
+    PL_PolyEngine* pend;
+    if (s == NULL)
+        return;
+    enabled = enabled ? 1 : 0;
+    PL_POLY_STORE_RLX(&s->harmonyEnvEnabled, enabled);
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL)
+        pl_poly_engine_set_harmony_env_enabled(a, enabled);
+    pend = atomic_load_explicit(&s->pending, memory_order_relaxed);
+    if (pend != NULL)
+        pl_poly_engine_set_harmony_env_enabled(pend, enabled);
 }
 
 void pl_poly_swap_set_dry_override(PL_PolySwap* s, const float* dryMono,

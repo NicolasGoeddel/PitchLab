@@ -993,9 +993,12 @@ bleibt der Signalweg 100 % bit-identisch.
   `freezeMidiCc` (1..119) ist ein optionaler eigener Freeze-CC mit identischer
   Hold-to-Sample-Logik; CC1, CC64 und CC120/123 behalten ihre Rollen.
 - `envAttackMs`, `envDecayMs`, `envSustainPct`, `envReleaseMs` bilden eine
-  Per-Voice-ADSR für **MIDI-Noten** (`MIDI Mono` / `MIDI Poly`). Default
-  `0 / 0 / 100 / 20 ms` ist bit-identisch zum alten Anticlick-Verhalten;
-  gehaltene Stimmen aus `Free`, `Scale`, `MIDI Chord` und `Fixed Stack`
-  bleiben unberührt, Voice-Stealing nutzt weiterhin die schnellen 20 ms. Die
-  ADSR-Kurve im Deck ist strikt proportional in Millisekunden (Attack = 0 ms
-  springt am linken Rand senkrecht auf 100 %).
+  Per-Voice-ADSR für **MIDI-Noten** (`MIDI Mono` / `MIDI Poly`) und für
+  **`MIDI Chord`**-Stimmen, die aus der Stille oder aus der Release-Phase neu
+  einsetzen (`Chord Hold = Off`). Default `0 / 0 / 100 / 20 ms` ist
+  bit-identisch zum alten Anticlick-Verhalten; Legato-Akkordwechsel übernehmen
+  nur die neue Tonhöhe, ohne den Attack erneut zu starten. Gehaltene Stimmen
+  aus `Free`, `Scale` und `Fixed Stack` bleiben unberührt, Voice-Stealing
+  nutzt weiterhin die schnellen 20 ms. Die ADSR-Kurve im Deck ist strikt
+  proportional in Millisekunden (Attack = 0 ms springt am linken Rand
+  senkrecht auf 100 %).

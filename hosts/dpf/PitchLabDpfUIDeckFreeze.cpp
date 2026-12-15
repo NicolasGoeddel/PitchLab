@@ -323,11 +323,7 @@ void PitchLabDpfUI::drawDeckFreeze(ImVec2 pos, ImVec2 size)
                                 hmin.y + (rowH - fs * 1.28f) * 0.5f),
                      holdCol, holdLabel, fs, monoFont());
             }
-            if (plugin != nullptr && held != freezeHoldActive_)
-            {
-                plugin->uiSetFreezeHold(held);
-                freezeHoldActive_ = held;
-            }
+            freezeHoldFrame_ = freezeHoldFrame_ || held;
             if (holdHovered)
             {
                 const RichHelpText rh = paramHelpText(kFreezeActionParams[0]);
@@ -503,9 +499,9 @@ void PitchLabDpfUI::drawDeckFreeze(ImVec2 pos, ImVec2 size)
     }
     endCard();
 
-    /* -------- Right card: per-voice MIDI envelope ---------------------- */
+    /* -------- Right card: per-voice MIDI & chord envelope -------------- */
     if (beginCard("##frB", p2, ImVec2(w2, size.y),
-                  "Voice Envelope (ADSR)", t.violet, "MIDI Notes", t.violet))
+                  "Voice Envelope (ADSR)", t.violet, "MIDI & Chord", t.violet))
     {
         const float cw = cardContentWidth();
         ImDrawList* dl = ImGui::GetWindowDrawList();
