@@ -8,6 +8,31 @@
 
 ---
 
+## WP-115 — Harte Attacks, Zischlaut-Abfall, tiefes WSOLA-Downpitch & adaptiver Formant Spread (2026-12-15) ✅️
+
+Umgesetzt gemäß [`PLAN_WP115_HARD_ATTACKS_AND_DEEP_DOWNPITCH.md`](PLAN_WP115_HARD_ATTACKS_AND_DEEP_DOWNPITCH.md) auf `feat/wp115-hard-attacks-deep-downpitch` (`af65940`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`95` unverändert; alle Dateien unter `tests/baseline/` 100 % unverändert), **0 ms Zusatzlatenz**, **~0 %** Zusatz-CPU; `Classic LPC`, `Formant Spread = 0 %` und WSOLA-Pfade ab Faktor `0,40` (≥ −15,9 HT) bleiben 100 % bit-identisch.
+
+**Was sich beim Hören und Messen ändert:**
+1. **Schnellere Kaltstart-Erkennung, Oktavschutz & Zischlaut-Abfall (`src/analysis/pl_pitch_detect.c`):**
+   - Das bestehende 16-ms-Ultrakurzfenster rettet jetzt auch laute Kaltstart-Attacks (`rmsShort >= 0,08`, Konfidenz `>= 0,85`) und prüft unsichere Kaltstart-Treffer `> 400 Hz` (`cS < 0,85`) gegen Oktavsprünge ab; ein leichtgewichtiges Vollraten-Sibilanten-Gate (`hfR > 0,88`, `lfR < 0,38`, `zcr > 0,30`, nicht im Bass-/Pfeifpfad) beendet `voiced` auf Zischlauten in ~8–15 ms statt 80–117 ms Nachlauf.
+2. **Rauschboden gegen Cue-A-Flattern (`src/dsp/pl_transient_bypass.c`):**
+   - `Cue A` verlangt `fullRms > 0,005` (`−46 dBFS`) und `> 0,04 × slowRms` (sperrt −50-dBFS-Atemrauschen zwischen Phrasen); `Cue B` bleibt bewusst unverändert (`S5-Pres-Att` & `S3b` unberührt).
+3. **Adaptives WSOLA-Korn für tiefes Down-Pitching (`src/dsp/pl_wsola.c`):**
+   - Unterhalb Faktor `0,40` (> 15,9 HT abwärts, z. B. `Gospel SATB` Bass/Bariton bei `0,20..0,36`) skaliert die Kornschrittweite stufenlos (`0,40 → 0,28`) mit `H_s = H_nom × factor` (zentrums-ausgerichtet, OLA-Fenstersummen-Ring `tsmWsum` inkl. `pl_wsola_voice_copy_phase_from`), sodass der Bass nicht mehr 50 ms in Pausen festklebt.
+4. **Fehlergesteuerte `Formant-Spread`-Glättung (`src/dsp/pl_lpc.c`):**
+   - In `lpc_spec_warp()` verkürzt sich die 25-ms-EMA unter `Cepstrum LPC` bei großen Reflexionssprüngen (`meanDiff ∈ [0,04..0,16]`, z. B. Zischlaut → Vokal) adaptiv auf bis zu `3 ms`, während ruhige Glides bei `25 ms` bleiben (beseitigt die 50-ms-Vokallöcher nach Zischlauten unter `Gospel Loose`).
+
+**Reale Messwerte (`datasets/Nicolas Vocal Loud German Riff.wav`, `MIDI Chord` D-Dur · `Gospel SATB`) & Regression (`Nicolas Vocal Glide up.wav`):**
+- `YIN` / `YIN Fast`: Oktavsprünge `1 → 0` (`2,77 s` sauber bei `288 Hz`), erster Attack-Lock `110 ms → ~45 ms`, Zischlaut-Drop `80–117 ms → 8–15 ms`.
+- `SOLO BASS (WSOLA CepLPC)`: Löcher `22 → 2` (−91 %), Pegel-Streuung `3,76 → 1,92 dB`; `WSOLA + Gospel Loose + AGC`: Löcher `11 → 3` (−73 %), `d1max 0,529 → 0,449`; `PSOLA + Gospel Loose + AGC`: Löcher `6 → 2` (`0` Chop, `burst 0,223 → 0,380`); `Pitch-Sync + Gospel Loose + AGC`: Löcher `8 → 3` (`0` Chop).
+- WP-99e-Regression (`Nicolas Vocal Glide up.wav`, WSOLA + Gospel Loose): `outPk 0,445`, `>= 0,50: 0`, `minBurst 0,914` (PSOLA: `0,441`, `minBurst 1,000`).
+
+**Verifikation (2026-12-15):**
+- `make test`: **114/114 PASS** (inkl. neuer synthetischer Suite `hard_attack_deep_pitch` `HA1–HA6` mit RT-Guard & Determinismus, `staccato_dynamics`, `unison_bypass_phase`, `wsola`, `lpc_speech_formant`, `pitch_octave_stability`, `ab_null`, `offline_render`, `instance_render`).
+- `make && make test-dpf`: Release-Build (CLAP/LV2/VST3/Standalone) sauber, **3/3 PASS** unter ASan/UBSan; `./scripts/ci.sh --fast` grün; `git diff -- tests/baseline/` leer; Praxishörtest auf `Nicolas Vocal Loud German Riff.wav` durch Nutzer bestätigt.
+
+---
+
 ## WP-114 — Audio Freeze / Spielbarer Vocal-Synth & Per-Voice-ADSR (2026-12-15) ✅️
 
 Umgesetzt gemäß [`PLAN_WP114_AUDIO_FREEZE.md`](PLAN_WP114_AUDIO_FREEZE.md), [`PLAN_WP114B_FREEZE_POLISH.md`](PLAN_WP114B_FREEZE_POLISH.md), [`PLAN_WP114C_FREEZE_FIXES.md`](PLAN_WP114C_FREEZE_FIXES.md) und [`PLAN_WP114D_PIANOROLL_AND_HARMONY_ADSR.md`](PLAN_WP114D_PIANOROLL_AND_HARMONY_ADSR.md) auf `feat/wp114-audio-freeze` (`9251510..f4a7c28`; per Fast-Forward nach `main` gemergt). **11 neue Host-Parameter** (`84 → 95`, ausschließlich am Ende von `PL_ParamId` angehängt; nur diese 11 Zeilen in `tests/baseline/params_golden.txt` ergänzt, sämtliche Audio-/Latenz-Baselines bleiben 100 % unverändert), **0 ms Zusatzlatenz**, **100 % bit-identischer Bypass** bei Default-Werten, kompatibel mit allen 5 Pitch-Motoren, allen 7 Modi, Formanten, `Voice Character` und Humanizer.
