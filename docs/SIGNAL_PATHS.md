@@ -231,6 +231,30 @@ phasenrichtig stehen.
 
 ---
 
+## 1a. Audio-Freeze-Vorstufe & Dry/Detector-Split (WP-114)
+
+`PL_Freeze` liegt **vor** Pitch-Engine, Detektor und Formant-/Humanizer-Kette.
+Es arbeitet auf einem vorallokierten 8-s-Double-Buffer, friert per
+O(1)-Zeigertausch ein und fügt **0 Samples Latenz** hinzu. Bei `Freeze = Off`
+ist der Ausgang bit-identisch zum Eingang; bei aktivem Freeze erhalten Motor
+und Detektor den Loop, während `PL_Mix` per Dry-Override weiterhin das Live-
+Signal (`input_1`) in seinen PDC-Ring bekommt. Ein Motor-Rebuild oder
+Poly-Swap findet weder beim Ein-/Ausfrieren noch bei ADSR-Änderungen statt.
+
+```mermaid
+flowchart LR
+    I1["input_1 (Live)"] --> SAN["Sanitize<br/>liveDryScratch"]
+    SAN --> FR["PL_Freeze<br/>8-s-Ring, O(1)-Swap, 0 ms"]
+    FR -->|"Freeze = Off: bit-identisch"| ENG["Poly-Engine (Wet)<br/>+ Hauptdetektor"]
+    FR -->|"Freeze = On: Loop"| ENG
+    SAN -. "Dry-Override (nur bei Freeze aktiv)" .-> MIX["PL_Mix Dry-Ring<br/>weiterhin Live + PDC"]
+    ENG --> MIX --> OUT["Audio Out"]
+    MI["MIDI: CC64 / Freeze-CC / UI-Hold"] -.-> FR
+    ADSR["Per-Voice-ADSR<br/>(MIDI Mono / MIDI Poly)"] -.-> ENG
+```
+
+---
+
 ## 2. Wo wirkt welcher Parameter?
 
 | Parameter | Wirkt in | Wirkstelle | Wirkung |
@@ -268,6 +292,9 @@ phasenrichtig stehen.
 | `harmonyVoicing` | `Scale`, `MIDI Chord` | `pl_harmony` | 10 feste Voicings; jeder Slot hat eine feste Rolle (Bass, -3rd, +3rd, +5th, ...). Im Akkordmodus springt jeder Schritt zum nächsten echten Akkordton |
 | `harmonyTrack` | `Scale`, `MIDI Chord` | `pl_harmony` | `Follow Vibrato` (Faktor relativ zur gerasteten Note) oder `Snap to Note` (relativ zur exakten Eingangshöhe) |
 | `harmonyChordHold` | `MIDI Chord` | `pl_chord_detect` | `On` hält den erkannten Akkord nach dem Loslassen bis zum nächsten Akkord; `Off` gibt die Harmonien beim Loslassen klickfrei frei |
+| `freezeActive`, `freezeMode`, `freezePhraseSec`, `freezeXfadeMs`, `freezeAutoLevel` | alle | `PL_Freeze` (Vor-Stufe) | Loop-Capture (Tone Ping-Pong / Phase Loop, Phrase Hold Rec / Retro), Auto-Level −18 dBFS, 0 ms Extra-Latenz; `Off` = bit-identischer Bypass; Dry bleibt live |
+| `sustainMode`, `freezeMidiCc` | alle | `PL_Instance` Trigger-Routing | CC64-Rolle `Hold Notes` / `Freeze (Hold)` / `Freeze (Latch)` und optionaler eigener Freeze-CC; in Freeze-Rollen wird CC64 konsumiert und hält keine MIDI-Noten |
+| `envAttackMs`, `envDecayMs`, `envSustainPct`, `envReleaseMs` | `MIDI_MONO`, `MIDI_POLY` | `PL_VoicePool` pro Stimme | ADSR für MIDI-Noten (Default `0/0/100/20 ms` = bit-identisch); gehaltene Stimmen aus `Free`/`Scale`/`Chord`/`Fixed Stack` bleiben unberührt, Steal bleibt 20 ms |
 
 ---
 

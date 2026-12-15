@@ -127,7 +127,10 @@ typedef enum {
     PL_MIDIIN_SUSTAIN          = 5,   /* CC64: value >= 64 = an */
     PL_MIDIIN_MOD_WHEEL        = 6,   /* CC1: value = 0..127 */
     PL_MIDIIN_CHANNEL_PRESSURE = 7,   /* Channel Aftertouch: value = 0..127 */
-    PL_MIDIIN_POLY_AFTERTOUCH  = 8    /* Poly Key Pressure: note = 0..127, value = 0..127 */
+    PL_MIDIIN_POLY_AFTERTOUCH  = 8,   /* Poly Key Pressure: note = 0..127, value = 0..127 */
+    /* WP-114: generischer Control Change 0..119 (note = CC-Nummer,
+     * value = CC-Wert 0..127), z. B. fuer den optionalen Freeze-MIDI-CC. */
+    PL_MIDIIN_CC               = 9
 } PL_MidiInType;
 
 typedef struct {

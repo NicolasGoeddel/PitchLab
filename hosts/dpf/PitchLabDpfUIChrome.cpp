@@ -25,6 +25,7 @@
 #include "pl_buildinfo.h"
 #include "pl_chord_detect.h"
 #include "pl_factor_resolver.h"
+#include "pl_freeze.h"
 #include "pl_harmony.h"
 #include "pl_params.h"
 #include "pl_pitch_detect.h"
@@ -632,9 +633,22 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
         const ImVec2 togSize(42.0f, 18.0f);
         const ImVec2 togMin(pmax.x - 10.0f - togSize.x, pmin.y + 8.0f);
 
+        /* WP-114: Card 0 carries a compact Freeze state badge while active. */
+        const bool freezeBadge = (i == 0) && haveUi_
+            && (ui_.freezeState != PL_FREEZE_STATE_LIVE);
+        const char* freezeBadgeTxt =
+            (ui_.freezeState == PL_FREEZE_STATE_RECORDING) ? "REC" : "FROZEN";
+        const ImU32 freezeBadgeCol =
+            (ui_.freezeState == PL_FREEZE_STATE_RECORDING) ? t.amber : t.cyan;
+        const float freezeBadgeW = freezeBadge
+            ? textWidth(freezeBadgeTxt, 9.0f, monoFont()) + 10.0f : 0.0f;
+        const ImVec2 freezeBadgeMin(pmax.x - 10.0f - freezeBadgeW,
+                                    pmin.y + 8.0f);
+
         /* Uniform inner padding; the right inset keeps text clear of the
          * border and, for cards 1/3/5, of the toggle badge. */
-        const float clipRight = hasToggle ? (togMin.x - 6.0f) : (pmax.x - 10.0f);
+        const float clipRight = hasToggle ? (togMin.x - 6.0f)
+            : (freezeBadge ? (freezeBadgeMin.x - 4.0f) : (pmax.x - 10.0f));
         dl->PushClipRect(ImVec2(pmin.x + 2.0f, pmin.y + 2.0f),
                          ImVec2(clipRight, pmax.y - 4.0f), true);
         led(dl, ImVec2(pmin.x + 13.0f, pmin.y + 14.0f), 2.8f, colors[i], true);
@@ -647,6 +661,9 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
             text(dl, ImVec2(pmin.x + 10.0f, pmin.y + 46.0f), t.textMuted, subs[i],
                  9.0f, monoFont());
         dl->PopClipRect();
+        if (freezeBadge)
+            badge(dl, freezeBadgeMin, freezeBadgeTxt, freezeBadgeCol,
+                  ac(freezeBadgeCol, 0.16f), ac(freezeBadgeCol, 0.55f), 16.0f);
         const bool overToggle = hasToggle
             && ImGui::IsMouseHoveringRect(togMin,
                    ImVec2(togMin.x + togSize.x, togMin.y + togSize.y));
@@ -730,13 +747,23 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
 
     const float kPadX = kBandPadX;
     const float kSepPad = 12.0f;
-    const float avail = size.x - 2.0f * kPadX - 5.0f * (2.0f * kSepPad);
+    const float avail = size.x - 2.0f * kPadX - 6.0f * (2.0f * kSepPad);
     const bool narrow = size.x < 950.0f;
     float x = pos.x + kPadX;
     const float y = pos.y + 10.0f;
     const float ctrlY = pos.y + 34.0f;
     const float ctrlH = 28.0f;
     const float labelSize = narrow ? 10.5f : 11.0f;
+    const int freezeModeNow =
+        static_cast<int>(values[PL_PARAM_FREEZE_MODE] + 0.5f);
+    const bool freezeHoldMode =
+        (freezeModeNow == PL_FREEZE_MODE_PHRASE_REC);
+    if (!freezeHoldMode && freezeHoldActive_)
+    {
+        if (plugin != nullptr)
+            plugin->uiSetFreezeHold(false);
+        freezeHoldActive_ = false;
+    }
 
     auto sep = [&]() {
         const float sx = x + kSepPad;
@@ -763,7 +790,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
      * MIDI Mono, MIDI Poly, Scale). Matches the neighbouring engine/beatbox
      * combos and scales cleanly to a future MIDI Chord entry. */
     {
-        const float w = avail * 0.20f;
+        const float w = avail * 0.16f;
         labelWithHelp("PITCH MODE", "qbHelpSource", PL_PARAM_PITCH_SOURCE,
                       nullptr);
         const PL_ParamDesc* d = pl_params_at(PL_PARAM_PITCH_SOURCE);
@@ -808,9 +835,93 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
     }
     sep();
 
+    /* WP-114: Audio Freeze. Tone/Retro click toggles; Phrase Hold Rec uses
+     * press-and-hold (release commits or cancels a short tap). */
+    {
+        const float w = avail * 0.13f;
+        labelWithHelp("FREEZE", "qbHelpFreeze", PL_PARAM_FREEZE_ACTIVE, nullptr);
+        const int st = haveUi_ ? ui_.freezeState : PL_FREEZE_STATE_LIVE;
+        char label[24];
+        ImU32 col = t.textSecond;
+        ImU32 border = t.border;
+        ImU32 bg = t.bgInput;
+        if (st == PL_FREEZE_STATE_RECORDING)
+        {
+            std::snprintf(label, sizeof(label), "REC %.1fs",
+                          haveUi_ ? ui_.freezeLoopSec : 0.0f);
+            col = t.amber;
+            border = ac(t.amber, 0.85f);
+            bg = ac(t.amber, 0.16f);
+        }
+        else if (st == PL_FREEZE_STATE_FROZEN)
+        {
+            std::snprintf(label, sizeof(label), "FROZEN");
+            col = t.cyan;
+            border = ac(t.cyan, 0.90f);
+            bg = ac(t.cyan, 0.15f);
+        }
+        else
+        {
+            std::snprintf(label, sizeof(label), "FREEZE");
+            col = (values[PL_PARAM_FREEZE_ACTIVE] > 0.5f)
+                ? t.cyan : t.textSecond;
+        }
+
+        const ImVec2 bmin(x, ctrlY);
+        const ImVec2 bsz(w, ctrlH);
+        ImGui::SetCursorScreenPos(bmin);
+        ImGui::InvisibleButton("##qbFreeze", bsz);
+        const bool hovered = ImGui::IsItemHovered();
+        const bool held = ImGui::IsItemActive();
+        const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+        if (hovered)
+            border = t.cyan;
+        if (held)
+            border = t.cyan;
+        if (st == PL_FREEZE_STATE_RECORDING)
+        {
+            const float pulse = 0.62f + 0.38f * static_cast<float>(
+                0.5 + 0.5 * std::sin(nowSeconds() * 18.0));
+            border = ac(t.amber, pulse);
+            bg = ac(t.amber, 0.10f + 0.12f * pulse);
+        }
+        panel(dl, bmin, ImVec2(bmin.x + bsz.x, bmin.y + bsz.y), bg, border,
+              3.0f, 1.0f);
+        float fs = 9.8f;
+        float tw = textWidth(label, fs, monoFont());
+        while (tw > w - 6.0f && fs > 7.5f)
+        {
+            fs -= 0.4f;
+            tw = textWidth(label, fs, monoFont());
+        }
+        text(dl, ImVec2(bmin.x + (w - tw) * 0.5f,
+                        bmin.y + (ctrlH - fs * 1.28f) * 0.5f),
+             col, label, fs, monoFont());
+
+        if (hovered)
+            ImGui::SetTooltip("%s", freezeHoldMode
+                ? "Hold to record a phrase; release to loop (short tap stops)"
+                : "Toggle Audio Freeze (0 ms latency, Dry stays live)");
+        if (freezeHoldMode)
+        {
+            if (plugin != nullptr && held != freezeHoldActive_)
+            {
+                plugin->uiSetFreezeHold(held);
+                freezeHoldActive_ = held;
+            }
+        }
+        else if (clicked)
+        {
+            const bool on = values[PL_PARAM_FREEZE_ACTIVE] > 0.5f;
+            setParamValue(PL_PARAM_FREEZE_ACTIVE, on ? 0.0f : 1.0f);
+        }
+        x += w;
+    }
+    sep();
+
     /* Engine motor. */
     {
-        const float w = avail * 0.16f;
+        const float w = avail * 0.14f;
         labelWithHelp(narrow ? "ENGINE" : "PITCH ENGINE", "qbHelpEngine",
                       PL_PARAM_ENGINE_MOTOR, nullptr);
         const PL_ParamDesc* d = pl_params_at(PL_PARAM_ENGINE_MOTOR);
@@ -826,7 +937,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
 
     /* Formant: three equal cells filling the column. */
     {
-        const float w = avail * 0.18f;
+        const float w = avail * 0.15f;
         labelWithHelp("FORMANT", "qbHelpFormant", PL_PARAM_FORMANT_MODE,
                       nullptr);
         if (!narrow)
@@ -849,7 +960,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
 
     /* Beatbox bypass. */
     {
-        const float w = avail * 0.16f;
+        const float w = avail * 0.12f;
         labelWithHelp(narrow ? "BEATBOX" : "BEATBOX BYPASS", "qbHelpBeatbox",
                       PL_PARAM_BEATBOX_BYPASS, nullptr);
         const PL_ParamDesc* d = pl_params_at(PL_PARAM_BEATBOX_BYPASS);
@@ -900,10 +1011,11 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
 
     static const char* const tabs[DeckCount] = {
         "Engine", "Formant & Beatbox", "Harmony", "Humanize", "Voices & Mix",
-        "MIDI & Expr", "Detection"
+        "MIDI & Expr", "Detection", "Freeze & Env"
     };
     static const char* const tabsShort[DeckCount] = {
-        "Engine", "Formant", "Harmony", "Human.", "Voices", "MIDI", "Detect"
+        "Engine", "Formant", "Harmony", "Human.", "Voices", "MIDI", "Detect",
+        "Freeze"
     };
     const bool narrow = size.x < 980.0f;
 
@@ -1043,6 +1155,7 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
     case DeckVoices:    drawDeckVoices(content, csize);    break;
     case DeckMidi:      drawDeckMidi(content, csize);      break;
     case DeckDetection: drawDeckDetection(content, csize); break;
+    case DeckFreeze:    drawDeckFreeze(content, csize);    break;
     default: break;
     }
 }

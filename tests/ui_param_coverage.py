@@ -34,12 +34,13 @@ DOCS = os.path.join(ROOT, "docs", "PARAMETERS.md")
 # werden bewusst nicht gescannt.
 DPF_UI_DIR = os.path.join(ROOT, "hosts", "dpf")
 DPF_UI_FILES = [
-    os.path.join(DPF_UI_DIR, "PitchLabDpfUIControls.cpp"),
-    os.path.join(DPF_UI_DIR, "PitchLabDpfUIChrome.cpp"),
-    os.path.join(DPF_UI_DIR, "PitchLabDpfUIDeckCore.cpp"),
-    os.path.join(DPF_UI_DIR, "PitchLabDpfUIDeckHarmony.cpp"),
-    os.path.join(DPF_UI_DIR, "PitchLabDpfUIDeckHumanize.cpp"),
-    os.path.join(DPF_UI_DIR, "PitchLabDpfUIDeckDetection.cpp"),
+   os.path.join(DPF_UI_DIR, "PitchLabDpfUIControls.cpp"),
+   os.path.join(DPF_UI_DIR, "PitchLabDpfUIChrome.cpp"),
+   os.path.join(DPF_UI_DIR, "PitchLabDpfUIDeckCore.cpp"),
+   os.path.join(DPF_UI_DIR, "PitchLabDpfUIDeckHarmony.cpp"),
+   os.path.join(DPF_UI_DIR, "PitchLabDpfUIDeckHumanize.cpp"),
+   os.path.join(DPF_UI_DIR, "PitchLabDpfUIDeckDetection.cpp"),
+   os.path.join(DPF_UI_DIR, "PitchLabDpfUIDeckFreeze.cpp"),
 ]
 DPF_CONTROL_SOURCE = os.path.join(DPF_UI_DIR, "PitchLabDpfUIControls.cpp")
 

@@ -203,6 +203,19 @@ void  pl_poly_engine_set_mod_wheel(PL_PolyEngine* eng, float val01);
 void  pl_poly_engine_set_channel_pressure(PL_PolyEngine* eng, float val01);
 void  pl_poly_engine_set_poly_aftertouch(PL_PolyEngine* eng, int note, float val01);
 
+/* WP-114: per-voice ADSR envelope for MIDI notes. Mirrored for rebuilds and
+ * forwarded live to the voice pool; allocation-/lock-free, no rebuild. */
+void  pl_poly_engine_set_env_adsr(PL_PolyEngine* eng, float attackMs,
+                                  float decayMs, float sustainPct,
+                                  float releaseMs);
+
+/* WP-114: override the mono stream pushed into the dry delay ring for the
+ * next process() call (live microphone while the wet engine processes the
+ * frozen loop). NULL / nSamples <= 0 restores the normal in[0] dry feed.
+ * Consumed and cleared by pl_poly_engine_process(). Zero overhead when NULL. */
+void  pl_poly_engine_set_dry_override(PL_PolyEngine* eng,
+                                      const float* dryMono, int nSamples);
+
 /* --- Gate-Wunsch von aussen (WP-46 Schritt 2) ------------------------------
  * Bisher leitet die Engine das Wet-Gate selbst aus der Zahl klingender Stimmen
  * ab. Fuer FREE ("immer offen") und REFERENCE ("nur bei tonalem Eingang")

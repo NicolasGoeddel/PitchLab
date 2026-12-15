@@ -94,6 +94,13 @@ struct PL_PolySwap {
     _Atomic int    aftertouchMode;
     _Atomic float  modWheel;
     _Atomic float  channelPressure;
+    /* WP-114: per-voice ADSR mirror + per-call Dry override. */
+    _Atomic float  envAttackMs;
+    _Atomic float  envDecayMs;
+    _Atomic float  envSustainPct;
+    _Atomic float  envReleaseMs;
+    const float*   dryOverride;
+    int            dryOverrideLen;
     /* WP-46 Schritt 2/3: Gate-Wunsch und wirksame Stimmen-Obergrenze als
      * Spiegel, damit jede neu gebaute Engine sie erbt. */
     _Atomic int    gateOverride;
@@ -285,6 +292,11 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     pl_poly_engine_set_aftertouch_mode(e, PL_POLY_LOAD_RLX(&s->aftertouchMode));
     pl_poly_engine_set_mod_wheel(e, PL_POLY_LOAD_RLX(&s->modWheel));
     pl_poly_engine_set_channel_pressure(e, PL_POLY_LOAD_RLX(&s->channelPressure));
+    pl_poly_engine_set_env_adsr(e,
+        PL_POLY_LOAD_RLX(&s->envAttackMs),
+        PL_POLY_LOAD_RLX(&s->envDecayMs),
+        PL_POLY_LOAD_RLX(&s->envSustainPct),
+        PL_POLY_LOAD_RLX(&s->envReleaseMs));
     /* WP-46 Schritt 2/3: Gate-Wunsch und Stimmen-Obergrenze vererben. */
     pl_poly_engine_set_gate_override(e, PL_POLY_LOAD_RLX(&s->gateOverride));
     pl_poly_engine_set_voice_ceiling(e, PL_POLY_LOAD_RLX(&s->voiceCeiling));
@@ -577,6 +589,12 @@ PL_PolySwap* pl_poly_swap_create(void)
     PL_POLY_STORE_RLX(&s->aftertouchMode, PL_AFTERTOUCH_OFF);
     PL_POLY_STORE_RLX(&s->modWheel, 0.0f);
     PL_POLY_STORE_RLX(&s->channelPressure, 0.0f);
+    PL_POLY_STORE_RLX(&s->envAttackMs, 0.0f);
+    PL_POLY_STORE_RLX(&s->envDecayMs, 0.0f);
+    PL_POLY_STORE_RLX(&s->envSustainPct, 100.0f);
+    PL_POLY_STORE_RLX(&s->envReleaseMs, 20.0f);
+    s->dryOverride = NULL;
+    s->dryOverrideLen = 0;
     PL_POLY_STORE_RLX(&s->gateOverride, PL_POLY_GATE_NEUTRAL);
     PL_POLY_STORE_RLX(&s->voiceCeiling, 0);
     PL_POLY_STORE_RLX(&s->detF0, 0.0f);
@@ -1257,6 +1275,49 @@ void pl_poly_swap_set_poly_aftertouch(PL_PolySwap* s, int note, float val01)
     if (s == NULL) return;
     { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
       if (a != NULL) pl_poly_engine_set_poly_aftertouch(a, note, val01); }
+}
+
+void pl_poly_swap_set_env_adsr(PL_PolySwap* s, float attackMs, float decayMs,
+                               float sustainPct, float releaseMs)
+{
+    PL_PolyEngine* a;
+    PL_PolyEngine* pend;
+    if (s == NULL)
+        return;
+    if (!isfinite(attackMs) || attackMs < 0.0f) attackMs = 0.0f;
+    if (attackMs > 2000.0f) attackMs = 2000.0f;
+    if (!isfinite(decayMs) || decayMs < 0.0f) decayMs = 0.0f;
+    if (decayMs > 2000.0f) decayMs = 2000.0f;
+    if (!isfinite(sustainPct) || sustainPct < 0.0f) sustainPct = 0.0f;
+    if (sustainPct > 100.0f) sustainPct = 100.0f;
+    if (!isfinite(releaseMs) || releaseMs < 20.0f) releaseMs = 20.0f;
+    if (releaseMs > 4000.0f) releaseMs = 4000.0f;
+    PL_POLY_STORE_RLX(&s->envAttackMs, attackMs);
+    PL_POLY_STORE_RLX(&s->envDecayMs, decayMs);
+    PL_POLY_STORE_RLX(&s->envSustainPct, sustainPct);
+    PL_POLY_STORE_RLX(&s->envReleaseMs, releaseMs);
+    a = PL_POLY_ACTIVE_LOAD(s);
+    if (a != NULL)
+        pl_poly_engine_set_env_adsr(a, attackMs, decayMs, sustainPct,
+                                    releaseMs);
+    pend = atomic_load_explicit(&s->pending, memory_order_relaxed);
+    if (pend != NULL)
+        pl_poly_engine_set_env_adsr(pend, attackMs, decayMs, sustainPct,
+                                    releaseMs);
+}
+
+void pl_poly_swap_set_dry_override(PL_PolySwap* s, const float* dryMono,
+                                   int nSamples)
+{
+    if (s == NULL)
+        return;
+    if (dryMono == NULL || nSamples <= 0) {
+        s->dryOverride = NULL;
+        s->dryOverrideLen = 0;
+    } else {
+        s->dryOverride = dryMono;
+        s->dryOverrideLen = nSamples;
+    }
 }
 
 void pl_poly_swap_set_gate_override(PL_PolySwap* s, int wish)
@@ -2016,13 +2077,38 @@ void pl_poly_swap_collect_garbage(PL_PolySwap* s)
 /*                              Verarbeitung                                 */
 /* ------------------------------------------------------------------------- */
 
+static void swap_forward_dry_override(PL_PolyEngine* e, const float* ov,
+                                      int ovLen, int pos, int n)
+{
+    if (e == NULL)
+        return;
+    if (ov != NULL && ovLen > pos) {
+        int len = ovLen - pos;
+        if (len > n)
+            len = n;
+        pl_poly_engine_set_dry_override(e, ov + pos, len);
+    } else {
+        pl_poly_engine_set_dry_override(e, NULL, 0);
+    }
+}
+
 void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
                           float* const* out, int nCh, int nSamples)
 {
     int pos, ch;
+    const float* dryOv = NULL;
+    int dryOvLen = 0;
 
-    if (s == NULL || !s->prepared || PL_POLY_ACTIVE_LOAD(s) == NULL
-        || nSamples <= 0)
+    if (s == NULL)
+        return;
+
+    /* WP-114: Der Dry-Override gilt genau fuer diesen process()-Aufruf. */
+    dryOv = s->dryOverride;
+    dryOvLen = s->dryOverrideLen;
+    s->dryOverride = NULL;
+    s->dryOverrideLen = 0;
+
+    if (!s->prepared || PL_POLY_ACTIVE_LOAD(s) == NULL || nSamples <= 0)
         return;
 
     if (nCh < 1) nCh = 1;
@@ -2133,6 +2219,7 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
     /* (3) Verarbeitung. */
     if (s->fading == NULL) {
         PL_PolyEngine* act = PL_POLY_ACTIVE_LOAD(s);
+        swap_forward_dry_override(act, dryOv, dryOvLen, 0, nSamples);
         pl_poly_engine_process(act, in, out, nCh, nSamples);
         /* WP-100: Nur im Unison-Betrieb den Clone-Spiegel nachziehen; in
          * Off (1x) bleibt das Bestandsverhalten unveraendert. */
@@ -2161,8 +2248,10 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
            Scratch-Puffer geschrieben wird und `in` noch roh ist). */
         {
             PL_PolyEngine* act = PL_POLY_ACTIVE_LOAD(s);
+            swap_forward_dry_override(act, dryOv, dryOvLen, pos, n);
             pl_poly_engine_process(act, inSeg, aOut, nCh, n);
         }
+        swap_forward_dry_override(s->fading, dryOv, dryOvLen, pos, n);
         pl_poly_engine_process(s->fading, inSeg, bOut, nCh, n);
 
         for (i = 0; i < n; i++) {
@@ -2196,6 +2285,8 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
                 }
                 {
                     PL_PolyEngine* act = PL_POLY_ACTIVE_LOAD(s);
+                    swap_forward_dry_override(act, dryOv, dryOvLen, pos,
+                                              nSamples - pos);
                     pl_poly_engine_process(act, remIn, remOut, nCh,
                                            nSamples - pos);
                 }

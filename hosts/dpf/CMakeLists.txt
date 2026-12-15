@@ -52,6 +52,7 @@ dpf_add_plugin(PitchLab
         PitchLabDpfUIDeckHarmony.cpp
         PitchLabDpfUIDeckHumanize.cpp
         PitchLabDpfUIDeckDetection.cpp
+        PitchLabDpfUIDeckFreeze.cpp
         PitchLabDpfUIPresets.cpp
         PitchLabDpfUIHelp.cpp
         DpfPresets.cpp

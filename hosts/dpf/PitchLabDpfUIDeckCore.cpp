@@ -344,9 +344,12 @@ void PitchLabDpfUI::drawDeckMidi(ImVec2 pos, ImVec2 size)
     const ImVec2 p2(pos.x + w1 + gap, pos.y);
 
     if (beginCard("##miA", pos, ImVec2(w1, size.y), "MIDI-In Expression",
-                  t.cyan, "CC1 · PB · AT · Vel", t.cyan))
+                  t.cyan, "CC1 · CC64 · PB · AT", t.cyan))
     {
         const float cw = cardContentWidth();
+        /* WP-114: six rows must fit the compact 760x640 deck without a
+         * scrollbar; at normal desktop height keep the roomy spacing. */
+        rowPitchOverride_ = (size.y < 230.0f) ? 20.0f : 0.0f;
         drawLabeledSlider("Pitch Wheel Range", PL_PARAM_PITCH_WHEEL_RANGE,
                           t.cyan, cw, "%.0f st");
         drawLabeledSlider("Velocity Depth", PL_PARAM_VELOCITY_DEPTH,
@@ -354,6 +357,11 @@ void PitchLabDpfUI::drawDeckMidi(ImVec2 pos, ImVec2 size)
         drawLabeledSlider("Mod Depth", PL_PARAM_MOD_DEPTH_CENTS, t.cyan,
                           cw, "%.0f ct");
         drawParamControl(PL_PARAM_AFTERTOUCH_MODE, t.cyan, cw);
+        /* WP-114: CC64 routing and optional dedicated Freeze MIDI CC. */
+        drawParamControl(PL_PARAM_SUSTAIN_MODE, t.cyan, cw);
+        drawLabeledSlider("Freeze MIDI CC", PL_PARAM_FREEZE_MIDI_CC,
+                          t.cyan, cw);
+        rowPitchOverride_ = 0.0f;
     }
     endCard();
 

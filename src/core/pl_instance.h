@@ -182,6 +182,11 @@ typedef struct {
     float    voiceHumFormantPct[PL_HUMANIZE_MAX_VOICES];
     /* WP-99d: Voice-Dynamics-Gain je Stimme (exakt 1.0 bei Bypass). */
     float    voiceHumGain[PL_HUMANIZE_MAX_VOICES];
+    /* WP-114: Audio-Freeze-Telemetrie (reine Anzeige). */
+    int      freezeState;       /* 0 = Live, 1 = Recording, 2 = Frozen */
+    float    freezeLoopSec;     /* aktive Loop- oder Record-Laenge in s */
+    float    freezePlayPos01;   /* normierter Playhead 0..1 */
+    float    freezeNormGain;    /* angewendeter Auto-Level-Gain (linear) */
 } PL_UiState;
 
 /* WP-34: Kategorien verworfener Events (deterministischer Ueberlauf).
@@ -240,6 +245,10 @@ void pl_instance_release(PL_Instance* inst);
 /* Live-Parameter (jeder Thread, allokationsfrei): spiegelt den Wert und
  * wendet die Modul-Setter sofort an (LIVE-Pfad inkl. Reconfigure/Panik). */
 void pl_instance_set_param(PL_Instance* inst, PL_ParamId id, double value);
+
+/* WP-114: UI hold-to-record trigger for Freeze Phrase (Hold Rec). Relaxed
+ * atomic store; the audio thread edge-detects and starts/stops recording. */
+void pl_instance_freeze_ui_hold(PL_Instance* inst, int down);
 
 /* State-Restore: alle Werte spiegeln (RESYNC, ohne Reconfigure) und die
  * Poly-Engine auf die Zielkonfiguration bringen. */

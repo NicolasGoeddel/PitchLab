@@ -194,6 +194,7 @@ add_library(pl_dsp STATIC
     src/dsp/pl_voice_char.c
     src/dsp/pl_poly_engine.c
     src/dsp/pl_poly_swap.c
+    src/dsp/pl_freeze.c
     src/dsp/pl_humanize.c
     src/dsp/pl_output_gate.c
     third_party/md_malloc/md_malloc.c
@@ -230,6 +231,7 @@ set_source_files_properties(
     src/dsp/pl_formant.c
     src/dsp/pl_multires.c
     src/dsp/pl_beatbox_sep.c
+    src/dsp/pl_freeze.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
 )
 

@@ -1341,6 +1341,15 @@ pl_add_rt_guard(pl_midi_expressivity_test)
 add_test(NAME midi_expressivity COMMAND pl_midi_expressivity_test)
 
 # ---------------------------------------------------------------------------
+# WP-114: Audio Freeze / Playable Vocal Synth & per-voice ADSR (F1..F9).
+# ---------------------------------------------------------------------------
+add_executable(pl_freeze_test freeze_test.c)
+target_link_libraries(pl_freeze_test PRIVATE pl_core m)
+target_compile_options(pl_freeze_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_freeze_test)
+add_test(NAME freeze_test COMMAND pl_freeze_test)
+
+# ---------------------------------------------------------------------------
 # WP-75: Neuronale Formant-Inferenz (Clamp, Determinsmus, Glaettung,
 # Allokationsfreiheit). Haengt am selben Schalter wie das Modul; bei OFF
 # erscheint ein sichtbarer SKIP.

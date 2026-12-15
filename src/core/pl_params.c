@@ -106,6 +106,15 @@ static const char* const kDetectorSyncModeChoices[] =
 static const char* const kVoiceUnisonChoices[] = {
     "Off (1x)", "2x", "3x", "4x", "Fill"
 };
+/* WP-114: Audio-Freeze-Betriebsart und Sustain-Pedal-Rolle. Indizes sind
+ * Vertrag; neue Eintraege nur am Ende. */
+static const char* const kFreezeModeChoices[] = {
+    "Tone (Ping-Pong)", "Tone (Phase Loop)",
+    "Phrase (Hold Rec)", "Phrase (Retro)"
+};
+static const char* const kSustainModeChoices[] = {
+    "Hold Notes", "Freeze (Hold)", "Freeze (Latch)"
+};
 /* Paket F.1c: Multi-Res Hochband-FFT-Auswahl (0 = Auto, 1..3 = fest). */
 static const char* const kMultiResShortFftChoices[] =
     { "Auto", "512", "1024", "2048" };
@@ -631,7 +640,73 @@ static const PL_ParamDesc kParams[] = {
       "", "Centers LPC formant analysis on the audio (+6.7 ms latency on "
           "WSOLA/PSOLA/Pitch-Sync/Multi-Res; 0 ms on Phase Vocoder) for "
           "zero-lag speech formant preservation. Off = 0 ms extra latency.",
-      "Formant" }
+      "Formant" },
+    /* WP-114: Audio Freeze / Playable Vocal Synth & Voice ADSR.
+     * Ausschliesslich am Ende angehaengt (gesamt 95); Defaults halten den
+     * Audiosignalweg 100 % bit-identisch und die Latenz bei 0 ms extra. */
+    [PL_PARAM_FREEZE_ACTIVE] =
+    { "freezeActive", "Freeze", PL_PARAM_BOOL,
+      0.0, 1.0, 0.0, 1.0, 1, NULL, 0,
+      "", "Toggles the Audio Freeze loop (captures the live input and feeds "
+          "the frozen loop into the wet engine while Dry stays live). "
+          "Off = bit-identical bypass, 0 ms extra latency.",
+      "Freeze" },
+    [PL_PARAM_FREEZE_MODE] =
+    { "freezeMode", "Freeze Mode", PL_PARAM_CHOICE,
+      0.0, 3.0, 0.0, 1.0, 0, kFreezeModeChoices, 4,
+      "", "Capture/loop family: Tone (Ping-Pong), Tone (Phase Loop), "
+          "Phrase (Hold Rec) or Phrase (Retro). Switched live without "
+          "rebuild or extra latency.", "Freeze" },
+    [PL_PARAM_FREEZE_PHRASE_SEC] =
+    { "freezePhraseSec", "Retro Length", PL_PARAM_FLOAT,
+      0.5, 8.0, 2.0, 0.1, 0, NULL, 0,
+      "s", "Retrospective phrase length (0.5..8.0 s) used by "
+           "Phrase (Retro).", "Freeze" },
+    [PL_PARAM_FREEZE_XFADE_MS] =
+    { "freezeXfadeMs", "Loop Crossfade", PL_PARAM_FLOAT,
+      5.0, 250.0, 40.0, 1.0, 1, NULL, 0,
+      "ms", "Crossfade length at the loop seam (5..250 ms); larger values "
+            "smooth phrase loops, shorter values keep consonants crisp.",
+      "Freeze" },
+    [PL_PARAM_FREEZE_AUTO_LEVEL] =
+    { "freezeAutoLevel", "Freeze Auto Level", PL_PARAM_BOOL,
+      0.0, 1.0, 1.0, 1.0, 1, NULL, 0,
+      "", "Normalises the captured vowel/loop to -18 dBFS with a -1 dBFS "
+          "peak safety cap (does not boost silence below -54 dBFS).",
+      "Freeze" },
+    [PL_PARAM_SUSTAIN_MODE] =
+    { "sustainMode", "Sustain Pedal (CC64)", PL_PARAM_CHOICE,
+      0.0, 2.0, 0.0, 1.0, 0, kSustainModeChoices, 3,
+      "", "Role of MIDI CC64: Hold Notes (classic sustain), Freeze (Hold) "
+          "or Freeze (Latch). In freeze roles CC64 is consumed and does not "
+          "sustain MIDI notes.", "MIDI" },
+    [PL_PARAM_FREEZE_MIDI_CC] =
+    { "freezeMidiCc", "Freeze MIDI CC", PL_PARAM_INT,
+      0.0, 119.0, 0.0, 1.0, 0, NULL, 0,
+      "", "Optional dedicated MIDI CC (1..119, 0 = Off) that toggles or "
+          "records Freeze. CC1 (mod wheel), CC64 and CC120/123 keep their "
+          "dedicated roles.", "MIDI" },
+    [PL_PARAM_ENV_ATTACK_MS] =
+    { "envAttackMs", "Env Attack", PL_PARAM_FLOAT,
+      0.0, 2000.0, 0.0, 1.0, 1, NULL, 0,
+      "ms", "Per-voice ADSR attack for MIDI notes (0 = fast anti-click "
+            "ramp). Shapes MIDI Mono/Poly; Free/Scale/Chord/Fixed Stack "
+            "held voices stay unaffected.", "Freeze" },
+    [PL_PARAM_ENV_DECAY_MS] =
+    { "envDecayMs", "Env Decay", PL_PARAM_FLOAT,
+      0.0, 2000.0, 0.0, 1.0, 1, NULL, 0,
+      "ms", "Per-voice ADSR decay time from 1.0 down to Sustain (0 = off). "
+            "Shapes MIDI notes only.", "Freeze" },
+    [PL_PARAM_ENV_SUSTAIN_PCT] =
+    { "envSustainPct", "Env Sustain", PL_PARAM_FLOAT,
+      0.0, 100.0, 100.0, 1.0, 1, NULL, 0,
+      "%", "Per-voice ADSR sustain level (0..100 %; 100 % = full level). "
+           "Shapes MIDI notes only.", "Freeze" },
+    [PL_PARAM_ENV_RELEASE_MS] =
+    { "envReleaseMs", "Env Release", PL_PARAM_FLOAT,
+      20.0, 4000.0, 20.0, 1.0, 1, NULL, 0,
+      "ms", "Per-voice ADSR release time (20..4000 ms). Default 20 ms "
+            "matches the legacy anti-click release.", "Freeze" }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -724,7 +799,18 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_REF_LEVEL_GATE_DB]    = PL_TARGET_DETECTOR,
     [PL_PARAM_VOICE_UNISON]         = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_VOICE_CHARACTER]      = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_FORMANT_LOOKAHEAD]    = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_FORMANT_LOOKAHEAD]    = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_FREEZE_ACTIVE]        = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_FREEZE_MODE]          = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_FREEZE_PHRASE_SEC]    = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_FREEZE_XFADE_MS]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_FREEZE_AUTO_LEVEL]    = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_SUSTAIN_MODE]         = PL_TARGET_FACTOR_RESOLVER,
+    [PL_PARAM_FREEZE_MIDI_CC]       = PL_TARGET_FACTOR_RESOLVER,
+    [PL_PARAM_ENV_ATTACK_MS]        = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_ENV_DECAY_MS]         = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_ENV_SUSTAIN_PCT]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_ENV_RELEASE_MS]       = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

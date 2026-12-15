@@ -296,6 +296,13 @@ struct PL_PolyEngine {
     PL_ATOMIC_FLOAT modWheelTarget;   /* 0..1 (CC1) */
     float           modWheelCur;      /* 0..1 geglaettet (~20 ms) */
     double          lfoPhase[PL_MAX_VOICES]; /* deterministische LFO-Phase je Stimme */
+    /* WP-114: per-voice ADSR mirrors + dry-stream override for Freeze. */
+    PL_ATOMIC_FLOAT envAttackMs;
+    PL_ATOMIC_FLOAT envDecayMs;
+    PL_ATOMIC_FLOAT envSustainPct;
+    PL_ATOMIC_FLOAT envReleaseMs;
+    const float*    dryOverride;
+    int             dryOverrideLen;
     /* WP-46 Schritt 2: Gate-Wunsch von aussen (0 neutral, 1 offen, 2 zu).
      * Atomarer Spiegel: Control-Thread setzt, Audio-Pfad liest einmal pro
      * Block. Default 0 = heutiges Verhalten (aus den Stimmen ableiten). */
@@ -1106,6 +1113,12 @@ PL_PolyEngine* pl_poly_engine_create(void)
     PL_ATOMIC_STORE_RLX(&eng->aftertouchMode, PL_AFTERTOUCH_OFF);
     PL_ATOMIC_STORE_RLX(&eng->modWheelTarget, 0.0f);
     eng->modWheelCur = 0.0f;
+    PL_ATOMIC_STORE_RLX(&eng->envAttackMs, 0.0f);
+    PL_ATOMIC_STORE_RLX(&eng->envDecayMs, 0.0f);
+    PL_ATOMIC_STORE_RLX(&eng->envSustainPct, 100.0f);
+    PL_ATOMIC_STORE_RLX(&eng->envReleaseMs, 20.0f);
+    eng->dryOverride = NULL;
+    eng->dryOverrideLen = 0;
     eng->tbDryRmsSq = 0.0f;
     eng->tbWetRmsSq = 0.0f;
     eng->tbGainCur  = 1.0f;
@@ -1287,6 +1300,13 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     /* WP-111: Lookahead-Flag vor dem Pool-Aufbau spiegeln. */
     pl_voice_pool_set_formant_lookahead(eng->pool, eng->formantLookahead);
     pl_voice_pool_prepare(eng->pool, eng->sampleRate, nChannels);
+    pl_voice_pool_set_env_adsr(eng->pool,
+        PL_ATOMIC_LOAD_RLX(&eng->envAttackMs),
+        PL_ATOMIC_LOAD_RLX(&eng->envDecayMs),
+        PL_ATOMIC_LOAD_RLX(&eng->envSustainPct),
+        PL_ATOMIC_LOAD_RLX(&eng->envReleaseMs));
+    eng->dryOverride = NULL;
+    eng->dryOverrideLen = 0;
     /* WP-82: Delay-Lines vorallokieren (Allokation nur hier). */
     if (eng->humanize != NULL)
         (void)pl_humanize_prepare(eng->humanize, eng->sampleRate);
@@ -1428,6 +1448,8 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
     PL_ATOMIC_STORE_RLX(&eng->uiBbPercRms, 0.0f);
     PL_ATOMIC_STORE_RLX(&eng->uiAgcGain, 1.0f);
     PL_ATOMIC_STORE_RLX(&eng->uiTbEnvPeak, 0.0f);
+    eng->dryOverride = NULL;
+    eng->dryOverrideLen = 0;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1838,6 +1860,43 @@ void pl_poly_engine_set_poly_aftertouch(PL_PolyEngine* eng, int note, float val0
 {
     if (eng != NULL && eng->pool != NULL)
         pl_voice_pool_set_poly_aftertouch(eng->pool, note, val01);
+}
+
+void pl_poly_engine_set_env_adsr(PL_PolyEngine* eng, float attackMs,
+                                 float decayMs, float sustainPct,
+                                 float releaseMs)
+{
+    if (eng == NULL)
+        return;
+    if (!isfinite(attackMs) || attackMs < 0.0f) attackMs = 0.0f;
+    if (attackMs > 2000.0f) attackMs = 2000.0f;
+    if (!isfinite(decayMs) || decayMs < 0.0f) decayMs = 0.0f;
+    if (decayMs > 2000.0f) decayMs = 2000.0f;
+    if (!isfinite(sustainPct) || sustainPct < 0.0f) sustainPct = 0.0f;
+    if (sustainPct > 100.0f) sustainPct = 100.0f;
+    if (!isfinite(releaseMs) || releaseMs < 20.0f) releaseMs = 20.0f;
+    if (releaseMs > 4000.0f) releaseMs = 4000.0f;
+    PL_ATOMIC_STORE_RLX(&eng->envAttackMs, attackMs);
+    PL_ATOMIC_STORE_RLX(&eng->envDecayMs, decayMs);
+    PL_ATOMIC_STORE_RLX(&eng->envSustainPct, sustainPct);
+    PL_ATOMIC_STORE_RLX(&eng->envReleaseMs, releaseMs);
+    if (eng->pool != NULL)
+        pl_voice_pool_set_env_adsr(eng->pool, attackMs, decayMs,
+                                   sustainPct, releaseMs);
+}
+
+void pl_poly_engine_set_dry_override(PL_PolyEngine* eng,
+                                      const float* dryMono, int nSamples)
+{
+    if (eng == NULL)
+        return;
+    if (dryMono == NULL || nSamples <= 0) {
+        eng->dryOverride = NULL;
+        eng->dryOverrideLen = 0;
+    } else {
+        eng->dryOverride = dryMono;
+        eng->dryOverrideLen = nSamples;
+    }
 }
 
 void pl_poly_engine_set_gate_override(PL_PolyEngine* eng, int wish)
@@ -3197,13 +3256,16 @@ static void poly_mix_sample_agc_swell(PL_PolyEngine* eng, int nCh, float* wet,
                                       int gateWish, float* wetSq,
                                       int swellActive, double swellDuckStep,
                                       double swellRiseStep,
-                                      int swellPluckHold)
+                                      int swellPluckHold,
+                                      int dryOverrideActive,
+                                      float dryOverrideValue)
 {
     int ch;
     float wetSqLocal = 0.0f;
     float tbScale = 1.0f;
     (void)ch;
-        const float dryMono = (inValid & 1u) ? raw[0] : 0.0f;
+        const float rawDry = (inValid & 1u) ? raw[0] : 0.0f;
+        const float dryMono = dryOverrideActive ? dryOverrideValue : rawDry;
         const int activeVoices = pl_voice_pool_active_count(eng->pool);
         const int bbActive = (eng->beatboxBypass != 0 && eng->bbSep != NULL);
         const float bbP = bbActive ? eng->bbPercFrame[eng->fifoIdx] : 0.0f;
@@ -3234,7 +3296,7 @@ static void poly_mix_sample_agc_swell(PL_PolyEngine* eng, int nCh, float* wet,
              *   Transienten-Bypass (tbE > 0.05), waehrend perkussiver Bursts
              *   sowie waehrend der ersten 20 ms nach Pausen-Einsatz. */
             const float dryD = (eng->mix != NULL)
-                ? pl_mix_last_dry(eng->mix) : dryMono;
+                ? pl_mix_last_dry(eng->mix) : rawDry;
             const float dryRef = bbActive ? (dryD - bbP) : dryD;
             const float drySq = dryRef * dryRef;
             const int bbPercBurst = bbActive
@@ -3290,7 +3352,7 @@ static void poly_mix_sample_agc_swell(PL_PolyEngine* eng, int nCh, float* wet,
             tbScale = 1.0f;
         } else if (!bbActive) {
             const float dryD = (eng->mix != NULL)
-                ? pl_mix_last_dry(eng->mix) : dryMono;
+                ? pl_mix_last_dry(eng->mix) : rawDry;
             const float drySq = dryD * dryD;
             const float postWetSq = wetSqLocal * norm * norm;
 
@@ -3944,10 +4006,19 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
             }
         }
 
-        poly_mix_sample_agc_swell(eng, nCh, wet, raw, inValid,
-                                  gateWish, &wetSq, swellActive,
-                                  swellDuckStep, swellRiseStep,
-                                  swellPluckHold);
+        {
+            int dryOvActive = 0;
+            float dryOvValue = 0.0f;
+            if (eng->dryOverride != NULL && s < eng->dryOverrideLen) {
+                dryOvActive = 1;
+                dryOvValue = pl_poly_sanitize(eng->dryOverride[s]);
+            }
+            poly_mix_sample_agc_swell(eng, nCh, wet, raw, inValid,
+                                      gateWish, &wetSq, swellActive,
+                                      swellDuckStep, swellRiseStep,
+                                      swellPluckHold,
+                                      dryOvActive, dryOvValue);
+        }
 
         /* Dry/Wet-Mischung, Wet-Gate und Limiter ueber PL_Mix (WP-26/S5b).
            Dry-Quelle ist der ROHWERT-Snapshot von input_1 (bereits oben per
@@ -4015,6 +4086,10 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
 
     /* WP-96: Onset-Merker gilt nur fuer den gerade verarbeiteten Block. */
     eng->swellGotOnset = 0;
+
+    /* WP-114: Der Dry-Override gilt genau fuer diesen process()-Aufruf. */
+    eng->dryOverride = NULL;
+    eng->dryOverrideLen = 0;
 }
 
 /* ------------------------------------------------------------------------- */

@@ -55,6 +55,7 @@ const char* tabName(int tab)
     case 4: return "Voices & Mix";
     case 5: return "MIDI & Expr";
     case 6: return "Detection";
+    case 7: return "Freeze & Env";
     default: return "Engine";
     }
 }
@@ -68,7 +69,8 @@ const char* tabHelpSummary(int tab)
     case 3: return "Micro-timing, organic drift, onset scoop and voice dynamics.";
     case 4: return "Pitch mode, voice pool, glide and stereo mix.";
     case 5: return "MIDI expression, aftertouch and audio-to-MIDI.";
-    default: return "Pitch detection, gating and tracking.";
+    case 6: return "Pitch detection, gating and tracking.";
+    default: return "Audio Freeze loop, capture modes and MIDI note ADSR.";
     }
 }
 /* Rich quick-help text for every host parameter. */
@@ -472,6 +474,68 @@ RichHelpText paramHelpText(int index)
         return { "Sets the minimum Input 2 loudness for pitch detection.",
                  "-66 dBFS tracks almost everything; -36 dBFS is the factory "
                  "sidechain-bass setting that ignores quiet ringing strings." };
+    /* WP-114: Audio Freeze / Playable Vocal Synth & per-voice ADSR. */
+    case PL_PARAM_FREEZE_ACTIVE:
+        return { "Toggles the Audio Freeze loop.",
+                 "Captures the live input into a seamless loop that feeds the "
+                 "pitch engine and detector, while Dry stays on the live "
+                 "microphone. Off is a bit-identical bypass with 0 ms extra "
+                 "latency." };
+    case PL_PARAM_FREEZE_MODE:
+        return { "Chooses the capture and loop family.",
+                 "Tone (Ping-Pong) is a smooth forward/backward vowel pad, "
+                 "Tone (Phase Loop) a forward loop with phase-aligned seam, "
+                 "Phrase (Hold Rec) records while held and loops on release, "
+                 "and Phrase (Retro) captures the last Retro Length seconds." };
+    case PL_PARAM_FREEZE_PHRASE_SEC:
+        return { "Sets the retrospective phrase length (0.5..8 s).",
+                 "Only used by Phrase (Retro): pressing Freeze grabs the last "
+                 "N seconds of input and loops it seamlessly. The other modes "
+                 "use a fixed 250 ms tone window or the held record length." };
+    case PL_PARAM_FREEZE_XFADE_MS:
+        return { "Sets the crossfade length at the loop seam.",
+                 "Larger values smooth phrase loops and mask pitch drift; "
+                 "shorter values keep consonants crisp. It sets the phase-loop "
+                 "seam window and the phrase-loop crossfade." };
+    case PL_PARAM_FREEZE_AUTO_LEVEL:
+        return { "Normalises captured vowels to a consistent synth level.",
+                 "The captured loop is brought toward -18 dBFS with a -1 dBFS "
+                 "peak safety cap, but silence below -54 dBFS is never boosted. "
+                 "Toggling it live smoothly slews the gain over 20 ms." };
+    case PL_PARAM_SUSTAIN_MODE:
+        return { "Chooses the role of the Sustain Pedal (MIDI CC64).",
+                 "Hold Notes keeps the classic sustain behaviour. Freeze "
+                 "(Hold) captures while the pedal is down and unfreezes on "
+                 "release; Freeze (Latch) toggles Freeze on each press. In the "
+                 "two Freeze roles CC64 is consumed and never sticks MIDI notes." };
+    case PL_PARAM_FREEZE_MIDI_CC:
+        return { "Assigns an optional dedicated MIDI CC to Freeze.",
+                 "0 is Off. CC 1..119 toggles Freeze (or records in Phrase "
+                 "Hold Rec). CC1 (mod wheel), CC64 (sustain) and CC120/123 "
+                 "(panic) keep their dedicated roles and cannot be selected." };
+    case PL_PARAM_ENV_ATTACK_MS:
+        return { "Sets the per-voice ADSR attack time for MIDI notes.",
+                 "0 ms keeps the fast anti-click ramp. Longer values swell each "
+                 "new MIDI note smoothly from silence. Only MIDI Mono and MIDI "
+                 "Poly notes are shaped; Free, Scale, MIDI Chord and Fixed "
+                 "Stack held voices stay unaffected." };
+    case PL_PARAM_ENV_DECAY_MS:
+        return { "Sets the per-voice ADSR decay time.",
+                 "After the attack the voice glides from full level down to the "
+                 "Sustain level over this time. 0 ms disables decay; it shapes "
+                 "MIDI notes only." };
+    case PL_PARAM_ENV_SUSTAIN_PCT:
+        return { "Sets the held level of the per-voice ADSR.",
+                 "100 % keeps the note at full level. Lower values let the "
+                 "attack and decay settle to a quieter sustain, and dragging "
+                 "the slider while holding a chord is smoothed over 10 ms so it "
+                 "never clicks." };
+    case PL_PARAM_ENV_RELEASE_MS:
+        return { "Sets the per-voice release time after Note Off.",
+                 "The voice fades from its current level to silence over this "
+                 "time before returning to idle. 20 ms matches the legacy "
+                 "anti-click release; voice stealing always uses the fast 20 ms "
+                 "fade." };
     default:
         return { "", "" };
     }
@@ -605,6 +669,7 @@ void PitchLabDpfUI::drawHelpModal()
         static const int kMidiIds[] = {
             PL_PARAM_PITCH_WHEEL_RANGE, PL_PARAM_VELOCITY_DEPTH,
             PL_PARAM_MOD_DEPTH_CENTS, PL_PARAM_AFTERTOUCH_MODE,
+            PL_PARAM_SUSTAIN_MODE, PL_PARAM_FREEZE_MIDI_CC,
             PL_PARAM_MIDI_OUT_ENABLED, PL_PARAM_BEND_RANGE,
             PL_PARAM_VELOCITY_FLOOR, PL_PARAM_VELOCITY_CEILING
         };
@@ -617,6 +682,13 @@ void PitchLabDpfUI::drawHelpModal()
             PL_PARAM_WET_ATTACK_SWELL_MS, PL_PARAM_REF_PITCH_DETECTOR,
             PL_PARAM_REF_DETECTION_PROFILE, PL_PARAM_REF_PITCH_MIN_HZ,
             PL_PARAM_REF_PITCH_MAX_HZ, PL_PARAM_REF_LEVEL_GATE_DB
+        };
+        static const int kFreezeIds[] = {
+            PL_PARAM_FREEZE_ACTIVE, PL_PARAM_FREEZE_MODE,
+            PL_PARAM_FREEZE_PHRASE_SEC, PL_PARAM_FREEZE_XFADE_MS,
+            PL_PARAM_FREEZE_AUTO_LEVEL, PL_PARAM_ENV_ATTACK_MS,
+            PL_PARAM_ENV_DECAY_MS, PL_PARAM_ENV_SUSTAIN_PCT,
+            PL_PARAM_ENV_RELEASE_MS
         };
 
         const int* ids = kEngineIds;
@@ -650,6 +722,11 @@ void PitchLabDpfUI::drawHelpModal()
         {
             ids = kDetectIds;
             count = static_cast<int>(sizeof(kDetectIds) / sizeof(kDetectIds[0]));
+        }
+        else if (helpTab_ == DeckFreeze)
+        {
+            ids = kFreezeIds;
+            count = static_cast<int>(sizeof(kFreezeIds) / sizeof(kFreezeIds[0]));
         }
 
         auto drawHelpCard = [&](int idx) {

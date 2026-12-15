@@ -94,6 +94,16 @@ void pl_poly_swap_set_mod_wheel(PL_PolySwap* s, float val01);
 void pl_poly_swap_set_channel_pressure(PL_PolySwap* s, float val01);
 void pl_poly_swap_set_poly_aftertouch(PL_PolySwap* s, int note, float val01);
 
+/* WP-114: per-voice ADSR mirror (inherited by new builds, applied live to
+ * active/pending engines; no rebuild). */
+void pl_poly_swap_set_env_adsr(PL_PolySwap* s, float attackMs, float decayMs,
+                               float sustainPct, float releaseMs);
+
+/* WP-114: live microphone stream for the Dry delay ring of the next
+ * pl_poly_swap_process() call (frozen stream stays on the wet path). */
+void pl_poly_swap_set_dry_override(PL_PolySwap* s, const float* dryMono,
+                                   int nSamples);
+
 /* Betriebsart (WP-45 / Paket E.3): Phase-Lock und Abbildung der Synthese.
  * Modi 0 = Aus, 1 = Phase-Lock, 2 = Gebiet.
  * Setzt den Spiegel fuer

@@ -72,6 +72,15 @@ static bool translateMidiIn(const MidiEvent& me, PL_MidiInEvent& out, int offset
             out.type = PL_MIDIIN_ALL_NOTES_OFF;
             return true;
         default:
+            /* WP-114: forward all other CC 0..119 as a generic control change
+             * so the optional Freeze MIDI CC (and future CC mappings) work. */
+            if ((d[1] & 0x7F) <= 119)
+            {
+                out.type  = PL_MIDIIN_CC;
+                out.note  = d[1] & 0x7F;
+                out.value = d[2] & 0x7F;
+                return true;
+            }
             return false;
         }
 
@@ -148,7 +157,7 @@ static void buildMidiOut(const PL_MidiEvent& e, MidiEvent& me, uint32_t frame)
 // ---------------------------------------------------------------------------
 
 PitchLabDpfPlugin::PitchLabDpfPlugin()
-    : Plugin(PL_PARAM_COUNT, 0, 9)  // 70 parameters, 0 programs, 9 states
+    : Plugin(PL_PARAM_COUNT, 0, 9)  // 95 parameters, 0 programs, 9 states
 {
     instance = pl_instance_create();
 
@@ -189,6 +198,12 @@ void PitchLabDpfPlugin::uiSetPhaseLock(int mode) noexcept
     if (instance != nullptr)
         pl_instance_set_phase_lock(instance, mode);
     requestServiceWake();
+}
+
+void PitchLabDpfPlugin::uiSetFreezeHold(bool down) noexcept
+{
+    if (instance != nullptr)
+        pl_instance_freeze_ui_hold(instance, down ? 1 : 0);
 }
 
 std::string PitchLabDpfPlugin::uiActivePreset() const
@@ -316,7 +331,7 @@ void PitchLabDpfPlugin::initState(uint32_t index, State& state)
         state.key          = "uiDeckTab";
         state.defaultValue = "0";
         state.label        = "UI Deck Tab";
-        state.description  = "Parameter deck tab (0..6)";
+        state.description  = "Parameter deck tab (0..7)";
         state.hints        = kStateIsHostReadable;
         break;
     case 6:
@@ -451,7 +466,7 @@ void PitchLabDpfPlugin::setState(const char* key, const char* value)
     else if (std::strcmp(key, "uiStageTab") == 0)
         uiStageTab_.store(clampInt(parsed, 0, 3), std::memory_order_relaxed);
     else if (std::strcmp(key, "uiDeckTab") == 0)
-        uiDeckTab_.store(clampInt(parsed, 0, 6), std::memory_order_relaxed);
+        uiDeckTab_.store(clampInt(parsed, 0, 7), std::memory_order_relaxed);
     else if (std::strcmp(key, "uiDeckCollapsed") == 0)
         uiDeckCollapsed_.store(clampInt(parsed, 0, 1), std::memory_order_relaxed);
     /* WP-109: piano-roll zoom (0 = Fit, 1..4 = 1..4 Oct, 5 = Full). UI-only,

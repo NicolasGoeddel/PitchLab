@@ -82,8 +82,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 84,
-          "PL_PARAM_COUNT == 84 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 95,
+          "PL_PARAM_COUNT == 95 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -138,7 +138,7 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 84 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 95 Parameter: symbol/name/min/max/def/hints/enumValues");
 
     /* WP-98/WP-99c: Parameter an Index 70 (Roundtrip, jetzt 0..50 %). */
     plugin.testSetParameter(PL_PARAM_HUMANIZE_FORMANT_SPREAD, 35.0f);
@@ -1835,7 +1835,7 @@ void testDpf12MetadataAndUiState()
     plugin.testSetState("uiDeckTab", "-5");
     check(stateIs("uiDeckTab", "0"), "uiDeckTab -5 -> 0 geklemmt");
     plugin.testSetState("uiDeckTab", "99");
-    check(stateIs("uiDeckTab", "6"), "uiDeckTab 99 -> 6 geklemmt (7 Decks)");
+    check(stateIs("uiDeckTab", "7"), "uiDeckTab 99 -> 7 geklemmt (8 Decks)");
     plugin.testSetState("uiDeckCollapsed", "1");
     check(stateIs("uiDeckCollapsed", "1"), "uiDeckCollapsed 1 -> 1");
     plugin.testSetState("uiDeckCollapsed", "7");
@@ -1853,7 +1853,7 @@ void testDpf12MetadataAndUiState()
           "uiPitchZoom 99 -> 5 geklemmt (Full)");
 
     /* The parameter contract is untouched by the state extension. */
-    check(PL_PARAM_COUNT == 84, "PL_PARAM_COUNT ist 84 (WP-111)");
+    check(PL_PARAM_COUNT == 95, "PL_PARAM_COUNT ist 95 (WP-114)");
 }
 
 // ---------------------------------------------------------------------------

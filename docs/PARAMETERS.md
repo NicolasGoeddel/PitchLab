@@ -924,6 +924,17 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `voiceUnison` | choice | - | - | Off (1x) | ja | Off (1x), 2x, 3x, 4x, Fill | POLY_ENGINE |
 | `voiceCharacter` | float | 0.0 … 100.0 | 1.0 | 0.0 | ja | - | POLY_ENGINE |
 | `formantLookahead` | bool | - | - | false | nein | - | POLY_ENGINE |
+| `freezeActive` | bool | - | - | false | ja | - | POLY_ENGINE |
+| `freezeMode` | choice | - | - | Tone (Ping-Pong) | nein | Tone (Ping-Pong), Tone (Phase Loop), Phrase (Hold Rec), Phrase (Retro) | POLY_ENGINE |
+| `freezePhraseSec` | float | 0.5 … 8.0 | 0.1 | 2.0 | nein | - | POLY_ENGINE |
+| `freezeXfadeMs` | float | 5.0 … 250.0 | 1.0 | 40.0 | ja | - | POLY_ENGINE |
+| `freezeAutoLevel` | bool | - | - | true | ja | - | POLY_ENGINE |
+| `sustainMode` | choice | - | - | Hold Notes | nein | Hold Notes, Freeze (Hold), Freeze (Latch) | FACTOR_RESOLVER |
+| `freezeMidiCc` | int | 0 … 119 | 1 | 0 | nein | - | FACTOR_RESOLVER |
+| `envAttackMs` | float | 0.0 … 2000.0 | 1.0 | 0.0 | ja | - | POLY_ENGINE |
+| `envDecayMs` | float | 0.0 … 2000.0 | 1.0 | 0.0 | ja | - | POLY_ENGINE |
+| `envSustainPct` | float | 0.0 … 100.0 | 1.0 | 100.0 | ja | - | POLY_ENGINE |
+| `envReleaseMs` | float | 20.0 … 4000.0 | 1.0 | 20.0 | ja | - | POLY_ENGINE |
 <!-- END GENERATED -->
 
 `voiceCharacter` lebt im **Humanize**-Deck (Karte `VOCAL CHARACTER`) und ist an
@@ -943,3 +954,30 @@ PSOLA, Pitch-Sync FFT und Multi-Res FFT **+6,7 ms** (320 Samples @ 48 kHz,
 samplerate-skaliert) für präzise Formanten bei schnellen Sprachübergängen;
 im Phase Vocoder bleibt der Schalter wirkungslos (0 ms). Der Wechsel ist
 nicht automatisierbar und läuft klickfrei über den Poly-Swap.
+
+## 10. Audio Freeze & Voice ADSR (WP-114)
+
+`freezeActive` schaltet eine **Vor-Stufe vor Pitch-Engine und Detektor**:
+Der Live-Eingang wird in einem vorallokierten 8-s-Ring gesammelt und bei
+Bedarf per O(1)-Zeigertausch als Loop eingefroren. Der Loop speist Motor und
+Detektor, während der **Dry-Zweig weiterhin den Live-Mikrofoneingang** nutzt
+(Dry-Override nur bei aktivem Freeze; `Dry/Wet = 0 %` bleibt reines Live-Signal).
+Es gibt **0 ms Zusatzlatenz** und keinen Motor-Rebuild. Im Default (`Off`)
+bleibt der Signalweg 100 % bit-identisch.
+
+- `freezeMode`: `Tone (Ping-Pong)` (reflektierender Vokal-Pad, 250 ms),
+ `Tone (Phase Loop)` (vorwärts, korrelationsphasiger Naht), `Phrase (Hold Rec)`
+ (halten = aufnehmen, loslassen = bis 8 s loopen) und `Phrase (Retro)`
+ (letzte `freezePhraseSec` Sekunden).
+- `freezeAutoLevel` normalisiert den Loop auf −18 dBFS mit −1-dBFS-Peakdeckel;
+ unter −54 dBFS wird nicht angehoben. `freezeXfadeMs` setzt das Nahtfenster
+ für Phase-/Phrase-Loops.
+- `sustainMode` bestimmt die Rolle von CC64: `Hold Notes` (klassisch),
+ `Freeze (Hold)` oder `Freeze (Latch)`. In den Freeze-Rollen wird CC64
+ konsumiert und hält keine MIDI-Noten mehr. `freezeMidiCc` (1..119) ist ein
+ optionaler eigener Freeze-CC; CC1, CC64 und CC120/123 behalten ihre Rollen.
+- `envAttackMs`, `envDecayMs`, `envSustainPct`, `envReleaseMs` bilden eine
+ Per-Voice-ADSR für **MIDI-Noten** (`MIDI Mono` / `MIDI Poly`). Default
+ `0 / 0 / 100 / 20 ms` ist bit-identisch zum alten Anticlick-Verhalten;
+ gehaltene Stimmen aus `Free`, `Scale`, `MIDI Chord` und `Fixed Stack`
+ bleiben unberührt, Voice-Stealing nutzt weiterhin die schnellen 20 ms.

@@ -65,6 +65,7 @@ private:
         DeckVoices,
         DeckMidi,
         DeckDetection,
+        DeckFreeze,    /* WP-114: appended so saved 0..6 stay valid */
         DeckCount
     };
 
@@ -81,6 +82,7 @@ private:
     void drawDeckVoices(ImVec2 pos, ImVec2 size);
     void drawDeckMidi(ImVec2 pos, ImVec2 size);
     void drawDeckDetection(ImVec2 pos, ImVec2 size);
+    void drawDeckFreeze(ImVec2 pos, ImVec2 size);
     void drawHelpModal();
     void drawMatrixModal();
     void drawPresetsModal();
@@ -174,6 +176,8 @@ private:
     /* WP-97: Detection-Deck-Sub-Tab (0 = Input 1 Main, 1 = Input 2 Sidechain). */
     int  detSubTab_ = 0;
     bool deckCollapsed_ = false; /* Deck reduced to its 42 px tab strip */
+    /* WP-114: Quick-Bar hold-to-record button state (Phrase Hold Rec). */
+    bool freezeHoldActive_ = false;
     /* Paket I.4: DAW-grade slider ergonomics. */
     int  focusedSliderParam_ = -1;
     int  editBoxParam_ = -1;

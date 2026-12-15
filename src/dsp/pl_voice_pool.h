@@ -135,6 +135,15 @@ typedef enum {
                               * ist. Danach -> ACTIVE. */
 } PL_VoiceState;
 
+/** WP-114: Per-Voice-ADSR-Stadium (nur fuer MIDI-Noten aktiv). */
+typedef enum {
+    PL_ENV_LEGACY  = 0,
+    PL_ENV_ATTACK  = 1,
+    PL_ENV_DECAY   = 2,
+    PL_ENV_SUSTAIN = 3,
+    PL_ENV_RELEASE = 4
+} PL_EnvStage;
+
 /** WP-92: zuletzt gespielte/losgelassene Note als Glide-Quelle.
  *  Feste Tabelle in der Groesse des Stimmen-Pools, keine Allokation. */
 typedef struct {
@@ -232,6 +241,13 @@ typedef struct {
                                              * Anticlick-Fade nach Priming) */
     float  attackInc;                       /* Gain-Inkrement pro Sample */
     float  releaseInc;                      /* Gain-Dekrement pro Sample */
+    /* WP-114: Per-Voice-ADSR. Default (A=0/D=0/S=100/R=20 ms) UND
+     * isHeldVoice != 0 laufen exakt ueber die bisherige Legacy-Logik. */
+    int    envStage;                        /* PL_EnvStage */
+    int    isHeldVoice;                     /* 1 = hold_note/activate_slot */
+    int    pendingIsHeldVoice;              /* Ziel-Flag beim Steal */
+    float  envRelStart;                     /* Gain beim Release-Beginn */
+    float  envRelStep;                      /* linearer Floor pro Sample */
     unsigned long long startOrder;          /* fuer Oldest-Steal */
     /* WP-100: Unison-Doubling & Clone-First Stealing.
      *   isClone    : 0 = Primaerstimme (echte gedrueckte Taste), 1 = Unison-Kopie.
@@ -341,6 +357,13 @@ void pl_voice_pool_reset(PL_VoicePool* pool);
 /* Maximale Anzahl gleichzeitig klingender Noten 1..PL_MAX_VOICES. Keine Alloc. */
 void pl_voice_pool_set_max_voices(PL_VoicePool* pool, int maxVoices);
 int  pl_voice_pool_get_max_voices(const PL_VoicePool* pool);
+
+/* WP-114: Per-Voice-ADSR fuer MIDI-Noten. Default 0/0/100/20 ms haelt den
+ * Audio-Pfad und alle gehaltenen Voices (Free/Scale/Chord/Fixed Stack)
+ * bit-identisch. Allokations- und lockfrei. */
+void pl_voice_pool_set_env_adsr(PL_VoicePool* pool, float attackMs,
+                                float decayMs, float sustainPct,
+                                float releaseMs);
 
 /* Paket M: Velocity-Tiefe (0..1), Aftertouch-Modus (PL_AftertouchMode),
  * Channel Pressure (0..1) und Polyphonic Aftertouch (note, 0..1). Alle

@@ -25,6 +25,7 @@
 #include "pl_buildinfo.h"
 #include "pl_chord_detect.h"
 #include "pl_factor_resolver.h"
+#include "pl_freeze.h"
 #include "pl_harmony.h"
 #include "pl_params.h"
 #include "pl_pitch_detect.h"
@@ -134,6 +135,10 @@ bool PitchLabDpfUI::paramEnabled(int index) const
     }
     case PL_PARAM_PITCH_REFERENCE:
         return isOneOf(source, 2, 3);
+    case PL_PARAM_FREEZE_PHRASE_SEC:
+        /* WP-114: Retro Length only matters in Phrase (Retro). */
+        return static_cast<int>(values[PL_PARAM_FREEZE_MODE] + 0.5f)
+               == PL_FREEZE_MODE_PHRASE_RETRO;
     case PL_PARAM_DETECTOR_SYNC_MS:
         return static_cast<int>(values[PL_PARAM_DETECTOR_SYNC_MODE] + 0.5f)
                == PL_POLY_SYNC_MANUAL;
@@ -205,6 +210,13 @@ void PitchLabDpfUI::paramValueText(int index, char* out, std::size_t n) const
                 std::snprintf(out, n, "Legato %d ms", v);
             else
                 std::snprintf(out, n, "Always");
+        }
+        else if (index == PL_PARAM_FREEZE_MIDI_CC)
+        {
+            if (v <= 0)
+                std::snprintf(out, n, "Off");
+            else
+                std::snprintf(out, n, "CC %d", v);
         }
         else
             std::snprintf(out, n, "%d", v);
@@ -279,6 +291,22 @@ const char* PitchLabDpfUI::paramContextHint(int index) const
         return "Auto disables in Free / Fixed Root and on slow motors";
     case PL_PARAM_DETECTOR_SYNC_MS:
         return "Only when Detector Sync = Manual";
+    case PL_PARAM_FREEZE_PHRASE_SEC:
+        return "Only in Phrase (Retro)";
+    case PL_PARAM_FREEZE_ACTIVE:
+    case PL_PARAM_FREEZE_MODE:
+    case PL_PARAM_FREEZE_XFADE_MS:
+    case PL_PARAM_FREEZE_AUTO_LEVEL:
+        return "0 ms extra latency; Dry stays live";
+    case PL_PARAM_SUSTAIN_MODE:
+        return "CC64 role: hold notes or control Freeze";
+    case PL_PARAM_FREEZE_MIDI_CC:
+        return "0 = Off; CC1/64/120/123 keep dedicated roles";
+    case PL_PARAM_ENV_ATTACK_MS:
+    case PL_PARAM_ENV_DECAY_MS:
+    case PL_PARAM_ENV_SUSTAIN_PCT:
+    case PL_PARAM_ENV_RELEASE_MS:
+        return "Shapes MIDI notes only (MIDI Mono / MIDI Poly)";
     case PL_PARAM_WET_ATTACK_SWELL_MS:
         return "0 ms extra latency; active in detector-tracked modes";
     case PL_PARAM_REF_PITCH_DETECTOR:
@@ -427,6 +455,13 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
             char nm[8];
             noteName(v, nm, sizeof(nm));
             std::snprintf(shown, sizeof(shown), "%s (%d)", nm, v);
+        }
+        else if (index == PL_PARAM_FREEZE_MIDI_CC)
+        {
+            if (v <= 0)
+                std::snprintf(shown, sizeof(shown), "Off");
+            else
+                std::snprintf(shown, sizeof(shown), "CC %d", v);
         }
         else
             std::snprintf(shown, sizeof(shown), "%d", v);
@@ -734,7 +769,11 @@ void PitchLabDpfUI::drawLabeledSegmented(const char* label, int index,
     {
         setParamValue(index, static_cast<float>(cur));
     }
-    ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + kRowPitch));
+    {
+        const float rowPitch = (rowPitchOverride_ > 0.0f)
+            ? rowPitchOverride_ : kRowPitch;
+        ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + rowPitch));
+    }
     (void)label;
     ImGui::PopID();
     if (!en) ImGui::EndDisabled();
@@ -764,7 +803,11 @@ void PitchLabDpfUI::drawLabeledCombo(const char* label, int index, ImU32 color,
     if (cur >= d->nChoices) cur = d->nChoices - 1;
     if (ImGui::Combo("##c", &cur, d->choices, d->nChoices))
         setParamValue(index, static_cast<float>(cur));
-    ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + kRowPitch));
+    {
+        const float rowPitch = (rowPitchOverride_ > 0.0f)
+            ? rowPitchOverride_ : kRowPitch;
+        ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + rowPitch));
+    }
     (void)color;
     (void)label;
     ImGui::PopID();
@@ -818,7 +861,11 @@ void PitchLabDpfUI::drawParamControl(int index, ImU32 color, float width)
         if (segmented("##b", ImVec2(controlX, rowPos.y),
                       ImVec2(controlW, kControlH), items, 2, &cur, color, en))
             setParamValue(index, cur ? 1.0f : 0.0f);
-        ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + kRowPitch));
+        {
+            const float rowPitch = (rowPitchOverride_ > 0.0f)
+                ? rowPitchOverride_ : kRowPitch;
+            ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + rowPitch));
+        }
         ImGui::PopID();
         if (!en) ImGui::EndDisabled();
         return;

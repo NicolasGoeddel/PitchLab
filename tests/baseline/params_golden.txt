@@ -85,3 +85,14 @@ humanizeRetriggerMs	float	0	200	0	5	1	POLY_ENGINE	-
 voiceUnison	choice	0	4	0	1	1	POLY_ENGINE	Off (1x), 2x, 3x, 4x, Fill
 voiceCharacter	float	0	100	0	1	1	POLY_ENGINE	-
 formantLookahead	bool	0	1	0	1	0	POLY_ENGINE	-
+freezeActive	bool	0	1	0	1	1	POLY_ENGINE	-
+freezeMode	choice	0	3	0	1	0	POLY_ENGINE	Tone (Ping-Pong), Tone (Phase Loop), Phrase (Hold Rec), Phrase (Retro)
+freezePhraseSec	float	0.5	8	2	0.1	0	POLY_ENGINE	-
+freezeXfadeMs	float	5	250	40	1	1	POLY_ENGINE	-
+freezeAutoLevel	bool	0	1	1	1	1	POLY_ENGINE	-
+sustainMode	choice	0	2	0	1	0	FACTOR_RESOLVER	Hold Notes, Freeze (Hold), Freeze (Latch)
+freezeMidiCc	int	0	119	0	1	0	FACTOR_RESOLVER	-
+envAttackMs	float	0	2000	0	1	1	POLY_ENGINE	-
+envDecayMs	float	0	2000	0	1	1	POLY_ENGINE	-
+envSustainPct	float	0	100	100	1	1	POLY_ENGINE	-
+envReleaseMs	float	20	4000	20	1	1	POLY_ENGINE	-
