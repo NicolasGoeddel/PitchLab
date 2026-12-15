@@ -206,6 +206,12 @@ void PitchLabDpfPlugin::uiSetFreezeHold(bool down) noexcept
         pl_instance_freeze_ui_hold(instance, down ? 1 : 0);
 }
 
+void PitchLabDpfPlugin::uiClearFreeze() noexcept
+{
+    if (instance != nullptr)
+        pl_instance_freeze_ui_clear(instance);
+}
+
 std::string PitchLabDpfPlugin::uiActivePreset() const
 {
     std::lock_guard<std::mutex> lock(activePresetMutex_);

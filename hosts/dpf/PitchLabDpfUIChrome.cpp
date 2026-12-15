@@ -754,16 +754,6 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
     const float ctrlY = pos.y + 34.0f;
     const float ctrlH = 28.0f;
     const float labelSize = narrow ? 10.5f : 11.0f;
-    const int freezeModeNow =
-        static_cast<int>(values[PL_PARAM_FREEZE_MODE] + 0.5f);
-    const bool freezeHoldMode =
-        (freezeModeNow == PL_FREEZE_MODE_PHRASE_REC);
-    if (!freezeHoldMode && freezeHoldActive_)
-    {
-        if (plugin != nullptr)
-            plugin->uiSetFreezeHold(false);
-        freezeHoldActive_ = false;
-    }
 
     auto sep = [&]() {
         const float sx = x + kSepPad;
@@ -835,20 +825,35 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
     }
     sep();
 
-    /* WP-114: Audio Freeze. Tone/Retro click toggles; Phrase Hold Rec uses
-     * press-and-hold (release commits or cancels a short tap). */
+    /* WP-114b: Audio Freeze uses the unified Hold-to-Sample interaction:
+     * press+hold samples, release commits/loops; a quick tap clears a frozen
+     * loop or is a no-op while live. */
     {
         const float w = avail * 0.13f;
         labelWithHelp("FREEZE", "qbHelpFreeze", PL_PARAM_FREEZE_ACTIVE, nullptr);
         const int st = haveUi_ ? ui_.freezeState : PL_FREEZE_STATE_LIVE;
+
+        const ImVec2 bmin(x, ctrlY);
+        const ImVec2 bsz(w, ctrlH);
+        ImGui::SetCursorScreenPos(bmin);
+        ImGui::InvisibleButton("##qbFreeze", bsz);
+        const bool hovered = ImGui::IsItemHovered();
+        const bool held = ImGui::IsItemActive();
+        if (plugin != nullptr && held != freezeHoldActive_)
+        {
+            plugin->uiSetFreezeHold(held);
+            freezeHoldActive_ = held;
+        }
+
         char label[24];
         ImU32 col = t.textSecond;
         ImU32 border = t.border;
         ImU32 bg = t.bgInput;
-        if (st == PL_FREEZE_STATE_RECORDING)
+        if (st == PL_FREEZE_STATE_RECORDING || (held && st == PL_FREEZE_STATE_LIVE))
         {
             std::snprintf(label, sizeof(label), "REC %.1fs",
-                          haveUi_ ? ui_.freezeLoopSec : 0.0f);
+                          (st == PL_FREEZE_STATE_RECORDING && haveUi_)
+                              ? ui_.freezeLoopSec : 0.0f);
             col = t.amber;
             border = ac(t.amber, 0.85f);
             bg = ac(t.amber, 0.16f);
@@ -863,21 +868,13 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
         else
         {
             std::snprintf(label, sizeof(label), "FREEZE");
-            col = (values[PL_PARAM_FREEZE_ACTIVE] > 0.5f)
-                ? t.cyan : t.textSecond;
+            col = held ? t.amber : t.textSecond;
         }
 
-        const ImVec2 bmin(x, ctrlY);
-        const ImVec2 bsz(w, ctrlH);
-        ImGui::SetCursorScreenPos(bmin);
-        ImGui::InvisibleButton("##qbFreeze", bsz);
-        const bool hovered = ImGui::IsItemHovered();
-        const bool held = ImGui::IsItemActive();
-        const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
         if (hovered)
             border = t.cyan;
         if (held)
-            border = t.cyan;
+            border = t.amber;
         if (st == PL_FREEZE_STATE_RECORDING)
         {
             const float pulse = 0.62f + 0.38f * static_cast<float>(
@@ -899,21 +896,12 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
              col, label, fs, monoFont());
 
         if (hovered)
-            ImGui::SetTooltip("%s", freezeHoldMode
-                ? "Hold to record a phrase; release to loop (short tap stops)"
-                : "Toggle Audio Freeze (0 ms latency, Dry stays live)");
-        if (freezeHoldMode)
         {
-            if (plugin != nullptr && held != freezeHoldActive_)
-            {
-                plugin->uiSetFreezeHold(held);
-                freezeHoldActive_ = held;
-            }
-        }
-        else if (clicked)
-        {
-            const bool on = values[PL_PARAM_FREEZE_ACTIVE] > 0.5f;
-            setParamValue(PL_PARAM_FREEZE_ACTIVE, on ? 0.0f : 1.0f);
+            ImGui::SetTooltip("%s", (st == PL_FREEZE_STATE_FROZEN)
+                ? "Hold to re-sample; quick tap clears the frozen loop"
+                : ((st == PL_FREEZE_STATE_RECORDING)
+                    ? "Sampling... release after 180 ms to commit the loop"
+                    : "Hold >= 180 ms to sample; release to freeze"));
         }
         x += w;
     }

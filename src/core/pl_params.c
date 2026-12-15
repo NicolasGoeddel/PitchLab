@@ -106,14 +106,16 @@ static const char* const kDetectorSyncModeChoices[] =
 static const char* const kVoiceUnisonChoices[] = {
     "Off (1x)", "2x", "3x", "4x", "Fill"
 };
-/* WP-114: Audio-Freeze-Betriebsart und Sustain-Pedal-Rolle. Indizes sind
- * Vertrag; neue Eintraege nur am Ende. */
+/* WP-114b: Audio-Freeze-Betriebsart, Pitch-Follow und Sustain-Pedal-Rolle.
+ * Indizes sind Vertrag; neue Eintraege nur am Ende. */
 static const char* const kFreezeModeChoices[] = {
-    "Tone (Ping-Pong)", "Tone (Phase Loop)",
-    "Phrase (Hold Rec)", "Phrase (Retro)"
+    "Smooth Pad", "Phase Loop", "Ping-Pong"
+};
+static const char* const kFreezePitchFollowChoices[] = {
+    "Frozen", "Live Input"
 };
 static const char* const kSustainModeChoices[] = {
-    "Hold Notes", "Freeze (Hold)", "Freeze (Latch)"
+    "Hold Notes", "Freeze"
 };
 /* Paket F.1c: Multi-Res Hochband-FFT-Auswahl (0 = Auto, 1..3 = fest). */
 static const char* const kMultiResShortFftChoices[] =
@@ -641,51 +643,54 @@ static const PL_ParamDesc kParams[] = {
           "WSOLA/PSOLA/Pitch-Sync/Multi-Res; 0 ms on Phase Vocoder) for "
           "zero-lag speech formant preservation. Off = 0 ms extra latency.",
       "Formant" },
-    /* WP-114: Audio Freeze / Playable Vocal Synth & Voice ADSR.
+    /* WP-114b: Audio Freeze / Playable Vocal Synth & Voice ADSR.
      * Ausschliesslich am Ende angehaengt (gesamt 95); Defaults halten den
      * Audiosignalweg 100 % bit-identisch und die Latenz bei 0 ms extra. */
     [PL_PARAM_FREEZE_ACTIVE] =
     { "freezeActive", "Freeze", PL_PARAM_BOOL,
       0.0, 1.0, 0.0, 1.0, 1, NULL, 0,
-      "", "Toggles the Audio Freeze loop (captures the live input and feeds "
-          "the frozen loop into the wet engine while Dry stays live). "
-          "Off = bit-identical bypass, 0 ms extra latency.",
-      "Freeze" },
+      "", "Hold-to-Sample trigger: hold >= 180 ms samples and commits the "
+          "captured loop on release; a short tap clears a frozen loop or "
+          "does nothing while live. Off = bit-identical bypass, 0 ms extra "
+          "latency.", "Freeze" },
     [PL_PARAM_FREEZE_MODE] =
     { "freezeMode", "Freeze Mode", PL_PARAM_CHOICE,
-      0.0, 3.0, 0.0, 1.0, 0, kFreezeModeChoices, 4,
-      "", "Capture/loop family: Tone (Ping-Pong), Tone (Phase Loop), "
-          "Phrase (Hold Rec) or Phrase (Retro). Switched live without "
+      0.0, 2.0, 0.0, 1.0, 0, kFreezeModeChoices, 3,
+      "", "Loop mode: Smooth Pad (wandering phase-aligned Hann grains), "
+          "Phase Loop (center-aligned forward loop) or Ping-Pong "
+          "(center-aligned forward/reverse loop). Switched live without "
           "rebuild or extra latency.", "Freeze" },
-    [PL_PARAM_FREEZE_PHRASE_SEC] =
-    { "freezePhraseSec", "Retro Length", PL_PARAM_FLOAT,
-      0.5, 8.0, 2.0, 0.1, 0, NULL, 0,
-      "s", "Retrospective phrase length (0.5..8.0 s) used by "
-           "Phrase (Retro).", "Freeze" },
-    [PL_PARAM_FREEZE_XFADE_MS] =
-    { "freezeXfadeMs", "Loop Crossfade", PL_PARAM_FLOAT,
-      5.0, 250.0, 40.0, 1.0, 1, NULL, 0,
-      "ms", "Crossfade length at the loop seam (5..250 ms); larger values "
-            "smooth phrase loops, shorter values keep consonants crisp.",
+    [PL_PARAM_FREEZE_PITCH_FOLLOW] =
+    { "freezePitchFollow", "Pitch Follow", PL_PARAM_CHOICE,
+      0.0, 1.0, 0.0, 1.0, 0, kFreezePitchFollowChoices, 2,
+      "", "Pitch tracking while frozen: Frozen keeps the captured loop "
+          "vowel fixed; Live Input feeds the live microphone to the "
+          "detector and transposes the frozen vowel to your live melody.",
       "Freeze" },
+    [PL_PARAM_FREEZE_XFADE_PCT] =
+    { "freezeXfadePct", "Loop Crossfade", PL_PARAM_FLOAT,
+      2.0, 50.0, 30.0, 1.0, 1, NULL, 0,
+      "%", "Loop crossfade width in percent of the captured loop "
+           "(2..50 %, default 30 %); maps to an effective millisecond "
+           "window per mode shown live in the UI.", "Freeze" },
     [PL_PARAM_FREEZE_AUTO_LEVEL] =
-    { "freezeAutoLevel", "Freeze Auto Level", PL_PARAM_BOOL,
+    { "freezeAutoLevel", "Auto Level", PL_PARAM_BOOL,
       0.0, 1.0, 1.0, 1.0, 1, NULL, 0,
       "", "Normalises the captured vowel/loop to -18 dBFS with a -1 dBFS "
           "peak safety cap (does not boost silence below -54 dBFS).",
       "Freeze" },
     [PL_PARAM_SUSTAIN_MODE] =
     { "sustainMode", "Sustain Pedal (CC64)", PL_PARAM_CHOICE,
-      0.0, 2.0, 0.0, 1.0, 0, kSustainModeChoices, 3,
-      "", "Role of MIDI CC64: Hold Notes (classic sustain), Freeze (Hold) "
-          "or Freeze (Latch). In freeze roles CC64 is consumed and does not "
-          "sustain MIDI notes.", "MIDI" },
+      0.0, 1.0, 0.0, 1.0, 0, kSustainModeChoices, 2,
+      "", "Role of MIDI CC64: Hold Notes (classic sustain) or Freeze "
+          "(hold-to-sample; CC64 is consumed and never sustains MIDI "
+          "notes).", "MIDI" },
     [PL_PARAM_FREEZE_MIDI_CC] =
     { "freezeMidiCc", "Freeze MIDI CC", PL_PARAM_INT,
       0.0, 119.0, 0.0, 1.0, 0, NULL, 0,
-      "", "Optional dedicated MIDI CC (1..119, 0 = Off) that toggles or "
-          "records Freeze. CC1 (mod wheel), CC64 and CC120/123 keep their "
-          "dedicated roles.", "MIDI" },
+      "", "Optional dedicated MIDI CC (1..119, 0 = Off) using the same "
+          "hold-to-sample trigger logic. CC1 (mod wheel), CC64 and "
+          "CC120/123 keep their dedicated roles.", "MIDI" },
     [PL_PARAM_ENV_ATTACK_MS] =
     { "envAttackMs", "Env Attack", PL_PARAM_FLOAT,
       0.0, 2000.0, 0.0, 1.0, 1, NULL, 0,
@@ -802,8 +807,8 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_FORMANT_LOOKAHEAD]    = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_FREEZE_ACTIVE]        = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_FREEZE_MODE]          = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_FREEZE_PHRASE_SEC]    = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_FREEZE_XFADE_MS]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_FREEZE_PITCH_FOLLOW]  = PL_TARGET_FACTOR_RESOLVER,
+    [PL_PARAM_FREEZE_XFADE_PCT]     = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_FREEZE_AUTO_LEVEL]    = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_SUSTAIN_MODE]         = PL_TARGET_FACTOR_RESOLVER,
     [PL_PARAM_FREEZE_MIDI_CC]       = PL_TARGET_FACTOR_RESOLVER,

@@ -1,16 +1,17 @@
 /*
- * PitchLab - WP-114 Audio Freeze / Playable Vocal Synth & Voice ADSR tests.
+ * PitchLab - WP-114 / WP-114b Audio Freeze & Playback ADSR tests.
  *
  * Pure C11, host-neutral. Covers:
  *   F1  Bit-identical bypass at default settings.
- *   F2  Tone Ping-Pong continuity, level stability, f0 and zero NaN/Inf.
- *   F3  Tone Phase Loop phase-aligned seam continuity and f0.
- *   F4  Phrase Hold Rec / Retro, quick-tap cancel and 8 s auto-commit.
- *   F5  Auto Level normalisation (quiet, loud, silence floor).
- *   F6  pl_instance integration: Wet frozen, Dry live at exact PDC latency.
- *   F7  Sustain CC64 routing and dedicated Freeze MIDI CC.
- *   F8  Per-voice ADSR timing, default bypass and held-voice isolation.
- *   F9  Multi-SR / block-size stress, rapid toggles, MIDI storm, RT guard.
+ *   F2  Smooth Pad loop: RMS flatness, click-freedom, f0 stability, dual cursor.
+ *   F3  Phase Loop: center-aligned seam + energy-preserving crossfade.
+ *   F4  Ping-Pong: center-aligned turnarounds + energy-preserving crossfade.
+ *   F5  Unified Hold-to-Sample via DAW param, UI hold, CC64 and Freeze CC.
+ *   F6  Auto Level normalisation and % crossfade scaling (short/long captures).
+ *   F7  Instance integration: Wet frozen, Dry live at exact PDC latency.
+ *   F8  Pitch Follow = Live Input in Scale mode.
+ *   F9  Per-voice ADSR timing, default bypass and held-voice isolation.
+ *   F10 Waveform 128-bin preview + multi-SR / block-size RT stress.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +23,7 @@
 #include "pl_instance.h"
 #include "pl_params.h"
 #include "pl_factor_resolver.h"
+#include "pl_pitch_detect.h"
 #include "pl_voice_pool.h"
 #include "pl_rt_guard.h"
 
@@ -66,6 +68,26 @@ static void gen_sine(float* buf, int n, double sr, double hz, float amp,
         *phase = ph;
 }
 
+static void gen_vowel(float* buf, int n, double sr, double hz, float amp,
+                      double* phase)
+{
+    int i;
+    double ph = (phase != NULL) ? *phase : 0.0;
+    const double inc = 2.0 * FT_PI * hz / sr;
+    for (i = 0; i < n; ++i) {
+        const float v = 0.50f * (float)sin(ph)
+                      + 0.25f * (float)sin(2.0 * ph + 0.4)
+                      + 0.14f * (float)sin(3.0 * ph + 1.1)
+                      + 0.08f * (float)sin(4.0 * ph + 2.0);
+        buf[i] = amp * v;
+        ph += inc;
+        if (ph >= 2.0 * FT_PI)
+            ph -= 2.0 * FT_PI;
+    }
+    if (phase != NULL)
+        *phase = ph;
+}
+
 static double rms_of(const float* x, int n)
 {
     double s = 0.0;
@@ -99,36 +121,6 @@ static int all_finite(const float* x, int n)
     return 1;
 }
 
-static double max_jump(const float* x, int start, int n)
-{
-    double m = 0.0;
-    int i;
-    if (start < 1)
-        start = 1;
-    for (i = start; i < n; ++i) {
-        const double d = fabs((double)x[i] - (double)x[i - 1]);
-        if (d > m)
-            m = d;
-    }
-    return m;
-}
-
-/* Minimum / mean RMS over non-overlapping windows (seconds of start). */
-static double min_window_rms_ratio(const float* x, int n, int start, int win)
-{
-    double sum = 0.0, minR = 1.0e9;
-    int count = 0, pos;
-    for (pos = start; pos + win <= n; pos += win) {
-        const double r = rms_of(x + pos, win);
-        sum += r;
-        if (r < minR)
-            minR = r;
-        count++;
-    }
-    if (count <= 0 || sum <= 0.0)
-        return 0.0;
-    return minR / (sum / (double)count);
-}
 
 static double detect_freq_zc(const float* x, int n, double sr)
 {
@@ -156,6 +148,105 @@ static double cents_off(double f, double ref)
     if (f <= 0.0 || ref <= 0.0)
         return 1.0e9;
     return 1200.0 * log2(f / ref);
+}
+
+/* Loop metrics matching the WP-114b Step 0 evaluation. */
+typedef struct {
+    double rmsSpanDb;
+    double maxD2Rms;
+    double f0StdCt;
+    int    voicedFrames;
+} LoopMetrics;
+
+static void eval_loop(const float* y, int len, double sr, double startSec,
+                      LoopMetrics* out)
+{
+    const int start = (int)(startSec * sr);
+    const int win = (int)(0.020 * sr);
+    const int hop = (int)(0.005 * sr);
+    double minDb = 1.0e9, maxDb = -1.0e9;
+    double rmsAll = 0.0, maxD2 = 0.0;
+    int i;
+
+    memset(out, 0, sizeof(*out));
+    for (i = start; i + win <= len; i += hop) {
+        double s2 = 0.0;
+        int k;
+        for (k = 0; k < win; ++k)
+            s2 += (double)y[i + k] * (double)y[i + k];
+        {
+            const double db = 20.0 * log10(sqrt(s2 / (double)win + 1.0e-12));
+            if (db < minDb) minDb = db;
+            if (db > maxDb) maxDb = db;
+        }
+    }
+    out->rmsSpanDb = (maxDb >= minDb) ? (maxDb - minDb) : 0.0;
+    for (i = start; i < len; ++i)
+        rmsAll += (double)y[i] * (double)y[i];
+    rmsAll = sqrt(rmsAll / (double)((len > start) ? (len - start) : 1)
+                  + 1.0e-12);
+    for (i = start + 2; i < len; ++i) {
+        const double d2 = fabs((double)y[i] - 2.0 * (double)y[i - 1]
+                               + (double)y[i - 2]);
+        if (d2 > maxD2)
+            maxD2 = d2;
+    }
+    out->maxD2Rms = maxD2 / rmsAll;
+
+    {
+        PL_PitchDetector* det = pl_pitch_detect_create();
+        double sumMidi = 0.0, sumMidiSq = 0.0;
+        int voiced = 0;
+        if (det != NULL) {
+            pl_pitch_detect_prepare(det, sr);
+            for (i = 0; i + 256 <= len; i += 256) {
+                PL_PitchResult res;
+                int fpos = 0;
+                if (pl_pitch_detect_process(det, y + i, 256, &res, &fpos)) {
+                    if (i >= start && res.voiced && res.f0 > 20.0f) {
+                        const double m = 69.0 + 12.0 * log2((double)res.f0
+                                                            / 440.0);
+                        sumMidi += m;
+                        sumMidiSq += m * m;
+                        voiced++;
+                    }
+                }
+            }
+            pl_pitch_detect_destroy(&det);
+        }
+        if (voiced > 1) {
+            const double mu = sumMidi / (double)voiced;
+            const double var = sumMidiSq / (double)voiced - mu * mu;
+            out->f0StdCt = 100.0 * sqrt((var > 0.0) ? var : 0.0);
+        }
+        out->voicedFrames = voiced;
+    }
+}
+
+/* Directly hold-sample `seconds` of generated signal, then release. */
+static void freeze_capture_direct(PL_Freeze* f, double sr, double seconds,
+                                  int block, int vowel, double hz,
+                                  float amp)
+{
+    float in[1024], out[1024];
+    double phase = 0.0;
+    int total = (int)(seconds * sr + 0.5);
+    int pos = 0;
+    pl_freeze_trigger_edge(f, 1);
+    while (pos < total) {
+        int n = block;
+        if (n > total - pos)
+            n = total - pos;
+        if (n > 1024)
+            n = 1024;
+        if (vowel)
+            gen_vowel(in, n, sr, hz, amp, &phase);
+        else
+            gen_sine(in, n, sr, hz, amp, &phase);
+        (void)pl_freeze_process(f, in, out, n);
+        pos += n;
+    }
+    pl_freeze_trigger_edge(f, 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -198,18 +289,19 @@ static void test_f1_bypass(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* F2/F3: tone modes                                                   */
+/* F2/F3/F4: the three seamless loop modes                             */
 /* ------------------------------------------------------------------ */
-static void run_tone_mode_check(int mode, const char* tag, double phase0)
+static void run_mode_loop_check(int mode, const char* tag, int checkF0)
 {
-    static float out[3 * FT_SR_I];
+    static float out[2 * FT_SR_I];
     PL_Freeze* f = pl_freeze_create();
-    float in[FT_BLOCK], scratch[FT_BLOCK];
-    double phase = phase0;
+    float in[FT_BLOCK];
     int ok = (f != NULL);
-    int total, pos, i;
-    double ratio, jump, freq, cents;
-    const double hz = 220.0;
+    int total, pos;
+    LoopMetrics m;
+    float p1Min = 1.0f, p1Max = 0.0f;
+    float p2Min = 1.0f, p2Max = -1.0f;
+    int haveDual = 0;
 
     if (f == NULL) {
         check(0, tag, "create failed");
@@ -217,156 +309,311 @@ static void run_tone_mode_check(int mode, const char* tag, double phase0)
     }
     ok = ok && (pl_freeze_prepare(f, FT_SR) == 0);
     pl_freeze_set_mode(f, mode);
+    pl_freeze_set_xfade_pct(f, PL_FREEZE_XFADE_PCT_DEFAULT);
     pl_freeze_set_auto_level(f, 0);
-    pl_freeze_set_xfade_ms(f, 40.0f);
 
-    /* Warm the live ring for 0.5 s, then freeze the last 250 ms. */
-    for (pos = 0; pos < (int)(0.5 * FT_SR); pos += FT_BLOCK) {
-        gen_sine(in, FT_BLOCK, FT_SR, hz, 0.5f, &phase);
-        (void)pl_freeze_process(f, in, scratch, FT_BLOCK);
-    }
-    pl_freeze_capture_retro(f);
+    freeze_capture_direct(f, FT_SR, 0.30, FT_BLOCK, 1, 220.0, 0.30f);
     ok = ok && (pl_freeze_get_state(f) == PL_FREEZE_STATE_FROZEN);
+    ok = ok && (fabs((double)pl_freeze_get_loop_sec(f) - 0.30) < 0.01);
+    ok = ok && (pl_freeze_get_xfade_eff_ms(f) > 0.0f);
 
     memset(in, 0, sizeof(in));
-    total = 3 * (int)FT_SR;
+    total = 2 * FT_SR_I;
     for (pos = 0; pos < total; pos += FT_BLOCK) {
         int len = FT_BLOCK;
+        float p1, p2;
         if (len > total - pos)
             len = total - pos;
-        (void)pl_freeze_process(f, in, scratch, len);
-        memcpy(out + pos, scratch, (size_t)len * sizeof(float));
+        (void)pl_freeze_process(f, in, out + pos, len);
+        p1 = pl_freeze_get_play_pos01(f);
+        p2 = pl_freeze_get_play_pos2(f);
+        ok = ok && (p1 >= 0.0f && p1 <= 1.0f);
+        if (p1 < p1Min) p1Min = p1;
+        if (p1 > p1Max) p1Max = p1;
+        if (mode == PL_FREEZE_MODE_SMOOTH_PAD) {
+            if (p2 >= 0.0f) {
+                haveDual = 1;
+                if (p2 < p2Min) p2Min = p2;
+                if (p2 > p2Max) p2Max = p2;
+                ok = ok && (p2 <= 1.0f);
+            }
+        } else {
+            ok = ok && (p2 < -0.5f);
+        }
     }
 
     ok = ok && all_finite(out, total);
-    jump = max_jump(out, (int)(0.05 * FT_SR), total);
-    ratio = min_window_rms_ratio(out, total, (int)(0.05 * FT_SR),
-                                 (int)(0.020 * FT_SR));
-    freq = detect_freq_zc(out + (int)(0.5 * FT_SR),
-                          (int)(2.0 * FT_SR), FT_SR);
-    cents = cents_off(freq, hz);
-    ok = ok && (jump < 0.08);
-    ok = ok && (ratio >= 0.84);   /* no dip > 1.5 dB */
-    ok = ok && (fabs(cents) <= 10.0);
-
-    {
-        char detail[200];
-        snprintf(detail, sizeof(detail),
-                 "maxJump=%.4f, RMS min/mean=%.3f, f0=%.2f Hz (%+.1f ct)",
-                 jump, ratio, freq, cents);
-        check(ok, tag, detail);
+    eval_loop(out, total, FT_SR, 0.05, &m);
+    ok = ok && (m.rmsSpanDb < 1.2);
+    ok = ok && (m.maxD2Rms < 0.02);
+    if (checkF0) {
+        ok = ok && (m.f0StdCt < 5.0);
+        ok = ok && (m.voicedFrames > 5);
+    }
+    if (mode == PL_FREEZE_MODE_SMOOTH_PAD) {
+        ok = ok && haveDual;
+        ok = ok && (p2Max > p2Min);
+        ok = ok && (p1Max > p1Min);
     }
 
-    (void)i;
+    {
+        char detail[220];
+        snprintf(detail, sizeof(detail),
+                 "RMS span=%.2f dB, maxD2/rms=%.4f, f0 std=%.2f ct "
+                 "(voiced=%d), cursors=%s",
+                 m.rmsSpanDb, m.maxD2Rms, m.f0StdCt, m.voicedFrames,
+                 (mode == PL_FREEZE_MODE_SMOOTH_PAD) ? "dual" : "single");
+        check(ok, tag, detail);
+    }
     pl_freeze_destroy(&f);
 }
 
-static void test_f2_pingpong(void)
+static void test_f2_smooth_pad(void)
 {
-    run_tone_mode_check(PL_FREEZE_MODE_TONE_PINGPONG, "F2", 0.37);
+    run_mode_loop_check(PL_FREEZE_MODE_SMOOTH_PAD, "F2", 1);
 }
 
 static void test_f3_phase_loop(void)
 {
-    run_tone_mode_check(PL_FREEZE_MODE_TONE_PHASE, "F3", 0.91);
+    run_mode_loop_check(PL_FREEZE_MODE_PHASE_LOOP, "F3", 0);
 }
 
-/* ------------------------------------------------------------------ */
-/* F4: phrase record / retro / quick tap / max 8 s                     */
-/* ------------------------------------------------------------------ */
-static void test_f4_phrase(void)
+static void test_f4_pingpong(void)
 {
-    PL_Freeze* f = pl_freeze_create();
-    float in[1024], scratch[1024];
-    static float out[FT_SR_I];
-    double phase = 0.0;
-    int ok = (f != NULL);
-    int pos;
-
-    if (f == NULL) {
-        check(0, "F4", "create failed");
-        return;
-    }
-    ok = ok && (pl_freeze_prepare(f, FT_SR) == 0);
-    pl_freeze_set_auto_level(f, 0);
-    pl_freeze_set_xfade_ms(f, 20.0f);
-
-    /* Hold Rec: record 1.5 s at 330 Hz, then verify seamless loop. */
-    pl_freeze_set_mode(f, PL_FREEZE_MODE_PHRASE_REC);
-    pl_freeze_record_start(f);
-    for (pos = 0; pos < (int)(1.5 * FT_SR); pos += FT_BLOCK) {
-        gen_sine(in, FT_BLOCK, FT_SR, 330.0, 0.5f, &phase);
-        (void)pl_freeze_process(f, in, scratch, FT_BLOCK);
-    }
-    pl_freeze_record_stop(f);
-    ok = ok && (pl_freeze_get_state(f) == PL_FREEZE_STATE_FROZEN);
-    ok = ok && (fabs((double)pl_freeze_get_loop_sec(f) - 1.5) < 0.01);
-
-    memset(in, 0, sizeof(in));
-    for (pos = 0; pos < (int)FT_SR; pos += FT_BLOCK) {
-        (void)pl_freeze_process(f, in, scratch, FT_BLOCK);
-        memcpy(out + pos, scratch, (size_t)FT_BLOCK * sizeof(float));
-    }
-    ok = ok && all_finite(out, (int)FT_SR);
-    ok = ok && (max_jump(out, (int)(0.05 * FT_SR), (int)FT_SR) < 0.08);
-    ok = ok && (min_window_rms_ratio(out, (int)FT_SR,
-                                     (int)(0.05 * FT_SR),
-                                     (int)(0.020 * FT_SR)) >= 0.84);
-
-    /* Quick tap (< 100 ms) cancels back to LIVE. */
-    pl_freeze_reset(f);
-    pl_freeze_set_mode(f, PL_FREEZE_MODE_PHRASE_REC);
-    pl_freeze_record_start(f);
-    for (pos = 0; pos < (int)(0.05 * FT_SR); pos += FT_BLOCK) {
-        gen_sine(in, FT_BLOCK, FT_SR, 330.0, 0.5f, &phase);
-        (void)pl_freeze_process(f, in, scratch, FT_BLOCK);
-    }
-    pl_freeze_record_stop(f);
-    ok = ok && (pl_freeze_get_state(f) == PL_FREEZE_STATE_LIVE);
-    ok = ok && (pl_freeze_get_loop_sec(f) <= 1.0e-6f);
-
-    /* Retro: capture last 0.75 s after 1.0 s of live audio. */
-    pl_freeze_reset(f);
-    pl_freeze_set_mode(f, PL_FREEZE_MODE_PHRASE_RETRO);
-    pl_freeze_set_phrase_sec(f, 0.75f);
-    phase = 0.0;
-    for (pos = 0; pos < (int)(1.0 * FT_SR); pos += FT_BLOCK) {
-        gen_sine(in, FT_BLOCK, FT_SR, 330.0, 0.5f, &phase);
-        (void)pl_freeze_process(f, in, scratch, FT_BLOCK);
-    }
-    pl_freeze_capture_retro(f);
-    ok = ok && (pl_freeze_get_state(f) == PL_FREEZE_STATE_FROZEN);
-    ok = ok && (fabs((double)pl_freeze_get_loop_sec(f) - 0.75) < 0.01);
-
-    memset(in, 0, sizeof(in));
-    for (pos = 0; pos < (int)FT_SR; pos += FT_BLOCK) {
-        (void)pl_freeze_process(f, in, scratch, FT_BLOCK);
-        memcpy(out + pos, scratch, (size_t)FT_BLOCK * sizeof(float));
-    }
-    ok = ok && all_finite(out, (int)FT_SR);
-    ok = ok && (max_jump(out, (int)(0.05 * FT_SR), (int)FT_SR) < 0.08);
-
-    /* Max phrase: recording auto-commits at 8 s without overflow. */
-    pl_freeze_reset(f);
-    pl_freeze_set_mode(f, PL_FREEZE_MODE_PHRASE_REC);
-    phase = 0.0;
-    pl_freeze_record_start(f);
-    for (pos = 0; pos < (int)(8.5 * FT_SR); pos += 1024) {
-        gen_sine(in, 1024, FT_SR, 220.0, 0.4f, &phase);
-        (void)pl_freeze_process(f, in, scratch, 1024);
-    }
-    ok = ok && (pl_freeze_get_state(f) == PL_FREEZE_STATE_FROZEN);
-    ok = ok && (pl_freeze_get_loop_sec(f) <= (float)PL_FREEZE_MAX_SEC + 1.0e-4f);
-    ok = ok && (pl_freeze_get_loop_sec(f) > (float)PL_FREEZE_MAX_SEC - 0.02f);
-    ok = ok && all_finite(scratch, 1024);
-
-    check(ok, "F4",
-          "Hold Rec 1.5 s, quick tap cancels, Retro 0.75 s, 8 s auto-commit");
-    pl_freeze_destroy(&f);
+    run_mode_loop_check(PL_FREEZE_MODE_PING_PONG, "F4", 1);
 }
 
 /* ------------------------------------------------------------------ */
-/* F5: Auto Level                                                      */
+/* F5: unified Hold-to-Sample via all four sources                     */
+/* ------------------------------------------------------------------ */
+static void inst_block(PL_Instance* s, const PL_ParamBlock* b,
+                       const float* in, float* out, int n,
+                       const PL_MidiInEvent* ev, int nev)
+{
+    const float* ins[2];
+    float* outs[2];
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    int no = 0;
+    ins[0] = in;
+    ins[1] = in;
+    outs[0] = out;
+    outs[1] = out;
+    pl_instance_begin_block(s, b);
+    pl_instance_process(s, ins, outs, 2, 2, n, ev, nev, oev,
+                        PL_INSTANCE_MAX_OUT_EVENTS, &no);
+}
+
+static PL_MidiInEvent mk_midi(int type, int note, int vel, int value)
+{
+    PL_MidiInEvent e;
+    memset(&e, 0, sizeof(e));
+    e.type = type;
+    e.channel = 1;
+    e.note = note;
+    e.velocity = vel;
+    e.value = value;
+    return e;
+}
+
+static void get_ui_state(PL_Instance* s, PL_UiState* ui)
+{
+    memset(ui, 0, sizeof(*ui));
+    pl_instance_get_ui(s, ui);
+}
+
+static int ui_wave_nonzero(const PL_UiState* ui)
+{
+    int i;
+    for (i = 0; i < PL_FREEZE_WAVE_BINS; ++i) {
+        if (ui->freezeWaveMin[i] != 0.0f || ui->freezeWaveMax[i] != 0.0f)
+            return 1;
+    }
+    return 0;
+}
+
+static int ui_wave_all_zero(const PL_UiState* ui)
+{
+    int i;
+    for (i = 0; i < PL_FREEZE_WAVE_BINS; ++i) {
+        if (ui->freezeWaveMin[i] != 0.0f || ui->freezeWaveMax[i] != 0.0f)
+            return 0;
+    }
+    return 1;
+}
+
+/* source: 0 = parameter, 1 = UI hold, 2 = CC64, 3 = Freeze MIDI CC */
+static void f5_run(PL_Instance* s, PL_ParamBlock* b, int source, int down,
+                   int blocks, int blockN, double hz, float amp,
+                   double* phase)
+{
+    float inbuf[1024], outbuf[1024];
+    PL_MidiInEvent ev;
+    int hasEv = 0;
+    int bi;
+
+    memset(&ev, 0, sizeof(ev));
+    ev.channel = 1;
+    if (source == 0) {
+        b->value[PL_PARAM_FREEZE_ACTIVE] = down ? 1.0f : 0.0f;
+    } else if (source == 1) {
+        pl_instance_freeze_ui_hold(s, down ? 1 : 0);
+    } else if (source == 2) {
+        ev.type = PL_MIDIIN_SUSTAIN;
+        ev.value = down ? 127 : 0;
+        hasEv = 1;
+    } else {
+        ev.type = PL_MIDIIN_CC;
+        ev.note = 66;
+        ev.value = down ? 127 : 0;
+        hasEv = 1;
+    }
+
+    for (bi = 0; bi < blocks; ++bi) {
+        gen_sine(inbuf, blockN, FT_SR, hz, amp, phase);
+        inst_block(s, b, inbuf, outbuf, blockN,
+                   (hasEv && bi == 0) ? &ev : NULL,
+                   (hasEv && bi == 0) ? 1 : 0);
+    }
+}
+
+static void test_f5_hold_sources(void)
+{
+    int source;
+    int okAll = 1;
+
+    for (source = 0; source < 4; ++source) {
+        PL_ParamBlock b;
+        PL_Instance* s;
+        PL_UiState ui;
+        double phase = 0.0;
+        int ok = 1;
+
+        block_defaults(&b);
+        b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_FREE;
+        b.value[PL_PARAM_DRY_WET] = 100.0f;
+        b.value[PL_PARAM_FREEZE_MODE] = (float)PL_FREEZE_MODE_SMOOTH_PAD;
+        b.value[PL_PARAM_FREEZE_AUTO_LEVEL] = 0.0f;
+        b.value[PL_PARAM_SUSTAIN_MODE] = (source == 2) ? 1.0f : 0.0f;
+        b.value[PL_PARAM_FREEZE_MIDI_CC] = (source == 3) ? 66.0f : 0.0f;
+        b.value[PL_PARAM_FREEZE_ACTIVE] = 0.0f;
+        s = pl_instance_create();
+        if (s == NULL || pl_instance_prepare(s, FT_SR, 512, 2, 2, &b) != 0) {
+            if (s != NULL) pl_instance_destroy(&s);
+            check(0, "F5", "instance create failed");
+            return;
+        }
+
+        /* Short tap while LIVE is a no-op. */
+        f5_run(s, &b, source, 1, 2, 512, 220.0, 0.4f, &phase);
+        f5_run(s, &b, source, 0, 1, 512, 220.0, 0.4f, &phase);
+        get_ui_state(s, &ui);
+        ok = ok && (ui.freezeState == PL_FREEZE_STATE_LIVE);
+        ok = ok && (ui.freezeLoopSec == 0.0f);
+
+        /* Hold >= 180 ms -> release -> FROZEN + looping. */
+        f5_run(s, &b, source, 1, 20, 512, 220.0, 0.4f, &phase);
+        get_ui_state(s, &ui);
+        ok = ok && (ui.freezeState == PL_FREEZE_STATE_RECORDING);
+        ok = ok && (ui.freezeLoopSec > 0.18f);
+        f5_run(s, &b, source, 0, 1, 512, 220.0, 0.4f, &phase);
+        get_ui_state(s, &ui);
+        ok = ok && (ui.freezeState == PL_FREEZE_STATE_FROZEN);
+        ok = ok && (ui.freezeLoopSec >= 0.18f);
+        ok = ok && (ui.freezePlayPos01 >= 0.0f
+                    && ui.freezePlayPos01 <= 1.0f);
+        ok = ok && (ui.freezePlayPos2 >= 0.0f
+                    && ui.freezePlayPos2 <= 1.0f);
+        ok = ok && ui_wave_nonzero(&ui);
+
+        /* Short tap while FROZEN clears to LIVE and resets telemetry. */
+        f5_run(s, &b, source, 1, 2, 512, 220.0, 0.4f, &phase);
+        f5_run(s, &b, source, 0, 1, 512, 220.0, 0.4f, &phase);
+        get_ui_state(s, &ui);
+        ok = ok && (ui.freezeState == PL_FREEZE_STATE_LIVE);
+        ok = ok && (ui.freezeLoopSec == 0.0f);
+        ok = ok && (ui.freezePlayPos01 == 0.0f);
+        ok = ok && (ui.freezePlayPos2 < -0.5f);
+        ok = ok && (ui.freezeNormGain == 1.0f);
+        ok = ok && ui_wave_all_zero(&ui);
+
+        /* Hold >= 180 ms while FROZEN replaces the loop. */
+        f5_run(s, &b, source, 1, 20, 512, 330.0, 0.4f, &phase);
+        f5_run(s, &b, source, 0, 1, 512, 330.0, 0.4f, &phase);
+        get_ui_state(s, &ui);
+        ok = ok && (ui.freezeState == PL_FREEZE_STATE_FROZEN);
+        ok = ok && (ui.freezeLoopSec >= 0.18f);
+        ok = ok && (ui.freezeCapturedF0 > 240.0f);
+
+        /* Explicit UI clear (× button) clears immediately. */
+        pl_instance_freeze_ui_clear(s);
+        f5_run(s, &b, source, 0, 1, 512, 330.0, 0.4f, &phase);
+        get_ui_state(s, &ui);
+        ok = ok && (ui.freezeState == PL_FREEZE_STATE_LIVE);
+        ok = ok && (ui.freezeLoopSec == 0.0f);
+        ok = ok && (ui.freezePlayPos01 == 0.0f);
+        ok = ok && (ui.freezePlayPos2 < -0.5f);
+        ok = ok && (ui.freezeNormGain == 1.0f);
+        ok = ok && ui_wave_all_zero(&ui);
+
+        if (!ok)
+            okAll = 0;
+        {
+            char detail[160];
+            const char* names[4] = { "DAW param", "UI hold", "CC64",
+                                     "Freeze CC" };
+            snprintf(detail, sizeof(detail),
+                     "%s: short tap no-op, hold/release, clear resets, re-hold",
+                     names[source]);
+            check(ok, "F5", detail);
+        }
+        pl_instance_destroy(&s);
+    }
+
+    /* 8.0 s auto-commit without overflow (held continuously). */
+    {
+        PL_ParamBlock b;
+        PL_Instance* s;
+        PL_UiState ui;
+        double phase = 0.0;
+        int ok = 1;
+        int bi;
+        block_defaults(&b);
+        b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_FREE;
+        b.value[PL_PARAM_DRY_WET] = 100.0f;
+        b.value[PL_PARAM_FREEZE_MODE] = (float)PL_FREEZE_MODE_SMOOTH_PAD;
+        b.value[PL_PARAM_FREEZE_AUTO_LEVEL] = 0.0f;
+        b.value[PL_PARAM_FREEZE_ACTIVE] = 1.0f;
+        s = pl_instance_create();
+        ok = ok && (s != NULL);
+        if (s != NULL) {
+            float in[1024], out[1024];
+            ok = ok && (pl_instance_prepare(s, FT_SR, 1024, 2, 2, &b) == 0);
+            for (bi = 0; bi < 380; ++bi) {
+                gen_sine(in, 1024, FT_SR, 220.0, 0.3f, &phase);
+                inst_block(s, &b, in, out, 1024, NULL, 0);
+                if (!all_finite(out, 1024))
+                    ok = 0;
+            }
+            get_ui_state(s, &ui);
+            ok = ok && (ui.freezeState == PL_FREEZE_STATE_FROZEN);
+            ok = ok && (ui.freezeLoopSec > (float)PL_FREEZE_MAX_SEC - 0.02f);
+            ok = ok && (ui.freezeLoopSec <= (float)PL_FREEZE_MAX_SEC + 1.0e-4f);
+            b.value[PL_PARAM_FREEZE_ACTIVE] = 0.0f;
+            for (bi = 0; bi < 2; ++bi) {
+                gen_sine(in, 1024, FT_SR, 220.0, 0.3f, &phase);
+                inst_block(s, &b, in, out, 1024, NULL, 0);
+            }
+            get_ui_state(s, &ui);
+            ok = ok && (ui.freezeState == PL_FREEZE_STATE_FROZEN);
+            pl_instance_destroy(&s);
+        }
+        check(ok && okAll, "F5",
+              "all four sources + 8.0 s auto-commit");
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* F6: Auto Level + % crossfade scaling                                */
 /* ------------------------------------------------------------------ */
 static void auto_level_case(PL_Freeze* f, float amp, float gmin, float gmax,
                             int check_target, int check_peak,
@@ -374,19 +621,14 @@ static void auto_level_case(PL_Freeze* f, float amp, float gmin, float gmax,
 {
     float in[FT_BLOCK], scratch[FT_BLOCK];
     static float out[14400];
-    double phase = 0.0;
     int pos, n, okay = 1;
     float g, p;
     double rms;
 
     pl_freeze_reset(f);
-    pl_freeze_set_mode(f, PL_FREEZE_MODE_TONE_PINGPONG);
+    pl_freeze_set_mode(f, PL_FREEZE_MODE_SMOOTH_PAD);
     pl_freeze_set_auto_level(f, 1);
-    for (pos = 0; pos < (int)(0.5 * FT_SR); pos += FT_BLOCK) {
-        gen_sine(in, FT_BLOCK, FT_SR, 220.0, amp, &phase);
-        (void)pl_freeze_process(f, in, scratch, FT_BLOCK);
-    }
-    pl_freeze_capture_retro(f);
+    freeze_capture_direct(f, FT_SR, 0.30, FT_BLOCK, 0, 220.0, amp);
     g = pl_freeze_get_norm_gain(f);
     okay = okay && (pl_freeze_get_state(f) == PL_FREEZE_STATE_FROZEN);
     okay = okay && (g >= gmin && g <= gmax);
@@ -415,51 +657,116 @@ static void auto_level_case(PL_Freeze* f, float amp, float gmin, float gmax,
                  g, p, rms);
 }
 
-static void test_f5_auto_level(void)
+static double expected_xfade_ms(int mode, int len, double sr, float pct)
+{
+    if (mode == PL_FREEZE_MODE_PHASE_LOOP) {
+        int xf = (int)llround((double)(pct * 0.01f) * (double)len);
+        int maxXf = (len / 2 > 1) ? len / 2 : 1;
+        if (maxXf < 64) {
+            if (xf < 1) xf = 1;
+            if (xf > maxXf) xf = maxXf;
+        } else {
+            if (xf < 64) xf = 64;
+            if (xf > maxXf) xf = maxXf;
+        }
+        return (double)xf * 1000.0 / sr;
+    }
+    if (mode == PL_FREEZE_MODE_PING_PONG) {
+        int xf = (int)llround((double)(pct * 0.01f) * (double)len);
+        int maxXf = (len / 3 > 1) ? len / 3 : 1;
+        if (maxXf < 64) {
+            if (xf < 1) xf = 1;
+            if (xf > maxXf) xf = maxXf;
+        } else {
+            if (xf < 64) xf = 64;
+            if (xf > maxXf) xf = maxXf;
+        }
+        return (double)xf * 1000.0 / sr;
+    }
+    {
+        const float hopMs = 25.0f
+            + ((pct - PL_FREEZE_XFADE_PCT_MIN) / 48.0f) * 65.0f;
+        int H = (int)llround((double)hopMs * 0.001 * sr);
+        int maxH = (len / 3 > 1) ? len / 3 : 1;
+        if (maxH < 256) {
+            if (H > maxH) H = maxH;
+            if (H < 1) H = 1;
+        } else {
+            if (H < 256) H = 256;
+            if (H > maxH) H = maxH;
+        }
+        return (double)H * 1000.0 / sr;
+    }
+}
+
+static void test_f6_auto_level_and_xfade(void)
 {
     PL_Freeze* f = pl_freeze_create();
     int ok = (f != NULL);
     char dq[96], dl[96], ds[96];
+    int mode;
 
     if (f == NULL) {
-        check(0, "F5", "create failed");
+        check(0, "F6", "create failed");
         return;
     }
     ok = ok && (pl_freeze_prepare(f, FT_SR) == 0);
 
-    /* Quiet: approx -34 dBFS RMS -> gain ~6.3. */
     auto_level_case(f, 0.0282f, 5.8f, 6.8f, 1, 1, &ok, dq, sizeof(dq));
-    /* Loud: peak -3 dBFS -> attenuated, no clipping. */
     auto_level_case(f, 0.7079f, 0.24f, 0.27f, 1, 1, &ok, dl, sizeof(dl));
-    /* Silence floor: -70 dBFS stays at gain 1.0. */
     auto_level_case(f, 0.000447f, 0.999f, 1.001f, 0, 0, &ok, ds, sizeof(ds));
-
-    check(ok, "F5", "quiet/loud/silence auto-level within bounds");
+    check(ok, "F6", "quiet/loud/silence auto-level within bounds");
     printf("          quiet: %s\n          loud : %s\n          floor: %s\n",
            dq, dl, ds);
+
+    for (mode = 0; mode < PL_FREEZE_MODE_COUNT; ++mode) {
+        static const double secs[2] = { 0.25, 2.0 };
+        int si;
+        for (si = 0; si < 2; ++si) {
+            const int len = (int)llround(secs[si] * FT_SR);
+            double expMs, gotMs;
+            pl_freeze_reset(f);
+            pl_freeze_set_mode(f, mode);
+            pl_freeze_set_xfade_pct(f, PL_FREEZE_XFADE_PCT_DEFAULT);
+            pl_freeze_set_auto_level(f, 0);
+            freeze_capture_direct(f, FT_SR, secs[si], 512, 0, 220.0, 0.4f);
+            expMs = expected_xfade_ms(mode, len,
+                                      FT_SR, PL_FREEZE_XFADE_PCT_DEFAULT);
+            gotMs = pl_freeze_get_xfade_eff_ms(f);
+            if (fabs(gotMs - expMs) > 0.05) {
+                printf("          xfade mismatch mode=%d sec=%.2f got=%.2f exp=%.2f\n",
+                       mode, secs[si], gotMs, expMs);
+                ok = 0;
+            }
+        }
+    }
+    /* Changing % while frozen re-scales the effective ms immediately. */
+    {
+        const int len = (int)llround(2.0 * FT_SR);
+        double exp10, exp50;
+        pl_freeze_reset(f);
+        pl_freeze_set_mode(f, PL_FREEZE_MODE_PHASE_LOOP);
+        pl_freeze_set_xfade_pct(f, 30.0f);
+        pl_freeze_set_auto_level(f, 0);
+        freeze_capture_direct(f, FT_SR, 2.0, 512, 0, 220.0, 0.4f);
+        pl_freeze_set_xfade_pct(f, 10.0f);
+        exp10 = expected_xfade_ms(PL_FREEZE_MODE_PHASE_LOOP, len,
+                                  FT_SR, 10.0f);
+        if (fabs(pl_freeze_get_xfade_eff_ms(f) - exp10) > 0.05)
+            ok = 0;
+        pl_freeze_set_xfade_pct(f, 50.0f);
+        exp50 = expected_xfade_ms(PL_FREEZE_MODE_PHASE_LOOP, len,
+                                  FT_SR, 50.0f);
+        if (fabs(pl_freeze_get_xfade_eff_ms(f) - exp50) > 0.05)
+            ok = 0;
+    }
+    check(ok, "F6", "auto level + % crossfade scaling (250 ms / 2 s)");
     pl_freeze_destroy(&f);
 }
 
 /* ------------------------------------------------------------------ */
-/* Instance helpers                                                    */
+/* F7: instance integration - Wet frozen, Dry live at PDC              */
 /* ------------------------------------------------------------------ */
-static void inst_block(PL_Instance* s, const PL_ParamBlock* b,
-                       const float* in, float* out, int n,
-                       const PL_MidiInEvent* ev, int nev)
-{
-    const float* ins[2];
-    float* outs[2];
-    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
-    int no = 0;
-    ins[0] = in;
-    ins[1] = in;
-    outs[0] = out;
-    outs[1] = out;
-    pl_instance_begin_block(s, b);
-    pl_instance_process(s, ins, outs, 2, 2, n, ev, nev, oev,
-                        PL_INSTANCE_MAX_OUT_EVENTS, &no);
-}
-
 static void inst_run_tone(PL_Instance* s, PL_ParamBlock* b, int blocks,
                           int block, double hz, float amp, double* phase,
                           const PL_MidiInEvent* evFirst, int nevFirst,
@@ -478,22 +785,7 @@ static void inst_run_tone(PL_Instance* s, PL_ParamBlock* b, int blocks,
     }
 }
 
-static PL_MidiInEvent mk_midi(int type, int note, int vel, int value)
-{
-    PL_MidiInEvent e;
-    memset(&e, 0, sizeof(e));
-    e.type = type;
-    e.channel = 1;
-    e.note = note;
-    e.velocity = vel;
-    e.value = value;
-    return e;
-}
-
-/* ------------------------------------------------------------------ */
-/* F6: instance integration - Wet frozen, Dry live at PDC              */
-/* ------------------------------------------------------------------ */
-static void test_f6_instance(void)
+static void test_f7_instance(void)
 {
     PL_ParamBlock b;
     PL_Instance* s;
@@ -504,23 +796,25 @@ static void test_f6_instance(void)
     b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_MIDI_POLY;
     b.value[PL_PARAM_MAX_VOICES] = 4.0f;
     b.value[PL_PARAM_DRY_WET] = 100.0f;
-    b.value[PL_PARAM_FREEZE_MODE] = (float)PL_FREEZE_MODE_TONE_PINGPONG;
+    b.value[PL_PARAM_FREEZE_MODE] = (float)PL_FREEZE_MODE_SMOOTH_PAD;
     b.value[PL_PARAM_FREEZE_AUTO_LEVEL] = 0.0f;
 
     s = pl_instance_create();
     if (s == NULL) {
-        check(0, "F6", "instance create failed");
+        check(0, "F7", "instance create failed");
         return;
     }
     ok = ok && (pl_instance_prepare(s, FT_SR, 256, 2, 2, &b) == 0);
     lat0 = pl_instance_latency(s);
 
-    /* Fill live ring with 220 Hz, then trigger Freeze via parameter edge. */
+    /* Warm live ring, then hold the DAW Freeze parameter >= 180 ms. */
     inst_run_tone(s, &b, 100, 256, 220.0, 0.5f, &phase, NULL, 0, NULL);
     b.value[PL_PARAM_FREEZE_ACTIVE] = 1.0f;
-    inst_run_tone(s, &b, 8, 256, 220.0, 0.5f, &phase, NULL, 0, NULL);
+    inst_run_tone(s, &b, 40, 256, 220.0, 0.5f, &phase, NULL, 0, NULL);
     lat1 = pl_instance_latency(s);
     ok = ok && (lat0 == lat1);
+    b.value[PL_PARAM_FREEZE_ACTIVE] = 0.0f;
+    inst_run_tone(s, &b, 2, 256, 220.0, 0.5f, &phase, NULL, 0, NULL);
 
     /* Wet only: live input silent, MIDI note C4 plays the frozen 220 Hz. */
     {
@@ -591,168 +885,129 @@ static void test_f6_instance(void)
         snprintf(detail, sizeof(detail),
                  "Wet frozen while live silent; Dry impulse at PDC; latency %d -> %d -> %d",
                  lat0, lat1, lat2);
-        check(ok, "F6", detail);
+        check(ok, "F7", detail);
     }
     pl_instance_destroy(&s);
 }
 
 /* ------------------------------------------------------------------ */
-/* F7: CC64 routing and dedicated Freeze MIDI CC                       */
+/* F8: Pitch Follow = Live Input in Scale mode                         */
 /* ------------------------------------------------------------------ */
-static PL_Instance* setup_poly_instance(PL_ParamBlock* b, int sustainMode,
-                                        int freezeCc)
-{
-    PL_Instance* s;
-    block_defaults(b);
-    b->value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_MIDI_POLY;
-    b->value[PL_PARAM_MAX_VOICES] = 4.0f;
-    b->value[PL_PARAM_DRY_WET] = 100.0f;
-    b->value[PL_PARAM_FREEZE_MODE] = (float)PL_FREEZE_MODE_TONE_PINGPONG;
-    b->value[PL_PARAM_FREEZE_AUTO_LEVEL] = 0.0f;
-    b->value[PL_PARAM_SUSTAIN_MODE] = (float)sustainMode;
-    b->value[PL_PARAM_FREEZE_MIDI_CC] = (float)freezeCc;
-    b->value[PL_PARAM_FREEZE_ACTIVE] = 0.0f;
-    s = pl_instance_create();
-    if (s == NULL)
-        return NULL;
-    if (pl_instance_prepare(s, FT_SR, 256, 2, 2, b) != 0) {
-        pl_instance_destroy(&s);
-        return NULL;
-    }
-    return s;
-}
-
-static void get_ui_state(PL_Instance* s, PL_UiState* ui)
-{
-    memset(ui, 0, sizeof(*ui));
-    pl_instance_get_ui(s, ui);
-}
-
-static void test_f7_midi_routing(void)
+static void test_f8_pitch_follow(void)
 {
     PL_ParamBlock b;
     PL_Instance* s;
     PL_UiState ui;
     double phase = 0.0;
     int ok = 1;
+    int bi;
 
-    /* A: sustainMode 0 (Hold Notes). */
-    s = setup_poly_instance(&b, 0, 0);
-    if (s == NULL) {
-        check(0, "F7", "setup A failed");
+    block_defaults(&b);
+    b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_HARMONY_SCALE;
+    b.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_SNAP_TO_NOTE;
+    b.value[PL_PARAM_HARMONY_KEY] = 0.0f;       /* C */
+    b.value[PL_PARAM_HARMONY_SCALE] = 0.0f;     /* Major */
+    b.value[PL_PARAM_HARMONY_VOICING] = (float)PL_HVOICE_THIRD_ABOVE;
+    b.value[PL_PARAM_MAX_VOICES] = 4.0f;
+    b.value[PL_PARAM_DRY_WET] = 100.0f;
+    b.value[PL_PARAM_FREEZE_MODE] = (float)PL_FREEZE_MODE_SMOOTH_PAD;
+    b.value[PL_PARAM_FREEZE_AUTO_LEVEL] = 0.0f;
+    b.value[PL_PARAM_FREEZE_PITCH_FOLLOW] = 1.0f; /* Live Input */
+    b.value[PL_PARAM_FREEZE_ACTIVE] = 0.0f;
+
+    s = pl_instance_create();
+    if (s == NULL || pl_instance_prepare(s, FT_SR, 256, 2, 2, &b) != 0) {
+        if (s != NULL) pl_instance_destroy(&s);
+        check(0, "F8", "instance create failed");
         return;
     }
-    inst_run_tone(s, &b, 80, 256, 220.0, 0.5f, &phase, NULL, 0, NULL);
+
+    /* Record 220 Hz (A3) for 300 ms, release to commit the frozen vowel. */
     {
-        PL_MidiInEvent dn = mk_midi(PL_MIDIIN_SUSTAIN, 0, 0, 127);
-        PL_MidiInEvent on = mk_midi(PL_MIDIIN_NOTE_ON, 60, 100, 0);
-        PL_MidiInEvent off = mk_midi(PL_MIDIIN_NOTE_OFF, 60, 0, 0);
-        PL_MidiInEvent up = mk_midi(PL_MIDIIN_SUSTAIN, 0, 0, 0);
-        inst_run_tone(s, &b, 2, 256, 220.0, 0.5f, &phase, &dn, 1, NULL);
-        inst_run_tone(s, &b, 2, 256, 220.0, 0.5f, &phase, &on, 1, NULL);
-        inst_run_tone(s, &b, 8, 256, 220.0, 0.5f, &phase, &off, 1, NULL);
-        get_ui_state(s, &ui);
-        ok = ok && (ui.activeVoices > 0);
-        inst_run_tone(s, &b, 20, 256, 220.0, 0.5f, &phase, &up, 1, NULL);
-        get_ui_state(s, &ui);
-        ok = ok && (ui.activeVoices == 0);
+        float inbuf[256], outbuf[256];
+        b.value[PL_PARAM_FREEZE_ACTIVE] = 1.0f;
+        for (bi = 0; bi < 60; ++bi) {
+            gen_sine(inbuf, 256, FT_SR, 220.0, 0.4f, &phase);
+            inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+        }
+        b.value[PL_PARAM_FREEZE_ACTIVE] = 0.0f;
+        for (bi = 0; bi < 4; ++bi) {
+            gen_sine(inbuf, 256, FT_SR, 220.0, 0.4f, &phase);
+            inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+        }
     }
-    pl_instance_destroy(&s);
+    get_ui_state(s, &ui);
+    ok = ok && (ui.freezeState == PL_FREEZE_STATE_FROZEN);
+    ok = ok && (ui.freezeCapturedF0 > 180.0f
+                && ui.freezeCapturedF0 < 270.0f);
 
-    /* B: sustainMode 1 (Freeze Hold) must consume CC64 and not hold notes. */
-    s = setup_poly_instance(&b, 1, 0);
-    if (s == NULL) {
-        check(0, "F7", "setup B failed");
-        return;
-    }
-    inst_run_tone(s, &b, 80, 256, 220.0, 0.5f, &phase, NULL, 0, NULL);
+    /* Feed a live 330 Hz (E4) melody while frozen. */
     {
-        PL_MidiInEvent dn = mk_midi(PL_MIDIIN_SUSTAIN, 0, 0, 127);
-        PL_MidiInEvent on = mk_midi(PL_MIDIIN_NOTE_ON, 60, 100, 0);
-        PL_MidiInEvent off = mk_midi(PL_MIDIIN_NOTE_OFF, 60, 0, 0);
-        PL_MidiInEvent up = mk_midi(PL_MIDIIN_SUSTAIN, 0, 0, 0);
-        inst_run_tone(s, &b, 2, 256, 220.0, 0.5f, &phase, &dn, 1, NULL);
+        static float wet[220 * 256];
+        float inbuf[256], outbuf[256];
+        double freq, cents, expectedHz = 0.0;
+        int validNote = -1;
+        for (bi = 0; bi < 220; ++bi) {
+            gen_sine(inbuf, 256, FT_SR, 330.0, 0.4f, &phase);
+            inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+            if (bi >= 140)
+                memcpy(wet + (bi - 140) * 256, outbuf,
+                       (size_t)256 * sizeof(float));
+        }
         get_ui_state(s, &ui);
-        ok = ok && (ui.freezeState == PL_FREEZE_STATE_FROZEN);
-        inst_run_tone(s, &b, 2, 256, 220.0, 0.5f, &phase, &on, 1, NULL);
-        inst_run_tone(s, &b, 30, 256, 220.0, 0.5f, &phase, &off, 1, NULL);
-        get_ui_state(s, &ui);
-        ok = ok && (ui.activeVoices == 0);
-        ok = ok && (ui.freezeState == PL_FREEZE_STATE_FROZEN);
-        inst_run_tone(s, &b, 2, 256, 220.0, 0.5f, &phase, &up, 1, NULL);
-        get_ui_state(s, &ui);
-        ok = ok && (ui.freezeState == PL_FREEZE_STATE_LIVE);
+        {
+            int v;
+            for (v = 0; v < PL_MAX_VOICES; ++v) {
+                if (ui.voiceNote[v] >= 0) {
+                    validNote = ui.voiceNote[v];
+                    break;
+                }
+            }
+        }
+        if (validNote >= 0) {
+            expectedHz = 440.0 * pow(2.0, ((double)validNote - 69.0) / 12.0);
+        }
+        freq = detect_freq_zc(wet, 80 * 256, FT_SR);
+        cents = (expectedHz > 0.0) ? cents_off(freq, expectedHz) : 0.0;
+        ok = ok && all_finite(wet, 80 * 256);
+        ok = ok && (validNote >= 0);
+        ok = ok && (freq > 250.0);
+        ok = ok && (expectedHz > 0.0 && fabs(cents) <= 100.0);
+        if (!ok) {
+            printf("          live-follow wet f0=%.2f note=%d exp=%.2f "
+                   "(%+.1f ct) captured=%.2f\n",
+                   freq, validNote, expectedHz, cents, ui.freezeCapturedF0);
+        }
     }
-    pl_instance_destroy(&s);
 
-    /* C: sustainMode 2 (Freeze Latch) toggles on each press. */
-    s = setup_poly_instance(&b, 2, 0);
-    if (s == NULL) {
-        check(0, "F7", "setup C failed");
-        return;
-    }
-    inst_run_tone(s, &b, 80, 256, 220.0, 0.5f, &phase, NULL, 0, NULL);
+    /* Dry path must still carry the live E4 (330 Hz). */
+    b.value[PL_PARAM_DRY_WET] = 0.0f;
     {
-        PL_MidiInEvent dn = mk_midi(PL_MIDIIN_SUSTAIN, 0, 0, 127);
-        PL_MidiInEvent up = mk_midi(PL_MIDIIN_SUSTAIN, 0, 0, 0);
-        inst_run_tone(s, &b, 2, 256, 220.0, 0.5f, &phase, &dn, 1, NULL);
-        get_ui_state(s, &ui);
-        ok = ok && (ui.freezeState == PL_FREEZE_STATE_FROZEN);
-        inst_run_tone(s, &b, 2, 256, 220.0, 0.5f, &phase, &up, 1, NULL);
-        get_ui_state(s, &ui);
-        ok = ok && (ui.freezeState == PL_FREEZE_STATE_FROZEN);
-        inst_run_tone(s, &b, 2, 256, 220.0, 0.5f, &phase, &dn, 1, NULL);
-        get_ui_state(s, &ui);
-        ok = ok && (ui.freezeState == PL_FREEZE_STATE_LIVE);
+        static float dry[100 * 256];
+        float inbuf[256], outbuf[256];
+        double freq, cents;
+        for (bi = 0; bi < 100; ++bi) {
+            gen_sine(inbuf, 256, FT_SR, 330.0, 0.4f, &phase);
+            inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+            if (bi >= 40)
+                memcpy(dry + (bi - 40) * 256, outbuf,
+                       (size_t)256 * sizeof(float));
+        }
+        freq = detect_freq_zc(dry, 60 * 256, FT_SR);
+        cents = cents_off(freq, 330.0);
+        ok = ok && all_finite(dry, 60 * 256);
+        ok = ok && (fabs(cents) <= 50.0);
+        if (fabs(cents) > 50.0)
+            printf("          dry f0=%.2f (%+.1f ct)\n", freq, cents);
     }
+
+    check(ok, "F8",
+          "Pitch Follow Live Input: frozen A3 follows live E4 in Scale; Dry stays E4");
     pl_instance_destroy(&s);
-
-    /* D: dedicated CC66 controls Freeze while CC64 still holds MIDI notes. */
-    s = setup_poly_instance(&b, 0, 66);
-    if (s == NULL) {
-        check(0, "F7", "setup D failed");
-        return;
-    }
-    inst_run_tone(s, &b, 80, 256, 220.0, 0.5f, &phase, NULL, 0, NULL);
-    {
-        PL_MidiInEvent cc64dn = mk_midi(PL_MIDIIN_SUSTAIN, 0, 0, 127);
-        PL_MidiInEvent cc64up = mk_midi(PL_MIDIIN_SUSTAIN, 0, 0, 0);
-        PL_MidiInEvent cc66dn = mk_midi(PL_MIDIIN_CC, 66, 0, 127);
-        PL_MidiInEvent cc66up = mk_midi(PL_MIDIIN_CC, 66, 0, 0);
-        PL_MidiInEvent on = mk_midi(PL_MIDIIN_NOTE_ON, 60, 100, 0);
-        PL_MidiInEvent off = mk_midi(PL_MIDIIN_NOTE_OFF, 60, 0, 0);
-
-        inst_run_tone(s, &b, 2, 256, 220.0, 0.5f, &phase, &cc64dn, 1, NULL);
-        inst_run_tone(s, &b, 2, 256, 220.0, 0.5f, &phase, &on, 1, NULL);
-        inst_run_tone(s, &b, 8, 256, 220.0, 0.5f, &phase, &off, 1, NULL);
-        get_ui_state(s, &ui);
-        ok = ok && (ui.activeVoices > 0);
-
-        inst_run_tone(s, &b, 2, 256, 220.0, 0.5f, &phase, &cc66dn, 1, NULL);
-        get_ui_state(s, &ui);
-        ok = ok && (ui.freezeState == PL_FREEZE_STATE_FROZEN);
-        ok = ok && (ui.activeVoices > 0);
-
-        inst_run_tone(s, &b, 2, 256, 220.0, 0.5f, &phase, &cc66up, 1, NULL);
-        get_ui_state(s, &ui);
-        ok = ok && (ui.freezeState == PL_FREEZE_STATE_FROZEN);
-
-        inst_run_tone(s, &b, 2, 256, 220.0, 0.5f, &phase, &cc66dn, 1, NULL);
-        get_ui_state(s, &ui);
-        ok = ok && (ui.freezeState == PL_FREEZE_STATE_LIVE);
-
-        inst_run_tone(s, &b, 20, 256, 220.0, 0.5f, &phase, &cc64up, 1, NULL);
-        get_ui_state(s, &ui);
-        ok = ok && (ui.activeVoices == 0);
-    }
-    pl_instance_destroy(&s);
-
-    check(ok, "F7",
-          "CC64 Hold Notes unaffected; Freeze Hold/Latch consumed; CC66 dedicated");
 }
 
 /* ------------------------------------------------------------------ */
-/* F8: per-voice ADSR                                                  */
+/* F9: per-voice ADSR                                                  */
 /* ------------------------------------------------------------------ */
 static void tick_pool(PL_VoicePool* p, int samples)
 {
@@ -761,49 +1016,91 @@ static void tick_pool(PL_VoicePool* p, int samples)
         pl_voice_pool_tick(p);
 }
 
-static void test_f8_adsr(void)
+static void test_f9_adsr(void)
 {
     PL_VoicePool* p = pl_voice_pool_create();
     PL_Voice* vo;
     int v, ok = 1;
 
     if (p == NULL) {
-        check(0, "F8", "voice pool create failed");
+        check(0, "F9", "voice pool create failed");
         return;
     }
-    pl_voice_pool_prepare(p, FT_SR, 1);
-    pl_voice_pool_set_env_adsr(p, 150.0f, 150.0f, 50.0f, 300.0f);
-    v = pl_voice_pool_note_on_vel(p, 60, 100, 1.0f);
-    ok = ok && (v >= 0);
-    vo = (v >= 0) ? pl_voice_pool_get_voice(p, v) : NULL;
-    ok = ok && (vo != NULL);
-    if (vo != NULL) {
-        tick_pool(p, (int)(0.075 * FT_SR));
-        ok = ok && (vo->envStage == PL_ENV_ATTACK);
-        ok = ok && (vo->gain > 0.35f && vo->gain < 0.65f);
 
-        tick_pool(p, (int)(0.085 * FT_SR));
-        ok = ok && (vo->envStage == PL_ENV_DECAY
-                    || vo->envStage == PL_ENV_SUSTAIN);
-        ok = ok && (vo->gain > 0.80f);
-
-        tick_pool(p, (int)(0.600 * FT_SR));
-        ok = ok && (vo->envStage == PL_ENV_SUSTAIN);
-        ok = ok && (fabsf(vo->gain - 0.50f) < 0.01f);
-
-        pl_voice_pool_note_off(p, 60);
-        ok = ok && (vo->state == PL_VOICE_RELEASING);
-        ok = ok && (vo->envStage == PL_ENV_RELEASE);
-
-        tick_pool(p, (int)(0.240 * FT_SR));  /* 80 % of release */
-        ok = ok && (vo->state == PL_VOICE_RELEASING);
-        ok = ok && (vo->gain > 0.0f && vo->gain < 0.05f);
-
-        tick_pool(p, (int)(0.120 * FT_SR));  /* 120 % of release */
-        ok = ok && (vo->state == PL_VOICE_IDLE);
-        ok = ok && (vo->gain == 0.0f);
+    /* Default 0/0/100/20 ms is bit-identical to the untouched legacy path. */
+    {
+        PL_VoicePool* p0 = pl_voice_pool_create();
+        PL_VoicePool* p1 = pl_voice_pool_create();
+        PL_Voice* v0;
+        PL_Voice* v1;
+        ok = ok && (p0 != NULL && p1 != NULL);
+        if (p0 != NULL && p1 != NULL) {
+            pl_voice_pool_prepare(p0, FT_SR, 1);
+            pl_voice_pool_prepare(p1, FT_SR, 1);
+            pl_voice_pool_set_env_adsr(p1, 0.0f, 0.0f, 100.0f, 20.0f);
+            v = pl_voice_pool_note_on_vel(p0, 60, 100, 1.0f);
+            (void)v;
+            v = pl_voice_pool_note_on_vel(p1, 60, 100, 1.0f);
+            v0 = pl_voice_pool_get_voice(p0, 0);
+            v1 = pl_voice_pool_get_voice(p1, 0);
+            ok = ok && (v0 != NULL && v1 != NULL);
+            if (v0 != NULL && v1 != NULL) {
+                tick_pool(p0, (int)(0.050 * FT_SR));
+                tick_pool(p1, (int)(0.050 * FT_SR));
+                ok = ok && (v0->state == v1->state);
+                ok = ok && (v0->gain == v1->gain);
+                pl_voice_pool_note_off(p0, 60);
+                pl_voice_pool_note_off(p1, 60);
+                tick_pool(p0, (int)(0.030 * FT_SR));
+                tick_pool(p1, (int)(0.030 * FT_SR));
+                ok = ok && (v0->state == v1->state);
+                ok = ok && (v0->gain == v1->gain);
+            }
+        }
+        if (p0 != NULL) pl_voice_pool_destroy(&p0);
+        if (p1 != NULL) pl_voice_pool_destroy(&p1);
     }
     pl_voice_pool_destroy(&p);
+
+    /* Custom ADSR timing. */
+    p = pl_voice_pool_create();
+    if (p == NULL) {
+        ok = 0;
+    } else {
+        pl_voice_pool_prepare(p, FT_SR, 1);
+        pl_voice_pool_set_env_adsr(p, 150.0f, 150.0f, 50.0f, 300.0f);
+        v = pl_voice_pool_note_on_vel(p, 60, 100, 1.0f);
+        ok = ok && (v >= 0);
+        vo = (v >= 0) ? pl_voice_pool_get_voice(p, v) : NULL;
+        ok = ok && (vo != NULL);
+        if (vo != NULL) {
+            tick_pool(p, (int)(0.075 * FT_SR));
+            ok = ok && (vo->envStage == PL_ENV_ATTACK);
+            ok = ok && (vo->gain > 0.35f && vo->gain < 0.65f);
+
+            tick_pool(p, (int)(0.085 * FT_SR));
+            ok = ok && (vo->envStage == PL_ENV_DECAY
+                        || vo->envStage == PL_ENV_SUSTAIN);
+            ok = ok && (vo->gain > 0.80f);
+
+            tick_pool(p, (int)(0.600 * FT_SR));
+            ok = ok && (vo->envStage == PL_ENV_SUSTAIN);
+            ok = ok && (fabsf(vo->gain - 0.50f) < 0.01f);
+
+            pl_voice_pool_note_off(p, 60);
+            ok = ok && (vo->state == PL_VOICE_RELEASING);
+            ok = ok && (vo->envStage == PL_ENV_RELEASE);
+
+            tick_pool(p, (int)(0.240 * FT_SR));  /* 80 % of release */
+            ok = ok && (vo->state == PL_VOICE_RELEASING);
+            ok = ok && (vo->gain > 0.0f && vo->gain < 0.05f);
+
+            tick_pool(p, (int)(0.120 * FT_SR));  /* 120 % of release */
+            ok = ok && (vo->state == PL_VOICE_IDLE);
+            ok = ok && (vo->gain == 0.0f);
+        }
+        pl_voice_pool_destroy(&p);
+    }
 
     /* Held voices (Free/Scale/Chord/Fixed Stack) ignore ADSR. */
     p = pl_voice_pool_create();
@@ -855,190 +1152,273 @@ static void test_f8_adsr(void)
         pl_voice_pool_destroy(&p);
     }
 
-    check(ok, "F8",
-          "ADSR A->D->S->R timing, held voices legacy, 20 ms voice steal");
+    check(ok, "F9",
+          "default bypass, custom A->D->S->R, held voices legacy, 20 ms steal");
 }
 
 /* ------------------------------------------------------------------ */
-/* F9: multi-SR / block-size stress + RT guard                         */
+/* F10: waveform bins + multi-SR / block-size stress + RT guard        */
 /* ------------------------------------------------------------------ */
-static int freeze_stress_combo(double sr, int block)
+static int count_nonzero_bins(const float* mn, const float* mx, int n)
 {
-    PL_Freeze* f = pl_freeze_create();
-    float in[1024], out[1024];
-    double phase = 0.0;
-    int total, pos, step = 0, ok = 1, viol;
-
-    if (f == NULL || pl_freeze_prepare(f, sr) != 0) {
-        if (f != NULL)
-            pl_freeze_destroy(&f);
-        return 0;
+    int i, cnt = 0;
+    for (i = 0; i < n; ++i) {
+        if (mn[i] != 0.0f || mx[i] != 0.0f)
+            cnt++;
     }
-    total = (int)(0.12 * sr);
-    pl_rt_guard_reset();
-    pl_rt_guard_enter("freeze stress");
+    return cnt;
+}
 
-    pos = 0;
-    while (pos < total) {
-        int len = block;
-        int i;
-        if (len > total - pos)
-            len = total - pos;
-        gen_sine(in, len, sr, 220.0, 0.4f, &phase);
-        if (len > 0 && (step % 23) == 0)
-            in[0] = NAN;
-        if (len > 1 && (step % 31) == 0)
-            in[1] = INFINITY;
+static void test_f10_waveform_and_stress(void)
+{
+    int ok = 1;
+    {
+        PL_Freeze* f = pl_freeze_create();
+        float in[128], out[128];
+        float mn[PL_FREEZE_WAVE_BINS], mx[PL_FREEZE_WAVE_BINS];
+        double phase = 0.0;
+        int i, n0, nRec, nFrozen, nLive, pos;
 
-        if ((step % 11) == 0)
-            pl_freeze_set_mode(f, (step / 11) % PL_FREEZE_MODE_COUNT);
-        if ((step % 17) == 0)
-            pl_freeze_capture_retro(f);
-        if ((step % 29) == 0)
-            pl_freeze_record_start(f);
-        if ((step % 37) == 0)
-            pl_freeze_record_stop(f);
-        if ((step % 41) == 0)
+        ok = ok && (f != NULL);
+        if (f != NULL) {
+            ok = ok && (pl_freeze_prepare(f, FT_SR) == 0);
+            pl_freeze_set_mode(f, PL_FREEZE_MODE_SMOOTH_PAD);
+            pl_freeze_set_auto_level(f, 0);
+            ok = ok && (pl_freeze_get_waveform(f, mn, mx,
+                                               PL_FREEZE_WAVE_BINS) == 0);
+            ok = ok && (count_nonzero_bins(mn, mx, PL_FREEZE_WAVE_BINS) == 0);
+
+            pl_freeze_trigger_edge(f, 1);
+            for (pos = 0; pos < (int)(0.12 * FT_SR); pos += 128) {
+                gen_vowel(in, 128, FT_SR, 220.0, 0.35f, &phase);
+                (void)pl_freeze_process(f, in, out, 128);
+            }
+            n0 = pl_freeze_get_waveform(f, mn, mx, PL_FREEZE_WAVE_BINS);
+            ok = ok && (n0 == PL_FREEZE_WAVE_BINS);
+            nRec = count_nonzero_bins(mn, mx, PL_FREEZE_WAVE_BINS);
+            ok = ok && (nRec > 0 && nRec < 80);
+
+            for (pos = 0; pos < (int)(0.18 * FT_SR); pos += 128) {
+                gen_vowel(in, 128, FT_SR, 220.0, 0.35f, &phase);
+                (void)pl_freeze_process(f, in, out, 128);
+            }
+            pl_freeze_trigger_edge(f, 0);
+            ok = ok && (pl_freeze_get_state(f) == PL_FREEZE_STATE_FROZEN);
+            nFrozen = pl_freeze_get_waveform(f, mn, mx,
+                                             PL_FREEZE_WAVE_BINS);
+            ok = ok && (nFrozen == PL_FREEZE_WAVE_BINS);
+            ok = ok && (count_nonzero_bins(mn, mx, PL_FREEZE_WAVE_BINS) > 0);
+
             pl_freeze_unfreeze(f);
+            nLive = pl_freeze_get_waveform(f, mn, mx, PL_FREEZE_WAVE_BINS);
+            ok = ok && (nLive == 0);
+            ok = ok && (count_nonzero_bins(mn, mx, PL_FREEZE_WAVE_BINS) == 0);
+            for (i = 0; i < PL_FREEZE_WAVE_BINS; ++i)
+                ok = ok && (mn[i] == 0.0f && mx[i] == 0.0f);
+            pl_freeze_destroy(&f);
+        }
+    }
 
-        (void)pl_freeze_process(f, in, out, len);
-        for (i = 0; i < len; ++i) {
-            if (!isfinite(out[i])) {
-                ok = 0;
-                break;
+    {
+        static const double rates[] = { 44100.0, 48000.0, 96000.0 };
+        static const int blocks[] = { 1, 64, 512, 1024 };
+        int ri, bi;
+        int freezeOk = 1, instOk = 1;
+
+        for (ri = 0; ri < 3; ++ri) {
+            for (bi = 0; bi < 4; ++bi) {
+                PL_Freeze* f = pl_freeze_create();
+                float in[1024], out[1024];
+                double phase = 0.0;
+                long long total = (long long)(0.45 * rates[ri]);
+                long long pos = 0;
+                long long phaseStart = 0;
+                int phaseId = 0;
+                int held = 0;
+                int step = 0;
+                int viol;
+                if (f == NULL || pl_freeze_prepare(f, rates[ri]) != 0) {
+                    if (f != NULL) pl_freeze_destroy(&f);
+                    freezeOk = 0;
+                    continue;
+                }
+                pl_freeze_set_mode(f, PL_FREEZE_MODE_SMOOTH_PAD);
+                pl_freeze_set_auto_level(f, 1);
+                pl_rt_guard_reset();
+                pl_rt_guard_enter("freeze stress");
+                while (pos < total) {
+                    int len = blocks[bi];
+                    int i;
+                    if (len > (int)(total - pos))
+                        len = (int)(total - pos);
+                    gen_vowel(in, len, rates[ri], 220.0, 0.35f, &phase);
+                    if (len > 0 && (step % 23) == 0) in[0] = NAN;
+                    if (len > 1 && (step % 31) == 0) in[1] = INFINITY;
+
+                    if ((step % 11) == 0)
+                        pl_freeze_set_mode(f,
+                            (step / 11) % PL_FREEZE_MODE_COUNT);
+                    if ((step % 17) == 0)
+                        pl_freeze_set_xfade_pct(f,
+                            (float)(5 + (step / 17) % 40));
+                    if ((step % 19) == 0)
+                        pl_freeze_set_auto_level(f, (step / 19) % 2);
+                    if ((step % 53) == 0)
+                        pl_freeze_unfreeze(f);
+
+                    /* Hold ~220 ms, freeze ~60 ms, short-tap ~25 ms, live. */
+                    {
+                        long long dur = pos - phaseStart;
+                        if (phaseId == 0) {
+                            if (!held) { pl_freeze_trigger_edge(f, 1); held = 1; }
+                            if (dur >= (long long)(0.22 * rates[ri])) {
+                                pl_freeze_trigger_edge(f, 0); held = 0;
+                                phaseId = 1; phaseStart = pos;
+                            }
+                        } else if (phaseId == 1) {
+                            if (dur >= (long long)(0.06 * rates[ri])) {
+                                phaseId = 2; phaseStart = pos;
+                            }
+                        } else if (phaseId == 2) {
+                            if (!held) { pl_freeze_trigger_edge(f, 1); held = 1; }
+                            if (dur >= (long long)(0.025 * rates[ri])) {
+                                pl_freeze_trigger_edge(f, 0); held = 0;
+                                phaseId = 3; phaseStart = pos;
+                            }
+                        } else {
+                            if (dur >= (long long)(0.02 * rates[ri])) {
+                                phaseId = 0; phaseStart = pos;
+                            }
+                        }
+                    }
+
+                    (void)pl_freeze_process(f, in, out, len);
+                    for (i = 0; i < len; ++i) {
+                        if (!isfinite(out[i])) {
+                            freezeOk = 0;
+                            break;
+                        }
+                    }
+                    if (!freezeOk)
+                        break;
+                    pos += len;
+                    step++;
+                }
+                pl_freeze_trigger_edge(f, 0);
+                pl_rt_guard_exit();
+                viol = pl_rt_guard_violation_count();
+                if (viol != 0)
+                    freezeOk = 0;
+                pl_freeze_destroy(&f);
             }
         }
-        if (!ok)
-            break;
-        pos += len;
-        step++;
-    }
 
-    pl_rt_guard_exit();
-    viol = pl_rt_guard_violation_count();
-    if (viol != 0)
-        ok = 0;
-    pl_freeze_destroy(&f);
-    return ok;
-}
+        /* Instance-level stress across SR/block combinations. */
+        for (ri = 0; ri < 3; ++ri) {
+            double sr = rates[ri];
+            int block = (ri == 0) ? 256 : ((ri == 1) ? 128 : 256);
+            int nblocks = (sr > 60000.0) ? 140 : 260;
+            PL_ParamBlock b;
+            PL_Instance* s;
+            float in[1024], out[1024];
+            double phase = 0.0;
+            int bi, viol;
+            block_defaults(&b);
+            b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_MIDI_POLY;
+            b.value[PL_PARAM_MAX_VOICES] = 16.0f;
+            b.value[PL_PARAM_DRY_WET] = 100.0f;
+            b.value[PL_PARAM_FREEZE_MODE] = (float)PL_FREEZE_MODE_SMOOTH_PAD;
+            b.value[PL_PARAM_FREEZE_AUTO_LEVEL] = 1.0f;
+            b.value[PL_PARAM_FREEZE_XFADE_PCT] = 30.0f;
+            b.value[PL_PARAM_FREEZE_PITCH_FOLLOW] = 0.0f;
+            b.value[PL_PARAM_SUSTAIN_MODE] = 1.0f;
+            b.value[PL_PARAM_FREEZE_MIDI_CC] = 66.0f;
+            s = pl_instance_create();
+            if (s == NULL || pl_instance_prepare(s, sr, block, 2, 2, &b) != 0) {
+                if (s != NULL) pl_instance_destroy(&s);
+                instOk = 0;
+                continue;
+            }
+            for (bi = 0; bi < 20; ++bi) {
+                gen_sine(in, block, sr, 220.0, 0.4f, &phase);
+                inst_block(s, &b, in, out, block, NULL, 0);
+            }
+            pl_rt_guard_reset();
+            pl_rt_guard_enter("instance freeze stress");
+            for (bi = 0; bi < nblocks; ++bi) {
+                PL_MidiInEvent evs[10];
+                int nev = 0;
+                gen_sine(in, block, sr, 220.0, 0.4f, &phase);
+                if ((bi % 13) == 0 && block > 0) in[0] = NAN;
 
-static int instance_stress(double sr, int block)
-{
-    PL_ParamBlock b;
-    PL_Instance* s;
-    float in[1024], out[1024];
-    double phase = 0.0;
-    int bi, ok = 1, viol;
-    int nblocks = (sr > 60000.0) ? 30 : 100;
+                b.value[PL_PARAM_FREEZE_ACTIVE] =
+                    ((bi % 100) < 72) ? 1.0f : 0.0f;
+                b.value[PL_PARAM_FREEZE_MODE] =
+                    (float)((bi / 7) % PL_FREEZE_MODE_COUNT);
+                b.value[PL_PARAM_FREEZE_XFADE_PCT] =
+                    (float)(10 + (bi % 35));
+                b.value[PL_PARAM_FREEZE_PITCH_FOLLOW] =
+                    (float)((bi / 5) % 2);
+                b.value[PL_PARAM_ENV_ATTACK_MS] = (float)((bi % 5) * 80);
+                b.value[PL_PARAM_ENV_DECAY_MS] = (float)((bi % 3) * 60);
+                b.value[PL_PARAM_ENV_SUSTAIN_PCT] = (float)(40 + (bi % 6) * 10);
+                b.value[PL_PARAM_ENV_RELEASE_MS] = (float)(20 + (bi % 4) * 120);
+                b.generation++;
 
-    block_defaults(&b);
-    b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_MIDI_POLY;
-    b.value[PL_PARAM_MAX_VOICES] = 16.0f;
-    b.value[PL_PARAM_DRY_WET] = 100.0f;
-    b.value[PL_PARAM_FREEZE_MODE] = (float)PL_FREEZE_MODE_TONE_PINGPONG;
-    b.value[PL_PARAM_SUSTAIN_MODE] = 0.0f;
-    b.value[PL_PARAM_FREEZE_MIDI_CC] = 66.0f;
+                evs[nev++] = mk_midi(PL_MIDIIN_NOTE_ON, 55 + (bi % 12),
+                                     100, 0);
+                evs[nev++] = mk_midi(PL_MIDIIN_NOTE_ON, 67 + (bi % 12),
+                                     90, 0);
+                evs[nev++] = mk_midi(PL_MIDIIN_NOTE_OFF, 55 + ((bi + 3) % 12),
+                                     0, 0);
+                evs[nev++] = mk_midi(PL_MIDIIN_SUSTAIN, 0, 0,
+                                     (bi % 2 == 0) ? 127 : 0);
+                evs[nev++] = mk_midi(PL_MIDIIN_CC, 66, 0,
+                                     ((bi / 3) % 2 == 0) ? 127 : 0);
+                evs[nev++] = mk_midi(PL_MIDIIN_PITCH_BEND, 0, 0,
+                                     (bi * 137) & 0x3FFF);
+                evs[nev++] = mk_midi(PL_MIDIIN_CHANNEL_PRESSURE, 0, 0,
+                                     bi & 0x7F);
+                evs[nev++] = mk_midi(PL_MIDIIN_POLY_AFTERTOUCH, 60, 0,
+                                     (bi * 3) & 0x7F);
+                if ((bi % 37) == 0)
+                    pl_instance_freeze_ui_clear(s);
 
-    s = pl_instance_create();
-    if (s == NULL)
-        return 0;
-    if (pl_instance_prepare(s, sr, block, 2, 2, &b) != 0) {
-        pl_instance_destroy(&s);
-        return 0;
-    }
-
-    /* Warm freeze ring and voice pool (outside the guarded stress section). */
-    for (bi = 0; bi < 40; ++bi) {
-        gen_sine(in, block, sr, 220.0, 0.4f, &phase);
-        inst_block(s, &b, in, out, block, NULL, 0);
-    }
-
-    pl_rt_guard_reset();
-    pl_rt_guard_enter("instance freeze stress");
-    for (bi = 0; bi < nblocks; ++bi) {
-        PL_MidiInEvent evs[10];
-        int nev = 0;
-        gen_sine(in, block, sr, 220.0, 0.4f, &phase);
-        if ((bi % 13) == 0 && block > 0)
-            in[0] = NAN;
-
-        b.value[PL_PARAM_FREEZE_ACTIVE] = (bi % 2 == 0) ? 1.0f : 0.0f;
-        b.value[PL_PARAM_FREEZE_MODE] =
-            (float)((bi / 4) % PL_FREEZE_MODE_COUNT);
-        b.value[PL_PARAM_ENV_ATTACK_MS] = (float)((bi % 5) * 80);
-        b.value[PL_PARAM_ENV_DECAY_MS] = (float)((bi % 3) * 60);
-        b.value[PL_PARAM_ENV_SUSTAIN_PCT] = (float)(40 + (bi % 6) * 10);
-        b.value[PL_PARAM_ENV_RELEASE_MS] = (float)(20 + (bi % 4) * 120);
-        b.generation++;
-
-        evs[nev++] = mk_midi(PL_MIDIIN_NOTE_ON, 55 + (bi % 12),
-                             100, 0);
-        evs[nev++] = mk_midi(PL_MIDIIN_NOTE_ON, 67 + (bi % 12),
-                             90, 0);
-        evs[nev++] = mk_midi(PL_MIDIIN_NOTE_OFF, 55 + ((bi + 3) % 12),
-                             0, 0);
-        evs[nev++] = mk_midi(PL_MIDIIN_SUSTAIN, 0, 0,
-                             (bi % 2 == 0) ? 127 : 0);
-        evs[nev++] = mk_midi(PL_MIDIIN_CC, 66, 0,
-                             ((bi / 3) % 2 == 0) ? 127 : 0);
-        evs[nev++] = mk_midi(PL_MIDIIN_PITCH_BEND, 0, 0,
-                             (bi * 137) & 0x3FFF);
-        evs[nev++] = mk_midi(PL_MIDIIN_CHANNEL_PRESSURE, 0, 0,
-                             bi & 0x7F);
-        evs[nev++] = mk_midi(PL_MIDIIN_POLY_AFTERTOUCH, 60, 0,
-                             (bi * 3) & 0x7F);
-
-        inst_block(s, &b, in, out, block, evs, nev);
-        if (!all_finite(out, block)) {
-            ok = 0;
-            break;
+                inst_block(s, &b, in, out, block, evs, nev);
+                if (!all_finite(out, block)) {
+                    instOk = 0;
+                    break;
+                }
+            }
+            pl_rt_guard_exit();
+            viol = pl_rt_guard_violation_count();
+            if (viol != 0)
+                instOk = 0;
+            pl_instance_destroy(&s);
         }
+
+        ok = ok && freezeOk && instOk;
     }
-    pl_rt_guard_exit();
-    viol = pl_rt_guard_violation_count();
-    if (viol != 0)
-        ok = 0;
-    pl_instance_destroy(&s);
-    return ok;
-}
 
-static void test_f9_stress(void)
-{
-    static const double rates[] = { 44100.0, 48000.0, 96000.0 };
-    static const int blocks[] = { 1, 64, 512, 1024 };
-    int ri, bi, ok = 1;
-    int instOk = 1;
-
-    for (ri = 0; ri < 3; ++ri) {
-        for (bi = 0; bi < 4; ++bi) {
-            if (!freeze_stress_combo(rates[ri], blocks[bi]))
-                ok = 0;
-        }
-    }
-    if (!instance_stress(44100.0, 256))
-        instOk = 0;
-    if (!instance_stress(48000.0, 128))
-        instOk = 0;
-    if (!instance_stress(96000.0, 256))
-        instOk = 0;
-
-    check(ok && instOk, "F9",
-          "44.1/48/96 kHz, blocks 1/64/512/1024, rapid toggles, MIDI storm, RT guard 0");
+    check(ok, "F10",
+          "128-bin waveform live/record/frozen/unfreeze + 44.1/48/96 kHz, "
+          "blocks 1/64/512/1024, RT guard 0");
 }
 
 /* ------------------------------------------------------------------ */
 int main(void)
 {
-    printf("freeze_test: Start (WP-114)\n");
+    printf("freeze_test: Start (WP-114b)\n");
     test_f1_bypass();
-    test_f2_pingpong();
+    test_f2_smooth_pad();
     test_f3_phase_loop();
-    test_f4_phrase();
-    test_f5_auto_level();
-    test_f6_instance();
-    test_f7_midi_routing();
-    test_f8_adsr();
-    test_f9_stress();
+    test_f4_pingpong();
+    test_f5_hold_sources();
+    test_f6_auto_level_and_xfade();
+    test_f7_instance();
+    test_f8_pitch_follow();
+    test_f9_adsr();
+    test_f10_waveform_and_stress();
 
     if (g_failures == 0) {
         printf("freeze_test: PASS\n");

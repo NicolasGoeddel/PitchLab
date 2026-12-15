@@ -4,8 +4,10 @@
  * The audio thread publishes cheap, lock-free telemetry (peak meter plus a
  * single-producer/single-consumer analyzer ring) that the DPF UI reads
  * directly through DISTRHO_PLUGIN_WANT_DIRECT_ACCESS. The authoritative live
- * state (f0, note, cents, voices, reference) is read via pl_instance_get_ui(),
- * which is already atomic on the C side - this bridge does not duplicate it.
+ * state (f0, note, cents, voices, reference, Freeze telemetry including the
+ * 128-bin waveform snapshot guarded by the monotonic waveSeq counter) is read
+ * via pl_instance_get_ui(), which is already atomic on the C side - this
+ * bridge does not duplicate it.
  *
  * All publishing is allocation-free and lock-free so it is safe from run().
  */

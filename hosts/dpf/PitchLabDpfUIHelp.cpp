@@ -474,29 +474,35 @@ RichHelpText paramHelpText(int index)
         return { "Sets the minimum Input 2 loudness for pitch detection.",
                  "-66 dBFS tracks almost everything; -36 dBFS is the factory "
                  "sidechain-bass setting that ignores quiet ringing strings." };
-    /* WP-114: Audio Freeze / Playable Vocal Synth & per-voice ADSR. */
+    /* WP-114b: Audio Freeze / Playable Vocal Synth & per-voice ADSR. */
     case PL_PARAM_FREEZE_ACTIVE:
-        return { "Toggles the Audio Freeze loop.",
-                 "Captures the live input into a seamless loop that feeds the "
-                 "pitch engine and detector, while Dry stays on the live "
-                 "microphone. Off is a bit-identical bypass with 0 ms extra "
-                 "latency." };
+        return { "Hold-to-Sample trigger for the Audio Freeze loop.",
+                 "Hold for at least 180 ms to sample the live input; release "
+                 "to commit and loop it (up to 8 s auto-commit). A short tap "
+                 "clears a frozen loop, or does nothing while live. The same "
+                 "gesture works from the DAW parameter, the UI buttons, CC64 "
+                 "when Sustain Mode = Freeze, and the dedicated Freeze CC. Off "
+                 "is a bit-identical bypass with 0 ms extra latency." };
     case PL_PARAM_FREEZE_MODE:
-        return { "Chooses the capture and loop family.",
-                 "Tone (Ping-Pong) is a smooth forward/backward vowel pad, "
-                 "Tone (Phase Loop) a forward loop with phase-aligned seam, "
-                 "Phrase (Hold Rec) records while held and loops on release, "
-                 "and Phrase (Retro) captures the last Retro Length seconds." };
-    case PL_PARAM_FREEZE_PHRASE_SEC:
-        return { "Sets the retrospective phrase length (0.5..8 s).",
-                 "Only used by Phrase (Retro): pressing Freeze grabs the last "
-                 "N seconds of input and loops it seamlessly. The other modes "
-                 "use a fixed 250 ms tone window or the held record length." };
-    case PL_PARAM_FREEZE_XFADE_MS:
-        return { "Sets the crossfade length at the loop seam.",
-                 "Larger values smooth phrase loops and mask pitch drift; "
-                 "shorter values keep consonants crisp. It sets the phase-loop "
-                 "seam window and the phrase-loop crossfade." };
+        return { "Chooses the seamless loop algorithm.",
+                 "Smooth Pad (default) plays wandering phase-aligned "
+                 "overlapping Hann grains with per-grain RMS levelling; Phase "
+                 "Loop is a forward center-aligned phase-matched loop; "
+                 "Ping-Pong alternates forward and reverse with center-aligned "
+                 "turnarounds. All three use an exact energy-preserving "
+                 "crossfade. Switched live without rebuild or extra latency." };
+    case PL_PARAM_FREEZE_PITCH_FOLLOW:
+        return { "Chooses whether the frozen vowel follows the live melody.",
+                 "Frozen keeps the captured vowel at its recorded pitch. Live "
+                 "Input feeds the live microphone to the detector and "
+                 "transposes the frozen vowel to your live notes across Scale, "
+                 "MIDI Chord, Free, Fixed Stack, MIDI Mono/Poly and Sidechain." };
+    case PL_PARAM_FREEZE_XFADE_PCT:
+        return { "Sets the loop crossfade width as a % of the captured loop.",
+                 "2..50 % (default 30 %). Smooth Pad maps this smoothly to a "
+                 "grain hop of 25..90 ms; Phase Loop and Ping-Pong scale the "
+                 "overlap directly with the loop length. The UI shows the "
+                 "resulting effective milliseconds while frozen." };
     case PL_PARAM_FREEZE_AUTO_LEVEL:
         return { "Normalises captured vowels to a consistent synth level.",
                  "The captured loop is brought toward -18 dBFS with a -1 dBFS "
@@ -504,15 +510,16 @@ RichHelpText paramHelpText(int index)
                  "Toggling it live smoothly slews the gain over 20 ms." };
     case PL_PARAM_SUSTAIN_MODE:
         return { "Chooses the role of the Sustain Pedal (MIDI CC64).",
-                 "Hold Notes keeps the classic sustain behaviour. Freeze "
-                 "(Hold) captures while the pedal is down and unfreezes on "
-                 "release; Freeze (Latch) toggles Freeze on each press. In the "
-                 "two Freeze roles CC64 is consumed and never sticks MIDI notes." };
+                 "Hold Notes keeps the classic sustain behaviour. Freeze uses "
+                 "CC64 as a Hold-to-Sample trigger (same 180 ms rule as the UI "
+                 "button). In Freeze mode CC64 is consumed and never sticks "
+                 "MIDI notes." };
     case PL_PARAM_FREEZE_MIDI_CC:
         return { "Assigns an optional dedicated MIDI CC to Freeze.",
-                 "0 is Off. CC 1..119 toggles Freeze (or records in Phrase "
-                 "Hold Rec). CC1 (mod wheel), CC64 (sustain) and CC120/123 "
-                 "(panic) keep their dedicated roles and cannot be selected." };
+                 "0 is Off. CC 1..119 uses the same Hold-to-Sample gesture as "
+                 "the UI button (hold >= 180 ms samples, release commits, "
+                 "short tap clears). CC1 (mod wheel), CC64 (sustain) and "
+                 "CC120/123 (panic) keep their dedicated roles." };
     case PL_PARAM_ENV_ATTACK_MS:
         return { "Sets the per-voice ADSR attack time for MIDI notes.",
                  "0 ms keeps the fast anti-click ramp. Longer values swell each "
@@ -685,8 +692,9 @@ void PitchLabDpfUI::drawHelpModal()
         };
         static const int kFreezeIds[] = {
             PL_PARAM_FREEZE_ACTIVE, PL_PARAM_FREEZE_MODE,
-            PL_PARAM_FREEZE_PHRASE_SEC, PL_PARAM_FREEZE_XFADE_MS,
-            PL_PARAM_FREEZE_AUTO_LEVEL, PL_PARAM_ENV_ATTACK_MS,
+            PL_PARAM_FREEZE_PITCH_FOLLOW, PL_PARAM_FREEZE_XFADE_PCT,
+            PL_PARAM_FREEZE_AUTO_LEVEL, PL_PARAM_SUSTAIN_MODE,
+            PL_PARAM_FREEZE_MIDI_CC, PL_PARAM_ENV_ATTACK_MS,
             PL_PARAM_ENV_DECAY_MS, PL_PARAM_ENV_SUSTAIN_PCT,
             PL_PARAM_ENV_RELEASE_MS
         };

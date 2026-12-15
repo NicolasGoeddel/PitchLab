@@ -135,10 +135,6 @@ bool PitchLabDpfUI::paramEnabled(int index) const
     }
     case PL_PARAM_PITCH_REFERENCE:
         return isOneOf(source, 2, 3);
-    case PL_PARAM_FREEZE_PHRASE_SEC:
-        /* WP-114: Retro Length only matters in Phrase (Retro). */
-        return static_cast<int>(values[PL_PARAM_FREEZE_MODE] + 0.5f)
-               == PL_FREEZE_MODE_PHRASE_RETRO;
     case PL_PARAM_DETECTOR_SYNC_MS:
         return static_cast<int>(values[PL_PARAM_DETECTOR_SYNC_MODE] + 0.5f)
                == PL_POLY_SYNC_MANUAL;
@@ -235,6 +231,8 @@ void PitchLabDpfUI::paramValueText(int index, char* out, std::size_t n) const
         else
             std::snprintf(out, n, "%.0f %%", values[index]);
     }
+    else if (index == PL_PARAM_FREEZE_XFADE_PCT)
+        std::snprintf(out, n, "%.0f %%", values[index]);
     else if (d->unit != nullptr && d->unit[0] != '\0')
         std::snprintf(out, n, "%.2f %s", values[index], d->unit);
     else
@@ -291,11 +289,10 @@ const char* PitchLabDpfUI::paramContextHint(int index) const
         return "Auto disables in Free / Fixed Root and on slow motors";
     case PL_PARAM_DETECTOR_SYNC_MS:
         return "Only when Detector Sync = Manual";
-    case PL_PARAM_FREEZE_PHRASE_SEC:
-        return "Only in Phrase (Retro)";
     case PL_PARAM_FREEZE_ACTIVE:
     case PL_PARAM_FREEZE_MODE:
-    case PL_PARAM_FREEZE_XFADE_MS:
+    case PL_PARAM_FREEZE_PITCH_FOLLOW:
+    case PL_PARAM_FREEZE_XFADE_PCT:
     case PL_PARAM_FREEZE_AUTO_LEVEL:
         return "0 ms extra latency; Dry stays live";
     case PL_PARAM_SUSTAIN_MODE:

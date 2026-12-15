@@ -85,8 +85,8 @@ static const char* const kExpectedIds[] = {
     "voiceCharacter",
     /* WP-111: Formant Lookahead, ausschliesslich am Ende (gesamt 84). */
     "formantLookahead",
-    /* WP-114: Audio Freeze & Voice ADSR, ausschliesslich am Ende (gesamt 95). */
-    "freezeActive", "freezeMode", "freezePhraseSec", "freezeXfadeMs",
+    /* WP-114 / WP-114b: Audio Freeze & Voice ADSR, am Ende (gesamt 95). */
+    "freezeActive", "freezeMode", "freezePitchFollow", "freezeXfadePct",
     "freezeAutoLevel", "sustainMode", "freezeMidiCc",
     "envAttackMs", "envDecayMs", "envSustainPct", "envReleaseMs"
 };
@@ -146,7 +146,7 @@ static int is_automatable(const char* id)
         || strcmp(id, "voiceUnison") == 0
         || strcmp(id, "voiceCharacter") == 0
         || strcmp(id, "freezeActive") == 0
-        || strcmp(id, "freezeXfadeMs") == 0
+        || strcmp(id, "freezeXfadePct") == 0
         || strcmp(id, "freezeAutoLevel") == 0
         || strcmp(id, "envAttackMs") == 0
         || strcmp(id, "envDecayMs") == 0
@@ -262,13 +262,14 @@ int main(void)
               == PL_TARGET_POLY_ENGINE);
     }
 
-    /* WP-114: Audio Freeze & Voice ADSR (Indizes 84..94). */
+    /* WP-114 / WP-114b: Audio Freeze & Voice ADSR (Indizes 84..94). */
     {
         static const char* const freezeModeChoices[] =
-            { "Tone (Ping-Pong)", "Tone (Phase Loop)", "Phrase (Hold Rec)",
-              "Phrase (Retro)" };
+            { "Smooth Pad", "Phase Loop", "Ping-Pong" };
+        static const char* const freezePitchFollowChoices[] =
+            { "Frozen", "Live Input" };
         static const char* const sustainModeChoices[] =
-            { "Hold Notes", "Freeze (Hold)", "Freeze (Latch)" };
+            { "Hold Notes", "Freeze" };
         const PL_ParamDesc* d = pl_params_find("freezeActive");
         CHECK(d != NULL);
         CHECK(d && d->type == PL_PARAM_BOOL && d->def == 0.0);
@@ -279,20 +280,36 @@ int main(void)
 
         d = pl_params_find("freezeMode");
         CHECK(d != NULL && d->type == PL_PARAM_CHOICE && d->def == 0.0);
+        CHECK(d && d->min == 0.0 && d->max == 2.0);
         CHECK(d && d->automatable == 0);
         CHECK(d && strings_equal(d->choices, d->nChoices,
-                                 freezeModeChoices, 4));
+                                 freezeModeChoices, 3));
 
-        d = pl_params_find("freezePhraseSec");
-        CHECK(d != NULL && d->type == PL_PARAM_FLOAT);
-        CHECK(d && d->min == 0.5 && d->max == 8.0 && d->def == 2.0);
+        d = pl_params_find("freezePitchFollow");
+        CHECK(d != NULL && d->type == PL_PARAM_CHOICE && d->def == 0.0);
+        CHECK(d && d->min == 0.0 && d->max == 1.0);
         CHECK(d && d->automatable == 0);
+        CHECK(d && strings_equal(d->choices, d->nChoices,
+                                 freezePitchFollowChoices, 2));
+        CHECK(pl_params_index_of("freezePitchFollow") == 86);
+        CHECK(pl_params_target(PL_PARAM_FREEZE_PITCH_FOLLOW)
+              == PL_TARGET_FACTOR_RESOLVER);
+
+        d = pl_params_find("freezeXfadePct");
+        CHECK(d != NULL && d->type == PL_PARAM_FLOAT);
+        CHECK(d && d->min == 2.0 && d->max == 50.0 && d->def == 30.0);
+        CHECK(d && d->step == 1.0 && d->automatable == 1);
+        CHECK(d && strcmp(d->unit, "%") == 0);
+        CHECK(pl_params_index_of("freezeXfadePct") == 87);
+        CHECK(pl_params_target(PL_PARAM_FREEZE_XFADE_PCT)
+              == PL_TARGET_POLY_ENGINE);
 
         d = pl_params_find("sustainMode");
         CHECK(d != NULL && d->type == PL_PARAM_CHOICE && d->def == 0.0);
+        CHECK(d && d->min == 0.0 && d->max == 1.0);
         CHECK(d && d->automatable == 0);
         CHECK(d && strings_equal(d->choices, d->nChoices,
-                                 sustainModeChoices, 3));
+                                 sustainModeChoices, 2));
         CHECK(pl_params_target(PL_PARAM_SUSTAIN_MODE)
               == PL_TARGET_FACTOR_RESOLVER);
 

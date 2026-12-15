@@ -43,8 +43,9 @@ public:
     float uiParameterValue(uint32_t index) const { return getParameterValue(index); }
     int uiPhaseLock() const noexcept { return phaseLockMode.load(std::memory_order_relaxed); }
     void uiSetPhaseLock(int mode) noexcept;
-    /* WP-114: hold-to-record bridge for the Freeze Phrase (Hold Rec) mode. */
+    /* WP-114b: unified hold-to-sample bridge and explicit clear button. */
     void uiSetFreezeHold(bool down) noexcept;
+    void uiClearFreeze() noexcept;
 
     /* WP-81g: saved UI geometry / tab state. Read by the UI in its constructor
      * when direct access is available (standalone / in-process hosts) and kept

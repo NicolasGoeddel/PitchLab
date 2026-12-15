@@ -197,14 +197,15 @@ typedef enum {
      * fuer die vier LPC-Motoren. Ausschliesslich am Ende angehaengt (gesamt
      * 84); Default 0 (Off) haelt Latenz und Referenzen bit-identisch. */
     PL_PARAM_FORMANT_LOOKAHEAD,
-    /* WP-114: Audio Freeze / Playable Vocal Synth & per-voice ADSR.
+    /* WP-114 / WP-114b: Audio Freeze / Playable Vocal Synth & per-voice ADSR.
      * Elf neue Parameter, ausschliesslich am Ende angehaengt (gesamt 95).
      * Alle bestehenden IDs/Choice-Indizes bleiben unveraendert; Defaults sind
-     * ein 100 % bit-identischer Bypass. */
+     * ein 100 % bit-identischer Bypass. WP-114b verfeinert nur die elf
+     * Freeze-/ADSR-Parameter vor dem Merge nach main. */
     PL_PARAM_FREEZE_ACTIVE,
     PL_PARAM_FREEZE_MODE,
-    PL_PARAM_FREEZE_PHRASE_SEC,
-    PL_PARAM_FREEZE_XFADE_MS,
+    PL_PARAM_FREEZE_PITCH_FOLLOW,
+    PL_PARAM_FREEZE_XFADE_PCT,
     PL_PARAM_FREEZE_AUTO_LEVEL,
     PL_PARAM_SUSTAIN_MODE,
     PL_PARAM_FREEZE_MIDI_CC,

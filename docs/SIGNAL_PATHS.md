@@ -231,7 +231,7 @@ phasenrichtig stehen.
 
 ---
 
-## 1a. Audio-Freeze-Vorstufe & Dry/Detector-Split (WP-114)
+## 1a. Audio-Freeze-Vorstufe & Dry/Detector-Split (WP-114 / WP-114b)
 
 `PL_Freeze` liegt **vor** Pitch-Engine, Detektor und Formant-/Humanizer-Kette.
 Es arbeitet auf einem vorallokierten 8-s-Double-Buffer, friert per
@@ -241,13 +241,32 @@ und Detektor den Loop, während `PL_Mix` per Dry-Override weiterhin das Live-
 Signal (`input_1`) in seinen PDC-Ring bekommt. Ein Motor-Rebuild oder
 Poly-Swap findet weder beim Ein-/Ausfrieren noch bei ADSR-Änderungen statt.
 
+Alle Trigger-Quellen (DAW-Parameter `freezeActive`, UI-Hold, CC64 bei
+`sustainMode = Freeze`, `freezeMidiCc`) laufen mit ODER-Semantik in dieselbe
+Hold-to-Sample-Zustandsmaschine: Halten ≥ 180 ms tastet auf, Loslassen
+committet den Loop; ein kurzer Tipp < 180 ms löscht einen eingefrorenen Loop
+oder ist live wirkungslos; bei 8.0 s committet der Buffer automatisch. Der
+128-Bin-Wellenform-Snapshot wird während der Aufnahme mitgeschrieben und beim
+Unfreeze genullt.
+
+Die drei Loop-Modi (`Smooth Pad` / `Phase Loop` / `Ping-Pong`) nutzen eine
+zentrierte Phasenkorrelation und ein exakt energiererhaltendes Crossfade;
+`freezeXfadePct` skaliert das Fenster anteilig zur Loop-Länge. Bei
+`freezePitchFollow = Live Input` liest der Hauptdetektor den Live-Mikrofon-
+eingang, während die während der Aufnahme erfasste Quell-f0 als Bezug für die
+Faktor-Kompensation dient (Scale, MIDI Chord, Free, Fixed Stack, MIDI Mono/Poly,
+Sidechain). `Frozen` hält die eingefrorene Tonhöhe fest.
+
 ```mermaid
 flowchart LR
     I1["input_1 (Live)"] --> SAN["Sanitize<br/>liveDryScratch"]
-    SAN --> FR["PL_Freeze<br/>8-s-Ring, O(1)-Swap, 0 ms"]
-    FR -->|"Freeze = Off: bit-identisch"| ENG["Poly-Engine (Wet)<br/>+ Hauptdetektor"]
+    SAN --> FR["PL_Freeze<br/>8-s-Ring, O(1)-Swap, 0 ms<br/>Hold >= 180 ms, 8-s-Commit"]
+    FR -->|"Freeze = Off: bit-identisch"| ENG["Poly-Engine (Wet)"]
     FR -->|"Freeze = On: Loop"| ENG
     SAN -. "Dry-Override (nur bei Freeze aktiv)" .-> MIX["PL_Mix Dry-Ring<br/>weiterhin Live + PDC"]
+    FR -->|"Pitch Follow = Frozen"| DET["Hauptdetektor"]
+    SAN -->|"Pitch Follow = Live Input<br/>oder während Sampling"| DET
+    DET -. "liveF0 / capturedF0<br/>Faktor-Kompensation" .-> ENG
     ENG --> MIX --> OUT["Audio Out"]
     MI["MIDI: CC64 / Freeze-CC / UI-Hold"] -.-> FR
     ADSR["Per-Voice-ADSR<br/>(MIDI Mono / MIDI Poly)"] -.-> ENG
@@ -292,9 +311,9 @@ flowchart LR
 | `harmonyVoicing` | `Scale`, `MIDI Chord` | `pl_harmony` | 10 feste Voicings; jeder Slot hat eine feste Rolle (Bass, -3rd, +3rd, +5th, ...). Im Akkordmodus springt jeder Schritt zum nächsten echten Akkordton |
 | `harmonyTrack` | `Scale`, `MIDI Chord` | `pl_harmony` | `Follow Vibrato` (Faktor relativ zur gerasteten Note) oder `Snap to Note` (relativ zur exakten Eingangshöhe) |
 | `harmonyChordHold` | `MIDI Chord` | `pl_chord_detect` | `On` hält den erkannten Akkord nach dem Loslassen bis zum nächsten Akkord; `Off` gibt die Harmonien beim Loslassen klickfrei frei |
-| `freezeActive`, `freezeMode`, `freezePhraseSec`, `freezeXfadeMs`, `freezeAutoLevel` | alle | `PL_Freeze` (Vor-Stufe) | Loop-Capture (Tone Ping-Pong / Phase Loop, Phrase Hold Rec / Retro), Auto-Level −18 dBFS, 0 ms Extra-Latenz; `Off` = bit-identischer Bypass; Dry bleibt live |
-| `sustainMode`, `freezeMidiCc` | alle | `PL_Instance` Trigger-Routing | CC64-Rolle `Hold Notes` / `Freeze (Hold)` / `Freeze (Latch)` und optionaler eigener Freeze-CC; in Freeze-Rollen wird CC64 konsumiert und hält keine MIDI-Noten |
-| `envAttackMs`, `envDecayMs`, `envSustainPct`, `envReleaseMs` | `MIDI_MONO`, `MIDI_POLY` | `PL_VoicePool` pro Stimme | ADSR für MIDI-Noten (Default `0/0/100/20 ms` = bit-identisch); gehaltene Stimmen aus `Free`/`Scale`/`Chord`/`Fixed Stack` bleiben unberührt, Steal bleibt 20 ms |
+| `freezeActive`, `freezeMode`, `freezePitchFollow`, `freezeXfadePct`, `freezeAutoLevel` | alle | `PL_Freeze` (Vor-Stufe) + `PL_Instance` Pitch-Follow | Hold-to-Sample (≥ 180 ms, 8-s-Auto-Commit), drei Loop-Modi (Smooth Pad / Phase Loop / Ping-Pong), energiererhaltendes Crossfade in % der Loop-Länge, Auto-Level −18 dBFS, 0 ms Extra-Latenz; `Off` = bit-identischer Bypass; Dry bleibt live; `Live Input` kompensiert die Motorfaktoren gegen die erfasste Quell-f0 |
+| `sustainMode`, `freezeMidiCc` | alle | `PL_Instance` Trigger-Routing | CC64-Rolle `Hold Notes` / `Freeze` (gleiche Hold-to-Sample-Logik) und optionaler eigener Freeze-CC; im Freeze-Modus wird CC64 konsumiert und hält keine MIDI-Noten |
+| `envAttackMs`, `envDecayMs`, `envSustainPct`, `envReleaseMs` | `MIDI_MONO`, `MIDI_POLY` | `PL_VoicePool` pro Stimme | ADSR für MIDI-Noten (Default `0/0/100/20 ms` = bit-identisch); gehaltene Stimmen aus `Free`/`Scale`/`Chord`/`Fixed Stack` bleiben unberührt, Steal bleibt 20 ms; UI-Kurve strikt proportional in ms |
 
 ---
 

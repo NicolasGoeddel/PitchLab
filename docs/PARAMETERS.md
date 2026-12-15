@@ -925,11 +925,11 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `voiceCharacter` | float | 0.0 … 100.0 | 1.0 | 0.0 | ja | - | POLY_ENGINE |
 | `formantLookahead` | bool | - | - | false | nein | - | POLY_ENGINE |
 | `freezeActive` | bool | - | - | false | ja | - | POLY_ENGINE |
-| `freezeMode` | choice | - | - | Tone (Ping-Pong) | nein | Tone (Ping-Pong), Tone (Phase Loop), Phrase (Hold Rec), Phrase (Retro) | POLY_ENGINE |
-| `freezePhraseSec` | float | 0.5 … 8.0 | 0.1 | 2.0 | nein | - | POLY_ENGINE |
-| `freezeXfadeMs` | float | 5.0 … 250.0 | 1.0 | 40.0 | ja | - | POLY_ENGINE |
+| `freezeMode` | choice | - | - | Smooth Pad | nein | Smooth Pad, Phase Loop, Ping-Pong | POLY_ENGINE |
+| `freezePitchFollow` | choice | - | - | Frozen | nein | Frozen, Live Input | FACTOR_RESOLVER |
+| `freezeXfadePct` | float | 2.0 … 50.0 | 1.0 | 30.0 | ja | - | POLY_ENGINE |
 | `freezeAutoLevel` | bool | - | - | true | ja | - | POLY_ENGINE |
-| `sustainMode` | choice | - | - | Hold Notes | nein | Hold Notes, Freeze (Hold), Freeze (Latch) | FACTOR_RESOLVER |
+| `sustainMode` | choice | - | - | Hold Notes | nein | Hold Notes, Freeze | FACTOR_RESOLVER |
 | `freezeMidiCc` | int | 0 … 119 | 1 | 0 | nein | - | FACTOR_RESOLVER |
 | `envAttackMs` | float | 0.0 … 2000.0 | 1.0 | 0.0 | ja | - | POLY_ENGINE |
 | `envDecayMs` | float | 0.0 … 2000.0 | 1.0 | 0.0 | ja | - | POLY_ENGINE |
@@ -955,29 +955,47 @@ samplerate-skaliert) für präzise Formanten bei schnellen Sprachübergängen;
 im Phase Vocoder bleibt der Schalter wirkungslos (0 ms). Der Wechsel ist
 nicht automatisierbar und läuft klickfrei über den Poly-Swap.
 
-## 10. Audio Freeze & Voice ADSR (WP-114)
+## 10. Audio Freeze & Voice ADSR (WP-114 / WP-114b)
 
 `freezeActive` schaltet eine **Vor-Stufe vor Pitch-Engine und Detektor**:
-Der Live-Eingang wird in einem vorallokierten 8-s-Ring gesammelt und bei
-Bedarf per O(1)-Zeigertausch als Loop eingefroren. Der Loop speist Motor und
-Detektor, während der **Dry-Zweig weiterhin den Live-Mikrofoneingang** nutzt
+Der Live-Eingang wird in einem vorallokierten 8-s-Double-Buffer gesammelt und
+per O(1)-Zeigertausch als Loop eingefroren. Der Loop speist Motor und Detektor,
+während der **Dry-Zweig weiterhin den Live-Mikrofoneingang** nutzt
 (Dry-Override nur bei aktivem Freeze; `Dry/Wet = 0 %` bleibt reines Live-Signal).
 Es gibt **0 ms Zusatzlatenz** und keinen Motor-Rebuild. Im Default (`Off`)
 bleibt der Signalweg 100 % bit-identisch.
 
-- `freezeMode`: `Tone (Ping-Pong)` (reflektierender Vokal-Pad, 250 ms),
- `Tone (Phase Loop)` (vorwärts, korrelationsphasiger Naht), `Phrase (Hold Rec)`
- (halten = aufnehmen, loslassen = bis 8 s loopen) und `Phrase (Retro)`
- (letzte `freezePhraseSec` Sekunden).
+- **Hold-to-Sample (`freezeActive`, UI-Hold, CC64, `freezeMidiCc`):** Alle
+  Trigger-Quellen laufen über dieselbe Zustandsmaschine. Halten ≥ 180 ms
+  tastet auf und friert beim Loslassen ein (maximal 8 s, danach automatischer
+  Commit); ein kurzer Tipp < 180 ms löscht einen eingefrorenen Loop oder ist
+  im Live-Zustand wirkungslos. Der `×`-Knopf der UI löscht sofort.
+- `freezeMode`:
+  - `Smooth Pad` (Default): wandernde, phasenkorrelierte überlappende
+    Hann-Körner mit RMS-Pegelung je Korn.
+  - `Phase Loop`: vorwärts laufender Loop mit zentrierter Phasenkorrelation
+    und exakt energiererhaltendem Crossfade.
+  - `Ping-Pong`: vorwärts/rückwärts mit zentrierter Korrelation an beiden
+    Wendepunkten und exakt energiererhaltendem Crossfade.
+- `freezeXfadePct` (2..50 %, Default 30 %) skaliert das Überblendfenster
+  anteilig zur Loop-Länge; die UI zeigt zusätzlich die wirksame Länge in ms.
+  `Smooth Pad` bildet den Prozentwert auf 25..90 ms Korn-Hop ab.
+- `freezePitchFollow` (`Frozen` / `Live Input`): Bei `Live Input` wird der
+  Live-Mikrofoneingang an den Detektor gegeben und der eingefrorene Vokal
+  relativ zur während der Aufnahme erfassten Quell-f0 auf die live gesungene
+  Melodie kompensiert (Scale, MIDI Chord, Free, Fixed Stack, MIDI Mono/Poly
+  und Sidechain). `Frozen` hält die eingefrorene Tonhöhe fest.
 - `freezeAutoLevel` normalisiert den Loop auf −18 dBFS mit −1-dBFS-Peakdeckel;
- unter −54 dBFS wird nicht angehoben. `freezeXfadeMs` setzt das Nahtfenster
- für Phase-/Phrase-Loops.
-- `sustainMode` bestimmt die Rolle von CC64: `Hold Notes` (klassisch),
- `Freeze (Hold)` oder `Freeze (Latch)`. In den Freeze-Rollen wird CC64
- konsumiert und hält keine MIDI-Noten mehr. `freezeMidiCc` (1..119) ist ein
- optionaler eigener Freeze-CC; CC1, CC64 und CC120/123 behalten ihre Rollen.
+  unter −54 dBFS wird nicht angehoben. Die 128-Bin-Wellenformvorschau wächst
+  während der Aufnahme mit und wird beim Unfreeze sauber genullt.
+- `sustainMode` bestimmt die Rolle von CC64: `Hold Notes` (klassisch) oder
+  `Freeze` (Hold-to-Sample; CC64 wird konsumiert und hält keine MIDI-Noten).
+  `freezeMidiCc` (1..119) ist ein optionaler eigener Freeze-CC mit identischer
+  Hold-to-Sample-Logik; CC1, CC64 und CC120/123 behalten ihre Rollen.
 - `envAttackMs`, `envDecayMs`, `envSustainPct`, `envReleaseMs` bilden eine
- Per-Voice-ADSR für **MIDI-Noten** (`MIDI Mono` / `MIDI Poly`). Default
- `0 / 0 / 100 / 20 ms` ist bit-identisch zum alten Anticlick-Verhalten;
- gehaltene Stimmen aus `Free`, `Scale`, `MIDI Chord` und `Fixed Stack`
- bleiben unberührt, Voice-Stealing nutzt weiterhin die schnellen 20 ms.
+  Per-Voice-ADSR für **MIDI-Noten** (`MIDI Mono` / `MIDI Poly`). Default
+  `0 / 0 / 100 / 20 ms` ist bit-identisch zum alten Anticlick-Verhalten;
+  gehaltene Stimmen aus `Free`, `Scale`, `MIDI Chord` und `Fixed Stack`
+  bleiben unberührt, Voice-Stealing nutzt weiterhin die schnellen 20 ms. Die
+  ADSR-Kurve im Deck ist strikt proportional in Millisekunden (Attack = 0 ms
+  springt am linken Rand senkrecht auf 100 %).

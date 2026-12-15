@@ -147,18 +147,26 @@ struct PL_Instance {
     int    monoScratchCap;
     float* refScratch;
     int    refScratchCap;
-    /* WP-114: Audio Freeze pre-stage + live-dry split scratch buffers. */
+    /* WP-114/WP-114b: Audio Freeze pre-stage + live-dry split scratch. */
     PL_Freeze* freeze;
     float* freezeScratch;
     int    freezeScratchCap;
     float* liveDryScratch;
     int    liveDryScratchCap;
     _Atomic int freezeUiHold;
-    int    prevFreezeActiveParam;
+    _Atomic int freezeUiClear;
     int    prevSustainMode;
     int    freezePedalDown;
     int    freezeCcDown;
-    int    freezeUiHoldDown;
+    int    freezeCcTracked;
+    int    freezeHoldAnyPrev;
+    int    prevFreezeState;
+    /* WP-114b: captured source f0 + live-input pitch follow state. */
+    float  freezeCapturedF0;
+    float  freezeLiveLastF0;
+    float  freezeLastDetF0;
+    float  freezeRecLogF0Sum;
+    float  freezeRecLogF0Weight;
     /* Audio-thread block state of the freeze pre-stage. */
     const float* blockMonoIn;
     int          blockFreezeActive;
@@ -249,11 +257,19 @@ struct PL_Instance {
     _Atomic float uiPitchWheelIn;
     _Atomic float uiAftertouchIn;
     _Atomic int   uiSustainIn;
-    /* WP-114: Freeze telemetry mirrors. */
-    _Atomic int   uiFreezeState;
-    _Atomic float uiFreezeLoopSec;
-    _Atomic float uiFreezePlayPos01;
-    _Atomic float uiFreezeNormGain;
+    /* WP-114/WP-114b: Freeze telemetry mirrors. Waveform arrays use a
+     * seqlock-like monotonic sequence plus relaxed atomic floats so the UI
+     * snapshot is allocation- and lock-free and TSan-clean. */
+    _Atomic int      uiFreezeState;
+    _Atomic float    uiFreezeLoopSec;
+    _Atomic float    uiFreezePlayPos01;
+    _Atomic float    uiFreezePlayPos2;
+    _Atomic float    uiFreezeNormGain;
+    _Atomic float    uiFreezeXfadeEffMs;
+    _Atomic float    uiFreezeCapturedF0;
+    _Atomic uint32_t uiWaveSeq;
+    _Atomic float    uiFreezeWaveMin[PL_FREEZE_WAVE_BINS];
+    _Atomic float    uiFreezeWaveMax[PL_FREEZE_WAVE_BINS];
 };
 
 /* ------------------------------------------------------------------ */
@@ -945,13 +961,13 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
         apply_humanize_from_params(s);
         break;
 
-    /* WP-114: Audio Freeze & ADSR. Freeze-Konfiguration wird blocklokal im
+    /* WP-114b: Audio Freeze & ADSR. Freeze-Konfiguration wird blocklokal im
      * process()-Pfad aus dem Snapshot angewandt; ADSR wird zusaetzlich live
      * an den Swap-Layer gespiegelt (kein Rebuild, 0 ms Latenz). */
     case PL_PARAM_FREEZE_ACTIVE:
     case PL_PARAM_FREEZE_MODE:
-    case PL_PARAM_FREEZE_PHRASE_SEC:
-    case PL_PARAM_FREEZE_XFADE_MS:
+    case PL_PARAM_FREEZE_PITCH_FOLLOW:
+    case PL_PARAM_FREEZE_XFADE_PCT:
     case PL_PARAM_FREEZE_AUTO_LEVEL:
     case PL_PARAM_SUSTAIN_MODE:
     case PL_PARAM_FREEZE_MIDI_CC:
@@ -1314,11 +1330,18 @@ PL_Instance* pl_instance_create(void)
     s->polySwap    = pl_poly_swap_create();
     s->freeze      = pl_freeze_create();
     atomic_init(&s->freezeUiHold, 0);
-    s->prevFreezeActiveParam = 0;
+    atomic_init(&s->freezeUiClear, 0);
     s->prevSustainMode = 0;
     s->freezePedalDown = 0;
     s->freezeCcDown = 0;
-    s->freezeUiHoldDown = 0;
+    s->freezeCcTracked = 0;
+    s->freezeHoldAnyPrev = 0;
+    s->prevFreezeState = PL_FREEZE_STATE_LIVE;
+    s->freezeCapturedF0 = 0.0f;
+    s->freezeLiveLastF0 = 0.0f;
+    s->freezeLastDetF0 = 0.0f;
+    s->freezeRecLogF0Sum = 0.0f;
+    s->freezeRecLogF0Weight = 0.0f;
 
     /* WP-42/WP-46 Schritt 6: Der Adapter haelt nur einen Fremdzeiger und wird
      * im destroy() freigegeben, BEVOR das Modul selbst zerstoert wird. */
@@ -1387,7 +1410,15 @@ PL_Instance* pl_instance_create(void)
     atomic_init(&s->uiFreezeState, PL_FREEZE_STATE_LIVE);
     atomic_init(&s->uiFreezeLoopSec, 0.0f);
     atomic_init(&s->uiFreezePlayPos01, 0.0f);
+    atomic_init(&s->uiFreezePlayPos2, -1.0f);
     atomic_init(&s->uiFreezeNormGain, 1.0f);
+    atomic_init(&s->uiFreezeXfadeEffMs, 0.0f);
+    atomic_init(&s->uiFreezeCapturedF0, 0.0f);
+    atomic_init(&s->uiWaveSeq, 0u);
+    for (i = 0; i < PL_FREEZE_WAVE_BINS; ++i) {
+        atomic_init(&s->uiFreezeWaveMin[i], 0.0f);
+        atomic_init(&s->uiFreezeWaveMax[i], 0.0f);
+    }
 
     /* WP-33: Reconfig-Anforderungen. Startzustand: kein Wunsch offen,
      * aktiver Modus = FREE (Deskriptor-Default von pitchSource). */
@@ -1588,11 +1619,18 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     if (s->freeze != NULL)
         pl_freeze_reset(s->freeze);
     atomic_store_explicit(&s->freezeUiHold, 0, memory_order_relaxed);
-    s->prevFreezeActiveParam = 0;
+    atomic_store_explicit(&s->freezeUiClear, 0, memory_order_relaxed);
     s->prevSustainMode = 0;
     s->freezePedalDown = 0;
     s->freezeCcDown = 0;
-    s->freezeUiHoldDown = 0;
+    s->freezeCcTracked = 0;
+    s->freezeHoldAnyPrev = 0;
+    s->prevFreezeState = PL_FREEZE_STATE_LIVE;
+    s->freezeCapturedF0 = 0.0f;
+    s->freezeLiveLastF0 = 0.0f;
+    s->freezeLastDetF0 = 0.0f;
+    s->freezeRecLogF0Sum = 0.0f;
+    s->freezeRecLogF0Weight = 0.0f;
 
     if (s->midiOut != NULL) {
         pl_midi_out_request_panic(s->midiOut);
@@ -1722,7 +1760,20 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
                           memory_order_relaxed);
     atomic_store_explicit(&s->uiFreezeLoopSec, 0.0f, memory_order_relaxed);
     atomic_store_explicit(&s->uiFreezePlayPos01, 0.0f, memory_order_relaxed);
+    atomic_store_explicit(&s->uiFreezePlayPos2, -1.0f, memory_order_relaxed);
     atomic_store_explicit(&s->uiFreezeNormGain, 1.0f, memory_order_relaxed);
+    atomic_store_explicit(&s->uiFreezeXfadeEffMs, 0.0f, memory_order_relaxed);
+    atomic_store_explicit(&s->uiFreezeCapturedF0, 0.0f, memory_order_relaxed);
+    atomic_store_explicit(&s->uiWaveSeq, 0u, memory_order_relaxed);
+    {
+        int wi;
+        for (wi = 0; wi < PL_FREEZE_WAVE_BINS; ++wi) {
+            atomic_store_explicit(&s->uiFreezeWaveMin[wi], 0.0f,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&s->uiFreezeWaveMax[wi], 0.0f,
+                                  memory_order_relaxed);
+        }
+    }
 
     {
         const int lat = compute_latency(s);
@@ -2219,111 +2270,42 @@ static void run_held_poly_block(PL_Instance* s, const float* const* in,
 }
 
 /* ------------------------------------------------------------------ */
-/*                  WP-114: Freeze / Sustain Routing                  */
+/*               WP-114b: Freeze / Sustain Routing                    */
 /* ------------------------------------------------------------------ */
 
-static void freeze_latch_toggle(PL_Instance* s)
+static void freeze_capture_reset_accum(PL_Instance* s)
 {
-    int st;
-    if (s == NULL || s->freeze == NULL)
-        return;
-    st = pl_freeze_get_state(s->freeze);
-    if (st == PL_FREEZE_STATE_FROZEN)
-        pl_freeze_unfreeze(s->freeze);
-    else if (st == PL_FREEZE_STATE_LIVE)
-        pl_freeze_capture_retro(s->freeze);
-    else
-        pl_freeze_record_stop(s->freeze);
+    s->freezeRecLogF0Sum = 0.0f;
+    s->freezeRecLogF0Weight = 0.0f;
 }
 
-static void freeze_hold_action(PL_Instance* s, int freezeMode, int down)
+static void freeze_capture_finalize(PL_Instance* s)
 {
-    if (s == NULL || s->freeze == NULL)
-        return;
-    if (freezeMode == PL_FREEZE_MODE_PHRASE_REC) {
-        if (down)
-            pl_freeze_record_start(s->freeze);
-        else
-            pl_freeze_record_stop(s->freeze);
-    } else if (down) {
-        pl_freeze_capture_retro(s->freeze);
+    float f0;
+    if (s->freezeRecLogF0Weight > 1.0e-6f) {
+        const float avgLog = s->freezeRecLogF0Sum / s->freezeRecLogF0Weight;
+        f0 = (isfinite(avgLog)) ? powf(2.0f, avgLog) : 0.0f;
     } else {
-        pl_freeze_unfreeze(s->freeze);
+        f0 = s->freezeLastDetF0;
     }
+    if (!isfinite(f0) || f0 <= 20.0f)
+        f0 = 220.0f;
+    s->freezeCapturedF0 = f0;
+    s->freezeLiveLastF0 = f0;
+    freeze_capture_reset_accum(s);
 }
 
-static void freeze_pedal_edge(PL_Instance* s, int sustainMode,
-                              int freezeMode, int down)
-{
-    if (s == NULL || s->freeze == NULL || sustainMode == 0)
-        return;
-    if (freezeMode == PL_FREEZE_MODE_PHRASE_REC) {
-        freeze_hold_action(s, freezeMode, down);
-        return;
-    }
-    if (sustainMode == 1) {
-        freeze_hold_action(s, freezeMode, down);
-    } else if (down) {
-        freeze_latch_toggle(s);
-    }
-}
-
-static void freeze_cc_edge(PL_Instance* s, int freezeMode, int down)
-{
-    if (s == NULL || s->freeze == NULL)
-        return;
-    if (freezeMode == PL_FREEZE_MODE_PHRASE_REC) {
-        freeze_hold_action(s, freezeMode, down);
-    } else if (down) {
-        freeze_latch_toggle(s);
-    }
-}
-
-static void freeze_ui_edge(PL_Instance* s, int freezeMode, int down)
-{
-    if (s == NULL || s->freeze == NULL)
-        return;
-    if (freezeMode == PL_FREEZE_MODE_PHRASE_REC) {
-        freeze_hold_action(s, freezeMode, down);
-    } else {
-        freeze_hold_action(s, freezeMode, down);
-    }
-}
-
-static void freeze_param_edge(PL_Instance* s, int freezeMode, int active)
-{
-    if (s == NULL || s->freeze == NULL)
-        return;
-    if (freezeMode == PL_FREEZE_MODE_PHRASE_REC) {
-        const int st = pl_freeze_get_state(s->freeze);
-        if (active) {
-            if (st == PL_FREEZE_STATE_LIVE)
-                pl_freeze_capture_retro(s->freeze);
-        } else {
-            if (st == PL_FREEZE_STATE_RECORDING)
-                pl_freeze_record_stop(s->freeze);
-            else if (st == PL_FREEZE_STATE_FROZEN)
-                pl_freeze_unfreeze(s->freeze);
-        }
-    } else if (active) {
-        pl_freeze_capture_retro(s->freeze);
-    } else {
-        pl_freeze_unfreeze(s->freeze);
-    }
-}
-
-/* Verarbeitet Trigger-Flaechen und entfernt bei Freeze-CC64-Routing die
- * Sustain-Events aus der Event-Auswahl (sie duerfen die Noten-Logik nicht
- * erreichen). */
+/* Processes all four momentary sources (DAW parameter, UI hold, CC64 when
+ * sustainMode == Freeze, dedicated Freeze MIDI CC) with OR semantics and
+ * drives the unified Hold-to-Sample edge state machine. CC64 is consumed when
+ * routed to Freeze so it never sustains MIDI notes. */
 static void instance_handle_freeze_triggers(PL_Instance* s,
                                             PL_MidiInEvent* sel, int* nSelPtr,
                                             int sustainMode, int freezeMidiCc,
-                                            int freezeMode,
                                             int* releaseSustainedOut)
 {
     int k, outN = 0;
     const int nSel = (nSelPtr != NULL) ? *nSelPtr : 0;
-    int activeNow, uiDown;
 
     if (s == NULL)
         return;
@@ -2335,26 +2317,29 @@ static void instance_handle_freeze_triggers(PL_Instance* s,
             *releaseSustainedOut = 1;
     }
 
+    if (s->freeze != NULL
+        && atomic_exchange_explicit(&s->freezeUiClear, 0,
+                                    memory_order_relaxed) != 0) {
+        pl_freeze_unfreeze(s->freeze);
+    }
+
+    if (freezeMidiCc != s->freezeCcTracked) {
+        s->freezeCcTracked = freezeMidiCc;
+        s->freezeCcDown = 0;
+    }
+
     if (s->freeze != NULL && sel != NULL) {
         for (k = 0; k < nSel; ++k) {
             PL_MidiInEvent ev = sel[k];
             if (ev.type == PL_MIDIIN_SUSTAIN) {
-                const int down = (ev.value >= 64) ? 1 : 0;
-                if (down != s->freezePedalDown) {
-                    freeze_pedal_edge(s, sustainMode, freezeMode, down);
-                    s->freezePedalDown = down;
-                }
+                s->freezePedalDown = (ev.value >= 64) ? 1 : 0;
                 if (sustainMode != 0)
                     continue;   /* CC64 an Freeze geroutet: konsumieren */
                 sel[outN++] = ev;
             } else if (ev.type == PL_MIDIIN_CC) {
                 if (freezeMidiCc >= 1 && freezeMidiCc <= 119
                     && ev.note == freezeMidiCc) {
-                    const int down = (ev.value >= 64) ? 1 : 0;
-                    if (down != s->freezeCcDown) {
-                        freeze_cc_edge(s, freezeMode, down);
-                        s->freezeCcDown = down;
-                    }
+                    s->freezeCcDown = (ev.value >= 64) ? 1 : 0;
                 }
                 sel[outN++] = ev;
             } else {
@@ -2365,16 +2350,21 @@ static void instance_handle_freeze_triggers(PL_Instance* s,
             *nSelPtr = outN;
     }
 
-    activeNow = bget(s, PL_PARAM_FREEZE_ACTIVE) > 0.5f ? 1 : 0;
-    if (activeNow != s->prevFreezeActiveParam) {
-        freeze_param_edge(s, freezeMode, activeNow);
-        s->prevFreezeActiveParam = activeNow;
-    }
-    uiDown = atomic_load_explicit(&s->freezeUiHold, memory_order_relaxed)
-             ? 1 : 0;
-    if (uiDown != s->freezeUiHoldDown) {
-        freeze_ui_edge(s, freezeMode, uiDown);
-        s->freezeUiHoldDown = uiDown;
+    if (s->freeze != NULL) {
+        const int paramDown =
+            bget(s, PL_PARAM_FREEZE_ACTIVE) > 0.5f ? 1 : 0;
+        const int uiDown =
+            atomic_load_explicit(&s->freezeUiHold, memory_order_relaxed)
+                ? 1 : 0;
+        const int cc64Down = (sustainMode == 1) ? s->freezePedalDown : 0;
+        const int ccDown = (freezeMidiCc >= 1 && freezeMidiCc <= 119)
+            ? s->freezeCcDown : 0;
+        const int anyHold =
+            (paramDown || uiDown || cc64Down || ccDown) ? 1 : 0;
+        if (anyHold != s->freezeHoldAnyPrev) {
+            pl_freeze_trigger_edge(s->freeze, anyHold);
+            s->freezeHoldAnyPrev = anyHold;
+        }
     }
     s->prevSustainMode = sustainMode;
 }
@@ -2408,6 +2398,13 @@ void pl_instance_freeze_ui_hold(PL_Instance* inst, int down)
         return;
     atomic_store_explicit(&inst->freezeUiHold, down ? 1 : 0,
                           memory_order_relaxed);
+}
+
+void pl_instance_freeze_ui_clear(PL_Instance* inst)
+{
+    if (inst == NULL)
+        return;
+    atomic_store_explicit(&inst->freezeUiClear, 1, memory_order_relaxed);
 }
 
 static void add_out_event(PL_MidiOutEvent* arr, int max, int* count,
@@ -2444,7 +2441,10 @@ int pl_instance_process(PL_Instance* s,
     int evDropped = 0;
     int freezeActiveNow = 0;
     int sustainReleaseNeeded = 0;
-    int freezeMode = 0;
+    int freezeStateNow = PL_FREEZE_STATE_LIVE;
+    int freezeFollowLive = 0;
+    float freezeFollowComp = 1.0f;
+    float freezeFollowSemis = 0.0f;
     const float* engMonoIn = NULL;
     uint16_t harmonyMaskNow = 0;
     int harmonyRootNow = 0;
@@ -2575,32 +2575,30 @@ int pl_instance_process(PL_Instance* s,
             pl_clampf(bget(s, PL_PARAM_ENV_RELEASE_MS), 20.0f, 4000.0f));
     }
 
-    /* WP-114: Freeze-Konfiguration, Trigger-Flaechen (Param/CC64/CC/UI) und
+    /* WP-114b: Freeze-Konfiguration, Trigger-Flaechen (Param/CC64/CC/UI) und
      * Sustain-Routing. CC64 wird bei Freeze-Rolle konsumiert, bevor die
      * Noten-Logik sie sieht. */
     {
         const int sustainMode = pl_clamp(
-            (int)(bget(s, PL_PARAM_SUSTAIN_MODE) + 0.5f), 0, 2);
+            (int)(bget(s, PL_PARAM_SUSTAIN_MODE) + 0.5f), 0, 1);
         const int freezeMidiCc = pl_clamp(
             (int)(bget(s, PL_PARAM_FREEZE_MIDI_CC) + 0.5f), 0, 119);
-        freezeMode = pl_clamp(
+        const int freezeMode = pl_clamp(
             (int)(bget(s, PL_PARAM_FREEZE_MODE) + 0.5f), 0,
             PL_FREEZE_MODE_COUNT - 1);
         if (s->freeze != NULL) {
             pl_freeze_set_mode(s->freeze, freezeMode);
-            pl_freeze_set_phrase_sec(s->freeze,
-                                     bget(s, PL_PARAM_FREEZE_PHRASE_SEC));
-            pl_freeze_set_xfade_ms(s->freeze,
-                                   bget(s, PL_PARAM_FREEZE_XFADE_MS));
+            pl_freeze_set_xfade_pct(s->freeze,
+                                    bget(s, PL_PARAM_FREEZE_XFADE_PCT));
             pl_freeze_set_auto_level(s->freeze,
                 bget(s, PL_PARAM_FREEZE_AUTO_LEVEL) > 0.5f ? 1 : 0);
         }
         instance_handle_freeze_triggers(s, sel, &nSel, sustainMode,
-                                        freezeMidiCc, freezeMode,
+                                        freezeMidiCc,
                                         &sustainReleaseNeeded);
     }
 
-    /* WP-114 Pipeline-Stufe 1-3: Live-Eingang saeubern, Freeze vor der
+    /* WP-114b Pipeline-Stufe 1-3: Live-Eingang saeubern, Freeze vor der
      * Detection/Motor-Kette ausfuehren, Detektor mit dem Freeze-Ausgang
      * speisen. Bei Freeze = Off ist freezeScratch bit-identisch zu live. */
     {
@@ -2621,6 +2619,48 @@ int pl_instance_process(PL_Instance* s,
         }
         s->blockMonoIn = engMonoIn;
         s->blockFreezeActive = freezeActiveNow;
+    }
+
+    /* WP-114b: Capture-f0-Abschluss, Laufzeit-Reset und Pitch-Follow-Modus.
+     * Der Uebergang RECORDING -> FROZEN tritt entweder durch das Loslassen
+     * (oben in den Triggern) oder durch Auto-Commit nach 8 s (in
+     * pl_freeze_process) ein. */
+    if (s->freeze != NULL) {
+        freezeStateNow = pl_freeze_get_state(s->freeze);
+        if (freezeStateNow == PL_FREEZE_STATE_RECORDING
+            && s->prevFreezeState != PL_FREEZE_STATE_RECORDING) {
+            freeze_capture_reset_accum(s);
+        } else if (s->prevFreezeState == PL_FREEZE_STATE_RECORDING
+                   && freezeStateNow == PL_FREEZE_STATE_FROZEN) {
+            freeze_capture_finalize(s);
+        } else if (freezeStateNow == PL_FREEZE_STATE_LIVE) {
+            s->freezeCapturedF0 = 0.0f;
+            s->freezeLiveLastF0 = 0.0f;
+            freeze_capture_reset_accum(s);
+        }
+    } else {
+        freezeStateNow = PL_FREEZE_STATE_LIVE;
+    }
+    {
+        const int pitchFollow =
+            bget(s, PL_PARAM_FREEZE_PITCH_FOLLOW) > 0.5f ? 1 : 0;
+        freezeFollowLive = (s->freeze != NULL && pitchFollow
+                            && freezeActiveNow
+                            && freezeStateNow == PL_FREEZE_STATE_FROZEN
+                            && s->freezeCapturedF0 > 20.0f) ? 1 : 0;
+        if (freezeFollowLive) {
+            float liveF0 = s->freezeLiveLastF0;
+            float ratio;
+            if (!(liveF0 > 20.0f) || !isfinite(liveF0))
+                liveF0 = s->freezeCapturedF0;
+            ratio = pl_clampf(liveF0 / s->freezeCapturedF0,
+                              0.125f, 16.0f);
+            freezeFollowComp = ratio;
+            freezeFollowSemis = 12.0f * log2f(ratio);
+        } else {
+            freezeFollowComp = 1.0f;
+            freezeFollowSemis = 0.0f;
+        }
     }
 
     /* WP-33/WP-46 Schritt 6: Der Audio-Thread FORDERT nur an (atomar,
@@ -2666,6 +2706,12 @@ int pl_instance_process(PL_Instance* s,
 
         {
             const float* detIn = engMonoIn;
+            const int detLive = (freezeStateNow == PL_FREEZE_STATE_RECORDING)
+                                || (freezeFollowLive != 0);
+            if (detLive && s->liveDryScratch != NULL
+                && s->liveDryScratchCap >= procN) {
+                detIn = s->liveDryScratch;
+            }
             if (detIn == NULL || s->freezeScratchCap < procN) {
                 const float* c0 = in[0];
                 for (i = 0; i < procN; ++i)
@@ -2694,9 +2740,18 @@ int pl_instance_process(PL_Instance* s,
             const PL_PitchResult* mres = pl_pitch_detect_last(s->detector);
             const PL_PitchResult* rres = det2On
                 ? pl_pitch_detect_last(s->refDetector) : NULL;
+            float mainF0 = (mres != NULL) ? mres->f0Fast : 0.0f;
+            int mainVoiced = (mres != NULL) ? mres->voiced : 0;
+            /* WP-114b: Sidechain follows Input 2 against the frozen source
+             * f0 while Pitch Follow = Live Input feeds the live mic to the
+             * main detector. */
+            if (freezeFollowLive && srcBlock == PL_SRC_REFERENCE
+                && s->freezeCapturedF0 > 20.0f) {
+                mainF0 = s->freezeCapturedF0;
+                mainVoiced = 1;
+            }
             pl_reference_track_set_f0(s->refTrack,
-                (mres != NULL) ? mres->f0Fast : 0.0f,
-                (mres != NULL) ? mres->voiced : 0,
+                mainF0, mainVoiced,
                 (rres != NULL) ? rres->f0Fast : 0.0f,
                 (rres != NULL) ? rres->voiced : 0);
             /* WP-40: Referenz-Tracking-Ergebnis geht in den Frame, nicht
@@ -2760,6 +2815,18 @@ int pl_instance_process(PL_Instance* s,
             s->frame.produced = 1;
             detOnset = res.onset ? 1 : 0;
 
+            /* WP-114b: capture source f0 during sampling and keep the live
+             * follow f0 anchored to the last valid voiced frame. */
+            if (res.voiced && isfinite(res.f0) && res.f0 > 20.0f) {
+                s->freezeLastDetF0 = res.f0;
+                s->freezeLiveLastF0 = res.f0;
+                if (freezeStateNow == PL_FREEZE_STATE_RECORDING
+                    && res.rms > 0.0f) {
+                    s->freezeRecLogF0Sum += log2f(res.f0) * res.rms;
+                    s->freezeRecLogF0Weight += res.rms;
+                }
+            }
+
             if (s->midiOut != NULL && !doPanic) {
                 const int enabled =
                     bget(s, PL_PARAM_MIDI_OUT_ENABLED) > 0.5f;
@@ -2797,6 +2864,18 @@ int pl_instance_process(PL_Instance* s,
         }
     }
 
+    /* WP-114b: refresh the live/captured pitch ratio after this block's
+     * detector frame (silence holds the last valid live pitch). */
+    if (freezeFollowLive) {
+        float liveF0 = s->freezeLiveLastF0;
+        float ratio;
+        if (!(liveF0 > 20.0f) || !isfinite(liveF0))
+            liveF0 = s->freezeCapturedF0;
+        ratio = pl_clampf(liveF0 / s->freezeCapturedF0, 0.125f, 16.0f);
+        freezeFollowComp = ratio;
+        freezeFollowSemis = 12.0f * log2f(ratio);
+    }
+
     /* WP-96 Teil B: Wet Attack Swell wirkt nur dort, wo die Stimmen-Faktoren
      * vom Detektor abhaengen: Scale, MIDI Chord und MIDI Mono/Poly ohne
      * Fixed Root. Free/Sidechain und Fixed-Root bleiben unberuehrt. */
@@ -2807,9 +2886,20 @@ int pl_instance_process(PL_Instance* s,
              || srcBlock == PL_SRC_HARMONY_CHORD
              || ((srcBlock == PL_SRC_MIDI_MONO || srcBlock == PL_SRC_MIDI_POLY)
                  && refBlock != PL_REF_FIXED_A4)) ? 1 : 0;
+        float polyDetF0 = s->frame.f0;
+        int polyDetVoiced = s->frame.voiced ? 1 : 0;
+        if (freezeFollowLive
+            && (srcBlock == PL_SRC_MIDI_POLY
+                || srcBlock == PL_SRC_MIDI_MONO)
+            && refBlock != PL_REF_FIXED_A4) {
+            /* Concert-pitch MIDI notes divide by the frozen source's actual
+             * pitch, not by the live microphone. */
+            polyDetF0 = s->freezeCapturedF0;
+            polyDetVoiced = 1;
+        }
         pl_poly_swap_set_detector_driven(s->polySwap, detDriven);
-        pl_poly_swap_set_detected_f0_ex(s->polySwap, s->frame.f0,
-                                        s->frame.voiced, detOnset);
+        pl_poly_swap_set_detected_f0_ex(s->polySwap, polyDetF0,
+                                        polyDetVoiced, detOnset);
     }
 
     /* WP-30.2: Modus-Dispatch ausschliesslich aus dem Block-Snapshot. Der
@@ -3026,7 +3116,8 @@ int pl_instance_process(PL_Instance* s,
         const int   refNote = (int)(bget(s, PL_PARAM_FIXED_REFERENCE_NOTE)
                                     + 0.5f);
         const float a4       = bget(s, PL_PARAM_A4);
-        const float semis    = block_semitones(s) + pl_bend_get_semis(&s->bend);
+        const float semis    = block_semitones(s) + pl_bend_get_semis(&s->bend)
+                             + (freezeFollowLive ? freezeFollowSemis : 0.0f);
         const double a4Comp  = (a4 > 0.0f)
             ? 12.0 * log2((double)a4 / 440.0) : 0.0;
         int k;
@@ -3268,6 +3359,14 @@ int pl_instance_process(PL_Instance* s,
                                                uPans, uRoles);
                 if (nApply > maxVoices) nApply = maxVoices;
                 if (nApply > PL_MAX_VOICES) nApply = PL_MAX_VOICES;
+                if (freezeFollowLive) {
+                    int fv;
+                    for (fv = 0; fv < nApply; ++fv) {
+                        uFactors[fv] = pl_clampf(uFactors[fv]
+                                                 * freezeFollowComp,
+                                                 PL_FACTOR_MIN, PL_FACTOR_MAX);
+                    }
+                }
                 pl_poly_swap_set_harmony_voices(s->polySwap, nApply,
                                                 uNotes, uFactors);
                 pl_poly_swap_set_harmony_pans(s->polySwap, nApply, uPans);
@@ -3430,6 +3529,14 @@ int pl_instance_process(PL_Instance* s,
                                            uPans, uRoles);
             if (nApply > maxVoices) nApply = maxVoices;
             if (nApply > PL_MAX_VOICES) nApply = PL_MAX_VOICES;
+            if (freezeFollowLive) {
+                int fv;
+                for (fv = 0; fv < nApply; ++fv) {
+                    uFactors[fv] = pl_clampf(uFactors[fv]
+                                             * freezeFollowComp,
+                                             PL_FACTOR_MIN, PL_FACTOR_MAX);
+                }
+            }
             pl_poly_swap_set_harmony_voices(s->polySwap, nApply,
                                             uNotes, uFactors);
             pl_poly_swap_set_harmony_pans(s->polySwap, nApply, uPans);
@@ -3452,7 +3559,8 @@ int pl_instance_process(PL_Instance* s,
         const int maxVoices = pl_clamp((int)(bget(s, PL_PARAM_MAX_VOICES)
                                              + 0.5f), 1, PL_MAX_VOICES);
         const int fillToMax = bget(s, PL_PARAM_STACK_FILL) > 0.5f;
-        const float semis = block_semitones(s) + pl_bend_get_semis(&s->bend);
+        const float semis = block_semitones(s) + pl_bend_get_semis(&s->bend)
+                          + (freezeFollowLive ? freezeFollowSemis : 0.0f);
         int slots8[PL_STACK_MAX_SLOTS];
         int stackOffsets[PL_MAX_VOICES];
         int stackNotes[PL_MAX_VOICES];
@@ -3549,7 +3657,10 @@ int pl_instance_process(PL_Instance* s,
 
         {
             const float semis = block_semitones(s)
-                              + pl_bend_get_semis(&s->bend);
+                              + pl_bend_get_semis(&s->bend)
+                              + ((freezeFollowLive
+                                  && s->frame.reference == PL_REF_FOLLOW_INPUT)
+                                 ? freezeFollowSemis : 0.0f);
             pl_poly_swap_set_pitch_offset_semitones(s->polySwap, semis);
             if (pl_bend_is_active(&s->bend))
                 pl_poly_swap_snap_factors(s->polySwap);
@@ -3763,9 +3874,12 @@ int pl_instance_process(PL_Instance* s,
         atomic_store_explicit(&s->uiBend14, 8192, memory_order_relaxed);
     }
 
-    /* WP-114: Freeze-Telemetrie fuer die UI spiegeln (entspannte Atomics). */
+    /* WP-114/WP-114b: Freeze-Telemetrie fuer die UI spiegeln (entspannte
+     * Atomics; Wellenform nur bei Aufnahme oder Zustandswechsel, mit
+     * monotonic waveSeq als Snapshot-Guard). */
     if (s->freeze != NULL) {
-        atomic_store_explicit(&s->uiFreezeState, pl_freeze_get_state(s->freeze),
+        const int stNow = pl_freeze_get_state(s->freeze);
+        atomic_store_explicit(&s->uiFreezeState, stNow,
                               memory_order_relaxed);
         atomic_store_explicit(&s->uiFreezeLoopSec,
                               pl_freeze_get_loop_sec(s->freeze),
@@ -3773,9 +3887,43 @@ int pl_instance_process(PL_Instance* s,
         atomic_store_explicit(&s->uiFreezePlayPos01,
                               pl_freeze_get_play_pos01(s->freeze),
                               memory_order_relaxed);
+        atomic_store_explicit(&s->uiFreezePlayPos2,
+                              pl_freeze_get_play_pos2(s->freeze),
+                              memory_order_relaxed);
         atomic_store_explicit(&s->uiFreezeNormGain,
                               pl_freeze_get_norm_gain(s->freeze),
                               memory_order_relaxed);
+        atomic_store_explicit(&s->uiFreezeXfadeEffMs,
+                              pl_freeze_get_xfade_eff_ms(s->freeze),
+                              memory_order_relaxed);
+        atomic_store_explicit(&s->uiFreezeCapturedF0,
+                              s->freezeCapturedF0, memory_order_relaxed);
+
+        if (stNow == PL_FREEZE_STATE_RECORDING
+            || stNow != s->prevFreezeState) {
+            float wmin[PL_FREEZE_WAVE_BINS];
+            float wmax[PL_FREEZE_WAVE_BINS];
+            uint32_t seq;
+            int wi;
+            (void)pl_freeze_get_waveform(s->freeze, wmin, wmax,
+                                         PL_FREEZE_WAVE_BINS);
+            seq = atomic_load_explicit(&s->uiWaveSeq, memory_order_relaxed);
+            atomic_store_explicit(&s->uiWaveSeq, seq + 1u,
+                                  memory_order_release);
+            atomic_thread_fence(memory_order_release);
+            for (wi = 0; wi < PL_FREEZE_WAVE_BINS; ++wi) {
+                atomic_store_explicit(&s->uiFreezeWaveMin[wi], wmin[wi],
+                                      memory_order_relaxed);
+                atomic_store_explicit(&s->uiFreezeWaveMax[wi], wmax[wi],
+                                      memory_order_relaxed);
+            }
+            atomic_thread_fence(memory_order_release);
+            atomic_store_explicit(&s->uiWaveSeq, seq + 2u,
+                                  memory_order_release);
+        }
+        s->prevFreezeState = stNow;
+    } else {
+        s->prevFreezeState = PL_FREEZE_STATE_LIVE;
     }
 
     /* WP-34: Bei Event-Verlust (Eingangspuffer-Ueberlauf) zusaetzlich die
@@ -4219,8 +4367,39 @@ void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
                                                   memory_order_relaxed);
     out->freezePlayPos01   = atomic_load_explicit(&s->uiFreezePlayPos01,
                                                   memory_order_relaxed);
+    out->freezePlayPos2    = atomic_load_explicit(&s->uiFreezePlayPos2,
+                                                  memory_order_relaxed);
     out->freezeNormGain    = atomic_load_explicit(&s->uiFreezeNormGain,
                                                   memory_order_relaxed);
+    out->freezeXfadeEffMs  = atomic_load_explicit(&s->uiFreezeXfadeEffMs,
+                                                  memory_order_relaxed);
+    out->freezeCapturedF0  = atomic_load_explicit(&s->uiFreezeCapturedF0,
+                                                  memory_order_relaxed);
+    {
+        int wi, attempt;
+        for (wi = 0; wi < PL_FREEZE_WAVE_BINS; ++wi) {
+            out->freezeWaveMin[wi] = 0.0f;
+            out->freezeWaveMax[wi] = 0.0f;
+        }
+        for (attempt = 0; attempt < 8; ++attempt) {
+            uint32_t seq1 = atomic_load_explicit(&s->uiWaveSeq,
+                                                 memory_order_acquire);
+            uint32_t seq2;
+            if ((seq1 & 1u) != 0u)
+                continue;
+            for (wi = 0; wi < PL_FREEZE_WAVE_BINS; ++wi) {
+                out->freezeWaveMin[wi] = atomic_load_explicit(
+                    &s->uiFreezeWaveMin[wi], memory_order_relaxed);
+                out->freezeWaveMax[wi] = atomic_load_explicit(
+                    &s->uiFreezeWaveMax[wi], memory_order_relaxed);
+            }
+            atomic_thread_fence(memory_order_acquire);
+            seq2 = atomic_load_explicit(&s->uiWaveSeq,
+                                        memory_order_acquire);
+            if (seq1 == seq2)
+                break;
+        }
+    }
 }
 
 int pl_instance_state_get(const PL_Instance* s, PL_InstanceState* out)

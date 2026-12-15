@@ -92,6 +92,7 @@
 
 #include <stddef.h>
 
+#include "pl_freeze.h"
 #include "pl_params.h"
 #include "pl_router.h"
 #include "pl_midi_out.h"
@@ -182,11 +183,16 @@ typedef struct {
     float    voiceHumFormantPct[PL_HUMANIZE_MAX_VOICES];
     /* WP-99d: Voice-Dynamics-Gain je Stimme (exakt 1.0 bei Bypass). */
     float    voiceHumGain[PL_HUMANIZE_MAX_VOICES];
-    /* WP-114: Audio-Freeze-Telemetrie (reine Anzeige). */
+    /* WP-114/WP-114b: Audio-Freeze-Telemetrie (reine Anzeige). */
     int      freezeState;       /* 0 = Live, 1 = Recording, 2 = Frozen */
     float    freezeLoopSec;     /* aktive Loop- oder Record-Laenge in s */
     float    freezePlayPos01;   /* normierter Playhead 0..1 */
+    float    freezePlayPos2;    /* zweiter Cursor (Smooth Pad), sonst -1 */
     float    freezeNormGain;    /* angewendeter Auto-Level-Gain (linear) */
+    float    freezeXfadeEffMs;  /* wirksames Crossfade-Fenster in ms */
+    float    freezeCapturedF0;  /* waehrend der Aufnahme erfasste Quell-f0 */
+    float    freezeWaveMin[PL_FREEZE_WAVE_BINS];
+    float    freezeWaveMax[PL_FREEZE_WAVE_BINS];
 } PL_UiState;
 
 /* WP-34: Kategorien verworfener Events (deterministischer Ueberlauf).
@@ -246,9 +252,12 @@ void pl_instance_release(PL_Instance* inst);
  * wendet die Modul-Setter sofort an (LIVE-Pfad inkl. Reconfigure/Panik). */
 void pl_instance_set_param(PL_Instance* inst, PL_ParamId id, double value);
 
-/* WP-114: UI hold-to-record trigger for Freeze Phrase (Hold Rec). Relaxed
- * atomic store; the audio thread edge-detects and starts/stops recording. */
+/* WP-114b: UI hold-to-sample trigger. Relaxed atomic store; the audio thread
+ * edge-detects and drives PL_Freeze's unified hold state machine. */
 void pl_instance_freeze_ui_hold(PL_Instance* inst, int down);
+/* WP-114b: explicit UI clear request (the × button). Relaxed atomic request;
+ * the audio thread cancels the current loop/recording immediately. */
+void pl_instance_freeze_ui_clear(PL_Instance* inst);
 
 /* State-Restore: alle Werte spiegeln (RESYNC, ohne Reconfigure) und die
  * Poly-Engine auf die Zielkonfiguration bringen. */
