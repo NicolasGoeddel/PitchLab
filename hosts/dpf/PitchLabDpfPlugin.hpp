@@ -64,9 +64,9 @@ public:
     {
         return uiPitchZoom_.load(std::memory_order_relaxed);
     }
-    uint32_t uiReportedLatency() const noexcept { return reportedLatency.load(std::memory_order_relaxed); }
+    uint32_t uiReportedLatency() const noexcept { return uiLatency_.load(std::memory_order_relaxed); }
     int uiCoreLatency() const noexcept { return (instance != nullptr) ? pl_instance_latency(instance) : 0; }
-    double uiSampleRate() const noexcept { return sampleRate; }
+    double uiSampleRate() const noexcept { return sampleRate.load(std::memory_order_relaxed); }
 
     /* WP-94: active preset name for the UI (host-readable DPF state index 7).
      * The mutex is only ever touched by getState/setState and this helper,
@@ -89,6 +89,10 @@ public:
     String testGetState(const char* key) const { return getState(key); }
     void testSetState(const char* key, const char* value) { setState(key, value); }
     int  testCoreLatency() const { return uiCoreLatency(); }
+    uint32_t testHostLatency() const
+    {
+        return reportedLatency.load(std::memory_order_relaxed);
+    }
     const char* testGetMaker() const { return getMaker(); }
     const char* testGetLicense() const { return getLicense(); }
     const char* testGetHomePage() const { return getHomePage(); }
@@ -158,7 +162,11 @@ private:
     std::atomic<float> paramCache[PL_PARAM_COUNT];
     std::atomic<uint32_t> paramGen{0};
     std::atomic<uint32_t> blockGen{0};
+    /* reportedLatency = zuletzt per setLatency() an den Host gemeldet.
+     * uiLatency_ = aktuelle Kern-Latenz fuer die UI-Anzeige (darf auch im
+     * Service-/inaktiven Zustand nachgefuehrt werden). */
     std::atomic<uint32_t> reportedLatency{0};
+    std::atomic<uint32_t> uiLatency_{0};
     std::atomic<int> phaseLockMode{1};
 
     /* WP-94: host-readable active preset name, guarded independently from the
@@ -184,11 +192,14 @@ private:
     std::atomic<bool> serviceWake{false};
     bool serviceRunning = false;
 
-    double sampleRate = 48000.0;
-    uint32_t maxBlock = 512;
-    bool prepared = false;
-    /* Paket I.4b: smoothed DSP load (audio thread only). */
+    std::atomic<double> sampleRate{48000.0};
+    std::atomic<uint32_t> maxBlock{512u};
+    std::atomic<bool> prepared{false};
+    /* Paket I.4b: smoothed DSP load (audio thread only). activate()/
+     * sampleRateChanged() setzen nur dspLoadReset_, run() uebernimmt beim
+     * naechsten Block. */
     float dspLoadSmoothed_ = 0.0f;
+    std::atomic<bool> dspLoadReset_{true};
     std::vector<float> silentBuffer;
 
     DpfTelemetryBridge bridge;

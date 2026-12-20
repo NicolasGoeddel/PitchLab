@@ -352,8 +352,11 @@ static void test_extremes(void)
 /* ------------------------------------------------------------------------- */
 
 /* Rendert nSamples ueber die Instanz und liefert den Hash der Ausgabe.
- * withEvents=1 injiziert deterministische Note-/Bend-Events (MIDI_MONO). */
-static int render_hash(int block, int withEvents, uint64_t* outHash)
+ * withEvents=1 injiziert deterministische Note-/Bend-Events (MIDI_MONO).
+ * nSamples liegt mindestens bei Latenz + 8192, damit O4 echtes Audio und
+ * nicht nur die Latenz-Stille hasht; outRms liefert den RMS des Ausgangs. */
+static int render_hash(int block, int withEvents, uint64_t* outHash,
+                       double* outRms)
 {
     PL_ParamBlock pb;
     PL_Instance* inst;
@@ -363,16 +366,21 @@ static int render_hash(int block, int withEvents, uint64_t* outHash)
     float* outp[1];
     PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
     int nOut = 0;
-    int nSamples = 4096;
+    int nSamples;
     int pos = 0, bi = 0;
     uint64_t h = 1469598103934665603ull;
     int finite = 1;
+    double sumSq = 0.0;
+    long long sampleCount = 0;
     int src = withEvents ? PL_SRC_MIDI_MONO : PL_SRC_FREE;
 
     default_params(&pb);
     inst = make_inst(block, src, 50, &pb);
     if (inst == NULL)
         return 0;
+    nSamples = pl_instance_latency(inst) + 8192;
+    if (nSamples < 16384)
+        nSamples = 16384;
     inp[0] = in;
     outp[0] = out;
 
@@ -426,9 +434,14 @@ static int render_hash(int block, int withEvents, uint64_t* outHash)
         if (!all_finite(out, n))
             finite = 0;
         {
+            int i;
             uint64_t bh = hash_floats(out, n);
             h ^= bh;
             h *= 1099511628211ull;
+            for (i = 0; i < n; ++i) {
+                sumSq += (double)out[i] * (double)out[i];
+                sampleCount++;
+            }
         }
         pos += n;
         bi++;
@@ -436,6 +449,10 @@ static int render_hash(int block, int withEvents, uint64_t* outHash)
 
     pl_instance_destroy(&inst);
     *outHash = h;
+    if (outRms != NULL) {
+        *outRms = (sampleCount > 0)
+            ? sqrt(sumSq / (double)sampleCount) : 0.0;
+    }
     return finite;
 }
 
@@ -450,15 +467,19 @@ static void test_block_matrix(void)
     for (mode = 0; mode < 2; mode++) {
         for (b = 0; b < nb; b++) {
             uint64_t h1 = 0, h2 = 0;
+            double rms1 = 0.0, rms2 = 0.0;
             int f1, f2;
+            int audioOk;
             pl_rt_guard_reset();
-            f1 = render_hash(blocks[b], mode, &h1);
-            f2 = render_hash(blocks[b], mode, &h2);
+            f1 = render_hash(blocks[b], mode, &h1, &rms1);
+            f2 = render_hash(blocks[b], mode, &h2, &rms2);
+            audioOk = (rms1 > 0.01 && rms2 > 0.01);
             snprintf(buf, sizeof(buf),
-                     "%s block=%d hash=%016llx deterministisch=%d finit=%d",
+                     "%s block=%d hash=%016llx deterministisch=%d finit=%d"
+                     " rms=%.4f",
                      mode ? "events" : "noevts", blocks[b],
-                     (unsigned long long)h1, (h1 == h2), (f1 && f2));
-            if (!(f1 && f2 && h1 == h2)) {
+                     (unsigned long long)h1, (h1 == h2), (f1 && f2), rms1);
+            if (!(f1 && f2 && h1 == h2 && audioOk)) {
                 allOk = 0;
                 report("O4.matrix", 0, buf);
             } else {
@@ -483,6 +504,97 @@ static void test_block_matrix(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/*        O5: Block-Chunking und NaN-State-Load der Instanz (Paket A)        */
+/* ------------------------------------------------------------------------- */
+
+static void test_chunk_and_state_nan(void)
+{
+    PL_ParamBlock pb;
+    PL_Instance* inst;
+    const int block = 256;
+    const int nSamples = 2048;
+    float in[OT_MAXBUF];
+    float out[OT_MAXBUF];
+    const float* inp[1];
+    float* outp[1];
+    PL_MidiInEvent evs[3];
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    int nOut = 0;
+    int i;
+    int ok;
+
+    default_params(&pb);
+    inst = make_inst(block, PL_SRC_MIDI_POLY, 100, &pb);
+    if (inst == NULL) {
+        report("O5.setup", 0, "prepare fehlgeschlagen");
+        return;
+    }
+
+    for (i = 0; i < nSamples; ++i)
+        in[i] = 0.3f * (float)sin(2.0 * 3.14159265358979 * 220.0
+                                  * (double)i / (double)OT_SR);
+    memset(out, 0, sizeof(out));
+    inp[0] = in;
+    outp[0] = out;
+
+    evs[0].sampleOffset = 0;
+    evs[0].type = PL_MIDIIN_NOTE_ON;
+    evs[0].channel = 1;
+    evs[0].note = 60;
+    evs[0].velocity = 100;
+    evs[0].value = 0;
+
+    evs[1].sampleOffset = 1500;
+    evs[1].type = PL_MIDIIN_NOTE_ON;
+    evs[1].channel = 1;
+    evs[1].note = 64;
+    evs[1].velocity = 96;
+    evs[1].value = 0;
+
+    evs[2].sampleOffset = 2047;
+    evs[2].type = PL_MIDIIN_NOTE_OFF;
+    evs[2].channel = 1;
+    evs[2].note = 60;
+    evs[2].velocity = 0;
+    evs[2].value = 0;
+
+    pl_instance_begin_block(inst, &pb);
+    pl_instance_process(inst, inp, outp, 1, 1, nSamples, evs, 3,
+                        oev, PL_INSTANCE_MAX_OUT_EVENTS, &nOut);
+    ok = all_finite(out, nSamples);
+    report("O5.chunk", ok,
+           "nSamples=2048 bei maxBlock=256: endlich, kein OOB (ASan/UBSan)");
+
+    pl_instance_destroy(&inst);
+
+    /* NaN im PL_REC_PARAMS-Blob (erstes Payload-Float ab Offset 16) muss
+     * sauber als CORRUPT abgelehnt werden. */
+    {
+        PL_Instance* a = pl_instance_create();
+        PL_Instance* b = pl_instance_create();
+        unsigned char blob[1024];
+        size_t sz;
+        const float nanv = (float)NAN;
+
+        default_params(&pb);
+        pl_instance_prepare(a, OT_SR, 128, 1, 1, &pb);
+        sz = pl_instance_state_save(a, blob, sizeof(blob));
+        if (sz > 20u)
+            memcpy(blob + 16u, &nanv, sizeof(nanv));
+
+        default_params(&pb);
+        pl_instance_prepare(b, OT_SR, 128, 1, 1, &pb);
+        ok = (sz > 20u
+              && pl_instance_state_load(b, blob, sz) == PL_STATE_ERR_CORRUPT);
+        report("O5.state_nan", ok,
+               "NaN in PL_REC_PARAMS -> PL_STATE_ERR_CORRUPT");
+
+        pl_instance_destroy(&a);
+        pl_instance_destroy(&b);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
 
 int main(void)
 {
@@ -492,6 +604,7 @@ int main(void)
     test_storm_recovery();
     test_extremes();
     test_block_matrix();
+    test_chunk_and_state_nan();
 
     printf("\n");
     if (g_failures == 0) {

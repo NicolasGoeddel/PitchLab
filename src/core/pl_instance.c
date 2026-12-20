@@ -68,7 +68,7 @@ typedef struct {
 } PL_RequestSlot;
 
 struct PL_Instance {
-    int    prepared;
+    _Atomic int prepared;
     double sampleRate;
     int    maxBlock;
     int    layoutChannels;   /* Kanalzahl beim Aufbau (prepare); nur Control */
@@ -77,7 +77,7 @@ struct PL_Instance {
     /* DSP-Module */
     PL_PolySwap*      polySwap;
     int               polyChannels;
-    int               polyPrepared;
+    _Atomic int       polyPrepared;
 
     /* WP-42/WP-46 Schritt 6: Engine-Auswahl als DATEN. Der Adapter ist eine
      * nicht-besitzende View auf polySwap. Der Audio-Aufruf laeuft
@@ -194,6 +194,11 @@ struct PL_Instance {
      * process() liest ausschliesslich hier (bget). */
     _Atomic float param[PL_PARAM_COUNT];
     PL_ParamBlock block;
+    /* Resync-Generation: Control-Thread (resync/state_load) schreibt nur in
+     * param[] und erhoeht resyncSeq; der Audio-Thread uebernimmt bei Bedarf
+     * (process ohne zwischenzeitliches begin_block) in den block-Snapshot. */
+    _Atomic uint32_t resyncSeq;
+    uint32_t seenResyncSeq;
 
     /* WP-43: Ausfuehrungsplan des aktuellen Blocks. Wird in process() aus dem
      * blocklokalen pitchSource abgeleitet (Maske -> Validierung -> Plan) und
@@ -1337,6 +1342,11 @@ PL_Instance* pl_instance_create(void)
     if (s == NULL)
         return NULL;
 
+    atomic_init(&s->prepared, 0);
+    atomic_init(&s->polyPrepared, 0);
+    atomic_init(&s->resyncSeq, 0u);
+    s->seenResyncSeq = 0u;
+
     s->detector    = pl_pitch_detect_create();
     s->refDetector = pl_pitch_detect_create();
     s->refTrack    = pl_reference_track_create();
@@ -1521,8 +1531,9 @@ static int ensure_scratch(float** buf, int* cap, int n)
     return 0;
 }
 
-/* Initialen Block (oder Deskriptor-Defaults) in die Bruecke spiegeln. */
-static void store_initial(PL_Instance* s, const PL_ParamBlock* initial)
+/* Initialen Block (oder Deskriptor-Defaults) in die Bruecke spiegeln. Nur in
+ * prepare() (kein Audio laeuft) darf s->block initialisiert werden. */
+static void store_initial_prepare(PL_Instance* s, const PL_ParamBlock* initial)
 {
     int i;
     if (initial != NULL) {
@@ -1541,6 +1552,24 @@ static void store_initial(PL_Instance* s, const PL_ParamBlock* initial)
     }
 }
 
+/* Resync/State-Load: schreibt AUSSCHLIESSLICH die atomaren param[]-Spiegel
+ * und erhoeht resyncSeq (Release). s->block bleibt Audio-Thread-Eigentum. */
+static void store_resync_params(PL_Instance* s, const PL_ParamBlock* values)
+{
+    int i;
+    if (values != NULL) {
+        for (i = 0; i < PL_PARAM_COUNT; ++i)
+            pset(s, (PL_ParamId)i, values->value[i]);
+    } else {
+        for (i = 0; i < PL_PARAM_COUNT; ++i) {
+            const PL_ParamDesc* d = pl_params_at(i);
+            const float v = (d != NULL) ? (float)d->def : 0.0f;
+            pset(s, (PL_ParamId)i, v);
+        }
+    }
+    atomic_fetch_add_explicit(&s->resyncSeq, 1u, memory_order_release);
+}
+
 int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
                         int nIn, int nOut, const PL_ParamBlock* initial)
 {
@@ -1554,7 +1583,7 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     s->layoutChannels = pl_clamp(nIn, 1, PL_INSTANCE_MAX_CHANNELS);
 
     /* 1. RESYNC-Durchlauf: Konfiguration VOR der Engine-Allokation. */
-    store_initial(s, initial);
+    store_initial_prepare(s, initial);
     apply_parameter_from_params(s, PL_PARAM_FFT_SIZE,        PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_OVERSAMPLING,    PL_MODE_RESYNC);
     apply_parameter_from_params(s, PL_PARAM_PITCH_SOURCE,    PL_MODE_RESYNC);
@@ -1798,7 +1827,7 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
             pl_midi_delay_set_delay(s->midiDelay, lat);
     }
 
-    s->prepared = 1;
+    atomic_store_explicit(&s->prepared, 1, memory_order_release);
     return 0;
 }
 
@@ -1832,7 +1861,7 @@ void pl_instance_resync(PL_Instance* s, const PL_ParamBlock* values)
 {
     if (s == NULL)
         return;
-    store_initial(s, values);
+    store_resync_params(s, values);
     apply_all_parameters(s, PL_MODE_RESYNC);
     /* WP-33: alle Wuensche sofort anwenden (Control-Thread), damit ein
      * geladener Zustand nicht auf einen Timer-Service warten muss. */
@@ -1856,6 +1885,8 @@ void pl_instance_begin_block(PL_Instance* s, const PL_ParamBlock* values)
      * Spiegel `param[]` wird hier bewusst NICHT mehr gespiegelt - er ist nur
      * noch Ziel der Modul-Setter (apply_parameter). */
     s->block = *values;
+    s->seenResyncSeq = atomic_load_explicit(&s->resyncSeq,
+                                            memory_order_acquire);
 }
 
 /* FFT-Groesse -> Parameter-/Choice-Index (0..3). -1 = unbekannt. */
@@ -2436,12 +2467,12 @@ static void add_out_event(PL_MidiOutEvent* arr, int max, int* count,
     (*count)++;
 }
 
-int pl_instance_process(PL_Instance* s,
-                        const float* const* in, float* const* out,
-                        int nIn, int nOut, int nSamples,
-                        const PL_MidiInEvent* inEvents, int nInEvents,
-                        PL_MidiOutEvent* outEvents, int maxOutEvents,
-                        int* nOutEvents)
+static int instance_process_chunk(PL_Instance* s,
+                                  const float* const* in, float* const* out,
+                                  int nIn, int nOut, int nSamples,
+                                  const PL_MidiInEvent* inEvents, int nInEvents,
+                                  PL_MidiOutEvent* outEvents, int maxOutEvents,
+                                  int* nOutEvents)
 {
     int doPanic;
     int panicClearsChord;
@@ -4146,6 +4177,134 @@ int pl_instance_process(PL_Instance* s,
     return 0;
 }
 
+/* Audio-Thread: uebernimmt einen parallel erfolgten resync/state_load aus den
+ * atomaren param[]-Spiegeln, falls seit dem letzten begin_block() ein
+ * Resync-Zaehler gestiegen ist. Kein Lock, keine Allokation. */
+static void sync_block_from_resync(PL_Instance* s)
+{
+    uint32_t seq = atomic_load_explicit(&s->resyncSeq, memory_order_acquire);
+    int i;
+    if (seq == s->seenResyncSeq)
+        return;
+    for (i = 0; i < PL_PARAM_COUNT; ++i)
+        s->block.value[i] = atomic_load_explicit(&s->param[i],
+                                                 memory_order_relaxed);
+    s->seenResyncSeq = seq;
+}
+
+/* Oeffentlicher Audio-Einstieg. Regulaere Host-Bloecke (nSamples <=
+ * maxBlock/Scratch-Limit) laufen ohne Zusatzaufwand durch den bisherigen
+ * Pfad (bit-identisch). Groessere Bloeke eines direkten C-Aufrufers werden
+ * in sichere Teilstuecke zerlegt, damit kein Scratch-Puffer ueberlesen oder
+ * ueberschrieben wird. Keine Allokation, nur feste Stack-Arrays. */
+int pl_instance_process(PL_Instance* s,
+                        const float* const* in, float* const* out,
+                        int nIn, int nOut, int nSamples,
+                        const PL_MidiInEvent* inEvents, int nInEvents,
+                        PL_MidiOutEvent* outEvents, int maxOutEvents,
+                        int* nOutEvents)
+{
+    int chunkCap;
+    int pos;
+    int nOutTotal = 0;
+
+    if (nOutEvents != NULL)
+        *nOutEvents = 0;
+
+    if (s == NULL || nSamples <= 0 || in == NULL || out == NULL)
+        return instance_process_chunk(s, in, out, nIn, nOut, nSamples,
+                                      inEvents, nInEvents, outEvents,
+                                      maxOutEvents, nOutEvents);
+    if (inEvents == NULL)
+        nInEvents = 0;
+
+    sync_block_from_resync(s);
+
+    /* Kleinstes internes Pufferlimit: maxBlock und alle Scratch-Puffer. */
+    chunkCap = s->maxBlock;
+    if (chunkCap > 0) {
+        if (s->monoScratchCap > 0 && s->monoScratchCap < chunkCap)
+            chunkCap = s->monoScratchCap;
+        if (s->freezeScratchCap > 0 && s->freezeScratchCap < chunkCap)
+            chunkCap = s->freezeScratchCap;
+        if (s->liveDryScratchCap > 0 && s->liveDryScratchCap < chunkCap)
+            chunkCap = s->liveDryScratchCap;
+    }
+    if (chunkCap <= 0 || nSamples <= chunkCap)
+        return instance_process_chunk(s, in, out, nIn, nOut, nSamples,
+                                      inEvents, nInEvents, outEvents,
+                                      maxOutEvents, nOutEvents);
+
+    pos = 0;
+    while (pos < nSamples) {
+        const int chunk = (nSamples - pos < chunkCap)
+                        ? (nSamples - pos) : chunkCap;
+        const float* inChunk[PL_INSTANCE_MAX_CHANNELS];
+        float* outChunk[PL_INSTANCE_MAX_CHANNELS];
+        PL_MidiInEvent chunkIn[PL_INSTANCE_MAX_IN_EVENTS];
+        PL_MidiOutEvent chunkOut[PL_INSTANCE_MAX_OUT_EVENTS];
+        int nChunkIn = 0;
+        int nChunkOut = 0;
+        int maxChunkOut;
+        int chIn, chOut, ch, k;
+
+        chIn = (nIn > PL_INSTANCE_MAX_CHANNELS)
+             ? PL_INSTANCE_MAX_CHANNELS : ((nIn > 0) ? nIn : 0);
+        chOut = (nOut > PL_INSTANCE_MAX_CHANNELS)
+              ? PL_INSTANCE_MAX_CHANNELS : ((nOut > 0) ? nOut : 0);
+        for (ch = 0; ch < PL_INSTANCE_MAX_CHANNELS; ++ch) {
+            inChunk[ch] = NULL;
+            outChunk[ch] = NULL;
+        }
+        for (ch = 0; ch < chIn; ++ch) {
+            if (in[ch] != NULL)
+                inChunk[ch] = in[ch] + pos;
+        }
+        for (ch = 0; ch < chOut; ++ch) {
+            if (out[ch] != NULL)
+                outChunk[ch] = out[ch] + pos;
+        }
+
+        for (k = 0; k < nInEvents
+                    && nChunkIn < PL_INSTANCE_MAX_IN_EVENTS; ++k) {
+            int so = inEvents[k].sampleOffset;
+            if (so < 0) so = 0;
+            if (so >= nSamples) so = nSamples - 1;
+            if (so >= pos && so < pos + chunk) {
+                int rel = so - pos;
+                if (rel < 0) rel = 0;
+                if (rel >= chunk) rel = chunk - 1;
+                chunkIn[nChunkIn] = inEvents[k];
+                chunkIn[nChunkIn].sampleOffset = rel;
+                ++nChunkIn;
+            }
+        }
+
+        maxChunkOut = (outEvents != NULL) ? (maxOutEvents - nOutTotal) : 0;
+        if (maxChunkOut < 0)
+            maxChunkOut = 0;
+        if (maxChunkOut > PL_INSTANCE_MAX_OUT_EVENTS)
+            maxChunkOut = PL_INSTANCE_MAX_OUT_EVENTS;
+
+        instance_process_chunk(s, (const float* const*)inChunk, outChunk,
+                               nIn, nOut, chunk,
+                               (nChunkIn > 0) ? chunkIn : NULL, nChunkIn,
+                               (outEvents != NULL) ? chunkOut : NULL,
+                               maxChunkOut, &nChunkOut);
+
+        for (k = 0; k < nChunkOut && nOutTotal < maxOutEvents; ++k) {
+            chunkOut[k].sampleOffset += pos;
+            outEvents[nOutTotal++] = chunkOut[k];
+        }
+
+        pos += chunk;
+    }
+
+    if (nOutEvents != NULL)
+        *nOutEvents = nOutTotal;
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /*                        Service und Auslese                          */
 /* ------------------------------------------------------------------ */
@@ -4712,8 +4871,19 @@ PL_StateResult pl_instance_state_load(PL_Instance* inst,
         if (type == PL_REC_PARAMS) {
             if (len != (unsigned)(PL_PARAM_COUNT * 4))
                 return PL_STATE_ERR_CORRUPT;
-            for (i = 0; i < PL_PARAM_COUNT; ++i)
-                vals[i] = st_rd_f32(p + pos + 4u + (size_t)i * 4u);
+            for (i = 0; i < PL_PARAM_COUNT; ++i) {
+                const float v = st_rd_f32(p + pos + 4u + (size_t)i * 4u);
+                const PL_ParamDesc* d = pl_params_at(i);
+                if (!isfinite(v))
+                    return PL_STATE_ERR_CORRUPT;
+                vals[i] = v;
+                if (d != NULL) {
+                    if (vals[i] < (float)d->min)
+                        vals[i] = (float)d->min;
+                    if (vals[i] > (float)d->max)
+                        vals[i] = (float)d->max;
+                }
+            }
             haveParams = 1;
         } else if (type == PL_REC_ENGINE) {
             if (len < PL_ENGINE_PAYLOAD)

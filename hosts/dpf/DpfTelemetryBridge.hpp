@@ -34,23 +34,43 @@ public:
         uint8_t on;
     };
 
-    DpfTelemetryBridge() = default;
+    DpfTelemetryBridge() noexcept
+    {
+        for (uint32_t i = 0; i < kRingCapacity; ++i)
+        {
+            ringIn[i].store(0.0f, std::memory_order_relaxed);
+            ringOut[i].store(0.0f, std::memory_order_relaxed);
+        }
+    }
 
-    void bind(PL_Instance* inst) noexcept { instPtr.store(inst, std::memory_order_relaxed); }
-    PL_Instance* instance() const noexcept { return instPtr.load(std::memory_order_relaxed); }
+    void bind(PL_Instance* inst) noexcept { instPtr.store(inst, std::memory_order_release); }
+    PL_Instance* instance() const noexcept { return instPtr.load(std::memory_order_acquire); }
 
     void setUiVisible(bool visible) noexcept { uiVisible.store(visible, std::memory_order_relaxed); }
     bool isUiVisible() const noexcept { return uiVisible.load(std::memory_order_relaxed); }
 
-    /* Audio thread: publish peak levels for the current host block. */
-    void publishLevels(float peakIn, float peakOut) noexcept
+    /* Audio thread: publish peak levels for the current host block. The
+     * stereo overloads keep the old mono callers working (L == R). */
+    void publishLevels(float peakIn, float peakOutL, float peakOutR) noexcept
     {
         peakInDb.store(peakIn, std::memory_order_relaxed);
-        peakOutDb.store(peakOut, std::memory_order_relaxed);
+        peakOutLDb.store(peakOutL, std::memory_order_relaxed);
+        peakOutRDb.store(peakOutR, std::memory_order_relaxed);
+    }
+    void publishLevels(float peakIn, float peakOut) noexcept
+    {
+        publishLevels(peakIn, peakOut, peakOut);
     }
 
     float getPeakIn() const noexcept { return peakInDb.load(std::memory_order_relaxed); }
-    float getPeakOut() const noexcept { return peakOutDb.load(std::memory_order_relaxed); }
+    float getPeakOutL() const noexcept { return peakOutLDb.load(std::memory_order_relaxed); }
+    float getPeakOutR() const noexcept { return peakOutRDb.load(std::memory_order_relaxed); }
+    float getPeakOut() const noexcept
+    {
+        const float l = peakOutLDb.load(std::memory_order_relaxed);
+        const float r = peakOutRDb.load(std::memory_order_relaxed);
+        return (r > l) ? r : l;
+    }
 
     /* Audio thread: publish the measured DSP load (percent of the host block
      * budget). A single relaxed atomic store, allocation- and lock-free. */
@@ -64,44 +84,74 @@ public:
     }
 
     /* Audio thread: append mono samples to the analyzer ring (only when the
-     * UI is visible). This is a plain overwrite ring; the UI reads a window
-     * that ends well behind the write cursor. */
-    void pushAnalysis(const float* in, const float* out, uint32_t n) noexcept
+     * UI is visible). Split into input/output so an in-place host buffer
+     * (inputs[0] == outputs[0]) cannot overwrite the input after processing:
+     * pushAnalysisIn runs before process(), pushAnalysisOut after it and is
+     * the single point that publishes the new write cursor. */
+    void pushAnalysisIn(const float* in, uint32_t n) noexcept
     {
         if (!isUiVisible() || n == 0)
             return;
-        uint32_t w = writePos.load(std::memory_order_relaxed);
+        const uint64_t w = writePos.load(std::memory_order_relaxed);
         for (uint32_t i = 0; i < n; ++i)
-        {
-            ringIn[(w + i) % kRingCapacity]  = (in  != nullptr) ? in[i]  : 0.0f;
-            ringOut[(w + i) % kRingCapacity] = (out != nullptr) ? out[i] : 0.0f;
-        }
+            ringIn[(w + i) & (kRingCapacity - 1u)].store(
+                (in != nullptr) ? in[i] : 0.0f, std::memory_order_relaxed);
+    }
+
+    void pushAnalysisOut(const float* out, uint32_t n) noexcept
+    {
+        if (!isUiVisible() || n == 0)
+            return;
+        const uint64_t w = writePos.load(std::memory_order_relaxed);
+        for (uint32_t i = 0; i < n; ++i)
+            ringOut[(w + i) & (kRingCapacity - 1u)].store(
+                (out != nullptr) ? out[i] : 0.0f, std::memory_order_relaxed);
         writePos.store(w + n, std::memory_order_release);
+    }
+
+    /* Backwards-compatible wrapper used by existing callers/tests. */
+    void pushAnalysis(const float* in, const float* out, uint32_t n) noexcept
+    {
+        pushAnalysisIn(in, n);
+        pushAnalysisOut(out, n);
     }
 
     /* UI thread: current ring write cursor. Used as a dirty flag by the
      * visualization so it can skip FFT work when no new audio arrived. */
-    uint32_t writePosition() const noexcept
+    uint64_t writePosition() const noexcept
     {
         return writePos.load(std::memory_order_acquire);
     }
 
     /* UI thread: copy the most recent n samples ending `margin` samples
-     * behind the write cursor. `margin` must exceed one host block. */
+     * behind the write cursor. `margin` must exceed one host block.
+     * A writer-overrun check (cursor again after the copy) retries up to 4
+     * times so a torn window is never returned. */
     uint32_t copyRecent(float* dstIn, float* dstOut, uint32_t n,
                         uint32_t margin) const noexcept
     {
-        const uint32_t w = writePos.load(std::memory_order_acquire);
-        if (w < margin + n || n > kRingCapacity)
+        if (n > kRingCapacity || (uint64_t)margin + n > kRingCapacity)
             return 0;
-        const uint32_t end = w - margin;
-        for (uint32_t i = 0; i < n; ++i)
+        for (int attempt = 0; attempt < 4; ++attempt)
         {
-            const uint32_t idx = (end - n + i) % kRingCapacity;
-            if (dstIn  != nullptr) dstIn[i]  = ringIn[idx];
-            if (dstOut != nullptr) dstOut[i] = ringOut[idx];
+            const uint64_t w1 = writePos.load(std::memory_order_acquire);
+            if (w1 < (uint64_t)margin + (uint64_t)n)
+                return 0;
+            const uint64_t end = w1 - (uint64_t)margin;
+            for (uint32_t i = 0; i < n; ++i)
+            {
+                const uint64_t idx = (end - n + i) & (kRingCapacity - 1u);
+                if (dstIn  != nullptr)
+                    dstIn[i]  = ringIn[idx].load(std::memory_order_relaxed);
+                if (dstOut != nullptr)
+                    dstOut[i] = ringOut[idx].load(std::memory_order_relaxed);
+            }
+            std::atomic_thread_fence(std::memory_order_acquire);
+            const uint64_t w2 = writePos.load(std::memory_order_acquire);
+            if ((w2 - w1) < (uint64_t)(kRingCapacity - margin - n))
+                return n;
         }
-        return n;
+        return 0;
     }
 
     /* UI thread: authoritative live state from the C core (atomic). */
@@ -168,13 +218,15 @@ private:
     std::atomic<PL_Instance*> instPtr{nullptr};
     std::atomic<bool> uiVisible{false};
     std::atomic<float> peakInDb{0.0f};
-    std::atomic<float> peakOutDb{0.0f};
+    std::atomic<float> peakOutLDb{0.0f};
+    std::atomic<float> peakOutRDb{0.0f};
     std::atomic<float> dspLoadPct{0.0f};
 
-    /* Single-producer ring: written only from the audio thread. */
-    float ringIn[kRingCapacity]  = {};
-    float ringOut[kRingCapacity] = {};
-    std::atomic<uint32_t> writePos{0};
+    /* Single-producer ring: written only from the audio thread. Relaxed
+     * atomic element accesses plus the cursor overrun check keep TSan clean. */
+    std::atomic<float> ringIn[kRingCapacity];
+    std::atomic<float> ringOut[kRingCapacity];
+    std::atomic<uint64_t> writePos{0};
 
     /* UI -> audio preview-note SPSC ring. */
     PreviewEvent previewRing[kPreviewCapacity] = {};

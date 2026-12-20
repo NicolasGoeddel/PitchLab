@@ -125,6 +125,7 @@ int pl_reference_track_update_activity(PL_ReferenceTrack* t,
                                        int nSamples)
 {
     int i;
+    int wrapped = 0;
 
     if (t == NULL)
         return 0;
@@ -145,18 +146,35 @@ int pl_reference_track_update_activity(PL_ReferenceTrack* t,
             t->win[t->pos] = x;
             t->sumSq += (double)x * (double)x;
             t->pos++;
-            if (t->pos >= t->winLen)
+            if (t->pos >= t->winLen) {
                 t->pos = 0;
+                wrapped = 1;
+            }
             if (t->filled < t->winLen)
                 t->filled++;
         }
     }
 
+    /* Laufende Summe kann durch Subtraktion grosser Peaks negativ oder
+     * ungenau werden (z. B. 1e6-Spitze gefolgt von Stille). Nach jedem
+     * Fenster-Umlauf sowie bei negativem/nicht-endlichem Stand exakt neu
+     * aufsummieren - kein sqrt(negativ), kein haengendes active. */
+    if (t->win != NULL
+        && (wrapped || !isfinite(t->sumSq) || t->sumSq < 0.0)) {
+        double s = 0.0;
+        int j;
+        for (j = 0; j < t->filled; ++j)
+            s += (double)t->win[j] * (double)t->win[j];
+        t->sumSq = s;
+    }
+
     t->samplesSinceF0 += (long long)nSamples;
 
     {
+        const double safeSum = (t->sumSq > 0.0 && isfinite(t->sumSq))
+                             ? t->sumSq : 0.0;
         double rms = (t->filled > 0)
-                   ? sqrt(t->sumSq / (double)t->filled) : 0.0;
+                   ? sqrt(safeSum / (double)t->filled) : 0.0;
 
         if (!t->active) {
             /* Erst nach vollem Fenster umschalten -> kein Flackern. */
@@ -267,7 +285,11 @@ float pl_reference_track_get_activity_rms(const PL_ReferenceTrack* t)
     double rms;
     if (t == NULL)
         return 0.0f;
-    rms = (t->filled > 0) ? sqrt(t->sumSq / (double)t->filled) : 0.0;
+    {
+        const double safeSum = (t->sumSq > 0.0 && isfinite(t->sumSq))
+                             ? t->sumSq : 0.0;
+        rms = (t->filled > 0) ? sqrt(safeSum / (double)t->filled) : 0.0;
+    }
     return (float)rms;
 }
 

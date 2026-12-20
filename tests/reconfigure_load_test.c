@@ -7,8 +7,9 @@
  *
  * WICHTIG: Dies ist ein MESS-Harness mit WEICHEN Report-Schwellen (nur Ausgabe).
  * Hart fehlgeschlagen wird ausschliesslich bei einem STRUKTURELLEN Verstoss:
- *   - das budgetierte Priming fuehrt in einem Callback mehr als `block` Samples
- *     in die neue Engine ein (pl_poly_swap_last_prime_samples() > block),
+ *   - das Catch-Up-Priming fuehrt in einem Callback mehr als `2 * block`
+ *     Samples in die neue Engine ein
+ *     (pl_poly_swap_last_prime_samples() > 2 * block),
  *   - prime_remaining wird negativ.
  *
  * Erwartung gemaess Diagnose: der Priming-Peak liegt jetzt im Bereich der
@@ -88,7 +89,8 @@ static int process_call(PL_PolySwap* s, long* phase, int block,
 
     lp  = pl_poly_swap_last_prime_samples(s);
     rem = pl_poly_swap_prime_remaining(s);
-    if (lp > block || rem < 0)
+    /* Catch-Up-Priming (B3): bis zu 2x Block-Budget je Callback. */
+    if (lp > 2 * block || rem < 0)
         return 0;
     return 1;
 }
@@ -174,7 +176,7 @@ static void run_case(int block)
     }
 
     printf("  block=%3d  strukturell: %s\n",
-           block, structural ? "OK (nie > block geprimt)" : "VERSTOSS");
+           block, structural ? "OK (nie > 2*block geprimt)" : "VERSTOSS");
 
     if (!structural) {
         printf("FEHLER: struktureller Priming-Verstoss bei block=%d\n", block);

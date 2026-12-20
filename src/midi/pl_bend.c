@@ -40,9 +40,8 @@ void pl_bend_set_range(PL_Bend* b, int semitones)
     if (semitones < 0)  semitones = 0;
     if (semitones > 24) semitones = 24;
     PL_BEND_STORE_RLX(&b->bendRange, semitones);
-    /* Bereich 0: Offset sofort neutral (kein Effekt). */
-    if (PL_BEND_LOAD_RLX(&b->bendRange) == 0)
-        b->curSemis = 0.0f;
+    /* Der Reset von curSemis passiert ausschliesslich im Audio-Thread in
+     * pl_bend_advance(); hier wird nur der atomare Bereich gesetzt. */
 }
 
 void pl_bend_set_bend14(PL_Bend* b, int value14)
@@ -79,7 +78,11 @@ void pl_bend_advance(PL_Bend* b, int nSamples)
 
 float pl_bend_get_semis(const PL_Bend* b)
 {
-    return (b != NULL) ? b->curSemis : 0.0f;
+    if (b == NULL)
+        return 0.0f;
+    if (PL_BEND_LOAD_RLX(&b->bendRange) <= 0)
+        return 0.0f;
+    return b->curSemis;
 }
 
 int pl_bend_is_active(const PL_Bend* b)

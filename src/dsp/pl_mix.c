@@ -70,12 +70,14 @@ static void mix_store_i(PL_MixAtomicInt* a, int v)
 #endif
 }
 
-static int mix_load_i(PL_MixAtomicInt* a)
+static int mix_exchange_i(PL_MixAtomicInt* a, int v)
 {
 #if PL_MIX_HAS_ATOMICS
-    return atomic_load_explicit(a, memory_order_relaxed);
+    return atomic_exchange_explicit(a, v, memory_order_acq_rel);
 #else
-    return *a;
+    int old = *a;
+    *a = v;
+    return old;
 #endif
 }
 
@@ -160,9 +162,10 @@ struct PL_Mix {
     int    fadeLen;         /* Gesamtdauer des Crossfades in Samples */
     int    fading;          /* 1 = Crossfade aktiv */
 
-    /* Latenz-Anfrage vom Message-Thread. */
-    PL_MixAtomicInt latPending;      /* angeforderte Latenz in Samples */
-    PL_MixAtomicInt latPendingFlag;  /* 1 = neue Anfrage liegt vor */
+    /* Latenz-Anfrage vom Message-Thread. Sentinel -1 = kein ausstehender
+     * Wechsel; ein einzelnes Atomic genuegt fuer release/acquire-Synchronisation
+     * (kein separates Flag, das vor dem Lesen geloescht werden koennte). */
+    PL_MixAtomicInt latPending;      /* angeforderte Latenz in Samples, -1 = leer */
 
     /* Dry/Wet-Glaettung (1-Pol). */
     PL_MixAtomicFloat wetTargetAtomic; /* Ziel von aussen (thread-safe) */
@@ -428,8 +431,7 @@ PL_Mix* pl_mix_create(void)
     mix_store_f(&m->choirAirTargetAtomic, 0.0f);
 
     mix_store_f(&m->wetTargetAtomic, 0.0f);
-    mix_store_i(&m->latPending, 0);
-    mix_store_i(&m->latPendingFlag, 0);
+    mix_store_i(&m->latPending, -1);
 
     return m;
 }
@@ -492,8 +494,7 @@ void pl_mix_prepare(PL_Mix* m, double sampleRate, int nChannels,
     m->fadeLen  = 1;
     m->fading   = 0;
 
-    mix_store_i(&m->latPending, m->latency);
-    mix_store_i(&m->latPendingFlag, 0);
+    mix_store_i(&m->latPending, -1);
 
     m->prepared = 1;
     pl_mix_reset(m);
@@ -505,8 +506,11 @@ void pl_mix_set_latency(PL_Mix* m, int latencySamples)
         return;
     {
         int l = mix_clamp_latency(latencySamples);
-        mix_store_i(&m->latPending, l);
-        mix_store_i(&m->latPendingFlag, 1);
+#if PL_MIX_HAS_ATOMICS
+        atomic_store_explicit(&m->latPending, l, memory_order_release);
+#else
+        m->latPending = l;
+#endif
     }
 }
 
@@ -583,6 +587,17 @@ void pl_mix_reset(PL_Mix* m)
                      m->sampleRate, 0);
     mix_shelf_set_db(&m->airShelf, m->airCurDb, PL_MIX_CHOIR_AIR_HZ,
                      m->sampleRate, 1);
+    /* Bedingungslos die Filterzustaende leeren, auch bei aktivem Bass/Air-EQ:
+     * ein Reset darf keine Altlast in z1/z2 hinterlassen. */
+    {
+        int ch;
+        for (ch = 0; ch < PL_MIX_MAX_CH; ++ch) {
+            m->bassShelf.z1[ch] = 0.0;
+            m->bassShelf.z2[ch] = 0.0;
+            m->airShelf.z1[ch]  = 0.0;
+            m->airShelf.z2[ch]  = 0.0;
+        }
+    }
 
     /* Gate offen starten (kein Einblenden von Stille bei Reset). */
     m->gateGain = 1.0f;
@@ -601,15 +616,13 @@ void pl_mix_push(PL_Mix* m, float dryMono)
     if (m == NULL || m->dryRing == NULL)
         return;
 
-    /* Latenz-Anfrage des Message-Threads uebernehmen (lockfrei). */
-    if (mix_load_i(&m->latPendingFlag) != 0) {
-        int req;
-        int cur;
-        mix_store_i(&m->latPendingFlag, 0);
-        req = mix_load_i(&m->latPending);
-        cur = m->fading ? m->fadeTo : m->latency;
-        if (req != cur) {
-            m->fadeFrom = cur;
+    /* Latenz-Anfrage des Message-Threads uebernehmen (lockfrei). Waehrend
+     * eines laufenden Tap-Fades bleibt der Wunsch stehen (der neueste gewinnt)
+     * und wird direkt nach dem Fade klickfrei angefahren - kein Mid-Fade-Sprung. */
+    if (!m->fading) {
+        int req = mix_exchange_i(&m->latPending, -1);
+        if (req >= 0 && req != m->latency) {
+            m->fadeFrom = m->latency;
             m->fadeTo   = req;
             m->fadePos  = 0;
             m->fadeLen  = (int)((double)PL_MIX_TAP_FADE_S * m->sampleRate + 0.5);

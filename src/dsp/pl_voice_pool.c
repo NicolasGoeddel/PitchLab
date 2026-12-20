@@ -361,11 +361,6 @@ static int voice_pool_is_nn_model(int modelIdx)
     return (modelIdx >= 1 && modelIdx <= voice_pool_nn_model_count()) ? 1 : 0;
 }
 
-static int voice_pool_is_cepstrum_model(int modelIdx)
-{
-    return (modelIdx == voice_pool_nn_model_count() + 1) ? 1 : 0;
-}
-
 int pl_voice_pool_formant_cepstrum_index(void)
 {
     return voice_pool_nn_model_count() + 1;

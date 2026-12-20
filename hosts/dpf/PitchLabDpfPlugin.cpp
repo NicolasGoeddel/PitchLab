@@ -180,6 +180,10 @@ PitchLabDpfPlugin::PitchLabDpfPlugin()
 
 PitchLabDpfPlugin::~PitchLabDpfPlugin()
 {
+    /* Zuerst die Telemetrie-Bruecke vom Kern loesen: jeder UI-/Service-Thread
+     * sieht danach nur noch nullptr und kann den Speicher nicht mehr
+     * dereferenzieren, bevor er freigegeben wird. */
+    bridge.bind(nullptr);
     stopServiceThread();
     {
         std::lock_guard<std::mutex> lock(controlMutex);
@@ -187,7 +191,6 @@ PitchLabDpfPlugin::~PitchLabDpfPlugin()
     }
     if (instance != nullptr)
         pl_instance_destroy(&instance);
-    bridge.bind(nullptr);
 }
 
 void PitchLabDpfPlugin::uiSetPhaseLock(int mode) noexcept
@@ -502,7 +505,8 @@ void PitchLabDpfPlugin::setParameterValue(uint32_t index, float value)
     if (d == nullptr)
         return;
 
-    float v = value;
+    /* NaN/Inf nie in den Kern lassen: auf den Deskriptor-Default fallen. */
+    float v = std::isfinite(value) ? value : static_cast<float>(d->def);
     if (v < static_cast<float>(d->min)) v = static_cast<float>(d->min);
     if (v > static_cast<float>(d->max)) v = static_cast<float>(d->max);
 
@@ -532,7 +536,7 @@ void PitchLabDpfPlugin::activate()
 
     {
         std::lock_guard<std::mutex> lock(controlMutex);
-        dspLoadSmoothed_ = 0.0f;
+        dspLoadReset_.store(true, std::memory_order_relaxed);
         prepareCore(sr, block);
     }
     startServiceThread();
@@ -550,16 +554,15 @@ void PitchLabDpfPlugin::sampleRateChanged(double newSampleRate)
     if (!(newSampleRate > 0.0))
         return;
     std::lock_guard<std::mutex> lock(controlMutex);
-    dspLoadSmoothed_ = 0.0f;
-    sampleRate = newSampleRate;
-    prepareCore(sampleRate, maxBlock);
+    dspLoadReset_.store(true, std::memory_order_relaxed);
+    prepareCore(newSampleRate, maxBlock.load(std::memory_order_relaxed));
 }
 
 void PitchLabDpfPlugin::bufferSizeChanged(uint32_t newBufferSize)
 {
     std::lock_guard<std::mutex> lock(controlMutex);
-    maxBlock = (newBufferSize < 32u) ? 1024u : newBufferSize;
-    prepareCore(sampleRate, maxBlock);
+    const uint32_t block = (newBufferSize < 32u) ? 1024u : newBufferSize;
+    prepareCore(sampleRate.load(std::memory_order_relaxed), block);
 }
 
 void PitchLabDpfPlugin::prepareCore(double sr, uint32_t block)
@@ -567,16 +570,18 @@ void PitchLabDpfPlugin::prepareCore(double sr, uint32_t block)
     if (instance == nullptr)
         return;
 
-    sampleRate = (sr > 0.0) ? sr : 48000.0;
-    maxBlock   = (block < 32u) ? 1024u : block;
+    const double rate = (sr > 0.0) ? sr : 48000.0;
+    const uint32_t blocks = (block < 32u) ? 1024u : block;
+    sampleRate.store(rate, std::memory_order_relaxed);
+    maxBlock.store(blocks, std::memory_order_relaxed);
 
-    if (prepared)
+    if (prepared.load(std::memory_order_relaxed))
     {
         pl_instance_release(instance);
-        prepared = false;
+        prepared.store(false, std::memory_order_relaxed);
     }
 
-    const uint32_t cap = std::max<uint32_t>(maxBlock, 1024u);
+    const uint32_t cap = std::max<uint32_t>(blocks, 1024u);
     if (silentBuffer.size() < cap)
         silentBuffer.assign(cap, 0.0f);
 
@@ -585,21 +590,25 @@ void PitchLabDpfPlugin::prepareCore(double sr, uint32_t block)
         pb.value[i] = paramCache[i].load(std::memory_order_relaxed);
     pb.generation = paramGen.load(std::memory_order_relaxed);
 
-    pl_instance_prepare(instance, sampleRate, static_cast<int>(maxBlock), 2, 2, &pb);
+    pl_instance_prepare(instance, rate, static_cast<int>(blocks), 2, 2, &pb);
     pl_instance_set_phase_lock(instance, phaseLockMode.load(std::memory_order_relaxed));
-    prepared = true;
+    prepared.store(true, std::memory_order_release);
 
-    reportedLatency.store(static_cast<uint32_t>(pl_instance_latency(instance)),
-                          std::memory_order_relaxed);
+    const uint32_t lat =
+        static_cast<uint32_t>(pl_instance_latency(instance));
+    uiLatency_.store(lat, std::memory_order_relaxed);
+    reportedLatency.store(lat, std::memory_order_relaxed);
+    setLatency(lat);
 }
 
 void PitchLabDpfPlugin::releaseCore()
 {
-    if (instance != nullptr && prepared)
+    if (instance != nullptr && prepared.load(std::memory_order_relaxed))
     {
         pl_instance_release(instance);
-        prepared = false;
+        prepared.store(false, std::memory_order_relaxed);
     }
+    uiLatency_.store(0u, std::memory_order_relaxed);
     reportedLatency.store(0u, std::memory_order_relaxed);
 }
 
@@ -664,13 +673,14 @@ void PitchLabDpfPlugin::serviceLoop()
 void PitchLabDpfPlugin::serviceOnceLocked()
 {
     std::lock_guard<std::mutex> lock(controlMutex);
-    if (instance != nullptr && prepared)
+    if (instance != nullptr && prepared.load(std::memory_order_acquire))
         pl_instance_service(instance);
     /* Keep the UI readout current even when no audio block is running.
-     * Host latency is reported from run() (see handleLatency()). */
+     * reportedLatency is reserved for the host-visible setLatency() value
+     * and is only advanced from prepareCore()/run() at a legal DPF point. */
     if (instance != nullptr)
-        reportedLatency.store(static_cast<uint32_t>(pl_instance_latency(instance)),
-                              std::memory_order_relaxed);
+        uiLatency_.store(static_cast<uint32_t>(pl_instance_latency(instance)),
+                         std::memory_order_relaxed);
 }
 
 // ---------------------------------------------------------------------------
@@ -712,12 +722,18 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
         outCh[c] = (outputs[c] != nullptr) ? outputs[c] : nullptr;
     }
 
+    const bool uiVisible = bridge.isUiVisible();
+    float peakIn = 0.0f;
+    float peakOutL = 0.0f;
+    float peakOutR = 0.0f;
+
+    const uint32_t blockSize = maxBlock.load(std::memory_order_relaxed);
     uint32_t pos = 0;
     uint32_t evIdx = 0;
 
     while (pos < frames)
     {
-        const uint32_t n = std::min<uint32_t>(maxBlock, frames - pos);
+        const uint32_t n = std::min<uint32_t>(blockSize, frames - pos);
         const bool last = (pos + n >= frames);
 
         PL_MidiInEvent inEv[PL_INSTANCE_MAX_IN_EVENTS];
@@ -765,10 +781,37 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
             (outCh[1] != nullptr) ? outCh[1] + pos : nullptr
         };
 
+        /* Meter and analyzer input must be captured BEFORE processing: a
+         * host may pass in-place buffers (inputs[0] == outputs[0]). The
+         * input ring write happens per sub-slice, so the following process()
+         * only overwrites exactly the slice that was just captured. */
+        if (uiVisible)
+        {
+            const float* const monIn = inSlice[0];
+            if (monIn != nullptr)
+                for (uint32_t i = 0; i < n; ++i)
+                    peakIn = std::max(peakIn, std::fabs(monIn[i]));
+            bridge.pushAnalysisIn(monIn, n);
+        }
+
         PL_MidiOutEvent outEv[PL_INSTANCE_MAX_OUT_EVENTS];
         int nOut = 0;
         pl_instance_process(instance, inSlice, outSlice, 2, 2, static_cast<int>(n),
                             inEv, nIn, outEv, PL_INSTANCE_MAX_OUT_EVENTS, &nOut);
+
+        if (uiVisible)
+        {
+            const float* const outL = outSlice[0];
+            const float* const outR = (outSlice[1] != nullptr)
+                ? outSlice[1] : outSlice[0];
+            if (outL != nullptr)
+                for (uint32_t i = 0; i < n; ++i)
+                    peakOutL = std::max(peakOutL, std::fabs(outL[i]));
+            if (outR != nullptr)
+                for (uint32_t i = 0; i < n; ++i)
+                    peakOutR = std::max(peakOutR, std::fabs(outR[i]));
+            bridge.pushAnalysisOut(outL, n);
+        }
 
         for (int k = 0; k < nOut; ++k)
         {
@@ -785,20 +828,8 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
         pos += n;
     }
 
-    if (bridge.isUiVisible())
-    {
-        float peakIn = 0.0f;
-        float peakOut = 0.0f;
-        if (inputs != nullptr && inputs[0] != nullptr)
-            for (uint32_t i = 0; i < frames; ++i)
-                peakIn = std::max(peakIn, std::fabs(inputs[0][i]));
-        if (outputs[0] != nullptr)
-            for (uint32_t i = 0; i < frames; ++i)
-                peakOut = std::max(peakOut, std::fabs(outputs[0][i]));
-        bridge.publishLevels(peakIn, peakOut);
-        bridge.pushAnalysis((inputs != nullptr) ? inputs[0] : nullptr,
-                            outputs[0], frames);
-    }
+    if (uiVisible)
+        bridge.publishLevels(peakIn, peakOutL, peakOutR);
 }
 
 void PitchLabDpfPlugin::run(const float** inputs, float** outputs, uint32_t frames,
@@ -811,6 +842,9 @@ void PitchLabDpfPlugin::run(const float** inputs, float** outputs, uint32_t fram
     const auto t0 = measure ? std::chrono::steady_clock::now()
                             : std::chrono::steady_clock::time_point{};
 
+    if (dspLoadReset_.exchange(false, std::memory_order_acq_rel))
+        dspLoadSmoothed_ = 0.0f;
+
     processCore(inputs, outputs, frames, midiEvents, midiEventCount,
                 &PitchLabDpfPlugin::sinkWriteMidi, this);
 
@@ -819,7 +853,8 @@ void PitchLabDpfPlugin::run(const float** inputs, float** outputs, uint32_t fram
         const auto t1 = std::chrono::steady_clock::now();
         const double elapsedSec =
             std::chrono::duration<double>(t1 - t0).count();
-        const double sr = std::max(8000.0, getSampleRate());
+        const double sr = std::max(
+            8000.0, sampleRate.load(std::memory_order_relaxed));
         const double budgetSec = static_cast<double>(frames) / sr;
         const float instPct = (budgetSec > 0.0)
             ? static_cast<float>(
@@ -843,10 +878,11 @@ void PitchLabDpfPlugin::run(const float** inputs, float** outputs, uint32_t fram
     }
 
     /* DPF documents setLatency() for the constructor, activate() and run();
-     * run() is therefore the single reporting point. */
+     * prepareCore() reports the initial value, run() follows runtime swaps. */
     if (instance != nullptr)
     {
         const uint32_t lat = static_cast<uint32_t>(pl_instance_latency(instance));
+        uiLatency_.store(lat, std::memory_order_relaxed);
         if (lat != reportedLatency.load(std::memory_order_relaxed))
         {
             reportedLatency.store(lat, std::memory_order_relaxed);
@@ -901,6 +937,7 @@ void PitchLabDpfPlugin::testRun(const float* const* inputs, float* const* output
     if (instance != nullptr)
     {
         const uint32_t lat = static_cast<uint32_t>(pl_instance_latency(instance));
+        uiLatency_.store(lat, std::memory_order_relaxed);
         if (lat != reportedLatency.load(std::memory_order_relaxed))
         {
             reportedLatency.store(lat, std::memory_order_relaxed);

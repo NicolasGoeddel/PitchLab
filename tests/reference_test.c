@@ -561,9 +561,49 @@ static void test_r8(void)
           "R8 State-Migration (Fixed A4 -> Index 2)", detail);
 }
 
+/* Paket A: hoher Pegelstoss (1e6) gefolgt von Stille darf die RMS-Summe
+ * nicht negativ/NaN werden lassen; active muss sauber zurueck auf 0. */
+static void test_r9_peak_then_silence(void)
+{
+    PL_ReferenceTrack* t = pl_reference_track_create();
+    float buf[BLK];
+    int b, i;
+    int sawNan = 0;
+    int everActive = 0;
+    int activeEnd;
+    double rmsEnd;
+    char detail[220];
+
+    pl_reference_track_prepare(t, (double)SR);
+
+    for (b = 0; b < 300; ++b) {
+        for (i = 0; i < BLK; ++i)
+            buf[i] = 0.0f;
+        if (b == 0)
+            buf[0] = 1.0e6f;
+        pl_reference_track_update_activity(t, buf, BLK);
+        if (!isfinite(pl_reference_track_get_activity_rms(t)))
+            sawNan = 1;
+        if (pl_reference_track_is_active(t))
+            everActive = 1;
+    }
+
+    activeEnd = pl_reference_track_is_active(t);
+    rmsEnd = (double)pl_reference_track_get_activity_rms(t);
+    if (!isfinite(rmsEnd))
+        sawNan = 1;
+    snprintf(detail, sizeof(detail),
+             "je aktiv=%d, active am Ende=%d, rms am Ende=%.8f, NaN=%d",
+             everActive, activeEnd, rmsEnd, sawNan);
+    check(!sawNan && activeEnd == 0 && rmsEnd < 1.0e-6,
+          "R9 1e6-Pegel + Stille: kein NaN, active -> 0", detail);
+
+    pl_reference_track_destroy(&t);
+}
+
 int main(void)
 {
-    printf("PitchLab Referenz-Tests R1..R8 (SR=%d)\n", SR);
+    printf("PitchLab Referenz-Tests R1..R9 (SR=%d)\n", SR);
     fflush(stdout);
 
     test_r1();
@@ -574,6 +614,7 @@ int main(void)
     test_r6();
     test_r7();
     test_r8();
+    test_r9_peak_then_silence();
 
     printf("SUMMARY: %d failure(s)\n", g_failures);
     return g_failures ? 1 : 0;

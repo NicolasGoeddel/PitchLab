@@ -171,6 +171,12 @@ PUBLIC
 
 target_link_libraries(pl_fft PUBLIC m)
 
+set_source_files_properties(
+    src/dsp/pl_fft.c
+    src/dsp/pl_fft_simd.c
+    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+)
+
 # ---------------------------------------------------------------------------
 # DSP-Kern als reine C-Bibliothek (ohne Host, ohne GUI).
 # Die Engine-/Codec-Quellen sind Kopien aus SPARTA; gegenueber P1 wurden
@@ -215,23 +221,34 @@ if(PL_ENABLE_FORMANT_NN)
     # zusaetzlichen Koeffizientenschritt einbindet.
     target_sources(pl_dsp PRIVATE src/dsp/pl_formant_nn.c)
     target_compile_definitions(pl_dsp PRIVATE PL_ENABLE_FORMANT_NN=1)
-    set_source_files_properties(
-        src/dsp/pl_formant_nn.c
-        PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
-    )
     message(STATUS "WP-75: neuronales Formant-Mapping aktiv (PL_ENABLE_FORMANT_NN=ON)")
 else()
     message(STATUS "WP-75: neuronales Formant-Mapping aus (PL_ENABLE_FORMANT_NN=OFF)")
 endif()
 
+# B6: -Wall -Wextra fuer ALLE eigenen DSP-Quellen (nicht third_party/md_malloc).
 set_source_files_properties(
     src/dsp/pl_simd_math.c
     src/dsp/sparta_pitch_shift.c
     src/dsp/pitch_shifter_codec.c
+    src/dsp/pl_latency.c
+    src/dsp/pl_mix.c
     src/dsp/pl_formant.c
+    src/dsp/pl_voice_pool.c
+    src/dsp/pl_psola.c
+    src/dsp/pl_psync.c
+    src/dsp/pl_wsola.c
     src/dsp/pl_multires.c
+    src/dsp/pl_transient_bypass.c
     src/dsp/pl_beatbox_sep.c
+    src/dsp/pl_lpc.c
+    src/dsp/pl_voice_char.c
+    src/dsp/pl_poly_engine.c
+    src/dsp/pl_poly_swap.c
     src/dsp/pl_freeze.c
+    src/dsp/pl_humanize.c
+    src/dsp/pl_output_gate.c
+    src/dsp/pl_formant_nn.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
 )
 
@@ -285,6 +302,7 @@ set_source_files_properties(
     src/midi/pl_factor_resolver.c
     src/midi/pl_factor_source.c
     src/midi/pl_factor_chain.c
+    src/midi/pl_bend.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
 )
 

@@ -550,9 +550,7 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
         endParamEdit(index);
     if (doubleClicked)
     {
-        beginParamEdit(index);
-        setParamValue(index, static_cast<float>(d->def));
-        endParamEdit(index);
+        commitParamValue(index, static_cast<float>(d->def));
         focusedSliderParam_ = index;
         sliderResetSuppressParam_ = index;
         ImGui::ClearActiveID();
@@ -605,9 +603,7 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
             }
             nv = clampf(nv, static_cast<float>(d->min),
                         static_cast<float>(d->max));
-            beginParamEdit(index);
-            setParamValue(index, nv);
-            endParamEdit(index);
+            commitParamValue(index, nv);
         }
         if (ImGui::IsKeyPressed(ImGuiKey_Escape))
             focusedSliderParam_ = -1;
@@ -666,7 +662,7 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
                         *p = '.';
                 char* end = nullptr;
                 const double dv = std::strtod(tmp, &end);
-                if (end != tmp)
+                if (end != tmp && std::isfinite(dv))
                 {
                     parsed = static_cast<float>(dv);
                     ok = true;
@@ -678,9 +674,7 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
                     parsed = static_cast<float>(std::lround(parsed));
                 parsed = clampf(parsed, static_cast<float>(d->min),
                                 static_cast<float>(d->max));
-                beginParamEdit(index);
-                setParamValue(index, parsed);
-                endParamEdit(index);
+                commitParamValue(index, parsed);
             }
             editBoxParam_ = -1;
             if (clickedOutside)
@@ -764,7 +758,7 @@ void PitchLabDpfUI::drawLabeledSegmented(const char* label, int index,
                   ImVec2(controlW, kControlH), texts, count,
                   &cur, color, en))
     {
-        setParamValue(index, static_cast<float>(cur));
+        commitParamValue(index, static_cast<float>(cur));
     }
     {
         const float rowPitch = (rowPitchOverride_ > 0.0f)
@@ -799,7 +793,7 @@ void PitchLabDpfUI::drawLabeledCombo(const char* label, int index, ImU32 color,
     if (cur < 0) cur = 0;
     if (cur >= d->nChoices) cur = d->nChoices - 1;
     if (ImGui::Combo("##c", &cur, d->choices, d->nChoices))
-        setParamValue(index, static_cast<float>(cur));
+        commitParamValue(index, static_cast<float>(cur));
     {
         const float rowPitch = (rowPitchOverride_ > 0.0f)
             ? rowPitchOverride_ : kRowPitch;
@@ -857,7 +851,7 @@ void PitchLabDpfUI::drawParamControl(int index, ImU32 color, float width)
         int cur = values[index] > 0.5f ? 1 : 0;
         if (segmented("##b", ImVec2(controlX, rowPos.y),
                       ImVec2(controlW, kControlH), items, 2, &cur, color, en))
-            setParamValue(index, cur ? 1.0f : 0.0f);
+            commitParamValue(index, cur ? 1.0f : 0.0f);
         {
             const float rowPitch = (rowPitchOverride_ > 0.0f)
                 ? rowPitchOverride_ : kRowPitch;

@@ -993,6 +993,165 @@ static int test_m11(void)
 }
 
 /* ------------------------------------------------------------------ */
+/*          M12: Reset mit aktivem EQ & Mid-Fade-Latenzwechsel        */
+/* ------------------------------------------------------------------ */
+
+static int test_m12(void)
+{
+    int failures = 0;
+
+    /* (a) Reset bei Bass/Air = +6 dB hinterlaesst auf Stille exakte 0.0. */
+    {
+        static float sig[1024];
+        static float zero[2048];
+        static float out[2048];
+        static float out2[2048];
+        PL_Mix* m = make_mix(PL_T_LAT);
+        int i, pos, exactZero = 1;
+
+        fill_noise(sig, 1024, PL_T_SEED ^ 0x612u, 0.4f);
+        memset(zero, 0, sizeof(zero));
+        memset(out, 0, sizeof(out));
+        memset(out2, 0, sizeof(out2));
+
+        if (m != NULL) {
+            pl_mix_set_dry_wet(m, 1.0f);
+            pl_mix_set_choir_bass_db(m, 6.0f);
+            pl_mix_set_choir_air_db(m, 6.0f);
+            pl_mix_reset(m);
+            /* Filterzustand mit Signal aufladen. */
+            pos = 0;
+            while (pos < 1024) {
+                float* io[2];
+                int len = 64;
+                int k;
+                if (len > 1024 - pos)
+                    len = 1024 - pos;
+                for (k = 0; k < len; ++k) {
+                    out[pos + k] = sig[pos + k];
+                    out2[pos + k] = sig[pos + k];
+                }
+                io[0] = out + pos;
+                io[1] = out2 + pos;
+                pl_mix_process_block(m, sig + pos, io, 2, len, 1);
+                pos += len;
+            }
+            /* Reset muss z1/z2 der Shelves bedingungslos leeren. */
+            pl_mix_reset(m);
+            /* Stille rendern: Ausgang muss exakt 0.0 werden. */
+            memset(out, 0, sizeof(out));
+            memset(out2, 0, sizeof(out2));
+            pos = 0;
+            while (pos < 2048) {
+                float* io[2];
+                int len = 64;
+                if (len > 2048 - pos)
+                    len = 2048 - pos;
+                io[0] = out + pos;
+                io[1] = out2 + pos;
+                pl_mix_process_block(m, zero + pos, io, 2, len, 1);
+                pos += len;
+            }
+            for (i = 0; i < 2048; ++i) {
+                if (out[i] != 0.0f || out2[i] != 0.0f) {
+                    exactZero = 0;
+                    break;
+                }
+            }
+            pl_mix_destroy(&m);
+        } else {
+            exactZero = 0;
+        }
+        {
+            char buf[180];
+            snprintf(buf, sizeof(buf),
+                     "Reset bei +6/+6 dB: Stille-Ausgang exakt 0.0 = %d",
+                     exactZero);
+            failures += report("M12a", exactZero, buf);
+        }
+    }
+
+    /* (b) Latenzwechsel mitten im laufenden Tap-Fade: kein Sprung, letzte
+     * Ziel-Latenz gewinnt. */
+    {
+        static float in[8192];
+        static float out0[8192];
+        static float out1[8192];
+        const int N = 8192;
+        const int N1 = 2048;
+        const int mid = 100;
+        const int lat3 = PL_T_LAT;
+        double err = 0.0, maxDelta = 0.0, rms = 0.0, ratio;
+        int pos, i;
+        PL_Mix* m;
+
+        fill_sine(in, N, 100.0f, 0.5f);
+        memset(out0, 0, sizeof(out0));
+        memset(out1, 0, sizeof(out1));
+        m = make_mix(PL_T_LAT);
+        if (m == NULL)
+            return 1;
+        pl_mix_set_dry_wet(m, 0.0f);
+        pl_mix_reset(m);
+
+        pos = 0;
+        while (pos < N1) {
+            float* io[2];
+            int len = 64;
+            if (len > N1 - pos)
+                len = N1 - pos;
+            io[0] = out0 + pos;
+            io[1] = out1 + pos;
+            pl_mix_process_block(m, in + pos, io, 2, len, 1);
+            pos += len;
+        }
+        pl_mix_set_latency(m, PL_T_LAT2);
+        {
+            int end = pos + mid;
+            while (pos < end) {
+                float* io[2];
+                int len = 16;
+                if (len > end - pos)
+                    len = end - pos;
+                io[0] = out0 + pos;
+                io[1] = out1 + pos;
+                pl_mix_process_block(m, in + pos, io, 2, len, 1);
+                pos += len;
+            }
+        }
+        /* Neuer Wunsch WAEHREND der erste Fade noch laeuft. */
+        pl_mix_set_latency(m, lat3);
+        while (pos < N) {
+            float* io[2];
+            int len = 64;
+            if (len > N - pos)
+                len = N - pos;
+            io[0] = out0 + pos;
+            io[1] = out1 + pos;
+            pl_mix_process_block(m, in + pos, io, 2, len, 1);
+            pos += len;
+        }
+        pl_mix_destroy(&m);
+
+        /* Nach beiden Fades (2*720 Samples) muss der Dry-Tap exakt lat3 sein. */
+        for (i = N1 + 2 * 720 + 200; i < N; ++i) {
+            double e = fabs((double)out0[i] - (double)in[i - lat3]);
+            if (e > err) err = e;
+        }
+        ratio = click_ratio(out0, PL_T_LAT + 100, N, &maxDelta, &rms);
+        {
+            char buf[200];
+            int ok = (err <= 1e-6) && (ratio < 0.5);
+            snprintf(buf, sizeof(buf),
+                     "Mid-Fade-Wechsel: err(letzte Latenz)=%.2e ratio=%.4f "
+                     "(<0.5)", err, ratio);
+            failures += report("M12b", ok, buf);
+        }
+    }
+    return failures;
+}
+
+/* ------------------------------------------------------------------ */
 /*                          RT-Guard-Durchlauf                        */
 /* ------------------------------------------------------------------ */
 
@@ -1071,6 +1230,7 @@ int main(void)
     failures += test_m9();
     failures += test_m10();
     failures += test_m11();
+    failures += test_m12();
     failures += test_rt_guard();
 
     if (failures == 0)

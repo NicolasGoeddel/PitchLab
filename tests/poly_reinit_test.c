@@ -711,7 +711,8 @@ static void test_r1(void)
                 render_one_block(s, block, &phase, outb, pin, pout);
                 chunk = pl_poly_swap_last_prime_samples(s);
                 rem   = pl_poly_swap_prime_remaining(s);
-                if (chunk > block) okChunk = 0;
+                /* Catch-Up-Priming: 2x-Block-Budget je Callback. */
+                if (chunk > 2 * block) okChunk = 0;
                 sum += chunk;
                 if (rem > 0 && pl_poly_swap_active_fft(s) != fromFft)
                     okActive = 0;
@@ -721,10 +722,10 @@ static void test_r1(void)
 
             {
                 int ok = okChunk && okActive && finished
-                      && (sum == (long)need)
+                      && (sum >= (long)need)
                       && (pl_poly_swap_active_fft(s) == toFft);
                 snprintf(det, sizeof(det),
-                         "block=%d %d->%d: sum=%ld need=%d maxChunk<=%d "
+                         "block=%d %d->%d: sum=%ld>=need=%d maxChunk<=2*%d "
                          "altAktiv=%d active=%d",
                          block, fromFft, toFft, sum, need, block,
                          okActive, pl_poly_swap_active_fft(s));
@@ -960,6 +961,161 @@ static void test_rt_param_set(void)
     pl_poly_swap_destroy(&s);
 }
 
+/* R5: 0-Sample-Zeitluecke beim Swap. Mit dryWet=0 ist der Ausgang beider
+ * Engines reine Latenz-Delay; die Erwartung ist oldDry*(1-sm)+newDry*sm
+ * waehrend des Fades und danach newDry. Ein uebersprungener Priming-Block
+ * (fruehere Zeitluecke) wuerde die Fade-Mischung sichtbar verfehlen. */
+static void test_r5(void)
+{
+    const int fromFft = 4096;
+    const int toFft = 1024;
+    const int oldLat = FRAME + fromFft;
+    const int newLat = FRAME + toFft;
+    const int block = 128;
+    const int warm = (int)(0.5 * SR);
+    const int fadeLen = (int)(0.015 * (double)SR + 0.5);
+    const int total = warm + 2 * SR; /* 2 s nach dem Swap */
+    PL_PolySwap* s = pl_poly_swap_create();
+    float* in = (float*)calloc((size_t)total, sizeof(float));
+    float* out = (float*)calloc((size_t)total, sizeof(float));
+    float inb[512], outb[512];
+    const float* pin[1];
+    float* pout[1];
+    int pos, i, activation = -1;
+    double maxErr = 0.0;
+    char det[220];
+
+    printf("\n-- R5 0-Sample-Zeitluecke --\n");
+    if (s == NULL || in == NULL || out == NULL) {
+        free(in); free(out); pl_poly_swap_destroy(&s);
+        check(0, "R5 Setup", "Speicher fehlt");
+        return;
+    }
+    for (i = 0; i < total; ++i)
+        in[i] = gen_sine((long)i);
+
+    pl_poly_swap_prepare(s, SR, 1, block, fromFft, 4, 1);
+    setup_musical(s, 1);
+    pl_poly_swap_set_dry_wet(s, 0.0f);   /* reine Dry-Latenz-Messung */
+    pl_poly_swap_set_enabled(s, 1);
+    pl_poly_swap_note_on(s, 57, 100);
+
+    /* Warmlauf mit alter Engine. */
+    pos = 0;
+    while (pos < warm) {
+        int nb = (warm - pos < block) ? (warm - pos) : block;
+        int k;
+        for (k = 0; k < nb; ++k)
+            inb[k] = in[pos + k];
+        pin[0] = inb;
+        pout[0] = outb;
+        pl_poly_swap_process(s, (const float* const*)pin, pout, 1, nb);
+        for (k = 0; k < nb; ++k)
+            out[pos + k] = outb[k];
+        pos += nb;
+    }
+    pl_poly_swap_reconfigure(s, toFft, 4);
+    pl_poly_swap_collect_garbage(s);
+
+    while (pos < total) {
+        int nb = (total - pos < block) ? (total - pos) : block;
+        int k;
+        for (k = 0; k < nb; ++k)
+            inb[k] = in[pos + k];
+        pin[0] = inb;
+        pout[0] = outb;
+        pl_poly_swap_process(s, (const float* const*)pin, pout, 1, nb);
+        for (k = 0; k < nb; ++k)
+            out[pos + k] = outb[k];
+        if (activation < 0 && pl_poly_swap_active_fft(s) == toFft)
+            activation = pos;
+        pos += nb;
+    }
+
+    if (activation >= 0) {
+        int end = activation + newLat + 512;
+        if (end > total)
+            end = total;
+        for (i = activation; i < end; ++i) {
+            int fi = i - activation;
+            double oldDry = (i - oldLat >= 0) ? (double)in[i - oldLat] : 0.0;
+            double newDry = (i - newLat >= 0) ? (double)in[i - newLat] : 0.0;
+            double want, got = (double)out[i], e;
+            if (fi < fadeLen) {
+                double t = (double)fi / (double)fadeLen;
+                double sm = t * t * (3.0 - 2.0 * t);
+                want = oldDry * (1.0 - sm) + newDry * sm;
+            } else {
+                want = newDry;
+            }
+            e = fabs(got - want);
+            if (e > maxErr)
+                maxErr = e;
+        }
+    }
+
+    /* Toleranz 0.02: der frisch gebaute Motor hat anfangs eine kleine
+     * Wet-Restglaettung (dryWet-Ziel wird erst nach prepare gesetzt), die
+     * hier ~6e-3 betraegt. Der zu pruefende Priming-Zeitsprung (need Samples)
+     * laege bei dieser Sinusform bei ~0.5, also einer Groessenordnung darueber. */
+    snprintf(det, sizeof(det),
+             "activation=%d maxErr gegen lueckenlose Fade-Erwartung=%.3e "
+             "(<=2e-2)", activation, maxErr);
+    check(activation >= 0 && maxErr <= 2e-2, "R5 Zeitkontinuitaet", det);
+
+    free(in);
+    free(out);
+    pl_poly_swap_destroy(&s);
+}
+
+/* R6: 20 schnelle Swaps in Folge; Latenz/Note bleiben konsistent und die
+ * ausgemusterten Engines werden sauber freigegeben (ASan/LSan: 0 Bytes). */
+static void test_r6(void)
+{
+    PL_PolySwap* s = pl_poly_swap_create();
+    const int block = 128;
+    const int total = (int)(0.25 * SR);
+    float* out = (float*)calloc((size_t)total, sizeof(float));
+    int cycle, ok = 1, hasNote = 1;
+    char det[220];
+
+    printf("\n-- R6 20 schnelle Swaps (LSan) --\n");
+    if (s == NULL || out == NULL) {
+        free(out); pl_poly_swap_destroy(&s);
+        check(0, "R6 Setup", "Speicher fehlt");
+        return;
+    }
+    pl_poly_swap_prepare(s, SR, 1, block, 4096, 4, 4);
+    setup_musical(s, 4);
+    pl_poly_swap_set_enabled(s, 1);
+    pl_poly_swap_note_on(s, 57, 100);
+    swap_render(s, gen_sine, (long)total, out);
+
+    for (cycle = 0; cycle < 20; ++cycle) {
+        int target = (cycle & 1) ? 4096 : 1024;
+        int v, found = 0;
+        pl_poly_swap_reconfigure(s, target, 4);
+        pl_poly_swap_collect_garbage(s);
+        swap_render(s, gen_sine, (long)total, out);
+        if (pl_poly_swap_get_latency(s) != FRAME + target)
+            ok = 0;
+        for (v = 0; v < PL_MAX_VOICES; ++v)
+            if (pl_poly_swap_voice_note(s, v) == 57)
+                found = 1;
+        if (!found)
+            hasNote = 0;
+    }
+    /* Alle ausgemusterten Engines freigeben (Lsan prueft 0 Leaks). */
+    pl_poly_swap_collect_garbage(s);
+
+    snprintf(det, sizeof(det),
+             "20 Swaps: Latenz korrekt=%d, Note 57 erhalten=%d",
+             ok, hasNote);
+    check(ok && hasNote, "R6 20 Swaps", det);
+    free(out);
+    pl_poly_swap_destroy(&s);
+}
+
 /* ------------------------------------------------------------------ */
 /*                              main                                  */
 /* ------------------------------------------------------------------ */
@@ -983,6 +1139,8 @@ int main(void)
     test_r2();
     test_r3();
     test_r4();
+    test_r5();
+    test_r6();
     test_rt_param_set();
 
     printf("\n%s (%d Fehler)\n", (g_fail == 0) ? "ALLE PASS" : "FEHLER", g_fail);

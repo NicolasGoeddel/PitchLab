@@ -94,27 +94,33 @@ void PitchLabDpfUI::drawDeckDetection(ImVec2 pos, ImVec2 size)
                 {
                     if (detSubTab_ == 0)
                     {
-                        setParamValue(PL_PARAM_DETECTION_PROFILE, kDetPresets[i][0]);
-                        setParamValue(PL_PARAM_PITCH_MIN_HZ, kDetPresets[i][1]);
-                        setParamValue(PL_PARAM_PITCH_MAX_HZ, kDetPresets[i][2]);
-                        setParamValue(PL_PARAM_LEVEL_GATE_DB, kDetPresets[i][3]);
-                        setParamValue(PL_PARAM_CONFIDENCE_GATE, kDetPresets[i][4]);
-                        setParamValue(PL_PARAM_PITCH_THRESHOLD, kDetPresets[i][5]);
-                        setParamValue(PL_PARAM_TRACKING_RESPONSIVENESS,
-                                      kDetPresets[i][6]);
+                        commitParamValue(PL_PARAM_DETECTION_PROFILE,
+                                         kDetPresets[i][0]);
+                        commitParamValue(PL_PARAM_PITCH_MIN_HZ,
+                                         kDetPresets[i][1]);
+                        commitParamValue(PL_PARAM_PITCH_MAX_HZ,
+                                         kDetPresets[i][2]);
+                        commitParamValue(PL_PARAM_LEVEL_GATE_DB,
+                                         kDetPresets[i][3]);
+                        commitParamValue(PL_PARAM_CONFIDENCE_GATE,
+                                         kDetPresets[i][4]);
+                        commitParamValue(PL_PARAM_PITCH_THRESHOLD,
+                                         kDetPresets[i][5]);
+                        commitParamValue(PL_PARAM_TRACKING_RESPONSIVENESS,
+                                         kDetPresets[i][6]);
                     }
                     else
                     {
                         /* Input 2: same profile/range/gate values, no Input-1
                          * changes. */
-                        setParamValue(PL_PARAM_REF_DETECTION_PROFILE,
-                                      kDetPresets[i][0]);
-                        setParamValue(PL_PARAM_REF_PITCH_MIN_HZ,
-                                      kDetPresets[i][1]);
-                        setParamValue(PL_PARAM_REF_PITCH_MAX_HZ,
-                                      kDetPresets[i][2]);
-                        setParamValue(PL_PARAM_REF_LEVEL_GATE_DB,
-                                      kDetPresets[i][3]);
+                        commitParamValue(PL_PARAM_REF_DETECTION_PROFILE,
+                                         kDetPresets[i][0]);
+                        commitParamValue(PL_PARAM_REF_PITCH_MIN_HZ,
+                                         kDetPresets[i][1]);
+                        commitParamValue(PL_PARAM_REF_PITCH_MAX_HZ,
+                                         kDetPresets[i][2]);
+                        commitParamValue(PL_PARAM_REF_LEVEL_GATE_DB,
+                                         kDetPresets[i][3]);
                     }
                 }
                 ImGui::PopID();
@@ -147,16 +153,16 @@ void PitchLabDpfUI::drawDeckDetection(ImVec2 pos, ImVec2 size)
                 if (segButton(dl, "##copyMain", rowPos, ImVec2(cw, 22.0f),
                               "Copy from Input 1", false, t.cyan))
                 {
-                    setParamValue(PL_PARAM_REF_PITCH_DETECTOR,
-                                  values[PL_PARAM_PITCH_DETECTOR]);
-                    setParamValue(PL_PARAM_REF_DETECTION_PROFILE,
-                                  values[PL_PARAM_DETECTION_PROFILE]);
-                    setParamValue(PL_PARAM_REF_PITCH_MIN_HZ,
-                                  values[PL_PARAM_PITCH_MIN_HZ]);
-                    setParamValue(PL_PARAM_REF_PITCH_MAX_HZ,
-                                  values[PL_PARAM_PITCH_MAX_HZ]);
-                    setParamValue(PL_PARAM_REF_LEVEL_GATE_DB,
-                                  values[PL_PARAM_LEVEL_GATE_DB]);
+                    commitParamValue(PL_PARAM_REF_PITCH_DETECTOR,
+                                     values[PL_PARAM_PITCH_DETECTOR]);
+                    commitParamValue(PL_PARAM_REF_DETECTION_PROFILE,
+                                     values[PL_PARAM_DETECTION_PROFILE]);
+                    commitParamValue(PL_PARAM_REF_PITCH_MIN_HZ,
+                                     values[PL_PARAM_PITCH_MIN_HZ]);
+                    commitParamValue(PL_PARAM_REF_PITCH_MAX_HZ,
+                                     values[PL_PARAM_PITCH_MAX_HZ]);
+                    commitParamValue(PL_PARAM_REF_LEVEL_GATE_DB,
+                                     values[PL_PARAM_LEVEL_GATE_DB]);
                 }
                 ImGui::SetCursorScreenPos(ImVec2(rowPos.x, rowPos.y + 26.0f));
             }

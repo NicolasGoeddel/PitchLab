@@ -215,14 +215,19 @@ step_full() {
 # PL_BUILD_AB_NULL_TEST bleibt auf dem Default (ON); ctest -L ref laeuft nur,
 # wenn die Referenzquellen (SAF + SPARTA-Vendorkopie) vorhanden sind.
 step_asan() {
+    _flags="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1"
     "$CMAKE_BIN" -S "$ROOT" -B "$ASAN_DIR" \
         -DCMAKE_BUILD_TYPE=Debug \
-        -DPL_WITH_DPF=OFF \
+        -DPL_WITH_DPF=ON \
+        -DPL_ENABLE_FORMANT_NN=ON \
         -DPL_BUILD_TESTS=ON \
         -DPL_BUILD_AB_NULL_TEST=ON \
         -DPL_RT_CHECK=OFF \
-        -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1" \
-        -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+        -DCMAKE_C_FLAGS="$_flags" \
+        -DCMAKE_CXX_FLAGS="$_flags" \
+        -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+        -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined" \
+        -DCMAKE_MODULE_LINKER_FLAGS="-fsanitize=address,undefined"
     "$CMAKE_BIN" --build "$ASAN_DIR" --parallel ${PARALLEL_JOBS}
     "$CTEST_BIN" --test-dir "$ASAN_DIR" -L core --output-on-failure
     if have_ref_sources; then
@@ -233,19 +238,23 @@ step_asan() {
 }
 
 step_tsan() {
-    # Race-Stresstest ist jetzt Teil des Gates (WP-32b): param_race laeuft
-    # unter TSan scharf (0 erwartete data races). Ohne diese Variable wuerde
-    # der Test in den SKIP-Zweig laufen.
+    # Race-Stresstest ist jetzt Teil des Gates (WP-32b): param_race und
+    # dpf_adapter laufen unter TSan scharf (0 erwartete data races).
     PL_RACE_STRESS=1
     export PL_RACE_STRESS
+    _flags="-fsanitize=thread -fno-omit-frame-pointer -g -O1"
     "$CMAKE_BIN" -S "$ROOT" -B "$TSAN_DIR" \
         -DCMAKE_BUILD_TYPE=Debug \
-        -DPL_WITH_DPF=OFF \
+        -DPL_WITH_DPF=ON \
+        -DPL_ENABLE_FORMANT_NN=ON \
         -DPL_BUILD_TESTS=ON \
         -DPL_BUILD_AB_NULL_TEST=ON \
         -DPL_RT_CHECK=OFF \
-        -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -g -O1" \
-        -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
+        -DCMAKE_C_FLAGS="$_flags" \
+        -DCMAKE_CXX_FLAGS="$_flags" \
+        -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
+        -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" \
+        -DCMAKE_MODULE_LINKER_FLAGS="-fsanitize=thread"
     "$CMAKE_BIN" --build "$TSAN_DIR" --parallel ${PARALLEL_JOBS}
     "$CTEST_BIN" --test-dir "$TSAN_DIR" -L core --output-on-failure
     if have_ref_sources; then

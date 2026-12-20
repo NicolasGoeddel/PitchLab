@@ -51,6 +51,19 @@
 #include <math.h>
 #include <stdint.h>
 
+/* Sanitizer-Builds (-O1) vergleichen gegen die -O3-Golden nur ueber
+ * RMS/Peak/Mean; der 2-Lauf-Bit-Determinismus bleibt immer aktiv. */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#  define PL_IS_SANITIZER_BUILD 1
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#    define PL_IS_SANITIZER_BUILD 1
+#  endif
+#endif
+#ifndef PL_IS_SANITIZER_BUILD
+#  define PL_IS_SANITIZER_BUILD 0
+#endif
+
 #include "pitch_shifter_codec.h"
 #include "pl_poly_engine.h"
 #include "pl_bend.h"
@@ -103,6 +116,18 @@
 /* Absoluter Untergrund fuer Werte nahe 0 (insbesondere den Mittelwert).
  * Ohne ihn waere eine rein relative Toleranz bei mean ~ 0 unbrauchbar. */
 #define PL_RENDER_ABS_FLOOR ( 1e-9 )
+
+/* B5: Unter -O1/Sanitizer weichen die Pegel durch FMA-/Vektorisierungs-
+ * unterschiede gegen die -O3-Golden ab (gemessen: max. relatives Delta
+ * 1.8e-3 bei -84-dBFS-Bloecken, max. absolutes Delta 8.2e-7 auf 0.134).
+ * Im Release-Build bleibt die strenge Toleranz und der exakte Hash aktiv. */
+#if PL_IS_SANITIZER_BUILD
+#  define PL_RENDER_REL_TOL_ACTIVE   ( 1e-5 )
+#  define PL_RENDER_ABS_FLOOR_ACTIVE ( 1e-6 )
+#else
+#  define PL_RENDER_REL_TOL_ACTIVE   PL_RENDER_REL_TOL
+#  define PL_RENDER_ABS_FLOOR_ACTIVE PL_RENDER_ABS_FLOOR
+#endif
 
 /* ------------------------------------------------------------------ */
 /*                        Szenarien und Events                         */
@@ -571,7 +596,9 @@ static int render_load_baseline(const char* path, RenderLine* lines, int max)
 
 static int render_value_ok(double got, double exp)
 {
-    return fabs(got - exp) <= PL_RENDER_REL_TOL * fabs(exp) + PL_RENDER_ABS_FLOOR;
+    return fabs(got - exp)
+        <= PL_RENDER_REL_TOL_ACTIVE * fabs(exp)
+         + PL_RENDER_ABS_FLOOR_ACTIVE;
 }
 
 /* Vergleicht die im Lauf ermittelten Zeilen mit der Golden-Datei.
@@ -614,6 +641,7 @@ static int render_verify_baseline(const char* path,
             continue;
         }
 
+#if !PL_IS_SANITIZER_BUILD
         if (exp[i].hash != got[i].hash) {
             printf("[FAIL] offline_render Golden: scenario=%s block=%d idx=%d "
                    "feld=hash erwartet=%08x gefunden=%08x\n",
@@ -621,6 +649,7 @@ static int render_verify_baseline(const char* path,
                    exp[i].hash, got[i].hash);
             fails++;
         }
+#endif
         if (!render_value_ok(got[i].rms, exp[i].rms)) {
             printf("[FAIL] offline_render Golden: scenario=%s block=%d idx=%d "
                    "feld=rms erwartet=%.17g gefunden=%.17g\n",

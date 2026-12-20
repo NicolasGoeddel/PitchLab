@@ -109,10 +109,10 @@ void PitchLabDpfUI::drawDeckHarmony(ImVec2 pos, ImVec2 size)
                                   kStackPresetNames[i], false, t.emerald))
                     {
                         for (int k = 0; k < PL_STACK_MAX_SLOTS; ++k)
-                            setParamValue(PL_PARAM_STACK_SLOT_1 + k,
+                            commitParamValue(PL_PARAM_STACK_SLOT_1 + k,
                                 static_cast<float>(kStackPresets[i][k]));
-                        setParamValue(PL_PARAM_STACK_FILL,
-                                      kStackPresetFill[i] ? 1.0f : 0.0f);
+                        commitParamValue(PL_PARAM_STACK_FILL,
+                                         kStackPresetFill[i] ? 1.0f : 0.0f);
                     }
                     ImGui::PopID();
                 }
@@ -240,10 +240,8 @@ void PitchLabDpfUI::drawDeckHarmony(ImVec2 pos, ImVec2 size)
                 const bool tgHovered = ImGui::IsItemHovered();
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
                 {
-                    beginParamEdit(pid);
-                    setParamValue(pid, static_cast<float>(active
+                    commitParamValue(pid, static_cast<float>(active
                         ? PL_STACK_SLOT_OFF : stackLastActiveOffset_[i]));
-                    endParamEdit(pid);
                 }
                 {
                     const ImU32 tgBg = active ? ac(t.emerald, 0.20f)
@@ -281,9 +279,10 @@ void PitchLabDpfUI::drawDeckHarmony(ImVec2 pos, ImVec2 size)
 
                 if (slDouble)
                 {
-                    beginParamEdit(pid);
+                    /* IsItemActivated()/IsItemDeactivated() klammern den
+                     * Klick bereits exakt einmal; hier keinen zweiten
+                     * Begin/End-Bracket senden. */
                     setParamValue(pid, 0.0f);
-                    endParamEdit(pid);
                     /* Der noch gehaltene Klick darf den Wert nicht sofort
                      * wieder auf die Cursorposition ziehen. */
                     sliderResetSuppressParam_ = pid;
@@ -372,9 +371,7 @@ void PitchLabDpfUI::drawDeckHarmony(ImVec2 pos, ImVec2 size)
                     }
                     if (apply)
                     {
-                        beginParamEdit(pid);
-                        setParamValue(pid, static_cast<float>(next));
-                        endParamEdit(pid);
+                        commitParamValue(pid, static_cast<float>(next));
                     }
                 }
 
@@ -457,8 +454,8 @@ void PitchLabDpfUI::drawDeckHarmony(ImVec2 pos, ImVec2 size)
                 if (segmented("##b", ImVec2(rowPos.x + 88.0f, rowPos.y),
                               ImVec2(std::max(60.0f, cw - 88.0f), 22.0f),
                               holdItems, 2, &holdCur, t.emerald, true))
-                    setParamValue(PL_PARAM_HARMONY_CHORD_HOLD,
-                                  holdCur ? 1.0f : 0.0f);
+                    commitParamValue(PL_PARAM_HARMONY_CHORD_HOLD,
+                                     holdCur ? 1.0f : 0.0f);
                 ImGui::SetCursorScreenPos(
                     ImVec2(rowPos.x, rowPos.y + 24.0f));
                 ImGui::PopID();
@@ -659,8 +656,8 @@ void PitchLabDpfUI::drawDeckHarmony(ImVec2 pos, ImVec2 size)
                     if (d != nullptr && d->choices != nullptr
                         && ImGui::Combo("##slot", &cur, d->choices,
                                         d->nChoices))
-                        setParamValue(kSlotParams[i],
-                                      static_cast<float>(cur));
+                        commitParamValue(kSlotParams[i],
+                                         static_cast<float>(cur));
                     ImGui::PopID();
                 }
                 ImGui::PopStyleVar();
@@ -683,8 +680,9 @@ void PitchLabDpfUI::drawDeckHarmony(ImVec2 pos, ImVec2 size)
                 line[0] = '\0';
                 for (int v = 0; v < PL_MAX_VOICES; ++v)
                 {
-                    const int role = haveUi_ ? ui_.harmonyRole[v]
-                                             : PL_HROLE_NONE;
+                    const int role = haveUi_
+                        ? static_cast<int>(ui_.harmonyRole[v])
+                        : static_cast<int>(PL_HROLE_NONE);
                     if (role == PL_HROLE_NONE)
                         continue;
                     const int note = haveUi_ ? ui_.voiceNote[v] : -1;

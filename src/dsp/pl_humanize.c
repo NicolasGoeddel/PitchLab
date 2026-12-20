@@ -186,13 +186,6 @@ static float hum_amount(const PL_Humanize* h)
     return hum_clampf(h->params.amount, 0.0f, 1.0f);
 }
 
-static float hum_vc_effective(const PL_Humanize* h)
-{
-    const float char01 = hum_clampf(h->params.voiceCharacterPct,
-                                    0.0f, 100.0f) * 0.01f;
-    return char01 * hum_amount(h);
-}
-
 static float hum_effective_delay_samp(const PL_HumanizeVoice* v)
 {
     const float f = hum_clampf(v->tapFade, 0.0f, 1.0f);

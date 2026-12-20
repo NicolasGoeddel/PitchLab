@@ -906,7 +906,7 @@ void PitchLabDpfUI::drawMatrixModal()
             {
                 const PL_ParamDesc* d = pl_params_at(i);
                 if (d != nullptr)
-                    setParamValue(i, static_cast<float>(d->def));
+                    commitParamValue(i, static_cast<float>(d->def));
             }
         }
         ImGui::Separator();
@@ -979,7 +979,7 @@ void PitchLabDpfUI::drawMatrixModal()
                 ImGui::TableSetColumnIndex(5);
                 ImGui::PushID(i);
                 if (ImGui::SmallButton("Reset"))
-                    setParamValue(i, static_cast<float>(d->def));
+                    commitParamValue(i, static_cast<float>(d->def));
                 ImGui::PopID();
             }
             ImGui::EndTable();

@@ -121,6 +121,7 @@ void PitchLabDpfUI::fetchPlugin()
         plugin->telemetry().setUiVisible(true);
         syncFromPlugin();
         syncActivePresetFromPlugin();
+        phaseLockMode_ = clampi(plugin->uiPhaseLock(), 0, 2);
     }
 }
 
@@ -201,7 +202,7 @@ void PitchLabDpfUI::applySavedUiState()
 
 void PitchLabDpfUI::persistUiState()
 {
-    if (plugin == nullptr || applyingHostState_)
+    if (applyingHostState_)
         return;
 
     char buf[16];
@@ -349,6 +350,8 @@ void PitchLabDpfUI::setParamValue(int index, float value)
     const PL_ParamDesc* d = pl_params_at(index);
     if (d == nullptr)
         return;
+    if (!std::isfinite(value))
+        value = static_cast<float>(d->def);
     if (value < static_cast<float>(d->min)) value = static_cast<float>(d->min);
     if (value > static_cast<float>(d->max)) value = static_cast<float>(d->max);
     if (values[index] != value && isStructural(index))
@@ -367,6 +370,25 @@ void PitchLabDpfUI::endParamEdit(int index)
 {
     if (index >= 0 && index < PL_PARAM_COUNT)
         editParameter(static_cast<uint32_t>(index), false);
+}
+
+void PitchLabDpfUI::commitParamValue(int index, float value)
+{
+    beginParamEdit(index);
+    setParamValue(index, value);
+    endParamEdit(index);
+}
+
+void PitchLabDpfUI::setPhaseLockMode(int mode)
+{
+    if (mode < 0) mode = 0;
+    if (mode > 2) mode = 2;
+    phaseLockMode_ = mode;
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%d", mode);
+    setState("phaseLockMode", buf);
+    if (plugin != nullptr)
+        plugin->uiSetPhaseLock(mode);
 }
 
 // ---------------------------------------------------------------------------
@@ -750,6 +772,10 @@ void PitchLabDpfUI::stateChanged(const char* key, const char* value)
         savedPitchZoom_ = clampi(parsed, 0,
                                  pldpf::DpfVizStage::PitchZoomCount - 1);
         viz_.setPitchZoomMode(savedPitchZoom_);
+    }
+    else if (std::strcmp(key, "phaseLockMode") == 0)
+    {
+        phaseLockMode_ = clampi(parsed, 0, 2);
     }
     else
         return;  /* parameter / schema states: nothing to apply here */

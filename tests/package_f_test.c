@@ -11,6 +11,19 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include <math.h>
+/* B5: Unter Sanitizer (ASan/TSan) ist die CPU-Laufzeit nicht als
+ * Echtzeit-Budget messbar; F3 prueft dann nur rt_viol == 0 + Endlichkeit. */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#  define PL_IS_SANITIZER_BUILD 1
+#elif defined(__has_feature)
+#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#    define PL_IS_SANITIZER_BUILD 1
+#  endif
+#endif
+#ifndef PL_IS_SANITIZER_BUILD
+#  define PL_IS_SANITIZER_BUILD 0
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -418,7 +431,12 @@ static void test_f3_cpu_and_rt(void)
             snprintf(id, sizeof(id), "F3-%d-%s", fftSizes[fi], fnames[mi]);
             snprintf(msg, sizeof(msg), "4v us/blk=%.2f (%.1f%% of %.0fus) rt_viol=%d",
                      us, 100.0 * us / budgetUs, budgetUs, viol);
+#if PL_IS_SANITIZER_BUILD
+            /* Sanitizer-Overhead macht die Zeitmessung bedeutungslos. */
+            check(viol == 0 && all_finite(outb, PF_BLK), id, msg);
+#else
             check(viol == 0 && us < 0.75 * budgetUs && all_finite(outb, PF_BLK), id, msg);
+#endif
             pl_poly_engine_destroy(&eng);
         }
     }

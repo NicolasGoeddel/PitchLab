@@ -372,8 +372,8 @@ void PitchLabDpfUI::drawDeckFreeze(ImVec2 pos, ImVec2 size)
                 if (segmented("frModeSeg", ImVec2(modeX, rowPos.y),
                               ImVec2(modeW, rowH), modeDesc->choices,
                               modeDesc->nChoices, &cur, t.cyan))
-                    setParamValue(kFreezeActionParams[1],
-                                  static_cast<float>(cur));
+                    commitParamValue(kFreezeActionParams[1],
+                                     static_cast<float>(cur));
             }
             ImGui::SetCursorScreenPos(
                 ImVec2(rowPos.x, rowPos.y + rowH + rowGap));
@@ -474,7 +474,7 @@ void PitchLabDpfUI::drawDeckFreeze(ImVec2 pos, ImVec2 size)
                 const float segW = std::max(36.0f, x + halfW - segX);
                 if (segmented(id, ImVec2(segX, rowPos.y),
                               ImVec2(segW, rowH), items, count, &cur, t.cyan))
-                    setParamValue(paramIndex, static_cast<float>(cur));
+                    commitParamValue(paramIndex, static_cast<float>(cur));
             };
 
             static const char* const kAutoItems[2] = { "Off", "On" };

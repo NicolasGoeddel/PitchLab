@@ -108,6 +108,10 @@ private:
     const char* paramContextHint(int index) const;
     void beginParamEdit(int index);
     void endParamEdit(int index);
+    /* Brackets a discrete one-click parameter change (segmented, combo, bool,
+     * reset/preset/mode buttons) as exactly one host edit gesture. Continuous
+     * drag controls keep their own begin/edit/end sequence. */
+    void commitParamValue(int index, float value);
     void drawLabeledSegmented(const char* label, int index, ImU32 color,
                               float width, const char* const* items = nullptr,
                               int itemCount = 0);
@@ -123,6 +127,7 @@ private:
     bool isSwapParam(int index) const;
     const char* choiceLabel(int index) const;
     void setParamValue(int index, float value);
+    void setPhaseLockMode(int mode);
     void flashSwap();
 
     /* WP-81g: UI state persistence (window size, stage tab, deck tab and
@@ -173,6 +178,9 @@ private:
     bool repaintScheduled_ = false;
 
     int  deckTab_ = DeckEngine;
+    /* A6: host-visible phaseLockMode (0..2) mirrored from the plugin/state via
+     * UI::setState instead of direct-access writes. */
+    int  phaseLockMode_ = 1;
     /* WP-97: Detection-Deck-Sub-Tab (0 = Input 1 Main, 1 = Input 2 Sidechain). */
     int  detSubTab_ = 0;
     bool deckCollapsed_ = false; /* Deck reduced to its 42 px tab strip */

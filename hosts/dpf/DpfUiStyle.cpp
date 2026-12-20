@@ -11,9 +11,6 @@ namespace pldpf {
 
 namespace {
 
-ImFont* gUiFont = nullptr;
-ImFont* gMonoFont = nullptr;
-
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kArcStartDeg = 135.0f;
 constexpr float kArcSweepDeg = 270.0f;
@@ -214,24 +211,34 @@ void loadFonts()
         "/usr/share/fonts/TTF/LiberationMono-Regular.ttf"
     };
 
-    gUiFont   = loadOne(sansPaths, 8, 17.0f);
-    gMonoFont = loadOne(monoPaths, 8, 14.5f);
-
-    if (gUiFont == nullptr && gMonoFont == nullptr)
-    {
-        gUiFont = io.Fonts->AddFontDefault();
-        gMonoFont = gUiFont;
-    }
-    else if (gUiFont == nullptr)
-        gUiFont = gMonoFont;
-    else if (gMonoFont == nullptr)
-        gMonoFont = gUiFont;
-
-    io.FontDefault = gUiFont;
+    /* Fonts live in the current ImGui context's font atlas only; no process
+     * globals, so two plugin instances (each with its own ImGuiContext) can
+     * load and destroy their fonts independently. Slot 0 = UI sans, slot 1 =
+     * mono (only when a mono TTF was actually found). */
+    ImFont* ui = loadOne(sansPaths, 8, 17.0f);
+    if (ui == nullptr)
+        ui = io.Fonts->AddFontDefault();
+    (void)loadOne(monoPaths, 8, 14.5f);
+    io.FontDefault = ui;
 }
 
-ImFont* uiFont()   { return (gUiFont != nullptr) ? gUiFont : ImGui::GetFont(); }
-ImFont* monoFont() { return (gMonoFont != nullptr) ? gMonoFont : ImGui::GetFont(); }
+ImFont* uiFont()
+{
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.FontDefault != nullptr)
+        return io.FontDefault;
+    if (!io.Fonts->Fonts.empty())
+        return io.Fonts->Fonts[0];
+    return ImGui::GetFont();
+}
+
+ImFont* monoFont()
+{
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.Fonts->Fonts.Size >= 2 && io.Fonts->Fonts[1] != nullptr)
+        return io.Fonts->Fonts[1];
+    return uiFont();
+}
 
 void text(ImDrawList* dl, ImVec2 pos, ImU32 col, const char* txt,
           float size, ImFont* font)
@@ -410,7 +417,7 @@ bool knob(const char* id, ImVec2 center, float radius, float* value,
     if (beganGesture != nullptr)
         *beganGesture = ImGui::IsItemActivated();
     if (endedGesture != nullptr)
-        *endedGesture = ImGui::IsItemDeactivatedAfterEdit();
+        *endedGesture = ImGui::IsItemDeactivated();
     ImGui::PopID();
 
     float v = clampf(*value, min, max);
@@ -495,7 +502,6 @@ bool knob(const char* id, ImVec2 center, float radius, float* value,
     if (label != nullptr && label[0] != '\0')
     {
         const float fs = 10.0f;
-        const float fss = fs * kTextScale;
         const float tw = textWidth(label, fs, uiFont());
         text(dl, ImVec2(center.x - tw * 0.5f, center.y + radius + 4.0f),
              enabled ? t.textSecond : ac(t.textSecond, 0.4f), label, fs, uiFont());

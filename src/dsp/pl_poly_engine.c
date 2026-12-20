@@ -639,6 +639,7 @@ static float note_factor_float_ex(const PL_PolyEngine* eng, double midi,
 static float poly_apply_extra_and_clamp(const PL_PolyEngine* eng, double f,
                                         float extraSemis)
 {
+    (void)eng;
     if (isfinite(extraSemis) && extraSemis != 0.0f)
         f *= exp2((double)extraSemis / 12.0);
     if (!isfinite(f) || f <= 0.0)

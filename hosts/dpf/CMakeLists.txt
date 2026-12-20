@@ -34,6 +34,12 @@ PUBLIC
 target_compile_definitions(pl_imgui PRIVATE IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
 target_link_libraries(pl_imgui PUBLIC OpenGL::GL)
 
+# B6: -Wall -Wextra nur fuer eigene Quellen, nicht fuer third_party/imgui.
+set_source_files_properties(
+    "${CMAKE_CURRENT_SOURCE_DIR}/DpfImguiBackend.cpp"
+    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+)
+
 # DPF plugin: one target per requested format. UI_TYPE opengl3 gives us a real
 # GL 3.2 core context for Dear ImGui.
 # MONOLITHIC: LV2 DSP+UI as one module so the UI can use DPF's in-process
@@ -66,6 +72,25 @@ PUBLIC
     "${PL_BUILDINFO_DIR}"
 )
 
+# B6: -Wall -Wextra fuer alle eigenen DPF-Adapter-Quellen (nicht third_party).
+set_source_files_properties(
+    "${CMAKE_CURRENT_SOURCE_DIR}/PitchLabDpfPlugin.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/PitchLabDpfUI.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/PitchLabDpfUIControls.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/PitchLabDpfUIChrome.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/PitchLabDpfUIDeckCore.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/PitchLabDpfUIDeckHarmony.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/PitchLabDpfUIDeckHumanize.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/PitchLabDpfUIDeckDetection.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/PitchLabDpfUIDeckFreeze.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/PitchLabDpfUIPresets.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/PitchLabDpfUIHelp.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/DpfPresets.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/DpfUiStyle.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/DpfVizStage.cpp"
+    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+)
+
 # The full host-neutral core (pl_instance + pl_dsp + pl_analysis + pl_midi +
 # pl_params + pl_engine + pl_fft). Propagates include dirs to DSP and UI.
 target_link_libraries(PitchLab PUBLIC pl_core)
@@ -83,6 +108,10 @@ if(UNIX AND NOT APPLE)
     )
     set_target_properties(pl_dpf_glx_wrap PROPERTIES
         POSITION_INDEPENDENT_CODE ON
+    )
+    set_source_files_properties(
+        "${CMAKE_CURRENT_SOURCE_DIR}/DpfGlxKeepCurrent.c"
+        PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
     )
     target_link_libraries(pl_dpf_glx_wrap PRIVATE OpenGL::GL)
     target_sources(PitchLab-ui INTERFACE $<TARGET_OBJECTS:pl_dpf_glx_wrap>)

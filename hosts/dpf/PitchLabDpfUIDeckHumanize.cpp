@@ -74,17 +74,20 @@ void PitchLabDpfUI::drawDeckHumanize(ImVec2 pos, ImVec2 size)
                 if (segButton(dl, "##p", bp, ImVec2(bw, 22.0f),
                               kPresetNames[i], false, t.amber))
                 {
-                    setParamValue(PL_PARAM_HUMANIZE_AMOUNT, kPresets[i][0]);
-                    setParamValue(PL_PARAM_HUMANIZE_TIMING_MS, kPresets[i][1]);
-                    setParamValue(PL_PARAM_HUMANIZE_DETUNE_CENTS, kPresets[i][2]);
-                    setParamValue(PL_PARAM_HUMANIZE_SCOOP, kPresets[i][3]);
-                    setParamValue(PL_PARAM_HUMANIZE_DYNAMICS, kPresets[i][4]);
-                    setParamValue(PL_PARAM_HUMANIZE_FORMANT_SPREAD,
-                                  kPresets[i][5]);
-                    setParamValue(PL_PARAM_HUMANIZE_RETRIGGER_MS,
-                                  kPresets[i][6]);
-                    setParamValue(PL_PARAM_VOICE_CHARACTER,
-                                  kPresets[i][7]);
+                    commitParamValue(PL_PARAM_HUMANIZE_AMOUNT, kPresets[i][0]);
+                    commitParamValue(PL_PARAM_HUMANIZE_TIMING_MS,
+                                     kPresets[i][1]);
+                    commitParamValue(PL_PARAM_HUMANIZE_DETUNE_CENTS,
+                                     kPresets[i][2]);
+                    commitParamValue(PL_PARAM_HUMANIZE_SCOOP, kPresets[i][3]);
+                    commitParamValue(PL_PARAM_HUMANIZE_DYNAMICS,
+                                     kPresets[i][4]);
+                    commitParamValue(PL_PARAM_HUMANIZE_FORMANT_SPREAD,
+                                     kPresets[i][5]);
+                    commitParamValue(PL_PARAM_HUMANIZE_RETRIGGER_MS,
+                                     kPresets[i][6]);
+                    commitParamValue(PL_PARAM_VOICE_CHARACTER,
+                                     kPresets[i][7]);
                 }
                 ImGui::PopID();
             }

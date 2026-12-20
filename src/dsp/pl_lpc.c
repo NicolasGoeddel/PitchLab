@@ -224,7 +224,6 @@ static PL_LpcCepsWork* lpc_ceps_create(double sampleRate)
 {
     PL_LpcCepsWork* w;
     const int n = PL_LPC_WIN_SAMPLES;
-    const int n2 = n / 2;
     double sr = (sampleRate > 0.0 && isfinite(sampleRate)) ? sampleRate : 48000.0;
 
     w = (PL_LpcCepsWork*)calloc(1, sizeof(*w));
@@ -953,8 +952,14 @@ static void lpc_from_reflection(const double* k, double* a, int order)
         memcpy(cur, next, sizeof(double) * (size_t)(order + 1));
     }
     memcpy(a, cur, sizeof(double) * (size_t)(order + 1));
+    /* Restliche Koeffizienten bis zur Maximalordnung deterministisch auf 0
+     * setzen: Aufrufer kopieren stets PL_LPC_ORDER + 1 Elemente und duerfen
+     * bei kleiner Ordnung keine uninitialisierten Stack-Werte weiterreichen. */
+    for (i = order + 1; i <= PL_LPC_ORDER; ++i)
+        a[i] = 0.0;
 }
 
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
 /* Paket S.2, Fix 1: exaktes Vorhersagefehler-Leistungsverhaeltnis
  * prod(1 - k[i]^2) fuer ein Allpol-Filter der Ordnung `order`. Der RMS-Gewinn
  * von 1/A(z) ist proportional zu 1/sqrt(prod(1-k^2)); damit ist
@@ -982,7 +987,6 @@ static double lpc_pred_err_prod(const double* k, int order, double gammaMix)
     return (prod > 1.0e-9) ? prod : 1.0e-9;
 }
 
-#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
 /* ---- WP-75: Ziel-k aus dem neuronalen Formant-Mapping ------------------- */
 /* Ersetzt die ersten PL_FNN_K_COUNT Reflexionskoeffizienten durch die
  * Netzvorhersage (im Modul auf |k| <= 0,999 geklemmt und zeitlich geglaettet);
@@ -1501,8 +1505,11 @@ void pl_lpc_shared_process(PL_LpcShared* s, const float* const* in,
         const double cPk = 1.0 - exp(-(double)nSamples / (0.015 * s->sampleRate));
         if (in != NULL && in[0] != NULL) {
             double acc = 0.0;
-            for (i = 0; i < nSamples; ++i)
-                acc += (double)in[0][i] * (double)in[0][i];
+            for (i = 0; i < nSamples; ++i) {
+                const double raw = (double)in[0][i];
+                const double v = isfinite(raw) ? raw : 0.0;
+                acc += v * v;
+            }
             blockRms = sqrt(acc / (double)nSamples);
             if (blockRms > 1.0e-5 && !(s->rmsIn > 1.0e-5))
                 s->rmsIn = blockRms;
@@ -1538,6 +1545,7 @@ void pl_lpc_shared_process(PL_LpcShared* s, const float* const* in,
                     double kNew[PL_LPC_ORDER + 1];
                     if (lpc_levinson(s->acf, aNew, s->order, kNew)) {
                         double aSm[PL_LPC_ORDER + 1];
+                        memset(aSm, 0, sizeof(aSm));
                         if (s->cepstrumEnabled && s->ceps != NULL) {
                             lpc_smooth_reflection_ceps(
                                 s->kCur, &s->kValid, kNew, s->order,
@@ -1578,7 +1586,9 @@ void pl_lpc_shared_process(PL_LpcShared* s, const float* const* in,
             const float* src = (in != NULL)
                 ? ((ch < nChannels && in[ch] != NULL) ? in[ch] : in[0])
                 : NULL;
-            const double raw = (src != NULL) ? (double)src[i] : 0.0;
+            double raw = (src != NULL) ? (double)src[i] : 0.0;
+            if (!isfinite(raw))
+                raw = 0.0;
             const double x = raw - s->preAlpha * s->preState[ch];
             s->preState[ch] = raw;
             s->win[ch][s->winPos] = (float)(isfinite(x) ? x : 0.0);
@@ -2342,8 +2352,11 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
             const double cPk = 1.0 - exp(-(double)nSamples / (0.015 * l->sampleRate));
             if (in != NULL && in[0] != NULL) {
                 double acc = 0.0;
-                for (k = 0; k < nSamples; ++k)
-                    acc += (double)in[0][k] * (double)in[0][k];
+                for (k = 0; k < nSamples; ++k) {
+                    const double raw = (double)in[0][k];
+                    const double v = isfinite(raw) ? raw : 0.0;
+                    acc += v * v;
+                }
                 blockRms = sqrt(acc / (double)nSamples);
                 if (blockRms > 1.0e-5 && !(l->rmsIn > 1.0e-5))
                     l->rmsIn = blockRms;
@@ -2376,6 +2389,7 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                         double kNew[PL_LPC_ORDER + 1];
                         if (lpc_levinson(l->acf, aNew, l->order, kNew)) {
                             double aSm[PL_LPC_ORDER + 1];
+                            memset(aSm, 0, sizeof(aSm));
 
                             if (l->cepstrumEnabled && l->ceps != NULL) {
                                 lpc_smooth_reflection_ceps(
@@ -2444,7 +2458,9 @@ void pl_lpc_analyze(PL_Lpc* l, const float* const* in, float* const* residual,
                 const float* src = (in != NULL)
                     ? ((ch < nChannels && in[ch] != NULL) ? in[ch] : in[0])
                     : NULL;
-                const double raw = (src != NULL) ? (double)src[i] : 0.0;
+                double raw = (src != NULL) ? (double)src[i] : 0.0;
+                if (!isfinite(raw))
+                    raw = 0.0;
                 const double x = raw - l->preAlpha * l->preState[ch];
                 double e = x;
                 int pos = l->invPos[ch];
@@ -2934,6 +2950,8 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
                 : NULL;
             double e = (src != NULL) ? (double)src[i] : 0.0;
             double yout = 0.0;
+            if (!isfinite(e))
+                e = 0.0;
 
             if (l->trackCur > 0.0) {
                 const double hp = l->tb0 * e + l->tb1 * l->trX1[ch]
@@ -2966,8 +2984,11 @@ void pl_lpc_synthesize(PL_Lpc* l, const float* const* residual,
 
                 y += pl_simd_dot_f64(aRev, &l->fwdState[ch][base], l->order);
 
-                if (!isfinite(y) || fabs(y) > 1.0e6)
+                if (!isfinite(y) || fabs(y) > 1.0e6) {
                     y = 0.0;
+                    memset(l->fwdState[ch], 0, sizeof(l->fwdState[ch]));
+                    l->deState[ch] = 0.0;
+                }
 
                 pos = (pos + 1) & PL_LPC_STATE_MASK;
                 l->fwdState[ch][pos] = y;

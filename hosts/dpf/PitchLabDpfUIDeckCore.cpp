@@ -135,12 +135,12 @@ void PitchLabDpfUI::drawDeckEngine(ImVec2 pos, ImVec2 size)
                             "Saved with plugin state · Not a host parameter "
                             "· Live Ctrl", t.cyan);
                 const char* items[3] = { "Off", "Phase-Lock", "Region" };
-                int cur = (plugin != nullptr) ? plugin->uiPhaseLock() : 1;
+                int cur = phaseLockMode_;
                 if (segmented("##phase", ImVec2(controlX, rowPos.y),
                               ImVec2(controlW, 26.0f), items, 3,
                               &cur, t.cyan))
                 {
-                    if (plugin != nullptr) plugin->uiSetPhaseLock(cur);
+                    setPhaseLockMode(cur);
                 }
                 ImGui::SetCursorScreenPos(ImVec2(rowPos.x,
                                                  rowPos.y + kRowPitch));
@@ -152,9 +152,9 @@ void PitchLabDpfUI::drawDeckEngine(ImVec2 pos, ImVec2 size)
                                      PL_PARAM_MULTIRES_SHORT_FFT, t.cyan, cw);
                 if (ImGui::Button("Auto##mr", ImVec2(70.0f, 26.0f)))
                 {
-                    setParamValue(PL_PARAM_FFT_SIZE, 2.0f);
-                    setParamValue(PL_PARAM_MULTIRES_SHORT_FFT, 0.0f);
-                    setParamValue(PL_PARAM_MULTIRES_SPLIT_HZ, 1400.0f);
+                    commitParamValue(PL_PARAM_FFT_SIZE, 2.0f);
+                    commitParamValue(PL_PARAM_MULTIRES_SHORT_FFT, 0.0f);
+                    commitParamValue(PL_PARAM_MULTIRES_SPLIT_HZ, 1400.0f);
                 }
                 drawLabeledSlider("Multi-Res Split", PL_PARAM_MULTIRES_SPLIT_HZ,
                                   t.cyan, cw, "%.0f Hz");

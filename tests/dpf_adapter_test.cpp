@@ -6,11 +6,14 @@
  * service hooks and disables the background service thread.
  */
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <complex>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "PitchLabDpfPlugin.hpp"
@@ -2106,11 +2109,311 @@ void testDpf14VoiceUnison()
     check(st.activeVoices >= 4, "MIDI Mono 4x startet >= 4 Stimmen (WP-100)");
 }
 
+// ---------------------------------------------------------------------------
+// DPF15 - Paket A: PDC, In-Place-Analyse, Stereo-Peak, NaN-Parameter
+// ---------------------------------------------------------------------------
+void testDpf15PackageA()
+{
+    std::printf("DPF15 - Paket A (PDC, In-Place, Stereo-Peak, NaN)\n");
+
+    /* A1: Start-PDC direkt nach prepare (ohne run) und nach Swaps. */
+    {
+        PitchLabDpfPlugin plugin;
+        plugin.testPrepare(48000.0, kBlock);
+        const uint32_t core0 =
+            static_cast<uint32_t>(plugin.testCoreLatency());
+        check(core0 > 0u && plugin.testHostLatency() == core0,
+              "A1 PDC: testHostLatency == testCoreLatency nach testPrepare");
+
+        plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 3.0f);  // MIDI_POLY
+        plugin.testSetParameter(PL_PARAM_ENGINE_MOTOR, 3.0f);  // WSOLA
+        for (int i = 0; i < 4; ++i)
+            plugin.testService();
+        settle(plugin, 4);
+        check(plugin.testHostLatency()
+                  == static_cast<uint32_t>(plugin.testCoreLatency()),
+              "A1 PDC: Host-Latenz nach Motor-Swap + testService/testRun");
+
+        plugin.testSetParameter(PL_PARAM_BEATBOX_BYPASS, 1.0f);
+        for (int i = 0; i < 4; ++i)
+            plugin.testService();
+        settle(plugin, 4);
+        check(plugin.testHostLatency()
+                  == static_cast<uint32_t>(plugin.testCoreLatency()),
+              "A1 PDC: Host-Latenz nach Beatbox-Swap + testService/testRun");
+    }
+
+    /* A3: In-Place-Puffer (inputs[0] == outputs[0]) duerfen den Input-Ring
+     * nicht mit dem Ausgang ueberschreiben. */
+    {
+        PitchLabDpfPlugin plugin;
+        plugin.testPrepare(48000.0, kBlock);
+        plugin.telemetry().setUiVisible(true);
+        plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 0.0f);
+        plugin.testSetParameter(PL_PARAM_PITCH_SEMITONES, 7.0f);
+        plugin.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+        for (int i = 0; i < 4; ++i)
+            plugin.testService();
+
+        const int blocks = 4;
+        std::vector<float> inHist(static_cast<size_t>(blocks * kBlock));
+        std::vector<float> outHist(static_cast<size_t>(blocks * kBlock));
+        std::vector<float> bufL(kBlock, 0.0f), bufR(kBlock, 0.0f);
+        const float* ip[2] = { bufL.data(), bufR.data() };
+        float* op[2] = { bufL.data(), bufR.data() };
+        uint32_t nOut = 0;
+        const double twoPi = 6.28318530717958647692;
+        const double inc = twoPi * 220.0 / 48000.0;
+        for (int b = 0; b < blocks; ++b)
+        {
+            for (int i = 0; i < kBlock; ++i)
+            {
+                bufL[static_cast<size_t>(i)] = 0.30f * static_cast<float>(
+                    std::sin(inc * static_cast<double>(b * kBlock + i)));
+                bufR[static_cast<size_t>(i)] = 0.0f;
+                inHist[static_cast<size_t>(b * kBlock + i)] =
+                    bufL[static_cast<size_t>(i)];
+            }
+            plugin.testRun(ip, op, kBlock, nullptr, 0, nullptr, 0, &nOut);
+            for (int i = 0; i < kBlock; ++i)
+                outHist[static_cast<size_t>(b * kBlock + i)] =
+                    bufL[static_cast<size_t>(i)];
+        }
+
+        std::vector<float> dstIn(kBlock, 0.0f), dstOut(kBlock, 0.0f);
+        const uint32_t got = plugin.telemetry().copyRecent(
+            dstIn.data(), dstOut.data(), kBlock, kBlock);
+        bool inOk = (got == static_cast<uint32_t>(kBlock));
+        bool outOk = inOk;
+        bool differs = false;
+        const size_t base = static_cast<size_t>(2 * kBlock);
+        for (size_t i = 0; i < dstIn.size(); ++i)
+        {
+            if (inOk && dstIn[i] != inHist[base + i])
+                inOk = false;
+            if (outOk && dstOut[i] != outHist[base + i])
+                outOk = false;
+            if (std::fabs(dstOut[i] - dstIn[i]) > 1.0e-6f)
+                differs = true;
+        }
+        check(inOk, "A3 In-Place: Input-Ring enthaelt Original-Eingang");
+        check(outOk && differs,
+              "A3 In-Place: Output-Ring enthaelt verarbeiteten Ausgang");
+    }
+
+    /* A3: Stereo-Out-Meter trennt L und R. Der Kern ist mono-intern; echte
+     * Kanal-Unterschiede entstehen ueber Voice-Panning (Spread) mit zwei
+     * Noten unterschiedlicher Velocity (Velocity-Depth). */
+    {
+        PitchLabDpfPlugin plugin;
+        plugin.testPrepare(48000.0, kBlock);
+        plugin.telemetry().setUiVisible(true);
+        plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 3.0f);  // MIDI_POLY
+        plugin.testSetParameter(PL_PARAM_MAX_VOICES, 4.0f);
+        plugin.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+        plugin.testSetParameter(PL_PARAM_SPREAD, 100.0f);
+        plugin.testSetParameter(PL_PARAM_VELOCITY_DEPTH, 100.0f);
+        plugin.testSetParameter(PL_PARAM_GLIDE_MS, 0.0f);
+        for (int i = 0; i < 8; ++i)
+            plugin.testService();
+
+        std::vector<float> inL(kBlock), inR(kBlock, 0.0f);
+        std::vector<float> outL(kBlock), outR(kBlock);
+        const float* ip[2] = { inL.data(), inR.data() };
+        float* op[2] = { outL.data(), outR.data() };
+        uint32_t nOut = 0;
+        const double twoPi = 6.28318530717958647692;
+        const double inc = twoPi * 220.0 / 48000.0;
+        double phase = 0.0;
+
+        MidiEvent on[2] {};
+        on[0].frame = 0; on[0].size = 3; on[0].dataExt = nullptr;
+        on[0].data[0] = 0x90; on[0].data[1] = 48; on[0].data[2] = 127;
+        on[1].frame = 0; on[1].size = 3; on[1].dataExt = nullptr;
+        on[1].data[0] = 0x90; on[1].data[1] = 72; on[1].data[2] = 30;
+
+        for (int b = 0; b < 80; ++b)
+        {
+            for (int i = 0; i < kBlock; ++i)
+                inL[static_cast<size_t>(i)] = 0.30f * static_cast<float>(
+                    std::sin(phase + inc * static_cast<double>(i)));
+            phase = std::fmod(phase + inc * static_cast<double>(kBlock),
+                              twoPi);
+            plugin.testRun(ip, op, kBlock, (b == 0) ? on : nullptr,
+                           (b == 0) ? 2u : 0u, nullptr, 0, &nOut);
+        }
+        const float peakL = plugin.telemetry().getPeakOutL();
+        const float peakR = plugin.telemetry().getPeakOutR();
+        check(peakL > 0.01f && peakR > 0.001f && peakL > 2.0f * peakR,
+              "A3 Stereo-Peak: getPeakOutL/R spiegeln L und R getrennt");
+    }
+
+    /* A5: NaN-Parameter fallen auf den Deskriptor-Default, Audio bleibt
+     * endlich. */
+    {
+        PitchLabDpfPlugin plugin;
+        const PL_ParamDesc* const dSemi =
+            pl_params_at(PL_PARAM_PITCH_SEMITONES);
+        const PL_ParamDesc* const dWet = pl_params_at(PL_PARAM_DRY_WET);
+        const float bad = std::nanf("");
+        plugin.testSetParameter(PL_PARAM_PITCH_SEMITONES, bad);
+        plugin.testSetParameter(PL_PARAM_DRY_WET, bad);
+        check(dSemi != nullptr && dWet != nullptr
+                  && std::isfinite(
+                      plugin.testGetParameter(PL_PARAM_PITCH_SEMITONES))
+                  && near(plugin.testGetParameter(PL_PARAM_PITCH_SEMITONES),
+                          static_cast<float>(dSemi->def))
+                  && std::isfinite(plugin.testGetParameter(PL_PARAM_DRY_WET))
+                  && near(plugin.testGetParameter(PL_PARAM_DRY_WET),
+                          static_cast<float>(dWet->def)),
+              "A5 NaN-Parameter: zurueck auf Deskriptor-Default");
+
+        plugin.testPrepare(48000.0, kBlock);
+        for (int i = 0; i < 4; ++i)
+            plugin.testService();
+
+        std::vector<float> inL(kBlock), inR(kBlock, 0.0f);
+        std::vector<float> outL(kBlock), outR(kBlock, 0.0f);
+        const float* ip[2] = { inL.data(), inR.data() };
+        float* op[2] = { outL.data(), outR.data() };
+        uint32_t nOut = 0;
+        const double twoPi = 6.28318530717958647692;
+        const double inc = twoPi * 220.0 / 48000.0;
+        double phase = 0.0;
+        bool finite = true;
+        for (int b = 0; b < 60; ++b)
+        {
+            for (int i = 0; i < kBlock; ++i)
+                inL[static_cast<size_t>(i)] = 0.30f * static_cast<float>(
+                    std::sin(phase + inc * static_cast<double>(i)));
+            phase = std::fmod(phase + inc * static_cast<double>(kBlock),
+                              twoPi);
+            plugin.testRun(ip, op, kBlock, nullptr, 0, nullptr, 0, &nOut);
+            for (int i = 0; i < kBlock; ++i)
+                if (!std::isfinite(outL[static_cast<size_t>(i)]))
+                    finite = false;
+        }
+        check(finite, "A5 NaN-Parameter: Ausgang bleibt endlich");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DPF16 - Multi-Thread-Stresstest (B7): Audio + Service + UI gleichzeitig
+// ---------------------------------------------------------------------------
+
+void testDpf16ThreadStress()
+{
+    std::printf("DPF16 - Multi-Thread-Stress (Audio/Service/UI)\n");
+
+    const bool stress = (std::getenv("PL_RACE_STRESS") != nullptr
+                         && std::getenv("PL_RACE_STRESS")[0] == '1');
+    const int audioIters   = stress ? 600 : 120;
+    const int serviceIters = stress ? 600 : 120;
+    const int uiIters      = stress ? 900 : 180;
+
+    PitchLabDpfPlugin plugin;
+    plugin.testPrepare(48000.0, kBlock);
+    plugin.telemetry().setUiVisible(true);
+    plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 3.0f);  // MIDI_POLY
+    plugin.testSetParameter(PL_PARAM_MAX_VOICES, 4.0f);
+    plugin.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+    for (int i = 0; i < 8; ++i)
+        plugin.testService();
+
+    std::atomic<bool> go{false};
+    std::atomic<bool> failed{false};
+
+    std::thread audio([&] {
+        std::vector<float> inL(kBlock, 0.0f), inR(kBlock, 0.0f);
+        std::vector<float> outL(kBlock, 0.0f), outR(kBlock, 0.0f);
+        const float* ip[2] = { inL.data(), inR.data() };
+        float* op[2] = { outL.data(), outR.data() };
+        const double twoPi = 6.28318530717958647692;
+        const double inc = twoPi * 220.0 / 48000.0;
+        double phase = 0.0;
+        uint32_t nOut = 0;
+        MidiEvent on {};
+        on.frame = 0; on.size = 3; on.dataExt = nullptr;
+        on.data[0] = 0x90; on.data[1] = 60; on.data[2] = 100;
+        while (!go.load(std::memory_order_acquire)) {}
+        for (int b = 0; b < audioIters; ++b)
+        {
+            for (int i = 0; i < kBlock; ++i)
+                inL[static_cast<size_t>(i)] = 0.30f * static_cast<float>(
+                    std::sin(phase + inc * static_cast<double>(i)));
+            phase = std::fmod(phase + inc * static_cast<double>(kBlock),
+                              twoPi);
+            plugin.testRun(ip, op, kBlock, (b % 16 == 0) ? &on : nullptr,
+                           (b % 16 == 0) ? 1u : 0u, nullptr, 0, &nOut);
+            for (int i = 0; i < kBlock; ++i)
+                if (!std::isfinite(outL[static_cast<size_t>(i)])
+                    || !std::isfinite(outR[static_cast<size_t>(i)]))
+                    failed.store(true, std::memory_order_relaxed);
+            if ((b % 48) == 0)
+                plugin.testService();
+        }
+    });
+
+    std::thread service([&] {
+        while (!go.load(std::memory_order_acquire)) {}
+        for (int i = 0; i < serviceIters; ++i)
+        {
+            if ((i % 3) == 0)
+            {
+                plugin.testSetParameter(PL_PARAM_ENGINE_MOTOR,
+                                        static_cast<float>(i % 5));
+                plugin.testSetParameter(PL_PARAM_FFT_SIZE,
+                                        static_cast<float>((i / 3) % 4));
+                plugin.testSetParameter(PL_PARAM_FORMANT_LOOKAHEAD,
+                                        static_cast<float>((i / 3) & 1));
+                plugin.testSetParameter(PL_PARAM_BEATBOX_BYPASS,
+                                        static_cast<float>((i / 3) & 1));
+            }
+            if ((i % 5) == 0)
+                plugin.testSetParameter(PL_PARAM_PITCH_SOURCE,
+                                        static_cast<float>(i % 7));
+            if ((i % 7) == 0)
+                plugin.testSetParameter(PL_PARAM_DRY_WET,
+                                        static_cast<float>((i * 13) % 101));
+            plugin.testService();
+        }
+    });
+
+    std::thread ui([&] {
+        std::vector<float> dstIn(kBlock, 0.0f), dstOut(kBlock, 0.0f);
+        float srcK[64], nnK[64];
+        while (!go.load(std::memory_order_acquire)) {}
+        for (int i = 0; i < uiIters; ++i)
+        {
+            PL_UiState st {};
+            plugin.telemetry().getUi(st);
+            (void)plugin.telemetry().copyRecent(dstIn.data(), dstOut.data(),
+                                                kBlock, kBlock);
+            float fac = 1.0f;
+            std::memset(nnK, 0, sizeof(nnK));
+            (void)plugin.telemetry().getFormantDiag(srcK, nnK, 64, &fac);
+            if (!std::isfinite(fac)
+                || !(plugin.uiSampleRate() > 0.0))
+                failed.store(true, std::memory_order_relaxed);
+            (void)plugin.uiReportedLatency();
+            (void)plugin.telemetry().writePosition();
+        }
+    });
+
+    go.store(true, std::memory_order_release);
+    audio.join();
+    service.join();
+    ui.join();
+
+    check(!failed.load(std::memory_order_relaxed),
+          "A/S/UI-Stress: keine NaN/Inf, alle Leser konsistent");
+}
+
 } // namespace
 
 int main()
 {
-    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF14)\n\n");
+    std::printf("PitchLab DPF-Adapter-Tests (DPF1..DPF15)\n\n");
 
     setDefaultsForConstruction();
 
@@ -2129,6 +2432,8 @@ int main()
     testDpf12MetadataAndUiState();
     testDpf13VoiceHumanizing();
     testDpf14VoiceUnison();
+    testDpf15PackageA();
+    testDpf16ThreadStress();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

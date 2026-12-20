@@ -78,8 +78,7 @@ bool PitchLabDpfUI::isPresetDirty() const
     if (preset == nullptr)
         return false;
 
-    const int phaseLock = (plugin != nullptr) ? plugin->uiPhaseLock() : 1;
-    if (phaseLock != preset->phaseLockMode)
+    if (phaseLockMode_ != preset->phaseLockMode)
         return true;
 
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -115,14 +114,11 @@ void PitchLabDpfUI::activatePreset(int index)
     {
         if (std::fabs(values[i] - preset.params[i]) > 1.0e-6f)
         {
-            beginParamEdit(i);
-            setParamValue(i, preset.params[i]);
-            endParamEdit(i);
+            commitParamValue(i, preset.params[i]);
         }
     }
 
-    if (plugin != nullptr)
-        plugin->uiSetPhaseLock(preset.phaseLockMode);
+    setPhaseLockMode(preset.phaseLockMode);
 
     activePresetName_ = preset.name;
     presetModalSelected_ = index;
@@ -138,8 +134,7 @@ void PitchLabDpfUI::saveActivePreset()
         return;
 
     const std::string name = preset->name;
-    const int phaseLock = (plugin != nullptr) ? plugin->uiPhaseLock()
-                                              : preset->phaseLockMode;
+    const int phaseLock = phaseLockMode_;
     const uint32_t latency = (plugin != nullptr) ? plugin->uiReportedLatency() : 0u;
     double sampleRate = (plugin != nullptr) ? plugin->uiSampleRate() : 48000.0;
     if (!(sampleRate > 0.0))
@@ -520,8 +515,7 @@ void PitchLabDpfUI::drawPresetsModal()
                                    / sampleRate;
                     meta.sampleRate = sampleRate;
 
-                    const int phaseLock = (plugin != nullptr)
-                        ? plugin->uiPhaseLock() : 1;
+                    const int phaseLock = phaseLockMode_;
                     if (presetMgr_.saveAs(trimmed, values, phaseLock, meta))
                     {
                         activePresetName_ = trimmed;

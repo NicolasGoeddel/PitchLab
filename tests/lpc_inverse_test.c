@@ -104,6 +104,85 @@ static void run(int guard)
     pl_lpc_destroy(&l);
 }
 
+/* WP/Paket A: Laufzeit-Ordnung 16 -> 64, NaN-Spike und Erholung auf
+ * endliches Audio (ASan/UBSan + Wert-Finitheit). */
+static void test_nan_and_order(void)
+{
+    PL_Lpc* l = pl_lpc_create(1, LI_SR, LI_BLK);
+    float in[LI_BLK], out[LI_BLK], resid[LI_BLK];
+    const float* pin[1];
+    float* pres[1];
+    float* pout[1];
+    int pos, i;
+    int allFinite = 1;
+    double rmsRec = 0.0;
+    char detail[200];
+
+    if (l == NULL) {
+        report("I5", 0, "pl_lpc_create NULL");
+        return;
+    }
+    pl_lpc_set_delay(l, 0);
+    pl_lpc_set_formant_shift(l, 1.0);
+    pl_lpc_set_tracking_f0(l, 0.0);
+    pl_lpc_set_order(l, 16);
+
+    pin[0] = in;
+    pres[0] = resid;
+    pout[0] = out;
+
+    /* Warm-up mit Ordnung 16. */
+    for (pos = 0; pos < LI_SR; pos += LI_BLK) {
+        for (i = 0; i < LI_BLK; ++i) {
+            const double t = (double)(pos + i) / (double)LI_SR;
+            in[i] = (float)(0.22 * sin(2.0 * LI_PI * 240.0 * t));
+        }
+        pl_lpc_analyze(l, pin, pres, 1, LI_BLK);
+        pl_lpc_synthesize(l, (const float* const*)pres, pout, 1, LI_BLK);
+        for (i = 0; i < LI_BLK; ++i)
+            if (!isfinite(out[i]) || !isfinite(resid[i]))
+                allFinite = 0;
+    }
+
+    /* Ein Block voller NaN/Inf darf die Kette nicht dauerhaft vergiften. */
+    for (i = 0; i < LI_BLK; ++i)
+        in[i] = (i & 1) ? (float)NAN : (float)INFINITY;
+    pl_lpc_analyze(l, pin, pres, 1, LI_BLK);
+    pl_lpc_synthesize(l, (const float* const*)pres, pout, 1, LI_BLK);
+    for (i = 0; i < LI_BLK; ++i)
+        if (!isfinite(out[i]) || !isfinite(resid[i]))
+            allFinite = 0;
+
+    /* Ordnung erhoehen (16 -> 64) und mit normalem Signal erholen. */
+    pl_lpc_set_order(l, 64);
+    for (pos = 0; pos < 2 * LI_SR; pos += LI_BLK) {
+        for (i = 0; i < LI_BLK; ++i) {
+            const double t = (double)(pos + i) / (double)LI_SR;
+            in[i] = (float)(0.22 * sin(2.0 * LI_PI * 240.0 * t)
+                          + 0.10 * sin(2.0 * LI_PI * 720.0 * t));
+        }
+        pl_lpc_analyze(l, pin, pres, 1, LI_BLK);
+        pl_lpc_synthesize(l, (const float* const*)pres, pout, 1, LI_BLK);
+        for (i = 0; i < LI_BLK; ++i)
+            if (!isfinite(out[i]) || !isfinite(resid[i]))
+                allFinite = 0;
+        if (pos >= 2 * LI_SR - 8 * LI_BLK)
+            for (i = 0; i < LI_BLK; ++i)
+                rmsRec += (double)out[i] * (double)out[i];
+    }
+    rmsRec = sqrt(rmsRec / (8.0 * (double)LI_BLK));
+
+    {
+        double coefs[PL_LPC_ORDER];
+        const int n64 = pl_lpc_debug_coefs(l, coefs, PL_LPC_ORDER);
+        snprintf(detail, sizeof(detail),
+                 "finit=%d, order64_coefs=%d, RMS nach NaN-Erholung=%.6f",
+                 allFinite, n64, rmsRec);
+        report("I5", allFinite && n64 == 64 && rmsRec > 1e-5, detail);
+    }
+    pl_lpc_destroy(&l);
+}
+
 int main(void)
 {
     double nutz = 0.0, muell = 0.0, hz, ratio;
@@ -186,6 +265,8 @@ int main(void)
                  "debug_coefs: order 64 -> %d, order 16 -> %d", n64, n16);
         report("I4", n64 == 64 && n16 == 16, detail);
     }
+
+    test_nan_and_order();
 
     if (g_fail == 0) {
         printf("  WP-67 inverse LPC-Kette: alle Kriterien erfuellt\n");

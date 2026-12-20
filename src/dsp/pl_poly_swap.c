@@ -20,6 +20,12 @@
 #include "pl_multires.h"          /* Paket F.1c: Short-FFT / Split-Hz Defaults */
 #include "sparta_pitch_shift.h"   /* WP-45: Phase-Lock-Default */
 
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+#include "pl_formant_nn.h"        /* langlebige NN-Diagnose im Swap */
+#else
+#include "pl_formant_weights.h"   /* nur PL_FNN_MODEL_COUNT */
+#endif
+
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -39,12 +45,48 @@
 /* Crossfade-Laenge: 15 ms (Vorgabe ~10-20 ms). */
 #define PL_SWAP_FADE_MS      ( 15.0f )
 
-/* Historie-Puffer: muss den groessten Priming-Bedarf (FRAME + max. FFT) plus
- * einen kompletten Verarbeitungsblock fassen, damit ein ueber mehrere
- * Callbacks verteiltes Priming ohne Verlust des aeltesten benoetigten Samples
- * moeglich ist. Bei verteiltem Priming laeuft die Historie waehrend des
- * Primings weiter; daher zusaetzlich maxBlock Reserve. */
-#define PL_SWAP_HIST_LEN     ( PL_POLY_FRAME_SIZE + 16384 + PL_POLY_FRAME_SIZE )
+/* Historie-Puffer wird in prepare() dynamisch nach sampleRate + Maximallatenz
+ * bemessen (historisch fix 16640; bei 96 kHz mit 16384-FFT zu klein). */
+
+/* Ausgemusterte Engines: lock-freier SPSC-Ring statt Einzel-Slot, damit
+ * schnelle Swaps keine Engine mehr ueberschreiben/leaken. */
+#define PL_SWAP_RETIRED_CAP  ( 8 )
+
+/* Anzahl der k-Vektoren der NN-Diagnose (volle 64er-Analyse). */
+#define PL_PS_NN_K_COUNT     ( 64 )
+
+/* Seqlock-Snapshot aller UI-/Diagnose-Telemetrie. Alle Nutzfelder sind atomar
+ * (relaxed unter seq acquire/release + Fence) -> TSan-clean. */
+typedef struct {
+    _Atomic uint32_t seq;
+    _Atomic int activeVoices;
+    _Atomic int voiceNote[PL_MAX_VOICES];
+    _Atomic int voiceState[PL_MAX_VOICES];
+    _Atomic float voiceFactor[PL_MAX_VOICES];
+    _Atomic float voiceSmoothedFactor[PL_MAX_VOICES];
+    _Atomic float voiceBurstGain[PL_MAX_VOICES];
+    _Atomic float lastWetRms;
+    _Atomic float bbHarmRms;
+    _Atomic float bbPercRms;
+    _Atomic float agcGain;
+    _Atomic float tbEnvPeak;
+    _Atomic float humCents[PL_HUMANIZE_MAX_VOICES];
+    _Atomic float humDelayMs[PL_HUMANIZE_MAX_VOICES];
+    _Atomic float humFormantPct[PL_HUMANIZE_MAX_VOICES];
+    _Atomic float humGain[PL_HUMANIZE_MAX_VOICES];
+    _Atomic unsigned long long voicesProcessed;
+    _Atomic unsigned long long voicesSkippedIdle;
+    _Atomic unsigned long long voicePrimeBlocks;
+    _Atomic unsigned long long voiceFrames;
+    _Atomic float srcK[PL_LPC_ORDER];
+    _Atomic int nSrcK;
+    _Atomic float formantFactor;
+    _Atomic long long lpcTime;
+    _Atomic int lpcActive;
+    _Atomic int formantModel;
+    _Atomic int diagNnVoiced;
+    _Atomic double sampleRate;
+} PL_PolySwapDiag;
 
 struct PL_PolySwap {
     double sampleRate;
@@ -52,6 +94,14 @@ struct PL_PolySwap {
     int    maxBlock;
     int    prepared;
     _Atomic int enabled;
+    /* Laufzeit-Parameter-Generation: Setter schreiben nur Spiegel + Gen;
+     * der Audio-Thread wendet geaenderte Spiegel einmal an (Leerlauf ~0). */
+    _Atomic uint32_t paramGen;
+    uint32_t activeSeenGen;
+    uint32_t fadingSeenGen;
+    uint32_t primingSeenGen;
+    /* Latenz der AKTIVEN Engine (ohne Fremd-Thread-Zugriff auf active). */
+    _Atomic int cachedLatency;
 
     /* Konfigurations-Spiegel (Quelle fuer den Aufbau neuer Engines). */
     int    fftSize;         /* zuletzt akzeptierte/gebaute FFT (Message-Thread) */
@@ -133,25 +183,26 @@ struct PL_PolySwap {
     int    fadeLen;
     int    fadeSamples;
 
-    /* Budgetiertes Priming (Audio-Thread): die aus dem pending-Slot entnommene
-     * neue Engine wird ueber mehrere Callbacks hinweg mit der juengsten
-     * Eingangs-Historie vorgefuellt (hoechstens maxBlock Samples je Callback).
-     * Die alte Engine bleibt dabei allein hoerbar; der Fade startet erst bei
-     * primeRemaining == 0. */
+    /* Budgetiertes Catch-Up-Priming (Audio-Thread, 2x Block Budget): die neue
+     * Engine holt bis exakt zum Stand VOR dem aktuellen Block auf (Rueckstand
+     * 0 Samples), erst dann Aktivierung + Crossfade. */
     PL_PolyEngine* priming;
     int    primeNeed;       /* Gesamtbedarf des laufenden Primings */
-    int    primeRemaining;  /* noch zu primerende Samples */
+    _Atomic int primeRemaining;  /* noch zu primerende Samples */
     int    primeFed;        /* bereits geprimte Samples */
-    long long primeBaseAbs; /* absolute Historie-Index des ersten Samples */
+    long long primeCursorAbs; /* naechster zu primerender absoluter Index */
     int    primingFft;      /* FFT der Engine im Priming (fuer Aktivierung) */
     int    primingOsamp;    /* Oversampling der Engine im Priming */
     int    primingMotor;    /* WP-48b: Motor der Engine im Priming */
     long long histAbs;      /* Anzahl je in die Historie geschriebener Samples */
-    int    lastPrimeChunk;  /* diagnostisch: Samples im letzten process()-Call */
+    _Atomic int lastPrimeChunk;  /* Samples im letzten process()-Call */
 
-    /* Message -> Audio: neue Instanz.  Audio -> Message: ausgemusterte Instanz. */
+    /* Message -> Audio: neue Instanz.  Audio -> Message: ausgemusterte Instanz
+     * in einem lock-freien SPSC-Ring (Audio schreibt head, Service tail). */
     _Atomic(PL_PolyEngine*) pending;
-    _Atomic(PL_PolyEngine*) retired;
+    _Atomic(PL_PolyEngine*) retiredRing[PL_SWAP_RETIRED_CAP];
+    _Atomic uint32_t retiredHead;
+    _Atomic uint32_t retiredTail;
     _Atomic int fadingFlag;
 
     /* Gemeldete/aktivierte Konfiguration: wird AUSSCHLIESSLICH bei der
@@ -217,6 +268,21 @@ struct PL_PolySwap {
     float* hist[PL_MAX_CHANNELS];
     int    histPos;
     int    histCount;
+    int    histLen;
+
+    /* Seqlock-Diagnose (Audio schreibt, UI/Diagnose liest ohne active-Zugriff). */
+    PL_PolySwapDiag diag;
+
+    /* Formant-NN-Diagnose: lebt im langlebigen PL_PolySwap, unabhaengig von
+     * Engine-Swaps/prepare(); nur UI-/Diagnose-Threads beruehren sie. */
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    PL_FormantNN diagNn;
+    int          diagNnInit;
+    int          diagNnModel;
+    long long    diagNnTime;
+    float        diagNnBlend;
+#endif
+    _Atomic int    diagBusy;
 };
 
 /* ------------------------------------------------------------------------- */
@@ -237,7 +303,51 @@ static int clamp_osamp(int os)
     return os;
 }
 
-/* Alle gespiegelten Parameter auf eine Engine anwenden. */
+static void poly_swap_diag_publish(PL_PolySwap* s);
+static void poly_swap_diag_get_humanize(const PL_PolySwap* s,
+                                        float* outCents8,
+                                        float* outDelayMs8,
+                                        float* outFormantPct,
+                                        float* outGain);
+
+/* Atomare Spiegel-Setter mit Change-Erkennung: nur bei echter Aenderung wird
+ * paramGen erhoeht (Steady-State bleibt 1 atomarer Load). */
+static int param_store_i(PL_PolySwap* s, _Atomic int* p, int v)
+{
+    (void)s;
+    if (atomic_load_explicit(p, memory_order_relaxed) == v)
+        return 0;
+    atomic_store_explicit(p, v, memory_order_relaxed);
+    return 1;
+}
+
+static int param_store_f(PL_PolySwap* s, _Atomic float* p, float v)
+{
+    (void)s;
+    if (atomic_load_explicit(p, memory_order_relaxed) == v)
+        return 0;
+    atomic_store_explicit(p, v, memory_order_relaxed);
+    return 1;
+}
+
+static int param_store_d(PL_PolySwap* s, _Atomic double* p, double v)
+{
+    (void)s;
+    if (atomic_load_explicit(p, memory_order_relaxed) == v)
+        return 0;
+    atomic_store_explicit(p, v, memory_order_relaxed);
+    return 1;
+}
+
+static void param_commit(PL_PolySwap* s, int changed)
+{
+    if (changed)
+        atomic_fetch_add_explicit(&s->paramGen, 1u, memory_order_release);
+}
+
+/* Alle gespiegelten Parameter auf eine Engine anwenden. Detected-f0 wird
+ * bewusst NICHT hier angewandt (eigener Trigger in set_detected_f0_ex bzw.
+ * beim Build), damit Parameterwechsel die Detektor-Zaehler nicht beruehren. */
 static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
 {
     if (e == NULL)
@@ -325,10 +435,23 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     /* WP-100: Unison-Betriebsart an jede neu gebaute Engine vererben. */
     pl_poly_engine_set_unison_mode(e, PL_POLY_LOAD_RLX(&s->unisonMode),
                                    PL_POLY_LOAD_RLX(&s->unisonMonoMode));
-    pl_poly_engine_set_detected_f0(e, PL_POLY_LOAD_RLX(&s->detF0),
-                                   PL_POLY_LOAD_RLX(&s->detVoiced));
     pl_poly_engine_set_multires_split_hz(e,
         PL_POLY_LOAD_RLX(&s->multiResSplitHz));
+}
+
+/* Parameter-Sync im Audio-Thread: wendet die Spiegel nur an, wenn sich seit
+ * dem letzten Sync die Generation geaendert hat (oder force gesetzt ist). */
+static void swap_sync_params(PL_PolySwap* s, PL_PolyEngine* e,
+                             uint32_t* seenGen, int force)
+{
+    uint32_t gen;
+    if (s == NULL || e == NULL)
+        return;
+    gen = atomic_load_explicit(&s->paramGen, memory_order_acquire);
+    if (!force && gen == *seenGen)
+        return;
+    apply_params(s, e);
+    *seenGen = gen;
 }
 
 /* Neue Engine vollstaendig bauen (Message-Thread, Allokation erlaubt).
@@ -380,6 +503,8 @@ static PL_PolyEngine* build_engine(PL_PolySwap* s, int fft, int osamp,
         atomic_load_explicit(&s->syncActiveForMode, memory_order_relaxed));
     pl_poly_engine_prepare(e, s->sampleRate, s->nChannels, s->maxBlock);
     apply_params(s, e);          /* vor dem Noten-Trigger (Faktoren korrekt) */
+    pl_poly_engine_set_detected_f0(e, PL_POLY_LOAD_RLX(&s->detF0),
+                                   PL_POLY_LOAD_RLX(&s->detVoiced));
 
     {
         int mode = PL_POLY_LOAD_RLX(&s->unisonMode);
@@ -423,11 +548,12 @@ static PL_PolyEngine* build_engine(PL_PolySwap* s, int fft, int osamp,
 static float hist_get(const PL_PolySwap* s, int ch, int back)
 {
     int idx;
-    if (back < 0 || back >= s->histCount || s->hist[ch] == NULL)
+    if (s->histLen <= 0 || back < 0 || back >= s->histCount
+        || s->hist[ch] == NULL)
         return 0.0f;
     idx = s->histPos - 1 - back;
     while (idx < 0)
-        idx += PL_SWAP_HIST_LEN;
+        idx += s->histLen;
     return s->hist[ch][idx];
 }
 
@@ -435,7 +561,8 @@ static float hist_get(const PL_PolySwap* s, int ch, int back)
 static void hist_push(PL_PolySwap* s, const float* const* in, int nCh, int n)
 {
     int i, ch;
-    if (!PL_POLY_LOAD_RLX(&s->enabled) || s->hist[0] == NULL)
+    if (!PL_POLY_LOAD_RLX(&s->enabled) || s->hist[0] == NULL
+        || s->histLen <= 0)
         return;
     for (i = 0; i < n; i++) {
         for (ch = 0; ch < PL_MAX_CHANNELS; ch++) {
@@ -444,9 +571,9 @@ static void hist_push(PL_PolySwap* s, const float* const* in, int nCh, int n)
             s->hist[ch][s->histPos] = (src != NULL) ? src[i] : 0.0f;
         }
         s->histPos++;
-        if (s->histPos >= PL_SWAP_HIST_LEN)
+        if (s->histPos >= s->histLen)
             s->histPos = 0;
-        if (s->histCount < PL_SWAP_HIST_LEN)
+        if (s->histCount < s->histLen)
             s->histCount++;
         s->histAbs++;
     }
@@ -477,9 +604,9 @@ static int prime_need_for_fft(int fft)
     return PL_POLY_FRAME_SIZE + fft;
 }
 
-/* Startet das budgetierte Priming fuer die aus `pending` entnommene Engine.
- * Der erste zu primerende Historie-Index wird EINMAL festgehalten; waehrend
- * des Primings weiterlaufende Historie staende sonst nicht mehr zur Verfuegung. */
+/* Startet das Catch-Up-Priming fuer die aus `pending` entnommene Engine.
+ * Der Cursor beginnt `need` Samples hinter der Gegenwart und holt bis exakt
+ * zum Stand VOR dem aktuellen Block auf (Rueckstand 0 Samples). */
 static void begin_priming(PL_PolySwap* s, PL_PolyEngine* engine,
                           int fft, int osamp, int motor)
 {
@@ -500,31 +627,37 @@ static void begin_priming(PL_PolySwap* s, PL_PolyEngine* engine,
     s->primingBeatboxBypass = pl_poly_engine_get_beatbox_bypass(engine);
     s->primeNeed      = need;
     s->primeFed       = 0;
-    s->primeRemaining = need;
-    s->primeBaseAbs   = s->histAbs - need;
-    s->lastPrimeChunk = 0;
+    atomic_store_explicit(&s->primeRemaining, need, memory_order_relaxed);
+    s->primeCursorAbs = s->histAbs - need;
+    atomic_store_explicit(&s->lastPrimeChunk, 0, memory_order_relaxed);
 }
 
-/* Ein Priming-Haeppchen (Muss im Audio-Thread laufen, keine Allokation).
- * Fuehrt hoechstens `budget` (= maxBlock) Samples chronologisch in die neue
- * Engine ein; die Ausgabe wird verworfen. Die alte Engine bleibt aktiv. */
-static void prime_step(PL_PolySwap* s, int budget)
+/* Ein Priming-Haeppchen (Audio-Thread, keine Allokation): fuehrt hoechstens
+ * `budget` (<= maxBlock) Samples chronologisch in die neue Engine ein.
+ * Rueckgabe = tatsaechlich geprimte Samples (0, wenn nichts zu tun). */
+static int prime_step(PL_PolySwap* s, int budget)
 {
     int n, k, ch;
+    long long remaining;
 
-    if (s->priming == NULL || s->primeRemaining <= 0)
-        return;
+    if (s->priming == NULL)
+        return 0;
+    remaining = s->histAbs - s->primeCursorAbs;
+    if (remaining <= 0) {
+        atomic_store_explicit(&s->primeRemaining, 0, memory_order_relaxed);
+        return 0;
+    }
 
-    n = s->primeRemaining;
+    n = (int)remaining;
     if (n > budget)
         n = budget;
     if (n > s->maxBlock)               /* Scratch-Groesse nicht ueberschreiten */
         n = s->maxBlock;
     if (n <= 0)
-        return;
+        return 0;
 
     for (k = 0; k < n; k++) {
-        long long absIdx = s->primeBaseAbs + s->primeFed + k;
+        long long absIdx = s->primeCursorAbs + k;
         for (ch = 0; ch < s->nChannels; ch++)
             s->scratchB[ch][k] = hist_get_abs(s, ch, absIdx);
     }
@@ -539,13 +672,56 @@ static void prime_step(PL_PolySwap* s, int budget)
     }
 
     s->primeFed       += n;
-    s->primeRemaining -= n;
-    s->lastPrimeChunk  = n;
+    s->primeCursorAbs += n;
+    remaining = s->histAbs - s->primeCursorAbs;
+    if (remaining < 0)
+        remaining = 0;
+    atomic_store_explicit(&s->primeRemaining, (int)remaining,
+                          memory_order_relaxed);
+    return n;
 }
 
 /* ------------------------------------------------------------------------- */
 /*                              Lifecycle                                   */
 /* ------------------------------------------------------------------------- */
+
+static void diag_init_defaults(PL_PolySwap* s)
+{
+    int i;
+    atomic_init(&s->diag.seq, 0u);
+    atomic_init(&s->diag.activeVoices, 0);
+    for (i = 0; i < PL_MAX_VOICES; ++i) {
+        atomic_init(&s->diag.voiceNote[i], -1);
+        atomic_init(&s->diag.voiceState[i], PL_VOICE_IDLE);
+        atomic_init(&s->diag.voiceFactor[i], 0.0f);
+        atomic_init(&s->diag.voiceSmoothedFactor[i], 1.0f);
+        atomic_init(&s->diag.voiceBurstGain[i], 1.0f);
+    }
+    atomic_init(&s->diag.lastWetRms, 0.0f);
+    atomic_init(&s->diag.bbHarmRms, 0.0f);
+    atomic_init(&s->diag.bbPercRms, 0.0f);
+    atomic_init(&s->diag.agcGain, 1.0f);
+    atomic_init(&s->diag.tbEnvPeak, 0.0f);
+    for (i = 0; i < PL_HUMANIZE_MAX_VOICES; ++i) {
+        atomic_init(&s->diag.humCents[i], 0.0f);
+        atomic_init(&s->diag.humDelayMs[i], 0.0f);
+        atomic_init(&s->diag.humFormantPct[i], 0.0f);
+        atomic_init(&s->diag.humGain[i], 1.0f);
+    }
+    atomic_init(&s->diag.voicesProcessed, 0ull);
+    atomic_init(&s->diag.voicesSkippedIdle, 0ull);
+    atomic_init(&s->diag.voicePrimeBlocks, 0ull);
+    atomic_init(&s->diag.voiceFrames, 0ull);
+    for (i = 0; i < PL_LPC_ORDER; ++i)
+        atomic_init(&s->diag.srcK[i], 0.0f);
+    atomic_init(&s->diag.nSrcK, 0);
+    atomic_init(&s->diag.formantFactor, 1.0f);
+    atomic_init(&s->diag.lpcTime, 0);
+    atomic_init(&s->diag.lpcActive, 0);
+    atomic_init(&s->diag.formantModel, 0);
+    atomic_init(&s->diag.diagNnVoiced, 0);
+    atomic_init(&s->diag.sampleRate, 48000.0);
+}
 
 PL_PolySwap* pl_poly_swap_create(void)
 {
@@ -554,6 +730,24 @@ PL_PolySwap* pl_poly_swap_create(void)
 
     if (s == NULL)
         return NULL;
+
+    atomic_init(&s->paramGen, 0u);
+    s->activeSeenGen = 0u;
+    s->fadingSeenGen = 0u;
+    atomic_init(&s->cachedLatency, pl_latency_samples(PL_POLY_FFT_SIZE));
+    atomic_init(&s->retiredHead, 0u);
+    atomic_init(&s->retiredTail, 0u);
+    for (v = 0; v < PL_SWAP_RETIRED_CAP; ++v)
+        atomic_init(&s->retiredRing[v], NULL);
+    atomic_init(&s->diagBusy, 0);
+    diag_init_defaults(s);
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    memset(&s->diagNn, 0, sizeof(s->diagNn));
+    s->diagNnInit = 0;
+    s->diagNnModel = 0;
+    s->diagNnTime = 0;
+    s->diagNnBlend = 1.0f;
+#endif
 
     s->sampleRate    = 48000.0;
     s->nChannels     = 1;
@@ -606,7 +800,6 @@ PL_PolySwap* pl_poly_swap_create(void)
 
     atomic_init(&s->active, NULL);
     atomic_init(&s->pending, NULL);
-    atomic_init(&s->retired, NULL);
     atomic_init(&s->fadingFlag, 0);
     atomic_init(&s->desiredFft, s->targetFft);
     atomic_init(&s->desiredOsamp, s->targetOsamp);
@@ -637,15 +830,16 @@ PL_PolySwap* pl_poly_swap_create(void)
     atomic_init(&s->pendingOsamp, s->targetOsamp);
     s->priming = NULL;
     s->primeNeed = 0;
-    s->primeRemaining = 0;
+    atomic_init(&s->primeRemaining, 0);
     s->primeFed = 0;
-    s->primeBaseAbs = 0;
+    s->primeCursorAbs = 0;
     s->primingFft = s->targetFft;
     s->primingOsamp = s->targetOsamp;
     s->primingMotor = PL_VOICE_MOTOR_VOCODER;
     s->primingBeatboxBypass = 0;
     s->histAbs = 0;
-    s->lastPrimeChunk = 0;
+    s->histLen = 0;
+    atomic_init(&s->lastPrimeChunk, 0);
     s->testFailBuilds = 0;
     s->buildCount = 0;
     atomic_init(&s->harmonyPanActive, 0);
@@ -670,7 +864,7 @@ void pl_poly_swap_destroy(PL_PolySwap** sp)
 {
     PL_PolySwap* s;
     PL_PolyEngine* p;
-    PL_PolyEngine* r;
+    uint32_t head, tail;
     int ch;
 
     if (sp == NULL || *sp == NULL)
@@ -689,9 +883,19 @@ void pl_poly_swap_destroy(PL_PolySwap** sp)
     p = atomic_load(&s->pending);
     if (p != NULL)
         pl_poly_engine_destroy(&p);
-    r = atomic_load(&s->retired);
-    if (r != NULL)
-        pl_poly_engine_destroy(&r);
+    head = atomic_load_explicit(&s->retiredHead, memory_order_acquire);
+    tail = atomic_load_explicit(&s->retiredTail, memory_order_acquire);
+    while (tail != head) {
+        PL_PolyEngine* r = atomic_load_explicit(
+            &s->retiredRing[tail & (PL_SWAP_RETIRED_CAP - 1u)],
+            memory_order_acquire);
+        if (r != NULL)
+            pl_poly_engine_destroy(&r);
+        atomic_store_explicit(&s->retiredRing[tail & (PL_SWAP_RETIRED_CAP - 1u)],
+                              NULL, memory_order_relaxed);
+        tail++;
+    }
+    atomic_store_explicit(&s->retiredTail, tail, memory_order_release);
 
     for (ch = 0; ch < PL_MAX_CHANNELS; ch++) {
         free(s->scratchA[ch]);
@@ -723,6 +927,13 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
     s->fadeSamples = (int)(PL_SWAP_FADE_MS * 0.001f * (float)s->sampleRate + 0.5f);
     if (s->fadeSamples < 1) s->fadeSamples = 1;
 
+    /* Dynamische Historie: muss FRAME + 16384-FFT + 100 ms + maxBlock + Reserve
+     * fassen (bei 96 kHz mit Sync/Beatbox/Lookahead sonst zu klein). */
+    s->histLen = PL_POLY_FRAME_SIZE + 16384
+               + (int)(0.10 * s->sampleRate) + maxBlock + 2048;
+    if (s->histLen < 16384)
+        s->histLen = 16384;
+
     /* Puffer (neu) allokieren. */
     for (ch = 0; ch < PL_MAX_CHANNELS; ch++) {
         free(s->scratchA[ch]);
@@ -730,12 +941,12 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
         free(s->hist[ch]);
         s->scratchA[ch] = (float*)malloc((size_t)maxBlock * sizeof(float));
         s->scratchB[ch] = (float*)malloc((size_t)maxBlock * sizeof(float));
-        s->hist[ch]     = (float*)calloc((size_t)PL_SWAP_HIST_LEN, sizeof(float));
+        s->hist[ch]     = (float*)calloc((size_t)s->histLen, sizeof(float));
     }
     s->histPos = 0;
     s->histCount = 0;
     s->histAbs = 0;
-    s->lastPrimeChunk = 0;
+    atomic_store_explicit(&s->lastPrimeChunk, 0, memory_order_relaxed);
 
     /* Alte Instanzen sicher freigeben (prepare = voller Neustart). */
     {
@@ -748,18 +959,34 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
     if (s->priming != NULL)
         pl_poly_engine_destroy(&s->priming);
     s->priming = NULL;
-    s->primeRemaining = 0;
+    atomic_store_explicit(&s->primeRemaining, 0, memory_order_relaxed);
     s->primeNeed = 0;
     s->primeFed = 0;
     {
         PL_PolyEngine* p = atomic_exchange(&s->pending, NULL);
         if (p != NULL) pl_poly_engine_destroy(&p);
-        p = atomic_exchange(&s->retired, NULL);
-        if (p != NULL) pl_poly_engine_destroy(&p);
+        uint32_t head = atomic_load_explicit(&s->retiredHead,
+                                             memory_order_acquire);
+        uint32_t tail = atomic_load_explicit(&s->retiredTail,
+                                             memory_order_acquire);
+        while (tail != head) {
+            PL_PolyEngine* r = atomic_load_explicit(
+                &s->retiredRing[tail & (PL_SWAP_RETIRED_CAP - 1u)],
+                memory_order_acquire);
+            if (r != NULL)
+                pl_poly_engine_destroy(&r);
+            atomic_store_explicit(
+                &s->retiredRing[tail & (PL_SWAP_RETIRED_CAP - 1u)],
+                NULL, memory_order_relaxed);
+            tail++;
+        }
+        atomic_store_explicit(&s->retiredTail, tail, memory_order_release);
     }
     s->fading = NULL;
     s->fadePos = 0;
     atomic_store(&s->fadingFlag, 0);
+    s->activeSeenGen = 0u;
+    s->fadingSeenGen = 0u;
 
     /* Noten-Spiegel leeren, BEVOR die Engine gebaut wird. Der Faktor-Override
      * startet ebenfalls neutral; REFERENCE setzt ihn im ersten Audioblock. */
@@ -814,8 +1041,16 @@ void pl_poly_swap_prepare(PL_PolySwap* s, double sampleRate, int nChannels,
         {
             PL_PolyEngine* na = build_engine(s, s->fftSize, s->osamp,
                                              startMotor);
+            const int lat = (na != NULL)
+                ? pl_poly_engine_get_latency(na)
+                : pl_latency_samples(s->fftSize);
             PL_POLY_ACTIVE_STORE(s, na);
             s->prepared = (na != NULL);
+            s->activeSeenGen = atomic_load_explicit(&s->paramGen,
+                                                    memory_order_acquire);
+            atomic_store_explicit(&s->cachedLatency, lat,
+                                  memory_order_release);
+            poly_swap_diag_publish(s);
         }
     }
 }
@@ -838,12 +1073,13 @@ void pl_poly_swap_reset(PL_PolySwap* s)
     s->histPos = 0;
     s->histCount = 0;
     s->histAbs = 0;
-    s->lastPrimeChunk = 0;
-    if (s->hist[0] != NULL) {
+    atomic_store_explicit(&s->lastPrimeChunk, 0, memory_order_relaxed);
+    if (s->hist[0] != NULL && s->histLen > 0) {
         int ch;
         for (ch = 0; ch < PL_MAX_CHANNELS; ch++)
-            memset(s->hist[ch], 0, (size_t)PL_SWAP_HIST_LEN * sizeof(float));
+            memset(s->hist[ch], 0, (size_t)s->histLen * sizeof(float));
     }
+    poly_swap_diag_publish(s);
 }
 
 void pl_poly_swap_set_enabled(PL_PolySwap* s, int enabled)
@@ -867,50 +1103,37 @@ void pl_poly_swap_set_max_voices(PL_PolySwap* s, int maxVoices)
     if (s == NULL) return;
     if (maxVoices < 1) maxVoices = 1;
     if (maxVoices > PL_MAX_VOICES) maxVoices = PL_MAX_VOICES;
-    PL_POLY_STORE_RLX(&s->maxVoices, maxVoices);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_set_max_voices(a, maxVoices); }
+    param_commit(s, param_store_i(s, &s->maxVoices, maxVoices));
 }
 
 void pl_poly_swap_set_mix_mode(PL_PolySwap* s, int mode)
 {
     if (s == NULL) return;
-    PL_POLY_STORE_RLX(&s->mixMode, mode);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_set_mix_mode(a, mode); }
+    param_commit(s, param_store_i(s, &s->mixMode, mode));
 }
 
 void pl_poly_swap_set_dry_wet(PL_PolySwap* s, float wet01)
 {
     if (s == NULL) return;
-    PL_POLY_STORE_RLX(&s->dryWet, wet01);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_set_dry_wet(a, wet01); }
+    param_commit(s, param_store_f(s, &s->dryWet, wet01));
 }
 
 void pl_poly_swap_set_spread(PL_PolySwap* s, float spread01)
 {
     if (s == NULL) return;
-    PL_POLY_STORE_RLX(&s->spread, spread01);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_set_spread(a, spread01); }
+    param_commit(s, param_store_f(s, &s->spread, spread01));
 }
 
 void pl_poly_swap_set_reference(PL_PolySwap* s, int refMode)
 {
     if (s == NULL) return;
-    PL_POLY_STORE_RLX(&s->refMode, refMode);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_set_reference(a, refMode); }
+    param_commit(s, param_store_i(s, &s->refMode, refMode));
 }
 
 void pl_poly_swap_set_a4(PL_PolySwap* s, float a4Hz)
 {
     if (s == NULL) return;
-    /* WP-32b: nur den atomaren Spiegel setzen. Die aktive Engine wird am
-     * Blockanfang von pl_poly_swap_process() aus dem Spiegel versorgt
-     * (Audio-Thread besitzt die Engine-Writes -> kein data race). */
-    PL_POLY_STORE_RLX(&s->a4, a4Hz);
+    param_commit(s, param_store_f(s, &s->a4, a4Hz));
 }
 
 void pl_poly_swap_set_fixed_reference_note(PL_PolySwap* s, int note)
@@ -918,26 +1141,25 @@ void pl_poly_swap_set_fixed_reference_note(PL_PolySwap* s, int note)
     if (s == NULL) return;
     if (note < 0)   note = 0;
     if (note > 127) note = 127;
-    /* WP-32b: nur Spiegel; die aktive Engine folgt am Blockanfang. */
-    PL_POLY_STORE_RLX(&s->fixedReferenceNote, note);
+    param_commit(s, param_store_i(s, &s->fixedReferenceNote, note));
 }
 
 void pl_poly_swap_set_detected_f0_ex(PL_PolySwap* s, float f0,
                                      int voiced, int onset)
 {
-    PL_PolyEngine* pend;
     int vFlag;
     if (s == NULL) return;
     vFlag = voiced ? 1 : 0;
     PL_POLY_STORE_RLX(&s->detF0, f0);
     PL_POLY_STORE_RLX(&s->detVoiced, vFlag);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL)
-          pl_poly_engine_set_detected_f0_ex(a, f0, vFlag, onset); }
-    /* Wartende Instanz mitziehen (fuer einen knapp folgenden Tausch). */
-    pend = atomic_load_explicit(&s->pending, memory_order_relaxed);
-    if (pend != NULL)
-        pl_poly_engine_set_detected_f0_ex(pend, f0, vFlag, onset);
+    /* Detected-f0 ist ein Audio-Thread-Trigger (kein Fremd-Thread-Setter);
+     * der pending-Slot wird nie beruehrt. Neue Engines erben den Spiegel
+     * beim Build/bei der Aktivierung. */
+    {
+        PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+        if (a != NULL)
+            pl_poly_engine_set_detected_f0_ex(a, f0, vFlag, onset);
+    }
 }
 
 void pl_poly_swap_set_detected_f0(PL_PolySwap* s, float f0, int voiced)
@@ -948,26 +1170,20 @@ void pl_poly_swap_set_detected_f0(PL_PolySwap* s, float f0, int voiced)
 void pl_poly_swap_set_glide_ms(PL_PolySwap* s, float ms)
 {
     if (s == NULL) return;
-    PL_POLY_STORE_RLX(&s->glideMs, ms);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_set_glide_ms(a, ms); }
+    param_commit(s, param_store_f(s, &s->glideMs, ms));
 }
 
 /* --- WP-92: Choir Tone & Portamento --------------------------------------- */
 
 void pl_poly_swap_set_choir_bass_db(PL_PolySwap* s, float db)
 {
-    PL_PolyEngine* a;
     if (s == NULL)
         return;
     if (!isfinite(db))
         db = 0.0f;
     if (db < PL_MIX_CHOIR_MIN_DB) db = PL_MIX_CHOIR_MIN_DB;
     if (db > PL_MIX_CHOIR_MAX_DB) db = PL_MIX_CHOIR_MAX_DB;
-    PL_POLY_STORE_RLX(&s->choirBassDb, db);
-    a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
-        pl_poly_engine_set_choir_bass_db(a, db);
+    param_commit(s, param_store_f(s, &s->choirBassDb, db));
 }
 
 float pl_poly_swap_get_choir_bass_db(const PL_PolySwap* s)
@@ -978,17 +1194,13 @@ float pl_poly_swap_get_choir_bass_db(const PL_PolySwap* s)
 
 void pl_poly_swap_set_choir_air_db(PL_PolySwap* s, float db)
 {
-    PL_PolyEngine* a;
     if (s == NULL)
         return;
     if (!isfinite(db))
         db = 0.0f;
     if (db < PL_MIX_CHOIR_MIN_DB) db = PL_MIX_CHOIR_MIN_DB;
     if (db > PL_MIX_CHOIR_MAX_DB) db = PL_MIX_CHOIR_MAX_DB;
-    PL_POLY_STORE_RLX(&s->choirAirDb, db);
-    a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
-        pl_poly_engine_set_choir_air_db(a, db);
+    param_commit(s, param_store_f(s, &s->choirAirDb, db));
 }
 
 float pl_poly_swap_get_choir_air_db(const PL_PolySwap* s)
@@ -999,15 +1211,11 @@ float pl_poly_swap_get_choir_air_db(const PL_PolySwap* s)
 
 void pl_poly_swap_set_portamento_mode(PL_PolySwap* s, int mode)
 {
-    PL_PolyEngine* a;
     if (s == NULL)
         return;
     if (mode < PL_PORTAMENTO_OFF)    mode = PL_PORTAMENTO_OFF;
     if (mode > PL_PORTAMENTO_ALWAYS) mode = PL_PORTAMENTO_ALWAYS;
-    PL_POLY_STORE_RLX(&s->portamentoMode, mode);
-    a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
-        pl_poly_engine_set_portamento_mode(a, mode);
+    param_commit(s, param_store_i(s, &s->portamentoMode, mode));
 }
 
 int pl_poly_swap_get_portamento_mode(const PL_PolySwap* s)
@@ -1020,16 +1228,14 @@ int pl_poly_swap_get_portamento_mode(const PL_PolySwap* s)
 /* WP-100: Unison-Betriebsart spiegeln und an die aktive Engine weiterreichen. */
 void pl_poly_swap_set_unison_mode(PL_PolySwap* s, int mode, int monoMode)
 {
-    PL_PolyEngine* a;
+    int changed;
     if (s == NULL)
         return;
     if (mode < PL_UNISON_OFF) mode = PL_UNISON_OFF;
     if (mode > PL_UNISON_MAX) mode = PL_UNISON_MAX;
-    PL_POLY_STORE_RLX(&s->unisonMode, mode);
-    PL_POLY_STORE_RLX(&s->unisonMonoMode, (monoMode != 0) ? 1 : 0);
-    a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
-        pl_poly_engine_set_unison_mode(a, mode, monoMode);
+    changed = param_store_i(s, &s->unisonMode, mode);
+    changed |= param_store_i(s, &s->unisonMonoMode, (monoMode != 0) ? 1 : 0);
+    param_commit(s, changed);
 }
 
 int pl_poly_swap_get_unison_mode(const PL_PolySwap* s)
@@ -1060,32 +1266,24 @@ static void sync_voice_mirror(PL_PolySwap* s, const PL_PolyEngine* a)
 
 void pl_poly_swap_set_formant_shift(PL_PolySwap* s, double ratio)
 {
-    PL_PolyEngine* a;
     if (s == NULL)
         return;
     if (!isfinite(ratio))
         ratio = 1.0;
     if (ratio < 0.0) ratio = 0.0;
     if (ratio > 1.0) ratio = 1.0;
-    PL_POLY_STORE_RLX(&s->formantShift, ratio);
-    a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
-        pl_poly_engine_set_formant_shift(a, ratio);
+    param_commit(s, param_store_d(s, &s->formantShift, ratio));
 }
 
 void pl_poly_swap_set_formant_mix(PL_PolySwap* s, double mix)
 {
-    PL_PolyEngine* a;
     if (s == NULL)
         return;
     if (!isfinite(mix))
         mix = 1.0;
     if (mix < 0.0) mix = 0.0;
     if (mix > 1.0) mix = 1.0;
-    PL_POLY_STORE_RLX(&s->formantMix, mix);
-    a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
-        pl_poly_engine_set_formant_mix(a, mix);
+    param_commit(s, param_store_d(s, &s->formantMix, mix));
 }
 
 double pl_poly_swap_get_formant_mix(const PL_PolySwap* s)
@@ -1099,20 +1297,20 @@ double pl_poly_swap_get_formant_mix(const PL_PolySwap* s)
 
 void pl_poly_swap_set_humanize(PL_PolySwap* s, const PL_HumanizeParams* p)
 {
-    PL_PolyEngine* a;
+    int changed = 0;
     if (s == NULL || p == NULL)
         return;
-    PL_POLY_STORE_RLX(&s->humAmount, p->amount);
-    PL_POLY_STORE_RLX(&s->humTimingMs, p->timingMs);
-    PL_POLY_STORE_RLX(&s->humDetuneCents, p->detuneCents);
-    PL_POLY_STORE_RLX(&s->humScoop, p->scoop);
-    PL_POLY_STORE_RLX(&s->humDynamics, p->dynamics);
-    PL_POLY_STORE_RLX(&s->humFormantSpreadPct, p->formantSpreadPct);
-    PL_POLY_STORE_RLX(&s->humRetriggerMs, p->retriggerMs);
-    PL_POLY_STORE_RLX(&s->humVoiceCharPct, p->voiceCharacterPct);
-    a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
-        pl_poly_engine_set_humanize(a, p);
+    changed |= param_store_f(s, &s->humAmount, p->amount);
+    changed |= param_store_f(s, &s->humTimingMs, p->timingMs);
+    changed |= param_store_f(s, &s->humDetuneCents, p->detuneCents);
+    changed |= param_store_f(s, &s->humScoop, p->scoop);
+    changed |= param_store_f(s, &s->humDynamics, p->dynamics);
+    changed |= param_store_f(s, &s->humFormantSpreadPct,
+                             p->formantSpreadPct);
+    changed |= param_store_f(s, &s->humRetriggerMs, p->retriggerMs);
+    changed |= param_store_f(s, &s->humVoiceCharPct,
+                             p->voiceCharacterPct);
+    param_commit(s, changed);
 }
 
 void pl_poly_swap_get_humanize_telemetry(const PL_PolySwap* s,
@@ -1121,37 +1319,17 @@ void pl_poly_swap_get_humanize_telemetry(const PL_PolySwap* s,
                                          float* outFormantPct,
                                          float* outGain)
 {
-    PL_PolyEngine* a;
-    a = (s != NULL) ? PL_POLY_ACTIVE_LOAD((PL_PolySwap*)s) : NULL;
-    if (a == NULL) {
-        int v;
-        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
-            if (outCents8 != NULL)
-                outCents8[v] = 0.0f;
-            if (outDelayMs8 != NULL)
-                outDelayMs8[v] = 0.0f;
-            if (outFormantPct != NULL)
-                outFormantPct[v] = 0.0f;
-            if (outGain != NULL)
-                outGain[v] = 1.0f;
-        }
-        return;
-    }
-    pl_poly_engine_get_humanize_telemetry(a, outCents8, outDelayMs8,
-                                          outFormantPct, outGain);
+    poly_swap_diag_get_humanize(s, outCents8, outDelayMs8, outFormantPct,
+                                outGain);
 }
 
 void pl_poly_swap_set_formant_model(PL_PolySwap* s, int modelIndex)
 {
-    PL_PolyEngine* a;
     if (s == NULL)
         return;
     if (modelIndex < 0)
         modelIndex = 0;
-    PL_POLY_STORE_RLX(&s->formantModel, modelIndex);
-    a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
-        pl_poly_engine_set_formant_model(a, modelIndex);
+    param_commit(s, param_store_i(s, &s->formantModel, modelIndex));
 }
 
 int pl_poly_swap_get_formant_model(const PL_PolySwap* s)
@@ -1163,17 +1341,13 @@ int pl_poly_swap_get_formant_model(const PL_PolySwap* s)
  * Wert, die aktive Engine bekommt ihn sofort (nur Schleifengrenzen). */
 void pl_poly_swap_set_lpc_order(PL_PolySwap* s, int order)
 {
-    PL_PolyEngine* a;
     if (s == NULL)
         return;
     if (order < 4)
         order = 4;
     if (order > PL_LPC_ORDER)
         order = PL_LPC_ORDER;
-    PL_POLY_STORE_RLX(&s->lpcOrder, order);
-    a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
-        pl_poly_engine_set_lpc_order(a, order);
+    param_commit(s, param_store_i(s, &s->lpcOrder, order));
 }
 
 int pl_poly_swap_get_lpc_order(const PL_PolySwap* s)
@@ -1198,9 +1372,7 @@ void pl_poly_swap_set_formant_mode(PL_PolySwap* s, int mode)
         mode = SPARTA_PITCH_SHIFT_FORMANT_IGNORE;
     if (mode > SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX)
         mode = SPARTA_PITCH_SHIFT_FORMANT_MODE_MAX;
-    PL_POLY_STORE_RLX(&s->formantMode, mode);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_set_formant_mode(a, mode); }
+    param_commit(s, param_store_i(s, &s->formantMode, mode));
 }
 
 void pl_poly_swap_set_phase_lock_mode(PL_PolySwap* s, int mode)
@@ -1210,18 +1382,13 @@ void pl_poly_swap_set_phase_lock_mode(PL_PolySwap* s, int mode)
         mode = SPARTA_PITCH_SHIFT_PHASE_LOCK_OFF;
     if (mode > SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX)
         mode = SPARTA_PITCH_SHIFT_PHASE_LOCK_MODE_MAX;
-    PL_POLY_STORE_RLX(&s->phaseLock, mode);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_set_phase_lock_mode(a, mode); }
+    param_commit(s, param_store_i(s, &s->phaseLock, mode));
 }
 
 void pl_poly_swap_set_pitch_offset_semitones(PL_PolySwap* s, float semitones)
 {
     if (s == NULL) return;
-    PL_POLY_STORE_RLX(&s->pitchOffsetSemis, semitones);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL)
-          pl_poly_engine_set_pitch_offset_semitones(a, semitones); }
+    param_commit(s, param_store_f(s, &s->pitchOffsetSemis, semitones));
 }
 
 void pl_poly_swap_set_velocity_depth(PL_PolySwap* s, float depth01)
@@ -1229,9 +1396,7 @@ void pl_poly_swap_set_velocity_depth(PL_PolySwap* s, float depth01)
     if (s == NULL) return;
     if (!isfinite(depth01) || depth01 < 0.0f) depth01 = 0.0f;
     if (depth01 > 1.0f) depth01 = 1.0f;
-    PL_POLY_STORE_RLX(&s->velocityDepth, depth01);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_set_velocity_depth(a, depth01); }
+    param_commit(s, param_store_f(s, &s->velocityDepth, depth01));
 }
 
 void pl_poly_swap_set_mod_depth_cents(PL_PolySwap* s, float cents)
@@ -1239,9 +1404,7 @@ void pl_poly_swap_set_mod_depth_cents(PL_PolySwap* s, float cents)
     if (s == NULL) return;
     if (!isfinite(cents) || cents < 0.0f) cents = 0.0f;
     if (cents > 200.0f) cents = 200.0f;
-    PL_POLY_STORE_RLX(&s->modDepthCents, cents);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_set_mod_depth_cents(a, cents); }
+    param_commit(s, param_store_f(s, &s->modDepthCents, cents));
 }
 
 void pl_poly_swap_set_aftertouch_mode(PL_PolySwap* s, int mode)
@@ -1249,9 +1412,7 @@ void pl_poly_swap_set_aftertouch_mode(PL_PolySwap* s, int mode)
     if (s == NULL) return;
     if (mode < PL_AFTERTOUCH_OFF || mode > PL_AFTERTOUCH_VIBRATO)
         mode = PL_AFTERTOUCH_OFF;
-    PL_POLY_STORE_RLX(&s->aftertouchMode, mode);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_set_aftertouch_mode(a, mode); }
+    param_commit(s, param_store_i(s, &s->aftertouchMode, mode));
 }
 
 void pl_poly_swap_set_mod_wheel(PL_PolySwap* s, float val01)
@@ -1259,9 +1420,7 @@ void pl_poly_swap_set_mod_wheel(PL_PolySwap* s, float val01)
     if (s == NULL) return;
     if (!isfinite(val01) || val01 < 0.0f) val01 = 0.0f;
     if (val01 > 1.0f) val01 = 1.0f;
-    PL_POLY_STORE_RLX(&s->modWheel, val01);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_set_mod_wheel(a, val01); }
+    param_commit(s, param_store_f(s, &s->modWheel, val01));
 }
 
 void pl_poly_swap_set_channel_pressure(PL_PolySwap* s, float val01)
@@ -1269,9 +1428,7 @@ void pl_poly_swap_set_channel_pressure(PL_PolySwap* s, float val01)
     if (s == NULL) return;
     if (!isfinite(val01) || val01 < 0.0f) val01 = 0.0f;
     if (val01 > 1.0f) val01 = 1.0f;
-    PL_POLY_STORE_RLX(&s->channelPressure, val01);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_set_channel_pressure(a, val01); }
+    param_commit(s, param_store_f(s, &s->channelPressure, val01));
 }
 
 void pl_poly_swap_set_poly_aftertouch(PL_PolySwap* s, int note, float val01)
@@ -1284,8 +1441,7 @@ void pl_poly_swap_set_poly_aftertouch(PL_PolySwap* s, int note, float val01)
 void pl_poly_swap_set_env_adsr(PL_PolySwap* s, float attackMs, float decayMs,
                                float sustainPct, float releaseMs)
 {
-    PL_PolyEngine* a;
-    PL_PolyEngine* pend;
+    int changed = 0;
     if (s == NULL)
         return;
     if (!isfinite(attackMs) || attackMs < 0.0f) attackMs = 0.0f;
@@ -1296,34 +1452,19 @@ void pl_poly_swap_set_env_adsr(PL_PolySwap* s, float attackMs, float decayMs,
     if (sustainPct > 100.0f) sustainPct = 100.0f;
     if (!isfinite(releaseMs) || releaseMs < 20.0f) releaseMs = 20.0f;
     if (releaseMs > 4000.0f) releaseMs = 4000.0f;
-    PL_POLY_STORE_RLX(&s->envAttackMs, attackMs);
-    PL_POLY_STORE_RLX(&s->envDecayMs, decayMs);
-    PL_POLY_STORE_RLX(&s->envSustainPct, sustainPct);
-    PL_POLY_STORE_RLX(&s->envReleaseMs, releaseMs);
-    a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
-        pl_poly_engine_set_env_adsr(a, attackMs, decayMs, sustainPct,
-                                    releaseMs);
-    pend = atomic_load_explicit(&s->pending, memory_order_relaxed);
-    if (pend != NULL)
-        pl_poly_engine_set_env_adsr(pend, attackMs, decayMs, sustainPct,
-                                    releaseMs);
+    changed |= param_store_f(s, &s->envAttackMs, attackMs);
+    changed |= param_store_f(s, &s->envDecayMs, decayMs);
+    changed |= param_store_f(s, &s->envSustainPct, sustainPct);
+    changed |= param_store_f(s, &s->envReleaseMs, releaseMs);
+    param_commit(s, changed);
 }
 
 void pl_poly_swap_set_harmony_env_enabled(PL_PolySwap* s, int enabled)
 {
-    PL_PolyEngine* a;
-    PL_PolyEngine* pend;
     if (s == NULL)
         return;
     enabled = enabled ? 1 : 0;
-    PL_POLY_STORE_RLX(&s->harmonyEnvEnabled, enabled);
-    a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
-        pl_poly_engine_set_harmony_env_enabled(a, enabled);
-    pend = atomic_load_explicit(&s->pending, memory_order_relaxed);
-    if (pend != NULL)
-        pl_poly_engine_set_harmony_env_enabled(pend, enabled);
+    param_commit(s, param_store_i(s, &s->harmonyEnvEnabled, enabled));
 }
 
 void pl_poly_swap_retrigger_harmony_slots(PL_PolySwap* s, uint16_t slotMask)
@@ -1332,8 +1473,10 @@ void pl_poly_swap_retrigger_harmony_slots(PL_PolySwap* s, uint16_t slotMask)
     if (s == NULL || slotMask == 0u)
         return;
     a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
+    if (a != NULL) {
+        swap_sync_params(s, a, &s->activeSeenGen, 0);
         pl_poly_engine_retrigger_harmony_slots(a, slotMask);
+    }
 }
 
 void pl_poly_swap_set_dry_override(PL_PolySwap* s, const float* dryMono,
@@ -1356,9 +1499,7 @@ void pl_poly_swap_set_gate_override(PL_PolySwap* s, int wish)
     if (wish != PL_POLY_GATE_FORCE_OPEN && wish != PL_POLY_GATE_FORCE_CLOSED
         && wish != PL_POLY_GATE_FROM_VOICED)
         wish = PL_POLY_GATE_NEUTRAL;
-    PL_POLY_STORE_RLX(&s->gateOverride, wish);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_set_gate_override(a, wish); }
+    param_commit(s, param_store_i(s, &s->gateOverride, wish));
 }
 
 void pl_poly_swap_set_voice_ceiling(PL_PolySwap* s, int ceiling)
@@ -1366,9 +1507,7 @@ void pl_poly_swap_set_voice_ceiling(PL_PolySwap* s, int ceiling)
     if (s == NULL) return;
     if (ceiling < 0) ceiling = 0;
     if (ceiling > PL_MAX_VOICES) ceiling = PL_MAX_VOICES;
-    PL_POLY_STORE_RLX(&s->voiceCeiling, ceiling);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_set_voice_ceiling(a, ceiling); }
+    param_commit(s, param_store_i(s, &s->voiceCeiling, ceiling));
 }
 
 /* WP-46 Schritt 5: nur der atomare Spiegel. Die aktive Engine wird zu Beginn
@@ -1377,14 +1516,16 @@ void pl_poly_swap_set_voice_ceiling(PL_PolySwap* s, int ceiling)
 void pl_poly_swap_set_voice_factor_override(PL_PolySwap* s, int voice,
                                             float factor, int valid)
 {
+    int changed;
     if (s == NULL || voice < 0 || voice >= PL_MAX_VOICES)
         return;
     if (!valid || !isfinite(factor) || factor <= 0.0f) {
         valid  = 0;
         factor = 1.0f;
     }
-    PL_POLY_STORE_RLX(&s->ovrFactor[voice], factor);
-    PL_POLY_STORE_RLX(&s->ovrValid[voice], valid);
+    changed = param_store_f(s, &s->ovrFactor[voice], factor);
+    changed |= param_store_i(s, &s->ovrValid[voice], valid);
+    param_commit(s, changed);
 }
 
 void pl_poly_swap_set_harmony_voices(PL_PolySwap* s, int nVoices,
@@ -1393,6 +1534,7 @@ void pl_poly_swap_set_harmony_voices(PL_PolySwap* s, int nVoices,
 {
     PL_PolyEngine* a;
     int v, maxV;
+    int changed = 0;
 
     if (s == NULL)
         return;
@@ -1408,49 +1550,52 @@ void pl_poly_swap_set_harmony_voices(PL_PolySwap* s, int nVoices,
     for (v = 0; v < PL_MAX_VOICES; ++v) {
         if (v < nVoices) {
             const float f = factors[v];
-            PL_POLY_STORE_RLX(&s->ovrFactor[v], f);
-            PL_POLY_STORE_RLX(&s->ovrValid[v], 1);
-            atomic_store_explicit(&s->voiceNote[v],
-                (targetNotes[v] >= 0 && targetNotes[v] <= 127)
-                    ? targetNotes[v] : -1,
-                memory_order_relaxed);
-            atomic_store_explicit(&s->voiceVelocity[v], 127,
-                                  memory_order_relaxed);
+            const int note = (targetNotes[v] >= 0 && targetNotes[v] <= 127)
+                           ? targetNotes[v] : -1;
+            changed |= param_store_f(s, &s->ovrFactor[v], f);
+            changed |= param_store_i(s, &s->ovrValid[v], 1);
+            changed |= param_store_i(s, &s->voiceNote[v], note);
+            changed |= param_store_i(s, &s->voiceVelocity[v], 127);
         } else {
-            PL_POLY_STORE_RLX(&s->ovrFactor[v], 1.0f);
-            PL_POLY_STORE_RLX(&s->ovrValid[v], 0);
-            atomic_store_explicit(&s->voiceNote[v], -1,
-                                  memory_order_relaxed);
-            atomic_store_explicit(&s->voiceVelocity[v], 127,
-                                  memory_order_relaxed);
+            changed |= param_store_f(s, &s->ovrFactor[v], 1.0f);
+            changed |= param_store_i(s, &s->ovrValid[v], 0);
+            changed |= param_store_i(s, &s->voiceNote[v], -1);
+            changed |= param_store_i(s, &s->voiceVelocity[v], 127);
         }
     }
+    param_commit(s, changed);
 
     a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
+    if (a != NULL) {
+        swap_sync_params(s, a, &s->activeSeenGen, 0);
         pl_poly_engine_set_harmony_voices(a, nVoices, targetNotes, factors);
+        poly_swap_diag_publish(s);
+    }
 }
 
 void pl_poly_swap_clear_harmony_voices(PL_PolySwap* s)
 {
     PL_PolyEngine* a;
     int v;
+    int changed = 0;
 
     if (s == NULL)
         return;
     for (v = 0; v < PL_MAX_VOICES; ++v) {
-        PL_POLY_STORE_RLX(&s->ovrFactor[v], 1.0f);
-        PL_POLY_STORE_RLX(&s->ovrValid[v], 0);
-        atomic_store_explicit(&s->voiceNote[v], -1, memory_order_relaxed);
-        atomic_store_explicit(&s->voiceVelocity[v], 127,
-                              memory_order_relaxed);
-        PL_POLY_STORE_RLX(&s->harmonyPan[v], 0.0f);
+        changed |= param_store_f(s, &s->ovrFactor[v], 1.0f);
+        changed |= param_store_i(s, &s->ovrValid[v], 0);
+        changed |= param_store_i(s, &s->voiceNote[v], -1);
+        changed |= param_store_i(s, &s->voiceVelocity[v], 127);
+        changed |= param_store_f(s, &s->harmonyPan[v], 0.0f);
     }
-    PL_POLY_STORE_RLX(&s->harmonyPanActive, 0);
+    changed |= param_store_i(s, &s->harmonyPanActive, 0);
+    param_commit(s, changed);
     a = PL_POLY_ACTIVE_LOAD(s);
     if (a != NULL) {
+        swap_sync_params(s, a, &s->activeSeenGen, 0);
         pl_poly_engine_clear_harmony_voices(a);
         pl_poly_engine_clear_harmony_pans(a);
+        poly_swap_diag_publish(s);
     }
 }
 
@@ -1459,6 +1604,7 @@ void pl_poly_swap_set_harmony_pans(PL_PolySwap* s, int nVoices,
 {
     PL_PolyEngine* a;
     int v;
+    int changed = 0;
 
     if (s == NULL)
         return;
@@ -1475,12 +1621,15 @@ void pl_poly_swap_set_harmony_pans(PL_PolySwap* s, int nVoices,
             p = 0.0f;
         if (p < -1.0f) p = -1.0f;
         if (p >  1.0f) p =  1.0f;
-        PL_POLY_STORE_RLX(&s->harmonyPan[v], p);
+        changed |= param_store_f(s, &s->harmonyPan[v], p);
     }
-    PL_POLY_STORE_RLX(&s->harmonyPanActive, (nVoices > 0) ? 1 : 0);
+    changed |= param_store_i(s, &s->harmonyPanActive,
+                             (nVoices > 0) ? 1 : 0);
+    param_commit(s, changed);
 
     a = PL_POLY_ACTIVE_LOAD(s);
     if (a != NULL) {
+        swap_sync_params(s, a, &s->activeSeenGen, 0);
         if (nVoices > 0)
             pl_poly_engine_set_harmony_pans(a, nVoices, pans);
         else
@@ -1492,15 +1641,19 @@ void pl_poly_swap_clear_harmony_pans(PL_PolySwap* s)
 {
     PL_PolyEngine* a;
     int v;
+    int changed = 0;
 
     if (s == NULL)
         return;
     for (v = 0; v < PL_MAX_VOICES; ++v)
-        PL_POLY_STORE_RLX(&s->harmonyPan[v], 0.0f);
-    PL_POLY_STORE_RLX(&s->harmonyPanActive, 0);
+        changed |= param_store_f(s, &s->harmonyPan[v], 0.0f);
+    changed |= param_store_i(s, &s->harmonyPanActive, 0);
+    param_commit(s, changed);
     a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
+    if (a != NULL) {
+        swap_sync_params(s, a, &s->activeSeenGen, 0);
         pl_poly_engine_clear_harmony_pans(a);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1514,6 +1667,8 @@ void pl_poly_swap_note_on(PL_PolySwap* s, int note, int velocity)
         return;
     {
         PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+        if (a != NULL)
+            swap_sync_params(s, a, &s->activeSeenGen, 0);
         v = (a != NULL)
             ? pl_poly_engine_note_on(a, note, velocity) : -1;
     }
@@ -1521,6 +1676,7 @@ void pl_poly_swap_note_on(PL_PolySwap* s, int note, int velocity)
         atomic_store_explicit(&s->voiceNote[v], note, memory_order_relaxed);
         atomic_store_explicit(&s->voiceVelocity[v], velocity, memory_order_relaxed);
     }
+    poly_swap_diag_publish(s);
 }
 
 int pl_poly_swap_note_takeover_vel(PL_PolySwap* s, int note, int velocity)
@@ -1532,11 +1688,13 @@ int pl_poly_swap_note_takeover_vel(PL_PolySwap* s, int note, int velocity)
     a = PL_POLY_ACTIVE_LOAD(s);
     if (a == NULL)
         return -1;
+    swap_sync_params(s, a, &s->activeSeenGen, 0);
     v = pl_poly_engine_note_takeover_vel(a, note, velocity);
     if (v >= 0 && v < PL_MAX_VOICES) {
         atomic_store_explicit(&s->voiceNote[v], note, memory_order_relaxed);
         atomic_store_explicit(&s->voiceVelocity[v], velocity, memory_order_relaxed);
     }
+    poly_swap_diag_publish(s);
     return v;
 }
 
@@ -1550,14 +1708,20 @@ void pl_poly_swap_note_off(PL_PolySwap* s, int note)
     int v;
     if (s == NULL)
         return;
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_note_off(a, note); }
+    {
+        PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+        if (a != NULL) {
+            swap_sync_params(s, a, &s->activeSeenGen, 0);
+            pl_poly_engine_note_off(a, note);
+        }
+    }
     for (v = 0; v < PL_MAX_VOICES; v++) {
         if (atomic_load_explicit(&s->voiceNote[v], memory_order_relaxed) == note) {
             atomic_store_explicit(&s->voiceNote[v], -1, memory_order_relaxed);
             atomic_store_explicit(&s->voiceVelocity[v], 127, memory_order_relaxed);
         }
     }
+    poly_swap_diag_publish(s);
 }
 
 void pl_poly_swap_all_notes_off(PL_PolySwap* s)
@@ -1566,12 +1730,18 @@ void pl_poly_swap_all_notes_off(PL_PolySwap* s)
     if (s == NULL)
         return;
     PL_POLY_STORE_RLX(&s->channelPressure, 0.0f);
-    { PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
-      if (a != NULL) pl_poly_engine_all_notes_off(a); }
+    {
+        PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
+        if (a != NULL) {
+            swap_sync_params(s, a, &s->activeSeenGen, 0);
+            pl_poly_engine_all_notes_off(a);
+        }
+    }
     for (v = 0; v < PL_MAX_VOICES; v++) {
         atomic_store_explicit(&s->voiceNote[v], -1, memory_order_relaxed);
         atomic_store_explicit(&s->voiceVelocity[v], 127, memory_order_relaxed);
     }
+    poly_swap_diag_publish(s);
 }
 
 void pl_poly_swap_hold_note(PL_PolySwap* s, int note)
@@ -1583,11 +1753,13 @@ void pl_poly_swap_hold_note(PL_PolySwap* s, int note)
     a = PL_POLY_ACTIVE_LOAD(s);
     if (a == NULL)
         return;
+    swap_sync_params(s, a, &s->activeSeenGen, 0);
     v = pl_poly_engine_hold_note(a, note);
     if (v >= 0 && v < PL_MAX_VOICES) {
         atomic_store_explicit(&s->voiceNote[v], note, memory_order_relaxed);
         atomic_store_explicit(&s->voiceVelocity[v], 127, memory_order_relaxed);
     }
+    poly_swap_diag_publish(s);
 }
 
 void pl_poly_swap_release_hold(PL_PolySwap* s, int note)
@@ -1597,12 +1769,15 @@ void pl_poly_swap_release_hold(PL_PolySwap* s, int note)
     if (s == NULL)
         return;
     a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
+    if (a != NULL) {
+        swap_sync_params(s, a, &s->activeSeenGen, 0);
         pl_poly_engine_release_hold(a, note);
+    }
     for (v = 0; v < PL_MAX_VOICES; v++) {
         if (atomic_load_explicit(&s->voiceNote[v], memory_order_relaxed) == note)
             atomic_store_explicit(&s->voiceNote[v], -1, memory_order_relaxed);
     }
+    poly_swap_diag_publish(s);
 }
 
 void pl_poly_swap_snap_factors(PL_PolySwap* s)
@@ -1612,13 +1787,8 @@ void pl_poly_swap_snap_factors(PL_PolySwap* s)
     {
         PL_PolyEngine* a = PL_POLY_ACTIVE_LOAD(s);
         if (a != NULL) {
-            int v;
-            /* Der Snap muss den aktuellen Override-Spiegel sehen; die
-             * Block-Anwendung in process() laeuft erst spaeter (WP-46 S5). */
-            for (v = 0; v < PL_MAX_VOICES; v++)
-                pl_poly_engine_set_voice_factor_override(a, v,
-                    PL_POLY_LOAD_RLX(&s->ovrFactor[v]),
-                    PL_POLY_LOAD_RLX(&s->ovrValid[v]));
+            /* Der Snap muss den aktuellen Override-Spiegel sehen. */
+            swap_sync_params(s, a, &s->activeSeenGen, 0);
             pl_poly_engine_snap_factors(a);
         }
     }
@@ -1631,19 +1801,20 @@ void pl_poly_swap_snap_factors(PL_PolySwap* s)
 int pl_poly_swap_get_latency(const PL_PolySwap* s)
 {
     PL_PolySwap* m = (PL_PolySwap*)s;
-    PL_PolyEngine* a;
-    int fft;
+    int lat;
     if (m == NULL)
         return pl_latency_samples(PL_POLY_FFT_SIZE);
-    /* WP-48b: Die gemeldete Latenz ist die der AKTIVEN Engine (sie kennt ihren
-     * Motor). Waehrend Priming/Fade bleibt das die alte Engine. */
-    a = PL_POLY_ACTIVE_LOAD(m);
-    if (a != NULL)
-        return pl_poly_engine_get_latency(a);
-    fft = atomic_load_explicit(&m->activeFft, memory_order_acquire);
-    if (fft <= 0)
-        fft = PL_POLY_FFT_SIZE;
-    return pl_latency_samples(fft);
+    /* Latenz der AKTIVEN Engine ohne Fremd-Thread-Zugriff auf active: der
+     * Audio-Thread pflegt cachedLatency bei prepare()/Aktivierung. */
+    lat = atomic_load_explicit(&m->cachedLatency, memory_order_acquire);
+    if (lat > 0)
+        return lat;
+    {
+        int fft = atomic_load_explicit(&m->activeFft, memory_order_acquire);
+        if (fft <= 0)
+            fft = PL_POLY_FFT_SIZE;
+        return pl_latency_samples(fft);
+    }
 }
 
 int pl_poly_swap_active_fft(const PL_PolySwap* s)
@@ -1662,12 +1833,18 @@ int pl_poly_swap_active_osamp(const PL_PolySwap* s)
 
 int pl_poly_swap_last_prime_samples(const PL_PolySwap* s)
 {
-    return (s != NULL) ? s->lastPrimeChunk : 0;
+    return (s != NULL)
+        ? atomic_load_explicit(&((PL_PolySwap*)s)->lastPrimeChunk,
+                               memory_order_relaxed)
+        : 0;
 }
 
 int pl_poly_swap_prime_remaining(const PL_PolySwap* s)
 {
-    return (s != NULL) ? s->primeRemaining : 0;
+    return (s != NULL)
+        ? atomic_load_explicit(&((PL_PolySwap*)s)->primeRemaining,
+                               memory_order_relaxed)
+        : 0;
 }
 
 int pl_poly_swap_is_fading(const PL_PolySwap* s)
@@ -1884,7 +2061,6 @@ int pl_poly_swap_get_sync_active_for_mode(const PL_PolySwap* s)
  * erhaelt den Wert sofort. */
 void pl_poly_swap_set_wet_attack_swell_ms(PL_PolySwap* s, float swellMs)
 {
-    PL_PolyEngine* a;
     if (s == NULL)
         return;
     if (!isfinite(swellMs) || swellMs < 0.0f)
@@ -1893,10 +2069,7 @@ void pl_poly_swap_set_wet_attack_swell_ms(PL_PolySwap* s, float swellMs)
         swellMs = PL_POLY_SWELL_MAX_MS;
     if (swellMs <= 0.5f)
         swellMs = 0.0f;
-    PL_POLY_STORE_RLX(&s->wetAttackSwellMs, swellMs);
-    a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
-        pl_poly_engine_set_wet_attack_swell_ms(a, swellMs);
+    param_commit(s, param_store_f(s, &s->wetAttackSwellMs, swellMs));
 }
 
 float pl_poly_swap_get_wet_attack_swell_ms(const PL_PolySwap* s)
@@ -1907,14 +2080,10 @@ float pl_poly_swap_get_wet_attack_swell_ms(const PL_PolySwap* s)
 
 void pl_poly_swap_set_detector_driven(PL_PolySwap* s, int driven)
 {
-    PL_PolyEngine* a;
     if (s == NULL)
         return;
     driven = driven ? 1 : 0;
-    PL_POLY_STORE_RLX(&s->detectorDriven, driven);
-    a = PL_POLY_ACTIVE_LOAD(s);
-    if (a != NULL)
-        pl_poly_engine_set_detector_driven(a, driven);
+    param_commit(s, param_store_i(s, &s->detectorDriven, driven));
 }
 
 void pl_poly_swap_set_multires_short_fft(PL_PolySwap* s, int shortChoice)
@@ -1954,7 +2123,7 @@ void pl_poly_swap_set_multires_split_hz(PL_PolySwap* s, float splitHz)
         clamped = PL_MULTIRES_MAX_SPLIT_HZ;
     else
         clamped = splitHz;
-    PL_POLY_STORE_RLX(&s->multiResSplitHz, clamped);
+    param_commit(s, param_store_f(s, &s->multiResSplitHz, clamped));
 }
 
 float pl_poly_swap_get_multires_split_hz(const PL_PolySwap* s)
@@ -2042,6 +2211,7 @@ static void run_build_service(PL_PolySwap* s)
         unsigned seq;
         int fft, os, motor;
         PL_PolyEngine* ne;
+        uint32_t rHead, rTail;
 
         if (!s->prepared || !PL_POLY_LOAD_RLX(&s->enabled))
             return;
@@ -2049,7 +2219,11 @@ static void run_build_service(PL_PolySwap* s)
             return;
         if (atomic_load_explicit(&s->pending, memory_order_relaxed) != NULL)
             return;
-        if (atomic_load_explicit(&s->retired, memory_order_relaxed) != NULL)
+        /* Retired-Ring nie volllaufen lassen: hoechstens CAP-1 offene
+         * ausgemusterte Engines, damit der Audio-Thread nicht ueberschreibt. */
+        rHead = atomic_load_explicit(&s->retiredHead, memory_order_acquire);
+        rTail = atomic_load_explicit(&s->retiredTail, memory_order_relaxed);
+        if ((uint32_t)(rHead - rTail) >= (uint32_t)(PL_SWAP_RETIRED_CAP - 1))
             return;
 
         seq = atomic_load_explicit(&s->desiredSeq, memory_order_acquire);
@@ -2089,15 +2263,25 @@ static void run_build_service(PL_PolySwap* s)
 
 void pl_poly_swap_collect_garbage(PL_PolySwap* s)
 {
-    PL_PolyEngine* r;
+    uint32_t head, tail;
 
     if (s == NULL)
         return;
 
-    /* Ausgemusterte Instanz freigeben (nur hier, NIE im Audio-Thread). */
-    r = atomic_exchange_explicit(&s->retired, NULL, memory_order_acquire);
-    if (r != NULL)
-        pl_poly_engine_destroy(&r);
+    /* Alle ausgemusterten Instanzen freigeben (nur hier, NIE im Audio-Thread). */
+    head = atomic_load_explicit(&s->retiredHead, memory_order_acquire);
+    tail = atomic_load_explicit(&s->retiredTail, memory_order_relaxed);
+    while (tail != head) {
+        const uint32_t idx = tail & (PL_SWAP_RETIRED_CAP - 1u);
+        PL_PolyEngine* r = atomic_load_explicit(&s->retiredRing[idx],
+                                                memory_order_acquire);
+        if (r != NULL)
+            pl_poly_engine_destroy(&r);
+        atomic_store_explicit(&s->retiredRing[idx], NULL,
+                              memory_order_relaxed);
+        tail++;
+    }
+    atomic_store_explicit(&s->retiredTail, tail, memory_order_release);
 
     /* Offene Wuensche bis Soll == Ist abarbeiten. */
     run_build_service(s);
@@ -2144,37 +2328,20 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
     if (nCh < 1) nCh = 1;
     if (nCh > PL_MAX_CHANNELS) nCh = PL_MAX_CHANNELS;
 
-    s->lastPrimeChunk = 0;
+    atomic_store_explicit(&s->lastPrimeChunk, 0, memory_order_relaxed);
 
-    /* WP-32b: blockgranulare Anwendung der Parameter, deren Engine-Felder
-     * nicht atomar sind (a4, fixedReferenceNote). Der Control-Thread schreibt
-     * nur die atomaren Spiegel; hier (Audio-Thread) werden sie genau einmal
-     * pro Block auf die aktive Engine angewandt -> kein data race, Wirkung
-     * spaetestens im naechsten Block. */
+    /* Blockgranularer Parameter-Sync (Audio-Thread): wendet geaenderte
+     * Spiegel einmal an (Leerlauf = 1 atomarer Load). */
     {
         PL_PolyEngine* act = PL_POLY_ACTIVE_LOAD(s);
+        if (act != NULL)
+            swap_sync_params(s, act, &s->activeSeenGen, 0);
+        if (s->fading != NULL)
+            swap_sync_params(s, s->fading, &s->fadingSeenGen, 0);
         if (act != NULL) {
             int v;
-            pl_poly_engine_set_a4(act, PL_POLY_LOAD_RLX(&s->a4));
-            pl_poly_engine_set_fixed_reference_note(
-                act, PL_POLY_LOAD_RLX(&s->fixedReferenceNote));
-            pl_poly_engine_set_multires_split_hz(
-                act, PL_POLY_LOAD_RLX(&s->multiResSplitHz));
-            /* WP-96 Teil B: Live-Spiegel zusaetzlich blockweise nachziehen
-             * (der Setter wirkt sofort; dies deckt eine gerade aktivierte
-             * Engine im selben Block ab). */
-            pl_poly_engine_set_wet_attack_swell_ms(
-                act, PL_POLY_LOAD_RLX(&s->wetAttackSwellMs));
-            pl_poly_engine_set_detector_driven(
-                act, PL_POLY_LOAD_RLX(&s->detectorDriven));
-            /* Paket H: Formant-Modell und Beatbox-Modus live spiegeln (nur
-             * Zeiger/Index; kein Rebuild, keine Latenzaenderung). */
-            pl_poly_engine_set_formant_model(
-                act, PL_POLY_LOAD_RLX(&s->formantModel));
             /* Beatbox-Modus nur live setzen, solange beide Seiten AN sind
-             * (Nativ <-> NN). Ein Wechsel Aus <-> An ist strukturell und
-             * laeuft ueber Rebuild/Priming/Crossfade; ein sofortiges Umschalten
-             * hier wuerde hoerbar springen. */
+             * (Nativ <-> NN); Aus <-> An laeuft ueber Rebuild/Crossfade. */
             {
                 const int bbDesired =
                     PL_POLY_LOAD_RLX(&s->beatboxBypass);
@@ -2182,9 +2349,8 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
                     && pl_poly_engine_get_beatbox_bypass(act) != 0)
                     pl_poly_engine_set_beatbox_bypass(act, bbDesired);
             }
-            /* WP-46 S5: externen Faktor-Override einmal pro Block auf die
-             * aktive Engine anwenden (auch eine gerade aktivierte neue
-             * Engine erbt so den aktuellen Spiegel im selben Block). */
+            /* WP-46 S5: externen Faktor-Override einmal pro Block anwenden
+             * (auch eine gerade aktivierte neue Engine erbt den Spiegel). */
             for (v = 0; v < PL_MAX_VOICES; v++)
                 pl_poly_engine_set_voice_factor_override(act, v,
                     PL_POLY_LOAD_RLX(&s->ovrFactor[v]),
@@ -2209,17 +2375,31 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
                 int pm = atomic_load_explicit(&s->pendingMotor, memory_order_relaxed);
                 atomic_store_explicit(&s->pending, NULL, memory_order_relaxed);
                 begin_priming(s, pend, pf, po, pm);
+                /* Aktuelle Spiegel vor dem Primer uebernehmen. */
+                swap_sync_params(s, pend, &s->primingSeenGen, 1);
             }
         }
-        /* (1b) Genau ein budgetiertes Haeppchen je Callback: hoechstens
-         * maxBlock UND hoechstens die tatsaechliche Callback-Laenge, damit der
-         * Nachweis "pro Callback <= block" auch bei kleinen Host-Bloecken gilt
-         * (prepare klemmt maxBlock intern auf mindestens FRAME). */
+        /* (1b) Catch-Up-Priming mit 2x-Block-Budget: in jedem Callback bis zu
+         * 2 Haeppchen a maxBlock. Die Echtzeit rueckt um nSamples vor, der
+         * Cursor um bis zu 2*nSamples -> Rueckstand schrumpft bis exakt 0. */
         if (s->priming != NULL) {
-            int budget = (nSamples < s->maxBlock) ? nSamples : s->maxBlock;
-            prime_step(s, budget);
-            if (s->primeRemaining <= 0) {
-                /* Priming fertig -> aktivieren und Crossfade starten. */
+            const int unit = (nSamples < s->maxBlock) ? nSamples : s->maxBlock;
+            int total = 0;
+            int got;
+            got = prime_step(s, unit);
+            total += got;
+            if (got == unit) {
+                got = prime_step(s, unit);
+                total += got;
+            }
+            atomic_store_explicit(&s->lastPrimeChunk, total,
+                                  memory_order_relaxed);
+            if (s->primeCursorAbs >= s->histAbs) {
+                /* Priming lueckenlos bis zur Gegenwart -> aktivieren. */
+                PL_PolyEngine* ne = s->priming;
+                PL_PolyEngine* oldActive = PL_POLY_ACTIVE_LOAD(s);
+                uint32_t prevGen = s->activeSeenGen;
+                s->priming = NULL;
                 atomic_store_explicit(&s->activeFft, s->primingFft,
                                       memory_order_release);
                 atomic_store_explicit(&s->activeOsamp, s->primingOsamp,
@@ -2230,15 +2410,22 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
                                       s->primingBeatboxBypass,
                                       memory_order_release);
                 atomic_store_explicit(&s->activeFormantLookahead,
-                    pl_poly_engine_get_formant_lookahead(s->priming) ? 1 : 0,
+                    pl_poly_engine_get_formant_lookahead(ne) ? 1 : 0,
                     memory_order_release);
-                s->fading  = PL_POLY_ACTIVE_LOAD(s);
-                s->fadeLen = s->fadeSamples;
-                s->fadePos = 0;
-                atomic_store_explicit(&s->fadingFlag, 1, memory_order_release);
+                s->fading     = oldActive;
+                s->fadingSeenGen = prevGen;
+                s->fadeLen    = s->fadeSamples;
+                s->fadePos    = 0;
+                atomic_store_explicit(&s->fadingFlag, 1,
+                                      memory_order_release);
+                swap_sync_params(s, ne, &s->activeSeenGen, 1);
+                pl_poly_engine_set_detected_f0(ne,
+                    PL_POLY_LOAD_RLX(&s->detF0),
+                    PL_POLY_LOAD_RLX(&s->detVoiced));
+                atomic_store_explicit(&s->cachedLatency,
+                    pl_poly_engine_get_latency(ne), memory_order_release);
                 /* WP-32b: neue Engine mit Release veroeffentlichen. */
-                PL_POLY_ACTIVE_STORE(s, s->priming);
-                s->priming = NULL;
+                PL_POLY_ACTIVE_STORE(s, ne);
             }
         }
     }
@@ -2255,6 +2442,7 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
          * Off (1x) bleibt das Bestandsverhalten unveraendert. */
         if (PL_POLY_LOAD_RLX(&s->unisonMode) != PL_UNISON_OFF)
             sync_voice_mirror(s, act);
+        poly_swap_diag_publish(s);
         return;
     }
 
@@ -2300,8 +2488,17 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
         pos += n;
 
         if (s->fadePos >= s->fadeLen) {
-            /* Fade fertig: alte Engine ausmustern (Freigabe im Message-Thread). */
-            atomic_store_explicit(&s->retired, s->fading, memory_order_release);
+            /* Fade fertig: alte Engine in den lock-freien Retired-Ring legen
+             * (Freigabe ausschliesslich im Message-Thread). */
+            {
+                const uint32_t head = atomic_load_explicit(
+                    &s->retiredHead, memory_order_relaxed);
+                atomic_store_explicit(
+                    &s->retiredRing[head & (PL_SWAP_RETIRED_CAP - 1u)],
+                    s->fading, memory_order_release);
+                atomic_store_explicit(&s->retiredHead, head + 1u,
+                                      memory_order_release);
+            }
             s->fading = NULL;
             atomic_store_explicit(&s->fadingFlag, 0, memory_order_release);
 
@@ -2325,6 +2522,7 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
                 PL_PolyEngine* act = PL_POLY_ACTIVE_LOAD(s);
                 sync_voice_mirror(s, act);
             }
+            poly_swap_diag_publish(s);
             return;
         }
     }
@@ -2332,157 +2530,558 @@ void pl_poly_swap_process(PL_PolySwap* s, const float* const* in,
         PL_PolyEngine* act = PL_POLY_ACTIVE_LOAD(s);
         sync_voice_mirror(s, act);
     }
+    poly_swap_diag_publish(s);
 }
 
 /* ------------------------------------------------------------------------- */
 /*                              Diagnose                                     */
 /* ------------------------------------------------------------------------- */
 
+#define PL_PS_DIAG_RETRY   ( 8 )
+
+static int ps_nn_model_count(void)
+{
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    return pl_formant_nn_model_count();
+#else
+    return PL_FNN_MODEL_COUNT;
+#endif
+}
+
+static int ps_is_nn_model(int modelIdx)
+{
+    return (modelIdx >= 1 && modelIdx <= ps_nn_model_count()) ? 1 : 0;
+}
+
+/* Audio-Thread: schreibt den kompletten Diagnose-Snapshot unter dem Seqlock.
+ * Alle Nutzfelder sind atomar (relaxed); die Ordnung liefert seq + Fence. */
+static void poly_swap_diag_publish(PL_PolySwap* s)
+{
+    PL_PolySwapDiag* d;
+    PL_PolyEngine* a;
+    uint32_t seq;
+    int i;
+
+    if (s == NULL)
+        return;
+    d = &s->diag;
+    a = PL_POLY_ACTIVE_LOAD(s);
+
+    seq = atomic_load_explicit(&d->seq, memory_order_relaxed);
+    atomic_store_explicit(&d->seq, seq + 1u, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+
+    if (a != NULL) {
+        atomic_store_explicit(&d->activeVoices,
+                              pl_poly_engine_active_voices(a),
+                              memory_order_relaxed);
+        for (i = 0; i < PL_MAX_VOICES; ++i) {
+            atomic_store_explicit(&d->voiceNote[i],
+                pl_poly_engine_voice_note(a, i), memory_order_relaxed);
+            atomic_store_explicit(&d->voiceState[i],
+                pl_poly_engine_voice_state(a, i), memory_order_relaxed);
+            atomic_store_explicit(&d->voiceFactor[i],
+                pl_poly_engine_voice_factor(a, i), memory_order_relaxed);
+            atomic_store_explicit(&d->voiceSmoothedFactor[i],
+                pl_poly_engine_voice_smoothed_factor(a, i),
+                memory_order_relaxed);
+            atomic_store_explicit(&d->voiceBurstGain[i],
+                pl_poly_engine_voice_burst_gain(a, i), memory_order_relaxed);
+        }
+        atomic_store_explicit(&d->lastWetRms,
+            pl_poly_engine_last_wet_rms(a), memory_order_relaxed);
+        atomic_store_explicit(&d->bbHarmRms,
+            pl_poly_engine_bb_harm_rms(a), memory_order_relaxed);
+        atomic_store_explicit(&d->bbPercRms,
+            pl_poly_engine_bb_perc_rms(a), memory_order_relaxed);
+        atomic_store_explicit(&d->agcGain,
+            pl_poly_engine_agc_gain(a), memory_order_relaxed);
+        atomic_store_explicit(&d->tbEnvPeak,
+            pl_poly_engine_tb_env_peak(a), memory_order_relaxed);
+        {
+            float cents[PL_HUMANIZE_MAX_VOICES];
+            float delay[PL_HUMANIZE_MAX_VOICES];
+            float pct[PL_HUMANIZE_MAX_VOICES];
+            float gain[PL_HUMANIZE_MAX_VOICES];
+            for (i = 0; i < PL_HUMANIZE_MAX_VOICES; ++i) {
+                cents[i] = 0.0f;
+                delay[i] = 0.0f;
+                pct[i] = 0.0f;
+                gain[i] = 1.0f;
+            }
+            pl_poly_engine_get_humanize_telemetry(a, cents, delay, pct, gain);
+            for (i = 0; i < PL_HUMANIZE_MAX_VOICES; ++i) {
+                atomic_store_explicit(&d->humCents[i], cents[i],
+                                      memory_order_relaxed);
+                atomic_store_explicit(&d->humDelayMs[i], delay[i],
+                                      memory_order_relaxed);
+                atomic_store_explicit(&d->humFormantPct[i], pct[i],
+                                      memory_order_relaxed);
+                atomic_store_explicit(&d->humGain[i], gain[i],
+                                      memory_order_relaxed);
+            }
+        }
+        {
+            PL_PolyVoiceCounters pc;
+            memset(&pc, 0, sizeof(pc));
+            pl_poly_engine_get_counters(a, &pc);
+            atomic_store_explicit(&d->voicesProcessed, pc.voicesProcessed,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&d->voicesSkippedIdle,
+                                  pc.voicesSkippedIdle, memory_order_relaxed);
+            atomic_store_explicit(&d->voicePrimeBlocks, pc.voicePrimeBlocks,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&d->voiceFrames, pc.voiceFrames,
+                                  memory_order_relaxed);
+        }
+        {
+            float srcTmp[PL_LPC_ORDER];
+            float fac = 1.0f;
+            long long tm = 0;
+            int act = 0;
+            int n, k;
+            memset(srcTmp, 0, sizeof(srcTmp));
+            n = pl_poly_engine_get_formant_src_diag(a, srcTmp, PL_LPC_ORDER,
+                                                    &fac, &tm, &act);
+            if (n < 0) n = 0;
+            if (n > PL_LPC_ORDER) n = PL_LPC_ORDER;
+            for (k = 0; k < PL_LPC_ORDER; ++k)
+                atomic_store_explicit(&d->srcK[k], srcTmp[k],
+                                      memory_order_relaxed);
+            atomic_store_explicit(&d->nSrcK, n, memory_order_relaxed);
+            atomic_store_explicit(&d->formantFactor, fac,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&d->lpcTime, tm, memory_order_relaxed);
+            atomic_store_explicit(&d->lpcActive, act, memory_order_relaxed);
+        }
+        atomic_store_explicit(&d->formantModel,
+            pl_poly_engine_get_formant_model(a), memory_order_relaxed);
+        atomic_store_explicit(&d->diagNnVoiced,
+            PL_POLY_LOAD_RLX(&s->detVoiced), memory_order_relaxed);
+        atomic_store_explicit(&d->sampleRate, s->sampleRate,
+                              memory_order_relaxed);
+    } else {
+        atomic_store_explicit(&d->activeVoices, 0, memory_order_relaxed);
+        for (i = 0; i < PL_MAX_VOICES; ++i) {
+            atomic_store_explicit(&d->voiceNote[i], -1, memory_order_relaxed);
+            atomic_store_explicit(&d->voiceState[i], PL_VOICE_IDLE,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&d->voiceFactor[i], 0.0f,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&d->voiceSmoothedFactor[i], 1.0f,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&d->voiceBurstGain[i], 1.0f,
+                                  memory_order_relaxed);
+        }
+        atomic_store_explicit(&d->lastWetRms, 0.0f, memory_order_relaxed);
+        atomic_store_explicit(&d->bbHarmRms, 0.0f, memory_order_relaxed);
+        atomic_store_explicit(&d->bbPercRms, 0.0f, memory_order_relaxed);
+        atomic_store_explicit(&d->agcGain, 1.0f, memory_order_relaxed);
+        atomic_store_explicit(&d->tbEnvPeak, 0.0f, memory_order_relaxed);
+        for (i = 0; i < PL_HUMANIZE_MAX_VOICES; ++i) {
+            atomic_store_explicit(&d->humCents[i], 0.0f, memory_order_relaxed);
+            atomic_store_explicit(&d->humDelayMs[i], 0.0f,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&d->humFormantPct[i], 0.0f,
+                                  memory_order_relaxed);
+            atomic_store_explicit(&d->humGain[i], 1.0f, memory_order_relaxed);
+        }
+        atomic_store_explicit(&d->voicesProcessed, 0ull, memory_order_relaxed);
+        atomic_store_explicit(&d->voicesSkippedIdle, 0ull,
+                              memory_order_relaxed);
+        atomic_store_explicit(&d->voicePrimeBlocks, 0ull,
+                              memory_order_relaxed);
+        atomic_store_explicit(&d->voiceFrames, 0ull, memory_order_relaxed);
+        for (i = 0; i < PL_LPC_ORDER; ++i)
+            atomic_store_explicit(&d->srcK[i], 0.0f, memory_order_relaxed);
+        atomic_store_explicit(&d->nSrcK, 0, memory_order_relaxed);
+        atomic_store_explicit(&d->formantFactor, 1.0f, memory_order_relaxed);
+        atomic_store_explicit(&d->lpcTime, 0, memory_order_relaxed);
+        atomic_store_explicit(&d->lpcActive, 0, memory_order_relaxed);
+        atomic_store_explicit(&d->formantModel, 0, memory_order_relaxed);
+        atomic_store_explicit(&d->diagNnVoiced, 0, memory_order_relaxed);
+        atomic_store_explicit(&d->sampleRate, s->sampleRate,
+                              memory_order_relaxed);
+    }
+
+    atomic_thread_fence(memory_order_release);
+    atomic_store_explicit(&d->seq, seq + 2u, memory_order_release);
+}
+
+static int diag_read_int(const PL_PolySwap* s, const _Atomic int* p, int def)
+{
+    const PL_PolySwapDiag* d = &s->diag;
+    int attempt;
+    int v = def;
+    for (attempt = 0; attempt < PL_PS_DIAG_RETRY; ++attempt) {
+        uint32_t seq1 = atomic_load_explicit(&((PL_PolySwapDiag*)d)->seq,
+                                             memory_order_acquire);
+        uint32_t seq2;
+        if ((seq1 & 1u) != 0u)
+            continue;
+        v = atomic_load_explicit(p, memory_order_relaxed);
+        atomic_thread_fence(memory_order_acquire);
+        seq2 = atomic_load_explicit(&((PL_PolySwapDiag*)d)->seq,
+                                    memory_order_acquire);
+        if (seq1 == seq2)
+            break;
+    }
+    return v;
+}
+
+static float diag_read_float(const PL_PolySwap* s, const _Atomic float* p,
+                             float def)
+{
+    const PL_PolySwapDiag* d = &s->diag;
+    int attempt;
+    float v = def;
+    for (attempt = 0; attempt < PL_PS_DIAG_RETRY; ++attempt) {
+        uint32_t seq1 = atomic_load_explicit(&((PL_PolySwapDiag*)d)->seq,
+                                             memory_order_acquire);
+        uint32_t seq2;
+        if ((seq1 & 1u) != 0u)
+            continue;
+        v = atomic_load_explicit(p, memory_order_relaxed);
+        atomic_thread_fence(memory_order_acquire);
+        seq2 = atomic_load_explicit(&((PL_PolySwapDiag*)d)->seq,
+                                    memory_order_acquire);
+        if (seq1 == seq2)
+            break;
+    }
+    return v;
+}
+
+typedef struct {
+    float srcK[PL_LPC_ORDER];
+    int nSrcK;
+    float factor;
+    long long lpcTime;
+    int lpcActive;
+    int formantModel;
+    int voiced;
+    double sampleRate;
+} PSFormantSnap;
+
+static void diag_read_formant(const PL_PolySwap* s, PSFormantSnap* out)
+{
+    const PL_PolySwapDiag* d = &s->diag;
+    int attempt, k;
+    memset(out, 0, sizeof(*out));
+    out->factor = 1.0f;
+    out->sampleRate = 48000.0;
+    for (attempt = 0; attempt < PL_PS_DIAG_RETRY; ++attempt) {
+        uint32_t seq1 = atomic_load_explicit(&((PL_PolySwapDiag*)d)->seq,
+                                             memory_order_acquire);
+        uint32_t seq2;
+        if ((seq1 & 1u) != 0u)
+            continue;
+        for (k = 0; k < PL_LPC_ORDER; ++k)
+            out->srcK[k] = atomic_load_explicit(&d->srcK[k],
+                                                memory_order_relaxed);
+        out->nSrcK = atomic_load_explicit(&d->nSrcK, memory_order_relaxed);
+        out->factor = atomic_load_explicit(&d->formantFactor,
+                                           memory_order_relaxed);
+        out->lpcTime = atomic_load_explicit(&d->lpcTime, memory_order_relaxed);
+        out->lpcActive = atomic_load_explicit(&d->lpcActive,
+                                              memory_order_relaxed);
+        out->formantModel = atomic_load_explicit(&d->formantModel,
+                                                 memory_order_relaxed);
+        out->voiced = atomic_load_explicit(&d->diagNnVoiced,
+                                           memory_order_relaxed);
+        out->sampleRate = atomic_load_explicit(&d->sampleRate,
+                                               memory_order_relaxed);
+        atomic_thread_fence(memory_order_acquire);
+        seq2 = atomic_load_explicit(&((PL_PolySwapDiag*)d)->seq,
+                                    memory_order_acquire);
+        if (seq1 == seq2)
+            break;
+    }
+}
+
+static void poly_swap_diag_get_humanize(const PL_PolySwap* s,
+                                        float* outCents8,
+                                        float* outDelayMs8,
+                                        float* outFormantPct,
+                                        float* outGain)
+{
+    const PL_PolySwapDiag* d;
+    int attempt, v;
+
+    if (outCents8 != NULL)
+        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) outCents8[v] = 0.0f;
+    if (outDelayMs8 != NULL)
+        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) outDelayMs8[v] = 0.0f;
+    if (outFormantPct != NULL)
+        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) outFormantPct[v] = 0.0f;
+    if (outGain != NULL)
+        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) outGain[v] = 1.0f;
+    if (s == NULL)
+        return;
+    d = &s->diag;
+    for (attempt = 0; attempt < PL_PS_DIAG_RETRY; ++attempt) {
+        uint32_t seq1 = atomic_load_explicit(&((PL_PolySwapDiag*)d)->seq,
+                                             memory_order_acquire);
+        uint32_t seq2;
+        if ((seq1 & 1u) != 0u)
+            continue;
+        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+            if (outCents8 != NULL)
+                outCents8[v] = atomic_load_explicit(&d->humCents[v],
+                                                    memory_order_relaxed);
+            if (outDelayMs8 != NULL)
+                outDelayMs8[v] = atomic_load_explicit(&d->humDelayMs[v],
+                                                      memory_order_relaxed);
+            if (outFormantPct != NULL)
+                outFormantPct[v] = atomic_load_explicit(&d->humFormantPct[v],
+                                                        memory_order_relaxed);
+            if (outGain != NULL)
+                outGain[v] = atomic_load_explicit(&d->humGain[v],
+                                                  memory_order_relaxed);
+        }
+        atomic_thread_fence(memory_order_acquire);
+        seq2 = atomic_load_explicit(&((PL_PolySwapDiag*)d)->seq,
+                                    memory_order_acquire);
+        if (seq1 == seq2)
+            break;
+    }
+}
+
+static int poly_swap_compute_nn_internal(PL_PolySwap* s, const float* srcK,
+                                         int nSrcK, float factor,
+                                         long long lpcTime, int lpcActive,
+                                         const PSFormantSnap* snap,
+                                         float* nnK, int maxNnK)
+{
+    int i;
+    if (srcK == NULL || nnK == NULL || !lpcActive
+        || nSrcK < PL_PS_NN_K_COUNT || maxNnK < PL_PS_NN_K_COUNT)
+        return 0;
+    if (!ps_is_nn_model(snap->formantModel)) {
+        for (i = 0; i < PL_PS_NN_K_COUNT && i < maxNnK; ++i)
+            nnK[i] = 0.0f;
+        return 0;
+    }
+#if defined(PL_ENABLE_FORMANT_NN) && PL_ENABLE_FORMANT_NN
+    while (atomic_exchange_explicit(&s->diagBusy, 1, memory_order_acquire)
+           != 0) {
+        /* UI-/Diagnose-Serialisierung; der Audio-Thread beruehrt das nie. */
+    }
+    {
+        float pred[PL_PS_NN_K_COUNT];
+        long long dt = (s->diagNnTime > 0) ? (lpcTime - s->diagNnTime) : 1;
+        const float target = snap->voiced ? 1.0f : 0.0f;
+        const double tauSec = (target > s->diagNnBlend) ? 0.015 : 0.035;
+        const int modelIdx = snap->formantModel - 1;
+        float coef, b;
+        const double sr = (snap->sampleRate > 0.0) ? snap->sampleRate
+                                                   : 48000.0;
+
+        if (dt < 1) dt = 1;
+        if (dt > 48000) dt = 48000;
+        s->diagNnTime = lpcTime;
+        if (!s->diagNnInit
+            || s->diagNn.sampleRate != sr) {
+            pl_formant_nn_init(&s->diagNn, sr, PL_FNN_SMOOTH_MS);
+            s->diagNnInit = 1;
+            s->diagNnModel = modelIdx;
+            s->diagNnBlend = target;
+        } else if (s->diagNnModel != modelIdx) {
+            pl_formant_nn_set_model(&s->diagNn, modelIdx);
+            s->diagNnModel = modelIdx;
+        }
+        pl_formant_nn_predict(&s->diagNn, srcK, factor, (int)dt, pred);
+        coef = (float)(1.0 - exp(-(double)dt / (tauSec * sr)));
+        s->diagNnBlend += (target - s->diagNnBlend) * coef;
+        if (target == 0.0f && s->diagNnBlend < 1.0e-5f)
+            s->diagNnBlend = 0.0f;
+        else if (target == 1.0f && s->diagNnBlend > 1.0f - 1.0e-5f)
+            s->diagNnBlend = 1.0f;
+        b = s->diagNnBlend;
+        for (i = 0; i < PL_PS_NN_K_COUNT; ++i)
+            nnK[i] = (1.0f - b) * srcK[i] + b * pred[i];
+    }
+    atomic_store_explicit(&s->diagBusy, 0, memory_order_release);
+    return PL_PS_NN_K_COUNT;
+#else
+    (void)s;
+    (void)factor;
+    (void)lpcTime;
+    return 0;
+#endif
+}
+
 int pl_poly_swap_active_voices(const PL_PolySwap* s)
 {
-    PL_PolyEngine* a;
     if (s == NULL)
         return 0;
-    a = PL_POLY_ACTIVE_LOAD(s);
-    return (a != NULL) ? pl_poly_engine_active_voices(a) : 0;
+    return diag_read_int(s, &s->diag.activeVoices, 0);
 }
 
 int pl_poly_swap_voice_note(const PL_PolySwap* s, int v)
 {
-    PL_PolyEngine* a;
-    if (s == NULL)
+    if (s == NULL || v < 0 || v >= PL_MAX_VOICES)
         return -1;
-    a = PL_POLY_ACTIVE_LOAD(s);
-    return (a != NULL) ? pl_poly_engine_voice_note(a, v) : -1;
+    return diag_read_int(s, &s->diag.voiceNote[v], -1);
 }
 
 int pl_poly_swap_voice_state(const PL_PolySwap* s, int v)
 {
-    PL_PolyEngine* a;
-    if (s == NULL)
+    if (s == NULL || v < 0 || v >= PL_MAX_VOICES)
         return PL_VOICE_IDLE;
-    a = PL_POLY_ACTIVE_LOAD(s);
-    return (a != NULL) ? pl_poly_engine_voice_state(a, v) : PL_VOICE_IDLE;
+    return diag_read_int(s, &s->diag.voiceState[v], PL_VOICE_IDLE);
 }
 
 float pl_poly_swap_voice_factor(const PL_PolySwap* s, int v)
 {
-    PL_PolyEngine* a;
-    if (s == NULL)
+    if (s == NULL || v < 0 || v >= PL_MAX_VOICES)
         return 0.0f;
-    a = PL_POLY_ACTIVE_LOAD(s);
-    return (a != NULL) ? pl_poly_engine_voice_factor(a, v) : 0.0f;
+    return diag_read_float(s, &s->diag.voiceFactor[v], 0.0f);
 }
 
 float pl_poly_swap_voice_smoothed_factor(const PL_PolySwap* s, int v)
 {
-    PL_PolyEngine* a;
-    if (s == NULL)
+    if (s == NULL || v < 0 || v >= PL_MAX_VOICES)
         return 1.0f;
-    a = PL_POLY_ACTIVE_LOAD(s);
-    return (a != NULL) ? pl_poly_engine_voice_smoothed_factor(a, v) : 1.0f;
+    return diag_read_float(s, &s->diag.voiceSmoothedFactor[v], 1.0f);
 }
 
 float pl_poly_swap_last_wet_rms(const PL_PolySwap* s)
 {
-    PL_PolyEngine* a;
     if (s == NULL)
         return 0.0f;
-    a = PL_POLY_ACTIVE_LOAD(s);
-    return (a != NULL) ? pl_poly_engine_last_wet_rms(a) : 0.0f;
+    return diag_read_float(s, &s->diag.lastWetRms, 0.0f);
 }
 
 float pl_poly_swap_bb_harm_rms(const PL_PolySwap* s)
 {
-    PL_PolyEngine* a;
     if (s == NULL)
         return 0.0f;
-    a = PL_POLY_ACTIVE_LOAD(s);
-    return (a != NULL) ? pl_poly_engine_bb_harm_rms(a) : 0.0f;
+    return diag_read_float(s, &s->diag.bbHarmRms, 0.0f);
 }
 
 float pl_poly_swap_bb_perc_rms(const PL_PolySwap* s)
 {
-    PL_PolyEngine* a;
     if (s == NULL)
         return 0.0f;
-    a = PL_POLY_ACTIVE_LOAD(s);
-    return (a != NULL) ? pl_poly_engine_bb_perc_rms(a) : 0.0f;
+    return diag_read_float(s, &s->diag.bbPercRms, 0.0f);
 }
 
 float pl_poly_swap_agc_gain(const PL_PolySwap* s)
 {
-    PL_PolyEngine* a;
     if (s == NULL)
         return 1.0f;
-    a = PL_POLY_ACTIVE_LOAD(s);
-    return (a != NULL) ? pl_poly_engine_agc_gain(a) : 1.0f;
+    return diag_read_float(s, &s->diag.agcGain, 1.0f);
 }
 
 float pl_poly_swap_tb_env_peak(const PL_PolySwap* s)
 {
-    PL_PolyEngine* a;
     if (s == NULL)
         return 0.0f;
-    a = PL_POLY_ACTIVE_LOAD(s);
-    return (a != NULL) ? pl_poly_engine_tb_env_peak(a) : 0.0f;
+    return diag_read_float(s, &s->diag.tbEnvPeak, 0.0f);
 }
 
 float pl_poly_swap_voice_burst_gain(const PL_PolySwap* s, int voice)
 {
-    PL_PolyEngine* a;
-    if (s == NULL)
+    if (s == NULL || voice < 0 || voice >= PL_MAX_VOICES)
         return 1.0f;
-    a = PL_POLY_ACTIVE_LOAD(s);
-    return (a != NULL) ? pl_poly_engine_voice_burst_gain(a, voice) : 1.0f;
+    return diag_read_float(s, &s->diag.voiceBurstGain[voice], 1.0f);
 }
 
 void pl_poly_swap_get_counters(const PL_PolySwap* s, PL_PolyVoiceCounters* out)
 {
-    PL_PolyEngine* a;
+    const PL_PolySwapDiag* d;
+    int attempt;
+
     if (out == NULL)
         return;
     memset(out, 0, sizeof(*out));
     if (s == NULL)
         return;
-    a = PL_POLY_ACTIVE_LOAD((PL_PolySwap*)s);
-    if (a != NULL)
-        pl_poly_engine_get_counters(a, out);
+    d = &s->diag;
+    for (attempt = 0; attempt < PL_PS_DIAG_RETRY; ++attempt) {
+        uint32_t seq1 = atomic_load_explicit(&((PL_PolySwapDiag*)d)->seq,
+                                             memory_order_acquire);
+        uint32_t seq2;
+        if ((seq1 & 1u) != 0u)
+            continue;
+        out->voicesProcessed = atomic_load_explicit(
+            &d->voicesProcessed, memory_order_relaxed);
+        out->voicesSkippedIdle = atomic_load_explicit(
+            &d->voicesSkippedIdle, memory_order_relaxed);
+        out->voicePrimeBlocks = atomic_load_explicit(
+            &d->voicePrimeBlocks, memory_order_relaxed);
+        out->voiceFrames = atomic_load_explicit(
+            &d->voiceFrames, memory_order_relaxed);
+        atomic_thread_fence(memory_order_acquire);
+        seq2 = atomic_load_explicit(&((PL_PolySwapDiag*)d)->seq,
+                                    memory_order_acquire);
+        if (seq1 == seq2)
+            break;
+    }
 }
 
 int pl_poly_swap_get_formant_diag(const PL_PolySwap* s, float* srcK,
                                   float* nnK, int maxK, float* factorOut)
 {
-    PL_PolyEngine* a;
+    PSFormantSnap snap;
+    int n, i, lim;
 
     if (s == NULL)
         return 0;
-    a = PL_POLY_ACTIVE_LOAD((PL_PolySwap*)s);
-    return (a != NULL)
-        ? pl_poly_engine_get_formant_diag(a, srcK, nnK, maxK, factorOut) : 0;
+    diag_read_formant(s, &snap);
+    if (srcK == NULL || maxK <= 0)
+        n = 0;
+    else {
+        lim = maxK;
+        if (lim > PL_LPC_ORDER)
+            lim = PL_LPC_ORDER;
+        n = snap.nSrcK;
+        if (n > lim)
+            n = lim;
+        for (i = 0; i < n; ++i)
+            srcK[i] = snap.srcK[i];
+    }
+    if (nnK != NULL && maxK > 0) {
+        for (i = 0; i < maxK && i < PL_PS_NN_K_COUNT; ++i)
+            nnK[i] = 0.0f;
+        if (srcK != NULL && maxK >= PL_PS_NN_K_COUNT
+            && n >= PL_PS_NN_K_COUNT && snap.lpcActive) {
+            if (poly_swap_compute_nn_internal((PL_PolySwap*)s, srcK, n,
+                    snap.factor, snap.lpcTime, snap.lpcActive, &snap,
+                    nnK, maxK) > 0) {
+                if (factorOut != NULL)
+                    *factorOut = snap.factor;
+            }
+        }
+    }
+    return n;
 }
 
 int pl_poly_swap_get_formant_src_diag(const PL_PolySwap* s, float* srcK,
                                       int maxK, float* factorOut,
                                       long long* timeOut, int* activeOut)
 {
-    PL_PolyEngine* a;
+    PSFormantSnap snap;
+    int n, i, lim;
 
-    if (s == NULL) {
-        if (factorOut != NULL) *factorOut = 1.0f;
-        if (timeOut != NULL) *timeOut = 0;
-        if (activeOut != NULL) *activeOut = 0;
+    if (factorOut != NULL) *factorOut = 1.0f;
+    if (timeOut != NULL) *timeOut = 0;
+    if (activeOut != NULL) *activeOut = 0;
+    if (s == NULL || srcK == NULL || maxK <= 0)
         return 0;
-    }
-    a = PL_POLY_ACTIVE_LOAD((PL_PolySwap*)s);
-    if (a == NULL) {
-        if (factorOut != NULL) *factorOut = 1.0f;
-        if (timeOut != NULL) *timeOut = 0;
-        if (activeOut != NULL) *activeOut = 0;
-        return 0;
-    }
-    return pl_poly_engine_get_formant_src_diag(a, srcK, maxK, factorOut,
-                                               timeOut, activeOut);
+    diag_read_formant(s, &snap);
+    lim = maxK;
+    if (lim > PL_LPC_ORDER)
+        lim = PL_LPC_ORDER;
+    n = snap.nSrcK;
+    if (n > lim)
+        n = lim;
+    for (i = 0; i < n; ++i)
+        srcK[i] = snap.srcK[i];
+    if (factorOut != NULL) *factorOut = snap.factor;
+    if (timeOut != NULL) *timeOut = snap.lpcTime;
+    if (activeOut != NULL) *activeOut = snap.lpcActive;
+    return n;
 }
 
 int pl_poly_swap_compute_formant_nn_diag(const PL_PolySwap* s,
@@ -2491,14 +3090,11 @@ int pl_poly_swap_compute_formant_nn_diag(const PL_PolySwap* s,
                                          int lpcActive, float* nnK,
                                          int maxNnK)
 {
-    PL_PolyEngine* a;
-
+    PSFormantSnap snap;
     if (s == NULL)
         return 0;
-    a = PL_POLY_ACTIVE_LOAD((PL_PolySwap*)s);
-    return (a != NULL)
-        ? pl_poly_engine_compute_formant_nn_diag(a, srcK, nSrcK, factor,
-                                                 lpcTime, lpcActive, nnK,
-                                                 maxNnK)
-        : 0;
+    diag_read_formant(s, &snap);
+    return poly_swap_compute_nn_internal((PL_PolySwap*)s, srcK, nSrcK,
+                                         factor, lpcTime, lpcActive, &snap,
+                                         nnK, maxNnK);
 }

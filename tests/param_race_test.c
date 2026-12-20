@@ -240,7 +240,16 @@ static void* audio_thread(void* arg)
 
 typedef struct {
     PL_Instance* inst;
+    unsigned char* stateBlob;
+    size_t stateSize;
 } ControlCtx;
+
+static void set_live_param(PL_Instance* inst, PL_ParamId id, double v)
+{
+    atomic_store_explicit(&g_live[id], (float)v, memory_order_relaxed);
+    pl_instance_set_param(inst, id, v);
+    atomic_fetch_add_explicit(&g_setter_calls, 1, memory_order_relaxed);
+}
 
 static void* control_thread(void* arg)
 {
@@ -261,23 +270,56 @@ static void* control_thread(void* arg)
             const int even = ((k / 50) & 1) == 0;
             const int fftIdx = even ? 2 : 0;      /* 4096 <-> 1024 */
             const int osIdx  = even ? 0 : 1;      /* 4    <-> 8    */
-            atomic_store_explicit(&g_live[PL_PARAM_FFT_SIZE],
-                                  (float)fftIdx, memory_order_relaxed);
-            pl_instance_set_param(inst, PL_PARAM_FFT_SIZE, (double)fftIdx);
-            atomic_store_explicit(&g_live[PL_PARAM_OVERSAMPLING],
-                                  (float)osIdx, memory_order_relaxed);
-            pl_instance_set_param(inst, PL_PARAM_OVERSAMPLING, (double)osIdx);
+            set_live_param(inst, PL_PARAM_FFT_SIZE, (double)fftIdx);
+            set_live_param(inst, PL_PARAM_OVERSAMPLING, (double)osIdx);
             atomic_fetch_add_explicit(&g_reconf_count, 1,
                                       memory_order_relaxed);
         }
 
-        /* Quellmodus periodisch wechseln: FREE / MIDI_MONO / MIDI_POLY. */
+        /* Quellmodus periodisch wechseln: alle 7 pitchSource-Modi. */
         if ((k % 100) == 0) {
-            static const double kSrc[3] = { 0.0, 2.0, 3.0 };
-            const double src = kSrc[(k / 100) % 3];
-            atomic_store_explicit(&g_live[PL_PARAM_PITCH_SOURCE],
-                                  (float)src, memory_order_relaxed);
-            pl_instance_set_param(inst, PL_PARAM_PITCH_SOURCE, src);
+            static const double kSrc[7] = { 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 };
+            const double src = kSrc[(k / 100) % 7];
+            set_live_param(inst, PL_PARAM_PITCH_SOURCE, src);
+        }
+
+        /* Motor-, Lookahead-, Beatbox- und Freeze-Wechsel. */
+        if ((k % 70) == 0) {
+            set_live_param(inst, PL_PARAM_ENGINE_MOTOR,
+                           (double)((k / 70) % 5));
+            set_live_param(inst, PL_PARAM_FORMANT_LOOKAHEAD,
+                           (double)(((k / 70) & 1) ? 1 : 0));
+            set_live_param(inst, PL_PARAM_BEATBOX_BYPASS,
+                           (double)(((k / 70) & 1) ? 1 : 0));
+            set_live_param(inst, PL_PARAM_FREEZE_ACTIVE,
+                           (double)(((k / 70) & 1) ? 1 : 0));
+            set_live_param(inst, PL_PARAM_FREEZE_MODE,
+                           (double)((k / 70) % 3));
+            set_live_param(inst, PL_PARAM_FREEZE_PITCH_FOLLOW,
+                           (double)(((k / 70) & 1) ? 1 : 0));
+            set_live_param(inst, PL_PARAM_SUSTAIN_MODE,
+                           (double)((k / 70) % 3));
+            atomic_fetch_add_explicit(&g_reconf_count, 1,
+                                      memory_order_relaxed);
+        }
+
+        /* Formant-Diagnose (UI-Leser) waehrend der Audio-Thread schreibt. */
+        if ((k % 25) == 0) {
+            float srcK[64], nnK[64], fac = 1.0f;
+            int n;
+            memset(nnK, 0, sizeof(nnK));
+            n = pl_instance_get_formant_diag(inst, srcK, nnK, 64, &fac);
+            (void)n;
+            if (!isfinite(fac))
+                atomic_fetch_add_explicit(&g_naninf, 1,
+                                          memory_order_relaxed);
+        }
+
+        /* State-Load/Resync parallel zum Audio-Block. */
+        if (ctx->stateBlob != NULL && ctx->stateSize > 0
+            && (k % 200) == 0) {
+            (void)pl_instance_state_load(inst, ctx->stateBlob,
+                                         ctx->stateSize);
         }
 
         /* service ausschliesslich hier (Thread-Vertrag). */
@@ -355,6 +397,8 @@ int main(void)
     pthread_t tAudio, tControl;
     AudioCtx audioCtx;
     ControlCtx controlCtx;
+    unsigned char* stateBlob = NULL;
+    size_t stateSize = 0;
     unsigned long long det1, det2;
     long blocks, setters, reconfigs, naninf;
     int i;
@@ -381,9 +425,21 @@ int main(void)
         return 1;
     }
 
+    /* Gueltigen State-Blob einmal sichern (fuer paralleles state_load). */
+    stateBlob = (unsigned char*)calloc(4096u, 1u);
+    if (stateBlob != NULL) {
+        stateSize = pl_instance_state_save(inst, stateBlob, 4096u);
+        if (stateSize == 0u) {
+            free(stateBlob);
+            stateBlob = NULL;
+        }
+    }
+
     /* --- echter Parallelbetrieb --- */
     audioCtx.inst = inst;
     controlCtx.inst = inst;
+    controlCtx.stateBlob = stateBlob;
+    controlCtx.stateSize = stateSize;
     if (pthread_create(&tAudio, NULL, audio_thread, &audioCtx) != 0) {
         printf("result       : FAIL (pthread_create audio)\n");
         pl_instance_destroy(&inst);
@@ -434,6 +490,7 @@ int main(void)
 
     pl_instance_release(inst);
     pl_instance_destroy(&inst);
+    free(stateBlob);
 
     printf("result       : %s\n", g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;

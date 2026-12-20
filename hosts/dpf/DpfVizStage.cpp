@@ -911,7 +911,7 @@ void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
     const double sr = std::max(8000.0, host.vizSampleRate());
     rebuildTables(sr);
 
-    const uint32_t wp = tel->writePosition();
+    const uint64_t wp = tel->writePosition();
     const double now = stageNow();
     const float dt = clampf(lastDt_, 0.001f, 0.25f);
     const float alpha = 1.0f - std::exp(-dt / 0.10f);
@@ -2762,7 +2762,7 @@ void DpfVizStage::drawWaterfall(DpfVizHost& host, ImVec2 pos, ImVec2 size,
      * FFT + glTexSubImage2D work and stops scrolling when audio stops. */
     {
         const DpfTelemetryBridge* tel = host.vizTelemetry();
-        const uint32_t wp = (tel != nullptr) ? tel->writePosition() : 0u;
+        const uint64_t wp = (tel != nullptr) ? tel->writePosition() : 0u;
         const double now = stageNow();
         if (wp != lastWfWritePos_ && now - lastWfColumnTime_ >= (1.0 / 30.0))
         {

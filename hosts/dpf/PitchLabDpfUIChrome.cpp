@@ -87,22 +87,28 @@ void PitchLabDpfUI::drawHeader(ImVec2 pos, ImVec2 size)
     const float inner   = 10.0f;
     float tx = pos.x + size.x - kBandPadX;
 
-    /* Tile 4 - OUT (stereo peak meter). */
+    /* Tile 4 - OUT (stereo peak meter, L and R independent). */
     {
         const float w = 88.0f;
         const ImVec2 mn(tx - w, tileY);
         const ImVec2 mx(tx, tileY + tileH);
         panel(dl, mn, mx, t.bgInput, t.border, 3.0f, 1.0f);
-        const float peak = (plugin != nullptr)
-            ? clampf(plugin->telemetry().getPeakOut(), 0.0f, 1.0f) : 0.0f;
-        const bool clip = peak > 0.98f;
+        const float peakL = (plugin != nullptr)
+            ? clampf(plugin->telemetry().getPeakOutL(), 0.0f, 1.0f) : 0.0f;
+        const float peakR = (plugin != nullptr)
+            ? clampf(plugin->telemetry().getPeakOutR(), 0.0f, 1.0f) : 0.0f;
+        const float peakMax = std::max(peakL, peakR);
+        const bool clipL = peakL > 0.98f;
+        const bool clipR = peakR > 0.98f;
+        const bool clip = clipL || clipR;
         char peakTxt[24];
-        if (peak <= 1.0e-5f)
+        if (peakMax <= 1.0e-5f)
             std::snprintf(peakTxt, sizeof(peakTxt), "-inf");
         else if (clip)
             std::snprintf(peakTxt, sizeof(peakTxt), "CLIP");
         else
-            std::snprintf(peakTxt, sizeof(peakTxt), "%.0f dB", linearToDb(peak));
+            std::snprintf(peakTxt, sizeof(peakTxt), "%.0f dB",
+                          linearToDb(peakMax));
         text(dl, ImVec2(mn.x + inner, tileY + 4.0f), t.textMuted, "OUT",
              8.5f, monoFont());
         textRight(dl, ImVec2(mx.x - inner, tileY + 4.0f),
@@ -110,9 +116,9 @@ void PitchLabDpfUI::drawHeader(ImVec2 pos, ImVec2 size)
         const float barL = mn.x + inner;
         const float barR = mx.x - inner;
         meter(dl, ImVec2(barL, tileY + 18.0f), ImVec2(barR, tileY + 22.0f),
-              peak, clip ? t.rose : t.emerald, t.bgElevated, false);
+              peakL, clipL ? t.rose : t.emerald, t.bgElevated, false);
         meter(dl, ImVec2(barL, tileY + 24.0f), ImVec2(barR, tileY + 28.0f),
-              peak, clip ? t.rose : t.emerald, t.bgElevated, false);
+              peakR, clipR ? t.rose : t.emerald, t.bgElevated, false);
         tx -= w + tileGap;
     }
 
@@ -692,7 +698,8 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
             toggleClicked = segButton(dl, "##bbTog", togMin, togSize,
                 on ? "ON" : "OFF", on, theme().amber);
             if (toggleClicked)
-                setParamValue(PL_PARAM_BEATBOX_BYPASS, on ? 0.0f : 1.0f);
+                commitParamValue(PL_PARAM_BEATBOX_BYPASS,
+                                 on ? 0.0f : 1.0f);
         }
         else if (i == 3)
         {
@@ -702,11 +709,11 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
             if (toggleClicked)
             {
                 if (on)
-                    setParamValue(PL_PARAM_HUMANIZE_AMOUNT, 0.0f);
+                    commitParamValue(PL_PARAM_HUMANIZE_AMOUNT, 0.0f);
                 else
-                    setParamValue(PL_PARAM_HUMANIZE_AMOUNT,
-                                  (humanizeLastNonZero_ > 0.5f)
-                                      ? humanizeLastNonZero_ : 50.0f);
+                    commitParamValue(PL_PARAM_HUMANIZE_AMOUNT,
+                                     (humanizeLastNonZero_ > 0.5f)
+                                         ? humanizeLastNonZero_ : 50.0f);
             }
         }
         else if (i == 5)
@@ -715,7 +722,7 @@ void PitchLabDpfUI::drawChain(ImVec2 pos, ImVec2 size)
             toggleClicked = segButton(dl, "##fmTog", togMin, togSize,
                 on ? "ON" : "OFF", on, theme().violet);
             if (toggleClicked)
-                setParamValue(PL_PARAM_FORMANT_MODE, on ? 0.0f : 1.0f);
+                commitParamValue(PL_PARAM_FORMANT_MODE, on ? 0.0f : 1.0f);
         }
         ImGui::PopID();
 
@@ -792,7 +799,8 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
             ImGui::SetCursorScreenPos(ImVec2(x, ctrlY));
             ImGui::SetNextItemWidth(w);
             if (ImGui::Combo("##qbSource", &cur, d->choices, d->nChoices))
-                setParamValue(PL_PARAM_PITCH_SOURCE, static_cast<float>(cur));
+                commitParamValue(PL_PARAM_PITCH_SOURCE,
+                                 static_cast<float>(cur));
         }
         x += w;
     }
@@ -914,7 +922,8 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
         ImGui::SetNextItemWidth(w);
         if (d != nullptr && ImGui::Combo("##qbEngine", &cur, d->choices,
                                          d->nChoices))
-            setParamValue(PL_PARAM_ENGINE_MOTOR, static_cast<float>(cur));
+            commitParamValue(PL_PARAM_ENGINE_MOTOR,
+                             static_cast<float>(cur));
         x += w;
     }
     sep();
@@ -937,7 +946,8 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
         static const char* const qbFormant[3] = { "Off", "Pres.", "Flat." };
         if (segmented("qbFormant", ImVec2(x, ctrlY),
                       ImVec2(w, ctrlH), qbFormant, 3, &cur, t.violet))
-            setParamValue(PL_PARAM_FORMANT_MODE, static_cast<float>(cur));
+            commitParamValue(PL_PARAM_FORMANT_MODE,
+                             static_cast<float>(cur));
         x += w;
     }
     sep();
@@ -953,7 +963,8 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
         ImGui::SetNextItemWidth(w);
         if (d != nullptr && ImGui::Combo("##qbBeatbox", &cur, d->choices,
                                          d->nChoices))
-            setParamValue(PL_PARAM_BEATBOX_BYPASS, static_cast<float>(cur));
+            commitParamValue(PL_PARAM_BEATBOX_BYPASS,
+                             static_cast<float>(cur));
         x += w;
     }
     sep();
