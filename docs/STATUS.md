@@ -8,6 +8,29 @@
 
 ---
 
+## Pre-1.0 Audit — Paket C (DSP-Korrektheit, Timing & 96-kHz-Härtung) (2026-12-20) ✅️
+
+Umgesetzt gemäß [`AUDIT.md`](../AUDIT.md) und [`PLAN_AUDIT_PACKAGE_C.md`](PLAN_AUDIT_PACKAGE_C.md) auf `feat/audit-package-c` (`6337884`, `0a47aeb`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`95` unverändert; alle Dateien unter `tests/baseline/` 100 % unverändert).
+
+**Umfang (P0.5, P0.8, P1.2, P1.7, P2.3, P2.5, P2.6 Whistle-Teil):**
+- **Formant-Spitzenkorrektur (`P0.5`, Option P0.5-A):** Off-by-One-Doppelmultiplikation `r² → r` in `src/dsp/pl_formant.c` (`j = prevB + 1`) behoben; Cepstrum-LPC-Attack-Schwellen auf die saubere Hülle nachkalibriert (`PL_LPC_CEPS_ERR_LO_DB = 1,4`, `HI_DB = 4,0`; `AS1-WSOLA-Cepstrum` von `+1,81` auf `+0,82 dB` verbessert, `formant_test P2 +12 HT` von `439` auf `154 ct`, `FH1c` auf `fit_scale()` `0,920/1,080`).
+- **Timing & Latenz-Ausrichtung (`P0.8`):** `pl_mix.c` allokiert `dryRing` (`ringCap`) dynamisch über `16512` hinaus (exakte Dry/Wet-Ausrichtung auch bei `16384-FFT + Beatbox + Lookahead` und `PSYNC 200 ms` @ 96 kHz `> 42.000` Samples); `bbPercRing` in `pl_poly_engine.c` dynamisch dimensioniert und um `+ eng->lpcLookSamples` erweitert (kein 6,7-ms-Versatz mehr).
+- **96-kHz-Härtung in 5 Kernmodulen (`P1.2`):**
+  - `pl_lpc.c`: zeitkonstante Skalierung von Analysefenster, Kurzfenster, Cepstrum-FFT, SpecWarp-FFT, Update-Hop und IR-Taps bei fester `PL_LPC_ORDER = 64`, Grundtonsuche ab `k = 2` (`>= 60 Hz` → 110-Hz-Männerstimme bei 96 kHz innerhalb `0,03 dB` von 48 kHz); bei `> 54 kHz` automatischer Fallback von Formant-NN auf Cepstrum-LPC inkl. Ausgrauung/Hinweis in der DPF-UI (`PitchLabDpfUIControls.cpp`, `PitchLabDpfUIDeckCore.cpp`).
+  - `pl_beatbox_sep.c`: zeitkonstanter Hop (`256` @ 88,2/96 kHz = exakt `375 Frames/s`) und 40-Band-Kappung bei `24 kHz` (`nActiveBins`).
+  - `pl_pitch_detect.c`: skalierte Anti-Aliasing-FIR-Taps (`64..256`) + echtes Windowed-Sinc-Tiefpassfilter für `decimHigh > 1`.
+  - `pl_voice_char.c`: SR-kompensierte Luftband-Normierung `breathNorm` (bei 48 kHz bit-identisch `1/0,45`, bei 96 kHz innerhalb `0,12 dB`).
+- **Shared-LPC & Stereo-Hygiene (`P1.7`):** Äußeres `if (modePreserve || modeRemove)` in `pl_poly_engine.c` entfernt (kein Einfrieren mehr beim 20-ms-`Preserve → Off`-Ausblenden); defensive Mono-Summen-Analyse für `nChannels >= 2` in `pl_lpc.c`.
+- **Blockgrößen-Invarianz & `pl_psync` (`P2.3`, Option O2):** `pl_pitch_detect_process()` liefert die echte Frame-Anzahl; Oktavschutz (`10,7 ms`) und Pausen-Reset (`PL_POLY_UNVOICED_RESET_FRAMES = 2` = `10,7 ms`) laufen über alle Blockgrößen `32..2048` zeitkonstant; `pl_psync.c` stückelt `nSamples > maxBlock` und löscht `xfadeActive` erst nach der Kanalschleife.
+- **Klick-/Stale-/NaN-Fixes (`P2.5`, `P2.6` Whistle):** Write-before-Read & weiches `enabled`-Ausblenden in `pl_transient_bypass.c`; atomare Parameter, `isfinite`-Guard und klickfreie 25-ms-`amount → 0`-Rampe in `pl_humanize.c`; atomares `fRangePacked` (`_Atomic uint64_t`) und ungefilterter High-Pfad-RMS im Stille-Gate für Pfeiftöne `> 1200 Hz` (`3200 Hz` @ `44,1..96 kHz` innerhalb `0,4 ct`).
+
+**Verifikation (2026-12-20):**
+- `make test` (`NN=1` & `NN=0`): **115/115 PASS** inkl. neuem `pl_multi_sr_block_test` (`MS1–MS5`), `git diff tests/baseline/` leer.
+- `make test-dpf` (ASan/UBSan 3/3) und `make` (CLAP/LV2/VST3/Standalone, 0 Warnungen in geänderten Dateien): **grün**.
+- `./scripts/ci.sh` komplett grün (`1509 s`): `step_core`, `step_full`, `step_asan` (`NN=1` + DPF), `step_tsan` (`NN=1` + DPF + `PL_RACE_STRESS=1`, **0 TSan-Reports**), `step_slow` (`engine_stability`: einzige Abweichung `T2` mit `1,2557 dB`, Schwelle unverändert); Praxis-Hörtest durch Nutzer bestätigt.
+
+---
+
 ## Pre-1.0 Audit — Paket A (DAW-/Absturz-Soforthilfe) & Paket B (RT-Safety, Thread-Grenze & TSan-Clean) (2026-12-20) ✅️
 
 Umgesetzt gemäß [`AUDIT.md`](../AUDIT.md), [`PLAN_AUDIT_PACKAGE_A.md`](PLAN_AUDIT_PACKAGE_A.md) und [`PLAN_AUDIT_PACKAGE_B.md`](PLAN_AUDIT_PACKAGE_B.md) auf `feat/audit-package-b` (per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`95` unverändert; alle Dateien unter `tests/baseline/` 100 % unverändert).
