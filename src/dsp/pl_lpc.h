@@ -346,6 +346,12 @@ int  pl_lpc_shared_get_lookahead_enabled(const PL_LpcShared* s);
  * (down-pitch safe). Audio-thread safe, O(1). */
 void pl_lpc_shared_set_allow_low_shelf(PL_LpcShared* s, int allow);
 
+/* Inform PL_LpcShared / PL_Lpc of the external pitch detector's source f0
+ * and voicing state for Cepstrum LPC pitch-adaptive geometry and low-shelf
+ * placement. Audio-thread safe, O(1), no allocation. Cleared on reset(). */
+void pl_lpc_shared_set_source_f0(PL_LpcShared* s, double f0Hz, int voiced);
+void pl_lpc_set_source_f0(PL_Lpc* l, double f0Hz, int voiced);
+
 /* Stimme an den gemeinsamen Verlauf anhaengen (shared == NULL loest). */
 void pl_lpc_attach_shared(PL_Lpc* l, PL_LpcShared* shared);
 /* Verzoegerung dieser Stimme (Samples). Fuer die Zusicherung im Test, dass

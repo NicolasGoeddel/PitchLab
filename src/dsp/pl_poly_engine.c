@@ -3613,6 +3613,11 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
                 if (!anyActive)
                     allowShelf = 1;
                 pl_lpc_shared_set_allow_low_shelf(lpcShared, allowShelf);
+                if (eng->detSeen) {
+                    pl_lpc_shared_set_source_f0(lpcShared,
+                                                (double)eng->detF0,
+                                                eng->detVoiced ? 1 : 0);
+                }
                 {
                     int anyNeed = 0;
                     for (vv = 0; vv < nV; vv++) {
