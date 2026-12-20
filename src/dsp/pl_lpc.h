@@ -74,6 +74,10 @@ extern "C" {
  * Ordnung 64 halbiert den Polabstand (rund 375 Hz). */
 #define PL_LPC_ORDER            ( 64 )
 
+/* C3: Formant-NN ist auf 48 kHz trainiert; oberhalb dieser Rate wird
+ * automatisch auf den 96-kHz-harten Cepstrum-LPC-Pfad umgeschaltet. */
+#define PL_FNN_MAX_SAFE_SR      ( 54000.0 )
+
 /* Pre-Emphasis-Koeffizient der Analyse: x[n] = raw[n] - c*raw[n-1] vor der
  * Autokorrelation (6 dB/Oktave), De-Emphasis nach dem Forward-Filter.
  * Die Analyzer-Anzeige rechnet diese Neigung aus der Huelle heraus, damit sie

@@ -793,21 +793,16 @@ static double psync_pipe_out(const PL_PsyncPipe* pp, int pos, int useFloor)
     return (double)pp->acc[pos] / (double)((nv < 0.25f) ? 0.25f : nv);
 }
 
-void pl_psync_process(PL_Psync* p,
-                      const float* const* in, float* const* out,
-                      int nChannels, int nSamples)
+static void psync_process_chunk(PL_Psync* p,
+                                const float* const* in, float* const* out,
+                                int nChannels, int nSamples)
 {
     int L, hop, ch, s, pi;
     int Ncur;
     void* fft;
     int oldN;
     void* oldFft;
-
-    if (p == NULL || in == NULL || out == NULL || nSamples <= 0)
-        return;
-    if (nChannels < 1) nChannels = 1;
-    if (nChannels > p->nCh) nChannels = p->nCh;
-    if (nSamples > p->maxBlock) nSamples = p->maxBlock;
+    int xfadeFinished = 0;
 
     if (p->factorFresh || p->glideMs <= 0.0) {
         p->factorCur = p->factorTarget;
@@ -960,13 +955,52 @@ void pl_psync_process(PL_Psync* p,
                 }
                 q->lastEmitted = oi + 1;
 
-                /* Ueberblendung abgeschlossen: alte Pipeline abschalten. */
+                /* Ueberblendung abgeschlossen: alte Pipeline abschalten.
+                 * Erst NACH der Kanalschleife umschalten, damit ein
+                 * Stereo-Kanal nicht mitten im Frame den Fade verliert. */
                 if (p->xfadeActive &&
                     oi >= p->xfadeStart + (long long)p->xfadeLen)
-                    p->xfadeActive = 0;
+                    xfadeFinished = 1;
             } else {
                 dst[s] = 0.0f;
             }
+        }
+    }
+    if (xfadeFinished)
+        p->xfadeActive = 0;
+}
+
+void pl_psync_process(PL_Psync* p,
+                      const float* const* in, float* const* out,
+                      int nChannels, int nSamples)
+{
+    if (p == NULL || in == NULL || out == NULL || nSamples <= 0)
+        return;
+    if (nChannels < 1) nChannels = 1;
+    if (nChannels > p->nCh) nChannels = p->nCh;
+
+    /* Kleine Bloecke laufen direkt (kein Overhead). Groessere Bloecke werden
+     * in maxBlock-Stuecke zerlegt, statt den Rest still zu verwerfen. */
+    if (nSamples <= p->maxBlock) {
+        psync_process_chunk(p, in, out, nChannels, nSamples);
+        return;
+    }
+    {
+        int off = 0;
+        while (off < nSamples) {
+            const float* inCh[PL_PSYNC_MAX_CHANNELS];
+            float* outCh[PL_PSYNC_MAX_CHANNELS];
+            int chunk = nSamples - off;
+            int ch;
+            if (chunk > p->maxBlock)
+                chunk = p->maxBlock;
+            for (ch = 0; ch < nChannels; ++ch) {
+                inCh[ch]  = (in[ch] != NULL) ? (in[ch] + off) : NULL;
+                outCh[ch] = (out[ch] != NULL) ? (out[ch] + off) : NULL;
+            }
+            psync_process_chunk(p, (const float* const*)inCh,
+                                (float* const*)outCh, nChannels, chunk);
+            off += chunk;
         }
     }
 }

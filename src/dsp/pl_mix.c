@@ -70,6 +70,15 @@ static void mix_store_i(PL_MixAtomicInt* a, int v)
 #endif
 }
 
+static int mix_load_i(const PL_MixAtomicInt* a)
+{
+#if PL_MIX_HAS_ATOMICS
+    return atomic_load_explicit((PL_MixAtomicInt*)a, memory_order_relaxed);
+#else
+    return *a;
+#endif
+}
+
 static int mix_exchange_i(PL_MixAtomicInt* a, int v)
 {
 #if PL_MIX_HAS_ATOMICS
@@ -145,6 +154,7 @@ typedef struct {
 struct PL_Mix {
     /* Dry-Ring (mono, fuer alle Kanaele gemeinsam). */
     float* dryRing;
+    PL_MixAtomicInt ringCap; /* physische Ringlaenge (nur in prepare geaendert) */
     int    writePos;        /* naechste Schreibposition */
     float  curDry;          /* Dry-Wert des aktuellen Samples (nach Tap/Blend) */
 
@@ -330,15 +340,18 @@ static void mix_choir_smooth(PL_Mix* m, PL_MixShelf* s, float* curDb,
         mix_shelf_set_db(s, cur, f0, m->sampleRate, highShelf);
 }
 
-static int mix_clamp_latency(int latencySamples)
+static int mix_clamp_latency(const PL_Mix* m, int latencySamples)
 {
     int l = latencySamples;
+    int cap = mix_load_i(&m->ringCap);
+    if (cap < 1)
+        cap = 1;
     if (l < 0)
         l = 0;
-    /* Maximal MAX-1, damit der Tap nie mit der frisch geschriebenen Position
+    /* Maximal cap-1, damit der Tap nie mit der frisch geschriebenen Position
      * kollidiert (ein Ring der Laenge N speichert N verschiedene Delays). */
-    if (l > PL_MIX_MAX_LATENCY - 1)
-        l = PL_MIX_MAX_LATENCY - 1;
+    if (l > cap - 1)
+        l = cap - 1;
     return l;
 }
 
@@ -347,9 +360,15 @@ static int mix_clamp_latency(int latencySamples)
  * geschriebene Sample liegt bei writePos-1. */
 static int mix_tap_index(const PL_Mix* m, int delay)
 {
-    int idx = m->writePos - 1 - delay;
+    int cap = mix_load_i(&m->ringCap);
+    int idx;
+    if (cap < 1)
+        return 0;
+    idx = m->writePos - 1 - delay;
     while (idx < 0)
-        idx += PL_MIX_MAX_LATENCY;
+        idx += cap;
+    if (idx >= cap)
+        idx %= cap;
     return idx;
 }
 
@@ -402,6 +421,7 @@ PL_Mix* pl_mix_create(void)
     }
 
     /* Sichere Defaults, damit ein Zugriff vor prepare() nicht entgleist. */
+    mix_store_i(&m->ringCap, PL_MIX_MAX_LATENCY);
     m->sampleRate = 48000.0;
     m->nChannels  = 1;
     m->maxBlock   = 1;
@@ -449,18 +469,33 @@ void pl_mix_destroy(PL_Mix** m)
 void pl_mix_prepare(PL_Mix* m, double sampleRate, int nChannels,
                     int maxBlock, int latencySamples)
 {
+    int need;
+
     if (m == NULL)
         return;
 
-    /* Allokation nur hier bzw. in create(). */
-    if (m->dryRing == NULL) {
-        m->dryRing = (float*)calloc(PL_MIX_MAX_LATENCY, sizeof(float));
-        if (m->dryRing == NULL)
-            return;
-    }
-
     if (!(sampleRate > 0.0))
         sampleRate = 48000.0;
+
+    /* Allokation nur hier bzw. in create(). Dynamische Kapazitaet deckt
+     * 16384-FFT + Beatbox + Lookahead + Detector-Sync + PSYNC 200 ms auch
+     * bei 192 kHz ab. */
+    need = PL_MIX_MAX_LATENCY;
+    {
+        int srNeed = 128 + 16384 + (int)(0.26 * sampleRate + 0.5) + 4096;
+        if (srNeed > need)
+            need = srNeed;
+        if (latencySamples + 4096 > need)
+            need = latencySamples + 4096;
+    }
+    if (m->dryRing == NULL || need > mix_load_i(&m->ringCap)) {
+        float* nr = (float*)calloc((size_t)need, sizeof(float));
+        if (nr == NULL)
+            return;
+        free(m->dryRing);
+        m->dryRing = nr;
+        mix_store_i(&m->ringCap, need);
+    }
 
     m->sampleRate = sampleRate;
     m->nChannels  = (nChannels < 1) ? 1
@@ -487,7 +522,7 @@ void pl_mix_prepare(PL_Mix* m, double sampleRate, int nChannels,
         - exp(-1.0 / ((double)PL_MIX_LIMIT_RELEASE_S * sampleRate)));
 
     /* Startlatenz ohne Fade. */
-    m->latency  = mix_clamp_latency(latencySamples);
+    m->latency  = mix_clamp_latency(m, latencySamples);
     m->fadeFrom = m->latency;
     m->fadeTo   = m->latency;
     m->fadePos  = 0;
@@ -505,7 +540,7 @@ void pl_mix_set_latency(PL_Mix* m, int latencySamples)
     if (m == NULL)
         return;
     {
-        int l = mix_clamp_latency(latencySamples);
+        int l = mix_clamp_latency(m, latencySamples);
 #if PL_MIX_HAS_ATOMICS
         atomic_store_explicit(&m->latPending, l, memory_order_release);
 #else
@@ -569,7 +604,7 @@ void pl_mix_reset(PL_Mix* m)
         return;
 
     if (m->dryRing != NULL)
-        memset(m->dryRing, 0, (size_t)PL_MIX_MAX_LATENCY * sizeof(float));
+        memset(m->dryRing, 0, (size_t)mix_load_i(&m->ringCap) * sizeof(float));
 
     m->writePos = 0;
     m->curDry   = 0.0f;
@@ -634,10 +669,13 @@ void pl_mix_push(PL_Mix* m, float dryMono)
 
     dryMono = mix_sanitize(dryMono);
 
-    m->dryRing[m->writePos] = dryMono;
-    m->writePos++;
-    if (m->writePos >= PL_MIX_MAX_LATENCY)
-        m->writePos = 0;
+    {
+        int cap = mix_load_i(&m->ringCap);
+        m->dryRing[m->writePos] = dryMono;
+        m->writePos++;
+        if (m->writePos >= cap)
+            m->writePos = 0;
+    }
 
     /* Dry-Tap (ggf. mit Crossfade) VOR der Mischung bestimmen. */
     m->curDry = mix_read_dry(m);

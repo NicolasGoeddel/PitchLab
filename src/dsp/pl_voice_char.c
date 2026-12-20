@@ -142,6 +142,63 @@ static inline float vc_clean(float s)
     return s;
 }
 
+/* C3: Numerisch integrierte Luftband-RMS fuer weisses Rauschen der Varianz
+ * 1/3 durch HP-Biquad, 1-Pol-LPF @ 6.5 kHz und Pre-Emphasis (1 - preA z^-1).
+ * K = 256 Punkte ueber [0, pi]; reine Vorberechnungs-Mathematik. */
+static float vc_compute_breath_rms(double sr, double preA,
+                                   float hpB0, float hpB1, float hpB2,
+                                   float hpA1, float hpA2)
+{
+    const int K = 256;
+    double acc = 0.0;
+    double lpCoef;
+    int k;
+
+    if (!(sr > 0.0) || !isfinite(sr))
+        sr = 48000.0;
+    lpCoef = 1.0 - exp(-2.0 * PL_VC_PI * 6500.0 / sr);
+    for (k = 0; k < K; ++k) {
+        const double w = PL_VC_PI * ((double)k + 0.5) / (double)K;
+        const double c1 = cos(w), s1 = -sin(w);
+        const double c2 = cos(2.0 * w), s2 = -sin(2.0 * w);
+        double nR, nI, dR, dI, hpR, hpI;
+        double hR, hI, m2;
+
+        /* Zaehler HP-Biquad */
+        nR = (double)hpB0 + (double)hpB1 * c1 + (double)hpB2 * c2;
+        nI = (double)hpB1 * s1 + (double)hpB2 * s2;
+        /* Nenner HP-Biquad */
+        dR = 1.0 + (double)hpA1 * c1 + (double)hpA2 * c2;
+        dI = (double)hpA1 * s1 + (double)hpA2 * s2;
+        {
+            const double den = dR * dR + dI * dI + 1.0e-30;
+            hpR = (nR * dR + nI * dI) / den;
+            hpI = (nI * dR - nR * dI) / den;
+        }
+        /* 1-Pol-LPF: c / (1 - (1-c) e^{-jw}) */
+        {
+            const double a = 1.0 - lpCoef;
+            const double lR = 1.0 - a * c1;
+            const double lI = -a * s1;
+            const double den = lR * lR + lI * lI + 1.0e-30;
+            hR = lpCoef * (hpR * lR + hpI * lI) / den;
+            hI = lpCoef * (hpI * lR - hpR * lI) / den;
+        }
+        /* Pre-Emphasis: 1 - preA e^{-jw} */
+        {
+            const double pR = 1.0 - preA * c1;
+            const double pI = -preA * s1;
+            const double oR = hR * pR - hI * pI;
+            const double oI = hR * pI + hI * pR;
+            m2 = oR * oR + oI * oI;
+        }
+        acc += m2;
+    }
+    acc /= (double)K;
+    acc *= (1.0 / 3.0);   /* Varianz der uniformen [-1,1]-Zufallszahl */
+    return (float)sqrt(acc);
+}
+
 static inline float vc_xorshift_f32(uint32_t* st)
 {
     uint32_t x = *st;
@@ -184,13 +241,41 @@ void pl_voice_char_prepare(PL_VoiceChar* vc, int slot, double sampleRate)
     vc->hpB2 = (float)((1.0 + cs) * 0.5 / a0);
     vc->hpA1 = (float)((-2.0 * cs) / a0);
     vc->hpA2 = (float)((1.0 - alpha) / a0);
+
+    /* C3: Luftband-Normierung. Bei 48 kHz exakt bit-identisch (1/0.45); bei
+     * anderen Raten wird die geaenderte Weissrausch-Spektraldichte und
+     * Pre-Emphasis gegen die 48-kHz-Referenz kompensiert. */
+    if (fabs(sr - 48000.0) < 1.0) {
+        vc->breathNorm = 1.0f / 0.45f;
+    } else {
+        const double pre48 = pl_lpc_preemphasis_alpha(48000.0);
+        double w48 = 2.0 * PL_VC_PI * 2000.0 / 48000.0;
+        double cs48 = cos(w48), sn48 = sin(w48);
+        double al48 = sn48 / sqrt(2.0), a048 = 1.0 + al48;
+        float b0 = (float)((1.0 + cs48) * 0.5 / a048);
+        float b1 = (float)(-(1.0 + cs48) / a048);
+        float b2 = (float)((1.0 + cs48) * 0.5 / a048);
+        float a1 = (float)((-2.0 * cs48) / a048);
+        float a2 = (float)((1.0 - al48) / a048);
+        double rms48 = (double)vc_compute_breath_rms(48000.0, pre48,
+                                                     b0, b1, b2, a1, a2);
+        double rmsSr = (double)vc_compute_breath_rms(sr, vc->preAlpha,
+                                                     vc->hpB0, vc->hpB1,
+                                                     vc->hpB2, vc->hpA1,
+                                                     vc->hpA2);
+        double norm = (rmsSr > 1.0e-12)
+                    ? (rms48 / rmsSr) * (1.0 / 0.45) : (1.0 / 0.45);
+        if (norm < 0.5) norm = 0.5;
+        if (norm > 12.0) norm = 12.0;
+        vc->breathNorm = (float)norm;
+    }
 }
 
 void pl_voice_char_reset(PL_VoiceChar* vc)
 {
     int slot;
     double sr, preAlpha, tiltK;
-    float hpB0, hpB1, hpB2, hpA1, hpA2;
+    float hpB0, hpB1, hpB2, hpA1, hpA2, breathNorm;
 
     if (vc == NULL)
         return;
@@ -201,12 +286,14 @@ void pl_voice_char_reset(PL_VoiceChar* vc)
     tiltK = vc->tiltK;
     hpB0 = vc->hpB0; hpB1 = vc->hpB1; hpB2 = vc->hpB2;
     hpA1 = vc->hpA1; hpA2 = vc->hpA2;
+    breathNorm = vc->breathNorm;
 
     memset(vc, 0, sizeof(*vc));
     vc->slot = slot;
     vc->sr = sr;
     vc->preAlpha = preAlpha;
     vc->tiltK = tiltK;
+    vc->breathNorm = breathNorm;
     vc->hpB0 = hpB0; vc->hpB1 = hpB1; vc->hpB2 = hpB2;
     vc->hpA1 = hpA1; vc->hpA2 = hpA2;
     vc->rng = 0x9E3779B9u
@@ -428,8 +515,8 @@ void pl_voice_char_process(PL_VoiceChar* vc,
             hpx1 = bpLp;
             /* Synchron zur Grundperiode f0 "atmen" */
             f0Mod = 0.78f + 0.22f * sinf((float)(2.0 * PL_VC_PI * ph));
-            /* Normierung: RMS(nPre) ~ 0.45 im Luftband -> 1/0.45. */
-            y += nPre * (rms * (1.0f / 0.45f)) * breathGain * vEnv * f0Mod;
+            /* Normierung: RMS(nPre) ~ 0.45 im Luftband bei 48 kHz. */
+            y += nPre * (rms * vc->breathNorm) * breathGain * vEnv * f0Mod;
         }
 
         if (!isfinite(y))

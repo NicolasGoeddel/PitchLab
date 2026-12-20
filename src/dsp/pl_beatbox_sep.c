@@ -32,6 +32,7 @@ struct PL_BeatboxSep {
     int    modelIndex;   /* gueltig wenn useNn                         */
     int    useNn;        /* 1 = NN-Inferenz, 0 = DSP-Fallback          */
     int    nBins;
+    int    nActiveBins;  /* Bins bis 24 kHz (Rest erbt Band 39)        */
     int    inFifoLatency;
     int    rover;
     float  magNorm;
@@ -180,33 +181,52 @@ static void init_band_filterbank(PL_BeatboxSep* s)
         bandSum[b] = 0.0;
     }
 
-    for (k = 0; k < s->nBins; ++k) {
-        const double f = (double)k * s->sampleRate / (double)s->nFft;
-        int b0;
-        double w0;
-
-        if (f <= fc[0]) {
-            b0 = 0;
-            w0 = 1.0;
-        } else if (f >= fc[PL_BB_NUM_BANDS - 1]) {
-            b0 = PL_BB_NUM_BANDS - 2;
-            w0 = 0.0;
-        } else {
-            b0 = 0;
-            while (b0 + 1 < PL_BB_NUM_BANDS - 1 && f > fc[b0 + 1])
-                b0++;
-            {
-                const double denom = fc[b0 + 1] - fc[b0];
-                double t = (denom > 0.0) ? ((f - fc[b0]) / denom) : 0.0;
-                if (t < 0.0) t = 0.0;
-                if (t > 1.0) t = 1.0;
-                w0 = 1.0 - t;
-            }
+    /* C3: nur Bins bis zur hoechsten Bandgrenze (24 kHz) tragen zur
+     * Bandenergie bei; hoehere (Ultraschall-)Bins erben Band 39. */
+    s->nActiveBins = 0;
+    {
+        const double binHz = s->sampleRate / (double)s->nFft;
+        for (k = 0; k < s->nBins; ++k) {
+            const double f = (double)k * binHz;
+            if (f <= fc[PL_BB_NUM_BANDS - 1] + 0.5 * binHz)
+                s->nActiveBins = k + 1;
         }
-        s->binBand0[k] = b0;
-        s->binW0[k]    = (float)w0;
-        bandSum[b0]     += w0;
-        bandSum[b0 + 1] += 1.0 - w0;
+        if (s->nActiveBins > s->nBins)
+            s->nActiveBins = s->nBins;
+    }
+
+    for (k = 0; k < s->nBins; ++k) {
+        if (k < s->nActiveBins) {
+            const double f = (double)k * s->sampleRate / (double)s->nFft;
+            int b0;
+            double w0;
+
+            if (f <= fc[0]) {
+                b0 = 0;
+                w0 = 1.0;
+            } else if (f >= fc[PL_BB_NUM_BANDS - 1]) {
+                b0 = PL_BB_NUM_BANDS - 2;
+                w0 = 0.0;
+            } else {
+                b0 = 0;
+                while (b0 + 1 < PL_BB_NUM_BANDS - 1 && f > fc[b0 + 1])
+                    b0++;
+                {
+                    const double denom = fc[b0 + 1] - fc[b0];
+                    double t = (denom > 0.0) ? ((f - fc[b0]) / denom) : 0.0;
+                    if (t < 0.0) t = 0.0;
+                    if (t > 1.0) t = 1.0;
+                    w0 = 1.0 - t;
+                }
+            }
+            s->binBand0[k] = b0;
+            s->binW0[k]    = (float)w0;
+            bandSum[b0]     += w0;
+            bandSum[b0 + 1] += 1.0 - w0;
+        } else {
+            s->binBand0[k] = PL_BB_NUM_BANDS - 2;
+            s->binW0[k]    = 0.0f;
+        }
     }
 
     for (b = 0; b < PL_BB_NUM_BANDS; ++b) {
@@ -235,8 +255,13 @@ PL_BeatboxSep* pl_beatbox_sep_create(double sampleRate, int hopSize)
         return NULL;
 
     s->sampleRate    = sampleRate;
-    s->hopSize       = hopSize;
     s->nFft          = choose_fft_size(sampleRate);
+    /* C3: Default-Hop zeitkonstant halten (128 @ 1024 = 375 Hz;
+     * 256 @ 2048 bei 88,2/96 kHz = exakt dieselben 375 Frames/s). */
+    if (hopSize == PL_BB_DEFAULT_HOP)
+        s->hopSize = PL_BB_DEFAULT_HOP * (s->nFft / 1024);
+    else
+        s->hopSize = hopSize;
     if (s->hopSize >= s->nFft)
         s->hopSize = s->nFft / 4;
     s->nBins         = s->nFft / 2 + 1;
@@ -544,7 +569,7 @@ static void process_hop_frame(PL_BeatboxSep* s)
     pl_rfft_forward(s->rfft, s->tdBuf, s->fdBuf);
 
     memset(bandMag, 0, sizeof(bandMag));
-    for (k = 0; k < s->nBins; ++k) {
+    for (k = 0; k < s->nActiveBins; ++k) {
         const float re = crealf(s->fdBuf[k]);
         const float im = cimagf(s->fdBuf[k]);
         const float mag = sqrtf(re * re + im * im) * s->magNorm;

@@ -210,6 +210,21 @@ void PitchLabDpfUI::drawDeckFormant(ImVec2 pos, ImVec2 size)
         const float cw = cardContentWidth();
         drawLabeledSegmented("Formant Mode", PL_PARAM_FORMANT_MODE, t.violet, cw);
         drawLabeledCombo("Formant Model", PL_PARAM_FORMANT_MODEL, t.violet, cw);
+        {
+            const int fMode = static_cast<int>(
+                values[PL_PARAM_FORMANT_MODE] + 0.5f);
+            const int fModel = static_cast<int>(
+                values[PL_PARAM_FORMANT_MODEL] + 0.5f);
+            const PL_ParamDesc* fmDesc = pl_params_at(PL_PARAM_FORMANT_MODEL);
+            const int cepsIdx = (fmDesc != nullptr && fmDesc->nChoices > 1)
+                                    ? (fmDesc->nChoices - 1) : -1;
+            const bool isNn = (fModel > 0 && fModel != cepsIdx);
+            if (motor != 0 && fMode == 1 && isNn
+                && vizSampleRate() > 54000.0) {
+                ImGui::TextColored(ImVec4(0.90f, 0.66f, 0.25f, 1.0f), "%s",
+                    "NN models require <= 48 kHz (using Cepstrum LPC)");
+            }
+        }
         drawLabeledSlider("Formant Shift", PL_PARAM_FORMANT_SHIFT, t.violet,
                           cw, "%.0f %%");
         drawLabeledSlider("Formant Depth", PL_PARAM_FORMANT_MIX, t.violet,

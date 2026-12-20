@@ -9,6 +9,54 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) \
+    && !defined(__STDC_NO_ATOMICS__)
+#  include <stdatomic.h>
+#  define PL_HUM_HAS_ATOMICS 1
+typedef _Atomic float    PL_HumAtomicFloat;
+typedef _Atomic uint32_t PL_HumAtomicU32;
+#else
+#  define PL_HUM_HAS_ATOMICS 0
+typedef float    PL_HumAtomicFloat;
+typedef uint32_t PL_HumAtomicU32;
+#endif
+
+static void hum_atomic_store_f(PL_HumAtomicFloat* a, float v)
+{
+#if PL_HUM_HAS_ATOMICS
+    atomic_store_explicit(a, v, memory_order_relaxed);
+#else
+    *a = v;
+#endif
+}
+
+static float hum_atomic_load_f(const PL_HumAtomicFloat* a)
+{
+#if PL_HUM_HAS_ATOMICS
+    return atomic_load_explicit((PL_HumAtomicFloat*)a, memory_order_relaxed);
+#else
+    return *a;
+#endif
+}
+
+static void hum_atomic_store_u32(PL_HumAtomicU32* a, uint32_t v)
+{
+#if PL_HUM_HAS_ATOMICS
+    atomic_store_explicit(a, v, memory_order_release);
+#else
+    *a = v;
+#endif
+}
+
+static uint32_t hum_atomic_load_u32(const PL_HumAtomicU32* a)
+{
+#if PL_HUM_HAS_ATOMICS
+    return atomic_load_explicit((PL_HumAtomicU32*)a, memory_order_acquire);
+#else
+    return *a;
+#endif
+}
+
 #define PL_HUM_FADE_MS      ( 25.0f )
 #define PL_HUM_SLOW_TAU_S   ( 0.55f )
 #define PL_HUM_MED_TAU_S    ( 0.14f )
@@ -81,7 +129,18 @@ struct PL_Humanize {
     PL_HumanizeVoice v[PL_HUMANIZE_MAX_VOICES];
     double sampleRate;
     int    fadeSamples;
-    PL_HumanizeParams params;
+    PL_HumanizeParams params;          /* Audio-Thread-Kopie (Snapshot) */
+    /* Thread-sicherer Parameter-Spiegel (Control -> Audio, C11-Atomik). */
+    PL_HumAtomicFloat p_amount;
+    PL_HumAtomicFloat p_timingMs;
+    PL_HumAtomicFloat p_detuneCents;
+    PL_HumAtomicFloat p_scoop;
+    PL_HumAtomicFloat p_dynamics;
+    PL_HumAtomicFloat p_formantSpreadPct;
+    PL_HumAtomicFloat p_retriggerMs;
+    PL_HumAtomicFloat p_voiceCharacterPct;
+    PL_HumAtomicU32   paramGen;
+    uint32_t          seenParamGen;
 };
 
 /* WP-98: symetrisches 16-Stimmen-Basisraster, KEIN Anker bei 0 %.
@@ -125,9 +184,27 @@ static const float kCharGritBase16[PL_HUMANIZE_MAX_VOICES] = {
 
 static float hum_clampf(float v, float lo, float hi)
 {
+    if (!isfinite(v)) return lo;
     if (v < lo) return lo;
     if (v > hi) return hi;
     return v;
+}
+
+/* Uebernimmt geaenderte Parameter atomar in die Audio-Thread-Kopie. */
+static void hum_params_sync(PL_Humanize* h)
+{
+    uint32_t g = hum_atomic_load_u32(&h->paramGen);
+    if (g == h->seenParamGen)
+        return;
+    h->seenParamGen = g;
+    h->params.amount            = hum_atomic_load_f(&h->p_amount);
+    h->params.timingMs          = hum_atomic_load_f(&h->p_timingMs);
+    h->params.detuneCents       = hum_atomic_load_f(&h->p_detuneCents);
+    h->params.scoop             = hum_atomic_load_f(&h->p_scoop);
+    h->params.dynamics          = hum_atomic_load_f(&h->p_dynamics);
+    h->params.formantSpreadPct  = hum_atomic_load_f(&h->p_formantSpreadPct);
+    h->params.retriggerMs       = hum_atomic_load_f(&h->p_retriggerMs);
+    h->params.voiceCharacterPct = hum_atomic_load_f(&h->p_voiceCharacterPct);
 }
 
 static uint32_t hum_seed(int voice)
@@ -184,6 +261,13 @@ static float hum_vc_rng_signed(PL_HumanizeVoice* v)
 static float hum_amount(const PL_Humanize* h)
 {
     return hum_clampf(h->params.amount, 0.0f, 1.0f);
+}
+
+/* Live-Wert aus dem atomaren Spiegel (Getter/Telemetrie sehen set_params()
+ * sofort, auch ohne zwischenzeitlichen Tick). */
+static float hum_live_amount(const PL_Humanize* h)
+{
+    return hum_clampf(hum_atomic_load_f(&h->p_amount), 0.0f, 1.0f);
 }
 
 static float hum_effective_delay_samp(const PL_HumanizeVoice* v)
@@ -354,13 +438,33 @@ void pl_humanize_reset(PL_Humanize* h)
 
 void pl_humanize_set_params(PL_Humanize* h, const PL_HumanizeParams* p)
 {
+    float a, ti, de, sc, dy, fs, rc, vc;
+    uint32_t gen;
+
     if (h == NULL)
         return;
     if (p == NULL) {
-        memset(&h->params, 0, sizeof(h->params));
-        return;
+        a = ti = de = sc = dy = fs = rc = vc = 0.0f;
+    } else {
+        a  = hum_clampf(p->amount, 0.0f, 1.0f);
+        ti = hum_clampf(p->timingMs, 0.0f, 30.0f);
+        de = hum_clampf(p->detuneCents, 0.0f, 30.0f);
+        sc = hum_clampf(p->scoop, 0.0f, 1.0f);
+        dy = hum_clampf(p->dynamics, 0.0f, 1.0f);
+        fs = hum_clampf(p->formantSpreadPct, 0.0f, 50.0f);
+        rc = hum_clampf(p->retriggerMs, 0.0f, 200.0f);
+        vc = hum_clampf(p->voiceCharacterPct, 0.0f, 100.0f);
     }
-    h->params = *p;
+    hum_atomic_store_f(&h->p_amount, a);
+    hum_atomic_store_f(&h->p_timingMs, ti);
+    hum_atomic_store_f(&h->p_detuneCents, de);
+    hum_atomic_store_f(&h->p_scoop, sc);
+    hum_atomic_store_f(&h->p_dynamics, dy);
+    hum_atomic_store_f(&h->p_formantSpreadPct, fs);
+    hum_atomic_store_f(&h->p_retriggerMs, rc);
+    hum_atomic_store_f(&h->p_voiceCharacterPct, vc);
+    gen = hum_atomic_load_u32(&h->paramGen) + 1u;
+    hum_atomic_store_u32(&h->paramGen, gen);
 }
 
 /* --- Onset-Trigger -------------------------------------------------------- */
@@ -372,6 +476,7 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
 
     if (h == NULL || voice < 0 || voice >= PL_HUMANIZE_MAX_VOICES)
         return;
+    hum_params_sync(h);
 
     amount = hum_amount(h);
     timing = hum_clampf(h->params.timingMs, 0.0f, 30.0f) * amount;
@@ -384,6 +489,17 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice)
     v = &h->v[voice];
 
     if (amount <= 1.0e-6f) {
+        if (v->wasActive) {
+            /* Aktive Stimme: nicht hart springen, sondern klickfrei auf
+             * 0 ms ausblenden (der Block-Tick fuehrt die Rampe fort). */
+            if (v->tapCurSamp > 0.0f) {
+                v->tapOldSamp = hum_effective_delay_samp(v);
+                v->tapCurSamp = 0.0f;
+                v->tapFade    = 0.0f;
+            }
+            v->pendingTargetSamp = 0.0f;
+            return;
+        }
         /* Bypass: sauberer, neutraler Zustand (kein Crossfade noetig). */
         v->tapOldSamp        = 0.0f;
         v->tapCurSamp        = 0.0f;
@@ -539,6 +655,7 @@ void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint16_t activeMask)
 
     if (h == NULL)
         return;
+    hum_params_sync(h);
 
     amount = hum_amount(h);
     timing = hum_clampf(h->params.timingMs, 0.0f, 30.0f) * amount;
@@ -549,31 +666,105 @@ void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint16_t activeMask)
           * 0.01f * amount;
 
     if (amount <= 1.0e-6f) {
+        int canStep = (nSamples > 0 && h->sampleRate > 0.0);
+        if (canStep) {
+            dt = (float)((double)nSamples / h->sampleRate);
+            if (!(dt > 0.0f)) {
+                canStep = 0;
+            } else {
+                cSlow = hum_clampf(1.0f - expf(-dt / PL_HUM_SLOW_TAU_S),
+                                   1.0e-6f, 0.5f);
+                cMed  = hum_clampf(1.0f - expf(-dt / PL_HUM_MED_TAU_S),
+                                   1.0e-6f, 0.5f);
+                cGain = hum_clampf(1.0f - expf(-dt / PL_HUM_GAIN_TAU_S),
+                                   1.0e-6f, 0.75f);
+                cVc   = hum_clampf(1.0f - expf(-dt / 0.035f),
+                                   1.0e-6f, 0.75f);
+            }
+        }
         for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
             PL_HumanizeVoice* hv = &h->v[v];
-            hv->tapOldSamp        = 0.0f;
-            hv->tapCurSamp        = 0.0f;
-            hv->tapFade           = 1.0f;
+            if (!hv->wasActive) {
+                /* Kalter Bypass: exakt neutral (bit-identisch zum Bestand). */
+                hv->tapOldSamp        = 0.0f;
+                hv->tapCurSamp        = 0.0f;
+                hv->tapFade           = 1.0f;
+                hv->pendingTargetSamp = 0.0f;
+                hv->delayFill         = 0;
+                hv->wasActive         = 0;
+                hv->staticNorm     = 0.0f;
+                hv->staticCents    = 0.0f;
+                hv->driftSlow      = 0.0f;
+                hv->driftMed       = 0.0f;
+                hv->scoopPos       = 0.0f;
+                hv->scoopVel       = 0.0f;
+                hv->scoopActive    = 0;
+                hv->gainNormDb     = 0.0f;
+                hv->gainTarget     = 1.0f;
+                hv->gainCur        = 1.0f;
+                hv->formantPctCur  = 0.0f;
+                hv->lastFormantPct = 0.0f;
+                hv->vcTiltCur      = 0.0f;
+                hv->vcBreathCur    = 0.0f;
+                hv->vcGritCur      = 0.0f;
+                hv->lastTotalCents = 0.0f;
+                hv->lastDelayMs    = 0.0f;
+                continue;
+            }
+            if (!canStep)
+                continue;
+            /* Aktive Stimme klickfrei auf 0 ms / 0 Effekte ausblenden. */
+            if (hv->tapCurSamp > 0.0f) {
+                hv->tapOldSamp = hum_effective_delay_samp(hv);
+                hv->tapCurSamp = 0.0f;
+                hv->tapFade    = 0.0f;
+            }
             hv->pendingTargetSamp = 0.0f;
-            hv->delayFill         = 0;
-            hv->wasActive         = 0;
-            hv->staticNorm     = 0.0f;
-            hv->staticCents    = 0.0f;
-            hv->driftSlow      = 0.0f;
-            hv->driftMed       = 0.0f;
-            hv->scoopPos       = 0.0f;
-            hv->scoopVel       = 0.0f;
-            hv->scoopActive    = 0;
-            hv->gainNormDb     = 0.0f;
-            hv->gainTarget     = 1.0f;
-            hv->gainCur        = 1.0f;
-            hv->formantPctCur  = 0.0f;
-            hv->lastFormantPct = 0.0f;
-            hv->vcTiltCur      = 0.0f;
-            hv->vcBreathCur    = 0.0f;
-            hv->vcGritCur      = 0.0f;
-            hv->lastTotalCents = 0.0f;
-            hv->lastDelayMs    = 0.0f;
+            hv->staticCents   += cSlow * (0.0f - hv->staticCents);
+            hv->driftSlow     += cSlow * (0.0f - hv->driftSlow);
+            hv->driftMed      += cMed  * (0.0f - hv->driftMed);
+            hv->scoopPos      += cMed  * (0.0f - hv->scoopPos);
+            hv->scoopVel      += cMed  * (0.0f - hv->scoopVel);
+            hv->gainCur       += cGain * (1.0f - hv->gainCur);
+            hv->formantPctCur += cGain * (0.0f - hv->formantPctCur);
+            hv->vcTiltCur     += cVc   * (0.0f - hv->vcTiltCur);
+            hv->vcBreathCur   += cVc   * (0.0f - hv->vcBreathCur);
+            hv->vcGritCur     += cVc   * (0.0f - hv->vcGritCur);
+            hv->gainTarget = 1.0f;
+            if (fabsf(hv->scoopPos) < 0.05f
+                && fabsf(hv->scoopVel) < 1.0f) {
+                hv->scoopPos = 0.0f;
+                hv->scoopVel = 0.0f;
+                hv->scoopActive = 0;
+            }
+            hv->lastTotalCents = hv->staticCents + hv->scoopPos;
+            hv->lastFormantPct = hv->formantPctCur;
+            hv->lastDelayMs = hum_effective_delay_samp(hv) * 1000.0f
+                            / (float)h->sampleRate;
+            if (hv->tapFade >= 1.0f && hv->tapCurSamp == 0.0f
+                && fabsf(hv->gainCur - 1.0f) < 1.0e-4f) {
+                hv->wasActive         = 0;
+                hv->delayFill         = 0;
+                hv->tapOldSamp        = 0.0f;
+                hv->pendingTargetSamp = 0.0f;
+                hv->staticNorm        = 0.0f;
+                hv->staticCents       = 0.0f;
+                hv->driftSlow         = 0.0f;
+                hv->driftMed          = 0.0f;
+                hv->scoopPos          = 0.0f;
+                hv->scoopVel          = 0.0f;
+                hv->scoopActive       = 0;
+                hv->gainNormDb        = 0.0f;
+                hv->gainTarget        = 1.0f;
+                hv->gainCur           = 1.0f;
+                hv->formantPctCur     = 0.0f;
+                hv->lastFormantPct    = 0.0f;
+                hv->vcTiltCur         = 0.0f;
+                hv->vcBreathCur       = 0.0f;
+                hv->vcGritCur         = 0.0f;
+                hv->lastTotalCents    = 0.0f;
+                hv->lastDelayMs       = 0.0f;
+            }
         }
         return;
     }
@@ -773,7 +964,7 @@ float pl_humanize_voice_semis(const PL_Humanize* h, int voice)
     float cents;
     if (h == NULL || voice < 0 || voice >= PL_HUMANIZE_MAX_VOICES)
         return 0.0f;
-    if (hum_amount(h) <= 1.0e-6f)
+    if (hum_live_amount(h) <= 1.0e-6f && !h->v[voice].wasActive)
         return 0.0f;
     cents = h->v[voice].lastTotalCents;
     if (!isfinite(cents) || fabsf(cents) < PL_HUM_DENORMAL_EPS)
@@ -786,7 +977,7 @@ float pl_humanize_voice_gain(const PL_Humanize* h, int voice)
     float g;
     if (h == NULL || voice < 0 || voice >= PL_HUMANIZE_MAX_VOICES)
         return 1.0f;
-    if (hum_amount(h) <= 1.0e-6f)
+    if (hum_live_amount(h) <= 1.0e-6f && !h->v[voice].wasActive)
         return 1.0f;
     g = h->v[voice].gainCur;
     if (!isfinite(g) || g < 0.5f || g > 1.5f)
@@ -799,8 +990,9 @@ float pl_humanize_voice_formant_scale(const PL_Humanize* h, int voice)
     float pct;
     if (h == NULL || voice < 0 || voice >= PL_HUMANIZE_MAX_VOICES)
         return 1.0f;
-    if (hum_amount(h) <= 1.0e-6f
-        || hum_clampf(h->params.formantSpreadPct, 0.0f, 50.0f) <= 1.0e-4f)
+    if ((hum_live_amount(h) <= 1.0e-6f && !h->v[voice].wasActive)
+        || hum_clampf(hum_atomic_load_f(&h->p_formantSpreadPct),
+                      0.0f, 50.0f) <= 1.0e-4f)
         return 1.0f;
     pct = h->v[voice].formantPctCur;
     if (!isfinite(pct) || fabsf(pct) < 1.0e-4f)
@@ -827,10 +1019,10 @@ void pl_humanize_voice_char(const PL_Humanize* h, int voice,
     out->gritAmt = 0.0f;
     if (h == NULL || voice < 0 || voice >= PL_HUMANIZE_MAX_VOICES)
         return;
-    if (hum_amount(h) <= 1.0e-6f)
+    if (hum_live_amount(h) <= 1.0e-6f && !h->v[voice].wasActive)
         return;
-    if (hum_clampf(h->params.voiceCharacterPct, 0.0f, 100.0f)
-        <= 1.0e-4f)
+    if (hum_clampf(hum_atomic_load_f(&h->p_voiceCharacterPct),
+                   0.0f, 100.0f) <= 1.0e-4f)
         return;
     v = &h->v[voice];
     t = isfinite(v->vcTiltCur) ? v->vcTiltCur : 0.0f;
@@ -884,10 +1076,10 @@ float pl_humanize_process_sample(PL_Humanize* h, int voice, float raw)
 
     if (h == NULL || voice < 0 || voice >= PL_HUMANIZE_MAX_VOICES)
         return raw;
-    if (hum_amount(h) <= 1.0e-6f)
-        return raw;
-
+    hum_params_sync(h);
     v = &h->v[voice];
+    if (hum_amount(h) <= 1.0e-6f && !v->wasActive)
+        return raw;
     if (v->delayBuf == NULL || v->delayCap <= 1)
         return raw;
     if (!isfinite(raw))
@@ -944,12 +1136,23 @@ float pl_humanize_process_sample(PL_Humanize* h, int voice, float raw)
     return out;
 }
 
+int pl_humanize_has_active_voice(const PL_Humanize* h)
+{
+    int v;
+    if (h == NULL)
+        return 0;
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v)
+        if (h->v[v].wasActive)
+            return 1;
+    return 0;
+}
+
 void pl_humanize_get_telemetry(const PL_Humanize* h, float* outCents,
                                float* outDelayMs, float* outFormantPct,
                                float* outGain)
 {
     int v;
-    const int bypass = (h == NULL || hum_amount(h) <= 1.0e-6f);
+    const int bypass = (h == NULL || hum_live_amount(h) <= 1.0e-6f);
     for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
         if (bypass) {
             if (outCents != NULL)

@@ -72,8 +72,12 @@ void pl_humanize_trigger_voice(PL_Humanize* h, int voice);
 
 /* Ein Frame/Block fuer die aktiven Stimmen fortschreiben. `activeMask`
  * ist Bit v = Stimme v klingt. Bei amount <= 1e-6 wird sauber auf den
- * Bypass-Zustand zurueckgesetzt. */
+ * Bypass-Zustand zurueckgesetzt; laufende Stimmen blenden klickfrei aus. */
 void pl_humanize_tick_frame(PL_Humanize* h, int nSamples, uint16_t activeMask);
+
+/* 1, solange mindestens eine Stimme noch im Humanize-Pfad steht (inklusive
+ * laufender 25-ms-Ausblendung nach amount = 0). Sonst 0. */
+int  pl_humanize_has_active_voice(const PL_Humanize* h);
 
 /* Pitch-Abweichung in Halbtoenen (0.0 bei Bypass). */
 float pl_humanize_voice_semis(const PL_Humanize* h, int voice);

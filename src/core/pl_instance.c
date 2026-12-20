@@ -171,6 +171,7 @@ struct PL_Instance {
     float  freezeLastDetF0;
     float  freezeRecLogF0Sum;
     float  freezeRecLogF0Weight;
+    int    freezeFollowDetSent;   /* Freeze-Loop einmalig an Motor gemeldet */
     /* Audio-thread block state of the freeze pre-stage. */
     const float* blockMonoIn;
     int          blockFreezeActive;
@@ -1367,6 +1368,7 @@ PL_Instance* pl_instance_create(void)
     s->freezeLastDetF0 = 0.0f;
     s->freezeRecLogF0Sum = 0.0f;
     s->freezeRecLogF0Weight = 0.0f;
+    s->freezeFollowDetSent = 0;
 
     /* WP-42/WP-46 Schritt 6: Der Adapter haelt nur einen Fremdzeiger und wird
      * im destroy() freigegeben, BEVOR das Modul selbst zerstoert wird. */
@@ -1676,6 +1678,7 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     s->freezeLastDetF0 = 0.0f;
     s->freezeRecLogF0Sum = 0.0f;
     s->freezeRecLogF0Weight = 0.0f;
+    s->freezeFollowDetSent = 0;
 
     if (s->midiOut != NULL) {
         pl_midi_out_request_panic(s->midiOut);
@@ -2491,6 +2494,7 @@ static int instance_process_chunk(PL_Instance* s,
     int sustainReleaseNeeded = 0;
     int freezeStateNow = PL_FREEZE_STATE_LIVE;
     int freezeFollowLive = 0;
+    int detFramesProduced = 0;
     float freezeFollowComp = 1.0f;
     float freezeFollowSemis = 0.0f;
     const float* engMonoIn = NULL;
@@ -2768,6 +2772,7 @@ static int instance_process_chunk(PL_Instance* s,
             }
             produced = pl_pitch_detect_process(s->detector, detIn,
                                                 procN, &res, &framePos);
+            detFramesProduced = produced;
         }
 
         if (det2On) {
@@ -2944,8 +2949,28 @@ static int instance_process_chunk(PL_Instance* s,
             polyDetVoiced = 1;
         }
         pl_poly_swap_set_detector_driven(s->polySwap, detDriven);
-        pl_poly_swap_set_detected_f0_ex(s->polySwap, polyDetF0,
-                                        polyDetVoiced, detOnset);
+        /* Option O2: den Motor je echtem Detektor-Frame speisen (nicht je
+         * Host-Block), damit Oktavschutz und Pausen-Reset ueber alle
+         * Blockgroessen dieselbe Zeitbasis sehen. Der Freeze-Loop wird beim
+         * Uebergang einmalig verankert. */
+        {
+            int reps = detFramesProduced;
+            if (reps > 4)
+                reps = 4;
+            if (reps == 0 && freezeFollowLive != 0
+                && !s->freezeFollowDetSent)
+                reps = 1;
+            if (reps > 0) {
+                int k;
+                for (k = 0; k < reps; ++k)
+                    pl_poly_swap_set_detected_f0_ex(s->polySwap, polyDetF0,
+                                                    polyDetVoiced, detOnset);
+                if (freezeFollowLive != 0)
+                    s->freezeFollowDetSent = 1;
+            }
+        }
+        if (!freezeFollowLive)
+            s->freezeFollowDetSent = 0;
     }
 
     /* WP-30.2: Modus-Dispatch ausschliesslich aus dem Block-Snapshot. Der

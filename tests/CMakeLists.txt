@@ -885,6 +885,17 @@ pl_add_rt_guard(pl_overload_test)
 add_test(NAME overload COMMAND pl_overload_test)
 
 # ---------------------------------------------------------------------------
+# Audit Paket C (C8): Multi-SR, variable Blockgroessen und Alignment-Matrix
+# (MS1..MS5). Label core (laufen im normalen Testlauf; schnell).
+# ---------------------------------------------------------------------------
+add_executable(pl_multi_sr_block_test multi_sr_block_test.c)
+target_link_libraries(pl_multi_sr_block_test
+    PRIVATE pl_instance pl_dsp pl_analysis m)
+target_compile_options(pl_multi_sr_block_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_multi_sr_block_test)
+add_test(NAME multi_sr_block COMMAND pl_multi_sr_block_test)
+
+# ---------------------------------------------------------------------------
 # Performance/Leerlauf: deterministischer Nachweis der beiden
 # verhaltensneutralen Massnahmen (ohne Zeitmessung, ueber Zaehler):
 #   L1 Stille-Kurzschluss im Detektor (frames_skipped_silence == frames_total,

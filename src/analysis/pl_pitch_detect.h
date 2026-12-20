@@ -100,11 +100,11 @@ void pl_pitch_detect_setMaxHz(PL_PitchDetector* d, float maxHz);
  * angewendet. Thread-safe (atomar). */
 void pl_pitch_detect_setResponsiveness(PL_PitchDetector* d, float factor);
 
-/* Analyse. Verarbeitet nSamples Mono-Samples (Host-Rate). Gibt 1 zurueck,
- * wenn mindestens ein Analyseframe abgeschlossen wurde; dann ist *result
- * gefuellt und *framePos enthaelt den Host-Sample-Index des letzten Frames
- * innerhalb des Blocks [0..nSamples-1]. Gibt 0 zurueck, wenn kein Frame
- * fertig wurde (result/framePos bleiben dann unveraendert). */
+/* Analyse. Verarbeitet nSamples Mono-Samples (Host-Rate). Gibt die Anzahl
+ * der in diesem Block abgeschlossenen Analyseframes zurueck (0 = keiner).
+ * Wenn mindestens ein Frame fertig wurde, ist *result gefuellt und *framePos
+ * enthaelt den Host-Sample-Index des letzten Frames innerhalb des Blocks
+ * [0..nSamples-1]. Bei 0 bleiben result/framePos unveraendert. */
 int pl_pitch_detect_process(PL_PitchDetector* d,
                             const float* mono,
                             int nSamples,

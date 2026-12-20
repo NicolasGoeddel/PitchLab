@@ -129,7 +129,7 @@ bool PitchLabDpfUI::paramEnabled(int index) const
         const bool isNn = (fModel > 0 && fModel != cepsIdx);
         if (fMode == 0 || motor == 0)
             return false;
-        if (fMode == 1 && isNn)
+        if (fMode == 1 && isNn && vizSampleRate() <= 54000.0)
             return false; /* Locked to 64 while an NN formant model is active. */
         return true;
     }
@@ -792,8 +792,37 @@ void PitchLabDpfUI::drawLabeledCombo(const char* label, int index, ImU32 color,
     int cur = static_cast<int>(values[index] + 0.5f);
     if (cur < 0) cur = 0;
     if (cur >= d->nChoices) cur = d->nChoices - 1;
-    if (ImGui::Combo("##c", &cur, d->choices, d->nChoices))
+    if (index == PL_PARAM_FORMANT_MODEL) {
+        /* C3: NN-Modelle > 54 kHz deaktivieren und mit Hinweis markieren. */
+        const bool nnBlocked = vizSampleRate() > 54000.0;
+        const int cepsIdx = d->nChoices - 1;
+        bool changed = false;
+        if (ImGui::BeginCombo("##c", d->choices[cur])) {
+            for (int i = 0; i < d->nChoices; ++i) {
+                const bool isNn = (i > 0 && i != cepsIdx);
+                const bool dis = nnBlocked && isNn;
+                char buf[160];
+                const char* label = d->choices[i];
+                if (dis) {
+                    std::snprintf(buf, sizeof(buf), "%s (<= 48 kHz)", label);
+                    label = buf;
+                }
+                ImGui::PushID(i);
+                if (dis) ImGui::BeginDisabled(true);
+                if (ImGui::Selectable(label, i == cur) && !dis) {
+                    cur = i;
+                    changed = true;
+                }
+                if (dis) ImGui::EndDisabled();
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        if (changed)
+            commitParamValue(index, static_cast<float>(cur));
+    } else if (ImGui::Combo("##c", &cur, d->choices, d->nChoices)) {
         commitParamValue(index, static_cast<float>(cur));
+    }
     {
         const float rowPitch = (rowPitchOverride_ > 0.0f)
             ? rowPitchOverride_ : kRowPitch;

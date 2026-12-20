@@ -19,6 +19,7 @@
 #include "pl_pitch_detect.h"
 #include "pl_fft.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -29,6 +30,7 @@
  * Feldern). Fallback ohne <stdatomic.h> bleibt verhaltensneutral. */
 #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) && !defined(__STDC_NO_ATOMICS__)
 # include <stdatomic.h>
+# define PL_PD_HAS_ATOMICS         1
 # define PL_ATOMIC_FLOAT           _Atomic float
 # define PL_ATOMIC_LOAD_RLX(p)     atomic_load_explicit((p), memory_order_relaxed)
 # define PL_ATOMIC_STORE_RLX(p, v) atomic_store_explicit((p), (v), memory_order_relaxed)
@@ -40,7 +42,10 @@
 # define PL_ATOMIC_LOAD_ULL(p)     atomic_load_explicit((p), memory_order_relaxed)
 # define PL_ATOMIC_ADD_ULL(p, v)   atomic_fetch_add_explicit((p), (v), memory_order_relaxed)
 # define PL_ATOMIC_STORE_ULL(p, v) atomic_store_explicit((p), (v), memory_order_relaxed)
+/* C7: gepackte f0-Bereichsgrenzen (min | max << 32) in einem Atomic. */
+# define PL_ATOMIC_U64             _Atomic uint64_t
 #else
+# define PL_PD_HAS_ATOMICS         0
 # define PL_ATOMIC_FLOAT           float
 # define PL_ATOMIC_LOAD_RLX(p)     (*(p))
 # define PL_ATOMIC_STORE_RLX(p, v) (*(p) = (v))
@@ -51,13 +56,15 @@
 # define PL_ATOMIC_LOAD_ULL(p)     (*(p))
 # define PL_ATOMIC_ADD_ULL(p, v)   (*(p) += (v))
 # define PL_ATOMIC_STORE_ULL(p, v) (*(p) = (v))
+# define PL_ATOMIC_U64             uint64_t
 #endif
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
 
-#define PL_FIR_TAPS            ( 64 )
+#define PL_FIR_MAX_TAPS        ( 256 )  /* C3: skaliert mit der Dezimation */
+#define PL_HIGH_FIR_MAX_TAPS   ( 64 )   /* C3: Hochton-Anti-Aliasing-FIR */
 #define PL_ANALYSIS_WIN        ( 512 )  /* kurzer Pfad N'=512 (42,7 ms @12 kHz) */
 #define PL_ANALYSIS_WIN_LONG   ( 1024 ) /* langer Pfad N'=1024 (85,3 ms @12 kHz) */
 #define PL_ANALYSIS_WIN_ULTRA  ( 192 )  /* adaptiver Ultrakurz-Pfad (16,0 ms @12 kHz) */
@@ -118,9 +125,8 @@ struct PL_PitchDetector {
     PL_ATOMIC_FLOAT a4;
     PL_ATOMIC_FLOAT gate;           /* Konfidenz-Gate */
     PL_ATOMIC_FLOAT threshold;      /* CMNDF-Schwelle */
-    /* WP-62-Rest: gueltiger f0-Bereich und Zeitverhalten der Nachfuehrung. */
-    PL_ATOMIC_FLOAT fMinHz;
-    PL_ATOMIC_FLOAT fMaxHz;
+    /* WP-62-Rest: gueltiger f0-Bereich (C7: atomar gepackt) und Zeitverhalten. */
+    PL_ATOMIC_U64   fRangePacked;   /* bits(minHz) | bits(maxHz) << 32 */
     PL_ATOMIC_FLOAT resp;
     PL_ATOMIC_FLOAT rmsGate;        /* WP-95: atomar (Control -> Audio) */
     PL_ATOMIC_INT   profile;        /* WP-95: Vocal/Bass, atomar */
@@ -138,9 +144,10 @@ struct PL_PitchDetector {
     int    tauMaxUltra;    /* ultrakurzer Pfad */
     int    bufLen;         /* Ring-/Arbeitspuffer (langer Pfad) */
 
-    /* Anti-Alias-FIR */
-    float  firCoef[PL_FIR_TAPS];
-    float  firHist[PL_FIR_TAPS];
+    /* Anti-Alias-FIR (C3: Laenge mit der Dezimation skaliert) */
+    float  firCoef[PL_FIR_MAX_TAPS];
+    float  firHist[PL_FIR_MAX_TAPS];
+    int    firTaps;
     int    firPos;
     int    decPhase;
 
@@ -194,6 +201,11 @@ struct PL_PitchDetector {
     float* highRing;
     float* highWork;
     long long highCount;
+    /* C3: Anti-Aliasing-FIR fuer die Hochton-Dezimation (decimHigh > 1). */
+    float  highFirCoef[PL_HIGH_FIR_MAX_TAPS];
+    float  highFirHist[PL_HIGH_FIR_MAX_TAPS];
+    int    highFirTaps;
+    int    highFirPos;
     void*  fftHigh;
     double* highDiff;
     double* highCmndf;
@@ -230,6 +242,81 @@ struct PL_PitchDetector {
 
     PL_PitchResult last;
 };
+
+/* -------------------------------------------------------------------------- */
+/* C7: atomar gepackte f0-Bereichsgrenzen                                     */
+/* -------------------------------------------------------------------------- */
+
+static uint64_t pl_pd_pack_range(float lo, float hi)
+{
+    uint32_t loBits, hiBits;
+    memcpy(&loBits, &lo, sizeof(loBits));
+    memcpy(&hiBits, &hi, sizeof(hiBits));
+    return (uint64_t)loBits | ((uint64_t)hiBits << 32);
+}
+
+static void pl_pd_unpack_range(uint64_t packed, float* loOut, float* hiOut)
+{
+    uint32_t loBits = (uint32_t)(packed & 0xffffffffu);
+    uint32_t hiBits = (uint32_t)(packed >> 32);
+    float lo, hi;
+    memcpy(&lo, &loBits, sizeof(lo));
+    memcpy(&hi, &hiBits, sizeof(hi));
+    if (loOut != NULL) *loOut = lo;
+    if (hiOut != NULL) *hiOut = hi;
+}
+
+static uint64_t pl_pd_load_u64(const PL_ATOMIC_U64* p)
+{
+#if PL_PD_HAS_ATOMICS
+    return atomic_load_explicit(p, memory_order_acquire);
+#else
+    return *p;
+#endif
+}
+
+static void pl_pd_store_u64(PL_ATOMIC_U64* p, uint64_t v)
+{
+#if PL_PD_HAS_ATOMICS
+    atomic_store_explicit(p, v, memory_order_release);
+#else
+    *p = v;
+#endif
+}
+
+static int pl_pd_cas_u64(PL_ATOMIC_U64* p, uint64_t* expected, uint64_t desired)
+{
+#if PL_PD_HAS_ATOMICS
+    return atomic_compare_exchange_strong_explicit(p, expected, desired,
+                                                   memory_order_acq_rel,
+                                                   memory_order_acquire) ? 1 : 0;
+#else
+    if (*p == *expected) {
+        *p = desired;
+        return 1;
+    }
+    *expected = *p;
+    return 0;
+#endif
+}
+
+/* Liest min/max mit einer einzigen atomaren Ladung; verteidigt min < max. */
+static void pl_pd_load_range(const PL_PitchDetector* d, float* loOut, float* hiOut)
+{
+    uint64_t packed;
+    float lo, hi;
+    if (d == NULL) {
+        if (loOut != NULL) *loOut = 25.0f;
+        if (hiOut != NULL) *hiOut = 1200.0f;
+        return;
+    }
+    packed = pl_pd_load_u64(&d->fRangePacked);
+    pl_pd_unpack_range(packed, &lo, &hi);
+    if (hi <= lo)
+        hi = lo + 1.0f;
+    if (loOut != NULL) *loOut = lo;
+    if (hiOut != NULL) *hiOut = hi;
+}
 
 /* -------------------------------------------------------------------------- */
 /* Hilfsfunktionen                                                            */
@@ -276,12 +363,14 @@ static double pl_median5(const double* hist, int count)
 /* Blackman-fensterbehafteter Sinc-Tiefpass, Gleichverstaerkung 1. */
 static void pl_design_fir(PL_PitchDetector* d, double cutoffHz)
 {
-    const int n = PL_FIR_TAPS;
+    const int n = d->firTaps;
     const double m = (double)(n - 1) * 0.5;
     const double fc = cutoffHz / d->fs;   /* normiert auf 0..0.5 */
     double sum = 0.0;
     int k;
 
+    if (n < 2)
+        return;
     for (k = 0; k < n; k++) {
         double x = (double)k - m;
         double sinc = (fabs(x) < 1e-9) ? (2.0 * fc)
@@ -295,6 +384,34 @@ static void pl_design_fir(PL_PitchDetector* d, double cutoffHz)
     if (fabs(sum) > 1e-12) {
         for (k = 0; k < n; k++)
             d->firCoef[k] = (float)((double)d->firCoef[k] / sum);
+    }
+}
+
+/* C3: Anti-Aliasing-FIR fuer die Hochton-Dezimation (Cutoff 0.42 * fsHigh). */
+static void pl_design_high_fir(PL_PitchDetector* d)
+{
+    const int n = d->highFirTaps;
+    const double m = (double)(n - 1) * 0.5;
+    const double cutoffHz = 0.42 * d->fsHigh;
+    const double fc = cutoffHz / d->fs;
+    double sum = 0.0;
+    int k;
+
+    if (n < 2 || !(d->fs > 0.0))
+        return;
+    for (k = 0; k < n; k++) {
+        double x = (double)k - m;
+        double sinc = (fabs(x) < 1e-9) ? (2.0 * fc)
+                                       : (sin(2.0 * M_PI * fc * x) / (M_PI * x));
+        double wn = 0.42
+                  - 0.5  * cos(2.0 * M_PI * (double)k / (double)(n - 1))
+                  + 0.08 * cos(4.0 * M_PI * (double)k / (double)(n - 1));
+        d->highFirCoef[k] = (float)(sinc * wn);
+        sum += (double)d->highFirCoef[k];
+    }
+    if (fabs(sum) > 1e-12) {
+        for (k = 0; k < n; k++)
+            d->highFirCoef[k] = (float)((double)d->highFirCoef[k] / sum);
     }
 }
 
@@ -362,15 +479,16 @@ static float pl_fir_step(PL_PitchDetector* d, float x)
 {
     float y = 0.0f;
     int k;
+    const int taps = (d->firTaps > 1) ? d->firTaps : 64;
 
     d->firHist[d->firPos] = x;
-    for (k = 0; k < PL_FIR_TAPS; k++) {
+    for (k = 0; k < taps; k++) {
         int idx = d->firPos - k;
         if (idx < 0)
-            idx += PL_FIR_TAPS;
+            idx += taps;
         y += d->firCoef[k] * d->firHist[idx];
     }
-    d->firPos = (d->firPos + 1) % PL_FIR_TAPS;
+    d->firPos = (d->firPos + 1) % taps;
     return y;
 }
 
@@ -400,8 +518,7 @@ PL_PitchDetector* pl_pitch_detect_create(void)
     PL_ATOMIC_STORE_RLX(&d->a4, 440.0f);
     PL_ATOMIC_STORE_RLX(&d->gate, 0.7f);
     PL_ATOMIC_STORE_RLX(&d->threshold, 0.15f);
-    PL_ATOMIC_STORE_RLX(&d->fMinHz, 25.0f);
-    PL_ATOMIC_STORE_RLX(&d->fMaxHz, 1200.0f);
+    pl_pd_store_u64(&d->fRangePacked, pl_pd_pack_range(25.0f, 1200.0f));
     PL_ATOMIC_STORE_RLX(&d->resp, 1.0f);
     PL_ATOMIC_STORE_RLX(&d->rmsGate, 0.0005f);   /* ~ -66 dBFS */
     PL_ATOMIC_STORE_INT(&d->profile, PL_DETECT_PROFILE_VOCAL);
@@ -416,6 +533,7 @@ PL_PitchDetector* pl_pitch_detect_create(void)
     d->tauMaxLong = 480;
     d->tauMaxUltra = 100;
     d->bufLen    = PL_ANALYSIS_WIN_LONG + d->tauMaxLong + 2;
+    d->firTaps   = 64;
 
     pl_pitch_detect_reset(d);
     return d;
@@ -467,6 +585,14 @@ void pl_pitch_detect_prepare(PL_PitchDetector* d, double sampleRate)
     d->decim = d2;
     fsDec = sampleRate / (double)d2;
     d->fsDec = fsDec;
+
+    /* C3: Anti-Alias-FIR-Laenge skaliert mit der Dezimation (64 @48k,
+     * 128 @96k, 256 @192k); bei 44,1/48 kHz exakt 64 = bit-identisch. */
+    d->firTaps = 16 * d->decim;
+    if (d->firTaps < 64)
+        d->firTaps = 64;
+    if (d->firTaps > PL_FIR_MAX_TAPS)
+        d->firTaps = PL_FIR_MAX_TAPS;
 
     d->win      = PL_ANALYSIS_WIN;
     d->winLong  = PL_ANALYSIS_WIN_LONG;
@@ -590,7 +716,12 @@ void pl_pitch_detect_prepare(PL_PitchDetector* d, double sampleRate)
         pl_design_fir(d, cutoff);
     }
     pl_design_analysis_hpf(d);
-    pl_update_analysis_lpf(d, PL_ATOMIC_LOAD_RLX(&d->fMaxHz));
+    {
+        float loTmp, hiTmp;
+        pl_pd_load_range(d, &loTmp, &hiTmp);
+        (void)loTmp;
+        pl_update_analysis_lpf(d, hiTmp);
+    }
 
     /* WP-86: 120-Hz-2.-Ord.-Butterworth-Hochpass auf fsHigh (Atem-/DC-Thump). */
     {
@@ -608,6 +739,17 @@ void pl_pitch_detect_prepare(PL_PitchDetector* d, double sampleRate)
         d->hpfHighB2 = ((1.0 + cs) * 0.5) / a0;
         d->hpfHighA1 = (-2.0 * cs) / a0;
         d->hpfHighA2 = (1.0 - alpha) / a0;
+    }
+
+    /* C3: Anti-Aliasing-FIR fuer die Hochton-Dezimation (> 48 kHz). */
+    d->highFirTaps = 0;
+    d->highFirPos = 0;
+    if (d->decimHigh > 1) {
+        int taps = 16 * d->decimHigh;
+        if (taps < 32) taps = 32;
+        if (taps > PL_HIGH_FIR_MAX_TAPS) taps = PL_HIGH_FIR_MAX_TAPS;
+        d->highFirTaps = taps;
+        pl_design_high_fir(d);
     }
 
     pl_pitch_detect_reset(d);
@@ -637,6 +779,8 @@ void pl_pitch_detect_reset(PL_PitchDetector* d)
 
     d->highDecAcc = 0.0;
     d->highDecPhase = 0;
+    memset(d->highFirHist, 0, sizeof(d->highFirHist));
+    d->highFirPos = 0;
     d->hpfHighZ1 = 0.0;
     d->hpfHighZ2 = 0.0;
     d->highCount = 0;
@@ -768,36 +912,52 @@ int pl_pitch_detect_getDetector(const PL_PitchDetector* d)
  * (Obergrenze - 1 Hz) an, damit stets min < max gilt. */
 void pl_pitch_detect_setMinHz(PL_PitchDetector* d, float minHz)
 {
-    float maxHz;
+    uint64_t cur;
     if (d == NULL)
         return;
     if (!isfinite(minHz) || minHz < 1.0f)
         minHz = 1.0f;
-    maxHz = PL_ATOMIC_LOAD_RLX(&d->fMaxHz);
-    if (!isfinite(maxHz) || maxHz <= minHz)
-        maxHz = minHz + 1.0f;
-    PL_ATOMIC_STORE_RLX(&d->fMaxHz, maxHz);
-    PL_ATOMIC_STORE_RLX(&d->fMinHz, minHz);
+    cur = pl_pd_load_u64(&d->fRangePacked);
+    for (;;) {
+        float lo, hi;
+        uint64_t next;
+        pl_pd_unpack_range(cur, &lo, &hi);
+        (void)lo;
+        if (!isfinite(hi) || hi <= minHz)
+            hi = minHz + 1.0f;
+        next = pl_pd_pack_range(minHz, hi);
+        if (pl_pd_cas_u64(&d->fRangePacked, &cur, next))
+            break;
+    }
 }
 
 /* WP-62-Rest: Obergrenze des Suchbereichs. Senkt eine zu kleine Grenze auf
  * (Untergrenze + 1 Hz) ab, damit stets min < max gilt. */
 void pl_pitch_detect_setMaxHz(PL_PitchDetector* d, float maxHz)
 {
-    float minHz;
+    uint64_t cur;
     if (d == NULL)
         return;
     if (!isfinite(maxHz) || maxHz < 2.0f)
         maxHz = 2.0f;
-    minHz = PL_ATOMIC_LOAD_RLX(&d->fMinHz);
-    if (!isfinite(minHz) || minHz < 1.0f)
-        minHz = 1.0f;
-    if (minHz >= maxHz)
-        minHz = maxHz - 1.0f;
-    if (minHz < 1.0f)
-        minHz = 1.0f;
-    PL_ATOMIC_STORE_RLX(&d->fMinHz, minHz);
-    PL_ATOMIC_STORE_RLX(&d->fMaxHz, maxHz);
+    cur = pl_pd_load_u64(&d->fRangePacked);
+    for (;;) {
+        float lo, hi;
+        uint64_t next;
+        pl_pd_unpack_range(cur, &lo, &hi);
+        (void)hi;
+        if (!isfinite(lo) || lo < 1.0f)
+            lo = 1.0f;
+        if (lo >= maxHz)
+            lo = maxHz - 1.0f;
+        if (lo < 1.0f)
+            lo = 1.0f;
+        if (lo >= maxHz)
+            maxHz = lo + 1.0f;
+        next = pl_pd_pack_range(lo, maxHz);
+        if (pl_pd_cas_u64(&d->fRangePacked, &cur, next))
+            break;
+    }
 }
 
 /* WP-62-Rest: Multiplikator der Glaettungszeit (Default 1.0). */
@@ -1622,6 +1782,8 @@ static void pl_analyse_frame(PL_PitchDetector* d)
     /* WP-97: Verfahren einmal pro Frame atomar lesen. */
     const int algo = PL_ATOMIC_LOAD_INT(&d->detector);
     const int backward = (algo == PL_DETECT_ALGO_YIN_FAST) ? 1 : 0;
+    float rangeLo = 25.0f, rangeHi = 1200.0f;
+    pl_pd_load_range(d, &rangeLo, &rangeHi);
 
     /* Ring linearisieren: work[0] = aeltestes, work[bufLen-1] = neuestes. */
     for (i = 0; i < d->bufLen; i++) {
@@ -1666,33 +1828,58 @@ static void pl_analyse_frame(PL_PitchDetector* d)
     PL_ATOMIC_ADD_ULL(&d->framesTotal, 1ull);
 
     if (rmsShort < rmsGate && rmsLong < rmsGate) {
-        double dt = (double)d->hop / d->fsDec;
-        double alphaRms = 1.0 - exp(-dt / 0.060);
-        PL_ATOMIC_ADD_ULL(&d->framesSkippedSilence, 1ull);
-        d->rmsSlow += alphaRms * (rmsShort - d->rmsSlow);
-        if (d->rmsSlow < 1e-20)
-            d->rmsSlow = 0.0;
-        d->last.confidence = 0.0f;
-        d->last.rms        = (float)rmsShort;
-        d->last.f0         = 0.0f;
-        d->last.f0Fast     = 0.0f;
-        d->last.voiced     = 0;
-        d->last.midiNote   = -1;
-        d->last.cents      = 0.0f;
-        d->last.onset      = 0;
-        /* Glaettungszustand bleibt erhalten (wie im regulaeren unvoiced-Zweig). */
-        d->highPending = 0;
-        d->prevVoiced = 0;
-        if (d->unvoicedRun < 1000000)
-            d->unvoicedRun++;
-        return;
+        int highPathActive = 0;
+        double rmsHigh = 0.0;
+        /* C7: Bei Pitch Max > 1200 Hz auch den ungefilterten Hochton-Pfad
+         * pruefen, bevor leise Pfeiftöne als Stille verworfen werden. Bei
+         * hi <= 1200 Hz bleibt highPathActive == 0 (bit-identisch). */
+        if (rangeHi > (float)PL_F_MAX_HZ && d->highRing != NULL
+            && d->highWork != NULL && d->winHigh > 0
+            && d->highBufLen >= d->winHigh) {
+            double eHigh = 0.0;
+            int iH;
+            long long startH = d->highCount - (long long)d->winHigh;
+            for (iH = 0; iH < d->winHigh; ++iH) {
+                long long idx = (startH + (long long)iH)
+                              % (long long)d->highBufLen;
+                float vh;
+                if (idx < 0)
+                    idx += d->highBufLen;
+                vh = d->highRing[(int)idx];
+                eHigh += (double)vh * (double)vh;
+            }
+            rmsHigh = sqrt(eHigh / (double)d->winHigh);
+            highPathActive = 1;
+        }
+        if (!highPathActive || rmsHigh < rmsGate) {
+            double dt = (double)d->hop / d->fsDec;
+            double alphaRms = 1.0 - exp(-dt / 0.060);
+            PL_ATOMIC_ADD_ULL(&d->framesSkippedSilence, 1ull);
+            d->rmsSlow += alphaRms * (rmsShort - d->rmsSlow);
+            if (d->rmsSlow < 1e-20)
+                d->rmsSlow = 0.0;
+            d->last.confidence = 0.0f;
+            d->last.rms        = (float)rmsShort;
+            d->last.f0         = 0.0f;
+            d->last.f0Fast     = 0.0f;
+            d->last.voiced     = 0;
+            d->last.midiNote   = -1;
+            d->last.cents      = 0.0f;
+            d->last.onset      = 0;
+            /* Glaettungszustand bleibt erhalten (wie im regulaeren unvoiced-Zweig). */
+            d->highPending = 0;
+            d->prevVoiced = 0;
+            if (d->unvoicedRun < 1000000)
+                d->unvoicedRun++;
+            return;
+        }
     }
 
     PL_ATOMIC_ADD_ULL(&d->framesExpensive, 1ull);
 
     {
-        const double lo = (double)PL_ATOMIC_LOAD_RLX(&d->fMinHz);
-        const double hi = (double)PL_ATOMIC_LOAD_RLX(&d->fMaxHz);
+        const double lo = (double)rangeLo;
+        const double hi = (double)rangeHi;
         int tauMinShortEff = d->tauMin;
         int tauMinLongEff  = d->tauMinLong;
         int mayBeBassHarmonic;
@@ -2383,7 +2570,9 @@ int pl_pitch_detect_process(PL_PitchDetector* d,
      * verstaerkt Halbsample-Rasterfehler (z.B. 330 Hz -> 164 Hz). Bei
      * maxHz <= 1200 ist die Kappung bit-identisch zum Bestand. */
     {
-        float curMax = PL_ATOMIC_LOAD_RLX(&d->fMaxHz);
+        float loTmp, curMax;
+        pl_pd_load_range(d, &loTmp, &curMax);
+        (void)loTmp;
         if (curMax > (float)PL_F_MAX_HZ)
             curMax = (float)PL_F_MAX_HZ;
         if (fabsf(curMax - d->lpfLastMaxHz) > 0.5f)
@@ -2423,6 +2612,24 @@ int pl_pitch_detect_process(PL_PitchDetector* d,
             int storeHigh = 0;
             if (d->decimHigh <= 1) {
                 storeHigh = 1;
+            } else if (d->highFirTaps > 1) {
+                /* C3: Anti-Aliasing-FIR statt roher Boxcar-Mittelung. */
+                const int hTaps = d->highFirTaps;
+                float yf = 0.0f;
+                int k;
+                d->highFirHist[d->highFirPos] = x;
+                for (k = 0; k < hTaps; ++k) {
+                    int idx = d->highFirPos - k;
+                    if (idx < 0)
+                        idx += hTaps;
+                    yf += d->highFirCoef[k] * d->highFirHist[idx];
+                }
+                d->highFirPos = (d->highFirPos + 1) % hTaps;
+                if (++d->highDecPhase >= d->decimHigh) {
+                    xh = (double)yf;
+                    d->highDecPhase = 0;
+                    storeHigh = 1;
+                }
             } else {
                 d->highDecAcc += xh;
                 if (++d->highDecPhase >= d->decimHigh) {
@@ -2496,7 +2703,7 @@ int pl_pitch_detect_process(PL_PitchDetector* d,
                 }
                 d->lastAnalysis = d->decCount;
                 pl_analyse_frame(d);
-                produced = 1;
+                produced++;
                 pos = i;
             }
         }

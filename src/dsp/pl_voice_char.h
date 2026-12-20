@@ -38,6 +38,7 @@ typedef struct {
     double   sr;
     double   preAlpha;
     double   tiltK;       /* tan(pi * 800 / sr) */
+    float    breathNorm;  /* SR-kompensierte Luftband-Normierung (C3) */
 
     /* 1-pole / 1-zero bilinear glottal tilt shelf (0 dB @ 800 Hz) */
     float    tiltDbCur;

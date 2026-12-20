@@ -374,7 +374,8 @@ static int voice_pool_effective_lpc_order(const PL_VoicePool* pool)
     if (pool == NULL)
         return PL_LPC_ORDER;
     if (pool->formantMode == SPARTA_PITCH_SHIFT_FORMANT_PRESERVE
-        && voice_pool_is_nn_model(pool->formantModel))
+        && voice_pool_is_nn_model(pool->formantModel)
+        && !(pool->sampleRate > PL_FNN_MAX_SAFE_SR))
         return PL_LPC_ORDER;
     return pool->lpcOrder;
 }
@@ -1418,6 +1419,12 @@ void pl_voice_pool_set_formant_model(PL_VoicePool* pool, int modelIndex)
 #else
         idx = 0;                 /* kein NN im Build -> Classic LPC */
 #endif
+    }
+    /* C3: oberhalb 54 kHz ist der NN-Kern nicht sicher -> Cepstrum-LPC als
+     * Fallback aktivieren, die gespeicherte Modellwahl aber erhalten. */
+    if (nnEnabled && pool->sampleRate > PL_FNN_MAX_SAFE_SR) {
+        nnEnabled = 0;
+        cepsEnabled = 1;
     }
     pool->formantModel = idx;
     if (pool->lpcShared != NULL)
@@ -3814,6 +3821,13 @@ int pl_voice_pool_compute_formant_nn_diag(PL_VoicePool* pool, const float* srcK,
 
     /* WP-81f / WP-103: Classic LPC (0) und Cepstrum LPC haben keine NN-Kurve. */
     if (!voice_pool_is_nn_model(pool->formantModel)) {
+        int i;
+        for (i = 0; i < PL_VP_NN_K_COUNT && i < maxNnK; ++i)
+            nnK[i] = 0.0f;
+        return 0;
+    }
+    /* C3: > 54 kHz Cepstrum-Fallback -> keine 48-kHz-NN-Diagnose ausgeben. */
+    if (pool->sampleRate > PL_FNN_MAX_SAFE_SR) {
         int i;
         for (i = 0; i < PL_VP_NN_K_COUNT && i < maxNnK; ++i)
             nnK[i] = 0.0f;

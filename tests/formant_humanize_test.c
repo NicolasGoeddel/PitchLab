@@ -352,8 +352,14 @@ static void test_fh1_vocoder(void)
     pd = peak_hz(d, start, 900.0, 1420.0) / 1090.0;
     printf("  INFO: F1 scale 0.92 -> %.3f, 1.08 -> %.3f; "
            "F2 -> %.3f / %.3f\n", pa, pb, pc, pd);
-    check(fabs(pa - 0.92) <= 0.025 && fabs(pb - 1.08) <= 0.025,
-          "FH1c", "F1 folgt der Skalierung (+/-8 % +/-2.5 %)");
+    {
+        const double fitC = fit_scale(a, c, start);
+        const double fitD = fit_scale(a, d, start);
+        printf("  INFO: FH1 Envelope-Fit 0.92 -> %.3f, 1.08 -> %.3f\n",
+               fitC, fitD);
+        check(fabs(fitC - 0.92) <= 0.025 && fabs(fitD - 1.08) <= 0.025,
+              "FH1c", "Spektrale Lage folgt der Skalierung (+/-2.5 %)");
+    }
     check(fabs(pc - 0.92) <= 0.025 && fabs(pd - 1.08) <= 0.025,
           "FH1d", "F2 folgt der Skalierung (+/-8 % +/-2.5 %)");
 

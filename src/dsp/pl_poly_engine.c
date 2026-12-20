@@ -25,8 +25,9 @@
 #include <string.h>
 #include <math.h>
 
-#define PL_BB_PERC_RING_SIZE ( 32768 )
-#define PL_BB_PERC_RING_MASK ( PL_BB_PERC_RING_SIZE - 1 )
+/* Mindestgroesse des Beatbox-Percussion-Rings; die tatsaechliche Groesse
+ * wird in prepare() dynamisch aus Motorlatenz + Lookahead bestimmt. */
+#define PL_BB_PERC_RING_MIN  ( 32768 )
 /* WP-111: fester Delay-Ring fuer den optionalen LPC-Lookahead. */
 #define PL_POLY_LPC_LOOK_RING ( 4096 )
 #define PL_POLY_LPC_LOOK_MASK ( PL_POLY_LPC_LOOK_RING - 1 )
@@ -85,8 +86,10 @@ static double poly_frame_rms(const float* x, int n)
  * die gemerkte Tonhoehe (heldDetF0) verfaellt, damit der naechste Attack NICHT
  * gegen eine veraltete Vor-Pausen-Tonhoehe geprueft wird (sonst blieb bei einem
  * Oktavsprung der alte Pitch-Faktor fuer ~3 Frames stehen = hoerbarer Bug).
- * Innerhalb von laufendem Gesang (kein unvoiced) bleibt der Schutz aktiv. */
-#define PL_POLY_UNVOICED_RESET_FRAMES ( 4 )
+ * Innerhalb von laufendem Gesang (kein unvoiced) bleibt der Schutz aktiv.
+ * Option O2: 2 Detektor-Frames = 10.7 ms (5.33 ms/Frame), unabhaengig von der
+ * Host-Blockgroesse (Aufruf nur je echtem Detektor-Frame). */
+#define PL_POLY_UNVOICED_RESET_FRAMES ( 2 )
 
 /* Fix (WP-48): Laenge der Umschaltblende zwischen Direktpfad und LPC-/Formant-
  * Ausgang. 15 ms: kurz genug, um nicht als langes Ueberblenden zweier Klaenge
@@ -158,6 +161,8 @@ struct PL_PolyEngine {
     int             beatboxBypass;
     PL_BeatboxSep*  bbSep;
     float*          bbPercRing;
+    int             bbPercRingSize;  /* dynamisch, Zweierpotenz, >= MIN */
+    int             bbPercRingMask;
     long long       bbPercWritePos;
     float           bbHarm[PL_POLY_FRAME_SIZE];
     float           bbPerc[PL_POLY_FRAME_SIZE];
@@ -1281,15 +1286,29 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     if (eng->bbSep != NULL)
         pl_beatbox_sep_destroy(&eng->bbSep);
     if (eng->beatboxBypass != 0) {
+        int maxDelay, size;
         eng->bbSep = pl_beatbox_sep_create(eng->sampleRate, PL_POLY_FRAME_SIZE);
         if (eng->bbSep != NULL)
             pl_beatbox_sep_set_mode(eng->bbSep, eng->beatboxBypass);
-        if (eng->bbPercRing == NULL)
-            eng->bbPercRing = (float*)calloc((size_t)PL_BB_PERC_RING_SIZE,
-                                             sizeof(float));
+        maxDelay = poly_motor_delay(eng) + eng->lpcLookSamples
+                 + PL_POLY_FRAME_SIZE + 64;
+        if (maxDelay < PL_BB_PERC_RING_MIN)
+            maxDelay = PL_BB_PERC_RING_MIN;
+        size = poly_next_pow2(maxDelay);
+        if (eng->bbPercRing == NULL || size > eng->bbPercRingSize) {
+            float* nr = (float*)calloc((size_t)size, sizeof(float));
+            if (nr != NULL) {
+                free(eng->bbPercRing);
+                eng->bbPercRing = nr;
+                eng->bbPercRingSize = size;
+                eng->bbPercRingMask = size - 1;
+            }
+        }
     } else {
         free(eng->bbPercRing);
         eng->bbPercRing = NULL;
+        eng->bbPercRingSize = 0;
+        eng->bbPercRingMask = 0;
     }
 
     /* Engines vorallokieren (Nicht-Audio-Thread). Konfiguration vor dem
@@ -1425,8 +1444,9 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
         pl_transient_bypass_reset(eng->tb);
     if (eng->bbSep != NULL)
         pl_beatbox_sep_reset(eng->bbSep);
-    if (eng->bbPercRing != NULL)
-        memset(eng->bbPercRing, 0, (size_t)PL_BB_PERC_RING_SIZE * sizeof(float));
+    if (eng->bbPercRing != NULL && eng->bbPercRingSize > 0)
+        memset(eng->bbPercRing, 0,
+               (size_t)eng->bbPercRingSize * sizeof(float));
     eng->bbPercWritePos = 0;
     /* WP-96: Sync-Ring und Swell-Huellkurve auf definierten Start setzen. */
     if (eng->syncRing != NULL && eng->syncRingLen > 0)
@@ -3063,7 +3083,10 @@ static int poly_step_block_humanize(PL_PolyEngine* eng, int nV,
         hp.retriggerMs = PL_ATOMIC_LOAD_RLX(&eng->humRetriggerMs);
         hp.voiceCharacterPct = PL_ATOMIC_LOAD_RLX(&eng->humVoiceCharPct);
         pl_humanize_set_params(eng->humanize, &hp);
-        humActive = (hp.amount > 1.0e-6f) ? 1 : 0;
+        /* C6: auch nach amount -> 0 aktiv bleiben, solange eine Stimme
+         * klickfrei ausblendet (25-ms-Rampe). Kalter Bypass bleibt exakt 0. */
+        humActive = (hp.amount > 1.0e-6f
+                     || pl_humanize_has_active_voice(eng->humanize)) ? 1 : 0;
         /* WP-99c: Universal Attack Retrigger. `eng->detVoiced` laeuft in allen
          * sieben Pitch-Modi bereits mit 0 ms Extra-Latenz. Nach einer
          * stimmlosen Pause >= retriggerMs loest der naechste stimmhafte Block
@@ -3480,21 +3503,23 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
 
         /* Paket G: Beatbox-/Gesangs-Trennung VOR LPC und allen Stimmen;
          * bei Aktivierung pausiert der alte Transienten-Bypass. */
-        if (eng->beatboxBypass != 0 && eng->bbSep != NULL && eng->bbPercRing != NULL) {
-            int motorDelay = poly_motor_delay(eng);
+        if (eng->beatboxBypass != 0 && eng->bbSep != NULL
+            && eng->bbPercRing != NULL && eng->bbPercRingSize > 0) {
+            int motorDelay = poly_motor_delay(eng) + eng->lpcLookSamples;
+            const int ringMask = eng->bbPercRingMask;
             int j;
             if (motorDelay < 0) motorDelay = 0;
-            if (motorDelay > PL_BB_PERC_RING_SIZE - PL_POLY_FRAME_SIZE - 4)
-                motorDelay = PL_BB_PERC_RING_SIZE - PL_POLY_FRAME_SIZE - 4;
+            if (motorDelay > eng->bbPercRingSize - PL_POLY_FRAME_SIZE - 4)
+                motorDelay = eng->bbPercRingSize - PL_POLY_FRAME_SIZE - 4;
             pl_beatbox_sep_process(eng->bbSep, eng->inFIFO[0],
                                    eng->bbHarm, eng->bbPerc,
                                    PL_POLY_FRAME_SIZE);
             for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {
                 const int wIdx = (int)(eng->bbPercWritePos
-                                       & (long long)PL_BB_PERC_RING_MASK);
+                                       & (long long)ringMask);
                 const int rIdx = (int)((eng->bbPercWritePos
                                         - (long long)motorDelay)
-                                       & (long long)PL_BB_PERC_RING_MASK);
+                                       & (long long)ringMask);
                 eng->bbPercRing[wIdx] = eng->bbPerc[j];
                 eng->bbPercFrame[j]   = eng->bbPercRing[rIdx];
                 eng->bbPercWritePos++;
@@ -3588,7 +3613,7 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
                 if (!anyActive)
                     allowShelf = 1;
                 pl_lpc_shared_set_allow_low_shelf(lpcShared, allowShelf);
-                if (modePreserve || modeRemove) {
+                {
                     int anyNeed = 0;
                     for (vv = 0; vv < nV; vv++) {
                         PL_Voice* vv_vo =

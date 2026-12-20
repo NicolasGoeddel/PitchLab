@@ -2856,6 +2856,12 @@ static int poly_swap_compute_nn_internal(PL_PolySwap* s, const float* srcK,
     if (srcK == NULL || nnK == NULL || !lpcActive
         || nSrcK < PL_PS_NN_K_COUNT || maxNnK < PL_PS_NN_K_COUNT)
         return 0;
+    /* C3: > 54 kHz ist der NN-Kern nicht sicher -> UI zeigt Cepstrum-Fallback. */
+    if (snap->sampleRate > PL_FNN_MAX_SAFE_SR) {
+        for (i = 0; i < PL_PS_NN_K_COUNT && i < maxNnK; ++i)
+            nnK[i] = 0.0f;
+        return 0;
+    }
     if (!ps_is_nn_model(snap->formantModel)) {
         for (i = 0; i < PL_PS_NN_K_COUNT && i < maxNnK; ++i)
             nnK[i] = 0.0f;

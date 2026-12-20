@@ -581,7 +581,7 @@ void pl_formant_estimate(PL_Formant* f, int ch, const float* mag)
             } else {
                 int j;
 
-                for (j = prevB; j <= k; j++) {
+                for (j = prevB + 1; j <= k; j++) {
                     const float t = (float)(j - prevB)
                                   / (float)(k - prevB);
 
@@ -594,7 +594,7 @@ void pl_formant_estimate(PL_Formant* f, int ch, const float* mag)
         if (prevB >= 0) {
             int j;
 
-            for (j = prevB; j <= n2; j++)
+            for (j = prevB + 1; j <= n2; j++)
                 env[j] *= prevR;
         }
 

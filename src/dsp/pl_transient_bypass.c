@@ -276,10 +276,15 @@ int pl_transient_bypass_push(PL_TransientBypass* tb,
         const int rMaskIdx = (int)((tb->writePos - (long long)delay
                                     + (long long)lookahead)
                                    & (long long)PL_TB_RING_MASK);
-        const float tgt = tb->maskRing[rMaskIdx];
+        float tgt;
+
+        /* Erst schreiben, dann lesen: bei delay <= lookahead zeigt rMaskIdx
+         * damit auf den aktuellen Frame statt auf einen 32k-Sample alten Rest. */
         tb->rawRing[wIdx]  = x;
         tb->maskRing[wIdx] = gate;
         tb->writePos++;
+
+        tgt = tb->enabled ? tb->maskRing[rMaskIdx] : 0.0f;
 
         if (tgt > tb->env) {
             tb->env += tb->atkInc;
@@ -292,9 +297,8 @@ int pl_transient_bypass_push(PL_TransientBypass* tb,
         if (rawOut != NULL)
             rawOut[i] = tb->rawRing[rRawIdx];
         if (envOut != NULL) {
-            const float outE = tb->enabled ? tb->env : 0.0f;
-            envOut[i] = outE;
-            if (outE > 1.0e-5f)
+            envOut[i] = tb->env;
+            if (tb->env > 1.0e-5f)
                 anyEnv = 1;
         }
     }
