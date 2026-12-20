@@ -8,6 +8,23 @@
 
 ---
 
+## Cepstrum-LPC — Flutter-, 450-Hz-Klippen- & 1-Block-Ausrichtungs-Fix (2026-12-20) ✅️
+
+Umgesetzt gemäß [`PLAN_CEPSTRUM_LPC_FLUTTER_FIX.md`](PLAN_CEPSTRUM_LPC_FLUTTER_FIX.md) auf `feat/cepstrum-lpc-flutter-fix` (`c311bdc`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`95` unverändert; alle Dateien unter `tests/baseline/` 100 % unverändert), **0 Samples Zusatzlatenz**, **0 % Mehr-CPU**; `Classic LPC`, `Formant-NN`, `Phase Vocoder` und alle Pitch-Motoren selbst bleiben 100 % bit-identisch.
+
+**Ursache & behobene Fehlerbilder (`src/dsp/pl_lpc.{h,c}`, `src/dsp/pl_poly_engine.c`):**
+- **Detektor-`f0`/Voicing statt 4-%-Spitzensuche & Wegfall der 450-Hz-Klippe:** `pl_poly_engine.c` reicht `detF0`/`detVoiced` direkt per `pl_lpc_shared_set_source_f0()` an `Cepstrum LPC` weiter (stimmlose Laute → feste Geometrie ohne Tiefton-Shelf; hohe Stimmen `> 450 Hz` laufen stetig statt harter Null-Kappung). Für Standalone-Aufrufe ohne Detektor greift ein gehärteter Fallback (`rawMag >= 10 %` UND Pre-Emphasis-Pegel `>= 1,5 %`, Obergrenze `1000 Hz`).
+- **Sockelfreie Hann-Fenster für `Cepstrum LPC`:** Langes (`hannLong`, 75-%-Spitze) und kurzes Cepstrum-Fenster (`lpc_fill_window_right`) verzichten auf den `0,08`-Hamming-Sockel (verhindert die um `+25 dB` per `invPreH` verstärkten `70–120-Hz`-Nebenkeulen und den `5-Hz`-Beat gegen den 128-Sample-Hop; `Classic LPC` nutzt unverändert `hamming`).
+- **Hysterese gegen `LONG ↔ SHORT`-Grenzzyklus:** Umschaltung auf das Kurzfenster erst ab `2,0 dB`, Rückkehr nach `8` Updates (`21,3 ms` @ 48/96/192 kHz) unter `1,2 dB` mit Re-Verankerung von `envCurDb` beim `SHORT → LONG`-Übergang und Dämpfung kleiner ±1-Bin-Geometriesprünge (`geomChanged`).
+- **Exakte 1-Block-Synthese-Ausrichtung (`Cepstrum LPC`):** `pl_lpc_synthesize()` zieht im `Cepstrum LPC`-Pfad `nSamples` (`128` Samples = `2,67 ms`) vom vorab weitergelaufenen `tAbs` ab, sodass Hin- und Rückfilter wieder sample-exakt paarig liegen (`Classic LPC` bleibt unverändert wegen `S5-Pres-Att`).
+
+**Messwerte & Verifikation (2026-12-20):**
+- Reale Aufnahme (`datasets/Nicolas Vocal 4. octave long note.wav`, 0 HT): `<2 kHz`-HNR auf D4 `23,5 → 36,4 dB` (= Original), auf A4 `20,9 → 40,9 dB` (mit Lookahead `17,7 → 40,8 dB`), Tiefenrumpeln `<220 Hz` um `−14,6..−14,9 dB` abgesenkt; `PSOLA −3 HT` `+8,8..+13,7 dB`, `WSOLA +3 HT` `+14,5..+15,7 dB`, Kunstton-Sweep `G3..G5` Minimum `−4,8 → +35,4 dB`. Praxishörtest (inkl. 16-stimmigem Chor) durch Nutzer bestätigt.
+- Neue synthetische Regressionen `CL7..CL10` in `tests/lpc_cepstrum_test.c` (inkl. 96 kHz, RT-Guard `0/0` und Determinismus): alle grün (`CL7` `39,1..45,5 dB` HNR, `CL8` `59,7/84,4 dB` SNR, `CL9` `59,7/90,1 dB`, `CL10` `42,7 dB` @ 96 kHz).
+- `make test NN=1` (**115/115**), `make test NN=0` (**115/115**), `make test-dpf` (**3/3** ASan/UBSan), `./scripts/ci.sh` komplett grün (`1567 s`, **0 TSan-Reports**, `engine_stability` nur bekannte `T2`-Abweichung `1,2557 dB`), `git diff tests/baseline/` leer.
+
+---
+
 ## Pre-1.0 Audit — Paket C (DSP-Korrektheit, Timing & 96-kHz-Härtung) (2026-12-20) ✅️
 
 Umgesetzt gemäß [`AUDIT.md`](../AUDIT.md) und [`PLAN_AUDIT_PACKAGE_C.md`](PLAN_AUDIT_PACKAGE_C.md) auf `feat/audit-package-c` (`6337884`, `0a47aeb`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`95` unverändert; alle Dateien unter `tests/baseline/` 100 % unverändert).
