@@ -15,6 +15,11 @@ Dear-ImGui-Oberfläche. Kern-DSP ist reines C11 ohne Host-Abhängigkeit.
 - Bei mehrdeutigen Anfragen: erst rückfragen, dann handeln.
 - Ein „Ja“/„mach das“/„weiter“ bezieht sich nur auf den **genannten** Umfang, nicht auf Folgepakete.
 
+## Execution Rules
+- **STRICTLY NO SUBAGENTS:** Do NOT use `invoke_subagent` or spawn any background subagents (`research`, `self`, etc.).
+- Execute all file reads, code searches, planning, and edits directly in the main context thread.
+- Only spawn a subagent if the user explicitly types the word "subagent" in their prompt.
+
 ### Umfang und Rückfrage (Lehre aus dem Kaltstart-Vorfall)
 - **Umfang ist Umfang.** Ein Auftrag über zwei benannte Korrekturen liefert genau diese zwei.
   Keine zusätzlichen Mechanismen, keine „Verbesserungen nebenbei“, keine zweiten Baustellen —

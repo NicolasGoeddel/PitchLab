@@ -1,10 +1,34 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-12-15
+**Datum:** 2026-12-20
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
+
+---
+
+## Pre-1.0 Audit — Paket A (DAW-/Absturz-Soforthilfe) & Paket B (RT-Safety, Thread-Grenze & TSan-Clean) (2026-12-20) ✅️
+
+Umgesetzt gemäß [`AUDIT.md`](../AUDIT.md), [`PLAN_AUDIT_PACKAGE_A.md`](PLAN_AUDIT_PACKAGE_A.md) und [`PLAN_AUDIT_PACKAGE_B.md`](PLAN_AUDIT_PACKAGE_B.md) auf `feat/audit-package-b` (per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`95` unverändert; alle Dateien unter `tests/baseline/` 100 % unverändert).
+
+**Paket A (P0.1, P0.3, P0.7, P0.9, P0.10, P1.4, P3.5):**
+- DAW-Latenzkompensation (PDC) meldet reale Kern-Latenz sofort bei `prepareCore()` und verliert keine Swap-Updates mehr (`reportedLatency` vs. `uiLatency_`).
+- Multi-Instanz-Use-After-Free auf prozessglobalen `ImFont*`-Zeigern entfernt (instanzlokaler Atlas-Zugriff in `DpfUiStyle.cpp`).
+- In-Place-Puffer-Schutz (`pushAnalysisIn` vor `process()`, `pushAnalysisOut` danach) und echtes Stereo-L/R-OUT-Meter.
+- Block-Chunking in `pl_instance_process()` bei `nSamples > maxBlock`, vollständiges Nullen von `aSm` in `pl_lpc.c`, `isfinite()`-Guards an allen Parameter-, State-Load-, LPC- und `pl_reference_track`-Eingängen.
+- Saubere DAW-Automation-Edit-Gestures (`editParameter`) inkl. `knob()`-Fix (`IsItemDeactivated`) und `phaseLockMode` via `UI::setState`.
+
+**Paket B (P0.2, P0.4, P0.6, P2.4, P3.2, P3.4):**
+- Use-After-Free auf `PL_PolySwap::active`/`pending` geschlossen: kein Fremd-Thread-Dereferenzieren mehr, `_Atomic int cachedLatency`, Seqlock-Snapshot (`PL_PolySwapDiag` mit `_Atomic`-Nutzfeldern) inkl. langlebiger Formant-NN-Diagnose in `PL_PolySwap`, `bridge.bind(nullptr)` als erster Schritt in `~PitchLabDpfPlugin()`.
+- C11/C++17-Data-Races geschlossen: atomare Parameter-Spiegel + `paramGen`-Sync im Audio-Thread (`pl_poly_swap.c`), Audio-Thread-Reset in `pl_bend.c`, `resyncSeq` in `pl_instance.c`, atomare Metadaten in `PitchLabDpfPlugin`, `uint64_t writePos` + `std::atomic<float>`-Ringe mit Überhol-Prüfung in `DpfTelemetryBridge`.
+- Swap-Priming-Zeitlücke (~85–173 ms) durch `2× Block` Catch-Up-Priming und dynamisches `histLen` geschlossen (`R5` Zeitkontinuität); `retiredRing[8]` SPSC-Queue verhindert Memory-Leaks bei schnellen Swaps (`R6`).
+- `pl_mix.c`: einzelnes `_Atomic int latPending` (`acq_rel`), kein Mid-Fade-Sprung, bedingungsloses Nullen von `z1`/`z2` bei Reset (`M12a`/`M12b`).
+- `-Wall -Wextra` für alle eigenen C-/C++-Targets aktiviert (`0` eigene Warnungen); `O4` auf echtes Audio (`16384` Samples, `RMS > 0,01`) umgestellt; Sanitizer-Builds prüfen gegen `-O3`-Goldens über Pegel-Toleranz + 2-Lauf-Eigen-Determinismus-Hash.
+
+**Verifikation (2026-12-20):**
+- `make test` (`NN=1`), `make test NN=0`, `make test-dpf` (ASan/UBSan 3/3), `make` (CLAP/LV2/VST3/Standalone, `0` eigene Warnungen): **alle grün**.
+- `./scripts/ci.sh` komplett grün (`1543 s`): `step_core`, `step_full`, `step_asan` (`NN=1` + DPF), `step_tsan` (`NN=1` + DPF + `PL_RACE_STRESS=1`, **0 TSan-Reports**, inkl. erweitertem `param_race` und `DPF16`), `step_slow` (einzige Abweichung: dokumentierte `T2`-Einschränkung).
 
 ---
 

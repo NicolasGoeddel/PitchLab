@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-15 · **Branch:** `main` (reines DPF + C11, `make test` 114/114 grün, `make test-dpf` 3/3 grün) · **Version:** `0.12.0`
+**Stand:** 2026-12-20 · **Branch:** `main` (reines DPF + C11, `make test` 114/114 grün, `make test-dpf` 3/3 grün, `./scripts/ci.sh` inkl. ASan + TSan mit `NN=1` & DPF komplett grün) · **Version:** `0.12.0`
 
 Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und Merge eines Features nach `main` fliegt Erledigtes hier raus — die vollständige Historie steht in [`docs/STATUS.md`](docs/STATUS.md) und [`ROADMAP.md`](ROADMAP.md).
 
@@ -66,4 +66,9 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 - **`README.md` stellenweise veraltet:** Nennt teilweise noch einen älteren Stand (z. B. Detektion bis `1200 Hz`, P0–P8) und sollte bei Gelegenheit aktualisiert werden.
 - **Optionaler Dataset-Extraktor (`-DPL_BUILD_DATASET_GEN=ON`):** `dataset_gen_extract` schlägt gegen die alte `tests/baseline/dataset_golden.csv` an (`k1 = 0,848215` vs. `0,83979`, vorbestehend vor WP-104; bei künftigem NN-Neutraining mitaktualisieren).
 - **`engine_stability` (`scripts/ci.sh`, Label `slow`):** Die dokumentierte T2-Einschränkung (14–16 kHz, 1,2554 dB) gilt als akzeptiert.
-- **Sanitizer-Altlasten:** Unter ASan/UBSan (`-O1`) schlagen vorbestehende Debug/`-O1`-Golden-Hash-Tests an; TSan (`PL_RACE_STRESS=1`) zeigt vorbestehende Befunde im Umfeld von `param_race`.
+- **Pre-1.0-Audit (`AUDIT.md`):**
+  - **Paket A** (`docs/PLAN_AUDIT_PACKAGE_A.md`: P0.1, P0.3, P0.7, P0.9, P0.10, P1.4, P3.5) und **Paket B** (`docs/PLAN_AUDIT_PACKAGE_B.md`: P0.2, P0.4, P0.6, P2.4, P3.2, P3.4) sind abgeschlossen und nach `main` gemergt (`./scripts/ci.sh` inkl. ASan + TSan mit `NN=1` & DPF grün, `0` TSan-Reports, `0` eigene Compiler-Warnungen).
+  - **Offene Audit-Pakete:** Paket C (DSP-Korrektheit, Timing & 96-kHz-Härtung), Paket D (Harmonizer-, MIDI- & WCET-Stabilisierung), Paket E (Pre-1.0-Entschlackung & State-Vertrag).
+- **Vorbestehender `make debug`-Befund (GCC 16):** `make debug` scheitert vorbestehend an einem GCC-16-AVX2-Immediate-Compilefehler in `src/dsp/pl_simd_math.c` (Release, `make test`, ASan und TSan sind davon nicht betroffen).
+- **O4-Nebenbefund (`tests/overload_test.c`):** Auf echtem Audio (`nSamples = 16384`) liefern die Blockgrößen `{1, 33, 64, 127, 512, 1024}` identischen RMS (`0,198824`), aber unterschiedliche Bit-Hashes (bekanntes P2.3-Muster, wird in Paket C adressiert).
+- **Kosmetischer Test-Hinweis (`tests/dpf_adapter_test.cpp`, `DPF16`):** Im neuen Multi-Thread-Stresstest ruft der Audio-Thread alle 48 Blöcke zusätzlich `testService()` auf (unbedenklich, da `service` bereits parallel läuft; bei Gelegenheit entfernen).
