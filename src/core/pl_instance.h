@@ -447,6 +447,12 @@ int  pl_instance_state_get(const PL_Instance* inst, PL_InstanceState* out);
 unsigned long long pl_instance_dropped_events(const PL_Instance* inst,
                                               PL_EventKind kind);
 
+/* Audit Paket D (D2): Adapter meldet hier vorab verworfene MIDI-In-Events
+ * (z. B. wenn die 256-Slot-Staging-Buffer-Grenze im Host-Adapter erreicht
+ * ist), damit kein Verlust ungezaehlt bleibt. Lock-frei, atomar. */
+void pl_instance_note_midi_in_dropped(PL_Instance* inst,
+                                      unsigned long long count);
+
 /* ------------------------------------------------------------------ */
 /*              Zustandsschema (WP-31, host-neutral)                  */
 /* ------------------------------------------------------------------ */

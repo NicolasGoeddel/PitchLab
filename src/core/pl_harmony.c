@@ -288,10 +288,6 @@ static int chord_bass_below(int note, int pc)
  * (entspricht PL_PORTAMENTO_LEGATO_MS im Voice-Pool). */
 #define PL_HPORTA_LEGATO_MS 150.0f
 #define PL_HDEB_SEMIS       0.65f /* 30-Cent-Deadband/Hysterese */
-/* WP-82b: Bei gleichem Akkord muss eine neue Melodienote im Choir-Register
- * diese Zeit stabil anliegen, bevor die Oberstimmen umgestellt werden. Ein
- * kurzer Gesangs-Dip (unter 90 ms) laesst den Satz damit stehen. */
-#define PL_REVOICE_HOLD_MS 90.0f
 
 /* WP-102: Vibrato-/Schiefgesang-fester Lead-Anker (nur Choir-Voicings). */
 #define PL_CHOIR_VIB_TAU_MS     100.0f
@@ -415,8 +411,6 @@ void pl_harmony_init(PL_HarmonyState* st)
     st->smoothLockedMidi = -1.0f;
     st->prevGridMask = 0;
     st->prevBassPc = -1;
-    st->prevRevoiceLocked = -1;
-    st->revoiceHoldMs = 0.0f;
     /* WP-102. */
     st->choirAnchorNote = -1;
     st->choirPrevAnchorUsed = -1;
@@ -831,6 +825,8 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
         uint8_t btCand[PL_VL_MAX_REG][PL_VL_MAX_CANDS][PL_VL_MAX_BITS];
         uint8_t btMask[PL_VL_MAX_REG][PL_VL_MAX_CANDS][PL_VL_MAX_BITS];
         int nMask = (M > 0) ? (1 << M) : 1;
+        memset(btCand, 0, sizeof(btCand));
+        memset(btMask, 0, sizeof(btMask));
         int initMask = 0;
         int cb, cc, cm;
         int finalC = -1, finalM = -1;
@@ -1045,18 +1041,20 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
                 }
             }
         }
+        /* Audit D5: ohne gueltiges Terminal (leere/extreme Kandidaten) sicher
+         * auf den ersten Kandidaten jedes Registers fallen; sonst Rueckver-
+         * folgung mit Bereichspruefung gegen uninitialisierten Stack-Speicher. */
         if (finalC < 0) {
-            finalC = 0;
-            finalM = 0;
-        }
-
-        /* Rueckverfolgung mit dem tatsaechlichen (Cand,Mask)-Paar. */
-        {
+            for (i = 0; i < R; ++i)
+                notesOut[i] = cands[i][0];
+        } else {
             int curC = finalC, curM = finalM;
             notesOut[R - 1] = cands[R - 1][curC];
             for (i = R - 1; i > 0; --i) {
-                const int pC = btCand[i][curC][curM];
-                const int pM = btMask[i][curC][curM];
+                int pC = (int)btCand[i][curC][curM];
+                int pM = (int)btMask[i][curC][curM];
+                if (pC < 0 || pC >= nc[i - 1]) pC = 0;
+                if (pM < 0 || pM >= nMask)     pM = 0;
                 notesOut[i - 1] = cands[i - 1][pC];
                 curC = pC;
                 curM = pM;
@@ -1425,6 +1423,9 @@ static void resolve_grid_impl(PL_HarmonyState* st,
                 st->candMidi = -1;
                 st->candHoldMs = 0.0f;
             }
+            /* Audit D5: unvoiced setzt den Choir-Anker-Kandidaten zurueck
+             * (sonst bleibt choirCandNote ueber Konsonanten/Pausen stehen). */
+            (void)choir_anchor_update(st, 0.0f, dtMs, 0);
             return;
         }
 
@@ -1588,23 +1589,16 @@ static void resolve_grid_impl(PL_HarmonyState* st,
                 st->snapAfterPause = 0;
             }
         } else {
-            /* WP-82b: Akkord-/Gitterwechsel sofort umsetzen. Nur bei
-             * GLEICHEM Akkord wartet eine neue Melodienote
-             * PL_REVOICE_HOLD_MS, bevor die Oberstimmen umgestellt werden;
-             * bis dahin laufen die Faktoren weiter. */
+            /* Akkord-/Gitterwechsel und jede bestaetigte Noten- bzw.
+             * Silbenaenderung setzen die Voicing-Ziele sofort um; die
+             * Faktoren laufen in jedem Block live gegen die Eingangshoehe. */
             const int gridChanged = wasInitialized
                 && (st->prevGridMask != cfg->gridMask
                     || st->prevBassPc != cfg->bassPc);
             int revoice = commit;
 
-            if (gridChanged) {
+            if (gridChanged)
                 revoice = 1;
-                st->prevRevoiceLocked = locked;
-                st->revoiceHoldMs = 0.0f;
-            } else if (!wasInitialized && commit) {
-                st->prevRevoiceLocked = locked;
-                st->revoiceHoldMs = 0.0f;
-            }
 
             if (revoice) {
                 memset(out, 0, sizeof(*out));

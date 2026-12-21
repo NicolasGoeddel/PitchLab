@@ -132,6 +132,10 @@ static float mix_sanitize(float v)
  * exakt gar nicht: kein Filter, kein Zustand, bit-identisch zum Bestand. */
 #define PL_MIX_CHOIR_BYPASS_DB   ( 1.0e-4f )
 
+/* Audit D6: Koeffizienten-Neuberechnung bei laufender Automatisierung nur
+ * alle 16 Samples (pow/cos/sin/sqrt), Endziel wird sofort gesetzt. */
+#define PL_MIX_CHOIR_COEF_STRIDE ( 16 )
+
 /* WP-92: Denormal-Schwelle fuer den double-Filterzustand. */
 #define PL_MIX_SHELF_DENORM      ( 1.0e-30 )
 
@@ -145,6 +149,7 @@ typedef struct {
     double z2[PL_MIX_MAX_CH];
     float  coefDb;                  /* dB-Wert der aktuellen Koeffizienten */
     int    active;                  /* 0 = exakter Bypass */
+    int    coefCountdown;           /* Audit D6: Throttle-Zaehler */
 } PL_MixShelf;
 
 /* ------------------------------------------------------------------------- */
@@ -218,6 +223,7 @@ static void mix_shelf_clear(PL_MixShelf* s)
     s->a2 = 0.0;
     s->coefDb = 0.0f;
     s->active = 0;
+    s->coefCountdown = 0;
     for (ch = 0; ch < PL_MIX_MAX_CH; ++ch) {
         s->z1[ch] = 0.0;
         s->z2[ch] = 0.0;
@@ -317,7 +323,9 @@ static double mix_shelf_process(PL_MixShelf* s, int ch, double x)
 }
 
 /* Glaettet einen dB-Zielwert (~15 ms) und aktualisiert die Koeffizienten nur,
- * wenn sich der Wert hoerbar relevant (>= 0.001 dB) geaendert hat. */
+ * wenn sich der Wert hoerbar relevant (>= 0.001 dB) geaendert hat.
+ * Audit D6: waehrend einer Rampe hoechstens alle 16 Samples neu berechnen;
+ * am exakten Ziel und beim Bypass-Wechsel sofort. */
 static void mix_choir_smooth(PL_Mix* m, PL_MixShelf* s, float* curDb,
                              float targetDb, float f0, int highShelf)
 {
@@ -335,9 +343,24 @@ static void mix_choir_smooth(PL_Mix* m, PL_MixShelf* s, float* curDb,
         *curDb = cur;
     }
 
-    if (fabsf(cur - s->coefDb) >= 1.0e-3f
-        || (s->active && fabsf(cur) < PL_MIX_CHOIR_BYPASS_DB))
-        mix_shelf_set_db(s, cur, f0, m->sampleRate, highShelf);
+    {
+        const int wantActive =
+            (fabsf(cur) >= PL_MIX_CHOIR_BYPASS_DB) ? 1 : 0;
+        const int needRecomp = (fabsf(cur - s->coefDb) >= 1.0e-3f)
+                            || (s->active != wantActive);
+        if (needRecomp) {
+            const int forceNow = (cur == targetDb)
+                              || (s->active != wantActive);
+            if (forceNow || s->coefCountdown <= 0) {
+                mix_shelf_set_db(s, cur, f0, m->sampleRate, highShelf);
+                s->coefCountdown = PL_MIX_CHOIR_COEF_STRIDE;
+            } else {
+                s->coefCountdown--;
+            }
+        } else {
+            s->coefCountdown = 0;
+        }
+    }
 }
 
 static int mix_clamp_latency(const PL_Mix* m, int latencySamples)
@@ -622,6 +645,8 @@ void pl_mix_reset(PL_Mix* m)
                      m->sampleRate, 0);
     mix_shelf_set_db(&m->airShelf, m->airCurDb, PL_MIX_CHOIR_AIR_HZ,
                      m->sampleRate, 1);
+    m->bassShelf.coefCountdown = 0;
+    m->airShelf.coefCountdown = 0;
     /* Bedingungslos die Filterzustaende leeren, auch bei aktivem Bass/Air-EQ:
      * ein Reset darf keine Altlast in z1/z2 hinterlassen. */
     {

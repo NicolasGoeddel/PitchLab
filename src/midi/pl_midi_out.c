@@ -350,8 +350,6 @@ int pl_midi_out_process(PL_MidiOut* mo,
     } else {
         if (voiced) {
             if (note != mo->activeNote) {
-                double midiF, centsNew;
-
                 if (note == mo->candNote) {
                     mo->candCount++;
                 } else {
@@ -361,27 +359,46 @@ int pl_midi_out_process(PL_MidiOut* mo,
 
                 /* Hysterese: Notenwechsel nur, wenn die neue Note 3 Frames
                    bestaetigt ist UND die Tonhoehe klar (>= 40 cents vom Rand
-                   weg, also < 40 cents vom Zentrum) in der neuen Note liegt. */
-                midiF = 69.0 + 12.0 * (log((double)r->f0Fast
-                                            / (double)PL_ATOMIC_LOAD_RLX(&mo->a4))
-                                       / log(2.0));
-                centsNew = 100.0 * (midiF - (double)note);
+                   weg, also < 40 cents vom Zentrum) in der neuen Note liegt.
+                   Audit D2: f0Fast/a4 nur bei gueltigen Werten (kein -inf/NaN),
+                   und beim Legato-Wechsel wird ein zurueckgesetzter Bend auch
+                   als PITCH_BEND(8192) an externe Synths gemeldet. */
+                {
+                    const float a4Val = PL_ATOMIC_LOAD_RLX(&mo->a4);
+                    if (r->f0Fast > 0.0f && isfinite(r->f0Fast)
+                        && a4Val > 0.0f && isfinite(a4Val)) {
+                        const double midiF = 69.0
+                            + 12.0 * (log((double)r->f0Fast / (double)a4Val)
+                                      / log(2.0));
+                        const double centsNew =
+                            100.0 * (midiF - (double)note);
+                        const int needCenterBend =
+                            (mo->lastBend14 != PL_BEND_CENTER) ? 1 : 0;
+                        const int needSlots = 2 + needCenterBend;
 
-                if (mo->candCount >= PL_NOTE_CONFIRM_FRAMES
-                    && fabs(centsNew) < PL_NOTE_HYST_CENTS) {
-                    /* Legato: ALTES Note-Off ZUERST, dann neues Note-On.
-                       Genau ein Note-Off pro Note-On (kein haengender Ton).
-                       Platz fuer Off + On reservieren. */
-                    if (n + 2 <= maxOut) {
-                        pl_emit_note_off(mo, mo->activeNote, out, &n, maxOut);
-                        if (pl_emit_note_on(mo, note, pl_velocity_for(mo, r),
-                                            out, &n, maxOut)) {
-                            mo->activeNote = note;
-                            mo->candCount = 0;
-                            mo->lastBend14 = PL_BEND_CENTER;
-                        } else {
-                            /* Note-On nicht geschrieben: alte Note ist beendet. */
-                            mo->activeNote = -1;
+                        if (mo->candCount >= PL_NOTE_CONFIRM_FRAMES
+                            && fabs(centsNew) < PL_NOTE_HYST_CENTS) {
+                            /* Legato: ALTES Note-Off ZUERST, ggf. Bend-Reset,
+                               dann neues Note-On. Genau ein Note-Off pro
+                               Note-On (kein haengender Ton). */
+                            if (n + needSlots <= maxOut) {
+                                pl_emit_note_off(mo, mo->activeNote, out, &n,
+                                                 maxOut);
+                                if (needCenterBend)
+                                    pl_emit_bend(mo, PL_BEND_CENTER, out, &n,
+                                                 maxOut);
+                                if (pl_emit_note_on(mo, note,
+                                                    pl_velocity_for(mo, r),
+                                                    out, &n, maxOut)) {
+                                    mo->activeNote = note;
+                                    mo->candCount = 0;
+                                    mo->lastBend14 = PL_BEND_CENTER;
+                                } else {
+                                    /* Note-On nicht geschrieben: alte Note ist
+                                       beendet. */
+                                    mo->activeNote = -1;
+                                }
+                            }
                         }
                     }
                 }

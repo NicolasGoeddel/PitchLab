@@ -225,6 +225,13 @@ void pl_voice_char_prepare(PL_VoiceChar* vc, int slot, double sampleRate)
     vc->sr       = sr;
     vc->preAlpha = pl_lpc_preemphasis_alpha(sr);
     vc->tiltK    = tan(PL_VC_PI * 800.0 / sr);
+    vc->rmsCoef   = 1.0f - expf(-1.0f / (0.025f * (float)sr));
+    vc->vAtkCoef  = 1.0f - expf(-1.0f / (0.012f * (float)sr));
+    vc->vRelCoef  = 1.0f - expf(-1.0f / (0.020f * (float)sr));
+    vc->satLpCoef = 1.0f - expf(-2.0f * (float)PL_VC_PI * 2500.0f
+                                / (float)sr);
+    vc->bpLpCoef  = 1.0f - expf(-2.0f * (float)PL_VC_PI * 6500.0f
+                                / (float)sr);
     vc->rng      = 0x9E3779B9u
                  ^ (uint32_t)(vc->slot + 1) * 0x85EBCA6Bu;
     vc->f0Phase  = (double)vc->slot
@@ -276,6 +283,7 @@ void pl_voice_char_reset(PL_VoiceChar* vc)
     int slot;
     double sr, preAlpha, tiltK;
     float hpB0, hpB1, hpB2, hpA1, hpA2, breathNorm;
+    float rmsCoef, vAtkCoef, vRelCoef, satLpCoef, bpLpCoef;
 
     if (vc == NULL)
         return;
@@ -287,6 +295,11 @@ void pl_voice_char_reset(PL_VoiceChar* vc)
     hpB0 = vc->hpB0; hpB1 = vc->hpB1; hpB2 = vc->hpB2;
     hpA1 = vc->hpA1; hpA2 = vc->hpA2;
     breathNorm = vc->breathNorm;
+    rmsCoef = vc->rmsCoef;
+    vAtkCoef = vc->vAtkCoef;
+    vRelCoef = vc->vRelCoef;
+    satLpCoef = vc->satLpCoef;
+    bpLpCoef = vc->bpLpCoef;
 
     memset(vc, 0, sizeof(*vc));
     vc->slot = slot;
@@ -294,6 +307,11 @@ void pl_voice_char_reset(PL_VoiceChar* vc)
     vc->preAlpha = preAlpha;
     vc->tiltK = tiltK;
     vc->breathNorm = breathNorm;
+    vc->rmsCoef = rmsCoef;
+    vc->vAtkCoef = vAtkCoef;
+    vc->vRelCoef = vRelCoef;
+    vc->satLpCoef = satLpCoef;
+    vc->bpLpCoef = bpLpCoef;
     vc->hpB0 = hpB0; vc->hpB1 = hpB1; vc->hpB2 = hpB2;
     vc->hpA1 = hpA1; vc->hpA2 = hpA2;
     vc->rng = 0x9E3779B9u
@@ -321,8 +339,7 @@ void pl_voice_char_process(PL_VoiceChar* vc,
     double gTilt, K, a0;
     int doGrit, doBreath, doFry;
     float satDrive, satBias, satOff, sech2, satComp, satMix;
-    float satLpCoef, bpLpCoef;
-    float rmsCoef, vAtkCoef, vRelCoef, preA, vTgt;
+    float preA, vTgt;
     double phaseInc, ph;
     float tx1, ty1, hx1, hx2, hy1, hy2, bpLp, hpx1;
     float deSt, deRmsSq, satLp, rePx1, rmsSq, vEnv;
@@ -392,14 +409,12 @@ void pl_voice_char_process(PL_VoiceChar* vc,
     satComp  = doGrit ? (1.0f / (satDrive * sech2 + 1.0e-5f)) : 1.0f;
     satMix   = vc_clampf(gritAmt * 0.55f, 0.0f, 0.65f);
 
-    /* Zeitkonstanten Sample-weise */
-    rmsCoef  = 1.0f - expf(-1.0f / (0.025f * (float)vc->sr));
-    vAtkCoef = 1.0f - expf(-1.0f / (0.012f * (float)vc->sr));
-    vRelCoef = 1.0f - expf(-1.0f / (0.020f * (float)vc->sr));
-    satLpCoef = 1.0f - expf(-2.0f * (float)PL_VC_PI * 2500.0f
-                            / (float)vc->sr);
-    bpLpCoef  = 1.0f - expf(-2.0f * (float)PL_VC_PI * 6500.0f
-                            / (float)vc->sr);
+    /* Zeitkonstanten Sample-weise (Audit D6: in prepare() vorberechnet). */
+    const float rmsCoef   = vc->rmsCoef;
+    const float vAtkCoef  = vc->vAtkCoef;
+    const float vRelCoef  = vc->vRelCoef;
+    const float satLpCoef = vc->satLpCoef;
+    const float bpLpCoef  = vc->bpLpCoef;
     preA     = (float)vc->preAlpha;
     vTgt     = voiced ? 1.0f : 0.0f;
     phaseInc = (isfinite(targetF0Hz) && targetF0Hz > 30.0f
@@ -594,11 +609,10 @@ void pl_voice_char_process_post_audio(PL_VoiceChar* vc,
     satComp  = doGrit ? (1.0f / (satDrive * sech2 + 1.0e-5f)) : 1.0f;
     satMix   = vc_clampf(gritAmt * 0.55f, 0.0f, 0.65f);
 
-    rmsCoef   = 1.0f - expf(-1.0f / (0.025f * (float)vc->sr));
-    vAtkCoef  = 1.0f - expf(-1.0f / (0.012f * (float)vc->sr));
-    vRelCoef  = 1.0f - expf(-1.0f / (0.020f * (float)vc->sr));
-    satLpCoef = 1.0f - expf(-2.0f * (float)PL_VC_PI * 2500.0f
-                            / (float)vc->sr);
+    rmsCoef   = vc->rmsCoef;
+    vAtkCoef  = vc->vAtkCoef;
+    vRelCoef  = vc->vRelCoef;
+    satLpCoef = vc->satLpCoef;
     dcR       = expf(-2.0f * (float)PL_VC_PI * 20.0f / (float)vc->sr);
     vTgt      = voiced ? 1.0f : 0.0f;
     phaseInc  = (isfinite(targetF0Hz) && targetF0Hz > 30.0f

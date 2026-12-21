@@ -326,6 +326,11 @@ int   pl_poly_engine_get_effective_max_voices(const PL_PolyEngine* eng);
  * (PL_LATENCY_FRAME + konfigurierte FFT, osamp- und kanalunabhaengig). */
 int   pl_poly_engine_get_latency(const PL_PolyEngine* eng);
 
+/* Audit D6/D7 Diagnose: samplerate-skalierte WSOLA-Unison-Resync-Geometrie
+ * (Crossfade-Samples, Match-Frames). */
+void  pl_poly_engine_get_wsola_resync(const PL_PolyEngine* eng,
+                                      int* samplesOut, int* matchFramesOut);
+
 /* Note-Events (sample-genau: Aufruf zwischen zwei process()-Segmenten).
  * pl_poly_engine_note_on liefert die belegte Stimme (>=0) oder -1; der
  * Rueckgabewert erlaubt dem Swap-Layer, den Noten-Spiegel zu pflegen. */

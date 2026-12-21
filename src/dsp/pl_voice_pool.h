@@ -642,6 +642,11 @@ float pl_voice_pool_gain_sum(const PL_VoicePool* pool);
 /* Anzahl aktiver Stimmen (Zustand != IDLE) fuer UI/Diagnose. */
 int pl_voice_pool_active_count(const PL_VoicePool* pool);
 
+/* Audit Paket D (D1): Verarbeitungs-/Mischgrenze inklusive Stimmen jenseits
+ * von maxVoices, die nach einer Reduktion noch klickfrei ausblenden.
+ * Ohne solche Stimmen exakt maxVoices (kein Dauer-Overhead). */
+int pl_voice_pool_process_limit(const PL_VoicePool* pool);
+
 /* 1, wenn die Stimme im aktuellen Zustand verarbeitet werden muss
  * (jede Nicht-IDLE-Stimme inkl. PRIMING). Reine IDLE-Stimmen ohne Note
  * liefern 0 -> sie werden im Audio-Pfad vollstaendig uebersprungen (kein

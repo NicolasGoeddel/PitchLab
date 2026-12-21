@@ -39,6 +39,13 @@ typedef struct {
     double   preAlpha;
     double   tiltK;       /* tan(pi * 800 / sr) */
     float    breathNorm;  /* SR-kompensierte Luftband-Normierung (C3) */
+    /* Audit D6: einmal in prepare() vorberechnete Zeitkonstanten (kein
+     * expf() pro Block/Stimme mehr im Audio-Pfad). */
+    float    rmsCoef;
+    float    vAtkCoef;
+    float    vRelCoef;
+    float    satLpCoef;
+    float    bpLpCoef;
 
     /* 1-pole / 1-zero bilinear glottal tilt shelf (0 dB @ 800 Hz) */
     float    tiltDbCur;

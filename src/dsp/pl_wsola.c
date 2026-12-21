@@ -651,16 +651,30 @@ static void wsola_produce_frame(PL_WsolaVoice* v, int useRef)
     for (ch = 0; ch < v->nChannels; ++ch) {
         const float* inR = v->inRing[ch];
         float* tsmR = v->tsmRing[ch];
+        const int adaptiveWin = (lCur != Lnom);
+        double twoCos = 0.0, cPrev = 0.0, cCur = 1.0;
+        if (adaptiveWin) {
+            /* Audit D6: Hann-Fenster per Kosinus-Rekurrenz statt cos() je
+             * Sample (2,880 Samples x Kanaele). Double-Drift < 1e-11. */
+            const double dphi = 2.0 * PL_WSOLA_PI / (double)lCur;
+            twoCos = 2.0 * cos(dphi);
+            cPrev  = cos(dphi);
+            cCur   = 1.0;
+        }
         for (k = 0; k < lCur; ++k) {
-            const float w = (lCur == Lnom)
-                ? v->win[k]
-                : (float)(0.5 * (1.0 - cos(2.0 * PL_WSOLA_PI * (double)k
-                                             / (double)lCur)));
+            const float w = adaptiveWin
+                ? (float)(0.5 * (1.0 - cCur))
+                : v->win[k];
             const int pos = (int)((v->tsmWritePos + (long long)k)
                                   & (long long)tsmMask);
             tsmR[pos] += w * inR[(bestStart + k) & inMask];
             if (ch == 0 && v->tsmWsum != NULL)
                 v->tsmWsum[pos] += w;
+            if (adaptiveWin) {
+                const double cNext = twoCos * cCur - cPrev;
+                cPrev = cCur;
+                cCur  = cNext;
+            }
         }
     }
 
@@ -686,8 +700,22 @@ void pl_wsola_voice_process_with_ref(PL_WsolaVoice* v,
         nCh = 1;
 
     {
-        const double logTgt = (v->glideMs > 0.0)
-            ? log2(v->factorTarget) : 0.0;
+        /* Audit D6 (Decision B): log2 nur einmal pro Block; exp2 nur einmal
+         * pro 16-Sample-Subblock, dazwischen multiplikatives Nachfuehren.
+         * Bei stehendem Ziel bleibt der exakte Snap (bit-identisch). */
+        const int gliding = (!(v->fresh && v->factorFreshSnap)
+                             && v->glideMs > 0.0
+                             && fabs(v->factorCur - v->factorTarget)
+                                >= 1.0e-12);
+        double logCur = 0.0, logTgt = 0.0;
+        int subRem = 0;
+        double stepRatio = 1.0, subEndFactor = v->factorCur;
+        if (!gliding) {
+            v->factorCur = v->factorTarget;
+        } else {
+            logCur = log2(v->factorCur);
+            logTgt = log2(v->factorTarget);
+        }
 
     for (s = 0; s < nSamples; ++s) {
         double aaMix, effFactor;
@@ -696,12 +724,27 @@ void pl_wsola_voice_process_with_ref(PL_WsolaVoice* v,
 
         /* 1. Per-sample factor smoothing (log2 space, matching PSOLA).
          * WP-88c: bei stehendem Ziel entfaellt log2/exp2 komplett. */
-        if ((v->fresh && v->factorFreshSnap) || v->glideMs <= 0.0
-            || fabs(v->factorCur - v->factorTarget) < 1.0e-12) {
-            v->factorCur = v->factorTarget;
-        } else {
-            const double logCur = log2(v->factorCur);
-            v->factorCur = exp2(logCur + (logTgt - logCur) * v->factorCoef);
+        if (gliding) {
+            if (subRem == 0) {
+                const int chunk = (nSamples - s < 16) ? (nSamples - s) : 16;
+                int j;
+                for (j = 0; j < chunk; ++j)
+                    logCur += (logTgt - logCur) * v->factorCoef;
+                subEndFactor = (fabs(logTgt - logCur) < 1.0e-11)
+                    ? v->factorTarget : exp2(logCur);
+                {
+                    const double ratio = subEndFactor / v->factorCur;
+                    if (chunk == 16)
+                        stepRatio = sqrt(sqrt(sqrt(sqrt(ratio))));
+                    else
+                        stepRatio = (chunk > 1)
+                            ? pow(ratio, 1.0 / (double)chunk) : ratio;
+                }
+                subRem = chunk;
+            }
+            v->factorCur = (subRem == 1) ? subEndFactor
+                                         : (v->factorCur * stepRatio);
+            subRem--;
         }
 
         /* 2. Anti-aliasing filter update (only when factor > 1.02). */

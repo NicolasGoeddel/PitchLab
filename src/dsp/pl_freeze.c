@@ -22,6 +22,60 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L) \
+    && !defined(__STDC_NO_ATOMICS__)
+#  include <stdatomic.h>
+#  define PL_FREEZE_HAS_ATOMICS 1
+typedef _Atomic int   PL_FreezeAtomicInt;
+typedef _Atomic float PL_FreezeAtomicFloat;
+static void fz_init_i(PL_FreezeAtomicInt* a, int v)
+{
+    atomic_init(a, v);
+}
+static void fz_init_f(PL_FreezeAtomicFloat* a, float v)
+{
+    atomic_init(a, v);
+}
+static void fz_store_i_rel(PL_FreezeAtomicInt* a, int v)
+{
+    atomic_store_explicit(a, v, memory_order_release);
+}
+static int fz_load_i_acq(PL_FreezeAtomicInt* a)
+{
+    return atomic_load_explicit(a, memory_order_acquire);
+}
+static void fz_store_i_rlx(PL_FreezeAtomicInt* a, int v)
+{
+    atomic_store_explicit(a, v, memory_order_relaxed);
+}
+static int fz_load_i_rlx(const PL_FreezeAtomicInt* a)
+{
+    return atomic_load_explicit((PL_FreezeAtomicInt*)a,
+                                memory_order_relaxed);
+}
+static void fz_store_f_rlx(PL_FreezeAtomicFloat* a, float v)
+{
+    atomic_store_explicit(a, v, memory_order_relaxed);
+}
+static float fz_load_f_rlx(const PL_FreezeAtomicFloat* a)
+{
+    return atomic_load_explicit((PL_FreezeAtomicFloat*)a,
+                                memory_order_relaxed);
+}
+#else
+#  define PL_FREEZE_HAS_ATOMICS 0
+typedef int   PL_FreezeAtomicInt;
+typedef float PL_FreezeAtomicFloat;
+static void fz_init_i(PL_FreezeAtomicInt* a, int v) { *a = v; }
+static void fz_init_f(PL_FreezeAtomicFloat* a, float v) { *a = v; }
+static void fz_store_i_rel(PL_FreezeAtomicInt* a, int v) { *a = v; }
+static int fz_load_i_acq(PL_FreezeAtomicInt* a) { return *a; }
+static void fz_store_i_rlx(PL_FreezeAtomicInt* a, int v) { *a = v; }
+static int fz_load_i_rlx(const PL_FreezeAtomicInt* a) { return *a; }
+static void fz_store_f_rlx(PL_FreezeAtomicFloat* a, float v) { *a = v; }
+static float fz_load_f_rlx(const PL_FreezeAtomicFloat* a) { return *a; }
+#endif
+
 #define PL_FREEZE_DENORMAL_EPS ( 1.0e-20f )
 #define PL_FREEZE_PI_F         ( 3.14159265358979323846f )
 
@@ -29,6 +83,8 @@ struct PL_Freeze {
     double sampleRate;
     int    prepared;
     int    cap;
+    int    capMask;
+    int    maxRecLen;
 
     /* Double-buffered storage allocated once in prepare(). liveBuf is the
      * continuously recorded input ring; playBuf is the active loop buffer.
@@ -44,16 +100,21 @@ struct PL_Freeze {
 
     /* 128-sample block energy ring for capture RMS/peak measurement. */
     int       rmsCap;
+    int       rmsMask;
     float*    rmsSq;
     float*    rmsPeak;
     double    curBlkSumSq;
     float     curBlkPeak;
     int       curBlkCount;
 
-    /* Configuration. */
+    /* Configuration (audio-thread working copy). Targets are written
+     * lock-free by the control thread and applied at the next process(). */
     int    mode;
     float  xfadePct;
     int    autoLevel;
+    PL_FreezeAtomicInt   modeTarget;
+    PL_FreezeAtomicFloat xfadePctTarget;
+    PL_FreezeAtomicInt   autoLevelTarget;
 
     /* Transport state. */
     int    state;                /* PL_FreezeState */
@@ -100,6 +161,16 @@ struct PL_Freeze {
     int    reFadePos;
     int    reOldPos;
     int    reOldDir;
+    /* Audit D3: 25-ms debounce for live xfadePct reconfigurations. */
+    int    reconfigCooldown;
+    /* Audit D3: 2-grain Smooth-Pad snapshot for click-free outgoing
+     * transition (both grains + per-grain gain/correlation). */
+    int    reOldIsPad;
+    int    rePadStart[2];
+    int    rePadAge[2];
+    int    rePadHop;
+    float  rePadGain[2];
+    float  rePadCorr;
 
     /* Hold-to-sample bookkeeping. */
     long long recStartAbs;
@@ -117,9 +188,17 @@ struct PL_Freeze {
     float curNormGain;
     float normSlewCoef;
 
-    /* Telemetry. */
+    /* Telemetry (audio-thread working copy). */
     float playPos01;
     float playPos2;
+    /* Audit D3: lock-free telemetry mirrors (audio thread writes, any
+     * thread may read; keeps get_xfade_eff_ms TSan-clean). */
+    PL_FreezeAtomicInt   telState;
+    PL_FreezeAtomicInt   telLoopLen;
+    PL_FreezeAtomicInt   telRecLen;
+    PL_FreezeAtomicFloat telPlayPos01;
+    PL_FreezeAtomicFloat telPlayPos2;
+    PL_FreezeAtomicFloat telCurNormGain;
 
     /* 128-bin min/max waveform preview (preallocated, no heap). */
     float waveMin[PL_FREEZE_WAVE_BINS];
@@ -160,6 +239,28 @@ static float freeze_clampf(float v, float lo, float hi)
     return v;
 }
 
+/* Audit D3: publish audio-thread telemetry to the atomic mirrors. One relaxed
+ * store per field per block; readers can never race with the DSP state. */
+static void freeze_publish_telemetry(PL_Freeze* f)
+{
+    if (f == NULL)
+        return;
+    fz_store_i_rlx(&f->telState, f->state);
+    fz_store_i_rlx(&f->telLoopLen, f->loopLen);
+    fz_store_i_rlx(&f->telRecLen, f->recLen);
+    fz_store_f_rlx(&f->telPlayPos01, f->playPos01);
+    fz_store_f_rlx(&f->telPlayPos2, f->playPos2);
+    fz_store_f_rlx(&f->telCurNormGain, f->curNormGain);
+}
+
+/* Audit D3: sample-rate scale for the correlation search grid. */
+static int freeze_sr_scale(double sr)
+{
+    if (sr > 108000.0) return 4;
+    if (sr > 54000.0)  return 2;
+    return 1;
+}
+
 static void freeze_clear_wave(PL_Freeze* f)
 {
     memset(f->waveMin, 0, sizeof(f->waveMin));
@@ -194,7 +295,7 @@ static void freeze_push_live(PL_Freeze* f, float raw)
     f->curBlkCount++;
     if (f->curBlkCount >= PL_FREEZE_RMS_BLOCK) {
         const long long seq = f->liveTotal / PL_FREEZE_RMS_BLOCK;
-        const int idx = (int)(seq % (long long)f->rmsCap);
+        const int idx = (int)(seq & (long long)f->rmsMask);
         f->rmsSq[idx] = (float)(f->curBlkSumSq / (double)PL_FREEZE_RMS_BLOCK);
         f->rmsPeak[idx] = f->curBlkPeak;
         f->curBlkSumSq = 0.0;
@@ -211,21 +312,17 @@ static float freeze_live_abs(const PL_Freeze* f, long long absIdx)
     if (absIdx < f->liveTotal - (long long)f->liveFilled
         || absIdx >= f->liveTotal)
         return 0.0f;
-    p = absIdx % (long long)f->cap;
-    if (p < 0)
-        p += f->cap;
+    p = absIdx & (long long)f->capMask;
     return f->liveBuf[(int)p];
 }
 
 /* Read a loop-relative sample from playBuf after the buffer swap. */
 static float freeze_loop_at(const PL_Freeze* f, int idx)
 {
-    int p = f->loopOrigin + idx;
+    int p;
     if (f->cap <= 0)
         return 0.0f;
-    p %= f->cap;
-    if (p < 0)
-        p += f->cap;
+    p = (f->loopOrigin + idx) & f->capMask;
     return f->playBuf[p];
 }
 
@@ -290,7 +387,7 @@ static void freeze_measure_region_live(const PL_Freeze* f,
                 if (b < 0 || b >= committedBlocks)
                     continue;
                 {
-                    const int idx = (int)(b % (long long)f->rmsCap);
+                    const int idx = (int)(b & (long long)f->rmsMask);
                     sumSq += (double)f->rmsSq[idx]
                              * (double)PL_FREEZE_RMS_BLOCK;
                     if (f->rmsPeak[idx] > peak)
@@ -497,6 +594,191 @@ static void freeze_capture_cursor(const PL_Freeze* f, int mode,
     if (safeOut != NULL) *safeOut = safe;
 }
 
+/* Audit D3: correlation searches with a time-consistent 3-stage
+ * coarse -> medium -> fine grid plus one exact final correlation evaluation
+ * (used as rho for freeze_energy_xfade). */
+static void freeze_search_phase_window(const PL_Freeze* f, int cOff,
+                                       int nomPeriod, int cov,
+                                       int dMin, int dMax, int sc,
+                                       int* bestDOut, float* bestCOut)
+{
+    const int coarseStep = 8 * sc;
+    const int coarseInner = 4 * sc;
+    const int medStep = 2 * sc;
+    const int medInner = 2 * sc;
+    const int fineInner = sc;
+    int bestD = dMin;
+    float bestC = -2.0f;
+    int d;
+
+    if (dMax < dMin) {
+        *bestDOut = dMin;
+        *bestCOut = -2.0f;
+        return;
+    }
+    for (d = dMin; ; d += coarseStep) {
+        float c;
+        if (d > dMax)
+            d = dMax;
+        c = freeze_corr_forward(f, cOff, nomPeriod + d + cOff, cov,
+                                coarseInner);
+        if (c > bestC) { bestC = c; bestD = d; }
+        if (d >= dMax)
+            break;
+    }
+    {
+        const int lo = freeze_clampi(bestD - coarseStep, dMin, dMax);
+        const int hi = freeze_clampi(bestD + coarseStep, dMin, dMax);
+        for (d = lo; ; d += medStep) {
+            float c;
+            if (d > hi)
+                d = hi;
+            c = freeze_corr_forward(f, cOff, nomPeriod + d + cOff, cov,
+                                    medInner);
+            if (c > bestC) { bestC = c; bestD = d; }
+            if (d >= hi)
+                break;
+        }
+    }
+    {
+        const int lo = freeze_clampi(bestD - medStep, dMin, dMax);
+        const int hi = freeze_clampi(bestD + medStep, dMin, dMax);
+        for (d = lo; d <= hi; ++d) {
+            const float c = freeze_corr_forward(f, cOff, nomPeriod + d + cOff,
+                                                cov, fineInner);
+            if (c > bestC) { bestC = c; bestD = d; }
+        }
+    }
+    *bestDOut = bestD;
+    *bestCOut = freeze_corr_forward(f, cOff, nomPeriod + bestD + cOff,
+                                    cov, 1);
+}
+
+static float freeze_corr_pp_at(const PL_Freeze* f, int isHi,
+                               int hiFwdStart, int hiEnd, int loRevStart,
+                               int cOff, int d, int cov, int stride)
+{
+    if (isHi) {
+        const int revS = hiEnd - 1 - d;
+        return freeze_corr_reverse(f, hiFwdStart + cOff, revS - cOff,
+                                   cov, stride);
+    }
+    return freeze_corr_reverse(f, d + cOff, loRevStart - cOff, cov, stride);
+}
+
+static void freeze_search_pp_window(const PL_Freeze* f, int isHi,
+                                    int hiFwdStart, int hiEnd, int loRevStart,
+                                    int cOff, int cov, int dMin, int dMax,
+                                    int sc, int* bestDOut, float* bestCOut)
+{
+    const int coarseStep = 8 * sc;
+    const int coarseInner = 4 * sc;
+    const int medStep = 2 * sc;
+    const int medInner = 2 * sc;
+    const int fineInner = sc;
+    int bestD = dMin;
+    float bestC = -2.0f;
+    int d;
+
+    if (dMax < dMin) {
+        *bestDOut = dMin;
+        *bestCOut = -2.0f;
+        return;
+    }
+    for (d = dMin; ; d += coarseStep) {
+        float c;
+        if (d > dMax)
+            d = dMax;
+        c = freeze_corr_pp_at(f, isHi, hiFwdStart, hiEnd, loRevStart,
+                              cOff, d, cov, coarseInner);
+        if (c > bestC) { bestC = c; bestD = d; }
+        if (d >= dMax)
+            break;
+    }
+    {
+        const int lo = freeze_clampi(bestD - coarseStep, dMin, dMax);
+        const int hi = freeze_clampi(bestD + coarseStep, dMin, dMax);
+        for (d = lo; ; d += medStep) {
+            float c;
+            if (d > hi)
+                d = hi;
+            c = freeze_corr_pp_at(f, isHi, hiFwdStart, hiEnd, loRevStart,
+                                  cOff, d, cov, medInner);
+            if (c > bestC) { bestC = c; bestD = d; }
+            if (d >= hi)
+                break;
+        }
+    }
+    {
+        const int lo = freeze_clampi(bestD - medStep, dMin, dMax);
+        const int hi = freeze_clampi(bestD + medStep, dMin, dMax);
+        for (d = lo; d <= hi; ++d) {
+            const float c = freeze_corr_pp_at(f, isHi, hiFwdStart, hiEnd,
+                                              loRevStart, cOff, d, cov,
+                                              fineInner);
+            if (c > bestC) { bestC = c; bestD = d; }
+        }
+    }
+    *bestDOut = bestD;
+    *bestCOut = freeze_corr_pp_at(f, isHi, hiFwdStart, hiEnd, loRevStart,
+                                  cOff, bestD, cov, 1);
+}
+
+static int freeze_search_pad_pos(const PL_Freeze* f, int refPos,
+                                 int lo, int hi, int sc, float* bestCOut)
+{
+    const int coarseStep = 8 * sc;
+    const int coarseInner = 4 * sc;
+    const int medStep = 2 * sc;
+    const int medInner = 2 * sc;
+    const int fineInner = sc;
+    int bestPos = lo;
+    float bestC = -2.0f;
+    int p;
+
+    if (hi < lo) {
+        *bestCOut = -2.0f;
+        return lo;
+    }
+    for (p = lo; ; p += coarseStep) {
+        float c;
+        if (p > hi)
+            p = hi;
+        c = freeze_corr_forward(f, refPos + f->padCOff, p + f->padCOff,
+                                f->padCov, coarseInner);
+        if (c > bestC) { bestC = c; bestPos = p; }
+        if (p >= hi)
+            break;
+    }
+    {
+        const int l2 = freeze_clampi(bestPos - coarseStep, lo, hi);
+        const int h2 = freeze_clampi(bestPos + coarseStep, lo, hi);
+        for (p = l2; ; p += medStep) {
+            float c;
+            if (p > h2)
+                p = h2;
+            c = freeze_corr_forward(f, refPos + f->padCOff, p + f->padCOff,
+                                    f->padCov, medInner);
+            if (c > bestC) { bestC = c; bestPos = p; }
+            if (p >= h2)
+                break;
+        }
+    }
+    {
+        const int l3 = freeze_clampi(bestPos - medStep, lo, hi);
+        const int h3 = freeze_clampi(bestPos + medStep, lo, hi);
+        for (p = l3; p <= h3; ++p) {
+            const float c = freeze_corr_forward(f, refPos + f->padCOff,
+                                                p + f->padCOff, f->padCov,
+                                                fineInner);
+            if (c > bestC) { bestC = c; bestPos = p; }
+        }
+    }
+    *bestCOut = freeze_corr_forward(f, refPos + f->padCOff,
+                                    bestPos + f->padCOff, f->padCov, 1);
+    return bestPos;
+}
+
 static void freeze_setup_smooth_pad(PL_Freeze* f)
 {
     const int len = f->loopLen;
@@ -564,7 +846,6 @@ static void freeze_setup_phase_loop(PL_Freeze* f, int preservePos)
     int cov, cOff;
     int bestD = 0;
     float bestC = -2.0f;
-    int d;
 
     if (maxXf < 64)
         xf = freeze_clampi(xf, 1, maxXf);
@@ -592,33 +873,10 @@ static void freeze_setup_phase_loop(PL_Freeze* f, int preservePos)
         cov = 1;
     cOff = (xf - cov) / 2;
 
-    for (d = dMin; d <= dMax; d += 4) {
-        const float c = freeze_corr_forward(f, cOff,
-                                            nomPeriod + d + cOff, cov, 2);
-        if (c > bestC) {
-            bestC = c;
-            bestD = d;
-        }
-    }
-    if (dMax >= dMin && ((dMax - dMin) % 4) != 0) {
-        const float c = freeze_corr_forward(f, cOff,
-                                            nomPeriod + dMax + cOff, cov, 2);
-        if (c > bestC) {
-            bestC = c;
-            bestD = dMax;
-        }
-    }
     {
-        const int lo = freeze_clampi(bestD - 4, dMin, dMax);
-        const int hi = freeze_clampi(bestD + 4, dMin, dMax);
-        for (d = lo; d <= hi; ++d) {
-            const float c = freeze_corr_forward(f, cOff,
-                                                nomPeriod + d + cOff, cov, 1);
-            if (c > bestC) {
-                bestC = c;
-                bestD = d;
-            }
-        }
+        const int sc = freeze_sr_scale(f->sampleRate);
+        freeze_search_phase_window(f, cOff, nomPeriod, cov, dMin, dMax, sc,
+                                   &bestD, &bestC);
     }
     {
         int eff = nomPeriod + bestD + xf;
@@ -654,7 +912,6 @@ static void freeze_setup_pingpong(PL_Freeze* f, int preserveState,
     int searchMax, cov, cOff;
     int hiEnd, hiFwdStart, bestHiRev, loRevStart, bestLoFwd;
     float bestHiC = -2.0f, bestLoC = -2.0f;
-    int d;
 
     if (maxXf < 64)
         xf = freeze_clampi(xf, 1, maxXf);
@@ -678,51 +935,29 @@ static void freeze_setup_pingpong(PL_Freeze* f, int preserveState,
     hiEnd = len;
     hiFwdStart = hiEnd - xf;
     bestHiRev = hiEnd - 1;
-    for (d = 0; d <= searchMax; d += 2) {
-        const int revS = hiEnd - 1 - d;
-        float c;
-        if (revS - xf < 0)
-            break;
-        c = freeze_corr_reverse(f, hiFwdStart + cOff, revS - cOff, cov, 2);
-        if (c > bestHiC) {
-            bestHiC = c;
-            bestHiRev = revS;
-        }
-    }
-    for (d = -2; d <= 2; ++d) {
-        const int revS = bestHiRev + d;
-        float c;
-        if (revS >= hiEnd || revS - xf < 0)
-            continue;
-        c = freeze_corr_reverse(f, hiFwdStart + cOff, revS - cOff, cov, 1);
-        if (c > bestHiC) {
-            bestHiC = c;
-            bestHiRev = revS;
-        }
-    }
-
     loRevStart = xf - 1;
     bestLoFwd = 0;
-    for (d = 0; d <= searchMax; d += 2) {
-        const int fwdS = d;
-        float c;
-        if (fwdS + xf >= hiFwdStart)
-            break;
-        c = freeze_corr_reverse(f, fwdS + cOff, loRevStart - cOff, cov, 2);
-        if (c > bestLoC) {
-            bestLoC = c;
-            bestLoFwd = fwdS;
+    {
+        const int sc = freeze_sr_scale(f->sampleRate);
+        const int hiLimit = hiEnd - 1 - xf;
+        const int loLimit = hiFwdStart - 1 - xf;
+        const int dMaxHi = (searchMax < hiLimit) ? searchMax : hiLimit;
+        const int dMaxLo = (searchMax < loLimit) ? searchMax : loLimit;
+        if (dMaxHi >= 0) {
+            int dHi = 0;
+            float cHi = -2.0f;
+            freeze_search_pp_window(f, 1, hiFwdStart, hiEnd, loRevStart,
+                                    cOff, cov, 0, dMaxHi, sc, &dHi, &cHi);
+            bestHiRev = hiEnd - 1 - dHi;
+            bestHiC = cHi;
         }
-    }
-    for (d = -2; d <= 2; ++d) {
-        const int fwdS = bestLoFwd + d;
-        float c;
-        if (fwdS < 0 || fwdS + xf >= hiFwdStart)
-            continue;
-        c = freeze_corr_reverse(f, fwdS + cOff, loRevStart - cOff, cov, 1);
-        if (c > bestLoC) {
-            bestLoC = c;
-            bestLoFwd = fwdS;
+        if (dMaxLo >= 0) {
+            int dLo = 0;
+            float cLo = -2.0f;
+            freeze_search_pp_window(f, 0, hiFwdStart, hiEnd, loRevStart,
+                                    cOff, cov, 0, dMaxLo, sc, &dLo, &cLo);
+            bestLoFwd = dLo;
+            bestLoC = cLo;
         }
     }
 
@@ -786,8 +1021,25 @@ static void freeze_begin_smooth_reconfig(PL_Freeze* f, int oldMode)
             fade = 64;
         if (fade > maxFade)
             fade = maxFade;
-        f->reOldPos = curPos;
-        f->reOldDir = (curDir < 0) ? -1 : 1;
+        if (oldMode == PL_FREEZE_MODE_SMOOTH_PAD
+            && f->padHop > 0 && f->padGrainLen > 0) {
+            /* Audit D3: keep BOTH Smooth-Pad grains (incl. gain and
+             * correlation) for the outgoing stream so reFadePos == 0 has no
+             * discontinuity. */
+            f->reOldIsPad = 1;
+            f->rePadStart[0] = f->padStart[0];
+            f->rePadStart[1] = f->padStart[1];
+            f->rePadAge[0] = f->padAge[0];
+            f->rePadAge[1] = f->padAge[1];
+            f->rePadHop = f->padHop;
+            f->rePadGain[0] = f->padGain[0];
+            f->rePadGain[1] = f->padGain[1];
+            f->rePadCorr = f->padCorr[(f->padAge[0] < f->padHop) ? 0 : 1];
+        } else {
+            f->reOldIsPad = 0;
+            f->reOldPos = curPos;
+            f->reOldDir = (curDir < 0) ? -1 : 1;
+        }
         f->reFadeTotal = fade;
         f->reFadePos = 0;
     }
@@ -929,7 +1181,7 @@ static float freeze_play_smooth_pad(PL_Freeze* f)
         if (f->padAge[g] >= grainLen) {
             const int other = 1 - g;
             int refPos = f->padStart[other] + f->padAge[other];
-            int anchor, lo, hi, bestPos, p;
+            int anchor, lo, hi, bestPos;
             float bestC = -2.0f;
             float rG, gain;
             if (refPos < 0) refPos = 0;
@@ -956,28 +1208,9 @@ static float freeze_play_smooth_pad(PL_Freeze* f)
             if (lo < 0) lo = 0;
             hi = anchor + f->padSearchMax;
             if (hi > f->padMaxStart) hi = f->padMaxStart;
-            bestPos = freeze_clampi(anchor, lo, hi);
-
-            for (p = lo; p <= hi; p += 4) {
-                const float c = freeze_corr_forward(
-                    f, refPos + f->padCOff, p + f->padCOff,
-                    f->padCov, 2);
-                if (c > bestC) {
-                    bestC = c;
-                    bestPos = p;
-                }
-            }
-            for (p = bestPos - 4; p <= bestPos + 4; ++p) {
-                float c;
-                if (p < lo || p > hi)
-                    continue;
-                c = freeze_corr_forward(f, refPos + f->padCOff,
-                                        p + f->padCOff, f->padCov, 1);
-                if (c > bestC) {
-                    bestC = c;
-                    bestPos = p;
-                }
-            }
+            bestPos = freeze_search_pad_pos(f, refPos, lo, hi,
+                                            freeze_sr_scale(f->sampleRate),
+                                            &bestC);
             f->padStart[g] = bestPos;
             f->padAge[g] = 0;
             f->padCorr[g] = bestC;
@@ -1039,12 +1272,18 @@ static void freeze_commit_loop(PL_Freeze* f, long long startAbs, int len)
     float rms = 0.0f, peak = 0.0f, g;
     int origin;
 
-    if (f->cap <= 0 || len <= 0 || len > f->cap - 256)
+    /* Audit D3: commit uses the latest configuration even when the caller
+     * called set_mode/set_xfade_pct right before trigger_edge(0). */
+    f->mode = fz_load_i_acq(&f->modeTarget);
+    f->xfadePct = fz_load_f_rlx(&f->xfadePctTarget);
+    f->autoLevel = fz_load_i_acq(&f->autoLevelTarget);
+    f->reconfigCooldown = 0;
+
+    if (f->cap <= 0 || f->maxRecLen <= 0 || len <= 0
+        || len > f->maxRecLen)
         return;
 
-    origin = (int)(startAbs % (long long)f->cap);
-    if (origin < 0)
-        origin += f->cap;
+    origin = (int)(startAbs & (long long)f->capMask);
 
     /* Measure RMS/peak while the energy ring still belongs to liveBuf. */
     freeze_measure_region_live(f, startAbs, len, &rms, &peak);
@@ -1076,7 +1315,10 @@ static void freeze_commit_loop(PL_Freeze* f, long long startAbs, int len)
     f->reFadePos = 0;
     f->reOldPos = 0;
     f->reOldDir = 1;
+    f->reOldIsPad = 0;
+    f->reconfigCooldown = 0;
     freeze_setup_playback(f, -1, -1, -1, 0);
+    freeze_publish_telemetry(f);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1093,6 +1335,9 @@ PL_Freeze* pl_freeze_create(void)
     f->mode = PL_FREEZE_MODE_SMOOTH_PAD;
     f->xfadePct = PL_FREEZE_XFADE_PCT_DEFAULT;
     f->autoLevel = 1;
+    fz_init_i(&f->modeTarget, f->mode);
+    fz_init_f(&f->xfadePctTarget, f->xfadePct);
+    fz_init_i(&f->autoLevelTarget, f->autoLevel);
     f->state = PL_FREEZE_STATE_LIVE;
     f->effPeriod = 1;
     f->mixEnv = 0.0f;
@@ -1101,6 +1346,12 @@ PL_Freeze* pl_freeze_create(void)
     f->curNormGain = 1.0f;
     f->computedNormGain = 1.0f;
     f->playPos2 = -1.0f;
+    fz_init_i(&f->telState, PL_FREEZE_STATE_LIVE);
+    fz_init_i(&f->telLoopLen, 0);
+    fz_init_i(&f->telRecLen, 0);
+    fz_init_f(&f->telPlayPos01, 0.0f);
+    fz_init_f(&f->telPlayPos2, -1.0f);
+    fz_init_f(&f->telCurNormGain, 1.0f);
     return f;
 }
 
@@ -1144,6 +1395,13 @@ void pl_freeze_reset(PL_Freeze* f)
     f->reFadePos = 0;
     f->reOldPos = 0;
     f->reOldDir = 1;
+    f->reOldIsPad = 0;
+    f->reconfigCooldown = 0;
+    f->rePadStart[0] = f->rePadStart[1] = 0;
+    f->rePadAge[0] = f->rePadAge[1] = 0;
+    f->rePadHop = 0;
+    f->rePadGain[0] = f->rePadGain[1] = 0.0f;
+    f->rePadCorr = 0.0f;
     f->loopRms = 0.0f;
     f->loopPeak = 0.0f;
     f->computedNormGain = 1.0f;
@@ -1162,12 +1420,14 @@ void pl_freeze_reset(PL_Freeze* f)
         memset(f->bufB, 0, (size_t)f->cap * sizeof(float));
     f->liveBuf = f->bufA;
     f->playBuf = f->bufB;
+    freeze_publish_telemetry(f);
 }
 
 int pl_freeze_prepare(PL_Freeze* f, double sampleRate)
 {
     int cap;
     int rmsCap;
+    int maxRecLen;
 
     if (f == NULL)
         return -1;
@@ -1175,10 +1435,23 @@ int pl_freeze_prepare(PL_Freeze* f, double sampleRate)
         sampleRate = 48000.0;
 
     f->sampleRate = sampleRate;
-    cap = (int)ceil(PL_FREEZE_MAX_SEC * sampleRate) + 256;
-    if (cap < 1024)
+    /* Audit D3: exact 8.0-s record length; ring buffers are power-of-2 so
+     * all read/write hot paths use bit masks instead of % cap. */
+    maxRecLen = (int)ceil(PL_FREEZE_MAX_SEC * sampleRate);
+    if (maxRecLen < 1024)
+        maxRecLen = 1024;
+    {
+        const int need = maxRecLen + 256;
         cap = 1024;
-    rmsCap = cap / PL_FREEZE_RMS_BLOCK + 2;
+        while (cap < need)
+            cap <<= 1;
+    }
+    {
+        const int needR = maxRecLen / PL_FREEZE_RMS_BLOCK + 4;
+        rmsCap = 16;
+        while (rmsCap < needR)
+            rmsCap <<= 1;
+    }
 
     free(f->bufA);
     free(f->bufB);
@@ -1195,12 +1468,18 @@ int pl_freeze_prepare(PL_Freeze* f, double sampleRate)
         f->bufA = f->bufB = NULL;
         f->rmsSq = f->rmsPeak = NULL;
         f->cap = 0;
+        f->capMask = 0;
+        f->maxRecLen = 0;
         f->rmsCap = 0;
+        f->rmsMask = 0;
         f->prepared = 0;
         return -1;
     }
     f->cap = cap;
+    f->capMask = cap - 1;
+    f->maxRecLen = maxRecLen;
     f->rmsCap = rmsCap;
+    f->rmsMask = rmsCap - 1;
     f->liveBuf = f->bufA;
     f->playBuf = f->bufB;
 
@@ -1225,16 +1504,11 @@ int pl_freeze_prepare(PL_Freeze* f, double sampleRate)
 
 void pl_freeze_set_mode(PL_Freeze* f, int mode)
 {
-    int oldMode;
     if (f == NULL)
         return;
     mode = freeze_clampi(mode, 0, PL_FREEZE_MODE_COUNT - 1);
-    oldMode = f->mode;
-    if (mode == f->mode)
-        return;
-    f->mode = mode;
-    if (f->prepared && f->state == PL_FREEZE_STATE_FROZEN && f->loopLen > 0)
-        freeze_begin_smooth_reconfig(f, oldMode);
+    /* Audit D3: only store the atomic target; the audio thread applies it. */
+    fz_store_i_rel(&f->modeTarget, mode);
 }
 
 void pl_freeze_set_xfade_pct(PL_Freeze* f, float pct)
@@ -1245,18 +1519,14 @@ void pl_freeze_set_xfade_pct(PL_Freeze* f, float pct)
         pct = PL_FREEZE_XFADE_PCT_DEFAULT;
     pct = freeze_clampf(pct, PL_FREEZE_XFADE_PCT_MIN,
                         PL_FREEZE_XFADE_PCT_MAX);
-    if (fabsf(pct - f->xfadePct) < 1.0e-6f)
-        return;
-    f->xfadePct = pct;
-    if (f->prepared && f->state == PL_FREEZE_STATE_FROZEN && f->loopLen > 0)
-        freeze_begin_smooth_reconfig(f, f->mode);
+    fz_store_f_rlx(&f->xfadePctTarget, pct);
 }
 
 void pl_freeze_set_auto_level(PL_Freeze* f, int enabled)
 {
     if (f == NULL)
         return;
-    f->autoLevel = enabled ? 1 : 0;
+    fz_store_i_rel(&f->autoLevelTarget, enabled ? 1 : 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1279,6 +1549,7 @@ void pl_freeze_trigger_edge(PL_Freeze* f, int down)
         f->recWaveLastBin = -1;
         f->playPos2 = -1.0f;
         freeze_clear_wave(f);
+        freeze_publish_telemetry(f);
     } else {
         const int minLen = (int)llround(PL_FREEZE_HOLD_MIN_MS * 0.001
                                         * f->sampleRate);
@@ -1290,8 +1561,8 @@ void pl_freeze_trigger_edge(PL_Freeze* f, int down)
             return;
         }
         len = f->recLen;
-        if (len > f->cap - 256)
-            len = f->cap - 256;
+        if (len > f->maxRecLen)
+            len = f->maxRecLen;
         if (len < minLen) {
             pl_freeze_unfreeze(f);
             return;
@@ -1313,7 +1584,9 @@ void pl_freeze_unfreeze(PL_Freeze* f)
     f->reFadePos = 0;
     f->reOldPos = 0;
     f->reOldDir = 1;
+    f->reOldIsPad = 0;
     freeze_clear_wave(f);
+    freeze_publish_telemetry(f);
     /* mixEnv fades to 0 over PL_FREEZE_ENGAGE_XFADE_MS in process(); after
      * that the loop metadata is cleared and UI getters report neutral values
      * immediately because state == LIVE. */
@@ -1332,6 +1605,42 @@ int pl_freeze_process(PL_Freeze* f, const float* liveIn, float* wetOut,
     if (f == NULL || wetOut == NULL || nSamples <= 0)
         return 0;
 
+    /* Audit D3: apply atomic configuration targets on the audio thread before
+     * the live fast path so mode/xfadePct/autoLevel stay synced while live. */
+    f->autoLevel = fz_load_i_acq(&f->autoLevelTarget);
+    {
+        const int tgtMode = fz_load_i_acq(&f->modeTarget);
+        const float tgtXf = fz_load_f_rlx(&f->xfadePctTarget);
+        if (tgtMode != f->mode) {
+            const int oldMode = f->mode;
+            f->mode = tgtMode;
+            f->reconfigCooldown = 0;
+            if (f->state == PL_FREEZE_STATE_FROZEN && f->loopLen > 0) {
+                /* Adopt mode + xfade in one reconfiguration (no double
+                 * search/crossfade). */
+                f->xfadePct = tgtXf;
+                freeze_begin_smooth_reconfig(f, oldMode);
+            }
+        }
+        if (fabsf(tgtXf - f->xfadePct) >= 1.0e-6f) {
+            if (f->state != PL_FREEZE_STATE_FROZEN || f->loopLen <= 0) {
+                f->xfadePct = tgtXf;
+            } else if (f->reconfigCooldown <= 0) {
+                /* Debounce live xfadePct automation to 25 ms; settle to the
+                 * exact final value once the cooldown expires. */
+                f->xfadePct = tgtXf;
+                freeze_begin_smooth_reconfig(f, f->mode);
+                f->reconfigCooldown =
+                    (int)llround(0.025 * f->sampleRate);
+            }
+        }
+        if (f->reconfigCooldown > 0) {
+            f->reconfigCooldown -= nSamples;
+            if (f->reconfigCooldown < 0)
+                f->reconfigCooldown = 0;
+        }
+    }
+
     if (!f->prepared || f->liveBuf == NULL || f->cap <= 0) {
         for (i = 0; i < nSamples; ++i)
             wetOut[i] = (liveIn != NULL) ? liveIn[i] : 0.0f;
@@ -1346,6 +1655,7 @@ int pl_freeze_process(PL_Freeze* f, const float* liveIn, float* wetOut,
             freeze_push_live(f, x);
             wetOut[i] = x;
         }
+        freeze_publish_telemetry(f);
         return 0;
     }
 
@@ -1359,7 +1669,7 @@ int pl_freeze_process(PL_Freeze* f, const float* liveIn, float* wetOut,
         freeze_push_live(f, live);
 
         if (f->state == PL_FREEZE_STATE_RECORDING) {
-            const int maxRecLen = f->cap - 256;
+            const int maxRecLen = f->maxRecLen;
             f->recLen++;
             if (maxRecLen > 0) {
                 int bin = (int)(((long long)f->recLen
@@ -1430,23 +1740,64 @@ int pl_freeze_process(PL_Freeze* f, const float* liveIn, float* wetOut,
         /* WP-114c: 15-ms transition crossfade after a live Loop Crossfade or
          * Freeze Mode change. The outgoing stream reads from playBuf. */
         if (f->reFadeTotal > 0 && f->loopLen > 0) {
-            const int oldIdx = freeze_clampi(f->reOldPos, 0,
-                                             f->loopLen - 1);
-            const float oldS = freeze_loop_at(f, oldIdx);
             const float u = freeze_clampf(
                 (float)f->reFadePos / (float)f->reFadeTotal, 0.0f, 1.0f);
             float wOut, wIn;
+            float oldS;
             freeze_energy_xfade(u, 0.5f, &wOut, &wIn);
+            if (f->reOldIsPad != 0 && f->rePadHop > 0) {
+                /* Audit D3: continue both captured Smooth-Pad grains. If a
+                 * grain expires during the 15-ms fade, roll it onto the live
+                 * position of the other grain (corr 1 -> identical stream)
+                 * so no grain-boundary step can appear inside the fade. */
+                int gg;
+                for (gg = 0; gg < 2; ++gg) {
+                    if (f->rePadAge[gg] >= 2 * f->rePadHop) {
+                        const int other = 1 - gg;
+                        int pos = freeze_clampi(
+                            f->rePadStart[other] + f->rePadAge[other], 0,
+                            f->loopLen - 1);
+                        f->rePadStart[gg] = pos;
+                        f->rePadAge[gg] = 0;
+                        f->rePadGain[gg] = f->rePadGain[other];
+                        f->rePadCorr = 1.0f;
+                    }
+                }
+                {
+                    const int inG = (f->rePadAge[0] < f->rePadHop) ? 0 : 1;
+                    const int outG = 1 - inG;
+                    const float uPad = freeze_clampf(
+                        (float)f->rePadAge[inG] / (float)f->rePadHop,
+                        0.0f, 1.0f);
+                    float wO, wI;
+                    const int inIdx = freeze_clampi(
+                        f->rePadStart[inG] + f->rePadAge[inG], 0,
+                        f->loopLen - 1);
+                    const int outIdx = freeze_clampi(
+                        f->rePadStart[outG] + f->rePadAge[outG], 0,
+                        f->loopLen - 1);
+                    freeze_energy_xfade(uPad, f->rePadCorr, &wO, &wI);
+                    oldS = freeze_loop_at(f, outIdx) * f->rePadGain[outG] * wO
+                         + freeze_loop_at(f, inIdx) * f->rePadGain[inG] * wI;
+                    f->rePadAge[0]++;
+                    f->rePadAge[1]++;
+                }
+            } else {
+                const int oldIdx = freeze_clampi(f->reOldPos, 0,
+                                                 f->loopLen - 1);
+                oldS = freeze_loop_at(f, oldIdx);
+                f->reOldPos += f->reOldDir;
+                if (f->reOldPos >= f->loopLen)
+                    f->reOldPos = 0;
+                else if (f->reOldPos < 0)
+                    f->reOldPos = f->loopLen - 1;
+            }
             frozen = oldS * wOut + frozen * wIn;
-            f->reOldPos += f->reOldDir;
-            if (f->reOldPos >= f->loopLen)
-                f->reOldPos = 0;
-            else if (f->reOldPos < 0)
-                f->reOldPos = f->loopLen - 1;
             f->reFadePos++;
             if (f->reFadePos >= f->reFadeTotal) {
                 f->reFadeTotal = 0;
                 f->reFadePos = 0;
+                f->reOldIsPad = 0;
             }
         }
 
@@ -1476,6 +1827,7 @@ int pl_freeze_process(PL_Freeze* f, const float* liveIn, float* wetOut,
         wetOut[i] = freeze_out_sanitize(out);
     }
 
+    freeze_publish_telemetry(f);
     return active ? 1 : 0;
 }
 
@@ -1485,54 +1837,106 @@ int pl_freeze_process(PL_Freeze* f, const float* liveIn, float* wetOut,
 
 int pl_freeze_get_state(const PL_Freeze* f)
 {
-    return (f != NULL) ? f->state : PL_FREEZE_STATE_LIVE;
+    return (f != NULL) ? fz_load_i_rlx(&f->telState)
+                       : PL_FREEZE_STATE_LIVE;
 }
 
 float pl_freeze_get_loop_sec(const PL_Freeze* f)
 {
+    int st;
     if (f == NULL || f->sampleRate <= 0.0)
         return 0.0f;
-    if (f->state == PL_FREEZE_STATE_RECORDING)
-        return (float)((double)f->recLen / f->sampleRate);
-    if (f->state == PL_FREEZE_STATE_FROZEN && f->loopLen > 0)
-        return (float)((double)f->loopLen / f->sampleRate);
+    st = fz_load_i_rlx(&f->telState);
+    if (st == PL_FREEZE_STATE_RECORDING)
+        return (float)((double)fz_load_i_rlx(&f->telRecLen) / f->sampleRate);
+    if (st == PL_FREEZE_STATE_FROZEN) {
+        const int len = fz_load_i_rlx(&f->telLoopLen);
+        if (len > 0)
+            return (float)((double)len / f->sampleRate);
+    }
     return 0.0f;
 }
 
 float pl_freeze_get_play_pos01(const PL_Freeze* f)
 {
-    if (f == NULL || f->state == PL_FREEZE_STATE_LIVE)
+    if (f == NULL || fz_load_i_rlx(&f->telState) == PL_FREEZE_STATE_LIVE)
         return 0.0f;
-    return freeze_clampf(f->playPos01, 0.0f, 1.0f);
+    return freeze_clampf(fz_load_f_rlx(&f->telPlayPos01), 0.0f, 1.0f);
 }
 
 float pl_freeze_get_play_pos2(const PL_Freeze* f)
 {
-    if (f == NULL || f->state == PL_FREEZE_STATE_LIVE
-        || f->mode != PL_FREEZE_MODE_SMOOTH_PAD)
+    if (f == NULL || fz_load_i_rlx(&f->telState) == PL_FREEZE_STATE_LIVE
+        || fz_load_i_rlx(&f->modeTarget) != PL_FREEZE_MODE_SMOOTH_PAD)
         return -1.0f;
-    return freeze_clampf(f->playPos2, 0.0f, 1.0f);
+    return freeze_clampf(fz_load_f_rlx(&f->telPlayPos2), 0.0f, 1.0f);
 }
 
 float pl_freeze_get_norm_gain(const PL_Freeze* f)
 {
-    if (f == NULL || f->state != PL_FREEZE_STATE_FROZEN)
+    float g;
+    if (f == NULL || fz_load_i_rlx(&f->telState) != PL_FREEZE_STATE_FROZEN)
         return 1.0f;
-    if (!isfinite(f->curNormGain) || f->curNormGain <= 0.0f)
+    g = fz_load_f_rlx(&f->telCurNormGain);
+    if (!isfinite(g) || g <= 0.0f)
         return 1.0f;
-    return f->curNormGain;
+    return g;
 }
 
 float pl_freeze_get_xfade_eff_ms(const PL_Freeze* f)
 {
-    if (f == NULL || f->state != PL_FREEZE_STATE_FROZEN
-        || f->loopLen <= 0 || f->sampleRate <= 0.0)
+    int st, len, mode;
+    float pct;
+    double sr;
+
+    if (f == NULL)
         return 0.0f;
-    if (f->mode == PL_FREEZE_MODE_PHASE_LOOP)
-        return (float)((double)f->xfLen * 1000.0 / f->sampleRate);
-    if (f->mode == PL_FREEZE_MODE_PING_PONG)
-        return (float)((double)f->ppXfLen * 1000.0 / f->sampleRate);
-    return (float)((double)f->padHop * 1000.0 / f->sampleRate);
+    st = fz_load_i_rlx(&f->telState);
+    len = fz_load_i_rlx(&f->telLoopLen);
+    mode = fz_load_i_rlx(&f->modeTarget);
+    pct = fz_load_f_rlx(&f->xfadePctTarget);
+    sr = f->sampleRate;
+    if (st != PL_FREEZE_STATE_FROZEN || len <= 0 || !(sr > 0.0))
+        return 0.0f;
+
+    if (mode == PL_FREEZE_MODE_PHASE_LOOP) {
+        int xf = (int)llround((double)(pct * 0.01f) * (double)len);
+        const int maxXf = (len / 2 > 1) ? (len / 2) : 1;
+        if (maxXf < 64) {
+            if (xf < 1) xf = 1;
+            if (xf > maxXf) xf = maxXf;
+        } else {
+            if (xf < 64) xf = 64;
+            if (xf > maxXf) xf = maxXf;
+        }
+        return (float)((double)xf * 1000.0 / sr);
+    }
+    if (mode == PL_FREEZE_MODE_PING_PONG) {
+        int xf = (int)llround((double)(pct * 0.01f) * (double)len);
+        const int maxXf = (len / 3 > 1) ? (len / 3) : 1;
+        if (maxXf < 64) {
+            if (xf < 1) xf = 1;
+            if (xf > maxXf) xf = maxXf;
+        } else {
+            if (xf < 64) xf = 64;
+            if (xf > maxXf) xf = maxXf;
+        }
+        return (float)((double)xf * 1000.0 / sr);
+    }
+    {
+        const float hopMs = 25.0f
+            + ((pct - PL_FREEZE_XFADE_PCT_MIN) / 48.0f) * 65.0f;
+        int H = (int)llround((double)hopMs * 0.001 * sr);
+        const int maxH = (len / 3 > 1) ? (len / 3) : 1;
+        if (maxH < 256) {
+            if (H > maxH) H = maxH;
+            if (H < 1) H = 1;
+        } else {
+            if (H < 256) H = 256;
+            if (H > maxH) H = maxH;
+        }
+        return (float)((double)H * 1000.0 / sr);
+    }
 }
 
 int pl_freeze_get_waveform(const PL_Freeze* f, float* outMin,
@@ -1542,7 +1946,7 @@ int pl_freeze_get_waveform(const PL_Freeze* f, float* outMin,
     if (f == NULL || outMin == NULL || outMax == NULL || maxBins <= 0)
         return 0;
     n = (maxBins < PL_FREEZE_WAVE_BINS) ? maxBins : PL_FREEZE_WAVE_BINS;
-    if (f->state == PL_FREEZE_STATE_LIVE) {
+    if (fz_load_i_rlx(&f->telState) == PL_FREEZE_STATE_LIVE) {
         for (i = 0; i < n; ++i) {
             outMin[i] = 0.0f;
             outMax[i] = 0.0f;

@@ -736,12 +736,48 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
         const uint32_t n = std::min<uint32_t>(blockSize, frames - pos);
         const bool last = (pos + n >= frames);
 
-        PL_MidiInEvent inEv[PL_INSTANCE_MAX_IN_EVENTS];
+        /* Audit D2: collect all events of this slice into the preallocated
+         * 256-slot staging buffer and pass them unchanged to the core. The
+         * core then performs its own >64 priority selection, PL_EVENT_MIDI_IN
+         * accounting and overflow panic. Events beyond 256 are prioritised
+         * (Note-On/Off, All-Notes-Off, Sustain first) and counted via the
+         * core's dropped counter; evIdx always advances through the slice. */
+        const int stagingCap = static_cast<int>(midiInStaging_.size());
         int nIn = 0;
+        int stagingDropped = 0;
+
+        uint32_t sliceEnd = evIdx;
+        while (sliceEnd < midiEventCount)
+        {
+            const MidiEvent& me = midiEvents[sliceEnd];
+            if (me.frame >= pos + n && !last)
+                break;
+            ++sliceEnd;
+        }
+
+        auto pushStaged = [&](const PL_MidiInEvent& ev) {
+            if (nIn < stagingCap)
+                midiInStaging_[static_cast<size_t>(nIn++)] = ev;
+            else
+                ++stagingDropped;
+        };
+        auto translateAt = [&](uint32_t idx, PL_MidiInEvent& ev) -> bool {
+            const MidiEvent& me = midiEvents[idx];
+            int offset = static_cast<int>(me.frame) - static_cast<int>(pos);
+            if (offset < 0) offset = 0;
+            if (offset >= static_cast<int>(n))
+                offset = static_cast<int>(n) - 1;
+            return translateMidiIn(me, ev, offset);
+        };
+        auto isPriority = [](int type) -> bool {
+            return type == PL_MIDIIN_NOTE_ON || type == PL_MIDIIN_NOTE_OFF
+                || type == PL_MIDIIN_ALL_NOTES_OFF
+                || type == PL_MIDIIN_SUSTAIN;
+        };
+
         if (pos == 0)
         {
-            for (uint32_t pi = 0; pi < previewCount
-                                  && nIn < PL_INSTANCE_MAX_IN_EVENTS; ++pi)
+            for (uint32_t pi = 0; pi < previewCount; ++pi)
             {
                 PL_MidiInEvent ev {};
                 ev.sampleOffset = 0;
@@ -751,24 +787,40 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
                 ev.note         = preview[pi].note;
                 ev.velocity     = preview[pi].on ? 100 : 0;
                 ev.value        = 0;
-                inEv[nIn++] = ev;
+                pushStaged(ev);
             }
         }
-        while (evIdx < midiEventCount && nIn < PL_INSTANCE_MAX_IN_EVENTS)
+
+        if (previewCount + (sliceEnd - evIdx)
+            <= static_cast<uint32_t>(stagingCap))
         {
-            const MidiEvent& me = midiEvents[evIdx];
-            if (me.frame >= pos + n && !last)
-                break;
-
-            int offset = static_cast<int>(me.frame) - static_cast<int>(pos);
-            if (offset < 0) offset = 0;
-            if (offset >= static_cast<int>(n)) offset = static_cast<int>(n) - 1;
-
-            PL_MidiInEvent ev;
-            if (translateMidiIn(me, ev, offset))
-                inEv[nIn++] = ev;
-            ++evIdx;
+            for (uint32_t ei = evIdx; ei < sliceEnd; ++ei)
+            {
+                PL_MidiInEvent ev;
+                if (translateAt(ei, ev))
+                    pushStaged(ev);
+            }
         }
+        else
+        {
+            for (uint32_t ei = evIdx; ei < sliceEnd; ++ei)
+            {
+                PL_MidiInEvent ev;
+                if (translateAt(ei, ev) && isPriority(ev.type))
+                    pushStaged(ev);
+            }
+            for (uint32_t ei = evIdx; ei < sliceEnd; ++ei)
+            {
+                PL_MidiInEvent ev;
+                if (translateAt(ei, ev) && !isPriority(ev.type))
+                    pushStaged(ev);
+            }
+        }
+        evIdx = sliceEnd;
+
+        if (stagingDropped > 0)
+            pl_instance_note_midi_in_dropped(
+                instance, static_cast<unsigned long long>(stagingDropped));
 
         /* Missing input channels use the preallocated silent buffer without
          * an offset (it only needs to cover one sub-slice). */
@@ -797,7 +849,8 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
         PL_MidiOutEvent outEv[PL_INSTANCE_MAX_OUT_EVENTS];
         int nOut = 0;
         pl_instance_process(instance, inSlice, outSlice, 2, 2, static_cast<int>(n),
-                            inEv, nIn, outEv, PL_INSTANCE_MAX_OUT_EVENTS, &nOut);
+                            midiInStaging_.data(), nIn, outEv,
+                            PL_INSTANCE_MAX_OUT_EVENTS, &nOut);
 
         if (uiVisible)
         {

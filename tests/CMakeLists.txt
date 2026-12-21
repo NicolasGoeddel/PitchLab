@@ -1352,6 +1352,17 @@ pl_add_rt_guard(pl_midi_expressivity_test)
 add_test(NAME midi_expressivity COMMAND pl_midi_expressivity_test)
 
 # ---------------------------------------------------------------------------
+# Audit Paket D (D7): Mode-Switch-Stress, MIDI-Overflow-Prioritaet,
+# WCET-/State-Regressionen (MSW1..MSW7). Label core.
+# ---------------------------------------------------------------------------
+add_executable(pl_mode_switch_stress_test mode_switch_stress_test.c)
+target_link_libraries(pl_mode_switch_stress_test
+    PRIVATE pl_instance pl_dsp m Threads::Threads)
+target_compile_options(pl_mode_switch_stress_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_mode_switch_stress_test)
+add_test(NAME mode_switch_stress COMMAND pl_mode_switch_stress_test)
+
+# ---------------------------------------------------------------------------
 # WP-114: Audio Freeze / Playable Vocal Synth & per-voice ADSR (F1..F9).
 # ---------------------------------------------------------------------------
 add_executable(pl_freeze_test freeze_test.c)

@@ -291,37 +291,40 @@ void pl_multires_voice_set_glide_ms(PL_MultiresVoice* v, float glideMs)
         sparta_pitchShift_setSmoothingTimeSec(v->shortEng, sec);
 }
 
-/* WP-85: Bit-reversed 8er-Raster. 1 Stimme -> 0 %, 2 -> 0/50 %,
- * 4 -> 0/25/50/75 %, 8 -> je 1/8 Hop (bei hop = step). */
-static const int kPlMultiresBitRev8[8] = { 0, 4, 2, 6, 1, 5, 3, 7 };
+/* WP-85 / Audit P2.2: Bit-reversed 16er-Raster. Voices 0..7 belegen exact
+ * die alten /8-Positionen (even /16 slots), Voices 8..15 die ungeraden. */
+static const int kPlMultiresBitRev16[16] = {
+    0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15
+};
 
 void pl_multires_voice_set_hop_stagger(PL_MultiresVoice* v,
                                        int slotIndex, int nSlots)
 {
     int slotPos, stepLong, offLong, offShort;
 
-    (void)nSlots;   /* festes 8er-Raster; Parameter nur fuer die API-Form */
+    (void)nSlots;   /* festes 16er-Raster; Parameter nur fuer die API-Form */
 
     if (v == NULL)
         return;
 
     if (slotIndex < 0)
         slotIndex = 0;
-    slotPos = kPlMultiresBitRev8[slotIndex & 7];
+    slotPos = kPlMultiresBitRev16[slotIndex & 15];
 
     stepLong = (v->osamp > 0) ? (v->fftLong / v->osamp) : 0;
-    offLong  = (stepLong > 0) ? ((slotPos * stepLong) / 8) : 0;
+    offLong  = (stepLong > 0) ? ((slotPos * stepLong) / 16) : 0;
 
     /* Slot 0 bleibt in beiden Baendern bei 0 (bit-identisch). Im Hochband
-       laeuft das Raster um +1 verschoben, damit Long- und Short-Hop nicht
-       gleichzeitig feuern. */
+       laeuft das Raster um +2/16 (= +1/8) verschoben, damit Long- und
+       Short-Hop nicht gleichzeitig feuern und Voices 8..15 eigene ungerade
+       Slots belegen. */
     if (slotIndex == 0) {
         offShort = 0;
     } else {
         int stepShort = (v->osamp > 0) ? (v->fftShort / v->osamp) : 0;
 
         offShort = (stepShort > 0)
-                 ? (((slotPos + 1) & 7) * stepShort) / 8
+                 ? (((slotPos + 2) & 15) * stepShort) / 16
                  : 0;
     }
 

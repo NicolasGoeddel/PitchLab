@@ -2409,6 +2409,107 @@ void testDpf16ThreadStress()
           "A/S/UI-Stress: keine NaN/Inf, alle Leser konsistent");
 }
 
+// ---------------------------------------------------------------------------
+// DPF17 - Audit D2: >64 MIDI events in one slice -> core priority + dropped
+// ---------------------------------------------------------------------------
+
+void testDpf17MidiOverflow()
+{
+    std::printf("DPF17 - MIDI-In Overflow (>64 Events, Note-Off-Prioritaet)\n");
+
+    PitchLabDpfPlugin plugin;
+    plugin.testPrepare(48000.0, kBlock);
+    plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 3.0f);  // MIDI_POLY
+    plugin.testSetParameter(PL_PARAM_MAX_VOICES, 8.0f);
+    plugin.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+    plugin.testSetParameter(PL_PARAM_GLIDE_MS, 0.0f);
+    for (int i = 0; i < 8; ++i)
+        plugin.testService();
+
+    std::vector<float> inL(kBlock), inR(kBlock, 0.0f);
+    std::vector<float> outL(kBlock), outR(kBlock);
+    const float* ip[2] = { inL.data(), inR.data() };
+    float* op[2] = { outL.data(), outR.data() };
+    const double twoPi = 6.28318530717958647692;
+    const double inc = twoPi * 220.0 / 48000.0;
+    double phase = 0.0;
+    auto fillInput = [&]() {
+        for (int i = 0; i < kBlock; ++i)
+            inL[static_cast<size_t>(i)] = 0.30f * static_cast<float>(
+                std::sin(phase + inc * static_cast<double>(i)));
+        phase = std::fmod(phase + inc * static_cast<double>(kBlock), twoPi);
+    };
+    uint32_t nOut = 0;
+
+    /* Start 10 sounding notes so the incoming Note-Offs have work to do. */
+    MidiEvent ons[10];
+    std::memset(ons, 0, sizeof(ons));
+    for (int i = 0; i < 10; ++i)
+    {
+        ons[i].frame = 0;
+        ons[i].size = 3;
+        ons[i].dataExt = nullptr;
+        ons[i].data[0] = 0x90;
+        ons[i].data[1] = static_cast<uint8_t>(60 + i);
+        ons[i].data[2] = 110;
+    }
+    fillInput();
+    plugin.testRun(ip, op, kBlock, ons, 10, nullptr, 0, &nOut);
+    for (int b = 0; b < 120; ++b)
+    {
+        fillInput();
+        plugin.testRun(ip, op, kBlock, nullptr, 0, nullptr, 0, &nOut);
+    }
+    {
+        PL_UiState st {};
+        check(plugin.telemetry().getUi(st) && st.activeVoices > 0,
+              "DPF17a: 10 Noten klingen vor dem Overflow");
+    }
+
+    /* 96 events in one slice: 86 Pitch-Bends + 10 Note-Offs. */
+    MidiEvent ev[96];
+    std::memset(ev, 0, sizeof(ev));
+    for (int i = 0; i < 86; ++i)
+    {
+        ev[i].frame = static_cast<uint32_t>((i * 2) % static_cast<int>(kBlock));
+        ev[i].size = 3;
+        ev[i].dataExt = nullptr;
+        ev[i].data[0] = 0xE0;
+        ev[i].data[1] = 0x00;
+        ev[i].data[2] = 0x40;
+    }
+    for (int j = 0; j < 10; ++j)
+    {
+        MidiEvent& e = ev[86 + j];
+        e.frame = static_cast<uint32_t>((j * 10) % static_cast<int>(kBlock));
+        e.size = 3;
+        e.dataExt = nullptr;
+        e.data[0] = 0x80;
+        e.data[1] = static_cast<uint8_t>(60 + j);
+        e.data[2] = 0;
+    }
+    fillInput();
+    plugin.testRun(ip, op, kBlock, ev, 96, nullptr, 0, &nOut);
+
+    PL_Instance* const inst = plugin.telemetry().instance();
+    const unsigned long long dropped = (inst != nullptr)
+        ? pl_instance_dropped_events(inst, PL_EVENT_MIDI_IN) : 0ull;
+    check(inst != nullptr && dropped > 0ull,
+          "DPF17b: pl_instance_dropped_events(PL_EVENT_MIDI_IN) > 0");
+
+    for (int b = 0; b < 120; ++b)
+    {
+        fillInput();
+        plugin.testRun(ip, op, kBlock, nullptr, 0, nullptr, 0, &nOut);
+    }
+    {
+        PL_UiState st {};
+        plugin.telemetry().getUi(st);
+        check(st.activeVoices == 0,
+              "DPF17c: Note-Offs verarbeitet, keine haengenden Noten");
+    }
+}
+
 } // namespace
 
 int main()
@@ -2434,6 +2535,7 @@ int main()
     testDpf14VoiceUnison();
     testDpf15PackageA();
     testDpf16ThreadStress();
+    testDpf17MidiOverflow();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

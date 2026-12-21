@@ -789,9 +789,13 @@ float pl_voice_pool_get_multires_split_hz(const PL_VoicePool* pool)
     return (pool != NULL) ? pool->multiResSplitHz : PL_MULTIRES_DEFAULT_SPLIT_HZ;
 }
 
-/* WP-85: Bit-reversed Stimmen-Slot -> Hop-Phasen-Raster. Voice 0 = 0
- * (bit-identisch zum Einzelstimmen-Pfad); 8 Stimmen belegen 8 Phasen. */
-static const int kPlVoiceHopBitRev8[8] = { 0, 4, 2, 6, 1, 5, 3, 7 };
+/* WP-85 / Audit P2.2: 16-slot bit-reversed voice hop grid.
+ * Voices 0..7 map to exact even slots (0,8,4,12,2,10,6,14)/16 == old /8
+ * -> 100% bit-identical for 1..8 voices; voices 8..15 fill the odd 1/16
+ * slots so zero pairs collide at 16 voices. */
+static const int kPlVoiceHopBitRev16[16] = {
+    0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15
+};
 
 /* Baut alle Engines (vor)neu. Nur in prepare / Nicht-Audio-Thread. */
 void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
@@ -919,10 +923,10 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
          * step/2 (0/50 %), ohne Sonderfall. Die Latenz bleibt exakt
          * fftFrameSize, reset() erhaelt den Offset. */
         if (vo->engine != NULL) {
-            const int slotPos = kPlVoiceHopBitRev8[v & 7];
+            const int slotPos = kPlVoiceHopBitRev16[v & 15];
             const int step = (pool->osamp > 0)
                            ? (pool->fftSize / pool->osamp) : 0;
-            int off = (step > 0) ? (slotPos * step) / 8 : 0;
+            int off = (step > 0) ? (slotPos * step) / 16 : 0;
 
             sparta_pitchShift_setHopPhaseOffset(vo->engine, off);
         }
@@ -3484,6 +3488,38 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
             vo->activeAgeMs   = 0.0f;
             vo->releaseAgeMs  = 0.0f;
         }
+    } else {
+        /* Audit Paket D (D1): ohne harte Obergrenze (MIDI Poly/Scale/Chord/
+         * Fixed Stack) duerfen Stimmen jenseits einer reduzierten maxVoices-
+         * Zahl nicht hart abgeschnitten werden: sie laufen in den normalen
+         * ~20-ms-Release und werden danach IDLE (keine Geisterstimmen). */
+        for (v = maxV; v < PL_MAX_VOICES; v++) {
+            PL_Voice* vo = &pool->voices[v];
+            if (vo->state == PL_VOICE_ACTIVE
+                || vo->state == PL_VOICE_PRIMING
+                || vo->state == PL_VOICE_STEALING) {
+                vo->pendingNote = -1;
+                vo->pendingIsClone = 0;
+                vo->pendingUnisonRank = 0;
+                vo->pendingIsHeldVoice = 0;
+                vo->isHeldVoice = 0;
+                vo->primeRemaining = 0;
+                vo->envStage = PL_ENV_LEGACY;
+                if (vo->gain <= 0.0f) {
+                    vo->state = PL_VOICE_IDLE;
+                    vo->note = -1;
+                    vo->glideCurMidi = -1.0f;
+                    vo->polyAftertouch = 0.0f;
+                    vo->voiceAtCur = 0.0f;
+                    vo->isClone = 0;
+                    vo->unisonRank = 0;
+                    vo->activeAgeMs = 0.0f;
+                    vo->releaseAgeMs = 0.0f;
+                } else {
+                    vo->state = PL_VOICE_RELEASING;
+                }
+            }
+        }
     }
 
     /* Pan-Positionen per 1-Pol (~100 ms) glaetten -> kein Springen der anderen
@@ -3504,8 +3540,10 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
         }
     }
 
-    for (v = 0; v < maxV; v++) {
+    for (v = 0; v < PL_MAX_VOICES; v++) {
         PL_Voice* vo = &pool->voices[v];
+        if (vo->state == PL_VOICE_IDLE)
+            continue;
         switch (vo->state) {
             case PL_VOICE_PRIMING:
                 /* Waehrend des Primings bleibt der Ausgang stumm (gain = 0).
@@ -3715,13 +3753,26 @@ float pl_voice_pool_gain_sum(const PL_VoicePool* pool)
     return (s > 1.0f) ? s : 1.0f;
 }
 
+int pl_voice_pool_process_limit(const PL_VoicePool* pool)
+{
+    int maxV, v;
+    if (pool == NULL)
+        return 0;
+    maxV = pool_effective_max(pool);
+    for (v = PL_MAX_VOICES - 1; v >= maxV; --v) {
+        if (pool->voices[v].state != PL_VOICE_IDLE)
+            return v + 1;
+    }
+    return maxV;
+}
+
 int pl_voice_pool_active_count(const PL_VoicePool* pool)
 {
     int v, c = 0;
     int maxV;
     if (pool == NULL)
         return 0;
-    maxV = pool_effective_max(pool);
+    maxV = pl_voice_pool_process_limit(pool);
     for (v = 0; v < maxV; v++)
         if (pool->voices[v].state != PL_VOICE_IDLE)
             c++;

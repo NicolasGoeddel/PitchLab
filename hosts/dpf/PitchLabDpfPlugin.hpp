@@ -16,6 +16,7 @@
 #ifndef PL_DPF_PLUGIN_HPP_INCLUDED
 #define PL_DPF_PLUGIN_HPP_INCLUDED
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -158,6 +159,11 @@ private:
                      MidiOutSink sink, void* sinkCtx);
 
     PL_Instance* instance = nullptr;
+
+    /* Audit D2: preallocated staging buffer so the adapter can pass >64 MIDI
+     * events in one slice to pl_instance_process() (core priority filter and
+     * overflow accounting). 256 * sizeof(PL_MidiInEvent) stays off the stack. */
+    std::array<PL_MidiInEvent, 256> midiInStaging_;
 
     std::atomic<float> paramCache[PL_PARAM_COUNT];
     std::atomic<uint32_t> paramGen{0};

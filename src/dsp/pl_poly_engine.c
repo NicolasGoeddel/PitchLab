@@ -204,10 +204,14 @@ struct PL_PolyEngine {
      * gesnappt werden. */
     float  frameFactor[PL_MAX_VOICES];
     /* WP-112: WSOLA Unison Phase-Resync (nur aktiv wenn >=2 aktive Stimmen
-     * denselben Pitch-Faktor >= 40 ms teilen und auseinander gedriftet sind). */
+     * denselben Pitch-Faktor >= 40 ms teilen und auseinander gedriftet sind).
+     * Audit D6: Samples/Frames werden mit der Samplerate skaliert (bei
+     * 48 kHz exakt 512 / 15). */
+    int   wsolaResyncSamples;
+    int   wsolaResyncMatchFrames;
     int   wsolaMatchFrames[PL_MAX_VOICES];   /* consecutive frames matching leader factor */
     int   wsolaResyncLeader[PL_MAX_VOICES];  /* leader voice index (-1 = idle) */
-    int   wsolaResyncPos[PL_MAX_VOICES];     /* sample progress [0..512] */
+    int   wsolaResyncPos[PL_MAX_VOICES];     /* sample progress [0..resyncSamples] */
     float wsolaLeaderBuf[PL_MAX_VOICES][PL_POLY_FRAME_SIZE];
     int   wsolaLeaderValid[PL_MAX_VOICES];   /* 0 = none, 1 = LPC, 2 = direct */
 
@@ -484,15 +488,18 @@ static float note_factor_ex(const PL_PolyEngine* eng, int note, float extraSemis
     if (note < 0)
         return 1.0f;
 
+    const double a4 = (eng->a4 > 0.0f && isfinite((double)eng->a4))
+        ? (double)eng->a4 : 440.0;
+
     switch (PL_ATOMIC_LOAD_RLX(&eng->refMode)) {
         case PL_POLY_REF_SNAP_TO_NOTE: {
             /* Hard-Tune: Ziel-Note exakt treffen (Intonation wird verworfen).
              * Ohne gueltige/plausible f0 wird KEIN Faktor aus dem A4-Bezug
              * (bzw. einem Clamp) gebildet -> neutral 1.0. Der Attack bleibt
              * damit auf der gehaltenen Tonhoehe statt "von ganz tief unten"
-             * zu starten. */
+             * zu starten. Audit D1: A4-Bezug nutzt eng->a4 (nicht 440). */
             if (eng->detVoiced && eng->detF0 > 0.0f) {
-                double fn = 440.0 * exp2(((double)note - 69.0) / 12.0);
+                double fn = a4 * exp2(((double)note - 69.0) / 12.0);
                 f = fn / (double)eng->detF0;
             } else {
                 f = 1.0; /* Hold/neutral: keine ungueltige f0, kein Clamp */
@@ -506,7 +513,7 @@ static float note_factor_ex(const PL_PolyEngine* eng, int note, float extraSemis
              * MIDI_POLY kennt keinen per-Stimme-Audioreferenzpfad. */
             if (eng->detVoiced && eng->detF0 > 0.0f) {
                 double refNote = 69.0
-                    + floor(12.0 * log2((double)eng->detF0 / 440.0) + 0.5);
+                    + floor(12.0 * log2((double)eng->detF0 / a4) + 0.5);
                 f = exp2(((double)note - refNote) / 12.0);
             } else {
                 f = 1.0; /* ohne Detection: neutral (kein Sprung ins Leere) */
@@ -517,7 +524,7 @@ static float note_factor_ex(const PL_PolyEngine* eng, int note, float extraSemis
         default:
             /* Referenz-Note einstellbar (Default 69 = A4 -> bisheriges
              * Verhalten). Unabhaengig von der Detection. */
-            f = (440.0 / (double)(eng->a4 > 0.0f ? eng->a4 : 440.0f))
+            f = (440.0 / a4)
                 * exp2(((double)note - (double)eng->fixedReferenceNote) / 12.0);
             break;
     }
@@ -610,10 +617,13 @@ static float note_factor_float_ex(const PL_PolyEngine* eng, double midi,
     if (!isfinite(midi) || midi < 0.0)
         return 1.0f;
 
+    const double a4 = (eng->a4 > 0.0f && isfinite((double)eng->a4))
+        ? (double)eng->a4 : 440.0;
+
     switch (PL_ATOMIC_LOAD_RLX(&eng->refMode)) {
         case PL_POLY_REF_SNAP_TO_NOTE:
             if (eng->detVoiced && eng->detF0 > 0.0f)
-                f = (440.0 * exp2((midi - 69.0) / 12.0))
+                f = (a4 * exp2((midi - 69.0) / 12.0))
                     / (double)eng->detF0;
             else
                 f = 1.0;
@@ -623,7 +633,7 @@ static float note_factor_float_ex(const PL_PolyEngine* eng, double midi,
                 /* Bezug bleibt das naechste Notenraster (wie der ganzzahlige
                  * Pfad); die gebrochene Lage gleitet stetig darueber. */
                 const double refNote = 69.0
-                    + floor(12.0 * log2((double)eng->detF0 / 440.0) + 0.5);
+                    + floor(12.0 * log2((double)eng->detF0 / a4) + 0.5);
                 f = exp2((midi - refNote) / 12.0);
             } else {
                 f = 1.0;
@@ -631,7 +641,7 @@ static float note_factor_float_ex(const PL_PolyEngine* eng, double midi,
             break;
         case PL_POLY_REF_FIXED_A4:
         default:
-            f = (440.0 / (double)(eng->a4 > 0.0f ? eng->a4 : 440.0f))
+            f = (440.0 / a4)
                 * exp2((midi - (double)eng->fixedReferenceNote) / 12.0);
             break;
     }
@@ -1094,6 +1104,8 @@ PL_PolyEngine* pl_poly_engine_create(void)
     PL_ATOMIC_STORE_RLX(&eng->uiTbEnvPeak, 0.0f);
     eng->a4 = 440.0f;
     eng->fixedReferenceNote = 69;   /* A4 */
+    eng->wsolaResyncSamples = PL_POLY_WSOLA_RESYNC_SAMPLES;
+    eng->wsolaResyncMatchFrames = PL_POLY_WSOLA_RESYNC_MATCH_FRAMES;
     eng->detF0 = 0.0f;
     eng->prevDetF0 = 0.0f;          /* WP-100b */
     eng->detVoiced = 0;
@@ -1191,6 +1203,18 @@ void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
     eng->sampleRate = (sampleRate > 0.0) ? sampleRate : 48000.0;
     eng->nChannels = nChannels;
     eng->prevFramePeak = 0.0f;
+    /* Audit D6: WSOLA-Resync-Zeiten mit der Samplerate skalieren
+     * (48 kHz -> exakt 512 Samples / 15 Frames). */
+    eng->wsolaResyncSamples = (int)llround(
+        (double)PL_POLY_WSOLA_RESYNC_SAMPLES
+        * (eng->sampleRate / 48000.0));
+    if (eng->wsolaResyncSamples < 64)
+        eng->wsolaResyncSamples = 64;
+    eng->wsolaResyncMatchFrames = (int)llround(
+        (double)PL_POLY_WSOLA_RESYNC_MATCH_FRAMES
+        * (eng->sampleRate / 48000.0));
+    if (eng->wsolaResyncMatchFrames < 1)
+        eng->wsolaResyncMatchFrames = 1;
 
     /* AGC-Koeffizienten: 20 ms Aktivitaets-Gate, 80 ms RMS-Folger, 150 ms Gain. */
     eng->agcFastCoef = (float)(1.0 - exp(-1.0 / (0.020 * eng->sampleRate)));
@@ -2163,6 +2187,15 @@ int pl_poly_engine_get_latency(const PL_PolyEngine* eng)
     return poly_latency(eng);
 }
 
+void pl_poly_engine_get_wsola_resync(const PL_PolyEngine* eng,
+                                     int* samplesOut, int* matchFramesOut)
+{
+    if (samplesOut != NULL)
+        *samplesOut = (eng != NULL) ? eng->wsolaResyncSamples : 0;
+    if (matchFramesOut != NULL)
+        *matchFramesOut = (eng != NULL) ? eng->wsolaResyncMatchFrames : 0;
+}
+
 void pl_poly_engine_set_motor(PL_PolyEngine* eng, int motor)
 {
     if (eng == NULL)
@@ -2681,7 +2714,7 @@ static void poly_wsola_resync_prepare(PL_PolyEngine* eng, int v,
         if (pl_wsola_voice_phase_differs(wv, wr)) {
             eng->wsolaMatchFrames[v]++;
             if (eng->wsolaMatchFrames[v]
-                >= PL_POLY_WSOLA_RESYNC_MATCH_FRAMES) {
+                >= eng->wsolaResyncMatchFrames) {
                 eng->wsolaResyncLeader[v] = u;
                 eng->wsolaResyncPos[v] = 0;
             }
@@ -2705,15 +2738,15 @@ static void poly_wsola_resync_save_apply(PL_PolyEngine* eng, int v,
         return;
     for (j = 0; j < PL_POLY_FRAME_SIZE; ++j) {
         const int rp = eng->wsolaResyncPos[v];
-        const float ph = (rp < PL_POLY_WSOLA_RESYNC_SAMPLES)
-            ? ((float)rp / (float)PL_POLY_WSOLA_RESYNC_SAMPLES) : 1.0f;
+        const float ph = (rp < eng->wsolaResyncSamples)
+            ? ((float)rp / (float)eng->wsolaResyncSamples) : 1.0f;
         const float w = 0.5f - 0.5f
             * cosf(3.14159265358979323846f * ph);
         buf[j] = (1.0f - w) * buf[j] + w * eng->wsolaLeaderBuf[u][j];
-        if (eng->wsolaResyncPos[v] < PL_POLY_WSOLA_RESYNC_SAMPLES)
+        if (eng->wsolaResyncPos[v] < eng->wsolaResyncSamples)
             eng->wsolaResyncPos[v]++;
     }
-    if (eng->wsolaResyncPos[v] >= PL_POLY_WSOLA_RESYNC_SAMPLES) {
+    if (eng->wsolaResyncPos[v] >= eng->wsolaResyncSamples) {
         PL_Voice* voV = pl_voice_pool_get_voice(eng->pool, v);
         PL_Voice* voU = pl_voice_pool_get_voice(eng->pool, u);
         PL_WsolaVoice* wv = NULL;
@@ -3899,6 +3932,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
 {
     int s, ch, v;
     int nV;
+    int nProc;
     int gateWish;
     int humActive = 0;
     int swellActive = 0;
@@ -3915,6 +3949,11 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
      * Im neutralen Default exakt maxVoices -> unveraendertes Verhalten. */
     nV = pl_voice_pool_get_effective_max_voices(eng->pool);
     if (nV > PL_MAX_VOICES) nV = PL_MAX_VOICES;
+    /* Audit D1: Stimmen jenseits von maxVoices, die noch klickfrei
+     * ausblenden, werden mitverarbeitet/gemischt (sonst identisch nV). */
+    nProc = pl_voice_pool_process_limit(eng->pool);
+    if (nProc > PL_MAX_VOICES) nProc = PL_MAX_VOICES;
+    if (nProc < nV) nProc = nV;
 
     /* Gate-Wunsch einmal pro Block lesen (atomar, kein Lock). */
     gateWish = PL_ATOMIC_LOAD_RLX(&eng->gateOverride);
@@ -3934,7 +3973,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
     pl_voice_pool_set_multires_split_hz(eng->pool,
                                         PL_ATOMIC_LOAD_RLX(&eng->multiResSplitHz));
 
-    poly_update_block_counters(eng, nV);
+    poly_update_block_counters(eng, nProc);
 
     /* Mod-Wheel (CC1) blockgranular glaetten (tau ~ 20 ms). */
     {
@@ -3950,9 +3989,9 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
         }
     }
 
-    humActive = poly_step_block_humanize(eng, nV, nSamples);
+    humActive = poly_step_block_humanize(eng, nProc, nSamples);
 
-    poly_track_voice_factors(eng, nV);
+    poly_track_voice_factors(eng, nProc);
 
     /* WP-100: Unison-Reconciler (Fill und Top-up). Laeuft nur ohne
      * Harmony-Panning (MIDI Poly / MIDI Mono) und ist in Off (1x) O(1). */
@@ -3972,7 +4011,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
 
     /* Pan-Positionen pro Block nach Tonhoehe neu verteilen (der Pool glaettet
        sie sampleweise ~100 ms, damit bestehende Stimmen nicht springen). */
-    refresh_pans(eng, nV);
+    refresh_pans(eng, nProc);
 
     for (s = 0; s < nSamples; s++) {
         float wet[PL_MAX_CHANNELS];
@@ -4034,7 +4073,7 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
         for (ch = 0; ch < nCh; ch++)
             wet[ch] = 0.0f;
 
-        for (v = 0; v < nV; v++) {
+        for (v = 0; v < nProc; v++) {
             PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
             if (vo == NULL)
                 continue;
@@ -4107,13 +4146,13 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
         /* FIFO/Hop fortschreiten. */
         eng->fifoIdx++;
         if (eng->fifoIdx >= PL_POLY_FRAME_SIZE)
-            poly_process_frame(eng, nV, humActive);
+            poly_process_frame(eng, nProc, humActive);
     }
 
     /* WP-92 (Follow-up): Live-Telemetrie NACH dem Block. Der Piano-Roll zeigt
      * damit den tatsaechlich anliegenden (ggf. gleitenden) Faktor statt des
      * gesprungenen Ziels; Idle/Priming/Stealing melden 0. */
-    for (v = 0; v < nV; v++) {
+    for (v = 0; v < nProc; v++) {
         PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
         if (vo == NULL)
             continue;

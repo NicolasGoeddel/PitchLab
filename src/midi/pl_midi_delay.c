@@ -27,6 +27,9 @@
 # define PL_ATOMIC_STORE(p, v)  atomic_store((p), (v))
 # define PL_ATOMIC_LOAD_RLX(p)     atomic_load_explicit((p), memory_order_relaxed)
 # define PL_ATOMIC_STORE_RLX(p, v) atomic_store_explicit((p), (v), memory_order_relaxed)
+# define PL_ATOMIC_STORE_REL(p, v) atomic_store_explicit((p), (v), memory_order_release)
+# define PL_ATOMIC_EXCHANGE_ACQ_REL(p, v) \
+    atomic_exchange_explicit((p), (v), memory_order_acq_rel)
 # define PL_ATOMIC_FETCH_ADD_RLX(p, v) \
     atomic_fetch_add_explicit((p), (v), memory_order_relaxed)
 #else
@@ -35,6 +38,15 @@
 # define PL_ATOMIC_STORE(p, v)  (*(p) = (v))
 # define PL_ATOMIC_LOAD_RLX(p)     (*(p))
 # define PL_ATOMIC_STORE_RLX(p, v) (*(p) = (v))
+# define PL_ATOMIC_STORE_REL(p, v) (*(p) = (v))
+static int pl_atomic_exchange_acq_rel_fallback(PL_ATOMIC_INT* p, int v)
+{
+    int old = *p;
+    *p = v;
+    return old;
+}
+# define PL_ATOMIC_EXCHANGE_ACQ_REL(p, v) \
+    pl_atomic_exchange_acq_rel_fallback((p), (v))
 # define PL_ATOMIC_FETCH_ADD_RLX(p, v) (*(p) += (v))
 #endif
 
@@ -49,8 +61,7 @@ struct PL_MidiDelay {
     int head;
     int count;
     PL_ATOMIC_INT delayCurrent;
-    PL_ATOMIC_INT pendingDelay;
-    PL_ATOMIC_INT delaySet;
+    PL_ATOMIC_INT pendingDelay;   /* Sentinel -1 = kein ausstehender Wunsch */
     /* WP-34: Anzahl verdraengter/verworfener Events (monoton, audio-thread-
      * sicher gezaehlt, aus jedem Thread lesbar). */
     PL_ATOMIC_INT droppedEvents;
@@ -78,8 +89,7 @@ PL_MidiDelay* pl_midi_delay_create(int capacity)
     md->head = 0;
     md->count = 0;
     PL_ATOMIC_STORE_RLX(&md->delayCurrent, 0);
-    PL_ATOMIC_STORE(&md->pendingDelay, 0);
-    PL_ATOMIC_STORE(&md->delaySet, 0);
+    PL_ATOMIC_STORE(&md->pendingDelay, -1);
     PL_ATOMIC_STORE_RLX(&md->droppedEvents, 0);
     return md;
 }
@@ -139,8 +149,9 @@ void pl_midi_delay_set_delay(PL_MidiDelay* md, int delaySamples)
         return;
     if (delaySamples < 0)
         delaySamples = 0;
-    PL_ATOMIC_STORE(&md->pendingDelay, delaySamples);
-    PL_ATOMIC_STORE(&md->delaySet, 1);
+    /* Audit D2: einzelnes Atomic mit Sentinel -1 (kein separater Flag, der
+     * eine parallele Aenderung verlieren koennte). */
+    PL_ATOMIC_STORE_REL(&md->pendingDelay, delaySamples);
 }
 
 int pl_midi_delay_get_delay(const PL_MidiDelay* md)
@@ -158,19 +169,18 @@ static void pl_midi_delay_apply_pending(PL_MidiDelay* md)
 
     if (md == NULL)
         return;
-    if (!PL_ATOMIC_LOAD(&md->delaySet))
-        return;
-
-    delay = PL_ATOMIC_LOAD(&md->pendingDelay);
+    delay = PL_ATOMIC_EXCHANGE_ACQ_REL(&md->pendingDelay, -1);
     if (delay < 0)
-        delay = 0;
+        return;
 
     for (k = 0; k < md->count; k++) {
         int idx = (md->head + k) % md->cap;
-        md->entries[idx].deliverSample = md->entries[idx].emitSample + (long long)delay;
+        if (md->entries[idx].deliverSample < 0)
+            continue; /* preserve reset()-flushed immediate NOTE_OFF */
+        md->entries[idx].deliverSample =
+            md->entries[idx].emitSample + (long long)delay;
     }
     PL_ATOMIC_STORE_RLX(&md->delayCurrent, delay);
-    PL_ATOMIC_STORE(&md->delaySet, 0);
 }
 
 /* Entfernt den Eintrag an Position pos (0..count-1) durch Nachruecken. */
@@ -199,41 +209,53 @@ int pl_midi_delay_push(PL_MidiDelay* md,
     pl_midi_delay_apply_pending(md);
 
     if (md->count >= md->cap) {
-        /* Ueberlauf: Platz schaffen, ohne einen Note-Off zu verlieren.
-           Aeltestes NOTE_ON suchen und verwerfen -> die zugehoerige Note wird
-           nie gestartet (kein haengender Ton). Liegt direkt dahinter das
-           passende NOTE_OFF, wird es gleich mit entfernt (kein Waisen-Off). */
+        /* Audit D2: Ueberlauf. Zuerst das aelteste PITCH_BEND verdraengen
+         * (unschaedlich, kein haengender Ton); erst wenn keins existiert, das
+         * aelteste NOTE_ON samt direkt folgendem NOTE_OFF. So wird ein
+         * eingehendes NOTE_OFF nie wegen einer Bend-Flut verworfen. */
         int k;
         int victim = -1;
         for (k = 0; k < md->count; k++) {
             int i = (md->head + k) % md->cap;
-            if (md->entries[i].ev.type == PL_MIDI_NOTE_ON) {
+            if (md->entries[i].ev.type == PL_MIDI_PITCH_BEND) {
                 victim = k;
                 break;
             }
         }
-        if (victim < 0) {
-            /* Kein Note-On zum Verwerfen (pathologisch): das neue Event wird
-             * nicht aufgenommen -> als Verlust zaehlen. */
-            PL_ATOMIC_FETCH_ADD_RLX(&md->droppedEvents, 1);
-            return 0;
-        }
-        {
-            int victimIdx = (md->head + victim) % md->cap;
-            int victimNote = md->entries[victimIdx].ev.note;
-            int removed = 1;
+        if (victim >= 0) {
             pl_delay_remove_at(md, victim);
-            /* Passendes Note-Off (jetzt an derselben Position) mitnehmen. */
-            if (victim < md->count) {
-                int nextIdx = (md->head + victim) % md->cap;
-                if (md->entries[nextIdx].ev.type == PL_MIDI_NOTE_OFF
-                    && md->entries[nextIdx].ev.note == victimNote) {
-                    pl_delay_remove_at(md, victim);
-                    removed++;
+            PL_ATOMIC_FETCH_ADD_RLX(&md->droppedEvents, 1);
+        } else {
+            for (k = 0; k < md->count; k++) {
+                int i = (md->head + k) % md->cap;
+                if (md->entries[i].ev.type == PL_MIDI_NOTE_ON) {
+                    victim = k;
+                    break;
                 }
             }
-            /* WP-34: verworfene Events (Note-On + ggf. Note-Off) zaehlen. */
-            PL_ATOMIC_FETCH_ADD_RLX(&md->droppedEvents, removed);
+            if (victim < 0) {
+                /* Kein verwerfbares Event (pathologisch): das neue Event wird
+                 * nicht aufgenommen -> als Verlust zaehlen. */
+                PL_ATOMIC_FETCH_ADD_RLX(&md->droppedEvents, 1);
+                return 0;
+            }
+            {
+                int victimIdx = (md->head + victim) % md->cap;
+                int victimNote = md->entries[victimIdx].ev.note;
+                int removed = 1;
+                pl_delay_remove_at(md, victim);
+                /* Passendes Note-Off (jetzt an derselben Position) mitnehmen. */
+                if (victim < md->count) {
+                    int nextIdx = (md->head + victim) % md->cap;
+                    if (md->entries[nextIdx].ev.type == PL_MIDI_NOTE_OFF
+                        && md->entries[nextIdx].ev.note == victimNote) {
+                        pl_delay_remove_at(md, victim);
+                        removed++;
+                    }
+                }
+                /* WP-34: verworfene Events (Note-On + ggf. Note-Off) zaehlen. */
+                PL_ATOMIC_FETCH_ADD_RLX(&md->droppedEvents, removed);
+            }
         }
     }
 

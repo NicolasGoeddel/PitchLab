@@ -134,6 +134,10 @@ struct PL_Instance {
     /* WP-81b: Live-MIDI-Akkorderkennung (nur Pitch Mode = MIDI Chord). */
     PL_ChordDetect    chordDetect;
     int               harmonyChordActive;   /* 1 = voriger Block war Chord */
+    /* Audit D1: blockuebergreifende Modus-Erkennung fuer Glide-Wiederher-
+     * stellung und MIDI-Tasten-/Sustain-Cleanup. Nur Audio-Thread. */
+    int               prevHarmonyGlideActive;
+    int               prevPolyMidiActive;
     /* WP-114d: Per-Voice-ADSR-Retrigger bei Zielnoten-Wechsel je Slot in
      * MIDI Chord und Scale. Nur Audio-Thread. */
     int               prevHarmonyNotes[PL_MAX_VOICES];
@@ -1421,6 +1425,8 @@ PL_Instance* pl_instance_create(void)
     s->harmonyChordActive = 0;
     instance_reset_harmony_prev(s);
     s->prevFixedStack = 0;
+    s->prevHarmonyGlideActive = 0;
+    s->prevPolyMidiActive = 0;
     atomic_init(&s->panicClearsChord, 0);
     atomic_init(&s->uiChordRootPc, -1);
     atomic_init(&s->uiChordBassPc, -1);
@@ -1741,6 +1747,8 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     s->monoStackCount = 0;
     s->monoStackActivePrev = 0;
     s->prevFixedStack = 0;
+    s->prevHarmonyGlideActive = 0;
+    s->prevPolyMidiActive = 0;
 
     {
         memset(&s->frame, 0, sizeof(s->frame));
@@ -2362,7 +2370,10 @@ static void instance_handle_freeze_triggers(PL_Instance* s,
         return;
     if (releaseSustainedOut != NULL)
         *releaseSustainedOut = 0;
-    if (s->polySustainDown != 0
+    /* Audit D1: CC64 routing change must also release the chord detector's
+     * sustain state (HARMONY_CHORD tracks it in PL_ChordDetect, not in the
+     * poly key mirror). */
+    if ((s->polySustainDown != 0 || s->chordDetect.sustainPedal != 0)
         && (sustainMode != 0 || s->prevSustainMode != 0)) {
         if (releaseSustainedOut != NULL)
             *releaseSustainedOut = 1;
@@ -2426,6 +2437,9 @@ static void instance_release_sustained_only(PL_Instance* s)
 {
     int n;
     const int hadMono = (s->monoStackActivePrev != 0);
+    /* Audit D1: Beim Wechsel CC64 Hold -> Freeze darf der Akkorddetektor
+     * keinen haengenden Sustain mehr behalten. */
+    pl_chord_detect_sustain(&s->chordDetect, 0);
     for (n = 0; n < 128; ++n) {
         if (!s->polySustained[n])
             continue;
@@ -3050,6 +3064,28 @@ static int instance_process_chunk(PL_Instance* s,
         for (pv = 0; pv < PL_MAX_VOICES; ++pv)
             s->prevHarmonyNotes[pv] = -1;
     }
+    /* Audit D1: Nach dem Verlassen von MIDI Chord/Scale stets den Nutzer-
+     * Glide wiederherstellen - unabhaengig davon, ob ein Akkord/eine Skala
+     * gehalten wurde (sonst bleibt glideMs nach einem Besuch dauerhaft 0). */
+    if (s->prevHarmonyGlideActive
+        && !(harmonyScaleMode || harmonyChordMode)) {
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_glide_ms(s->polySwap,
+                                      bget(s, PL_PARAM_GLIDE_MS));
+    }
+    s->prevHarmonyGlideActive = (harmonyScaleMode || harmonyChordMode) ? 1 : 0;
+
+    /* Audit D1: Beim Verlassen von {MIDI_MONO, MIDI_POLY} duerfen weder
+     * gedrueckte/gesustainete Tasten noch klingende Stimmen in einen anderen
+     * Modus lecken. Direkter Wechsel MIDI_MONO <-> MIDI_POLY bleibt nahtlos. */
+    if (s->prevPolyMidiActive && !(polyMode || monoPolyMode)) {
+        if (s->polySwap != NULL)
+            pl_poly_swap_all_notes_off(s->polySwap);
+        instance_clear_poly_keys(s);
+        mono_stack_clear(s);
+        s->monoPolyPlayedNote = -1;
+    }
+    s->prevPolyMidiActive = (polyMode || monoPolyMode) ? 1 : 0;
 
     /* WP-99: Uebergang zwischen Fixed Stack und den Harmonizer-Modi sauber
      * trennen. Bei einem Wechsel werden die alten Rollen-/Stapel-Stimmen und
@@ -4720,6 +4756,15 @@ unsigned long long pl_instance_dropped_events(const PL_Instance* s,
     if (kind == PL_EVENT_DELAY && s->midiDelay != NULL)
         v += (unsigned long long)pl_midi_delay_dropped_events(s->midiDelay);
     return v;
+}
+
+void pl_instance_note_midi_in_dropped(PL_Instance* s,
+                                      unsigned long long count)
+{
+    if (s == NULL || count == 0ull)
+        return;
+    atomic_fetch_add_explicit(&s->dropped[PL_EVENT_MIDI_IN], count,
+                              memory_order_relaxed);
 }
 
 /* ------------------------------------------------------------------ */

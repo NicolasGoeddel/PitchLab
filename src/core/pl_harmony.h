@@ -137,14 +137,9 @@ typedef struct {
      * Grenzen im Scale-Modus bei Pitch Snap < 100 %. */
     float smoothLockedMidi;
     /* WP-82b: Gitter/Bass des zuletzt aufgeloesten Akkords. Ein Wechsel
-     * (anderer Akkord) wird sofort umgesetzt; nur bei GLEICHEM Akkord haelt
-     * der Timer einen kurzen Melodie-Revoice zurueck. */
+     * (anderer Akkord) wird sofort umgesetzt. */
     uint16_t prevGridMask;
     int      prevBassPc;
-    /* WP-82b: Note, fuer die zuletzt aufgeloest wurde (-1 = keine), sowie
-     * die stabile Haltezeit einer neuen Melodienote. */
-    int      prevRevoiceLocked;
-    float    revoiceHoldMs;
 
     /* WP-102: Vibrato-/Schiefgesang-fester Lead-Anker fuer Choir-Voicings. */
     int      choirAnchorNote;       /* -1 = uninitialisiert */

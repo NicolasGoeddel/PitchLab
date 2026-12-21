@@ -435,6 +435,31 @@ void pl_chord_detect_tick(PL_ChordDetect* cd, float dtMs, int holdEnabled,
         }
     }
 
+    /* Audit D1 / OPEN_TOPICS #3: Chord Hold On -> Off mit keiner gedrueckten
+     * bzw. per Sustain gehaltenen Taste beendet den gehaltenen Akkord sofort
+     * (klickfreie ~20-ms-Freigabe im Aufrufer). Sind noch Tasten aktiv, wird
+     * nur das Hold-Flag geloescht. */
+    if (!holdEnabled && cd->state == PL_CHORD_STATE_COMMITTED
+        && cd->committed.valid && cd->committed.held) {
+        int n, stillDown = 0;
+        for (n = 0; n < 128; ++n) {
+            if ((cd->keyDown[n] || cd->sustained[n])
+                && !cd->suppressedOld[n]) {
+                stillDown = 1;
+                break;
+            }
+        }
+        if (!stillDown) {
+            clear_committed(cd);
+            cd->state = PL_CHORD_STATE_IDLE;
+            cd->pending = 0;
+            cd->overlapRecheckMs = -1.0;
+            cd->releaseDeadlineMs = -1.0;
+        } else {
+            cd->committed.held = 0;
+        }
+    }
+
     cd->nowMs += (double)dtMs;
 
     /* 2) Settling-Fenster abgelaufen -> commit mit Overlap-Filter. */
