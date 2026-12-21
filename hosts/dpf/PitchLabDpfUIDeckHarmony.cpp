@@ -692,15 +692,27 @@ void PitchLabDpfUI::drawDeckHarmony(ImVec2 pos, ImVec2 size)
                  * auf alle 16 Slots umgepackt; der [+] knopf sperrt nur
                  * sich selbst am Max-Voices-Budget, Max Voices bleibt
                  * immer frei einstellbar. */
-                const float helpW = 16.0f;
-                const float slotGap = 4.0f;
-                const float rowGap = 2.0f;
-                const float slotH = 22.0f;
+                /* WP-116 polish: compact rows were too small and the tight
+                 * 4 px gap let [+] visually touch the next label. Each cell
+                 * now carries a subtle container + ~10 px column gap, with
+                 * 24 px buttons (20 px in compact cards) and crisp 10.5 pt
+                 * labels. The 18 px help dot stays on the right edge. */
+                const float helpW = 22.0f;
+                const float slotGap = (compactCard || cw < 470.0f)
+                    ? 8.0f : 10.0f;
+                const float rowGap = compactCard ? 2.0f : 4.0f;
+                const float slotH = compactCard ? 22.0f : 26.0f;
                 const float groupW = (cw - helpW - 3.0f * slotGap) / 4.0f;
-                const float btnW = 13.0f;
-                const float btnH = 18.0f;
-                const float countW = 12.0f;
-                const float ctrlGap = 2.0f;
+                const float btnW = compactCard ? 20.0f : 24.0f;
+                const float btnH = compactCard ? 20.0f : 24.0f;
+                const float countW = compactCard ? 18.0f : 20.0f;
+                const float ctrlGap = compactCard ? 2.0f : 3.0f;
+                const float cellPadX = 5.0f;
+                const float labelFs = compactCard ? 9.5f : 10.5f;
+                const float countFs = 11.0f;
+                const float glyphFs = 14.0f;
+                const float textScale = 1.28f;
+                const float bottomPad = compactCard ? 0.0f : 4.0f;
                 int clickCat = 0;
                 int clickDir = 0;
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
@@ -719,68 +731,88 @@ void PitchLabDpfUI::drawDeckHarmony(ImVec2 pos, ImVec2 size)
                     const bool canInc = (totalSlots < maxVNow
                                          && totalSlots
                                                 < PL_HARMONY_MAX_CUSTOM_SLOTS);
-                    const float plusX = x + groupW - btnW;
+                    const float plusX = x + groupW - cellPadX - btnW;
                     const float countX = plusX - ctrlGap - countW;
                     const float minusX = countX - ctrlGap - btnW;
+                    const float labelX = x + cellPadX;
                     const float labelW = std::max(0.0f,
-                                                  minusX - x - 2.0f);
+                                                  minusX - labelX - 3.0f);
                     const char* shownName =
-                        (textWidth(cat.fullName, 8.5f) <= labelW)
+                        (textWidth(cat.fullName, labelFs) <= labelW)
                             ? cat.fullName : cat.shortName;
+                    const float btnY = y + (slotH - btnH) * 0.5f;
+                    const float labelY = y
+                        + (slotH - labelFs * textScale) * 0.5f - 0.5f;
+                    const float countY = y
+                        + (slotH - countFs * textScale) * 0.5f - 0.5f;
+                    const float glyphY = btnY
+                        + (btnH - glyphFs * textScale) * 0.5f - 0.5f;
 
-                    text(dl, ImVec2(x, y + 5.0f), t.textSecond,
-                         shownName, 8.5f);
+                    /* Subtle cell container so each
+                     * [Label [-] count [+]] group stays visually separate. */
+                    panel(dl, ImVec2(x, y), ImVec2(x + groupW, y + slotH),
+                          ac(t.bgInput, 0.35f), ac(t.border, 0.45f),
+                          3.0f, 1.0f);
+                    if (labelW > 0.0f)
+                    {
+                        dl->PushClipRect(
+                            ImVec2(labelX, y),
+                            ImVec2(labelX + labelW, y + slotH), true);
+                        text(dl, ImVec2(labelX, labelY), t.textSecond,
+                             shownName, labelFs);
+                        dl->PopClipRect();
+                    }
                     if (ImGui::IsMouseHoveringRect(
                             ImVec2(x, y),
-                            ImVec2(minusX - 1.0f, y + slotH)))
+                            ImVec2(x + groupW, y + slotH)))
                         ImGui::SetTooltip("%s (%s)", cat.fullName,
                                           cat.range);
 
                     ImGui::PushID(idx);
                     /* [-] decrement */
-                    ImGui::SetCursorScreenPos(ImVec2(minusX, y + 2.0f));
+                    ImGui::SetCursorScreenPos(ImVec2(minusX, btnY));
                     ImGui::BeginDisabled(!canDec);
                     const bool decHit = ImGui::InvisibleButton(
                         "##dec", ImVec2(btnW, btnH));
                     const bool decHover = ImGui::IsItemHovered();
                     ImGui::EndDisabled();
-                    panel(dl, ImVec2(minusX, y + 2.0f),
-                          ImVec2(minusX + btnW, y + 2.0f + btnH),
+                    panel(dl, ImVec2(minusX, btnY),
+                          ImVec2(minusX + btnW, btnY + btnH),
                           (decHover && canDec) ? t.bgHover : t.bgInput,
                           ac(t.border, canDec ? 1.0f : 0.45f), 3.0f, 1.0f);
                     {
-                        const float sw = textWidth("-", 12.0f, monoFont());
+                        const float sw = textWidth("-", glyphFs, monoFont());
                         text(dl, ImVec2(minusX + (btnW - sw) * 0.5f,
-                                        y + 4.5f),
-                             canDec ? t.text : t.textMuted, "-", 12.0f,
+                                        glyphY),
+                             canDec ? t.text : t.textMuted, "-", glyphFs,
                              monoFont());
                     }
                     /* count */
                     {
                         char num[16];
                         std::snprintf(num, sizeof(num), "%d", catCount);
-                        const float nw = textWidth(num, 9.5f, monoFont());
+                        const float nw = textWidth(num, countFs, monoFont());
                         text(dl, ImVec2(countX + (countW - nw) * 0.5f,
-                                        y + 5.5f),
+                                        countY),
                              catCount > 0 ? t.emerald : t.textMuted,
-                             num, 9.5f, monoFont());
+                             num, countFs, monoFont());
                     }
                     /* [+] increment */
-                    ImGui::SetCursorScreenPos(ImVec2(plusX, y + 2.0f));
+                    ImGui::SetCursorScreenPos(ImVec2(plusX, btnY));
                     ImGui::BeginDisabled(!canInc);
                     const bool incHit = ImGui::InvisibleButton(
                         "##inc", ImVec2(btnW, btnH));
                     const bool incHover = ImGui::IsItemHovered();
                     ImGui::EndDisabled();
-                    panel(dl, ImVec2(plusX, y + 2.0f),
-                          ImVec2(plusX + btnW, y + 2.0f + btnH),
+                    panel(dl, ImVec2(plusX, btnY),
+                          ImVec2(plusX + btnW, btnY + btnH),
                           (incHover && canInc) ? t.bgHover : t.bgInput,
                           ac(t.border, canInc ? 1.0f : 0.45f), 3.0f, 1.0f);
                     {
-                        const float sw = textWidth("+", 12.0f, monoFont());
+                        const float sw = textWidth("+", glyphFs, monoFont());
                         text(dl, ImVec2(plusX + (btnW - sw) * 0.5f,
-                                        y + 4.5f),
-                             canInc ? t.text : t.textMuted, "+", 12.0f,
+                                        glyphY),
+                             canInc ? t.text : t.textMuted, "+", glyphFs,
                              monoFont());
                     }
                     if (decHit)
@@ -831,7 +863,8 @@ void PitchLabDpfUI::drawDeckHarmony(ImVec2 pos, ImVec2 size)
                     }
                 }
                 helpDotRich("##slotHelp",
-                    ImVec2(rowPos.x + cw - helpW + 2.0f, rowPos.y + 2.0f),
+                    ImVec2(rowPos.x + cw - 18.0f,
+                           rowPos.y + (slotH - 18.0f) * 0.5f),
                     "Custom Choir voices",
                     "Use [-] and [+] to add up to 16 voices.",
                     "Eight counters cover Bass, Baritone, Tenor, Alto, "
@@ -843,7 +876,7 @@ void PitchLabDpfUI::drawDeckHarmony(ImVec2 pos, ImVec2 size)
                     "Custom Choir", t.cyan);
                 ImGui::SetCursorScreenPos(
                     ImVec2(rowPos.x,
-                           rowPos.y + 2.0f * slotH + rowGap));
+                           rowPos.y + 2.0f * slotH + rowGap + bottomPad));
             }
             else
             {
