@@ -1,10 +1,50 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-12-20
+**Datum:** 2026-12-21
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
+
+---
+
+## Pre-1.0 Audit — Paket D (Harmonizer-, MIDI- & WCET-Stabilisierung) (2026-12-21) ✅️
+
+Umgesetzt gemäß [`AUDIT.md`](../AUDIT.md) und [`PLAN_AUDIT_PACKAGE_D.md`](PLAN_AUDIT_PACKAGE_D.md) auf `feat/audit-package-d` (`bcc700a`, `3fc454a`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`95` unverändert; alle Dateien unter `tests/baseline/` 100 % unverändert).
+
+**Umfang (`P1.3`, `P1.6`, `P2.1`, `P2.2`, `P2.6` Harmony-Teil, `P2.7`):**
+- **Harmonizer-, Voice-Pool- & Moduswechsel-Fixes (`D1` / `P1.3`):**
+  - `maxVoices`-Absenkung ohne harte Obergrenze (`voiceCeiling == 0`): Stimmen `>= maxVoices` laufen sauber über die normale ~20-ms-Release-Blende bis `IDLE` (`pl_voice_pool_process_limit` + erweiterte Verarbeitungs-/Mischgrenze in `pl_poly_engine.c`) — kein Klick beim Absenken, keine eingefrorenen Geisterstimmen beim Wiederhochdrehen.
+  - `Tuning (A4)` in `MIDI Mono` und `MIDI Poly` (`Snap-to-Note` & `Follow-Input`) nutzt `eng->a4` statt hart `440.0` (bei Default `440 Hz` 100 % bit-identisch).
+  - `Chord Hold On → Off` (`OPEN_TOPICS` #3) löst einen gehaltenen Akkord ohne gedrückte Tasten/Sustain sofort klickfrei (`pl_chord_detect.c`); Wechsel `CC64 Hold → Freeze` löst auch `chordDetect.sustainPedal` sauber.
+  - `glideMs` wird nach dem Verlassen von `MIDI Chord`/`Scale` stets unabhängig von `harmonyHeld` auf den Nutzerwert zurückgestellt; Verlassen von `{MIDI_MONO, MIDI_POLY}` in andere Modi leert Tasten, Sustain und Mono-Stapel zentral (`MIDI_MONO ↔ MIDI_POLY` bleibt nahtlos).
+- **MIDI-Pipeline-Fixes (`D2` / `P1.6`):**
+  - `pl_midi_delay.c`: einzelnes `_Atomic int pendingDelay` mit Sentinel `-1` (`acq_rel`), `reset()`-geflushte sofortige `NOTE_OFF`s (`deliverSample < 0`) bleiben unberührt, 256-Slot-Überlauf verdrängt zuerst das älteste `PITCH_BEND` statt `NOTE_OFF`.
+  - `pl_midi_out.c`: `f0Fast > 0`-/`isfinite`-Guard vor `log()` und echtes `PITCH_BEND(8192)` bei Legato-Notenwechsel nach nicht-zentriertem Bend.
+  - `PitchLabDpfPlugin`: vorallokierter 256-Event-Staging-Puffer reicht alle Events eines Slices ungekürzt an `pl_instance_process()` weiter, sodass Priorisierung, `PL_EVENT_MIDI_IN`-Drop-Counter (`pl_instance_note_midi_in_dropped`) und Panic im Kern deterministisch greifen.
+- **`pl_freeze`-WCET-Eliminierung & Thread-Safety (`D3` / `P2.1`):**
+  - Power-of-2-Ringpuffer (`& capMask` / `& rmsMask` statt `%`), zeitkonstante 3-stufige Korrelationssuche (`coarse → medium → fine` + exakte Schlusskorrelation), lockfreie atomare Setter + Telemetrie-Spiegel, `25 ms`-Entprellung für Live-`xfadePct`-Automation (Moduswechsel sofort) und 2-Korn-Snapshot für klickfreie Smooth-Pad-Übergänge.
+- **16-Slot-Bit-Reverse-Hop-Staggering (`D4` / `P2.2`, ohne Shared-STFT):**
+  - `pl_voice_pool.c` (Phase Vocoder) und `pl_multires.c` (Multi-Res Long/Short) auf 16er-Bit-Reverse-Tabelle umgestellt (Stimmen `0..7` 100 % bit-identisch zu `/8`, Stimmen `8..15` auf ungeraden `/16`-Slots ohne Paarkollision). Shared-STFT bewusst nach v1.0 geparkt.
+- **`pl_harmony`-Hygiene (`D5` / `P2.6`):**
+  - `btCand`/`btMask` genullt + sicherer `finalC < 0`-Fallback mit Bereichsschutz, totes `PL_REVOICE_HOLD_MS` (`prevRevoiceLocked`/`revoiceHoldMs`) entfernt, `choir_anchor_update()` auch im `!voiced`-Pfad bedient.
+- **Unskalierte 48-kHz-Konstanten & Per-Sample-Transzendente (`D6` / `P2.7`):**
+  - `pl_wsola.c`: Kosinus-Rekurrenz fürs adaptive Tiefpitch-Hann-Fenster + 16-Sample-Subblock-Glide (`1× log2`/Block + `1× exp2`/16 Samples).
+  - `pl_poly_engine.c`: WSOLA-Unison-Resync (`wsolaResyncSamples` = `10,7 ms`, `wsolaResyncMatchFrames` = `40 ms`) zeitkonstant mit `sampleRate` skaliert (bei 48 kHz exakt `512` / `15`).
+  - `pl_mix.c`: 16-Sample-Throttle für RBJ-Shelf-Neuberechnung während Choir-Bass/Air-Automation (Endziel und Bypass sofort).
+  - `pl_voice_char.{h,c}`: 5 `expf()`-Koeffizienten einmalig in `prepare()` vorberechnet (mathematisch bit-identisch).
+
+**WCET-Vorher-/Nachher-Messung (Release `-O3`, `tmp/pkg_d_wcet_bench`, 128-Sample-Block @ 96 kHz = `1333 us` Budget):**
+- `Freeze PingPong COMMIT`: `2190,8 us` (`164,3 %`, XRUN) → **`72,7 us`** (`5,5 %`, **30× schneller**).
+- `Freeze PingPong Xfade%`-Automation: `2218,0 us` avg / `2685,5 us` MAX (`201,4 %`, XRUN) → **`5,4 us` avg / `90,0 us` MAX** (`6,8 %`).
+- `Freeze PhaseLoop COMMIT / Xfade%`: `864,8 / 1128,7 us` → **`55,1 / 70,1 us`** (`4,1 / 5,3 %`).
+- `Freeze SmoothPad` (Korn-Grenzen): `900,8 us` (`67,6 %`) → **`44,1 us`** (`3,3 %`, **20× schneller**).
+- `16x WSOLA` isoliert (tief + Glide): `p95 356,5 / MAX 446,4 us` → **`p95 232,8 / MAX 390,0 us`**; `pl_mix` Choir-EQ-Sweep: `avg 9,5 / MAX 98,8 us` → **`avg 4,8 / MAX 37,7 us`**.
+
+**Verifikation (2026-12-21):**
+- `make test` (`NN=1` & `NN=0`): **116/116 PASS** inkl. neuem `pl_mode_switch_stress_test` (`MSW1–MSW7`), `git diff tests/baseline/` leer.
+- `make test-dpf` (ASan/UBSan **3/3**, inkl. neuem `DPF17` MIDI-Overflow-Test) und `make` (CLAP/LV2/VST3/Standalone, `0` eigene Warnungen): **grün**.
+- `./scripts/ci.sh` komplett grün (`step_core`, `step_full`, `step_asan` mit `NN=1` & DPF, `step_tsan` mit `NN=1` & DPF & `PL_RACE_STRESS=1`, **0 TSan-Reports**, `step_slow` mit dokumentierter `T2`-Abweichung `1,2557 dB`); Praxistest durch Nutzer bestätigt.
 
 ---
 
