@@ -297,9 +297,10 @@ static int chord_bass_below(int note, int pc)
 #define PL_CHOIR_LEAP_CONFIRM_MS  40.0f
 #define PL_CHOIR_EMA_TAU_SEC       6.0f
 
-/* WP-102: Bitmask-DP fuer das Voice-Leading. */
+/* WP-102: Bitmask-DP fuer das Voice-Leading. WP-116: bis zu 16 Register-
+ * Slots (Custom Choir 16 Stimmen), weiterhin rein auf dem Stack. */
 #define PL_VL_MAX_CANDS 24
-#define PL_VL_MAX_REG   8
+#define PL_VL_MAX_REG   16
 #define PL_VL_MAX_BITS  32
 #define PL_VL_INF       1.0e30f
 
@@ -371,23 +372,38 @@ static void implied_scale_triad(int locked, uint16_t scaleMask, int* rootPc,
 
 /* Slot-Belegung der festen Choir-Voicings (Index = voicing - 10). Die letzte
  * Zeile ist der achtstimmige Grosschor (WP-81d): 2x Bass, 2x Tenor,
- * 2x Alto, 2x Soprano. */
+ * 2x Alto, 2x Soprano. WP-116: auf 16 Spalten explizit gepolstert (Slots
+ * 9..16 bleiben Off), damit -Wmissing-field-initializers sauber bleibt. */
 static const uint8_t kChoirSlotMap[7][PL_HARMONY_MAX_CUSTOM_SLOTS] = {
     { PL_HSLOT_BASS, PL_HSLOT_TENOR, PL_HSLOT_ALTO, PL_HSLOT_SOPRANO,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
       PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF },
     { PL_HSLOT_TENOR, PL_HSLOT_TENOR, PL_HSLOT_TENOR, PL_HSLOT_OFF,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
       PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF },
     { PL_HSLOT_ALTO, PL_HSLOT_ALTO, PL_HSLOT_ALTO, PL_HSLOT_OFF,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
       PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF },
     { PL_HSLOT_BASS, PL_HSLOT_BARITONE, PL_HSLOT_ALTO, PL_HSLOT_SOPRANO,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
       PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF },
     { PL_HSLOT_BASS, PL_HSLOT_FOLLOW_LOW_3RD, PL_HSLOT_FOLLOW_HIGH_3RD,
       PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
       PL_HSLOT_OFF },
     { PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
       PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF },
     { PL_HSLOT_BASS, PL_HSLOT_BASS, PL_HSLOT_TENOR, PL_HSLOT_TENOR,
-      PL_HSLOT_ALTO, PL_HSLOT_ALTO, PL_HSLOT_SOPRANO, PL_HSLOT_SOPRANO }
+      PL_HSLOT_ALTO, PL_HSLOT_ALTO, PL_HSLOT_SOPRANO, PL_HSLOT_SOPRANO,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+      PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF }
 };
 
 void pl_harmony_init(PL_HarmonyState* st)
@@ -1092,64 +1108,103 @@ static void resolve_choir_targets(PL_HarmonyState* st, int locked,
 }
 
 /*
- * WP-81d: mittig verankerte Chor-Stereo-Position.
+ * WP-81d / WP-116: mittig verankerte, rollen-gruppierte Chor-Stereo-Position.
  *
  * Der Bass bleibt in der Mitte; bei zwei Baessen steht er eng gegenlaeufig
- * (+-0.15), damit das Fundament zusammenhaelt. Die Oberstimmen werden in
- * Slot-Reihenfolge zu symmetrischen L/R-Paaren gruppiert. Bei ungerader Zahl
- * bleibt die hoechste Oberstimme mittig, die uebrigen Paare weiten sich von
- * 0.55 bis 1.0. Alle Werte sind Einheitsbereich; die Poly-Engine skaliert
- * mit `Stereo Spread`.
+ * (+-0.15), bei mehr Baessen paarweise gestaffelt 0.08..0.15, ein ungerader
+ * Rest mittig. Die Oberstimmen werden nach Rolle gruppiert (Baritone, Tenor,
+ * Alto, Soprano, Follow-Rollen in erster Auftretens-Reihenfolge): gleiche
+ * Rollen bilden zuerst symmetrische L/R-Paare; uebrige Einzelstimmen werden
+ * untereinander gepaart, die letzte ungerade Einzelstimme bleibt mittig.
+ * Alle Paare faechern sich von innen nach aussen auf (0.55..1.0 mit Center
+ * bzw. 0.45..1.0 ohne, Einzelpaar 0.90/1.0). Alle Werte sind Einheitsbereich,
+ * die Poly-Engine skaliert mit `Stereo Spread`.
  */
 static void compute_harmony_pans(PL_HarmonyResult* out)
 {
     int bassPos[PL_MAX_VOICES];
-    int upperPos[PL_MAX_VOICES];
-    int nBass = 0, nUpper = 0, v, p;
+    int pairL[PL_MAX_VOICES];
+    int pairR[PL_MAX_VOICES];
+    int singles[PL_MAX_VOICES];
+    uint8_t seenRole[PL_MAX_VOICES];
+    int nBass = 0, nPairs = 0, nSing = 0, nRoles = 0;
+    int hasCenter = 0;
+    int v, i, k, p;
 
     for (v = 0; v < PL_MAX_VOICES; ++v)
         out->pan[v] = 0.0f;
-    for (v = 0; v < out->nVoices && v < PL_MAX_VOICES; ++v) {
+
+    /* Step 1: Bass voices, symmetric pairs + optional center. */
+    for (v = 0; v < out->nVoices && v < PL_MAX_VOICES; ++v)
         if (out->role[v] == PL_HROLE_BASS)
             bassPos[nBass++] = v;
-        else
-            upperPos[nUpper++] = v;
+    if (nBass == 1) {
+        out->pan[bassPos[0]] = 0.0f;
+    } else if (nBass >= 2) {
+        const int nBPairs = nBass / 2;
+        for (p = 0; p < nBPairs; ++p) {
+            const float w = (nBPairs == 1)
+                ? 0.15f
+                : (0.08f + 0.07f * (float)p / (float)(nBPairs - 1));
+            out->pan[bassPos[2 * p]]     = -w;
+            out->pan[bassPos[2 * p + 1]] =  w;
+        }
+        if ((nBass % 2) == 1)
+            out->pan[bassPos[nBass - 1]] = 0.0f;
     }
 
-    for (v = 0; v < nBass; ++v) {
-        if (nBass == 1)
-            out->pan[bassPos[v]] = 0.0f;
-        else
-            out->pan[bassPos[v]] = -0.15f
-                + 0.30f * (float)v / (float)(nBass - 1);
+    /* Step 2: non-Bass voices grouped by role, first-appearance order. */
+    for (v = 0; v < out->nVoices && v < PL_MAX_VOICES; ++v) {
+        int rv[PL_MAX_VOICES];
+        int cnt = 0;
+        const uint8_t role = out->role[v];
+        int seen = 0;
+        if (role == PL_HROLE_BASS)
+            continue;
+        for (i = 0; i < nRoles; ++i) {
+            if (seenRole[i] == role) {
+                seen = 1;
+                break;
+            }
+        }
+        if (seen)
+            continue;
+        if (nRoles < PL_MAX_VOICES)
+            seenRole[nRoles++] = role;
+        for (i = 0; i < out->nVoices && i < PL_MAX_VOICES; ++i) {
+            if (out->role[i] == role)
+                rv[cnt++] = i;
+        }
+        for (k = 0; k < cnt / 2; ++k) {
+            pairL[nPairs] = rv[2 * k];
+            pairR[nPairs] = rv[2 * k + 1];
+            ++nPairs;
+        }
+        if ((cnt % 2) == 1)
+            singles[nSing++] = rv[cnt - 1];
     }
 
-    if (nUpper == 0)
-        return;
-    if (nUpper == 1) {
-        out->pan[upperPos[0]] = 0.0f;
-        return;
+    /* Pair up remaining singletons across roles; last odd one stays center. */
+    for (k = 0; k < nSing / 2; ++k) {
+        pairL[nPairs] = singles[2 * k];
+        pairR[nPairs] = singles[2 * k + 1];
+        ++nPairs;
     }
-    if ((nUpper % 2) == 0) {
-        const int P = nUpper / 2;
-        for (p = 0; p < P; ++p) {
-            const float w = (P == 1)
-                ? 1.0f
-                : 0.45f + 0.55f * (float)p / (float)(P - 1);
-            out->pan[upperPos[2 * p]]     = -w;
-            out->pan[upperPos[2 * p + 1]] =  w;
-        }
-    } else {
-        const int P = (nUpper - 1) / 2;
-        /* Hoechste Oberstimme bleibt mittig (SATB: Sopran). */
-        out->pan[upperPos[nUpper - 1]] = 0.0f;
-        for (p = 0; p < P; ++p) {
-            const float w = (P == 1)
-                ? 0.90f
-                : 0.55f + 0.45f * (float)p / (float)(P - 1);
-            out->pan[upperPos[2 * p]]     = -w;
-            out->pan[upperPos[2 * p + 1]] =  w;
-        }
+    hasCenter = ((nSing % 2) == 1);
+    if (hasCenter)
+        out->pan[singles[nSing - 1]] = 0.0f;
+
+    /* Fan out all pairs, widest pair outside (or innermost 0.90 with center). */
+    for (p = 0; p < nPairs; ++p) {
+        float w;
+        if (nPairs == 1)
+            w = hasCenter ? 0.90f : 1.0f;
+        else
+            w = hasCenter
+                ? (0.55f + 0.45f * (float)p / (float)(nPairs - 1))
+                : (0.45f + 0.55f * (float)p / (float)(nPairs - 1));
+        out->pan[pairL[p]] = -w;
+        out->pan[pairR[p]] =  w;
     }
 }
 

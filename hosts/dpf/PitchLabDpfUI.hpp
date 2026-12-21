@@ -193,6 +193,10 @@ private:
     int  editBoxParam_ = -1;
     char editBoxBuf_[48] = {};
     bool editBoxJustOpened_ = false;
+    /* WP-116: whole-semitone drag accumulator for PL_PARAM_PITCH_SEMITONES
+     * (Shift/Ctrl switches to fine cent tuning, re-anchored on entry). */
+    float pitchSliderDragRaw_ = 0.0f;
+    bool  pitchSliderWasFine_ = false;
     /* Paket I.4b: after a double-click reset the slider must not drag the
      * value back while the mouse button is still held. This holds the reset
      * parameter until the left button is released. */

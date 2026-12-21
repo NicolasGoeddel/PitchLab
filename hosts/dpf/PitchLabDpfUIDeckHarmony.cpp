@@ -602,72 +602,244 @@ void PitchLabDpfUI::drawDeckHarmony(ImVec2 pos, ImVec2 size)
     if (!chordMode)
         endCard();
 
-    if (beginCard("##hmB", p2, ImVec2(w2, size.y), "Voicing & Feel",
-                  t.emerald, nullptr, t.emerald))
     {
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        const float cw = cardContentWidth();
+        static const int kSlotParams[PL_HARMONY_MAX_CUSTOM_SLOTS] = {
+            PL_PARAM_HARMONY_SLOT_1,  PL_PARAM_HARMONY_SLOT_2,
+            PL_PARAM_HARMONY_SLOT_3,  PL_PARAM_HARMONY_SLOT_4,
+            PL_PARAM_HARMONY_SLOT_5,  PL_PARAM_HARMONY_SLOT_6,
+            PL_PARAM_HARMONY_SLOT_7,  PL_PARAM_HARMONY_SLOT_8,
+            PL_PARAM_HARMONY_SLOT_9,  PL_PARAM_HARMONY_SLOT_10,
+            PL_PARAM_HARMONY_SLOT_11, PL_PARAM_HARMONY_SLOT_12,
+            PL_PARAM_HARMONY_SLOT_13, PL_PARAM_HARMONY_SLOT_14,
+            PL_PARAM_HARMONY_SLOT_15, PL_PARAM_HARMONY_SLOT_16
+        };
+        struct HarmonyCat {
+            int slotType;
+            const char* fullName;
+            const char* shortName;
+            const char* range;
+        };
+        static const HarmonyCat kCats[8] = {
+            { PL_HSLOT_BASS,            "Bass",      "Bass",  "G1-D3" },
+            { PL_HSLOT_BARITONE,        "Baritone",  "Bari",  "E2-A3" },
+            { PL_HSLOT_TENOR,           "Tenor",     "Tenor", "A2-F4" },
+            { PL_HSLOT_ALTO,            "Alto",      "Alto",  "F3-D5" },
+            { PL_HSLOT_SOPRANO,         "Soprano",   "Sop",   "C4-F6" },
+            { PL_HSLOT_FOLLOW_LOW_3RD,  "Follow -3rd", "-3rd", "melody -3rd" },
+            { PL_HSLOT_FOLLOW_HIGH_3RD, "Follow +3rd", "+3rd", "melody +3rd" },
+            { PL_HSLOT_FOLLOW_HIGH_5TH, "Follow +5th", "+5th", "melody +5th" }
+        };
         const int voicingNow = static_cast<int>(
             values[PL_PARAM_HARMONY_VOICING] + 0.5f);
+        const int maxVNow = clampi(static_cast<int>(
+            std::lround(values[PL_PARAM_MAX_VOICES])), 1, PL_MAX_VOICES);
+        int slotCounts[PL_HSLOT_COUNT] = {};
+        int slotOld[PL_HARMONY_MAX_CUSTOM_SLOTS] = {};
+        int totalSlots = 0;
+        for (int i = 0; i < PL_HARMONY_MAX_CUSTOM_SLOTS; ++i)
+        {
+            const PL_ParamDesc* d = pl_params_at(kSlotParams[i]);
+            int cur = static_cast<int>(
+                std::lround(values[kSlotParams[i]]));
+            if (cur < 0) cur = 0;
+            if (d != nullptr && cur >= d->nChoices)
+                cur = d->nChoices - 1;
+            slotOld[i] = cur;
+            if (cur > 0 && cur < PL_HSLOT_COUNT)
+            {
+                ++slotCounts[cur];
+                ++totalSlots;
+            }
+        }
+        char voicingBadge[48] = {};
+        const char* voicingBadgeText = nullptr;
+        ImU32 voicingBadgeCol = t.emerald;
+        if (voicingNow == PL_HVOICE_CUSTOM_CHOIR)
+        {
+            if (totalSlots > maxVNow)
+            {
+                std::snprintf(voicingBadge, sizeof(voicingBadge),
+                              "%d/%d (%d muted)", totalSlots, maxVNow,
+                              totalSlots - maxVNow);
+                voicingBadgeCol = t.amber;
+            }
+            else
+            {
+                std::snprintf(voicingBadge, sizeof(voicingBadge),
+                              "%d/%d voices", totalSlots, maxVNow);
+                voicingBadgeCol = (totalSlots == 0) ? t.textSecond
+                                                     : t.emerald;
+            }
+            voicingBadgeText = voicingBadge;
+        }
+
+        if (beginCard("##hmB", p2, ImVec2(w2, size.y), "Voicing & Feel",
+                      t.emerald, voicingBadgeText, voicingBadgeCol))
+        {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float cw = cardContentWidth();
         drawLabeledCombo("Voicing", PL_PARAM_HARMONY_VOICING,
                          t.emerald, cw);
 
         /* Row 2: custom slot selector or a compact live role strip. */
         {
-            static const int kSlotParams[PL_HARMONY_MAX_CUSTOM_SLOTS] = {
-                PL_PARAM_HARMONY_SLOT_1, PL_PARAM_HARMONY_SLOT_2,
-                PL_PARAM_HARMONY_SLOT_3, PL_PARAM_HARMONY_SLOT_4,
-                PL_PARAM_HARMONY_SLOT_5, PL_PARAM_HARMONY_SLOT_6,
-                PL_PARAM_HARMONY_SLOT_7, PL_PARAM_HARMONY_SLOT_8
-            };
             const ImVec2 rowPos = ImGui::GetCursorScreenPos();
             if (voicingNow == PL_HVOICE_CUSTOM_CHOIR)
             {
-                /* WP-81d: superkompaktes 2x4-Grid, damit alle acht
-                 * Custom-Slots plus Snap/Pull/Avoid ohne Scrollbalken
-                 * in die Karte passen. */
+                /* WP-116: 2x4-Kategorie-Zaehler (je Register/Follow-Typ
+                 * [-] / Anzahl / [+]) ersetzt die alten acht Dropdowns.
+                 * Die Stimmen werden kanonisch (Bass..+5th, dann Off)
+                 * auf alle 16 Slots umgepackt; der [+] knopf sperrt nur
+                 * sich selbst am Max-Voices-Budget, Max Voices bleibt
+                 * immer frei einstellbar. */
                 const float helpW = 16.0f;
                 const float slotGap = 4.0f;
                 const float rowGap = 2.0f;
                 const float slotH = 22.0f;
                 const float groupW = (cw - helpW - 3.0f * slotGap) / 4.0f;
+                const float btnW = 13.0f;
+                const float btnH = 18.0f;
+                const float countW = 12.0f;
+                const float ctrlGap = 2.0f;
+                int clickCat = 0;
+                int clickDir = 0;
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
-                                    ImVec2(6.0f, 2.5f));
-                for (int i = 0; i < PL_HARMONY_MAX_CUSTOM_SLOTS; ++i)
+                                    ImVec2(0.0f, 0.0f));
+                for (int idx = 0; idx < 8; ++idx)
                 {
-                    const int line = i / 4;
-                    const int col = i % 4;
+                    const int line = idx / 4;
+                    const int col = idx % 4;
                     const float x = rowPos.x
                         + static_cast<float>(col) * (groupW + slotGap);
                     const float y = rowPos.y
                         + static_cast<float>(line) * (slotH + rowGap);
-                    char tag[16];
-                    std::snprintf(tag, sizeof(tag), "V%d", i + 1);
-                    text(dl, ImVec2(x, y + 3.0f), t.textSecond,
-                         tag, 9.0f);
-                    const PL_ParamDesc* d = pl_params_at(kSlotParams[i]);
-                    ImGui::PushID(kSlotParams[i]);
-                    ImGui::SetCursorScreenPos(ImVec2(x + 16.0f, y));
-                    ImGui::SetNextItemWidth(groupW - 16.0f);
-                    int cur = static_cast<int>(values[kSlotParams[i]] + 0.5f);
-                    if (cur < 0) cur = 0;
-                    if (d != nullptr && cur >= d->nChoices)
-                        cur = d->nChoices - 1;
-                    if (d != nullptr && d->choices != nullptr
-                        && ImGui::Combo("##slot", &cur, d->choices,
-                                        d->nChoices))
-                        commitParamValue(kSlotParams[i],
-                                         static_cast<float>(cur));
+                    const HarmonyCat& cat = kCats[idx];
+                    const int catCount = slotCounts[cat.slotType];
+                    const bool canDec = (catCount > 0);
+                    const bool canInc = (totalSlots < maxVNow
+                                         && totalSlots
+                                                < PL_HARMONY_MAX_CUSTOM_SLOTS);
+                    const float plusX = x + groupW - btnW;
+                    const float countX = plusX - ctrlGap - countW;
+                    const float minusX = countX - ctrlGap - btnW;
+                    const float labelW = std::max(0.0f,
+                                                  minusX - x - 2.0f);
+                    const char* shownName =
+                        (textWidth(cat.fullName, 8.5f) <= labelW)
+                            ? cat.fullName : cat.shortName;
+
+                    text(dl, ImVec2(x, y + 5.0f), t.textSecond,
+                         shownName, 8.5f);
+                    if (ImGui::IsMouseHoveringRect(
+                            ImVec2(x, y),
+                            ImVec2(minusX - 1.0f, y + slotH)))
+                        ImGui::SetTooltip("%s (%s)", cat.fullName,
+                                          cat.range);
+
+                    ImGui::PushID(idx);
+                    /* [-] decrement */
+                    ImGui::SetCursorScreenPos(ImVec2(minusX, y + 2.0f));
+                    ImGui::BeginDisabled(!canDec);
+                    const bool decHit = ImGui::InvisibleButton(
+                        "##dec", ImVec2(btnW, btnH));
+                    const bool decHover = ImGui::IsItemHovered();
+                    ImGui::EndDisabled();
+                    panel(dl, ImVec2(minusX, y + 2.0f),
+                          ImVec2(minusX + btnW, y + 2.0f + btnH),
+                          (decHover && canDec) ? t.bgHover : t.bgInput,
+                          ac(t.border, canDec ? 1.0f : 0.45f), 3.0f, 1.0f);
+                    {
+                        const float sw = textWidth("-", 12.0f, monoFont());
+                        text(dl, ImVec2(minusX + (btnW - sw) * 0.5f,
+                                        y + 4.5f),
+                             canDec ? t.text : t.textMuted, "-", 12.0f,
+                             monoFont());
+                    }
+                    /* count */
+                    {
+                        char num[16];
+                        std::snprintf(num, sizeof(num), "%d", catCount);
+                        const float nw = textWidth(num, 9.5f, monoFont());
+                        text(dl, ImVec2(countX + (countW - nw) * 0.5f,
+                                        y + 5.5f),
+                             catCount > 0 ? t.emerald : t.textMuted,
+                             num, 9.5f, monoFont());
+                    }
+                    /* [+] increment */
+                    ImGui::SetCursorScreenPos(ImVec2(plusX, y + 2.0f));
+                    ImGui::BeginDisabled(!canInc);
+                    const bool incHit = ImGui::InvisibleButton(
+                        "##inc", ImVec2(btnW, btnH));
+                    const bool incHover = ImGui::IsItemHovered();
+                    ImGui::EndDisabled();
+                    panel(dl, ImVec2(plusX, y + 2.0f),
+                          ImVec2(plusX + btnW, y + 2.0f + btnH),
+                          (incHover && canInc) ? t.bgHover : t.bgInput,
+                          ac(t.border, canInc ? 1.0f : 0.45f), 3.0f, 1.0f);
+                    {
+                        const float sw = textWidth("+", 12.0f, monoFont());
+                        text(dl, ImVec2(plusX + (btnW - sw) * 0.5f,
+                                        y + 4.5f),
+                             canInc ? t.text : t.textMuted, "+", 12.0f,
+                             monoFont());
+                    }
+                    if (decHit)
+                    {
+                        clickCat = cat.slotType;
+                        clickDir = -1;
+                    }
+                    if (incHit)
+                    {
+                        clickCat = cat.slotType;
+                        clickDir = +1;
+                    }
                     ImGui::PopID();
                 }
                 ImGui::PopStyleVar();
+
+                if (clickCat > 0 && clickDir != 0)
+                {
+                    if (clickDir < 0 && slotCounts[clickCat] > 0)
+                        --slotCounts[clickCat];
+                    else if (clickDir > 0 && totalSlots < maxVNow
+                             && totalSlots < PL_HARMONY_MAX_CUSTOM_SLOTS)
+                        ++slotCounts[clickCat];
+                    else
+                        clickDir = 0;
+                    if (clickDir != 0)
+                    {
+                        int newSlot[PL_HARMONY_MAX_CUSTOM_SLOTS] = {};
+                        int n = 0;
+                        for (int type = 1; type < PL_HSLOT_COUNT; ++type)
+                            for (int k = 0; k < slotCounts[type]
+                                            && n < PL_HARMONY_MAX_CUSTOM_SLOTS;
+                                 ++k)
+                                newSlot[n++] = type;
+                        while (n < PL_HARMONY_MAX_CUSTOM_SLOTS)
+                            newSlot[n++] = PL_HSLOT_OFF;
+                        for (int i = 0; i < PL_HARMONY_MAX_CUSTOM_SLOTS; ++i)
+                        {
+                            const PL_ParamDesc* d = pl_params_at(kSlotParams[i]);
+                            int nv = newSlot[i];
+                            if (nv < 0) nv = 0;
+                            if (d != nullptr && nv >= d->nChoices)
+                                nv = d->nChoices - 1;
+                            if (nv != slotOld[i])
+                                commitParamValue(kSlotParams[i],
+                                                 static_cast<float>(nv));
+                        }
+                    }
+                }
                 helpDotRich("##slotHelp",
                     ImVec2(rowPos.x + cw - helpW + 2.0f, rowPos.y + 2.0f),
-                    "Vocal ranges",
-                    "Each slot owns a fixed vocal register.",
+                    "Custom Choir voices",
+                    "Use [-] and [+] to add up to 16 voices.",
+                    "Eight counters cover Bass, Baritone, Tenor, Alto, "
+                    "Soprano and the three Follow intervals (-3rd, +3rd, "
+                    "+5th). [+] stops at the Max Voices budget (never "
+                    "locks Max Voices); voices above Max Voices are muted. "
                     "Bass G1-D3 · Baritone E2-A3 · Tenor A2-F4 · "
-                    "Alto F3-D5 · Soprano C4-F6. Follow slots move a third "
-                    "or fifth around the melody; Off leaves a slot silent.",
+                    "Alto F3-D5 · Soprano C4-F6.",
                     "Custom Choir", t.cyan);
                 ImGui::SetCursorScreenPos(
                     ImVec2(rowPos.x,
@@ -734,6 +906,7 @@ void PitchLabDpfUI::drawDeckHarmony(ImVec2 pos, ImVec2 size)
         drawLabeledSlider("Choir Motion", PL_PARAM_HARMONY_MOTION,
                           t.emerald, cw, "%.0f %%");
         drawParamControl(PL_PARAM_HARMONY_AVOID_LEAD, t.emerald, cw);
+        }
     }
     endCard();
     return;

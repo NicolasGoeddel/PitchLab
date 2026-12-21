@@ -38,8 +38,9 @@ typedef enum {
     PL_HSCALE_COUNT
 } PL_HarmonyScale;
 
-/* Maximale Anzahl frei belegbarer Custom-Choir-Slots (WP-81d: von 4 auf 8). */
-#define PL_HARMONY_MAX_CUSTOM_SLOTS 8
+/* Maximale Anzahl frei belegbarer Custom-Choir-Slots (WP-116: 16, passend
+ * zu PL_MAX_VOICES; WP-81d hatte 8). */
+#define PL_HARMONY_MAX_CUSTOM_SLOTS 16
 
 /* Musikalische Voicings. Reihenfolge = Choice-Index `harmonyVoicing`.
  * Die Indizes 0..9 sind der Bestandsvertrag (WP-81a/81b) und bleiben
@@ -67,7 +68,7 @@ typedef enum {
 } PL_HarmonyVoicing;
 
 /* Stimmfach eines Custom-Choir-Slots. Reihenfolge = Choice-Index der
- * Parameter `harmonySlot1..4`; die Indizes sind Vertrag. */
+ * Parameter `harmonySlot1..16`; die Indizes sind Vertrag. */
 typedef enum {
     PL_HSLOT_OFF = 0,
     PL_HSLOT_BASS,

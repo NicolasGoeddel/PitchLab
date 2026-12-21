@@ -222,8 +222,29 @@ typedef enum {
     PL_PARAM_ENV_DECAY_MS,
     PL_PARAM_ENV_SUSTAIN_PCT,
     PL_PARAM_ENV_RELEASE_MS,
+    /* WP-116: Custom Choir slots 9..16 (total 16 voices matching PL_MAX_VOICES).
+     * Appended at the end (total 103); existing IDs/indices 0..94 unchanged.
+     * Default 0 (Off) keeps all existing presets and audio baselines 100 %
+     * bit-identical. */
+    PL_PARAM_HARMONY_SLOT_9,
+    PL_PARAM_HARMONY_SLOT_10,
+    PL_PARAM_HARMONY_SLOT_11,
+    PL_PARAM_HARMONY_SLOT_12,
+    PL_PARAM_HARMONY_SLOT_13,
+    PL_PARAM_HARMONY_SLOT_14,
+    PL_PARAM_HARMONY_SLOT_15,
+    PL_PARAM_HARMONY_SLOT_16,
     PL_PARAM_COUNT
 } PL_ParamId;
+
+/* WP-116: Slots 1..8 and 9..16 are NOT contiguous in PL_ParamId. Always map
+ * slotIndex 0..15 through this helper instead of `PL_PARAM_HARMONY_SLOT_1 + k`. */
+static inline PL_ParamId pl_params_harmony_slot_id(int slotIndex)
+{
+    return (slotIndex < 8)
+        ? (PL_ParamId)(PL_PARAM_HARMONY_SLOT_1 + slotIndex)
+        : (PL_ParamId)(PL_PARAM_HARMONY_SLOT_9 + (slotIndex - 8));
+}
 
 /* WP-99: Fixed-Stack-Grenzen. "Off" ist bewusst -25 (ein Wert ausserhalb des
  * musikalischen Bereichs -24..+24), damit jeder Slot-Wert ohne Zusatzfeld

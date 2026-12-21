@@ -85,8 +85,8 @@ void testDpf1Parameters()
 
     PitchLabDpfPlugin plugin;
 
-    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 95,
-          "PL_PARAM_COUNT == 95 == pl_params_count()");
+    check(pl_params_count() == PL_PARAM_COUNT && PL_PARAM_COUNT == 103,
+          "PL_PARAM_COUNT == 103 == pl_params_count()");
 
     bool allOk = true;
     for (int i = 0; i < PL_PARAM_COUNT; ++i)
@@ -141,7 +141,21 @@ void testDpf1Parameters()
             if (static_cast<int>(p.enumValues.count) != 0) allOk = false;
         }
     }
-    check(allOk, "alle 95 Parameter: symbol/name/min/max/def/hints/enumValues");
+    check(allOk, "alle 103 Parameter: symbol/name/min/max/def/hints/enumValues");
+
+    /* WP-116: harmonySlot9..16 roundtrip cleanly (non-contiguous enum gap!). */
+    {
+        bool slotOk = true;
+        for (int k = 0; k < PL_HARMONY_MAX_CUSTOM_SLOTS; ++k)
+        {
+            const PL_ParamId id = pl_params_harmony_slot_id(k);
+            const float want = static_cast<float>((k % 8) + 1);
+            plugin.testSetParameter(id, want);
+            if (std::fabs(plugin.testGetParameter(id) - want) >= 1.0e-4f)
+                slotOk = false;
+        }
+        check(slotOk, "harmonySlot1..16 Roundtrip (DPF1)");
+    }
 
     /* WP-98/WP-99c: Parameter an Index 70 (Roundtrip, jetzt 0..50 %). */
     plugin.testSetParameter(PL_PARAM_HUMANIZE_FORMANT_SPREAD, 35.0f);
@@ -1141,7 +1155,7 @@ void testDpf10ChoirPull()
     plugin.testSetParameter(PL_PARAM_HARMONY_VOICING, 15.0f); // Custom Choir
     for (int k = 0; k < PL_HARMONY_MAX_CUSTOM_SLOTS; ++k)
         plugin.testSetParameter(
-            static_cast<PL_ParamId>(PL_PARAM_HARMONY_SLOT_1 + k),
+            pl_params_harmony_slot_id(k),
             (k == 0) ? 1.0f : 0.0f);                          // Slot 1 = Bass
     plugin.testSetParameter(PL_PARAM_SPREAD, 100.0f);
     plugin.testSetParameter(PL_PARAM_MAX_VOICES, 8.0f);
@@ -1859,8 +1873,8 @@ void testDpf12MetadataAndUiState()
     check(stateIs("uiPitchZoom", "5") && plugin.uiSavedPitchZoom() == 5,
           "uiPitchZoom 99 -> 5 geklemmt (Full)");
 
-    /* The parameter contract is untouched by the state extension. */
-    check(PL_PARAM_COUNT == 95, "PL_PARAM_COUNT ist 95 (WP-114)");
+    /* The parameter contract is extended by WP-116 only at the very end. */
+    check(PL_PARAM_COUNT == 103, "PL_PARAM_COUNT ist 103 (WP-116)");
 }
 
 // ---------------------------------------------------------------------------

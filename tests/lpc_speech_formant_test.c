@@ -384,7 +384,7 @@ static void test_sf1_contract(void)
     printf("SF1 - Parameter & Reset Contract\n");
     {
         const PL_ParamDesc* d = pl_params_find("formantLookahead");
-        CHECK(PL_PARAM_COUNT == 95, "SF1: PL_PARAM_COUNT == 95");
+        CHECK(PL_PARAM_COUNT == 103, "SF1: PL_PARAM_COUNT == 103");
         CHECK((int)PL_PARAM_FORMANT_LOOKAHEAD == 83,
               "SF1: PL_PARAM_FORMANT_LOOKAHEAD == 83");
         CHECK(d != NULL, "SF1: descriptor 'formantLookahead' exists");

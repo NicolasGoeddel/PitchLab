@@ -402,7 +402,8 @@ bool segmented(const char* id, ImVec2 pos, ImVec2 size,
 bool knob(const char* id, ImVec2 center, float radius, float* value,
           float min, float max, float step, float def, bool bipolar,
           ImU32 color, const char* label, const char* valueText,
-          bool enabled, bool* beganGesture, bool* endedGesture)
+          bool enabled, bool* beganGesture, bool* endedGesture,
+          float coarseStep)
 {
     if (value == nullptr)
         return false;
@@ -414,16 +415,59 @@ bool knob(const char* id, ImVec2 center, float radius, float* value,
     ImGui::InvisibleButton("##knob", ImVec2(side, side));
     const bool hovered = ImGui::IsItemHovered();
     const bool active  = ImGui::IsItemActive();
+    const bool activated = ImGui::IsItemActivated();
+    const bool deactivated = ImGui::IsItemDeactivated();
+    const ImGuiID itemId = ImGui::GetItemID();
     if (beganGesture != nullptr)
-        *beganGesture = ImGui::IsItemActivated();
+        *beganGesture = activated;
     if (endedGesture != nullptr)
-        *endedGesture = ImGui::IsItemDeactivated();
+        *endedGesture = deactivated;
     ImGui::PopID();
 
     float v = clampf(*value, min, max);
     bool changed = false;
+    /* WP-116: drag accumulator for coarseStep knobs (keyed by ImGui item ID;
+     * 0 = idle). Other knobs leave these untouched (bit-identical path). */
+    static ImGuiID sDragId = 0;
+    static float sDragRaw = 0.0f;
+    static bool sWasFine = false;
 
-    if (enabled && active)
+    if (enabled && coarseStep > 0.0f)
+    {
+        ImGuiIO& io = ImGui::GetIO();
+        const bool fineMod = io.KeyShift || io.KeyCtrl;
+        if (activated)
+        {
+            sDragId = itemId;
+            sDragRaw = v;
+            sWasFine = fineMod;
+        }
+        if (active && sDragId == itemId)
+        {
+            if (fineMod && !sWasFine)
+                sDragRaw = v;
+            sWasFine = fineMod;
+            const float fine = io.KeyCtrl ? 0.1f
+                                          : (io.KeyShift ? 0.25f : 1.0f);
+            const float scale = (max - min) * fine;
+            float dv = -io.MouseDelta.y * scale / 200.0f;
+            dv += io.MouseDelta.x * scale / 600.0f;
+            if (dv != 0.0f)
+            {
+                sDragRaw = clampf(sDragRaw + dv, min, max);
+                const float effStep = fineMod ? step : coarseStep;
+                v = (effStep > 0.0f)
+                    ? (std::round(sDragRaw / effStep) * effStep)
+                    : sDragRaw;
+                v = clampf(v, min, max);
+                if (std::fabs(v) < 1.0e-6f)
+                    v = 0.0f;
+            }
+        }
+        if (deactivated)
+            sDragId = 0;
+    }
+    else if (enabled && active)
     {
         ImGuiIO& io = ImGui::GetIO();
         const float fine = io.KeyCtrl ? 0.1f : (io.KeyShift ? 0.25f : 1.0f);
@@ -442,6 +486,13 @@ bool knob(const char* id, ImVec2 center, float radius, float* value,
     {
         v = def;
         changed = true;
+        if (coarseStep > 0.0f)
+        {
+            /* Reset the accumulator / active key so a double-click reset can
+             * never be pulled back by the still-held mouse button. */
+            sDragId = 0;
+            sWasFine = false;
+        }
     }
     if (v != *value)
         changed = true;

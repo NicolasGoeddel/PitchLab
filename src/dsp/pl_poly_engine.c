@@ -3439,7 +3439,13 @@ static void poly_mix_sample_agc_swell(PL_PolyEngine* eng, int nCh, float* wet,
              * - Freeze in Stille/Pausen (< -50 dBFS), waehrend aktivem
              *   Transienten-Bypass (tbE > 0.05), waehrend perkussiver Bursts
              *   sowie waehrend der ersten 20 ms nach Pausen-Einsatz. */
-            const float dryD = (eng->mix != NULL)
+            /* WP-116 Q1: Bei aktivem Audio-Freeze traegt eng->mix den
+             * Live-Dry-Override, waehrend der Motor den eingefrorenen
+             * rawDry-Puffer verarbeitet (bereits in Zeile ~4121
+             * saeuberlich begrenzt/sanitized). Der AGC-Vergleich muss gegen
+             * das tatsaechliche Freeze-Quellsignal laufen, sonst regelt
+             * Auto AGC bei fallendem Live-Pegel bis zum Minimum herunter. */
+            const float dryD = (!dryOverrideActive && eng->mix != NULL)
                 ? pl_mix_last_dry(eng->mix) : rawDry;
             const float dryRef = bbActive ? (dryD - bbP) : dryD;
             const float drySq = dryRef * dryRef;
@@ -3495,7 +3501,10 @@ static void poly_mix_sample_agc_swell(PL_PolyEngine* eng, int nCh, float* wet,
             eng->tbRmsPrimed = 0;
             tbScale = 1.0f;
         } else if (!bbActive) {
-            const float dryD = (eng->mix != NULL)
+            /* WP-116 Q1: Gleiche Freeze-Quellreferenz wie im AUTO_AGC-Zweig
+             * oben: bei dryOverrideActive traegt eng->mix den Live-Anteil,
+             * der Motor verarbeitet aber rawDry (eingefrorener Loop). */
+            const float dryD = (!dryOverrideActive && eng->mix != NULL)
                 ? pl_mix_last_dry(eng->mix) : rawDry;
             const float drySq = dryD * dryD;
             const float postWetSq = wetSqLocal * norm * norm;

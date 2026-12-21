@@ -11,6 +11,7 @@
  *    Choice-Indizes exakt dieselben Werte liefert wie beide alten Varianten.
  */
 #include "pl_params.h"
+#include "pl_harmony.h"      /* PL_HARMONY_MAX_CUSTOM_SLOTS (WP-116) */
 #include "pl_voice_pool.h"   /* PL_MAX_VOICES */
 #include "pl_formant_weights.h"
 #include "pl_beatbox_weights.h"
@@ -88,7 +89,10 @@ static const char* const kExpectedIds[] = {
     /* WP-114 / WP-114b: Audio Freeze & Voice ADSR, am Ende (gesamt 95). */
     "freezeActive", "freezeMode", "freezePitchFollow", "freezeXfadePct",
     "freezeAutoLevel", "sustainMode", "freezeMidiCc",
-    "envAttackMs", "envDecayMs", "envSustainPct", "envReleaseMs"
+    "envAttackMs", "envDecayMs", "envSustainPct", "envReleaseMs",
+    /* WP-116: Custom-Choir-Slots 9..16, am Ende (gesamt 103). */
+    "harmonySlot9", "harmonySlot10", "harmonySlot11", "harmonySlot12",
+    "harmonySlot13", "harmonySlot14", "harmonySlot15", "harmonySlot16"
 };
 
 static int is_automatable(const char* id)
@@ -151,7 +155,15 @@ static int is_automatable(const char* id)
         || strcmp(id, "envAttackMs") == 0
         || strcmp(id, "envDecayMs") == 0
         || strcmp(id, "envSustainPct") == 0
-        || strcmp(id, "envReleaseMs") == 0;
+        || strcmp(id, "envReleaseMs") == 0
+        || strcmp(id, "harmonySlot9") == 0
+        || strcmp(id, "harmonySlot10") == 0
+        || strcmp(id, "harmonySlot11") == 0
+        || strcmp(id, "harmonySlot12") == 0
+        || strcmp(id, "harmonySlot13") == 0
+        || strcmp(id, "harmonySlot14") == 0
+        || strcmp(id, "harmonySlot15") == 0
+        || strcmp(id, "harmonySlot16") == 0;
 }
 
 static int strings_equal(const char* const* a, int na,
@@ -195,8 +207,8 @@ int main(void)
     printf("params_descriptor: Start\n");
 
     /* --- Anzahl und Reihenfolge --------------------------------------- */
-    CHECK(expectedCount == 95);   /* WP-81a..WP-114 */
-    CHECK(pl_params_count() == 95);
+    CHECK(expectedCount == 103);   /* WP-81a..WP-116 */
+    CHECK(pl_params_count() == 103);
     CHECK(pl_params_count() == expectedCount);
 
     /* WP-98/WP-99c: Metadaten des Formant-Spread-Parameters (0..50 %). */
@@ -387,7 +399,7 @@ int main(void)
     }
 
     /* --- WP-20 Teil B: Enum-IDs und primaere Zielmodule --------------- */
-    CHECK((int)PL_PARAM_COUNT == 95);
+    CHECK((int)PL_PARAM_COUNT == 103);
     CHECK(pl_params_id_at(-1) == PL_PARAM_COUNT);
     CHECK(pl_params_id_at(pl_params_count()) == PL_PARAM_COUNT);
     for (i = 0; i < pl_params_count(); ++i) {
@@ -684,14 +696,19 @@ int main(void)
         CHECK(pl_params_target(PL_PARAM_HARMONY_MOTION) == PL_TARGET_POLY_ENGINE);
 
         {
-            static const char* const slotIds[8] = {
+            static const char* const slotIds[PL_HARMONY_MAX_CUSTOM_SLOTS] = {
                 "harmonySlot1", "harmonySlot2", "harmonySlot3", "harmonySlot4",
-                "harmonySlot5", "harmonySlot6", "harmonySlot7", "harmonySlot8"
+                "harmonySlot5", "harmonySlot6", "harmonySlot7", "harmonySlot8",
+                "harmonySlot9", "harmonySlot10", "harmonySlot11",
+                "harmonySlot12", "harmonySlot13", "harmonySlot14",
+                "harmonySlot15", "harmonySlot16"
             };
-            static const double slotDefs[8] = { 1.0, 3.0, 4.0, 5.0,
-                                                0.0, 0.0, 0.0, 0.0 };
+            static const double slotDefs[PL_HARMONY_MAX_CUSTOM_SLOTS] = {
+                1.0, 3.0, 4.0, 5.0, 0.0, 0.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+            };
             int k;
-            for (k = 0; k < 8; ++k) {
+            for (k = 0; k < PL_HARMONY_MAX_CUSTOM_SLOTS; ++k) {
                 d = pl_params_find(slotIds[k]);
                 CHECK(d && d->type == PL_PARAM_CHOICE);
                 CHECK(d && d->nChoices == 9 && d->def == slotDefs[k]);
@@ -700,7 +717,7 @@ int main(void)
                 CHECK(d && strcmp(d->choices[1], "Bass") == 0);
                 CHECK(d && strcmp(d->choices[8], "Follow +5th") == 0);
                 CHECK(pl_params_index_of(slotIds[k])
-                      == PL_PARAM_HARMONY_SLOT_1 + k);
+                      == (int)pl_params_harmony_slot_id(k));
             }
         }
     }

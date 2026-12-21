@@ -1832,7 +1832,7 @@ static void test_f14_chord_legato_retrigger(void)
     b.value[PL_PARAM_FREEZE_ACTIVE] = 0.0f;
     b.value[PL_PARAM_HARMONY_VOICING] = (float)PL_HVOICE_CUSTOM_CHOIR;
     for (k = 0; k < PL_HARMONY_MAX_CUSTOM_SLOTS; ++k)
-        b.value[PL_PARAM_HARMONY_SLOT_1 + k] = (float)PL_HSLOT_OFF;
+        b.value[pl_params_harmony_slot_id(k)] = (float)PL_HSLOT_OFF;
 
     onC[0] = mk_midi(PL_MIDIIN_NOTE_ON, 48, 100, 0);  /* C3 */
     onC[1] = mk_midi(PL_MIDIIN_NOTE_ON, 52, 100, 0);  /* E3 */
@@ -2205,6 +2205,233 @@ static void test_f15_live_note_retrigger(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* F16: Audio Freeze + Auto AGC isolation (WP-116 Q1)                  */
+/*      Live-input drop must not pull the frozen Wet level down.       */
+/* ------------------------------------------------------------------ */
+static void test_f16_freeze_auto_agc_isolation(void)
+{
+    PL_ParamBlock b;
+    PL_Instance* s;
+    PL_UiState ui;
+    double phase = 0.0;
+    float inbuf[256], outbuf[256], tmp[256];
+    int ok = 1;
+    int bi, p, i;
+    int finiteOk = 1;
+    int rtViol = 0;
+    uint32_t rng = 0x12345678u;
+    double refSq = 0.0, refN = 0.0, refRms;
+    float refGain = 1.0f;
+    double phaseRms[3] = { 0.0, 0.0, 0.0 };
+    float phaseGainMin[3] = { 9.0f, 9.0f, 9.0f };
+    float phaseGainMax[3] = { 0.0f, 0.0f, 0.0f };
+    double silentRms = 0.0, loudRms = 0.0, dbDelta[3];
+    float silentGain = 1.0f, loudGain = 1.0f;
+
+    block_defaults(&b);
+    b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_HARMONY_SCALE;
+    b.value[PL_PARAM_HARMONY_VOICING] = (float)PL_HVOICE_SATB_CHOIR;
+    b.value[PL_PARAM_MAX_VOICES] = 4.0f;
+    b.value[PL_PARAM_ENGINE_MOTOR] = 3.0f; /* WSOLA */
+    b.value[PL_PARAM_VOICE_MIX] = 2.0f;    /* Auto AGC */
+    b.value[PL_PARAM_DRY_WET] = 100.0f;
+    b.value[PL_PARAM_PITCH_SEMITONES] = 0.0f;
+    b.value[PL_PARAM_FREEZE_MODE] = (float)PL_FREEZE_MODE_SMOOTH_PAD;
+    b.value[PL_PARAM_FREEZE_AUTO_LEVEL] = 1.0f;
+    b.value[PL_PARAM_FREEZE_PITCH_FOLLOW] = 0.0f;
+    b.value[PL_PARAM_FREEZE_ACTIVE] = 0.0f;
+
+    s = pl_instance_create();
+    if (s == NULL || pl_instance_prepare(s, FT_SR, 256, 2, 2, &b) != 0) {
+        if (s != NULL)
+            pl_instance_destroy(&s);
+        check(0, "F16", "instance create failed");
+        return;
+    }
+
+    /* 1. Warmup 0.5 s live vowel, hold Freeze 0.6 s, release -> FROZEN. */
+    pl_instance_freeze_ui_hold(s, 0);
+    for (bi = 0; bi < 94; ++bi) {
+        gen_vowel(inbuf, 256, FT_SR, 220.0, 0.55f, &phase);
+        inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+    }
+    pl_instance_freeze_ui_hold(s, 1);
+    for (bi = 0; bi < 113; ++bi) {
+        gen_vowel(inbuf, 256, FT_SR, 220.0, 0.55f, &phase);
+        inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+    }
+    pl_instance_freeze_ui_hold(s, 0);
+    for (bi = 0; bi < 4; ++bi) {
+        gen_vowel(inbuf, 256, FT_SR, 220.0, 0.55f, &phase);
+        inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+    }
+    get_ui_state(s, &ui);
+    ok = ok && (ui.freezeState == PL_FREEZE_STATE_FROZEN);
+
+    /* 2. Reference: 1.0 s frozen with live vocal; measure 0.5..1.0 s. */
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("freeze F16 ref");
+    for (bi = 0; bi < 188; ++bi) {
+        gen_vowel(inbuf, 256, FT_SR, 220.0, 0.55f, &phase);
+        inst_block(s, &b, inbuf, outbuf, 256, NULL, 0);
+        if (!all_finite(outbuf, 256))
+            finiteOk = 0;
+        for (i = 0; i < 256; ++i) {
+            if (bi * 256 + i >= (int)(0.5 * FT_SR)) {
+                refSq += (double)outbuf[i] * (double)outbuf[i];
+                refN += 1.0;
+            }
+        }
+    }
+    pl_rt_guard_exit();
+    rtViol += (int)pl_rt_guard_violation_count();
+    get_ui_state(s, &ui);
+    refGain = ui.agcGain;
+    refRms = sqrt(refSq / ((refN > 0.0) ? refN : 1.0) + 1.0e-12);
+    ok = ok && (refRms > 1.0e-3);
+    ok = ok && (refGain >= 0.70f && refGain <= 1.65f);
+
+    /* 3. Three 1.5 s live-input disturbance phases while frozen:
+     *    A: -42 dBFS deterministic room noise
+     *    B: -20 dB quiet vocal (amp 0.055)
+     *    C: 0.4 s linear fade to 0 followed by silence */
+    for (p = 0; p < 3; ++p) {
+        const int total = (int)(1.5 * FT_SR);
+        int pos = 0;
+        double sq = 0.0, n = 0.0;
+        float gmin = 9.0f, gmax = 0.0f;
+
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("freeze F16 phase");
+        while (pos < total) {
+            int nblk = total - pos;
+            double tBlock;
+            if (nblk > 256)
+                nblk = 256;
+            tBlock = (double)pos / FT_SR;
+            if (p == 1) {
+                gen_vowel(tmp, nblk, FT_SR, 220.0, 0.055f, &phase);
+            } else if (p == 2) {
+                gen_vowel(tmp, nblk, FT_SR, 220.0, 0.55f, &phase);
+            }
+            for (i = 0; i < nblk; ++i) {
+                const double t = tBlock + (double)i / FT_SR;
+                float v = 0.0f;
+                if (p == 0) {
+                    rng = rng * 1664525u + 1013904223u;
+                    v = ((float)((int32_t)rng) / 2147483648.0f) * 0.0138f;
+                } else if (p == 1) {
+                    v = tmp[i];
+                } else {
+                    if (t < 0.4)
+                        v = tmp[i] * (float)(1.0 - t / 0.4);
+                    else
+                        v = 0.0f;
+                }
+                inbuf[i] = v;
+            }
+            inst_block(s, &b, inbuf, outbuf, nblk, NULL, 0);
+            if (!all_finite(outbuf, nblk))
+                finiteOk = 0;
+            for (i = 0; i < nblk; ++i) {
+                const double t = tBlock + (double)i / FT_SR;
+                if (t >= 0.5) {
+                    sq += (double)outbuf[i] * (double)outbuf[i];
+                    n += 1.0;
+                }
+            }
+            pos += nblk;
+            if (pos >= (int)(0.5 * FT_SR)) {
+                get_ui_state(s, &ui);
+                if (ui.agcGain < gmin)
+                    gmin = ui.agcGain;
+                if (ui.agcGain > gmax)
+                    gmax = ui.agcGain;
+                if (ui.freezeState != PL_FREEZE_STATE_FROZEN)
+                    ok = 0;
+            }
+        }
+        pl_rt_guard_exit();
+        rtViol += (int)pl_rt_guard_violation_count();
+
+        phaseRms[p] = sqrt(sq / ((n > 0.0) ? n : 1.0) + 1.0e-12);
+        phaseGainMin[p] = gmin;
+        phaseGainMax[p] = gmax;
+        dbDelta[p] = 20.0 * log10(phaseRms[p] / refRms);
+        ok = ok && (gmin >= 0.70f && gmax <= 1.65f);
+        ok = ok && (fabs(dbDelta[p]) <= 1.5);
+    }
+
+    /* 4. Dry/Wet = 50 %: Dry tracks live input (silent -> drops), while
+     *    the Wet component stays healthy and does not collapse. */
+    b.value[PL_PARAM_DRY_WET] = 50.0f;
+    {
+        const int total = (int)(1.0 * FT_SR);
+        int pos, phaseIdx;
+        for (phaseIdx = 0; phaseIdx < 2; ++phaseIdx) {
+            double sq = 0.0, n = 0.0, rms;
+            pos = 0;
+            pl_rt_guard_reset();
+            pl_rt_guard_enter("freeze F16 drywet");
+            while (pos < total) {
+                int nblk = total - pos;
+                if (nblk > 256)
+                    nblk = 256;
+                if (phaseIdx == 0)
+                    memset(inbuf, 0, (size_t)nblk * sizeof(float));
+                else
+                    gen_vowel(inbuf, nblk, FT_SR, 220.0, 0.55f, &phase);
+                inst_block(s, &b, inbuf, outbuf, nblk, NULL, 0);
+                if (!all_finite(outbuf, nblk))
+                    finiteOk = 0;
+                for (i = 0; i < nblk; ++i) {
+                    if (pos + i >= (int)(0.5 * FT_SR)) {
+                        sq += (double)outbuf[i] * (double)outbuf[i];
+                        n += 1.0;
+                    }
+                }
+                pos += nblk;
+            }
+            pl_rt_guard_exit();
+            rtViol += (int)pl_rt_guard_violation_count();
+            rms = sqrt(sq / ((n > 0.0) ? n : 1.0) + 1.0e-12);
+            get_ui_state(s, &ui);
+            if (phaseIdx == 0) {
+                silentRms = rms;
+                silentGain = ui.agcGain;
+            } else {
+                loudRms = rms;
+                loudGain = ui.agcGain;
+            }
+            ok = ok && (ui.agcGain >= 0.70f && ui.agcGain <= 1.65f);
+            ok = ok && (ui.freezeState == PL_FREEZE_STATE_FROZEN);
+        }
+        ok = ok && (silentRms > 0.20 * refRms);
+        ok = ok && (loudRms > silentRms * 1.10);
+    }
+
+    ok = ok && finiteOk;
+    ok = ok && (rtViol == 0);
+
+    {
+        char detail[420];
+        snprintf(detail, sizeof(detail),
+                 "ref=%.4f(g=%.2f) A=%.2fdB[%.2f..%.2f] "
+                 "B=%.2fdB[%.2f..%.2f] C=%.2fdB[%.2f..%.2f] "
+                 "dw50 silent=%.4f(g=%.2f) loud=%.4f(g=%.2f) "
+                 "rt=%d finite=%d",
+                 refRms, refGain,
+                 dbDelta[0], phaseGainMin[0], phaseGainMax[0],
+                 dbDelta[1], phaseGainMin[1], phaseGainMax[1],
+                 dbDelta[2], phaseGainMin[2], phaseGainMax[2],
+                 silentRms, silentGain, loudRms, loudGain,
+                 rtViol, finiteOk);
+        check(ok, "F16", detail);
+    }
+    pl_instance_destroy(&s);
+}
+
+/* ------------------------------------------------------------------ */
 int main(void)
 {
     printf("freeze_test: Start (WP-114c)\n");
@@ -2223,6 +2450,7 @@ int main(void)
     test_f13_chord_adsr();
     test_f14_chord_legato_retrigger();
     test_f15_live_note_retrigger();
+    test_f16_freeze_auto_agc_isolation();
 
     if (g_failures == 0) {
         printf("freeze_test: PASS\n");

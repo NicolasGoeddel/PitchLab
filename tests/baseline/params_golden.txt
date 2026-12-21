@@ -96,3 +96,11 @@ envAttackMs	float	0	2000	0	1	1	POLY_ENGINE	-
 envDecayMs	float	0	2000	0	1	1	POLY_ENGINE	-
 envSustainPct	float	0	100	100	1	1	POLY_ENGINE	-
 envReleaseMs	float	20	4000	20	1	1	POLY_ENGINE	-
+harmonySlot9	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
+harmonySlot10	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
+harmonySlot11	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
+harmonySlot12	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
+harmonySlot13	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
+harmonySlot14	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
+harmonySlot15	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th
+harmonySlot16	choice	0	8	0	1	1	POLY_ENGINE	Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th

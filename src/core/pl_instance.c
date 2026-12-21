@@ -965,6 +965,14 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
     case PL_PARAM_HARMONY_SLOT_6:
     case PL_PARAM_HARMONY_SLOT_7:
     case PL_PARAM_HARMONY_SLOT_8:
+    case PL_PARAM_HARMONY_SLOT_9:
+    case PL_PARAM_HARMONY_SLOT_10:
+    case PL_PARAM_HARMONY_SLOT_11:
+    case PL_PARAM_HARMONY_SLOT_12:
+    case PL_PARAM_HARMONY_SLOT_13:
+    case PL_PARAM_HARMONY_SLOT_14:
+    case PL_PARAM_HARMONY_SLOT_15:
+    case PL_PARAM_HARMONY_SLOT_16:
     /* WP-100: Voice Unison wird ebenfalls blocklokal aus dem Snapshot
      * gelesen (kein Modulzustand, kein Reconfigure). */
     case PL_PARAM_VOICE_UNISON:
@@ -3350,7 +3358,7 @@ static int instance_process_chunk(PL_Instance* s,
 
         for (k = 0; k < PL_HARMONY_MAX_CUSTOM_SLOTS; ++k) {
             slots[k] = (uint8_t)pl_clamp(
-                (int)(bget(s, (PL_ParamId)(PL_PARAM_HARMONY_SLOT_1 + k))
+                (int)(bget(s, pl_params_harmony_slot_id(k))
                       + 0.5f), 0, PL_HSLOT_COUNT - 1);
         }
 
@@ -3572,7 +3580,7 @@ static int instance_process_chunk(PL_Instance* s,
 
         for (k = 0; k < PL_HARMONY_MAX_CUSTOM_SLOTS; ++k) {
             slots[k] = (uint8_t)pl_clamp(
-                (int)(bget(s, (PL_ParamId)(PL_PARAM_HARMONY_SLOT_1 + k))
+                (int)(bget(s, pl_params_harmony_slot_id(k))
                       + 0.5f), 0, PL_HSLOT_COUNT - 1);
         }
 

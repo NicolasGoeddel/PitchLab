@@ -343,6 +343,30 @@ static void resolve_cfg(PL_HarmonyState* st, float midi, uint16_t mask,
     pl_harmony_resolve_ex(st, midi, &cfg, dtMs, 1, out);
 }
 
+/* WP-116: wie resolve_cfg, aber mit freiem Max-Voices-Budget. */
+static void resolve_cfg_voices(PL_HarmonyState* st, float midi, uint16_t mask,
+                               int rootPc, int bassPc, PL_HarmonyVoicing v,
+                               int chordGrid, float snap, float pull,
+                               int avoid, const uint8_t* slots,
+                               int maxVoices, float dtMs,
+                               PL_HarmonyResult* out)
+{
+    PL_HarmonyConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.gridMask = mask;
+    cfg.rootPc = rootPc;
+    cfg.bassPc = bassPc;
+    cfg.isChordGrid = chordGrid;
+    cfg.voicing = v;
+    cfg.snapPct = snap;
+    cfg.pullSec = pull;
+    cfg.avoidLead = avoid;
+    cfg.maxVoices = maxVoices;
+    if (slots != NULL)
+        memcpy(cfg.customSlots, slots, PL_HARMONY_MAX_CUSTOM_SLOTS);
+    pl_harmony_resolve_ex(st, midi, &cfg, dtMs, 1, out);
+}
+
 static int find_role(const PL_HarmonyResult* r, uint8_t role, int* note)
 {
     int v;
@@ -455,6 +479,8 @@ static void test_h12_custom_choir(void)
     const uint16_t cTriad = (uint16_t)((1u << 0) | (1u << 4) | (1u << 7));
     const uint8_t slots[PL_HARMONY_MAX_CUSTOM_SLOTS] = {
         PL_HSLOT_BASS, PL_HSLOT_TENOR, PL_HSLOT_TENOR, PL_HSLOT_OFF,
+        PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+        PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
         PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF
     };
     PL_HarmonyState st;
@@ -555,7 +581,9 @@ static void test_h14_big_choir_pan(void)
     const uint16_t cMajor = mask_bits(0, 2, 4, 5, 7, 9, 11);
     const uint8_t slots[PL_HARMONY_MAX_CUSTOM_SLOTS] = {
         PL_HSLOT_BASS, PL_HSLOT_TENOR, PL_HSLOT_ALTO, PL_HSLOT_SOPRANO,
-        PL_HSLOT_BASS, PL_HSLOT_TENOR, PL_HSLOT_OFF, PL_HSLOT_OFF
+        PL_HSLOT_BASS, PL_HSLOT_TENOR, PL_HSLOT_OFF, PL_HSLOT_OFF,
+        PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+        PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF
     };
     PL_HarmonyState st;
     PL_HarmonyResult r;
@@ -733,6 +761,8 @@ static void test_h17_octave_range(void)
     const uint16_t cMajor = mask_bits(0, 2, 4, 5, 7, 9, 11);
     const uint8_t sopOnly[PL_HARMONY_MAX_CUSTOM_SLOTS] = {
         PL_HSLOT_SOPRANO, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+        PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+        PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
         PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF
     };
     PL_HarmonyState st;
@@ -2142,6 +2172,147 @@ static void test_h28_chord_hold_off_reentry(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* H29 - WP-116: 16-Stimmen Custom Choir, Rollen-Panning & Budget      */
+/* ------------------------------------------------------------------ */
+
+static void test_h29_custom_choir_16(void)
+{
+    const uint16_t cMajor = mask_bits(0, 2, 4, 5, 7, 9, 11);
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    int v;
+
+    printf("H29 - WP-116: 16-Stimmen Custom Choir, Rollen-Panning & Budget\n");
+
+    /* 1) 5 Tenors + 1 Bass (maxVoices = 6). */
+    {
+        const uint8_t slots[PL_HARMONY_MAX_CUSTOM_SLOTS] = {
+            PL_HSLOT_BASS, PL_HSLOT_TENOR, PL_HSLOT_TENOR, PL_HSLOT_TENOR,
+            PL_HSLOT_TENOR, PL_HSLOT_TENOR, PL_HSLOT_OFF, PL_HSLOT_OFF,
+            PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+            PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF
+        };
+        int nBass = 0, nTenor = 0, nCenter = 0, n055 = 0, n100 = 0;
+        float sum = 0.0f;
+
+        pl_harmony_init(&st);
+        resolve_cfg_voices(&st, 60.0f, cMajor, 0, -1,
+                           PL_HVOICE_CUSTOM_CHOIR, 0, 100.0f, 0.0f, 0,
+                           slots, 6, 100.0f, &r);
+        CHECK(r.nVoices == 6);
+        for (v = 0; v < r.nVoices; ++v) {
+            sum += r.pan[v];
+            if (r.role[v] == PL_HROLE_BASS) {
+                ++nBass;
+                CHECK(fabsf(r.pan[v]) < 1e-6f);
+            } else if (r.role[v] == PL_HROLE_TENOR) {
+                const float ap = fabsf(r.pan[v]);
+                ++nTenor;
+                if (ap < 1e-4f)
+                    ++nCenter;
+                else if (close_enough((double)ap, 0.55, 1e-4))
+                    ++n055;
+                else if (close_enough((double)ap, 1.0, 1e-4))
+                    ++n100;
+                else
+                    CHECK(0);
+            } else {
+                CHECK(0);
+            }
+        }
+        CHECK(nBass == 1);
+        CHECK(nTenor == 5);
+        CHECK(nCenter == 1);
+        CHECK(n055 == 2);
+        CHECK(n100 == 2);
+        CHECK(fabs((double)sum) < 1e-4);
+    }
+
+    /* 2) 3x Follow +5th (maxVoices = 8): -0.90, +0.90, 0.0. */
+    {
+        const uint8_t slots[PL_HARMONY_MAX_CUSTOM_SLOTS] = {
+            PL_HSLOT_FOLLOW_HIGH_5TH, PL_HSLOT_FOLLOW_HIGH_5TH,
+            PL_HSLOT_FOLLOW_HIGH_5TH, PL_HSLOT_OFF, PL_HSLOT_OFF,
+            PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+            PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF,
+            PL_HSLOT_OFF, PL_HSLOT_OFF, PL_HSLOT_OFF
+        };
+        float sum = 0.0f;
+
+        pl_harmony_init(&st);
+        resolve_cfg_voices(&st, 60.0f, cMajor, 0, -1,
+                           PL_HVOICE_CUSTOM_CHOIR, 0, 100.0f, 0.0f, 0,
+                           slots, 8, 100.0f, &r);
+        CHECK(r.nVoices == 3);
+        for (v = 0; v < r.nVoices; ++v) {
+            CHECK(r.role[v] == PL_HROLE_HIGH_5TH);
+            sum += r.pan[v];
+        }
+        CHECK(close_enough((double)r.pan[0], -0.90, 1e-4));
+        CHECK(close_enough((double)r.pan[1],  0.90, 1e-4));
+        CHECK(fabs((double)r.pan[2]) < 1e-6);
+        CHECK(fabs((double)sum) < 1e-4);
+    }
+
+    /* 3) Full 16-voice Custom Choir and budget reduction/recovery. */
+    {
+        const uint8_t slots[PL_HARMONY_MAX_CUSTOM_SLOTS] = {
+            PL_HSLOT_BASS, PL_HSLOT_BASS,
+            PL_HSLOT_BARITONE, PL_HSLOT_BARITONE,
+            PL_HSLOT_TENOR, PL_HSLOT_TENOR, PL_HSLOT_TENOR,
+            PL_HSLOT_ALTO, PL_HSLOT_ALTO, PL_HSLOT_ALTO,
+            PL_HSLOT_SOPRANO, PL_HSLOT_SOPRANO, PL_HSLOT_SOPRANO,
+            PL_HSLOT_FOLLOW_LOW_3RD, PL_HSLOT_FOLLOW_HIGH_3RD,
+            PL_HSLOT_FOLLOW_HIGH_5TH
+        };
+        int noteOk = 1, finiteOk = 1;
+        float sum = 0.0f, bassMax = 0.0f;
+
+        pl_harmony_init(&st);
+        resolve_cfg_voices(&st, 60.0f, cMajor, 0, -1,
+                           PL_HVOICE_CUSTOM_CHOIR, 0, 100.0f, 0.0f, 0,
+                           slots, 16, 100.0f, &r);
+        CHECK(r.nVoices == 16);
+        for (v = 0; v < r.nVoices; ++v) {
+            sum += r.pan[v];
+            if (r.targetMidi[v] < 12 || r.targetMidi[v] > 108)
+                noteOk = 0;
+            if (!isfinite(r.factor[v]))
+                finiteOk = 0;
+            if (r.role[v] == PL_HROLE_BASS
+                && fabsf(r.pan[v]) > bassMax)
+                bassMax = fabsf(r.pan[v]);
+        }
+        CHECK(noteOk);
+        CHECK(finiteOk);
+        CHECK(fabs((double)sum) < 1e-4);
+        CHECK(bassMax <= 0.16f);
+
+        /* Budget reduction to 6 voices: clean truncation, pan sum stays 0. */
+        pl_harmony_init(&st);
+        resolve_cfg_voices(&st, 60.0f, cMajor, 0, -1,
+                           PL_HVOICE_CUSTOM_CHOIR, 0, 100.0f, 0.0f, 0,
+                           slots, 6, 100.0f, &r);
+        CHECK(r.nVoices == 6);
+        sum = 0.0f;
+        for (v = 0; v < r.nVoices; ++v)
+            sum += r.pan[v];
+        CHECK(fabs((double)sum) < 1e-4);
+
+        /* Raising Max Voices back to 16 restores all 16 voices. */
+        pl_harmony_init(&st);
+        resolve_cfg_voices(&st, 60.0f, cMajor, 0, -1,
+                           PL_HVOICE_CUSTOM_CHOIR, 0, 100.0f, 0.0f, 0,
+                           slots, 16, 100.0f, &r);
+        CHECK(r.nVoices == 16);
+        sum = 0.0f;
+        for (v = 0; v < r.nVoices; ++v)
+            sum += r.pan[v];
+        CHECK(fabs((double)sum) < 1e-4);
+    }
+}
+
 int main(void)
 {
     printf("harmony_test: Start\n");
@@ -2173,6 +2344,7 @@ int main(void)
     test_h26_dual_bass_spacing();
     test_h27_rt_guard();
     test_h28_chord_hold_off_reentry();
+    test_h29_custom_choir_16();
 
     if (g_failures == 0) {
         printf("harmony_test: PASS\n");

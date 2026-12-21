@@ -820,7 +820,7 @@ void PitchLabDpfUI::drawQuickBar(ImVec2 pos, ImVec2 size)
         bool began = false, ended = false;
         const bool kc = knob("qbPitch", ImVec2(x + r + 2.0f, cy), r, &v,
                              -24.0f, 24.0f, 0.01f, 0.0f, true, t.cyan,
-                             nullptr, nullptr, true, &began, &ended);
+                             nullptr, nullptr, true, &began, &ended, 1.0f);
         text(dl, ImVec2(x + 2.0f * r + 8.0f, cy - 7.0f), t.text, val, 10.5f,
              monoFont());
         if (began)

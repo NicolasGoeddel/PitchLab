@@ -84,12 +84,15 @@ bool segmented(const char* id, ImVec2 pos, ImVec2 size,
 
 /* Rotary arc knob. Value is clamped to [min,max] and quantised to step.
  * bipolar draws the fill from the 12 o'clock centre. Returns true on change.
- * Ctrl held = fine adjustment, double click = reset to `def`. */
+ * Ctrl held = fine adjustment, double click = reset to `def`.
+ * WP-116: optional coarseStep (> 0) snaps to coarse steps by default and
+ * switches smoothly to `step` while Shift or Ctrl is held (mid-drag re-anchor
+ * prevents jumps). Default 0 keeps every other knob 100 % identical. */
 bool knob(const char* id, ImVec2 center, float radius, float* value,
           float min, float max, float step, float def, bool bipolar,
           ImU32 color, const char* label, const char* valueText,
           bool enabled = true, bool* beganGesture = nullptr,
-          bool* endedGesture = nullptr);
+          bool* endedGesture = nullptr, float coarseStep = 0.0f);
 
 /* Small round '?' tooltip button. Returns true if hovered. */
 bool helpDot(const char* id, ImVec2 pos, const char* tooltip);

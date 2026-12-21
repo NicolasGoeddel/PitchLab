@@ -901,6 +901,57 @@ static const PL_ParamDesc kParams[] = {
       "ms", "Per-voice ADSR release time (20..4000 ms). Default 20 ms "
             "matches the legacy anti-click release.", "Freeze",
       PL_PARAM_STRUCTURAL_NO
+    },
+    /* WP-116: acht weitere Custom-Choir-Slots (gesamt 16, 103 Parameter).
+     * Ausschliesslich am Ende angehaengt; Default Off haelt alle Referenzen
+     * und Presets bit-identisch. */
+    [PL_PARAM_HARMONY_SLOT_9] =
+    { "harmonySlot9", "Voice 9", PL_PARAM_CHOICE,
+      0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
+      "", "Voice slot 9 of Custom Choir (default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
+    [PL_PARAM_HARMONY_SLOT_10] =
+    { "harmonySlot10", "Voice 10", PL_PARAM_CHOICE,
+      0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
+      "", "Voice slot 10 of Custom Choir (default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
+    [PL_PARAM_HARMONY_SLOT_11] =
+    { "harmonySlot11", "Voice 11", PL_PARAM_CHOICE,
+      0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
+      "", "Voice slot 11 of Custom Choir (default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
+    [PL_PARAM_HARMONY_SLOT_12] =
+    { "harmonySlot12", "Voice 12", PL_PARAM_CHOICE,
+      0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
+      "", "Voice slot 12 of Custom Choir (default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
+    [PL_PARAM_HARMONY_SLOT_13] =
+    { "harmonySlot13", "Voice 13", PL_PARAM_CHOICE,
+      0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
+      "", "Voice slot 13 of Custom Choir (default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
+    [PL_PARAM_HARMONY_SLOT_14] =
+    { "harmonySlot14", "Voice 14", PL_PARAM_CHOICE,
+      0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
+      "", "Voice slot 14 of Custom Choir (default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
+    [PL_PARAM_HARMONY_SLOT_15] =
+    { "harmonySlot15", "Voice 15", PL_PARAM_CHOICE,
+      0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
+      "", "Voice slot 15 of Custom Choir (default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
+    [PL_PARAM_HARMONY_SLOT_16] =
+    { "harmonySlot16", "Voice 16", PL_PARAM_CHOICE,
+      0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
+      "", "Voice slot 16 of Custom Choir (default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
     }
 };
 
@@ -1005,7 +1056,15 @@ static const PL_ParamTarget kTargets[PL_PARAM_COUNT] = {
     [PL_PARAM_ENV_ATTACK_MS]        = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_ENV_DECAY_MS]         = PL_TARGET_POLY_ENGINE,
     [PL_PARAM_ENV_SUSTAIN_PCT]      = PL_TARGET_POLY_ENGINE,
-    [PL_PARAM_ENV_RELEASE_MS]       = PL_TARGET_POLY_ENGINE
+    [PL_PARAM_ENV_RELEASE_MS]       = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SLOT_9]       = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SLOT_10]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SLOT_11]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SLOT_12]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SLOT_13]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SLOT_14]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SLOT_15]      = PL_TARGET_POLY_ENGINE,
+    [PL_PARAM_HARMONY_SLOT_16]      = PL_TARGET_POLY_ENGINE
 };
 
 int pl_params_count(void)

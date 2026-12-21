@@ -6,7 +6,7 @@
  *   S1  JSON-v2-Roundtrip verhaltensgleich: Instanz A konfigurieren, save,
  *       frische Instanz B load -> dieselbe deterministische Szene ergibt
  *       bit-identischen Hash; Ausgabe beginnt mit {"schemaVersion":2,...
- *   S2  Parameter wiederhergestellt: alle 95 Werte inkl. Choice-Indizes und
+ *   S2  Parameter wiederhergestellt: alle 103 Werte inkl. Choice-Indizes und
  *       pitchSource nach load identisch zu A (state_get); Fixed Stack (6).
  *   S3  Version: schemaVersion 0 / 99 -> PL_STATE_ERR_VERSION, B unveraendert.
  *   S4  Truncation/Corrupt: abgeschnittene JSON-Puffer -> TRUNCATED,
@@ -15,9 +15,9 @@
  *       Parameter-Schluessel werden uebersprungen; Teil-JSON fuellt fehlende
  *       Parameter mit Defaults; schemaVersion 1 migriert portamentoMode
  *       0/1/2 -> -1/150/501.
- *   S6  Legacy-Binary PLST v1: exakt 95, kuerzer (20, Rest Default), laenger
- *       (110, Extra sicher uebersprungen) laden OK; NaN, falsche Laenge und
- *       falsche Version scheitern sauber.
+ *   S6  Legacy-Binary PLST v1: exakt 103, kuerzer (20, Rest Default), laenger
+ *       (110, Extra sicher uebersprungen), Legacy-95 (harmonySlot9..16 = Off)
+ *       laden OK; NaN, falsche Laenge und falsche Version scheitern sauber.
  *   S7  Magic: fremder Puffer -> PL_STATE_ERR_MAGIC.
  *   S8  Determinismus: save zweimal byte-identisch; gleiche Werte in
  *       verschiedenen Instanzen => gleiche Bytes; zu kleiner Puffer -> 0.
@@ -38,7 +38,7 @@
 #define PL_RBLOCK    ( 128 )
 #define PL_SEED      ( 0x1BADB002u )
 #define PL_PI        ( 3.14159265358979323846 )
-/* JSON v2 mit 95 Parametern ist ca. 2.4 KB gross. */
+/* JSON v2 mit 103 Parametern ist ca. 2.6 KB gross. */
 #define PL_BUF       ( 8192 )
 
 static int g_fail = 0;
@@ -274,7 +274,7 @@ int main(void)
         snapshot_params(a, pa);
         snapshot_params(b, pb);
         report("S2b", params_equal(pa, pb),
-               "alle 95 Parameter bit-identisch");
+               "alle 103 Parameter bit-identisch");
 
         memset(&sa, 0, sizeof(sa));
         memset(&sb, 0, sizeof(sb));
@@ -512,16 +512,40 @@ int main(void)
         inst = pl_instance_create();
         pl_instance_prepare(inst, PL_SR, PL_MAXBLOCK, 1, 1, &def);
 
-        /* (a) exakt 95 Parameter */
+        /* (a) exakt PL_PARAM_COUNT (103) Parameter */
         sz = build_plst(bin, sizeof(bin), (unsigned)PL_PARAM_COUNT,
                         defaults95);
         report("S6a",
                sz > 0u && pl_instance_state_load(inst, bin, sz) == PL_STATE_OK,
-               "PLST v1 mit exakt 95 Parametern -> OK");
+               "PLST v1 mit exakt 103 Parametern -> OK");
         snapshot_params(inst, pb);
         report("S6b",
                params_equal(pb, defaults95),
-               "PLST v1 exakt: alle 95 Werte wiederhergestellt");
+               "PLST v1 exakt: alle 103 Werte wiederhergestellt");
+
+        /* (a2) Legacy 95-Parameter-Blob (vor WP-116): die acht neuen
+         * harmonySlot9..16 muessen auf 0.0 (Off) defaulten. */
+        {
+            float vals95[95];
+            int legacyOk = 1;
+            for (i = 0; i < 95; ++i)
+                vals95[i] = def.value[i];
+            vals95[PL_PARAM_PITCH_SEMITONES] = 2.0f;
+            sz = build_plst(bin, sizeof(bin), 95u, vals95);
+            report("S6k",
+                   sz > 0u
+                   && pl_instance_state_load(inst, bin, sz) == PL_STATE_OK,
+                   "PLST v1 Legacy 95 Parameter -> OK");
+            snapshot_params(inst, pb);
+            if (fabsf(pb[PL_PARAM_PITCH_SEMITONES] - 2.0f) > 1e-6f)
+                legacyOk = 0;
+            for (i = (int)PL_PARAM_HARMONY_SLOT_9;
+                 i <= (int)PL_PARAM_HARMONY_SLOT_16; ++i)
+                if (pb[i] != 0.0f)
+                    legacyOk = 0;
+            report("S6l", legacyOk,
+                   "PLST v1 95 Parameter: harmonySlot9..16 = 0.0 (Off)");
+        }
 
         /* (b) kuerzer: nur 20 Parameter, Rest Default-Fill */
         {

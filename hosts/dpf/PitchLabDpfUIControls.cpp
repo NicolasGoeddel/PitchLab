@@ -504,6 +504,66 @@ void PitchLabDpfUI::drawLabeledSlider(const char* label, int index, ImU32 color,
             }
             v = values[index];
         }
+        else if (index == PL_PARAM_PITCH_SEMITONES)
+        {
+            /* WP-116: ganze Halbtoene per Drag; Shift/Ctrl schaltet
+             * stufenlos auf Cent-Feintuning (1 ct/px mit Ctrl, 5 ct/px mit
+             * Shift). Textfeld, Pfeiltasten und Doppelklick-Reset bleiben
+             * unveraendert erhalten. */
+            const float minV = static_cast<float>(d->min);
+            const float maxV = static_cast<float>(d->max);
+            float vEdit = values[index];
+            const bool sliderChanged = ImGui::SliderFloat(
+                "##v", &vEdit, minV, maxV, "", ImGuiSliderFlags_NoInput);
+            const ImGuiIO& io = ImGui::GetIO();
+            const bool fineMod = io.KeyShift || io.KeyCtrl;
+            if (ImGui::IsItemActivated())
+            {
+                pitchSliderDragRaw_ = values[index];
+                pitchSliderWasFine_ = fineMod;
+            }
+            if (ImGui::IsItemActive() && !sliderSuppressed)
+            {
+                if (fineMod)
+                {
+                    if (!pitchSliderWasFine_)
+                    {
+                        pitchSliderDragRaw_ = values[index];
+                        pitchSliderWasFine_ = true;
+                    }
+                    const float sens = io.KeyCtrl ? 0.01f : 0.05f;
+                    if (io.MouseDelta.x != 0.0f)
+                    {
+                        pitchSliderDragRaw_ = clampf(
+                            pitchSliderDragRaw_ + io.MouseDelta.x * sens,
+                            minV, maxV);
+                        float nv = clampf(
+                            std::round(pitchSliderDragRaw_ * 100.0f) * 0.01f,
+                            minV, maxV);
+                        if (std::fabs(nv) < 1.0e-6f)
+                            nv = 0.0f;
+                        if (nv != values[index])
+                        {
+                            setParamValue(index, nv);
+                            ImGui::MarkItemEdited(ImGui::GetItemID());
+                        }
+                    }
+                }
+                else
+                {
+                    pitchSliderWasFine_ = false;
+                    if (sliderChanged)
+                    {
+                        float nv = clampf(std::round(vEdit), minV, maxV);
+                        if (std::fabs(nv) < 1.0e-6f)
+                            nv = 0.0f;
+                        if (nv != values[index])
+                            setParamValue(index, nv);
+                    }
+                }
+            }
+            v = values[index];
+        }
         else if (ImGui::SliderFloat("##v", &v, static_cast<float>(d->min),
                                     static_cast<float>(d->max), "",
                                     ImGuiSliderFlags_NoInput)

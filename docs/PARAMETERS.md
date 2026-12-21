@@ -935,6 +935,14 @@ automatisch ergänzt und ist kein Parameter aus `createParameterLayout()`.
 | `envDecayMs` | float | 0.0 … 2000.0 | 1.0 | 0.0 | ja | - | POLY_ENGINE |
 | `envSustainPct` | float | 0.0 … 100.0 | 1.0 | 100.0 | ja | - | POLY_ENGINE |
 | `envReleaseMs` | float | 20.0 … 4000.0 | 1.0 | 20.0 | ja | - | POLY_ENGINE |
+| `harmonySlot9` | choice | - | - | Off | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
+| `harmonySlot10` | choice | - | - | Off | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
+| `harmonySlot11` | choice | - | - | Off | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
+| `harmonySlot12` | choice | - | - | Off | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
+| `harmonySlot13` | choice | - | - | Off | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
+| `harmonySlot14` | choice | - | - | Off | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
+| `harmonySlot15` | choice | - | - | Off | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
+| `harmonySlot16` | choice | - | - | Off | ja | Off, Bass, Baritone, Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th | POLY_ENGINE |
 <!-- END GENERATED -->
 
 `voiceCharacter` lebt im **Humanize**-Deck (Karte `VOCAL CHARACTER`) und ist an

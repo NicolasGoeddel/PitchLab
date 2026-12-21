@@ -82,7 +82,9 @@ RichHelpText paramHelpText(int index)
         return { "Shifts the whole voice by a fixed number of semitones.",
                  "Turn it up to transpose higher or down to transpose lower in "
                  "musical half-steps. Twelve semitones are one octave; small "
-                 "values create tight harmonies or deliberate detune." };
+                 "values create tight harmonies or deliberate detune. Drags "
+                 "snap to whole semitones; hold Shift or Ctrl for fine cent "
+                 "tuning, and type or use the arrow keys for exact values." };
     case PL_PARAM_FFT_SIZE:
         return { "Sets how much detail the Phase Vocoder analyses at once.",
                  "A larger FFT resolves low notes and dense chords better but "
@@ -302,11 +304,19 @@ RichHelpText paramHelpText(int index)
     case PL_PARAM_HARMONY_SLOT_6:
     case PL_PARAM_HARMONY_SLOT_7:
     case PL_PARAM_HARMONY_SLOT_8:
+    case PL_PARAM_HARMONY_SLOT_9:
+    case PL_PARAM_HARMONY_SLOT_10:
+    case PL_PARAM_HARMONY_SLOT_11:
+    case PL_PARAM_HARMONY_SLOT_12:
+    case PL_PARAM_HARMONY_SLOT_13:
+    case PL_PARAM_HARMONY_SLOT_14:
+    case PL_PARAM_HARMONY_SLOT_15:
+    case PL_PARAM_HARMONY_SLOT_16:
         return { "Assigns a vocal register to this Custom Choir slot.",
                  "Bass G1-D3, Baritone E2-A3, Tenor A2-F4, Alto F3-D5 and "
                  "Soprano C4-F6 stay in their fixed ranges. Follow slots move "
                  "a third or fifth around the melody. Off leaves the slot "
-                 "silent." };
+                 "silent. Custom Choir supports up to 16 slots." };
     case PL_PARAM_HUMANIZE_AMOUNT:
         return { "Sets how strongly the voices are humanized.",
                  "0 % is a bit-identical bypass with zero extra main latency. "
@@ -661,7 +671,11 @@ void PitchLabDpfUI::drawHelpModal()
             PL_PARAM_HARMONY_SLOT_2, PL_PARAM_HARMONY_SLOT_3,
             PL_PARAM_HARMONY_SLOT_4, PL_PARAM_HARMONY_SLOT_5,
             PL_PARAM_HARMONY_SLOT_6, PL_PARAM_HARMONY_SLOT_7,
-            PL_PARAM_HARMONY_SLOT_8
+            PL_PARAM_HARMONY_SLOT_8,
+            PL_PARAM_HARMONY_SLOT_9, PL_PARAM_HARMONY_SLOT_10,
+            PL_PARAM_HARMONY_SLOT_11, PL_PARAM_HARMONY_SLOT_12,
+            PL_PARAM_HARMONY_SLOT_13, PL_PARAM_HARMONY_SLOT_14,
+            PL_PARAM_HARMONY_SLOT_15, PL_PARAM_HARMONY_SLOT_16
         };
         static const int kHumanizeIds[] = {
             PL_PARAM_HUMANIZE_AMOUNT, PL_PARAM_HUMANIZE_TIMING_MS,
