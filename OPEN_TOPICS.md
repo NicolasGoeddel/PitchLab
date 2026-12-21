@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-21 · **Branch:** `main` (reines DPF + C11, `make test` 116/116 grün, `make test-dpf` 3/3 grün, `./scripts/ci.sh` inkl. ASan + TSan mit `NN=1` & DPF komplett grün) · **Version:** `0.12.0`
+**Stand:** 2026-12-21 · **Branch:** `main` (reines DPF + C11, `make test` 106/106 grün, `make test-dpf` 3/3 grün, `./scripts/ci.sh` inkl. ASan + TSan mit `NN=1` & DPF komplett grün, `0` Warnungen, **Pre-1.0-Audit A–E abgeschlossen**) · **Version:** `0.12.0`
 
 Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und Merge eines Features nach `main` fliegt Erledigtes hier raus — die vollständige Historie steht in [`docs/STATUS.md`](docs/STATUS.md) und [`ROADMAP.md`](ROADMAP.md).
 
@@ -34,6 +34,8 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
    - Gebündeltes Aufräumpaket vor Version `1.0.0`: `WP-80` (Namenskonventionen/`SAF_`-Reste/Include-Bereinigung), optionale Code-Lesbarkeit aus `WP-105` (`pl_lpc_synthesize`, `pl_instance_process`), `README.md`-Aktualisierung, Cross-Platform-Portierung (DPF-OpenGL ohne Linux-`<GL/gl.h>`, Windows/macOS-Builds, GitHub-Actions-Release-Pipeline) und Härtung der Formant-Test-Metrik (`P2 −12 HT`, siehe `ROADMAP.md` § 6).
 9. **Phase-Vocoder Shared-STFT-Analyse (optional nach v1.0, `⬜`, Aufwand L):**
    - In Audit Paket D (`P2.2`) bewusst zugunsten der risikoarmen 16-Slot-Bit-Reverse-Tabelle ausgeklammert: gemeinsame Vorwärts-STFT-/Formant-Analyse für alle 16 Vocoder-Stimmen (analog zu `PL_LpcShared`; hohes Eingriffsrisiko wegen Hop-Staggering, Phase-Lock und Transienten-Bypass).
+10. **Parameter- & Kern-Entflechtung (`AUDIT.md` P1.1, optional nach v1.0, `⬜`, Aufwand L):**
+    - Bewusst aus Audit Paket E ausgeklammert (die Thread- und Absturz-Ursachen wurden bereits in Paket B behoben): Zusammenführung der 4-Schichten-Parameter-Spiegelung (`pl_instance` → `pl_poly_swap` → `pl_poly_engine` → `pl_voice_pool`) auf einen einzigen, flachen Block-Snapshot (`PL_EngineParams`) sowie Zerlegung der großen Verarbeitungsfunktionen (`pl_instance_process`, `harmonyScaleMode`/`harmonyChordMode`).
 
 ---
 
@@ -68,9 +70,5 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 - **`README.md` stellenweise veraltet:** Nennt teilweise noch einen älteren Stand (z. B. Detektion bis `1200 Hz`, P0–P8) und sollte bei Gelegenheit aktualisiert werden.
 - **Optionaler Dataset-Extraktor (`-DPL_BUILD_DATASET_GEN=ON`):** `dataset_gen_extract` schlägt gegen die alte `tests/baseline/dataset_golden.csv` an (`k1 = 0,848215` vs. `0,83979`, vorbestehend vor WP-104; bei künftigem NN-Neutraining mitaktualisieren).
 - **`engine_stability` (`scripts/ci.sh`, Label `slow`):** Die dokumentierte T2-Einschränkung (14–16 kHz, aktuell `1,2557 dB` vs. dokumentiert `1,2554 dB`, Schwelle unverändert) gilt als akzeptiert.
-- **Pre-1.0-Audit (`AUDIT.md`):**
-  - **Paket A** (`docs/PLAN_AUDIT_PACKAGE_A.md`: P0.1, P0.3, P0.7, P0.9, P0.10, P1.4, P3.5), **Paket B** (`docs/PLAN_AUDIT_PACKAGE_B.md`: P0.2, P0.4, P0.6, P2.4, P3.2, P3.4), **Paket C** (`docs/PLAN_AUDIT_PACKAGE_C.md`: P0.5, P0.8, P1.2, P1.7, P2.3, P2.5, P2.6 Whistle-Teil) und **Paket D** (`docs/PLAN_AUDIT_PACKAGE_D.md`: P1.3, P1.6, P2.1, P2.2 16-Slot-Staggering, P2.6 Harmony-Teil, P2.7) sind abgeschlossen und nach `main` gemergt (`116/116` Tests inkl. `mode_switch_stress_test` & `DPF17` MIDI-Overflow, `./scripts/ci.sh` inkl. ASan + TSan mit `NN=1` & DPF grün, `0` TSan-Reports, `tests/baseline/` unverändert).
-  - **Offenes Audit-Paket:** Paket E (Pre-1.0-Entschlackung & State-Vertrag: P1.5, P1.8, P3.1, P3.3).
+- **Pre-1.0-Audit (`AUDIT.md`):** Vollständig abgeschlossen (Pakete A–E + Cepstrum-LPC-Flutter-Fix auf `main` gemergt; Historie in [`docs/STATUS.md`](docs/STATUS.md)). Bewusst zurückgestellte Folgepakete liegen oben in § 2 (#8 Cross-Platform/Release-Pipeline, #9 Phase-Vocoder Shared-STFT, #10 `P1.1`-Parameter-Entflechtung).
 - **Vorbestehender `make debug`-Befund (GCC 16):** `make debug` scheitert vorbestehend an einem GCC-16-AVX2-Immediate-Compilefehler in `src/dsp/pl_simd_math.c` (Release, `make test`, ASan und TSan sind davon nicht betroffen).
-- **Vorbestehende Einzel-Warnungen im CI-Log:** 3 vorbestehende Warnungen in unveränderten Dateien (`tests/voice_unison_test.c`, `tests/instance_test.c`, `hosts/dpf/PitchLabDpfUIDeckHarmony.cpp`) sowie `-Wtsan` auf `atomic_thread_fence` in `src/dsp/pl_poly_swap.c:2841` (alte Diagnosefunktion; bei Gelegenheit in Paket E aufräumen).
-- **Kosmetischer Test-Hinweis (`tests/dpf_adapter_test.cpp`, `DPF16`):** Im neuen Multi-Thread-Stresstest ruft der Audio-Thread alle 48 Blöcke zusätzlich `testService()` auf (unbedenklich, da `service` bereits parallel läuft; bei Gelegenheit entfernen).

@@ -8,6 +8,41 @@
 
 ---
 
+## Pre-1.0 Audit — Paket E (Pre-1.0-Entschlackung & State-Vertrag) — Audit komplett abgeschlossen (2026-12-21) ✅️
+
+Umgesetzt gemäß [`AUDIT.md`](../AUDIT.md) und [`PLAN_AUDIT_PACKAGE_E.md`](PLAN_AUDIT_PACKAGE_E.md) auf `feat/audit-package-e` (`c11bb6b`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`95` unverändert; aktive Produkt-Referenzen `tests/baseline/instance_render.txt`, `params_golden.txt` und `dataset_golden.csv` 100 % unverändert; netto **−16.409 LOC** Code/Altlasten abgebaut). Damit ist das gesamte **Pre-1.0-Audit (`AUDIT.md`, Pakete A–E)** vollständig abgeschlossen.
+
+**Umfang (`P1.5`, `P1.8`, `P3.1`, `P3.3` + CI-Hygiene):**
+- **Aktive-Motor-Allokation & Einmal-Start (`E1` / `P1.5`):**
+  - `pl_voice_pool.c`: allokiert pro Stimme ausschließlich den tatsächlich aktiven Motor; `vo->lpc` und `pool->lpcShared` werden nur bei den 4 LPC-Motoren angelegt (nicht mehr im Phase Vocoder), und der bisher verschachtelte `vo->lpc`-Teardown-Bug ist behoben.
+  - `PitchLabDpfPlugin.{hpp,cpp}`: `sampleRateChanged()` und `bufferSizeChanged()` bauen den Kern nur noch bei aktiver Instanz und geänderter Rate/Blockgröße neu — beim DAW-Start läuft `prepareCore()` genau **1× statt 3×** (`DPF18` prüft `prepareCount == 1`).
+- **UTF-8-JSON-State v2 + Alt-`PLST` & DPF-Abgleich (`E2` / `P1.8a`):**
+  - `pl_instance_state_save()` schreibt deterministisches, locale-unabhängiges UTF-8-JSON (`schemaVersion: 2`, Parameter nach kanonischem Namen).
+  - `pl_instance_state_load()` lädt sowohl UTF-8-JSON (Default-Fill fehlender Parameter, Überspringen künftiger unbekannter Schlüssel, `portamentoMode`-v1→v2-Migration) als auch längentolerant alte binäre `PLST`-v1-Blobs. `PitchLabDpfPlugin` meldet konsistent `schemaVersion = "2"` und akzeptiert `"1"` sauber.
+- **SSOT-Bereinigung (`E3` / `P1.8b`):**
+  - `PL_ParamDesc` trägt `int structural` als 14. Feld (inkl. `PL_PARAM_FORMANT_LOOKAHEAD` und bedingtem `PL_PARAM_DETECTOR_SYNC_MS`); `PitchLabDpfUI::isStructural()` delegiert direkt an `pl_params_is_structural()`.
+  - `DpfPresets::finaliseFactoryMeta()` nutzt die zentrale Kern-Latenzformel (`pl_poly_engine_nominal_latency_for_config`), und atomares Preset-Speichern verwendet eindeutige Temp-Dateinamen (`.tmp.<pid>.<seq>`).
+- **`DpfVizStage`-GL-Hygiene & 5-Datei-Split (`E4` / `P1.8c`):**
+  - `ensureWaterfallTexture()`/`uploadWaterfallColumn()` sichern und restaurieren `GL_TEXTURE_BINDING_2D` und `GL_UNPACK_ALIGNMENT`; `releaseGlResources()` gibt die Waterfall-Textur in `~PitchLabDpfUI()` vor `ImGui_ImplOpenGL3_Shutdown()` frei.
+  - `DpfVizStage.cpp` (3.095 LOC) sauber aufgeteilt in `DpfVizStage.cpp`, `DpfVizPitch.cpp`, `DpfVizSpectrum.cpp`, `DpfVizWaterfall.cpp`, `DpfVizXray.cpp` + `DpfVizStageInternal.hpp`. (OS-/Cross-Platform-Portierung bewusst in `OPEN_TOPICS.md` #8.)
+- **Entfernung toter Altmodule & Alt-Tests (`E5` / `P3.1`):**
+  - Gemeinsame Grundtypen in `src/midi/pl_midi_types.h` ausgelagert; gemeinsame bit-identische Zischlaut-Merkmalskette in `src/dsp/pl_sibilant_feat.h` extrahiert; `pl_router` auf eine `O(1)`-7-Modi-Tabelle verschlankt; ungenutzte `inMean`/`inStd`-Arrays aus `pl_formant_weights.h` entfernt.
+  - Vollständig gelöscht: `pl_factor_resolver`, `pl_factor_source`, `pl_factor_chain`, `pitch_shifter_codec`, `pl_engine`, `pl_output_gate` samt 11 reiner Alt-Tests und den zwei obsoleten 1-Stimmen-Codec-Referenzen (`offline_render.txt`, `latency_matrix.txt`); neuer direkter `tests/reference_track_test.c` ergänzt; gemischte Tests bereinigt.
+- **RT-Guard & CI-Warnungsfreiheit (`E6` / `P3.3` + `OPEN_TOPICS` § 4):**
+  - `pl_rt_guard` fängt zusätzlich `aligned_alloc`, `posix_memalign`, `memalign` und `valloc` ab (`rt_guard_test` erweitert); `-Wtsan`-Warnungen auf Seqlock-Fences ohne Schwächung echter ARM64-Fences beseitigt; redundanter `testService()`-Aufruf in `DPF16` und die verbliebenen Einzelwarnungen (`voice_unison_test`, `instance_test`, `PitchLabDpfUIDeckHarmony`, `multires_test`) bereinigt.
+
+**`P1.5` Vorher-/Nachher-Messung (Release, `tmp/p1_5_measure.c`, FFT 4096, 16 Stimmen, Median aus 5 Läufen):**
+- **48 kHz:** Phase Vocoder `30,09 → 13,74 MB` (Swap `13,76 → 3,38 ms`), PSOLA `30,09 → 15,60 MB` (`10,86 → 4,08 ms`), Pitch-Sync `36,07 → 19,71 MB` (`13,98 → 6,96 ms`), WSOLA `34,28 → 11,96 MB` (`13,13 → 3,81 ms`), Multi-Res `52,07 → 29,75 MB` (`21,58 → 11,52 ms`).
+- **96 kHz:** Phase Vocoder `50,07 → 18,00 MB` (Swap `20,71 → 3,62 ms`), PSOLA `50,07 → 29,65 MB` (`19,15 → 7,73 ms`), Pitch-Sync `61,98 → 37,94 MB` (`24,40 → 13,11 ms`), WSOLA `56,43 → 20,50 MB` (`20,70 → 8,12 ms`), Multi-Res `76,30 → 40,37 MB` (`30,71 → 18,47 ms`).
+- **DAW-Start (Vocoder 48 kHz):** vorher 3× Aufbau (`~42,4 ms`) → jetzt 1× Aufbau (**`4,18 ms`**, ca. **10× schneller**).
+
+**Verifikation (2026-12-21):**
+- `make test` (`NN=1` & `NN=0`): **106/106 PASS**, **0 Compiler-Warnungen**.
+- `make test-dpf` (ASan/UBSan **3/3**, inkl. `DPF18`), `make` (CLAP/LV2/VST3/Standalone, **0 Warnungen**) und `python3 tests/ui_param_coverage.py` (**95/95, 0 Befunde**): **alle grün**.
+- `./scripts/ci.sh` komplett grün (`1493 s`): `step_core`, `step_full`, `step_asan` (`NN=1` + DPF), `step_tsan` (`NN=1` + DPF + `PL_RACE_STRESS=1`, **0 TSan-Reports**, **0 `-Wtsan`-Warnungen**), `step_slow` (`engine_stability`).
+
+---
+
 ## Pre-1.0 Audit — Paket D (Harmonizer-, MIDI- & WCET-Stabilisierung) (2026-12-21) ✅️
 
 Umgesetzt gemäß [`AUDIT.md`](../AUDIT.md) und [`PLAN_AUDIT_PACKAGE_D.md`](PLAN_AUDIT_PACKAGE_D.md) auf `feat/audit-package-d` (`bcc700a`, `3fc454a`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`95` unverändert; alle Dateien unter `tests/baseline/` 100 % unverändert).

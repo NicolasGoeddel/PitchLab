@@ -121,8 +121,8 @@ Voraussetzung: CMake >= 3.22, C/C++17-Compiler sowie die Submodule `DPF` und
                               `-DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"`
                   (jeweils zusätzlich `-DPL_BUILD_TESTS=ON`, Debug-Build)
 - Testgruppen (WP-11): ctest --test-dir build-test -L core   (alle Tests ohne
-                  Referenzquellen; laeuft immer), -L ref       (ab_null und
-                  latency_matrix; nur mit SAF/`pl_dsp_ref` sinnvoll).
+                  Referenzquellen; laeuft immer), -L ref       (ab_null; nur mit
+                  SAF/`pl_dsp_ref` sinnvoll).
 - CI (WP-11/WP-34): ./scripts/ci.sh [--fast] [--no-sanitizers] [--jobs N]
                   (build-ci-core/-test/-asan/-tsan/-slow; Banner + Dauer je Schritt,
                    Exitcode 1 mit Schrittname bei Fehlschlag)
@@ -146,8 +146,8 @@ Voraussetzung: CMake >= 3.22, C/C++17-Compiler sowie die Submodule `DPF` und
 - `PL_ENABLE_FORMANT_NN` (Default `OFF`): schaltet das neuronale
   Formant-Mapping im LPC-Pfad; `make`/`make test` setzen es über `NN` (Default `1`).
 - `PL_BUILD_AB_NULL_TEST` (Default `ON`): gated die Referenz-Builds
-  (SAF-Vendorkopie, `pl_dsp_ref`). Bei `OFF` bauen `ab_null` und
-  `latency_matrix` nicht und skippen in `ctest` sichtbar (Exitcode 0).
+  (SAF-Vendorkopie, `pl_dsp_ref`). Bei `OFF` baut `ab_null` nicht und
+  skippt in `ctest` sichtbar (Exitcode 0).
 
 Hinweis: `make`/`make debug` benötigen die vier Plugin-Artefakte
 (CLAP/LV2/VST3/Standalone) unter `build-dpf/bin/` und prüfen deren
