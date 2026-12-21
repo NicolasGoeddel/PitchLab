@@ -6,18 +6,24 @@
  * Kurzfassung des Mechanismus auf dieser Plattform (Linux/ELF, GNU ld):
  *   PL_RT_GUARD_USE_WRAP=1 -> CMake setzt
  *     -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free
- *   und dieses Modul stellt __wrap_malloc/__wrap_calloc/__wrap_realloc/
- *   __wrap_free bereit. Alle Referenzen aus den gelinkten Objekten werden
- *   darauf umgebogen; ausserhalb einer Region wird an __real_* delegiert.
+ *     -Wl,--wrap=aligned_alloc,--wrap=posix_memalign,--wrap=memalign,--wrap=valloc
+ *   und dieses Modul stellt die gleichnamigen __wrap_*-Funktionen bereit.
+ *   Alle Referenzen aus den gelinkten Objekten werden darauf umgebogen;
+ *   ausserhalb einer Region wird an __real_* delegiert.
  *
  * Die Erfassung ist selbst allokationsfrei (feste Tabellen) und ohne Lock
  * (atomarer int-Zaehler, in der Praxis lock-free). Die aktive Phase/Tiefe ist
  * pro Thread (_Thread_local), sodass nur der Audio-Thread geprueft wird.
  */
 
+#if !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE 1
+#endif
+
 #include "pl_rt_guard.h"
 
 #include <stddef.h>
+#include <stdlib.h>
 #include <stdatomic.h>
 
 #if defined(PL_RT_GUARD_USE_WRAP)
@@ -26,6 +32,10 @@ extern void* __real_malloc(size_t size);
 extern void* __real_calloc(size_t nmemb, size_t size);
 extern void* __real_realloc(void* ptr, size_t size);
 extern void  __real_free(void* ptr);
+extern void* __real_aligned_alloc(size_t alignment, size_t size);
+extern int   __real_posix_memalign(void** memptr, size_t alignment, size_t size);
+extern void* __real_memalign(size_t alignment, size_t size);
+extern void* __real_valloc(size_t size);
 #else
 #  define PL_RT_GUARD_WRAP_ACTIVE 0
 #endif
@@ -152,7 +162,8 @@ int pl_rt_guard_mechanism_available(void)
 const char* pl_rt_guard_mechanism_name(void)
 {
 #if PL_RT_GUARD_WRAP_ACTIVE
-    return "GNU ld --wrap=malloc,calloc,realloc,free (Linux/ELF)";
+    return "GNU ld --wrap=malloc,calloc,realloc,free,"
+           "aligned_alloc,posix_memalign,memalign,valloc (Linux/ELF)";
 #else
     return "inaktiv: PL_RT_GUARD_USE_WRAP nicht gesetzt "
            "(PL_RT_CHECK=OFF oder kein --wrap-Linker)";
@@ -192,6 +203,30 @@ void __wrap_free(void* ptr)
 {
     pl_rt_guard_record("free");
     __real_free(ptr);
+}
+
+void* __wrap_aligned_alloc(size_t alignment, size_t size)
+{
+    pl_rt_guard_record("aligned_alloc");
+    return __real_aligned_alloc(alignment, size);
+}
+
+int __wrap_posix_memalign(void** memptr, size_t alignment, size_t size)
+{
+    pl_rt_guard_record("posix_memalign");
+    return __real_posix_memalign(memptr, alignment, size);
+}
+
+void* __wrap_memalign(size_t alignment, size_t size)
+{
+    pl_rt_guard_record("memalign");
+    return __real_memalign(alignment, size);
+}
+
+void* __wrap_valloc(size_t size)
+{
+    pl_rt_guard_record("valloc");
+    return __real_valloc(size);
 }
 
 #endif /* PL_RT_GUARD_WRAP_ACTIVE */

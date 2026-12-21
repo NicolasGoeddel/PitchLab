@@ -185,7 +185,6 @@ set_source_files_properties(
 add_library(pl_dsp STATIC
     src/dsp/pl_simd_math.c
     src/dsp/sparta_pitch_shift.c
-    src/dsp/pitch_shifter_codec.c
     src/dsp/pl_latency.c
     src/dsp/pl_mix.c
     src/dsp/pl_formant.c
@@ -202,7 +201,6 @@ add_library(pl_dsp STATIC
     src/dsp/pl_poly_swap.c
     src/dsp/pl_freeze.c
     src/dsp/pl_humanize.c
-    src/dsp/pl_output_gate.c
     third_party/md_malloc/md_malloc.c
 )
 
@@ -230,7 +228,6 @@ endif()
 set_source_files_properties(
     src/dsp/pl_simd_math.c
     src/dsp/sparta_pitch_shift.c
-    src/dsp/pitch_shifter_codec.c
     src/dsp/pl_latency.c
     src/dsp/pl_mix.c
     src/dsp/pl_formant.c
@@ -247,7 +244,6 @@ set_source_files_properties(
     src/dsp/pl_poly_swap.c
     src/dsp/pl_freeze.c
     src/dsp/pl_humanize.c
-    src/dsp/pl_output_gate.c
     src/dsp/pl_formant_nn.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
 )
@@ -283,9 +279,6 @@ set_source_files_properties(
 add_library(pl_midi STATIC
     src/midi/pl_midi_out.c
     src/midi/pl_midi_delay.c
-    src/midi/pl_factor_resolver.c
-    src/midi/pl_factor_source.c
-    src/midi/pl_factor_chain.c
     src/midi/pl_bend.c
 )
 
@@ -299,32 +292,7 @@ target_link_libraries(pl_midi PUBLIC pl_analysis)
 set_source_files_properties(
     src/midi/pl_midi_out.c
     src/midi/pl_midi_delay.c
-    src/midi/pl_factor_resolver.c
-    src/midi/pl_factor_source.c
-    src/midi/pl_factor_chain.c
     src/midi/pl_bend.c
-    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
-)
-
-# ---------------------------------------------------------------------------
-# WP-42: Gemeinsamer Engine-Vertrag (PL_Engine) ueber Codec/Poly/Swap.
-# Reines C11. Die Adapter sind nicht-besitzende Views; sie leiten 1:1 an die
-# Module weiter. pl_engine linkt pl_dsp (Codec/Poly/Swap) und pl_midi (Event-
-# Typ PL_MidiInEvent), damit die Adapter die Events anwenden koennen.
-# ---------------------------------------------------------------------------
-add_library(pl_engine STATIC
-    src/dsp/pl_engine.c
-)
-
-target_link_libraries(pl_engine PUBLIC pl_dsp pl_midi)
-
-target_include_directories(pl_engine
-PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/dsp
-)
-
-set_source_files_properties(
-    src/dsp/pl_engine.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
 )
 
@@ -396,7 +364,7 @@ add_library(pl_instance STATIC
 )
 
 target_link_libraries(pl_instance PUBLIC pl_dsp pl_analysis pl_midi pl_params
-                                      pl_harmony pl_chord_detect pl_engine)
+                                      pl_harmony pl_chord_detect)
 
 set_source_files_properties(
     src/core/pl_instance.c
@@ -410,8 +378,7 @@ set_source_files_properties(
 # ---------------------------------------------------------------------------
 add_library(pl_core INTERFACE)
 target_link_libraries(pl_core INTERFACE pl_dsp pl_analysis pl_midi pl_params
-                                       pl_harmony pl_chord_detect pl_instance
-                                       pl_engine)
+                                       pl_harmony pl_chord_detect pl_instance)
 
 # ---------------------------------------------------------------------------
 # Paket I: DPF-Adapter (CLAP/LV2/VST3/Standalone) + Dear-ImGui-Shell.

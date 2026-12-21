@@ -18,6 +18,7 @@
 
 #include "pl_pitch_detect.h"
 #include "pl_fft.h"
+#include "pl_sibilant_feat.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -228,10 +229,7 @@ struct PL_PitchDetector {
     int    unvoicedRun;    /* WP-93: Anzahl zusammenhaengender unvoiced-Frames */
 
     /* WP-115: lightweight full-rate sibilant/fricative guard (4 flops/sample). */
-    float  sibHpB0, sibHpA1, sibHpX1, sibHpY1;
-    float  sibLpA, sibLpY1, sibPrevX;
-    double sibSumFull, sibSumHf, sibSumLf;
-    int    sibCross, sibCount;
+    PL_SibilantFeat sib;
     float  sibHfRatio, sibLfRatio, sibZcr;
     int    sibValid;
 
@@ -495,10 +493,7 @@ static float pl_fir_step(PL_PitchDetector* d, float x)
 static void pl_pitch_update_sib_filters(PL_PitchDetector* d)
 {
     const double sr = (d->fs > 0.0) ? d->fs : 48000.0;
-    const double kHp = tan(M_PI * 2200.0 / sr);
-    d->sibHpB0 = (float)(1.0 / (1.0 + kHp));
-    d->sibHpA1 = (float)((1.0 - kHp) / (1.0 + kHp));
-    d->sibLpA  = (float)(1.0 - exp(-2.0 * M_PI * 850.0 / sr));
+    pl_sibilant_feat_prepare(&d->sib, sr, 2200.0, 850.0);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -802,9 +797,7 @@ void pl_pitch_detect_reset(PL_PitchDetector* d)
     d->highPending = 0;
     d->prevVoiced = 0;
     d->unvoicedRun = 0;
-    d->sibHpX1 = 0.0f; d->sibHpY1 = 0.0f; d->sibLpY1 = 0.0f; d->sibPrevX = 0.0f;
-    d->sibSumFull = 0.0; d->sibSumHf = 0.0; d->sibSumLf = 0.0;
-    d->sibCross = 0; d->sibCount = 0;
+    pl_sibilant_feat_reset(&d->sib);
     d->sibHfRatio = 0.0f; d->sibLfRatio = 1.0f; d->sibZcr = 0.0f; d->sibValid = 0;
     memset(d->medHist, 0, sizeof(d->medHist));
 
@@ -2588,21 +2581,7 @@ int pl_pitch_detect_process(PL_PitchDetector* d,
 
         y = pl_fir_step(d, x);
 
-        {
-            const float yhSib = d->sibHpB0 * (x - d->sibHpX1) + d->sibHpA1 * d->sibHpY1;
-            d->sibHpX1 = x;
-            d->sibHpY1 = (fabsf(yhSib) < 1.0e-20f) ? 0.0f : yhSib;
-            d->sibLpY1 += d->sibLpA * (x - d->sibLpY1);
-            if (fabsf(d->sibLpY1) < 1.0e-20f)
-                d->sibLpY1 = 0.0f;
-            d->sibSumFull += (double)x * (double)x;
-            d->sibSumHf   += (double)d->sibHpY1 * (double)d->sibHpY1;
-            d->sibSumLf   += (double)d->sibLpY1 * (double)d->sibLpY1;
-            if ((x >= 0.0f) != (d->sibPrevX >= 0.0f))
-                d->sibCross++;
-            d->sibPrevX = x;
-            d->sibCount++;
-        }
+        pl_sibilant_feat_push(&d->sib, x);
 
         /* WP-86: hochabgetasteten Hochton-Pfad (~44,1..48 kHz) kontinuierlich
          * fuettern, damit ein Live-Anheben von 1200 auf 4000 Hz sofort greift.
@@ -2689,17 +2668,13 @@ int pl_pitch_detect_process(PL_PitchDetector* d,
 
             if (d->decCount >= (long long)d->bufLen
                 && (d->decCount - d->lastAnalysis) >= (long long)d->hop) {
-                if (d->sibCount > 0) {
-                    const double fullR = sqrt(d->sibSumFull / (double)d->sibCount);
-                    d->sibHfRatio = (float)(sqrt(d->sibSumHf / (double)d->sibCount) / (fullR + 1.0e-9));
-                    d->sibLfRatio = (float)(sqrt(d->sibSumLf / (double)d->sibCount) / (fullR + 1.0e-9));
-                    d->sibZcr     = (float)d->sibCross / (float)d->sibCount;
+                if (d->sib.count > 0) {
+                    const double fullR = sqrt(d->sib.sumFull / (double)d->sib.count);
+                    d->sibHfRatio = (float)(sqrt(d->sib.sumHf / (double)d->sib.count) / (fullR + 1.0e-9));
+                    d->sibLfRatio = (float)(sqrt(d->sib.sumLf / (double)d->sib.count) / (fullR + 1.0e-9));
+                    d->sibZcr     = (float)d->sib.crossings / (float)d->sib.count;
                     d->sibValid   = (fullR > 0.002);
-                    d->sibSumFull = 0.0;
-                    d->sibSumHf   = 0.0;
-                    d->sibSumLf   = 0.0;
-                    d->sibCross   = 0;
-                    d->sibCount   = 0;
+                    pl_sibilant_feat_reset_accum(&d->sib);
                 }
                 d->lastAnalysis = d->decCount;
                 pl_analyse_frame(d);

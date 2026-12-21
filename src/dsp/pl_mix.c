@@ -19,9 +19,9 @@
 #include "pl_mix.h"
 
 /* Die Quell-Konstanten (PL_SRC_FREE/REFERENCE/MIDI_MONO/MIDI_POLY) kommen aus
- * dem MIDI-Faktor-Resolver. Der relative Include vermeidet eine Aenderung der
+ * den gemeinsamen MIDI-Typen. Der relative Include vermeidet eine Aenderung der
  * Include-Pfade von pl_dsp (die Datei zieht nur Konstanten, keine Symbole). */
-#include "../midi/pl_factor_resolver.h"
+#include "../midi/pl_midi_types.h"
 
 #include <stdlib.h>
 #include <string.h>

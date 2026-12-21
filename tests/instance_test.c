@@ -30,7 +30,6 @@
 
 #include "pl_instance.h"
 #include "pl_params.h"
-#include "pitch_shifter_codec.h"
 #include "pl_poly_engine.h"
 #include "pl_mix.h"
 #include "pl_latency.h"
@@ -448,7 +447,7 @@ static int test_i13(void)
     static float o0[PL_T_N], o1[PL_T_N];
     const int blocks[4] = { 1, 64, 512, 1024 };
     PL_ParamBlock b;
-    uint64_t refHash0, refHash1;
+    uint64_t refHash0 = 0, refHash1 = 0;
     int bi;
     int ok = 1;
 

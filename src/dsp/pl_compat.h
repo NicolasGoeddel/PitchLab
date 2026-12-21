@@ -2,10 +2,9 @@
  * PitchLab — Mini-SAF-Kompatibilitätsschicht (Meilenstein P2)
  *
  * Stellt ausschliesslich die Symbole/Typen/Makros bereit, die die
- * plugin-lokale Engine (`sparta_pitch_shift.*`) und der Codec
- * (`pitch_shifter_codec.*`) tatsächlich benötigen. Dadurch baut der DSP-Kern
- * ohne die Spatial-Audio-Framework-Bibliothek (kein `saf`, kein
- * `openblas`/`lapacke`).
+ * plugin-lokale Engine (`sparta_pitch_shift.*`) tatsächlich benötigt.
+ * Dadurch baut der DSP-Kern ohne die Spatial-Audio-Framework-Bibliothek
+ * (kein `saf`, kein `openblas`/`lapacke`).
  *
  * Die Definitionen sind bewusst 1:1 aus den SAF-Headern übernommen
  * (ISC-Lizenz, Leo McCormack), damit sich das numerische Verhalten nicht

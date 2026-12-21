@@ -161,48 +161,70 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_PITCH_SEMITONES] =
     { "pitchSemitones", "Pitch Offset", PL_PARAM_FLOAT,
       -24.0, 24.0, 0.0, 0.01, 1, NULL, 0,
-      "st", "Semitone offset; applied internally as 2^(st/12).", "Pitch" },
+      "st", "Semitone offset; applied internally as 2^(st/12).", "Pitch",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_FFT_SIZE] =
     { "fftSize", "FFT Size", PL_PARAM_CHOICE,
       0.0, 3.0, 2.0, 1.0, 0, kFftSizeChoices, 4,
-      "", "FFT size (1024..8192); re-init on the message thread.", "Engine" },
+      "", "FFT size (1024..8192); re-init on the message thread.", "Engine",
+      PL_PARAM_STRUCTURAL_YES
+    },
     [PL_PARAM_OVERSAMPLING] =
     { "oversampling", "Oversampling", PL_PARAM_CHOICE,
       0.0, 1.0, 0.0, 1.0, 0, kOversamplingChoices, 2,
-      "", "Oversampling factor 4x or 8x.", "Engine" },
+      "", "Oversampling factor 4x or 8x.", "Engine",
+      PL_PARAM_STRUCTURAL_YES
+    },
     [PL_PARAM_A4] =
     { "a4", "Tuning (A4)", PL_PARAM_FLOAT,
       400.0, 480.0, 440.0, 0.1, 0, NULL, 0,
-      "Hz", "Concert pitch used by the detector.", "Detection" },
+      "Hz", "Concert pitch used by the detector.", "Detection",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_FIXED_REFERENCE_NOTE] =
     { "fixedReferenceNote", "Root Note", PL_PARAM_INT,
       0.0, 127.0, 69.0, 1.0, 0, NULL, 0,
-      "", "Reference note of Fixed Root mode (MIDI).", "Detection" },
+      "", "Reference note of Fixed Root mode (MIDI).", "Detection",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_CONFIDENCE_GATE] =
     { "confidenceGate", "Confidence Gate", PL_PARAM_FLOAT,
       0.0, 1.0, 0.7, 0.01, 0, NULL, 0,
-      "", "Detection confidence threshold.", "Detection" },
+      "", "Detection confidence threshold.", "Detection",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_PITCH_THRESHOLD] =
     { "pitchThreshold", "YIN Threshold", PL_PARAM_FLOAT,
       0.05, 0.5, 0.15, 0.001, 0, NULL, 0,
-      "", "CMNDF threshold of the pitch detector.", "Detection" },
+      "", "CMNDF threshold of the pitch detector.", "Detection",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_MIDI_OUT_ENABLED] =
     { "midiOutEnabled", "MIDI Out", PL_PARAM_BOOL,
       0.0, 1.0, 1.0, 1.0, 1, NULL, 0,
-      "", "MIDI out enabled.", "MIDI" },
+      "", "MIDI out enabled.", "MIDI",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_BEND_RANGE] =
     { "bendRange", "MIDI Out Bend", PL_PARAM_INT,
       1.0, 24.0, 2.0, 1.0, 0, NULL, 0,
-      "st", "Pitch-bend range of the MIDI out in semitones.", "MIDI" },
+      "st", "Pitch-bend range of the MIDI out in semitones.", "MIDI",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_PITCH_SOURCE] =
     { "pitchSource", "Pitch Mode", PL_PARAM_CHOICE,
       0.0, 6.0, 0.0, 1.0, 0, kPitchSourceChoices, 7,
       "", "Pitch mode: Free / Sidechain / MIDI Mono / MIDI Poly / Scale / "
-          "MIDI Chord / Fixed Stack.", "Pitch" },
+          "MIDI Chord / Fixed Stack.", "Pitch",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_PITCH_REFERENCE] =
     { "pitchReference", "MIDI Tracking", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kPitchReferenceChoices, 3,
-      "", "Reference semantics in the MIDI modes.", "Pitch" },
+      "", "Reference semantics in the MIDI modes.", "Pitch",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_GLIDE_MS] =
     { "glideMs", "Glide", PL_PARAM_FLOAT,
       0.0, 3000.0, 80.0, 1.0, 1, NULL, 0,
@@ -212,67 +234,95 @@ static const PL_ParamDesc kParams[] = {
             "Always. It shapes note slides, Harmony moves and Free-mode pitch "
             "offset moves; in Target Note/Relative the live vocal pitch "
             "tracking locks immediately instead of dragging behind Glide.",
-      "Pitch" },
+      "Pitch",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_MAX_VOICES] =
     { "maxVoices", "Max Voices", PL_PARAM_INT,
       1.0, 16.0, 4.0, 1.0, 0, NULL, 0,
-      "", "Maximum voice count (1..PL_MAX_VOICES).", "Poly" },
+      "", "Maximum voice count (1..PL_MAX_VOICES).", "Poly",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_VOICE_MIX] =
     { "voiceMix", "Voice Gain", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kVoiceMixChoices, 3,
-      "", "Voice gain normalisation.", "Poly" },
+      "", "Voice gain normalisation.", "Poly",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_DRY_WET] =
     { "dryWet", "Dry/Wet", PL_PARAM_FLOAT,
       0.0, 100.0, 100.0, 0.1, 1, NULL, 0,
-      "%", "Dry/wet mix.", "Mix" },
+      "%", "Dry/wet mix.", "Mix",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_SPREAD] =
     { "spread", "Stereo Spread", PL_PARAM_FLOAT,
       0.0, 100.0, 35.0, 0.1, 1, NULL, 0,
-      "%", "Panning spread by pitch.", "Mix" },
+      "%", "Panning spread by pitch.", "Mix",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_VELOCITY_FLOOR] =
     { "velocityFloor", "Velocity Floor", PL_PARAM_FLOAT,
       -90.0, -12.0, -48.0, 0.1, 1, NULL, 0,
-      "dBFS", "Lower threshold of the velocity curve.", "Velocity" },
+      "dBFS", "Lower threshold of the velocity curve.", "Velocity",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_VELOCITY_CEILING] =
     { "velocityCeiling", "Velocity Ceiling", PL_PARAM_FLOAT,
       -30.0, 0.0, -6.0, 0.1, 1, NULL, 0,
-      "dBFS", "Upper threshold of the velocity curve.", "Velocity" },
+      "dBFS", "Upper threshold of the velocity curve.", "Velocity",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_ENGINE_MOTOR] =
     { "engineMotor", "Pitch Engine", PL_PARAM_CHOICE,
       0.0, 4.0, 0.0, 1.0, 0, kEngineMotorChoices, 5,
       "", "Pitch engine of the poly stage: Phase Vocoder, PSOLA, "
-      "Pitch-Sync FFT, WSOLA or Multi-Res FFT.", "Engine" },
+      "Pitch-Sync FFT, WSOLA or Multi-Res FFT.", "Engine",
+      PL_PARAM_STRUCTURAL_YES
+    },
     /* WP-62: Wirkt nur im PSOLA-Motor mit Formant-Modus PRESERVE. */
     [PL_PARAM_FORMANT_SHIFT] =
     { "formantShiftRatio", "Formant Lock", PL_PARAM_FLOAT,
       0.0, 100.0, 100.0, 1.0, 1, NULL, 0,
-      "%", "Formant lock: 100 % = envelope stays, 0 % = follows the pitch.", "Engine" },
+      "%", "Formant lock: 100 % = envelope stays, 0 % = follows the pitch.", "Engine",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-70a: Wirkt nur im PSOLA-Motor mit Formant-Modus PRESERVE. */
     [PL_PARAM_FORMANT_MIX] =
     { "formantMix", "Formant Depth", PL_PARAM_FLOAT,
       0.0, 100.0, 100.0, 1.0, 1, NULL, 0,
-      "%", "Formant depth: 100 % = full, 0 % = neutral.", "Engine" },
+      "%", "Formant depth: 100 % = full, 0 % = neutral.", "Engine",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-62-Rest: Suchbereich der Tonhoehenerkennung. min < max wird im
      * Detektor gegenseitig abgesichert (Klemmen statt undefiniert rechnen). */
     [PL_PARAM_PITCH_MIN_HZ] =
     { "pitchMinHz", "Pitch Min", PL_PARAM_FLOAT,
       20.0, 500.0, 25.0, 1.0, 0, NULL, 0,
-      "Hz", "Lower limit of pitch detection.", "Detection" },
+      "Hz", "Lower limit of pitch detection.", "Detection",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_PITCH_MAX_HZ] =
     { "pitchMaxHz", "Pitch Max", PL_PARAM_FLOAT,
       500.0, 4000.0, 1200.0, 1.0, 0, NULL, 0,
-      "Hz", "Upper limit of pitch detection.", "Detection" },
+      "Hz", "Upper limit of pitch detection.", "Detection",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-62-Rest: LPC-Ordnung. Rekonfiguration, deshalb nicht automatisierbar. */
     [PL_PARAM_LPC_ORDER] =
     { "lpcOrder", "LPC Order", PL_PARAM_INT,
       4.0, 64.0, 64.0, 1.0, 0, NULL, 0,
-      "", "Order of the LPC analysis filter (4..64).", "Engine" },
+      "", "Order of the LPC analysis filter (4..64).", "Engine",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-62-Rest: Zeitverhalten der F0-Nachfuehrung. 1.0 = bisheriges
      * Verhalten, >1 = traeger, <1 = flinker. */
     [PL_PARAM_TRACKING_RESPONSIVENESS] =
     { "trackingResponsiveness", "Tracking Smoothing", PL_PARAM_FLOAT,
       0.2, 4.0, 1.0, 0.05, 1, NULL, 0,
-      "x", "Pitch tracking smoothing: >1 slower, <1 faster.", "Detection" },
+      "x", "Pitch tracking smoothing: >1 slower, <1 faster.", "Detection",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-61: Betriebsart der Formant-Stufe als echter Deskriptor-Parameter
      * (statt des frueheren experimentellen UI-Schalters). Default aus = 0
      * haelt den Pfad bit-identisch (A/B-Null). Im PSOLA-Motor ist "entfernen"
@@ -281,7 +331,9 @@ static const PL_ParamDesc kParams[] = {
     { "formantMode", "Formant", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kFormantModeChoices, 3,
       "", "Formant stage: Off / Preserve / Flatten. The model is chosen "
-          "via `formantModel`.", "Engine" },
+          "via `formantModel`.", "Engine",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* Pitch-synchrone FFT: Obergrenze der Fensterlaenge in Millisekunden.
      * Konfigurationszeit (Latenz haengt davon ab), daher nicht automatisierbar.
      * Default 40 ms: deckt im Analysefenster rund 3 Perioden bis ~75 Hz ab
@@ -291,33 +343,47 @@ static const PL_ParamDesc kParams[] = {
     { "psyncWindowMs", "Pitch-Sync Window", PL_PARAM_FLOAT,
       5.0, 200.0, 40.0, 1.0, 0, NULL, 0,
       "ms", "Upper limit of the Pitch-Sync FFT window; it also fixes the "
-      "constant latency.", "Engine" },
+      "constant latency.", "Engine",
+      PL_PARAM_STRUCTURAL_YES
+    },
     /* Paket M: MIDI-Expressivitaet (unabhaengig vom MIDI-Out-Bend). */
     [PL_PARAM_PITCH_WHEEL_RANGE] =
     { "pitchWheelRange", "Pitch Wheel Range", PL_PARAM_INT,
       0.0, 24.0, 2.0, 1.0, 0, NULL, 0,
-      "st", "Incoming MIDI pitch-wheel range in semitones (0 = off, 1..24 = +/-N st).", "MIDI" },
+      "st", "Incoming MIDI pitch-wheel range in semitones (0 = off, 1..24 = +/-N st).", "MIDI",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_VELOCITY_DEPTH] =
     { "velocityDepth", "Velocity Depth", PL_PARAM_FLOAT,
       0.0, 100.0, 0.0, 1.0, 1, NULL, 0,
-      "%", "Per-voice velocity-to-loudness depth (0 % = off, 100 % = full dynamics).", "MIDI" },
+      "%", "Per-voice velocity-to-loudness depth (0 % = off, 100 % = full dynamics).", "MIDI",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_MOD_DEPTH_CENTS] =
     { "modDepthCents", "Mod Depth", PL_PARAM_FLOAT,
       0.0, 200.0, 50.0, 1.0, 1, NULL, 0,
-      "ct", "Maximum vibrato depth from mod wheel (CC1) and aftertouch in cents.", "MIDI" },
+      "ct", "Maximum vibrato depth from mod wheel (CC1) and aftertouch in cents.", "MIDI",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_AFTERTOUCH_MODE] =
     { "aftertouchMode", "Aftertouch", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kAftertouchModeChoices, 3,
-      "", "Aftertouch target (channel pressure / poly aftertouch): Off / Gain / Vibrato.", "MIDI" },
+      "", "Aftertouch target (channel pressure / poly aftertouch): Off / Gain / Vibrato.", "MIDI",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* Paket F.1c: Multi-Res FFT Konfiguration (Hochband-FFT + Split-Hz). */
     [PL_PARAM_MULTIRES_SHORT_FFT] =
     { "multiResShortFft", "High-Band FFT", PL_PARAM_CHOICE,
       0.0, 3.0, 0.0, 1.0, 0, kMultiResShortFftChoices, 4,
-      "", "High-band FFT size of the Multi-Res engine: Auto (1024 <= 50 kHz, 2048 > 50 kHz) or fixed 512/1024/2048 (< FFT size).", "Engine" },
+      "", "High-band FFT size of the Multi-Res engine: Auto (1024 <= 50 kHz, 2048 > 50 kHz) or fixed 512/1024/2048 (< FFT size).", "Engine",
+      PL_PARAM_STRUCTURAL_YES
+    },
     [PL_PARAM_MULTIRES_SPLIT_HZ] =
     { "multiResSplitHz", "Band Split", PL_PARAM_FLOAT,
       400.0, 4000.0, 1400.0, 10.0, 1, NULL, 0,
-      "Hz", "Crossover frequency between low and high band in the Multi-Res engine (400..4000 Hz, live).", "Engine" },
+      "Hz", "Crossover frequency between low and high band in the Multi-Res engine (400..4000 Hz, live).", "Engine",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* Paket G/H: Beatbox-Trennung vor den Stimmen. */
     [PL_PARAM_BEATBOX_BYPASS] =
     { "beatboxBypass", "Beatbox Bypass", PL_PARAM_CHOICE,
@@ -325,7 +391,9 @@ static const PL_ParamDesc kParams[] = {
       kBeatboxBypassChoices, 2 + PL_BBNN_MODEL_COUNT,
       "", "Realtime beatbox/vocal separation: Off / DSP / NN model. "
           "Kicks, snares and hi-hats pass through unpitched at +0 dB "
-          "(+21 ms latency when on).", "Engine" },
+          "(+21 ms latency when on).", "Engine",
+      PL_PARAM_STRUCTURAL_YES
+    },
     /* Paket H / WP-103: Formant-Modellwahl; 0 = Classic LPC,
      * 1..PL_FNN_MODEL_COUNT = NN-Modelle, PL_FNN_MODEL_COUNT + 1 = Cepstrum LPC. */
     [PL_PARAM_FORMANT_MODEL] =
@@ -334,24 +402,32 @@ static const PL_ParamDesc kParams[] = {
       kFormantModelChoices, 2 + PL_FNN_MODEL_COUNT,
       "", "Formant model: Classic LPC, a compiled NN model, or Cepstrum LPC "
           "(smooth Phase-Vocoder-like log envelope with tight bass). "
-          "Active when `formantMode == Preserve`; switched live without rebuild.", "Formant" },
+          "Active when `formantMode == Preserve`; switched live without rebuild.", "Formant",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-81a: diatonischer Skalen-Harmonizer. Vier Choice-Parameter,
      * ausschliesslich am Ende; Defaults halten alle Altmodi bit-identisch. */
     [PL_PARAM_HARMONY_KEY] =
     { "harmonyKey", "Key", PL_PARAM_CHOICE,
       0.0, 11.0, 0.0, 1.0, 1, kHarmonyKeyChoices, 12,
-      "", "Root key of the diatonic Scale pitch mode (C..B).", "Harmony" },
+      "", "Root key of the diatonic Scale pitch mode (C..B).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_HARMONY_SCALE] =
     { "harmonyScale", "Scale", PL_PARAM_CHOICE,
       0.0, 11.0, 0.0, 1.0, 1, kHarmonyScaleChoices, 12,
-      "", "Scale used to snap and stack harmony voices in Scale pitch mode.", "Harmony" },
+      "", "Scale used to snap and stack harmony voices in Scale pitch mode.", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_HARMONY_VOICING] =
     { "harmonyVoicing", "Voicing", PL_PARAM_CHOICE,
       0.0, 16.0, 5.0, 1.0, 1, kHarmonyVoicingChoices, 17,
       "", "Fixed voice-role layout added above and below the sung note. "
           "The choir presets use fixed vocal registers; Big Choir (8v) "
           "doubles bass, tenor, alto and soprano for a lush ensemble.",
-      "Harmony" },
+      "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-81c: stufenloser Snap 0..100 %; 100 % = exakt gleichtemperiert,
      * 0 % = volles Follow Vibrato. Der fruehere Choice-Index 1 (Snap) ist
      * als 100 % nahtlos abgebildet. */
@@ -360,60 +436,84 @@ static const PL_ParamDesc kParams[] = {
       0.0, 100.0, 100.0, 1.0, 1, NULL, 0,
       "%", "Continuous pitch snap: 0 % follows the singer's vibrato and "
            "scoops, 100 % locks every harmony voice to equal temperament.",
-      "Harmony" },
+      "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-81b: haelt den erkannten MIDI-Akkord nach dem Loslassen aller Tasten. */
     [PL_PARAM_HARMONY_CHORD_HOLD] =
     { "harmonyChordHold", "Chord Hold", PL_PARAM_BOOL,
       0.0, 1.0, 1.0, 1.0, 1, NULL, 0,
       "", "Keeps the detected MIDI chord alive after the keys are released "
-          "until the next chord starts (MIDI Chord pitch mode).", "Harmony" },
+          "until the next chord starts (MIDI Chord pitch mode).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-81c: langsame Intonations-Schwerkraft (0 = Off). */
     [PL_PARAM_HARMONY_PULL_SEC] =
     { "harmonyPullSec", "Pitch Pull", PL_PARAM_FLOAT,
       0.0, 4.0, 0.0, 0.05, 1, NULL, 0,
       "s", "Slow pitch gravity: 0 = off; 0.2..4 s is the pull time constant. "
            "Fast vibrato passes, steady intonation drifts back to pitch.",
-      "Harmony" },
+      "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-81c: keine Harmoniestimme auf der gesungenen Lead-Note. */
     [PL_PARAM_HARMONY_AVOID_LEAD] =
     { "harmonyAvoidLead", "Avoid Lead", PL_PARAM_BOOL,
       0.0, 1.0, 0.0, 1.0, 1, NULL, 0,
       "", "Keeps every harmony voice off the sung lead note, so the choir "
-          "stays distinct from the melody.", "Harmony" },
+          "stays distinct from the melody.", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-81c: vier frei belegbare Custom-Choir-Stimmen. */
     [PL_PARAM_HARMONY_SLOT_1] =
     { "harmonySlot1", "Voice 1", PL_PARAM_CHOICE,
       0.0, 8.0, 1.0, 1.0, 1, kHarmonySlotChoices, 9,
-      "", "Voice slot 1 of Custom Choir (default Bass).", "Harmony" },
+      "", "Voice slot 1 of Custom Choir (default Bass).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_HARMONY_SLOT_2] =
     { "harmonySlot2", "Voice 2", PL_PARAM_CHOICE,
       0.0, 8.0, 3.0, 1.0, 1, kHarmonySlotChoices, 9,
-      "", "Voice slot 2 of Custom Choir (default Tenor).", "Harmony" },
+      "", "Voice slot 2 of Custom Choir (default Tenor).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_HARMONY_SLOT_3] =
     { "harmonySlot3", "Voice 3", PL_PARAM_CHOICE,
       0.0, 8.0, 4.0, 1.0, 1, kHarmonySlotChoices, 9,
-      "", "Voice slot 3 of Custom Choir (default Alto).", "Harmony" },
+      "", "Voice slot 3 of Custom Choir (default Alto).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_HARMONY_SLOT_4] =
     { "harmonySlot4", "Voice 4", PL_PARAM_CHOICE,
       0.0, 8.0, 5.0, 1.0, 1, kHarmonySlotChoices, 9,
-      "", "Voice slot 4 of Custom Choir (default Soprano).", "Harmony" },
+      "", "Voice slot 4 of Custom Choir (default Soprano).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-81d: vier weitere Custom-Choir-Slots, Default Off. */
     [PL_PARAM_HARMONY_SLOT_5] =
     { "harmonySlot5", "Voice 5", PL_PARAM_CHOICE,
       0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
-      "", "Voice slot 5 of Custom Choir (default Off).", "Harmony" },
+      "", "Voice slot 5 of Custom Choir (default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_HARMONY_SLOT_6] =
     { "harmonySlot6", "Voice 6", PL_PARAM_CHOICE,
       0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
-      "", "Voice slot 6 of Custom Choir (default Off).", "Harmony" },
+      "", "Voice slot 6 of Custom Choir (default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_HARMONY_SLOT_7] =
     { "harmonySlot7", "Voice 7", PL_PARAM_CHOICE,
       0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
-      "", "Voice slot 7 of Custom Choir (default Off).", "Harmony" },
+      "", "Voice slot 7 of Custom Choir (default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_HARMONY_SLOT_8] =
     { "harmonySlot8", "Voice 8", PL_PARAM_CHOICE,
       0.0, 8.0, 0.0, 1.0, 1, kHarmonySlotChoices, 9,
-      "", "Voice slot 8 of Custom Choir (default Off).", "Harmony" },
+      "", "Voice slot 8 of Custom Choir (default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-81e: blendet zwischen ruhigem Pad und mitwandernden Oberstimmen;
      * der Bass bleibt immer in G1..D3 verankert. */
     [PL_PARAM_HARMONY_MOTION] =
@@ -421,7 +521,9 @@ static const PL_ParamDesc kParams[] = {
       0.0, 100.0, 50.0, 1.0, 1, NULL, 0,
       "%", "Blends between a calm pad (0 %) and upper choir voices that "
            "follow the melody (100 %). The bass stays anchored in G1-D3.",
-      "Harmony" },
+      "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-82: Voice-Humanizing. Ausschliesslich am Ende angehaengt (gesamt 56);
      * Default 0 % haelt den Audio-Pfad bit-identisch (A/B-Null). */
     [PL_PARAM_HUMANIZE_AMOUNT] =
@@ -429,29 +531,39 @@ static const PL_ParamDesc kParams[] = {
       0.0, 100.0, 0.0, 1.0, 1, NULL, 0,
       "%", "Master depth of the voice humanizer: 0 % is a bit-identical "
            "bypass; higher values add micro-timing, drift, onset scoop and "
-           "voice dynamics.", "Humanize" },
+           "voice dynamics.", "Humanize",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_HUMANIZE_TIMING_MS] =
     { "humanizeTimingMs", "Timing Spread", PL_PARAM_FLOAT,
       0.0, 30.0, 12.0, 0.5, 1, NULL, 0,
       "ms", "Maximum per-voice micro-timing lag (0..30 ms). Voice 0 stays "
-            "tighter so the bass anchors the chord.", "Humanize" },
+            "tighter so the bass anchors the chord.", "Humanize",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_HUMANIZE_DETUNE_CENTS] =
     { "humanizeDetuneCents", "Pitch Drift", PL_PARAM_FLOAT,
       0.0, 30.0, 10.0, 0.5, 1, NULL, 0,
       "ct", "Scale of the organic static intonation offset plus slow 1/f "
-            "vocal drift per voice (0..30 cents).", "Humanize" },
+            "vocal drift per voice (0..30 cents).", "Humanize",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_HUMANIZE_SCOOP] =
     { "humanizeScoop", "Onset Scoop", PL_PARAM_FLOAT,
       0.0, 100.0, 35.0, 1.0, 1, NULL, 0,
       "%", "Depth of the natural vocal onset scoop from below the target "
            "pitch, with a subtle overshoot before settling (0..100 %).",
-      "Humanize" },
+      "Humanize",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_HUMANIZE_DYNAMICS] =
     { "humanizeDynamics", "Voice Dynamics", PL_PARAM_FLOAT,
       0.0, 100.0, 30.0, 1.0, 1, NULL, 0,
       "%", "Subtle per-voice level variation (up to +/-1.5 dB) so chords "
            "breathe instead of staying perfectly static (0..100 %).",
-      "Humanize" },
+      "Humanize",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-98/WP-99c: Per-Stimme-Formantspreizung (0..50 %). Ausschliesslich
      * am Ende (gesamt 71); Default 0 % ist ein bit-identischer Bypass. */
     [PL_PARAM_HUMANIZE_FORMANT_SPREAD] =
@@ -459,7 +571,9 @@ static const PL_ParamDesc kParams[] = {
       0.0, 50.0, 0.0, 0.5, 1, NULL, 0,
       "%", "Per-voice formant spread in percent (0..50 %, 0 = off; musically "
            "symmetric scaling, active when Formant Mode is Preserve).",
-      "Humanize" },
+      "Humanize",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-99: Fixed Stack (Pitch Mode 6). Acht feste Halbton-Offsets und der
      * Fill-Schalter; ausschliesslich am Ende angehaengt (gesamt 80). Defaults
      * halten alle bestehenden Audio-Referenzdateien bit-identisch. */
@@ -467,47 +581,65 @@ static const PL_ParamDesc kParams[] = {
     { "stackSlot1", "Stack 1", PL_PARAM_INT,
       -25.0, 24.0, 0.0, 1.0, 1, NULL, 0,
       "st", "Fixed Stack voice 1 semitone offset (-25 = Off, -24..+24 st; "
-            "default 0 st).", "Harmony" },
+            "default 0 st).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_STACK_SLOT_2] =
     { "stackSlot2", "Stack 2", PL_PARAM_INT,
       -25.0, 24.0, -25.0, 1.0, 1, NULL, 0,
       "st", "Fixed Stack voice 2 semitone offset (-25 = Off, -24..+24 st; "
-            "default Off).", "Harmony" },
+            "default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_STACK_SLOT_3] =
     { "stackSlot3", "Stack 3", PL_PARAM_INT,
       -25.0, 24.0, -25.0, 1.0, 1, NULL, 0,
       "st", "Fixed Stack voice 3 semitone offset (-25 = Off, -24..+24 st; "
-            "default Off).", "Harmony" },
+            "default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_STACK_SLOT_4] =
     { "stackSlot4", "Stack 4", PL_PARAM_INT,
       -25.0, 24.0, -25.0, 1.0, 1, NULL, 0,
       "st", "Fixed Stack voice 4 semitone offset (-25 = Off, -24..+24 st; "
-            "default Off).", "Harmony" },
+            "default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_STACK_SLOT_5] =
     { "stackSlot5", "Stack 5", PL_PARAM_INT,
       -25.0, 24.0, -25.0, 1.0, 1, NULL, 0,
       "st", "Fixed Stack voice 5 semitone offset (-25 = Off, -24..+24 st; "
-            "default Off).", "Harmony" },
+            "default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_STACK_SLOT_6] =
     { "stackSlot6", "Stack 6", PL_PARAM_INT,
       -25.0, 24.0, -25.0, 1.0, 1, NULL, 0,
       "st", "Fixed Stack voice 6 semitone offset (-25 = Off, -24..+24 st; "
-            "default Off).", "Harmony" },
+            "default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_STACK_SLOT_7] =
     { "stackSlot7", "Stack 7", PL_PARAM_INT,
       -25.0, 24.0, -25.0, 1.0, 1, NULL, 0,
       "st", "Fixed Stack voice 7 semitone offset (-25 = Off, -24..+24 st; "
-            "default Off).", "Harmony" },
+            "default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_STACK_SLOT_8] =
     { "stackSlot8", "Stack 8", PL_PARAM_INT,
       -25.0, 24.0, -25.0, 1.0, 1, NULL, 0,
       "st", "Fixed Stack voice 8 semitone offset (-25 = Off, -24..+24 st; "
-            "default Off).", "Harmony" },
+            "default Off).", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_STACK_FILL] =
     { "stackFill", "Fill to Max Voices", PL_PARAM_BOOL,
       0.0, 1.0, 1.0, 1.0, 1, NULL, 0,
       "", "Repeats active Fixed Stack slots round-robin up to Max Voices "
-          "(1..16) for unison chorus or doubled stacks.", "Harmony" },
+          "(1..16) for unison chorus or doubled stacks.", "Harmony",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-99c: universeller Attack-Retrigger (0 = Off, 5..200 ms) fuer alle
      * Pitch-Modi; 0 ms haelt den Audio-Pfad bit-identisch. */
     [PL_PARAM_HUMANIZE_RETRIGGER_MS] =
@@ -515,7 +647,9 @@ static const PL_ParamDesc kParams[] = {
       0.0, 200.0, 0.0, 5.0, 1, NULL, 0,
       "ms", "Minimum unvoiced pause before a new voiced attack re-triggers "
             "Humanize (0 = Off, 5..200 ms; works in all pitch modes at 0 ms "
-            "extra latency).", "Humanize" },
+            "extra latency).", "Humanize",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-92: Choir Tone auf dem Wet-Bus (nur Wet, 0 Samples Extra-Latenz,
      * Default 0 dB = bit-identischer Bypass). */
     [PL_PARAM_CHOIR_BASS_DB] =
@@ -525,7 +659,9 @@ static const PL_ParamDesc kParams[] = {
             "stays untouched, 0 dB is an exact bypass and it adds zero "
             "latency. Boost it for fuller low Phase-Vocoder voices, cut it to "
             "remove mud from dense chords.",
-      "Mix" },
+      "Mix",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_CHOIR_AIR_DB] =
     { "choirAirDb", "Choir Air", PL_PARAM_FLOAT,
       -12.0, 12.0, 0.0, 0.1, 1, NULL, 0,
@@ -533,7 +669,9 @@ static const PL_ParamDesc kParams[] = {
             "stays untouched, 0 dB is an exact bypass and it adds zero "
             "latency. A gentle cut tucks WSOLA/PSOLA harmonies softly behind "
             "the dry lead, a boost adds shimmer to the top.",
-      "Mix" },
+      "Mix",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-92 / WP-100c: Portamento fuer MIDI Mono/Poly/Scale/Chord.
      * Continuously variable integer slider -1..501. Default Off (-1) haelt
      * die Audio-Referenzdateien bit-identisch. */
@@ -544,7 +682,9 @@ static const PL_ParamDesc kParams[] = {
             "MIDI Chord: -1 = Off (always snap), 0 = Overlap (0 ms gap, "
             "overlapping keys only), 1..500 ms = Legato gap/pause window, "
             "501 = Always (glide after any pause).",
-      "Pitch" },
+      "Pitch",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-95: Quellprofil des Detektors und Eingangs-Pegelgate. Beide
      * ausschliesslich am Ende angehaengt; Default Vocal + -66 dBFS haelt die
      * Audio-Referenzdateien bit-identisch. */
@@ -552,12 +692,16 @@ static const PL_ParamDesc kParams[] = {
     { "detectionProfile", "Detection Profile", PL_PARAM_CHOICE,
       0.0, 1.0, 0.0, 1.0, 0, kDetectionProfileChoices, 2,
       "", "Pitch detector profile: Vocal (with vocal-fry guard) or Bass "
-          "(low-latency pluck & damping guard).", "Detection" },
+          "(low-latency pluck & damping guard).", "Detection",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_LEVEL_GATE_DB] =
     { "levelGateDb", "Level Gate", PL_PARAM_FLOAT,
       -66.0, -20.0, -66.0, 0.5, 1, NULL, 0,
       "dBFS", "Minimum input level for pitch detection (-66 dBFS = legacy "
-              "default).", "Detection" },
+              "default).", "Detection",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-96: Detector Sync (Ziel-Latenz-Lookahead, nicht automatisierbar) und
      * Wet Attack Swell (0 Samples Extra-Latenz). Ausschliesslich am Ende. */
     [PL_PARAM_DETECTOR_SYNC_MS] =
@@ -566,12 +710,16 @@ static const PL_ParamDesc kParams[] = {
       "ms", "Manual target latency for detector-to-engine sync lookahead "
             "(only when Detector Sync = Manual). Adds delay only when motor "
             "latency is lower.",
-      "Detection" },
+      "Detection",
+      PL_PARAM_STRUCTURAL_CONDITIONAL
+    },
     [PL_PARAM_WET_ATTACK_SWELL_MS] =
     { "wetAttackSwellMs", "Wet Attack Swell", PL_PARAM_FLOAT,
       0.0, 60.0, 0.0, 1.0, 1, NULL, 0,
       "ms", "Soft wet-only swell after pitch-detector attack transitions "
-            "(0 ms = Off, 0 samples extra latency).", "Detection" },
+            "(0 ms = Off, 0 samples extra latency).", "Detection",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-96b: Betriebsart des Detector Sync. Auto leitet das Ziel aus Profil und
      * Pitch Min ab und deaktiviert sich in Free / Fixed Root; Manual nutzt den
      * Sync Target-Regler. Nicht automatisierbar (Latenz/Rebuild). */
@@ -580,7 +728,9 @@ static const PL_ParamDesc kParams[] = {
       0.0, 2.0, 0.0, 1.0, 0, kDetectorSyncModeChoices, 3,
       "", "Off disables the lookahead. Auto derives the target from Detection "
           "Profile and Pitch Min and stays at 0 ms in Free or Fixed Root. "
-          "Manual uses the Sync Target slider.", "Detection" },
+          "Manual uses the Sync Target slider.", "Detection",
+      PL_PARAM_STRUCTURAL_YES
+    },
     /* WP-97: Umschaltbare Tonhoehen-Erkennung und getrennte Input-1-/Input-2-
      * (Sidechain-)Konfiguration. Ausschliesslich am Ende (gesamt 70). */
     [PL_PARAM_PITCH_DETECTOR] =
@@ -588,30 +738,42 @@ static const PL_ParamDesc kParams[] = {
       0.0, 2.0, 0.0, 1.0, 0, kPitchDetectorChoices, 3,
       "", "Pitch detection algorithm for Input 1 (Main): YIN (legacy, "
           "bit-identical), YIN Fast (backward-anchored, low bass latency) "
-          "or MPM (McLeod, one FFT per window, fastest lock).", "Detection" },
+          "or MPM (McLeod, one FFT per window, fastest lock).", "Detection",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_REF_PITCH_DETECTOR] =
     { "refPitchDetector", "Sidechain Detector", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kPitchDetectorChoices, 3,
       "", "Pitch detection algorithm for Input 2 (Sidechain): YIN, "
-          "YIN Fast or MPM.", "Detection" },
+          "YIN Fast or MPM.", "Detection",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_REF_DETECTION_PROFILE] =
     { "refDetectionProfile", "Sidechain Profile", PL_PARAM_CHOICE,
       0.0, 1.0, 0.0, 1.0, 0, kDetectionProfileChoices, 2,
       "", "Detection profile of Input 2 (Sidechain): Vocal or Bass. Only "
-          "active in Sidechain pitch mode.", "Detection" },
+          "active in Sidechain pitch mode.", "Detection",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_REF_PITCH_MIN_HZ] =
     { "refPitchMinHz", "Sidechain Pitch Min", PL_PARAM_FLOAT,
       20.0, 500.0, 25.0, 1.0, 0, NULL, 0,
-      "Hz", "Lower pitch limit of Input 2 (Sidechain) detection.", "Detection" },
+      "Hz", "Lower pitch limit of Input 2 (Sidechain) detection.", "Detection",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_REF_PITCH_MAX_HZ] =
     { "refPitchMaxHz", "Sidechain Pitch Max", PL_PARAM_FLOAT,
       500.0, 4000.0, 1200.0, 1.0, 0, NULL, 0,
-      "Hz", "Upper pitch limit of Input 2 (Sidechain) detection.", "Detection" },
+      "Hz", "Upper pitch limit of Input 2 (Sidechain) detection.", "Detection",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_REF_LEVEL_GATE_DB] =
     { "refLevelGateDb", "Sidechain Level Gate", PL_PARAM_FLOAT,
       -66.0, -20.0, -66.0, 0.5, 1, NULL, 0,
       "dBFS", "Minimum input level for Input 2 (Sidechain) pitch detection.",
-      "Detection" },
+      "Detection",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-100: Voice Unison / adaptive Voice-Fill. Ausschliesslich am Ende
      * angehaengt (gesamt 82); Default 0 = Off (1x) ist ein bit-identischer
      * Bypass. */
@@ -621,7 +783,9 @@ static const PL_ParamDesc kParams[] = {
       "", "Doubles active notes or harmony voices up to Max Voices in MIDI "
           "Poly, MIDI Mono, Scale and MIDI Chord (Off 1x, fixed 2x/3x/4x, or "
           "adaptive Fill with clone-first stealing; 0 ms extra latency).",
-      "Mix" },
+      "Mix",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-110: Voice Character (Residual-Timbre-Shaping), ausschliesslich am
      * Ende (gesamt 83); Default 0 % = bit-identischer Bypass. */
     [PL_PARAM_VOICE_CHARACTER] =
@@ -632,7 +796,9 @@ static const PL_ParamDesc kParams[] = {
            "(great for Unison & Fixed Stack) plus register bias (firmer gritty "
            "basses, softer airy sopranos). Active in Formant Preserve & Flat "
            "across all 5 engines, 0 ms latency.",
-      "Humanize" },
+      "Humanize",
+      PL_PARAM_STRUCTURAL_NO
+    },
     /* WP-111: optionaler zentrierter Whitening-Lookahead (+6,7 ms @ 48 kHz)
      * fuer die vier LPC-Motoren. Default 0 (Aus) haelt Latenz und Referenzen
      * bit-identisch. Nicht automatisierbar (Latenzwechsel via Poly-Swap). */
@@ -642,7 +808,9 @@ static const PL_ParamDesc kParams[] = {
       "", "Centers LPC formant analysis on the audio (+6.7 ms latency on "
           "WSOLA/PSOLA/Pitch-Sync/Multi-Res; 0 ms on Phase Vocoder) for "
           "zero-lag speech formant preservation. Off = 0 ms extra latency.",
-      "Formant" },
+      "Formant",
+      PL_PARAM_STRUCTURAL_YES
+    },
     /* WP-114b: Audio Freeze / Playable Vocal Synth & Voice ADSR.
      * Ausschliesslich am Ende angehaengt (gesamt 95); Defaults halten den
      * Audiosignalweg 100 % bit-identisch und die Latenz bei 0 ms extra. */
@@ -652,66 +820,88 @@ static const PL_ParamDesc kParams[] = {
       "", "Hold-to-Sample trigger: hold >= 180 ms samples and commits the "
           "captured loop on release; a short tap clears a frozen loop or "
           "does nothing while live. Off = bit-identical bypass, 0 ms extra "
-          "latency.", "Freeze" },
+          "latency.", "Freeze",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_FREEZE_MODE] =
     { "freezeMode", "Freeze Mode", PL_PARAM_CHOICE,
       0.0, 2.0, 0.0, 1.0, 0, kFreezeModeChoices, 3,
       "", "Loop mode: Smooth Pad (wandering phase-aligned Hann grains), "
           "Phase Loop (center-aligned forward loop) or Ping-Pong "
           "(center-aligned forward/reverse loop). Switched live without "
-          "rebuild or extra latency.", "Freeze" },
+          "rebuild or extra latency.", "Freeze",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_FREEZE_PITCH_FOLLOW] =
     { "freezePitchFollow", "Pitch Follow", PL_PARAM_CHOICE,
       0.0, 1.0, 0.0, 1.0, 0, kFreezePitchFollowChoices, 2,
       "", "Pitch tracking while frozen: Frozen keeps the captured loop "
           "vowel fixed; Live Input feeds the live microphone to the "
           "detector and transposes the frozen vowel to your live melody.",
-      "Freeze" },
+      "Freeze",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_FREEZE_XFADE_PCT] =
     { "freezeXfadePct", "Loop Crossfade", PL_PARAM_FLOAT,
       2.0, 50.0, 30.0, 1.0, 1, NULL, 0,
       "%", "Loop crossfade width in percent of the captured loop "
            "(2..50 %, default 30 %); maps to an effective millisecond "
-           "window per mode shown live in the UI.", "Freeze" },
+           "window per mode shown live in the UI.", "Freeze",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_FREEZE_AUTO_LEVEL] =
     { "freezeAutoLevel", "Auto Level", PL_PARAM_BOOL,
       0.0, 1.0, 1.0, 1.0, 1, NULL, 0,
       "", "Normalises the captured vowel/loop to -18 dBFS with a -1 dBFS "
           "peak safety cap (does not boost silence below -54 dBFS).",
-      "Freeze" },
+      "Freeze",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_SUSTAIN_MODE] =
     { "sustainMode", "Sustain Pedal (CC64)", PL_PARAM_CHOICE,
       0.0, 1.0, 0.0, 1.0, 0, kSustainModeChoices, 2,
       "", "Role of MIDI CC64: Hold Notes (classic sustain) or Freeze "
           "(hold-to-sample; CC64 is consumed and never sustains MIDI "
-          "notes).", "MIDI" },
+          "notes).", "MIDI",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_FREEZE_MIDI_CC] =
     { "freezeMidiCc", "Freeze MIDI CC", PL_PARAM_INT,
       0.0, 119.0, 0.0, 1.0, 0, NULL, 0,
       "", "Optional dedicated MIDI CC (1..119, 0 = Off) using the same "
           "hold-to-sample trigger logic. CC1 (mod wheel), CC64 and "
-          "CC120/123 keep their dedicated roles.", "MIDI" },
+          "CC120/123 keep their dedicated roles.", "MIDI",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_ENV_ATTACK_MS] =
     { "envAttackMs", "Env Attack", PL_PARAM_FLOAT,
       0.0, 2000.0, 0.0, 1.0, 1, NULL, 0,
       "ms", "Per-voice ADSR attack for MIDI notes (0 = fast anti-click "
             "ramp). Shapes MIDI Mono/Poly; Free/Scale/Chord/Fixed Stack "
-            "held voices stay unaffected.", "Freeze" },
+            "held voices stay unaffected.", "Freeze",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_ENV_DECAY_MS] =
     { "envDecayMs", "Env Decay", PL_PARAM_FLOAT,
       0.0, 2000.0, 0.0, 1.0, 1, NULL, 0,
       "ms", "Per-voice ADSR decay time from 1.0 down to Sustain (0 = off). "
-            "Shapes MIDI notes only.", "Freeze" },
+            "Shapes MIDI notes only.", "Freeze",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_ENV_SUSTAIN_PCT] =
     { "envSustainPct", "Env Sustain", PL_PARAM_FLOAT,
       0.0, 100.0, 100.0, 1.0, 1, NULL, 0,
       "%", "Per-voice ADSR sustain level (0..100 %; 100 % = full level). "
-           "Shapes MIDI notes only.", "Freeze" },
+           "Shapes MIDI notes only.", "Freeze",
+      PL_PARAM_STRUCTURAL_NO
+    },
     [PL_PARAM_ENV_RELEASE_MS] =
     { "envReleaseMs", "Env Release", PL_PARAM_FLOAT,
       20.0, 4000.0, 20.0, 1.0, 1, NULL, 0,
       "ms", "Per-voice ADSR release time (20..4000 ms). Default 20 ms "
-            "matches the legacy anti-click release.", "Freeze" }
+            "matches the legacy anti-click release.", "Freeze",
+      PL_PARAM_STRUCTURAL_NO
+    }
 };
 
 /* Bindet die Tabellengroesse an das Enum: fehlt/doppelt eine Zeile,
@@ -866,6 +1056,22 @@ PL_ParamTarget pl_params_target(PL_ParamId id)
     if ((int)id < 0 || (int)id >= PL_PARAM_COUNT)
         return PL_TARGET_UNKNOWN;
     return kTargets[(int)id];
+}
+
+int pl_params_is_structural(PL_ParamId id, int detectorSyncMode)
+{
+    const PL_ParamDesc* d;
+    if ((int)id < 0 || (int)id >= PL_PARAM_COUNT)
+        return 0;
+    d = &kParams[(int)id];
+    if (d->structural == PL_PARAM_STRUCTURAL_YES)
+        return 1;
+    if (d->structural == PL_PARAM_STRUCTURAL_CONDITIONAL) {
+        /* detectorSyncMs wirkt nur im Manual-Modus (PL_POLY_SYNC_MANUAL = 2). */
+        return (id == PL_PARAM_DETECTOR_SYNC_MS
+                && detectorSyncMode == 2) ? 1 : 0;
+    }
+    return 0;
 }
 
 /* --- Label-/Choice-API (WP-21) -------------------------------------------- */

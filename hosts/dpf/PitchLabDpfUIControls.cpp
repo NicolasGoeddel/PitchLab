@@ -24,7 +24,7 @@
 #include "pl_beatbox_sep.h"
 #include "pl_buildinfo.h"
 #include "pl_chord_detect.h"
-#include "pl_factor_resolver.h"
+#include "pl_midi_types.h"
 #include "pl_freeze.h"
 #include "pl_harmony.h"
 #include "pl_params.h"

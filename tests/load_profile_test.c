@@ -2,9 +2,8 @@
  * PitchLab - Lastprofil und Belastungsszenarien (WP-02)
  *
  * Simulierter Audio-Thread: Die Verarbeitung laeuft in einem EIGENEN Thread
- * (pthread), der Block fuer Block treibt. `pl_instance` (WP-30) existiert noch
- * nicht; deshalb werden die heute vorhandenen C-Module direkt genutzt
- * (Codec-Engine, Poly-Engine/Voice-Pool, Bend, MIDI-Out, MIDI-Latenzring).
+ * (pthread), der Block fuer Block treibt. Genutzt werden die produktiven
+ * C-Module (Poly-Engine/Voice-Pool, Bend, MIDI-Out, MIDI-Latenzring).
  *
  * RT-Guard: Jeder Block wird in eine geschuetzte Region
  * (pl_rt_guard_enter/exit) gelegt. Allokation/Freigabe innerhalb dieser Region
@@ -13,11 +12,10 @@
  * Plattform).
  *
  * Szenarien (alle deterministisch, fester Seed):
- *   1. Blockgroessenmatrix 1/64/512/1024 auf dem Mono-Codec-Pfad.
- *   2. Modus-/Konfigurationswechsel im laufenden Betrieb, soweit ohne
- *      pl_instance moeglich: FFT-/Oversampling-Wechsel und Kanalwechsel ueber
- *      die Codec-API. Adapter-seitige Moduswechsel/Reconfig-Queue gehen erst
- *      mit WP-30 und werden als SKIP ausgewiesen.
+ *   1. Blockgroessenmatrix 1/64/512/1024 auf dem Poly-Engine-Pfad.
+ *   2. Konfigurationswechsel im laufenden Betrieb: FFT-/Oversampling-Wechsel
+ *      und Kanalwechsel ueber pl_poly_engine_prepare (jeweils ausserhalb der
+ *      geschuetzten Region auf dem Message-Thread).
  *   3. Noten-/Bend-Sturm ueber Poly-Engine + Bend + MIDI-Module, mit Events an
  *      Offset 0 und am letzten Sample-Index eines Blocks.
  *   4. Ueberlast/Absurdwerte: erzwungene Zusatzlast, Stille, DC, Inf/NaN.
@@ -45,7 +43,6 @@
 #include <pthread.h>
 
 #include "pl_rt_guard.h"
-#include "pitch_shifter_codec.h"
 #include "pl_poly_engine.h"
 #include "pl_bend.h"
 #include "pl_midi_out.h"
@@ -272,55 +269,53 @@ static void add_row(const char* name, int blockSize, long blocks,
 }
 
 /* ------------------------------------------------------------------ */
-/*                       Mono-Codec-Szenarien                         */
+/*                    Poly-Engine-Szenarien                           */
 /* ------------------------------------------------------------------ */
 
-static int codec_init(void** h, int nch,
-                      PITCH_SHIFTER_FFTSIZE_OPTIONS fft,
-                      PITCH_SHIFTER_OSAMP_OPTIONS os, float factor)
+static PL_PolyEngine* poly_init(int nch, int fft, int osamp)
 {
-    pitch_shifter_create(h);
-    if (*h == NULL)
-        return 0;
-
-    pitch_shifter_init(*h, LOAD_SR);
-    pitch_shifter_setNumChannels(*h, nch);
-    pitch_shifter_setFFTSizeOption(*h, fft);
-    pitch_shifter_setOSampOption(*h, os);
-    pitch_shifter_setSmoothingTimeMs(*h, 20.0f);
-    pitch_shifter_setPitchShiftFactor(*h, factor);
-    return pitch_shifter_initCodec(*h);
+    PL_PolyEngine* e = pl_poly_engine_create();
+    if (e == NULL)
+        return NULL;
+    pl_poly_engine_set_fft_size(e, fft, osamp);
+    pl_poly_engine_prepare(e, (double)LOAD_SR, nch, 1024);
+    pl_poly_engine_set_max_voices(e, 8);
+    pl_poly_engine_set_reference(e, PL_POLY_REF_FOLLOW_INPUT);
+    pl_poly_engine_set_detected_f0(e, 220.0f, 1);
+    pl_poly_engine_set_dry_wet(e, 1.0f);
+    pl_poly_engine_note_on(e, 57, 100);
+    return e;
 }
 
-static const char* mono_phase(int bs)
+static const char* poly_phase(int bs)
 {
     switch (bs) {
-        case 1:    return "mono block=1";
-        case 64:   return "mono block=64";
-        case 128:  return "mono block=128";
-        case 512:  return "mono block=512";
-        case 1024: return "mono block=1024";
-        default:   return "mono block=?";
+        case 1:    return "poly block=1";
+        case 64:   return "poly block=64";
+        case 128:  return "poly block=128";
+        case 512:  return "poly block=512";
+        case 1024: return "poly block=1024";
+        default:   return "poly block=?";
     }
 }
 
 typedef struct {
-    void*        codec;
-    int          blockSize;
-    int          nch;
-    const float* in;
-    const float* inR;
-    float*       out;
-    float*       outR;
-    long         n;
-    long         durStart;
-    long         blocks;
-    int          finite;
-} MonoJob;
+    PL_PolyEngine* poly;
+    int            blockSize;
+    int            nch;
+    const float*   in;
+    const float*   inR;
+    float*         out;
+    float*         outR;
+    long           n;
+    long           durStart;
+    long           blocks;
+    int            finite;
+} PolyJob;
 
-static void mono_worker(void* ctx)
+static void poly_worker(void* ctx)
 {
-    MonoJob* j = (MonoJob*)ctx;
+    PolyJob* j = (PolyJob*)ctx;
     long pos = 0;
     long bi  = j->durStart;
     int  nch = j->nch;
@@ -343,8 +338,8 @@ static void mono_worker(void* ctx)
 
         {
             double t0 = now_sec();
-            pl_rt_guard_enter(mono_phase(j->blockSize));
-            pitch_shifter_process(j->codec, pin, pout, nch, nch, nb);
+            pl_rt_guard_enter(poly_phase(j->blockSize));
+            pl_poly_engine_process(j->poly, pin, pout, nch, nb);
             pl_rt_guard_exit();
             g_dur[bi++] = now_sec() - t0;
         }
@@ -364,13 +359,12 @@ static void mono_worker(void* ctx)
 
 static void run_block_matrix(int bs)
 {
-    void*   h = NULL;
-    MonoJob job;
+    PL_PolyEngine* poly = poly_init(1, LOAD_FFT, LOAD_OSAMP);
+    PolyJob job;
     char    name[64];
 
-    if (!codec_init(&h, 1, PITCH_SHIFTER_FFTSIZE_1024,
-                    PITCH_SHIFTER_OSAMP_4, 1.0f)) {
-        printf("[FAIL] codec_init (matrix block=%d)\n", bs);
+    if (poly == NULL) {
+        printf("[FAIL] poly_init (matrix block=%d)\n", bs);
         g_fail++;
         return;
     }
@@ -379,7 +373,7 @@ static void run_block_matrix(int bs)
 
     pl_rt_guard_reset();
     memset(&job, 0, sizeof(job));
-    job.codec     = h;
+    job.poly      = poly;
     job.blockSize = bs;
     job.nch       = 1;
     job.in        = g_in;
@@ -388,12 +382,12 @@ static void run_block_matrix(int bs)
     job.durStart  = 0;
     job.finite    = 1;
 
-    if (!run_audio_thread(mono_worker, &job)) {
+    if (!run_audio_thread(poly_worker, &job)) {
         printf("[FAIL] Audio-Thread (matrix block=%d)\n", bs);
         g_fail++;
     }
 
-    snprintf(name, sizeof(name), "mono block=%d", bs);
+    snprintf(name, sizeof(name), "poly block=%d", bs);
     report_guard(name);
     add_row(name, bs, job.blocks, g_dur, (double)bs / (double)LOAD_SR, NULL);
 
@@ -402,24 +396,23 @@ static void run_block_matrix(int bs)
         g_fail++;
     }
 
-    pitch_shifter_destroy(&h);
+    pl_poly_engine_destroy(&poly);
 }
 
-/* Konfigurationswechsel: FFT 1024/osamp4 -> 2048/osamp8 -> Stereo. Die
- * Re-Init allokiert und laeuft deshalb AUSSERHALB der geschuetzten Region
- * (Message-Thread). Nur die Verarbeitung ist geschuetzt. */
+/* Konfigurationswechsel: FFT 1024/osamp4 -> 2048/osamp8 -> Stereo. Der
+ * Neuaufbau (prepare) allokiert und laeuft deshalb AUSSERHALB der
+ * geschuetzten Region (Message-Thread). Nur die Verarbeitung ist geschuetzt. */
 static void run_config_switch(void)
 {
-    void*   h = NULL;
-    MonoJob job;
-    long    total = 0;
+    PL_PolyEngine* poly = poly_init(1, 1024, 4);
+    PolyJob job;
+    int     total = 0;
     int     finite = 1;
     const int bs = 128;
     char    name[80];
 
-    if (!codec_init(&h, 1, PITCH_SHIFTER_FFTSIZE_1024,
-                    PITCH_SHIFTER_OSAMP_4, 1.0f)) {
-        printf("[FAIL] codec_init (config_switch)\n");
+    if (poly == NULL) {
+        printf("[FAIL] poly_init (config_switch)\n");
         g_fail++;
         return;
     }
@@ -431,39 +424,47 @@ static void run_config_switch(void)
 
     /* Segment 1: mono, FFT 1024 / osamp 4. */
     memset(&job, 0, sizeof(job));
-    job.codec = h; job.blockSize = bs; job.nch = 1;
+    job.poly = poly; job.blockSize = bs; job.nch = 1;
     job.in = g_in; job.out = g_out; job.n = LOAD_SEG_N;
     job.durStart = 0; job.finite = 1;
-    if (!run_audio_thread(mono_worker, &job)) { printf("[FAIL] Segment 1\n"); g_fail++; }
-    total += job.blocks;
+    if (!run_audio_thread(poly_worker, &job)) { printf("[FAIL] Segment 1\n"); g_fail++; }
+    total += (int)job.blocks;
     if (!job.finite) finite = 0;
 
     /* Rekonfiguration (Message-Thread, ausserhalb der Region). */
-    pitch_shifter_setFFTSizeOption(h, PITCH_SHIFTER_FFTSIZE_2048);
-    pitch_shifter_setOSampOption(h, PITCH_SHIFTER_OSAMP_8);
-    (void)pitch_shifter_initCodec(h);
+    pl_poly_engine_set_fft_size(poly, 2048, 8);
+    pl_poly_engine_prepare(poly, (double)LOAD_SR, 1, 1024);
+    pl_poly_engine_set_max_voices(poly, 8);
+    pl_poly_engine_set_reference(poly, PL_POLY_REF_FOLLOW_INPUT);
+    pl_poly_engine_set_detected_f0(poly, 220.0f, 1);
+    pl_poly_engine_set_dry_wet(poly, 1.0f);
+    pl_poly_engine_note_on(poly, 57, 100);
 
     /* Segment 2: mono, FFT 2048 / osamp 8. */
     memset(&job, 0, sizeof(job));
-    job.codec = h; job.blockSize = bs; job.nch = 1;
+    job.poly = poly; job.blockSize = bs; job.nch = 1;
     job.in = g_in + LOAD_SEG_N; job.out = g_out + LOAD_SEG_N;
     job.n = LOAD_SEG_N; job.durStart = total; job.finite = 1;
-    if (!run_audio_thread(mono_worker, &job)) { printf("[FAIL] Segment 2\n"); g_fail++; }
-    total += job.blocks;
+    if (!run_audio_thread(poly_worker, &job)) { printf("[FAIL] Segment 2\n"); g_fail++; }
+    total += (int)job.blocks;
     if (!job.finite) finite = 0;
 
     /* Kanalwechsel auf Stereo (Message-Thread). */
-    pitch_shifter_setNumChannels(h, 2);
-    (void)pitch_shifter_initCodec(h);
+    pl_poly_engine_prepare(poly, (double)LOAD_SR, 2, 1024);
+    pl_poly_engine_set_max_voices(poly, 8);
+    pl_poly_engine_set_reference(poly, PL_POLY_REF_FOLLOW_INPUT);
+    pl_poly_engine_set_detected_f0(poly, 220.0f, 1);
+    pl_poly_engine_set_dry_wet(poly, 1.0f);
+    pl_poly_engine_note_on(poly, 57, 100);
 
     /* Segment 3: stereo. */
     memset(&job, 0, sizeof(job));
-    job.codec = h; job.blockSize = bs; job.nch = 2;
+    job.poly = poly; job.blockSize = bs; job.nch = 2;
     job.in = g_in + 2 * LOAD_SEG_N;   job.inR = g_inR + 2 * LOAD_SEG_N;
     job.out = g_out + 2 * LOAD_SEG_N; job.outR = g_outR + 2 * LOAD_SEG_N;
     job.n = LOAD_SEG_N; job.durStart = total; job.finite = 1;
-    if (!run_audio_thread(mono_worker, &job)) { printf("[FAIL] Segment 3\n"); g_fail++; }
-    total += job.blocks;
+    if (!run_audio_thread(poly_worker, &job)) { printf("[FAIL] Segment 3\n"); g_fail++; }
+    total += (int)job.blocks;
     if (!job.finite) finite = 0;
 
     snprintf(name, sizeof(name),
@@ -476,7 +477,7 @@ static void run_config_switch(void)
         g_fail++;
     }
 
-    pitch_shifter_destroy(&h);
+    pl_poly_engine_destroy(&poly);
 }
 
 /* ------------------------------------------------------------------ */
@@ -677,14 +678,14 @@ static void run_storm(int bs, int n)
 /* ------------------------------------------------------------------ */
 
 typedef struct {
-    void*  codec;
-    int    blockSize;
-    long   n;
-    long   durStart;
-    long   blocks;
-    int    finite;
-    double recoverySum;
-    long   recoverySamples;
+    PL_PolyEngine* poly;
+    int            blockSize;
+    long           n;
+    long           durStart;
+    long           blocks;
+    int            finite;
+    double         recoverySum;
+    long           recoverySamples;
 } OverloadJob;
 
 static void overload_worker(void* ctx)
@@ -730,10 +731,10 @@ static void overload_worker(void* ctx)
         pout[0] = g_chunkOut;
 
         t0 = now_sec();
-        pl_rt_guard_enter("overload");
+        pl_rt_guard_enter("poly overload");
         if (phase == 3)
             busy_work(0.004);                   /* kuenstliche Zusatzlast */
-        pitch_shifter_process(j->codec, pin, pout, 1, 1, nb);
+        pl_poly_engine_process(j->poly, pin, pout, 1, nb);
         pl_rt_guard_exit();
         g_dur[bi++] = now_sec() - t0;
 
@@ -756,13 +757,12 @@ static void overload_worker(void* ctx)
 
 static void run_overload(void)
 {
-    void*       h = NULL;
+    PL_PolyEngine* poly = poly_init(1, 1024, 4);
     OverloadJob job;
     const int   bs = 128;
 
-    if (!codec_init(&h, 1, PITCH_SHIFTER_FFTSIZE_1024,
-                    PITCH_SHIFTER_OSAMP_4, 1.0f)) {
-        printf("[FAIL] codec_init (overload)\n");
+    if (poly == NULL) {
+        printf("[FAIL] poly_init (overload)\n");
         g_fail++;
         return;
     }
@@ -771,7 +771,7 @@ static void run_overload(void)
 
     pl_rt_guard_reset();
     memset(&job, 0, sizeof(job));
-    job.codec     = h;
+    job.poly      = poly;
     job.blockSize = bs;
     job.n         = LOAD_OVERLOAD_N;
     job.durStart  = 0;
@@ -809,7 +809,7 @@ static void run_overload(void)
         }
     }
 
-    pitch_shifter_destroy(&h);
+    pl_poly_engine_destroy(&poly);
 }
 
 /* ------------------------------------------------------------------ */
@@ -855,11 +855,6 @@ int main(void)
         run_block_matrix(blocksizes[i]);
 
     run_config_switch();
-
-    printf("[SKIP] Adapter-seitige Moduswechsel (FREE/MIDI/REFERENCE) und "
-           "Reconfig-Queue: wartet auf WP-30\n");
-    printf("[SKIP] pl_instance-Latenz-/Service-Pfad im Audio-Thread: "
-           "wartet auf WP-30\n");
 
     run_storm(128, 8192);
     run_storm(64, 4096);

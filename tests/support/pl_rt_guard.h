@@ -11,6 +11,8 @@
  *   Der Test-Link bekommt von CMake (PL_RT_CHECK=ON) die GNU-ld-Optionen
  *       -Wl,--wrap=malloc -Wl,--wrap=calloc
  *       -Wl,--wrap=realloc -Wl,--wrap=free
+ *       -Wl,--wrap=aligned_alloc -Wl,--wrap=posix_memalign
+ *       -Wl,--wrap=memalign -Wl,--wrap=valloc
  *   Damit biegt der Linker ALLE noch unaufgeloesten Referenzen auf diese
  *   Symbole aus den beteiligten Objektdateien (u. a. third_party/md_malloc/
  *   md_malloc.c, src/dsp/pl_fft.c, third_party/kissfft) auf die hier
@@ -75,8 +77,9 @@ int pl_rt_guard_violation_count(void);
 
 /* Liest Verstoss i (0-basiert) aus. Rueckgabe 1 = gueltig, 0 = ungueltig.
  * `phase`/`kind` duerfen NULL sein. `kind` ist "malloc"/"calloc"/"realloc"/
- * "free"/"lock". Die zurueckgegebenen Zeiger sind statische Literale bzw. die
- * beim enter() uebergebene Phase. */
+ * "free"/"aligned_alloc"/"posix_memalign"/"memalign"/"valloc"/"lock".
+ * Die zurueckgegebenen Zeiger sind statische Literale bzw. die beim enter()
+ * uebergebene Phase. */
 int pl_rt_guard_violation_at(int i, const char** phase, const char** kind);
 
 /* Meldet einen Lock-Verdacht. Wirkt nur innerhalb einer geschuetzten Region

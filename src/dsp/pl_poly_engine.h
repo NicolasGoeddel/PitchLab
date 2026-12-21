@@ -326,6 +326,15 @@ int   pl_poly_engine_get_effective_max_voices(const PL_PolyEngine* eng);
  * (PL_LATENCY_FRAME + konfigurierte FFT, osamp- und kanalunabhaengig). */
 int   pl_poly_engine_get_latency(const PL_PolyEngine* eng);
 
+/* Audit E / P1.8b: EINZIGE Nominal-Latenzformel des Repos (Engine + Presets).
+ * Berechnet die erwartete Latenz fuer eine Konfiguration, ohne eine Engine
+ * zu bauen. `formantMode` ist Teil der stabilen Signatur (Lookahead wirkt
+ * unabhaengig vom Formant-Modus auf den vier LPC-Motoren). */
+int   pl_poly_engine_nominal_latency_for_config(
+          int motor, int fftSize, int psyncWindowMs, double sampleRate,
+          int beatboxEnabled, int formantLookahead, int formantMode,
+          int pitchSource, int detectorSyncMode, float detectorSyncMs);
+
 /* Audit D6/D7 Diagnose: samplerate-skalierte WSOLA-Unison-Resync-Geometrie
  * (Crossfade-Samples, Match-Frames). */
 void  pl_poly_engine_get_wsola_resync(const PL_PolyEngine* eng,

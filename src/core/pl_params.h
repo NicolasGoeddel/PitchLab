@@ -22,6 +22,15 @@ typedef enum {
     PL_PARAM_BOOL
 } PL_ParamType;
 
+/* Audit E / P1.8b: strukturelle Wirkung eines Parameters (Design/SSOT).
+ * Strukturelle Parameter koennen die Engine-/Latenzgeometrie aendern und
+ * loesen deshalb im Adapter einen Rebuild-Hinweis (Swap-Flash) aus. */
+typedef enum {
+    PL_PARAM_STRUCTURAL_NO          = 0,
+    PL_PARAM_STRUCTURAL_YES         = 1,
+    PL_PARAM_STRUCTURAL_CONDITIONAL = 2  /* z. B. detectorSyncMs in Manual */
+} PL_ParamStructural;
+
 /*
  * Stabile Parameter-IDs (WP-20 Teil B).
  *
@@ -257,6 +266,8 @@ typedef enum {
  *  - unit        : Einheit fuer die Doku (z. B. "st", "Hz"); "" = keine.
  *  - doc         : Kurzbeschreibung/Wirkstelle fuer die Doku.
  *  - uiGroup     : UI-Gruppe (rein dokumentarisch).
+ *  - structural  : PL_ParamStructural (14. Feld; Append-only, damit
+ *                  positional parsende Tools/Contract-Tests stabil bleiben).
  */
 typedef struct PL_ParamDesc {
     const char*        id;
@@ -272,6 +283,7 @@ typedef struct PL_ParamDesc {
     const char*        unit;
     const char*        doc;
     const char*        uiGroup;
+    int                structural;
 } PL_ParamDesc;
 
 /* Anzahl der Parameter. */
@@ -291,6 +303,11 @@ PL_ParamId pl_params_id_at(int index);
 
 /* Primaeres Zielmodul des Parameters (PL_TARGET_UNKNOWN bei ungueltiger ID). */
 PL_ParamTarget pl_params_target(PL_ParamId id);
+
+/* Audit E / P1.8b: 1, wenn der Parameter strukturell wirkt. Bedingte
+ * Parameter (detectorSyncMs) wirken nur im Manual-Sync-Modus (mode == 2,
+ * PL_POLY_SYNC_MANUAL). Ungueltige IDs liefern 0. */
+int pl_params_is_structural(PL_ParamId id, int detectorSyncMode);
 
 /*
  * Label-/Choice-API (WP-21).

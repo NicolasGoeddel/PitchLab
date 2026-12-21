@@ -64,6 +64,10 @@ dpf_add_plugin(PitchLab
         DpfPresets.cpp
         DpfUiStyle.cpp
         DpfVizStage.cpp
+        DpfVizPitch.cpp
+        DpfVizSpectrum.cpp
+        DpfVizWaterfall.cpp
+        DpfVizXray.cpp
 )
 
 target_include_directories(PitchLab
@@ -88,11 +92,15 @@ set_source_files_properties(
     "${CMAKE_CURRENT_SOURCE_DIR}/DpfPresets.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/DpfUiStyle.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/DpfVizStage.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/DpfVizPitch.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/DpfVizSpectrum.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/DpfVizWaterfall.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/DpfVizXray.cpp"
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
 )
 
 # The full host-neutral core (pl_instance + pl_dsp + pl_analysis + pl_midi +
-# pl_params + pl_engine + pl_fft). Propagates include dirs to DSP and UI.
+# pl_params + pl_fft + harmony/chord detection). Propagates include dirs.
 target_link_libraries(PitchLab PUBLIC pl_core)
 
 # Dear ImGui is only needed by the UI target.

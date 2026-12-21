@@ -357,25 +357,79 @@ struct PL_PolyEngine {
 /*                                Helfer                                     */
 /* ------------------------------------------------------------------------- */
 
-/* Gemeldete Gruppenlaufzeit des Wet-Pfads.
- *
- * Quelle der Formel ist ausschliesslich pl_latency_samples() (PL_LATENCY_FRAME
- * + FFT, osamp- und kanalunabhaengig). Die Engine bezieht die FFT aus ihrer
- * TATSAECHLICH konfigurierten Groesse (eng->fftSize, Default PL_POLY_FFT_SIZE);
- * eine Konstante steht hier nicht mehr. */
-static int poly_motor_delay(const PL_PolyEngine* eng)
+/* Audit E / P1.8b: EINE Nominal-Latenzformel fuer Engine UND DpfPresets.
+ * Die Motor-Verzoegerung ist die reine Motorlatenz (ohne Frame-FIFO). */
+static int poly_nominal_motor_delay(int motor, int fftSize, int psyncWindowMs,
+                                    double sampleRate)
 {
-    int fft;
-    if (eng != NULL && eng->motor == PL_VOICE_MOTOR_PSOLA)
-        return pl_psola_nominal_latency(eng->sampleRate);
-    if (eng != NULL && eng->motor == PL_VOICE_MOTOR_PSYNC)
-        return pl_psync_nominal_latency(eng->psyncWindowMs, eng->sampleRate);
-    if (eng != NULL && eng->motor == PL_VOICE_MOTOR_WSOLA)
-        return pl_wsola_nominal_latency(eng->sampleRate);
-    if (eng != NULL && eng->motor == PL_VOICE_MOTOR_MULTIRES)
-        return pl_multires_nominal_latency(eng->fftSize);
-    fft = (eng != NULL && eng->fftSize > 0) ? eng->fftSize : PL_POLY_FFT_SIZE;
+    const double sr = (sampleRate > 0.0) ? sampleRate : 48000.0;
+    const int fft = (fftSize > 0) ? fftSize : PL_POLY_FFT_SIZE;
+    if (motor == PL_VOICE_MOTOR_PSOLA)
+        return pl_psola_nominal_latency(sr);
+    if (motor == PL_VOICE_MOTOR_PSYNC)
+        return pl_psync_nominal_latency(psyncWindowMs, sr);
+    if (motor == PL_VOICE_MOTOR_WSOLA)
+        return pl_wsola_nominal_latency(sr);
+    if (motor == PL_VOICE_MOTOR_MULTIRES)
+        return pl_multires_nominal_latency(fft);
     return fft;
+}
+
+static int poly_nominal_base_latency(int motor, int fftSize, int psyncWindowMs,
+                                     double sampleRate, int beatboxEnabled,
+                                     int lpcLookSamples)
+{
+    const double sr = (sampleRate > 0.0) ? sampleRate : 48000.0;
+    int base;
+    const int motorDelay =
+        poly_nominal_motor_delay(motor, fftSize, psyncWindowMs, sr);
+
+    if (motor == PL_VOICE_MOTOR_PSOLA
+        || motor == PL_VOICE_MOTOR_PSYNC
+        || motor == PL_VOICE_MOTOR_WSOLA
+        || motor == PL_VOICE_MOTOR_MULTIRES) {
+        base = PL_POLY_FRAME_SIZE + motorDelay;
+    } else {
+        base = pl_latency_samples(motorDelay);
+    }
+    if (beatboxEnabled != 0)
+        base += pl_beatbox_sep_nominal_latency(sr);
+    /* WP-111: einzige Quelle fuer die Lookahead-Zusatzlatenz (+6,7 ms). */
+    if (lpcLookSamples > 0)
+        base += lpcLookSamples;
+    return base;
+}
+
+/* WP-96 Teil A/B: zusaetzliche Verzoegerung, damit die Motorlatenz die
+ * gewaehlte Ziel-Latenz erreicht. Im Modus OFF sowie in Modi ohne
+ * Tonhoehenabhaengigkeit (Free, Fixed Stack; MIDI + Fixed Root setzt der
+ * Aufrufer ueber syncActive = 0) ist sie exakt 0. Nie negativ, gedeckelt
+ * durch PL_MIX_MAX_LATENCY und den vorallokierten syncRing. */
+static int poly_nominal_sync_delay(int base, double sampleRate,
+                                   int detectorSyncMode, int syncActive,
+                                   float effMs, int syncRingLen)
+{
+    int target, extra, maxExtra;
+    if (!(sampleRate > 0.0))
+        return 0;
+    if (detectorSyncMode == PL_POLY_SYNC_OFF)
+        return 0;
+    if (!syncActive)
+        return 0; /* 0 ms in Free / Fixed Root! */
+    if (!(effMs > 0.5f))
+        return 0;
+    target = (int)llround((double)effMs * 0.001 * sampleRate);
+    if (target <= base)
+        return 0;
+    extra = target - base;
+    maxExtra = PL_MIX_MAX_LATENCY - base;
+    if (maxExtra < 0)
+        maxExtra = 0;
+    if (extra > maxExtra)
+        extra = maxExtra;
+    if (syncRingLen > 0 && extra >= syncRingLen)
+        extra = syncRingLen - 1;
+    return extra;
 }
 
 /* WP-96: naechste Zweierpotenz >= v (mindestens 256). */
@@ -387,61 +441,40 @@ static int poly_next_pow2(int v)
     return p;
 }
 
+/* Gemeldete Gruppenlaufzeit des Wet-Pfads (Wrapper um die Nominalformel). */
+static int poly_motor_delay(const PL_PolyEngine* eng)
+{
+    if (eng == NULL)
+        return PL_POLY_FFT_SIZE;
+    return poly_nominal_motor_delay(eng->motor, eng->fftSize,
+                                    eng->psyncWindowMs, eng->sampleRate);
+}
+
 /* Grundlatenz des Motors ohne Detector-Sync-Lookahead. */
 static int poly_base_latency(const PL_PolyEngine* eng)
 {
-    int base;
-    if (eng != NULL && (eng->motor == PL_VOICE_MOTOR_PSOLA
-                        || eng->motor == PL_VOICE_MOTOR_PSYNC
-                        || eng->motor == PL_VOICE_MOTOR_WSOLA
-                        || eng->motor == PL_VOICE_MOTOR_MULTIRES)) {
-        base = PL_POLY_FRAME_SIZE + poly_motor_delay(eng);
-    } else {
-        base = pl_latency_samples(poly_motor_delay(eng));
-    }
-    if (eng != NULL && eng->beatboxBypass != 0)
-        base += pl_beatbox_sep_nominal_latency(eng->sampleRate);
-    /* WP-111: einzige Quelle fuer die Lookahead-Zusatzlatenz (+6,7 ms). */
-    if (eng != NULL && eng->lpcLookSamples > 0)
-        base += eng->lpcLookSamples;
-    return base;
+    if (eng == NULL)
+        return poly_nominal_base_latency(PL_VOICE_MOTOR_VOCODER,
+                                         PL_POLY_FFT_SIZE, 40, 0.0, 0, 0);
+    return poly_nominal_base_latency(
+        eng->motor, eng->fftSize, eng->psyncWindowMs, eng->sampleRate,
+        (eng->beatboxBypass != 0) ? 1 : 0, eng->lpcLookSamples);
 }
 
-/* WP-96 Teil A/B: zusaetzliche Verzoegerung, damit die Motorlatenz die
- * gewaehlte Ziel-Latenz erreicht. Im Modus OFF sowie in Modi ohne
- * Tonhoehenabhaengigkeit (Free, MIDI Mono/Poly + Fixed Root) ist sie exakt 0.
- * Nie negativ (schnelle Motoren bekommen Vorlauf, langsame wie der Phase
- * Vocoder 0 Samples), gedeckelt durch PL_MIX_MAX_LATENCY und den
- * vorallokierten syncRing. */
+/* WP-96 Teil A/B: zusaetzliche Verzoegerung aus dem Motor-Zustand. */
 static int poly_sync_delay_samples(const PL_PolyEngine* eng)
 {
-    int base, target, extra, maxExtra;
-    float effMs = 0.0f;
+    float effMs;
     if (eng == NULL || !(eng->sampleRate > 0.0))
         return 0;
-    if (eng->detectorSyncMode == PL_POLY_SYNC_OFF)
-        return 0;
-    if (!eng->syncActiveForMode)
-        return 0; /* 0 ms in Free / Fixed Root! */
     if (eng->detectorSyncMode == PL_POLY_SYNC_AUTO)
         effMs = eng->detectorSyncAutoMs;
     else
         effMs = eng->detectorSyncMs;
-    if (!(effMs > 0.5f))
-        return 0;
-    base = poly_base_latency(eng);
-    target = (int)llround((double)effMs * 0.001 * eng->sampleRate);
-    if (target <= base)
-        return 0;
-    extra = target - base;
-    maxExtra = PL_MIX_MAX_LATENCY - base;
-    if (maxExtra < 0)
-        maxExtra = 0;
-    if (extra > maxExtra)
-        extra = maxExtra;
-    if (eng->syncRingLen > 0 && extra >= eng->syncRingLen)
-        extra = eng->syncRingLen - 1;
-    return extra;
+    return poly_nominal_sync_delay(poly_base_latency(eng), eng->sampleRate,
+                                   eng->detectorSyncMode,
+                                   eng->syncActiveForMode, effMs,
+                                   eng->syncRingLen);
 }
 
 /* Einzige Latenzquelle der Engine: Grundlatenz + Sync-Lookahead. */
@@ -2187,6 +2220,39 @@ int pl_poly_engine_get_latency(const PL_PolyEngine* eng)
     return poly_latency(eng);
 }
 
+int pl_poly_engine_nominal_latency_for_config(
+    int motor, int fftSize, int psyncWindowMs, double sampleRate,
+    int beatboxEnabled, int formantLookahead, int formantMode,
+    int pitchSource, int detectorSyncMode, float detectorSyncMs)
+{
+    const double sr = (sampleRate > 0.0) ? sampleRate : 48000.0;
+    const int fft = (fftSize > 0) ? fftSize : PL_POLY_FFT_SIZE;
+    const int look = (formantLookahead != 0
+                      && motor != PL_VOICE_MOTOR_VOCODER)
+        ? pl_lpc_lookahead_samples(sr) : 0;
+    const int base = poly_nominal_base_latency(
+        motor, fft, psyncWindowMs, sr, (beatboxEnabled != 0) ? 1 : 0, look);
+    int syncActive = 1;
+    int ringLen;
+    float effMs;
+
+    (void)formantMode;
+    if (pitchSource == 0 /* PL_SRC_FREE */
+        || pitchSource == 6 /* PL_SRC_FIXED_STACK */)
+        syncActive = 0;
+    if (detectorSyncMode < PL_POLY_SYNC_OFF
+        || detectorSyncMode > PL_POLY_SYNC_MANUAL)
+        detectorSyncMode = PL_POLY_SYNC_OFF;
+    if (detectorSyncMode == PL_POLY_SYNC_AUTO)
+        effMs = 0.0f;   /* Auto-Ziel ist Konfigurationszeit (Detektor) */
+    else
+        effMs = detectorSyncMs;
+    ringLen = poly_next_pow2(
+        (int)ceil((double)PL_POLY_SYNC_MAX_MS * 0.001 * sr) + 16);
+    return base + poly_nominal_sync_delay(base, sr, detectorSyncMode,
+                                          syncActive, effMs, ringLen);
+}
+
 void pl_poly_engine_get_wsola_resync(const PL_PolyEngine* eng,
                                      int* samplesOut, int* matchFramesOut)
 {
@@ -3719,13 +3785,31 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
         for (v = 0; v < nV; v++) {
             PL_Voice* vo = pl_voice_pool_get_voice(eng->pool, v);
             const float frameF = eng->frameFactor[v];
-            if (vo == NULL || vo->engine == NULL)
+            if (vo == NULL)
                 continue;
             /* Reine IDLE-Stimmen rechnen KEINEN FFT-Frame (Hauptlast-
                Reduktion). Primende Stimmen rechnen weiter (sie primen
                sich ueber ein Frame pro Hop selbst vor). */
             if (!pl_voice_pool_voice_needs_process(eng->pool, v))
                 continue;
+            /* Audit E / P1.5: nur der aktive Motor ist allokiert. Fehlt sein
+             * Handle (Allokationsfehler), bleibt die Stimme stumm - ein
+             * Rueckfall auf einen nicht allokierten Vocoder gibt es nicht. */
+            {
+                const void* motorHandle = NULL;
+                if (eng->motor == PL_VOICE_MOTOR_PSOLA)
+                    motorHandle = vo->psola;
+                else if (eng->motor == PL_VOICE_MOTOR_PSYNC)
+                    motorHandle = vo->psync;
+                else if (eng->motor == PL_VOICE_MOTOR_WSOLA)
+                    motorHandle = vo->wsola;
+                else if (eng->motor == PL_VOICE_MOTOR_MULTIRES)
+                    motorHandle = vo->multires;
+                else
+                    motorHandle = vo->engine;
+                if (motorHandle == NULL)
+                    continue;
+            }
 
             /* WP-101b: 4-ms-Halbkosinus-Eingangsblende fuer frisch
              * gestartete/zurueckgesetzte Stimmen. 0 ms Zusatzlatenz,
@@ -3822,7 +3906,8 @@ static void poly_process_frame(PL_PolyEngine* eng, int nV, int humActive)
                 ops.processLpc    = motor_lpc_multires;
                 poly_process_voice_lpc_motor(eng, vo, &ops, vIn, frameF,
                                              0.0f, v, nActiveVoices);
-            } else {
+            } else if (eng->motor == PL_VOICE_MOTOR_VOCODER
+                       && vo->engine != NULL) {
                 /* WP-90b: erkannten Grundton an die Cepstrum-Formant-Stufe
                  * geben (pitch-adaptive Geometrie). 0,0 bei unvoiced ->
                  * bit-identische feste Geometrie. */

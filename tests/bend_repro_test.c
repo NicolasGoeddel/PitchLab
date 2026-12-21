@@ -19,9 +19,7 @@
 
 #include "pl_compat.h"
 #include "pl_bend.h"
-#include "pl_factor_resolver.h"
 #include "pl_poly_engine.h"
-#include "pitch_shifter_codec.h"
 
 #define SR       ( 48000 )
 #define BLK      ( 128 )
@@ -67,20 +65,17 @@ static double freq_in_window(const float* x, long long a, long long b)
 }
 
 /* ------------------------------------------------------------------ */
-/* M1 - MIDI_MONO: FactorResolver + PL_Bend -> Codec                  */
+/* M1 - MIDI_MONO: PL_PolyEngine (voiceCeiling=1) + PL_Bend            */
 /* ------------------------------------------------------------------ */
 static void test_mono(void)
 {
     const long long N = 2LL * SR;
     float* in  = (float*)calloc((size_t)N, sizeof(float));
     float* out = (float*)calloc((size_t)N, sizeof(float));
-    void* hPS = NULL;
-    PL_FactorResolver* r;
+    PL_PolyEngine* eng = pl_poly_engine_create();
     PL_Bend bend;
-    PL_MidiInEvent e;
     double ph = 0.0;
     long long i, blk;
-    float fBefore, fAfter;
     double semis, freqBefore, freqAfter, err, shift;
 
     for (i = 0; i < N; i++) {
@@ -89,33 +84,25 @@ static void test_mono(void)
         in[i] = (float)(0.5 * sin(ph));
     }
 
-    /* Prozessor-Kette: MIDI_MONO + Fixed A4 (detektionsunabhaengig). */
-    r = pl_factor_resolver_create();
-    pl_factor_resolver_setSource(r, PL_SRC_MIDI_MONO);
-    pl_factor_resolver_setReference(r, PL_REF_FIXED_A4);
-    pl_factor_resolver_setFixedReferenceNote(r, 69);
-    e.sampleOffset = 0; e.channel = 1; e.velocity = 100; e.value = 0;
-    e.type = PL_MIDIIN_NOTE_ON; e.note = 69;
-    pl_factor_resolver_handleEvent(r, &e);      /* Faktor 1.0 */
-
+    /* Prozessor-Kette: MIDI_MONO + Fixed A4 (detektionsunabhaengig), genau
+     * eine wirksame Stimme, wie im Produktionspfad. */
     pl_bend_init(&bend, (double)SR);
     pl_bend_set_range(&bend, 12);
     pl_bend_set_bend14(&bend, 16383);           /* Vollausschlag */
     pl_bend_advance(&bend, SR / 4);             /* 250 ms einschwingen */
     semis = (double)pl_bend_get_semis(&bend);
 
-    fBefore = pl_factor_apply_semitones_offset(
-                  pl_factor_resolver_getTargetFactor(r), 0.0f);
-    fAfter  = pl_factor_apply_semitones_offset(
-                  pl_factor_resolver_getTargetFactor(r), (float)semis);
+    pl_poly_engine_set_max_voices(eng, 1);
+    pl_poly_engine_set_voice_ceiling(eng, 1);
+    pl_poly_engine_set_dry_wet(eng, 1.0f);
+    pl_poly_engine_set_spread(eng, 0.0f);
+    pl_poly_engine_set_reference(eng, PL_POLY_REF_FIXED_A4);
+    pl_poly_engine_set_a4(eng, 440.0f);
+    pl_poly_engine_set_fixed_reference_note(eng, 69);
+    pl_poly_engine_prepare(eng, (double)SR, 1, BLK);
+    pl_poly_engine_note_on(eng, 69, 100);       /* Faktor 1.0 */
 
-    pitch_shifter_create(&hPS);
-    pitch_shifter_init(hPS, SR);
-    pitch_shifter_setNumChannels(hPS, 1);
-    pitch_shifter_resetPitchShiftFactor(hPS, fBefore);
-    pitch_shifter_initCodec(hPS);
-
-    /* Erste Sekunde ohne Bend, danach Bend-Faktor (Snap pro Block, wie im
+    /* Erste Sekunde ohne Bend, danach Bend-Offset (Snap pro Block, wie im
        Prozessor bei aktivem Bend). */
     for (blk = 0; blk < N / BLK; blk++) {
         const float* pin[1];
@@ -124,12 +111,12 @@ static void test_mono(void)
         pin[0] = in + off;
         pout[0] = out + off;
         if (off >= SR) {
-            /* Prozessor: resetPitchShiftFactor(f) bei aktivem Bend. */
-            pitch_shifter_resetPitchShiftFactor(hPS, fAfter);
+            pl_poly_engine_set_pitch_offset_semitones(eng, (float)semis);
+            pl_poly_engine_snap_factors(eng);
         }
-        pitch_shifter_process(hPS, pin, pout, 1, 1, BLK);
+        pl_poly_engine_process(eng, pin, pout, 1, BLK);
     }
-    pitch_shifter_destroy(&hPS);
+    pl_poly_engine_destroy(&eng);
 
     freqBefore = freq_in_window(out, (long long)(0.4 * SR), (long long)(0.9 * SR));
     freqAfter  = freq_in_window(out, (long long)(1.4 * SR), (long long)(1.9 * SR));
@@ -139,14 +126,12 @@ static void test_mono(void)
     {
         char d[260];
         snprintf(d, sizeof(d),
-                 "bend=%.2f st: f=%.4f/%.4f, Ausgang %.1f -> %.1f Hz (Soll 440, Fehler %.1f ct)",
-                 semis, (double)fBefore, (double)fAfter,
-                 freqBefore, freqAfter, err);
+                 "bend=%.2f st: Ausgang %.1f -> %.1f Hz (Soll 440, Fehler %.1f ct)",
+                 semis, freqBefore, freqAfter, err);
         check(fabs(shift - 1200.0) < 20.0 && fabs(err) < 10.0,
               "M1 MIDI_MONO Pitch-Wheel hoerbar", d);
     }
 
-    pl_factor_resolver_destroy(&r);
     free(in);
     free(out);
 }

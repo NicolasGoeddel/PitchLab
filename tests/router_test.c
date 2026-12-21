@@ -1,12 +1,11 @@
 /*
- * PitchLab - Router-Tests (WP-43)
+ * PitchLab - Router-Tests (WP-43 / P3.1)
  *
- *   R1 Table-Test der Validierung (Code UND Kante je Fall)
- *   R2 Altmodi: kanonische Masken + Plaene entsprechen dem bisherigen Verhalten
+ *   R1 Zuordnungstabelle: alle 7 PL_PitchSource-Modi + unbekannter Fallback
+ *      liefern exakt den bisherigen PL_RoutePlan.
  *   R3 Verhaltensgleichheit: dieselbe deterministische Szene je Modus durch
- *      pl_instance gerendert; Hashes identisch zum Stand VOR dem Umbau
- *      (FREE 4df9bf54, REFERENCE be326b5f, MIDI_MONO 551b8165, MIDI_POLY 6e726bef)
- *   R4 Plan-Determinismus und Allokationsfreiheit (RT-Guard)
+ *      pl_instance gerendert; Hashes identisch zum Stand VOR dem Umbau.
+ *   R4 Plan-Determinismus und Allokationsfreiheit (RT-Guard).
  *
  * Reines C11, kein JUCE. ctest `router` (Label core).
  */
@@ -32,6 +31,7 @@
 #include "pl_router.h"
 #include "pl_instance.h"
 #include "pl_params.h"
+#include "pl_midi_types.h"
 #include "pl_rt_guard.h"
 
 /* ------------------------------------------------------------------ */
@@ -51,182 +51,81 @@ static int report(const char* tag, int ok, const char* detail)
     return ok;
 }
 
-#define PL_NODE(n) PL_ROUTE_NODE_BIT(n)
-#define PL_EDGE(e) PL_ROUTE_EDGE_BIT(e)
-
 /* ------------------------------------------------------------------ */
-/*                       R1: Validierungs-Table                       */
+/*            R1: Kompakte Zuordnungstabelle pitchSource -> Plan      */
 /* ------------------------------------------------------------------ */
-
-static PL_RouteMask mask_no_engine(void)
-{
-    return PL_NODE(PL_NODE_INPUT1) | PL_NODE(PL_NODE_DET1)
-         | PL_NODE(PL_NODE_MIX) | PL_NODE(PL_NODE_OUT)
-         | PL_EDGE(PL_EDGE_IN1_TO_DET1) | PL_EDGE(PL_EDGE_IN1_TO_MIX)
-         | PL_EDGE(PL_EDGE_MIX_TO_OUT);
-}
-
-static PL_RouteMask mask_multi_factor(void)
-{
-    return PL_NODE(PL_NODE_INPUT1) | PL_NODE(PL_NODE_INPUT2)
-         | PL_NODE(PL_NODE_DET1) | PL_NODE(PL_NODE_DET2)
-         | PL_NODE(PL_NODE_REF_TRACK) | PL_NODE(PL_NODE_MIDI_IN)
-         | PL_NODE(PL_NODE_RESOLVER) | PL_NODE(PL_NODE_ENGINE)
-         | PL_NODE(PL_NODE_MIX) | PL_NODE(PL_NODE_OUT)
-         | PL_EDGE(PL_EDGE_IN1_TO_DET1) | PL_EDGE(PL_EDGE_IN2_TO_DET2)
-         | PL_EDGE(PL_EDGE_DET2_TO_REFT) | PL_EDGE(PL_EDGE_REFT_TO_RESOLVER)
-         | PL_EDGE(PL_EDGE_MIDIIN_TO_RESOLVER)
-         | PL_EDGE(PL_EDGE_IN1_TO_ENGINE) | PL_EDGE(PL_EDGE_RESOLVER_TO_ENGINE)
-         | PL_EDGE(PL_EDGE_ENGINE_TO_MIX) | PL_EDGE(PL_EDGE_IN1_TO_MIX)
-         | PL_EDGE(PL_EDGE_MIX_TO_OUT);
-}
-
-static PL_RouteMask mask_cycle(void)
-{
-    return PL_NODE(PL_NODE_REF_TRACK) | PL_NODE(PL_NODE_RESOLVER)
-         | PL_EDGE(PL_EDGE_REFT_TO_RESOLVER)
-         | PL_EDGE(PL_EDGE_RESOLVER_TO_REFT);
-}
-
-static PL_RouteMask mask_no_out(void)
-{
-    return PL_NODE(PL_NODE_INPUT1) | PL_NODE(PL_NODE_DET1)
-         | PL_NODE(PL_NODE_ENGINE)
-         | PL_EDGE(PL_EDGE_IN1_TO_DET1) | PL_EDGE(PL_EDGE_IN1_TO_ENGINE);
-}
 
 typedef struct {
-    const char*       name;
-    PL_RouteMask      mask;
-    PL_RouteErrorCode code;
-    PL_Edge           edge;
-    int               check_edge;
+    const char* name;
+    int         src;
+    int         engine;
+    int         det1, det2, reft;
+    int         midiout;
+    int         dry;
+    int         slots;
+    int         gate;
 } R1Case;
 
 static void test_r1(void)
 {
     const R1Case cases[] = {
-        { "FREE gueltig",        pl_router_legacy_mask(PL_SRC_FREE),
-          PL_ROUTE_OK, (PL_Edge)0, 0 },
-        { "FIXED_STACK gueltig", pl_router_legacy_mask(PL_SRC_FIXED_STACK),
-          PL_ROUTE_OK, (PL_Edge)0, 0 },
-        { "REFERENCE gueltig",   pl_router_legacy_mask(PL_SRC_REFERENCE),
-          PL_ROUTE_OK, (PL_Edge)0, 0 },
-        { "MIDI gueltig",        pl_router_legacy_mask(PL_SRC_MIDI_MONO),
-          PL_ROUTE_OK, (PL_Edge)0, 0 },
-        { "Input2 audio",        pl_router_legacy_mask(PL_SRC_FREE)
-                                 | PL_NODE(PL_NODE_INPUT2),
-          PL_ROUTE_ERR_INPUT2_AUDIO, PL_EDGE_IN2_TO_DET2, 1 },
-        { "zwei Faktorquellen",  mask_multi_factor(),
-          PL_ROUTE_ERR_MULTI_FACTOR, PL_EDGE_MIDIIN_TO_RESOLVER, 1 },
-        { "Zyklus",              mask_cycle(),
-          PL_ROUTE_ERR_CYCLE, PL_EDGE_RESOLVER_TO_REFT, 1 },
-        { "Gate ohne Noten",     pl_router_legacy_mask(PL_SRC_FREE)
-                                 | PL_ROUTE_FLAG_GATE_FROM_NOTES,
-          PL_ROUTE_ERR_GATE_NOT_NOTE, PL_EDGE_MIDIIN_TO_RESOLVER, 1 },
-        { "keine Engine",        mask_no_engine(),
-          PL_ROUTE_ERR_NO_ENGINE, PL_EDGE_RESOLVER_TO_ENGINE, 1 },
-        { "kein Pfad zum Out",   mask_no_out(),
-          PL_ROUTE_ERR_NO_OUT, PL_EDGE_MIX_TO_OUT, 1 },
-        { "Kante ohne Knoten",   pl_router_legacy_mask(PL_SRC_FREE)
-                                 & ~PL_NODE(PL_NODE_MIX),
-          PL_ROUTE_ERR_ORPHAN, PL_EDGE_ENGINE_TO_MIX, 1 }
+        { "FREE",          PL_SRC_FREE,          1, 1, 0, 0, 0, 1,
+          PL_ROUTE_SLOT_FREE,   0 },
+        { "FIXED_STACK",   PL_SRC_FIXED_STACK,   1, 1, 0, 0, 0, 1,
+          PL_ROUTE_SLOT_FREE,   0 },
+        { "HARMONY_SCALE", PL_SRC_HARMONY_SCALE, 1, 1, 0, 0, 0, 1,
+          PL_ROUTE_SLOT_FREE,   0 },
+        { "REFERENCE",     PL_SRC_REFERENCE,     1, 1, 1, 1, 0, 1,
+          PL_ROUTE_SLOT_INPUT2, 0 },
+        { "MIDI_MONO",     PL_SRC_MIDI_MONO,     1, 1, 0, 0, 0, 1,
+          PL_ROUTE_SLOT_MIDI,   1 },
+        { "MIDI_POLY",     PL_SRC_MIDI_POLY,     1, 1, 0, 0, 1, 1,
+          PL_ROUTE_SLOT_MIDI,   1 },
+        { "HARMONY_CHORD", PL_SRC_HARMONY_CHORD, 1, 1, 0, 0, 1, 1,
+          PL_ROUTE_SLOT_MIDI,   0 }
     };
     const int n = (int)(sizeof(cases) / sizeof(cases[0]));
     int i;
 
     for (i = 0; i < n; ++i) {
-        PL_RouteError err;
-        PL_RouteErrorCode rc = pl_router_validate(cases[i].mask, &err);
-        int ok = (rc == cases[i].code);
-        if (ok && cases[i].check_edge)
-            ok = (err.edge == cases[i].edge);
-        {
-            char buf[160];
-            snprintf(buf, sizeof(buf), "%s: code=%d edge=%d",
-                     cases[i].name, (int)rc, (int)err.edge);
-            report("R1", ok, buf);
-        }
+        PL_RoutePlan p;
+        int ok;
+        char buf[220];
+        memset(&p, 0xA5, sizeof(p));
+        pl_router_plan_for_source(cases[i].src, &p);
+        ok = p.engine_used == cases[i].engine
+          && p.det1_used == cases[i].det1
+          && p.det2_used == cases[i].det2
+          && p.reft_used == cases[i].reft
+          && p.midiout_used == cases[i].midiout
+          && p.dry_in_mix == cases[i].dry
+          && p.factor_slots == cases[i].slots
+          && p.gate_from_notes == cases[i].gate;
+        snprintf(buf, sizeof(buf),
+                 "%-13s eng=%d d1=%d d2=%d reft=%d mo=%d dry=%d slots=%d gate=%d",
+                 cases[i].name, p.engine_used, p.det1_used, p.det2_used,
+                 p.reft_used, p.midiout_used, p.dry_in_mix, p.factor_slots,
+                 p.gate_from_notes);
+        report("R1", ok, buf);
     }
-    printf("R1: %d Faelle\n", n);
-}
 
-/* ------------------------------------------------------------------ */
-/*                       R2: Altmodi -> Plan                          */
-/* ------------------------------------------------------------------ */
-
-static PL_RoutePlan plan_for(int src)
-{
-    PL_RoutePlan p;
-    PL_RouteMask m = pl_router_legacy_mask(src);
-    PL_RouteError err;
-    int ok = (pl_router_validate(m, &err) == PL_ROUTE_OK)
-          && (pl_router_plan(m, &p) == PL_ROUTE_OK);
-    if (!ok)
-        memset(&p, 0, sizeof(p));
-    return p;
-}
-
-static void check_plan(const char* name, int src,
-                       int engine, int det1, int det2, int reft,
-                       int midiout, int dry, int slots, int gate)
-{
-    const PL_RoutePlan p = plan_for(src);
-    const int ok = p.engine_used == engine
-                && p.det1_used == det1
-                && p.det2_used == det2
-                && p.reft_used == reft
-                && p.midiout_used == midiout
-                && p.dry_in_mix == dry
-                && p.factor_slots == slots
-                && p.gate_from_notes == gate;
-    char buf[220];
-    snprintf(buf, sizeof(buf),
-             "%-9s eng=%d d1=%d d2=%d reft=%d mo=%d dry=%d slots=%d gate=%d",
-             name, p.engine_used, p.det1_used, p.det2_used, p.reft_used,
-             p.midiout_used, p.dry_in_mix, p.factor_slots, p.gate_from_notes);
-    report("R2", ok, buf);
-}
-
-static void test_r2(void)
-{
-    PL_RouteError err;
-
-    report("R2", pl_router_validate(pl_router_legacy_mask(PL_SRC_FREE),
-                                    &err) == PL_ROUTE_OK,
-           "FREE-Maske gueltig");
-    report("R2", pl_router_validate(pl_router_legacy_mask(PL_SRC_FIXED_STACK),
-                                    &err) == PL_ROUTE_OK,
-           "FIXED_STACK-Maske gueltig");
-    report("R2", pl_router_validate(pl_router_legacy_mask(PL_SRC_REFERENCE),
-                                    &err) == PL_ROUTE_OK,
-           "REFERENCE-Maske gueltig");
-    report("R2", pl_router_validate(pl_router_legacy_mask(PL_SRC_MIDI_MONO),
-                                    &err) == PL_ROUTE_OK,
-           "MIDI_MONO-Maske gueltig");
-    report("R2", pl_router_validate(pl_router_legacy_mask(PL_SRC_MIDI_POLY),
-                                    &err) == PL_ROUTE_OK,
-           "MIDI_POLY-Maske gueltig");
-
-    check_plan("FREE",      PL_SRC_FREE,      1, 1, 0, 0, 0, 1,
-               PL_ROUTE_SLOT_FREE,   0);
-    /* WP-99: Fixed Stack ist audio-getrieben wie FREE (kein DET2, kein
-     * MIDI-In, kein Noten-Gate). */
-    check_plan("FIXED_STACK", PL_SRC_FIXED_STACK, 1, 1, 0, 0, 0, 1,
-               PL_ROUTE_SLOT_FREE,   0);
-    check_plan("REFERENCE", PL_SRC_REFERENCE, 1, 1, 1, 1, 0, 1,
-               PL_ROUTE_SLOT_INPUT2, 0);
-    check_plan("MIDI_MONO", PL_SRC_MIDI_MONO, 1, 1, 0, 0, 0, 1,
-               PL_ROUTE_SLOT_MIDI,   1);
-    check_plan("MIDI_POLY", PL_SRC_MIDI_POLY, 1, 1, 0, 0, 1, 1,
-               PL_ROUTE_SLOT_MIDI,   1);
-
-    report("R2", pl_router_legacy_mask(PL_SRC_FREE)
-                 != pl_router_legacy_mask(PL_SRC_REFERENCE),
-           "FREE- und REFERENCE-Maske unterscheiden sich");
-    report("R2", pl_router_legacy_mask(PL_SRC_MIDI_POLY)
-                 != pl_router_legacy_mask(PL_SRC_MIDI_MONO),
-           "MIDI_POLY-Maske hat zusaetzlich den MIDI-Out-Zweig");
+    /* Unbekannte Modi fallen auf FREE zurueck; NULL-Plan darf nicht stuerzen. */
+    {
+        PL_RoutePlan freePlan, unkPlan;
+        const int unknowns[] = { -1, 7, 42, 9999 };
+        int u;
+        int ok = 1;
+        pl_router_plan_for_source(PL_SRC_FREE, &freePlan);
+        for (u = 0; u < (int)(sizeof(unknowns) / sizeof(unknowns[0])); ++u) {
+            memset(&unkPlan, 0xA5, sizeof(unkPlan));
+            pl_router_plan_for_source(unknowns[u], &unkPlan);
+            if (memcmp(&freePlan, &unkPlan, sizeof(freePlan)) != 0)
+                ok = 0;
+        }
+        pl_router_plan_for_source(PL_SRC_REFERENCE, NULL);
+        report("R1", ok, "unbekannter Modus -> FREE-Plan, NULL-Plan sicher");
+    }
+    printf("R1: %d Modi\n", n);
 }
 
 /* ------------------------------------------------------------------ */
@@ -367,38 +266,8 @@ static uint32_t r_render(int src)
 
 static void test_r3(void)
 {
-    /* Stand nach WP-46 Schritt 5: REFERENCE laeuft jetzt (wie FREE und
-     * MIDI_MONO mit EINER wirksamen Stimme) ueber den Poly-Motor; deshalb
-     * aendert sich NUR seine Pruefsumme (be326b5f -> d7be51d1). FREE,
-     * MIDI_MONO und MIDI_POLY bleiben bit-identisch zum Stand nach Schritt 4.
-     *
-     * WP-85b (2026-12-03): Der Vocoder rechnet jetzt mit pl_rfft, und das
-     * Hop-Staggering verteilt die Stimmen ueber den ganzen Hop (/8 statt /16).
-     * Beides aendert die Ausgabe nur in float-Rundung bzw. in der Stimmenphase
-     * (hoerbar unveraendert, belegt in ab_null: rms <= 5e-5, max <= 5e-4).
-     * Alle vier Pruefsummen wurden deshalb neu gemessen:
-     *   FREE      bdbd84a5 -> 4a8b8107
-     *   REFERENCE d7be51d1 -> 5770f100
-     *   MIDI_MONO 352e150b -> 97aaae64
-     *   MIDI_POLY 6e726bef -> ce9c2148
-     *
-     * WP-88a (2026-12-03): atan2f/cosf/sinf laufen ueber den portablen
-     * SIMD-Kern (float-Polynome statt libm). Nur Rundungsaenderung;
-     * Gesamt-RMS/Peak der Render-Goldens liegt < 3e-6 dB zum WP-85b-Stand,
-     * der Worst-Block (near-silence, ca. -88 dBFS) bei 0.023 dB. Neu:
-     *   FREE      -> 0fd9dcda
-     *   REFERENCE -> 22391887
-     *   MIDI_MONO -> ead7fc99
-     *   MIDI_POLY -> 9a2d94c3
-     *
-     * WP-88b (2026-12-03): pl_rfft laeuft ueber die eigene SIMD-Real-FFT.
-     * Nur float-Rundung; Gesamt-RMS/Peak der Render-Goldens <= 2e-6 dB zum
-     * WP-88a-Stand, Worst-Block (near-silence, ca. -84 dBFS) bei 0.066 dB.
-     * Neu:
-     *   FREE      -> a801da19
-     *   REFERENCE -> ae922fd0
-     *   MIDI_MONO -> cbfda99d
-     *   MIDI_POLY -> f13334d8 */
+    /* Historische Pruefsummen (Stand vor diesem Umbau); die Tabelle muss
+     * exakt dieselben Plaene liefern, deshalb bleiben die Hashes gleich. */
     static const struct { const char* name; int src; uint32_t before; } cases[] = {
         { "FREE",      PL_SRC_FREE,      0xa801da19U },
         { "REFERENCE", PL_SRC_REFERENCE, 0xae922fd0U },
@@ -427,26 +296,26 @@ static void test_r3(void)
 
 static void test_r4(void)
 {
-    const PL_RouteMask masks[4] = {
-        pl_router_legacy_mask(PL_SRC_FREE),
-        pl_router_legacy_mask(PL_SRC_REFERENCE),
-        pl_router_legacy_mask(PL_SRC_MIDI_MONO),
-        pl_router_legacy_mask(PL_SRC_MIDI_POLY)
+    const int modes[8] = {
+        PL_SRC_FREE, PL_SRC_REFERENCE, PL_SRC_MIDI_MONO, PL_SRC_MIDI_POLY,
+        PL_SRC_HARMONY_SCALE, PL_SRC_HARMONY_CHORD, PL_SRC_FIXED_STACK, -1
     };
     int i;
-    for (i = 0; i < 4; ++i) {
+    for (i = 0; i < 8; ++i) {
         PL_RoutePlan a, b;
-        int ok = (pl_router_plan(masks[i], &a) == PL_ROUTE_OK)
-              && (pl_router_plan(masks[i], &b) == PL_ROUTE_OK)
-              && (memcmp(&a, &b, sizeof(a)) == 0);
-        report("R4", ok, "gleiche Maske -> identischer Plan");
+        memset(&a, 0, sizeof(a));
+        memset(&b, 0, sizeof(b));
+        pl_router_plan_for_source(modes[i], &a);
+        pl_router_plan_for_source(modes[i], &b);
+        report("R4", memcmp(&a, &b, sizeof(a)) == 0,
+               "gleicher Modus -> identischer Plan");
     }
 
     pl_rt_guard_reset();
-    pl_rt_guard_enter("pl_router_plan");
-    for (i = 0; i < 4; ++i) {
+    pl_rt_guard_enter("pl_router_plan_for_source");
+    for (i = 0; i < 8; ++i) {
         PL_RoutePlan p;
-        (void)pl_router_plan(masks[i], &p);
+        pl_router_plan_for_source(modes[i], &p);
     }
     pl_rt_guard_exit();
 
@@ -463,7 +332,6 @@ static void test_r4(void)
 int main(void)
 {
     test_r1();
-    test_r2();
     test_r3();
     test_r4();
 

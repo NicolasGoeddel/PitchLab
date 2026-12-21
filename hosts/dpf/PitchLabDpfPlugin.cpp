@@ -307,7 +307,7 @@ void PitchLabDpfPlugin::initState(uint32_t index, State& state)
         break;
     case 1:
         state.key          = "schemaVersion";
-        state.defaultValue = "1";
+        state.defaultValue = "2";
         state.label        = "State Schema";
         state.description  = "PitchLab DPF state schema version";
         state.hints        = kStateIsHostReadable;
@@ -419,7 +419,7 @@ String PitchLabDpfPlugin::getState(const char* key) const
     if (std::strcmp(key, "phaseLockMode") == 0)
         value = phaseLockMode.load(std::memory_order_relaxed);
     else if (std::strcmp(key, "schemaVersion") == 0)
-        return String("1");
+        return String("2");
     else if (std::strcmp(key, "activePreset") == 0)
     {
         std::lock_guard<std::mutex> lock(activePresetMutex_);
@@ -482,7 +482,14 @@ void PitchLabDpfPlugin::setState(const char* key, const char* value)
      * no service wake-up, no DSP effect. */
     else if (std::strcmp(key, "uiPitchZoom") == 0)
         uiPitchZoom_.store(clampInt(parsed, 0, 5), std::memory_order_relaxed);
-    /* schemaVersion is informational; unknown keys are ignored. */
+    /* Audit E / P1.8a: old session states ("1") load cleanly; the current
+     * format is "2". Unknown future versions are clamped/ignored. */
+    else if (std::strcmp(key, "schemaVersion") == 0)
+    {
+        const int v = (value != nullptr) ? parsed : 2;
+        loadedSchemaVersion_.store(clampInt(v, 1, 2),
+                                   std::memory_order_relaxed);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -529,13 +536,20 @@ void PitchLabDpfPlugin::activate()
 {
     double sr = getSampleRate();
     if (!(sr > 0.0))
+        sr = sampleRate.load(std::memory_order_relaxed);
+    if (!(sr > 0.0))
         sr = 48000.0;
     uint32_t block = getBufferSize();
     if (block < 32u)
-        block = 1024u;
+    {
+        block = maxBlock.load(std::memory_order_relaxed);
+        if (block < 32u)
+            block = 1024u;
+    }
 
     {
         std::lock_guard<std::mutex> lock(controlMutex);
+        active_.store(true, std::memory_order_release);
         dspLoadReset_.store(true, std::memory_order_relaxed);
         prepareCore(sr, block);
     }
@@ -544,6 +558,7 @@ void PitchLabDpfPlugin::activate()
 
 void PitchLabDpfPlugin::deactivate()
 {
+    active_.store(false, std::memory_order_release);
     stopServiceThread();
     std::lock_guard<std::mutex> lock(controlMutex);
     releaseCore();
@@ -554,15 +569,23 @@ void PitchLabDpfPlugin::sampleRateChanged(double newSampleRate)
     if (!(newSampleRate > 0.0))
         return;
     std::lock_guard<std::mutex> lock(controlMutex);
+    sampleRate.store(newSampleRate, std::memory_order_relaxed);
     dspLoadReset_.store(true, std::memory_order_relaxed);
-    prepareCore(newSampleRate, maxBlock.load(std::memory_order_relaxed));
+    if (active_.load(std::memory_order_acquire)
+        && (!prepared.load(std::memory_order_relaxed)
+            || newSampleRate != preparedSampleRate_))
+        prepareCore(newSampleRate, maxBlock.load(std::memory_order_relaxed));
 }
 
 void PitchLabDpfPlugin::bufferSizeChanged(uint32_t newBufferSize)
 {
-    std::lock_guard<std::mutex> lock(controlMutex);
     const uint32_t block = (newBufferSize < 32u) ? 1024u : newBufferSize;
-    prepareCore(sampleRate.load(std::memory_order_relaxed), block);
+    std::lock_guard<std::mutex> lock(controlMutex);
+    maxBlock.store(block, std::memory_order_relaxed);
+    if (active_.load(std::memory_order_acquire)
+        && (!prepared.load(std::memory_order_relaxed)
+            || block != preparedMaxBlock_))
+        prepareCore(sampleRate.load(std::memory_order_relaxed), block);
 }
 
 void PitchLabDpfPlugin::prepareCore(double sr, uint32_t block)
@@ -574,6 +597,9 @@ void PitchLabDpfPlugin::prepareCore(double sr, uint32_t block)
     const uint32_t blocks = (block < 32u) ? 1024u : block;
     sampleRate.store(rate, std::memory_order_relaxed);
     maxBlock.store(blocks, std::memory_order_relaxed);
+    preparedSampleRate_ = rate;
+    preparedMaxBlock_ = blocks;
+    prepareCount_.fetch_add(1u, std::memory_order_relaxed);
 
     if (prepared.load(std::memory_order_relaxed))
     {

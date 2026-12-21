@@ -5,8 +5,6 @@
  * Sanitizer-Laeufe (ASan/UBSan/TSan) und den Speicherleck-Check.
  *
  * Abgedeckt:
- *   L1 Codec: pitch_shifter_create/init/initCodec/process/destroy,
- *             mehrfaches (Re-)Init im Betrieb (FFT-/Oszillationswechsel).
  *   L2 Voice-Pool + Poly-Engine: create/prepare/reset/destroy mehrfach,
  *             maxVoices-Wechsel 1..8, Mix-Moduswechsel, Dry/Wet, Spread,
  *             Note-On/Off/Steal im laufenden Prozess.
@@ -25,7 +23,6 @@
 #include <math.h>
 
 #include "pl_compat.h"
-#include "pitch_shifter_codec.h"
 #include "pl_poly_engine.h"
 #include "pl_voice_pool.h"
 #include "pl_midi_delay.h"
@@ -48,54 +45,6 @@ static float sine440(long t)
     return 0.4f * (float)sin(2.0 * SAF_PId * 440.0 * (double)t / (double)SR);
 }
 
-/* ------------------------------------------------------------------ */
-/* L1: Codec-Lebenszyklus mit mehrfachem Re-Init                      */
-/* ------------------------------------------------------------------ */
-static void test_codec_cycles(void)
-{
-    int ok = 1;
-    int cycle;
-
-    for (cycle = 0; cycle < 3; ++cycle) {
-        void* hPS = NULL;
-        int fftOpt;
-        float inb[2][BLK];
-        float outb[2][BLK];
-        const float* pin[2];
-        float* pout[2];
-        int i, ch;
-
-        pitch_shifter_create(&hPS);
-        if (!hPS) { ok = 0; continue; }
-        pitch_shifter_init(hPS, SR);
-        pitch_shifter_setNumChannels(hPS, 2);
-        pitch_shifter_setPitchShiftFactor(hPS, 1.0f);
-        pitch_shifter_setSmoothingTimeMs(hPS, 80.0f);
-        (void)pitch_shifter_initCodec(hPS);
-
-        /* Re-Init im Betrieb: FFT-Groesse wechseln (loest Neuaufbau aus). */
-        for (fftOpt = 0; fftOpt < 4; ++fftOpt) {
-            pitch_shifter_setFFTSizeOption(hPS, (PITCH_SHIFTER_FFTSIZE_OPTIONS)fftOpt);
-            pitch_shifter_setOSampOption(hPS, (PITCH_SHIFTER_OSAMP_OPTIONS)0);
-            (void)pitch_shifter_initCodec(hPS);
-
-            for (i = 0; i < BLK; ++i) {
-                inb[0][i] = sine440((long)i);
-                inb[1][i] = inb[0][i];
-            }
-            for (ch = 0; ch < 2; ++ch) { pin[ch] = inb[ch]; pout[ch] = outb[ch]; }
-            pitch_shifter_process(hPS, pin, pout, 2, 2, BLK);
-        }
-
-        pitch_shifter_destroy(&hPS);
-        if (hPS != NULL) ok = 0;
-    }
-    check(ok, "L1 Codec create/init/reinit/process/destroy x3");
-}
-
-/* ------------------------------------------------------------------ */
-/* L2: Poly-Engine / Voice-Pool                                       */
-/* ------------------------------------------------------------------ */
 static void test_poly_cycles(void)
 {
     int ok = 1;
@@ -233,7 +182,6 @@ static void test_detect_midi(void)
 int main(void)
 {
     printf("PitchLab P7 Lifecycle/Leak-Test (SR=%d, block=%d)\n", SR, BLK);
-    test_codec_cycles();
     test_poly_cycles();
     test_midi_delay();
     test_detect_midi();

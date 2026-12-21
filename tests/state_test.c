@@ -1,23 +1,26 @@
 /*
- * PitchLab - Zustandsschema-Test (WP-31).
+ * PitchLab - Zustandsschema-Test (WP-31 / Audit E P1.8a).
  *
  * Reines C11, host-neutral (pl_instance/pl_params), ohne JUCE.
  *
- *   S1  Roundtrip verhaltensgleich: Instanz A konfigurieren, save, frische
- *       Instanz B load -> dieselbe deterministische Szene ergibt bit-identischen
- *       Hash (Glide wirkt configuration-time, daher ist die Restaurierung
- *       tatsaechlich hoerbar/bit-relevant).
- *   S2  Parameter wiederhergestellt: alle 18 Werte inkl. Choice-Indizes und
- *       pitchSource nach load identisch zu A (state_get).
- *   S3  Version: manipulierte Versionsnummer -> PL_STATE_ERR_VERSION, B
- *       unveraendert (kein Teil-Load).
- *   S4  Truncation/Corrupt: mind. drei abgeschnittene Puffer -> TRUNCATED, ein
- *       Record mit unplausibler Laenge -> CORRUPT; B bleibt unveraendert.
- *   S5  Unbekannter Record-Typ wird uebersprungen, Load gelingt.
- *   S6  Determinismus: save zweimal byte-identisch; gleiche Werte in
- *       verschiedenen Instanzen => gleiche Bytes.
+ *   S1  JSON-v2-Roundtrip verhaltensgleich: Instanz A konfigurieren, save,
+ *       frische Instanz B load -> dieselbe deterministische Szene ergibt
+ *       bit-identischen Hash; Ausgabe beginnt mit {"schemaVersion":2,...
+ *   S2  Parameter wiederhergestellt: alle 95 Werte inkl. Choice-Indizes und
+ *       pitchSource nach load identisch zu A (state_get); Fixed Stack (6).
+ *   S3  Version: schemaVersion 0 / 99 -> PL_STATE_ERR_VERSION, B unveraendert.
+ *   S4  Truncation/Corrupt: abgeschnittene JSON-Puffer -> TRUNCATED,
+ *       NaN/nicht-numerische Parameterwerte -> CORRUPT; B bleibt unveraendert.
+ *   S5  Vorwaerts-/Rueckwaertskompatibilitaet: unbekannte Top-Level- und
+ *       Parameter-Schluessel werden uebersprungen; Teil-JSON fuellt fehlende
+ *       Parameter mit Defaults; schemaVersion 1 migriert portamentoMode
+ *       0/1/2 -> -1/150/501.
+ *   S6  Legacy-Binary PLST v1: exakt 95, kuerzer (20, Rest Default), laenger
+ *       (110, Extra sicher uebersprungen) laden OK; NaN, falsche Laenge und
+ *       falsche Version scheitern sauber.
  *   S7  Magic: fremder Puffer -> PL_STATE_ERR_MAGIC.
- *   Cap save mit zu kleinem Puffer -> 0 (kein Teil-Schreiben).
+ *   S8  Determinismus: save zweimal byte-identisch; gleiche Werte in
+ *       verschiedenen Instanzen => gleiche Bytes; zu kleiner Puffer -> 0.
  */
 
 #include <stdio.h>
@@ -35,8 +38,8 @@
 #define PL_RBLOCK    ( 128 )
 #define PL_SEED      ( 0x1BADB002u )
 #define PL_PI        ( 3.14159265358979323846 )
-/* WP-92/95/96b/97: 70 Parameter -> Blob ist groesser als 256 Byte. */
-#define PL_BUF       ( 512 )
+/* JSON v2 mit 95 Parametern ist ca. 2.4 KB gross. */
+#define PL_BUF       ( 8192 )
 
 static int g_fail = 0;
 
@@ -141,7 +144,7 @@ static int params_equal(const float* a, const float* b)
     return 1;
 }
 
-/* --- kleine LE-Schreibhelfer fuer manipulierte Puffer ------------------- */
+/* --- kleine LE-Schreibhelfer fuer Legacy-PLST-v1-Bloecke ---------------- */
 
 static void le16(unsigned char* p, unsigned v)
 {
@@ -157,6 +160,28 @@ static void le32(unsigned char* p, uint32_t v)
     p[3] = (unsigned char)((v >> 24) & 0xFFu);
 }
 
+static size_t build_plst(unsigned char* buf, size_t cap,
+                         unsigned nParams, const float* vals)
+{
+    const size_t payload = (size_t)nParams * 4u;
+    const size_t total = 12u + 4u + payload;
+    unsigned i;
+    if (cap < total || nParams == 0u)
+        return 0u;
+    buf[0] = 'P'; buf[1] = 'L'; buf[2] = 'S'; buf[3] = 'T';
+    le16(buf + 4, 1u);                 /* Formatversion 1 */
+    le16(buf + 6, (unsigned)nParams);
+    le32(buf + 8, (uint32_t)total);
+    le16(buf + 12, 1u);                /* PL_REC_PARAMS */
+    le16(buf + 14, (unsigned)payload);
+    for (i = 0; i < nParams; ++i) {
+        uint32_t bits;
+        memcpy(&bits, &vals[i], sizeof(bits));
+        le32(buf + 16u + (size_t)i * 4u, bits);
+    }
+    return total;
+}
+
 int main(void)
 {
     PL_ParamBlock cfg;
@@ -165,9 +190,9 @@ int main(void)
     PL_Instance* a;
     PL_Instance* b;
 
-    printf("PitchLab Zustandsschema (WP-31)\n");
+    printf("PitchLab Zustandsschema (WP-31 / JSON v2)\n");
 
-    /* Gemeinsame Konfiguration fuer S1/S6: Glide 300 ms (Default 80), damit
+    /* Gemeinsame Konfiguration fuer S1/S8: Glide 300 ms (Default 80), damit
      * die Wiederherstellung die Ausgabe messbar veraendert. */
     block_defaults(&cfg);
     cfg.value[PL_PARAM_GLIDE_MS] = 300.0f;
@@ -177,6 +202,7 @@ int main(void)
         PL_ParamBlock def;
         uint64_t ha, hb;
         PL_StateResult r;
+        static const char kPrefix[] = "{\"schemaVersion\":2,\"params\":{";
 
         a = pl_instance_create();
         block_defaults(&def);
@@ -184,6 +210,11 @@ int main(void)
 
         blobSize = pl_instance_state_save(a, blob, sizeof(blob));
         report("S1a", blobSize > 0, "save liefert eine Groesse > 0");
+
+        report("S1d",
+               blobSize > sizeof(kPrefix) - 1u
+               && memcmp(blob, kPrefix, sizeof(kPrefix) - 1u) == 0,
+               "save beginnt mit JSON v2 Praefix");
 
         b = pl_instance_create();
         pl_instance_prepare(b, PL_SR, PL_MAXBLOCK, 1, 1, &def); /* Defaults */
@@ -243,7 +274,7 @@ int main(void)
         snapshot_params(a, pa);
         snapshot_params(b, pb);
         report("S2b", params_equal(pa, pb),
-               "alle 18 Parameter bit-identisch");
+               "alle 95 Parameter bit-identisch");
 
         memset(&sa, 0, sizeof(sa));
         memset(&sb, 0, sizeof(sb));
@@ -298,8 +329,9 @@ int main(void)
     /* ---------------- S3: Version ---------------- */
     {
         PL_ParamBlock def;
-        unsigned char bad[PL_BUF];
         float before[PL_PARAM_COUNT], after[PL_PARAM_COUNT];
+        static const char j0[]  = "{\"schemaVersion\":0,\"params\":{}}";
+        static const char j99[] = "{\"schemaVersion\":99,\"params\":{}}";
 
         block_defaults(&cfg);   /* Glide 300 */
         a = pl_instance_create();
@@ -311,14 +343,17 @@ int main(void)
         pl_instance_prepare(b, PL_SR, PL_MAXBLOCK, 1, 1, &def);
         snapshot_params(b, before);
 
-        memcpy(bad, blob, blobSize);
-        le16(bad + 4, 2u);    /* unbekannte Version */
         report("S3a",
-               pl_instance_state_load(b, bad, blobSize) == PL_STATE_ERR_VERSION,
-               "manipulierte Version -> VERSION");
+               pl_instance_state_load(b, j0, sizeof(j0) - 1u)
+                   == PL_STATE_ERR_VERSION,
+               "schemaVersion 0 -> VERSION");
+        report("S3b",
+               pl_instance_state_load(b, j99, sizeof(j99) - 1u)
+                   == PL_STATE_ERR_VERSION,
+               "schemaVersion 99 -> VERSION");
 
         snapshot_params(b, after);
-        report("S3b", params_equal(before, after), "B unveraendert");
+        report("S3c", params_equal(before, after), "B unveraendert");
 
         pl_instance_destroy(&a);
         pl_instance_destroy(&b);
@@ -327,9 +362,12 @@ int main(void)
     /* ---------------- S4: Truncation / Corrupt ---------------- */
     {
         PL_ParamBlock def;
-        unsigned char bad[64];
         float before[PL_PARAM_COUNT], after[PL_PARAM_COUNT];
         int ok = 1;
+        static const char badStr[] =
+            "{\"schemaVersion\":2,\"params\":{\"pitchSemitones\":\"NaN\"}}";
+        static const char badNum[] =
+            "{\"schemaVersion\":2,\"params\":{\"pitchSemitones\":NaN}}";
 
         block_defaults(&cfg);
         cfg.value[PL_PARAM_GLIDE_MS] = 55.0f;
@@ -348,63 +386,228 @@ int main(void)
                             == PL_STATE_ERR_TRUNCATED, "n=50 -> TRUNCATED");
         ok &= report("S4c", pl_instance_state_load(b, blob, blobSize - 1u)
                             == PL_STATE_ERR_TRUNCATED, "n-1 -> TRUNCATED");
-
-        /* Record mit unplausibler Laenge: PARAMS len=4 statt 18*4. */
-        memset(bad, 0, sizeof(bad));
-        bad[0] = 'P'; bad[1] = 'L'; bad[2] = 'S'; bad[3] = 'T';
-        le16(bad + 4, 1u);
-        le16(bad + 6, (unsigned)PL_PARAM_COUNT);
-        le32(bad + 8, 20u);           /* header 12 + record 8 */
-        le16(bad + 12, 1u);           /* PARAMS */
-        le16(bad + 14, 4u);           /* falsche Laenge */
-        le32(bad + 16, 0u);           /* 4 Byte Payload */
-        ok &= report("S4d", pl_instance_state_load(b, bad, 20u)
-                            == PL_STATE_ERR_CORRUPT, "len=4 -> CORRUPT");
+        ok &= report("S4d",
+                     pl_instance_state_load(b, badStr, sizeof(badStr) - 1u)
+                         == PL_STATE_ERR_CORRUPT,
+                     "String \"NaN\" als Parameterwert -> CORRUPT");
+        ok &= report("S4e",
+                     pl_instance_state_load(b, badNum, sizeof(badNum) - 1u)
+                         == PL_STATE_ERR_CORRUPT,
+                     "ungueltiger Zahlenwert NaN -> CORRUPT");
 
         snapshot_params(b, after);
-        ok &= report("S4e", params_equal(before, after), "B nach Fehlern unveraendert");
+        ok &= report("S4f", params_equal(before, after),
+                     "B nach Fehlern unveraendert");
         (void)ok;
 
         pl_instance_destroy(&a);
         pl_instance_destroy(&b);
     }
 
-    /* ---------------- S5: Unbekannter Record ---------------- */
+    /* ---------------- S5: Vorwaerts-/Rueckwaertskompatibilitaet ---------- */
     {
         PL_ParamBlock def;
-        unsigned char ext[PL_BUF + 16];
-        size_t extSize = blobSize + 8u;
-        float pa[PL_PARAM_COUNT], pb[PL_PARAM_COUNT];
+        float pb[PL_PARAM_COUNT];
+        PL_Instance* inst;
+        static const char forwardJson[] =
+            "{\"schemaVersion\":2,"
+            "\"futureSection\":{\"a\":[1,2,true,null],\"s\":\"x\"},"
+            "\"params\":{\"pitchSemitones\":7.5,"
+            "\"futureParam96\":42.5,\"dryWet\":42.5}}";
+        static const char partialJson[] =
+            "{\"schemaVersion\":2,\"params\":{\"pitchSemitones\":7,"
+            "\"fftSize\":3,\"dryWet\":42.5}}";
+        static const char v1Porta0[] =
+            "{\"schemaVersion\":1,\"params\":{\"portamentoMode\":0}}";
+        static const char v1Porta1[] =
+            "{\"schemaVersion\":1,\"params\":{\"portamentoMode\":1}}";
+        static const char v1Porta2[] =
+            "{\"schemaVersion\":1,\"params\":{\"portamentoMode\":2}}";
 
-        block_defaults(&cfg);
-        cfg.value[PL_PARAM_GLIDE_MS] = 200.0f;
-        a = pl_instance_create();
-        pl_instance_prepare(a, PL_SR, PL_MAXBLOCK, 1, 1, &cfg);
-        blobSize = pl_instance_state_save(a, blob, sizeof(blob));
+        block_defaults(&def);
+        inst = pl_instance_create();
+        pl_instance_prepare(inst, PL_SR, PL_MAXBLOCK, 1, 1, &def);
 
-        /* Header + unbekannter Record, dann die Original-Records. */
-        memcpy(ext, blob, 12u);
-        le16(ext + 12, 0xBEEFu);      /* unbekannter Typ */
-        le16(ext + 14, 4u);
-        le32(ext + 16, 0xDEADBEEFu);
-        memcpy(ext + 20, blob + 12, blobSize - 12u);
-        le32(ext + 8, (uint32_t)extSize);   /* Gesamtlaenge anpassen */
+        report("S5a",
+               pl_instance_state_load(inst, forwardJson,
+                                      sizeof(forwardJson) - 1u)
+                   == PL_STATE_OK,
+               "unbekannter Top-Level-/Parameter-Schluessel -> OK");
+        snapshot_params(inst, pb);
+        report("S5b",
+               fabsf(pb[PL_PARAM_PITCH_SEMITONES] - 7.5f) < 1e-5f
+               && fabsf(pb[PL_PARAM_DRY_WET] - 42.5f) < 1e-5f
+               && fabsf(pb[PL_PARAM_A4]
+                        - (float)pl_params_at(PL_PARAM_A4)->def) < 1e-5f,
+               "bekannte Parameter gesetzt, futureParam96 ignoriert");
 
+        report("S5c",
+               pl_instance_state_load(inst, partialJson,
+                                      sizeof(partialJson) - 1u)
+                   == PL_STATE_OK,
+               "Teil-JSON mit 3 Parametern -> OK");
+        snapshot_params(inst, pb);
+        {
+            int defaultsOk = 1;
+            int i;
+            for (i = 0; i < PL_PARAM_COUNT; ++i) {
+                const PL_ParamDesc* d = pl_params_at(i);
+                float want = (d != NULL) ? (float)d->def : 0.0f;
+                if (i == PL_PARAM_PITCH_SEMITONES) want = 7.0f;
+                else if (i == PL_PARAM_FFT_SIZE) want = 3.0f;
+                else if (i == PL_PARAM_DRY_WET) want = 42.5f;
+                if (fabsf(pb[i] - want) > 1e-5f)
+                    defaultsOk = 0;
+            }
+            report("S5d", defaultsOk,
+                   "fehlende 92 Parameter mit Deskriptor-Defaults gefuellt");
+        }
+
+        report("S5e",
+               pl_instance_state_load(inst, v1Porta0, sizeof(v1Porta0) - 1u)
+                   == PL_STATE_OK,
+               "schemaVersion 1 portamentoMode 0 -> OK");
+        snapshot_params(inst, pb);
+        report("S5f", fabsf(pb[PL_PARAM_PORTAMENTO_MODE] + 1.0f) < 1e-5f,
+               "v1 portamentoMode 0 -> -1 (Off)");
+
+        report("S5g",
+               pl_instance_state_load(inst, v1Porta1, sizeof(v1Porta1) - 1u)
+                   == PL_STATE_OK,
+               "schemaVersion 1 portamentoMode 1 -> OK");
+        snapshot_params(inst, pb);
+        report("S5h", fabsf(pb[PL_PARAM_PORTAMENTO_MODE] - 150.0f) < 1e-5f,
+               "v1 portamentoMode 1 -> 150 (Legato)");
+
+        report("S5i",
+               pl_instance_state_load(inst, v1Porta2, sizeof(v1Porta2) - 1u)
+                   == PL_STATE_OK,
+               "schemaVersion 1 portamentoMode 2 -> OK");
+        snapshot_params(inst, pb);
+        report("S5j", fabsf(pb[PL_PARAM_PORTAMENTO_MODE] - 501.0f) < 1e-5f,
+               "v1 portamentoMode 2 -> 501 (Always)");
+
+        pl_instance_destroy(&inst);
+    }
+
+    /* ---------------- S6: Legacy-Binary PLST v1 ---------------- */
+    {
+        PL_ParamBlock def;
+        PL_Instance* inst;
+        unsigned char bin[PL_BUF];
+        unsigned char bad[PL_BUF];
+        size_t sz;
+        float defaults95[PL_PARAM_COUNT];
+        float vals110[110];
+        float pb[PL_PARAM_COUNT];
+        float before[PL_PARAM_COUNT], after[PL_PARAM_COUNT];
+        int i;
+
+        block_defaults(&def);
+        for (i = 0; i < PL_PARAM_COUNT; ++i)
+            defaults95[i] = def.value[i];
+        defaults95[PL_PARAM_PITCH_SEMITONES] = -5.0f;
+        defaults95[PL_PARAM_GLIDE_MS] = 123.0f;
+
+        inst = pl_instance_create();
+        pl_instance_prepare(inst, PL_SR, PL_MAXBLOCK, 1, 1, &def);
+
+        /* (a) exakt 95 Parameter */
+        sz = build_plst(bin, sizeof(bin), (unsigned)PL_PARAM_COUNT,
+                        defaults95);
+        report("S6a",
+               sz > 0u && pl_instance_state_load(inst, bin, sz) == PL_STATE_OK,
+               "PLST v1 mit exakt 95 Parametern -> OK");
+        snapshot_params(inst, pb);
+        report("S6b",
+               params_equal(pb, defaults95),
+               "PLST v1 exakt: alle 95 Werte wiederhergestellt");
+
+        /* (b) kuerzer: nur 20 Parameter, Rest Default-Fill */
+        {
+            float vals20[20];
+            for (i = 0; i < 20; ++i)
+                vals20[i] = defaults95[i];
+            vals20[PL_PARAM_PITCH_SEMITONES] = -5.0f;
+            sz = build_plst(bin, sizeof(bin), 20u, vals20);
+            report("S6c",
+                   sz > 0u
+                   && pl_instance_state_load(inst, bin, sz) == PL_STATE_OK,
+                   "PLST v1 mit 20 Parametern -> OK");
+            snapshot_params(inst, pb);
+            report("S6d",
+                   fabsf(pb[PL_PARAM_PITCH_SEMITONES] + 5.0f) < 1e-6f
+                   && memcmp(&pb[20], &defaults95[20],
+                             (size_t)(PL_PARAM_COUNT - 20) * sizeof(float)) == 0,
+                   "PLST v1 kurz: Rest mit Deskriptor-Defaults gefuellt");
+        }
+
+        /* (c) laenger: 110 Parameter, Extra 15 sicher uebersprungen */
+        for (i = 0; i < 110; ++i)
+            vals110[i] = (i < PL_PARAM_COUNT) ? defaults95[i] : 999.0f;
+        vals110[PL_PARAM_PITCH_SEMITONES] = 3.0f;
+        sz = build_plst(bin, sizeof(bin), 110u, vals110);
+        report("S6e",
+               sz > 0u && pl_instance_state_load(inst, bin, sz) == PL_STATE_OK,
+               "PLST v1 mit 110 Parametern -> OK");
+        snapshot_params(inst, pb);
+        report("S6f",
+               fabsf(pb[PL_PARAM_PITCH_SEMITONES] - 3.0f) < 1e-6f
+               && memcmp(&pb[1], &defaults95[1],
+                         (size_t)(PL_PARAM_COUNT - 1) * sizeof(float)) == 0,
+               "PLST v1 lang: Extra-Parameter ignoriert");
+
+        /* Korrupte PLST v1-Bloecke muessen sauber scheitern. */
+        snapshot_params(inst, before);
+
+        /* NaN im ersten Parameter-Float */
+        memcpy(bad, bin, sz);
+        {
+            /* bin enthaelt 110 Parameter; erster Float beginnt bei 16. */
+            uint32_t nanBits;
+            const float nanv = (float)NAN;
+            memcpy(&nanBits, &nanv, sizeof(nanBits));
+            le32(bad + 16u, nanBits);
+            report("S6g",
+                   pl_instance_state_load(inst, bad, sz)
+                       == PL_STATE_ERR_CORRUPT,
+                   "PLST v1 NaN -> CORRUPT");
+        }
+        /* Falsche Record-Laenge */
+        memcpy(bad, bin, sz);
+        le16(bad + 14u, 4u);
+        report("S6h",
+               pl_instance_state_load(inst, bad, sz) == PL_STATE_ERR_CORRUPT,
+               "PLST v1 falsche Laenge -> CORRUPT");
+        /* Falsche Formatversion */
+        memcpy(bad, bin, sz);
+        le16(bad + 4u, 2u);
+        report("S6i",
+               pl_instance_state_load(inst, bad, sz) == PL_STATE_ERR_VERSION,
+               "PLST v1 falsche Version -> VERSION");
+
+        snapshot_params(inst, after);
+        report("S6j", params_equal(before, after),
+               "Instanz nach korrupten PLST-Loads unveraendert");
+
+        pl_instance_destroy(&inst);
+    }
+
+    /* ---------------- S7: Magic ---------------- */
+    {
+        unsigned char junk[32];
+        PL_ParamBlock def;
+
+        memset(junk, 0xAB, sizeof(junk));
         b = pl_instance_create();
         block_defaults(&def);
         pl_instance_prepare(b, PL_SR, PL_MAXBLOCK, 1, 1, &def);
-        report("S5a", pl_instance_state_load(b, ext, extSize) == PL_STATE_OK,
-               "unbekannter Typ uebersprungen, Load OK");
-
-        snapshot_params(a, pa);
-        snapshot_params(b, pb);
-        report("S5b", params_equal(pa, pb), "Parameter trotzdem korrekt");
-
-        pl_instance_destroy(&a);
+        report("S7", pl_instance_state_load(b, junk, sizeof(junk))
+                      == PL_STATE_ERR_MAGIC, "fremder Puffer -> MAGIC");
         pl_instance_destroy(&b);
     }
 
-    /* ---------------- S6: Determinismus ---------------- */
+    /* ---------------- S8: Determinismus ---------------- */
     {
         unsigned char b1[PL_BUF], b2[PL_BUF];
         unsigned char c1[PL_BUF];
@@ -420,9 +623,9 @@ int main(void)
         pl_instance_prepare(c, PL_SR, PL_MAXBLOCK, 1, 1, &cfg);
         nc = pl_instance_state_save(c, c1, sizeof(c1));
 
-        report("S6a", n1 > 0 && n1 == n2 && memcmp(b1, b2, n1) == 0,
+        report("S8a", n1 > 0 && n1 == n2 && memcmp(b1, b2, n1) == 0,
                "save zweimal byte-identisch");
-        report("S6b", n1 == nc && memcmp(b1, c1, n1) == 0,
+        report("S8b", n1 == nc && memcmp(b1, c1, n1) == 0,
                "gleiche Werte in anderer Instanz => gleiche Bytes");
 
         /* Kapazitaetsgrenze: kein Teil-Schreiben. */
@@ -430,27 +633,13 @@ int main(void)
             unsigned char tiny[1];
             unsigned char keep = 0x5A;
             tiny[0] = keep;
-            report("S6c", pl_instance_state_save(a, tiny, 1u) == 0
+            report("S8c", pl_instance_state_save(a, tiny, 1u) == 0
                           && tiny[0] == keep,
                    "zu kleiner Puffer -> 0, nichts geschrieben");
         }
 
         pl_instance_destroy(&a);
         pl_instance_destroy(&c);
-    }
-
-    /* ---------------- S7: Magic ---------------- */
-    {
-        unsigned char junk[32];
-        PL_ParamBlock def;
-
-        memset(junk, 0xAB, sizeof(junk));
-        b = pl_instance_create();
-        block_defaults(&def);
-        pl_instance_prepare(b, PL_SR, PL_MAXBLOCK, 1, 1, &def);
-        report("S7", pl_instance_state_load(b, junk, sizeof(junk))
-                      == PL_STATE_ERR_MAGIC, "fremder Puffer -> MAGIC");
-        pl_instance_destroy(&b);
     }
 
     printf("\n%s (%d Fehler)\n", (g_fail == 0) ? "ALLE PASS" : "FEHLER", g_fail);

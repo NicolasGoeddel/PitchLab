@@ -457,7 +457,7 @@ static void test_vu2(void)
         PL_PolyEngine* e = vu_engine(PL_VOICE_MOTOR_VOCODER, uni, 0, 8, 0.0f,
                                      PL_PORTAMENTO_OFF);
         int ok = (e != NULL);
-        char tag[8], buf[200];
+        char tag[16], buf[200];
         snprintf(tag, sizeof(tag), "VU2%d", k);
         if (e == NULL) {
             snprintf(buf, sizeof(buf), "Engine fehlt");

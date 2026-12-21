@@ -10,13 +10,13 @@
  *   J1 Basis        12 -> 2.0, -12 -> 0.5, 0 -> 1.0
  *   J2 Clamp        +24 -> 4.0, -24 -> 0.25, ausserhalb -> begrenzt
  *   J3 Offset       apply(1.0,+12) -> 2.0, apply(2.0,-12) -> 1.0, Clamp
- *   J4 MIDI-Kombi   Resolver-Notenfaktor + globaler Halbton-Offset
+ *   J4 Noten-Intervall + globaler Halbton-Offset
  */
 
 #include <stdio.h>
 #include <math.h>
 
-#include "pl_factor_resolver.h"
+#include "pl_midi_types.h"
 
 static int g_failures = 0;
 
@@ -81,28 +81,14 @@ static void test_j3(void)
 
 static void test_j4(void)
 {
-    /* Resolver (MIDI_MONO/ABSOLUTE): Note 69 -> 1.0, Note 57 -> 0.5.
-       Globaler Offset +12 Halbtoene multipliziert den Ziel-Faktor. */
-    PL_FactorResolver* r = pl_factor_resolver_create();
-    PL_MidiInEvent e;
+    /* Noten-Intervall als Halbton-Differenz: Note 69 -> 0 st -> 1.0,
+       Note 57 -> -12 st -> 0.5. Globaler Offset +12 Halbtoene multipliziert
+       den Ziel-Faktor. */
     float f69, f57, off69, off57, offNeg;
     char detail[240];
 
-    /* Fixed-Modus (detektionsunabhaengig) statt Snap ohne f0: die
-     * Snap-Semantik bildet ohne gueltige f0 keinen Faktor mehr aus A4
-     * (Hold), daher prueft dieser Test die Halbton-Umrechnung im Fixed-Modus. */
-    pl_factor_resolver_setSource(r, PL_SRC_MIDI_MONO);
-    pl_factor_resolver_setReference(r, PL_REF_FIXED_A4);
-    pl_factor_resolver_reset(r);
-
-    e.sampleOffset = 0; e.channel = 1; e.velocity = 100; e.value = 0;
-    e.type = PL_MIDIIN_NOTE_ON; e.note = 69;
-    pl_factor_resolver_handleEvent(r, &e);
-    f69 = pl_factor_resolver_getTargetFactor(r);
-
-    e.type = PL_MIDIIN_NOTE_ON; e.note = 57;
-    pl_factor_resolver_handleEvent(r, &e);
-    f57 = pl_factor_resolver_getTargetFactor(r);
+    f69 = pl_semitones_to_factor(0.0f);
+    f57 = pl_semitones_to_factor(-12.0f);
 
     off69  = pl_factor_apply_semitones_offset(f69, 12.0f);   /* 1.0*2 = 2.0 */
     off57  = pl_factor_apply_semitones_offset(f57, 12.0f);   /* 0.5*2 = 1.0 */
@@ -113,9 +99,7 @@ static void test_j4(void)
              f69, off69, f57, off57, offNeg);
     check(fabsf(f69 - 1.0f) < 1e-4f && fabsf(f57 - 0.5f) < 1e-4f
           && fabsf(off69 - 2.0f) < 1e-4f && fabsf(off57 - 1.0f) < 1e-4f
-          && fabsf(offNeg - 0.5f) < 1e-4f, "J4 MIDI-Kombi", detail);
-
-    pl_factor_resolver_destroy(&r);
+          && fabsf(offNeg - 0.5f) < 1e-4f, "J4 Noten-Offset", detail);
 }
 
 int main(void)

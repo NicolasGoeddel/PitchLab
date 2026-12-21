@@ -79,6 +79,14 @@ public:
      * background service thread is NOT started; tests drive serviceOnce()
      * explicitly. */
     void testPrepare(double sr, uint32_t block);
+    void testActivate() { activate(); }
+    void testDeactivate() { deactivate(); }
+    void testSampleRateChanged(double sr) { sampleRateChanged(sr); }
+    void testBufferSizeChanged(uint32_t block) { bufferSizeChanged(block); }
+    uint32_t testPrepareCount() const noexcept
+    {
+        return prepareCount_.load(std::memory_order_relaxed);
+    }
     void testRun(const float* const* inputs, float* const* outputs, uint32_t frames,
                  const MidiEvent* midiEvents, uint32_t midiEventCount,
                  MidiEvent* midiOut, uint32_t maxMidiOut, uint32_t* midiOutCount);
@@ -174,6 +182,9 @@ private:
     std::atomic<uint32_t> reportedLatency{0};
     std::atomic<uint32_t> uiLatency_{0};
     std::atomic<int> phaseLockMode{1};
+    /* Audit E / P1.8a: zuletzt vom Host geladene State-Schema-Version.
+     * Akzeptiert 1 und 2 sauber; getState meldet immer die aktuelle "2". */
+    std::atomic<int> loadedSchemaVersion_{2};
 
     /* WP-94: host-readable active preset name, guarded independently from the
      * control/service mutexes. UI/message thread only. */
@@ -201,6 +212,13 @@ private:
     std::atomic<double> sampleRate{48000.0};
     std::atomic<uint32_t> maxBlock{512u};
     std::atomic<bool> prepared{false};
+    /* Audit E / P1.5: Hosts rufen sampleRateChanged(), bufferSizeChanged()
+     * und activate() nacheinander auf. Vor dem Aktivieren wird nur der
+     * Wunsch gespeichert; gebaut wird EINMAL beim ersten noetigen Schritt. */
+    std::atomic<bool> active_{false};
+    std::atomic<uint32_t> prepareCount_{0};
+    double preparedSampleRate_ = 0.0;
+    uint32_t preparedMaxBlock_ = 0u;
     /* Paket I.4b: smoothed DSP load (audio thread only). activate()/
      * sampleRateChanged() setzen nur dspLoadReset_, run() uebernimmt beim
      * naechsten Block. */

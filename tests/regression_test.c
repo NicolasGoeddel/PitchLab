@@ -1,13 +1,15 @@
 /*
- * PitchLab - Regressionstests R2..R6 (Mono-Note-On-Snap, Poly-Snap,
- * Pitch-Bend). Headless, ohne JUCE/SAF.
+ * PitchLab - Regressionstests R3..R6 (Poly-Snap, Pitch-Bend).
+ * Headless, ohne JUCE/SAF.
  *
- *   R2 Mono-Note-On-Snap: wirksamer Faktor binnen 10 ms am Ziel (+/-2 %),
- *      auch bei wiederholtem Note-On; Gegenprobe: setPitchShiftFactor gleitet.
  *   R3 Poly-Note-On-Snap unveraendert (Regression zu G1).
  *   R4 Pitch-Bend-Skalierung fuer bendRange 2 und 12; bendRange 0 = kein Effekt.
  *   R5 Pitch-Bend-Glaettung ohne Spruenge + Audio-Click-Check + Bend-Reset.
  *   R6 Pitch-Bend wirkungslos in FREE (Faktor haengt nur an pitchSemitones).
+ *
+ * Der fruehere Codec-Test R2 entfiel mit der Entfernung des alten
+ * Mono-Codecs (P3.1); die Produktion laeuft ausschliesslich ueber die
+ * Poly-Engine.
  */
 
 #include <stdio.h>
@@ -18,10 +20,9 @@
 #include "pl_compat.h"
 #include "pl_fft.h"
 #include "pl_poly_engine.h"
-#include "pitch_shifter_codec.h"
 #include "sparta_pitch_shift.h"
 #include "pl_bend.h"
-#include "pl_factor_resolver.h"
+#include "pl_midi_types.h"
 
 #define SR       ( 48000 )
 #define PL_PI_D  ( 3.14159265358979323846 )
@@ -64,68 +65,6 @@ static PL_PolyEngine* make_poly(int maxVoices)
     return e;
 }
 
-/* ------------------------------------------------------------------ */
-/* R2: Mono-Note-On-Snap                                              */
-/* ------------------------------------------------------------------ */
-static void test_r2(void)
-{
-    void* hPS = NULL;
-    const int BLK = 128;
-    float inb[BLK], outb[BLK];
-    const float* pin[1]; float* pout[1];
-    int i, b;
-    float f;
-    char d[200];
-
-    pin[0] = inb; pout[0] = outb;
-    for (i = 0; i < BLK; i++) inb[i] = gen_tone(i, 220.0, 0.3f);
-
-    /* Fall A: Faktor war 2.0 (Detection), Note-On snap auf 1.0. */
-    pitch_shifter_create(&hPS);
-    pitch_shifter_init(hPS, SR);
-    pitch_shifter_setNumChannels(hPS, 1);
-    pitch_shifter_setSmoothingTimeMs(hPS, 80.0f);
-    pitch_shifter_setPitchShiftFactor(hPS, 2.0f);
-    (void)pitch_shifter_initCodec(hPS);
-    for (b = 0; b < 40; b++) pitch_shifter_process(hPS, pin, pout, 1, 1, BLK);
-
-    /* Note-On -> Snap auf Ziel 1.0. */
-    pitch_shifter_resetPitchShiftFactor(hPS, 1.0f);
-    /* Erster Snap nach wiederholtem Snap (kein Glide-Artefakt). */
-    pitch_shifter_resetPitchShiftFactor(hPS, 1.0f);
-    for (b = 0; b < 4; b++) { /* 4*128 = 512 Samples = 10,67 ms */
-        pitch_shifter_process(hPS, pin, pout, 1, 1, BLK);
-        f = pitch_shifter_getSmoothedPitchShiftFactor(hPS);
-        if (fabs(f - 1.0f) > 0.02f) {
-            snprintf(d, sizeof(d), "b=%d f=%.4f (Soll 1.0 +/-2%%)", b, f);
-            check(0, "R2 Mono-Note-On-Snap", d);
-            break;
-        }
-    }
-    f = pitch_shifter_getSmoothedPitchShiftFactor(hPS);
-    snprintf(d, sizeof(d), "Snap: f=%.4f nach 10 ms (Soll 1.0 +/-2%%)", f);
-    check(fabs(f - 1.0f) <= 0.02f, "R2 Mono-Note-On-Snap (<=10 ms)", d);
-    pitch_shifter_destroy(&hPS);
-
-    /* Fall B (Gegenprobe): ohne Snap gleitet derselbe Wechsel noch. */
-    pitch_shifter_create(&hPS);
-    pitch_shifter_init(hPS, SR);
-    pitch_shifter_setNumChannels(hPS, 1);
-    pitch_shifter_setSmoothingTimeMs(hPS, 80.0f);
-    pitch_shifter_setPitchShiftFactor(hPS, 2.0f);
-    (void)pitch_shifter_initCodec(hPS);
-    for (b = 0; b < 40; b++) pitch_shifter_process(hPS, pin, pout, 1, 1, BLK);
-    pitch_shifter_setPitchShiftFactor(hPS, 1.0f);
-    for (b = 0; b < 4; b++) pitch_shifter_process(hPS, pin, pout, 1, 1, BLK);
-    f = pitch_shifter_getSmoothedPitchShiftFactor(hPS);
-    snprintf(d, sizeof(d), "Glide-Gegenprobe: f=%.4f nach 10 ms (>1.02 erwartet)", f);
-    check(f > 1.02f, "R2 Gegenprobe (set = Glide)", d);
-    pitch_shifter_destroy(&hPS);
-}
-
-/* ------------------------------------------------------------------ */
-/* R3: Poly-Note-On-Snap unveraendert                                 */
-/* ------------------------------------------------------------------ */
 static void test_r3(void)
 {
     PL_PolyEngine* e = make_poly(4);
@@ -308,8 +247,7 @@ static void test_r6(void)
 
 int main(void)
 {
-    printf("PitchLab Regressionstests R2-R6, SR=%d\n", SR);
-    test_r2();
+    printf("PitchLab Regressionstests R3-R6, SR=%d\n", SR);
     test_r3();
     test_r4();
     test_r5();

@@ -20,6 +20,19 @@
 
 #include "pl_instance.h"
 
+/* TSan modelliert Synchronisation ueber atomare Variablen; eigenstaendige
+ * Fences loesen sonst -Wtsan aus. Echte Weak-Memory-Builds behalten sie. */
+#if defined(__SANITIZE_THREAD__)
+#  define PL_DPF_TSAN_BUILD 1
+#elif defined(__has_feature)
+#  if __has_feature(thread_sanitizer)
+#    define PL_DPF_TSAN_BUILD 1
+#  endif
+#endif
+#ifndef PL_DPF_TSAN_BUILD
+#  define PL_DPF_TSAN_BUILD 0
+#endif
+
 class DpfTelemetryBridge
 {
 public:
@@ -146,7 +159,9 @@ public:
                 if (dstOut != nullptr)
                     dstOut[i] = ringOut[idx].load(std::memory_order_relaxed);
             }
+#if !PL_DPF_TSAN_BUILD
             std::atomic_thread_fence(std::memory_order_acquire);
+#endif
             const uint64_t w2 = writePos.load(std::memory_order_acquire);
             if ((w2 - w1) < (uint64_t)(kRingCapacity - margin - n))
                 return n;

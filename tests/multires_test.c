@@ -183,7 +183,7 @@ static void test_mr2_crossover_flatness(void)
             if (lvls[ti] > maxLvl) maxLvl = lvls[ti];
             pl_multires_voice_destroy(&mv);
         }
-        char id[16];
+        char id[32];
         snprintf(id, sizeof(id), "MR2-f%d", fi);
         snprintf(msg, sizeof(msg),
                  "fac=%.3f lvls(250/1k/3k)=%+.2f/%+.2f/%+.2f dB span=%.2f dB freqErr=%.2f%%",

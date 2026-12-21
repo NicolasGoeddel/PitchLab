@@ -198,8 +198,8 @@ void testDpf1Parameters()
 
     check(std::strcmp(static_cast<const char*>(plugin.testGetState("phaseLockMode")), "1") == 0,
           "State phaseLockMode default '1'");
-    check(std::strcmp(static_cast<const char*>(plugin.testGetState("schemaVersion")), "1") == 0,
-          "State schemaVersion '1'");
+    check(std::strcmp(static_cast<const char*>(plugin.testGetState("schemaVersion")), "2") == 0,
+          "State schemaVersion '2'");
 }
 
 // ---------------------------------------------------------------------------
@@ -390,8 +390,12 @@ void testDpf4StateLifecycle()
 
         State s1;
         plugin.testInitState(1, s1);
-        check(std::strcmp(static_cast<const char*>(s1.key), "schemaVersion") == 0,
-              "initState(1) key == schemaVersion");
+        check(std::strcmp(static_cast<const char*>(s1.key), "schemaVersion") == 0
+                  && std::strcmp(static_cast<const char*>(s1.defaultValue), "2") == 0,
+              "initState(1) key == schemaVersion, default '2'");
+        plugin.testSetState("schemaVersion", "1");
+        check(std::strcmp(static_cast<const char*>(plugin.testGetState("schemaVersion")), "2") == 0,
+              "setState schemaVersion '1' akzeptiert; getState bleibt '2'");
 
         plugin.uiSetPhaseLock(2);
         check(std::strcmp(static_cast<const char*>(plugin.testGetState("phaseLockMode")), "2") == 0,
@@ -1732,7 +1736,7 @@ void testDpf12MetadataAndUiState()
     };
     const ExpectedState expected[9] = {
         { "phaseLockMode", "1" },
-        { "schemaVersion", "1" },
+        { "schemaVersion", "2" },
         { "uiWidth", "1140" },
         { "uiHeight", "800" },
         { "uiStageTab", "1" },
@@ -2349,8 +2353,6 @@ void testDpf16ThreadStress()
                 if (!std::isfinite(outL[static_cast<size_t>(i)])
                     || !std::isfinite(outR[static_cast<size_t>(i)]))
                     failed.store(true, std::memory_order_relaxed);
-            if ((b % 48) == 0)
-                plugin.testService();
         }
     });
 
@@ -2510,6 +2512,40 @@ void testDpf17MidiOverflow()
     }
 }
 
+// ---------------------------------------------------------------------------
+// DPF18 - Audit E / P1.5: single core rebuild on DPF startup
+// ---------------------------------------------------------------------------
+void testDpf18SingleStartupRebuild()
+{
+    std::printf("DPF18 - Single-Rebuild Startup (P1.5)\n");
+
+    PitchLabDpfPlugin plugin;
+
+    /* Host boot order: sampleRateChanged -> bufferSizeChanged -> activate.
+     * Only activate() may build the core (1x instead of the old 3x). */
+    plugin.testSampleRateChanged(48000.0);
+    plugin.testBufferSizeChanged(512);
+    plugin.testActivate();
+    check(plugin.testPrepareCount() == 1u,
+          "DPF18a: Startsequenz baut den Kern genau einmal (statt 3x)");
+    check(plugin.testHostLatency() > 0u,
+          "DPF18a: gemeldete Host-Latenz > 0 nach activate");
+
+    /* Active sample-rate change rebuilds once; repeating the same rate does not. */
+    plugin.testSampleRateChanged(96000.0);
+    check(plugin.testPrepareCount() == 2u,
+          "DPF18b: sampleRateChanged(96000) aktiv => zweiter Build");
+    plugin.testSampleRateChanged(96000.0);
+    check(plugin.testPrepareCount() == 2u,
+          "DPF18c: gleiche Samplerate erneut => kein redundanter Build");
+
+    /* Inactive buffer-size change is only stored, never built. */
+    plugin.testDeactivate();
+    plugin.testBufferSizeChanged(256);
+    check(plugin.testPrepareCount() == 2u,
+          "DPF18d: deaktiviert + bufferSizeChanged => kein Build");
+}
+
 } // namespace
 
 int main()
@@ -2536,6 +2572,7 @@ int main()
     testDpf15PackageA();
     testDpf16ThreadStress();
     testDpf17MidiOverflow();
+    testDpf18SingleStartupRebuild();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

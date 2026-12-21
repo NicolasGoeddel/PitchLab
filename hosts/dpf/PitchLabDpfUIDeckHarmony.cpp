@@ -24,7 +24,7 @@
 #include "pl_beatbox_sep.h"
 #include "pl_buildinfo.h"
 #include "pl_chord_detect.h"
-#include "pl_factor_resolver.h"
+#include "pl_midi_types.h"
 #include "pl_harmony.h"
 #include "pl_params.h"
 #include "pl_pitch_detect.h"
@@ -224,7 +224,7 @@ void PitchLabDpfUI::drawDeckHarmony(ImVec2 pos, ImVec2 size)
                     stackLastActiveOffset_[i] = curVal;
                 const int shownVal = active ? curVal
                                             : stackLastActiveOffset_[i];
-                char tag[8];
+                char tag[16];
                 char valueText[16];
                 std::snprintf(tag, sizeof(tag), "V%d", i + 1);
                 if (active)
@@ -641,7 +641,7 @@ void PitchLabDpfUI::drawDeckHarmony(ImVec2 pos, ImVec2 size)
                         + static_cast<float>(col) * (groupW + slotGap);
                     const float y = rowPos.y
                         + static_cast<float>(line) * (slotH + rowGap);
-                    char tag[8];
+                    char tag[16];
                     std::snprintf(tag, sizeof(tag), "V%d", i + 1);
                     text(dl, ImVec2(x, y + 3.0f), t.textSecond,
                          tag, 9.0f);

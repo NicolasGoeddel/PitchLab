@@ -426,9 +426,9 @@ int main(void)
     }
 
     /* Gueltigen State-Blob einmal sichern (fuer paralleles state_load). */
-    stateBlob = (unsigned char*)calloc(4096u, 1u);
+    stateBlob = (unsigned char*)calloc(8192u, 1u);
     if (stateBlob != NULL) {
-        stateSize = pl_instance_state_save(inst, stateBlob, 4096u);
+        stateSize = pl_instance_state_save(inst, stateBlob, 8192u);
         if (stateSize == 0u) {
             free(stateBlob);
             stateBlob = NULL;

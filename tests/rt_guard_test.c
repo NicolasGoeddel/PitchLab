@@ -96,6 +96,41 @@ int main(void)
     expect(pl_rt_guard_violation_count() == 3,
            "(a) calloc/realloc/free innerhalb werden erkannt (3)");
 
+    /* ---- Aligned-Alloc ausserhalb: kein Verstoss ---- */
+    pl_rt_guard_reset();
+    {
+        void* p1 = aligned_alloc(64, 128);
+        void* p2 = NULL;
+        int rc = posix_memalign(&p2, 64, 128);
+        g_alloc_sink = p1;
+        g_alloc_sink = p2;
+        (void)rc;
+        free(p1);
+        free(p2);
+    }
+    expect(pl_rt_guard_violation_count() == 0,
+           "(a) aligned_alloc/posix_memalign ausserhalb kein Verstoss");
+
+    /* ---- Aligned-Alloc innerhalb: erkannt ---- */
+    pl_rt_guard_reset();
+    {
+        void* p1;
+        void* p2 = NULL;
+        int rc;
+        pl_rt_guard_enter("inside-aligned");
+        p1 = aligned_alloc(64, 128);
+        g_alloc_sink = p1;
+        rc = posix_memalign(&p2, 64, 128);
+        g_alloc_sink = p2;
+        pl_rt_guard_exit();
+        free(p1);
+        if (p2 != NULL)
+            free(p2);
+        expect(rc == 0, "(a) posix_memalign erfolgreich");
+    }
+    expect(pl_rt_guard_violation_count() == 2,
+           "(a) aligned_alloc + posix_memalign innerhalb erkannt (2)");
+
     /* ---- Lock-Hook innerhalb ---- */
     pl_rt_guard_reset();
     pl_rt_guard_enter("lock-phase");

@@ -18,7 +18,9 @@
 #include <unistd.h>
 
 #include "DpfPresets.hpp"
+#include "pl_lpc.h"
 #include "pl_params.h"
+#include "pl_poly_engine.h"
 
 namespace {
 
@@ -534,6 +536,69 @@ void testP7PortamentoMigration(const std::string& root)
     }
 }
 
+/* Audit E / P1.8b: eine Kern-Latenzformel fuer Factory-Metadaten und
+ * eindeutige Temp-Dateien beim atomaren Schreiben. */
+void testP8LatencyAndTempFiles(const std::string& root)
+{
+    std::printf("P8 - Kern-Latenzmetadaten & eindeutige Temp-Dateien\n");
+
+    const int vocoder = pl_poly_engine_nominal_latency_for_config(
+        0, 4096, 40, 48000.0, 0, 0, 1, 0, 0, 0.0f);
+    const int wsola = pl_poly_engine_nominal_latency_for_config(
+        3, 4096, 40, 48000.0, 0, 0, 1, 0, 0, 0.0f);
+    const int wsolaLook = pl_poly_engine_nominal_latency_for_config(
+        3, 4096, 40, 48000.0, 0, 1, 1, 0, 0, 0.0f);
+    check(vocoder == 4224, "P8 Vocoder 4096 @48k == 4224");
+    check(wsola == 1400,
+          "P8 WSOLA 4096 @48k == 1400 (nicht Vocoder-Latenz)");
+    check(wsola > 0 && wsolaLook == wsola + pl_lpc_lookahead_samples(48000.0),
+          "P8 WSOLA + Lookahead addiert exakt die LPC-Vorlaufzeit");
+
+    std::error_code ecClean;
+    const std::string p8root = root + "/p8_factory";
+    std::filesystem::remove_all(p8root, ecClean);
+    std::filesystem::create_directories(p8root, ecClean);
+
+    pldpf::DpfPresetManager mgr(p8root);
+    mgr.init();
+    bool metaOk = true;
+    for (const pldpf::DpfPreset& p : mgr.presets())
+    {
+        const int motor = static_cast<int>(
+            std::lround(p.params[PL_PARAM_ENGINE_MOTOR]));
+        const int fftIdx = static_cast<int>(
+            std::lround(p.params[PL_PARAM_FFT_SIZE]));
+        const int psyncMs = static_cast<int>(
+            std::lround(p.params[PL_PARAM_PSYNC_WINDOW_MS]));
+        const int bb = (p.params[PL_PARAM_BEATBOX_BYPASS] > 0.5f) ? 1 : 0;
+        const int look = (p.params[PL_PARAM_FORMANT_LOOKAHEAD] > 0.5f) ? 1 : 0;
+        const int fmode = static_cast<int>(
+            std::lround(p.params[PL_PARAM_FORMANT_MODE]));
+        const int src = static_cast<int>(
+            std::lround(p.params[PL_PARAM_PITCH_SOURCE]));
+        const int smode = static_cast<int>(
+            std::lround(p.params[PL_PARAM_DETECTOR_SYNC_MODE]));
+        const float sms = p.params[PL_PARAM_DETECTOR_SYNC_MS];
+        const int want = pl_poly_engine_nominal_latency_for_config(
+            motor, pl_params_fft_size_from_index(fftIdx), psyncMs, 48000.0,
+            bb, look, fmode, src, smode, sms);
+        if (p.meta.latencySamples != static_cast<uint32_t>(want))
+            metaOk = false;
+    }
+    check(metaOk, "P8 alle Factory-Metadaten == Kern-Nominalformel");
+
+    bool noTmp = true;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(p8root, ec))
+    {
+        const std::string name = entry.path().filename().string();
+        if (name.find(".tmp.") != std::string::npos)
+            noTmp = false;
+    }
+    check(ec.value() == 0 && noTmp,
+          "P8 keine .tmp.<pid>.<seq>-Dateien nach atomaren Saves");
+}
+
 } // namespace
 
 int main()
@@ -558,6 +623,7 @@ int main()
     testP5RenameCollision(root);
     testP6DeleteAndForwardCompat(root);
     testP7PortamentoMigration(root);
+    testP8LatencyAndTempFiles(root);
 
     std::filesystem::remove_all(root, ec);
 

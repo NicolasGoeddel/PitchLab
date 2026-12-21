@@ -49,6 +49,10 @@ public:
     DpfVizStage();
     ~DpfVizStage();
 
+    /* Audit E / P1.8c: delete the waterfall GL texture while the GL context
+     * is still current (called from the UI destructor before ImGui shutdown). */
+    void releaseGlResources();
+
     void draw(DpfVizHost& host, ImVec2 pos, ImVec2 size, float dt);
 
     int  tab() const { return tab_; }

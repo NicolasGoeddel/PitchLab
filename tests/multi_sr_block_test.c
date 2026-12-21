@@ -23,7 +23,7 @@
 
 #include "pl_instance.h"
 #include "pl_params.h"
-#include "pl_factor_resolver.h"
+#include "pl_midi_types.h"
 #include "pl_poly_engine.h"
 #include "pl_voice_pool.h"
 #include "pl_lpc.h"

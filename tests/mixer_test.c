@@ -25,7 +25,7 @@
 #include "pl_compat.h"
 #include "pl_fft.h"
 #include "pl_poly_engine.h"
-#include "pitch_shifter_codec.h"
+#include "sparta_pitch_shift.h"
 
 #define SR       ( 48000 )
 #define LAT      4224            /* tatsaechliche/gemeldete Default-Latenz (FRAME+FFT) */
@@ -821,15 +821,13 @@ static void test_g3(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* G4: Glide bei Legato (gehaltene Note, Faktorwechsel am Codec)      */
+/* G4: Glide bei Legato (gehaltene Note, Faktorwechsel der Engine)    */
 /* ------------------------------------------------------------------ */
 static void test_g4(void)
 {
     void* hPS = NULL;
     const int BLK = PL_POLY_FRAME_SIZE;
     float inb[BLK], outb[BLK];
-    const float* pin[1];
-    float* pout[1];
     long i, t, total = 0;
     int seg, mono = 1;
     double t63 = -1.0, prev = -1.0, thr;
@@ -837,37 +835,29 @@ static void test_g4(void)
     double ratio;
     char d[160];
 
-    pitch_shifter_create(&hPS);
-    pitch_shifter_init(hPS, SR);
-    pitch_shifter_setNumChannels(hPS, 1);
-    pitch_shifter_setSmoothingTimeMs(hPS, 80.0f);
-    pitch_shifter_setPitchShiftFactor(hPS, 2.0f);
-    (void)pitch_shifter_initCodec(hPS);
-
-    pin[0] = inb;
-    pout[0] = outb;
+    sparta_pitchShift_create(&hPS, 1, 4096, 4, (float)SR);
+    sparta_pitchShift_setSmoothingTimeSec(hPS, 0.080);
+    sparta_pitchShift_resetFactor(hPS, 2.0f);
 
     /* Einschwingen auf 2.0. */
     for (t = 0; t < (long)(0.2 * SR); t += BLK) {
         for (i = 0; i < BLK; i++) inb[i] = gen220(t + i);
-        pitch_shifter_process(hPS, pin, pout, 1, 1, BLK);
+        sparta_pitchShift_apply(hPS, 2.0f, BLK, inb, outb);
         total += BLK;
     }
-    (void)outb;
-    f0 = pitch_shifter_getSmoothedPitchShiftFactor(hPS);
+    f0 = sparta_pitchShift_getSmoothedFactor(hPS);
 
     /* Legato-Wechsel: Ziel-Faktor auf 4.0 (gehaltene Note, andere Note). */
-    pitch_shifter_setPitchShiftFactor(hPS, 4.0f);
     thr = exp2(log2((double)f0) + 0.63 * (log2(4.0) - log2((double)f0)));
 
     for (seg = 0; seg < 60; seg++) {
         double f;
         for (t = 0; t < (long)(SR / 200); t += BLK) {
             for (i = 0; i < BLK; i++) inb[i] = gen220(total + i);
-            pitch_shifter_process(hPS, pin, pout, 1, 1, BLK);
+            sparta_pitchShift_apply(hPS, 4.0f, BLK, inb, outb);
             total += BLK;
         }
-        f = (double)pitch_shifter_getSmoothedPitchShiftFactor(hPS);
+        f = (double)sparta_pitchShift_getSmoothedFactor(hPS);
         if (prev >= 0.0 && f < prev - 1e-4) mono = 0;
         prev = f;
         if (t63 < 0.0 && f >= thr) t63 = (seg + 1) * 5.0;
@@ -881,7 +871,7 @@ static void test_g4(void)
     check(t63 >= 56.0 && t63 <= 104.0 && mono && ratio < 0.5,
           "G4 Glide Legato", d);
 
-    pitch_shifter_destroy(&hPS);
+    sparta_pitchShift_destroy(&hPS);
 }
 
 /* ------------------------------------------------------------------ */

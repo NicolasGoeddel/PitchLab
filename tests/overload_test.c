@@ -29,7 +29,7 @@
 #include "pl_instance.h"
 #include "pl_params.h"
 #include "pl_mix.h"
-#include "pl_factor_resolver.h"
+#include "pl_midi_types.h"
 #include "pl_rt_guard.h"
 
 #define OT_SR        ( 48000 )
@@ -567,27 +567,39 @@ static void test_chunk_and_state_nan(void)
 
     pl_instance_destroy(&inst);
 
-    /* NaN im PL_REC_PARAMS-Blob (erstes Payload-Float ab Offset 16) muss
+    /* Korruptes JSON-Value im State-Blob (Audit E / P1.8a): ein gueltig
+     * gespeicherter JSON-Zustand wird an einem Zahlenwert beschaedigt und muss
      * sauber als CORRUPT abgelehnt werden. */
     {
         PL_Instance* a = pl_instance_create();
         PL_Instance* b = pl_instance_create();
-        unsigned char blob[1024];
+        unsigned char blob[8192];
         size_t sz;
-        const float nanv = (float)NAN;
+        const char* const needle = "\"pitchSemitones\":";
+        const size_t nl = strlen(needle);
+        size_t i;
+        int found = -1;
 
         default_params(&pb);
         pl_instance_prepare(a, OT_SR, 128, 1, 1, &pb);
         sz = pl_instance_state_save(a, blob, sizeof(blob));
-        if (sz > 20u)
-            memcpy(blob + 16u, &nanv, sizeof(nanv));
+        if (sz > nl) {
+            for (i = 0; i + nl < sz; ++i) {
+                if (memcmp(blob + i, needle, nl) == 0) {
+                    found = (int)(i + nl);
+                    break;
+                }
+            }
+        }
+        if (found >= 0)
+            blob[found] = (unsigned char)'x';   /* kaputter JSON-Wert */
 
         default_params(&pb);
         pl_instance_prepare(b, OT_SR, 128, 1, 1, &pb);
-        ok = (sz > 20u
+        ok = (sz > 0u && found >= 0
               && pl_instance_state_load(b, blob, sz) == PL_STATE_ERR_CORRUPT);
-        report("O5.state_nan", ok,
-               "NaN in PL_REC_PARAMS -> PL_STATE_ERR_CORRUPT");
+        report("O5.state_corrupt", ok,
+               "kaputter JSON-Wert -> PL_STATE_ERR_CORRUPT");
 
         pl_instance_destroy(&a);
         pl_instance_destroy(&b);

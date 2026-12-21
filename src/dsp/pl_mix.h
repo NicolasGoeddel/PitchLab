@@ -143,7 +143,7 @@ float   pl_mix_gate_gain(const PL_Mix* m);
  *   FREE            -> 1 (immer offen)
  *   REFERENCE       -> voiced
  *   MIDI_MONO/POLY  -> noteHeld
- * Die Quell-Konstanten stammen aus pl_factor_resolver.h (PL_SRC_*). */
+ * Die Quell-Konstanten stammen aus pl_midi_types.h (PL_SRC_*). */
 int     pl_mix_gate_target(int pitchSource, int voiced, int noteHeld);
 
 #ifdef __cplusplus

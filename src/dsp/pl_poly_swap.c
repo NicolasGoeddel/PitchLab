@@ -31,6 +31,27 @@
 #include <math.h>
 #include <stdatomic.h>
 
+/* TSan modelliert Synchronisation ueber atomare Variablen; eigenstaendige
+ * Fences loesen sonst -Wtsan aus. Echte Weak-Memory-Builds (ARM64) behalten
+ * die Fences unveraendert. */
+#if defined(__SANITIZE_THREAD__)
+#  define PL_TSAN_BUILD 1
+#elif defined(__has_feature)
+#  if __has_feature(thread_sanitizer)
+#    define PL_TSAN_BUILD 1
+#  endif
+#endif
+#ifndef PL_TSAN_BUILD
+#  define PL_TSAN_BUILD 0
+#endif
+#if PL_TSAN_BUILD
+#  define PL_FENCE_RELEASE() ((void)0)
+#  define PL_FENCE_ACQUIRE() ((void)0)
+#else
+#  define PL_FENCE_RELEASE() atomic_thread_fence(memory_order_release)
+#  define PL_FENCE_ACQUIRE() atomic_thread_fence(memory_order_acquire)
+#endif
+
 /* Klasse-2-Atomik (WP-32a): Parameter-Spiegel, die der Control-Thread setzt
  * und die der Build/Apply-Pfad liest; `enabled` zusaetzlich vom Audio-Thread
  * (hist_push). Relaxed genuegt. */
@@ -2569,7 +2590,7 @@ static void poly_swap_diag_publish(PL_PolySwap* s)
 
     seq = atomic_load_explicit(&d->seq, memory_order_relaxed);
     atomic_store_explicit(&d->seq, seq + 1u, memory_order_relaxed);
-    atomic_thread_fence(memory_order_release);
+    PL_FENCE_RELEASE();
 
     if (a != NULL) {
         atomic_store_explicit(&d->activeVoices,
@@ -2704,7 +2725,7 @@ static void poly_swap_diag_publish(PL_PolySwap* s)
                               memory_order_relaxed);
     }
 
-    atomic_thread_fence(memory_order_release);
+    PL_FENCE_RELEASE();
     atomic_store_explicit(&d->seq, seq + 2u, memory_order_release);
 }
 
@@ -2720,7 +2741,7 @@ static int diag_read_int(const PL_PolySwap* s, const _Atomic int* p, int def)
         if ((seq1 & 1u) != 0u)
             continue;
         v = atomic_load_explicit(p, memory_order_relaxed);
-        atomic_thread_fence(memory_order_acquire);
+        PL_FENCE_ACQUIRE();
         seq2 = atomic_load_explicit(&((PL_PolySwapDiag*)d)->seq,
                                     memory_order_acquire);
         if (seq1 == seq2)
@@ -2742,7 +2763,7 @@ static float diag_read_float(const PL_PolySwap* s, const _Atomic float* p,
         if ((seq1 & 1u) != 0u)
             continue;
         v = atomic_load_explicit(p, memory_order_relaxed);
-        atomic_thread_fence(memory_order_acquire);
+        PL_FENCE_ACQUIRE();
         seq2 = atomic_load_explicit(&((PL_PolySwapDiag*)d)->seq,
                                     memory_order_acquire);
         if (seq1 == seq2)
@@ -2790,7 +2811,7 @@ static void diag_read_formant(const PL_PolySwap* s, PSFormantSnap* out)
                                            memory_order_relaxed);
         out->sampleRate = atomic_load_explicit(&d->sampleRate,
                                                memory_order_relaxed);
-        atomic_thread_fence(memory_order_acquire);
+        PL_FENCE_ACQUIRE();
         seq2 = atomic_load_explicit(&((PL_PolySwapDiag*)d)->seq,
                                     memory_order_acquire);
         if (seq1 == seq2)
@@ -2838,7 +2859,7 @@ static void poly_swap_diag_get_humanize(const PL_PolySwap* s,
                 outGain[v] = atomic_load_explicit(&d->humGain[v],
                                                   memory_order_relaxed);
         }
-        atomic_thread_fence(memory_order_acquire);
+        PL_FENCE_ACQUIRE();
         seq2 = atomic_load_explicit(&((PL_PolySwapDiag*)d)->seq,
                                     memory_order_acquire);
         if (seq1 == seq2)
@@ -3018,7 +3039,7 @@ void pl_poly_swap_get_counters(const PL_PolySwap* s, PL_PolyVoiceCounters* out)
             &d->voicePrimeBlocks, memory_order_relaxed);
         out->voiceFrames = atomic_load_explicit(
             &d->voiceFrames, memory_order_relaxed);
-        atomic_thread_fence(memory_order_acquire);
+        PL_FENCE_ACQUIRE();
         seq2 = atomic_load_explicit(&((PL_PolySwapDiag*)d)->seq,
                                     memory_order_acquire);
         if (seq1 == seq2)

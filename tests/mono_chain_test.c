@@ -44,7 +44,6 @@
 #include "pl_mix.h"
 #include "pl_latency.h"
 #include "pl_poly_engine.h"
-#include "pitch_shifter_codec.h"
 #include "pl_rt_guard.h"
 
 #define PL_T_SR     ( 48000 )
@@ -159,22 +158,6 @@ static void chain_block(PL_Instance* s, const PL_ParamBlock* b,
                         NULL, 0, oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
 }
 
-/* Referenzlauf nur ueber den Codec (kein Dry/Wet, kein Gate). */
-static void* make_codec(float factor)
-{
-    void* h = NULL;
-    pitch_shifter_create(&h);
-    if (h == NULL)
-        return NULL;
-    pitch_shifter_init(h, PL_T_SR);
-    pitch_shifter_setNumChannels(h, 2);
-    pitch_shifter_setFFTSizeOption(h, PITCH_SHIFTER_FFTSIZE_4096);
-    pitch_shifter_setOSampOption(h, PITCH_SHIFTER_OSAMP_4);
-    pitch_shifter_setPitchShiftFactor(h, factor);
-    pitch_shifter_initCodec(h);
-    return h;
-}
-
 /* max. Sample-Differenz / RMS (Klick-Metrik wie tests/mix_test.c). */
 static double click_ratio(const float* out, int from, int to,
                           double* maxDeltaOut, double* rmsOut)
@@ -220,30 +203,21 @@ static double buffer_rms(const float* x, int from, int to)
 
 static int test_t0(int lat)
 {
-    void* h = make_codec(1.0f);
     PL_ParamBlock b;
     PL_Instance* s;
-    int delay, instLat, ok;
+    int instLat, ok;
     char buf[200];
 
-    if (h == NULL)
-        return report("T0", 0, "Codec-Erzeugung fehlgeschlagen");
-
-    delay = pitch_shifter_getProcessingDelay(h);
     block_mono(&b, 1.0, 100.0, 80.0, PL_SRC_FREE);
     s = make_instance(&b);
-    if (s == NULL) {
-        pitch_shifter_destroy(&h);
+    if (s == NULL)
         return report("T0", 0, "Instanz-Erzeugung fehlgeschlagen");
-    }
     instLat = pl_instance_latency(s);
 
-    ok = (delay == lat) && (instLat == lat);
+    ok = (instLat == lat);
     snprintf(buf, sizeof(buf),
-             "pl_latency_samples(4096)=%d == Codec-Delay=%d == Instanz=%d",
-             lat, delay, instLat);
+             "pl_latency_samples(4096)=%d == Instanz=%d", lat, instLat);
     pl_instance_destroy(&s);
-    pitch_shifter_destroy(&h);
     return report("T0", ok, buf);
 }
 

@@ -5,6 +5,7 @@
  */
 
 #include "pl_transient_bypass.h"
+#include "pl_sibilant_feat.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -34,15 +35,8 @@ struct PL_TransientBypass {
     float* maskRing;
     long long writePos;
 
-    /* 1-Pol-Hochpass (~2.2 kHz) fuer HF-Energieanteil */
-    float  hpB0;
-    float  hpA1;
-    float  hpX1;
-    float  hpY1;
-    float  prevX;
-    /* WP-111: 1-Pol-LP fuer den Low-Band-Voicing-Guard. */
-    float  lpA;
-    float  lpY1;
+    /* Gemeinsamer Vollraten-Zischlaut-Merker (HP ~2.2 kHz, LP 850 Hz). */
+    PL_SibilantFeat sib;
 
     /* Cue-B Huellkurven-Folger */
     float  slowRms;
@@ -62,17 +56,13 @@ struct PL_TransientBypass {
 
 static void tb_update_rates(PL_TransientBypass* tb, double sr, int maxBlock)
 {
-    double k;
     int blockRef;
     if (!(sr > 0.0))
         sr = 48000.0;
     tb->sampleRate = sr;
     tb->maxBlock = (maxBlock > 0) ? maxBlock : 128;
 
-    k = tan(PL_TB_PI * PL_TB_HP_HZ / sr);
-    tb->hpB0 = (float)(1.0 / (1.0 + k));
-    tb->hpA1 = (float)((1.0 - k) / (1.0 + k));
-    tb->lpA = (float)(1.0 - exp(-2.0 * PL_TB_PI * PL_TB_LP_VOICE_HZ / sr));
+    pl_sibilant_feat_prepare(&tb->sib, sr, PL_TB_HP_HZ, PL_TB_LP_VOICE_HZ);
 
     blockRef = tb->maxBlock;
     tb->slowCoef = (float)(1.0 - exp(-(double)blockRef / (PL_TB_SLOW_TAU_SEC * sr)));
@@ -141,10 +131,7 @@ void pl_transient_bypass_reset(PL_TransientBypass* tb)
     if (tb->maskRing != NULL)
         memset(tb->maskRing, 0, (size_t)PL_TB_RING_SIZE * sizeof(float));
     tb->writePos     = 0;
-    tb->hpX1         = 0.0f;
-    tb->hpY1         = 0.0f;
-    tb->prevX        = 0.0f;
-    tb->lpY1         = 0.0f;
+    pl_sibilant_feat_reset(&tb->sib);
     tb->slowRms      = 0.0f;
     tb->holdLeft     = 0;
     tb->cooldownLeft = 0;
@@ -169,8 +156,6 @@ int pl_transient_bypass_push(PL_TransientBypass* tb,
                              float* rawOut, float* envOut)
 {
     int i;
-    double sumFull = 0.0, sumHf = 0.0, sumLf = 0.0;
-    int crossings = 0;
     float fullRms, hfRms, hfRatio, lfRatio, zcr, srScale, gate;
     int cueA, cueB;
     int delay, lookahead;
@@ -194,29 +179,18 @@ int pl_transient_bypass_push(PL_TransientBypass* tb,
         lookahead = delay;
 
     /* 1. Akustische Merkmale des 128-Sample-Frames (O(128)). */
+    pl_sibilant_feat_reset_accum(&tb->sib);
     for (i = 0; i < nSamples; ++i) {
         const float x = isfinite(in[i]) ? in[i] : 0.0f;
-        const float y = tb->hpB0 * (x - tb->hpX1) + tb->hpA1 * tb->hpY1;
-        tb->hpX1 = x;
-        tb->hpY1 = (fabsf(y) < 1.0e-20f) ? 0.0f : y;
-        /* WP-111: 1-Pol-LP @ 850 Hz fuer den Low-Band-Voicing-Guard. */
-        tb->lpY1 += tb->lpA * (x - tb->lpY1);
-        if (fabsf(tb->lpY1) < 1.0e-20f)
-            tb->lpY1 = 0.0f;
-
-        sumFull += (double)x * (double)x;
-        sumHf   += (double)tb->hpY1 * (double)tb->hpY1;
-        sumLf   += (double)tb->lpY1 * (double)tb->lpY1;
-        if ((x >= 0.0f) != (tb->prevX >= 0.0f))
-            crossings++;
-        tb->prevX = x;
+        pl_sibilant_feat_push(&tb->sib, x);
     }
 
-    fullRms = (float)sqrt(sumFull / (double)nSamples);
-    hfRms   = (float)sqrt(sumHf   / (double)nSamples);
-    lfRatio = (float)sqrt(sumLf / (double)nSamples) / (fullRms + 1.0e-9f);
+    fullRms = (float)sqrt(tb->sib.sumFull / (double)nSamples);
+    hfRms   = (float)sqrt(tb->sib.sumHf   / (double)nSamples);
+    lfRatio = (float)sqrt(tb->sib.sumLf / (double)nSamples)
+              / (fullRms + 1.0e-9f);
     hfRatio = hfRms / (fullRms + 1.0e-9f);
-    zcr     = (float)crossings / (float)nSamples;
+    zcr     = (float)tb->sib.crossings / (float)nSamples;
     srScale = 48000.0f / (float)tb->sampleRate;
 
     /* Cue A: stimmlose Frikative / Zischlaute / Beatbox-HiHat (s, sh, f, h).

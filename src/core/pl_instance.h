@@ -45,15 +45,13 @@
  * Blockwert fuer blocklokale Entscheidungen (Modus-Dispatch, Gate,
  * Dry/Wet-Anwendung), der Modulzustand fuer eng gekoppelte Engine-Parameter.
  *
- * WP-32b (Option B, blockgranulare Resolver-Konfiguration):
- *   Die FaktorResolver-Konfiguration (pitchSource, pitchReference, a4,
+ * WP-32b (Option B, blockgranulare Quellkonfiguration):
+ *   Die Quellkonfiguration (pitchSource, pitchReference, a4,
  *   fixedReferenceNote, freeFactor) wird im Audio-Thread GENAU EINMAL pro
- *   Block aus dem Block-Snapshot aufgeloest
- *   (pl_factor_resolver_resolve_block). Eine Parameteraenderung an diesen
- *   Werten wirkt daher spaetestens im NAECHSTEN Block (5,3 ms bei 256
- *   Samples @ 48 kHz), nicht mehr mitten im laufenden Block. Das ist die
- *   bewusste, dokumentierte Semantik von WP-32b.
- *   Noten (Note-On/Off, Bend, Sustain), die Pitch-Detection und der
+ *   Block aus dem Block-Snapshot in PL_AnalysisFrame uebernommen. Eine
+ *   Parameteraenderung an diesen Werten wirkt daher spaetestens im NAECHSTEN
+ *   Block (5,3 ms bei 256 Samples @ 48 kHz), nicht mehr mitten im laufenden
+ *   Block. Noten (Note-On/Off, Bend, Sustain), die Pitch-Detection und der
  *   Referenz-Tracker bleiben davon unberuehrt und laufen sample-genau im
  *   Audio-Thread. Kein Seqlock, kein Mutex im Rechenpfad.
  *
@@ -96,8 +94,7 @@
 #include "pl_params.h"
 #include "pl_router.h"
 #include "pl_midi_out.h"
-#include "pl_factor_resolver.h"
-#include "pl_factor_source.h"
+#include "pl_midi_types.h"
 #include "pl_voice_pool.h"
 #include "pl_harmony.h"
 #include "pl_humanize.h"
@@ -127,9 +124,9 @@ typedef struct {
 /* Analyse-Ergebnis eines Blocks.
  *
  * WP-40: PL_AnalysisFrame ist jetzt der EINZIGE Transport zwischen Analyse,
- * Referenz-Tracking und Faktorlogik. Die Definition (inkl. der WP-40-
- * Transportfelder refFactor/refEverValid/playedNote/reference/a4/
- * fixedReferenceNote/blockIndex) liegt in pl_factor_source.h; hier wird sie
+ * Referenz-Tracking und blocklokaler Quellkonfiguration. Die Definition
+ * (inkl. refFactor/refEverValid/playedNote/reference/a4/
+ * fixedReferenceNote/blockIndex) liegt in pl_midi_types.h; hier wird sie
  * ueber den Include bereitgestellt. Der frueher verstreute Member-Zustand
  * (lastDetF0/lastDetVoiced) ist entfallen. */
 
@@ -379,16 +376,11 @@ int pl_instance_active_mode(const PL_Instance* inst);
 /* ------------------------------------------------------------------ */
 /*        Routing-Maske und -Plan (WP-43, UI/Diagnose)                */
 /* ------------------------------------------------------------------ */
-/* Die Maske wird in WP-43 ausschliesslich aus dem aktiven pitchSource
- * abgeleitet (pl_router_legacy_mask). Liefert der Modus eine ungueltige Maske
- * (im Produktivpfad nicht moeglich), wird auf die FREE-Maske zurueckgefallen;
- * der Getter zeigt dann genau diesen effektiven Zustand als Diagnose. Kein
- * Log. Beide Getter sind allokationsfrei und aus jedem Thread lesbar. */
-PL_RouteMask pl_instance_route_mask(const PL_Instance* inst);
-/* Plan zur effektiven Maske; bei ungueltiger Maske der FREE-Plan, Rueckgabe
- * des Fehlercodes (0 = OK). `out` wird immer geschrieben. */
-PL_RouteErrorCode pl_instance_route_plan(const PL_Instance* inst,
-                                         PL_RoutePlan* out);
+/* Der Plan wird ausschliesslich aus dem aktiven pitchSource abgeleitet
+ * (pl_router_plan_for_source). Unbekannte Modi fallen auf FREE zurueck.
+ * Kein Log, keine Allokation; aus jedem Thread lesbar. `out` wird immer
+ * geschrieben. */
+void pl_instance_route_plan(const PL_Instance* inst, PL_RoutePlan* out);
 
 /* 1, wenn die jeweilige Kategorie noch nicht aktiv ist (fuer "Umschaltung
  * laeuft" in der UI; die UI selbst ist WP-52). */
@@ -457,27 +449,26 @@ void pl_instance_note_midi_in_dropped(PL_Instance* inst,
 /*              Zustandsschema (WP-31, host-neutral)                  */
 /* ------------------------------------------------------------------ */
 /*
- * Binaeres, deterministisches Preset-/Session-Format. Der Zustand gehoert dem
- * Kern; der JUCE-Adapter uebersetzt nur noch. Little-endian.
+ * Deterministisches, hostneutrales Preset-/Session-Format (Schema 2).
+ * Der Zustand gehoert dem Kern; Adapter uebersetzen nur noch.
  *
- * Layout:
- *   Header (12 Byte):
- *     0  "PLST"                     Magic
- *     4  u16  Formatversion         = 1
- *     6  u16  Parameteranzahl       = PL_PARAM_COUNT
- *     8  u32  Gesamtlaenge          = header + alle Records
- *   Danach TLV-Records (type u16, length u16, Payload):
- *     1 PARAMS   : PL_PARAM_COUNT * float in PL_ParamId-Reihenfolge
- *     2 ENGINE   : u16 fftSize-Index, u16 oversampling-Index, u16 pitchSource
- *     3 ROUTING  : reserviert (Version 1: length 0, im Parser ueberspringbar)
+ * Geschrieben wird kompaktes, sortiertes UTF-8-JSON:
+ *   {"schemaVersion":2,"params":{"pitchSemitones":0,"fftSize":2,...}}
+ * - Schluessel sind die kanonischen Parameter-IDs; Werte sind Zahlen
+ *   (Bool-Parameter auch als true/false akzeptiert). Float-Ausgabe ist
+ *   locale-unabhaengig (Dezimalpunkt, keine -0), deterministisch und ohne Heap.
  *
- * Kompatibilitaetsregeln:
- *  - Unbekannte Record-Typen werden uebersprungen (kein Fehler).
- *  - Unbekannte Formatversion => PL_STATE_ERR_VERSION.
+ * gelesen werden:
+ *  - UTF-8-JSON, schemaVersion 1 oder 2. Fehlende Parameter werden mit ihren
+ *    Deskriptor-Defaults gefuellt; unbekannte Schluessel (z. B. kuenftige
+ *    Parameter 96+) werden uebersprungen. In schemaVersion 1 wird der alte
+ *    Choice-Wert von portamentoMode (0/1/2) auf -1/150/501 migriert.
+ *  - Legacy-Binary "PLST" v1 (Little-Endian, TLV-Records): laengentolerant -
+ *    fehlende hintere Parameter werden default-aufgefuellt, ueberzaehlige
+ *    sichere, aber ungueltige Werte (NaN/Inf) abgelehnt.
+ *  - Unbekannte Formatversionen => PL_STATE_ERR_VERSION.
  *  - Abgeschnittene Daten => PL_STATE_ERR_TRUNCATED.
- *  - Unplausible Laengen/Struktur => PL_STATE_ERR_CORRUPT.
- *  - PARAMS muss vorhanden sein; ENGINE ist optional (ueberschreibt dann die
- *    Choice-Indizes aus PARAMS).
+ *  - Unplausible Struktur/Laengen => PL_STATE_ERR_CORRUPT.
  *
  * Es werden NUR audiorelevante Werte gespeichert. Laufzeit-/Pending-Zustand
  * (z. B. reconfigurePending, Build-/Fade-Zaehler) ist NICHT Teil des Formats.
@@ -503,7 +494,7 @@ size_t pl_instance_state_save(const PL_Instance* inst, void* dst, size_t cap);
 PL_StateResult pl_instance_state_load(PL_Instance* inst,
                                       const void* src, size_t n);
 
-/* Formatversion des Zustandsschemas (aktuell 1). */
+/* Formatversion des Zustandsschemas (aktuell 2; JSON). */
 unsigned pl_instance_state_version(void);
 
 #ifdef __cplusplus

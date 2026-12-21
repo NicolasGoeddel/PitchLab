@@ -42,7 +42,7 @@
 
 #include "pl_mix.h"
 #include "pl_rt_guard.h"
-#include "../src/midi/pl_factor_resolver.h"
+#include "../src/midi/pl_midi_types.h"
 
 #define PL_T_SR        ( 48000 )
 #define PL_T_LAT       ( 2176 )   /* 128 + 2048 */

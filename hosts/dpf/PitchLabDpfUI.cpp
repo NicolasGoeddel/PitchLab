@@ -28,7 +28,7 @@
 #include "pl_beatbox_sep.h"
 #include "pl_buildinfo.h"
 #include "pl_chord_detect.h"
-#include "pl_factor_resolver.h"
+#include "pl_midi_types.h"
 #include "pl_harmony.h"
 #include "pl_params.h"
 #include "pl_pitch_detect.h"
@@ -102,6 +102,7 @@ PitchLabDpfUI::~PitchLabDpfUI()
     if (context != nullptr)
     {
         ImGui::SetCurrentContext(context);
+        viz_.releaseGlResources();
         ImGui_ImplOpenGL3_Shutdown();
         ImGui::DestroyContext(context);
         context = nullptr;
@@ -314,23 +315,10 @@ void PitchLabDpfUI::vizPreviewNote(int note, bool on)
 // ---------------------------------------------------------------------------
 bool PitchLabDpfUI::isStructural(int index) const
 {
-    switch (index)
-    {
-    case PL_PARAM_ENGINE_MOTOR:
-    case PL_PARAM_FFT_SIZE:
-    case PL_PARAM_OVERSAMPLING:
-    case PL_PARAM_PSYNC_WINDOW_MS:
-    case PL_PARAM_MULTIRES_SHORT_FFT:
-    case PL_PARAM_BEATBOX_BYPASS:
-    case PL_PARAM_DETECTOR_SYNC_MODE:
-        return true;
-    case PL_PARAM_DETECTOR_SYNC_MS:
-        /* Nur im Manual-Modus aendert der Regler die wirksame Latenz. */
-        return static_cast<int>(values[PL_PARAM_DETECTOR_SYNC_MODE] + 0.5f)
-               == PL_POLY_SYNC_MANUAL;
-    default:
-        return false;
-    }
+    const int syncMode =
+        static_cast<int>(values[PL_PARAM_DETECTOR_SYNC_MODE] + 0.5f);
+    return pl_params_is_structural(static_cast<PL_ParamId>(index), syncMode)
+           != 0;
 }
 
 bool PitchLabDpfUI::isSwapParam(int index) const

@@ -859,16 +859,20 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
                      ((double)PL_EXPR_SMOOTH_MS * 0.001 * pool->sampleRate)));
 
     /* Gemeinsame Analyse neu aufbauen (vor den Stimmen, damit die Verzoegerung
-     * aus einer Quelle stammt). Mono-intern: 1 Kanal statt nChannels. */
+     * aus einer Quelle stammt). Mono-intern: 1 Kanal statt nChannels.
+     * Audit E / P1.5: der Phase Vocoder nutzt seinen eingebauten
+     * Cepstrum-Formantpfad und braucht keine gemeinsame LPC-Analyse. */
     if (pool->lpcShared != NULL) {
         pl_lpc_shared_destroy(&pool->lpcShared);
         pool->lpcShared = NULL;
     }
-    pool->lpcShared = pl_lpc_shared_create(1, pool->sampleRate,
-                                           PL_POLY_FRAME_SIZE);
-    if (pool->lpcShared != NULL)
-        pl_lpc_shared_set_order(pool->lpcShared,
-                                voice_pool_effective_lpc_order(pool));
+    if (pool->motor != PL_VOICE_MOTOR_VOCODER) {
+        pool->lpcShared = pl_lpc_shared_create(1, pool->sampleRate,
+                                               PL_POLY_FRAME_SIZE);
+        if (pool->lpcShared != NULL)
+            pl_lpc_shared_set_order(pool->lpcShared,
+                                    voice_pool_effective_lpc_order(pool));
+    }
 
     for (v = 0; v < PL_MAX_VOICES; v++) {
         PL_Voice* vo = &pool->voices[v];
@@ -892,8 +896,6 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
         }
         if (vo->psola != NULL) {
             pl_psola_voice_destroy(&vo->psola);
-            if (vo->lpc != NULL)
-                pl_lpc_destroy((PL_Lpc**)&vo->lpc);
             vo->psola = NULL;
         }
         if (vo->wsola != NULL) {
@@ -912,51 +914,40 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
             pl_multires_voice_destroy(&vo->multiresLpc);
             vo->multiresLpc = NULL;
         }
-
-        sparta_pitchShift_create(&vo->engine, 1,
-                                 pool->fftSize, pool->osamp,
-                                 (float)pool->sampleRate);
-        /* WP-85b: Hop-Burst-Stagger fuer den Vocoder-Pfad. Voice 0 (Slot 0)
-         * behaelt Offset 0; die acht bit-reversed Slots verteilen die Stimmen
-         * gleichmaessig ueber den ganzen Hop [0 .. 7/8] — dasselbe 8er-Raster
-         * wie in pl_multires.c. Voice 1 (Slot 4) landet dadurch von selbst auf
-         * step/2 (0/50 %), ohne Sonderfall. Die Latenz bleibt exakt
-         * fftFrameSize, reset() erhaelt den Offset. */
-        if (vo->engine != NULL) {
-            const int slotPos = kPlVoiceHopBitRev16[v & 15];
-            const int step = (pool->osamp > 0)
-                           ? (pool->fftSize / pool->osamp) : 0;
-            int off = (step > 0) ? (slotPos * step) / 16 : 0;
-
-            sparta_pitchShift_setHopPhaseOffset(vo->engine, off);
+        /* Audit E / P1.5: LPC-Kette unabhaengig vom PSOLA-Handle freigeben
+         * (vorher war sie versehentlich an vo->psola != NULL gebunden). */
+        if (vo->lpc != NULL) {
+            pl_lpc_destroy((PL_Lpc**)&vo->lpc);
+            vo->lpc = NULL;
         }
-        /* Dritter Motor: pitch-synchrone FFT parallel vorallokieren (mono-intern). */
-        vo->psync = pl_psync_create(1, pool->sampleRate,
-                                    PL_POLY_FRAME_SIZE,
-                                    pool->psyncWindowMs);
-        /* WP-71: zweite pitch-synchrone FFT nur fuer den Formantpfad
-         * P(Residuum). Nur beim PSYNC-Motor erzeugt (sonst bleibt sie NULL und
-         * keine zusaetzliche FFT-Last/Speicher). Identische Konfiguration wie
-         * der Direktpfad -> identische Latenz, damit die Blende nicht
-         * kammfiltert. */
-        if (pool->motor == PL_VOICE_MOTOR_PSYNC)
+
+        /* Audit E / P1.5: nur die Handles des AKTIVEN Motors allokieren. Ein
+         * Motorwechsel baut ohnehin eine frische PL_PolyEngine ueber PL_PolySwap;
+         * ungenutzte Motoren wuerden sonst 16x RAM und Prepare-Zeit kosten.
+         * Schlaegt eine Allokation fehl, bleibt die Stimme sauber stumm. */
+        switch (pool->motor) {
+        case PL_VOICE_MOTOR_PSOLA:
+            vo->psola = pl_psola_voice_create(1, pool->sampleRate,
+                                              PL_POLY_FRAME_SIZE);
+            if (vo->psola != NULL)
+                pl_psola_voice_set_factor(vo->psola, 1.0f);
+            /* Fix (WP-48): eigene PSOLA-Voice fuer den LPC-Pfad. */
+            vo->psolaLpc = pl_psola_voice_create(1, pool->sampleRate,
+                                                 PL_POLY_FRAME_SIZE);
+            if (vo->psolaLpc != NULL)
+                pl_psola_voice_set_factor(vo->psolaLpc, 1.0f);
+            break;
+        case PL_VOICE_MOTOR_PSYNC:
+            vo->psync = pl_psync_create(1, pool->sampleRate,
+                                        PL_POLY_FRAME_SIZE,
+                                        pool->psyncWindowMs);
+            /* WP-71: zweite pitch-synchrone FFT fuer den Formantpfad
+             * P(Residuum), identische Konfiguration wie der Direktpfad. */
             vo->psyncLpc = pl_psync_create(1, pool->sampleRate,
                                            PL_POLY_FRAME_SIZE,
                                            pool->psyncWindowMs);
-        /* WP-48b: PSOLA-Voice parallel vorallokieren; der Motor waehlt beim
-         * Verarbeiten den Pfad. Fehlschlag -> Vocoder bleibt der Fallback. */
-        vo->psola = pl_psola_voice_create(1, pool->sampleRate,
-                                          PL_POLY_FRAME_SIZE);
-        if (vo->psola != NULL)
-            pl_psola_voice_set_factor(vo->psola, 1.0f);
-        /* Fix (WP-48): eigene PSOLA-Voice fuer den LPC-Pfad. */
-        vo->psolaLpc = pl_psola_voice_create(1, pool->sampleRate,
-                                             PL_POLY_FRAME_SIZE);
-        if (vo->psolaLpc != NULL)
-            pl_psola_voice_set_factor(vo->psolaLpc, 1.0f);
-        /* Paket D: WSOLA-Voices NUR allokieren, wenn WSOLA aktiver Motor ist
-         * (kein ungenutzter RAM-Verbrauch in Vocoder/PSOLA/PSYNC). */
-        if (pool->motor == PL_VOICE_MOTOR_WSOLA) {
+            break;
+        case PL_VOICE_MOTOR_WSOLA:
             vo->wsola = pl_wsola_voice_create(1, pool->sampleRate,
                                               PL_POLY_FRAME_SIZE);
             if (vo->wsola != NULL)
@@ -965,10 +956,8 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
                                                  PL_POLY_FRAME_SIZE);
             if (vo->wsolaLpc != NULL)
                 pl_wsola_voice_set_factor(vo->wsolaLpc, 1.0f);
-        }
-        /* Paket F: Multi-Res-Voices NUR allokieren, wenn Multi-Res aktiver Motor ist
-         * (kein ungenutzter RAM-Verbrauch in Vocoder/PSOLA/PSYNC/WSOLA). */
-        if (pool->motor == PL_VOICE_MOTOR_MULTIRES) {
+            break;
+        case PL_VOICE_MOTOR_MULTIRES:
             vo->multires = pl_multires_voice_create_ex(1, pool->sampleRate,
                                                        PL_POLY_FRAME_SIZE,
                                                        pool->fftSize, pool->osamp,
@@ -995,12 +984,35 @@ void pl_voice_pool_prepare(PL_VoicePool* pool, double sampleRate, int nChannels)
                 pl_multires_voice_set_hop_stagger(vo->multiresLpc, v,
                                                   PL_MAX_VOICES);
             }
+            break;
+        case PL_VOICE_MOTOR_VOCODER:
+        default:
+            sparta_pitchShift_create(&vo->engine, 1,
+                                     pool->fftSize, pool->osamp,
+                                     (float)pool->sampleRate);
+            /* WP-85b: Hop-Burst-Stagger fuer den Vocoder-Pfad. Voice 0 (Slot 0)
+             * behaelt Offset 0; die acht bit-reversed Slots verteilen die Stimmen
+             * gleichmaessig ueber den ganzen Hop [0 .. 7/8] — dasselbe 8er-Raster
+             * wie in pl_multires.c. Voice 1 (Slot 4) landet dadurch von selbst auf
+             * step/2 (0/50 %), ohne Sonderfall. Die Latenz bleibt exakt
+             * fftFrameSize, reset() erhaelt den Offset. */
+            if (vo->engine != NULL) {
+                const int slotPos = kPlVoiceHopBitRev16[v & 15];
+                const int step = (pool->osamp > 0)
+                               ? (pool->fftSize / pool->osamp) : 0;
+                int off = (step > 0) ? (slotPos * step) / 16 : 0;
+
+                sparta_pitchShift_setHopPhaseOffset(vo->engine, off);
+            }
+            break;
         }
-        /* WP-61: LPC-Kette parallel vorallokieren. Sie laeuft nur bei
+        /* WP-61: LPC-Kette nur fuer die vier LPC-Motoren. Sie laeuft nur bei
          * formantMode == PRESERVE; die Verzoegerung des Forward-Filters ist
          * die Latenz des aktiven Motors (Koeffizienten-Zeitbezug). */
-        vo->lpc = pl_lpc_create(1, pool->sampleRate,
-                                PL_POLY_FRAME_SIZE);
+        if (pool->motor != PL_VOICE_MOTOR_VOCODER) {
+            vo->lpc = pl_lpc_create(1, pool->sampleRate,
+                                    PL_POLY_FRAME_SIZE);
+        }
         /* Delay des Forward-Filters = Gruppenlaufzeit des AKTIVEN Motors.
          * PSYNC meldet seine feste Verzoegerung (NfftMax + maxHop), PSOLA und
          * WSOLA jeweils ihre eigene. Die Analyse laeuft auf dem Eingang, die

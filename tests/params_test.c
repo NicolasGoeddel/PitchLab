@@ -809,6 +809,49 @@ int main(void)
     CHECK(strcmp(pl_params_choice_label(PL_PARAM_OVERSAMPLING, 1), "8x") == 0);
     CHECK(strcmp(pl_params_choice_label_by_id("pitchSource", 1), "Sidechain") == 0);
 
+    /* --- Audit E / P1.8b: structural-Flags und Helper ------------------ */
+    {
+        static const PL_ParamId kYes[] = {
+            PL_PARAM_ENGINE_MOTOR, PL_PARAM_FFT_SIZE, PL_PARAM_OVERSAMPLING,
+            PL_PARAM_PSYNC_WINDOW_MS, PL_PARAM_MULTIRES_SHORT_FFT,
+            PL_PARAM_BEATBOX_BYPASS, PL_PARAM_FORMANT_LOOKAHEAD,
+            PL_PARAM_DETECTOR_SYNC_MODE
+        };
+        const int nYes = (int)(sizeof(kYes) / sizeof(kYes[0]));
+        int j2;
+        for (i = 0; i < pl_params_count(); ++i) {
+            const PL_ParamDesc* d = pl_params_at(i);
+            int want = PL_PARAM_STRUCTURAL_NO;
+            int isYes = 0;
+            for (j2 = 0; j2 < nYes; ++j2)
+                if ((int)kYes[j2] == i)
+                    isYes = 1;
+            if (isYes)
+                want = PL_PARAM_STRUCTURAL_YES;
+            else if (i == (int)PL_PARAM_DETECTOR_SYNC_MS)
+                want = PL_PARAM_STRUCTURAL_CONDITIONAL;
+            CHECK(d != NULL && d->structural == want);
+            if (isYes) {
+                CHECK(pl_params_is_structural((PL_ParamId)i, 0) == 1);
+                CHECK(pl_params_is_structural((PL_ParamId)i, 2) == 1);
+            } else if (i == (int)PL_PARAM_DETECTOR_SYNC_MS) {
+                CHECK(pl_params_is_structural(PL_PARAM_DETECTOR_SYNC_MS, 0) == 0);
+                CHECK(pl_params_is_structural(PL_PARAM_DETECTOR_SYNC_MS, 1) == 0);
+                CHECK(pl_params_is_structural(PL_PARAM_DETECTOR_SYNC_MS, 2) == 1);
+            } else {
+                CHECK(pl_params_is_structural((PL_ParamId)i, 2) == 0);
+            }
+        }
+        /* WP-111 Regression: Lookahead wurde in der alten UI-Liste vergessen. */
+        {
+            const PL_ParamDesc* d = pl_params_find("formantLookahead");
+            CHECK(d != NULL && d->structural == PL_PARAM_STRUCTURAL_YES);
+            CHECK(pl_params_is_structural(PL_PARAM_FORMANT_LOOKAHEAD, 0) == 1);
+        }
+        CHECK(pl_params_is_structural(PL_PARAM_COUNT, 2) == 0);
+        CHECK(pl_params_is_structural((PL_ParamId)(-1), 2) == 0);
+    }
+
     if (g_failures == 0) {
         printf("params_descriptor: PASS (%d Parameter)\n", pl_params_count());
         return 0;

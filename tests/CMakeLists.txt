@@ -51,12 +51,12 @@ if(PL_BUILD_AB_NULL_TEST)
     else()
         message(STATUS
             "A/B-Null-Referenzquellen fehlen (SAF oder SPARTA-Vendorkopie): "
-            "ab_null/latency_matrix werden sichtbar uebersprungen.")
+            "ab_null wird sichtbar uebersprungen.")
     endif()
 else()
     message(STATUS
         "PL_BUILD_AB_NULL_TEST=OFF: Referenz-Builds (SAF/pl_dsp_ref) entfallen; "
-        "ab_null/latency_matrix werden sichtbar uebersprungen.")
+        "ab_null wird sichtbar uebersprungen.")
 endif()
 
 if(PL_HAVE_AB_NULL_REF)
@@ -182,65 +182,6 @@ target_compile_options(pl_midi_out_test2 PRIVATE -Wall -Wextra)
 add_test(NAME midi_out2 COMMAND pl_midi_out_test2)
 
 # ---------------------------------------------------------------------------
-# P5: MIDI-In monophon (I1-I7) gegen pl_midi + Engine (pl_dsp) fuer
-# Glide-/Smoothing-Nachweise.
-# ---------------------------------------------------------------------------
-add_executable(pl_midi_in_test midi_in_test.c)
-
-target_link_libraries(pl_midi_in_test PRIVATE pl_midi pl_dsp m)
-target_compile_options(pl_midi_in_test PRIVATE -Wall -Wextra)
-add_test(NAME midi_in COMMAND pl_midi_in_test)
-
-# ---------------------------------------------------------------------------
-# Regressionsgate: Audiolatenz bleibt 3200 (Analyse-/MIDI-Pfad additiv).
-# ---------------------------------------------------------------------------
-add_executable(pl_latency_test latency_test.c)
-
-target_link_libraries(pl_latency_test PRIVATE pl_dsp m)
-target_compile_options(pl_latency_test PRIVATE -Wall -Wextra)
-add_test(NAME latency COMMAND pl_latency_test)
-
-# ---------------------------------------------------------------------------
-# Latenz-Audit (L1): systematische Impulsantwort-Messung ueber die volle
-# Matrix (FFT x Oversampling x Modus x Kanaele) und Abgleich gegen die
-# gemeldete Latenz. Misst zusaetzlich die unveraenderte Original-Engine
-# (pl_dsp_ref) hinter einem 128er-Frame-Wrapper -> benoetigt die Referenz-Builds.
-# ---------------------------------------------------------------------------
-if(PL_HAVE_AB_NULL_REF)
-    add_executable(pl_latency_matrix_test latency_matrix_test.c)
-
-    target_link_libraries(pl_latency_matrix_test PRIVATE pl_dsp pl_midi pl_dsp_ref saf m)
-    target_compile_options(pl_latency_matrix_test PRIVATE -Wall -Wextra)
-    # Golden-Datei der gemeldeten Latenz (versioniert, textbasiert). Der Test
-    # liest sie im Normalfall; Regenerierung nur explizit mit
-    #   PL_UPDATE_BASELINES=1 ./pl_latency_matrix_test
-    target_compile_definitions(pl_latency_matrix_test PRIVATE
-        PL_LATENCY_BASELINE="${CMAKE_CURRENT_SOURCE_DIR}/baseline/latency_matrix.txt")
-    add_test(NAME latency_matrix COMMAND pl_latency_matrix_test)
-else()
-    pl_add_skipped_test(latency_matrix
-        "Referenzquellen fehlen (PL_BUILD_AB_NULL_TEST=OFF oder SAF/SPARTA nicht vorhanden)")
-endif()
-
-# ---------------------------------------------------------------------------
-# WP-01 Teil B: Deterministischer Offline-Render-Harness. Rendert vier
-# Szenarien der heute vorhandenen Signalkette (Codec-Mono, Poly/MIDI,
-# Gate) mit den festen Blockgroessen 1/64/512/1024 und einem festen
-# Seed. Prueft (a) Determinismus durch zwei Laeufe im selben Prozess
-# (Bit-Hash, harte Schwelle) und (b) den Golden-Vergleich von RMS/Peak/Mittel
-# mit dokumentierter Toleranz plus exaktem Hash.
-# Golden-Datei: tests/baseline/offline_render.txt. Regenerierung nur explizit
-#   PL_UPDATE_BASELINES=1 ./pl_offline_render_test
-# ---------------------------------------------------------------------------
-add_executable(pl_offline_render_test offline_render_test.c)
-
-target_link_libraries(pl_offline_render_test PRIVATE pl_dsp pl_midi m)
-target_compile_options(pl_offline_render_test PRIVATE -Wall -Wextra)
-target_compile_definitions(pl_offline_render_test PRIVATE
-    PL_OFFLINE_BASELINE="${CMAKE_CURRENT_SOURCE_DIR}/baseline/offline_render.txt")
-add_test(NAME offline_render COMMAND pl_offline_render_test)
-
-# ---------------------------------------------------------------------------
 # P6: Polyphonie/Harmonisierung (P1-P6) gegen pl_dsp (Engine + Voice-Pool).
 # ---------------------------------------------------------------------------
 add_executable(pl_poly_test poly_test.c)
@@ -328,26 +269,6 @@ target_compile_options(pl_reconfigure_load_test PRIVATE -Wall -Wextra)
 add_test(NAME reconfigure_load COMMAND pl_reconfigure_load_test)
 
 # ---------------------------------------------------------------------------
-# Dual-Input / Reference-Semantik (R1-R8): zweiter Detektor, Referenz-Tracker,
-# Faktor-/Hold-/Oktavschutz und Migration der alten pitchReference-Werte.
-# ---------------------------------------------------------------------------
-add_executable(pl_reference_test reference_test.c)
-
-target_link_libraries(pl_reference_test PRIVATE pl_midi pl_dsp m)
-target_compile_options(pl_reference_test PRIVATE -Wall -Wextra)
-add_test(NAME reference COMMAND pl_reference_test)
-
-# ---------------------------------------------------------------------------
-# Quellmodus REFERENCE (Input 2) X1-X8: Faktor f0_2/f0_1, kein Stummschalten,
-# Verlust-Hold, Bass-Bereich, MIDI ignoriert, State-Migration, UI-Zustand.
-# ---------------------------------------------------------------------------
-add_executable(pl_reference_mode_test reference_mode_test.c)
-
-target_link_libraries(pl_reference_mode_test PRIVATE pl_midi pl_dsp m)
-target_compile_options(pl_reference_mode_test PRIVATE -Wall -Wextra)
-add_test(NAME reference_mode COMMAND pl_reference_mode_test)
-
-# ---------------------------------------------------------------------------
 # Problem 1 + Problem 3: Attack-Snap (A1-A5) und Fixed-Referenznote (C1-C2).
 # ---------------------------------------------------------------------------
 add_executable(pl_attack_test attack_test.c)
@@ -355,15 +276,6 @@ add_executable(pl_attack_test attack_test.c)
 target_link_libraries(pl_attack_test PRIVATE pl_midi pl_dsp m)
 target_compile_options(pl_attack_test PRIVATE -Wall -Wextra)
 add_test(NAME attack COMMAND pl_attack_test)
-
-# ---------------------------------------------------------------------------
-# Problem 2: Stummschaltung ohne gehaltene MIDI-Note (B1-B5).
-# ---------------------------------------------------------------------------
-add_executable(pl_gate_test gate_test.c)
-
-target_link_libraries(pl_gate_test PRIVATE pl_dsp pl_midi m)
-target_compile_options(pl_gate_test PRIVATE -Wall -Wextra)
-add_test(NAME gate COMMAND pl_gate_test)
 
 # ---------------------------------------------------------------------------
 # Regressionstests R2-R6: Mono-/Poly-Note-On-Snap, Pitch-Bend-Skalierung/
@@ -374,15 +286,6 @@ add_executable(pl_regression_test regression_test.c)
 target_link_libraries(pl_regression_test PRIVATE pl_dsp pl_midi m)
 target_compile_options(pl_regression_test PRIVATE -Wall -Wextra)
 add_test(NAME regression COMMAND pl_regression_test)
-
-# ---------------------------------------------------------------------------
-# Problem 3 + U2: Fixed-Referenznote (C1-C2) und ComboBox-Auswahl (U2).
-# ---------------------------------------------------------------------------
-add_executable(pl_reference_note_test reference_note_test.c)
-
-target_link_libraries(pl_reference_note_test PRIVATE pl_midi m)
-target_compile_options(pl_reference_note_test PRIVATE -Wall -Wextra)
-add_test(NAME reference_note COMMAND pl_reference_note_test)
 
 # ---------------------------------------------------------------------------
 # Pitch-Wheel-Reproduktion (Dokumentations-Punkt D): Resolver + PL_Bend ->
@@ -516,7 +419,7 @@ endif()
 # stehen im Dateikopf von tests/support/pl_rt_guard.h.
 # ---------------------------------------------------------------------------
 option(PL_RT_CHECK
-   "RT-Guard: GNU ld --wrap fuer malloc/calloc/realloc/free (Linux/ELF)" ON)
+   "RT-Guard: GNU ld --wrap fuer malloc/calloc/realloc/free + Aligned-Alloc (Linux/ELF)" ON)
 
 set(PL_RT_GUARD_SRC "${CMAKE_CURRENT_SOURCE_DIR}/support/pl_rt_guard.c")
 
@@ -531,7 +434,11 @@ function(pl_add_rt_guard target)
            "LINKER:--wrap=malloc"
            "LINKER:--wrap=calloc"
            "LINKER:--wrap=realloc"
-           "LINKER:--wrap=free")
+           "LINKER:--wrap=free"
+           "LINKER:--wrap=aligned_alloc"
+           "LINKER:--wrap=posix_memalign"
+           "LINKER:--wrap=memalign"
+           "LINKER:--wrap=valloc")
    else()
        message(STATUS
            "${target}: RT-Guard ohne Trap gebaut (PL_RT_CHECK=OFF)")
@@ -560,6 +467,13 @@ add_executable(pl_rt_guard_test rt_guard_test.c)
 target_link_libraries(pl_rt_guard_test PRIVATE m)
 pl_add_rt_guard(pl_rt_guard_test)
 add_test(NAME rt_guard COMMAND pl_rt_guard_test)
+
+# P3.1: direkter Unit-Test fuer den Referenz-Tracker (Label core).
+add_executable(pl_reference_track_test reference_track_test.c)
+target_link_libraries(pl_reference_track_test PRIVATE pl_analysis m)
+target_compile_options(pl_reference_track_test PRIVATE -Wall -Wextra)
+pl_add_rt_guard(pl_reference_track_test)
+add_test(NAME reference_track COMMAND pl_reference_track_test)
 
 # WP-102: H27 prueft den Harmony-Pfad (pl_instance) mit dem RT-Guard.
 pl_add_rt_guard(pl_harmony_test)
@@ -736,20 +650,6 @@ pl_add_rt_guard(pl_fft_simd_test)
 add_test(NAME fft_simd_test COMMAND pl_fft_simd_test)
 
 # ---------------------------------------------------------------------------
-# WP-42: Gemeinsamer Engine-Vertrag (PL_Engine) + Adapter fuer Codec/Poly/Swap.
-#   E1 Faehigkeiten und Latenz je Adapter (gegen die Modul-Getter),
-#   E2 Bit-Gleichheit Modul-Direktaufruf vs. Adapter (Codec/Poly/Swap),
-#   E3 Attrappe laeuft ausschliesslich ueber den Vertrag (keine Sonderfaelle),
-#   E4 pl_engine_latency() == pl_latency_samples(aktive FFT) (Codec/Poly),
-#   E5 Adapter-Aufrufe ohne Allokation (RT-Guard). Label core (siehe unten).
-# ---------------------------------------------------------------------------
-add_executable(pl_engine_test engine_test.c)
-target_link_libraries(pl_engine_test PRIVATE pl_engine pl_dsp pl_midi m)
-target_compile_options(pl_engine_test PRIVATE -Wall -Wextra)
-pl_add_rt_guard(pl_engine_test)
-add_test(NAME engine COMMAND pl_engine_test)
-
-# ---------------------------------------------------------------------------
 # WP-43: Router-Schnittstelle. R1 Validierungs-Table (Code + Kante),
 # R2 Altmodi -> Plan, R3 Verhaltensgleichheit (Hashes vor/nach dem Umbau),
 # R4 Plan-Determinismus und Allokationsfreiheit (RT-Guard). Label core.
@@ -780,31 +680,6 @@ add_executable(pl_instance_test instance_test.c)
 target_link_libraries(pl_instance_test PRIVATE pl_instance m)
 pl_add_rt_guard(pl_instance_test)
 add_test(NAME instance COMMAND pl_instance_test)
-
-# ---------------------------------------------------------------------------
-# WP-40: Faktor-Quellen als steckbare Rollen. Jede Quelle isoliert gegen feste
-# PL_AnalysisFrame-Werte, Test-Double `const`, valid==0-Vertrag, Hashes der
-# deterministischen mono_seven-Szene (Stand vor dem Umbau aus
-# baseline/instance_render.txt) und RT-Guard ueber process. ctest `factor_source`
-# (Label core).
-# ---------------------------------------------------------------------------
-add_executable(pl_factor_source_test factor_source_test.c)
-target_link_libraries(pl_factor_source_test PRIVATE pl_instance pl_midi m)
-target_compile_options(pl_factor_source_test PRIVATE -Wall -Wextra)
-pl_add_rt_guard(pl_factor_source_test)
-add_test(NAME factor_source COMMAND pl_factor_source_test)
-
-# ---------------------------------------------------------------------------
-# WP-41: Komponierbare Faktor-Kette (PL_FactorChain). K1 Summe, K2 absolute
-# Basis (input2 + midi-Intervall, Snapshot 2^((N-P+offset)/12)), K3
-# Clamp-Diagnose, K4 nur ein ABSOLUTE-Slot, K5 inaktive Slots, K6 valid==0,
-# K7 Determinismus + RT-Guard. ctest `factor_chain` (Label core).
-# ---------------------------------------------------------------------------
-add_executable(pl_factor_chain_test factor_chain_test.c)
-target_link_libraries(pl_factor_chain_test PRIVATE pl_midi m)
-target_compile_options(pl_factor_chain_test PRIVATE -Wall -Wextra)
-pl_add_rt_guard(pl_factor_chain_test)
-add_test(NAME factor_chain COMMAND pl_factor_chain_test)
 
 # ---------------------------------------------------------------------------
 # WP-33: Reconfig-Anforderungen (request_*), service() als EINZIGE
@@ -1500,6 +1375,10 @@ if(PL_WITH_DPF)
     add_executable(pl_dpf_viz_test
         dpf_viz_test.cpp
         "${CMAKE_SOURCE_DIR}/hosts/dpf/DpfVizStage.cpp"
+        "${CMAKE_SOURCE_DIR}/hosts/dpf/DpfVizPitch.cpp"
+        "${CMAKE_SOURCE_DIR}/hosts/dpf/DpfVizSpectrum.cpp"
+        "${CMAKE_SOURCE_DIR}/hosts/dpf/DpfVizWaterfall.cpp"
+        "${CMAKE_SOURCE_DIR}/hosts/dpf/DpfVizXray.cpp"
         "${CMAKE_SOURCE_DIR}/hosts/dpf/DpfUiStyle.cpp"
     )
 
@@ -1536,9 +1415,9 @@ endif()
 #   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-
 #          Vendorkopie) laufen. Standardlabel fuer JEDEN registrierten Test,
 #          auch fuer die sichtbaren SKIP-Platzhalter (dann Exitcode 0).
-#   ref  : zusaetzlich fuer die Tests, die die A/B-Null-Referenzquellen
-#          brauchen: ab_null und latency_matrix. Sie tragen beide Labels, damit
-#          ein Lauf mit Referenzquellen sie unter "core" mit prueft.
+#   ref  : zusaetzlich fuer den Test, der die A/B-Null-Referenzquellen
+#          braucht: ab_null. Er traegt beide Labels, damit ein Lauf mit
+#          Referenzquellen ihn unter "core" mit prueft.
 #
 #   ctest -L core  laeuft immer (auch mit PL_WITH_DPF=OFF, ohne Referenzquellen).
 #   ctest -L ref   sinnvoll nur, wenn die Referenzquellen vorhanden sind
@@ -1562,7 +1441,7 @@ if(PL_CTEST_TESTS)
         endif()
     endforeach()
 endif()
-foreach(_pl_ref_test IN ITEMS ab_null latency_matrix)
+foreach(_pl_ref_test IN ITEMS ab_null)
     if(_pl_ref_test IN_LIST PL_CTEST_TESTS)
         set_tests_properties(${_pl_ref_test} PROPERTIES LABELS "core;ref")
     endif()

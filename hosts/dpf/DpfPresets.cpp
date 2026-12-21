@@ -8,9 +8,11 @@
 #include "DpfPresets.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -29,6 +31,7 @@
 
 #include "pl_beatbox_sep.h"
 #include "pl_latency.h"
+#include "pl_poly_engine.h"
 
 namespace pldpf {
 
@@ -114,7 +117,13 @@ std::string readFile(const std::string& path, bool* ok)
 
 bool writeFileAtomic(const std::string& path, const std::string& data)
 {
-    const std::string tmp = path + ".tmp";
+    /* Audit E / P1.8b: eindeutiger Temp-Name je Save, damit parallele
+     * Plugin-Instanzen beim selben Preset nicht kollidieren. */
+    static std::atomic<uint64_t> sTmpSeq{0};
+    const uint64_t seq = sTmpSeq.fetch_add(1u, std::memory_order_relaxed);
+    const std::string tmp = path + ".tmp."
+        + std::to_string(static_cast<unsigned long>(getpid()))
+        + "." + std::to_string(seq);
     {
         std::ofstream out(tmp.c_str(), std::ios::binary | std::ios::trunc);
         if (!out)
@@ -716,11 +725,28 @@ DpfPreset makeFactoryPreset(const char* name)
 
 void finaliseFactoryMeta(DpfPreset& p)
 {
+    /* Audit E / P1.8b: exakt die eine Kern-Nominalformel verwenden, damit
+     * WSOLA/PSOLA/PSYNC/Multi-Res/Lookahead-Presets korrekte Metadaten tragen. */
+    const int motor = static_cast<int>(
+        std::lround(p.params[PL_PARAM_ENGINE_MOTOR]));
     const int fftIndex = static_cast<int>(
         std::lround(p.params[PL_PARAM_FFT_SIZE]));
-    int samples = pl_latency_samples(pl_params_fft_size_from_index(fftIndex));
-    if (p.params[PL_PARAM_BEATBOX_BYPASS] > 0.5f)
-        samples += pl_beatbox_sep_nominal_latency(kFactorySampleRate);
+    const int fftSize = pl_params_fft_size_from_index(fftIndex);
+    const int psyncWindowMs = static_cast<int>(
+        std::lround(p.params[PL_PARAM_PSYNC_WINDOW_MS]));
+    const int beatbox = (p.params[PL_PARAM_BEATBOX_BYPASS] > 0.5f) ? 1 : 0;
+    const int lookahead =
+        (p.params[PL_PARAM_FORMANT_LOOKAHEAD] > 0.5f) ? 1 : 0;
+    const int formantMode = static_cast<int>(
+        std::lround(p.params[PL_PARAM_FORMANT_MODE]));
+    const int pitchSource = static_cast<int>(
+        std::lround(p.params[PL_PARAM_PITCH_SOURCE]));
+    const int syncMode = static_cast<int>(
+        std::lround(p.params[PL_PARAM_DETECTOR_SYNC_MODE]));
+    const float syncMs = p.params[PL_PARAM_DETECTOR_SYNC_MS];
+    const int samples = pl_poly_engine_nominal_latency_for_config(
+        motor, fftSize, psyncWindowMs, kFactorySampleRate, beatbox,
+        lookahead, formantMode, pitchSource, syncMode, syncMs);
 
     p.meta.latencySamples = static_cast<uint32_t>(std::max(0, samples));
     p.meta.latencyMs = 1000.0 * static_cast<double>(p.meta.latencySamples)

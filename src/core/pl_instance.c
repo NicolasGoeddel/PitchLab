@@ -10,14 +10,12 @@
 
 #include "pl_poly_swap.h"
 #include "pl_chord_detect.h"
-#include "pl_engine.h"
 #include "pl_freeze.h"
 #include "pl_pitch_detect.h"
 #include "pl_reference_track.h"
 #include "pl_midi_out.h"
 #include "pl_midi_delay.h"
-#include "pl_factor_resolver.h"
-#include "pl_factor_chain.h"
+#include "pl_midi_types.h"
 #include "pl_bend.h"
 #include "sparta_pitch_shift.h"   /* WP-45: Phase-Lock-Default */
 
@@ -26,6 +24,27 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+
+/* TSan modelliert Synchronisation ueber atomare Variablen; eigenstaendige
+ * Fences loesen sonst -Wtsan aus. Echte Weak-Memory-Builds (ARM64) behalten
+ * die Fences unveraendert. */
+#if defined(__SANITIZE_THREAD__)
+#  define PL_TSAN_BUILD 1
+#elif defined(__has_feature)
+#  if __has_feature(thread_sanitizer)
+#    define PL_TSAN_BUILD 1
+#  endif
+#endif
+#ifndef PL_TSAN_BUILD
+#  define PL_TSAN_BUILD 0
+#endif
+#if PL_TSAN_BUILD
+#  define PL_FENCE_RELEASE() ((void)0)
+#  define PL_FENCE_ACQUIRE() ((void)0)
+#else
+#  define PL_FENCE_RELEASE() atomic_thread_fence(memory_order_release)
+#  define PL_FENCE_ACQUIRE() atomic_thread_fence(memory_order_acquire)
+#endif
 
 /* Interner Anwendungsmodus (WP-20 Teil B). */
 #define PL_MODE_LIVE   0
@@ -78,13 +97,6 @@ struct PL_Instance {
     PL_PolySwap*      polySwap;
     int               polyChannels;
     _Atomic int       polyPrepared;
-
-    /* WP-42/WP-46 Schritt 6: Engine-Auswahl als DATEN. Der Adapter ist eine
-     * nicht-besitzende View auf polySwap. Der Audio-Aufruf laeuft
-     * ausschliesslich ueber pl_engine_process(); es gibt nur noch EINEN
-     * Motor (die Poly-Engine). Der Mono-Codec wird von der Instanz weder
-     * angelegt noch gehalten noch aufgerufen. */
-    PL_Engine*        swapEngine;
 
     /* WP-40: expliziter Analyse-Transport je Block. Ersetzt die frueheren
      * Einzelfelder lastDetF0/lastDetVoiced und ist der einzige Kanal, aus dem
@@ -557,9 +569,9 @@ static void request_engine_from_params(PL_Instance* s)
  * meldet 0 (definierter Zustand, kein Codec-Ersatzpfad). */
 static int latency_from_active(const PL_Instance* s)
 {
-    if (s == NULL || s->swapEngine == NULL)
+    if (s == NULL || s->polySwap == NULL)
         return 0;
-    return pl_engine_latency(s->swapEngine);
+    return pl_poly_swap_get_latency(s->polySwap);
 }
 
 /* Latenz des aktiven Pfads berechnen und atomar zwischenspeichern. */
@@ -574,10 +586,9 @@ static int compute_latency(PL_Instance* s)
 /*                 Parameter-Anwendung (WP-20 Teil B)                 */
 /* ------------------------------------------------------------------ */
 
-/* WP-32b/WP-40: Die Faktor-Konfiguration wird NICHT mehr aus den Settern
- * heraus aufgeloest. Im laufenden Betrieb schreibt der Audio-Thread sie einmal
- * pro Block in PL_AnalysisFrame; die aktive PL_FactorSource liest sie von dort
- * (select_factor_source/update_factor_value in process()).
+/* WP-32b/WP-40: Die Quellkonfiguration wird NICHT aus den Settern heraus
+ * aufgeloest. Im laufenden Betrieb schreibt der Audio-Thread sie einmal pro
+ * Block in PL_AnalysisFrame; der Verarbeitungspfad liest sie von dort.
  * Die Modul-Setter (apply_parameter) spiegeln daher nur noch die
  * nicht-aufloesenden Ziele (Detektor, MIDI-Out, Poly-Swap). */
 
@@ -1374,10 +1385,6 @@ PL_Instance* pl_instance_create(void)
     s->freezeRecLogF0Weight = 0.0f;
     s->freezeFollowDetSent = 0;
 
-    /* WP-42/WP-46 Schritt 6: Der Adapter haelt nur einen Fremdzeiger und wird
-     * im destroy() freigegeben, BEVOR das Modul selbst zerstoert wird. */
-    s->swapEngine  = pl_engine_from_swap(s->polySwap);
-
     pl_bend_init(&s->bend, 48000.0);
 
     atomic_init(&s->refSnapPending, 0);
@@ -1506,9 +1513,6 @@ void pl_instance_destroy(PL_Instance** inst)
     pl_reference_track_destroy(&s->refTrack);
     pl_midi_out_destroy(&s->midiOut);
     pl_midi_delay_destroy(&s->midiDelay);
-    /* WP-42: Adapter zuerst freigeben (View auf polySwap), dann das Modul. */
-    if (s->swapEngine != NULL)
-        pl_engine_destroy(s->swapEngine);
     if (s->polySwap != NULL)
         pl_poly_swap_destroy(&s->polySwap);
     if (s->freeze != NULL)
@@ -2075,26 +2079,16 @@ void pl_instance_request_panic(PL_Instance* s)
 /*                            Audio-Pfad                              */
 /* ------------------------------------------------------------------ */
 
-/* WP-42: Audio-Aufruf ausschliesslich ueber den Engine-Vertrag. Der Adapter
- * reicht 1:1 an das jeweilige Modul weiter - hier findet KEINE eigene Logik
- * statt (kein Gate, kein Faktor, keine Segmentierung). `events` wird bewusst
- * nicht gesetzt: die Event-Segmentierung bleibt Kern-Aufgabe. */
-static void engine_process(PL_Instance* s, PL_Engine* e,
+/* Audio-Aufruf der aktiven Poly-Engine ueber den Swap-Layer. Hier findet
+ * KEINE eigene Logik statt (kein Gate, kein Faktor, keine Segmentierung);
+ * die Event-Segmentierung bleibt Kern-Aufgabe. */
+static void engine_process(PL_Instance* s,
                            const float* const* in, float* const* out,
-                           int nIn, int nOut, int nSamples)
+                           int nCh, int nSamples)
 {
-    PL_EngineBlock b;
-    (void)s;
-    b.in       = in;
-    b.out      = out;
-    b.nIn      = nIn;
-    b.nOut     = nOut;
-    b.nSamples = nSamples;
-    b.events   = NULL;
-    b.nEvents  = 0;
-    b.factor   = 1.0f;
-    b.gateOpen = 0;
-    pl_engine_process(e, &b);
+    if (s == NULL || s->polySwap == NULL)
+        return;
+    pl_poly_swap_process(s->polySwap, in, out, nCh, nSamples);
 }
 
 /* WP-46 Schritt 6: definierter Rueckfall, wenn der Poly-Pool NICHT bereit ist
@@ -2320,8 +2314,8 @@ static void run_held_poly_block(PL_Instance* s, const float* const* in,
         pl_poly_swap_set_dry_override(s->polySwap, s->liveDryScratch,
                                       nSamples);
     }
-    engine_process(s, s->swapEngine, (const float* const*)segIn, segOut,
-                   effCh, effCh, nSamples);
+    engine_process(s, (const float* const*)segIn, segOut,
+                   effCh, nSamples);
 
     for (ch = effCh; ch < nOut; ++ch)
         if (out[ch] != NULL)
@@ -2536,18 +2530,10 @@ static int instance_process_chunk(PL_Instance* s,
      *   dryWet          -> Mischziel der Poly-Engine (einziger Mischer) */
     srcBlock = (int)(bget(s, PL_PARAM_PITCH_SOURCE) + 0.5f);
 
-    /* WP-43: Signalfluss als Daten. Maske aus dem (blocklokalen) pitchSource,
-     * validieren, in den Block-Plan uebersetzen. Im Produktivpfad ist die
-     * Maske immer gueltig; andernfalls wird auf FREE zurueckgefallen, damit
-     * der Audio-Thread nie in einem undefinierten Zustand weiterlaeuft.
+    /* WP-43 / P3.1: Ausfuehrungsplan direkt aus dem blocklokalen pitchSource.
+     * Kompakte Zuordnungstabelle (O(1)), unbekannte Modi -> FREE.
      * Kein Log, keine Allokation. */
-    {
-        PL_RouteMask mask = pl_router_legacy_mask(srcBlock);
-        PL_RouteError rerr;
-        if (pl_router_validate(mask, &rerr) != PL_ROUTE_OK)
-            mask = pl_router_legacy_mask(PL_SRC_FREE);
-        (void)pl_router_plan(mask, &s->blockPlan);
-    }
+    pl_router_plan_for_source(srcBlock, &s->blockPlan);
 
     /* WP-40: Analyse-Transport und blocklokale Quellkonfiguration GENAU
      * EINMAL pro Block aus dem Block-Snapshot. Die Faktor-Quellen lesen diese
@@ -3882,8 +3868,8 @@ static int instance_process_chunk(PL_Instance* s,
                         pl_poly_swap_set_dry_override(s->polySwap,
                             s->liveDryScratch + pos, len);
                     }
-                    engine_process(s, s->swapEngine,
-                        (const float* const*)segIn, segOut, effCh, effCh, len);
+                    engine_process(s,
+                        (const float* const*)segIn, segOut, effCh, len);
                     pos = off;
                 }
                 if (pev[e].type == 5) {
@@ -4019,8 +4005,8 @@ static int instance_process_chunk(PL_Instance* s,
                     pl_poly_swap_set_dry_override(s->polySwap,
                         s->liveDryScratch + pos, len);
                 }
-                engine_process(s, s->swapEngine,
-                    (const float* const*)segIn, segOut, effCh, effCh, len);
+                engine_process(s,
+                    (const float* const*)segIn, segOut, effCh, len);
             }
 
             {
@@ -4089,14 +4075,14 @@ static int instance_process_chunk(PL_Instance* s,
             seq = atomic_load_explicit(&s->uiWaveSeq, memory_order_relaxed);
             atomic_store_explicit(&s->uiWaveSeq, seq + 1u,
                                   memory_order_release);
-            atomic_thread_fence(memory_order_release);
+            PL_FENCE_RELEASE();
             for (wi = 0; wi < PL_FREEZE_WAVE_BINS; ++wi) {
                 atomic_store_explicit(&s->uiFreezeWaveMin[wi], wmin[wi],
                                       memory_order_relaxed);
                 atomic_store_explicit(&s->uiFreezeWaveMax[wi], wmax[wi],
                                       memory_order_relaxed);
             }
-            atomic_thread_fence(memory_order_release);
+            PL_FENCE_RELEASE();
             atomic_store_explicit(&s->uiWaveSeq, seq + 2u,
                                   memory_order_release);
         }
@@ -4442,29 +4428,10 @@ int pl_instance_active_mode(const PL_Instance* s)
                                 memory_order_relaxed);
 }
 
-/* WP-43: effektive Maske eines Modus mit FREE-Fallback (kein Log). Im
- * Produktivpfad immer gueltig; der Fallback macht einen ungueltigen Modus
- * diagnostizierbar, statt den Kern in einen undefinierten Zustand zu bringen. */
-static PL_RouteMask effective_route_mask(int mode)
+void pl_instance_route_plan(const PL_Instance* s, PL_RoutePlan* out)
 {
-    PL_RouteMask m = pl_router_legacy_mask(mode);
-    PL_RouteError err;
-    if (pl_router_validate(m, &err) != PL_ROUTE_OK)
-        m = pl_router_legacy_mask(PL_SRC_FREE);
-    return m;
-}
-
-PL_RouteMask pl_instance_route_mask(const PL_Instance* s)
-{
-    return effective_route_mask(s != NULL ? pl_instance_active_mode(s)
-                                          : PL_SRC_FREE);
-}
-
-PL_RouteErrorCode pl_instance_route_plan(const PL_Instance* s,
-                                         PL_RoutePlan* out)
-{
-    const PL_RouteMask m = pl_instance_route_mask(s);
-    return pl_router_plan(m, out);
+    const int mode = (s != NULL) ? pl_instance_active_mode(s) : PL_SRC_FREE;
+    pl_router_plan_for_source(mode, out);
 }
 
 int pl_instance_pending_engine(const PL_Instance* s)
@@ -4700,7 +4667,7 @@ void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
                 out->freezeWaveMax[wi] = atomic_load_explicit(
                     &s->uiFreezeWaveMax[wi], memory_order_relaxed);
             }
-            atomic_thread_fence(memory_order_acquire);
+            PL_FENCE_ACQUIRE();
             seq2 = atomic_load_explicit(&s->uiWaveSeq,
                                         memory_order_acquire);
             if (seq1 == seq2)
@@ -4771,28 +4738,13 @@ void pl_instance_note_midi_in_dropped(PL_Instance* s,
 /*              Zustandsschema (WP-31, host-neutral)                  */
 /* ------------------------------------------------------------------ */
 
-#define PL_STATE_VERSION    ( 1u )
+#define PL_STATE_VERSION    ( 2u )
 #define PL_STATE_HEADER     ( 12u )
 #define PL_REC_PARAMS       ( 1u )
 #define PL_REC_ENGINE       ( 2u )
-#define PL_REC_ROUTING      ( 3u )
 #define PL_ENGINE_PAYLOAD   ( 6u )
 
-/* Little-endian Serialisierung (host-unabhaengig, deterministisch). */
-static void st_wr_u16(unsigned char* p, unsigned v)
-{
-    p[0] = (unsigned char)(v & 0xFFu);
-    p[1] = (unsigned char)((v >> 8) & 0xFFu);
-}
-
-static void st_wr_u32(unsigned char* p, uint32_t v)
-{
-    p[0] = (unsigned char)(v & 0xFFu);
-    p[1] = (unsigned char)((v >> 8) & 0xFFu);
-    p[2] = (unsigned char)((v >> 16) & 0xFFu);
-    p[3] = (unsigned char)((v >> 24) & 0xFFu);
-}
-
+/* Legacy-Leser (PLST v1): little-endian, deterministisch. */
 static unsigned st_rd_u16(const unsigned char* p)
 {
     return (unsigned)p[0] | ((unsigned)p[1] << 8);
@@ -4802,13 +4754,6 @@ static uint32_t st_rd_u32(const unsigned char* p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8)
          | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-static void st_wr_f32(unsigned char* p, float f)
-{
-    uint32_t bits;
-    memcpy(&bits, &f, sizeof(bits));
-    st_wr_u32(p, bits);
 }
 
 static float st_rd_f32(const unsigned char* p)
@@ -4824,73 +4769,658 @@ unsigned pl_instance_state_version(void)
     return PL_STATE_VERSION;
 }
 
+/* ------------------------------------------------------------------ */
+/*       JSON-v2-Writer (deterministisch, 0 Heap, locale-unabhaengig) */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    unsigned char* dst;   /* NULL = nur Zaehlpass */
+    size_t cap;
+    size_t len;
+} StJsonOut;
+
+static int st_jo_bytes(StJsonOut* o, const void* data, size_t n)
+{
+    if (o->dst != NULL) {
+        if (o->len > o->cap || n > o->cap - o->len)
+            return 0;
+        memcpy(o->dst + o->len, data, n);
+    }
+    o->len += n;
+    return 1;
+}
+
+static int st_jo_cstr(StJsonOut* o, const char* s)
+{
+    return st_jo_bytes(o, s, strlen(s));
+}
+
+static int st_jo_char(StJsonOut* o, char c)
+{
+    return st_jo_bytes(o, &c, 1u);
+}
+
+/* Locale-unabhaengige Float-Ausgabe: %.9g, Komma -> Punkt, -0 -> 0. */
+static void st_json_float(char* buf, size_t cap, float value, double fallback)
+{
+    double v = (double)value;
+    int n, i;
+
+    if (!isfinite(v))
+        v = fallback;
+    if (!isfinite(v))
+        v = 0.0;
+    if (v == 0.0)
+        v = 0.0;
+    n = snprintf(buf, cap, "%.9g", v);
+    if (n < 0) {
+        if (cap > 0) {
+            buf[0] = '0';
+            if (cap > 1)
+                buf[1] = '\0';
+        }
+        return;
+    }
+    if ((size_t)n >= cap) {
+        n = (int)cap - 1;
+        buf[n] = '\0';
+    }
+    for (i = 0; i < n; ++i)
+        if (buf[i] == ',')
+            buf[i] = '.';
+}
+
+static int st_write_state_json(const PL_Instance* inst, StJsonOut* o)
+{
+    char num[64];
+    int i;
+
+    if (!st_jo_cstr(o, "{\"schemaVersion\":2,\"params\":{"))
+        return 0;
+    for (i = 0; i < PL_PARAM_COUNT; ++i) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        float v;
+        if (d == NULL)
+            return 0;
+        if (i > 0 && !st_jo_char(o, ','))
+            return 0;
+        if (!st_jo_char(o, '"') || !st_jo_cstr(o, d->id)
+            || !st_jo_cstr(o, "\":"))
+            return 0;
+        v = atomic_load_explicit(&inst->param[i], memory_order_relaxed);
+        st_json_float(num, sizeof(num), v, d->def);
+        if (!st_jo_cstr(o, num))
+            return 0;
+    }
+    if (!st_jo_cstr(o, "}}"))
+        return 0;
+    return 1;
+}
+
 size_t pl_instance_state_save(const PL_Instance* inst, void* dst, size_t cap)
 {
-    unsigned char* p = (unsigned char*)dst;
-    const size_t paramsRec = 4u + (size_t)PL_PARAM_COUNT * 4u;
-    const size_t engineRec = 4u + PL_ENGINE_PAYLOAD;
-    const size_t routingRec = 4u;
-    const size_t total = (size_t)PL_STATE_HEADER + paramsRec + engineRec
-                       + routingRec;
-    size_t pos;
-    int i;
+    StJsonOut o;
+    StJsonOut w;
 
     if (inst == NULL || dst == NULL)
         return 0;
-    if (cap < total)
+
+    o.dst = NULL;
+    o.cap = 0;
+    o.len = 0;
+    if (!st_write_state_json(inst, &o))
+        return 0;
+    if (cap < o.len)
         return 0;
 
-    p[0] = 'P'; p[1] = 'L'; p[2] = 'S'; p[3] = 'T';
-    st_wr_u16(p + 4, PL_STATE_VERSION);
-    st_wr_u16(p + 6, (unsigned)PL_PARAM_COUNT);
-    st_wr_u32(p + 8, (uint32_t)total);
-
-    pos = PL_STATE_HEADER;
-
-    /* PARAMS: alle 18 Werte in PL_ParamId-Reihenfolge. */
-    st_wr_u16(p + pos, PL_REC_PARAMS);
-    st_wr_u16(p + pos + 2, (unsigned)(PL_PARAM_COUNT * 4));
-    pos += 4;
-    for (i = 0; i < PL_PARAM_COUNT; ++i) {
-        const float v = atomic_load_explicit(&inst->param[i],
-                                             memory_order_relaxed);
-        st_wr_f32(p + pos, v);
-        pos += 4;
-    }
-
-    /* ENGINE: Choice-Indizes fftSize/oversampling + pitchSource. */
-    st_wr_u16(p + pos, PL_REC_ENGINE);
-    st_wr_u16(p + pos + 2, PL_ENGINE_PAYLOAD);
-    pos += 4;
-    {
-        const int fftIdx = pl_clamp((int)(atomic_load_explicit(
-            &inst->param[PL_PARAM_FFT_SIZE], memory_order_relaxed) + 0.5f),
-            0, 3);
-        const int osIdx = pl_clamp((int)(atomic_load_explicit(
-            &inst->param[PL_PARAM_OVERSAMPLING], memory_order_relaxed) + 0.5f),
-            0, 1);
-        const int src = pl_clamp((int)(atomic_load_explicit(
-            &inst->param[PL_PARAM_PITCH_SOURCE], memory_order_relaxed) + 0.5f),
-            0, PL_SRC_FIXED_STACK);
-        st_wr_u16(p + pos,     (unsigned)fftIdx);
-        st_wr_u16(p + pos + 2, (unsigned)osIdx);
-        st_wr_u16(p + pos + 4, (unsigned)src);
-        pos += PL_ENGINE_PAYLOAD;
-    }
-
-    /* ROUTING: reserviert, Version 1 leer, aber vorhanden. */
-    st_wr_u16(p + pos, PL_REC_ROUTING);
-    st_wr_u16(p + pos + 2, 0u);
-    pos += 4;
-
-    return pos; /* == total */
+    w.dst = (unsigned char*)dst;
+    w.cap = cap;
+    w.len = 0;
+    if (!st_write_state_json(inst, &w))
+        return 0;
+    return w.len;
 }
 
-PL_StateResult pl_instance_state_load(PL_Instance* inst,
-                                      const void* src, size_t n)
+/* ------------------------------------------------------------------ */
+/*      JSON-v2-Parser (bounded, 0 Heap, locale-unabhaengig)          */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    const unsigned char* p;
+    size_t n;
+    size_t pos;
+    PL_StateResult err;
+} StJson;
+
+static void st_j_ws(StJson* j)
 {
-    const unsigned char* p = (const unsigned char*)src;
-    float vals[PL_PARAM_COUNT];
+    while (j->pos < j->n) {
+        const unsigned char c = j->p[j->pos];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
+            j->pos++;
+        else
+            break;
+    }
+}
+
+static int st_j_fail(StJson* j, PL_StateResult e)
+{
+    if (j->err == PL_STATE_OK)
+        j->err = e;
+    return 0;
+}
+
+static int st_j_expect(StJson* j, char c)
+{
+    st_j_ws(j);
+    if (j->pos >= j->n)
+        return st_j_fail(j, PL_STATE_ERR_TRUNCATED);
+    if (j->p[j->pos] != (unsigned char)c)
+        return st_j_fail(j, PL_STATE_ERR_CORRUPT);
+    j->pos++;
+    return 1;
+}
+
+static int st_j_hex4(StJson* j, unsigned* out)
+{
+    unsigned v = 0;
+    int i;
+    if (j->pos + 4u > j->n)
+        return st_j_fail(j, PL_STATE_ERR_TRUNCATED);
+    for (i = 0; i < 4; ++i) {
+        const unsigned char c = j->p[j->pos + (size_t)i];
+        unsigned d;
+        if (c >= '0' && c <= '9') d = (unsigned)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (unsigned)(c - 'a') + 10u;
+        else if (c >= 'A' && c <= 'F') d = (unsigned)(c - 'A') + 10u;
+        else
+            return st_j_fail(j, PL_STATE_ERR_CORRUPT);
+        v = (v << 4) | d;
+    }
+    j->pos += 4u;
+    *out = v;
+    return 1;
+}
+
+static void st_j_put(char* out, size_t cap, size_t* len, char c)
+{
+    if (out != NULL && cap > 0 && *len + 1u < cap)
+        out[*len] = c;
+    (*len)++;
+}
+
+static void st_j_put_utf8(char* out, size_t cap, size_t* len, unsigned cp)
+{
+    if (cp <= 0x7Fu) {
+        st_j_put(out, cap, len, (char)cp);
+    } else if (cp <= 0x7FFu) {
+        st_j_put(out, cap, len, (char)(0xC0u | (cp >> 6)));
+        st_j_put(out, cap, len, (char)(0x80u | (cp & 0x3Fu)));
+    } else {
+        st_j_put(out, cap, len, (char)(0xE0u | (cp >> 12)));
+        st_j_put(out, cap, len, (char)(0x80u | ((cp >> 6) & 0x3Fu)));
+        st_j_put(out, cap, len, (char)(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+static int st_j_string(StJson* j, char* out, size_t cap)
+{
+    size_t len = 0;
+
+    st_j_ws(j);
+    if (j->pos >= j->n)
+        return st_j_fail(j, PL_STATE_ERR_TRUNCATED);
+    if (j->p[j->pos] != (unsigned char)'"')
+        return st_j_fail(j, PL_STATE_ERR_CORRUPT);
+    j->pos++;
+
+    while (j->pos < j->n) {
+        const unsigned char c = j->p[j->pos++];
+        if (c == (unsigned char)'"') {
+            if (out != NULL && cap > 0)
+                out[(len < cap) ? len : (cap - 1u)] = '\0';
+            return 1;
+        }
+        if (c < 0x20u)
+            return st_j_fail(j, PL_STATE_ERR_CORRUPT);
+        if (c != (unsigned char)'\\') {
+            st_j_put(out, cap, &len, (char)c);
+            continue;
+        }
+        if (j->pos >= j->n)
+            return st_j_fail(j, PL_STATE_ERR_TRUNCATED);
+        {
+            const unsigned char esc = j->p[j->pos++];
+            char ch = 0;
+            int haveCh = 1;
+            switch (esc) {
+            case '"':  ch = '"';  break;
+            case '\\': ch = '\\'; break;
+            case '/':  ch = '/';  break;
+            case 'b':  ch = '\b'; break;
+            case 'f':  ch = '\f'; break;
+            case 'n':  ch = '\n'; break;
+            case 'r':  ch = '\r'; break;
+            case 't':  ch = '\t'; break;
+            case 'u': {
+                unsigned cp;
+                if (!st_j_hex4(j, &cp))
+                    return 0;
+                st_j_put_utf8(out, cap, &len, cp);
+                haveCh = 0;
+                break;
+            }
+            default:
+                return st_j_fail(j, PL_STATE_ERR_CORRUPT);
+            }
+            if (haveCh)
+                st_j_put(out, cap, &len, ch);
+        }
+    }
+    return st_j_fail(j, PL_STATE_ERR_TRUNCATED);
+}
+
+/* Locale-unabhaengiger JSON-Zahlenparser (kein strtod). */
+static int st_j_number(StJson* j, double* out)
+{
+    double sign = 1.0;
+    double intPart = 0.0;
+    double fracPart = 0.0;
+    double scale = 0.1;
+    long exp = 0;
+    int negExp = 0;
+    double v;
+
+    if (j->pos >= j->n)
+        return st_j_fail(j, PL_STATE_ERR_TRUNCATED);
+    if (j->p[j->pos] == '-') {
+        sign = -1.0;
+        j->pos++;
+    }
+    if (j->pos >= j->n)
+        return st_j_fail(j, PL_STATE_ERR_TRUNCATED);
+    if (j->p[j->pos] < '0' || j->p[j->pos] > '9')
+        return st_j_fail(j, PL_STATE_ERR_CORRUPT);
+    if (j->p[j->pos] == '0') {
+        j->pos++;
+        if (j->pos < j->n && j->p[j->pos] >= '0' && j->p[j->pos] <= '9')
+            return st_j_fail(j, PL_STATE_ERR_CORRUPT);
+    } else {
+        while (j->pos < j->n && j->p[j->pos] >= '0'
+               && j->p[j->pos] <= '9') {
+            intPart = intPart * 10.0 + (double)(j->p[j->pos] - '0');
+            j->pos++;
+        }
+    }
+    if (j->pos < j->n && j->p[j->pos] == '.') {
+        j->pos++;
+        if (j->pos >= j->n || j->p[j->pos] < '0' || j->p[j->pos] > '9')
+            return st_j_fail(j, (j->pos >= j->n)
+                             ? PL_STATE_ERR_TRUNCATED
+                             : PL_STATE_ERR_CORRUPT);
+        while (j->pos < j->n && j->p[j->pos] >= '0'
+               && j->p[j->pos] <= '9') {
+            fracPart += (double)(j->p[j->pos] - '0') * scale;
+            scale *= 0.1;
+            j->pos++;
+        }
+    }
+    if (j->pos < j->n && (j->p[j->pos] == 'e' || j->p[j->pos] == 'E')) {
+        j->pos++;
+        if (j->pos < j->n && (j->p[j->pos] == '+' || j->p[j->pos] == '-')) {
+            negExp = (j->p[j->pos] == '-') ? 1 : 0;
+            j->pos++;
+        }
+        if (j->pos >= j->n || j->p[j->pos] < '0' || j->p[j->pos] > '9')
+            return st_j_fail(j, (j->pos >= j->n)
+                             ? PL_STATE_ERR_TRUNCATED
+                             : PL_STATE_ERR_CORRUPT);
+        while (j->pos < j->n && j->p[j->pos] >= '0'
+               && j->p[j->pos] <= '9') {
+            if (exp < 10000)
+                exp = exp * 10 + (long)(j->p[j->pos] - '0');
+            j->pos++;
+        }
+    }
+
+    v = intPart + fracPart;
+    if (exp != 0) {
+        const double p10 = pow(10.0, (double)exp);
+        if (!isfinite(p10) || p10 <= 0.0)
+            return st_j_fail(j, PL_STATE_ERR_CORRUPT);
+        if (negExp)
+            v /= p10;
+        else
+            v *= p10;
+    }
+    v *= sign;
+    if (!isfinite(v))
+        return st_j_fail(j, PL_STATE_ERR_CORRUPT);
+    if (out != NULL)
+        *out = v;
+    return 1;
+}
+
+static int st_j_bool(StJson* j, int* out)
+{
+    const size_t rem = j->n - j->pos;
+    if (j->pos + 4u <= j->n && memcmp(j->p + j->pos, "true", 4u) == 0) {
+        j->pos += 4u;
+        if (out != NULL) *out = 1;
+        return 1;
+    }
+    if (j->pos + 5u <= j->n && memcmp(j->p + j->pos, "false", 5u) == 0) {
+        j->pos += 5u;
+        if (out != NULL) *out = 0;
+        return 1;
+    }
+    if (rem < 5u
+        && ((rem <= 4u && memcmp(j->p + j->pos, "true", rem) == 0)
+            || memcmp(j->p + j->pos, "false", rem) == 0))
+        return st_j_fail(j, PL_STATE_ERR_TRUNCATED);
+    return st_j_fail(j, PL_STATE_ERR_CORRUPT);
+}
+
+static int st_j_skip_value(StJson* j, int depth)
+{
+    unsigned char c;
+
+    if (depth > 16)
+        return st_j_fail(j, PL_STATE_ERR_CORRUPT);
+    st_j_ws(j);
+    if (j->pos >= j->n)
+        return st_j_fail(j, PL_STATE_ERR_TRUNCATED);
+    c = j->p[j->pos];
+    if (c == (unsigned char)'"')
+        return st_j_string(j, NULL, 0);
+    if (c == (unsigned char)'{') {
+        j->pos++;
+        st_j_ws(j);
+        if (j->pos < j->n && j->p[j->pos] == (unsigned char)'}') {
+            j->pos++;
+            return 1;
+        }
+        for (;;) {
+            st_j_ws(j);
+            if (!st_j_string(j, NULL, 0))
+                return 0;
+            if (!st_j_expect(j, ':'))
+                return 0;
+            if (!st_j_skip_value(j, depth + 1))
+                return 0;
+            st_j_ws(j);
+            if (j->pos >= j->n)
+                return st_j_fail(j, PL_STATE_ERR_TRUNCATED);
+            if (j->p[j->pos] == (unsigned char)',') {
+                j->pos++;
+                continue;
+            }
+            if (j->p[j->pos] == (unsigned char)'}') {
+                j->pos++;
+                return 1;
+            }
+            return st_j_fail(j, PL_STATE_ERR_CORRUPT);
+        }
+    }
+    if (c == (unsigned char)'[') {
+        j->pos++;
+        st_j_ws(j);
+        if (j->pos < j->n && j->p[j->pos] == (unsigned char)']') {
+            j->pos++;
+            return 1;
+        }
+        for (;;) {
+            if (!st_j_skip_value(j, depth + 1))
+                return 0;
+            st_j_ws(j);
+            if (j->pos >= j->n)
+                return st_j_fail(j, PL_STATE_ERR_TRUNCATED);
+            if (j->p[j->pos] == (unsigned char)',') {
+                j->pos++;
+                continue;
+            }
+            if (j->p[j->pos] == (unsigned char)']') {
+                j->pos++;
+                return 1;
+            }
+            return st_j_fail(j, PL_STATE_ERR_CORRUPT);
+        }
+    }
+    if (c == (unsigned char)'t' || c == (unsigned char)'f') {
+        int b;
+        return st_j_bool(j, &b);
+    }
+    if (c == (unsigned char)'n') {
+        const size_t rem = j->n - j->pos;
+        if (rem < 4u) {
+            if (memcmp(j->p + j->pos, "null", rem) == 0)
+                return st_j_fail(j, PL_STATE_ERR_TRUNCATED);
+            return st_j_fail(j, PL_STATE_ERR_CORRUPT);
+        }
+        if (memcmp(j->p + j->pos, "null", 4u) != 0)
+            return st_j_fail(j, PL_STATE_ERR_CORRUPT);
+        j->pos += 4u;
+        return 1;
+    }
+    if (c == (unsigned char)'-' || (c >= '0' && c <= '9'))
+        return st_j_number(j, NULL);
+    return st_j_fail(j, PL_STATE_ERR_CORRUPT);
+}
+
+/* Erster Durchlauf: Syntax pruefen, schemaVersion finden, params vorhanden. */
+static PL_StateResult st_json_scan(const unsigned char* p, size_t n,
+                                   size_t start, int* schemaOut,
+                                   int* hasParamsOut)
+{
+    StJson j;
+    int schema = -1;
+    int hasParams = 0;
+
+    j.p = p;
+    j.n = n;
+    j.pos = start;
+    j.err = PL_STATE_OK;
+
+    if (!st_j_expect(&j, '{'))
+        return j.err;
+    st_j_ws(&j);
+    if (j.pos < n && p[j.pos] == (unsigned char)'}') {
+        j.pos++;
+        st_j_ws(&j);
+        return (j.pos == n) ? PL_STATE_ERR_CORRUPT : PL_STATE_ERR_CORRUPT;
+    }
+    for (;;) {
+        char key[64];
+        st_j_ws(&j);
+        if (!st_j_string(&j, key, sizeof(key)))
+            return j.err;
+        if (!st_j_expect(&j, ':'))
+            return j.err;
+        if (strcmp(key, "schemaVersion") == 0) {
+            double dv;
+            st_j_ws(&j);
+            if (j.pos >= n)
+                return PL_STATE_ERR_TRUNCATED;
+            if (p[j.pos] != (unsigned char)'-'
+                && (p[j.pos] < '0' || p[j.pos] > '9')) {
+                if (!st_j_skip_value(&j, 1))
+                    return j.err;
+                return PL_STATE_ERR_VERSION;
+            }
+            if (!st_j_number(&j, &dv))
+                return j.err;
+            if (dv < 1.0 || dv > 2.0 || dv != floor(dv))
+                return PL_STATE_ERR_VERSION;
+            schema = (int)dv;
+        } else {
+            if (strcmp(key, "params") == 0) {
+                st_j_ws(&j);
+                if (j.pos >= n)
+                    return PL_STATE_ERR_TRUNCATED;
+                if (p[j.pos] != (unsigned char)'{')
+                    return PL_STATE_ERR_CORRUPT;
+                hasParams = 1;
+            }
+            if (!st_j_skip_value(&j, 1))
+                return j.err;
+        }
+        st_j_ws(&j);
+        if (j.pos >= n)
+            return PL_STATE_ERR_TRUNCATED;
+        if (p[j.pos] == (unsigned char)',') {
+            j.pos++;
+            continue;
+        }
+        if (p[j.pos] == (unsigned char)'}') {
+            j.pos++;
+            break;
+        }
+        return PL_STATE_ERR_CORRUPT;
+    }
+    st_j_ws(&j);
+    if (j.pos != n)
+        return PL_STATE_ERR_CORRUPT;
+    if (schema != 1 && schema != 2)
+        return PL_STATE_ERR_CORRUPT;
+    *schemaOut = schema;
+    *hasParamsOut = hasParams;
+    return PL_STATE_OK;
+}
+
+static PL_StateResult st_json_parse_params(const unsigned char* p, size_t n,
+                                           size_t start, int schemaVersion,
+                                           float* vals)
+{
+    StJson j;
+    int haveParams = 0;
+
+    j.p = p;
+    j.n = n;
+    j.pos = start;
+    j.err = PL_STATE_OK;
+
+    if (!st_j_expect(&j, '{'))
+        return j.err;
+    for (;;) {
+        char key[64];
+        st_j_ws(&j);
+        if (!st_j_string(&j, key, sizeof(key)))
+            return j.err;
+        if (!st_j_expect(&j, ':'))
+            return j.err;
+        if (strcmp(key, "params") == 0) {
+            haveParams = 1;
+            st_j_ws(&j);
+            if (j.pos >= n)
+                return PL_STATE_ERR_TRUNCATED;
+            if (p[j.pos] != (unsigned char)'{')
+                return PL_STATE_ERR_CORRUPT;
+            j.pos++;
+            st_j_ws(&j);
+            if (j.pos < n && p[j.pos] == (unsigned char)'}') {
+                j.pos++;
+            } else {
+                for (;;) {
+                    char pkey[64];
+                    int idx;
+                    st_j_ws(&j);
+                    if (!st_j_string(&j, pkey, sizeof(pkey)))
+                        return j.err;
+                    if (!st_j_expect(&j, ':'))
+                        return j.err;
+                    idx = pl_params_index_of(pkey);
+                    if (idx < 0) {
+                        if (!st_j_skip_value(&j, 2))
+                            return j.err;
+                    } else {
+                        double dv = 0.0;
+                        int isBool = 0;
+                        const PL_ParamDesc* d = pl_params_at(idx);
+                        if (d == NULL)
+                            return PL_STATE_ERR_CORRUPT;
+                        st_j_ws(&j);
+                        if (j.pos >= n)
+                            return PL_STATE_ERR_TRUNCATED;
+                        if (p[j.pos] == (unsigned char)'t'
+                            || p[j.pos] == (unsigned char)'f') {
+                            int bv = 0;
+                            if (!st_j_bool(&j, &bv))
+                                return j.err;
+                            dv = bv ? 1.0 : 0.0;
+                            isBool = 1;
+                        } else if (p[j.pos] == (unsigned char)'"'
+                                   || p[j.pos] == (unsigned char)'{'
+                                   || p[j.pos] == (unsigned char)'['
+                                   || p[j.pos] == (unsigned char)'n') {
+                            return PL_STATE_ERR_CORRUPT;
+                        } else {
+                            if (!st_j_number(&j, &dv))
+                                return j.err;
+                        }
+                        if (isBool) {
+                            if (d->type != PL_PARAM_BOOL)
+                                return PL_STATE_ERR_CORRUPT;
+                        } else if (!isfinite(dv)) {
+                            return PL_STATE_ERR_CORRUPT;
+                        }
+                        if (schemaVersion == 1
+                            && idx == (int)PL_PARAM_PORTAMENTO_MODE) {
+                            if (dv < 0.5)
+                                dv = -1.0;
+                            else if (dv < 1.5)
+                                dv = 150.0;
+                            else
+                                dv = 501.0;
+                        }
+                        if (dv < d->min) dv = d->min;
+                        if (dv > d->max) dv = d->max;
+                        vals[idx] = (float)dv;
+                    }
+                    st_j_ws(&j);
+                    if (j.pos >= n)
+                        return PL_STATE_ERR_TRUNCATED;
+                    if (p[j.pos] == (unsigned char)',') {
+                        j.pos++;
+                        continue;
+                    }
+                    if (p[j.pos] == (unsigned char)'}') {
+                        j.pos++;
+                        break;
+                    }
+                    return PL_STATE_ERR_CORRUPT;
+                }
+            }
+        } else {
+            if (!st_j_skip_value(&j, 1))
+                return j.err;
+        }
+        st_j_ws(&j);
+        if (j.pos >= n)
+            return PL_STATE_ERR_TRUNCATED;
+        if (p[j.pos] == (unsigned char)',') {
+            j.pos++;
+            continue;
+        }
+        if (p[j.pos] == (unsigned char)'}') {
+            j.pos++;
+            break;
+        }
+        return PL_STATE_ERR_CORRUPT;
+    }
+    st_j_ws(&j);
+    if (j.pos != n)
+        return PL_STATE_ERR_CORRUPT;
+    if (!haveParams)
+        return PL_STATE_ERR_CORRUPT;
+    return PL_STATE_OK;
+}
+
+/* Legacy-Binary PLST v1: laengentolerant (Default-Fill, Extra-Parameter
+ * werden validiert und verworfen). */
+static PL_StateResult st_load_legacy_plst(PL_Instance* inst,
+                                          const unsigned char* p, size_t n,
+                                          float* vals)
+{
     PL_ParamBlock block;
     size_t pos;
     uint32_t total;
@@ -4899,25 +5429,14 @@ PL_StateResult pl_instance_state_load(PL_Instance* inst,
     unsigned engFft = 0, engOs = 0, engSrc = 0;
     int i;
 
-    if (inst == NULL || src == NULL)
-        return PL_STATE_ERR_MAGIC;
-
-    if (n < 4u)
-        return PL_STATE_ERR_TRUNCATED;
-    if (!(p[0] == 'P' && p[1] == 'L' && p[2] == 'S' && p[3] == 'T'))
-        return PL_STATE_ERR_MAGIC;
-
     if (n < PL_STATE_HEADER)
         return PL_STATE_ERR_TRUNCATED;
-
     ver = st_rd_u16(p + 4);
-    if (ver != PL_STATE_VERSION)
+    if (ver != 1u)
         return PL_STATE_ERR_VERSION;
-
     paramCount = st_rd_u16(p + 6);
-    if (paramCount != (unsigned)PL_PARAM_COUNT)
+    if (paramCount == 0u)
         return PL_STATE_ERR_CORRUPT;
-
     total = st_rd_u32(p + 8);
     if (total < PL_STATE_HEADER)
         return PL_STATE_ERR_CORRUPT;
@@ -4926,32 +5445,36 @@ PL_StateResult pl_instance_state_load(PL_Instance* inst,
     if (total < n)
         return PL_STATE_ERR_CORRUPT;
 
+    for (i = 0; i < PL_PARAM_COUNT; ++i) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        vals[i] = (d != NULL) ? (float)d->def : 0.0f;
+    }
+
     pos = PL_STATE_HEADER;
     while (pos < total) {
         unsigned type, len;
-
         if (pos + 4u > total)
             return PL_STATE_ERR_TRUNCATED;
-
         type = st_rd_u16(p + pos);
-        len  = st_rd_u16(p + pos + 2);
+        len  = st_rd_u16(p + pos + 2u);
         if ((size_t)len > total - pos - 4u)
             return PL_STATE_ERR_TRUNCATED;
 
         if (type == PL_REC_PARAMS) {
-            if (len != (unsigned)(PL_PARAM_COUNT * 4))
+            if ((size_t)len != (size_t)paramCount * 4u)
                 return PL_STATE_ERR_CORRUPT;
-            for (i = 0; i < PL_PARAM_COUNT; ++i) {
+            for (i = 0; i < (int)paramCount; ++i) {
                 const float v = st_rd_f32(p + pos + 4u + (size_t)i * 4u);
-                const PL_ParamDesc* d = pl_params_at(i);
                 if (!isfinite(v))
                     return PL_STATE_ERR_CORRUPT;
-                vals[i] = v;
-                if (d != NULL) {
-                    if (vals[i] < (float)d->min)
-                        vals[i] = (float)d->min;
-                    if (vals[i] > (float)d->max)
-                        vals[i] = (float)d->max;
+                if (i < PL_PARAM_COUNT) {
+                    const PL_ParamDesc* d = pl_params_at(i);
+                    float cv = v;
+                    if (d != NULL) {
+                        if (cv < (float)d->min) cv = (float)d->min;
+                        if (cv > (float)d->max) cv = (float)d->max;
+                    }
+                    vals[i] = cv;
                 }
             }
             haveParams = 1;
@@ -4964,17 +5487,14 @@ PL_StateResult pl_instance_state_load(PL_Instance* inst,
             haveEngine = 1;
         }
         /* ROUTING und unbekannte Typen: ueberspringen (vorwaertskompatibel). */
-
         pos += 4u + (size_t)len;
     }
-
     if (!haveParams)
         return PL_STATE_ERR_CORRUPT;
 
     for (i = 0; i < PL_PARAM_COUNT; ++i)
         block.value[i] = vals[i];
     block.generation = 0;
-
     if (haveEngine) {
         if (engFft > 3u || engOs > 1u || engSrc > (unsigned)PL_SRC_FIXED_STACK)
             return PL_STATE_ERR_CORRUPT;
@@ -4982,8 +5502,56 @@ PL_StateResult pl_instance_state_load(PL_Instance* inst,
         block.value[PL_PARAM_OVERSAMPLING] = (float)engOs;
         block.value[PL_PARAM_PITCH_SOURCE] = (float)engSrc;
     }
+    pl_instance_resync(inst, &block);
+    pl_instance_request_panic(inst);
+    return PL_STATE_OK;
+}
 
-    /* Ab hier ist der Zustand vollstaendig validiert: anwenden. */
+PL_StateResult pl_instance_state_load(PL_Instance* inst,
+                                      const void* src, size_t n)
+{
+    const unsigned char* p = (const unsigned char*)src;
+    float vals[PL_PARAM_COUNT];
+    PL_ParamBlock block;
+    size_t start = 0;
+    int schemaVersion = 0;
+    int hasParams = 0;
+    PL_StateResult rc;
+    int i;
+
+    if (inst == NULL || src == NULL)
+        return PL_STATE_ERR_MAGIC;
+    if (n < 4u)
+        return PL_STATE_ERR_TRUNCATED;
+
+    if (p[0] == 'P' && p[1] == 'L' && p[2] == 'S' && p[3] == 'T')
+        return st_load_legacy_plst(inst, p, n, vals);
+
+    if (n >= 3u && p[0] == 0xEFu && p[1] == 0xBBu && p[2] == 0xBFu)
+        start = 3u;
+    while (start < n && (p[start] == ' ' || p[start] == '\t'
+                         || p[start] == '\n' || p[start] == '\r'))
+        start++;
+    if (start >= n || p[start] != (unsigned char)'{')
+        return PL_STATE_ERR_MAGIC;
+
+    rc = st_json_scan(p, n, start, &schemaVersion, &hasParams);
+    if (rc != PL_STATE_OK)
+        return rc;
+    if (!hasParams)
+        return PL_STATE_ERR_CORRUPT;
+
+    for (i = 0; i < PL_PARAM_COUNT; ++i) {
+        const PL_ParamDesc* d = pl_params_at(i);
+        vals[i] = (d != NULL) ? (float)d->def : 0.0f;
+    }
+    rc = st_json_parse_params(p, n, start, schemaVersion, vals);
+    if (rc != PL_STATE_OK)
+        return rc;
+
+    for (i = 0; i < PL_PARAM_COUNT; ++i)
+        block.value[i] = vals[i];
+    block.generation = 0;
     pl_instance_resync(inst, &block);
     pl_instance_request_panic(inst);
     return PL_STATE_OK;
