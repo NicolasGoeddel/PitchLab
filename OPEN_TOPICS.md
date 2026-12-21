@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-21 · **Branch:** `main` (reines DPF + C11, `make test` 106/106 grün, `make test-dpf` 3/3 grün, `./scripts/ci.sh` inkl. ASan + TSan mit `NN=1` & DPF komplett grün, `0` Warnungen, **Pre-1.0-Audit A–E abgeschlossen**) · **Version:** `0.12.0`
+**Stand:** 2026-12-21 · **Branch:** `main` (reines DPF + C11, `make test` 106/106 grün, `make test-dpf` 3/3 grün, `./scripts/ci.sh` inkl. ASan + TSan mit `NN=1` & DPF komplett grün, `0` Warnungen, **Pre-1.0-Audit A–E + WP-116 abgeschlossen**) · **Version:** `0.12.0`
 
 Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und Merge eines Features nach `main` fliegt Erledigtes hier raus — die vollständige Historie steht in [`docs/STATUS.md`](docs/STATUS.md) und [`ROADMAP.md`](ROADMAP.md).
 
@@ -10,7 +10,7 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 
 - **Rollenverteilung:** Dieser Chat analysiert, misst in `tmp/`, schreibt englische Pläne (`docs/PLAN_*.md`), reviewt, pflegt Doku (`docs/STATUS.md`, `ROADMAP.md`, `OPEN_TOPICS.md`) und mergt lokal per Fast-Forward nach `main`. **DeepSeek** implementiert auf einem Feature-Branch (`feat/...`).
 - **Tabus:** Kein `git push` ohne ausdrückliche Nutzerfreigabe; kein `-march=native` / `-ffast-math`; `datasets/`, `build-dg/`, `third_party/`, `tests/baseline/*` und Xvfb `:99..:106` nicht anfassen; temporäre Skripte/Messprogramme nur nach `tmp/`.
-- **Aktueller Vertrag:** **95 Host-Parameter** (`src/core/pl_params.c`, [`docs/PARAMETERS.md`](docs/PARAMETERS.md), `tests/baseline/params_golden.txt`, `ui_param_coverage.py` 95/95 auf DPF-UI).
+- **Aktueller Vertrag:** **103 Host-Parameter** (`src/core/pl_params.c`, [`docs/PARAMETERS.md`](docs/PARAMETERS.md), `tests/baseline/params_golden.txt`, `ui_param_coverage.py` 103/103 auf DPF-UI).
 
 ---
 
@@ -18,24 +18,55 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 
 **Nächster Schritt:** Auswahl aus den offenen Kandidaten unten im neuen Chat. Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6).
 
-1. **`WP-75` — Neural Formant Mapping: Neutraining auf Cepstrum-LPC-Features & 44,1/96-kHz-Fähigkeit (`🚧`, Aufwand M–L):**
-   - Bestehende 48-kHz-NN-Formantmodelle auf dem neuen `Cepstrum LPC`-Feature-Pfad (`WP-103`/`WP-111`) neu trainieren und auf Samplerate-Unabhängigkeit (44,1 / 48 / 96 kHz) erweitern; einheitliche Cepstrum-LPC-Features (`k1..k64`) könnten WSOLA/PSOLA und Phase Vocoder (via `|1/A(ω)|`) aus einem gemeinsamen Modellformat bedienen.
-2. **Sidechain Formant Transfer / „Digital Talkbox“ (`⬜`, Aufwand M–L, noch nicht in `ROADMAP.md`):**
-   - **Pitch-** und **Formant-Übernahme** von `Input 2` (Sidechain) getrennt schaltbar machen: `Input 1` (z. B. E-Gitarre/Synth) per `Flatten` spektral glätten und mit der live aus `Input 2` (Gesang/Sprache) geschätzten LPC-/Cepstrum-Formanthülle filtern (`Formant Depth` regelt die Intensität; Bandbreiten-/Pol-Schutz und Pegel-Normierung gegen Resonanzspitzen beachten).
-3. **Audio-Freeze Stufe 2 (optional, `⬜`, Aufwand M–XL):** Geparkte Erweiterungen auf Basis von `WP-114`: **Vokal-Morph** (`Slot A ↔ B` per Regler/Mod-Wheel) sowie ggf. polyphoner **3-Teile-Silben-Sampler („Ba-aaah“: Attack + Sustain-Loop + Release pro Stimme)**; zudem mögliche Kombination aus Freeze + Sidechain Formant Transfer („Digital Talkbox“).
-4. **Separater Beatbox-Ausgang / Aux-Bus (`⬜`, Aufwand M):** Eigener Stereo-Ausgang nur für das per Beatbox-Bypass abgetrennte Signal (Vorstufe oder Teil von `WP-83`).
-5. **UI-Vereinfachung / „Perform vs. Lab“-Ansicht (`⬜`, Aufwand M):** Schlanke Perform-Ansicht (~10–15 Hauptregler) neben der vollen 95-Parameter-Labor-Ansicht (ggf. nach externem Feedback).
-6. **Weitere geplante `ROADMAP`-Pakete:**
-   - `WP-83` Multi-Out pro Stimme (`⬜`), `WP-84` Sidechain-Anchored MIDI Chords (`⬜`), `WP-87` MPE-Unterstützung (`⬜`)
-7. **Stimmen-, Pegel- & Live-Bleed-Robustheit + Multi-Stimmen-Evaluierungskorpus (`⬜`, Aufwand M–L, noch nicht in `ROADMAP.md`):**
-   - **Gegen Overfitting auf eine Einzelstimme vor Open-Source-Release:** Breite, stimmenübergreifende Evaluierungs-Suite (z. B. Sopran > 850 Hz, Alt, Tenor, Bass, raue/kratzige Männerstimme, unterschiedliche Preamp-Pegel, Sprache und Live-Bühnen-Bleed mit Becken/Snare — z. B. über freie Datensätze wie VocalSet/NUS-48E) inkl. Offline-Metrik-/Parameter-Prüfwerkzeug.
-   - **Ziel im DSP:** Schrittweise Ablösung starrer absoluter Pegel- und fester Frequenzgrenzen (z. B. `850-Hz`-LowGuard, feste `hfRatio`/`zcr`/`rmsShort`-Schwellen in `pl_pitch_detect.c` und `pl_transient_bypass.c`) durch **invariante Merkmale** (Periodizität/Harmonicity, spektrale Flachheit, `Level-Gate`-gekoppelte bzw. relative Pegelschwellen); optional simples 1-Klick-„Learn“ für das `Level Gate` im Live-Einsatz.
-8. **Pre-1.0.0-Cleanup & Release-Vorbereitung (`⬜`, Aufwand M):**
-   - Gebündeltes Aufräumpaket vor Version `1.0.0`: `WP-80` (Namenskonventionen/`SAF_`-Reste/Include-Bereinigung), optionale Code-Lesbarkeit aus `WP-105` (`pl_lpc_synthesize`, `pl_instance_process`), `README.md`-Aktualisierung, Cross-Platform-Portierung (DPF-OpenGL ohne Linux-`<GL/gl.h>`, Windows/macOS-Builds, GitHub-Actions-Release-Pipeline) und Härtung der Formant-Test-Metrik (`P2 −12 HT`, siehe `ROADMAP.md` § 6).
-9. **Phase-Vocoder Shared-STFT-Analyse (optional nach v1.0, `⬜`, Aufwand L):**
-   - In Audit Paket D (`P2.2`) bewusst zugunsten der risikoarmen 16-Slot-Bit-Reverse-Tabelle ausgeklammert: gemeinsame Vorwärts-STFT-/Formant-Analyse für alle 16 Vocoder-Stimmen (analog zu `PL_LpcShared`; hohes Eingriffsrisiko wegen Hop-Staggering, Phase-Lock und Transienten-Bypass).
-10. **Parameter- & Kern-Entflechtung (`AUDIT.md` P1.1, optional nach v1.0, `⬜`, Aufwand L):**
-    - Bewusst aus Audit Paket E ausgeklammert (die Thread- und Absturz-Ursachen wurden bereits in Paket B behoben): Zusammenführung der 4-Schichten-Parameter-Spiegelung (`pl_instance` → `pl_poly_swap` → `pl_poly_engine` → `pl_voice_pool`) auf einen einzigen, flachen Block-Snapshot (`PL_EngineParams`) sowie Zerlegung der großen Verarbeitungsfunktionen (`pl_instance_process`, `harmonyScaleMode`/`harmonyChordMode`).
+### A. Tracking, Live-Latenz & UI/UX-Politur (v1.0-nah)
+
+- **Direkteres Scale-Tracking & Attack-Overshoot-Fix (`⬜`, Aufwand M):**
+  - *Vorab-Messung (Pflicht vor Eingriff):* 3–4 eigene typische Gesangs-Attacks als rohe `f0`-Kurve plotten, um reale Cent-Overshoots und Landezeiten zu bestimmen.
+  - **Relatives Pitch-Tracking:** Harmoniestimmen kontinuierlich an der Lead-Tonhöhe mitführen (`f_harm = f_lead × ratio`) und nur die Intervall-Entscheidung (z. B. `+3` vs. `+4` HT) mit kurzem Portamento (~20–35 ms) umschalten statt hart zu quantisieren.
+  - **Steigungs-Sperre ($df_0/dt$ / „Wait for Landing“):** Nach einem Toneinsatz erst einrasten, wenn die Tonhöhe abflacht — bei aktiv fallender Steigung ($df_0/dt < 0$) keinen höheren Nachbarton einloggen.
+  - **Direkte Skalen-Zonen (Voronoi) + Evidenz-Akkumulator:** Abstand direkt zu aktiven Skalentönen statt chromatisch messen, mit Schmitt-Trigger-Hysterese (~65–70 %): große, bewusste Sprünge laden sofort; kleine Grenzwackler brauchen deutlich länger.
+  - **Tonal-Gravitation:** An engen Halbton-Stellen (`E–F`, `H–C`) stabile Stufen (Grundton, Terz, Quinte / Akkordtöne) beim frischen Einsatz leicht bevorzugen (±10–15 ct Bonus).
+  - *Hinweis Bestand:* `Wet Attack Swell` (`WP-96`, `0..60 ms`) existiert bereits als globaler Parameter — hier ggf. gezielt für frischen Onset (nicht Legato, 15–30 ms) koppeln/feinabstimmen.
+- **Schnellere Pitch-Detection (`YIN-Back`) & `Live / Zero-Dry`-Latenz-Modus (`⬜`, Aufwand M–L):**
+  - **Lag-adaptives / Multi-Scale `YIN-Back`:** Fensterlänge dynamisch am Periodenkandidaten ausrichten (~1,5–2 Perioden → ~4–5 ms Einrastzeit bei 440 Hz statt starr ~40 ms); Absicherung gegen Oktavfehler über schnellen Tiefton-Energie- bzw. lokalen DC-Symmetrie-Check unterhalb des Kandidaten.
+  - **Separater `Live / Zero-Dry`-Modus:** Trockene Lead-Stimme mit echten `0 ms` durchreichen, Chor ohne künstliches Padding so schnell wie möglich hinterherlaufen lassen und `0 ms` PDC an den Host melden — strikt getrennt vom `DAW-Sync`-Modus mit ehrlicher PDC.
+- **UI/UX-Feinschliff & Mini-Visualisierungen (`⬜`, Aufwand M):**
+  - **Mini-Visualisierungen für alle Reglerbereiche (`M`):** Kompakte Live-Mini-Grafiken/Kurven in den Deck-Karten (analog zum Humanizer-Streifen / ADSR), damit sofort sichtbar wird, was der jeweilige Bereich akustisch tut.
+  - **„Perform vs. Lab“-Ansicht (optional, `M`):** Schlanke Perform-Ansicht (~10–15 Hauptregler) neben der vollen 103-Parameter-Labor-Ansicht (ggf. nach externem Feedback).
+- **Stimmen-, Pegel- & Live-Bleed-Robustheit + Fremdstimmen-Evaluierungskorpus (`⬜`, Aufwand M–L):**
+  - **Gegen Overfitting auf eine Einzelstimme vor v1.0:** Fremdstimmen-Praxissatz (Freunde 2–3 kurze Testsätze + kleine gesungene Melodie als **trockene Roh-WAVs** aufnehmen lassen — besonders Frauen-/hohe Stimmen, andere Mikrofone und Räume) ergänzt um freie Datensätze (VocalSet/NUS-48E, Sopran > 850 Hz, Alt, Tenor, Bass, raue Männerstimme, verschiedene Preamp-Pegel, Sprache & Live-Bühnen-Bleed mit Becken/Snare) direkt gegen die Benchmark-Suite testen.
+  - **Ziel im DSP:** Schrittweise Ablösung starrer absoluter Pegel- und Frequenzgrenzen (z. B. `850-Hz`-LowGuard, feste `hfRatio`/`zcr`/`rmsShort`-Schwellen in `pl_pitch_detect.c` und `pl_transient_bypass.c`) durch **invariante Merkmale** (Periodizität/Harmonicity, spektrale Flachheit, `Level-Gate`-gekoppelte bzw. relative Pegelschwellen); optional 1-Klick-„Learn“ für das `Level Gate`.
+
+### B. Neue Kreativ-, Sidechain- & Routing-Features
+
+- **Gitarren-Steuerung per Chroma (`Input 2`) (`⬜`, Aufwand M–L):**
+  - **Clean-DI-Pfad:** Abgriff trocken *vor* Verzerrung/Amp-Sim (sonst stören Intermodulationsprodukte).
+  - **Chromagramm + Bass-Check:** Downsampling (~6–8 kHz), CQT-/Goertzel-Filterbank auf 12 Halbton-Klassen falten (HPCP) + separater Tiefton-Check (~75–200 Hz) für Umkehrungen/Slash-Chords → speist direkt die bestehende 12-Bit-Maske + Bass-Note für `pl_harmony`.
+  - **Powerchord-Auflösung über Tonart:** Optionale Kombination mit eingestellter Tonart, um bei reinen Powerchords automatisch die passende leitereigene Terz zu ergänzen.
+  - **Confidence-Hold:** Neuen Akkord erst ab Mindest-Konfidenz über ~50–80 ms übernehmen, ansonsten letzten sicheren Akkord halten (stabil bei Riffs, Soli und Palm-Mutes).
+- **Sidechain Formant Transfer / „Digital Talkbox“ (`⬜`, Aufwand M–L):**
+  - **Pitch-** und **Formant-Übernahme** von `Input 2` (Sidechain) getrennt schaltbar machen: `Input 1` (z. B. E-Gitarre/Synth) per `Flatten` spektral glätten und mit der live aus `Input 2` (Gesang/Sprache) geschätzten LPC-/Cepstrum-Formanthülle filtern (`Formant Depth` regelt die Intensität; Bandbreiten-/Pol-Schutz und Pegel-Normierung gegen Resonanzspitzen beachten).
+- **Separater Beatbox-Ausgang / Aux-Bus (`⬜`, Aufwand M):**
+  - Eigener Stereo-Ausgang nur für das per Beatbox-Bypass abgetrennte Signal (Vorstufe oder Teil von `WP-83`).
+- **`WP-87` — MPE-Unterstützung (MIDI-In & MIDI-Out inkl. aller Harmoniestimmen) (`⬜`, Aufwand M–L):**
+  - Kanal-gebundener MPE-Eingang (eigener weiter Pitch-Bend, Pressure, CC74 pro Stimme) und optionaler MPE-Ausgang für alle generierten Harmoniestimmen auf eigenen Member-Kanälen.
+- **Audio-Freeze Stufe 2 (optional, `⬜`, Aufwand M–XL):**
+  - Erweiterungen auf Basis von `WP-114`: **Harmonic+Noise-Zerlegung / phasenverriegeltes Spektral-Freeze** (stehende Obertöne sauber einfrieren + dezente Rausch-/Atem-Wiederbelegung für ein lebendiges Chor-Pad statt steriler Sinus-Orgel), **Vokal-Morph** (`Slot A ↔ B` per Regler/Mod-Wheel), ggf. polyphoner **3-Teile-Silben-Sampler („Ba-aaah“: Attack + Sustain-Loop + Release pro Stimme)** sowie Kopplung Freeze + Sidechain Formant Transfer.
+- **`WP-75` — Neural Formant Mapping: Neutraining auf Cepstrum-LPC & 44,1/96 kHz (`🚧`, Aufwand M–L):**
+  - Bestehende 48-kHz-NN-Formantmodelle auf dem `Cepstrum LPC`-Feature-Pfad (`WP-103`/`WP-111`) neu trainieren und auf Samplerate-Unabhängigkeit (44,1 / 48 / 96 kHz) erweitern; einheitliche Cepstrum-LPC-Features (`k1..k64`) könnten WSOLA/PSOLA und Phase Vocoder (via `|1/A(ω)|`) aus einem gemeinsamen Modellformat bedienen.
+- **Weitere geplante `ROADMAP`-Pakete:**
+  - `WP-83` Multi-Out pro Stimme (`⬜`), `WP-84` Sidechain-Anchored MIDI Chords (`⬜`).
+
+### C. Release-Vorbereitung (`v1.0.0`) & Langfrist-Ausblick (`v2.0`)
+
+- **Pre-1.0.0-Cleanup & Release-Vorbereitung (`⬜`, Aufwand M):**
+  - Gebündeltes Aufräumpaket vor Version `1.0.0`: `WP-80` (Namenskonventionen/`SAF_`-Reste/Include-Bereinigung), optionale Code-Lesbarkeit aus `WP-105` (`pl_lpc_synthesize`, `pl_instance_process`), `README.md`-Aktualisierung, Cross-Platform-Portierung (DPF-OpenGL ohne Linux-`<GL/gl.h>`, Windows/macOS-Builds, GitHub-Actions-Release-Pipeline) und Härtung der Formant-Test-Metrik (`P2 −12 HT`, siehe `ROADMAP.md` § 6).
+- **Studio- / HQ- bzw. Offline-Modus (Ausblick v2.0, `⬜`, Aufwand XL):**
+  - Umschaltbarer High-Latency-Modus (~150–200 ms PDC, optional automatisch beim DAW-Bounce/Offline-Rendering aktiv).
+  - Mögliche Bausteine ohne enge Echtzeit-Fessel: echte 3-Wege-Trennung per HPSS (Harmonic / Noise / Transient), Sliding-Window-Viterbi / pYIN für `f0`, True Envelope / CheapTrick statt LPC sowie zentrierte Multi-Resolution-STFT (z. B. angelehnt an Konzepte aus Rubber Band R3 / Signalsmith Stretch).
+- **Optionale Kern-Optimierungen (nach v1.0, `⬜`, Aufwand L):**
+  - **Phase-Vocoder Shared-STFT-Analyse (`AUDIT.md` P2.2):** gemeinsame Vorwärts-STFT-/Formant-Analyse für alle 16 Vocoder-Stimmen analog zu `PL_LpcShared` (hohes Eingriffsrisiko wegen Hop-Staggering, Phase-Lock und Transienten-Bypass).
+  - **Parameter- & Kern-Entflechtung (`AUDIT.md` P1.1):** Zusammenführung der 4-Schichten-Parameter-Spiegelung (`pl_instance` → `pl_poly_swap` → `pl_poly_engine` → `pl_voice_pool`) auf einen einzigen, flachen Block-Snapshot (`PL_EngineParams`) sowie Zerlegung der großen Verarbeitungsfunktionen (`pl_instance_process`, `harmonyScaleMode`/`harmonyChordMode`).
 
 ---
 
@@ -53,7 +84,8 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
   - `pl_voice_char.c`, `pl_humanize.c` & `sparta_pitch_shift.c` (`WP-110` / `WP-113`): Aktiv auf allen fünf Motoren (`Preserve` & `Flat`); gemeinsamer `pl_voice_char_breath_gain`-Helfer, eigener `vcRng` in `pl_humanize.c` hält bestehende Humanizer-Tests bit-identisch. Auf den 4 LPC-Motoren läuft Brust-Grit über De-Emphasis → `tanh` → `2,5-kHz`-Delta-LPF → Re-Emphasis; im Phase Vocoder laufen 800-Hz-Tilt (Kosinus-LUT) und Pre-Formant-Luftband-Hauch (`2,0–6,5 kHz`, `kAir = 0,42`, umgeht den Tilt, wird in `Preserve` durch `fenv` geformt) im Spektrum vor der Energie-Normierung sowie Post-OLA-Grit (20-Hz-DC-Blocker + 2,5-kHz-Delta-LPF) & `f0/2`-Fry im Zeitbereich (`Multi-Res FFT` über Default-AUS strikt isoliert).
   - `sparta_pitch_shift.c` & `pl_poly_engine.c` (`WP-76`): `LowGuard`-Transienten-Bypass inkl. `WP-112`-Pegelkopplung greift jetzt für alle 5 Motoren (inkl. Phase Vocoder bei `motorDelay == fftSize`); frühe TD-Transientenverfolgung nutzt `256`-Sample-Subblöcke (`1,8×`-Flanken-Gate + `gPrevSynValid`-Warmup gegen 50-ms-Fade-in-/Vibrato-Fehltrigger), True-Time-Phase `gLastPhase[k]` + Linearphasen-Fallback (`< 1,5 %` Roh-Max) und lückenlose Magnituden-Interpolation im `Phase-Lock`-Transientenpfad (`Phase-Lock = Aus` bleibt bit-identisch).
   - `pl_freeze.c`, `pl_voice_pool.c` & `pl_instance.c` (`WP-114` / Audit Paket D): Vorschalt-Freeze nutzt 8-s-Double-Buffer-Zeigertausch mit Power-of-2-Maske (`0 ms` Latenz, `0` `memcpy`), einheitliche Hold-to-Sample-Schwelle `180 ms` (`< 180 ms` löscht bzw. ist live No-op), zeitkonstante 3-stufige Korrelationssuche (`coarse → medium → fine` + exaktes Schluss-`rho`) + energie-exaktes Crossfade (`1/sqrt(hO² + hI² + 2ρ·hO·hI)`), `Smooth Pad`-Körner (`25..90 ms` Hop + Pro-Korn-RMS + 2-Korn-Reconfig-Snapshot), atomare Konfiguration mit `25 ms`-`xfadePct`-Entprellung und `15 ms` Übergangs-Crossfade bei Live-Änderungen; `MIDI Chord`/`Scale`-ADSR re-triggert strikt pro Slot bei geänderter Zielnote; Vocoder & Multi-Res nutzen eine 16-Slot-Bit-Reverse-Tabelle (Stimmen `0..7` bit-identisch zu `/8`).
-  - `pl_pitch_detect.c`, `pl_transient_bypass.c`, `pl_wsola.c` & `pl_lpc.c` (`WP-115`): Kaltstart-Ultrakurz-Rettung nutzt `rmsShort >= 0,08` & `coldGate >= 0,85` (schont `S2b-NoFadeInDip`), Kaltstart-Oktavprüfung `> 400 Hz` (`rmsShort >= 0,04`), Vollraten-Zischlaut-Gate `hfR > 0,88 / lfR < 0,38 / zcr > 0,30` (hält `UB1b` 5-kHz-Rauschen unberührt), `Cue A` `fullRms > 0,005 && > 0,04 × slowRms` (`Cue B` bewusst unverändert wegen `S5-Pres-Att`), adaptives WSOLA-Korn strikt ab `factor < 0,40` (Rampe `0,40 → 0,28`, hält `S3a-8v` und alle Pfade `>= -15 HT` bit-identisch) und fehlergesteuerte `lpc_spec_warp`-EMA (`25 → 3 ms` über `meanDiff 0,04..0,16`) nur unter `Cepstrum LPC` (hält `WP-99e`-Glides ruhig). Die absoluten Pegel-/Frequenzgrenzen sind mittelfristig über Backlog-Punkt 8 durch invariante Merkmale abzulösen.
+  - `pl_pitch_detect.c`, `pl_transient_bypass.c`, `pl_wsola.c` & `pl_lpc.c` (`WP-115`): Kaltstart-Ultrakurz-Rettung nutzt `rmsShort >= 0,08` & `coldGate >= 0,85` (schont `S2b-NoFadeInDip`), Kaltstart-Oktavprüfung `> 400 Hz` (`rmsShort >= 0,04`), Vollraten-Zischlaut-Gate `hfR > 0,88 / lfR < 0,38 / zcr > 0,30` (hält `UB1b` 5-kHz-Rauschen unberührt), `Cue A` `fullRms > 0,005 && > 0,04 × slowRms` (`Cue B` bewusst unverändert wegen `S5-Pres-Att`), adaptives WSOLA-Korn strikt ab `factor < 0,40` (Rampe `0,40 → 0,28`, hält `S3a-8v` und alle Pfade `>= -15 HT` bit-identisch) und fehlergesteuerte `lpc_spec_warp`-EMA (`25 → 3 ms` über `meanDiff 0,04..0,16`) nur unter `Cepstrum LPC` (hält `WP-99e`-Glides ruhig). Die absoluten Pegel-/Frequenzgrenzen sind mittelfristig über „Stimmen-, Pegel- & Live-Bleed-Robustheit“ (§ 2 A) durch invariante Merkmale abzulösen.
+  - `pl_poly_engine.c`, `pl_harmony.c` & `hosts/dpf` (`WP-116`): Bei aktivem Freeze (`dryOverrideActive`) nutzen `Auto AGC` und die Mehrstimmen-Transienten-Bypass-Pegelkopplung `rawDry` statt `pl_mix_last_dry()`; Custom Choir unterstützt alle 16 Stimmen (`harmonySlot1..8` + am Ende angehängte `harmonySlot9..16` über `pl_params_harmony_slot_id()`, `PL_VL_MAX_REG = 16`, rollen-gruppiertes symmetrisches Panning mit unverändertem `SATB`/`Big Choir`, `Max Voices` wird nie gesperrt); `pitchSemitones` rastet im Quick-Bar-Knob und Core-Deck-Slider standardmäßig auf `1,0 st` und schaltet mit `Shift`/`Ctrl` stufenlos auf `0,01 st` (mit Drag-Akkumulator + Mid-Drag-Re-Anker).
 - **Bereits vermessene und verworfene Ideen (nicht wiederholen):**
   - *Audio-Freeze: Overdub-Looping, Sample-Export im Preset & Retro-Sekunden-Capture (`WP-114`):* bewusst ausgeschlossen (gehört in externe Looper/Sampler bzw. braucht wenn überhaupt Beat-Sync statt starrer Sekunden).
   - *`WP-74` Smart Auto-Engine Routing (PSOLA vs. Phase Vocoder):* obsolet seit WSOLA + Cepstrum LPC (`WP-103`/`WP-111`/`WP-112`) — die Motoren tragen heute jeweils eigenständig beide Richtungen ohne latenzkritischen Umschalter.
@@ -70,5 +102,5 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 - **`README.md` stellenweise veraltet:** Nennt teilweise noch einen älteren Stand (z. B. Detektion bis `1200 Hz`, P0–P8) und sollte bei Gelegenheit aktualisiert werden.
 - **Optionaler Dataset-Extraktor (`-DPL_BUILD_DATASET_GEN=ON`):** `dataset_gen_extract` schlägt gegen die alte `tests/baseline/dataset_golden.csv` an (`k1 = 0,848215` vs. `0,83979`, vorbestehend vor WP-104; bei künftigem NN-Neutraining mitaktualisieren).
 - **`engine_stability` (`scripts/ci.sh`, Label `slow`):** Die dokumentierte T2-Einschränkung (14–16 kHz, aktuell `1,2557 dB` vs. dokumentiert `1,2554 dB`, Schwelle unverändert) gilt als akzeptiert.
-- **Pre-1.0-Audit (`AUDIT.md`):** Vollständig abgeschlossen (Pakete A–E + Cepstrum-LPC-Flutter-Fix auf `main` gemergt; Historie in [`docs/STATUS.md`](docs/STATUS.md)). Bewusst zurückgestellte Folgepakete liegen oben in § 2 (#8 Cross-Platform/Release-Pipeline, #9 Phase-Vocoder Shared-STFT, #10 `P1.1`-Parameter-Entflechtung).
+- **Pre-1.0-Audit (`AUDIT.md`):** Vollständig abgeschlossen (Pakete A–E + Cepstrum-LPC-Flutter-Fix auf `main` gemergt; Historie in [`docs/STATUS.md`](docs/STATUS.md)). Bewusst zurückgestellte Folgepakete liegen oben in § 2 C (Cross-Platform/Release-Pipeline, Phase-Vocoder Shared-STFT, `P1.1`-Parameter-Entflechtung).
 - **Vorbestehender `make debug`-Befund (GCC 16):** `make debug` scheitert vorbestehend an einem GCC-16-AVX2-Immediate-Compilefehler in `src/dsp/pl_simd_math.c` (Release, `make test`, ASan und TSan sind davon nicht betroffen).

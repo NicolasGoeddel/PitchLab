@@ -8,6 +8,28 @@
 
 ---
 
+## WP-116 — Quick-Win-Paket: Freeze/AGC-Fix, 16-Stimmen Custom Choir & Pitch-Offset-Rasterung (2026-12-21) ✅️
+
+Umgesetzt gemäß [`PLAN_WP116_QUICK_WINS.md`](PLAN_WP116_QUICK_WINS.md) auf `feat/wp116-quick-wins` (`af3ce3d`, UI-Nachschliff `aee5b67`; per Fast-Forward nach `main` gemergt). **+8 abwärtskompatibel am Ende angehängte Host-Parameter** (`harmonySlot9..16`, `95 → 103`, Default `Off`; Zeilen `1..95` in `tests/baseline/params_golden.txt` 100 % byte-identisch, `tests/baseline/instance_render.txt` 100 % unverändert, `0 ms` Zusatzlatenz).
+
+**Umfang (`Q1–Q3`):**
+- **Bugfix Audio-Freeze + `Auto AGC` Pegelabfall (`Q1`):**
+  - `src/dsp/pl_poly_engine.c`: Bei aktivem Freeze (`dryOverrideActive != 0`) vergleichen `Auto AGC` und die Mehrstimmen-Transienten-Bypass-Pegelkopplung jetzt gegen das tatsächlich in den Motor laufende Freeze-Quellsignal (`rawDry`) statt gegen `pl_mix_last_dry(eng->mix)` (Live-Dry-Override). Bei inaktivem Freeze 100 % bit-identisch.
+  - Vorher-/Nachher-Messung (`tmp/repro_freeze_agc`, `datasets/Nicolas Vocal 4. octave long note.wav`, `Scale SATB / WSOLA / Auto AGC / 100 % Wet`, 4,0 s eingefroren): Raumrauschen `−42 dBFS` `−30,25 dB` (`agcGain 0,350`) → **`−18,20 dB` (`1,414`)**, leises Live-Signal `−20 dB` `−30,25 dB` (`0,350`) → **`−18,20 dB` (`1,414`)**, 0,3-s-Fade-to-Silence `−17,74 dB` (`1,484`) → **`−18,20 dB` (`1,414`)**, Hard-Cut `−16,00 dB` (`1,812`) → **`−18,20 dB` (`1,414`)**. Neuer Regressionstest **`F16`** in `tests/freeze_test.c`.
+- **16-Stimmen `Custom Choir` mit `+/-`-Raster & symmetrischem Register-Panning (`Q2`):**
+  - `PL_HARMONY_MAX_CUSTOM_SLOTS = 16`, `PL_VL_MAX_REG = 16`, `harmonySlot9..16` über `pl_params_harmony_slot_id()` angebunden (Legacy-95-Parameter-`PLST`-v1-Blobs und bestehende Presets laden 100 % abwärtskompatibel mit `Off`).
+  - `compute_harmony_pans()` (`src/core/pl_harmony.c`): rollen-gruppiertes symmetrisches L/R-Panning (gerade Register-Anzahl → symmetrische L/R-Paare; ungerade → `X−1` als Paare, übrige Einzelstimmen gegeneinander gepaart bzw. letzte ungerade Stimme exakt mittig; Bass eng um Mitte bis `±0,15`). `SATB` und `Big Choir (8v)` bleiben bit-identisch; neuer Test **`H29`** in `tests/harmony_test.c` prüft u. a. `5 Tenors + 1 Bass`, `3× Follow +5th`, 16 Stimmen und `Max Voices`-Absenkung.
+  - `hosts/dpf/PitchLabDpfUIDeckHarmony.cpp`: kompaktes 2×4-Kategorie-Raster (`Bass`, `Baritone`, `Tenor`, `Alto`, `Soprano`, `-3rd`, `+3rd`, `+5th`) mit `24×24 px` `[-]`/`[+]`-Buttons, Zellrahmen, `Voicing & Feel`-Header-Badge (`x/y voices` bzw. `x/y (n muted)` in Amber) — `[+]` sperrt am `Max Voices`-Budget, `Max Voices` bleibt immer frei bedienbar.
+- **`Pitch`/`Offset`-Halbtonrasterung (`Q3`):**
+  - `hosts/dpf/DpfUiStyle.{hpp,cpp}`, `PitchLabDpfUIChrome.cpp`, `PitchLabDpfUIControls.cpp`, `PitchLabDpfUIHelp.cpp`: sowohl der Quick-Bar-Knopf (`qbPitch`, mit Drag-Akkumulator & Mid-Drag-Re-Anker) als auch der Core-Deck-Slider (`Pitch Offset`, mit `Shift` `5 ct/px` / `Ctrl` `1 ct/px`) rasten standardmäßig auf ganze Halbtöne (`1,0 st`) und schalten mit `Shift`/`Ctrl` stufenlos auf Cent (`0,01 st`); DAW-Edit-Gesten, Doppelklick-Reset, Pfeiltasten und exakte Texteingabe bleiben erhalten.
+
+**Verifikation (2026-12-21):**
+- `python3 scripts/gen_parameters_doc.py --check` (`103 Parameter`) & `python3 tests/ui_param_coverage.py` (**103/103, 0 Befunde**): **PASS**.
+- `make` (`NN=1`), `make test` (`NN=1` & `NN=0`, **106/106 PASS**), `make test-dpf` (ASan/UBSan **3/3 PASS**): **alle grün, 0 Warnungen**.
+- `./scripts/ci.sh` komplett grün (`step_core`, `step_full`, `step_asan`, `step_tsan`, `step_slow` mit bekannter akzeptierter `T2`-Abweichung `1,2557 dB`, **0 Warnungen**); `tests/baseline/params_golden.txt` um 8 Zeilen ergänzt (Zeilen `1..95` unverändert), `tests/baseline/instance_render.txt` unverändert.
+
+---
+
 ## Pre-1.0 Audit — Paket E (Pre-1.0-Entschlackung & State-Vertrag) — Audit komplett abgeschlossen (2026-12-21) ✅️
 
 Umgesetzt gemäß [`AUDIT.md`](../AUDIT.md) und [`PLAN_AUDIT_PACKAGE_E.md`](PLAN_AUDIT_PACKAGE_E.md) auf `feat/audit-package-e` (`c11bb6b`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`95` unverändert; aktive Produkt-Referenzen `tests/baseline/instance_render.txt`, `params_golden.txt` und `dataset_golden.csv` 100 % unverändert; netto **−16.409 LOC** Code/Altlasten abgebaut). Damit ist das gesamte **Pre-1.0-Audit (`AUDIT.md`, Pakete A–E)** vollständig abgeschlossen.
