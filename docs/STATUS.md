@@ -1,10 +1,33 @@
 # PitchLab — Status P0–P8
 
-**Datum:** 2026-12-21
+**Datum:** 2026-12-22
 **Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
 **Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
+
+---
+
+## WP-117 — Direkteres Scale-Tracking & Attack-Overshoot-Fix (2026-12-22) ✅️
+
+Umgesetzt gemäß [`PLAN_WP117_SCALE_TRACKING.md`](PLAN_WP117_SCALE_TRACKING.md) auf `feat/wp117-scale-tracking` (`ebd2d21`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`103` unverändert; `tests/baseline/params_golden.txt`, `instance_render.txt`, `dataset_golden.csv` und `ab_null` 100 % unverändert, `0 ms` Zusatzlatenz; `Pitch Snap = 100 %` und `MIDI Chord` 100 % bit-identisch).
+
+**Umfang (`S1–S4`):**
+- **Direkte Skalen-Voronoi-Zonen + Schmitt-Trigger-Hysterese (`S1`):**
+  - `src/core/pl_harmony.{h,c}`: Im `Scale`-Modus (`isChordGrid == 0`) direkte Quantisierung auf aktive Skalenstufen (`nearest_scale_note`) statt chromatischem `lroundf` + Aufwärts-`snap_to_mask` (behebt die halbierte +50-ct-Zone vor Ganztonschritten). Gap-proportionale Schmitt-Hysterese: `65 %` des echten Skalenabstands bei parallelen Voicings, `70 %` beim Choir-Anker (`SATB` bis `Big Choir`). Live-Tonart-/Skalenwechsel rasten off-scale-Anker sauber neu ein.
+- **Steigungs-Sperre ($df_0/dt$ / „Wait for Landing“, `S2`):**
+  - EMA-geglättete Tonhöhen-Steigung (`tau = 10 ms`, Klemme `±40 ct/ms`): verzögert frische Onsets bei steilem Rutsch (`> 1,5 ct/ms`) oder aktivem Überschwinger/Scoop bis zum Abflachen (hart gedeckelt bei `55 ms`) und blockiert im Legato das Einrasten gegen die Bewegungsrichtung (`±0,7 ct/ms`).
+- **Kontinuierliches relatives Intervall-Tracking (`S3`):**
+  - Für nicht-Choir-`Scale`-Voicings bei `Pitch Snap < 100 %` sauber getrennt in `snap01 * (smoothTarget - inputMidiF) + (1 - snap01) * (smoothInterval - slowDrift)` mit `≥ 25 ms` Intervall-Portamento auf `+3 ↔ +4`-Wechseln selbst bei `Portamento = Off`, ohne Rücksprung auf die alte Phrase während der Onset-Entprellung.
+- **Real-WAV-Verifikation (`tmp/wp117_verify`, 6 Gesangs-WAVs @ 48 kHz, YIN & YIN Fast):**
+  - `Bah Staccato Legato` (C Maj): falsche Frames `8,2 % → 0,0 %`, False Locks `2 → 0`, Lag `22,7 → 6,2 ms`, Max Jump `90,5 → 11,8 ct`.
+  - `Vocal A2 hard attack` (Bb Maj, YIN / YIN Fast): falsche Frames `21,0 % → 10,0 %` (`21,9 % → 11,0 %`), Glitches `<80 ms` `4 → 0` (`3 → 0`), Lag `52,5 → 36,1 ms`, Jumps `>120 ct` `5 → 0`.
+  - `German Vocal Line 1` (G Min): falsche Frames `28,3 % → 15,8 %`, Glitches `8 → 4`, Lag `45,2 → 30,8 ms`, Jumps `>120 ct` `16 → 4`.
+  - `Amazing Grace` & `Melisma` (C Maj): False Locks jeweils `1 → 0`, `Melisma`-Plateau-Hitrate unverändert `34/35`.
+- **Tests (`S4`):** `tests/harmony_test.c` gezielt in `H3`/`H20`/`H24` aktualisiert und um **`H30`–`H34`** erweitert (Voronoi Classic+SATB, Slope-Gate + 55-ms-Kappe, Relative Interval Portamento, MIDI-Chord-Bit-Identität, NaN/Inf/RT-Guard).
+
+**Verifikation (2026-12-22):**
+- `make test` (**106/106 PASS**), `make test-dpf` (ASan/UBSan **3/3 PASS**), `make` (4 Artefakte, **0 Warnungen**), `gen_parameters_doc.py --check` & `ui_param_coverage.py` (**103/103 PASS**), `./scripts/ci.sh` komplett grün (inkl. ASan, TSan, `engine_stability` mit bekannter `T2`-Abweichung `1,2557 dB`).
 
 ---
 
