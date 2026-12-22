@@ -1343,4 +1343,12 @@ if(PL_CTEST_TESTS)
             set_tests_properties(${_pl_test} PROPERTIES LABELS "core")
         endif()
     endforeach()
+
+    # CPU-budget tests must not contend with parallel ctest workers (cache/turbo
+    # contention skews microsecond budgets even with CLOCK_THREAD_CPUTIME_ID).
+    foreach(_pl_serial_test IN ITEMS beatbox_sep package_d package_e package_f)
+        if(_pl_serial_test IN_LIST PL_CTEST_TESTS)
+            set_tests_properties(${_pl_serial_test} PROPERTIES RUN_SERIAL TRUE)
+        endif()
+    endforeach()
 endif()

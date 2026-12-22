@@ -621,7 +621,11 @@ static void test_d5_cpu_and_rt(void)
                 pl_poly_engine_process(eng, pin, pout, 2, PD_BLK);
             }
 
+#ifdef CLOCK_THREAD_CPUTIME_ID
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t0);
+#else
             clock_gettime(CLOCK_MONOTONIC, &t0);
+#endif
             pl_rt_guard_enter("package_d D5");
             for (b = 250; b < nBlocks; ++b) {
                 const float* pin[2] = { in + b * PD_BLK, in + b * PD_BLK };
@@ -630,7 +634,11 @@ static void test_d5_cpu_and_rt(void)
                 pl_poly_engine_process(eng, pin, pout, 2, PD_BLK);
             }
             pl_rt_guard_exit();
+#ifdef CLOCK_THREAD_CPUTIME_ID
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t1);
+#else
             clock_gettime(CLOCK_MONOTONIC, &t1);
+#endif
 
             {
                 double sec = (double)(t1.tv_sec - t0.tv_sec)

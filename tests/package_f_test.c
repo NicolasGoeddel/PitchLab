@@ -54,7 +54,11 @@ static void check(int cond, const char* id, const char* detail)
 static double now_sec(void)
 {
     struct timespec ts;
+#ifdef CLOCK_THREAD_CPUTIME_ID
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+#else
     clock_gettime(CLOCK_MONOTONIC, &ts);
+#endif
     return (double)ts.tv_sec + 1.0e-9 * (double)ts.tv_nsec;
 }
 
