@@ -134,32 +134,57 @@ static void test_h3_hysteresis(void)
     PL_HarmonyState st;
     PL_HarmonyResult r;
     const uint16_t mask = pl_harmony_scale_mask(0, PL_HSCALE_MAJOR);
+    const uint16_t cTriad = (uint16_t)((1u << 0) | (1u << 4) | (1u << 7));
 
-    printf("H3 - 30-Cent-Hysterese\n");
+    printf("H3 - Diatonische Voronoi-Hysterese (WP-117)\n");
+
+    /* WP-117: Scale-Modus quantisiert direkt auf Skalenstufen. Abwaerts
+     * C4 -> B3 (1-Halbton-Luecke): Schwelle 60 - 0.65 = 59.35. */
     pl_harmony_init(&st);
     pl_harmony_resolve_grid(&st, 60.0f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
                             0, 4, &r);
     CHECK(st.initialized == 1);
     CHECK(st.lockedMidi == 60);
-
-    /* Vibrato +/-25 Cent um die gerastete Note darf nicht umschalten. */
-    pl_harmony_resolve_grid(&st, 60.25f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
-                            0, 4, &r);
-    CHECK(st.lockedMidi == 60);
     pl_harmony_resolve_grid(&st, 59.75f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
                             0, 4, &r);
     CHECK(st.lockedMidi == 60);
-    pl_harmony_resolve_grid(&st, 60.60f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
+    pl_harmony_resolve_grid(&st, 59.40f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
                             0, 4, &r);
     CHECK(st.lockedMidi == 60);
-
-    /* Jenseits von 0.65 Halbton wird neu quantisiert. */
-    pl_harmony_resolve_grid(&st, 60.66f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
-                            0, 4, &r);
-    CHECK(st.lockedMidi == 61);
     pl_harmony_resolve_grid(&st, 59.30f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
                             0, 4, &r);
     CHECK(st.lockedMidi == 59);
+
+    /* Aufwaerts C4 -> D4 (2-Halbton-Luecke): Schwelle 60 + 0.65*2 = 61.30.
+     * 60.66 und 61.20 liegen noch in C4s Zone, 61.35 schaltet direkt auf D4. */
+    pl_harmony_init(&st);
+    pl_harmony_resolve_grid(&st, 60.0f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
+                            0, 4, &r);
+    CHECK(st.lockedMidi == 60);
+    pl_harmony_resolve_grid(&st, 60.25f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
+                            0, 4, &r);
+    CHECK(st.lockedMidi == 60);
+    pl_harmony_resolve_grid(&st, 60.66f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
+                            0, 4, &r);
+    CHECK(st.lockedMidi == 60);
+    pl_harmony_resolve_grid(&st, 61.20f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
+                            0, 4, &r);
+    CHECK(st.lockedMidi == 60);
+    pl_harmony_resolve_grid(&st, 61.35f, mask, 0, -1, PL_HVOICE_THIRD_ABOVE,
+                            0, 4, &r);
+    CHECK(st.lockedMidi == 62);
+
+    /* MIDI Chord bleibt chromatisch (+-0.65): 60.60 -> 60, 60.66 -> 61. */
+    pl_harmony_init(&st);
+    pl_harmony_resolve_chord_dt(&st, 60.0f, cTriad, 0, -1,
+                                PL_HVOICE_THIRD_ABOVE, 0, 4, 100.0f, 1, &r);
+    CHECK(st.lockedMidi == 60);
+    pl_harmony_resolve_chord_dt(&st, 60.60f, cTriad, 0, -1,
+                                PL_HVOICE_THIRD_ABOVE, 0, 4, 100.0f, 1, &r);
+    CHECK(st.lockedMidi == 60);
+    pl_harmony_resolve_chord_dt(&st, 60.66f, cTriad, 0, -1,
+                                PL_HVOICE_THIRD_ABOVE, 0, 4, 100.0f, 1, &r);
+    CHECK(st.lockedMidi == 61);
 }
 
 static void test_h4_tracking(void)
@@ -1047,7 +1072,18 @@ static void test_h20_wp91_scale_glide(void)
                   PL_HVOICE_THIRD_BELOW);
     wp91_gliss_metrics(&cfg, &dip, &blockDrop);
     printf("  (gliss snap 0/glide 0 Off: dip %.3f, block %.3f)\n", dip, blockDrop);
-    CHECK(blockDrop > 0.50);   /* bewusstes Snappen bei Glide 0 */
+    /* WP-117 S3: 25-ms-Intervall-Portamento glaettet den Intervallwechsel
+     * auch dann, wenn Portamento = Off und Glide = 0 ms sind. */
+    CHECK(blockDrop < 0.15);
+    /* Gegenprobe: Pitch Snap = 100 % + Glide 0 snappt weiterhin sofort.
+     * Abwaerts-Sprung G4 -> C4: das Ziel faellt beim Commit hart um mehrere
+     * Halbtoene (blockDrop), waehrend Snap < 100 % das Intervall glaettet. */
+    wp91_make_cfg(&cfg, cMajor, 0, 100.0f, 0.0f, PL_PORTAMENTO_OFF,
+                  PL_HVOICE_THIRD_BELOW);
+    wp91_direct_metrics(&cfg, 67.0f, 60.0f, &dip, &blockDrop, NULL);
+    printf("  (direct snap 100/glide 0 Off: dip %.3f, block %.3f)\n", dip,
+           blockDrop);
+    CHECK(blockDrop > 0.50);
 
     wp91_make_cfg(&cfg, cMajor, 0, 0.0f, 22.0f, PL_PORTAMENTO_LEGATO,
                   PL_HVOICE_THIRD_BELOW);
@@ -1808,6 +1844,54 @@ static void h24_step_case(float target)
     CHECK(st.choirAnchorNote == (int)lroundf(target));
 }
 
+/* WP-117: Scale-Schritt-Test mit frei waehlbarer Ausgangsnote und
+ * erwarteter Anzahl Ankerwechsel (1 = echter diatonischer Schritt,
+ * 0 = Overshoot muss verworfen werden). */
+static void h24_step_from_case(float from, float target, int expectChanges)
+{
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    int prev[PL_MAX_VOICES];
+    int i, v, n, changes = 0, ghosts = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.gridMask = mask_bits(0, 2, 4, 5, 7, 9, 11);
+    cfg.rootPc = 0;
+    cfg.bassPc = -1;
+    cfg.isChordGrid = 0;
+    cfg.voicing = PL_HVOICE_SATB_CHOIR;
+    cfg.snapPct = 100.0f;
+    cfg.chordQuality = PL_CHORD_MAJ;
+    cfg.maxVoices = PL_MAX_VOICES;
+    pl_harmony_init(&st);
+    for (i = 0; i < 100; ++i)
+        pl_harmony_resolve_ex(&st, from, &cfg, 2.67f, 1, &r);
+    n = r.nVoices;
+    for (v = 0; v < n; ++v)
+        prev[v] = r.targetMidi[v];
+    for (i = 0; i < 200; ++i) {
+        int ch = 0;
+        pl_harmony_resolve_ex(&st, target, &cfg, 2.67f, 1, &r);
+        if (r.nVoices != n)
+            ghosts = 1;
+        for (v = 0; v < n; ++v)
+            if (r.targetMidi[v] != prev[v])
+                ch = 1;
+        if (ch) {
+            ++changes;
+            for (v = 0; v < n; ++v)
+                prev[v] = r.targetMidi[v];
+        }
+    }
+    CHECK(changes == expectChanges);
+    CHECK(ghosts == 0);
+    if (expectChanges > 0)
+        CHECK(st.choirAnchorNote == (int)lroundf(target));
+    else
+        CHECK(st.choirAnchorNote == (int)lroundf(from));
+}
+
 static void test_h24_vibrato_immunity(void)
 {
     printf("H24 - Vibrato-/Schiefgesang-Immunitaet\n");
@@ -1819,7 +1903,11 @@ static void test_h24_vibrato_immunity(void)
                      4.5f, 100.0f, 1);
     h24_vibrato_case("Scale +-80ct @4.5Hz", 0, 60.0f, 0.80f, 4.5f, 0.0f, 0);
 
-    h24_step_case(61.0f);
+    /* WP-117: 61.0 (C#4) liegt in C4s Voronoi-Zone; darum hier ein echter
+     * 1-Halbton-Skalenschritt E4 -> F4 sowie die Ablehnung eines scharfen
+     * C4-Overshoots (60.85 muss auf C4 bleiben). */
+    h24_step_from_case(64.0f, 65.0f, 1);
+    h24_step_from_case(60.0f, 60.85f, 0);
     h24_step_case(62.0f);
     h24_step_case(67.0f);
 }
@@ -2313,6 +2401,473 @@ static void test_h29_custom_choir_16(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* WP-117 H30-H34: Direct Scale Tracking & Attack-Overshoot-Fix       */
+/* ------------------------------------------------------------------ */
+
+static void wp117_scale_cfg(PL_HarmonyConfig* cfg, uint16_t mask, int root,
+                            PL_HarmonyVoicing voicing, float snap)
+{
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->gridMask = mask;
+    cfg->rootPc = root;
+    cfg->bassPc = -1;
+    cfg->isChordGrid = 0;
+    cfg->voicing = voicing;
+    cfg->snapPct = snap;
+    cfg->portamentoMode = PL_PORTAMENTO_OFF;
+    cfg->maxVoices = PL_MAX_VOICES;
+}
+
+static double wp117_interval_semis(float factor)
+{
+    return 12.0 * log((double)factor) / log(2.0);
+}
+
+static void test_h30_scale_voronoi(void)
+{
+    const uint16_t cMajor = mask_bits(0, 2, 4, 5, 7, 9, 11);
+    const uint16_t dMajor = pl_harmony_scale_mask(2, PL_HSCALE_MAJOR);
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    int i, v, badLock = 0, badTarget = 0;
+
+    printf("H30 - WP-117: Direkte Skalen-Voronoi-Zonen\n");
+
+    /* 1) Classic 3rd Above: +60/+85 ct ueber C bleiben auf C4 (Ziel E4),
+     *    D4+60 ct -> F4, F4+60 ct -> A4; nie C#/D#/F#. */
+    wp117_scale_cfg(&cfg, cMajor, 0, PL_HVOICE_THIRD_ABOVE, 100.0f);
+    pl_harmony_init(&st);
+    for (i = 0; i < 60; ++i) {
+        pl_harmony_resolve_ex(&st, 60.60f, &cfg, 2.67f, 1, &r);
+        if (st.lockedMidi >= 0
+            && !(cMajor & (uint16_t)(1u << pc_of(st.lockedMidi))))
+            badLock = 1;
+    }
+    CHECK(st.lockedMidi == 60);
+    CHECK(r.targetMidi[0] == 64);
+    for (i = 0; i < 60; ++i) {
+        pl_harmony_resolve_ex(&st, 60.85f, &cfg, 2.67f, 1, &r);
+        if (st.lockedMidi >= 0
+            && !(cMajor & (uint16_t)(1u << pc_of(st.lockedMidi))))
+            badLock = 1;
+    }
+    CHECK(st.lockedMidi == 60);
+    CHECK(r.targetMidi[0] == 64);
+    for (i = 0; i < 80; ++i)
+        pl_harmony_resolve_ex(&st, 62.60f, &cfg, 2.67f, 1, &r);
+    CHECK(st.lockedMidi == 62);
+    CHECK(r.targetMidi[0] == 65);
+    for (i = 0; i < 80; ++i)
+        pl_harmony_resolve_ex(&st, 65.60f, &cfg, 2.67f, 1, &r);
+    CHECK(st.lockedMidi == 65);
+    CHECK(r.targetMidi[0] == 69);
+    CHECK(badLock == 0);
+
+    /* 2) SATB Choir: Anker bleibt auf gueltigen Skalenstufen. */
+    wp117_scale_cfg(&cfg, cMajor, 0, PL_HVOICE_SATB_CHOIR, 100.0f);
+    pl_harmony_init(&st);
+    for (i = 0; i < 120; ++i)
+        pl_harmony_resolve_ex(&st, 60.60f, &cfg, 2.67f, 1, &r);
+    CHECK(st.choirAnchorNote == 60);
+    for (i = 0; i < 120; ++i)
+        pl_harmony_resolve_ex(&st, 60.85f, &cfg, 2.67f, 1, &r);
+    CHECK(st.choirAnchorNote == 60);
+    for (i = 0; i < 160; ++i)
+        pl_harmony_resolve_ex(&st, 62.60f, &cfg, 2.67f, 1, &r);
+    CHECK(st.choirAnchorNote == 62);
+    for (i = 0; i < 160; ++i)
+        pl_harmony_resolve_ex(&st, 65.60f, &cfg, 2.67f, 1, &r);
+    CHECK(st.choirAnchorNote == 65);
+    for (v = 0; v < r.nVoices; ++v) {
+        if (!(cMajor & (uint16_t)(1u << pc_of(r.targetMidi[v]))))
+            badTarget = 1;
+    }
+    CHECK(badTarget == 0);
+
+    /* 3) Live-Tonartenwechsel C-Dur -> D-Dur, waehrend C4 gerastet ist. */
+    wp117_scale_cfg(&cfg, cMajor, 0, PL_HVOICE_THIRD_ABOVE, 100.0f);
+    pl_harmony_init(&st);
+    for (i = 0; i < 60; ++i)
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, 2.67f, 1, &r);
+    CHECK(st.lockedMidi == 60);
+    cfg.gridMask = dMajor;
+    cfg.rootPc = 2;
+    badLock = 0;
+    badTarget = 0;
+    for (i = 0; i < 120; ++i) {
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, 2.67f, 1, &r);
+        if (st.lockedMidi < 0
+            || !(dMajor & (uint16_t)(1u << pc_of(st.lockedMidi))))
+            badLock = 1;
+        for (v = 0; v < r.nVoices; ++v) {
+            if (!(dMajor & (uint16_t)(1u << pc_of(r.targetMidi[v]))))
+                badTarget = 1;
+        }
+    }
+    CHECK(st.initialized == 1);
+    CHECK(badLock == 0);
+    CHECK(badTarget == 0);
+
+    /* Choir: derselbe Live-Wechsel. */
+    wp117_scale_cfg(&cfg, cMajor, 0, PL_HVOICE_SATB_CHOIR, 100.0f);
+    pl_harmony_init(&st);
+    for (i = 0; i < 120; ++i)
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, 2.67f, 1, &r);
+    CHECK(st.choirAnchorNote == 60);
+    cfg.gridMask = dMajor;
+    cfg.rootPc = 2;
+    badLock = 0;
+    badTarget = 0;
+    for (i = 0; i < 160; ++i) {
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, 2.67f, 1, &r);
+        if (st.choirAnchorNote < 0
+            || !(dMajor & (uint16_t)(1u << pc_of(st.choirAnchorNote))))
+            badLock = 1;
+        for (v = 0; v < r.nVoices; ++v) {
+            if (!(dMajor & (uint16_t)(1u << pc_of(r.targetMidi[v]))))
+                badTarget = 1;
+        }
+    }
+    CHECK(badLock == 0);
+    CHECK(badTarget == 0);
+}
+
+static void h31_attack_case(PL_HarmonyVoicing voicing, int checkTarget)
+{
+    const uint16_t cMajor = mask_bits(0, 2, 4, 5, 7, 9, 11);
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    const float dtMs = 2.67f;
+    int i, hitHigher = 0;
+
+    wp117_scale_cfg(&cfg, cMajor, 0, voicing, 100.0f);
+    pl_harmony_init(&st);
+    for (i = 0; i < 38; ++i)          /* ~101 ms Silbenpause */
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, dtMs, 0, &r);
+    for (i = 0; i < 22; ++i) {
+        const float t = (float)i * dtMs;
+        float m = 61.35f - 0.025f * t;   /* -2.5 ct/ms */
+        if (m < 60.0f)
+            m = 60.0f;
+        pl_harmony_resolve_ex(&st, m, &cfg, dtMs, 1, &r);
+        if (voicing >= PL_HVOICE_SATB_CHOIR) {
+            if (st.choirAnchorNote == 62)
+                hitHigher = 1;
+        } else if (st.lockedMidi == 62) {
+            hitHigher = 1;
+        }
+    }
+    for (i = 0; i < 60; ++i)
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, dtMs, 1, &r);
+    CHECK(hitHigher == 0);
+    if (voicing >= PL_HVOICE_SATB_CHOIR) {
+        CHECK(st.choirAnchorNote == 60);
+    } else {
+        CHECK(st.lockedMidi == 60);
+        if (checkTarget)
+            CHECK(r.targetMidi[0] == 64);
+    }
+}
+
+static float h31_slide_commit_ms(PL_HarmonyVoicing voicing)
+{
+    const uint16_t cMajor = mask_bits(0, 2, 4, 5, 7, 9, 11);
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    const float dtMs = 2.67f;
+    float commitMs = -1.0f;
+    int i;
+
+    wp117_scale_cfg(&cfg, cMajor, 0, voicing, 100.0f);
+    pl_harmony_init(&st);
+    for (i = 0; i < 38; ++i)
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, dtMs, 0, &r);
+    for (i = 0; i < 46; ++i) {       /* ~123 ms gleitende Phase */
+        const float t = (float)i * dtMs;
+        int done;
+        pl_harmony_resolve_ex(&st, 60.0f + 0.01f * t, &cfg, dtMs, 1, &r);
+        if (voicing >= PL_HVOICE_SATB_CHOIR)
+            done = st.choirAnchorInit ? 1 : 0;
+        else
+            done = (st.initialized && !st.onsetPending
+                    && st.lockedMidi >= 0) ? 1 : 0;
+        if (done && commitMs < 0.0f)
+            commitMs = t;
+    }
+    return commitMs;
+}
+
+static void test_h31_slope_gate(void)
+{
+    const uint16_t cMajor = mask_bits(0, 2, 4, 5, 7, 9, 11);
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    const float dtMs = 2.67f;
+    float commitMs;
+    int i, upwardLock = 0;
+
+    printf("H31 - WP-117: Attack-Overshoot Slope Gate (df0/dt)\n");
+
+    h31_attack_case(PL_HVOICE_THIRD_ABOVE, 1);
+    h31_attack_case(PL_HVOICE_SATB_CHOIR, 0);
+
+    /* 55-ms-Hartkappe: langsamer 120-ms-Slide darf nicht hungern. */
+    commitMs = h31_slide_commit_ms(PL_HVOICE_THIRD_ABOVE);
+    printf("  (Slide Classic commit %.1f ms)\n", (double)commitMs);
+    CHECK(commitMs > 0.0f && commitMs <= 60.5f);
+    commitMs = h31_slide_commit_ms(PL_HVOICE_SATB_CHOIR);
+    printf("  (Slide SATB commit %.1f ms)\n", (double)commitMs);
+    CHECK(commitMs > 0.0f && commitMs <= 60.5f);
+
+    /* Ruhiger Legato-Fall D4 (-2 ct/ms) ueber 61.4 darf nicht auf D4
+     * hochrasten (Richtungs-Veto), waehrend der Aufwaertsschritt
+     * C4 -> D4 normal in <= 35 ms committet. */
+    wp117_scale_cfg(&cfg, cMajor, 0, PL_HVOICE_THIRD_ABOVE, 100.0f);
+    pl_harmony_init(&st);
+    for (i = 0; i < 100; ++i)
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, dtMs, 1, &r);
+    CHECK(st.lockedMidi == 60);
+    for (i = 0; i < 45; ++i) {
+        const float t = (float)i * dtMs;
+        float m = 62.0f - 0.02f * t;
+        if (m < 60.0f)
+            m = 60.0f;
+        pl_harmony_resolve_ex(&st, m, &cfg, dtMs, 1, &r);
+        if (st.lockedMidi > 60)
+            upwardLock = 1;
+    }
+    for (i = 0; i < 30; ++i)
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, dtMs, 1, &r);
+    CHECK(upwardLock == 0);
+    CHECK(st.lockedMidi == 60);
+
+    pl_harmony_init(&st);
+    for (i = 0; i < 100; ++i)
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, dtMs, 1, &r);
+    commitMs = -1.0f;
+    for (i = 0; i < 30; ++i) {
+        pl_harmony_resolve_ex(&st, 62.0f, &cfg, dtMs, 1, &r);
+        if (st.lockedMidi == 62 && commitMs < 0.0f)
+            commitMs = (float)(i + 1) * dtMs;
+    }
+    printf("  (Up-Step C4->D4 commit %.1f ms)\n", (double)commitMs);
+    CHECK(commitMs > 0.0f && commitMs <= 35.5f);
+    CHECK(st.lockedMidi == 62);
+}
+
+static void test_h32_relative_interval(void)
+{
+    const uint16_t cMajor = mask_bits(0, 2, 4, 5, 7, 9, 11);
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    const float dtMs = 2.67f;
+    const double pi = 3.141592653589793;
+    double prev, cur, maxJump = 0.0, at150 = 0.0, maxErrCt = 0.0;
+    double minOut;
+    int i;
+
+    printf("H32 - WP-117: Kontinuierliches relatives Intervall-Tracking\n");
+
+    /* C4 (+4 st) -> D4 (+3 st) legato, Portamento Off, Glide 0, Snap 0 %. */
+    wp117_scale_cfg(&cfg, cMajor, 0, PL_HVOICE_THIRD_ABOVE, 0.0f);
+    pl_harmony_init(&st);
+    for (i = 0; i < 300; ++i)
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, dtMs, 1, &r);
+    prev = wp117_interval_semis(r.factor[0]);
+    for (i = 0; i < 500; ++i) {
+        pl_harmony_resolve_ex(&st, 62.0f, &cfg, dtMs, 1, &r);
+        cur = wp117_interval_semis(r.factor[0]);
+        if (fabs(cur - prev) > maxJump)
+            maxJump = fabs(cur - prev);
+        prev = cur;
+        if (i == 56)
+            at150 = cur;
+    }
+    printf("  (Snap 0: max jump %.1f ct, after 150 ms %.3f st)\n",
+           maxJump * 100.0, at150);
+    CHECK(maxJump <= 0.25);                  /* <= 25 Cent pro Block */
+    CHECK(at150 >= 2.95 && at150 <= 3.05);   /* nach 150 ms auf +3 st */
+    CHECK(fabs(prev - 3.0) < 0.05);
+
+    /* Vibrato +-35 ct @ 6 Hz: Intervall bleibt < 1 ct genau. */
+    for (i = 0; i < 600; ++i) {
+        const double t = (double)i * (double)dtMs * 0.001;
+        const float m = 62.0f
+            + 0.35f * (float)sin(2.0 * pi * 6.0 * t);
+        double err;
+        pl_harmony_resolve_ex(&st, m, &cfg, dtMs, 1, &r);
+        err = fabs(wp117_interval_semis(r.factor[0]) - 3.0) * 100.0;
+        if (err > maxErrCt)
+            maxErrCt = err;
+    }
+    printf("  (Vibrato interval error max %.3f ct)\n", maxErrCt);
+    CHECK(maxErrCt < 1.0);
+
+    /* Pitch Snap = 100 %: identischer Uebergang bleibt exakt quantisiert. */
+    wp117_scale_cfg(&cfg, cMajor, 0, PL_HVOICE_THIRD_ABOVE, 100.0f);
+    pl_harmony_init(&st);
+    for (i = 0; i < 300; ++i)
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, dtMs, 1, &r);
+    for (i = 0; i < 300; ++i)
+        pl_harmony_resolve_ex(&st, 62.0f, &cfg, dtMs, 1, &r);
+    CHECK(r.targetMidi[0] == 65);
+    CHECK(fabs(wp117_interval_semis(r.factor[0])
+               - ((double)r.targetMidi[0] - 62.0)) < 1.0e-3);
+
+    /* Frische Phrase nach 100 ms Pause: C4 -> G4 bei Snap 0 %. Waehrend
+     * der 24-ms-Onset-Entprellung darf der Ausgang nicht auf das alte
+     * C4-Phrasenziel (64.0) zurueckfallen, sondern folgt sofort im alten
+     * Intervall (+4 st) -> mindestens 69.0. */
+    wp117_scale_cfg(&cfg, cMajor, 0, PL_HVOICE_THIRD_ABOVE, 0.0f);
+    pl_harmony_init(&st);
+    for (i = 0; i < 100; ++i)
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, dtMs, 1, &r);
+    for (i = 0; i < 40; ++i)
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, dtMs, 0, &r);
+    CHECK(st.onsetPending == 1);
+    minOut = 1.0e9;
+    for (i = 0; i < 30; ++i) {
+        double o;
+        pl_harmony_resolve_ex(&st, 67.0f, &cfg, dtMs, 1, &r);
+        o = 67.0 + wp117_interval_semis(r.factor[0]);
+        if (o < minOut)
+            minOut = o;
+    }
+    CHECK(minOut >= 69.0);
+}
+
+static void test_h33_midi_chord_bit_identity(void)
+{
+    const uint16_t cTriad = (uint16_t)((1u << 0) | (1u << 4) | (1u << 7));
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    int i, v, committed = 0, pcOk = 1;
+    double oldTarget, maxAbove = -1.0e9;
+
+    printf("H33 - WP-117: MIDI-Chord-Bit-Identitaet\n");
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.gridMask = cTriad;
+    cfg.rootPc = 0;
+    cfg.bassPc = 0;
+    cfg.isChordGrid = 1;
+    cfg.voicing = PL_HVOICE_THIRD_ABOVE;
+    cfg.snapPct = 100.0f;
+    cfg.portamentoMode = PL_PORTAMENTO_OFF;
+    cfg.maxVoices = PL_MAX_VOICES;
+
+    /* Chromatische Hysterese +-0.65 im Chord-Modus unveraendert. */
+    pl_harmony_init(&st);
+    pl_harmony_resolve_ex(&st, 60.0f, &cfg, 100.0f, 1, &r);
+    CHECK(st.lockedMidi == 60);
+    pl_harmony_resolve_ex(&st, 60.60f, &cfg, 100.0f, 1, &r);
+    CHECK(st.lockedMidi == 60);
+    pl_harmony_resolve_ex(&st, 60.66f, &cfg, 100.0f, 1, &r);
+    CHECK(st.lockedMidi == 61);
+    CHECK(r.targetMidi[0] == 64);
+
+    /* +-1-HT-Klemme bleibt aktiv (wie H20 Teil 4). */
+    cfg.voicing = PL_HVOICE_THIRD_BELOW;
+    cfg.snapPct = 50.0f;
+    pl_harmony_init(&st);
+    for (i = 0; i < 200; ++i)
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, 2.67f, 1, &r);
+    oldTarget = (double)r.targetMidi[0];
+    for (i = 0; i < 200; ++i) {
+        pl_harmony_resolve_ex(&st, 67.0f, &cfg, 2.67f, 1, &r);
+        if (st.lockedMidi == 60) {
+            const double o = out_pitch_midi(67.0f, r.factor[0]);
+            if (o - oldTarget > maxAbove)
+                maxAbove = o - oldTarget;
+        } else {
+            committed = 1;
+        }
+    }
+    CHECK(committed == 1);
+    CHECK(maxAbove > 0.05 && maxAbove <= 1.05);
+
+    /* SATB Choir im Chord-Modus bleibt chromatisch: C4 -> C#4 (61.0)
+     * verschiebt den Anker (im Scale-Modus wuerde C4s Voronoi-Zone halten). */
+    cfg.voicing = PL_HVOICE_SATB_CHOIR;
+    cfg.snapPct = 100.0f;
+    pl_harmony_init(&st);
+    for (i = 0; i < 120; ++i)
+        pl_harmony_resolve_ex(&st, 60.0f, &cfg, 2.67f, 1, &r);
+    CHECK(st.choirAnchorNote == 60);
+    for (i = 0; i < 260; ++i)
+        pl_harmony_resolve_ex(&st, 61.0f, &cfg, 2.67f, 1, &r);
+    CHECK(st.choirAnchorNote == 61);
+    for (v = 0; v < r.nVoices; ++v) {
+        if (!(cTriad & (uint16_t)(1u << pc_of(r.targetMidi[v]))))
+            pcOk = 0;
+    }
+    CHECK(pcOk == 1);
+}
+
+static void test_h34_stress_guard(void)
+{
+    const uint16_t masks[3] = {
+        mask_bits(0, 2, 4, 5, 7, 9, 11),
+        (uint16_t)0,
+        (uint16_t)((1u << 0) | (1u << 4) | (1u << 7))
+    };
+    const float inputs[4] = { NAN, INFINITY, -20.0f, 140.0f };
+    const float dts[3] = { 2.67f, 0.0f, -5.0f };
+    const PL_HarmonyVoicing voicings[2] = {
+        PL_HVOICE_THIRD_ABOVE, PL_HVOICE_SATB_CHOIR
+    };
+    PL_HarmonyState st;
+    PL_HarmonyResult r;
+    PL_HarmonyConfig cfg;
+    int vi, mi, ii, di, v, ok = 1, viol;
+
+    printf("H34 - WP-117: NaN/Inf, Extremtonhoehen, leere Maske & RT-Guard\n");
+
+    pl_rt_guard_reset();
+    pl_rt_guard_enter("wp117 stress");
+    for (vi = 0; vi < 2; ++vi) {
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.rootPc = 0;
+        cfg.bassPc = -1;
+        cfg.isChordGrid = 0;
+        cfg.voicing = voicings[vi];
+        cfg.snapPct = 50.0f;
+        cfg.portamentoMode = PL_PORTAMENTO_OFF;
+        cfg.maxVoices = PL_MAX_VOICES;
+        for (mi = 0; mi < 3; ++mi) {
+            cfg.gridMask = masks[mi];
+            for (ii = 0; ii < 4; ++ii) {
+                for (di = 0; di < 3; ++di) {
+                    pl_harmony_init(&st);
+                    pl_harmony_resolve_ex(&st, inputs[ii], &cfg, dts[di], 1,
+                                          &r);
+                    for (v = 0; v < r.nVoices; ++v) {
+                        if (!isfinite(r.factor[v])
+                            || r.factor[v] < 0.125f
+                            || r.factor[v] > 16.0f)
+                            ok = 0;
+                        if (r.targetMidi[v] < 12 || r.targetMidi[v] > 108)
+                            ok = 0;
+                    }
+                }
+            }
+        }
+    }
+    pl_rt_guard_exit();
+    viol = pl_rt_guard_violation_count();
+    CHECK(ok == 1);
+    CHECK(viol == 0);
+    printf("  (%d RT-Verstoesse, Mechanismus %s)\n", viol,
+           pl_rt_guard_mechanism_name());
+}
+
 int main(void)
 {
     printf("harmony_test: Start\n");
@@ -2345,6 +2900,11 @@ int main(void)
     test_h27_rt_guard();
     test_h28_chord_hold_off_reentry();
     test_h29_custom_choir_16();
+    test_h30_scale_voronoi();
+    test_h31_slope_gate();
+    test_h32_relative_interval();
+    test_h33_midi_chord_bit_identity();
+    test_h34_stress_guard();
 
     if (g_failures == 0) {
         printf("harmony_test: PASS\n");

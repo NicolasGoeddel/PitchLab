@@ -289,6 +289,17 @@ static int chord_bass_below(int note, int pc)
 #define PL_HPORTA_LEGATO_MS 150.0f
 #define PL_HDEB_SEMIS       0.65f /* 30-Cent-Deadband/Hysterese */
 
+/* WP-117: Direct Scale Voronoi & Pitch-Slope Gate constants (audible design
+ * parameters - do not tune silently). */
+#define PL_HSCALE_HYST_FRAC        0.65f /* Schmitt threshold fraction of diatonic gap */
+#define PL_HCHOIR_SCALE_HYST_FRAC  0.70f /* Choir vibrato-safe fraction of diatonic gap */
+#define PL_HSLOPE_TAU_MS          10.0f  /* EMA time constant for df0/dt (cents/ms) */
+#define PL_HSLOPE_CLAMP_CT_MS     40.0f  /* clamp octave-glitch spikes on derivative */
+#define PL_HSLOPE_ONSET_CT_MS      1.5f  /* steep onset slide threshold (ct/ms) */
+#define PL_HSLOPE_VETO_CT_MS       0.7f  /* directional veto threshold (ct/ms) */
+#define PL_HONSET_MAX_WAIT_MS     55.0f  /* hard cap on onset Wait-for-Landing */
+#define PL_HINTERVAL_GLIDE_MS     25.0f  /* min interval portamento for Snap < 100 % */
+
 /* WP-102: Vibrato-/Schiefgesang-fester Lead-Anker (nur Choir-Voicings). */
 #define PL_CHOIR_VIB_TAU_MS     100.0f
 #define PL_CHOIR_DEADBAND_SEMIS   0.70f
@@ -332,6 +343,90 @@ static float clamp_f(float v, float lo, float hi)
     if (v < lo) return lo;
     if (v > hi) return hi;
     return v;
+}
+
+/* WP-117: Direkte Skalen-Quantisierung (Voronoi-Zone). Liefert die naechste
+ * aktive Skalennote; bei Gleichstand (innerhalb 1e-5) gewinnt die hoehere
+ * Note, damit exakte Mittelpunkte deterministisch aufwaerts bleiben. */
+static int nearest_scale_note(float midiF, uint16_t mask)
+{
+    int base, best, c;
+    float bestDist = 1.0e9f;
+
+    if (!isfinite(midiF))
+        midiF = 60.0f;
+    if (mask == 0)
+        return clamp_int((int)lroundf(midiF), 0, 127);
+    midiF = clamp_f(midiF, 0.0f, 127.0f);
+    base = (int)floorf(midiF);
+    best = clamp_int(base, 0, 127);
+    for (c = base - 11; c <= base + 11; ++c) {
+        float dist;
+        if (c < 0 || c > 127)
+            continue;
+        if (!(mask & PL_HB(wrap_pc(c))))
+            continue;
+        dist = fabsf(midiF - (float)c);
+        if (dist < bestDist - 1.0e-5f
+            || (fabsf(dist - bestDist) <= 1.0e-5f && c > best)) {
+            best = c;
+            bestDist = dist;
+        }
+    }
+    return clamp_int(best, 0, 127);
+}
+
+/* WP-117: Naechste Skalennote strikt ueber/unter `cur`. Harte Iterations-
+ * grenze (12) als Schutz gegen defekte Masken. */
+static int scale_neighbor(int cur, uint16_t mask, int dir)
+{
+    int k;
+    if (dir == 0)
+        return cur;
+    if (mask != 0) {
+        for (k = 1; k <= 12; ++k) {
+            const int c = cur + dir * k;
+            if (mask & PL_HB(wrap_pc(c)))
+                return clamp_int(c, 0, 127);
+        }
+    }
+    return clamp_int(cur + dir, 0, 127);
+}
+
+/* WP-117: Onset-Wait-for-Landing (S2). Aktiv nur in kurzen Bloecken
+ * (< PL_HDEB_ONSET_MS), damit Einzelaufruf-Tests nie gegated werden. */
+static int scale_onset_slope_wait(const PL_HarmonyState* st, int nearSc,
+                                  float inputMidiF, float dtMs)
+{
+    if (st == NULL || dtMs >= PL_HDEB_ONSET_MS)
+        return 0;
+    if (st->onsetAgeMs >= PL_HONSET_MAX_WAIT_MS)
+        return 0;
+    if (fabsf(st->slopeCtMs) > PL_HSLOPE_ONSET_CT_MS)
+        return 1;
+    if (st->slopeCtMs < -PL_HSLOPE_VETO_CT_MS
+        && (float)nearSc > inputMidiF - 0.15f)
+        return 1;
+    if (st->slopeCtMs > PL_HSLOPE_VETO_CT_MS
+        && (float)nearSc < inputMidiF + 0.15f)
+        return 1;
+    return 0;
+}
+
+/* WP-117: Richtungs-Veto fuer ruhige/Legato-Noten (S2). Ein hoeherer
+ * Nachbar wird nicht bestaetigt, waehrend die Tonhoehe faellt (und
+ * umgekehrt). Ein echter Sprung laeuft in dieselbe Richtung und wird nie
+ * vetoed. */
+static int scale_slope_veto(const PL_HarmonyState* st, int locked, int cand,
+                            float dtMs)
+{
+    if (st == NULL || dtMs >= PL_HDEB_ONSET_MS)
+        return 0;
+    if (cand > locked && st->slopeCtMs < -PL_HSLOPE_VETO_CT_MS)
+        return 1;
+    if (cand < locked && st->slopeCtMs > PL_HSLOPE_VETO_CT_MS)
+        return 1;
+    return 0;
 }
 
 /* WP-81e: Registerfenster um die gesungene Note. Nie weiter als -3..+4
@@ -422,9 +517,15 @@ void pl_harmony_init(PL_HarmonyState* st)
     for (v = 0; v < PL_MAX_VOICES; ++v) {
         st->prevVoiceMidi[v] = -1;
         st->smoothTargetMidi[v] = -1.0f;
+        st->smoothInterval[v] = 0.0f;
+        st->smoothIntervalValid[v] = 0u;
     }
     st->slowDrift = 0.0f;
     st->smoothLockedMidi = -1.0f;
+    st->onsetAgeMs = 0.0f;
+    st->prevInputMidi = 0.0f;
+    st->hasPrevInput = 0;
+    st->slopeCtMs = 0.0f;
     st->prevGridMask = 0;
     st->prevBassPc = -1;
     /* WP-102. */
@@ -531,7 +632,7 @@ static int follow_target(uint8_t slot, int locked, uint16_t mask,
  * muessen.
  */
 static int choir_anchor_update(PL_HarmonyState* st, float inputMidiF,
-                               float dtMs, int voiced)
+                               float dtMs, int voiced, uint16_t scaleMask)
 {
     int q, jump;
     float diff, vibDiff, alpha;
@@ -545,8 +646,128 @@ static int choir_anchor_update(PL_HarmonyState* st, float inputMidiF,
         return 0;
     }
 
+    /* MIDI Chord (scaleMask == 0): exakt der bisherige chromatische Pfad,
+     * 100 % bit-identisch. */
+    if (scaleMask == 0) {
+        if (!st->choirAnchorInit) {
+            q = clamp_int((int)lroundf(inputMidiF), 0, 127);
+            if (dtMs >= PL_HDEB_ONSET_MS) {
+                st->choirAnchorNote = q;
+                st->choirPrevAnchorUsed = q;
+                st->choirVibSmooth = inputMidiF;
+                st->choirLeadEma = (float)q;
+                st->choirAnchorInit = 1;
+                st->choirCandNote = -1;
+                st->choirCandAgeMs = 0.0f;
+                return 1;
+            }
+            if (q == st->choirCandNote)
+                st->choirCandAgeMs += dtMs;
+            else {
+                st->choirCandNote = q;
+                st->choirCandAgeMs = dtMs;
+            }
+            if (st->choirCandAgeMs >= PL_HDEB_ONSET_MS) {
+                st->choirAnchorNote = q;
+                st->choirPrevAnchorUsed = q;
+                st->choirVibSmooth = inputMidiF;
+                st->choirLeadEma = (float)q;
+                st->choirAnchorInit = 1;
+                st->choirCandNote = -1;
+                st->choirCandAgeMs = 0.0f;
+                return 1;
+            }
+            return 0;
+        }
+
+        if (st->choirAnchorNote < 0) {
+            st->choirAnchorNote = clamp_int((int)lroundf(inputMidiF), 0, 127);
+            st->choirVibSmooth = inputMidiF;
+            st->choirLeadEma = (float)st->choirAnchorNote;
+            return 1;
+        }
+
+        /* Langsames Melodie-Zentrum (Choir Motion) und Vibrato-Tiefpass. */
+        if (dtMs > 0.0f) {
+            alpha = 1.0f - expf(-(dtMs * 0.001f) / PL_CHOIR_EMA_TAU_SEC);
+            st->choirLeadEma += alpha * (inputMidiF - st->choirLeadEma);
+            alpha = 1.0f - expf(-dtMs / PL_CHOIR_VIB_TAU_MS);
+            st->choirVibSmooth += alpha * (inputMidiF - st->choirVibSmooth);
+        }
+
+        diff = inputMidiF - (float)st->choirAnchorNote;
+        if (fabsf(diff) >= 1.65f) {
+            /* Echte Schritte/Spruenge: direkt auf der Rohhoehe bestaetigen. */
+            float needMs;
+            q = clamp_int((int)lroundf(inputMidiF), 0, 127);
+            jump = (q >= st->choirAnchorNote) ? (q - st->choirAnchorNote)
+                                              : (st->choirAnchorNote - q);
+            needMs = (jump >= 3) ? PL_CHOIR_LEAP_CONFIRM_MS
+                                 : PL_CHOIR_MED_CONFIRM_MS;
+            if (q == st->choirCandNote
+                || (st->choirCandNote >= 0
+                    && fabsf(inputMidiF - (float)st->choirCandNote) <= 0.55f))
+                st->choirCandAgeMs += dtMs;
+            else {
+                st->choirCandNote = q;
+                st->choirCandAgeMs = dtMs;
+            }
+            if (st->choirCandAgeMs >= needMs) {
+                st->choirAnchorNote = st->choirCandNote;
+                st->choirVibSmooth = inputMidiF;
+                st->choirCandNote = -1;
+                st->choirCandAgeMs = 0.0f;
+                return 1;
+            }
+            return 0;
+        }
+
+        /* Vibrato-sichere 1-Halbton-Nachbarschaft. */
+        vibDiff = fabsf(st->choirVibSmooth - (float)st->choirAnchorNote);
+        if (vibDiff <= PL_CHOIR_DEADBAND_SEMIS) {
+            st->choirCandNote = -1;
+            st->choirCandAgeMs = 0.0f;
+            return 0;
+        }
+        q = clamp_int((int)lroundf(st->choirVibSmooth), 0, 127);
+        if (q == st->choirAnchorNote) {
+            st->choirCandNote = -1;
+            st->choirCandAgeMs = 0.0f;
+            return 0;
+        }
+        if (q == st->choirCandNote)
+            st->choirCandAgeMs += dtMs;
+        else {
+            st->choirCandNote = q;
+            st->choirCandAgeMs = dtMs;
+        }
+        if (st->choirCandAgeMs >= PL_CHOIR_SMALL_CONFIRM_MS) {
+            st->choirAnchorNote = q;
+            st->choirCandNote = -1;
+            st->choirCandAgeMs = 0.0f;
+            return 1;
+        }
+        return 0;
+    }
+
+    /* WP-117: Scale-Modus mit direktem Voronoi/Intervall-Tracking. */
+    if (st->choirAnchorInit && st->choirAnchorNote >= 0
+        && !(scaleMask & PL_HB(wrap_pc(st->choirAnchorNote)))) {
+        const int ns = nearest_scale_note((float)st->choirAnchorNote,
+                                          scaleMask);
+        if (ns != st->choirAnchorNote) {
+            st->choirAnchorNote = ns;
+            st->choirPrevAnchorUsed = ns;
+            st->choirCandNote = -1;
+            st->choirCandAgeMs = 0.0f;
+            return 1;
+        }
+    }
+
     if (!st->choirAnchorInit) {
-        q = clamp_int((int)lroundf(inputMidiF), 0, 127);
+        int onsetWait;
+        q = nearest_scale_note(inputMidiF, scaleMask);
+        onsetWait = scale_onset_slope_wait(st, q, inputMidiF, dtMs);
         if (dtMs >= PL_HDEB_ONSET_MS) {
             st->choirAnchorNote = q;
             st->choirPrevAnchorUsed = q;
@@ -557,17 +778,23 @@ static int choir_anchor_update(PL_HarmonyState* st, float inputMidiF,
             st->choirCandAgeMs = 0.0f;
             return 1;
         }
-        if (q == st->choirCandNote)
-            st->choirCandAgeMs += dtMs;
-        else {
+        if (q == st->choirCandNote) {
+            if (!onsetWait)
+                st->choirCandAgeMs += dtMs;
+        } else {
             st->choirCandNote = q;
-            st->choirCandAgeMs = dtMs;
+            st->choirCandAgeMs = onsetWait ? 0.0f : dtMs;
         }
-        if (st->choirCandAgeMs >= PL_HDEB_ONSET_MS) {
-            st->choirAnchorNote = q;
-            st->choirPrevAnchorUsed = q;
+        if ((!onsetWait && st->choirCandAgeMs >= PL_HDEB_ONSET_MS)
+            || (dtMs < PL_HDEB_ONSET_MS
+                && st->onsetAgeMs >= PL_HONSET_MAX_WAIT_MS)) {
+            const int lock = (st->onsetAgeMs >= PL_HONSET_MAX_WAIT_MS
+                              && st->choirCandNote >= 0)
+                ? st->choirCandNote : q;
+            st->choirAnchorNote = lock;
+            st->choirPrevAnchorUsed = lock;
             st->choirVibSmooth = inputMidiF;
-            st->choirLeadEma = (float)q;
+            st->choirLeadEma = (float)lock;
             st->choirAnchorInit = 1;
             st->choirCandNote = -1;
             st->choirCandAgeMs = 0.0f;
@@ -577,7 +804,7 @@ static int choir_anchor_update(PL_HarmonyState* st, float inputMidiF,
     }
 
     if (st->choirAnchorNote < 0) {
-        st->choirAnchorNote = clamp_int((int)lroundf(inputMidiF), 0, 127);
+        st->choirAnchorNote = nearest_scale_note(inputMidiF, scaleMask);
         st->choirVibSmooth = inputMidiF;
         st->choirLeadEma = (float)st->choirAnchorNote;
         return 1;
@@ -591,59 +818,87 @@ static int choir_anchor_update(PL_HarmonyState* st, float inputMidiF,
         st->choirVibSmooth += alpha * (inputMidiF - st->choirVibSmooth);
     }
 
-    diff = inputMidiF - (float)st->choirAnchorNote;
-    if (fabsf(diff) >= 1.65f) {
-        /* Echte Schritte/Spruenge: direkt auf der Rohhoehe bestaetigen. */
-        float needMs;
-        q = clamp_int((int)lroundf(inputMidiF), 0, 127);
-        jump = (q >= st->choirAnchorNote) ? (q - st->choirAnchorNote)
-                                          : (st->choirAnchorNote - q);
-        needMs = (jump >= 3) ? PL_CHOIR_LEAP_CONFIRM_MS
-                             : PL_CHOIR_MED_CONFIRM_MS;
-        if (q == st->choirCandNote
-            || (st->choirCandNote >= 0
-                && fabsf(inputMidiF - (float)st->choirCandNote) <= 0.55f))
+    {
+        const int upN = scale_neighbor(st->choirAnchorNote, scaleMask, +1);
+        const int dnN = scale_neighbor(st->choirAnchorNote, scaleMask, -1);
+        const float upGap = (float)((upN > st->choirAnchorNote)
+                                    ? (upN - st->choirAnchorNote) : 1);
+        const float dnGap = (float)((st->choirAnchorNote > dnN)
+                                    ? (st->choirAnchorNote - dnN) : 1);
+        const float upThresh = (float)st->choirAnchorNote
+            + PL_HCHOIR_SCALE_HYST_FRAC * upGap;
+        const float dnThresh = (float)st->choirAnchorNote
+            - PL_HCHOIR_SCALE_HYST_FRAC * dnGap;
+
+        diff = inputMidiF - (float)st->choirAnchorNote;
+        if (fabsf(diff) >= 1.65f) {
+            float needMs;
+            q = nearest_scale_note(inputMidiF, scaleMask);
+            if (q == st->choirAnchorNote)
+                q = (diff > 0.0f) ? upN : dnN;
+            jump = (q >= st->choirAnchorNote) ? (q - st->choirAnchorNote)
+                                              : (st->choirAnchorNote - q);
+            needMs = (jump >= 3) ? PL_CHOIR_LEAP_CONFIRM_MS
+                                 : PL_CHOIR_MED_CONFIRM_MS;
+            if (scale_slope_veto(st, st->choirAnchorNote, q, dtMs)) {
+                st->choirCandNote = q;
+                st->choirCandAgeMs = 0.0f;
+                return 0;
+            }
+            if (q == st->choirCandNote
+                || (st->choirCandNote >= 0
+                    && fabsf(inputMidiF - (float)st->choirCandNote) <= 0.55f))
+                st->choirCandAgeMs += dtMs;
+            else {
+                st->choirCandNote = q;
+                st->choirCandAgeMs = dtMs;
+            }
+            if (st->choirCandAgeMs >= needMs
+                || (st->onsetPending
+                    && st->onsetAgeMs >= PL_HONSET_MAX_WAIT_MS
+                    && st->choirCandNote >= 0)) {
+                st->choirAnchorNote = st->choirCandNote;
+                st->choirVibSmooth = inputMidiF;
+                st->choirCandNote = -1;
+                st->choirCandAgeMs = 0.0f;
+                return 1;
+            }
+            return 0;
+        }
+
+        /* Kleine Schritte: Choir-Voronoi-Zone mit 70-%-Hysterese. */
+        if (st->choirVibSmooth <= upThresh
+            && st->choirVibSmooth >= dnThresh) {
+            st->choirCandNote = -1;
+            st->choirCandAgeMs = 0.0f;
+            return 0;
+        }
+        q = nearest_scale_note(st->choirVibSmooth, scaleMask);
+        if (q == st->choirAnchorNote)
+            q = (st->choirVibSmooth > (float)st->choirAnchorNote)
+                ? upN : dnN;
+        if (scale_slope_veto(st, st->choirAnchorNote, q, dtMs)) {
+            st->choirCandNote = q;
+            st->choirCandAgeMs = 0.0f;
+            return 0;
+        }
+        if (q == st->choirCandNote)
             st->choirCandAgeMs += dtMs;
         else {
             st->choirCandNote = q;
             st->choirCandAgeMs = dtMs;
         }
-        if (st->choirCandAgeMs >= needMs) {
-            st->choirAnchorNote = st->choirCandNote;
-            st->choirVibSmooth = inputMidiF;
+        if (st->choirCandAgeMs >= PL_CHOIR_SMALL_CONFIRM_MS
+            || (st->onsetPending
+                && st->onsetAgeMs >= PL_HONSET_MAX_WAIT_MS
+                && st->choirCandNote >= 0)) {
+            st->choirAnchorNote = q;
             st->choirCandNote = -1;
             st->choirCandAgeMs = 0.0f;
             return 1;
         }
         return 0;
     }
-
-    /* Vibrato-sichere 1-Halbton-Nachbarschaft. */
-    vibDiff = fabsf(st->choirVibSmooth - (float)st->choirAnchorNote);
-    if (vibDiff <= PL_CHOIR_DEADBAND_SEMIS) {
-        st->choirCandNote = -1;
-        st->choirCandAgeMs = 0.0f;
-        return 0;
-    }
-    q = clamp_int((int)lroundf(st->choirVibSmooth), 0, 127);
-    if (q == st->choirAnchorNote) {
-        st->choirCandNote = -1;
-        st->choirCandAgeMs = 0.0f;
-        return 0;
-    }
-    if (q == st->choirCandNote)
-        st->choirCandAgeMs += dtMs;
-    else {
-        st->choirCandNote = q;
-        st->choirCandAgeMs = dtMs;
-    }
-    if (st->choirCandAgeMs >= PL_CHOIR_SMALL_CONFIRM_MS) {
-        st->choirAnchorNote = q;
-        st->choirCandNote = -1;
-        st->choirCandAgeMs = 0.0f;
-        return 1;
-    }
-    return 0;
 }
 
 /* Bit-Index der Pitch-Class im Akkord-Prioritaetsgitter (-1 = nicht drin). */
@@ -1333,12 +1588,15 @@ static void resolve_targets(PL_HarmonyState* st, float inputMidiF, int locked,
 static void apply_live_factors(PL_HarmonyState* st, float inputMidiF,
                                int locked, const PL_HarmonyConfig* cfg,
                                float dtMs, int snapNow, int freezeDev,
-                               PL_HarmonyResult* out)
+                               int wasOnsetCommit, PL_HarmonyResult* out)
 {
     float dev, devAfterPull, keptDev, snap01, smoothLocked;
+    float relDrift = 0.0f;
     const int doSnap = (cfg->portamentoMode < 0) || !(cfg->glideMs > 0.0f)
                        || (snapNow != 0);
     const float effTargetGlideMs = doSnap ? 0.0f : cfg->glideMs;
+    const int scaleRelative = (st != NULL && cfg->isChordGrid == 0
+                               && !is_choir_voicing(cfg->voicing)) ? 1 : 0;
     int v;
 
     /* WP-91: Bezugsnote mit exakt derselben Einpol-Glaettung wie das Ziel. */
@@ -1380,9 +1638,11 @@ static void apply_live_factors(PL_HarmonyState* st, float inputMidiF,
              * erhalten, der Filter startet erst im naechsten Block. */
             if (dev != 0.0f)
                 st->slowDrift = dev * alpha;
+            relDrift = 0.0f;
         } else {
             st->slowDrift += (dev - st->slowDrift) * alpha;
             devAfterPull = dev - st->slowDrift;
+            relDrift = st->slowDrift;
         }
     } else if (st != NULL) {
         st->slowDrift = 0.0f;
@@ -1413,7 +1673,32 @@ static void apply_live_factors(PL_HarmonyState* st, float inputMidiF,
             }
             smooth = st->smoothTargetMidi[v];
         }
-        semis = (smooth - inputMidiF) + keptDev;
+        if (scaleRelative && snap01 < 0.995f) {
+            /* WP-117 S3: Kontinuierliches relatives Interval-Tracking fuer
+             * Scale non-Choir. Bei Pitch Snap = 100 % bleibt der alte Pfad
+             * unten bit-identisch. */
+            const float targetIv = (float)(out->targetMidi[v] - locked);
+            if (st->smoothIntervalValid[v] == 0u || dtMs <= 0.0f
+                || dtMs >= 50.0f || (wasOnsetCommit && doSnap)) {
+                st->smoothInterval[v] = targetIv;
+                st->smoothIntervalValid[v] = 1u;
+            } else if (freezeDev == 0) {
+                const float ivGlideMs = (effTargetGlideMs
+                                         > PL_HINTERVAL_GLIDE_MS)
+                    ? effTargetGlideMs : PL_HINTERVAL_GLIDE_MS;
+                const float aIv = 1.0f - expf(-dtMs / ivGlideMs);
+                st->smoothInterval[v] += (targetIv - st->smoothInterval[v])
+                    * aIv;
+            }
+            {
+                const float quantSemis = smooth - inputMidiF;
+                const float relSemis = st->smoothInterval[v]
+                    - ((freezeDev != 0) ? 0.0f : relDrift);
+                semis = snap01 * quantSemis + (1.0f - snap01) * relSemis;
+            }
+        } else {
+            semis = (smooth - inputMidiF) + keptDev;
+        }
         f = powf(2.0f, semis / 12.0f);
         if (!isfinite(f))
             f = 1.0f;
@@ -1422,8 +1707,10 @@ static void apply_live_factors(PL_HarmonyState* st, float inputMidiF,
         out->factor[v] = f;
     }
     if (st != NULL) {
-        for (v = out->nVoices; v < PL_MAX_VOICES; ++v)
+        for (v = out->nVoices; v < PL_MAX_VOICES; ++v) {
             st->smoothTargetMidi[v] = -1.0f;
+            st->smoothIntervalValid[v] = 0u;
+        }
     }
 }
 
@@ -1467,6 +1754,10 @@ static void resolve_grid_impl(PL_HarmonyState* st,
             st->unvoicedMs += dtMs;
             if (st->unvoicedMs > 1000.0f)
                 st->unvoicedMs = 1000.0f;
+            /* WP-117: Pitch-Slope in stimmlosen Frames vergessen, damit der
+             * naechste Ansatz nicht mit dem alten Gefaelle startet. */
+            st->hasPrevInput = 0;
+            st->slopeCtMs = 0.0f;
             /* WP-100c: Pause gegen das LIVE-Fenster (portamentoMode ms) pruefen.
              * Bei Overlap (0) genuegt bereits ein stimmloser Block. */
             if (cfg->portamentoMode >= 0
@@ -1477,10 +1768,11 @@ static void resolve_grid_impl(PL_HarmonyState* st,
                 st->onsetPending = 1;
                 st->candMidi = -1;
                 st->candHoldMs = 0.0f;
+                st->onsetAgeMs = 0.0f;
             }
             /* Audit D5: unvoiced setzt den Choir-Anker-Kandidaten zurueck
              * (sonst bleibt choirCandNote ueber Konsonanten/Pausen stehen). */
-            (void)choir_anchor_update(st, 0.0f, dtMs, 0);
+            (void)choir_anchor_update(st, 0.0f, dtMs, 0, 0);
             return;
         }
 
@@ -1514,11 +1806,39 @@ static void resolve_grid_impl(PL_HarmonyState* st,
         oldLocked = st->lockedMidi;
         wasInitialized = st->initialized;
 
+        /* WP-117: Direkte Skalen-Voronoi-Zonen gelten nur im Scale-Modus
+         * (nicht MIDI Chord). */
+        {
+            const int useScaleVoronoi = (cfg->isChordGrid == 0
+                                         && cfg->gridMask != 0) ? 1 : 0;
+
+            /* WP-117 S2: Pitch-Slope df0/dt (Cent/ms) fuer voiced Frames. */
+            if (!st->initialized || st->onsetPending) {
+                st->onsetAgeMs += dtMs;
+                if (st->onsetAgeMs > 1000.0f)
+                    st->onsetAgeMs = 1000.0f;
+            }
+            if (st->hasPrevInput && dtMs > 0.0f && dtMs < 50.0f) {
+                float instSlope = (inputMidiF - st->prevInputMidi) * 100.0f
+                                  / dtMs;
+                const float a = 1.0f - expf(-dtMs / PL_HSLOPE_TAU_MS);
+                instSlope = clamp_f(instSlope, -PL_HSLOPE_CLAMP_CT_MS,
+                                    PL_HSLOPE_CLAMP_CT_MS);
+                st->slopeCtMs += a * (instSlope - st->slopeCtMs);
+            } else {
+                st->slopeCtMs = 0.0f;
+            }
+            st->prevInputMidi = inputMidiF;
+            st->hasPrevInput = 1;
+
         if (is_choir_voicing(cfg->voicing)) {
             /* WP-102: Choir-Voicings nutzen den vibrato-/schiefgesang-festen
              * Lead-Anker statt der schnellen 24/28-ms-Entprellung. */
             const int anchorCommit = choir_anchor_update(st, inputMidiF,
-                                                         dtMs, 1);
+                                                         dtMs, 1,
+                                                         useScaleVoronoi
+                                                             ? cfg->gridMask
+                                                             : 0);
             if (!wasInitialized && st->choirAnchorInit)
                 st->initialized = 1;
             locked = (st->choirAnchorNote >= 0) ? st->choirAnchorNote
@@ -1530,16 +1850,118 @@ static void resolve_grid_impl(PL_HarmonyState* st,
              * loest (out->nVoices == 0). */
             if (st->choirAnchorInit && !st->onsetPending) {
                 commit = 1;
-            } else if (st->onsetPending
-                       && (anchorCommit
-                           || fabsf(inputMidiF - (float)locked)
-                              <= PL_HDEB_SEMIS)) {
-                st->onsetPending = 0;
-                commit = 1;
+            } else if (st->onsetPending) {
+                int onsetClear = 0;
+                if (useScaleVoronoi) {
+                    const int nearSc = nearest_scale_note(inputMidiF,
+                                                          cfg->gridMask);
+                    const int onsetWait = scale_onset_slope_wait(st, nearSc,
+                                                                 inputMidiF,
+                                                                 dtMs);
+                    onsetClear = (nearSc == locked && !onsetWait) ? 1 : 0;
+                } else if (fabsf(inputMidiF - (float)locked)
+                           <= PL_HDEB_SEMIS) {
+                    onsetClear = 1;
+                }
+                if (anchorCommit || onsetClear) {
+                    st->onsetPending = 0;
+                    commit = 1;
+                }
             }
             st->lockedMidi = locked;
         } else {
-            if (!st->initialized) {
+            if (useScaleVoronoi) {
+                /* WP-117 S1/S2: direkte Skalen-Voronoi-Quantisierung mit
+                 * gap-proportionaler Schmitt-Hysterese und Pitch-Slope-Gate. */
+                if (st->initialized && st->lockedMidi >= 0
+                    && !(cfg->gridMask & PL_HB(wrap_pc(st->lockedMidi)))) {
+                    /* Live-Tonart-/Skalenwechsel: alte Rastung gehoert
+                     * nicht mehr zur Skala -> sauber neu einrasten. */
+                    st->lockedMidi = nearest_scale_note(
+                        (float)st->lockedMidi, cfg->gridMask);
+                }
+                if (!st->initialized || st->onsetPending) {
+                    const int nearSc = nearest_scale_note(inputMidiF,
+                                                          cfg->gridMask);
+                    const int onsetWait = scale_onset_slope_wait(
+                        st, nearSc, inputMidiF, dtMs);
+                    const int hardCap = (dtMs < PL_HDEB_ONSET_MS
+                        && st->onsetAgeMs >= PL_HONSET_MAX_WAIT_MS) ? 1 : 0;
+                    if (st->initialized && nearSc == st->lockedMidi) {
+                        if (!onsetWait || hardCap) {
+                            st->onsetPending = 0;
+                            st->candMidi = -1;
+                            st->candHoldMs = 0.0f;
+                            commit = 1;
+                        }
+                    } else {
+                        if (nearSc == st->candMidi) {
+                            if (!onsetWait)
+                                st->candHoldMs += dtMs;
+                        } else {
+                            st->candMidi = nearSc;
+                            st->candHoldMs = onsetWait ? 0.0f : dtMs;
+                        }
+                        if ((!onsetWait
+                             && st->candHoldMs >= PL_HDEB_ONSET_MS)
+                            || dtMs >= PL_HDEB_ONSET_MS || hardCap) {
+                            const int lock = (hardCap
+                                && st->candMidi >= 0) ? st->candMidi
+                                                      : nearSc;
+                            st->lockedMidi = lock;
+                            st->initialized = 1;
+                            st->onsetPending = 0;
+                            st->candMidi = -1;
+                            st->candHoldMs = 0.0f;
+                            commit = 1;
+                        }
+                    }
+                } else {
+                    const int upN = scale_neighbor(st->lockedMidi,
+                                                   cfg->gridMask, +1);
+                    const int dnN = scale_neighbor(st->lockedMidi,
+                                                   cfg->gridMask, -1);
+                    const float upGap = (float)((upN > st->lockedMidi)
+                                                ? (upN - st->lockedMidi) : 1);
+                    const float dnGap = (float)((st->lockedMidi > dnN)
+                                                ? (st->lockedMidi - dnN) : 1);
+                    const float upThresh = (float)st->lockedMidi
+                        + PL_HSCALE_HYST_FRAC * upGap;
+                    const float dnThresh = (float)st->lockedMidi
+                        - PL_HSCALE_HYST_FRAC * dnGap;
+                    if (inputMidiF <= upThresh && inputMidiF >= dnThresh) {
+                        st->candMidi = -1;
+                        st->candHoldMs = 0.0f;
+                        commit = 1;
+                    } else {
+                        int candSc = nearest_scale_note(inputMidiF,
+                                                        cfg->gridMask);
+                        if (candSc == st->lockedMidi) {
+                            candSc = (inputMidiF > (float)st->lockedMidi)
+                                ? upN : dnN;
+                        }
+                        if (scale_slope_veto(st, st->lockedMidi, candSc,
+                                             dtMs)) {
+                            st->candMidi = candSc;
+                            st->candHoldMs = 0.0f;
+                        } else {
+                            if (candSc == st->candMidi) {
+                                st->candHoldMs += dtMs;
+                            } else {
+                                st->candMidi = candSc;
+                                st->candHoldMs = dtMs;
+                            }
+                            if (st->candHoldMs >= PL_HDEB_STEP_MS
+                                || dtMs >= PL_HDEB_STEP_MS) {
+                                st->lockedMidi = st->candMidi;
+                                st->candMidi = -1;
+                                st->candHoldMs = 0.0f;
+                                commit = 1;
+                            }
+                        }
+                    }
+                }
+            } else if (!st->initialized) {
                 /* Erster Ton: Ansatz muss ~24 ms stabil sein, dann rastet die
                  * Note. Einzelaufrufe (dtMs >= 24) rasten sofort. */
                 h_track_candidate(st, inputMidiF, dtMs);
@@ -1588,6 +2010,7 @@ static void resolve_grid_impl(PL_HarmonyState* st,
                 }
             }
             locked = st->lockedMidi;
+        }
         }
 
         /* WP-81e: Nur die ZIELNOTEN warten auf den Commit. Solange eine
@@ -1684,8 +2107,9 @@ static void resolve_grid_impl(PL_HarmonyState* st,
          * addiert wird. */
         const int freezeDev = (!commit && st != NULL
                                && st->onsetPending != 0) ? 1 : 0;
+        const int wasOnsetCommit = (wasOnset && commit) ? 1 : 0;
         apply_live_factors(st, inputMidiF, locked, cfg, dtMs, snapNow,
-                           freezeDev, out);
+                           freezeDev, wasOnsetCommit, out);
     }
 }
 

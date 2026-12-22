@@ -137,6 +137,18 @@ typedef struct {
      * springt. Dadurch entfaellt der Rueckwaerts-Schlenker an Tonstufen-
      * Grenzen im Scale-Modus bei Pitch Snap < 100 %. */
     float smoothLockedMidi;
+    /* WP-117: Pitch-Slope-Tracking (df0/dt in Cent/ms) und Onset-Lande-Timer
+     * fuer direktes Scale-Tracking (im MIDI-Chord-Modus ungenutzt). */
+    float    onsetAgeMs;
+    float    prevInputMidi;
+    int      hasPrevInput;
+    float    slopeCtMs;
+    /* WP-117: Geglaettetes diatonisches Intervall (targetMidi - locked) je
+     * Slot fuer kontinuierliches relatives Scale-Tracking (Pitch Snap < 100 %).
+     * Eigenes Gueltigkeitsflag, weil musikalische Intervalle negativ sein
+     * koennen (z. B. -3, -12). */
+    float    smoothInterval[PL_MAX_VOICES];
+    uint8_t  smoothIntervalValid[PL_MAX_VOICES];
     /* WP-82b: Gitter/Bass des zuletzt aufgeloesten Akkords. Ein Wechsel
      * (anderer Akkord) wird sofort umgesetzt. */
     uint16_t prevGridMask;
