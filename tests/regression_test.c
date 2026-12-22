@@ -59,7 +59,8 @@ static PL_PolyEngine* make_poly(int maxVoices)
     PL_PolyEngine* e = pl_poly_engine_create();
     pl_poly_engine_prepare(e, (double)SR, 1, PL_POLY_FRAME_SIZE);
     pl_poly_engine_set_max_voices(e, maxVoices);
-    pl_poly_engine_set_reference(e, PL_POLY_REF_FOLLOW_INPUT);
+    pl_poly_engine_set_reference(e, PL_POLY_REF_SNAP_TO_NOTE);
+    pl_poly_engine_set_pitch_snap(e, 0.0f);
     pl_poly_engine_set_a4(e, 440.0f);
     pl_poly_engine_set_detected_f0(e, 220.0f, 1);
     return e;

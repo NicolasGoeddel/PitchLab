@@ -313,7 +313,7 @@ static void msw1_state_switch_checks(void)
     inst_set(s, &b, PL_PARAM_GLIDE_MS, 120.0f);
     inst_set(s, &b, PL_PARAM_PORTAMENTO_MODE, 0.0f);
     inst_set(s, &b, PL_PARAM_MAX_VOICES, 4.0f);
-    inst_set(s, &b, PL_PARAM_PITCH_REFERENCE, 2.0f); /* Fixed A4 */
+    inst_set(s, &b, PL_PARAM_PITCH_REFERENCE, (float)PL_REF_FIXED_A4);
     inst_set(s, &b, PL_PARAM_A4, 440.0f);
     inst_set(s, &b, PL_PARAM_FIXED_REFERENCE_NOTE, 69.0f);
     inst_set(s, &b, PL_PARAM_PITCH_SOURCE, (float)PL_SRC_HARMONY_CHORD);
@@ -497,7 +497,10 @@ static int engine_pitch_case(double a4, int refMode, double f0, int note,
         return 0;
     }
     pl_poly_engine_set_motor(eng, PL_VOICE_MOTOR_VOCODER);
-    pl_poly_engine_set_reference(eng, refMode);
+    /* WP-118: refMode 0 = Target Note (Pitch Snap 100 %), refMode 1 =
+     * Target Note mit Pitch Snap 0 % (ersetzt das fruehere Follow Input). */
+    pl_poly_engine_set_reference(eng, PL_POLY_REF_SNAP_TO_NOTE);
+    pl_poly_engine_set_pitch_snap(eng, (refMode == 0) ? 100.0f : 0.0f);
     pl_poly_engine_set_a4(eng, (float)a4);
     pl_poly_engine_set_fixed_reference_note(eng, 69);
     pl_poly_engine_set_glide_ms(eng, 0.0f);
@@ -545,8 +548,9 @@ static void msw3_a4_tuning(void)
         if (!engine_pitch_case(a4s[ai], 0, 440.0, 69, &meas, &err))
             ok = 0;
     }
-    /* Follow: boundary cases where the A4-referenced note grid differs from
-     * the old hardcoded 440 grid (432 Hz -> 445 Hz, 442 Hz -> 454.3 Hz). */
+    /* Target Note mit Pitch Snap 0 % (ersetzt Follow Input): boundary cases
+     * where the A4-referenced note grid differs from the old hardcoded 440
+     * grid (432 Hz -> 445 Hz, 442 Hz -> 454.3 Hz). */
     {
         double meas = 0.0, err = 0.0;
         if (!engine_pitch_case(432.0, 1, 445.0, 69, &meas, &err))

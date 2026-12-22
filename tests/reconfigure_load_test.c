@@ -54,7 +54,8 @@ static float gen_sine(long t)
 
 static void setup_musical(PL_PolySwap* s)
 {
-    pl_poly_swap_set_reference(s, PL_POLY_REF_FOLLOW_INPUT);
+    pl_poly_swap_set_reference(s, PL_POLY_REF_SNAP_TO_NOTE);
+    pl_poly_swap_set_pitch_snap(s, 0.0f);
     pl_poly_swap_set_a4(s, 440.0f);
     pl_poly_swap_set_detected_f0(s, 220.0f, 1);
     pl_poly_swap_set_dry_wet(s, 1.0f);

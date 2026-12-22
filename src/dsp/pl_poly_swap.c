@@ -134,6 +134,8 @@ struct PL_PolySwap {
     _Atomic float  dryWet;
     _Atomic float  spread;
     _Atomic int    refMode;
+    _Atomic float  pitchSnapPct;  /* WP-118: 0..100 %, default 100.0f */
+    _Atomic float  pitchPullSec;  /* WP-118: 0..4 s,   default 0.0f   */
     _Atomic float  a4;
     _Atomic int    fixedReferenceNote;
     _Atomic float  glideMs;
@@ -378,6 +380,8 @@ static void apply_params(PL_PolySwap* s, PL_PolyEngine* e)
     pl_poly_engine_set_dry_wet(e, PL_POLY_LOAD_RLX(&s->dryWet));
     pl_poly_engine_set_spread(e, PL_POLY_LOAD_RLX(&s->spread));
     pl_poly_engine_set_reference(e, PL_POLY_LOAD_RLX(&s->refMode));
+    pl_poly_engine_set_pitch_snap(e, PL_POLY_LOAD_RLX(&s->pitchSnapPct));
+    pl_poly_engine_set_pitch_pull(e, PL_POLY_LOAD_RLX(&s->pitchPullSec));
     pl_poly_engine_set_a4(e, PL_POLY_LOAD_RLX(&s->a4));
     pl_poly_engine_set_fixed_reference_note(e, PL_POLY_LOAD_RLX(&s->fixedReferenceNote));
     pl_poly_engine_set_glide_ms(e, PL_POLY_LOAD_RLX(&s->glideMs));
@@ -781,7 +785,9 @@ PL_PolySwap* pl_poly_swap_create(void)
     PL_POLY_STORE_RLX(&s->mixMode, PL_MIX_SUM_1_OVER_N);
     PL_POLY_STORE_RLX(&s->dryWet, 1.0f);
     PL_POLY_STORE_RLX(&s->spread, 0.35f);
-    PL_POLY_STORE_RLX(&s->refMode, PL_POLY_REF_FOLLOW_INPUT);
+    PL_POLY_STORE_RLX(&s->refMode, PL_POLY_REF_SNAP_TO_NOTE);
+    PL_POLY_STORE_RLX(&s->pitchSnapPct, 100.0f);
+    PL_POLY_STORE_RLX(&s->pitchPullSec, 0.0f);
     PL_POLY_STORE_RLX(&s->a4, 440.0f);
     PL_POLY_STORE_RLX(&s->fixedReferenceNote, 69);
     PL_POLY_STORE_RLX(&s->glideMs, 80.0f);
@@ -1149,6 +1155,38 @@ void pl_poly_swap_set_reference(PL_PolySwap* s, int refMode)
 {
     if (s == NULL) return;
     param_commit(s, param_store_i(s, &s->refMode, refMode));
+}
+
+/* WP-118: Unified Pitch Snap (0..100 %) / Pitch Pull (0..4 s), live-atomar
+ * wie Wet Attack Swell: Spiegel fuer Rebuilds, sofort an aktive Engine. */
+void pl_poly_swap_set_pitch_snap(PL_PolySwap* s, float snapPct)
+{
+    if (s == NULL) return;
+    if (!isfinite(snapPct)) snapPct = 100.0f;
+    if (snapPct < 0.0f) snapPct = 0.0f;
+    if (snapPct > 100.0f) snapPct = 100.0f;
+    param_commit(s, param_store_f(s, &s->pitchSnapPct, snapPct));
+}
+
+float pl_poly_swap_get_pitch_snap(const PL_PolySwap* s)
+{
+    return (s != NULL) ? PL_POLY_LOAD_RLX(&((PL_PolySwap*)s)->pitchSnapPct)
+                       : 100.0f;
+}
+
+void pl_poly_swap_set_pitch_pull(PL_PolySwap* s, float pullSec)
+{
+    if (s == NULL) return;
+    if (!isfinite(pullSec)) pullSec = 0.0f;
+    if (pullSec < 0.0f) pullSec = 0.0f;
+    if (pullSec > 4.0f) pullSec = 4.0f;
+    param_commit(s, param_store_f(s, &s->pitchPullSec, pullSec));
+}
+
+float pl_poly_swap_get_pitch_pull(const PL_PolySwap* s)
+{
+    return (s != NULL) ? PL_POLY_LOAD_RLX(&((PL_PolySwap*)s)->pitchPullSec)
+                       : 0.0f;
 }
 
 void pl_poly_swap_set_a4(PL_PolySwap* s, float a4Hz)

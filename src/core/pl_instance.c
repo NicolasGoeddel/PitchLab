@@ -947,14 +947,23 @@ static void apply_parameter(PL_Instance* s, PL_ParamId id, float value, int mode
                                                (value >= 0.5f) ? 1 : 0);
         break;
 
+    /* WP-118: Pitch Snap/Pull wirken auch in MIDI Mono/Poly (Target Note);
+     * Spiegel fuer die Poly-Engine setzen, blocklokal bleibt der Snapshot. */
+    case PL_PARAM_HARMONY_TRACK:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_pitch_snap(s->polySwap, value);
+        break;
+    case PL_PARAM_HARMONY_PULL_SEC:
+        if (s->polySwap != NULL)
+            pl_poly_swap_set_pitch_pull(s->polySwap, value);
+        break;
+
     /* WP-81a: Harmony-Parameter werden blocklokal aus dem Snapshot gelesen
      * (kein Modulzustand, kein Reconfigure). Der Setter spiegelt nur. */
     case PL_PARAM_HARMONY_KEY:
     case PL_PARAM_HARMONY_SCALE:
     case PL_PARAM_HARMONY_VOICING:
-    case PL_PARAM_HARMONY_TRACK:
     case PL_PARAM_HARMONY_CHORD_HOLD:
-    case PL_PARAM_HARMONY_PULL_SEC:
     case PL_PARAM_HARMONY_AVOID_LEAD:
     case PL_PARAM_HARMONY_MOTION:
     case PL_PARAM_HARMONY_SLOT_1:
@@ -3792,10 +3801,16 @@ static int instance_process_chunk(PL_Instance* s,
         const int lastOff = pl_max(0, nSamples - 1);
         int k;
 
-        /* WP-30.2: Dry/Wet blocklokal vorrangig an die Poly-Mischung. */
-        if (s->polySwap != NULL)
+        /* WP-30.2: Dry/Wet blocklokal vorrangig an die Poly-Mischung.
+         * WP-118: Pitch Snap/Pull blocklokal an die Engine (MIDI Mono/Poly). */
+        if (s->polySwap != NULL) {
             pl_poly_swap_set_dry_wet(s->polySwap,
                                      bget(s, PL_PARAM_DRY_WET) * 0.01f);
+            pl_poly_swap_set_pitch_snap(s->polySwap,
+                                        bget(s, PL_PARAM_HARMONY_TRACK));
+            pl_poly_swap_set_pitch_pull(s->polySwap,
+                                        bget(s, PL_PARAM_HARMONY_PULL_SEC));
+        }
 
         for (k = 0; k < nSel && npev < PL_INSTANCE_MAX_IN_EVENTS; ++k) {
             const PL_MidiInEvent* e = &sel[k];
@@ -3829,11 +3844,15 @@ static int instance_process_chunk(PL_Instance* s,
         }
 
         {
+            const float snapPct = pl_clampf(bget(s, PL_PARAM_HARMONY_TRACK),
+                                            0.0f, 100.0f);
+            const float liveFollowWeight = (freezeFollowLive
+                                            && s->frame.reference == PL_REF_SNAP_TO_NOTE
+                                            && snapPct < 99.5f)
+                                           ? (1.0f - snapPct * 0.01f) : 0.0f;
             const float semis = block_semitones(s)
                               + pl_bend_get_semis(&s->bend)
-                              + ((freezeFollowLive
-                                  && s->frame.reference == PL_REF_FOLLOW_INPUT)
-                                 ? freezeFollowSemis : 0.0f);
+                              + liveFollowWeight * freezeFollowSemis;
             pl_poly_swap_set_pitch_offset_semitones(s->polySwap, semis);
             if (pl_bend_is_active(&s->bend))
                 pl_poly_swap_snap_factors(s->polySwap);

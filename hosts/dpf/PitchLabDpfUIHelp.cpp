@@ -133,15 +133,30 @@ RichHelpText paramHelpText(int index)
                  "fixed semitone offsets with no pitch detection at all." };
     case PL_PARAM_PITCH_REFERENCE:
         return { "Chooses how played MIDI notes are mapped to pitch.",
-                 "Target tunes exactly to the note, Relative keeps the input "
-                 "intonation and Fixed Root compares against the root note. It "
-                 "shapes how natural or robotic the harmony feels." };
+                 "Target Note follows the live pitch detection, shaped by "
+                 "Pitch Snap and Pitch Pull. Fixed Root compares against the "
+                 "root note with no pitch detection at all." };
+    case PL_PARAM_HARMONY_TRACK:
+        return { "Blends between the singer's expression and exact tuning.",
+                 "Works across Scale, MIDI Chord, and MIDI Mono/Poly Target "
+                 "Note. 0 % follows vibrato and scoops for a natural choir; "
+                 "100 % locks every voice to equal temperament for a tight, "
+                 "produced sound." };
+    case PL_PARAM_HARMONY_PULL_SEC:
+        return { "Adds a slow intonation gravity toward the sung note.",
+                 "Works across Scale, MIDI Chord, and MIDI Mono/Poly Target "
+                 "Note. Off leaves every voice where it is. 0.2..4 s is the "
+                 "time constant: fast vibrato passes through almost "
+                 "untouched, while a steady sharp or flat drift is gently "
+                 "pulled back to pitch." };
     case PL_PARAM_GLIDE_MS:
         return { "Sets how smoothly the voice slides, 0..3000 ms.",
                  "0 ms snaps instantaneously in every mode, including Scale "
                  "and MIDI Chord. Values above 0 only glide when Portamento "
                  "is Legato or Always; it shapes note slides, Harmony moves "
-                 "and Free-mode pitch moves." };
+                 "and Free-mode pitch moves. In Target Note the live vocal "
+                 "pitch tracking locks immediately instead of dragging behind "
+                 "Glide." };
     case PL_PARAM_MAX_VOICES:
         return { "Limits how many notes can sound at the same time.",
                  "More voices allow richer chords but cost more CPU. Older "
@@ -270,21 +285,11 @@ RichHelpText paramHelpText(int index)
                  "From a single third or fifth up to a four-part seventh chord "
                  "or a tight cluster. Each role owns a fixed voice slot, so "
                  "the harmony never reshuffles between notes." };
-    case PL_PARAM_HARMONY_TRACK:
-        return { "Blends between the singer's expression and exact tuning.",
-                 "0 % follows vibrato and scoops for a natural choir; 100 % "
-                 "locks every voice to equal temperament for a tight, produced "
-                 "sound. 100 % is the old Snap to Note default." };
     case PL_PARAM_HARMONY_CHORD_HOLD:
         return { "Keeps the recognised MIDI chord after you release the keys.",
                  "On holds the last chord until the next one is played, so the "
                  "choir keeps singing through short gaps. Off releases the "
                  "harmony voices smoothly as soon as the chord ends." };
-    case PL_PARAM_HARMONY_PULL_SEC:
-        return { "Adds a slow intonation gravity toward the sung note.",
-                 "Off leaves every voice where it is. 0.2..4 s is the time "
-                 "constant: fast vibrato passes through almost untouched, while "
-                 "a steady sharp or flat drift is gently pulled back to pitch." };
     case PL_PARAM_HARMONY_AVOID_LEAD:
         return { "Keeps harmony voices off the sung lead note.",
                  "On moves any choir voice that would land on the lead up or "
@@ -664,8 +669,8 @@ void PitchLabDpfUI::drawHelpModal()
         };
         static const int kHarmonyIds[] = {
             PL_PARAM_HARMONY_KEY, PL_PARAM_HARMONY_SCALE,
-            PL_PARAM_HARMONY_VOICING, PL_PARAM_HARMONY_TRACK,
-            PL_PARAM_HARMONY_CHORD_HOLD, PL_PARAM_HARMONY_PULL_SEC,
+            PL_PARAM_HARMONY_VOICING,
+            PL_PARAM_HARMONY_CHORD_HOLD,
             PL_PARAM_HARMONY_AVOID_LEAD, PL_PARAM_HARMONY_MOTION,
             PL_PARAM_HARMONY_SLOT_1,
             PL_PARAM_HARMONY_SLOT_2, PL_PARAM_HARMONY_SLOT_3,
@@ -685,7 +690,9 @@ void PitchLabDpfUI::drawHelpModal()
         };
         static const int kVoicesIds[] = {
             PL_PARAM_PITCH_SOURCE, PL_PARAM_PITCH_REFERENCE,
-            PL_PARAM_FIXED_REFERENCE_NOTE, PL_PARAM_PITCH_SEMITONES,
+            PL_PARAM_FIXED_REFERENCE_NOTE,
+            PL_PARAM_HARMONY_TRACK, PL_PARAM_HARMONY_PULL_SEC,
+            PL_PARAM_PITCH_SEMITONES,
             PL_PARAM_GLIDE_MS, PL_PARAM_PORTAMENTO_MODE,
             PL_PARAM_MAX_VOICES, PL_PARAM_VOICE_UNISON, PL_PARAM_VOICE_MIX,
             PL_PARAM_SPREAD, PL_PARAM_DRY_WET,

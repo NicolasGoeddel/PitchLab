@@ -369,7 +369,8 @@ static void test_d3_four_octaves_and_retrig(void)
 
     pl_poly_engine_set_motor(eng, PL_VOICE_MOTOR_WSOLA);
     pl_poly_engine_set_formant_mode(eng, SPARTA_PITCH_SHIFT_FORMANT_IGNORE);
-    pl_poly_engine_set_reference(eng, PL_POLY_REF_FOLLOW_INPUT);
+    pl_poly_engine_set_reference(eng, PL_POLY_REF_SNAP_TO_NOTE);
+    pl_poly_engine_set_pitch_snap(eng, 0.0f);
     pl_poly_engine_set_glide_ms(eng, 0.0f);
     pl_poly_engine_set_dry_wet(eng, 1.0f);
     pl_poly_engine_prepare(eng, PD_SR, 1, PD_BLK);

@@ -135,11 +135,17 @@ bool PitchLabDpfUI::paramEnabled(int index) const
     }
     case PL_PARAM_PITCH_REFERENCE:
         return isOneOf(source, 2, 3);
+    case PL_PARAM_HARMONY_TRACK:
+    case PL_PARAM_HARMONY_PULL_SEC:
+        /* WP-118: unified in Scale / MIDI Chord sowie MIDI Mono/Poly
+         * (Target Note). */
+        return isOneOf(source, PL_SRC_HARMONY_SCALE, PL_SRC_HARMONY_CHORD)
+            || (isOneOf(source, 2, 3) && ref == PL_REF_SNAP_TO_NOTE);
     case PL_PARAM_DETECTOR_SYNC_MS:
         return static_cast<int>(values[PL_PARAM_DETECTOR_SYNC_MODE] + 0.5f)
                == PL_POLY_SYNC_MANUAL;
     case PL_PARAM_FIXED_REFERENCE_NOTE:
-        return isOneOf(source, 2, 3) && ref == 2;
+        return isOneOf(source, 2, 3) && ref == PL_REF_FIXED_A4;
     case PL_PARAM_MAX_VOICES:
     case PL_PARAM_SPREAD:
         return isOneOf(source, 3, 4)
@@ -263,6 +269,9 @@ const char* PitchLabDpfUI::paramContextHint(int index) const
         return "Only when Formant != Off (non-vocoder)";
     case PL_PARAM_PITCH_REFERENCE:
         return "Only in MIDI Mono / MIDI Poly";
+    case PL_PARAM_HARMONY_TRACK:
+    case PL_PARAM_HARMONY_PULL_SEC:
+        return "Only in Scale, MIDI Chord, or MIDI Mono/Poly (Target Note)";
     case PL_PARAM_FIXED_REFERENCE_NOTE:
         return "Only when MIDI Tracking = Fixed Root";
     case PL_PARAM_MAX_VOICES:

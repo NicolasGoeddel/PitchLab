@@ -86,7 +86,7 @@ static void init_defaults(PL_ParamBlock* b)
     }
     b->generation = 1;
     b->value[PL_PARAM_PITCH_SOURCE]    = (float)PL_SRC_MIDI_POLY;
-    b->value[PL_PARAM_PITCH_REFERENCE] = 0.0f;   /* Follow Input */
+    b->value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_SNAP_TO_NOTE; /* Target Note */
     b->value[PL_PARAM_DRY_WET]         = 100.0f; /* nur Wet: Stimme messen */
     b->value[PL_PARAM_MAX_VOICES]      = 8.0f;
 }

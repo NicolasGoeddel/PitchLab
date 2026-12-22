@@ -32,7 +32,8 @@
 #define PL_T_PI ( 3.14159265358979323846 )
 
 /* MIDI-Note 48 = C3 (gehalten). Gesungen: C2 (65.406 Hz) und C3 (130.813 Hz).
- * FOLLOW_INPUT liefert dann fuer C2 den Faktor 2.0 und fuer C3 den Faktor 1.0. */
+ * Target Note + Pitch Snap 0 % liefert fuer C2 den Faktor 2.0 und fuer C3
+ * den Faktor 1.0. */
 #define HELD_NOTE   ( 48 )
 #define F0_C2       ( 65.40639f )
 #define F0_C3       ( 130.81278f )
@@ -57,7 +58,8 @@ static PL_PolyEngine* make_engine(void)
     pl_poly_engine_prepare(e, SR, 1, BLK);
     pl_poly_engine_set_max_voices(e, 1);
     pl_poly_engine_set_mix_mode(e, PL_MIX_SUM_1_OVER_N);
-    pl_poly_engine_set_reference(e, PL_POLY_REF_FOLLOW_INPUT);
+    pl_poly_engine_set_reference(e, PL_POLY_REF_SNAP_TO_NOTE);
+    pl_poly_engine_set_pitch_snap(e, 0.0f);
     pl_poly_engine_set_a4(e, 440.0f);
     pl_poly_engine_set_dry_wet(e, 1.0f);
     return e;

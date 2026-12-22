@@ -278,33 +278,31 @@ void PitchLabDpfUI::drawDeckVoices(ImVec2 pos, ImVec2 size)
                   t.emerald, nullptr, t.emerald))
     {
         const float cw = cardContentWidth();
+        /* WP-118: acht Zeilen muessen auch im kompakten 760x640-Deck ohne
+         * Clipping/Scrollbar passen -> etwas engerer Zeilenabstand, wie
+         * Humanize/Vocal Character. */
+        rowPitchOverride_ = (size.y < 250.0f) ? 20.0f : 23.0f;
         drawParamControl(PL_PARAM_PITCH_SOURCE, t.emerald, cw);
 
-        /* MIDI Tracking as a segmented bar. Short cell labels keep the
-         * three-way choice readable when the card gets narrow. */
-        const float refCtrlW = std::max(60.0f,
-            cw - clampf(cw * 0.48f, 150.0f, 230.0f) - 8.0f);
-        if (refCtrlW < 210.0f)
-        {
-            static const char* const shortRef[3] =
-                { "Target", "Relative", "Root" };
-            drawLabeledSegmented("MIDI Tracking", PL_PARAM_PITCH_REFERENCE,
-                                 t.emerald, cw, shortRef, 3);
-        }
-        else
-        {
-            drawLabeledSegmented("MIDI Tracking", PL_PARAM_PITCH_REFERENCE,
-                                 t.emerald, cw);
-        }
+        /* WP-118: MIDI Tracking ist eine reine 2-Wege-Wahl
+         * (Target Note | Fixed Root) und passt in jeder Kartenbreite. */
+        drawLabeledSegmented("MIDI Tracking", PL_PARAM_PITCH_REFERENCE,
+                             t.emerald, cw);
 
         drawLabeledSlider("Root Note", PL_PARAM_FIXED_REFERENCE_NOTE,
                           t.emerald, cw, "%.0f");
+        /* WP-118: Unified Pitch Snap/Pull (jetzt in Voices & Mix). */
+        drawLabeledSlider("Pitch Snap", PL_PARAM_HARMONY_TRACK,
+                          t.emerald, cw, "%.0f %%");
+        drawLabeledSlider("Pitch Pull", PL_PARAM_HARMONY_PULL_SEC,
+                          t.emerald, cw, "%.2f s");
         drawLabeledSlider("Pitch Offset", PL_PARAM_PITCH_SEMITONES,
                           t.cyan, cw, "%+.2f st");
         drawLabeledSlider("Glide", PL_PARAM_GLIDE_MS, t.emerald, cw, "%.0f ms");
         /* WP-92/WP-100c: Portamento als stufenloser ms-Slider. */
         drawLabeledSlider("Portamento", PL_PARAM_PORTAMENTO_MODE,
                           t.emerald, cw);
+        rowPitchOverride_ = 0.0f;
     }
     endCard();
 

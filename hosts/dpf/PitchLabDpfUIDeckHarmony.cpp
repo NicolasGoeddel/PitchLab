@@ -932,10 +932,7 @@ void PitchLabDpfUI::drawDeckHarmony(ImVec2 pos, ImVec2 size)
             }
         }
 
-        drawLabeledSlider("Pitch Snap", PL_PARAM_HARMONY_TRACK,
-                          t.emerald, cw, "%.0f %%");
-        drawLabeledSlider("Pitch Pull", PL_PARAM_HARMONY_PULL_SEC,
-                          t.emerald, cw, "%.2f s");
+        /* WP-118: Pitch Snap/Pull sitzen jetzt in Voices & Mix. */
         drawLabeledSlider("Choir Motion", PL_PARAM_HARMONY_MOTION,
                           t.emerald, cw, "%.0f %%");
         drawParamControl(PL_PARAM_HARMONY_AVOID_LEAD, t.emerald, cw);

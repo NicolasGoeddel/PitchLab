@@ -201,7 +201,7 @@ static uint32_t r_render(int src)
     if (src == PL_SRC_FREE)
         base.value[PL_PARAM_PITCH_SEMITONES] = 7.0f;
     if (src == PL_SRC_REFERENCE) {
-        base.value[PL_PARAM_PITCH_REFERENCE] = 1.0f;
+        base.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_SNAP_TO_NOTE;
         base.value[PL_PARAM_A4] = 440.0f;
     }
     if (src == PL_SRC_MIDI_MONO || src == PL_SRC_MIDI_POLY) {

@@ -38,11 +38,10 @@ typedef enum {
     PL_SRC_FIXED_STACK    = 6
 } PL_PitchSource;
 
-/* pitchReference (Choice-Indizes der Parameterliste). */
+/* pitchReference (Choice-Indizes der Parameterliste, WP-118: 2-Wege-Wahl). */
 typedef enum {
-    PL_REF_SNAP_TO_NOTE = 0,
-    PL_REF_FOLLOW_INPUT = 1,
-    PL_REF_FIXED_A4     = 2
+    PL_REF_SNAP_TO_NOTE = 0, /* Target Note (mit Pitch-Detection + Pitch Snap/Pull) */
+    PL_REF_FIXED_A4     = 1  /* Fixed Root (ohne Detection, feste Grundnote) */
 } PL_PitchReference;
 
 /* Event-Typen fuer die interne Weiterverarbeitung. */

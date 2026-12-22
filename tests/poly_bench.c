@@ -46,7 +46,8 @@ static double bench(double sr, int nch, int voices, double seconds)
 
     pl_poly_engine_prepare(e, sr, nch, 128);
     pl_poly_engine_set_max_voices(e, voices);
-    pl_poly_engine_set_reference(e, PL_POLY_REF_FOLLOW_INPUT);
+    pl_poly_engine_set_reference(e, PL_POLY_REF_SNAP_TO_NOTE);
+    pl_poly_engine_set_pitch_snap(e, 0.0f);
     pl_poly_engine_set_detected_f0(e, 220.0f, 1);
     /* 4/8 Stimmen: bisherige Szene (voices - 1 Noten). 1 Stimme: genau eine
      * klingende Note (sonst waere es nur eine Leerlauf-Messung). */

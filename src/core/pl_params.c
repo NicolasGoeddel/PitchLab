@@ -21,7 +21,7 @@ static const char* const kPitchSourceChoices[] =
     { "Free", "Sidechain", "MIDI Mono", "MIDI Poly", "Scale", "MIDI Chord",
       "Fixed Stack" };
 static const char* const kPitchReferenceChoices[] =
-    { "Target Note", "Relative", "Fixed Root" };
+    { "Target Note", "Fixed Root" };
 static const char* const kVoiceMixChoices[] =
     { "1/N", "1/sqrt(N)", "Auto AGC" };
 /* WP-81a: diatonischer Skalen-Harmonizer. Indizes sind Vertrag. */
@@ -221,8 +221,10 @@ static const PL_ParamDesc kParams[] = {
     },
     [PL_PARAM_PITCH_REFERENCE] =
     { "pitchReference", "MIDI Tracking", PL_PARAM_CHOICE,
-      0.0, 2.0, 0.0, 1.0, 0, kPitchReferenceChoices, 3,
-      "", "Reference semantics in the MIDI modes.", "Pitch",
+      0.0, 1.0, 0.0, 1.0, 0, kPitchReferenceChoices, 2,
+      "", "Tracking mode in MIDI Mono/Poly: Target Note follows live pitch "
+          "detection (shaped by Pitch Snap & Pitch Pull); Fixed Root shifts "
+          "from Root Note without pitch detection.", "Pitch",
       PL_PARAM_STRUCTURAL_NO
     },
     [PL_PARAM_GLIDE_MS] =
@@ -232,7 +234,7 @@ static const PL_ParamDesc kParams[] = {
             "instantaneously in every mode, including Scale and MIDI Chord; "
             "values above 0 only glide when Portamento is Overlap, Legato or "
             "Always. It shapes note slides, Harmony moves and Free-mode pitch "
-            "offset moves; in Target Note/Relative the live vocal pitch "
+            "offset moves; in Target Note the live vocal pitch "
             "tracking locks immediately instead of dragging behind Glide.",
       "Pitch",
       PL_PARAM_STRUCTURAL_NO
@@ -434,9 +436,11 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_HARMONY_TRACK] =
     { "harmonyTrack", "Pitch Snap", PL_PARAM_FLOAT,
       0.0, 100.0, 100.0, 1.0, 1, NULL, 0,
-      "%", "Continuous pitch snap: 0 % follows the singer's vibrato and "
-           "scoops, 100 % locks every harmony voice to equal temperament.",
-      "Harmony",
+      "%", "Continuous pitch snap across Scale, MIDI Chord, and MIDI "
+           "Mono/Poly (Target Note): 0 % follows the singer's vibrato and "
+           "scoops with chromatic/scale hysteresis, 100 % locks every voice "
+           "to equal temperament.",
+      "Pitch",
       PL_PARAM_STRUCTURAL_NO
     },
     /* WP-81b: haelt den erkannten MIDI-Akkord nach dem Loslassen aller Tasten. */
@@ -451,9 +455,10 @@ static const PL_ParamDesc kParams[] = {
     [PL_PARAM_HARMONY_PULL_SEC] =
     { "harmonyPullSec", "Pitch Pull", PL_PARAM_FLOAT,
       0.0, 4.0, 0.0, 0.05, 1, NULL, 0,
-      "s", "Slow pitch gravity: 0 = off; 0.2..4 s is the pull time constant. "
-           "Fast vibrato passes, steady intonation drifts back to pitch.",
-      "Harmony",
+      "s", "Slow pitch gravity across Scale, MIDI Chord, and MIDI Mono/Poly "
+           "(Target Note): 0 = off; 0.2..4 s is the pull time constant. Fast "
+           "vibrato passes while steady intonation drifts back to pitch.",
+      "Pitch",
       PL_PARAM_STRUCTURAL_NO
     },
     /* WP-81c: keine Harmoniestimme auf der gesungenen Lead-Note. */

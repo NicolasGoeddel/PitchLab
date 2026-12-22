@@ -206,7 +206,8 @@ static void scenario_block(int scenario, PL_ParamBlock* b)
         b->value[PL_PARAM_DRY_WET]      = 100.0f;
     } else {
         b->value[PL_PARAM_PITCH_SOURCE]   = (float)PL_SRC_MIDI_POLY;
-        b->value[PL_PARAM_PITCH_REFERENCE] = 1.0f; /* Follow Input */
+        b->value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_SNAP_TO_NOTE;
+        b->value[PL_PARAM_HARMONY_TRACK]   = 0.0f; /* Pitch Snap = 0 % */
         b->value[PL_PARAM_A4]             = 440.0f;
         b->value[PL_PARAM_MAX_VOICES]     = 4.0f;
         b->value[PL_PARAM_BEND_RANGE]     = 2.0f;

@@ -280,7 +280,8 @@ static PL_PolyEngine* poly_init(int nch, int fft, int osamp)
     pl_poly_engine_set_fft_size(e, fft, osamp);
     pl_poly_engine_prepare(e, (double)LOAD_SR, nch, 1024);
     pl_poly_engine_set_max_voices(e, 8);
-    pl_poly_engine_set_reference(e, PL_POLY_REF_FOLLOW_INPUT);
+    pl_poly_engine_set_reference(e, PL_POLY_REF_SNAP_TO_NOTE);
+    pl_poly_engine_set_pitch_snap(e, 0.0f);
     pl_poly_engine_set_detected_f0(e, 220.0f, 1);
     pl_poly_engine_set_dry_wet(e, 1.0f);
     pl_poly_engine_note_on(e, 57, 100);
@@ -435,7 +436,8 @@ static void run_config_switch(void)
     pl_poly_engine_set_fft_size(poly, 2048, 8);
     pl_poly_engine_prepare(poly, (double)LOAD_SR, 1, 1024);
     pl_poly_engine_set_max_voices(poly, 8);
-    pl_poly_engine_set_reference(poly, PL_POLY_REF_FOLLOW_INPUT);
+    pl_poly_engine_set_reference(poly, PL_POLY_REF_SNAP_TO_NOTE);
+    pl_poly_engine_set_pitch_snap(poly, 0.0f);
     pl_poly_engine_set_detected_f0(poly, 220.0f, 1);
     pl_poly_engine_set_dry_wet(poly, 1.0f);
     pl_poly_engine_note_on(poly, 57, 100);
@@ -452,7 +454,8 @@ static void run_config_switch(void)
     /* Kanalwechsel auf Stereo (Message-Thread). */
     pl_poly_engine_prepare(poly, (double)LOAD_SR, 2, 1024);
     pl_poly_engine_set_max_voices(poly, 8);
-    pl_poly_engine_set_reference(poly, PL_POLY_REF_FOLLOW_INPUT);
+    pl_poly_engine_set_reference(poly, PL_POLY_REF_SNAP_TO_NOTE);
+    pl_poly_engine_set_pitch_snap(poly, 0.0f);
     pl_poly_engine_set_detected_f0(poly, 220.0f, 1);
     pl_poly_engine_set_dry_wet(poly, 1.0f);
     pl_poly_engine_note_on(poly, 57, 100);
@@ -628,7 +631,8 @@ static void run_storm(int bs, int n)
     pl_poly_engine_set_fft_size(poly, LOAD_FFT, LOAD_OSAMP);
     pl_poly_engine_prepare(poly, (double)LOAD_SR, 1, 1024);
     pl_poly_engine_set_max_voices(poly, 8);
-    pl_poly_engine_set_reference(poly, PL_POLY_REF_FOLLOW_INPUT);
+    pl_poly_engine_set_reference(poly, PL_POLY_REF_SNAP_TO_NOTE);
+    pl_poly_engine_set_pitch_snap(poly, 0.0f);
     pl_poly_engine_set_detected_f0(poly, 220.0f, 1);
     pl_poly_engine_set_dry_wet(poly, 1.0f);
 

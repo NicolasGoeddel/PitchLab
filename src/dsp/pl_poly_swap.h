@@ -62,6 +62,11 @@ void pl_poly_swap_set_mix_mode(PL_PolySwap* s, int mode);
 void pl_poly_swap_set_dry_wet(PL_PolySwap* s, float wet01);
 void pl_poly_swap_set_spread(PL_PolySwap* s, float spread01);
 void pl_poly_swap_set_reference(PL_PolySwap* s, int refMode);
+/* WP-118: Unified Pitch Snap/Pull (Mirror + active engine, like swell). */
+void  pl_poly_swap_set_pitch_snap(PL_PolySwap* s, float snapPct);
+float pl_poly_swap_get_pitch_snap(const PL_PolySwap* s);
+void  pl_poly_swap_set_pitch_pull(PL_PolySwap* s, float pullSec);
+float pl_poly_swap_get_pitch_pull(const PL_PolySwap* s);
 void pl_poly_swap_set_a4(PL_PolySwap* s, float a4Hz);
 /* Fixed-Modus: Referenz-Note (0..127, Default 69 = A4). */
 void pl_poly_swap_set_fixed_reference_note(PL_PolySwap* s, int note);

@@ -188,7 +188,7 @@ int main(void)
         { "Free", "Sidechain", "MIDI Mono", "MIDI Poly", "Scale", "MIDI Chord",
           "Fixed Stack" };
     static const char* const refChoices[] =
-        { "Target Note", "Relative", "Fixed Root" };
+        { "Target Note", "Fixed Root" };
     static const char* const mixChoices[] =
         { "1/N", "1/sqrt(N)", "Auto AGC" };
     static const char* const motorChoices[] =
@@ -467,8 +467,9 @@ int main(void)
         CHECK(d && strcmp(d->choices[6], "Fixed Stack") == 0);
 
         d = pl_params_find("pitchReference");
-        CHECK(d && strings_equal(d->choices, d->nChoices, refChoices, 3));
+        CHECK(d && strings_equal(d->choices, d->nChoices, refChoices, 2));
         CHECK(d && d->def == 0.0);
+        CHECK(d && d->max == 1.0);
 
         d = pl_params_find("voiceMix");
         CHECK(d && strings_equal(d->choices, d->nChoices, mixChoices, 3));
@@ -818,9 +819,22 @@ int main(void)
     CHECK(pl_params_choice_label_by_id("gibtsNicht", 0) == NULL);
     CHECK(pl_params_choice_label_by_id(NULL, 0) == NULL);
 
-    /* Konkrete Strings (Reihenfolge = Choice-Index, unveraendert). */
+    /* Konkrete Strings (Reihenfolge = Choice-Index, unveraendert).
+     * WP-118: pitchReference ist eine 2-Wege-Wahl (Target Note / Fixed Root). */
     CHECK(strcmp(pl_params_choice_label(PL_PARAM_PITCH_SOURCE, 1), "Sidechain") == 0);
-    CHECK(strcmp(pl_params_choice_label(PL_PARAM_PITCH_REFERENCE, 2), "Fixed Root") == 0);
+    {
+        const PL_ParamDesc* refD = pl_params_at(PL_PARAM_PITCH_REFERENCE);
+        CHECK(refD != NULL);
+        if (refD != NULL) {
+            CHECK(refD->max == 1.0);
+            CHECK(refD->nChoices == 2);
+        }
+        CHECK(strcmp(pl_params_choice_label(PL_PARAM_PITCH_REFERENCE, 0),
+                     "Target Note") == 0);
+        CHECK(strcmp(pl_params_choice_label(PL_PARAM_PITCH_REFERENCE, 1),
+                     "Fixed Root") == 0);
+        CHECK(pl_params_choice_label(PL_PARAM_PITCH_REFERENCE, 2) == NULL);
+    }
     CHECK(strcmp(pl_params_choice_label(PL_PARAM_VOICE_MIX, 1), "1/sqrt(N)") == 0);
     CHECK(strcmp(pl_params_choice_label(PL_PARAM_FFT_SIZE, 3), "8192") == 0);
     CHECK(strcmp(pl_params_choice_label(PL_PARAM_OVERSAMPLING, 1), "8x") == 0);

@@ -210,7 +210,8 @@ static PL_PolyEngine* make_engine(int nch, int maxVoices, int mix)
     pl_poly_engine_prepare(e, (double)SR, nch, PL_POLY_FRAME_SIZE);
     pl_poly_engine_set_max_voices(e, maxVoices);
     pl_poly_engine_set_mix_mode(e, mix);
-    pl_poly_engine_set_reference(e, PL_POLY_REF_FOLLOW_INPUT);
+    pl_poly_engine_set_reference(e, PL_POLY_REF_SNAP_TO_NOTE);
+    pl_poly_engine_set_pitch_snap(e, 0.0f);
     pl_poly_engine_set_a4(e, 440.0f);
     pl_poly_engine_set_detected_f0(e, 220.0f, 1);
     return e;
@@ -658,7 +659,8 @@ static double click_ratio(const float* x, long a, long b)
     return (rms > 1e-9) ? maxd / rms : 0.0;
 }
 
-/* Ziel-Faktor einer Note im Test-Setup (FOLLOW_INPUT, f0 = 220 Hz = MIDI 57). */
+/* Ziel-Faktor einer Note im Test-Setup (Target Note + Pitch Snap 0 %,
+ * f0 = 220 Hz = MIDI 57). */
 static float expect_factor(int note)
 {
     return (float)exp2(((double)note - 57.0) / 12.0);

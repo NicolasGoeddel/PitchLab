@@ -30,12 +30,9 @@ typedef enum {
     PL_MIX_AUTO_AGC          = 2  /* langsamer AGC (300 ms) auf Eingangs-RMS */
 } PL_VoiceMix;
 
-/* pitchReference (identisch zu pl_factor_resolver / Choice-Indizes).
- * Im Poly-Betrieb gibt es keinen per-Stimme-Audioreferenzpfad; FOLLOW_REFERENCE
- * deckt der eigene Quellmodus REFERENCE ab (kein per-Stimme-Audiopfad). */
+/* pitchReference (identisch zu PL_PitchReference / Choice-Indizes, WP-118). */
 #define PL_POLY_REF_SNAP_TO_NOTE ( 0 )
-#define PL_POLY_REF_FOLLOW_INPUT ( 1 )
-#define PL_POLY_REF_FIXED_A4     ( 2 )
+#define PL_POLY_REF_FIXED_A4     ( 1 )
 
 /* WP-96: Grenzen der beiden Detektor-Werkzeuge. Detector Sync ist ein
  * Ziel-Latenz-Lookahead (0 = aus, 0..80 ms); Wet Attack Swell blendet nur den
@@ -122,6 +119,14 @@ void  pl_poly_engine_set_mix_mode(PL_PolyEngine* eng, int mode);
 void  pl_poly_engine_set_dry_wet(PL_PolyEngine* eng, float wet01);
 void  pl_poly_engine_set_spread(PL_PolyEngine* eng, float spread01);
 void  pl_poly_engine_set_reference(PL_PolyEngine* eng, int refMode);
+/* WP-118: Unified Pitch Snap (0..100 %, Default 100 %) und Pitch Pull
+ * (0..4 s, Default 0 = Aus) fuer MIDI Mono/Poly (Target Note). Wirken nur
+ * zusammen mit PL_POLY_REF_SNAP_TO_NOTE; 100 % Pitch Snap bleibt bit-identisch
+ * zum bisherigen Target Note. Atomare Spiegel, allokations-/lockfrei. */
+void  pl_poly_engine_set_pitch_snap(PL_PolyEngine* eng, float snapPct);
+float pl_poly_engine_get_pitch_snap(const PL_PolyEngine* eng);
+void  pl_poly_engine_set_pitch_pull(PL_PolyEngine* eng, float pullSec);
+float pl_poly_engine_get_pitch_pull(const PL_PolyEngine* eng);
 void  pl_poly_engine_set_a4(PL_PolyEngine* eng, float a4Hz);
 /* Referenz-Note des Fixed-Modus (MIDI-Note 0..127, Default 69 = A4). Wirkt
  * nur im Modus PL_POLY_REF_FIXED_A4: (440/a4)*2^((note-ref)/12). */

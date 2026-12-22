@@ -126,7 +126,8 @@ static double rms_range(const float* x, long s, long n)
 /* Basis-Konfiguration fuer klingende Stimmen (Factor 1.0 fuer Note 57). */
 static void setup_musical(PL_PolySwap* s, int maxVoices)
 {
-    pl_poly_swap_set_reference(s, PL_POLY_REF_FOLLOW_INPUT);
+    pl_poly_swap_set_reference(s, PL_POLY_REF_SNAP_TO_NOTE);
+    pl_poly_swap_set_pitch_snap(s, 0.0f);
     pl_poly_swap_set_a4(s, 440.0f);
     pl_poly_swap_set_detected_f0(s, 220.0f, 1);
     pl_poly_swap_set_dry_wet(s, 1.0f);
@@ -817,7 +818,8 @@ static long engine_dry_onset(int fft)
     pl_poly_engine_set_fft_size(e, fft, 4);
     pl_poly_engine_set_dry_wet(e, 0.0f);      /* reine Dry-Messung */
     pl_poly_engine_prepare(e, SR, 1, (int)128);
-    pl_poly_engine_set_reference(e, PL_POLY_REF_FOLLOW_INPUT);
+    pl_poly_engine_set_reference(e, PL_POLY_REF_SNAP_TO_NOTE);
+    pl_poly_engine_set_pitch_snap(e, 0.0f);
     pl_poly_engine_set_detected_f0(e, 220.0f, 1);
     pl_poly_engine_set_max_voices(e, 1);
     pl_poly_engine_note_on(e, 57, 100);

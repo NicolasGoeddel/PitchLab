@@ -118,7 +118,7 @@ static void base_block(PL_ParamBlock* b, double glideMs)
 {
     block_defaults(b);
     b->value[PL_PARAM_PITCH_SOURCE]         = (float)PL_SRC_MIDI_MONO;
-    b->value[PL_PARAM_PITCH_REFERENCE]      = 2.0f;   /* FIXED_A4 */
+    b->value[PL_PARAM_PITCH_REFERENCE]      = (float)PL_REF_FIXED_A4;
     b->value[PL_PARAM_FIXED_REFERENCE_NOTE] = 69.0f;
     b->value[PL_PARAM_A4]                   = 440.0f;
     b->value[PL_PARAM_FFT_SIZE]             = 2.0f;   /* 4096 */

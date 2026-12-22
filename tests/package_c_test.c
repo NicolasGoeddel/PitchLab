@@ -712,7 +712,8 @@ static void test_c5_midi_retrigger(void)
                 pl_poly_engine_set_psync_window_ms(eng, 40);
                 pl_poly_engine_set_formant_mode(eng, m > 0 ? 1 : 0);
                 pl_poly_engine_set_max_voices(eng, steal ? 1 : 4);
-                pl_poly_engine_set_reference(eng, PL_POLY_REF_FOLLOW_INPUT);
+                pl_poly_engine_set_reference(eng, PL_POLY_REF_SNAP_TO_NOTE);
+                pl_poly_engine_set_pitch_snap(eng, 0.0f);
                 pl_poly_engine_set_glide_ms(eng, 0.0f);
                 pl_poly_engine_set_dry_wet(eng, 1.0f);
                 pl_poly_engine_prepare(eng, PC_SR, 1, PC_BLK);
@@ -821,7 +822,8 @@ static void test_c6_four_octaves_and_rt(void)
             pl_poly_engine_set_fft_size(eng, 8192, 4);
             pl_poly_engine_set_psync_window_ms(eng, 100);
             pl_poly_engine_set_formant_mode(eng, fm);
-            pl_poly_engine_set_reference(eng, PL_POLY_REF_FOLLOW_INPUT);
+            pl_poly_engine_set_reference(eng, PL_POLY_REF_SNAP_TO_NOTE);
+            pl_poly_engine_set_pitch_snap(eng, 0.0f);
             pl_poly_engine_set_glide_ms(eng, 0.0f);
             pl_poly_engine_set_dry_wet(eng, 1.0f);
             pl_poly_engine_prepare(eng, PC_SR, 1, PC_BLK);
@@ -858,7 +860,8 @@ static void test_c6_four_octaves_and_rt(void)
             pl_poly_engine_set_psync_window_ms(eng, 100);
             pl_poly_engine_set_formant_mode(eng, SPARTA_PITCH_SHIFT_FORMANT_PRESERVE);
             pl_poly_engine_set_formant_model(eng, 1);
-            pl_poly_engine_set_reference(eng, PL_POLY_REF_FOLLOW_INPUT);
+            pl_poly_engine_set_reference(eng, PL_POLY_REF_SNAP_TO_NOTE);
+            pl_poly_engine_set_pitch_snap(eng, 0.0f);
             pl_poly_engine_set_glide_ms(eng, 0.0f);
             pl_poly_engine_set_dry_wet(eng, 1.0f);
             pl_poly_engine_prepare(eng, PC_SR, 1, PC_BLK);

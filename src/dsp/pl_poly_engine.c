@@ -129,6 +129,12 @@ static double poly_frame_rms(const float* x, int n)
  *   Vorlauf 600 ms (zurueckgenommen)      -> Loch -1,97 dB */
 #define PL_POLY_FORMANT_WARM_MS ( 200.0 )
 
+/* WP-118: Unified chromatic hysteresis & pitch pull (identisch zu pl_harmony.c,
+ * damit MIDI Mono/Poly, Scale und MIDI Chord dasselbe Ansprechverhalten haben). */
+#define PL_POLY_SNAP_HYST_SEMIS  0.65  /* unified +-65 ct chromatic hysteresis */
+#define PL_POLY_SNAP_STEP_MS    28.0f  /* unified 28 ms step confirmation */
+#define PL_POLY_SNAP_PAUSE_MS   40.0f  /* unvoiced gap triggering fresh onset */
+
 struct PL_PolyEngine {
     PL_VoicePool* pool;
     double sampleRate;
@@ -251,6 +257,18 @@ struct PL_PolyEngine {
     int   humPrevHarmonyNote[PL_MAX_VOICES];
     int   humPrevHarmonyActive[PL_MAX_VOICES];
     PL_ATOMIC_INT   refMode;
+    /* WP-118: Unified Pitch Snap/Pull (MIDI Mono/Poly + Target Note). */
+    PL_ATOMIC_FLOAT pitchSnapPct;   /* 0..100 %, default 100.0f */
+    PL_ATOMIC_FLOAT pitchPullSec;   /* 0..4 s,   default 0.0f   */
+    /* Block-Thread chromatic hysteresis & pull state (zero allocations). */
+    int    snapRefMidi;      /* locked reference MIDI note (-1 = uninitialized) */
+    int    snapRefInit;      /* 1 once snapRefMidi is valid */
+    int    snapCandMidi;     /* candidate MIDI note for step debounce (-1 = none) */
+    float  snapCandHoldMs;   /* elapsed candidate hold time (ms) */
+    float  snapUnvoicedMs;   /* consecutive unvoiced time (ms) */
+    int    snapOnsetPending; /* 1 after >= 40 ms unvoiced pause */
+    double snapSlowDrift;    /* 1-pole EMA drift (semitones) for Pitch Pull */
+    double snapKeptDev;      /* effective kept deviation applied in note_factor */
     float  a4;
     int    fixedReferenceNote; /* Fixed-Modus: Referenz-Note (Default 69) */
     float  detF0;
@@ -513,6 +531,105 @@ static float poly_apply_offset_and_clamp_ex(const PL_PolyEngine* eng,
     return (float)f;
 }
 
+/* WP-118: Unified Pitch Snap/Pull tracker (block rate, no allocations).
+ * Locks the detected chromatic note with +-0.65 st hysteresis / 28 ms step
+ * debounce, then tracks the residual deviation for Pitch Snap and Pitch Pull.
+ * In Fixed Root / Free / Fixed Stack the reference mode returns immediately. */
+static void poly_update_pitch_snap_state(PL_PolyEngine* eng, int nSamples)
+{
+    const float dtMs = (eng->sampleRate > 0.0 && nSamples > 0)
+        ? (float)((double)nSamples * 1000.0 / eng->sampleRate) : 0.0f;
+    float snapPct;
+    float pullSec;
+    double a4;
+    double inputMidi;
+    int qNow;
+    double dev;
+    double devAfterPull;
+    double snap01;
+
+    if (PL_ATOMIC_LOAD_RLX(&eng->refMode) != PL_POLY_REF_SNAP_TO_NOTE) {
+        eng->snapKeptDev = 0.0;
+        return;
+    }
+
+    snapPct = PL_ATOMIC_LOAD_RLX(&eng->pitchSnapPct);
+    if (!isfinite(snapPct)) snapPct = 100.0f;
+    if (snapPct < 0.0f) snapPct = 0.0f;
+    if (snapPct > 100.0f) snapPct = 100.0f;
+    pullSec = PL_ATOMIC_LOAD_RLX(&eng->pitchPullSec);
+    if (!isfinite(pullSec)) pullSec = 0.0f;
+    if (pullSec < 0.0f) pullSec = 0.0f;
+    if (pullSec > 4.0f) pullSec = 4.0f;
+
+    if (!eng->detVoiced || !(eng->detF0 > 0.0f) || !isfinite(eng->detF0)) {
+        eng->snapUnvoicedMs = fminf(eng->snapUnvoicedMs + dtMs, 1000.0f);
+        if (eng->snapUnvoicedMs >= PL_POLY_SNAP_PAUSE_MS) {
+            eng->snapOnsetPending = 1;
+            eng->snapCandMidi = -1;
+            eng->snapCandHoldMs = 0.0f;
+            eng->snapSlowDrift = 0.0;
+        }
+        return;
+    }
+
+    eng->snapUnvoicedMs = 0.0f;
+    a4 = (eng->a4 > 0.0f && isfinite(eng->a4)) ? (double)eng->a4 : 440.0;
+    inputMidi = 69.0 + 12.0 * log2((double)eng->detF0 / a4);
+    qNow = (int)floor(inputMidi + 0.5);
+
+    if (!eng->snapRefInit || eng->snapOnsetPending) {
+        /* Cold start or fresh phrase: lock immediately (zero attack lag). */
+        eng->snapRefMidi = qNow;
+        eng->snapRefInit = 1;
+        eng->snapOnsetPending = 0;
+        eng->snapCandMidi = -1;
+        eng->snapCandHoldMs = 0.0f;
+        eng->snapSlowDrift = 0.0;
+    } else if (fabs(inputMidi - (double)eng->snapRefMidi)
+               <= PL_POLY_SNAP_HYST_SEMIS) {
+        eng->snapCandMidi = -1;
+        eng->snapCandHoldMs = 0.0f;
+    } else {
+        if (eng->snapCandMidi < 0
+            || fabs(inputMidi - (double)eng->snapCandMidi)
+                   > PL_POLY_SNAP_HYST_SEMIS) {
+            eng->snapCandMidi = qNow;
+            eng->snapCandHoldMs = dtMs;
+        } else {
+            eng->snapCandHoldMs += dtMs;
+        }
+        if (eng->snapCandHoldMs >= PL_POLY_SNAP_STEP_MS) {
+            eng->snapRefMidi = eng->snapCandMidi;
+            eng->snapCandMidi = -1;
+            eng->snapCandHoldMs = 0.0f;
+            eng->snapSlowDrift = 0.0;
+        }
+    }
+
+    dev = inputMidi - (double)eng->snapRefMidi;
+    if (dev > 1.0) dev = 1.0;
+    if (dev < -1.0) dev = -1.0;
+    devAfterPull = dev;
+    if (pullSec > 0.02f && dtMs > 0.0f) {
+        const double dtSec = (double)dtMs * 0.001;
+        const double alpha = 1.0 - exp(-dtSec / (double)pullSec);
+        if (eng->snapSlowDrift == 0.0) {
+            if (dev != 0.0)
+                eng->snapSlowDrift = dev * alpha;
+        } else {
+            eng->snapSlowDrift += (dev - eng->snapSlowDrift) * alpha;
+            devAfterPull = dev - eng->snapSlowDrift;
+        }
+    } else {
+        eng->snapSlowDrift = 0.0;
+    }
+    snap01 = (snapPct < 0.0f) ? 0.0
+           : ((snapPct > 100.0f) ? 1.0 : (double)snapPct * 0.01);
+    eng->snapKeptDev = (snap01 >= 0.995) ? 0.0
+                     : (devAfterPull * (1.0 - snap01));
+}
+
 /* Note -> Pitch-Faktor gemaess pitchReference (Spezifikation G.2). */
 static float note_factor_ex(const PL_PolyEngine* eng, int note, float extraSemis)
 {
@@ -526,30 +643,32 @@ static float note_factor_ex(const PL_PolyEngine* eng, int note, float extraSemis
 
     switch (PL_ATOMIC_LOAD_RLX(&eng->refMode)) {
         case PL_POLY_REF_SNAP_TO_NOTE: {
-            /* Hard-Tune: Ziel-Note exakt treffen (Intonation wird verworfen).
-             * Ohne gueltige/plausible f0 wird KEIN Faktor aus dem A4-Bezug
-             * (bzw. einem Clamp) gebildet -> neutral 1.0. Der Attack bleibt
-             * damit auf der gehaltenen Tonhoehe statt "von ganz tief unten"
-             * zu starten. Audit D1: A4-Bezug nutzt eng->a4 (nicht 440). */
+            /* WP-118: Target Note mit einheitlichem Pitch Snap/Pull.
+             * 100 % Pitch Snap bleibt exakt der bisherige Target-Note-Faktor. */
             if (eng->detVoiced && eng->detF0 > 0.0f) {
-                double fn = a4 * exp2(((double)note - 69.0) / 12.0);
-                f = fn / (double)eng->detF0;
+                const double snapPct =
+                    (double)PL_ATOMIC_LOAD_RLX(&eng->pitchSnapPct);
+                if (snapPct >= 99.5) {
+                    /* 100 % Pitch Snap: exakt Target Note (bit-identisch). */
+                    double fn = a4 * exp2(((double)note - 69.0) / 12.0);
+                    f = fn / (double)eng->detF0;
+                } else {
+                    const double inputMidi = 69.0
+                        + 12.0 * log2((double)eng->detF0 / a4);
+                    double keptDev;
+                    if (eng->snapRefInit) {
+                        keptDev = eng->snapKeptDev;
+                    } else {
+                        /* Cold noteOn before first process block. */
+                        const double refN = floor(inputMidi + 0.5);
+                        const double snap01 = (snapPct < 0.0) ? 0.0
+                                            : (snapPct * 0.01);
+                        keptDev = (inputMidi - refN) * (1.0 - snap01);
+                    }
+                    f = exp2((((double)note - inputMidi) + keptDev) / 12.0);
+                }
             } else {
-                f = 1.0; /* Hold/neutral: keine ungueltige f0, kein Clamp */
-            }
-            break;
-        }
-        case PL_POLY_REF_FOLLOW_INPUT: {
-            /* Intervall relativ zum NAECHSTEN Notenraster -> Intonation bleibt.
-             * Die Audio-Referenz laeuft ueber den eigenen Modus REFERENCE, der
-             * dort per Faktor-Override an dieser Notenmathematik vorbei geht;
-             * MIDI_POLY kennt keinen per-Stimme-Audioreferenzpfad. */
-            if (eng->detVoiced && eng->detF0 > 0.0f) {
-                double refNote = 69.0
-                    + floor(12.0 * log2((double)eng->detF0 / a4) + 0.5);
-                f = exp2(((double)note - refNote) / 12.0);
-            } else {
-                f = 1.0; /* ohne Detection: neutral (kein Sprung ins Leere) */
+                f = 1.0;
             }
             break;
         }
@@ -640,8 +759,8 @@ static float voice_base_target_factor_v(const PL_PolyEngine* eng,
 
 /* WP-92 (Follow-up): Faktor-Berechnung fuer GEBROCHENE MIDI-Lagen. Die
  * ganzzahligen Pfade (note_factor_ex) bleiben unveraendert; diese Variante
- * interpoliert SNAP_TO_NOTE/FOLLOW_INPUT/FIXED_A4 stetig, damit der Glide
- * zwischen zwei Noten ohne Sprung laeuft. */
+ * interpoliert SNAP_TO_NOTE/FIXED_A4 stetig, damit der Glide zwischen zwei
+ * Noten ohne Sprung laeuft. */
 static float note_factor_float_ex(const PL_PolyEngine* eng, double midi,
                                   float extraSemis)
 {
@@ -655,19 +774,26 @@ static float note_factor_float_ex(const PL_PolyEngine* eng, double midi,
 
     switch (PL_ATOMIC_LOAD_RLX(&eng->refMode)) {
         case PL_POLY_REF_SNAP_TO_NOTE:
-            if (eng->detVoiced && eng->detF0 > 0.0f)
-                f = (a4 * exp2((midi - 69.0) / 12.0))
-                    / (double)eng->detF0;
-            else
-                f = 1.0;
-            break;
-        case PL_POLY_REF_FOLLOW_INPUT:
             if (eng->detVoiced && eng->detF0 > 0.0f) {
-                /* Bezug bleibt das naechste Notenraster (wie der ganzzahlige
-                 * Pfad); die gebrochene Lage gleitet stetig darueber. */
-                const double refNote = 69.0
-                    + floor(12.0 * log2((double)eng->detF0 / a4) + 0.5);
-                f = exp2((midi - refNote) / 12.0);
+                const double snapPct =
+                    (double)PL_ATOMIC_LOAD_RLX(&eng->pitchSnapPct);
+                if (snapPct >= 99.5) {
+                    f = (a4 * exp2((midi - 69.0) / 12.0))
+                        / (double)eng->detF0;
+                } else {
+                    const double inputMidi = 69.0
+                        + 12.0 * log2((double)eng->detF0 / a4);
+                    double keptDev;
+                    if (eng->snapRefInit) {
+                        keptDev = eng->snapKeptDev;
+                    } else {
+                        const double refN = floor(inputMidi + 0.5);
+                        const double snap01 = (snapPct < 0.0) ? 0.0
+                                            : (snapPct * 0.01);
+                        keptDev = (inputMidi - refN) * (1.0 - snap01);
+                    }
+                    f = exp2((midi - inputMidi + keptDev) / 12.0);
+                }
             } else {
                 f = 1.0;
             }
@@ -722,8 +848,8 @@ static float poly_voice_effective_factor_now(const PL_PolyEngine* eng, int v,
                                       modSemis);
 }
 
-/* WP-100b: Detektor-getriebenes MIDI-Tracking (Target Note / Relative), bei
- * dem der Pitch-Faktor durch die live detektierte f0 teilt (ohne externe
+/* WP-100b/WP-118: Detektor-getriebenes MIDI-Tracking (Target Note), bei dem
+ * der Pitch-Faktor durch die live detektierte f0 teilt (ohne externe
  * factorOverride-Modi wie Sidechain / Scale / MIDI Chord / Fixed Stack).
  * Hier steuert `Glide` ausschliesslich das MIDI-Portamento
  * (`vo->glideCurMidi`) und die Pitch-Offset-Glaettung, NIEMALS das
@@ -735,8 +861,7 @@ static int poly_is_det_midi_voice(const PL_PolyEngine* eng,
     const int ref = PL_ATOMIC_LOAD_RLX(&eng->refMode);
     if (vo == NULL || vo->factorOverrideValid)
         return 0;
-    return (ref == PL_POLY_REF_SNAP_TO_NOTE
-            || ref == PL_POLY_REF_FOLLOW_INPUT) ? 1 : 0;
+    return (ref == PL_POLY_REF_SNAP_TO_NOTE) ? 1 : 0;
 }
 
 /* Einmal pro PL_POLY_FRAME_SIZE: Glide-Lage fortschreiben und den Basis-Faktor
@@ -1130,7 +1255,17 @@ PL_PolyEngine* pl_poly_engine_create(void)
     PL_ATOMIC_STORE_RLX(&eng->humVoiceCharPct, 0.0f);
     eng->humUnvoicedMs = 0.0f;
     eng->humWasVoiced = 0;
-    PL_ATOMIC_STORE_RLX(&eng->refMode, PL_POLY_REF_FOLLOW_INPUT);
+    PL_ATOMIC_STORE_RLX(&eng->refMode, PL_POLY_REF_SNAP_TO_NOTE);
+    PL_ATOMIC_STORE_RLX(&eng->pitchSnapPct, 100.0f);
+    PL_ATOMIC_STORE_RLX(&eng->pitchPullSec, 0.0f);
+    eng->snapRefMidi = -1;
+    eng->snapRefInit = 0;
+    eng->snapCandMidi = -1;
+    eng->snapCandHoldMs = 0.0f;
+    eng->snapUnvoicedMs = 0.0f;
+    eng->snapOnsetPending = 0;
+    eng->snapSlowDrift = 0.0;
+    eng->snapKeptDev = 0.0;
     PL_ATOMIC_STORE_RLX(&eng->uiBbHarmRms, 0.0f);
     PL_ATOMIC_STORE_RLX(&eng->uiBbPercRms, 0.0f);
     PL_ATOMIC_STORE_RLX(&eng->uiAgcGain, 1.0f);
@@ -1460,6 +1595,15 @@ void pl_poly_engine_reset(PL_PolyEngine* eng)
      * bleiben ueber einen Reset erhalten (Audio-Neustart, kein neuer
      * Analyse-Bezug). */
     eng->prevDetF0 = 0.0f;
+    /* WP-118: Pitch-Snap/Pull-Tracker neu verankern (Audio-Neustart). */
+    eng->snapRefMidi = -1;
+    eng->snapRefInit = 0;
+    eng->snapCandMidi = -1;
+    eng->snapCandHoldMs = 0.0f;
+    eng->snapUnvoicedMs = 0.0f;
+    eng->snapOnsetPending = 0;
+    eng->snapSlowDrift = 0.0;
+    eng->snapKeptDev = 0.0;
     /* Der Detection-Zustand (f0/voiced) bleibt ueber einen Reset erhalten:
        Reset ist ein Audio-Neustart, kein neuer Analyse-Bezug. */
     eng->agcGain = 1.0f;
@@ -1582,6 +1726,40 @@ void pl_poly_engine_set_reference(PL_PolyEngine* eng, int refMode)
         PL_ATOMIC_STORE_RLX(&eng->refMode, refMode);
 }
 
+/* WP-118: Unified Pitch Snap (0..100 %) / Pitch Pull (0..4 s). Clamp und
+ * Non-finite-Fallback; atomar, allokations-/lockfrei. */
+void pl_poly_engine_set_pitch_snap(PL_PolyEngine* eng, float snapPct)
+{
+    if (eng == NULL)
+        return;
+    if (!isfinite(snapPct))
+        snapPct = 100.0f;
+    if (snapPct < 0.0f) snapPct = 0.0f;
+    if (snapPct > 100.0f) snapPct = 100.0f;
+    PL_ATOMIC_STORE_RLX(&eng->pitchSnapPct, snapPct);
+}
+
+float pl_poly_engine_get_pitch_snap(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? PL_ATOMIC_LOAD_RLX(&eng->pitchSnapPct) : 100.0f;
+}
+
+void pl_poly_engine_set_pitch_pull(PL_PolyEngine* eng, float pullSec)
+{
+    if (eng == NULL)
+        return;
+    if (!isfinite(pullSec))
+        pullSec = 0.0f;
+    if (pullSec < 0.0f) pullSec = 0.0f;
+    if (pullSec > 4.0f) pullSec = 4.0f;
+    PL_ATOMIC_STORE_RLX(&eng->pitchPullSec, pullSec);
+}
+
+float pl_poly_engine_get_pitch_pull(const PL_PolyEngine* eng)
+{
+    return (eng != NULL) ? PL_ATOMIC_LOAD_RLX(&eng->pitchPullSec) : 0.0f;
+}
+
 void pl_poly_engine_set_a4(PL_PolyEngine* eng, float a4Hz)
 {
     if (eng != NULL && a4Hz > 0.0f)
@@ -1645,6 +1823,8 @@ void pl_poly_engine_set_detected_f0_ex(PL_PolyEngine* eng, float f0,
     eng->unvoicedRun = 0;
 
     if (onset != 0) {
+        /* WP-118: Onset verankert den Pitch-Snap-Tracker beim naechsten Block. */
+        eng->snapOnsetPending = 1;
         /* Expliziter Attack-/Pluck-Onset vom Detektor: Oktavschutz umgehen
          * und sowohl Faktor als auch PSOLA-Periode sofort snappen.
          * WP-99e: Die frueheren WP-82/WP-82b-Humanize-Trigger sind hier
@@ -4084,6 +4264,10 @@ void pl_poly_engine_process(PL_PolyEngine* eng,
     }
 
     humActive = poly_step_block_humanize(eng, nProc, nSamples);
+
+    /* WP-118: Unified Pitch Snap/Pull-Tracker einmal pro Block vor den
+     * Stimm-Faktor-Updates fortschreiben. */
+    poly_update_pitch_snap_state(eng, nSamples);
 
     poly_track_voice_factors(eng, nProc);
 

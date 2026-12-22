@@ -10,6 +10,8 @@
  *   M5  Unabhaengiges pitchWheelRange in ALLEN 4 Modi (FREE, REFERENCE,
  *       MIDI_MONO, MIDI_POLY) + Entkopplung von bendRange (MIDI Out)
  *   M6  16-Stimmen-Stresstest mit allen Event-Typen + RT-Guard (0 Verstoesse)
+ *   UNIF1-4  WP-118: Unified Pitch Snap (0/50/100 %), Pitch Pull (1 s),
+ *            +-0.65 st Hysterese / 28 ms Debounce, RT-Guard & NaN/Inf-Schutz
  *
  * Reines C11, kein JUCE. ctest `midi_expressivity` (Label core).
  */
@@ -897,7 +899,8 @@ static void test_m_cc1_persistence(void)
 
         init_defaults(&b);
         b.value[PL_PARAM_PITCH_SOURCE]         = (float)PL_SRC_MIDI_POLY;
-        b.value[PL_PARAM_PITCH_REFERENCE]      = (float)PL_REF_FOLLOW_INPUT;
+        b.value[PL_PARAM_PITCH_REFERENCE]      = (float)PL_REF_SNAP_TO_NOTE;
+        b.value[PL_PARAM_HARMONY_TRACK]        = 0.0f; /* Pitch Snap = 0 % */
         b.value[PL_PARAM_FFT_SIZE]             = 0.0f; /* 1024 */
         b.value[PL_PARAM_MOD_DEPTH_CENTS]      = 100.0f;
         pl_instance_prepare(inst, (double)ME_SR, ME_BLK, 1, 1, &b);
@@ -1010,6 +1013,391 @@ static void test_m_cc1_persistence(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* WP-118: Unified Pitch Snap / Pitch Pull / Chromatic Hysteresis     */
+/* ------------------------------------------------------------------ */
+
+static PL_PolyEngine* unif_make_engine(int mono, int refMode,
+                                       float snapPct, float pullSec)
+{
+    PL_PolyEngine* e = pl_poly_engine_create();
+    int voices = mono ? 1 : 4;
+    if (e == NULL)
+        return NULL;
+    /* 1024 / 8 = 128-Sample-Hop -> ein Analyse-Frame je Testblock, damit
+     * die Faktor-Telemetrie blockgenau ist. */
+    pl_poly_engine_set_fft_size(e, 1024, 8);
+    pl_poly_engine_set_max_voices(e, voices);
+    if (mono)
+        pl_poly_engine_set_voice_ceiling(e, 1);
+    pl_poly_engine_set_mix_mode(e, PL_MIX_SUM_1_OVER_N);
+    pl_poly_engine_set_dry_wet(e, 1.0f);
+    pl_poly_engine_set_glide_ms(e, 0.0f);
+    pl_poly_engine_set_reference(e, refMode);
+    pl_poly_engine_set_a4(e, 440.0f);
+    pl_poly_engine_set_fixed_reference_note(e, 69);
+    pl_poly_engine_set_pitch_snap(e, snapPct);
+    pl_poly_engine_set_pitch_pull(e, pullSec);
+    pl_poly_engine_prepare(e, (double)ME_SR, 1, ME_BLK);
+    return e;
+}
+
+/* Ein Block: Detektor-f0 setzen und verarbeiten; Rueckgabe = aktueller
+ * Stimmen-Faktor (blockgenau, da Glide = 0 und Hop == Blockgroesse). */
+static float unif_step(PL_PolyEngine* e, double inMidi, int voiced,
+                       double* phase)
+{
+    float in[ME_BLK], out[ME_BLK];
+    const float* pin[1] = { in };
+    float* pout[1] = { out };
+    double f0 = voiced ? 440.0 * exp2((inMidi - 69.0) / 12.0) : 0.0;
+    if (voiced)
+        gen_sine(in, ME_BLK, f0, 0.25f, phase);
+    else
+        memset(in, 0, sizeof(in));
+    pl_poly_engine_set_detected_f0(e, (float)f0, voiced ? 1 : 0);
+    pl_poly_engine_process(e, pin, pout, 1, ME_BLK);
+    return pl_poly_engine_voice_factor(e, 0);
+}
+
+static double unif_out_midi(float factor, double inMidi)
+{
+    if (!isfinite(factor) || factor <= 0.0f)
+        return inMidi;
+    return inMidi + 12.0 * log2((double)factor);
+}
+
+/* UNIF1: Continuous Pitch Snap (0/50/100 %) in MIDI Mono & MIDI Poly. */
+static double unif1_cents(int mono, int refMode, float snapPct, float pullSec)
+{
+    const double inMidi = 60.3; /* C4 + 30 ct */
+    double ph = 0.0;
+    PL_PolyEngine* e = unif_make_engine(mono, refMode, snapPct, pullSec);
+    float factor = 1.0f;
+    double outMidi;
+    int blk;
+    if (e == NULL)
+        return 99999.0;
+    pl_poly_engine_note_on(e, 64, 100); /* MIDI E4 */
+    for (blk = 0; blk < 24; ++blk)
+        factor = unif_step(e, inMidi, 1, &ph);
+    outMidi = unif_out_midi(factor, inMidi);
+    pl_poly_engine_destroy(&e);
+    return (outMidi - 64.0) * 100.0;
+}
+
+static void test_unif1_pitch_snap(void)
+{
+    double m100p = unif1_cents(0, PL_POLY_REF_SNAP_TO_NOTE, 100.0f, 0.0f);
+    double m50p  = unif1_cents(0, PL_POLY_REF_SNAP_TO_NOTE, 50.0f, 0.0f);
+    double m0p   = unif1_cents(0, PL_POLY_REF_SNAP_TO_NOTE, 0.0f, 0.0f);
+    double m100m = unif1_cents(1, PL_POLY_REF_SNAP_TO_NOTE, 100.0f, 0.0f);
+    double m50m  = unif1_cents(1, PL_POLY_REF_SNAP_TO_NOTE, 50.0f, 0.0f);
+    double m0m   = unif1_cents(1, PL_POLY_REF_SNAP_TO_NOTE, 0.0f, 0.0f);
+    double fixedA = unif1_cents(0, PL_POLY_REF_FIXED_A4, 0.0f, 4.0f);
+    double fixedB = unif1_cents(0, PL_POLY_REF_FIXED_A4, 100.0f, 0.0f);
+    double expFixedCt = (60.3 - 5.0 - 64.0) * 100.0;
+    char d[280];
+
+    snprintf(d, sizeof(d),
+             "Poly 100/50/0%%: %+.2f/%+.2f/%+.2f ct; Mono: %+.2f/%+.2f/%+.2f ct "
+             "(Soll 0/15/30)", m100p, m50p, m0p, m100m, m50m, m0m);
+    check(fabs(m100p) < 1.0 && fabs(m50p - 15.0) < 1.0
+          && fabs(m0p - 30.0) < 1.0
+          && fabs(m100m) < 1.0 && fabs(m50m - 15.0) < 1.0
+          && fabs(m0m - 30.0) < 1.0, "UNIF1a", d);
+
+    snprintf(d, sizeof(d),
+             "Fixed Root snap0+pull4=%+.2f ct vs snap100=%+.2f ct (Soll %+.2f)",
+             fixedA, fixedB, expFixedCt);
+    check(fabs(fixedA - expFixedCt) < 0.5 && fabs(fixedB - expFixedCt) < 0.5
+          && fabs(fixedA - fixedB) < 0.01, "UNIF1b", d);
+}
+
+/* UNIF2: +-0.65 st chromatic hysteresis + 28 ms step debounce (Snap 0 %). */
+static void test_unif2_hysteresis(void)
+{
+    PL_PolyEngine* e;
+    double ph = 0.0;
+    float factor = 1.0f;
+    char d[260];
+
+    /* (a) 5.5 Hz, +-55 ct vibrato um C4+5 ct: Ref darf nie kippen. */
+    {
+        double maxJump = 0.0, maxErr = 0.0, prevOut = 0.0;
+        const int nBlocks = (ME_SR + ME_BLK - 1) / ME_BLK; /* 1 s */
+        int blk;
+        e = unif_make_engine(0, PL_POLY_REF_SNAP_TO_NOTE, 0.0f, 0.0f);
+        pl_poly_engine_note_on(e, 64, 100);
+        for (blk = 0; blk < nBlocks; ++blk) {
+            const double t = (double)(blk * ME_BLK) / (double)ME_SR;
+            const double inMidi = 60.05
+                + 0.55 * sin(2.0 * ME_PI * 5.5 * t);
+            double outMidi, refOut;
+            factor = unif_step(e, inMidi, 1, &ph);
+            outMidi = unif_out_midi(factor, inMidi);
+            refOut = 64.0 + (inMidi - 60.0);
+            if (blk > 0 && fabs(outMidi - prevOut) > maxJump)
+                maxJump = fabs(outMidi - prevOut);
+            if (fabs(outMidi - refOut) > maxErr)
+                maxErr = fabs(outMidi - refOut);
+            prevOut = outMidi;
+        }
+        pl_poly_engine_destroy(&e);
+        snprintf(d, sizeof(d),
+                 "5.5 Hz +-55 ct (C4+5 ct): maxJump=%.3f st, maxErr=%.3f st",
+                 maxJump, maxErr);
+        check(maxJump < 0.25 && maxErr < 0.05, "UNIF2a", d);
+    }
+
+    /* (b) Step C4 -> D4: 28 ms Debounce, dev waehrenddessen auf +-1 st
+     *     geklemmt (block 1: E4+1st, nicht E4+2st; ab block ~11: E4). */
+    {
+        double out1 = 0.0, out10 = 0.0, out12 = 0.0;
+        int blk;
+        ph = 0.0;
+        e = unif_make_engine(0, PL_POLY_REF_SNAP_TO_NOTE, 0.0f, 0.0f);
+        pl_poly_engine_note_on(e, 64, 100);
+        for (blk = 0; blk < 8; ++blk)
+            factor = unif_step(e, 60.0, 1, &ph);
+        for (blk = 1; blk <= 14; ++blk) {
+            double outMidi;
+            factor = unif_step(e, 62.0, 1, &ph);
+            outMidi = unif_out_midi(factor, 62.0);
+            if (blk == 1)  out1 = outMidi;
+            if (blk == 10) out10 = outMidi;
+            if (blk == 12) out12 = outMidi;
+        }
+        pl_poly_engine_destroy(&e);
+        snprintf(d, sizeof(d),
+                 "Step C4->D4: blk1=%.3f blk10=%.3f blk12=%.3f st (Soll 65/65/64)",
+                 out1, out10, out12);
+        check(fabs(out1 - 65.0) < 0.05 && fabs(out10 - 65.0) < 0.05
+              && fabs(out12 - 64.0) < 0.05, "UNIF2b", d);
+    }
+}
+
+/* UNIF3: Unified Pitch Pull (1.0 s) at Pitch Snap = 0 %. */
+static void test_unif3_pitch_pull(void)
+{
+    PL_PolyEngine* e = unif_make_engine(0, PL_POLY_REF_SNAP_TO_NOTE, 0.0f, 1.0f);
+    double ph = 0.0;
+    float factor;
+    double firstOut, steadyOut;
+    int blk, n3s;
+    char d[260];
+
+    pl_poly_engine_note_on(e, 64, 100);
+    factor = unif_step(e, 60.3, 1, &ph);
+    firstOut = unif_out_midi(factor, 60.3);
+    n3s = 3 * ME_SR / ME_BLK;
+    for (blk = 1; blk < n3s; ++blk)
+        factor = unif_step(e, 60.3, 1, &ph);
+    steadyOut = unif_out_midi(factor, 60.3);
+    snprintf(d, sizeof(d),
+             "Pull 1 s: first=%+.2f ct, after 3 s=%+.2f ct (Soll +30 / <3)",
+             (firstOut - 64.0) * 100.0, (steadyOut - 64.0) * 100.0);
+    check(fabs(firstOut - 64.3) < 0.02 && fabs(steadyOut - 64.0) < 0.03,
+          "UNIF3a", d);
+
+    /* 6 Hz +-20 ct Vibrato laeuft zu >75 % durch (>30 ct des 40-ct-pp). */
+    {
+        double minOut = 1.0e9, maxOut = -1.0e9;
+        const int settle = ME_SR / 2 / ME_BLK;
+        const int nRun = ME_SR / ME_BLK;
+        for (blk = 0; blk < settle + nRun; ++blk) {
+            const double t = (double)(blk * ME_BLK) / (double)ME_SR;
+            const double inMidi = 60.3 + 0.2 * sin(2.0 * ME_PI * 6.0 * t);
+            double out;
+            factor = unif_step(e, inMidi, 1, &ph);
+            out = unif_out_midi(factor, inMidi);
+            if (blk >= settle) {
+                if (out < minOut) minOut = out;
+                if (out > maxOut) maxOut = out;
+            }
+        }
+        snprintf(d, sizeof(d),
+                 "Pull + 6 Hz +-20 ct: pp=%.1f ct (Soll >30 ct)",
+                 (maxOut - minOut) * 100.0);
+        check((maxOut - minOut) * 100.0 > 30.0, "UNIF3b", d);
+    }
+
+    /* >40 ms Pause + frischer Onset: Drift zurueckgesetzt (volle Expression). */
+    {
+        const int nPause = (int)(0.100 * ME_SR / ME_BLK); /* 100 ms */
+        double onsetOut;
+        int k;
+        for (k = 0; k < nPause; ++k)
+            factor = unif_step(e, 0.0, 0, &ph);
+        factor = unif_step(e, 60.3, 1, &ph);
+        onsetOut = unif_out_midi(factor, 60.3);
+        snprintf(d, sizeof(d),
+                 "Fresh onset after 100 ms pause: %+.2f ct (Soll +30)",
+                 (onsetOut - 64.0) * 100.0);
+        check(fabs(onsetOut - 64.3) < 0.03, "UNIF3c", d);
+    }
+    pl_poly_engine_destroy(&e);
+}
+
+/* UNIF4: Setter-Clamps, NaN/Inf-Sicherheit und RT-Guard. */
+static void test_unif4_rt_and_safety(void)
+{
+    PL_PolyEngine* e;
+    float in[ME_BLK], out[ME_BLK];
+    const float* pin[1] = { in };
+    float* pout[1] = { out };
+    int blk, fin = 1;
+    char d[260];
+
+    e = pl_poly_engine_create();
+    pl_poly_engine_set_fft_size(e, 1024, 8);
+    pl_poly_engine_set_max_voices(e, 4);
+    pl_poly_engine_set_dry_wet(e, 1.0f);
+    pl_poly_engine_set_glide_ms(e, 0.0f);
+    pl_poly_engine_prepare(e, (double)ME_SR, 1, ME_BLK);
+
+    /* Setter-Clamps: non-finite -> Default (snap 100 / pull 0). */
+    {
+        float snapNaN, snapInf, snapLo, snapHi, snapOk;
+        float pullNaN, pullInf, pullLo, pullHi, pullOk;
+        pl_poly_engine_set_pitch_snap(e, NAN);
+        snapNaN = pl_poly_engine_get_pitch_snap(e);
+        pl_poly_engine_set_pitch_snap(e, INFINITY);
+        snapInf = pl_poly_engine_get_pitch_snap(e);
+        pl_poly_engine_set_pitch_snap(e, -50.0f);
+        snapLo = pl_poly_engine_get_pitch_snap(e);
+        pl_poly_engine_set_pitch_snap(e, 150.0f);
+        snapHi = pl_poly_engine_get_pitch_snap(e);
+        pl_poly_engine_set_pitch_snap(e, 50.0f);
+        snapOk = pl_poly_engine_get_pitch_snap(e);
+        pl_poly_engine_set_pitch_pull(e, NAN);
+        pullNaN = pl_poly_engine_get_pitch_pull(e);
+        pl_poly_engine_set_pitch_pull(e, INFINITY);
+        pullInf = pl_poly_engine_get_pitch_pull(e);
+        pl_poly_engine_set_pitch_pull(e, -1.0f);
+        pullLo = pl_poly_engine_get_pitch_pull(e);
+        pl_poly_engine_set_pitch_pull(e, 9.0f);
+        pullHi = pl_poly_engine_get_pitch_pull(e);
+        pl_poly_engine_set_pitch_pull(e, 1.5f);
+        pullOk = pl_poly_engine_get_pitch_pull(e);
+        snprintf(d, sizeof(d),
+                 "clamps: snap N/I/lo/hi/ok=%.0f/%.0f/%.0f/%.0f/%.0f "
+                 "pull N/I/lo/hi/ok=%.1f/%.1f/%.1f/%.1f/%.1f",
+                 snapNaN, snapInf, snapLo, snapHi, snapOk,
+                 pullNaN, pullInf, pullLo, pullHi, pullOk);
+        check(fabs(snapNaN - 100.0f) < 1e-3 && fabs(snapInf - 100.0f) < 1e-3
+              && fabs(snapLo) < 1e-3 && fabs(snapHi - 100.0f) < 1e-3
+              && fabs(snapOk - 50.0f) < 1e-3
+              && fabs(pullNaN) < 1e-3 && fabs(pullInf) < 1e-3
+              && fabs(pullLo) < 1e-3 && fabs(pullHi - 4.0f) < 1e-3
+              && fabs(pullOk - 1.5f) < 1e-3, "UNIF4a", d);
+    }
+
+    /* Audio-/Detektor-NaN/Inf + Modus-Sweep unter RT-Guard. */
+    pl_poly_engine_note_on(e, 64, 100);
+    pl_rt_guard_reset();
+    for (blk = 0; blk < 64; ++blk) {
+        int k;
+        for (k = 0; k < ME_BLK; ++k) {
+            int idx = blk * ME_BLK + k;
+            in[k] = 0.25f * (float)sin(2.0 * ME_PI * 266.18
+                                      * (double)idx / (double)ME_SR);
+            if (idx % 37 == 0) in[k] = NAN;
+            else if (idx % 41 == 0) in[k] = INFINITY;
+        }
+        pl_poly_engine_set_reference(e, ((blk / 8) % 2)
+            ? PL_POLY_REF_FIXED_A4 : PL_POLY_REF_SNAP_TO_NOTE);
+        pl_poly_engine_set_pitch_snap(e, (float)((blk * 7) % 101));
+        pl_poly_engine_set_pitch_pull(e, (float)((blk % 9) * 0.5f));
+        if (blk == 5) pl_poly_engine_set_detected_f0(e, NAN, 1);
+        else if (blk == 6) pl_poly_engine_set_detected_f0(e, INFINITY, 1);
+        else pl_poly_engine_set_detected_f0(e, 266.18f, 1);
+        pl_rt_guard_enter("UNIF4 engine");
+        pl_poly_engine_process(e, pin, pout, 1, ME_BLK);
+        pl_rt_guard_exit();
+        if (!all_finite(out, ME_BLK))
+            fin = 0;
+    }
+    {
+        int viol = pl_rt_guard_violation_count();
+        snprintf(d, sizeof(d),
+                 "Engine sweep: finite=%d rt_viol=%d", fin, viol);
+        check(fin && viol == 0, "UNIF4b", d);
+    }
+    pl_poly_engine_destroy(&e);
+
+    /* Instance-Sweep: MIDI Mono/Poly, Target/Fixed, snap/pull, NaN/Inf. */
+    {
+        PL_Instance* inst = pl_instance_create();
+        PL_ParamBlock b;
+        PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+        float inL[ME_BLK], inR[ME_BLK], outL[ME_BLK], outR[ME_BLK];
+        const float* ipin[2] = { inL, inR };
+        float* ipout[2] = { outL, outR };
+        int no = 0, k, fin2 = 1;
+        init_defaults(&b);
+        b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_MIDI_POLY;
+        b.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_SNAP_TO_NOTE;
+        b.value[PL_PARAM_FFT_SIZE] = 0.0f;
+        b.value[PL_PARAM_GLIDE_MS] = 0.0f;
+        b.value[PL_PARAM_DRY_WET] = 100.0f;
+        pl_instance_prepare(inst, (double)ME_SR, ME_BLK, 2, 2, &b);
+        pl_rt_guard_reset();
+        for (blk = 0; blk < 96; ++blk) {
+            PL_MidiInEvent evs[1];
+            int nev = 0;
+            if (blk % 8 == 0) {
+                b.value[PL_PARAM_PITCH_SOURCE] =
+                    ((blk / 8) % 2) ? (float)PL_SRC_MIDI_MONO
+                                    : (float)PL_SRC_MIDI_POLY;
+                b.value[PL_PARAM_PITCH_REFERENCE] =
+                    ((blk / 16) % 2) ? (float)PL_REF_FIXED_A4
+                                     : (float)PL_REF_SNAP_TO_NOTE;
+                b.generation++;
+            }
+            if (blk % 12 == 0) {
+                b.value[PL_PARAM_HARMONY_TRACK] = (float)((blk * 11) % 101);
+                b.value[PL_PARAM_HARMONY_PULL_SEC] =
+                    (float)((blk % 9) * 0.5f);
+                b.generation++;
+            }
+            if (blk == 24) { b.value[PL_PARAM_HARMONY_TRACK] = NAN;
+                             b.generation++; }
+            if (blk == 25) { b.value[PL_PARAM_HARMONY_TRACK] = INFINITY;
+                             b.generation++; }
+            if (blk == 26) { b.value[PL_PARAM_HARMONY_PULL_SEC] = NAN;
+                             b.generation++; }
+            if (blk == 27) { b.value[PL_PARAM_HARMONY_PULL_SEC] = INFINITY;
+                             b.generation++; }
+            for (k = 0; k < ME_BLK; ++k) {
+                int idx = blk * ME_BLK + k;
+                inL[k] = 0.25f * (float)sin(2.0 * ME_PI * 266.18
+                                            * (double)idx / (double)ME_SR);
+                if (idx % 37 == 0) inL[k] = NAN;
+                else if (idx % 41 == 0) inL[k] = INFINITY;
+                inR[k] = inL[k];
+            }
+            if (blk == 0)
+                evs[nev++] = mk_ev(PL_MIDIIN_NOTE_ON, 64, 100, 0, 0);
+            pl_rt_guard_enter("UNIF4 instance");
+            pl_instance_begin_block(inst, &b);
+            pl_instance_process(inst, ipin, ipout, 2, 2, ME_BLK,
+                                nev ? evs : NULL, nev,
+                                oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+            pl_rt_guard_exit();
+            if (!all_finite(outL, ME_BLK) || !all_finite(outR, ME_BLK))
+                fin2 = 0;
+        }
+        {
+            int viol2 = pl_rt_guard_violation_count();
+            snprintf(d, sizeof(d),
+                     "Instance sweep: finite=%d rt_viol=%d", fin2, viol2);
+            check(fin2 && viol2 == 0, "UNIF4c", d);
+        }
+        pl_instance_destroy(&inst);
+    }
+}
+
 int main(void)
 {
     printf("PitchLab Paket M - MIDI-Expressivitaet & 16 Stimmen (SR=%d)\n", ME_SR);
@@ -1020,6 +1408,10 @@ int main(void)
     test_m5_pitch_wheel_all_modes();
     test_m6_rt_guard_stress();
     test_m_cc1_persistence();
+    test_unif1_pitch_snap();
+    test_unif2_hysteresis();
+    test_unif3_pitch_pull();
+    test_unif4_rt_and_safety();
     printf("\nSUMMARY: %d failure(s)\n", g_failures);
     return g_failures ? 1 : 0;
 }
