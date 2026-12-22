@@ -7,6 +7,7 @@ Parameter metadata comes from `src/core/pl_params.c`, descriptions come
 from `hosts/dpf/PitchLabDpfUIHelp.cpp`, and section grouping mirrors the
 actual UI layout in `hosts/dpf/PitchLabDpfUI*.cpp`.
 
+For the header bar, 7-stage signal chain, and visualizers, see [INTERFACE.md](INTERFACE.md).
 For the full automatable contract table (ranges, steps, defaults, and
 targets), see [PARAMETERS.md](PARAMETERS.md).
 

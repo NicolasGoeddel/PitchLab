@@ -76,6 +76,12 @@ Key structural checks included in `core`:
 - `ui_param_coverage` — verifies all descriptor parameters match `docs/PARAMETERS.md` and are bound in `hosts/dpf`.
 - `core_include_hygiene` — enforces that `src/core`, `src/dsp`, `src/analysis`, and `src/midi` remain pure C11 without host/DPF/ImGui includes.
 
+To regenerate documentation screenshots after UI changes (requires `build-dpf/`, `xvfb-run`, and ImageMagick):
+
+```sh
+./tools/screenshots/generate.sh
+```
+
 > **Note on `engine_stability` (T2):** The 14–16 kHz noise-band test reports ~1.2554 dB against a 1.0 dB threshold. A deterministic 15 kHz sine measures 0.0000 dB. This is an accepted measurement-noise limitation; do **not** alter the threshold.
 
 ## CI Script (`scripts/ci.sh`)

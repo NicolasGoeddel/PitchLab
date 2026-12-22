@@ -44,6 +44,7 @@ Build outputs are written to `build-dpf/bin/` (`PitchLab.clap`, `PitchLab.lv2`, 
 
 ## Documentation
 
+- [Interface & Visualizers](docs/INTERFACE.md) — header telemetry, 7-stage signal chain, and the 4 real-time views.
 - [UI Controls Guide](docs/CONTROLS.md) — deck tabs, quick-bar controls, and plain-English descriptions.
 - [Parameter Reference](docs/PARAMETERS.md) — generated contract table of all 103 host parameters.
 - [Building & Testing](docs/BUILDING.md) — CMake options, test suites, sanitizers, CI, and host notes.

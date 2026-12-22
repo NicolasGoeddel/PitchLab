@@ -25,7 +25,7 @@ PitchLab uses **Semantic Versioning** (`MAJOR.MINOR.PATCH`) with [`VERSION`](../
    make && make test && make test-dpf
    ./scripts/ci.sh --fast
    ```
-   If the UI layout or controls changed significantly, refresh screenshots under `docs/images/` using the screenshot tool.
+   If the UI layout or controls changed significantly, refresh screenshots under `docs/images/` using `./tools/screenshots/generate.sh`.
 5. **Commit & tag (only push after explicit approval):**
    ```sh
    git commit -m "release: v<X.Y.Z>"
