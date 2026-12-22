@@ -130,6 +130,11 @@ command -v "$CTEST_BIN" >/dev/null 2>&1 || {
 
 # Leer = CMake-native Parallelitaet; unquoted Expansion ist hier beabsichtigt.
 PARALLEL_JOBS=$JOBS
+if [ -n "$JOBS" ]; then
+    CTEST_JOBS=$JOBS
+else
+    CTEST_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+fi
 
 now() { date +%s; }
 
@@ -187,7 +192,7 @@ step_core() {
         -DPL_WITH_DPF=OFF \
         -DPL_BUILD_TESTS=ON
     "$CMAKE_BIN" --build "$CORE_DIR" --parallel ${PARALLEL_JOBS}
-    "$CTEST_BIN" --test-dir "$CORE_DIR" -L core --output-on-failure
+    "$CTEST_BIN" --test-dir "$CORE_DIR" -L core --parallel "$CTEST_JOBS" --output-on-failure
 }
 
 step_full() {
@@ -197,9 +202,9 @@ step_full() {
         -DPL_ENABLE_FORMANT_NN=ON \
         -DPL_BUILD_TESTS=ON
     "$CMAKE_BIN" --build "$TEST_DIR" --parallel ${PARALLEL_JOBS}
-    "$CTEST_BIN" --test-dir "$TEST_DIR" -L core --output-on-failure
+    "$CTEST_BIN" --test-dir "$TEST_DIR" -L core --parallel "$CTEST_JOBS" --output-on-failure
     if have_ref_sources; then
-        "$CTEST_BIN" --test-dir "$TEST_DIR" -L ref --output-on-failure
+        "$CTEST_BIN" --test-dir "$TEST_DIR" -L ref --parallel "$CTEST_JOBS" --output-on-failure
     else
         printf 'Hinweis: A/B-Null-Referenzquellen fehlen; ctest -L ref wird uebersprungen.\n'
     fi
@@ -229,9 +234,9 @@ step_asan() {
         -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined" \
         -DCMAKE_MODULE_LINKER_FLAGS="-fsanitize=address,undefined"
     "$CMAKE_BIN" --build "$ASAN_DIR" --parallel ${PARALLEL_JOBS}
-    "$CTEST_BIN" --test-dir "$ASAN_DIR" -L core --output-on-failure
+    "$CTEST_BIN" --test-dir "$ASAN_DIR" -L core --parallel "$CTEST_JOBS" --output-on-failure
     if have_ref_sources; then
-        "$CTEST_BIN" --test-dir "$ASAN_DIR" -L ref --output-on-failure
+        "$CTEST_BIN" --test-dir "$ASAN_DIR" -L ref --parallel "$CTEST_JOBS" --output-on-failure
     else
         printf 'Hinweis: A/B-Null-Referenzquellen fehlen; ctest -L ref wird uebersprungen.\n'
     fi
@@ -256,9 +261,9 @@ step_tsan() {
         -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread" \
         -DCMAKE_MODULE_LINKER_FLAGS="-fsanitize=thread"
     "$CMAKE_BIN" --build "$TSAN_DIR" --parallel ${PARALLEL_JOBS}
-    "$CTEST_BIN" --test-dir "$TSAN_DIR" -L core --output-on-failure
+    "$CTEST_BIN" --test-dir "$TSAN_DIR" -L core --parallel "$CTEST_JOBS" --output-on-failure
     if have_ref_sources; then
-        "$CTEST_BIN" --test-dir "$TSAN_DIR" -L ref --output-on-failure
+        "$CTEST_BIN" --test-dir "$TSAN_DIR" -L ref --parallel "$CTEST_JOBS" --output-on-failure
     else
         printf 'Hinweis: A/B-Null-Referenzquellen fehlen; ctest -L ref wird uebersprungen.\n'
     fi

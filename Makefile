@@ -40,6 +40,8 @@ IMGUI_PATH     ?= $(CURDIR)/third_party/imgui
 # DPF-Tests laufen unter ASan/UBSan (Plan I.2 / Paket I Gate).
 DPF_SAN_FLAGS  ?= -fsanitize=address,undefined -fno-omit-frame-pointer -g -O1
 DPF_ART_DIR    := $(DPF_BUILD_DIR)/bin
+# Parallele ctest-Ausfuehrung (Default: alle CPU-Kerne; Override z. B. TEST_JOBS=4).
+TEST_JOBS      ?= $(shell nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 
 # Installationsziele. PREFIX (Default HOME) bestimmt die Basis; HOME- und
 # PREFIX-Overrides sowie direkte INSTALL_*-Overrides werden beruecksichtigt.
@@ -86,7 +88,7 @@ test: _check_dpf_submodules _check_build_dir
 		-DPL_BUILD_TESTS=ON \
 		-DDPF_PATH="$(DPF_PATH)" -DIMGUI_PATH="$(IMGUI_PATH)"
 	$(CMAKE) --build "$(CORE_TEST_DIR)" --parallel
-	$(CTEST) --test-dir "$(CORE_TEST_DIR)" -L core --output-on-failure
+	$(CTEST) --test-dir "$(CORE_TEST_DIR)" -L core --parallel $(TEST_JOBS) --output-on-failure
 
 # Schutz gegen einen CMake-Cache aus einem anderen Quellbaum (z. B. nach
 # Umbenennen/Verschieben/Kopieren des Repos). CMake bricht in diesem Fall mit
@@ -184,7 +186,7 @@ test-dpf: _check_dpf_submodules
 	$(CMAKE) --build "$(DPF_TEST_DIR)" --parallel \
 		--target pl_dpf_adapter_test pl_dpf_presets_test pl_dpf_viz_test
 	$(CTEST) --test-dir "$(DPF_TEST_DIR)" \
-		-R "^(dpf_adapter|dpf_presets|dpf_viz)$$" --output-on-failure
+		-R "^(dpf_adapter|dpf_presets|dpf_viz)$$" --parallel $(TEST_JOBS) --output-on-failure
 
 # Alias: bisherige Aufrufe/Workflows bleiben gueltig.
 dpf: build
@@ -224,6 +226,7 @@ help:
 	@echo "  DPF_BUILD_DIR = $(DPF_BUILD_DIR)"
 	@echo "  DPF_TEST_DIR  = $(DPF_TEST_DIR)"
 	@echo "  CORE_TEST_DIR = $(CORE_TEST_DIR)"
+	@echo "  TEST_JOBS     = $(TEST_JOBS)   (parallele ctest-Jobs)"
 	@echo "  PREFIX        = $(PREFIX)"
 	@echo "  INSTALL_CLAP  = $(INSTALL_CLAP)"
 	@echo "  INSTALL_VST3  = $(INSTALL_VST3)"
