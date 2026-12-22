@@ -8,6 +8,28 @@
 
 ---
 
+## WP-118 — Einheitliches `Pitch Snap` & `Pitch Pull`, UI-Telemetrie-Seqlock & Paralleles `ctest` (2026-12-22) ✅️
+
+Umgesetzt gemäß [`PLAN_WP118_UNIFIED_PITCH_SNAP.md`](PLAN_WP118_UNIFIED_PITCH_SNAP.md) und [`PLAN_WP118B_UI_TELEMETRY_SEQLOCK.md`](PLAN_WP118B_UI_TELEMETRY_SEQLOCK.md) auf `feat/wp118-unified-pitch-snap` (`c4e61b2`, `207ad07`, `8a4c275`; per Fast-Forward nach `main` gemergt). **0 Parameter hinzugefügt/entfernt** (`103` unverändert; in `tests/baseline/params_golden.txt` und `docs/PARAMETERS.md` gezielt nur die `pitchReference`-Zeile aktualisiert; `tests/baseline/instance_render.txt` 100 % unverändert, `0 ms` Zusatzlatenz).
+
+**Umfang (`U1–U4` + Mini-Fix `WP-118b` + Test-Parallelisierung):**
+- **2-Wege-`MIDI Tracking` (`Target Note` / `Fixed Root`, `U1`):**
+  - `PL_REF_FOLLOW_INPUT` / `PL_POLY_REF_FOLLOW_INPUT` („Relative“) vollständig aus `src/`, `hosts/` und `tests/` entfernt; `pitchReference` ist jetzt eine klare 2-Wege-Wahl (`Target Note = 0`, `Fixed Root = 1`).
+- **Einheitliches `Pitch Snap` & `Pitch Pull` inkl. chromatischer Hysterese (`U2`):**
+  - `src/dsp/pl_poly_engine.{h,c}`, `src/dsp/pl_poly_swap.{h,c}`, `src/core/pl_instance.c`: `Pitch Snap` (`0..100 %`) und `Pitch Pull` (`0..4 s`) wirken jetzt identisch in `MIDI Mono`/`MIDI Poly` (`Target Note`), `Scale` und `MIDI Chord`. Bei `Pitch Snap = 100 %` bleibt `Target Note` 100 % bit-identisch; bei `< 100 %` greift dieselbe chromatische Hysterese wie im Harmonizer (`±0,65 st`, `28 ms` Bestätigung, `±1,0 st` Entprell-Klemme, `40 ms` Pausen-Reset) plus 1-Pol-`Pitch Pull`.
+- **UI-Konsolidierung (`U3`):**
+  - `hosts/dpf/PitchLabDpfUIDeckCore.cpp`, `PitchLabDpfUIDeckHarmony.cpp`, `PitchLabDpfUIControls.cpp`, `PitchLabDpfUIHelp.cpp`: `Pitch Snap` und `Pitch Pull` aus *Harmony (Voicing & Feel)* nach *Voices & Mix (Pitch Control & Glide)* umgezogen (8 kompakte Zeilen, 20/23 px), `MIDI Tracking` als 2-Segment-Leiste, kontextsensitive `paramEnabled()`/`paramContextHint()`-Regeln und aktualisierte Hilfetexte.
+- **UI-Telemetrie-Seqlock (`WP-118b`):**
+  - `src/core/pl_instance.c`: `_Atomic uint32_t uiSeq` Seqlock klammert `uiF0`/`uiVoiced` (jetzt am Block-Ende) gemeinsam mit `uiVoiceFactor[]` (und `prepare()`-Reset) sowie begrenzten Retry-Loop (`max. 8`) in `pl_instance_get_ui()`. Behebt die 1-Frame-V-Zacken auf den grünen Piano-Roll-Linien bei starkem Vibrato mit `Pitch Snap = 100 %`, ohne den Audiopfad zu berühren.
+- **Paralleles `ctest` (`Makefile`, `scripts/ci.sh`):**
+  - `TEST_JOBS` (Default: alle CPU-Kerne via `nproc`) bzw. `CTEST_JOBS` in allen `ctest`-Läufen (`make test`, `make test-dpf`, `scripts/ci.sh`). Gemessene Beschleunigung auf 16 Kernen: `ctest -L core` **61,2 s → 8,3 s (7,4× schneller)**, `make test-dpf` (ASan/UBSan) **9,7 s → 5,7 s**.
+- **Tests (`U4` + `UNIF5`):** Bestehende Tests migriert, neue Tests **`UNIF1`–`UNIF5`** in `tests/midi_expressivity_test.c` ergänzt.
+
+**Verifikation (2026-12-22):**
+- `make test` (**106/106 PASS** in `8,3 s`), `make test-dpf` (ASan/UBSan **3/3 PASS** in `5,7 s`), `make` (4 Artefakte, **0 Warnungen**), `gen_parameters_doc.py --check` & `ui_param_coverage.py` (**103/103 PASS, 0 Befunde**), `./scripts/ci.sh` auf WP-118 (`c4e61b2`) komplett grün.
+
+---
+
 ## WP-117 — Direkteres Scale-Tracking & Attack-Overshoot-Fix (2026-12-22) ✅️
 
 Umgesetzt gemäß [`PLAN_WP117_SCALE_TRACKING.md`](PLAN_WP117_SCALE_TRACKING.md) auf `feat/wp117-scale-tracking` (`ebd2d21`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`103` unverändert; `tests/baseline/params_golden.txt`, `instance_render.txt`, `dataset_golden.csv` und `ab_null` 100 % unverändert, `0 ms` Zusatzlatenz; `Pitch Snap = 100 %` und `MIDI Chord` 100 % bit-identisch).
