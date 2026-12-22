@@ -14,6 +14,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -731,14 +732,14 @@ static void msw4_chord_hold_off(void)
 /* ------------------------------------------------------------------ */
 typedef struct {
     PL_MidiDelay* md;
-    volatile int stop;
+    _Atomic int stop;
 } DelayRaceCtx;
 
 static void* delay_setter_thread(void* arg)
 {
     DelayRaceCtx* c = (DelayRaceCtx*)arg;
     int i;
-    for (i = 0; i < 20000 && !c->stop; ++i)
+    for (i = 0; i < 20000 && !atomic_load_explicit(&c->stop, memory_order_relaxed); ++i)
         pl_midi_delay_set_delay(c->md, (i % 7) * 16);
     return NULL;
 }
@@ -816,7 +817,7 @@ static void msw5_midi_pipeline(void)
         DelayRaceCtx ctx;
         pthread_t th;
         ctx.md = md;
-        ctx.stop = 0;
+        atomic_init(&ctx.stop, 0);
         pthread_create(&th, NULL, delay_setter_thread, &ctx);
         for (i = 0; i < 5000; ++i) {
             PL_MidiEvent e2;
@@ -827,7 +828,7 @@ static void msw5_midi_pipeline(void)
             (void)pl_midi_delay_push(md, (long long)i, &e2);
             (void)pl_midi_delay_pop(md, (long long)i, 16, out, offs, 300);
         }
-        ctx.stop = 1;
+        atomic_store_explicit(&ctx.stop, 1, memory_order_relaxed);
         pthread_join(th, NULL);
     }
     pl_midi_delay_destroy(&md);
@@ -938,22 +939,22 @@ static void freeze_capture(PL_Freeze* f, double seconds)
 
 typedef struct {
     PL_Freeze* f;
-    volatile int stop;
-    int bad;
+    _Atomic int stop;
+    _Atomic int bad;
 } FreezeRaceCtx;
 
 static void* freeze_cfg_thread(void* arg)
 {
     FreezeRaceCtx* c = (FreezeRaceCtx*)arg;
     int i;
-    for (i = 0; i < 20000 && !c->stop; ++i) {
+    for (i = 0; i < 20000 && !atomic_load_explicit(&c->stop, memory_order_relaxed); ++i) {
         pl_freeze_set_mode(c->f, i % 3);
         pl_freeze_set_xfade_pct(c->f, 5.0f + (float)(i % 40));
         pl_freeze_set_auto_level(c->f, i & 1);
         {
             const float ms = pl_freeze_get_xfade_eff_ms(c->f);
             if (!isfinite(ms) || ms < 0.0f)
-                c->bad = 1;
+                atomic_store_explicit(&c->bad, 1, memory_order_relaxed);
         }
     }
     return NULL;
@@ -1037,17 +1038,17 @@ static void msw6_freeze_and_harmony(void)
         FreezeRaceCtx ctx;
         pthread_t th;
         ctx.f = f;
-        ctx.stop = 0;
-        ctx.bad = 0;
+        atomic_init(&ctx.stop, 0);
+        atomic_init(&ctx.bad, 0);
         pthread_create(&th, NULL, freeze_cfg_thread, &ctx);
         for (blk = 0; blk < 4000; ++blk) {
             (void)pl_freeze_process(f, in, out, 128);
             if (!all_finite(out, 128))
-                ctx.bad = 1;
+                atomic_store_explicit(&ctx.bad, 1, memory_order_relaxed);
         }
-        ctx.stop = 1;
+        atomic_store_explicit(&ctx.stop, 1, memory_order_relaxed);
         pthread_join(th, NULL);
-        check(ctx.bad == 0, "MSW6c",
+        check(atomic_load_explicit(&ctx.bad, memory_order_relaxed) == 0, "MSW6c",
               "concurrent freeze setters/getter/process TSan-clean");
     }
     pl_freeze_destroy(&f);
