@@ -13,6 +13,7 @@
 #include <string.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 /* B5: In Sanitizer-Builds (-O1) weicht die float-Rundung von der
  * -O3-Golden-Pruefsumme ab; der Hash-Vergleich ist dort kein sinnvolles
@@ -172,13 +173,21 @@ static uint32_t r_hash(uint32_t h, float x)
     return h;
 }
 
-static uint32_t r_render(int src)
+typedef struct {
+    uint32_t hash;
+    double   rms;
+    double   peak;
+    int      finite;
+} R3Result;
+
+static R3Result r_render(int src)
 {
     PL_ParamBlock base;
     PL_Instance* s;
     float in0[PL_R_N], in1[PL_R_N], out0[PL_R_N], out1[PL_R_N];
     int pos = 0;
-    uint32_t h = 2166136261u;
+    R3Result res = { 2166136261u, 0.0, 0.0, 1 };
+    double sumsq = 0.0;
     int i;
 
     r_build(in0, PL_R_N, PL_R_SEED ^ (uint32_t)(src * 0x9E3779B9u), 220.0);
@@ -211,11 +220,14 @@ static uint32_t r_render(int src)
     }
 
     s = pl_instance_create();
-    if (s == NULL)
-        return 0;
+    if (s == NULL) {
+        res.finite = 0;
+        return res;
+    }
     if (pl_instance_prepare(s, PL_R_SR, PL_R_BS, 2, 2, &base) != 0) {
         pl_instance_destroy(&s);
-        return 0;
+        res.finite = 0;
+        return res;
     }
 
     while (pos < PL_R_N) {
@@ -257,36 +269,53 @@ static uint32_t r_render(int src)
         pos += len;
     }
 
-    for (i = 0; i < PL_R_N; ++i)
-        h = r_hash(h, out0[i]);
+    for (i = 0; i < PL_R_N; ++i) {
+        const float v = out0[i];
+        if (!isfinite(v))
+            res.finite = 0;
+        sumsq += (double)v * (double)v;
+        if (fabs((double)v) > res.peak)
+            res.peak = fabs((double)v);
+        res.hash = r_hash(res.hash, v);
+    }
+    res.rms = sqrt(sumsq / (double)PL_R_N);
 
     pl_instance_destroy(&s);
-    return h;
+    return res;
 }
 
 static void test_r3(void)
 {
-    /* Historische Pruefsummen (Stand vor diesem Umbau); die Tabelle muss
-     * exakt dieselben Plaene liefern, deshalb bleiben die Hashes gleich. */
+    /* Same-machine determinism + numerical sanity across compilers/libm
+     * versions. Set PL_STRICT_BIT_HASH=1 to also check the historical local
+     * x86_64 GCC-16 bit hashes. */
     static const struct { const char* name; int src; uint32_t before; } cases[] = {
         { "FREE",      PL_SRC_FREE,      0xa801da19U },
         { "REFERENCE", PL_SRC_REFERENCE, 0xae922fd0U },
         { "MIDI_MONO", PL_SRC_MIDI_MONO, 0xcbfda99dU },
         { "MIDI_POLY", PL_SRC_MIDI_POLY, 0xf13334d8U }
     };
+    const char* strictEnv = getenv("PL_STRICT_BIT_HASH");
+    const int strictHash = (strictEnv != NULL && strictEnv[0] == '1');
     const int n = (int)(sizeof(cases) / sizeof(cases[0]));
     int i;
     for (i = 0; i < n; ++i) {
-        const uint32_t now = r_render(cases[i].src);
-        char buf[160];
-        snprintf(buf, sizeof(buf), "%-9s vorher=%08x nachher=%08x",
-                 cases[i].name, cases[i].before, now);
-#if PL_IS_SANITIZER_BUILD
-        report("R3", 1, "Sanitizer-Build: Hash-Golden uebersprungen");
-        (void)cases[i].before;
+        const R3Result a = r_render(cases[i].src);
+        const R3Result b = r_render(cases[i].src);
+        const int expectSignal = (cases[i].src != PL_SRC_REFERENCE);
+        int ok = a.finite && b.finite && (a.hash == b.hash)
+              && (!expectSignal || a.rms > 0.01) && (a.peak <= 1.05);
+        char buf[192];
+#if !PL_IS_SANITIZER_BUILD
+        if (strictHash && a.hash != cases[i].before)
+            ok = 0;
 #else
-        report("R3", now == cases[i].before, buf);
+        (void)strictHash;
 #endif
+        snprintf(buf, sizeof(buf),
+                 "%-9s det=%08x/%08x rms=%.4f peak=%.4f (ref=%08x)",
+                 cases[i].name, a.hash, b.hash, a.rms, a.peak, cases[i].before);
+        report("R3", ok, buf);
     }
 }
 

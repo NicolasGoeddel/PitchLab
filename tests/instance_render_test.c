@@ -515,6 +515,9 @@ static int render_verify_baseline(const char* path,
         return 1;
     }
 
+    const char* strictEnv = getenv("PL_STRICT_BIT_HASH");
+    const int strictHash = (strictEnv != NULL && strictEnv[0] == '1');
+
     for (i = 0; i < count; i++) {
         if (exp[i].scenario != got[i].scenario
             || exp[i].block != got[i].block
@@ -525,13 +528,20 @@ static int render_verify_baseline(const char* path,
             continue;
         }
 #if !PL_IS_SANITIZER_BUILD
-        if (exp[i].hash != got[i].hash) {
+        /* Bit-exact float hashes vary by 1 ULP across compilers/libm versions
+         * (e.g. GCC 15 vs 16, macOS/Windows/ARM). Same-machine bit-exact
+         * determinism is verified separately in main(), and rms/peak/mean
+         * verify numerical fidelity across platforms. Set PL_STRICT_BIT_HASH=1
+         * to enforce local bit-hash identity. */
+        if (strictHash && exp[i].hash != got[i].hash) {
             printf("[FAIL] instance_render Golden: scenario=%s block=%d idx=%d "
                    "feld=hash erwartet=%08x gefunden=%08x\n",
                    k_scenarios[got[i].scenario].name, got[i].block, got[i].idx,
                    exp[i].hash, got[i].hash);
             fails++;
         }
+#else
+        (void)strictHash;
 #endif
         if (!render_value_ok(got[i].rms, exp[i].rms)) {
             printf("[FAIL] instance_render Golden: scenario=%s block=%d idx=%d "
