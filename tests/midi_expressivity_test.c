@@ -12,6 +12,7 @@
  *   M6  16-Stimmen-Stresstest mit allen Event-Typen + RT-Guard (0 Verstoesse)
  *   UNIF1-4  WP-118: Unified Pitch Snap (0/50/100 %), Pitch Pull (1 s),
  *            +-0.65 st Hysterese / 28 ms Debounce, RT-Guard & NaN/Inf-Schutz
+ *   UNIF5    WP-118b: UI-Telemetrie-Seqlock (uiF0 + uiVoiceFactor[] synchron)
  *
  * Reines C11, kein JUCE. ctest `midi_expressivity` (Label core).
  */
@@ -1398,6 +1399,110 @@ static void test_unif4_rt_and_safety(void)
     }
 }
 
+/* UNIF5: WP-118b UI-Telemetrie-Seqlock. Detektor-f0 und uiVoiceFactor[]
+ * werden im selben Schnappschuss veroeffentlicht; die UI sieht nie neues f0
+ * mit dem Stimmen-Faktor des Vorgaengerblocks. */
+static void test_unif5_ui_telemetry_pitch_factor_sync(void)
+{
+    PL_Instance* inst = pl_instance_create();
+    PL_ParamBlock b;
+    PL_MidiInEvent ev[3];
+    PL_MidiOutEvent oev[PL_INSTANCE_MAX_OUT_EVENTS];
+    PL_UiState ui;
+    float inL[ME_BLK], inR[ME_BLK], outL[ME_BLK], outR[ME_BLK];
+    const float* pin[2] = { inL, inR };
+    float* pout[2] = { outL, outR };
+    double phase = 0.0;
+    const int nBlocks = (int)(0.6 * ME_SR / ME_BLK + 0.5);
+    int blk, v, no = 0;
+    unsigned long long voicedBlocks = 0, checks = 0, fails = 0;
+    double maxAbsCt = 0.0;
+    int finiteOk = 1;
+    char d[300];
+
+    init_defaults(&b);
+    b.value[PL_PARAM_PITCH_SOURCE]     = (float)PL_SRC_MIDI_POLY;
+    b.value[PL_PARAM_PITCH_REFERENCE]  = (float)PL_REF_SNAP_TO_NOTE;
+    b.value[PL_PARAM_HARMONY_TRACK]    = 100.0f; /* Pitch Snap = 100 % */
+    b.value[PL_PARAM_HARMONY_PULL_SEC] = 0.0f;
+    b.value[PL_PARAM_GLIDE_MS]         = 34.0f;
+    b.value[PL_PARAM_PORTAMENTO_MODE]  = 8.0f;
+    b.value[PL_PARAM_ENGINE_MOTOR]     = (float)PL_VOICE_MOTOR_PSOLA;
+    b.value[PL_PARAM_FFT_SIZE]         = 0.0f;   /* 1024 */
+    b.value[PL_PARAM_DRY_WET]          = 100.0f;
+
+    pl_instance_prepare(inst, (double)ME_SR, ME_BLK, 2, 2, &b);
+
+    ev[0] = mk_ev(PL_MIDIIN_NOTE_ON, 60, 100, 0, 0);
+    ev[1] = mk_ev(PL_MIDIIN_NOTE_ON, 64, 100, 0, 0);
+    ev[2] = mk_ev(PL_MIDIIN_NOTE_ON, 67, 100, 0, 0);
+
+    pl_rt_guard_reset();
+    for (blk = 0; blk < nBlocks; ++blk) {
+        int k;
+        for (k = 0; k < ME_BLK; ++k) {
+            const double t = (double)(blk * ME_BLK + k) / (double)ME_SR;
+            const double midi = 60.0
+                + 1.5 * sin(2.0 * ME_PI * 5.0 * t);
+            const double f = 440.0 * exp2((midi - 69.0) / 12.0);
+            phase += 2.0 * ME_PI * f / (double)ME_SR;
+            if (phase >= 2.0 * ME_PI)
+                phase -= 2.0 * ME_PI;
+            inL[k] = 0.25f * (float)sin(phase);
+            inR[k] = inL[k];
+        }
+        pl_rt_guard_enter("UNIF5 instance");
+        pl_instance_begin_block(inst, &b);
+        pl_instance_process(inst, pin, pout, 2, 2, ME_BLK,
+                            (blk == 0) ? ev : NULL, (blk == 0) ? 3 : 0,
+                            oev, PL_INSTANCE_MAX_OUT_EVENTS, &no);
+        pl_rt_guard_exit();
+        if (!all_finite(outL, ME_BLK) || !all_finite(outR, ME_BLK))
+            finiteOk = 0;
+
+        pl_instance_get_ui(inst, &ui);
+        if (ui.voiced && ui.f0 > 0.0f) {
+            voicedBlocks++;
+            for (v = 0; v < PL_MAX_VOICES; ++v) {
+                if (ui.voiceState[v] != PL_VOICE_ACTIVE
+                    || !(ui.voiceFactor[v] > 0.0f))
+                    continue;
+                if (ui.voiceNote[v] < 0) {
+                    fails++;
+                    continue;
+                }
+                {
+                    const double targetHz = 440.0
+                        * exp2(((double)ui.voiceNote[v] - 69.0) / 12.0);
+                    const double cents = 1200.0
+                        * log2(((double)ui.f0 * (double)ui.voiceFactor[v])
+                               / targetHz);
+                    const double ac = fabs(cents);
+                    if (ac > maxAbsCt)
+                        maxAbsCt = ac;
+                    checks++;
+                    if (ac > 15.0)
+                        fails++;
+                }
+            }
+        }
+    }
+    {
+        const int viol = pl_rt_guard_violation_count();
+        snprintf(d, sizeof(d),
+                 "UI sync: voicedBlocks=%llu checks=%llu fails=%llu "
+                 "max=%.2f ct (Soll <=15), finite=%d",
+                 voicedBlocks, checks, fails, maxAbsCt, finiteOk);
+        check(voicedBlocks > 0 && checks > 0 && fails == 0 && finiteOk,
+              "UNIF5a", d);
+        snprintf(d, sizeof(d),
+                 "UNIF5 RT-Guard: viol=%d (Soll 0), blocks=%d",
+                 viol, nBlocks);
+        check(viol == 0, "UNIF5b", d);
+    }
+    pl_instance_destroy(&inst);
+}
+
 int main(void)
 {
     printf("PitchLab Paket M - MIDI-Expressivitaet & 16 Stimmen (SR=%d)\n", ME_SR);
@@ -1412,6 +1517,7 @@ int main(void)
     test_unif2_hysteresis();
     test_unif3_pitch_pull();
     test_unif4_rt_and_safety();
+    test_unif5_ui_telemetry_pitch_factor_sync();
     printf("\nSUMMARY: %d failure(s)\n", g_failures);
     return g_failures ? 1 : 0;
 }

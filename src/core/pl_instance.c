@@ -237,6 +237,10 @@ struct PL_Instance {
     _Atomic unsigned long long reftRuns;
 
     /* UI-Atome */
+    /* WP-118b: Seqlock um die UI-Telemetrie. Gerade = stabil, ungerade =
+     * Schreiber aktiv; Detektor-f0 und Stimmen-Faktoren werden im selben
+     * Schnappschuss veroeffentlicht. */
+    _Atomic uint32_t uiSeq;
     _Atomic float uiF0;
     _Atomic float uiConfidence;
     _Atomic float uiCents;
@@ -1414,6 +1418,7 @@ PL_Instance* pl_instance_create(void)
     }
     s->block.generation = 0;
 
+    atomic_init(&s->uiSeq, 0u);
     atomic_init(&s->uiF0, 0.0f);
     atomic_init(&s->uiConfidence, 0.0f);
     atomic_init(&s->uiCents, 0.0f);
@@ -1602,6 +1607,7 @@ static void store_resync_params(PL_Instance* s, const PL_ParamBlock* values)
 int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
                         int nIn, int nOut, const PL_ParamBlock* initial)
 {
+    uint32_t uiSeq0;
     if (s == NULL)
         return -1;
 
@@ -1809,6 +1815,10 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
     }
 
     s->absSample = 0;
+    /* WP-118b: alle UI-Spiegel im selben Seqlock-Schnappschuss zuruecksetzen. */
+    uiSeq0 = atomic_load_explicit(&s->uiSeq, memory_order_relaxed);
+    atomic_store_explicit(&s->uiSeq, uiSeq0 + 1u, memory_order_relaxed);
+    PL_FENCE_RELEASE();
     atomic_store_explicit(&s->uiMidiNote, -1, memory_order_relaxed);
     atomic_store_explicit(&s->uiBend14, 8192, memory_order_relaxed);
     atomic_store_explicit(&s->uiPlayedNote, -1, memory_order_relaxed);
@@ -1852,6 +1862,8 @@ int pl_instance_prepare(PL_Instance* s, double sampleRate, int maxBlock,
                                   memory_order_relaxed);
         }
     }
+    PL_FENCE_RELEASE();
+    atomic_store_explicit(&s->uiSeq, uiSeq0 + 2u, memory_order_relaxed);
 
     {
         const int lat = compute_latency(s);
@@ -2530,6 +2542,7 @@ static int instance_process_chunk(PL_Instance* s,
     int chordBassNow = -1;
     int chordQualityNow = PL_CHORD_NONE;
     int chordHeldNow = 0;
+    uint32_t uiSeq0;
     PL_MidiInEvent sel[PL_INSTANCE_MAX_IN_EVENTS];
 
     if (nOutEvents != NULL)
@@ -2867,11 +2880,8 @@ static int instance_process_chunk(PL_Instance* s,
         }
 
         if (produced) {
-            atomic_store_explicit(&s->uiF0, res.f0, memory_order_relaxed);
-            atomic_store_explicit(&s->uiConfidence, res.confidence, memory_order_relaxed);
-            atomic_store_explicit(&s->uiDetectedNote, res.midiNote, memory_order_relaxed);
-            atomic_store_explicit(&s->uiCents, res.cents, memory_order_relaxed);
-            atomic_store_explicit(&s->uiVoiced, res.voiced, memory_order_relaxed);
+            /* WP-118b: die Detektor-UI-Atome werden erst am Blockende
+             * gemeinsam mit uiVoiceFactor[] veroeffentlicht. */
 
             /* WP-40: Analyse-Ergebnis ausschliesslich in den Frame. */
             s->frame.f0 = res.f0;
@@ -4155,6 +4165,21 @@ static int instance_process_chunk(PL_Instance* s,
     s->absSample += nSamples;
 
     /* ---- P5/P6: UI-Anzeige ---- */
+    /* WP-118b: Detektor-f0 und Stimmen-Faktoren werden im selben
+     * Seqlock-Schnappschuss veroeffentlicht, damit die UI nie neues uiF0 mit
+     * dem uiVoiceFactor des Vorgaengerblocks kombiniert. */
+    uiSeq0 = atomic_load_explicit(&s->uiSeq, memory_order_relaxed);
+    atomic_store_explicit(&s->uiSeq, uiSeq0 + 1u, memory_order_relaxed);
+    PL_FENCE_RELEASE();
+    atomic_store_explicit(&s->uiF0, s->frame.f0, memory_order_relaxed);
+    atomic_store_explicit(&s->uiConfidence, s->frame.confidence,
+                          memory_order_relaxed);
+    atomic_store_explicit(&s->uiDetectedNote, s->frame.midiNote,
+                          memory_order_relaxed);
+    atomic_store_explicit(&s->uiCents, s->frame.cents,
+                          memory_order_relaxed);
+    atomic_store_explicit(&s->uiVoiced, s->frame.voiced ? 1 : 0,
+                          memory_order_relaxed);
     if (polyMode || freeMode || refPolyMode || monoPolyMode
         || harmonyScaleMode || harmonyChordMode || fixedStackMode) {
         int v;
@@ -4224,6 +4249,8 @@ static int instance_process_chunk(PL_Instance* s,
         atomic_store_explicit(&s->uiTransientEnv, 0.0f, memory_order_relaxed);
         instance_reset_ui_humanize_atomics(s);
     }
+    PL_FENCE_RELEASE();
+    atomic_store_explicit(&s->uiSeq, uiSeq0 + 2u, memory_order_relaxed);
 
     /* WP-81a: Skalen-/Rollen-Telemetrie (entspannte Atomics, reine Anzeige).
      * Ausserhalb des Scale-Modus bleiben Maske und Rollen null. */
@@ -4603,86 +4630,103 @@ int pl_instance_compute_formant_nn_diag(const PL_Instance* inst,
 void pl_instance_get_ui(const PL_Instance* s, PL_UiState* out)
 {
     int v;
+    int attempt;
     if (s == NULL || out == NULL)
         return;
 
-    out->f0              = atomic_load_explicit(&s->uiF0, memory_order_relaxed);
-    out->confidence      = atomic_load_explicit(&s->uiConfidence, memory_order_relaxed);
-    out->cents           = atomic_load_explicit(&s->uiCents, memory_order_relaxed);
-    out->note            = atomic_load_explicit(&s->uiDetectedNote, memory_order_relaxed);
-    out->voiced          = atomic_load_explicit(&s->uiVoiced, memory_order_relaxed);
-    out->refF0           = atomic_load_explicit(&s->uiRefF0, memory_order_relaxed);
-    out->refCents        = atomic_load_explicit(&s->uiRefCents, memory_order_relaxed);
-    out->refNote         = atomic_load_explicit(&s->uiRefNote, memory_order_relaxed);
-    out->refActive       = atomic_load_explicit(&s->uiRefActive, memory_order_relaxed);
-    out->refVoiced       = atomic_load_explicit(&s->uiRefVoiced, memory_order_relaxed);
-    out->refValid        = atomic_load_explicit(&s->uiRefValid, memory_order_relaxed);
-    out->refEver         = atomic_load_explicit(&s->uiRefEver, memory_order_relaxed);
-    out->midiNote        = atomic_load_explicit(&s->uiMidiNote, memory_order_relaxed);
-    out->bend14          = atomic_load_explicit(&s->uiBend14, memory_order_relaxed);
-    out->playedNote      = atomic_load_explicit(&s->uiPlayedNote, memory_order_relaxed);
-    out->effectiveFactor = atomic_load_explicit(&s->uiEffectiveFactor, memory_order_relaxed);
-    out->activeVoices    = atomic_load_explicit(&s->uiActiveVoices, memory_order_relaxed);
-    for (v = 0; v < PL_MAX_VOICES; ++v) {
-        out->voiceNote[v]  = atomic_load_explicit(&s->uiVoiceNote[v], memory_order_relaxed);
-        out->voiceState[v] = atomic_load_explicit(&s->uiVoiceState[v], memory_order_relaxed);
-        out->voiceFactor[v] = atomic_load_explicit(&s->uiVoiceFactor[v], memory_order_relaxed);
+    /* WP-118b: begrenzte Seqlock-Wiederholung (max. 8 Versuche), damit die UI
+     * einen konsistenten Schnappschuss aus Detektor-f0 und Stimmen-Faktoren
+     * liest und nie unendlich lange haengen bleibt. Alle Nutzfelder sind
+     * atomar (relaxed), die Ordnung liefern uiSeq + Fences. */
+    for (attempt = 0; attempt < 8; ++attempt) {
+        uint32_t s1 = atomic_load_explicit(&s->uiSeq, memory_order_acquire);
+        uint32_t s2;
+        if ((s1 & 1u) != 0u)
+            continue;
+
+        out->f0              = atomic_load_explicit(&s->uiF0, memory_order_relaxed);
+        out->confidence      = atomic_load_explicit(&s->uiConfidence, memory_order_relaxed);
+        out->cents           = atomic_load_explicit(&s->uiCents, memory_order_relaxed);
+        out->note            = atomic_load_explicit(&s->uiDetectedNote, memory_order_relaxed);
+        out->voiced          = atomic_load_explicit(&s->uiVoiced, memory_order_relaxed);
+        out->refF0           = atomic_load_explicit(&s->uiRefF0, memory_order_relaxed);
+        out->refCents        = atomic_load_explicit(&s->uiRefCents, memory_order_relaxed);
+        out->refNote         = atomic_load_explicit(&s->uiRefNote, memory_order_relaxed);
+        out->refActive       = atomic_load_explicit(&s->uiRefActive, memory_order_relaxed);
+        out->refVoiced       = atomic_load_explicit(&s->uiRefVoiced, memory_order_relaxed);
+        out->refValid        = atomic_load_explicit(&s->uiRefValid, memory_order_relaxed);
+        out->refEver         = atomic_load_explicit(&s->uiRefEver, memory_order_relaxed);
+        out->midiNote        = atomic_load_explicit(&s->uiMidiNote, memory_order_relaxed);
+        out->bend14          = atomic_load_explicit(&s->uiBend14, memory_order_relaxed);
+        out->playedNote      = atomic_load_explicit(&s->uiPlayedNote, memory_order_relaxed);
+        out->effectiveFactor = atomic_load_explicit(&s->uiEffectiveFactor, memory_order_relaxed);
+        out->activeVoices    = atomic_load_explicit(&s->uiActiveVoices, memory_order_relaxed);
+        for (v = 0; v < PL_MAX_VOICES; ++v) {
+            out->voiceNote[v]  = atomic_load_explicit(&s->uiVoiceNote[v], memory_order_relaxed);
+            out->voiceState[v] = atomic_load_explicit(&s->uiVoiceState[v], memory_order_relaxed);
+            out->voiceFactor[v] = atomic_load_explicit(&s->uiVoiceFactor[v], memory_order_relaxed);
+        }
+        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+            out->voiceHumCents[v] = atomic_load_explicit(
+                &s->uiVoiceHumCents[v], memory_order_relaxed);
+            out->voiceHumDelayMs[v] = atomic_load_explicit(
+                &s->uiVoiceHumDelayMs[v], memory_order_relaxed);
+            out->voiceHumFormantPct[v] = atomic_load_explicit(
+                &s->uiVoiceHumFormantPct[v], memory_order_relaxed);
+            out->voiceHumGain[v] = atomic_load_explicit(
+                &s->uiVoiceHumGain[v], memory_order_relaxed);
+        }
+        out->bbHarmRms         = atomic_load_explicit(&s->uiBbHarmRms, memory_order_relaxed);
+        out->bbPercRms         = atomic_load_explicit(&s->uiBbPercRms, memory_order_relaxed);
+        out->lpcBurstGain      = atomic_load_explicit(&s->uiLpcBurstGain, memory_order_relaxed);
+        out->agcGain           = atomic_load_explicit(&s->uiAgcGain, memory_order_relaxed);
+        out->transientBypassEnv= atomic_load_explicit(&s->uiTransientEnv, memory_order_relaxed);
+        out->modWheelIn        = atomic_load_explicit(&s->uiModWheelIn, memory_order_relaxed);
+        out->pitchWheelIn      = atomic_load_explicit(&s->uiPitchWheelIn, memory_order_relaxed);
+        out->aftertouchIn      = atomic_load_explicit(&s->uiAftertouchIn, memory_order_relaxed);
+        out->sustainIn         = atomic_load_explicit(&s->uiSustainIn, memory_order_relaxed);
+        out->harmonyMask       = (uint16_t)atomic_load_explicit(
+                                     &s->uiHarmonyMask, memory_order_relaxed);
+        out->harmonyRoot       = (uint8_t)atomic_load_explicit(
+                                     &s->uiHarmonyRoot, memory_order_relaxed);
+        for (v = 0; v < PL_MAX_VOICES; ++v)
+            out->harmonyRole[v] = (uint8_t)atomic_load_explicit(
+                                     &s->uiHarmonyRole[v], memory_order_relaxed);
+        out->chordRootPc       = atomic_load_explicit(&s->uiChordRootPc,
+                                                      memory_order_relaxed);
+        out->chordBassPc       = atomic_load_explicit(&s->uiChordBassPc,
+                                                      memory_order_relaxed);
+        out->chordQuality      = atomic_load_explicit(&s->uiChordQuality,
+                                                      memory_order_relaxed);
+        out->chordHeld         = atomic_load_explicit(&s->uiChordHeld,
+                                                      memory_order_relaxed);
+        out->freezeState       = atomic_load_explicit(&s->uiFreezeState,
+                                                      memory_order_relaxed);
+        out->freezeLoopSec     = atomic_load_explicit(&s->uiFreezeLoopSec,
+                                                      memory_order_relaxed);
+        out->freezePlayPos01   = atomic_load_explicit(&s->uiFreezePlayPos01,
+                                                      memory_order_relaxed);
+        out->freezePlayPos2    = atomic_load_explicit(&s->uiFreezePlayPos2,
+                                                      memory_order_relaxed);
+        out->freezeNormGain    = atomic_load_explicit(&s->uiFreezeNormGain,
+                                                      memory_order_relaxed);
+        out->freezeXfadeEffMs  = atomic_load_explicit(&s->uiFreezeXfadeEffMs,
+                                                      memory_order_relaxed);
+        out->freezeCapturedF0  = atomic_load_explicit(&s->uiFreezeCapturedF0,
+                                                      memory_order_relaxed);
+
+        PL_FENCE_ACQUIRE();
+        s2 = atomic_load_explicit(&s->uiSeq, memory_order_acquire);
+        if (s1 == s2)
+            break;
     }
-    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
-        out->voiceHumCents[v] = atomic_load_explicit(
-            &s->uiVoiceHumCents[v], memory_order_relaxed);
-        out->voiceHumDelayMs[v] = atomic_load_explicit(
-            &s->uiVoiceHumDelayMs[v], memory_order_relaxed);
-        out->voiceHumFormantPct[v] = atomic_load_explicit(
-            &s->uiVoiceHumFormantPct[v], memory_order_relaxed);
-        out->voiceHumGain[v] = atomic_load_explicit(
-            &s->uiVoiceHumGain[v], memory_order_relaxed);
-    }
-    out->bbHarmRms         = atomic_load_explicit(&s->uiBbHarmRms, memory_order_relaxed);
-    out->bbPercRms         = atomic_load_explicit(&s->uiBbPercRms, memory_order_relaxed);
-    out->lpcBurstGain      = atomic_load_explicit(&s->uiLpcBurstGain, memory_order_relaxed);
-    out->agcGain           = atomic_load_explicit(&s->uiAgcGain, memory_order_relaxed);
-    out->transientBypassEnv= atomic_load_explicit(&s->uiTransientEnv, memory_order_relaxed);
-    out->modWheelIn        = atomic_load_explicit(&s->uiModWheelIn, memory_order_relaxed);
-    out->pitchWheelIn      = atomic_load_explicit(&s->uiPitchWheelIn, memory_order_relaxed);
-    out->aftertouchIn      = atomic_load_explicit(&s->uiAftertouchIn, memory_order_relaxed);
-    out->sustainIn         = atomic_load_explicit(&s->uiSustainIn, memory_order_relaxed);
-    out->harmonyMask       = (uint16_t)atomic_load_explicit(
-                                 &s->uiHarmonyMask, memory_order_relaxed);
-    out->harmonyRoot       = (uint8_t)atomic_load_explicit(
-                                 &s->uiHarmonyRoot, memory_order_relaxed);
-    for (v = 0; v < PL_MAX_VOICES; ++v)
-        out->harmonyRole[v] = (uint8_t)atomic_load_explicit(
-                                 &s->uiHarmonyRole[v], memory_order_relaxed);
-    out->chordRootPc       = atomic_load_explicit(&s->uiChordRootPc,
-                                                  memory_order_relaxed);
-    out->chordBassPc       = atomic_load_explicit(&s->uiChordBassPc,
-                                                  memory_order_relaxed);
-    out->chordQuality      = atomic_load_explicit(&s->uiChordQuality,
-                                                  memory_order_relaxed);
-    out->chordHeld         = atomic_load_explicit(&s->uiChordHeld,
-                                                  memory_order_relaxed);
-    out->freezeState       = atomic_load_explicit(&s->uiFreezeState,
-                                                  memory_order_relaxed);
-    out->freezeLoopSec     = atomic_load_explicit(&s->uiFreezeLoopSec,
-                                                  memory_order_relaxed);
-    out->freezePlayPos01   = atomic_load_explicit(&s->uiFreezePlayPos01,
-                                                  memory_order_relaxed);
-    out->freezePlayPos2    = atomic_load_explicit(&s->uiFreezePlayPos2,
-                                                  memory_order_relaxed);
-    out->freezeNormGain    = atomic_load_explicit(&s->uiFreezeNormGain,
-                                                  memory_order_relaxed);
-    out->freezeXfadeEffMs  = atomic_load_explicit(&s->uiFreezeXfadeEffMs,
-                                                  memory_order_relaxed);
-    out->freezeCapturedF0  = atomic_load_explicit(&s->uiFreezeCapturedF0,
-                                                  memory_order_relaxed);
     {
-        int wi, attempt;
+        int wi, waveAttempt;
         for (wi = 0; wi < PL_FREEZE_WAVE_BINS; ++wi) {
             out->freezeWaveMin[wi] = 0.0f;
             out->freezeWaveMax[wi] = 0.0f;
         }
-        for (attempt = 0; attempt < 8; ++attempt) {
+        for (waveAttempt = 0; waveAttempt < 8; ++waveAttempt) {
             uint32_t seq1 = atomic_load_explicit(&s->uiWaveSeq,
                                                  memory_order_acquire);
             uint32_t seq2;
