@@ -42,7 +42,7 @@ ImFont* loadOne(const char* const* paths, int count, float size)
     {
         ImFontGlyphRangesBuilder builder;
         builder.AddRanges(io.Fonts->GetGlyphRangesDefault());
-        builder.AddText("≡→≈—√±·°");
+        builder.AddText("≡→≈—√±·•°");
         builder.BuildRanges(&ranges);
     }
 

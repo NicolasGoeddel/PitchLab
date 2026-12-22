@@ -60,7 +60,51 @@ QUICK_BAR_SPEC = (
     "void PitchLabDpfUI::drawQuickBar(",
 )
 
-FORMAT_VERSION = 1
+DECK_IMAGES = {
+    "engine": [
+        ("Phase Vocoder", "images/section_engine_vocoder.png",
+         "**Phase Vocoder:** STFT controls (`FFT Size`, `Oversampling`, `Phase-Lock`)."),
+        ("Multi-Res FFT", "images/section_engine_multires.png",
+         "**Multi-Res FFT:** adds `High-Band FFT`, `Auto`, and `Band Split` crossover."),
+        ("Pitch-Sync FFT", "images/section_engine_psync.png",
+         "**Pitch-Sync FFT:** window-synchronous engine controlled by `Pitch-Sync Window`."),
+        ("WSOLA and PSOLA time-domain", "images/section_engine_time_domain.png",
+         "**WSOLA / PSOLA:** both time-domain engines share this compact panel layout (no FFT parameters)."),
+    ],
+    "harmony": [
+        ("Harmony deck in Scale mode", "images/section_harmony_scale.png",
+         "**Scale mode (SATB Choir):** Key, Scale, scale-note strip, Voicing, Choir Motion, and Avoid Lead."),
+        ("Harmony deck with Custom Choir", "images/section_harmony_custom_choir.png",
+         "**Scale mode (Custom Choir):** 2×4 register/follow counter grid packing up to 16 voice slots."),
+        ("Harmony deck in MIDI Chord mode", "images/section_harmony_midi_chord.png",
+         "**MIDI Chord mode:** live chord detection, 12-note chord strip, and `Chord Hold`."),
+        ("Harmony deck in Fixed Stack mode", "images/section_harmony_fixed_stack.png",
+         "**Fixed Stack mode:** quick presets, `Fill to Max Voices`, and 8 semitone offset rows (`V1`–`V8`)."),
+    ],
+}
+
+# Parameter groups rendered as a single concise entry in docs/CONTROLS.md while
+# still verifying every underlying symbol is bound in the UI.
+COLLAPSED_GROUPS = [
+    (
+        "Stack Slots 1–8",
+        "PL_PARAM_STACK_SLOT_1",
+        ["PL_PARAM_STACK_SLOT_%d" % i for i in range(1, 9)],
+        "`stackSlot1`–`stackSlot8` · -25 to 24 · defaults: `stackSlot1` 0, "
+        "`stackSlot2`–`stackSlot8` -25 (Off)",
+    ),
+    (
+        "Custom Choir Slots 1–16",
+        "PL_PARAM_HARMONY_SLOT_1",
+        ["PL_PARAM_HARMONY_SLOT_%d" % i for i in range(1, 17)],
+        "`harmonySlot1`–`harmonySlot16` · choices: Off, Bass, Baritone, "
+        "Tenor, Alto, Soprano, Follow -3rd, Follow +3rd, Follow +5th · "
+        "defaults: `harmonySlot1` Bass, `harmonySlot2` Tenor, `harmonySlot3` "
+        "Alto, `harmonySlot4` Soprano, `harmonySlot5`–`harmonySlot16` Off",
+    ),
+]
+
+FORMAT_VERSION = 2
 
 
 def _load_shared_parser():
@@ -340,9 +384,42 @@ def generate_doc():
         if tsum:
             lines.append("%s" % tsum)
             lines.append("")
-        lines.append("![%s deck tab](images/section_%s.png)" % (tname, slug))
-        lines.append("")
+        if slug in DECK_IMAGES:
+            for alt, img_path, caption in DECK_IMAGES[slug]:
+                lines.append("![%s](%s)" % (alt, img_path))
+                lines.append("")
+                lines.append(caption)
+                lines.append("")
+        else:
+            lines.append("![%s deck tab](images/section_%s.png)" % (tname, slug))
+            lines.append("")
+
+        group_by_head = {g[1]: g for g in COLLAPSED_GROUPS}
+        grouped_members = set()
+        for _, head, members, _ in COLLAPSED_GROUPS:
+            grouped_members.update(members)
+
         for sym in syms:
+            if sym in group_by_head:
+                g_title, g_head, g_members, g_meta = group_by_head[sym]
+                # Only collapse when all group members live in this tab.
+                if all(m in syms for m in g_members):
+                    summary, detail = help_map[g_head]
+                    lines.append("### %s" % g_title)
+                    lines.append("")
+                    lines.append("_%s_" % g_meta)
+                    lines.append("")
+                    lines.append("%s %s" % (summary, detail))
+                    lines.append("")
+                    continue
+            elif sym in grouped_members:
+                head_sym = next(
+                    g[1] for g in COLLAPSED_GROUPS if sym in g[2])
+                members = next(
+                    g[2] for g in COLLAPSED_GROUPS if sym in g[2])
+                if head_sym in syms and all(m in syms for m in members):
+                    continue
+
             p = param_by_sym[sym]
             summary, detail = help_map[sym]
             title = labels.get(sym, p["id"])
