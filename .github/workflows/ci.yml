@@ -95,13 +95,14 @@ jobs:
             --exclude 'src/dsp/pl_formant_weights\.h' \
             --exclude 'src/dsp/pl_beatbox_weights\.h' \
             --txt coverage-report/summary.txt \
-            --markdown-summary coverage-report/summary.md \
             --html-details coverage-report/index.html
           cat coverage-report/summary.txt
           {
             echo "## Code Coverage (Pure C11 Core)"
             echo ""
-            cat coverage-report/summary.md
+            echo '```text'
+            cat coverage-report/summary.txt
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload HTML coverage report
