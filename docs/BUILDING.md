@@ -1,6 +1,6 @@
 # Building, Testing, and Host Notes
 
-This guide covers all build options, test suites, sanitizer runs, CI scripts, and host compatibility notes for PitchLab (`v0.12.0`).
+This guide covers all build options, test suites, sanitizer runs, CI scripts, and host compatibility notes for PitchLab.
 
 ## Prerequisites
 

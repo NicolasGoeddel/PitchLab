@@ -87,6 +87,8 @@ Prerequisites: CMake >= 3.22, C11/C++17 compiler, and submodules `third_party/DP
 - T2 (14–16 kHz, 1.2554 dB) is an accepted limitation: do **not** adjust the threshold.
 
 ## Documentation Rules
+- `VERSION` (repo root): single source of truth for the SemVer version (`MAJOR.MINOR.PATCH`, each `0..255` for DPF `d_version()`). Update via `python3 scripts/bump_version.py <X.Y.Z>`.
+- `CHANGELOG.md` & `docs/RELEASE_TEMPLATE.md`: user-facing English release history and release-notes template (generated from `git log <last-tag>..HEAD`).
 - `OPEN_TOPICS.md` (repo root, **German** internal log): central handoff and open-topics list for new chats. Read it alongside `AGENTS.md` at the start of every new feature/work package chat; update it after merging a feature to `main`.
 - `STATUS.md` (repo root, **German** internal log): chronological milestone/progress history.
 - `docs/PARAMETERS.md`: generated parameter contract table (`scripts/gen_parameters_doc.py --check`).

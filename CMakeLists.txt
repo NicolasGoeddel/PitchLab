@@ -1,11 +1,12 @@
 cmake_minimum_required(VERSION 3.22)
 
-# Eigenstaendiges Projekt. Bewusst NICHT in den SPARTA-Baum eingebunden
-# (kein add_subdirectory in ../CMakeLists.txt), damit der SPARTA-Build
-# unveraendert bleibt.
-# P8: Release-Version 0.12.0. 1.0.0 erst nach bestandenem Hoertest und
-# vollstaendiger Release-Checkliste (siehe docs/RELEASE.md).
-project(pitchlab VERSION 0.12.0 LANGUAGES C CXX)
+# Single source of truth for the project version (SemVer MAJOR.MINOR.PATCH;
+# each component must fit uint8_t 0..255 for DPF's d_version()).
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" _pl_version_raw)
+string(STRIP "${_pl_version_raw}" _pl_version)
+project(pitchlab VERSION ${_pl_version} LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -115,9 +116,12 @@ set(_pl_buildinfo_content
 "/* Automatisch von CMake zur Konfigurationszeit erzeugt. NICHT einchecken. */
 #ifndef PITCHLAB_PL_BUILDINFO_H_INCLUDED
 #define PITCHLAB_PL_BUILDINFO_H_INCLUDED
-#define PL_BUILD_VERSION   \"${PL_BUILD_VERSION}\"
-#define PL_BUILD_GIT_HASH  \"${PL_BUILD_GIT_HASH}\"
-#define PL_BUILD_GIT_DIRTY ${PL_BUILD_GIT_DIRTY}
+#define PL_BUILD_VERSION       \"${PL_BUILD_VERSION}\"
+#define PL_BUILD_VERSION_MAJOR ${PROJECT_VERSION_MAJOR}
+#define PL_BUILD_VERSION_MINOR ${PROJECT_VERSION_MINOR}
+#define PL_BUILD_VERSION_PATCH ${PROJECT_VERSION_PATCH}
+#define PL_BUILD_GIT_HASH      \"${PL_BUILD_GIT_HASH}\"
+#define PL_BUILD_GIT_DIRTY     ${PL_BUILD_GIT_DIRTY}
 #endif /* PITCHLAB_PL_BUILDINFO_H_INCLUDED */
 ")
 

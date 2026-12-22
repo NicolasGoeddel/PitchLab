@@ -3,7 +3,7 @@
 Real-time pitch-shifting, vocal harmonizing, and audio-to-MIDI audio plugin (**CLAP**, **LV2**, **VST3**, and **Standalone**).  
 Built around a host-neutral, real-time-safe **pure C11** DSP core with a lightweight **DPF + Dear ImGui** interface.
 
-**Current version:** `0.12.0`
+**Version:** see [`VERSION`](VERSION) & [`CHANGELOG.md`](CHANGELOG.md)
 
 ![PitchLab overview interface](docs/images/overview.png)
 
@@ -49,6 +49,7 @@ Build outputs are written to `build-dpf/bin/` (`PitchLab.clap`, `PitchLab.lv2`, 
 - [Building & Testing](docs/BUILDING.md) — CMake options, test suites, sanitizers, CI, and host notes.
 - [Signal Paths](docs/SIGNAL_PATHS.md) — routing and mode architecture diagrams.
 - [Third-Party Components](THIRD_PARTY.md) — vendored and submodule dependencies and licenses.
+- [Changelog](CHANGELOG.md) — release history and notable changes.
 
 ## License
 

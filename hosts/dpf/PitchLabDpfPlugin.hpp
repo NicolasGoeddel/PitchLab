@@ -28,6 +28,7 @@
 #include "DistrhoPlugin.hpp"
 
 #include "DpfTelemetryBridge.hpp"
+#include "pl_buildinfo.h"
 #include "pl_instance.h"
 
 START_NAMESPACE_DISTRHO
@@ -121,7 +122,12 @@ protected:
         return "Real-time polyphonic pitch shifter with reference input, "
                "MIDI expressivity and formant control.";
     }
-    uint32_t getVersion() const override { return d_version(0, 12, 0); }
+    uint32_t getVersion() const override
+    {
+        return d_version(PL_BUILD_VERSION_MAJOR,
+                         PL_BUILD_VERSION_MINOR,
+                         PL_BUILD_VERSION_PATCH);
+    }
 
     /* --- DPF init ------------------------------------------------------- */
     void initAudioPort(bool input, uint32_t index, AudioPort& port) override;
