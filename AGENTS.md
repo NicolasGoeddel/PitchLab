@@ -59,6 +59,7 @@ Prerequisites: CMake >= 3.22, C11/C++17 compiler, and submodules `third_party/DP
 - `PL_DPF_FORMATS` (default `clap;lv2;vst3;jack`): plugin targets (`jack` = Standalone).
 - `DPF_PATH` / `IMGUI_PATH`: override submodule paths.
 - `PL_ENABLE_FORMANT_NN` (default `OFF`; `make` sets `NN=1`): enables neural formant mapping.
+- `PL_ENABLE_COVERAGE` (default `OFF`): instruments core C11 targets with `--coverage -g` for `gcov`/`gcovr` reports (run with `-DCMAKE_BUILD_TYPE=Release -DPL_RT_CHECK=OFF`).
 
 ## Temporary & Local-Only Files
 - Measurement programs, prototypes, one-off scripts, intermediate outputs, and scratch binaries go in `tmp/` at the repo root (gitignored except `tmp/.gitkeep`). Do not use `/tmp`.
@@ -85,6 +86,9 @@ Prerequisites: CMake >= 3.22, C11/C++17 compiler, and submodules `third_party/DP
 - Every routing change must update `docs/SIGNAL_PATHS.md`.
 - Golden/reference tests: bit-identity is a means to an end, not a goal in itself. Intentional DSP changes may regenerate golden/reference files provided the delta is justified (inaudible or intentionally better) and **the user is explicitly informed before commit** which reference files change.
 - T2 (14–16 kHz, 1.2554 dB) is an accepted limitation: do **not** adjust the threshold.
+- GitHub CI (`.github/workflows/ci.yml`): runs Core C11, DPF Build & Tests, Code Coverage (`-DPL_ENABLE_COVERAGE=ON`), and PR diff-formatting on Node 24 actions (`actions/checkout@v7`, `actions/upload-artifact@v7`).
+- Cross-platform float tolerances: `router` and `instance_render` check same-machine determinism and cross-libm tolerances by default; set `PL_STRICT_BIT_HASH=1` locally for strict GCC-16 bit-hash identity.
+- Formatting: follow `.clang-format` (and `.clang-format-ignore`) for newly added/changed lines in `src/`, `hosts/dpf/`, and `tests/`. Do not reformat `third_party/` or generated weight headers.
 
 ## Documentation Rules
 - `VERSION` (repo root): single source of truth for the SemVer version (`MAJOR.MINOR.PATCH`, each `0..255` for DPF `d_version()`). Update via `python3 scripts/bump_version.py <X.Y.Z>`.
@@ -98,10 +102,15 @@ Prerequisites: CMake >= 3.22, C11/C++17 compiler, and submodules `third_party/DP
 - Never duplicate latency values; the reported latency is the single reference.
 - Keep `plans/` and `audit/` strictly local (gitignored).
 
+## GitHub & Release Rules
+- `main` history is public: **never** rewrite history or force-push `main`.
+- Prefer feature branches and Pull Requests for larger changes so `.github/workflows/ci.yml` (including PR diff format checking) runs before merging.
+- Releases use `python3 scripts/bump_version.py <X.Y.Z>`, `CHANGELOG.md`, `docs/RELEASE_TEMPLATE.md`, annotated tags (`vX.Y.Z`), and `gh release create` — only after explicit user approval.
+
 ## Forbidden
 - No `add_subdirectory` in the SPARTA root; do not modify external SDK directories.
 - No host, DPF, or ImGui dependencies in core modules.
 - No threshold tuning to make failing tests pass.
 - No changes to parameter IDs or choice indices without migration.
 - No commits of `build*/`, binaries, `dist/`, `plans/`, `audit/`, or editor temp files.
-- No `git push` or release without explicit user approval.
+- No `git push`, force-push, history rewrite on `main`, or release without explicit user approval.
