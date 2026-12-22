@@ -1,0 +1,5 @@
+third_party/
+build*/
+tmp/
+src/dsp/pl_formant_weights.h
+src/dsp/pl_beatbox_weights.h

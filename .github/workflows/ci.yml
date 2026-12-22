@@ -1,0 +1,138 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Core C11 (No DPF)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure & build pure C11 core
+        run: |
+          cmake -S . -B build-ci-core \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPL_WITH_DPF=OFF \
+            -DPL_BUILD_TESTS=ON
+          cmake --build build-ci-core --parallel
+
+      - name: Run core tests
+        run: ctest --test-dir build-ci-core -L core --parallel "$(nproc)" --output-on-failure
+
+  dpf:
+    name: DPF Build & Tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install DPF build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1-mesa-dev \
+            libx11-dev \
+            libxext-dev \
+            libxrandr-dev \
+            libxcursor-dev \
+            libdbus-1-dev \
+            libasound2-dev \
+            libjack-jackd2-dev \
+            pkg-config
+
+      - name: Build plugins (CLAP, LV2, VST3, Standalone)
+        run: make
+
+      - name: Run core + DPF tests
+        run: |
+          make test
+          make test-dpf
+
+  coverage:
+    name: Code Coverage (C11 Core)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install gcovr
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcovr
+
+      - name: Configure, build & test with coverage
+        run: |
+          cmake -S . -B build-cov \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPL_WITH_DPF=OFF \
+            -DPL_BUILD_TESTS=ON \
+            -DPL_ENABLE_COVERAGE=ON \
+            -DPL_RT_CHECK=OFF
+          cmake --build build-cov --parallel
+          ctest --test-dir build-cov -L core --parallel "$(nproc)" --output-on-failure
+
+      - name: Generate coverage report
+        run: |
+          mkdir -p coverage-report
+          gcovr --root . build-cov \
+            --filter '^src/' \
+            --exclude 'src/dsp/pl_formant_weights\.h' \
+            --exclude 'src/dsp/pl_beatbox_weights\.h' \
+            --txt coverage-report/summary.txt \
+            --markdown-summary coverage-report/summary.md \
+            --html-details coverage-report/index.html
+          cat coverage-report/summary.txt
+          {
+            echo "## Code Coverage (Pure C11 Core)"
+            echo ""
+            cat coverage-report/summary.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload HTML coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-html
+          path: coverage-report/
+          retention-days: 14
+
+  format:
+    name: Format Check (Changed Lines)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install clang-format
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-format
+
+      - name: Check formatting on changed lines (src/, hosts/dpf/, tests/)
+        run: |
+          git fetch origin "${{ github.base_ref }}" --depth=1
+          DIFF="$(git clang-format --diff "origin/${{ github.base_ref }}" -- src/ hosts/dpf/ tests/)"
+          if [ -n "$DIFF" ] && [ "$DIFF" != "no modified files to format" ] && [ "$DIFF" != "clang-format did not modify any files" ]; then
+            echo "Formatting differences found on modified lines:"
+            echo "$DIFF"
+            exit 1
+          fi
+          echo "Formatting check passed."

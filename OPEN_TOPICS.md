@@ -55,6 +55,7 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 - **Pre-1.0.0-Cleanup & Release-Vorbereitung (`⬜`, Aufwand M):**
   - Gebündeltes Aufräumpaket vor Version `1.0.0`: `WP-80` (Namenskonventionen/`SAF_`-Reste/Include-Bereinigung), optionale Code-Lesbarkeit aus `WP-105` (`pl_lpc_synthesize`, `pl_instance_process`), Cross-Platform-Portierung (DPF-OpenGL ohne Linux-`<GL/gl.h>`, Windows/macOS-Builds) und Härtung der Formant-Test-Metrik (`P2 −12 HT`, siehe `ROADMAP.md` § 6).
   - Künftige **GitHub-Actions-Release-CI-Pipeline** für einfach installierbare Pakete für Linux, Windows, macOS und ARM (Raspberry Pi).
+  - **Code-Formatting Voll-Reformat & harter CI-Check (`⬜`, Aufwand M):** Nach `v1.0.0` einmaliges Voll-Reformat aller eigenen C/C++-Dateien (`src/`, `hosts/dpf/`, `tests/`) per `.clang-format`, Anlage einer `.git-blame-ignore-revs` für sauberes `git blame` auf GitHub und Umstellung des PR-Diff-Format-Checks auf harten Voll-Check.
 - **Studio- / HQ- bzw. Offline-Modus (Ausblick v2.0, `⬜`, Aufwand XL):**
   - Umschaltbarer High-Latency-Modus (~150–200 ms PDC, optional automatisch beim DAW-Bounce/Offline-Rendering aktiv).
   - Mögliche Bausteine ohne enge Echtzeit-Fessel: echte 3-Wege-Trennung per HPSS (Harmonic / Noise / Transient), Sliding-Window-Viterbi / pYIN für `f0`, True Envelope / CheapTrick statt LPC sowie zentrierte Multi-Resolution-STFT (z. B. angelehnt an Konzepte aus Rubber Band R3 / Signalsmith Stretch).

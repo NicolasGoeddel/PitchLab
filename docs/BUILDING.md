@@ -45,6 +45,7 @@ At configure time, CMake automatically writes `build*/generated/pl_buildinfo.h` 
 | `DPF_PATH` | `third_party/DPF` | Override path to the DPF submodule. |
 | `IMGUI_PATH` | `third_party/imgui` | Override path to the Dear ImGui submodule. |
 | `PL_ENABLE_FORMANT_NN` | `OFF` | Enables neural formant mapping in the LPC path (`make` and `make test` set this via `NN=1` by default). |
+| `PL_ENABLE_COVERAGE` | `OFF` | Instruments core C11 targets with `--coverage -g` for `gcov`/`gcovr` reports (use with `-DCMAKE_BUILD_TYPE=Release -DPL_RT_CHECK=OFF`). |
 | `PL_ENABLE_ENGINE_STABILITY_TEST` | `OFF` | Enables the slow long-run stability test (`pl_engine_stability_test`, label `slow`). |
 
 ### Direct CMake Examples
@@ -122,6 +123,11 @@ cmake --build build-tsan --target pl_lifecycle_test pl_poly_test \
 ```
 
 Use `-DPL_RT_CHECK=OFF` when running `rt_guard` or `load_profile` under sanitizers (the default `ON` uses GNU `ld --wrap` on Linux/ELF to trap audio-thread allocations).
+
+## Code Coverage & Formatting
+
+- **Code Coverage (`gcov`/`gcovr`):** Configure a core build with `-DPL_ENABLE_COVERAGE=ON -DPL_RT_CHECK=OFF -DCMAKE_BUILD_TYPE=Release`, run `ctest -L core`, and summarize with `gcovr --root . build-cov --filter '^src/'`. GitHub Actions also runs this automatically on every push and pull request and uploads an HTML report artifact.
+- **Formatting (`.clang-format`):** PitchLab ships a `.clang-format` configuration (excluding `third_party/` and generated weight headers via `.clang-format-ignore`). Pull requests check formatting on newly modified lines via `git clang-format --diff`.
 
 ## Host Compatibility Notes
 

@@ -1,5 +1,10 @@
 # PitchLab
 
+[![CI](https://github.com/NicolasGoeddel/PitchLab/actions/workflows/ci.yml/badge.svg)](https://github.com/NicolasGoeddel/PitchLab/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/NicolasGoeddel/PitchLab)](https://github.com/NicolasGoeddel/PitchLab/releases)
+[![License: AGPLv3](https://img.shields.io/badge/License-AGPLv3-blue.svg)](LICENSE)
+[![Formats](https://img.shields.io/badge/Formats-CLAP%20%7C%20LV2%20%7C%20VST3%20%7C%20Standalone-informational)](#quick-build--install)
+
 Real-time pitch-shifting, vocal harmonizing, and audio-to-MIDI audio plugin (**CLAP**, **LV2**, **VST3**, and **Standalone**).  
 Built around a host-neutral, real-time-safe **pure C11** DSP core with a lightweight **DPF + Dear ImGui** interface.
 

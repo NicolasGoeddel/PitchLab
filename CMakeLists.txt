@@ -42,6 +42,7 @@ set(PL_DPF_FORMATS "clap;lv2;vst3;jack" CACHE STRING
 # (Default) wird pl_formant_nn.c gar nicht gebaut und der Koeffizientenpfad
 # bleibt bit-identisch zum Bestand; A/B-Vergleich = zwei Builds.
 option(PL_ENABLE_FORMANT_NN "Neuronales Formant-Mapping (WP-75) im LPC-Pfad aktivieren" OFF)
+option(PL_ENABLE_COVERAGE "Enable gcov/gcovr code coverage instrumentation for core targets" OFF)
 
 # DPF + Dear ImGui als git-Submodule unter third_party. Abweichende Pfade
 # sind ueber -DDPF_PATH=... / -DIMGUI_PATH=... moeglich.
@@ -378,6 +379,19 @@ set_source_files_properties(
 add_library(pl_core INTERFACE)
 target_link_libraries(pl_core INTERFACE pl_dsp pl_analysis pl_midi pl_params
                                        pl_harmony pl_chord_detect pl_instance)
+
+if(PL_ENABLE_COVERAGE)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        foreach(_pl_cov_tgt IN ITEMS pl_fft pl_dsp pl_analysis pl_midi
+                                     pl_harmony pl_chord_detect pl_params pl_instance)
+            target_compile_options(${_pl_cov_tgt} PRIVATE --coverage -g)
+            target_link_options(${_pl_cov_tgt} INTERFACE --coverage)
+        endforeach()
+        message(STATUS "PitchLab code coverage enabled (PL_ENABLE_COVERAGE=ON)")
+    else()
+        message(WARNING "PL_ENABLE_COVERAGE=ON is only supported on GCC/Clang")
+    endif()
+endif()
 
 # ---------------------------------------------------------------------------
 # Paket I: DPF-Adapter (CLAP/LV2/VST3/Standalone) + Dear-ImGui-Shell.

@@ -41,6 +41,9 @@ compile_commands.json
 *.vst3/
 *.lv2/
 *.dSYM/
+*.gcda
+*.gcno
+*.gcov
 
 # Editor / tool artifacts
 .vscode/
@@ -48,7 +51,6 @@ compile_commands.json
 .idea/
 .cache/
 .clangd/
-.clang-format
 *.swp
 *.swo
 *~
