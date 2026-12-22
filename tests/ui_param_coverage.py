@@ -519,9 +519,9 @@ def _parse_range(text):
 
 def _bool_word(value):
     if value is True:
-        return "ja"
+        return "yes"
     if value is False:
-        return "nein"
+        return "no"
     return str(value)
 
 
@@ -684,8 +684,8 @@ def main():
                     "%s: Default Doku %s != Code %s"
                     % (pid, doc_default, p["default"]))
 
-        # Automatisierbarkeit
-        if row["automatable"] not in ("ja", "nein"):
+        # Automatable
+        if row["automatable"] not in ("yes", "no"):
             findings.append(
                 "%s: Automatisierbarkeit nicht pruefbar - Doku-Wert '%s'"
                 % (pid, row["automatable"]))

@@ -1,14 +1,12 @@
 # ---------------------------------------------------------------------------
-# PitchLab - eigene .gitignore (eigenstaendiges Repo)
-# Build-Verzeichnisse, Objekt-/Binary-Dateien und Editor-/Tool-Artefakte
-# werden NICHT versioniert. dist/SHA256SUMS wird bewusst eingecheckt
-# (nur Summen, keine Binaries).
+# PitchLab - .gitignore
+# Build directories, object/binary files, local plans/audits, and
+# editor/tool artifacts are NOT tracked in Git.
 # ---------------------------------------------------------------------------
 
-# CMake-/Build-Ausgaben (build/, build-prod/, build-test/, build-p7-* ...)
+# CMake / build outputs (build/, build-dpf/, build-core/, build-test/, ...)
 build*/
-# WP-75: Trainings-Datensaetze (VocalSet-Ableitungen, CSVs, Listen) liegen in
-# build-dg/datasets/ und sind damit bereits durch build*/ erfasst (unversioniert).
+# Training datasets under build-dg/datasets/ are also covered by build*/.
 cmake-build-*/
 CMakeCache.txt
 CMakeFiles/
@@ -17,15 +15,15 @@ cmake_install.cmake
 install_manifest.txt
 Testing/
 CTestTestfile.cmake
-# Von CMake generierte Makefiles liegen in build*/ (oben ignoriert).
-# Das versionierte Komfort-Makefile im Projektwurzelverzeichnis bleibt erhalten.
+# CMake-generated Makefiles live inside build*/ (ignored above).
+# Keep the versioned convenience Makefile at the repository root.
 Makefile
 !Makefile
 *.ninja
 .ninja_*
 compile_commands.json
 
-# Objekt-/Bibliotheks-/Binary-Dateien
+# Object / library / binary artifacts
 *.o
 *.obj
 *.a
@@ -39,11 +37,12 @@ compile_commands.json
 *.exe
 *.out
 *.app
+*.clap
 *.vst3/
 *.lv2/
 *.dSYM/
 
-# Editor-/Tool-Artefakte
+# Editor / tool artifacts
 .vscode/
 .vs/
 .idea/
@@ -55,23 +54,25 @@ compile_commands.json
 *~
 .DS_Store
 Thumbs.db
-compile_commands.json
 carla-*.log
 *.log
 
-# dist: nur die Versions-Summen sind versioniert, keine Binaries.
-dist/*
-!dist/SHA256SUMS
+# Distribution artifacts (never commit release binaries or staging outputs)
+dist/
 
-# Temporäre Arbeitsdateien (Messprogramme, Prototypen, Zwischenergebnisse)
+# Local planning notes and audit reports (kept out of version control)
+plans/
+audit/
+
+# Temporary working files (measurements, prototypes, scratch outputs)
 tmp/*
 !tmp/.gitkeep
 
-# Lokale echte Audio-Aufnahmen (E-Bass & Stimme, privat/nicht versioniert)
+# Local real audio recordings (private / not versioned)
 datasets/
 
-# Python-/uv-Workspace (WP-75, ml/): virtuelle Umgebung und Caches bleiben lokal.
-# uv.lock und .python-version WERDEN versioniert (Reproduzierbarkeit).
+# Python / uv workspace (ml/): keep virtualenv and caches local.
+# uv.lock and .python-version remain versioned for reproducibility.
 .venv/
 __pycache__/
 *.pyc

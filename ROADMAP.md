@@ -170,7 +170,7 @@ erlaubt (keine Migration nötig).
 #### WP-27 — Doku- und CI-Abschluss (S6) ✅️
 `Bezug:` AGENTS Dokumentationspflicht · `Abhängig:` WP-23 bis WP-26 · `Risiko:` niedrig · `Live:` niedrig
 **Ziel:** Doku, Probe und CI spiegeln den korrigierten Signalpfad.
-- `docs/PARAMETERS.md`, `docs/SIGNAL_PATHS.md`, `docs/STATUS.md` aktualisieren. ✅️
+- `docs/PARAMETERS.md`, `docs/SIGNAL_PATHS.md`, `STATUS.md` aktualisieren. ✅️
 - `vst3_param_probe` auf 19 Host-Parameter (18 + Bypass) anpassen. ✅️ (18 Deskriptor-Parameter + Bypass)
 - `scripts/ci.sh`-Vollauf; Sanitizer wieder mit Referenzquellen (`-L core` und `-L ref`). ✅️
 **Gate:** Doku-Generatoren und `ui_param_coverage` grün; `ci.sh` (Vollauf) grün; A/B-Null-Status dokumentiert. — **erfüllt**.
@@ -365,7 +365,7 @@ R4 (4224 → 4224 → 1152), R5 (Klick 0,047 < 0,5; Dry-Onset 4224 == Latenz),
   nur dort klanglich unverändert bleiben, wo es ohne Umweg geht. Abweichungen werden dokumentiert
   statt erzwungen. `ab_null` als DSP-Referenztest bleibt davon unberührt.
 
-**Gate:** Snapshot-Test: gespielte Note N über Input-2-Pitch P ergibt `2^((N−P+offset)/12)` halbtongenau, Toleranz nur durch Detektionsquantisierung; Altmodi klingen unverändert, wo es ohne Zusatzaufwand möglich ist; beabsichtigte Abweichungen werden im Commit begründet und in [`docs/STATUS.md`](docs/STATUS.md) vermerkt. `ab_null` bleibt unverändert.
+**Gate:** Snapshot-Test: gespielte Note N über Input-2-Pitch P ergibt `2^((N−P+offset)/12)` halbtongenau, Toleranz nur durch Detektionsquantisierung; Altmodi klingen unverändert, wo es ohne Zusatzaufwand möglich ist; beabsichtigte Abweichungen werden im Commit begründet und in [`STATUS.md`](STATUS.md) vermerkt. `ab_null` bleibt unverändert.
 **Status:** ✅️ — Neues Modul [`src/midi/pl_factor_chain.{h,c}`](src/midi/pl_factor_chain.h) mit `PL_FactorSlot`/`PL_FactorResult`, `PL_SlotKind` (`OFFSET`/`ABSOLUTE`), hoechstens einem `ABSOLUTE`-Slot, Halbton-Summation, einmaliger `2^(s/12)`-Umrechnung mit Clamp 0,25…4,0 und `clamped`-Diagnose. Die bestehenden `pitchSource`-Modi sind als Ein-Slot-Ketten abgebildet und bleiben bit-identisch (`ab_null` und alle Referenzdateien unverändert). Neuer Test [`tests/factor_chain_test.c`](tests/factor_chain_test.c) (ctest `factor_chain`, K1–K7). Keine neuen Parameter/UI/Routing (UI folgt WP-51/52, Routing WP-43); Input-2-Zusatzstimme und Mono-Pfad-Umbau bleiben Backlog.
 
 ```mermaid
@@ -433,12 +433,12 @@ Bearbeitungsreihenfolge: WP-45 wird **vor** den Schritten 2 bis 6 von WP-46 umge
 - **Phase-Locking-Verfahren einführen:** Peak-Identifikation im Magnitudenspektrum (`gAnaMagn`), Nachbarbins an die Phase des Peaks binden (Identity Phase Locking); Parameter Peak-Suchfenster (z. B. ±2 Bins) und Lock-Breite (bis zur Mitte zum nächsten Peak) festlegen und im Code dokumentieren.
 - **Verhalten bei Faktorwechsel definieren:** Phasenbezug beim Faktorwechsel neu verankern, ohne Sprung im Ausgang (kein Klick); Verankerung OLA-/Fenster-konform.
 - **CPU-/Speicherwirkung abschätzen** (Peak-Suche pro Hop, vorallokierte Peak-Listen, kein Alloc im Audio-Thread) und im Bench prüfen.
-- **Doku:** [`docs/SIGNAL_PATHS.md`](docs/SIGNAL_PATHS.md) bzw. [`docs/STATUS.md`](docs/STATUS.md) um den neuen Synthese-Schritt (Peak-Locking zwischen Analyse und OLA) ergänzen.
+- **Doku:** [`docs/SIGNAL_PATHS.md`](docs/SIGNAL_PATHS.md) bzw. [`STATUS.md`](STATUS.md) um den neuen Synthese-Schritt (Peak-Locking zwischen Analyse und OLA) ergänzen.
 **Gate:** Drift-Test: nach 20 Faktorwechseln und Rückkehr auf 1.0 bleibt die RMS-Abweichung gegenüber dem frischen Zustand unter 5 % (heute ~22 %: 0.210 → 0.164 in `eng_drift`), ohne dass ein Phasen-Reset nötig ist. Klick-Test beim Faktorwechsel (Methode wie [`tests/mix_test.c`](tests/mix_test.c)) unter definierter, begründeter Schwelle. **Beabsichtigte DSP-Änderung:** `ab_null` sowie die Referenzdateien (`offline_render`, `instance_render`) ändern sich bewusst — neu erzeugen und im Commit begründen; T2 (14–16 kHz, 1.2554 dB) **nicht** anfassen. Referenzänderungen werden nach der gelockerten Referenzdatei-Politik in [`AGENTS.md`](AGENTS.md) (§ Tests) behandelt: die Abweichung wird als unhörbar oder bewusst besser begründet, und der Nutzer wird vor dem Commit informiert, welche Referenzdateien sich ändern. Sanitizer (ASan/UBSan, ggf. TSan) und Determinismus wie üblich.
 **Status:** 🚧 — Ursachenanalyse, Identity Phase Locking (Default **Aus**) und
 die experimentellen Stufen **Voll**, **Schmal**, **Träge**, **Gebiet** und
 **Gradient** sind umgesetzt und vermessen (siehe
-[`docs/STATUS.md`](docs/STATUS.md), WP-45 Schritte 2/3). Die Entscheidung über
+[`STATUS.md`](STATUS.md), WP-45 Schritte 2/3). Die Entscheidung über
 den Produktivmodus steht nach dem Hörtest aus.
 **Gradient (Modus 5):** Phase wird von der Spitze über lokale
 Nachbardifferenzen fortgeschrieben und bricht an schwachen oder mehrdeutigen
@@ -571,7 +571,7 @@ nachgezogen sind. Messbasis ist der neue ctest `psola_eval`
   psync-Fenster.** Ein Fenster kürzer als etwa eine Periode des erkannten
   Grundtons erzeugt Energie zwischen den Harmonischen (Faustformel:
   Fenster_ms ≳ 1200 / Grundfrequenz; ≥ 18 ms bei 66 Hz, ≥ 15 ms bei 82 Hz,
-  ≥ 12 ms bei 100 Hz; Details in [`docs/STATUS.md`](docs/STATUS.md)). Der
+  ≥ 12 ms bei 100 Hz; Details in [`STATUS.md`](STATUS.md)). Der
   Nutzer hört die Rauigkeit, sieht aber nicht, dass die Fenstereinstellung die
   Ursache ist. Die UI soll warnen bzw. den Mindestwert vorschlagen. Angehängt an
   diesen psync-Block statt als eigenes Arbeitspaket, weil es dieselbe Engine und
@@ -896,7 +896,7 @@ Gruppierung dann nachzuziehen; es entsteht keine zweite parallele Formulierung.
   generiert. ✅️
 - 8-Stimmen-Bench des echten Instanz-Pfads als **Report** (keine Schwelle):
   Matrix 1/8 Stimmen × Block 128/256 × `formantMode` aus/bewahren; Werte,
-  Vergleich und Offline-Einschränkung in [docs/STATUS.md](docs/STATUS.md). ✅️
+  Vergleich und Offline-Einschränkung in [STATUS.md](STATUS.md). ✅️
 - Speicher-/CPU-Budget je Stimme als dokumentierte **Schätzung** (Heap-Zuwachs
   aus `create`+`prepare`, nicht hart gemessen): rund 1,2 MiB je Stimme, acht
   Stimmen sind immer vorallokiert. ✅️
@@ -972,7 +972,7 @@ Vier Pakete sind aufgenommen, davon ist eines (WP-73) bereits gemessen und gesch
 die übrigen drei warten auf Planung; jedes offene wird vor der Umsetzung einzeln
 aufgerufen. Gate, Aufwand und Messkriterien werden mit der jeweiligen Planung der drei
 offenen Pakete festgelegt; die Abschnitte beschreiben Ziel und Mechanismus, nicht den Bau.
-Nummerierung: WP-72 ist durch `WP-72b` in [STATUS.md](docs/STATUS.md) belegt; die vier
+Nummerierung: WP-72 ist durch `WP-72b` in [STATUS.md](STATUS.md) belegt; die vier
 Pakete folgen deshalb als WP-73 bis WP-76.
 
 #### WP-73 — Robusteres Pitch-Tracking (Median-Filter) ✅️
@@ -1135,7 +1135,7 @@ Kehlkopf-Wanderung folgt.
 - **Gemeldeter Befund (2026-12-02):** Trotz `Pitch Max = 2000 Hz` bricht die Erkennung beim Pfeifen ab ~1320 Hz abrupt eine Oktave (teils zwei Oktaven) nach unten weg (`~660 Hz` / `~330 Hz`). Ursache: `PL_F_MAX_HZ = 1200 Hz` ist in `pl_pitch_detect.c` fest verdrahtet (`tauMin = 10` Samples @ 12 kHz, harter Verwurf oberhalb `1320 Hz`), `Pitch Max` endet bei `2000 Hz`, und bei 12 kHz interner Rate bleiben oberhalb 2 kHz zu wenige Samples pro Periode.
 - **Referenz-Aufnahmen vorhanden:** `datasets/Nicolas Whistle.wav` (~516–3609 Hz), `datasets/Nicolas Whistle Glide.wav` (~375–3188 Hz), `datasets/Nicolas Whistle Fast Riff.wav` (~328–2438 Hz).
 - **Geplanter Ansatz (erst messen, dann ändern):** `Pitch Max` auf `500..4000 Hz` erweitern (Default bleibt `1200 Hz`, alle Alt-Tests bit-identisch), harte 1200-Hz-Kappung in `pl_pitch_detect.c` auflösen und für hohe `Pitch Max` (> 1200 Hz) einen kurzen Hochton-Suchpfad mit höherer interner Abtastrate (24 oder 48 kHz) gegen die drei Pfeif-WAVs verifizieren.
-- **Umgesetzt (`feat/package-wp86-high-pitch-whistle`, 2026-12-03) ✅️:** `Pitch Max` `500..4000 Hz` (Default `1200`, Default-Pfad bit-identisch); hochabgetasteter Pfeif-Pfad (~44,1–48 kHz, 120-Hz-HP, YIN + Neben-Energie-Invariante) nur bei `> 1200 Hz`; DPF-`Pitch & Piano` bis `C8`; Test `high_pitch` (HP1–HP6, 276 Checks). Live-Nachbesserung bei `pitchMaxHz=2638`: C6→C5-Fix (`subRatio<0,06 && cH>=0,88`) und G2→C6-Schutz (strengere Pfeif-Reinheit, Leise-Tail-Schutz, 2-Frame-`highPending`). Real-WAV (`pitchMaxHz=4000`, GT auf 120-Hz-HP, `>1200`): `Whistle` `95,8 %` roh / `f0Fast 95,3 %`, `Glide` `93,4 %` / `93,8 %`, `Fast Riff` `63,0 %` / `77,3 %`; Oktavfehler `>1200` `2,2 / 3,5 / 8,6 %`; alle 7 Vokal-/Bass-WAVs `0` Fehlsprünge. `Fast Riff` erreicht die Prototyp-Quote (`95,4 %` auf dem ungeglätteten Kandidaten) auf der bewusst geglätteten Noten-`f0` nicht; Details in `docs/STATUS.md`.
+- **Umgesetzt (`feat/package-wp86-high-pitch-whistle`, 2026-12-03) ✅️:** `Pitch Max` `500..4000 Hz` (Default `1200`, Default-Pfad bit-identisch); hochabgetasteter Pfeif-Pfad (~44,1–48 kHz, 120-Hz-HP, YIN + Neben-Energie-Invariante) nur bei `> 1200 Hz`; DPF-`Pitch & Piano` bis `C8`; Test `high_pitch` (HP1–HP6, 276 Checks). Live-Nachbesserung bei `pitchMaxHz=2638`: C6→C5-Fix (`subRatio<0,06 && cH>=0,88`) und G2→C6-Schutz (strengere Pfeif-Reinheit, Leise-Tail-Schutz, 2-Frame-`highPending`). Real-WAV (`pitchMaxHz=4000`, GT auf 120-Hz-HP, `>1200`): `Whistle` `95,8 %` roh / `f0Fast 95,3 %`, `Glide` `93,4 %` / `93,8 %`, `Fast Riff` `63,0 %` / `77,3 %`; Oktavfehler `>1200` `2,2 / 3,5 / 8,6 %`; alle 7 Vokal-/Bass-WAVs `0` Fehlsprünge. `Fast Riff` erreicht die Prototyp-Quote (`95,4 %` auf dem ungeglätteten Kandidaten) auf der bewusst geglätteten Noten-`f0` nicht; Details in `STATUS.md`.
 
 #### WP-87 — MPE-Unterstützung (MIDI-In & MIDI-Out inkl. aller Harmoniestimmen) ⬜
 `Bezug:` `pl_midi`, Poly-Engine, Harmonizer · `Abhängig:` WP-46, WP-81 · `Risiko:` mittel · `Live:` hoch
@@ -1327,7 +1327,7 @@ das bestehende `rmsGate` *vor* der Differenzfunktion**) und Maßnahme 2 ✅️
 (Router-Plan im Analyseblock durchgesetzt:** Detektor 2 und Reference-Tracking
 laufen nur noch bei `det2_used`/`reft_used`, also in REFERENCE**) sind umgesetzt
 und mit dem deterministischen Test `analysis_load` (Label `core`) abgesichert;
-Details in `docs/STATUS.md`. Nachmessung (Block 256, Stille, % eines Kerns):
+Details in `STATUS.md`. Nachmessung (Block 256, Stille, % eines Kerns):
 FREE 15,8 % → 1,5 %, MIDI_POLY/FFT 4096 25,2 % → 11,2 %. **Offen bleibt
 Maßnahme 3** (Poly-Stimmen ≈ 10,5 pp inkl. Swap-Layer-Fix) — nicht Teil dieses
 Schritts.
@@ -1348,7 +1348,7 @@ Tests `poly_idle` (P1–P6) und `poly_attack` (A1–A2). Nachmessung im Host
 8 klingenden Noten ≈ 30 %. Referenzdateien `instance_render`/`offline_render`
 bewusst neu erzeugt (nur Poly-Zeilen `poly_midi`/`mix_drywet`; Mono-Szenarien
 bit-identisch, Abweichung ~1e-5 RMS, unhörbar — Begründung in
-[`docs/STATUS.md`](docs/STATUS.md)).
+[`STATUS.md`](STATUS.md)).
 
 1. **DSP-Profil zuerst:** Ziel ist zu klären, wo die Rechenzeit hingeht — FFT-Butterflies, Bin-Mapping/Phasenakkumulation, Stimmen-Summe, Mischer. Gemessen wird mit den vorhandenen Pfaden (Mono-Codec vs. Poly-Engine, 1 Stimme vs. 8, FFT 1024…8192, Oversampling 4/8); Blockzeiten und Speicher werden je Konfiguration berichtet. Begründung: Das ist die Grundlage für alle folgenden Punkte — ohne diese Zahlen wird nicht optimiert. Wann/Wo: vor Punkt 2–4.
 2. **Stille Stimmen überspringen (Prime-on-Activate):** Ziel ist zu prüfen und zu messen, ob eine Engine ohne klingende Stimme die FFT trotzdem rechnet; wenn ja, Verarbeitung überspringen und beim Wiedereinsetzen sauber primen (kein Klick, kein Phasensprung), „still" sauber definieren (Release-Tail beachten). Begründung: spart CPU im Leerlauf ohne Klangänderung. Wann/Wo: nach Punkt 1; Bezug WP-42 (Engine-Schnittstelle), Priming-Mechanik aus WP-28 wiederverwenden.

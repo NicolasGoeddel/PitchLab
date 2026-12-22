@@ -2,13 +2,13 @@
 
 **Stand:** 2026-12-22 · **Branch:** `main` (reines DPF + C11, `make test` 106/106 grün in ~8 s dank parallelem `ctest`, `make test-dpf` 3/3 grün, `./scripts/ci.sh` komplett grün, `0` Warnungen, **Pre-1.0-Audit A–E + WP-116 + WP-117 + WP-118 abgeschlossen**) · **Version:** `0.12.0`
 
-Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und Merge eines Features nach `main` fliegt Erledigtes hier raus — die vollständige Historie steht in [`docs/STATUS.md`](docs/STATUS.md) und [`ROADMAP.md`](ROADMAP.md).
+Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und Merge eines Features nach `main` fliegt Erledigtes hier raus — die vollständige Historie steht in [`STATUS.md`](STATUS.md) und [`ROADMAP.md`](ROADMAP.md).
 
 ---
 
 ## 1. Arbeitsmodus & Leitplanken
 
-- **Rollenverteilung:** Dieser Chat analysiert, misst in `tmp/`, schreibt englische Pläne (`docs/PLAN_*.md`), reviewt, pflegt Doku (`docs/STATUS.md`, `ROADMAP.md`, `OPEN_TOPICS.md`) und mergt lokal per Fast-Forward nach `main`. **DeepSeek** implementiert auf einem Feature-Branch (`feat/...`).
+- **Rollenverteilung:** Dieser Chat analysiert, misst in `tmp/`, schreibt englische Pläne (`plans/PLAN_*.md`, lokal/gitignored), reviewt, pflegt Doku (`STATUS.md`, `ROADMAP.md`, `OPEN_TOPICS.md`) und mergt lokal per Fast-Forward nach `main`. **DeepSeek** implementiert auf einem Feature-Branch (`feat/...`).
 - **Tabus:** Kein `git push` ohne ausdrückliche Nutzerfreigabe; kein `-march=native` / `-ffast-math`; `datasets/`, `build-dg/`, `third_party/`, `tests/baseline/*` und Xvfb `:99..:106` nicht anfassen; temporäre Skripte/Messprogramme nur nach `tmp/`.
 - **Aktueller Vertrag:** **103 Host-Parameter** (`src/core/pl_params.c`, [`docs/PARAMETERS.md`](docs/PARAMETERS.md), `tests/baseline/params_golden.txt`, `ui_param_coverage.py` 103/103 auf DPF-UI).
 
@@ -53,7 +53,8 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 ### C. Release-Vorbereitung (`v1.0.0`) & Langfrist-Ausblick (`v2.0`)
 
 - **Pre-1.0.0-Cleanup & Release-Vorbereitung (`⬜`, Aufwand M):**
-  - Gebündeltes Aufräumpaket vor Version `1.0.0`: `WP-80` (Namenskonventionen/`SAF_`-Reste/Include-Bereinigung), optionale Code-Lesbarkeit aus `WP-105` (`pl_lpc_synthesize`, `pl_instance_process`), `README.md`-Aktualisierung, Cross-Platform-Portierung (DPF-OpenGL ohne Linux-`<GL/gl.h>`, Windows/macOS-Builds, GitHub-Actions-Release-Pipeline) und Härtung der Formant-Test-Metrik (`P2 −12 HT`, siehe `ROADMAP.md` § 6).
+  - Gebündeltes Aufräumpaket vor Version `1.0.0`: `WP-80` (Namenskonventionen/`SAF_`-Reste/Include-Bereinigung), optionale Code-Lesbarkeit aus `WP-105` (`pl_lpc_synthesize`, `pl_instance_process`), Cross-Platform-Portierung (DPF-OpenGL ohne Linux-`<GL/gl.h>`, Windows/macOS-Builds) und Härtung der Formant-Test-Metrik (`P2 −12 HT`, siehe `ROADMAP.md` § 6).
+  - Künftige **GitHub-Actions-Release-CI-Pipeline** für einfach installierbare Pakete für Linux, Windows, macOS und ARM (Raspberry Pi).
 - **Studio- / HQ- bzw. Offline-Modus (Ausblick v2.0, `⬜`, Aufwand XL):**
   - Umschaltbarer High-Latency-Modus (~150–200 ms PDC, optional automatisch beim DAW-Bounce/Offline-Rendering aktiv).
   - Mögliche Bausteine ohne enge Echtzeit-Fessel: echte 3-Wege-Trennung per HPSS (Harmonic / Noise / Transient), Sliding-Window-Viterbi / pYIN für `f0`, True Envelope / CheapTrick statt LPC sowie zentrierte Multi-Resolution-STFT (z. B. angelehnt an Konzepte aus Rubber Band R3 / Signalsmith Stretch).
@@ -98,5 +99,5 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 - **`README.md` stellenweise veraltet:** Nennt teilweise noch einen älteren Stand (z. B. Detektion bis `1200 Hz`, P0–P8) und sollte bei Gelegenheit aktualisiert werden.
 - **Optionaler Dataset-Extraktor (`-DPL_BUILD_DATASET_GEN=ON`):** `dataset_gen_extract` schlägt gegen die alte `tests/baseline/dataset_golden.csv` an (`k1 = 0,848215` vs. `0,83979`, vorbestehend vor WP-104; bei künftigem NN-Neutraining mitaktualisieren).
 - **`engine_stability` (`scripts/ci.sh`, Label `slow`):** Die dokumentierte T2-Einschränkung (14–16 kHz, aktuell `1,2557 dB` vs. dokumentiert `1,2554 dB`, Schwelle unverändert) gilt als akzeptiert.
-- **Pre-1.0-Audit (`AUDIT.md`):** Vollständig abgeschlossen (Pakete A–E + Cepstrum-LPC-Flutter-Fix auf `main` gemergt; Historie in [`docs/STATUS.md`](docs/STATUS.md)). Bewusst zurückgestellte Folgepakete liegen oben in § 2 C (Cross-Platform/Release-Pipeline, Phase-Vocoder Shared-STFT, `P1.1`-Parameter-Entflechtung).
+- **Pre-1.0-Audit (`AUDIT.md`, abgeschlossen/entfernt):** Vollständig abgeschlossen (Pakete A–E + Cepstrum-LPC-Flutter-Fix auf `main` gemergt; Historie in [`STATUS.md`](STATUS.md)). Bewusst zurückgestellte Folgepakete liegen oben in § 2 C (Cross-Platform/Release-Pipeline, Phase-Vocoder Shared-STFT, `P1.1`-Parameter-Entflechtung).
 - **Vorbestehender `make debug`-Befund (GCC 16):** `make debug` scheitert vorbestehend an einem GCC-16-AVX2-Immediate-Compilefehler in `src/dsp/pl_simd_math.c` (Release, `make test`, ASan und TSan sind davon nicht betroffen).

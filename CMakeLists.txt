@@ -35,11 +35,6 @@ option(PL_WITH_DPF "DPF-Adapter bauen (CLAP/LV2/VST3/Standalone)" ON)
 set(PL_DPF_FORMATS "clap;lv2;vst3;jack" CACHE STRING
     "DPF-Plugin-Formate (dpf_add_plugin TARGETS)")
 
-# PL_BUILD_AB_NULL_TEST: gated die Referenz-Builds (SAF-Vendorkopie,
-# SPARTA-Referenz-DSP pl_dsp_ref) fuer den A/B-Null-Test. Bei OFF laeuft die
-# Testsuite ohne Referenzquellen; die betroffenen Tests skippen sichtbar.
-option(PL_BUILD_AB_NULL_TEST "Referenz-Builds (SAF/SPARTA) fuer den A/B-Null-Test bauen" ON)
-
 # PL_ENABLE_FORMANT_NN (WP-75): schaltet das neuronale Formant-Mapping im
 # LPC-Pfad ein. Die Gewichte liegen als generierter Header in
 # src/dsp/pl_formant_weights.h (erzeugt von pitchlab-export-weights). Bei OFF

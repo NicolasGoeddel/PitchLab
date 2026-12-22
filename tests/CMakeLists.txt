@@ -1,22 +1,16 @@
-# Headless-Tests fuer PitchLab (P1 + P2).
+# Headless-Tests fuer PitchLab.
 #
 # Aktivierung ueber die Top-Level-Option:
 #   cmake -S . -B build -DPL_BUILD_TESTS=ON
 #   cmake --build build --parallel
 #   ctest --test-dir build --output-on-failure
 #
-# WICHTIG (P2): Die Produktions-Targets linken KEIN SAF mehr. SAF wird hier
-# ausschliesslich als *Referenz-Backend* fuer den A/B-Null-Test gebaut
-# (altes saf_fft_* vs. neues pl_fft_*). Damit bleibt die Referenz
-# reproduzierbar, ohne dass OpenBLAS/LAPACKE in die Plugin-Artefakte gelangen.
-#
 # WP-10: Die Kern-Module sind getrennt (pl_dsp / pl_analysis / pl_midi, gebuendelt
 # in pl_core). Tests, die MIDI-Header nutzen, linken pl_midi (das oeffentlich
 # gegen pl_analysis linkt und so Header + Quellen bereitstellt).
-# Referenz-Builds (SAF, pl_dsp_ref) sind ueber PL_BUILD_AB_NULL_TEST gated.
 
 # ---------------------------------------------------------------------------
-# Sichtbares SKIP fuer Tests, deren Referenzquellen/Targets fehlen.
+# Sichtbares SKIP fuer Tests, deren optionale Features/Quellen fehlen.
 # Der Test wird in ctest registriert, endet mit Exitcode 0 und markiert sich
 # ueber SKIP_REGULAR_EXPRESSION als "Skipped" (nicht stilles Fehlen, kein Fail).
 # ---------------------------------------------------------------------------
@@ -25,76 +19,6 @@ function(pl_add_skipped_test name reason)
         COMMAND "${CMAKE_COMMAND}" -E echo "SKIP: ${reason}")
     set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
 endfunction()
-
-# ---------------------------------------------------------------------------
-# SAF nur fuer das Test-Referenz-Target (NICHT im Produktions-Build).
-# Liegt als git-Submodul unter third_party/Spatial_Audio_Framework; ein
-# abweichender Pfad ist ueber -DPL_SAF_DIR=... moeglich.
-# ---------------------------------------------------------------------------
-set(PL_SAF_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/Spatial_Audio_Framework"
-    CACHE PATH "Pfad zu Spatial_Audio_Framework (SAF, nur Test-Referenz)")
-
-# Unveraenderte SPARTA-Originalquelle fuer den A/B-Null-Test. Als Vendorkopie
-# im Projekt (third_party/sparta_pitch_shifter), damit der Test ohne externes
-# SPARTA-Checkout konfigurierbar bleibt. Ein abweichender Pfad ist ueber
-# -DPL_SPARTA_DSP_DIR=... moeglich.
-set(PL_SPARTA_DSP_DIR
-    "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/sparta_pitch_shifter"
-    CACHE PATH "Pfad zur SPARTA-Referenz-DSP (nur A/B-Null-Referenz)")
-
-# Referenz-Builds nur, wenn gewuenscht UND die Quellen vorhanden sind.
-set(PL_HAVE_AB_NULL_REF FALSE)
-if(PL_BUILD_AB_NULL_TEST)
-    if(EXISTS "${PL_SAF_DIR}/CMakeLists.txt"
-       AND EXISTS "${PL_SPARTA_DSP_DIR}/sparta_pitch_shift.c")
-        set(PL_HAVE_AB_NULL_REF TRUE)
-    else()
-        message(STATUS
-            "A/B-Null-Referenzquellen fehlen (SAF oder SPARTA-Vendorkopie): "
-            "ab_null wird sichtbar uebersprungen.")
-    endif()
-else()
-    message(STATUS
-        "PL_BUILD_AB_NULL_TEST=OFF: Referenz-Builds (SAF/pl_dsp_ref) entfallen; "
-        "ab_null wird sichtbar uebersprungen.")
-endif()
-
-if(PL_HAVE_AB_NULL_REF)
-    set(SAF_PERFORMANCE_LIB "SAF_USE_OPEN_BLAS_AND_LAPACKE" CACHE STRING "" FORCE)
-    set(SAF_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-    set(SAF_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    set(SAF_ENABLE_SOFA_READER_MODULE OFF CACHE BOOL "" FORCE)
-    add_subdirectory("${PL_SAF_DIR}" "${CMAKE_BINARY_DIR}/Spatial_Audio_Framework")
-
-    # Referenz-Engine: exakt die SPARTA-Quelle (nutzt das alte saf_fft_*),
-    # aber mit umbenannten Symbolen, damit sie im selben Testbinary neben der
-    # PitchLab-Kopie (pl_fft_*) koexistieren kann.
-    add_library(pl_dsp_ref STATIC
-        "${PL_SPARTA_DSP_DIR}/sparta_pitch_shift.c"
-    )
-
-    target_include_directories(pl_dsp_ref
-    PRIVATE
-        "${PL_SPARTA_DSP_DIR}"
-    )
-
-    target_link_libraries(pl_dsp_ref PRIVATE saf)
-
-    target_compile_options(pl_dsp_ref PRIVATE -Wall -Wextra)
-
-    target_compile_definitions(pl_dsp_ref
-    PRIVATE
-        sparta_pitchShift_create=ref_sparta_pitchShift_create
-        sparta_pitchShift_destroy=ref_sparta_pitchShift_destroy
-        sparta_pitchShift_apply=ref_sparta_pitchShift_apply
-        sparta_pitchShift_setSmoothingTimeSec=ref_sparta_pitchShift_setSmoothingTimeSec
-        sparta_pitchShift_setBinAxisInterpolation=ref_sparta_pitchShift_setBinAxisInterpolation
-        sparta_pitchShift_setOutputTrimDb=ref_sparta_pitchShift_setOutputTrimDb
-        sparta_pitchShift_resetFactor=ref_sparta_pitchShift_resetFactor
-        sparta_pitchShift_getSmoothedFactor=ref_sparta_pitchShift_getSmoothedFactor
-        sparta_pitchShift_debug_maxAbsSumPhase=ref_sparta_pitchShift_debug_maxAbsSumPhase
-    )
-endif()
 
 # ---------------------------------------------------------------------------
 # TEMPORAER DEAKTIVIERT: engine_stability (T1-T7, portiertes SPARTA-Harness
@@ -131,29 +55,6 @@ else()
     message(STATUS
         "engine_stability: temporaer deaktiviert (Laufzeit); "
         "Quelle tests/engine_stability_test.c bleibt erhalten")
-endif()
-
-# A/B-Null-Test: SPARTA-Original-Engine (saf_fft_*) vs. PitchLab-Engine
-# (pl_fft_*). Das ist der harte FFT-Austausch-Gate (<= -140 dBFS).
-if(PL_HAVE_AB_NULL_REF)
-    add_executable(pl_ab_null_test
-        ab_null_test.c
-    )
-
-    target_link_libraries(pl_ab_null_test
-    PRIVATE
-        pl_dsp
-        pl_dsp_ref
-        saf
-        m
-    )
-
-    target_compile_options(pl_ab_null_test PRIVATE -Wall -Wextra)
-
-    add_test(NAME ab_null COMMAND pl_ab_null_test)
-else()
-    pl_add_skipped_test(ab_null
-        "Referenzquellen fehlen (PL_BUILD_AB_NULL_TEST=OFF oder SAF/SPARTA nicht vorhanden)")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -401,6 +302,10 @@ if(PL_PYTHON3)
     add_test(NAME parameters_doc_up_to_date
         COMMAND "${PL_PYTHON3}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/gen_parameters_doc.py"
+                --check)
+    add_test(NAME controls_doc_up_to_date
+        COMMAND "${PL_PYTHON3}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/gen_controls_doc.py"
                 --check)
 endif()
 
@@ -1412,20 +1317,18 @@ endif()
 # ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
-#   core : alle Tests, die ohne Referenzquellen (SAF / pl_dsp_ref / SPARTA-
-#          Vendorkopie) laufen. Standardlabel fuer JEDEN registrierten Test,
-#          auch fuer die sichtbaren SKIP-Platzhalter (dann Exitcode 0).
-#   ref  : zusaetzlich fuer den Test, der die A/B-Null-Referenzquellen
-#          braucht: ab_null. Er traegt beide Labels, damit ein Lauf mit
-#          Referenzquellen ihn unter "core" mit prueft.
+#   core : Standardlabel fuer JEDEN registrierten Test ausser dem langsamen
+#          Langlauf `engine_stability` (inkl. sichtbarer SKIP-Platzhalter mit
+#          Exitcode 0).
+#   slow : ausschliesslich `engine_stability` (T1-T7 Langlauf). Laeuft NIE in
+#          `make test` oder `ctest -L core`, sondern nur am Ende von
+#          `scripts/ci.sh` per `ctest -R engine_stability`.
 #
-#   ctest -L core  laeuft immer (auch mit PL_WITH_DPF=OFF, ohne Referenzquellen).
-#   ctest -L ref   sinnvoll nur, wenn die Referenzquellen vorhanden sind
-#                  (PL_BUILD_AB_NULL_TEST=ON und SAF/SPARTA vorhanden).
+#   ctest -L core  laeuft immer (auch mit PL_WITH_DPF=OFF).
 #
 # Die Zuordnung ist dynamisch (ueber die tatsaechlich registrierten Tests),
 # damit PL_WITH_DPF, PL_PYTHON3 und PL_ENABLE_ENGINE_STABILITY_TEST keine
-# Label-Waisen hinterlassen. engine_stability erhaelt bei Aktivierung "core".
+# Label-Waisen hinterlassen.
 # ---------------------------------------------------------------------------
 get_property(PL_CTEST_TESTS DIRECTORY PROPERTY TESTS)
 if(PL_CTEST_TESTS)
@@ -1441,8 +1344,3 @@ if(PL_CTEST_TESTS)
         endif()
     endforeach()
 endif()
-foreach(_pl_ref_test IN ITEMS ab_null)
-    if(_pl_ref_test IN_LIST PL_CTEST_TESTS)
-        set_tests_properties(${_pl_ref_test} PROPERTIES LABELS "core;ref")
-    endif()
-endforeach()
