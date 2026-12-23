@@ -173,13 +173,25 @@ jobs:
           for art in \
             build-release/bin/PitchLab.vst3 \
             build-release/bin/PitchLab.clap \
-            build-release/bin/PitchLab.lv2 \
-            build-release/bin/PitchLab \
             build-release/bin/PitchLab.app; do
             if [ -e "$art" ]; then
               codesign --force --deep --sign - "$art"
             fi
           done
+          for bin in build-release/bin/PitchLab; do
+            if [ -f "$bin" ]; then
+              codesign --force --sign - "$bin"
+            fi
+          done
+          # LV2 bundles are plain directories without Info.plist, so codesign
+          # cannot sign the bundle itself; sign the inner Mach-O binaries.
+          if [ -d build-release/bin/PitchLab.lv2 ]; then
+            find build-release/bin/PitchLab.lv2 -type f \
+              \( -name '*.dylib' -o -name '*.so' \) -print0 |
+            while IFS= read -r -d '' f; do
+              codesign --force --sign - "$f"
+            done
+          fi
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
