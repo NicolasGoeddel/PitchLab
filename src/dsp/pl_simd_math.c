@@ -1467,7 +1467,6 @@ static PL_SIMD_AVX2_FN float pl_simd_exp_unslope_avx2(const float* logEnv,
     const __m256 emin = _mm256_set1_ps(envMin);
     const __m256 one = _mm256_set1_ps(1.0f);
     const __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
-    const int rmode = _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC;
     float mx = 0.0f;
     int i = 0, j;
 
@@ -1478,7 +1477,8 @@ static PL_SIMD_AVX2_FN float pl_simd_exp_unslope_avx2(const float* logEnv,
 
         l = _mm256_max_ps(l, lmin);
         l = _mm256_min_ps(l, lmax);
-        kf = _mm256_round_ps(_mm256_mul_ps(l, log2e), rmode);
+        kf =
+            _mm256_round_ps(_mm256_mul_ps(l, log2e), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
         r = _mm256_fnmadd_ps(kf, ln2hi, l);
         r = _mm256_fnmadd_ps(kf, ln2lo, r);
         e = pl_simd_avx2_exp_poly(r);
@@ -1506,8 +1506,8 @@ static PL_SIMD_AVX2_FN __m256 pl_simd_avx2_exp(__m256 l)
     const __m256 log2e = _mm256_set1_ps(PL_SIMD_LOG2E_F);
     const __m256 ln2hi = _mm256_set1_ps(PL_SIMD_LN2_HI_F);
     const __m256 ln2lo = _mm256_set1_ps(PL_SIMD_LN2_LO_F);
-    const int rmode = _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC;
-    const __m256 kf = _mm256_round_ps(_mm256_mul_ps(l, log2e), rmode);
+    const __m256 kf =
+        _mm256_round_ps(_mm256_mul_ps(l, log2e), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
     __m256 r = _mm256_fnmadd_ps(kf, ln2hi, l);
     __m256 e;
     __m256i eb;
