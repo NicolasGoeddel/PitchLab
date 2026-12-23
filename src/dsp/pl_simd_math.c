@@ -4,7 +4,8 @@
  * Siehe pl_simd_math.h fuer die Schnittstelle. Diese Datei enthaelt
  *   - einen portablen Skalar-Pfad (libm, immer vorhanden),
  *   - einen 4-wide-SSE2-Pfad (x86-64-Baseline),
- *   - einen 8-wide-AVX2+FMA-Pfad (nur per Laufzeit-Dispatch).
+ *   - einen 8-wide-AVX2+FMA-Pfad (nur per Laufzeit-Dispatch),
+ *   - einen 4-wide-NEON-Pfad (ARM64-Baseline, f32) bzw. 2-wide (f64).
  *
  * Es wird KEIN `-march=native` und KEIN `-ffast-math` vorausgesetzt. Die
  * AVX2-Funktionen tragen ihr eigenes target-Attribut; die Auswahl erfolgt
@@ -25,6 +26,15 @@
 # include <immintrin.h>
 #else
 # define PL_SIMD_HAVE_X86 0
+#endif
+
+#if defined(__aarch64__) || defined(_M_ARM64)
+#if !defined(PL_SIMD_HAVE_NEON)
+#define PL_SIMD_HAVE_NEON 1
+#endif
+#include <arm_neon.h>
+#elif !defined(PL_SIMD_HAVE_NEON)
+#define PL_SIMD_HAVE_NEON 0
 #endif
 
 #if PL_SIMD_HAVE_X86 && (defined(__x86_64__) || defined(_M_X64) || defined(__SSE2__))
@@ -719,6 +729,461 @@ static PL_SIMD_SSE2_FN float pl_simd_dot_f32_sse2(const float* a,
 #endif /* PL_SIMD_HAVE_SSE2 */
 
 /* ------------------------------------------------------------------------- */
+/* ARM64-NEON-Pfad (4-wide f32, 2-wide f64)                                   */
+/* ------------------------------------------------------------------------- */
+
+#if PL_SIMD_HAVE_NEON
+
+static float32x4_t pl_simd_neon_select(uint32x4_t mask, float32x4_t a, float32x4_t b)
+{
+    return vbslq_f32(mask, a, b);
+}
+
+static uint32x4_t pl_simd_neon_unord(float32x4_t x)
+{
+    /* x == x ist nur fuer NaN falsch. */
+    return vmvnq_u32(vceqq_f32(x, x));
+}
+
+static float32x4_t pl_simd_neon_atan_poly(float32x4_t x)
+{
+    const float32x4_t x2 = vmulq_f32(x, x);
+    float32x4_t p = vdupq_n_f32(-0.09090909090909091f); /* -1/11 */
+
+    p = vfmaq_f32(vdupq_n_f32(0.1111111111111111f), p, x2);
+    p = vfmaq_f32(vdupq_n_f32(-0.14285714285714285f), p, x2);
+    p = vfmaq_f32(vdupq_n_f32(0.2f), p, x2);
+    p = vfmaq_f32(vdupq_n_f32(-0.33333333333333333f), p, x2);
+    p = vfmaq_f32(vdupq_n_f32(1.0f), p, x2);
+    return vmulq_f32(x, p);
+}
+
+static float32x4_t pl_simd_neon_atan2(float32x4_t x, float32x4_t y, uint32x4_t bad)
+{
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const float32x4_t pi = vdupq_n_f32(3.14159265358979323846f);
+    const float32x4_t pio2 = vdupq_n_f32(1.57079632679489661923f);
+    const float32x4_t pio4 = vdupq_n_f32(0.78539816339744830962f);
+    const float32x4_t thr = vdupq_n_f32(0.41421356237309504880f);
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    const float32x4_t ax = vabsq_f32(x);
+    const float32x4_t ay = vabsq_f32(y);
+    const float32x4_t a = vminq_f32(ax, ay);
+    const float32x4_t b = vmaxq_f32(ax, ay);
+    float32x4_t z, res;
+
+    /* b == 0 kann nur bei 0/0 auftreten; dann r = 0 statt 0/0 = NaN. */
+    {
+        const float32x4_t r = pl_simd_neon_select(vceqq_f32(b, zero), zero, vdivq_f32(a, b));
+        const float32x4_t t = vdivq_f32(vsubq_f32(r, one), vaddq_f32(r, one));
+
+        z = pl_simd_neon_select(vcgtq_f32(r, thr), vaddq_f32(pio4, pl_simd_neon_atan_poly(t)),
+                                pl_simd_neon_atan_poly(r));
+    }
+
+    z = pl_simd_neon_select(vcgtq_f32(ay, ax), vsubq_f32(pio2, z), z);
+    res = pl_simd_neon_select(vcltq_f32(x, zero), vsubq_f32(pi, z), z);
+    res = pl_simd_neon_select(vcltq_f32(y, zero), vsubq_f32(zero, res), res);
+    return pl_simd_neon_select(bad, zero, res);
+}
+
+static float32x4_t pl_simd_neon_sin_poly(float32x4_t x)
+{
+    const float32x4_t x2 = vmulq_f32(x, x);
+    float32x4_t p = vdupq_n_f32(-2.5052108385441720e-8f); /* -1/39916800 */
+
+    p = vfmaq_f32(vdupq_n_f32(2.7557319223985893e-6f), p, x2);
+    p = vfmaq_f32(vdupq_n_f32(-1.9841269841269841e-4f), p, x2);
+    p = vfmaq_f32(vdupq_n_f32(8.3333333333333333e-3f), p, x2);
+    p = vfmaq_f32(vdupq_n_f32(-1.6666666666666667e-1f), p, x2);
+    p = vfmaq_f32(vdupq_n_f32(1.0f), p, x2);
+    return vmulq_f32(x, p);
+}
+
+static float32x4_t pl_simd_neon_cos_poly(float32x4_t x)
+{
+    const float32x4_t x2 = vmulq_f32(x, x);
+    float32x4_t p = vdupq_n_f32(-2.7557319223985891e-7f); /* -1/3628800 */
+
+    p = vfmaq_f32(vdupq_n_f32(2.4801587301587302e-5f), p, x2);
+    p = vfmaq_f32(vdupq_n_f32(-1.3888888888888889e-3f), p, x2);
+    p = vfmaq_f32(vdupq_n_f32(4.1666666666666667e-2f), p, x2);
+    p = vfmaq_f32(vdupq_n_f32(-0.5f), p, x2);
+    p = vfmaq_f32(vdupq_n_f32(1.0f), p, x2);
+    return p;
+}
+
+/* Reduce 2 Zustaende in double: r = x - n*pi/2 mit n = round(x*2/pi). */
+static void pl_simd_neon_reduce2(float64x2_t x, float64x2_t* rOut, int32x2_t* nOut)
+{
+    const float64x2_t twoOverPi = vdupq_n_f64(0.63661977236758134308);
+    const float64x2_t pio2 = vdupq_n_f64(1.57079632679489661923);
+    const float64x2_t q = vmulq_f64(x, twoOverPi);
+    const int64x2_t n = vcvtnq_s64_f64(q); /* round-to-nearest-even */
+    const float64x2_t nd = vcvtq_f64_s64(n);
+
+    *rOut = vfmsq_f64(x, nd, pio2);
+    *nOut = vqmovn_s64(n);
+}
+
+static float32x4_t pl_simd_neon_log(float32x4_t v)
+{
+    const uint32x4_t bits = vreinterpretq_u32_f32(v);
+    int32x4_t e = vsubq_s32(vreinterpretq_s32_u32(vshrq_n_u32(bits, 23)), vdupq_n_s32(127));
+    const uint32x4_t mb =
+        vorrq_u32(vandq_u32(bits, vdupq_n_u32(0x007FFFFFu)), vdupq_n_u32(0x3F800000u));
+    float32x4_t m = vreinterpretq_f32_u32(mb);
+    const uint32x4_t mask = vcgtq_f32(m, vdupq_n_f32(1.4142135623730951f));
+    float32x4_t t, t2, p;
+
+    m = pl_simd_neon_select(mask, vmulq_f32(m, vdupq_n_f32(0.5f)), m);
+    e = vaddq_s32(e, vreinterpretq_s32_u32(vandq_u32(mask, vdupq_n_u32(1u))));
+    t = vdivq_f32(vsubq_f32(m, vdupq_n_f32(1.0f)), vaddq_f32(m, vdupq_n_f32(1.0f)));
+    t2 = vmulq_f32(t, t);
+    p = vdupq_n_f32(0.09090909090909091f);
+    p = vfmaq_f32(vdupq_n_f32(0.1111111111111111f), p, t2);
+    p = vfmaq_f32(vdupq_n_f32(0.14285714285714285f), p, t2);
+    p = vfmaq_f32(vdupq_n_f32(0.2f), p, t2);
+    p = vfmaq_f32(vdupq_n_f32(0.3333333333333333f), p, t2);
+    p = vfmaq_f32(vdupq_n_f32(1.0f), p, t2);
+    p = vmulq_f32(vmulq_f32(t, p), vdupq_n_f32(2.0f));
+    return vfmaq_f32(p, vcvtq_f32_s32(e), vdupq_n_f32(PL_SIMD_LN2_F));
+}
+
+static float32x4_t pl_simd_neon_exp_poly(float32x4_t r)
+{
+    float32x4_t p = vdupq_n_f32(1.3888888888888889e-3f); /* 1/720 */
+
+    p = vfmaq_f32(vdupq_n_f32(8.3333333333333333e-3f), p, r);
+    p = vfmaq_f32(vdupq_n_f32(4.1666666666666667e-2f), p, r);
+    p = vfmaq_f32(vdupq_n_f32(1.6666666666666667e-1f), p, r);
+    p = vfmaq_f32(vdupq_n_f32(0.5f), p, r);
+    p = vfmaq_f32(vdupq_n_f32(1.0f), p, r);
+    p = vfmaq_f32(vdupq_n_f32(1.0f), p, r);
+    return p;
+}
+
+/* WP-88c: exp ohne Clamp/Division, fuer den NEON-tanh. */
+static float32x4_t pl_simd_neon_exp(float32x4_t l)
+{
+    const float32x4_t log2e = vdupq_n_f32(PL_SIMD_LOG2E_F);
+    const float32x4_t ln2hi = vdupq_n_f32(PL_SIMD_LN2_HI_F);
+    const float32x4_t ln2lo = vdupq_n_f32(PL_SIMD_LN2_LO_F);
+    const float32x4_t kf = vrndnq_f32(vmulq_f32(l, log2e));
+    float32x4_t r = vfmsq_f32(l, kf, ln2hi);
+    float32x4_t e;
+
+    r = vfmsq_f32(r, kf, ln2lo);
+    e = pl_simd_neon_exp_poly(r);
+    return vmulq_f32(
+        e, vreinterpretq_f32_s32(vshlq_n_s32(vaddq_s32(vcvtq_s32_f32(kf), vdupq_n_s32(127)), 23)));
+}
+
+static float32x4_t pl_simd_neon_tanh(float32x4_t x)
+{
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    const uint32x4_t signbits = vdupq_n_u32(0x80000000u);
+    const float32x4_t a = vminq_f32(vabsq_f32(x), vdupq_n_f32(9.0f));
+    const float32x4_t x2 = vmulq_f32(x, x);
+    float32x4_t p = vdupq_n_f32(-1382.0f / 155925.0f);
+    float32x4_t small, e, large, r;
+
+    p = vfmaq_f32(vdupq_n_f32(62.0f / 2835.0f), p, x2);
+    p = vfmaq_f32(vdupq_n_f32(-17.0f / 315.0f), p, x2);
+    p = vfmaq_f32(vdupq_n_f32(2.0f / 15.0f), p, x2);
+    p = vfmaq_f32(vdupq_n_f32(-1.0f / 3.0f), p, x2);
+    p = vfmaq_f32(one, p, x2);
+    small = vmulq_f32(x, p);
+
+    e = pl_simd_neon_exp(vmulq_f32(vdupq_n_f32(-2.0f), a));
+    large = vdivq_f32(vsubq_f32(one, e), vaddq_f32(one, e));
+    large = vreinterpretq_f32_u32(
+        veorq_u32(vreinterpretq_u32_f32(large), vandq_u32(vreinterpretq_u32_f32(x), signbits)));
+
+    r = pl_simd_neon_select(vcltq_f32(a, vdupq_n_f32(0.5f)), small, large);
+    return pl_simd_neon_select(pl_simd_neon_unord(x), zero, r);
+}
+
+static float pl_simd_neon_hsum_ps(float32x4_t v)
+{
+    return vaddvq_f32(v);
+}
+
+static double pl_simd_neon_hsum_pd(float64x2_t v)
+{
+    return vaddvq_f64(v);
+}
+
+static void pl_simd_cart_neon(const float* in, int count, float* outMag, float* outPhase)
+{
+    const float32x4_t inf = vdupq_n_f32(INFINITY);
+    const float32x4_t two = vdupq_n_f32(2.0f);
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    int i = 0;
+
+    for (; i + 4 <= count; i += 4) {
+        const float32x4x2_t pair = vld2q_f32(in + 2 * i);
+        const float32x4_t re = pair.val[0];
+        const float32x4_t im = pair.val[1];
+        const uint32x4_t bad =
+            vorrq_u32(vorrq_u32(pl_simd_neon_unord(re), vceqq_f32(vabsq_f32(re), inf)),
+                      vorrq_u32(pl_simd_neon_unord(im), vceqq_f32(vabsq_f32(im), inf)));
+        const float32x4_t sq = vaddq_f32(vmulq_f32(re, re), vmulq_f32(im, im));
+        float32x4_t mag = vmulq_f32(two, vsqrtq_f32(sq));
+        const float32x4_t phase = pl_simd_neon_atan2(re, im, bad);
+
+        mag = pl_simd_neon_select(bad, zero, mag);
+        vst1q_f32(outMag + i, mag);
+        vst1q_f32(outPhase + i, phase);
+    }
+    for (; i < count; i++)
+        pl_simd_cart_one(in[2 * i], in[2 * i + 1], &outMag[i], &outPhase[i]);
+}
+
+static void pl_simd_polar_neon(const float* mag, const float* phase, int count, float* out)
+{
+    const float32x4_t inf = vdupq_n_f32(INFINITY);
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    const uint32x4_t signbits = vdupq_n_u32(0x80000000u);
+    int i = 0;
+
+    for (; i + 4 <= count; i += 4) {
+        float32x4_t ph = vld1q_f32(phase + i);
+        float32x4_t mg = vld1q_f32(mag + i);
+        const uint32x4_t bad =
+            vorrq_u32(vorrq_u32(pl_simd_neon_unord(ph), vceqq_f32(vabsq_f32(ph), inf)),
+                      vorrq_u32(pl_simd_neon_unord(mg), vceqq_f32(vabsq_f32(mg), inf)));
+        float64x2_t rl, rh;
+        int32x2_t nl, nh;
+        float32x4_t r, s, c, sinb, cosb, so, co, re, im;
+        int32x4_t n4, q;
+        uint32x4_t um, vm;
+        float32x4x2_t pair;
+
+        ph = pl_simd_neon_select(bad, zero, ph);
+        mg = pl_simd_neon_select(bad, zero, mg);
+
+        pl_simd_neon_reduce2(vcvt_f64_f32(vget_low_f32(ph)), &rl, &nl);
+        pl_simd_neon_reduce2(vcvt_f64_f32(vget_high_f32(ph)), &rh, &nh);
+        r = vcombine_f32(vcvt_f32_f64(rl), vcvt_f32_f64(rh));
+        n4 = vcombine_s32(nl, nh);
+
+        s = pl_simd_neon_sin_poly(r);
+        c = pl_simd_neon_cos_poly(r);
+
+        q = vandq_s32(n4, vdupq_n_s32(3));
+        um = vceqq_s32(vandq_s32(q, vdupq_n_s32(1)), vdupq_n_s32(1));
+        vm = vceqq_s32(vshrq_n_s32(q, 1), vdupq_n_s32(1));
+
+        sinb = pl_simd_neon_select(um, c, s);
+        cosb = pl_simd_neon_select(um, s, c);
+        so = vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(sinb), vandq_u32(vm, signbits)));
+        co = vreinterpretq_f32_u32(
+            veorq_u32(vreinterpretq_u32_f32(cosb), vandq_u32(veorq_u32(um, vm), signbits)));
+
+        re = vmulq_f32(mg, co);
+        im = vmulq_f32(mg, so);
+        pair.val[0] = re;
+        pair.val[1] = im;
+        vst2q_f32(out + 2 * i, pair);
+    }
+    for (; i < count; i++)
+        pl_simd_polar_one(mag[i], phase[i], &out[2 * i], &out[2 * i + 1]);
+}
+
+static void pl_simd_log_slope_neon(const float* mag, int count, float logMin, float logMax,
+                                   float* out)
+{
+    static const int32_t lanes[4] = {0, 1, 2, 3};
+    const float32x4_t minpos = vdupq_n_f32(PL_SIMD_MINPOS_F);
+    const float32x4_t lmin = vdupq_n_f32(logMin);
+    const float32x4_t lmax = vdupq_n_f32(logMax);
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const int32x4_t lane = vld1q_s32(lanes);
+    int i = 0;
+
+    for (; i + 4 <= count; i += 4) {
+        const float32x4_t kv = vcvtq_f32_s32(vaddq_s32(lane, vdupq_n_s32(i)));
+        const float32x4_t mult = vmaxq_f32(kv, one);
+        float32x4_t v = vmulq_f32(vld1q_f32(mag + i), mult);
+        float32x4_t l;
+
+        v = vmaxq_f32(v, minpos); /* NaN -> minpos */
+        l = pl_simd_neon_log(v);
+        l = vmaxq_f32(l, lmin);
+        l = vminq_f32(l, lmax);
+        vst1q_f32(out + i, l);
+    }
+    for (; i < count; i++)
+        out[i] = pl_simd_log_one(mag[i], i, logMin, logMax);
+}
+
+static float pl_simd_exp_unslope_neon(const float* logEnv, int count, float logMin, float logMax,
+                                      float envMin, float* out)
+{
+    static const int32_t lanes[4] = {0, 1, 2, 3};
+    const float32x4_t lmin = vdupq_n_f32(logMin);
+    const float32x4_t lmax = vdupq_n_f32(logMax);
+    const float32x4_t log2e = vdupq_n_f32(PL_SIMD_LOG2E_F);
+    const float32x4_t ln2hi = vdupq_n_f32(PL_SIMD_LN2_HI_F);
+    const float32x4_t ln2lo = vdupq_n_f32(PL_SIMD_LN2_LO_F);
+    const float32x4_t emin = vdupq_n_f32(envMin);
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    const int32x4_t lane = vld1q_s32(lanes);
+    float mx = 0.0f;
+    int i = 0, j;
+
+    for (; i + 4 <= count; i += 4) {
+        float32x4_t l = vld1q_f32(logEnv + i);
+        float32x4_t kf, r, e, div;
+        int32x4_t ki;
+
+        l = vmaxq_f32(l, lmin);
+        l = vminq_f32(l, lmax);
+        kf = vrndnq_f32(vmulq_f32(l, log2e));
+        r = vfmsq_f32(l, kf, ln2hi);
+        r = vfmsq_f32(r, kf, ln2lo);
+        e = pl_simd_neon_exp_poly(r);
+        ki = vcvtq_s32_f32(kf);
+        e = vmulq_f32(e, vreinterpretq_f32_s32(vshlq_n_s32(vaddq_s32(ki, vdupq_n_s32(127)), 23)));
+        div = vmaxq_f32(vcvtq_f32_s32(vaddq_s32(lane, vdupq_n_s32(i))), one);
+        e = vdivq_f32(e, div);
+        e = vmaxq_f32(e, emin);
+        vst1q_f32(out + i, e);
+    }
+    for (j = i; j < count; j++)
+        out[j] = pl_simd_exp_one(logEnv[j], j, logMin, logMax, envMin);
+    for (j = 0; j < count; j++)
+        if (out[j] > mx) mx = out[j];
+    return mx;
+}
+
+static void pl_simd_dense_neon(const float* x, int nIn, const float* w, const float* b, int nOut,
+                               float* y, int applyTanh)
+{
+    int i, j = 0;
+
+    for (; j + 16 <= nOut; j += 16) {
+        float32x4_t acc0 = vld1q_f32(b + j);
+        float32x4_t acc1 = vld1q_f32(b + j + 4);
+        float32x4_t acc2 = vld1q_f32(b + j + 8);
+        float32x4_t acc3 = vld1q_f32(b + j + 12);
+
+        for (i = 0; i < nIn; ++i) {
+            const float32x4_t vx = vdupq_n_f32(x[i]);
+            const float* wRow = w + (size_t)i * (size_t)nOut + j;
+
+            acc0 = vfmaq_f32(acc0, vx, vld1q_f32(wRow));
+            acc1 = vfmaq_f32(acc1, vx, vld1q_f32(wRow + 4));
+            acc2 = vfmaq_f32(acc2, vx, vld1q_f32(wRow + 8));
+            acc3 = vfmaq_f32(acc3, vx, vld1q_f32(wRow + 12));
+        }
+        if (applyTanh) {
+            acc0 = pl_simd_neon_tanh(acc0);
+            acc1 = pl_simd_neon_tanh(acc1);
+            acc2 = pl_simd_neon_tanh(acc2);
+            acc3 = pl_simd_neon_tanh(acc3);
+        }
+        vst1q_f32(y + j, acc0);
+        vst1q_f32(y + j + 4, acc1);
+        vst1q_f32(y + j + 8, acc2);
+        vst1q_f32(y + j + 12, acc3);
+    }
+    for (; j + 4 <= nOut; j += 4) {
+        float32x4_t acc = vld1q_f32(b + j);
+
+        for (i = 0; i < nIn; ++i) {
+            const float32x4_t vx = vdupq_n_f32(x[i]);
+            const float* wRow = w + (size_t)i * (size_t)nOut + j;
+
+            acc = vfmaq_f32(acc, vx, vld1q_f32(wRow));
+        }
+        if (applyTanh) acc = pl_simd_neon_tanh(acc);
+        vst1q_f32(y + j, acc);
+    }
+    for (; j < nOut; ++j) {
+        float acc = b[j];
+
+        for (i = 0; i < nIn; ++i)
+            acc += x[i] * w[(size_t)i * (size_t)nOut + (size_t)j];
+        y[j] = applyTanh ? pl_simd_tanh_one(acc) : acc;
+    }
+}
+
+static double pl_simd_dot_f64_neon(const double* a, const double* b, int n)
+{
+    float64x2_t acc0 = vdupq_n_f64(0.0);
+    float64x2_t acc1 = vdupq_n_f64(0.0);
+    double s;
+    int i = 0;
+
+    for (; i + 4 <= n; i += 4) {
+        acc0 = vfmaq_f64(acc0, vld1q_f64(a + i), vld1q_f64(b + i));
+        acc1 = vfmaq_f64(acc1, vld1q_f64(a + i + 2), vld1q_f64(b + i + 2));
+    }
+    for (; i + 2 <= n; i += 2)
+        acc0 = vfmaq_f64(acc0, vld1q_f64(a + i), vld1q_f64(b + i));
+
+    s = pl_simd_neon_hsum_pd(vaddq_f64(acc0, acc1));
+    for (; i < n; ++i)
+        s += a[i] * b[i];
+    return s;
+}
+
+static void pl_simd_autocorr_neon(const double* x, int n, int maxLag, double* outAcf)
+{
+    int k = 0;
+
+    for (; k + 1 <= maxLag && k + 1 < n; k += 2) {
+        const double s0 = x[k] * x[0];
+        float64x2_t acc0 = vdupq_n_f64(0.0);
+        float64x2_t acc1 = vdupq_n_f64(0.0);
+        double t0, t1;
+        int i = k + 1;
+
+        for (; i + 2 <= n; i += 2) {
+            const float64x2_t vx = vld1q_f64(x + i);
+
+            acc0 = vfmaq_f64(acc0, vx, vld1q_f64(x + i - k));
+            acc1 = vfmaq_f64(acc1, vx, vld1q_f64(x + i - k - 1));
+        }
+        t0 = pl_simd_neon_hsum_pd(acc0);
+        t1 = pl_simd_neon_hsum_pd(acc1);
+        for (; i < n; ++i) {
+            t0 += x[i] * x[i - k];
+            t1 += x[i] * x[i - k - 1];
+        }
+        outAcf[k] = s0 + t0;
+        outAcf[k + 1] = t1;
+    }
+    for (; k <= maxLag; ++k)
+        outAcf[k] = (k < n) ? pl_simd_dot_f64_neon(x + k, x, n - k) : 0.0;
+}
+
+static float pl_simd_dot_f32_neon(const float* a, const float* b, int n)
+{
+    float32x4_t acc0 = vdupq_n_f32(0.0f);
+    float32x4_t acc1 = vdupq_n_f32(0.0f);
+    float s;
+    int i = 0;
+
+    for (; i + 8 <= n; i += 8) {
+        acc0 = vfmaq_f32(acc0, vld1q_f32(a + i), vld1q_f32(b + i));
+        acc1 = vfmaq_f32(acc1, vld1q_f32(a + i + 4), vld1q_f32(b + i + 4));
+    }
+    for (; i + 4 <= n; i += 4)
+        acc0 = vfmaq_f32(acc0, vld1q_f32(a + i), vld1q_f32(b + i));
+
+    s = pl_simd_neon_hsum_ps(vaddq_f32(acc0, acc1));
+    for (; i < n; ++i)
+        s += a[i] * b[i];
+    return s;
+}
+
+#endif /* PL_SIMD_HAVE_NEON */
+
+/* ------------------------------------------------------------------------- */
 /* AVX2+FMA-Pfad (8-wide)                                                     */
 /* ------------------------------------------------------------------------- */
 
@@ -1270,7 +1735,7 @@ static PL_SIMD_AVX2_FN float pl_simd_dot_f32_avx2(const float* a,
 # define PL_SIMD_CAS(p,e,v) ( (*(e) == *(p)) ? (*(p) = (v), 1) : (*(e) = *(p), 0) )
 #endif
 
-/* Interne Kodierung: 0 = Skalar, 1 = SSE2, 2 = AVX2.
+/* Interne Kodierung: 0 = Skalar, 1 = SSE2, 2 = AVX2, 3 = NEON.
  * Cache-Variable: 0 = uninitialisiert, sonst Internwert + 1.
  * Force-Variable: 0 = automatisch, sonst Internwert + 1. */
 static PL_SIMD_ATOMIC_INT g_pl_simd_cached = 0;
@@ -1278,12 +1743,18 @@ static PL_SIMD_ATOMIC_INT g_pl_simd_forced = 0;
 
 static int pl_simd_detect_best(void)
 {
-#if PL_SIMD_HAVE_CPU_DISPATCH
+#if PL_SIMD_HAVE_NEON
+    return 3;
+#elif PL_SIMD_HAVE_CPU_DISPATCH
     __builtin_cpu_init();
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma"))
         return 2;
-#endif
 #if PL_SIMD_HAVE_SSE2
+    return 1;
+#else
+    return 0;
+#endif
+#elif PL_SIMD_HAVE_SSE2
     return 1;
 #else
     return 0;
@@ -1320,15 +1791,28 @@ PL_SimdIsa pl_simd_active_isa(void)
 
 PL_SimdIsa pl_simd_force_isa_for_test(int isa)
 {
-    int best = pl_simd_detect_best();
     int want = -1; /* -1 = automatisch */
+
+#if PL_SIMD_HAVE_NEON
+    if (isa == (int)PL_SIMD_ISA_SCALAR)
+        want = 0;
+    else if (isa == (int)PL_SIMD_ISA_NEON)
+        want = 3;
+#else
+    const int best = pl_simd_detect_best();
 
     if (isa == (int)PL_SIMD_ISA_SCALAR)
         want = 0;
+#if PL_SIMD_HAVE_SSE2
     else if (isa == (int)PL_SIMD_ISA_SSE2 && best >= 1)
         want = 1;
+#endif
+#if PL_SIMD_HAVE_CPU_DISPATCH
     else if (isa == (int)PL_SIMD_ISA_AVX2 && best >= 2)
         want = 2;
+#endif
+    (void)best;
+#endif
 
     PL_SIMD_STORE(&g_pl_simd_forced, want + 1);
     return (PL_SimdIsa)pl_simd_current();
@@ -1346,6 +1830,11 @@ void pl_simd_cart_to_polar_2x(const float* interleavedReIm, int count,
         return;
 
     switch (pl_simd_current()) {
+#if PL_SIMD_HAVE_NEON
+    case 3:
+        pl_simd_cart_neon(interleavedReIm, count, outMag2x, outPhase);
+        return;
+#endif
 #if PL_SIMD_HAVE_CPU_DISPATCH
     case 2:
         pl_simd_cart_avx2(interleavedReIm, count, outMag2x, outPhase);
@@ -1369,6 +1858,11 @@ void pl_simd_polar_to_cart(const float* mag, const float* phase, int count,
         return;
 
     switch (pl_simd_current()) {
+#if PL_SIMD_HAVE_NEON
+    case 3:
+        pl_simd_polar_neon(mag, phase, count, outInterleavedReIm);
+        return;
+#endif
 #if PL_SIMD_HAVE_CPU_DISPATCH
     case 2:
         pl_simd_polar_avx2(mag, phase, count, outInterleavedReIm);
@@ -1392,6 +1886,11 @@ void pl_simd_formant_log_slope(const float* mag, int count,
         return;
 
     switch (pl_simd_current()) {
+#if PL_SIMD_HAVE_NEON
+    case 3:
+        pl_simd_log_slope_neon(mag, count, logMin, logMax, outLog);
+        return;
+#endif
 #if PL_SIMD_HAVE_CPU_DISPATCH
     case 2:
         pl_simd_log_slope_avx2(mag, count, logMin, logMax, outLog);
@@ -1416,6 +1915,10 @@ float pl_simd_formant_exp_unslope(const float* logEnv, int count,
         return 0.0f;
 
     switch (pl_simd_current()) {
+#if PL_SIMD_HAVE_NEON
+    case 3:
+        return pl_simd_exp_unslope_neon(logEnv, count, logMin, logMax, envMin, outEnv);
+#endif
 #if PL_SIMD_HAVE_CPU_DISPATCH
     case 2:
         return pl_simd_exp_unslope_avx2(logEnv, count, logMin, logMax, envMin,
@@ -1447,6 +1950,11 @@ void pl_simd_dense_f32(const float* x, int nIn, const float* w, const float* b,
         return;
 
     switch (pl_simd_current()) {
+#if PL_SIMD_HAVE_NEON
+    case 3:
+        pl_simd_dense_neon(x, nIn, w, b, nOut, y, applyTanh);
+        return;
+#endif
 #if PL_SIMD_HAVE_CPU_DISPATCH
     case 2:
         pl_simd_dense_avx2(x, nIn, w, b, nOut, y, applyTanh);
@@ -1469,6 +1977,10 @@ double pl_simd_dot_f64(const double* a, const double* b, int n)
         return 0.0;
 
     switch (pl_simd_current()) {
+#if PL_SIMD_HAVE_NEON
+    case 3:
+        return pl_simd_dot_f64_neon(a, b, n);
+#endif
 #if PL_SIMD_HAVE_CPU_DISPATCH
     case 2:
         return pl_simd_dot_f64_avx2(a, b, n);
@@ -1488,6 +2000,11 @@ void pl_simd_autocorr_f64(const double* x, int n, int maxLag, double* outAcf)
         return;
 
     switch (pl_simd_current()) {
+#if PL_SIMD_HAVE_NEON
+    case 3:
+        pl_simd_autocorr_neon(x, n, maxLag, outAcf);
+        return;
+#endif
 #if PL_SIMD_HAVE_CPU_DISPATCH
     case 2:
         pl_simd_autocorr_avx2(x, n, maxLag, outAcf);
@@ -1510,6 +2027,10 @@ float pl_simd_dot_f32(const float* a, const float* b, int n)
         return 0.0f;
 
     switch (pl_simd_current()) {
+#if PL_SIMD_HAVE_NEON
+    case 3:
+        return pl_simd_dot_f32_neon(a, b, n);
+#endif
 #if PL_SIMD_HAVE_CPU_DISPATCH
     case 2:
         return pl_simd_dot_f32_avx2(a, b, n);

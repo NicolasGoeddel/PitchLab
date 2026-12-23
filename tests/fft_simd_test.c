@@ -2,7 +2,7 @@
  * PitchLab - WP-88b: Unit-Test der portablen SIMD-Real-FFT (pl_fft_simd).
  *
  *   FS1  Vorwaerts-Genauigkeit gegen KissFFT (Impuls, Mehrton, Rauschen)
- *        fuer N = 64..16384, jeweils SSE2- und AVX2-Pfad:
+ *        fuer N = 64..16384, jeweils SSE2-/AVX2- bzw. NEON-Pfad:
  *        max |SIMD - Kiss| / peak < 2e-5.
  *   FS2  Rueckwaerts-Genauigkeit gegen KissFFT (Hermitesches Spektrum)
  *        < 2e-5 relativ; Roundtrip backward(forward(x)) == x < 2e-6.
@@ -477,6 +477,29 @@ static void fs_rt_suite(void)
 
 int main(void)
 {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    const int haveNeon = fs_force(PL_FFT_SIMD_ISA_NEON);
+
+    printf("fft_simd_test: Start (SIMD verfuegbar = %d)\n", pl_fft_simd_available());
+    if (!pl_fft_simd_available()) {
+        printf("fft_simd_test: SKIP (kein SIMD-Pfad)\n");
+        return 0;
+    }
+
+    printf("  Pfade: NEON = %d\n", haveNeon);
+
+    if (haveNeon) {
+        (void)fs_forward_suite(PL_FFT_SIMD_ISA_NEON);
+        (void)fs_backward_suite(PL_FFT_SIMD_ISA_NEON);
+    }
+
+    (void)pl_fft_simd_force_isa_for_test(-1); /* zurueck auf automatisch */
+
+    if (pl_fft_simd_active_isa() != PL_FFT_SIMD_ISA_NEON) {
+        printf("  [FAIL] FS0  aktive ISA = %d (erwartet NEON)\n", (int)pl_fft_simd_active_isa());
+        ++g_fail;
+    }
+#else
     const int haveSse2 = fs_force(PL_FFT_SIMD_ISA_SSE2);
     const int haveAvx2 = fs_force(PL_FFT_SIMD_ISA_AVX2);
 
@@ -499,6 +522,7 @@ int main(void)
     }
 
     (void)pl_fft_simd_force_isa_for_test(-1); /* zurueck auf automatisch */
+#endif
 
     fs_edge_suite();
     fs_rt_suite();

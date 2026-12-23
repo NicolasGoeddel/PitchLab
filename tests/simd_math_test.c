@@ -7,8 +7,8 @@
  *   SM2  polar -> kartesisch: Vergleich gegen libm (cosf/sinf) fuer Phasen
  *        bis +-1e5 rad (Range-Reduktion).
  *   SM3  log/exp mit Neigung gegen libm inkl. Rand-/Clamp-Faellen.
- *   SM4  ISA-Paritaet (Skalar vs. SSE2 vs. AVX2) und Rueckstandslaengen
- *        (count = 1,3,5,7,9,17,1025,2049).
+ *   SM4  ISA-Paritaet (Skalar vs. SSE2/AVX2 bzw. NEON) und
+ *        Rueckstandslaengen (count = 1,3,5,7,9,17,1025,2049).
  *   SM5  RT-Guard: keine Allokation in den Batch-Aufrufen.
  *   SM6  WP-88c: dichte Formant-NN-Schicht inkl. tanh fuer alle ISAs.
  *   SM7  WP-88c: double-Skalarprodukt inkl. Randlaengen.
@@ -30,6 +30,12 @@
 #define SM_DENSE_MAX_OUT 128
 #define SM_D64_N         300
 #define SM_ACF_N         2048
+
+#if defined(__aarch64__) || defined(_M_ARM64)
+#define SM_HAVE_NEON 1
+#else
+#define SM_HAVE_NEON 0
+#endif
 
 static float g_denseX[SM_DENSE_MAX_IN];
 static float g_denseW[SM_DENSE_MAX_IN * SM_DENSE_MAX_OUT];
@@ -307,8 +313,13 @@ static void sm4_tail(void)
 {
     static const int counts[] = { 1, 3, 5, 7, 9, 17, 1025, 2049 };
     const int ncounts = (int)(sizeof(counts) / sizeof(counts[0]));
+#if SM_HAVE_NEON
+    PL_SimdIsa isas[2] = {PL_SIMD_ISA_SCALAR, PL_SIMD_ISA_NEON};
+#else
     PL_SimdIsa isas[3] = { PL_SIMD_ISA_SCALAR, PL_SIMD_ISA_SSE2,
                            PL_SIMD_ISA_AVX2 };
+#endif
+    const int nisas = (int)(sizeof(isas) / sizeof(isas[0]));
     int ci, ii, k;
     float refCartM[2049], refCartP[2049];
     float refPolar[2 * 2049];
@@ -339,7 +350,7 @@ static void sm4_tail(void)
             g_phase, n, -27.631021115928547f, 27.631021115928547f,
             1.0e-9f, refExp);
 
-        for (ii = 1; ii < 3; ii++) {
+        for (ii = 1; ii < nisas; ii++) {
             const PL_SimdIsa isa = isas[ii];
             float expMax;
 
@@ -490,8 +501,13 @@ static void sm7_dot_f64(void)
 {
     static const int counts[] = { 0, 1, 3, 4, 7, 15, 16, 63, 64, 65, 256, 257 };
     const int ncounts = (int)(sizeof(counts) / sizeof(counts[0]));
+#if SM_HAVE_NEON
+    PL_SimdIsa isas[2] = {PL_SIMD_ISA_SCALAR, PL_SIMD_ISA_NEON};
+#else
     PL_SimdIsa isas[3] = { PL_SIMD_ISA_SCALAR, PL_SIMD_ISA_SSE2,
                            PL_SIMD_ISA_AVX2 };
+#endif
+    const int nisas = (int)(sizeof(isas) / sizeof(isas[0]));
     int i, ci, ii;
 
     for (i = 0; i < SM_D64_N; ++i) {
@@ -505,7 +521,7 @@ static void sm7_dot_f64(void)
 
         pl_simd_force_isa_for_test((int)PL_SIMD_ISA_SCALAR);
         ref = pl_simd_dot_f64(g_d64a, g_d64b, n);
-        for (ii = 0; ii < 3; ++ii) {
+        for (ii = 0; ii < nisas; ++ii) {
             const PL_SimdIsa isa = isas[ii];
             double got;
 
@@ -526,8 +542,13 @@ static void sm8_autocorr_f64(void)
 {
     static const int lags[] = { 64, 1, 3, 5, 17 };
     const int nlags = (int)(sizeof(lags) / sizeof(lags[0]));
+#if SM_HAVE_NEON
+    PL_SimdIsa isas[2] = {PL_SIMD_ISA_SCALAR, PL_SIMD_ISA_NEON};
+#else
     PL_SimdIsa isas[3] = { PL_SIMD_ISA_SCALAR, PL_SIMD_ISA_SSE2,
                            PL_SIMD_ISA_AVX2 };
+#endif
+    const int nisas = (int)(sizeof(isas) / sizeof(isas[0]));
     int i, li, ii, k;
 
     for (i = 0; i < SM_ACF_N; ++i) {
@@ -544,7 +565,7 @@ static void sm8_autocorr_f64(void)
 
         pl_simd_force_isa_for_test((int)PL_SIMD_ISA_SCALAR);
         pl_simd_autocorr_f64(g_acfX, SM_ACF_N, maxLag, g_acfRef);
-        for (ii = 0; ii < 3; ++ii) {
+        for (ii = 0; ii < nisas; ++ii) {
             const PL_SimdIsa isa = isas[ii];
             const double tol = 1.0e-11 * (1.0 + fabs(g_acfRef[0]));
 
@@ -567,8 +588,13 @@ static void sm9_dot_f32(void)
 {
     static const int counts[] = { 0, 1, 7, 8, 15, 16, 120, 127, 257 };
     const int ncounts = (int)(sizeof(counts) / sizeof(counts[0]));
+#if SM_HAVE_NEON
+    PL_SimdIsa isas[2] = {PL_SIMD_ISA_SCALAR, PL_SIMD_ISA_NEON};
+#else
     PL_SimdIsa isas[3] = { PL_SIMD_ISA_SCALAR, PL_SIMD_ISA_SSE2,
                            PL_SIMD_ISA_AVX2 };
+#endif
+    const int nisas = (int)(sizeof(isas) / sizeof(isas[0]));
     int i, ci, ii;
 
     for (i = 0; i < SM_D64_N; ++i) {
@@ -582,7 +608,7 @@ static void sm9_dot_f32(void)
 
         pl_simd_force_isa_for_test((int)PL_SIMD_ISA_SCALAR);
         ref = pl_simd_dot_f32(g_f32a, g_f32b, n);
-        for (ii = 0; ii < 3; ++ii) {
+        for (ii = 0; ii < nisas; ++ii) {
             const PL_SimdIsa isa = isas[ii];
             const float tol = 5.0e-5f * (1.0f + fabsf(ref));
             float got;
@@ -648,28 +674,59 @@ int main(void)
     /* Urspruengliche Auto-ISA fuer die SM1..SM3-Laeufe wiederherstellen. */
     pl_simd_force_isa_for_test(-1);
 
+#if SM_HAVE_NEON
+    if (pl_simd_active_isa() != PL_SIMD_ISA_NEON) {
+        printf("FAIL ARM64 aktive ISA = %d (erwartet NEON)\n", (int)pl_simd_active_isa());
+        g_fail++;
+    }
+#endif
+
     sm1_cart(PL_SIMD_ISA_SCALAR);
+#if SM_HAVE_NEON
+    sm1_cart(PL_SIMD_ISA_NEON);
+#else
     sm1_cart(PL_SIMD_ISA_SSE2);
     sm1_cart(PL_SIMD_ISA_AVX2);
+#endif
     sm2_polar(PL_SIMD_ISA_SCALAR);
+#if SM_HAVE_NEON
+    sm2_polar(PL_SIMD_ISA_NEON);
+#else
     sm2_polar(PL_SIMD_ISA_SSE2);
     sm2_polar(PL_SIMD_ISA_AVX2);
+#endif
     sm3_log(PL_SIMD_ISA_SCALAR);
+#if SM_HAVE_NEON
+    sm3_log(PL_SIMD_ISA_NEON);
+#else
     sm3_log(PL_SIMD_ISA_SSE2);
     sm3_log(PL_SIMD_ISA_AVX2);
+#endif
     sm3_exp(PL_SIMD_ISA_SCALAR);
+#if SM_HAVE_NEON
+    sm3_exp(PL_SIMD_ISA_NEON);
+#else
     sm3_exp(PL_SIMD_ISA_SSE2);
     sm3_exp(PL_SIMD_ISA_AVX2);
+#endif
 
     sm4_tail();
     sm5_rt_guard();
 
     sm6_dense(PL_SIMD_ISA_SCALAR);
+#if SM_HAVE_NEON
+    sm6_dense(PL_SIMD_ISA_NEON);
+#else
     sm6_dense(PL_SIMD_ISA_SSE2);
     sm6_dense(PL_SIMD_ISA_AVX2);
+#endif
     sm6_tanh_edges(PL_SIMD_ISA_SCALAR);
+#if SM_HAVE_NEON
+    sm6_tanh_edges(PL_SIMD_ISA_NEON);
+#else
     sm6_tanh_edges(PL_SIMD_ISA_SSE2);
     sm6_tanh_edges(PL_SIMD_ISA_AVX2);
+#endif
     sm7_dot_f64();
     sm8_autocorr_f64();
     sm9_dot_f32();
