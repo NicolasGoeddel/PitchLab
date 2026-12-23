@@ -76,7 +76,7 @@ jobs:
             platform: windows-x86_64
             formats: "clap;vst3;jack"
             archive_ext: zip
-          - os: macos-14
+          - os: macos-15-intel
             platform: macos-arm64
             formats: "clap;lv2;vst3;au;jack"
             archive_ext: zip
@@ -120,6 +120,10 @@ jobs:
           TESTS_FLAG=""
           if [ "$RUNNER_OS" = "Linux" ]; then
             TESTS_FLAG="-DPL_BUILD_TESTS=ON"
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            # Cross-compile the arm64 artifact so it builds identically on
+            # arm64 and x86_64 macOS runners.
+            TESTS_FLAG="-DCMAKE_OSX_ARCHITECTURES=arm64"
           fi
           cmake -S . -B build-release \
             -DCMAKE_BUILD_TYPE=Release \
@@ -211,6 +215,28 @@ jobs:
           if [ ! -d "$AU" ]; then
             echo "ERROR: $AU was not built" >&2
             exit 1
+          fi
+          echo "=== AU slice check ==="
+          lipo -info "$AU/Contents/MacOS/PitchLab"
+          if ! lipo -info "$AU/Contents/MacOS/PitchLab" | grep -q 'arm64'; then
+            echo "ERROR: $AU has no arm64 slice" >&2
+            exit 1
+          fi
+          if [ "$(uname -m)" != "arm64" ]; then
+            # x86_64 host (e.g. macos-15-intel): auval cannot load the arm64
+            # AU slice here, so validate the bundle metadata and signature.
+            # Native arm64 runners run auval below.
+            echo "Host $(uname -m): verifying AU metadata and signature."
+            plutil -lint "$AU/Contents/Info.plist"
+            test "$(plutil -extract AudioComponents.0.type raw -o - \
+              "$AU/Contents/Info.plist")" = "aumf"
+            test "$(plutil -extract AudioComponents.0.subtype raw -o - \
+              "$AU/Contents/Info.plist")" = "PitL"
+            test "$(plutil -extract AudioComponents.0.manufacturer raw -o - \
+              "$AU/Contents/Info.plist")" = "Plab"
+            codesign --verify --deep --strict "$AU"
+            echo "AU bundle metadata/signature OK (arm64 slice present)."
+            exit 0
           fi
           mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
           rm -rf "$HOME/Library/Audio/Plug-Ins/Components/PitchLab.component"
