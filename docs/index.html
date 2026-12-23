@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PitchLab — Interactive Audio Demos</title>
+  <style>
+    :root {
+      --bg: #0b0f14;
+      --panel: #121821;
+      --elevated: #1a2230;
+      --border: #232c3b;
+      --border-strong: #324054;
+      --cyan: #22d3ee;
+      --emerald: #34d399;
+      --amber: #f59e0b;
+      --text: #e6edf3;
+      --text-dim: #9ba8ba;
+      --text-muted: #64748b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 2rem 1rem 4rem;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.55;
+    }
+    .wrap {
+      max-width: 860px;
+      margin: 0 auto;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+      padding-bottom: 1.25rem;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 {
+      margin: 0;
+      font-size: 1.75rem;
+      letter-spacing: -0.02em;
+    }
+    h1 span { color: var(--cyan); }
+    .subtitle {
+      margin: 0.35rem 0 0;
+      color: var(--text-dim);
+      font-size: 0.95rem;
+    }
+    .nav-links {
+      display: flex;
+      gap: 0.6rem;
+      flex-wrap: wrap;
+    }
+    .nav-links a {
+      color: var(--text);
+      text-decoration: none;
+      background: var(--elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 0.45rem 0.85rem;
+      font-size: 0.88rem;
+      font-weight: 500;
+      transition: border-color 0.15s, color 0.15s;
+    }
+    .nav-links a:hover {
+      border-color: var(--cyan);
+      color: var(--cyan);
+    }
+    .nav-links a.primary {
+      background: rgba(34, 211, 238, 0.14);
+      border-color: var(--cyan);
+      color: var(--cyan);
+    }
+    .tip {
+      background: rgba(34, 211, 238, 0.08);
+      border: 1px solid rgba(34, 211, 238, 0.25);
+      border-radius: 8px;
+      padding: 0.75rem 1rem;
+      font-size: 0.9rem;
+      color: var(--text-dim);
+      margin-bottom: 1.75rem;
+    }
+    .tip strong { color: var(--text); }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.35rem 1.4rem;
+      margin-bottom: 1.5rem;
+    }
+    .card-head {
+      margin-bottom: 1rem;
+    }
+    .card h2 {
+      margin: 0 0 0.3rem;
+      font-size: 1.25rem;
+    }
+    .card p {
+      margin: 0;
+      color: var(--text-dim);
+      font-size: 0.92rem;
+    }
+    .card p a { color: var(--cyan); }
+    .transport {
+      display: flex;
+      align-items: center;
+      gap: 0.9rem;
+      background: var(--elevated);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.7rem 0.9rem;
+      margin-bottom: 0.95rem;
+    }
+    .play-btn {
+      appearance: none;
+      border: 1px solid var(--cyan);
+      background: rgba(34, 211, 238, 0.15);
+      color: var(--cyan);
+      font-weight: 600;
+      font-size: 0.92rem;
+      border-radius: 6px;
+      padding: 0.48rem 1rem;
+      min-width: 96px;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .play-btn:hover { background: rgba(34, 211, 238, 0.26); }
+    .play-btn.playing {
+      border-color: var(--emerald);
+      background: rgba(52, 211, 153, 0.18);
+      color: var(--emerald);
+    }
+    .seek {
+      flex: 1;
+      accent-color: var(--cyan);
+      cursor: pointer;
+    }
+    .time {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.84rem;
+      color: var(--text-dim);
+      min-width: 92px;
+      text-align: right;
+    }
+    .variants {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 0.6rem;
+    }
+    .var-btn {
+      appearance: none;
+      text-align: left;
+      background: var(--elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 0.7rem 0.85rem;
+      color: var(--text);
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s, transform 0.05s;
+    }
+    .var-btn:hover { border-color: var(--cyan); }
+    .var-btn.active {
+      border-color: var(--cyan);
+      background: rgba(34, 211, 238, 0.14);
+      box-shadow: inset 0 0 0 1px rgba(34, 211, 238, 0.25);
+    }
+    .var-btn .var-title {
+      display: block;
+      font-weight: 600;
+      font-size: 0.92rem;
+      margin-bottom: 0.2rem;
+    }
+    .var-btn.active .var-title { color: var(--cyan); }
+    .var-btn .var-desc {
+      display: block;
+      font-size: 0.8rem;
+      color: var(--text-dim);
+    }
+    .status-line {
+      margin-top: 0.65rem;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      min-height: 1.2em;
+    }
+    details.fallback {
+      margin-top: 0.85rem;
+      border-top: 1px solid var(--border);
+      padding-top: 0.65rem;
+    }
+    details.fallback summary {
+      cursor: pointer;
+      color: var(--text-muted);
+      font-size: 0.83rem;
+      user-select: none;
+    }
+    details.fallback summary:hover { color: var(--text-dim); }
+    .fallback-list {
+      margin-top: 0.65rem;
+      display: grid;
+      gap: 0.55rem;
+    }
+    .fallback-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+      background: var(--elevated);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.45rem 0.7rem;
+      font-size: 0.85rem;
+    }
+    .fallback-row audio { height: 32px; max-width: 100%; }
+    footer {
+      margin-top: 2rem;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 0.83rem;
+    }
+    footer a { color: var(--text-dim); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1><span>PitchLab</span> Audio Demos</h1>
+        <p class="subtitle">Real-time pitch-shifting &amp; vocal harmonizing plugin (AU · CLAP · LV2 · VST3 · Standalone)</p>
+      </div>
+      <div class="nav-links">
+        <a class="primary" href="https://github.com/NicolasGoeddel/PitchLab/releases">Download Latest</a>
+        <a href="https://github.com/NicolasGoeddel/PitchLab">GitHub Repo</a>
+      </div>
+    </header>
+
+    <div class="tip">
+      <strong>Instant A/B Switching:</strong> All 4 variants of each song play in sync. Press <strong>Play</strong> and click any variant button mid-phrase to switch seamlessly between dry vocal and choir/engine presets.
+    </div>
+
+    <section class="card" data-group="amazing">
+      <div class="card-head">
+        <h2>1. Amazing Grace — Live MIDI Chord Harmonizer</h2>
+        <p>Single dry vocal track with basic chords played live on a MIDI keyboard in <strong>MIDI Chord</strong> mode.</p>
+      </div>
+      <div class="transport">
+        <button class="play-btn" type="button">▶ Play</button>
+        <input class="seek" type="range" min="0" max="1000" value="0" aria-label="Seek Amazing Grace">
+        <span class="time">0:00 / 0:00</span>
+      </div>
+      <div class="variants">
+        <button class="var-btn active" type="button" data-idx="0"
+          data-src="https://github.com/NicolasGoeddel/PitchLab/releases/download/audio-assets/amazing_original.mp3">
+          <span class="var-title">Original (Dry)</span>
+          <span class="var-desc">Unprocessed lead vocal (100 % dry)</span>
+        </button>
+        <button class="var-btn" type="button" data-idx="1"
+          data-src="https://github.com/NicolasGoeddel/PitchLab/releases/download/audio-assets/amazing_3_tenors.mp3">
+          <span class="var-title">3 Tenors</span>
+          <span class="var-desc">3 Tenors harmony preset, MIDI Chord (100 % wet)</span>
+        </button>
+        <button class="var-btn" type="button" data-idx="2"
+          data-src="https://github.com/NicolasGoeddel/PitchLab/releases/download/audio-assets/amazing_big_choir.mp3">
+          <span class="var-title">Big Choir</span>
+          <span class="var-desc">Big Choir preset, MIDI Chord (100 % wet)</span>
+        </button>
+        <button class="var-btn" type="button" data-idx="3"
+          data-src="https://github.com/NicolasGoeddel/PitchLab/releases/download/audio-assets/amazing_big_choir_mix50.mp3">
+          <span class="var-title">Big Choir (50 % Mix)</span>
+          <span class="var-desc">Big Choir blended 50 % with dry lead vocal</span>
+        </button>
+      </div>
+      <div class="status-line"></div>
+      <details class="fallback">
+        <summary>Individual players &amp; direct MP3 files</summary>
+        <div class="fallback-list"></div>
+      </details>
+    </section>
+
+    <section class="card" data-group="ode">
+      <div class="card-head">
+        <h2>2. Ode to Joy — Polyphonic MIDI Choir</h2>
+        <p>Single dry vocal driven in <strong>MIDI Poly</strong> mode with the <code>Warm Choir</code> humanize preset (MIDI from <a href="https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=528" target="_blank" rel="noopener">Mutopia Project #528</a>).</p>
+      </div>
+      <div class="transport">
+        <button class="play-btn" type="button">▶ Play</button>
+        <input class="seek" type="range" min="0" max="1000" value="0" aria-label="Seek Ode to Joy">
+        <span class="time">0:00 / 0:00</span>
+      </div>
+      <div class="variants">
+        <button class="var-btn active" type="button" data-idx="0"
+          data-src="https://github.com/NicolasGoeddel/PitchLab/releases/download/audio-assets/ode_original.mp3">
+          <span class="var-title">Original (Dry)</span>
+          <span class="var-desc">Unprocessed lead vocal (100 % dry)</span>
+        </button>
+        <button class="var-btn" type="button" data-idx="1"
+          data-src="https://github.com/NicolasGoeddel/PitchLab/releases/download/audio-assets/ode_wsola.mp3">
+          <span class="var-title">WSOLA Engine</span>
+          <span class="var-desc">MIDI Poly + Warm Choir (100 % wet)</span>
+        </button>
+        <button class="var-btn" type="button" data-idx="2"
+          data-src="https://github.com/NicolasGoeddel/PitchLab/releases/download/audio-assets/ode_phase_vocoder.mp3">
+          <span class="var-title">Phase Vocoder</span>
+          <span class="var-desc">MIDI Poly + Warm Choir (100 % wet)</span>
+        </button>
+        <button class="var-btn" type="button" data-idx="3"
+          data-src="https://github.com/NicolasGoeddel/PitchLab/releases/download/audio-assets/ode_wsola_mix55.mp3">
+          <span class="var-title">WSOLA (55 % Mix)</span>
+          <span class="var-desc">WSOLA + Warm Choir blended 55 % with dry vocal</span>
+        </button>
+      </div>
+      <div class="status-line"></div>
+      <details class="fallback">
+        <summary>Individual players &amp; direct MP3 files</summary>
+        <div class="fallback-list"></div>
+      </details>
+    </section>
+
+    <footer>
+      PitchLab is free, open-source software licensed under <a href="https://github.com/NicolasGoeddel/PitchLab/blob/main/LICENSE">AGPLv3</a>.
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      const groups = [];
+
+      function fmtTime(sec) {
+        if (!Number.isFinite(sec) || sec < 0) return "0:00";
+        const s = Math.floor(sec);
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        return m + ":" + (r < 10 ? "0" + r : r);
+      }
+
+      document.querySelectorAll(".card[data-group]").forEach((card) => {
+        const playBtn = card.querySelector(".play-btn");
+        const seek = card.querySelector(".seek");
+        const timeEl = card.querySelector(".time");
+        const statusEl = card.querySelector(".status-line");
+        const varBtns = Array.from(card.querySelectorAll(".var-btn"));
+        const fallbackList = card.querySelector(".fallback-list");
+
+        const audios = varBtns.map((btn, i) => {
+          const a = new Audio();
+          a.preload = "auto";
+          a.src = btn.dataset.src;
+          a.muted = i !== 0;
+
+          const row = document.createElement("div");
+          row.className = "fallback-row";
+          const label = document.createElement("span");
+          label.textContent = btn.querySelector(".var-title").textContent;
+          const nativeAudio = document.createElement("audio");
+          nativeAudio.controls = true;
+          nativeAudio.preload = "none";
+          nativeAudio.src = btn.dataset.src;
+          row.appendChild(label);
+          row.appendChild(nativeAudio);
+          fallbackList.appendChild(row);
+
+          return a;
+        });
+
+        let activeIdx = 0;
+        let isPlaying = false;
+        let dragging = false;
+
+        function setStatus(msg) {
+          statusEl.textContent = msg;
+        }
+
+        function updateUi() {
+          const master = audios[activeIdx];
+          const dur = master.duration || audios[0].duration || 0;
+          const cur = master.currentTime || 0;
+          if (!dragging && dur > 0) {
+            seek.value = Math.round((cur / dur) * 1000);
+          }
+          timeEl.textContent = fmtTime(cur) + " / " + fmtTime(dur);
+        }
+
+        function pauseGroup() {
+          isPlaying = false;
+          audios.forEach((a) => a.pause());
+          playBtn.textContent = "▶ Play";
+          playBtn.classList.remove("playing");
+          setStatus("");
+        }
+
+        async function playGroup() {
+          groups.forEach((g) => {
+            if (g !== api) g.pause();
+          });
+          const t = audios[activeIdx].currentTime || 0;
+          setStatus("Syncing tracks…");
+          audios.forEach((a, i) => {
+            a.muted = i !== activeIdx;
+            if (Math.abs((a.currentTime || 0) - t) > 0.05) {
+              try { a.currentTime = t; } catch (_) {}
+            }
+          });
+          try {
+            await Promise.all(audios.map((a) => a.play()));
+            isPlaying = true;
+            playBtn.textContent = "❚❚ Pause";
+            playBtn.classList.add("playing");
+            setStatus("Playing: " + varBtns[activeIdx].querySelector(".var-title").textContent);
+          } catch (err) {
+            pauseGroup();
+            setStatus("Click Play again if audio is still loading.");
+          }
+        }
+
+        function selectVariant(idx) {
+          const prevTime = audios[activeIdx].currentTime || 0;
+          activeIdx = idx;
+          varBtns.forEach((b, i) => b.classList.toggle("active", i === idx));
+          audios.forEach((a, i) => {
+            if (Math.abs((a.currentTime || 0) - prevTime) > 0.08) {
+              try { a.currentTime = prevTime; } catch (_) {}
+            }
+            a.muted = i !== idx;
+          });
+          if (isPlaying) {
+            setStatus("Playing: " + varBtns[idx].querySelector(".var-title").textContent);
+          } else {
+            playGroup();
+          }
+        }
+
+        playBtn.addEventListener("click", () => {
+          if (isPlaying) pauseGroup();
+          else playGroup();
+        });
+
+        varBtns.forEach((btn, i) => {
+          btn.addEventListener("click", () => selectVariant(i));
+        });
+
+        seek.addEventListener("input", () => {
+          dragging = true;
+          const dur = audios[activeIdx].duration || audios[0].duration || 0;
+          const target = (seek.value / 1000) * dur;
+          timeEl.textContent = fmtTime(target) + " / " + fmtTime(dur);
+        });
+
+        seek.addEventListener("change", () => {
+          const dur = audios[activeIdx].duration || audios[0].duration || 0;
+          const target = (seek.value / 1000) * dur;
+          audios.forEach((a) => {
+            try { a.currentTime = target; } catch (_) {}
+          });
+          dragging = false;
+          updateUi();
+        });
+
+        audios[0].addEventListener("loadedmetadata", updateUi);
+        audios.forEach((a, i) => {
+          a.addEventListener("timeupdate", () => {
+            if (i === activeIdx) updateUi();
+          });
+          a.addEventListener("ended", () => {
+            if (i === activeIdx) {
+              pauseGroup();
+              audios.forEach((x) => { try { x.currentTime = 0; } catch (_) {} });
+              updateUi();
+            }
+          });
+        });
+
+        const api = { pause: pauseGroup };
+        groups.push(api);
+      });
+    })();
+  </script>
+</body>
+</html>
