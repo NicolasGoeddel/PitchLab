@@ -884,7 +884,7 @@ static float32x4_t pl_simd_neon_tanh(float32x4_t x)
     const float32x4_t one = vdupq_n_f32(1.0f);
     const float32x4_t zero = vdupq_n_f32(0.0f);
     const uint32x4_t signbits = vdupq_n_u32(0x80000000u);
-    const float32x4_t a = vminq_f32(vabsq_f32(x), vdupq_n_f32(9.0f));
+    const float32x4_t a = vminnmq_f32(vabsq_f32(x), vdupq_n_f32(9.0f));
     const float32x4_t x2 = vmulq_f32(x, x);
     float32x4_t p = vdupq_n_f32(-1382.0f / 155925.0f);
     float32x4_t small, e, large, r;
@@ -1009,10 +1009,10 @@ static void pl_simd_log_slope_neon(const float* mag, int count, float logMin, fl
         float32x4_t v = vmulq_f32(vld1q_f32(mag + i), mult);
         float32x4_t l;
 
-        v = vmaxq_f32(v, minpos); /* NaN -> minpos */
+        v = vmaxnmq_f32(v, minpos); /* NaN -> minpos */
         l = pl_simd_neon_log(v);
-        l = vmaxq_f32(l, lmin);
-        l = vminq_f32(l, lmax);
+        l = vmaxnmq_f32(l, lmin);
+        l = vminnmq_f32(l, lmax);
         vst1q_f32(out + i, l);
     }
     for (; i < count; i++)
@@ -1039,8 +1039,8 @@ static float pl_simd_exp_unslope_neon(const float* logEnv, int count, float logM
         float32x4_t kf, r, e, div;
         int32x4_t ki;
 
-        l = vmaxq_f32(l, lmin);
-        l = vminq_f32(l, lmax);
+        l = vmaxnmq_f32(l, lmin);
+        l = vminnmq_f32(l, lmax);
         kf = vrndnq_f32(vmulq_f32(l, log2e));
         r = vfmsq_f32(l, kf, ln2hi);
         r = vfmsq_f32(r, kf, ln2lo);
@@ -1049,7 +1049,7 @@ static float pl_simd_exp_unslope_neon(const float* logEnv, int count, float logM
         e = vmulq_f32(e, vreinterpretq_f32_s32(vshlq_n_s32(vaddq_s32(ki, vdupq_n_s32(127)), 23)));
         div = vmaxq_f32(vcvtq_f32_s32(vaddq_s32(lane, vdupq_n_s32(i))), one);
         e = vdivq_f32(e, div);
-        e = vmaxq_f32(e, emin);
+        e = vmaxnmq_f32(e, emin);
         vst1q_f32(out + i, e);
     }
     for (j = i; j < count; j++)
@@ -1747,8 +1747,7 @@ static int pl_simd_detect_best(void)
     return 3;
 #elif PL_SIMD_HAVE_CPU_DISPATCH
     __builtin_cpu_init();
-    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma"))
-        return 2;
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) return 2;
 #if PL_SIMD_HAVE_SSE2
     return 1;
 #else

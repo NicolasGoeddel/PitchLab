@@ -97,8 +97,7 @@ static int pl_fft_detect_best(void)
     return 3;
 #elif PL_FFT_SIMD_HAVE_CPU_DISPATCH
     __builtin_cpu_init();
-    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma"))
-        return 2;
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) return 2;
 #if PL_FFT_SIMD_HAVE_SSE2
     return 1;
 #else

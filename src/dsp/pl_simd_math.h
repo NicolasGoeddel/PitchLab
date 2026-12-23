@@ -30,9 +30,10 @@
 extern "C" {
 #endif
 
-typedef enum {
+typedef enum
+{
     PL_SIMD_ISA_SCALAR = 0, /* portables C11 / libm */
-    PL_SIMD_ISA_SSE2   = 1, /* 4-wide, x86-64-Baseline */
+    PL_SIMD_ISA_SSE2 = 1, /* 4-wide, x86-64-Baseline */
     PL_SIMD_ISA_AVX2 = 2, /* 8-wide, Laufzeit-Dispatch (avx2+fma) */
     PL_SIMD_ISA_NEON = 3 /* 4-wide f32 / 2-wide f64, ARM64-Baseline */
 } PL_SimdIsa;

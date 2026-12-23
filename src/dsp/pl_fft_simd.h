@@ -35,9 +35,10 @@
 extern "C" {
 #endif /* __cplusplus */
 
-typedef enum {
+typedef enum
+{
     PL_FFT_SIMD_ISA_SCALAR = 0, /* portabler C11-Pfad (nur zum Testen) */
-    PL_FFT_SIMD_ISA_SSE2   = 1, /* 4-wide, x86-64-Baseline */
+    PL_FFT_SIMD_ISA_SSE2 = 1, /* 4-wide, x86-64-Baseline */
     PL_FFT_SIMD_ISA_AVX2 = 2, /* 8-wide, Laufzeit-Dispatch (avx2+fma) */
     PL_FFT_SIMD_ISA_NEON = 3 /* 4-wide, ARM64-Baseline */
 } PL_FftSimdIsa;
