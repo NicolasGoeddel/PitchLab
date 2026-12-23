@@ -66,6 +66,13 @@ extern "C" {
 /** Steal-/Release-Blende: 20 ms. */
 #define PL_STEAL_MS          ( 20.0f )
 
+/** WP-119: Nahtlose Wiederaufnahme derselben Note (Note-Off -> Note-On).
+ *  Liegt das Note-Off hoechstens so viele ms zurueck und klingt die alte
+ *  Stimme noch in PL_VOICE_RELEASING aus, wird exakt derselbe Slot ohne
+ *  DSP-Reset, Priming oder Humanizer-Retrigger fortgefuehrt (auch bei
+ *  aktivem Per-Voice-ADSR). */
+#define PL_SAME_NOTE_REATTACH_MS (15.0f)
+
 /** WP-92 / WP-100c: Portamento-Parameter (`portamentoMode`, Ganzzahl -1..501):
  *   -1       = Off (Default: neue Noten snappen sofort, bit-identischer Bestand)
  *    0       = Overlap (0 ms Luecke: gleitet nur bei echt ueberlappenden Tasten)
@@ -316,6 +323,11 @@ typedef struct {
       * fuer exakte Overlap-/Kurz-Luecken-Pruefung bei MIDI-Mono-Takeover. */
      float  activeAgeMs;
      float  releaseAgeMs;
+     /* WP-119: sample-genaues Release-Alter fuer blockgroessen-unabhaengiges
+      * Same-Note Re-Attach (auch in direkten Voice-Pool-Tests ohne tick_recent)
+      * sowie gemerkte ADSR-Stufe vor dem Eintritt in PL_ENV_RELEASE. */
+     int releaseSamples;
+     int envPreRelStage;
      /* WP-101b: Eingangs-Einblendzaehler (0..inFadeLen Samples; inFadePos >=
       * inFadeLen = durchgelaufen, 0 % Dauer-CPU). */
      int    inFadePos;

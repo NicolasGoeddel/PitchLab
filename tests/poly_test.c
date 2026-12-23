@@ -1133,6 +1133,516 @@ static void test_wp46_voice_ceiling(void)
 }
 
 /* ------------------------------------------------------------------ */
+/*        WP-119: Same-Note Note-Off -> Note-On Re-Attach             */
+/* ------------------------------------------------------------------ */
+
+static long wp119_ms_to_samples(float ms)
+{
+    return (long)((double)ms * 0.001 * (double)SR + 0.5);
+}
+
+static void wp119_pump(PL_PolyEngine* e, long n)
+{
+    float buf[PL_POLY_FRAME_SIZE];
+    while (n > 0) {
+        long nb = (n > PL_POLY_FRAME_SIZE) ? PL_POLY_FRAME_SIZE : n;
+        render(e, sine220, NULL, nb, buf);
+        n -= nb;
+    }
+}
+
+static void wp119_pump_ms(PL_PolyEngine* e, float ms)
+{
+    wp119_pump(e, wp119_ms_to_samples(ms));
+}
+
+static void wp119_pool_tick(PL_VoicePool* p, int samples)
+{
+    int i;
+    for (i = 0; i < samples; ++i)
+        pl_voice_pool_tick(p);
+}
+
+static void wp119_hum_defaults(PL_HumanizeParams* hp)
+{
+    memset(hp, 0, sizeof(*hp));
+    hp->amount = 0.8f;
+    hp->timingMs = 15.0f;
+    hp->detuneCents = 15.0f;
+    hp->scoop = 0.8f;
+    hp->dynamics = 0.5f;
+    hp->formantSpreadPct = 30.0f;
+    hp->retriggerMs = 0.0f;
+    hp->voiceCharacterPct = 50.0f;
+}
+
+/* Test 1: 0-ms-Seam im vollstaendigen Chor-Akkord (alles wiederholt bzw.
+ * teilweise verschoben) inkl. Humanizer-Status. */
+static void test_wp119_chorale_seam(void)
+{
+    static const int notes[4] = {60, 64, 67, 72};
+    PL_HumanizeParams hp;
+    float ca[PL_HUMANIZE_MAX_VOICES], da[PL_HUMANIZE_MAX_VOICES];
+    float fa[PL_HUMANIZE_MAX_VOICES], ga[PL_HUMANIZE_MAX_VOICES];
+    float cb[PL_HUMANIZE_MAX_VOICES], db[PL_HUMANIZE_MAX_VOICES];
+    float fb[PL_HUMANIZE_MAX_VOICES], gb[PL_HUMANIZE_MAX_VOICES];
+    int slots[4], i, v, ok = 1;
+    char d[320];
+
+    wp119_hum_defaults(&hp);
+
+    /* A: 0-ms-Seam (alle vier Noten neu angeschlagen), B: Kontrolle. */
+    {
+        PL_PolyEngine* ea = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N);
+        PL_PolyEngine* eb = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N);
+        if (ea == NULL || eb == NULL) {
+            check(0, "WP119-1a Chorale 0-ms Seam", "Engine fehlt");
+            if (ea != NULL) pl_poly_engine_destroy(&ea);
+            if (eb != NULL) pl_poly_engine_destroy(&eb);
+            return;
+        }
+        pl_poly_engine_set_dry_wet(ea, 1.0f);
+        pl_poly_engine_set_dry_wet(eb, 1.0f);
+        pl_poly_engine_set_humanize(ea, &hp);
+        pl_poly_engine_set_humanize(eb, &hp);
+        pl_poly_engine_reset(ea);
+        pl_poly_engine_reset(eb);
+        for (i = 0; i < 4; ++i) {
+            slots[i] = pl_poly_engine_note_on(ea, notes[i], 100);
+            (void)pl_poly_engine_note_on(eb, notes[i], 100);
+        }
+        wp119_pump_ms(ea, 150.0f);
+        wp119_pump_ms(eb, 150.0f);
+
+        for (i = 0; i < 4; ++i) {
+            if (slots[i] < 0 || pl_poly_engine_voice_state(ea, slots[i]) != PL_VOICE_ACTIVE ||
+                pl_poly_engine_voice_gain(ea, slots[i]) < 0.99f)
+                ok = 0;
+        }
+        pl_poly_engine_get_humanize_telemetry(ea, ca, da, fa, ga);
+
+        /* Note-Off fuer alle vier, gleiche Block-/Sample-Position Note-On. */
+        for (i = 0; i < 4; ++i)
+            pl_poly_engine_note_off(ea, notes[i]);
+        for (i = 0; i < 4; ++i) {
+            if (pl_poly_engine_voice_state(ea, slots[i]) != PL_VOICE_RELEASING ||
+                pl_poly_engine_voice_gain(ea, slots[i]) < 0.99f)
+                ok = 0;
+        }
+        for (i = 0; i < 4; ++i) {
+            const int r = pl_poly_engine_note_on(ea, notes[i], 100);
+            if (r != slots[i]) ok = 0;
+        }
+        for (v = 0; v < PL_MAX_VOICES; ++v) {
+            const int st = pl_poly_engine_voice_state(ea, v);
+            if (st == PL_VOICE_PRIMING || st == PL_VOICE_STEALING) ok = 0;
+        }
+        for (i = 0; i < 4; ++i) {
+            if (pl_poly_engine_voice_state(ea, slots[i]) != PL_VOICE_ACTIVE ||
+                pl_poly_engine_voice_note(ea, slots[i]) != notes[i] ||
+                pl_poly_engine_voice_gain(ea, slots[i]) < 0.99f)
+                ok = 0;
+        }
+        snprintf(d, sizeof(d), "slots=%d/%d/%d/%d, kein PRIMING/STEALING, gain>=0.99", slots[0],
+                 slots[1], slots[2], slots[3]);
+        check(ok, "WP119-1a Chorale 0-ms Seam", d);
+
+        /* Humanizer unmittelbar nach dem Seam: kein Scoop-/Delay-Sprung. */
+        pl_poly_engine_get_humanize_telemetry(ea, cb, db, fb, gb);
+        ok = 1;
+        for (v = 0; v < 4; ++v) {
+            if (fabsf(cb[v] - ca[v]) >= 2.0f) ok = 0;
+            if (fabsf(db[v] - da[v]) >= 0.05f) ok = 0;
+            if (fabsf(fb[v] - fa[v]) >= 1.0e-3f) ok = 0;
+            if (fabsf(gb[v] - ga[v]) >= 1.0e-3f) ok = 0;
+        }
+        snprintf(d, sizeof(d),
+                 "dCents[0]=%.4f dDelay[0]=%.4f ms dFormant[0]=%.5f "
+                 "dGain[0]=%.5f",
+                 (double)fabsf(cb[0] - ca[0]), (double)fabsf(db[0] - da[0]),
+                 (double)fabsf(fb[0] - fa[0]), (double)fabsf(gb[0] - ga[0]));
+        check(ok, "WP119-1b Humanizer kein Re-Roll (direkt)", d);
+
+        /* Nach 30 ms: Telemetrie identisch zur Kontrolle (kein Formant-/
+         * Gain-/Delay-Re-Roll, Humanizer bleibt warm). */
+        wp119_pump_ms(ea, 30.0f);
+        wp119_pump_ms(eb, 30.0f);
+        pl_poly_engine_get_humanize_telemetry(ea, ca, da, fa, ga);
+        pl_poly_engine_get_humanize_telemetry(eb, cb, db, fb, gb);
+        ok = 1;
+        for (v = 0; v < 4; ++v) {
+            if (fabsf(ca[v] - cb[v]) >= 1.0e-4f) ok = 0;
+            if (fabsf(da[v] - db[v]) >= 1.0e-4f) ok = 0;
+            if (fabsf(fa[v] - fb[v]) >= 1.0e-4f) ok = 0;
+            if (fabsf(ga[v] - gb[v]) >= 1.0e-4f) ok = 0;
+        }
+        snprintf(d, sizeof(d),
+                 "nach 30 ms: dCents[0]=%.5f dDelay[0]=%.5f dFormant[0]=%.5f "
+                 "dGain[0]=%.5f",
+                 (double)fabsf(ca[0] - cb[0]), (double)fabsf(da[0] - db[0]),
+                 (double)fabsf(fa[0] - fb[0]), (double)fabsf(ga[0] - gb[0]));
+        check(ok, "WP119-1c Humanizer identisch zur Kontrolle", d);
+
+        pl_poly_engine_destroy(&ea);
+        pl_poly_engine_destroy(&eb);
+    }
+
+    /* Partial move: E4-G4-C4-C5 -> C4-F4-A4-C5, C4 & C5 bleiben im Slot.
+     * Startreihenfolge E4,G4,C4,C5, damit die alten Stimmen E4/G4 die
+     * aeltesten sind und F4/A4 diese (nicht die gehaltenen C4/C5) stehlen. */
+    {
+        static const int initOrder[4] = {64, 67, 60, 72};
+        static const int newChord[4] = {60, 65, 69, 72};
+        PL_PolyEngine* ec = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N);
+        int initSlot[4], c4Slot = -1, c5Slot = -1;
+        float c0[PL_HUMANIZE_MAX_VOICES], d0[PL_HUMANIZE_MAX_VOICES];
+        float f0[PL_HUMANIZE_MAX_VOICES], g0[PL_HUMANIZE_MAX_VOICES];
+        float c1[PL_HUMANIZE_MAX_VOICES], d1[PL_HUMANIZE_MAX_VOICES];
+        float f1[PL_HUMANIZE_MAX_VOICES], g1[PL_HUMANIZE_MAX_VOICES];
+
+        if (ec == NULL) {
+            check(0, "WP119-1d Partial Move", "Engine fehlt");
+            return;
+        }
+        pl_poly_engine_set_dry_wet(ec, 1.0f);
+        pl_poly_engine_set_humanize(ec, &hp);
+        pl_poly_engine_reset(ec);
+        for (i = 0; i < 4; ++i) {
+            initSlot[i] = pl_poly_engine_note_on(ec, initOrder[i], 100);
+            if (initOrder[i] == 60) c4Slot = initSlot[i];
+            if (initOrder[i] == 72) c5Slot = initSlot[i];
+        }
+        wp119_pump_ms(ec, 150.0f);
+        pl_poly_engine_get_humanize_telemetry(ec, c0, d0, f0, g0);
+
+        for (i = 0; i < 4; ++i)
+            pl_poly_engine_note_off(ec, initOrder[i]);
+        ok = 1;
+        for (i = 0; i < 4; ++i) {
+            const int r = pl_poly_engine_note_on(ec, newChord[i], 100);
+            if (newChord[i] == 60 && r != c4Slot) ok = 0;
+            if (newChord[i] == 72 && r != c5Slot) ok = 0;
+        }
+        if (c4Slot < 0 || c5Slot < 0) ok = 0;
+        if (c4Slot >= 0 && (pl_poly_engine_voice_state(ec, c4Slot) != PL_VOICE_ACTIVE ||
+                            pl_poly_engine_voice_note(ec, c4Slot) != 60))
+            ok = 0;
+        if (c5Slot >= 0 && (pl_poly_engine_voice_state(ec, c5Slot) != PL_VOICE_ACTIVE ||
+                            pl_poly_engine_voice_note(ec, c5Slot) != 72))
+            ok = 0;
+        pl_poly_engine_get_humanize_telemetry(ec, c1, d1, f1, g1);
+        if (c4Slot >= 0) {
+            if (fabsf(c1[c4Slot] - c0[c4Slot]) >= 2.0f) ok = 0;
+            if (fabsf(d1[c4Slot] - d0[c4Slot]) >= 0.05f) ok = 0;
+        }
+        if (c5Slot >= 0) {
+            if (fabsf(c1[c5Slot] - c0[c5Slot]) >= 2.0f) ok = 0;
+            if (fabsf(d1[c5Slot] - d0[c5Slot]) >= 0.05f) ok = 0;
+        }
+        snprintf(d, sizeof(d), "C4-Slot=%d C5-Slot=%d, beide ACTIVE, kein Humanizer-Sprung", c4Slot,
+                 c5Slot);
+        check(ok, "WP119-1d Partial Move (C4/C5 bleiben)", d);
+        pl_poly_engine_destroy(&ec);
+    }
+}
+
+/* Test 2: 10-ms-Luecke (<= 15 ms) vs. echte 25-ms-Pause. */
+static void test_wp119_gap_window(void)
+{
+    PL_HumanizeParams hp;
+    char d[320];
+    wp119_hum_defaults(&hp);
+
+    /* 10 ms: Re-Attach im selben Slot, Gain erholt sich, Humanizer warm. */
+    {
+        PL_PolyEngine* ea = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N);
+        PL_PolyEngine* eb = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N);
+        float ca[PL_HUMANIZE_MAX_VOICES], da[PL_HUMANIZE_MAX_VOICES];
+        float fa[PL_HUMANIZE_MAX_VOICES], ga[PL_HUMANIZE_MAX_VOICES];
+        float cb[PL_HUMANIZE_MAX_VOICES], db[PL_HUMANIZE_MAX_VOICES];
+        float fb[PL_HUMANIZE_MAX_VOICES], gb[PL_HUMANIZE_MAX_VOICES];
+        int ok = 1, slot, v;
+
+        if (ea == NULL || eb == NULL) {
+            check(0, "WP119-2a Kurze Luecke 10 ms", "Engine fehlt");
+            if (ea != NULL) pl_poly_engine_destroy(&ea);
+            if (eb != NULL) pl_poly_engine_destroy(&eb);
+            return;
+        }
+        pl_poly_engine_set_dry_wet(ea, 1.0f);
+        pl_poly_engine_set_dry_wet(eb, 1.0f);
+        pl_poly_engine_set_humanize(ea, &hp);
+        pl_poly_engine_set_humanize(eb, &hp);
+        pl_poly_engine_reset(ea);
+        pl_poly_engine_reset(eb);
+        slot = pl_poly_engine_note_on(ea, 60, 100);
+        (void)pl_poly_engine_note_on(eb, 60, 100);
+        wp119_pump_ms(ea, 150.0f);
+        wp119_pump_ms(eb, 150.0f);
+
+        pl_poly_engine_note_off(ea, 60);
+        wp119_pump_ms(ea, 10.0f);
+        wp119_pump_ms(eb, 10.0f);
+        pl_poly_engine_get_humanize_telemetry(ea, ca, da, fa, ga);
+        pl_poly_engine_get_humanize_telemetry(eb, cb, db, fb, gb);
+        /* Waehrend der Releasing-Luecke bleibt der Humanizer warm. */
+        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+            if (fabsf(ca[v] - cb[v]) >= 1.0e-4f) ok = 0;
+            if (fabsf(da[v] - db[v]) >= 1.0e-4f) ok = 0;
+            if (fabsf(fa[v] - fb[v]) >= 1.0e-4f) ok = 0;
+            if (fabsf(ga[v] - gb[v]) >= 1.0e-4f) ok = 0;
+        }
+        if (pl_poly_engine_voice_state(ea, slot) != PL_VOICE_RELEASING) ok = 0;
+
+        {
+            const int r = pl_poly_engine_note_on(ea, 60, 100);
+            if (r != slot) ok = 0;
+        }
+        if (pl_poly_engine_voice_state(ea, slot) != PL_VOICE_ACTIVE) ok = 0;
+        if (pl_poly_engine_voice_gain(ea, slot) < 0.1f ||
+            pl_poly_engine_voice_gain(ea, slot) > 0.95f)
+            ok = 0;
+        pl_poly_engine_get_humanize_telemetry(ea, cb, db, fb, gb);
+        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+            if (fabsf(cb[v] - ca[v]) >= 2.0f) ok = 0;
+            if (fabsf(db[v] - da[v]) >= 0.05f) ok = 0;
+        }
+        wp119_pump_ms(ea, 50.0f);
+        wp119_pump_ms(eb, 50.0f);
+        if (pl_poly_engine_voice_gain(ea, slot) < 0.99f) ok = 0;
+        pl_poly_engine_get_humanize_telemetry(ea, ca, da, fa, ga);
+        pl_poly_engine_get_humanize_telemetry(eb, cb, db, fb, gb);
+        for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+            if (fabsf(ca[v] - cb[v]) >= 1.0e-4f) ok = 0;
+            if (fabsf(da[v] - db[v]) >= 1.0e-4f) ok = 0;
+        }
+        snprintf(d, sizeof(d), "Slot=%d ACTIVE, gain nach 50 ms=%.4f, Humanizer==Kontrolle", slot,
+                 (double)pl_poly_engine_voice_gain(ea, slot));
+        check(ok, "WP119-2a Kurze Luecke 10 ms (Re-Attach)", d);
+        pl_poly_engine_destroy(&ea);
+        pl_poly_engine_destroy(&eb);
+    }
+
+    /* 25 ms: frische Ansprache (PRIMING, Humanizer-Scoop). */
+    {
+        PL_PolyEngine* ec = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N);
+        float cb[PL_HUMANIZE_MAX_VOICES], db[PL_HUMANIZE_MAX_VOICES];
+        float fb[PL_HUMANIZE_MAX_VOICES], gb[PL_HUMANIZE_MAX_VOICES];
+        int ok = 1, slot, r;
+        float centsAfter;
+
+        if (ec == NULL) {
+            check(0, "WP119-2b Echte Pause 25 ms", "Engine fehlt");
+            return;
+        }
+        pl_poly_engine_set_dry_wet(ec, 1.0f);
+        pl_poly_engine_set_humanize(ec, &hp);
+        pl_poly_engine_reset(ec);
+        slot = pl_poly_engine_note_on(ec, 60, 100);
+        wp119_pump_ms(ec, 150.0f);
+        pl_poly_engine_note_off(ec, 60);
+        wp119_pump_ms(ec, 25.0f);
+        if (pl_poly_engine_voice_state(ec, slot) != PL_VOICE_IDLE) ok = 0;
+        r = pl_poly_engine_note_on(ec, 60, 100);
+        centsAfter = 0.0f;
+        if (r < 0) {
+            ok = 0;
+        } else {
+            pl_poly_engine_get_humanize_telemetry(ec, cb, db, fb, gb);
+            centsAfter = cb[r];
+        }
+        if (r < 0 || pl_poly_engine_voice_state(ec, r) != PL_VOICE_PRIMING) ok = 0;
+        if (r >= 0 && pl_poly_engine_voice_gain(ec, r) > 0.01f) ok = 0;
+        if (fabsf(centsAfter) < 2.0f) ok = 0;
+        snprintf(d, sizeof(d), "Slot=%d state=%d gain=%.4f cents=%.2f (frischer Onset)", r,
+                 (r >= 0) ? pl_poly_engine_voice_state(ec, r) : -1,
+                 (double)((r >= 0) ? pl_poly_engine_voice_gain(ec, r) : 0.0f), (double)centsAfter);
+        check(ok, "WP119-2b Echte Pause 25 ms (frischer Onset)", d);
+        pl_poly_engine_destroy(&ec);
+    }
+}
+
+/* Test 3: Per-Voice-ADSR (A=120, D=80, S=60 %, R=300 ms). */
+static void test_wp119_adsr_reattach(void)
+{
+    PL_VoicePool* p = pl_voice_pool_create();
+    PL_Voice* vo;
+    char d[260];
+    int ok;
+
+    if (p == NULL) {
+        check(0, "WP119-3 ADSR", "Pool fehlt");
+        return;
+    }
+    pl_voice_pool_prepare(p, SR, 1);
+    pl_voice_pool_set_max_voices(p, 2);
+    pl_voice_pool_set_env_adsr(p, 120.0f, 80.0f, 60.0f, 300.0f);
+
+    /* 3a: Sustain-Seam (0 ms und 10 ms). */
+    ok = 1;
+    {
+        int v0 = pl_voice_pool_note_on_vel(p, 60, 100, 1.0f);
+        float g0, gRel, minG, maxG;
+        int t = 0, v1, v2;
+
+        if (v0 != 0) ok = 0;
+        vo = pl_voice_pool_get_voice(p, 0);
+        while (vo != NULL && vo->envStage != PL_ENV_SUSTAIN && t < SR) {
+            pl_voice_pool_tick(p);
+            ++t;
+        }
+        if (vo == NULL || vo->envStage != PL_ENV_SUSTAIN) ok = 0;
+        g0 = (vo != NULL) ? vo->gain : 0.0f;
+        if (fabsf(g0 - 0.60f) > 0.01f) ok = 0;
+
+        /* 0-ms-Seam. */
+        pl_voice_pool_note_off(p, 60);
+        if (vo->state != PL_VOICE_RELEASING || vo->envStage != PL_ENV_RELEASE ||
+            vo->envPreRelStage != PL_ENV_SUSTAIN)
+            ok = 0;
+        v1 = pl_voice_pool_note_on_vel(p, 60, 100, 1.0f);
+        if (v1 != 0 || vo->state != PL_VOICE_ACTIVE || vo->envStage != PL_ENV_SUSTAIN ||
+            fabsf(vo->gain - g0) > 0.01f)
+            ok = 0;
+        minG = vo->gain;
+        maxG = vo->gain;
+        for (t = 0; t < wp119_ms_to_samples(20.0f); ++t) {
+            pl_voice_pool_tick(p);
+            if (vo->gain < minG) minG = vo->gain;
+            if (vo->gain > maxG) maxG = vo->gain;
+        }
+        if (minG < g0 - 0.01f || maxG > g0 + 0.01f || vo->envStage != PL_ENV_SUSTAIN) ok = 0;
+
+        /* 10-ms-Seam. */
+        pl_voice_pool_note_off(p, 60);
+        wp119_pool_tick(p, (int)wp119_ms_to_samples(10.0f));
+        if (vo->state != PL_VOICE_RELEASING) ok = 0;
+        gRel = vo->gain;
+        if (gRel < 0.4f || gRel > 0.62f) ok = 0;
+        v2 = pl_voice_pool_note_on_vel(p, 60, 100, 1.0f);
+        if (v2 != 0 || vo->state != PL_VOICE_ACTIVE || vo->envStage != PL_ENV_SUSTAIN ||
+            fabsf(vo->gain - gRel) > 1.0e-4f)
+            ok = 0;
+        wp119_pool_tick(p, (int)wp119_ms_to_samples(50.0f));
+        if (fabsf(vo->gain - 0.60f) > 0.01f) ok = 0;
+        snprintf(d, sizeof(d), "Sustain g0=%.4f gRel=%.4f end=%.4f stage=%d", (double)g0,
+                 (double)gRel, (double)vo->gain, vo->envStage);
+        check(ok, "WP119-3a ADSR Sustain-Seam 0/10 ms", d);
+    }
+
+    /* 3b: Mid-Attack (60 ms von 120 ms) 0-ms-Seam. */
+    pl_voice_pool_reset(p);
+    ok = 1;
+    {
+        int v0 = pl_voice_pool_note_on_vel(p, 60, 100, 1.0f);
+        float start, minG;
+        int t, v1;
+
+        if (v0 != 0) ok = 0;
+        vo = pl_voice_pool_get_voice(p, 0);
+        wp119_pool_tick(p, (int)wp119_ms_to_samples(60.0f));
+        if (vo == NULL || vo->envStage != PL_ENV_ATTACK || fabsf(vo->gain - 0.50f) > 0.05f) ok = 0;
+        start = (vo != NULL) ? vo->gain : 0.0f;
+
+        pl_voice_pool_note_off(p, 60);
+        if (vo->state != PL_VOICE_RELEASING || vo->envPreRelStage != PL_ENV_ATTACK) ok = 0;
+        v1 = pl_voice_pool_note_on_vel(p, 60, 100, 1.0f);
+        if (v1 != 0 || vo->state != PL_VOICE_ACTIVE || vo->envStage != PL_ENV_ATTACK ||
+            fabsf(vo->gain - start) > 1.0e-4f)
+            ok = 0;
+        minG = vo->gain;
+        for (t = 0; t < (int)wp119_ms_to_samples(50.0f); ++t) {
+            pl_voice_pool_tick(p);
+            if (vo->gain < minG) minG = vo->gain;
+        }
+        if (minG < start - 1.0e-3f) ok = 0;
+        if (vo->gain < 0.90f) ok = 0;
+        snprintf(d, sizeof(d), "Attack start=%.4f min=%.4f nach 50 ms=%.4f stage=%d", (double)start,
+                 (double)minG, (double)vo->gain, vo->envStage);
+        check(ok, "WP119-3b ADSR Mid-Attack-Seam", d);
+    }
+
+    /* 3c: 50-ms-Luecke (> 15 ms) -> KEIN Re-Attach, frischer Attack. */
+    pl_voice_pool_reset(p);
+    ok = 1;
+    {
+        int v0 = pl_voice_pool_note_on_vel(p, 60, 100, 1.0f);
+        int v1;
+        PL_Voice* vn;
+
+        if (v0 != 0) ok = 0;
+        vo = pl_voice_pool_get_voice(p, 0);
+        wp119_pool_tick(p, (int)wp119_ms_to_samples(300.0f));
+        pl_voice_pool_note_off(p, 60);
+        wp119_pool_tick(p, (int)wp119_ms_to_samples(50.0f));
+        if (vo == NULL || vo->state != PL_VOICE_RELEASING ||
+            vo->releaseSamples <= (int)wp119_ms_to_samples(15.0f) || vo->gain <= 1.0e-4f)
+            ok = 0;
+        v1 = pl_voice_pool_note_on_vel(p, 60, 100, 1.0f);
+        vn = (v1 >= 0) ? pl_voice_pool_get_voice(p, v1) : NULL;
+        if (v1 == 0 || v1 < 0 || vn == NULL) ok = 0;
+        if (vn != NULL &&
+            (vn->state != PL_VOICE_ACTIVE || vn->envStage != PL_ENV_ATTACK || vn->gain > 0.01f))
+            ok = 0;
+        if (vo != NULL && vo->state != PL_VOICE_RELEASING) ok = 0;
+        snprintf(d, sizeof(d),
+                 "alter Slot %d state=%d relSamples=%d, neuer Slot %d "
+                 "stage=%d gain=%.4f",
+                 0, (vo != NULL) ? vo->state : -1, (vo != NULL) ? vo->releaseSamples : -1, v1,
+                 (vn != NULL) ? vn->envStage : -1, (double)((vn != NULL) ? vn->gain : 0.0f));
+        check(ok, "WP119-3c ADSR 50-ms-Pause (kein Re-Attach)", d);
+    }
+
+    pl_voice_pool_destroy(&p);
+}
+
+/* Test 5: Schwellen-Skalierung 15 ms bei 44.1/48/96 kHz. */
+static void test_wp119_sample_rate_scaling(void)
+{
+    static const double srs[3] = {44100.0, 48000.0, 96000.0};
+    char d[260];
+    int si;
+
+    for (si = 0; si < 3; ++si) {
+        PL_VoicePool* p = pl_voice_pool_create();
+        PL_Voice* vo;
+        int n10, n20, v0, v1, v2;
+        const double sr = srs[si];
+        int ok = 1;
+
+        if (p == NULL) {
+            check(0, "WP119-5 Schwellen-Skalierung", "Pool fehlt");
+            continue;
+        }
+        pl_voice_pool_prepare(p, sr, 1);
+        pl_voice_pool_set_max_voices(p, 2);
+        pl_voice_pool_set_env_adsr(p, 10.0f, 10.0f, 100.0f, 300.0f);
+        n10 = (int)(sr * 0.010 + 0.5);
+        n20 = (int)(sr * 0.020 + 0.5);
+
+        v0 = pl_voice_pool_note_on_vel(p, 60, 100, 1.0f);
+        wp119_pool_tick(p, (int)(sr * 0.030 + 0.5));
+        vo = pl_voice_pool_get_voice(p, 0);
+        if (v0 != 0 || vo == NULL || vo->gain < 0.99f) ok = 0;
+
+        pl_voice_pool_note_off(p, 60);
+        wp119_pool_tick(p, n10);
+        v1 = pl_voice_pool_note_on_vel(p, 60, 100, 1.0f);
+        if (v1 != 0 || vo->state != PL_VOICE_ACTIVE) ok = 0;
+
+        pl_voice_pool_note_off(p, 60);
+        wp119_pool_tick(p, n20);
+        v2 = pl_voice_pool_note_on_vel(p, 60, 100, 1.0f);
+        if (v2 == 0) ok = 0;
+
+        snprintf(d, sizeof(d), "sr=%.0f: 10ms->slot %d (soll 0), 20ms->slot %d (soll != 0)", sr, v1,
+                 v2);
+        check(ok, "WP119-5 Schwellen-Skalierung", d);
+        pl_voice_pool_destroy(&p);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(void)
 {
@@ -1152,6 +1662,10 @@ int main(void)
     test_wp46_defaults_neutral();
     test_wp46_gate_override();
     test_wp46_voice_ceiling();
+    test_wp119_chorale_seam();
+    test_wp119_gap_window();
+    test_wp119_adsr_reattach();
+    test_wp119_sample_rate_scaling();
 
     printf("\n%s (%d Fehler)\n", g_fail == 0 ? "ALLE PASS" : "FEHLER", g_fail);
     return g_fail == 0 ? 0 : 1;

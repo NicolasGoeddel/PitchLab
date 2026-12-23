@@ -1055,6 +1055,169 @@ static void test_vu10(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* WP-119: Same-Note Re-Attach mit Unison (2x und Fill)               */
+/* ------------------------------------------------------------------ */
+
+static void wp119_set_unison_humanize(PL_PolyEngine* e)
+{
+    PL_HumanizeParams hp;
+    memset(&hp, 0, sizeof(hp));
+    hp.amount = 0.6f;
+    hp.timingMs = 12.0f;
+    hp.detuneCents = 10.0f;
+    hp.scoop = 0.35f;
+    hp.dynamics = 0.3f;
+    hp.formantSpreadPct = 10.0f;
+    hp.retriggerMs = 0.0f;
+    hp.voiceCharacterPct = 0.0f;
+    pl_poly_engine_set_humanize(e, &hp);
+}
+
+static int wp119_note_slots(PL_PolyEngine* e, int note, int* out, int maxOut)
+{
+    int v, n = 0;
+    for (v = 0; v < PL_MAX_VOICES; ++v) {
+        if (pl_poly_engine_voice_state(e, v) != PL_VOICE_IDLE &&
+            pl_poly_engine_voice_note(e, v) == note) {
+            if (n < maxOut) out[n] = v;
+            ++n;
+        }
+    }
+    return n;
+}
+
+static void test_wp119_unison_mode(int mode, int maxV, const char* tag)
+{
+    PL_PolyEngine* ea = vu_engine(PL_VOICE_MOTOR_VOCODER, mode, 0, maxV, 0.0f, PL_PORTAMENTO_OFF);
+    PL_PolyEngine* eb = vu_engine(PL_VOICE_MOTOR_VOCODER, mode, 0, maxV, 0.0f, PL_PORTAMENTO_OFF);
+    int slots[PL_MAX_VOICES], now[PL_MAX_VOICES];
+    int clone0[PL_MAX_VOICES];
+    float pan0[PL_MAX_VOICES][2];
+    float ca[PL_HUMANIZE_MAX_VOICES], da[PL_HUMANIZE_MAX_VOICES];
+    float fa[PL_HUMANIZE_MAX_VOICES], ga[PL_HUMANIZE_MAX_VOICES];
+    float cb[PL_HUMANIZE_MAX_VOICES], db[PL_HUMANIZE_MAX_VOICES];
+    float fb[PL_HUMANIZE_MAX_VOICES], gb[PL_HUMANIZE_MAX_VOICES];
+    int nSlots, nNow, i, v, ch, ok;
+    char buf[280];
+
+    if (ea == NULL || eb == NULL) {
+        vu_check(tag, 0, "Engine fehlt");
+        if (ea != NULL) pl_poly_engine_destroy(&ea);
+        if (eb != NULL) pl_poly_engine_destroy(&eb);
+        return;
+    }
+    wp119_set_unison_humanize(ea);
+    wp119_set_unison_humanize(eb);
+
+    g_phase = 0.0f;
+    pl_poly_engine_note_on(ea, 60, 100);
+    g_phase = 0.0f;
+    pl_poly_engine_note_on(eb, 60, 100);
+    g_phase = 0.0f;
+    vu_pump_ms(ea, 160.0f);
+    g_phase = 0.0f;
+    vu_pump_ms(eb, 160.0f);
+
+    nSlots = wp119_note_slots(ea, 60, slots, PL_MAX_VOICES);
+    ok = (nSlots == ((mode == PL_UNISON_FILL) ? maxV : 2)) ? 1 : 0;
+    if (vu_active(ea) != nSlots) ok = 0;
+    for (i = 0; i < nSlots; ++i) {
+        const int s = slots[i];
+        clone0[s] = pl_poly_engine_voice_is_clone(ea, s);
+        for (ch = 0; ch < 2; ++ch)
+            pan0[s][ch] = pl_poly_engine_voice_pan(ea, s, ch);
+        if (pl_poly_engine_voice_state(ea, s) != PL_VOICE_ACTIVE ||
+            pl_poly_engine_voice_gain(ea, s) < 0.99f)
+            ok = 0;
+    }
+    pl_poly_engine_get_humanize_telemetry(ea, ca, da, fa, ga);
+
+    /* 0-ms-Seam: alle Primaer- und Kopie-Stimmen im gleichen Slot. */
+    pl_poly_engine_note_off(ea, 60);
+    pl_poly_engine_note_on(ea, 60, 100);
+    nNow = wp119_note_slots(ea, 60, now, PL_MAX_VOICES);
+    if (nNow != nSlots || vu_active(ea) != nSlots) ok = 0;
+    for (i = 0; i < nSlots && i < nNow; ++i)
+        if (now[i] != slots[i]) ok = 0;
+    for (i = 0; i < nSlots; ++i) {
+        const int s = slots[i];
+        if (pl_poly_engine_voice_state(ea, s) != PL_VOICE_ACTIVE) ok = 0;
+        if (pl_poly_engine_voice_is_clone(ea, s) != clone0[s]) ok = 0;
+        for (ch = 0; ch < 2; ++ch)
+            if (fabsf(pl_poly_engine_voice_pan(ea, s, ch) - pan0[s][ch]) > 1.0e-6f) ok = 0;
+    }
+    pl_poly_engine_get_humanize_telemetry(ea, cb, db, fb, gb);
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+        if (fabsf(cb[v] - ca[v]) >= 2.0f) ok = 0;
+        if (fabsf(db[v] - da[v]) >= 0.05f) ok = 0;
+    }
+    snprintf(buf, sizeof(buf),
+             "%s 0ms: %d Stimmen, gleiche Slots/Clones/Pan, kein "
+             "Humanizer-Sprung",
+             tag, nSlots);
+    vu_check("VU11a", ok, buf);
+
+    /* 10-ms-Seam mit gehaltener Kontrolle (Humanizer bleibt warm, Pan/Rang
+     * unveraendert, keine Duplikate). */
+    pl_poly_engine_note_off(ea, 60);
+    g_phase = 0.0f;
+    vu_pump_ms(ea, 10.0f);
+    g_phase = 0.0f;
+    vu_pump_ms(eb, 10.0f);
+    pl_poly_engine_get_humanize_telemetry(ea, ca, da, fa, ga);
+    pl_poly_engine_get_humanize_telemetry(eb, cb, db, fb, gb);
+    ok = 1;
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+        if (fabsf(ca[v] - cb[v]) >= 1.0e-4f) ok = 0;
+        if (fabsf(da[v] - db[v]) >= 1.0e-4f) ok = 0;
+        if (fabsf(fa[v] - fb[v]) >= 1.0e-4f) ok = 0;
+        if (fabsf(ga[v] - gb[v]) >= 1.0e-4f) ok = 0;
+    }
+    pl_poly_engine_note_on(ea, 60, 100);
+    nNow = wp119_note_slots(ea, 60, now, PL_MAX_VOICES);
+    if (nNow != nSlots || vu_active(ea) != nSlots) ok = 0;
+    for (i = 0; i < nSlots && i < nNow; ++i)
+        if (now[i] != slots[i]) ok = 0;
+    for (i = 0; i < nSlots; ++i) {
+        const int s = slots[i];
+        if (pl_poly_engine_voice_state(ea, s) != PL_VOICE_ACTIVE) ok = 0;
+        if (pl_poly_engine_voice_is_clone(ea, s) != clone0[s]) ok = 0;
+        for (ch = 0; ch < 2; ++ch)
+            if (fabsf(pl_poly_engine_voice_pan(ea, s, ch) - pl_poly_engine_voice_pan(eb, s, ch)) >
+                1.0e-4f)
+                ok = 0;
+    }
+    pl_poly_engine_get_humanize_telemetry(ea, cb, db, fb, gb);
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+        if (fabsf(cb[v] - ca[v]) >= 2.0f) ok = 0;
+        if (fabsf(db[v] - da[v]) >= 0.05f) ok = 0;
+    }
+    g_phase = 0.0f;
+    vu_pump_ms(ea, 50.0f);
+    g_phase = 0.0f;
+    vu_pump_ms(eb, 50.0f);
+    if (vu_active(ea) != nSlots || vu_count_note(ea, 60) != nSlots) ok = 0;
+    for (i = 0; i < nSlots; ++i) {
+        const int s = slots[i];
+        if (pl_poly_engine_voice_state(ea, s) != PL_VOICE_ACTIVE ||
+            pl_poly_engine_voice_gain(ea, s) < 0.99f)
+            ok = 0;
+    }
+    pl_poly_engine_get_humanize_telemetry(ea, ca, da, fa, ga);
+    pl_poly_engine_get_humanize_telemetry(eb, cb, db, fb, gb);
+    for (v = 0; v < PL_HUMANIZE_MAX_VOICES; ++v) {
+        if (fabsf(ca[v] - cb[v]) >= 1.0e-4f) ok = 0;
+        if (fabsf(da[v] - db[v]) >= 1.0e-4f) ok = 0;
+    }
+    snprintf(buf, sizeof(buf), "%s 10ms: %d Stimmen, Slots/Clones/Pan stabil, Humanizer==Kontrolle",
+             tag, nSlots);
+    vu_check("VU11b", ok, buf);
+
+    pl_poly_engine_destroy(&ea);
+    pl_poly_engine_destroy(&eb);
+}
+
+/* ------------------------------------------------------------------ */
 int main(void)
 {
     printf("voice_unison: Start (WP-100)\n\n");
@@ -1069,6 +1232,8 @@ int main(void)
     test_vu8();
     test_vu9();
     test_vu10();
+    test_wp119_unison_mode(PL_UNISON_2X, 8, "Unison 2x");
+    test_wp119_unison_mode(PL_UNISON_FILL, 8, "Unison Fill");
 
     if (g_fail == 0) {
         printf("\nvoice_unison: PASS\n");

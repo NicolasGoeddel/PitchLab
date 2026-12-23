@@ -271,6 +271,10 @@ static void voice_begin_release(PL_VoicePool* pool, PL_Voice* vo)
 {
     if (pool == NULL || vo == NULL)
         return;
+    /* WP-119: Die vor dem Release aktive ADSR-Stufe immer merken, bevor
+     * envStage ueberschrieben wird (auch wenn ADSR-Parameter mitten im
+     * Release wechseln). */
+    if (vo->envStage != PL_ENV_RELEASE) vo->envPreRelStage = vo->envStage;
     if (!vo->isHeldVoice && !pool_env_is_default(pool)) {
         const float relMs =
             PL_ATOMIC_LOAD_RLX(&((PL_VoicePool*)pool)->envReleaseMs);
@@ -283,6 +287,64 @@ static void voice_begin_release(PL_VoicePool* pool, PL_Voice* vo)
         vo->envRelStep = (vo->gain > 0.0f)
             ? (float)((double)vo->gain / totalSamples) : 0.0f;
     }
+}
+
+/* WP-119: Sample-genaues Re-Attach-Fenster (15 ms, skalenabhaengig zur
+ * Samplerate). Begrenzt auf mindestens 1 Sample. */
+static int pool_reattach_max_samples(const PL_VoicePool* pool)
+{
+    const double sr = (pool != NULL && pool->sampleRate > 0.0) ? pool->sampleRate : 48000.0;
+    const int n = (int)((double)PL_SAME_NOTE_REATTACH_MS * 0.001 * sr + 0.5);
+    return (n > 0) ? n : 1;
+}
+
+/* WP-119: prueft, ob eine ausklingende Stimme derselben Note noch innerhalb
+ * des nahtlosen Wiederaufnahme-Fensters liegt und hoerbar laeuft. */
+static int voice_can_reattach_same_note(const PL_VoicePool* pool, const PL_Voice* vo, int note,
+                                        int maxRelSamples)
+{
+    if (pool == NULL || vo == NULL) return 0;
+    return (vo->state == PL_VOICE_RELEASING && vo->note == note &&
+            vo->releaseSamples <= maxRelSamples && vo->gain > 1.0e-4f)
+               ? 1
+               : 0;
+}
+
+/* WP-119: holt eine kurzzeitig in PL_VOICE_RELEASING befindliche Stimme
+ * derselben Note bruchlos in denselben Slot zurueck (kein DSP-Reset, kein
+ * Priming, kein Humanizer-Retrigger). Gilt auch bei aktivem Per-Voice-ADSR:
+ * die Envelope setzt an der vor Note-Off aktiven Stufe nahtlos fort. */
+static void voice_reattach_releasing(const PL_VoicePool* pool, PL_Voice* vo, int vel, float factor)
+{
+    if (vo->gain < 0.0f) vo->gain = 0.0f;
+    if (vo->gain > 1.0f) vo->gain = 1.0f;
+    vo->state = PL_VOICE_ACTIVE;
+    vo->primeRemaining = 0;
+    vo->factor = factor;
+    vo->pendingFactor = factor;
+    vo->velocity = vel;
+    vo->pendingVelocity = vel;
+    vo->polyAftertouch = 0.0f;
+    vo->isHeldVoice = 0;
+    vo->pendingIsHeldVoice = 0;
+    vo->releaseAgeMs = 0.0f;
+    vo->releaseSamples = 0;
+    /* Kurze 10-ms-Anticlick-Rampe statt 85-ms-Kaltstart, falls der Pegel
+     * waehrend einer 1..15-ms-Luecke bereits leicht abgefallen ist. */
+    vo->gainInc = (pool->primeFadeInc > 0.0f) ? pool->primeFadeInc : vo->attackInc;
+    /* Aktives Per-Voice-ADSR nahtlos fortsetzen (ATTACK/DECAY/SUSTAIN). */
+    if (vo->envStage == PL_ENV_RELEASE) {
+        if (vo->envPreRelStage == PL_ENV_ATTACK || vo->envPreRelStage == PL_ENV_DECAY ||
+            vo->envPreRelStage == PL_ENV_SUSTAIN) {
+            vo->envStage = vo->envPreRelStage;
+        } else {
+            vo->envStage = PL_ENV_SUSTAIN;
+        }
+    } else if (vo->envStage == PL_ENV_LEGACY) {
+        vo->envStage = PL_ENV_SUSTAIN;
+    }
+    vo->envRelStart = 0.0f;
+    vo->envRelStep = 0.0f;
 }
 
 /* WP-114d: startet einen klickfreien Re-Attack auf einer bereits klingenden
@@ -672,7 +734,9 @@ PL_VoicePool* pl_voice_pool_create(void)
         vo->exprGainCur = 1.0f;
         vo->activeAgeMs = 0.0f;
         vo->releaseAgeMs = 0.0f;
+        vo->releaseSamples = 0;
         vo->envStage = PL_ENV_LEGACY;
+        vo->envPreRelStage = PL_ENV_LEGACY;
         vo->isHeldVoice = 0;
         vo->pendingIsHeldVoice = 0;
         vo->envRelStart = 0.0f;
@@ -1156,7 +1220,9 @@ void pl_voice_pool_reset(PL_VoicePool* pool)
         vo->exprGainCur = 1.0f;
         vo->activeAgeMs = 0.0f;
         vo->releaseAgeMs = 0.0f;
+        vo->releaseSamples = 0;
         vo->envStage = PL_ENV_LEGACY;
+        vo->envPreRelStage = PL_ENV_LEGACY;
         vo->isHeldVoice = 0;
         vo->pendingIsHeldVoice = 0;
         vo->envRelStart = 0.0f;
@@ -1701,6 +1767,23 @@ static void pool_recent_record(PL_VoicePool* pool, int note, float curMidi,
     pool->recent[slot].consumed = 0;
 }
 
+/* WP-119: entfernt einen frisch eingetragenen recent[]-Geist derselben Note.
+ * Wird eine Note nahtlos wiederaufgenommen, hat sie den Pool nie verlassen;
+ * ein 0-ms-Eintrag wuerde sonst Nachbarstimmen im naechsten Akkord faelschlich
+ * als Portamento-Quelle dienen. */
+static void pool_recent_invalidate_note(PL_VoicePool* pool, int note)
+{
+    int i;
+    if (pool == NULL) return;
+    for (i = 0; i < PL_MAX_VOICES; ++i) {
+        PL_RecentNote* rn = &pool->recent[i];
+        if (rn->valid && rn->note == note && rn->ageMs <= PL_SAME_NOTE_REATTACH_MS) {
+            rn->valid = 0;
+            rn->consumed = 0;
+        }
+    }
+}
+
 /* Nach einer Pause (> 40 ms) beginnt ein neuer Akkord-Cluster: die
  * Verbrauchsmarken werden zurueckgesetzt, damit der naechste Akkord wieder
  * 1:1 gepaart wird (C-E-G -> F-A-C -> G-B-D). */
@@ -1926,7 +2009,8 @@ int pl_voice_pool_note_on(PL_VoicePool* pool, int note, float factor)
     return pl_voice_pool_note_on_vel(pool, note, 127, factor);
 }
 
-int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float factor)
+static int pool_note_on_vel_ex(PL_VoicePool* pool, int note, int velocity, float factor,
+                               int* reusedOut)
 {
     int v, freeV = -1, stealV = -1;
     unsigned long long bestOrder = 0;
@@ -1934,6 +2018,7 @@ int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float 
     int maxV;
     int vel;
 
+    if (reusedOut != NULL) *reusedOut = 0;
     if (pool == NULL)
         return -1;
     maxV = pool_effective_max(pool);
@@ -1944,11 +2029,11 @@ int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float 
     if (pool->portamentoMode >= 0)
         pool_recent_new_cluster(pool);
 
-    /* (a) gleiche Note bereits vorhanden -> wiederverwenden (kein Reset). */
+    /* (a1) gleiche Note bereits vorhanden -> wiederverwenden (kein Reset). */
     for (v = 0; v < maxV; v++) {
         PL_Voice* vo = &pool->voices[v];
-        if ((vo->state == PL_VOICE_ACTIVE && vo->note == note)
-            || (vo->state == PL_VOICE_STEALING && vo->pendingNote == note)) {
+        if (((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING) && vo->note == note) ||
+            (vo->state == PL_VOICE_STEALING && vo->pendingNote == note)) {
             if (vo->state == PL_VOICE_STEALING) {
                 vo->pendingFactor = factor;
                 vo->pendingVelocity = vel;
@@ -1966,7 +2051,30 @@ int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float 
                         vel, PL_ATOMIC_LOAD_RLX(&pool->velocityDepth));
                 }
             }
+            if (reusedOut != NULL) *reusedOut = 1;
             return v;
+        }
+    }
+
+    /* (a2) WP-119: kurz ausklingende Stimme derselben Note nahtlos
+     * uebernehmen (kein DSP-Reset, kein Priming, kein Humanizer-Retrigger). */
+    {
+        const int maxRelSamp = pool_reattach_max_samples(pool);
+        int reattachV = -1;
+        for (v = 0; v < maxV; v++) {
+            const PL_Voice* vo = &pool->voices[v];
+            if (!voice_can_reattach_same_note(pool, vo, note, maxRelSamp)) continue;
+            if (reattachV < 0 || vo->gain > pool->voices[reattachV].gain + 1.0e-6f ||
+                (fabsf(vo->gain - pool->voices[reattachV].gain) <= 1.0e-6f &&
+                 vo->releaseSamples < pool->voices[reattachV].releaseSamples)) {
+                reattachV = v;
+            }
+        }
+        if (reattachV >= 0) {
+            voice_reattach_releasing(pool, &pool->voices[reattachV], vel, factor);
+            pool_recent_invalidate_note(pool, note);
+            if (reusedOut != NULL) *reusedOut = 1;
+            return reattachV;
         }
     }
 
@@ -2005,10 +2113,12 @@ int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float 
             vel, PL_ATOMIC_LOAD_RLX(&pool->velocityDepth));
         vo->activeAgeMs = 0.0f;                /* WP-100c: frisch geboren */
         vo->releaseAgeMs = 0.0f;
+        vo->releaseSamples = 0;
         vo->gain = 0.0f;                       /* Attack-Blende startet bei 0 */
         vo->isHeldVoice = 0;
         vo->pendingIsHeldVoice = 0;
         vo->envStage = PL_ENV_ATTACK;
+        vo->envPreRelStage = PL_ENV_LEGACY;
         vo->envRelStart = 0.0f;
         vo->envRelStep = 0.0f;
         vo->startOrder = ++pool->orderCounter;
@@ -2074,6 +2184,11 @@ int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float 
         vo->startOrder = ++pool->orderCounter; /* gilt als "neu" fuer weitere Steals */
     }
     return stealV;
+}
+
+int pl_voice_pool_note_on_vel(PL_VoicePool* pool, int note, int velocity, float factor)
+{
+    return pool_note_on_vel_ex(pool, note, velocity, factor, NULL);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2328,10 +2443,12 @@ static int pool_assign_slot(PL_VoicePool* pool, int slot, int note, int vel,
             vel, PL_ATOMIC_LOAD_RLX(&pool->velocityDepth));
         vo->activeAgeMs = 0.0f;                /* WP-100c: frisch geboren */
         vo->releaseAgeMs = 0.0f;
+        vo->releaseSamples = 0;
         vo->gain = 0.0f;
         vo->isHeldVoice = 0;
         vo->pendingIsHeldVoice = 0;
         vo->envStage = PL_ENV_ATTACK;
+        vo->envPreRelStage = PL_ENV_LEGACY;
         vo->envRelStart = 0.0f;
         vo->envRelStep = 0.0f;
         vo->startOrder = ++pool->orderCounter;
@@ -2409,9 +2526,10 @@ int pl_voice_pool_note_on_unison(PL_VoicePool* pool, int note, int velocity,
 
     /* Exakter Bypass: Off (1x) ist bit-identisch zum Bestand. */
     if (mode == PL_UNISON_OFF) {
-        v = pl_voice_pool_note_on_vel(pool, note, velocity, factor);
+        int reused = 0;
+        v = pool_note_on_vel_ex(pool, note, velocity, factor, &reused);
         if (triggeredMaskOut != NULL)
-            *triggeredMaskOut = (v >= 0) ? (uint16_t)(1u << v) : 0u;
+            *triggeredMaskOut = (!reused && v >= 0) ? (uint16_t)(1u << v) : 0u;
         return v;
     }
 
@@ -2450,9 +2568,42 @@ int pl_voice_pool_note_on_unison(PL_VoicePool* pool, int note, int velocity,
                 vo->pendingVelocity = vel;
             }
         }
-        if (triggeredMaskOut != NULL)
-            *triggeredMaskOut = (uint16_t)(1u << primaryV);
+        if (triggeredMaskOut != NULL) *triggeredMaskOut = 0u;
         return primaryV;
+    }
+
+    /* WP-119: Primaerstimme (plus Kopien) derselben Note nahtlos aus
+     * PL_VOICE_RELEASING zurueckholen, solange das Note-Off im kurzen
+     * Wiederaufnahme-Fenster liegt. Kein Humanizer-Retrigger. */
+    {
+        const int maxRelSamp = pool_reattach_max_samples(pool);
+        int reattachPrimary = -1;
+        for (v = 0; v < maxV; ++v) {
+            const PL_Voice* vo = &pool->voices[v];
+            if (vo->isClone) continue;
+            if (!voice_can_reattach_same_note(pool, vo, note, maxRelSamp)) continue;
+            if (reattachPrimary < 0 || vo->gain > pool->voices[reattachPrimary].gain + 1.0e-6f ||
+                (fabsf(vo->gain - pool->voices[reattachPrimary].gain) <= 1.0e-6f &&
+                 vo->releaseSamples < pool->voices[reattachPrimary].releaseSamples)) {
+                reattachPrimary = v;
+            }
+        }
+        if (reattachPrimary >= 0) {
+            voice_reattach_releasing(pool, &pool->voices[reattachPrimary], vel, factor);
+            for (v = 0; v < maxV; ++v) {
+                PL_Voice* vo = &pool->voices[v];
+                if (v == reattachPrimary) continue;
+                if (vo->isClone && voice_can_reattach_same_note(pool, vo, note, maxRelSamp))
+                    voice_reattach_releasing(pool, vo, vel, factor);
+            }
+            pool_recent_invalidate_note(pool, note);
+            if (monoMode == 0) {
+                pool->unisonFillTimerMs = 0.0f;
+                pool->unisonFillPending = 1;
+            }
+            if (triggeredMaskOut != NULL) *triggeredMaskOut = 0u;
+            return reattachPrimary;
+        }
     }
 
     /* Portamento-Start EINMAL pro MIDI-Note berechnen. */
@@ -2600,13 +2751,27 @@ int pl_voice_pool_takeover_unison_vel(PL_VoicePool* pool, int note,
 
         if (vo->state == PL_VOICE_RELEASING
             || vo->state == PL_VOICE_STEALING) {
+            const int sameReatt = (wasReleasing && oldNote == note);
             if (vo->gain < 0.0f) vo->gain = 0.0f;
             if (vo->gain > 1.0f) vo->gain = 1.0f;
             vo->state = PL_VOICE_ACTIVE;
             vo->primeRemaining = 0;
-            vo->gainInc = vo->attackInc;
-            if (vo->envStage == PL_ENV_RELEASE)
-                vo->envStage = PL_ENV_SUSTAIN;
+            vo->releaseAgeMs = 0.0f;
+            vo->releaseSamples = 0;
+            vo->gainInc = (sameReatt && vo->gain < 1.0f && pool->primeFadeInc > 0.0f)
+                              ? pool->primeFadeInc
+                              : vo->attackInc;
+            if (vo->envStage == PL_ENV_RELEASE) {
+                if (sameReatt &&
+                    (vo->envPreRelStage == PL_ENV_ATTACK || vo->envPreRelStage == PL_ENV_DECAY ||
+                     vo->envPreRelStage == PL_ENV_SUSTAIN)) {
+                    vo->envStage = vo->envPreRelStage;
+                } else {
+                    vo->envStage = PL_ENV_SUSTAIN;
+                }
+                vo->envRelStart = 0.0f;
+                vo->envRelStep = 0.0f;
+            }
         }
 
         vo->note = note;
@@ -2650,6 +2815,7 @@ int pl_voice_pool_takeover_unison_vel(PL_VoicePool* pool, int note,
         vo->pendingNote = -1;
         vo->polyAftertouch = 0.0f;
         vo->releaseAgeMs = 0.0f;
+        vo->releaseSamples = 0;
         voice_begin_release(pool, vo);
         vo->state = PL_VOICE_RELEASING;
     }
@@ -2728,6 +2894,7 @@ uint16_t pl_voice_pool_reconcile_unison(PL_VoicePool* pool, float dtMs,
                 && (vo->state == PL_VOICE_ACTIVE
                     || vo->state == PL_VOICE_PRIMING)) {
                 vo->releaseAgeMs = 0.0f;
+                vo->releaseSamples = 0;
                 voice_begin_release(pool, vo);
                 vo->state = PL_VOICE_RELEASING;
                 vo->polyAftertouch = 0.0f;
@@ -2865,6 +3032,7 @@ uint16_t pl_voice_pool_reconcile_unison(PL_VoicePool* pool, float dtMs,
                 pool->voices[best].pendingUnisonRank = 0;
             } else {
                 pool->voices[best].releaseAgeMs = 0.0f;
+                pool->voices[best].releaseSamples = 0;
                 voice_begin_release(pool, &pool->voices[best]);
                 pool->voices[best].state = PL_VOICE_RELEASING;
                 pool->voices[best].polyAftertouch = 0.0f;
@@ -2996,6 +3164,8 @@ int pl_voice_pool_hold_note(PL_VoicePool* pool, int note, float factor)
         vo->isHeldVoice   = 1;
         vo->pendingIsHeldVoice = 1;
         vo->envStage      = PL_ENV_LEGACY;
+        vo->envPreRelStage = PL_ENV_LEGACY;
+        vo->releaseSamples = 0;
         vo->envRelStart   = 0.0f;
         vo->envRelStep    = 0.0f;
         if (!reuse) {
@@ -3087,6 +3257,9 @@ int pl_voice_pool_activate_slot(PL_VoicePool* pool, int voice, int note,
     vo->isHeldVoice     = useAdsr ? 0 : 1;
     vo->pendingIsHeldVoice = useAdsr ? 0 : 1;
     vo->envStage        = useAdsr ? PL_ENV_ATTACK : PL_ENV_LEGACY;
+    vo->envPreRelStage = PL_ENV_LEGACY;
+    vo->releaseAgeMs = 0.0f;
+    vo->releaseSamples = 0;
     vo->envRelStart     = 0.0f;
     vo->envRelStep      = 0.0f;
 
@@ -3162,6 +3335,7 @@ void pl_voice_pool_release_slot(PL_VoicePool* pool, int voice)
         vo->pendingNote = -1;
         vo->polyAftertouch = 0.0f;
         vo->releaseAgeMs = 0.0f;
+        vo->releaseSamples = 0;
         voice_begin_release(pool, vo);
         vo->state = PL_VOICE_RELEASING;
     }
@@ -3224,13 +3398,27 @@ int pl_voice_pool_takeover_note_vel(PL_VoicePool* pool, int note, int velocity,
          * laeuft von dort mit der normalen Attack-Rampe weiter - so entsteht
          * weder ein Aussetzer noch ein Klick. */
         if (vo->state == PL_VOICE_RELEASING || vo->state == PL_VOICE_STEALING) {
+            const int sameReatt = (wasReleasing && oldNote == note);
             if (vo->gain < 0.0f) vo->gain = 0.0f;
             if (vo->gain > 1.0f) vo->gain = 1.0f;
             vo->state = PL_VOICE_ACTIVE;
             vo->primeRemaining = 0;
-            vo->gainInc = vo->attackInc;
-            if (vo->envStage == PL_ENV_RELEASE)
-                vo->envStage = PL_ENV_SUSTAIN;
+            vo->releaseAgeMs = 0.0f;
+            vo->releaseSamples = 0;
+            vo->gainInc = (sameReatt && vo->gain < 1.0f && pool->primeFadeInc > 0.0f)
+                              ? pool->primeFadeInc
+                              : vo->attackInc;
+            if (vo->envStage == PL_ENV_RELEASE) {
+                if (sameReatt &&
+                    (vo->envPreRelStage == PL_ENV_ATTACK || vo->envPreRelStage == PL_ENV_DECAY ||
+                     vo->envPreRelStage == PL_ENV_SUSTAIN)) {
+                    vo->envStage = vo->envPreRelStage;
+                } else {
+                    vo->envStage = PL_ENV_SUSTAIN;
+                }
+                vo->envRelStart = 0.0f;
+                vo->envRelStep = 0.0f;
+            }
         }
         /* ACTIVE/PRIMING: Zustand, Gain und Priming bleiben unveraendert. */
 
@@ -3298,6 +3486,7 @@ void pl_voice_pool_note_off(PL_VoicePool* pool, int note)
                                        ? vo->glideCurMidi : (float)note,
                                    pool_voice_current_factor(pool, v));
             vo->releaseAgeMs = 0.0f;
+            vo->releaseSamples = 0;
             voice_begin_release(pool, vo);
             vo->state = PL_VOICE_RELEASING;
             vo->polyAftertouch = 0.0f;
@@ -3343,6 +3532,7 @@ void pl_voice_pool_all_off(PL_VoicePool* pool)
                                        : (float)vo->note,
                                    pool_voice_current_factor(pool, v));
             vo->releaseAgeMs = 0.0f;
+            vo->releaseSamples = 0;
             voice_begin_release(pool, vo);
             vo->state = PL_VOICE_RELEASING;
         }
@@ -3499,6 +3689,8 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
             vo->pendingUnisonRank = 0;
             vo->activeAgeMs   = 0.0f;
             vo->releaseAgeMs  = 0.0f;
+            vo->releaseSamples = 0;
+            vo->envPreRelStage = PL_ENV_LEGACY;
         }
     } else {
         /* Audit Paket D (D1): ohne harte Obergrenze (MIDI Poly/Scale/Chord/
@@ -3527,7 +3719,11 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                     vo->unisonRank = 0;
                     vo->activeAgeMs = 0.0f;
                     vo->releaseAgeMs = 0.0f;
+                    vo->releaseSamples = 0;
+                    vo->envPreRelStage = PL_ENV_LEGACY;
                 } else {
+                    vo->releaseAgeMs = 0.0f;
+                    vo->releaseSamples = 0;
                     vo->state = PL_VOICE_RELEASING;
                 }
             }
@@ -3605,6 +3801,8 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                 } else {
                     vo->gain -= vo->releaseInc;
                 }
+                /* WP-119: sample-genaues Release-Alter (auch ohne tick_recent). */
+                if (vo->releaseSamples < 1000000000) vo->releaseSamples++;
                 if (vo->gain <= 0.0f) {
                     vo->gain = 0.0f;
                     vo->note = -1;
@@ -3619,7 +3817,9 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                     vo->pendingUnisonRank = 0;
                     vo->activeAgeMs = 0.0f;
                     vo->releaseAgeMs = 0.0f;
+                    vo->releaseSamples = 0;
                     vo->envStage = PL_ENV_LEGACY;
+                    vo->envPreRelStage = PL_ENV_LEGACY;
                     vo->isHeldVoice = 0;
                     vo->pendingIsHeldVoice = 0;
                 }
@@ -3645,6 +3845,7 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                         vo->pendingIsHeldVoice = 0;
                         vo->envStage = vo->isHeldVoice ? PL_ENV_LEGACY
                                                        : PL_ENV_ATTACK;
+                        vo->envPreRelStage = PL_ENV_LEGACY;
                         vo->envRelStart = 0.0f;
                         vo->envRelStep = 0.0f;
                         vo->polyAftertouch = 0.0f;
@@ -3661,6 +3862,7 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                         vo->gainInc = vo->attackInc;
                         vo->activeAgeMs = 0.0f;   /* WP-100c: neuer Ton */
                         vo->releaseAgeMs = 0.0f;
+                        vo->releaseSamples = 0;
                     } else {
                         vo->note = -1;
                         vo->polyAftertouch = 0.0f;
@@ -3671,10 +3873,12 @@ void pl_voice_pool_tick(PL_VoicePool* pool)
                         vo->unisonRank = 0;
                         vo->pendingUnisonRank = 0;
                         vo->envStage = PL_ENV_LEGACY;
+                        vo->envPreRelStage = PL_ENV_LEGACY;
                         vo->isHeldVoice = 0;
                         vo->pendingIsHeldVoice = 0;
                         vo->activeAgeMs = 0.0f;
                         vo->releaseAgeMs = 0.0f;
+                        vo->releaseSamples = 0;
                     }
                 }
                 break;
