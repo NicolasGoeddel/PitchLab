@@ -8,6 +8,24 @@ and PitchLab uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-23
+
+Cross-platform release binaries, macOS Audio Unit (Logic Pro) support, ARM64 NEON acceleration, and improved out-of-the-box vocal defaults.
+
+### Added
+- **Pre-Built Release Binaries (`.github/workflows/release.yml`):** Automated release archives with `SHA256SUMS.txt` for **Linux x86_64** (`.tar.gz`), **Linux ARM64 / Raspberry Pi** (`.tar.gz`), **Windows x86_64** (`.zip`, self-contained static MinGW UCRT64 runtime), and **macOS Universal** (`arm64 + x86_64` `.zip`), all built with Neural Formant Mapping enabled.
+- **macOS Audio Unit (AUv2) Support:** Builds, ad-hoc signs, and validates `PitchLab.component` via Apple's `auval` (`aumf PitL Plab`) for Logic Pro and GarageBand.
+- **ARM64 NEON SIMD Acceleration:** 4-wide `float32x4_t` / 2-wide `float64x2_t` + FMA paths for `pl_simd_math` and Stockham Radix-4/2 `pl_fft_simd`, giving Apple Silicon Macs and Raspberry Pi 4/5 full SIMD acceleration.
+- **README Audio Examples & Install Guide:** Embedded browser-playable vocal demos (*Amazing Grace* & *Ode to Joy*) and step-by-step installation instructions for Windows, macOS (including Gatekeeper `xattr -cr` guidance), and Linux.
+
+### Changed
+- **Musical Out-of-the-Box Defaults:** Updated factory defaults to **PSOLA**, **Formant = Preserve** (**Cepstrum LPC**), **Max Voices = 8**, **Voice Gain = Auto AGC**, **Pitch Detector = YIN Fast**, and **Pitch Min = 60 Hz** (Vocal preset).
+- **Cross-Platform UI & Presets:** Switched Dear ImGui to its portable built-in OpenGL3 loader (`imgl3w`), added Windows/macOS UI font fallbacks, and migrated preset storage to C++17 `std::filesystem` with OS-standard preset folders (`%APPDATA%\PitchLab\presets` on Windows, `~/Library/Application Support/PitchLab/presets` on macOS).
+
+### Fixed
+- **ARM64 Harmony Initialization (`pl_harmony_resolve_ex`):** Deterministically initializes `*out` (`nVoices = 0`) on fresh state before the first onset commit instead of leaving uninitialized stack data.
+- **Clang/GCC-16 AVX2 Compatibility:** Passed the `_mm256_round_ps` rounding mode as a compile-time immediate in `pl_simd_math.c`.
+
 ## [1.0.0] - 2026-12-22
 
 First public open-source release of PitchLab under **AGPLv3**.
