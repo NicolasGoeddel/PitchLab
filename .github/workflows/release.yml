@@ -121,9 +121,9 @@ jobs:
           if [ "$RUNNER_OS" = "Linux" ]; then
             TESTS_FLAG="-DPL_BUILD_TESTS=ON"
           elif [ "$RUNNER_OS" = "macOS" ]; then
-            # Cross-compile the arm64 artifact so it builds identically on
-            # arm64 and x86_64 macOS runners.
-            TESTS_FLAG="-DCMAKE_OSX_ARCHITECTURES=arm64"
+            # Universal build so it builds identically on arm64 and x86_64
+            # runners; DPF's build-time helper tools run natively on the host.
+            TESTS_FLAG="-DCMAKE_OSX_ARCHITECTURES=x86_64;arm64"
           fi
           cmake -S . -B build-release \
             -DCMAKE_BUILD_TYPE=Release \
@@ -218,26 +218,13 @@ jobs:
           fi
           echo "=== AU slice check ==="
           lipo -info "$AU/Contents/MacOS/PitchLab"
-          if ! lipo -info "$AU/Contents/MacOS/PitchLab" | grep -q 'arm64'; then
-            echo "ERROR: $AU has no arm64 slice" >&2
-            exit 1
-          fi
-          if [ "$(uname -m)" != "arm64" ]; then
-            # x86_64 host (e.g. macos-15-intel): auval cannot load the arm64
-            # AU slice here, so validate the bundle metadata and signature.
-            # Native arm64 runners run auval below.
-            echo "Host $(uname -m): verifying AU metadata and signature."
-            plutil -lint "$AU/Contents/Info.plist"
-            test "$(plutil -extract AudioComponents.0.type raw -o - \
-              "$AU/Contents/Info.plist")" = "aumf"
-            test "$(plutil -extract AudioComponents.0.subtype raw -o - \
-              "$AU/Contents/Info.plist")" = "PitL"
-            test "$(plutil -extract AudioComponents.0.manufacturer raw -o - \
-              "$AU/Contents/Info.plist")" = "Plab"
-            codesign --verify --deep --strict "$AU"
-            echo "AU bundle metadata/signature OK (arm64 slice present)."
-            exit 0
-          fi
+          for arch in arm64 x86_64; do
+            if ! lipo -info "$AU/Contents/MacOS/PitchLab" \
+                 | grep -qw "$arch"; then
+              echo "ERROR: $AU has no $arch slice" >&2
+              exit 1
+            fi
+          done
           mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
           rm -rf "$HOME/Library/Audio/Plug-Ins/Components/PitchLab.component"
           cp -R "$AU" "$HOME/Library/Audio/Plug-Ins/Components/"
@@ -428,7 +415,7 @@ jobs:
           fi
           cp LICENSE "dist/$PKG/"
           cat > "dist/$PKG/README.txt" <<'EOF'
-          PitchLab ${{ needs.meta.outputs.version }} - macOS (arm64)
+          PitchLab ${{ needs.meta.outputs.version }} - macOS (universal)
 
           Included files:
             PitchLab.vst3/      - VST3 plugin bundle
@@ -457,7 +444,7 @@ jobs:
                        PitchLab.component PitchLab
           (or right-click > Open in Finder for the standalone application.)
 
-          Architecture: arm64 (Apple Silicon).
+          Architecture: universal (arm64 + x86_64).
           Rescan plugins in your DAW after installation.
 
           SHA256 checksums for all release archives are in SHA256SUMS.txt.
