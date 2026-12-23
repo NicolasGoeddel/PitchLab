@@ -76,7 +76,7 @@ jobs:
             platform: windows-x86_64
             formats: "clap;vst3;jack"
             archive_ext: zip
-          - os: macos-15
+          - os: macos-14
             platform: macos-arm64
             formats: "clap;lv2;vst3;au;jack"
             archive_ext: zip
