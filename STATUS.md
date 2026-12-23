@@ -8,6 +8,21 @@
 
 ---
 
+## WP-119 — Nahtloses Same-Note `NoteOff` → `NoteOn` Re-Attach in `MIDI Poly` (2026-12-23) ✅️
+
+Umgesetzt gemäß `plans/PLAN_WP119_SAME_NOTE_REATTACH.md` auf `feat/wp119-same-note-reattach` (`8469818`, `829d26b`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`103` unverändert; `tests/baseline/*` 100 % unverändert, `0 ms` Zusatzlatenz).
+
+**Umfang (`R1–R4` + Steal-Prioritäts-Fix):**
+- **Sample-genaues Release-Alter & Pre-Release-ADSR (`src/dsp/pl_voice_pool.{h,c}`):** Neues `PL_SAME_NOTE_REATTACH_MS = 15.0f` ms mit sample-genauem `releaseSamples`-Zähler (blockgrößen- und `tick_recent`-unabhängig) sowie Speicherung der vor `NoteOff` aktiven ADSR-Stufe (`envPreRelStage`).
+- **Nahtloses Same-Note Re-Attach (`MIDI Poly` Einzelstimme & Unison `2x..Fill`):** Ein `NoteOn` derselben Note innerhalb von `0..15 ms` nach `NoteOff` holt exakt denselben Slot (inkl. aller Unison-Klone) aus `PL_VOICE_RELEASING` zurück auf `PL_VOICE_ACTIVE` — ohne DSP-Reset, ohne Priming/85-ms-Warmup und ohne Humanizer-Retrigger (`trigMask = 0u`). Aktive Per-Voice-ADSR-Hüllkurven setzen bruchlos an `Attack`/`Decay`/`Sustain` fort; frische 0-ms-Portamento-Geister derselben Note werden in `recent[]` bereinigt.
+- **Steal-Priorität im Single-Voice-Pfad (`829d26b`):** `pool_note_on_vel_ex()` Schritt `(c)` bevorzugt beim Voice-Stealing nun strikt `PL_VOICE_RELEASING` (und verwaiste `PL_VOICE_STEALING`) vor gehaltenen `PL_VOICE_ACTIVE`-Stimmen (analog zu Unison) — dadurch bleibt in einem vollen 4-Stimmen-Choral (`Max Voices = 4`) bei 0-ms-Akkordwechsel auch der älteste, wiederaufgenommene Bass-Slot unberührt.
+- **Tests:** 5 neue deterministische Testgruppen in `tests/poly_test.c` (`WP119-1a..5`, inkl. 4-Stimmen-Choral mit Humanizer-Kontrolle, `10 ms` vs. `25 ms`-Pause, Per-Voice-ADSR Sustain/Mid-Attack/Long-Release und `44,1/48/96 kHz`) sowie `VU11a`/`VU11b` (Unison `2x` & `Fill`) in `tests/voice_unison_test.c`.
+
+**Verifikation (2026-12-23):**
+- `make test` (**106/106 PASS**), `make` (4 Artefakte, **0 Warnungen**), `make test-dpf` (ASan/UBSan **3/3 PASS**), `./scripts/ci.sh` auf `8469818` komplett grün, `git diff main -- tests/baseline/` **0 Bytes**.
+
+---
+
 ## Cross-Platform-Portierung, ARM64 NEON SIMD, macOS AUv2 & Release-Pipeline (2026-12-23) ✅️
 
 Umgesetzt auf `feat/cross-platform-release` (PR #1, alle 4 Plattformen + `CI` grün). **0 neue Host-Parameter** (`103` unverändert; `tests/baseline/*` und x86_64-DSP-Verhalten 100 % unverändert).

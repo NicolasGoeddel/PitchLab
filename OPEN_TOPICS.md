@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-22 · **Branch:** `main` (reines DPF + C11, `make test` 106/106 grün in ~8 s dank parallelem `ctest`, `make test-dpf` 3/3 grün, `./scripts/ci.sh` komplett grün, `0` Warnungen, **Pre-1.0-Audit A–E + WP-116 + WP-117 + WP-118 abgeschlossen**) · **Version:** `1.0.0` (Single Source of Truth: [`VERSION`](VERSION))
+**Stand:** 2026-12-23 · **Branch:** `main` (reines DPF + C11, `make test` 106/106 grün in ~8 s dank parallelem `ctest`, `make test-dpf` 3/3 grün, `./scripts/ci.sh` komplett grün, `0` Warnungen, **Pre-1.0-Audit A–E + WP-116 + WP-117 + WP-118 + WP-119 abgeschlossen**) · **Version:** `1.0.0` (Single Source of Truth: [`VERSION`](VERSION))
 
 Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und Merge eines Features nach `main` fliegt Erledigtes hier raus — die vollständige Historie steht in [`STATUS.md`](STATUS.md) und [`ROADMAP.md`](ROADMAP.md).
 
@@ -20,6 +20,12 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 
 ### A. Tracking, Live-Latenz & UI/UX-Politur (v1.0-nah)
 
+- **Offline-Bounce-Erkennung & UI-Status-Overlay (Bitwig / schneller als Echtzeit) (`⬜`, Aufwand S–M):**
+  - **Befund:** Der gesamte C11-DSP-Kern arbeitet zu 100 % sample-basiert (`0` Systemuhr-Aufrufe in `src/`) — gebounctes Audio klingt bereits bit-identisch zu Echtzeit (einzige mögliche Kante bei automatisierten Struktur-Reconfigs ist der 33-ms-`serviceThread` in `hosts/dpf/PitchLabDpfPlugin.cpp`).
+  - **Ziel:** Da DPF `CLAP_EXT_RENDER` / `V3_OFFLINE` nicht durchreicht, Offline-Bounce formatunabhängig im Audio-Thread heuristisch erkennen (`Audio-Zeit / Wanduhr-Zeit > 2×` über mehrere Blöcke entprellt), währenddessen schwere 60-Hz-Analyzer pausieren und ein „Offline Bounce“-Status-Overlay anzeigen (Eingaben während des Bounces sperren).
+- **Bitwig UI-Fenstergröße: Schwarzer Rand bis Klick auf Fensterleiste (`⬜`, Aufwand S–M):**
+  - **Symptom:** Beim Ändern der Fenstergröße in Bitwig bleibt die UI zunächst in der alten Größe mit schwarzem Rand stehen und zieht erst nach Klick auf die Fensterleiste nach.
+  - **Vorgehen (Measure first):** Zunächst in Bitwig gegen echte X11-Eltern-/Kindfenster-Geometrie (`onResize` / `ConfigureNotify` vs. `getWidth()/getHeight()`) messen, danach gezielten Größen-Abgleich + `repaint()` in `hosts/dpf/` umsetzen (ohne Eingriff in `third_party/DPF`).
 - **Schnellere Pitch-Detection (`YIN-Back`) & `Live / Zero-Dry`-Latenz-Modus (`⬜`, Aufwand M–L):**
   - **Lag-adaptives / Multi-Scale `YIN-Back`:** Fensterlänge dynamisch am Periodenkandidaten ausrichten (~1,5–2 Perioden → ~4–5 ms Einrastzeit bei 440 Hz statt starr ~40 ms); Absicherung gegen Oktavfehler über schnellen Tiefton-Energie- bzw. lokalen DC-Symmetrie-Check unterhalb des Kandidaten.
   - **Separater `Live / Zero-Dry`-Modus:** Trockene Lead-Stimme mit echten `0 ms` durchreichen, Chor ohne künstliches Padding so schnell wie möglich hinterherlaufen lassen und `0 ms` PDC an den Host melden — strikt getrennt vom `DAW-Sync`-Modus mit ehrlicher PDC.
@@ -32,6 +38,9 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 
 ### B. Neue Kreativ-, Sidechain- & Routing-Features
 
+- **CLAP-Sidechain (`Input 2`) sauber als Aux-Bus statt Stereo-Main abbilden (`⬜`, Aufwand S):**
+  - **Entscheidung:** Der Haupteingang bleibt auch künftig dauerhaft **Mono** (`Input 1`), kein Stereo-Audio-Eingang geplant (vermeidet Phasenprobleme beim Pitch-Shifting).
+  - **Lösung:** In `hosts/dpf/PitchLabDpfPlugin.cpp` (`initAudioPort()`) `input_1` als Mono-Main-Port (`kPortGroupMono`) und `input_2` mit `kAudioPortIsSidechain` kennzeichnen, sodass DPF in CLAP (sowie VST3/LV2) zwei getrennte Mono-Eingangsbusse (`Audio Input` + `Sidechain`) statt eines 2-Kanal-Stereo-Inputs meldet; anschließend `dpf_adapter`-Test und Routing in Bitwig prüfen.
 - **Gitarren-Steuerung per Chroma (`Input 2`) (`⬜`, Aufwand M–L):**
   - **Clean-DI-Pfad:** Abgriff trocken *vor* Verzerrung/Amp-Sim (sonst stören Intermodulationsprodukte).
   - **Chromagramm + Bass-Check:** Downsampling (~6–8 kHz), CQT-/Goertzel-Filterbank auf 12 Halbton-Klassen falten (HPCP) + separater Tiefton-Check (~75–200 Hz) für Umkehrungen/Slash-Chords → speist direkt die bestehende 12-Bit-Maske + Bass-Note für `pl_harmony`.
@@ -53,6 +62,7 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 ### C. Release-Vorbereitung (`v1.0.0`) & Langfrist-Ausblick (`v2.0`)
 
 - **Pre-1.0.0-Cleanup (Restpunkte, `⬜`, Aufwand S–M):**
+  - **Code-Coverage-Badge in `README.md` (`⬜`, Aufwand S):** Auf Basis des bereits laufenden `gcovr`-Jobs in `.github/workflows/ci.yml` ein Coverage-Badge im `shields.io`-Stil in `README.md` ergänzen (z. B. dynamisch per `gcovr --json-summary` → Shields-Endpoint-JSON auf `gh-pages` ohne Drittanbieter-Account, verlinkt auf CI / Coverage-Abschnitt).
   - `WP-80` (Namenskonventionen/`SAF_`-Reste/Include-Bereinigung), optionale Code-Lesbarkeit aus `WP-105` (`pl_lpc_synthesize`, `pl_instance_process`) und Härtung der Formant-Test-Metrik (`P2 −12 HT`, siehe `ROADMAP.md` § 6).
   - *(Cross-Platform-Portierung, ARM64 NEON, macOS AUv2 und GitHub-Actions-Release-Pipeline sind auf `feat/cross-platform-release` abgeschlossen.)*
   - **Code-Formatting Voll-Reformat & harter CI-Check (`⬜`, Aufwand M):** Nach `v1.0.0` einmaliges Voll-Reformat aller eigenen C/C++-Dateien (`src/`, `hosts/dpf/`, `tests/`) per `.clang-format`, Anlage einer `.git-blame-ignore-revs` für sauberes `git blame` auf GitHub und Umstellung des PR-Diff-Format-Checks auf harten Voll-Check.
@@ -83,6 +93,7 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
   - `pl_poly_engine.c`, `pl_harmony.c` & `hosts/dpf` (`WP-116`): Bei aktivem Freeze (`dryOverrideActive`) nutzen `Auto AGC` und die Mehrstimmen-Transienten-Bypass-Pegelkopplung `rawDry` statt `pl_mix_last_dry()`; Custom Choir unterstützt alle 16 Stimmen (`harmonySlot1..8` + am Ende angehängte `harmonySlot9..16` über `pl_params_harmony_slot_id()`, `PL_VL_MAX_REG = 16`, rollen-gruppiertes symmetrisches Panning mit unverändertem `SATB`/`Big Choir`, `Max Voices` wird nie gesperrt); `pitchSemitones` rastet im Quick-Bar-Knob und Core-Deck-Slider standardmäßig auf `1,0 st` und schaltet mit `Shift`/`Ctrl` stufenlos auf `0,01 st` (mit Drag-Akkumulator + Mid-Drag-Re-Anker).
   - `pl_harmony.c` (`WP-117`): Direkte Skalen-Voronoi-Zonen (`65 %` klassisch, `70 %` Choir-Anker), EMA-Steigungs-Sperre (`tau = 10 ms`, Klemme `±40 ct/ms`, Onset-Rutsch `> 1,5 ct/ms`, Richtungs-Veto `±0,7 ct/ms`, harte Onset-Kappe `55 ms`) und `≥ 25 ms` Intervall-Portamento für nicht-Choir-`Scale` bei `Pitch Snap < 100 %`; `MIDI Chord` und `Pitch Snap = 100 %` bleiben bit-identisch.
   - `pl_poly_engine.c`, `pl_instance.c`, `Makefile` & `scripts/ci.sh` (`WP-118` / `WP-118b`): `MIDI Tracking` ist 2-Wege (`Target Note = 0`, `Fixed Root = 1`, `Relative` entfernt); `Pitch Snap` & `Pitch Pull` (in *Voices & Mix*) wirken einheitlich über `Scale`, `MIDI Chord` und `MIDI Mono`/`Poly` (`Target Note`) mit `±0,65 st / 28 ms`-Hysterese & `±1,0 st`-Entprell-Klemme bei `< 100 %` (`100 %` bit-identisch); `uiSeq`-Seqlock in `pl_instance.c` veröffentlicht `uiF0` + `uiVoiceFactor[]` im selben Schnappschuss; `ctest` läuft standardmäßig parallel (`TEST_JOBS` / `CTEST_JOBS`, ~8 s statt 61 s).
+  - `pl_voice_pool.c` (`WP-119`): Same-Note `NoteOff` → `NoteOn` Re-Attach nutzt ein sample-genaues `15 ms`-Fenster (`PL_SAME_NOTE_REATTACH_MS`, `releaseSamples`), setzt aktive Per-Voice-ADSR-Stufen (`Attack`/`Decay`/`Sustain`) und Unison-Klone ohne DSP-Reset/Humanizer-Retrigger fort, bereinigt frische `recent[]`-Geister derselben Note und bevorzugt beim Voice-Stealing in `pool_note_on_vel_ex()` strikt `PL_VOICE_RELEASING` vor `PL_VOICE_ACTIVE`.
 - **Bereits vermessene und verworfene Ideen (nicht wiederholen):**
   - *Evidenz-Akkumulator (`> 1×` Beschleunigung) & Tonal-Gravitation im Scale-Harmonizer (`WP-117`-Vorabmessung):* Beschleunigung großer Sprünge (`weight = 2,0×`) verdoppelte/verdreifachte Kurz-Glitches (`< 80 ms`) auf realen Gesangs-WAVs; gedeckelte Dämpfung (`0,3..1,0×`) kostete `+6..12 ms` Lag; Tonal-Gravitation griff nur auf 2 von 45 realen Einsätzen.
   - *Audio-Freeze: Overdub-Looping, Sample-Export im Preset & Retro-Sekunden-Capture (`WP-114`):* bewusst ausgeschlossen (gehört in externe Looper/Sampler bzw. braucht wenn überhaupt Beat-Sync statt starrer Sekunden).
