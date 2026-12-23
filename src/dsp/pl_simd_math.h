@@ -2,9 +2,10 @@
  * PitchLab - WP-88a: Portable Pure-C11 SIMD-Mathe (atan2f / sincosf / logf /
  * expf)
  *
- * Reines C11 plus x86-Intrinsics (SSE2 / AVX2+FMA). KEINE Fremdbibliothek,
- * KEIN `-march=native`, KEIN `-ffast-math`. Die ISA wird zur Laufzeit gewaehlt
- * (AVX2+FMA, sonst SSE2, sonst portabler Skalar-Pfad).
+ * Reines C11 plus Architektur-Intrinsics (x86: SSE2 / AVX2+FMA, ARM64: NEON).
+ * KEINE Fremdbibliothek, KEIN `-march=native`, KEIN `-ffast-math`. Die ISA
+ * wird zur Laufzeit gewaehlt (auf x86: AVX2+FMA, sonst SSE2; auf ARM64: NEON;
+ * sonst portabler Skalar-Pfad).
  *
  * Alle Funktionen sind allokations-, sperr- und logfrei und damit im
  * Audio-Thread verwendbar. Die Genauigkeit liegt durchgaengig bei <= 3e-6
@@ -16,14 +17,25 @@
 
 #include <stddef.h>
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+#if !defined(PL_SIMD_HAVE_NEON)
+#define PL_SIMD_HAVE_NEON 1
+#endif
+#include <arm_neon.h>
+#elif !defined(PL_SIMD_HAVE_NEON)
+#define PL_SIMD_HAVE_NEON 0
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-typedef enum {
+typedef enum
+{
     PL_SIMD_ISA_SCALAR = 0, /* portables C11 / libm */
-    PL_SIMD_ISA_SSE2   = 1, /* 4-wide, x86-64-Baseline */
-    PL_SIMD_ISA_AVX2   = 2  /* 8-wide, Laufzeit-Dispatch (avx2+fma) */
+    PL_SIMD_ISA_SSE2 = 1, /* 4-wide, x86-64-Baseline */
+    PL_SIMD_ISA_AVX2 = 2, /* 8-wide, Laufzeit-Dispatch (avx2+fma) */
+    PL_SIMD_ISA_NEON = 3 /* 4-wide f32 / 2-wide f64, ARM64-Baseline */
 } PL_SimdIsa;
 
 /* Meldet die tatsaechlich aktive ISA (einmalig gecacht, atomar). */

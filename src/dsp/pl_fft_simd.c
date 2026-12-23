@@ -32,6 +32,15 @@
 # define PL_FFT_SIMD_HAVE_X86 0
 #endif
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+#if !defined(PL_FFT_SIMD_HAVE_NEON)
+#define PL_FFT_SIMD_HAVE_NEON 1
+#endif
+#include <arm_neon.h>
+#elif !defined(PL_FFT_SIMD_HAVE_NEON)
+#define PL_FFT_SIMD_HAVE_NEON 0
+#endif
+
 #if PL_FFT_SIMD_HAVE_X86 && (defined(__x86_64__) || defined(_M_X64) \
     || defined(__SSE2__) || (defined(_M_IX86_FP) && (_M_IX86_FP >= 2)))
 # define PL_FFT_SIMD_HAVE_SSE2 1
@@ -76,7 +85,7 @@
 # define PL_FFT_SIMD_CAS(p,e,v) ( (*(e) == *(p)) ? (*(p) = (v), 1) : (*(e) = *(p), 0) )
 #endif
 
-/* Interne Kodierung: 0 = Skalar, 1 = SSE2, 2 = AVX2.
+/* Interne Kodierung: 0 = Skalar, 1 = SSE2, 2 = AVX2, 3 = NEON.
  * Cache-Variable: 0 = uninitialisiert, sonst Internwert + 1.
  * Force-Variable: 0 = automatisch, sonst Internwert + 1. */
 static PL_FFT_SIMD_ATOMIC_INT g_pl_fft_cached = 0;
@@ -84,12 +93,17 @@ static PL_FFT_SIMD_ATOMIC_INT g_pl_fft_forced = 0;
 
 static int pl_fft_detect_best(void)
 {
-#if PL_FFT_SIMD_HAVE_CPU_DISPATCH
+#if PL_FFT_SIMD_HAVE_NEON
+    return 3;
+#elif PL_FFT_SIMD_HAVE_CPU_DISPATCH
     __builtin_cpu_init();
-    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma"))
-        return 2;
-#endif
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) return 2;
 #if PL_FFT_SIMD_HAVE_SSE2
+    return 1;
+#else
+    return 0;
+#endif
+#elif PL_FFT_SIMD_HAVE_SSE2
     return 1;
 #else
     return 0;
@@ -121,7 +135,7 @@ static int pl_fft_current_isa(void)
 
 int pl_fft_simd_available(void)
 {
-#if PL_FFT_SIMD_HAVE_SSE2
+#if PL_FFT_SIMD_HAVE_NEON || PL_FFT_SIMD_HAVE_SSE2
     return 1;
 #else
     return 0;
@@ -135,15 +149,28 @@ PL_FftSimdIsa pl_fft_simd_active_isa(void)
 
 PL_FftSimdIsa pl_fft_simd_force_isa_for_test(int isa)
 {
-    int best = pl_fft_detect_best();
     int want = -1; /* -1 = automatisch */
+
+#if PL_FFT_SIMD_HAVE_NEON
+    if (isa == (int)PL_FFT_SIMD_ISA_SCALAR)
+        want = 0;
+    else if (isa == (int)PL_FFT_SIMD_ISA_NEON)
+        want = 3;
+#else
+    const int best = pl_fft_detect_best();
 
     if (isa == (int)PL_FFT_SIMD_ISA_SCALAR)
         want = 0;
+#if PL_FFT_SIMD_HAVE_SSE2
     else if (isa == (int)PL_FFT_SIMD_ISA_SSE2 && best >= 1)
         want = 1;
+#endif
+#if PL_FFT_SIMD_HAVE_CPU_DISPATCH
     else if (isa == (int)PL_FFT_SIMD_ISA_AVX2 && best >= 2)
         want = 2;
+#endif
+    (void)best;
+#endif
 
     PL_FFT_SIMD_STORE(&g_pl_fft_forced, want + 1);
     return (PL_FftSimdIsa)pl_fft_current_isa();
@@ -376,6 +403,224 @@ static void pl_stage2_sse2(const float* xr, const float* xi,
 #endif /* PL_FFT_SIMD_HAVE_SSE2 */
 
 /* ------------------------------------------------------------------------- */
+/* ARM64-NEON-Stufen-Kerne und Hilfsfunktionen (4-wide)                       */
+/* ------------------------------------------------------------------------- */
+
+#if PL_FFT_SIMD_HAVE_NEON
+
+static float32x4_t pl_fft_neon_rev4(float32x4_t v)
+{
+    const float32x4_t r = vrev64q_f32(v);
+
+    return vextq_f32(r, r, 2);
+}
+
+static void pl_stage4_neon(const float* xr, const float* xi, float* yr, float* yi, int n, int s,
+                           const float* tw, int inverse)
+{
+    const int nq = n >> 2;
+    const int step = s * nq;
+    const float32x4_t sgn = vdupq_n_f32(inverse ? 1.0f : -1.0f);
+    const float32x4_t dir = sgn;
+    int p, q;
+
+    for (p = 0; p < nq; ++p) {
+        const float* tp = tw + 6 * p;
+        const float32x4_t w1r = vdupq_n_f32(tp[0]);
+        const float32x4_t w1i = vmulq_f32(sgn, vdupq_n_f32(tp[1]));
+        const float32x4_t w2r = vdupq_n_f32(tp[2]);
+        const float32x4_t w2i = vmulq_f32(sgn, vdupq_n_f32(tp[3]));
+        const float32x4_t w3r = vdupq_n_f32(tp[4]);
+        const float32x4_t w3i = vmulq_f32(sgn, vdupq_n_f32(tp[5]));
+        const int b0 = s * p;
+        const int b1 = b0 + step;
+        const int b2 = b1 + step;
+        const int b3 = b2 + step;
+        const int o = b0 << 2;
+
+        for (q = 0; q < s; q += 4) {
+            const float32x4_t a0r = vld1q_f32(xr + b0 + q);
+            const float32x4_t a0i = vld1q_f32(xi + b0 + q);
+            const float32x4_t a1r = vld1q_f32(xr + b1 + q);
+            const float32x4_t a1i = vld1q_f32(xi + b1 + q);
+            const float32x4_t a2r = vld1q_f32(xr + b2 + q);
+            const float32x4_t a2i = vld1q_f32(xi + b2 + q);
+            const float32x4_t a3r = vld1q_f32(xr + b3 + q);
+            const float32x4_t a3i = vld1q_f32(xi + b3 + q);
+            const float32x4_t Ar = vaddq_f32(a0r, a2r);
+            const float32x4_t Ai = vaddq_f32(a0i, a2i);
+            const float32x4_t Br = vsubq_f32(a0r, a2r);
+            const float32x4_t Bi = vsubq_f32(a0i, a2i);
+            const float32x4_t Cr = vaddq_f32(a1r, a3r);
+            const float32x4_t Ci = vaddq_f32(a1i, a3i);
+            const float32x4_t Dr = vsubq_f32(a1r, a3r);
+            const float32x4_t Di = vsubq_f32(a1i, a3i);
+            const float32x4_t z0r = vaddq_f32(Ar, Cr);
+            const float32x4_t z0i = vaddq_f32(Ai, Ci);
+            const float32x4_t tr = vsubq_f32(Ar, Cr);
+            const float32x4_t ti = vsubq_f32(Ai, Ci);
+            const float32x4_t Pr = vfmsq_f32(Br, dir, Di);
+            const float32x4_t Pi = vfmaq_f32(Bi, dir, Dr);
+            const float32x4_t Qr = vfmaq_f32(Br, dir, Di);
+            const float32x4_t Qi = vfmsq_f32(Bi, dir, Dr);
+            const float32x4_t z1r = vfmsq_f32(vmulq_f32(tr, w2r), ti, w2i);
+            const float32x4_t z1i = vfmaq_f32(vmulq_f32(ti, w2r), tr, w2i);
+            const float32x4_t z2r = vfmsq_f32(vmulq_f32(Pr, w1r), Pi, w1i);
+            const float32x4_t z2i = vfmaq_f32(vmulq_f32(Pi, w1r), Pr, w1i);
+            const float32x4_t z3r = vfmsq_f32(vmulq_f32(Qr, w3r), Qi, w3i);
+            const float32x4_t z3i = vfmaq_f32(vmulq_f32(Qi, w3r), Qr, w3i);
+
+            vst1q_f32(yr + o + q, z0r);
+            vst1q_f32(yi + o + q, z0i);
+            vst1q_f32(yr + o + s + q, z2r);
+            vst1q_f32(yi + o + s + q, z2i);
+            vst1q_f32(yr + o + 2 * s + q, z1r);
+            vst1q_f32(yi + o + 2 * s + q, z1i);
+            vst1q_f32(yr + o + 3 * s + q, z3r);
+            vst1q_f32(yi + o + 3 * s + q, z3i);
+        }
+    }
+}
+
+static void pl_stage2_neon(const float* xr, const float* xi, float* yr, float* yi, int n, int s,
+                           int inverse)
+{
+    int q;
+
+    (void)n;
+    (void)inverse;
+    for (q = 0; q < s; q += 4) {
+        const float32x4_t ar = vld1q_f32(xr + q);
+        const float32x4_t ai = vld1q_f32(xi + q);
+        const float32x4_t br = vld1q_f32(xr + q + s);
+        const float32x4_t bi = vld1q_f32(xi + q + s);
+
+        vst1q_f32(yr + q, vaddq_f32(ar, br));
+        vst1q_f32(yi + q, vaddq_f32(ai, bi));
+        vst1q_f32(yr + q + s, vsubq_f32(ar, br));
+        vst1q_f32(yi + q + s, vsubq_f32(ai, bi));
+    }
+}
+
+static void pl_deinterleave_neon(const float* td, float* re, float* im, int M)
+{
+    int m;
+
+    for (m = 0; m + 4 <= M; m += 4) {
+        const float32x4x2_t pair = vld2q_f32(td + 2 * m);
+
+        vst1q_f32(re + m, pair.val[0]);
+        vst1q_f32(im + m, pair.val[1]);
+    }
+    for (; m < M; ++m) {
+        re[m] = td[2 * m];
+        im[m] = td[2 * m + 1];
+    }
+}
+
+static void pl_interleave_neon(const float* re, const float* im, int M, float scale, float* td)
+{
+    const float32x4_t sc = vdupq_n_f32(scale);
+    int m;
+
+    for (m = 0; m + 4 <= M; m += 4) {
+        float32x4x2_t pair;
+
+        pair.val[0] = vmulq_f32(vld1q_f32(re + m), sc);
+        pair.val[1] = vmulq_f32(vld1q_f32(im + m), sc);
+        vst2q_f32(td + 2 * m, pair);
+    }
+    for (; m < M; ++m) {
+        td[2 * m] = re[m] * scale;
+        td[2 * m + 1] = im[m] * scale;
+    }
+}
+
+static void pl_unpack_neon(const float* zr, const float* zi, const float* ur, const float* ui,
+                           int M, float* f)
+{
+    const float32x4_t half = vdupq_n_f32(0.5f);
+    int k = 1;
+
+    f[0] = zr[0] + zi[0];
+    f[1] = 0.0f;
+    f[2 * M] = zr[0] - zi[0];
+    f[2 * M + 1] = 0.0f;
+
+    for (; k + 4 <= M; k += 4) {
+        const float32x4_t cr = vld1q_f32(zr + k);
+        const float32x4_t ci = vld1q_f32(zi + k);
+        const int m0 = M - k - 3;
+        const float32x4_t br = pl_fft_neon_rev4(vld1q_f32(zr + m0));
+        const float32x4_t bi = pl_fft_neon_rev4(vld1q_f32(zi + m0));
+        const float32x4_t er = vmulq_f32(half, vaddq_f32(cr, br));
+        const float32x4_t ei = vmulq_f32(half, vsubq_f32(ci, bi));
+        const float32x4_t dr = vmulq_f32(half, vaddq_f32(ci, bi));
+        const float32x4_t di = vmulq_f32(half, vsubq_f32(br, cr));
+        const float32x4_t c = vld1q_f32(ur + k);
+        const float32x4_t sn = vld1q_f32(ui + k);
+        const float32x4_t xr = vfmaq_f32(vfmaq_f32(er, c, dr), sn, di);
+        const float32x4_t xi = vfmsq_f32(vfmaq_f32(ei, c, di), sn, dr);
+        float32x4x2_t pair;
+
+        pair.val[0] = xr;
+        pair.val[1] = xi;
+        vst2q_f32(f + 2 * k, pair);
+    }
+    for (; k < M; ++k) {
+        const float cr = zr[k], ci = zi[k];
+        const float br = zr[M - k], bi = zi[M - k];
+        const float er = 0.5f * (cr + br);
+        const float ei = 0.5f * (ci - bi);
+        const float dr = 0.5f * (ci + bi);
+        const float di = 0.5f * (br - cr);
+        const float c = ur[k], sn = ui[k];
+
+        f[2 * k] = er + c * dr + sn * di;
+        f[2 * k + 1] = ei + c * di - sn * dr;
+    }
+}
+
+static void pl_prepack_neon(const float* f, const float* ur, const float* ui, int M, float* zr,
+                            float* zi)
+{
+    int k = 1;
+
+    zr[0] = f[0] + f[2 * M];
+    zi[0] = f[0] - f[2 * M];
+
+    for (; k + 4 <= M; k += 4) {
+        const float32x4x2_t x = vld2q_f32(f + 2 * k);
+        const int m0 = 2 * (M - k - 3);
+        const float32x4x2_t y0 = vld2q_f32(f + m0);
+        const float32x4_t xr = x.val[0];
+        const float32x4_t xi = x.val[1];
+        const float32x4_t yr = pl_fft_neon_rev4(y0.val[0]);
+        const float32x4_t yi = pl_fft_neon_rev4(y0.val[1]);
+        const float32x4_t tr = vsubq_f32(xr, yr);
+        const float32x4_t ti = vaddq_f32(xi, yi);
+        const float32x4_t c = vld1q_f32(ur + k);
+        const float32x4_t sn = vld1q_f32(ui + k);
+        const float32x4_t zr0 = vsubq_f32(vaddq_f32(xr, yr), vfmaq_f32(vmulq_f32(tr, sn), ti, c));
+        const float32x4_t zi0 = vfmsq_f32(vfmaq_f32(vsubq_f32(xi, yi), tr, c), ti, sn);
+
+        vst1q_f32(zr + k, zr0);
+        vst1q_f32(zi + k, zi0);
+    }
+    for (; k < M; ++k) {
+        const float xr = f[2 * k], xi = f[2 * k + 1];
+        const float yr = f[2 * (M - k)], yi = f[2 * (M - k) + 1];
+        const float tr = xr - yr, ti = xi + yi;
+        const float c = ur[k], sn = ui[k];
+
+        zr[k] = (xr + yr) - tr * sn - ti * c;
+        zi[k] = (xi - yi) + tr * c - ti * sn;
+    }
+}
+
+#endif /* PL_FFT_SIMD_HAVE_NEON */
+
+/* ------------------------------------------------------------------------- */
 /* AVX2-FMA-Stufen-Kerne                                                      */
 /* ------------------------------------------------------------------------- */
 
@@ -485,6 +730,9 @@ static void pl_run_complex(PL_FftSimdPlan* plan, int inverse, int isa,
     float* yi = plan->imB;
     int i;
 
+    /* isa is only referenced by the x86 SIMD dispatch paths below. */
+    (void)isa;
+
     for (i = 0; i < plan->nstages; ++i) {
         const pl_fft_simd_stage* st = &plan->stage[i];
         float* t;
@@ -492,6 +740,12 @@ static void pl_run_complex(PL_FftSimdPlan* plan, int inverse, int isa,
         if (st->radix == 4) {
             const float* tw = plan->tw + 6 * st->tw_off;
             int done = 0;
+#if PL_FFT_SIMD_HAVE_NEON
+            if (!done && isa >= 3 && (st->s & 3) == 0) {
+                pl_stage4_neon(xr, xi, yr, yi, st->n, st->s, tw, inverse);
+                done = 1;
+            }
+#endif
 #if PL_FFT_SIMD_HAVE_AVX2_CODE
             if (!done && isa >= 2 && (st->s & 7) == 0) {
                 pl_stage4_avx2(xr, xi, yr, yi, st->n, st->s, tw, inverse);
@@ -508,6 +762,12 @@ static void pl_run_complex(PL_FftSimdPlan* plan, int inverse, int isa,
                 pl_stage4_scalar(xr, xi, yr, yi, st->n, st->s, tw, inverse);
         } else {
             int done = 0;
+#if PL_FFT_SIMD_HAVE_NEON
+            if (!done && isa >= 3 && (st->s & 3) == 0) {
+                pl_stage2_neon(xr, xi, yr, yi, st->n, st->s, inverse);
+                done = 1;
+            }
+#endif
 #if PL_FFT_SIMD_HAVE_AVX2_CODE
             if (!done && isa >= 2 && (st->s & 7) == 0) {
                 pl_stage2_avx2(xr, xi, yr, yi, st->n, st->s, inverse);
@@ -1056,8 +1316,13 @@ void pl_fft_simd_forward(PL_FftSimdPlan* plan, const float* td,
     isa = pl_fft_current_isa();
     f = (float*)fd;
 
+#if PL_FFT_SIMD_HAVE_NEON
+    if (isa >= 3)
+        pl_deinterleave_neon(td, plan->reA, plan->imA, plan->M);
+    else
+#endif
 #if PL_FFT_SIMD_HAVE_AVX2_CODE
-    if (isa >= 2)
+        if (isa >= 2)
         pl_deinterleave_avx2(td, plan->reA, plan->imA, plan->M);
     else
 #endif
@@ -1070,6 +1335,12 @@ void pl_fft_simd_forward(PL_FftSimdPlan* plan, const float* td,
 
     pl_run_complex(plan, 0, isa, &zr, &zi);
 
+#if PL_FFT_SIMD_HAVE_NEON
+    if (isa >= 3) {
+        pl_unpack_neon(zr, zi, plan->ur, plan->ui, plan->M, f);
+        return;
+    }
+#endif
 #if PL_FFT_SIMD_HAVE_AVX2_CODE
     if (isa >= 2) {
         pl_unpack_avx2(zr, zi, plan->ur, plan->ui, plan->M, f);
@@ -1100,8 +1371,13 @@ void pl_fft_simd_backward(PL_FftSimdPlan* plan, const float_complex* fd,
     isa = pl_fft_current_isa();
     f = (const float*)fd;
 
+#if PL_FFT_SIMD_HAVE_NEON
+    if (isa >= 3)
+        pl_prepack_neon(f, plan->ur, plan->ui, plan->M, plan->reA, plan->imA);
+    else
+#endif
 #if PL_FFT_SIMD_HAVE_AVX2_CODE
-    if (isa >= 2)
+        if (isa >= 2)
         pl_prepack_avx2(f, plan->ur, plan->ui, plan->M, plan->reA, plan->imA);
     else
 #endif
@@ -1116,6 +1392,12 @@ void pl_fft_simd_backward(PL_FftSimdPlan* plan, const float_complex* fd,
     pl_run_complex(plan, 1, isa, &zr, &zi);
 
     scale = 1.0f / (float)plan->N;
+#if PL_FFT_SIMD_HAVE_NEON
+    if (isa >= 3) {
+        pl_interleave_neon(zr, zi, plan->M, scale, td);
+        return;
+    }
+#endif
 #if PL_FFT_SIMD_HAVE_AVX2_CODE
     if (isa >= 2) {
         pl_interleave_avx2(zr, zi, plan->M, scale, td);

@@ -528,7 +528,7 @@ void PitchLabDpfUI::onDisplay()
 #ifdef DGL_USE_OPENGL3
     const DGL_NAMESPACE::OpenGL3GraphicsContext& gl3 =
         static_cast<const DGL_NAMESPACE::OpenGL3GraphicsContext&>(getGraphicsContext());
-    glUseProgram(0);
+    pldpf::imguiGlUseProgram(0u);
 #endif
 
     ImGui::SetCurrentContext(context);
@@ -562,7 +562,7 @@ void PitchLabDpfUI::onDisplay()
         ImGui_ImplOpenGL3_RenderDrawData(drawData);
 
 #ifdef DGL_USE_OPENGL3
-    glUseProgram(gl3.program);
+    pldpf::imguiGlUseProgram(gl3.program);
 #endif
 }
 

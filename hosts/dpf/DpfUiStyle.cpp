@@ -194,31 +194,38 @@ void loadFonts()
         "/usr/share/fonts/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/TTF/LiberationSans-Regular.ttf"
-    };
+        "/usr/share/fonts/TTF/LiberationSans-Regular.ttf",
+        /* Windows fallbacks */
+        "C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf",
+        /* macOS fallbacks */
+        "/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/Helvetica.ttc"};
     static const char* const monoPaths[] = {
         "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
         "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
         "/usr/share/fonts/opentype/noto/NotoSansMono-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-        "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf", "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-        "/usr/share/fonts/TTF/LiberationMono-Regular.ttf"
-    };
+        "/usr/share/fonts/TTF/LiberationMono-Regular.ttf",
+        /* Windows fallbacks */
+        "C:/Windows/Fonts/consola.ttf", "C:/Windows/Fonts/cour.ttf",
+        /* macOS fallbacks */
+        "/System/Library/Fonts/Menlo.ttc", "/System/Library/Fonts/Supplemental/Courier New.ttf"};
 
     /* Fonts live in the current ImGui context's font atlas only; no process
      * globals, so two plugin instances (each with its own ImGuiContext) can
      * load and destroy their fonts independently. Slot 0 = UI sans, slot 1 =
      * mono (only when a mono TTF was actually found). */
-    ImFont* ui = loadOne(sansPaths, 8, 17.0f);
+    const int sansCount = static_cast<int>(sizeof(sansPaths) / sizeof(sansPaths[0]));
+    const int monoCount = static_cast<int>(sizeof(monoPaths) / sizeof(monoPaths[0]));
+    ImFont* ui = loadOne(sansPaths, sansCount, 17.0f);
     if (ui == nullptr)
         ui = io.Fonts->AddFontDefault();
-    (void)loadOne(monoPaths, 8, 14.5f);
+    (void)loadOne(monoPaths, monoCount, 14.5f);
     io.FontDefault = ui;
 }
 

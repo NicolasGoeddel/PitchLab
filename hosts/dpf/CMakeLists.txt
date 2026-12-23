@@ -103,6 +103,9 @@ set_source_files_properties(
 # pl_params + pl_fft + harmony/chord detection). Propagates include dirs.
 target_link_libraries(PitchLab PUBLIC pl_core)
 
+# MinGW runtime static linking is configured globally in the top-level
+# CMakeLists.txt (see if(MINGW) there) so every target gets it.
+
 # Dear ImGui is only needed by the UI target.
 target_link_libraries(PitchLab-ui PUBLIC pl_imgui)
 

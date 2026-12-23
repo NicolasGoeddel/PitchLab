@@ -15,6 +15,28 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# Cross-platform build settings: libm is a separate library on Unix-like
+# systems (MinGW also accepts -lm); warning flags are GCC/Clang only.
+if(UNIX OR MINGW)
+    set(PL_MATH_LIB m)
+else()
+    set(PL_MATH_LIB "")
+endif()
+
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    set(PL_WARN_FLAGS "-Wall;-Wextra")
+else()
+    set(PL_WARN_FLAGS "")
+endif()
+
+if(MINGW)
+    # Statically link the MinGW runtime (libgcc, libstdc++, libwinpthread)
+    # into every executable and plugin module so the Windows bundles have no
+    # external MSYS2 DLL dependencies. Windows system DLLs (kernel32,
+    # ucrtbase, opengl32, ...) remain dynamically linked.
+    add_link_options(-static -static-libgcc -static-libstdc++)
+endif()
+
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE "Release" CACHE STRING "" FORCE)
 endif()
@@ -169,12 +191,12 @@ PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/md_malloc
 )
 
-target_link_libraries(pl_fft PUBLIC m)
+target_link_libraries(pl_fft PUBLIC ${PL_MATH_LIB})
 
 set_source_files_properties(
     src/dsp/pl_fft.c
     src/dsp/pl_fft_simd.c
-    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+    PROPERTIES COMPILE_OPTIONS "${PL_WARN_FLAGS}"
 )
 
 # ---------------------------------------------------------------------------
@@ -245,7 +267,7 @@ set_source_files_properties(
     src/dsp/pl_freeze.c
     src/dsp/pl_humanize.c
     src/dsp/pl_formant_nn.c
-    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+    PROPERTIES COMPILE_OPTIONS "${PL_WARN_FLAGS}"
 )
 
 # ---------------------------------------------------------------------------
@@ -263,12 +285,12 @@ PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/analysis
 )
 
-target_link_libraries(pl_analysis PUBLIC pl_fft m)
+target_link_libraries(pl_analysis PUBLIC pl_fft ${PL_MATH_LIB})
 
 set_source_files_properties(
     src/analysis/pl_pitch_detect.c
     src/analysis/pl_reference_track.c
-    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+    PROPERTIES COMPILE_OPTIONS "${PL_WARN_FLAGS}"
 )
 
 # ---------------------------------------------------------------------------
@@ -293,7 +315,7 @@ set_source_files_properties(
     src/midi/pl_midi_out.c
     src/midi/pl_midi_delay.c
     src/midi/pl_bend.c
-    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+    PROPERTIES COMPILE_OPTIONS "${PL_WARN_FLAGS}"
 )
 
 # ---------------------------------------------------------------------------
@@ -310,11 +332,11 @@ PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/dsp
 )
 
-target_link_libraries(pl_harmony PUBLIC m)
+target_link_libraries(pl_harmony PUBLIC ${PL_MATH_LIB})
 
 set_source_files_properties(
     src/core/pl_harmony.c
-    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+    PROPERTIES COMPILE_OPTIONS "${PL_WARN_FLAGS}"
 )
 
 # ---------------------------------------------------------------------------
@@ -332,7 +354,7 @@ PUBLIC
 
 set_source_files_properties(
     src/core/pl_chord_detect.c
-    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+    PROPERTIES COMPILE_OPTIONS "${PL_WARN_FLAGS}"
 )
 
 # ---------------------------------------------------------------------------
@@ -350,7 +372,7 @@ PUBLIC
 
 set_source_files_properties(
     src/core/pl_params.c
-    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+    PROPERTIES COMPILE_OPTIONS "${PL_WARN_FLAGS}"
 )
 
 # ---------------------------------------------------------------------------
@@ -369,7 +391,7 @@ target_link_libraries(pl_instance PUBLIC pl_dsp pl_analysis pl_midi pl_params
 set_source_files_properties(
     src/core/pl_instance.c
     src/core/pl_router.c
-    PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra"
+    PROPERTIES COMPILE_OPTIONS "${PL_WARN_FLAGS}"
 )
 
 # ---------------------------------------------------------------------------
@@ -418,10 +440,10 @@ if(PL_BUILD_DATASET_GEN)
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/tools
     )
-    target_link_libraries(pl_wav_reader PUBLIC m)
+    target_link_libraries(pl_wav_reader PUBLIC ${PL_MATH_LIB})
 
     set_source_files_properties(tools/pl_wav.c
-        PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
+        PROPERTIES COMPILE_OPTIONS "${PL_WARN_FLAGS}")
 
     add_executable(pl_dataset_gen
         tools/pl_dataset_gen.c
@@ -432,7 +454,7 @@ if(PL_BUILD_DATASET_GEN)
         pl_core
         Threads::Threads
     )
-    target_compile_options(pl_dataset_gen PRIVATE -Wall -Wextra)
+    target_compile_options(pl_dataset_gen PRIVATE ${PL_WARN_FLAGS})
 endif()
 
 # ---------------------------------------------------------------------------

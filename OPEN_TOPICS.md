@@ -52,9 +52,9 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 
 ### C. Release-Vorbereitung (`v1.0.0`) & Langfrist-Ausblick (`v2.0`)
 
-- **Pre-1.0.0-Cleanup & Release-Vorbereitung (`⬜`, Aufwand M):**
-  - Gebündeltes Aufräumpaket vor Version `1.0.0`: `WP-80` (Namenskonventionen/`SAF_`-Reste/Include-Bereinigung), optionale Code-Lesbarkeit aus `WP-105` (`pl_lpc_synthesize`, `pl_instance_process`), Cross-Platform-Portierung (DPF-OpenGL ohne Linux-`<GL/gl.h>`, Windows/macOS-Builds) und Härtung der Formant-Test-Metrik (`P2 −12 HT`, siehe `ROADMAP.md` § 6).
-  - Künftige **GitHub-Actions-Release-CI-Pipeline** für einfach installierbare Pakete für Linux, Windows, macOS und ARM (Raspberry Pi).
+- **Pre-1.0.0-Cleanup (Restpunkte, `⬜`, Aufwand S–M):**
+  - `WP-80` (Namenskonventionen/`SAF_`-Reste/Include-Bereinigung), optionale Code-Lesbarkeit aus `WP-105` (`pl_lpc_synthesize`, `pl_instance_process`) und Härtung der Formant-Test-Metrik (`P2 −12 HT`, siehe `ROADMAP.md` § 6).
+  - *(Cross-Platform-Portierung, ARM64 NEON, macOS AUv2 und GitHub-Actions-Release-Pipeline sind auf `feat/cross-platform-release` abgeschlossen.)*
   - **Code-Formatting Voll-Reformat & harter CI-Check (`⬜`, Aufwand M):** Nach `v1.0.0` einmaliges Voll-Reformat aller eigenen C/C++-Dateien (`src/`, `hosts/dpf/`, `tests/`) per `.clang-format`, Anlage einer `.git-blame-ignore-revs` für sauberes `git blame` auf GitHub und Umstellung des PR-Diff-Format-Checks auf harten Voll-Check.
 - **Studio- / HQ- bzw. Offline-Modus (Ausblick v2.0, `⬜`, Aufwand XL):**
   - Umschaltbarer High-Latency-Modus (~150–200 ms PDC, optional automatisch beim DAW-Bounce/Offline-Rendering aktiv).
@@ -100,5 +100,4 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 - **`README.md` stellenweise veraltet:** Nennt teilweise noch einen älteren Stand (z. B. Detektion bis `1200 Hz`, P0–P8) und sollte bei Gelegenheit aktualisiert werden.
 - **Optionaler Dataset-Extraktor (`-DPL_BUILD_DATASET_GEN=ON`):** `dataset_gen_extract` schlägt gegen die alte `tests/baseline/dataset_golden.csv` an (`k1 = 0,848215` vs. `0,83979`, vorbestehend vor WP-104; bei künftigem NN-Neutraining mitaktualisieren).
 - **`engine_stability` (`scripts/ci.sh`, Label `slow`):** Die dokumentierte T2-Einschränkung (14–16 kHz, aktuell `1,2557 dB` vs. dokumentiert `1,2554 dB`, Schwelle unverändert) gilt als akzeptiert.
-- **Pre-1.0-Audit (`AUDIT.md`, abgeschlossen/entfernt):** Vollständig abgeschlossen (Pakete A–E + Cepstrum-LPC-Flutter-Fix auf `main` gemergt; Historie in [`STATUS.md`](STATUS.md)). Bewusst zurückgestellte Folgepakete liegen oben in § 2 C (Cross-Platform/Release-Pipeline, Phase-Vocoder Shared-STFT, `P1.1`-Parameter-Entflechtung).
-- **Vorbestehender `make debug`-Befund (GCC 16):** `make debug` scheitert vorbestehend an einem GCC-16-AVX2-Immediate-Compilefehler in `src/dsp/pl_simd_math.c` (Release, `make test`, ASan und TSan sind davon nicht betroffen).
+- **Pre-1.0-Audit (`AUDIT.md`, abgeschlossen/entfernt):** Vollständig abgeschlossen (Pakete A–E + Cepstrum-LPC-Flutter-Fix auf `main` gemergt; Historie in [`STATUS.md`](STATUS.md)). Bewusst zurückgestellte Folgepakete liegen oben in § 2 C (Phase-Vocoder Shared-STFT, `P1.1`-Parameter-Entflechtung).
