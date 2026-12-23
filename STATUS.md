@@ -8,6 +8,19 @@
 
 ---
 
+## Cross-Platform-Portierung, ARM64 NEON SIMD, macOS AUv2 & Release-Pipeline (2026-12-23) ✅️
+
+Umgesetzt auf `feat/cross-platform-release` (PR #1, alle 4 Plattformen + `CI` grün). **0 neue Host-Parameter** (`103` unverändert; `tests/baseline/*` und x86_64-DSP-Verhalten 100 % unverändert).
+
+**Umfang:**
+- **Portables OpenGL, Fonts & Presets (`hosts/dpf/`):** Dear ImGui nutzt seinen eingebauten portablen `imgl3w`-Loader (`DpfImguiBackend.cpp`, `imguiGlUseProgram()`), plattformgeschützte OpenGL-Header in `DpfVizWaterfall.cpp`, Windows-/macOS-Fontpfade in `DpfUiStyle.cpp` sowie C++17-`std::filesystem`-Preset-Verwaltung mit plattformspezifischen Standardpfaden (`%APPDATA%\PitchLab\presets`, `~/Library/Application Support/PitchLab/presets`, XDG/Linux) in `DpfPresets.cpp`.
+- **CMake- & Compiler-Portabilität (`CMakeLists.txt`, `hosts/dpf/CMakeLists.txt`, `tests/CMakeLists.txt`):** `PL_MATH_LIB`/`PL_WARN_FLAGS`, Linux-only-Default für `PL_RT_CHECK`, statische MinGW-UCRT64-Runtime (`-static -static-libgcc -static-libstdc++`, per `objdump -p` in CI verifiziert), Immediate-Fix für `_mm256_round_ps` in `src/dsp/pl_simd_math.c` (behebt zugleich Clang-x86_64 und GCC-16-Debug).
+- **ARM64-Fix (`src/core/pl_harmony.c`):** `pl_harmony_resolve_ex()` initialisiert `*out` bei frischem Zustand und `dtMs < 24 ms` deterministisch (`nVoices = 0`), statt uninitialisierten Stack zurückzulassen.
+- **ARM64 NEON SIMD (`src/dsp/pl_simd_math.{h,c}`, `src/dsp/pl_fft_simd.{h,c}`, `tests/simd_math_test.c`, `tests/fft_simd_test.c`):** 4-wide `float32x4_t` + 2-wide `float64x2_t` + Hardware-FMA für alle 8 Mathe-Batch-Funktionen sowie Stockham-Radix-4/2-NEON-Real-FFT (`PL_SIMD_ISA_NEON`, `PL_FFT_SIMD_ISA_NEON`, `vmaxnmq_f32`/`vminnmq_f32` für exakte NaN-Semantik). **106/106 Tests auf `ubuntu-24.04-arm` grün.**
+- **Automatisierte Release-Pipeline (`.github/workflows/release.yml`) & `README.md`:** Baut bei Tag-Push `v*` oder `workflow_dispatch` alle 4 Archive inkl. `SHA256SUMS.txt`: `linux-x86_64.tar.gz`, `linux-arm64.tar.gz`, `windows-x86_64.zip` (MSYS2 UCRT64) und `macos-universal.zip` (`x86_64` + `arm64`, inkl. ad-hoc signiertem und per `auval -v aumf PitL Plab` validiertem `PitchLab.component` für Logic Pro). Einsteigerfreundliche Installationsanleitung für alle 4 Plattformen inkl. macOS-Gatekeeper-`xattr -cr`-Hinweis in `README.md`.
+
+---
+
 ## WP-118 — Einheitliches `Pitch Snap` & `Pitch Pull`, UI-Telemetrie-Seqlock & Paralleles `ctest` (2026-12-22) ✅️
 
 Umgesetzt gemäß [`PLAN_WP118_UNIFIED_PITCH_SNAP.md`](PLAN_WP118_UNIFIED_PITCH_SNAP.md) und [`PLAN_WP118B_UI_TELEMETRY_SEQLOCK.md`](PLAN_WP118B_UI_TELEMETRY_SEQLOCK.md) auf `feat/wp118-unified-pitch-snap` (`c4e61b2`, `207ad07`, `8a4c275`; per Fast-Forward nach `main` gemergt). **0 Parameter hinzugefügt/entfernt** (`103` unverändert; in `tests/baseline/params_golden.txt` und `docs/PARAMETERS.md` gezielt nur die `pitchReference`-Zeile aktualisiert; `tests/baseline/instance_render.txt` 100 % unverändert, `0 ms` Zusatzlatenz).
