@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <sstream>
@@ -24,10 +25,18 @@
 #include <utility>
 #include <vector>
 
-#include <dirent.h>
-#include <sys/stat.h>
-#include <sys/types.h>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <process.h>
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
 
 #include "pl_beatbox_sep.h"
 #include "pl_latency.h"
@@ -72,33 +81,11 @@ bool makeDirs(const std::string& dir)
     if (dir.empty())
         return false;
 
-    struct stat st {};
-    if (stat(dir.c_str(), &st) == 0)
-        return S_ISDIR(st.st_mode);
-
-    std::size_t pos = 0;
-    if (dir[0] == '/')
-        pos = 1;
-
-    for (;;)
-    {
-        const std::size_t next = dir.find('/', pos);
-        const std::string sub = (next == std::string::npos)
-            ? dir
-            : dir.substr(0, next);
-        if (!sub.empty() && sub != "/")
-        {
-            if (mkdir(sub.c_str(), 0755) != 0 && errno != EEXIST)
-                return false;
-        }
-        if (next == std::string::npos)
-            break;
-        pos = next + 1;
-    }
-
-    if (stat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
-        return false;
-    return true;
+    std::error_code ec;
+    if (std::filesystem::is_directory(dir, ec)) return true;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) return false;
+    return std::filesystem::is_directory(dir, ec);
 }
 
 std::string readFile(const std::string& path, bool* ok)
@@ -121,9 +108,12 @@ bool writeFileAtomic(const std::string& path, const std::string& data)
      * Plugin-Instanzen beim selben Preset nicht kollidieren. */
     static std::atomic<uint64_t> sTmpSeq{0};
     const uint64_t seq = sTmpSeq.fetch_add(1u, std::memory_order_relaxed);
-    const std::string tmp = path + ".tmp."
-        + std::to_string(static_cast<unsigned long>(getpid()))
-        + "." + std::to_string(seq);
+#if defined(_WIN32)
+    const unsigned long pid = static_cast<unsigned long>(_getpid());
+#else
+    const unsigned long pid = static_cast<unsigned long>(getpid());
+#endif
+    const std::string tmp = path + ".tmp." + std::to_string(pid) + "." + std::to_string(seq);
     {
         std::ofstream out(tmp.c_str(), std::ios::binary | std::ios::trunc);
         if (!out)
@@ -137,11 +127,18 @@ bool writeFileAtomic(const std::string& path, const std::string& data)
             return false;
         }
     }
+#if defined(_WIN32)
+    if (!MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        std::remove(tmp.c_str());
+        return false;
+    }
+#else
     if (std::rename(tmp.c_str(), path.c_str()) != 0)
     {
         std::remove(tmp.c_str());
         return false;
     }
+#endif
     return true;
 }
 
@@ -933,6 +930,23 @@ DpfPresetManager::DpfPresetManager(std::string customDir)
 
 std::string DpfPresetManager::defaultPresetsDir()
 {
+#if defined(_WIN32)
+    const char* const appdata = std::getenv("APPDATA");
+    if (appdata != nullptr && appdata[0] != '\0')
+        return std::string(appdata) + "\\PitchLab\\presets";
+
+    const char* const profile = std::getenv("USERPROFILE");
+    if (profile != nullptr && profile[0] != '\0')
+        return std::string(profile) + "\\AppData\\Roaming\\PitchLab\\presets";
+
+    return std::string();
+#elif defined(__APPLE__)
+    const char* const home = std::getenv("HOME");
+    if (home != nullptr && home[0] != '\0')
+        return std::string(home) + "/Library/Application Support/PitchLab/presets";
+
+    return std::string();
+#else
     const char* const xdg = std::getenv("XDG_DATA_HOME");
     if (xdg != nullptr && xdg[0] != '\0')
         return std::string(xdg) + "/PitchLab/presets";
@@ -942,6 +956,7 @@ std::string DpfPresetManager::defaultPresetsDir()
         return std::string(home) + "/.local/share/PitchLab/presets";
 
     return std::string();
+#endif
 }
 
 std::string DpfPresetManager::trim(const std::string& text)
@@ -1037,18 +1052,19 @@ void DpfPresetManager::refresh()
     if (dir_.empty())
         return;
 
-    DIR* const dir = opendir(dir_.c_str());
-    if (dir == nullptr)
-    {
+    std::error_code ec;
+    std::filesystem::directory_iterator it(dir_, ec);
+    if (ec) {
         lastError_ = "cannot open preset directory: " + dir_;
         return;
     }
 
-    while (dirent* const entry = readdir(dir))
-    {
-        const std::string fileName = entry->d_name;
-        if (fileName == "." || fileName == "..")
-            continue;
+    for (; it != std::filesystem::directory_iterator(); it.increment(ec)) {
+        if (ec) {
+            lastError_ = "cannot read preset directory: " + dir_;
+            break;
+        }
+        const std::string fileName = it->path().filename().string();
         if (!endsWith(fileName, ".json") || endsWith(fileName, ".json.tmp"))
             continue;
 
@@ -1071,7 +1087,6 @@ void DpfPresetManager::refresh()
         if (!duplicate)
             presets_.emplace_back(std::move(preset));
     }
-    closedir(dir);
 
     sortPresets();
 }
@@ -1177,6 +1192,7 @@ std::string DpfPresetManager::uniqueFilePath(const std::string& requestedName,
                                              const std::string& ignorePath) const
 {
     const std::string base = dir_ + "/" + sanitizeFilename(requestedName);
+    std::error_code ec;
 
     for (int n = 0; ; ++n)
     {
@@ -1196,8 +1212,7 @@ std::string DpfPresetManager::uniqueFilePath(const std::string& requestedName,
                 break;
             }
         }
-        if (!used && access(candidate.c_str(), F_OK) != 0)
-            return candidate;
+        if (!used && !std::filesystem::exists(candidate, ec)) return candidate;
     }
 }
 
@@ -1217,8 +1232,8 @@ bool DpfPresetManager::seedFactoryPresets()
     {
         const std::string path = dir_ + "/"
             + sanitizeFilename(source.name) + ".json";
-        if (access(path.c_str(), F_OK) == 0)
-            continue;
+        std::error_code ec;
+        if (std::filesystem::exists(path, ec)) continue;
 
         DpfPreset preset = source;
         preset.filePath = path;

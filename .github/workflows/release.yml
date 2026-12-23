@@ -1,0 +1,420 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # Temporary trigger to test the 4-platform release matrix on the Draft PR;
+  # remove before merging to main.
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (default: v<VERSION>)"
+        required: false
+        type: string
+      publish_release:
+        description: "Upload archives to a GitHub Release (dry-run when false)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  meta:
+    name: Resolve tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Resolve tag and version
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="v$(tr -d '\r\n' < VERSION)"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "ERROR: could not resolve release tag" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag: $TAG"
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: meta
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x86_64
+            formats: "clap;lv2;vst3;jack"
+            archive_ext: tar.gz
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+            formats: "clap;lv2;vst3;jack"
+            archive_ext: tar.gz
+          - os: windows-latest
+            platform: windows-x86_64
+            formats: "clap;vst3;jack"
+            archive_ext: zip
+          - os: macos-latest
+            platform: macos-arm64
+            formats: "clap;lv2;vst3;jack"
+            archive_ext: zip
+    steps:
+      - name: Checkout with submodules
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install DPF build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1-mesa-dev \
+            libx11-dev \
+            libxext-dev \
+            libxrandr-dev \
+            libxcursor-dev \
+            libdbus-1-dev \
+            libasound2-dev \
+            libjack-jackd2-dev \
+            pkg-config
+
+      - name: Setup MSYS2 UCRT64
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+
+      - name: Configure & build (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          TESTS_FLAG=""
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            TESTS_FLAG="-DPL_BUILD_TESTS=ON"
+          fi
+          cmake -S . -B build-release \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPL_WITH_DPF=ON \
+            -DPL_ENABLE_FORMANT_NN=ON \
+            -DPL_DPF_FORMATS="${{ matrix.formats }}" \
+            $TESTS_FLAG
+          cmake --build build-release --parallel
+
+      - name: Run core tests (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          ctest --test-dir build-release -L core --parallel "$(nproc)" --output-on-failure
+
+      - name: Configure & build (Windows / MSYS2 UCRT64)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -e
+          cmake -S . -B build-release -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPL_WITH_DPF=ON \
+            -DPL_ENABLE_FORMANT_NN=ON \
+            -DPL_DPF_FORMATS="clap;vst3;jack"
+          cmake --build build-release --parallel
+
+      - name: Verify static MinGW runtime (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -e
+          found=0
+          while IFS= read -r f; do
+            found=1
+            if objdump -p "$f" | grep -qiE 'DLL Name:.*(libgcc|libstdc\+\+|libwinpthread)'; then
+              echo "ERROR: $f still depends on a MinGW runtime DLL:"
+              objdump -p "$f" | grep -iE 'DLL Name:.*(libgcc|libstdc\+\+|libwinpthread)'
+              exit 1
+            fi
+          done < <(find build-release/bin -type f \( -name '*.exe' -o -name '*.clap' -o -name '*.dll' -o -name '*.vst3' \))
+          if [ "$found" -ne 1 ]; then
+            echo "ERROR: no Windows plugin/standalone binaries found in build-release/bin"
+            exit 1
+          fi
+          echo "OK: no libgcc/libstdc++/libwinpthread DLL dependencies."
+
+      - name: Ad-hoc sign (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          for art in \
+            build-release/bin/PitchLab.vst3 \
+            build-release/bin/PitchLab.clap \
+            build-release/bin/PitchLab.lv2 \
+            build-release/bin/PitchLab \
+            build-release/bin/PitchLab.app; do
+            if [ -e "$art" ]; then
+              codesign --force --deep --sign - "$art"
+            fi
+          done
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          VER="${{ needs.meta.outputs.version }}"
+          PKG="PitchLab-${VER}-${{ matrix.platform }}"
+          rm -rf dist
+          mkdir -p "dist/$PKG"
+          cp -a build-release/bin/PitchLab.clap "dist/$PKG/"
+          cp -a build-release/bin/PitchLab.lv2 "dist/$PKG/"
+          cp -a build-release/bin/PitchLab.vst3 "dist/$PKG/"
+          cp -a build-release/bin/PitchLab "dist/$PKG/"
+          cp LICENSE "dist/$PKG/"
+          cat > "dist/$PKG/install.sh" <<'EOF'
+          #!/bin/sh
+          set -eu
+          SRC_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+          DEST_CLAP="${HOME}/.clap"
+          DEST_LV2="${HOME}/.lv2"
+          DEST_VST3="${HOME}/.vst3"
+          DEST_BIN="${HOME}/.local/bin"
+          mkdir -p "$DEST_CLAP" "$DEST_LV2" "$DEST_VST3" "$DEST_BIN"
+          rm -rf "$DEST_CLAP/PitchLab.clap" \
+                 "$DEST_LV2/PitchLab.lv2" \
+                 "$DEST_VST3/PitchLab.vst3" \
+                 "$DEST_BIN/PitchLab"
+          cp -a "$SRC_DIR/PitchLab.clap" "$DEST_CLAP/"
+          cp -a "$SRC_DIR/PitchLab.lv2" "$DEST_LV2/"
+          cp -a "$SRC_DIR/PitchLab.vst3" "$DEST_VST3/"
+          cp -a "$SRC_DIR/PitchLab" "$DEST_BIN/PitchLab"
+          chmod +x "$DEST_BIN/PitchLab"
+          echo "Installed PitchLab:"
+          echo "  $DEST_CLAP/PitchLab.clap"
+          echo "  $DEST_LV2/PitchLab.lv2"
+          echo "  $DEST_VST3/PitchLab.vst3"
+          echo "  $DEST_BIN/PitchLab"
+          case ":${PATH}:" in
+            *":${DEST_BIN}:"*) ;;
+            *) echo "Note: add ${DEST_BIN} to PATH to run PitchLab from a shell." ;;
+          esac
+          echo "Rescan plugins in your DAW after installation."
+          EOF
+          chmod +x "dist/$PKG/install.sh"
+          cat > "dist/$PKG/README.txt" <<'EOF'
+          PitchLab ${{ needs.meta.outputs.version }} - Linux (${{ matrix.platform }})
+
+          Included files:
+            PitchLab.clap  - CLAP plugin
+            PitchLab.lv2/  - LV2 plugin bundle
+            PitchLab.vst3/ - VST3 plugin bundle
+            PitchLab       - standalone application
+            install.sh     - installs the plugins and standalone for this user
+
+          Install (per user):
+            ./install.sh
+
+          Install locations:
+            ~/.clap/PitchLab.clap
+            ~/.lv2/PitchLab.lv2
+            ~/.vst3/PitchLab.vst3
+            ~/.local/bin/PitchLab
+
+          Architecture: ${{ matrix.platform }}
+          Requirements: OpenGL 3.2 capable graphics driver; the standalone
+          application uses X11, the plugins run inside your DAW. The binary
+          links against the system C/C++ runtime and libm.
+
+          SHA256 checksums for all release archives are in SHA256SUMS.txt.
+          EOF
+          tar -C dist -czf "PitchLab-${VER}-${{ matrix.platform }}.tar.gz" "$PKG"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ needs.meta.outputs.version }}"
+          $pkg = "PitchLab-$ver-${{ matrix.platform }}"
+          Remove-Item -Recurse -Force dist -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path "dist/$pkg" | Out-Null
+          Copy-Item -Recurse "build-release/bin/PitchLab.vst3" "dist/$pkg/"
+          Copy-Item "build-release/bin/PitchLab.clap" "dist/$pkg/"
+          if (Test-Path "build-release/bin/PitchLab.exe") {
+            Copy-Item "build-release/bin/PitchLab.exe" "dist/$pkg/"
+          } else {
+            Copy-Item "build-release/bin/PitchLab" "dist/$pkg/PitchLab.exe"
+          }
+          Copy-Item "LICENSE" "dist/$pkg/"
+          @'
+          # PitchLab installer for Windows (VST3 + CLAP plugins).
+          # Run with -User to force the per-user plugin folders.
+          param([switch]$User)
+          $ErrorActionPreference = "Stop"
+          $src = $PSScriptRoot
+          function Install-PitchLab([string]$vst3Dir, [string]$clapDir) {
+              New-Item -ItemType Directory -Force -Path $vst3Dir, $clapDir | Out-Null
+              Copy-Item -Recurse -Force (Join-Path $src "PitchLab.vst3") (Join-Path $vst3Dir "PitchLab.vst3")
+              Copy-Item -Force (Join-Path $src "PitchLab.clap") $clapDir
+              Write-Host "Installed PitchLab VST3 to: $vst3Dir\PitchLab.vst3"
+              Write-Host "Installed PitchLab CLAP to: $clapDir\PitchLab.clap"
+          }
+          $userVst3 = Join-Path $env:LOCALAPPDATA "Programs\Common\VST3"
+          $userClap = Join-Path $env:LOCALAPPDATA "Programs\Common\CLAP"
+          if ($User) {
+              Install-PitchLab $userVst3 $userClap
+          } else {
+              $commonVst3 = Join-Path $env:CommonProgramFiles "VST3"
+              $commonClap = Join-Path $env:CommonProgramFiles "CLAP"
+              try {
+                  Install-PitchLab $commonVst3 $commonClap
+              } catch {
+                  Write-Host "System-wide install failed ($($_.Exception.Message))."
+                  Write-Host "Falling back to per-user plugin folders..."
+                  Install-PitchLab $userVst3 $userClap
+              }
+          }
+          Write-Host "Standalone PitchLab.exe stays in: $src"
+          Write-Host "Rescan plugins in your DAW after installation."
+          '@ | Set-Content -Encoding ASCII "dist/$pkg/install.ps1"
+          @'
+          PitchLab ${{ needs.meta.outputs.version }} - Windows (x86_64)
+
+          Included files:
+            PitchLab.vst3\  - VST3 plugin bundle (64-bit)
+            PitchLab.clap   - CLAP plugin (64-bit)
+            PitchLab.exe    - standalone application
+            install.ps1     - installs the VST3 and CLAP plugins
+
+          Install:
+            PowerShell -ExecutionPolicy Bypass -File .\install.ps1
+            The installer copies PitchLab.vst3 to %COMMONPROGRAMFILES%\VST3 and
+            PitchLab.clap to %COMMONPROGRAMFILES%\CLAP (Program Files\Common Files).
+            Without administrator rights it falls back to the per-user folders
+            %LOCALAPPDATA%\Programs\Common\VST3 and ...\CLAP and prints both paths.
+            Pass -User to force the per-user install.
+            Rescan plugins in your DAW after installation.
+
+          Standalone: run PitchLab.exe from this folder (no installation needed).
+          Requirements: 64-bit Windows 10 or newer, OpenGL 3.2 capable graphics driver.
+          The MinGW-w64 UCRT runtime is linked statically, so no extra runtime
+          DLLs are required.
+
+          SHA256 checksums for all release archives are in SHA256SUMS.txt.
+          '@ | Set-Content -Encoding ASCII "dist/$pkg/README.txt"
+          Compress-Archive -Path "dist/$pkg" -DestinationPath "PitchLab-$ver-${{ matrix.platform }}.zip" -Force
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          VER="${{ needs.meta.outputs.version }}"
+          PKG="PitchLab-${VER}-${{ matrix.platform }}"
+          rm -rf dist
+          mkdir -p "dist/$PKG"
+          cp -a build-release/bin/PitchLab.vst3 "dist/$PKG/"
+          cp -a build-release/bin/PitchLab.clap "dist/$PKG/"
+          cp -a build-release/bin/PitchLab.lv2 "dist/$PKG/"
+          if [ -d build-release/bin/PitchLab.app ]; then
+            cp -a build-release/bin/PitchLab.app "dist/$PKG/"
+          else
+            cp -a build-release/bin/PitchLab "dist/$PKG/"
+          fi
+          cp LICENSE "dist/$PKG/"
+          cat > "dist/$PKG/README.txt" <<'EOF'
+          PitchLab ${{ needs.meta.outputs.version }} - macOS (arm64)
+
+          Included files:
+            PitchLab.vst3/ - VST3 plugin bundle
+            PitchLab.clap/ - CLAP plugin bundle
+            PitchLab.lv2/  - LV2 plugin bundle
+            PitchLab       - standalone application (or PitchLab.app)
+
+          Install (per user):
+            mkdir -p ~/Library/Audio/Plug-Ins/VST3 \
+                     ~/Library/Audio/Plug-Ins/CLAP \
+                     ~/Library/Audio/Plug-Ins/LV2
+            cp -R PitchLab.vst3 ~/Library/Audio/Plug-Ins/VST3/
+            cp -R PitchLab.clap ~/Library/Audio/Plug-Ins/CLAP/
+            cp -R PitchLab.lv2  ~/Library/Audio/Plug-Ins/LV2/
+            Standalone: move PitchLab (or PitchLab.app) to /Applications.
+
+          These builds are ad-hoc signed, not notarized. If macOS Gatekeeper
+          blocks the build, clear the quarantine attribute once:
+            xattr -cr PitchLab.vst3 PitchLab.clap PitchLab.lv2 PitchLab
+          (or right-click > Open in Finder for the standalone application.)
+
+          Architecture: arm64 (Apple Silicon).
+          Rescan plugins in your DAW after installation.
+
+          SHA256 checksums for all release archives are in SHA256SUMS.txt.
+          EOF
+          (cd dist && zip -qry "../PitchLab-${VER}-${{ matrix.platform }}.zip" "$PKG")
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: PitchLab-${{ matrix.platform }}
+          path: PitchLab-${{ needs.meta.outputs.version }}-${{ matrix.platform }}.${{ matrix.archive_ext }}
+          retention-days: 7
+
+  release:
+    name: Checksums & GitHub Release
+    needs: [meta, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build archives
+        uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum PitchLab-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload SHA256SUMS.txt
+        uses: actions/upload-artifact@v7
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.meta.outputs.tag }}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "PitchLab ${TAG}" --generate-notes
+          fi
+          gh release upload "$TAG" dist/PitchLab-* dist/SHA256SUMS.txt --clobber

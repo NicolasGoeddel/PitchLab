@@ -485,6 +485,9 @@ static void pl_run_complex(PL_FftSimdPlan* plan, int inverse, int isa,
     float* yi = plan->imB;
     int i;
 
+    /* isa is only referenced by the x86 SIMD dispatch paths below. */
+    (void)isa;
+
     for (i = 0; i < plan->nstages; ++i) {
         const pl_fft_simd_stage* st = &plan->stage[i];
         float* t;

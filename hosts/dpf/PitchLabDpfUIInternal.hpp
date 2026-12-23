@@ -10,6 +10,10 @@
 #include <cstddef>
 
 namespace pldpf {
+
+/* Portable GL program bind (implemented in DpfImguiBackend.cpp). */
+void imguiGlUseProgram(unsigned int program);
+
 namespace ui_detail {
 
 /* Unified spacing scale (window -> band -> card). */

@@ -15,7 +15,11 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
 
 #include "DpfPresets.hpp"
 #include "pl_lpc.h"
@@ -605,8 +609,12 @@ int main()
 {
     std::printf("PitchLab DPF-Preset-Tests (P1..P7)\n\n");
 
-    const std::string root = std::string("tmp/dpf_presets_test_")
-        + std::to_string(static_cast<long long>(getpid()));
+#if defined(_WIN32)
+    const long long pid = static_cast<long long>(_getpid());
+#else
+    const long long pid = static_cast<long long>(getpid());
+#endif
+    const std::string root = std::string("tmp/dpf_presets_test_") + std::to_string(pid);
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
     std::filesystem::create_directories(root, ec);

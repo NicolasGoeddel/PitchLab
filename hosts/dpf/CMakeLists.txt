@@ -103,6 +103,20 @@ set_source_files_properties(
 # pl_params + pl_fft + harmony/chord detection). Propagates include dirs.
 target_link_libraries(PitchLab PUBLIC pl_core)
 
+# MinGW-w64 (MSYS2 UCRT64): statically link libgcc, libstdc++ and
+# winpthread so the Windows plugin bundles have no external MSYS2 DLL
+# dependencies. PUBLIC so every format target (VST3, CLAP, Standalone)
+# inherits the options.
+if(MINGW)
+    target_link_options(PitchLab PUBLIC
+        -static-libgcc
+        -static-libstdc++
+        -Wl,-Bstatic
+        -lwinpthread
+        -Wl,-Bdynamic
+    )
+endif()
+
 # Dear ImGui is only needed by the UI target.
 target_link_libraries(PitchLab-ui PUBLIC pl_imgui)
 
