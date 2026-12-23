@@ -1776,7 +1776,15 @@ static void resolve_grid_impl(PL_HarmonyState* st,
             return;
         }
 
-        /* WP-100c: Portamento-Semantik wie bei losgelassenen MIDI-Tasten.
+        /* Frischer Zustand: Es gibt noch keine klingende Harmonie. Ein
+         * definiertes leeres Ergebnis liefern, statt *out unberuehrt zu
+         * lassen; der Aufrufer darf *out ohne Vorbelegung uebergeben. */
+        if (!st->initialized) {
+            memset(out, 0, sizeof(*out));
+            out->activeMask = cfg->gridMask;
+        }
+
+        /* WP-100c: Portamento-Semantik wie bei gelassenen MIDI-Tasten.
          * Off (-1) snappt immer; 0..500 prueft die Pause gegen das Fenster;
          * Always (501) gleitet (bei glideMs > 0) auch nach langer Pause. */
         st->chordGapMs = 0.0f;      /* gueltiger Akkord/Skalen-Frame laeuft */

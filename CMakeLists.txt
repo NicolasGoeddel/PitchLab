@@ -29,6 +29,14 @@ else()
     set(PL_WARN_FLAGS "")
 endif()
 
+if(MINGW)
+    # Statically link the MinGW runtime (libgcc, libstdc++, libwinpthread)
+    # into every executable and plugin module so the Windows bundles have no
+    # external MSYS2 DLL dependencies. Windows system DLLs (kernel32,
+    # ucrtbase, opengl32, ...) remain dynamically linked.
+    add_link_options(-static -static-libgcc -static-libstdc++)
+endif()
+
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE "Release" CACHE STRING "" FORCE)
 endif()
