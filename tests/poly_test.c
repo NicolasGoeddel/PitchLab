@@ -1287,11 +1287,11 @@ static void test_wp119_chorale_seam(void)
         pl_poly_engine_destroy(&eb);
     }
 
-    /* Partial move: E4-G4-C4-C5 -> C4-F4-A4-C5, C4 & C5 bleiben im Slot.
-     * Startreihenfolge E4,G4,C4,C5, damit die alten Stimmen E4/G4 die
-     * aeltesten sind und F4/A4 diese (nicht die gehaltenen C4/C5) stehlen. */
+    /* Partial move: natuerliche Bass-zuerst-Reihenfolge C4-E4-G4-C5 ->
+     * C4-F4-A4-C5 im vollen 4-Stimmen-Pool. C4 (aeltester Slot) & C5 bleiben
+     * ACTIVE im selben Slot; F4 & A4 stehlen die losgelassenen E4 & G4. */
     {
-        static const int initOrder[4] = {64, 67, 60, 72};
+        static const int initOrder[4] = {60, 64, 67, 72};
         static const int newChord[4] = {60, 65, 69, 72};
         PL_PolyEngine* ec = make_engine(SR, 1, 4, PL_MIX_SUM_1_OVER_N);
         int initSlot[4], c4Slot = -1, c5Slot = -1;

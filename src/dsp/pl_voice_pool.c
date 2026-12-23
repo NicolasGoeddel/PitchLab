@@ -2144,15 +2144,27 @@ static int pool_note_on_vel_ex(PL_VoicePool* pool, int note, int velocity, float
         return freeV;
     }
 
-    /* (c) keine freie Stimme: quietest-first, bei Gleichstand oldest-first. */
-    for (v = 0; v < maxV; v++) {
-        PL_Voice* vo = &pool->voices[v];
-        if (stealV < 0
-            || vo->gain < bestGain - 1e-6f
-            || (fabsf(vo->gain - bestGain) <= 1e-6f && vo->startOrder < bestOrder)) {
-            stealV = v;
-            bestGain = vo->gain;
-            bestOrder = vo->startOrder;
+    /* (c) keine freie Stimme: zuerst ausklingende Stimmen (RELEASING bzw.
+     * verwaiste STEALING), erst danach gehaltene Stimmen — innerhalb jeder
+     * Klasse quietest-first, bei Gleichstand oldest-first (analog zu
+     * pool_pick_victim_primary im Unison-Pfad). */
+    {
+        int bestIsRel = -1;
+        for (v = 0; v < maxV; v++) {
+            PL_Voice* vo = &pool->voices[v];
+            const int isRel = (vo->state == PL_VOICE_RELEASING ||
+                               (vo->state == PL_VOICE_STEALING && vo->pendingNote < 0))
+                                  ? 1
+                                  : 0;
+            if (stealV < 0 || isRel > bestIsRel ||
+                (isRel == bestIsRel &&
+                 (vo->gain < bestGain - 1e-6f ||
+                  (fabsf(vo->gain - bestGain) <= 1e-6f && vo->startOrder < bestOrder)))) {
+                stealV = v;
+                bestIsRel = isRel;
+                bestGain = vo->gain;
+                bestOrder = vo->startOrder;
+            }
         }
     }
 
