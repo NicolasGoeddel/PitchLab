@@ -13,20 +13,20 @@ bendRange	int	1	24	2	1	0	FACTOR_RESOLVER	-
 pitchSource	choice	0	6	0	1	0	FACTOR_RESOLVER	Free, Sidechain, MIDI Mono, MIDI Poly, Scale, MIDI Chord, Fixed Stack
 pitchReference	choice	0	1	0	1	0	FACTOR_RESOLVER	Target Note, Fixed Root
 glideMs	float	0	3000	80	1	1	ENGINE	-
-maxVoices	int	1	16	4	1	0	POLY_ENGINE	-
-voiceMix	choice	0	2	0	1	0	POLY_ENGINE	1/N, 1/sqrt(N), Auto AGC
+maxVoices	int	1	16	8	1	0	POLY_ENGINE	-
+voiceMix	choice	0	2	2	1	0	POLY_ENGINE	1/N, 1/sqrt(N), Auto AGC
 dryWet	float	0	100	100	0.1	1	POLY_ENGINE	-
 spread	float	0	100	35	0.1	1	POLY_ENGINE	-
 velocityFloor	float	-90	-12	-48	0.1	1	MIDI_OUT	-
 velocityCeiling	float	-30	0	-6	0.1	1	MIDI_OUT	-
-engineMotor	choice	0	4	0	1	0	POLY_ENGINE	Phase Vocoder, PSOLA, Pitch-Sync FFT, WSOLA, Multi-Res FFT
+engineMotor	choice	0	4	1	1	0	POLY_ENGINE	Phase Vocoder, PSOLA, Pitch-Sync FFT, WSOLA, Multi-Res FFT
 formantShiftRatio	float	0	100	100	1	1	POLY_ENGINE	-
 formantMix	float	0	100	100	1	1	POLY_ENGINE	-
-pitchMinHz	float	20	500	25	1	0	DETECTOR	-
+pitchMinHz	float	20	500	60	1	0	DETECTOR	-
 pitchMaxHz	float	500	4000	1200	1	0	DETECTOR	-
 lpcOrder	int	4	64	64	1	0	POLY_ENGINE	-
 trackingResponsiveness	float	0.2	4	1	0.05	1	DETECTOR	-
-formantMode	choice	0	2	0	1	0	POLY_ENGINE	Off, Preserve, Flatten
+formantMode	choice	0	2	1	1	0	POLY_ENGINE	Off, Preserve, Flatten
 psyncWindowMs	float	5	200	40	1	0	POLY_ENGINE	-
 pitchWheelRange	int	0	24	2	1	0	FACTOR_RESOLVER	-
 velocityDepth	float	0	100	0	1	1	POLY_ENGINE	-
@@ -35,7 +35,7 @@ aftertouchMode	choice	0	2	0	1	0	POLY_ENGINE	Off, Gain, Vibrato
 multiResShortFft	choice	0	3	0	1	0	POLY_ENGINE	Auto, 512, 1024, 2048
 multiResSplitHz	float	400	4000	1400	10	1	POLY_ENGINE	-
 beatboxBypass	choice	0	2	0	1	0	POLY_ENGINE	Off, DSP, Nicolas
-formantModel	choice	0	4	0	1	0	POLY_ENGINE	Classic LPC, Default, Nicolas, Nicolas V1, Cepstrum LPC
+formantModel	choice	0	4	4	1	0	POLY_ENGINE	Classic LPC, Default, Nicolas, Nicolas V1, Cepstrum LPC
 harmonyKey	choice	0	11	0	1	1	POLY_ENGINE	C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B
 harmonyScale	choice	0	11	0	1	1	POLY_ENGINE	Major, Natural Minor, Harmonic Minor, Melodic Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Major Pentatonic, Minor Pentatonic, Blues
 harmonyVoicing	choice	0	16	5	1	1	POLY_ENGINE	3rd Above, 3rd Below, 5th / Power, Octave Bass, 3rd + 5th Above, Triad Close, Triad + Bass, Triad Open, 4-Part 7th, Cluster, SATB Choir, 3 Tenors, 3 Altos, Gospel SATB, Bass + Close, Custom Choir, Big Choir (8v)
@@ -65,7 +65,7 @@ levelGateDb	float	-66	-20	-66	0.5	1	DETECTOR	-
 detectorSyncMs	float	0	80	54	1	0	POLY_ENGINE	-
 wetAttackSwellMs	float	0	60	0	1	1	POLY_ENGINE	-
 detectorSyncMode	choice	0	2	0	1	0	POLY_ENGINE	Off, Auto, Manual
-pitchDetector	choice	0	2	0	1	0	DETECTOR	YIN, YIN Fast, MPM
+pitchDetector	choice	0	2	1	1	0	DETECTOR	YIN, YIN Fast, MPM
 refPitchDetector	choice	0	2	0	1	0	DETECTOR	YIN, YIN Fast, MPM
 refDetectionProfile	choice	0	1	0	1	0	DETECTOR	Vocal, Bass
 refPitchMinHz	float	20	500	25	1	0	DETECTOR	-

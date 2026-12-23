@@ -403,6 +403,7 @@ static void test_bt4(void)
             init_default_params(&pb);
             pb.value[PL_PARAM_PITCH_SOURCE] = 0.0f;
             pb.value[PL_PARAM_ENGINE_MOTOR] = 1.0f; /* PSOLA */
+            pb.value[PL_PARAM_PITCH_MIN_HZ] = 25.0f; /* 5-String Bass B0 = 30.87 Hz */
             pb.value[PL_PARAM_PITCH_SEMITONES] = semis[sIdx];
             pb.value[PL_PARAM_GLIDE_MS] = 0.0f;
             pl_instance_prepare(inst, BT_SR, BT_BLOCK, 1, 1, &pb);

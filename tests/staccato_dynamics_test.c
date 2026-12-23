@@ -317,6 +317,8 @@ static void test_s2_no_cue_b_hijack_and_no_dip(void)
         block_defaults(&pb);
         pb.value[PL_PARAM_ENGINE_MOTOR]    = 3.0f;
         pb.value[PL_PARAM_FORMANT_MODE]    = (float)SPARTA_PITCH_SHIFT_FORMANT_PRESERVE;
+        pb.value[PL_PARAM_FORMANT_MODEL]   = 0.0f; /* Classic LPC */
+        pb.value[PL_PARAM_PITCH_DETECTOR]  = 0.0f; /* YIN */
         pb.value[PL_PARAM_PITCH_SOURCE]    = (float)PL_SRC_MIDI_POLY;
         pb.value[PL_PARAM_PITCH_REFERENCE] = 0.0f;
         pb.value[PL_PARAM_VOICE_MIX]       = (float)PL_MIX_AUTO_AGC;

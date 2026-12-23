@@ -265,6 +265,7 @@ static double render_note_rms(float velocityDepthPct, int vel, int* rtViolOut)
     init_defaults(&b);
     b.value[PL_PARAM_PITCH_SOURCE]    = (float)PL_SRC_MIDI_POLY;
     b.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_FIXED_A4;
+    b.value[PL_PARAM_VOICE_MIX]       = 0.0f; /* linear 1/N gain (no AGC) */
     b.value[PL_PARAM_FFT_SIZE]        = 0.0f; /* 1024 */
     b.value[PL_PARAM_MAX_VOICES]      = 4.0f;
     b.value[PL_PARAM_DRY_WET]         = 100.0f;
@@ -555,8 +556,11 @@ static void test_m4_aftertouch(void)
         char d[256];
 
         init_defaults(&b);
+        b.value[PL_PARAM_ENGINE_MOTOR]    = 0.0f; /* Phase Vocoder */
+        b.value[PL_PARAM_FORMANT_MODE]    = 0.0f; /* Off */
         b.value[PL_PARAM_PITCH_SOURCE]    = (float)PL_SRC_MIDI_POLY;
         b.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_FIXED_A4;
+        b.value[PL_PARAM_VOICE_MIX]       = 0.0f; /* linear 1/N gain (no AGC) */
         b.value[PL_PARAM_FFT_SIZE]        = 0.0f;
         b.value[PL_PARAM_MAX_VOICES]      = 4.0f;
         b.value[PL_PARAM_DRY_WET]         = 100.0f;

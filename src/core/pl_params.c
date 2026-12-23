@@ -241,13 +241,13 @@ static const PL_ParamDesc kParams[] = {
     },
     [PL_PARAM_MAX_VOICES] =
     { "maxVoices", "Max Voices", PL_PARAM_INT,
-      1.0, 16.0, 4.0, 1.0, 0, NULL, 0,
+      1.0, 16.0, 8.0, 1.0, 0, NULL, 0,
       "", "Maximum voice count (1..PL_MAX_VOICES).", "Poly",
       PL_PARAM_STRUCTURAL_NO
     },
     [PL_PARAM_VOICE_MIX] =
     { "voiceMix", "Voice Gain", PL_PARAM_CHOICE,
-      0.0, 2.0, 0.0, 1.0, 0, kVoiceMixChoices, 3,
+      0.0, 2.0, 2.0, 1.0, 0, kVoiceMixChoices, 3,
       "", "Voice gain normalisation.", "Poly",
       PL_PARAM_STRUCTURAL_NO
     },
@@ -277,7 +277,7 @@ static const PL_ParamDesc kParams[] = {
     },
     [PL_PARAM_ENGINE_MOTOR] =
     { "engineMotor", "Pitch Engine", PL_PARAM_CHOICE,
-      0.0, 4.0, 0.0, 1.0, 0, kEngineMotorChoices, 5,
+      0.0, 4.0, 1.0, 1.0, 0, kEngineMotorChoices, 5,
       "", "Pitch engine of the poly stage: Phase Vocoder, PSOLA, "
       "Pitch-Sync FFT, WSOLA or Multi-Res FFT.", "Engine",
       PL_PARAM_STRUCTURAL_YES
@@ -300,7 +300,7 @@ static const PL_ParamDesc kParams[] = {
      * Detektor gegenseitig abgesichert (Klemmen statt undefiniert rechnen). */
     [PL_PARAM_PITCH_MIN_HZ] =
     { "pitchMinHz", "Pitch Min", PL_PARAM_FLOAT,
-      20.0, 500.0, 25.0, 1.0, 0, NULL, 0,
+      20.0, 500.0, 60.0, 1.0, 0, NULL, 0,
       "Hz", "Lower limit of pitch detection.", "Detection",
       PL_PARAM_STRUCTURAL_NO
     },
@@ -331,7 +331,7 @@ static const PL_ParamDesc kParams[] = {
      * technisch nicht moeglich und wird wie "aus" behandelt. */
     [PL_PARAM_FORMANT_MODE] =
     { "formantMode", "Formant", PL_PARAM_CHOICE,
-      0.0, 2.0, 0.0, 1.0, 0, kFormantModeChoices, 3,
+      0.0, 2.0, 1.0, 1.0, 0, kFormantModeChoices, 3,
       "", "Formant stage: Off / Preserve / Flatten. The model is chosen "
           "via `formantModel`.", "Engine",
       PL_PARAM_STRUCTURAL_NO
@@ -400,7 +400,8 @@ static const PL_ParamDesc kParams[] = {
      * 1..PL_FNN_MODEL_COUNT = NN-Modelle, PL_FNN_MODEL_COUNT + 1 = Cepstrum LPC. */
     [PL_PARAM_FORMANT_MODEL] =
     { "formantModel", "Formant Model", PL_PARAM_CHOICE,
-      0.0, (double)(PL_FNN_MODEL_COUNT + 1), 0.0, 1.0, 0,
+      0.0, (double)(PL_FNN_MODEL_COUNT + 1),
+      (double)(PL_FNN_MODEL_COUNT + 1), 1.0, 0,
       kFormantModelChoices, 2 + PL_FNN_MODEL_COUNT,
       "", "Formant model: Classic LPC, a compiled NN model, or Cepstrum LPC "
           "(smooth Phase-Vocoder-like log envelope with tight bass). "
@@ -740,7 +741,7 @@ static const PL_ParamDesc kParams[] = {
      * (Sidechain-)Konfiguration. Ausschliesslich am Ende (gesamt 70). */
     [PL_PARAM_PITCH_DETECTOR] =
     { "pitchDetector", "Pitch Detector", PL_PARAM_CHOICE,
-      0.0, 2.0, 0.0, 1.0, 0, kPitchDetectorChoices, 3,
+      0.0, 2.0, 1.0, 1.0, 0, kPitchDetectorChoices, 3,
       "", "Pitch detection algorithm for Input 1 (Main): YIN (legacy, "
           "bit-identical), YIN Fast (backward-anchored, low bass latency) "
           "or MPM (McLeod, one FFT per window, fastest lock).", "Detection",

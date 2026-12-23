@@ -40,20 +40,20 @@ python3 tests/ui_param_coverage.py              # ctest: ui_param_coverage
 | `pitchSource` | choice | - | - | Free | no | Free, Sidechain, MIDI Mono, MIDI Poly, Scale, MIDI Chord, Fixed Stack | FACTOR_RESOLVER |
 | `pitchReference` | choice | - | - | Target Note | no | Target Note, Fixed Root | FACTOR_RESOLVER |
 | `glideMs` | float | 0.0 … 3000.0 | 1.0 | 80.0 | yes | - | ENGINE |
-| `maxVoices` | int | 1 … 16 | 1 | 4 | no | - | POLY_ENGINE |
-| `voiceMix` | choice | - | - | 1/N | no | 1/N, 1/sqrt(N), Auto AGC | POLY_ENGINE |
+| `maxVoices` | int | 1 … 16 | 1 | 8 | no | - | POLY_ENGINE |
+| `voiceMix` | choice | - | - | Auto AGC | no | 1/N, 1/sqrt(N), Auto AGC | POLY_ENGINE |
 | `dryWet` | float | 0.0 … 100.0 | 0.1 | 100.0 | yes | - | POLY_ENGINE |
 | `spread` | float | 0.0 … 100.0 | 0.1 | 35.0 | yes | - | POLY_ENGINE |
 | `velocityFloor` | float | -90.0 … -12.0 | 0.1 | -48.0 | yes | - | MIDI_OUT |
 | `velocityCeiling` | float | -30.0 … 0.0 | 0.1 | -6.0 | yes | - | MIDI_OUT |
-| `engineMotor` | choice | - | - | Phase Vocoder | no | Phase Vocoder, PSOLA, Pitch-Sync FFT, WSOLA, Multi-Res FFT | POLY_ENGINE |
+| `engineMotor` | choice | - | - | PSOLA | no | Phase Vocoder, PSOLA, Pitch-Sync FFT, WSOLA, Multi-Res FFT | POLY_ENGINE |
 | `formantShiftRatio` | float | 0.0 … 100.0 | 1.0 | 100.0 | yes | - | POLY_ENGINE |
 | `formantMix` | float | 0.0 … 100.0 | 1.0 | 100.0 | yes | - | POLY_ENGINE |
-| `pitchMinHz` | float | 20.0 … 500.0 | 1.0 | 25.0 | no | - | DETECTOR |
+| `pitchMinHz` | float | 20.0 … 500.0 | 1.0 | 60.0 | no | - | DETECTOR |
 | `pitchMaxHz` | float | 500.0 … 4000.0 | 1.0 | 1200.0 | no | - | DETECTOR |
 | `lpcOrder` | int | 4 … 64 | 1 | 64 | no | - | POLY_ENGINE |
 | `trackingResponsiveness` | float | 0.2 … 4.0 | 0.05 | 1.0 | yes | - | DETECTOR |
-| `formantMode` | choice | - | - | Off | no | Off, Preserve, Flatten | POLY_ENGINE |
+| `formantMode` | choice | - | - | Preserve | no | Off, Preserve, Flatten | POLY_ENGINE |
 | `psyncWindowMs` | float | 5.0 … 200.0 | 1.0 | 40.0 | no | - | POLY_ENGINE |
 | `pitchWheelRange` | int | 0 … 24 | 1 | 2 | no | - | FACTOR_RESOLVER |
 | `velocityDepth` | float | 0.0 … 100.0 | 1.0 | 0.0 | yes | - | POLY_ENGINE |
@@ -62,7 +62,7 @@ python3 tests/ui_param_coverage.py              # ctest: ui_param_coverage
 | `multiResShortFft` | choice | - | - | Auto | no | Auto, 512, 1024, 2048 | POLY_ENGINE |
 | `multiResSplitHz` | float | 400.0 … 4000.0 | 10.0 | 1400.0 | yes | - | POLY_ENGINE |
 | `beatboxBypass` | choice | - | - | Off | no | Off, DSP | POLY_ENGINE |
-| `formantModel` | choice | - | - | Classic LPC | no | Classic LPC, Cepstrum LPC | POLY_ENGINE |
+| `formantModel` | choice | - | - | Cepstrum LPC | no | Classic LPC, Cepstrum LPC | POLY_ENGINE |
 | `harmonyKey` | choice | - | - | C | yes | C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B | POLY_ENGINE |
 | `harmonyScale` | choice | - | - | Major | yes | Major, Natural Minor, Harmonic Minor, Melodic Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, Major Pentatonic, Minor Pentatonic, Blues | POLY_ENGINE |
 | `harmonyVoicing` | choice | - | - | Triad Close | yes | 3rd Above, 3rd Below, 5th / Power, Octave Bass, 3rd + 5th Above, Triad Close, Triad + Bass, Triad Open, 4-Part 7th, Cluster, SATB Choir, 3 Tenors, 3 Altos, Gospel SATB, Bass + Close, Custom Choir, Big Choir (8v) | POLY_ENGINE |
@@ -103,7 +103,7 @@ python3 tests/ui_param_coverage.py              # ctest: ui_param_coverage
 | `detectorSyncMs` | float | 0.0 … 80.0 | 1.0 | 54.0 | no | - | POLY_ENGINE |
 | `wetAttackSwellMs` | float | 0.0 … 60.0 | 1.0 | 0.0 | yes | - | POLY_ENGINE |
 | `detectorSyncMode` | choice | - | - | Off | no | Off, Auto, Manual | POLY_ENGINE |
-| `pitchDetector` | choice | - | - | YIN | no | YIN, YIN Fast, MPM | DETECTOR |
+| `pitchDetector` | choice | - | - | YIN Fast | no | YIN, YIN Fast, MPM | DETECTOR |
 | `refPitchDetector` | choice | - | - | YIN | no | YIN, YIN Fast, MPM | DETECTOR |
 | `refDetectionProfile` | choice | - | - | Vocal | no | Vocal, Bass | DETECTOR |
 | `refPitchMinHz` | float | 20.0 … 500.0 | 1.0 | 25.0 | no | - | DETECTOR |

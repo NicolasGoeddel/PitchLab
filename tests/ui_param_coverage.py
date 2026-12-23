@@ -246,8 +246,13 @@ def parse_code_params(text, choice_arrays):
             sym = fields[8].strip()
             param["choices"] = choice_arrays.get(sym, [])
             idx = _parse_number(fields[5])
-            param["default_index"] = (
-                int(round(idx)) if idx is not None else None)
+            if idx is not None:
+                param["default_index"] = int(round(idx))
+            elif ("PL_FNN_MODEL_COUNT + 1" in fields[5]
+                  and param["choices"]):
+                param["default_index"] = len(param["choices"]) - 1
+            else:
+                param["default_index"] = None
         elif type_short == "bool":
             dv = _parse_number(fields[5])
             param["default"] = (dv is not None and round(dv) == 1)

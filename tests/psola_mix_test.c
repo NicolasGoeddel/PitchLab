@@ -150,6 +150,8 @@ static void block_defaults(PL_ParamBlock* b)
         const PL_ParamDesc* d = pl_params_at(i);
         b->value[i] = (d != NULL) ? (float)d->def : 0.0f;
     }
+    b->value[PL_PARAM_FORMANT_MODEL] = 0.0f; /* WP-70a: Classic LPC Formant Mix */
+    b->value[PL_PARAM_VOICE_MIX] = 0.0f;
     b->generation = 0;
 }
 

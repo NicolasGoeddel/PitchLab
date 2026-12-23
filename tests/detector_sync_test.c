@@ -770,6 +770,7 @@ static void test_ds8(void)
     b.value[PL_PARAM_PITCH_SOURCE]      = (float)PL_SRC_HARMONY_SCALE;
     b.value[PL_PARAM_DETECTION_PROFILE] = (float)PL_DETECT_PROFILE_BASS;
     b.value[PL_PARAM_PITCH_MIN_HZ]      = 25.0f;
+    b.value[PL_PARAM_PITCH_DETECTOR]    = (float)PL_DETECT_ALGO_YIN;
     b.value[PL_PARAM_DETECTOR_SYNC_MODE]= (float)PL_POLY_SYNC_AUTO;
     inst = ds_make_instance(&b);
     if (inst == NULL) {
@@ -797,6 +798,7 @@ static void test_ds9(void)
     b.value[PL_PARAM_PITCH_SOURCE]      = (float)PL_SRC_FREE;
     b.value[PL_PARAM_DETECTION_PROFILE] = (float)PL_DETECT_PROFILE_BASS;
     b.value[PL_PARAM_PITCH_MIN_HZ]      = 25.0f;
+    b.value[PL_PARAM_PITCH_DETECTOR]    = (float)PL_DETECT_ALGO_YIN;
     b.value[PL_PARAM_DETECTOR_SYNC_MODE]= (float)PL_POLY_SYNC_AUTO;
     inst = ds_make_instance(&b);
     if (inst == NULL) {
@@ -863,6 +865,7 @@ static void test_ds10(void)
     b.value[PL_PARAM_PITCH_SOURCE]      = (float)PL_SRC_HARMONY_SCALE;
     b.value[PL_PARAM_DETECTION_PROFILE] = (float)PL_DETECT_PROFILE_VOCAL;
     b.value[PL_PARAM_PITCH_MIN_HZ]      = 60.0f;
+    b.value[PL_PARAM_PITCH_DETECTOR]    = (float)PL_DETECT_ALGO_YIN;
     b.value[PL_PARAM_DETECTOR_SYNC_MODE]= (float)PL_POLY_SYNC_AUTO;
     inst = ds_make_instance(&b);
     if (inst == NULL) {

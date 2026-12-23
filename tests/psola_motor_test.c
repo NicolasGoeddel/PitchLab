@@ -140,6 +140,8 @@ int main(void)
     memset(g_outR, 0, sizeof(g_outR));
 
     block_defaults(&b);
+    b.value[PL_PARAM_ENGINE_MOTOR] = 0.0f; /* Phase Vocoder als Ausgangspunkt */
+    b.value[PL_PARAM_FORMANT_MODE] = 0.0f;
     b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_FREE;
     b.value[PL_PARAM_DRY_WET] = 100.0f;
 

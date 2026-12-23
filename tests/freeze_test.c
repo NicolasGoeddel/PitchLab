@@ -2114,6 +2114,10 @@ static void test_f15_live_note_retrigger(void)
         double baselineRms = 0.0, minRms = 1.0e9, tailRms = 0.0;
 
         block_defaults(&b);
+        b.value[PL_PARAM_ENGINE_MOTOR] = 0.0f;
+        b.value[PL_PARAM_FORMANT_MODE] = 0.0f;
+        b.value[PL_PARAM_VOICE_MIX] = 0.0f;
+        b.value[PL_PARAM_PITCH_DETECTOR] = 0.0f;
         b.value[PL_PARAM_PITCH_SOURCE] = (float)PL_SRC_HARMONY_SCALE;
         b.value[PL_PARAM_PITCH_REFERENCE] = (float)PL_REF_SNAP_TO_NOTE;
         b.value[PL_PARAM_HARMONY_KEY] = 0.0f;

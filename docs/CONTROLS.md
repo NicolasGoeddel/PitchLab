@@ -20,8 +20,8 @@ Always visible at the top of the editor for fast live access.
 - **Pitch Mode** (`pitchSource` · choices: Free, Sidechain, MIDI Mono, MIDI Poly, Scale, MIDI Chord, Fixed Stack · default Free) — Chooses how PitchLab decides the pitch of each voice.
 - **Pitch Offset** (`pitchSemitones` · -24.0 to 24.0 · default 0.0) — Shifts the whole voice by a fixed number of semitones.
 - **Freeze** (`freezeActive` · bool · default off) — Hold-to-Sample trigger for the Audio Freeze loop.
-- **Pitch Engine** (`engineMotor` · choices: Phase Vocoder, PSOLA, Pitch-Sync FFT, WSOLA, Multi-Res FFT · default Phase Vocoder) — Selects the pitch-shifting algorithm behind the voices.
-- **Formant** (`formantMode` · choices: Off, Preserve, Flatten · default Off) — Chooses how the formant stage treats the spectral envelope.
+- **Pitch Engine** (`engineMotor` · choices: Phase Vocoder, PSOLA, Pitch-Sync FFT, WSOLA, Multi-Res FFT · default PSOLA) — Selects the pitch-shifting algorithm behind the voices.
+- **Formant** (`formantMode` · choices: Off, Preserve, Flatten · default Preserve) — Chooses how the formant stage treats the spectral envelope.
 - **Beatbox Bypass** (`beatboxBypass` · choices: Off, DSP · default Off) — Separates drums from vocals before pitch shifting.
 - **Dry/Wet** (`dryWet` · 0.0 to 100.0 · default 100.0) — Blends the untouched input with the pitch-shifted signal.
 
@@ -83,13 +83,13 @@ Formant stage, LPC depth and beatbox pre-processing.
 
 ### Formant
 
-_`formantMode` · choices: Off, Preserve, Flatten · default Off_
+_`formantMode` · choices: Off, Preserve, Flatten · default Preserve_
 
 Chooses how the formant stage treats the spectral envelope. Off bypasses it, Preserve keeps the envelope in place and Flatten removes it. Preserve is the natural vocal setting.
 
 ### Formant Model
 
-_`formantModel` · choices: Classic LPC, Cepstrum LPC · default Classic LPC_
+_`formantModel` · choices: Classic LPC, Cepstrum LPC · default Cepstrum LPC_
 
 Chooses the formant model used in Preserve mode. Classic LPC is the built-in analysis; Cepstrum LPC uses the smooth Phase-Vocoder log envelope for softer highs with full bass; NN models add learned detail (locking LPC order to 64).
 
@@ -307,7 +307,7 @@ How far a note gap may be and still slide, from Off to Always. One slider covers
 
 ### Max Voices
 
-_`maxVoices` · 1 to 16 · default 4_
+_`maxVoices` · 1 to 16 · default 8_
 
 Limits how many notes can sound at the same time. More voices allow richer chords but cost more CPU. Older notes are stolen gracefully when the limit is reached.
 
@@ -319,7 +319,7 @@ Doubles notes or harmony voices up to Max Voices. Off (1x) is the bit-identical 
 
 ### Voice Gain
 
-_`voiceMix` · choices: 1/N, 1/sqrt(N), Auto AGC · default 1/N_
+_`voiceMix` · choices: 1/N, 1/sqrt(N), Auto AGC · default Auto AGC_
 
 Chooses how the voices are summed in level. 1/N is phase-coherent headroom: it stays level-neutral for coherent chords but gets quieter on decorrelated 16-voice engines. 1/sqrt(N) keeps constant power for decorrelated choruses and unison. Auto AGC matches the dry loudness automatically. It changes gain, not tuning.
 
@@ -427,7 +427,7 @@ Selects source-specific pitch detection rules. Vocal protects against vocal fry 
 
 ### Pitch Min
 
-_`pitchMinHz` · 20.0 to 500.0 · default 25.0_
+_`pitchMinHz` · 20.0 to 500.0 · default 60.0_
 
 Sets the lowest pitch the detector will look for. Lower it for bass or kick-heavy material, raise it to avoid triggering on rumble. It pairs with the maximum.
 
@@ -487,7 +487,7 @@ Sets the minimum Input 2 loudness for pitch detection. -66 dBFS tracks almost ev
 
 ### Pitch Detector
 
-_`pitchDetector` · choices: YIN, YIN Fast, MPM · default YIN_
+_`pitchDetector` · choices: YIN, YIN Fast, MPM · default YIN Fast_
 
 Chooses how Input 1 (Main) is pitch-tracked. YIN is the legacy detector: bit-identical, very stable on vocal consonant bursts and staccato chords. YIN Fast is backward-anchored and locks low bass notes about 16 ms earlier. MPM uses one FFT per window, is CPU-cheapest and locks riffs and high notes fastest.
 

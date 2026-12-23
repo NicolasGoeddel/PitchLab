@@ -473,14 +473,14 @@ int main(void)
 
         d = pl_params_find("voiceMix");
         CHECK(d && strings_equal(d->choices, d->nChoices, mixChoices, 3));
-        CHECK(d && d->def == 0.0);
+        CHECK(d && d->def == 2.0);
 
-        /* WP-48b / Paket D / Paket F: Motor-Choice; Default 0 = Phase Vocoder.
+        /* WP-48b / Paket D / Paket F: Motor-Choice; Default 1 = PSOLA.
          * Indizes 0..3 bleiben stabil; Index 4 = Multi-Res FFT. */
         d = pl_params_find("engineMotor");
         CHECK(d && d->type == PL_PARAM_CHOICE);
         CHECK(d && strings_equal(d->choices, d->nChoices, motorChoices, 5));
-        CHECK(d && d->def == 0.0);
+        CHECK(d && d->def == 1.0);
         CHECK(d && d->automatable == 0);
         CHECK(pl_params_index_of("engineMotor") == PL_PARAM_ENGINE_MOTOR);
 
@@ -492,12 +492,12 @@ int main(void)
         CHECK(d && d->automatable == 0);
         CHECK(pl_params_index_of("psyncWindowMs") == PL_PARAM_PSYNC_WINDOW_MS);
 
-        /* WP-61: Formant-Modus; Default 0 = aus, Indizes fest. */
+        /* WP-61: Formant-Modus; Default 1 = Preserve, Indizes fest. */
         d = pl_params_find("formantMode");
         CHECK(d && d->type == PL_PARAM_CHOICE);
         CHECK(d && strings_equal(d->choices, d->nChoices,
                                  formantModeChoices, 3));
-        CHECK(d && d->def == 0.0);
+        CHECK(d && d->def == 1.0);
         CHECK(d && d->automatable == 0);
         CHECK(pl_params_index_of("formantMode") == PL_PARAM_FORMANT_MODE);
         CHECK(strcmp(pl_params_choice_label(PL_PARAM_FORMANT_MODE, 1),
@@ -566,7 +566,7 @@ int main(void)
         if (PL_FNN_MODEL_COUNT > 0)
             CHECK(d && strcmp(d->choices[1], PL_FNN_MODEL_NAMES[0]) == 0);
         CHECK(d && strcmp(d->choices[1 + PL_FNN_MODEL_COUNT], "Cepstrum LPC") == 0);
-        CHECK(d && d->def == 0.0 && d->automatable == 0);
+        CHECK(d && d->def == (double)(PL_FNN_MODEL_COUNT + 1) && d->automatable == 0);
         CHECK(pl_params_index_of("formantModel") == PL_PARAM_FORMANT_MODEL);
 
         /* WP-95: Detection-Profil (Choice Vocal/Bass) und Pegelgate. */
@@ -605,7 +605,7 @@ int main(void)
             for (k = 0; k < 2; ++k) {
                 d = pl_params_find(detIds[k]);
                 CHECK(d && d->type == PL_PARAM_CHOICE);
-                CHECK(d && d->nChoices == 3 && d->def == 0.0);
+                CHECK(d && d->nChoices == 3 && d->def == (k == 0 ? 1.0 : 0.0));
                 CHECK(d && d->max == 2.0);
                 CHECK(d && d->automatable == 0);
                 CHECK(d && strcmp(d->choices[0], "YIN") == 0);

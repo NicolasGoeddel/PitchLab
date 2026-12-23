@@ -168,6 +168,14 @@ static void block_defaults(PL_ParamBlock* b)
         const PL_ParamDesc* d = pl_params_at(i);
         b->value[i] = (d != NULL) ? (float)d->def : 0.0f;
     }
+    /* Explicit Phase-Vocoder baseline for unified-mode 128+FFT latency checks. */
+    b->value[PL_PARAM_ENGINE_MOTOR]   = 0.0f;
+    b->value[PL_PARAM_FORMANT_MODE]   = 0.0f;
+    b->value[PL_PARAM_FORMANT_MODEL]  = 0.0f;
+    b->value[PL_PARAM_MAX_VOICES]     = 4.0f;
+    b->value[PL_PARAM_VOICE_MIX]      = 0.0f;
+    b->value[PL_PARAM_PITCH_DETECTOR] = 0.0f;
+    b->value[PL_PARAM_PITCH_MIN_HZ]   = 25.0f;
     b->generation = 0;
 }
 

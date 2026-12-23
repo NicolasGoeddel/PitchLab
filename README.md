@@ -35,6 +35,74 @@ Built around a host-neutral, real-time-safe **pure C11** DSP core with a lightwe
 - **Frozen Vocal Pads:** Hold the `Freeze` button to capture a sustained vocal vowel and play it back as a lush, crossfaded polyphonic pad.
 - **Audio-to-MIDI Tracking:** Drive external synthesizers from vocals, bass, or monophonic instruments using the latency-compensated MIDI output.
 
+## Audio Examples
+
+Click any example below to expand and play it directly in your browser. All demos were recorded live with a single dry vocal track processed by PitchLab.
+
+### 1. Amazing Grace — Live MIDI Chord Harmonizer
+
+Basic chords played live on a MIDI keyboard in **MIDI Chord** mode while singing the melody.
+
+<details>
+<summary><strong>a) Original (100 % Dry)</strong> — unprocessed lead vocal</summary>
+
+https://github.com/user-attachments/assets/cd23a200-a9ca-48a1-bc57-8662003fd43a
+
+</details>
+
+<details>
+<summary><strong>b) 3 Tenors</strong> — <code>3 Tenors</code> harmony preset, MIDI Chord mode (100 % Wet)</summary>
+
+https://github.com/user-attachments/assets/f9f1dabb-99dc-4ad3-9c9c-d22cc0aef4b8
+
+</details>
+
+<details>
+<summary><strong>c) Big Choir</strong> — <code>Big Choir</code> harmony preset, MIDI Chord mode (100 % Wet)</summary>
+
+https://github.com/user-attachments/assets/2d8591d1-9b66-40c3-85f5-2f4a9cbb0e7a
+
+</details>
+
+<details>
+<summary><strong>d) Big Choir (50 % Dry/Wet)</strong> — <code>Big Choir</code> blended with the dry lead vocal</summary>
+
+https://github.com/user-attachments/assets/c600d513-05b6-43f3-b53d-d683f95765d9
+
+</details>
+
+### 2. Ode to Joy — Polyphonic MIDI Choir
+
+Single dry vocal driven by a polyphonic MIDI arrangement in **MIDI Poly** mode with the `Warm Choir` humanize preset (MIDI arrangement from [Mutopia Project #528](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=528)).
+
+<details>
+<summary><strong>a) Original (100 % Dry)</strong> — unprocessed lead vocal</summary>
+
+https://github.com/user-attachments/assets/0d313383-86d2-474a-bd54-541a19375b7a
+
+</details>
+
+<details>
+<summary><strong>b) WSOLA Engine</strong> — MIDI Poly + <code>Warm Choir</code> humanize preset (100 % Wet)</summary>
+
+https://github.com/user-attachments/assets/1e8f4281-15c5-4e28-ad90-5c10565a9f61
+
+</details>
+
+<details>
+<summary><strong>c) Phase Vocoder Engine</strong> — same MIDI Poly + <code>Warm Choir</code> setup with Phase Vocoder (100 % Wet)</summary>
+
+https://github.com/user-attachments/assets/f977be1f-84b3-4f4c-a911-20f6c5420393
+
+</details>
+
+<details>
+<summary><strong>d) WSOLA Engine (55 % Dry/Wet)</strong> — <code>WSOLA</code> + <code>Warm Choir</code> blended with the dry lead vocal</summary>
+
+https://github.com/user-attachments/assets/1d5df8d6-29bf-40db-bf7b-2ec2c8e316fb
+
+</details>
+
 ## Download & Install
 
 Pre-built binaries are available on the [**GitHub Releases**](https://github.com/NicolasGoeddel/PitchLab/releases) page (with `SHA256SUMS.txt` checksums). Choose the archive for your operating system:

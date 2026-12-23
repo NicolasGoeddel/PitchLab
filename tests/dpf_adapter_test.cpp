@@ -334,6 +334,7 @@ void testDpf3Latency()
     PitchLabDpfPlugin plugin;
     plugin.testPrepare(48000.0, kBlock);
     plugin.testSetParameter(PL_PARAM_PITCH_SOURCE, 3.0f);
+    plugin.testSetParameter(PL_PARAM_ENGINE_MOTOR, 0.0f); /* Phase Vocoder */
     settle(plugin);
 
     const uint32_t latVocoder = plugin.uiReportedLatency();
