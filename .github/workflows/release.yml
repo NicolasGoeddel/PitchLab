@@ -78,7 +78,7 @@ jobs:
             archive_ext: zip
           - os: macos-latest
             platform: macos-arm64
-            formats: "clap;lv2;vst3;jack"
+            formats: "clap;lv2;vst3;au;jack"
             archive_ext: zip
     steps:
       - name: Checkout with submodules
@@ -173,6 +173,7 @@ jobs:
           for art in \
             build-release/bin/PitchLab.vst3 \
             build-release/bin/PitchLab.clap \
+            build-release/bin/PitchLab.component \
             build-release/bin/PitchLab.app; do
             if [ -e "$art" ]; then
               codesign --force --deep --sign - "$art"
@@ -192,6 +193,47 @@ jobs:
               codesign --force --sign - "$f"
             done
           fi
+          for art in \
+            build-release/bin/PitchLab.vst3 \
+            build-release/bin/PitchLab.clap \
+            build-release/bin/PitchLab.component \
+            build-release/bin/PitchLab.app; do
+            if [ -e "$art" ]; then
+              codesign --verify --deep --strict "$art"
+            fi
+          done
+
+      - name: AU smoke check (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          AU="build-release/bin/PitchLab.component"
+          if [ ! -d "$AU" ]; then
+            echo "ERROR: $AU was not built" >&2
+            exit 1
+          fi
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          rm -rf "$HOME/Library/Audio/Plug-Ins/Components/PitchLab.component"
+          cp -R "$AU" "$HOME/Library/Audio/Plug-Ins/Components/"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 2
+          echo "=== auval -a (PitchLab entries) ==="
+          AU_LIST=$(auval -a 2>/dev/null | grep -i pitchlab || true)
+          printf '%s\n' "$AU_LIST"
+          # DPF derives the AU type from the plugin shape. PitchLab has audio
+          # I/O plus MIDI in/out, which DPF maps to "aumf"
+          # (kAudioUnitType_MusicEffect); fall back to "aufx" if the build ever
+          # registers as a plain effect.
+          TYPE=""
+          if printf '%s\n' "$AU_LIST" | grep -qw aumf; then
+            TYPE="aumf"
+          elif printf '%s\n' "$AU_LIST" | grep -qw aufx; then
+            TYPE="aufx"
+          else
+            TYPE="aumf"
+          fi
+          echo "=== auval -v $TYPE PitL Plab ==="
+          auval -v "$TYPE" PitL Plab
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
@@ -350,6 +392,9 @@ jobs:
           cp -a build-release/bin/PitchLab.vst3 "dist/$PKG/"
           cp -a build-release/bin/PitchLab.clap "dist/$PKG/"
           cp -a build-release/bin/PitchLab.lv2 "dist/$PKG/"
+          if [ -d build-release/bin/PitchLab.component ]; then
+            cp -a build-release/bin/PitchLab.component "dist/$PKG/"
+          fi
           if [ -d build-release/bin/PitchLab.app ]; then
             cp -a build-release/bin/PitchLab.app "dist/$PKG/"
           else
@@ -360,23 +405,30 @@ jobs:
           PitchLab ${{ needs.meta.outputs.version }} - macOS (arm64)
 
           Included files:
-            PitchLab.vst3/ - VST3 plugin bundle
-            PitchLab.clap/ - CLAP plugin bundle
-            PitchLab.lv2/  - LV2 plugin bundle
-            PitchLab       - standalone application (or PitchLab.app)
+            PitchLab.vst3/      - VST3 plugin bundle
+            PitchLab.clap/      - CLAP plugin bundle
+            PitchLab.lv2/       - LV2 plugin bundle
+            PitchLab.component/ - Audio Unit (AUv2) plugin for Logic Pro
+            PitchLab            - standalone application (or PitchLab.app)
 
           Install (per user):
             mkdir -p ~/Library/Audio/Plug-Ins/VST3 \
                      ~/Library/Audio/Plug-Ins/CLAP \
-                     ~/Library/Audio/Plug-Ins/LV2
+                     ~/Library/Audio/Plug-Ins/LV2 \
+                     ~/Library/Audio/Plug-Ins/Components
             cp -R PitchLab.vst3 ~/Library/Audio/Plug-Ins/VST3/
             cp -R PitchLab.clap ~/Library/Audio/Plug-Ins/CLAP/
             cp -R PitchLab.lv2  ~/Library/Audio/Plug-Ins/LV2/
+            cp -R PitchLab.component ~/Library/Audio/Plug-Ins/Components/
             Standalone: move PitchLab (or PitchLab.app) to /Applications.
+
+          The Audio Unit is picked up by Logic Pro (and other AU hosts) after a
+          rescan or an AudioComponentRegistrar refresh.
 
           These builds are ad-hoc signed, not notarized. If macOS Gatekeeper
           blocks the build, clear the quarantine attribute once:
-            xattr -cr PitchLab.vst3 PitchLab.clap PitchLab.lv2 PitchLab
+            xattr -cr PitchLab.vst3 PitchLab.clap PitchLab.lv2 \
+                       PitchLab.component PitchLab
           (or right-click > Open in Finder for the standalone application.)
 
           Architecture: arm64 (Apple Silicon).
