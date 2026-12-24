@@ -231,14 +231,18 @@ void PitchLabDpfPlugin::initAudioPort(bool input, uint32_t index, AudioPort& por
 
     if (input)
     {
+        /* WP-120: clean mono main input + separate sidechain aux bus. */
         if (index == 0)
         {
-            port.name   = "input_1";
+            port.groupId = kPortGroupMono;
+            port.name = "input_1";
             port.symbol = "input_1";
         }
         else
         {
-            port.name   = "input_2";
+            port.hints |= kAudioPortIsSidechain;
+            port.groupId = kPortGroupNone;
+            port.name = "Sidechain";
             port.symbol = "input_2";
         }
     }
@@ -551,6 +555,8 @@ void PitchLabDpfPlugin::activate()
         std::lock_guard<std::mutex> lock(controlMutex);
         active_.store(true, std::memory_order_release);
         dspLoadReset_.store(true, std::memory_order_relaxed);
+        offlineReset_.store(true, std::memory_order_relaxed);
+        bridge.publishOfflineBounce(false, 0);
         prepareCore(sr, block);
     }
     startServiceThread();
@@ -561,6 +567,8 @@ void PitchLabDpfPlugin::deactivate()
     active_.store(false, std::memory_order_release);
     stopServiceThread();
     std::lock_guard<std::mutex> lock(controlMutex);
+    offlineReset_.store(true, std::memory_order_relaxed);
+    bridge.publishOfflineBounce(false, 0);
     releaseCore();
 }
 
@@ -571,6 +579,7 @@ void PitchLabDpfPlugin::sampleRateChanged(double newSampleRate)
     std::lock_guard<std::mutex> lock(controlMutex);
     sampleRate.store(newSampleRate, std::memory_order_relaxed);
     dspLoadReset_.store(true, std::memory_order_relaxed);
+    offlineReset_.store(true, std::memory_order_relaxed);
     if (active_.load(std::memory_order_acquire)
         && (!prepared.load(std::memory_order_relaxed)
             || newSampleRate != preparedSampleRate_))
@@ -597,6 +606,7 @@ void PitchLabDpfPlugin::prepareCore(double sr, uint32_t block)
     const uint32_t blocks = (block < 32u) ? 1024u : block;
     sampleRate.store(rate, std::memory_order_relaxed);
     maxBlock.store(blocks, std::memory_order_relaxed);
+    offlineReset_.store(true, std::memory_order_relaxed);
     preparedSampleRate_ = rate;
     preparedMaxBlock_ = blocks;
     prepareCount_.fetch_add(1u, std::memory_order_relaxed);
@@ -636,6 +646,7 @@ void PitchLabDpfPlugin::releaseCore()
     }
     uiLatency_.store(0u, std::memory_order_relaxed);
     reportedLatency.store(0u, std::memory_order_relaxed);
+    bridge.publishOfflineBounce(false, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -720,7 +731,8 @@ void PitchLabDpfPlugin::sinkWriteMidi(void* ctx, const MidiEvent& ev)
 
 void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* outputs,
                                     uint32_t frames, const MidiEvent* midiEvents,
-                                    uint32_t midiEventCount, MidiOutSink sink, void* sinkCtx)
+                                    uint32_t midiEventCount, MidiOutSink sink, void* sinkCtx,
+                                    bool offlineBounce)
 {
     if (instance == nullptr || frames == 0)
         return;
@@ -748,7 +760,9 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
         outCh[c] = (outputs[c] != nullptr) ? outputs[c] : nullptr;
     }
 
-    const bool uiVisible = bridge.isUiVisible();
+    /* WP-120: pause heavy visualization work during an offline bounce. The
+     * DSP path, MIDI I/O and latency reporting below never branch on this. */
+    const bool recordViz = bridge.isUiVisible() && !offlineBounce;
     float peakIn = 0.0f;
     float peakOutL = 0.0f;
     float peakOutR = 0.0f;
@@ -863,8 +877,7 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
          * host may pass in-place buffers (inputs[0] == outputs[0]). The
          * input ring write happens per sub-slice, so the following process()
          * only overwrites exactly the slice that was just captured. */
-        if (uiVisible)
-        {
+        if (recordViz) {
             const float* const monIn = inSlice[0];
             if (monIn != nullptr)
                 for (uint32_t i = 0; i < n; ++i)
@@ -878,8 +891,7 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
                             midiInStaging_.data(), nIn, outEv,
                             PL_INSTANCE_MAX_OUT_EVENTS, &nOut);
 
-        if (uiVisible)
-        {
+        if (recordViz) {
             const float* const outL = outSlice[0];
             const float* const outR = (outSlice[1] != nullptr)
                 ? outSlice[1] : outSlice[0];
@@ -907,31 +919,37 @@ void PitchLabDpfPlugin::processCore(const float* const* inputs, float* const* ou
         pos += n;
     }
 
-    if (uiVisible)
-        bridge.publishLevels(peakIn, peakOutL, peakOutR);
+    if (recordViz) bridge.publishLevels(peakIn, peakOutL, peakOutR);
 }
 
 void PitchLabDpfPlugin::run(const float** inputs, float** outputs, uint32_t frames,
                             const MidiEvent* midiEvents, uint32_t midiEventCount)
 {
-    /* Paket I.4b: realtime-safe DSP load measurement, only while the editor is
-     * visible (zero overhead when closed). steady_clock uses the Linux vDSO
-     * (CLOCK_MONOTONIC), so this is allocation- and lock-free. */
-    const bool measure = bridge.isUiVisible() && frames > 0u;
-    const auto t0 = measure ? std::chrono::steady_clock::now()
-                            : std::chrono::steady_clock::time_point{};
+    /* WP-120: one monotonic timestamp per block (vDSO on Linux, allocation-
+     * and lock-free) drives both the offline-bounce detector and the DSP load
+     * measurement. */
+    const int64_t t0Ns = (frames > 0u) ? DpfTelemetryBridge::steadyNowNs() : 0;
 
+    if (offlineReset_.exchange(false, std::memory_order_acq_rel)) offlineDetector_.reset();
     if (dspLoadReset_.exchange(false, std::memory_order_acq_rel))
         dspLoadSmoothed_ = 0.0f;
 
+    bool offlineNow = false;
+    if (frames > 0u) {
+        const double sr = std::max(8000.0, sampleRate.load(std::memory_order_relaxed));
+        offlineNow = offlineDetector_.onBlock(frames, sr, t0Ns);
+        bridge.publishOfflineBounce(offlineNow, t0Ns);
+    }
+
+    const bool measure = bridge.isUiVisible() && frames > 0u && !offlineNow;
+
     processCore(inputs, outputs, frames, midiEvents, midiEventCount,
-                &PitchLabDpfPlugin::sinkWriteMidi, this);
+                &PitchLabDpfPlugin::sinkWriteMidi, this, offlineNow);
 
     if (measure)
     {
-        const auto t1 = std::chrono::steady_clock::now();
         const double elapsedSec =
-            std::chrono::duration<double>(t1 - t0).count();
+            static_cast<double>(DpfTelemetryBridge::steadyNowNs() - t0Ns) * 1.0e-9;
         const double sr = std::max(
             8000.0, sampleRate.load(std::memory_order_relaxed));
         const double budgetSec = static_cast<double>(frames) / sr;
@@ -1009,7 +1027,7 @@ void PitchLabDpfPlugin::testRun(const float* const* inputs, float* const* output
                                 uint32_t maxMidiOut, uint32_t* midiOutCount)
 {
     TestSinkCtx ctx { midiOut, maxMidiOut, 0u };
-    processCore(inputs, outputs, frames, midiEvents, midiEventCount, &testSink, &ctx);
+    processCore(inputs, outputs, frames, midiEvents, midiEventCount, &testSink, &ctx, false);
     if (midiOutCount != nullptr)
         *midiOutCount = ctx.count;
 
@@ -1023,6 +1041,39 @@ void PitchLabDpfPlugin::testRun(const float* const* inputs, float* const* output
             setLatency(lat);
         }
     }
+}
+
+void PitchLabDpfPlugin::testRunAt(const float* const* inputs, float* const* outputs,
+                                  uint32_t frames, const MidiEvent* midiEvents,
+                                  uint32_t midiEventCount, MidiEvent* midiOut, uint32_t maxMidiOut,
+                                  uint32_t* midiOutCount, int64_t nowNs)
+{
+    TestSinkCtx ctx{midiOut, maxMidiOut, 0u};
+
+    bool offlineNow = false;
+    if (frames > 0u) {
+        const double sr = std::max(8000.0, sampleRate.load(std::memory_order_relaxed));
+        offlineNow = offlineDetector_.onBlock(frames, sr, nowNs);
+        bridge.publishOfflineBounce(offlineNow, nowNs);
+    }
+
+    processCore(inputs, outputs, frames, midiEvents, midiEventCount, &testSink, &ctx, offlineNow);
+    if (midiOutCount != nullptr) *midiOutCount = ctx.count;
+
+    if (instance != nullptr) {
+        const uint32_t lat = static_cast<uint32_t>(pl_instance_latency(instance));
+        uiLatency_.store(lat, std::memory_order_relaxed);
+        if (lat != reportedLatency.load(std::memory_order_relaxed)) {
+            reportedLatency.store(lat, std::memory_order_relaxed);
+            setLatency(lat);
+        }
+    }
+}
+
+void PitchLabDpfPlugin::testResetOfflineDetector()
+{
+    offlineDetector_.reset();
+    bridge.publishOfflineBounce(false, 0);
 }
 
 #endif // PL_DPF_TEST_HOOKS

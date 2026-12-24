@@ -1155,4 +1155,45 @@ void PitchLabDpfUI::drawDeck(ImVec2 pos, ImVec2 size)
     }
 }
 
+// ---------------------------------------------------------------------------
+// WP-120: offline-bounce status overlay
+// ---------------------------------------------------------------------------
+void PitchLabDpfUI::drawOfflineBounceOverlay(ImVec2 win)
+{
+    const Theme& t = theme();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    /* Fullscreen translucent backdrop. */
+    dl->AddRectFilled(ImVec2(0.0f, 0.0f), win, ac(t.bgOuter, 0.74f));
+
+    const float cardW = std::min(400.0f, win.x - 40.0f);
+    const float cardH = 132.0f;
+    const ImVec2 cardMin((win.x - cardW) * 0.5f, (win.y - cardH) * 0.5f);
+    const ImVec2 cardMax(cardMin.x + cardW, cardMin.y + cardH);
+
+    panel(dl, cardMin, cardMax, t.bgPanel, ac(t.amber, 0.65f), 6.0f, 1.5f);
+
+    /* Top status badge. */
+    badge(dl, ImVec2(cardMin.x + 20.0f, cardMin.y + 16.0f), "OFFLINE BOUNCE", t.amber,
+          ac(t.amber, 0.16f), ac(t.amber, 0.55f), 18.0f);
+
+    text(dl, ImVec2(cardMin.x + 20.0f, cardMin.y + 44.0f), t.text,
+         "Rendering Faster Than Real Time", 14.0f, uiFont());
+    text(dl, ImVec2(cardMin.x + 20.0f, cardMin.y + 68.0f), t.textSecond,
+         "UI controls & 60 Hz analyzers paused - DSP audio is unaffected.", 11.0f, uiFont());
+
+    /* Subtle animated indeterminate progress bar. */
+    const float trackX = cardMin.x + 20.0f;
+    const float trackW = cardMax.x - 20.0f - trackX;
+    const float trackY = cardMax.y - 24.0f;
+    const float trackH = 5.0f;
+    dl->AddRectFilled(ImVec2(trackX, trackY), ImVec2(trackX + trackW, trackY + trackH),
+                      t.bgElevated, 2.5f);
+    const float segW = trackW * 0.28f;
+    const float phase = 0.5f + 0.5f * static_cast<float>(std::sin(nowSeconds() * 3.5));
+    const float segX = trackX + phase * (trackW - segW);
+    dl->AddRectFilled(ImVec2(segX, trackY), ImVec2(segX + segW, trackY + trackH),
+                      ac(t.amber, 0.85f), 2.5f);
+}
+
 END_NAMESPACE_DISTRHO

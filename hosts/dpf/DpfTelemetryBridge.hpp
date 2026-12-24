@@ -15,6 +15,7 @@
 #define PL_DPF_TELEMETRY_BRIDGE_HPP_INCLUDED
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 
@@ -37,6 +38,31 @@ class DpfTelemetryBridge
 {
 public:
     static constexpr uint32_t kRingCapacity = 1u << 16;  /* 65536 samples */
+
+    /* WP-120: shared monotonic clock for plugin, UI and tests. */
+    static int64_t steadyNowNs() noexcept
+    {
+        using namespace std::chrono;
+        return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+    }
+
+    /* WP-120: offline-bounce status with a UI-side stale timeout so the
+     * overlay clears automatically when the host stops calling run(). */
+    static constexpr int64_t kOfflineStaleTimeoutNs = 350000000LL; /* 350 ms */
+
+    void publishOfflineBounce(bool active, int64_t nowNs) noexcept
+    {
+        if (active) offlineLastBlockNs.store(nowNs, std::memory_order_relaxed);
+        offlineBounce.store(active, std::memory_order_release);
+    }
+
+    bool isOfflineBounce(int64_t nowNs = steadyNowNs()) const noexcept
+    {
+        if (!offlineBounce.load(std::memory_order_acquire)) return false;
+        const int64_t lastNs = offlineLastBlockNs.load(std::memory_order_relaxed);
+        const int64_t ageNs = nowNs - lastNs;
+        return (ageNs >= 0 && ageNs <= kOfflineStaleTimeoutNs);
+    }
 
     /* UI -> Audio preview keyboard (clickable piano). Single-producer /
      * single-consumer, allocation-free. */
@@ -232,6 +258,8 @@ public:
 private:
     std::atomic<PL_Instance*> instPtr{nullptr};
     std::atomic<bool> uiVisible{false};
+    std::atomic<bool> offlineBounce{false};
+    std::atomic<int64_t> offlineLastBlockNs{0};
     std::atomic<float> peakInDb{0.0f};
     std::atomic<float> peakOutLDb{0.0f};
     std::atomic<float> peakOutRDb{0.0f};

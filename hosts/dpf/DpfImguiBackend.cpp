@@ -17,4 +17,13 @@ void imguiGlUseProgram(unsigned int program)
     glUseProgram(static_cast<GLuint>(program));
 }
 
+/* WP-120 T3 Stage 1: query the active GL viewport (x, y, w, h). */
+void imguiGlGetViewport(int out[4])
+{
+    GLint vp[4] = {0, 0, 0, 0};
+    glGetIntegerv(GL_VIEWPORT, vp);
+    for (int i = 0; i < 4; ++i)
+        out[i] = static_cast<int>(vp[i]);
+}
+
 } // namespace pldpf

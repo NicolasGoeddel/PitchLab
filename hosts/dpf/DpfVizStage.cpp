@@ -26,6 +26,11 @@
 
 namespace pldpf {
 
+int64_t DpfVizHost::vizNowNs() const
+{
+    return DpfTelemetryBridge::steadyNowNs();
+}
+
 using namespace viz_detail;
 
 #if defined(PL_DPF_TEST_HOOKS) && PL_DPF_TEST_HOOKS
@@ -372,6 +377,10 @@ bool DpfVizStage::allAtFloor() const
 
 void DpfVizStage::computeSpectra(DpfVizHost& host, const PL_UiState& ui)
 {
+    /* WP-120: freeze the last rendered curves during an offline bounce:
+     * zero copyRecent(), zero FFT, zero formant estimation. */
+    if (offlinePaused_) return;
+
     ensureFft();
     if (rfft_ == nullptr)
         return;
@@ -1097,10 +1106,22 @@ void DpfVizStage::draw(DpfVizHost& host, ImVec2 pos, ImVec2 size, float dt)
     ImDrawList* dl = ImGui::GetWindowDrawList();
     lastDt_ = dt;
 
+    /* WP-120: pause the heavy 60 Hz analyzers and history sampling while the
+     * host renders faster than real time. */
+    offlinePaused_ = false;
+    {
+        const DpfTelemetryBridge* const tel = host.vizTelemetry();
+        offlinePaused_ = (tel != nullptr && tel->isOfflineBounce(host.vizNowNs()));
+    }
+
     /* WP-89: leaving the spectrum tab mid-drag must not leave the host edit
      * gesture open or the split line stuck to the cursor. */
-    if (tab_ != TabSpectrum)
-        cancelSplitDrag(host);
+    if (tab_ != TabSpectrum || offlinePaused_) cancelSplitDrag(host);
+
+    if (offlinePaused_ && previewHeldNote_ >= 0) {
+        host.vizPreviewNote(previewHeldNote_, false);
+        previewHeldNote_ = -1;
+    }
 
     panel(dl, pos, ImVec2(pos.x + size.x, pos.y + size.y), t.bgPlugin, t.border,
           4.0f, 1.0f);
@@ -1111,17 +1132,17 @@ void DpfVizStage::draw(DpfVizHost& host, ImVec2 pos, ImVec2 size, float dt)
     if (host.vizTelemetry() != nullptr)
         haveUi = host.vizTelemetry()->getUi(ui);
 
-    /* Sample the pitch history at ~60 Hz. */
-    sampleAccum_ += dt;
-    const float perc = haveUi ? ui.bbPercRms : 0.0f;
-    const bool hit = perc > 0.02f && perc > lastPercRms_ * 1.6f;
-    if (sampleAccum_ >= (1.0f / 60.0f) || histCount_ == 0)
-    {
-        pushHistory(ui, perc, host.vizParam(PL_PARAM_A4));
-        hist_[ (histWrite_ - 1 + kHistoryCapacity) % kHistoryCapacity ].percHit
-            = hit ? 1 : 0;
-        lastPercRms_ = perc;
-        sampleAccum_ = 0.0f;
+    /* Sample the pitch history at ~60 Hz (paused during an offline bounce). */
+    if (!offlinePaused_) {
+        sampleAccum_ += dt;
+        const float perc = haveUi ? ui.bbPercRms : 0.0f;
+        const bool hit = perc > 0.02f && perc > lastPercRms_ * 1.6f;
+        if (sampleAccum_ >= (1.0f / 60.0f) || histCount_ == 0) {
+            pushHistory(ui, perc, host.vizParam(PL_PARAM_A4));
+            hist_[(histWrite_ - 1 + kHistoryCapacity) % kHistoryCapacity].percHit = hit ? 1 : 0;
+            lastPercRms_ = perc;
+            sampleAccum_ = 0.0f;
+        }
     }
 
     const ImVec2 content(pos.x + 10.0f, pos.y + 48.0f);

@@ -23,6 +23,7 @@
  */
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -85,6 +86,8 @@ float xToFreq(float x)
 struct MockHost : pldpf::DpfVizHost
 {
     DpfTelemetryBridge bridge;
+    /* WP-120: synthetic clock for deterministic offline-bounce tests. */
+    int64_t nowNs = 0;
     float params[PL_PARAM_COUNT] = {};
     int   beginEdits[PL_PARAM_COUNT] = {};
     int   endEdits[PL_PARAM_COUNT] = {};
@@ -103,6 +106,7 @@ struct MockHost : pldpf::DpfVizHost
     }
 
     const DpfTelemetryBridge* vizTelemetry() const override { return &bridge; }
+    int64_t vizNowNs() const override { return nowNs; }
     double vizSampleRate() const override { return sr; }
     float vizParam(int index) const override
     {
@@ -1309,6 +1313,89 @@ void testV9FreezePianoRoll()
 }
 
 /* ------------------------------------------------------------------ */
+/* V10 - WP-120: Offline-Bounce pausiert Analyzer & Split-Drag       */
+/* ------------------------------------------------------------------ */
+void testV10OfflineBouncePause()
+{
+    std::printf("V10 - Offline-Bounce pausiert Analyzer & Split-Drag\n");
+
+    MockHost host;
+    host.params[PL_PARAM_ENGINE_MOTOR] = 4.0f; /* Multi-Res */
+    host.params[PL_PARAM_MULTIRES_SPLIT_HZ] = 1200.0f;
+    host.nowNs = 1000000000LL;
+
+    pldpf::DpfVizStage stage;
+    stage.setTab(pldpf::DpfVizStage::TabSpectrum);
+
+    const int splitId = static_cast<int>(PL_PARAM_MULTIRES_SPLIT_HZ);
+    const float yMid = kPlotY + 0.5f * kPlotH;
+    const float x1200 = freqToX(1200.0f);
+
+    std::vector<float> in(static_cast<size_t>(kBlock));
+    std::vector<float> out(static_cast<size_t>(kBlock));
+    auto pushTone = [&](float amp, double freq) {
+        const double inc = 2.0 * M_PI * freq / 48000.0;
+        for (int i = 0; i < kBlock; ++i) {
+            const float s = amp * static_cast<float>(std::sin(inc * static_cast<double>(i)));
+            in[static_cast<size_t>(i)] = s;
+            out[static_cast<size_t>(i)] = s;
+        }
+        host.bridge.pushAnalysis(in.data(), out.data(), kBlock);
+    };
+
+    /* Prime the analyzer ring (> 10240 samples) and settle the FFT. */
+    for (int b = 0; b < 60; ++b)
+        pushTone(0.30f, 375.0);
+    for (int f = 0; f < 12; ++f) {
+        pushTone(0.30f, 375.0);
+        renderFrame(stage, host, ImVec2(4.0f, 4.0f), false, kDt);
+    }
+    bool specLive = false;
+    for (int b = 0; b < 1025; ++b)
+        if (stage.testSpecInSm()[b] > -80.0f) specLive = true;
+    check(specLive, "V10 Spektrum vor dem Bounce befuellt");
+    check(stage.testHistCount() > 0, "V10 History vor dem Bounce befuellt");
+
+    /* Start a split-line drag, then snapshot the paused state. */
+    pushTone(0.30f, 375.0);
+    renderFrame(stage, host, ImVec2(x1200, yMid), true, kDt);
+    check(stage.testIsSplitDragging(), "V10 Split-Drag laeuft vor dem Bounce");
+    check(host.beginEdits[splitId] == 1, "V10 ein vizBeginEdit");
+
+    const int histBefore = stage.testHistCount();
+    float specBefore[1025] = {};
+    std::memcpy(specBefore, stage.testSpecInSm(), sizeof(specBefore));
+
+    /* Offline bounce: push a loud different tone each frame so an unpaused
+     * analyzer would be forced to update, and render across two tabs. */
+    host.bridge.publishOfflineBounce(true, host.nowNs);
+    for (int f = 0; f < 10; ++f) {
+        pushTone(0.90f, 1500.0);
+        if (f == 6) stage.setTab(pldpf::DpfVizStage::TabPitch);
+        renderFrame(stage, host, ImVec2(x1200, yMid), true, kDt);
+    }
+    check(!stage.testIsSplitDragging(), "V10 Bounce beendet den Split-Drag");
+    check(host.beginEdits[splitId] == host.endEdits[splitId], "V10 vizBeginEdit/vizEndEdit 1:1");
+    check(stage.testHistCount() == histBefore, "V10 History-Sampler pausiert");
+    check(std::memcmp(stage.testSpecInSm(), specBefore, sizeof(specBefore)) == 0,
+          "V10 specInSm bit-identisch waehrend Bounce");
+
+    /* Clearing the bounce resumes history and spectrum updates. The analyzer
+     * reads 8192 samples behind the write cursor, so push > 8192 new samples
+     * before expecting the spectrum to reflect the new tone. */
+    host.bridge.publishOfflineBounce(false, host.nowNs);
+    stage.setTab(pldpf::DpfVizStage::TabSpectrum);
+    for (int f = 0; f < 12; ++f) {
+        for (int k = 0; k < 4; ++k)
+            pushTone(0.90f, 1500.0);
+        renderFrame(stage, host, ImVec2(4.0f, 4.0f), false, kDt);
+    }
+    check(stage.testHistCount() > histBefore, "V10 History laeuft wieder");
+    check(std::memcmp(stage.testSpecInSm(), specBefore, sizeof(specBefore)) != 0,
+          "V10 Spektrum aktualisiert sich wieder");
+}
+
+/* ------------------------------------------------------------------ */
 /* V6 - Piano-Roll vertical zoom & Auto-Fit (WP-109)                 */
 /* ------------------------------------------------------------------ */
 void testV6aPitchFitTarget()
@@ -1633,6 +1720,7 @@ int main()
     testV7VoiceCharacterTiltFlat();
     testV8VoiceCharacterTiltVocoder();
     testV9FreezePianoRoll();
+    testV10OfflineBouncePause();
     testV6aPitchFitTarget();
     testV6bPitchFitDamping();
     testV6cPitchRollZoomHeadless();

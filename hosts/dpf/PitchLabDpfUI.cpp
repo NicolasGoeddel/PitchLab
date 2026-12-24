@@ -247,6 +247,12 @@ void PitchLabDpfUI::onResize(const ResizeEvent& ev)
 {
     UI::onResize(ev);
 
+    /* WP-120 T3 Stage 1: opt-in resize diagnostic (zero cost unless
+     * PL_DPF_RESIZE_LOG is set). */
+    if (resizeHelper_.enabled())
+        resizeHelper_.logEvent("onResize", getWindow().getNativeWindowHandle(),
+                               static_cast<int>(getWidth()), static_cast<int>(getHeight()), 0, 0);
+
     if (applyingHostState_ || pendingWindowRestoreTicks_ > 0)
         return;
     if (plugin == nullptr)
@@ -382,6 +388,28 @@ void PitchLabDpfUI::setPhaseLockMode(int mode)
 // ---------------------------------------------------------------------------
 // Root frame
 // ---------------------------------------------------------------------------
+void PitchLabDpfUI::updateOfflineBounceState()
+{
+    const bool nowOffline = (plugin != nullptr) && plugin->telemetry().isOfflineBounce();
+    if (nowOffline == offlineBounceActive_) return;
+
+    offlineBounceActive_ = nowOffline;
+    if (nowOffline) {
+        /* Release any active hold/edit gesture cleanly on bounce entry. */
+        if (plugin != nullptr && freezeHoldActive_) {
+            plugin->uiSetFreezeHold(false);
+            freezeHoldActive_ = false;
+        }
+        freezeHoldFrame_ = false;
+        editBoxParam_ = -1;
+        editBoxJustOpened_ = false;
+        focusedSliderParam_ = -1;
+    }
+    /* Force immediate visual transition into / out of the overlay. */
+    lastRepaintTime_ = 0.0;
+    requestThrottledRepaint();
+}
+
 void PitchLabDpfUI::buildUi()
 {
     ImGuiIO& io = ImGui::GetIO();
@@ -417,6 +445,8 @@ void PitchLabDpfUI::buildUi()
 
     if (plugin == nullptr)
         fetchPlugin();
+
+    updateOfflineBounceState();
 
     if (plugin != nullptr)
     {
@@ -512,6 +542,12 @@ void PitchLabDpfUI::buildUi()
     drawMatrixModal();
     drawPresetsModal();
 
+    if (offlineBounceActive_) {
+        ImGui::SetCursorScreenPos(ImVec2(0.0f, 0.0f));
+        ImGui::InvisibleButton("##offlineBounceBlocker", win);
+        drawOfflineBounceOverlay(win);
+    }
+
     ImGui::End();
 }
 
@@ -558,8 +594,16 @@ void PitchLabDpfUI::onDisplay()
     persistUiState();
 
     ImGui::Render();
-    if (ImDrawData* const drawData = ImGui::GetDrawData())
+    if (ImDrawData* const drawData = ImGui::GetDrawData()) {
+        if (resizeHelper_.enabled()) {
+            int vp[4] = {0, 0, 0, 0};
+            pldpf::imguiGlGetViewport(vp);
+            resizeHelper_.logEvent("onDisplay", getWindow().getNativeWindowHandle(),
+                                   static_cast<int>(getWidth()), static_cast<int>(getHeight()),
+                                   vp[2], vp[3]);
+        }
         ImGui_ImplOpenGL3_RenderDrawData(drawData);
+    }
 
 #ifdef DGL_USE_OPENGL3
     pldpf::imguiGlUseProgram(gl3.program);
@@ -574,6 +618,12 @@ void PitchLabDpfUI::uiIdle()
         if (pendingWindowRestoreTicks_ == 0)
             applySavedWindowSize();
     }
+
+    updateOfflineBounceState();
+    if (resizeHelper_.enabled())
+        resizeHelper_.logEvent("uiIdle", getWindow().getNativeWindowHandle(),
+                               static_cast<int>(getWidth()), static_cast<int>(getHeight()), 0, 0);
+
     requestThrottledRepaint();
 }
 
@@ -590,10 +640,11 @@ void PitchLabDpfUI::requestThrottledRepaint()
         repaintScheduled_ = false;
     }
 
-    /* The 16 ms window timer fires slightly before the exact 16.67 ms
-     * budget; a 1 ms tolerance prevents a 30 Hz beat (every second tick). */
-    if (now - lastRepaintTime_ >= kFrameIntervalSec - 0.001)
-    {
+    /* WP-120: 10 Hz while an offline bounce is active, 60 Hz otherwise.
+     * The 16 ms window timer fires slightly before the exact 16.67 ms budget;
+     * a 1 ms tolerance prevents a 30 Hz beat (every second tick). */
+    const double interval = offlineBounceActive_ ? 0.10 : (kFrameIntervalSec - 0.001);
+    if (now - lastRepaintTime_ >= interval) {
         lastRepaintTime_ = now;
         lastRepaintRequest_ = now;
         repaintScheduled_ = true;
@@ -642,6 +693,8 @@ void PitchLabDpfUI::handleKey(uint key, bool press)
 
 bool PitchLabDpfUI::onMouse(const MouseEvent& ev)
 {
+    /* WP-120: input lock during an offline bounce; no forwarding, no repaint. */
+    if (offlineBounceActive_) return true;
     if (context == nullptr) return false;
     ImGui::SetCurrentContext(context);
     applyModifiers(ev.mod);
@@ -662,6 +715,7 @@ bool PitchLabDpfUI::onMouse(const MouseEvent& ev)
 
 bool PitchLabDpfUI::onMotion(const MotionEvent& ev)
 {
+    if (offlineBounceActive_) return true;
     if (context == nullptr) return false;
     ImGui::SetCurrentContext(context);
     applyModifiers(ev.mod);
@@ -673,6 +727,7 @@ bool PitchLabDpfUI::onMotion(const MotionEvent& ev)
 
 bool PitchLabDpfUI::onScroll(const ScrollEvent& ev)
 {
+    if (offlineBounceActive_) return true;
     if (context == nullptr) return false;
     ImGui::SetCurrentContext(context);
     applyModifiers(ev.mod);
@@ -687,6 +742,7 @@ bool PitchLabDpfUI::onScroll(const ScrollEvent& ev)
 
 bool PitchLabDpfUI::onKeyboard(const KeyboardEvent& ev)
 {
+    if (offlineBounceActive_) return true;
     if (context == nullptr) return false;
     ImGui::SetCurrentContext(context);
     applyModifiers(ev.mod);
@@ -697,6 +753,7 @@ bool PitchLabDpfUI::onKeyboard(const KeyboardEvent& ev)
 
 bool PitchLabDpfUI::onCharacterInput(const CharacterInputEvent& ev)
 {
+    if (offlineBounceActive_) return true;
     if (context == nullptr) return false;
     ImGui::SetCurrentContext(context);
     ImGui::GetIO().AddInputCharacter(static_cast<unsigned int>(ev.character));

@@ -26,6 +26,9 @@ struct DpfVizHost
     virtual ~DpfVizHost() = default;
 
     virtual const DpfTelemetryBridge* vizTelemetry() const = 0;
+    /* WP-120: injectable clock for deterministic offline-bounce tests.
+     * Default implementation returns the shared steady clock (DpfVizStage.cpp). */
+    virtual int64_t vizNowNs() const;
     virtual double vizSampleRate() const = 0;
     virtual float  vizParam(int index) const = 0;
     virtual void   vizSetParam(int index, float value) = 0;
@@ -274,6 +277,9 @@ private:
     /* Spectrum split drag. */
     bool splitDragging_ = false;
 
+    /* WP-120: true while an offline bounce pauses the heavy 60 Hz analyzers. */
+    bool offlinePaused_ = false;
+
     /* WP-89: UI-thread cepstrum formant envelope for the Phase Vocoder. The
      * DSP engine uses pl_formant (not LPC) on the vocoder motor, so the
      * analyzer runs the same estimator on the already-available FFT frame.
@@ -286,6 +292,7 @@ private:
 public:
     /* Headless test inspection hooks (no effect in the shipped build). */
     bool   testIsSplitDragging() const { return splitDragging_; }
+    int testHistCount() const { return histCount_; }
     bool   testSrcEnvelopeVisible() const { return envelopeVisible(envSrcSm_); }
     bool   testNnEnvelopeVisible() const
     {

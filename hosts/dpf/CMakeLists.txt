@@ -52,6 +52,7 @@ dpf_add_plugin(PitchLab
         PitchLabDpfPlugin.cpp
     FILES_UI
         PitchLabDpfUI.cpp
+        DpfX11ResizeHelper.cpp
         PitchLabDpfUIControls.cpp
         PitchLabDpfUIChrome.cpp
         PitchLabDpfUIDeckCore.cpp
@@ -80,6 +81,7 @@ PUBLIC
 set_source_files_properties(
     "${CMAKE_CURRENT_SOURCE_DIR}/PitchLabDpfPlugin.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/PitchLabDpfUI.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/DpfX11ResizeHelper.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/PitchLabDpfUIControls.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/PitchLabDpfUIChrome.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/PitchLabDpfUIDeckCore.cpp"

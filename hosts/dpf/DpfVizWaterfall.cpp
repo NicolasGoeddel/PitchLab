@@ -100,6 +100,10 @@ ImU32 DpfVizStage::waterfallColor(float t01) const
 
 void DpfVizStage::uploadWaterfallColumn(DpfVizHost& host, int source)
 {
+    /* WP-120: keep the last waterfall image frozen during an offline bounce:
+     * zero copyRecent(), zero FFT, zero glTexSubImage2D(). */
+    if (offlinePaused_) return;
+
     ensureWaterfallTexture();
     if (tex_ == 0 || rfft_ == nullptr)
         return;

@@ -27,6 +27,7 @@
 
 #include "DistrhoPlugin.hpp"
 
+#include "DpfOfflineDetector.hpp"
 #include "DpfTelemetryBridge.hpp"
 #include "pl_buildinfo.h"
 #include "pl_instance.h"
@@ -91,6 +92,14 @@ public:
     void testRun(const float* const* inputs, float* const* outputs, uint32_t frames,
                  const MidiEvent* midiEvents, uint32_t midiEventCount,
                  MidiEvent* midiOut, uint32_t maxMidiOut, uint32_t* midiOutCount);
+    void testRunAt(const float* const* inputs, float* const* outputs, uint32_t frames,
+                   const MidiEvent* midiEvents, uint32_t midiEventCount, MidiEvent* midiOut,
+                   uint32_t maxMidiOut, uint32_t* midiOutCount, int64_t nowNs);
+    void testResetOfflineDetector();
+    void testInitAudioPort(bool input, uint32_t index, AudioPort& port)
+    {
+        initAudioPort(input, index, port);
+    }
     void testService();
     void testInitParameter(uint32_t index, Parameter& parameter) { initParameter(index, parameter); }
     void testInitState(uint32_t index, State& state) { initState(index, state); }
@@ -169,8 +178,8 @@ private:
      * The sink abstraction keeps writeMidiEvent() out of the shared code
      * so tests can capture events without a host callback. */
     void processCore(const float* const* inputs, float* const* outputs, uint32_t frames,
-                     const MidiEvent* midiEvents, uint32_t midiEventCount,
-                     MidiOutSink sink, void* sinkCtx);
+                     const MidiEvent* midiEvents, uint32_t midiEventCount, MidiOutSink sink,
+                     void* sinkCtx, bool offlineBounce = false);
 
     PL_Instance* instance = nullptr;
 
@@ -230,6 +239,10 @@ private:
      * naechsten Block. */
     float dspLoadSmoothed_ = 0.0f;
     std::atomic<bool> dspLoadReset_{true};
+    /* WP-120: offline-bounce detector (audio thread only) and its reset
+     * hand-off, mirroring the dspLoadReset_ pattern. */
+    DpfOfflineDetector offlineDetector_;
+    std::atomic<bool> offlineReset_{true};
     std::vector<float> silentBuffer;
 
     DpfTelemetryBridge bridge;

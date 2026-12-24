@@ -2561,6 +2561,286 @@ void testDpf18SingleStartupRebuild()
           "DPF18d: deaktiviert + bufferSizeChanged => kein Build");
 }
 
+// ---------------------------------------------------------------------------
+// DPF19 - WP-120: Mono Main + Sidechain Aux-Bus (Input 2)
+// ---------------------------------------------------------------------------
+void testDpf19SidechainAudioPorts()
+{
+    std::printf("DPF19 - Mono Main + Sidechain Aux-Bus\n");
+
+    PitchLabDpfPlugin plugin;
+
+    AudioPort in0;
+    plugin.testInitAudioPort(true, 0, in0);
+    check(in0.groupId == kPortGroupMono && (in0.hints & kAudioPortIsSidechain) == 0 &&
+              std::strcmp(static_cast<const char*>(in0.symbol), "input_1") == 0,
+          "DPF19a: Input 0 = Mono Main (input_1)");
+
+    AudioPort in1;
+    plugin.testInitAudioPort(true, 1, in1);
+    check(in1.groupId == kPortGroupNone && (in1.hints & kAudioPortIsSidechain) != 0 &&
+              std::strcmp(static_cast<const char*>(in1.name), "Sidechain") == 0 &&
+              std::strcmp(static_cast<const char*>(in1.symbol), "input_2") == 0,
+          "DPF19b: Input 1 = Sidechain Aux-Bus (input_2)");
+
+    AudioPort out0, out1;
+    plugin.testInitAudioPort(false, 0, out0);
+    plugin.testInitAudioPort(false, 1, out1);
+    check((out0.hints & kAudioPortIsSidechain) == 0 && (out1.hints & kAudioPortIsSidechain) == 0 &&
+              std::strcmp(static_cast<const char*>(out0.symbol), "output_1") == 0 &&
+              std::strcmp(static_cast<const char*>(out1.symbol), "output_2") == 0,
+          "DPF19c: Outputs unveraendert (output_1/output_2)");
+
+    /* Unconnected VST3 aux bus (nullptr) must be bit-identical to a connected
+     * zero buffer in both Free and Sidechain pitch modes. */
+    const double twoPi = 6.28318530717958647692;
+    const double inc = twoPi * 220.0 / 48000.0;
+    const int blocks = 24;
+    std::vector<float> inL(static_cast<size_t>(blocks * kBlock));
+    for (int i = 0; i < blocks * kBlock; ++i)
+        inL[static_cast<size_t>(i)] =
+            0.30f * static_cast<float>(std::sin(inc * static_cast<double>(i)));
+
+    const int modes[2] = {0, 1}; /* Free, Sidechain */
+    for (int m = 0; m < 2; ++m) {
+        PitchLabDpfPlugin a, b;
+        a.testPrepare(48000.0, kBlock);
+        b.testPrepare(48000.0, kBlock);
+        a.testSetParameter(PL_PARAM_PITCH_SOURCE, static_cast<float>(modes[m]));
+        b.testSetParameter(PL_PARAM_PITCH_SOURCE, static_cast<float>(modes[m]));
+        a.testSetParameter(PL_PARAM_PITCH_SEMITONES, 7.0f);
+        b.testSetParameter(PL_PARAM_PITCH_SEMITONES, 7.0f);
+        a.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+        b.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+        for (int s = 0; s < 8; ++s) {
+            a.testService();
+            b.testService();
+        }
+
+        std::vector<float> zeros(static_cast<size_t>(kBlock), 0.0f);
+        std::vector<float> outAL(static_cast<size_t>(kBlock));
+        std::vector<float> outAR(static_cast<size_t>(kBlock));
+        std::vector<float> outBL(static_cast<size_t>(kBlock));
+        std::vector<float> outBR(static_cast<size_t>(kBlock));
+        const float* ipA[2] = {nullptr, nullptr};
+        const float* ipB[2] = {nullptr, zeros.data()};
+        float* opA[2] = {outAL.data(), outAR.data()};
+        float* opB[2] = {outBL.data(), outBR.data()};
+        uint32_t nOut = 0;
+        bool allFinite = true;
+        bool identical = true;
+
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("dpf19 sidechain");
+        for (int blk = 0; blk < blocks; ++blk) {
+            const float* const inBlock = &inL[static_cast<size_t>(blk * kBlock)];
+            ipA[0] = inBlock;
+            ipB[0] = inBlock;
+            a.testRun(ipA, opA, kBlock, nullptr, 0, nullptr, 0, &nOut);
+            b.testRun(ipB, opB, kBlock, nullptr, 0, nullptr, 0, &nOut);
+            if (std::memcmp(outAL.data(), outBL.data(),
+                            sizeof(float) * static_cast<size_t>(kBlock)) != 0 ||
+                std::memcmp(outAR.data(), outBR.data(),
+                            sizeof(float) * static_cast<size_t>(kBlock)) != 0)
+                identical = false;
+            for (int i = 0; i < kBlock; ++i) {
+                if (!std::isfinite(outAL[static_cast<size_t>(i)]) ||
+                    !std::isfinite(outAR[static_cast<size_t>(i)]))
+                    allFinite = false;
+            }
+        }
+        pl_rt_guard_exit();
+
+        check(identical, (m == 0)
+                             ? "DPF19d: Input2 nullptr == zero buffer, bit-identisch (Free)"
+                             : "DPF19e: Input2 nullptr == zero buffer, bit-identisch (Sidechain)");
+        check(allFinite, "DPF19: Ausgang endlich (kein NaN/Inf)");
+        check(pl_rt_guard_violation_count() == 0, "DPF19: 0 RT-Guard-Verstoesse");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DPF20 - WP-120: Offline-Bounce-Detektor + Bit-Identitaet
+// ---------------------------------------------------------------------------
+void testDpf20OfflineBounce()
+{
+    std::printf("DPF20 - Offline-Bounce-Detektor + Bit-Identitaet\n");
+
+    const double sr = 48000.0;
+    const uint32_t block = 512u;
+    const int64_t dtRealNs = 10666667LL; /* 512 / 48000 s */
+    const int64_t dtBounceNs = 1066667LL; /* 10x realtime */
+
+    std::vector<float> in(block);
+    for (uint32_t i = 0; i < block; ++i)
+        in[i] = 0.30f * static_cast<float>(std::sin(2.0 * 3.14159265358979323846 * 220.0 *
+                                                    static_cast<double>(i) / 48000.0));
+
+    auto runOne = [&](PitchLabDpfPlugin& p, const float* src, float* outL, float* outR,
+                      int64_t nowNs) {
+        const float* ip[2] = {src, src};
+        float* op[2] = {outL, outR};
+        uint32_t nOut = 0;
+        p.testRunAt(ip, op, block, nullptr, 0, nullptr, 0, &nOut, nowNs);
+    };
+
+    /* DPF20a: realtime 1.0x cadence never trips the detector. */
+    {
+        PitchLabDpfPlugin p;
+        p.testPrepare(sr, block);
+        p.telemetry().setUiVisible(true);
+        std::vector<float> outL(block), outR(block);
+        int64_t t = 0;
+        bool ever = false;
+        for (int b = 0; b < 200; ++b) {
+            t += dtRealNs;
+            runOne(p, in.data(), outL.data(), outR.data(), t);
+            if (p.telemetry().isOfflineBounce(t)) ever = true;
+        }
+        check(!ever, "DPF20a: Realtime 1.0x (200 Bloecke) bleibt offline == false");
+    }
+
+    /* DPF20b: live PipeWire/JACK jitter + 3-block catch-up burst. */
+    {
+        PitchLabDpfPlugin p;
+        p.testPrepare(sr, block);
+        p.telemetry().setUiVisible(true);
+        std::vector<float> outL(block), outR(block);
+        int64_t t = 0;
+        bool ever = false;
+        for (int b = 0; b < 200; ++b) {
+            int64_t dt;
+            if (b >= 80 && b < 83)
+                dt = 500000LL; /* 3-block burst 0.5 ms */
+            else
+                dt = ((b & 1) == 0) ? 200000LL : 21133333LL;
+            t += dt;
+            runOne(p, in.data(), outL.data(), outR.data(), t);
+            if (p.telemetry().isOfflineBounce(t)) ever = true;
+        }
+        check(!ever, "DPF20b: Jitter (0.2/21.133 ms) + Burst bleibt online");
+    }
+
+    /* DPF20c: 10x realtime bounce detection + paused ring writes. */
+    {
+        PitchLabDpfPlugin p;
+        p.testPrepare(sr, block);
+        p.telemetry().setUiVisible(true);
+        std::vector<float> outL(block), outR(block);
+        int64_t t = 0;
+        int firstOffline = -1;
+        uint64_t wpAtDetection = 0;
+        bool sawOffline = false;
+        for (int b = 0; b < 24; ++b) {
+            t += dtBounceNs;
+            runOne(p, in.data(), outL.data(), outR.data(), t);
+            const bool off = p.telemetry().isOfflineBounce(t);
+            if (off && !sawOffline) {
+                sawOffline = true;
+                firstOffline = b;
+                wpAtDetection = p.telemetry().writePosition();
+            }
+        }
+        check(sawOffline && firstOffline >= 8 && firstOffline <= 17,
+              "DPF20c: 10x Bounce erkannt innerhalb 2 Fenster (~16 Bloecke)");
+        check(sawOffline && wpAtDetection > 0u && p.telemetry().writePosition() == wpAtDetection,
+              "DPF20c: Ring-Schreiben pausiert sobald offline");
+        check(p.telemetry().isOfflineBounce(t), "DPF20c: offline am Ende noch aktiv");
+    }
+
+    /* DPF20d: audio output during offline bounce is bit-identical to 1.0x. */
+    {
+        PitchLabDpfPlugin real, bounce;
+        auto configure = [&](PitchLabDpfPlugin& p) {
+            p.testPrepare(sr, block);
+            p.telemetry().setUiVisible(true);
+            p.testSetParameter(PL_PARAM_PITCH_SEMITONES, 7.0f);
+            p.testSetParameter(PL_PARAM_DRY_WET, 100.0f);
+            for (int s = 0; s < 8; ++s)
+                p.testService();
+        };
+        configure(real);
+        configure(bounce);
+
+        const int blocks = 24;
+        std::vector<float> outAL(static_cast<size_t>(blocks) * block);
+        std::vector<float> outAR(static_cast<size_t>(blocks) * block);
+        std::vector<float> outBL(static_cast<size_t>(blocks) * block);
+        std::vector<float> outBR(static_cast<size_t>(blocks) * block);
+        std::vector<float> tmpL(block), tmpR(block);
+        int64_t tR = 0;
+        int64_t tB = 0;
+        bool bounceOffline = false;
+
+        pl_rt_guard_reset();
+        pl_rt_guard_enter("dpf20 bit identity");
+        for (int b = 0; b < blocks; ++b) {
+            const size_t off = static_cast<size_t>(b) * block;
+            tR += dtRealNs;
+            runOne(real, in.data(), tmpL.data(), tmpR.data(), tR);
+            std::memcpy(&outAL[off], tmpL.data(), sizeof(float) * block);
+            std::memcpy(&outAR[off], tmpR.data(), sizeof(float) * block);
+
+            tB += dtBounceNs;
+            runOne(bounce, in.data(), tmpL.data(), tmpR.data(), tB);
+            std::memcpy(&outBL[off], tmpL.data(), sizeof(float) * block);
+            std::memcpy(&outBR[off], tmpR.data(), sizeof(float) * block);
+            if (bounce.telemetry().isOfflineBounce(tB)) bounceOffline = true;
+        }
+        pl_rt_guard_exit();
+
+        const size_t totalBytes = static_cast<size_t>(blocks) * block * sizeof(float);
+        check(std::memcmp(outAL.data(), outBL.data(), totalBytes) == 0 &&
+                  std::memcmp(outAR.data(), outBR.data(), totalBytes) == 0,
+              "DPF20d: Offline-Bounce Audio bit-identisch zu Realtime "
+              "(memcmp == 0)");
+        check(bounceOffline, "DPF20d: Vergleich lief tatsaechlich im Offline-Modus");
+        check(pl_rt_guard_violation_count() == 0, "DPF20d: 0 RT-Guard-Verstoesse im Audio-Pfad");
+    }
+
+    /* DPF20e: stale timeout clears the overlay after the host stops run(). */
+    {
+        PitchLabDpfPlugin p;
+        p.testPrepare(sr, block);
+        p.telemetry().setUiVisible(true);
+        std::vector<float> outL(block), outR(block);
+        int64_t t = 0;
+        for (int b = 0; b < 24; ++b) {
+            t += dtBounceNs;
+            runOne(p, in.data(), outL.data(), outR.data(), t);
+        }
+        check(p.telemetry().isOfflineBounce(t), "DPF20e: Bounce aktiv am Ende");
+        check(!p.telemetry().isOfflineBounce(t + 400000000LL),
+              "DPF20e: +400 ms => Stale-Timeout beendet das Overlay");
+    }
+
+    /* DPF20f: return to realtime exits offline and resumes ring writes. */
+    {
+        PitchLabDpfPlugin p;
+        p.testPrepare(sr, block);
+        p.telemetry().setUiVisible(true);
+        std::vector<float> outL(block), outR(block);
+        int64_t t = 0;
+        bool offlineAtSwitch = false;
+        for (int b = 0; b < 24; ++b) {
+            t += dtBounceNs;
+            runOne(p, in.data(), outL.data(), outR.data(), t);
+            offlineAtSwitch = p.telemetry().isOfflineBounce(t);
+        }
+        const uint64_t wpAtSwitch = p.telemetry().writePosition();
+        bool offlineEnd = true;
+        for (int b = 0; b < 12; ++b) {
+            t += dtRealNs;
+            runOne(p, in.data(), outL.data(), outR.data(), t);
+            offlineEnd = p.telemetry().isOfflineBounce(t);
+        }
+        check(offlineAtSwitch, "DPF20f: offline vor der Rueckkehr");
+        check(!offlineEnd, "DPF20f: Rueckkehr auf 1.0x beendet den Offline-Modus");
+        check(p.telemetry().writePosition() > wpAtSwitch,
+              "DPF20f: Ring schreibt nach Rueckkehr wieder");
+    }
+}
+
 } // namespace
 
 int main()
@@ -2588,6 +2868,8 @@ int main()
     testDpf16ThreadStress();
     testDpf17MidiOverflow();
     testDpf18SingleStartupRebuild();
+    testDpf19SidechainAudioPorts();
+    testDpf20OfflineBounce();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

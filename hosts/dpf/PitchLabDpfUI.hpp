@@ -17,6 +17,7 @@
 
 #include "DpfPresets.hpp"
 #include "DpfVizStage.hpp"
+#include "DpfX11ResizeHelper.hpp"
 #include "PitchLabDpfPlugin.hpp"
 
 START_NAMESPACE_DISTRHO
@@ -86,6 +87,10 @@ private:
     void drawHelpModal();
     void drawMatrixModal();
     void drawPresetsModal();
+
+    /* WP-120: offline-bounce overlay, analyzer/input pause state. */
+    void updateOfflineBounceState();
+    void drawOfflineBounceOverlay(ImVec2 winSize);
 
     /* WP-94: preset bar / modal actions. All disk I/O stays on this
      * UI/message thread; none of these are called from the audio path. */
@@ -176,6 +181,9 @@ private:
     double lastRepaintTime_ = 0.0;
     double lastRepaintRequest_ = 0.0;
     bool repaintScheduled_ = false;
+    /* WP-120: true while the host renders faster than real time; pauses the
+     * 60 Hz UI rate, locks input and shows the offline-bounce overlay. */
+    bool offlineBounceActive_ = false;
 
     int  deckTab_ = DeckEngine;
     /* A6: host-visible phaseLockMode (0..2) mirrored from the plugin/state via
@@ -256,6 +264,10 @@ private:
     int   swarmTrailHead_[PL_HUMANIZE_MAX_VOICES] = {};
 
     pldpf::DpfVizStage viz_;
+
+    /* WP-120 T3 Stage 1: opt-in X11/GLX resize probe (zero cost when the
+     * PL_DPF_RESIZE_LOG environment variable is unset). */
+    DpfX11ResizeHelper resizeHelper_;
 
     DISTRHO_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PitchLabDpfUI)
 };
