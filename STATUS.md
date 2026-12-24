@@ -8,6 +8,21 @@
 
 ---
 
+## WP-120 — DAW- & Bitwig-Integrationspaket: Sidechain-Aux-Bus, Offline-Bounce-Overlay & Live-X11-Resize-Sync (2026-12-24) ✅️
+
+Umgesetzt gemäß `plans/PLAN_WP120_DAW_BITWIG_INTEGRATION.md` auf `feat/wp120-daw-bitwig-integration` (`aa67e2a` Stage 1, `ca0d819` Stage 2; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`103` unverändert), **0 Änderungen** an `src/`, `third_party/`, `tests/baseline/*` und `DpfGlxKeepCurrent.c`, `0 ms` Zusatzlatenz.
+
+**Umfang (`T1–T3`):**
+- **T1 — Mono-Main + Sidechain-Aux-Bus (`hosts/dpf/PitchLabDpfPlugin.cpp`):** `initAudioPort()` meldet `input_1` als Mono-Main (`kPortGroupMono`) und `input_2` als separaten Aux-Bus (`kAudioPortIsSidechain`, Name `"Sidechain"`, LV2-Symbol `"input_2"` bleibt abwärtskompatibel); Ausgänge (`output_1`/`output_2`) bleiben unverändert Stereo. CLAP-Probe (`IN[0]` 1 ch Main, `IN[1]` 1 ch Sidechain, `OUT[0]` 2 ch Main) und LV2-TTL (`lv2:isSideChain`, `pg:MonoGroup`) verifiziert; Sidechain-Routing in Bitwig bestätigt.
+- **T2 — Formatunabhängige Offline-Bounce-Erkennung & UI-Status-Overlay (`DpfOfflineDetector.hpp`, `DpfTelemetryBridge.hpp`, `PitchLabDpfPlugin.cpp`, `DpfVizStage.*`, `DpfVizWaterfall.cpp`, `PitchLabDpfUI*`):** Lock-/allokationsfreier `DpfOfflineDetector` entprellt über `2` aufeinanderfolgende `80-ms`-Fenster (`≥ 4` Blöcke, Eintritt `≥ 2,0×`, Austritt `< 1,5×`, `150 ms`-Lücken-Exit, `350 ms`-UI-Stale-Timeout gegen hängenbleibendes Overlay nach Bounce-Ende). Während eines Bounces pausieren Ringpuffer-Writes, 60-Hz-FFT/Wasserfall/History und UI-Eingaben (10-Hz-Puls + Dark-Lab-`OFFLINE BOUNCE`-Overlay), während `pl_instance_process()`, MIDI und Latenz bit-identisch (`memcmp == 0`) weiterlaufen. Offline-Bounce in Bitwig bestätigt.
+- **T3 — Bitwig Live-X11-Resize-Sync (`DpfX11ResizeHelper.{hpp,cpp}`, `PitchLabDpfUI.cpp`):** Phase-0-Messung (`PL_DPF_RESIZE_LOG` mit/ohne `PL_DPF_DISABLE_GLX_WRAP=1`) belegte eindeutig Fall B — Bitwig vergrößert `x11_parent` live beim Ziehen, lässt `x11_child` aber bis zum Titelleisten-Klick stehen (`DpfGlxKeepCurrent.c` unschuldig). Stage 2 entfernt die Mess-Sonde komplett und ersetzt sie durch die portable `DpfX11ResizePolicy` plus 16-ms-gedrosseltes Linux-`XResizeWindow`/`XFlush` (`#if defined(__linux__)`, No-op-Stub auf Windows/macOS) mit 1:1-Container-Bestätigung (`parent != root`, Offset `(0, 0)`, anfangs `child == parent`), `restorePending`-Schutz und `760..3840 × 640..2160`-Clamp. Live-Resizing ohne schwarzen Rand in Bitwig bestätigt.
+- **Tests:** `DPF19` (Port-Flags & `nullptr`-Aux-Bus), `DPF20` (Realtime/Jitter, 10×-Bounce, Bit-Identität, Stale-Timeout, Rückkehr), `DPF21` (`DpfX11ResizePolicy`: Live-Drag, Restore-Schutz, Standalone-WM-Rahmen, Root-Parent, Clamp) in `tests/dpf_adapter_test.cpp` sowie `V10` (Analyzer-/History-Pause & Split-Drag-Cancel) in `tests/dpf_viz_test.cpp`.
+
+**Verifikation (2026-12-24):**
+- `make` (**0 Warnungen**), `make test` (**106/106 PASS**), `make test-dpf` (ASan/UBSan **3/3 PASS**, `DPF19`+`DPF20`+`DPF21` & `V10`), `ui_param_coverage` (**103/103 PASS**), `clang-format` clean, `./scripts/ci.sh` (**392 s komplett grün** inkl. TSan & `engine_stability`), `git diff main -- tests/baseline/ src/ third_party/` **0 Bytes**.
+
+---
+
 ## WP-119 — Nahtloses Same-Note `NoteOff` → `NoteOn` Re-Attach in `MIDI Poly` (2026-12-23) ✅️
 
 Umgesetzt gemäß `plans/PLAN_WP119_SAME_NOTE_REATTACH.md` auf `feat/wp119-same-note-reattach` (`8469818`, `829d26b`; per Fast-Forward nach `main` gemergt). **0 neue Host-Parameter** (`103` unverändert; `tests/baseline/*` 100 % unverändert, `0 ms` Zusatzlatenz).
