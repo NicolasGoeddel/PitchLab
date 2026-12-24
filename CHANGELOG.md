@@ -8,6 +8,19 @@ and PitchLab uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-24
+
+Seamless repeated-note handling in `MIDI Poly` and a DAW/Bitwig usability bundle covering native sidechain routing, automatic offline-bounce protection, and live window resizing on Linux/X11.
+
+### Added
+- **Dedicated Sidechain Aux Input Bus (CLAP / VST3 / LV2):** Exposes `Input 1` as a mono main input (`Audio Input`) and `Input 2` as a separate mono sidechain bus (`Sidechain`, keeping the `input_2` LV2 symbol for session compatibility) instead of a 2-channel stereo input.
+- **Format-Independent Offline-Bounce Detection & UI Overlay:** Automatically detects faster-than-realtime DAW exports, pauses heavy 60 Hz UI analyzers, and locks UI input behind an `OFFLINE BOUNCE` status overlay while keeping bounced audio bit-identical to real time.
+- **Interactive Synchronized A/B Audio Demo Page:** Added a GitHub Pages listening demo for direct Dry/Wet comparisons.
+
+### Fixed
+- **Seamless Same-Note `NoteOff → NoteOn` Re-Attach in `MIDI Poly`:** Back-to-back repeated notes (0–15 ms gap, e.g. quantized chorales) now continue seamlessly on the same voice slot across single-voice, Unison (`2x..Fill`), and Per-Voice ADSR modes without dropouts, cold-start dips, or Humanizer re-rolls; voice stealing now strictly prefers releasing voices over held active voices.
+- **Bitwig Linux/X11 Window Resize Lag:** Embedded plugin windows now track the host container size live while dragging instead of showing a black border until clicking the titlebar, while leaving standalone windows and saved window-size restore unaffected.
+
 ## [1.0.1] - 2026-12-23
 
 Cross-platform release binaries, macOS Audio Unit (Logic Pro) support, ARM64 NEON acceleration, and improved out-of-the-box vocal defaults.

@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-24 · **Branch:** `main` (reines DPF + C11, `make test` 106/106 grün in ~8 s dank parallelem `ctest`, `make test-dpf` 3/3 grün, `./scripts/ci.sh` komplett grün, `0` Warnungen, **Pre-1.0-Audit A–E + WP-116 bis WP-120 abgeschlossen**) · **Version:** `1.0.1` (Single Source of Truth: [`VERSION`](VERSION))
+**Stand:** 2026-12-24 · **Branch:** `main` (reines DPF + C11, `make test` 106/106 grün in ~8 s dank parallelem `ctest`, `make test-dpf` 3/3 grün, `./scripts/ci.sh` komplett grün, `0` Warnungen, **Pre-1.0-Audit A–E + WP-116 bis WP-120 abgeschlossen**) · **Version:** `1.0.2` (Single Source of Truth: [`VERSION`](VERSION))
 
 Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und Merge eines Features nach `main` fliegt Erledigtes hier raus — die vollständige Historie steht in [`STATUS.md`](STATUS.md) und [`ROADMAP.md`](ROADMAP.md).
 
