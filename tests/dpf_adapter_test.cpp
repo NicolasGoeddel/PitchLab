@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include "DpfX11ResizeHelper.hpp"
 #include "PitchLabDpfPlugin.hpp"
 #include "pl_chord_detect.h"
 #include "pl_fft.h"
@@ -2841,6 +2842,152 @@ void testDpf20OfflineBounce()
     }
 }
 
+// ---------------------------------------------------------------------------
+// DPF21 - WP-120 T3 Stage 2: X11-Resize-Policy (Bitwig Child-to-Parent Sync)
+// ---------------------------------------------------------------------------
+void testDpf21X11ResizePolicy()
+{
+    std::printf("DPF21 - X11-Resize-Policy (Bitwig Child-to-Parent Sync)\n");
+
+    /* DPF21a: Bitwig live drag on a 1:1 embedded host container. */
+    {
+        DpfX11ResizePolicy policy;
+
+        X11WinGeom g{};
+        g.valid = true;
+        g.parentIsRoot = false;
+        g.childX = 0;
+        g.childY = 0;
+        g.childW = 1140;
+        g.childH = 800;
+        g.parentW = 1140;
+        g.parentH = 800;
+
+        X11ResizeDecision d = policy.evaluate(g, false);
+        check(policy.embeddedConfirmed() && !d.shouldResize,
+              "DPF21a: 1:1 Startgeometrie bestaetigt embedded, kein Resize");
+
+        g.parentW = 1668;
+        g.parentH = 979;
+        d = policy.evaluate(g, false);
+        check(d.shouldResize && d.targetW == 1668 && d.targetH == 979,
+              "DPF21a: Parent-Drag 1668x979 => Resize-Ziel 1668x979");
+
+        d = policy.evaluate(g, false);
+        check(!d.shouldResize, "DPF21a: identische Beobachtung => kein Doppel-Spam");
+
+        g.childW = 1668;
+        g.childH = 979;
+        g.parentW = 1704;
+        g.parentH = 1047;
+        d = policy.evaluate(g, false);
+        check(d.shouldResize && d.targetW == 1704 && d.targetH == 1047,
+              "DPF21a: naechster Drag-Schritt 1704x1047 => Resize-Ziel");
+    }
+
+    /* DPF21b: startup restore protection. */
+    {
+        DpfX11ResizePolicy policy;
+
+        X11WinGeom g{};
+        g.valid = true;
+        g.childW = 1140;
+        g.childH = 800;
+        g.parentW = 1140;
+        g.parentH = 800;
+
+        X11ResizeDecision d = policy.evaluate(g, false);
+        check(policy.embeddedConfirmed() && !d.shouldResize, "DPF21b: Startbestaetigung 1140x800");
+
+        g.parentW = 1668;
+        g.parentH = 979;
+        d = policy.evaluate(g, true);
+        check(!d.shouldResize, "DPF21b: restorePending unterdrueckt jedes Resize");
+
+        /* applySavedWindowSize() resized the child to 1400x900 while the
+         * parent stayed at the unchanged 1140x800. */
+        g.parentW = 1140;
+        g.parentH = 800;
+        g.childW = 1400;
+        g.childH = 900;
+        d = policy.evaluate(g, false);
+        check(!d.shouldResize, "DPF21b: Child-Restore wird nicht bekämpft");
+    }
+
+    /* DPF21c: standalone WM titlebar frame (non-zero child offset). */
+    {
+        DpfX11ResizePolicy policy;
+
+        X11WinGeom g{};
+        g.valid = true;
+        g.childX = 0;
+        g.childY = 32;
+        g.childW = 1140;
+        g.childH = 800;
+        g.parentW = 1140;
+        g.parentH = 832;
+
+        X11ResizeDecision d = policy.evaluate(g, false);
+        check(!policy.embeddedConfirmed() && !d.shouldResize,
+              "DPF21c: WM-Titelbalken-Frame nicht als embedded bestaetigt");
+
+        g.parentW = 1800;
+        g.parentH = 1200;
+        d = policy.evaluate(g, false);
+        check(!d.shouldResize, "DPF21c: Standalone-Frame loest kein Resize aus");
+    }
+
+    /* DPF21d: root parent (tiling WM / unreparented standalone). */
+    {
+        DpfX11ResizePolicy policy;
+
+        X11WinGeom g{};
+        g.valid = true;
+        g.parentIsRoot = true;
+        g.childW = 1140;
+        g.childH = 800;
+        g.parentW = 3840;
+        g.parentH = 2160;
+
+        X11ResizeDecision d = policy.evaluate(g, false);
+        check(!policy.embeddedConfirmed() && !d.shouldResize,
+              "DPF21d: Root-Parent nicht als embedded bestaetigt");
+
+        d = policy.evaluate(g, false);
+        check(!d.shouldResize, "DPF21d: Root-Parent liefert nie ein Resize");
+    }
+
+    /* DPF21e: min/max clamp to the UI geometry constraints. */
+    {
+        DpfX11ResizePolicy policy;
+
+        X11WinGeom g{};
+        g.valid = true;
+        g.childW = 1140;
+        g.childH = 800;
+        g.parentW = 1140;
+        g.parentH = 800;
+        policy.evaluate(g, false);
+
+        g.parentW = 500;
+        g.parentH = 400;
+        X11ResizeDecision d = policy.evaluate(g, false);
+        check(d.shouldResize && d.targetW == 760 && d.targetH == 640,
+              "DPF21e: 500x400 geklemmt auf Min 760x640");
+
+        g.childW = 760;
+        g.childH = 640;
+        d = policy.evaluate(g, false);
+        check(!d.shouldResize, "DPF21e: kein Resize wenn Child == Clamp-Ziel");
+
+        g.parentW = 5000;
+        g.parentH = 3000;
+        d = policy.evaluate(g, false);
+        check(d.shouldResize && d.targetW == 3840 && d.targetH == 2160,
+              "DPF21e: 5000x3000 geklemmt auf Max 3840x2160");
+    }
+}
+
 } // namespace
 
 int main()
@@ -2870,6 +3017,7 @@ int main()
     testDpf18SingleStartupRebuild();
     testDpf19SidechainAudioPorts();
     testDpf20OfflineBounce();
+    testDpf21X11ResizePolicy();
 
     std::printf("\n%s (%d Fehler)\n", (g_failures == 0) ? "ALLE TESTS BESTANDEN" : "FEHLER",
                 g_failures);

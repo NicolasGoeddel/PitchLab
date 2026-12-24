@@ -247,12 +247,6 @@ void PitchLabDpfUI::onResize(const ResizeEvent& ev)
 {
     UI::onResize(ev);
 
-    /* WP-120 T3 Stage 1: opt-in resize diagnostic (zero cost unless
-     * PL_DPF_RESIZE_LOG is set). */
-    if (resizeHelper_.enabled())
-        resizeHelper_.logEvent("onResize", getWindow().getNativeWindowHandle(),
-                               static_cast<int>(getWidth()), static_cast<int>(getHeight()), 0, 0);
-
     if (applyingHostState_ || pendingWindowRestoreTicks_ > 0)
         return;
     if (plugin == nullptr)
@@ -594,16 +588,8 @@ void PitchLabDpfUI::onDisplay()
     persistUiState();
 
     ImGui::Render();
-    if (ImDrawData* const drawData = ImGui::GetDrawData()) {
-        if (resizeHelper_.enabled()) {
-            int vp[4] = {0, 0, 0, 0};
-            pldpf::imguiGlGetViewport(vp);
-            resizeHelper_.logEvent("onDisplay", getWindow().getNativeWindowHandle(),
-                                   static_cast<int>(getWidth()), static_cast<int>(getHeight()),
-                                   vp[2], vp[3]);
-        }
+    if (ImDrawData* const drawData = ImGui::GetDrawData())
         ImGui_ImplOpenGL3_RenderDrawData(drawData);
-    }
 
 #ifdef DGL_USE_OPENGL3
     pldpf::imguiGlUseProgram(gl3.program);
@@ -620,9 +606,14 @@ void PitchLabDpfUI::uiIdle()
     }
 
     updateOfflineBounceState();
-    if (resizeHelper_.enabled())
-        resizeHelper_.logEvent("uiIdle", getWindow().getNativeWindowHandle(),
-                               static_cast<int>(getWidth()), static_cast<int>(getHeight()), 0, 0);
+
+    /* WP-120 T3 Stage 2: Bitwig resizes its X11 host container live during a
+     * drag without calling gui->set_size(); sync the embedded child to the
+     * parent directly (Linux only, no-op elsewhere). */
+    const bool restorePending = applyingHostState_ || pendingWindowRestoreTicks_ > 0;
+    if (resizeHelper_.syncEmbeddedChildToParent(getWindow().getNativeWindowHandle(),
+                                                restorePending))
+        repaint();
 
     requestThrottledRepaint();
 }

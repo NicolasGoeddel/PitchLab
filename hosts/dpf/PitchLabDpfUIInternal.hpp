@@ -14,10 +14,6 @@ namespace pldpf {
 /* Portable GL program bind (implemented in DpfImguiBackend.cpp). */
 void imguiGlUseProgram(unsigned int program);
 
-/* WP-120 T3 Stage 1: read the current OpenGL viewport (x, y, w, h) without
- * pulling <GL/gl.h> into other translation units. */
-void imguiGlGetViewport(int out[4]);
-
 namespace ui_detail {
 
 /* Unified spacing scale (window -> band -> card). */

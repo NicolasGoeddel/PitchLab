@@ -265,8 +265,8 @@ private:
 
     pldpf::DpfVizStage viz_;
 
-    /* WP-120 T3 Stage 1: opt-in X11/GLX resize probe (zero cost when the
-     * PL_DPF_RESIZE_LOG environment variable is unset). */
+    /* WP-120 T3 Stage 2: live X11 child-to-parent resize sync (Linux only;
+     * empty no-op stub on Windows/macOS). */
     DpfX11ResizeHelper resizeHelper_;
 
     DISTRHO_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PitchLabDpfUI)
