@@ -1351,6 +1351,14 @@ target_compile_options(pl_voice_pool_tick_test PRIVATE -Wall -Wextra)
 add_test(NAME voice_pool_tick COMMAND pl_voice_pool_tick_test)
 
 # ---------------------------------------------------------------------------
+# WP-121 Stage 4: split pl_instance smoke test.
+# ---------------------------------------------------------------------------
+add_executable(pl_instance_modules_test instance_modules_test.c)
+target_link_libraries(pl_instance_modules_test PRIVATE pl_instance m)
+target_compile_options(pl_instance_modules_test PRIVATE -Wall -Wextra)
+add_test(NAME instance_modules COMMAND pl_instance_modules_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : Standardlabel fuer JEDEN registrierten Test ausser dem langsamen
