@@ -18,6 +18,7 @@
 
 #include "pl_voice_pool.h"
 #include "pl_humanize.h"
+#include "pl_engine_params.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,6 +60,15 @@ void           pl_poly_engine_destroy(PL_PolyEngine** eng);
 void pl_poly_engine_prepare(PL_PolyEngine* eng, double sampleRate,
                             int nChannels, int maxBlock);
 void pl_poly_engine_reset(PL_PolyEngine* eng);
+
+/* Bulk parameter transfer (WP-121 Stage 2). Applies the exact same setters
+ * in the exact same order as pl_poly_swap's historic apply_params() /
+ * build_engine(). Allocation-/lock-free; apply_build_config() must run before
+ * pl_poly_engine_prepare(). */
+void pl_poly_engine_apply_live_params(PL_PolyEngine* eng,
+                                      const PL_EngineLiveParams* p);
+void pl_poly_engine_apply_build_config(PL_PolyEngine* eng,
+                                       const PL_EngineBuildConfig* cfg);
 
 /* FFT-Groesse/Oversampling der Stimmen-Engines (Nicht-Audio-Thread, wirksam
  * beim naechsten prepare). Default PL_POLY_FFT_SIZE/PL_POLY_OSAMP. */

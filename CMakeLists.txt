@@ -221,8 +221,14 @@ add_library(pl_dsp STATIC
     src/dsp/pl_beatbox_sep.c
     src/dsp/pl_lpc.c
     src/dsp/pl_voice_char.c
+    src/dsp/pl_engine_params.c
     src/dsp/pl_poly_engine.c
+    src/dsp/pl_poly_engine_params.c
+    src/dsp/pl_poly_engine_pitch.c
+    src/dsp/pl_poly_engine_process.c
     src/dsp/pl_poly_swap.c
+    src/dsp/pl_poly_swap_params.c
+    src/dsp/pl_poly_swap_diag.c
     src/dsp/pl_freeze.c
     src/dsp/pl_humanize.c
     third_party/md_malloc/md_malloc.c
@@ -264,8 +270,14 @@ set_source_files_properties(
     src/dsp/pl_beatbox_sep.c
     src/dsp/pl_lpc.c
     src/dsp/pl_voice_char.c
+    src/dsp/pl_engine_params.c
     src/dsp/pl_poly_engine.c
+    src/dsp/pl_poly_engine_params.c
+    src/dsp/pl_poly_engine_pitch.c
+    src/dsp/pl_poly_engine_process.c
     src/dsp/pl_poly_swap.c
+    src/dsp/pl_poly_swap_params.c
+    src/dsp/pl_poly_swap_diag.c
     src/dsp/pl_freeze.c
     src/dsp/pl_humanize.c
     src/dsp/pl_formant_nn.c

@@ -1325,6 +1325,19 @@ if(PL_WITH_DPF)
 endif()
 
 # ---------------------------------------------------------------------------
+# WP-121 Stage 2: PL_EngineParams consolidation & split pl_poly_swap tests.
+# ---------------------------------------------------------------------------
+add_executable(pl_engine_params_test engine_params_test.c)
+target_link_libraries(pl_engine_params_test PRIVATE pl_dsp m)
+target_compile_options(pl_engine_params_test PRIVATE -Wall -Wextra)
+add_test(NAME engine_params COMMAND pl_engine_params_test)
+
+add_executable(pl_poly_swap_modules_test poly_swap_modules_test.c)
+target_link_libraries(pl_poly_swap_modules_test PRIVATE pl_dsp m)
+target_compile_options(pl_poly_swap_modules_test PRIVATE -Wall -Wextra)
+add_test(NAME poly_swap_modules COMMAND pl_poly_swap_modules_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : Standardlabel fuer JEDEN registrierten Test ausser dem langsamen
