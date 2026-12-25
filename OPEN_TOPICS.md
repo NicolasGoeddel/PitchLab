@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-24 · **Branch:** `main` (reines DPF + C11, `make test` 106/106 grün in ~8 s dank parallelem `ctest`, `make test-dpf` 3/3 grün, `./scripts/ci.sh` komplett grün, `0` Warnungen, **Pre-1.0-Audit A–E + WP-116 bis WP-120 abgeschlossen**) · **Version:** `1.0.2` (Single Source of Truth: [`VERSION`](VERSION))
+**Stand:** 2026-12-25 · **Branch:** `main` (reines DPF + C11, `make test` 111/111 grün in ~8 s dank parallelem `ctest`, `make test-dpf` 3/3 grün, `./scripts/ci.sh` komplett grün, `0` Warnungen, **Pre-1.0-Audit A–E + WP-116 bis WP-121 abgeschlossen**) · **Version:** `1.0.2` (Single Source of Truth: [`VERSION`](VERSION))
 
 Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und Merge eines Features nach `main` fliegt Erledigtes hier raus — die vollständige Historie steht in [`STATUS.md`](STATUS.md) und [`ROADMAP.md`](ROADMAP.md).
 
@@ -54,7 +54,7 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 
 - **Pre-1.0.0-Cleanup (Restpunkte, `⬜`, Aufwand S–M):**
   - **Code-Coverage-Badge in `README.md` (`⬜`, Aufwand S):** Auf Basis des bereits laufenden `gcovr`-Jobs in `.github/workflows/ci.yml` ein Coverage-Badge im `shields.io`-Stil in `README.md` ergänzen (z. B. dynamisch per `gcovr --json-summary` → Shields-Endpoint-JSON auf `gh-pages` ohne Drittanbieter-Account, verlinkt auf CI / Coverage-Abschnitt).
-  - `WP-80` (Namenskonventionen/`SAF_`-Reste/Include-Bereinigung), optionale Code-Lesbarkeit aus `WP-105` (`pl_lpc_synthesize`, `pl_instance_process`) und Härtung der Formant-Test-Metrik (`P2 −12 HT`, siehe `ROADMAP.md` § 6).
+  - `WP-80` (Namenskonventionen/`SAF_`-Reste/Include-Bereinigung) und Härtung der Formant-Test-Metrik (`P2 −12 HT`, siehe `ROADMAP.md` § 6).
   - *(Cross-Platform-Portierung, ARM64 NEON, macOS AUv2 und GitHub-Actions-Release-Pipeline sind auf `feat/cross-platform-release` abgeschlossen.)*
   - **Code-Formatting Voll-Reformat & harter CI-Check (`⬜`, Aufwand M):** Nach `v1.0.0` einmaliges Voll-Reformat aller eigenen C/C++-Dateien (`src/`, `hosts/dpf/`, `tests/`) per `.clang-format`, Anlage einer `.git-blame-ignore-revs` für sauberes `git blame` auf GitHub und Umstellung des PR-Diff-Format-Checks auf harten Voll-Check.
 - **Studio- / HQ- bzw. Offline-Modus (Ausblick v2.0, `⬜`, Aufwand XL):**
@@ -62,7 +62,6 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
   - Mögliche Bausteine ohne enge Echtzeit-Fessel: echte 3-Wege-Trennung per HPSS (Harmonic / Noise / Transient), Sliding-Window-Viterbi / pYIN für `f0`, True Envelope / CheapTrick statt LPC sowie zentrierte Multi-Resolution-STFT (z. B. angelehnt an Konzepte aus Rubber Band R3 / Signalsmith Stretch).
 - **Optionale Kern-Optimierungen (nach v1.0, `⬜`, Aufwand L):**
   - **Phase-Vocoder Shared-STFT-Analyse (`AUDIT.md` P2.2):** gemeinsame Vorwärts-STFT-/Formant-Analyse für alle 16 Vocoder-Stimmen analog zu `PL_LpcShared` (hohes Eingriffsrisiko wegen Hop-Staggering, Phase-Lock und Transienten-Bypass).
-  - **Parameter- & Kern-Entflechtung (`AUDIT.md` P1.1):** Zusammenführung der 4-Schichten-Parameter-Spiegelung (`pl_instance` → `pl_poly_swap` → `pl_poly_engine` → `pl_voice_pool`) auf einen einzigen, flachen Block-Snapshot (`PL_EngineParams`) sowie Zerlegung der großen Verarbeitungsfunktionen (`pl_instance_process`, `harmonyScaleMode`/`harmonyChordMode`).
 
 ---
 
@@ -86,6 +85,7 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
   - `pl_poly_engine.c`, `pl_instance.c`, `Makefile` & `scripts/ci.sh` (`WP-118` / `WP-118b`): `MIDI Tracking` ist 2-Wege (`Target Note = 0`, `Fixed Root = 1`, `Relative` entfernt); `Pitch Snap` & `Pitch Pull` (in *Voices & Mix*) wirken einheitlich über `Scale`, `MIDI Chord` und `MIDI Mono`/`Poly` (`Target Note`) mit `±0,65 st / 28 ms`-Hysterese & `±1,0 st`-Entprell-Klemme bei `< 100 %` (`100 %` bit-identisch); `uiSeq`-Seqlock in `pl_instance.c` veröffentlicht `uiF0` + `uiVoiceFactor[]` im selben Schnappschuss; `ctest` läuft standardmäßig parallel (`TEST_JOBS` / `CTEST_JOBS`, ~8 s statt 61 s).
   - `pl_voice_pool.c` (`WP-119`): Same-Note `NoteOff` → `NoteOn` Re-Attach nutzt ein sample-genaues `15 ms`-Fenster (`PL_SAME_NOTE_REATTACH_MS`, `releaseSamples`), setzt aktive Per-Voice-ADSR-Stufen (`Attack`/`Decay`/`Sustain`) und Unison-Klone ohne DSP-Reset/Humanizer-Retrigger fort, bereinigt frische `recent[]`-Geister derselben Note und bevorzugt beim Voice-Stealing in `pool_note_on_vel_ex()` strikt `PL_VOICE_RELEASING` vor `PL_VOICE_ACTIVE`.
   - `hosts/dpf/` (`WP-120`): `initAudioPort()` meldet `input_1` als Mono-Main (`kPortGroupMono`) und `input_2` als Sidechain-Aux-Bus (`kAudioPortIsSidechain`, Name `"Sidechain"`, Symbol `"input_2"` bleibt für LV2-Abwärtskompatibilität erhalten); `DpfOfflineDetector` entprellt über `2× 80 ms / ≥ 4 Blöcke` (`≥ 2,0×` Eintritt, `< 1,5×` Austritt, `150 ms`-Lücken-Exit, `350 ms`-UI-Stale-Timeout, `testRun()` bleibt wanduhrenfrei für deterministische Alt-Tests); `DpfX11ResizeHelper` (Linux-only, No-op auf Windows/macOS) synchronisiert das eingebettete X11-Kindfenster per 16-ms-gedrosseltem `XResizeWindow`/`XFlush` nach 1:1-Container-Bestätigung (`parent != root`, Offset `(0, 0)`, anfangs `child == parent`) ohne `request_resize`-Feedback-Loop (`DpfGlxKeepCurrent.c` unverändert).
+  - `src/dsp/`, `src/core/` & `hosts/dpf/` (`WP-121`): Multi-Frontend-Build-Weiche `-DPL_DPF_UI=<name>` (`Makefile` `UI=lab|minimal`, Default `lab`) trennt gemeinsamen Host-Adapter (`hosts/dpf/`), Visualisierungen (`hosts/dpf/viz/`), Lab-UI (`hosts/dpf/ui_lab/`) und Starter-Frontend (`hosts/dpf/ui_minimal/`); `PL_EngineParams` (`src/dsp/pl_engine_params.{h,c}`) konsolidiert die Live-/Build-Parameter-Spiegelung zwischen `PL_PolySwap` und `PL_PolyEngine` bei voller Quellkompatibilität aller Alt-Setter; die 5 Kern-Monolithen (`pl_instance`, `pl_poly_engine`, `pl_poly_swap`, `pl_voice_pool`, `pl_lpc`) sind bit-identisch in fokussierte Module mit `*_internal.h` aufgeteilt.
 - **Bereits vermessene und verworfene Ideen (nicht wiederholen):**
   - *Evidenz-Akkumulator (`> 1×` Beschleunigung) & Tonal-Gravitation im Scale-Harmonizer (`WP-117`-Vorabmessung):* Beschleunigung großer Sprünge (`weight = 2,0×`) verdoppelte/verdreifachte Kurz-Glitches (`< 80 ms`) auf realen Gesangs-WAVs; gedeckelte Dämpfung (`0,3..1,0×`) kostete `+6..12 ms` Lag; Tonal-Gravitation griff nur auf 2 von 45 realen Einsätzen.
   - *Audio-Freeze: Overdub-Looping, Sample-Export im Preset & Retro-Sekunden-Capture (`WP-114`):* bewusst ausgeschlossen (gehört in externe Looper/Sampler bzw. braucht wenn überhaupt Beat-Sync statt starrer Sekunden).
@@ -94,13 +94,12 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
   - *`BACF` (Cycfi-Q 1-Bit) als Pitch-Detektor:* Oktavierung vs. Voiced-Einbruch auf 47–54 % (stattdessen `YIN Fast` & `MPM`).
   - *`I1` (Stimmlos-Lücken `> 32 ms` brücken) & `J` (1-Frame-Attack-Bestätigung):* brachen `BT2`-Legato bzw. bremsten Onsets ohne Gewinn.
   - *LPC-Synthese-Vorgriff (`t - delay + 512..1024`) & blinder Sofort-Snap am 1. Block (`WP-108` Phase 0):* Synthese-Vorgriff bricht Analyse-/Synthese-Paarigkeit (`S5-Pres-Att +4,6 dB`, `S3a +3,5 dB`); Sofort-Snap am 1. Block schnappt auf 94 % Pausenrauschen (stattdessen 75-%-Rechtsfenster + `10,7 ms`-Snap).
-- **Optionale, zurückgestellte Code-Lesbarkeit (keine Dringlichkeit):** Zerlegung von `pl_lpc_synthesize`, Zusammenführung Scale/Chord-Harmony-Block und Zerlegung von `pl_instance_process` (aus `WP-105`).
+- **Optionale, zurückgestellte Code-Lesbarkeit (keine Dringlichkeit):** Weitere Feingliederung von `pl_lpc_synthesize` (aus `WP-105`) bei künftigen Eingriffen (z. B. Sidechain Formant Transfer).
 
 ---
 
 ## 4. Bekannte Dokumentations- & Test-Altlasten
 
-- **`README.md` stellenweise veraltet:** Nennt teilweise noch einen älteren Stand (z. B. Detektion bis `1200 Hz`, P0–P8) und sollte bei Gelegenheit aktualisiert werden.
 - **Optionaler Dataset-Extraktor (`-DPL_BUILD_DATASET_GEN=ON`):** `dataset_gen_extract` schlägt gegen die alte `tests/baseline/dataset_golden.csv` an (`k1 = 0,848215` vs. `0,83979`, vorbestehend vor WP-104; bei künftigem NN-Neutraining mitaktualisieren).
 - **`engine_stability` (`scripts/ci.sh`, Label `slow`):** Die dokumentierte T2-Einschränkung (14–16 kHz, aktuell `1,2557 dB` vs. dokumentiert `1,2554 dB`, Schwelle unverändert) gilt als akzeptiert.
-- **Pre-1.0-Audit (`AUDIT.md`, abgeschlossen/entfernt):** Vollständig abgeschlossen (Pakete A–E + Cepstrum-LPC-Flutter-Fix auf `main` gemergt; Historie in [`STATUS.md`](STATUS.md)). Bewusst zurückgestellte Folgepakete liegen oben in § 2 C (Phase-Vocoder Shared-STFT, `P1.1`-Parameter-Entflechtung).
+- **Pre-1.0-Audit (`AUDIT.md`, abgeschlossen/entfernt):** Vollständig abgeschlossen (Pakete A–E + Cepstrum-LPC-Flutter-Fix + `P1.1` in WP-121 auf `main` gemergt; Historie in [`STATUS.md`](STATUS.md)). Bewusst zurückgestellt bleibt nur Phase-Vocoder Shared-STFT (`P2.2`, § 2 C).

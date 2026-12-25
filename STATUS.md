@@ -1,10 +1,26 @@
-# PitchLab — Status P0–P8
+# PitchLab — Status & Meilenstein-Historie
 
-**Datum:** 2026-12-22
-**Aktuelle Version:** **0.12.0** (Release Candidate; Details siehe unten „Release 0.12.0“)
-**Toolchain:** CMake 4.4.4, GCC/G++ 16.2.1, JUCE 8.0.12, SAF 1.3.5 (nur noch Referenz im Test)
+**Datum:** 2026-12-25
+**Aktuelle Version:** **1.0.2** (Single Source of Truth: [`VERSION`](VERSION))
+**Toolchain:** CMake >= 3.22, GCC/G++ 16.2.1 (C11/C++17), DPF + Dear ImGui (Submodule)
 **Build-Typ:** Release
-**Referenz-Dokumente:** [`PARAMETERS.md`](PARAMETERS.md), [`SIGNAL_PATHS.md`](SIGNAL_PATHS.md), [`../ROADMAP.md`](../ROADMAP.md), [`../AGENTS.md`](../AGENTS.md)
+**Referenz-Dokumente:** [`docs/PARAMETERS.md`](docs/PARAMETERS.md), [`docs/SIGNAL_PATHS.md`](docs/SIGNAL_PATHS.md), [`ROADMAP.md`](ROADMAP.md), [`AGENTS.md`](AGENTS.md)
+
+---
+
+## WP-121 — Gezielte Kern-Modularisierung, `PL_EngineParams`-Konsolidierung & Multi-Frontend-Weiche (2026-12-25) ✅️
+
+Umgesetzt gemäß `plans/PLAN_WP121_CLEANUP_AND_MULTI_FRONTEND.md` auf `feat/wp121-cleanup-and-multi-frontend` (`9595ba3` Stage 1, `c5d11f6` Stage 2, `3d55ac0` Stage 3, `fe99c24` Stage 4; per Fast-Forward nach `main` gemergt). **0 DSP-/Latenz-/Parameter-Änderungen** (`103` Host-Parameter, `tests/baseline/*` und `third_party/` `0 Bytes` Diff).
+
+**Umfang (Stages 1–4):**
+- **Stage 1 — Multi-Frontend-Weiche (`-DPL_DPF_UI=<name>`, `make UI=lab|minimal`) & Doku-Putz (`9595ba3`):** `hosts/dpf/` sauber getrennt in gemeinsamen Host-Adapter (`PitchLabDpfPlugin`, `DpfPresets`, `DpfTelemetryBridge`, `DpfOfflineDetector`, `DpfX11ResizeHelper`, `DpfUiStyle`, `DpfImguiBackend`), wiederverwendbare Visualisierungen (`hosts/dpf/viz/`), bisheriges Lab-UI (`hosts/dpf/ui_lab/`, Default) und ein kopierfähiges Starter-Frontend ohne `ui_lab/`-/`viz/`-Abhängigkeit (`hosts/dpf/ui_minimal/MinimalDpfUI.cpp`, 417 Zeilen); `CMakeLists.txt`, `Makefile`, `tests/CMakeLists.txt`, `tests/ui_param_coverage.py`, `scripts/gen_controls_doc.py`, `docs/CONTROLS.md`, `docs/BUILDING.md` und `README.md` aktualisiert.
+- **Stage 2 — Einheitlicher `PL_EngineParams`-Vertrag (`AUDIT.md` P1.1) & Split von `pl_poly_swap` / `pl_poly_engine` (`c5d11f6`):** Neues Modul `src/dsp/pl_engine_params.{h,c}` (`PL_EngineLiveParams`, `PL_EngineLiveAtomic`, `PL_EngineBuildConfig`) mit `pl_poly_engine_apply_live_params()` / `pl_poly_engine_apply_build_config()` (alle Legacy-Setter 100 % quellkompatibel); `pl_poly_swap.c` (3.165 Zeilen) geteilt in `pl_poly_swap.c` (1.010), `pl_poly_swap_params.c` (1.093) und `pl_poly_swap_diag.c` (617) + `pl_poly_swap_internal.h` (240); `pl_poly_engine.c` (4.629 Zeilen) geteilt in `pl_poly_engine.c` (989), `pl_poly_engine_params.c` (1.008), `pl_poly_engine_pitch.c` (660) und `pl_poly_engine_process.c` (1.736) + `pl_poly_engine_internal.h` (386).
+- **Stage 3 — Split von `pl_lpc.c` & `pl_voice_pool.c` (`3d55ac0`):** `pl_lpc.c` (3.532 Zeilen) geteilt in `pl_lpc_shared.c` (1.313), `pl_lpc.c` (710) und `pl_lpc_synth.c` (1.061) + `pl_lpc_internal.h` (457) als saubere Synthesegrenze; `pl_voice_pool.c` (4.183 Zeilen) geteilt in `pl_voice_pool.c` (1.580), `pl_voice_pool_alloc.c` (1.062), `pl_voice_pool_unison.c` (913) und `pl_voice_pool_tick.c` (519) + `pl_voice_pool_internal.h` (160).
+- **Stage 4 — Split von `pl_instance.c` & Zerlegung von `instance_process_chunk()` (`fe99c24`):** `pl_instance.c` (5.629 Zeilen) geteilt in `pl_instance.c` (951), `pl_instance_params.c` (1.060), `pl_instance_process.c` (2.484) und `pl_instance_state.c` (829) + `pl_instance_internal.h` (374); die 1.773-Zeilen-Funktion `instance_process_chunk()` auf 46 Zeilen mit klaren Phasen- und Modus-Helfern (`chunk_prepare_inputs_and_freeze`, `chunk_run_analysis`, `chunk_dispatch_midi_and_modes`, `chunk_mode_*`, `chunk_render_and_publish`) zerlegt.
+- **Tests:** 5 neue Unit-Tests (`engine_params`, `poly_swap_modules`, `lpc_split`, `voice_pool_tick`, `instance_modules`), insgesamt **111/111** Core-Tests.
+
+**Verifikation (2026-12-25):**
+- `make` (`UI=lab`, `NN=1`, **0 Warnungen**), `make NN=0`, `-DPL_DPF_UI=minimal` (alle 4 Artefakte, **0 Warnungen**), `make test` (**111/111 PASS** für `NN=1` und `NN=0`), `PL_STRICT_BIT_HASH=1 ./build-core/tests/pl_instance_render_test` (**PASS**), `make test-dpf` (ASan/UBSan **3/3 PASS**), `ui_param_coverage` (**103/103 PASS**), `core_include_hygiene` (**87 Dateien PASS**), `./scripts/ci.sh` (**451 s komplett grün** inkl. ASan/UBSan, TSan & `engine_stability`), `git diff main -- tests/baseline/` **0 Bytes**.
 
 ---
 
