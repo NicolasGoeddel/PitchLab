@@ -1338,6 +1338,19 @@ target_compile_options(pl_poly_swap_modules_test PRIVATE -Wall -Wextra)
 add_test(NAME poly_swap_modules COMMAND pl_poly_swap_modules_test)
 
 # ---------------------------------------------------------------------------
+# WP-121 Stage 3: split pl_lpc & pl_voice_pool smoke tests.
+# ---------------------------------------------------------------------------
+add_executable(pl_lpc_split_test lpc_split_test.c)
+target_link_libraries(pl_lpc_split_test PRIVATE pl_dsp m)
+target_compile_options(pl_lpc_split_test PRIVATE -Wall -Wextra)
+add_test(NAME lpc_split COMMAND pl_lpc_split_test)
+
+add_executable(pl_voice_pool_tick_test voice_pool_tick_test.c)
+target_link_libraries(pl_voice_pool_tick_test PRIVATE pl_dsp m)
+target_compile_options(pl_voice_pool_tick_test PRIVATE -Wall -Wextra)
+add_test(NAME voice_pool_tick COMMAND pl_voice_pool_tick_test)
+
+# ---------------------------------------------------------------------------
 # WP-11: ctest-Gruppen (Labels).
 #
 #   core : Standardlabel fuer JEDEN registrierten Test ausser dem langsamen

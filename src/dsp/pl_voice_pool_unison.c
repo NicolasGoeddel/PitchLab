@@ -1,0 +1,913 @@
+/*
+ * PitchLab - Voice-Pool: unison allocation, victim selection & reconciler
+ * (WP-121 Stage 3 split from monolithic pl_voice_pool.c).
+ */
+
+#include "pl_voice_pool_internal.h"
+
+static int pool_count_voices_for_note(const PL_VoicePool* pool, int maxV,
+                                      int note)
+{
+    int v, n = 0;
+    for (v = 0; v < maxV; ++v) {
+        const PL_Voice* vo = &pool->voices[v];
+        if (((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)
+             && vo->note == note)
+            || (vo->state == PL_VOICE_STEALING && vo->pendingNote == note))
+            ++n;
+    }
+    return n;
+}
+
+/* Kleinster freier Rang >= 1 innerhalb einer Note (deterministische,
+ * lueckenlose Pan-Verteilung). Reine Stack-Arbeit, keine Allokation. */
+static int pool_find_unused_rank(const PL_VoicePool* pool, int maxV, int note)
+{
+    int used[PL_MAX_VOICES];
+    int v, r;
+    memset(used, 0, sizeof(used));
+    for (v = 0; v < maxV; ++v) {
+        const PL_Voice* vo = &pool->voices[v];
+        int rank = -1;
+        if ((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)
+            && vo->note == note)
+            rank = vo->unisonRank;
+        else if (vo->state == PL_VOICE_STEALING && vo->pendingNote == note)
+            rank = vo->pendingUnisonRank;
+        if (rank > 0 && rank < PL_MAX_VOICES)
+            used[rank] = 1;
+    }
+    for (r = 1; r < PL_MAX_VOICES; ++r)
+        if (!used[r])
+            return r;
+    return PL_MAX_VOICES - 1;
+}
+
+/* Vergleichsregeln der Steal-Auswahl (kleiner Gain = leiser). */
+static int pool_cmp_quiet_rank_old(const PL_Voice* a, const PL_Voice* b)
+{
+    if (a->gain < b->gain - 1e-6f) return 1;
+    if (a->gain > b->gain + 1e-6f) return 0;
+    if (a->unisonRank > b->unisonRank) return 1;
+    if (a->unisonRank < b->unisonRank) return 0;
+    return a->startOrder < b->startOrder;
+}
+
+static int pool_cmp_rank_quiet_old(const PL_Voice* a, const PL_Voice* b)
+{
+    if (a->unisonRank > b->unisonRank) return 1;
+    if (a->unisonRank < b->unisonRank) return 0;
+    if (a->gain < b->gain - 1e-6f) return 1;
+    if (a->gain > b->gain + 1e-6f) return 0;
+    return a->startOrder < b->startOrder;
+}
+
+static int pool_cmp_quiet_old(const PL_Voice* a, const PL_Voice* b)
+{
+    if (a->gain < b->gain - 1e-6f) return 1;
+    if (a->gain > b->gain + 1e-6f) return 0;
+    return a->startOrder < b->startOrder;
+}
+
+/* Primaerstimme (isClone == 0) auswaehlen. Clone-First: eine echte Taste
+ * verdraengt zuerst eine Kopie und nie eine gehaltene Primaerstimme, solange
+ * irgendeine Kopie/ausklingende Stimme frei wird. */
+static int pool_pick_victim_primary(const PL_VoicePool* pool, int maxV)
+{
+    int v, best;
+
+    /* Tier 0: erste freie Stimme. */
+    for (v = 0; v < maxV; ++v)
+        if (pool->voices[v].state == PL_VOICE_IDLE)
+            return v;
+
+    /* Tier 1: ausklingende Kopie (leiseste, hoechster Rang, aelteste). */
+    best = -1;
+    for (v = 0; v < maxV; ++v) {
+        const PL_Voice* vo = &pool->voices[v];
+        if (vo->state != PL_VOICE_RELEASING || !vo->isClone)
+            continue;
+        if (best < 0 || pool_cmp_quiet_rank_old(vo, &pool->voices[best]))
+            best = v;
+    }
+    if (best >= 0)
+        return best;
+
+    /* Tier 2: Steal, der nur eine Kopie oder Idle werden sollte. */
+    best = -1;
+    for (v = 0; v < maxV; ++v) {
+        const PL_Voice* vo = &pool->voices[v];
+        if (vo->state != PL_VOICE_STEALING)
+            continue;
+        if (vo->pendingNote >= 0 && !vo->pendingIsClone)
+            continue;
+        if (best < 0 || pool_cmp_quiet_old(vo, &pool->voices[best]))
+            best = v;
+    }
+    if (best >= 0)
+        return best;
+
+    /* Tier 3: klingende Kopie - bevorzugt von der Note mit den meisten
+     * Stimmen, damit Diebstahl ueber die Akkordtoene balanciert bleibt. */
+    best = -1;
+    {
+        int bestCount = -1;
+        for (v = 0; v < maxV; ++v) {
+            const PL_Voice* vo = &pool->voices[v];
+            int cnt;
+            if ((vo->state != PL_VOICE_ACTIVE
+                 && vo->state != PL_VOICE_PRIMING) || !vo->isClone)
+                continue;
+            cnt = pool_count_voices_for_note(pool, maxV, vo->note);
+            if (best < 0 || cnt > bestCount
+                || (cnt == bestCount
+                    && pool_cmp_rank_quiet_old(vo, &pool->voices[best]))) {
+                best = v;
+                bestCount = cnt;
+            }
+        }
+    }
+    if (best >= 0)
+        return best;
+
+    /* Tier 4: ausklingende Primaerstimme. */
+    best = -1;
+    for (v = 0; v < maxV; ++v) {
+        const PL_Voice* vo = &pool->voices[v];
+        if (vo->state != PL_VOICE_RELEASING || vo->isClone)
+            continue;
+        if (best < 0 || pool_cmp_quiet_old(vo, &pool->voices[best]))
+            best = v;
+    }
+    if (best >= 0)
+        return best;
+
+    /* Tier 5: letzter Ausweg (nHeld > maxV): leiseste Primaerstimme. */
+    best = -1;
+    for (v = 0; v < maxV; ++v) {
+        const PL_Voice* vo = &pool->voices[v];
+        if (vo->state == PL_VOICE_IDLE || vo->isClone)
+            continue;
+        if (best < 0 || pool_cmp_quiet_old(vo, &pool->voices[best]))
+            best = v;
+    }
+    return best;
+}
+
+/* Kopie (isClone == 1) auswaehlen. Eine Kopie stiehlt NIE eine klingende
+ * Primaerstimme. */
+static int pool_pick_victim_clone(const PL_VoicePool* pool, int maxV,
+                                  int allowRebalanceSteal,
+                                  int targetPerNoteForOwner)
+{
+    int v, best;
+
+    for (v = 0; v < maxV; ++v)
+        if (pool->voices[v].state == PL_VOICE_IDLE)
+            return v;
+
+    best = -1;
+    for (v = 0; v < maxV; ++v) {
+        const PL_Voice* vo = &pool->voices[v];
+        if (vo->state != PL_VOICE_RELEASING || !vo->isClone)
+            continue;
+        if (best < 0 || pool_cmp_quiet_rank_old(vo, &pool->voices[best]))
+            best = v;
+    }
+    if (best >= 0)
+        return best;
+
+    best = -1;
+    for (v = 0; v < maxV; ++v) {
+        const PL_Voice* vo = &pool->voices[v];
+        if (vo->state != PL_VOICE_RELEASING || vo->isClone)
+            continue;
+        if (best < 0 || pool_cmp_quiet_old(vo, &pool->voices[best]))
+            best = v;
+    }
+    if (best >= 0)
+        return best;
+
+    best = -1;
+    for (v = 0; v < maxV; ++v) {
+        const PL_Voice* vo = &pool->voices[v];
+        if (vo->state != PL_VOICE_STEALING || vo->pendingNote >= 0)
+            continue;
+        if (best < 0 || pool_cmp_quiet_old(vo, &pool->voices[best]))
+            best = v;
+    }
+    if (best >= 0)
+        return best;
+
+    /* Tier 4: nur der Reconciler darf eine ueberzaehlige Kopie umverteilen. */
+    if (allowRebalanceSteal) {
+        int bestExcess = 0;
+        best = -1;
+        for (v = 0; v < maxV; ++v) {
+            const PL_Voice* vo = &pool->voices[v];
+            int cnt, excess;
+            if ((vo->state != PL_VOICE_ACTIVE
+                 && vo->state != PL_VOICE_PRIMING) || !vo->isClone)
+                continue;
+            cnt = pool_count_voices_for_note(pool, maxV, vo->note);
+            excess = cnt - targetPerNoteForOwner;
+            if (excess <= 0)
+                continue;
+            if (best < 0 || excess > bestExcess
+                || (excess == bestExcess
+                    && pool_cmp_rank_quiet_old(vo, &pool->voices[best]))) {
+                best = v;
+                bestExcess = excess;
+            }
+        }
+    }
+    return best;
+}
+
+/* Slot zuweisen: freie Stimme exakt wie note_on_vel initialisieren, sonst
+ * 20-ms-Steal einleiten. `pool_recent_record` nur fuer Primaerstimmen. */
+static int pool_assign_slot(PL_VoicePool* pool, int slot, int note, int vel,
+                            float factor, float startFactor, float startMidi,
+                            int isClone, int unisonRank, float polyAt)
+{
+    PL_Voice* vo;
+    if (pool == NULL || slot < 0 || slot >= PL_MAX_VOICES)
+        return -1;
+    vo = &pool->voices[slot];
+
+    if (vo->state == PL_VOICE_IDLE) {
+        vo->note = note;
+        vo->pendingNote = -1;
+        vo->factor = factor;
+        vo->pendingFactor = factor;
+        vo->startFactor = startFactor;
+        vo->pendingStartFactor = startFactor;
+        vo->glideCurMidi = startMidi;
+        vo->glideCurFactor = startFactor;
+        vo->pendingGlideCurMidi = startMidi;
+        vo->velocity = vel;
+        vo->pendingVelocity = vel;
+        vo->polyAftertouch = polyAt;
+        vo->voiceAtCur = 0.0f;
+        vo->exprGainCur = pl_vp_compute_vel_gain(
+            vel, PL_ATOMIC_LOAD_RLX(&pool->velocityDepth));
+        vo->activeAgeMs = 0.0f;                /* WP-100c: frisch geboren */
+        vo->releaseAgeMs = 0.0f;
+        vo->releaseSamples = 0;
+        vo->gain = 0.0f;
+        vo->isHeldVoice = 0;
+        vo->pendingIsHeldVoice = 0;
+        vo->envStage = PL_ENV_ATTACK;
+        vo->envPreRelStage = PL_ENV_LEGACY;
+        vo->envRelStart = 0.0f;
+        vo->envRelStep = 0.0f;
+        vo->startOrder = ++pool->orderCounter;
+        vo->isClone = isClone;
+        vo->pendingIsClone = 0;
+        vo->unisonRank = unisonRank;
+        vo->pendingUnisonRank = 0;
+        if (vo->ranSinceReset) {
+            pl_vp_reset_dsp_state(pool, vo, startFactor);
+        } else {
+            memset(vo->apX1, 0, sizeof(vo->apX1));
+            memset(vo->apY1, 0, sizeof(vo->apY1));
+            pl_vp_reset_all_factors(vo, startFactor);
+            /* WP-101b: frischer Slot -> Eingangsblende scharf schalten. */
+            vo->inFadePos = 0;
+        }
+        if (pool->primeSamples > 0 && vo->ranSinceReset) {
+            vo->state = PL_VOICE_PRIMING;
+            vo->primeRemaining = pool->primeSamples;
+        } else {
+            vo->state = PL_VOICE_ACTIVE;
+            vo->primeRemaining = 0;
+            vo->gainInc = vo->attackInc;
+        }
+        return slot;
+    }
+
+    /* Nicht frei: die verdraengte Primaerstimme bleibt als Glide-Quelle
+     * erhalten, Kopien tragen nichts in recent[] ein. */
+    if (!vo->isClone && vo->note >= 0)
+        pl_vp_recent_record(pool, vo->note,
+                           (vo->glideCurMidi >= 0.0f)
+                               ? vo->glideCurMidi : (float)vo->note,
+                           pl_vp_voice_current_factor(pool, slot));
+    vo->pendingNote = note;
+    vo->pendingFactor = factor;
+    vo->pendingStartFactor = startFactor;
+    vo->pendingGlideCurMidi = startMidi;
+    vo->pendingVelocity = vel;
+    vo->pendingIsClone = isClone;
+    vo->pendingUnisonRank = unisonRank;
+    vo->pendingIsHeldVoice = 0;
+    vo->state = PL_VOICE_STEALING;
+    vo->startOrder = ++pool->orderCounter;
+    return slot;
+}
+
+void pl_voice_pool_set_unison_mode(PL_VoicePool* pool, int mode)
+{
+    if (pool == NULL)
+        return;
+    if (mode < PL_UNISON_OFF) mode = PL_UNISON_OFF;
+    if (mode > PL_UNISON_MAX) mode = PL_UNISON_MAX;
+    PL_ATOMIC_STORE_RLX(&pool->unisonMode, mode);
+}
+
+int pl_voice_pool_get_unison_mode(const PL_VoicePool* pool)
+{
+    return (pool != NULL) ? PL_ATOMIC_LOAD_RLX(&pool->unisonMode)
+                          : PL_UNISON_OFF;
+}
+
+int pl_voice_pool_note_on_unison(PL_VoicePool* pool, int note, int velocity,
+                                 float factor, int monoMode,
+                                 uint16_t* triggeredMaskOut)
+{
+    int mode, maxV, vel, v, primaryV;
+    int targetK;
+    float startFactor, startMidi = -1.0f;
+    uint16_t mask = 0u;
+
+    if (pool == NULL)
+        return -1;
+    mode = PL_ATOMIC_LOAD_RLX(&pool->unisonMode);
+
+    /* Exakter Bypass: Off (1x) ist bit-identisch zum Bestand. */
+    if (mode == PL_UNISON_OFF) {
+        int reused = 0;
+        v = pl_vp_note_on_vel_ex(pool, note, velocity, factor, &reused);
+        if (triggeredMaskOut != NULL)
+            *triggeredMaskOut = (!reused && v >= 0) ? (uint16_t)(1u << v) : 0u;
+        return v;
+    }
+
+    maxV = pl_vp_effective_max(pool);
+    vel = (velocity < 1) ? 1 : (velocity > 127 ? 127 : velocity);
+
+    if (pool->portamentoMode >= 0)
+        pl_vp_recent_new_cluster(pool);
+
+    /* Doppelte Note-On derselben Taste verdoppelt die Stimmen NICHT. */
+    primaryV = -1;
+    for (v = 0; v < maxV; ++v) {
+        const PL_Voice* vo = &pool->voices[v];
+        if ((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)
+            && vo->note == note && !vo->isClone) {
+            primaryV = v;
+            break;
+        }
+        if (vo->state == PL_VOICE_STEALING && vo->pendingNote == note
+            && !vo->pendingIsClone) {
+            primaryV = v;
+            break;
+        }
+    }
+    if (primaryV >= 0) {
+        for (v = 0; v < maxV; ++v) {
+            PL_Voice* vo = &pool->voices[v];
+            if ((vo->state == PL_VOICE_ACTIVE
+                 || vo->state == PL_VOICE_PRIMING) && vo->note == note) {
+                vo->factor = factor;
+                vo->velocity = vel;
+                vo->polyAftertouch = 0.0f;
+            } else if (vo->state == PL_VOICE_STEALING
+                       && vo->pendingNote == note) {
+                vo->pendingFactor = factor;
+                vo->pendingVelocity = vel;
+            }
+        }
+        if (triggeredMaskOut != NULL) *triggeredMaskOut = 0u;
+        return primaryV;
+    }
+
+    /* WP-119: Primaerstimme (plus Kopien) derselben Note nahtlos aus
+     * PL_VOICE_RELEASING zurueckholen, solange das Note-Off im kurzen
+     * Wiederaufnahme-Fenster liegt. Kein Humanizer-Retrigger. */
+    {
+        const int maxRelSamp = pl_vp_reattach_max_samples(pool);
+        int reattachPrimary = -1;
+        for (v = 0; v < maxV; ++v) {
+            const PL_Voice* vo = &pool->voices[v];
+            if (vo->isClone) continue;
+            if (!pl_vp_can_reattach_same_note(pool, vo, note, maxRelSamp)) continue;
+            if (reattachPrimary < 0 || vo->gain > pool->voices[reattachPrimary].gain + 1.0e-6f ||
+                (fabsf(vo->gain - pool->voices[reattachPrimary].gain) <= 1.0e-6f &&
+                 vo->releaseSamples < pool->voices[reattachPrimary].releaseSamples)) {
+                reattachPrimary = v;
+            }
+        }
+        if (reattachPrimary >= 0) {
+            pl_vp_reattach_releasing(pool, &pool->voices[reattachPrimary], vel, factor);
+            for (v = 0; v < maxV; ++v) {
+                PL_Voice* vo = &pool->voices[v];
+                if (v == reattachPrimary) continue;
+                if (vo->isClone && pl_vp_can_reattach_same_note(pool, vo, note, maxRelSamp))
+                    pl_vp_reattach_releasing(pool, vo, vel, factor);
+            }
+            pl_vp_recent_invalidate_note(pool, note);
+            if (monoMode == 0) {
+                pool->unisonFillTimerMs = 0.0f;
+                pool->unisonFillPending = 1;
+            }
+            if (triggeredMaskOut != NULL) *triggeredMaskOut = 0u;
+            return reattachPrimary;
+        }
+    }
+
+    /* Portamento-Start EINMAL pro MIDI-Note berechnen. */
+    startFactor = pl_vp_find_portamento_start_factor(pool, note, factor,
+                                                    &startMidi);
+
+    primaryV = pool_pick_victim_primary(pool, maxV);
+    if (primaryV < 0)
+        return -1;
+    pool_assign_slot(pool, primaryV, note, vel, factor, startFactor, startMidi,
+                     0, 0, 0.0f);
+    mask |= (uint16_t)(1u << primaryV);
+
+    if (monoMode != 0) {
+        targetK = (mode == PL_UNISON_FILL) ? maxV
+                                           : PL_VP_MIN(mode + 1, maxV);
+        for (v = 1; v < targetK; ++v) {
+            int slot = pool_pick_victim_clone(pool, maxV, 0, 0);
+            int rank;
+            if (slot < 0)
+                break;
+            rank = pool_find_unused_rank(pool, maxV, note);
+            pool_assign_slot(pool, slot, note, vel, factor, startFactor,
+                             startMidi, 1, rank, 0.0f);
+            mask |= (uint16_t)(1u << slot);
+        }
+    } else if (mode != PL_UNISON_FILL) {
+        targetK = PL_VP_MIN(mode + 1, maxV);
+        for (v = 1; v < targetK; ++v) {
+            int slot = pool_pick_victim_clone(pool, maxV, 0, 0);
+            int rank;
+            if (slot < 0)
+                break;
+            rank = pool_find_unused_rank(pool, maxV, note);
+            pool_assign_slot(pool, slot, note, vel, factor, startFactor,
+                             startMidi, 1, rank, 0.0f);
+            mask |= (uint16_t)(1u << slot);
+        }
+    }
+    /* Fill in MIDI Poly: erst nach der Entprellung auffuellen. Auch der
+     * Top-up eines 2x/3x/4x-Akkords nach einer Ueberlappung laeuft so. */
+    if (monoMode == 0) {
+        pool->unisonFillTimerMs = 0.0f;
+        pool->unisonFillPending = 1;
+    }
+
+    if (triggeredMaskOut != NULL)
+        *triggeredMaskOut = mask;
+    return primaryV;
+}
+
+int pl_voice_pool_takeover_unison_vel(PL_VoicePool* pool, int note,
+                                      int velocity, float factor,
+                                      uint16_t* triggeredMaskOut)
+{
+    int mode, maxV, vel, v, targetK, nNon = 0, kept, primaryV = -1;
+    int order[PL_MAX_VOICES];
+    uint16_t mask = 0u;
+
+    if (pool == NULL || note < 0 || note > 127)
+        return -1;
+    mode = PL_ATOMIC_LOAD_RLX(&pool->unisonMode);
+
+    if (mode == PL_UNISON_OFF) {
+        v = pl_voice_pool_takeover_note_vel(pool, note, velocity, factor);
+        if (triggeredMaskOut != NULL)
+            *triggeredMaskOut = 0u;
+        return v;
+    }
+
+    maxV = pl_vp_effective_max(pool);
+    vel = (velocity < 1) ? 1 : (velocity > 127 ? 127 : velocity);
+    targetK = (mode == PL_UNISON_FILL) ? maxV : PL_VP_MIN(mode + 1, maxV);
+
+    for (v = 0; v < maxV; ++v) {
+        if (pool->voices[v].state != PL_VOICE_IDLE)
+            ++nNon;
+    }
+    if (nNon == 0)
+        return -1;   /* Erster Ton aus der Stille: note_on_unison (Kaltstart) */
+
+    /* Nur EINE Recent-Quelle je MIDI-Note eintragen (erste klingende Stimme). */
+    for (v = 0; v < maxV; ++v) {
+        const PL_Voice* vo = &pool->voices[v];
+        if (vo->state == PL_VOICE_IDLE)
+            continue;
+        if (vo->note >= 0)
+            pl_vp_recent_record(pool, vo->note,
+                               (vo->glideCurMidi >= 0.0f)
+                                   ? vo->glideCurMidi : (float)vo->note,
+                               pl_vp_voice_current_factor(pool, v));
+        break;
+    }
+
+    /* Uebernahme-Reihenfolge: Primaerstimme zuerst, dann nach Rang. */
+    {
+        int n = 0;
+        for (v = 0; v < maxV; ++v) {
+            if (pool->voices[v].state == PL_VOICE_IDLE)
+                continue;
+            order[n++] = v;
+        }
+        for (v = 1; v < n; ++v) {
+            const int idx = order[v];
+            const PL_Voice* vi = &pool->voices[idx];
+            int j = v - 1;
+            while (j >= 0) {
+                const PL_Voice* vj = &pool->voices[order[j]];
+                int before = (vi->isClone < vj->isClone)
+                    || (vi->isClone == vj->isClone
+                        && (vi->unisonRank < vj->unisonRank
+                            || (vi->unisonRank == vj->unisonRank
+                                && idx < order[j])));
+                if (before)
+                    break;
+                order[j + 1] = order[j];
+                --j;
+            }
+            order[j + 1] = idx;
+        }
+    }
+
+    kept = (targetK < nNon) ? targetK : nNon;
+    for (v = 0; v < kept; ++v) {
+        int idx = order[v];
+        PL_Voice* vo = &pool->voices[idx];
+        int   oldNote = vo->note;
+        float oldMidi = (vo->glideCurMidi >= 0.0f)
+                            ? vo->glideCurMidi : (float)oldNote;
+        /* WP-100c: Portamento nur bei echter Ueberlappung; aus einer gerade
+         * losgelassenen Stimme nur innerhalb des gewaehlten ms-Fensters. */
+        const int wasReleasing = (vo->state == PL_VOICE_RELEASING);
+        const float oldReleaseAgeMs = vo->releaseAgeMs;
+        int allowPortamento;
+
+        if (pool->portamentoMode < 0)
+            allowPortamento = 0;
+        else if (pool->portamentoMode >= PL_PORTAMENTO_ALWAYS)
+            allowPortamento = 1;
+        else if (wasReleasing)
+            allowPortamento = (pool->portamentoMode > 0
+                && oldReleaseAgeMs <= (float)pool->portamentoMode) ? 1 : 0;
+        else
+            allowPortamento = 1;
+
+        if (vo->state == PL_VOICE_RELEASING
+            || vo->state == PL_VOICE_STEALING) {
+            const int sameReatt = (wasReleasing && oldNote == note);
+            if (vo->gain < 0.0f) vo->gain = 0.0f;
+            if (vo->gain > 1.0f) vo->gain = 1.0f;
+            vo->state = PL_VOICE_ACTIVE;
+            vo->primeRemaining = 0;
+            vo->releaseAgeMs = 0.0f;
+            vo->releaseSamples = 0;
+            vo->gainInc = (sameReatt && vo->gain < 1.0f && pool->primeFadeInc > 0.0f)
+                              ? pool->primeFadeInc
+                              : vo->attackInc;
+            if (vo->envStage == PL_ENV_RELEASE) {
+                if (sameReatt &&
+                    (vo->envPreRelStage == PL_ENV_ATTACK || vo->envPreRelStage == PL_ENV_DECAY ||
+                     vo->envPreRelStage == PL_ENV_SUSTAIN)) {
+                    vo->envStage = vo->envPreRelStage;
+                } else {
+                    vo->envStage = PL_ENV_SUSTAIN;
+                }
+                vo->envRelStart = 0.0f;
+                vo->envRelStep = 0.0f;
+            }
+        }
+
+        vo->note = note;
+        vo->pendingNote = -1;
+        vo->factor = factor;
+        vo->pendingFactor = factor;
+        vo->velocity = vel;
+        vo->pendingVelocity = vel;
+        vo->polyAftertouch = 0.0f;
+        vo->isHeldVoice = 0;
+        vo->pendingIsHeldVoice = 0;
+        /* WP-100: Primaerstimme bleibt Rang 0, alle weiteren werden Kopien. */
+        vo->isClone = (v == 0) ? 0 : 1;
+        vo->unisonRank = v;
+        vo->pendingIsClone = 0;
+        vo->pendingUnisonRank = 0;
+
+        if (pool->glideMs <= 0.0f) {
+            pl_vp_reset_all_factors(vo, factor);
+            vo->startFactor = factor;
+            vo->glideCurMidi = -1.0f;
+            vo->glideCurFactor = factor;
+        } else {
+            vo->startFactor = pl_vp_voice_current_factor(pool, idx);
+            if (allowPortamento && oldNote >= 0) {
+                vo->glideCurMidi = oldMidi;
+                vo->glideCurFactor = vo->startFactor;
+            } else {
+                vo->glideCurMidi = -1.0f;
+                vo->glideCurFactor = factor;
+            }
+        }
+        if (v == 0)
+            primaryV = idx;
+    }
+
+    /* Ueberzaehlige Stimmen (z.B. Poly-Akkord -> Mono oder 4x -> 2x) sauber
+     * ausblenden. */
+    for (v = kept; v < nNon; ++v) {
+        PL_Voice* vo = &pool->voices[order[v]];
+        vo->pendingNote = -1;
+        vo->polyAftertouch = 0.0f;
+        vo->releaseAgeMs = 0.0f;
+        vo->releaseSamples = 0;
+        pl_vp_begin_release(pool, vo);
+        vo->state = PL_VOICE_RELEASING;
+    }
+
+    /* Zu wenige Stimmen: mit dem Glide-Zustand der Primaerstimme auffuellen. */
+    if (kept < targetK && kept > 0) {
+        const PL_Voice* pv = &pool->voices[primaryV];
+        for (v = kept; v < targetK; ++v) {
+            int slot = pool_pick_victim_clone(pool, maxV, 0, 0);
+            int rank;
+            if (slot < 0)
+                break;
+            rank = pool_find_unused_rank(pool, maxV, note);
+            pool_assign_slot(pool, slot, note, vel, factor,
+                             pv->startFactor, pv->glideCurMidi, 1, rank,
+                             0.0f);
+            mask |= (uint16_t)(1u << slot);
+        }
+    }
+
+    if (kept <= 0)
+        return -1;
+    if (triggeredMaskOut != NULL)
+        *triggeredMaskOut = mask;
+    return primaryV;
+}
+
+uint16_t pl_voice_pool_reconcile_unison(PL_VoicePool* pool, float dtMs,
+                                        int monoMode, int forceNow)
+{
+    typedef struct {
+        int   note;
+        int   primaryIdx;
+        int   count;
+        int   target;
+        int   vel;
+        float factor;
+        float curFactor;
+        float curMidi;
+        float polyAt;
+    } HeldUni;
+    HeldUni held[PL_MAX_VOICES];
+    int nHeld = 0;
+    int mode, maxV, i, v, paramChanged;
+    uint16_t mask = 0u;
+
+    (void)monoMode;
+    if (pool == NULL)
+        return 0u;
+    mode = PL_ATOMIC_LOAD_RLX(&pool->unisonMode);
+    maxV = pl_vp_effective_max(pool);
+
+    paramChanged = (mode != pool->lastReconcileMode)
+                || (maxV != pool->lastReconcileMaxV);
+    if (paramChanged) {
+        pool->lastReconcileMode = mode;
+        pool->lastReconcileMaxV = maxV;
+        pool->unisonFillPending = 1;
+        pool->unisonFillTimerMs = PL_UNISON_FILL_DEBOUNCE_MS;
+    }
+    if (!pool->unisonFillPending && !forceNow)
+        return 0u;
+
+    if (!isfinite(dtMs) || !(dtMs > 0.0f))
+        dtMs = 0.0f;
+    pool->unisonFillTimerMs += dtMs;
+    if (!forceNow && !paramChanged
+        && pool->unisonFillTimerMs < PL_UNISON_FILL_DEBOUNCE_MS)
+        return 0u;
+
+    /* Case A: Off (1x). Kopien klickfrei ausblenden. */
+    if (mode == PL_UNISON_OFF) {
+        for (v = 0; v < maxV; ++v) {
+            PL_Voice* vo = &pool->voices[v];
+            if (vo->isClone
+                && (vo->state == PL_VOICE_ACTIVE
+                    || vo->state == PL_VOICE_PRIMING)) {
+                vo->releaseAgeMs = 0.0f;
+                vo->releaseSamples = 0;
+                pl_vp_begin_release(pool, vo);
+                vo->state = PL_VOICE_RELEASING;
+                vo->polyAftertouch = 0.0f;
+            }
+            if (vo->state == PL_VOICE_STEALING && vo->pendingIsClone) {
+                vo->pendingNote = -1;
+                vo->pendingIsClone = 0;
+                vo->pendingUnisonRank = 0;
+            }
+        }
+        pool->unisonFillPending = 0;
+        return 0u;
+    }
+
+    /* Case B: 2x/3x/4x/Fill. Gehaltene Primaer-Noten einsammeln. */
+    for (v = 0; v < maxV; ++v) {
+        const PL_Voice* vo = &pool->voices[v];
+        int note = -1;
+        float factor = 1.0f, curFactor = 1.0f, curMidi = -1.0f, polyAt = 0.0f;
+        int vel = 127;
+        if ((vo->state == PL_VOICE_ACTIVE || vo->state == PL_VOICE_PRIMING)
+            && !vo->isClone) {
+            note = vo->note;
+            vel = vo->velocity;
+            factor = vo->factor;
+            curMidi = vo->glideCurMidi;
+            curFactor = (curMidi >= 0.0f)
+                            ? pl_vp_voice_current_factor(pool, v) : vo->factor;
+            polyAt = vo->polyAftertouch;
+        } else if (vo->state == PL_VOICE_STEALING && vo->pendingNote >= 0
+                   && !vo->pendingIsClone) {
+            note = vo->pendingNote;
+            vel = vo->pendingVelocity;
+            factor = vo->pendingFactor;
+            curMidi = vo->pendingGlideCurMidi;
+            curFactor = vo->pendingStartFactor;
+            polyAt = 0.0f;
+        }
+        if (note < 0)
+            continue;
+        {
+            int dup = 0;
+            for (i = 0; i < nHeld; ++i)
+                if (held[i].note == note)
+                    dup = 1;
+            if (dup)
+                continue;
+        }
+        if (nHeld >= PL_MAX_VOICES)
+            break;
+        held[nHeld].note = note;
+        held[nHeld].primaryIdx = v;
+        held[nHeld].count = 0;
+        held[nHeld].target = 1;
+        held[nHeld].vel = vel;
+        held[nHeld].factor = factor;
+        held[nHeld].curFactor = curFactor;
+        held[nHeld].curMidi = curMidi;
+        held[nHeld].polyAt = polyAt;
+        ++nHeld;
+    }
+
+    /* Aufsteigend nach Notennummer (deterministische Restverteilung). */
+    for (v = 1; v < nHeld; ++v) {
+        HeldUni tmp = held[v];
+        int j = v - 1;
+        while (j >= 0 && held[j].note > tmp.note) {
+            held[j + 1] = held[j];
+            --j;
+        }
+        held[j + 1] = tmp;
+    }
+
+    if (nHeld == 0) {
+        pool->unisonFillPending = 0;
+        return 0u;
+    }
+    for (i = 0; i < nHeld; ++i)
+        held[i].count = pool_count_voices_for_note(pool, maxV, held[i].note);
+
+    /* Zielzahlen. */
+    if (mode == PL_UNISON_FILL) {
+        const int base = maxV / nHeld;
+        const int rem = maxV % nHeld;
+        for (i = 0; i < nHeld; ++i)
+            held[i].target = base + ((i < rem) ? 1 : 0);
+    } else {
+        const int K = mode + 1;
+        int budget = maxV - nHeld;
+        int any = 1;
+        for (i = 0; i < nHeld; ++i)
+            held[i].target = 1;
+        while (budget > 0 && any) {
+            any = 0;
+            for (i = 0; i < nHeld && budget > 0; ++i) {
+                if (held[i].target < K) {
+                    ++held[i].target;
+                    --budget;
+                    any = 1;
+                }
+            }
+        }
+    }
+
+    /* Ueberzaehlige Kopien abbauen (live 4x -> 2x / Fill -> 2x). */
+    for (i = 0; i < nHeld; ++i) {
+        while (held[i].count > held[i].target) {
+            int best = -1, bestRank = -1, bestSteal = 0;
+            for (v = 0; v < maxV; ++v) {
+                PL_Voice* vo = &pool->voices[v];
+                int isSteal = 0, rank = -1;
+                if (vo->state == PL_VOICE_STEALING && vo->pendingIsClone
+                    && vo->pendingNote == held[i].note) {
+                    isSteal = 1;
+                    rank = vo->pendingUnisonRank;
+                } else if ((vo->state == PL_VOICE_ACTIVE
+                            || vo->state == PL_VOICE_PRIMING)
+                           && vo->isClone && vo->note == held[i].note) {
+                    rank = vo->unisonRank;
+                } else {
+                    continue;
+                }
+                if (best < 0 || rank > bestRank
+                    || (rank == bestRank && isSteal && !bestSteal)) {
+                    best = v;
+                    bestRank = rank;
+                    bestSteal = isSteal;
+                }
+            }
+            if (best < 0)
+                break;
+            if (pool->voices[best].state == PL_VOICE_STEALING) {
+                pool->voices[best].pendingNote = -1;
+                pool->voices[best].pendingIsClone = 0;
+                pool->voices[best].pendingUnisonRank = 0;
+            } else {
+                pool->voices[best].releaseAgeMs = 0.0f;
+                pool->voices[best].releaseSamples = 0;
+                pl_vp_begin_release(pool, &pool->voices[best]);
+                pool->voices[best].state = PL_VOICE_RELEASING;
+                pool->voices[best].polyAftertouch = 0.0f;
+            }
+            --held[i].count;
+        }
+    }
+
+    /* Unterbelegte Noten auffuellen, round-robin. */
+    {
+        int any = 1;
+        while (any) {
+            any = 0;
+            for (i = 0; i < nHeld; ++i) {
+                int slot, rank, owner = -1;
+                if (held[i].count >= held[i].target)
+                    continue;
+                any = 1;
+                slot = pool_pick_victim_clone(pool, maxV, 0, 0);
+                if (slot < 0) {
+                    /* Ausgleich: die Kopie der Note mit dem groessten
+                     * Ueberschuss umhaengen (nur Fill braucht das aktiv;
+                     * 2x..4x nutzt es nur, wenn eine Note zu viel hat). */
+                    int bestExcess = 0, bestV = -1, bestRank = -1;
+                    int j;
+                    for (j = 0; j < nHeld; ++j) {
+                        int excess = held[j].count - held[j].target;
+                        if (excess <= 0)
+                            continue;
+                        for (v = 0; v < maxV; ++v) {
+                            PL_Voice* vo = &pool->voices[v];
+                            if ((vo->state != PL_VOICE_ACTIVE
+                                 && vo->state != PL_VOICE_PRIMING)
+                                || !vo->isClone || vo->note != held[j].note)
+                                continue;
+                            if (bestV < 0 || excess > bestExcess
+                                || (excess == bestExcess
+                                    && vo->unisonRank > bestRank)) {
+                                bestExcess = excess;
+                                bestV = v;
+                                bestRank = vo->unisonRank;
+                                owner = j;
+                            }
+                        }
+                    }
+                    if (bestV < 0)
+                        break;
+                    slot = bestV;
+                }
+                rank = pool_find_unused_rank(pool, maxV, held[i].note);
+                pool_assign_slot(pool, slot, held[i].note, held[i].vel,
+                                 held[i].factor, held[i].curFactor,
+                                 held[i].curMidi, 1, rank, held[i].polyAt);
+                ++held[i].count;
+                if (owner >= 0 && held[owner].count > 0)
+                    --held[owner].count;
+                mask |= (uint16_t)(1u << slot);
+            }
+        }
+    }
+
+    pool->unisonFillPending = 0;
+    return mask;
+}
+
+/* Dauerhaft gehaltene Note (WP-46 Schritt 3): siehe Header. Der Audio-Thread
+ * ruft diese Funktion einmal pro FREE-Block auf; sie ist damit idempotent:
+ * klingt die Note bereits, wird nur der Ziel-Faktor nachgezogen. */

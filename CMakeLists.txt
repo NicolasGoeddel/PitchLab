@@ -213,6 +213,9 @@ add_library(pl_dsp STATIC
     src/dsp/pl_mix.c
     src/dsp/pl_formant.c
     src/dsp/pl_voice_pool.c
+    src/dsp/pl_voice_pool_alloc.c
+    src/dsp/pl_voice_pool_unison.c
+    src/dsp/pl_voice_pool_tick.c
     src/dsp/pl_psola.c
     src/dsp/pl_psync.c
     src/dsp/pl_wsola.c
@@ -220,6 +223,8 @@ add_library(pl_dsp STATIC
     src/dsp/pl_transient_bypass.c
     src/dsp/pl_beatbox_sep.c
     src/dsp/pl_lpc.c
+    src/dsp/pl_lpc_shared.c
+    src/dsp/pl_lpc_synth.c
     src/dsp/pl_voice_char.c
     src/dsp/pl_engine_params.c
     src/dsp/pl_poly_engine.c
@@ -262,6 +267,9 @@ set_source_files_properties(
     src/dsp/pl_mix.c
     src/dsp/pl_formant.c
     src/dsp/pl_voice_pool.c
+    src/dsp/pl_voice_pool_alloc.c
+    src/dsp/pl_voice_pool_unison.c
+    src/dsp/pl_voice_pool_tick.c
     src/dsp/pl_psola.c
     src/dsp/pl_psync.c
     src/dsp/pl_wsola.c
@@ -269,6 +277,8 @@ set_source_files_properties(
     src/dsp/pl_transient_bypass.c
     src/dsp/pl_beatbox_sep.c
     src/dsp/pl_lpc.c
+    src/dsp/pl_lpc_shared.c
+    src/dsp/pl_lpc_synth.c
     src/dsp/pl_voice_char.c
     src/dsp/pl_engine_params.c
     src/dsp/pl_poly_engine.c
