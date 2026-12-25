@@ -1,10 +1,26 @@
 # PitchLab — Status & Meilenstein-Historie
 
-**Datum:** 2026-12-25
+**Datum:** 2026-12-26
 **Aktuelle Version:** **1.0.2** (Single Source of Truth: [`VERSION`](VERSION))
 **Toolchain:** CMake >= 3.22, GCC/G++ 16.2.1 (C11/C++17), DPF + Dear ImGui (Submodule)
 **Build-Typ:** Release
 **Referenz-Dokumente:** [`docs/PARAMETERS.md`](docs/PARAMETERS.md), [`docs/SIGNAL_PATHS.md`](docs/SIGNAL_PATHS.md), [`ROADMAP.md`](ROADMAP.md), [`AGENTS.md`](AGENTS.md)
+
+---
+
+## Carbon-Audit Paket 1 — Motor- & Chor-Klangqualität bei 128/256 Buffergrößen (2026-12-26) ✅️
+
+Umgesetzt gemäß `plans/PLAN_CARBON_1_AUDIO_QUALITY.md` auf `feat/carbon1-audio-quality` (`b733d04`; per Fast-Forward nach `main` gemergt). **0 Parameter-, Latenz- oder Golden-Änderungen** (`103` Host-Parameter, `tests/baseline/*`, `hosts/dpf/` und `docs/` unberührt).
+
+**Umfang (`C1–C5`):**
+- **C1 (`T1-2`, `src/dsp/pl_poly_engine_process.c`):** `minF = 1.0f`-Clamp in `poly_process_frame()` behoben — `pl_wsola_effective_delay()` greift bei WSOLA-Aufwärts-Shifts (`836` statt `1272` Samples bei `+12 st`, `-436` Samples / `−9,1 ms` Konsonanten-Flam beseitigt; `0 st` / `−7 st` unverändert).
+- **C2 (`T2-3`, `src/dsp/pl_humanize.c`):** `hum_read_delay()` auf 4-Punkt-Catmull-Rom-Hermite umgestellt (mit bit-exaktem Direktpfad bei ganzzahligem/`0`-Delay, kausalem 2-Punkt-Fallback für `0 < d < 1`, `delayCap - 4`-Klemme und `+ 3`-Historien-Guard; `d = 12,5` Samples @ 48 kHz: `−0,23 dB` @ 8 kHz, `−1,07 dB` @ 12 kHz statt `−1,25 / −3,01 dB`).
+- **C3 (`T2-1`, `src/dsp/pl_psola.c`, `src/dsp/pl_wsola.c`):** Paralleles Dry/4.-Ord.-Butterworth-IIR-Mixing im `+34..+133 ct`-Übergang durch stufenweises Serien-Crossfade mit `fc`-Sweep (`0,46·sr → 0,40/0,42·sr/f` über `[1.02, 1.12]`) ersetzt (14–17 kHz @ `f = 1,05`: worst `−2,68 dB` PSOLA / `−2,39 dB` WSOLA statt `−17 bis −30 dB`-Kerbe; `f <= 1.02` und `f >= 1.12` bit-identisch, `f = 2,0` SNR `148,5 / 145,9 dB`).
+- **C4 (`T1-1`, `src/dsp/pl_psync.c`):** Zero-Phase-FFT-Zentrierung (`±L/2 mod Ncur`, exaktes `hopCenter` bei variablem `L`), relative `−80 dB`-Peak-Schwelle und starres Peak-Phase-Locking nach Laroche & Dolson (`mag²`-gewichtete fraktionale Peak-Frequenz + gemeinsamer Regions-Phasenoffset, alle 5 Scratch-Puffer in `psync_configure()` vorallokiert). Harmonische Vokale (`137/220/330 Hz × 0,75..2,0`): worst `|RMS| 0,64 dB`, worst `H1..H6 1,23 dB` (vorher `−11,5 / 18,1 dB`); `P3`-Impuls exakt `3009` Samples (`Peak 0,999`), Glide `150 → 300 Hz` `envMod 0,71–0,77 dB`.
+- **C5 (`tests/carbon1_audio_quality_test.c`, `tests/CMakeLists.txt`):** Neue Core-Testsuite `carbon1_audio_quality` (`Q1–Q4`, `128` und `256` Blockgröße), insgesamt **112/112** Core-Tests.
+
+**Verifikation (2026-12-26):**
+- `make test` (`NN=1` **112/112 PASS**), `make test-dpf` (**3/3 PASS**), `make` (**0 Warnungen**), `PL_STRICT_BIT_HASH=1 ./build-core/tests/pl_instance_render_test` (**PASS**), `./scripts/ci.sh` (**komplett grün** inkl. ASan/UBSan, TSan & `engine_stability`), `git clang-format` clean, `git diff main -- tests/baseline/` **0 Bytes**.
 
 ---
 

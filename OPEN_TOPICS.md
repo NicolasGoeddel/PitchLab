@@ -1,6 +1,6 @@
 # PitchLab — Offene Themen & Session-Übergabe
 
-**Stand:** 2026-12-25 · **Branch:** `main` (reines DPF + C11, `make test` 111/111 grün in ~8 s dank parallelem `ctest`, `make test-dpf` 3/3 grün, `./scripts/ci.sh` komplett grün, `0` Warnungen, **Pre-1.0-Audit A–E + WP-116 bis WP-121 abgeschlossen**) · **Version:** `1.0.2` (Single Source of Truth: [`VERSION`](VERSION))
+**Stand:** 2026-12-26 · **Branch:** `main` (reines DPF + C11, `make test` 112/112 grün in ~8 s dank parallelem `ctest`, `make test-dpf` 3/3 grün, `./scripts/ci.sh` komplett grün, `0` Warnungen, **Pre-1.0-Audit A–E + WP-116 bis WP-121 + Carbon-Audit Paket 1 abgeschlossen**) · **Version:** `1.0.2` (Single Source of Truth: [`VERSION`](VERSION))
 
 Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS.md)). Nach Abschluss und Merge eines Features nach `main` fliegt Erledigtes hier raus — die vollständige Historie steht in [`STATUS.md`](STATUS.md) und [`ROADMAP.md`](ROADMAP.md).
 
@@ -16,7 +16,25 @@ Einstiegspunkt für jeden neuen Feature-Chat (ergänzend zu [`AGENTS.md`](AGENTS
 
 ## 2. Offene Backlog-Kandidaten
 
-**Nächster Schritt:** Auswahl aus den offenen Kandidaten unten im neuen Chat. Details und Abhängigkeiten stehen in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6).
+**Nächster Schritt:** Umsetzung der verbliebenen DSP-Audit-Pakete (Carbon-Audit: **Paket 2** — `T2-2`, `T2-4`, `T3-1` — und **Paket 3** — `T1-4`, `T1-3`, `T3-2`) bzw. Auswahl aus den weiteren Kandidaten in [`ROADMAP.md`](ROADMAP.md) (§ 5 und § 6).
+
+### 0. DSP-Audit (`AUDIT_CARBON.md`) — 6 von 10 Punkten offen (Paket 1 abgeschlossen ✅️)
+
+**Paket 1 — Motor- & Chor-Klangqualität bei 128/256 Buffergrößen (`44,1/48 kHz`, `b733d04` auf `main` gemergt ✅️):**
+- [x] **T1-2 (`WSOLA` Up-Pitch `TransientBypass`-Alignment — Kritikalität: Hoch · Komplexität: Niedrig):** `minF`-Clamp in `src/dsp/pl_poly_engine_process.c` behoben (`pl_wsola_effective_delay()` greift ab `> 1.02`, `-436` Samples / `−9,1 ms` Flam beseitigt).
+- [x] **T2-3 (`PL_Humanize` 4-Punkt-Hermite-Delay — Kritikalität: Mittel · Komplexität: Niedrig):** `hum_read_delay()` in `src/dsp/pl_humanize.c` auf 4-Punkt-Catmull-Rom umgestellt (`−0,23 / −1,07 dB` @ `8/12 kHz` bei `d = 12,5`; `0 %` & ganzzahlig bit-identisch).
+- [x] **T2-1 (`PSOLA` & `WSOLA` Anti-Aliasing-Übergang `+34..+133 ct` — Kritikalität: Mittel–Hoch · Komplexität: Niedrig–Mittel):** Stufenweises Serien-Crossfade + `fc`-Sweep (`0,46·sr → 0,40/0,42·sr/f`) in `src/dsp/pl_psola.c` & `src/dsp/pl_wsola.c` (`worst −2,68 / −2,39 dB` @ `14–17 kHz`, `f <= 1.02` & `f >= 1.12` bit-identisch).
+- [x] **T1-1 (`Pitch-Sync FFT` Zero-Phase-Zentrierung & Peak-Phase-Locking — Kritikalität: Hoch · Komplexität: Mittel):** Zero-Phase-Zentrierung (`±L/2`, exaktes `hopCenter`), relative `−80 dB`-Peak-Schwelle und starres Peak-Phase-Locking (`mag²`-gewichtete fraktionale Peak-Frequenz) in `src/dsp/pl_psync.c` (`worst |RMS| 0,64 dB`, `H1..H6 1,23 dB`, Impuls exakt `3009` Samples).
+
+**Paket 2 — Mix-Kohärenz, Sidechain-Tracking & Limiter (`128/256` Buffergrößen):**
+- [ ] **T2-2 (Immer aktiver Allpass auf Voice 0 — Kritikalität: Mittel · Komplexität: Niedrig–Mittel):** Voice-0-Dekorrelations-Allpass (`a = 0.22`) im Monobetrieb (`Free`, `Sidechain`, `MIDI Mono` ohne Unison) umgehen bzw. `TransientBypass`-Kohärenz sichern, um Höhenabfall bei 50 % Dry/Wet (`−1,5..−4,2 dB` @ 12–16 kHz) und Sibilanten-Kerben zu beseitigen *(bewusstes Golden-Update von `tests/baseline/instance_render.txt` vorab mit Nutzer abstimmen)*.
+- [ ] **T2-4 (`Sidechain`-Lag `~130 ms` & `1200 Hz`-Deckel — Kritikalität: Mittel · Komplexität: Niedrig–Mittel):** In `PL_SRC_REFERENCE` (`src/core/pl_instance_process.c`, `src/dsp/pl_poly_engine_pitch.c`) nur `log2(f0_ref)` mit `glideMs` glätten statt `1/f0_main` (behebt `+1,6..+3 dB` Vibrato-Verstärkung), und `PL_REF_F_MAX_HZ` in `src/analysis/pl_reference_track.h` von `1200 Hz` auf `4000 Hz` anheben.
+- [ ] **T3-1 (Unverlinkter Stereo-Peak-Limiter ohne Hold — Kritikalität: Niedrig–Mittel · Komplexität: Niedrig):** In `src/dsp/pl_mix.c` (`pl_mix_process_block` / `pl_mix_mix_ch`) L/R-Gain-Reduction koppeln (`fminf(gNeedL, gNeedR)`) und `2–5 ms` Peak-Hold ergänzen (verhindert Stereobild-Wandern und tieffrequentes Halbwellen-Clipping bei `> −0,3 dBFS`).
+
+**Paket 3 — Große Host-Buffer (`>= 512`), High-SR (`96/192 kHz`) & Randfälle:**
+- [ ] **T1-4 (Multi-Hop Onset-Verlust & MIDI-Out-Streckung bei `>= 512` Samples — Kritikalität: Hoch · Komplexität: Niedrig–Mittel):** In `src/analysis/pl_pitch_detect.c` (`pl_pitch_detect_process`) `onset` über alle Hops im Block latchen (`anyOnset |= d->last.onset`) und in `src/core/pl_instance_process.c` (`chunk_run_detectors`) `pl_midi_out_process` pro erzeugtem Hop (oder zeitkorrekt skaliert) treiben.
+- [ ] **T1-3 (Fixer 32k-Ringpuffer in `PL_TransientBypass` bei `96/192 kHz` — Kritikalität: Hoch bei 96/192 kHz · Komplexität: Niedrig):** `rawRing`/`maskRing` in `src/dsp/pl_transient_bypass.c` in `pl_transient_bypass_prepare()` dynamisch auf nächste Zweierpotenz oberhalb max. `Pitch-Sync`-Latenz + Lookahead + `maxBlock` dimensionieren (`65536` @ 96 kHz, `131072` @ 192 kHz; verhindert `44–221 ms` Sibilanten-Pre-Echo).
+- [ ] **T3-2 (High-SR FFT-Skalierung, PSOLA `< 97 Hz` Dry-Tap & Sub-Block MIDI-Bend — Kritikalität: Niedrig–Mittel · Komplexität: Mittel):** Effektive STFT-`fftSize` bei `96/192 kHz` skalieren (bis `16384`, Preset-Indizes kompatibel halten), `PL_MIDIIN_PITCH_BEND` in den Sub-Block-Event-Loop aufnehmen (`src/core/pl_instance_process.c`) und PSOLA `< 97 Hz` `passMix`-Dry-Tap-Abgleich prüfen (`src/dsp/pl_psola.c`).
 
 ### A. Tracking, Live-Latenz & UI/UX-Politur (v1.0-nah)
 
